@@ -4,48 +4,129 @@
 // unchecked text answers from its tokens alone, or not at all.
 use {
     core.encoding.[Dyn]
-    jet_foundation.[Span, foundation_byte_text, foundation_json_quote]
-    jet_lexer.[Lexed, Token, TOKEN_IDENT]
-    jet_pkg_model.[pkg_mask_inline_package_source]
-    jet_semindex.[SemDef, SemIndex, SemKind, SemSymbol]
+    foundation: jet_foundation.common
+    lexer: jet_lexer.shared
+    inline_package: jet_pkg_model.inline_package
+    types: jet_semindex.types
+}
+use {
+    build_mod: jet_semindex.build_mod
+    check
+    json: jet_foundation.json
+    semindex: jet_semindex.shared
+    uri_mod: uri
 }
 
-LSPView: struct {
+// Whether `name` is written at `span` of the document's text: the whole
+// span, or the last segment of a qualified path (`module.name`). A use or a
+// declaration the compiler made (a match subject it names, a derive's
+// method) has a span that spells something else, and names nothing there.
+written_at: fn(bytes: [U8], span: foundation.Span, name: String) -> Bool {
+    width: name.count_bytes()
+    if span.end > bytes.len() || span.end - span.start < width { return false }
+    foundation.byte_text(bytes, span.end - width, span.end) == name
+}
+
+// Whether `name` or its ledger display leaf (for lifted inline-module types
+// whose internal name differs from the source spelling) is written at `span`.
+name_written_at: fn(index: types.SemIndex, bytes: [U8], span: foundation.Span, name: String) -> Bool {
+    if written_at(bytes, span, name) { return true }
+    display: build_mod.display_path(index, name) ?? return false
+    written_at(bytes, span, display_leaf(display))
+}
+
+display_leaf: fn(path: String) -> String {
+    bytes: path.bytes()
+    ^at: bytes.len()
+    loop at > 0 {
+        at -= 1
+        if bytes[at] == U8{46} { return foundation.byte_text(bytes, at + 1, bytes.len()) }
+    }
+    path.copy()
+}
+
+// One occurrence of a target in a `SemIndex`: either the declaration itself
+// (`ref_index < 0`, span = `def.def_span`) or `index.references[ref_index]`.
+Occurrence: struct {
+    is_declaration: Bool,
+    ref_index: Int,
+    span: foundation.Span,
+}
+
+// An occurrence placed in its file, with the text the check that found it read.
+Placed: struct {
+    path: String,
+    source: String,
+    span: foundation.Span,
+}
+
+// Every occurrence of a declaration across the open documents' checks.
+// `errors` counts the errors of the other checks that found one, since a check
+// with errors may have missed a use; an error of the `tolerated` code is not
+// counted.
+OpenOccurrences: struct {
+    placed: [Placed],
+    errors: Int,
+}
+
+// Places the occurrences of `target` in `checked` not yet seen; true when it
+// placed any. A derive-written body (an enum's `equal` and `compare`) is
+// checked past the end of its module's text, so its uses have no place in
+// the file and are left out.
+place_occurrences: fn(checked: check.Checked, target: shared.Target, seen: ^[String:Bool], found: ^OpenOccurrences, declaration: Bool{false}) -> Bool {
+    index: checked.index ?? return false
+    ^placed: false
+    loop occurrence in shared.occurrences2(index, target, declaration: declaration) {
+        occ_path: shared.occurrence_module_path(index, target, occurrence)
+        module_ref: checked.modules[shared.module_index2(checked, occ_path) ?? skip]
+        if module_ref.physical_path == "" { skip }
+        if occurrence.span.end > module_ref.source.count_bytes() { skip }
+        key: "{module_ref.physical_path}:{occurrence.span.start}"
+        if seen.has_key(key) { skip }
+        seen[key] = true
+        placed = true
+        found.placed.push(Placed{path: module_ref.physical_path.copy(), source: module_ref.source.copy(), span: occurrence.span.copy()})
+    }
+    placed
+}
+
+shared: module {
+View2: struct {
     uri: String,
-    doc: LSPDocument,
-    lexed: Lexed,
-    checked: LSPChecked,
+    doc: Document,
+    lexed: lexer.Lexed,
+    checked: check.Checked,
     // The document's module in the checked index, when the check read its
     // current text.
     module_path: String?,
 }
 
 // A source location in a checked module.
-LSPLocation: struct {
+Location: struct {
     uri: String,
     source: String,
-    span: Span,
+    span: foundation.Span,
 }
 
-lsp_params_uri: fn(params: Dyn?) -> String? {
-    lsp_text_member(lsp_param(params, "textDocument") ?? return None, "uri")
+params_uri: fn(params: Dyn?) -> String? {
+    text_member(param2(params, "textDocument") ?? return None, "uri")
 }
 
-lsp_params_position: fn(params: Dyn?) -> LSPPos? {
-    lsp_pos_from_json(lsp_param(params, "position") ?? return None)
+params_position: fn(params: Dyn?) -> Pos? {
+    pos_from_json(param2(params, "position") ?? return None)
 }
 
 // The open document a request names, lexed but not checked.
-lsp_open_document: fn(server: LSPServer, params: Dyn?) -> LSPDocument? {
-    server.diagnostic_state.docs.get(lsp_params_uri(params) ?? return None)
+open_document: fn(server: Server, params: Dyn?) -> Document? {
+    server.diagnostic_state.docs.get(params_uri(params) ?? return None)
 }
 
 // Whether a checked module's source text came from `doc_text`: exact equality
 // for ordinary files, or equality after masking an inline `package: { ... }`
 // block (which the loader replaces with spaces of identical byte length).
-lsp_checked_source_matches: fn(checked_source: String, doc_text: String) -> Bool {
+checked_source_matches: fn(checked_source: String, doc_text: String) -> Bool {
     if checked_source == doc_text { return true }
-    if pkg_mask_inline_package_source(doc_text) == .Ok(masked) {
+    if inline_package.pkg_mask_inline_package_source(doc_text) == .Ok(masked) {
         if masked.block != None { return checked_source == masked.source }
     }
     false
@@ -54,24 +135,25 @@ lsp_checked_source_matches: fn(checked_source: String, doc_text: String) -> Bool
 // The loop republishes every document an edit touched before it answers a
 // request, so the document's last publication read the current texts; a
 // document never published is checked now.
-lsp_view: fn(server: LSPServer, params: Dyn?) -> LSPView? {
-    lsp_view_of(server, lsp_params_uri(params) ?? return None)
+view2: fn(server: Server, params: Dyn?) -> View2? {
+    view_of(server, params_uri(params) ?? return None)
 }
 
-lsp_view_of: fn(server: LSPServer, uri: String) -> LSPView? {
+view_of: fn(server: Server, uri: String) -> View2? {
     doc: server.diagnostic_state.docs.get(uri) ?? return None
-    checked: server.published.get(uri) ?? server.check(doc)
+    ^checked: server.published.get(uri) ?? server.check(doc)
+    if checked.diagnostics_only { checked = server.check(doc) }
     ^module_path: String?{None}
-    if lsp_checked_module_at(checked, lsp_doc_check_path(doc)) == .Val(index) {
-        if lsp_checked_source_matches(checked.modules[index].source, lsp_doc_jet_text(doc)) {
+    if check.checked_module_at(checked, doc_check_path(doc)) == .Val(index) {
+        if checked_source_matches(checked.modules[index].source, doc_jet_text(doc)) {
             module_path = Val(checked.modules[index].path.copy())
         }
     }
     lexed: server.lex(doc)
-    Val(LSPView{uri: uri.copy(), doc: doc, lexed: lexed, checked: checked, module_path: module_path})
+    Val(View2{uri: uri.copy(), doc: doc, lexed: lexed, checked: checked, module_path: module_path})
 }
 
-lsp_module_index: fn(checked: LSPChecked, module_path: String) -> Int? {
+module_index2: fn(checked: check.Checked, module_path: String) -> Int? {
     loop (index, module_ref) in checked.modules {
         if module_ref.path == module_path { return Val(index) }
     }
@@ -80,49 +162,49 @@ lsp_module_index: fn(checked: LSPChecked, module_path: String) -> Int? {
 
 // A checked span as an editor location. A module with no file (generated
 // code) has no location.
-lsp_location: fn(checked: LSPChecked, module_path: String, span: Span) -> LSPLocation? {
-    module_ref: checked.modules[lsp_module_index(checked, module_path) ?? return None]
+location2: fn(checked: check.Checked, module_path: String, span: foundation.Span) -> Location? {
+    module_ref: checked.modules[module_index2(checked, module_path) ?? return None]
     if module_ref.physical_path == "" { return None }
-    Val(LSPLocation{uri: lsp_path_to_uri(module_ref.physical_path), source: module_ref.source.copy(), span: span})
+    Val(Location{uri: uri_mod.path_to_uri(module_ref.physical_path), source: module_ref.source.copy(), span: span})
 }
 
-lsp_location_json: fn(location: LSPLocation) -> String {
-    lsp_source_location_json(location.uri, location.source, location.span)
+location_json: fn(location: Location) -> String {
+    source_location_json(location.uri, location.source, location.span)
 }
 
 // `span` of the text `source` at `uri`, as an editor location.
-lsp_source_location_json: fn(uri: String, source: String, span: Span) -> String {
-    "{{\"uri\":{foundation_json_quote(uri)},\"range\":{lsp_range_json(lsp_byte_span_to_range(source, lsp_clamped_span(source, span)))}}}"
+source_location_json: fn(uri: String, source: String, span: foundation.Span) -> String {
+    "{{\"uri\":{json.quote2(uri)},\"range\":{range_json3(byte_span_to_range(source, clamped_span(source, span)))}}}"
 }
 
-lsp_span_holds: fn(span: Span, offset: Int) -> Bool {
+span_holds: fn(span: foundation.Span, offset: Int) -> Bool {
     span.start <= offset && offset <= span.end
 }
 
 // The identifier token at `offset`, its end included, so a cursor just past a
 // name still names it.
-lsp_ident_token_at: fn(lexed: Lexed, offset: Int) -> Token? {
+ident_token_at: fn(lexed: lexer.Lexed, offset: Int) -> lexer.Token? {
     loop token in lexed.tokens {
         if token.span.start > offset { break }
-        if token.kind == TOKEN_IDENT && lsp_span_holds(token.span, offset) { return Val(token) }
+        if token.kind == lexer.TOKEN_IDENT && span_holds(token.span, offset) { return Val(token) }
     }
     None
 }
 
 // A checked declaration, named by where its name is: the anchor a resolved
 // reference carries.
-LSPTarget: struct {
+Target: struct {
     module_path: String,
-    span: Span,
+    span: foundation.Span,
 }
 
-lsp_same_target: fn(target: LSPTarget, module_path: String, span: Span) -> Bool {
+same_target: fn(target: Target, module_path: String, span: foundation.Span) -> Bool {
     target.module_path == module_path && target.span.start == span.start && target.span.end == span.end
 }
 
-lsp_definition_at: fn(index: SemIndex, target: LSPTarget) -> SemDef? {
+definition_at: fn(index: types.SemIndex, target: Target) -> types.SemDef? {
     loop definition in index.definitions {
-        if lsp_same_target(target, definition.def.module_path, definition.def.def_span) {
+        if same_target(target, definition.def.module_path, definition.def.def_span) {
             return Val(definition.def.copy())
         }
     }
@@ -130,7 +212,7 @@ lsp_definition_at: fn(index: SemIndex, target: LSPTarget) -> SemDef? {
 }
 
 // The symbol built from a source definition.
-lsp_symbol_for: fn(symbols: [SemSymbol], def: SemDef) -> SemSymbol? {
+symbol_for: fn(symbols: [semindex.SemSymbol], def: types.SemDef) -> semindex.SemSymbol? {
     loop symbol in symbols {
         if symbol.module_path != def.module_path || symbol.name != def.name { skip }
         if symbol.span == .Val(span) {
@@ -142,106 +224,72 @@ lsp_symbol_for: fn(symbols: [SemSymbol], def: SemDef) -> SemSymbol? {
     None
 }
 
-// Whether `name` is written at `span` of the document's text: the whole
-// span, or the last segment of a qualified path (`module.name`). A use or a
-// declaration the compiler made (a match subject it names, a derive's
-// method) has a span that spells something else, and names nothing there.
-lsp_written_at: fn(bytes: [U8], span: Span, name: String) -> Bool {
-    width: name.count_bytes()
-    if span.end > bytes.len() || span.end - span.start < width { return false }
-    foundation_byte_text(bytes, span.end - width, span.end) == name
-}
-
 // The declaration at `offset` in the document: the resolved reference
 // covering it, else the definition whose name covers it, each written
-// there (lsp_written_at). The narrowest span wins.
-lsp_target_at: fn(view: LSPView, offset: Int) -> LSPTarget? {
+// there (lsp_name_written_at). The narrowest span wins.
+target_at: fn(view: View2, offset: Int) -> Target? {
     index: view.checked.index ?? return None
     module_path: view.module_path ?? return None
-    bytes: lsp_doc_jet_text(view.doc).bytes()
-    ^best: LSPTarget?{None}
+    bytes: doc_jet_text(view.doc).bytes()
+    ^best: Target?{None}
     ^width: -1
     loop reference in index.references {
-        if reference.module_path != module_path || !lsp_span_holds(reference.span, offset) { skip }
+        if reference.module_path != module_path || !span_holds(reference.span, offset) { skip }
         anchor: reference.target ?? skip
-        if !lsp_written_at(bytes, reference.span, reference.name) { skip }
+        if !name_written_at(index, bytes, reference.span, reference.name) { skip }
         if width < 0 || reference.span.end - reference.span.start < width {
-            best = Val(LSPTarget{module_path: anchor.module_path.copy(), span: anchor.def_span})
+            best = Val(Target{module_path: anchor.module_path.copy(), span: anchor.def_span})
             width = reference.span.end - reference.span.start
         }
     }
     loop definition in index.definitions {
         def: definition.def
-        if def.module_path != module_path || !lsp_span_holds(def.def_span, offset) { skip }
-        if !lsp_written_at(bytes, def.def_span, def.name) { skip }
+        if def.module_path != module_path || !span_holds(def.def_span, offset) { skip }
+        if !name_written_at(index, bytes, def.def_span, def.name) { skip }
         if width < 0 || def.def_span.end - def.def_span.start < width {
-            best = Val(LSPTarget{module_path: def.module_path.copy(), span: def.def_span})
+            best = Val(Target{module_path: def.module_path.copy(), span: def.def_span})
             width = def.def_span.end - def.def_span.start
         }
     }
     best
 }
 
-// One occurrence of a target in a `SemIndex`: either the declaration itself
-// (`ref_index < 0`, span = `def.def_span`) or `index.references[ref_index]`.
-LSPOccurrence: struct {
-    is_declaration: Bool,
-    ref_index: Int,
-    span: Span,
-}
-
 // Every checked occurrence of the declaration: its name when `declaration`,
 // then each reference to it, each once.
-lsp_occurrences: fn(index: SemIndex, target: LSPTarget, declaration: Bool{false}) -> [LSPOccurrence] {
-    ^found: [LSPOccurrence]{}
+occurrences2: fn(index: types.SemIndex, target: Target, declaration: Bool{false}) -> [Occurrence] {
+    ^found: [Occurrence]{}
     ^seen: [String:Bool]{}
     if declaration {
-        if lsp_definition_at(index, target) == .Val(def) {
+        if definition_at(index, target) == .Val(def) {
             seen["{def.module_path}:{def.def_span.start}"] = true
-            found.push(LSPOccurrence{is_declaration: true, ref_index: -1, span: def.def_span})
+            found.push(Occurrence{is_declaration: true, ref_index: -1, span: def.def_span.copy()})
         }
     }
     loop (ref_index, reference) in index.references {
         anchor: reference.target ?? skip
-        if !lsp_same_target(target, anchor.module_path, anchor.def_span) { skip }
+        if !same_target(target, anchor.module_path, anchor.def_span) { skip }
         key: "{reference.module_path}:{reference.span.start}"
         if seen.has_key(key) { skip }
         seen[key] = true
-        found.push(LSPOccurrence{is_declaration: false, ref_index: ref_index, span: reference.span})
+        found.push(Occurrence{is_declaration: false, ref_index: ref_index, span: reference.span})
     }
     found
 }
 
-lsp_occurrence_module_path: fn(index: SemIndex, target: LSPTarget, occurrence: LSPOccurrence) -> String {
+occurrence_module_path: fn(index: types.SemIndex, target: Target, occurrence: Occurrence) -> String {
     if occurrence.is_declaration { return target.module_path.copy() }
     index.references[occurrence.ref_index].module_path.copy()
-}
-
-// An occurrence placed in its file, with the text the check that found it read.
-LSPPlaced: struct {
-    path: String,
-    source: String,
-    span: Span,
-}
-
-// Every occurrence of a declaration across the open documents' checks.
-// `errors` counts the errors of the other checks that found one, since a check
-// with errors may have missed a use; an error of the `tolerated` code is not
-// counted.
-LSPOpenOccurrences: struct {
-    placed: [LSPPlaced],
-    errors: Int,
 }
 
 // The occurrences of `target` that `view`'s check finds, then those of each
 // other open document's check that read the same text of the declaring module.
 // A module that imports the declaring one is checked from its own document,
 // so a search from the declaration reaches it only through that check.
-lsp_open_occurrences: fn(server: LSPServer, view: LSPView, target: LSPTarget, declaration: Bool{false}, tolerated: String{""}) -> LSPOpenOccurrences {
-    ^found: LSPOpenOccurrences{placed: [LSPPlaced]{}, errors: 0}
+open_occurrences: fn(server: Server, view: View2, target: Target, declaration: Bool{false}, tolerated: String{""}) -> OpenOccurrences {
+    ^found: OpenOccurrences{placed: [Placed]{}, errors: 0}
     ^seen: [String:Bool]{}
-    _: lsp_place_occurrences(view.checked, target, ^seen, ^found, declaration: declaration)
-    declaring: view.checked.modules[lsp_module_index(view.checked, target.module_path) ?? return found]
+    _: place_occurrences(view.checked, target, ^seen, ^found, declaration: declaration)
+    declaring: view.checked.modules[module_index2(view.checked, target.module_path) ?? return found]
     if declaring.physical_path == "" { return found }
     ^uris: server.published.keys().to_list()
     uris.sort()
@@ -249,12 +297,12 @@ lsp_open_occurrences: fn(server: LSPServer, view: LSPView, target: LSPTarget, de
         if uri == view.uri { skip }
         checked: server.published[uri]
         loop module_ref in checked.modules {
-            if !lsp_source_paths_equal(module_ref.physical_path, declaring.physical_path) || module_ref.source != declaring.source {
+            if !source_paths_equal(module_ref.physical_path, declaring.physical_path) || module_ref.source != declaring.source {
                 skip
             }
-            if lsp_place_occurrences(checked, LSPTarget{module_path: module_ref.path.copy(), span: target.span}, ^seen, ^found, declaration: declaration) {
+            if place_occurrences(checked, Target{module_path: module_ref.path.copy(), span: target.span}, ^seen, ^found, declaration: declaration) {
                 loop diagnostic in checked.diagnostics {
-                    if diagnostic.code != tolerated && !lsp_record_is_warning(lsp_diagnostic_record(diagnostic), diagnostic) {
+                    if diagnostic.code != tolerated && !record_is_warning(diagnostic_record2(diagnostic), diagnostic) {
                         found.errors += 1
                     }
                 }
@@ -265,42 +313,21 @@ lsp_open_occurrences: fn(server: LSPServer, view: LSPView, target: LSPTarget, de
     found
 }
 
-// Places the occurrences of `target` in `checked` not yet seen; true when it
-// placed any. A derive-written body (an enum's `equal` and `compare`) is
-// checked past the end of its module's text, so its uses have no place in
-// the file and are left out.
-lsp_place_occurrences: fn(checked: LSPChecked, target: LSPTarget, seen: ^[String:Bool], found: ^LSPOpenOccurrences, declaration: Bool{false}) -> Bool {
-    index: checked.index ?? return false
-    ^placed: false
-    loop occurrence in lsp_occurrences(index, target, declaration: declaration) {
-        occ_path: lsp_occurrence_module_path(index, target, occurrence)
-        module_ref: checked.modules[lsp_module_index(checked, occ_path) ?? skip]
-        if module_ref.physical_path == "" { skip }
-        if occurrence.span.end > module_ref.source.count_bytes() { skip }
-        key: "{module_ref.physical_path}:{occurrence.span.start}"
-        if seen.has_key(key) { skip }
-        seen[key] = true
-        placed = true
-        found.placed.push(LSPPlaced{path: module_ref.physical_path.copy(), source: module_ref.source.copy(), span: occurrence.span})
-    }
-    placed
-}
-
 // The name an occurrence spells: a reference's span may cover a qualified
 // path (`module.name`), whose last segment is the name.
-lsp_name_span: fn(source: String, span: Span, name: String) -> Span {
+name_span2: fn(source: String, span: foundation.Span, name: String) -> foundation.Span {
     bytes: source.bytes()
-    whole: Span{start: span.start, end: span.end}
+    whole: foundation.Span{start: span.start, end: span.end}
     if span.end > bytes.len() || span.end - span.start < name.count_bytes() { return whole }
     start: span.end - name.count_bytes()
-    if foundation_byte_text(bytes, start, span.end) == name {
-        return Span{start: start, end: span.end}
+    if foundation.byte_text(bytes, start, span.end) == name {
+        return foundation.Span{start: start, end: span.end}
     }
     whole
 }
 
 // SymbolKind numbers of the protocol.
-lsp_symbol_kind: fn(kind: SemKind) -> Int? {
+symbol_kind: fn(kind: types.SemKind) -> Int? {
     if kind == {
         .Module -> Val(2)
         .Function(_) -> Val(12)
@@ -316,10 +343,11 @@ lsp_symbol_kind: fn(kind: SemKind) -> Int? {
     }
 }
 
-lsp_definition_parent: fn(kind: SemKind) -> String? {
+definition_parent: fn(kind: types.SemKind) -> String? {
     if kind == {
         .EnumVariant(parent) -> Val(parent)
         .Field(_, parent) -> Val(parent)
         .Module | .Function(_) | .Struct(_, _) | .Enum(_, _) | .Trait | .Tag | .Type(_) | .Const | .Local(_, _) | .Param(_) -> None
     }
+}
 }

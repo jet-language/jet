@@ -23,9 +23,10 @@ use {
     ws: core.net.ws
     core.net.ws.[WsConn, WsError]
     live_json: core.encoding.json
-    core.encoding.[Dyn]
+    core.encoding.[Decode, Dyn, Encode]
     // `web.form(Model, action: handler)` elaborates (in sema) into
     // core.web.forms values and calls, so core.web reaches that module.
+    forms: core.web.forms
     core.web.forms.[WebFormTyped]
     core.prelude.[SourceLocation]
     // A mounted method's call is one transaction (`app_transacted`).
@@ -33,6 +34,8 @@ use {
     app.[RemoteArgs, Signature, make_trace_id, webhook_header, webhook_signed]
     // The push services' wire, which the push tests drive through fakes.
     push_wire: __core_app_push
+    app_routing: __core_app_routing
+    compiler: core.compiler
     log: core.log
     core.log.[LogField, TraceSpan]
     log_rt: jet.runtime.log
@@ -85,6 +88,13 @@ WebPage: struct {
     body: String,
 }
 
+/// Creates a rendered `WebPage` with `title` and `body` markup.
+///
+/// ```jet
+/// p: page("Home", "<p>hi</p>")
+/// p.title // => Home
+/// p.body // => <p>hi</p>
+/// ```
 page: fn(title: String, body: String) -> WebPage { WebPage{title: title.copy(), body: body.copy()} }
 
 // One request into a handler adapter: the matched request and the route's
@@ -229,8 +239,20 @@ priv AppUpload: struct {
     service: String,
     at: Int,
     signed_in: Bool,
-    check: fn(RemoteArgs) -[Net, FS.Read]> String [FieldError]!,
+    check: fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!,
     files: fn(calls.FileJob) -[Net, FS.Read]> builtin.FileDone [FieldError]!,
+}
+
+priv app_remote_run: fn(run: fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!, args: RemoteArgs) -[Net, FS.Read, State]> String [FieldError]! {
+    run(args)!
+}
+
+priv app_webhook_key_run: fn(run: fn(RemoteArgs) -[Net, FS.Read, State]> String? [FieldError]!, args: RemoteArgs) -[Net, FS.Read, State]> String? [FieldError]! {
+    run(args)!
+}
+
+priv app_upload_files_run: fn(run: fn(calls.FileJob) -[Net, FS.Read]> builtin.FileDone [FieldError]!, job: calls.FileJob) -[Net, FS.Read]> builtin.FileDone [FieldError]! {
+    run(job)!
 }
 
 // An upload endpoint as its rows answer it (`app_upload_routes`).
@@ -305,6 +327,153 @@ priv AppState: struct {
 RouteTable: struct {
     impl Marker {
         sites: [.Type],
+
+        /// Checks that each `app.images` setting is written as a literal.
+        ///
+        /// ```jet
+        /// run_check: fn(call: CompilerCall) {
+        ///     _: RouteTable{}.check(call) !! None
+        /// }
+        /// _f: run_check
+        /// true // => true
+        /// ```
+        check: fn(self, call: CompilerCall) {
+            name: call.name.text
+            if name == "images" {
+                loop argument in call.args {
+                    if argument.label == .Val(setting) && argument.expr == .Val(written) && !image_setting_literal(written) {
+                        reject(ImageSettingNotLiteral{setting: setting.copy()}, at: argument)
+                    }
+                }
+                return None
+            }
+            if name == "csr" || name == "island" || name == "hydration_dev" || name == "hydration_release" {
+                target: compiler.__call_target(call.module, call.caller, call.name.span.file)
+                if target != "" && target != "JS" && target != "Web" {
+                    reject(WebBrowserFeatureError{feature: name.copy(), target: target})
+                }
+                return None
+            }
+            if name == "routes" {
+                if web_route_table_routes_literal(call) == .Val(root_name) {
+                    loop diag in web_route_table_check_routes(call.name.span.file, root_name) {
+                        reject(diag)
+                    }
+                }
+                return None
+            }
+            if name == "mount" && web_mount_is_struct_call(call) {
+                if web_route_table_check_mount(call) == .Val(finding) {
+                    if finding == {
+                        .Rule(diag, at_arg) -> {
+                            if at_arg == .Val(arg) { reject(diag, at: arg) } else { reject(diag) }
+                        }
+                        .RoutePattern(diag) -> reject(diag)
+                        .CustomMethod(diag) -> reject(diag)
+                    }
+                }
+                return None
+            }
+            if name == "middleware" {
+                if call.args.len() != 1 {
+                    reject(WebMiddlewareArityError{got: call.args.len()})
+                }
+                return None
+            }
+            if web_handler_adapter_arity(name, call.args.len()) >= 0 {
+                if web_route_table_check_handler(call) == .Val(finding) {
+                    if finding == {
+                        .Arity(diag) -> reject(diag)
+                        .Handler(diag, at_arg) -> {
+                            if at_arg == .Val(arg) { reject(diag, at: arg) } else { reject(diag) }
+                        }
+                    }
+                }
+            }
+        }
+
+        lower: fn(self, call: CompilerCall) -> Code? {
+            name: call.name.text
+            if name == "routes" {
+                return web_route_table_lower_routes(call)
+            }
+            if name == "mount" && web_mount_is_struct_call(call) {
+                return web_route_table_lower_mount(call)
+            }
+            if name == "middleware" {
+                if call.args.len() != 1 { return None }
+                recv: call.receiver ?? return None
+                recv_expr: recv.expr ?? return None
+                layer_expr: call.args[0].expr ?? return None
+                return Val(#code { (#{recv_expr}).__http_middleware(#{layer_expr}) })
+            }
+            if web_handler_adapter_arity(name, call.args.len()) >= 0 {
+                return web_route_table_lower_handler(call)
+            }
+            None
+        }
+    }
+}
+
+priv __SendableCallback: struct {
+    crossing: String{""},
+
+    impl Marker {
+        sites: [.Function, .Method],
+    }
+}
+
+priv WebMiddlewareArityError: struct {
+    got: Int,
+
+    impl Diagnostic {
+        code: "E0104",
+
+        what: fn(self) -> String { "`middleware` expects 1 argument, got {self.got}" }
+
+        why: fn(self) -> String { "`app.middleware(layer)` takes one middleware wrapper function" }
+
+        fix: fn(self) -> String { "pass one `fn(HTTPHandler) -[Net, FS.Read, State]> HTTPHandler` argument" }
+    }
+}
+
+// Whether `expr` is written as literal data, which the application graph
+// reads from the source: a number, Bool or String without holes, a negated
+// number, an enum case, an absent or present value, or a list of them.
+priv image_setting_literal: fn(expr: ExprInfo) -> Bool {
+    if expr.kind == {
+        .Int | .Float | .Bool | .String -> true
+        .Unary -> expr.text == "-" && expr.args.len() == 1 && (expr.args[0].kind == .Int || expr.args[0].kind == .Float)
+        .List -> image_settings_literal(expr.args)
+        .Other -> (expr.text == "absent" || expr.text == "present" || expr.text.starts_with("enum:")) && image_settings_literal(expr.args)
+        .Lambda | .Block | .Let | .Param | .Name | .Field | .Binary | .Call | .Method | .Try | .Template -> false
+    }
+}
+
+priv image_settings_literal: fn(items: [ExprInfo]) -> Bool {
+    loop item in items {
+        if !image_setting_literal(item) { return false }
+    }
+    true
+}
+
+// The finding E2811 reports for an `app.images` setting the application
+// graph can't read from the source.
+priv ImageSettingNotLiteral: struct {
+    setting: String,
+
+    impl Diagnostic {
+        code: "E2811",
+
+        what: fn(self) -> String { "`app.images` setting `{self.setting}` is not written as a literal." }
+
+        why: fn(self) -> String {
+            "The image variants are facts of the application graph, which is read from the source before the app runs, so each setting must be known there."
+        }
+
+        fix: fn(self) -> String {
+            "Write `{self.setting}:` as a literal, such as `formats: [.JPEG]`, `widths: [640, 1280]`, `quality: 80` or `enabled: false`."
+        }
     }
 }
 
@@ -316,6 +485,15 @@ Form: struct {
     impl Marker {
         sites: [.Type],
 
+        /// Checks that a `#Web.Form` model's action accepts the model as its sole parameter.
+        ///
+        /// ```jet
+        /// run_check: fn(call: CompilerCall) {
+        ///     _: Form{}.check(call) !! None
+        /// }
+        /// _f: run_check
+        /// true // => true
+        /// ```
         check: fn(self, call: CompilerCall) {
             if call.name.text == "form" && call.args.len() == 1 && call.receiver == .Val(model) && call.args[0].function == .Val(action) {
                 params: action.signature.params
@@ -348,6 +526,17 @@ priv FormActionInputMismatch: struct {
     }
 }
 
+/// Derives a typed form from `#Web.Form` model struct `Model` bound to action
+/// `action`.
+#WebFormRule
+form: fn<Model, Action>(_model: Model, action: Action) -> WebFormTyped<Model> {
+    _: action
+    forms.__typed_derived<Model>(forms.__input_derived("", [forms.WebFormFieldSpec]{}, [PredicateInfo]{}), "")
+}
+
+#Recorded
+priv __web_form: fn(_model: String, _action: String) {}
+
 /// One application graph: routes, server functions, mounts and policies.
 /// Copies share the one graph.
 #[RouteTable, WebHTTP.StaticRoutes(runtime_methods: true)]
@@ -355,18 +544,34 @@ App: struct {
     __state: Shared<AppState>,
 
     /// Registers an operator-side error sink on this app's HTTP mux.
+    ///
+    /// ```jet
+    /// a: app().on_error(fn(_rec: HTTPErrorRecord) -[]> {})
+    /// a.error_records().len() // => 0
+    /// ```
     on_error: fn(self, sink: ^^fn(HTTPErrorRecord) -[]>) -> App {
         app_table(self).on_error(^^sink)
         self.copy()
     }
 
     /// Returns operator-side HTTP error records captured by this app.
+    ///
+    /// ```jet
+    /// app().error_records().len() // => 0
+    /// ```
     error_records: fn(self) -> [HTTPErrorRecord] {
         app_table(self).error_records()
     }
 
     /// Answers a request with `"{error}"` (`Display`) while recording `"{error:Debug}"` (`Debug`)
     /// for operators on this app's HTTP mux.
+    ///
+    /// ```jet
+    /// a: app()
+    /// req: web_http.__request("GET", "/")
+    /// res: a.respond_error(req, 500, OpenAPIError{message: "bad"})
+    /// res.status // => 500
+    /// ```
     respond_error: fn<E: [Display, Debug]>(self, request: HTTPRequest, status: Int, error: E) -> HTTPResponse {
         app_table(self).respond_error(request, status, error)
     }
@@ -486,7 +691,7 @@ App: struct {
     // call is answered under (`app_remote_reply`); a method whose reply type
     // is cached `.Public` also answers GET `path`
     // (`app_remote_get_response`).
-    __remote_public: fn(self, path: String, answer: ^^fn(RemoteArgs) -[Net, FS.Read]> String [FieldError]!, limit: Int, window_ns: Int, reply: String, at: SourceLocation{#caller}) -> App {
+    __remote_public: fn(self, path: String, answer: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!, limit: Int, window_ns: Int, reply: String, at: SourceLocation{#caller}) -> App {
         endpoint: AppRemote{path: path.copy(), answer: answer, limit: app_remote_limit(limit, window_ns), reply: reply.copy(), kept: Shared{[String:AppKeptReply]{}}}
         app_traced(self, path, app_endpoint_method(path))
         app_service_add(self, AppService{path: path.copy(), at: at.copy(), remote: Val(endpoint), signed_in: false, hook: None, mounted: None, upload: None})
@@ -496,7 +701,7 @@ App: struct {
     // An `#App.SignedIn` method of `app.mount(service)` answers POST `path`
     // (sema lowers each here) as `__remote_public` does, for a signed-in
     // caller only (`app_signed_in_response`).
-    __remote_signed_in: fn(self, path: String, answer: ^^fn(RemoteArgs) -[Net, FS.Read]> String [FieldError]!, limit: Int, window_ns: Int, at: SourceLocation{#caller}) -> App {
+    __remote_signed_in: fn(self, path: String, answer: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!, limit: Int, window_ns: Int, at: SourceLocation{#caller}) -> App {
         endpoint: AppRemote{path: path.copy(), answer: answer, limit: app_remote_limit(limit, window_ns), reply: "", kept: Shared{[String:AppKeptReply]{}}}
         app_traced(self, path, app_endpoint_method(path))
         app_service_add(self, AppService{path: path.copy(), at: at.copy(), remote: Val(endpoint), signed_in: true, hook: None, mounted: None, upload: None})
@@ -514,7 +719,7 @@ App: struct {
     // steps of its files (the app module's `FileJob`). `service` keys the app
     // graph's `.api` row, whose `max_upload` bounds the body; `limit` and
     // `window_ns` are the marker's `limit:` and `per:` (`AppRemote`).
-    __remote_upload: fn(self, path: String, service: String, upload_at: Int, signed_in: Bool, check: ^^fn(RemoteArgs) -[Net, FS.Read]> String [FieldError]!, files: ^^fn(calls.FileJob) -[Net, FS.Read]> builtin.FileDone [FieldError]!, answer: ^^fn(RemoteArgs) -[Net, FS.Read]> String [FieldError]!, limit: Int, window_ns: Int, at: SourceLocation{#caller}) -> App {
+    __remote_upload: fn(self, path: String, service: String, upload_at: Int, signed_in: Bool, check: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!, files: ^^fn(calls.FileJob) -[Net, FS.Read]> builtin.FileDone [FieldError]!, answer: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!, limit: Int, window_ns: Int, at: SourceLocation{#caller}) -> App {
         endpoint: AppRemote{path: path.copy(), answer: answer, limit: app_remote_limit(limit, window_ns), reply: "", kept: Shared{[String:AppKeptReply]{}}}
         upload: AppUpload{service: service.copy(), at: upload_at, signed_in: signed_in, check: check, files: files}
         app_traced(self, path, app_endpoint_method(path))
@@ -584,21 +789,32 @@ App: struct {
         self.copy()
     }
 
-    __http_route_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!, __schemas: String, contract: String{#run http_server.__route_handler_contract(handler.reflect(), __schemas)}, at: SourceLocation{#caller}) -> App {
-        http_server.route_add(app_table(self), method, pattern, http_server.__handler(handler), contract, at)
+    #[Recorded, __SendableCallback(crossing: "http")]
+    __http_route_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -> HTTPResponse HTTPError!, contract: String{#run http_server.__route_handler_contract(handler.reflect())}, _contract_check: CompilerRejection?{#run http_server.__route_handler_contract_check(handler.reflect(), false)}, at: SourceLocation{#caller}) -> App {
+        http_server.route_add(app_table(self), method, pattern, http_server.__handler_any(handler), contract, at)
+        self.copy()
+    }
+
+    // Static GET and HEAD routes on App: enforce the read-only effect bound
+    // alongside the checked contract.
+    #[Recorded, __SendableCallback(crossing: "http")]
+    __http_route_read_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read, Time, State, DB.Read, Log]> HTTPResponse HTTPError!, contract: String{#run http_server.__route_handler_contract(handler.reflect())}, _contract_check: CompilerRejection?{#run http_server.__route_handler_contract_check(handler.reflect(), false)}, at: SourceLocation{#caller}) -> App {
+        http_server.route_add(app_table(self), method, pattern, http_server.__handler_any(handler), contract, at)
         self.copy()
     }
 
     // A route whose pattern is a run-time value: it is checked, and listed,
     // when it registers.
-    __http_route_dynamic_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!, __schemas: String, contract: String{#run http_server.__route_handler_contract(handler.reflect(), __schemas)}, at: SourceLocation{#caller}) -> App {
-        http_server.route_add_dynamic(app_table(self), method, pattern, http_server.__handler(handler), contract, at)
+    #[Recorded, __SendableCallback(crossing: "http")]
+    __http_route_dynamic_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -> HTTPResponse HTTPError!, contract: String{#run http_server.__route_handler_contract(handler.reflect())}, _contract_check: CompilerRejection?{#run http_server.__route_handler_contract_check(handler.reflect(), false)}, at: SourceLocation{#caller}) -> App {
+        http_server.route_add_dynamic(app_table(self), method, pattern, http_server.__handler_any(handler), contract, at)
         self.copy()
     }
 
     // `app.custom(method, path, handler)` whose method is a run-time value.
-    __http_route_custom_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!, __schemas: String, contract: String{#run http_server.__route_handler_contract(handler.reflect(), __schemas)}, at: SourceLocation{#caller}) -> App {
-        http_server.route_add_custom(app_table(self), method, pattern, http_server.__handler(handler), contract, at)
+    #[Recorded, __SendableCallback(crossing: "http")]
+    __http_route_custom_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -> HTTPResponse HTTPError!, contract: String{#run http_server.__route_handler_contract(handler.reflect())}, _contract_check: CompilerRejection?{#run http_server.__route_handler_contract_check(handler.reflect(), false)}, at: SourceLocation{#caller}) -> App {
+        http_server.route_add_custom(app_table(self), method, pattern, http_server.__handler_any(handler), contract, at)
         self.copy()
     }
 
@@ -614,6 +830,11 @@ App: struct {
     /// handshake alone. The connection counts against the server's limits
     /// until the handler returns, and a server that stops closes it with
     /// 1001.
+    ///
+    /// ```jet
+    /// a: app().websocket("/ws", fn(_req: HTTPRequest, _conn: WsConn) -[Net, FS.Read, State]> WsError! { Ok() })
+    /// a.facts_json().contains("csr") // => true
+    /// ```
     websocket: fn(self, pattern: String, handler: ^^fn(HTTPRequest, WsConn) -[Net, FS.Read, State]> WsError!, origins: [String]{[String]{}}, at: SourceLocation{#caller}) -> App {
         http_server.route_add_websocket(app_table(self), pattern, http_server.__handler(fn(request: HTTPRequest) { ws.route_answer(request, handler, origins) }), at)
         self.copy()
@@ -621,67 +842,176 @@ App: struct {
 
     // `app.middleware(layer)`: the first registered layer is the outermost,
     // and every row, pages included, answers through it.
+    #__SendableCallback(crossing: "http")
     __http_middleware: fn(self, middleware: ^^fn(HTTPHandler) -[Net, FS.Read, State]> HTTPHandler) -> App {
         http_server.layer_add(app_table(self), middleware)
         self.copy()
     }
 
-    // GET `{prefix}/*` answers from the files under `root`.
+    /// Mounts static files from `root` under GET `{prefix}/*`.
+    ///
+    /// ```jet
+    /// a: app().static_files("/static", ".")
+    /// a.facts_json().len() > 0 // => true
+    /// ```
+    #Recorded
     static_files: fn(self, prefix: String, root: String, *, index: Bool?{None}, dotfiles: Bool?{None}, follow_links: Bool?{None}, at: SourceLocation{#caller}) -> App {
         http_server.mount_static_files(app_table(self), prefix, root, index, dotfiles, follow_links, at)
         self.copy()
     }
 
-    // Answer cross-origin requests by `policy` (`server.cors_policy(…)`).
+    /// Applies cross-origin response headers according to `policy`.
+    ///
+    /// ```jet
+    /// policy: http_server.cors_policy([String]{"https://example.com"}) !! panic("bad cors")
+    /// a: app().cors(policy)
+    /// a.facts_json().len() > 0 // => true
+    /// ```
     cors: fn(self, policy: HTTPCorsPolicy) -> App {
         http_server.layer_add(app_table(self), fn(next: HTTPHandler) { http_server.cors_handler(policy, next) })
         self.copy()
     }
 
-    // Echo a valid incoming `x-request-id` on the response.
+    /// Echoes a valid incoming `x-request-id` header onto every response.
+    ///
+    /// ```jet
+    /// a: app().request_id()
+    /// a.facts_json().len() > 0 // => true
+    /// ```
     request_id: fn(self) -> App {
         http_server.layer_add(app_table(self), fn(next: HTTPHandler) { http_server.request_id_handler(next) })
         self.copy()
     }
 
+    /// Declares a file-based routes root directory `from` for this app.
+    ///
+    /// ```jet
+    /// dir: "Routes"
+    /// a: app().routes(dir)
+    /// a.facts_json().contains("Routes") // => true
+    /// ```
+    #Recorded
     routes: fn(self, from: String) -> App {
         ^guard: self.__state.guard_edit()
         guard.value.routes_from.push(from.copy())
         self.copy()
     }
 
+    #Recorded
+    __convention_route: fn(self, _path: String, _provenance: String) -> App { self.copy() }
+
+    #Recorded
+    __routes_from: fn(self, from: String) -> App {
+        ^guard: self.__state.guard_edit()
+        guard.value.routes_from.push(from.copy())
+        self.copy()
+    }
+
+    #Recorded
+    __record_route: fn(self, _path: String, _handler: String) {}
+
+    #Recorded
+    __record_action: fn(self, _kind: String, _name: String, _handler: String) {}
+
+    #Recorded
+    __record_loader: fn(self, _route_handler: String, _handler: String, _preload: Bool) {}
+
+    #Recorded
+    __record_boundary: fn(self, _kind: String, _handler: String) {}
+
+    #Recorded
+    __record_mount: fn(self, _prefix: String, _handler: String, _effect_name: String, _policy: String) {}
+
+    /// Selects client-side rendering mode for this app.
+    ///
+    /// ```jet
+    /// app().csr().facts_json().contains("csr") // => true
+    /// ```
+    #Recorded
     csr: fn(self) -> App { app_mode(self, "csr") }
 
+    /// Selects server-side rendering mode for this app.
+    ///
+    /// ```jet
+    /// app().ssr().facts_json().contains("ssr") // => true
+    /// ```
+    #Recorded
     ssr: fn(self) -> App { app_mode(self, "ssr") }
 
+    /// Selects static-site generation mode for this app.
+    ///
+    /// ```jet
+    /// app().ssg().facts_json().contains("ssg") // => true
+    /// ```
+    #Recorded
     ssg: fn(self) -> App { app_mode(self, "ssg") }
 
+    /// Selects streaming HTML rendering mode for this app.
+    ///
+    /// ```jet
+    /// app().stream().facts_json().contains("stream") // => true
+    /// ```
+    #Recorded
     stream: fn(self) -> App { app_mode(self, "stream") }
 
+    /// Alias for `stream`: selects streaming HTML rendering mode for this app.
+    ///
+    /// ```jet
+    /// app().streaming().facts_json().contains("stream") // => true
+    /// ```
+    #Recorded
     streaming: fn(self) -> App { app_mode(self, "stream") }
 
+    /// Selects island hydration mode for this app.
+    ///
+    /// ```jet
+    /// app().island().facts_json().contains("island") // => true
+    /// ```
+    #Recorded
     island: fn(self) -> App { app_mode(self, "island") }
 
+    /// Enables development hydration diagnostics overlay for this app.
+    ///
+    /// ```jet
+    /// app().hydration_dev().facts_json().contains("dev-overlay") // => true
+    /// ```
+    #Recorded
     hydration_dev: fn(self) -> App {
         ^guard: self.__state.guard_edit()
         guard.value.hydration = "dev-overlay"
         self.copy()
     }
 
+    /// Keeps server-rendered markup on hydration mismatch in release builds.
+    ///
+    /// ```jet
+    /// app().hydration_release().facts_json().contains("release-keep-server") // => true
+    /// ```
+    #Recorded
     hydration_release: fn(self) -> App {
         ^guard: self.__state.guard_edit()
         guard.value.hydration = "release-keep-server"
         self.copy()
     }
 
+    /// Adds a named security policy preset to this app.
+    ///
+    /// ```jet
+    /// app().security("strict").facts_json().contains("strict") // => true
+    /// ```
+    #Recorded
     security: fn(self, policy: String) -> App {
         ^guard: self.__state.guard_edit()
         guard.value.security.push(policy.copy())
         self.copy()
     }
 
-    // The first assets root answers GET `/assets/*`, each file under its own
-    // name and its hashed name (immutable); pages link the hashed name.
+    /// Mounts the assets folder `path` under `/assets/*` with hashed immutable names.
+    ///
+    /// ```jet
+    /// app().assets("Public").facts_json().contains("Public") // => true
+    /// ```
+    #Recorded
     assets: fn(self, path: String, at: SourceLocation{#caller}) -> App {
         ^guard: self.__state.guard_edit()
         if guard.value.assets.len() == 0 {
@@ -691,37 +1021,69 @@ App: struct {
         self.copy()
     }
 
+    /// Records a named bundle split boundary on this app.
+    ///
+    /// ```jet
+    /// app().split("admin").facts_json().contains("admin") // => true
+    /// ```
+    #Recorded
     split: fn(self, name: String) -> App {
         ^guard: self.__state.guard_edit()
         guard.value.split.push(name.copy())
         self.copy()
     }
 
+    /// Alias for `split`: records a named bundle split boundary on this app.
+    ///
+    /// ```jet
+    /// app().code_split("admin").facts_json().contains("admin") // => true
+    /// ```
+    #Recorded
     code_split: fn(self, name: String) -> App { self.split(name) }
 
+    /// Adds a named HTTP cache policy preset to this app.
+    ///
+    /// ```jet
+    /// app().cache("public").facts_json().contains("public") // => true
+    /// ```
+    #Recorded
     cache: fn(self, policy: String) -> App {
         ^guard: self.__state.guard_edit()
         guard.value.cache.push(policy.copy())
         self.copy()
     }
 
+    /// Adds a named accessibility policy preset to this app.
+    ///
+    /// ```jet
+    /// app().a11y("strict").facts_json().contains("strict") // => true
+    /// ```
+    #Recorded
     a11y: fn(self, policy: String) -> App {
         ^guard: self.__state.guard_edit()
         guard.value.a11y.push(policy.copy())
         self.copy()
     }
 
+    /// Adds a deployment adapter target `name` to this app.
+    ///
+    /// ```jet
+    /// app().adapter("node").facts_json().contains("node") // => true
+    /// ```
+    #Recorded
     adapter: fn(self, name: String) -> App {
         ^guard: self.__state.guard_edit()
         guard.value.adapters.push(name.copy())
         self.copy()
     }
 
-    // How `web.image` variants are made. `formats` lists the formats each
-    // source gets variants in (the default, none, is the source's own),
-    // `widths` the widths below a source's own, `quality` the JPEG quality
-    // on libjpeg's 1..100 scale, and `enabled: false` serves each original
-    // alone. An option left out keeps its setting.
+    /// Configures how `web.image` generates responsive image variants for this app.
+    ///
+    /// ```jet
+    /// a: app().images(widths: Val([Int]{320, 640}), quality: Val(80))
+    /// a.facts_json().len() > 0 // => true
+    /// ```
+    #Recorded
     images: fn(self, *, formats: [ImageFormat]?{None}, widths: [Int]?{None}, quality: Int?{None}, enabled: Bool?{None}) -> App {
         ^guard: self.__state.guard_edit()
         if formats == .Val(chosen) {
@@ -755,12 +1117,13 @@ App: struct {
         self.copy()
     }
 
-    // Client navigation over the page rows of the one route table and the
-    // app graph's screens: GET `path` picks the row, as it does on the
-    // server. `navigate` starts the navigation and its preload: the page
-    // row's pending boundary shows until the navigation settles, and a row
-    // whose loader preloads (`loader(handler, loader, true)`) loads its data
-    // now. A navigation still in flight is dropped.
+    /// Starts a client navigation to `path` over this app's route table.
+    ///
+    /// ```jet
+    /// a: app()
+    /// a.navigate("/about")
+    /// a.navigating() // => /about
+    /// ```
     navigate: fn(self, path: String) -[Net, FS.Read, State]> {
         app_screen_routes(self)
         pick: http_server.mux_pick(app_table(self), web_http.__request("GET", path))
@@ -776,17 +1139,16 @@ App: struct {
                 shown = app_response_text(app_boundary(app_table(self), 200, row.pending, "Loading", "", call))
             }
         }
-        ^guard: self.__state.guard_edit()
+        guard: self.__state.guard_edit()
         settled: guard.value.navigation.settled.copy()
-        guard.value.navigation = AppNavigation{path: path.copy(), request: Val(pick.request), route: route, screen: screen, loaded: loaded, shown: shown, settled: settled}
+        guard.value.navigation = AppNavigation{path: path.copy(), request: Val(pick.request.copy()), route: route, screen: screen, loaded: loaded, shown: shown, settled: settled}
     }
 
-    // Settles the navigation in flight as the server answers its page: the
-    // page row's loader (unless its preload already ran it), then its page,
-    // or the row's error boundary when either fails; a screen's page; the
-    // not-found boundary when nothing a client navigates to matches. Gives
-    // the status of the page that shows now, or 0 when no navigation is in
-    // flight.
+    /// Settles the navigation in flight and returns its HTTP status, or `0` if none is active.
+    ///
+    /// ```jet
+    /// app().settle() // => 0
+    /// ```
     settle: fn(self) -[Net, FS.Read, State]> Int {
         moving: app_navigation(self)
         request: moving.request ?? return 0
@@ -797,9 +1159,13 @@ App: struct {
         answered.status
     }
 
-    // Aborts the navigation in flight and cancels its preload: the data it
-    // loaded is dropped, its page never shows, and the page of the last
-    // settled navigation shows again. False when none is in flight.
+    /// Aborts the navigation in flight and restores the previously settled document.
+    ///
+    /// ```jet
+    /// a: app()
+    /// a.navigate("/about")
+    /// a.abort() // => true
+    /// ```
     abort: fn(self) -> Bool {
         ^guard: self.__state.guard_edit()
         if guard.value.navigation.path == "" { return false }
@@ -808,33 +1174,62 @@ App: struct {
         true
     }
 
-    // The path of the navigation in flight, "" when none.
+    /// Returns the path of the navigation currently in flight, or `""` when idle.
+    ///
+    /// ```jet
+    /// app().navigating() == "" // => true
+    /// ```
     navigating: fn(self) -> String { app_navigation(self).path }
 
-    // The document the client shows: the page of the last settled
-    // navigation, or the pending boundary of the one in flight.
+    /// Returns the currently displayed HTML document for this app's client navigation state.
+    ///
+    /// ```jet
+    /// app().shown() == "" // => true
+    /// ```
     shown: fn(self) -> String { app_navigation(self).shown }
 
+    /// Renders this app's declared routes, mode, policies, and mounts as JSON.
+    ///
+    /// ```jet
+    /// app().facts_json().contains("\"mode\":\"csr\"") // => true
+    /// ```
     facts_json: fn(self) -> String { app_facts_json(self) }
 
-    // Serve on 127.0.0.1 until the process stops, on the port __app_port
-    // chooses: `JET_APP_PORT`, else `port`, else 8080. One ready line names
-    // the address once the socket listens. A port it can't listen on stops
-    // the program at `at`, the call that served (app_stop).
+    /// Serves this app on `127.0.0.1` until the process stops, using `JET_APP_PORT`, `port`, or `8080`.
+    ///
+    /// ```jet
+    /// start: fn(a: App) -[Env, IO, Net, FS.Read, Time, Rand, State]> {
+    ///     a.serve(Val(8080))
+    /// }
+    /// _f: start
+    /// true // => true
+    /// ```
     serve: fn(self, port: Int?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS.Read, Time, Rand, State]> {
         app_serve(self, __app_port(port, at), at)
     }
 
+    /// Serves this app on `127.0.0.1` on the explicit `port` until the process stops.
+    ///
+    /// ```jet
+    /// start: fn(a: App) -[Env, IO, Net, FS.Read, Time, Rand, State]> {
+    ///     a.serve_on(8080)
+    /// }
+    /// _f: start
+    /// true // => true
+    /// ```
     serve_on: fn(self, port: Int, at: SourceLocation{#caller}) -[Env, IO, Net, FS.Read, Time, Rand, State]> {
         app_serve(self, __app_port(Val(port), at), at)
     }
 
-    // A server over the table on `address`; the labeled `tls:` option
-    // serves HTTPS and `deadline:` bounds each connection's reads and writes.
-    // A failed bind is the caller's error to handle. It reads files because
-    // it adds the rows of the app's endpoints, webhooks and mounts and of the
-    // app graph's screens, whose handlers may read files when they answer.
-    // It sets up the push services the graph names (`app_push_route`).
+    /// Binds an `HTTPServer` serving this app's routes on `address`.
+    ///
+    /// ```jet
+    /// start: fn(a: App) -[Net, FS.Read, State]> HTTPServer HTTPError! {
+    ///     a.bind("127.0.0.1:0")!
+    /// }
+    /// _f: start
+    /// true // => true
+    /// ```
     bind: fn(self, address: String, *, tls: HTTPServerTLS?{None}, deadline: Duration?{None}) -[Net, FS.Read, State]> HTTPServer HTTPError! {
         app_request_route(self)
         app_image_route(self)
@@ -847,8 +1242,15 @@ App: struct {
         http_server.server_bind(address, app_table(self), tls, deadline)!
     }
 
-    // Answer the one connection `listener` accepts next. The first call
-    // sets up the push services the graph names, as `bind` does.
+    /// Accepts and answers the next single HTTP connection arriving on `listener`.
+    ///
+    /// ```jet
+    /// one: fn(a: App, listener: TCPListener) -[Net, FS.Read, Time, State]> HTTPError! {
+    ///     a.serve_once(listener)!
+    /// }
+    /// _f: one
+    /// true // => true
+    /// ```
     serve_once: fn(self, listener: TCPListener) -[Net, FS.Read, Time, State]> HTTPError! {
         app_request_route(self)
         app_image_route(self)
@@ -862,9 +1264,13 @@ App: struct {
     }
 }
 
-// A new app. Each time the handler of a request its routes upgraded to a
-// WebSocket returns, app hears the live hub's leave signal
-// (`app.__live_left_settle`), so a closed connection's presence ends then.
+/// Creates a fresh web `App` with an empty route table and default CSR configuration.
+///
+/// ```jet
+/// a: app()
+/// a.navigating() == "" // => true
+/// ```
+#Recorded
 app: fn() -> App {
     table: http_server.mux_new()
     http_server.__on_upgraded(table, fn() { calls.__live_left_settle() })
@@ -907,13 +1313,15 @@ app: fn() -> App {
 // point: each run is the request itself, continued. The name is plural
 // because no local may reuse a module binding's name, and this file's
 // handlers each name their parameter `request`.
-requests: core.event.decision_point<HTTPRequest, HTTPResponse>(HookPolicy.FirstCancelElseTransform)
+requests: core.events.decision_point<HTTPRequest, HTTPResponse>(HookPolicy.FirstCancelElseTransform)
 
-// `web.under(prefix, handler)`: `handler`, heard only for a request whose path
-// is `prefix` or below it, segment by segment: "/admin" holds "/admin" and
-// "/admin/users", not "/administrator", and "/" holds every path. Any other
-// request continues unchanged:
-// `web.requests.on(scope, web.under("/admin", require_login))`.
+/// Scopes a request decision `handler` to requests whose path is `prefix` or a child segment of it.
+///
+/// ```jet
+/// guard: under("/admin", fn(_r: HTTPRequest) { HookDecision.Cancel })
+/// passed: if guard(web_http.__request("GET", "/public")) == { .Continue(_) -> true, .Transform(_) | .Cancel | .Fail(_) -> false }
+/// passed // => true
+/// ```
 under: fn(prefix: String, handler: ^^fn(HTTPRequest) -> HookDecision<HTTPRequest, HTTPResponse>) -[]> (fn(HTTPRequest) -> HookDecision<HTTPRequest, HTTPResponse>) {
     root: app_trim_slashes(if prefix.starts_with("/") { prefix } else { "/{prefix}" })
     fn(asked: HTTPRequest) { if app_path_under(asked.path, root) { handler(asked) } else { HookDecision.Continue } }
@@ -958,21 +1366,30 @@ priv app_request_answer: fn(next: HTTPHandler, asked: ^^HTTPRequest) -[Net, FS.R
     }
 }
 
-// `web.serve<Settings>(prefix:, build:)`: decode the typed settings record
-// from the environment (`prefix:` names its variables, `APP_PORT` for field
-// `port` under "APP_", the project `.env` under them), then serve the app
-// `build` makes from it as `App.serve(port)` does. Settings that do not decode,
-// or a `build` that fails, stop the program before any socket binds
-// (app_settings, app_build_failure); a stop names `at`, the serving call.
+/// Decodes typed `Settings` from environment variables prefixed with `prefix`, builds the app, and serves it.
+///
+/// ```jet
+/// run_app: fn(build: fn(String) -[]> App Err!) -[Env, IO, Net, FS, Exec, Time, Rand, State]> {
+///     serve<String>(prefix: "APP_", build: build)
+/// }
+/// _f: run_app
+/// true // => true
+/// ```
 serve: fn<Settings: Decode>(*, prefix: String, build: fn(Settings) -> App Err!, port: Int?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS, Exec, Time, Rand, State]> {
     settings: app_settings<Settings>(prefix, at)
     built_app: build(settings) !! core.process.fail(C_APP_SETTINGS_EXIT, app_build_failure("{err:Debug}"))
     app_serve(built_app, __app_port(port, at), at)
 }
 
-// `web.bind<Settings>(address, prefix:, build:)`: `serve`'s settings step,
-// then `App.bind` of the app `build` makes on `address`, with the trace
-// export `serve` starts (`app_trace_start`).
+/// Decodes typed `Settings` from environment variables prefixed with `prefix`, builds the app, and binds it on `address`.
+///
+/// ```jet
+/// bind_app: fn(build: fn(String) -[]> App Err!) -[Env, IO, Net, FS, Exec, Time, Rand, State]> HTTPServer HTTPError! {
+///     bind<String>("127.0.0.1:0", prefix: "APP_", build: build)!
+/// }
+/// _f: bind_app
+/// true // => true
+/// ```
 bind: fn<Settings: Decode>(address: String, *, prefix: String, build: fn(Settings) -> App Err!, tls: HTTPServerTLS?{None}, deadline: Duration?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS, Exec, Time, Rand, State]> HTTPServer HTTPError! {
     settings: app_settings<Settings>(prefix, at)
     built_app: build(settings) !! core.process.fail(C_APP_SETTINGS_EXIT, app_build_failure("{err:Debug}"))
@@ -1249,7 +1666,8 @@ priv app_dev_layer: fn(next: HTTPHandler) -> HTTPHandler {
 priv app_dev_page: fn(next: HTTPHandler, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError! {
     ^answered: next.handle(request) !! return Err(err)
     kind: answered.header("content-type") ?? return Ok(answered)
-    if !kind.starts_with("text/html") { return Ok(answered) }
+    media: core.net.mime.parse(kind) !! return Ok(answered)
+    if media.essence() != "text/html" { return Ok(answered) }
     // A response built in the program holds its body, so reading it takes
     // nothing from the page it is spliced back into.
     document: answered.body.text(1073741824) !! return Ok(answered)
@@ -1444,6 +1862,80 @@ priv AppSessionRefresh: struct {
     refresh: String,
 }
 
+priv app_dyn_req_text: fn(fields: [{key: String, value: Dyn}], name: String) -> String? {
+    loop field in fields {
+        if field.key != name { skip }
+        if field.value == .Text(s) { return Val(s.copy()) }
+        return None
+    }
+    None
+}
+
+priv app_dyn_req_int: fn(fields: [{key: String, value: Dyn}], name: String) -> Int? {
+    loop field in fields {
+        if field.key != name { skip }
+        if field.value == {
+            .Int(n) -> return Val(n)
+            .Number(s) -> {
+                if Int.parse(s) == .Ok(n) { return Val(n) }
+                return None
+            }
+            .Null | .Bool(_) | .Float(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return None
+        }
+    }
+    None
+}
+
+priv app_decode_sign_in: fn(request: HTTPRequest) -> AppSessionSignIn? {
+    text: request.text() !! return None
+    tree: live_json.parse(text) !! return None
+    if tree == .Object(fields) {
+        account: app_dyn_req_text(fields, "account") ?? return None
+        password: app_dyn_req_text(fields, "password") ?? return None
+        device: app_dyn_req_text(fields, "device") ?? return None
+        return Val(AppSessionSignIn{account: account, password: password, device: device})
+    }
+    None
+}
+
+priv app_decode_refresh: fn(request: HTTPRequest) -> AppSessionRefresh? {
+    text: request.text() !! return None
+    tree: live_json.parse(text) !! return None
+    if tree == .Object(fields) {
+        refresh: app_dyn_req_text(fields, "refresh") ?? return None
+        return Val(AppSessionRefresh{refresh: refresh})
+    }
+    None
+}
+
+priv app_decode_push_device: fn(request: HTTPRequest) -> AppPushDevice? {
+    text: request.text() !! return None
+    tree: live_json.parse(text) !! return None
+    if tree == .Object(fields) {
+        service: app_dyn_req_text(fields, "service") ?? return None
+        token: app_dyn_req_text(fields, "token") ?? return None
+        ^key: String?{None}
+        ^auth_key: String?{None}
+        loop field in fields {
+            if field.key == "key" {
+                if field.value == {
+                    .Null -> {}
+                    .Text(s) -> { key = Val(s.copy()) }
+                    .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return None
+                }
+            } else if field.key == "auth" {
+                if field.value == {
+                    .Null -> {}
+                    .Text(s) -> { auth_key = Val(s.copy()) }
+                    .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return None
+                }
+            }
+        }
+        return Val(AppPushDevice{service: service, token: token, key: key, auth: auth_key})
+    }
+    None
+}
+
 // Signs a device in with the tokens the graph's `.sessions` give
 // (`auth.tokens_login`): 200 with the tokens (`app_session_tokens`), 401
 // when core.auth refuses the account, its credential or the device's name,
@@ -1452,7 +1944,7 @@ priv app_session_sign_in: fn(request: HTTPRequest) -[Net, State]> HTTPResponse {
     if calls.sessions.access_ms() == None {
         return app_json(404, app_error_json("this app signs no native app in"))
     }
-    body: request.json<AppSessionSignIn>() !! return app_json(400, app_error_json("a sign-in is a JSON object of account, password and device"))
+    body: app_decode_sign_in(request) ?? return app_json(400, app_error_json("a sign-in is a JSON object of account, password and device"))
     now: request.__received * 1000
     tokens: calls.sessions.sign_in(body.account, body.password, body.device, now) !! return app_json(401, app_error_json("the sign-in is refused"))
     app_session_tokens(tokens, now)
@@ -1466,7 +1958,7 @@ priv app_session_refresh: fn(request: HTTPRequest) -[Net, State]> HTTPResponse {
     if calls.sessions.access_ms() == None {
         return app_json(404, app_error_json("this app signs no native app in"))
     }
-    body: request.json<AppSessionRefresh>() !! return app_json(400, app_error_json("a refresh is a JSON object of the refresh token"))
+    body: app_decode_refresh(request) ?? return app_json(400, app_error_json("a refresh is a JSON object of the refresh token"))
     now: request.__received * 1000
     tokens: calls.sessions.refresh(body.refresh, now) !! return app_json(401, app_error_json("the refresh token expired or was revoked"))
     app_session_tokens(tokens, now)
@@ -1475,7 +1967,7 @@ priv app_session_refresh: fn(request: HTTPRequest) -[Net, State]> HTTPResponse {
 // `tokens` as a native app reads them: `{"access", "refresh",
 // "expires_in_ms"}`, the access token's lifetime from `now`.
 priv app_session_tokens: fn(tokens: auth.Tokens, now: Int) -> HTTPResponse {
-    app_json(200, "{{\"access\":{app_json_string(tokens.access)},\"refresh\":{app_json_string(tokens.refresh)},\"expires_in_ms\":{tokens.access_expires_at - now}}}")
+    app_json(200, "{{\"access\":{live_json.stringify(tokens.access)},\"refresh\":{live_json.stringify(tokens.refresh)},\"expires_in_ms\":{tokens.access_expires_at - now}}}")
 }
 
 // Registers GET `/sitemap.xml` (app_sitemap_response) when the app graph
@@ -1538,9 +2030,9 @@ priv app_screen_response: fn(web_app: App, screen: calls.AppScreen, request: HTT
     }
     cut: request.path.partition("?")
     if cut.sep != "" && screen.query.len() > 0 {
-        query: web_http.query_decode_strict(cut.tail) !! return app_not_found_response(web_app, request)
+        query_value: web_http.query_decode_strict(cut.tail) !! return app_not_found_response(web_app, request)
         loop name in screen.query {
-            if web_http.query_get(query, name) == .Val(value) { fields[name] = value }
+            if web_http.query_get(query_value, name) == .Val(value) { fields[name] = value }
         }
     }
     account: app_session_account(request)
@@ -1788,12 +2280,12 @@ priv install_icon_side: fn(side: Int, box: Int, longest: Int) -> Int {
 priv app_manifest_response: fn(request: HTTPRequest) -[FS.Read, State.Read]> HTTPResponse {
     install: calls.App.__graph().__install() ?? return http_server.response_body(404, core.http.body_text(""), core.http.headers())
     data: core.files.read_bytes(install.icon) !! return http_server.response_body(404, core.http.body_text(""), core.http.headers())
-    color: app_json_string(install_color(install.color).to_hex())
-    name: app_json_string(install.name)
+    color: live_json.stringify(install_color(install.color).to_hex())
+    name: live_json.stringify(install.name)
     ^icons: [String]{}
     loop icon in install_icons(install, data) {
         purpose: if icon.fill == None { "" } else { ",\"purpose\":\"maskable\"" }
-        icons.push("{{\"src\":{app_json_string(icon.path)},\"sizes\":\"{icon.size}x{icon.size}\",\"type\":\"image/png\"{purpose}}}")
+        icons.push("{{\"src\":{live_json.stringify(icon.path)},\"sizes\":\"{icon.size}x{icon.size}\",\"type\":\"image/png\"{purpose}}}")
     }
     document: "{{\"name\":{name},\"short_name\":{name},\"start_url\":\"/\",\"scope\":\"/\",\"display\":\"standalone\",\"theme_color\":{color},\"background_color\":{color},\"icons\":[{icons.join(",")}]}}"
     typed: core.http.headers_set(core.http.headers(), "content-type", "application/manifest+json")
@@ -1824,7 +2316,7 @@ priv app_worker_script: fn(web_app: App) -[FS.Read, State.Read]> String {
     ^shell: [String]{"/", C_APP_MANIFEST}
     if calls.App.__graph().__install() == .Val(install) {
         if core.files.read_bytes(install.icon) == .Ok(data) {
-            loop icon in install_icons(install, data) { shell.push(icon.path) }
+            loop icon in install_icons(install, data) { shell.push(icon.path.copy()) }
         }
     }
     ^assets: [String]{}
@@ -1841,7 +2333,7 @@ priv app_worker_script: fn(web_app: App) -[FS.Read, State.Read]> String {
     loop path in calls.App.__graph().__queued_apis() {
         queued.push(if path.ends_with("/") { path.copy() } else { "{path}/" })
     }
-    lists: "const SHELL = {app_json_list(shell)};\nconst ASSETS = {app_json_list(assets)};\nconst QUEUED = {app_json_list(queued)};\n"
+    lists: "const SHELL = {live_json.stringify(shell)};\nconst ASSETS = {live_json.stringify(assets)};\nconst QUEUED = {live_json.stringify(queued)};\n"
     "const CACHE = \"jet-shell-{crypto.sha256(lists).hex().slice(0, 16)}\";\n{lists}{C_APP_WORKER_BODY}"
 }
 
@@ -2055,11 +2547,62 @@ priv crawl_test_open: fn(_graph: calls.App, _fields: [String:String]) -> UINode?
 priv ScreenTestBoard: struct {
     board: String,
     tab: String,
+
+    impl Encode {
+        encode: fn(self) -> Dyn {
+            Dyn.Object([ {key: String, value: Dyn} ]{
+                {key: "board", value: Dyn.Text(self.board.copy())},
+                {key: "tab", value: Dyn.Text(self.tab.copy())},
+            })
+        }
+    }
+
+    impl Decode {
+        decode: fn(tree: Dyn) -> ScreenTestBoard [FieldError]! {
+            if tree == .Object(entries) {
+                ^board: ""
+                ^tab: ""
+                loop entry in entries {
+                    if entry.key == "board" {
+                        if entry.value == .Text(v) { board = v.copy() }
+                    }
+                    if entry.key == "tab" {
+                        if entry.value == .Text(v) { tab = v.copy() }
+                    }
+                }
+                return Ok(ScreenTestBoard{board: board, tab: tab})
+            }
+            Err([FieldError]{FieldError{path: "", reason: "expected ScreenTestBoard"}})
+        }
+    }
 }
 
 #Codable
 priv ScreenTestInbox: struct {
     box: String,
+
+    impl Encode {
+        encode: fn(self) -> Dyn {
+            Dyn.Object([ {key: String, value: Dyn} ]{
+                {key: "box", value: Dyn.Text(self.box.copy())},
+            })
+        }
+    }
+
+    impl Decode {
+        decode: fn(tree: Dyn) -> ScreenTestInbox [FieldError]! {
+            if tree == .Object(entries) {
+                ^box: ""
+                loop entry in entries {
+                    if entry.key == "box" {
+                        if entry.value == .Text(v) { box = v.copy() }
+                    }
+                }
+                return Ok(ScreenTestInbox{box: box})
+            }
+            Err([FieldError]{FieldError{path: "", reason: "expected ScreenTestInbox"}})
+        }
+    }
 }
 
 // The board screen's opener, as the compiler lowers `.screen`: its view
@@ -2096,7 +2639,8 @@ priv screen_test_inbox_open: fn(graph: calls.App, fields: [String:String]) -> UI
     auth.register_user("web-screen-ben", "ben's hash") !! panic("ben registers: {err:Debug}")
     now: core.time.now_utc().to_timestamp()
     session: auth.password_login("web-screen-ben", "ben's hash", now * 1000, 60000) !! panic("ben signs in: {err:Debug}")
-    fields: web_http.headers_set(web_http.headers(), "authorization", "Bearer {auth.session_id(session)}")
+    bearer: web_http.HeaderValue.parse("Bearer {auth.session_id(session)}") !! panic("the session id is no header value: {err:Debug}")
+    fields: web_http.headers_set(web_http.headers(), "authorization", bearer)
     ^request: web_http.server_request("GET", "/mail/mine", web_http.body_text(""), fields)
     request.__received = now
     opened: http_server.__dispatch(table, request)
@@ -2165,15 +2709,15 @@ priv C_APP_PUSH_TOKEN_MAX: 4096
 // 400 for a body that names no device and 503 when no store takes it.
 priv app_push_register: fn(request: HTTPRequest) -[Net, State]> HTTPResponse {
     account: app_session_account(request) ?? return app_json(401, app_error_json("`{C_APP_PUSH_DEVICES}` needs a signed-in caller"))
-    body: request.json<AppPushDevice>() !! return app_json(400, app_error_json("the device's registration is no JSON object of service, token, key and auth"))
+    body: app_decode_push_device(request) ?? return app_json(400, app_error_json("the device's registration is no JSON object of service, token, key and auth"))
     if body.service != "apns" && body.service != "fcm" && body.service != "web" {
         return app_json(400, app_error_json("a device's service is apns, fcm or web"))
     }
     if body.token == "" || body.token.len() > C_APP_PUSH_TOKEN_MAX {
         return app_json(400, app_error_json("a device's token is 1 to {C_APP_PUSH_TOKEN_MAX} bytes"))
     }
-    key: body.key ?? ""
-    auth_key: body.auth ?? ""
+    key: body.key.copy() ?? ""
+    auth_key: body.auth.copy() ?? ""
     endpoint: body.token.starts_with("https://") || body.token.starts_with("http://")
     if body.service == "web" && (!endpoint || key == "" || auth_key == "") {
         return app_json(400, app_error_json("a Web Push device's token is its endpoint URL, with its key and auth"))
@@ -2226,9 +2770,6 @@ priv C_IMAGE_PREFIX: "/a/"
 // The placeholder `web.image` writes, up to its source.
 priv C_IMAGE_MARK: "<img data-jet-image src=\""
 
-// A year, never revalidated: an image URL names its bytes.
-priv C_IMAGE_CACHE: "public, max-age=31536000, immutable"
-
 // The decoder and encoder budgets for an image source.
 priv C_IMAGE_LIMITS: Limits{max_input_bytes: 268435456, max_pixels: 40000000, max_output_bytes: 268435456}
 
@@ -2273,9 +2814,14 @@ priv default_image_settings: fn() -> ImageSettings {
     ImageSettings{formats: [ImageFormat]{}, widths: [Int]{640, 1280, 1920}, quality: C_IMAGE_QUALITY, enabled: true}
 }
 
-// An image on a page: `src` names a PNG or JPEG file, `alt` its text. Inside
-// an app page it becomes a `<picture>` of the source's variants, with the
-// original as the fallback `<img>`.
+/// Emits an image placeholder tag for `src` with alternative text `alt`.
+///
+/// ```jet
+/// tag: image("hero.png", alt: "Hero")
+/// tag.contains("hero.png") // => true
+/// tag.contains("Hero") // => true
+/// ```
+#Recorded
 image: fn(src: String, *, alt: String) -> String {
     "{C_IMAGE_MARK}{app_html_attr(src)}\" alt=\"{app_html_attr(alt)}\">"
 }
@@ -2350,7 +2896,7 @@ priv image_node: fn(source: String, data: [U8], settings: ImageSettings) -> Imag
         }
     }
     path: "{stem}.{digest.slice(0, 16)}.{image_extension(info.format)}"
-    Ok(ImageNode{source: "{source}", digest: digest, width: info.width, height: info.height, format: info.format, path: path, variants: variants})
+    Ok(ImageNode{source: "{source}", digest: digest, width: info.width, height: info.height, format: info.format.copy(), path: path, variants: variants})
 }
 
 // The bytes of `variant` of the source `data`: decoded, scaled by area
@@ -2419,7 +2965,7 @@ priv app_images: fn(web_app: App, body: String) -[FS.Read, State.Replace]> Image
         }
         placed: app_image(web_app, image_unescape(parts[0]), image_unescape(parts[2]))
         if placed.failure != "" { return placed }
-        out.push(placed.body)
+        out.push(placed.body.copy())
         ^rest: [String]{}
         loop (at, part) in parts {
             if at >= 3 { rest.push("{part}") }
@@ -2514,8 +3060,9 @@ priv app_image_cached: fn(web_app: App, path: String) -> HTTPResponse? {
 }
 
 priv image_response: fn(bytes: [U8], format: ImageFormat) -> HTTPResponse {
-    typed: web_http.headers_set(web_http.headers(), "content-type", image_mime(format))
-    fields: web_http.headers_set(typed, "cache-control", C_IMAGE_CACHE)
+    typed: web_http.headers_set(web_http.headers(), "content-type", app_built_value(image_mime(format)))
+    // A year, never revalidated: an image URL names its bytes.
+    fields: web_http.headers_set(typed, "cache-control", "public, max-age=31536000, immutable")
     http_server.response_body(200, web_http.body_bytes(bytes), fields)
 }
 
@@ -2654,7 +3201,7 @@ priv app_mount_response: fn(table: HTTPMux, handler: AppHandler, request: HTTPRe
 // by the call's JSON array of arguments (`app_kept_reply`).
 priv AppRemote: struct {
     path: String,
-    answer: fn(RemoteArgs) -[Net, FS.Read]> String [FieldError]!,
+    answer: fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!,
     limit: AppRemoteLimit,
     reply: String,
     kept: Shared<[String:AppKeptReply]>,
@@ -2804,7 +3351,7 @@ priv app_remote_limited: fn(limit: AppRemoteLimit, who: String) -> Int? {
 priv app_limited: fn(wait_ns: Int) -> HTTPResponse {
     seconds: (wait_ns + 999999999) /% 1000000000
     refused: app_json(429, app_error_json("too many calls: retry after {seconds} s"))
-    refused.__with_header("retry-after", "{seconds}")
+    refused.__with_header("retry-after", web_http.HeaderValue.number(seconds))
 }
 
 // A call of an endpoint method: 200 with its reply (`app_remote_reply`), or
@@ -2879,7 +3426,7 @@ priv app_remote_call: fn(endpoint: AppRemote, request: HTTPRequest, query: Strin
     ran: last.copy()
     answering: policy.copy()
     answered: app_transacted(None, asked, fn() {
-        reply: endpoint.answer(RemoteArgs{tree: tree.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
+        reply: app_remote_run(endpoint.answer, RemoteArgs{tree: tree.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
         if calls.transactions.current() == .Val(call) { calls.transactions.answer(call, reply) }
         ^guard: ran.guard_edit()
         guard.value = [String]{reply.copy()}
@@ -2909,16 +3456,16 @@ priv app_remote_reply: fn(policy: calls.CachePolicy?, request: HTTPRequest, repl
     kept: policy.copy() ?? return answered
     if kept == .Public(max_age) && !app_reply_failed(reply) {
         etag: "\"{http_server.static_hash(reply.bytes())}\""
-        ^fields: core.http.headers_set(core.http.headers(), "etag", etag)
-        fields = core.http.headers_set(fields, "cache-control", "public, max-age={max_age.ns /% 1000000000}")
+        ^fields: core.http.headers_set(core.http.headers(), "etag", app_built_value(etag))
+        fields = core.http.headers_set(fields, "cache-control", app_built_value("public, max-age={max_age.ns /% 1000000000}"))
         if age_ns == .Val(elapsed) {
-            fields = core.http.headers_set(fields, "age", "{elapsed /% 1000000000}")
+            fields = core.http.headers_set(fields, "age", web_http.HeaderValue.number(elapsed /% 1000000000))
         }
         if request.method == "GET" && http_server.etag_matches(request.header("if-none-match") ?? "", etag) {
             return http_server.response_body(304, core.http.body_empty(), fields)
         }
         ^cached: answered
-        loop field in fields.fields { cached = cached.__with_header(field.name, field.value) }
+        loop field in fields.fields { cached.headers.fields.push(field.copy()) }
         return cached
     }
     answered.__with_header("cache-control", "private, no-store")
@@ -2981,7 +3528,7 @@ priv app_uploads_clean: fn(uploads: [Shared<AppUploadEndpoint>]) -[Net, FS.Read]
         return
     }
     held: uploads[0].guard_read()
-    _: held.value.upload.files(calls.FileJob{step: .Clean}) !! return
+    _: app_upload_files_run(held.value.upload.files, calls.FileJob{step: .Clean}) !! return
 }
 
 // The most bytes the body of a call of `upload` may hold: its service's
@@ -3034,7 +3581,7 @@ priv app_upload_checked: fn(endpoint: AppUploadEndpoint, request: HTTPRequest) -
     args: app_upload_query(request, "args", "[]") !! return app_upload_refused(app_json(422, app_invalid_json(err)))
     tree: live_json.parse(args) !! return app_upload_refused(app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err:Debug}"}})))
     checked: app_transacted(None, None, fn() {
-        reply: endpoint.upload.check(RemoteArgs{tree: tree.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
+        reply: app_remote_run(endpoint.upload.check, RemoteArgs{tree: tree.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
         {response: app_json(if app_reply_failed(reply) { 403 } else { 200 }, reply), commit: false}
     })
     if checked.status != 200 { return app_upload_refused(checked) }
@@ -3080,7 +3627,7 @@ priv app_upload_call: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: H
         _: table.respond_error(request, 500, HTTPError.Internal{incident_id: "the upload was not staged"})
         return app_json(500, app_error_json("An internal error occurred."))
     }
-    claimed: endpoint.upload.files(calls.FileJob{step: .Claim(staged)}) !! {
+    claimed: app_upload_files_run(endpoint.upload.files, calls.FileJob{step: .Claim(staged)}) !! {
         _: table.respond_error(request, 500, HTTPError.Internal{incident_id: "the upload can't be staged: {err:Debug}"})
         return app_json(500, app_error_json("An internal error occurred."))
     }
@@ -3090,7 +3637,7 @@ priv app_upload_call: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: H
     }
     last: Shared{""}
     answered: app_upload_run(table, endpoint, request, claimed.bytes, last.copy())
-    finished: endpoint.upload.files(calls.FileJob{step: .Finish}) !! return answered
+    finished: app_upload_files_run(endpoint.upload.files, calls.FileJob{step: .Finish}) !! return answered
     reply: last.guard_read()
     if finished.status == 415 && app_reply_failed(reply.value) { return app_json(415, reply.value) }
     answered
@@ -3111,7 +3658,7 @@ priv app_upload_run: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: HT
     if at > items.len() {
         return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call has {items.len()} arguments besides its upload, short of {at}"}}))
     }
-    file: live_json.parse("{{\"name\":{app_json_string(name)},\"bytes\":{bytes}}}") !! {
+    file: live_json.parse("{{\"name\":{live_json.stringify(name)},\"bytes\":{bytes}}}") !! {
         _: table.respond_error(request, 500, HTTPError.Internal{incident_id: "the upload can't be described: {err:Debug}"})
         return app_json(500, app_error_json("An internal error occurred."))
     }
@@ -3124,7 +3671,7 @@ priv app_upload_run: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: HT
     tree: Dyn.Array(spliced)
     ran: last.copy()
     app_transacted(None, None, fn() {
-        reply: endpoint.remote.answer(RemoteArgs{tree: tree.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
+        reply: app_remote_run(endpoint.remote.answer, RemoteArgs{tree: tree.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
         if calls.transactions.current() == .Val(call) { calls.transactions.answer(call, reply) }
         ^kept: ran.guard_edit()
         kept.value = reply.copy()
@@ -3152,9 +3699,9 @@ priv app_upload_spool: fn(held: Shared<AppUploadEndpoint>) -> HTTPSpool {
 // went through (only `Open` gives one), else None.
 priv app_upload_step: fn(held: Shared<AppUploadEndpoint>, job: calls.FileJob) -[Net, FS.Read]> String? {
     entry: held.guard_read()
-    done: entry.value.upload.files(job) !! return None
+    done: app_upload_files_run(entry.value.upload.files, job) !! return None
     if done.status != 200 { return None }
-    Val(done.staged)
+    Val(done.staged.copy())
 }
 
 // GET `{BLOB_PATH}/:id`: the blob to a caller that the read policy of a row
@@ -3179,9 +3726,10 @@ priv app_blob_response: fn(held: Shared<AppUploadEndpoint>, request: HTTPRequest
 
 priv app_blob_served: fn(upload: AppUpload, id: String) -[Net, FS.Read]> HTTPResponse {
     missing: app_json(404, app_error_json("no blob `{id}` is here for this caller"))
-    served: upload.files(calls.FileJob{step: .Serve(id.copy())}) !! return missing
+    served: app_upload_files_run(upload.files, calls.FileJob{step: .Serve(id.copy())}) !! return missing
     if served.status != 200 { return missing }
-    ^fields: web_http.headers_set(web_http.headers(), "content-type", served.media)
+    media: web_http.HeaderValue.parse(served.media) !! return app_json(500, app_error_json("blob `{id}` has a media type that is no header value"))
+    ^fields: web_http.headers_set(web_http.headers(), "content-type", media)
     fields = web_http.headers_set(fields, "content-disposition", "attachment")
     fields = web_http.headers_set(fields, "x-content-type-options", "nosniff")
     fields = web_http.headers_set(fields, "cache-control", "private, no-store")
@@ -3220,9 +3768,9 @@ priv app_transacted: fn(delivery: calls.CallDelivery?, request: calls.CallReques
                 return replayed.__with_header("idempotent-replayed", "true")
             }
             id: if delivery == .Val(given) { given.id.copy() } else { "" }
-            return app_json(200, "{{\"repeated\":{app_json_string(id)}}}")
+            return app_json(200, "{{\"repeated\":{live_json.stringify(id)}}}")
         }
-        if calls.transactions.end(call, outcome.commit) { return outcome.response }
+        if calls.transactions.end(call, outcome.commit) { return outcome.response.copy() }
     }
     busy: app_json(503, app_error_json("the database stayed busy: retry after 1 s"))
     busy.__with_header("retry-after", "1")
@@ -3320,9 +3868,9 @@ priv app_transacted: fn(delivery: calls.CallDelivery?, request: calls.CallReques
 // ("" sends none of each).
 priv app_signed_in_test: fn(table: HTTPMux, at: Int, origin: String, authorization: String, cookie: String) -[Net, FS.Read, State]> String {
     ^fields: web_http.headers_set(web_http.headers(), "host", "app.example")
-    if origin != "" { fields = web_http.headers_set(fields, "origin", origin) }
-    if authorization != "" { fields = web_http.headers_set(fields, "authorization", authorization) }
-    if cookie != "" { fields = web_http.headers_set(fields, "cookie", cookie) }
+    if origin != "" { fields = web_http.headers_set(fields, "origin", web_http.HeaderValue.parse(origin) !! panic("origin `{origin}` is no header value")) }
+    if authorization != "" { fields = web_http.headers_set(fields, "authorization", web_http.HeaderValue.parse(authorization) !! panic("authorization `{authorization}` is no header value")) }
+    if cookie != "" { fields = web_http.headers_set(fields, "cookie", web_http.HeaderValue.parse(cookie) !! panic("cookie `{cookie}` is no header value")) }
     ^request: web_http.server_request("POST", "/api/me", web_http.body_text("[]"), fields)
     request.__received = at
     answer: http_server.__dispatch(table, request)
@@ -3342,7 +3890,7 @@ priv app_signed_in_test: fn(table: HTTPMux, at: Int, origin: String, authorizati
     assert_eq(got.status, 200)
     assert_eq(got.header("etag") ?? "", etag)
     assert_eq(got.text() !! "unreadable", "{{\"ok\":false}}")
-    asked: web_http.headers_set(web_http.headers(), "if-none-match", etag)
+    asked: web_http.headers_set(web_http.headers(), "if-none-match", web_http.HeaderValue.parse(etag) !! panic("etag `{etag}` is no header value"))
     unchanged: http_server.__dispatch(table, web_http.server_request("GET", "/api/cached", web_http.body_empty(), asked))
     assert_eq(unchanged.status, 304)
     assert_eq(unchanged.header("etag") ?? "", etag)
@@ -3371,8 +3919,11 @@ priv app_signed_in_test: fn(table: HTTPMux, at: Int, origin: String, authorizati
             kind: args.__take<Int>(0)!
             ^guard: counted.guard_edit()
             guard.value += 1
-            if kind == 0 { return Ok(args.__reply_value<Bool>(false)) }
-            if kind == 1 { return Ok(args.__reply_value<Int>(0)) }
+            if kind == {
+                0 -> return Ok(args.__reply_value<Bool>(false))
+                1 -> return Ok(args.__reply_value<Int>(0))
+                else -> {}
+            }
             Ok(args.__reply_value<String>(""))
         },
         0,
@@ -3434,10 +3985,10 @@ priv app_webhook_response: fn(hook: AppWebhook, request: HTTPRequest) -[Net, FS.
     #Defer { calls.callers.end() }
     unsigned: app_json(401, app_error_json("`{request.path}` takes only deliveries signed with its key"))
     ^values: [String]{}
-    loop name in hook.params { values.push(app_json_string(request.param(name) ?? "")) }
+    loop name in hook.params { values.push(live_json.stringify(request.param(name) ?? "")) }
     params: live_json.parse("[{values.join(",")}]") !! return unsigned
     // A path parameter the key method can't take, or no key: either is 401.
-    key: if hook.key(RemoteArgs{tree: params}) == { .Val(key) -> key, .None -> return unsigned, .Err(_) -> return unsigned }
+    key: if app_webhook_key_run(hook.key, RemoteArgs{tree: params}) == { .Val(key) -> key, .None -> return unsigned, .Err(_) -> return unsigned }
     sent: request.header(webhook_header(hook.signature)) ?? return unsigned
     text: request.text() !! return unsigned
     if !webhook_signed(hook.signature, key, sent, text) { return unsigned }
@@ -3447,7 +3998,7 @@ priv app_webhook_response: fn(hook: AppWebhook, request: HTTPRequest) -[Net, FS.
     values.push(text)
     arguments: live_json.parse("[{values.join(",")}]") !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the delivery is not JSON: {err:Debug}"}}))
     app_transacted(delivery, None, fn() {
-        reply: hook.answer(RemoteArgs{tree: arguments.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
+        reply: app_remote_run(hook.answer, RemoteArgs{tree: arguments.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
         if app_reply_failed(reply) { return {response: app_json(500, reply), commit: false} }
         {response: app_json(200, reply), commit: true}
     })
@@ -3516,7 +4067,7 @@ priv app_schedules_start: fn(waiting: Shared<[AppSchedule]>, started: Shared<[In
     ^ids: [Int]{}
     loop {
         schedule: schedules.pop() ?? break
-        ids.push(calls.schedules.start(schedule.name, schedule.cron, schedule.run))
+        ids.push(calls.schedules.start(schedule.name, schedule.cron, schedule.run.copy()))
     }
     if ids.len() > 0 {
         ^guard: started.guard_edit()
@@ -3665,7 +4216,7 @@ priv app_trace_start: fn(web_app: App) -[Env, Net, FS.Read, Time, Rand, State]> 
     settings: app_trace_settings(__app_trace_env()) ?? return None
     export: app_trace_install(web_app, settings, core.time.unix_ns() - rt.clock_mono_ns())
     held: export.copy()
-    exporter: task { app_trace_export_loop(held) }
+    exporter: #Task { app_trace_export_loop(held) }
     exporter.detach()
     Val(export)
 }
@@ -3863,7 +4414,7 @@ priv app_trace_post: fn(settings: AppTraceSettings, batch: [TraceSpan]) -[Net, T
 priv app_invalid_json: fn(errors: [FieldError]) -> String {
     ^entries: [String]{}
     loop error in errors {
-        entries.push("{{\"path\":{app_json_string(error.path)},\"reason\":{app_json_string(error.reason)}}}")
+        entries.push("{{\"path\":{live_json.stringify(error.path)},\"reason\":{live_json.stringify(error.reason)}}}")
     }
     "{{\"invalid\":[{entries.join(",")}]}}"
 }
@@ -3875,8 +4426,12 @@ priv app_json: fn(status: Int, text: String) -> HTTPResponse {
     http_server.response_body(status, payload, fields)
 }
 
+// A field value this module built from its own fixed tables, decimal digits
+// and hex digests, so it holds no control byte and needs no check.
+priv app_built_value: fn(text: String) -> web_http.HeaderValue { web_http.HeaderValue{__text: text.copy()} }
+
 priv app_error_json: fn(message: String) -> String {
-    "{{\"error\":{app_json_string(message)}}}"
+    "{{\"error\":{live_json.stringify(message)}}}"
 }
 
 // A request without an Origin header is same-origin; one with it must name
@@ -3905,25 +4460,6 @@ priv app_hex_digit: fn(value: Int) -> U8 {
     digits[value]
 }
 
-priv app_json_string: fn(value: String) -> String {
-    ^out: [U8]{34}
-    loop byte in value.bytes() {
-        n: Int{byte}
-        if n == 34 || n == 92 {
-            out.push(U8{92})
-            out.push(byte)
-        } else if n == 10 { app_push(^out, "\\n") } else if n == 13 { app_push(^out, "\\r") } else if n == 9 {
-            app_push(^out, "\\t")
-        } else if n < 32 {
-            app_push(^out, "\\u00")
-            out.push(app_hex_digit(n >> 4))
-            out.push(app_hex_digit(n & 15))
-        } else { out.push(byte) }
-    }
-    out.push(U8{34})
-    String.from_bytes(out) !! panic("core.web.web.app_json_string: Core-built text is not UTF-8: {err:Debug}")
-}
-
 priv app_html_attr: fn(value: String) -> String {
     ^out: [U8]{}
     loop byte in value.bytes() {
@@ -3944,22 +4480,16 @@ priv app_script_safe: fn(text: String) -> String {
     String.from_bytes(out) !! panic("core.web.web.app_script_safe: Core-built text is not UTF-8: {err:Debug}")
 }
 
-priv app_json_list: fn(values: [String]) -> String {
-    ^items: [String]{}
-    loop value in values { items.push(app_json_string(value)) }
-    "[{items.join(",")}]"
-}
-
 // The debug spelling of a string list (`["a", "b"]`) the policy rows use.
 priv app_debug_list: fn(values: [String]) -> String {
     ^items: [String]{}
-    loop value in values { items.push(app_json_string(value)) }
+    loop value in values { items.push(live_json.stringify(value)) }
     "[{items.join(", ")}]"
 }
 
 priv app_json_or_null: fn(value: String) -> String {
     if value == "" { return "null" }
-    app_json_string(value)
+    live_json.stringify(value)
 }
 
 // FNV-1a 64 of `path\0handler`: the route's cache identity.
@@ -3978,7 +4508,7 @@ priv app_route_identity: fn(path: String, handler: String) -> String {
 // path parameter, `s=<codec>:<name>=<Type>[?],…` the search fields, `d` the
 // loader data.
 priv app_field_json: fn(name: String, ty: String, codec_name: String, required: Bool) -> String {
-    "{{\"name\":{app_json_string(name)},\"ty\":{app_json_string(ty)},\"codec\":{app_json_string(codec_name)},\"required\":{required},\"default\":null}}"
+    "{{\"name\":{live_json.stringify(name)},\"ty\":{live_json.stringify(ty)},\"codec\":{live_json.stringify(codec_name)},\"required\":{required},\"default\":null}}"
 }
 
 priv app_search_field_json: fn(item: String, codec_name: String) -> String {
@@ -4012,28 +4542,28 @@ priv app_route_facts_json: fn(route: AppRoute) -> String {
         } else { panic("invalid app route binding `{item}`") }
     }
     identity: app_route_identity(route.path, route.identity)
-    loader_contract: if route.loader_identity == "" { "null" } else { "{{\"handler\":{app_json_string(route.loader_identity)},\"data_type\":{app_json_string(route.loader_data_type)},\"dependency\":{app_json_string(route.identity)},\"preload\":{route.preload},\"cache_identity\":{app_json_string(identity)}}}" }
-    reason: if route.explicit_mode { app_json_list([String]{"explicit render mode `{route.mode}`"}) } else { "[]" }
-    override_mode: if route.explicit_mode { app_json_string(route.mode) } else { "null" }
-    "{{\"route_identity\":{app_json_string(identity)},\"path_params\":[{path_params.join(",")}],\"search_params\":[{search_params.join(",")}],\"search_codec\":{app_json_string(search_codec)},\"loader_contract\":{loader_contract},\"pending_boundary\":{app_json_or_null(route.pending_identity)},\"not_found_boundary\":null,\"error_boundary\":{app_json_or_null(route.error_identity)},\"mode\":{app_json_string(route.mode)},\"reason\":{reason},\"effects\":[],\"interactive\":false,\"loader\":{app_json_or_null(route.loader_identity)},\"form\":{app_json_or_null(route.form)},\"cache\":\"unspecified\",\"override_mode\":{override_mode},\"pending_boundary_id\":null,\"island\":null}}"
+    loader_contract: if route.loader_identity == "" { "null" } else { "{{\"handler\":{live_json.stringify(route.loader_identity)},\"data_type\":{live_json.stringify(route.loader_data_type)},\"dependency\":{live_json.stringify(route.identity)},\"preload\":{route.preload},\"cache_identity\":{live_json.stringify(identity)}}}" }
+    reason: if route.explicit_mode { live_json.stringify([String]{"explicit render mode `{route.mode}`"}) } else { "[]" }
+    override_mode: if route.explicit_mode { live_json.stringify(route.mode) } else { "null" }
+    "{{\"route_identity\":{live_json.stringify(identity)},\"path_params\":[{path_params.join(",")}],\"search_params\":[{search_params.join(",")}],\"search_codec\":{live_json.stringify(search_codec)},\"loader_contract\":{loader_contract},\"pending_boundary\":{app_json_or_null(route.pending_identity)},\"not_found_boundary\":null,\"error_boundary\":{app_json_or_null(route.error_identity)},\"mode\":{live_json.stringify(route.mode)},\"reason\":{reason},\"effects\":[],\"interactive\":false,\"loader\":{app_json_or_null(route.loader_identity)},\"form\":{app_json_or_null(route.form)},\"cache\":\"unspecified\",\"override_mode\":{override_mode},\"pending_boundary_id\":null,\"island\":null}}"
 }
 
 priv app_facts_json: fn(web_app: App) -> String {
     state: app_state(web_app)
     ^routes: [String]{}
     loop route in state.routes {
-        routes.push("    {{\"path\": {app_json_string(route.path)}, \"handler\": {app_json_string(route.identity)}, \"provenance\": \"runtime\", \"render_facts\": {app_route_facts_json(route)}}}")
+        routes.push("    {{\"path\": {live_json.stringify(route.path)}, \"handler\": {live_json.stringify(route.identity)}, \"provenance\": \"runtime\", \"render_facts\": {app_route_facts_json(route)}}}")
     }
     ^actions: [String]{}
     loop action in state.actions {
-        server: if action.handler == None { "null" } else { "{{\"name\":{app_json_string(action.name)},\"endpoint\":{app_json_string("/actions/{action.name}")},\"method\":\"POST\",\"csrf\":\"same-origin\",\"middleware\":[]}}" }
-        actions.push("    {{\"name\": {app_json_string(action.name)}, \"handler\": \"callable\", \"kind\": {app_json_string(action.kind)}, \"preload\": {action.preload}, \"server_function\": {server}}}")
+        server: if action.handler == None { "null" } else { "{{\"name\":{live_json.stringify(action.name)},\"endpoint\":{live_json.stringify("/actions/{action.name}")},\"method\":\"POST\",\"csrf\":\"same-origin\",\"middleware\":[]}}" }
+        actions.push("    {{\"name\": {live_json.stringify(action.name)}, \"handler\": \"callable\", \"kind\": {live_json.stringify(action.kind)}, \"preload\": {action.preload}, \"server_function\": {server}}}")
     }
     route_rows: if routes.len() == 0 { "" } else { "{routes.join(",\n")}\n" }
     action_rows: if actions.len() == 0 { "" } else { "{actions.join(",\n")}\n" }
     // The Jet query module keeps no process-wide registry, so the graph
     // names no queries.
-    "{{\n  \"hydration\": {app_json_string(state.hydration)},\n  \"shared_tir\": true,\n  \"routes\": [\n{route_rows}  ],\n  \"actions\": [\n{action_rows}  ],\n  \"queries\": [],\n  \"security\": {app_debug_list(state.security)},\n  \"assets\": {app_debug_list(state.assets)},\n  \"split\": {app_debug_list(state.split)},\n  \"cache\": {app_debug_list(state.cache)},\n  \"a11y\": {app_debug_list(state.a11y)},\n  \"adapters\": {app_debug_list(state.adapters)}\n}}"
+    "{{\n  \"hydration\": {live_json.stringify(state.hydration)},\n  \"shared_tir\": true,\n  \"routes\": [\n{route_rows}  ],\n  \"actions\": [\n{action_rows}  ],\n  \"queries\": [],\n  \"security\": {app_debug_list(state.security)},\n  \"assets\": {app_debug_list(state.assets)},\n  \"split\": {app_debug_list(state.split)},\n  \"cache\": {app_debug_list(state.cache)},\n  \"a11y\": {app_debug_list(state.a11y)},\n  \"adapters\": {app_debug_list(state.adapters)}\n}}"
 }
 
 Context: struct {
@@ -4051,13 +4581,16 @@ Mount: struct {
 // It returns the opaque typed-model form boundary, not the source forms
 // module's explicit input/action-name record API.
 
-// The OpenAPI document of a router's route table or an App's handler rows;
-// an App's pages, server functions and static files carry no endpoint
-// contract and are not API operations.
+/// Renders the OpenAPI document for a router's route table or an `App`'s API routes.
+///
+/// ```jet
+/// doc: openapi(app()) !! panic("openapi failed")
+/// doc.contains("\"openapi\"") // => true
+/// ```
 openapi: fn(source: App | HTTPRouter) -> String OpenAPIError! {
     if source == {
-        .HTTPRouter(router) -> openapi_mux(web_http.router_mux(router))!
-        .App(app) -> openapi_mux(app_table(app))!
+        .HTTPRouter(router_value) -> openapi_mux(web_http.router_mux(router_value))!
+        .App(app_value) -> openapi_mux(app_table(app_value))!
     }
 }
 
@@ -4083,10 +4616,21 @@ OpenAPIError: struct {
     message: String,
 
     impl Display {
+        /// Formats the caller-facing schema generation failure sentence.
+        ///
+        /// ```jet
+        /// err: OpenAPIError{message: "bad contract"}
+        /// "{err}" // => API schema generation failed.
+        /// ```
         display: fn(self) -> String { "API schema generation failed." }
     }
 
     impl Debug {
+        /// Formats the diagnostic schema error including its detail message.
+        ///
+        /// ```jet
+        /// OpenAPIError{message: "bad contract"}.debug() // => openapi error: bad contract
+        /// ```
         debug: fn(self) -> String { "openapi error: {self.message}" }
     }
 }
@@ -4315,7 +4859,7 @@ priv openapi_rule_members: fn(fields: [{key: String, value: Dyn}]) -> String Ope
     loop key in ([String]{"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "const", "maxLength", "minLength", "pattern", "x-jet-checks"}) {
         value: openapi_member(fields, key) ?? skip
         text: live_json.to_string(value) !! return Err(openapi_fault("OpenAPI schema `{key}` does not render: {err:Debug}"))
-        members.push("{app_json_string(key)}:{text}")
+        members.push("{live_json.stringify(key)}:{text}")
     }
     Ok(members.join(","))
 }
@@ -4363,15 +4907,18 @@ priv openapi_typed_schema: fn(kind: Dyn, fields: [{key: String, value: Dyn}], pa
             return Err(openapi_fault("OpenAPI schema `type` must be text"))
         }
     }
-    if name == "null" { return Ok("{{\"type\":\"null\"}}") }
-    if name == "boolean" { return Ok("{{\"type\":\"boolean\"}}") }
-    if name == "integer" { return Ok("{{\"type\":\"integer\",\"format\":\"int64\"}}") }
-    if name == "number" { return Ok("{{\"type\":\"number\",\"format\":\"double\"}}") }
-    if name == "string" { return Ok("{{\"type\":\"string\"}}") }
-    if name == "array" {
-        items: openapi_field(fields, "items") !! return Err(err)
-        item: openapi_schema(items, path, ^errors) !! return Err(err)
-        return Ok("{{\"type\":\"array\",\"items\":{item}}}")
+    if name == {
+        "null" -> return Ok("{{\"type\":\"null\"}}")
+        "boolean" -> return Ok("{{\"type\":\"boolean\"}}")
+        "integer" -> return Ok("{{\"type\":\"integer\",\"format\":\"int64\"}}")
+        "number" -> return Ok("{{\"type\":\"number\",\"format\":\"double\"}}")
+        "string" -> return Ok("{{\"type\":\"string\"}}")
+        "array" -> {
+            items: openapi_field(fields, "items") !! return Err(err)
+            item: openapi_schema(items, path, ^errors) !! return Err(err)
+            return Ok("{{\"type\":\"array\",\"items\":{item}}}")
+        }
+        else -> {}
     }
     if name != "object" { return Err(openapi_fault("unsupported OpenAPI schema type `{name}`")) }
     declared: openapi_field(fields, "properties") !! return Err(err)
@@ -4408,8 +4955,8 @@ priv openapi_typed_schema: fn(kind: Dyn, fields: [{key: String, value: Dyn}], pa
     ^required_names: [String]{}
     loop property in properties {
         schema: openapi_schema(property.value, "{path}.{property.key}", ^errors) !! return Err(err)
-        rendered.push("{app_json_string(property.key)}:{schema}")
-        if required.contains(property.key) { required_names.push(app_json_string(property.key)) }
+        rendered.push("{live_json.stringify(property.key)}:{schema}")
+        if required.contains(property.key) { required_names.push(live_json.stringify(property.key)) }
     }
     ^out: "{{\"type\":\"object\",\"properties\":{{{rendered.join(",")}}},\"additionalProperties\":{open}"
     if required_names.len() > 0 { out = "{out},\"required\":[{required_names.join(",")}]" }
@@ -4516,7 +5063,7 @@ priv openapi_route_input: fn(contract: String, method: String, pattern: String) 
     if method != method_text || registered.key != parsed.key {
         return Err(openapi_fault("checked OpenAPI contract does not match route `{method} {pattern}`"))
     }
-    ^route: OpenAPIRoute{method: rank, token: token, path: parsed.path, names: parsed.names, catch_alls: parsed.catch_alls, operation_id: operation_id, summary: summary, parameters: parameters, body: body, responses: responses, security: security}
+    ^route: OpenAPIRoute{method: rank, token: token, path: parsed.path.copy(), names: parsed.names.copy(), catch_alls: parsed.catch_alls.copy(), operation_id: operation_id, summary: summary, parameters: parameters, body: body, responses: responses, security: security}
     if route.operation_id == "" {
         route.operation_id = openapi_operation_id(__openapi_operation_method(route), route.path)
     }
@@ -4669,9 +5216,9 @@ priv openapi_document: fn(inputs: [OpenAPIRoute], title: String, version: String
         loop index < routes.len() && routes[index].path == path {
             if openapi_additional_method(routes[index]) {
                 // Keyed by the method as sent: CONNECT, or the custom token.
-                additional.push("{app_json_string(openapi_route_method(routes[index]))}:{openapi_route_json(routes[index])}")
+                additional.push("{live_json.stringify(openapi_route_method(routes[index]))}:{openapi_route_json(routes[index])}")
             } else {
-                methods.push("{app_json_string(openapi_methods()[routes[index].method])}:{openapi_route_json(routes[index])}")
+                methods.push("{live_json.stringify(openapi_methods()[routes[index].method])}:{openapi_route_json(routes[index])}")
             }
             index += 1
         }
@@ -4679,33 +5226,33 @@ priv openapi_document: fn(inputs: [OpenAPIRoute], title: String, version: String
             methods.push("\"additionalOperations\":{{{additional.join(",")}}}")
             additional_operations = true
         }
-        paths.push("{app_json_string(path)}:{{{methods.join(",")}}}")
+        paths.push("{live_json.stringify(path)}:{{{methods.join(",")}}}")
     }
     openapi_version: if additional_operations { "3.2.0" } else { "3.1.0" }
-    Ok("{{\"openapi\":\"{openapi_version}\",\"info\":{{\"title\":{app_json_string(title)},\"version\":{app_json_string(version)}}},\"paths\":{{{paths.join(",")}}}}}")
+    Ok("{{\"openapi\":\"{openapi_version}\",\"info\":{{\"title\":{live_json.stringify(title)},\"version\":{live_json.stringify(version)}}},\"paths\":{{{paths.join(",")}}}}}")
 }
 
 // jet_openapi_route_json and jet_openapi_parameter_json.
 priv openapi_route_json: fn(route: OpenAPIRoute) -> String {
-    ^out: "{{\"operationId\":{app_json_string(route.operation_id)}"
-    if route.summary == .Val(summary) { out = "{out},\"summary\":{app_json_string(summary)}" }
+    ^out: "{{\"operationId\":{live_json.stringify(route.operation_id)}"
+    if route.summary == .Val(summary) { out = "{out},\"summary\":{live_json.stringify(summary)}" }
     if route.parameters.len() > 0 {
         ^rendered: [String]{}
         loop parameter in route.parameters {
             required: parameter.required || parameter.location == 0
-            rendered.push("{{\"name\":{app_json_string(parameter.name)},\"in\":{app_json_string(openapi_locations()[parameter.location])},\"required\":{required},\"schema\":{parameter.schema}}}")
+            rendered.push("{{\"name\":{live_json.stringify(parameter.name)},\"in\":{live_json.stringify(openapi_locations()[parameter.location])},\"required\":{required},\"schema\":{parameter.schema}}}")
         }
         out = "{out},\"parameters\":[{rendered.join(",")}]"
     }
     if route.body == .Val(body) {
-        out = "{out},\"requestBody\":{{\"required\":{body.required},\"content\":{{{app_json_string(body.content_type)}:{{\"schema\":{body.schema}}}}}}}"
+        out = "{out},\"requestBody\":{{\"required\":{body.required},\"content\":{{{live_json.stringify(body.content_type)}:{{\"schema\":{body.schema}}}}}}}"
     }
     ^responses: [String]{}
     loop response in route.responses {
-        ^rendered: "\"{response.status}\":{{\"description\":{app_json_string(response.description)}"
+        ^rendered: "\"{response.status}\":{{\"description\":{live_json.stringify(response.description)}"
         if response.schema == .Val(schema) {
             if response.content_type == .Val(content_type) {
-                rendered = "{rendered},\"content\":{{{app_json_string(content_type)}:{{\"schema\":{schema}}}}}"
+                rendered = "{rendered},\"content\":{{{live_json.stringify(content_type)}:{{\"schema\":{schema}}}}}"
             }
         }
         responses.push("{rendered}}}")
@@ -4715,8 +5262,8 @@ priv openapi_route_json: fn(route: OpenAPIRoute) -> String {
         ^rendered: [String]{}
         loop requirement in route.security {
             ^scopes: [String]{}
-            loop scope in requirement.scopes { scopes.push(app_json_string(scope)) }
-            rendered.push("{{{app_json_string(requirement.scheme)}:[{scopes.join(",")}]}}")
+            loop scope in requirement.scopes { scopes.push(live_json.stringify(scope)) }
+            rendered.push("{{{live_json.stringify(requirement.scheme)}:[{scopes.join(",")}]}}")
         }
         out = "{out},\"security\":[{rendered.join(",")}]"
     }
@@ -4774,7 +5321,7 @@ priv openapi_route_json: fn(route: OpenAPIRoute) -> String {
 // signed `sent` ("" sends no signature).
 priv app_webhook_test_status: fn(hook: AppWebhook, project: String, sent: String, body: String) -[Net, FS.Read, State]> Int {
     ^fields: web_http.headers()
-    if sent != "" { fields = web_http.headers_set(fields, "X-Hub-Signature-256", sent) }
+    if sent != "" { fields = web_http.headers_set(fields, "X-Hub-Signature-256", web_http.HeaderValue.parse(sent) !! panic("signature `{sent}` is no header value")) }
     ^request: web_http.server_request("POST", "/hooks/{project}", web_http.body_text(body), fields)
     request.__params = [web_http.Header]{web_http.Header{name: "project", value: project.copy()}}
     app_webhook_response(hook, request).status
@@ -4856,15 +5403,16 @@ priv app_webhook_test_status: fn(hook: AppWebhook, project: String, sent: String
         store: "web.Test retried pushes",
         add: fn(_: calls.PushDevice) { false },
         of: fn(account: String) {
-            if account == "acct_ann" {
-                return Val([calls.PushDevice]{
-                    calls.PushDevice{account: "acct_ann", service: "apns", token: "a-ann", key: "", auth: ""},
-                    calls.PushDevice{account: "acct_ann", service: "fcm", token: "f-ann", key: "", auth: ""},
-                    subscription.copy(),
-                })
-            }
-            if account == "acct_ben" {
-                return Val([calls.PushDevice]{calls.PushDevice{account: "acct_ben", service: "apns", token: "a-ben", key: "", auth: ""}})
+            if account == {
+                "acct_ann" -> {
+                    return Val([calls.PushDevice]{
+                        calls.PushDevice{account: "acct_ann", service: "apns", token: "a-ann", key: "", auth: ""},
+                        calls.PushDevice{account: "acct_ann", service: "fcm", token: "f-ann", key: "", auth: ""},
+                        subscription.copy(),
+                    })
+                }
+                "acct_ben" -> return Val([calls.PushDevice]{calls.PushDevice{account: "acct_ben", service: "apns", token: "a-ben", key: "", auth: ""}})
+                else -> {}
             }
             Val([calls.PushDevice]{})
         },
@@ -4874,15 +5422,15 @@ priv app_webhook_test_status: fn(hook: AppWebhook, project: String, sent: String
     // Two runs of one job: a run that failed after its pushes, and its
     // retry, whose query gives the tasks in another order. Tasks 7 and 8
     // are ann's, task 9 is ben's.
-    apns_server: task {
+    apns_server: #Task {
         push_wire.push_test_h2_serve(apns_listener, [Int]{200, 200, 200, 200, 200, 200})
     }
     grant: "{{\"access_token\":\"ya29.test\",\"expires_in\":3600,\"token_type\":\"Bearer\"}}"
-    fcm_server: task {
+    fcm_server: #Task {
         push_wire.push_test_serve(fcm_listener, [Int]{200, 200, 200, 200, 200}, [String]{grant, "{{}}", "{{}}", "{{}}", "{{}}"})
     }
-    web_server: task {
-        push_wire.push_test_serve(web_listener, [Int]{201, 201, 201, 201}, [String]{"", "", "", ""})
+    web_server: #Task {
+        app_push_test_serve_web(web_listener, [Int]{201, 201, 201, 201})
     }
     app_push_test_job_run("job-retried", [Int]{7, 8, 9})
     app_push_test_job_run("job-retried", [Int]{8, 9, 7})
@@ -4916,6 +5464,54 @@ priv app_push_test_job_run: fn(key: String, order: [Int]) -[Net, Time, Rand, Env
     _: calls.transactions.end(call, false)
 }
 
+// A fake Web Push receiver: reads each request's HTTP head and sealed binary
+// body, answers with `statuses[i]`, and returns the UTF-8 request headers.
+priv app_push_test_serve_web: fn(listener: TCPListener, statuses: [Int]) -[Net, Time.Wait]> [String] {
+    deadline: Duration{ns: 10000000000}
+    ^seen: [String]{}
+    loop status in statuses {
+        ^stream: core.net.tcp_accept(listener) !! panic("accept: {err:Debug}")
+        ^input: [U8]{}
+        ^buffer: [U8]{}
+        ^head: -1
+        ^length: 0
+        loop head < 0 || input.len() < head + length {
+            buffer.clear()
+            ^read: 0
+            #Deadline(deadline) { read = stream.read_into(^buffer, 8192) !! panic("read: {err:Debug}") }
+            if read == 0 { panic("the client closed before its request ended") }
+            input.extend(buffer.copy())
+            if head < 0 {
+                loop at in 0..<input.len() - 3 {
+                    if input[at] == (U8{13}) && input[at + 1] == (U8{10}) && input[at + 2] == (U8{13}) && input[at + 3] == (U8{10}) {
+                        head = at + 4
+                        break
+                    }
+                }
+                if head >= 0 {
+                    head_str: String.from_bytes(input.slice(0, head)) !! panic("request head is not UTF-8: {err:Debug}")
+                    loop line in head_str.split("\r\n") {
+                        if !line.to_lower().starts_with("content-length:") { skip }
+                        ^n: 0
+                        loop byte in line.bytes() {
+                            if byte >= (U8{48}) && byte <= (U8{57}) { n = n * 10 + Int{byte} - 48 }
+                        }
+                        length = n
+                        break
+                    }
+                }
+            }
+        }
+        seen.push(String.from_bytes(input.slice(0, head)) !! panic("request head is not UTF-8: {err:Debug}"))
+        reply: "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".bytes()
+        ^sent: 0
+        loop sent < reply.len() {
+            #Deadline(deadline) { sent += stream.write_some(reply.slice(sent, reply.len())) !! panic("write: {err:Debug}") }
+        }
+    }
+    seen
+}
+
 // The text of `seen` between the first `start` and the `end` after it.
 priv app_push_test_between: fn(seen: String, start: String, end: String) -> String {
     cut: seen.partition(start)
@@ -4928,7 +5524,7 @@ priv app_push_test_between: fn(seen: String, start: String, end: String) -> Stri
 // none).
 priv app_push_test_status: fn(authorization: String, at: Int, body: String) -[Net, State]> Int {
     ^fields: web_http.headers()
-    if authorization != "" { fields = web_http.headers_set(fields, "authorization", authorization) }
+    if authorization != "" { fields = web_http.headers_set(fields, "authorization", web_http.HeaderValue.parse(authorization) !! panic("authorization `{authorization}` is no header value")) }
     ^request: web_http.server_request("POST", C_APP_PUSH_DEVICES, web_http.body_text(body), fields)
     request.__received = at
     app_push_register(request).status
@@ -4943,20 +5539,20 @@ priv app_push_test_status: fn(authorization: String, at: Int, body: String) -[Ne
     _: calls.new("Sessions").sessions(access: Duration{1min}, refresh: Duration{1hour})
     served: app()
     app_session_routes(served)
-    table: app_table(served)
+    table_value: app_table(served)
     auth.register_user("acct_dev", "dev's hash") !! panic("dev registers: {err:Debug}")
     now: core.time.now_utc().to_timestamp()
-    assert_eq(app_session_test(table, "sign-in", now, "{{\"account\":\"acct_dev\",\"password\":\"wrong\",\"device\":\"laptop\"}}").status, 401)
-    assert_eq(app_session_test(table, "sign-in", now, "[1]").status, 400)
-    first: live_json.decode<AppSessionTokens>(app_session_test(table, "sign-in", now, sign_in).body.text(4096) !! panic("the sign-in answers: {err:Debug}")) !! panic("the sign-in answers tokens: {err:Debug}")
+    assert_eq(app_session_test(table_value, "sign-in", now, "{{\"account\":\"acct_dev\",\"password\":\"wrong\",\"device\":\"laptop\"}}").status, 401)
+    assert_eq(app_session_test(table_value, "sign-in", now, "[1]").status, 400)
+    first: app_decode_session_tokens(app_session_test(table_value, "sign-in", now, sign_in).body.text(4096) !! panic("the sign-in answers: {err:Debug}")) ?? panic("the sign-in answers tokens")
     assert_eq(first.expires_in_ms, 60000)
     assert_eq(auth.session_user(auth.session_validate(first.access, now * 1000) !! panic("the access token is a session: {err:Debug}")), "acct_dev")
-    refresh: "{{\"refresh\":{app_json_string(first.refresh)}}}"
-    second: live_json.decode<AppSessionTokens>(app_session_test(table, "refresh", now, refresh).body.text(4096) !! panic("the refresh answers: {err:Debug}")) !! panic("the refresh answers tokens: {err:Debug}")
+    refresh: "{{\"refresh\":{live_json.stringify(first.refresh)}}}"
+    second: app_decode_session_tokens(app_session_test(table_value, "refresh", now, refresh).body.text(4096) !! panic("the refresh answers: {err:Debug}")) ?? panic("the refresh answers tokens")
     assert(second.refresh != first.refresh)
-    assert_eq(app_session_test(table, "refresh", now, refresh).status, 401)
+    assert_eq(app_session_test(table_value, "refresh", now, refresh).status, 401)
     assert(auth.revoke_device("acct_dev", "laptop") !! panic("revoke: {err:Debug}"))
-    assert_eq(app_session_test(table, "refresh", now, "{{\"refresh\":{app_json_string(second.refresh)}}}").status, 401)
+    assert_eq(app_session_test(table_value, "refresh", now, "{{\"refresh\":{live_json.stringify(second.refresh)}}}").status, 401)
 }
 
 // The tokens a sign-in or refresh answers, as a test reads them.
@@ -4965,6 +5561,17 @@ priv AppSessionTokens: struct {
     access: String,
     refresh: String,
     expires_in_ms: Int,
+}
+
+priv app_decode_session_tokens: fn(text: String) -> AppSessionTokens? {
+    tree: live_json.parse(text) !! return None
+    if tree == .Object(fields) {
+        access: app_dyn_req_text(fields, "access") ?? return None
+        refresh: app_dyn_req_text(fields, "refresh") ?? return None
+        expires: app_dyn_req_int(fields, "expires_in_ms") ?? return None
+        return Val(AppSessionTokens{access: access, refresh: refresh, expires_in_ms: expires})
+    }
+    None
 }
 
 // What `table` answers a POST of `body` to the session route `step`,
@@ -5031,20 +5638,20 @@ priv app_session_test: fn(table: HTTPMux, step: String, at: Int, body: String) -
 #Test("with no collector named an app runs no trace layer; with one, an endpoint call is one span") {
     served: app().__remote_public("/api/status", fn(args: RemoteArgs) { Ok(args.__reply_value<String>("up")) }, 0, 0, "String")
     _: app_service_routes(served)
-    table: app_table(served)
+    table_value: app_table(served)
     // No collector named: nothing is installed, so a request runs no layer.
     assert(!(app_trace_settings([String:String]{}) == .Val(_)))
-    assert_eq(http_server.mux_layers(table).len(), 0)
+    assert_eq(http_server.mux_layers(table_value).len(), 0)
     ^named: [String:String]{}
     named["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://127.0.0.1:4318"
     export: app_trace_install(served, app_trace_settings(named) ?? panic("an endpoint names a collector"), 1000)
-    assert_eq(http_server.mux_layers(table).len(), 1)
+    assert_eq(http_server.mux_layers(table_value).len(), 1)
     ^fields: web_http.headers_set(web_http.headers(), "traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
     fields = web_http.headers_set(fields, "x-request-id", "4bf92f3577b34da6a3ce929d0e0e4736")
-    answer: http_server.__dispatch(table, web_http.server_request("POST", "/api/status", web_http.body_text("[]"), fields))
+    answer: http_server.__dispatch(table_value, web_http.server_request("POST", "/api/status", web_http.body_text("[]"), fields))
     assert_eq(answer.status, 200)
     // Only the traced rows are spanned.
-    refused: http_server.__dispatch(table, web_http.server_request("GET", "/api/status", web_http.body_empty(), web_http.headers()))
+    refused: http_server.__dispatch(table_value, web_http.server_request("GET", "/api/status", web_http.body_empty(), web_http.headers()))
     assert_eq(refused.status, 405)
     spans: app_trace_take(export)
     assert_eq(spans.len(), 1)
@@ -5083,4 +5690,1704 @@ priv app_trace_test_names: fn(export: AppTraceExport) -> String {
     ^names: [String]{}
     loop span in app_trace_take(export) { names.push(span.name.copy()) }
     names.join(",")
+}
+
+// ---- Call-site lowering rules for web.form and web.App.mount ----
+
+priv WebMountRecord: struct {
+    #Recorded
+    mount: fn<S>(self, _service: S) {}
+}
+
+priv WebFormRuleError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E2474",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv WebFormTypeArgError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E0119",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv WebMountArityError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E0104",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv WebMountRoutePatternError: struct {
+    pattern: String,
+    reason: String,
+
+    impl Diagnostic {
+        code: "E2802",
+
+        what: fn(self) -> String {
+            "invalid HTTP route pattern `{self.pattern}`: {self.reason}"
+        }
+
+        why: fn(self) -> String {
+            "HTTP route patterns must be well-formed static paths with valid parameter segments"
+        }
+
+        fix: fn(self) -> String {
+            "write a valid path starting with `/` (for example `/orders/:id`)"
+        }
+    }
+}
+
+priv WebMountRuleError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E2805",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv WebMountCustomMethodError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E2808",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv web_form_field_kind: fn(ty: Type) -> {value_variant: String, control_variant: String}? {
+    if ty.name == "String" { return Val({value_variant: "String", control_variant: "Text"}) }
+    if ty.name == "Int" { return Val({value_variant: "Int", control_variant: "Number"}) }
+    if ty.name == "Bool" { return Val({value_variant: "Bool", control_variant: "Checkbox"}) }
+    if ty.name == "Float" { return Val({value_variant: "Float", control_variant: "Number"}) }
+    if ty.kind == .Range { return Val({value_variant: "Int", control_variant: "Number"}) }
+    if ty.kind == .Distinct {
+        loop binding in ty.generic_bindings {
+            if binding.name == "base" {
+                return web_form_field_kind(binding.type)
+            }
+        }
+    }
+    None
+}
+
+priv web_form_has_marker: fn(markers: [MarkerInfo]) -> Bool {
+    loop marker in markers {
+        if marker.identity == "core.web.Form" { return true }
+        if marker.identity == "" && (marker.name == "Form" || marker.name == "Web.Form" || marker.name.ends_with(".Form")) {
+            return true
+        }
+    }
+    false
+}
+
+/// Checks and lowers `core.web.form` call sites against the model type's form schema.
+priv WebFormRule: struct {
+    impl Marker {
+        sites: [.Function],
+
+        check: fn(self, call: CompilerCall) {
+            if call.type_args.len() != 0 {
+                reject(WebFormTypeArgError{
+                    what_text: "`form` does not take type arguments",
+                    why_text: "`web.form(Model, action: submit)` takes the model struct as its first argument",
+                    fix_text: "remove the type arguments from `web.form`",
+                })
+            }
+            if call.args.len() != 2 {
+                reject(WebMountArityError{
+                    what_text: "`form` expects 2 arguments, got {call.args.len()}",
+                    why_text: "`web.form(Model, action: submit)` takes a `#Web.Form` model struct and a named action function",
+                    fix_text: "pass the model struct and action: `web.form(Checkout, action: submit)`",
+                })
+            }
+            action_index: if call.args[0].label == Val("action") { 0 } else { 1 }
+            model_index: 1 - action_index
+            model_arg: call.args[model_index]
+            action_arg: call.args[action_index]
+            model_expr: model_arg.expr.copy() ?? {
+                reject(WebFormRuleError{
+                    what_text: "web.form needs a named model type",
+                    why_text: "the form field set is derived from one declared struct, so a runtime value cannot provide its schema",
+                    fix_text: "pass the struct name as the first argument: `web.form(Checkout, action: submit)`",
+                }, at: model_arg)
+            }
+            if model_expr.kind != .Name {
+                reject(WebFormRuleError{
+                    what_text: "web.form needs a named model type",
+                    why_text: "the form field set is derived from one declared struct, so a runtime value cannot provide its schema",
+                    fix_text: "pass the struct name as the first argument: `web.form(Checkout, action: submit)`",
+                }, at: model_arg)
+            }
+            model_name: model_expr.text.copy()
+            model_info: model_expr.type.type_info() ?? {
+                reject(WebFormRuleError{
+                    what_text: "web.form model `{model_name}` is not a declared struct",
+                    why_text: "the form field set must come from the model's declared fields",
+                    fix_text: "declare `{model_name}: struct {{ ... }}` before constructing the form",
+                }, at: model_arg)
+            }
+            if model_expr.type.kind != .Struct {
+                reject(WebFormRuleError{
+                    what_text: "web.form model `{model_name}` is not a declared struct",
+                    why_text: "the form field set must come from the model's declared fields",
+                    fix_text: "declare `{model_name}: struct {{ ... }}` before constructing the form",
+                }, at: model_arg)
+            }
+            if !web_form_has_marker(model_info.markers) {
+                reject(WebFormRuleError{
+                    what_text: "the web.form model `{model_name}` is not marked `#Web.Form`",
+                    why_text: "a form derives its fields only from a model struct the web module's `#Form` marks",
+                    fix_text: "mark the model: `#Web.Form {model_name}: struct {{ ... }}`",
+                }, at: model_arg)
+            }
+            action_expr: action_arg.expr.copy() ?? {
+                reject(WebFormRuleError{
+                    what_text: "web.form action must be a named function",
+                    why_text: "the action is registered through the existing typed server-function boundary",
+                    fix_text: "pass a named action function: `web.form({model_name}, action: submit)`",
+                }, at: action_arg)
+            }
+            if action_expr.kind != .Name {
+                reject(WebFormRuleError{
+                    what_text: "web.form action must be a named function",
+                    why_text: "the action is registered through the existing typed server-function boundary",
+                    fix_text: "pass a named action function: `web.form({model_name}, action: submit)`",
+                }, at: action_arg)
+            }
+            action_name: action_expr.text.copy()
+            action_info: action_arg.function.copy() ?? {
+                reject(WebFormRuleError{
+                    what_text: "form action `{action_name}` does not accept `{model_name}`",
+                    why_text: "the form derives its fields from the model and the one server-function action must receive that exact input type",
+                    fix_text: "change `{action_name}` to accept `{model_name}` as its only parameter",
+                }, at: action_arg)
+            }
+            params: action_info.signature.params
+            if params.len() != 1 || params[0].type.identity != model_info.identity.identity {
+                reject(FormActionInputMismatch{action: action_info.name.copy(), form: model_info.name.copy()}, at: action_arg)
+            }
+            loop field in model_info.fields {
+                if web_form_field_kind(field.type) == None {
+                    reject(WebFormRuleError{
+                        what_text: "form field `{field.name}` on `{model_name}` has unsupported type `{field.type.name}`",
+                        why_text: "web forms decode scalar controls into the declared model fields without a second coercion policy",
+                        fix_text: "change `{field.name}` to `String`, `Int`, `Bool`, or `Float`",
+                    }, at: model_arg)
+                }
+            }
+        }
+
+        lower: fn(self, call: CompilerCall) -> Code? {
+            if call.type_args.len() != 0 || call.args.len() != 2 { return None }
+            action_index: if call.args[0].label == Val("action") { 0 } else { 1 }
+            model_index: 1 - action_index
+            model_arg: call.args[model_index]
+            action_arg: call.args[action_index]
+            model_expr: model_arg.expr ?? return None
+            action_expr: action_arg.expr ?? return None
+            if model_expr.kind != .Name || action_expr.kind != .Name { return None }
+            model_info: model_expr.type.type_info() ?? return None
+            if model_expr.type.kind != .Struct || !web_form_has_marker(model_info.markers) { return None }
+            action_info: action_arg.function ?? return None
+            if action_info.signature.params.len() != 1 || action_info.signature.params[0].type.identity != model_info.identity.identity {
+                return None
+            }
+            model_name: model_expr.text.copy()
+            action_name: action_expr.text.copy()
+            model_ty: model_expr.type.name.copy()
+            ^specs: [Code]{}
+            loop field in model_info.fields {
+                kind: web_form_field_kind(field.type) ?? return None
+                fname: field.name.copy()
+                vvar: kind.value_variant
+                cvar: kind.control_variant
+                specs.push(#code {
+                    forms.WebFormFieldSpec{
+                        name: #{fname},
+                        value_type: forms.WebFormValueType.#{vvar},
+                        required: true,
+                        default: None,
+                        label: #{fname},
+                        control: forms.WebFormControl.#{cvar},
+                        group: None,
+                        wire_name: #{fname},
+                    }
+                })
+            }
+            specs_code: if specs.len() == 0 {
+                #code { [forms.WebFormFieldSpec]{} }
+            } else {
+                #code { [forms.WebFormFieldSpec]{ #{specs} } }
+            }
+            Val(#code {
+                __web_form(#{model_name}, #{action_name})
+                forms.__typed_derived<#{model_ty}>(forms.__input_derived(#{model_name}, #{specs_code}, #{model_expr}.reflect().predicates()), #{action_name})
+            })
+        }
+    }
+}
+
+priv web_mount_is_struct_call: fn(call: CompilerCall) -> Bool {
+    if call.args.len() == 1 { return true }
+    if call.args.len() != 2 { return false }
+    last: call.args[1]
+    if last.function != None || last.type.kind == .Function { return false }
+    true
+}
+
+priv web_mount_prefix_trim: fn(text: String) -> String {
+    ^end: text.len()
+    loop end > 0 && text.slice(end - 1, end) == "/" { end -= 1 }
+    text.slice(0, end)
+}
+
+priv web_mount_unquote: fn(raw: String) -> String? {
+    trimmed: raw.trim()
+    if trimmed.len() >= 2 && trimmed.starts_with("\"") && trimmed.ends_with("\"") {
+        return Val(trimmed.slice(1, trimmed.len() - 1))
+    }
+    None
+}
+
+priv web_mount_app_marker_is: fn(marker: MarkerInfo, name: String) -> Bool {
+    qualified: "app.{name}"
+    if marker.identity == qualified { return true }
+    short: "App.{name}"
+    suffix: ".{name}"
+    marker.identity == "" && (marker.name == name || marker.name == short || marker.name.ends_with(suffix))
+}
+
+priv web_mount_endpoint_access: fn(markers: [MarkerInfo]) -> String? {
+    loop marker in markers {
+        if web_mount_app_marker_is(marker, "SignedIn") { return Val("SignedIn") }
+        if web_mount_app_marker_is(marker, "Public") { return Val("Public") }
+    }
+    None
+}
+
+priv web_mount_find_app_marker: fn(markers: [MarkerInfo], name: String) -> MarkerInfo? {
+    loop marker in markers {
+        if web_mount_app_marker_is(marker, name) { return Val(marker.copy()) }
+    }
+    None
+}
+
+priv web_mount_http_verb: fn(marker: MarkerInfo) -> String? {
+    leaf: if marker.name.cut_last(".") == .Val(p) { p.after.to_lower() } else { marker.name.to_lower() }
+    is_verb: leaf == "get" || leaf == "post" || leaf == "put" || leaf == "patch" || leaf == "delete" || leaf == "head" || leaf == "options" || leaf == "custom"
+    if !is_verb { return None }
+    if marker.identity != "" && !marker.identity.starts_with("core.http.server.") { return None }
+    Val(leaf)
+}
+
+priv web_mount_is_ws: fn(marker: MarkerInfo) -> Bool {
+    leaf: if marker.name.cut_last(".") == .Val(p) { p.after } else { marker.name.copy() }
+    if leaf != "WebSocket" { return false }
+    marker.identity == "" || marker.identity == "core.http.server.WebSocket"
+}
+
+priv web_mount_is_upload: fn(ty: Type) -> Bool {
+    ty.identity == "app.Upload" || (ty.identity == "" && (ty.name == "Upload" || ty.name == "app.Upload"))
+}
+
+priv web_mount_concrete: fn(method: MethodInfo) -> Bool {
+    if method.type_params.len() != 0 { return false }
+    if method.signature.params.len() == 0 { return false }
+    if method.signature.params[0].name != "self" || method.signature.params[0].access != .Read { return false }
+    loop idx in 1..<method.signature.params.len() {
+        if method.signature.params[idx].access != .Read { return false }
+    }
+    true
+}
+
+priv web_mount_type_has_trait: fn(ty: Type, trait_name: String) -> Bool {
+    if ty.traits.contains(trait_name) { return true }
+    if ty.kind == .Struct || ty.kind == .Enum || ty.kind == .Distinct {
+        if ty.type_info() == .Val(info) {
+            loop tr in info.traits {
+                if tr.name == trait_name || tr.name.ends_with(".{trait_name}") { return true }
+            }
+        }
+    }
+    false
+}
+
+priv web_mount_marker_arg: fn(marker: MarkerInfo, label: String, position: Int) -> MarkerArgInfo? {
+    loop (idx, arg) in marker.args {
+        if arg.name == label || (arg.name == "" && idx == position) {
+            return Val(arg.copy())
+        }
+    }
+    None
+}
+
+priv web_mount_cron_number: fn(text: String) -> Int? {
+    if text.len() == 0 || text.len() > 2 { return None }
+    loop byte in text.bytes() {
+        n: Int{byte}
+        if n < 48 || n > 57 { return None }
+    }
+    Val(Int.parse(text) !! return None)
+}
+
+priv web_mount_cron_field_valid: fn(text: String, low: Int, high: Int) -> Bool {
+    loop item in text.split(",") {
+        stepped: item.split("/").to_list()
+        if stepped.len() > 2 { return false }
+        if stepped.len() == 2 {
+            step: web_mount_cron_number(stepped[1]) ?? return false
+            if step < 1 { return false }
+        }
+        if stepped[0] == "*" { skip }
+        bounds: stepped[0].split("-").to_list()
+        if bounds.len() > 2 { return false }
+        first: web_mount_cron_number(bounds[0]) ?? return false
+        ^last: first
+        if bounds.len() == 2 { last = web_mount_cron_number(bounds[1]) ?? return false }
+        if first < low || last > high || first > last { return false }
+    }
+    true
+}
+
+priv web_mount_cron_error: fn(text: String) -> String? {
+    fields: [loop part in text.split(" ") if part != "" { part }]
+    if fields.len() != 5 { return Val("it has {fields.len()} fields, not 5") }
+    loop (idx, field) in fields {
+        allowed: if idx == {
+            0 -> {name: "minute", low: 0, high: 59}
+            1 -> {name: "hour", low: 0, high: 23}
+            2 -> {name: "day of the month", low: 1, high: 31}
+            3 -> {name: "month", low: 1, high: 12}
+            else -> {name: "day of the week", low: 0, high: 7}
+        }
+        if !web_mount_cron_field_valid(field, allowed.low, allowed.high) {
+            return Val("its {allowed.name} field `{field}` is not `*`, a number from {allowed.low} to {allowed.high}, a range of those or a list of these, each optionally stepped")
+        }
+    }
+    None
+}
+
+priv web_mount_route_name_valid: fn(name: String) -> Bool {
+    if name.len() == 0 { return false }
+    loop (idx, byte) in name.bytes() {
+        b: Int{byte}
+        alpha: (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+        digit: b >= 48 && b <= 57
+        if idx == 0 && !alpha { return false }
+        if idx > 0 && !alpha && !digit { return false }
+    }
+    true
+}
+
+priv web_mount_route_pattern_error: fn(pattern: String) -> String? {
+    if pattern == "" || !pattern.starts_with("/") { return Val("route path must start with `/`") }
+    if pattern.contains("?") || pattern.contains("#") { return Val("route path cannot contain query or fragment") }
+    if pattern == "/" { return None }
+    ^seen: [String]{}
+    segments: pattern.slice(1, pattern.len()).split("/").to_list()
+    loop (idx, seg) in segments {
+        if seg == "" { return Val("route path contains an empty segment") }
+        if seg.starts_with(":") {
+            pname: seg.slice(1, seg.len())
+            if !web_mount_route_name_valid(pname) { return Val("invalid parameter name `:{pname}`") }
+            if seen.contains(pname) { return Val("duplicate route parameter `{pname}`") }
+            seen.push(pname)
+        } else if seg.starts_with("*") {
+            if idx != segments.len() - 1 { return Val("wildcard segment must be last") }
+            wname: seg.slice(1, seg.len())
+            if !web_mount_route_name_valid(wname) { return Val("invalid wildcard name `*{wname}`") }
+            if seen.contains(wname) { return Val("duplicate route parameter `{wname}`") }
+            seen.push(wname)
+        }
+    }
+    None
+}
+
+priv web_mount_route_path_fields: fn(pattern: String) -> [String] {
+    ^out: [String]{}
+    if pattern.len() <= 1 { return out }
+    loop seg in pattern.slice(1, pattern.len()).split("/") {
+        if seg.starts_with(":") { out.push(seg.slice(1, seg.len())) } else if seg.starts_with("*") { out.push(seg.slice(1, seg.len())) }
+    }
+    out
+}
+
+priv web_mount_reply_key: fn(ty: Type) -> String {
+    if ty.identity != "" && (ty.kind == .Struct || ty.kind == .Enum || ty.kind == .Distinct) {
+        return ty.identity.copy()
+    }
+    ty.name.copy()
+}
+
+priv web_mount_endpoint_limit_code: fn(marker: MarkerInfo) -> {calls: Code, window: Code} {
+    ^calls_text: ""
+    ^per_text: ""
+    loop (idx, arg) in marker.args {
+        if arg.name == "limit" || (arg.name == "" && idx == 0) {
+            calls_text = arg.value_text.trim()
+        } else if arg.name == "per" || (arg.name == "" && idx > 0) {
+            per_text = arg.value_text.trim()
+        }
+    }
+    calls_code: if calls_text != "" { #code { __ident(#{calls_text}) } } else { #code { 0 } }
+    window_code: if per_text != "" {
+        raw_per: #code { __ident(#{per_text}) }
+        #code { (#{raw_per}).ns }
+    } else {
+        #code { 60000000000 }
+    }
+    {calls: calls_code, window: window_code}
+}
+
+priv web_mount_job_retries: fn(marker: MarkerInfo) -> Code {
+    loop (idx, arg) in marker.args {
+        if arg.name == "retries" || (arg.name == "" && idx == 0) {
+            trimmed: arg.value_text.trim()
+            if trimmed != "" { return #code { __ident(#{trimmed}) } }
+        }
+    }
+    #code { 5 }
+}
+
+priv web_mount_build_answer_for: fn(method: MethodInfo, positions: [Int]) -> Code {
+    mname: method.name.copy()
+    has_err: method.error_type != None
+    err_is_never: if method.error_type == .Val(et) { et.name == "Never" } else { false }
+    ret_is_unit: if method.signature.return_type == .Val(ret_ty) { ret_ty.name == "Unit" } else { true }
+    ret_ty_name: if method.signature.return_type == .Val(ret_ty) { ret_ty.name.copy() } else { "Unit" }
+    err_ty_name: if method.error_type == .Val(et) { et.name.copy() } else { "Never" }
+    ^decoded_refs: [Code]{}
+    ^decodes: [Code]{}
+    loop idx in 1..<method.signature.params.len() {
+        p: method.signature.params[idx]
+        dname: "__d{idx}"
+        pty: p.type.name.copy()
+        arg_pos: positions[idx - 1]
+        decodes.push(#code { #{dname}: __args.__take<#{pty}>(#{arg_pos})! })
+        decoded_refs.push(#code { __ident(#{dname}) })
+    }
+    call_expr: if decoded_refs.len() == 0 {
+        #code { __svc.#{mname}() }
+    } else {
+        #code { __svc.#{mname}(#{decoded_refs}) }
+    }
+    reply_expr: if ret_is_unit {
+        #code { Ok(__args.__reply_unit<Unit>(__val)) }
+    } else {
+        #code { Ok(__args.__reply_value<#{ret_ty_name}>(__val)) }
+    }
+    body_code: if has_err {
+        if err_is_never {
+            #code {
+                __val: #{call_expr} !! return Ok(__args.__failed<Never>(err))
+                #{reply_expr}
+            }
+        } else {
+            #code {
+                __val: #{call_expr} !! return Ok(__args.__reply_err<#{err_ty_name}>(err))
+                #{reply_expr}
+            }
+        }
+    } else {
+        #code {
+            __val: #{call_expr}
+            #{reply_expr}
+        }
+    }
+    if decodes.len() == 0 {
+        return #code {
+            fn(__args: RemoteArgs) -> String [FieldError]! {
+                #{body_code}
+            }
+        }
+    }
+    ^dec_block: decodes[0].copy()
+    loop idx in 1..<decodes.len() {
+        next_dec: decodes[idx]
+        dec_block = #code {
+            #{dec_block}
+            #{next_dec}
+        }
+    }
+    #code {
+        fn(__args: RemoteArgs) -> String [FieldError]! {
+            #{dec_block}
+            #{body_code}
+        }
+    }
+}
+
+priv web_mount_build_answer: fn(method: MethodInfo) -> Code {
+    positions: [loop idx in 1..<method.signature.params.len() { idx - 1 }]
+    web_mount_build_answer_for(method, positions)
+}
+
+priv web_mount_build_webhook_key: fn(key_method: MethodInfo, positions: [Int]) -> Code {
+    mname: key_method.name.copy()
+    ^decoded_refs: [Code]{}
+    ^decodes: [Code]{}
+    loop idx in 1..<key_method.signature.params.len() {
+        p: key_method.signature.params[idx]
+        dname: "__k{idx}"
+        pty: p.type.name.copy()
+        arg_pos: positions[idx - 1]
+        decodes.push(#code { #{dname}: __args.__take<#{pty}>(#{arg_pos})! })
+        decoded_refs.push(#code { __ident(#{dname}) })
+    }
+    call_expr: if decoded_refs.len() == 0 {
+        #code { Ok(__svc.#{mname}()) }
+    } else {
+        #code { Ok(__svc.#{mname}(#{decoded_refs})) }
+    }
+    if decodes.len() == 0 {
+        return #code {
+            fn(__args: RemoteArgs) -> String? [FieldError]! {
+                #{call_expr}
+            }
+        }
+    }
+    ^dec_block: decodes[0].copy()
+    loop idx in 1..<decodes.len() {
+        next_dec: decodes[idx]
+        dec_block = #code {
+            #{dec_block}
+            #{next_dec}
+        }
+    }
+    #code {
+        fn(__args: RemoteArgs) -> String? [FieldError]! {
+            #{dec_block}
+            #{call_expr}
+        }
+    }
+}
+
+priv web_mount_build_job_run: fn(method: MethodInfo) -> Code {
+    mname: method.name.copy()
+    has_err: method.error_type != None
+    ^decoded_refs: [Code]{}
+    ^decodes: [Code]{}
+    loop idx in 1..<method.signature.params.len() {
+        p: method.signature.params[idx]
+        dname: "__d{idx}"
+        pty: p.type.name.copy()
+        arg_pos: idx - 1
+        decodes.push(#code { #{dname}: __args.__take<#{pty}>(#{arg_pos})! })
+        decoded_refs.push(#code { __ident(#{dname}) })
+    }
+    call_expr: if decoded_refs.len() == 0 {
+        #code { __svc.#{mname}() }
+    } else {
+        #code { __svc.#{mname}(#{decoded_refs}) }
+    }
+    body_code: if has_err {
+        #code {
+            __val: #{call_expr} !! return Ok(__args.__failed(err))
+            Ok(__args.__ran(__val))
+        }
+    } else {
+        #code {
+            __val: #{call_expr}
+            Ok(__args.__ran(__val))
+        }
+    }
+    if decodes.len() == 0 {
+        return #code {
+            fn(__args: RemoteArgs) -> String [FieldError]! {
+                #{body_code}
+            }
+        }
+    }
+    ^dec_block: decodes[0].copy()
+    loop idx in 1..<decodes.len() {
+        next_dec: decodes[idx]
+        dec_block = #code {
+            #{dec_block}
+            #{next_dec}
+        }
+    }
+    #code {
+        fn(__args: RemoteArgs) -> String [FieldError]! {
+            #{dec_block}
+            #{body_code}
+        }
+    }
+}
+
+priv web_mount_build_forwarding_lambda: fn(method: MethodInfo) -> Code {
+    mname: method.name.copy()
+    if method.signature.params.len() <= 1 {
+        return #code { fn() { __svc.#{mname}() } }
+    }
+    ^param_parts: [String]{}
+    ^arg_refs: [Code]{}
+    loop idx in 1..<method.signature.params.len() {
+        p: method.signature.params[idx]
+        param_parts.push("{p.name}: {p.type.name}")
+        pname: p.name.copy()
+        arg_refs.push(#code { __ident(#{pname}) })
+    }
+    params_text: param_parts.join(", ")
+    #code { fn(#{params_text}) { __svc.#{mname}(#{arg_refs}) } }
+}
+
+priv WebMountFinding: enum {
+    Rule(diag: WebMountRuleError, at: CompilerArg?),
+    RoutePattern(WebMountRoutePatternError),
+    CustomMethod(WebMountCustomMethodError),
+}
+
+priv web_route_table_check_mount: fn(call: CompilerCall) -> WebMountFinding? {
+    if !web_mount_is_struct_call(call) { return None }
+    ^prefix: ""
+    if call.args.len() == 2 {
+        prefix_opt: if call.args[0].value == .Val(.Text(text)) { Val(text.copy()) } else { None }
+        raw_prefix: prefix_opt ?? {
+            return Val(.Rule{
+                diag: WebMountRuleError{
+                    what_text: "app.mount prefix must be a static String",
+                    why_text: "a mounted struct's routes are fully checked while building, prefix included",
+                    fix_text: "use a literal or compile-time String constant",
+                },
+                at: Val(call.args[0].copy()),
+            })
+        }
+        prefix = web_mount_prefix_trim(raw_prefix)
+    }
+    svc_arg: call.args[call.args.len() - 1]
+    info: svc_arg.type.type_info() ?? {
+        return Val(.Rule{
+            diag: WebMountRuleError{
+                what_text: "app.mount needs an ordinary struct, not `{svc_arg.type.name}`",
+                why_text: "only the explicitly mounted struct's tagged methods contribute routes",
+                fix_text: "pass a struct value with #Server.Get or another core.http.server verb marker",
+            },
+            at: Val(svc_arg.copy()),
+        })
+    }
+    if svc_arg.type.kind != .Struct {
+        return Val(.Rule{
+            diag: WebMountRuleError{
+                what_text: "app.mount needs an ordinary struct, not `{svc_arg.type.name}`",
+                why_text: "only the explicitly mounted struct's tagged methods contribute routes",
+                fix_text: "pass a struct value with #Server.Get or another core.http.server verb marker",
+            },
+            at: Val(svc_arg.copy()),
+        })
+    }
+    loop method in info.methods {
+        ^uploads: [Int]{}
+        loop idx in 1..<method.signature.params.len() {
+            if web_mount_is_upload(method.signature.params[idx].type) { uploads.push(idx) }
+        }
+        if web_mount_endpoint_access(method.markers) != None {
+            if uploads.len() == 0 {
+                if !web_mount_concrete(method) {
+                    return Val(.Rule{
+                        diag: WebMountRuleError{
+                            what_text: "endpoint method `{method.name}` needs read-only self, read parameters and a concrete signature",
+                            why_text: "a mounted endpoint decodes its arguments from the request and runs on request workers",
+                            fix_text: "write `{method.name}: fn(self, ...)` with read parameters and without method type parameters",
+                        },
+                        at: None,
+                    })
+                }
+            } else {
+                if !web_mount_concrete(method) {
+                    return Val(.Rule{
+                        diag: WebMountRuleError{
+                            what_text: "upload endpoint `{method.name}` needs read-only self, read parameters and a concrete signature",
+                            why_text: "a mounted endpoint decodes its arguments from the request and runs on request workers",
+                            fix_text: "write `{method.name}: fn(self, ...)` with read parameters and without method type parameters",
+                        },
+                        at: None,
+                    })
+                }
+                if uploads.len() > 1 {
+                    return Val(.Rule{
+                        diag: WebMountRuleError{
+                            what_text: "upload endpoint `{method.name}` takes {uploads.len()} `app.Upload`s",
+                            why_text: "an upload endpoint's request body is its one file",
+                            fix_text: "take one `app.Upload`, and upload each other file in a call of its own",
+                        },
+                        at: None,
+                    })
+                }
+                check_marker: web_mount_find_app_marker(method.markers, "UploadCheck") ?? {
+                    return Val(.Rule{
+                        diag: WebMountRuleError{
+                            what_text: "upload endpoint `{method.name}` names no check",
+                            why_text: "the server checks an upload's caller before it reads the file, with the method `#App.UploadCheck(method:)` names",
+                            fix_text: "mark `{method.name}` `#App.UploadCheck(method: \"may_{method.name}\")`, a method of the service that takes its other arguments by name and fails for a caller who may not upload",
+                        },
+                        at: None,
+                    })
+                }
+                name_arg: web_mount_marker_arg(check_marker, "method", 0) ?? skip
+                check_name: web_mount_unquote(name_arg.value_text) ?? {
+                    return Val(.Rule{
+                        diag: WebMountRuleError{
+                            what_text: "an upload check's method must be a static String",
+                            why_text: "an upload endpoint's check is found while building",
+                            fix_text: "use a literal or compile-time String constant",
+                        },
+                        at: None,
+                    })
+                }
+                ^check_method_opt: MethodInfo?{None}
+                loop cand in info.methods {
+                    if cand.name == check_name { check_method_opt = Val(cand.copy()) }
+                }
+                check_method: check_method_opt ?? {
+                    return Val(.Rule{
+                        diag: WebMountRuleError{
+                            what_text: "`{check_name}` names no method of the service of `{method.name}`",
+                            why_text: "an upload endpoint's check is a method of its service, which the server runs before it reads the file",
+                            fix_text: "name a method of the service, or declare `{check_name}: fn(self, ...)` taking the arguments of `{method.name}` it checks",
+                        },
+                        at: None,
+                    })
+                }
+                if !web_mount_concrete(check_method) {
+                    return Val(.Rule{
+                        diag: WebMountRuleError{
+                            what_text: "upload check `{check_method.name}` needs read-only self, read parameters and a concrete signature",
+                            why_text: "the server runs an upload endpoint's check on the call's other arguments, on request workers, before it reads the file",
+                            fix_text: "write `{check_method.name}: fn(self, ...)` with read parameters and without method type parameters",
+                        },
+                        at: None,
+                    })
+                }
+                upload_at: uploads[0]
+                loop idx in 1..<check_method.signature.params.len() {
+                    pname: check_method.signature.params[idx].name
+                    ^matched: false
+                    loop pidx in 1..<method.signature.params.len() {
+                        if pidx != upload_at && method.signature.params[pidx].name == pname { matched = true }
+                    }
+                    if !matched {
+                        return Val(.Rule{
+                            diag: WebMountRuleError{
+                                what_text: "upload check parameter `{pname}` names no parameter of `{method.name}` but its `app.Upload`",
+                                why_text: "an upload endpoint's check takes the call's other arguments by name, before the file is read",
+                                fix_text: "take only parameters that `{method.name}` takes, other than its `app.Upload`",
+                            },
+                            at: None,
+                        })
+                    }
+                }
+            }
+        }
+        if uploads.len() == 0 && web_mount_find_app_marker(method.markers, "UploadCheck") != None {
+            return Val(.Rule{
+                diag: WebMountRuleError{
+                    what_text: "`{method.name}` takes no `app.Upload`, so it has no upload to check",
+                    why_text: "`#App.UploadCheck` names the check an upload endpoint runs before it reads the request's file",
+                    fix_text: "remove the marker, or take the file as an `app.Upload` parameter of `{method.name}`",
+                },
+                at: None,
+            })
+        }
+        if web_mount_find_app_marker(method.markers, "Webhook") == .Val(wh_marker) {
+            if !web_mount_concrete(method) {
+                return Val(.Rule{
+                    diag: WebMountRuleError{
+                        what_text: "webhook method `{method.name}` needs read-only self, read parameters and a concrete signature",
+                        why_text: "a mounted webhook decodes its arguments from the delivery and runs on request workers",
+                        fix_text: "write `{method.name}: fn(self, ...)` with read parameters and without method type parameters",
+                    },
+                    at: None,
+                })
+            }
+            if web_mount_marker_arg(wh_marker, "path", 0) == .Val(parg) {
+                route: web_mount_unquote(parg.value_text) ?? {
+                    return Val(.Rule{
+                        diag: WebMountRuleError{
+                            what_text: "a webhook's path must be a static String",
+                            why_text: "a webhook's route is fully checked while building, mount prefix included",
+                            fix_text: "use a literal or compile-time String constant",
+                        },
+                        at: None,
+                    })
+                }
+                address: "{prefix}{route}"
+                if web_mount_route_pattern_error(address) == .Val(reason) {
+                    return Val(.RoutePattern(WebMountRoutePatternError{pattern: address, reason: reason}))
+                }
+                pfields: web_mount_route_path_fields(address)
+                ^path_params: [Int]{}
+                loop idx in 1..<method.signature.params.len() {
+                    pname: method.signature.params[idx].name
+                    if pfields.contains(pname) {
+                        path_params.push(idx)
+                        skip
+                    }
+                    if idx != method.signature.params.len() - 1 {
+                        return Val(.Rule{
+                            diag: WebMountRuleError{
+                                what_text: "webhook parameter `{pname}` names no parameter of `{address}`",
+                                why_text: "a webhook's parameters take its path's parameters by name, and only its last takes the delivery's body",
+                                fix_text: "rename `{pname}` for a parameter of the path, or make it the last parameter",
+                            },
+                            at: None,
+                        })
+                    }
+                }
+                if web_mount_marker_arg(wh_marker, "key", 2) == .Val(karg) {
+                    if web_mount_unquote(karg.value_text) == .Val(key_name) {
+                        loop cand in info.methods {
+                            if cand.name != key_name || web_mount_find_app_marker(cand.markers, "SigningKey") == None { skip }
+                            if !web_mount_concrete(cand) {
+                                return Val(.Rule{
+                                    diag: WebMountRuleError{
+                                        what_text: "signing-key method `{cand.name}` needs read-only self, read parameters and a concrete signature",
+                                        why_text: "a webhook runs its signing-key method on each delivery's path parameters, on request workers",
+                                        fix_text: "write `{cand.name}: fn(self, ...)` with read parameters and without method type parameters",
+                                    },
+                                    at: None,
+                                })
+                            }
+                            loop kidx in 1..<cand.signature.params.len() {
+                                kpname: cand.signature.params[kidx].name
+                                ^kfound: false
+                                loop pp in path_params {
+                                    if method.signature.params[pp].name == kpname { kfound = true }
+                                }
+                                if !kfound {
+                                    return Val(.Rule{
+                                        diag: WebMountRuleError{
+                                            what_text: "signing-key parameter `{kpname}` names no path parameter of webhook `{method.name}`",
+                                            why_text: "a signing-key method takes the webhook's path parameters by name, before the delivery's body is read",
+                                            fix_text: "take only parameters that `{method.name}` takes from `{address}`",
+                                        },
+                                        at: None,
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if web_mount_find_app_marker(method.markers, "Every") == .Val(ev_marker) {
+            if !web_mount_concrete(method) || method.signature.params.len() != 1 {
+                return Val(.Rule{
+                    diag: WebMountRuleError{
+                        what_text: "schedule method `{method.name}` needs read-only self, no other parameters and a concrete signature",
+                        why_text: "the scheduler calls a schedule's method at each due minute, with nothing to pass it",
+                        fix_text: "write `{method.name}: fn(self)` without method type parameters",
+                    },
+                    at: None,
+                })
+            }
+            if web_mount_marker_arg(ev_marker, "cron", 0) == .Val(carg) {
+                cron: web_mount_unquote(carg.value_text) ?? {
+                    return Val(.Rule{
+                        diag: WebMountRuleError{
+                            what_text: "a schedule's cron line must be a static String",
+                            why_text: "a schedule's cron line is checked while building",
+                            fix_text: "use a literal or compile-time String constant",
+                        },
+                        at: None,
+                    })
+                }
+                if web_mount_cron_error(cron) == .Val(reason) {
+                    return Val(.Rule{
+                        diag: WebMountRuleError{
+                            what_text: "`{cron}` is not a cron line: {reason}",
+                            why_text: "a schedule runs at each minute its cron line allows, in UTC, and the line is checked while building",
+                            fix_text: "write five fields, the minute (0-59), hour (0-23), day of the month (1-31), month (1-12) and day of the week (0-7), each `*`, a number, a range `a-b` or a list of those, each optionally stepped, as in `0 8 * * 1-5`",
+                        },
+                        at: None,
+                    })
+                }
+            }
+        }
+        if web_mount_find_app_marker(method.markers, "Job") != None {
+            if !web_mount_concrete(method) {
+                return Val(.Rule{
+                    diag: WebMountRuleError{
+                        what_text: "job method `{method.name}` needs read-only self and a concrete signature",
+                        why_text: "a serving server runs a job's kept rows on a copy of the mounted service",
+                        fix_text: "write `{method.name}: fn(self, ...)` without method type parameters",
+                    },
+                    at: None,
+                })
+            }
+            loop idx in 1..<method.signature.params.len() {
+                p: method.signature.params[idx]
+                if !web_mount_type_has_trait(p.type, "Encode") {
+                    return Val(.Rule{
+                        diag: WebMountRuleError{
+                            what_text: "parameter `{p.name}` of job method `{method.name}` has the type `{p.type.name}`, which isn't `Encode`",
+                            why_text: "a job's arguments are kept encoded in a store's outbox and decoded when it runs",
+                            fix_text: "derive `Encode` and `Decode` on the parameter's type, or pass a value of a type that has them",
+                        },
+                        at: None,
+                    })
+                }
+                if !web_mount_type_has_trait(p.type, "Decode") {
+                    return Val(.Rule{
+                        diag: WebMountRuleError{
+                            what_text: "parameter `{p.name}` of job method `{method.name}` has the type `{p.type.name}`, which isn't `Decode`",
+                            why_text: "a job's arguments are kept encoded in a store's outbox and decoded when it runs",
+                            fix_text: "derive `Encode` and `Decode` on the parameter's type, or pass a value of a type that has them",
+                        },
+                        at: None,
+                    })
+                }
+            }
+        }
+        loop marker in method.markers {
+            if web_mount_http_verb(marker) == .Val(verb) {
+                if method.signature.params.len() == 0 || method.signature.params[0].name != "self" || method.signature.params[0].access != .Read || method.type_params.len() != 0 {
+                    return Val(.Rule{
+                        diag: WebMountRuleError{
+                            what_text: "HTTP route method `{method.name}` needs read-only self and a concrete signature",
+                            why_text: "mounted handlers retain shared state and are called on request workers",
+                            fix_text: "write `{method.name}: fn(self, ...)` without method type parameters; use Shared<T> for mutable shared state",
+                        },
+                        at: None,
+                    })
+                }
+                ^margs: [MarkerArgInfo]{}
+                loop marg in marker.args {
+                    if marg.name == "side_adds" { skip }
+                    margs.push(marg.copy())
+                }
+                is_custom: verb == "custom"
+                wanted_margs: if is_custom { 2 } else { 1 }
+                if margs.len() != wanted_margs { skip }
+                if is_custom && web_mount_unquote(margs[0].value_text) == None {
+                    return Val(.CustomMethod(WebMountCustomMethodError{
+                        what_text: "`#Server.Custom` route method must be a static String",
+                        why_text: "a marked route is fully checked while building; only `app.custom` takes a run-time method, checked when it registers",
+                        fix_text: "use a literal or compile-time String constant, or register the route with `app.custom`",
+                    }))
+                }
+                if prefix != "" && web_mount_unquote(margs[wanted_margs - 1].value_text) == None {
+                    return Val(.Rule{
+                        diag: WebMountRuleError{
+                            what_text: "a route marker under a mount prefix needs a static path",
+                            why_text: "the mounted route's address is the prefix and the marker's path, checked while building",
+                            fix_text: "use a literal or compile-time String constant",
+                        },
+                        at: None,
+                    })
+                }
+            } else if web_mount_is_ws(marker) {
+                if method.signature.params.len() != 3 || method.signature.params[0].name != "self" || method.signature.params[0].access != .Read || method.type_params.len() != 0 {
+                    return Val(.Rule{
+                        diag: WebMountRuleError{
+                            what_text: "WebSocket route method `{method.name}` needs read-only self, a request and a socket, and a concrete signature",
+                            why_text: "mounted WebSocket handlers retain shared state and run on connection workers",
+                            fix_text: "write `{method.name}: fn(self, request: HTTPRequest, socket: WsConn)` without method type parameters",
+                        },
+                        at: None,
+                    })
+                }
+                if marker.args.len() == 1 && web_mount_unquote(marker.args[0].value_text) == None {
+                    return Val(.Rule{
+                        diag: WebMountRuleError{
+                            what_text: "a `#Server.WebSocket` route path must be a static String",
+                            why_text: "a marked WebSocket route is checked while building",
+                            fix_text: "use a literal or compile-time String constant",
+                        },
+                        at: None,
+                    })
+                }
+            }
+        }
+    }
+    None
+}
+
+priv web_route_table_lower_mount: fn(call: CompilerCall) -> Code? {
+    if !web_mount_is_struct_call(call) { return None }
+    recv: call.receiver ?? return None
+    recv_expr: recv.expr ?? return None
+    ^prefix: ""
+    if call.args.len() == 2 {
+        raw_prefix: if call.args[0].value == .Val(.Text(text)) { text.copy() } else { return None }
+        prefix = web_mount_prefix_trim(raw_prefix)
+    }
+    svc_arg: call.args[call.args.len() - 1]
+    svc_expr: svc_arg.expr ?? return None
+    if svc_arg.type.kind != .Struct { return None }
+    info: svc_arg.type.type_info() ?? return None
+    svc_key: info.identity.identity.copy()
+    ^body: #code {
+        __mux: #{recv_expr}
+        __svc: #{svc_expr}
+        WebMountRecord{}.mount(__svc)
+    }
+    loop method in info.methods {
+        ^uploads: [Int]{}
+        loop idx in 1..<method.signature.params.len() {
+            if web_mount_is_upload(method.signature.params[idx].type) { uploads.push(idx) }
+        }
+        if web_mount_endpoint_access(method.markers) == .Val(access) {
+            marker: if access == "SignedIn" {
+                web_mount_find_app_marker(method.markers, "SignedIn") ?? skip
+            } else {
+                web_mount_find_app_marker(method.markers, "Public") ?? skip
+            }
+            address: "{prefix}/{method.name}"
+            lim: web_mount_endpoint_limit_code(marker)
+            lim_calls: lim.calls
+            lim_win: lim.window
+            answer: web_mount_build_answer(method)
+            if uploads.len() == 0 {
+                if access == "SignedIn" {
+                    body = #code {
+                        #{body}
+                        _: __mux.__remote_signed_in(#{address}, #{answer}, #{lim_calls}, #{lim_win})
+                    }
+                } else {
+                    reply_key: if method.signature.return_type == .Val(ret_ty) { web_mount_reply_key(ret_ty) } else { "Unit" }
+                    body = #code {
+                        #{body}
+                        _: __mux.__remote_public(#{address}, #{answer}, #{lim_calls}, #{lim_win}, #{reply_key})
+                    }
+                }
+            } else if uploads.len() == 1 {
+                if web_mount_find_app_marker(method.markers, "UploadCheck") == .Val(cm) {
+                    if web_mount_marker_arg(cm, "method", 0) == .Val(narg) {
+                        if web_mount_unquote(narg.value_text) == .Val(check_name) {
+                            ^check_method_opt: MethodInfo?{None}
+                            loop cand in info.methods {
+                                if cand.name == check_name { check_method_opt = Val(cand.copy()) }
+                            }
+                            if check_method_opt == .Val(check_method) {
+                                upload_at: uploads[0]
+                                upload_pos: upload_at - 1
+                                ^cpos: [Int]{}
+                                loop idx in 1..<check_method.signature.params.len() {
+                                    pname: check_method.signature.params[idx].name
+                                    ^pos: 0
+                                    loop pidx in 1..<method.signature.params.len() {
+                                        if pidx != upload_at && method.signature.params[pidx].name == pname {
+                                            pos = if pidx > upload_at { pidx - 2 } else { pidx - 1 }
+                                        }
+                                    }
+                                    cpos.push(pos)
+                                }
+                                check_cb: web_mount_build_answer_for(check_method, cpos)
+                                signed_in_flag: access == "SignedIn"
+                                body = #code {
+                                    #{body}
+                                    _: __mux.__remote_upload(#{address}, #{svc_key}, #{upload_pos}, #{signed_in_flag}, #{check_cb}, fn(__job: calls.FileJob) -> builtin.FileDone [FieldError]! { Ok(__job.run()) }, #{answer}, #{lim_calls}, #{lim_win})
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if web_mount_find_app_marker(method.markers, "Webhook") == .Val(wh_marker) {
+            if web_mount_marker_arg(wh_marker, "path", 0) == .Val(parg) && web_mount_marker_arg(wh_marker, "signature", 1) == .Val(sarg) && web_mount_marker_arg(wh_marker, "key", 2) == .Val(karg) {
+                if web_mount_unquote(parg.value_text) == .Val(route) && web_mount_unquote(karg.value_text) == .Val(key_name) {
+                    address: "{prefix}{route}"
+                    pfields: web_mount_route_path_fields(address)
+                    ^path_params: [Int]{}
+                    ^pnames: [String]{}
+                    loop idx in 1..<method.signature.params.len() {
+                        pname: method.signature.params[idx].name
+                        if pfields.contains(pname) {
+                            path_params.push(idx)
+                            pnames.push(pname.copy())
+                        }
+                    }
+                    joined_params: pnames.join(",")
+                    ^key_method_opt: MethodInfo?{None}
+                    loop cand in info.methods {
+                        if cand.name == key_name && web_mount_find_app_marker(cand.markers, "SigningKey") != None {
+                            key_method_opt = Val(cand.copy())
+                        }
+                    }
+                    if key_method_opt == .Val(key_method) {
+                        ^kpos: [Int]{}
+                        loop idx in 1..<key_method.signature.params.len() {
+                            kpname: key_method.signature.params[idx].name
+                            ^pos: 0
+                            loop (at, pp) in path_params {
+                                if method.signature.params[pp].name == kpname { pos = at }
+                            }
+                            kpos.push(pos)
+                        }
+                        sig_raw: sarg.value_text.trim()
+                        sig_code: #code { __ident(#{sig_raw}) }
+                        key_cb: web_mount_build_webhook_key(key_method, kpos)
+                        answer: web_mount_build_answer(method)
+                        body = #code {
+                            #{body}
+                            _: __mux.__webhook(#{address}, #{sig_code}, #{joined_params}, #{key_cb}, #{answer})
+                        }
+                    }
+                }
+            }
+        }
+        if web_mount_find_app_marker(method.markers, "Every") == .Val(ev_marker) {
+            if web_mount_marker_arg(ev_marker, "cron", 0) == .Val(carg) {
+                if web_mount_unquote(carg.value_text) == .Val(cron) {
+                    sched_name: "{info.module}.{info.name}.{method.name}"
+                    run_cb: web_mount_build_job_run(method)
+                    body = #code {
+                        #{body}
+                        _: __mux.__every(#{sched_name}, #{cron}, #{run_cb})
+                    }
+                }
+            }
+        }
+        if web_mount_find_app_marker(method.markers, "Job") == .Val(job_marker) {
+            job_name: "{info.module}.{info.name}.{method.name}"
+            retries_code: web_mount_job_retries(job_marker)
+            run_cb: web_mount_build_job_run(method)
+            body = #code {
+                #{body}
+                _: __mux.__job(#{job_name}, #{retries_code}, #{run_cb})
+            }
+        }
+        loop marker in method.markers {
+            if web_mount_http_verb(marker) == .Val(verb) {
+                ^margs: [MarkerArgInfo]{}
+                loop marg in marker.args {
+                    if marg.name == "side_adds" { skip }
+                    margs.push(marg.copy())
+                }
+                is_custom: verb == "custom"
+                wanted_margs: if is_custom { 2 } else { 1 }
+                if margs.len() != wanted_margs { skip }
+                handler_code: web_mount_build_forwarding_lambda(method)
+                path_raw: margs[wanted_margs - 1].value_text.trim()
+                path_code: if prefix != "" {
+                    unq: web_mount_unquote(path_raw) ?? skip
+                    joined: "{prefix}{unq}"
+                    #code { #{joined} }
+                } else {
+                    #code { __ident(#{path_raw}) }
+                }
+                if is_custom {
+                    meth_raw: margs[0].value_text.trim()
+                    meth_code: #code { __ident(#{meth_raw}) }
+                    body = #code {
+                        #{body}
+                        _: __mux.custom(#{meth_code}, #{path_code}, #{handler_code})
+                    }
+                } else {
+                    body = #code {
+                        #{body}
+                        _: __mux.#{verb}(#{path_code}, #{handler_code})
+                    }
+                }
+            } else if web_mount_is_ws(marker) {
+                if marker.args.len() == 1 {
+                    if web_mount_unquote(marker.args[0].value_text) == .Val(ws_path) {
+                        joined: "{prefix}{ws_path}"
+                        handler_code: web_mount_build_forwarding_lambda(method)
+                        body = #code {
+                            #{body}
+                            _: __mux.websocket(#{joined}, #{handler_code})
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Val(#code {
+        #{body}
+        __mux
+    })
+}
+
+priv WebBrowserFeatureError: struct {
+    feature: String,
+    target: String,
+
+    impl Diagnostic {
+        code: "E-APP-TARGET-FEATURE",
+
+        what: fn(self) -> String {
+            "App feature `.{self.feature}` needs target `JS`, but the resolved target is `{self.target}`."
+        }
+
+        why: fn(self) -> String {
+            "App is one type across targets, but each feature must be supported by the target selected by `#Target` or the package manifest; rejecting it in sema keeps native and web codegen on one meaning. During `jet check`, Jet reports this diagnostic."
+        }
+
+        fix: fn(self) -> String {
+            "Choose a build target that supports `.{self.feature}` (for example `#Target(JS)` for browser features or a native target for server features), or remove that feature."
+        }
+    }
+}
+
+priv WebRouteRootError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E2806",
+
+        what: fn(self) -> String { self.what_text.copy() }
+
+        why: fn(self) -> String { self.why_text.copy() }
+
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv WebHandlerArityError: struct {
+    callee: String,
+    expected: Int,
+    actual: Int,
+
+    impl Diagnostic {
+        code: "E0104",
+
+        what: fn(self) -> String {
+            plural: if self.expected == 1 { "" } else { "s" }
+            "`{self.callee}` expects {self.expected} argument{plural}, got {self.actual}"
+        }
+
+        why: fn(self) -> String { "every argument must match a parameter" }
+
+        fix: fn(self) -> String { "check the definition of `{self.callee}`" }
+    }
+}
+
+priv WebHandlerError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E2810",
+
+        what: fn(self) -> String { self.what_text.copy() }
+
+        why: fn(self) -> String { self.why_text.copy() }
+
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv WebHandlerFinding: enum {
+    Arity(WebHandlerArityError),
+    Handler(diag: WebHandlerError, at: CompilerArg?),
+}
+
+priv web_route_table_routes_literal: fn(call: CompilerCall) -> String? {
+    if call.args.len() != 1 { return None }
+    ex: call.args[0].expr ?? return None
+    if ex.kind != .String { return None }
+    if call.args[0].value == .Val(.Text(text)) { return Val(text.copy()) }
+    None
+}
+
+priv web_route_file_has_page: fn(caller_file: String, provenance: String) -> Bool {
+    src: compiler.__read_authorized_source(caller_file, provenance) ?? return false
+    tree: compiler.parse(src) !! return false
+    loop item in tree.items() {
+        if item.kind == "function" && item.name == Val("page") { return true }
+    }
+    false
+}
+
+priv web_route_table_check_routes: fn(caller_file: String, root_name: String) -> [WebRouteRootError] {
+    ^diags: [WebRouteRootError]{}
+    files: compiler.__list_source_dir(caller_file, root_name) ?? {
+        diags.push(WebRouteRootError{
+            what_text: "`.routes(from: \"{root_name}\")` directory does not exist",
+            why_text: "file routing expands only an explicit builder root; a missing directory cannot invent endpoints",
+            fix_text: "create `{root_name}/`, or remove the `.routes(from:)` line",
+        })
+        return diags
+    }
+    loop rel_file in files {
+        provenance: "{root_name}/{rel_file}"
+        if !web_route_file_has_page(caller_file, provenance) {
+            diags.push(WebRouteRootError{
+                what_text: "Convention file `{provenance}` has no `page: fn`",
+                why_text: "Files under a `.routes(from:)` root must declare `page: fn` or start with `_` to opt out. A file without a page would register an endpoint the compiler cannot analyze.",
+                fix_text: "Add `page: fn()`, rename the file with a leading `_`, or remove it from the routes directory.",
+            })
+            skip
+        }
+        addr: app_routing.app_route_file_address(rel_file)
+        if addr.bad_part == .Val(part) {
+            diags.push(WebRouteRootError{
+                what_text: "Convention file `{provenance}` has an unsupported bracket part `{part}`",
+                why_text: "a bracket part must be one whole `[name]` that captures one address part",
+                fix_text: "rename the part to `[name]`, such as `[id]`",
+            })
+            skip
+        }
+    }
+    diags
+}
+
+priv web_route_table_lower_routes: fn(call: CompilerCall) -> Code? {
+    root_name: web_route_table_routes_literal(call) ?? return None
+    recv: call.receiver ?? return None
+    recv_expr: recv.expr ?? return None
+    from_expr: call.args[0].expr ?? return None
+    files: compiler.__list_source_dir(call.name.span.file, root_name) ?? return None
+    ^body: #code {
+        __mux: #{recv_expr}
+    }
+    loop rel_file in files {
+        provenance: "{root_name}/{rel_file}"
+        if !web_route_file_has_page(call.name.span.file, provenance) { skip }
+        addr: app_routing.app_route_file_address(rel_file)
+        if addr.bad_part != None { skip }
+        path: addr.path.copy()
+        body = #code {
+            #{body}
+            _: __mux.__convention_route(#{path}, #{provenance})
+        }
+    }
+    Val(#code {
+        #{body}
+        __mux.__routes_from(#{from_expr})
+    })
+}
+
+priv web_handler_adapter_arity: fn(method: String, actual: Int) -> Int {
+    if method == {
+        "route" | "page" | "layout" | "action" | "form" | "data" -> 2
+        "loader" -> if actual == 3 { 3 } else { 2 }
+        "mount" -> if actual == 3 || actual == 4 { actual } else { 2 }
+        "pending" | "not_found" | "error" -> 1
+        else -> -1
+    }
+}
+
+priv web_handler_arg_name: fn(arg: CompilerArg) -> String? {
+    ex: arg.expr ?? return None
+    if ex.kind == .Name && ex.text != "" { return Val(ex.text.copy()) }
+    None
+}
+
+priv web_handler_check_named: fn(method: String, arg: CompilerArg) -> WebHandlerFinding? {
+    name: web_handler_arg_name(arg) ?? {
+        return Val(.Handler{
+            diag: WebHandlerError{
+                what_text: "App `{method}` requires a named handler",
+                why_text: "the statically checked App graph retains the handler's typed input and effect contract",
+                fix_text: "declare the handler as a function and pass its name",
+            },
+            at: Val(arg.copy()),
+        })
+    }
+    if arg.function == None {
+        return Val(.Handler{
+            diag: WebHandlerError{
+                what_text: "App `{method}` requires a function handler, and `{name}` is not a declared function",
+                why_text: "the registered handler must be callable through its checked input contract",
+                fix_text: "pass the name of a declared function",
+            },
+            at: Val(arg.copy()),
+        })
+    }
+    None
+}
+
+priv web_route_table_check_handler: fn(call: CompilerCall) -> WebHandlerFinding? {
+    method: call.name.text
+    arity: web_handler_adapter_arity(method, call.args.len())
+    if arity < 0 { return None }
+    if call.args.len() != arity {
+        return Val(.Arity(WebHandlerArityError{callee: method.copy(), expected: arity, actual: call.args.len()}))
+    }
+    boundary: method == "pending" || method == "not_found" || method == "error"
+    handler_index: if boundary { 0 } else { 1 }
+    handler_arg: call.args[handler_index]
+    if (method == "route" || method == "page" || method == "layout") && web_handler_arg_name(handler_arg) == None {
+        path: if call.args[0].value == .Val(.Text(text)) { text.copy() } else { "/" }
+        return Val(.Handler{
+            diag: WebHandlerError{
+                what_text: "`{method}` `{path}` is not a statically known handler",
+                why_text: "Jet records every route and action on the typed application graph; a runtime-built handler outside `.mount` is an unanalyzed edge.",
+                fix_text: "Pass a named function, or declare `.mount(prefix, handler)` for dynamic subtrees.",
+            },
+            at: None,
+        })
+    }
+    if web_handler_check_named(method, handler_arg) == .Val(finding) { return Val(finding) }
+    handler_name: web_handler_arg_name(handler_arg) ?? return None
+    handler_info: handler_arg.function.copy() ?? return None
+    server: method == "action" || method == "form" || method == "data"
+    params: handler_info.signature.params
+    if (boundary && params.len() != 0) || ((server || method == "mount") && params.len() > 1) || (method == "mount" && params.len() == 0) {
+        inputs: if {
+            boundary -> "no inputs"
+            method == "mount" -> "one input, the request path"
+            else -> "at most one input, the decoded request body"
+        }
+        return Val(.Handler{
+            diag: WebHandlerError{
+                what_text: "App `{method}` handler `{handler_name}` takes {params.len()} input(s)",
+                why_text: "an App `{method}` handler takes {inputs}",
+                fix_text: "change `{handler_name}` to take {inputs}",
+            },
+            at: Val(handler_arg.copy()),
+        })
+    }
+    if method == "loader" {
+        if web_handler_check_named(method, call.args[0]) == .Val(finding) { return Val(finding) }
+    }
+    None
+}
+
+priv web_type_option_inner: fn(ty: Type) -> Type? {
+    if ty.kind == .Option && ty.generic_bindings.len() > 0 {
+        return Val(ty.generic_bindings[0].type.copy())
+    }
+    None
+}
+
+priv web_handler_failure_kind: fn(info: FunctionInfo) -> Int {
+    fc: info.failure_contract.trim()
+    if !fc.ends_with("!") || fc.starts_with("fn(") { return 0 }
+    if fc == "Err!" || fc.ends_with(" Err!") { return 1 }
+    2
+}
+
+priv web_route_binding: fn(method: String, info: FunctionInfo) -> String {
+    ^parts: [String]{}
+    loop parameter in info.signature.params {
+        if parameter.name == "data" && method != "loader" {
+            parts.push("d")
+            skip
+        }
+        ^ty: parameter.type.copy()
+        ^optional: false
+        if web_type_option_inner(ty) == .Val(inner) {
+            ty = inner
+            optional = true
+        }
+        if ty.kind == .Struct {
+            if ty.type_info() == .Val(struct_info) {
+                ^fields: [String]{}
+                loop field in struct_info.fields {
+                    ^ftype: field.type.copy()
+                    ^fsuffix: ""
+                    if web_type_option_inner(ftype) == .Val(finner) {
+                        ftype = finner
+                        fsuffix = "?"
+                    }
+                    fields.push("{field.name}={ftype.name}{fsuffix}")
+                }
+                parts.push("s=json:{fields.join(",")}")
+                skip
+            }
+        }
+        suffix: if optional { "?" } else { "" }
+        wire: "{ty.name}{suffix}"
+        parts.push(if parameter.name == "search" || parameter.name == "query" { "s=query:{parameter.name}={wire}" } else { "p:{parameter.name}={wire}" })
+    }
+    parts.join(";")
+}
+
+priv web_handler_adapter_code: fn(method: String, handler_name: String, handler_expr: ExprInfo, info: FunctionInfo) -> Code {
+    server: method == "action" || method == "form" || method == "data"
+    ^decodes: [Code]{}
+    ^handler_args: [Code]{}
+    loop (index, parameter) in info.signature.params {
+        if method == "mount" {
+            handler_args.push(#code { __jet_app_call.__path() })
+            skip
+        }
+        opt_inner: web_type_option_inner(parameter.type)
+        target_ty: if opt_inner == .Val(inner) { inner.name.copy() } else { parameter.type.name.copy() }
+        pname: parameter.name.copy()
+        input_code: if {
+            server -> #code { __jet_app_call.__body<#{target_ty}>() }
+            pname == "data" && method != "loader" -> #code { __jet_app_call.__data<#{target_ty}>() }
+            else -> #code { __jet_app_call.__input<#{target_ty}>(#{pname}) }
+        }
+        local: "__jet_app_input_{index}"
+        if opt_inner == None {
+            decodes.push(#code { #{local}: #{input_code} ?? return Ok(__jet_app_call.__rejected(#{pname})) })
+        } else {
+            decodes.push(#code { #{local}: #{input_code} })
+        }
+        handler_args.push(#code { __ident(#{local}) })
+    }
+    direct_call: if handler_args.len() == 0 {
+        #code { (#{handler_expr})() }
+    } else {
+        #code { (#{handler_expr})(#{handler_args}) }
+    }
+    fkind: web_handler_failure_kind(info)
+    if fkind == 2 {
+        fail_prefix: "the `{handler_name}` handler failed: "
+        decodes.push(#code { __jet_app_fail_prefix: #{fail_prefix} })
+    }
+    handler_call: if {
+        fkind == 2 -> #code { #{direct_call} !! return Ok(__jet_app_call.__failed("{__jet_app_fail_prefix}{err:Debug}")) }
+        fkind == 1 -> #code { #{direct_call}! }
+        else -> direct_call
+    }
+    returns_unit: if info.signature.return_type == .Val(ret) { ret.name == "Unit" } else { true }
+    tail_code: if {
+        returns_unit -> #code {
+            #{handler_call}
+            Ok(__jet_app_call.__done())
+        }
+        method == "mount" -> #code {
+            _: #{handler_call}
+            Ok(__jet_app_call.__done())
+        }
+        method == "loader" || server -> {
+            ret_ty_name: if info.signature.return_type == .Val(ret) { ret.name.copy() } else { "Unit" }
+            #code {
+                __jet_app_res: #{handler_call}
+                Ok(__jet_app_call.__json<#{ret_ty_name}>(__jet_app_res))
+            }
+        }
+        else -> #code {
+            __jet_app_res: #{handler_call}
+            Ok(__jet_app_call.__page(__jet_app_res))
+        }
+    }
+    if decodes.len() == 0 {
+        return #code {
+            fn(__jet_app_call) {
+                #{tail_code}
+            }
+        }
+    }
+    ^dec_block: decodes[0].copy()
+    loop idx in 1..<decodes.len() {
+        next_dec: decodes[idx]
+        dec_block = #code {
+            #{dec_block}
+            #{next_dec}
+        }
+    }
+    #code {
+        fn(__jet_app_call) {
+            #{dec_block}
+            #{tail_code}
+        }
+    }
+}
+
+priv web_route_table_lower_handler: fn(call: CompilerCall) -> Code? {
+    method: call.name.text
+    arity: web_handler_adapter_arity(method, call.args.len())
+    if arity < 0 || call.args.len() != arity { return None }
+    recv: call.receiver ?? return None
+    recv_expr: recv.expr ?? return None
+    boundary: method == "pending" || method == "not_found" || method == "error"
+    handler_index: if boundary { 0 } else { 1 }
+    handler_arg: call.args[handler_index]
+    handler_expr: handler_arg.expr ?? return None
+    handler_name: web_handler_arg_name(handler_arg) ?? return None
+    handler_info: handler_arg.function.copy() ?? return None
+    adapter: web_handler_adapter_code(method, handler_name, handler_expr, handler_info)
+    if method == {
+        "route" | "page" | "layout" -> {
+            path_expr: call.args[0].expr ?? return None
+            path_lit: if call.args[0].value == .Val(.Text(t)) { t.copy() } else { "/" }
+            binding: web_route_binding(method, handler_info)
+            return Val(#code {
+                __mux: #{recv_expr}
+                __mux.__record_route(#{path_lit}, #{handler_name})
+                __mux.__route(#{path_expr}, #{adapter}, #{handler_name}, #{binding})
+            })
+        }
+        "pending" | "not_found" | "error" -> {
+            kind: method.copy()
+            return Val(#code {
+                __mux: #{recv_expr}
+                __mux.__record_boundary(#{kind}, #{handler_name})
+                __mux.__boundary(#{kind}, #{adapter}, #{handler_name})
+            })
+        }
+        "action" | "form" | "data" -> {
+            kind: method.copy()
+            name_expr: call.args[0].expr ?? return None
+            name_lit: if call.args[0].value == .Val(.Text(t)) { t.copy() } else { kind.copy() }
+            return Val(#code {
+                __mux: #{recv_expr}
+                __mux.__record_action(#{kind}, #{name_lit}, #{handler_name})
+                __mux.__action(#{kind}, #{name_expr}, #{adapter})
+            })
+        }
+        "loader" -> {
+            route_name: web_handler_arg_name(call.args[0]) ?? return None
+            if call.args[0].function == None { return None }
+            data_type: if handler_info.signature.return_type == .Val(ret) { ret.name.copy() } else { "Unit" }
+            preload_code: if call.args.len() == 3 {
+                p_expr: call.args[2].expr ?? return None
+                #code { #{p_expr} }
+            } else {
+                #code { false }
+            }
+            preload_lit: call.args.len() == 3 && call.args[2].value == .Val(.Bool(true))
+            return Val(#code {
+                __mux: #{recv_expr}
+                __mux.__record_loader(#{route_name}, #{handler_name}, #{preload_lit})
+                __mux.__loader(#{adapter}, #{handler_name}, #{data_type}, #{preload_code})
+            })
+        }
+        "mount" -> {
+            prefix_expr: call.args[0].expr ?? return None
+            prefix_lit: if call.args[0].value == .Val(.Text(t)) { t.copy() } else { "/" }
+            eff_code: if call.args.len() >= 3 {
+                e_expr: call.args[2].expr ?? return None
+                #code { #{e_expr} }
+            } else {
+                #code { "" }
+            }
+            eff_lit: if call.args.len() >= 3 && call.args[2].value == .Val(.Text(t)) { t.copy() } else { "" }
+            pol_code: if call.args.len() == 4 {
+                p_expr: call.args[3].expr ?? return None
+                #code { #{p_expr} }
+            } else {
+                #code { "" }
+            }
+            pol_lit: if call.args.len() == 4 && call.args[3].value == .Val(.Text(t)) { t.copy() } else { "" }
+            return Val(#code {
+                __mux: #{recv_expr}
+                __mux.__record_mount(#{prefix_lit}, #{handler_name}, #{eff_lit}, #{pol_lit})
+                __mux.__mount(#{prefix_expr}, #{adapter}, #{eff_code}, #{pol_code})
+            })
+        }
+        else -> None
+    }
 }

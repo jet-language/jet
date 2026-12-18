@@ -19,7 +19,7 @@
 JetCLIControlSpec: struct {
     name: String,
     variable: String,
-    value: JetCLIFlagValue,
+    value: shared4.JetCLIFlagValue,
     scope: String,
     help: String,
     choices: [String]{[String]{}},
@@ -34,6 +34,47 @@ JET_CLI_CONTROL_COMPILE_SCOPE: "build/run/check/test/emit"
 // The commands that run the optimizer, as a flag's `With` scope.
 JET_CLI_CONTROL_OPTIMIZE_SCOPE: "build/run/test/inspect decisions"
 
+// A control's flag: `--` and its name with dashes.
+jet_cli_control_flag: fn(control: JetCLIControlSpec) -> String {
+    "--{control.name.replace("_", "-")}"
+}
+
+// The control whose flag is `flag`, if one is.
+jet_cli_control_of_flag: fn(flag: String) -> JetCLIControlSpec? {
+    loop control in shared4.JET_CLI_CONTROLS {
+        if jet_cli_control_flag(control) == flag { return Val(control.copy()) }  // copy: the registry keeps its row.
+    }
+    None
+}
+
+// The control named `name`, if one is.
+jet_cli_control_named: fn(name: String) -> JetCLIControlSpec? {
+    loop control in shared4.JET_CLI_CONTROLS {
+        if control.name == name { return Val(control.copy()) }  // copy: the registry keeps its row.
+    }
+    None
+}
+
+#Test("each control is one flag row with its scope and spelling, and one variable") {
+    ^variables: [String]{}
+    loop control in shared4.JET_CLI_CONTROLS {
+        assert(!variables.contains(control.variable), "{control.variable} backs two controls")
+        variables.push(control.variable.copy())
+        flag: jet_cli_control_flag(control)
+        wanted: flag.copy()  // copy: the lambda's own name; a capture moves the name it reads.
+        rows: shared4.JET_CLI_FLAGS.filter(fn(row) { row.long == wanted })
+        assert_eq(rows.len(), 1)
+        assert_eq(rows[0].help, "With {control.scope}: {control.help}")
+        assert(rows[0].value == control.value, "{flag} is not written as its control is")
+        assert_eq(rows[0].typed, "")
+    }
+    assert_eq(jet_cli_control_flag(jet_cli_control_named("opt_ssa_stress") ?? panic("no opt_ssa_stress")), "--opt-ssa-stress")
+    assert(jet_cli_control_of_flag("--keep-going-skip") != None)
+    assert(jet_cli_control_of_flag("--keep_going") == None)
+    assert_eq(shared4.jet_cli_control_flag_row(jet_cli_control_named("trace_file") ?? panic("no trace_file")).of, "--trace")
+}
+
+shared4: module {
 JET_CLI_CONTROLS: #run { [JetCLIControlSpec]{
     {name: "keep_going", variable: "JET_KEEP_GOING", value: JetCLIFlagValue.Switch, scope: JET_CLI_CONTROL_COMPILE_SCOPE, help: "Go on past the first failure through every phase, and report every failure", default_on: true},
     {name: "keep_going_report", variable: "JET_KEEP_GOING_REPORT", value: JetCLIFlagValue.Value, scope: JET_CLI_CONTROL_COMPILE_SCOPE, help: "Write the --keep-going failure census, one TSV row per failure, to PATH", path: true},
@@ -47,50 +88,13 @@ JET_CLI_CONTROLS: #run { [JetCLIControlSpec]{
     {name: "opt_verify", variable: "JET_OPT_VERIFY", value: JetCLIFlagValue.Switch, scope: JET_CLI_CONTROL_OPTIMIZE_SCOPE, help: "Check each function with IR Lint after every optimizer pass"},
     {name: "opt_ssa_stress", variable: "JET_OPT_SSA_STRESS", value: JetCLIFlagValue.Switch, scope: JET_CLI_CONTROL_OPTIMIZE_SCOPE, help: "Move every SSA value out of SSA through a fresh slot"},
     {name: "memory_ledger", variable: "JET_MEMORY_LEDGER", value: JetCLIFlagValue.Value, scope: "audit memory/fix memory", help: "Read the memory ledger at PATH", path: true},
+    {name: "incremental", variable: "JET_INCREMENTAL", value: JetCLIFlagValue.Switch, scope: JET_CLI_CONTROL_COMPILE_SCOPE, help: "Reuse cached parses, checked bodies and x64 functions"},
+    {name: "incremental_dir", variable: "JET_INCREMENTAL_DIR", value: JetCLIFlagValue.Value, scope: JET_CLI_CONTROL_COMPILE_SCOPE, help: "Store incremental cache entries in DIR instead of the default path", path: true, of: "incremental"},
 } }
-
-// A control's flag: `--` and its name with dashes.
-jet_cli_control_flag: fn(control: JetCLIControlSpec) -> String {
-    "--{control.name.replace("_", "-")}"
-}
-
-// The control whose flag is `flag`, if one is.
-jet_cli_control_of_flag: fn(flag: String) -> JetCLIControlSpec? {
-    loop control in JET_CLI_CONTROLS {
-        if jet_cli_control_flag(control) == flag { return Val(control.copy()) }  // copy: the registry keeps its row.
-    }
-    None
-}
-
-// The control named `name`, if one is.
-jet_cli_control_named: fn(name: String) -> JetCLIControlSpec? {
-    loop control in JET_CLI_CONTROLS {
-        if control.name == name { return Val(control.copy()) }  // copy: the registry keeps its row.
-    }
-    None
-}
 
 // A control's flag row (JET_CLI_FLAGS): its scope, help and spelling.
 jet_cli_control_flag_row: fn(control: JetCLIControlSpec) -> JetCLIFlagSpec {
     of: if control.of == "" { "" } else { "--{control.of.replace("_", "-")}" }
     JetCLIFlagSpec{long: jet_cli_control_flag(control), help: "With {control.scope}: {control.help}", value: control.value, of: of}
 }
-
-#Test("each control is one flag row with its scope and spelling, and one variable") {
-    ^variables: [String]{}
-    loop control in JET_CLI_CONTROLS {
-        assert(!variables.contains(control.variable), "{control.variable} backs two controls")
-        variables.push(control.variable.copy())
-        flag: jet_cli_control_flag(control)
-        wanted: flag.copy()  // copy: the lambda's own name; a capture moves the name it reads.
-        rows: JET_CLI_FLAGS.filter(fn(row) { row.long == wanted })
-        assert_eq(rows.len(), 1)
-        assert_eq(rows[0].help, "With {control.scope}: {control.help}")
-        assert(rows[0].value == control.value, "{flag} is not written as its control is")
-        assert_eq(rows[0].typed, "")
-    }
-    assert_eq(jet_cli_control_flag(jet_cli_control_named("opt_ssa_stress") ?? panic("no opt_ssa_stress")), "--opt-ssa-stress")
-    assert(jet_cli_control_of_flag("--keep-going-skip") != None)
-    assert(jet_cli_control_of_flag("--keep_going") == None)
-    assert_eq(jet_cli_control_flag_row(jet_cli_control_named("trace_file") ?? panic("no trace_file")).of, "--trace")
 }

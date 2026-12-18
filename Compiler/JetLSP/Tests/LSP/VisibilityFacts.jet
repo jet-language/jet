@@ -6,20 +6,19 @@
 //    and omits external callers for a function inside a `priv` module.
 use {
     core.encoding.[Dyn]
-    jet_driver.[JetDriverSourceDocument, JetDriverToolStageItem]
-    jet_foundation.[
-        Diagnostic,
-        NameAlias,
-        NameDeclaration,
-        NameFacts,
-        NameModule,
-        NameVisibility,
-        Span,
-        foundation_json_quote,
-        name_ledger_from_facts,
-    ]
-    jet_lsp.[LSPChecked, LSPChecker, LSPServer, lsp_server]
-    jet_semindex.[SemAnchor, SemRef]
+    source_documents: jet_driver.source_documents
+    foundation: jet_foundation.common
+    check_mod: jet_lsp.check
+    types: jet_semindex.types
+}
+use {
+    fixture
+    imports
+    json: jet_foundation.json
+    lsp: jet_lsp.shared
+    name_facts: jet_foundation.name_facts
+    names_mod: jet_foundation.names_mod
+    tool_stages: jet_driver.tool_stages
 }
 
 LSP_VIS_MATH_URI: "file:///w/mathlib.jet"
@@ -53,21 +52,21 @@ LSP_VIS_NEEDS_IMPORT_SRC: `run: fn() -> Int {
 
 LSP_VIS_MODULES: [String]{"/w/mathlib.jet", "/w/secret_mod.jet", "/w/caller.jet", "/w/needs_import.jet"}
 
-lsp_vis_facts: fn() -> NameFacts {
-    zero: Span{start: 0, end: 0}
-    NameFacts{
-        modules: [NameModule]{
-            NameModule{alias: "mathlib", path: "/w/mathlib.jet", package: "mathlib", namespace: Val("mathlib")},
-            NameModule{alias: "secret_mod", path: "/w/secret_mod.jet", package: "secret_mod", namespace: Val("secret_mod")},
-            NameModule{alias: "caller", path: "/w/caller.jet", package: "app", namespace: Val("app")},
-            NameModule{alias: "needs_import", path: "/w/needs_import.jet", package: "app", namespace: Val("app")},
+lsp_vis_facts: fn() -> name_facts.NameFacts {
+    zero: foundation.Span{start: 0, end: 0}
+    name_facts.NameFacts{
+        modules: [name_facts.NameModule]{
+            name_facts.NameModule{alias: "mathlib", path: "/w/mathlib.jet", package: "mathlib", namespace: Val("mathlib")},
+            name_facts.NameModule{alias: "secret_mod", path: "/w/secret_mod.jet", package: "secret_mod", namespace: Val("secret_mod")},
+            name_facts.NameModule{alias: "caller", path: "/w/caller.jet", package: "app", namespace: Val("app")},
+            name_facts.NameModule{alias: "needs_import", path: "/w/needs_import.jet", package: "app", namespace: Val("app")},
         },
-        declarations: [NameDeclaration]{
-            NameDeclaration{module_index: 0, name: "scale", path: "mathlib.scale", kind: "function", span: zero, visibility: NameVisibility.Public},
-            NameDeclaration{module_index: 1, name: "internal_score", path: "secret_mod.internal_score", kind: "function", span: zero, visibility: NameVisibility.Private},
+        declarations: [name_facts.NameDeclaration]{
+            name_facts.NameDeclaration{module_index: 0, name: "scale", path: "mathlib.scale", kind: "function", span: zero, visibility: foundation.NameVisibility.Public},
+            name_facts.NameDeclaration{module_index: 1, name: "internal_score", path: "secret_mod.internal_score", kind: "function", span: zero, visibility: foundation.NameVisibility.Private},
         },
-        aliases: [NameAlias]{
-            NameAlias{module_index: 2, name: "mathlib", target: "mathlib", target_module: Val(0), span: zero, visibility: NameVisibility.Private},
+        aliases: [name_facts.NameAlias]{
+            name_facts.NameAlias{module_index: 2, name: "mathlib", target: "mathlib", target_module: Val(0), span: zero, visibility: foundation.NameVisibility.Private},
         },
         references: [],
         structure_facts: [],
@@ -75,10 +74,10 @@ lsp_vis_facts: fn() -> NameFacts {
 }
 
 LSPVisibilityFactsChecker: struct {
-    impl LSPChecker {
-        check: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI]> LSPChecked {
-            ^checked: LSPFixtureChecker{}.check(entry, overlays)
-            checked.name_ledger = Val(name_ledger_from_facts(lsp_vis_facts()))
+    impl check_mod.Checker {
+        check: fn(self, entry: String, overlays: [source_documents.SourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> check_mod.Checked {
+            ^checked: fixture.LSPFixtureChecker{}.check(entry, overlays)
+            checked.name_ledger = Val(names_mod.name_ledger_from_facts(lsp_vis_facts()))
             loop index in 0..<checked.modules.len() {
                 loop (slot, path) in LSP_VIS_MODULES {
                     if checked.modules[index].path == path {
@@ -89,10 +88,10 @@ LSPVisibilityFactsChecker: struct {
             // Add an E0102 unresolved-call diagnostic for `scale` in needs_import.jet.
             if entry == "/w/needs_import.jet" {
                 if LSP_VIS_NEEDS_IMPORT_SRC.find("scale") == .Val(at) {
-                    checked.diagnostics.push(Diagnostic{
+                    checked.diagnostics.push(foundation.Diagnostic{
                         severity: 1,
                         code: "E0102",
-                        span: Val(Span{start: at, end: at + 5}),
+                        span: Val(foundation.Span{start: at, end: at + 5}),
                         what: "Nothing named `scale` exists here",
                         why: "",
                         fix: "",
@@ -104,8 +103,8 @@ LSPVisibilityFactsChecker: struct {
             // strictly by Sema's NameLedger visibility facts.
             if checked.index == .Val(idx) {
                 ^index: idx
-                ^scale_span: Span{start: 0, end: 0}
-                ^secret_span: Span{start: 0, end: 0}
+                ^scale_span: foundation.Span{start: 0, end: 0}
+                ^secret_span: foundation.Span{start: 0, end: 0}
                 loop def_row in index.definitions {
                     if def_row.def.name == "scale" && def_row.def.module_path == "/w/mathlib.jet" {
                         scale_span = def_row.def.def_span
@@ -116,24 +115,24 @@ LSPVisibilityFactsChecker: struct {
                 }
                 if scale_span.end > scale_span.start {
                     if LSP_VIS_CALLER_SRC.find("mathlib.scale") == .Val(at) {
-                        index.references.push(SemRef{
+                        index.references.push(types.SemRef{
                             name: "scale",
-                            span: Span{start: at, end: at + 13},
+                            span: foundation.Span{start: at, end: at + 13},
                             module_path: "/w/caller.jet",
                             scope_identity: None,
-                            target: Val(SemAnchor{module_path: "/w/mathlib.jet", kind: "function", def_span: scale_span, semantic_identity: None}),
+                            target: Val(types.SemAnchor{module_path: "/w/mathlib.jet", kind: "function", def_span: scale_span, semantic_identity: None}),
                             fact: None,
                         })
                     }
                 }
                 if secret_span.end > secret_span.start {
                     if LSP_VIS_CALLER_SRC.find("internal_score") == .Val(at) {
-                        index.references.push(SemRef{
+                        index.references.push(types.SemRef{
                             name: "internal_score",
-                            span: Span{start: at, end: at + 14},
+                            span: foundation.Span{start: at, end: at + 14},
                             module_path: "/w/caller.jet",
                             scope_identity: None,
-                            target: Val(SemAnchor{module_path: "/w/secret_mod.jet", kind: "function", def_span: secret_span, semantic_identity: None}),
+                            target: Val(types.SemAnchor{module_path: "/w/secret_mod.jet", kind: "function", def_span: secret_span, semantic_identity: None}),
                             fact: None,
                         })
                     }
@@ -143,12 +142,12 @@ LSPVisibilityFactsChecker: struct {
             checked
         }
 
-        stage: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument], stage: String, bodies: [Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI]> [[JetDriverToolStageItem]] {
-            LSPFixtureChecker{}.stage(entry, overlays, stage, bodies, program)
+        stage: fn(self, entry: String, overlays: ^^[source_documents.SourceDocument], stage: String, bodies: [foundation.Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> [[tool_stages.ToolStageItem]] {
+            fixture.LSPFixtureChecker{}.stage(entry, overlays, stage, bodies, program)
         }
 
-        sources: fn(self, root: String) -[FS]> [JetDriverSourceDocument] {
-            LSPFixtureChecker{}.sources(root)
+        sources: fn(self, root: String) -[FS]> [source_documents.SourceDocument] {
+            fixture.LSPFixtureChecker{}.sources(root)
         }
     }
 }
@@ -159,31 +158,31 @@ LSPVisibilityFactsChecker: struct {
     assert(!LSP_VIS_CALLER_SRC.contains("pub"), "fixture must contain no `pub` keyword")
     assert(!LSP_VIS_NEEDS_IMPORT_SRC.contains("pub"), "fixture must contain no `pub` keyword")
 
-    ^server: lsp_server(LSPVisibilityFactsChecker{})
-    lsp_test_open(^server, LSP_VIS_MATH_URI, LSP_VIS_MATH_SRC)
-    lsp_test_open(^server, LSP_VIS_SECRET_URI, LSP_VIS_SECRET_SRC)
-    lsp_test_open(^server, LSP_VIS_CALLER_URI, LSP_VIS_CALLER_SRC)
-    lsp_test_open(^server, LSP_VIS_NEEDS_IMPORT_URI, LSP_VIS_NEEDS_IMPORT_SRC)
+    ^server: lsp.server2(LSPVisibilityFactsChecker{})
+    fixture.lsp_test_open(^server, LSP_VIS_MATH_URI, LSP_VIS_MATH_SRC)
+    fixture.lsp_test_open(^server, LSP_VIS_SECRET_URI, LSP_VIS_SECRET_SRC)
+    fixture.lsp_test_open(^server, LSP_VIS_CALLER_URI, LSP_VIS_CALLER_SRC)
+    fixture.lsp_test_open(^server, LSP_VIS_NEEDS_IMPORT_URI, LSP_VIS_NEEDS_IMPORT_SRC)
 
     // 1. Import quick-fix fires for public `mathlib.scale` even with no `pub` keyword in source.
-    actions: lsp_test_rows(lsp_test_result(^server, "textDocument/codeAction", lsp_imports_action_params(LSP_VIS_NEEDS_IMPORT_URI, 1, "quickfix")))
+    actions: fixture.lsp_test_rows(fixture.lsp_test_result(^server, "textDocument/codeAction", imports.lsp_imports_action_params(LSP_VIS_NEEDS_IMPORT_URI, 1, "quickfix")))
     assert_eq(actions.len(), 1)
-    assert_eq(lsp_test_text(actions[0], "title"), "Import `scale` from `mathlib` (mathlib.scale)")
+    assert_eq(fixture.lsp_test_text(actions[0], "title"), "Import `scale` from `mathlib` (mathlib.scale)")
 
     // 2. Signature-change preview reports the external caller for public `mathlib.scale`.
-    pub_req: "{{\"command\":\"jet.signatureChangePreview\",\"arguments\":[{{\"uri\":{foundation_json_quote(LSP_VIS_MATH_URI)},\"symbol\":\"scale\",\"parameters\":[{{\"sourceIndex\":0,\"name\":\"value\",\"type\":\"Int\"}},{{\"name\":\"offset\",\"type\":\"Int\",\"callerValue\":\"0\"}}]}}]}}"
-    pub_res: lsp_test_result(^server, "workspace/executeCommand", pub_req)
-    assert_eq(lsp_test_text(lsp_test_field(pub_res, "declaration"), "visibility"), "public")
-    assert_eq(lsp_test_int(pub_res, "external_caller_count"), 1)
-    pub_callers: lsp_test_rows(lsp_test_field(pub_res, "callers"))
+    pub_req: "{{\"command\":\"jet.signatureChangePreview\",\"arguments\":[{{\"uri\":{json.quote2(LSP_VIS_MATH_URI)},\"symbol\":\"scale\",\"parameters\":[{{\"sourceIndex\":0,\"name\":\"value\",\"type\":\"Int\"}},{{\"name\":\"offset\",\"type\":\"Int\",\"callerValue\":\"0\"}}]}}]}}"
+    pub_res: fixture.lsp_test_result(^server, "workspace/executeCommand", pub_req)
+    assert_eq(fixture.lsp_test_text(fixture.lsp_test_field(pub_res, "declaration"), "visibility"), "public")
+    assert_eq(fixture.lsp_test_int(pub_res, "external_caller_count"), 1)
+    pub_callers: fixture.lsp_test_rows(fixture.lsp_test_field(pub_res, "callers"))
     assert_eq(pub_callers.len(), 1)
-    assert_eq(lsp_test_text(pub_callers[0], "uri"), LSP_VIS_CALLER_URI)
-    assert_eq(lsp_test_text(pub_callers[0], "new_text"), "mathlib.scale(10, 0)")
+    assert_eq(fixture.lsp_test_text(pub_callers[0], "uri"), LSP_VIS_CALLER_URI)
+    assert_eq(fixture.lsp_test_text(pub_callers[0], "new_text"), "mathlib.scale(10, 0)")
 
     // 3. Signature-change preview does NOT report external callers for private `secret_mod.internal_score`.
-    priv_req: "{{\"command\":\"jet.signatureChangePreview\",\"arguments\":[{{\"uri\":{foundation_json_quote(LSP_VIS_SECRET_URI)},\"symbol\":\"internal_score\",\"parameters\":[{{\"sourceIndex\":0,\"name\":\"value\",\"type\":\"Int\"}},{{\"name\":\"offset\",\"type\":\"Int\",\"callerValue\":\"0\"}}]}}]}}"
-    priv_res: lsp_test_result(^server, "workspace/executeCommand", priv_req)
-    assert_eq(lsp_test_text(lsp_test_field(priv_res, "declaration"), "visibility"), "private")
-    assert_eq(lsp_test_int(priv_res, "external_caller_count"), 0)
-    assert_eq(lsp_test_rows(lsp_test_field(priv_res, "callers")).len(), 0)
+    priv_req: "{{\"command\":\"jet.signatureChangePreview\",\"arguments\":[{{\"uri\":{json.quote2(LSP_VIS_SECRET_URI)},\"symbol\":\"internal_score\",\"parameters\":[{{\"sourceIndex\":0,\"name\":\"value\",\"type\":\"Int\"}},{{\"name\":\"offset\",\"type\":\"Int\",\"callerValue\":\"0\"}}]}}]}}"
+    priv_res: fixture.lsp_test_result(^server, "workspace/executeCommand", priv_req)
+    assert_eq(fixture.lsp_test_text(fixture.lsp_test_field(priv_res, "declaration"), "visibility"), "private")
+    assert_eq(fixture.lsp_test_int(priv_res, "external_caller_count"), 0)
+    assert_eq(fixture.lsp_test_rows(fixture.lsp_test_field(priv_res, "callers")).len(), 0)
 }

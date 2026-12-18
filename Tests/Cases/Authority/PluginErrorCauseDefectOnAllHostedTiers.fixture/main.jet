@@ -1,0 +1,23 @@
+use plugin: core.plugin
+
+// When the host itself fails, here because the address-space limit leaves no
+// room to reserve the plugin's 4 GiB linear memory, the load fails as
+// PluginError.Defect. A failed load reaches the program through the first
+// call, under the export `load`, with no guest frames, and the host keeps
+// running.
+run: fn() {
+    policy: Authority.from_rights(["FS.Read(\".\")"])
+    guest: plugin.load("guest.wat", policy, limits: plugin.Limits{memory_bytes: 4_294_967_296})
+    if guest.normal() == {
+        .Ok(value) -> print("normal returned {value}")
+        .Err(error) -> {
+            if error == {
+                .Defect(fault) -> print("cause: Defect in {fault.export}, {fault.frames.len()} frames")
+                .Guest(_) | .Denied(_) | .Budget(_, _) -> print("cause: {error:Debug}")
+            }
+            print("display: {error}")
+            print("transient: {error.transient()}")
+        }
+    }
+    print("host still running")
+}

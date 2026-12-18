@@ -9,6 +9,7 @@
 // wins a tie with a token class. Two token classes that match the same
 // text where both are tried are a clash.
 use {
+    core.collections.map.[Map]
     core.grammar.error.[grammar_fault]
     core.grammar.plan.[GrammarClass, GrammarLexer]
     core.grammar.runtime.[ascii_property_bits, bounds_column, code_point_at, code_point_text, code_point_width, fold_text]
@@ -289,7 +290,7 @@ build_dfa: fn(work: ^GrammarWork, lexer: ^GrammarLexer, rule: Int) -> Int {
     }
     base: lexer.accept.len()
     ^sets: [[Int]]{closure(nfa, [Int]{begin})}
-    ^ids: [String:Int]{}
+    ^ids: Map<String, Int>.new()
     _: ids.add(state_key(sets[0]), 0)
     ^at: 0
     loop at < sets.len() {
@@ -410,11 +411,14 @@ report_lazy_repeats: fn(work: ^GrammarWork) {
 
 /// How a clash sample shows code point `c`.
 shown_code_point: fn(c: Int) -> String {
-    if c == 10 { return "\\n" }
-    if c == 9 { return "\\t" }
-    if c == 13 { return "\\r" }
-    if c == 34 { return "\\\"" }
-    if c == 92 { return "\\\\" }
+    if c == {
+        10 -> return "\\n"
+        9 -> return "\\t"
+        13 -> return "\\r"
+        34 -> return "\\\""
+        92 -> return "\\\\"
+        else -> {}
+    }
     if c >= 32 && c != 127 { return code_point_text(c) }
     digits: "0123456789ABCDEF".bytes()
     hex: [U8]{digits[(c >> 4) & 15], digits[c & 15]}
@@ -440,8 +444,8 @@ column_sample: fn(lexer: GrammarLexer, column: Int) -> Int {
 shared_text: fn(work: ^GrammarWork, lexer: GrammarLexer, a: Int, b: Int) -> String {
     states: lexer.accept.len()
     first: lexer.starts[a] * states + lexer.starts[b]
-    ^before: [Int:Int]{}
-    ^column_of: [Int:Int]{}
+    ^before: Map<Int, Int>.new()
+    ^column_of: Map<Int, Int>.new()
     _: before.add(first, -1)
     ^queue: [Int]{first}
     ^at: 0
@@ -482,7 +486,7 @@ shared_text: fn(work: ^GrammarWork, lexer: GrammarLexer, a: Int, b: Int) -> Stri
 
 /// Reports a clash when tokens `a` and `b` (both matched by rules) can
 /// match the same text; `checked` holds the pairs already compared.
-check_pair: fn(work: ^GrammarWork, lexer: GrammarLexer, a: Int, b: Int, checked: ^[Int:Bool]) {
+check_pair: fn(work: ^GrammarWork, lexer: GrammarLexer, a: Int, b: Int, checked: ^[Int]) {
     if a == b || lexer.starts[a] < 0 || lexer.starts[b] < 0 {
         return
     }
@@ -493,10 +497,10 @@ check_pair: fn(work: ^GrammarWork, lexer: GrammarLexer, a: Int, b: Int, checked:
         high = a
     }
     key: low * work.tokens.len() + high
-    if checked.get(key) ?? false {
+    if set_has(checked, key) {
         return
     }
-    _: checked.add(key, true)
+    set_add(^checked, key)
     text: shared_text(^work, lexer, low, high)
     if text == "" {
         return
@@ -549,7 +553,7 @@ plan_tokens: fn(work: ^GrammarWork) -> GrammarLexer {
     loop (k, token) in work.tokens {
         if token.skip { skips.push(k) }
     }
-    ^checked: [Int:Bool]{}
+    ^checked: empty_set(set_words(work.tokens.len() * work.tokens.len()))
     loop a in skips {
         loop b in skips { check_pair(^work, lexer, a, b, ^checked) }
     }

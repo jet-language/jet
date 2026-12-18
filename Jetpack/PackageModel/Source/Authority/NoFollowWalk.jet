@@ -1,20 +1,15 @@
 // Bounded no-follow directory walking for the authority resolver.
 use {
-    jetpack_foundation.[FILE_EXT]
+    syntax_registry: jetpack_foundation.syntax_registry
     files: core.files
     sys: core.sys
 }
-
-// jet_foundation::SHA256 tree bounds shared by every authority walk.
-PKG_MAX_TREE_FILE_BYTES: 536870912
 
 PKG_MAX_TREE_TOTAL_BYTES: 4294967296
 
 PKG_MAX_TREE_FILES: 1000000
 
 PKG_MAX_TREE_NODES: 2000000
-
-PKG_MAX_TREE_DEPTH: 256
 
 // Directory names a source walk never descends into.
 AUTHORITY_SOURCE_WALK_SKIPPED: [String]{"target", "build", "node_modules", "bin"}
@@ -26,6 +21,12 @@ AuthorityEntry: struct {
     info: files.Stat,
 }
 
+shared5: module {
+// jet_foundation::SHA256 tree bounds shared by every authority walk.
+PKG_MAX_TREE_FILE_BYTES: 536870912
+
+PKG_MAX_TREE_DEPTH: 256
+
 // Entry, file, and byte budget for one authority walk.
 AuthorityWalkBudget: struct {
     priv entries: Int,
@@ -36,20 +37,20 @@ AuthorityWalkBudget: struct {
 
     note_entry: fn(^self, path: String) AuthorityError! {
         if self.entries >= PKG_MAX_TREE_FILES {
-            return Err(pkg_authority_limit_error(path, "authority directory walk exceeds the {PKG_MAX_TREE_FILES}-entry bound"))
+            return Err(shared5.pkg_authority_limit_error(path, "authority directory walk exceeds the {PKG_MAX_TREE_FILES}-entry bound"))
         }
         self.entries += 1
     }
 
     ensure_file: fn(self, path: String, length: Int) AuthorityError! {
-        if length > PKG_MAX_TREE_FILE_BYTES {
-            return Err(pkg_authority_limit_error(path, "authority file exceeds the {PKG_MAX_TREE_FILE_BYTES}-byte read bound"))
+        if length > shared5.PKG_MAX_TREE_FILE_BYTES {
+            return Err(shared5.pkg_authority_limit_error(path, "authority file exceeds the {shared5.PKG_MAX_TREE_FILE_BYTES}-byte read bound"))
         }
         if self.files >= PKG_MAX_TREE_FILES {
-            return Err(pkg_authority_limit_error(path, "authority source walk exceeds the {PKG_MAX_TREE_FILES}-file bound"))
+            return Err(shared5.pkg_authority_limit_error(path, "authority source walk exceeds the {PKG_MAX_TREE_FILES}-file bound"))
         }
         if self.bytes + length > PKG_MAX_TREE_TOTAL_BYTES {
-            return Err(pkg_authority_limit_error(path, "authority source walk exceeds the {PKG_MAX_TREE_TOTAL_BYTES}-byte total bound"))
+            return Err(shared5.pkg_authority_limit_error(path, "authority source walk exceeds the {PKG_MAX_TREE_TOTAL_BYTES}-byte total bound"))
         }
     }
 
@@ -68,7 +69,7 @@ pkg_authority_read_sorted_entries: fn(directory: Directory, path: String, budget
     loop entry in listed {
         info: directory.entry_stat(entry.name) !! return Err(AuthorityError.IO{path: path.copy(), operation: "inspect", detail: "{err:Debug}"})
         budget.note_entry(path)!
-        entries.push(AuthorityEntry{name: entry.name, path: files.join(path, entry.name), info: info})
+        entries.push(AuthorityEntry{name: entry.name.copy(), path: files.join(path, entry.name), info: info})
     }
     entries.sort_by(fn(entry) { entry.name })
     Ok(entries)
@@ -82,7 +83,7 @@ pkg_authority_sorted_source_names: fn(directory: Directory, path: String, budget
     ^names: [String]{}
     loop entry in listed {
         budget.note_entry(path)!
-        if pkg_authority_extension(entry.name) == Val(FILE_EXT) { names.push(entry.name) }
+        if pkg_authority_extension(entry.name) == Val(syntax_registry.FILE_EXT) { names.push(entry.name.copy()) }
     }
     names.sort()
     Ok(names)
@@ -93,7 +94,7 @@ pkg_authority_sorted_source_names: fn(directory: Directory, path: String, budget
 pkg_authority_has_candidate: fn(root: String) -[FS, Env]> Bool AuthorityError! {
     listed: files.list_dir(root) !! return Err(pkg_authority_map_io(root, err, true))
     loop entry in listed {
-        is_source: pkg_authority_extension(entry.name) == (Val(FILE_EXT))
+        is_source: pkg_authority_extension(entry.name) == (Val(syntax_registry.FILE_EXT))
         if is_source { return Ok(true) }
     }
     Ok(false)
@@ -113,4 +114,5 @@ pkg_authority_is_shared_directory_path: fn(path: String) -[FS, Env]> Bool {
 // Whether a source walk skips the entry `name` outright.
 pkg_authority_source_walk_skips: fn(name: String) -> Bool {
     name.starts_with(".") || AUTHORITY_SOURCE_WALK_SKIPPED.contains(name)
+}
 }

@@ -1,3 +1,5 @@
+use core_mem: core.mem
+
 // The runtime's raw memory primitives. Runtime code that reads or writes a
 // native layout (text headers and buffers, exact-Int carriers, Dyn trees,
 // glue carriers, formatter workspaces, C-ABI out slots) reaches its words and
@@ -8,32 +10,32 @@
 // leaves. The `rt_text_` prefix is historical: the text header was the first
 // layout these served.
 priv rt_text_word: fn(address: I64) -> I64 {
-    #Unsafe("address borrows an initialized aligned word in a live native layout the caller holds") {
+    #Raw("address borrows an initialized aligned word in a live native layout the caller holds") {
         return os_load_i64(address)
     }
 }
 
 priv rt_text_store: fn(address: I64, value: I64) {
-    #Unsafe("address is an aligned word of native storage the caller owns or holds the lock for") {
+    #Raw("address is an aligned word of native storage the caller owns or holds the lock for") {
         os_store_i64(address, value)
     }
 }
 
 priv rt_text_byte: fn(address: I64) -> I64 {
-    #Unsafe("address borrows an initialized byte inside the caller's live buffer") {
+    #Raw("address borrows an initialized byte inside the caller's live buffer") {
         return os_load_u8(address)
     }
 }
 
 priv rt_text_put: fn(address: I64, value: I64) {
-    #Unsafe("address is one exclusively owned writable byte and value is a byte") {
+    #Raw("address is one exclusively owned writable byte and value is a byte") {
         os_store_u8(address, value)
     }
 }
 
 #Unsafe("address is a valid aligned pointer to T owned or synchronized by the caller")
-priv rt_ptr: fn<T>(address: I64) -> *T {
-    Ptr<T>.from_addr(address)
+priv rt_ptr: fn<T>(address: I64) -> core_mem.Ptr<T> {
+    core_mem.Ptr<T>.from_addr(address)
 }
 
 // memmove for native lowering: moves `count` bytes from `source` to `target`;
@@ -49,7 +51,7 @@ priv rt_ptr: fn<T>(address: I64) -> *T {
 RT_MOVE_STRING_FROM: I64{2048}
 
 #Export(c) priv jet_rt_mem_move: fn(target: I64, source: I64, count: I64) {
-    #Unsafe("native lowering owns both live ranges of count bytes; each leaf loads all its bytes before it stores any, and the steps run in the order the overlap requires") {
+    #Raw("native lowering owns both live ranges of count bytes; each leaf loads all its bytes before it stores any, and the steps run in the order the overlap requires") {
         ^to: target
         ^from: source
         ^left: count
@@ -96,7 +98,7 @@ RT_FILL_CHUNK: I64{16384}
     if (total <= I64{0} || period <= I64{0}) {
         return
     }
-    #Unsafe("native lowering owns total writable bytes at target and period readable bytes at source, outside the target bytes") {
+    #Raw("native lowering owns total writable bytes at target and period readable bytes at source, outside the target bytes") {
         if (period == I64{1}) {
             jet_rt_mem_fill_bytes(target, os_load_u8(source), total)
             return
@@ -146,7 +148,7 @@ RT_FILL_CHUNK: I64{16384}
 RT_FILL_STRING_FROM: I64{2048}
 
 #Export(c) priv jet_rt_mem_fill_bytes: fn(target: I64, value: I64, count: I64) {
-    #Unsafe("native lowering owns count writable bytes at target; each leaf stores only inside its class's count") {
+    #Raw("native lowering owns count writable bytes at target; each leaf stores only inside its class's count") {
         // The byte in all eight lanes of a word.
         word: wrapping((value & I64{255}) * I64{72340172838076673})
         if (count <= I64{16}) {
@@ -196,7 +198,7 @@ RT_FILL_STRING_FROM: I64{2048}
 // `text` and drops the lanes before it. An aligned block never crosses a
 // page, so no step reads a page the string does not reach.
 #Export(c) strlen: fn(text: I64) -> I64 {
-    #Unsafe("C hands a NUL-terminated string at text; each 32-aligned block up to its terminator shares a page with one of its bytes") {
+    #Raw("C hands a NUL-terminated string at text; each 32-aligned block up to its terminator shares a page with one of its bytes") {
         ^block: text & I64{-32}
         ^mask: os_zero_mask_32_i64(block) >> (text & I64{31})
         if (mask != I64{0}) { return rt_low_bit(mask) }
@@ -214,7 +216,7 @@ RT_FILL_STRING_FROM: I64{2048}
 // 32-aligned block holding its first byte and keeps the lanes of the range.
 rt_text_c_clean: fn(data_value: I64, len: I64) -> Bool {
     if (len <= I64{0}) { return true }
-    #Unsafe("each 32-aligned block read holds a byte of the len readable bytes at data_value, and an aligned block never crosses a page") {
+    #Raw("each 32-aligned block read holds a byte of the len readable bytes at data_value, and an aligned block never crosses a page") {
         ^block: data_value & I64{-32}
         ^offset: data_value & I64{31}
         ^left: len
@@ -266,7 +268,7 @@ rt_low_bit: fn(mask: I64) -> I64 {
     ^at: I64{0}
     last_block: count - I64{64}
     last_word: count - I64{8}
-    #Unsafe("the caller (C, or the List equality's lowering) holds count readable bytes at left and at right") {
+    #Raw("the caller (C, or the List equality's lowering) holds count readable bytes at left and at right") {
         loop at <= last_block && os_equal_64_i64(wrapping(left + at), wrapping(right + at)) != (I64{0}) {
             at += I64{64}
         }
@@ -290,53 +292,53 @@ rt_low_bit: fn(mask: I64) -> I64 {
 // synchronous duration of the call: generated callbacks and closure
 // adapters, image entries and runtime exports the caller installed.
 priv coll_call1: fn(code: I64, a: I64) -> I64 {
-    #Unsafe("checked native value-returning callback; its raw argument stays valid for the synchronous call") {
+    #Raw("checked native value-returning callback; its raw argument stays valid for the synchronous call") {
         return os_call1_i64(code, a)
     }
 }
 
 priv coll_call2: fn(code: I64, a: I64, b: I64) -> I64 {
-    #Unsafe("checked native value-returning callback; both raw arguments stay valid for the synchronous call") {
+    #Raw("checked native value-returning callback; both raw arguments stay valid for the synchronous call") {
         return os_call2_i64(code, a, b)
     }
 }
 
 priv coll_call3: fn(code: I64, a: I64, b: I64, c: I64) -> I64 {
-    #Unsafe("checked unary closure adapter with borrowed environment, input and output slots") {
+    #Raw("checked unary closure adapter with borrowed environment, input and output slots") {
         return os_call3_i64(code, a, b, c)
     }
 }
 
 priv coll_call4: fn(code: I64, a: I64, b: I64, c: I64, d: I64) -> I64 {
-    #Unsafe("checked binary closure adapter with live environment, inputs and output slots") {
+    #Raw("checked binary closure adapter with live environment, inputs and output slots") {
         return os_call4_i64(code, a, b, c, d)
     }
 }
 
 priv coll_call1_unit: fn(code: I64, a: I64) {
-    #Unsafe("checked native Unit callback; its raw argument stays valid for the synchronous call") {
+    #Raw("checked native Unit callback; its raw argument stays valid for the synchronous call") {
         os_call1_unit_i64(code, a)
     }
 }
 
 priv coll_call2_unit: fn(code: I64, a: I64, b: I64) {
-    #Unsafe("checked Unit clone callback; source remains live and target lends writable output storage") {
+    #Raw("checked Unit clone callback; source remains live and target lends writable output storage") {
         os_call2_unit_i64(code, a, b)
     }
 }
 
 priv coll_call5: fn(code: I64, a: I64, b: I64, c: I64, d: I64, e: I64) -> I64 {
-    #Unsafe("checked native entry or runtime export whose System V signature takes five words, all live for the synchronous call") {
+    #Raw("checked native entry or runtime export whose System V signature takes five words, all live for the synchronous call") {
         return os_call5_i64(code, a, b, c, d, e)
     }
 }
 
 priv coll_call0_unit: fn(code: I64) {
-    #Unsafe("checked executable System V void(void) address") { os_call0_unit(code) }
+    #Raw("checked executable System V void(void) address") { os_call0_unit(code) }
 }
 
 priv coll_call3_unit: fn(code: I64, a: I64, b: I64, c: I64) {
-    #Unsafe("checked native Unit callback; its three raw arguments stay valid for the synchronous call") {
+    #Raw("checked native Unit callback; its three raw arguments stay valid for the synchronous call") {
         os_call3_unit_i64(code, a, b, c)
     }
 }
@@ -344,13 +346,13 @@ priv coll_call3_unit: fn(code: I64, a: I64, b: I64, c: I64) {
 // The audited code(box) and code(box, argument) ABIs of a closure or named-fn
 // box: `holder` is the box, live for the synchronous call.
 priv coll_call_box: fn(code: I64, holder: I64) -> I64 {
-    #Unsafe("checked code(box) address; the box stays live for the synchronous call") {
+    #Raw("checked code(box) address; the box stays live for the synchronous call") {
         return os_call_address_i64(code, holder)
     }
 }
 
 priv coll_call_box_two: fn(code: I64, holder: I64, argument: I64) -> I64 {
-    #Unsafe("checked code(box, argument) address; the box and argument stay live for the synchronous call") {
+    #Raw("checked code(box, argument) address; the box and argument stay live for the synchronous call") {
         return os_call_address_two_i64(code, holder, argument)
     }
 }

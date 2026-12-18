@@ -1,0 +1,30 @@
+// `process.signals(kinds)` takes the listed signals as values for one part of
+// a program: while the subscription is open, each signal arrives on its
+// receiver instead of taking its earlier effect, at most one pending per kind.
+// `close()` gives the signals back, and the receiver ends once its pending
+// values are read. An empty list is refused as invalid input.
+package: {
+    name: "process_signals"
+    authority: { allow: [Env, Exec, IO, Time] }
+}
+
+use process: core.process
+
+run: fn() {
+    taken: process.signals([ProcessSignal]{.Usr1, .Usr2})!
+    me: "{process.current_pid()}"
+    sent: process.cmd(["kill", "-USR2", me.copy()]).run()!
+    print("sent usr2: {sent.success}")
+    got: taken.receiver.receive() !! panic("the receiver closed early")
+    print("received usr2: {got == .Usr2}")
+    again: process.cmd(["kill", "-USR1", me]).run()!
+    print("sent usr1: {again.success}")
+    next: taken.receiver.receive() !! panic("the receiver closed early")
+    print("received usr1: {next == .Usr1}")
+    taken.close()
+    print("ended after close: {taken.receiver.receive() == .Err(_)}")
+    if process.signals([ProcessSignal]{}) == {
+        .Ok(_) -> { print("empty list: taken") }
+        .Err(error) -> print("empty list refused: {error == .InvalidInput(_)}")
+    }
+}

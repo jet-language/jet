@@ -15,6 +15,7 @@ Run a lesson from the repository root, for example `jet run Examples/Apps/<Lesso
 - [DrawImages](Game/DrawImages.jet)
 - [DrawShapes](Game/DrawShapes.jet)
 - [DrawSprites](Game/DrawSprites/)
+- [GameWav](Game/GameWav.jet) — A game reads and writes its WAV sounds with Core, no audio binding needed.
 - [ResourceSchedule](Game/ResourceSchedule/)
 
 ## Programs
@@ -28,6 +29,10 @@ Run a lesson from the repository root, for example `jet run Examples/Apps/<Lesso
 - [SupportQueue](Programs/SupportQueue.jet) — User story: a support lead wants the open tickets that need attention.
 - [WireOutput](Programs/WireOutput.jet) — User story: a command emits stable JSON and reads the typed record back.
 
+## TUI
+
+- [Policy](TUI/Policy.jet) — The first-party tui package clamps colors, list state and layout input to the ranges a terminal can show.
+
 ## UI
 
 - [AsyncCommand](UI/AsyncCommand.jet) — An async command (a Save button) on the task contract alone.
@@ -40,7 +45,6 @@ Run a lesson from the repository root, for example `jet run Examples/Apps/<Lesso
 - [Reactive](UI/Reactive.jet) — Reactivity is an opt-in LIBRARY, not core semantics.
 - [ReactiveScope](UI/ReactiveScope.jet) — `#Reactive { … }` is an explicit reactive effect scope; `reactive.computed` is the canonical name for a derived value.
 - [Surface](UI/Surface.jet)
-- [TUIPolicy](UI/TUIPolicy.jet)
 - [UIA11y](UI/UIA11Y.jet)
 - [UIComponentKit](UI/UIComponentKit.jet)
 - [UIMotion](UI/UIMotion.jet)

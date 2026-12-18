@@ -8,47 +8,48 @@
 // paint hands over its scene (core.ui's scene records), which the host takes
 // once per paint. The latest scene is a String value in a cell the first
 // paint allocates (0 before it).
-^ui_web_attached: I64{0}
+// The zeroed tail of the host mapping, after the formatting workspace:
+// attached, scene, fresh, then the two 24-byte slot vectors. The web
+// host attaches after jet_web_init and takes the scene on the same thread.
+ui_web_attached: fn() -> I64 { wrapping(host_root + I64{69560}) }
 
-^ui_web_scene: I64{0}
+ui_web_scene: fn() -> I64 { wrapping(host_root + I64{69568}) }
 
-^ui_web_scene_fresh: I64{0}
+ui_web_scene_fresh: fn() -> I64 { wrapping(host_root + I64{69576}) }
 
 #Export(c) jet_ui_web_attach: fn() {
-    #Unsafe("a web page's module runs on one thread") { ui_web_attached = I64{1} }
+    sync_store(ui_web_attached(), I64{1})
 }
 
 // jet.runtime.ui.web_attached: whether a web page attached.
-#Export(c) jet_ui_web_attached: fn() -> Bool { ui_web_attached != I64{0} }
+#Export(c) jet_ui_web_attached: fn() -> Bool { sync_load(ui_web_attached()) != I64{0} }
 
 // jet.runtime.ui.web_scene: keeps a copy of the borrowed scene as the latest.
 #Export(c) jet_ui_web_scene: fn(text: I64) {
-    old: ui_web_scene
+    old: sync_load(ui_web_scene())
     if (old != I64{0}) { jet_rt_string_drop(old) }
     scene: if (old == I64{0}) { jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8}) } else { old }
     jet_rt_string_clone_into(scene, text)
-    #Unsafe("only an attached web build records, on its one thread") {
-        ui_web_scene = scene
-        ui_web_scene_fresh = I64{1}
-    }
+    sync_store(ui_web_scene(), scene)
+    sync_store(ui_web_scene_fresh(), I64{1})
 }
 
 // 1 once per paint since the host last asked, then the scene's bytes are
 // jet_ui_web_scene_data and jet_ui_web_scene_length; else 0.
 #Export(c) jet_ui_web_scene_take: fn() -> I64 {
-    fresh: ui_web_scene_fresh
-    #Unsafe("a web page's module runs on one thread") { ui_web_scene_fresh = I64{0} }
-    fresh
+    sync_swap(ui_web_scene_fresh(), I64{0})
 }
 
 #Export(c) jet_ui_web_scene_data: fn() -> I64 {
-    if (ui_web_scene == I64{0}) { return I64{0} }
-    rt_text_data(ui_web_scene)
+    scene: sync_load(ui_web_scene())
+    if (scene == I64{0}) { return I64{0} }
+    rt_text_data(scene)
 }
 
 #Export(c) jet_ui_web_scene_length: fn() -> I64 {
-    if (ui_web_scene == I64{0}) { return I64{0} }
-    rt_text_len(ui_web_scene)
+    scene: sync_load(ui_web_scene())
+    if (scene == I64{0}) { return I64{0} }
+    rt_text_len(scene)
 }
 
 // ---- click and drop slots ---------------------------------------------------
@@ -56,20 +57,12 @@
 // ids from 1; each slot keeps its handler (env, invoke, release) for the
 // process, as the reference's registry does. A button or text input may be
 // built on any task, so registration runs under the host lock. Each registry
-// is one word vector (len0 cap8 data16, Events.jet event_words_*): the click
+// is one word vector (len0 cap8 data16, ClosureRefs.jet event_words_*): the click
 // slots, which keep any callback closure (a button's click handler, a text
 // input's change handler), and the drop slots of text inputs.
-^ui_click_slots: I64{0}
+ui_click_slots: fn() -> I64 { wrapping(host_root + I64{69584}) }
 
-^ui_drop_slots: I64{0}
-
-ui_slots_new: fn() -> I64 {
-    base: jet_rt_alloc(I64{24}, I64{8})
-    ui_carrier_store(base, I64{0})
-    ui_carrier_store(wrapping(base + I64{8}), I64{0})
-    ui_carrier_store(wrapping(base + I64{16}), I64{0})
-    base
-}
+ui_drop_slots: fn() -> I64 { wrapping(host_root + I64{69608}) }
 
 // Keeps the handler in registry `base`, which the host lock holder owns, and
 // returns its id.
@@ -85,10 +78,7 @@ ui_slots_push: fn(base: I64, env: I64, invoke: I64, release: I64) -> I64 {
 // over, as the Int core.ui's `__button_click` and `text_input_change` store.
 #Export(c) jet_ui_click_slot: fn(env: I64, invoke: I64, release: I64) -> I64 {
     host_lock()
-    if (ui_click_slots == I64{0}) {
-        #Unsafe("written under the host lock") { ui_click_slots = ui_slots_new() }
-    }
-    id: ui_slots_push(ui_click_slots, env, invoke, release)
+    id: ui_slots_push(ui_click_slots(), env, invoke, release)
     host_unlock()
     jet_int_owned_from_i64(id)
 }
@@ -98,10 +88,7 @@ ui_slots_push: fn(base: I64, env: I64, invoke: I64, release: I64) -> I64 {
 // `text_input_drop` stores.
 #Export(c) jet_ui_drop_slot: fn(env: I64, invoke: I64, release: I64) -> I64 {
     host_lock()
-    if (ui_drop_slots == I64{0}) {
-        #Unsafe("written under the host lock") { ui_drop_slots = ui_slots_new() }
-    }
-    id: ui_slots_push(ui_drop_slots, env, invoke, release)
+    id: ui_slots_push(ui_drop_slots(), env, invoke, release)
     host_unlock()
     jet_int_owned_from_i64(id)
 }
@@ -116,8 +103,8 @@ ui_slots_push: fn(base: I64, env: I64, invoke: I64, release: I64) -> I64 {
 #Export(c) jet_ui_click: fn(id_int: I64) {
     id: int_saturated(id_int)
     host_lock()
-    base: ui_click_slots
-    known: base != I64{0} && id >= I64{1} && id * I64{3} <= ui_carrier_word(base)
+    base: ui_click_slots()
+    known: id >= I64{1} && id * I64{3} <= ui_carrier_word(base)
     first: (id - I64{1}) * I64{3}
     invoke: if (known) { event_words_get(base, first + I64{1}) } else { I64{0} }
     env: if (known) { event_words_get(base, first) } else { I64{0} }
@@ -129,43 +116,25 @@ ui_slots_push: fn(base: I64, env: I64, invoke: I64, release: I64) -> I64 {
 }
 
 // The UTF-8 text a web host hands over, the item it is dropping or what a
-// text input now holds: the host writes it into the bytes
-// jet_ui_web_text_buffer returns, then jet_ui_web_drop or
-// jet_ui_web_change takes them.
-^ui_web_text_bytes: I64{0}
+// text input now holds: the host writes its `length` bytes into the bytes
+// jet_ui_web_text_buffer returns, then passes both to jet_ui_web_drop or
+// jet_ui_web_change, which take them.
+#Export(c) jet_ui_web_text_buffer: fn(length: I64) -> I64 { jet_rt_alloc(wrapping(length + I64{1}), I64{1}) }
 
-^ui_web_text_length: I64{0}
-
-#Export(c) jet_ui_web_text_buffer: fn(length: I64) -> I64 {
-    bytes: jet_rt_alloc(wrapping(length + I64{1}), I64{1})
-    #Unsafe("a web page's module runs on one thread") {
-        ui_web_text_bytes = bytes
-        ui_web_text_length = length
-    }
-    bytes
-}
-
-// The text in jet_ui_web_text_buffer's bytes as a String value at `out`,
-// freeing the bytes; false, with nothing written, when the host wrote none.
-ui_web_text_take_into: fn(out: I64) -> Bool {
-    bytes: ui_web_text_bytes
-    length: ui_web_text_length
-    if (bytes == I64{0}) { return false }
-    #Unsafe("a web page's module runs on one thread") {
-        ui_web_text_bytes = I64{0}
-        ui_web_text_length = I64{0}
-    }
+// The `length` bytes at `bytes`, from jet_ui_web_text_buffer, as a String
+// value at `out`; the bytes are freed.
+ui_web_text_take_into: fn(out: I64, bytes: I64, length: I64) {
     rt_text_copy_into(out, bytes, length)
     jet_rt_free(bytes, wrapping(length + I64{1}), I64{1})
-    true
 }
 
 // A web host's drop of one item on a scene element: the drop of a Text
-// (kind 0) or URI (kind 1) item over the text in jet_ui_web_text_buffer's
-// bytes on drop slot `id` (ui_drop_run).
-#Export(c) jet_ui_web_drop: fn(id: I64, kind: I64) {
+// (kind 0) or URI (kind 1) item over the text in the `length` bytes at
+// `bytes` (jet_ui_web_text_buffer) on drop slot `id` (ui_drop_run).
+#Export(c) jet_ui_web_drop: fn(id: I64, kind: I64, bytes: I64, length: I64) {
     text: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
-    if ui_web_text_take_into(text) { ui_drop_run(id, kind, text) }
+    ui_web_text_take_into(text, bytes, length)
+    ui_drop_run(id, kind, text)
     jet_rt_free(text, RT_TEXT_VALUE_BYTES, I64{8})
 }
 
@@ -187,8 +156,8 @@ ui_web_text_take_into: fn(out: I64) -> Bool {
 // Either way the value is consumed; the cell stays the caller's to free.
 ui_drop_run: fn(id: I64, kind: I64, text: I64) {
     host_lock()
-    base: ui_drop_slots
-    known: base != I64{0} && id >= I64{1} && id * I64{3} <= ui_carrier_word(base) && (kind == I64{0} || kind == I64{1})
+    base: ui_drop_slots()
+    known: id >= I64{1} && id * I64{3} <= ui_carrier_word(base) && (kind == I64{0} || kind == I64{1})
     first: (id - I64{1}) * I64{3}
     invoke: if (known) { event_words_get(base, first + I64{1}) } else { I64{0} }
     env: if (known) { event_words_get(base, first) } else { I64{0} }
@@ -201,14 +170,13 @@ ui_drop_run: fn(id: I64, kind: I64, text: I64) {
 }
 
 // A web host's input in a text input: what the input holds now, the text in
-// jet_ui_web_text_buffer's bytes, on its change handler's click slot `id`
-// (ui_change_run).
-#Export(c) jet_ui_web_change: fn(id: I64) {
+// the `length` bytes at `bytes` (jet_ui_web_text_buffer), on its change
+// handler's click slot `id` (ui_change_run).
+#Export(c) jet_ui_web_change: fn(id: I64, bytes: I64, length: I64) {
     text: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
-    if ui_web_text_take_into(text) {
-        ui_change_run(id, text)
-        jet_rt_string_drop(text)
-    }
+    ui_web_text_take_into(text, bytes, length)
+    ui_change_run(id, text)
+    jet_rt_string_drop(text)
     jet_rt_free(text, RT_TEXT_VALUE_BYTES, I64{8})
 }
 
@@ -225,7 +193,7 @@ ui_drop_run: fn(id: I64, kind: I64, text: I64) {
 // lock, as jet_ui_click's is. An unknown id does nothing.
 ui_change_run: fn(id: I64, text: I64) {
     host_lock()
-    base: ui_click_slots
+    base: ui_click_slots()
     known: base != I64{0} && id >= I64{1} && id * I64{3} <= ui_carrier_word(base)
     first: (id - I64{1}) * I64{3}
     invoke: if (known) { event_words_get(base, first + I64{1}) } else { I64{0} }

@@ -1,47 +1,18 @@
 // Statements and their parser/semantic support records.
 
 
+use names_mod: "Names.jet"
+
 IfStmt: struct {
-    cond: ExprNode,
-    then_body: [StmtNode],
+    cond: common.ExprNode,
+    then_body: [common.StmtNode],
     else_branch: ElseBranch?,
-    span: Span,
+    span: common.Span,
 }
 
 ElseBranch: enum {
     ElseIf(branch: IfStmt),
-    Else(body: [StmtNode]),
-}
-
-// `g: #Task(.Group, limit: n, stack: bytes) { … }`: either argument may be left out.
-TaskGroupArgs: struct {
-    limit: ExprNode?{None},
-    stack: ExprNode?{None},
-}
-
-SwitchArm: struct {
-    cond: ExprNode,
-    body: [StmtNode],
-    span: Span,
-    // `#Through` before the arm: the next arm's body runs after this one.
-    through: Span?{None},
-}
-
-ContextField: struct {
-    name: Name,
-    value: ExprNode,
-    span: Span,
-    borrowed: Bool{false},
-    mark_span: Span?{None},
-}
-
-PolicyDeclaration: struct {
-    key: PolicyKey,
-    value: PolicyValue,
-    scope: PolicyScope,
-    span: Span,
-    target: Span?,
-    source: String,
+    Else(body: [common.StmtNode]),
 }
 
 PolicyKey: enum {
@@ -64,8 +35,8 @@ PolicyKey: enum {
     // A read of the machine running the build (`#build.host.*`).
     HostFacts,
     ExplicitUnits,
-    Copies,
     Runtime,
+    Checks,
 }
 
 // `#Runtime(.NoEager)` and `#Runtime(.Only)`, at function, method or block
@@ -79,13 +50,7 @@ PolicyValue: enum {
     Forbid,
     Default,
     GateOnly,
-    Obligations,
-    Relaxed,
-    PerSite,
-    Track,
-    Skip,
     Allow,
-    Explicit,
     NoEager,
     Only,
 }
@@ -98,12 +63,6 @@ PolicyScope: enum {
     Block,
 }
 
-ForKind: enum {
-    Range(start: ExprNode, end: ExprNode, step: ExprNode?, exclusive: Bool),
-    In(collection: ExprNode, step: ExprNode?, failure_mark: Span?),
-    InMut(collection: ExprNode, step: ExprNode?, failure_mark: Span?),
-}
-
 // A destructuring loop head (`loop {a, b} in rows`, `loop Row{a, b} in
 // rows`) walks a hidden row named AST_LOOP_ROW_PREFIX plus the head's
 // offset, and its body opens with the head's pattern binding of that row,
@@ -114,32 +73,182 @@ AST_LOOP_ROW_PREFIX: "__jet_loop_row_"
 // `var` is a hidden row and `body` opens with the generated binding that
 // takes it apart. A refutable binding (`row == Pattern ?? fallback`) has no
 // head form, so a loop that opens with one has none.
-ast_loop_destructures: fn(names: NameTable, tables: ASTTables, own: ASTTables, var: Name, body: [StmtNode]) -> Bool {
-    if !ast_name_text(names, var).starts_with(AST_LOOP_ROW_PREFIX) || body.len() == 0 { return false }
-    if ast_over_stmt_kind(tables, own, body[0]) == .Val {
-        binding: ast_over_stmt_val(tables, own, body[0]).binding
+ast_loop_destructures: fn(names: names_mod.NameTable, tables: common.ASTTables, own: common.ASTTables, var: names_mod.Name, body: [common.StmtNode]) -> Bool {
+    if !names_mod.ast_name_text(names, var).starts_with(AST_LOOP_ROW_PREFIX) || body.len() == 0 { return false }
+    if common.ast_over_stmt_kind(tables, own, body[0]) == .Val {
+        binding: common.ast_over_stmt_val(tables, own, body[0]).binding
         if binding.pattern == .Val(.Refutable(_, _, _, _)) { return false }
-        if binding.pattern != None && ast_over_expr_kind(tables, own, binding.init) == .Ident {
-            ident: ast_over_expr_ident(tables, own, binding.init)
-            return ident.name == var && ident.id == AST_NODE_GENERATED
+        if binding.pattern != None && common.ast_over_expr_kind(tables, own, binding.init) == .Ident {
+            ident: common.ast_over_expr_ident(tables, own, binding.init)
+            return ident.name == var && ident.id == common.AST_NODE_GENERATED
         }
     }
     false
 }
 
+MetaFacts: struct {
+    category: names_mod.Name,
+    tunable: Bool,
+}
+
+ast_binding: fn(name: names_mod.Name, name_span: common.Span, mutable: Bool, init: common.ExprNode, sigil_span: common.Span?) -> common.Binding {
+    common.Binding{
+        mutable: mutable,
+        markers: [common.Marker]{},
+        reactive_upgrade: false,
+        meta: None,
+        name: name,
+        name_span: name_span,
+        sigil_span: sigil_span.copy(),
+        pattern: None,
+        ty: None,
+        ty_span: None,
+        init: init,
+        is_comptime: false,
+        ct: None,
+        uninit: false,
+        arena_view: false,
+        string_view: false,
+    }
+}
+
+#Test("ASTStmtKind has exactly 17 unified statement variants") {
+    kinds: [common.ASTStmtKind]{
+        common.ASTStmtKind.Expr,
+        common.ASTStmtKind.Val,
+        common.ASTStmtKind.Assign,
+        common.ASTStmtKind.Return,
+        common.ASTStmtKind.Switch,
+        common.ASTStmtKind.Jump,
+        common.ASTStmtKind.Loop,
+        common.ASTStmtKind.Marked,
+        common.ASTStmtKind.TaskGroup,
+        common.ASTStmtKind.AuthorityScope,
+        common.ASTStmtKind.ComptimeIf,
+        common.ASTStmtKind.ComptimeSwitch,
+        common.ASTStmtKind.ComptimeBlock,
+        common.ASTStmtKind.Emit,
+        common.ASTStmtKind.ScopeMember,
+        common.ASTStmtKind.DeferClose,
+        common.ASTStmtKind.Defer,
+    }
+    assert_eq(kinds.len(), 17)
+    ^seen: [Int]{}
+    loop k in kinds {
+        ordinal: if k == {
+            .Expr -> 0
+            .Val -> 1
+            .Assign -> 2
+            .Return -> 3
+            .Switch -> 4
+            .Jump -> 5
+            .Loop -> 6
+            .Marked -> 7
+            .TaskGroup -> 8
+            .AuthorityScope -> 9
+            .ComptimeIf -> 10
+            .ComptimeSwitch -> 11
+            .ComptimeBlock -> 12
+            .Emit -> 13
+            .ScopeMember -> 14
+            .DeferClose -> 15
+            .Defer -> 16
+        }
+        seen.push(ordinal)
+    }
+    assert_eq(seen.len(), 17)
+    loop i in 0..<17 { assert_eq(seen[i], i) }
+}
+
+common: module {
+// `g: #Task(.Group, limit: n, stack: bytes) { … }`: either argument may be left out.
+TaskGroupArgs: struct {
+    limit: ExprNode?{None},
+    stack: ExprNode?{None},
+}
+
+SwitchArm: struct {
+    cond: ExprNode,
+    body: [StmtNode],
+    span: Span,
+    // `#Through` before the arm: the next arm's body runs after this one.
+    through: Span?{None},
+}
+
+ContextField: struct {
+    name: names_mod.Name,
+    value: ExprNode,
+    span: Span,
+    borrowed: Bool{false},
+    mark_span: Span?{None},
+}
+
+PolicyDeclaration: struct {
+    key: PolicyKey,
+    value: PolicyValue,
+    scope: PolicyScope,
+    span: Span,
+    target: Span?,
+    source: String,
+}
+
+ForKind: enum {
+    Range(start: ExprNode, end: ExprNode, step: ExprNode?, exclusive: Bool),
+    In(collection: ExprNode, step: ExprNode?, failure_mark: Span?),
+    InMut(collection: ExprNode, step: ExprNode?, failure_mark: Span?),
+}
+
+JumpKind: enum {
+    Break,
+    Continue,
+}
+
+// How a statement-level compile-time block was written, so `jet fmt` gives
+// back the form the author wrote: `#run { … }`, a `#loop` in a function body
+// (run while compiling), or a `#loop` in a marker or derive template (which
+// writes its body once per value). The item-level `#loop` is ComptimeOrigin
+// (AST/Items.jet), which carries the loop variable and its source instead.
+ComptimeBlockForm: enum {
+    Run,
+    Loop,
+    TemplateLoop,
+}
+
+LoopHead: enum {
+    Forever,
+    While(cond: ExprNode),
+    For(var: names_mod.Name, var_span: Span, var2: NamedSpan?, kind: ForKind, auto_vectorization: AutoVectorizationFacts?),
+    Counted(init: Binding, cond: ExprNode, step: StmtNode?),
+}
+
+MarkedKind: enum {
+    Unsafe(audit: names_mod.Name, audit_expr: ExprNode?),
+    Impure(reason: names_mod.Name, reason_expr: ExprNode?),
+    Reactive,
+    Shield,
+    Switched(marker: Marker),
+    Region(name: names_mod.Name, name_span: Span),
+    Policy(declarations: [PolicyDeclaration]),
+    Layout(name: names_mod.Name, name_span: Span),
+    ContextBlock(fields: [ContextField]),
+    Live,
+    AssumeDet(reason: names_mod.Name, reason_expr: ExprNode),
+    Transact(implicit: Bool),
+}
+
 // The place an assignment writes, read from `Stmt.Assign.place` by
 // `ast_lvalue` (Nodes.jet). The AST stores the place node, never an LValue.
 LValue: enum {
-    Local(name: Name, name_span: Span),
+    Local(name: names_mod.Name, name_span: Span),
     Index(base: ExprNode, index: ExprNode, span: Span, kind: IndexKind),
-    Field(base: ExprNode, field: Name, span: Span),
+    Field(base: ExprNode, field: names_mod.Name, span: Span),
 }
 
 MetaField: enum {
     Category(value: ExprNode, span: Span),
     Tunable(span: Span),
     Maturity(value: ExprNode, span: Span),
-    Unknown(name: Name, value: ExprNode?, span: Span),
+    Unknown(name: names_mod.Name, value: ExprNode?, span: Span),
 }
 
 MetaAttr: struct {
@@ -147,17 +256,12 @@ MetaAttr: struct {
     span: Span,
 }
 
-MetaFacts: struct {
-    category: Name,
-    tunable: Bool,
-}
-
 Binding: struct {
     mutable: Bool,
     markers: [Marker],
     reactive_upgrade: Bool,
     meta: MetaAttr?,
-    name: Name,
+    name: names_mod.Name,
     name_span: Span,
     sigil_span: Span?,
     pattern: BindPattern?,
@@ -172,8 +276,8 @@ Binding: struct {
 }
 
 Marker: struct {
-    name: Name,
-    declaration_module: ModuleID?{None},
+    name: names_mod.Name,
+    declaration_module: names_mod.ModuleID?{None},
     declaration_span: Span?{None},
     negated: Bool,
     name_span: Span,
@@ -206,24 +310,4 @@ AutoVectorizationFacts: struct {
     extent: Int?,
     proven_indexes: [Int],
 }
-
-ast_binding: fn(name: Name, name_span: Span, mutable: Bool, init: ExprNode, sigil_span: Span?) -> Binding {
-    Binding{
-        mutable: mutable,
-        markers: [Marker]{},
-        reactive_upgrade: false,
-        meta: None,
-        name: name,
-        name_span: name_span,
-        sigil_span: sigil_span.copy(),
-        pattern: None,
-        ty: None,
-        ty_span: None,
-        init: init,
-        is_comptime: false,
-        ct: None,
-        uninit: false,
-        arena_view: false,
-        string_view: false,
-    }
 }

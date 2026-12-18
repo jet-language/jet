@@ -3,6 +3,7 @@
 //   jet run Tools/Release/Main.jet -- admit COMMIT [--summary TEXT] ... [--check-gate]
 //   jet run Tools/Release/Main.jet -- build COMMIT --seed DIR (--out DIR [--threads N] | --check-gate)
 //   jet run Tools/Release/Main.jet -- rows COMMIT --source IDENTITY --compiler IDENTITY --out FILE RESULTS...
+//   jet run Tools/Release/Main.jet -- syscalls --tbl FILE --tag TAG [--check]
 //   jet run Tools/Release/Main.jet -- candidate DIR [--evidence EVDIR]... [--key REGISTRY]
 //   jet run Tools/Release/Main.jet -- publish DIR [--key REGISTRY] [--dry-run]
 //
@@ -49,7 +50,7 @@ Options: struct {
 }
 
 usage: fn() -> String {
-    "{ADMIT_USAGE}\n{BUILD_USAGE}\nusage: jet run Tools/Release/Main.jet -- candidate DIR [--evidence EVDIR]... [--key REGISTRY]\n       jet run Tools/Release/Main.jet -- publish DIR [--key REGISTRY] [--dry-run]"
+    "{ADMIT_USAGE}\n{BUILD_USAGE}\n{SYSCALL_TABLE_USAGE}\nusage: jet run Tools/Release/Main.jet -- candidate DIR [--evidence EVDIR]... [--key REGISTRY]\n       jet run Tools/Release/Main.jet -- publish DIR [--key REGISTRY] [--dry-run]"
 }
 
 parse_args: fn(args: [String]) -> Options Problem! {
@@ -102,7 +103,7 @@ gather_remote: fn(root: String, commit: String, programs: Programs) -[Exec, Time
         if line.trim() != "" { remote.local_tags.push(line.trim().copy()) }
     }
     if remote.slug != "" {
-        released: run_argv(with_args(programs.gh, [String]{"release", "list", "-R", remote.slug, "--limit", "1000", "--json", "tagName", "--jq", ".[].tagName"}), root)
+        released: run_argv(with_args(programs.gh, [String]{"release", "list", "-R", remote.slug.copy(), "--limit", "1000", "--json", "tagName", "--jq", ".[].tagName"}), root)
         if released.code != 0 {
             remote.problems.push(problem(REMOTE, "gh release list failed: {released.errors.trim()}"))
         }
@@ -127,9 +128,14 @@ release_main: fn(args: [String]) -[FS, Env, Exec, IO, Time, Time.Wait]> Int {
         return 2
     }
     command: if args.len() > 0 { args[0].copy() } else { "" }
-    if command == "admit" { return admit_main(args[1..<args.len()], root) }
-    if command == "build" { return build_main(args[1..<args.len()], root) }
-    if command == "rows" { return rows_main(args[1..<args.len()], root) }
+    if command == {
+        "admit" -> return admit_main(args[1..<args.len()], root)
+        "build" -> return build_main(args[1..<args.len()], root)
+        "rows" -> return rows_main(args[1..<args.len()], root)
+        "syscalls" -> return linux_syscall_table_main(args[1..<args.len()], root)
+        "--tbl" | "--tag" | "--check" -> return linux_syscall_table_main(args, root)
+        else -> {}
+    }
     options: parse_args(args) !! {
         term.eprint("release: {err.text}")
         return 2

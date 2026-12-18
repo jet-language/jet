@@ -5,28 +5,19 @@
 // (`S6_HAND_*`) and otherwise works in its own scratch root, then proves what
 // it wrote, so it is a whole claim on every tier.
 use {
-    jet_pkg_model.[LockFile, LockSource, LockedPackage, pkg_lock_write]
-    jetpack_publication.[
-        PublicationAdvisory,
-        PublicationAdvisoryException,
-        PublicationAdvisoryFeed,
-        PublicationAdvisoryRelease,
-        PublicationSourceClass,
-        publication_advisory_feed_digest,
-        publication_advisory_feed_text,
-        publication_advisory_key_id,
-        publication_index_parse_line,
-        publication_keygen,
-        publication_parse_advisory_feed,
-        publication_parse_semver,
-        publication_sign_advisory_feed,
-    ]
+    shared5: jet_pkg_model.shared5
+    advisory: jetpack_publication.advisory
     s6_hand_advisory_files: core.files
     s6_hand_advisory_sys: core.sys
 }
+use {
+    jetpack_publication_mod: jetpack_publication.shared
+    sem_ver: jetpack_publication.sem_ver
+    sign: jetpack_publication.sign
+}
 
-s6_hand_advisory_save: fn(root: String, name: String, feed: PublicationAdvisoryFeed) {
-    s6_hand_advisory_files.write("{root}/{name}.db", publication_advisory_feed_text(feed)) !! panic("write signed feed {name}")
+s6_hand_advisory_save: fn(root: String, name: String, feed: advisory.PublicationAdvisoryFeed) {
+    s6_hand_advisory_files.write("{root}/{name}.db", advisory.publication_advisory_feed_text(feed)) !! panic("write signed feed {name}")
 }
 
 // A claim's own scratch root when no .case names one.
@@ -38,53 +29,53 @@ s6_hand_scratch: fn(name: String) -> String {
 }
 
 s6_hand_advisory_setup: fn(root: String) {
-    generated: publication_keygen("advisory", false) !! panic("real advisory keygen")
+    generated: sign.publication_keygen("advisory", false) !! panic("real advisory keygen")
     public: generated.public_key_hex
-    ^feed: PublicationAdvisoryFeed{
+    ^feed: advisory.PublicationAdvisoryFeed{
         sequence: 1,
         issued_at: 100,
         expires_at: 10000,
         maturity_seconds: 86400,
-        key_id: publication_advisory_key_id(public) ?? panic("advisory key id"),
+        key_id: advisory.publication_advisory_key_id(public) ?? panic("advisory key id"),
         public_key: public.copy(),
         signature: "",
-        releases: [PublicationAdvisoryRelease]{},
-        advisories: [PublicationAdvisory]{},
-        exceptions: [PublicationAdvisoryException]{},
+        releases: [advisory.PublicationAdvisoryRelease]{},
+        advisories: [advisory.PublicationAdvisory]{},
+        exceptions: [advisory.PublicationAdvisoryException]{},
     }
-    feed.signature = publication_sign_advisory_feed(feed, generated.seed_path) !! panic("sign clean feed")
+    feed.signature = advisory.publication_sign_advisory_feed(feed, generated.seed_path) !! panic("sign clean feed")
     s6_hand_advisory_save(root, "clean", feed)
     s6_hand_advisory_files.write("{root}/public-key.txt", public) !! panic("public key")
-    s6_hand_advisory_files.write("{root}/accepted-digest.txt", publication_advisory_feed_digest(feed)) !! panic("accepted digest")
+    s6_hand_advisory_files.write("{root}/accepted-digest.txt", advisory.publication_advisory_feed_digest(feed)) !! panic("accepted digest")
     ^weakened: feed.copy()
     weakened.maturity_seconds = 1
-    weakened.signature = publication_sign_advisory_feed(weakened, generated.seed_path) !! panic("sign weakened feed")
+    weakened.signature = advisory.publication_sign_advisory_feed(weakened, generated.seed_path) !! panic("sign weakened feed")
     s6_hand_advisory_save(root, "weakened", weakened)
     ^fork: feed.copy()
     fork.maturity_seconds = 86401
-    fork.signature = publication_sign_advisory_feed(fork, generated.seed_path) !! panic("sign fork feed")
+    fork.signature = advisory.publication_sign_advisory_feed(fork, generated.seed_path) !! panic("sign fork feed")
     s6_hand_advisory_save(root, "fork", fork)
     ^stale: feed.copy()
     stale.expires_at = 150
-    stale.signature = publication_sign_advisory_feed(stale, generated.seed_path) !! panic("sign stale feed")
+    stale.signature = advisory.publication_sign_advisory_feed(stale, generated.seed_path) !! panic("sign stale feed")
     s6_hand_advisory_save(root, "stale", stale)
     ^immature: feed.copy()
-    immature.releases.push(PublicationAdvisoryRelease{package: "mylib", version: publication_parse_semver("1.0.0") ?? panic("version"), first_seen: 100, source_class: PublicationSourceClass.ThirdParty})
-    immature.signature = publication_sign_advisory_feed(immature, generated.seed_path) !! panic("sign immature feed")
+    immature.releases.push(advisory.PublicationAdvisoryRelease{package: "mylib", version: sem_ver.publication_parse_semver("1.0.0") ?? panic("version"), first_seen: 100, source_class: advisory.PublicationSourceClass.ThirdParty})
+    immature.signature = advisory.publication_sign_advisory_feed(immature, generated.seed_path) !! panic("sign immature feed")
     s6_hand_advisory_save(root, "immature", immature)
     ^excepted: immature.copy()
-    excepted.exceptions.push(PublicationAdvisoryException{package: "mylib", version: publication_parse_semver("1.0.0") ?? panic("version"), reason: "urgent security fix", reviewer: "security-team", expires_at: 1000})
-    excepted.signature = publication_sign_advisory_feed(excepted, generated.seed_path) !! panic("sign exception feed")
+    excepted.exceptions.push(advisory.PublicationAdvisoryException{package: "mylib", version: sem_ver.publication_parse_semver("1.0.0") ?? panic("version"), reason: "urgent security fix", reviewer: "security-team", expires_at: 1000})
+    excepted.signature = advisory.publication_sign_advisory_feed(excepted, generated.seed_path) !! panic("sign exception feed")
     s6_hand_advisory_save(root, "excepted", excepted)
     ^tampered: feed.copy()
     tampered.maturity_seconds = 86401
     // Deliberately retain the clean signature, exactly the original tamper.
     s6_hand_advisory_save(root, "tampered", tampered)
-    ^lock: LockFile.empty()
+    ^lock: shared5.LockFile.empty()
     lock.version = 1
-    lock.packages.push(LockedPackage{name: "mylib", version: "1.0.0", fingerprint: "sha256-locked", source: LockSource.Path("/tmp/placeholder")})
+    lock.packages.push(shared5.LockedPackage{name: "mylib", version: "1.0.0", fingerprint: "sha256-locked", source: shared5.LockSource.Path("/tmp/placeholder")})
     lock.root_dependencies.push("mylib")
-    s6_hand_advisory_files.write("{root}/lock.txt", pkg_lock_write(lock)) !! panic("write lock fixture")
+    s6_hand_advisory_files.write("{root}/lock.txt", shared5.pkg_lock_write(lock)) !! panic("write lock fixture")
 }
 
 #Test("S6 hand signed advisory setup") {
@@ -95,22 +86,22 @@ s6_hand_advisory_setup: fn(root: String) {
     }
     root: s6_hand_scratch("advisory")
     previous_keys: s6_hand_advisory_sys.get("JET_KEYS_DIR")
-    s6_hand_advisory_sys.set("JET_KEYS_DIR", "{root}/keys")
+    s6_hand_advisory_sys.set("JET_KEYS_DIR", "{root}/keys")!
     s6_hand_advisory_setup(root)
     accepted: s6_hand_advisory_files.read("{root}/accepted-digest.txt") !! panic("accepted digest")
-    clean: if publication_parse_advisory_feed(s6_hand_advisory_files.read("{root}/clean.db") !! panic("clean feed")) == {
+    clean: if advisory.publication_parse_advisory_feed(s6_hand_advisory_files.read("{root}/clean.db") !! panic("clean feed")) == {
         .Ok(feed) -> feed
         .Err(error) -> panic("clean feed parses")
     }
-    assert_eq(publication_advisory_feed_digest(clean), accepted)
-    tampered: if publication_parse_advisory_feed(s6_hand_advisory_files.read("{root}/tampered.db") !! panic("tampered feed")) == {
+    assert_eq(advisory.publication_advisory_feed_digest(clean), accepted)
+    tampered: if advisory.publication_parse_advisory_feed(s6_hand_advisory_files.read("{root}/tampered.db") !! panic("tampered feed")) == {
         .Ok(feed) -> feed
         .Err(error) -> panic("tampered feed parses")
     }
     assert_eq(tampered.signature, clean.signature)
-    assert(publication_advisory_feed_digest(tampered) != accepted)
+    assert(advisory.publication_advisory_feed_digest(tampered) != accepted)
     if previous_keys == {
-        .Val(value) -> { s6_hand_advisory_sys.set("JET_KEYS_DIR", value) }
+        .Val(value) -> { s6_hand_advisory_sys.set("JET_KEYS_DIR", value)! }
         .None -> { _: s6_hand_advisory_sys.unset("JET_KEYS_DIR") !! panic("restore env") }
     }
     s6_hand_advisory_files.remove_all(root) !! panic("remove scratch root")
@@ -120,7 +111,7 @@ s6_hand_advisory_setup: fn(root: String) {
 s6_hand_index_first_parseable: fn(index: String, target: String) {
     text: s6_hand_advisory_files.read(index) !! panic("published index")
     loop line in text.lines() {
-        if publication_index_parse_line(line) == .Val(entry) {
+        if jetpack_publication_mod.publication_index_parse_line(line) == .Val(entry) {
             s6_hand_advisory_files.write(target, entry.content_hash) !! panic("parsed content hash")
             return
         }

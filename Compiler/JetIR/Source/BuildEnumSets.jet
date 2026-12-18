@@ -1,0 +1,584 @@
+// Compiler IR lowering for `Set<E>` stored as bits.
+//
+// A `Set<E>` whose `E` is a fieldless enum of 1 to 64 cases with no type
+// parameters (ir_bit_set_def) is one 8-byte word, bit i holding case i, in
+// the 8-byte aggregate BuildTypes.jet lays it out as. Every other `Set<T>`
+// is Core's `Set<T>` (Core/Collections/Set.jet), lowered as any Core struct.
+// A call of a Core `Set` method or static on a bit set never runs the Core
+// body, whose table layout the word does not have: ir_call_row hands it to
+// ir_enum_set_call, which builds the word operation below. Display reaches
+// the word through ir_enum_set_render.
+use foundation: jet_foundation.common
+use {
+    layout: jet_foundation.layout
+    type_views: jet_foundation.type_views
+}
+
+// The Core module whose `Set` methods a bit set answers itself.
+ENUM_SET_MODULE: "core.collections.set"
+
+// The `TClosureOp` for a Core `Set` closure method on a bitset.
+enum_set_closure_op: fn(name: String) -> foundation.TClosureOp? {
+    if name == {
+        "map" -> Val(foundation.TClosureOp.Map)
+        "filter" -> Val(foundation.TClosureOp.Filter)
+        "each" -> Val(foundation.TClosureOp.Each)
+        "all" -> Val(foundation.TClosureOp.All)
+        "any" -> Val(foundation.TClosureOp.Any)
+        "flat_map" -> Val(foundation.TClosureOp.FlatMap)
+        "fold" -> Val(foundation.TClosureOp.Fold)
+        else -> None
+    }
+}
+
+// The word operation ir_bit_set_builtin keys each Core `Set` method by.
+enum_set_symbol: fn(name: String) -> String? {
+    if name == {
+        "has" | "contains" -> Val("jet_set_has")
+        "add" | "insert" -> Val("jet_set_insert")
+        "remove" | "discard" -> Val("jet_set_remove")
+        "pop" | "take" -> Val("jet_set_pop_kernel")
+        "replace" -> Val("jet_set_replace_kernel")
+        "len" -> Val("jet_set_len")
+        "is_empty" -> Val("jet_set_is_empty")
+        "capacity" -> Val("jet_set_capacity")
+        "first" | "min" -> Val("jet_set_first")
+        "max" -> Val("jet_set_max")
+        "to_list" -> Val("jet_set_to_list")
+        "sort" -> Val("jet_set_sort")
+        "values" -> Val("jet_set_values")
+        "equal" -> Val("jet_set_equal")
+        "union" -> Val("jet_set_union")
+        "intersection" -> Val("jet_set_intersection")
+        "difference" -> Val("jet_set_difference")
+        "symmetric_difference" -> Val("jet_set_symmetric_difference")
+        "is_subset" | "issubset" -> Val("jet_set_is_subset")
+        "is_superset" | "issuperset" -> Val("jet_set_is_superset")
+        "is_disjoint" | "isdisjoint" -> Val("jet_set_is_disjoint")
+        "clear" -> Val("std.collections.HashSet.clear")
+        else -> None
+    }
+}
+
+// Whether `owner` is the Core `Set` struct core.collections.set declares,
+// plain or at its element type.
+enum_set_owner: fn(m: shared3.Module, p: shared3.Program, owner: foundation.TypeID) -> Bool {
+    view: shared3.type_view2(m, p, shared3.untag2(m, p, owner))
+    if view == .Named(name) { return name == "Set" || name.ends_with(".Set") }
+    if view == .Apply(name, _) { return name == "Set" || name.ends_with(".Set") }
+    false
+}
+
+// Whether `name` is one of the in-place forms ir_enum_set_update_word builds.
+enum_set_in_place: fn(name: String) -> Bool {
+    name == "update" || name == "intersection_update" || name == "symmetric_difference_update" || name == "difference_update"
+}
+
+// `update` (or), `intersection_update` (and), `symmetric_difference_update`
+// (xor) and `difference_update` (the receiver's bits the operand lacks) on a
+// Set stored as bits: the receiver's word combined with the operand's,
+// stored back.
+enum_set_update_word: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, set_row: Int, subject: Int, operands: [Int], name: String, span: foundation.Span) -> Int {
+    if operands.len() != 2 || operands[1] < 0 {
+        return shared3.fail_slot(^b, span, "Set {name} without an operand")
+    }
+    other: shared3.adapt(^m, p, ^b, operands[1], set_row, span)
+    if shared3.failed2(b) { return -1 }
+    word: shared3.load_word(p, ^m, ^b, subject, 0)
+    theirs: shared3.load_word(p, ^m, ^b, other, 0)
+    shared3.release3(m, ^b, other)
+    shared: shared3.word_op(p, ^m, ^b, shared3.Op2.BitAnd, word, theirs)
+    updated: if name == {
+        "update" -> shared3.word_op(p, ^m, ^b, shared3.Op2.BitOr, word, theirs)
+        "intersection_update" -> shared
+        "symmetric_difference_update" -> shared3.word_op(p, ^m, ^b, shared3.Op2.BitXor, word, theirs)
+        else -> shared3.word_op(p, ^m, ^b, shared3.Op2.BitXor, word, shared)
+    }
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, subject, 0, updated, b.line)
+    -1
+}
+
+// `values()` over `items`, a fresh List of copies of a Set's keys: the
+// Iter of type row `iter_row` over them.
+set_values: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, elem: foundation.TypeID, items: Int, iter_row: Int, span: foundation.Span) -> Int {
+    meta: shared3.lazy_meta(^m, p, ^b, elem, span)
+    if meta < 0 { return -1 }
+    shared3.lazy_iter_from_list(^m, p, ^b, items, elem, meta, iter_row, span)
+}
+
+// A Set of a fieldless enum of 1 to 64 cases with no type parameters is
+// stored as bits: one word whose bit i is case i in declaration order (a
+// payload-free enum value is its case index). The word sits in an 8-byte
+// aggregate, so a write lands in place; it owns nothing, so a copy is a
+// byte copy and a drop does nothing. Its ascending key order is the case
+// order. `bits()` and `Set<E>.from_bits(n)` cross the word as a U64, a
+// `#Specified` enum's cases each as their own single-bit value.
+
+// The bit each case of the `#Specified` enum `definition` crosses as, by
+// case index; None when a case value is not one bit (sema refuses it).
+bit_set_shifts: fn(p: shared3.Program, definition: Int) -> [Int]? {
+    ^shifts: [Int]{}
+    if p.types[definition].kind == .Enum(variants, _) {
+        loop variant in variants {
+            value: variant.discriminant ?? return None
+            shifts.push(layout.jet_layout_one_bit_shift(value) ?? return None)
+        }
+    }
+    Val(shifts)
+}
+
+// A fresh Set of type row `set_row` stored as the bits `word`.
+bit_set_make: fn(m: shared3.Module, b: ^shared3.Builder, set_row: Int, word: Int) -> Int {
+    set: shared3.fresh_temp(m, ^b, set_row)
+    shared3.emit2(^b.f, shared3.Op2.StackAddress, set, 8, 8, -1, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, set, 0, word, b.line)
+    set
+}
+
+// The word `1 << shift`.
+bit_set_bit: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, shift: Int) -> Int {
+    one: shared3.word_const(^m, ^b, 1)
+    shared3.word_op(p, ^m, ^b, shared3.Op2.Shl, one, shift)
+}
+
+BitWalk: struct {
+    // The case index, a word counting up from 0.
+    index: Int,
+    done: Int,
+}
+
+// Opens a walk over the cases whose bit `word` holds, in case order; inside
+// it, `index` is the case index. ir_bit_walk_close ends it.
+bit_walk_open: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, word: Int, cases: Int) -> BitWalk {
+    index: shared3.word_const(^m, ^b, 0)
+    zero: shared3.word_const(^m, ^b, 0)
+    one: shared3.word_const(^m, ^b, 1)
+    limit: shared3.word_const(^m, ^b, cases)
+    done: shared3.open2(^b.f, shared3.Op2.Block, b.line)
+    _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
+    more: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, index, limit)
+    shared3.exit_unless(m, ^b, more, done)
+    shifted: shared3.word_op(p, ^m, ^b, shared3.Op2.Shr, word, index)
+    held: shared3.word_op(p, ^m, ^b, shared3.Op2.BitAnd, shifted, one)
+    present: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, held, zero)
+    shared3.open_if(^b.f, present, b.line)
+    BitWalk{index: index, done: done}
+}
+
+bit_walk_close: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, walk: BitWalk) {
+    shared3.end2(^b.f, b.line)
+    one: shared3.word_const(^m, ^b, 1)
+    shared3.emit2(^b.f, shared3.Op2.Add, walk.index, walk.index, one, shared3.OVERFLOW_WRAP, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
+    shared3.end2(^b.f, b.line)
+    shared3.end2(^b.f, b.line)
+}
+
+// `Set.from(source)` / `source.to_set()` of a Set stored as bits: the bit
+// of each element of the List or Iter `source`.
+bit_set_from: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, set_row: Int, source: Int, span: foundation.Span) -> Int {
+    elem: shared3.set_element(m, p, shared3.untag2(m, p, ty))
+    if foundation.type_is_none(elem) { return shared3.type_fail(m, p, ^b, span, ty) }
+    elem_row: shared3.value_type2(^m, p, elem) ?? return shared3.type_fail(m, p, ^b, span, elem)
+    source_ty: shared3.lazy_slot_type(m, p, b, source)
+    ^list: source
+    if !foundation.type_is_none(shared3.iter_element(m, p, source_ty)) {
+        list_id: shared3.type_make2(^m, p, foundation.TypeView.List{element: elem})
+        list_row: shared3.value_type2(^m, p, list_id) ?? return shared3.fail_slot(^b, span, "type [{shared3.type_name2(m, p, elem)}]")
+        list = shared3.list_empty(^m, p, ^b, list_row)
+        _: shared3.lazy_runtime(p, ^m, ^b, "jet_rt_native_iter_to_list", [Int]{source, list}, -1, source)
+    } else if shared3.list_element2(^m, p, b, source) != Val(elem_row) {
+        return shared3.fail_slot(^b, span, "Set construction source {shared3.type_name2(m, p, source_ty)} is not its element List")
+    }
+    word: shared3.word_const(^m, ^b, 0)
+    walk: shared3.walk_open(p, ^m, ^b, list, elem_row)
+    index: shared3.enum_tag_of(p, ^m, ^b, walk.item)
+    bit: bit_set_bit(p, ^m, ^b, index)
+    shared3.emit2(^b.f, shared3.Op2.BitOr, word, word, bit, shared3.OVERFLOW_WRAP, b.line)
+    shared3.walk_close(p, ^m, ^b, walk)
+    shared3.release3(m, ^b, list)
+    bit_set_make(m, ^b, set_row, word)
+}
+
+// `set.bits()` (the Prelude std.collections.HashSet.bits route): the
+// word as a U64, each present case of a `#Specified` enum as its own value.
+bit_set_bits: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, inputs: [Int], result: foundation.TypeID, span: foundation.Span) -> Int {
+    if inputs.len() != 1 || inputs[0] < 0 {
+        return shared3.fail_slot(^b, span, "Set.bits with {inputs.len()} arguments")
+    }
+    set_ty: shared3.row_ty2(m, p, b.f.slot_type[inputs[0]])
+    definition: shared3.bit_set_def(m, p, set_ty) ?? return shared3.fail_slot(^b, span, "bits of {shared3.type_name2(m, p, set_ty)}")
+    row: shared3.value_type2(^m, p, result) ?? return shared3.type_fail(m, p, ^b, span, result)
+    word: shared3.load_word(p, ^m, ^b, inputs[0], 0)
+    out: shared3.temp2(m, ^b, row)
+    if !p.types[definition].specified {
+        shared3.emit2(^b.f, shared3.Op2.Copy, out, word, -1, -1, b.line)
+        return out
+    }
+    shifts: bit_set_shifts(p, definition) ?? return shared3.fail_slot(^b, span, "bits of {shared3.type_name2(m, p, set_ty)}, whose case values are not single bits")
+    total: shared3.word_const(^m, ^b, 0)
+    zero: shared3.word_const(^m, ^b, 0)
+    loop (index, shift) in shifts {
+        position: shared3.word_const(^m, ^b, index)
+        case_bit: bit_set_bit(p, ^m, ^b, position)
+        held: shared3.word_op(p, ^m, ^b, shared3.Op2.BitAnd, word, case_bit)
+        present: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, held, zero)
+        shared3.open_if(^b.f, present, b.line)
+        shift_word: shared3.word_const(^m, ^b, shift)
+        own: bit_set_bit(p, ^m, ^b, shift_word)
+        shared3.emit2(^b.f, shared3.Op2.BitOr, total, total, own, shared3.OVERFLOW_WRAP, b.line)
+        shared3.end2(^b.f, b.line)
+    }
+    shared3.emit2(^b.f, shared3.Op2.Copy, out, total, -1, -1, b.line)
+    out
+}
+
+// `Set<E>.from_bits(n)` (the Prelude std.collections.HashSet.from_bits
+// route): the Set whose bits `n` gives, each case of a `#Specified` enum by
+// its own value; None when `n` has a bit no case stands for.
+bit_set_from_bits: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, inputs: [Int], result: foundation.TypeID, span: foundation.Span) -> Int {
+    if inputs.len() != 1 || inputs[0] < 0 {
+        return shared3.fail_slot(^b, span, "Set.from_bits with {inputs.len()} arguments")
+    }
+    option_row: shared3.value_type2(^m, p, result) ?? return shared3.type_fail(m, p, ^b, span, result)
+    set_ty: if shared3.type_view2(m, p, shared3.untag2(m, p, result)) == .Option(inner) { inner } else {
+        return shared3.fail_slot(^b, span, "Set.from_bits of {shared3.type_name2(m, p, result)}")
+    }
+    definition: shared3.bit_set_def(m, p, set_ty) ?? return shared3.fail_slot(^b, span, "Set.from_bits of {shared3.type_name2(m, p, set_ty)}")
+    set_row: shared3.value_type2(^m, p, set_ty) ?? return shared3.type_fail(m, p, ^b, span, set_ty)
+    given: inputs[0]
+    cases: shared3.bit_set_cases(p, definition)
+    zero: shared3.word_const(^m, ^b, 0)
+    ones: shared3.word_const(^m, ^b, -1)
+    word: shared3.word_const(^m, ^b, 0)
+    known: shared3.word_const(^m, ^b, -1)
+    if !p.types[definition].specified {
+        shared3.emit2(^b.f, shared3.Op2.Copy, word, given, -1, -1, b.line)
+        if cases < 64 {
+            one: shared3.word_const(^m, ^b, 1)
+            cases_word: shared3.word_const(^m, ^b, cases)
+            past: bit_set_bit(p, ^m, ^b, cases_word)
+            shared3.emit2(^b.f, shared3.Op2.Sub, known, past, one, shared3.OVERFLOW_WRAP, b.line)
+        }
+    } else {
+        shifts: bit_set_shifts(p, definition) ?? return shared3.fail_slot(^b, span, "Set.from_bits of {shared3.type_name2(m, p, set_ty)}, whose case values are not single bits")
+        shared3.emit2(^b.f, shared3.Op2.Copy, known, zero, -1, -1, b.line)
+        loop (index, shift) in shifts {
+            shift_word: shared3.word_const(^m, ^b, shift)
+            own: bit_set_bit(p, ^m, ^b, shift_word)
+            shared3.emit2(^b.f, shared3.Op2.BitOr, known, known, own, shared3.OVERFLOW_WRAP, b.line)
+            held: shared3.word_op(p, ^m, ^b, shared3.Op2.BitAnd, given, own)
+            present: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, held, zero)
+            shared3.open_if(^b.f, present, b.line)
+            position: shared3.word_const(^m, ^b, index)
+            case_bit: bit_set_bit(p, ^m, ^b, position)
+            shared3.emit2(^b.f, shared3.Op2.BitOr, word, word, case_bit, shared3.OVERFLOW_WRAP, b.line)
+            shared3.end2(^b.f, b.line)
+        }
+    }
+    unknown: shared3.word_op(p, ^m, ^b, shared3.Op2.BitXor, known, ones)
+    stray: shared3.word_op(p, ^m, ^b, shared3.Op2.BitAnd, given, unknown)
+    valid: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, stray, zero)
+    out: shared3.fresh_temp(m, ^b, option_row)
+    shared3.option_none(m, ^b, out)
+    shared3.open_if(^b.f, valid, b.line)
+    set: bit_set_make(m, ^b, set_row, word)
+    made: shared3.option_make(^m, p, ^b, option_row, set, 8)
+    shared3.option_set(m, ^b, out, made)
+    shared3.end2(^b.f, b.line)
+    out
+}
+
+// A Set builtin on a Set stored as bits (`ir_enum_set_symbol`'s keys).
+bit_set_builtin: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, route: String, symbol: String, set_row: Int, definition: Int, subject: Int, operands: [Int], span: foundation.Span) -> Int? {
+    elem: shared3.set_element(m, p, shared3.untag2(m, p, shared3.row_ty2(m, p, set_row)))
+    if foundation.type_is_none(elem) { return None }
+    elem_row: shared3.value_type2(^m, p, elem) ?? return Val(shared3.type_fail(m, p, ^b, span, elem))
+    cases: shared3.bit_set_cases(p, definition)
+    int_row: shared3.type_row2(^m, foundation.TYPE_ID_INT) ?? 0
+    zero: shared3.word_const(^m, ^b, 0)
+    word: shared3.load_word(p, ^m, ^b, subject, 0)
+    if symbol == {
+        "jet_set_capacity" -> return Val(shared3.int_constant(p, ^m, ^b, int_row, cases))
+        "jet_set_len" -> {
+            count: shared3.word_const(^m, ^b, 0)
+            walk: bit_walk_open(p, ^m, ^b, word, cases)
+            one: shared3.word_const(^m, ^b, 1)
+            shared3.emit2(^b.f, shared3.Op2.Add, count, count, one, shared3.OVERFLOW_WRAP, b.line)
+            bit_walk_close(p, ^m, ^b, walk)
+            length: shared3.temp2(m, ^b, int_row)
+            shared3.emit2(^b.f, shared3.Op2.Copy, length, count, -1, -1, b.line)
+            return Val(length)
+        }
+        "jet_set_is_empty" -> return Val(shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, word, zero))
+        "jet_set_first" | "jet_set_last" | "jet_set_max" -> {
+            if operands.len() != 1 { return None }
+            result_row: shared3.value_type2(^m, p, ty) ?? return Val(shared3.type_fail(m, p, ^b, span, ty))
+            found: shared3.word_const(^m, ^b, -1)
+            walk: bit_walk_open(p, ^m, ^b, word, cases)
+            if symbol == "jet_set_first" {
+                unset: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, found, zero)
+                shared3.open_if(^b.f, unset, b.line)
+                shared3.emit2(^b.f, shared3.Op2.Copy, found, walk.index, -1, -1, b.line)
+                shared3.end2(^b.f, b.line)
+            } else { shared3.emit2(^b.f, shared3.Op2.Copy, found, walk.index, -1, -1, b.line) }
+            bit_walk_close(p, ^m, ^b, walk)
+            result: shared3.fresh_temp(m, ^b, result_row)
+            shared3.option_none(m, ^b, result)
+            present: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ge, found, zero)
+            shared3.open_if(^b.f, present, b.line)
+            key: shared3.temp2(m, ^b, elem_row)
+            shared3.emit2(^b.f, shared3.Op2.Copy, key, found, -1, -1, b.line)
+            made: shared3.option_make(^m, p, ^b, result_row, key, m.types[elem_row].size)
+            shared3.option_set(m, ^b, result, made)
+            shared3.end2(^b.f, b.line)
+            return Val(result)
+        }
+        "jet_set_to_list" | "jet_set_sort" | "jet_set_values" -> {
+            if operands.len() != 1 { return None }
+            result_row: shared3.value_type2(^m, p, ty) ?? return Val(shared3.type_fail(m, p, ^b, span, ty))
+            ^list_row: result_row
+            if symbol == "jet_set_values" {
+                list_id: shared3.type_make2(^m, p, foundation.TypeView.List{element: elem})
+                list_row = shared3.value_type2(^m, p, list_id) ?? return Val(shared3.fail_slot(^b, span, "type [{shared3.type_name2(m, p, elem)}]"))
+            }
+            items: shared3.bit_set_list(^m, p, ^b, word, cases, elem_row, list_row)
+            if symbol == {
+                "jet_set_values" -> return Val(set_values(^m, p, ^b, elem, items, result_row, span))
+                else -> {}
+            }
+            return Val(items)
+        }
+        else -> {}
+    }
+    paired: symbol == "jet_set_equal" || symbol == "jet_set_union" || symbol == "jet_set_intersection" || symbol == "jet_set_difference" || symbol == "jet_set_symmetric_difference" || symbol == "jet_set_is_subset" || symbol == "jet_set_is_superset" || symbol == "jet_set_is_disjoint"
+    if paired {
+        if operands.len() != 2 || operands[1] < 0 {
+            return Val(shared3.fail_slot(^b, span, "Set {route} without an operand"))
+        }
+        other: shared3.adapt(^m, p, ^b, operands[1], set_row, span)
+        if shared3.failed2(b) { return Val(-1) }
+        theirs: shared3.load_word(p, ^m, ^b, other, 0)
+        shared3.release3(m, ^b, other)
+        shared: shared3.word_op(p, ^m, ^b, shared3.Op2.BitAnd, word, theirs)
+        if symbol == {
+            "jet_set_equal" -> return Val(shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, word, theirs))
+            "jet_set_is_subset" -> return Val(shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, shared, word))
+            "jet_set_is_superset" -> return Val(shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, shared, theirs))
+            "jet_set_is_disjoint" -> return Val(shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, shared, zero))
+            "jet_set_union" -> {
+                joined: shared3.word_op(p, ^m, ^b, shared3.Op2.BitOr, word, theirs)
+                return Val(bit_set_make(m, ^b, set_row, joined))
+            }
+            "jet_set_intersection" -> return Val(bit_set_make(m, ^b, set_row, shared))
+            "jet_set_symmetric_difference" -> {
+                either: shared3.word_op(p, ^m, ^b, shared3.Op2.BitXor, word, theirs)
+                return Val(bit_set_make(m, ^b, set_row, either))
+            }
+            else -> {
+                left: shared3.word_op(p, ^m, ^b, shared3.Op2.BitXor, word, shared)
+                return Val(bit_set_make(m, ^b, set_row, left))
+            }
+        }
+    }
+    if symbol == "std.collections.HashSet.clear" {
+        if operands.len() != 1 {
+            return Val(shared3.fail_slot(^b, span, "Set clear with {operands.len() - 1} arguments"))
+        }
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, subject, 0, zero, b.line)
+        return Val(-1)
+    }
+    keyed: symbol == "jet_set_has" || symbol == "jet_set_insert" || symbol == "jet_set_remove" || symbol == "jet_set_pop_kernel" || symbol == "jet_set_replace_kernel"
+    if !keyed { return None }
+    if operands.len() != 2 || operands[1] < 0 {
+        return Val(shared3.fail_slot(^b, span, "Set builtin {route} without a key"))
+    }
+    key: shared3.adapt(^m, p, ^b, operands[1], elem_row, span)
+    if shared3.failed2(b) { return Val(-1) }
+    index: shared3.enum_tag_of(p, ^m, ^b, key)
+    bit: bit_set_bit(p, ^m, ^b, index)
+    held: shared3.word_op(p, ^m, ^b, shared3.Op2.BitAnd, word, bit)
+    present: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, held, zero)
+    if symbol == "jet_set_has" { return Val(present) }
+    updated: if symbol == "jet_set_insert" || symbol == "jet_set_replace_kernel" { shared3.word_op(p, ^m, ^b, shared3.Op2.BitOr, word, bit) } else { shared3.word_op(p, ^m, ^b, shared3.Op2.BitXor, word, held) }
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, subject, 0, updated, b.line)
+    if symbol == {
+        "jet_set_insert" -> return Val(shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, held, zero))
+        "jet_set_remove" -> return Val(-1)
+        else -> {}
+    }
+    // pop and replace give back the key the Set held.
+    option_id: shared3.type_make2(^m, p, foundation.TypeView.Option{inner: elem.move()})
+    option_row: shared3.value_type2(^m, p, option_id) ?? return Val(shared3.fail_slot(^b, span, "Set builtin {route} result"))
+    result: shared3.fresh_temp(m, ^b, option_row)
+    shared3.option_none(m, ^b, result)
+    shared3.open_if(^b.f, present, b.line)
+    made: shared3.option_make(^m, p, ^b, option_row, key, m.types[elem_row].size)
+    shared3.option_set(m, ^b, result, made)
+    shared3.end2(^b.f, b.line)
+    Val(result)
+}
+
+// Renders a Set stored as bits into `builder` (its cases in case order,
+// without enclosing brackets; `ir_set_render` supplies `[` and `]`).
+bit_set_render: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, builder: Int, slot: Int, ty: foundation.TypeID, definition: Int, mode: shared3.Render, span: foundation.Span) {
+    elem: shared3.set_element(m, p, shared3.untag2(m, p, ty))
+    if foundation.type_is_none(elem) { return shared3.fail(^b, span, "display of {shared3.type_name2(m, p, ty)}") }
+    elem_row: shared3.value_type2(^m, p, elem) ?? return shared3.fail(^b, span, "display of {shared3.type_name2(m, p, ty)}")
+    word: shared3.load_word(p, ^m, ^b, slot, 0)
+    shown: shared3.word_const(^m, ^b, 0)
+    walk: bit_walk_open(p, ^m, ^b, word, shared3.bit_set_cases(p, definition))
+    zero: shared3.word_const(^m, ^b, 0)
+    later: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, shown, zero)
+    shared3.open_if(^b.f, later, b.line)
+    shared3.render_push_separator(^m, p, ^b, builder, mode, span)
+    shared3.end2(^b.f, b.line)
+    one: shared3.word_const(^m, ^b, 1)
+    shared3.emit2(^b.f, shared3.Op2.Add, shown, shown, one, shared3.OVERFLOW_WRAP, b.line)
+    key: shared3.temp2(m, ^b, elem_row)
+    shared3.emit2(^b.f, shared3.Op2.Copy, key, walk.index, -1, -1, b.line)
+    shared3.render_push_value(^m, p, ^b, builder, key, mode, span)
+    bit_walk_close(p, ^m, ^b, walk)
+}
+
+shared3: module {
+// The call of Core `Set` function row `row` at `type_args`, when the Set it
+// works on is stored as bits: the receiver's (`receiver`, -1 for a static)
+// or, for a static (`new`, `from`, `from_bits`, `SetFrom` role), the
+// result's. None when the row is no `Set` member or the Set is a table, so
+// the caller builds the Core call.
+enum_set_call: fn(m: ^Module, p: Program, b: ^Builder, row: Int, type_args: [foundation.TypeID], receiver: Int, args: [foundation.CallArg2], span: foundation.Span) -> Int? {
+    function: p.functions[row]
+    if function.module_name != ENUM_SET_MODULE { return None }
+    if receiver < 0 && function.role == "SetFrom" {
+        result_ty: callee_fact(^m, p, b, row, type_args, function.ret, span)
+        if failed2(b) || bit_set_def(m, p, result_ty) == None { return None }
+        if args.len() != 1 { return Val(fail_slot(^b, span, "SetFrom with {args.len()} arguments")) }
+        source: expr2(^m, p, ^b, args[0].value)
+        if failed2(b) { return Val(-1) }
+        set_row: value_type2(^m, p, result_ty) ?? return Val(type_fail(m, p, ^b, span, result_ty))
+        return Val(bit_set_from(^m, p, ^b, result_ty, set_row, source, span))
+    }
+    owner: if function.kind == .Method(_, owner_type) { owner_type } else { return None }
+    if !enum_set_owner(m, p, owner) { return None }
+    result_ty: callee_fact(^m, p, b, row, type_args, function.ret, span)
+    if failed2(b) { return None }
+    if receiver < 0 {
+        static_set_ty: if function.name == "from_bits" {
+            if type_view2(m, p, untag2(m, p, result_ty)) == .Option(inner) { inner } else { return None }
+        } else { result_ty }
+        if bit_set_def(m, p, static_set_ty) == None { return None }
+        ^inputs: [Int]{}
+        loop arg in args {
+            value: expr2(^m, p, ^b, arg.value)
+            if failed2(b) { return Val(-1) }
+            inputs.push(value)
+        }
+        if function.name == {
+            "new" -> {
+                set_row: value_type2(^m, p, result_ty) ?? return Val(type_fail(m, p, ^b, span, result_ty))
+                empty: word_const(^m, ^b, 0)
+                return Val(bit_set_make(m, ^b, set_row, empty))
+            }
+            "from" -> {
+                if inputs.len() != 1 { return Val(fail_slot(^b, span, "Set.from with {inputs.len()} arguments")) }
+                set_row: value_type2(^m, p, result_ty) ?? return Val(type_fail(m, p, ^b, span, result_ty))
+                return Val(bit_set_from(^m, p, ^b, result_ty, set_row, inputs[0], span))
+            }
+            "from_bits" -> return Val(bit_set_from_bits(^m, p, ^b, inputs, result_ty, span))
+            else -> return Val(fail_slot(^b, span, "Set.{function.name} of {type_name2(m, p, result_ty)}"))
+        }
+    }
+    set_row: b.f.slot_type[receiver]
+    set_ty: row_ty2(m, p, set_row)
+    definition: bit_set_def(m, p, set_ty) ?? return None
+    ^operands: [Int]{receiver}
+    ^arg_nodes: [Int]{}
+    loop arg in args {
+        value: expr2(^m, p, ^b, arg.value)
+        if failed2(b) { return Val(-1) }
+        operands.push(value)
+        arg_nodes.push(arg.value)
+    }
+    if function.name == "bits" { return Val(bit_set_bits(^m, p, ^b, operands, result_ty, span)) }
+    if function.name == "to_set" { return Val(copy_value(^m, p, ^b, receiver, span)) }
+    if enum_set_in_place(function.name) {
+        return Val(enum_set_update_word(^m, p, ^b, set_row, receiver, operands, function.name, span))
+    }
+    if enum_set_closure_op(function.name) == .Val(closure_op) {
+        elem: set_element(m, p, untag2(m, p, set_ty))
+        if foundation.type_is_none(elem) { return Val(type_fail(m, p, ^b, span, set_ty)) }
+        elem_row: value_type2(^m, p, elem) ?? return Val(type_fail(m, p, ^b, span, elem))
+        list_id: type_make2(^m, p, foundation.TypeView.List{element: elem})
+        list_row: value_type2(^m, p, list_id) ?? return Val(type_fail(m, p, ^b, span, list_id))
+        word: load_word(p, ^m, ^b, receiver, 0)
+        items: bit_set_list(^m, p, ^b, word, bit_set_cases(p, definition), elem_row, list_row)
+        ^closures: [Int]{}
+        loop idx in 1..<operands.len() { closures.push(operands[idx]) }
+        iter_elem: if closure_op == .FlatMap { iter_element(m, p, result_ty) } else { foundation.type_none() }
+        call_ty: if !foundation.type_is_none(iter_elem) { type_make2(^m, p, foundation.TypeView.List{element: iter_elem}) } else { result_ty }
+        value: closure_list_method(^m, p, ^b, call_ty, items, elem_row, closure_op, closures, arg_nodes, span)
+        loop slot in closures { release_closure(m, ^b, slot) }
+        release3(m, ^b, items)
+        if !foundation.type_is_none(iter_elem) && value >= 0 {
+            iter_row: value_type2(^m, p, result_ty) ?? return Val(type_fail(m, p, ^b, span, result_ty))
+            return Val(set_values(^m, p, ^b, iter_elem, value, iter_row, span))
+        }
+        return Val(value)
+    }
+    symbol: enum_set_symbol(function.name) ?? return Val(fail_slot(^b, span, "Set.{function.name} on {type_name2(m, p, set_ty)} stored as bits"))
+    bit_set_builtin(^m, p, ^b, result_ty, function.name, symbol, set_row, definition, receiver, operands, span)
+}
+
+// Renders the Set at `slot` into `builder` when it is stored as bits (`[`,
+// its cases in case order, `]`); false when it is a table, which renders as
+// its Core struct's Display does.
+enum_set_render: fn(m: ^Module, p: Program, b: ^Builder, builder: Int, slot: Int, mode: Render, span: foundation.Span) -> Bool {
+    ty: row_ty2(m, p, b.f.slot_type[slot])
+    definition: bit_set_def(m, p, ty) ?? return false
+    push_static(p, ^m, ^b, builder, "[")
+    bit_set_render(^m, p, ^b, builder, slot, ty, definition, mode, span)
+    push_static(p, ^m, ^b, builder, "]")
+    true
+}
+
+// The enum definition of a Set stored as bits, None for any other type.
+bit_set_def: fn(m: Module, p: Program, ty: foundation.TypeID) -> Int? {
+    if type_view2(m, p, untag2(m, p, ty)) == .Apply(name, args) {
+        if (name != "Set" && !name.ends_with(".Set")) || args.len() != 1 { return None }
+        if type_view2(m, p, untag2(m, p, args[0])) == .Apply(_, _) { return None }
+        enum_name: nominal_name(m, p, untag2(m, p, args[0])) ?? return None
+        definition: type_def(p, enum_name) ?? return None
+        if p.types[definition].generic_params.len() > 0 || p.types[definition].enum_fields.len() > 0 { return None }
+        if p.types[definition].kind == .Enum(variants, _) {
+            if variants.len() == 0 || variants.len() > 64 { return None }
+            loop variant in variants {
+                if variant.payload == {
+                    .Unit -> {}
+                    .Single(_) | .Named(_) -> return None
+                }
+            }
+            return Val(definition)
+        }
+    }
+    None
+}
+
+// The case count of the enum definition `definition`.
+bit_set_cases: fn(p: Program, definition: Int) -> Int {
+    if p.types[definition].kind == .Enum(variants, _) { return variants.len() }
+    0
+}
+
+// A fresh List of type row `list_row` of the cases whose bit `word` holds,
+// in case order.
+bit_set_list: fn(m: ^Module, p: Program, b: ^Builder, word: Int, cases: Int, elem_row: Int, list_row: Int) -> Int {
+    out: list_empty(^m, p, ^b, list_row)
+    walk: bit_walk_open(p, ^m, ^b, word, cases)
+    key: temp2(m, ^b, elem_row)
+    emit2(^b.f, Op2.Copy, key, walk.index, -1, -1, b.line)
+    list_push(^m, p, ^b, out, elem_row, key)
+    bit_walk_close(p, ^m, ^b, walk)
+    out
+}
+}

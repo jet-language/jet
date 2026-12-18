@@ -8,7 +8,10 @@
 //     (Assets/<Unit>.bin) that the Jet file embeds when the program is built,
 //     with Assets.jet and manifest.json; SegmentationTables.jet embeds the
 //     same files;
-//   the generated string-asset block of Core/Text/Runtime/KernelUnicodeString.jet.
+//   the generated string-asset block of Core/Text/Runtime/KernelUnicodeString.jet;
+//   Compiler/JetFoundation/Source/Names/IdentifierChars.jet: the identifier
+//     character classes and the rule's prose (IDENT_RULE_TEXT), and the
+//     identifier-rule block of Docs/Spec/spec.md written from that prose.
 // Every input under Tests/Data/Unicode/Ucd is checked against
 // Tests/Data/Unicode/SHA256SUMS before it is read.
 // Usage (from the repository root):
@@ -1029,7 +1032,7 @@ string_kernel: fn(assets: [Asset]) -[FS]> String TableError! {
     }
     // The block closes the `use` it opens in; `jet fmt` sets the END marker
     // after that closer.
-    Ok([String]{opened.head, STRING_BEGIN, "\n", lines.join("\n"), "\n}}\n\n", STRING_END, closed.tail}.join(""))
+    Ok([String]{opened.head.copy(), STRING_BEGIN, "\n", lines.join("\n"), "\n}}\n\n", STRING_END, closed.tail.copy()}.join(""))
 }
 
 IDENT_CHARS_FILE: "Compiler/JetFoundation/Source/Names/IdentifierChars.jet"
@@ -1065,7 +1068,62 @@ span_contains: fn(spans: [Span], cp: Int) -> Bool {
     false
 }
 
-identifier_chars_source: fn(ucd: Ucd) -> String TableError! {
+// One scalar's UTF-8 text.
+scalar_utf8: fn(cp: Int) -> String {
+    units: if {
+        cp < 128 -> [Int]{cp}
+        cp < 2048 -> [Int]{192 | (cp >> 6), 128 | (cp & 63)}
+        cp < 65536 -> [Int]{224 | (cp >> 12), 128 | ((cp >> 6) & 63), 128 | (cp & 63)}
+        else -> [Int]{240 | (cp >> 18), 128 | ((cp >> 12) & 63), 128 | ((cp >> 6) & 63), 128 | (cp & 63)}
+    }
+    String.from_bytes_lossy([loop unit in units { checked(U8{unit}) ?? panic("a UTF-8 unit is one byte") }])
+}
+
+// The characters of `spans` in backticks: one or two scalars each written,
+// a longer run as its ends (`⁴`–`⁾`).
+span_glyphs: fn(spans: [Span]) -> String {
+    ^parts: [String]{}
+    loop s in merge_pairs(spans) {
+        if {
+            s.a == s.b -> parts.push("`{scalar_utf8(s.a)}`")
+            s.b == s.a + 1 -> parts.push("`{scalar_utf8(s.a)}` `{scalar_utf8(s.b)}`")
+            else -> parts.push("`{scalar_utf8(s.a)}`–`{scalar_utf8(s.b)}`")
+        }
+    }
+    parts.join(" ")
+}
+
+// What a name is, in the words of the lexical ledger: the math profile's
+// characters are named from the same spans as the classes, its starts and
+// then the continues that are not starts.
+identifier_rule: fn(ucd: Ucd) -> String {
+    math_start: subtract_spans(ucd.compat_math_start, ucd.default_ignorable)
+    ^math_excluded: [Span]{}
+    loop s in ucd.compat_math_start { math_excluded.push(s.copy()) }
+    loop s in ucd.default_ignorable { math_excluded.push(s.copy()) }
+    math_continue: subtract_spans(ucd.compat_math_continue, math_excluded)
+    "a name in any script: `_` or a letter, then letters, combining marks and digits (Unicode 17.0.0's `XID_Start` and `XID_Continue` by UAX #31); invisible characters (`Default_Ignorable_Code_Point`) are never part of a name, while the math starts {span_glyphs(math_start)} and the math continues {span_glyphs(math_continue)} are; a name is stored in one normal form (NFC), so both typings of `é` are one name, and two names in one package that only look alike are the tidy error `Jet.LookAlikeName`"
+}
+
+SPEC_FILE: "Docs/Spec/spec.md"
+
+SPEC_RULE_BEGIN: "<!-- BEGIN GENERATED IDENTIFIER RULE: jet Tools/Agent/UnicodeTables.jet -->"
+
+SPEC_RULE_END: "<!-- END GENERATED IDENTIFIER RULE -->"
+
+// The spec with the identifier rule between its markers written from `rule`.
+spec_with_rule: fn(rule: String) -[FS]> String TableError! {
+    source: files.read(SPEC_FILE) !! return Err(fail("cannot read {SPEC_FILE}: {err:Debug}"))
+    opened: source.partition(SPEC_RULE_BEGIN)
+    closed: opened.tail.partition(SPEC_RULE_END)
+    if opened.sep == "" || closed.sep == "" {
+        return Err(fail("{SPEC_FILE}: identifier rule markers missing"))
+    }
+    bullet: "- Source is UTF-8. An identifier is {rule}. The lexer and the casing check read one generated table, `{IDENT_CHARS_FILE}`; this rule, the lexical ledger's row for names and the editor grammars' name classes are written from it."
+    Ok([String]{opened.head.copy(), SPEC_RULE_BEGIN, "\n", bullet, "\n", SPEC_RULE_END, closed.tail.copy()}.join(""))
+}
+
+identifier_chars_source: fn(ucd: Ucd, rule: String) -> String TableError! {
     ^start_raw: [Span]{Span{a: 95, b: 95, label: 0}}
     loop s in ucd.xid_start { start_raw.push(Span{a: s.a, b: s.b, label: 0}) }
     loop s in ucd.compat_math_start { start_raw.push(Span{a: s.a, b: s.b, label: 0}) }
@@ -1121,6 +1179,11 @@ identifier_chars_source: fn(ucd: Ucd) -> String TableError! {
         "IDENT_CONTINUE_RANGES: \"{cont_table}\"",
         "",
         "IDENT_CONTINUE_COUNT: {cont_leaves.len()}",
+        "",
+        "// What a name is, written from these classes. The lexical ledger's row for",
+        "// names (Data/Syntax/Spellings.jet) reads this text, and the same run",
+        "// writes it into the spec's identifier rule.",
+        "IDENT_RULE_TEXT: \"{rule}\"",
         "",
         "ident_table_scalar: fn(bytes: [U8], offset: Int) -> Int {{",
         "    d0: Int{{bytes[offset]}}",
@@ -1204,7 +1267,9 @@ generated: fn() -[FS]> [Output] TableError! {
     sums: files.read(SUMS_PATH) !! return Err(fail("cannot read {SUMS_PATH}: {err:Debug}"))
     ucd: read_ucd()!
     ^outputs: runtime_outputs(ucd, sums)!
-    outputs.push(text_output(IDENT_CHARS_FILE, identifier_chars_source(ucd)!))
+    rule: identifier_rule(ucd)
+    outputs.push(text_output(IDENT_CHARS_FILE, identifier_chars_source(ucd, rule)!))
+    outputs.push(text_output(SPEC_FILE, spec_with_rule(rule)!))
     assets: core_assets(ucd)!
     ^segmentation: [String]{}
     loop symbol in
@@ -1283,5 +1348,5 @@ run: fn() { print(tables_main(process.args()) !! process.fail(1, err.message)) }
 }
 
 #Test("the checked-in tables match the vendored inputs") {
-    assert_eq(tables_main([String]{"--check"}) !! err.message, "unicode-tables: 76 outputs are current")
+    assert_eq(tables_main([String]{"--check"}) !! err.message, "unicode-tables: 77 outputs are current")
 }

@@ -17,6 +17,8 @@ Run a lesson from the repository root, for example `jet run Examples/Memory/<Les
 - [EntityTree](EntityTree.jet)
 - [EntityWorld](EntityWorld.jet) — Slots: `Slots<T>`/`ID<T>` — a generational value store.
 - [ExpiringSecret](ExpiringSecret.jet)
+- [HandleNavigation](HandleNavigation.jet) — A relationship held as an `ID<T>` handle is followed through its store at every hop (`people[who].parent`); `get` with `?.` and `??` skips a removed entry on reads and writes, and `people[id]` stops on one.
+- [HandleNavigationReactive](HandleNavigationReactive.jet) — Fine-grained reactive subscriptions over `Shared<T>` fields and `Slots<T>` handle navigation, `#Transact` batching/rollback, and untracked `peek`/`untracked` reads.
 - [InspectMemoryReport](InspectMemoryReport.jet) — `jet inspect memory` prints the worst-case stack and heap of each entry point.
 - [IntrusiveList](IntrusiveList.jet) — Intrusive ready-queue links embedded directly in `Job` records inside `Slots<Job>`.
 - [LocalCache](LocalCache.jet)
@@ -29,12 +31,14 @@ Run a lesson from the repository root, for example `jet run Examples/Memory/<Les
 - [ReadParamConst](ReadParamConst.jet) — An unmarked parameter is Jet's const: deep, call-long, no-copy read access, even when the caller's binding is mutable.
 - [ReceiverMarks](ReceiverMarks.jet) — Mark the value, not the call.
 - [ResourceClose](ResourceClose.jet) — Explicit deferred close transfers ownership beside acquisition and runs once in reverse order when the scope exits.
+- [CloseInList](CloseInList.jet) — User `Close` cleanup runs on concrete and trait-object list elements identically across O0, O1, O2, release, and web, with and without `--checked-alloc`.
 - [ScopeCloseSafetyNet](ScopeCloseSafetyNet.jet) — Automatic scope-end cleanup is the safety net.
 - [ScopeCloseSafetyNetPanic](ScopeCloseSafetyNetPanic.jet) — A panic still runs the automatic scope-end close for every live `Close` local of the stopping function before the process stops, in reverse declaration order.
 - [SharedLinks](SharedLinks.jet) — Shared links: one `Shared<T>` object reached from many places, with direct field reads and writes, identity through `.same()`, a `Shared<Node>?` chain and a `Shared.Weak<T>` link back written through with `?.`.
 - [StreamStore](StreamStore.jet) — `mem.stream_store(dst, value)` is `dst = value` written without filling the cache.
 - [StringStorage](StringStorage.jet) — Where a String's bytes live: in the String itself up to 23 bytes, in the program image for a literal, else a range of a buffer that String alone owns; a local slice view reads its source's bytes, a slice that leaves owns a copy, and appends and prepends grow into the owner's room.
 - [TakeLastUse](TakeLastUse.jet) — Call-site moves: an unmarked argument to a take (`^^T`) parameter moves when the call is the name's last use, exactly as `name.move()` would.
+- [UncheckedBoundsScope](UncheckedBoundsScope.jet) — `#Unchecked(bounds)` inside `#Raw` drops the list bounds checks of its own block on O1 and O2; O0 keeps them, and an index after the block stops on every tier.
 - [ZeroCopyParser](ZeroCopyParser.jet) — A zero-copy parser and a borrowing deserializer hand back `View<U8>` tokens and fields into the caller's buffers, with no copy, raw pointer or lifetime syntax.
 
 ## Relationship Matrix

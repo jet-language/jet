@@ -1,0 +1,62 @@
+// Sync and suspended stream callbacks keep their declared effects and source
+// output order across tiers without a second StreamExt-style dialect.
+package: {
+    name: "stream_failure_adapters"
+    authority: { allow: [IO, Time] }
+}
+
+use tasks: core.tasks
+use time: core.time
+
+#Error
+StepError: enum {
+    Negative(Int),
+}
+
+numbers: fn() -> Stream<Int> {
+    emit(1)
+    emit(2)
+    emit(3)
+    emit(4)
+}
+
+bad_numbers: fn() -> Stream<Int> {
+    emit(2)
+    emit(-3)
+    emit(4)
+}
+
+checked_double: fn(n: Int) -> Int StepError! {
+    if n < 0 { return Err(StepError.Negative(n)) }
+    Ok(n * 2)
+}
+
+delayed_square: fn(n: Int) -[Time.Wait]> Int {
+    if n == 1 { time.sleep(5ms) }
+    n * n
+}
+
+run_checked: fn(src: ^^Stream<Int>) -> [Int] StepError! {
+    ^out: [Int]{}
+    loop n in src {
+        out.push(checked_double(n)!)
+    }
+    Ok(out)
+}
+
+run: fn() {
+    sync_out: run_checked(numbers()) !! panic("unexpected failure")
+    print("sync: {sync_out}")
+
+    ^ordered: [Int]{}
+    loop sq in numbers() |> tasks.map_concurrent(<>, fn(n: Int) { delayed_square(n) }, limit: 2, order: .Source) {
+        ordered.push(sq)
+    }
+    print("concurrent source order: {ordered}")
+
+    failed: if run_checked(bad_numbers()) == {
+        .Ok(_) -> "ok"
+        .Err(.Negative(v)) -> "negative:{v}"
+    }
+    print("failure: {failed}")
+}

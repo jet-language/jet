@@ -1,0 +1,32 @@
+// Event-time tumbling windows over a pull `Stream<T>`:
+// `with_event_time` stamps each element, `key_by` partitions by key, and
+// `window(width, watermark:, late: .Drop)` advances the watermark and drops
+// late events while emitting closed windows deterministically across tiers.
+use core.data
+
+Event: struct {
+    key: String,
+    at: Int,
+    amount: Int,
+}
+
+source: fn() -> Stream<Event> {
+    emit(Event{key: "a", at: 1, amount: 10})
+    emit(Event{key: "b", at: 4, amount: 20})
+    emit(Event{key: "a", at: 7, amount: 5})
+    emit(Event{key: "a", at: 13, amount: 30})
+    emit(Event{key: "a", at: 8, amount: 99})
+    emit(Event{key: "b", at: 15, amount: 40})
+}
+
+run: fn() {
+    windows: source()
+        .with_event_time(fn(e: Event) { e.at })
+        .key_by(fn(e: Event) { e.key.copy() })
+        .window(10s, watermark: 2s, late: .Drop)
+    loop w in windows {
+        ^sum: 0
+        loop ev in w.events { sum += ev.value.amount }
+        print("{w.key}: count={w.events.len()} sum={sum}")
+    }
+}

@@ -1,0 +1,48 @@
+// The bounded pool's public surface: readiness, a bounded acquisition
+// deadline, reuse of a released connection, drain, the receipt's counters,
+// and the refusals after drain, for a zero bound and for a store that can't
+// open.
+package: {
+    name: "pool_admission"
+    authority: { allow: [DB, IO, Time] }
+}
+
+use db: core.db
+
+try_lease: fn(pool: DBPool) -[DB, Time.Wait, State.Replace]> String {
+    if pool.acquire(deadline: 20ms) == {
+        .Ok(lease) -> {
+            lease.close() !! return "release failed"
+            "acquired"
+        }
+        .Err(error) -> "refused: {error.message()}"
+    }
+}
+
+run: fn() {
+    pool: db.pool(":memory:", max: 1) !! panic("pool")
+    print("ready: {pool.ready() !! false}")
+    print("after the ready probe: {pool.receipt()}")
+
+    held: pool.acquire(deadline: 100ms) !! panic("held")
+    print("second lease while one is out: {try_lease(pool)}")
+    print("while held: {pool.receipt()}")
+    held.close() !! panic("release")
+
+    again: pool.acquire(deadline: 100ms) !! panic("again")
+    print("released connection reused: {pool.receipt()}")
+    again.close() !! panic("release again")
+
+    print("drain: {pool.drain() !! panic("drain")}")
+    print("lease after drain: {try_lease(pool)}")
+    print("ready after drain: {pool.ready() !! false}")
+
+    if db.pool(":memory:", max: 0) == {
+        .Ok(_) -> print("a zero bound opened a pool")
+        .Err(error) -> print("zero bound: {error.message()}")
+    }
+
+    missing: db.pool("missing-dir/orders.sqlite", max: 1) !! panic("missing pool")
+    print("store missing: {try_lease(missing)}")
+    print("store missing: {missing.receipt()}")
+}

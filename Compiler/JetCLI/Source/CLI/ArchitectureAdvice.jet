@@ -1,52 +1,53 @@
 // Conservative checked call-graph advice. This is inspection evidence, not an
 // invariant or an automatic refactor.
 use {
-    jet_foundation.[Span, Type, type_name]
-    jet_semindex.[SemDef, SemIndex, SemRef, semindex_callable]
+    foundation: jet_foundation.common
+    types: jet_semindex.types
 }
+use status
 
-JetCLIArchitectureCall: struct {
+ArchitectureCall: struct {
     caller_key: String,
     caller_name: String,
     caller_module: String,
-    caller_span: Span,
+    caller_span: foundation.Span,
     callee_key: String,
     callee_name: String,
     callee_module: String,
-    callee_span: Span,
+    callee_span: foundation.Span,
     callee_return: String?,
-    call_span: Span,
+    call_span: foundation.Span,
 }
 
-JetCLIArchitectureEvidence: struct {
+ArchitectureEvidence: struct {
     role: String,
     module_path: String,
-    span: Span,
+    span: foundation.Span,
 }
 
-JetCLIArchitectureRow: struct {
+ArchitectureRow: struct {
     kind: String,
     subject: String,
     scope: String,
-    evidence: [JetCLIArchitectureEvidence],
+    evidence: [ArchitectureEvidence],
     boundaries: [String],
     uncertainty: [String],
 }
 
-JetCLIArchitectureInspection: struct {
-    rows: [JetCLIArchitectureRow],
+ArchitectureInspection: struct {
+    rows: [ArchitectureRow],
     reason: String?,
-    check: JetCLIStatusValue?,
+    check: status.Value2?,
 }
 
-jet_cli_architecture_key: fn(definition: SemDef) -> String {
+architecture_key: fn(definition: types.SemDef) -> String {
     "{definition.module_path}:{definition.def_span.start}..{definition.def_span.end}"
 }
 
-jet_cli_architecture_calls: fn(index: SemIndex) -> [JetCLIArchitectureCall] {
-    ^calls: [JetCLIArchitectureCall]{}
+architecture_calls: fn(index: types.SemIndex) -> [ArchitectureCall] {
+    ^calls: [ArchitectureCall]{}
     loop edge in index.calls {
-        ^caller: SemDef?{None}
+        ^caller: types.SemDef?{None}
         short: edge.caller.split(".").to_list()
         loop row in index.definitions {
             definition: row.def
@@ -56,7 +57,7 @@ jet_cli_architecture_calls: fn(index: SemIndex) -> [JetCLIArchitectureCall] {
             }
         }
         from: caller ?? skip
-        ^reference: SemRef?{None}
+        ^reference: types.SemRef?{None}
         loop candidate in index.references {
             if candidate.module_path != edge.module_path || candidate.target == None || candidate.span.start > edge.span.end || edge.span.start > candidate.span.end {
                 skip
@@ -70,7 +71,7 @@ jet_cli_architecture_calls: fn(index: SemIndex) -> [JetCLIArchitectureCall] {
         }
         selected: reference ?? skip
         target: selected.target ?? skip
-        ^callee: SemDef?{None}
+        ^callee: types.SemDef?{None}
         loop row in index.definitions {
             definition: row.def
             if definition.module_path == target.module_path && definition.def_span == target.def_span {
@@ -79,14 +80,14 @@ jet_cli_architecture_calls: fn(index: SemIndex) -> [JetCLIArchitectureCall] {
             }
         }
         to: callee ?? skip
-        callable: semindex_callable(to) ?? skip
-        result: if callable.return_type == .Val(ty) { Val(type_name(ty)) } else { String?{None} }
-        calls.push(JetCLIArchitectureCall{caller_key: jet_cli_architecture_key(from), caller_name: from.qualified_name, caller_module: from.module_path, caller_span: from.def_span, callee_key: jet_cli_architecture_key(to), callee_name: to.qualified_name, callee_module: to.module_path, callee_span: to.def_span, callee_return: result, call_span: edge.span})
+        callable: types.callable2(to) ?? skip
+        result: if callable.return_type == .Val(ty) { Val(foundation.type_name(ty)) } else { String?{None} }
+        calls.push(ArchitectureCall{caller_key: architecture_key(from), caller_name: from.qualified_name.copy(), caller_module: from.module_path.copy(), caller_span: from.def_span.copy(), callee_key: architecture_key(to), callee_name: to.qualified_name.copy(), callee_module: to.module_path.copy(), callee_span: to.def_span.copy(), callee_return: result, call_span: edge.span})
     }
     calls
 }
 
-jet_cli_architecture_unique: fn(values: ^[String]) {
+architecture_unique: fn(values: ^[String]) {
     values.sort()
     ^unique: [String]{}
     loop value in values {
@@ -95,15 +96,15 @@ jet_cli_architecture_unique: fn(values: ^[String]) {
     values = unique
 }
 
-jet_cli_architecture_row: fn(index: SemIndex, kind: String, subject: String, calls: [JetCLIArchitectureCall], note: String) -> JetCLIArchitectureRow {
-    ^evidence: [JetCLIArchitectureEvidence]{}
+architecture_row: fn(index: types.SemIndex, kind: String, subject: String, calls: [ArchitectureCall], note: String) -> ArchitectureRow {
+    ^evidence: [ArchitectureEvidence]{}
     ^evidence_keys: [String]{}
     ^boundaries: [String]{}
     ^cross_module: false
     loop call in calls {
         boundaries.push("{call.caller_module} -> {call.callee_module}")
         if call.caller_module != call.callee_module { cross_module = true }
-        entries: [JetCLIArchitectureEvidence]{
+        entries: [ArchitectureEvidence]{
             {role: "caller-definition", module_path: call.caller_module.copy(), span: call.caller_span},
             {role: "callee-definition", module_path: call.callee_module.copy(), span: call.callee_span},
             {role: "checked-call-site", module_path: call.caller_module.copy(), span: call.call_span},
@@ -123,46 +124,46 @@ jet_cli_architecture_row: fn(index: SemIndex, kind: String, subject: String, cal
             break
         }
     }
-    evidence.sort_by(fn(left: JetCLIArchitectureEvidence, right: JetCLIArchitectureEvidence) { (left.module_path <=> right.module_path).then(left.span.start <=> right.span.start).then(left.role <=> right.role) })
-    jet_cli_architecture_unique(^boundaries)
-    JetCLIArchitectureRow{kind: kind.copy(), subject: subject.copy(), scope: if cross_module { "cross-module" } else { "same-module" }, evidence: evidence, boundaries: boundaries, uncertainty: [String]{note, "the checked call graph proves references, not a business invariant", "operator review may reject this candidate; no refactor or policy is applied"}}
+    evidence.sort_by(fn(left: ArchitectureEvidence, right: ArchitectureEvidence) { (left.module_path <=> right.module_path).then(left.span.start <=> right.span.start).then(left.role <=> right.role) })
+    architecture_unique(^boundaries)
+    ArchitectureRow{kind: kind.copy(), subject: subject.copy(), scope: if cross_module { "cross-module" } else { "same-module" }, evidence: evidence, boundaries: boundaries, uncertainty: [String]{note, "the checked call graph proves references, not a business invariant", "operator review may reject this candidate; no refactor or policy is applied"}}
 }
 
-jet_cli_architecture_rows: fn(index: SemIndex) -> [JetCLIArchitectureRow] {
-    calls: jet_cli_architecture_calls(index)
+architecture_rows: fn(index: types.SemIndex) -> [ArchitectureRow] {
+    calls: architecture_calls(index)
     ^callee_keys: [String]{}
     ^caller_keys: [String]{}
     loop call in calls {
-        callee_keys.push(call.callee_key)
-        caller_keys.push(call.caller_key)
+        callee_keys.push(call.callee_key.copy())
+        caller_keys.push(call.caller_key.copy())
     }
-    jet_cli_architecture_unique(^callee_keys)
-    jet_cli_architecture_unique(^caller_keys)
-    ^rows: [JetCLIArchitectureRow]{}
+    architecture_unique(^callee_keys)
+    architecture_unique(^caller_keys)
+    ^rows: [ArchitectureRow]{}
     ^seen: [String]{}
     loop key in callee_keys {
-        ^group: [JetCLIArchitectureCall]{}
+        ^group: [ArchitectureCall]{}
         ^callers: [String]{}
         loop call in calls {
             if call.callee_key != key { skip }
             group.push(call.copy())
-            if !callers.contains(call.caller_key) { callers.push(call.caller_key) }
+            if !callers.contains(call.caller_key) { callers.push(call.caller_key.copy()) }
         }
         if callers.len() < 2 { skip }
         subject: group[0].callee_name
         identity: "shared-callee:{subject}"
         if seen.contains(identity) { skip }
         seen.push(identity)
-        rows.push(jet_cli_architecture_row(index, "shared-callee", subject, group, "one checked callable is consumed by multiple callers; review whether they must preserve one invariant"))
+        rows.push(architecture_row(index, "shared-callee", subject, group, "one checked callable is consumed by multiple callers; review whether they must preserve one invariant"))
     }
     loop key in caller_keys {
-        ^group: [JetCLIArchitectureCall]{}
+        ^group: [ArchitectureCall]{}
         ^callees: [String]{}
         ^returns: [String]{}
         loop call in calls {
             if call.caller_key != key { skip }
             group.push(call.copy())
-            if !callees.contains(call.callee_key) { callees.push(call.callee_key) }
+            if !callees.contains(call.callee_key) { callees.push(call.callee_key.copy()) }
             if call.callee_return == .Val(result) {
                 if !returns.contains(result) { returns.push(result) }
             }
@@ -172,48 +173,48 @@ jet_cli_architecture_rows: fn(index: SemIndex) -> [JetCLIArchitectureRow] {
         identity: "consumer-agreement:{subject}"
         if seen.contains(identity) { skip }
         seen.push(identity)
-        rows.push(jet_cli_architecture_row(index, "consumer-agreement", subject, group, "one checked consumer joins multiple same-result call paths; review whether their results must agree"))
+        rows.push(architecture_row(index, "consumer-agreement", subject, group, "one checked consumer joins multiple same-result call paths; review whether their results must agree"))
     }
-    rows.sort_by(fn(left: JetCLIArchitectureRow, right: JetCLIArchitectureRow) { (left.subject <=> right.subject).then(left.kind <=> right.kind).then(left.scope <=> right.scope) })
+    rows.sort_by(fn(left: ArchitectureRow, right: ArchitectureRow) { (left.subject <=> right.subject).then(left.kind <=> right.kind).then(left.scope <=> right.scope) })
     if rows.len() > 64 { rows = rows[0..63] }
     rows
 }
 
-jet_cli_architecture_behavior: fn() -> [JetCLIStatusValue] {
-    [JetCLIStatusValue]{
-        jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("name", jet_cli_status_text("checked_reference_resolution")), jet_cli_status_field("status", jet_cli_status_text("passed")), jet_cli_status_field("detail", jet_cli_status_text("the compiler semantic index resolved the definitions and call sites"))}),
-        jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("name", jet_cli_status_text("consumer_behavior")), jet_cli_status_field("status", jet_cli_status_text("not_run")), jet_cli_status_field("detail", jet_cli_status_text("this read-only inspection does not execute user code"))}),
-        jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("name", jet_cli_status_text("cross_mode_agreement")), jet_cli_status_field("status", jet_cli_status_text("unknown")), jet_cli_status_field("detail", jet_cli_status_text("no runtime or change-task receipt was supplied"))}),
+architecture_behavior: fn() -> [status.Value2] {
+    [status.Value2]{
+        status.object3([status.Field2]{status.field4("name", status.text10("checked_reference_resolution")), status.field4("status", status.text10("passed")), status.field4("detail", status.text10("the compiler semantic index resolved the definitions and call sites"))}),
+        status.object3([status.Field2]{status.field4("name", status.text10("consumer_behavior")), status.field4("status", status.text10("not_run")), status.field4("detail", status.text10("this read-only inspection does not execute user code"))}),
+        status.object3([status.Field2]{status.field4("name", status.text10("cross_mode_agreement")), status.field4("status", status.text10("unknown")), status.field4("detail", status.text10("no runtime or change-task receipt was supplied"))}),
     }
 }
 
-jet_cli_architecture_value: fn(inspection: JetCLIArchitectureInspection) -> JetCLIStatusValue {
-    ^rows: [JetCLIStatusValue]{}
+architecture_value: fn(inspection: ArchitectureInspection) -> status.Value2 {
+    ^rows: [status.Value2]{}
     loop row in inspection.rows {
-        evidence: [loop entry in row.evidence { jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("role", jet_cli_status_text(entry.role)), jet_cli_status_field("module", jet_cli_status_text(entry.module_path)), jet_cli_status_field("span", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("start", jet_cli_status_int(entry.span.start)), jet_cli_status_field("end", jet_cli_status_int(entry.span.end))}))}) }]
+        evidence: [loop entry in row.evidence { status.object3([status.Field2]{status.field4("role", status.text10(entry.role)), status.field4("module", status.text10(entry.module_path)), status.field4("span", status.object3([status.Field2]{status.field4("start", status.int2(entry.span.start)), status.field4("end", status.int2(entry.span.end))}))}) }]
         rows.push(
-            jet_cli_status_object(
-                [JetCLIStatusField]{
-                    jet_cli_status_field("kind", jet_cli_status_text(row.kind)),
-                    jet_cli_status_field("subject", jet_cli_status_text(row.subject)),
-                    jet_cli_status_field("scope", jet_cli_status_text(row.scope)),
-                    jet_cli_status_field("source_evidence", jet_cli_status_array(evidence)),
-                    jet_cli_status_field("affected_boundaries", jet_cli_status_texts(row.boundaries)),
-                    jet_cli_status_field("behavioral_checks", jet_cli_status_array(jet_cli_architecture_behavior())),
-                    jet_cli_status_field("uncertainty", jet_cli_status_texts(row.uncertainty)),
-                    jet_cli_status_field("operator_action", jet_cli_status_text("review_or_reject")),
+            status.object3(
+                [status.Field2]{
+                    status.field4("kind", status.text10(row.kind)),
+                    status.field4("subject", status.text10(row.subject)),
+                    status.field4("scope", status.text10(row.scope)),
+                    status.field4("source_evidence", status.array3(evidence)),
+                    status.field4("affected_boundaries", status.texts2(row.boundaries)),
+                    status.field4("behavioral_checks", status.array3(architecture_behavior())),
+                    status.field4("uncertainty", status.texts2(row.uncertainty)),
+                    status.field4("operator_action", status.text10("review_or_reject")),
                 },
             ),
         )
     }
-    ^fields: [JetCLIStatusField]{jet_cli_status_field("status", jet_cli_status_text(if inspection.reason == None { "advisory" } else { "unavailable" })), jet_cli_status_field("rows", jet_cli_status_array(rows)), jet_cli_status_field("operator_action", jet_cli_status_text("review_or_reject"))}
+    ^fields: [status.Field2]{status.field4("status", status.text10(if inspection.reason == None { "advisory" } else { "unavailable" })), status.field4("rows", status.array3(rows)), status.field4("operator_action", status.text10("review_or_reject"))}
     if inspection.reason == .Val(reason) {
-        fields.push(jet_cli_status_field("reason", jet_cli_status_text(reason)))
+        fields.push(status.field4("reason", status.text10(reason)))
     }
-    jet_cli_status_object(fields)
+    status.object3(fields)
 }
 
-jet_cli_architecture_text: fn(inspection: JetCLIArchitectureInspection) -> String {
+architecture_text: fn(inspection: ArchitectureInspection) -> String {
     ^output: "Architecture Advice (advisory, operator may reject):\n"
     if {
         inspection.reason == .Val(reason) -> output = "{output}  Status: unavailable — {reason}\n"

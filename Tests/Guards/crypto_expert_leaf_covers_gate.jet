@@ -1,0 +1,74 @@
+use {
+    celg_files: core.files
+}
+use repo_root
+
+// Every public function of `core.crypto.expert`, the legacy raw-key migration
+// `core.files.sealed.migrate_v1`, and every raw key import member of
+// `core.crypto.vault` must declare `Secret.Expert` in its effect row so the
+// expert leaf covers the entire former E0510 gate set.
+CELG_VAULT_EXPERT_MEMBERS: [String]{
+    "prepare_import_signing",
+    "prepare_import_x25519",
+    "commit_import_signing",
+    "commit_import_x25519",
+}
+
+celg_decl_has_secret_expert: fn(line: String) -> Bool {
+    line.contains("Secret.Expert")
+}
+
+celg_check_named_fns: fn(path: String, names: [String]) -[FS]> [String] {
+    source: celg_files.read(path) !! panic("read {path}: {err}")
+    ^seen: [String]{}
+    ^missing: [String]{}
+    ^number: 0
+    loop line in source.lines() {
+        number += 1
+        loop name in names {
+            prefix: "{name}: fn("
+            if line.starts_with(prefix) {
+                seen.push(name.copy())
+                if !celg_decl_has_secret_expert(line) {
+                    missing.push("{path}:{number}: `{name}` must declare `Secret.Expert` in its effect row")
+                }
+            }
+        }
+    }
+    loop name in names {
+        if !seen.contains(name) {
+            missing.push("{path}: expected function `{name}` was not found")
+        }
+    }
+    missing
+}
+
+celg_check_expert_module: fn(path: String) -[FS]> [String] {
+    source: celg_files.read(path) !! panic("read {path}: {err}")
+    ^missing: [String]{}
+    ^checked: 0
+    ^number: 0
+    loop line in source.lines() {
+        number += 1
+        if line.starts_with("priv ") || line.starts_with("//") || line.starts_with(" ") || line.starts_with("\t") { skip }
+        head: line.partition(": fn(")
+        if head.sep == "" || head.head == "" || head.head.contains(" ") { skip }
+        checked += 1
+        if !celg_decl_has_secret_expert(line) {
+            missing.push("{path}:{number}: `{head.head}` must declare `Secret.Expert` in its effect row")
+        }
+    }
+    if checked < 14 {
+        missing.push("{path}: expected at least 14 public `core.crypto.expert` functions, found {checked}")
+    }
+    missing
+}
+
+#Test("crypto_expert_leaf_covers_gate: Secret.Expert covers every former E0510 door") {
+    repo_root.guards_enter_root()
+    ^findings: [String]{}
+    loop hit in celg_check_expert_module("Core/Crypto/Expert.jet") { findings.push(hit) }
+    loop hit in celg_check_named_fns("Core/Files/Sealed.jet", [String]{"migrate_v1"}) { findings.push(hit) }
+    loop hit in celg_check_named_fns("Core/Crypto/Vault.jet", CELG_VAULT_EXPERT_MEMBERS) { findings.push(hit) }
+    assert(findings.len() == 0, "Secret.Expert leaf coverage gaps:\n{findings.join("\n")}")
+}

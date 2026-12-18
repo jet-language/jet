@@ -99,7 +99,7 @@ serve_one: fn(root: ServeRoot, listener: TCPListener) {
         .Val(target) -> answer(root, target)
         None -> refused(400)
     }
-    send(stream, reply)
+    send(^stream, reply)
     net.tcp_close(stream).drop("a client that already left needs no close")
 }
 
@@ -108,7 +108,8 @@ request_target: fn(stream: ^TCPStream) -> String? {
     ^head: [U8]{}
     loop head.len() < C_MAX_HEAD_BYTES {
         // A silent client is given up on after 5 s.
-        chunk: stream.read_bytes(4096, deadline: 5s) !! return None
+        ^chunk: [U8]{}
+        #Deadline(5s) { chunk = stream.read_bytes(4096) !! return None }
         if chunk.len() == 0 { return None }
         loop byte in chunk { head.push(byte) }
         if head_end(head) {
@@ -132,15 +133,15 @@ head_end: fn(head: [U8]) -> Bool {
     false
 }
 
-send: fn(stream: TCPStream, reply: Reply) {
+send: fn(stream: ^TCPStream, reply: Reply) {
     reason: if reply.status == 200 { "OK" } else if reply.status == 400 { "Bad Request" } else { "Not Found" }
     content_type: if reply.content_type == "" { "" } else { "content-type: {reply.content_type}\r\n" }
     // Cross-origin isolation: the web runtime shares its memory through a
     // SharedArrayBuffer, which a browser offers only to an isolated page.
     isolation: "cross-origin-opener-policy: same-origin\r\ncross-origin-embedder-policy: require-corp\r\n"
     head: "HTTP/1.1 {reply.status} {reason}\r\n{content_type}{isolation}content-length: {reply.body.len()}\r\nconnection: close\r\n\r\n"
-    net.tcp_write_all_bytes(stream, head.bytes()).drop("a client that left gets no reply")
-    net.tcp_write_all_bytes(stream, reply.body).drop("a client that left gets no body")
+    stream.write_bytes(head.bytes()).drop("a client that left gets no reply")
+    stream.write_bytes(reply.body).drop("a client that left gets no body")
 }
 
 refused: fn(status: Int) -> Reply {
@@ -173,10 +174,13 @@ safe_parts: fn(root_parts: [String], target: String) -> [String]? {
     relative: if decoded == "/" { "/index.html" } else { decoded.copy() }
     ^resolved: root_parts.copy()
     loop part in ".{relative}".split("/").to_list() {
-        if part == "" || part == "." { skip }
-        if part == ".." {
-            if resolved.len() > 0 { _: resolved.pop() }
-            skip
+        if part == {
+            "" | "." -> skip
+            ".." -> {
+                if resolved.len() > 0 { _: resolved.pop() }
+                skip
+            }
+            else -> {}
         }
         resolved.push(part.copy())
     }
@@ -277,9 +281,12 @@ mime: fn(path: String) -> String {
     pieces: base.split(".").to_list()
     if pieces.len() < 2 { return "application/octet-stream" }
     extension: pieces[pieces.len() - 1]
-    if extension == "html" { return "text/html; charset=utf-8" }
-    if extension == "js" || extension == "mjs" { return "text/javascript; charset=utf-8" }
-    if extension == "wasm" { return "application/wasm" }
-    if extension == "json" || extension == "map" { return "application/json; charset=utf-8" }
+    if extension == {
+        "html" -> return "text/html; charset=utf-8"
+        "js" | "mjs" -> return "text/javascript; charset=utf-8"
+        "wasm" -> return "application/wasm"
+        "json" | "map" -> return "application/json; charset=utf-8"
+        else -> {}
+    }
     "application/octet-stream"
 }

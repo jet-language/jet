@@ -3,7 +3,12 @@
 // is one token of the syntax dictionary (JetCLI SyntaxDictionaryData.jet,
 // what `jet explain <token>` prints) writes no meaning here: its dictionary
 // row is its one meaning, and `jet primer --check` holds the two apart.
-use jet_foundation.[SemaNameCase]
+use identifier_chars: jet_foundation.identifier_chars
+use {
+    casing: jet_foundation.casing
+    core_surface
+    math_layout
+}
 
 LexicalEntry: struct {
     spelling: String,
@@ -13,7 +18,7 @@ LexicalEntry: struct {
 LEXICAL_LEDGER: [LexicalEntry]{
     {spelling: ":"},
     {spelling: "^name: value", meaning: "changeable binding: `^` before the name marks a name that `=` and the compound assignments may change; a changeable name nothing writes is an error whose fix removes the `^`; `{{^a, b}}: v` marks only some destructured names, `loop ^i: 0, …` a state loop's counter"},
-    {spelling: "^name: value (file scope)", meaning: "changeable module global at file scope: starts from any storable value its initializer computes while building, held as program data with no startup copy, which an assignment replaces; only a value holding a runtime handle, such as a `Shared` cell, is built on the global's first use; ordinary functions read and write it directly, `#Task(.Group)` children may read sendable globals and write disjoint ones, and `#Task` branches and `para_*` may read sendable globals, while conflicting task accesses, outliving or detached tasks, pure `-[]>` functions, `#Memo` functions, and `#Export(c)` or C callbacks are build errors, and `#Test` runs reset changeable globals between tests"},
+    {spelling: "^name: value (file scope)", meaning: "changeable module global at file scope: starts from any storable value its initializer computes while building, held as program data with no startup copy, which an assignment replaces; only a value holding a runtime handle, such as a `Shared` cell, is built on the global's first use; ordinary functions read and write it directly, `#Task(.Group)` children may read sendable globals and write disjoint ones, and `#Task` branches and `.para()` may read sendable globals, while conflicting task accesses, outliving or detached tasks, pure `-[]>` functions, `#Memo` functions, and `#Export(c)` or C callbacks are build errors, and `#Test` runs reset changeable globals between tests"},
     {spelling: "place.in_place()", meaning: "write window: a compiler-owned method, read only as a binding's value (`slot: xs[0].in_place()`), a match subject (`if shape.in_place() == …`) or a loop source (`loop x in items.in_place()`); writes through it change the place; it ends the place, a window can't be re-pointed, and no function may take the name (E0436)"},
     {spelling: "use {{ … }} / use alias: path", meaning: "import block: one row per line, each a module path, `alias: path`, a \"file\" path or `alias: \"file\"`; `alias: owner.x` where `owner.x` names no module binds the member `x` that `owner` declares; several blocks per scope; a row binds only locally, and a re-export is the bare-path declaration `name: module.member`"},
     {spelling: "x.copy()", meaning: "the one deliberate copy: a compiler-owned method returning an independent owned value"},
@@ -24,31 +29,33 @@ LEXICAL_LEDGER: [LexicalEntry]{
     {spelling: ".expect_fail(message: \"text\")", meaning: "test region requires a stop with an optional runtime stop name (`Jet.Panic`) and non-empty case-sensitive raw-message substring"},
     {spelling: "Name: struct {{ impl Marker {{ group: #[A, B] }} }}", meaning: "fixed named marker-group declaration; expands at each use without hiding gates or refusals"},
     {spelling: "#module.Marker / #[module.Marker, Other]", meaning: "library marker through the import's local name; its declaration is public unless `priv`"},
+    {spelling: "#M value / #M(args) value / #[A, B] value / #M(args) {{ … }} / #[A, B] {{ … }}", meaning: "marked value: a bare marker (`#M value`), marker with arguments (`#M(args) value`) or stacked marker list (`#[A, B] value`, outermost first) marks the value after it with every postfix that value takes, as minus does, so `#M a.b(c)[i]` marks `a.b(c)[i]` and `#M fetch()!` marks `fetch()!`; binary operators, `!!` and `??` included, stay outside, so `#M a + b` is `(#M a) + b`; globally at every marker site, `(` attaches as marker arguments only when it touches the marker's name with no space, so `#M(x) y` passes `x` to `M` on `y` while `#M (x)` applies bare `M` to `(x)`; a wrap marker runs the marked value as its `call`, so a fallible call there writes its own `!` and the wrap's failure takes a mark outside, `(#M fetch()!)!`; braces after a marker or list (`#M(args) {{ … }}`, `#[A, B] {{ … }}`) are a value block whose last line is the value"},
     {spelling: "apply(Marker(args), …, f)", meaning: "wrapped function value: the function value with `f`'s parameters and result that runs each named wrap marker's `wrap` around every call of `f`, the first named outermost, each marker read and charged `Meta.Wrap` as `#Marker(args)` written there would be; applying to an already wrapped value keeps its wraps inside the new ones; an argument before `f` that names no wrap marker is E0982; a function or binding named `apply` in scope shadows it, and a call with fewer than two arguments is an ordinary call"},
     {spelling: "#Inline / #Scalar / #Kernel / #Static", meaning: "separate callable promise, scalar hint, kernel proof and constant storage rules"},
     {spelling: "#DevPanel", meaning: "exported typed devtools panel marker"},
+    {spelling: "#Startup / #Startup(N) / #Startup(N, if_linked: [name, …])", meaning: "runtime functions only: bare `#Startup` marks a direct entry and schedules nothing; a constant order from 0 through 65535 schedules a C-exported hook, lower orders first; without guards the hook is unconditional, and each `if_linked` name identifies module storage that can keep the call when unused code is dropped"},
     {spelling: "web.form(Model, action: handler)", meaning: "struct-derived headless form with progressive action"},
     {spelling: "#Layout(c, align(N)) / #Layout(c, align(target, N))", meaning: "C layout with portable or target-supported explicit alignment"},
     {spelling: "Atomic<T>", meaning: "safe lock-free scalar cell"},
-    {spelling: PREP_RUN},
-    {spelling: PREP_IF},
-    {spelling: PREP_LOOP},
+    {spelling: math_layout.PREP_RUN},
+    {spelling: math_layout.PREP_IF},
+    {spelling: math_layout.PREP_LOOP},
     {spelling: "#run fn", meaning: "build-time literal-hook method"},
     {spelling: "#run use {{ … }} / #run use alias: path", meaning: "build-only import: the rows of `use`, whose names work only in compile-time code (a `#run {{ … }}` block, a `#run fn` body, a compile-time argument, a value computed while building); a user module only compile-time code uses, however it is imported, stays out of the shipped program"},
-    {spelling: "#Pre(#run {{ … }}, \"…\")", meaning: "required early answer: `#run` around a marker expression (a `#Pre` or `#Post` predicate, a `#Memo` bound, a `#Layout` alignment) evaluates it while building at the contract's instantiation point, after the call's checked argument facts are substituted; a false `#Pre` is a build error, and an answer that can't be computed while building is its own error, never deferred to run time"},
+    {spelling: "#Requires(#run {{ … }}, \"…\")", meaning: "required early answer: `#run` around a marker expression (a `#Requires` or `#Ensures` predicate, a `#Memo` bound, a `#Layout` alignment) evaluates it while building at the contract's instantiation point, after the call's checked argument facts are substituted; a false `#Requires` is a build error, and an answer that can't be computed while building is its own error, never deferred to run time"},
     {spelling: "#Recorded", meaning: "recorded call: each call of a marked function or method is listed in its caller's FunctionInfo as the CompilerCall a `check` rule hears (`recorded`), and in `returns` too when a return path of the caller returns its value, following local aliases; only the module that declares the function can mark it"},
     {spelling: "<N: Int>", meaning: "compile-time number parameter declaration: a parameter bounded by exactly the core `Int` is a number, not a type"},
     {spelling: "Name<N: Int>: Bound #run {{ if … {{ Type }} else {{ Type }} }}", meaning: "computed type alias: the alias chooses its type while building, the first choice whose condition holds, decided by its number parameters and the module's constants, then the required `else {{ Type }}`; every choice implements the trait `Bound`, and the chosen type keeps its identity (`Storage<2>` is an `Inline<2>`)"},
     {spelling: "$"},
     {spelling: "#{{name}}", meaning: "template paste: `#{{method}}: fn`, `self.#{{field}}`, `.#{{left}}` splice a derive or marker template binding"},
     {spelling: "x.reflect().fact", meaning: "compiler fact read: `T.reflect().layout`, `f.reflect().effects`, `value.reflect().origin`"},
-    {spelling: FACT_ROOT_BUILD},
-    {spelling: FACT_ROOT_PACKAGE},
-    {spelling: FACT_ROOT_PHASE},
-    {spelling: FACT_ROOT_PROGRAM},
-    {spelling: FACT_ROOT_HERE},
-    {spelling: FACT_ROOT_CALLER},
-    {spelling: CODE_VALUE},
+    {spelling: core_surface.FACT_ROOT_BUILD},
+    {spelling: core_surface.FACT_ROOT_PACKAGE},
+    {spelling: core_surface.FACT_ROOT_PHASE},
+    {spelling: core_surface.FACT_ROOT_PROGRAM},
+    {spelling: core_surface.FACT_ROOT_HERE},
+    {spelling: core_surface.FACT_ROOT_CALLER},
+    {spelling: core_surface.CODE_VALUE},
     {spelling: "b.compiler(output)", meaning: "the root build's `Compiler` value for one of its outputs, which metaprogram actions take; only the root package's own build source can call it, by the loader's package identity, so a dependency or a forwarded `Build` can't make or widen one (E0776)"},
     {spelling: "Compiler", meaning: "compiler-held build value `b.compiler(output)` returns: it names one output of the running root build and is valid only while that build runs; a function the root hands it to acts for the root, and the build's provenance records the handoff"},
     {spelling: "meta.add(code, scope: name)", meaning: "adding code on a `Compiler` value: the items of a `#code {{ … }}` value, or of a String of source text, become the generated module `name` of the value's output, checked with the program like hand-written code; it performs `Meta.Generate`, and source text, which may declare a type made from any value, also performs the expert effects `Meta.Code.Types` and `Meta.Code.Raw`"},
@@ -75,7 +82,7 @@ LEXICAL_LEDGER: [LexicalEntry]{
     {spelling: "|>"},
     {spelling: "<>"},
     {spelling: "x.move()", meaning: "an early take: a compiler-owned method that moves a named place or one of its fields out before its last use; a call into a `^^` parameter accepts either the plain name or `^^name`, while fields use `owner.field.move()`"},
-    {spelling: "^^T / ^^self", meaning: "take mark in a signature, `task ^^name` for a task capture, and optional `^^name` on a whole-name take argument, which ends the name even for a type that copies; `^T` / `^self` is the write mark, and a call writes `^` before each named argument it changes (`grow(^xs)`) while receivers stay unmarked (`xs.push(4)`)"},
+    {spelling: "^^T / ^^self", meaning: "take mark in a signature, `#Task ^^name` for a task capture, and optional `^^name` on a whole-name take argument, which ends the name even for a type that copies; `^T` / `^self` is the write mark, and a call writes `^` before each named argument it changes (`grow(^xs)`) while receivers stay unmarked (`xs.push(4)`)"},
     {spelling: "fn(^name, …) {{ … }}", meaning: "changed capture: a lambda or named local function lists each outer name its body changes as a `^name` entry at the front of its parameters (`fn(^hits) {{ hits += 1 }}`), exactly those names, each once (E0232); it borrows each for write, so it runs only inside that borrow and can't be stored, returned or handed off (E0233), nor handed to tasks that may run it at once (E0234)"},
     {spelling: "fn(^T) / fn(^^T)", meaning: "a function type marks a written input `^` and a taken one `^^`, as a declaration does (`action: fn(^Mobj)`); a function or lambda fits it only when its marks match (E0227), and a call through it marks each changed named argument (`st.action(^m)`)"},
     {spelling: "^self.field / ^self.[a, b]", meaning: "stated receiver field footprint: the record fields a method may read or change, checked against its body (E0231) and published in the API snapshot; reuses member spread `.[`"},
@@ -84,7 +91,7 @@ LEXICAL_LEDGER: [LexicalEntry]{
     {spelling: "Name: Grammar{{…}}", meaning: "declaring grammar head: a module binding whose DSL head resolves through the module's `use` table to `core.grammar.Grammar`, never by its spelling, declares the types, `parse` and `print` of its rule notation; the binding is PascalCase, the name of its start rule, not an ALL_CAPS constant"},
     {spelling: "{{ … }}", meaning: "record, the unnamed struct: `{{x: 1, y: 2}}` as a value, `{{min: Int, max: Int}}` as a type, `{{min, max}}: bounds` as a destructure; braces hold a record when every entry is a field or a pun and a colon or comma appears, so `{{x}}` is a block, `{{x, y}}` and `{{x: x}}` are records and `{{}}` is a block; where a struct type is expected the same braces build it; a value body (after a signature with a result, a lambda head, an arm's arrow, or a value-giving marker block such as `#run`) holds a record when a comma separates field or pun members at its top level, or when its declared result carries a value and its only line is `name: value` whose value does not start with `loop`; otherwise it holds code, and braces after a control head hold code; a paren tuple `(x: 1)` is not Jet syntax"},
     {spelling: "Type{{field: value, ...base}} / {{field: value, ...base}}", meaning: "update literal: a struct literal or record that writes one or more changed fields, then one `...base` last, builds a new value of the base's exact struct or record type whose written fields replace the base's and whose other stored fields come from `base`; `base` is evaluated once, before the written fields, and a computed field is worked out from the new value; a second base, a base written first or alone, a member the base lacks and a base for an enum case are E0303, and a base of another type is a type mismatch"},
-    {spelling: "[loop x in xs {{ item }}] / Head{{loop x in xs {{ item }}}}", meaning: "collecting loop: a finite loop inside a list's brackets yields one item per accepted pass, its braced body's last value, in loop order; a typed set or map head holding one loop in place of its items builds that collection, a map loop's body ending in a `key: value` entry where a later key replaces an earlier one; items beside a loop in one head are a build error; any other loop is a statement"},
+    {spelling: "[loop x in xs {{ item }}] / Head{{loop x in xs {{ item }}}}", meaning: "collecting loop: a finite loop inside a list's brackets produces one item per accepted pass, its braced body's last value, in loop order; a typed set or map head holding one loop in place of its items builds that collection, a map loop's body ending in a `key: value` entry where a later key replaces an earlier one; items beside a loop in one head are a build error; any other loop is a statement"},
     {spelling: "`", meaning: "raw ordinary String fence"},
     {spelling: "\"\"\"", meaning: "multi-line string; only spaces or tabs on the delimiter lines (raw foreign bodies excepted)"},
     {spelling: "\\u{{H}}", meaning: "Unicode scalar escape in quoted text and character literals, beside `\\n`, `\\r`, `\\t`, `\\\"` and `\\\\`: one to six hexadecimal digits up to 10FFFF, never a surrogate (D800-DFFF); byte literals have none and write `\\xNN`"},
@@ -95,11 +102,12 @@ LEXICAL_LEDGER: [LexicalEntry]{
     {spelling: "if T == {{ Int -> … else -> … }}", meaning: "type table: a generic function branches on its type parameter; each arm reads `T` as its type, `else` is required, each instance keeps one arm; `if T == Int {{ … }}` is the one-arm test; `.Int -> …` names a union member without binding it"},
     {spelling: "if n % <> == 0 {{ 3 -> … else -> … }}", meaning: "hole table: the one `<>` in an `if` header is filled by each arm's candidate in turn; the header runs once per arm tried and calls nothing with an effect, `(a | b)` tries a group, a table used as a value ends in `else`, and pattern and range arms belong in a plain `if subject == {{` table"},
     {spelling: "T: trait {{ name: Type }} / name: Type{{default}} / impl X.T {{ name: value }} / T.name", meaning: "trait constant: a compile-time literal, enum case or list each implementation supplies (or takes the default), read from the type"},
+    {spelling: "S.Item / S.Item.Rhs / A.Item == B.Item / S.Item: Trait", meaning: "associated-type projection and generic type requirements: `S.Item` names the associated type chosen by `S`'s bound implementation (including `Self.Item`, chained projections such as `S.Item.Rhs`, and concrete owner projections `T.Item`); inside `<…>`, `A.Item == B.Item` or `S.Error == Never` requires equal types symmetrically and transitively, and `S.Item: Trait` or `S.Item: [A, B]` bounds the projected type across its equivalence class"},
     {spelling: "impl [T].Trait / impl [T#N].Trait / impl T?.Trait / impl [K: V].Trait", meaning: "structural impl: implements a trait for every list, fixed array, optional or map, each head position a fresh parameter name (a fixed array's length a number) that the methods see; only the module that declares the trait writes one, a concrete or repeated name in the head is E0003, and a bound on a head parameter has no spelling yet"},
     {spelling: "r\"…\", raw\"…\", $\"…\"", meaning: "unclaimed raw-string prefixes"},
     {spelling: ";", meaning: "separates statements and items on one line where a line break would end one, with that line break's meaning; `jet fmt` writes the line break"},
     {spelling: "_name", meaning: "ordinary identifier"},
-    {spelling: "café / नमस्ते / v₀", meaning: "a name in any script: a letter or `_`, then letters, combining marks and digits (Unicode's default identifier rule); invisible characters are never part of a name, while math subscripts, superscripts and `∂`, `∇`, `∞` are; a name is stored in one normal form (NFC), so both typings of `é` are one name, and two names in one package that only look alike warn"},
+    {spelling: "café / नमस्ते / v₀", meaning: identifier_chars.IDENT_RULE_TEXT},
     {spelling: "__core_intrinsic", meaning: "compiler-only namespace"},
     {spelling: "priv(toolchain) name: module", meaning: "toolchain-private file module: declared only at the top level of Core or of the packages of the Jet distribution that supplied Core, and reached only from them; anywhere else the qualifier is E0414, where only `priv(package)` exists, and a `use` or path into the module is E0605"},
     {spelling: "<:"},
@@ -127,24 +135,21 @@ MARKER_EXPORT: "Export"
 // Concurrency surface. Rows for forms that implementation cards will make
 // parseable belong here now; parser and sema support land on those cards.
 // TaskOutcome, TaskStatus, trace, and exception have no rows.
-/// The contextual word for one task spawn outside a task group (`task value`,
-/// `task { … }`, `task ^^name { … }`) and for `task.timeout(duration)`.
-KW_CONC_TASK: "task"
-
 // This rule adds no second token for consuming captures: `#Task ^^name`
 // reuses SIGIL_MOVE (`^^`) as task-capture syntax on a group child.
 // The child owns the value; later use of the name is ordinary E0121.
-/// The structured-concurrency block marker. `#Task { … }` (mode `.All`, the
-/// default), `#Task(.All) { … }`, `#Task(.Race) { … }` and `#Task(.Any) { … }`
+/// The structured-concurrency marker. A bare `#Task value`, `#Task { … }` or
+/// `#Task ^^name { … }` starts one task and returns its `Task<T>`; inside a
+/// `#Task(.Group) { … }` body or a function taking a `Group` the task joins
+/// the innermost group, and `#Task(group: g) …` joins the live group `g`
+/// instead. `#Task(.All) { … }`, `#Task(.Race) { … }` and `#Task(.Any) { … }`
 /// run their branches concurrently and join them; branches are separated by
 /// commas or lines, and `.All` branches may all be named, which returns the
 /// anonymous tuple carrier. `#Task(.Group, limit: n, stack: bytes) { … }`
-/// opens a task group (bound as `g: #Task(.Group) { … }` to pass the handle);
-/// inside it, or in a function taking a `Group`, a bare `#Task { … }`,
-/// `#Task value` or `#Task ^^name { … }` spawns one child of the group.
+/// opens a task group (bound as `g: #Task(.Group) { … }` to pass the handle).
 MARKER_TASK: "Task"
 
-/// All mode, the default: every branch's result, fail-fast.
+/// All mode: every branch's result, fail-fast.
 MARKER_TASK_ALL: "All"
 
 /// Race mode: the first successful result; the losers are canceled.
@@ -197,23 +202,10 @@ HTTP_ROUTE_PARAM_PREFIX: ":"
 
 HTTP_ROUTE_CATCH_ALL_PREFIX: "*"
 
-// (ratified 2026-07-20): every explicit parallel collection
-// adapter uses the owner-selected `para_` prefix. These are a clean break from
-// 's provisional `par_` spellings; there are no aliases.
-METHOD_PARA_MAP: "para_map"
-
-METHOD_PARA_FILTER: "para_filter"
-
-METHOD_PARA_PARTITION: "para_partition"
-
-METHOD_PARA_FOLD: "para_fold"
-
-PARA_METHODS: [String]{
-    METHOD_PARA_MAP,
-    METHOD_PARA_FILTER,
-    METHOD_PARA_PARTITION,
-    METHOD_PARA_FOLD,
-}
+// The explicit parallel adapter: `xs.para(limit?)` before `.map`, `.filter`,
+// `.partition` or `.fold(seed, step, merge)`, and `xs.lazy().para(limit?)`
+// before a fused `.map`/`.filter` chain ended by `.to_list()` or `.fold`.
+METHOD_PARA: "para"
 
 // (card #2278, 2026-08-28): Go 1.27 parity names are
 // registered at the syntax authority before sema or an engine accepts them.
@@ -237,45 +229,60 @@ ROUND_CEILING: "Ceiling"
 
 ROUND_NEAREST_EVEN: "NearestEven"
 
+/// Pure typed key path to a stored field or nested stored-field chain on `T`
+/// whose leaf has type `V`, constructed by leading-dot selectors (`.title`,
+/// `.address.city`) or `KeyPath<T, V>{.address.city}` and coercible to
+/// `fn(T) -[]> V`.
+TYPE_KEY_PATH: "KeyPath"
+
+/// Typed field address inside `T` for validation and error reporting,
+/// including dynamic list-index steps (`.steps[i].title`). Any
+/// `KeyPath<T, V>` widens to `FieldPath<T>`.
+TYPE_FIELD_PATH: "FieldPath"
+
+/// Reified typed rule value carrying a compiled test closure and canonical
+/// source AST (`core.predicate`), paired with `#Check` in `Compiler/Prelude/Markers.jet`.
+TYPE_PREDICATE: "Predicate"
+
 /// One compiler-owned category table. Parser/sema callers select the grammar
 /// category; spelling policy never gets reimplemented at individual sites.
-NAME_CASE_CATEGORIES: [{field_0: String, field_1: SemaNameCase}]{
-    {field_0: "associated type", field_1: SemaNameCase.Pascal},
-    {field_0: "distinct type", field_1: SemaNameCase.Pascal},
-    {field_0: "enum", field_1: SemaNameCase.Pascal},
-    {field_0: "enum variant", field_1: SemaNameCase.Pascal},
-    {field_0: "variant group", field_1: SemaNameCase.Pascal},
-    {field_0: "marker", field_1: SemaNameCase.Pascal},
-    {field_0: "state", field_1: SemaNameCase.Pascal},
-    {field_0: "state type", field_1: SemaNameCase.Pascal},
-    {field_0: "struct", field_1: SemaNameCase.Pascal},
-    {field_0: "tag", field_1: SemaNameCase.Pascal},
-    {field_0: "trait", field_1: SemaNameCase.Pascal},
-    {field_0: "type", field_1: SemaNameCase.Pascal},
-    {field_0: "type alias", field_1: SemaNameCase.Pascal},
-    {field_0: "type parameter", field_1: SemaNameCase.Pascal},
-    {field_0: "unit family", field_1: SemaNameCase.Pascal},
-    {field_0: "grammar", field_1: SemaNameCase.Pascal},
-    {field_0: "config name", field_1: SemaNameCase.Snake},
-    {field_0: "constant", field_1: SemaNameCase.Screaming},
-    {field_0: "context key", field_1: SemaNameCase.Snake},
-    {field_0: "field", field_1: SemaNameCase.Snake},
-    {field_0: "function", field_1: SemaNameCase.Snake},
-    {field_0: "generic module", field_1: SemaNameCase.Snake},
-    {field_0: "lambda parameter", field_1: SemaNameCase.Snake},
-    {field_0: "local", field_1: SemaNameCase.Snake},
-    {field_0: "local constant", field_1: SemaNameCase.Snake},
-    {field_0: "loop label", field_1: SemaNameCase.Snake},
-    {field_0: "method", field_1: SemaNameCase.Snake},
-    {field_0: "module", field_1: SemaNameCase.Snake},
-    {field_0: "module variable", field_1: SemaNameCase.Snake},
-    {field_0: "module alias", field_1: SemaNameCase.Snake},
-    {field_0: "parameter", field_1: SemaNameCase.Snake},
-    {field_0: "pattern binding", field_1: SemaNameCase.Snake},
-    {field_0: "trait constant", field_1: SemaNameCase.Snake},
-    {field_0: "unit member", field_1: SemaNameCase.Snake},
-    {field_0: "value parameter", field_1: SemaNameCase.Snake},
-    {field_0: "variant field", field_1: SemaNameCase.Snake},
+NAME_CASE_CATEGORIES: [{field_0: String, field_1: casing.SemaNameCase}]{
+    {field_0: "associated type", field_1: casing.SemaNameCase.Pascal},
+    {field_0: "distinct type", field_1: casing.SemaNameCase.Pascal},
+    {field_0: "enum", field_1: casing.SemaNameCase.Pascal},
+    {field_0: "enum variant", field_1: casing.SemaNameCase.Pascal},
+    {field_0: "variant group", field_1: casing.SemaNameCase.Pascal},
+    {field_0: "marker", field_1: casing.SemaNameCase.Pascal},
+    {field_0: "state", field_1: casing.SemaNameCase.Pascal},
+    {field_0: "state type", field_1: casing.SemaNameCase.Pascal},
+    {field_0: "struct", field_1: casing.SemaNameCase.Pascal},
+    {field_0: "tag", field_1: casing.SemaNameCase.Pascal},
+    {field_0: "trait", field_1: casing.SemaNameCase.Pascal},
+    {field_0: "type", field_1: casing.SemaNameCase.Pascal},
+    {field_0: "type alias", field_1: casing.SemaNameCase.Pascal},
+    {field_0: "type parameter", field_1: casing.SemaNameCase.Pascal},
+    {field_0: "unit family", field_1: casing.SemaNameCase.Pascal},
+    {field_0: "grammar", field_1: casing.SemaNameCase.Pascal},
+    {field_0: "config name", field_1: casing.SemaNameCase.Snake},
+    {field_0: "constant", field_1: casing.SemaNameCase.Screaming},
+    {field_0: "context key", field_1: casing.SemaNameCase.Snake},
+    {field_0: "field", field_1: casing.SemaNameCase.Snake},
+    {field_0: "function", field_1: casing.SemaNameCase.Snake},
+    {field_0: "generic module", field_1: casing.SemaNameCase.Snake},
+    {field_0: "lambda parameter", field_1: casing.SemaNameCase.Snake},
+    {field_0: "local", field_1: casing.SemaNameCase.Snake},
+    {field_0: "local constant", field_1: casing.SemaNameCase.Snake},
+    {field_0: "loop label", field_1: casing.SemaNameCase.Snake},
+    {field_0: "method", field_1: casing.SemaNameCase.Snake},
+    {field_0: "module", field_1: casing.SemaNameCase.Snake},
+    {field_0: "module variable", field_1: casing.SemaNameCase.Snake},
+    {field_0: "module alias", field_1: casing.SemaNameCase.Snake},
+    {field_0: "parameter", field_1: casing.SemaNameCase.Snake},
+    {field_0: "pattern binding", field_1: casing.SemaNameCase.Snake},
+    {field_0: "trait constant", field_1: casing.SemaNameCase.Snake},
+    {field_0: "unit member", field_1: casing.SemaNameCase.Snake},
+    {field_0: "value parameter", field_1: casing.SemaNameCase.Snake},
+    {field_0: "variant field", field_1: casing.SemaNameCase.Snake},
 }
 
 COMPUTED_FIELD_GETTER_STEM: "__computed_"

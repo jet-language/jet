@@ -6,68 +6,105 @@
 // the module), then the declared module's name (`shapes.jet`'s `geo` is
 // `shapes.geo`).
 use {
-    jet_foundation.[ast_module_is_code, Diagnostic, diagnostic_from_registry, diagnostic_render_all, ast_name_text]
-    jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR, JetDriverAuthorizedSourceFile, jet_driver_module_display]
+    items_mod: jet_foundation.items
+    verbs: jet_driver.verbs
     cli_files: core.files
 }
+use {
+    diagnostics_mod: jet_foundation.diagnostics
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+    pipeline: jet_driver.pipeline
+    render: jet_foundation.render
+    shared4: jet_driver.shared4
+    status_mod: status
+}
 
-JetCLIProjectPart: struct {
+Part: struct {
     name: String,
     module_path: String,
     path: String,
     automatic: Bool,
 }
 
-jet_cli_project_part_value: fn(name: String, path: String, state: String) -> JetCLIStatusValue {
-    jet_cli_status_object(
-        [JetCLIStatusField]{
-            jet_cli_status_field("name", jet_cli_status_text(name)),
-            jet_cli_status_field("path", jet_cli_status_text(path)),
-            jet_cli_status_field("state", jet_cli_status_text(state)),
+part_value: fn(name: String, path: String, state: String) -> status_mod.Value2 {
+    status_mod.object3(
+        [status_mod.Field2]{
+            status_mod.field4("name", status_mod.text10(name)),
+            status_mod.field4("path", status_mod.text10(path)),
+            status_mod.field4("state", status_mod.text10(state)),
         },
     )
 }
 
-jet_cli_project_parts: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan {
+// The parts of a workspace root (the index `index_path` of `root`) are its
+// members, in index order: each is a package whose own `jet project parts`
+// lists its modules. A member is never skipped.
+parts_members: fn(root: String, index_path: String, skipped_only: Bool, color: Bool, json: Bool) -[FS, Env]> shared5.Plan4 {
+    ^members: [shared5.WorkspaceMember]{}
+    if shared5.workspace_members(root, index_path, "project parts", color) == {
+        .Refused(plan) -> return plan
+        .Members(found) -> members = found
+    }
+    ^part_values: [status_mod.Value2]{}
+    ^output: ""
+    if !skipped_only {
+        loop member in members {
+            part_values.push(part_value(member.name, member.path, "member"))
+            output = "{output}{shared5.pad2("member", 9)} {shared5.pad2(member.name, 24)} {member.path}\n"
+        }
+    }
+    if json {
+        fields: [status_mod.Field2]{
+            status_mod.field4("parts", status_mod.array3(part_values)),
+            status_mod.field4("conflicts", status_mod.array3([status_mod.Value2]{})),
+        }
+        return shared5.done2("{status_mod.render10("inspect.parts", true, fields)}\n", "", verbs.EXIT_OK2)
+    }
+    shared5.done2(output, "", verbs.EXIT_OK2)
+}
+
+shared5: module {
+parts2: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> Plan4 {
     skipped_only: args.contains("--skipped")
     root: cli_files.cwd() !! "."
     here: cli_files.realpath(root) !! root
-    if jet_cli_workspace_source(here, color) == {
-        .Index(index_path) -> return jet_cli_project_parts_members(here, index_path, skipped_only, color, json)
+    if workspace_source(here, color) == {
+        .Index(index_path) -> return parts_members(here, index_path, skipped_only, color, json)
         .Failed(plan) -> return plan
         .Absent | .Authority(_) -> {}
     }
-    ^files: [JetDriverAuthorizedSourceFile]{}
-    if jet_cli_discover_sources(root, ^files) == .Val(problem) {
-        return jet_cli_fail("E1334", "couldn't discover source files authority `{root}`", problem, "restore access to the authority metadata and try again", color, JET_DRIVER_EXIT_USER_ERROR)
+    ^files: [shared4.AuthorizedSourceFile]{}
+    if discover_sources(root, ^files) == .Val(problem) {
+        return fail2("E1334", "couldn't discover source files authority `{root}`", problem, "restore access to the authority metadata and try again", color, verbs.EXIT_USER_ERROR2)
     }
     ^explicit: [String]{}
-    ^declarations: [JetCLIProjectPart]{}
+    ^declarations: [Part]{}
     ^sources: [String]{}
     ^names: [String]{}
     loop file in files {
-        filename: jet_cli_file_name(file.relative_path)
-        if filename == "package.jet" || filename == "pkg.jet" || (jet_cli_relative_parent(file.relative_path) == "" && JET_CLI_COMMAND_ROLE_FILES.contains(filename)) {
+        filename: file_name2(file.relative_path)
+        if filename == "package.jet" || filename == "pkg.jet" || (relative_parent(file.relative_path) == "" && COMMAND_ROLE_FILES.contains(filename)) {
             skip
         }
-        parsed: jet_cli_parsed_program(file.source) ?? skip
-        sources.push(file.relative_path)
+        parsed: parsed_program(file.source) ?? skip
+        sources.push(file.relative_path.copy())
         // An exact `use project._name` opts a skipped part in (spec.md,
         // module discovery). Two segments parse as a member import of
         // `project`; a longer path parses as a module import.
         loop imported in parsed.program.imports {
             if imported.kind == {
                 .Module(name, _) -> {
-                    name_text: ast_name_text(parsed.names, name)
+                    name_text: names_mod.ast_name_text(parsed.names, name)
                     if name_text.starts_with("project.") {
                         leaf: name_text.slice(8..<name_text.len())
                         if !explicit.contains(leaf) { explicit.push(leaf) }
                     }
                 }
                 .Unqualified(module_alias, _, items, _, _) -> {
-                    if ast_name_text(parsed.names, module_alias) == "project" {
+                    if names_mod.ast_name_text(parsed.names, module_alias) == "project" {
                         loop item in items {
-                            orig_text: ast_name_text(parsed.names, item.original)
+                            orig_text: names_mod.ast_name_text(parsed.names, item.original)
                             if !explicit.contains(orig_text) {
                                 explicit.push(orig_text)
                             }
@@ -77,110 +114,84 @@ jet_cli_project_parts: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> J
                 .File(_, _) -> {}
             }
         }
-        module_path: jet_driver_module_display(file.relative_path)
+        module_path: pipeline.module_display(file.relative_path)
         loop item in parsed.program.items {
             if item == {
                 .Module(declared) -> {
                     if {
-                        ast_module_is_code(declared) -> {
-                            decl_name: ast_name_text(parsed.names, declared.name)
-                            declarations.push(JetCLIProjectPart{name: ast_name_text(parsed.names, declared.name), module_path: "{module_path}.{decl_name}", path: file.relative_path, automatic: !decl_name.starts_with("_")})
+                        items_mod.ast_module_is_code(declared) -> {
+                            decl_name: names_mod.ast_name_text(parsed.names, declared.name)
+                            declarations.push(Part{name: names_mod.ast_name_text(parsed.names, declared.name), module_path: "{module_path}.{decl_name}", path: file.relative_path.copy(), automatic: !decl_name.starts_with("_")})
                             if !names.contains(decl_name) { names.push(decl_name) }
                         }
                         declared.config == .Val(config) -> {
-                            decl_name: ast_name_text(parsed.names, declared.name)
-                            declarations.push(JetCLIProjectPart{name: ast_name_text(parsed.names, declared.name), module_path: "{module_path}.{decl_name}", path: file.relative_path, automatic: config.auto_discovered})
+                            decl_name: names_mod.ast_name_text(parsed.names, declared.name)
+                            declarations.push(Part{name: names_mod.ast_name_text(parsed.names, declared.name), module_path: "{module_path}.{decl_name}", path: file.relative_path.copy(), automatic: config.auto_discovered})
                             if !names.contains(decl_name) { names.push(decl_name) }
                         }
                         else -> {}
                     }
                 }
-                .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
             }
         }
     }
     names.sort()
-    ^part_values: [JetCLIStatusValue]{}
-    ^conflict_values: [JetCLIStatusValue]{}
+    ^part_values: [status_mod.Value2]{}
+    ^conflict_values: [status_mod.Value2]{}
     ^output: ""
-    ^diagnostics: [Diagnostic]{}
+    ^diagnostics: [foundation.Diagnostic]{}
     ^declared_paths: [String]{}
     loop declaration in declarations {
-        if !declared_paths.contains(declaration.path) { declared_paths.push(declaration.path) }
+        if !declared_paths.contains(declaration.path) { declared_paths.push(declaration.path.copy()) }
     }
     loop name in names {
         ^paths: [String]{}
         ^module_paths: [String]{}
         loop declaration in declarations {
             if declaration.name != name { skip }
-            paths.push(declaration.path)
-            module_paths.push(declaration.module_path)
+            paths.push(declaration.path.copy())
+            module_paths.push(declaration.module_path.copy())
             state: if {
                 declaration.automatic -> "automatic"
                 explicit.contains(name) -> "explicit"
                 else -> "skipped"
             }
             if skipped_only && state != "skipped" { skip }
-            part_values.push(jet_cli_project_part_value(declaration.module_path, declaration.path, state))
-            output = "{output}{jet_cli_pad(state, 9)} {jet_cli_pad(declaration.module_path, 24)} {declaration.path}\n"
+            part_values.push(part_value(declaration.module_path, declaration.path, state))
+            output = "{output}{pad2(state, 9)} {pad2(declaration.module_path, 24)} {declaration.path}\n"
         }
         // Two files declaring one module name share the leaf, so the
         // conflict names each declaration by its path.
         if paths.len() > 1 {
             conflict_values.push(
-                jet_cli_status_object(
-                    [JetCLIStatusField]{
-                        jet_cli_status_field("name", jet_cli_status_text(name)),
-                        jet_cli_status_field("modules", jet_cli_status_texts(module_paths)),
-                        jet_cli_status_field("paths", jet_cli_status_texts(paths)),
+                status_mod.object3(
+                    [status_mod.Field2]{
+                        status_mod.field4("name", status_mod.text10(name)),
+                        status_mod.field4("modules", status_mod.texts2(module_paths)),
+                        status_mod.field4("paths", status_mod.texts2(paths)),
                     },
                 ),
             )
-            diagnostics.push(diagnostic_from_registry("E0606", None, "project module `{name}` is declared more than once", "a project module name must resolve to one declaration", "keep one `{name}: module` declaration; found {module_paths.join(", ")}"))
+            diagnostics.push(diagnostics_mod.diagnostic_from_registry("E0606", None, "project module `{name}` is declared more than once", "a project module name must resolve to one declaration", "keep one `{name}: module` declaration; found {module_paths.join(", ")}"))
         }
     }
     if !skipped_only {
         loop path in sources {
             if declared_paths.contains(path) { skip }
-            name: jet_driver_module_display(path)
-            part_values.push(jet_cli_project_part_value(name, path, "automatic"))
-            output = "{output}{jet_cli_pad("automatic", 9)} {jet_cli_pad(name, 24)} {path}\n"
+            name: pipeline.module_display(path)
+            part_values.push(part_value(name, path, "automatic"))
+            output = "{output}{pad2("automatic", 9)} {pad2(name, 24)} {path}\n"
         }
     }
-    status: if diagnostics.len() == 0 { JET_DRIVER_EXIT_OK } else { JET_DRIVER_EXIT_USER_ERROR }
+    status: if diagnostics.len() == 0 { verbs.EXIT_OK2 } else { verbs.EXIT_USER_ERROR2 }
     if json {
-        fields: [JetCLIStatusField]{
-            jet_cli_status_field("parts", jet_cli_status_array(part_values)),
-            jet_cli_status_field("conflicts", jet_cli_status_array(conflict_values)),
+        fields: [status_mod.Field2]{
+            status_mod.field4("parts", status_mod.array3(part_values)),
+            status_mod.field4("conflicts", status_mod.array3(conflict_values)),
         }
-        return jet_cli_done("{jet_cli_status_render("inspect.parts", true, fields)}\n", "", status)
+        return done2("{status_mod.render10("inspect.parts", true, fields)}\n", "", status)
     }
-    jet_cli_done(output, diagnostic_render_all("", "", diagnostics, false), status)
+    done2(output, render.diagnostic_render_all("", "", diagnostics, false), status)
 }
-
-// The parts of a workspace root (the index `index_path` of `root`) are its
-// members, in index order: each is a package whose own `jet project parts`
-// lists its modules. A member is never skipped.
-jet_cli_project_parts_members: fn(root: String, index_path: String, skipped_only: Bool, color: Bool, json: Bool) -[FS, Env]> JetCLIPlan {
-    ^members: [JetCLIWorkspaceMember]{}
-    if jet_cli_workspace_members(root, index_path, "project parts", color) == {
-        .Refused(plan) -> return plan
-        .Members(found) -> members = found
-    }
-    ^part_values: [JetCLIStatusValue]{}
-    ^output: ""
-    if !skipped_only {
-        loop member in members {
-            part_values.push(jet_cli_project_part_value(member.name, member.path, "member"))
-            output = "{output}{jet_cli_pad("member", 9)} {jet_cli_pad(member.name, 24)} {member.path}\n"
-        }
-    }
-    if json {
-        fields: [JetCLIStatusField]{
-            jet_cli_status_field("parts", jet_cli_status_array(part_values)),
-            jet_cli_status_field("conflicts", jet_cli_status_array([JetCLIStatusValue]{})),
-        }
-        return jet_cli_done("{jet_cli_status_render("inspect.parts", true, fields)}\n", "", JET_DRIVER_EXIT_OK)
-    }
-    jet_cli_done(output, "", JET_DRIVER_EXIT_OK)
 }

@@ -151,22 +151,25 @@ fake_toplevel: fn(f: ^Fake, opcode: Int, body: [U8]) {
         return
     }
     if f.title != "states" { fake_fail(^f, "{f.title}: state request {opcode}") }
-    if opcode == 9 {
-        f.records.push("states: maximize")
-        fake_configure(^f, 400, 300, [Int]{1, 4})
-    }
-    if opcode == 10 { f.records.push("states: restore") }
-    if opcode == 11 {
-        f.records.push("states: fullscreen on output {fake_u32(body, 0)}")
-        fake_configure(^f, 640, 480, [Int]{2, 4})
-    }
-    if opcode == 12 {
-        f.records.push("states: leave fullscreen")
-        fake_configure(^f, 200, 100, [Int]{4})
-    }
-    if opcode == 13 {
-        f.records.push("states: minimize")
-        fake_close(^f)
+    if opcode == {
+        9 -> {
+            f.records.push("states: maximize")
+            fake_configure(^f, 400, 300, [Int]{1, 4})
+        }
+        10 -> f.records.push("states: restore")
+        11 -> {
+            f.records.push("states: fullscreen on output {fake_u32(body, 0)}")
+            fake_configure(^f, 640, 480, [Int]{2, 4})
+        }
+        12 -> {
+            f.records.push("states: leave fullscreen")
+            fake_configure(^f, 200, 100, [Int]{4})
+        }
+        13 -> {
+            f.records.push("states: minimize")
+            fake_close(^f)
+        }
+        else -> {}
     }
 }
 
@@ -195,12 +198,15 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) {
         if name < 1 || name > GLOBALS.len() || GLOBALS[name - 1] != interface {
             fake_fail(^f, "bound global {name} as {interface}")
         }
-        if interface == "wl_compositor" { f.compositor = id }
-        if interface == "wl_shm" {
-            f.shm = id
-            fake_event(^f, id, 0, fake_words([Int]{1}))
+        if interface == {
+            "wl_compositor" -> f.compositor = id
+            "wl_shm" -> {
+                f.shm = id
+                fake_event(^f, id, 0, fake_words([Int]{1}))
+            }
+            "xdg_wm_base" -> f.wm_base = id
+            else -> {}
         }
-        if interface == "xdg_wm_base" { f.wm_base = id }
         return
     }
     if object == f.compositor && opcode == 0 {
@@ -228,16 +234,19 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) {
         return
     }
     if object == f.surface {
-        if opcode == 1 { f.attached = fake_u32(body, 0) }
-        if opcode == 3 { f.callbacks.push(fake_u32(body, 0)) }
-        if opcode == 6 {
-            if !f.configured {
-                // The initial commit: the first configure, activated.
-                f.configured = true
-                fake_configure(^f, 200, 100, [Int]{4})
-                return
+        if opcode == {
+            1 -> f.attached = fake_u32(body, 0)
+            3 -> f.callbacks.push(fake_u32(body, 0))
+            6 -> {
+                if !f.configured {
+                    // The initial commit: the first configure, activated.
+                    f.configured = true
+                    fake_configure(^f, 200, 100, [Int]{4})
+                    return
+                }
+                fake_commit(^f)
             }
-            fake_commit(^f)
+            else -> {}
         }
     }
 }
@@ -316,7 +325,7 @@ fake_serve: fn(stream: ^^net.UnixStream) -[Net, Time]> Fake {
 // once: each side accepts its own connection, so the child owns its stream
 // from the start.
 fake_serve_two: fn(listener: net.UnixListener) -[Net, Time]> [Fake] {
-    first: task { fake_serve(net.unix_accept(listener) !! panic("accept: {err}")) }
+    first: #Task { fake_serve(net.unix_accept(listener) !! panic("accept: {err}")) }
     second: fake_serve(net.unix_accept(listener) !! panic("accept: {err}"))
     [Fake]{first.join() !! panic("compositor task failed"), second}
 }
@@ -397,9 +406,9 @@ run: fn() {
         print("listen failed: {err}")
         return
     }
-    server: task { fake_serve_two(listener)! }
-    states: task { states_window() }
-    plain: task { plain_window() }
+    server: #Task { fake_serve_two(listener)! }
+    states: #Task { states_window() }
+    plain: #Task { plain_window() }
     states_log: states.join() !! panic("the states window's task failed")
     plain_log: plain.join() !! panic("the plain window's task failed")
     fakes: server.join() !! panic("compositor task failed")

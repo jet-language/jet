@@ -8,13 +8,13 @@ use {
 
 run: fn() {
     args: process.args()
-    ^listener: net.tcp_listen("127.0.0.1:0") !! panic("bind observer")
+    listener: net.tcp_listen("127.0.0.1:0") !! panic("bind observer")
     port: net.socket_port(net.listener_local_socket_addr(listener) !! panic("address"))
     files.write(args[0], "{port}") !! panic("publish port")
-    deadline: time.instant() + time.duration_ms(750)
+    deadline: time.instant() + 120s
     ^reached: false
     loop {
-        if listener.accept(deadline: 0s) == {
+        if listener.accept(deadline: 5ms) == {
             .Ok(stream) -> {
                 net.tcp_close(stream) !! panic("drop observer connection")
                 reached = true
@@ -23,10 +23,10 @@ run: fn() {
             .Err(error) -> {
                 if error == {
                     .Timeout(_) -> {
-                        if time.instant() >= deadline { break }
-                        time.sleep(5ms)
+                        if files.exists(args[1]) { break }
+                        if time.instant() >= deadline { panic("corpus did not finish") }
                     }
-                    .InvalidInput(_) | .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionRefused(_) | .ConnectionReset(_) | .NotConnected(_) | .Closed(_) | .Canceled(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) | .DNS(_) -> break  // Original ANY other error => false.
+                    .InvalidInput(_) | .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionRefused(_) | .ConnectionReset(_) | .NotConnected(_) | .Closed(_) | .Canceled(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) | .DNS(_) -> panic("observer accept failed: {error}")
                 }
             }
         }

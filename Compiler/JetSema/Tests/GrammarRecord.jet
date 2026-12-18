@@ -4,122 +4,92 @@
 // computed expansions: a compile bound to that Core registers the module's
 // expanded items from the record (sema_core_expand_items) identically.
 use {
-    jet_sema.[
-        SEMA_CORE_EXPAND_KEY,
-        SemaBuildFacts,
-        SemaCoreBodies,
-        SemaCoreBodiesCache,
-        SemaCoreBody,
-        SemaDeriveCapture,
-        SemaForeignProviderInput,
-        SemaRegistrationForeignHandleFacts,
-        SemaRegistrationGraph,
-        SemaRegistrationHostHooks,
-        SemaRegistrationImportEdge,
-        SemaRegistrationModuleInput,
-        SemaSourceOrigin,
-        SemaSourceSegment,
-        SemaUnitConversion,
-        sema_core_bodies_bytes,
-        sema_core_bodies_problem,
-        sema_core_bodies_read,
-        sema_core_expand_capture,
-        sema_core_expand_items,
-        sema_core_module_bodies,
-        sema_expand_items_pack,
-        sema_has_error_since,
-        sema_marker_module_canonical_registry,
-        sema_marker_rules_validate_repeatability,
-        sema_registration_prepare_graph,
-    ]
-    jet_parser.[parse_source]
-    jet_driver.[jet_driver_canonical_effect_module, jet_driver_remap_parsed_program]
-    jet_foundation.[
-        CtValue,
-        Diagnostic,
-        InternerDelta,
-        NamedCtValue,
-        Span,
-        compiler_threads_single,
-        effect_vocabulary_module,
-        interner,
-        jet_target_machine_hosted,
-        module_intern,
-        module_table,
-        name_table_compilation,
-    ]
+    core_bodies: jet_sema.core_bodies
+    parser: jet_parser.shared
+    shared4: jet_driver.shared4
+    foundation: jet_foundation.common
+}
+use {
+    effect_vocabulary: jet_foundation.effect_vocabulary
+    expand_items: jet_sema.expand_items
+    items_mod: jet_sema.items
+    marker_modules: jet_sema.marker_modules
+    names: jet_foundation.names
+    shared3: jet_sema.shared3
+    target_machine: jet_foundation.target_machine
+    threads: jet_foundation.threads
 }
 
 // The module the fixture records, as a Core module.
-GRAMMAR_RECORD_MODULE: "<corelib>/grammar-record"
+MODULE: "<corelib>/grammar-record"
 
 // A module declaring an item-expanding binding `Pair`.
-GRAMMAR_RECORD_SOURCE: "Pair: Grammar{{\"\"\"\n    pair : key=WORD '=' value=WORD ;\n    WORD : [a-z]+ ;\n    \"\"\"}}\n"
+SOURCE: "Pair: Grammar{{\"\"\"\n    pair : key=WORD '=' value=WORD ;\n    WORD : [a-z]+ ;\n    \"\"\"}}\n"
 
 priv grammar_record_source: fn() -> String {
     "Pair: struct {{\n    key: String,\n    value: String,\n}}\n#Layout(U32)\nPairRule: enum {{\n    Pair = 0,\n}}\n#Layout(U32)\nPairToken: enum {{\n    Eof = 0,\n    Word = 1,\n    Equals = 2,\n}}\n"
 }
 
 // The packed `ExpandItems` result for GRAMMAR_RECORD_SOURCE's `Pair` binding.
-priv grammar_record_items: fn() -> [NamedCtValue] {
-    result_ct: CtValue.Struct{type_name: "ExpandItemsResult", fields: [NamedCtValue]{
-        NamedCtValue{name: "source", value: CtValue.Str{value: grammar_record_source()}},
-        NamedCtValue{name: "errors", value: CtValue.List{values: [CtValue]{}}},
+priv grammar_record_items: fn() -> [foundation.NamedCtValue] {
+    result_ct: foundation.CtValue.Struct{type_name: "ExpandItemsResult", fields: [foundation.NamedCtValue]{
+        foundation.NamedCtValue{name: "source", value: foundation.CtValue.Str{value: grammar_record_source()}},
+        foundation.NamedCtValue{name: "errors", value: foundation.CtValue.List{values: [foundation.CtValue]{}}},
     }}
-    packed: sema_expand_items_pack("core.grammar", "", result_ct, None) ?? panic("GrammarRecord: pack failed")
-    [NamedCtValue]{NamedCtValue{name: "Pair", value: packed}}
+    packed: expand_items.pack2("core.grammar", "", result_ct, None) ?? panic("GrammarRecord: pack failed")
+    [foundation.NamedCtValue]{foundation.NamedCtValue{name: "Pair", value: packed}}
 }
 
 // The bodies file of `bodies`, read back whole.
-priv grammar_record_file: fn(bodies: ^^[SemaCoreBody]) -> SemaCoreBodies {
-    bytes: sema_core_bodies_bytes(interner(), [InternerDelta]{}, ^^bodies, "grammar-record")
-    if sema_core_bodies_problem(bytes) == .Val(problem) {
+priv grammar_record_file: fn(bodies: ^^[shared3.CoreBody]) -> shared3.CoreBodies {
+    bytes: core_bodies.bytes2(foundation.interner(), [foundation.InternerDelta]{}, ^^bodies, "grammar-record")
+    if core_bodies.problem2(bytes) == .Val(problem) {
         panic("GrammarRecord: the bodies file does not read back: {problem}")
     }
-    sema_core_bodies_read(bytes) ?? panic("GrammarRecord: the bodies file has no header")
+    core_bodies.read3(bytes) ?? panic("GrammarRecord: the bodies file has no header")
 }
 
 // The host hooks lending a bodies file of `bodies`.
-priv grammar_record_hooks: fn(bodies: ^^[SemaCoreBody]) -> SemaRegistrationHostHooks {
-    SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable, core_bodies: Val(grammar_record_file(^^bodies))}
+priv grammar_record_hooks: fn(bodies: ^^[shared3.CoreBody]) -> shared3.RegistrationHostHooks {
+    shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable, core_bodies: Val(grammar_record_file(^^bodies))}
 }
 
 // The one record of `items`, keyed for GRAMMAR_RECORD_MODULE.
-priv grammar_record_body: fn(items: [NamedCtValue]) -> SemaCoreBody {
-    ^captures: [SemaDeriveCapture]{}
-    sema_core_expand_capture(items, ^captures)
+priv grammar_record_body: fn(items: [foundation.NamedCtValue]) -> shared3.CoreBody {
+    ^captures: [shared3.DeriveCapture]{}
+    shared3.core_expand_capture(items, ^captures)
     if captures.len() != 1 { panic("GrammarRecord: the items made {captures.len()} records") }
     capture: captures.pop() ?? panic("GrammarRecord: the items made no record")
-    SemaCoreBody{key: "{SEMA_CORE_EXPAND_KEY}{GRAMMAR_RECORD_MODULE}", bytes: capture.bytes.move(), symbols: [String]{}, decls: [String]{}, modules: [String]{}, strings: capture.strings.move()}
+    shared3.CoreBody{key: "{core_bodies.CORE_EXPAND_KEY}{MODULE}", bytes: capture.bytes.move(), symbols: [String]{}, decls: [String]{}, modules: [String]{}, strings: capture.strings.move()}
 }
 
 #Test("an expand record read back from a bodies file gives the items it was made from") {
     items: grammar_record_items()
-    hooks: grammar_record_hooks([SemaCoreBody]{grammar_record_body(items)})
-    ^cache: SemaCoreBodiesCache{}
-    ^table: module_table()
-    recorded: module_intern(^table, GRAMMAR_RECORD_MODULE)
-    read: sema_core_expand_items(hooks, ^cache, table, recorded) ?? panic("GrammarRecord: the module has no expanded items")
+    hooks: grammar_record_hooks([shared3.CoreBody]{grammar_record_body(items)})
+    ^cache: shared3.CoreBodiesCache{}
+    ^table: names.module_table()
+    recorded: names.module_intern(^table, MODULE)
+    read: core_bodies.core_expand_items(hooks, ^cache, table, recorded) ?? panic("GrammarRecord: the module has no expanded items")
     assert_eq("{read:Debug}", "{items:Debug}")
     assert(cache.read > 0)
     assert_eq(cache.unread.len(), 0)
 }
 
 #Test("a module without expanded items makes no expand record") {
-    ^captures: [SemaDeriveCapture]{}
-    sema_core_expand_capture([NamedCtValue]{}, ^captures)
+    ^captures: [shared3.DeriveCapture]{}
+    shared3.core_expand_capture([foundation.NamedCtValue]{}, ^captures)
     assert_eq(captures.len(), 0)
 }
 
 #Test("a module with no expand record reads no items") {
-    hooks: grammar_record_hooks([SemaCoreBody]{grammar_record_body(grammar_record_items())})
-    ^cache: SemaCoreBodiesCache{}
-    ^table: module_table()
-    other: module_intern(^table, "<corelib>/grammar-other")
-    assert(sema_core_expand_items(hooks, ^cache, table, other) == None)
-    empty_hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
-    ^empty_cache: SemaCoreBodiesCache{}
-    assert(sema_core_expand_items(empty_hooks, ^empty_cache, table, other) == None)
+    hooks: grammar_record_hooks([shared3.CoreBody]{grammar_record_body(grammar_record_items())})
+    ^cache: shared3.CoreBodiesCache{}
+    ^table: names.module_table()
+    other: names.module_intern(^table, "<corelib>/grammar-other")
+    assert(core_bodies.core_expand_items(hooks, ^cache, table, other) == None)
+    empty_hooks: shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable}
+    ^empty_cache: shared3.CoreBodiesCache{}
+    assert(core_bodies.core_expand_items(empty_hooks, ^empty_cache, table, other) == None)
     assert_eq(cache.unread.len(), 0)
 }
 
@@ -127,52 +97,48 @@ priv grammar_record_body: fn(items: [NamedCtValue]) -> SemaCoreBody {
 // no items, so the batch computes them, and the record is a census row
 // (CoreBodies.jet sema_core_bodies_unread).
 #Test("an expand record that does not read gives no items and is counted") {
-    key: "{SEMA_CORE_EXPAND_KEY}{GRAMMAR_RECORD_MODULE}"
-    hooks: grammar_record_hooks([SemaCoreBody]{SemaCoreBody{key: key, bytes: [U8]{1, 2, 3}, symbols: [String]{}, decls: [String]{}, modules: [String]{}, strings: [String]{}}})
-    ^cache: SemaCoreBodiesCache{}
-    ^table: module_table()
-    recorded: module_intern(^table, GRAMMAR_RECORD_MODULE)
-    assert(sema_core_expand_items(hooks, ^cache, table, recorded) == None)
+    key: "{core_bodies.CORE_EXPAND_KEY}{MODULE}"
+    hooks: grammar_record_hooks([shared3.CoreBody]{shared3.CoreBody{key: key, bytes: [U8]{1, 2, 3}, symbols: [String]{}, decls: [String]{}, modules: [String]{}, strings: [String]{}}})
+    ^cache: shared3.CoreBodiesCache{}
+    ^table: names.module_table()
+    recorded: names.module_intern(^table, MODULE)
+    assert(core_bodies.core_expand_items(hooks, ^cache, table, recorded) == None)
     assert_eq(cache.unread.len(), 1)
 }
 
 // The registration graph of GRAMMAR_RECORD_SOURCE as Core module
 // GRAMMAR_RECORD_MODULE, beside the canonical effect module, handed `items`:
 // recording each module's expanded items with `capture`.
-priv grammar_record_graph: fn(items: ^^[NamedCtValue], capture: Bool) -> SemaRegistrationGraph Err! {
-    parsed: parse_source(GRAMMAR_RECORD_SOURCE.bytes())
-    if sema_has_error_since(parsed.diagnostics, 0) {
+priv grammar_record_graph: fn(items: ^^[foundation.NamedCtValue], capture: Bool) -> shared3.RegistrationGraph Err! {
+    parsed: parser.parse_source(SOURCE.bytes())
+    if shared3.has_error_since(parsed.diagnostics, 0) {
         panic("GrammarRecord: the source does not parse: {parsed.diagnostics:Debug}")
     }
-    // The fixture's words join the compilation's names, as the loader merges
-    // each source's.
-    ^names: name_table_compilation()
-    program: jet_driver_remap_parsed_program(^names, parsed.names, parsed.program.move())
-    ^table: module_table()
-    main_id: module_intern(^table, GRAMMAR_RECORD_MODULE)
-    canonical: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("GrammarRecord: the canonical effect module declares no effects")
+    ^table: names.module_table()
+    main_id: names.module_intern(^table, MODULE)
+    canonical: shared4.canonical_effect_module2(effect_vocabulary.vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("GrammarRecord: the canonical effect module declares no effects")
     canonical_id: canonical.module_identity
-    facts: SemaBuildFacts{package_name: "grammar-record", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
-    segment: SemaSourceSegment{generated: Span{start: 0, end: GRAMMAR_RECORD_SOURCE.len()}, source_file: "main.jet", source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
-    input: SemaRegistrationModuleInput{package_identity: "core", module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: GRAMMAR_RECORD_SOURCE, expanded_items: items.move()}
-    sema_registration_prepare_graph([SemaRegistrationModuleInput]{input, canonical}, [SemaRegistrationImportEdge]{}, "core", main_id, canonical_id, ^^table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single(), capture_derives: capture, compilation_names: Val(names.move()))!
+    facts: shared3.BuildFacts{package_name: "grammar-record", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
+    segment: shared3.SourceSegment{generated: foundation.Span{start: 0, end: SOURCE.len()}, source_file: "main.jet", source_start: 0, line_starts: [Int]{0}, origin: shared3.SourceOrigin.Snapshot}
+    input: shared3.RegistrationModuleInput{package_identity: "core", module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [shared3.SourceSegment]{segment}, source_origin: shared3.SourceOrigin.Snapshot, program: parsed.program.move(), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: SOURCE, expanded_items: items.move()}
+    items_mod.registration_prepare_graph([shared3.RegistrationModuleInput]{input, canonical}, [shared3.RegistrationImportEdge]{}, "core", main_id, canonical_id, ^^table, [shared3.ForeignProviderInput]{}, target_machine.jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads.compiler_threads_single(), compilation_names: parsed.names.move(), capture_derives: capture)!
 }
 
 #Test("a Core module registered with its recorded expanded items registers as one handed them") {
     items: grammar_record_items()
     ^captured: grammar_record_graph(grammar_record_items(), true)!
-    ^bodies: [SemaCoreBody]{}
-    sema_core_module_bodies(^captured, ^bodies)
+    ^bodies: [shared3.CoreBody]{}
+    shared3.core_module_bodies(^captured, ^bodies)
     ^expand_records: 0
     loop body in bodies {
-        if body.key.starts_with(SEMA_CORE_EXPAND_KEY) { expand_records += 1 }
+        if body.key.starts_with(core_bodies.CORE_EXPAND_KEY) { expand_records += 1 }
     }
     assert_eq(expand_records, 1)
     hooks: grammar_record_hooks(^^bodies)
-    ^cache: SemaCoreBodiesCache{}
-    ^table: module_table()
-    recorded: module_intern(^table, GRAMMAR_RECORD_MODULE)
-    read: sema_core_expand_items(hooks, ^cache, table, recorded) ?? panic("GrammarRecord: the module's record reads no items")
+    ^cache: shared3.CoreBodiesCache{}
+    ^table: names.module_table()
+    recorded: names.module_intern(^table, MODULE)
+    read: core_bodies.core_expand_items(hooks, ^cache, table, recorded) ?? panic("GrammarRecord: the module's record reads no items")
     assert_eq("{read:Debug}", "{items:Debug}")
     loaded: grammar_record_graph(^^read, false)!
     handed: grammar_record_graph(^^items, false)!
@@ -198,17 +164,17 @@ priv grammar_record_graph: fn(items: ^^[NamedCtValue], capture: Bool) -> SemaReg
 
 #Test("generated Rule and Token #Layout enums sharing a span pass repeatability while one enum with two #Layout markers still fails E0999") {
     handed: grammar_record_graph(grammar_record_items(), false)!
-    registry: sema_marker_module_canonical_registry() ?? panic("no canonical marker registry")
-    ^grammar_diags: [Diagnostic]{}
+    registry: marker_modules.marker_module_canonical_registry() ?? panic("no canonical marker registry")
+    ^grammar_diags: [foundation.Diagnostic]{}
     loop row in handed.modules {
         if row.module_name == "main" {
-            sema_marker_rules_validate_repeatability(handed.interner.names, registry, row.program, ^grammar_diags)
+            shared3.validate_repeatability(handed.interner.names, registry, row.program, ^grammar_diags)
         }
     }
     assert_eq(grammar_diags.len(), 0)
-    repeated: parse_source("#Layout(U8)\n#Layout(U16)\nColor: enum {{ Red, Green }}\n".bytes())
-    ^repeated_diags: [Diagnostic]{}
-    sema_marker_rules_validate_repeatability(repeated.names, registry, repeated.program, ^repeated_diags)
+    repeated: parser.parse_source("#Layout(U8)\n#Layout(U16)\nColor: enum {{ Red, Green }}\n".bytes())
+    ^repeated_diags: [foundation.Diagnostic]{}
+    shared3.validate_repeatability(repeated.names, registry, repeated.program, ^repeated_diags)
     assert_eq(repeated_diags.len(), 1)
     assert_eq(repeated_diags[0].code, "E0999")
 }

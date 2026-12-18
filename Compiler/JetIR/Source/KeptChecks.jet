@@ -1,0 +1,324 @@
+// Shared kept-check classification and post-optimization check analysis,
+// used by both `jet explain checks` and `#Policy(checks: .Forbid)` so both
+// read the exact same kept-check classifier from optimized IR.
+use {
+    threads_mod: jet_foundation.threads
+    shared3_mod: jet_sema.shared3
+}
+use {
+    build_mod: "Build.jet"
+    entry_owned
+    foundation: jet_foundation.common
+    type_i_ds: jet_foundation.type_i_ds
+    types: jet_foundation.types
+}
+
+// What one IR instruction keeps: its `category` (`check`, `copy`, or
+// `allocation`), human `kind`, why the optimizer kept it, and a concise fix.
+KeptSite: struct {
+    category: String,
+    kind: String,
+    why: String,
+    fix: String,
+}
+
+// One kept run-time check in an optimized IR module, attributed to its
+// producer-backed source file and 1-based line (resolving inlined sites).
+KeptCheckRow: struct {
+    source_file: String,
+    line: Int,
+    kind: String,
+    why: String,
+    fix: String,
+    function: String,
+    inlined_from: String,
+}
+
+// Result of post-optimization kept-check analysis, handing every moved table
+// back to the caller untouched.
+Analysis: struct {
+    checks: [KeptCheckRow],
+    functions: [foundation.FnBody],
+    symbols: types.SymbolTable,
+    interner: foundation.Interner,
+    type_defs: [foundation.TTypeDef],
+    constant_defs: [foundation.TConstantDef],
+    foreign: [shared3_mod.ForeignFunction],
+}
+
+// Clone routine names that actually copy rather than share, keyed by symbol.
+kept_copies_table: fn(m: shared3.Module) -> [String:Bool] {
+    ^copies: [String:Bool]{}
+    loop row in m.types {
+        if row.clone.id != U32{0} && !shared3.clone_shares_name(m, row.clone) {
+            copies[shared3.name2(m, row.clone)] = true
+        }
+    }
+    copies
+}
+
+// The category, kind, reason and fix of what instruction `at` keeps, if it is
+// a run-time check, a copy or an allocation: a numeric operation whose slow
+// path can stop (`ir_op_can_stop`, except division by a non-zero constant,
+// which x86-64 selection emits no test for), a stop poll, a runtime stop
+// routine, a clone routine that copies, or a heap allocation.
+kept_site_kind: fn(m: shared3.Module, f: shared3.Function, at: Int, copies: [String:Bool]) -> KeptSite? {
+    op: f.op[at]
+    if op == {
+        .Div | .Rem | .FloorDiv | .Mod -> {
+            if !shared3.op_can_stop(m, f, at) { return None }
+            divisor: kept_site_constant(f, f.b[at]) ?? 0
+            if divisor != 0 { return None }
+            Val(KeptSite{
+                category: "check",
+                kind: "division check",
+                why: "the optimizer could not prove the divisor is non-zero",
+                fix: "guard the divisor with a non-zero check before dividing or divide by a non-zero constant",
+            })
+        }
+        .Shl | .Shr -> {
+            if !shared3.op_can_stop(m, f, at) { return None }
+            Val(KeptSite{
+                category: "check",
+                kind: "shift-count check",
+                why: "the optimizer could not prove the shift count stays within the operand's bit width",
+                fix: "bound or mask the shift count into range before shifting",
+            })
+        }
+        .Add | .Sub | .Mul | .Neg -> {
+            if !shared3.op_can_stop(m, f, at) { return None }
+            Val(KeptSite{
+                category: "check",
+                kind: "overflow check",
+                why: "the optimizer could not prove the arithmetic stays within the operand's numeric range",
+                fix: "constrain the operands before the operation or use a wrapping operation if wrap-around is intended",
+            })
+        }
+        .Call -> {
+            callee: f.a[at]
+            if callee < 0 || callee >= m.functions.len() { return None }
+            if shared3.stop_name2(m, m.functions[callee].key) {
+                return Val(KeptSite{
+                    category: "check",
+                    kind: "stop poll",
+                    why: "the function kept a cooperative stop poll across a loop or call",
+                    fix: "keep the scope free of cancellable calls or loops that require a stop poll",
+                })
+            }
+            kept_site_routine(f, at, shared3.name2(m, m.functions[callee].symbol), copies)
+        }
+        .CallRuntime -> kept_site_routine(f, at, m.names.texts[f.a[at]], copies)
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Convert | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> None
+    }
+}
+
+// What a call of routine `symbol` at instruction `at` keeps. A require stop
+// names its kind in its first argument: 0 and 1 a contract, 2 a panic or
+// failure stop, 4 a division by zero.
+kept_site_routine: fn(f: shared3.Function, at: Int, symbol: String, copies: [String:Bool]) -> KeptSite? {
+    if symbol == {
+        "jet_rt_list_bounds_stop" | "jet_rt_report_list_bounds" -> Val(KeptSite{
+            category: "check",
+            kind: "bounds check",
+            why: "the optimizer could not prove the index is within `0..<len`",
+            fix: "iterate over elements directly, guard with `if i >= 0 && i < xs.len()`, or use `.get(i)`",
+        })
+        "jet_rt_numeric_stop" -> Val(KeptSite{
+            category: "check",
+            kind: "numeric range check",
+            why: "the optimizer could not prove the numeric value fits in the target type's range",
+            fix: "prove the value's bounds before converting or use a fallible conversion",
+        })
+        "jet_rt_require_stop" -> {
+            stop_kind: if f.c[at] > 0 { kept_site_constant(f, f.args[f.b[at]]) ?? -1 } else { -1 }
+            if stop_kind == {
+                0 | 1 -> Val(KeptSite{
+                    category: "check",
+                    kind: "contract check",
+                    why: "the optimizer could not prove the contract condition holds",
+                    fix: "establish the contract condition in the caller or simplify it so the optimizer can fold it",
+                })
+                2 -> Val(KeptSite{
+                    category: "check",
+                    kind: "panic or failure stop",
+                    why: "this path can reach a run-time panic or failure stop",
+                    fix: "eliminate the failing path or return a typed `Result` or `Option` instead",
+                })
+                4 -> Val(KeptSite{
+                    category: "check",
+                    kind: "division-by-zero check",
+                    why: "the optimizer could not prove the divisor is non-zero",
+                    fix: "guard the divisor with a non-zero check before dividing or divide by a non-zero constant",
+                })
+                else -> Val(KeptSite{
+                    category: "check",
+                    kind: "stop check",
+                    why: "the optimizer kept a run-time stop check at this site",
+                    fix: "prove the guarded condition before this operation",
+                })
+            }
+        }
+        "jet_rt_alloc_value_grow" -> Val(KeptSite{category: "allocation", kind: "reallocation", why: "", fix: ""})
+        "jet_rt_alloc" | "jet_rt_alloc_8" | "jet_rt_alloc_value" -> Val(KeptSite{category: "allocation", kind: "allocation", why: "", fix: ""})
+        else -> {
+            if copies.has_key(symbol) {
+                return Val(KeptSite{category: "copy", kind: "copy through `{symbol}`", why: "", fix: ""})
+            }
+            None
+        }
+    }
+}
+
+// The value of `slot` when one Const instruction alone sets it.
+kept_site_constant: fn(f: shared3.Function, slot: Int) -> Int? {
+    if slot < 0 { return None }
+    ^value: Int?{None}
+    ^sets: 0
+    loop at in 0..<f.op.len() {
+        if f.dst[at] != slot { skip }
+        sets += 1
+        if sets > 1 || f.op[at] != .Const { return None }
+        value = Val(f.a[at])
+    }
+    value
+}
+
+// Every kept run-time check (`category == "check"`) in optimized IR module `m`,
+// deduplicated by `(source_file, line, kind)`.
+kept_check_rows: fn(m: shared3.Module) -> [KeptCheckRow] {
+    copies: kept_copies_table(m)
+    ^rows: [KeptCheckRow]{}
+    ^seen: [String:Bool]{}
+    loop f in m.functions {
+        fn_name: shared3.name2(m, f.name)
+        loop at in 0..<f.op.len() {
+            code_line: f.code_line[at]
+            at_line: shared3.code_line_source(code_line)
+            if at_line <= 0 { skip }
+            kept: kept_site_kind(m, f, at, copies) ?? skip
+            if kept.category != "check" { skip }
+            ^origin: f.source_file
+            ^inlined_from: ""
+            site: shared3.code_line_site(code_line)
+            if site > 0 {
+                callee: f.inline_sites[(site - 1) * shared3.INLINE_SITE_WORDS]
+                if callee >= 0 && callee < m.functions.len() {
+                    origin = m.functions[callee].source_file
+                    inlined_from = shared3.name2(m, m.functions[callee].name)
+                }
+            }
+            source_file: shared3.name2(m, origin)
+            if source_file == "" { skip }
+            key: "{source_file}\n{at_line}\n{kept.kind}"
+            if seen.has_key(key) { skip }
+            seen[key] = true
+            owner: if inlined_from != "" { "{inlined_from}" } else { "{fn_name}" }
+            rows.push(KeptCheckRow{
+                source_file: source_file,
+                line: at_line,
+                kind: kept.kind.move(),
+                why: kept.why.move(),
+                fix: kept.fix.move(),
+                function: owner,
+                inlined_from: inlined_from,
+            })
+        }
+    }
+    rows
+}
+
+// Lowers every non-generic function in `root_modules` (and `entry_key` if
+// present), optimizes at O2, classifies every kept run-time check via
+// `ir_kept_check_rows`, and returns all moved tables untouched to the caller.
+analyze: fn(
+    functions: ^^[foundation.FnBody],
+    decls: types.DeclTable,
+    symbols: ^^types.SymbolTable,
+    interner: ^^foundation.Interner,
+    type_defs: ^^[foundation.TTypeDef],
+    impl_defs: [foundation.TImplDef],
+    sources: ^^shared3.SourceTexts,
+    constant_defs: ^^[foundation.TConstantDef],
+    foreign: ^^[shared3_mod.ForeignFunction],
+    root_modules: ^^[U32:Bool],
+    entry_key: String?,
+    threads: threads_mod.CompilerThreads,
+) -> Analysis {
+    owned_interner: interner.move()
+    interner_start: foundation.interner_marks(owned_interner)
+    owned_types: type_defs.move()
+    orig_type_count: owned_types.len()
+    owned_constants: constant_defs.move()
+    orig_const_count: owned_constants.len()
+    ^p: shared3.program_new(functions, decls, symbols, ^^owned_interner, ^^owned_types, impl_defs, sources, ^^owned_constants, threads)
+    p.checks = shared3.Checks{modules: root_modules.move(), backtrace: build_mod.Backtrace.Full, keep: true}
+    p.zone_table = true
+    p.user_values = true
+    shared3.foreign_index(^p, foreign, decls)
+    ^has_entry: false
+    ^entry_row: -1
+    if entry_key == .Val(ek) && ek != "" {
+        if shared3.function_row2(p, ek) == .Val(found) {
+            entry_row = found
+            p.entry = found
+            has_entry = true
+        }
+    }
+    ^roots: [Int]{}
+    if has_entry { roots.push(entry_row) } else { p.stop_points = false }
+    loop row in 0..<p.functions.len() {
+        if row == entry_row { skip }
+        if p.checks.modules.get(p.functions[row].module_identity.id) == None { skip }
+        if p.functions[row].generic_params.len() > 0 || shared3.owner_binders(p, p.functions[row]).len() > 0 || shared3.intrinsic_of(p, p.functions[row].key) != None {
+            skip
+        }
+        roots.push(row)
+    }
+    if roots.len() == 0 {
+        restored_types: kept_truncate_types(p.types.move(), orig_type_count)
+        restored_constants: kept_truncate_constants(p.constant_defs.move(), orig_const_count)
+        ^restored_interner: p.interner.move()
+        foundation.interner_truncate(^restored_interner, interner_start)
+        return Analysis{
+            checks: [KeptCheckRow]{},
+            functions: p.functions.move(),
+            symbols: p.symbols.move(),
+            interner: restored_interner.move(),
+            type_defs: restored_types.move(),
+            constant_defs: restored_constants.move(),
+            foreign: p.foreign_rows.move(),
+        }
+    }
+    root_jobs: build_mod.root_jobs2(p, roots)
+    ^waves: shared3.kept2(p, ^^root_jobs, has_entry, threads, None, release_program: false)
+    if has_entry { ^_: entry_owned.entry_own(^waves.result.program) }
+    ^_: shared3.optimize_module(^waves.result.program, shared3.options2(2), threads)
+    checks: kept_check_rows(waves.result.program)
+    ^restored_interner: waves.result.program.interner.pop() ?? type_i_ds.interner_empty()
+    foundation.interner_truncate(^restored_interner, interner_start)
+    restored_types: kept_truncate_types(waves.program.types.move(), orig_type_count)
+    restored_constants: kept_truncate_constants(waves.program.constant_defs.move(), orig_const_count)
+    Analysis{
+        checks: checks,
+        functions: waves.program.functions.move(),
+        symbols: waves.program.symbols.move(),
+        interner: restored_interner.move(),
+        type_defs: restored_types.move(),
+        constant_defs: restored_constants.move(),
+        foreign: waves.program.foreign_rows.move(),
+    }
+}
+
+kept_truncate_types: fn(items: ^^[foundation.TTypeDef], count: Int) -> [foundation.TTypeDef] {
+    ^out: items.move()
+    loop out.len() > count { ^_: out.pop() }
+    out
+}
+
+kept_truncate_constants: fn(items: ^^[foundation.TConstantDef], count: Int) -> [foundation.TConstantDef] {
+    ^out: items.move()
+    loop out.len() > count { ^_: out.pop() }
+    out
+}
+
+shared3: module {}

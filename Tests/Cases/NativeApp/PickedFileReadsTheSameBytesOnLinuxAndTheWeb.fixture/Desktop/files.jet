@@ -8,6 +8,10 @@ use {
     logic
     ui: core.ui
 }
+use {
+    crew_mod: logic.crew
+    model: logic.model
+}
 
 #Codable
 ImportRow: struct {
@@ -19,7 +23,7 @@ ImportRow: struct {
 ImportError: enum {
     Unreadable(String),
     BadRows,
-    Board(logic.TaskError),
+    Board(model.TaskError),
 }
 
 // The notice an import that failed shows, in words for the person.
@@ -36,13 +40,13 @@ import_notice: fn(error: ImportError) -> app.Notice {
 // Asks the person for a CSV file and adds its rows to `project` as tasks;
 // how many, 0 when they picked none. The dialog gives an app.PickedFile,
 // never a path.
-import_tasks: fn(crew: app.Remote<logic.Crew>, project: String) -[Env, FS.Read, Net, Time, Rand, State]> Int ImportError! {
+import_tasks: fn(crew: app.Remote<crew_mod.Crew>, project: String) -[Env, FS.Read, Net, Time, Rand, State]> Int ImportError! {
     file: app.open_file(types: [app.FileType]{app.FileType.CSV}) ?? return Ok(0)
     import_file(crew, project, file)!
 }
 
 // Adds the rows of the CSV file `file` to `project` as tasks.
-import_file: fn(crew: app.Remote<logic.Crew>, project: String, file: app.PickedFile) -[FS.Read, Net, Time, Rand, Env.Read, State]> Int ImportError! {
+import_file: fn(crew: app.Remote<crew_mod.Crew>, project: String, file: app.PickedFile) -[FS.Read, Net, Time, Rand, Env.Read, State]> Int ImportError! {
     text: file.text() !! return Err(ImportError.Unreadable(file.name.copy()))
     import_text(crew, project, text)!
 }
@@ -50,7 +54,7 @@ import_file: fn(crew: app.Remote<logic.Crew>, project: String, file: app.PickedF
 // The board, taking the CSV files the person drops on it from the file
 // manager: the rows of each become tasks, in order. A file that fails
 // stops there and shows its notice by the board.
-drop_csv: fn(crew: app.Remote<logic.Crew>, project: String, board: ui.UINode) -> ui.UINode {
+drop_csv: fn(crew: app.Remote<crew_mod.Crew>, project: String, board: ui.UINode) -> ui.UINode {
     app.drop_files(
         board,
         types: [app.FileType]{app.FileType.CSV},
@@ -64,13 +68,13 @@ drop_csv: fn(crew: app.Remote<logic.Crew>, project: String, board: ui.UINode) ->
 
 // Adds the rows of the CSV text `text`, with title and notes columns, to
 // `project` as tasks.
-import_text: fn(crew: app.Remote<logic.Crew>, project: String, text: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> Int ImportError! {
+import_text: fn(crew: app.Remote<crew_mod.Crew>, project: String, text: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> Int ImportError! {
     rows: csv.decode<ImportRow>(text) !! return Err(ImportError.BadRows)
-    ^drafts: [logic.TaskDraft]{}
+    ^drafts: [model.TaskDraft]{}
     loop row in rows {
-        drafts.push(logic.TaskDraft{title: unescape(row.title), notes: unescape(row.notes)})
+        drafts.push(model.TaskDraft{title: unescape(row.title), notes: unescape(row.notes)})
     }
-    if crew.import_tasks(project, logic.TaskBatch{tasks: drafts}) == {
+    if crew.import_tasks(project, model.TaskBatch{tasks: drafts}) == {
         .Ok(added) -> Ok(added)
         .Err(failure) -> Err(ImportError.Board(failure))
     }

@@ -741,9 +741,10 @@ the spawning stack, and fills it as it runs: its kernel id, the function
 it runs, its stack's bytes, its time alive and, as it ends, its CPU time;
 a thread still running at the exit has its CPU time read then, from its
 own CPU-time clock. The main thread's row has its stack limit. Every system
-call the runtime makes for the program through its syscall gate
-(HostProcess.jet `host_syscall`), and every unbuffered line's `writev`, is
-counted in a row keyed by its number and its calling stack, with its time.
+call the runtime makes for the program through its counted syscall
+wrappers (HostSyscalls.jet `host_sys_<name>`), and every unbuffered line's
+`writev`, is counted in a row keyed by its number and its calling stack,
+with its time.
 Not counted: the calls of perf and Observe themselves, of `jet test`'s read
 recorder, of code only a signal handler runs and of a fatal report; the
 memory family (`mmap`, `mprotect`, `munmap`, `mremap`, `madvise`), which
@@ -922,11 +923,14 @@ function it is inlined into, the line of the call and the function whose
 code holds it, each null for a function, and its `instructions`, their
 `address`, `offset`, `function`, `line`, `bytes`, `text`, `samples` and
 `events`), and `--html` one
-self-contained page of the listing. `jet perf view` of a trace that keeps
-the section prints `instructions functions=12 kept=12 cut=0
-code_bytes=34567`, then that `--instructions` lists them, and `jet perf
-compare` leaves the section out, since a build's code differs with its
-build.
+self-contained page of the listing. `jet perf view` of a trace that keeps the section prints `instructions
+functions=12 kept=12 cut=0 code_bytes=34567`, then that `--instructions`
+lists them (`--instructions-in <name|file:line>` for any function or line),
+and `jet perf view --frames all` lists each sampled non-Jet/native function
+(`file` `""`) under `generated-frames:` with its CPU-time sample count and
+share of the run's samples (or `generated-frames: none retained in .jettrace`
+when none were sampled). `jet perf compare` leaves the `instructions` section
+out, since a build's code differs with its build.
 
 `--instructions` of a trace without the section (a browser trace, a trace
 of a run that sampled no Jet or `.symtab` function, a pprof or OTLP export),
@@ -941,13 +945,16 @@ example.
 folder of them: every `.jettrace` directly in the folder, in name order,
 is one capture of that side (`jet perf run main.jet --out base/1.jettrace`
 creates the folder). An empty folder is refused. Every capture must share
-the first base capture's toolchain digest and hardware fingerprint unless
-`--override-identity`, and each side's captures must have run one source
-(the same path and digest for every source file); either refusal is E2104
-naming the capture. The `Captures:` line lists each side's captures. The
-wall, CPU and allocation deltas and the budget line set the sides' means
-against each other; the receipt and heap deltas set the first capture of
-each side against each other.
+the first base capture's hardware fingerprint, and each side's captures must
+share one toolchain digest and have run one source (the same path and digest
+for every source file); `base` and `head` may come from different toolchains
+on the same hardware without `--override-identity` (printed on a `Toolchains:`
+header line and under `toolchains` in `--json`). Refusals for mismatched
+hardware, mixed toolchains within a side (unless `--override-identity`), or
+mixed sources within a side are E2104 naming the capture. The `Captures:`
+line lists each side's captures. The wall, CPU and allocation deltas and the
+budget line set the sides' means against each other; the receipt and heap
+deltas set the first capture of each side against each other.
 
 Compare then prints a function table and a line table of CPU-time
 samples, the most samples first, each row the base side's mean, the head
@@ -1509,9 +1516,11 @@ metadata, but never payload bytes or error text.
 The canonical panel catalog has these IDs: `Build`, `Routes`, `Queries`,
 `Mutations`, `Forms`, `Table`, `Store`, `Traces`, `Cost`, `Gates`, `Structure`,
 `Tests`, `Jobs`, `UiTree`, `Database`, `Topology`, `Game`, `World`, and
-`Profiler`. A checked capability can make a panel available, unavailable with
-a reason, or omitted from a host projection; unavailable is never a silent
-no-op.
+`Profiler`. A checked devtools grant can make a panel available, unavailable
+with a reason, or omitted from a host projection; unavailable is never a silent
+no-op. A panel the session holds no grant for is unavailable with the reason
+`missing-authority`, and the release projection lists each panel's grants
+under `authority`.
 
 | Host | Entry point | Shared behavior |
 |---|---|---|

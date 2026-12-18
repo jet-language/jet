@@ -1,5 +1,9 @@
 // The build session that declares the graph (see Model.jet for its surface).
 use random: core.crypto.random
+use {
+    model
+    validation
+}
 
 // Every context gets a process-unique id so a handle from another context is
 // refused. The Jetpack unit has no process-global counter; a 48-bit
@@ -13,62 +17,62 @@ build_next_context_id: fn() -[Rand]> Int {
 
 HermeticBuildContext: struct {
     context: Int,
-    targets: [HermeticBuildTarget],
-    actions: [HermeticBuildAction],
-    toolchains: [HermeticBuildToolchain],
-    signing_identities: [HermeticBuildSigningIdentity],
-    probes: [HermeticBuildProbe],
+    targets: [model.HermeticBuildTarget],
+    actions: [model.HermeticBuildAction],
+    toolchains: [model.HermeticBuildToolchain],
+    signing_identities: [model.HermeticBuildSigningIdentity],
+    probes: [model.HermeticBuildProbe],
     target_names: [String],
     action_names: [String],
     toolchain_names: [String],
     signing_identity_names: [String],
     probe_names: [String],
-    default_toolchain: ToolchainHandle,
+    default_toolchain: model.ToolchainHandle,
 
     new: fn() -[Rand, State]> HermeticBuildContext {
         context: build_next_context_id()
-        host: HermeticBuildToolchain{
+        host: model.HermeticBuildToolchain{
             id: 0,
             name: "host",
-            role: ToolchainRole.Host,
+            role: model.ToolchainRole.Host,
             host_triple: "host",
             target_triple: "host",
             sdk: None,
             linker: None,
             sysroot: None,
             tools: [String:String]{},
-            resolution: ToolchainResolution.Ambient,
-            mounts: [BuildMount]{},
-            provenance: BuildProvenance.inferred_host(),
+            resolution: model.ToolchainResolution.Ambient,
+            mounts: [model.BuildMount]{},
+            provenance: model.BuildProvenance.inferred_host(),
         }
         HermeticBuildContext{
             context: context,
-            targets: [HermeticBuildTarget]{},
-            actions: [HermeticBuildAction]{},
-            toolchains: [HermeticBuildToolchain]{host},
-            signing_identities: [HermeticBuildSigningIdentity]{},
-            probes: [HermeticBuildProbe]{},
+            targets: [model.HermeticBuildTarget]{},
+            actions: [model.HermeticBuildAction]{},
+            toolchains: [model.HermeticBuildToolchain]{host},
+            signing_identities: [model.HermeticBuildSigningIdentity]{},
+            probes: [model.HermeticBuildProbe]{},
             target_names: [String]{},
             action_names: [String]{},
             toolchain_names: [String]{"host"},
             signing_identity_names: [String]{},
             probe_names: [String]{},
-            default_toolchain: ToolchainHandle{id: 0, context: context},
+            default_toolchain: model.ToolchainHandle{id: 0, context: context},
         }
     }
 
-    default_host_toolchain: fn(self) -> ToolchainHandle { self.default_toolchain }
+    default_host_toolchain: fn(self) -> model.ToolchainHandle { self.default_toolchain }
 
-    toolchain: fn(^self, name: String, spec: ToolchainSpec) -> ToolchainHandle HermeticBuildError! {
-        checked: build_check_name(name, .Toolchain)!
+    toolchain: fn(^self, name: String, spec: model.ToolchainSpec) -> model.ToolchainHandle model.HermeticBuildError! {
+        checked: validation.build_check_name(name, .Toolchain)!
         if self.toolchain_names.contains(checked) {
-            return Err(HermeticBuildError.DuplicateToolchainName(checked))
+            return Err(model.HermeticBuildError.DuplicateToolchainName(checked))
         }
-        build_validate_toolchain(checked, spec)!
+        validation.build_validate_toolchain(checked, spec)!
         self.toolchain_names.push(checked.copy())
         id: self.toolchains.len()
         self.toolchains.push(
-            HermeticBuildToolchain{
+            model.HermeticBuildToolchain{
                 id: id,
                 name: checked,
                 role: spec.role,
@@ -83,97 +87,97 @@ HermeticBuildContext: struct {
                 provenance: spec.provenance.copy(),
             },
         )
-        Ok(ToolchainHandle{id: id, context: self.context})
+        Ok(model.ToolchainHandle{id: id, context: self.context})
     }
 
-    signing_identity: fn(^self, name: String, spec: SigningIdentitySpec) -> SigningIdentityHandle HermeticBuildError! {
-        checked: build_check_name(name, .SigningIdentity)!
+    signing_identity: fn(^self, name: String, spec: model.SigningIdentitySpec) -> model.SigningIdentityHandle model.HermeticBuildError! {
+        checked: validation.build_check_name(name, .SigningIdentity)!
         if self.signing_identity_names.contains(checked) {
-            return Err(HermeticBuildError.DuplicateSigningIdentityName(checked))
+            return Err(model.HermeticBuildError.DuplicateSigningIdentityName(checked))
         }
-        build_validate_identity(checked, spec.label, spec.provenance)!
+        validation.build_validate_identity(checked, spec.label, spec.provenance)!
         self.signing_identity_names.push(checked.copy())
         id: self.signing_identities.len()
-        self.signing_identities.push(HermeticBuildSigningIdentity{id: id, name: checked, label: spec.label.copy(), provenance: spec.provenance.copy()})
-        Ok(SigningIdentityHandle{id: id, context: self.context})
+        self.signing_identities.push(model.HermeticBuildSigningIdentity{id: id, name: checked, label: spec.label.copy(), provenance: spec.provenance.copy()})
+        Ok(model.SigningIdentityHandle{id: id, context: self.context})
     }
 
-    probe: fn(^self, name: String, spec: ProbeSpec) -> ProbeHandle HermeticBuildError! {
-        checked: build_check_name(name, .Probe)!
+    probe: fn(^self, name: String, spec: model.ProbeSpec) -> model.ProbeHandle model.HermeticBuildError! {
+        checked: validation.build_check_name(name, .Probe)!
         if self.probe_names.contains(checked) {
-            return Err(HermeticBuildError.DuplicateProbeName(checked))
+            return Err(model.HermeticBuildError.DuplicateProbeName(checked))
         }
         toolchain: spec.toolchain.copy() ?? self.default_toolchain
         self.check_toolchain_ref(toolchain)!
-        build_validate_probe(checked, spec)!
+        validation.build_validate_probe(checked, spec)!
         self.probe_names.push(checked.copy())
         id: self.probes.len()
-        self.probes.push(HermeticBuildProbe{id: id, name: checked, kind: spec.kind.copy(), reproducibility: spec.reproducibility, provenance: spec.provenance.copy(), toolchain: toolchain})
-        Ok(ProbeHandle{id: id, context: self.context})
+        self.probes.push(model.HermeticBuildProbe{id: id, name: checked, kind: spec.kind.copy(), reproducibility: spec.reproducibility, provenance: spec.provenance.copy(), toolchain: toolchain})
+        Ok(model.ProbeHandle{id: id, context: self.context})
     }
 
-    find_program: fn(^self, name: String, program: String) -> ProbeHandle HermeticBuildError! {
-        self.probe(name, ProbeSpec.find_program(program))!
+    find_program: fn(^self, name: String, program: String) -> model.ProbeHandle model.HermeticBuildError! {
+        self.probe(name, model.ProbeSpec.find_program(program))!
     }
 
-    pkg_config: fn(^self, name: String, package: String) -> ProbeHandle HermeticBuildError! {
-        self.probe(name, ProbeSpec.pkg_config(package))!
+    pkg_config: fn(^self, name: String, package: String) -> model.ProbeHandle model.HermeticBuildError! {
+        self.probe(name, model.ProbeSpec.pkg_config(package))!
     }
 
-    header_check: fn(^self, name: String, header: String) -> ProbeHandle HermeticBuildError! {
-        self.probe(name, ProbeSpec.header_check(header))!
+    header_check: fn(^self, name: String, header: String) -> model.ProbeHandle model.HermeticBuildError! {
+        self.probe(name, model.ProbeSpec.header_check(header))!
     }
 
-    compile_check: fn(^self, name: String, check_name: String, includes: [String], code: String) -> ProbeHandle HermeticBuildError! {
-        self.probe(name, ProbeSpec.compile_check(check_name, includes, code))!
+    compile_check: fn(^self, name: String, check_name: String, includes: [String], code: String) -> model.ProbeHandle model.HermeticBuildError! {
+        self.probe(name, model.ProbeSpec.compile_check(check_name, includes, code))!
     }
 
-    add_executable: fn(^self, name: String, spec: TargetSpec) -> TargetRef HermeticBuildError! {
+    add_executable: fn(^self, name: String, spec: model.TargetSpec) -> model.TargetRef model.HermeticBuildError! {
         self.push_target(name, .Executable, spec)!
     }
 
-    add_library: fn(^self, name: String, spec: TargetSpec) -> TargetRef HermeticBuildError! {
+    add_library: fn(^self, name: String, spec: model.TargetSpec) -> model.TargetRef model.HermeticBuildError! {
         self.push_target(name, .Library, spec)!
     }
 
-    add_test: fn(^self, name: String, spec: TargetSpec) -> TargetRef HermeticBuildError! {
+    add_test: fn(^self, name: String, spec: model.TargetSpec) -> model.TargetRef model.HermeticBuildError! {
         self.push_target(name, .Test, spec)!
     }
 
-    add_asset_bundle: fn(^self, name: String, spec: TargetSpec) -> TargetRef HermeticBuildError! {
+    add_asset_bundle: fn(^self, name: String, spec: model.TargetSpec) -> model.TargetRef model.HermeticBuildError! {
         self.push_target(name, .AssetBundle, spec)!
     }
 
-    add_doc: fn(^self, name: String, spec: TargetSpec) -> TargetRef HermeticBuildError! {
+    add_doc: fn(^self, name: String, spec: model.TargetSpec) -> model.TargetRef model.HermeticBuildError! {
         self.push_target(name, .Doc, spec)!
     }
 
-    add_install: fn(^self, name: String, spec: TargetSpec) -> TargetRef HermeticBuildError! {
+    add_install: fn(^self, name: String, spec: model.TargetSpec) -> model.TargetRef model.HermeticBuildError! {
         self.push_target(name, .Install, spec)!
     }
 
-    add_package: fn(^self, name: String, spec: TargetSpec) -> TargetRef HermeticBuildError! {
+    add_package: fn(^self, name: String, spec: model.TargetSpec) -> model.TargetRef model.HermeticBuildError! {
         self.push_target(name, .Package, spec)!
     }
 
-    add_publish: fn(^self, name: String, spec: TargetSpec) -> TargetRef HermeticBuildError! {
+    add_publish: fn(^self, name: String, spec: model.TargetSpec) -> model.TargetRef model.HermeticBuildError! {
         self.push_target(name, .Publish, spec)!
     }
 
-    action: fn(^self, name: String, spec: ActionSpec) -> HermeticActionHandle HermeticBuildError! {
-        if self.actions.len() >= BUILD_MAX_ACTIONS {
-            return Err(HermeticBuildError.PackagedPlugin("action graph exceeds {BUILD_MAX_ACTIONS} actions"))
+    action: fn(^self, name: String, spec: model.ActionSpec) -> model.HermeticActionHandle model.HermeticBuildError! {
+        if self.actions.len() >= model.BUILD_MAX_ACTIONS {
+            return Err(model.HermeticBuildError.PackagedPlugin("action graph exceeds {model.BUILD_MAX_ACTIONS} actions"))
         }
-        checked: build_check_name(name, .Action)!
+        checked: validation.build_check_name(name, .Action)!
         if self.action_names.contains(checked) {
-            return Err(HermeticBuildError.DuplicateActionName(checked))
+            return Err(model.HermeticBuildError.DuplicateActionName(checked))
         }
         self.validate_action_spec(checked, spec)!
         self.action_names.push(checked.copy())
         toolchain: spec.toolchain.copy() ?? self.default_toolchain
         id: self.actions.len()
         self.actions.push(
-            HermeticBuildAction{
+            model.HermeticBuildAction{
                 id: id,
                 name: checked,
                 inputs: spec.inputs.copy(),
@@ -196,27 +200,27 @@ HermeticBuildContext: struct {
                 timeout_ms: spec.timeout_ms.copy(),
             },
         )
-        Ok(HermeticActionHandle{id: id, context: self.context})
+        Ok(model.HermeticActionHandle{id: id, context: self.context})
     }
 
-    plan: fn(self) -> HermeticBuildPlan HermeticBuildError! { self.snapshot(None)! }
+    plan: fn(self) -> common.HermeticBuildPlan model.HermeticBuildError! { self.snapshot(None)! }
 
-    plan_with_default: fn(self, default: TargetRef) -> HermeticBuildPlan HermeticBuildError! {
+    plan_with_default: fn(self, default: model.TargetRef) -> common.HermeticBuildPlan model.HermeticBuildError! {
         self.check_target_ref(default)!
         self.snapshot(Val(default))!
     }
 
-    push_target: fn(^self, name: String, kind: TargetKind, spec: TargetSpec) -> TargetRef HermeticBuildError! {
-        checked: build_check_name(name, .Target)!
+    push_target: fn(^self, name: String, kind: model.TargetKind, spec: model.TargetSpec) -> model.TargetRef model.HermeticBuildError! {
+        checked: validation.build_check_name(name, .Target)!
         if self.target_names.contains(checked) {
-            return Err(HermeticBuildError.DuplicateTargetName(checked))
+            return Err(model.HermeticBuildError.DuplicateTargetName(checked))
         }
         self.validate_target_spec(spec)!
         self.target_names.push(checked.copy())
         toolchain: spec.toolchain.copy() ?? self.default_toolchain
         id: self.targets.len()
         self.targets.push(
-            HermeticBuildTarget{
+            model.HermeticBuildTarget{
                 id: id,
                 name: checked,
                 kind: kind,
@@ -231,17 +235,17 @@ HermeticBuildContext: struct {
                 metadata: spec.metadata.copy(),
             },
         )
-        Ok(TargetRef{id: id, context: self.context})
+        Ok(model.TargetRef{id: id, context: self.context})
     }
 
-    snapshot: fn(self, default: TargetRef?) -> HermeticBuildPlan HermeticBuildError! {
-        if self.actions.len() > BUILD_MAX_ACTIONS {
-            return Err(HermeticBuildError.PackagedPlugin("action graph exceeds {BUILD_MAX_ACTIONS} actions"))
+    snapshot: fn(self, default: model.TargetRef?) -> common.HermeticBuildPlan model.HermeticBuildError! {
+        if self.actions.len() > model.BUILD_MAX_ACTIONS {
+            return Err(model.HermeticBuildError.PackagedPlugin("action graph exceeds {model.BUILD_MAX_ACTIONS} actions"))
         }
         loop target in self.targets { self.validate_refs(target.deps, target.actions)! }
-        build_validate_action_output_owners(self.actions)!
+        validation.build_validate_action_output_owners(self.actions)!
         Ok(
-            HermeticBuildPlan{
+            common.HermeticBuildPlan{
                 context: self.context,
                 targets: self.targets.copy(),
                 actions: self.actions.copy(),
@@ -253,18 +257,18 @@ HermeticBuildContext: struct {
         )
     }
 
-    validate_target_spec: fn(self, spec: TargetSpec) HermeticBuildError! {
-        build_validate_paths(spec.sources)!
-        build_validate_paths(spec.inputs)!
-        build_validate_paths(spec.outputs)!
+    validate_target_spec: fn(self, spec: model.TargetSpec) model.HermeticBuildError! {
+        validation.build_validate_paths(spec.sources)!
+        validation.build_validate_paths(spec.inputs)!
+        validation.build_validate_paths(spec.outputs)!
         self.validate_refs(spec.deps, spec.actions)!
         loop probe in spec.probes { self.check_probe_ref(probe)! }
         if spec.toolchain == .Val(toolchain) { self.check_toolchain_ref(toolchain)! }
         if spec.signing_identity == .Val(identity) { self.check_signing_identity_ref(identity)! }
     }
 
-    validate_action_spec: fn(self, name: String, spec: ActionSpec) HermeticBuildError! {
-        build_validate_action(name, spec)!
+    validate_action_spec: fn(self, name: String, spec: model.ActionSpec) model.HermeticBuildError! {
+        validation.build_validate_action(name, spec)!
         if spec.toolchain == .Val(toolchain) { self.check_toolchain_ref(toolchain)! }
         loop probe in spec.probes { self.check_probe_ref(probe)! }
         // A found folder's probe is a find_folder probe the action uses.
@@ -280,7 +284,7 @@ HermeticBuildContext: struct {
                 .FindFolder(_) -> true
                 .FindProgram(_) | .PkgConfig(_, _) | .HeaderCheck(_) | .CompileCheck(_, _, _) -> false
             }
-            if !used || !finds_folder { return Err(HermeticBuildError.UnknownProbe(probe.id)) }
+            if !used || !finds_folder { return Err(model.HermeticBuildError.UnknownProbe(probe.id)) }
         }
         // A found program's probe is a find_program probe the action uses,
         // and the program is one of its arguments.
@@ -296,48 +300,50 @@ HermeticBuildContext: struct {
                 .FindFolder(_) | .PkgConfig(_, _) | .HeaderCheck(_) | .CompileCheck(_, _, _) -> false
             }
             if !used || !finds_program {
-                return Err(HermeticBuildError.UnknownProbe(program.probe.id))
+                return Err(model.HermeticBuildError.UnknownProbe(program.probe.id))
             }
             // The argv has no argument `at` past the program it runs.
             if program.at < 1 || program.at >= spec.argv.len() {
-                return Err(HermeticBuildError.EmptyActionArgv(name.copy()))
+                return Err(model.HermeticBuildError.EmptyActionArgv(name.copy()))
             }
         }
         if spec.signing_identity == .Val(identity) { self.check_signing_identity_ref(identity)! }
     }
 
-    validate_refs: fn(self, deps: [TargetRef], actions: [HermeticActionHandle]) HermeticBuildError! {
+    validate_refs: fn(self, deps: [model.TargetRef], actions: [model.HermeticActionHandle]) model.HermeticBuildError! {
         loop dep in deps { self.check_target_ref(dep)! }
         loop action in actions { self.check_action_ref(action)! }
     }
 
-    check_target_ref: fn(self, target: TargetRef) HermeticBuildError! {
+    check_target_ref: fn(self, target: model.TargetRef) model.HermeticBuildError! {
         if target.context != self.context || target.id >= self.targets.len() {
-            return Err(HermeticBuildError.UnknownTarget(target.id))
+            return Err(model.HermeticBuildError.UnknownTarget(target.id))
         }
     }
 
-    check_action_ref: fn(self, action: HermeticActionHandle) HermeticBuildError! {
+    check_action_ref: fn(self, action: model.HermeticActionHandle) model.HermeticBuildError! {
         if action.context != self.context || action.id >= self.actions.len() {
-            return Err(HermeticBuildError.UnknownAction(action.id))
+            return Err(model.HermeticBuildError.UnknownAction(action.id))
         }
     }
 
-    check_toolchain_ref: fn(self, toolchain: ToolchainHandle) HermeticBuildError! {
+    check_toolchain_ref: fn(self, toolchain: model.ToolchainHandle) model.HermeticBuildError! {
         if toolchain.context != self.context || toolchain.id >= self.toolchains.len() {
-            return Err(HermeticBuildError.UnknownToolchain(toolchain.id))
+            return Err(model.HermeticBuildError.UnknownToolchain(toolchain.id))
         }
     }
 
-    check_signing_identity_ref: fn(self, identity: SigningIdentityHandle) HermeticBuildError! {
+    check_signing_identity_ref: fn(self, identity: model.SigningIdentityHandle) model.HermeticBuildError! {
         if identity.context != self.context || identity.id >= self.signing_identities.len() {
-            return Err(HermeticBuildError.UnknownSigningIdentity(identity.id))
+            return Err(model.HermeticBuildError.UnknownSigningIdentity(identity.id))
         }
     }
 
-    check_probe_ref: fn(self, probe: ProbeHandle) HermeticBuildError! {
+    check_probe_ref: fn(self, probe: model.ProbeHandle) model.HermeticBuildError! {
         if probe.context != self.context || probe.id >= self.probes.len() {
-            return Err(HermeticBuildError.UnknownProbe(probe.id))
+            return Err(model.HermeticBuildError.UnknownProbe(probe.id))
         }
     }
 }
+
+common: module {}

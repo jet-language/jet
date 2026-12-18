@@ -1,0 +1,104 @@
+// Generic trait-bound dispatches must propagate view-carrier restrictions for
+// both trait-object boxing and escaping-lambda captures (including generic
+// trait methods), while allowing owned concrete types.
+Show: trait {
+    show: fn(self) -> String
+}
+
+Boxer: trait {
+    box_it: fn(^^self) -> Show
+}
+
+ToReader: trait {
+    to_reader: fn(^^self) -> fn() -> String
+}
+
+Maker: trait {
+    make: fn<T: Show>(self, x: ^^T) -> fn() -> String
+}
+
+OwnedBox: struct {
+    text: String,
+
+    impl Show {
+        show: fn(self) -> String { self.text.copy() }
+    }
+}
+
+ViewBox: struct {
+    v: View<String>,
+
+    impl Show {
+        show: fn(self) -> String { self.v[0].copy() }
+    }
+}
+
+Box: struct<T: Show> {
+    item: T,
+
+    impl Show {
+        show: fn(self) -> String { self.item.show() }
+    }
+
+    impl Boxer {
+        box_it: fn(^^self) -> Show { self }
+    }
+
+    impl ToReader {
+        to_reader: fn(^^self) -> fn() -> String {
+            fn() -> String { self.item.show() }
+        }
+    }
+}
+
+UnitMaker: struct {
+    impl Maker {
+        make: fn<T: Show>(self, x: ^^T) -> fn() -> String {
+            fn() -> String { x.show() }
+        }
+    }
+}
+
+via_boxer: fn<B: Boxer>(b: ^^B) -> Show {
+    b.box_it()
+}
+
+call_via_trait: fn<R: ToReader>(r: ^^R) -> fn() -> String {
+    r.to_reader()
+}
+
+via_maker: fn<M: Maker, T: Show>(m: M, x: ^^T) -> fn() -> String {
+    m.make(x)
+}
+
+escape_via_boxer: fn() -> Show {
+    items: [String]{"hello", "world"}
+    boxed: Box<ViewBox>{item: ViewBox{v: items[0..1]}}
+    via_boxer(boxed)
+}
+
+escape_via_trait: fn() -> fn() -> String {
+    items: [String]{"hello", "world"}
+    boxed: Box<ViewBox>{item: ViewBox{v: items[0..1]}}
+    call_via_trait(boxed)
+}
+
+escape_via_maker: fn() -> fn() -> String {
+    items: [String]{"hello", "world"}
+    boxed: ViewBox{v: items[0..1]}
+    via_maker(UnitMaker{}, boxed)
+}
+
+allowed_cases: fn() -> String {
+    a: via_boxer(Box<OwnedBox>{item: OwnedBox{text: "a"}}).show()
+    b: call_via_trait(Box<OwnedBox>{item: OwnedBox{text: "b"}})()
+    c: via_maker(UnitMaker{}, OwnedBox{text: "c"})()
+    "{a}:{b}:{c}"
+}
+
+run: fn() {
+    print(escape_via_boxer().show())
+    print(escape_via_trait()())
+    print(escape_via_maker()())
+    print(allowed_cases())
+}

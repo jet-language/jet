@@ -50,7 +50,7 @@ CranProvider: struct {
         authority: provider_cran_cache_authority(ctx) !! return None
         ^identity: provider_cache_identity(locked.source_hash, CRAN_RECIPE_ID, ctx, authority.provenance())
         identity.platform = provider_registry_locked_platform(locked.envelope)
-        Val(CacheExpectation{identity: identity, owned_output: Val(locked.output), allow_unsigned_local: true})
+        Val(CacheExpectation{identity: identity, owned_output: Val(locked.output.copy()), allow_unsigned_local: true})
     }
 
     // CRAN metadata carries no trusted sizes: every ref is a new item of
@@ -140,7 +140,7 @@ provider_cran_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Exec, 
     provider_registry_seal(out_dir, "could not seal CRAN output")!
     envelope: Envelope.for_output(out_dir, spec.raw, CRAN_RECIPE_ID)
     ^dependencies: [String]{}
-    loop dependency in root.dependencies { dependencies.push(dependency.name) }
+    loop dependency in root.dependencies { dependencies.push(dependency.name.copy()) }
     if ctx.project_dir == {
         .Val(project) -> {
             pkg_lock_record_cran_realization(project, root.name, root.version, spec.raw, out_dir, source_hash, repository, fetch_authority, dependencies, provider_registry_lock_envelope(envelope))
@@ -150,17 +150,17 @@ provider_cran_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Exec, 
     identity: provider_cache_identity(source_hash, CRAN_RECIPE_ID, ctx, fetch_authority)
     ^objects: [RegistrySourceObject]{}
     loop artifact in artifacts {
-        objects.push(RegistrySourceObject{name: artifact.record.name, sha256: artifact.hash, file_name: files.basename(artifact.path)})
+        objects.push(RegistrySourceObject{name: artifact.record.name.copy(), sha256: artifact.hash.copy(), file_name: files.basename(artifact.path)})
     }
     edges: provider_registry_dependency_objects(root.name, objects)
-    ^facts: edges.facts
+    ^facts: edges.facts.copy()
     facts["repository"] = repository.copy()
     facts["fetch.authority"] = fetch_authority.copy()
     producer: provider_registry_producer("cran", "cran-install", source_hash, repository, fetch_authority, root.version, [String:String]{}, CRAN_RECIPE_ID, identity, facts)!
     Ok(
         Realized{
-            name: root.name,
-            version: root.version,
+            name: root.name.copy(),
+            version: root.version.copy(),
             reference: spec.raw.copy(),
             out: out_dir.copy(),
             bin: files.join(out_dir, "bin"),
@@ -169,7 +169,7 @@ provider_cran_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Exec, 
             cache_identity: identity,
             source_state: SourceState.Built,
             named_outputs: [String:String]{"out": out_dir},
-            references: edges.references,
+            references: edges.references.copy(),
             producer: producer,
         },
     )
@@ -231,7 +231,7 @@ provider_cran_dcf_fields: fn(paragraph: String) -> [String:String] {
             skip
         }
         pair: line.split_once(":") ?? skip
-        current = pair.before
+        current = pair.before.copy()
         fields[current] = pair.after.trim()
     }
     fields
@@ -280,7 +280,7 @@ provider_cran_parse_dependency: fn(raw_item: String) -> CranDependency? {
     if name == "" || name == "R" { return None }
     requirement: if raw.copy().split_once("(") == {
         .Val(pair) -> {
-            ^rest: pair.after
+            ^rest: pair.after.copy()
             loop rest.ends_with(")") { rest = rest.removesuffix(")") }
             words: provider_registry_words(rest)
             if words.len() == 2 { Val({operator: words[0].copy(), wanted: words[1].copy()}) } else { None }
@@ -303,7 +303,7 @@ provider_cran_is_base_package: fn(name: String) -> Bool {
 provider_cran_dependency_order: fn(root: String, records: [String:CranRecord]) -> [String] RegistryError! {
     ^walk: CranOrderWalk{records: records.copy(), active: [String]{}, done: [String]{}, out: [String]{}}
     walk.visit(root)!
-    Ok(walk.out)
+    Ok(walk.out.copy())
 }
 
 CranOrderWalk: struct {

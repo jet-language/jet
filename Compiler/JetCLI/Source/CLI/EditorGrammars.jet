@@ -4,40 +4,52 @@
 // (MARKER_INBODY_SEPARATOR) and Prelude/Markers.jet (its marker structs) are
 // the authority; there is no second token inventory. Which words tree-sitter
 // parses as anonymous literals comes from its generated src/node-types.json.
+// The tree-sitter and TextMate/VSCode sections also carry the name character
+// classes, written from the identifier table this compiler was built with
+// (Names/IdentifierChars.jet).
 // The targets are rewritten relative to the current directory, from the start
 // marker's line through the end marker's line. Every section renders before
 // any file is written.
 use {
     cli_files: core.files
     cli_grammar_json: core.encoding.json
-    jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR]
-    jet_foundation.[COMMENT_PREFIX, CORE_BARE_MARKERS, KEYWORD_NAMES, effect_vocabulary_list_view_count, foundation_json_quote]
+    verbs: jet_driver.verbs
+    syntax_registry: jet_foundation.syntax_registry
+}
+use {
+    core_modules: jet_foundation.core_modules
+    foundation: jet_foundation.common
+    identifier_chars: jet_foundation.identifier_chars
+    json: jet_foundation.json
+    render: jet_foundation.render
+    spellings: jet_foundation.spellings
+    status_read
 }
 
-JET_CLI_GRAMMAR_SYNTAX_DIR: "Compiler/JetFoundation/Data/Syntax"
+GRAMMAR_SYNTAX_DIR: "Compiler/JetFoundation/Data/Syntax"
 
-JET_CLI_GRAMMAR_HIGHLIGHTS: "Compiler/JetFoundation/Data/Syntax/Highlights.jet"
+GRAMMAR_HIGHLIGHTS: "Compiler/JetFoundation/Data/Syntax/Highlights.jet"
 
-JET_CLI_GRAMMAR_MARKERS: "Compiler/Prelude/Markers.jet"
+GRAMMAR_MARKERS: "Compiler/Prelude/Markers.jet"
 
-JET_CLI_GRAMMAR_NODE_TYPES: "Tools/Editors/TreeSitter/src/node-types.json"
+GRAMMAR_NODE_TYPES: "Tools/Editors/TreeSitter/src/node-types.json"
 
-JET_CLI_GRAMMAR_START: "BEGIN GENERATED JET SYNTAX HIGHLIGHTS"
+GRAMMAR_START: "BEGIN GENERATED JET SYNTAX HIGHLIGHTS"
 
-JET_CLI_GRAMMAR_END: "END GENERATED JET SYNTAX HIGHLIGHTS"
+GRAMMAR_END: "END GENERATED JET SYNTAX HIGHLIGHTS"
 
-JET_CLI_GRAMMAR_VSCODE: "Tools/Editors/Vscode/Syntaxes/jet.tmLanguage.json"
+GRAMMAR_VSCODE: "Tools/Editors/Vscode/Syntaxes/jet.tmLanguage.json"
 
-JET_CLI_GRAMMAR_TEXTMATE: "Tools/Editors/jet.tmGrammar"
+GRAMMAR_TEXTMATE: "Tools/Editors/jet.tmGrammar"
 
-JET_CLI_GRAMMAR_TREE_SITTER: "Tools/Editors/TreeSitter/grammar.js"
+GRAMMAR_TREE_SITTER: "Tools/Editors/TreeSitter/grammar.js"
 
-JET_CLI_GRAMMAR_ZED: "Tools/Editors/Zed/languages/jet/highlights.scm"
+GRAMMAR_ZED: "Tools/Editors/Zed/languages/jet/highlights.scm"
 
 // One HighlightClass, in emission order: the take mark before sigils and
 // sigils before operators, so `^^` in a parameter list is the take mark, not
 // two write marks, and a sigil wins over an operator it starts with.
-JetCLIGrammarClass: struct {
+GrammarClass: struct {
     name: String,
     textmate: String,
     zed: String,
@@ -46,7 +58,7 @@ JetCLIGrammarClass: struct {
     keyword: Bool,
 }
 
-JET_CLI_GRAMMAR_CLASSES: [JetCLIGrammarClass]{
+GRAMMAR_CLASSES: [GrammarClass]{
     {name: "KeywordControl", textmate: "keyword.control.jet", zed: "@keyword.control", label: "keyword.control", tree_sitter: "JET_HIGHLIGHT_KEYWORD_CONTROL", keyword: true},
     {name: "KeywordDeclaration", textmate: "keyword.declaration.jet", zed: "@keyword", label: "keyword.declaration", tree_sitter: "JET_HIGHLIGHT_KEYWORD_DECLARATION", keyword: true},
     {name: "KeywordOwnership", textmate: "keyword.other.ownership.jet", zed: "@keyword", label: "keyword.ownership", tree_sitter: "JET_HIGHLIGHT_KEYWORD_OWNERSHIP", keyword: true},
@@ -60,11 +72,640 @@ JET_CLI_GRAMMAR_CLASSES: [JetCLIGrammarClass]{
     {name: "Operator", textmate: "keyword.operator.jet", zed: "@operator", label: "operator", tree_sitter: "JET_HIGHLIGHT_OPERATOR", keyword: false},
 }
 
-JET_CLI_GRAMMAR_BRACKETS: [String]{"{{", "}}", "[", "]", "(", ")"}
+GRAMMAR_BRACKETS: [String]{"{{", "}}", "[", "]", "(", ")"}
 
+// The global keywords pick from the keyword list, plus the words the lexer
+// still reserves outside it (`mutate`, `move`, `copy`, `null`, `const`).
+// While the compiler builds, CLI_GRAMMAR_GLOBAL_KEYWORDS_COUNT stops the
+// build naming any other word KEYWORD_NAMES lacks.
+GRAMMAR_GLOBAL_KEYWORDS_COUNT: #run foundation.list_view_count("CLI/EditorGrammars.jet", shared5.GRAMMAR_GLOBAL_KEYWORDS, "CLI_GRAMMAR_GLOBAL_KEYWORDS", spellings.KEYWORD_NAMES, "KEYWORD_NAMES", [String]{"mutate", "move", "copy", "null", "const"})
+
+GrammarToken: struct {
+    text: String,
+    class: String,
+}
+
+GrammarConstant: struct {
+    name: String,
+    path: String,
+    value: String,
+}
+
+GrammarInputs: struct {
+    tokens: [GrammarToken],
+    anonymous: [String],
+    separator: String,
+}
+
+grammar_fail: fn(message: String, color: Bool) -> shared5.Plan4 {
+    shared5.fail2("E2105", message, shared5.why3("E2105"), "correct the named grammar or Syntax registry file, then run `jet self devtools grammars` again", color, verbs.EXIT_USER_ERROR2)
+}
+
+grammar_inputs: fn(root: String) -[FS]> GrammarInputs status_read.ReadError! {
+    constants: grammar_constants(root)!
+    tokens: grammar_tokens(root, constants)!
+    anonymous: grammar_anonymous(root)!
+    ^separator: ""
+    loop constant in constants {
+        if constant.name == "MARKER_INBODY_SEPARATOR" { separator = constant.value.copy() }
+    }
+    if separator == "" {
+        return Err(status_read.read_error("missing MARKER_INBODY_SEPARATOR in {GRAMMAR_SYNTAX_DIR}"))
+    }
+    Ok(GrammarInputs{tokens: tokens, anonymous: anonymous, separator: separator})
+}
+
+grammar_read: fn(root: String, path: String) -[FS]> String status_read.ReadError! {
+    cli_files.read(cli_files.join(root, path)) !! return Err(status_read.read_error("could not read {path}: {shared5.io_error_text(err)}"))
+}
+
+// `text[start..<end]` by byte offsets on UTF-8 boundaries.
+grammar_slice: fn(text: String, start: Int, end: Int) -> String {
+    if start >= end { return "" }
+    String.from_bytes(text.bytes()[start..(end - 1)]) !! panic("editor grammar slices end on UTF-8 boundaries")
+}
+
+// The byte offset of the first `needle` at or after `from`, or -1.
+grammar_find: fn(text: String, needle: String, from: Int) -> Int {
+    raw: text.bytes()
+    want: needle.bytes()
+    ^at: from
+    loop at + want.len() <= raw.len() {
+        ^matched: true
+        loop (offset, byte) in want {
+            if raw[at + offset] != byte {
+                matched = false
+                break
+            }
+        }
+        if matched { return at }
+        at += 1
+    }
+    -1
+}
+
+grammar_is_ident_byte: fn(byte: U8, first: Bool) -> Bool {
+    letter: (byte >= (U8{65}) && byte <= (U8{90})) || (byte >= (U8{97}) && byte <= (U8{122})) || byte == (U8{95})
+    letter || (!first && byte >= (U8{48}) && byte <= (U8{57}))
+}
+
+grammar_is_word: fn(text: String) -> Bool {
+    bytes: text.bytes()
+    if bytes.len() == 0 { return false }
+    loop (index, byte) in bytes {
+        if !grammar_is_ident_byte(byte, index == 0) { return false }
+    }
+    true
+}
+
+grammar_is_space: fn(byte: U8) -> Bool {
+    byte == (U8{32}) || byte == (U8{9}) || byte == (U8{10}) || byte == (U8{13})
+}
+
+grammar_skip_space: fn(raw: [U8], from: Int) -> Int {
+    ^at: from
+    loop at < raw.len() && grammar_is_space(raw[at]) { at += 1 }
+    at
+}
+
+// The end (exclusive, past the closing quote) of the string literal opening
+// at `from`, or -1.
+grammar_literal_end: fn(raw: [U8], from: Int) -> Int {
+    if from >= raw.len() || raw[from] != (U8{34}) { return -1 }
+    ^at: from + 1
+    loop at < raw.len() {
+        if {
+            raw[at] == (U8{92}) -> at += 2
+            raw[at] == (U8{34}) -> return at + 1
+            raw[at] == (U8{10}) -> { return -1 }
+            else -> { at += 1 }
+        }
+    }
+    -1
+}
+
+// A Jet string literal's text: `{{`/`}}` braces and the registry's escapes.
+// An interpolating literal is not a literal token.
+grammar_string: fn(literal: String, field: String) -> String status_read.ReadError! {
+    body: grammar_slice(literal, 1, literal.count_bytes() - 1)
+    stripped: body.replace("{{{{", "").replace("}}}}", "")
+    if stripped.contains("{{") || stripped.contains("}}") {
+        return Err(status_read.read_error("{field} string literal {literal} interpolates; highlight tokens must be literal text"))
+    }
+    raw: body.bytes()
+    ^out: [U8]{}
+    ^at: 0
+    loop at < raw.len() {
+        byte: raw[at]
+        if {
+            byte == (U8{92}) && at + 1 < raw.len() -> {
+                escaped: raw[at + 1]
+                decoded: if {
+                    escaped == (U8{110}) -> U8{10}
+                    escaped == (U8{116}) -> U8{9}
+                    escaped == (U8{114}) -> U8{13}
+                    escaped == (U8{48}) -> U8{0}
+                    escaped == (U8{92}) -> U8{92}
+                    escaped == (U8{34}) -> U8{34}
+                    else -> {
+                        return Err(status_read.read_error("unsupported escape \\{grammar_slice(body, at + 1, at + 2)} in {field} string literal {literal}"))
+                    }
+                }
+                out.push(decoded)
+                at += 2
+            }
+            (byte == (U8{123}) || byte == (U8{125})) && at + 1 < raw.len() && raw[at + 1] == byte -> {
+                out.push(byte)
+                at += 2
+            }
+            else -> {
+                out.push(byte)
+                at += 1
+            }
+        }
+    }
+    Ok(String.from_bytes(out) !! panic("decoded registry literals stay UTF-8"))
+}
+
+// `NAME: "literal"` at the start of `line`, with only an optional `//`
+// comment after it.
+grammar_constant_line: fn(line: String) -> {name: String, literal: String}? {
+    raw: line.bytes()
+    name_end: shared5.grammar_ident_end(raw, 0)
+    if name_end == 0 || name_end + 1 >= raw.len() || raw[name_end] != (U8{58}) { return None }
+    ^at: name_end + 1
+    at = grammar_skip_space(raw, at)
+    close: grammar_literal_end(raw, at)
+    if close < 0 { return None }
+    tail: grammar_slice(line, close, raw.len()).trim().copy()
+    if tail != "" && !tail.starts_with(syntax_registry.COMMENT_PREFIX) { return None }
+    Val({name: grammar_slice(line, 0, name_end), literal: grammar_slice(line, at, close)})
+}
+
+// Every `NAME: "literal"` constant in the syntax registry directory.
+grammar_constants: fn(root: String) -[FS]> [GrammarConstant] status_read.ReadError! {
+    directory: cli_files.join(root, GRAMMAR_SYNTAX_DIR)
+    ^names: cli_files.listdir(directory) !! return Err(status_read.read_error("could not list {GRAMMAR_SYNTAX_DIR}: {shared5.io_error_text(err)}"))
+    names.sort()
+    ^constants: [GrammarConstant]{}
+    loop entry in names {
+        if !entry.ends_with(".jet") { skip }
+        path: "{GRAMMAR_SYNTAX_DIR}/{entry}"
+        loop line in grammar_read(root, path)!.split("\n") {
+            found: grammar_constant_line(line.copy()) ?? skip
+            value: grammar_string(found.literal, found.name)!
+            ^known: false
+            loop prior in constants {
+                if prior.name != found.name { skip }
+                if prior.value != value {
+                    return Err(status_read.read_error("conflicting constant {found.name} in {prior.path} and {path}"))
+                }
+                known = true
+            }
+            if !known {
+                constants.push(GrammarConstant{name: found.name.copy(), path: path.copy(), value: value})
+            }
+        }
+    }
+    Ok(constants)
+}
+
+// Active rule names: every top-level marker struct with an `impl Marker` block.
+grammar_markers: fn(root: String) -[FS]> [String] status_read.ReadError! {
+    ^names: [String]{}
+    ^current: String?{None}
+    loop line in grammar_read(root, GRAMMAR_MARKERS)!.split("\n") {
+        head: grammar_marker_head(line.copy())
+        if {
+            head == .Val(name) -> {
+                if !line.contains("{{") {
+                    return Err(status_read.read_error("marker struct without a body: {line}"))
+                }
+                current = Val(name)
+            }
+            line.starts_with("}}") -> { current = None }
+            current == .Val(open) && line.trim().starts_with("impl Marker") -> {
+                names.push(open.copy())
+                current = None
+            }
+        }
+    }
+    if names.len() == 0 {
+        return Err(status_read.read_error("no marker structs in {GRAMMAR_MARKERS}"))
+    }
+    loop bare in core_modules.CORE_BARE_MARKERS {
+        if !names.contains(bare.name) { names.push("{bare.name}") }
+    }
+    Ok(names)
+}
+
+// The struct a `Name: struct {` line opens.
+grammar_marker_head: fn(line: String) -> String? {
+    raw: line.bytes()
+    name_end: shared5.grammar_ident_end(raw, 0)
+    if name_end == 0 { return None }
+    rest: grammar_slice(line, name_end, raw.len())
+    if !rest.starts_with(": struct") { return None }
+    after: rest.bytes()
+    if after.len() > 8 && grammar_is_ident_byte(after[8], false) { return None }
+    Val(grammar_slice(line, 0, name_end))
+}
+
+// The JET_HIGHLIGHT_TOKENS rows plus every active marker rule.
+grammar_tokens: fn(root: String, constants: [GrammarConstant]) -[FS]> [GrammarToken] status_read.ReadError! {
+    source: grammar_read(root, GRAMMAR_HIGHLIGHTS)!
+    head: "JET_HIGHLIGHT_TOKENS: [HighlightToken]{{"
+    ^start: if source.starts_with(head) { 0 } else { grammar_find(source, "\n{head}", 0) }
+    if start > 0 { start += 1 }
+    if start < 0 {
+        return Err(status_read.read_error("missing the JET_HIGHLIGHT_TOKENS table in {GRAMMAR_HIGHLIGHTS}"))
+    }
+    close: grammar_find(source, "\n}}", start)
+    if close < 0 {
+        return Err(status_read.read_error("missing the JET_HIGHLIGHT_TOKENS table in {GRAMMAR_HIGHLIGHTS}"))
+    }
+    table: grammar_slice(source, start, close + 2)
+    raw: table.bytes()
+    ^tokens: [GrammarToken]{}
+    ^written: 0
+    ^at: grammar_find(table, "text:", 0)
+    loop at >= 0 {
+        written += 1
+        if grammar_row(table, raw, at, constants)! == .Val(token) { tokens.push(token) }
+        at = grammar_find(table, "text:", at + 5)
+    }
+    if tokens.len() == 0 || tokens.len() != written {
+        return Err(status_read.read_error("could not parse every HighlightToken row in {GRAMMAR_HIGHLIGHTS} (parsed {tokens.len()}, found {written})"))
+    }
+    loop name in grammar_markers(root)! {
+        tokens.push(GrammarToken{text: name, class: "MarkerRule"})
+    }
+    Ok(tokens)
+}
+
+// One `{ text: X, class: HighlightClass.Y, }` row whose `text:` starts at
+// `at`; None when the row has another shape.
+grammar_row: fn(table: String, raw: [U8], at: Int, constants: [GrammarConstant]) -> GrammarToken? status_read.ReadError! {
+    ^before: at - 1
+    loop before >= 0 && grammar_is_space(raw[before]) { before -= 1 }
+    if before < 0 || raw[before] != (U8{123}) { return Ok(None) }
+    ^cursor: grammar_skip_space(raw, at + 5)
+    ^text: ""
+    if {
+        cursor < raw.len() && raw[cursor] == (U8{34}) -> {
+            end: grammar_literal_end(raw, cursor)
+            if end < 0 { return Ok(None) }
+            text = grammar_string(grammar_slice(table, cursor, end), "text")!
+            cursor = end
+        }
+        else -> {
+            end: shared5.grammar_ident_end(raw, cursor)
+            if end == cursor { return Ok(None) }
+            name: grammar_slice(table, cursor, end)
+            ^found: String?{None}
+            loop constant in constants {
+                if constant.name == name { found = Val(constant.value.copy()) }
+            }
+            text = found ?? return Err(status_read.read_error("unresolved highlight text constant {name} in {GRAMMAR_SYNTAX_DIR}"))
+            cursor = end
+        }
+    }
+    cursor = grammar_skip_space(raw, cursor)
+    if cursor >= raw.len() || raw[cursor] != (U8{44}) { return Ok(None) }
+    cursor = grammar_skip_space(raw, cursor + 1)
+    prefix: "class:"
+    if !grammar_slice(table, cursor, raw.len()).starts_with(prefix) { return Ok(None) }
+    cursor = grammar_skip_space(raw, cursor + 6)
+    enum_prefix: "HighlightClass."
+    if !grammar_slice(table, cursor, raw.len()).starts_with(enum_prefix) { return Ok(None) }
+    cursor += 15
+    class_end: shared5.grammar_ident_end(raw, cursor)
+    if class_end == cursor { return Ok(None) }
+    class: grammar_slice(table, cursor, class_end)
+    cursor = grammar_skip_space(raw, class_end)
+    if cursor < raw.len() && raw[cursor] == (U8{44}) {
+        cursor = grammar_skip_space(raw, cursor + 1)
+    }
+    if cursor >= raw.len() || raw[cursor] != (U8{125}) { return Ok(None) }
+    ^known: false
+    loop entry in GRAMMAR_CLASSES {
+        if entry.name == class { known = true }
+    }
+    if !known {
+        return Err(status_read.read_error("unknown HighlightClass.{class} in {GRAMMAR_HIGHLIGHTS}"))
+    }
+    Ok(Val(GrammarToken{text: text, class: class}))
+}
+
+// Zed validates query string literals against anonymous tree-sitter tokens;
+// a word parsed inside a named node would make the whole language fail to
+// load, so the anonymous node types tree-sitter generated from grammar.js are
+// the only words a Zed query may name.
+grammar_anonymous: fn(root: String) -[FS]> [String] status_read.ReadError! {
+    text: grammar_read(root, GRAMMAR_NODE_TYPES)!
+    value: cli_grammar_json.parse(text) !! return Err(status_read.read_error("could not parse {GRAMMAR_NODE_TYPES}: {err.reason}"))
+    nodes: if value == {
+        .Array(items) -> items
+        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> {
+            return Err(status_read.read_error("could not parse {GRAMMAR_NODE_TYPES}: the node types are not an array"))
+        }
+    }
+    ^anonymous: [String]{}
+    loop node in nodes {
+        if node == .Object(fields) {
+            ^kind: String?{None}
+            ^unnamed: false
+            loop field in fields {
+                if field.key == "type" && field.value == .Text(name) { kind = Val(name.copy()) }
+                if field.key == "named" && field.value == .Bool(flag) { unnamed = !flag }
+            }
+            if unnamed && kind == .Val(name) && !anonymous.contains(name) {
+                anonymous.push(name.copy())
+            }
+        }
+    }
+    if anonymous.len() == 0 {
+        return Err(status_read.read_error("no anonymous node types in {GRAMMAR_NODE_TYPES}"))
+    }
+    Ok(anonymous)
+}
+
+// The distinct non-bracket texts of `class`, in text order.
+grammar_class_texts: fn(tokens: [GrammarToken], class: String) -> [String] {
+    ^texts: [String]{}
+    loop token in tokens {
+        if token.class != class || GRAMMAR_BRACKETS.contains(token.text) || texts.contains(token.text) {
+            skip
+        }
+        texts.push(token.text.copy())
+    }
+    texts.sort()
+    texts
+}
+
+grammar_regex_escape: fn(text: String) -> String {
+    special: "\\.+*?^$()[]{{}}|/-".bytes()
+    ^out: [U8]{}
+    loop byte in text.bytes() {
+        if special.contains(byte) { out.push(U8{92}) }
+        out.push(byte)
+    }
+    String.from_bytes(out) !! panic("regex escaping preserves UTF-8")
+}
+
+grammar_vscode_pattern: fn(scope: String, pattern: String) -> String {
+    "        {{\n          \"name\": \"{scope}\",\n          \"match\": {json.quote2(pattern)}\n        }}"
+}
+
+grammar_vscode_commented_pattern: fn(comment: String, scope: String, pattern: String) -> String {
+    "        {{\n          \"comment\": {json.quote2(comment)},\n          \"name\": \"{scope}\",\n          \"match\": {json.quote2(pattern)}\n        }}"
+}
+
+grammar_vscode_captures_pattern: fn(comment: String?, pattern: String, cap1: String, cap2: String) -> String {
+    head: if comment == .Val(text) { "          \"comment\": {json.quote2(text)},\n" } else { "" }
+    "        {{\n{head}          \"match\": {json.quote2(pattern)},\n          \"captures\": {{\n            \"1\": {{ \"name\": \"{cap1}\" }},\n            \"2\": {{ \"name\": \"{cap2}\" }}\n          }}\n        }}"
+}
+
+grammar_vscode_repo: fn(name: String, comment: String?, patterns: [String], end_marker: Bool) -> String {
+    head: if comment == .Val(text) { "      \"comment\": {json.quote2(text)},\n" } else { "" }
+    if end_marker {
+        return "    \"{name}\": {{\n{head}      \"patterns\": [\n{patterns.join(",\n")}\n      ],\n      \"endComment\": \"{GRAMMAR_END}\"\n"
+    }
+    "    \"{name}\": {{\n{head}      \"patterns\": [\n{patterns.join(",\n")}\n      ]\n    }}"
+}
+
+grammar_render_vscode: fn(tokens: [GrammarToken]) -> String {
+    start_class: grammar_ident_class(identifier_chars.IDENT_START_ASCII, identifier_chars.IDENT_START_RANGES, identifier_chars.IDENT_START_COUNT)
+    continue_class: grammar_ident_class(identifier_chars.IDENT_CONTINUE_ASCII, identifier_chars.IDENT_CONTINUE_RANGES, identifier_chars.IDENT_CONTINUE_COUNT)
+    ident_name: "[{start_class}][{continue_class}]*"
+    lower_ident: "(?!\\p{{Lu}}){ident_name}"
+    upper_ident: "(?=\\p{{Lu}}){ident_name}"
+    ^patterns: [String]{}
+    loop (class_index, class) in GRAMMAR_CLASSES {
+        texts: grammar_class_texts(tokens, class.name)
+        ^words: [String]{}
+        ^symbols: [String]{}
+        ^longest: 0
+        loop text in texts {
+            if {
+                grammar_is_word(text) -> words.push(grammar_regex_escape(text))
+                text.count_bytes() > longest -> { longest = text.count_bytes() }
+            }
+        }
+        // Longest first, so `<=>` is never read as `<=` and `>`.
+        loop width in 0..<longest {
+            loop text in texts {
+                if !grammar_is_word(text) && text.count_bytes() == longest - width {
+                    symbols.push(grammar_symbol_pattern(tokens, class_index, text))
+                }
+            }
+        }
+        ^global: [String]{}
+        ^contextual: [String]{}
+        loop word in words {
+            if {
+                class.keyword && !shared5.GRAMMAR_GLOBAL_KEYWORDS.contains(word) -> {
+                    contextual.push(word)
+                }
+                else -> { global.push(word) }
+            }
+        }
+        scope: class.textmate
+        if global.len() > 0 {
+            alternation: global.join("|")
+            pattern: if {
+                // Applied rules are `#Error` / `#[Codable]` / `@allow`, not bare names.
+                class.name == "MarkerRule" -> "#\\[?({alternation})(?![{continue_class}])"
+                class.name == "Builtin" -> "(?<![.{continue_class}])({alternation})(?=\\s*\\()"
+                class.keyword -> "(?<![.{continue_class}])({alternation})(?![{continue_class}])"
+                else -> "(?<![{continue_class}])({alternation})(?![{continue_class}])"
+            }
+            patterns.push(grammar_vscode_pattern(scope, pattern))
+        }
+        if contextual.len() > 0 {
+            // Identifier-like keywords must not steal ordinary names; color
+            // only declaration shape.
+            if contextual.contains("as") {
+                patterns.push(grammar_vscode_pattern(scope, "(?<![.{continue_class}])(as)(?=\\s+{ident_name})"))
+            }
+            ^rest: [String]{}
+            loop word in contextual {
+                if word != "as" { rest.push(word) }
+            }
+            if rest.len() > 0 {
+                patterns.push(grammar_vscode_pattern(scope, "(?<![.{continue_class}])({rest.join("|")})(?=\\s*(?:\\{{|{ident_name}\\s*:))"))
+            }
+        }
+        if symbols.len() > 0 {
+            alternation: symbols.join("|")
+            // `^^` is the take mark only where a parameter
+            // type or a task capture starts (`(^^self)`, `file: ^^GzFile`,
+            // `#Task ^^job`); elsewhere it is logical and.
+            pattern: if class.name == "TakeMark" { "(?:(?<=[(,:])|(?<=[(,:]\\s)|(?<=#Task\\s))({alternation})" } else { "({alternation})" }
+            patterns.push(grammar_vscode_pattern(scope, pattern))
+        }
+    }
+    effect_arrow_names: grammar_vscode_repo("effect-arrow-names", None, [String]{
+        grammar_vscode_pattern("entity.name.type.jet", "(?<![{continue_class}])[{start_class}][.{continue_class}]*"),
+    }, false)
+    contextual_keyword_patterns: grammar_vscode_repo("contextual-keyword-patterns", None, [String]{
+        grammar_vscode_pattern("keyword.control.jet", "(?<![.{continue_class}])skip(?=\\s*(?:\\(\\s*{ident_name}\\s*\\))?\\s*(?:[;}}\\n]|$))"),
+        grammar_vscode_pattern("keyword.declaration.jet", "(?<![.{continue_class}])package(?=\\s*(?:(?://[^\\n]*(?:\\n|$)|/\\*(?:[^*]|\\*(?!/))*\\*/)\\s*)*\\{{)"),
+        grammar_vscode_commented_pattern("`States{{` opens a state list (core.states) only when the head touches its brace.", "keyword.other.dsl-head.jet", "(?<![.{continue_class}])States(?=\\{{)"),
+    }, false)
+    types: grammar_vscode_repo("types", None, [String]{
+        grammar_vscode_pattern("storage.type.builtin.jet", "(?<![{continue_class}])(Int|Float|Bool|String|Char|Err|Shared|I8|I16|I32|I64|U8|U16|U32|U64|F32|F64)(?![{continue_class}])"),
+        grammar_vscode_pattern("storage.type.collection.jet", "(?<![{continue_class}])(List|Map)(?![{continue_class}])(?=\\s*<)"),
+        grammar_vscode_pattern("storage.type.result.jet", "\\?"),
+        grammar_vscode_commented_pattern("User-defined types: uppercase-starting identifiers", "entity.name.type.jet", "(?<![{continue_class}]){upper_ident}(?![{continue_class}])"),
+    }, false)
+    constants: grammar_vscode_repo("constants", None, [String]{
+        grammar_vscode_pattern("constant.language.jet", "(?<![{continue_class}])(true|false)(?![{continue_class}])"),
+    }, false)
+    functions: grammar_vscode_repo("functions", None, [String]{
+        grammar_vscode_commented_pattern("Function definition name: `name: fn(…)`", "entity.name.function.jet", "(?<![{continue_class}])({lower_ident})(?=\\s*:\\s*fn(?![{continue_class}]))"),
+        grammar_vscode_commented_pattern("Method call: ident followed by (", "entity.name.function.call.jet", "(?<![{continue_class}])({lower_ident})(?=\\s*\\()"),
+    }, false)
+    operators: grammar_vscode_repo("operators", None, [String]{
+        grammar_vscode_captures_pattern(Val("Changeable binding: the mark and the name of `^name: value`, so a changeable name stands apart from a fixed one"), "(\\^)({lower_ident})(?=\\s*:(?!:))", "keyword.operator.binding.jet", "variable.other.changeable.jet"),
+        grammar_vscode_pattern("keyword.operator.jet", "\\?|->|&&|\\|\\||==|!=|<=|>=|[-+*/%]=|\\.{{2}}|[+\\-*/%<>&|^!]"),
+    }, false)
+    key_paths: grammar_vscode_repo("key-paths", Val("Leading-dot key paths and field selectors (`.field`, `.address.city`)"), [String]{
+        grammar_vscode_captures_pattern(None, "(?<![{continue_class}\\)])(\\.)({lower_ident})", "punctuation.accessor.jet", "variable.other.property.jet"),
+    }, false)
+    fields: grammar_vscode_repo("fields", Val("Field declarations and labels (structs, enum shared fields, brace-form variant payloads, named arguments)"), [String]{
+        grammar_vscode_pattern("variable.other.member.jet", "(?<![{continue_class}])({lower_ident})(?=\\s*:(?!:))"),
+    }, true)
+    repos: [String]{effect_arrow_names, contextual_keyword_patterns, types, constants, functions, operators, key_paths}
+    "      \"comment\": \"{GRAMMAR_START}\",\n      \"patterns\": [\n{patterns.join(",\n")}\n      ]\n    }},\n{repos.join(",\n")},\n{fields}"
+}
+
+// The pattern for one symbol of class `class_index`. TextMate takes the first
+// pattern that matches, so a symbol refuses to start a longer symbol of a later
+// class.
+grammar_symbol_pattern: fn(tokens: [GrammarToken], class_index: Int, text: String) -> String {
+    ^rests: [String]{}
+    loop (index, later) in GRAMMAR_CLASSES {
+        if index <= class_index { skip }
+        loop other in grammar_class_texts(tokens, later.name) {
+            if grammar_is_word(other) || other.count_bytes() <= text.count_bytes() || !other.starts_with(text) {
+                skip
+            }
+            rest: grammar_regex_escape(grammar_slice(other, text.count_bytes(), other.count_bytes()))
+            if !rests.contains(rest) { rests.push(rest) }
+        }
+    }
+    escaped: grammar_regex_escape(text)
+    if rests.len() == 0 { return escaped }
+    "{escaped}(?!{rests.join("|")})"
+}
+
+grammar_render_tree_sitter: fn(tokens: [GrammarToken], separator: String) -> String {
+    ^out: "// {GRAMMAR_START}\n"
+    loop class in GRAMMAR_CLASSES {
+        quoted: [loop text in grammar_class_texts(tokens, class.name) { json.quote2(text) }]
+        out = "{out}const {class.tree_sitter} = [{quoted.join(", ")}];\n"
+    }
+    out = "{out}const JET_MARKER_INBODY_SEPARATOR = {json.quote2(separator)};\n"
+    start_class: grammar_ident_class(identifier_chars.IDENT_START_ASCII, identifier_chars.IDENT_START_RANGES, identifier_chars.IDENT_START_COUNT)
+    continue_class: grammar_ident_class(identifier_chars.IDENT_CONTINUE_ASCII, identifier_chars.IDENT_CONTINUE_RANGES, identifier_chars.IDENT_CONTINUE_COUNT)
+    out = "{out}const JET_IDENT_START = {json.quote2(start_class)};\n"
+    out = "{out}const JET_IDENT_CONTINUE = {json.quote2(continue_class)};\n"
+    "{out}// {GRAMMAR_END}\n"
+}
+
+// The body of a tree-sitter character class (regex-syntax) holding one class
+// of the identifier table: the scalars of its ASCII row, then its ranges above
+// U+007F. The table's ranges ascend but may touch or share an end scalar, so
+// touching and overlapping runs are merged and each scalar is written once.
+grammar_ident_class: fn(ascii: String, ranges: String, count: Int) -> String {
+    row: ascii.bytes()
+    table: ranges.bytes()
+    ^bounds: [Int]{}
+    loop at in 0..<row.len() {
+        if row[at] == (U8{49}) {
+            bounds.push(at)
+            bounds.push(at)
+        }
+    }
+    loop index in 0..<count {
+        bounds.push(identifier_chars.ident_table_scalar(table, index * 8))
+        bounds.push(identifier_chars.ident_table_scalar(table, index * 8 + 4))
+    }
+    ^parts: [String]{}
+    ^at: 0
+    loop at < bounds.len() {
+        lo: bounds[at]
+        ^hi: bounds[at + 1]
+        at += 2
+        loop at < bounds.len() && bounds[at] <= hi + 1 {
+            if bounds[at + 1] > hi { hi = bounds[at + 1] }
+            at += 2
+        }
+        parts.push(grammar_class_run(lo, hi))
+    }
+    parts.join("")
+}
+
+// One run of a character class: one scalar, two, or `lo-hi`.
+grammar_class_run: fn(lo: Int, hi: Int) -> String {
+    if lo == hi { return grammar_class_scalar(lo) }
+    if hi == lo + 1 { return "{grammar_class_scalar(lo)}{grammar_class_scalar(hi)}" }
+    "{grammar_class_scalar(lo)}-{grammar_class_scalar(hi)}"
+}
+
+// An ASCII name character as itself; any other scalar as a `\x{…}` escape,
+// which a JavaScript regex literal without the `u` flag can't hold, so the
+// grammar keeps the class as pattern text.
+grammar_class_scalar: fn(scalar: Int) -> String {
+    if scalar < 128 {
+        byte: checked(U8{scalar}) ?? panic("an ASCII scalar is one byte")
+        if grammar_is_ident_byte(byte, false) {
+            return String.from_bytes([U8]{byte}) !! panic("an ASCII byte is UTF-8")
+        }
+    }
+    [String]{"\\x{{", render.diagnostic_lower_hex(scalar, 2), "}}"}.join("")
+}
+
+grammar_render_zed: fn(tokens: [GrammarToken], anonymous: [String]) -> String {
+    ^out: "; {GRAMMAR_START}\n"
+    loop class in GRAMMAR_CLASSES {
+        texts: grammar_class_texts(tokens, class.name)
+        out = "{out}; {class.label}: {texts.join(" ")}\n"
+        if class.name == "MarkerRule" { skip }
+        ^words: [String]{}
+        loop text in texts {
+            if !grammar_is_word(text) || !anonymous.contains(text) { skip }
+            if class.keyword && !shared5.GRAMMAR_GLOBAL_KEYWORDS.contains(text) { skip }
+            words.push("  {json.quote2(text)}")
+        }
+        if words.len() > 0 { out = "{out}[\n{words.join("\n")}\n] {class.zed}\n\n" }
+    }
+    "{out}; {GRAMMAR_END}\n"
+}
+
+// Replace from the start of the start marker's line through the end of the
+// end marker's line.
+grammar_replace_section: fn(text: String, fresh: String, path: String) -> String status_read.ReadError! {
+    start: grammar_find(text, GRAMMAR_START, 0)
+    if start < 0 {
+        return Err(status_read.read_error("`{path}` has no `{GRAMMAR_START}` marker"))
+    }
+    end: grammar_find(text, GRAMMAR_END, start)
+    if end < 0 { return Err(status_read.read_error("`{path}` has no `{GRAMMAR_END}` marker")) }
+    raw: text.bytes()
+    ^prefix_end: start
+    loop prefix_end > 0 && raw[prefix_end - 1] != (U8{10}) { prefix_end -= 1 }
+    end_marker: end + GRAMMAR_END.count_bytes()
+    newline: grammar_find(text, "\n", end_marker)
+    suffix_start: if newline < 0 { raw.len() } else { newline + 1 }
+    Ok("{grammar_slice(text, 0, prefix_end)}{fresh.trim_end()}\n{grammar_slice(text, suffix_start, raw.len())}")
+}
+
+shared5: module {
 // Lexer-reserved words stay global. Identifier-like declaration words
 // (`add`, `client`, `as`, ...) are colored only in declaration-shaped positions.
-CLI_GRAMMAR_GLOBAL_KEYWORDS: [String]{
+GRAMMAR_GLOBAL_KEYWORDS: [String]{
     "fn",
     "priv",
     "if",
@@ -86,560 +727,43 @@ CLI_GRAMMAR_GLOBAL_KEYWORDS: [String]{
     "return",
     "loop",
     "use",
-    "extern",
     "module",
 }
 
-// The global keywords pick from the keyword list, plus the words the lexer
-// still reserves outside it (`mutate`, `move`, `copy`, `null`, `const`).
-// While the compiler builds, CLI_GRAMMAR_GLOBAL_KEYWORDS_COUNT stops the
-// build naming any other word KEYWORD_NAMES lacks.
-CLI_GRAMMAR_GLOBAL_KEYWORDS_COUNT: #run effect_vocabulary_list_view_count("CLI/EditorGrammars.jet", CLI_GRAMMAR_GLOBAL_KEYWORDS, "CLI_GRAMMAR_GLOBAL_KEYWORDS", KEYWORD_NAMES, "KEYWORD_NAMES", [String]{"mutate", "move", "copy", "null", "const"})
-
-JetCLIGrammarToken: struct {
-    text: String,
-    class: String,
-}
-
-JetCLIGrammarConstant: struct {
-    name: String,
-    path: String,
-    value: String,
-}
-
-JetCLIGrammarInputs: struct {
-    tokens: [JetCLIGrammarToken],
-    anonymous: [String],
-    separator: String,
-}
-
-jet_cli_devtools_grammars: fn(quiet: Bool, color: Bool) -[FS, Env]> JetCLIPlan {
-    root: if jet_cli_toolchain_root(cli_files.cwd() !! ".") == {
+devtools_grammars: fn(quiet: Bool, color: Bool) -[FS, Env]> Plan4 {
+    root: if toolchain_root(cli_files.cwd() !! ".") == {
         .Found(found) -> found
         .Missing(what, fix) -> {
-            return jet_cli_fail("E2105", what, jet_cli_why("E2105"), fix, color, JET_DRIVER_EXIT_USER_ERROR)
+            return fail2("E2105", what, why3("E2105"), fix, color, verbs.EXIT_USER_ERROR2)
         }
     }
-    inputs: jet_cli_grammar_inputs(root) !! return jet_cli_grammar_fail(err.message, color)
-    targets: [String]{JET_CLI_GRAMMAR_VSCODE, JET_CLI_GRAMMAR_TEXTMATE, JET_CLI_GRAMMAR_TREE_SITTER, JET_CLI_GRAMMAR_ZED}
+    inputs: grammar_inputs(root) !! return grammar_fail(err.message, color)
+    targets: [String]{GRAMMAR_VSCODE, GRAMMAR_TEXTMATE, GRAMMAR_TREE_SITTER, GRAMMAR_ZED}
     sections: [String]{
-        jet_cli_grammar_render_vscode(inputs.tokens),
-        jet_cli_grammar_render_vscode(inputs.tokens),
-        jet_cli_grammar_render_tree_sitter(inputs.tokens, inputs.separator),
-        jet_cli_grammar_render_zed(inputs.tokens, inputs.anonymous),
+        grammar_render_vscode(inputs.tokens),
+        grammar_render_vscode(inputs.tokens),
+        grammar_render_tree_sitter(inputs.tokens, inputs.separator),
+        grammar_render_zed(inputs.tokens, inputs.anonymous),
     }
     ^rewritten: [String]{}
     loop (index, path) in targets {
-        text: cli_files.read(path) !! return jet_cli_grammar_fail("couldn't read `{path}`: {jet_cli_io_error_text(err)}", color)
-        rewritten.push(jet_cli_grammar_replace_section(text, sections[index], path) !! return jet_cli_grammar_fail(err.message, color))
+        text: cli_files.read(path) !! return grammar_fail("couldn't read `{path}`: {io_error_text(err)}", color)
+        rewritten.push(grammar_replace_section(text, sections[index], path) !! return grammar_fail(err.message, color))
     }
     ^out: ""
     loop (index, path) in targets {
-        cli_files.write(path, rewritten[index]) !! return jet_cli_grammar_fail("couldn't write `{path}`: {jet_cli_io_error_text(err)}", color)
+        cli_files.write(path, rewritten[index]) !! return grammar_fail("couldn't write `{path}`: {io_error_text(err)}", color)
         // The files are always written; `--quiet` only mutes the confirmations.
         if !quiet { out = "{out}Wrote {path}\n" }
     }
     if !quiet { out = "{out}Regenerated editor grammar sections\n" }
-    jet_cli_done(out, "", JET_DRIVER_EXIT_OK)
-}
-
-jet_cli_grammar_fail: fn(message: String, color: Bool) -> JetCLIPlan {
-    jet_cli_fail("E2105", message, jet_cli_why("E2105"), "correct the named grammar or Syntax registry file, then run `jet self devtools grammars` again", color, JET_DRIVER_EXIT_USER_ERROR)
-}
-
-jet_cli_grammar_inputs: fn(root: String) -[FS]> JetCLIGrammarInputs JetCLIReadError! {
-    constants: jet_cli_grammar_constants(root)!
-    tokens: jet_cli_grammar_tokens(root, constants)!
-    anonymous: jet_cli_grammar_anonymous(root)!
-    ^separator: ""
-    loop constant in constants {
-        if constant.name == "MARKER_INBODY_SEPARATOR" { separator = constant.value.copy() }
-    }
-    if separator == "" {
-        return Err(jet_cli_read_error("missing MARKER_INBODY_SEPARATOR in {JET_CLI_GRAMMAR_SYNTAX_DIR}"))
-    }
-    Ok(JetCLIGrammarInputs{tokens: tokens, anonymous: anonymous, separator: separator})
-}
-
-jet_cli_grammar_read: fn(root: String, path: String) -[FS]> String JetCLIReadError! {
-    cli_files.read(cli_files.join(root, path)) !! return Err(jet_cli_read_error("could not read {path}: {jet_cli_io_error_text(err)}"))
-}
-
-// `text[start..<end]` by byte offsets on UTF-8 boundaries.
-jet_cli_grammar_slice: fn(text: String, start: Int, end: Int) -> String {
-    if start >= end { return "" }
-    String.from_bytes(text.bytes()[start..(end - 1)]) !! panic("editor grammar slices end on UTF-8 boundaries")
-}
-
-// The byte offset of the first `needle` at or after `from`, or -1.
-jet_cli_grammar_find: fn(text: String, needle: String, from: Int) -> Int {
-    raw: text.bytes()
-    want: needle.bytes()
-    ^at: from
-    loop at + want.len() <= raw.len() {
-        ^matched: true
-        loop (offset, byte) in want {
-            if raw[at + offset] != byte {
-                matched = false
-                break
-            }
-        }
-        if matched { return at }
-        at += 1
-    }
-    -1
-}
-
-jet_cli_grammar_is_ident_byte: fn(byte: U8, first: Bool) -> Bool {
-    letter: (byte >= (U8{65}) && byte <= (U8{90})) || (byte >= (U8{97}) && byte <= (U8{122})) || byte == (U8{95})
-    letter || (!first && byte >= (U8{48}) && byte <= (U8{57}))
-}
-
-jet_cli_grammar_is_word: fn(text: String) -> Bool {
-    bytes: text.bytes()
-    if bytes.len() == 0 { return false }
-    loop (index, byte) in bytes {
-        if !jet_cli_grammar_is_ident_byte(byte, index == 0) { return false }
-    }
-    true
-}
-
-jet_cli_grammar_is_space: fn(byte: U8) -> Bool {
-    byte == (U8{32}) || byte == (U8{9}) || byte == (U8{10}) || byte == (U8{13})
-}
-
-jet_cli_grammar_skip_space: fn(raw: [U8], from: Int) -> Int {
-    ^at: from
-    loop at < raw.len() && jet_cli_grammar_is_space(raw[at]) { at += 1 }
-    at
+    done2(out, "", verbs.EXIT_OK2)
 }
 
 // The end (exclusive) of the identifier starting at `from`, or `from`.
-jet_cli_grammar_ident_end: fn(raw: [U8], from: Int) -> Int {
+grammar_ident_end: fn(raw: [U8], from: Int) -> Int {
     ^at: from
-    loop at < raw.len() && jet_cli_grammar_is_ident_byte(raw[at], at == from) { at += 1 }
+    loop at < raw.len() && grammar_is_ident_byte(raw[at], at == from) { at += 1 }
     at
 }
-
-// The end (exclusive, past the closing quote) of the string literal opening
-// at `from`, or -1.
-jet_cli_grammar_literal_end: fn(raw: [U8], from: Int) -> Int {
-    if from >= raw.len() || raw[from] != (U8{34}) { return -1 }
-    ^at: from + 1
-    loop at < raw.len() {
-        if {
-            raw[at] == (U8{92}) -> at += 2
-            raw[at] == (U8{34}) -> return at + 1
-            raw[at] == (U8{10}) -> { return -1 }
-            else -> { at += 1 }
-        }
-    }
-    -1
-}
-
-// A Jet string literal's text: `{{`/`}}` braces and the registry's escapes.
-// An interpolating literal is not a literal token.
-jet_cli_grammar_string: fn(literal: String, field: String) -> String JetCLIReadError! {
-    body: jet_cli_grammar_slice(literal, 1, literal.count_bytes() - 1)
-    stripped: body.replace("{{{{", "").replace("}}}}", "")
-    if stripped.contains("{{") || stripped.contains("}}") {
-        return Err(jet_cli_read_error("{field} string literal {literal} interpolates; highlight tokens must be literal text"))
-    }
-    raw: body.bytes()
-    ^out: [U8]{}
-    ^at: 0
-    loop at < raw.len() {
-        byte: raw[at]
-        if {
-            byte == (U8{92}) && at + 1 < raw.len() -> {
-                escaped: raw[at + 1]
-                decoded: if {
-                    escaped == (U8{110}) -> U8{10}
-                    escaped == (U8{116}) -> U8{9}
-                    escaped == (U8{114}) -> U8{13}
-                    escaped == (U8{48}) -> U8{0}
-                    escaped == (U8{92}) -> U8{92}
-                    escaped == (U8{34}) -> U8{34}
-                    else -> {
-                        return Err(jet_cli_read_error("unsupported escape \\{jet_cli_grammar_slice(body, at + 1, at + 2)} in {field} string literal {literal}"))
-                    }
-                }
-                out.push(decoded)
-                at += 2
-            }
-            (byte == (U8{123}) || byte == (U8{125})) && at + 1 < raw.len() && raw[at + 1] == byte -> {
-                out.push(byte)
-                at += 2
-            }
-            else -> {
-                out.push(byte)
-                at += 1
-            }
-        }
-    }
-    Ok(String.from_bytes(out) !! panic("decoded registry literals stay UTF-8"))
-}
-
-// `NAME: "literal"` at the start of `line`, with only an optional `//`
-// comment after it.
-jet_cli_grammar_constant_line: fn(line: String) -> {name: String, literal: String}? {
-    raw: line.bytes()
-    name_end: jet_cli_grammar_ident_end(raw, 0)
-    if name_end == 0 || name_end + 1 >= raw.len() || raw[name_end] != (U8{58}) { return None }
-    ^at: name_end + 1
-    at = jet_cli_grammar_skip_space(raw, at)
-    close: jet_cli_grammar_literal_end(raw, at)
-    if close < 0 { return None }
-    tail: jet_cli_grammar_slice(line, close, raw.len()).trim().copy()
-    if tail != "" && !tail.starts_with(COMMENT_PREFIX) { return None }
-    Val({name: jet_cli_grammar_slice(line, 0, name_end), literal: jet_cli_grammar_slice(line, at, close)})
-}
-
-// Every `NAME: "literal"` constant in the syntax registry directory.
-jet_cli_grammar_constants: fn(root: String) -[FS]> [JetCLIGrammarConstant] JetCLIReadError! {
-    directory: cli_files.join(root, JET_CLI_GRAMMAR_SYNTAX_DIR)
-    ^names: cli_files.listdir(directory) !! return Err(jet_cli_read_error("could not list {JET_CLI_GRAMMAR_SYNTAX_DIR}: {jet_cli_io_error_text(err)}"))
-    names.sort()
-    ^constants: [JetCLIGrammarConstant]{}
-    loop entry in names {
-        if !entry.ends_with(".jet") { skip }
-        path: "{JET_CLI_GRAMMAR_SYNTAX_DIR}/{entry}"
-        loop line in jet_cli_grammar_read(root, path)!.split("\n") {
-            found: jet_cli_grammar_constant_line(line.copy()) ?? skip
-            value: jet_cli_grammar_string(found.literal, found.name)!
-            ^known: false
-            loop prior in constants {
-                if prior.name != found.name { skip }
-                if prior.value != value {
-                    return Err(jet_cli_read_error("conflicting constant {found.name} in {prior.path} and {path}"))
-                }
-                known = true
-            }
-            if !known {
-                constants.push(JetCLIGrammarConstant{name: found.name, path: path.copy(), value: value})
-            }
-        }
-    }
-    Ok(constants)
-}
-
-// Active rule names: every top-level marker struct with an `impl Marker` block.
-jet_cli_grammar_markers: fn(root: String) -[FS]> [String] JetCLIReadError! {
-    ^names: [String]{}
-    ^current: String?{None}
-    loop line in jet_cli_grammar_read(root, JET_CLI_GRAMMAR_MARKERS)!.split("\n") {
-        head: jet_cli_grammar_marker_head(line.copy())
-        if {
-            head == .Val(name) -> {
-                if !line.contains("{{") {
-                    return Err(jet_cli_read_error("marker struct without a body: {line}"))
-                }
-                current = Val(name)
-            }
-            line.starts_with("}}") -> { current = None }
-            current == .Val(open) && line.trim().starts_with("impl Marker") -> {
-                names.push(open.copy())
-                current = None
-            }
-        }
-    }
-    if names.len() == 0 {
-        return Err(jet_cli_read_error("no marker structs in {JET_CLI_GRAMMAR_MARKERS}"))
-    }
-    loop bare in CORE_BARE_MARKERS {
-        if !names.contains(bare.name) { names.push("{bare.name}") }
-    }
-    Ok(names)
-}
-
-// The struct a `Name: struct {` line opens.
-jet_cli_grammar_marker_head: fn(line: String) -> String? {
-    raw: line.bytes()
-    name_end: jet_cli_grammar_ident_end(raw, 0)
-    if name_end == 0 { return None }
-    rest: jet_cli_grammar_slice(line, name_end, raw.len())
-    if !rest.starts_with(": struct") { return None }
-    after: rest.bytes()
-    if after.len() > 8 && jet_cli_grammar_is_ident_byte(after[8], false) { return None }
-    Val(jet_cli_grammar_slice(line, 0, name_end))
-}
-
-// The JET_HIGHLIGHT_TOKENS rows plus every active marker rule.
-jet_cli_grammar_tokens: fn(root: String, constants: [JetCLIGrammarConstant]) -[FS]> [JetCLIGrammarToken] JetCLIReadError! {
-    source: jet_cli_grammar_read(root, JET_CLI_GRAMMAR_HIGHLIGHTS)!
-    head: "JET_HIGHLIGHT_TOKENS: [HighlightToken]{{"
-    ^start: if source.starts_with(head) { 0 } else { jet_cli_grammar_find(source, "\n{head}", 0) }
-    if start > 0 { start += 1 }
-    if start < 0 {
-        return Err(jet_cli_read_error("missing the JET_HIGHLIGHT_TOKENS table in {JET_CLI_GRAMMAR_HIGHLIGHTS}"))
-    }
-    close: jet_cli_grammar_find(source, "\n}}", start)
-    if close < 0 {
-        return Err(jet_cli_read_error("missing the JET_HIGHLIGHT_TOKENS table in {JET_CLI_GRAMMAR_HIGHLIGHTS}"))
-    }
-    table: jet_cli_grammar_slice(source, start, close + 2)
-    raw: table.bytes()
-    ^tokens: [JetCLIGrammarToken]{}
-    ^written: 0
-    ^at: jet_cli_grammar_find(table, "text:", 0)
-    loop at >= 0 {
-        written += 1
-        if jet_cli_grammar_row(table, raw, at, constants)! == .Val(token) { tokens.push(token) }
-        at = jet_cli_grammar_find(table, "text:", at + 5)
-    }
-    if tokens.len() == 0 || tokens.len() != written {
-        return Err(jet_cli_read_error("could not parse every HighlightToken row in {JET_CLI_GRAMMAR_HIGHLIGHTS} (parsed {tokens.len()}, found {written})"))
-    }
-    loop name in jet_cli_grammar_markers(root)! {
-        tokens.push(JetCLIGrammarToken{text: name, class: "MarkerRule"})
-    }
-    Ok(tokens)
-}
-
-// One `{ text: X, class: HighlightClass.Y, }` row whose `text:` starts at
-// `at`; None when the row has another shape.
-jet_cli_grammar_row: fn(table: String, raw: [U8], at: Int, constants: [JetCLIGrammarConstant]) -> JetCLIGrammarToken? JetCLIReadError! {
-    ^before: at - 1
-    loop before >= 0 && jet_cli_grammar_is_space(raw[before]) { before -= 1 }
-    if before < 0 || raw[before] != (U8{123}) { return Ok(None) }
-    ^cursor: jet_cli_grammar_skip_space(raw, at + 5)
-    ^text: ""
-    if {
-        cursor < raw.len() && raw[cursor] == (U8{34}) -> {
-            end: jet_cli_grammar_literal_end(raw, cursor)
-            if end < 0 { return Ok(None) }
-            text = jet_cli_grammar_string(jet_cli_grammar_slice(table, cursor, end), "text")!
-            cursor = end
-        }
-        else -> {
-            end: jet_cli_grammar_ident_end(raw, cursor)
-            if end == cursor { return Ok(None) }
-            name: jet_cli_grammar_slice(table, cursor, end)
-            ^found: String?{None}
-            loop constant in constants {
-                if constant.name == name { found = Val(constant.value.copy()) }
-            }
-            text = found ?? return Err(jet_cli_read_error("unresolved highlight text constant {name} in {JET_CLI_GRAMMAR_SYNTAX_DIR}"))
-            cursor = end
-        }
-    }
-    cursor = jet_cli_grammar_skip_space(raw, cursor)
-    if cursor >= raw.len() || raw[cursor] != (U8{44}) { return Ok(None) }
-    cursor = jet_cli_grammar_skip_space(raw, cursor + 1)
-    prefix: "class:"
-    if !jet_cli_grammar_slice(table, cursor, raw.len()).starts_with(prefix) { return Ok(None) }
-    cursor = jet_cli_grammar_skip_space(raw, cursor + 6)
-    enum_prefix: "HighlightClass."
-    if !jet_cli_grammar_slice(table, cursor, raw.len()).starts_with(enum_prefix) { return Ok(None) }
-    cursor += 15
-    class_end: jet_cli_grammar_ident_end(raw, cursor)
-    if class_end == cursor { return Ok(None) }
-    class: jet_cli_grammar_slice(table, cursor, class_end)
-    cursor = jet_cli_grammar_skip_space(raw, class_end)
-    if cursor < raw.len() && raw[cursor] == (U8{44}) {
-        cursor = jet_cli_grammar_skip_space(raw, cursor + 1)
-    }
-    if cursor >= raw.len() || raw[cursor] != (U8{125}) { return Ok(None) }
-    ^known: false
-    loop entry in JET_CLI_GRAMMAR_CLASSES {
-        if entry.name == class { known = true }
-    }
-    if !known {
-        return Err(jet_cli_read_error("unknown HighlightClass.{class} in {JET_CLI_GRAMMAR_HIGHLIGHTS}"))
-    }
-    Ok(Val(JetCLIGrammarToken{text: text, class: class}))
-}
-
-// Zed validates query string literals against anonymous tree-sitter tokens;
-// a word parsed inside a named node would make the whole language fail to
-// load, so the anonymous node types tree-sitter generated from grammar.js are
-// the only words a Zed query may name.
-jet_cli_grammar_anonymous: fn(root: String) -[FS]> [String] JetCLIReadError! {
-    text: jet_cli_grammar_read(root, JET_CLI_GRAMMAR_NODE_TYPES)!
-    value: cli_grammar_json.parse(text) !! return Err(jet_cli_read_error("could not parse {JET_CLI_GRAMMAR_NODE_TYPES}: {err.reason}"))
-    nodes: if value == {
-        .Array(items) -> items
-        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> {
-            return Err(jet_cli_read_error("could not parse {JET_CLI_GRAMMAR_NODE_TYPES}: the node types are not an array"))
-        }
-    }
-    ^anonymous: [String]{}
-    loop node in nodes {
-        if node == .Object(fields) {
-            ^kind: String?{None}
-            ^unnamed: false
-            loop field in fields {
-                if field.key == "type" && field.value == .Text(name) { kind = Val(name.copy()) }
-                if field.key == "named" && field.value == .Bool(flag) { unnamed = !flag }
-            }
-            if unnamed && kind == .Val(name) && !anonymous.contains(name) {
-                anonymous.push(name.copy())
-            }
-        }
-    }
-    if anonymous.len() == 0 {
-        return Err(jet_cli_read_error("no anonymous node types in {JET_CLI_GRAMMAR_NODE_TYPES}"))
-    }
-    Ok(anonymous)
-}
-
-// The distinct non-bracket texts of `class`, in text order.
-jet_cli_grammar_class_texts: fn(tokens: [JetCLIGrammarToken], class: String) -> [String] {
-    ^texts: [String]{}
-    loop token in tokens {
-        if token.class != class || JET_CLI_GRAMMAR_BRACKETS.contains(token.text) || texts.contains(token.text) {
-            skip
-        }
-        texts.push(token.text.copy())
-    }
-    texts.sort()
-    texts
-}
-
-jet_cli_grammar_regex_escape: fn(text: String) -> String {
-    special: "\\.+*?^$()[]{{}}|/-".bytes()
-    ^out: [U8]{}
-    loop byte in text.bytes() {
-        if special.contains(byte) { out.push(U8{92}) }
-        out.push(byte)
-    }
-    String.from_bytes(out) !! panic("regex escaping preserves UTF-8")
-}
-
-jet_cli_grammar_vscode_pattern: fn(scope: String, pattern: String) -> String {
-    "        {{\n          \"name\": \"{scope}\",\n          \"match\": {foundation_json_quote(pattern)}\n        }}"
-}
-
-jet_cli_grammar_render_vscode: fn(tokens: [JetCLIGrammarToken]) -> String {
-    ^patterns: [String]{}
-    loop (class_index, class) in JET_CLI_GRAMMAR_CLASSES {
-        texts: jet_cli_grammar_class_texts(tokens, class.name)
-        ^words: [String]{}
-        ^symbols: [String]{}
-        ^longest: 0
-        loop text in texts {
-            if {
-                jet_cli_grammar_is_word(text) -> words.push(jet_cli_grammar_regex_escape(text))
-                text.count_bytes() > longest -> { longest = text.count_bytes() }
-            }
-        }
-        // Longest first, so `<=>` is never read as `<=` and `>`.
-        loop width in 0..<longest {
-            loop text in texts {
-                if !jet_cli_grammar_is_word(text) && text.count_bytes() == longest - width {
-                    symbols.push(jet_cli_grammar_symbol_pattern(tokens, class_index, text))
-                }
-            }
-        }
-        ^global: [String]{}
-        ^contextual: [String]{}
-        loop word in words {
-            if {
-                class.keyword && !CLI_GRAMMAR_GLOBAL_KEYWORDS.contains(word) -> {
-                    contextual.push(word)
-                }
-                else -> { global.push(word) }
-            }
-        }
-        scope: class.textmate
-        if global.len() > 0 {
-            alternation: global.join("|")
-            pattern: if {
-                // Applied rules are `#Error` / `#[Codable]` / `@allow`, not bare names.
-                class.name == "MarkerRule" -> "#\\[?({alternation})\\b"
-                class.name == "Builtin" -> "(?<![.A-Za-z0-9_])({alternation})(?=\\s*\\()"
-                class.keyword -> "(?<![.A-Za-z0-9_])({alternation})(?![A-Za-z0-9_])"
-                else -> "\\b({alternation})\\b"
-            }
-            patterns.push(jet_cli_grammar_vscode_pattern(scope, pattern))
-        }
-        if contextual.len() > 0 {
-            // Identifier-like keywords must not steal ordinary names; color
-            // only declaration shape.
-            if contextual.contains("as") {
-                patterns.push(jet_cli_grammar_vscode_pattern(scope, "(?<![.A-Za-z0-9_])(as)(?=\\s+[A-Za-z_][A-Za-z0-9_]*)"))
-            }
-            ^rest: [String]{}
-            loop word in contextual {
-                if word != "as" { rest.push(word) }
-            }
-            if rest.len() > 0 {
-                patterns.push(jet_cli_grammar_vscode_pattern(scope, "(?<![.A-Za-z0-9_])({rest.join("|")})(?=\\s*(?:\\{{|[A-Za-z_][A-Za-z0-9_]*\\s*:))"))
-            }
-        }
-        if symbols.len() > 0 {
-            alternation: symbols.join("|")
-            // `^^` is the take mark only where a parameter
-            // type or a task capture starts (`(^^self)`, `file: ^^GzFile`,
-            // `task ^^job`); elsewhere it is logical and.
-            pattern: if class.name == "TakeMark" { "(?:(?<=[(,:])|(?<=[(,:]\\s)|(?<=\\btask\\s))({alternation})" } else { "({alternation})" }
-            patterns.push(jet_cli_grammar_vscode_pattern(scope, pattern))
-        }
-    }
-    "      \"comment\": \"{JET_CLI_GRAMMAR_START}\",\n      \"patterns\": [\n{patterns.join(",\n")}\n      ],\n      \"endComment\": \"{JET_CLI_GRAMMAR_END}\"\n"
-}
-
-// The pattern for one symbol of class `class_index`. TextMate takes the first
-// pattern that matches, so a symbol refuses to start a longer symbol of a later
-// class.
-jet_cli_grammar_symbol_pattern: fn(tokens: [JetCLIGrammarToken], class_index: Int, text: String) -> String {
-    ^rests: [String]{}
-    loop (index, later) in JET_CLI_GRAMMAR_CLASSES {
-        if index <= class_index { skip }
-        loop other in jet_cli_grammar_class_texts(tokens, later.name) {
-            if jet_cli_grammar_is_word(other) || other.count_bytes() <= text.count_bytes() || !other.starts_with(text) {
-                skip
-            }
-            rest: jet_cli_grammar_regex_escape(jet_cli_grammar_slice(other, text.count_bytes(), other.count_bytes()))
-            if !rests.contains(rest) { rests.push(rest) }
-        }
-    }
-    escaped: jet_cli_grammar_regex_escape(text)
-    if rests.len() == 0 { return escaped }
-    "{escaped}(?!{rests.join("|")})"
-}
-
-jet_cli_grammar_render_tree_sitter: fn(tokens: [JetCLIGrammarToken], separator: String) -> String {
-    ^out: "// {JET_CLI_GRAMMAR_START}\n"
-    loop class in JET_CLI_GRAMMAR_CLASSES {
-        quoted: [loop text in jet_cli_grammar_class_texts(tokens, class.name) { foundation_json_quote(text) }]
-        out = "{out}const {class.tree_sitter} = [{quoted.join(", ")}];\n"
-    }
-    out = "{out}const JET_MARKER_INBODY_SEPARATOR = {foundation_json_quote(separator)};\n"
-    "{out}// {JET_CLI_GRAMMAR_END}\n"
-}
-
-jet_cli_grammar_render_zed: fn(tokens: [JetCLIGrammarToken], anonymous: [String]) -> String {
-    ^out: "; {JET_CLI_GRAMMAR_START}\n"
-    loop class in JET_CLI_GRAMMAR_CLASSES {
-        texts: jet_cli_grammar_class_texts(tokens, class.name)
-        out = "{out}; {class.label}: {texts.join(" ")}\n"
-        if class.name == "MarkerRule" { skip }
-        ^words: [String]{}
-        loop text in texts {
-            if !jet_cli_grammar_is_word(text) || !anonymous.contains(text) { skip }
-            if class.keyword && !CLI_GRAMMAR_GLOBAL_KEYWORDS.contains(text) { skip }
-            words.push("  {foundation_json_quote(text)}")
-        }
-        if words.len() > 0 { out = "{out}[\n{words.join("\n")}\n] {class.zed}\n\n" }
-    }
-    "{out}; {JET_CLI_GRAMMAR_END}\n"
-}
-
-// Replace from the start of the start marker's line through the end of the
-// end marker's line.
-jet_cli_grammar_replace_section: fn(text: String, fresh: String, path: String) -> String JetCLIReadError! {
-    start: jet_cli_grammar_find(text, JET_CLI_GRAMMAR_START, 0)
-    if start < 0 {
-        return Err(jet_cli_read_error("`{path}` has no `{JET_CLI_GRAMMAR_START}` marker"))
-    }
-    end: jet_cli_grammar_find(text, JET_CLI_GRAMMAR_END, start)
-    if end < 0 { return Err(jet_cli_read_error("`{path}` has no `{JET_CLI_GRAMMAR_END}` marker")) }
-    raw: text.bytes()
-    ^prefix_end: start
-    loop prefix_end > 0 && raw[prefix_end - 1] != (U8{10}) { prefix_end -= 1 }
-    end_marker: end + JET_CLI_GRAMMAR_END.count_bytes()
-    newline: jet_cli_grammar_find(text, "\n", end_marker)
-    suffix_start: if newline < 0 { raw.len() } else { newline + 1 }
-    Ok("{jet_cli_grammar_slice(text, 0, prefix_end)}{fresh.trim_end()}\n{jet_cli_grammar_slice(text, suffix_start, raw.len())}")
 }

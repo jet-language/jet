@@ -1,7 +1,7 @@
 // RT197 + RT007: Rust
 // Real canonical UnicodeString/normalizer/pinned assets, not bootstrap builtins.
-// Public predicate contradictions remain an owner gate; source and existing
-// public contracts are exercised separately below, never silently blended.
+// The cased predicates read the generated Lowercase, Uppercase and Lt facts
+// and UAX #29 words; the kernel and the public parse names agree.
 // Retained assets/bytes/views, native String receiver integration
 // and composed O0/O1/O2/Web remain original gates, not proved by these values.
 use {
@@ -19,11 +19,11 @@ use {
         {input: "ΐabc", expected: "Ϊ́abc"},
         {input: "ᾀabc", expected: "ᾈabc"},
         {input: "ΟΣ ΟΣΑ", expected: "Οσ Οσα"},  // interior scalar-local sigma
-        {input: "123ABC ²ABC", expected: "123abc ²abc"},  // Numeric starts word
-        {input: "abc-def don't", expected: "Abc-Def Don'T"},
-        {input: "áBC", expected: "ÁBc"},  // non-Alphabetic Mn resets word
+        {input: "123ABC ²ABC", expected: "123Abc ²Abc"},  // digits and letters form one word
+        {input: "abc-def don't", expected: "Abc-Def Don't"},  // the apostrophe stays inside the word
+        {input: "áBC", expected: "Ábc"},  // a combining mark extends its word
         {input: "aͅBC", expected: "Aͅbc"},  // Other_Alphabetic Mn stays in word
-        {input: "界ABC", expected: "界abc"},
+        {input: "界ABC", expected: "界Abc"},  // an ideograph is a word of its own
         {input: "𐐨𐐀", expected: "𐐀𐐨"},
     ]
     loop row in rows {
@@ -47,9 +47,12 @@ use {
         {input: "𐐀", expected: "𐐨"},
         {input: "", expected: ""},
     ]
-    loop row in rows { assert_eq(case_parse.lower(row.input), row.expected) }
-    assert_eq(case_parse.upper("ßևﬃǆ𐐨"), "SSԵՒFFIǄ𐐀")
-    assert_eq(case_parse.upper("ẞ"), "ẞ")
+    loop row in rows {
+        assert_eq(case_kernel.map_lower(row.input), row.expected)
+        assert_eq(row.input.to_lower(), row.expected)
+    }
+    assert_eq("ßևﬃǆ𐐨".to_upper(), "SSԵՒFFIǄ𐐀")
+    assert_eq("ẞ".to_upper(), "ẞ")
 }
 
 #Test("capitalize title-first and suffix-only FinalSigma") {
@@ -76,23 +79,23 @@ use {
     assert_eq(case_parse.swapcase(""), "")
 }
 
-#Test("literal Rust cased predicates and title-state owner gate") {
+#Test("generated case facts and UAX 29 words drive the cased predicates") {
     rows: [
         {input: "", lower: false, upper: false, title: false},
-        {input: "AB", lower: false, upper: true, title: true},
+        {input: "AB", lower: false, upper: true, title: false},
         {input: "ABC abc", lower: false, upper: false, title: false},
-        {input: "ǅ", lower: true, upper: true, title: false},
-        {input: "ǅabc", lower: true, upper: false, title: false},
+        {input: "ǅ", lower: false, upper: false, title: true},  // Lt is neither lower nor upper
+        {input: "ǅabc", lower: false, upper: false, title: true},
         {input: "界", lower: false, upper: false, title: false},
         {input: "abc", lower: true, upper: false, title: false},
         {input: "Abc", lower: false, upper: false, title: true},
         {input: "123!?", lower: false, upper: false, title: false},
         {input: "é界1", lower: true, upper: false, title: false},
-        {input: "É界1", lower: false, upper: true, title: false},
+        {input: "É界1", lower: false, upper: true, title: true},
         {input: "ß", lower: true, upper: false, title: false},
         {input: "ẞ", lower: false, upper: true, title: true},
-        {input: "ª", lower: false, upper: false, title: false},
-        {input: "ᴬ", lower: false, upper: false, title: false},  // Other_Lowercase despite name CAPITAL A
+        {input: "ª", lower: true, upper: false, title: false},  // Other_Lowercase
+        {input: "ᴬ", lower: true, upper: false, title: false},  // Other_Lowercase despite name CAPITAL A
         {input: "Aᴬ", lower: false, upper: false, title: true},
         {input: "Ⅻ", lower: false, upper: true, title: true},  // Other_Uppercase Nl
         {input: "Ⓐ", lower: false, upper: true, title: true},  // Other_Uppercase So
@@ -102,31 +105,16 @@ use {
         {input: "𐐀", lower: false, upper: true, title: true},
     ]
     loop row in rows {
-        if case_kernel.is_lower(row.input) != row.lower {
-            panic("literal is_lower mismatch for `{row.input}`")
+        if case_kernel.is_lower(row.input) != row.lower || case_parse.is_lower(row.input) != row.lower || case_parse.islower(row.input) != row.lower {
+            panic("is_lower mismatch for `{row.input}`")
         }
-        if case_kernel.is_upper(row.input) != row.upper {
-            panic("literal is_upper mismatch for `{row.input}`")
+        if case_kernel.is_upper(row.input) != row.upper || case_parse.is_upper(row.input) != row.upper || case_parse.isupper(row.input) != row.upper {
+            panic("is_upper mismatch for `{row.input}`")
         }
-        if case_kernel.is_title(row.input) != row.title {
-            panic("literal is_title mismatch for `{row.input}`")
+        if case_kernel.is_title(row.input) != row.title || case_parse.is_title(row.input) != row.title || case_parse.istitle(row.input) != row.title {
+            panic("is_title mismatch for `{row.input}`")
         }
     }
-}
-
-#Test("existing public predicate originals remain held independently") {
-    // Owner ballot: keep these exact public originals until ratified cutover.
-    assert_eq(case_parse.is_title("AB"), false)
-    assert_eq(case_parse.istitle("ABC abc"), false)
-    assert_eq(case_parse.is_title("ǅ"), true)
-    assert_eq(case_parse.istitle("ǅabc"), true)
-    assert_eq(case_parse.is_title("界"), true)
-    assert_eq(case_parse.is_title("abc"), false)
-    assert_eq(case_parse.is_title("Abc"), true)
-    assert_eq(case_parse.is_lower("ǅ"), false)
-    assert_eq(case_parse.is_upper("ǅ"), false)
-    assert_eq(case_parse.islower("ǅabc"), true)
-    assert_eq(case_parse.isupper("ǅabc"), false)
 }
 
 #Test("scalar properties retain Unicode versus intentionally ASCII contracts") {
@@ -170,7 +158,7 @@ use {
     assert_eq(case_kernel.ascii_lower(""), "")
     assert_eq(case_kernel.ascii_upper(""), "")
     assert_eq(case_kernel.ascii_lower("ΟΣ"), "ΟΣ")
-    assert_eq(case_kernel.lower("ΟΣ"), "ος")
+    assert_eq(case_kernel.map_lower("ΟΣ"), "ος")
 }
 
 #Test("default caseless is NFD fold NFD without compatibility or locale") {

@@ -10,7 +10,11 @@
 //   symbols, then the Jet frames (function and file:line). Then the signal's
 //   default action ends the process: status 128 + signal, with a core dump
 //   where enabled, exactly as without the report.
-// Either way the program's observe step for a fault runs after the report
+// - A SIGSEGV in a guard of the plugin call the thread is running (a guest
+//   memory reservation past its open size, the guest stack's guard) is no
+//   report: the call's host side resumes and the call fails as a trap
+//   (PluginHost.jet pg_fault_land).
+// After a report the program's observe step for a fault runs
 // (Observe.jet jet_rt_observe_exit): the faulting task, an observed run's
 // dump and a recording's sync-order log. One thread reports; any other that
 // faults meanwhile waits for the end, and a fault inside the report or the
@@ -60,7 +64,7 @@ rt_fault_print: fn(_signal: I64, _info: I64, _context: I64, _backtrace: I64, _im
 // The image's entry passes a `brief` or `off` backtrace before it runs
 // anything else (JetIR ir_entry_function).
 #Export(c) jet_rt_fault_backtrace: fn(mode: I64) {
-    #Unsafe("the image's entry calls this before it starts any other thread") {
+    #Raw("the image's entry calls this before it starts any other thread") {
         fault_backtrace = mode
     }
 }
@@ -79,7 +83,7 @@ fault_frames_full: fn() -> Bool { fault_backtrace == I64{0} }
 // running another entry on the same thread keeps the first stack.
 fault_start: fn() {
     if (fault_main_stack == I64{0}) {
-        #Unsafe("jet_rt_main calls this on the main thread before the entry runs") {
+        #Raw("jet_rt_main calls this on the main thread before the entry runs") {
             fault_main_stack = fault_stack_start()
         }
     }
@@ -91,32 +95,37 @@ fault_start: fn() {
 }
 
 // sa_flags SA_SIGINFO | SA_RESTORER | SA_ONSTACK | SA_NODEFER. x86-64
-// refuses a handler without SA_RESTORER; the handler never returns, so its
-// restorer is never used. SA_NODEFER lets a fault inside the report reach
+// refuses a handler without SA_RESTORER. The handler returns only when it
+// lands a plugin guard fault, through the runtime's restorer
+// (jet_rt_process_signal_restore), whose rt_sigreturn loads the context it
+// edited. SA_NODEFER lets a fault inside the report reach
 // the handler again, which then takes the default action, and lets the
 // report re-raise its signal (fault_raise). No SA_RESETHAND: the handler is
 // the process's, so resetting it at the first fault would end the process
 // at a second thread's fault before the first's report is written.
+// The handler is this runtime's C-ABI export with the (signal, info,
+// context) signature.
 fault_action: fn(signal: I64, handler: I64) {
-    #Unsafe("rt_sigaction borrows the four-word action on the stack; handler is this runtime's C-ABI export with the (signal, info, context) signature") {
-        ^_: os_syscall_stack4_i64(I64{13}, signal, handler, I64{1275068420}, I64{0}, I64{0}, I64{8})
-    }
+    ^_: os_rt_sigaction_i64(signal, handler, I64{1275068420}, rt_process_signal_restore_address(), I64{0}, I64{0})
 }
 
-// Map and register this thread's 256 KiB alternate signal stack; its lowest
-// words hold the stack_t that sigaltstack copies. 0 when either call fails.
-// Untracked: the mapping is made where allocating is not allowed, and only
-// the fault handler's frames run on it.
-fault_stack_start: fn() -> I64 {
-    stack: alloc_map_try(I64{262144})
+// Map a fresh 256 KiB alternate signal stack before thread spawn, or 0 on
+// OOM so a refused carrier never enters a thread with no alt stack.
+fault_stack_map: fn() -> I64 {
+    alloc_map_try(I64{262144})
+}
+
+// Register a previously mapped 256 KiB alternate signal stack on the current
+// thread; unmaps and returns 0 if sigaltstack refuses it.
+priv fault_stack_register: fn(stack: I64) -> I64 {
     if (stack == I64{0}) { return I64{0} }
     ^status: I64{0}
-    #Unsafe("stack is a fresh private mapping; sigaltstack copies its first three words (ss_sp, ss_flags, ss_size)") {
+    #Raw("stack is a fresh private mapping; sigaltstack copies its first three words (ss_sp, ss_flags, ss_size)") {
         os_store_i64(stack, stack)
         os_store_i64(wrapping(stack + I64{8}), I64{0})
         os_store_i64(wrapping(stack + I64{16}), I64{262144})
         os_store_i64(wrapping(stack + I64{24}), I64{0})
-        status = host_syscall(I64{131}, stack, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+        status = host_sys_sigaltstack(stack, I64{0})
     }
     if (status < I64{0}) {
         alloc_unmap(stack, I64{262144})
@@ -125,15 +134,23 @@ fault_stack_start: fn() -> I64 {
     stack
 }
 
+// Map and register this thread's 256 KiB alternate signal stack; its lowest
+// words hold the stack_t that sigaltstack copies. 0 when either call fails.
+// Untracked: the mapping is made where allocating is not allowed, and only
+// the fault handler's frames run on it.
+fault_stack_start: fn() -> I64 {
+    fault_stack_register(fault_stack_map())
+}
+
 // Unregister (SS_DISABLE) and unmap a thread's alternate stack before the
 // thread ends; the thread is not on it.
 priv fault_stack_end: fn(stack: I64) {
     if (stack == I64{0}) {
         return
     }
-    #Unsafe("stack is this thread's registered alternate stack, unused outside a handler; sigaltstack copies its first three words") {
+    #Raw("stack is this thread's registered alternate stack, unused outside a handler; sigaltstack copies its first three words") {
         os_store_i64(wrapping(stack + I64{8}), I64{2})
-        ^_: host_syscall(I64{131}, stack, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+        ^_: host_sys_sigaltstack(stack, I64{0})
     }
     alloc_unmap(stack, I64{262144})
 }
@@ -143,17 +160,21 @@ priv fault_stack_end: fn(stack: I64) {
 
 // signal, siginfo_t (si_addr at 16) and ucontext_t (mcontext gregs at 40:
 // rbp 120, rsp 160, rip 168), as the kernel passes them to an SA_SIGINFO
-// handler. It never returns; the I64 result is the address-target shape.
+// handler. It returns only after landing a plugin guard fault; the I64
+// result is the address-target shape.
 #Export(c) jet_rt_fault_signal: fn(signal: I64, info: I64, context: I64) -> I64 {
+    // Before the report's claim: a guard fault in a plugin call is the
+    // call's trap, not the process's end.
+    if pg_fault_land(signal, info, context) { return I64{0} }
     // One report per process, claimed by the reporting thread's id: another
     // faulting thread waits for the end, and the reporting thread faulting
     // again, inside its report or observe step, ends the process now.
     if (fault_main_stack != I64{0}) {
-        me: trap_syscall(I64{186}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+        me: host_sys_gettid()
         holder: sync_cas(wrapping(fault_main_stack + I64{24}), I64{0}, me)
         if (holder == me) { fault_raise(signal) }
         if (holder != I64{0}) {
-            loop { ^_: trap_syscall(I64{34}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}) }
+            loop { ^_: host_sys_pause() }
         }
     }
     // No Secret outlives the process in its memory or its core (#5478),
@@ -178,12 +199,10 @@ priv fault_stack_end: fn(stack: I64) {
 // HostProcess.jet's gate: only the fault handler runs this, and a handler's
 // own calls are not counted.
 fault_raise: fn(signal: I64) {
-    #Unsafe("rt_sigaction borrows the four-word SIG_DFL action on the stack; tgkill signals this thread") {
-        ^_: os_syscall_stack4_i64(I64{13}, signal, I64{0}, I64{0}, I64{0}, I64{0}, I64{8})
-        process_value: os_getpid_i64()
-        thread: os_gettid_i64()
-        ^_: os_tgkill_i64(process_value, thread, signal)
-    }
+    ^_: os_rt_sigaction_i64(signal, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    process_value: os_getpid_i64()
+    thread: os_gettid_i64()
+    ^_: os_tgkill_i64(process_value, thread, signal)
     trap_defect_exit(wrapping(I64{128} + signal))
 }
 
@@ -240,7 +259,7 @@ trace_read_rbp: fn() -> I64 {
     stub: alloc_map_try(I64{4096})
     if (stub == I64{0}) { return I64{0} }
     ^frame: I64{0}
-    #Unsafe("stub is a fresh private page that holds `mov rax, rbp; ret` and becomes read+execute before the call") {
+    #Raw("stub is a fresh private page that holds `mov rax, rbp; ret` and becomes read+execute before the call") {
         os_store_i64(stub, I64{3286796616})
         if (os_mprotect_i64(stub, I64{4096}, I64{5}) == I64{0}) {
             frame = os_call_address_i64(stub, I64{0})
@@ -252,7 +271,7 @@ trace_read_rbp: fn() -> I64 {
 
 priv trace_frame_return: fn(frame: I64) -> I64 {
     ^address: I64{0}
-    #Unsafe("frame is an active caller's [saved rbp][return address] pair on this thread's stack") {
+    #Raw("frame is an active caller's [saved rbp][return address] pair on this thread's stack") {
         address = os_load_i64(wrapping(frame + I64{8}))
     }
     address
@@ -260,7 +279,7 @@ priv trace_frame_return: fn(frame: I64) -> I64 {
 
 priv trace_frame_next: fn(frame: I64) -> I64 {
     ^caller: I64{0}
-    #Unsafe("each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on this thread's chain") {
+    #Raw("each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on this thread's chain") {
         caller = stack_frame_caller(frame)
     }
     caller
@@ -312,13 +331,13 @@ trace_image: fn(lines: I64, frame: I64, address: I64, with_function: Bool) -> Bo
     if (image == I64{0}) {
         path: alloc_map_try(I64{4096})
         if (path == I64{0}) { return false }
-        #Unsafe("path is a fresh private page; the executable is mapped read-only and only read") {
+        #Raw("path is a fresh private page; the executable is mapped read-only and only read") {
             // "/proc/self/exe\0", little-endian.
             os_store_i64(path, I64{7310238724270485551})
             os_store_i64(wrapping(path + I64{8}), I64{111567768086124})
-            fd: host_syscall(I64{257}, I64{-100}, path, I64{524288}, I64{0}, I64{0}, I64{0})
+            fd: host_sys_openat(I64{-100}, path, I64{524288}, I64{0})
             if (fd >= I64{0}) {
-                size: host_syscall(I64{8}, fd, I64{0}, I64{2}, I64{0}, I64{0}, I64{0})
+                size: host_sys_lseek(fd, I64{0}, I64{2})
                 if (size > I64{64}) {
                     mapped: os_map_untracked_i64(I64{0}, size, I64{1}, I64{2}, fd, I64{0})
                     if (mapped > I64{0}) {
@@ -326,7 +345,7 @@ trace_image: fn(lines: I64, frame: I64, address: I64, with_function: Bool) -> Bo
                         length = size
                     }
                 }
-                ^_: host_syscall(I64{3}, fd, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+                ^_: host_sys_close(fd)
             }
         }
         trace_unmap(path, I64{4096})
@@ -439,9 +458,8 @@ trace_lines_number: fn(lines: I64, value: I64) {
 // Unmap a mapping the trace made: its stub page, its path page, its view
 // of the executable or the text form's lines.
 trace_unmap: fn(address: I64, bytes: I64) {
-    #Unsafe("the trace made this mapping and holds no pointer into it past this call") {
-        ^_: os_unmap_untracked_i64(address, bytes)
-    }
+    // The trace made this mapping and holds no pointer into it past this call.
+    ^_: os_unmap_untracked_i64(address, bytes)
 }
 
 // The calling chain's Jet frames as the host reports them, innermost first,
@@ -547,7 +565,7 @@ trace_decimal: fn(at: I64, length: I64) -> I64 {
 priv trace_frames: fn(lines: I64, image: I64, bias: I64, start: I64, target: I64, with_function: Bool) -> Bool {
     ^table: I64{0}
     ^table_end: I64{0}
-    #Unsafe("image is a read-only mapping of this executable's ELF64 file; every offset read comes from its own header and section table") {
+    #Raw("image is a read-only mapping of this executable's ELF64 file; every offset read comes from its own header and section table") {
         offset: os_load_i64(wrapping(image + I64{40}))
         entry: trace_u16(wrapping(image + I64{58}))
         count: trace_u16(wrapping(image + I64{60}))
@@ -633,7 +651,7 @@ priv trace_release_callers: fn(image: I64, bias: I64, start: I64, label: I64) {
     ^steps: I64{0}
     loop frame != (I64{0}) && frame & (I64{7}) == (I64{0}) && steps < (I64{64}) {
         ^address: I64{0}
-        #Unsafe("frame is an active caller's [saved rbp][return address] pair on this thread's stack") {
+        #Raw("frame is an active caller's [saved rbp][return address] pair on this thread's stack") {
             address = os_load_i64(wrapping(frame + I64{8}))
         }
         if (address != I64{0}) {
@@ -646,7 +664,7 @@ priv trace_release_callers: fn(image: I64, bias: I64, start: I64, label: I64) {
             trace_hex(linked, digits)
             trap_msg_newline()
         }
-        #Unsafe("each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on this thread's chain") {
+        #Raw("each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on this thread's chain") {
             frame = stack_frame_caller(frame)
         }
         steps = wrapping(steps + I64{1})
@@ -721,7 +739,7 @@ priv trace_frame: fn(lines: I64, table: I64, table_end: I64, pc: I64, with_funct
             skip
         }
         ^low: I64{0}
-        #Unsafe("block + 12 is inside this block, which lies in the read-only table") {
+        #Raw("block + 12 is inside this block, which lies in the read-only table") {
             low = os_load_i64(wrapping(block + I64{12}))
         }
         ^cursor: wrapping(block + I64{20})
@@ -828,7 +846,7 @@ trace_cstr_len: fn(at: I64, end: I64) -> I64 {
 
 priv trace_u8: fn(at: I64) -> I64 {
     ^byte: I64{0}
-    #Unsafe("at lies in a mapping the trace reads: the executable's read-only ELF header, program or section table, notes or location table, or the page the host's frames were written to") {
+    #Raw("at lies in a mapping the trace reads: the executable's read-only ELF header, program or section table, notes or location table, or the page the host's frames were written to") {
         byte = os_load_u8(at)
     }
     byte

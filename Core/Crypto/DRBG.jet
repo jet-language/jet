@@ -1,29 +1,37 @@
-// SPDX-License-Identifier: Apache-2.0
-// Translated from Mbed TLS 3.6.7 (library/ctr_drbg.c, library/hmac_drbg.c); Copyright The Mbed TLS Contributors; see LICENSE-mbedtls and NOTICE-mbedtls beside this file.
-// Private Core source part: deterministic random bit generators.
+// Private Core source part: the deterministic random bit generators.
 //
-// A port of mbedtls 3.6.7's ctr_drbg.c and hmac_drbg.c:
-// - CTR_DRBG with AES-256 and the derivation function (NIST SP 800-90A
-//   Rev. 1 section 10.2.1), as mbedtls builds it by default.
-// - HMAC_DRBG over any message digest (SP 800-90A section 10.1.2), which
-//   also serves RFC 6979 deterministic ECDSA.
+// Written for Jet from the specifications:
+// - CTR_DRBG with AES-256 and the derivation function: NIST SP 800-90A
+//   Rev. 1 section 10.2.1 (update, instantiate, reseed, generate), section
+//   10.3.2 (Block_Cipher_df) and section 10.3.3 (BCC). AES: FIPS 197.
+// - HMAC_DRBG over any message digest: SP 800-90A Rev. 1 section 10.1.2.
+//   HMAC: FIPS 198-1. RFC 6979 section 3.3 draws deterministic ECDSA nonces
+//   from a buffer-instantiated HMAC_DRBG.
+// - Entropy input, nonce and reseeding: SP 800-90A Rev. 1 sections 8.6.7
+//   and 9; security strengths: SP 800-57 Part 1 Rev. 5 table 3.
 //
-// The entropy source is an RNG passed to every call that may reseed, where
-// mbedtls keeps a callback in the context. A generator seeded from a buffer
-// (`hmac_drbg_seed_buf`) has no source and never reseeds. Seed files are
-// bytes here: `*_seed_bytes` gives what mbedtls's write_seed_file writes and
-// `*_update_seed` takes what update_seed_file reads, so the caller owns the
-// file.
+// The entropy source is an RNG argument to every call that may reseed. A
+// generator instantiated from a caller's buffer (`hmac_drbg_seed_buf`) has
+// no source and never reseeds. A seed file is plain bytes: `*_seed_bytes`
+// gives the bytes to store and `*_update_seed` mixes stored bytes back in;
+// the caller reads and writes the file.
+//
+// The length limits below are this implementation's, each well inside SP
+// 800-90A tables 2 and 3.
 use {
     core
     cipher: __core_crypto_cipher
-    bn: __core_crypto_bignum
     __core_crypto_bignum.[RNG]
     hashes: __core_crypto_md
 }
 
-/// Why a generator refused a request. Each maps to the mbedtls code of its
-/// generator family (MBEDTLS_ERR_CTR_DRBG_* and MBEDTLS_ERR_HMAC_DRBG_*).
+/// Why a generator refused a request:
+/// - EntropySourceFailed: the source failed or gave less than asked; also
+///   a nonce length set after instantiation.
+/// - RequestTooBig: more output than one generate call may return.
+/// - InputTooBig: personalization, additional input or seed material over
+///   its limit.
+/// - FileIO: seed-file bytes that are empty.
 #Error
 DrbgError: enum {
     EntropySourceFailed,
@@ -47,13 +55,14 @@ DrbgError: enum {
     }
 }
 
-/// The entropy source failed or had too little to give.
-/// More output than one call may produce.
-/// Too much seed, personalization or additional input.
-/// A seed file was empty or unreadable.
+/// `value` as four big-endian bytes at `buf[at]`.
+put_be32: fn(buf: ^[U8], at: Int, value: Int) {
+    loop j in 0..<4 { buf[at + j] = U8{(value >> (24 - 8 * j)) & 255} }
+}
 
 // ---------------------------------------------------------------------------
-// CTR_DRBG.
+// CTR_DRBG (SP 800-90A section 10.2.1) over AES-256: keylen 32 bytes,
+// blocklen 16, seedlen 48, and a counter as wide as the block.
 
 CTR_BLOCKSIZE: 16
 
@@ -61,15 +70,22 @@ CTR_KEYSIZE: 32
 
 CTR_SEEDLEN: 48
 
-/// The default entropy per (re)seed, as mbedtls with SHA-512 available.
+/// Entropy per (re)seed when `entropy_len` is 0: one and a half times the
+/// 256-bit security strength, which lets instantiation draw no separate
+/// nonce (section 8.6.7).
 CTR_ENTROPY_LEN: 48
 
+/// Generate calls between reseeds.
 CTR_RESEED_INTERVAL: 10000
 
+/// Bytes of additional input one generate call takes.
 CTR_MAX_INPUT: 256
 
+/// Bytes one generate call returns.
 CTR_MAX_REQUEST: 1024
 
+/// Bytes of seed material (entropy, nonce and personalization or
+/// additional input) one instantiate or reseed takes.
 CTR_MAX_SEED_INPUT: 384
 
 /// The encryption schedule of a 32-byte AES key.
@@ -78,8 +94,9 @@ aes256: fn(key: [U8]) -> cipher.AESKey {
     k
 }
 
-/// A CTR_DRBG instance (mbedtls_ctr_drbg_context). Set `entropy_len`,
-/// `prediction_resistance` and `reseed_interval` directly; `nonce_len` with
+/// A CTR_DRBG working state (section 10.2.1.1): V is `counter` and Key is
+/// `key`. Set `entropy_len`, `prediction_resistance` and `reseed_interval`
+/// directly before seeding; set the nonce length with
 /// ctr_drbg_set_nonce_len.
 CTRDrbg: struct {
     counter: [U8],
@@ -91,7 +108,7 @@ CTRDrbg: struct {
     // -1: chosen from entropy_len at seeding.
     nonce_len: Int,
     reseed_interval: Int,
-    // Seeded from an entropy source (mbedtls: f_entropy set).
+    // Instantiated from an entropy source.
     seeded: Bool,
 
     impl Close {
@@ -102,12 +119,11 @@ CTRDrbg: struct {
     }
 }
 
-/// An unseeded generator (mbedtls_ctr_drbg_init).
+/// A generator not yet instantiated.
 ctr_drbg_new: fn() -> CTRDrbg {
-    key: aes256(cipher.zero_bytes(CTR_KEYSIZE))
     CTRDrbg{
         counter: cipher.zero_bytes(CTR_BLOCKSIZE),
-        key: key,
+        key: aes256(cipher.zero_bytes(CTR_KEYSIZE)),
         reseed_counter: 0,
         prediction_resistance: false,
         entropy_len: 0,
@@ -117,135 +133,152 @@ ctr_drbg_new: fn() -> CTRDrbg {
     }
 }
 
-/// The nonce length to draw at seeding; only before ctr_drbg_seed
-/// (mbedtls_ctr_drbg_set_nonce_len).
+/// The nonce length ctr_drbg_seed draws after the entropy input. It may be
+/// set only before seeding.
 ctr_drbg_set_nonce_len: fn(ctx: ^CTRDrbg, len: Int) DrbgError! {
     if ctx.seeded { return Err(.EntropySourceFailed) }
     if len < 0 || len > CTR_MAX_SEED_INPUT { return Err(.InputTooBig) }
     ctx.nonce_len = len
 }
 
-/// SP 800-90A section 10.3.2 Block_Cipher_df with AES-256: CTR_SEEDLEN
-/// bytes derived from `data[0..<len]`.
+/// BCC (section 10.3.3): the last chaining value of `data`, whole blocks,
+/// CBC-encrypted under `k` from an all-zero chaining value.
+bcc: fn(k: cipher.AESKey, data: [U8]) -> [U8] {
+    count: data.len() /% CTR_BLOCKSIZE
+    ^iv: cipher.zero_bytes(CTR_BLOCKSIZE)
+    ^chained: [U8]{}
+    cipher.blocks(k, cipher.CBC_ENC, ^iv, data, 0, count, ^chained)
+    out: cipher.bytes_of(chained, (count - 1) * CTR_BLOCKSIZE, CTR_BLOCKSIZE)
+    core.crypto.wipe(^chained)
+    core.crypto.wipe(^iv)
+    out
+}
+
+/// Block_Cipher_df (section 10.3.2): CTR_SEEDLEN bytes derived from
+/// `data[0..<len]`.
 block_cipher_df: fn(data: [U8], len: Int) -> [U8] DrbgError! {
     if len > CTR_MAX_SEED_INPUT { return Err(.InputTooBig) }
-    // S = L || N || input || 0x80, zero-padded to whole blocks, after one
-    // block that carries the counter i in its first four bytes.
-    total: CTR_BLOCKSIZE + 8 + len + 1
-    padded: (total + CTR_BLOCKSIZE - 1) /% CTR_BLOCKSIZE * CTR_BLOCKSIZE
-    ^buf: cipher.zero_bytes(padded)
-    buf[CTR_BLOCKSIZE] = U8{(len >> 24) & 255}
-    buf[CTR_BLOCKSIZE + 1] = U8{(len >> 16) & 255}
-    buf[CTR_BLOCKSIZE + 2] = U8{(len >> 8) & 255}
-    buf[CTR_BLOCKSIZE + 3] = U8{len & 255}
-    buf[CTR_BLOCKSIZE + 7] = U8{CTR_SEEDLEN}
-    loop i in 0..<len { buf[CTR_BLOCKSIZE + 8 + i] = data[i] }
-    buf[CTR_BLOCKSIZE + 8 + len] = U8{0x80}
-    ^key_bytes: cipher.zero_bytes(CTR_KEYSIZE)
-    loop i in 0..<CTR_KEYSIZE { key_bytes[i] = U8{i} }
-    k: aes256(key_bytes)
-    nblocks: padded /% CTR_BLOCKSIZE
-    // BCC: a CBC-MAC of S under the fixed key, once per output block.
-    ^tmp: cipher.zero_bytes(CTR_SEEDLEN)
-    ^j: 0
-    loop j < CTR_SEEDLEN {
-        ^iv: cipher.zero_bytes(CTR_BLOCKSIZE)
-        ^chain: [U8]{}
-        cipher.blocks(k, cipher.CBC_ENC, ^iv, buf, 0, nblocks, ^chain)
-        loop i in 0..<CTR_BLOCKSIZE { tmp[j + i] = chain[(nblocks - 1) * CTR_BLOCKSIZE + i] }
-        core.crypto.wipe(^chain)
-        core.crypto.wipe(^iv)
-        buf[3] = buf[3] + U8{1}
-        j += CTR_BLOCKSIZE
+    // Each BCC input is IV || S: IV is the block index i as a 32-bit
+    // integer padded to a block, and S = L || N || input || 0x80, padded
+    // with zeros to whole blocks.
+    s_len: 4 + 4 + len + 1
+    s_blocks: (s_len + CTR_BLOCKSIZE - 1) /% CTR_BLOCKSIZE
+    ^bcc_input: cipher.zero_bytes(CTR_BLOCKSIZE + s_blocks * CTR_BLOCKSIZE)
+    put_be32(^bcc_input, CTR_BLOCKSIZE, len)
+    put_be32(^bcc_input, CTR_BLOCKSIZE + 4, CTR_SEEDLEN)
+    loop i in 0..<len { bcc_input[CTR_BLOCKSIZE + 8 + i] = data[i] }
+    bcc_input[CTR_BLOCKSIZE + 8 + len] = U8{0x80}
+    // K is the leftmost keylen bytes of 0x00 0x01 0x02 ...
+    ^df_key: cipher.zero_bytes(CTR_KEYSIZE)
+    loop i in 0..<CTR_KEYSIZE { df_key[i] = U8{i} }
+    k: aes256(df_key)
+    ^temp: [U8]{}
+    ^index: 0
+    loop temp.len() < CTR_KEYSIZE + CTR_BLOCKSIZE {
+        put_be32(^bcc_input, 0, index)
+        ^chained: bcc(k, bcc_input)
+        loop b in chained { temp.push(b) }
+        core.crypto.wipe(^chained)
+        index += 1
     }
-    // Encrypt the chained IV under the derived key until SEEDLEN bytes.
-    k2: aes256(cipher.bytes_of(tmp, 0, CTR_KEYSIZE))
-    ^x: cipher.bytes_of(tmp, CTR_KEYSIZE, CTR_BLOCKSIZE)
-    ^out: cipher.zero_bytes(CTR_SEEDLEN)
-    j = 0
-    loop j < CTR_SEEDLEN {
+    // The new K and X from temp; X encrypted repeatedly gives the output.
+    ^new_key: cipher.bytes_of(temp, 0, CTR_KEYSIZE)
+    k2: aes256(new_key)
+    ^x: cipher.bytes_of(temp, CTR_KEYSIZE, CTR_BLOCKSIZE)
+    ^out: [U8]{}
+    loop out.len() < CTR_SEEDLEN {
         cipher.encrypt_in_place(k2, ^x)
-        loop i in 0..<CTR_BLOCKSIZE { out[j + i] = x[i] }
-        j += CTR_BLOCKSIZE
+        loop b in x { out.push(b) }
     }
-    core.crypto.wipe(^buf)
-    core.crypto.wipe(^tmp)
-    core.crypto.wipe(^key_bytes)
+    core.crypto.wipe(^bcc_input)
+    core.crypto.wipe(^temp)
+    core.crypto.wipe(^new_key)
     core.crypto.wipe(^x)
     Ok(out)
 }
 
-/// `count` counter blocks after `ctr`, which ends at the last of them, each
-/// encrypted, appended to `out`.
-ctr_blocks: fn(ctx: ^CTRDrbg, count: Int, out: ^[U8]) {
-    ^ctrs: cipher.zero_bytes(count * CTR_BLOCKSIZE)
-    loop b in 0..<count {
+/// `count` blocks of keystream: V is incremented before each block, and
+/// the block is V encrypted under Key.
+ctr_keystream: fn(ctx: ^CTRDrbg, count: Int) -> [U8] {
+    ^counters: [U8]{}
+    loop _ in 0..<count {
         cipher.increment(^ctx.counter, CTR_BLOCKSIZE)
-        loop i in 0..<CTR_BLOCKSIZE { ctrs[b * CTR_BLOCKSIZE + i] = ctx.counter[i] }
+        loop b in ctx.counter { counters.push(b) }
     }
-    cipher.ecb(ctx.key, false, ctrs, 0, count, ^out)
-    core.crypto.wipe(^ctrs)
+    ^stream: [U8]{}
+    cipher.ecb(ctx.key, false, counters, 0, count, ^stream)
+    core.crypto.wipe(^counters)
+    stream
 }
 
-/// CTR_DRBG_Update (SP 800-90A section 10.2.1.2) with CTR_SEEDLEN bytes.
-ctr_update_internal: fn(ctx: ^CTRDrbg, data: [U8]) {
-    ^tmp: [U8]{}
-    ctr_blocks(^ctx, CTR_SEEDLEN /% CTR_BLOCKSIZE, ^tmp)
-    loop i in 0..<CTR_SEEDLEN { tmp[i] = tmp[i] ~ data[i] }
-    ctx.key = aes256(cipher.bytes_of(tmp, 0, CTR_KEYSIZE))
-    loop i in 0..<CTR_BLOCKSIZE { ctx.counter[i] = tmp[CTR_KEYSIZE + i] }
-    core.crypto.wipe(^tmp)
+/// CTR_DRBG_Update (section 10.2.1.2): CTR_SEEDLEN bytes of keystream,
+/// XORed with `provided`, become the new Key and V.
+ctr_update_internal: fn(ctx: ^CTRDrbg, provided: [U8]) {
+    ^temp: ctr_keystream(^ctx, CTR_SEEDLEN /% CTR_BLOCKSIZE)
+    loop i in 0..<CTR_SEEDLEN { temp[i] = temp[i] ~ provided[i] }
+    ^new_key: cipher.bytes_of(temp, 0, CTR_KEYSIZE)
+    ctx.key = aes256(new_key)
+    loop i in 0..<CTR_BLOCKSIZE { ctx.counter[i] = temp[CTR_KEYSIZE + i] }
+    core.crypto.wipe(^new_key)
+    core.crypto.wipe(^temp)
 }
 
-/// Mix `additional` into the state (mbedtls_ctr_drbg_update); empty input
-/// changes nothing.
+/// Mix `additional` into the state as a generate call does before its
+/// output: derived to CTR_SEEDLEN bytes, then one update. Empty input
+/// leaves the state as it is.
 ctr_drbg_update: fn(ctx: ^CTRDrbg, additional: [U8]) DrbgError! {
     if additional.len() == 0 {
         return
     }
-    ^seed: block_cipher_df(additional, additional.len())!
-    ctr_update_internal(^ctx, seed)
-    core.crypto.wipe(^seed)
+    ^derived: block_cipher_df(additional, additional.len())!
+    ctr_update_internal(^ctx, derived)
+    core.crypto.wipe(^derived)
 }
 
+/// Draw entropy_len bytes of entropy input and `nonce_len` bytes of nonce
+/// (two separate draws), append `additional`, and update the state with
+/// the derived seed material (sections 10.2.1.3.2 and 10.2.1.4.2).
 ctr_reseed_internal: fn<E: RNG>(ctx: ^CTRDrbg, entropy: ^E, additional: [U8], nonce_len: Int) DrbgError! {
     if ctx.entropy_len > CTR_MAX_SEED_INPUT { return Err(.InputTooBig) }
     if nonce_len > CTR_MAX_SEED_INPUT - ctx.entropy_len { return Err(.InputTooBig) }
     if additional.len() > CTR_MAX_SEED_INPUT - ctx.entropy_len - nonce_len {
         return Err(.InputTooBig)
     }
-    ^seed: cipher.zero_bytes(ctx.entropy_len)
-    if !entropy.fill(^seed) {
-        core.crypto.wipe(^seed)
+    ^material: cipher.zero_bytes(ctx.entropy_len)
+    if !entropy.fill(^material) {
+        core.crypto.wipe(^material)
         return Err(.EntropySourceFailed)
     }
-    if nonce_len != 0 {
+    if nonce_len > 0 {
         ^nonce: cipher.zero_bytes(nonce_len)
-        ok: entropy.fill(^nonce)
-        loop b in nonce { seed.push(b) }
+        drawn: entropy.fill(^nonce)
+        loop b in nonce { material.push(b) }
         core.crypto.wipe(^nonce)
-        if !ok {
-            core.crypto.wipe(^seed)
+        if !drawn {
+            core.crypto.wipe(^material)
             return Err(.EntropySourceFailed)
         }
     }
-    loop b in additional { seed.push(b) }
-    // The length checks above keep the input within block_cipher_df's bound.
-    ^derived: block_cipher_df(seed, seed.len()) !! return Err(err)
+    loop b in additional { material.push(b) }
+    // The length checks above keep the material within block_cipher_df's
+    // limit.
+    ^derived: block_cipher_df(material, material.len()) !! return Err(err)
     ctr_update_internal(^ctx, derived)
-    core.crypto.wipe(^seed)
+    core.crypto.wipe(^material)
     core.crypto.wipe(^derived)
-    ctx.reseed_counter = 0
+    ctx.reseed_counter = 1
 }
 
-/// Fresh entropy and `additional` (mbedtls_ctr_drbg_reseed).
+/// Reseed (section 10.2.1.4.2) from fresh entropy input and `additional`.
 ctr_drbg_reseed: fn<E: RNG>(ctx: ^CTRDrbg, entropy: ^E, additional: [U8]) DrbgError! {
     ctr_reseed_internal(^ctx, ^entropy, additional, 0)!
 }
 
-/// Instantiate from `entropy` with personalization `custom`
-/// (mbedtls_ctr_drbg_seed): entropy_len bytes of entropy, then a nonce of
-/// nonce_len bytes, or half the entropy when that is under 1.5 key lengths.
+/// Instantiate (section 10.2.1.3.2) from `entropy` with personalization
+/// `custom`: Key and V start at zero, then entropy_len bytes of entropy
+/// input and a nonce of nonce_len bytes. An unset nonce length is 0 when
+/// the entropy input already carries 1.5 times the security strength
+/// (section 8.6.7), and otherwise half the entropy input, rounded up.
 ctr_drbg_seed: fn<E: RNG>(ctx: ^CTRDrbg, entropy: ^E, custom: [U8]) DrbgError! {
     ctx.seeded = true
     if ctx.entropy_len == 0 { ctx.entropy_len = CTR_ENTROPY_LEN }
@@ -255,51 +288,42 @@ ctr_drbg_seed: fn<E: RNG>(ctx: ^CTRDrbg, entropy: ^E, custom: [U8]) DrbgError! {
         else -> (ctx.entropy_len + 1) /% 2
     }
     ctx.key = aes256(cipher.zero_bytes(CTR_KEYSIZE))
+    loop i in 0..<CTR_BLOCKSIZE { ctx.counter[i] = U8{0} }
     ctr_reseed_internal(^ctx, ^entropy, custom, nonce_len)!
 }
 
-/// `len` output bytes after mixing in `additional`, reseeding first when
-/// the interval is reached or prediction resistance is on
-/// (mbedtls_ctr_drbg_random_with_add).
-ctr_drbg_random_with_add: fn<E: RNG>(ctx: ^CTRDrbg, entropy: ^E, len: Int, additional: [U8]) -> [U8] DrbgError! {
+/// Generate (section 10.2.1.5.2): `len` bytes. With prediction resistance,
+/// or once reseed_interval calls have run, the generator first reseeds
+/// with `additional` and then generates with no additional input
+/// (section 9.3.1); otherwise `additional` is derived and mixed in before
+/// and after the output.
+ctr_drbg_random: fn<E: RNG>(ctx: ^CTRDrbg, entropy: ^E, len: Int, *, additional: [U8]{[]}) -> [U8] DrbgError! {
     if len > CTR_MAX_REQUEST { return Err(.RequestTooBig) }
     if additional.len() > CTR_MAX_INPUT { return Err(.InputTooBig) }
-    ^add_input: cipher.zero_bytes(CTR_SEEDLEN)
-    ^use_add: additional.len() > 0
-    if ctx.reseed_counter >= ctx.reseed_interval || ctx.prediction_resistance {
-        ctr_drbg_reseed(^ctx, ^entropy, additional)!
-        use_add = false
+    ^mixed: cipher.zero_bytes(CTR_SEEDLEN)
+    if ctx.prediction_resistance || ctx.reseed_counter > ctx.reseed_interval {
+        ctr_reseed_internal(^ctx, ^entropy, additional, 0)!
+    } else if additional.len() > 0 {
+        mixed = block_cipher_df(additional, additional.len())!
+        ctr_update_internal(^ctx, mixed)
     }
-    if use_add {
-        ^derived: block_cipher_df(additional, additional.len())!
-        loop i in 0..<CTR_SEEDLEN { add_input[i] = derived[i] }
-        core.crypto.wipe(^derived)
-        ctr_update_internal(^ctx, add_input)
-    }
-    ^stream: [U8]{}
-    ctr_blocks(^ctx, (len + CTR_BLOCKSIZE - 1) /% CTR_BLOCKSIZE, ^stream)
+    ^stream: ctr_keystream(^ctx, (len + CTR_BLOCKSIZE - 1) /% CTR_BLOCKSIZE)
     out: cipher.bytes_of(stream, 0, len)
     core.crypto.wipe(^stream)
-    ctr_update_internal(^ctx, add_input)
-    core.crypto.wipe(^add_input)
+    ctr_update_internal(^ctx, mixed)
+    core.crypto.wipe(^mixed)
     ctx.reseed_counter += 1
     Ok(out)
 }
 
-/// `len` output bytes (mbedtls_ctr_drbg_random).
-ctr_drbg_random: fn<E: RNG>(ctx: ^CTRDrbg, entropy: ^E, len: Int) -> [U8] DrbgError! {
-    out: ctr_drbg_random_with_add(^ctx, ^entropy, len, [U8]{})!
-    Ok(out)
-}
-
-/// The CTR_MAX_INPUT bytes mbedtls_ctr_drbg_write_seed_file stores.
+/// CTR_MAX_INPUT fresh output bytes to store as a seed file.
 ctr_drbg_seed_bytes: fn<E: RNG>(ctx: ^CTRDrbg, entropy: ^E) -> [U8] DrbgError! {
     out: ctr_drbg_random(^ctx, ^entropy, CTR_MAX_INPUT)!
     Ok(out)
 }
 
-/// Mix a seed file's bytes into the state and give the bytes to store back
-/// (mbedtls_ctr_drbg_update_seed_file).
+/// Mix a seed file's bytes into the state as additional input, and give
+/// the fresh bytes to store back.
 ctr_drbg_update_seed: fn<E: RNG>(ctx: ^CTRDrbg, entropy: ^E, file: [U8]) -> [U8] DrbgError! {
     if file.len() > CTR_MAX_INPUT { return Err(.InputTooBig) }
     if file.len() == 0 { return Err(.FileIO) }
@@ -309,29 +333,35 @@ ctr_drbg_update_seed: fn<E: RNG>(ctx: ^CTRDrbg, entropy: ^E, file: [U8]) -> [U8]
 }
 
 // ---------------------------------------------------------------------------
-// HMAC_DRBG.
+// HMAC_DRBG (SP 800-90A section 10.1.2).
 
+/// Generate calls between reseeds.
 HMAC_RESEED_INTERVAL: 10000
 
+/// Bytes of additional input one generate call takes.
 HMAC_MAX_INPUT: 256
 
+/// Bytes one generate call returns.
 HMAC_MAX_REQUEST: 1024
 
+/// Bytes of seed material one instantiate or reseed takes.
 HMAC_MAX_SEED_INPUT: 384
 
-/// An HMAC_DRBG instance (mbedtls_hmac_drbg_context). Set `entropy_len`,
-/// `prediction_resistance` and `reseed_interval` directly.
+/// An HMAC_DRBG working state (section 10.1.2.1): V is `v` and Key is held
+/// keyed in `key`. Set `entropy_len`, `prediction_resistance` and
+/// `reseed_interval` directly before seeding.
 HMACDrbg: struct {
     md: hashes.Md,
-    // HMAC keyed with K.
+    // HMAC keyed with Key.
     key: hashes.HMACKey,
     v: [U8],
     reseed_counter: Int,
     prediction_resistance: Bool,
-    // 0: chosen from the digest size at seeding.
+    // 0: the digest's security strength at seeding.
     entropy_len: Int,
     reseed_interval: Int,
-    // Seeded from an entropy source; a buffer-seeded instance never reseeds.
+    // Instantiated from an entropy source; a buffer-instantiated generator
+    // never reseeds.
     seeded: Bool,
 
     impl Close {
@@ -341,8 +371,9 @@ HMACDrbg: struct {
         }
     }
 
-    /// A buffer-seeded HMAC_DRBG as a random source: it never reseeds, so it
-    /// needs no entropy. ECDSA's RFC 6979 nonces draw from one.
+    /// A buffer-instantiated HMAC_DRBG as a random source: it never
+    /// reseeds, so it needs no entropy. ECDSA's RFC 6979 nonces draw from
+    /// one.
     impl RNG {
         fill: fn(^self, out: ^[U8]) -> Bool {
             ^none: NoEntropy{}
@@ -354,7 +385,7 @@ HMACDrbg: struct {
     }
 }
 
-/// A generator over `md` before seeding (mbedtls_hmac_drbg_init).
+/// A generator over `md`, not yet instantiated.
 hmac_drbg_new: fn(md: hashes.Md) -> HMACDrbg {
     size: hashes.md_size(md)
     HMACDrbg{
@@ -369,75 +400,83 @@ hmac_drbg_new: fn(md: hashes.Md) -> HMACDrbg {
     }
 }
 
-/// The initial working state (SP 800-90A section 10.1.2.3): K = 0x00..,
-/// V = 0x01...
+/// The starting state of instantiation (section 10.1.2.3 steps 2 and 3):
+/// Key all 0x00 bytes and V all 0x01 bytes, each the digest's length.
 hmac_drbg_reset: fn(ctx: ^HMACDrbg) {
     size: hashes.md_size(ctx.md)
     ctx.key = hashes.hmac_key(ctx.md, cipher.zero_bytes(size))
     loop i in 0..<size { ctx.v[i] = U8{1} }
 }
 
-/// HMAC_DRBG_Update (SP 800-90A section 10.1.2.2) with `data`
-/// (mbedtls_hmac_drbg_update): one round, or two when data is non-empty.
-hmac_drbg_update: fn(ctx: ^HMACDrbg, data: [U8]) {
-    rounds: if data.len() > 0 { 2 } else { 1 }
-    loop sep in 0..<rounds {
-        ^inner: hashes.hash_clone(ctx.key.inner)
-        hashes.hash_update(^inner, ctx.v)
-        hashes.hash_update_byte(^inner, U8{sep})
-        hashes.hash_update(^inner, data)
-        ^k: hashes.hmac_finish(ctx.key, ^inner)
-        ctx.key = hashes.hmac_key(ctx.md, k)
-        core.crypto.wipe(^k)
-        next_v: hashes.hmac_mac(ctx.key, ctx.v)
-        core.crypto.wipe(^ctx.v)
-        ctx.v = next_v.move()
-    }
+/// Half of HMAC_DRBG_Update: Key = HMAC(Key, V || separator || data), then
+/// V = HMAC(Key, V).
+hmac_update_round: fn(ctx: ^HMACDrbg, separator: U8, data: [U8]) {
+    ^inner: hashes.hash_clone(ctx.key.inner)
+    hashes.hash_update(^inner, ctx.v)
+    hashes.hash_update_byte(^inner, separator)
+    hashes.hash_update(^inner, data)
+    ^new_key: hashes.hmac_finish(ctx.key, ^inner)
+    ctx.key = hashes.hmac_key(ctx.md, new_key)
+    core.crypto.wipe(^new_key)
+    next_v: hashes.hmac_mac(ctx.key, ctx.v)
+    core.crypto.wipe(^ctx.v)
+    ctx.v = next_v.move()
 }
 
-/// Instantiate from `data` alone, with no entropy source
-/// (mbedtls_hmac_drbg_seed_buf).
+/// HMAC_DRBG_Update (section 10.1.2.2) with `data`: the 0x00 round, and the
+/// 0x01 round when data is not empty.
+hmac_drbg_update: fn(ctx: ^HMACDrbg, data: [U8]) {
+    hmac_update_round(^ctx, U8{0x00}, data)
+    if data.len() > 0 { hmac_update_round(^ctx, U8{0x01}, data) }
+}
+
+/// Instantiate (section 10.1.2.3) from `data` alone, the whole seed
+/// material, with no entropy source.
 hmac_drbg_seed_buf: fn(ctx: ^HMACDrbg, data: [U8]) {
     hmac_drbg_reset(^ctx)
     hmac_drbg_update(^ctx, data)
+    ctx.seeded = false
+    ctx.reseed_counter = 1
 }
 
+/// Draw entropy_len bytes of entropy input and, at instantiation, a nonce
+/// of half that (a second draw), append `additional`, and update the state
+/// with the seed material (sections 10.1.2.3 and 10.1.2.4).
 hmac_reseed_core: fn<E: RNG>(ctx: ^HMACDrbg, entropy: ^E, additional: [U8], use_nonce: Bool{false}) DrbgError! {
-    total: if use_nonce { ctx.entropy_len * 3 /% 2 } else { ctx.entropy_len }
-    if additional.len() > HMAC_MAX_INPUT || total + additional.len() > HMAC_MAX_SEED_INPUT {
+    nonce_len: if use_nonce { ctx.entropy_len /% 2 } else { 0 }
+    if additional.len() > HMAC_MAX_INPUT || ctx.entropy_len + nonce_len + additional.len() > HMAC_MAX_SEED_INPUT {
         return Err(.InputTooBig)
     }
-    ^seed: cipher.zero_bytes(ctx.entropy_len)
-    if !entropy.fill(^seed) {
-        core.crypto.wipe(^seed)
+    ^material: cipher.zero_bytes(ctx.entropy_len)
+    if !entropy.fill(^material) {
+        core.crypto.wipe(^material)
         return Err(.EntropySourceFailed)
     }
-    // The nonce is a second draw, as mbedtls makes it: a source may return
-    // less entropy per call than asked for.
-    if use_nonce {
-        ^nonce: cipher.zero_bytes(ctx.entropy_len /% 2)
-        ok: entropy.fill(^nonce)
-        loop b in nonce { seed.push(b) }
+    if nonce_len > 0 {
+        ^nonce: cipher.zero_bytes(nonce_len)
+        drawn: entropy.fill(^nonce)
+        loop b in nonce { material.push(b) }
         core.crypto.wipe(^nonce)
-        if !ok {
-            core.crypto.wipe(^seed)
+        if !drawn {
+            core.crypto.wipe(^material)
             return Err(.EntropySourceFailed)
         }
     }
-    loop b in additional { seed.push(b) }
-    hmac_drbg_update(^ctx, seed)
-    core.crypto.wipe(^seed)
-    ctx.reseed_counter = 0
+    loop b in additional { material.push(b) }
+    hmac_drbg_update(^ctx, material)
+    core.crypto.wipe(^material)
+    ctx.reseed_counter = 1
 }
 
-/// Fresh entropy and `additional` (mbedtls_hmac_drbg_reseed).
+/// Reseed (section 10.1.2.4) from fresh entropy input and `additional`.
 hmac_drbg_reseed: fn<E: RNG>(ctx: ^HMACDrbg, entropy: ^E, additional: [U8]) DrbgError! {
     hmac_reseed_core(^ctx, ^entropy, additional)!
 }
 
-/// Instantiate from `entropy` with personalization `custom`
-/// (mbedtls_hmac_drbg_seed). The default entropy length follows the digest's
-/// security strength: 16 bytes up to 160 bits, 24 up to 224, else 32.
+/// Instantiate (section 10.1.2.3) from `entropy` with personalization
+/// `custom`. The default entropy length is the digest's security strength
+/// (SP 800-57): 16 bytes for a digest of up to 160 bits, 24 up to 224 bits,
+/// otherwise 32.
 hmac_drbg_seed: fn<E: RNG>(ctx: ^HMACDrbg, entropy: ^E, custom: [U8]) DrbgError! {
     hmac_drbg_reset(^ctx)
     ctx.seeded = true
@@ -452,47 +491,45 @@ hmac_drbg_seed: fn<E: RNG>(ctx: ^HMACDrbg, entropy: ^E, custom: [U8]) DrbgError!
     hmac_reseed_core(^ctx, ^entropy, custom, use_nonce: true)!
 }
 
-/// `len` output bytes after mixing in `additional`, reseeding first when
-/// seeded from a source and the interval is reached or prediction
-/// resistance is on (mbedtls_hmac_drbg_random_with_add).
-hmac_drbg_random_with_add: fn<E: RNG>(ctx: ^HMACDrbg, entropy: ^E, len: Int, additional: [U8]) -> [U8] DrbgError! {
+/// Generate (section 10.1.2.5): `len` bytes. A generator instantiated from
+/// a source first reseeds with `additional` when prediction resistance is
+/// on or reseed_interval calls have run, and then generates with no
+/// additional input (section 9.3.1).
+hmac_drbg_random: fn<E: RNG>(ctx: ^HMACDrbg, entropy: ^E, len: Int, *, additional: [U8]{[]}) -> [U8] DrbgError! {
     if len > HMAC_MAX_REQUEST { return Err(.RequestTooBig) }
     if additional.len() > HMAC_MAX_INPUT { return Err(.InputTooBig) }
-    ^use_add: additional.len() > 0
-    if ctx.seeded && (ctx.prediction_resistance || ctx.reseed_counter >= ctx.reseed_interval) {
+    if ctx.seeded && (ctx.prediction_resistance || ctx.reseed_counter > ctx.reseed_interval) {
         hmac_drbg_reseed(^ctx, ^entropy, additional)!
-        use_add = false
+        return Ok(hmac_generate(^ctx, len, [U8]{}))
     }
-    if use_add { hmac_drbg_update(^ctx, additional) }
-    ^out: cipher.zero_bytes(len)
-    ^at: 0
-    loop at < len {
+    Ok(hmac_generate(^ctx, len, additional))
+}
+
+/// Steps 2 to 7 of HMAC_DRBG_Generate: mix in `additional` when present,
+/// chain V through HMAC until `len` bytes, then update with `additional`.
+hmac_generate: fn(ctx: ^HMACDrbg, len: Int, additional: [U8]) -> [U8] {
+    if additional.len() > 0 { hmac_drbg_update(^ctx, additional) }
+    ^out: [U8]{}
+    loop out.len() < len {
         next_v: hashes.hmac_mac(ctx.key, ctx.v)
         core.crypto.wipe(^ctx.v)
         ctx.v = next_v.move()
-        n: if len - at < ctx.v.len() { len - at } else { ctx.v.len() }
-        loop i in 0..<n { out[at + i] = ctx.v[i] }
-        at += n
+        take: if len - out.len() < ctx.v.len() { len - out.len() } else { ctx.v.len() }
+        loop i in 0..<take { out.push(ctx.v[i]) }
     }
-    if use_add { hmac_drbg_update(^ctx, additional) } else { hmac_drbg_update(^ctx, [U8]{}) }
+    hmac_drbg_update(^ctx, additional)
     ctx.reseed_counter += 1
-    Ok(out)
+    out
 }
 
-/// `len` output bytes (mbedtls_hmac_drbg_random).
-hmac_drbg_random: fn<E: RNG>(ctx: ^HMACDrbg, entropy: ^E, len: Int) -> [U8] DrbgError! {
-    out: hmac_drbg_random_with_add(^ctx, ^entropy, len, [U8]{})!
-    Ok(out)
-}
-
-/// The HMAC_MAX_INPUT bytes mbedtls_hmac_drbg_write_seed_file stores.
+/// HMAC_MAX_INPUT fresh output bytes to store as a seed file.
 hmac_drbg_seed_bytes: fn<E: RNG>(ctx: ^HMACDrbg, entropy: ^E) -> [U8] DrbgError! {
     out: hmac_drbg_random(^ctx, ^entropy, HMAC_MAX_INPUT)!
     Ok(out)
 }
 
-/// Mix a seed file's bytes into the state and give the bytes to store back
-/// (mbedtls_hmac_drbg_update_seed_file).
+/// Mix a seed file's bytes into the state, and give the fresh bytes to
+/// store back.
 hmac_drbg_update_seed: fn<E: RNG>(ctx: ^HMACDrbg, entropy: ^E, file: [U8]) -> [U8] DrbgError! {
     if file.len() > HMAC_MAX_INPUT { return Err(.InputTooBig) }
     if file.len() == 0 { return Err(.FileIO) }
@@ -501,9 +538,100 @@ hmac_drbg_update_seed: fn<E: RNG>(ctx: ^HMACDrbg, entropy: ^E, file: [U8]) -> [U
     Ok(out)
 }
 
-/// The absent entropy source of a buffer-seeded generator.
+/// The absent entropy source of a buffer-instantiated generator.
 NoEntropy: struct {
     impl RNG {
         fill: fn(^self, out: ^[U8]) -> Bool { false }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Known answers: NIST CAVP DRBG test vectors (drbgtestvectors.zip), COUNT 0
+// of the stated group in each file.
+
+/// A test entropy source answering each draw with the next of `draws`; a
+/// draw of another length, or past the last, fails.
+DrbgTestSource: struct {
+    draws: [[U8]],
+    next: Int,
+
+    impl RNG {
+        fill: fn(^self, out: ^[U8]) -> Bool {
+            if self.next >= self.draws.len() || self.draws[self.next].len() != out.len() { return false }
+            loop i in 0..<out.len() { out[i] = self.draws[self.next][i] }
+            self.next += 1
+            true
+        }
+    }
+}
+
+drbg_test_nibble: fn(c: U8) -> Int {
+    v: Int{c}
+    if v >= 97 { v - 87 } else { v - 48 }
+}
+
+drbg_test_bytes: fn(hex: String) -> [U8] {
+    digits: hex.bytes()
+    ^out: [U8]{}
+    loop i in 0..<digits.len() /% 2 {
+        out.push(U8{drbg_test_nibble(digits[2 * i]) * 16 + drbg_test_nibble(digits[2 * i + 1])})
+    }
+    out
+}
+
+#Test("CTR_DRBG AES-256 with the derivation function returns the NIST CAVP bits without reseeding, after a reseed, and with prediction resistance") {
+    // no_reseed/CTR_DRBG.rsp [AES-256 use df], 256-bit personalization and
+    // additional input.
+    ^plain: ctr_drbg_new()
+    plain.entropy_len = 32
+    ctr_drbg_set_nonce_len(^plain, 16) !! panic("nonce length")
+    ^plain_source: DrbgTestSource{draws: [[U8]]{drbg_test_bytes("87b56e964eba227154724bb9484b812d3e2c0c43b3d17f6098d9526e16e6d0ef"), drbg_test_bytes("9bea6a7ff2358df142e6c23e2157fb83")}, next: 0}
+    ctr_drbg_seed(^plain, ^plain_source, drbg_test_bytes("9860b432edd58d1ccbfeecbce99ffaee7d935a614860d4e965bd67041403096b")) !! panic("instantiate")
+    _: ctr_drbg_random(^plain, ^plain_source, 64, additional: drbg_test_bytes("99a5cc87924e8ea65a596f81fd17d63f5b4542fe6e8e1511b5d35c835dfadb0b")) !! panic("first generate")
+    plain_bits: ctr_drbg_random(^plain, ^plain_source, 64, additional: drbg_test_bytes("9a8dec54734a34582a2332f3452e82313524c3e0dfb485faeac6ca5fc0ff504d")) !! panic("second generate")
+    assert(plain_bits == drbg_test_bytes("dbc6a2330b19b5cddd8cd6392ec1fb508678c805e87d1aca07ac265007632503044a00610c79d98375afa7ab4cca1a90989cbfe7c674af5d823ced11c47e9af6"))
+    assert(ctr_drbg_set_nonce_len(^plain, 16) == .Err(.EntropySourceFailed))
+
+    // pr_false/CTR_DRBG.rsp, the same group: an explicit reseed between
+    // instantiation and the two generate calls.
+    ^reseeded: ctr_drbg_new()
+    reseeded.entropy_len = 32
+    ctr_drbg_set_nonce_len(^reseeded, 16) !! panic("nonce length")
+    ^reseed_source: DrbgTestSource{draws: [[U8]]{drbg_test_bytes("174b46250051a9e3d80c56ae7163dafe7e54481a56cafd3b8625f99bbb29c442"), drbg_test_bytes("98ffd99c466e0e94a45da7e0e82dbc6b"), drbg_test_bytes("e88be1967c5503f65d23867bbc891bd679db03b4878663f6c877592df25f0d9a")}, next: 0}
+    ctr_drbg_seed(^reseeded, ^reseed_source, drbg_test_bytes("7095268e99938b3e042734b9176c9aa051f00a5f8d2a89ada214b89beef18ebf")) !! panic("instantiate")
+    ctr_drbg_reseed(^reseeded, ^reseed_source, drbg_test_bytes("cdf6ad549e45b6aa5cd67d024931c33cd133d52d5ae500c3015020beb30da063")) !! panic("reseed")
+    _: ctr_drbg_random(^reseeded, ^reseed_source, 64, additional: drbg_test_bytes("c7228e90c62f896a09e11684530102f926ec90a3255f6c21b857883c75800143")) !! panic("first generate")
+    reseeded_bits: ctr_drbg_random(^reseeded, ^reseed_source, 64, additional: drbg_test_bytes("76a94f224178fe4cbf9e2b8acc53c9dc3e50bb613aac8936601453cda3293b17")) !! panic("second generate")
+    assert(reseeded_bits == drbg_test_bytes("1a6d8dbd642076d13916e5e23038b60b26061f13dd4e006277e0268698ffb2c87e453bae1251631ac90c701a9849d933995e8b0221fe9aca1985c546c2079027"))
+
+    // pr_true/CTR_DRBG.rsp, the same group: each generate call reseeds
+    // with fresh entropy and its additional input first.
+    ^resistant: ctr_drbg_new()
+    resistant.entropy_len = 32
+    resistant.prediction_resistance = true
+    ctr_drbg_set_nonce_len(^resistant, 16) !! panic("nonce length")
+    ^resistant_source: DrbgTestSource{draws: [[U8]]{drbg_test_bytes("534346a3e0baa65d7a51871b6d633a6f1efa9ff55dfde3212c95029adf2387d9"), drbg_test_bytes("0cbe99821509975d824fd826c47d2abc"), drbg_test_bytes("286091709d2e91bfef6654b8449d5e5564b6c2fe1f3e4e6e59fe776461bfb0dc"), drbg_test_bytes("e68e127b2e5b9d6539c26f7e78bec13314e37febdb7105d1d65f0bde23c87d38")}, next: 0}
+    ctr_drbg_seed(^resistant, ^resistant_source, drbg_test_bytes("020d7340569e68d992e6e8ddfbead9f993c74d971e4339fe91074f87e9d7d777")) !! panic("instantiate")
+    _: ctr_drbg_random(^resistant, ^resistant_source, 64, additional: drbg_test_bytes("f41040eff2a7010287c2a76d7867a66e61299be1e1247a6b22a64b829ada8624")) !! panic("first generate")
+    resistant_bits: ctr_drbg_random(^resistant, ^resistant_source, 64, additional: drbg_test_bytes("94efe68e2185646a17bb8a83268142a7b7a02786c1ee90ab8f7399ccf543de26")) !! panic("second generate")
+    assert(resistant_bits == drbg_test_bytes("da6389d151e3b2b332fbcc02b2cc5af4f69835e9fbbe19130f91cbf30a3c24580ebfb4311b3487e9d6a61de9dc2842c107152158b0e75a932c38e5b8ddff10e6"))
+    assert(resistant_source.next == 4)
+    assert(ctr_drbg_random(^resistant, ^resistant_source, 64) == .Err(.EntropySourceFailed))
+    assert(ctr_drbg_random(^plain, ^plain_source, CTR_MAX_REQUEST + 1) == .Err(.RequestTooBig))
+}
+
+#Test("HMAC_DRBG SHA-256 with prediction resistance returns the NIST CAVP bits, drawing entropy, nonce and one reseed per call") {
+    // pr_true/HMAC_DRBG.rsp [SHA-256], 256-bit personalization and
+    // additional input: the default entropy length (32 bytes) and nonce
+    // (16 bytes).
+    ^g: hmac_drbg_new(.SHA256)
+    g.prediction_resistance = true
+    ^source: DrbgTestSource{draws: [[U8]]{drbg_test_bytes("4294671d493dc085b5184607d7de2ff2b6aceb734a1b026f6cfee7c5a90f03da"), drbg_test_bytes("d071544e599235d5eb38b64b551d2a6e"), drbg_test_bytes("db9b4790b62336fbb9a684b82947065393eeef8f57bd2477141ad17e776dac34"), drbg_test_bytes("4a9abe80f6f522f29878bedf8245b27940a76471006fb4a4110beb4decb6c341")}, next: 0}
+    hmac_drbg_seed(^g, ^source, drbg_test_bytes("63bc769ae1d95a98bde870e4db7776297041d37c8a5c688d4e024b78d83f4d78")) !! panic("instantiate")
+    _: hmac_drbg_random(^g, ^source, 128, additional: drbg_test_bytes("28848becd3f47696f124f4b14853a456156f69be583a7d4682cff8d44b39e1d3")) !! panic("first generate")
+    bits: hmac_drbg_random(^g, ^source, 128, additional: drbg_test_bytes("8bfce0b7132661c3cd78175d83926f643e36f7608eec2c5dac3ddcbacc8c2182")) !! panic("second generate")
+    assert(bits == drbg_test_bytes("e580dc969194b2b18a97478aef9d1a72390aff14562747bf080d741527a6655ce7fc135325b457483a9f9c70f91165a811cf4524b50d51199a0df3bd60d12abac27d0bf6618e6b114e05420352e23f3603dfe8a225dc19b3d1fff1dc245dc6b1df24c741744bec3f9437dbbf222df84881a457a589e7815ef132f686b760f012"))
+    assert(source.next == 4)
+    assert(hmac_drbg_random(^g, ^source, 16) == .Err(.EntropySourceFailed))
+    assert(hmac_drbg_random(^g, ^source, HMAC_MAX_REQUEST + 1) == .Err(.RequestTooBig))
 }

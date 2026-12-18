@@ -80,7 +80,7 @@ observe_value_drop: fn(node: I64) {
 // E4 text; the producer continues owning its source and optional text owner.
 #Export(c) jet_observe_record_live_value: fn(source: I64) {
     if observe_values_code == (I64{0}) {
-        #Unsafe("an idempotent install: every writer stores the same code address") {
+        #Raw("an idempotent install: every writer stores the same code address") {
             observe_values_code = rt_observe_raw_values_address()
         }
     }
@@ -142,7 +142,7 @@ observe_event_drop: fn(node: I64) {
     observe_event_append(node)
 }
 
-// One runtime event observation of core.event's carriers while the run
+// One runtime event observation of core.events's carriers while the run
 // publishes live snapshots: the record's fields after its sequence, the texts
 // static (rt_static_text, immortal, so the record keeps them as they are). An
 // unobserved run records nothing.
@@ -179,7 +179,7 @@ observe_event_id: fn() -> I64 {
 // 256 records the oldest retires.
 observe_event_append: fn(node: I64) {
     if observe_events_code == (I64{0}) {
-        #Unsafe("an idempotent install: every writer stores the same code address") {
+        #Raw("an idempotent install: every writer stores the same code address") {
             observe_events_code = rt_observe_raw_events_address()
         }
     }
@@ -229,7 +229,7 @@ observe_game_drop: fn(node: I64) {
 // assigned under the lock of the append, from 1.
 observe_game_record: fn(kind: I64, index: I64, start: I64, ns: I64, code: I64, ordinal: I64, text: I64) {
     if observe_games_code == (I64{0}) {
-        #Unsafe("an idempotent install: every writer stores the same code address") {
+        #Raw("an idempotent install: every writer stores the same code address") {
             observe_games_code = rt_observe_raw_games_address()
         }
     }
@@ -262,6 +262,18 @@ observe_game_record: fn(kind: I64, index: I64, start: I64, ns: I64, code: I64, o
     }
     sync_mutex_unlock(observe_root)
     if retired != (I64{0}) { observe_game_drop(retired) }
+}
+
+#Export(c) jet_rt_observe_live: fn() -> Bool { observe_live() }
+
+#Export(c) jet_rt_observe_now_ns: fn() -> I64 { sync_now_ns() }
+
+#Export(c) jet_rt_observe_thread_cpu_ns: fn() -> I64 { sync_thread_cpu_ns() }
+
+#Export(c) jet_rt_observe_frame_record: fn(kind: I64, index: I64, start: I64, ns: I64, ordinal: I64, text: I64) {
+    if !observe_live() { return }
+    payload: if text == (I64{0}) || rt_text_len(text) == (I64{0}) { I64{0} } else { text }
+    observe_game_record(kind, index, start, ns, I64{0}, ordinal, payload)
 }
 
 observe_raw_word: fn(builder: I64, word: I64) { rt_text_append_raw_word(builder, word, I64{8}) }
@@ -398,14 +410,6 @@ observe_cstring: fn(text: I64) -> I64 {
     buffer
 }
 
-// Observe's and the profiler's own calls, which `jet perf run` does not
-// count (HostProcess.jet host_syscall): they are not the program's.
-observe_syscall: fn(number: I64, a: I64, b: I64, c: I64, d: I64) -> I64 {
-    #Unsafe("the vetted Linux calls of Observe and the profiler take words alone or borrow native buffers only for their duration") {
-        return os_syscall_forwarded_i64(number, a, b, c, d, I64{0}, I64{0})
-    }
-}
-
 // The raw snapshot (layout at the top of this file). The writer's lock is
 // held by the caller.
 observe_snapshot: fn(writer: I64, exit: I64) -> I64 {
@@ -413,9 +417,9 @@ observe_snapshot: fn(writer: I64, exit: I64) -> I64 {
     scratch: jet_rt_alloc(I64{24}, I64{8})
     observe_raw_word(text, OBSERVE_RAW_MAGIC)
     observe_raw_word(text, sync_load(wrapping(writer + I64{16})))
-    observe_raw_word(text, observe_syscall(I64{39}, I64{0}, I64{0}, I64{0}, I64{0}))
+    observe_raw_word(text, os_getpid_i64())
     ^captured: I64{0}
-    if observe_syscall(I64{228}, I64{0}, scratch, I64{0}, I64{0}) == (I64{0}) {
+    if os_clock_gettime_i64(I64{0}, scratch) == (I64{0}) {
         captured = sync_load(scratch) * I64{1000} + sync_load(wrapping(scratch + I64{8})) /% I64{1000000}
     }
     observe_raw_word(text, captured)
@@ -473,7 +477,7 @@ observe_publish: fn(writer: I64, exit: I64) {
     directory: sync_load(wrapping(writer + I64{96}))
     observe_append_directory(stage, directory)
     observe_msg_stage_head(stage)
-    observe_decimal_unsigned(stage, observe_syscall(I64{39}, I64{0}, I64{0}, I64{0}, I64{0}))
+    observe_decimal_unsigned(stage, os_getpid_i64())
     rt_text_push_scalar(stage, I64{45})
     observe_decimal_unsigned(stage, sync_load(wrapping(writer + I64{48})))
     rt_text_push_scalar(stage, I64{45})
@@ -481,24 +485,24 @@ observe_publish: fn(writer: I64, exit: I64) {
     observe_msg_stage_tail(stage)
     name: observe_cstring(stage)
     if rt_text_len(snapshot) <= (I64{1048576}) {
-        fd: observe_syscall(I64{257}, I64{-100}, name, I64{524481}, I64{384})
+        fd: os_openat_i64(I64{-100}, name, I64{524481}, I64{384})
         if fd >= (I64{0}) {
             ^at: I64{0}
             loop at < rt_text_len(snapshot) {
-                written: observe_syscall(I64{1}, fd, rt_text_data(snapshot) + at, rt_text_len(snapshot) - at, I64{0})
+                written: os_write_i64(fd, rt_text_data(snapshot) + at, rt_text_len(snapshot) - at)
                 if written == (I64{-4}) { skip }
                 if written <= (I64{0}) { break }
                 at += written
             }
-            if at == rt_text_len(snapshot) && observe_syscall(I64{74}, fd, I64{0}, I64{0}, I64{0}) == (I64{0}) {
+            if at == rt_text_len(snapshot) && os_fsync_i64(fd) == (I64{0}) {
                 target: observe_cstring(sync_load(wrapping(writer + I64{104})))
-                ^_: observe_syscall(I64{82}, name, target, I64{0}, I64{0})
+                ^_: os_rename_i64(name, target)
                 jet_rt_free(target, rt_text_len(sync_load(wrapping(writer + I64{104}))) + I64{1}, I64{1})
             }
-            ^_: observe_syscall(I64{3}, fd, I64{0}, I64{0}, I64{0})
+            ^_: os_close_i64(fd)
         }
     }
-    ^_: observe_syscall(I64{87}, name, I64{0}, I64{0}, I64{0})
+    ^_: os_unlink_i64(name)
     jet_rt_free(name, rt_text_len(stage) + I64{1}, I64{1})
     jet_rt_string_drop(stage)
     jet_rt_string_drop(snapshot)
@@ -527,9 +531,9 @@ observe_live_start: fn(identity: I64, directory: I64) -> I64 {
     // ticks so far (times(2) counts the clock that file shows; AT_CLKTCK
     // below) and the boot clock, which bounds the process start time.
     facts: jet_rt_alloc(I64{32}, I64{8})
-    ^_: observe_syscall(I64{100}, facts, I64{0}, I64{0}, I64{0})
+    ^_: os_times_i64(facts)
     cpu: wrapping(sync_load(facts) + sync_load(wrapping(facts + I64{8})))
-    boot: if observe_syscall(I64{228}, I64{7}, facts, I64{0}, I64{0}) == (I64{0}) { wrapping(sync_load(facts) * I64{1000000000} + sync_load(wrapping(facts + I64{8}))) } else { I64{0} }
+    boot: if os_clock_gettime_i64(I64{7}, facts) == (I64{0}) { wrapping(sync_load(facts) * I64{1000000000} + sync_load(wrapping(facts + I64{8}))) } else { I64{0} }
     sync_mutex_lock(observe_root)
     ^writer: sync_load(wrapping(observe_root + I64{72}))
     fresh: writer == I64{0}
@@ -546,7 +550,7 @@ observe_live_start: fn(identity: I64, directory: I64) -> I64 {
         path: jet_rt_string_builder_new()
         observe_append_directory(path, directory)
         observe_msg_path_head(path)
-        observe_decimal_unsigned(path, observe_syscall(I64{39}, I64{0}, I64{0}, I64{0}, I64{0}))
+        observe_decimal_unsigned(path, os_getpid_i64())
         observe_msg_path_tail(path)
         sync_store(wrapping(writer + I64{104}), path)
         ^root: observe_task_find(I64{1})
@@ -600,7 +604,6 @@ rt_observe_writer_address: fn() -> I64 {
         observe_publish(writer, I64{0})
         perf_flight_publish(sync_load(wrapping(writer + I64{96})))
     }
-    I64{0}
 }
 
 observe_env_key: fn(index: I64) -> I64 {
@@ -641,7 +644,7 @@ observe_env_key: fn(index: I64) -> I64 {
     ^valid: true
     loop at < (I64{5}) {
         name: observe_env_key(at)
-        value: rt_logical_env_get(name)
+        value: rt_handoff_get(name)
         jet_rt_string_drop(name)
         sync_store(wrapping(inputs + at * I64{8}), value)
         if {
@@ -668,10 +671,10 @@ observe_env_key: fn(index: I64) -> I64 {
             else -> {
                 // OS path bytes can be non-UTF8. This private buffer is used
                 // only for Linux path syscalls, never as a public String.
-                data: sync_load(wrapping(inputs + I64{40}))
+                buf_data: sync_load(wrapping(inputs + I64{40}))
                 length: sync_load(wrapping(inputs + I64{48}))
-                directory = rt_text_copy(data, length)
-                if length != (I64{0}) { jet_rt_free(data, length, I64{1}) }
+                directory = rt_text_copy(buf_data, length)
+                if length != (I64{0}) { jet_rt_free(buf_data, length, I64{1}) }
             }
         }
         writer: observe_live_start(inputs, directory)
@@ -704,11 +707,9 @@ observe_env_key: fn(index: I64) -> I64 {
 // writer, no thread spawn and no environment read for it.
 ^observe_start_code: I64{0}
 
-// runtime-init: 4 when observe_task_linked,observe_channels_code,observe_values_code,observe_events_code,observe_games_code
-#Export(c) jet_rt_observe_start_init: fn() {
-    #Unsafe("runtime-init runs before any other thread exists") {
-        observe_start_code = rt_observe_start_address()
-    }
+#[Export(c), Startup(4, if_linked: [observe_task_linked, observe_channels_code, observe_values_code, observe_events_code, observe_games_code])]
+priv jet_rt_observe_start_init: fn() {
+    observe_start_code = rt_observe_start_address()
 }
 
 // A `jet run --observe` build's entry calls this first (JetIR

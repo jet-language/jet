@@ -5,11 +5,11 @@ write: main.jet = "add: fn(a: Int, b: Int) -> Int {\n    a + b\n}\n\nrun: fn() {
 step first: jet emit --asm main.jet
 env: NO_COLOR=1
 exit: 0
-stdout: ~ "; stage: pre-link asm"
-stdout: ~ "fn run ["
-stdout: ~ "+0x0000"
-stdout: ~ "ret"
-stdout: !~ "ENTRY_MARKER_NEVER_RUN"
+stdout: ~ "; stage: pre-link asm" # pre-link listing includes full x86-64 disassembly
+stdout: ~ "fn run [" # emitted listing includes function header with address and size
+stdout: ~ "+0x0000" # listing includes instruction offsets per function
+stdout: ~ "ret" # emitted function ends with return instruction
+stdout: !~ "ENTRY_MARKER_NEVER_RUN" # emit --asm compiles without running entry
 
 step second: jet emit --asm main.jet
 env: NO_COLOR=1
@@ -19,30 +19,53 @@ stdout: == first
 step sym: jet emit --asm -O0 main.jet --symbol add
 env: NO_COLOR=1
 exit: 0
-stdout: ~ "; stage: pre-link asm"
-stdout: ~ "fn add ["
-stdout: ~ "main.jet:2"
-stdout: ~ "ret"
-stdout: !~ "fn run ["
-stdout: !~ "ENTRY_MARKER_NEVER_RUN"
+stdout: ~ "; stage: pre-link asm" # pre-link listing includes full x86-64 disassembly
+stdout: ~ "fn add [" # symbol filter prints requested function header
+stdout: ~ "main.jet:2" # disassembly maps instructions to source line 2
+stdout: ~ "ret" # emitted function ends with return instruction
+stdout: !~ "fn run [" # symbol filter excludes other functions
+stdout: !~ "ENTRY_MARKER_NEVER_RUN" # emit --asm compiles without running entry
 
 step sym_json: jet emit --asm -O0 --json main.jet --symbol add
 env: NO_COLOR=1
 exit: 0
-json: stdout doc $ valid
-stdout: ~ "\"tier\":\"asm\""
-stdout: ~ "\"stage\":\"pre-link\""
-stdout: ~ "\"name\":\"add\""
-stdout: ~ "\"status\":\"emitted\""
-stdout: !~ "ENTRY_MARKER_NEVER_RUN"
+json: stdout doc $ valid # JSON envelope includes full instruction bytes and metadata
+stdout: ~ "\"tier\":\"asm\"" # JSON records asm tier
+stdout: ~ "\"stage\":\"pre-link\"" # JSON records pre-link stage
+stdout: ~ "\"name\":\"add\"" # JSON names selected function
+stdout: ~ "\"status\":\"emitted\"" # JSON reports emitted status
+stdout: !~ "ENTRY_MARKER_NEVER_RUN" # JSON mode compiles without running entry
 
 step view_refused: jet emit --asm main.jet --view asm
 env: NO_COLOR=1
 exit: 2
-stderr: ~ "Jet.InvalidCommandInput"
-stdout: !~ "ENTRY_MARKER_NEVER_RUN"
+stderr: ~ "Jet.InvalidCommandInput" # diagnostic includes why/fix lines
+stdout: !~ "ENTRY_MARKER_NEVER_RUN" # refused invocation never executes entry
 
 step denied_authority: jet emit --asm main.jet --deny IO
 env: NO_COLOR=1
 exit: 1
-stdout: !~ "ENTRY_MARKER_NEVER_RUN"
+stdout: !~ "ENTRY_MARKER_NEVER_RUN" # denied authority fails before execution
+
+# Package build-script preparation obeys ordinary permission rules: a build
+# entry reaching a package-denied effect (`Net`) fails before running build
+# actions or the application entry, and `--allow Net` cannot lift the deny.
+write: denied_build/package.jet = "name: \"denied_build\"\nversion: \"0.1.0\"\nauthority: {\n    allow: [IO],\n    deny: [Net],\n    trust: {\n        default: allow\n    },\n}\n"
+write: denied_build/build.jet = "use net: core.net\nuse files: core.files\n\nprobe_port: fn() -> Bool {\n    _: net.tcp_listen(\"127.0.0.1:0\") !! return false\n    true\n}\n\nbuild: fn(b: Build) Err! {\n    #Impure(\"probe\") {\n        if probe_port() { files.write(\"BUILD_EXECUTED.marker\", \"ran\") !! return }\n        files.write(\"BUILD_EXECUTED.marker\", \"ran\") !! return\n    }\n    app: b.add_executable(\"app\", [\"app.jet\"], [])!\n    b.default(app)\n}\n"
+write: denied_build/app.jet = "run: fn() {\n    print(\"ENTRY_MARKER_NEVER_RUN\")\n}\n"
+
+step denied_build_script: jet emit --asm denied_build/app.jet
+env: NO_COLOR=1
+exit: 1
+stderr: ~ "Jet.ProhibitedEffectReached" # diagnostic includes full effect denial explanation
+stderr: ~ "reaches the `Net` effect, which the package denies" # report names denied Net effect
+stdout: !~ "ENTRY_MARKER_NEVER_RUN" # denied build script stops before entry
+file: denied_build/BUILD_EXECUTED.marker absent
+
+step denied_build_script_allow: jet emit --asm --allow Net denied_build/app.jet
+env: NO_COLOR=1
+exit: 1
+stderr: ~ "Jet.ProhibitedEffectReached" # CLI --allow cannot override package deny
+stderr: ~ "reaches the `Net` effect, which the package denies" # report names denied Net effect
+stdout: !~ "ENTRY_MARKER_NEVER_RUN" # denied build script stops before entry
+file: denied_build/BUILD_EXECUTED.marker absent

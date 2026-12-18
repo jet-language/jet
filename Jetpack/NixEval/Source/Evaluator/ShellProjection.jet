@@ -1,5 +1,11 @@
 // devShell resolution and the typed, non-executing package projection.
 
+use {
+    shared.[NixEvaluator]
+    text
+    values
+}
+
 NIXEVAL_MAX_DEV_SHELL_PACKAGES: 256
 
 nixeval_shell_package_fields: fn() -> [String] {
@@ -21,7 +27,7 @@ impl NixEvaluator {
     // `mkShell` value behind a `pkgs: ...` or `{ pkgs ? ... }:` function. Project
     // that bounded direct form before trying the flake output paths; a flake root
     // still falls through because its `packages` field is not a package list.
-    resolve_shell: fn(^self, root: NixEvalValue, output: String) -> NixEvalValue NixEvalError! {
+    resolve_shell: fn(^self, root: shared.NixEvalValue, output: String) -> shared.NixEvalValue shared.NixEvalError! {
         if root == {
             .Function(lambda, _) -> {
                 argument: self.direct_shell_argument(lambda)
@@ -38,7 +44,7 @@ impl NixEvaluator {
         ^output_path: [String]{}
         loop segment in output.split(".") {
             if segment == "" {
-                return Err(NixEvalError.Invalid("devShell output selector must be a non-empty attribute path"))
+                return Err(shared.NixEvalError.Invalid("devShell output selector must be a non-empty attribute path"))
             }
             output_path.push(segment)
         }
@@ -53,17 +59,17 @@ impl NixEvaluator {
                 }
             }
         }
-        Err(NixEvalError.Unsupported("no supported `devShell` or `mkShell` output `{output}` was found"))
+        Err(shared.NixEvalError.Unsupported("no supported `devShell` or `mkShell` output `{output}` was found"))
     }
 
     // The argument a direct shell function receives: a bare `pkgs: ...` names
     // the package set itself; a `{ pkgs, ... }:` pattern receives the flake
     // arguments when every field without a default is one of them.
-    direct_shell_argument: fn(^self, lambda: Int) -> NixEvalValue? {
+    direct_shell_argument: fn(^self, lambda: Int) -> shared.NixEvalValue? {
         node: self.exprs[lambda].copy()
         if node == {
             .Lambda(pattern, _) -> if pattern == {
-                .Name(_) -> Val(NixEvalValue.Packages(NixEvalPackageSet{prefix: "", overlay: None}))
+                .Name(_) -> Val(shared.NixEvalValue.Packages(shared.NixEvalPackageSet{prefix: "", overlay: None}))
                 .Attrs(fields) -> {
                     loop field in fields {
                         if field.default != None { skip }
@@ -79,7 +85,7 @@ impl NixEvaluator {
         }
     }
 
-    is_direct_shell: fn(^self, value: NixEvalValue) -> Bool NixEvalError! {
+    is_direct_shell: fn(^self, value: shared.NixEvalValue) -> Bool shared.NixEvalError! {
         fields: value.attr_fields() ?? return Ok(false)
         if fields.get("shellHook") != None { return Ok(true) }
         loop field in nixeval_shell_package_fields() {
@@ -93,7 +99,7 @@ impl NixEvaluator {
         Ok(false)
     }
 
-    resolve_path: fn(^self, start: NixEvalValue, path: [String]) -> NixEvalValue NixEvalError! {
+    resolve_path: fn(^self, start: shared.NixEvalValue, path: [String]) -> shared.NixEvalValue shared.NixEvalError! {
         ^value: start
         loop field in path {
             if value.is_function() { value = self.apply_flake_arguments(value)! }
@@ -103,9 +109,9 @@ impl NixEvaluator {
         Ok(value)
     }
 
-    project_shell: fn(^self, shell: NixEvalValue) -> NixEvalDevShell NixEvalError! {
-        fields: shell.attr_fields() ?? return Err(NixEvalError.Unsupported("devShell output must be an attribute set, got {shell.type_name()}"))
-        shell_fields: nixeval_sorted(fields.keys().to_list())
+    project_shell: fn(^self, shell: shared.NixEvalValue) -> shared.NixEvalDevShell shared.NixEvalError! {
+        fields: shell.attr_fields() ?? return Err(shared.NixEvalError.Unsupported("devShell output must be an attribute set, got {shell.type_name()}"))
+        shell_fields: text.nixeval_sorted(fields.keys().to_list())
         ^packages: [String]{}
         ^cross_packages: [String]{}
         loop field in nixeval_shell_package_fields() {
@@ -114,13 +120,13 @@ impl NixEvaluator {
             items: self.package_list(binding, field)!
             loop item in items {
                 if packages.len() + cross_packages.len() >= NIXEVAL_MAX_DEV_SHELL_PACKAGES {
-                    return Err(NixEvalError.ResourceLimit("devShell has more than {NIXEVAL_MAX_DEV_SHELL_PACKAGES} packages"))
+                    return Err(shared.NixEvalError.ResourceLimit("devShell has more than {NIXEVAL_MAX_DEV_SHELL_PACKAGES} packages"))
                 }
                 forced: self.force(item)!
                 raw: forced.package_text()!
-                if nixeval_cross_package_name(raw) == {
+                if values.nixeval_cross_package_name(raw) == {
                     .Val(cross) -> { cross_packages.push(cross) }
-                    .None -> packages.push(nixeval_package_name(raw)!)
+                    .None -> packages.push(values.nixeval_package_name(raw)!)
                 }
             }
         }
@@ -130,7 +136,7 @@ impl NixEvaluator {
             if head == {
                 "packages" | "buildInputs" | "nativeBuildInputs" | "shellHook" -> {}
                 else -> {
-                    if !nixeval_contains_text(unsupported, head) { unsupported.push(head) }
+                    if !text.nixeval_contains_text(unsupported, head) { unsupported.push(head) }
                 }
             }
         }
@@ -140,7 +146,7 @@ impl NixEvaluator {
                 hook_value: self.force(hook)!
                 if hook_value == {
                     .Str(value) | .Contextual(value, _) -> {
-                        if !nixeval_is_blank(value) { unsupported.push("shellHook") }
+                        if !text.nixeval_is_blank(value) { unsupported.push("shellHook") }
                     }
                     .Null | .Bool(_) | .Integer(_) | .Path(_) | .Package(_) | .Packages(_) | .CrossPackages(_) | .BuiltinsNamespace | .LibraryNamespace | .List(_) | .AttrSet(_) | .Derivation(_, _) | .Function(_, _) | .Native(_) -> {
                         unsupported.push("shellHook")
@@ -150,28 +156,30 @@ impl NixEvaluator {
             .None -> {}
         }
         Ok(
-            NixEvalDevShell{
+            shared.NixEvalDevShell{
                 system: self.system.copy(),
-                packages: nixeval_sorted_unique(packages),
-                cross_packages: nixeval_sorted_unique(cross_packages),
-                unsupported: nixeval_sorted_unique(unsupported),
+                packages: text.nixeval_sorted_unique(packages),
+                cross_packages: text.nixeval_sorted_unique(cross_packages),
+                unsupported: text.nixeval_sorted_unique(unsupported),
             },
         )
     }
 
     // The items of a devShell package field, which must be a literal list.
-    package_list: fn(^self, binding: Int, field: String) -> [Int] NixEvalError! {
+    package_list: fn(^self, binding: Int, field: String) -> [Int] shared.NixEvalError! {
         if self.force(binding) == {
             .Ok(value) -> {
-                items: value.list_items() ?? return Err(NixEvalError.Unsupported("`{field}` must be a literal package list"))
+                items: value.list_items() ?? return Err(shared.NixEvalError.Unsupported("`{field}` must be a literal package list"))
                 return Ok(items)
             }
             .Err(error) -> {
                 if error.is_missing() {
-                    return Err(NixEvalError.Unsupported("`{field}` must be a literal package list"))
+                    return Err(shared.NixEvalError.Unsupported("`{field}` must be a literal package list"))
                 }
                 return Err(error)
             }
         }
     }
 }
+
+shared: module {}

@@ -1,0 +1,22 @@
+use plugin: core.plugin
+
+run: fn() {
+    guest: plugin.load("guest.wat", Authority.from_rights(["FS.Read(\".\")"]))
+    // The 8-byte displacement must not wrap -8 to zero. The second
+    // access starts inside the page but ends one byte beyond it.
+    loop base in [-8, 65521] {
+        if guest.probe(base) == {
+            .Ok(_) -> panic("out-of-bounds store succeeded")
+            .Err(error) -> if error == {
+                .Guest(fault) -> {
+                    assert(fault.export == "probe" && fault.message.contains("out of bounds memory access"))
+                    print("contained: {base}")
+                }
+                .Denied(_) | .Budget(_, _) | .Defect(_) -> panic("wrong failure: {error:Debug}")
+            }
+        }
+    }
+    last: guest.probe(65520) !! panic("last in-bounds word rejected")
+    close(guest)
+    print("last: {last}")
+}

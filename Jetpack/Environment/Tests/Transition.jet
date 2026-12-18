@@ -1,6 +1,13 @@
 use files: core.files
+use {
+    environment_error
+    transition_journal
+    transition_journal.[env_transition_decode_state]
+    transition_plan
+    transition_plan.[env_transition_fold, env_transition_split]
+}
 
-TRANSITION_TEST_ENV_PACKAGE: #run "name: \"demo\"\nenvironments: {{ development: Environment{{ tools: [\"git\"] }} }}\n"
+TEST_ENV_PACKAGE: #run "name: \"demo\"\nenvironments: {{ development: Environment{{ tools: [\"git\"] }} }}\n"
 
 env_transition_test_root: fn(label: String) -> String {
     files.tmpdir("jet-transition-{label}-") !! panic("claim transition root")
@@ -14,7 +21,7 @@ env_transition_test_read: fn(root: String, name: String) -> String {
     files.read(files.join(root, name)) !! panic("read {name}")
 }
 
-env_transition_test_error: fn(result: TransitionResult EnvironmentError!, what: String) -> String {
+env_transition_test_error: fn(result: transition_plan.TransitionResult environment_error.EnvironmentError!, what: String) -> String {
     if result == {
         .Ok(_) -> panic("{what} must be refused")
         .Err(error) -> error.message()
@@ -24,7 +31,7 @@ env_transition_test_error: fn(result: TransitionResult EnvironmentError!, what: 
 #Test("transition journal preserves every byte and distinguishes absent from empty") {
     ^bytes: [U8]{}
     loop value in 0..<256 { bytes.push(U8{value}) }
-    encoded: env_transition_encode_state(Val(bytes))
+    encoded: transition_journal.env_transition_encode_state(Val(bytes))
     assert(encoded.starts_with("f00010203"))
     assert(encoded.ends_with("fcfdfeff"))
     assert_eq(encoded.bytes().len(), 513)
@@ -33,8 +40,8 @@ env_transition_test_error: fn(result: TransitionResult EnvironmentError!, what: 
         .Err(error) -> panic("decode every byte")
     }
     assert_eq(decoded, Val(bytes))
-    assert_eq(env_transition_encode_state(None), "-")
-    assert_eq(env_transition_encode_state(Val([U8]{})), "f")
+    assert_eq(transition_journal.env_transition_encode_state(None), "-")
+    assert_eq(transition_journal.env_transition_encode_state(Val([U8]{})), "f")
     assert_eq(
         if env_transition_decode_state(Val("-"), "fixture.journal") == {
             .Ok(state) -> state
@@ -50,7 +57,7 @@ env_transition_test_error: fn(result: TransitionResult EnvironmentError!, what: 
         Val([U8]{}),
     )
     binary: [U8]{0, 10, 13, 34, 124, 128, 255}
-    assert_eq(env_transition_encode_state(Val(binary)), "f000a0d227c80ff")
+    assert_eq(transition_journal.env_transition_encode_state(Val(binary)), "f000a0d227c80ff")
     assert_eq(
         if env_transition_decode_state(Val("f000a0d227c80ff"), "fixture.journal") == {
             .Ok(state) -> state
@@ -68,21 +75,21 @@ env_transition_test_error: fn(result: TransitionResult EnvironmentError!, what: 
 
 #Test("environment split and fold restore exact root") {
     root: env_transition_test_root("env")
-    env_transition_test_write(root, TRANSITION_PACKAGE_FILE, TRANSITION_TEST_ENV_PACKAGE)
-    result: env_transition_split(root, SplitTarget.Environment, false) !! panic("split env")
+    env_transition_test_write(root, transition_journal.TRANSITION_PACKAGE_FILE, TEST_ENV_PACKAGE)
+    result: env_transition_split(root, transition_plan.SplitTarget.Environment, false) !! panic("split env")
     assert_eq(result.summary.before_fingerprint, result.summary.after_fingerprint)
     assert(files.is_file(files.join(root, "package/env.jet")))
     env_transition_fold(root, "package/env.jet", false) !! panic("fold env")
-    assert_eq(env_transition_test_read(root, TRANSITION_PACKAGE_FILE), TRANSITION_TEST_ENV_PACKAGE)
+    assert_eq(env_transition_test_read(root, transition_journal.TRANSITION_PACKAGE_FILE), TEST_ENV_PACKAGE)
     assert(!files.exists(files.join(root, "package/env.jet")))
     files.remove_all(root) !! panic("remove root")
 }
 
 #Test("stale split refuses without mutation") {
     root: env_transition_test_root("stale")
-    env_transition_test_write(root, TRANSITION_PACKAGE_FILE, "name: \"demo\"\nenvironments: {{ dev: Environment{{ }} }}\n")
-    plan: env_transition_split_plan(root, SplitTarget.Environment) !! panic("plan split")
-    env_transition_test_write(root, TRANSITION_PACKAGE_FILE, "name: \"changed\"\n")
+    env_transition_test_write(root, transition_journal.TRANSITION_PACKAGE_FILE, "name: \"demo\"\nenvironments: {{ dev: Environment{{ }} }}\n")
+    plan: transition_plan.env_transition_split_plan(root, transition_plan.SplitTarget.Environment) !! panic("plan split")
+    env_transition_test_write(root, transition_journal.TRANSITION_PACKAGE_FILE, "name: \"changed\"\n")
     message: env_transition_test_error(plan.apply(), "a stale split")
     assert(message.contains("stale transition"), message)
     assert(!files.exists(files.join(root, "package/env.jet")))
@@ -91,13 +98,13 @@ env_transition_test_error: fn(result: TransitionResult EnvironmentError!, what: 
 
 #Test("package split moves named config and records member") {
     root: env_transition_test_root("member")
-    env_transition_test_write(root, TRANSITION_PACKAGE_FILE, "name: \"workspace\"\napp: Config{{ version: \"1\" }}\n")
-    env_transition_split(root, SplitTarget.Package("app"), false) !! panic("split package")
+    env_transition_test_write(root, transition_journal.TRANSITION_PACKAGE_FILE, "name: \"workspace\"\napp: Config{{ version: \"1\" }}\n")
+    env_transition_split(root, transition_plan.SplitTarget.Package("app"), false) !! panic("split package")
     member: env_transition_test_read(root, "packages/app/package.jet")
     assert(member.contains("name: \"app\""))
-    assert(env_transition_test_read(root, TRANSITION_PACKAGE_FILE).contains("members:"))
+    assert(env_transition_test_read(root, transition_journal.TRANSITION_PACKAGE_FILE).contains("members:"))
     env_transition_fold(root, "packages/app/package.jet", false) !! panic("fold package")
-    assert(env_transition_test_read(root, TRANSITION_PACKAGE_FILE).contains("app: Config"))
+    assert(env_transition_test_read(root, transition_journal.TRANSITION_PACKAGE_FILE).contains("app: Config"))
     files.remove_all(root) !! panic("remove root")
 }
 
@@ -106,30 +113,30 @@ env_transition_test_error: fn(result: TransitionResult EnvironmentError!, what: 
     files.create_dir_all(files.join(root, "packages/existing")) !! panic("create member dir")
     env_transition_test_write(root, "packages/existing/package.jet", "name: \"app\"\n")
     original: "name: \"workspace\"\nmembers: [\"packages/existing\"]\napp: Config{{ version: \"1\" }}\n"
-    env_transition_test_write(root, TRANSITION_PACKAGE_FILE, original)
-    message: env_transition_test_error(env_transition_split(root, SplitTarget.Package("app"), false), "a duplicate member")
+    env_transition_test_write(root, transition_journal.TRANSITION_PACKAGE_FILE, original)
+    message: env_transition_test_error(env_transition_split(root, transition_plan.SplitTarget.Package("app"), false), "a duplicate member")
     assert(message.contains("member Package name `app` is declared more than once"), message)
-    assert_eq(env_transition_test_read(root, TRANSITION_PACKAGE_FILE), original)
+    assert_eq(env_transition_test_read(root, transition_journal.TRANSITION_PACKAGE_FILE), original)
     assert(!files.exists(files.join(root, "packages/app/package.jet")))
     files.remove_all(root) !! panic("remove root")
 }
 
 #Test("fold recovers a journaled partial split without touching live bytes") {
     root: env_transition_test_root("partial")
-    env_transition_test_write(root, TRANSITION_PACKAGE_FILE, TRANSITION_TEST_ENV_PACKAGE)
-    plan: env_transition_split_plan(root, SplitTarget.Environment) !! panic("plan split")
-    env_transition_create_real_dirs(plan.root, files.dirname(plan.journal_path)) !! panic("create journal dir")
-    env_transition_write_atomic(plan.journal_path, plan.journal) !! panic("write journal")
+    env_transition_test_write(root, transition_journal.TRANSITION_PACKAGE_FILE, TEST_ENV_PACKAGE)
+    plan: transition_plan.env_transition_split_plan(root, transition_plan.SplitTarget.Environment) !! panic("plan split")
+    transition_journal.env_transition_create_real_dirs(plan.root, files.dirname(plan.journal_path)) !! panic("create journal dir")
+    transition_journal.env_transition_write_atomic(plan.journal_path, plan.journal) !! panic("write journal")
     generated: files.join(plan.root, "package/env.jet")
     ^generated_after: [U8]?{None}
     loop change in plan.changes {
-        if change.relative == "package/env.jet" { generated_after = change.after }
+        if change.relative == "package/env.jet" { generated_after = change.after.copy() }
     }
-    env_transition_apply_state(plan.root, generated, generated_after) !! panic("apply generated state")
+    transition_journal.env_transition_apply_state(plan.root, generated, generated_after) !! panic("apply generated state")
 
     env_transition_fold(root, "package/env.jet", false) !! panic("fold partial split")
 
-    assert_eq(env_transition_test_read(root, TRANSITION_PACKAGE_FILE), TRANSITION_TEST_ENV_PACKAGE)
+    assert_eq(env_transition_test_read(root, transition_journal.TRANSITION_PACKAGE_FILE), TEST_ENV_PACKAGE)
     assert(!files.exists(generated))
     assert(!files.exists(plan.journal_path))
     files.remove_all(root) !! panic("remove root")
@@ -137,34 +144,34 @@ env_transition_test_error: fn(result: TransitionResult EnvironmentError!, what: 
 
 #Test("corrupt transition journal refuses fold without mutation") {
     root: env_transition_test_root("corrupt-journal")
-    env_transition_test_write(root, TRANSITION_PACKAGE_FILE, TRANSITION_TEST_ENV_PACKAGE)
-    env_transition_split(root, SplitTarget.Environment, false) !! panic("split env")
-    live_package: env_transition_test_read(root, TRANSITION_PACKAGE_FILE)
-    journal_dir: files.join(root, TRANSITION_JOURNAL_DIR)
+    env_transition_test_write(root, transition_journal.TRANSITION_PACKAGE_FILE, TEST_ENV_PACKAGE)
+    env_transition_split(root, transition_plan.SplitTarget.Environment, false) !! panic("split env")
+    live_package: env_transition_test_read(root, transition_journal.TRANSITION_PACKAGE_FILE)
+    journal_dir: files.join(root, transition_journal.DIR)
     journals: files.list_dir(journal_dir) !! panic("list journals")
     journal: files.join(journal_dir, journals[0].name)
     files.write(journal, "corrupt\n") !! panic("corrupt journal")
     message: env_transition_test_error(env_transition_fold(root, "package/env.jet", false), "a corrupt journal")
     assert(message.contains("unknown format"), message)
     // The split state stays live.
-    assert_eq(env_transition_test_read(root, TRANSITION_PACKAGE_FILE), live_package)
+    assert_eq(env_transition_test_read(root, transition_journal.TRANSITION_PACKAGE_FILE), live_package)
     assert(files.is_file(files.join(root, "package/env.jet")))
     files.remove_all(root) !! panic("remove root")
 }
 
 #Test("ambiguous transition journals refuse fold without mutation") {
     root: env_transition_test_root("ambiguous-journal")
-    env_transition_test_write(root, TRANSITION_PACKAGE_FILE, TRANSITION_TEST_ENV_PACKAGE)
-    env_transition_split(root, SplitTarget.Environment, false) !! panic("split env")
-    live_package: env_transition_test_read(root, TRANSITION_PACKAGE_FILE)
-    journal_dir: files.join(root, TRANSITION_JOURNAL_DIR)
+    env_transition_test_write(root, transition_journal.TRANSITION_PACKAGE_FILE, TEST_ENV_PACKAGE)
+    env_transition_split(root, transition_plan.SplitTarget.Environment, false) !! panic("split env")
+    live_package: env_transition_test_read(root, transition_journal.TRANSITION_PACKAGE_FILE)
+    journal_dir: files.join(root, transition_journal.DIR)
     journals: files.list_dir(journal_dir) !! panic("list journals")
     journal_text: files.read(files.join(journal_dir, journals[0].name)) !! panic("read journal")
     files.write(files.join(journal_dir, "duplicate-journal"), journal_text) !! panic("write duplicate journal")
     message: env_transition_test_error(env_transition_fold(root, "package/env.jet", false), "ambiguous journals")
     assert(message.contains("found 2"), message)
     // Both live files remain untouched when fold refuses ambiguous journals.
-    assert_eq(env_transition_test_read(root, TRANSITION_PACKAGE_FILE), live_package)
+    assert_eq(env_transition_test_read(root, transition_journal.TRANSITION_PACKAGE_FILE), live_package)
     assert(files.is_file(files.join(root, "package/env.jet")))
     files.remove_all(root) !! panic("remove root")
 }

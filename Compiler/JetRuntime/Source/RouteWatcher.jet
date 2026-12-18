@@ -1,14 +1,15 @@
 // WatchHandle/WatchSet and their shared (Rc) state. The devtools readiness
 // publication has no native sink registry; a process without devtools sinks
-// publishes to none. WatchState80: refs0 target8 (0 files, 1 process, 2 port)
+// publishes to none. WatchState96: refs0 target8 (0 files, 1 process, 2 port)
 // String text16 (root or host) number40 (pid or port) snapshot48
-// seenReady56 active64 event72 (the handle's own Event<WatchEvent> core,
-// JetEvent.new). Snapshot: a native header [length0 capacity8 data16] of
+// seenReady56 active64 env72 invoke80 release88 (optional pure-Jet drop
+// cleanup registered by core.watcher to retire the handle's Event<WatchEvent>
+// bus). Snapshot: a native header [length0 capacity8 data16] of
 // Row48 (String path0, modified ms24, len32, isDir40), sorted by path bytes.
 // WatchSet32: refs0 and a native handle List header @8 [length, capacity,
 // data]. A poll answers its events as String values, three per event: the
 // WatchKind name, the path, the detail. Core composes the WatchEvent values.
-WATCH_STATE_BYTES: I64{80}
+WATCH_STATE_BYTES: I64{96}
 
 WATCH_STATE_TEXT: I64{16}
 
@@ -20,7 +21,11 @@ WATCH_STATE_SEEN: I64{56}
 
 WATCH_STATE_ACTIVE: I64{64}
 
-WATCH_STATE_EVENT: I64{72}
+WATCH_STATE_ENV: I64{72}
+
+WATCH_STATE_INVOKE: I64{80}
+
+WATCH_STATE_RELEASE: I64{88}
 
 WATCH_ROW_BYTES: I64{48}
 
@@ -41,7 +46,6 @@ watch_state_new: fn(target: I64, text: I64, number: I64, snapshot: I64, ready: I
     sync_store(wrapping(state + WATCH_STATE_SNAPSHOT), snapshot)
     sync_store(wrapping(state + WATCH_STATE_SEEN), ready)
     sync_store(wrapping(state + WATCH_STATE_ACTIVE), I64{1})
-    sync_store(wrapping(state + WATCH_STATE_EVENT), event_core_new(I64{0}, rt_static_text("Event")))
     state
 }
 
@@ -73,9 +77,18 @@ watch_snapshot_drop: fn(snapshot: I64) {
     if (sync_add(value, I64{-1}) != I64{1}) {
         return
     }
+    invoke: sync_load(wrapping(value + WATCH_STATE_INVOKE))
+    if (invoke != I64{0}) {
+        env: sync_load(wrapping(value + WATCH_STATE_ENV))
+        release: sync_load(wrapping(value + WATCH_STATE_RELEASE))
+        sync_store(wrapping(value + WATCH_STATE_ENV), I64{0})
+        sync_store(wrapping(value + WATCH_STATE_INVOKE), I64{0})
+        sync_store(wrapping(value + WATCH_STATE_RELEASE), I64{0})
+        ^_: coll_call2(invoke, env, I64{0})
+        event_release_closure(env, release)
+    }
     jet_rt_string_drop(wrapping(value + WATCH_STATE_TEXT))
     watch_snapshot_drop(sync_load(wrapping(value + WATCH_STATE_SNAPSHOT)))
-    jet_rt_handle_drop_jet_event(sync_load(wrapping(value + WATCH_STATE_EVENT)))
     jet_rt_free(value, WATCH_STATE_BYTES, I64{8})
 }
 
@@ -109,13 +122,13 @@ watch_snapshot_push: fn(snapshot: I64, path: I64, modified: I64, length: I64, di
     capacity: trap_word(wrapping(snapshot + I64{8}))
     if (count == capacity) {
         grown: if (capacity == I64{0}) { I64{8} } else { capacity * I64{2} }
-        data: jet_rt_alloc(grown * WATCH_ROW_BYTES, I64{8})
+        buf_data: jet_rt_alloc(grown * WATCH_ROW_BYTES, I64{8})
         if (capacity != I64{0}) {
-            coll_copy(trap_word(wrapping(snapshot + I64{16})), data, capacity * WATCH_ROW_BYTES)
+            coll_copy(trap_word(wrapping(snapshot + I64{16})), buf_data, capacity * WATCH_ROW_BYTES)
             jet_rt_free(trap_word(wrapping(snapshot + I64{16})), capacity * WATCH_ROW_BYTES, I64{8})
         }
         trap_store(wrapping(snapshot + I64{8}), grown)
-        trap_store(wrapping(snapshot + I64{16}), data)
+        trap_store(wrapping(snapshot + I64{16}), buf_data)
     }
     row: wrapping(trap_word(wrapping(snapshot + I64{16})) + count * WATCH_ROW_BYTES)
     jet_rt_string_clone_into(row, path)
@@ -169,14 +182,14 @@ watch_snapshot: fn(root: I64, snapshot: I64, error: I64) -> Bool {
         if directory {
             name: fd_c_fs_path(path)
             ^fd: I64{-4}
-            loop fd == (I64{-4}) { fd = host_call(I64{2}, name, FILES_O_DIRECTORY_CLOEXEC, I64{0}) }
+            loop fd == (I64{-4}) { fd = host_sys_open(name, FILES_O_DIRECTORY_CLOEXEC, I64{0}) }
             fd_c_fs_path_drop(name)
             if (fd < I64{0}) {
                 ^_: compiler_fs_errno(HOST_IO_OP_READ, path, -fd, error)
                 failed = true
             } else {
                 loop {
-                    count: host_call(I64{217}, fd, buffer, FILES_DIRENT_BYTES)
+                    count: host_sys_getdents64(fd, buffer, FILES_DIRENT_BYTES)
                     if (count == I64{0}) { break }
                     if (count < I64{0}) {
                         ^_: compiler_fs_errno(HOST_IO_OP_READ, path, -count, error)
@@ -200,7 +213,7 @@ watch_snapshot: fn(root: I64, snapshot: I64, error: I64) -> Bool {
                         depth += I64{1}
                     }
                 }
-                ^_: host_call(I64{3}, fd, I64{0}, I64{0})
+                ^_: host_sys_close(fd)
             }
         }
         jet_rt_string_drop(path)
@@ -251,9 +264,9 @@ watch_snapshot_sort: fn(snapshot: I64) {
             }
             start = end
         }
-        swap: source
+        prev_source: source
         source = target
-        target = swap
+        target = prev_source
         width *= I64{2}
     }
     if (source == original) {
@@ -281,7 +294,7 @@ watch_snapshot_sort: fn(snapshot: I64) {
 // is not positive or not an i32 is not alive.
 watch_process_alive: fn(pid: I64) -> Bool {
     if (pid <= I64{0} || pid > I64{2147483647}) { return false }
-    result: host_call(I64{62}, pid, I64{0}, I64{0})
+    result: host_sys_kill(pid, I64{0})
     result == I64{0} || result == I64{-1}
 }
 
@@ -314,13 +327,13 @@ watch_words_push: fn(list: I64, word: I64) {
     capacity: trap_word(wrapping(list + I64{8}))
     if (count == capacity) {
         grown: if (capacity == I64{0}) { I64{8} } else { capacity * I64{2} }
-        data: jet_rt_alloc(grown * I64{8}, I64{8})
+        buf_data: jet_rt_alloc(grown * I64{8}, I64{8})
         if (capacity != I64{0}) {
-            coll_copy(trap_word(wrapping(list + I64{16})), data, capacity * I64{8})
+            coll_copy(trap_word(wrapping(list + I64{16})), buf_data, capacity * I64{8})
             jet_rt_free(trap_word(wrapping(list + I64{16})), capacity * I64{8}, I64{8})
         }
         trap_store(wrapping(list + I64{8}), grown)
-        trap_store(wrapping(list + I64{16}), data)
+        trap_store(wrapping(list + I64{16}), buf_data)
     }
     trap_store(wrapping(trap_word(wrapping(list + I64{16})) + count * I64{8}), word)
     trap_store(list, count + I64{1})
@@ -333,13 +346,13 @@ watch_event_slot: fn(events: I64) -> I64 {
     capacity: trap_word(wrapping(events + I64{8}))
     if (count == capacity) {
         grown: if (capacity == I64{0}) { I64{8} } else { capacity * I64{2} }
-        data: jet_rt_alloc(grown * RT_TEXT_VALUE_BYTES, I64{8})
+        buf_data: jet_rt_alloc(grown * RT_TEXT_VALUE_BYTES, I64{8})
         if (capacity != I64{0}) {
-            coll_copy(trap_word(wrapping(events + I64{16})), data, capacity * RT_TEXT_VALUE_BYTES)
+            coll_copy(trap_word(wrapping(events + I64{16})), buf_data, capacity * RT_TEXT_VALUE_BYTES)
             jet_rt_free(trap_word(wrapping(events + I64{16})), capacity * RT_TEXT_VALUE_BYTES, I64{8})
         }
         trap_store(wrapping(events + I64{8}), grown)
-        trap_store(wrapping(events + I64{16}), data)
+        trap_store(wrapping(events + I64{16}), buf_data)
     }
     trap_store(events, count + I64{1})
     wrapping(trap_word(wrapping(events + I64{16})) + count * RT_TEXT_VALUE_BYTES)
@@ -516,8 +529,18 @@ watch_poll_port: fn(state: I64, events: I64) {
     jet_int_owned_from_i64(sync_load(wrapping(state + WATCH_STATE_NUMBER)))
 }
 
-#Export(c) jet_watcher_event: fn(state: I64) -> I64 {
-    jet_rt_handle_clone_jet_event(sync_load(wrapping(state + WATCH_STATE_EVENT)))
+#Export(c) jet_watcher_id: fn(state: I64) -> I64 {
+    jet_int_owned_from_i64(state)
+}
+
+#Export(c) jet_watcher_on_drop: fn(state: I64, env: I64, invoke: I64, release: I64) {
+    if (sync_load(wrapping(state + WATCH_STATE_INVOKE)) != I64{0}) {
+        event_release_closure(env, release)
+        return
+    }
+    sync_store(wrapping(state + WATCH_STATE_ENV), env)
+    sync_store(wrapping(state + WATCH_STATE_RELEASE), release)
+    sync_store(wrapping(state + WATCH_STATE_INVOKE), invoke)
 }
 
 // WatchSet.add keeps its own count of the handle.

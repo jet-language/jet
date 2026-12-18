@@ -3,19 +3,33 @@
 env: NO_COLOR=1
 requires: os:unix
 env: JET_REPL_HISTORY=off
-step raw: jet repl
+session repl raw: jet repl
 pty: true
-limit: time=8
-pty-send: "^x: 1\r" after 200ms
-pty-send: "print(\"EFFECT_ONCE\")\r" after 120ms
-pty-send: "y: x + 1\r" after 120ms
-pty-send: "\u0012" after 120ms
-pty-send: "1\r" after 120ms
-pty-send: "\r" after 120ms
-pty-send: "s" after 120ms
-pty-send: ":turns\r" after 150ms
-pty-send: ":quit\r" after 200ms
-exit: 0
+recv repl until ~ "1 user> " timeout 30s # wait for initial prompt
+send repl raw: "^x: 1\r"
+recv repl until ~ "2 user> " timeout 30s # wait for turn 1 completion
+send repl raw: "print(\"EFFECT_ONCE\")\r"
+recv repl until ~ "3 user> " timeout 30s # wait for turn 2 completion
 stdout.replace("\r", ""): count-lines = "EFFECT_ONCE" = 1 # Original removes all CR for exact-line count only rs2587-2594.
+send repl raw: "y: x + 1\r"
+recv repl until ~ "4 user> " timeout 30s # wait for turn 3 completion
+stdout.replace("\r", ""): count-lines = "EFFECT_ONCE" = 0 # turn 3 does not emit EFFECT_ONCE.
+send repl raw: "\u0012"
+recv repl until ~ "select turn to edit> " timeout 30s # wait for rerun selector
+send repl raw: "1\r"
+recv repl until ~ "edit #1> " timeout 30s # wait for turn 1 edit prompt
+send repl raw: "\r"
+recv repl until ~ "skip and mark stale" timeout 30s # wait for effect replay prompt
 stdout: ~ "skip and mark stale" # Original substring predicate rs2597.
+stdout.replace("\r", ""): count-lines = "EFFECT_ONCE" = 0 # effect prompt does not emit EFFECT_ONCE.
+send repl raw: "s"
+recv repl until ~ "4 user> " timeout 30s # wait for prompt after skipping effect
+stdout.replace("\r", ""): count-lines = "EFFECT_ONCE" = 0 # skipped effect turn does not execute.
+send repl raw: ":turns\r"
+recv repl until ~ "4 user> " timeout 30s # wait for turns table
 stdout: ~ "stale" # Original substring predicate rs2601.
+stdout.replace("\r", ""): count-lines = "EFFECT_ONCE" = 0 # turns listing does not emit standalone EFFECT_ONCE.
+send repl raw: ":quit\r"
+close repl
+exit: 0
+stdout.replace("\r", ""): count-lines = "EFFECT_ONCE" = 0 # exit does not emit EFFECT_ONCE.

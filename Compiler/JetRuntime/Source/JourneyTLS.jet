@@ -13,8 +13,8 @@ rt_journey_destructor_address: fn() -> I64 {
 // exports.list: allocator init 0 -> Host init 1 -> Thread init 2 (publishes
 // thread_tls_registry and attaches main) -> Journey init 3. Thus key/alloc
 // operations here cannot precede their actual providers' initialization.
-// runtime-init: 3 when journey_tls_key,journey_report_wire_word
-#Export(c) jet_rt_journey_init: fn() {
+#[Export(c), Startup(3, if_linked: [journey_tls_key, journey_report_wire_word])]
+priv jet_rt_journey_init: fn() {
     if (journey_tls_key != I64{0}) {
         return
     }
@@ -23,10 +23,8 @@ rt_journey_destructor_address: fn() -> I64 {
     rt_text_store(wrapping(closure + I64{8}), rt_journey_destructor_address())
     rt_text_store(wrapping(closure + I64{16}), I64{0})
     wire: jet_rt_alloc(I64{8}, I64{8})
-    #Unsafe("runtime-init runs before any other thread exists") {
-        journey_tls_key = jet_rt_tls_key_new(closure)
-        journey_report_wire_word = wire
-    }
+    journey_tls_key = jet_rt_tls_key_new(closure)
+    journey_report_wire_word = wire
     sync_store(journey_report_wire_word, I64{0})
 }
 
@@ -86,6 +84,9 @@ journey_env_present: fn(key: I64) -> Bool {
     present
 }
 
+// The `auto` color rule the CLI's output adapter keeps too: a present
+// NO_COLOR is plain, a present FORCE_COLOR is ANSI, else ANSI on a terminal
+// whose TERM is not `dumb`.
 journey_auto_color: fn(tty: Bool) -> Bool {
     key: jet_rt_string_builder_new()
     rt_text_push_word(key, I64{5931043137586679630}, I64{8})  // NO_COLOR
@@ -98,7 +99,17 @@ journey_auto_color: fn(tty: Bool) -> Bool {
     forced: journey_env_present(force)
     jet_rt_string_drop(force)
     if forced { return true }
-    tty
+    tty && !journey_term_dumb()
+}
+
+// TERM is exactly `dumb`: a terminal that takes no escape sequences.
+journey_term_dumb: fn() -> Bool {
+    value: journey_env_word(I64{1297237332}, I64{4})  // TERM
+    if (value == I64{0}) { return false }
+    buf_data: rt_text_data(value)
+    dumb: rt_text_len(value) == I64{4} && rt_text_byte(buf_data) == I64{100} && rt_text_byte(wrapping(buf_data + I64{1})) == I64{117} && rt_text_byte(wrapping(buf_data + I64{2})) == I64{109} && rt_text_byte(wrapping(buf_data + I64{3})) == I64{98}
+    jet_rt_string_drop(value)
+    dumb
 }
 
 journey_stderr_columns: fn(tty: Bool) -> I64 {
@@ -162,7 +173,7 @@ journey_trim_newlines: fn(text: I64) -> I64 {
             report = trimmed
             rt_text_push_scalar(report, I64{10})
         }
-        trail: jet_journey_render_styled(journey, journey_auto_color(tty), width)
+        trail: jet_journey_render_styled(journey, terminal_color_enabled(tty), width)
         err_append(report, trail)
         jet_rt_string_drop(trail)
     }

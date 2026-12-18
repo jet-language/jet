@@ -1,0 +1,127 @@
+use {
+    files: core.files
+    net: core.net
+    process: core.process
+    os: core.sys
+}
+
+// The first value of a /proc status row (`Uid:`, `Pid:`).
+status_field: fn(status: String, name: String) -> String {
+    loop line in status.lines() {
+        if line.starts_with(name) {
+            return line.partition(":").tail.trim().partition("\t").head
+        }
+    }
+    ""
+}
+
+// The network interfaces this process sees, by name.
+interfaces: fn() -> String {
+    ^names: [String]{}
+    loop line in (files.read("/proc/self/net/dev") !! "").lines() {
+        if line.contains("|") { skip }
+        name: line.partition(":").head.trim()
+        if name != "" { names.push(name) }
+    }
+    names.join(",")
+}
+
+// What a process sees of itself, one `key=value` line each.
+report: fn() -> String {
+    status: files.read("/proc/self/status") !! ""
+    up: if net.tcp_listen("127.0.0.1:0") == {
+        .Ok(_) -> true
+        .Err(_) -> false
+    }
+    user: files.read_link("/proc/self/ns/user") !! ""
+    mnt: files.read_link("/proc/self/ns/mnt") !! ""
+    network: files.read_link("/proc/self/ns/net") !! ""
+    lines: [String]{
+        "uid={status_field(status, "Uid:")}",
+        "gid={status_field(status, "Gid:")}",
+        "user={user}",
+        "mnt={mnt}",
+        "net={network}",
+        "interfaces={interfaces()}",
+        "loopback={up}",
+    }
+    lines.join("\n")
+}
+
+// The value of `key` in a report.
+field: fn(text: String, key: String) -> String {
+    loop line in text.lines() {
+        part: line.partition("=")
+        if part.head == key { return part.tail }
+    }
+    ""
+}
+
+why: fn(error: IOError) -> String {
+    if error == {
+        .InvalidInput(context) -> "InvalidInput: {context.cause ?? ""}"
+        .Unsupported(context) -> "Unsupported: {(context.cause ?? "").partition(" (").head}"
+        .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) -> "another error"
+    }
+}
+
+run: fn() IOError! {
+    exe: os.executable()
+    mode: process.args().get(0) ?? ""
+    if mode == "report" {
+        print(report())
+        process.exit(0)
+    }
+    if mode == "nested" {
+        // Root of its own user namespace, the child may set that namespace's
+        // limit on new user namespaces: at 0 the kernel refuses this process
+        // any, as a host without them does.
+        _: process.run_spec(process.cmd(["sh", "-c", "echo 0 > /proc/sys/user/max_user_namespaces"]))!
+        if process.run_spec(process.cmd(["true"]).isolate()) == {
+            .Ok(_) -> print("refused: no")
+            .Err(error) -> print("refused: {why(error)}")
+        }
+        process.exit(0)
+    }
+    here: report()
+
+    root: process.run_spec(process.cmd([exe.copy(), "report"]).isolate().stdout(.Capture))!
+    print("root: uid 0 inside: {field(root.output, "uid") == "0"}")
+    print("root: gid 0 inside: {field(root.output, "gid") == "0"}")
+    print("root: own user namespace: {field(root.output, "user") != field(here, "user")}")
+    print("root: own mount namespace: {field(root.output, "mnt") != field(here, "mnt")}")
+    print("root: own network namespace: {field(root.output, "net") != field(here, "net")}")
+    print("root: only the loopback: {field(root.output, "interfaces") == "lo"}")
+    print("root: the loopback is up: {field(root.output, "loopback") == "true"}")
+    print("root: the receipt names it: {root.limits.contains("isolate=root")}")
+
+    // The child is the process the spec starts: its namespaces are made in it
+    // before it execs, so the program's own pid is the handle's id.
+    child: process.cmd(["sh", "-c", "echo $$"]).isolate().stdout(.Capture).spawn()!
+    id_text: "{child.id()}"
+    shell: child.wait()!
+    print("exec in place: the child is the spawned process: {id_text == shell.output.trim()}")
+
+    // A program that is not Jet starts inside them.
+    foreign: process.run_spec(process.cmd(["cat", "/proc/self/status"]).isolate().stdout(.Capture))!
+    print("exec'd program: uid 0 inside: {status_field(foreign.output, "Uid:") == "0"}")
+
+    // The host's network stays when asked for.
+    shared: process.run_spec(process.cmd([exe.copy(), "report"]).isolate(host_network: true).stdout(.Capture))!
+    print("host network: the same network namespace: {field(shared.output, "net") == field(here, "net")}")
+    print("host network: own user namespace: {field(shared.output, "user") != field(here, "user")}")
+    print("host network: the receipt names it: {shared.limits.contains("isolate=root,host-network")}")
+
+    // Without isolate() nothing changes.
+    plain: process.run_spec(process.cmd([exe.copy(), "report"]).stdout(.Capture))!
+    print("plain: the same namespaces: {field(plain.output, "user") == field(here, "user") && field(plain.output, "net") == field(here, "net")}")
+
+    // A process the kernel refuses new namespaces is refused, not run.
+    nested: process.run_spec(process.cmd([exe.copy(), "nested"]).isolate().stdout(.Capture))!
+    print(nested.output.trim())
+
+    if process.run_spec(process.cmd(["true"]).bind("src", "dst")) == {
+        .Ok(_) -> print("refused: no")
+        .Err(error) -> print("refused: {why(error)}")
+    }
+}

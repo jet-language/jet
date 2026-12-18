@@ -1,0 +1,25 @@
+# Embedded Component inputs and host output are bound to the build receipt.
+# A native export in the same program does not gain guest panic containment.
+requires: os-name:linux
+requires: arch:x86_64
+fixture: PluginNativeAndComponentAdapterParity.fixture
+copy: {root}/Tests/Cases/Plugin/Adapters.fixture/main.jet main.jet
+env: NO_COLOR=1
+env: JETPACK_ROOT={work}/jetpack
+step build: jet build main.jet
+exit: 0
+capture: receipt_id = text file.after_first("\"engine\":\"jet-build-v1\",\"id\":\"").split("\"", 0) .jet/records/index.jsonl
+capture: binary = text file.after_first("\"output_sha256\":\"").split("\"", 0) .jet/build/receipts/{cap:receipt_id}.json
+capture: source = text file.after_first("\"target_inputs_sha256\":\"").split("\"", 0) .jet/build/receipts/{cap:receipt_id}.json
+json: file .jet/build/receipts/{cap:receipt_id}.json doc $.plugin.source_sha256 = "{cap:source}"
+json: file .jet/build/receipts/{cap:receipt_id}.json doc $.plugin.binary_sha256 = "{cap:binary}"
+json: file .jet/build/receipts/{cap:receipt_id}.json doc $.plugin.component_sources_sha256 = "d70cdab00ccc011c1e23daf7e94f357c9f864802389fcaaa71b0c99db30edd9f"
+json: file .jet/build/receipts/{cap:receipt_id}.json doc $.plugin.runtime = "JetRuntime"
+json: file .jet/build/receipts/{cap:receipt_id}.json doc $.plugin.abi = 2
+json: file .jet/build/receipts/{cap:receipt_id}.json doc $.plugin.native_libraries = "trusted-in-process"
+json: file .jet/build/receipts/{cap:receipt_id}.json doc $.plugin.panic_containment = "component-only"
+append: .jet/build/main "tampered"
+step changed: jet build --verify {cap:receipt_id} --json
+exit: 1
+json: stdout doc $.outcome = "mismatch"
+json: stdout doc $.native_byte_identity = false

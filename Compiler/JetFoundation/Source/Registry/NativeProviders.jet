@@ -1,0 +1,72 @@
+// The native provider registry: the outside packages the Jet owners admit to
+// the private native tools (core.mem.native), each at the exact content hash
+// its lock records (LockedPackage.content_hash). Core and the Jet
+// distribution's own packages reach the tools without a row. An owner admits
+// a provider by adding its row, revokes one by marking that row revoked, so
+// a build at the revoked hash names it, and replaces one by admitting the new
+// hash beside the revoked row, which every refusal for that package names.
+
+// Whether a row admits its package at its hash or records a revocation.
+NativeProviderStanding: enum {
+    Admitted,
+    Revoked,
+}
+
+NativeProvider: struct {
+    package: String,
+    content_hash: String,
+    standing: NativeProviderStanding,
+}
+
+// The rows the compiler admits by. No outside provider is admitted.
+NATIVE_PROVIDERS: [NativeProvider]{}
+
+// What the registry says of one package at one content hash: admitted, or
+// refused at `content_hash` (`revoked` when a row revoked exactly that hash),
+// with the hash a row admits for the package instead, "" when none does.
+NativeProviderAdmission: struct {
+    admitted: Bool,
+    content_hash: String{""},
+    revoked: Bool{false},
+    replacement: String{""},
+}
+
+// The registry's answer for `package` at `content_hash`, or None when no row
+// names the package. An empty hash, which a package the lock does not hash
+// has, matches no row.
+native_provider_admission: fn(registry: [NativeProvider], package: String, content_hash: String) -> NativeProviderAdmission? {
+    ^named: false
+    ^revoked: false
+    ^replacement: ""
+    loop row in registry {
+        if row.package != package { skip }
+        named = true
+        exact: content_hash != "" && row.content_hash == content_hash
+        if row.standing == {
+            .Admitted -> {
+                if exact { return Val(NativeProviderAdmission{admitted: true}) }
+                replacement = row.content_hash.copy()
+            }
+            .Revoked -> {
+                if exact { revoked = true }
+            }
+        }
+    }
+    if !named { return None }
+    Val(NativeProviderAdmission{admitted: false, content_hash: content_hash.copy(), revoked: revoked, replacement: replacement.move()})
+}
+
+#Test("the native provider registry admits a package only at its exact hash") {
+    registry: [NativeProvider]{
+        NativeProvider{package: "gpu", content_hash: "sha256-old", standing: .Revoked},
+        NativeProvider{package: "gpu", content_hash: "sha256-new", standing: .Admitted},
+        NativeProvider{package: "arrow", content_hash: "sha256-gone", standing: .Revoked},
+    }
+    assert(native_provider_admission(registry, "gpu", "sha256-new") == Val(NativeProviderAdmission{admitted: true}))
+    assert(native_provider_admission(registry, "gpu", "sha256-old") == Val(NativeProviderAdmission{admitted: false, content_hash: "sha256-old", revoked: true, replacement: "sha256-new"}))
+    assert(native_provider_admission(registry, "gpu", "sha256-edited") == Val(NativeProviderAdmission{admitted: false, content_hash: "sha256-edited", revoked: false, replacement: "sha256-new"}))
+    assert(native_provider_admission(registry, "gpu", "") == Val(NativeProviderAdmission{admitted: false, content_hash: "", revoked: false, replacement: "sha256-new"}))
+    assert(native_provider_admission(registry, "arrow", "sha256-gone") == Val(NativeProviderAdmission{admitted: false, content_hash: "sha256-gone", revoked: true, replacement: ""}))
+    assert(native_provider_admission(registry, "other", "sha256-new") == None)
+    assert(native_provider_admission(NATIVE_PROVIDERS, "gpu", "sha256-new") == None)
+}

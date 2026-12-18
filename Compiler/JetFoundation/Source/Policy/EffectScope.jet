@@ -20,72 +20,58 @@ use rt_authority: jet.runtime.authority
 
 // An effect name split at its scope argument: `FS.Read("templates/")` is
 // `FS.Read` with scope `templates/`; a name with no quoted argument is bare.
-EffectScopeName: struct {
+ScopeName: struct {
     base: String,
     scope: String?,
 }
 
-effect_scope_split: fn(name: String) -> EffectScopeName {
-    trimmed: name.trim()
-    if trimmed.ends_with("\")") {
-        if trimmed.copy().split_once("(\"") == .Val(parts) {
-            inner: parts.after.slice(0..<parts.after.len() - 2)
-            return EffectScopeName{base: parts.before.trim(), scope: Val(inner)}
-        }
-    }
-    EffectScopeName{base: trimmed.copy(), scope: None}
-}
-
-// The written spelling of `base` scoped to `scope`.
-effect_scope_name: fn(base: String, scope: String) -> String { "{base}(\"{scope}\")" }
-
 // Whether `name` carries a scope argument.
-effect_scope_is_scoped: fn(name: String) -> Bool { effect_scope_split(name).scope != None }
+is_scoped: fn(name: String) -> Bool { common.scope_split(name).scope != None }
 
-// The bare effect `name` scopes (`FS.Read` for `FS.Read("assets/")`).
-effect_scope_base: fn(name: String) -> String { effect_scope_split(name).base }
-
-// A scope argument the laws accept: not empty, and free of the quote and
-// backslash a written row could not spell back.
-effect_scope_argument_valid: fn(scope: String) -> Bool {
-    if scope == "" { return false }
-    loop byte in scope.bytes() {
-        if byte == (U8{34}) || byte == (U8{92}) || byte < (U8{32}) { return false }
-    }
-    true
-}
-
-// One field of an effect value (`name: "photos"` in `Bucket{name:
-// "photos"}`): the field's name and its literal as written back, a quoted
-// text, an integer, `true` or `false`.
+// One argument of a parameterized effect (`name: "photos"` in
+// `Bucket(name: "photos", size: 2)`, or positional `""` / `"photos"` in
+// `Bucket("photos")`): the field's name (empty when positional) and its
+// literal as written back (a quoted text, an integer, `true` or `false`).
 EffectValueField: struct {
     name: String,
     value: String,
 }
 
-// Whether `name` is a value row entry, an effect type with its fields'
-// values (`Bucket{name: "photos"}`). A value names only that value of the
-// effect; the bare type (`Bucket`) names every value.
-effect_value_is_valued: fn(name: String) -> Bool {
-    name.ends_with("}}") && name.contains("{{")
+// Whether `name` carries call-form arguments `Base(...)` (or legacy brace
+// form `Base{...}`).
+effect_param_has_args: fn(name: String) -> Bool {
+    (name.ends_with(")") && name.contains("(")) || (name.ends_with("}}") && name.contains("{{"))
 }
 
-// The effect type a value row entry names (`Bucket` for `Bucket{name:
-// "photos"}`), or `name` itself when it holds no value.
-effect_value_base: fn(name: String) -> String {
-    parts: name.split_once("{{") ?? return name.copy()
-    parts.before
+// The bare effect type `name` parameterizes (`Bucket` for `Bucket("photos")`
+// or `Bucket(name: "photos", size: 2)`), or `name` itself when bare.
+effect_param_base: fn(name: String) -> String {
+    if name.ends_with(")") {
+        if name.split_once("(") == .Val(parts) { return parts.before.copy() }
+    }
+    if name.ends_with("}}") {
+        if name.split_once("{{") == .Val(parts) { return parts.before.copy() }
+    }
+    name.copy()
 }
 
-// The fields of a value row entry in written order, read back from the
-// spelling the parser gives it: `field: literal` pairs joined by `, `. A
-// text literal holds no quote or backslash (effect_value_text_valid), so a
-// `, ` inside quotes is the text's own.
-effect_value_fields: fn(name: String) -> [EffectValueField] {
+// Splits a comma-separated literal argument list (`"photos"`, `name: "a, b",
+// size: -2`) respecting quoted strings, returning positional arguments with
+// `name: ""` and named arguments with `name: "<field>"`.
+effect_param_args: fn(name: String) -> [EffectValueField] {
     ^fields: [EffectValueField]{}
-    if !effect_value_is_valued(name) { return fields }
-    parts: name.split_once("{{") ?? return fields
-    inner: parts.after.slice(0..<parts.after.len() - 1)
+    inner: if {
+        name.ends_with(")") -> {
+            parts: name.split_once("(") ?? return fields
+            parts.after.slice(0..<parts.after.len() - 1)
+        }
+        name.ends_with("}}") -> {
+            parts: name.split_once("{{") ?? return fields
+            parts.after.slice(0..<parts.after.len() - 1)
+        }
+        else -> return fields
+    }
+    if inner.trim() == "" { return fields }
     bytes: inner.bytes()
     ^quoted: false
     ^start: 0
@@ -94,12 +80,78 @@ effect_value_fields: fn(name: String) -> [EffectValueField] {
             if bytes[index] == (U8{34}) { quoted = !quoted }
             if quoted || bytes[index] != (U8{44}) { skip }
         }
-        pair: inner.slice(start..<index).trim()
+        item: inner.slice(start..<index).trim()
         start = index + 1
-        split: pair.split_once(":") ?? skip
+        if item == "" { skip }
+        positional: item.starts_with("\"") || item.starts_with("-") || item == "true" || item == "false" || (item.bytes().len() > 0 && item.bytes()[0] >= (U8{48}) && item.bytes()[0] <= (U8{57}))
+        if positional {
+            fields.push(EffectValueField{name: "", value: item.copy()})
+            skip
+        }
+        split: item.split_once(":") ?? {
+            fields.push(EffectValueField{name: "", value: item.copy()})
+            skip
+        }
         fields.push(EffectValueField{name: split.before.trim(), value: split.after.trim()})
     }
     fields
+}
+
+// Whether `name` is a value row entry that is not a single-string scope and
+// not a bounded memory denial (`Mem.Alloc(above: N)`, `Mem.Stack(above: N)`).
+// Single-string call-form values (`Bucket("photos")`) are also handled by
+// `effect_param_has_args` and `effect_param_args` in library-effect checking.
+effect_value_is_valued: fn(name: String) -> Bool {
+    if effect_state_global_arg(name) != None { return false }
+    if name.ends_with("}}") && name.contains("{{") { return true }
+    if !name.ends_with(")") || !name.contains("(") { return false }
+    if is_scoped(name) { return false }
+    base: effect_param_base(name)
+    base != "Mem.Alloc" && base != "Mem.Stack"
+}
+
+// The module-state effects an entry may narrow to one module variable.
+effect_state_base: fn(base: String) -> Bool {
+    base == "State" || base == "State.Read" || base == "State.Replace"
+}
+
+// The module variable a module-state entry names, as written:
+// `config.level` for `State.Read(config.level)`. An entry is a State base,
+// then one unquoted, non-empty variable path closed by `)`. None for every
+// other name, a quoted text (`State("score")`) included.
+effect_state_global_arg: fn(entry: String) -> String? {
+    if !entry.starts_with("State") || !entry.ends_with(")") { return None }
+    parts: entry.split_once("(") ?? return None
+    if !effect_state_base(parts.before) { return None }
+    global: parts.after.removesuffix(")")
+    if global == "" || global.contains("\"") || global.contains("(") || global.contains(",") || global.contains(" ") { return None }
+    Val(global)
+}
+
+// A module-state entry covers another of the same variable when its base
+// covers the other's base: `State(score)` covers `State.Read(score)` and
+// `State.Replace(score)`. The runtime law already compares two entries of
+// the same base by equality, and a bare `State` covers every entry.
+effect_state_leaf_covers: fn(bound: String, need: String) -> Bool {
+    held: effect_state_global_arg(bound) ?? return false
+    needed: effect_state_global_arg(need) ?? return false
+    if held != needed { return false }
+    held_parts: bound.split_once("(") ?? return false
+    need_parts: need.split_once("(") ?? return false
+    rt_authority.covers(held_parts.before, need_parts.before)
+}
+
+// The effect type a parameterized row entry names (`Bucket` for
+// `Bucket("photos")` or `Bucket(name: "photos", size: 2)`), or `name` itself
+// when bare.
+effect_value_base: fn(name: String) -> String {
+    effect_param_base(name)
+}
+
+// The arguments of a parameterized row entry in written order (positional
+// arguments carry an empty `name`).
+effect_value_fields: fn(name: String) -> [EffectValueField] {
+    effect_param_args(name)
 }
 
 // A text literal an effect value can hold: free of the quote and backslash
@@ -117,10 +169,10 @@ effect_value_text_valid: fn(text: String) -> Bool {
 // and one written in a package's `authority.allow` row mean the same thing.
 // Empty when no right names a path, or when another right grants every read
 // (`FS`, `FS.Read`), since a scoped right never narrows a bare one.
-effect_scope_read_paths: fn(rights: [String]) -> [String] {
+read_paths: fn(rights: [String]) -> [String] {
     ^paths: [String]{}
     loop right in rights {
-        split: effect_scope_split(right)
+        split: common.scope_split(right)
         if split.scope == .Val(path) {
             if split.base == "FS.Read" && !paths.contains(path) { paths.push(path) }
             skip
@@ -134,10 +186,10 @@ effect_scope_read_paths: fn(rights: [String]) -> [String] {
 // `FS.Replace("<path>")`, or `FS("<path>")`) asks to confine a run's writes
 // to, in order. Empty when no right names a write path, or when another right
 // grants writes anywhere (`FS`, `FS.Add`, `FS.Replace`).
-effect_scope_write_paths: fn(rights: [String]) -> [String] {
+write_paths: fn(rights: [String]) -> [String] {
     ^paths: [String]{}
     loop right in rights {
-        split: effect_scope_split(right)
+        split: common.scope_split(right)
         writes: split.base == "FS" || split.base == "FS.Add" || split.base == "FS.Replace"
         if split.scope == .Val(path) {
             if writes && !paths.contains(path) { paths.push(path) }
@@ -148,43 +200,29 @@ effect_scope_write_paths: fn(rights: [String]) -> [String] {
     paths
 }
 
-// The paths a run's file access is confined to: `read` the only files and
-// directories it may read, `write` the only ones it may write, create or
-// remove anything beneath. An empty list leaves that access unconfined, so
+// The paths and hosts a run's file and network access are confined to: `read`
+// the only files and directories it may read, `write` the only ones it may
+// write, create or remove anything beneath, and `net` the descriptor of
+// the run's network rights. An empty field leaves that access unconfined, so
 // `EffectScopePaths{}` confines nothing. A grant written as a `jet run
 // --allow` row and one written in a package's `authority.allow` row confine
 // the same way.
-EffectScopePaths: struct {
+Paths: struct {
     read: [String]{[String]{}},
     write: [String]{[String]{}},
+    net: String{""},
 }
 
 // The scope kind of an effect root: `path` for `FS`, `host` for `Net`, and
 // `value` for every other root, whose arguments cover by equality.
-effect_scope_kind: fn(base: String) -> String {
+scope_kind: fn(base: String) -> String {
     root: base.split(".").to_list()[0].copy()
-    if root == "FS" { return "path" }
-    if root == "Net" { return "host" }
-    "value"
-}
-
-// The covers rule: `bound` covers `need` when the bare names cover and, if
-// `bound` names a scope, `need` names one its law covers.
-effect_scope_covers: fn(bound: String, need: String) -> Bool {
-    rt_authority.covers(bound, need)
-}
-
-// Whether a denial of `bound` refuses `need`: the covers rule, or `bound`
-// covers a root that `need`'s root is a kind of (`!Unsafe` refuses `FFI`
-// and `FFI`'s scoped instances). Only a denial follows a root's `parent:`: a
-// positive `Unsafe` entry holds no `FFI`.
-effect_denial_covers: fn(bound: String, need: String) -> Bool {
-    if rt_authority.covers(bound, need) { return true }
-    if !EFFECT_VOCABULARY_HAS_KINDS { return false }
-    loop ancestor in effect_vocabulary_root_ancestors(effect_scope_base(need)) {
-        if rt_authority.covers(bound, ancestor) { return true }
+    if root == {
+        "FS" -> return "path"
+        "Net" -> return "host"
+        else -> {}
     }
-    false
+    "value"
 }
 
 // Core's scope publishers, read off their declarations: a top-level
@@ -196,7 +234,7 @@ effect_denial_covers: fn(bound: String, need: String) -> Bool {
 // published effect scoped to that argument; any other call needs it bare.
 // `callee_key` is a `kind:module:owner:name` symbol key, `path_first` whether
 // the callee's first parameter is `path`, and `declared` its declared row.
-effect_scope_published_effect: fn(callee_key: String, path_first: Bool, declared: [String]) -> String? {
+published_effect: fn(callee_key: String, path_first: Bool, declared: [String]) -> String? {
     ^at: -1
     if callee_key.ends_with(":<corelib>/core.http.get") {
         loop (index, entry) in declared {
@@ -210,7 +248,7 @@ effect_scope_published_effect: fn(callee_key: String, path_first: Bool, declared
         if !callee_key.contains(":<corelib>/core.files.") || !path_first || declared.len() != 1 {
             return None
         }
-        if effect_scope_kind(declared[0]) != "path" || !declared[0].contains(".") || effect_scope_is_scoped(declared[0]) {
+        if scope_kind(declared[0]) != "path" || !declared[0].contains(".") || is_scoped(declared[0]) {
             return None
         }
         at = 0
@@ -228,10 +266,10 @@ effect_scope_published_effect: fn(callee_key: String, path_first: Bool, declared
 // effect_scope_name spells it and a denial keeping its `!`. Every other
 // function has none (""): an open row (`..E`) has no closed ceiling, and
 // a library effect's listed scopes stay static.
-effect_scope_descriptor: fn(name: String, key: String, path_first: Bool, row: [String]?) -> String {
+scope_descriptor: fn(name: String, key: String, path_first: Bool, row: [String]?) -> String {
     written_row: row.copy() ?? return ""
     allowed: [loop entry in written_row if !entry.starts_with("!") && !entry.starts_with("..") { entry.trim().copy() }]
-    if effect_scope_published_effect(key, path_first, allowed) == .Val(published) {
+    if published_effect(key, path_first, allowed) == .Val(published) {
         return "@{published}"
     }
     ^entries: [String]{}
@@ -240,12 +278,12 @@ effect_scope_descriptor: fn(name: String, key: String, path_first: Bool, row: [S
         if entry.starts_with("..") { return "" }
         denied: entry.starts_with("!")
         written: if denied { entry.slice(1..<entry.len()) } else { entry }
-        split: effect_scope_split(written)
-        if effect_scope_kind(split.base) == "value" { skip }
+        split: common.scope_split(written)
+        if scope_kind(split.base) == "value" { skip }
         spelled: if split.scope == .Val(scope) {
             scoped = true
-            effect_scope_name(split.base, scope)
-        } else { split.base }
+            common.name2(split.base, scope)
+        } else { split.base.copy() }
         entries.push(if denied { "!{spelled}" } else { spelled })
     }
     if !scoped { return "" }
@@ -257,32 +295,101 @@ effect_scope_descriptor: fn(name: String, key: String, path_first: Bool, row: [S
 // interpolation. A path scope is the whole path, or the folder the constant
 // text ends in (`assets/` for `"assets/{name}"`); a host scope is the URL's
 // host. None when the constant text names no scope.
-effect_scope_of_argument: fn(published: String, text: String, whole: Bool) -> String? {
-    if effect_scope_kind(published) == "host" { return effect_scope_url_host(text, whole) }
+of_argument: fn(published: String, text: String, whole: Bool) -> String? {
+    if scope_kind(published) == "host" { return url_host(text, whole) }
     scope: if whole { text.copy() } else {
         folder: text.cut_last("/") ?? return None
         "{folder.before}/"
     }
-    if !effect_scope_argument_valid(scope) { return None }
+    if !common.argument_valid(scope) { return None }
     Val(scope)
 }
 
 // The host of a `scheme://host[:port][/path]` URL whose constant text
 // reaches past the host, or None.
-effect_scope_url_host: fn(text: String, whole: Bool) -> String? {
+url_host: fn(text: String, whole: Bool) -> String? {
     rest: (text.split_once("://") ?? return None).after
     bytes: rest.bytes()
     ^end: bytes.len()
     loop index in 0..<bytes.len() {
         code: Int{bytes[index]}
-        if code == 64 { return None }
-        if code == 47 || code == 58 || code == 63 || code == 35 {
-            end = index
-            break
+        if code == {
+            64 -> return None
+            47 | 58 | 63 | 35 -> {
+                end = index
+                break
+            }
+            else -> {}
         }
     }
     if end == bytes.len() && !whole { return None }
     host: String.from_bytes(bytes[0..<end]) !! return None
-    if !effect_scope_argument_valid(host) { return None }
+    if !common.argument_valid(host) { return None }
     Val(host)
+}
+
+common: module {
+scope_split: fn(name: String) -> ScopeName {
+    trimmed: name.trim()
+    if trimmed.ends_with("\")") {
+        if trimmed.copy().split_once("(\"") == .Val(parts) {
+            inner: parts.after.slice(0..<parts.after.len() - 2)
+            if !inner.contains("\"") {
+                return ScopeName{base: parts.before.trim(), scope: Val(inner)}
+            }
+        }
+    }
+    ScopeName{base: trimmed.copy(), scope: None}
+}
+
+// The written spelling of `base` scoped to `scope`.
+name2: fn(base: String, scope: String) -> String { "{base}(\"{scope}\")" }
+
+// The bare effect `name` scopes (`FS.Read` for `FS.Read("assets/")`).
+scope_base: fn(name: String) -> String { scope_split(name).base }
+
+// A scope argument the laws accept: not empty, and free of the quote and
+// backslash a written row could not spell back.
+argument_valid: fn(scope: String) -> Bool {
+    if scope == "" { return false }
+    loop byte in scope.bytes() {
+        if byte == (U8{34}) || byte == (U8{92}) || byte < (U8{32}) { return false }
+    }
+    true
+}
+
+// The covers rule: `bound` covers `need` when the bare names cover and, if
+// `bound` names an argument, `need` names one its law covers. A bare bound
+// covers every parameterized instance of itself and its leaves, and a
+// Prelude `FFI` bound (`FFI`, `FFI("<lib>")`) covers a package FFI kind
+// (`c.FFI`, `python.FFI`, `c.FFI("<lib>")`).
+scope_covers: fn(bound: String, need: String) -> Bool {
+    if rt_authority.covers(bound, need) { return true }
+    if !effect_param_has_args(bound) && effect_param_has_args(need) {
+        if rt_authority.covers(bound, effect_param_base(need)) { return true }
+    }
+    if effect_state_leaf_covers(bound, need) { return true }
+    if package_ffi_as_root(need) == .Val(ffi_need) {
+        return rt_authority.covers(bound, ffi_need)
+    }
+    false
+}
+
+// Whether a denial of `bound` refuses `need`: the covers rule, or `bound`
+// covers a root that `need`'s root is a kind of (`!Raw` refuses `FFI`,
+// `c.FFI`, `python.FFI`, and their scoped instances). Only a denial follows
+// a root's `parent:`: a positive `Raw` entry holds no `FFI`.
+effect_denial_covers: fn(bound: String, need: String) -> Bool {
+    if scope_covers(bound, need) { return true }
+    if !HAS_KINDS { return false }
+    loop ancestor in root_ancestors(effect_param_base(need)) {
+        if rt_authority.covers(bound, ancestor) { return true }
+    }
+    if package_ffi_as_root(need) == .Val(ffi_need) {
+        loop ancestor in root_ancestors(scope_base(ffi_need)) {
+            if rt_authority.covers(bound, ancestor) { return true }
+        }
+    }
+    false
+}
 }

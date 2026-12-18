@@ -8,73 +8,47 @@
 // loaded segments; a program the object route refuses gets that route's
 // errors, and the image goes back unchanged either way.
 use {
-    jet_backend.[
-        LinkContext,
-        LINK_RUN_BASE,
-        X64BindResult,
-        X64CompiledFunction,
-        X64Data,
-        X64DataExport,
-        X64DataID,
-        X64DataReloc,
-        X64DebugType,
-        X64FunctionDebug,
-        X64FunctionID,
-        X64FunctionSource,
-        X64LineRow,
-        X64ModuleDebug,
-        X64ObjectModule,
-        X64DebugVariable,
-        x64_reloc_data,
-        x64_reloc_function,
-        x64_reloc_runtime,
-        X64RuntimeExport,
-        X64VariableRange,
-        link_context,
-        link_direct_bind,
-        link_image_view,
-        x64_bind_functions_at,
-        x64_bind_functions_debug_at,
-        x64_comptime_code,
-        x64_comptime_facts,
-        x64_bind_runtime_image_at,
-        x64_executable_whole,
-        x64_image_file_read,
-        x64_object_functions_threads,
-        x64_object_main,
-        x64_object_main_debug,
-    ]
-    jet_foundation.[compiler_threads_single]
+    backend: jet_backend.common
+    threads: jet_foundation.threads
     direct_files: core.files
     direct_process: core.process
     direct_sys: core.sys
 }
+use {
+    direct_bind: jet_backend.direct_bind
+    emission: jet_backend.emission
+    loader: jet_backend.loader
+    memory_link: jet_backend.memory_link
+    object_mod: jet_backend.object
+    runtime_object: jet_backend.runtime_object
+    session_host: jet_backend.session_host
+}
 
 // The runtime image of the compiler under test, never this test binary's.
-direct_bind_image_path: fn() -> String {
+bind_image_path: fn() -> String {
     jet: direct_sys.get("JET") ?? (direct_process.which("jet") ?? panic("set JET to the compiler under test"))
     ^parts: jet.split("/").to_list()
     ^_: parts.pop()
     "{parts.join("/")}/jet-runtime/jet_runtime.image"
 }
 
-direct_bind_read: fn(path: String) -> [U8] {
+read2: fn(path: String) -> [U8] {
     direct_files.read_bytes(path) !! panic("the compiler under test has no runtime image at {path}")
 }
 
 // One test program: its functions (`main` first), their unwind rows and
 // its data.
-DirectBindProgram: struct {
-    functions: [X64CompiledFunction],
-    debug: [X64FunctionDebug],
-    data: [X64Data],
+Program: struct {
+    functions: [emission.X64CompiledFunction],
+    debug: [emission.X64FunctionDebug],
+    data: [emission.X64Data],
 }
 
-direct_bind_debug: fn() -> X64FunctionDebug {
-    X64FunctionDebug{lines: [X64LineRow]{}, body: 0, cfi: [U8]{}, ranges: [X64VariableRange]{}}
+bind_debug: fn() -> emission.X64FunctionDebug {
+    emission.X64FunctionDebug{lines: [emission.X64LineRow]{}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}}
 }
 
-direct_bind_code: fn(bytes: [Int]) -> [U8] {
+bind_code: fn(bytes: [Int]) -> [U8] {
     [loop byte in bytes { U8{byte} }]
 }
 
@@ -82,63 +56,63 @@ direct_bind_code: fn(bytes: [Int]) -> [U8] {
 // of a `.rodata` string and a `.data` table of pointers into `.rodata` and
 // `.data`; 1: it loads only the string; 2: it only calls the helper; 3: it
 // calls a function the program lacks.
-direct_bind_program: fn(shape: Int, runtime: String) -> DirectBindProgram {
-    main: x64_object_main(X64FunctionID{value: 0}, false, false, false)
-    ^debug_rows: [X64FunctionDebug]{x64_object_main_debug(main)}
-    ^functions: [X64CompiledFunction]{main.move()}
+bind_program: fn(shape: Int, runtime: String) -> Program {
+    main: object_mod.x64_object_main(emission.X64FunctionID{value: 0}, false, false, false)
+    ^debug_rows: [emission.X64FunctionDebug]{object_mod.x64_object_main_debug(main)}
+    ^functions: [emission.X64CompiledFunction]{main.move()}
     // call helper; lea rax, [rip + string]; lea rcx, [rip + table];
     // call runtime; ret
-    code: direct_bind_code([Int]{0xe8, 0, 0, 0, 0, 0x48, 0x8d, 0x05, 0, 0, 0, 0, 0x48, 0x8d, 0x0d, 0, 0, 0, 0, 0xe8, 0, 0, 0, 0, 0xc3})
-    ^relocs: [X64Reloc]{x64_reloc_function(1, if shape == 3 { 7 } else { 1 })}
-    if shape <= 1 { relocs.push(x64_reloc_data(8, 0)) }
+    code: bind_code([Int]{0xe8, 0, 0, 0, 0, 0x48, 0x8d, 0x05, 0, 0, 0, 0, 0x48, 0x8d, 0x0d, 0, 0, 0, 0, 0xe8, 0, 0, 0, 0, 0xc3})
+    ^relocs: [emission.X64Reloc]{emission.x64_reloc_function(1, if shape == 3 { 7 } else { 1 })}
+    if shape <= 1 { relocs.push(emission.x64_reloc_data(8, 0)) }
     if shape == 0 {
-        relocs.push(x64_reloc_data(15, 1))
-        relocs.push(x64_reloc_runtime(20, runtime))
+        relocs.push(emission.x64_reloc_data(15, 1))
+        relocs.push(emission.x64_reloc_runtime(20, runtime))
     }
-    functions.push(X64CompiledFunction{id: X64FunctionID{value: 0}, name: "entry", code: code, relocs: relocs, align: 16})
-    debug_rows.push(direct_bind_debug())
-    functions.push(X64CompiledFunction{id: X64FunctionID{value: 1}, name: "helper", code: direct_bind_code([Int]{0x31, 0xc0, 0xc3}), relocs: [X64Reloc]{}, align: 64})
-    debug_rows.push(direct_bind_debug())
-    functions.push(X64CompiledFunction{id: X64FunctionID{value: 2}, name: "", code: direct_bind_code([Int]{0xc3}), relocs: [X64Reloc]{}, align: 16})
-    debug_rows.push(direct_bind_debug())
-    data: [X64Data]{
-        X64Data{id: X64DataID{value: 0}, bytes: direct_bind_code([Int]{104, 101, 108, 108, 111}), align: 1, relocs: [X64DataReloc]{}, read_only: true},
-        X64Data{id: X64DataID{value: 1}, bytes: direct_bind_code([Int]{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7}), align: 8, relocs: [X64DataReloc]{X64DataReloc{offset: 0, target: X64DataID{value: 0}, addend: 2}, X64DataReloc{offset: 8, target: X64DataID{value: 2}, addend: 0}}},
-        X64Data{id: X64DataID{value: 2}, bytes: direct_bind_code([Int]{1, 2, 3, 4, 5, 6, 7, 8}), align: 16, relocs: [X64DataReloc]{}},
-        X64Data{id: X64DataID{value: 3}, bytes: direct_bind_code([Int]{9}), align: 1, relocs: [X64DataReloc]{}},
+    functions.push(emission.X64CompiledFunction{id: emission.X64FunctionID{value: 0}, name: "entry", code: code, relocs: relocs, align: 16})
+    debug_rows.push(bind_debug())
+    functions.push(emission.X64CompiledFunction{id: emission.X64FunctionID{value: 1}, name: "helper", code: bind_code([Int]{0x31, 0xc0, 0xc3}), relocs: [emission.X64Reloc]{}, align: 64})
+    debug_rows.push(bind_debug())
+    functions.push(emission.X64CompiledFunction{id: emission.X64FunctionID{value: 2}, name: "", code: bind_code([Int]{0xc3}), relocs: [emission.X64Reloc]{}, align: 16})
+    debug_rows.push(bind_debug())
+    data: [emission.X64Data]{
+        emission.X64Data{id: emission.X64DataID{value: 0}, bytes: bind_code([Int]{104, 101, 108, 108, 111}), align: 1, relocs: [emission.X64DataReloc]{}, read_only: true},
+        emission.X64Data{id: emission.X64DataID{value: 1}, bytes: bind_code([Int]{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7}), align: 8, relocs: [emission.X64DataReloc]{emission.X64DataReloc{offset: 0, target: emission.X64DataID{value: 0}, addend: 2}, emission.X64DataReloc{offset: 8, target: emission.X64DataID{value: 2}, addend: 0}}},
+        emission.X64Data{id: emission.X64DataID{value: 2}, bytes: bind_code([Int]{1, 2, 3, 4, 5, 6, 7, 8}), align: 16, relocs: [emission.X64DataReloc]{}},
+        emission.X64Data{id: emission.X64DataID{value: 3}, bytes: bind_code([Int]{9}), align: 1, relocs: [emission.X64DataReloc]{}},
     }
-    DirectBindProgram{functions: functions.move(), debug: debug_rows.move(), data: data}
+    Program{functions: functions.move(), debug: debug_rows.move(), data: data}
 }
 
-direct_bind_module: fn(data: ^^[X64Data]) -> X64ObjectModule {
-    X64ObjectModule{data: data.move(), debug: X64ModuleDebug{directory: "", files: [String]{}, types: [X64DebugType]{}}, functions: [X64FunctionSource]{}}
+bind_module: fn(data: ^^[emission.X64Data]) -> emission.X64ObjectModule {
+    emission.X64ObjectModule{data: data.move(), debug: emission.X64ModuleDebug{directory: "", files: [String]{}, types: [emission.X64DebugType]{}}, functions: [emission.X64FunctionSource]{}}
 }
 
 // The object route: the program's object, bound.
-direct_bind_by_object: fn(shape: Int, runtime: String, image: ^^[U8], base: Int, gap_at: Int, gap: Int) -> X64BindResult {
-    built: direct_bind_program(shape, runtime)
-    exports: [X64RuntimeExport]{X64RuntimeExport{function: X64FunctionID{value: -1}, symbol: "main"}}
-    object: x64_object_functions_threads(direct_bind_module(built.data.move()), built.functions.move(), built.debug.move(), exports, [X64DataExport]{}, compiler_threads_single(), false, false)
+by_object: fn(shape: Int, runtime: String, image: ^^[U8], base: Int, gap_at: Int, gap: Int) -> memory_link.X64BindResult {
+    built: bind_program(shape, runtime)
+    exports: [runtime_object.X64RuntimeExport]{runtime_object.X64RuntimeExport{function: emission.X64FunctionID{value: -1}, symbol: "main"}}
+    object: backend.x64_object_functions_threads(bind_module(built.data.move()), built.functions.move(), built.debug.move(), exports, [runtime_object.X64DataExport]{}, threads.compiler_threads_single(), false, false)
     assert(object.errors.len() == 0, "the object route writes program {shape}: {object.errors.join("; ")}")
-    x64_bind_runtime_image_at("direct", object.bytes.move(), ^^image, base, gap_at, gap)
+    memory_link.x64_bind_runtime_image_at("direct", object.bytes.move(), ^^image, base, gap_at, gap)
 }
 
-direct_bind_straight: fn(shape: Int, runtime: String, image: ^^[U8], base: Int, gap_at: Int, gap: Int) -> X64BindResult {
-    built: direct_bind_program(shape, runtime)
-    x64_bind_functions_at("direct", direct_bind_module(built.data.move()), built.functions.move(), built.debug.move(), compiler_threads_single(), ^^image, base, gap_at, gap)
+straight: fn(shape: Int, runtime: String, image: ^^[U8], base: Int, gap_at: Int, gap: Int) -> memory_link.X64BindResult {
+    built: bind_program(shape, runtime)
+    direct_bind.x64_bind_functions_at("direct", bind_module(built.data.move()), built.functions.move(), built.debug.move(), threads.compiler_threads_single(), ^^image, base, gap_at, gap)
 }
 
 // Binds program `shape` both ways to `image` (read without its bytes
 // [gap_at, gap_at + gap)), `reference.bufs[1]` as read, and asserts the
 // executables are the same; returns the image, given back unchanged.
-direct_bind_compare: fn(shape: Int, runtime: String, image: ^^[U8], reference: ^LinkContext, gap_at: Int, gap: Int) -> [U8] {
-    view: link_image_view(^reference, 1, gap_at, gap)
+compare: fn(shape: Int, runtime: String, image: ^^[U8], reference: ^backend.LinkContext, gap_at: Int, gap: Int) -> [U8] {
+    view: memory_link.link_image_view(^reference, 1, gap_at, gap)
     assert(reference.errors.len() == 0, "the runtime image has a program base")
     // Two pages up, as a later batch's part goes.
     base: view.program_base + 8192
-    ^expected: direct_bind_by_object(shape, runtime, ^^image, base, gap_at, gap)
+    ^expected: by_object(shape, runtime, ^^image, base, gap_at, gap)
     assert(expected.executable.image == reference.bufs[1], "the object route gives the image back unchanged")
-    ^bound: direct_bind_straight(shape, runtime, expected.executable.image.move(), base, gap_at, gap)
+    ^bound: straight(shape, runtime, expected.executable.image.move(), base, gap_at, gap)
     expected.executable.image = [U8]{}
     given: bound.executable.image.move()
     bound.executable.image = [U8]{}
@@ -154,46 +128,46 @@ direct_bind_compare: fn(shape: Int, runtime: String, image: ^^[U8], reference: ^
         assert(mine.tail[k] == theirs.tail[k], "program {shape}'s part differs from the object route's at byte {k}")
     }
     // The executable is the direct writer's own, not the object route's.
-    ^c: link_context([[U8]]{[U8]{}, given.move()}, LINK_RUN_BASE)
-    ^exe: x64_executable_whole([U8]{})
-    built: direct_bind_program(shape, runtime)
-    held: direct_bind_module(built.data.move())
-    assert(link_direct_bind(^c, ^exe, held, built.functions, built.debug, base, gap_at, gap), "program {shape} binds with no object")
+    ^c: backend.link_context([[U8]]{[U8]{}, given.move()}, backend.LINK_RUN_BASE)
+    ^exe: memory_link.x64_executable_whole([U8]{})
+    built: bind_program(shape, runtime)
+    held: bind_module(built.data.move())
+    assert(direct_bind.link_direct_bind(^c, ^exe, held, built.functions, built.debug, base, gap_at, gap), "program {shape} binds with no object")
     assert(exe.tail == theirs.tail, "the direct writer gives program {shape} the object route's part")
     c.bufs.remove(1, .Slot) ?? [U8]{}
 }
 
 #Test("a batch bound straight from its functions is the object route's executable") {
-    path: direct_bind_image_path()
-    ^whole: link_context([[U8]]{[U8]{}, direct_bind_read(path)}, LINK_RUN_BASE)
-    ^image: direct_bind_read(path)
+    path: bind_image_path()
+    ^whole: backend.link_context([[U8]]{[U8]{}, read2(path)}, backend.LINK_RUN_BASE)
+    ^image: read2(path)
     loop shape in 0..<3 {
-        image = direct_bind_compare(shape, "jet_rt_alloc", ^^image, ^whole, 0, 0)
+        image = compare(shape, "jet_rt_alloc", ^^image, ^whole, 0, 0)
     }
-    read: x64_image_file_read(path)
-    again: x64_image_file_read(path)
+    read: loader.x64_image_file_read(path)
+    again: loader.x64_image_file_read(path)
     assert(read.failure == "" && read.gap > 0 && again.failure == "", "the image file is read without its loaded segments: {read.failure}")
-    ^gapped: link_context([[U8]]{[U8]{}, again.bytes.move()}, LINK_RUN_BASE)
+    ^gapped: backend.link_context([[U8]]{[U8]{}, again.bytes.move()}, backend.LINK_RUN_BASE)
     ^held: read.bytes.move()
     loop shape in 0..<3 {
-        held = direct_bind_compare(shape, "jet_rt_alloc", ^^held, ^gapped, read.gap_at, read.gap)
+        held = compare(shape, "jet_rt_alloc", ^^held, ^gapped, read.gap_at, read.gap)
     }
 }
 
 #Test("a batch the object route can't bind or write gets that route's report") {
-    path: direct_bind_image_path()
-    ^reference: link_context([[U8]]{[U8]{}, direct_bind_read(path)}, LINK_RUN_BASE)
+    path: bind_image_path()
+    ^reference: backend.link_context([[U8]]{[U8]{}, read2(path)}, backend.LINK_RUN_BASE)
     // An import the image does not define: the bind's report.
-    image: direct_bind_compare(0, "no_such_runtime_symbol", direct_bind_read(path), ^reference, 0, 0)
-    view: link_image_view(^reference, 1, 0, 0)
+    image: compare(0, "no_such_runtime_symbol", read2(path), ^reference, 0, 0)
+    view: memory_link.link_image_view(^reference, 1, 0, 0)
     // A call to a function the program lacks: the object writer's report.
-    failed: direct_bind_straight(3, "jet_rt_alloc", ^^image, view.program_base, 0, 0)
+    failed: straight(3, "jet_rt_alloc", ^^image, view.program_base, 0, 0)
     assert(failed.unwritten && failed.errors.len() == 1 && failed.errors[0].contains("not in the object"), "a call to a missing function is the object writer's error: {failed.errors.join("; ")}")
     assert(failed.executable.image == reference.bufs[1], "the image goes back unchanged")
 }
 
 // Whether `bytes` hold `name` somewhere.
-direct_bind_holds: fn(bytes: [U8], name: String) -> Bool {
+holds: fn(bytes: [U8], name: String) -> Bool {
     wanted: name.bytes()
     if wanted.len() == 0 || bytes.len() < wanted.len() { return false }
     loop at in 0..<(bytes.len() - wanted.len() + 1) {
@@ -215,27 +189,27 @@ direct_bind_holds: fn(bytes: [U8], name: String) -> Bool {
 // runs without it. Its line table and the rest of its debug facts lie past
 // the loaded bytes, which only the debugger reads.
 #Test("a batch bound with line tables loads the code the plain bind loads") {
-    path: direct_bind_image_path()
-    ^reference: link_context([[U8]]{[U8]{}, direct_bind_read(path)}, LINK_RUN_BASE)
-    view: link_image_view(^reference, 1, 0, 0)
+    path: bind_image_path()
+    ^reference: backend.link_context([[U8]]{[U8]{}, read2(path)}, backend.LINK_RUN_BASE)
+    view: memory_link.link_image_view(^reference, 1, 0, 0)
     base: view.program_base + 8192
     loop shape in 0..<3 {
-        plain: direct_bind_straight(shape, "jet_rt_alloc", direct_bind_read(path), base, 0, 0)
+        plain: straight(shape, "jet_rt_alloc", read2(path), base, 0, 0)
         assert(plain.errors.len() == 0 && !plain.unwritten, "program {shape} binds plainly: {plain.errors.join("; ")}")
-        ^built: direct_bind_program(shape, "jet_rt_alloc")
-        built.debug[1].lines = [X64LineRow]{X64LineRow{at: 0, line: 3}, X64LineRow{at: 5, line: 4}, X64LineRow{at: 19, line: 5}}
-        ^held: direct_bind_module(built.data.move())
-        held.debug = X64ModuleDebug{directory: "/work", files: [String]{"prog.jet"}, types: [X64DebugType]{}}
+        ^built: bind_program(shape, "jet_rt_alloc")
+        built.debug[1].lines = [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 3}, emission.X64LineRow{at: 5, line: 4}, emission.X64LineRow{at: 19, line: 5}}
+        ^held: bind_module(built.data.move())
+        held.debug = emission.X64ModuleDebug{directory: "/work", files: [String]{"prog.jet"}, types: [emission.X64DebugType]{}}
         // By function id: `main` has none.
-        held.functions = [X64FunctionSource]{
-            X64FunctionSource{name: "entry", file: 0, line: 2, variables: [X64DebugVariable]{}},
-            X64FunctionSource{name: "helper", file: 0, line: 8, variables: [X64DebugVariable]{}},
-            X64FunctionSource{name: "", file: -1, line: 0, variables: [X64DebugVariable]{}},
+        held.functions = [emission.X64FunctionSource]{
+            emission.X64FunctionSource{name: "entry", file: 0, line: 2, variables: [emission.X64DebugVariable]{}},
+            emission.X64FunctionSource{name: "helper", file: 0, line: 8, variables: [emission.X64DebugVariable]{}},
+            emission.X64FunctionSource{name: "", file: -1, line: 0, variables: [emission.X64DebugVariable]{}},
         }
-        debugged: x64_bind_functions_debug_at("direct", ^^held, built.functions.move(), built.debug.move(), compiler_threads_single(), direct_bind_read(path), base, 0, 0)
+        debugged: direct_bind.x64_bind_functions_debug_at("direct", ^^held, built.functions.move(), built.debug.move(), threads.compiler_threads_single(), read2(path), base, 0, 0)
         assert(debugged.errors.len() == 0 && !debugged.unwritten, "program {shape} binds with its line tables: {debugged.errors.join("; ")}")
-        loaded: x64_comptime_code(plain.executable, base)
-        traced: x64_comptime_code(debugged.executable, base)
+        loaded: session_host.x64_comptime_code(plain.executable, base)
+        traced: session_host.x64_comptime_code(debugged.executable, base)
         assert(loaded.failure == "" && traced.failure == "", "both binds read as loadable code: {loaded.failure} / {traced.failure}")
         assert(loaded.segments.len() == traced.segments.len(), "program {shape} loads {loaded.segments.len()} segments plainly, {traced.segments.len()} with line tables")
         loop k in 0..<loaded.segments.len() {
@@ -245,7 +219,115 @@ direct_bind_holds: fn(bytes: [U8], name: String) -> Bool {
         }
         assert(loaded.bytes == traced.bytes, "program {shape}'s loaded bytes are byte-identical with line tables")
         assert(loaded.high == traced.high, "program {shape} reaches the same top address")
-        assert(direct_bind_holds(x64_comptime_facts(debugged.executable), ".debug_jetline"), "program {shape}'s facts carry its line table")
-        assert(!direct_bind_holds(x64_comptime_facts(plain.executable), ".debug_jetline"), "the plain bind carries no line table")
+        assert(holds(session_host.x64_comptime_facts(debugged.executable), ".debug_jetline"), "program {shape}'s facts carry its line table")
+        assert(!holds(session_host.x64_comptime_facts(plain.executable), ".debug_jetline"), "the plain bind carries no line table")
     }
+}
+
+#Test("x64_object_section_write_take produces byte-identical output to borrowed section write") {
+    ^large_piece: [U8]{}
+    loop i in 0..<256 { large_piece.push(U8{(i * 7 + 3) & 255}) }
+    sec_a: object_mod.X64ObjectSection{
+        name: ".text",
+        kind: 1,
+        flags: 6,
+        bytes: [U8]{U8{0x55}, U8{0x48}, U8{0x89}, U8{0xe5}},
+        pieces: [backend.X64ObjectPiece]{
+            backend.X64ObjectPiece{at: 8, bytes: [U8]{U8{0x90}, U8{0xc3}}},
+            backend.X64ObjectPiece{at: 16, bytes: large_piece.copy()},
+        },
+        fill: 0xcc,
+        relas: [backend.X64ObjectRela]{
+            backend.X64ObjectRela{at: 12, symbol: 3, kind: 2, addend: -4},
+        },
+        link: 4,
+        info: 1,
+        align: 16,
+        entry_size: 24,
+    }
+    ^sec_b: object_mod.X64ObjectSection{
+        name: ".text",
+        kind: 1,
+        flags: 6,
+        bytes: [U8]{U8{0x55}, U8{0x48}, U8{0x89}, U8{0xe5}},
+        pieces: [backend.X64ObjectPiece]{
+            backend.X64ObjectPiece{at: 8, bytes: [U8]{U8{0x90}, U8{0xc3}}},
+            backend.X64ObjectPiece{at: 16, bytes: large_piece},
+        },
+        fill: 0xcc,
+        relas: [backend.X64ObjectRela]{
+            backend.X64ObjectRela{at: 12, symbol: 3, kind: 2, addend: -4},
+        },
+        link: 4,
+        info: 1,
+        align: 16,
+        entry_size: 24,
+    }
+    ^out_borrow: [U8]{U8{0xaa}, U8{0xbb}}
+    ^out_take: [U8]{U8{0xaa}, U8{0xbb}}
+    object_mod.x64_object_section_write(^out_borrow, 2, sec_a)
+    object_mod.x64_object_section_write_take(^out_take, 2, ^sec_b)
+    assert(out_take == out_borrow, "x64_object_section_write_take must match x64_object_section_write byte-for-byte")
+    assert(sec_b.bytes.len() == 0 && sec_b.pieces[0].bytes.len() == 0 && sec_b.pieces[1].bytes.len() == 0, "section buffers moved out cleanly")
+    assert(sec_b.kind == 1 && sec_b.flags == 6 && sec_b.align == 16 && sec_b.link == 4 && sec_b.info == 1 && sec_b.entry_size == 24, "section header metadata stays intact")
+}
+
+#Test("x64_object_lay parallel data fill produces byte-identical ELF64 objects across single and multi-thread runs") {
+    // Build >64 KiB of mixed .rodata/.data objects and >40K weight of functions
+    // so both `.text` workers and the overlapped `.rodata`/`.data` task engage.
+    ^data_a: [emission.X64Data]{}
+    ^data_b: [emission.X64Data]{}
+    ^data_c: [emission.X64Data]{}
+    ^ro_big: [U8]{}
+    loop i in 0..<2048 { ro_big.push(U8{(i * 13 + 5) & 255}) }
+    ^rw_small: [U8]{}
+    loop i in 0..<24 { rw_small.push(U8{0}) }
+    loop k in 0..<70 {
+        is_ro: k % 2 == 0
+        payload: if is_ro { ro_big.copy() } else { rw_small.copy() }
+        relocs: if !is_ro && k > 0 { [emission.X64DataReloc]{emission.X64DataReloc{offset: 0, target: emission.X64DataID{value: k - 1}, addend: 4}} } else { [emission.X64DataReloc]{} }
+        align: if is_ro { 16 } else { 8 }
+        row: emission.X64Data{id: emission.X64DataID{value: k}, bytes: payload, align: align, relocs: relocs, read_only: is_ro}
+        data_a.push(row.copy())
+        data_b.push(row.copy())
+        data_c.push(row)
+    }
+
+    ^body_bytes: [U8]{0x48, 0x8d, 0x05, 0, 0, 0, 0}
+    loop _ in 0..<580 { body_bytes.push(U8{0x90}) }
+    body_bytes.push(U8{0xc3})
+
+    ^fns_a: [emission.X64CompiledFunction]{}
+    ^fns_b: [emission.X64CompiledFunction]{}
+    ^fns_c: [emission.X64CompiledFunction]{}
+    ^dbg_a: [emission.X64FunctionDebug]{}
+    ^dbg_b: [emission.X64FunctionDebug]{}
+    ^dbg_c: [emission.X64FunctionDebug]{}
+    main_fn: object_mod.x64_object_main(emission.X64FunctionID{value: 0}, false, false, false)
+    main_dbg: object_mod.x64_object_main_debug(main_fn)
+    fns_a.push(main_fn.copy())
+    fns_b.push(main_fn.copy())
+    fns_c.push(main_fn)
+    dbg_a.push(main_dbg.copy())
+    dbg_b.push(main_dbg.copy())
+    dbg_c.push(main_dbg)
+    loop f in 0..<70 {
+        f_row: emission.X64CompiledFunction{id: emission.X64FunctionID{value: f}, name: "worker_fn_{f}", code: body_bytes.copy(), relocs: [emission.X64Reloc]{emission.x64_reloc_data(3, f)}, align: 16}
+        fns_a.push(f_row.copy())
+        fns_b.push(f_row.copy())
+        fns_c.push(f_row)
+        dbg_a.push(bind_debug())
+        dbg_b.push(bind_debug())
+        dbg_c.push(bind_debug())
+    }
+
+    exports: [runtime_object.X64RuntimeExport]{runtime_object.X64RuntimeExport{function: emission.X64FunctionID{value: -1}, symbol: "main"}}
+    single: backend.x64_object_functions_threads(bind_module(^^data_a), ^^fns_a, ^^dbg_a, exports, [runtime_object.X64DataExport]{}, threads.compiler_threads_single(), false, false, false)
+    multi: backend.x64_object_functions_threads(bind_module(^^data_b), ^^fns_b, ^^dbg_b, exports, [runtime_object.X64DataExport]{}, threads.CompilerThreads{cap: Val(4), cores: 4, memory_available: None}, false, false, false)
+    split_res: backend.x64_object_functions_threads(bind_module(^^data_c), ^^fns_c, ^^dbg_c, exports, [runtime_object.X64DataExport]{}, threads.CompilerThreads{cap: Val(4), cores: 4, memory_available: None}, false, false, true)
+    assert(single.errors.len() == 0 && multi.errors.len() == 0 && split_res.errors.len() == 0, "object emission must succeed cleanly")
+    assert(multi.bytes == single.bytes, "parallel data+text object layout must match single-thread ELF64 bytes identically")
+    split_bytes: split_res.bytes.move()
+    flattened: object_mod.x64_object_split_flatten(^^split_bytes, split_res.split_bufs, split_res.split_sec_buf)
+    assert(flattened == single.bytes, "split-flattened parallel object must match flat ELF64 bytes identically")
 }

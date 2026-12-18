@@ -1,56 +1,61 @@
 use {
-    jet_env_model.[ImageEnvVar, envmodel_evaluate_env]
-    jetpack_foundation.[PACKAGE_FILE]
+    env_model: jet_env_model.shared
+    syntax_registry: jetpack_foundation.syntax_registry
     files: core.files
     sys: core.sys
+}
+use {
+    env_plan_builder: jet_env_model.env_plan_builder
+    module_eval_support
+    module_eval_support.[envmodel_test_env_error]
 }
 
 #Test("s61 leading hyphen name is clean error") {
     // S84: a leading-hyphen name is rejected cleanly (the ordinary teaching
     // diagnostic, never an internal error).
     src: "m: module {{ image.-iso: {{ from: packages.app }} }}"
-    assert_eq(envmodel_test_env_error(envmodel_evaluate_env(src, envmodel_test_base_dir())).code, "E0003")
+    assert_eq(envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir())).code, "E0003")
 }
 
 #Test("s61 double hyphen name is clean error") {
     // S84: a doubled hyphen stops the dashed name at the first gap and reaches a
     // parser diagnostic, not a panic.
     src: "m: module {{ image.a--b: {{ from: packages.app }} }}"
-    assert(envmodel_test_env_error(envmodel_evaluate_env(src, envmodel_test_base_dir())).code.starts_with("E"))
+    assert(envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir())).code.starts_with("E"))
 }
 
 #Test("image without from is e0977") {
     src: "m: module {{ image.i: {{ kind: .Oci }} }}"
-    error: envmodel_test_env_error(envmodel_evaluate_env(src, envmodel_test_base_dir()))
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()))
     assert_eq(error.code, "E0977")
-    envmodel_test_check_snapshot("E0977", envmodel_test_render("config.jet", src, error))
+    module_eval_support.envmodel_test_check_snapshot("E0977", module_eval_support.envmodel_test_render("config.jet", src, error))
 }
 
 #Test("image from undeclared environment is e1327") {
     src: "image.demo: module {{ from: env.staging }}"
-    error: envmodel_test_env_error(envmodel_evaluate_env(src, sys.temp_dir()))
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, sys.temp_dir()))
     assert_eq(error.code, "E1327")
-    envmodel_test_check_snapshot("E1327", envmodel_test_render("config.jet", src, error))
+    module_eval_support.envmodel_test_check_snapshot("E1327", module_eval_support.envmodel_test_render("config.jet", src, error))
 }
 
 #Test("image unknown field is e0977") {
     src: "m: module {{ image.i: {{ from: packages.app, packages: [default.fd] }} }}"
-    error: envmodel_test_env_error(envmodel_evaluate_env(src, envmodel_test_base_dir()))
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()))
     assert_eq(error.code, "E0977")
-    assert(envmodel_test_render("config.jet", src, error).contains("doesn't read `packages`"))
+    assert(module_eval_support.envmodel_test_render("config.jet", src, error).contains("doesn't read `packages`"))
 }
 
 #Test("worked example captures oci image") {
-    dir: envmodel_test_oci_base_dir("worked-example")
+    dir: module_eval_support.envmodel_test_oci_base_dir("worked-example")
     src: "\nimage.server: module {{\n    kind: .Oci\n    from: packages.app\n    expose: [8080, 443, 8080]\n    env_vars: [\"RUST_LOG\": \"info\", \"PORT\": \"8080\"]\n    files: [\"b.txt\", \"a.txt\"]\n}}\n"
-    plan: envmodel_evaluate_env(src, dir) !! panic("the image plans")
+    plan: env_plan_builder.envmodel_evaluate_env(src, dir) !! panic("the image plans")
     assert_eq(plan.images.len(), 1)
     image: plan.images[0]
     assert_eq(image.name, "server")
     assert_eq(image.from, "app")
     // Sorted + deduped, not source order.
     assert_eq(image.expose, [Int]{443, 8080})
-    assert_eq(image.env_vars, [ImageEnvVar]{ImageEnvVar{key: "PORT", value: "8080"}, ImageEnvVar{key: "RUST_LOG", value: "info"}})
+    assert_eq(image.env_vars, [env_model.ImageEnvVar]{env_model.ImageEnvVar{key: "PORT", value: "8080"}, env_model.ImageEnvVar{key: "RUST_LOG", value: "info"}})
     // Sorted, not source order.
     assert_eq(image.files, [String]{"a.txt", "b.txt"})
     assert(image.base == None)
@@ -58,21 +63,21 @@ use {
 }
 
 #Test("computed image fields consume top level known values") {
-    dir: envmodel_test_oci_base_dir("computed-fields")
+    dir: module_eval_support.envmodel_test_oci_base_dir("computed-fields")
     src: "\nPORT: #run 8080\nimage.server: module {{\n    from: packages.app,\n    expose: [PORT],\n}}\n"
-    plan: envmodel_evaluate_env(src, dir) !! panic("the image plans")
+    plan: env_plan_builder.envmodel_evaluate_env(src, dir) !! panic("the image plans")
     assert_eq(plan.images[0].expose, [Int]{8080})
     files.remove_all(dir) !! return
 }
 
 #Test("image field values are the compilers") {
-    dir: envmodel_test_oci_base_dir("image-field-values")
+    dir: module_eval_support.envmodel_test_oci_base_dir("image-field-values")
     src: "\nPORT: 8000\nNAME: \"app\"\nDEBIAN: 12\nports: fn() -> [Int] {{ [PORT + 1, PORT] }}\nimage.server: module {{\n    from: packages.app,\n    expose: ports(),\n    env_vars: [\"PORT\": \"{{PORT + 1}}\"],\n    files: [\"{{NAME}}.toml\"],\n    base: oci(\"debian:{{DEBIAN}}\"),\n    health: \"curl localhost:{{PORT}}\",\n    user: 1000 + 1,\n}}\n"
-    plan: envmodel_evaluate_env(src, dir) !! panic("the image plans: {err.diagnostic.what}")
+    plan: env_plan_builder.envmodel_evaluate_env(src, dir) !! panic("the image plans: {err.diagnostic.what}")
     files.remove_all(dir) !! panic("remove the environment")
     image: plan.images[0]
     assert_eq(image.expose, [Int]{8000, 8001})
-    assert_eq(image.env_vars, [ImageEnvVar]{ImageEnvVar{key: "PORT", value: "8001"}})
+    assert_eq(image.env_vars, [env_model.ImageEnvVar]{env_model.ImageEnvVar{key: "PORT", value: "8001"}})
     assert_eq(image.files, [String]{"app.toml"})
     assert_eq(image.base, Val("debian:12"))
     assert_eq(image.health, Val("curl localhost:8000"))
@@ -80,63 +85,63 @@ use {
 }
 
 #Test("image field value errors are at their line") {
-    dir: envmodel_test_oci_base_dir("image-field-error")
+    dir: module_eval_support.envmodel_test_oci_base_dir("image-field-error")
     src: "image.server: module {{\n    from: packages.app,\n    expose: [8080],\n    user: \"x\" * 2,\n}}\n"
-    error: envmodel_test_env_error(envmodel_evaluate_env(src, dir))
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, dir))
     files.remove_all(dir) !! panic("remove the environment")
-    rendered: envmodel_test_render("config.jet", src, error)
+    rendered: module_eval_support.envmodel_test_render("config.jet", src, error)
     assert(rendered.contains("--> config.jet:4:"), rendered)
     assert(!rendered.contains("ENVMODEL_VALUE"), rendered)
 }
 
 #Test("oci kind may be omitted") {
-    dir: envmodel_test_oci_base_dir("inferred-kind")
-    plan: envmodel_evaluate_env("image.server: module {{ from: packages.app }}", dir) !! panic("the image plans")
+    dir: module_eval_support.envmodel_test_oci_base_dir("inferred-kind")
+    plan: env_plan_builder.envmodel_evaluate_env("image.server: module {{ from: packages.app }}", dir) !! panic("the image plans")
     assert_eq(plan.images[0].from, "app")
     files.remove_all(dir) !! return
 }
 
 #Test("oci base is captured") {
-    dir: envmodel_test_oci_base_dir("base-captured")
-    plan: envmodel_evaluate_env("image.server: module {{ from: packages.app, base: oci(\"debian:12\") }}", dir) !! panic("the image plans")
+    dir: module_eval_support.envmodel_test_oci_base_dir("base-captured")
+    plan: env_plan_builder.envmodel_evaluate_env("image.server: module {{ from: packages.app, base: oci(\"debian:12\") }}", dir) !! panic("the image plans")
     assert_eq(plan.images[0].base, Val("debian:12"))
     files.remove_all(dir) !! return
 }
 
 #Test("image unknown kind is e1266") {
     src: "image.server: module {{ kind: .Docker, from: packages.app }}"
-    assert_eq(envmodel_test_env_error(envmodel_evaluate_env(src, sys.temp_dir())).code, "E1266")
+    assert_eq(envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, sys.temp_dir())).code, "E1266")
 }
 
 #Test("oci from library package is e1267") {
-    dir: envmodel_test_oci_base_dir("library-rejected")
-    files.write(files.join(dir, PACKAGE_FILE), "name: \"t\"\nversion: \"0.1.0\"\npackages: {{ app: library }}\n") !! panic("write the package manifest")
+    dir: module_eval_support.envmodel_test_oci_base_dir("library-rejected")
+    files.write(files.join(dir, syntax_registry.PACKAGE_FILE), "name: \"t\"\nversion: \"0.1.0\"\npackages: {{ app: library }}\n") !! panic("write the package manifest")
     src: "image.server: module {{ from: packages.app }}"
-    error: envmodel_test_env_error(envmodel_evaluate_env(src, dir))
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, dir))
     assert_eq(error.code, "E1267")
-    assert(envmodel_test_render("config.jet", src, error).contains("declared `library`"))
+    assert(module_eval_support.envmodel_test_render("config.jet", src, error).contains("declared `library`"))
     files.remove_all(dir) !! return
 }
 
 #Test("oci from undeclared package is e1267") {
-    dir: envmodel_test_oci_base_dir("undeclared-rejected")
+    dir: module_eval_support.envmodel_test_oci_base_dir("undeclared-rejected")
     src: "image.server: module {{ from: packages.ghost }}"
-    error: envmodel_test_env_error(envmodel_evaluate_env(src, dir))
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, dir))
     assert_eq(error.code, "E1267")
-    assert(envmodel_test_render("config.jet", src, error).contains("isn't declared"))
+    assert(module_eval_support.envmodel_test_render("config.jet", src, error).contains("isn't declared"))
     files.remove_all(dir) !! return
 }
 
 #Test("oci expose wrong shape is e1269") {
-    dir: envmodel_test_oci_base_dir("expose-shape")
+    dir: module_eval_support.envmodel_test_oci_base_dir("expose-shape")
     src: "image.server: module {{ from: packages.app, expose: \"8080\" }}"
-    assert_eq(envmodel_test_env_error(envmodel_evaluate_env(src, dir)).code, "E1269")
+    assert_eq(envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, dir)).code, "E1269")
     files.remove_all(dir) !! return
 }
 
 #Test("package image rejects a target") {
-    dir: envmodel_test_oci_base_dir("rejects-target")
+    dir: module_eval_support.envmodel_test_oci_base_dir("rejects-target")
     src: "image.server: module {{ from: packages.app, target: linux.arm64 }}"
-    assert_eq(envmodel_test_env_error(envmodel_evaluate_env(src, dir)).code, "E0977")
+    assert_eq(envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, dir)).code, "E0977")
     files.remove_all(dir) !! return
 }

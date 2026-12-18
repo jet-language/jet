@@ -1,0 +1,52 @@
+// Joins live in core.data, the one join library; this shows its stated
+// rules from the iterator side. Each key repeated m times on the left and n
+// times on the right gives m * n pairs; output follows left row order, then
+// right row order within a key. `inner_join` drops rows with no partner,
+// `left_join` keeps each left row with `None`. A one-shot source is collected
+// first (a join reads its right side once per left key). Cardinality is
+// checked against DataLimits before any pair is built.
+use data: core.data
+
+Order: struct {
+    id: Int,
+    customer: String,
+}
+
+Customer: struct {
+    name: String,
+    city: String,
+}
+
+run: fn() {
+    orders: [Order]{{id: 1, customer: "ann"}, {id: 2, customer: "bob"}, {id: 3, customer: "ann"}, {id: 4, customer: "cy"}}
+    // "ann" appears twice on each side.
+    customers: [Customer]{{name: "ann", city: "Oslo"}, {name: "ann", city: "Rome"}, {name: "bob", city: "Lima"}, {name: "dee", city: "Kyiv"}}
+
+    inner: data.inner_join(orders, customers, fn(o) { o.customer.copy() }, fn(c) { c.name.copy() }) !! panic("inner")
+    print("inner: {inner.len()} pairs (ann 2 x 2, bob 1 x 1; cy and dee have no partner)")
+    loop pair in inner { print("  order {pair.left.id} -> {pair.right.city}") }
+
+    left: data.left_join(orders, customers, fn(o) { o.customer.copy() }, fn(c) { c.name.copy() }) !! panic("left")
+    print("left: {left.len()} rows")
+    loop pair in left {
+        if pair.right == {
+            .Val(customer) -> print("  order {pair.left.id} -> {customer.city}")
+            .None -> print("  order {pair.left.id} -> none")
+        }
+    }
+
+    // A one-shot source is collected before the join.
+    late: [Order]{{id: 5, customer: "bob"}, {id: 6, customer: "zed"}}.lazy().filter(fn(o: Order) { o.id > 5 || o.customer == "bob" }).to_list()
+    late_pairs: data.inner_join(late, customers, fn(o) { o.customer.copy() }, fn(c) { c.name.copy() }) !! panic("late")
+    print("collected one-shot: {late_pairs.len()} pair(s)")
+
+    // 1001 x 1001 rows on one key would be 1,002,001 pairs, past
+    // DataLimits.safe()'s max_join_rows; the join fails before building any.
+    ^wide: [Order]{}
+    ^many: [Customer]{}
+    loop index in 0..<1001 {
+        wide.push(Order{id: index, customer: "k"})
+        many.push(Customer{name: "k", city: "x"})
+    }
+    if data.inner_join(wide, many, fn(o) { o.customer.copy() }, fn(c) { c.name.copy() }) == .Err(fault) { print("limit: {fault.message}") }
+}

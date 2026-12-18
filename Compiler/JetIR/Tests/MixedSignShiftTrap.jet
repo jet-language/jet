@@ -4,51 +4,30 @@
 // `jet_rt_fixed_shift_stop` receives `unsigned = 0` for signed counts (`-1`)
 // and `unsigned = 1` for unsigned counts (`18446744073709551615`, `8`).
 use {
-    jet_foundation.[
-        TYPE_ID_I8,
-        TYPE_ID_U64,
-        TYPE_ID_U8,
-        compiler_threads_single,
-        name_empty,
-    ]
-    jet_ir.[
-        IRClass,
-        IRFunction,
-        IRModule,
-        IROp,
-        IRSlotKind,
-        IRType,
-        IRTypeKind,
-        IR_OVERFLOW_TRAP,
-        ir_emit,
-        ir_function_new,
-        ir_intern_name,
-        ir_intern_type,
-        ir_lint_module,
-        ir_lint_text,
-        ir_module_new,
-        ir_opt_options,
-        ir_optimize_module,
-        ir_slot,
-        ir_x64_compile_module,
-    ]
+    foundation: jet_foundation.common
+    shared3: jet_ir.shared3
+}
+use {
+    lint: jet_ir.lint
+    names: jet_foundation.names
+    threads: jet_foundation.threads
 }
 
-priv mst_module: fn(op: IROp, lhs_signed: Bool, lhs_bits: Int, rhs_signed: Bool, rhs_bits: Int) -> IRModule {
-    ^m: ir_module_new()
-    lhs_tid: if lhs_signed { TYPE_ID_I8 } else { TYPE_ID_U8 }
-    rhs_tid: if rhs_signed { TYPE_ID_I8 } else if rhs_bits == 64 { TYPE_ID_U64 } else { TYPE_ID_U8 }
-    lhs_row: ir_intern_type(^m, if lhs_signed { "I8" } else { "U8" }, IRType{ty: lhs_tid, kind: IRTypeKind.Word, size: lhs_bits /% 8, align: lhs_bits /% 8, class: IRClass.Integer, signed: lhs_signed, bits: lhs_bits, drop: name_empty()})
-    rhs_row: ir_intern_type(^m, if rhs_signed { "I8" } else if rhs_bits == 64 { "U64" } else { "U8" }, IRType{ty: rhs_tid, kind: IRTypeKind.Word, size: rhs_bits /% 8, align: rhs_bits /% 8, class: IRClass.Integer, signed: rhs_signed, bits: rhs_bits, drop: name_empty()})
+priv mst_module: fn(op: shared3.Op2, lhs_signed: Bool, lhs_bits: Int, rhs_signed: Bool, rhs_bits: Int) -> shared3.Module {
+    ^m: shared3.module_new()
+    lhs_tid: if lhs_signed { foundation.TYPE_ID_I8 } else { foundation.TYPE_ID_U8 }
+    rhs_tid: if rhs_signed { foundation.TYPE_ID_I8 } else if rhs_bits == 64 { foundation.TYPE_ID_U64 } else { foundation.TYPE_ID_U8 }
+    lhs_row: shared3.intern_type(^m, if lhs_signed { "I8" } else { "U8" }, shared3.Type2{ty: lhs_tid, kind: shared3.TypeKind2.Word, size: lhs_bits /% 8, align: lhs_bits /% 8, class: shared3.Class.Integer, signed: lhs_signed, bits: lhs_bits, drop: names.name_empty()})
+    rhs_row: shared3.intern_type(^m, if rhs_signed { "I8" } else if rhs_bits == 64 { "U64" } else { "U8" }, shared3.Type2{ty: rhs_tid, kind: shared3.TypeKind2.Word, size: rhs_bits /% 8, align: rhs_bits /% 8, class: shared3.Class.Integer, signed: rhs_signed, bits: rhs_bits, drop: names.name_empty()})
 
-    ^f: ir_function_new(^m, "shift", "function:demo.shift", "demo__shift", "shift.jet", 1)
-    p_val: ir_slot(^f, lhs_row, IRSlotKind.Param, ir_intern_name(^m, "value"), 1)
-    p_cnt: ir_slot(^f, rhs_row, IRSlotKind.Param, ir_intern_name(^m, "count"), 1)
+    ^f: shared3.function_new(^m, "shift", "function:demo.shift", "demo__shift", "shift.jet", 1)
+    p_val: shared3.slot2(^f, lhs_row, shared3.SlotKind.Param, shared3.intern_name(^m, "value"), 1)
+    p_cnt: shared3.slot2(^f, rhs_row, shared3.SlotKind.Param, shared3.intern_name(^m, "count"), 1)
     f.param_count = 2
     f.result = lhs_row
-    res: ir_slot(^f, lhs_row, IRSlotKind.Temp, -1, 1)
-    _: ir_emit(^f, op, res, p_val, p_cnt, IR_OVERFLOW_TRAP, 1)
-    _: ir_emit(^f, IROp.Return, -1, res, -1, -1, 1)
+    res: shared3.slot2(^f, lhs_row, shared3.SlotKind.Temp, -1, 1)
+    _: shared3.emit2(^f, op, res, p_val, p_cnt, shared3.OVERFLOW_TRAP, 1)
+    _: shared3.emit2(^f, shared3.Op2.Return, -1, res, -1, -1, 1)
     m.functions.push(f)
     m.entry = 0
     m
@@ -75,7 +54,7 @@ priv mst_contains_bytes: fn(haystack: [U8], needle: [U8]) -> Bool {
     false
 }
 
-priv mst_check_case: fn(op: IROp, lhs_signed: Bool, lhs_bits: Int, rhs_signed: Bool, rhs_bits: Int, want_unsigned: Bool, label: String) {
+priv mst_check_case: fn(op: shared3.Op2, lhs_signed: Bool, lhs_bits: Int, rhs_signed: Bool, rhs_bits: Int, want_unsigned: Bool, label: String) {
     // Sequence: `mov edx, cold.unsigned` followed by `mov ecx, 8` (`b9 08 00 00 00`).
     // `ba 00 00 00 00` for 0 (signed); `ba 01 00 00 00` for 1 (unsigned).
     expected_seq: if want_unsigned { [U8]{0xba, 0x01, 0x00, 0x00, 0x00, 0xb9, 0x08, 0x00, 0x00, 0x00} } else { [U8]{0xba, 0x00, 0x00, 0x00, 0x00, 0xb9, 0x08, 0x00, 0x00, 0x00} }
@@ -83,17 +62,17 @@ priv mst_check_case: fn(op: IROp, lhs_signed: Bool, lhs_bits: Int, rhs_signed: B
 
     loop level in ([Int]{0, 1, 2}) {
         ^m: mst_module(op, lhs_signed, lhs_bits, rhs_signed, rhs_bits)
-        pre_lint: ir_lint_module(^m, "pre-opt", compiler_threads_single())
-        assert(pre_lint.len() == 0, "{label} pre-opt lint failed at O{level}: {ir_lint_text(pre_lint)}")
+        pre_lint: shared3.module2(^m, "pre-opt", threads.compiler_threads_single())
+        assert(pre_lint.len() == 0, "{label} pre-opt lint failed at O{level}: {lint.text2(pre_lint)}")
 
         if level > 0 {
-            ^_: ir_optimize_module(^m, ir_opt_options(level), compiler_threads_single())
-            post_lint: ir_lint_module(^m, "post-opt", compiler_threads_single())
-            assert(post_lint.len() == 0, "{label} post-opt lint failed at O{level}: {ir_lint_text(post_lint)}")
+            ^_: shared3.optimize_module(^m, shared3.options2(level), threads.compiler_threads_single())
+            post_lint: shared3.module2(^m, "post-opt", threads.compiler_threads_single())
+            assert(post_lint.len() == 0, "{label} post-opt lint failed at O{level}: {lint.text2(post_lint)}")
         }
 
         m.fast_o0 = level == 0
-        compiled: ir_x64_compile_module(m, compiler_threads_single())
+        compiled: shared3.x64_compile_module(m, threads.compiler_threads_single())
         assert(compiled.errors.len() == 0, "{label} x64 compile failed at O{level}: {compiled.errors.join("; ")}")
         assert(compiled.functions.len() == 1, "{label} expected 1 compiled function")
         code: compiled.functions[0].code
@@ -104,11 +83,11 @@ priv mst_check_case: fn(op: IROp, lhs_signed: Bool, lhs_bits: Int, rhs_signed: B
 
 #Test("mixed_sign_fixed_width_shift_stop_uses_count_signedness_across_o0_o1_o2") {
     // U8 << I8: signed count -> unsigned=0
-    mst_check_case(IROp.Shl, false, 8, true, 8, false, "U8<<I8")
+    mst_check_case(shared3.Op2.Shl, false, 8, true, 8, false, "U8<<I8")
     // U8 >> I8: signed count -> unsigned=0
-    mst_check_case(IROp.Shr, false, 8, true, 8, false, "U8>>I8")
+    mst_check_case(shared3.Op2.Shr, false, 8, true, 8, false, "U8>>I8")
     // I8 << U64: unsigned count -> unsigned=1
-    mst_check_case(IROp.Shl, true, 8, false, 64, true, "I8<<U64")
+    mst_check_case(shared3.Op2.Shl, true, 8, false, 64, true, "I8<<U64")
     // U8 >> U8: unsigned count -> unsigned=1
-    mst_check_case(IROp.Shr, false, 8, false, 8, true, "U8>>U8")
+    mst_check_case(shared3.Op2.Shr, false, 8, false, 8, true, "U8>>U8")
 }

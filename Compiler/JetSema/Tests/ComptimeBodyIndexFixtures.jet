@@ -1,102 +1,29 @@
 // Assembled with production sources by the canonical gate fixture runner.
 // The linear oracle is the pre-index query, used only for semantic comparison.
 use {
-    jet_sema.[
-        SemaBuildFacts,
-        SemaCheckContext,
-        SemaComptimeBodyPlace,
-        SemaComptimeBodySource,
-        SemaComptimeBodyValue,
-        SemaComptimeBodyValues,
-        SemaComptimeBodyWorkChannel,
-        SemaComptimeBodyWorkEvent,
-        SemaComptimeFunctionResult,
-        SemaComptimeItemKind,
-        SemaComptimeItemValue,
-        SemaForeignProviderInput,
-        SemaRegistrationForeignHandleFacts,
-        SemaRegistrationGraph,
-        SemaRegistrationHostHooks,
-        SemaRegistrationImportEdge,
-        SemaRegistrationModuleInput,
-        SemaRegistrationPackagePolicy,
-        SemaScopeDeclaration,
-        SemaScopeEnvironment,
-        SemaScopeFrame,
-        SemaScopeTable,
-        SemaSourceOrigin,
-        SemaSourceSegment,
-        SemaUnitConversion,
-        sema_check_context_init,
-        sema_check_context_mark,
-        sema_check_context_rollback,
-        sema_check_context_snapshot,
-        sema_collect_comptime_declarations,
-        sema_comptime_available_constants,
-        sema_comptime_body_capture,
-        sema_comptime_body_destination_key,
-        sema_comptime_body_source_append,
-        sema_comptime_body_sources_truncate,
-        sema_comptime_body_value_find,
-        sema_comptime_body_value_find_in,
-        sema_comptime_body_values_append_items,
-        sema_comptime_body_values_dsl_view,
-        sema_comptime_body_values_freeze,
-        sema_comptime_body_values_replace,
-        sema_comptime_body_values_truncate,
-        sema_comptime_body_work_snapshot,
-        sema_comptime_environment,
-        sema_comptime_environment_tables,
-        sema_comptime_graph_apply_values,
-        sema_comptime_local_value_expr_calls,
-        sema_comptime_value_sites,
-        sema_expression_lambda_merge_context_facts,
-        sema_finalize_registration_graph,
-        sema_graph_trail_init,
-        sema_has_error_since,
-        sema_program_tables_snapshot,
-        sema_registration_prepare_graph,
-        sema_scope_environment_enter_comptime_module,
-        sema_scope_environment_init,
-        sema_scope_init,
-    ]
-    jet_foundation.[
-        InternerDelta,
-        AST_NODE_GENERATED,
-        ast_add_expr_bool,
-        ast_add_expr_int,
-        ast_tables,
-        ast_tables_over,
-        ModuleID,
-        ModuleTable,
-        Span,
-        effect_vocabulary_module,
-        TComptimeValue,
-        TYPE_ID_BOOL,
-        TYPE_ID_INT,
-        ast_name_text,
-        ast_stmt_kind,
-        ast_stmt_val,
-        interner,
-        name_empty,
-        name_intern,
-        name_table,
-        name_table_compilation,
-        compiler_threads_single,
-        jet_target_machine_hosted,
-        module_find,
-        module_intern,
-        module_none,
-        module_table,
-        symbol_table_key,
-    ]
-    jet_parser.[parse_source]
-    jet_driver.[
-        jet_driver_canonical_effect_module,
-        jet_driver_comptime_apply_landed,
-        jet_driver_remap_parsed_program,
-        jet_driver_source_segments,
-    ]
+    shared3: jet_sema.shared3
+    foundation: jet_foundation.common
+    parser: jet_parser.shared
+    shared4: jet_driver.shared4
+}
+use {
+    body_requests: jet_sema.body_requests
+    comptime_items: jet_sema.comptime_items
+    comptime_precheck: jet_sema.comptime_precheck
+    effect_vocabulary: jet_foundation.effect_vocabulary
+    finalize: jet_sema.finalize
+    items_mod: jet_sema.items
+    lambdas: jet_sema.lambdas
+    local_values: jet_sema.local_values
+    names_mod: jet_foundation.names
+    nodes: jet_foundation.nodes
+    overlay: jet_foundation.overlay
+    pipeline: jet_driver.pipeline
+    scopes_mod: jet_sema.scopes
+    target_machine: jet_foundation.target_machine
+    threads: jet_foundation.threads
+    types: jet_foundation.types
+    views_mod: jet_foundation.views
 }
 
 body_index_require: fn(ok: Bool, message: String) {
@@ -104,60 +31,65 @@ body_index_require: fn(ok: Bool, message: String) {
 }
 
 // The rows a body-value view sees, rendered as the canonical ordered list.
-body_index_values_debug: fn(values: SemaComptimeBodyValues) -> String {
-    if values.length == 0 || values.facts.len() == 0 { return "{[SemaComptimeBodyValue]{}:Debug}" }
-    if values.length < values.facts[0].values.len() {
-        return "{values.facts[0].values[0..<values.length]:Debug}"
+body_index_values_debug: fn(values: shared3.ComptimeBodyValues) -> String {
+    if values.length == 0 { return "{[shared3.ComptimeBodyValue]{}:Debug}" }
+    if values.facts == .Val(shared) {
+        guard: shared.guard_read()
+        if guard.value.len() == 0 { return "{[shared3.ComptimeBodyValue]{}:Debug}" }
+        if values.length < guard.value[0].values.len() {
+            return "{guard.value[0].values[0..<values.length]:Debug}"
+        }
+        return "{guard.value[0].values:Debug}"
     }
-    "{values.facts[0].values:Debug}"
+    "{[shared3.ComptimeBodyValue]{}:Debug}"
 }
 
 // The fixture's module identities, interned in one fixed order: every table
 // this file builds gives each the same ModuleID, so a value or a query named
 // by identity text agrees with the registration graphs below.
-body_index_table: fn() -> ModuleTable {
-    ^table: module_table()
+body_index_table: fn() -> names_mod.ModuleTable {
+    ^table: names_mod.module_table()
     loop identity in
         ([String]{"mod.one", "mod.two", "different.module", "scale.module", "shared.module", "prefix.module", "append.module", "late.module", "append.scale", "constant.0", "constant.1"}) {
-        ^_: module_intern(^table, identity)
+        ^_: names_mod.module_intern(^table, identity)
     }
     table
 }
 
-body_index_module: fn(identity: String) -> ModuleID {
-    module_find(body_index_table(), identity) ?? panic("ComptimeBodyIndexFixtures: `{identity}` is not a fixture module")
+body_index_module: fn(identity: String) -> names_mod.ModuleID {
+    names_mod.module_find(body_index_table(), identity) ?? panic("ComptimeBodyIndexFixtures: `{identity}` is not a fixture module")
 }
 
-body_index_environment: fn(module_identity: String, file: String) -> SemaScopeEnvironment {
-    sema_scope_environment_init(body_index_module(module_identity), "body-index", "main", file, SemaSourceOrigin.Snapshot, [SemaSourceSegment]{}, [SemaScopeDeclaration]{})
+body_index_environment: fn(module_identity: String, file: String) -> shared3.ScopeEnvironment {
+    shared3.scope_environment_init(body_index_module(module_identity), "body-index", "main", file, shared3.SourceOrigin.Snapshot, [shared3.SourceSegment]{}, [shared3.ScopeDeclaration]{})
 }
 
-body_index_scopes: fn(function_key: String) -> SemaScopeTable {
-    ^scopes: sema_scope_init(module_none())
-    scopes.frames.push(SemaScopeFrame{parent: 0, owner: function_key.copy()})
+body_index_scopes: fn(function_key: String) -> shared3.ScopeTable {
+    ^scopes: shared3.scope_init(names_mod.module_none())
+    scopes.frames.push(scopes_mod.ScopeFrame{parent: 0, owner: function_key.copy()})
     scopes.current = 1
     scopes
 }
 
-body_index_value: fn(module_identity: String, function_key: String, source: Span, site: Span, number: Int) -> SemaComptimeBodyValue {
+body_index_value: fn(module_identity: String, function_key: String, source: foundation.Span, site: foundation.Span, number: Int) -> shared3.ComptimeBodyValue {
     module_id: body_index_module(module_identity)
-    destination_key: sema_comptime_body_destination_key(function_key, source, site)
-    SemaComptimeBodyValue{
+    destination_key: shared3.comptime_body_destination_key(function_key, source, site)
+    shared3.ComptimeBodyValue{
         module_identity: module_id,
         key: "{module_id.id}.{destination_key}",
         destination_key: destination_key,
-        value: TComptimeValue.Int{value: number},
-        ty: TYPE_ID_INT,
-        place: Val(SemaComptimeBodyPlace{owner: function_key.copy(), source: source, site: site}),
+        value: foundation.TComptimeValue.Int{value: number},
+        ty: foundation.TYPE_ID_INT,
+        place: Val(shared3.ComptimeBodyPlace{owner: function_key.copy(), source: source, site: site}),
     }
 }
 
 // The pre-index query: the one row of the visible prefix whose module and
 // key text match, None for none or two.
-body_index_linear_value: fn(values: [SemaComptimeBodyValue], length: Int, module_identity: String, function_key: String, source: Span, site: Span) -> SemaComptimeBodyValue? {
+body_index_linear_value: fn(values: [shared3.ComptimeBodyValue], length: Int, module_identity: String, function_key: String, source: foundation.Span, site: foundation.Span) -> shared3.ComptimeBodyValue? {
     module_id: body_index_module(module_identity)
-    key: "{module_id.id}.{sema_comptime_body_destination_key(function_key, source, site)}"
-    ^found: SemaComptimeBodyValue?{None}
+    key: "{module_id.id}.{shared3.comptime_body_destination_key(function_key, source, site)}"
+    ^found: shared3.ComptimeBodyValue?{None}
     loop index in 0..<length {
         value: values[index]
         if value.module_identity == module_id && value.key == key {
@@ -168,35 +100,38 @@ body_index_linear_value: fn(values: [SemaComptimeBodyValue], length: Int, module
     found
 }
 
-body_index_query: fn(context: SemaCheckContext, module_identity: String, function_key: String, source: Span, site: Span) {
-    actual: sema_comptime_body_value_find(context, body_index_module(module_identity), function_key, source, site)
-    ^expected: SemaComptimeBodyValue?{None}
-    if context.comptime_body_values.facts.len() > 0 {
-        expected = body_index_linear_value(context.comptime_body_values.facts[0].values, context.comptime_body_values.length, module_identity, function_key, source, site)
+body_index_query: fn(context: shared3.CheckContext, module_identity: String, function_key: String, source: foundation.Span, site: foundation.Span) {
+    actual: body_requests.comptime_body_value_find(context, body_index_module(module_identity), function_key, source, site)
+    ^expected: shared3.ComptimeBodyValue?{None}
+    if context.comptime_body_values.facts == .Val(shared) {
+        guard: shared.guard_read()
+        if guard.value.len() > 0 {
+            expected = body_index_linear_value(guard.value[0].values, context.comptime_body_values.length, module_identity, function_key, source, site)
+        }
     }
     body_index_require(actual == expected, "indexed value query matches the original first/second-match rule")
 }
 
 body_index_source_identity: fn() {
     ^environment: body_index_environment("mod.one", "identity.jet")
-    ^type_delta: [InternerDelta]{}
-    program: sema_program_tables_snapshot(^type_delta)
+    ^type_delta: [foundation.InternerDelta]{}
+    program: shared3.program_tables_snapshot(^type_delta)
     scopes: body_index_scopes("function.one")
     other_scopes: body_index_scopes("function.two")
-    source: Span{start: 10, end: 20}
-    site: Span{start: 3, end: 7}
-    ^tables: ast_tables()
-    expression: ast_add_expr_int(^tables, 1, source, None, name_empty(), AST_NODE_GENERATED)
-    ^context: sema_check_context_init()
-    ^_: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "base", expression, TYPE_ID_INT, source, site)
+    source: foundation.Span{start: 10, end: 20}
+    site: foundation.Span{start: 3, end: 7}
+    ^tables: nodes.ast_tables()
+    expression: views_mod.ast_add_expr_int(^tables, 1, source, None, names_mod.name_empty(), foundation.AST_NODE_GENERATED)
+    ^context: shared3.check_context_init()
+    ^_: shared3.comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "base", expression, foundation.TYPE_ID_INT, source, site)
     environment.module_identity = body_index_module("mod.two")
-    ^_: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "module", expression, TYPE_ID_INT, source, site)
+    ^_: shared3.comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "module", expression, foundation.TYPE_ID_INT, source, site)
     environment.module_identity = body_index_module("mod.one")
-    ^_: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, other_scopes, "function", expression, TYPE_ID_INT, source, site)
-    ^_: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "source start", expression, TYPE_ID_INT, Span{start: 11, end: 20}, site)
-    ^_: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "source end", expression, TYPE_ID_INT, Span{start: 10, end: 21}, site)
-    ^_: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "site start", expression, TYPE_ID_INT, source, Span{start: 4, end: 7})
-    ^_: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "site end", expression, TYPE_ID_INT, source, Span{start: 3, end: 8})
+    ^_: shared3.comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, other_scopes, "function", expression, foundation.TYPE_ID_INT, source, site)
+    ^_: shared3.comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "source start", expression, foundation.TYPE_ID_INT, foundation.Span{start: 11, end: 20}, site)
+    ^_: shared3.comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "source end", expression, foundation.TYPE_ID_INT, foundation.Span{start: 10, end: 21}, site)
+    ^_: shared3.comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "site start", expression, foundation.TYPE_ID_INT, source, foundation.Span{start: 4, end: 7})
+    ^_: shared3.comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "site end", expression, foundation.TYPE_ID_INT, source, foundation.Span{start: 3, end: 8})
     body_index_require(context.comptime_body_sources.len() == 7, "source dedup preserves module/function and all source/site span endpoints")
     expected_names: [String]{"base", "module", "function", "source start", "source end", "site start", "site end"}
     loop index in 0..<expected_names.len() {
@@ -207,7 +142,7 @@ body_index_source_identity: fn() {
 // The whole row, every field (its AST tables and prepared locals too):
 // `SemaComptimeBodySource` has no `==`, so the rows compare by their Debug
 // text, bound first so the comparison is of two values, not a pattern.
-body_index_same_source: fn(left: SemaComptimeBodySource, right: SemaComptimeBodySource) -> Bool {
+body_index_same_source: fn(left: shared3.ComptimeBodySource, right: shared3.ComptimeBodySource) -> Bool {
     left_text: "{left:Debug}"
     right_text: "{right:Debug}"
     left_text == right_text
@@ -215,99 +150,101 @@ body_index_same_source: fn(left: SemaComptimeBodySource, right: SemaComptimeBody
 
 body_index_identity_and_lifecycle: fn() {
     ^environment: body_index_environment("mod.one", "first.jet")
-    ^type_delta: [InternerDelta]{}
-    program: sema_program_tables_snapshot(^type_delta)
+    ^type_delta: [foundation.InternerDelta]{}
+    program: shared3.program_tables_snapshot(^type_delta)
     scopes: body_index_scopes("function.one")
-    source: Span{start: 10, end: 20}
-    site: Span{start: 3, end: 7}
-    ^context: sema_check_context_init()
+    source: foundation.Span{start: 10, end: 20}
+    site: foundation.Span{start: 3, end: 7}
+    ^context: shared3.check_context_init()
     body_index_query(context, "mod.one", "function.one", source, site)
-    ^tables: ast_tables()
-    ^names: name_table()
-    original: ast_add_expr_int(^tables, 7, source, None, name_intern(^names, "7"), AST_NODE_GENERATED)
-    first: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "original", original, TYPE_ID_INT, source, site)
+    ^tables: nodes.ast_tables()
+    ^names: names_mod.name_table()
+    original: views_mod.ast_add_expr_int(^tables, 7, source, None, names_mod.name_intern(^names, "7"), foundation.AST_NODE_GENERATED)
+    first: shared3.comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "original", original, foundation.TYPE_ID_INT, source, site)
     environment.source_file = "replacement.jet"
-    different: ast_add_expr_bool(^tables, true, source, AST_NODE_GENERATED)
-    duplicate: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "different", different, TYPE_ID_BOOL, source, site)
+    different: views_mod.ast_add_expr_bool(^tables, true, source, foundation.AST_NODE_GENERATED)
+    duplicate: shared3.comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "different", different, foundation.TYPE_ID_BOOL, source, site)
     body_index_require(body_index_same_source(duplicate, first) && context.comptime_body_sources.len() == 1, "duplicate capture returns the entire first row, including file/name/expression/type")
-    variants: [SemaComptimeBodyValue]{
+    variants: [shared3.ComptimeBodyValue]{
         body_index_value("mod.one", "function.one", source, site, 1),
         body_index_value("mod.two", "function.one", source, site, 2),
         body_index_value("mod.one", "function.two", source, site, 3),
-        body_index_value("mod.one", "function.one", Span{start: 11, end: 20}, site, 4),
-        body_index_value("mod.one", "function.one", Span{start: 10, end: 21}, site, 5),
-        body_index_value("mod.one", "function.one", source, Span{start: 4, end: 7}, 6),
-        body_index_value("mod.one", "function.one", source, Span{start: 3, end: 8}, 7),
+        body_index_value("mod.one", "function.one", foundation.Span{start: 11, end: 20}, site, 4),
+        body_index_value("mod.one", "function.one", foundation.Span{start: 10, end: 21}, site, 5),
+        body_index_value("mod.one", "function.one", source, foundation.Span{start: 4, end: 7}, 6),
+        body_index_value("mod.one", "function.one", source, foundation.Span{start: 3, end: 8}, 7),
     }
-    sema_comptime_body_values_replace(^context, variants.copy())
-    if context.comptime_body_values.facts.len() > 0 {
-        body_index_require(context.comptime_body_values.facts[0].first_rows.len() == 2, "module identity is indexed separately from the canonical key")
+    body_requests.comptime_body_values_replace(^context, variants.copy())
+    if context.comptime_body_values.facts == .Val(shared) {
+        guard: shared.guard_read()
+        body_index_require(guard.value.len() > 0 && guard.value[0].first_rows.len() == 2, "module identity is indexed separately from the canonical key")
     } else { panic("the nonempty value publication has no facts") }
     body_index_query(context, "mod.one", "function.one", source, site)
     body_index_query(context, "mod.two", "function.one", source, site)
     body_index_query(context, "mod.one", "function.two", source, site)
-    body_index_query(context, "mod.one", "function.one", Span{start: 11, end: 20}, site)
-    body_index_query(context, "mod.one", "function.one", Span{start: 10, end: 21}, site)
-    body_index_query(context, "mod.one", "function.one", source, Span{start: 4, end: 7})
-    body_index_query(context, "mod.one", "function.one", source, Span{start: 3, end: 8})
+    body_index_query(context, "mod.one", "function.one", foundation.Span{start: 11, end: 20}, site)
+    body_index_query(context, "mod.one", "function.one", foundation.Span{start: 10, end: 21}, site)
+    body_index_query(context, "mod.one", "function.one", source, foundation.Span{start: 4, end: 7})
+    body_index_query(context, "mod.one", "function.one", source, foundation.Span{start: 3, end: 8})
     ^replacements: variants.move()
     replacements[0] = body_index_value("mod.two", "function.two", source, site, 9)
-    sema_comptime_body_values_replace(^context, replacements)
-    body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == None, "same-length replacement drops the old key")
+    body_requests.comptime_body_values_replace(^context, replacements)
+    body_index_require(body_requests.comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == None, "same-length replacement drops the old key")
     body_index_query(context, "mod.two", "function.two", source, site)
     repeated: body_index_value("mod.one", "function.one", source, site, 1)
-    sema_comptime_body_values_replace(^context, [SemaComptimeBodyValue]{repeated.copy(), repeated.copy(), repeated.copy()})
-    body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == None, "identical second and third rows remain ambiguous")
-    sema_comptime_body_values_truncate(^context, 2)
+    body_requests.comptime_body_values_replace(^context, [shared3.ComptimeBodyValue]{repeated.copy(), repeated.copy(), repeated.copy()})
+    body_index_require(body_requests.comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == None, "identical second and third rows remain ambiguous")
+    body_requests.comptime_body_values_truncate(^context, 2)
     body_index_query(context, "mod.one", "function.one", source, site)
-    sema_comptime_body_values_truncate(^context, 1)
-    body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == Val((repeated)), "truncating the second match restores uniqueness")
-    if context.comptime_body_values.facts.len() > 0 {
-        body_index_require(context.comptime_body_values.facts[0].values.len() == 3 && context.comptime_body_values.facts[0].indexed_rows == 3, "prefix truncation neither removes published rows nor rebuilds their immutable index")
+    body_requests.comptime_body_values_truncate(^context, 1)
+    body_index_require(body_requests.comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == Val((repeated)), "truncating the second match restores uniqueness")
+    if context.comptime_body_values.facts == .Val(shared) {
+        guard: shared.guard_read()
+        body_index_require(guard.value.len() > 0 && guard.value[0].values.len() == 3 && guard.value[0].indexed_rows == 3, "prefix truncation neither removes published rows nor rebuilds their immutable index")
     } else { panic("truncation lost the published facts") }
     changed_value: body_index_value("mod.one", "function.one", source, site, 99)
-    sema_comptime_body_values_replace(^context, [SemaComptimeBodyValue]{repeated.copy(), changed_value.copy()})
+    body_requests.comptime_body_values_replace(^context, [shared3.ComptimeBodyValue]{repeated.copy(), changed_value.copy()})
     body_index_query(context, "mod.one", "function.one", source, site)
-    body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == None, "different second payload is equally ambiguous")
-    sema_comptime_body_values_replace(^context, [SemaComptimeBodyValue]{repeated.copy()})
-    sema_comptime_body_values_replace(^context, [SemaComptimeBodyValue]{changed_value.copy()})
-    body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == Val((changed_value)), "same-key same-length replacement reads the current canonical payload")
+    body_index_require(body_requests.comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == None, "different second payload is equally ambiguous")
+    body_requests.comptime_body_values_replace(^context, [shared3.ComptimeBodyValue]{repeated.copy()})
+    body_requests.comptime_body_values_replace(^context, [shared3.ComptimeBodyValue]{changed_value.copy()})
+    body_index_require(body_requests.comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == Val((changed_value)), "same-key same-length replacement reads the current canonical payload")
     ^wrong_module: repeated.copy()
     wrong_module.module_identity = body_index_module("mod.two")
-    sema_comptime_body_values_replace(^context, [SemaComptimeBodyValue]{repeated.copy(), wrong_module.copy()})
-    body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == Val((repeated)), "an equal key with a different module is not a second match")
-    mark: sema_check_context_mark(^context)
-    sema_comptime_body_source_append(^context, first)
-    temporary: ast_add_expr_int(^tables, 8, source, None, name_empty(), AST_NODE_GENERATED)
-    ^_: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "temporary", temporary, TYPE_ID_INT, source, Span{start: 30, end: 31})
-    sema_comptime_body_values_replace(^context, [SemaComptimeBodyValue]{repeated.copy(), wrong_module, repeated.copy()})
-    body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == None, "a probe may append a second matching value")
-    sema_check_context_rollback(^context, ^^mark)
+    body_requests.comptime_body_values_replace(^context, [shared3.ComptimeBodyValue]{repeated.copy(), wrong_module.copy()})
+    body_index_require(body_requests.comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == Val((repeated)), "an equal key with a different module is not a second match")
+    mark: shared3.check_context_mark(^context)
+    shared3.comptime_body_source_append(^context, first)
+    temporary: views_mod.ast_add_expr_int(^tables, 8, source, None, names_mod.name_empty(), foundation.AST_NODE_GENERATED)
+    ^_: shared3.comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "temporary", temporary, foundation.TYPE_ID_INT, source, foundation.Span{start: 30, end: 31})
+    body_requests.comptime_body_values_replace(^context, [shared3.ComptimeBodyValue]{repeated.copy(), wrong_module, repeated.copy()})
+    body_index_require(body_requests.comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == None, "a probe may append a second matching value")
+    shared3.check_context_rollback(^context, ^^mark)
     body_index_require(context.comptime_body_sources.len() == 1, "rollback restores the canonical source prefix")
-    body_index_require(sema_comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == Val((repeated)), "rollback rebuilds value uniqueness from the retained rows")
-    after_rollback: ast_add_expr_bool(^tables, false, source, AST_NODE_GENERATED)
-    retained: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "after rollback", after_rollback, TYPE_ID_BOOL, source, site)
+    body_index_require(body_requests.comptime_body_value_find(context, body_index_module("mod.one"), "function.one", source, site) == Val((repeated)), "rollback rebuilds value uniqueness from the retained rows")
+    after_rollback: views_mod.ast_add_expr_bool(^tables, false, source, foundation.AST_NODE_GENERATED)
+    retained: shared3.comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "after rollback", after_rollback, foundation.TYPE_ID_BOOL, source, site)
     body_index_require(body_index_same_source(retained, first) && context.comptime_body_sources.len() == 1, "duplicate pop retains the first source index")
-    ^child: sema_check_context_snapshot(context)
+    ^child: shared3.check_context_snapshot(context)
     start: child.comptime_body_sources.len()
-    lambda_value: ast_add_expr_int(^tables, 9, source, None, name_empty(), AST_NODE_GENERATED)
-    added: sema_comptime_body_capture(^type_delta, tables, tables, ^child, environment, program, scopes, "lambda", lambda_value, TYPE_ID_INT, source, Span{start: 40, end: 41})
-    sema_expression_lambda_merge_context_facts(^child, ^context, 0, 0, 0, start, 0, 0, 0)
-    merged_value: ast_add_expr_bool(^tables, false, source, AST_NODE_GENERATED)
-    merged: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "merged duplicate", merged_value, TYPE_ID_BOOL, source, Span{start: 40, end: 41})
+    lambda_value: views_mod.ast_add_expr_int(^tables, 9, source, None, names_mod.name_empty(), foundation.AST_NODE_GENERATED)
+    added: shared3.comptime_body_capture(^type_delta, tables, tables, ^child, environment, program, scopes, "lambda", lambda_value, foundation.TYPE_ID_INT, source, foundation.Span{start: 40, end: 41})
+    lambdas.expression_lambda_merge_context_facts(^child, ^context, 0, 0, 0, start, 0, 0, 0)
+    merged_value: views_mod.ast_add_expr_bool(^tables, false, source, foundation.AST_NODE_GENERATED)
+    merged: shared3.comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "merged duplicate", merged_value, foundation.TYPE_ID_BOOL, source, foundation.Span{start: 40, end: 41})
     body_index_require(body_index_same_source(merged, added) && context.comptime_body_sources.len() == 2 && child.comptime_body_sources.len() == 2, "real lambda merge indexes its appended rows without changing snapshot identity")
-    ^replacement_parent: sema_check_context_init()
-    sema_comptime_body_source_append(^replacement_parent, added)
-    sema_comptime_body_source_append(^replacement_parent, first)
-    child = sema_check_context_snapshot(replacement_parent)
+    ^replacement_parent: shared3.check_context_init()
+    shared3.comptime_body_source_append(^replacement_parent, added)
+    shared3.comptime_body_source_append(^replacement_parent, first)
+    child = shared3.check_context_snapshot(replacement_parent)
     body_index_require(body_index_same_source(child.comptime_body_sources[0], added) && body_index_same_source(context.comptime_body_sources[0], first), "same-length snapshot replacement preserves source order and parent independence")
-    reordered_value: ast_add_expr_bool(^tables, false, source, AST_NODE_GENERATED)
-    reordered: sema_comptime_body_capture(^type_delta, tables, tables, ^child, environment, program, scopes, "reordered", reordered_value, TYPE_ID_BOOL, source, site)
+    reordered_value: views_mod.ast_add_expr_bool(^tables, false, source, foundation.AST_NODE_GENERATED)
+    reordered: shared3.comptime_body_capture(^type_delta, tables, tables, ^child, environment, program, scopes, "reordered", reordered_value, foundation.TYPE_ID_BOOL, source, site)
     body_index_require(body_index_same_source(reordered, first) && child.comptime_body_sources.len() == 2, "snapshot source replacement rebuilds row positions at the same length")
-    sema_comptime_body_sources_truncate(^child, 0)
-    sema_comptime_body_values_replace(^child, [SemaComptimeBodyValue]{})
-    fresh: ast_add_expr_bool(^tables, false, source, AST_NODE_GENERATED)
-    ^_: sema_comptime_body_capture(^type_delta, tables, tables, ^child, environment, program, scopes, "fresh", fresh, TYPE_ID_BOOL, source, site)
+    shared3.comptime_body_sources_truncate(^child, 0)
+    body_requests.comptime_body_values_replace(^child, [shared3.ComptimeBodyValue]{})
+    fresh: views_mod.ast_add_expr_bool(^tables, false, source, foundation.AST_NODE_GENERATED)
+    ^_: shared3.comptime_body_capture(^type_delta, tables, tables, ^child, environment, program, scopes, "fresh", fresh, foundation.TYPE_ID_BOOL, source, site)
     body_index_require(child.comptime_body_sources.len() == 1 && child.comptime_body_sources[0].name == "fresh" && context.comptime_body_sources.len() == 2, "reset and recapture do not use a stale row or alter the parent")
     body_index_query(child, "mod.one", "function.one", source, site)
     body_index_query(context, "mod.one", "function.one", source, site)
@@ -318,24 +255,24 @@ body_index_identity_and_lifecycle: fn() {
 // events, not these fixture loop iterations or the deliberately linear oracle.
 body_index_size: fn(size: Int) {
     environment: body_index_environment("scale.module", "scale.jet")
-    ^type_delta: [InternerDelta]{}
-    program: sema_program_tables_snapshot(^type_delta)
+    ^type_delta: [foundation.InternerDelta]{}
+    program: shared3.program_tables_snapshot(^type_delta)
     scopes: body_index_scopes("scale.function")
-    ^context: sema_check_context_init()
-    ^values: [SemaComptimeBodyValue]{}
-    ^tables: ast_tables()
+    ^context: shared3.check_context_init()
+    ^values: [shared3.ComptimeBodyValue]{}
+    ^tables: nodes.ast_tables()
     loop index in 0..<size {
-        source: Span{start: index * 4, end: index * 4 + 2}
-        site: Span{start: index * 4 + 2, end: index * 4 + 3}
-        row: ast_add_expr_int(^tables, index, source, None, name_empty(), AST_NODE_GENERATED)
-        ^_: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "row_{index}", row, TYPE_ID_INT, source, site)
+        source: foundation.Span{start: index * 4, end: index * 4 + 2}
+        site: foundation.Span{start: index * 4 + 2, end: index * 4 + 3}
+        row: views_mod.ast_add_expr_int(^tables, index, source, None, names_mod.name_empty(), foundation.AST_NODE_GENERATED)
+        ^_: shared3.comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "row_{index}", row, foundation.TYPE_ID_INT, source, site)
         values.push(body_index_value("scale.module", "scale.function", source, site, index))
     }
     loop index in 0..<size {
-        source: Span{start: index * 4, end: index * 4 + 2}
-        site: Span{start: index * 4 + 2, end: index * 4 + 3}
-        duplicate_value: ast_add_expr_bool(^tables, true, source, AST_NODE_GENERATED)
-        existing: sema_comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "duplicate", duplicate_value, TYPE_ID_BOOL, source, site)
+        source: foundation.Span{start: index * 4, end: index * 4 + 2}
+        site: foundation.Span{start: index * 4 + 2, end: index * 4 + 3}
+        duplicate_value: views_mod.ast_add_expr_bool(^tables, true, source, foundation.AST_NODE_GENERATED)
+        existing: shared3.comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "duplicate", duplicate_value, foundation.TYPE_ID_BOOL, source, site)
         expected_name: "row_{index}"
         body_index_require(existing.name == expected_name && context.comptime_body_sources[index].name == existing.name, "scaled duplicate capture retains source order and the first payload")
     }
@@ -345,27 +282,27 @@ body_index_size: fn(size: Int) {
     ^mismatch: values[0].copy()
     mismatch.module_identity = body_index_module("different.module")
     values.push(mismatch)
-    sema_comptime_body_values_replace(^context, values)
+    body_requests.comptime_body_values_replace(^context, values)
     loop index in 0..<size {
-        source: Span{start: index * 4, end: index * 4 + 2}
-        site: Span{start: index * 4 + 2, end: index * 4 + 3}
+        source: foundation.Span{start: index * 4, end: index * 4 + 2}
+        site: foundation.Span{start: index * 4 + 2, end: index * 4 + 3}
         body_index_query(context, "scale.module", "scale.function", source, site)
         body_index_query(context, "scale.module", "absent.function", source, site)
     }
-    body_index_require(sema_comptime_body_value_find(context, body_index_module("scale.module"), "scale.function", Span{start: (size - 1) * 4, end: (size - 1) * 4 + 2}, Span{start: (size - 1) * 4 + 2, end: (size - 1) * 4 + 3}) == None, "scaled second match is ambiguous")
+    body_index_require(body_requests.comptime_body_value_find(context, body_index_module("scale.module"), "scale.function", foundation.Span{start: (size - 1) * 4, end: (size - 1) * 4 + 2}, foundation.Span{start: (size - 1) * 4 + 2, end: (size - 1) * 4 + 3}) == None, "scaled second match is ambiguous")
 }
 
 // No read guard crosses a task launch or join. Each task retains the same
 // publication and opens its own lexical read window; replacing or truncating a
 // context cannot mutate that publication or another task's visible prefix.
-body_index_shared_read: fn(values: SemaComptimeBodyValues, size: Int) -> Int {
-    ^context: sema_check_context_init()
+body_index_shared_read: fn(values: shared3.ComptimeBodyValues, size: Int) -> Int {
+    ^context: shared3.check_context_init()
     context.comptime_body_values = values.copy()
     ^checked: 0
     loop index in 0..<size {
-        source: Span{start: index * 4, end: index * 4 + 2}
-        site: Span{start: index * 4 + 2, end: index * 4 + 3}
-        actual: sema_comptime_body_value_find(context, body_index_module("shared.module"), "shared.function", source, site)
+        source: foundation.Span{start: index * 4, end: index * 4 + 2}
+        site: foundation.Span{start: index * 4 + 2, end: index * 4 + 3}
+        actual: body_requests.comptime_body_value_find(context, body_index_module("shared.module"), "shared.function", source, site)
         expected: body_index_value("shared.module", "shared.function", source, site, index)
         body_index_require(actual == Val((expected)), "concurrent reads see the published payload")
         checked += 1
@@ -374,18 +311,20 @@ body_index_shared_read: fn(values: SemaComptimeBodyValues, size: Int) -> Int {
 }
 
 body_index_shared_size: fn(size: Int) {
-    rows: [loop index in 0..<size { body_index_value("shared.module", "shared.function", Span{start: index * 4, end: index * 4 + 2}, Span{start: index * 4 + 2, end: index * 4 + 3}, index) }]
-    ^context: sema_check_context_init()
-    { sender: work_tx, receiver: work_rx }: channel<SemaComptimeBodyWorkEvent>()
-    work: SemaComptimeBodyWorkChannel{tx: Val(work_tx), rx: Val(work_rx)}
-    context.comptime_body_values = sema_comptime_body_values_freeze(rows, work, true)
+    rows: [loop index in 0..<size { body_index_value("shared.module", "shared.function", foundation.Span{start: index * 4, end: index * 4 + 2}, foundation.Span{start: index * 4 + 2, end: index * 4 + 3}, index) }]
+    ^context: shared3.check_context_init()
+    { sender: work_tx, receiver: work_rx }: channel<shared3.ComptimeBodyWorkEvent>()
+    work: shared3.ComptimeBodyWorkChannel{tx: Val(work_tx), rx: Val(work_rx)}
+    context.comptime_body_values = shared3.comptime_body_values_freeze(rows, work, true)
     publication: context.comptime_body_values.copy()
-    ^child: sema_check_context_snapshot(context)
-    sema_comptime_body_values_truncate(^child, 0)
+    ^child: shared3.check_context_snapshot(context)
+    body_requests.comptime_body_values_truncate(^child, 0)
     body_index_require(context.comptime_body_values.length == size && child.comptime_body_values.length == 0, "fork truncation changes only its own visible prefix")
-    if publication.facts.len() > 0 {
-        body_index_require(child.comptime_body_values.facts.len() == 1 && child.comptime_body_values.facts[0].values.len() == size && child.comptime_body_values.facts[0].indexed_rows == size, "snapshot and truncation keep the indexed facts without rebuilding")
-        body_index_require(publication.facts[0].values.len() == size && publication.facts[0].indexed_rows == size, "N/2N/4N publication visits each canonical value exactly once; forks do not rebuild it")
+    if publication.facts == .Val(shared) && child.comptime_body_values.facts == .Val(child_shared) {
+        guard: shared.guard_read()
+        child_guard: child_shared.guard_read()
+        body_index_require(child_guard.value.len() == 1 && child_guard.value[0].values.len() == size && child_guard.value[0].indexed_rows == size, "snapshot and truncation keep the indexed facts without rebuilding")
+        body_index_require(guard.value.len() == 1 && guard.value[0].values.len() == size && guard.value[0].indexed_rows == size, "N/2N/4N publication visits each canonical value exactly once; forks do not rebuild it")
     } else { panic("scaled publication has no facts") }
     body_index_reads: #Task(.Group) {
         first: #Task body_index_shared_read(publication, size)
@@ -396,24 +335,24 @@ body_index_shared_size: fn(size: Int) {
         body_index_require(main_reads == size && first_reads == size && second_reads == size, "three readers complete every indexed query")
     }
     body_index_require(body_index_shared_read(context.comptime_body_values, size) == size, "parallel readers leave the parent publication unchanged")
-    totals: sema_comptime_body_work_snapshot(work)
+    totals: body_requests.comptime_body_work_snapshot(work)
     body_index_require(totals.publications == 1 && totals.index_builds == 1 && totals.indexed_rows == size, "actual N/2N/4N index work is one publication and one row visit per input")
     body_index_require(totals.queries == size * 4 && totals.module_probes == size * 4 && totals.first_row_probes == size * 4 && totals.second_row_probes == size * 4 && totals.owned_rows_returned == size * 4, "numeric work counters include every concurrent/parent read without per-query filesystem writes")
     body_index_require(totals.context_value_snapshots == 1, "fork work is counted once without copying or indexing the publication")
 }
 
 body_index_duplicate_prefixes: fn() {
-    source: Span{start: 10, end: 20}
-    site: Span{start: 3, end: 7}
+    source: foundation.Span{start: 10, end: 20}
+    site: foundation.Span{start: 3, end: 7}
     repeated: body_index_value("prefix.module", "prefix.function", source, site, 7)
-    ^context: sema_check_context_init()
-    sema_comptime_body_values_replace(^context, [SemaComptimeBodyValue]{repeated.copy(), repeated.copy(), repeated.copy()})
+    ^context: shared3.check_context_init()
+    body_requests.comptime_body_values_replace(^context, [shared3.ComptimeBodyValue]{repeated.copy(), repeated.copy(), repeated.copy()})
     ^env: body_index_environment("prefix.module", "prefix.jet")
     env.comptime_body_publication = context.comptime_body_values.copy()
     loop length in 0..<4 {
-        ^child: sema_check_context_snapshot(context)
-        sema_comptime_body_values_truncate(^child, length)
-        actual: sema_comptime_body_value_find_in(child, env, body_index_module("prefix.module"), "prefix.function", source, site)
+        ^child: shared3.check_context_snapshot(context)
+        body_requests.comptime_body_values_truncate(^child, length)
+        actual: shared3.comptime_body_value_find_in(child, env, body_index_module("prefix.module"), "prefix.function", source, site)
         expected: if length == 1 { Val(repeated) } else { None }
         body_index_require(actual == expected, "duplicate prefix 0/1/2/3 is absent/unique/ambiguous/ambiguous")
     }
@@ -422,184 +361,181 @@ body_index_duplicate_prefixes: fn() {
 
 body_index_publication_lifecycle: fn() {
     source: "staged: fn() -> Int {{ 1 }}\n"
-    parsed: parse_source(source.bytes())
+    parsed: parser.parse_source(source.bytes())
     body_index_require(parsed.diagnostics.len() == 0, "the real publication-lifecycle module parses")
-    // The module's words join the compilation's names, as the loader merges
-    // each source's.
-    ^names: name_table_compilation()
-    parsed_program: jet_driver_remap_parsed_program(^names, parsed.names, parsed.program.move())
     ^table: body_index_table()
-    canonical: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("the canonical effect module declares no effects")
+    canonical: shared4.canonical_effect_module2(effect_vocabulary.vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("the canonical effect module declares no effects")
     bytes: source.bytes()
-    input: SemaRegistrationModuleInput{package_identity: "body-index", module_identity: body_index_module("mod.one"), module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "lifecycle.jet", source_segments: [SemaSourceSegment]{SemaSourceSegment{generated: Span{start: 0, end: bytes.len()}, source_file: "lifecycle.jet", source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}}, source_origin: SemaSourceOrigin.Snapshot, program: parsed_program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source}
-    facts: SemaBuildFacts{package_name: "body-index", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
+    input: shared3.RegistrationModuleInput{package_identity: "body-index", module_identity: body_index_module("mod.one"), module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "lifecycle.jet", source_segments: [shared3.SourceSegment]{shared3.SourceSegment{generated: foundation.Span{start: 0, end: bytes.len()}, source_file: "lifecycle.jet", source_start: 0, line_starts: [Int]{0}, origin: shared3.SourceOrigin.Snapshot}}, source_origin: shared3.SourceOrigin.Snapshot, program: parsed.program.move(), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: source}
+    facts: shared3.BuildFacts{package_name: "body-index", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
     canonical_identity: canonical.module_identity.copy()
-    graph: sema_registration_prepare_graph([SemaRegistrationModuleInput]{input, canonical}, [SemaRegistrationImportEdge]{}, "body-index", body_index_module("mod.one"), canonical_identity, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single(), compilation_names: Val(names.move())) !! panic("the real publication-lifecycle graph fails to register: {err:Debug}")
+    graph: items_mod.registration_prepare_graph([shared3.RegistrationModuleInput]{input, canonical}, [shared3.RegistrationImportEdge]{}, "body-index", body_index_module("mod.one"), canonical_identity, table, [shared3.ForeignProviderInput]{}, target_machine.jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads.compiler_threads_single(), compilation_names: parsed.names.move()) !! panic("the real publication-lifecycle graph fails to register: {err:Debug}")
     body_index_require(graph.complete && graph.internal_problem == None, "the real publication-lifecycle graph registers")
-    span: Span{start: 10, end: 20}
-    site: Span{start: 3, end: 7}
+    span: foundation.Span{start: 10, end: 20}
+    site: foundation.Span{start: 3, end: 7}
     first: body_index_value("mod.one", "function.one", span, site, 7)
-    initial: SemaComptimeItemValue{module_identity: first.module_identity, key: first.key, destination_key: first.destination_key, kind: SemaComptimeItemKind.BodyExpression, value: first.value, ty: first.ty, place: first.place}
-    ^available: sema_comptime_available_constants(graph, [SemaComptimeItemValue]{initial.copy()})
-    sites: sema_comptime_value_sites(graph)
-    ^trail: sema_graph_trail_init()
-    ^type_delta: [InternerDelta]{}
-    ^program: sema_comptime_environment_tables(^type_delta, ^^graph, [SemaComptimeItemValue]{initial.copy()}, None)
-    ^environment: sema_comptime_environment(^program, [SemaComptimeItemValue]{initial.copy()}, None)
-    item_view: sema_comptime_body_values_dsl_view(environment.comptime_body_publication)
-    body_index_require(sema_scope_environment_enter_comptime_module(^environment, program, body_index_module("mod.one"), item_view), "an item check retargets the registered module")
-    ^context: sema_check_context_init()
-    context.comptime_body_values = environment.comptime_body_values
-    body_index_require(sema_comptime_body_value_find_in(context, environment, body_index_module("mod.one"), "function.one", span, site) == None, "an item check sees no body site's value, only DSL rows")
+    initial: body_index_item(first, shared3.ComptimeItemKind.BodyExpression)
+    ^available: comptime_items.comptime_available_constants(graph, [shared3.ComptimeItemValue]{initial.copy()})
+    sites: comptime_precheck.comptime_value_sites(graph)
+    ^trail: shared3.graph_trail_init()
+    ^type_delta: [foundation.InternerDelta]{}
+    ^program: comptime_items.comptime_environment_tables(^type_delta, ^^graph, [shared3.ComptimeItemValue]{initial.copy()}, None)
+    ^environment: comptime_items.comptime_environment(^program, [shared3.ComptimeItemValue]{initial.copy()}, None)
+    item_view: shared3.comptime_body_values_dsl_view(environment.comptime_body_publication)
+    body_index_require(shared3.scope_environment_enter_comptime_module(^environment, program, body_index_module("mod.one"), item_view), "an item check retargets the registered module")
+    ^context: shared3.check_context_init()
+    context.comptime_body_values = shared3.comptime_body_values_dsl_view(environment.comptime_body_values)
+    body_index_require(shared3.comptime_body_value_find_in(context, environment, body_index_module("mod.one"), "function.one", span, site) == None, "an item check sees no body site's value, only DSL rows")
     body_index_require(environment.comptime_body_values.dsl_only && environment.comptime_body_values.length == environment.comptime_body_publication.length, "a DSL view keeps the publication's rows and narrows only what it reads")
     full: environment.comptime_body_publication.copy()
-    body_index_require(sema_scope_environment_enter_comptime_module(^environment, program, body_index_module("mod.one"), full), "the next function restores the publication")
+    body_index_require(shared3.scope_environment_enter_comptime_module(^environment, program, body_index_module("mod.one"), full), "the next function restores the publication")
     context.comptime_body_values = environment.comptime_body_values.copy()
-    body_index_require(sema_comptime_body_value_find_in(context, environment, body_index_module("mod.one"), "function.one", span, site) == Val((first)), "empty item reset cannot erase a published function value")
-    body_index_require(body_index_values_debug(environment.comptime_body_values) == "{[SemaComptimeBodyValue]{first.copy()}:Debug}", "a full selected view sees ordered row contents, not the Shared cell")
+    body_index_require(shared3.comptime_body_value_find_in(context, environment, body_index_module("mod.one"), "function.one", span, site) == Val((first)), "empty item reset cannot erase a published function value")
+    body_index_require(body_index_values_debug(environment.comptime_body_values) == "{[shared3.ComptimeBodyValue]{first.copy()}:Debug}", "a full selected view sees ordered row contents, not the Shared cell")
     prior: environment.comptime_body_publication.copy()
-    next_site: Span{start: 30, end: 31}
+    next_site: foundation.Span{start: 30, end: 31}
     second: body_index_value("mod.one", "function.one", span, next_site, 9)
-    landed: SemaComptimeItemValue{module_identity: second.module_identity, key: second.key, destination_key: second.destination_key, kind: SemaComptimeItemKind.BodyExpression, value: second.value, ty: second.ty, place: second.place}
-    jet_driver_comptime_apply_landed(^environment, ^program, ^available, sites, [SemaComptimeItemValue]{initial.copy(), landed.copy()}, 1, ^trail, None)
+    landed: body_index_item(second, shared3.ComptimeItemKind.BodyExpression)
+    pipeline.comptime_apply_landed(^environment, ^program, ^available, sites, [shared3.ComptimeItemValue]{initial.copy(), landed.copy()}, 1, ^trail, None)
     body_index_require(environment.comptime_body_values.length == 1 && environment.comptime_body_publication.length == 2 && prior.length == 1, "append preserves the old selected view and old captured prefix")
-    body_index_require(body_index_values_debug(prior) == "{[SemaComptimeBodyValue]{first.copy()}:Debug}", "an older prefix cannot see later appended rows")
-    if prior.facts.len() > 0 && environment.comptime_body_publication.facts.len() > 0 {
-        body_index_require(prior.facts[0].values.len() == 1 && environment.comptime_body_publication.facts[0].values.len() == 2, "append grows the publication's owned facts in place")
+    body_index_require(body_index_values_debug(prior) == "{[shared3.ComptimeBodyValue]{first.copy()}:Debug}", "an older prefix cannot see later appended rows")
+    if prior.facts == .Val(prior_shared) && environment.comptime_body_publication.facts == .Val(pub_shared) {
+        pub_guard: pub_shared.guard_read()
+        prior_guard: prior_shared.guard_read()
+        body_index_require(prior.length == 1 && prior_guard.value.len() > 0 && pub_guard.value.len() > 0 && pub_guard.value[0].values.len() == 2, "append grows the publication's owned facts in place")
     } else { panic("publication lost its owned facts") }
     next_full: environment.comptime_body_publication.copy()
-    body_index_require(sema_scope_environment_enter_comptime_module(^environment, program, body_index_module("mod.one"), next_full), "the next function selects the new publication")
+    body_index_require(shared3.scope_environment_enter_comptime_module(^environment, program, body_index_module("mod.one"), next_full), "the next function selects the new publication")
     context.comptime_body_values = environment.comptime_body_values.copy()
-    body_index_require(sema_comptime_body_value_find_in(context, environment, body_index_module("mod.one"), "function.one", span, site) == Val((first)) && sema_comptime_body_value_find_in(context, environment, body_index_module("mod.one"), "function.one", span, next_site) == Val((second)), "the new function sees the entire ordered updated publication")
-    body_index_require(body_index_values_debug(environment.comptime_body_values) == "{[SemaComptimeBodyValue]{first, second.copy()}:Debug}", "the next full view sees the newly published row order")
-    nonbody: body_index_item(second, SemaComptimeItemKind.MarkerArgument)
-    jet_driver_comptime_apply_landed(^environment, ^program, ^available, sites, [SemaComptimeItemValue]{initial.copy(), landed.copy(), nonbody.copy()}, 2, ^trail, None)
+    body_index_require(shared3.comptime_body_value_find_in(context, environment, body_index_module("mod.one"), "function.one", span, site) == Val((first)) && shared3.comptime_body_value_find_in(context, environment, body_index_module("mod.one"), "function.one", span, next_site) == Val((second)), "the new function sees the entire ordered updated publication")
+    body_index_require(body_index_values_debug(environment.comptime_body_values) == "{[shared3.ComptimeBodyValue]{first, second.copy()}:Debug}", "the next full view sees the newly published row order")
+    nonbody: body_index_item(second, shared3.ComptimeItemKind.MarkerArgument)
+    pipeline.comptime_apply_landed(^environment, ^program, ^available, sites, [shared3.ComptimeItemValue]{initial.copy(), landed.copy(), nonbody.copy()}, 2, ^trail, None)
     body_index_require(environment.comptime_body_publication.item_frontier == 3 && environment.comptime_body_publication.length == 2, "a nonbody batch advances the authenticated item frontier without projecting or indexing body rows")
-    third: body_index_value("mod.one", "function.one", span, Span{start: 40, end: 41}, 11)
-    next_item: body_index_item(third, SemaComptimeItemKind.BodyExpression)
-    jet_driver_comptime_apply_landed(^environment, ^program, ^available, sites, [SemaComptimeItemValue]{initial.copy(), landed.copy(), nonbody.copy(), next_item.copy()}, 3, ^trail, None)
+    third: body_index_value("mod.one", "function.one", span, foundation.Span{start: 40, end: 41}, 11)
+    next_item: body_index_item(third, shared3.ComptimeItemKind.BodyExpression)
+    pipeline.comptime_apply_landed(^environment, ^program, ^available, sites, [shared3.ComptimeItemValue]{initial.copy(), landed.copy(), nonbody.copy(), next_item.copy()}, 3, ^trail, None)
     body_index_require(environment.comptime_body_publication.item_frontier == 4 && environment.comptime_body_publication.length == 3 && environment.comptime_body_values.length == 2, "the next body batch projects only its new row after a mixed-kind frontier")
     // A DSL literal's staged run joins the publication under its DSL key:
     // an item check reads it there, and still no body site's value.
     dsl_key: "mod.one.dsl.Complex.5:9"
     dsl_row: body_index_value("mod.one", dsl_key, span, site, 13)
-    dsl_item: body_index_item(dsl_row, SemaComptimeItemKind.DSL)
-    jet_driver_comptime_apply_landed(^environment, ^program, ^available, sites, [SemaComptimeItemValue]{initial, landed, nonbody, next_item, dsl_item}, 4, ^trail, None)
+    dsl_item: body_index_item(dsl_row, shared3.ComptimeItemKind.DSL)
+    pipeline.comptime_apply_landed(^environment, ^program, ^available, sites, [shared3.ComptimeItemValue]{initial, landed, nonbody, next_item, dsl_item}, 4, ^trail, None)
     body_index_require(environment.comptime_body_publication.item_frontier == 5 && environment.comptime_body_publication.length == 4, "a DSL batch publishes its row")
-    dsl_view: sema_comptime_body_values_dsl_view(environment.comptime_body_publication)
-    body_index_require(sema_scope_environment_enter_comptime_module(^environment, program, body_index_module("mod.one"), dsl_view), "the next item check selects the DSL view")
-    context.comptime_body_values = environment.comptime_body_values
-    dsl_found: sema_comptime_body_value_find_in(context, environment, body_index_module("mod.one"), dsl_key, span, site) ?? panic("ComptimeBodyIndexFixtures: an item check reads a landed DSL row")
+    dsl_view: shared3.comptime_body_values_dsl_view(environment.comptime_body_publication)
+    body_index_require(shared3.scope_environment_enter_comptime_module(^environment, program, body_index_module("mod.one"), dsl_view), "the next item check selects the DSL view")
+    context.comptime_body_values = shared3.comptime_body_values_dsl_view(environment.comptime_body_values)
+    dsl_found: shared3.comptime_body_value_find_in(context, environment, body_index_module("mod.one"), dsl_key, span, site) ?? panic("ComptimeBodyIndexFixtures: an item check reads a landed DSL row")
     body_index_require(dsl_found.dsl && dsl_found.value == dsl_row.value, "the DSL row an item check reads is the landed one")
-    body_index_require(sema_comptime_body_value_find_in(context, environment, body_index_module("mod.one"), "function.one", span, next_site) == None, "an item check still sees no body site's value beside a DSL row")
+    body_index_require(shared3.comptime_body_value_find_in(context, environment, body_index_module("mod.one"), "function.one", span, next_site) == None, "an item check still sees no body site's value beside a DSL row")
 }
 
-body_index_item: fn(value: SemaComptimeBodyValue, kind: SemaComptimeItemKind) -> SemaComptimeItemValue {
-    SemaComptimeItemValue{module_identity: value.module_identity, key: value.key.copy(), destination_key: value.destination_key.copy(), kind: kind, value: value.value.copy(), ty: value.ty, place: value.place.copy()}
+body_index_item: fn(value: shared3.ComptimeBodyValue, kind: shared3.ComptimeItemKind) -> shared3.ComptimeItemValue {
+    shared3.ComptimeItemValue{module_identity: value.module_identity, key: value.key.copy(), destination_key: value.destination_key.copy(), kind: kind, value: value.value.copy(), ty: value.ty, place: value.place.copy()}
 }
 
 body_index_append_prefixes: fn() {
-    source: Span{start: 10, end: 20}
-    site: Span{start: 3, end: 7}
+    source: foundation.Span{start: 10, end: 20}
+    site: foundation.Span{start: 3, end: 7}
     first: body_index_value("append.module", "append.function", source, site, 7)
     different: body_index_value("append.module", "append.function", source, site, 9)
     late: body_index_value("late.module", "late.function", source, site, 11)
-    ^publication: SemaComptimeBodyValues{}
+    ^publication: shared3.ComptimeBodyValues{}
     empty: publication.copy()
-    ^items: [SemaComptimeItemValue]{body_index_item(first, SemaComptimeItemKind.Constant), body_index_item(first, SemaComptimeItemKind.BodyExpression)}
-    sema_comptime_body_values_append_items(^publication, items, 0)
+    ^items: [shared3.ComptimeItemValue]{body_index_item(first, shared3.ComptimeItemKind.Constant), body_index_item(first, shared3.ComptimeItemKind.BodyExpression)}
+    shared3.comptime_body_values_append_items(^publication, items, 0)
     one: publication.copy()
-    items.push(body_index_item(different, SemaComptimeItemKind.BodyExpression))
-    sema_comptime_body_values_append_items(^publication, items, 2)
+    items.push(body_index_item(different, shared3.ComptimeItemKind.BodyExpression))
+    shared3.comptime_body_values_append_items(^publication, items, 2)
     two: publication.copy()
-    items.push(body_index_item(first, SemaComptimeItemKind.BodyExpression))
-    items.push(body_index_item(late, SemaComptimeItemKind.Constant))
-    items.push(body_index_item(late, SemaComptimeItemKind.BodyExpression))
-    sema_comptime_body_values_append_items(^publication, items, 3)
-    views: [SemaComptimeBodyValues]{empty.move(), one.copy(), two.copy(), publication.copy()}
+    items.push(body_index_item(first, shared3.ComptimeItemKind.BodyExpression))
+    items.push(body_index_item(late, shared3.ComptimeItemKind.Constant))
+    items.push(body_index_item(late, shared3.ComptimeItemKind.BodyExpression))
+    shared3.comptime_body_values_append_items(^publication, items, 3)
+    views: [shared3.ComptimeBodyValues]{empty.move(), one.copy(), two.copy(), publication.copy()}
     loop index in 0..<views.len() {
-        ^context: sema_check_context_init()
+        ^context: shared3.check_context_init()
         context.comptime_body_values = views[index].copy()
-        actual: sema_comptime_body_value_find(context, body_index_module("append.module"), "append.function", source, site)
+        actual: body_requests.comptime_body_value_find(context, body_index_module("append.module"), "append.function", source, site)
         expected: if index == 1 { Val(first) } else { None }
         body_index_require(actual == expected, "append keeps old 0/1/2-row duplicate visibility after a third duplicate")
         body_index_query(context, "append.module", "append.function", source, site)
-        body_index_require(sema_comptime_body_value_find(context, body_index_module("late.module"), "late.function", source, site) == (if index == 3 { Val(late) } else { None }), "a late module and key are invisible to earlier prefixes")
+        body_index_require(body_requests.comptime_body_value_find(context, body_index_module("late.module"), "late.function", source, site) == (if index == 3 { Val(late) } else { None }), "a late module and key are invisible to earlier prefixes")
     }
-    body_index_require(body_index_values_debug(one) == "{[SemaComptimeBodyValue]{first.copy()}:Debug}" && body_index_values_debug(two) == "{[SemaComptimeBodyValue]{first.copy(), different.copy()}:Debug}", "prefix rows match the canonical ordered list Debug")
-    ^restored: sema_check_context_init()
+    body_index_require(body_index_values_debug(one) == "{[shared3.ComptimeBodyValue]{first.copy()}:Debug}" && body_index_values_debug(two) == "{[shared3.ComptimeBodyValue]{first.copy(), different.copy()}:Debug}", "prefix rows match the canonical ordered list Debug")
+    ^restored: shared3.check_context_init()
     restored.comptime_body_values = publication.copy()
-    mark: sema_check_context_mark(^restored)
-    sema_comptime_body_values_replace(^restored, [SemaComptimeBodyValue]{late.copy()})
-    body_index_require(sema_comptime_body_value_find(restored, body_index_module("late.module"), "late.function", source, site) == Val((late)), "replacement publishes an isolated new generation")
+    mark: shared3.check_context_mark(^restored)
+    body_requests.comptime_body_values_replace(^restored, [shared3.ComptimeBodyValue]{late.copy()})
+    body_index_require(body_requests.comptime_body_value_find(restored, body_index_module("late.module"), "late.function", source, site) == Val((late)), "replacement publishes an isolated new generation")
     ^replacement: restored.comptime_body_values.copy()
-    replacement_items: [SemaComptimeItemValue]{body_index_item(late, SemaComptimeItemKind.BodyExpression), body_index_item(first, SemaComptimeItemKind.BodyExpression)}
-    sema_comptime_body_values_append_items(^replacement, replacement_items, 1)
+    replacement_items: [shared3.ComptimeItemValue]{body_index_item(late, shared3.ComptimeItemKind.BodyExpression), body_index_item(first, shared3.ComptimeItemKind.BodyExpression)}
+    shared3.comptime_body_values_append_items(^replacement, replacement_items, 1)
     body_index_require(replacement.length == 2 && publication.length == 4 && restored.comptime_body_values.length == 1, "append to a replacement generation cannot retarget an older owner or its selected prefix")
-    body_index_require(body_index_values_debug(restored.comptime_body_values) == "{[SemaComptimeBodyValue]{late}:Debug}" && body_index_values_debug(two) == "{[SemaComptimeBodyValue]{first, different}:Debug}", "replacement append preserves both generations' old rows")
-    sema_check_context_rollback(^restored, ^^mark)
-    body_index_require(restored.comptime_body_values.length == 4 && sema_comptime_body_value_find(restored, body_index_module("append.module"), "append.function", source, site) == None, "rollback restores the old generation and duplicate ambiguity")
+    body_index_require(body_index_values_debug(restored.comptime_body_values) == "{[shared3.ComptimeBodyValue]{late}:Debug}" && body_index_values_debug(two) == "{[shared3.ComptimeBodyValue]{first, different}:Debug}", "replacement append preserves both generations' old rows")
+    shared3.check_context_rollback(^restored, ^^mark)
+    body_index_require(restored.comptime_body_values.length == 4 && body_requests.comptime_body_value_find(restored, body_index_module("append.module"), "append.function", source, site) == None, "rollback restores the old generation and duplicate ambiguity")
 }
 
 body_index_append_size: fn(size: Int) {
-    { sender: work_tx, receiver: work_rx }: channel<SemaComptimeBodyWorkEvent>()
-    work: SemaComptimeBodyWorkChannel{tx: Val(work_tx), rx: Val(work_rx)}
-    ^publication: SemaComptimeBodyValues{work: work.copy()}
-    ^items: [SemaComptimeItemValue]{}
+    { sender: work_tx, receiver: work_rx }: channel<shared3.ComptimeBodyWorkEvent>()
+    work: shared3.ComptimeBodyWorkChannel{tx: Val(work_tx), rx: Val(work_rx)}
+    ^publication: shared3.ComptimeBodyValues{work: work.copy()}
+    ^items: [shared3.ComptimeItemValue]{}
     loop index in 0..<size {
         from: items.len()
-        row: body_index_value("append.scale", "append.function", Span{start: index * 4, end: index * 4 + 2}, Span{start: index * 4 + 2, end: index * 4 + 3}, index)
-        items.push(body_index_item(row, SemaComptimeItemKind.Constant))
-        items.push(body_index_item(row, SemaComptimeItemKind.BodyExpression))
-        sema_comptime_body_values_append_items(^publication, items, from)
+        row: body_index_value("append.scale", "append.function", foundation.Span{start: index * 4, end: index * 4 + 2}, foundation.Span{start: index * 4 + 2, end: index * 4 + 3}, index)
+        items.push(body_index_item(row, shared3.ComptimeItemKind.Constant))
+        items.push(body_index_item(row, shared3.ComptimeItemKind.BodyExpression))
+        shared3.comptime_body_values_append_items(^publication, items, from)
     }
     body_index_require(publication.length == size, "mixed item rows project only authentic body values")
-    totals: sema_comptime_body_work_snapshot(work)
+    totals: body_requests.comptime_body_work_snapshot(work)
     body_index_require(totals.publications == size && totals.publication_rows == size && totals.index_builds == 1 && totals.indexed_rows == size, "N/2N/4N growing publications project and index N rows, never the sum of earlier prefixes")
 }
 
-body_index_constant_graph: fn(sources: [String]) -> SemaRegistrationGraph Err! {
-    ^inputs: [SemaRegistrationModuleInput]{}
+body_index_constant_graph: fn(sources: [String]) -> shared3.RegistrationGraph Err! {
+    ^inputs: [shared3.RegistrationModuleInput]{}
     ^table: body_index_table()
-    // Every module's words join the compilation's names, as the loader merges
+    // Each module's words join the compilation's names, as the loader merges
     // each source's.
-    ^names: name_table_compilation()
+    ^names: names_mod.name_table_compilation()
     loop index in 0..<sources.len() {
-        parsed: parse_source(sources[index].bytes())
-        body_index_require(!sema_has_error_since(parsed.diagnostics, 0), "the real constant-index module parses")
-        program: jet_driver_remap_parsed_program(^names, parsed.names, parsed.program.move())
+        parsed: parser.parse_source(sources[index].bytes())
+        body_index_require(!shared3.has_error_since(parsed.diagnostics, 0), "the real constant-index module parses")
         file: "constant_{index}.jet"
-        segments: jet_driver_source_segments(file, sources[index])
+        segments: shared4.source_segments2(file, sources[index])
         // The module path is built again from the index; the source file takes `file`.
-        inputs.push(SemaRegistrationModuleInput{package_identity: "constant-index", module_identity: module_intern(^table, "constant.{index}"), module_name: "module_{index}", core_source_alias: "", module_path: "constant_{index}.jet", source_file: file.move(), source_segments: segments, source_origin: SemaSourceOrigin.Snapshot, program: program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: sources[index].copy()})
+        inputs.push(shared3.RegistrationModuleInput{package_identity: "constant-index", module_identity: names_mod.module_intern(^table, "constant.{index}"), module_name: "module_{index}", core_source_alias: "", module_path: "constant_{index}.jet", source_file: file.move(), source_segments: segments, source_origin: shared3.SourceOrigin.Snapshot, program: pipeline.remap_parsed_program(^names, parsed.names, parsed.program.move()), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: sources[index].copy()})
     }
-    canonical: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("the canonical effect module declares no effects")
+    canonical: shared4.canonical_effect_module2(effect_vocabulary.vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("the canonical effect module declares no effects")
     canonical_identity: canonical.module_identity.copy()
     inputs.push(canonical)
-    facts: SemaBuildFacts{package_name: "constant-index", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
-    sema_registration_prepare_graph(inputs, [SemaRegistrationImportEdge]{}, "constant-index", body_index_module("constant.0"), canonical_identity, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single(), compilation_names: Val(names.move()))!
+    facts: shared3.BuildFacts{package_name: "constant-index", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
+    items_mod.registration_prepare_graph(inputs, [shared3.RegistrationImportEdge]{}, "constant-index", body_index_module("constant.0"), canonical_identity, table, [shared3.ForeignProviderInput]{}, target_machine.jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads.compiler_threads_single(), compilation_names: ^^names)!
 }
 
-body_index_constant_value: fn(module_identity: String, key: String, number: Int) -> SemaComptimeItemValue {
-    SemaComptimeItemValue{module_identity: body_index_module(module_identity), key: key.copy(), destination_key: key.copy(), kind: SemaComptimeItemKind.Constant, value: TComptimeValue.Int{value: number}, ty: TYPE_ID_INT}
+body_index_constant_value: fn(module_identity: String, key: String, number: Int) -> shared3.ComptimeItemValue {
+    shared3.ComptimeItemValue{module_identity: body_index_module(module_identity), key: key.copy(), destination_key: key.copy(), kind: shared3.ComptimeItemKind.Constant, value: foundation.TComptimeValue.Int{value: number}, ty: foundation.TYPE_ID_INT}
 }
 
 body_index_constant_projection: fn() Err! {
     ^graph: body_index_constant_graph([String]{"first: 0\nsecond: 1\n", "first: 2\n"})!
-    ^trail: sema_graph_trail_init()
+    ^trail: shared3.graph_trail_init()
     body_index_require(graph.complete && graph.internal_problem == None && graph.modules[0].constants.len() == 2 && graph.modules[1].constants.len() == 1, "real constant declarations register in their authored order")
-    first: body_index_constant_value("constant.0", symbol_table_key(graph.symbols, graph.modules[0].constants[0].symbol.id), 7)
+    first: body_index_constant_value("constant.0", types.symbol_table_key(graph.symbols, graph.modules[0].constants[0].symbol.id), 7)
     duplicate: body_index_constant_value("constant.0", first.key, 99)
-    other: body_index_constant_value("constant.1", symbol_table_key(graph.symbols, graph.modules[1].constants[0].symbol.id), 11)
-    body: body_index_item(body_index_value("constant.0", "probe", Span{start: 1, end: 2}, Span{start: 3, end: 4}, 19), SemaComptimeItemKind.BodyExpression)
+    other: body_index_constant_value("constant.1", types.symbol_table_key(graph.symbols, graph.modules[1].constants[0].symbol.id), 11)
+    body: body_index_item(body_index_value("constant.0", "probe", foundation.Span{start: 1, end: 2}, foundation.Span{start: 3, end: 4}, 19), shared3.ComptimeItemKind.BodyExpression)
     original_modules: "{graph.modules:Debug}"
     original_imports: "{graph.imports:Debug}"
-    sema_comptime_graph_apply_values(^graph, [SemaComptimeItemValue]{body.copy()}, ^trail)
+    shared3.comptime_graph_apply_values(^graph, [shared3.ComptimeItemValue]{body.copy()}, ^trail)
     body_index_require("{graph.modules:Debug}" == original_modules && "{graph.imports:Debug}" == original_imports, "a body-only batch cannot rewrite any graph fact")
-    sema_comptime_graph_apply_values(^graph, [SemaComptimeItemValue]{body, first, duplicate.copy()}, ^trail)
+    shared3.comptime_graph_apply_values(^graph, [shared3.ComptimeItemValue]{body, first, duplicate.copy()}, ^trail)
     first_type: graph.modules[0].constants[0].ty
-    body_index_require(first_type == (Val(TYPE_ID_INT)), "mixed constant projection types the first authenticated value")
-    sema_comptime_graph_apply_values(^graph, [SemaComptimeItemValue]{duplicate, other}, ^trail)
+    body_index_require(first_type == (Val(foundation.TYPE_ID_INT)), "mixed constant projection types the first authenticated value")
+    shared3.comptime_graph_apply_values(^graph, [shared3.ComptimeItemValue]{duplicate, other}, ^trail)
     body_index_require(graph.modules[0].constants[0].ty == first_type, "later duplicates never retype a constant")
 }
 
@@ -632,23 +568,23 @@ run: fn() -> Int {
     big.len() + lit.len() + plain + list.len() + wrapped.len()
 }
 `
-    parsed: parse_source(source.bytes())
-    body_index_require(!sema_has_error_since(parsed.diagnostics, 0), "fixture parses")
+    parsed: parser.parse_source(source.bytes())
+    body_index_require(!shared3.has_error_since(parsed.diagnostics, 0), "fixture parses")
     // The checker's own tables: what the predicate reads over the parsed ones.
-    own: ast_tables_over(parsed.program.tables)
+    own: overlay.ast_tables_over(parsed.program.tables)
     // Verify the expression call predicate directly on the parsed initializers.
     ^checked_exprs: 0
-    probe_types: interner()
-    ^probe_delta: [InternerDelta]{}
+    probe_types: foundation.interner()
+    ^probe_delta: [foundation.InternerDelta]{}
     tables: parsed.program.tables
     loop item in parsed.program.items {
-        if item == .Func(function) && ast_name_text(parsed.names, function.name) == "run" {
+        if item == .Func(function) && names_mod.ast_name_text(parsed.names, function.name) == "run" {
             loop stmt in function.body {
-                if ast_stmt_kind(tables, stmt) == .Val {
-                    binding: ast_stmt_val(tables, stmt).binding
-                    name: ast_name_text(parsed.names, binding.name)
+                if foundation.ast_stmt_kind(tables, stmt) == .Val {
+                    binding: foundation.ast_stmt_val(tables, stmt).binding
+                    name: names_mod.ast_name_text(parsed.names, binding.name)
                     expected: name == "big" || name == "lit" || name == "wrapped"
-                    body_index_require(sema_comptime_local_value_expr_calls(probe_types, ^probe_delta, tables, own, binding.init) == expected, "expr call check for `{name}`")
+                    body_index_require(local_values.comptime_local_value_expr_calls(probe_types, ^probe_delta, tables, own, binding.init) == expected, "expr call check for `{name}`")
                     checked_exprs += 1
                 }
             }
@@ -658,16 +594,16 @@ run: fn() -> Int {
     // Verify full sema finalization stages `big`, `lit`, and `wrapped` (whose
     // pure `String.repeat` omits empty effect call_facts) and leaves `plain`/`list` unstaged.
     graph: body_index_constant_graph([String]{source})!
-    hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
-    ^type_delta: [InternerDelta]{}
-    ^stage: sema_collect_comptime_declarations(^type_delta, graph, [SemaRegistrationPackagePolicy]{}, compiler_threads_single(), None) !! panic("declaration check failed: {err:Debug}")
+    hooks: shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable}
+    ^type_delta: [foundation.InternerDelta]{}
+    ^stage: comptime_items.collect_comptime_declarations(^type_delta, graph, [shared3.RegistrationPackagePolicy]{}, threads.compiler_threads_single(), None) !! panic("declaration check failed: {err:Debug}")
     declared: stage.graph.move()
     stage.graph = None
     ^registration: declared.move() ?? panic("lost registration graph")
-    size_val: body_index_constant_value("constant.0", symbol_table_key(registration.symbols, registration.modules[0].constants[0].symbol.id), 100)
-    ^trail: sema_graph_trail_init()
-    sema_comptime_graph_apply_values(^registration, [SemaComptimeItemValue]{size_val.copy()}, ^trail)
-    checked: sema_finalize_registration_graph(^type_delta, registration, None, stage, [SemaComptimeItemValue]{size_val}, [SemaComptimeFunctionResult]{}, hooks, compiler_threads_single(), None) !! panic("finalization failed: {err:Debug}")
+    size_val: body_index_constant_value("constant.0", types.symbol_table_key(registration.symbols, registration.modules[0].constants[0].symbol.id), 100)
+    ^trail: shared3.graph_trail_init()
+    shared3.comptime_graph_apply_values(^registration, [shared3.ComptimeItemValue]{size_val.copy()}, ^trail)
+    checked: finalize.registration_graph(^type_delta, registration, None, stage, [shared3.ComptimeItemValue]{size_val}, [shared3.ComptimeFunctionResult]{}, hooks, threads.compiler_threads_single(), None) !! panic("finalization failed: {err:Debug}")
     ^has_big: false
     ^has_lit: false
     ^has_wrapped: false
@@ -699,19 +635,19 @@ run: fn() -> Int {
 }
 `
     graph: body_index_constant_graph([String]{source})!
-    hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
-    ^type_delta: [InternerDelta]{}
-    ^stage: sema_collect_comptime_declarations(^type_delta, graph, [SemaRegistrationPackagePolicy]{}, compiler_threads_single(), None) !! panic("declaration check failed: {err:Debug}")
+    hooks: shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable}
+    ^type_delta: [foundation.InternerDelta]{}
+    ^stage: comptime_items.collect_comptime_declarations(^type_delta, graph, [shared3.RegistrationPackagePolicy]{}, threads.compiler_threads_single(), None) !! panic("declaration check failed: {err:Debug}")
     declared: stage.graph.move()
     stage.graph = None
     ^registration: declared.move() ?? panic("lost registration graph")
-    values: [SemaComptimeItemValue]{
-        body_index_constant_value("constant.0", symbol_table_key(registration.symbols, registration.modules[0].constants[0].symbol.id), -1),
-        body_index_constant_value("constant.0", symbol_table_key(registration.symbols, registration.modules[0].constants[1].symbol.id), -1),
+    values: [shared3.ComptimeItemValue]{
+        body_index_constant_value("constant.0", types.symbol_table_key(registration.symbols, registration.modules[0].constants[0].symbol.id), -1),
+        body_index_constant_value("constant.0", types.symbol_table_key(registration.symbols, registration.modules[0].constants[1].symbol.id), -1),
     }
-    ^trail: sema_graph_trail_init()
-    sema_comptime_graph_apply_values(^registration, values, ^trail)
-    checked: sema_finalize_registration_graph(^type_delta, registration, None, stage, values, [SemaComptimeFunctionResult]{}, hooks, compiler_threads_single(), None) !! panic("finalization failed: {err:Debug}")
+    ^trail: shared3.graph_trail_init()
+    shared3.comptime_graph_apply_values(^registration, values, ^trail)
+    checked: finalize.registration_graph(^type_delta, registration, None, stage, values, [shared3.ComptimeFunctionResult]{}, hooks, threads.compiler_threads_single(), None) !! panic("finalization failed: {err:Debug}")
     ^has_dynamic: false
     ^has_static: false
     loop entry in checked.comptime_body_sources {
@@ -721,4 +657,82 @@ run: fn() -> Int {
     }
     body_index_require(!has_dynamic, "immutable local reading a mutable module global must not be staged; diagnostics={checked.diagnostics:Debug}")
     body_index_require(has_static, "immutable local reading an immutable module constant remains eligible; diagnostics={checked.diagnostics:Debug}")
+}
+
+#Test("carried_prefix_matches_rejects_interior_mutations_and_rebuilds_cleanly") {
+    source: `C0: 1
+C2: 2
+C4: 3
+C6: 4
+`
+    ^graph: body_index_constant_graph([String]{source})!
+    c0_sym: graph.modules[0].constants[0].symbol.id
+    c2_sym: graph.modules[0].constants[1].symbol.id
+    c4_sym: graph.modules[0].constants[2].symbol.id
+    c6_sym: graph.modules[0].constants[3].symbol.id
+    c0_key: types.symbol_table_key(graph.symbols, c0_sym)
+    c2_key: types.symbol_table_key(graph.symbols, c2_sym)
+    c4_key: types.symbol_table_key(graph.symbols, c4_sym)
+    c6_key: types.symbol_table_key(graph.symbols, c6_sym)
+
+    c0: body_index_constant_value("constant.0", c0_key, 10)
+    b1_row: body_index_value("constant.0", "owner.one", foundation.Span{start: 1, end: 2}, foundation.Span{start: 3, end: 4}, 100)
+    b1: body_index_item(b1_row.copy(), shared3.ComptimeItemKind.BodyExpression)
+    c2: body_index_constant_value("constant.0", c2_key, 20)
+    b3_row: body_index_value("constant.0", "owner.two", foundation.Span{start: 5, end: 6}, foundation.Span{start: 7, end: 8}, 300)
+    b3: body_index_item(b3_row.copy(), shared3.ComptimeItemKind.BodyExpression)
+    c4: body_index_constant_value("constant.0", c4_key, 40)
+
+    values: [shared3.ComptimeItemValue]{c0.copy(), b1.copy(), c2.copy(), b3.copy(), c4.copy()}
+    ^type_delta: [foundation.InternerDelta]{}
+    ^carried: [shared3.PassFacts]{}
+
+    // Pass 1: populates carried body_values and constant_values.
+    pass1: shared3.pass_open(^type_delta, ^^graph, values, [foundation.TTypeDef]{}, threads.compiler_threads_single(), None, ^carried)
+    graph = shared3.pass_close(^^pass1, "test.pass1", None, ^carried)
+    body_index_require(carried.len() == 1, "pass close must carry one SemaPassFacts row")
+    body_index_require(shared3.comptime_carried_prefix_matches(carried[0].values_carried, carried[0].body_values, carried[0].constant_values, values, graph.symbols), "identical prefix must match")
+
+    // Regression 1: interior body-value mutation with identical endpoints values[0] and values[4] MUST reject reuse and rebuild.
+    b1_mut_row: body_index_value("constant.0", "owner.one", foundation.Span{start: 1, end: 2}, foundation.Span{start: 3, end: 4}, 999)
+    b1_mut: body_index_item(b1_mut_row.copy(), shared3.ComptimeItemKind.BodyExpression)
+    interior_body_mut: [shared3.ComptimeItemValue]{c0.copy(), b1_mut.copy(), c2.copy(), b3.copy(), c4.copy()}
+    body_index_require(!shared3.comptime_carried_prefix_matches(carried[0].values_carried, carried[0].body_values, carried[0].constant_values, interior_body_mut, graph.symbols), "interior body mutation must invalidate carried prefix")
+    pass2: shared3.pass_open(^type_delta, ^^graph, interior_body_mut, [foundation.TTypeDef]{}, threads.compiler_threads_single(), None, ^carried)
+    body_index_require(body_index_values_debug(pass2.environment.comptime_body_publication) == "{[shared3.ComptimeBodyValue]{b1_mut_row.copy(), b3_row.copy()}:Debug}", "pass2 must rebuild body_values with mutated interior row 999")
+    graph = shared3.pass_close(^^pass2, "test.pass2", None, ^carried)
+
+    // Regression 2: interior constant-value mutation with identical endpoints values[0] and values[4] MUST reject reuse and rebuild.
+    c2_mut: body_index_constant_value("constant.0", c2_key, 777)
+    interior_const_mut: [shared3.ComptimeItemValue]{c0.copy(), b1_mut.copy(), c2_mut.copy(), b3.copy(), c4.copy()}
+    body_index_require(!shared3.comptime_carried_prefix_matches(carried[0].values_carried, carried[0].body_values, carried[0].constant_values, interior_const_mut, graph.symbols), "interior constant mutation must invalidate carried prefix")
+    pass3: shared3.pass_open(^type_delta, ^^graph, interior_const_mut, [foundation.TTypeDef]{}, threads.compiler_threads_single(), None, ^carried)
+    c2_landed: pass3.program.constant_values.get(c2_sym.id) ?? panic("missing c2 after rebuild")
+    body_index_require(body_requests.comptime_value_equal(c2_landed, foundation.TComptimeValue.Int{value: 777}), "pass3 must rebuild constant_values with mutated interior constant 777")
+    graph = shared3.pass_close(^^pass3, "test.pass3", None, ^carried)
+
+    // Regression 3: interior kind flip (BodyExpression -> DSL) and shortened prefix MUST reject reuse.
+    b1_dsl: body_index_item(b1_mut_row.copy(), shared3.ComptimeItemKind.DSL)
+    interior_kind_mut: [shared3.ComptimeItemValue]{c0.copy(), b1_dsl, c2_mut.copy(), b3.copy(), c4.copy()}
+    body_index_require(!shared3.comptime_carried_prefix_matches(carried[0].values_carried, carried[0].body_values, carried[0].constant_values, interior_kind_mut, graph.symbols), "interior kind flip must invalidate carried prefix")
+    shortened: [shared3.ComptimeItemValue]{c0.copy(), b1_mut.copy()}
+    body_index_require(!shared3.comptime_carried_prefix_matches(carried[0].values_carried, carried[0].body_values, carried[0].constant_values, shortened, graph.symbols), "shortened list must invalidate carried prefix")
+
+    // Regression 4: bitwise Float equality distinguishes +0.0 from -0.0.
+    pos_zero: foundation.TComptimeValue.Float{value: 0.0, bits: 0}
+    neg_zero: foundation.TComptimeValue.Float{value: -0.0, bits: -9223372036854775807 - 1}
+    body_index_require(!body_requests.comptime_value_equal(pos_zero, neg_zero), "float equality must compare raw bits")
+    body_index_require(body_requests.comptime_value_equal(pos_zero, foundation.TComptimeValue.Float{value: 0.0, bits: 0}), "identical float bits must match")
+
+    // Valid append: matching prefix + appended tail reuses carried tables and incrementally appends both body and constant rows.
+    b5_row: body_index_value("constant.0", "owner.three", foundation.Span{start: 9, end: 10}, foundation.Span{start: 11, end: 12}, 500)
+    b5: body_index_item(b5_row.copy(), shared3.ComptimeItemKind.BodyExpression)
+    c6: body_index_constant_value("constant.0", c6_key, 60)
+    extended: [shared3.ComptimeItemValue]{c0, b1_mut, c2_mut, b3, c4, b5, c6}
+    body_index_require(shared3.comptime_carried_prefix_matches(carried[0].values_carried, carried[0].body_values, carried[0].constant_values, extended, graph.symbols), "valid append must match carried prefix")
+    pass4: shared3.pass_open(^type_delta, ^^graph, extended, [foundation.TTypeDef]{}, threads.compiler_threads_single(), None, ^carried)
+    body_index_require(body_index_values_debug(pass4.environment.comptime_body_publication) == "{[shared3.ComptimeBodyValue]{b1_mut_row, b3_row, b5_row}:Debug}", "pass4 must incrementally append b5_row")
+    c6_landed: pass4.program.constant_values.get(c6_sym.id) ?? panic("missing appended c6")
+    body_index_require(body_requests.comptime_value_equal(c6_landed, foundation.TComptimeValue.Int{value: 60}), "pass4 must incrementally append c6")
+    ^_: shared3.pass_close(^^pass4, "test.pass4", None, ^carried)
 }

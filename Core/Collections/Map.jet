@@ -1,0 +1,775 @@
+// core.collections.map — the ambient `Map<K, V>` that `[K: V]` names.
+//
+// One store: `HashMapTable<K, V>` below, a single `mem.TableSlots` block with a
+// tombstone-free open-addressing trailer (the hash words and probe helpers
+// are core.mem's, beside `TableSlots`). Lookups, `add` and `remove` are O(1)
+// expected; removal is swap-pop plus backward shift, so it never scans the
+// entries. Every ordered read (iteration, `keys`, `values`, `to_list`, `items`,
+// display, `first`, `pop_first`, the entry walks of `each`, `any`, `all`,
+// `fold`, `map`, `filter` and `flat_map`) sees the entries in ascending key
+// order, matching the retired IR carrier. A missing key read by `m[key]` or
+// `swap` stops with "the map has no entry for key <key>".
+use {
+    builtin: jet_builtins
+    mem: core.mem
+}
+
+priv key_order: fn<K>(a: K, b: K) -> Ordering {
+    cmp: mem.__key_compare<K>(a, b)
+    if cmp < 0 { Ordering.Less } else if cmp > 0 { Ordering.Greater } else { Ordering.Equal }
+}
+
+Map: struct<K, V> {
+    priv table: HashMapTable<K, V>,
+
+    /// An empty map.
+    new: fn() -> Map<K, V> { Map<K, V>{table: HashMapTable<K, V>.new()} }
+
+    /// A map holding each of `keys` under a copy of `value`; a repeated key
+    /// keeps one entry.
+    from_keys: fn(keys: [K], value: V) -> Map<K, V> {
+        ^out: Map<K, V>{table: HashMapTable<K, V>.new()}
+        loop key in keys { _: out.table.insert(key.copy(), value.copy()) }
+        out
+    }
+
+    fromkeys: fn(keys: [K], value: V) -> Map<K, V> {
+        ^out: Map<K, V>{table: HashMapTable<K, V>.new()}
+        loop key in keys { _: out.table.insert(key.copy(), value.copy()) }
+        out
+    }
+
+    len: fn(self) -> Int { self.table.len() }
+    is_empty: fn(self) -> Bool { self.table.is_empty() }
+    capacity: fn(self) -> Int { self.table.capacity() }
+
+    get: fn(self, key: K) -> V? { self.table.get(key) }
+    has_key: fn(self, key: K) -> Bool { self.table.has_key(key) }
+    contains_key: fn(self, key: K) -> Bool { self.table.has_key(key) }
+
+    /// Sets `key` to `value`; the value it replaced, if any.
+    add: fn(^self, key: ^^K, value: ^^V) -> V? { self.table.insert(^^key, ^^value) }
+    replace: fn(^self, key: ^^K, value: ^^V) -> V? { self.table.insert(^^key, ^^value) }
+    /// Inserts only under a missing key; whether it was missing.
+    add_new: fn(^self, key: ^^K, value: ^^V) -> Bool { self.table.add_new(^^key, ^^value) }
+    /// `add` whose growth may be refused: Err leaves the map untouched.
+    try_insert: fn(^self, key: ^^K, value: ^^V) -> V? mem.AllocError! {
+        if !self.table.try_room(key) {
+            return Err(mem.AllocError{requested_bytes: mem.__type_size<HashMapEntry<K, V>>(), allocator: "Map"})
+        }
+        Ok(self.table.insert(^^key, ^^value))
+    }
+
+    remove: fn(^self, key: K) -> V? { self.table.remove(key) }
+    pop: fn(^self, key: K) -> V? { self.table.remove(key) }
+    clear: fn(^self) { self.table.clear() }
+
+    /// The least key's value, removed; None when empty.
+    pop_first: fn(^self) -> V? {
+        least: self.first() ?? return None
+        self.table.remove(least)
+    }
+
+    /// The least key; None when empty.
+    first: fn(self) -> K? { self.table.least_key() }
+
+    keys: fn(self) -> Iter<K> { self.table.keys_sorted().lazy() }
+    values: fn(self) -> Iter<V> { self.ordered_values().lazy() }
+    to_list: fn(self) -> [{key: K, value: V}] { self.ordered_pairs() }
+    items: fn(self) -> [{key: K, value: V}] { self.ordered_pairs() }
+
+    /// `other`'s entries set into `self` as copies; `other` wins.
+    update: fn(^self, other: Map<K, V>) {
+        loop entry in other.ordered_pairs() { _: self.table.insert(entry.key.copy(), entry.value.copy()) }
+    }
+
+    /// A copy of `self` with `other`'s entries set in; a key both hold takes
+    /// `conflict(key, mine, theirs)` when given, else `other`'s value.
+    merge: fn(self, other: Map<K, V>, conflict: (fn(K, V, V) -> V)?{None}) -> Map<K, V> {
+        ^out: self.copy()
+        loop entry in other.ordered_pairs() {
+            next: if conflict == .Val(combine) && out.table.get(entry.key) == .Val(mine) { combine(entry.key, mine, entry.value) } else { entry.value.copy() }
+            _: out.table.insert(entry.key.copy(), ^^next)
+        }
+        out
+    }
+
+    /// Copies of `self`'s entries whose key `other` holds too.
+    intersection: fn(self, other: Map<K, V>) -> Map<K, V> {
+        ^out: Map<K, V>{table: HashMapTable<K, V>.new()}
+        loop entry in self.ordered_pairs() {
+            if other.table.has_key(entry.key) { _: out.table.insert(entry.key.copy(), entry.value.copy()) }
+        }
+        out
+    }
+
+    /// Copies of the entries under the listed keys.
+    slice: fn(self, keys: [K]) -> Map<K, V> {
+        ^out: Map<K, V>{table: HashMapTable<K, V>.new()}
+        loop key in keys {
+            if self.table.get(key) == .Val(value) { _: out.table.insert(key.copy(), ^^value) }
+        }
+        out
+    }
+
+    /// A map of each key under `transform(key, value)`.
+    map: fn<W>(self, transform: fn(K, V) -> W) -> Map<K, W> {
+        ^out: Map<K, W>{table: HashMapTable<K, W>.new()}
+        loop entry in self.ordered_pairs() {
+            next: transform(entry.key, entry.value)
+            _: out.table.insert(entry.key.copy(), ^^next)
+        }
+        out
+    }
+
+    /// The entries `keep(key, value)` accepts.
+    filter: fn(self, keep: fn(K, V) -> Bool) -> Map<K, V> {
+        ^out: Map<K, V>{table: HashMapTable<K, V>.new()}
+        loop entry in self.ordered_pairs() {
+            if keep(entry.key, entry.value) { _: out.table.insert(entry.key.copy(), entry.value.copy()) }
+        }
+        out
+    }
+
+    /// The entries of every map `expand(key, value)` gives, a later key
+    /// replacing an earlier one.
+    flat_map: fn(self, expand: fn(K, V) -> Map<K, V>) -> Map<K, V> {
+        ^out: Map<K, V>{table: HashMapTable<K, V>.new()}
+        loop entry in self.ordered_pairs() {
+            out.update(expand(entry.key, entry.value))
+        }
+        out
+    }
+
+    each: fn(self, visit: fn(K, V)) {
+        loop entry in self.ordered_pairs() { visit(entry.key, entry.value) }
+    }
+
+    any: fn(self, test: fn(K, V) -> Bool) -> Bool {
+        loop entry in self.ordered_pairs() {
+            if test(entry.key, entry.value) { return true }
+        }
+        false
+    }
+
+    all: fn(self, test: fn(K, V) -> Bool) -> Bool {
+        loop entry in self.ordered_pairs() {
+            if !test(entry.key, entry.value) { return false }
+        }
+        true
+    }
+
+    fold: fn<A>(self, seed: A, step: fn(A, K, V) -> A) -> A {
+        ^total: seed.copy()
+        loop entry in self.ordered_pairs() { total = step(total, entry.key, entry.value) }
+        total
+    }
+
+    /// Whether an entry's value equals `value`.
+    contains_value: fn(self, value: V) -> Bool {
+        loop entry in self.ordered_pairs() {
+            if mem.__key_equal<V>(entry.value, value) { return true }
+        }
+        false
+    }
+
+    min: fn(self) -> V? {
+        vals: self.ordered_values()
+        if vals.len() == 0 { return None }
+        ^best: vals[0].copy()
+        loop i in 1..<vals.len() {
+            if mem.__key_compare<V>(vals[i], best) < 0 { best = vals[i].copy() }
+        }
+        Val(best)
+    }
+
+    max: fn(self) -> V? {
+        vals: self.ordered_values()
+        if vals.len() == 0 { return None }
+        ^best: vals[0].copy()
+        loop i in 1..<vals.len() {
+            if mem.__key_compare<V>(vals[i], best) > 0 { best = vals[i].copy() }
+        }
+        Val(best)
+    }
+
+    /// The `n` entries with the greatest values, greatest first; ties by ascending key order.
+    top_n: fn(self, n: Int) -> [{key: K, value: V}] {
+        if n <= 0 { return [{key: K, value: V}]{} }
+        ^pairs: self.ordered_pairs()
+        pairs.sort_by(fn(a: {key: K, value: V}, b: {key: K, value: V}) -> Ordering {
+            val_cmp: mem.__key_compare<V>(b.value, a.value)
+            if val_cmp < 0 { return Ordering.Less }
+            if val_cmp > 0 { return Ordering.Greater }
+            key_order<K>(a.key, b.key)
+        })
+        if n >= pairs.len() { return pairs }
+        pairs.slice(0, n)
+    }
+
+    /// Trades the values under two keys; a missing key stops as `m[key]` does.
+    /// Swapping a key with itself only checks it.
+    swap: fn(^self, a: K, b: K) {
+        if !self.table.has_key(a) { map_missing_key<K>(a) }
+        if !self.table.has_key(b) { map_missing_key<K>(b) }
+        if mem.__key_equal<K>(a, b) { return }
+        left: self.table.remove(a) ?? return
+        right: self.table.remove(b) ?? return
+        _: self.table.insert(a.copy(), ^^right)
+        _: self.table.insert(b.copy(), ^^left)
+    }
+
+    impl Equatable {
+        /// The same keys under equal values.
+        equal: fn(self, rhs: Map<K, V>) -> Bool {
+            if self.len() != rhs.len() { return false }
+            loop entry in self.ordered_pairs() {
+                if rhs.table.get(entry.key) == .Val(theirs) {
+                    if !mem.__key_equal<V>(entry.value, theirs) { return false }
+                } else {
+                    return false
+                }
+            }
+            true
+        }
+    }
+
+    priv ordered_pairs: fn(self) -> [{key: K, value: V}] {
+        ^out: [{key: K, value: V}]{}
+        loop key in self.table.keys_sorted() {
+            value: self.table.get(key) ?? skip
+            out.push({key: key.copy(), value: value})
+        }
+        out
+    }
+
+    priv ordered_values: fn(self) -> [V] {
+        ^out: [V]{}
+        loop key in self.table.keys_sorted() {
+            out.push(self.table.get(key) ?? skip)
+        }
+        out
+    }
+}
+
+// Display and Debug for `[K: V]` / `Map<K, V>` are checked on `TypeView.Map` and lowered via `ir_map_render` using `MapEntries`.
+
+// The stop of a read of the missing key `key`.
+priv map_missing_key: fn<K>(key: K) -> Never {
+    shown: mem.__key_debug<K>(key)
+    panic("the map has no entry for key {shown}")
+}
+
+// The language forms the IR lowers to Core calls (JetIR BuildMapForms.jet):
+// `m[key]` (MapIndex); `m[key, or: start]`, whose start runs only for a
+// missing key, and the keyed `assert_eq` diff (MapFind); `m[key] = value`,
+// the compound `m[key] op= value` and the write-back of a `^m[key]` place
+// (MapSet after the read); the literal `[k: v, ...]` (MapLiteral); the
+// ordered entry walk of `loop (k, v) in m`, a map pattern and structural
+// equality/rendering (MapEntries); empty map construction (MapNew); and
+// in-place `group_by` / `count_by` / `counts` updates (MapGroupPush,
+// MapCountBump).
+#Builtin.Role(.MapIndex) priv __map_index: fn<K, V>(map: Map<K, V>, key: K) -> V {
+    map.table.get(key) ?? map_missing_key<K>(key)
+}
+
+#Builtin.Role(.MapFind) priv __map_find: fn<K, V>(map: Map<K, V>, key: K) -> V? {
+    map.table.get(key)
+}
+
+#Builtin.Role(.MapSet) priv __map_set: fn<K, V>(map: ^Map<K, V>, key: ^^K, value: ^^V) {
+    _: map.table.insert(^^key, ^^value)
+}
+
+#Builtin.Role(.MapNew) priv __map_new: fn<K, V>() -> Map<K, V> {
+    Map<K, V>{table: HashMapTable<K, V>.new()}
+}
+
+// Entry `second` (from 0) repeating the key of entry `first` stops with both
+// counted from 1, the retired literal's text.
+#Builtin.Role(.MapLiteral) priv __map_literal: fn<K, V>(keys: [K], values: [V]) -> Map<K, V> {
+    ^out: Map<K, V>{table: HashMapTable<K, V>.new()}
+    ^at: Map<K, Int>{table: HashMapTable<K, Int>.new()}
+    loop (index, key) in keys {
+        if at.table.get(key) == .Val(first) {
+            shown: mem.__key_debug<K>(key)
+            panic("the map literal has the key {shown} twice: in entry {first + 1} and in entry {index + 1}")
+        }
+        _: at.table.insert(key.copy(), index)
+        _: out.table.insert(key.copy(), values[index].copy())
+    }
+    out
+}
+
+// `{key, value}` rows in ascending key order: the shape the IR's map
+// pattern, entry walk, equality, rendering, and `assert_eq` diff read.
+#Builtin.Role(.MapEntries) priv __map_entries: fn<K, V>(map: Map<K, V>) -> [{key: K, value: V}] {
+    map.ordered_pairs()
+}
+
+// Appends `item` to `map[key]` in place, inserting `[item]` when `key` is new
+// (List `group_by`).
+#Builtin.Role(.MapGroupPush) priv __map_group_push: fn<K, T>(map: ^Map<K, [T]>, key: ^^K, item: ^^T) {
+    ^group: map.table.remove(key) ?? [T]{}
+    group.push(^^item)
+    _: map.table.insert(^^key, ^^group)
+}
+
+// Increments `map[key]` by 1 in place, inserting `1` when `key` is new
+// (List `count_by` and `counts`).
+#Builtin.Role(.MapCountBump) priv __map_count_bump: fn<K>(map: ^Map<K, Int>, key: ^^K) {
+    next: (map.table.get(key) ?? 0) + 1
+    _: map.table.insert(^^key, next)
+}
+
+// ---------------------------------------------------------------------------
+// HashMapTable<K, V> — single-block open-addressing map (zero tombstones)
+// ---------------------------------------------------------------------------
+
+priv HashMapEntry: struct<K, V> {
+    key: K,
+    value: V,
+    hash: Int,
+}
+
+priv HashMapTable: struct<K, V> {
+    priv slots: mem.TableSlots<HashMapEntry<K, V>>,
+
+    new: fn() -> HashMapTable<K, V> {
+        HashMapTable<K, V>{slots: mem.table_slots_empty()}
+    }
+
+    with_capacity: fn(capacity: Int) -> HashMapTable<K, V> {
+        ^table: HashMapTable<K, V>.new()
+        if capacity > 0 {
+            table.rehash(mem.table_next_pow2((capacity * 8) /% 7 + 1))
+        }
+        table
+    }
+
+    len: fn(self) -> Int { self.slots.len() }
+
+    capacity: fn(self) -> Int { self.slots.index_len() }
+
+    is_empty: fn(self) -> Bool { self.slots.len() == 0 }
+
+    priv probe: fn(self, key: K, h: Int) -> mem.HashProbe {
+        cap: self.slots.index_len()
+        if cap == 0 {
+            return mem.HashProbe{bucket: -1, entry: -1, insert_bucket: -1}
+        }
+        mask: cap - 1
+        ^idx: h & mask
+        loop {
+            hit: self.slots.scan_hash(h, idx, mask)
+            if hit < 0 {
+                return mem.HashProbe{bucket: -1, entry: -1, insert_bucket: -(hit + 1)}
+            }
+            w: self.slots.trailer_get(hit)
+            pos: Int{w & U64{4294967295}} - 1
+            if self.slots.with_at<Bool>(pos, fn(entry: HashMapEntry<K, V>) -> Bool { mem.__key_equal<K>(entry.key, key) }) {
+                return mem.HashProbe{bucket: hit, entry: pos, insert_bucket: hit}
+            }
+            idx = (hit + 1) & mask
+        }
+    }
+
+    priv rehash: fn(^self, requested: Int) {
+        if !self.try_rehash(requested) { panic("HashMapTable.rehash: allocation failed") }
+    }
+
+    // Grows to at least `requested` buckets; false (the table untouched) when
+    // the new block is refused.
+    priv try_rehash: fn(^self, requested: Int) -> Bool {
+        min_idx: (self.slots.len() + 1) * 2
+        new_idx: mem.table_next_pow2(if requested > min_idx { requested } else { min_idx })
+        new_slots_cap: mem.table_slot_cap(new_idx)
+        mask: new_idx - 1
+        ^next: self.slots.new_like(new_slots_cap, new_idx) ?? return false
+        loop {
+            entry: self.slots.pop_last() ?? break
+            h: entry.hash
+            pos: next.push(^^entry)
+            b: next.find_empty_bucket(h & mask, mask)
+            next.trailer_set(b, (U64{h} << U64{32}) | U64{pos + 1})
+        }
+        self.slots = next.move()
+        true
+    }
+
+    // Whether inserting `key` needs no block or its growth's block was
+    // given (Map.try_insert).
+    try_room: fn(^self, key: K) -> Bool {
+        if self.probe(key, mem.table_hash<K>(key)).entry >= 0 { return true }
+        cap: self.slots.index_len()
+        if cap != 0 && self.slots.len() < self.slots.capacity() { return true }
+        self.try_rehash(if cap == 0 { 8 } else { cap * 2 })
+    }
+
+    priv remove_at: fn(^self, bucket: Int, pos: Int) -> HashMapEntry<K, V> {
+        cap: self.slots.index_len()
+        mask: cap - 1
+        ^empty: bucket
+        ^scan: (empty + 1) & mask
+        loop {
+            w: self.slots.trailer_get(scan)
+            if w == U64{0} { break }
+            home: Int{w >> U64{32}} & mask
+            if ((empty - home + cap) & mask) < ((scan - home + cap) & mask) {
+                self.slots.trailer_set(empty, w)
+                empty = scan
+            }
+            scan = (scan + 1) & mask
+        }
+        self.slots.trailer_set(empty, U64{0})
+
+        last: self.slots.len() - 1
+        removed: self.slots.swap_pop(pos)
+        if pos < last {
+            moved_h: self.slots.with_at<Int>(pos, fn(entry: HashMapEntry<K, V>) -> Int { entry.hash })
+            old_word: (U64{moved_h} << U64{32}) | U64{last + 1}
+            new_word: (U64{moved_h} << U64{32}) | U64{pos + 1}
+            ^b: moved_h & mask
+            loop {
+                if self.slots.trailer_get(b) == old_word {
+                    self.slots.trailer_set(b, new_word)
+                    break
+                }
+                b = (b + 1) & mask
+            }
+        }
+        removed
+    }
+
+    has_key: fn(self, key: K) -> Bool {
+        h: mem.table_hash<K>(key)
+        self.probe(key, h).entry >= 0
+    }
+
+    insert: fn(^self, key: ^^K, value: ^^V) -> V? {
+        h: mem.table_hash<K>(key)
+        cap: self.slots.index_len()
+        if cap == 0 {
+            self.rehash(8)
+            pos: self.slots.push(HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
+            self.slots.trailer_set(h & 7, (U64{h} << U64{32}) | U64{pos + 1})
+            return None
+        }
+        found: self.probe(key, h)
+        if found.entry >= 0 {
+            old: self.slots.replace_at(found.entry, HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
+            return Val(old.value)
+        }
+        ^bucket: found.insert_bucket
+        if self.slots.len() >= self.slots.capacity() {
+            self.rehash(cap * 2)
+            mask: self.slots.index_len() - 1
+            bucket = self.slots.find_empty_bucket(h & mask, mask)
+        }
+        pos: self.slots.push(HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
+        self.slots.trailer_set(bucket, (U64{h} << U64{32}) | U64{pos + 1})
+        None
+    }
+
+    add: fn(^self, key: ^^K, value: ^^V) -> V? {
+        self.insert(^^key, ^^value)
+    }
+
+    replace: fn(^self, key: ^^K, value: ^^V) -> V? {
+        self.insert(^^key, ^^value)
+    }
+
+    add_new: fn(^self, key: ^^K, value: ^^V) -> Bool {
+        h: mem.table_hash<K>(key)
+        cap: self.slots.index_len()
+        if cap == 0 {
+            self.rehash(8)
+            pos: self.slots.push(HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
+            self.slots.trailer_set(h & 7, (U64{h} << U64{32}) | U64{pos + 1})
+            return true
+        }
+        found: self.probe(key, h)
+        if found.entry >= 0 {
+            return false
+        }
+        ^bucket: found.insert_bucket
+        if self.slots.len() >= self.slots.capacity() {
+            self.rehash(cap * 2)
+            mask: self.slots.index_len() - 1
+            bucket = self.slots.find_empty_bucket(h & mask, mask)
+        }
+        pos: self.slots.push(HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
+        self.slots.trailer_set(bucket, (U64{h} << U64{32}) | U64{pos + 1})
+        true
+    }
+
+    remove: fn(^self, key: K) -> V? {
+        h: mem.table_hash<K>(key)
+        found: self.probe(key, h)
+        if found.entry < 0 { return None }
+        old: self.remove_at(found.bucket, found.entry)
+        Val(old.value)
+    }
+
+    pop: fn(^self, key: K) -> V? {
+        self.remove(key)
+    }
+
+    pop_first: fn(^self) -> {key: K, value: V}? {
+        if self.slots.len() == 0 { return None }
+        h0: self.slots.with_at<Int>(0, fn(entry: HashMapEntry<K, V>) -> Int { entry.hash })
+        mask: self.slots.index_len() - 1
+        target: mem.table_word(h0, 0)
+        ^b: h0 & mask
+        loop {
+            if self.slots.trailer_get(b) == target {
+                old: self.remove_at(b, 0)
+                return Val({key: old.key, value: old.value})
+            }
+            b = (b + 1) & mask
+        }
+    }
+
+    with_value: fn<R>(self, key: K, f: fn(V) -> R) -> R? {
+        h: mem.table_hash<K>(key)
+        found: self.probe(key, h)
+        if found.entry < 0 { return None }
+        Val(self.slots.with_at<R>(found.entry, fn(entry: HashMapEntry<K, V>) -> R { f(entry.value) }))
+    }
+
+    edit_value: fn<R>(^self, key: K, f: fn(^V) -> R) -> R? {
+        h: mem.table_hash<K>(key)
+        found: self.probe(key, h)
+        if found.entry < 0 { return None }
+        Val(self.slots.edit_at<R>(found.entry, fn(entry: ^HashMapEntry<K, V>) -> R { f(^entry.value) }))
+    }
+
+    get: fn(self, key: K) -> V? {
+        h: mem.table_hash<K>(key)
+        found: self.probe(key, h)
+        if found.entry < 0 { return None }
+        Val(self.slots.with_at<V>(found.entry, fn(entry: HashMapEntry<K, V>) -> V { entry.value.copy() }))
+    }
+
+    clear: fn(^self) {
+        self.slots.clear()
+    }
+
+    each_entry: fn(self, visit: fn(K, V)) {
+        loop i in 0..<self.slots.len() {
+            self.slots.with_at<Unit>(i, fn(entry: HashMapEntry<K, V>) {
+                visit(entry.key, entry.value)
+            })
+        }
+    }
+
+    keys_list: fn(self) -> [K] {
+        ^out: [K]{}
+        loop i in 0..<self.slots.len() {
+            out.push(self.slots.with_at<K>(i, fn(entry: HashMapEntry<K, V>) -> K { entry.key.copy() }))
+        }
+        out
+    }
+
+    values_list: fn(self) -> [V] {
+        ^out: [V]{}
+        loop i in 0..<self.slots.len() {
+            out.push(self.slots.with_at<V>(i, fn(entry: HashMapEntry<K, V>) -> V { entry.value.copy() }))
+        }
+        out
+    }
+
+    entries_list: fn(self) -> [{key: K, value: V}] {
+        ^out: [{key: K, value: V}]{}
+        loop i in 0..<self.slots.len() {
+            out.push(self.slots.with_at<{key: K, value: V}>(i, fn(entry: HashMapEntry<K, V>) -> {key: K, value: V} {
+                {key: entry.key.copy(), value: entry.value.copy()}
+            }))
+        }
+        out
+    }
+
+    first_key: fn(self) -> K? {
+        if self.slots.len() == 0 { return None }
+        Val(self.slots.with_at<K>(0, fn(entry: HashMapEntry<K, V>) -> K { entry.key.copy() }))
+    }
+
+    // The least key, by one pass over the entries; None when empty.
+    least_key: fn(self) -> K? {
+        ^best: self.first_key() ?? return None
+        loop key in self.keys_list() {
+            if mem.__key_compare<K>(key, best) < 0 { best = key.copy() }
+        }
+        Val(best)
+    }
+
+    keys_sorted: fn(self) -> [K] {
+        ^out: self.keys_list()
+        out.sort_by(fn(a: K, b: K) -> Ordering { key_order<K>(a, b) })
+        out
+    }
+}
+
+priv TABLE_TEST_CLOSES: Shared<[Int]>{[Int]{0, 0, 0, 0, 0, 0, 0, 0}}
+
+priv table_close_reset: fn(slot: Int) {
+    ^guard: TABLE_TEST_CLOSES.guard_edit()
+    guard.value[slot] = 0
+}
+
+priv table_close_read: fn(slot: Int) -> Int {
+    guard: TABLE_TEST_CLOSES.guard_read()
+    guard.value[slot]
+}
+
+priv TableCloseItem: struct {
+    id: Int,
+    label: String,
+    counter_slot: Int,
+
+    impl Equatable {
+        equal: fn(self, rhs: TableCloseItem) -> Bool {
+            self.id == rhs.id && self.label == rhs.label && self.counter_slot == rhs.counter_slot
+        }
+    }
+
+    impl Comparable {
+        compare: fn(self, rhs: TableCloseItem) -> Ordering {
+            self.id <=> rhs.id
+        }
+    }
+
+    impl Close {
+        close: fn(^^self) {
+            ^guard: TABLE_TEST_CLOSES.guard_edit()
+            guard.value[self.counter_slot] += 1
+        }
+    }
+}
+
+#Test("HashMapTable handles updates, backward-shift removal, sorted keys, and reinsertion") {
+    ^m: HashMapTable<String, Int>.new()
+    assert(m.is_empty())
+    assert_eq(m.len(), 0)
+    assert(m.insert("zebra", 1) == None)
+    assert(m.insert("alpha", 2) == None)
+    assert(m.insert("middle", 3) == None)
+    assert_eq(m.len(), 3)
+    assert_eq(m.keys_sorted(), [String]{"alpha", "middle", "zebra"})
+
+    assert_eq(m.insert("alpha", 20), Val(2))
+    assert(!m.add_new("alpha", 99))
+    assert_eq(m.get("alpha"), Val(20))
+    assert(m.add_new("delta", 4))
+    assert_eq(m.keys_sorted(), [String]{"alpha", "delta", "middle", "zebra"})
+
+    assert_eq(m.remove("alpha"), Val(20))
+    assert(!m.has_key("alpha"))
+    assert_eq(m.remove("alpha"), None)
+    assert_eq(m.keys_sorted(), [String]{"delta", "middle", "zebra"})
+    assert(m.insert("alpha", 200) == None)
+    assert_eq(m.get("alpha"), Val(200))
+
+    ^popped: [String]{}
+    loop {
+        pair: m.pop_first() ?? break
+        popped.push(pair.key.move())
+    }
+    popped.sort()
+    assert_eq(popped, [String]{"alpha", "delta", "middle", "zebra"})
+    assert(m.is_empty())
+
+    assert(m.insert("again", 7) == None)
+    m.clear()
+    assert(m.is_empty())
+    assert_eq(m.len(), 0)
+    assert_eq(m.get("again"), None)
+}
+
+#Test("HashMapTable handles resize, rehash, backward-shift churn, and scale") {
+    ^big: HashMapTable<Int, [Int]>.with_capacity(16)
+    loop i in 0..<600 {
+        assert(big.insert(i, [Int]{i, i * 2}) == None)
+    }
+    assert_eq(big.len(), 600)
+    loop i in 0..<450 {
+        removed: big.remove(i) ?? panic("missing {i}")
+        assert_eq(removed, [Int]{i, i * 2})
+    }
+    assert_eq(big.len(), 150)
+    ^expected: [Int]{}
+    loop i in 450..<600 { expected.push(i) }
+    assert_eq(big.keys_sorted(), expected)
+    loop i in 0..<300 {
+        assert(big.insert(i + 1000, [Int]{i}) == None)
+    }
+    assert_eq(big.len(), 450)
+    assert_eq(big.get(599), Val([Int]{599, 1198}))
+    assert_eq(big.get(1299), Val([Int]{299}))
+}
+
+#Test("HashMapTable moves non-Copy Close keys and values with exact close counts and zero leaks") {
+    key_slot: 0
+    val_slot: 1
+    table_close_reset(key_slot)
+    table_close_reset(val_slot)
+    if true {
+        ^m: HashMapTable<TableCloseItem, TableCloseItem>.new()
+        loop i in 0..<40 {
+            k: TableCloseItem{id: i, label: "k-{i}", counter_slot: key_slot}
+            v: TableCloseItem{id: i * 10, label: "v-{i}", counter_slot: val_slot}
+            assert(m.insert(^^k, ^^v) == None)
+        }
+        assert_eq(table_close_read(key_slot), 0)
+        assert_eq(table_close_read(val_slot), 0)
+
+        // Replace existing key: old key closes once, old value returns to caller.
+        k_dup: TableCloseItem{id: 5, label: "k-5", counter_slot: key_slot}
+        v_new: TableCloseItem{id: 555, label: "v-new", counter_slot: val_slot}
+        if true {
+            old_v: m.insert(^^k_dup, ^^v_new) ?? panic("expected replaced value")
+            assert_eq(old_v.id, 50)
+            assert_eq(table_close_read(val_slot), 0)
+        }
+        assert_eq(table_close_read(key_slot), 1)
+        assert_eq(table_close_read(val_slot), 1)
+
+        // Borrow and mutate a Close value in place without copying.
+        probe_5: TableCloseItem{id: 5, label: "k-5", counter_slot: key_slot}
+        got_id: m.with_value(probe_5, fn(v: TableCloseItem) -> Int { v.id })
+        assert_eq(got_id, Val(555))
+        _: m.edit_value(probe_5, fn(v: ^TableCloseItem) { v.id = 777 })
+        assert_eq(m.with_value(probe_5, fn(v: TableCloseItem) -> Int { v.id }), Val(777))
+
+        // Remove 20 entries: exercises swap_pop + backward-shift deletion across collision chains.
+        loop i in 0..<20 {
+            probe: TableCloseItem{id: i, label: "k-{i}", counter_slot: key_slot}
+            removed: m.remove(probe) ?? panic("expected close value {i}")
+            if i == 5 { assert_eq(removed.id, 777) } else { assert_eq(removed.id, i * 10) }
+        }
+        // probe_5 still live until block exit; 20 loop probes + 20 removed table keys + 1 replaced key = 41.
+        assert_eq(table_close_read(key_slot), 41)
+        assert_eq(table_close_read(val_slot), 21)
+        assert_eq(m.len(), 20)
+    }
+    // Scope end closes probe_5 (1) + remaining 20 keys + remaining 20 values.
+    assert_eq(table_close_read(key_slot), 62)
+    assert_eq(table_close_read(val_slot), 41)
+}
+
+#Test("Map reads, writes and iterates in ascending key order") {
+    ^m: Map<String, Int>.new()
+    assert_eq(m.add("b", 2), None)
+    assert_eq(m.add("a", 1), None)
+    assert_eq(m.add("b", 3), Val(2))
+    assert_eq(m.len(), 2)
+    assert_eq(m.first(), Val("a"))
+    assert_eq(m.to_list(), [{key: String, value: Int}]{{key: "a", value: 1}, {key: "b", value: 3}})
+    assert_eq("{m}", "[a: 1, b: 3]")
+    assert_eq("{m:Debug}", "[\"a\": 1, \"b\": 3]")
+    assert_eq(m.fold(0, fn(total: Int, key: String, value: Int) { total + value }), 4)
+    assert_eq(m.pop_first(), Val(1))
+    assert_eq(m.remove("b"), Val(3))
+    assert(m.is_empty())
+    assert_eq("{m}", "[:]")
+}

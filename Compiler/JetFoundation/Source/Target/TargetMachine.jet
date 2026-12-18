@@ -1,6 +1,19 @@
 // Driver-owned target selection and dossier construction ported and
 // Driver.target_machine_for_facts.
 
+use {
+    authority
+    declarations: "../Facts/Declarations.jet"
+    diagnostics
+    layout_mod: layout
+    names_mod: "../AST/Names.jet"
+    registration_facts
+    render
+    ring_layer
+    sha256_mod: sha256
+    target_facts
+}
+
 // The one target capability vocabulary. A capability's name is its Target
 // build fact row (Prelude/Facts.jet), and the provider dossier writes one fact
 // per capability in this order.
@@ -48,11 +61,11 @@ TargetUnsafeGate: struct {
 
 MMIOAccess: struct {
     address: Int,
-    size: ByteSize,
+    size: target_facts.ByteSize,
     unsafe_gate: TargetUnsafeGate?,
 }
 
-TargetMachineUse: struct {
+Use: struct {
     stack_bytes: Int,
     static_ram_bytes: Int,
     heap_required: Bool,
@@ -71,9 +84,9 @@ SizeBudgetReport: struct {
 }
 
 #Error
-TargetMachineError: enum {
+MachineError: enum {
     MissingTargetTriple,
-    MissingMemoryKind(kind: MemoryKind),
+    MissingMemoryKind(kind: target_facts.MemoryKind),
     DuplicateMemoryRegion(name: String),
     EmptyMemoryRegion(name: String),
     MemoryAddressOverflow(name: String),
@@ -92,7 +105,7 @@ TargetMachineError: enum {
     InvalidProviderContract(capability: String, provider: String, sha256: String),
     RamOverflow(used_bytes: Int, ram_bytes: Int),
     HeapRequiresAllocator,
-    CoreAPIUnavailable(api: String, required: RuntimeLayer, available: RuntimeLayer),
+    CoreAPIUnavailable(api: String, required: target_facts.RuntimeLayer, available: target_facts.RuntimeLayer),
     MMIOOutsideRegion(address: Int, size_bytes: Int),
     MMIOMissingUnsafeGate(address: Int),
     MMIOEmptyUnsafeReason(address: Int),
@@ -115,7 +128,7 @@ TargetMachineError: enum {
     RegisterOutsideBlock(block: String, register: String),
     UnknownRegisterBlock(block: String),
     UnknownRegister(block: String, register: String),
-    RegisterWidthMismatch(block: String, register: String, expected: RegisterWidth, actual: RegisterWidth),
+    RegisterWidthMismatch(block: String, register: String, expected: target_facts.RegisterWidth, actual: target_facts.RegisterWidth),
     RegisterReadDenied(block: String, register: String),
     RegisterWriteDenied(block: String, register: String),
     DuplicateInterrupt(name: String),
@@ -128,32 +141,32 @@ TargetMachineError: enum {
     DuplicateDMAChannelNumber(channel: Int),
     DMATransferSizeZero(channel: String),
     UnknownDMAChannel(channel: String),
-    DMAOwnershipMismatch(channel: String, buffer: String, expected: TargetDMAOwner, actual: TargetDMAOwner),
+    DMAOwnershipMismatch(channel: String, buffer: String, expected: target_facts.TargetDMAOwner, actual: target_facts.TargetDMAOwner),
     DMAStartWhileInFlight(channel: String, buffer: String),
     DMAWaitWithoutTransfer(channel: String, buffer: String),
     DMABufferUnavailable(channel: String, buffer: String),
     DMAWaitChannelMismatch(channel: String, buffer: String),
 }
 
-jet_target_abi_c: fn() -> ProviderABI { ProviderABI{calling_convention: "C", version: "1"} }
+jet_target_abi_c: fn() -> target_facts.ProviderABI { target_facts.ProviderABI{calling_convention: "C", version: "1"} }
 
-jet_target_hardware_empty: fn() -> TargetHardwareFacts {
-    TargetHardwareFacts{
+jet_target_hardware_empty: fn() -> target_facts.TargetHardwareFacts {
+    target_facts.TargetHardwareFacts{
         svd: None,
-        register_blocks: [TargetRegisterBlockFact]{},
-        interrupts: [TargetInterruptFact]{},
-        dma_channels: [TargetDMAChannelFact]{},
+        register_blocks: [target_facts.TargetRegisterBlockFact]{},
+        interrupts: [target_facts.TargetInterruptFact]{},
+        dma_channels: [target_facts.TargetDMAChannelFact]{},
     }
 }
 
-jet_target_machine_base: fn(name: String, triple: String, no_os: Bool, linker: LinkerInput, allocator: AllocatorPolicy, panic_value: PanicPolicy, mmio: MMIOPolicy, wall_clock: ClockPolicy, monotonic_clock: ClockPolicy, zone_data: ClockPolicy, sleep: ClockPolicy, entropy: EntropyPolicy, scheduler: SchedulerPolicy, byte_sink: ByteSinkPolicy, startup: StartupPolicy, startup_entry: String, startup_vectors: String, startup_placement: String, package_version: String) -> TargetMachine {
-    layout: jet_target_layout_from_triple(triple, package_version)
-    TargetMachine{
+jet_target_machine_base: fn(name: String, triple: String, no_os: Bool, linker: target_facts.LinkerInput, allocator: target_facts.AllocatorPolicy, panic_value: target_facts.PanicPolicy, mmio: target_facts.MMIOPolicy, wall_clock: target_facts.ClockPolicy, monotonic_clock: target_facts.ClockPolicy, zone_data: target_facts.ClockPolicy, sleep: target_facts.ClockPolicy, entropy: target_facts.EntropyPolicy, scheduler: target_facts.SchedulerPolicy, byte_sink: target_facts.ByteSinkPolicy, startup: target_facts.StartupPolicy, startup_entry: String, startup_vectors: String, startup_placement: String, package_version: String) -> common.TargetMachine {
+    layout: layout_mod.jet_target_layout_from_triple(triple, package_version)
+    common.TargetMachine{
         name: name.copy(),
         triple: triple.copy(),
-        layout: layout.facts,
+        layout: layout.facts.copy(),
         no_os: no_os,
-        memory: [MemoryRegion]{},
+        memory: [target_facts.MemoryRegion]{},
         linker: linker.copy(),
         allocator: allocator.copy(),
         panic: panic_value.copy(),
@@ -171,28 +184,28 @@ jet_target_machine_base: fn(name: String, triple: String, no_os: Bool, linker: L
         startup_abi: jet_target_abi_c(),
         startup_placement: startup_placement.copy(),
         hardware: jet_target_hardware_empty(),
-        programmers: [TargetProgrammerFacts]{},
-        audit: AuditPolicy{build_artifact: true, dossier_lens: true},
+        programmers: [target_facts.TargetProgrammerFacts]{},
+        audit: target_facts.AuditPolicy{build_artifact: true, dossier_lens: true},
     }
 }
 
-jet_target_machine_hosted: fn(triple: String, package_version: String) -> TargetMachine {
+jet_target_machine_hosted: fn(triple: String, package_version: String) -> common.TargetMachine {
     jet_target_machine_base(
         "hosted",
         triple,
         false,
-        LinkerInput.HostedDefault,
-        AllocatorPolicy.HostedDefault,
-        PanicPolicy.HostedDefault,
-        MMIOPolicy.HostedDefault,
-        ClockPolicy.HostedDefault,
-        ClockPolicy.HostedDefault,
-        ClockPolicy.HostedDefault,
-        ClockPolicy.HostedDefault,
-        EntropyPolicy.HostedDefault,
-        SchedulerPolicy.HostedDefault,
-        ByteSinkPolicy.HostedDefault,
-        StartupPolicy.HostedDefault,
+        target_facts.LinkerInput.HostedDefault,
+        target_facts.AllocatorPolicy.HostedDefault,
+        target_facts.PanicPolicy.HostedDefault,
+        target_facts.MMIOPolicy.HostedDefault,
+        target_facts.ClockPolicy.HostedDefault,
+        target_facts.ClockPolicy.HostedDefault,
+        target_facts.ClockPolicy.HostedDefault,
+        target_facts.ClockPolicy.HostedDefault,
+        target_facts.EntropyPolicy.HostedDefault,
+        target_facts.SchedulerPolicy.HostedDefault,
+        target_facts.ByteSinkPolicy.HostedDefault,
+        target_facts.StartupPolicy.HostedDefault,
         "",
         "",
         "",
@@ -200,23 +213,23 @@ jet_target_machine_hosted: fn(triple: String, package_version: String) -> Target
     )
 }
 
-jet_target_machine_bare_metal: fn(name: String, triple: String, package_version: String) -> TargetMachine {
+jet_target_machine_bare_metal: fn(name: String, triple: String, package_version: String) -> common.TargetMachine {
     jet_target_machine_base(
         name,
         triple,
         true,
-        LinkerInput.Generated,
-        AllocatorPolicy.Unspecified,
-        PanicPolicy.Unspecified,
-        MMIOPolicy.Unspecified,
-        ClockPolicy.Unspecified,
-        ClockPolicy.Unspecified,
-        ClockPolicy.Unspecified,
-        ClockPolicy.Unspecified,
-        EntropyPolicy.Unspecified,
-        SchedulerPolicy.Unspecified,
-        ByteSinkPolicy.Unspecified,
-        StartupPolicy.Unspecified,
+        target_facts.LinkerInput.Generated,
+        target_facts.AllocatorPolicy.Unspecified,
+        target_facts.PanicPolicy.Unspecified,
+        target_facts.MMIOPolicy.Unspecified,
+        target_facts.ClockPolicy.Unspecified,
+        target_facts.ClockPolicy.Unspecified,
+        target_facts.ClockPolicy.Unspecified,
+        target_facts.ClockPolicy.Unspecified,
+        target_facts.EntropyPolicy.Unspecified,
+        target_facts.SchedulerPolicy.Unspecified,
+        target_facts.ByteSinkPolicy.Unspecified,
+        target_facts.StartupPolicy.Unspecified,
         "Reset_Handler",
         "vectors",
         ".vectors",
@@ -287,24 +300,24 @@ jet_target_optional_string_json: fn(value: String?) -> String {
     jet_target_json_quote(actual)
 }
 
-jet_target_optional_contract_json: fn(value: ProviderContract?) -> String {
+jet_target_optional_contract_json: fn(value: target_facts.ProviderContract?) -> String {
     contract: value.copy() ?? return "null"
     jet_target_provider_contract_json(contract)
 }
 
-jet_target_provider_contract_json: fn(value: ProviderContract) -> String {
+jet_target_provider_contract_json: fn(value: target_facts.ProviderContract) -> String {
     "{{\"provider\":{jet_target_json_quote(value.provider)},\"sha256\":{jet_target_json_quote(value.sha256)},\"provenance\":{jet_target_json_quote(value.provenance)},\"abi\":{jet_target_abi_json(value.abi)},\"limits\":{jet_target_provider_limits_json(value.limits)}}}"
 }
 
-jet_target_abi_json: fn(value: ProviderABI) -> String {
+jet_target_abi_json: fn(value: target_facts.ProviderABI) -> String {
     "{{\"calling_convention\":{jet_target_json_quote(value.calling_convention)},\"version\":{jet_target_json_quote(value.version)}}}"
 }
 
-jet_target_provider_limits_json: fn(value: ProviderLimits) -> String {
+jet_target_provider_limits_json: fn(value: target_facts.ProviderLimits) -> String {
     "{{\"max_request_bytes\":{jet_target_optional_int_json(value.max_request_bytes)},\"max_response_bytes\":{jet_target_optional_int_json(value.max_response_bytes)},\"max_calls\":{jet_target_optional_int_json(value.max_calls)}}}"
 }
 
-jet_target_linker_json: fn(value: LinkerInput) -> String {
+jet_target_linker_json: fn(value: target_facts.LinkerInput) -> String {
     if value == {
         .HostedDefault -> "{{\"kind\":\"hosted-default\"}}"
         .Unspecified -> "{{\"kind\":\"unspecified\"}}"
@@ -313,7 +326,7 @@ jet_target_linker_json: fn(value: LinkerInput) -> String {
     }
 }
 
-jet_target_allocator_json: fn(value: AllocatorPolicy) -> String {
+jet_target_allocator_json: fn(value: target_facts.AllocatorPolicy) -> String {
     if value == {
         .HostedDefault -> "{{\"kind\":\"hosted-default\"}}"
         .Unspecified -> "{{\"kind\":\"unspecified\"}}"
@@ -324,12 +337,12 @@ jet_target_allocator_json: fn(value: AllocatorPolicy) -> String {
     }
 }
 
-jet_target_optional_byte_size_json: fn(value: ByteSize?) -> String {
+jet_target_optional_byte_size_json: fn(value: target_facts.ByteSize?) -> String {
     size: value.copy() ?? return "null"
     "{size.bytes}"
 }
 
-jet_target_panic_json: fn(value: PanicPolicy) -> String {
+jet_target_panic_json: fn(value: target_facts.PanicPolicy) -> String {
     if value == {
         .HostedDefault -> "{{\"kind\":\"hosted-default\"}}"
         .Unspecified -> "{{\"kind\":\"unspecified\"}}"
@@ -338,7 +351,7 @@ jet_target_panic_json: fn(value: PanicPolicy) -> String {
     }
 }
 
-jet_target_clock_json: fn(value: ClockPolicy) -> String {
+jet_target_clock_json: fn(value: target_facts.ClockPolicy) -> String {
     if value == {
         .HostedDefault -> "{{\"kind\":\"hosted-default\"}}"
         .Unspecified -> "{{\"kind\":\"unspecified\"}}"
@@ -347,7 +360,7 @@ jet_target_clock_json: fn(value: ClockPolicy) -> String {
     }
 }
 
-jet_target_entropy_json: fn(value: EntropyPolicy) -> String {
+jet_target_entropy_json: fn(value: target_facts.EntropyPolicy) -> String {
     if value == {
         .HostedDefault -> "{{\"kind\":\"hosted-default\"}}"
         .Unspecified -> "{{\"kind\":\"unspecified\"}}"
@@ -356,7 +369,7 @@ jet_target_entropy_json: fn(value: EntropyPolicy) -> String {
     }
 }
 
-jet_target_scheduler_json: fn(value: SchedulerPolicy) -> String {
+jet_target_scheduler_json: fn(value: target_facts.SchedulerPolicy) -> String {
     if value == {
         .HostedDefault -> "{{\"kind\":\"hosted-default\"}}"
         .Unspecified -> "{{\"kind\":\"unspecified\"}}"
@@ -367,7 +380,7 @@ jet_target_scheduler_json: fn(value: SchedulerPolicy) -> String {
     }
 }
 
-jet_target_mmio_json: fn(value: MMIOPolicy) -> String {
+jet_target_mmio_json: fn(value: target_facts.MMIOPolicy) -> String {
     if value == {
         .HostedDefault -> "{{\"kind\":\"hosted-default\"}}"
         .Unspecified -> "{{\"kind\":\"unspecified\"}}"
@@ -376,7 +389,7 @@ jet_target_mmio_json: fn(value: MMIOPolicy) -> String {
     }
 }
 
-jet_target_byte_sink_json: fn(value: ByteSinkPolicy) -> String {
+jet_target_byte_sink_json: fn(value: target_facts.ByteSinkPolicy) -> String {
     if value == {
         .HostedDefault -> "{{\"kind\":\"hosted-default\"}}"
         .Unspecified -> "{{\"kind\":\"unspecified\"}}"
@@ -385,7 +398,7 @@ jet_target_byte_sink_json: fn(value: ByteSinkPolicy) -> String {
     }
 }
 
-jet_target_byte_sink_component_json: fn(value: ByteSinkPolicy, component: String) -> String {
+jet_target_byte_sink_component_json: fn(value: target_facts.ByteSinkPolicy, component: String) -> String {
     if value == {
         .HostedDefault -> "{{\"kind\":\"hosted-default\"}}"
         .Unspecified -> "{{\"kind\":\"unspecified\"}}"
@@ -401,7 +414,7 @@ jet_target_byte_sink_component_json: fn(value: ByteSinkPolicy, component: String
     }
 }
 
-jet_target_startup_json: fn(value: StartupPolicy) -> String {
+jet_target_startup_json: fn(value: target_facts.StartupPolicy) -> String {
     if value == {
         .HostedDefault -> "{{\"kind\":\"hosted-default\"}}"
         .Unspecified -> "{{\"kind\":\"unspecified\"}}"
@@ -409,7 +422,7 @@ jet_target_startup_json: fn(value: StartupPolicy) -> String {
     }
 }
 
-jet_target_register_width_name: fn(value: RegisterWidth) -> String {
+jet_target_register_width_name: fn(value: target_facts.RegisterWidth) -> String {
     if value == {
         .U8 -> "u8"
         .U16 -> "u16"
@@ -418,7 +431,7 @@ jet_target_register_width_name: fn(value: RegisterWidth) -> String {
     }
 }
 
-jet_target_register_access_name: fn(value: TargetRegisterAccessMode) -> String {
+jet_target_register_access_name: fn(value: target_facts.TargetRegisterAccessMode) -> String {
     if value == {
         .ReadOnly -> "read-only"
         .WriteOnly -> "write-only"
@@ -426,7 +439,7 @@ jet_target_register_access_name: fn(value: TargetRegisterAccessMode) -> String {
     }
 }
 
-jet_target_memory_kind_name: fn(value: MemoryKind) -> String {
+jet_target_memory_kind_name: fn(value: target_facts.MemoryKind) -> String {
     if value == {
         .Flash -> "flash"
         .Ram -> "ram"
@@ -435,7 +448,7 @@ jet_target_memory_kind_name: fn(value: MemoryKind) -> String {
     }
 }
 
-jet_target_memory_access_name: fn(value: MemoryAccess) -> String {
+jet_target_memory_access_name: fn(value: target_facts.MemoryAccess) -> String {
     if value == {
         .R -> "r"
         .Rw -> "rw"
@@ -444,12 +457,12 @@ jet_target_memory_access_name: fn(value: MemoryAccess) -> String {
     }
 }
 
-jet_target_memory_json: fn(regions: [MemoryRegion]) -> String {
+jet_target_memory_json: fn(regions: [target_facts.MemoryRegion]) -> String {
     rows: [loop region in regions { "{{\"name\":{jet_target_json_quote(region.name)},\"origin\":{region.origin},\"size_bytes\":{region.size.bytes},\"kind\":{jet_target_json_quote(jet_target_memory_kind_name(region.kind))},\"access\":{jet_target_json_quote(jet_target_memory_access_name(region.access))}}}" }]
     "[{rows.join(",")}]"
 }
 
-jet_target_hardware_json: fn(facts: TargetHardwareFacts) -> String {
+jet_target_hardware_json: fn(facts: target_facts.TargetHardwareFacts) -> String {
     svd: if facts.svd == {
         .Val(provenance) -> "{{\"source\":{jet_target_json_quote(provenance.source)},\"sha256\":{jet_target_json_quote(provenance.sha256)}}}"
         .None -> "null"
@@ -466,13 +479,13 @@ jet_target_hardware_json: fn(facts: TargetHardwareFacts) -> String {
     }
     ^channels: [String]{}
     loop channel_value in facts.dma_channels {
-        ownership: if channel_value.ownership == TargetDMAOwnership.Borrowed { "borrowed" } else { "transfer" }
+        ownership: if channel_value.ownership == target_facts.TargetDMAOwnership.Borrowed { "borrowed" } else { "transfer" }
         channels.push("{{\"name\":{jet_target_json_quote(channel_value.name)},\"channel\":{channel_value.channel},\"transfer_width\":{jet_target_json_quote(jet_target_register_width_name(channel_value.transfer_width))},\"ownership\":{jet_target_json_quote(ownership)},\"max_transfer_bytes\":{jet_target_optional_int_json(channel_value.max_transfer_bytes)}}}")
     }
     "{{\"svd\":{svd},\"register_blocks\":[{blocks.join(",")}],\"interrupts\":[{interrupts.join(",")}],\"dma_channels\":[{channels.join(",")}]}}"
 }
 
-jet_target_programmer_adapter_name: fn(value: TargetProgrammerAdapter) -> String {
+jet_target_programmer_adapter_name: fn(value: target_facts.TargetProgrammerAdapter) -> String {
     if value == {
         .Emulator -> "emulator"
         .ProbeRs -> "probe-rs"
@@ -480,7 +493,7 @@ jet_target_programmer_adapter_name: fn(value: TargetProgrammerAdapter) -> String
     }
 }
 
-jet_target_programmers_json: fn(programmers: [TargetProgrammerFacts]) -> String {
+jet_target_programmers_json: fn(programmers: [target_facts.TargetProgrammerFacts]) -> String {
     ^rows: [String]{}
     loop programmer in programmers {
         ^config: [String]{}
@@ -490,7 +503,7 @@ jet_target_programmers_json: fn(programmers: [TargetProgrammerFacts]) -> String 
     "[{rows.join(",")}]"
 }
 
-jet_target_programmer_missing_fact: fn(facts: TargetProgrammerFacts) -> String? {
+jet_target_programmer_missing_fact: fn(facts: target_facts.TargetProgrammerFacts) -> String? {
     if facts.executable.trim().is_empty() { return Val("executable") }
     loop value in facts.config {
         if value.trim().is_empty() { return Val("config") }
@@ -520,12 +533,12 @@ jet_target_atomic_word_supported: fn(triple: String) -> Bool {
     triple.starts_with("x86_64-") || triple.starts_with("aarch64-") || triple.starts_with("wasm32-")
 }
 
-jet_target_provider_facts_json: fn(machine: TargetMachine) -> String {
+jet_target_provider_facts_json: fn(machine: common.TargetMachine) -> String {
     facts: [loop capability in TARGET_CAPABILITY_ALL { "{{\"capability\":{jet_target_json_quote(jet_target_capability_name(capability))},\"fact\":{jet_target_capability_fact_json(machine, capability)}}}" }]
     "[{facts.join(",")}]"
 }
 
-jet_target_capability_fact_json: fn(machine: TargetMachine, capability: TargetCapability) -> String {
+jet_target_capability_fact_json: fn(machine: common.TargetMachine, capability: TargetCapability) -> String {
     if capability == {
         .Allocator -> jet_target_allocator_json(machine.allocator)
         .Memory -> jet_target_memory_json(machine.memory)
@@ -546,7 +559,7 @@ jet_target_capability_fact_json: fn(machine: TargetMachine, capability: TargetCa
     }
 }
 
-jet_target_environment_identity: fn(machine: TargetMachine) -> String {
+jet_target_environment_identity: fn(machine: common.TargetMachine) -> String {
     if {
         machine.no_os -> "no-os"
         machine.triple.contains("wasip") -> "wasi"
@@ -559,12 +572,19 @@ jet_target_environment_identity: fn(machine: TargetMachine) -> String {
 // machine's `core.target` facts derive: a web build's host starts no
 // processes and makes no C foreign calls; a native or WASI host lacks none.
 // A machine with no OS is checked by its own policies instead.
-jet_target_machine_denied_effects: fn(machine: TargetMachine) -> [String] {
+jet_target_machine_denied_effects: fn(machine: common.TargetMachine) -> [String] {
     if jet_target_environment_identity(machine) == "browser" { return [String]{"Exec", "FFI"} }
     [String]{}
 }
 
-jet_target_provider_identity: fn(machine: TargetMachine) -> String {
+// The effect roots only an operating system serves: files, the network, the
+// process environment, and other processes. A Core operation whose row uses
+// one is the hosted runtime layer, which a machine with no OS does not run.
+jet_target_hosted_effects: fn() -> [String] {
+    [String]{"Net", "FS", "Env", "Exec"}
+}
+
+jet_target_provider_identity: fn(machine: common.TargetMachine) -> String {
     ^bytes: [U8]{}
     jet_target_append_frame(^bytes, "environment", jet_target_environment_identity(machine))
     jet_target_append_frame(^bytes, "linker", jet_target_linker_json(machine.linker))
@@ -583,15 +603,15 @@ jet_target_provider_identity: fn(machine: TargetMachine) -> String {
     jet_target_append_frame(^bytes, "provider_facts", jet_target_provider_facts_json(machine))
     jet_target_append_frame(^bytes, "hardware", jet_target_hardware_json(machine.hardware))
     jet_target_append_frame(^bytes, "programmers", jet_target_programmers_json(machine.programmers))
-    jet_target_append_frame(^bytes, "layout_facts", jet_target_layout_cache_identity(machine.layout))
-    "target-providers-v1:{sha256_hex_bytes(sha256_bytes(bytes))}"
+    jet_target_append_frame(^bytes, "layout_facts", layout_mod.jet_target_layout_cache_identity(machine.layout))
+    "target-providers-v1:{sha256_mod.hex_bytes(sha256_mod.bytes2(bytes))}"
 }
 
 // The target dossier: one JSON object with the machine's name, triple,
 // environment and provider identity, every policy and provider fact, and the
 // tiers it runs at. It exists only for a machine whose audit policy keeps the
 // dossier lens.
-jet_target_machine_dossier_json: fn(machine: TargetMachine) -> String? {
+jet_target_machine_dossier_json: fn(machine: common.TargetMachine) -> String? {
     if !machine.audit.dossier_lens { return None }
     fields: [String]{
         "\"name\":{jet_target_json_quote(machine.name)}",
@@ -620,22 +640,22 @@ jet_target_machine_dossier_json: fn(machine: TargetMachine) -> String? {
     Val("{{{fields.join(",")}}}")
 }
 
-jet_target_allocator_provides_heap: fn(policy: AllocatorPolicy) -> Bool {
+jet_target_allocator_provides_heap: fn(policy: target_facts.AllocatorPolicy) -> Bool {
     if policy == {
         .HostedDefault | .Provider(_) | .Fixed(_, _) | .Counting(_) -> true
         .Unspecified | .NoAllocator -> false
     }
 }
 
-jet_target_max_runtime_layer: fn(machine: TargetMachine) -> RuntimeLayer {
+jet_target_max_runtime_layer: fn(machine: common.TargetMachine) -> target_facts.RuntimeLayer {
     if {
-        !machine.no_os -> RuntimeLayer.Std
-        jet_target_allocator_provides_heap(machine.allocator) -> RuntimeLayer.Alloc
-        else -> RuntimeLayer.Core
+        !machine.no_os -> target_facts.RuntimeLayer.Std
+        jet_target_allocator_provides_heap(machine.allocator) -> target_facts.RuntimeLayer.Alloc
+        else -> target_facts.RuntimeLayer.Core
     }
 }
 
-jet_target_machine_for_facts: fn(no_os: Bool, web_target: Bool, target_triple: String, package_version: String) -> TargetMachine {
+jet_target_machine_for_facts: fn(no_os: Bool, web_target: Bool, target_triple: String, package_version: String) -> common.TargetMachine {
     if {
         web_target -> jet_target_machine_wasm_browser(package_version)
         target_triple == "wasm32-wasip2" -> jet_target_machine_wasm_wasi(package_version)
@@ -644,59 +664,59 @@ jet_target_machine_for_facts: fn(no_os: Bool, web_target: Bool, target_triple: S
     }
 }
 
-jet_target_wasm_provider: fn(name: String, implementation: String) -> ProviderContract {
+jet_target_wasm_provider: fn(name: String, implementation: String) -> target_facts.ProviderContract {
     ^bytes: [U8]{}
     jet_target_append_frame(^bytes, "provider", name)
     jet_target_append_frame(^bytes, "implementation", implementation)
-    digest: sha256_hex_bytes(sha256_bytes(bytes))
-    ProviderContract{
+    digest: sha256_mod.hex_bytes(sha256_mod.bytes2(bytes))
+    target_facts.ProviderContract{
         provider: name.copy(),
         sha256: "sha256:{digest}",
         provenance: "provider:{name}",
         abi: jet_target_abi_c(),
-        limits: ProviderLimits{max_request_bytes: None, max_response_bytes: None, max_calls: None},
+        limits: target_facts.ProviderLimits{max_request_bytes: None, max_response_bytes: None, max_calls: None},
     }
 }
 
-jet_target_machine_wasm_browser: fn(package_version: String) -> TargetMachine {
+jet_target_machine_wasm_browser: fn(package_version: String) -> common.TargetMachine {
     ^machine: jet_target_machine_hosted("wasm32-unknown-unknown", package_version)
     machine.name = "wasm.browser"
-    machine.allocator = AllocatorPolicy.Provider{provider: jet_target_wasm_provider("wasm.browser.allocator", "wasm-browser-allocator")}
-    machine.panic = PanicPolicy.Report{provider: jet_target_wasm_provider("wasm.browser.report", "wasm-browser-report")}
-    machine.mmio = MMIOPolicy.NoMMIO
-    machine.wall_clock = ClockPolicy.Provider{provider: jet_target_wasm_provider("wasm.browser.wall_clock", "wasm-browser-wall")}
-    machine.monotonic_clock = ClockPolicy.Provider{provider: jet_target_wasm_provider("wasm.browser.monotonic_clock", "wasm-browser-mono")}
-    machine.zone_data = ClockPolicy.Provider{provider: jet_target_wasm_provider("wasm.browser.zone_data", "wasm-browser-zone")}
-    machine.sleep = ClockPolicy.Provider{provider: jet_target_wasm_provider("wasm.browser.sleep", "wasm-browser-sleep")}
-    machine.entropy = EntropyPolicy.Provider{provider: jet_target_wasm_provider("wasm.browser.entropy", "wasm-browser-entropy")}
-    machine.scheduler = SchedulerPolicy.Cooperative{provider: jet_target_wasm_provider("wasm.browser.scheduler", "wasm-browser-scheduler")}
-    machine.byte_sink = ByteSinkPolicy.Provider{
+    machine.allocator = target_facts.AllocatorPolicy.Provider{provider: jet_target_wasm_provider("wasm.browser.allocator", "wasm-browser-allocator")}
+    machine.panic = target_facts.PanicPolicy.Report{provider: jet_target_wasm_provider("wasm.browser.report", "wasm-browser-report")}
+    machine.mmio = target_facts.MMIOPolicy.NoMMIO
+    machine.wall_clock = target_facts.ClockPolicy.Provider{provider: jet_target_wasm_provider("wasm.browser.wall_clock", "wasm-browser-wall")}
+    machine.monotonic_clock = target_facts.ClockPolicy.Provider{provider: jet_target_wasm_provider("wasm.browser.monotonic_clock", "wasm-browser-mono")}
+    machine.zone_data = target_facts.ClockPolicy.Provider{provider: jet_target_wasm_provider("wasm.browser.zone_data", "wasm-browser-zone")}
+    machine.sleep = target_facts.ClockPolicy.Provider{provider: jet_target_wasm_provider("wasm.browser.sleep", "wasm-browser-sleep")}
+    machine.entropy = target_facts.EntropyPolicy.Provider{provider: jet_target_wasm_provider("wasm.browser.entropy", "wasm-browser-entropy")}
+    machine.scheduler = target_facts.SchedulerPolicy.Cooperative{provider: jet_target_wasm_provider("wasm.browser.scheduler", "wasm-browser-scheduler")}
+    machine.byte_sink = target_facts.ByteSinkPolicy.Provider{
         read: Val(jet_target_wasm_provider("wasm.browser.io_read", "wasm-browser-read")),
         write: Val(jet_target_wasm_provider("wasm.browser.io_write", "wasm-browser-write")),
         report: Val(jet_target_wasm_provider("wasm.browser.report", "wasm-browser-report")),
     }
-    machine.startup = StartupPolicy.Generated{provider: jet_target_wasm_provider("wasm.browser.startup", "wasm-browser-startup")}
+    machine.startup = target_facts.StartupPolicy.Generated{provider: jet_target_wasm_provider("wasm.browser.startup", "wasm-browser-startup")}
     machine
 }
 
-jet_target_machine_wasm_wasi: fn(package_version: String) -> TargetMachine {
+jet_target_machine_wasm_wasi: fn(package_version: String) -> common.TargetMachine {
     ^machine: jet_target_machine_hosted("wasm32-wasip2", package_version)
     machine.name = "wasm.wasi"
-    machine.allocator = AllocatorPolicy.Provider{provider: jet_target_wasm_provider("wasm.wasi.allocator", "wasm-wasi-allocator")}
-    machine.panic = PanicPolicy.Report{provider: jet_target_wasm_provider("wasm.wasi.report", "wasm-wasi-report")}
-    machine.mmio = MMIOPolicy.NoMMIO
-    machine.wall_clock = ClockPolicy.Provider{provider: jet_target_wasm_provider("wasm.wasi.wall_clock", "wasm-wasi-wall")}
-    machine.monotonic_clock = ClockPolicy.Provider{provider: jet_target_wasm_provider("wasm.wasi.monotonic_clock", "wasm-wasi-mono")}
-    machine.zone_data = ClockPolicy.Provider{provider: jet_target_wasm_provider("wasm.wasi.zone_data", "wasm-wasi-zone")}
-    machine.sleep = ClockPolicy.Provider{provider: jet_target_wasm_provider("wasm.wasi.sleep", "wasm-wasi-sleep")}
-    machine.entropy = EntropyPolicy.Provider{provider: jet_target_wasm_provider("wasm.wasi.entropy", "wasm-wasi-entropy")}
-    machine.scheduler = SchedulerPolicy.BoardRuntime{provider: jet_target_wasm_provider("wasm.wasi.scheduler", "wasm-wasi-scheduler")}
-    machine.byte_sink = ByteSinkPolicy.Provider{
+    machine.allocator = target_facts.AllocatorPolicy.Provider{provider: jet_target_wasm_provider("wasm.wasi.allocator", "wasm-wasi-allocator")}
+    machine.panic = target_facts.PanicPolicy.Report{provider: jet_target_wasm_provider("wasm.wasi.report", "wasm-wasi-report")}
+    machine.mmio = target_facts.MMIOPolicy.NoMMIO
+    machine.wall_clock = target_facts.ClockPolicy.Provider{provider: jet_target_wasm_provider("wasm.wasi.wall_clock", "wasm-wasi-wall")}
+    machine.monotonic_clock = target_facts.ClockPolicy.Provider{provider: jet_target_wasm_provider("wasm.wasi.monotonic_clock", "wasm-wasi-mono")}
+    machine.zone_data = target_facts.ClockPolicy.Provider{provider: jet_target_wasm_provider("wasm.wasi.zone_data", "wasm-wasi-zone")}
+    machine.sleep = target_facts.ClockPolicy.Provider{provider: jet_target_wasm_provider("wasm.wasi.sleep", "wasm-wasi-sleep")}
+    machine.entropy = target_facts.EntropyPolicy.Provider{provider: jet_target_wasm_provider("wasm.wasi.entropy", "wasm-wasi-entropy")}
+    machine.scheduler = target_facts.SchedulerPolicy.BoardRuntime{provider: jet_target_wasm_provider("wasm.wasi.scheduler", "wasm-wasi-scheduler")}
+    machine.byte_sink = target_facts.ByteSinkPolicy.Provider{
         read: Val(jet_target_wasm_provider("wasm.wasi.io_read", "wasm-wasi-read")),
         write: Val(jet_target_wasm_provider("wasm.wasi.io_write", "wasm-wasi-write")),
         report: Val(jet_target_wasm_provider("wasm.wasi.report", "wasm-wasi-report")),
     }
-    machine.startup = StartupPolicy.Generated{provider: jet_target_wasm_provider("wasm.wasi.startup", "wasm-wasi-startup")}
+    machine.startup = target_facts.StartupPolicy.Generated{provider: jet_target_wasm_provider("wasm.wasi.startup", "wasm-wasi-startup")}
     machine
 }
 
@@ -712,28 +732,28 @@ jet_target_package_version_from_compiler_identity: fn(identity: String) -> Strin
 // bare-metal or no-OS Wasm machine), else the OS its triple names
 // (jet_target_triple_os), else the host's (`host_os` is a key such as
 // `macos`), else Linux.
-jet_target_active_os_name: fn(machine: TargetMachine, host_os: String) -> String {
-    if machine.no_os { return target_os_name(TTargetOS.Freestanding) }
-    if jet_target_triple_os(machine.triple) == .Val(os) { return target_os_name(os) }
-    target_os_name(target_os_parse(host_os) ?? TTargetOS.Linux)
+jet_target_active_os_name: fn(machine: common.TargetMachine, host_os: String) -> String {
+    if machine.no_os { return declarations.target_os_name(declarations.TTargetOS.Freestanding) }
+    if jet_target_triple_os(machine.triple) == .Val(os) { return declarations.target_os_name(os) }
+    declarations.target_os_name(declarations.target_os_parse(host_os) ?? declarations.TTargetOS.Linux)
 }
 
 // The OS a target triple names: Web for the browser's Wasm triple, Wasm for
 // any other Wasm triple, else the triple's native OS; None when it names
 // none.
-jet_target_triple_os: fn(triple: String) -> TTargetOS? {
+jet_target_triple_os: fn(triple: String) -> declarations.TTargetOS? {
     if {
-        triple == "wasm32-unknown-unknown" -> Val(TTargetOS.Web)
-        triple.starts_with("wasm") -> Val(TTargetOS.Wasm)
-        triple.contains("windows") -> Val(TTargetOS.Windows)
-        triple.contains("apple") || triple.contains("darwin") -> Val(TTargetOS.MacOS)
-        triple.contains("linux") -> Val(TTargetOS.Linux)
+        triple == "wasm32-unknown-unknown" -> Val(declarations.TTargetOS.Web)
+        triple.starts_with("wasm") -> Val(declarations.TTargetOS.Wasm)
+        triple.contains("windows") -> Val(declarations.TTargetOS.Windows)
+        triple.contains("apple") || triple.contains("darwin") -> Val(declarations.TTargetOS.MacOS)
+        triple.contains("linux") -> Val(declarations.TTargetOS.Linux)
         else -> None
     }
 }
 
-jet_target_machine_use_default: fn() -> TargetMachineUse {
-    TargetMachineUse{
+jet_target_machine_use_default: fn() -> Use {
+    Use{
         stack_bytes: 0,
         static_ram_bytes: 0,
         heap_required: false,
@@ -769,10 +789,10 @@ jet_target_capability_index: fn(capability: TargetCapability) -> Int {
 // TARGET_CAPABILITY_ALL declaration order.
 jet_target_capability_fact_names_read: fn() -> [String] {
     ^names: [String]{}
-    loop row in registration_fact_rows() {
-        if row.target != RegistrationFactTarget.Build { skip }
+    loop row in registration_facts.registration_fact_rows() {
+        if row.target != common.RegistrationFactTarget.Build { skip }
         if row.gates.contains("provider") {
-            names.push(row.name)
+            names.push(row.name.copy())
         }
     }
     names
@@ -805,7 +825,7 @@ jet_target_capabilities_for_core_usage: fn(api: String) -> [TargetCapability] {
         "core.term" -> {
             // `input` is the ambient `input` and `input.edit` its in-place
             // edit (CoreUsage notes both).
-            reads: [String]{"", "input", "input.edit", "readline", "read_until", "read_all_input", "take_bytes", "take_within", "buffered", "stdin", "binread", "read_key", "confirm", "choose", "select"}
+            reads: [String]{"", "input", "input.edit", "readline", "read_until", "read_all_input", "take_bytes", "buffered", "stdin", "binread", "keys", "confirm", "choose", "select"}
             writes: [String]{"", "input.edit", "print", "eprint", "progress", "binwrite", "stdout", "stderr", "style", "style_force"}
             if reads.contains(helper) { result.push(.IORead) }
             if writes.contains(helper) { result.push(.IOWrite) }
@@ -829,7 +849,7 @@ jet_target_capabilities_for_core_usage: fn(api: String) -> [TargetCapability] {
     result
 }
 
-jet_target_machine_use_from_core_apis: fn(apis: [String]) -> TargetMachineUse {
+jet_target_machine_use_from_core_apis: fn(apis: [String]) -> Use {
     ^usage: jet_target_machine_use_default()
     ^sorted: apis.copy()
     sorted.sort()
@@ -838,8 +858,8 @@ jet_target_machine_use_from_core_apis: fn(apis: [String]) -> TargetMachineUse {
             usage.core_apis.push(api)
         }
     }
-    loop row in jet_ring_classify_prelude_closure(usage.core_apis) {
-        if jet_ring_layer_rank(row.layer) >= jet_ring_layer_rank(.Alloc) {
+    loop row in ring_layer.jet_ring_classify_prelude_closure(usage.core_apis) {
+        if ring_layer.jet_ring_layer_rank(row.layer) >= ring_layer.jet_ring_layer_rank(.Alloc) {
             usage.heap_required = true
         }
     }
@@ -878,11 +898,11 @@ jet_target_no_whitespace: fn(value: String) -> Bool {
     true
 }
 
-jet_target_abi_valid: fn(abi: ProviderABI) -> Bool {
+jet_target_abi_valid: fn(abi: target_facts.ProviderABI) -> Bool {
     !abi.calling_convention.trim().is_empty() && !abi.version.trim().is_empty() && jet_target_no_whitespace(abi.calling_convention) && jet_target_no_whitespace(abi.version)
 }
 
-jet_target_provider_valid: fn(provider: ProviderContract) -> Bool {
+jet_target_provider_valid: fn(provider: target_facts.ProviderContract) -> Bool {
     if provider.provider.trim().is_empty() || provider.provenance.trim().is_empty() || !jet_target_abi_valid(provider.abi) {
         return false
     }
@@ -896,19 +916,19 @@ jet_target_provider_valid: fn(provider: ProviderContract) -> Bool {
     true
 }
 
-jet_target_memory_end: fn(region: MemoryRegion) -> Int? {
+jet_target_memory_end: fn(region: target_facts.MemoryRegion) -> Int? {
     end: region.origin + region.size.bytes
     if end > 18446744073709551615 { None } else { Val(end) }
 }
 
-jet_target_memory_contains: fn(region: MemoryRegion, origin: Int, size: ByteSize) -> Bool {
+jet_target_memory_contains: fn(region: target_facts.MemoryRegion, origin: Int, size: target_facts.ByteSize) -> Bool {
     end: jet_target_memory_end(region) ?? return false
     access_end: origin + size.bytes
     access_end <= 18446744073709551615 && region.origin <= origin && access_end <= end
 }
 
 // Whether the machine declares a RAM region, the no-OS form of `Target.Memory`.
-jet_target_memory_declares_ram: fn(regions: [MemoryRegion]) -> Bool {
+jet_target_memory_declares_ram: fn(regions: [target_facts.MemoryRegion]) -> Bool {
     loop region in regions {
         if region.kind == .Ram { return true }
     }
@@ -916,21 +936,21 @@ jet_target_memory_declares_ram: fn(regions: [MemoryRegion]) -> Bool {
 }
 
 // The policy provider and what it provides.
-jet_target_clock_provider: fn(policy: ClockPolicy) -> ProviderContract? {
+jet_target_clock_provider: fn(policy: target_facts.ClockPolicy) -> target_facts.ProviderContract? {
     if policy == {
         .Provider(provider) -> Val(provider)
         .HostedDefault | .Unspecified | .NoClock -> None
     }
 }
 
-jet_target_scheduler_provider: fn(policy: SchedulerPolicy) -> ProviderContract? {
+jet_target_scheduler_provider: fn(policy: target_facts.SchedulerPolicy) -> target_facts.ProviderContract? {
     if policy == {
         .Cooperative(provider) | .InterruptDriven(provider) | .BoardRuntime(provider) -> Val(provider)
         .HostedDefault | .Unspecified | .NoScheduler -> None
     }
 }
 
-jet_target_sink_provider: fn(policy: ByteSinkPolicy, capability: TargetCapability) -> ProviderContract? {
+jet_target_sink_provider: fn(policy: target_facts.ByteSinkPolicy, capability: TargetCapability) -> target_facts.ProviderContract? {
     if policy == {
         .Provider(read, write, report) -> if capability == {
             .IORead -> read
@@ -941,7 +961,7 @@ jet_target_sink_provider: fn(policy: ByteSinkPolicy, capability: TargetCapabilit
     }
 }
 
-jet_target_machine_provides_capability: fn(machine: TargetMachine, capability: TargetCapability) -> Bool {
+jet_target_machine_provides_capability: fn(machine: common.TargetMachine, capability: TargetCapability) -> Bool {
     hosted: jet_target_environment_identity(machine) == "hosted"
     if capability == {
         .Allocator -> if machine.allocator == {
@@ -981,17 +1001,17 @@ jet_target_machine_provides_capability: fn(machine: TargetMachine, capability: T
     }
 }
 
-jet_target_push_unique: fn(errors: ^[TargetMachineError], error: TargetMachineError) {
+jet_target_push_unique: fn(errors: ^[MachineError], error: MachineError) {
     if !errors.contains(error) { errors.push(error.copy()) }
 }
 
-jet_target_validate_provider_contract: fn(capability: TargetCapability, provider: ProviderContract, errors: ^[TargetMachineError]) {
+jet_target_validate_provider_contract: fn(capability: TargetCapability, provider: target_facts.ProviderContract, errors: ^[MachineError]) {
     if !jet_target_provider_valid(provider) {
         jet_target_push_unique(^errors, .InvalidProviderContract{capability: jet_target_capability_name(capability), provider: provider.provider.copy(), sha256: provider.sha256.copy()})
     }
 }
 
-jet_target_validate_simple_capability: fn(machine: TargetMachine, capability: TargetCapability, declared: Bool, hosted_default: Bool, provider: ProviderContract?, errors: ^[TargetMachineError]) {
+jet_target_validate_simple_capability: fn(machine: common.TargetMachine, capability: TargetCapability, declared: Bool, hosted_default: Bool, provider: target_facts.ProviderContract?, errors: ^[MachineError]) {
     if machine.no_os {
         if {
             hosted_default -> {
@@ -1009,9 +1029,9 @@ jet_target_validate_simple_capability: fn(machine: TargetMachine, capability: Ta
 }
 
 // Validate the memory regions; sort indices, not copied region payloads.
-jet_target_validate_memory_regions: fn(regions: [MemoryRegion], errors: ^[TargetMachineError]) {
-    ^names: name_column_table(regions.len())
-    ^seen: name_column(regions.len())
+jet_target_validate_memory_regions: fn(regions: [target_facts.MemoryRegion], errors: ^[MachineError]) {
+    ^names: names_mod.name_column_table(regions.len())
+    ^seen: names_mod.name_column(regions.len())
     ^indices: [Int]{}
     loop index in 0..<regions.len() {
         region: regions[index]
@@ -1020,8 +1040,8 @@ jet_target_validate_memory_regions: fn(regions: [MemoryRegion], errors: ^[Target
             errors.push(.MemoryAddressOverflow{name: region.name.copy()})
         }
         if {
-            name_column_get(names, seen, region.name) != None -> errors.push(.DuplicateMemoryRegion{name: region.name.copy()})
-            else -> name_column_set(^names, ^seen, region.name, 0)
+            names_mod.name_column_get(names, seen, region.name) != None -> errors.push(.DuplicateMemoryRegion{name: region.name.copy()})
+            else -> names_mod.name_column_set(^names, ^seen, region.name, 0)
         }
         indices.push(index)
     }
@@ -1036,7 +1056,7 @@ jet_target_validate_memory_regions: fn(regions: [MemoryRegion], errors: ^[Target
     }
 }
 
-jet_target_validate_linker: fn(linker: LinkerInput, no_os: Bool, errors: ^[TargetMachineError]) {
+jet_target_validate_linker: fn(linker: target_facts.LinkerInput, no_os: Bool, errors: ^[MachineError]) {
     if linker == {
         .Unspecified -> {
             if no_os { errors.push(.MissingLinkerInput) }
@@ -1051,7 +1071,7 @@ jet_target_validate_linker: fn(linker: LinkerInput, no_os: Bool, errors: ^[Targe
     }
 }
 
-jet_target_validate_allocator: fn(machine: TargetMachine, errors: ^[TargetMachineError]) {
+jet_target_validate_allocator: fn(machine: common.TargetMachine, errors: ^[MachineError]) {
     if machine.allocator == {
         .Unspecified -> {
             if machine.no_os { errors.push(.MissingAllocatorPolicy) }
@@ -1080,7 +1100,7 @@ jet_target_validate_allocator: fn(machine: TargetMachine, errors: ^[TargetMachin
     }
 }
 
-jet_target_validate_panic: fn(machine: TargetMachine, errors: ^[TargetMachineError]) {
+jet_target_validate_panic: fn(machine: common.TargetMachine, errors: ^[MachineError]) {
     if machine.no_os && (machine.panic == .Unspecified || machine.panic == .HostedDefault) {
         errors.push(.MissingPanicPolicy)
     }
@@ -1089,11 +1109,11 @@ jet_target_validate_panic: fn(machine: TargetMachine, errors: ^[TargetMachineErr
     }
 }
 
-jet_target_validate_ram_budget: fn(machine: TargetMachine, usage: TargetMachineUse, errors: ^[TargetMachineError]) {
+jet_target_validate_ram_budget: fn(machine: common.TargetMachine, usage: Use, errors: ^[MachineError]) {
     if !machine.no_os {
         return
     }
-    kinds: [MemoryKind]{.Flash, .Ram}
+    kinds: [target_facts.MemoryKind]{.Flash, .Ram}
     loop kind in kinds {
         ^present: false
         loop region in machine.memory {
@@ -1116,19 +1136,19 @@ jet_target_validate_ram_budget: fn(machine: TargetMachine, usage: TargetMachineU
     if ram > 0 && used > ram { errors.push(.RamOverflow{used_bytes: used, ram_bytes: ram}) }
 }
 
-jet_target_validate_core_usage: fn(machine: TargetMachine, usage: TargetMachineUse, errors: ^[TargetMachineError]) {
+jet_target_validate_core_usage: fn(machine: common.TargetMachine, usage: Use, errors: ^[MachineError]) {
     if usage.heap_required && !jet_target_machine_provides_capability(machine, .Allocator) {
         errors.push(.HeapRequiresAllocator)
     }
     available: jet_target_max_runtime_layer(machine)
-    loop row in jet_ring_classify_prelude_closure(usage.core_apis) {
-        if jet_ring_layer_rank(row.layer) > jet_ring_layer_rank(available) {
-            errors.push(.CoreAPIUnavailable{api: row.key, required: row.layer, available: available})
+    loop row in ring_layer.jet_ring_classify_prelude_closure(usage.core_apis) {
+        if ring_layer.jet_ring_layer_rank(row.layer) > ring_layer.jet_ring_layer_rank(available) {
+            errors.push(.CoreAPIUnavailable{api: row.key.copy(), required: row.layer.copy(), available: available})
         }
     }
 }
 
-jet_target_validate_target_capabilities: fn(machine: TargetMachine, usage: TargetMachineUse, errors: ^[TargetMachineError]) {
+jet_target_validate_target_capabilities: fn(machine: common.TargetMachine, usage: Use, errors: ^[MachineError]) {
     mmio_provider: if machine.mmio == {
         .Provider(provider) -> Val(provider)
         .HostedDefault | .Unspecified | .NoMMIO -> None
@@ -1191,7 +1211,7 @@ jet_target_validate_target_capabilities: fn(machine: TargetMachine, usage: Targe
     }
 }
 
-jet_target_validate_startup_facts: fn(machine: TargetMachine, errors: ^[TargetMachineError]) {
+jet_target_validate_startup_facts: fn(machine: common.TargetMachine, errors: ^[MachineError]) {
     if !machine.no_os {
         return
     }
@@ -1208,7 +1228,7 @@ jet_target_validate_startup_facts: fn(machine: TargetMachine, errors: ^[TargetMa
     }
 }
 
-jet_target_validate_mmio: fn(machine: TargetMachine, usage: TargetMachineUse, errors: ^[TargetMachineError]) {
+jet_target_validate_mmio: fn(machine: common.TargetMachine, usage: Use, errors: ^[MachineError]) {
     loop access in usage.mmio {
         ^inside: false
         loop region in machine.memory {
@@ -1230,21 +1250,21 @@ jet_target_validate_mmio: fn(machine: TargetMachine, usage: TargetMachineUse, er
     }
 }
 
-jet_target_hardware_validate_into: fn(hardware: TargetHardwareFacts, memory: [MemoryRegion], errors: ^[TargetMachineError]) {
+jet_target_hardware_validate_into: fn(hardware: target_facts.TargetHardwareFacts, memory: [target_facts.MemoryRegion], errors: ^[MachineError]) {
     if hardware.svd == Val(svd) {
         digest: if svd.sha256.starts_with("sha256:") { String.from_bytes(svd.sha256.bytes()[7..<svd.sha256.bytes().len()]) !! panic("jet_target_hardware_validate_into: a cut after the ASCII `sha256:` prefix is UTF-8") } else { "" }
         if svd.source.trim().is_empty() || digest.trim().is_empty() {
             errors.push(.InvalidHardwareSVD{source: svd.source.copy(), sha256: svd.sha256.copy()})
         }
     }
-    ^blocks: name_column_table(hardware.register_blocks.len())
-    ^seen_blocks: name_column(hardware.register_blocks.len())
+    ^blocks: names_mod.name_column_table(hardware.register_blocks.len())
+    ^seen_blocks: names_mod.name_column(hardware.register_blocks.len())
     loop block in hardware.register_blocks {
         if block.name.trim().is_empty() {
             errors.push(.HardwareFactEmptyName{kind: "register block"})
         }
-        if name_column_get(blocks, seen_blocks, block.name) != None { errors.push(.DuplicateRegisterBlock{name: block.name.copy()}) }
-        name_column_set(^blocks, ^seen_blocks, block.name, 0)
+        if names_mod.name_column_get(blocks, seen_blocks, block.name) != None { errors.push(.DuplicateRegisterBlock{name: block.name.copy()}) }
+        names_mod.name_column_set(^blocks, ^seen_blocks, block.name, 0)
         if block.size.bytes == 0 { errors.push(.RegisterBlockEmpty{name: block.name.copy()}) }
         if {
             block.base + block.size.bytes > 18446744073709551615 -> {
@@ -1262,16 +1282,16 @@ jet_target_hardware_validate_into: fn(hardware: TargetHardwareFacts, memory: [Me
                 }
             }
         }
-        ^registers: name_column_table(block.registers.len())
-        ^seen_registers: name_column(block.registers.len())
+        ^registers: names_mod.name_column_table(block.registers.len())
+        ^seen_registers: names_mod.name_column(block.registers.len())
         loop register in block.registers {
             if register.name.trim().is_empty() {
                 errors.push(.HardwareFactEmptyName{kind: "register in `{block.name}`"})
             }
-            if name_column_get(registers, seen_registers, register.name) != None {
+            if names_mod.name_column_get(registers, seen_registers, register.name) != None {
                 errors.push(.DuplicateRegister{block: block.name.copy(), register: register.name.copy()})
             }
-            name_column_set(^registers, ^seen_registers, register.name, 0)
+            names_mod.name_column_set(^registers, ^seen_registers, register.name, 0)
             width: if register.width == {
                 .U8 -> 1
                 .U16 -> 2
@@ -1289,36 +1309,36 @@ jet_target_hardware_validate_into: fn(hardware: TargetHardwareFacts, memory: [Me
             }
         }
     }
-    ^interrupts: name_column_table(hardware.interrupts.len())
-    ^seen_interrupts: name_column(hardware.interrupts.len())
+    ^interrupts: names_mod.name_column_table(hardware.interrupts.len())
+    ^seen_interrupts: names_mod.name_column(hardware.interrupts.len())
     ^vectors: [Int:Bool]{}
     loop interrupt in hardware.interrupts {
         if interrupt.name.trim().is_empty() {
             errors.push(.HardwareFactEmptyName{kind: "interrupt"})
         }
-        if name_column_get(interrupts, seen_interrupts, interrupt.name) != None {
+        if names_mod.name_column_get(interrupts, seen_interrupts, interrupt.name) != None {
             errors.push(.DuplicateInterrupt{name: interrupt.name.copy()})
         }
-        name_column_set(^interrupts, ^seen_interrupts, interrupt.name, 0)
+        names_mod.name_column_set(^interrupts, ^seen_interrupts, interrupt.name, 0)
         if vectors.has_key(interrupt.vector) {
             errors.push(.DuplicateInterruptVector{vector: interrupt.vector})
         }
         vectors[interrupt.vector] = true
-        loop effect_name in authority_holds(interrupt.forbidden_effects) {
-            if authority_parse_right(effect_name) == None {
+        loop effect_name in authority.holds2(interrupt.forbidden_effects) {
+            if authority.parse_right(effect_name) == None {
                 errors.push(.InvalidInterruptEffect{interrupt: interrupt.name.copy(), effect_name: effect_name})
             }
         }
     }
-    ^channels: name_column_table(hardware.dma_channels.len())
-    ^seen_channels: name_column(hardware.dma_channels.len())
+    ^channels: names_mod.name_column_table(hardware.dma_channels.len())
+    ^seen_channels: names_mod.name_column(hardware.dma_channels.len())
     ^numbers: [Int:Bool]{}
     loop channel_value in hardware.dma_channels {
         if channel_value.name.trim().is_empty() {
             errors.push(.HardwareFactEmptyName{kind: "DMA channel"})
         }
-        if name_column_get(channels, seen_channels, channel_value.name) != None { errors.push(.DuplicateDMAChannel{name: channel_value.name.copy()}) }
-        name_column_set(^channels, ^seen_channels, channel_value.name, 0)
+        if names_mod.name_column_get(channels, seen_channels, channel_value.name) != None { errors.push(.DuplicateDMAChannel{name: channel_value.name.copy()}) }
+        names_mod.name_column_set(^channels, ^seen_channels, channel_value.name, 0)
         if numbers.has_key(channel_value.channel) {
             errors.push(.DuplicateDMAChannelNumber{channel: channel_value.channel})
         }
@@ -1329,15 +1349,15 @@ jet_target_hardware_validate_into: fn(hardware: TargetHardwareFacts, memory: [Me
     }
 }
 
-jet_target_hardware_validate: fn(hardware: TargetHardwareFacts, memory: [MemoryRegion]) -> [TargetMachineError] {
-    ^errors: [TargetMachineError]{}
+jet_target_hardware_validate: fn(hardware: target_facts.TargetHardwareFacts, memory: [target_facts.MemoryRegion]) -> [MachineError] {
+    ^errors: [MachineError]{}
     jet_target_hardware_validate_into(hardware, memory, ^errors)
     errors
 }
 
 // Validate a target machine; preserve push order.
-jet_target_machine_validate: fn(machine: TargetMachine, usage: TargetMachineUse) -> [TargetMachineError] {
-    ^errors: [TargetMachineError]{}
+jet_target_machine_validate: fn(machine: common.TargetMachine, usage: Use) -> [MachineError] {
+    ^errors: [MachineError]{}
     if machine.triple.trim().is_empty() { errors.push(.MissingTargetTriple) }
     jet_target_validate_memory_regions(machine.memory, ^errors)
     jet_target_validate_linker(machine.linker, machine.no_os, ^errors)
@@ -1354,7 +1374,7 @@ jet_target_machine_validate: fn(machine: TargetMachine, usage: TargetMachineUse)
 
 // The derived `Debug` form of a TargetMachineError. A String field uses the
 // quoted `Debug` form.
-jet_target_machine_error_debug: fn(error: TargetMachineError) -> String {
+jet_target_machine_error_debug: fn(error: MachineError) -> String {
     if error == {
         .MissingTargetTriple -> "MissingTargetTriple"
         .MissingMemoryKind(kind) -> {
@@ -1433,10 +1453,10 @@ jet_target_machine_error_debug: fn(error: TargetMachineError) -> String {
         .InterruptEffectForbidden(interrupt, handler, effect_name) -> "InterruptEffectForbidden {{ interrupt: {interrupt:Debug}, handler: {handler:Debug}, effect: {effect_name:Debug} }}"
         .InterruptHandlerUnbounded(interrupt, handler) -> "InterruptHandlerUnbounded {{ interrupt: {interrupt:Debug}, handler: {handler:Debug} }}"
         .DuplicateDMAChannel(name) -> "DuplicateDmaChannel {{ name: {name:Debug} }}"
-        .DuplicateDMAChannelNumber(channel) -> "DuplicateDmaChannelNumber {{ channel: {channel} }}"
-        .DMATransferSizeZero(channel) -> "DmaTransferSizeZero {{ channel: {channel:Debug} }}"
-        .UnknownDMAChannel(channel) -> "UnknownDmaChannel {{ channel: {channel:Debug} }}"
-        .DMAOwnershipMismatch(channel, buffer, expected, actual) -> {
+        .DuplicateDMAChannelNumber(chan) -> "DuplicateDmaChannelNumber {{ channel: {chan} }}"
+        .DMATransferSizeZero(chan) -> "DmaTransferSizeZero {{ channel: {chan:Debug} }}"
+        .UnknownDMAChannel(chan) -> "UnknownDmaChannel {{ channel: {chan:Debug} }}"
+        .DMAOwnershipMismatch(chan, buffer, expected, actual) -> {
             expected_name: if expected == {
                 .CPU -> "Cpu"
                 .Device -> "Device"
@@ -1445,26 +1465,26 @@ jet_target_machine_error_debug: fn(error: TargetMachineError) -> String {
                 .CPU -> "Cpu"
                 .Device -> "Device"
             }
-            "DmaOwnershipMismatch {{ channel: {channel:Debug}, buffer: {buffer:Debug}, expected: {expected_name}, actual: {actual_name} }}"
+            "DmaOwnershipMismatch {{ channel: {chan:Debug}, buffer: {buffer:Debug}, expected: {expected_name}, actual: {actual_name} }}"
         }
-        .DMAStartWhileInFlight(channel, buffer) -> "DmaStartWhileInFlight {{ channel: {channel:Debug}, buffer: {buffer:Debug} }}"
-        .DMAWaitWithoutTransfer(channel, buffer) -> "DmaWaitWithoutTransfer {{ channel: {channel:Debug}, buffer: {buffer:Debug} }}"
-        .DMABufferUnavailable(channel, buffer) -> "DmaBufferUnavailable {{ channel: {channel:Debug}, buffer: {buffer:Debug} }}"
-        .DMAWaitChannelMismatch(channel, buffer) -> "DmaWaitChannelMismatch {{ channel: {channel:Debug}, buffer: {buffer:Debug} }}"
+        .DMAStartWhileInFlight(chan, buffer) -> "DmaStartWhileInFlight {{ channel: {chan:Debug}, buffer: {buffer:Debug} }}"
+        .DMAWaitWithoutTransfer(chan, buffer) -> "DmaWaitWithoutTransfer {{ channel: {chan:Debug}, buffer: {buffer:Debug} }}"
+        .DMABufferUnavailable(chan, buffer) -> "DmaBufferUnavailable {{ channel: {chan:Debug}, buffer: {buffer:Debug} }}"
+        .DMAWaitChannelMismatch(chan, buffer) -> "DmaWaitChannelMismatch {{ channel: {chan:Debug}, buffer: {buffer:Debug} }}"
     }
 }
 
 // The derived `Debug` form of a TargetMachineError list.
-jet_target_machine_errors_debug: fn(errors: [TargetMachineError]) -> String {
+jet_target_machine_errors_debug: fn(errors: [MachineError]) -> String {
     rows: [loop error in errors { jet_target_machine_error_debug(error) }]
     "[{rows.join(", ")}]"
 }
 
-jet_target_memory_region_new: fn(name: String, origin: Int, size: ByteSize, kind: MemoryKind, access: MemoryAccess) -> MemoryRegion {
-    MemoryRegion{name: name.copy(), origin: origin, size: size, kind: kind, access: access}
+jet_target_memory_region_new: fn(name: String, origin: Int, size: target_facts.ByteSize, kind: target_facts.MemoryKind, access: target_facts.MemoryAccess) -> target_facts.MemoryRegion {
+    target_facts.MemoryRegion{name: name.copy(), origin: origin, size: size, kind: kind, access: access}
 }
 
-jet_target_machine_with_startup_facts: fn(machine: TargetMachine, entry: String, vectors: String, abi: ProviderABI, placement: String) -> TargetMachine {
+jet_target_machine_with_startup_facts: fn(machine: common.TargetMachine, entry: String, vectors: String, abi: target_facts.ProviderABI, placement: String) -> common.TargetMachine {
     ^result: machine
     result.startup_entry = entry.copy()
     result.startup_vectors = vectors.copy()
@@ -1476,22 +1496,22 @@ jet_target_machine_with_startup_facts: fn(machine: TargetMachine, entry: String,
 // The built-in provider. These digests are the immutable board implementation
 // facts, calculated from the exact adapter/startup bytes by CLI-37/oracle.py,
 // not a profile-label hash.
-jet_target_builtin_provider_digest: fn(name: String, digest: String) -> ProviderContract {
-    ProviderContract{
+jet_target_builtin_provider_digest: fn(name: String, digest: String) -> target_facts.ProviderContract {
+    target_facts.ProviderContract{
         provider: name.copy(),
         sha256: "sha256:{digest}",
         provenance: "builtin:{name};sha256:{digest}",
         abi: jet_target_abi_c(),
-        limits: ProviderLimits{max_request_bytes: None, max_response_bytes: None, max_calls: None},
+        limits: target_facts.ProviderLimits{max_request_bytes: None, max_response_bytes: None, max_calls: None},
     }
 }
 
-jet_target_machine_board_sensor_v1: fn(package_version: String) -> TargetMachine {
+jet_target_machine_board_sensor_v1: fn(package_version: String) -> common.TargetMachine {
     ^machine: jet_target_machine_bare_metal("board.sensor_v1", "thumbv7em-none-eabihf", package_version)
-    machine.memory = [MemoryRegion]{
-        jet_target_memory_region_new("flash", 0, ByteSize{bytes: 4194304}, .Flash, .Rx),
-        jet_target_memory_region_new("ram", 0x20000000, ByteSize{bytes: 4194304}, .Ram, .Rw),
-        jet_target_memory_region_new("peripherals", 0x40000000, ByteSize{bytes: 65536}, .MMIO, .Rw),
+    machine.memory = [target_facts.MemoryRegion]{
+        jet_target_memory_region_new("flash", 0, target_facts.ByteSize{bytes: 4194304}, .Flash, .Rx),
+        jet_target_memory_region_new("ram", 0x20000000, target_facts.ByteSize{bytes: 4194304}, .Ram, .Rw),
+        jet_target_memory_region_new("peripherals", 0x40000000, target_facts.ByteSize{bytes: 65536}, .MMIO, .Rw),
     }
     digest: "91b8448a7d4b24c5c83a79bb4504c6de2cd756795529029f46f86e0fb6279d57"
     machine.allocator = .NoAllocator
@@ -1509,12 +1529,12 @@ jet_target_machine_board_sensor_v1: fn(package_version: String) -> TargetMachine
         report: Val(jet_target_builtin_provider_digest("board.sensor_v1.report_uart", digest)),
     }
     machine.startup = .Generated{provider: jet_target_builtin_provider_digest("board.sensor_v1.startup", "6a126b444bd1ad9269159ea88aebbe3c5e0034b68a2399761619c7d98ab91320")}
-    machine.hardware.register_blocks = [TargetRegisterBlockFact]{
+    machine.hardware.register_blocks = [target_facts.TargetRegisterBlockFact]{
         {
             name: "UART0",
             base: 0x40004000,
-            size: ByteSize{bytes: 0x14},
-            registers: [TargetRegisterFact]{
+            size: target_facts.ByteSize{bytes: 0x14},
+            registers: [target_facts.TargetRegisterFact]{
                 {name: "data", offset: 0, width: .U32, access: .ReadWrite, volatile: true},
                 {name: "state", offset: 4, width: .U32, access: .ReadWrite, volatile: true},
                 {name: "ctrl", offset: 8, width: .U32, access: .ReadWrite, volatile: true},
@@ -1525,12 +1545,12 @@ jet_target_machine_board_sensor_v1: fn(package_version: String) -> TargetMachine
     machine
 }
 
-jet_target_machine_board_virt_aarch64: fn(package_version: String) -> TargetMachine {
-    ^machine: jet_target_machine_with_startup_facts(jet_target_machine_bare_metal("board.virt_aarch64", "aarch64-unknown-none", package_version), "_start", "vectors", ProviderABI{calling_convention: "AArch64", version: "1"}, ".vectors")
-    machine.memory = [MemoryRegion]{
-        jet_target_memory_region_new("flash", 0x40000000, ByteSize{bytes: 1048576}, .Flash, .Rx),
-        jet_target_memory_region_new("ram", 0x40100000, ByteSize{bytes: 1048576}, .Ram, .Rw),
-        jet_target_memory_region_new("uart0", 0x09000000, ByteSize{bytes: 4096}, .MMIO, .Rw),
+jet_target_machine_board_virt_aarch64: fn(package_version: String) -> common.TargetMachine {
+    ^machine: jet_target_machine_with_startup_facts(jet_target_machine_bare_metal("board.virt_aarch64", "aarch64-unknown-none", package_version), "_start", "vectors", target_facts.ProviderABI{calling_convention: "AArch64", version: "1"}, ".vectors")
+    machine.memory = [target_facts.MemoryRegion]{
+        jet_target_memory_region_new("flash", 0x40000000, target_facts.ByteSize{bytes: 1048576}, .Flash, .Rx),
+        jet_target_memory_region_new("ram", 0x40100000, target_facts.ByteSize{bytes: 1048576}, .Ram, .Rw),
+        jet_target_memory_region_new("uart0", 0x09000000, target_facts.ByteSize{bytes: 4096}, .MMIO, .Rw),
     }
     digest: "9c805c6bee9baecf958f958aeaa6a517b0b0333c0df66d6e6a68d8337da668dd"
     machine.allocator = .NoAllocator
@@ -1545,7 +1565,7 @@ jet_target_machine_board_virt_aarch64: fn(package_version: String) -> TargetMach
     sink: jet_target_builtin_provider_digest("board.virt_aarch64.uart0", digest)
     machine.byte_sink = .Provider{read: None, write: Val(sink.copy()), report: Val(sink)}
     machine.startup = .Generated{provider: jet_target_builtin_provider_digest("board.virt_aarch64.startup", "f1f5931350c9036875f628dbddb4a42eeb4df50f43fe2c7241a909498f53e96c")}
-    machine.programmers = [TargetProgrammerFacts]{
+    machine.programmers = [target_facts.TargetProgrammerFacts]{
         {
             adapter: .Emulator,
             executable: "qemu-system-aarch64",
@@ -1561,11 +1581,11 @@ jet_target_machine_board_virt_aarch64: fn(package_version: String) -> TargetMach
     machine
 }
 
-jet_target_machine_wasm_no_os: fn(package_version: String) -> TargetMachine {
+jet_target_machine_wasm_no_os: fn(package_version: String) -> common.TargetMachine {
     ^machine: jet_target_machine_bare_metal("wasm.no-os", "wasm32-unknown-unknown", package_version)
-    machine.memory = [MemoryRegion]{
-        jet_target_memory_region_new("flash", 0, ByteSize{bytes: 16777216}, .Flash, .Rx),
-        jet_target_memory_region_new("ram", 0x01000000, ByteSize{bytes: 16777216}, .Ram, .Rw),
+    machine.memory = [target_facts.MemoryRegion]{
+        jet_target_memory_region_new("flash", 0, target_facts.ByteSize{bytes: 16777216}, .Flash, .Rx),
+        jet_target_memory_region_new("ram", 0x01000000, target_facts.ByteSize{bytes: 16777216}, .Ram, .Rw),
     }
     machine.allocator = .NoAllocator
     machine.panic = .Abort
@@ -1595,7 +1615,7 @@ jet_target_execution_tier_name: fn(tier: TargetExecutionTier) -> String {
 }
 
 // No-OS machines are AOT-only; hosted ones keep Dev.
-jet_target_machine_supports_execution_tier: fn(machine: TargetMachine, tier: TargetExecutionTier) -> TargetMachineError? {
+jet_target_machine_supports_execution_tier: fn(machine: common.TargetMachine, tier: TargetExecutionTier) -> MachineError? {
     if machine.no_os && tier == .Dev {
         return Val(.ExecutionTierUnsupported{tier: jet_target_execution_tier_name(tier), machine: machine.name.copy()})
     }
@@ -1605,54 +1625,54 @@ jet_target_machine_supports_execution_tier: fn(machine: TargetMachine, tier: Tar
 // Every validation error of `machine` for `usage` as its registered target
 // diagnostic (E3303, E3310-E3314), so human and machine output share one
 // diagnostic contract.
-jet_target_machine_diagnostics: fn(machine: TargetMachine, usage: TargetMachineUse) -> [Diagnostic] {
+jet_target_machine_diagnostics: fn(machine: common.TargetMachine, usage: Use) -> [common.Diagnostic] {
     [loop error in jet_target_machine_validate(machine, usage) { jet_target_machine_error_diagnostic(machine, error) }]
 }
 
 // The machine's name, or its triple when the name is blank.
-jet_target_machine_display_name: fn(machine: TargetMachine) -> String {
+jet_target_machine_display_name: fn(machine: common.TargetMachine) -> String {
     if machine.name.trim().is_empty() { machine.triple.copy() } else { machine.name.copy() }
 }
 
 // One registry row's What, Why and Fix with each `{names[i]}` placeholder
 // filled in with `values[i]`.
-jet_target_registry_diagnostic: fn(code: String, names: [String], values: [String]) -> Diagnostic {
-    row: diagnostic_registry_row_of(code)
-    ^what: row.what
-    ^why: row.why
-    ^fix: row.fix
+jet_target_registry_diagnostic: fn(code: String, names: [String], values: [String]) -> common.Diagnostic {
+    row: common.diagnostic_registry_row_of(code)
+    ^what: row.what.copy()
+    ^why: row.why.copy()
+    ^fix: row.fix.copy()
     loop (at, name) in names {
         what = what.replace("{{{name}}}", values[at])
         why = why.replace("{{{name}}}", values[at])
         fix = fix.replace("{{{name}}}", values[at])
     }
-    diagnostic_from_registry(code, None, what, why, fix)
+    diagnostics.diagnostic_from_registry(code, None, what, why, fix)
 }
 
 // `0x` and the address in uppercase hex.
 jet_target_address_hex: fn(address: Int) -> String {
-    "0x{diagnostic_lower_hex(address, 1).to_upper()}"
+    "0x{render.diagnostic_lower_hex(address, 1).to_upper()}"
 }
 
-jet_target_mmio_diagnostic: fn(target: String, detail: String) -> Diagnostic {
+jet_target_mmio_diagnostic: fn(target: String, detail: String) -> common.Diagnostic {
     jet_target_registry_diagnostic("E3313", [String]{"target", "detail"}, [String]{target, detail})
 }
 
-jet_target_machine_error_diagnostic: fn(machine: TargetMachine, error: TargetMachineError) -> Diagnostic {
+jet_target_machine_error_diagnostic: fn(machine: common.TargetMachine, error: MachineError) -> common.Diagnostic {
     target: jet_target_machine_display_name(machine)
     if error == {
-        .CoreAPIUnavailable(api, required, available) -> jet_target_registry_diagnostic("E3310", [String]{"api", "required", "available", "target"}, [String]{api.copy(), jet_ring_layer_name(required), jet_ring_layer_name(available), target})
+        .CoreAPIUnavailable(api, required, available) -> jet_target_registry_diagnostic("E3310", [String]{"api", "required", "available", "target"}, [String]{api.copy(), ring_layer.jet_ring_layer_name(required), ring_layer.jet_ring_layer_name(available), target})
         .HeapRequiresAllocator | .MissingAllocatorPolicy -> jet_target_registry_diagnostic("E3303", [String]{}, [String]{})
         .MissingTargetCapability(capability) | .HostedCapabilityRequiresOS(capability) -> jet_target_registry_diagnostic("E3311", [String]{"target", "capability"}, [String]{target, capability.copy()})
         .InvalidProviderContract(capability, provider, sha256) -> jet_target_registry_diagnostic("E3312", [String]{"target", "capability", "provider", "sha256"}, [String]{target, capability.copy(), provider.copy(), sha256.copy()})
         .MMIOOutsideRegion(address, size_bytes) -> jet_target_mmio_diagnostic(target, "address {jet_target_address_hex(address)} ({size_bytes} bytes) is outside a declared MMIO region")
-        .MMIOMissingUnsafeGate(address) -> jet_target_mmio_diagnostic(target, "address {jet_target_address_hex(address)} has no #Unsafe gate")
-        .MMIOEmptyUnsafeReason(address) -> jet_target_mmio_diagnostic(target, "address {jet_target_address_hex(address)} has an empty #Unsafe reason")
+        .MMIOMissingUnsafeGate(address) -> jet_target_mmio_diagnostic(target, "address {jet_target_address_hex(address)} has no #Raw gate")
+        .MMIOEmptyUnsafeReason(address) -> jet_target_mmio_diagnostic(target, "address {jet_target_address_hex(address)} has an empty #Raw reason")
         .MissingTargetTriple | .MissingMemoryKind(_) | .DuplicateMemoryRegion(_) | .EmptyMemoryRegion(_) | .MemoryAddressOverflow(_) | .OverlappingMemoryRegions(_, _) | .MissingLinkerInput | .LinkerFileMissingPath | .LinkerFileMissingHash(_) | .AllocatorRegionUnknown(_) | .AllocatorRegionNotRam(_) | .AllocatorRegionTooSmall(_, _, _) | .HostedAllocatorRequiresOS | .MissingPanicPolicy | .RamOverflow(_, _) | .HostedHasNoLinkerScript | .HostedHasNoStartup | .UnsupportedStartupTriple(_) | .ExecutionTierUnsupported(_, _) | .FirmwareToolchainMissing(_) | .FirmwareBuildFailed(_) | .SizeBudgetExceeded(_) | .HardwareFactsMissingSVD | .InvalidHardwareSVD(_, _) | .HardwareFactEmptyName(_) | .DuplicateRegisterBlock(_) | .RegisterBlockEmpty(_) | .RegisterBlockAddressOverflow(_) | .RegisterBlockOutsideRegion(_, _, _) | .DuplicateRegister(_, _) | .RegisterAddressOverflow(_, _) | .RegisterOutsideBlock(_, _) | .UnknownRegisterBlock(_) | .UnknownRegister(_, _) | .RegisterWidthMismatch(_, _, _, _) | .RegisterReadDenied(_, _) | .RegisterWriteDenied(_, _) | .DuplicateInterrupt(_) | .DuplicateInterruptVector(_) | .InvalidInterruptEffect(_, _) | .UnknownInterrupt(_) | .InterruptEffectForbidden(_, _, _) | .InterruptHandlerUnbounded(_, _) | .DuplicateDMAChannel(_) | .DuplicateDMAChannelNumber(_) | .DMATransferSizeZero(_) | .UnknownDMAChannel(_) | .DMAOwnershipMismatch(_, _, _, _) | .DMAStartWhileInFlight(_, _) | .DMAWaitWithoutTransfer(_, _) | .DMABufferUnavailable(_, _) | .DMAWaitChannelMismatch(_, _) -> jet_target_registry_diagnostic("E3314", [String]{"target", "fact", "detail"}, [String]{target, jet_target_fact_name(error), jet_target_fact_detail(error)})
     }
 }
 
-jet_target_memory_kind_label: fn(kind: MemoryKind) -> String {
+jet_target_memory_kind_label: fn(kind: target_facts.MemoryKind) -> String {
     if kind == {
         .Flash -> "flash"
         .Ram -> "RAM"
@@ -1661,7 +1681,7 @@ jet_target_memory_kind_label: fn(kind: MemoryKind) -> String {
     }
 }
 
-jet_target_dma_owner_label: fn(owner: TargetDMAOwner) -> String {
+jet_target_dma_owner_label: fn(owner: target_facts.TargetDMAOwner) -> String {
     if owner == {
         .CPU -> "CPU"
         .Device -> "device"
@@ -1669,7 +1689,7 @@ jet_target_dma_owner_label: fn(owner: TargetDMAOwner) -> String {
 }
 
 // The fact an E3314 target fact error names.
-jet_target_fact_name: fn(error: TargetMachineError) -> String {
+jet_target_fact_name: fn(error: MachineError) -> String {
     if error == {
         .MissingTargetTriple -> "target triple"
         .MissingMemoryKind(_) | .DuplicateMemoryRegion(_) | .EmptyMemoryRegion(_) | .MemoryAddressOverflow(_) | .OverlappingMemoryRegions(_, _) | .RamOverflow(_, _) -> "memory"
@@ -1690,7 +1710,7 @@ jet_target_fact_name: fn(error: TargetMachineError) -> String {
 }
 
 // What is wrong with the fact jet_target_fact_name names.
-jet_target_fact_detail: fn(error: TargetMachineError) -> String {
+jet_target_fact_detail: fn(error: MachineError) -> String {
     if error == {
         .MissingTargetTriple -> "the selected target triple is empty"
         .MissingMemoryKind(kind) -> "the target is missing a {jet_target_memory_kind_label(kind)} memory region"
@@ -1736,14 +1756,16 @@ jet_target_fact_detail: fn(error: TargetMachineError) -> String {
         .InterruptEffectForbidden(interrupt, handler, effect_name) -> "handler `{handler}` for `{interrupt}` uses forbidden effect `{effect_name}`"
         .InterruptHandlerUnbounded(interrupt, handler) -> "handler `{handler}` for `{interrupt}` is not bounded"
         .DuplicateDMAChannel(name) -> "DMA channel `{name}` is declared more than once"
-        .DuplicateDMAChannelNumber(channel) -> "DMA channel number {channel} is declared more than once"
-        .DMATransferSizeZero(channel) -> "DMA channel `{channel}` has a zero transfer limit"
-        .UnknownDMAChannel(channel) -> "DMA channel `{channel}` is not in the target profile"
-        .DMAOwnershipMismatch(channel, buffer, expected, actual) -> "DMA `{channel}` buffer `{buffer}` expects {jet_target_dma_owner_label(expected)} ownership, got {jet_target_dma_owner_label(actual)}"
-        .DMAStartWhileInFlight(channel, buffer) -> "DMA `{channel}` cannot start while buffer `{buffer}` is in flight"
-        .DMAWaitWithoutTransfer(channel, buffer) -> "DMA `{channel}` cannot wait for buffer `{buffer}` before start"
-        .DMABufferUnavailable(channel, buffer) -> "buffer `{buffer}` is unavailable while DMA `{channel}` owns it"
-        .DMAWaitChannelMismatch(channel, buffer) -> "DMA `{channel}` does not own in-flight buffer `{buffer}`"
+        .DuplicateDMAChannelNumber(chan) -> "DMA channel number {chan} is declared more than once"
+        .DMATransferSizeZero(chan) -> "DMA channel `{chan}` has a zero transfer limit"
+        .UnknownDMAChannel(chan) -> "DMA channel `{chan}` is not in the target profile"
+        .DMAOwnershipMismatch(chan, buffer, expected, actual) -> "DMA `{chan}` buffer `{buffer}` expects {jet_target_dma_owner_label(expected)} ownership, got {jet_target_dma_owner_label(actual)}"
+        .DMAStartWhileInFlight(chan, buffer) -> "DMA `{chan}` cannot start while buffer `{buffer}` is in flight"
+        .DMAWaitWithoutTransfer(chan, buffer) -> "DMA `{chan}` cannot wait for buffer `{buffer}` before start"
+        .DMABufferUnavailable(chan, buffer) -> "buffer `{buffer}` is unavailable while DMA `{chan}` owns it"
+        .DMAWaitChannelMismatch(chan, buffer) -> "DMA `{chan}` does not own in-flight buffer `{buffer}`"
         .MissingAllocatorPolicy | .MissingTargetCapability(_) | .HostedCapabilityRequiresOS(_) | .InvalidProviderContract(_, _, _) | .HeapRequiresAllocator | .CoreAPIUnavailable(_, _, _) | .MMIOOutsideRegion(_, _) | .MMIOMissingUnsafeGate(_) | .MMIOEmptyUnsafeReason(_) -> "the selected target fact is invalid"
     }
 }
+
+common: module {}

@@ -1,0 +1,98 @@
+// Reactive reads over `Shared<T>` and `Slots<T>` handles: reading fields inside
+// a reactive scope subscribes to the specific cell field or `(store, slot, field)`
+// touched, without duplicating state into separate signals. Writing an unwatched
+// sibling field or another slot leaves the observer quiet, `#Transact` batches
+// notifications until commit (and discards them on rollback), and `.peek()` /
+// `.untracked(...)` read without subscribing.
+package: {
+    name: "memory_handle_navigation_reactive"
+    version: "0.1.0"
+    authority: { allow: [IO] }
+}
+
+use reactive: core.reactive
+
+Hero: struct {
+    name: String,
+    hp: Int,
+    mana: Int,
+}
+
+Person: struct {
+    name: String,
+    hp: Int,
+    parent: ID<Person>?,
+}
+
+Town: struct {
+    people: Slots<Person>,
+}
+
+Counter: struct {
+    n: Int,
+}
+
+bump: fn(counter: Cell<Counter>) -> Int {
+    value: counter.untracked(fn(c) -> Int { c.n }) + 1
+    counter.n = value
+    value
+}
+
+parent_name: fn(town: Shared<Town>, who: ID<Person>) -> String {
+    person: town.people.get(who) ?? return "nobody"
+    parent: person.parent ?? return "nobody"
+    found: town.people.get(parent) ?? return "nobody"
+    "{found.name}"
+}
+
+run: fn() {
+    // 1. Reactive reads on a `Shared<Hero>` cell subscribe per field and batch
+    // inside `#Transact`.
+    hero: Shared{Hero{name: "Aria", hp: 10, mana: 3}}
+    doubled: reactive.derived(fn() -> Int { hero.hp * 2 })
+    hero_runs: Cell.new(Counter{n: 0})
+    watch_hero: reactive.autorun(fn() {
+        n: bump(hero_runs)
+        print("hero[{n}] {hero.name} hp={hero.hp} doubled={doubled.get()}")
+    })
+    // Unwatched sibling field stays silent.
+    hero.mana = 20
+    #Transact {
+        hero.name = "Lyra"
+        hero.hp = 12
+    }
+    watch_hero.unsubscribe()
+
+    // 2. Reactive reads on `Slots<Person>` inside `Shared<Town>`: immutable
+    // `town: Shared{...}` binding keeps escaping captures clean on every tier.
+    town: Shared{Town{people: Slots<Person>.new()}}
+    ada: town.people.add(Person{name: "Ada", hp: 10, parent: None})
+    ben_person: Person{name: "Ben", hp: 8, parent: Val(ada.copy())}
+    ben: town.people.add(ben_person)
+
+    ben_runs: Cell.new(Counter{n: 0})
+    parent_runs: Cell.new(Counter{n: 0})
+    watch_ben: reactive.autorun(fn() {
+        n: bump(ben_runs)
+        hp: town.people[ben].hp
+        ada_hp: town.people.peek(ada)?.hp ?? -1
+        print("ben[{n}] hp={hp} ada_peek={ada_hp}")
+    })
+    watch_parent: reactive.autorun(fn() {
+        n: bump(parent_runs)
+        print("parent[{n}]={parent_name(town, ben)} len={town.people.len()}")
+    })
+
+    // Updating Ada's hp wakes neither observer; updating Ben's hp wakes `watch_ben`.
+    town.people.get(ada)?.hp -= 1
+    town.people.get(ben)?.hp -= 1
+
+    // Removing Ada wakes `watch_parent` (leaving `watch_ben` quiet).
+    gone: town.people.remove(ada)
+    print("removed {gone?.name ?? "nobody"}")
+    town.people[ben].hp = 15
+
+    watch_ben.unsubscribe()
+    watch_parent.unsubscribe()
+    print("runs hero={hero_runs.peek().n} ben={ben_runs.peek().n} parent={parent_runs.peek().n}")
+}

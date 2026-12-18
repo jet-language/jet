@@ -3,6 +3,8 @@
 // envelope owns bounded events and metadata. Hosts render these projections
 // and never reinterpret event JSON.
 
+use shared.[JetDevtoolsHostKind, JetDevtoolsPanelCapability, JetDevtoolsPanelCatalogError, JetDevtoolsPanelFreshnessPolicy, JetDevtoolsPanelID]
+
 impl JetDevtoolsPanelID {
     // Every panel in canonical order. This is protocol vocabulary, not a host
     // rendering preference.
@@ -84,7 +86,7 @@ impl JetDevtoolsPanelID {
 
     // The event kinds this panel projects. The catalog owns this map so hosts
     // never rediscover semantic families from JSON field names.
-    accepts_event: fn(self, event: JetDevtoolsEvent) -> Bool {
+    accepts_event: fn(self, event: shared.JetDevtoolsEvent) -> Bool {
         kind: event.kind()
         if self == {
             .Build -> kind == "Build"
@@ -218,6 +220,46 @@ JetDevtoolsPanelDescriptor: struct {
     }
 }
 
+impl JetDevtoolsPanelCatalogError {
+    message: fn(self) -> String {
+        if self == {
+            .Empty -> "devtools panel catalog is empty"
+            .DuplicateID(id) -> "devtools panel id `{id.as_str()}` is duplicated"
+            .DuplicateOrder(order) -> "devtools panel order `{order}` is duplicated"
+            .ZeroOrder(id) -> "devtools panel `{id.as_str()}` has zero order"
+            .EmptyTitle(id) -> "devtools panel `{id.as_str()}` has an empty title"
+            .NoCapabilities(id) -> "devtools panel `{id.as_str()}` has no required authority"
+            .NoSupportedHosts(id) -> "devtools panel `{id.as_str()}` has no supported host"
+            .AuthorityNotRequired(id, authority) -> "devtools panel `{id.as_str()}` primary authority `{authority.grant()}` is not required"
+            .DuplicateCapability(id, capability) -> "devtools panel `{id.as_str()}` repeats authority `{capability.grant()}`"
+            .DuplicateHost(id, host) -> "devtools panel `{id.as_str()}` repeats host `{host.as_str()}`"
+        }
+    }
+}
+
+// The catalog refusal a host shows: the generated enum carries no text.
+impl JetDevtoolsPanelCatalogError.Display {
+    display: fn(self) -> String { self.message() }
+}
+
+devtools_panel_availability: fn(descriptor: JetDevtoolsPanelDescriptor, host: JetDevtoolsHostKind, grants: [JetDevtoolsPanelCapability]) -> shared.JetDevtoolsPanelAvailability {
+    ^reasons: [shared.JetDevtoolsPanelUnavailableReason]{}
+    if !descriptor.supports_host(host) {
+        reasons.push(shared.JetDevtoolsPanelUnavailableReason.UnsupportedHost{host: host})
+    }
+    loop capability in descriptor.required_capabilities {
+        ^granted: false
+        loop grant in grants {
+            if grant == capability { granted = true }
+        }
+        if !granted {
+            reasons.push(shared.JetDevtoolsPanelUnavailableReason.MissingAuthority{capability: capability})
+        }
+    }
+    shared.JetDevtoolsPanelAvailability{descriptor: descriptor.copy(), reasons}
+}
+
+shared: module {
 // The first-party descriptors in canonical order. They carry no host
 // implementation or payload storage.
 descriptors: fn() -> [JetDevtoolsPanelDescriptor] {
@@ -247,26 +289,26 @@ descriptors: fn() -> [JetDevtoolsPanelDescriptor] {
 // Why one host under one grant set cannot project a descriptor.
 JetDevtoolsPanelUnavailableReason: enum {
     UnsupportedHost(host: JetDevtoolsHostKind),
-    MissingCapability(capability: JetDevtoolsPanelCapability),
+    MissingAuthority(capability: JetDevtoolsPanelCapability),
 
     as_str: fn(self) -> String {
         if self == {
             .UnsupportedHost(_) -> "unsupported-host"
-            .MissingCapability(_) -> "missing-capability"
+            .MissingAuthority(_) -> "missing-authority"
         }
     }
 
     host: fn(self) -> JetDevtoolsHostKind? {
         if self == {
             .UnsupportedHost(host) -> Val(host)
-            .MissingCapability(_) -> None
+            .MissingAuthority(_) -> None
         }
     }
 
     capability: fn(self) -> JetDevtoolsPanelCapability? {
         if self == {
             .UnsupportedHost(_) -> None
-            .MissingCapability(capability) -> Val(capability)
+            .MissingAuthority(capability) -> Val(capability)
         }
     }
 }
@@ -294,28 +336,6 @@ JetDevtoolsPanelProjection: struct {
     truncated: Bool,
 }
 
-impl JetDevtoolsPanelCatalogError {
-    message: fn(self) -> String {
-        if self == {
-            .Empty -> "devtools panel catalog is empty"
-            .DuplicateID(id) -> "devtools panel id `{id.as_str()}` is duplicated"
-            .DuplicateOrder(order) -> "devtools panel order `{order}` is duplicated"
-            .ZeroOrder(id) -> "devtools panel `{id.as_str()}` has zero order"
-            .EmptyTitle(id) -> "devtools panel `{id.as_str()}` has an empty title"
-            .NoCapabilities(id) -> "devtools panel `{id.as_str()}` has no required authority"
-            .NoSupportedHosts(id) -> "devtools panel `{id.as_str()}` has no supported host"
-            .AuthorityNotRequired(id, authority) -> "devtools panel `{id.as_str()}` primary authority `{authority.grant()}` is not required"
-            .DuplicateCapability(id, capability) -> "devtools panel `{id.as_str()}` repeats authority `{capability.grant()}`"
-            .DuplicateHost(id, host) -> "devtools panel `{id.as_str()}` repeats host `{host.as_str()}`"
-        }
-    }
-}
-
-// The catalog refusal a host shows: the generated enum carries no text.
-impl JetDevtoolsPanelCatalogError.Display {
-    display: fn(self) -> String { self.message() }
-}
-
 // One validated first-party panel catalog, in ascending order.
 JetDevtoolsPanelCatalog: struct {
     descriptor_list: [JetDevtoolsPanelDescriptor],
@@ -334,7 +354,7 @@ JetDevtoolsPanelCatalog: struct {
                 return Err(JetDevtoolsPanelCatalogError.NoSupportedHosts{id: id})
             }
             if !descriptor.requires(descriptor.authority) {
-                return Err(JetDevtoolsPanelCatalogError.AuthorityNotRequired{id: id, authority: descriptor.authority})
+                return Err(JetDevtoolsPanelCatalogError.AuthorityNotRequired{id: id, authority: descriptor.authority.copy()})
             }
             loop (index, capability) in descriptor.required_capabilities {
                 loop later in (index + 1)..<descriptor.required_capabilities.len() {
@@ -354,7 +374,7 @@ JetDevtoolsPanelCatalog: struct {
         loop (index, descriptor) in descriptors_value {
             loop later in (index + 1)..<descriptors_value.len() {
                 if descriptors_value[later].id == descriptor.id {
-                    return Err(JetDevtoolsPanelCatalogError.DuplicateID{id: descriptor.id})
+                    return Err(JetDevtoolsPanelCatalogError.DuplicateID{id: descriptor.id.copy()})
                 }
                 if descriptors_value[later].order == descriptor.order {
                     return Err(JetDevtoolsPanelCatalogError.DuplicateOrder{order: descriptor.order})
@@ -368,7 +388,7 @@ JetDevtoolsPanelCatalog: struct {
 
     // The validated catalog of the first-party descriptors.
     canonical: fn() -> JetDevtoolsPanelCatalog JetDevtoolsPanelCatalogError! {
-        JetDevtoolsPanelCatalog.new(descriptors())!
+        JetDevtoolsPanelCatalog.new(shared.descriptors())!
     }
 
     descriptors: fn(self) -> [JetDevtoolsPanelDescriptor] { self.descriptor_list.copy() }
@@ -424,20 +444,4 @@ JetDevtoolsPanelCatalog: struct {
         projections
     }
 }
-
-devtools_panel_availability: fn(descriptor: JetDevtoolsPanelDescriptor, host: JetDevtoolsHostKind, grants: [JetDevtoolsPanelCapability]) -> JetDevtoolsPanelAvailability {
-    ^reasons: [JetDevtoolsPanelUnavailableReason]{}
-    if !descriptor.supports_host(host) {
-        reasons.push(JetDevtoolsPanelUnavailableReason.UnsupportedHost{host: host})
-    }
-    loop capability in descriptor.required_capabilities {
-        ^granted: false
-        loop grant in grants {
-            if grant == capability { granted = true }
-        }
-        if !granted {
-            reasons.push(JetDevtoolsPanelUnavailableReason.MissingCapability{capability: capability})
-        }
-    }
-    JetDevtoolsPanelAvailability{descriptor: descriptor.copy(), reasons}
 }

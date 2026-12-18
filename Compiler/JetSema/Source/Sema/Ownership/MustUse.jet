@@ -1,57 +1,40 @@
 // A `#MustUse` result carries work or a resource that is lost when nothing
 // checks it, so dropping it as a bare expression statement is E0419. The result
 // is must-use when the statement calls a `#MustUse` function or method, or when
-// its type is a `#MustUse` struct or enum or a Core guard/handle. A
-// `#Linear` carrier (a task handle) owes its duty instead (E0140).
-// `.drop("reason")` is the explicit discard.
-use jet_foundation.[
-    Call,
-    Diagnostic,
-    MarkerHook,
-    Span,
-    Type,
-    type_name,
-    ExprNode,
-    ASTTables,
-    ast_over_expr_call,
-    ast_over_expr_ident,
-    ast_over_expr_kind,
-    ast_over_expr_method_call,
-    TypeID,
-    InternerDelta,
-    TypeView,
-    interner,
-    type_is_none,
-    type_syntax,
-    type_view,
-    types_syntax,
-    types_view,
-]
+// its type is a `#MustUse` struct or enum or a Core guard/handle. A call that
+// `!` or `!!` unwraps still owes its success value. A `#Linear` carrier (a
+// task handle) owes its duty instead (E0140). `.drop("reason")` is the
+// explicit discard.
+use foundation: jet_foundation.common
+use {
+    marker_hooks: jet_foundation.marker_hooks
+    type_views: jet_foundation.type_views
+}
 
-sema_must_use_core_type: fn(name: String) -> Bool {
+core_type2: fn(name: String) -> Bool {
     name == "Iter" || name == "Delivery"
 }
 
-sema_must_use_type: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    name: sema_expr_type_base_name(program.registration_graph.interner, type_delta, ty) ?? return false
-    if sema_must_use_core_type(name) { return true }
-    row: sema_checked_type_row(^type_delta, environment, program, name) ?? return false
+type4: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
+    name: shared3.expr_type_base_name(program.registration_graph.interner, type_delta, ty) ?? return false
+    if core_type2(name) { return true }
+    row: shared3.checked_type_row(^type_delta, environment, program, name) ?? return false
     program.checked_types[row].must_use
 }
 
-sema_must_use_function: fn(call: Call, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    symbol: sema_scope_resolve(check.scopes, sema_name_text(program, check.context, call.name)) ?? return false
-    declaration: sema_scope_resolve_declaration(environment, program, symbol.id) ?? return false
+function4: fn(call: foundation.Call, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
+    symbol: shared3.scope_resolve(check.scopes, shared3.name_text2(program, check.context, call.name)) ?? return false
+    declaration: shared3.scope_resolve_declaration(environment, program, symbol.id) ?? return false
     if declaration == {
         .Func(func) -> func.is_must_use
-        .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> false
+        .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> false
     }
 }
 
 // A `#MustUse` method declared on the receiver's nominal type.
-sema_must_use_method: fn(type_name_value: String, method: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+method2: fn(type_name_value: String, method: String, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
     graph: program.registration_graph
-    loop nominal_row in sema_registration_nominal_rows_named(graph, type_name_value) {
+    loop nominal_row in shared3.registration_nominal_rows_named(graph, type_name_value) {
         methods: graph.modules[nominal_row.module_index].nominals[nominal_row.row].methods
         loop method_index in 0..<methods.len() {
             function: methods[method_index]
@@ -61,52 +44,61 @@ sema_must_use_method: fn(type_name_value: String, method: String, program: SemaP
     false
 }
 
-// The name of the `#MustUse` function or method the statement calls. A method
-// counts only on a named receiver.
-sema_must_use_call_target: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String? {
-    if ast_over_expr_kind(tables, check.tables_own, expr) == {
+// The name of the `#MustUse` function or method the statement calls, seen
+// through a `!` or `!!` that unwraps its success. A method counts only on a
+// named receiver.
+call_target2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, expr: foundation.ExprNode, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> String? {
+    if foundation.ast_over_expr_kind(tables, check.tables_own, expr) == {
         .Call -> {
-            call_view: ast_over_expr_call(tables, check.tables_own, expr)
+            call_view: foundation.ast_over_expr_call(tables, check.tables_own, expr)
             call: call_view.call
-            if sema_must_use_function(call, program, environment, check) { return Val(sema_name_text(program, check.context, call.name)) }
+            if function4(call, program, environment, check) { return Val(shared3.name_text2(program, check.context, call.name)) }
         }
         .MethodCall -> {
-            method_call_view: ast_over_expr_method_call(tables, check.tables_own, expr)
+            method_call_view: foundation.ast_over_expr_method_call(tables, check.tables_own, expr)
             receiver: method_call_view.receiver
             method: method_call_view.method
-            if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
-                ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
+            if foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
+                ident_view: foundation.ast_over_expr_ident(tables, check.tables_own, receiver)
                 name: ident_view.name
-                index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) ?? return None
-                ty: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
-                if type_is_none(ty) { return None }
+                index: shared3.scope_resolve_index(check.scopes, shared3.name_text2(program, check.context, name)) ?? return None
+                ty: shared3.scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
+                if foundation.type_is_none(ty) { return None }
                 // A resolved receiver type carries its canonical identity
                 // (`module.Name`); the method rows are keyed by its leaf.
-                base: sema_expr_type_base_name(program.registration_graph.interner, type_delta, ty) ?? return None
-                owner: sema_expr_operator_row_name(base)
-                if sema_must_use_method(owner, sema_name_text(program, check.context, method), program, environment, check) { return Val("{owner}.{sema_name_text(program, check.context, method)}") }
+                base: shared3.expr_type_base_name(program.registration_graph.interner, type_delta, ty) ?? return None
+                owner: shared3.expr_operator_row_name(base)
+                if method2(owner, shared3.name_text2(program, check.context, method), program, environment, check) { return Val("{owner}.{shared3.name_text2(program, check.context, method)}") }
             }
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
+        .Try -> {
+            return call_target2(^type_delta, tables, foundation.ast_over_expr_try(tables, check.tables_own, expr).value, program, environment, check)
+        }
+        .OrFallback -> {
+            return call_target2(^type_delta, tables, foundation.ast_over_expr_or_fallback(tables, check.tables_own, expr).value, program, environment, check)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
     None
 }
 
+shared3: module {
 // An ignored must-use value, for a statement whose value is not fallible.
-sema_must_use_check_statement: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, ty: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    if sema_copy_carrier_declares(program.registration_graph.interner, type_delta, ty, MarkerHook.Linear) {
+check_statement: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, expr: foundation.ExprNode, ty: foundation.TypeID, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) {
+    if carrier_declares(program.registration_graph.interner, type_delta, ty, marker_hooks.MarkerHook.Linear) {
         return
     }
-    ^target: sema_must_use_call_target(^type_delta, tables, expr, program, environment, check)
+    ^target: call_target2(^type_delta, tables, expr, program, environment, check)
     if target == None {
-        if types_view(program.registration_graph.interner, type_delta, ty) == TypeView.Named{name: "Unit"} {
+        if foundation.types_view(program.registration_graph.interner, type_delta, ty) == (foundation.TypeView.Named{name: "Unit"}) {
             return
         }
-        if !sema_must_use_type(^type_delta, ty, program, environment, check) {
+        if !type4(^type_delta, ty, program, environment, check) {
             return
         }
-        target = Val(type_name(types_syntax(program.registration_graph.interner, type_delta, ty)))
+        target = Val(foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, ty)))
     }
     shown: target ?? return
-    check.diagnostics.push(sema_error("E0419", span, "`{shown}` still owes a use, but it was dropped as a bare statement", "a `#MustUse` result carries work or a resource that is lost when nothing checks it", "bind it (`n: …`) and use it, or discard it on purpose with `.drop(\"reason\")`"))
+    check.diagnostics.push(error2("E0419", span, "`{shown}` still owes a use, but it was dropped as a bare statement", "a `#MustUse` result carries work or a resource that is lost when nothing checks it", "bind it (`n: …`) and use it, or discard it on purpose with `.drop(\"reason\")`"))
+}
 }

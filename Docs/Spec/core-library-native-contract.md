@@ -164,7 +164,7 @@ A Core type has one nominal identity: its declaration. `<corelib>/M.Name` and
 a re-export of it (`Name:from(core.x)`) are that declaration's type, and the
 bare `Name` is too when it names exactly one Core declaration: the only one
 declaring the leaf, or among several the one its bare spelling's module
-owns (`Clock` is `core.time.Clock`). Declarations that share a leaf with no
+owns (`Regex` is `core.regex.Regex`). Declarations that share a leaf with no
 bare owner stay distinct types (`core.encoding.json.Codec` is not
 `core.encoding.csv.Codec`), and the leaf alone names none of them. A
 program's bare spelling of such a leaf, one it neither declares nor imports,
@@ -284,9 +284,6 @@ Core runtime source contracts use the ratified ownership and failure spellings:
 - `FileCryptoError.SealFailed` is a unit variant, like the other file-error
   cases, under D-CRYPTO-ERRFAM1. Core maps primitive seal failures to that case
   and attaches no payload.
-- `Clock.equal` is pure: manual clocks compare stored millisecond values;
-  system clocks compare stored start and offset values. Comparing clocks never
-  samples the host clock or invokes a time wait.
 
 File-handle kernels have one owner in the CommonTypes dependency closure;
 selecting mapped-file operations must not emit a second copy.
@@ -438,7 +435,7 @@ slots remain `I64` or `U64` words even when their payload is a float; byte and
 boolean carriers retain their separate checks. This is carrier validation, not
 a numeric conversion.
 
-`Collections.jet` owns the single runtime-wide `RT_HOST_U8_STRIDE` fact and
+`TextBytes.jet` owns the single runtime-wide `RT_HOST_U8_STRIDE` fact and
 `host_u8_get`/`host_u8_put` accessors. Later host layers reuse them; changing
 the compiler's U8 storage epoch flips this one fact with its byte-list fixtures.
 
@@ -731,7 +728,7 @@ owned native list header and packed byte buffer allocated at alignment eight;
 the empty header has all three words zero. Native list destruction releases
 `capacity` bytes at that same alignment. Neither conversion transfers or frees
 its borrowed input.
-`Collections.jet` owns the single runtime-wide `RT_HOST_U8_STRIDE` fact and
+`TextBytes.jet` owns the single runtime-wide `RT_HOST_U8_STRIDE` fact and
 `host_u8_get`/`host_u8_put` accessors. Later host layers reuse them; changing
 the compiler's U8 storage epoch flips this one fact with its byte-list fixtures.
 
@@ -875,7 +872,7 @@ runtime compatibility layer merely to make that comparison.
 
 `core.net.tls` has no native carriers or handles and binds no C.
 `Core/Net/TLS.jet` is plain Core source over the Jet TLS engine (the
-`Core/Net/SSL` parts, translated from Mbed TLS 3.6.7 under Apache-2.0, over the
+`Core/Net/TLS` parts, written from RFC 8446 and RFC 5246 over the
 `Core/Crypto` parts). The engine reads and writes records through in-memory
 buffers; `Core/Net/TLS.jet` moves those bytes over the connected `TCPStream`,
 which stays the socket's owner for the stream's lifetime. Trust selection,

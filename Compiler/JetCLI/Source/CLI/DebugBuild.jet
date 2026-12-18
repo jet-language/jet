@@ -27,28 +27,32 @@ use {
     cli_sys: core.sys
     cli_term: core.term
     cli_time: core.time
-    jet_debug.[NATIVE_DEBUG_PROMPT, NativeBreak, NativeBuild, NativeBuildFrame, NativeBuildStop, native_build_answer, native_build_backtrace, native_build_locals, native_build_steps, native_build_stop_text]
-    jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR, JetDriverVerbOutput]
-    jet_foundation.[BuildDebugEvent, build_debug_close, build_debug_open, build_debug_set_lines, foundation_json_quote]
-    jet_pkg_model.[WorkspaceDeclarationCache]
+    native: jet_debug.native
+    verbs: jet_driver.verbs
+    build_debug: jet_foundation.build_debug
+    shared5_mod: jet_pkg_model.shared5
+}
+use {
+    json: jet_foundation.json
+    native_build: jet_debug.native_build
 }
 
 // The commands the build's console answers, for a command it doesn't know.
-JET_CLI_DEBUG_BUILD_COMMANDS: "The build's console takes: break <file.jet>:<line>, delete N, run, continue, bt, locals, steps, quit.\n"
+COMMANDS: "The build's console takes: break <file.jet>:<line>, delete N, run, continue, bt, locals, steps, quit.\n"
 
 // What `--dap` answers a step or a pause: the build's code stops only at its
 // breakpoints.
-JET_CLI_DEBUG_BUILD_NO_STEP: "the build's code stops at its breakpoints and goes on with `continue`; it doesn't step or pause"
+NO_STEP: "the build's code stops at its breakpoints and goes on with `continue`; it doesn't step or pause"
 
 // One message the editor sent, or the end of its input.
-JetCLIDebugBuildPost: struct {
+Post: struct {
     text: String,
     end: Bool,
 }
 
 // The console's input: the `--do` commands, else stdin's lines, echoed when
 // stdin is not a terminal.
-JetCLIDebugBuildConsole: struct {
+Console: struct {
     script: [String],
     scripted: Bool,
     echo: Bool,
@@ -65,7 +69,7 @@ JetCLIDebugBuildConsole: struct {
             self.done += 1
             return Val(command)
         }
-        jet_cli_debug_write(NATIVE_DEBUG_PROMPT)
+        shared5.write3(native.PROMPT)
         input: cli_term.stdin()
         ^read: String?{None}
         if input.read_line() == {
@@ -73,86 +77,62 @@ JetCLIDebugBuildConsole: struct {
             .Err(_) -> {}
         }
         line: read ?? {
-            jet_cli_debug_write("\n")
+            shared5.write3("\n")
             return None
         }
-        if self.echo { jet_cli_debug_write("{line.trim()}\n") }
+        if self.echo { shared5.write3("{line.trim()}\n") }
         Val(line)
+    }
+
+    answer_word: fn(^self.refused, session: ^native_build.NativeBuild, word: String, rest: String) -> String? {
+        if word == {
+            "break" | "b" -> {
+                wanted: shared5.break2(rest) ?? {
+                    self.refused = true
+                    return Val("`break` takes <file.jet>:<line>, as `break tables.jet:12`.\n")
+                }
+                return Val(added2(^session, wanted))
+            }
+            "delete" | "d" -> {
+                number: Int.parse(rest) !! -1
+                if session.remove(number) { return Val("Deleted breakpoint {number}\n") }
+                self.refused = true
+                return Val("No breakpoint {rest}.\n")
+            }
+            else -> None
+        }
     }
 
     // The answer to the command `given`, trimmed, which is not `run`,
     // `continue` or `quit`: a breakpoint set or taken out, or, at a stop,
     // what `stop` holds.
-    answer: fn(^self, session: ^NativeBuild, given: String, stop: NativeBuildStop, stopped: Bool) -> String {
+    answer: fn(^self, session: ^native_build.NativeBuild, given: String, stop: native_build.BuildStop, stopped: Bool) -> String {
         command: given.trim()
-        if command.copy() == "" { return "" }
-        spaced: command.contains(" ")
-        word: if spaced { command.before(" ") } else { command.copy() }
-        rest: if spaced { command.after(" ").trim() } else { "" }
-        if word == "break" || word == "b" {
-            wanted: jet_cli_debug_break(rest) ?? {
-                self.refused = true
-                return "`break` takes <file.jet>:<line>, as `break tables.jet:12`.\n"
-            }
-            return jet_cli_debug_build_added(^session, wanted)
-        }
-        if word == "delete" || word == "d" {
-            number: Int.parse(rest) !! -1
-            if session.remove(number) { return "Deleted breakpoint {number}\n" }
-            self.refused = true
-            return "No breakpoint {rest}.\n"
-        }
+        if command == "" { return "" }
+        replied: if command.contains(" ") { self.answer_word(^session, command.before(" "), command.after(" ").trim()) } else { self.answer_word(^session, command.copy(), "") }
+        if replied == .Val(reply) { return reply }
         if {
             stopped -> {
-                if command.copy() == "bt" || command.copy() == "backtrace" { return native_build_backtrace(stop) }
-                if command.copy() == "locals" { return native_build_locals(stop) }
-                if command.copy() == "steps" { return native_build_steps(stop) }
+                if command == {
+                    "bt" | "backtrace" -> return native_build.build_backtrace(stop)
+                    "locals" -> return native_build.build_locals(stop)
+                    "steps" -> return native_build.build_steps(stop)
+                    else -> {}
+                }
             }
-            command.copy() == "bt" || command.copy() == "backtrace" || command.copy() == "locals" || command.copy() == "steps" -> {
+            command == "bt" || command == "backtrace" || command == "locals" || command == "steps" -> {
                 self.refused = true
                 return "The build isn't stopped: `run` it, and `{command}` answers at its first stop.\n"
             }
         }
         self.refused = true
-        "Unknown command `{command}`. {JET_CLI_DEBUG_BUILD_COMMANDS}"
+        "Unknown command `{command}`. {COMMANDS}"
     }
-}
-
-// `jet debug --build`, its flags read by jet_cli_debug: the build of the
-// words `jet build` would run, behind the console or, with `dap`, an editor.
-jet_cli_debug_the_build: fn(jet_argv: [String], passthrough: [String]?, breaks: [NativeBreak], dos: [String], dap: Bool) -[FS, Env, Exec, IO, Net, Time, Rand, FFI, State]> JetCLIPlan {
-    argv: jet_cli_debug_build_argv(jet_argv, passthrough)
-    ^session: NativeBuild{}
-    ^console: JetCLIDebugBuildConsole{script: dos.copy(), scripted: dos.len() > 0, echo: dos.len() == 0 && !cli_term.stdin().is_tty()}
-    loop wanted in breaks { jet_cli_debug_write(jet_cli_debug_build_added(^session, wanted)) }
-    // The build's sends never wait: it holds the hook while it sends.
-    { sender: events, receiver: told }: channel<BuildDebugEvent>(capacity: 4096)
-    { sender: go, receiver: going }: channel<Bool>(capacity: 1)
-    { sender: finished, receiver: ended }: channel<JetDriverVerbOutput>(capacity: 1)
-    build_debug_open(events, session.lines(), cli_sys.pid())
-    ^plan: jet_cli_done("", "", JET_DRIVER_EXIT_OK)
-    if dap {
-        { sender: posted, receiver: requests }: channel<JetCLIDebugBuildPost>(capacity: 256)
-        debug_build_dap: #Task(.Group) {
-            reading: #Task jet_cli_debug_build_dap_read(posted)
-            building: #Task jet_cli_debug_build_run(argv, going, finished)
-            plan = jet_cli_debug_build_dap(^session, told, go, ended, requests)
-            building.join().drop("the build's output came over its channel")
-            reading.join().drop("the editor's input ended")
-        }
-        return plan
-    }
-    debug_build: #Task(.Group) {
-        building: #Task jet_cli_debug_build_run(argv, going, finished)
-        plan = jet_cli_debug_build_console(^session, ^console, told, go, ended)
-        building.join().drop("the build's output came over its channel")
-    }
-    plan
 }
 
 // The words of the `jet build` a `jet debug --build` runs: its own, `build`
 // for `debug`, without the debugger's flags, and the words after `--`.
-jet_cli_debug_build_argv: fn(jet_argv: [String], passthrough: [String]?) -> [String] {
+argv2: fn(jet_argv: [String], passthrough: [String]?) -> [String] {
     ^argv: [String]{}
     ^skip: false
     ^renamed: false
@@ -161,12 +141,13 @@ jet_cli_debug_build_argv: fn(jet_argv: [String], passthrough: [String]?) -> [Str
             skip = false
             skip
         }
-        if word == "--break" || word == "--do" {
-            skip = true
-            skip
-        }
-        if word == "--build" || word == "--dap" {
-            skip
+        if word == {
+            "--break" | "--do" -> {
+                skip = true
+                skip
+            }
+            "--build" | "--dap" -> skip
+            else -> {}
         }
         if !renamed && word == "debug" {
             renamed = true
@@ -184,22 +165,22 @@ jet_cli_debug_build_argv: fn(jet_argv: [String], passthrough: [String]?) -> [Str
 
 // The build, once the console says go: planned and carried out as `jet
 // build` is (jet_cli_locked_build_host), its output sent back.
-jet_cli_debug_build_run: fn(argv: [String], going: Receiver<Bool>, finished: Sender<JetDriverVerbOutput>) -[FS, Env, Time, Exec, IO, Rand, FFI, Net, State]> {
+run5: fn(argv: [String], going: Receiver<Bool>, finished: Sender<verbs.VerbOutput>) -[FS, Env, Time, Exec, IO, Rand, FFI, Net, State, Context.Read]> {
     go: going.receive() !! false
     if !go {
         return
     }
-    ^discovery: WorkspaceDeclarationCache.new()
-    plan: jet_cli_front(argv, ^discovery)
-    compiles: jet_cli_plan_compiles(plan)
-    output: if compiles { jet_cli_compile_on_worker(plan, ^discovery) !! jet_cli_ice("the debugged build failed: {err:Debug}") } else { jet_cli_execute(plan) !! jet_cli_ice("the debugged build failed: {err:Debug}") }
+    ^discovery: shared5_mod.WorkspaceDeclarationCache.new()
+    plan: shared5.front2(argv, ^discovery)
+    compiles: shared5.plan_compiles(plan)
+    output: if compiles { shared5.compile_on_worker(plan, ^discovery) !! shared5.ice2("the debugged build failed: {err:Debug}") } else { shared5.execute(plan) !! shared5.ice2("the debugged build failed: {err:Debug}") }
     finished.send(output) !! return
 }
 
 // The breakpoint `wanted`, set, as the console says it.
-jet_cli_debug_build_added: fn(session: ^NativeBuild, wanted: NativeBreak) -> String {
+added2: fn(session: ^native_build.NativeBuild, wanted: native.Break) -> String {
     placed: session.add(wanted.file, wanted.line)
-    build_debug_set_lines(session.lines())
+    build_debug.set_lines(session.lines())
     number: session.numbered
     if placed { return "Breakpoint {number} at {wanted.file}:{wanted.line}\n" }
     "Breakpoint {number} at {wanted.file}:{wanted.line}, placed when its code loads\n"
@@ -209,7 +190,7 @@ jet_cli_debug_build_added: fn(session: ^NativeBuild, wanted: NativeBreak) -> Str
 // body's) or its traced threads (a trap's) give now; None when there is
 // none yet. A trap's stop is measured once the events the build sent
 // before it are taken, so its call's limit is the one it runs under.
-jet_cli_debug_build_stop: fn(session: ^NativeBuild, told: Receiver<BuildDebugEvent>, waiting: ^[NativeBuildStop]) -> NativeBuildStop? {
+stop3: fn(session: ^native_build.NativeBuild, told: Receiver<build_debug.Event>, waiting: ^[native_build.BuildStop]) -> native_build.BuildStop? {
     if waiting.len() > 0 { return waiting.remove(0, .Slot) }
     loop {
         event: told.try_receive() ?? break
@@ -227,72 +208,78 @@ jet_cli_debug_build_stop: fn(session: ^NativeBuild, told: Receiver<BuildDebugEve
 }
 
 // Let every event the build sent go on unwatched: the session ended.
-jet_cli_debug_build_release: fn(told: Receiver<BuildDebugEvent>) {
+release2: fn(told: Receiver<build_debug.Event>) {
     loop {
         event: told.try_receive() ?? break
-        native_build_answer(event)
+        native_build.build_answer(event)
     }
 }
 
 // The session's end: no event waits on it, no trap is left in a child.
-jet_cli_debug_build_end: fn(session: ^NativeBuild, told: Receiver<BuildDebugEvent>, waiting: ^[NativeBuildStop]) {
-    build_debug_close()
+end2: fn(session: ^native_build.NativeBuild, told: Receiver<build_debug.Event>, waiting: ^[native_build.BuildStop]) {
+    build_debug.debug_close()
     loop waiting.len() > 0 {
         left: waiting.pop() ?? break
         session.resume(left)
     }
-    jet_cli_debug_build_release(told)
+    release2(told)
     session.close()
 }
 
 // The console: breakpoints until `run`, then each stop until the build ends.
-jet_cli_debug_build_console: fn(session: ^NativeBuild, console: ^JetCLIDebugBuildConsole, told: Receiver<BuildDebugEvent>, go: Sender<Bool>, ended: Receiver<JetDriverVerbOutput>) -[FS, IO, Time, FFI, State]> JetCLIPlan {
-    nothing: NativeBuildStop{number: 0, frames: [NativeBuildFrame]{}, what: ""}
+console2: fn(session: ^native_build.NativeBuild, console: ^Console, told: Receiver<build_debug.Event>, go: Sender<Bool>, ended: Receiver<verbs.VerbOutput>) -[FS, IO, Time, FFI, State]> shared5.Plan4 {
+    nothing: native_build.BuildStop{number: 0, frames: [native_build.BuildFrame]{}, what: ""}
     loop {
         given: console.next() ?? "run"
         command: given.trim()
-        if command.copy() == "run" || command.copy() == "r" { break }
-        if command.copy() == "quit" || command.copy() == "q" {
-            go.send(false).drop("the build task waits for no word once it has ended")
-            build_debug_close()
-            session.close()
-            return jet_cli_done("", "", if console.refused { JET_DRIVER_EXIT_USER_ERROR } else { JET_DRIVER_EXIT_OK })
+        if command == {
+            "run" | "r" -> break
+            "quit" | "q" -> {
+                go.send(false).drop("the build task waits for no word once it has ended")
+                build_debug.debug_close()
+                session.close()
+                return shared5.done2("", "", if console.refused { verbs.EXIT_USER_ERROR2 } else { verbs.EXIT_OK2 })
+            }
+            else -> {}
         }
-        jet_cli_debug_write(console.answer(^session, given, nothing, false))
+        shared5.write3(console.answer(^session, given, nothing, false))
     }
     go.send(true).drop("the build task waits for no word once it has ended")
-    ^waiting: [NativeBuildStop]{}
+    ^waiting: [native_build.BuildStop]{}
     ^watching: true
-    ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    ^output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
     loop {
         if {
             watching -> {
                 if session.notes != "" {
-                    jet_cli_debug_write(session.notes)
+                    shared5.write3(session.notes)
                     session.notes = ""
                 }
-                stop: jet_cli_debug_build_stop(^session, told, ^waiting) ?? NativeBuildStop{number: -1, frames: [NativeBuildFrame]{}, what: ""}
+                stop: stop3(^session, told, ^waiting) ?? native_build.BuildStop{number: -1, frames: [native_build.BuildFrame]{}, what: ""}
                 if stop.number >= 0 {
-                    jet_cli_debug_write(native_build_stop_text(stop))
+                    shared5.write3(native_build.stop_text(stop))
                     loop {
                         given: console.next() ?? "continue"
                         command: given.trim()
-                        if command.copy() == "continue" || command.copy() == "c" { break }
-                        if command.copy() == "quit" || command.copy() == "q" {
-                            watching = false
-                            break
+                        if command == {
+                            "continue" | "c" -> break
+                            "quit" | "q" -> {
+                                watching = false
+                                break
+                            }
+                            else -> {}
                         }
-                        jet_cli_debug_write(console.answer(^session, given, stop, true))
+                        shared5.write3(console.answer(^session, given, stop, true))
                     }
                     session.resume(stop)
                     if !watching {
-                        jet_cli_debug_build_end(^session, told, ^waiting)
-                        jet_cli_debug_write("Stopped watching the build; it goes on to its end.\n")
+                        end2(^session, told, ^waiting)
+                        shared5.write3("Stopped watching the build; it goes on to its end.\n")
                     }
                     skip
                 }
             }
-            else -> { jet_cli_debug_build_release(told) }
+            else -> { release2(told) }
         }
         done: ended.try_receive() ?? {
             cli_time.sleep(2ms)
@@ -302,37 +289,37 @@ jet_cli_debug_build_console: fn(session: ^NativeBuild, console: ^JetCLIDebugBuil
         break
     }
     if watching {
-        jet_cli_debug_build_end(^session, told, ^waiting)
-        jet_cli_debug_write(session.unplaced())
+        end2(^session, told, ^waiting)
+        shared5.write3(session.unplaced())
     }
-    code: if console.refused && output.exit_code == JET_DRIVER_EXIT_OK { JET_DRIVER_EXIT_USER_ERROR } else { output.exit_code }
-    jet_cli_done(output.stdout, output.stderr, code)
+    code: if console.refused && output.exit_code == verbs.EXIT_OK2 { verbs.EXIT_USER_ERROR2 } else { output.exit_code }
+    shared5.done2(output.stdout, output.stderr, code)
 }
 
 // The editor's messages, as they come, then the end of its input; the
 // adapter's `disconnect` is the last it reads.
-jet_cli_debug_build_dap_read: fn(posted: Sender<JetCLIDebugBuildPost>) -[IO, Time.Wait]> {
+dap_read2: fn(posted: Sender<Post>) -[IO, Time.Wait]> {
     loop {
-        text: jet_cli_dap_read() ?? break
-        last: jet_cli_dap_request(text).command == "disconnect"
-        posted.send(JetCLIDebugBuildPost{text: text, end: false}) !! return
+        text: shared5.dap_read() ?? break
+        last: shared5.dap_request(text).command == "disconnect"
+        posted.send(Post{text: text, end: false}) !! return
         if last {
             return
         }
     }
-    posted.send(JetCLIDebugBuildPost{text: "", end: true}) !! return
+    posted.send(Post{text: "", end: true}) !! return
 }
 
 // The adapter: requests until `configurationDone` starts the build, then
 // its stops and its end as events, until the editor disconnects.
-jet_cli_debug_build_dap: fn(session: ^NativeBuild, told: Receiver<BuildDebugEvent>, go: Sender<Bool>, ended: Receiver<JetDriverVerbOutput>, requests: Receiver<JetCLIDebugBuildPost>) -[FS, IO, Time, FFI, State]> JetCLIPlan {
-    ^dap: JetCLIDap{seq: 0, stop_on_entry: false, args: [String]{}, placed: [String:[Int]]{}, launched: false}
+dap2: fn(session: ^native_build.NativeBuild, told: Receiver<build_debug.Event>, go: Sender<Bool>, ended: Receiver<verbs.VerbOutput>, requests: Receiver<Post>) -[FS, IO, Time, FFI, State]> shared5.Plan4 {
+    ^dap: shared5.Dap{seq: 0, stop_on_entry: false, args: [String]{}, placed: [String:[Int]]{}, launched: false}
     ^started: false
     ^gone: false
     ^finished: false
     ^watching: true
-    ^stop: NativeBuildStop{number: -1, frames: [NativeBuildFrame]{}, what: ""}
-    ^waiting: [NativeBuildStop]{}
+    ^stop: native_build.BuildStop{number: -1, frames: [native_build.BuildFrame]{}, what: ""}
+    ^waiting: [native_build.BuildStop]{}
     loop !(gone && (finished || !started)) {
         ^idle: true
         if !gone {
@@ -342,7 +329,7 @@ jet_cli_debug_build_dap: fn(session: ^NativeBuild, told: Receiver<BuildDebugEven
                 if {
                     post.end -> { gone = true }
                     else -> {
-                        request: jet_cli_dap_request(post.text)
+                        request: shared5.dap_request(post.text)
                         if request.command == {
                             "initialize" -> {
                                 dap.respond(request, "{{\"supportsConfigurationDoneRequest\":true}}")
@@ -352,7 +339,7 @@ jet_cli_debug_build_dap: fn(session: ^NativeBuild, told: Receiver<BuildDebugEven
                                 dap.event("initialized", "{{}}")
                             }
                             "setBreakpoints" -> {
-                                dap.respond(request, jet_cli_debug_build_dap_breakpoints(^session, ^dap, request))
+                                dap.respond(request, dap_breakpoints(^session, ^dap, request))
                             }
                             "configurationDone" -> {
                                 dap.respond(request, "{{}}")
@@ -365,24 +352,24 @@ jet_cli_debug_build_dap: fn(session: ^NativeBuild, told: Receiver<BuildDebugEven
                                 dap.respond(request, "{{\"threads\":[{{\"id\":1,\"name\":\"build\"}}]}}")
                             }
                             "stackTrace" -> {
-                                dap.respond(request, jet_cli_debug_build_dap_frames(stop))
+                                dap.respond(request, dap_frames(stop))
                             }
                             "scopes" -> {
-                                frame: jet_cli_dap_int(request.arguments, "frameId")
+                                frame: shared5.dap_int(request.arguments, "frameId")
                                 dap.respond(request, "{{\"scopes\":[{{\"name\":\"Locals\",\"variablesReference\":{frame},\"expensive\":false}}]}}")
                             }
                             "variables" -> {
-                                dap.respond(request, jet_cli_debug_build_dap_locals(stop, jet_cli_dap_int(request.arguments, "variablesReference")))
+                                dap.respond(request, dap_locals(stop, shared5.dap_int(request.arguments, "variablesReference")))
                             }
                             "continue" -> {
                                 dap.respond(request, "{{\"allThreadsContinued\":true}}")
                                 if stop.number >= 0 {
                                     session.resume(stop)
-                                    stop = NativeBuildStop{number: -1, frames: [NativeBuildFrame]{}, what: ""}
+                                    stop = native_build.BuildStop{number: -1, frames: [native_build.BuildFrame]{}, what: ""}
                                 }
                             }
                             "next" | "stepIn" | "stepOut" | "pause" -> {
-                                dap.fail(request, JET_CLI_DEBUG_BUILD_NO_STEP)
+                                dap.fail(request, NO_STEP)
                             }
                             "disconnect" -> {
                                 dap.respond(request, "{{}}")
@@ -400,30 +387,30 @@ jet_cli_debug_build_dap: fn(session: ^NativeBuild, told: Receiver<BuildDebugEven
             // The editor left: the build goes on unwatched.
             if stop.number >= 0 {
                 session.resume(stop)
-                stop = NativeBuildStop{number: -1, frames: [NativeBuildFrame]{}, what: ""}
+                stop = native_build.BuildStop{number: -1, frames: [native_build.BuildFrame]{}, what: ""}
             }
             watching = false
             if {
                 !started -> {
                     go.send(false).drop("the build task waits for no word once it has ended")
-                    build_debug_close()
+                    build_debug.debug_close()
                     session.close()
                 }
-                else -> { jet_cli_debug_build_end(^session, told, ^waiting) }
+                else -> { end2(^session, told, ^waiting) }
             }
         }
         if {
-            !watching -> { jet_cli_debug_build_release(told) }
+            !watching -> { release2(told) }
             started && !finished && stop.number < 0 -> {
                 if session.notes != "" {
-                    dap.event("output", "{{\"category\":\"console\",\"output\":{foundation_json_quote(session.notes)}}}")
+                    dap.event("output", "{{\"category\":\"console\",\"output\":{json.quote2(session.notes)}}}")
                     session.notes = ""
                 }
-                stop = jet_cli_debug_build_stop(^session, told, ^waiting) ?? NativeBuildStop{number: -1, frames: [NativeBuildFrame]{}, what: ""}
+                stop = stop3(^session, told, ^waiting) ?? native_build.BuildStop{number: -1, frames: [native_build.BuildFrame]{}, what: ""}
                 if stop.number >= 0 {
                     idle = false
-                    dap.event("output", "{{\"category\":\"console\",\"output\":{foundation_json_quote(native_build_stop_text(stop))}}}")
-                    dap.event("stopped", "{{\"reason\":\"breakpoint\",\"threadId\":1,\"allThreadsStopped\":true,\"hitBreakpointIds\":[{stop.number}],\"description\":{foundation_json_quote(native_build_steps(stop).trim())}}}")
+                    dap.event("output", "{{\"category\":\"console\",\"output\":{json.quote2(native_build.stop_text(stop))}}}")
+                    dap.event("stopped", "{{\"reason\":\"breakpoint\",\"threadId\":1,\"allThreadsStopped\":true,\"hitBreakpointIds\":[{stop.number}],\"description\":{json.quote2(native_build.build_steps(stop).trim())}}}")
                 }
             }
         }
@@ -433,17 +420,17 @@ jet_cli_debug_build_dap: fn(session: ^NativeBuild, told: Receiver<BuildDebugEven
                 finished = true
                 if watching {
                     watching = false
-                    jet_cli_debug_build_end(^session, told, ^waiting)
+                    end2(^session, told, ^waiting)
                     unplaced: session.unplaced()
                     if unplaced != "" {
-                        dap.event("output", "{{\"category\":\"console\",\"output\":{foundation_json_quote(unplaced)}}}")
+                        dap.event("output", "{{\"category\":\"console\",\"output\":{json.quote2(unplaced)}}}")
                     }
                 }
                 if output.stdout != "" {
-                    dap.event("output", "{{\"category\":\"stdout\",\"output\":{foundation_json_quote(output.stdout)}}}")
+                    dap.event("output", "{{\"category\":\"stdout\",\"output\":{json.quote2(output.stdout)}}}")
                 }
                 if output.stderr != "" {
-                    dap.event("output", "{{\"category\":\"stderr\",\"output\":{foundation_json_quote(output.stderr)}}}")
+                    dap.event("output", "{{\"category\":\"stderr\",\"output\":{json.quote2(output.stderr)}}}")
                 }
                 dap.event("exited", "{{\"exitCode\":{output.exit_code}}}")
                 dap.event("terminated", "{{}}")
@@ -451,12 +438,12 @@ jet_cli_debug_build_dap: fn(session: ^NativeBuild, told: Receiver<BuildDebugEven
         }
         if idle { cli_time.sleep(2ms) }
     }
-    jet_cli_done("", "", JET_DRIVER_EXIT_OK)
+    shared5.done2("", "", verbs.EXIT_OK2)
 }
 
 // `setBreakpoints`: the source's breakpoints become the request's lines,
 // each placed now or when its code loads.
-jet_cli_debug_build_dap_breakpoints: fn(session: ^NativeBuild, dap: ^JetCLIDap, request: JetCLIDapRequest) -> String {
+dap_breakpoints: fn(session: ^native_build.NativeBuild, dap: ^shared5.Dap, request: shared5.DapRequest) -> String {
     ^path: ""
     ^lines: [Int]{}
     loop member in request.arguments {
@@ -467,7 +454,7 @@ jet_cli_debug_build_dap_breakpoints: fn(session: ^NativeBuild, dap: ^JetCLIDap, 
         }
         if member.key == "breakpoints" && member.value == .Array(items) {
             loop item in items {
-                if item == .Object(spec) { lines.push(jet_cli_dap_int(spec, "line")) }
+                if item == .Object(spec) { lines.push(shared5.dap_int(spec, "line")) }
             }
         }
     }
@@ -477,38 +464,72 @@ jet_cli_debug_build_dap_breakpoints: fn(session: ^NativeBuild, dap: ^JetCLIDap, 
     ^rows: [String]{}
     loop line in lines {
         if path == "" || line < 1 {
-            rows.push("{{\"verified\":false,\"line\":{line},\"message\":{foundation_json_quote("No source file names this breakpoint")}}}")
+            rows.push("{{\"verified\":false,\"line\":{line},\"message\":{json.quote2("No source file names this breakpoint")}}}")
             skip
         }
         placed: session.add(cli_files.basename(path), line)
         number: session.numbered
         numbers.push(number)
-        waits: if placed { "" } else { ",\"message\":{foundation_json_quote("placed when its code loads")}" }
+        waits: if placed { "" } else { ",\"message\":{json.quote2("placed when its code loads")}" }
         rows.push("{{\"id\":{number},\"verified\":{placed},\"line\":{line}{waits}}}")
     }
     dap.placed[path] = numbers
-    build_debug_set_lines(session.lines())
+    build_debug.set_lines(session.lines())
     "{{\"breakpoints\":[{rows.join(",")}]}}"
 }
 
 // `stackTrace` at `stop`: its frames, innermost first, each's id its index
 // plus 1; none while the build runs.
-jet_cli_debug_build_dap_frames: fn(stop: NativeBuildStop) -> String {
+dap_frames: fn(stop: native_build.BuildStop) -> String {
     ^rows: [String]{}
     loop (index, frame) in stop.frames {
-        path: if frame.path != "" { frame.path.copy() } else { frame.file.copy() }
-        rows.push("{{\"id\":{index + 1},\"name\":{foundation_json_quote(frame.function)},\"line\":{frame.line},\"column\":1,\"source\":{{\"name\":{foundation_json_quote(frame.file)},\"path\":{foundation_json_quote(path)}}}}}")
+        quoted_path: if frame.path != "" { json.quote2(frame.path) } else { json.quote2(frame.file) }
+        rows.push("{{\"id\":{index + 1},\"name\":{json.quote2(frame.function)},\"line\":{frame.line},\"column\":1,\"source\":{{\"name\":{json.quote2(frame.file)},\"path\":{quoted_path}}}}}")
     }
     "{{\"stackFrames\":[{rows.join(",")}],\"totalFrames\":{rows.len()}}}"
 }
 
 // `variables` of frame `reference` (its id) at `stop`: its locals.
-jet_cli_debug_build_dap_locals: fn(stop: NativeBuildStop, reference: Int) -> String {
+dap_locals: fn(stop: native_build.BuildStop, reference: Int) -> String {
     ^rows: [String]{}
     if reference >= 1 && reference <= stop.frames.len() {
         loop local in stop.frames[reference - 1].locals {
-            rows.push("{{\"name\":{foundation_json_quote(local.name)},\"value\":{foundation_json_quote(local.value)},\"type\":{foundation_json_quote(local.type_name)},\"variablesReference\":0}}")
+            rows.push("{{\"name\":{json.quote2(local.name)},\"value\":{json.quote2(local.value)},\"type\":{json.quote2(local.type_name)},\"variablesReference\":0}}")
         }
     }
     "{{\"variables\":[{rows.join(",")}]}}"
+}
+
+shared5: module {
+// `jet debug --build`, its flags read by jet_cli_debug: the build of the
+// words `jet build` would run, behind the console or, with `dap`, an editor.
+debug_the_build: fn(jet_argv: [String], passthrough: [String]?, breaks: [native.Break], dos: [String], dap: Bool) -[FS, Env, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> Plan4 {
+    argv: argv2(jet_argv, passthrough)
+    ^session: native_build.NativeBuild{}
+    ^console: Console{script: dos.copy(), scripted: dos.len() > 0, echo: dos.len() == 0 && !cli_term.stdin().is_terminal()}
+    loop wanted in breaks { write3(added2(^session, wanted)) }
+    // The build's sends never wait: it holds the hook while it sends.
+    { sender: events, receiver: told }: channel<build_debug.Event>(capacity: 4096)
+    { sender: go, receiver: going }: channel<Bool>(capacity: 1)
+    { sender: finished, receiver: ended }: channel<verbs.VerbOutput>(capacity: 1)
+    build_debug.debug_open(events, session.lines(), cli_sys.pid())
+    ^plan: done2("", "", verbs.EXIT_OK2)
+    if dap {
+        { sender: posted, receiver: requests }: channel<Post>(capacity: 256)
+        debug_build_dap: #Task(.Group) {
+            reading: #Task dap_read2(posted)
+            building: #Task run5(argv, going, finished)
+            plan = dap2(^session, told, go, ended, requests)
+            building.join().drop("the build's output came over its channel")
+            reading.join().drop("the editor's input ended")
+        }
+        return plan
+    }
+    debug_build: #Task(.Group) {
+        building: #Task run5(argv, going, finished)
+        plan = console2(^session, ^console, told, go, ended)
+        building.join().drop("the build's output came over its channel")
+    }
+    plan
+}
 }

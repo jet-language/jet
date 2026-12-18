@@ -1,7 +1,7 @@
 // Tier-1 comptime inputs: `embed_file(path) -> String`, `embed_bytes(path)
 // -> [U8]` and `find(glob) -> [String]`, and the pinned
 // `net.fetch(url, sha256:) -> String`. They are ordinary effect-governed
-// calls: an input reads `FS.Read` and a fetch reaches `Net`, so a function
+// calls: an input reads `FS.Read.Include` and a fetch reaches `Net`, so a function
 // that calls one carries that effect in its row and a denial (`-[!Net]>`)
 // refuses it. A plain helper may make one. The compiler answers each call
 // when the comptime code that reaches it runs, and a call that a runtime
@@ -18,149 +18,144 @@
 // the evaluation reaches it, before any read. The compiler reads the input
 // when it evaluates the comptime code (the driver's rooted, no-follow read)
 // and records its hash.
-use jet_foundation.[
-        ast_over_name_text,
-    Call,
-    CallArg,
-    Diagnostic,
-    EffectRowEntry,
-    FunctionDefaultRef,
-    JET_COMPTIME_TOOLCHAIN_PREFIX,
-    Span,
-    TFailureCarrier,
-    Type,
-    foundation_byte_text,
-    ExprNode,
-    ASTTables,
-    ast_over_expr_kind,
-    ast_over_expr_span,
-    ast_over_expr_str,
-    TYPE_ID_STRING,
-    TypeID,
-    Interner,
-    InternerDelta,
-    interner,
-    TYPE_ID_U8,
-    TypeView,
-    types_make,
-    ast_view_owned,
-]
-
-sema_comptime_input_type: fn(type_table: Interner, type_delta: ^[InternerDelta], name: String) -> TypeID {
-    if name == "embed_bytes" { return types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_U8}) }
-    if name == "find" { return types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_STRING}) }
-    TYPE_ID_STRING
+use foundation: jet_foundation.common
+use {
+    body: jet_foundation.body
+    names: jet_foundation.names
+    overlay: jet_foundation.overlay
 }
 
-// The argument's source string literal, or None when it is computed.
-sema_comptime_input_literal: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
-    if ast_over_expr_kind(tables, own, expression) == .Str {
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        parts: ast_view_owned(ast_over_expr_str(tables, own, expression).parts)
-        ^value: ""
-        loop part in parts {
-            if part == .Lit(text) { value = "{value}{ast_over_name_text(ast_names, own, text)}" } else { return None }
-        }
-        return Val(value)
+comptime_input_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], name: String) -> foundation.TypeID {
+    if name == {
+        "embed_bytes" -> return foundation.types_make(type_table, ^type_delta, foundation.TypeView.List{element: foundation.TYPE_ID_U8})
+        "find" -> return foundation.types_make(type_table, ^type_delta, foundation.TypeView.List{element: foundation.TYPE_ID_STRING})
+        else -> {}
     }
-    None
+    foundation.TYPE_ID_STRING
 }
 
 // The name a comptime input's path or glob stands for: `\` read as `/`.
-sema_comptime_input_named: fn(path: String) -> String { path.replace("\\", "/") }
+comptime_input_named: fn(path: String) -> String { path.replace("\\", "/") }
+
+// Whether `relative` starts with a Windows drive-letter prefix (`C:`, `c:/…`).
+comptime_input_has_drive_prefix: fn(relative: String) -> Bool {
+    bytes: relative.bytes()
+    if bytes.len() < 2 || bytes[1] != (U8{58}) { return false }
+    first: bytes[0]
+    (first >= (U8{65}) && first <= (U8{90})) || (first >= (U8{97}) && first <= (U8{122}))
+}
 
 // The path law of a comptime input's normalized name (`named`), judged after
-// any `toolchain:` prefix: "absolute" for an absolute name, "parent" for a
-// `..` segment, else None.
-sema_comptime_input_path_law: fn(named: String) -> String? {
-    relative: named.removeprefix(JET_COMPTIME_TOOLCHAIN_PREFIX)
-    if relative.starts_with("/") { return Val("absolute") }
+// any `toolchain:` prefix: "absolute" for an absolute or drive-prefixed name,
+// "parent" for a `..` segment, else None.
+comptime_input_path_law: fn(named: String) -> String? {
+    relative: named.removeprefix(body.JET_COMPTIME_TOOLCHAIN_PREFIX)
+    if relative.starts_with("/") || comptime_input_has_drive_prefix(relative) { return Val("absolute") }
     loop part in relative.split("/") {
         if part == ".." { return Val("parent") }
     }
     None
 }
 
-sema_comptime_input_noun: fn(builtin: String) -> String {
+comptime_input_noun: fn(builtin: String) -> String {
     if builtin == "find" { "glob" } else { "path" }
 }
 
 // `embed_path_err` (E0957) for a literal at `span`, word for word; `ui.asset`
 // names its file by the same law.
-sema_comptime_input_path_error: fn(builtin: String, problem: String, span: Span) -> Diagnostic {
-    noun: sema_comptime_input_noun(builtin)
+comptime_input_path_error: fn(builtin: String, problem: String, span: foundation.Span) -> foundation.Diagnostic {
+    noun: comptime_input_noun(builtin)
     if problem == "absolute" {
-        return sema_error("E0957", span, "`{builtin}` {noun} must be relative", "an absolute {noun} reaches outside the project", "use a {noun} relative to this file's own directory")
+        return shared3.error2("E0957", span, "`{builtin}` {noun} must be relative", "an absolute {noun} reaches outside the project", "use a {noun} relative to this file's own directory")
     }
-    sema_error("E0957", span, "`{builtin}` {noun} can't use `..`", "comptime inputs are named from this file's own directory down, so a build can audit them; `..` is refused even when it names a file inside the package", "drop the `..` and use a {noun} under this file's directory")
+    shared3.error2("E0957", span, "`{builtin}` {noun} can't use `..`", "comptime inputs are named from this file's own directory down, so a build can audit them; `..` is refused even when it names a file inside the package", "drop the `..` and use a {noun} under this file's directory")
 }
 
 // E0957 for a computed path or glob (`named`, normalized) that breaks the
 // path law, quoting the value; None when it keeps it. The driver calls this
 // on every computed value before it reads anything.
-sema_comptime_input_value_problem: fn(builtin: String, named: String, span: Span) -> Diagnostic? {
-    problem: sema_comptime_input_path_law(named) ?? return None
-    noun: sema_comptime_input_noun(builtin)
+comptime_input_value_problem: fn(builtin: String, named: String, span: foundation.Span) -> foundation.Diagnostic? {
+    problem: comptime_input_path_law(named) ?? return None
+    noun: comptime_input_noun(builtin)
     if problem == "absolute" {
-        return Val(sema_error("E0957", span, "`{builtin}` {noun} `{named}` must be relative", "an absolute {noun} reaches outside the project, and this one was computed at build time", "compute a {noun} relative to this file's own directory"))
+        return Val(shared3.error2("E0957", span, "`{builtin}` {noun} `{named}` must be relative", "an absolute {noun} reaches outside the project, and this one was computed at build time", "compute a {noun} relative to this file's own directory"))
     }
-    Val(sema_error("E0957", span, "`{builtin}` {noun} `{named}` can't use `..`", "comptime inputs are named from this file's own directory down, so a build can audit them; `..` is refused in a computed {noun} too", "compute a {noun} under this file's directory, without `..`"))
-}
-
-sema_call_check_comptime_input: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
-    builtin: call.name
-    failed: SemaDirectSpecialCheck{handled: true, value: None}
-    noun: sema_comptime_input_noun(sema_name_text(program, check.context, builtin))
-    if call.args.len() != 1 {
-        check.diagnostics.push(sema_error("E0104", call.name_span, "`{sema_name_text(program, check.context, builtin)}` expects 1 argument, got {call.args.len()}", "a comptime input names exactly one {noun}", "pass one String {noun}"))
-        return failed
-    }
-    path: sema_comptime_input_path_value(^type_delta, tables, call, program, environment, ^check) ?? return failed
-    result_type: sema_comptime_input_type(program.registration_graph.interner, ^type_delta, sema_name_text(program, check.context, builtin))
-    if !sema_comptime_input_record_effect(sema_name_text(program, check.context, builtin), "FS.Read", result_type, call.name_span, program, environment, ^check) {
-        return failed
-    }
-    node: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HostCall{call: THostCall.ComptimeInput{builtin: sema_name_text(program, check.context, builtin), path: path, pin: None}}, call.name_span)
-    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, node, expected, environment, program, ^check.diagnostics)}
+    Val(shared3.error2("E0957", span, "`{builtin}` {noun} `{named}` can't use `..`", "comptime inputs are named from this file's own directory down, so a build can audit them; `..` is refused in a computed {noun} too", "compute a {noun} under this file's directory, without `..`"))
 }
 
 // The checked path or glob of a comptime input call: its literal,
 // normalized and held to the path law here, or the computed String
 // expression, whose value the driver holds to it when the evaluation reaches
 // the call. None after a reported problem.
-sema_comptime_input_path_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+comptime_input_path_value: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, call: foundation.Call, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     builtin: call.name
-    if sema_comptime_input_literal(program.registration_graph.interner.names, tables, check.tables_own, call.args[0].expr) == .Val(literal) {
-        named: sema_comptime_input_named(literal)
-        if sema_comptime_input_path_law(named) == .Val(problem) {
-            check.diagnostics.push(sema_comptime_input_path_error(sema_name_text(program, check.context, builtin), problem, call.name_span))
+    if shared3.comptime_input_literal(program.registration_graph.interner.names, tables, check.tables_own, call.args[0].expr) == .Val(literal) {
+        named: comptime_input_named(literal)
+        if comptime_input_path_law(named) == .Val(problem) {
+            check.diagnostics.push(comptime_input_path_error(shared3.name_text2(program, check.context, builtin), problem, call.name_span))
             return None
         }
-        return Val(sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: named}}}, call.args[0].span))
+        return Val(shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_STRING, shared3.TExprKind.StrLit{parts: [shared3.TStrPart]{shared3.TStrPart.Literal{text: named}}}, call.args[0].span))
     }
-    checked: sema_check_expression(^type_delta, tables, call.args[0].expr, TYPE_ID_STRING, program, environment, ^check) ?? return None
-    if sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, checked.ty) != TYPE_ID_STRING {
-        noun: sema_comptime_input_noun(sema_name_text(program, check.context, builtin))
-        example: if sema_name_is(program, check.context, builtin, "find") { "content/**/*.jet" } else { "data/file" }
-        check.diagnostics.push(sema_error("E0957", call.args[0].span, "`{sema_name_text(program, check.context, builtin)}` {noun} must be a String, not {sema_type_show(program.registration_graph.interner, type_delta, checked.ty)}", "the compiler reads the file the String names while it builds", "pass a String {noun}, e.g. `{sema_name_text(program, check.context, builtin)}(\"{example}\")`"))
+    checked: shared3.check_expression(^type_delta, tables, call.args[0].expr, foundation.TYPE_ID_STRING, program, environment, ^check) ?? return None
+    if shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, checked.ty) != foundation.TYPE_ID_STRING {
+        noun: comptime_input_noun(shared3.name_text2(program, check.context, builtin))
+        example: if shared3.name_is(program, check.context, builtin, "find") { "content/**/*.jet" } else { "data/file" }
+        check.diagnostics.push(shared3.error2("E0957", call.args[0].span, "`{shared3.name_text2(program, check.context, builtin)}` {noun} must be a String, not {shared3.type_show(program.registration_graph.interner, type_delta, checked.ty)}", "the compiler reads the file the String names while it builds", "pass a String {noun}, e.g. `{shared3.name_text2(program, check.context, builtin)}(\"{example}\")`"))
         return None
     }
     Val(checked)
 }
 
 // The call site of a comptime input or fetch as an intrinsic call fact whose
-// row is its one effect (`FS.Read` for an input, `Net` for a fetch), so the
-// calling function's row carries it and its denials refuse it. False after a
-// reported refusal.
-sema_comptime_input_record_effect: fn(api: String, row_effect: String, result_type: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    facts: SemaCallFacts{
+// row is its one effect (`FS.Read.Include` for an input, `Net.Read` for a
+// fetch), so the calling function's row carries it and its denials refuse it.
+// False after a reported refusal.
+comptime_input_record_effect: fn(api: String, row_effect: String, result_type: foundation.TypeID, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> Bool {
+    facts: shared3.CallFacts{
         return_type: result_type,
-        failure_carrier: TFailureCarrier.Infallible,
-        effect_bound: Val([EffectRowEntry]{EffectRowEntry{name: row_effect.copy(), span: span}}),
-        type_args: [TypeID]{},
-        default_refs: [FunctionDefaultRef]{},
+        failure_carrier: foundation.TFailureCarrier.Infallible,
+        effect_bound: Val([foundation.EffectRowEntry]{foundation.EffectRowEntry{name: row_effect.copy(), span: span}}),
+        type_args: [foundation.TypeID]{},
+        default_refs: [foundation.FunctionDefaultRef]{},
     }
-    sema_effect_record_intrinsic_fact(environment, program, check.scopes, ^check.context, api, span, facts, ^check.diagnostics)
+    shared3.effect_record_intrinsic_fact(environment, program, check.scopes, ^check.context, api, span, facts, ^check.diagnostics)
+}
+
+ui_asset_text: fn(text: String, path: String, resolved: String) -> String {
+    text.replace("{{path}}", path).replace("{{resolved}}", resolved)
+}
+
+shared3: module {
+// The argument's source string literal, or None when it is computed.
+comptime_input_literal: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expression: foundation.ExprNode) -> String? {
+    if foundation.ast_over_expr_kind(tables, own, expression) == .Str {
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        parts: foundation.ast_view_owned(foundation.ast_over_expr_str(tables, own, expression).parts)
+        ^value: ""
+        loop part in parts {
+            if part == .Lit(text) { value = "{value}{foundation.ast_over_name_text(ast_names, own, text)}" } else { return None }
+        }
+        return Val(value)
+    }
+    None
+}
+
+call_check_comptime_input: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, call: foundation.Call, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> SpecialCheck {
+    builtin: call.name
+    failed: SpecialCheck{handled: true, value: None}
+    noun: comptime_input_noun(name_text2(program, check.context, builtin))
+    if call.args.len() != 1 {
+        check.diagnostics.push(error2("E0104", call.name_span, "`{name_text2(program, check.context, builtin)}` expects 1 argument, got {call.args.len()}", "a comptime input names exactly one {noun}", "pass one String {noun}"))
+        return failed
+    }
+    path: comptime_input_path_value(^type_delta, tables, call, program, environment, ^check) ?? return failed
+    result_type: comptime_input_type(program.registration_graph.interner, ^type_delta, name_text2(program, check.context, builtin))
+    if !comptime_input_record_effect(name_text2(program, check.context, builtin), "FS.Read.Include", result_type, call.name_span, program, environment, ^check) {
+        return failed
+    }
+    node: tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HostCall{call: THostCall.ComptimeInput{builtin: name_text2(program, check.context, builtin), path: path, pin: None}}, call.name_span)
+    SpecialCheck{handled: true, value: expr_expected(^type_delta, node, expected, environment, program, ^check.diagnostics)}
 }
 
 // `net.fetch(url, sha256: "…")`, the one compile-time network operation: a
@@ -170,55 +165,52 @@ sema_comptime_input_record_effect: fn(api: String, row_effect: String, result_ty
 // `Net`. The compiler fetches the URL while it builds (the driver's
 // jet_driver_build_fetch), and content that misses the pin is E3413. Another
 // `core.net` member is not handled here.
-sema_call_try_comptime_fetch: fn(type_delta: ^[InternerDelta], tables: ASTTables, module_name: String, member: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+call_try_comptime_fetch: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, module_name: String, member: String, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> SpecialCheck {
     if module_name != "core.net" || member != "fetch" {
-        return SemaDirectSpecialCheck{handled: false, value: None}
+        return SpecialCheck{handled: false, value: None}
     }
-    failed: SemaDirectSpecialCheck{handled: true, value: None}
+    failed: SpecialCheck{handled: true, value: None}
     ^pinned: false
     if args.len() == 2 && args[0].label == None {
-        if args[1].label == .Val(label) { pinned = sema_name_is(program, check.context, label.name, "sha256") }
+        if args[1].label == .Val(label) { pinned = name_is(program, check.context, label.name, "sha256") }
     }
     ^pin: String?{None}
-    if pinned { pin = sema_comptime_input_literal(program.registration_graph.interner.names, tables, check.tables_own, args[1].expr) }
+    if pinned { pin = comptime_input_literal(program.registration_graph.interner.names, tables, check.tables_own, args[1].expr) }
     sha256: pin ?? {
-        check.diagnostics.push(sema_error("E3414", span, "`net.fetch` takes a URL and a literal `sha256:` pin", "a compile-time download is pinned by the content hash written in the source", "write `net.fetch(\"https://example.com/data.txt\", sha256: \"<64 hex digits>\")`"))
+        check.diagnostics.push(error2("E3414", span, "`net.fetch` takes a URL and a literal `sha256:` pin", "a compile-time download is pinned by the content hash written in the source", "write `net.fetch(\"https://example.com/data.txt\", sha256: \"<64 hex digits>\")`"))
         return failed
     }
-    url: sema_check_expression(^type_delta, tables, args[0].expr, TYPE_ID_STRING, program, environment, ^check) ?? return failed
-    if sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, url.ty) != TYPE_ID_STRING {
-        check.diagnostics.push(sema_error("E3414", args[0].span, "`net.fetch` URL must be a String, not {sema_type_show(program.registration_graph.interner, type_delta, url.ty)}", "the compiler downloads the URL the String names while it builds", "pass a String URL, e.g. `net.fetch(\"https://example.com/data.txt\", sha256: \"…\")`"))
+    url: check_expression(^type_delta, tables, args[0].expr, foundation.TYPE_ID_STRING, program, environment, ^check) ?? return failed
+    if expr_unwrap_tag(program.registration_graph.interner, type_delta, url.ty) != foundation.TYPE_ID_STRING {
+        check.diagnostics.push(error2("E3414", args[0].span, "`net.fetch` URL must be a String, not {type_show(program.registration_graph.interner, type_delta, url.ty)}", "the compiler downloads the URL the String names while it builds", "pass a String URL, e.g. `net.fetch(\"https://example.com/data.txt\", sha256: \"…\")`"))
         return failed
     }
-    if !sema_comptime_input_record_effect("net.fetch", "Net.Read", TYPE_ID_STRING, span, program, environment, ^check) {
+    if !comptime_input_record_effect("net.fetch", "Net.Read", foundation.TYPE_ID_STRING, span, program, environment, ^check) {
         return failed
     }
-    node: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_STRING, TExprKind.HostCall{call: THostCall.ComptimeInput{builtin: "fetch", path: url, pin: Val(sha256)}}, span)
-    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, node, expected, environment, program, ^check.diagnostics)}
+    node: tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_STRING, TExprKind.HostCall{call: THostCall.ComptimeInput{builtin: "fetch", path: url, pin: Val(sha256)}}, span)
+    SpecialCheck{handled: true, value: expr_expected(^type_delta, node, expected, environment, program, ^check.diagnostics)}
 }
 
 // `ui.asset(path)` names a file as `embed_bytes` does, from the calling file's
 // own directory: a literal path that breaks that path law is E0957, and one
 // the driver found no file for (Program.app_missing_assets) is E2822 naming
 // the path it resolved to, both at the path.
-sema_ui_asset_refused: fn(tables: ASTTables, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+ui_asset_refused: fn(tables: foundation.ASTTables, args: [foundation.CallArg], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
     if args.len() != 1 { return false }
-    path: sema_comptime_input_literal(program.registration_graph.interner.names, tables, check.tables_own, args[0].expr) ?? return false
-    named: sema_comptime_input_named(path)
-    if sema_comptime_input_path_law(named) == .Val(problem) {
-        check.diagnostics.push(sema_comptime_input_path_error("ui.asset", problem, ast_over_expr_span(tables, check.tables_own, args[0].expr)))
+    path: comptime_input_literal(program.registration_graph.interner.names, tables, check.tables_own, args[0].expr) ?? return false
+    named: comptime_input_named(path)
+    if comptime_input_path_law(named) == .Val(problem) {
+        check.diagnostics.push(comptime_input_path_error("ui.asset", problem, overlay.ast_over_expr_span(tables, check.tables_own, args[0].expr)))
         return true
     }
     graph: program.registration_graph
-    row: sema_app_module_row(environment, graph)
+    row: core_module_row(environment, graph)
     if row < 0 || !graph.modules[row].program.app_missing_assets.contains(path) { return false }
     file: graph.modules[row].source_file
     resolved: if file.cut_last("/") == .Val(parts) { "{parts.before}/{named}" } else { named }
-    entry: sema_diagnostic_row("E2822")
-    check.diagnostics.push(sema_error("E2822", ast_over_expr_span(tables, check.tables_own, args[0].expr), sema_ui_asset_text(entry.what, path, resolved), sema_ui_asset_text(entry.why, path, resolved), sema_ui_asset_text(entry.fix, path, resolved)))
+    entry: diagnostic_row("E2822")
+    check.diagnostics.push(error2("E2822", overlay.ast_over_expr_span(tables, check.tables_own, args[0].expr), ui_asset_text(entry.what, path, resolved), ui_asset_text(entry.why, path, resolved), ui_asset_text(entry.fix, path, resolved)))
     true
 }
-
-sema_ui_asset_text: fn(text: String, path: String, resolved: String) -> String {
-    text.replace("{{path}}", path).replace("{{resolved}}", resolved)
 }

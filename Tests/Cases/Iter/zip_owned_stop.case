@@ -1,0 +1,35 @@
+# Counts are left pulls, right pulls and downstream callbacks. A stopped
+# left pull must not touch the right; neither stop may publish a row.
+fixture: ZipOwnedStop.fixture
+
+step o0: jet run -O0 --checked-alloc main.jet
+exit: 0
+stdout: = "strict left 1: 1 0 0\nstrict right 1: 1 1 0\npadded left 1: 1 0 0\npadded right 1: 1 1 0\nstrict left 2: 2 1 1\nstrict right 2: 2 2 1\npadded left 2: 2 1 1\npadded right 2: 2 2 1\n"
+stderr: !~ "live at exit" # Only the checked allocator's leak marker matters.
+step o1: jet run -O1 --checked-alloc main.jet
+exit: 0
+stdout: == o0
+stderr: !~ "live at exit" # Only the checked allocator's leak marker matters.
+step o2: jet run -O2 --checked-alloc main.jet
+exit: 0
+stdout: == o0
+stderr: !~ "live at exit" # Only the checked allocator's leak marker matters.
+
+# Each compile-time stop ends its request. Pull through one complete row
+# first, then require the original source failure rather than a zip error.
+write: strict_left.jet = "use \"witness\"\n\nCOUNT: #run witness.pull(false, true, 2, witness.trace())\n\nrun: fn() { print(COUNT) }\n"
+step: jet run strict_left.jet
+exit: 1
+stderr: ~ "Error: Jet.ArithmeticOrBoundsFailure: `left column stopped`" # Strict zip must preserve the left failure, not its trace.
+write: strict_right.jet = "use \"witness\"\n\nCOUNT: #run witness.pull(false, false, 2, witness.trace())\n\nrun: fn() { print(COUNT) }\n"
+step: jet run strict_right.jet
+exit: 1
+stderr: ~ "Error: Jet.ArithmeticOrBoundsFailure: `right column stopped`" # Strict zip must preserve the right failure, not its trace.
+write: padded_left.jet = "use \"witness\"\n\nCOUNT: #run witness.pull(true, true, 2, witness.trace())\n\nrun: fn() { print(COUNT) }\n"
+step: jet run padded_left.jet
+exit: 1
+stderr: ~ "Error: Jet.ArithmeticOrBoundsFailure: `left column stopped`" # Padding must not mask the left failure.
+write: padded_right.jet = "use \"witness\"\n\nCOUNT: #run witness.pull(true, false, 2, witness.trace())\n\nrun: fn() { print(COUNT) }\n"
+step: jet run padded_right.jet
+exit: 1
+stderr: ~ "Error: Jet.ArithmeticOrBoundsFailure: `right column stopped`" # Padding must not mask the right failure.

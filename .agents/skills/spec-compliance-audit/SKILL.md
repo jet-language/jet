@@ -33,7 +33,7 @@ freeze these two cases across the applicable paths:
   `max = 10`.
 
 The named matrix is the retained production comptime-library path, public AOT,
-the default `jet run`, the interpreter, and Web. Record the exact command or
+O0 (`jet run`, `jet dev`, comptime), O1, O2, and Web. Record the exact command or
 API before each row runs. An absent interface, unsupported host, failed build,
 or explicit gate is a missing or unmeasured row, never an implied pass. The
 historical F2 result is evidence for the recorded comptime path; it is not a

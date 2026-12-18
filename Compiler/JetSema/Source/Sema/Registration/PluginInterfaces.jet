@@ -1,56 +1,49 @@
 // Plugin interfaces are immutable semantic facts. The driver reads each
 // literal artifact's Component (jet_driver_plugin_facts); callers pass its
 // complete typed exports here.
-use jet_foundation.[
-    AccessConvention,
-    ComponentExportFact,
-    Type,
-    UnitRatio,
-    sha256_hex_bytes,
-    type_name,
-    TypeID,
-    Interner,
-    InternerDelta,
-    type_is_none,
-    types_syntax,
-]
+use foundation: jet_foundation.common
+use {
+    checked_mod: jet_foundation.checked_mod
+    items: jet_foundation.items
+    sha256: jet_foundation.sha256
+}
 
 // `unsupported` is the first Component type the export uses that has no Jet
 // spelling ("" when every type has one); a call to it reports that type.
 // `result_order` lists a tuple result's members in Component order.
-SemaPluginInterfaceExport: struct {
+PluginInterfaceExport: struct {
     name: String,
     signature: String,
-    params: [SemaPluginExportParam],
-    return_type: Type?,
+    params: [PluginExportParam],
+    return_type: foundation.Type?,
     result_order: [String],
     unsupported: String,
 }
 
-SemaPluginExportParam: struct {
-    convention: AccessConvention,
-    ty: Type,
+PluginExportParam: struct {
+    convention: foundation.AccessConvention,
+    ty: foundation.Type,
 }
 
-SemaPluginInterface: struct {
+PluginInterface: struct {
     artifact: String,
     identity: String,
     digest: String,
-    exports: [SemaPluginInterfaceExport],
+    exports: [PluginInterfaceExport],
 }
 
-SemaPluginArtifactAlias: struct {
+PluginArtifactAlias: struct {
     artifact: String,
     identity: String,
 }
 
-SemaPluginInterfaceFacts: struct {
-    interfaces: [SemaPluginInterface],
-    artifacts: [SemaPluginArtifactAlias],
+PluginInterfaceFacts: struct {
+    interfaces: [PluginInterface],
+    artifacts: [PluginArtifactAlias],
     digest: String,
 }
 
-sema_plugin_put_export: fn(exports: ^[SemaPluginInterfaceExport], export: ^^SemaPluginInterfaceExport) {
+plugin_put_export: fn(exports: ^[PluginInterfaceExport], export: ^^PluginInterfaceExport) {
     loop index in 0..<exports.len() {
         if exports[index].name == export.name {
             exports[index] = export
@@ -60,15 +53,15 @@ sema_plugin_put_export: fn(exports: ^[SemaPluginInterfaceExport], export: ^^Sema
     exports.push(export)
 }
 
-sema_plugin_export_after: fn(left: SemaPluginInterfaceExport, right: SemaPluginInterfaceExport) -> Bool {
+plugin_export_after: fn(left: PluginInterfaceExport, right: PluginInterfaceExport) -> Bool {
     left.name > right.name
 }
 
-sema_plugin_sort_exports: fn(exports: ^[SemaPluginInterfaceExport]) {
+plugin_sort_exports: fn(exports: ^[PluginInterfaceExport]) {
     loop index in 1..<exports.len() {
         item: exports[index]
         ^cursor: index
-        loop cursor > 0 && sema_plugin_export_after(exports[cursor - 1], item) {
+        loop cursor > 0 && plugin_export_after(exports[cursor - 1], item) {
             exports[cursor] = exports[cursor - 1].copy()
             cursor -= 1
         }
@@ -76,15 +69,15 @@ sema_plugin_sort_exports: fn(exports: ^[SemaPluginInterfaceExport]) {
     }
 }
 
-sema_plugin_interface_after: fn(left: SemaPluginInterface, right: SemaPluginInterface) -> Bool {
+plugin_interface_after: fn(left: PluginInterface, right: PluginInterface) -> Bool {
     left.identity > right.identity
 }
 
-sema_plugin_sort_interfaces: fn(interfaces: ^[SemaPluginInterface]) {
+plugin_sort_interfaces: fn(interfaces: ^[PluginInterface]) {
     loop index in 1..<interfaces.len() {
         item: interfaces[index]
         ^cursor: index
-        loop cursor > 0 && sema_plugin_interface_after(interfaces[cursor - 1], item) {
+        loop cursor > 0 && plugin_interface_after(interfaces[cursor - 1], item) {
             interfaces[cursor] = interfaces[cursor - 1].copy()
             cursor -= 1
         }
@@ -92,7 +85,7 @@ sema_plugin_sort_interfaces: fn(interfaces: ^[SemaPluginInterface]) {
     }
 }
 
-sema_plugin_put_interface: fn(interfaces: ^[SemaPluginInterface], interface: ^^SemaPluginInterface) {
+plugin_put_interface: fn(interfaces: ^[PluginInterface], interface: ^^PluginInterface) {
     loop index in 0..<interfaces.len() {
         if interfaces[index].identity == interface.identity {
             interfaces[index] = interface
@@ -102,7 +95,7 @@ sema_plugin_put_interface: fn(interfaces: ^[SemaPluginInterface], interface: ^^S
     interfaces.push(interface)
 }
 
-sema_plugin_normalize_artifact: fn(raw: String) -> String? {
+plugin_normalize_artifact: fn(raw: String) -> String? {
     ^bytes: raw.trim().bytes()
     loop bytes.len() > 0 && bytes[bytes.len() - 1] == (U8{47}) { ^_: bytes.pop() }
     if bytes.len() == 0 { return None }
@@ -123,16 +116,16 @@ sema_plugin_normalize_artifact: fn(raw: String) -> String? {
 
 // Each literal artifact path keeps its own interface: two artifacts that share
 // a file name are different Components.
-sema_plugin_put_alias: fn(aliases: ^[SemaPluginArtifactAlias], artifact: String, identity: String) {
+plugin_put_alias: fn(aliases: ^[PluginArtifactAlias], artifact: String, identity: String) {
     loop alias in aliases {
         if alias.artifact == artifact {
             return
         }
     }
-    aliases.push(SemaPluginArtifactAlias{artifact: artifact.copy(), identity: identity.copy()})
+    aliases.push(PluginArtifactAlias{artifact: artifact.copy(), identity: identity.copy()})
 }
 
-sema_plugin_identity: fn(artifact: String, digest: String) -> String {
+plugin_identity: fn(artifact: String, digest: String) -> String {
     bytes: artifact.bytes()
     ^output: ""
     ^index: 0
@@ -155,14 +148,14 @@ sema_plugin_identity: fn(artifact: String, digest: String) -> String {
     "PluginInterface__{output}__{digest}"
 }
 
-sema_plugin_unit_ratio: fn(value: UnitRatio) -> String {
+plugin_unit_ratio: fn(value: items.UnitRatio) -> String {
     if value.denominator == 1 { return "{value.numerator}" }
     return "{value.numerator}/{value.denominator}"
 }
 
-sema_plugin_sha256: fn(text: String) -> String { sha256_hex_bytes(text.bytes()) }
+plugin_sha256: fn(text: String) -> String { sha256.hex_bytes(text.bytes()) }
 
-sema_plugin_interface_by_artifact: fn(facts: SemaPluginInterfaceFacts, artifact: String) -> SemaPluginInterface? {
+plugin_interface_by_artifact: fn(facts: PluginInterfaceFacts, artifact: String) -> PluginInterface? {
     found: loop alias in facts.artifacts {
         if alias.artifact == artifact {
             break alias.identity.copy()
@@ -174,7 +167,7 @@ sema_plugin_interface_by_artifact: fn(facts: SemaPluginInterfaceFacts, artifact:
     None
 }
 
-sema_plugin_interface_by_identity: fn(facts: SemaPluginInterfaceFacts, identity: String) -> SemaPluginInterface? {
+plugin_interface_by_identity: fn(facts: PluginInterfaceFacts, identity: String) -> PluginInterface? {
     loop interface in facts.interfaces {
         if interface.identity == identity { return Val(interface.copy()) }
     }
@@ -184,42 +177,128 @@ sema_plugin_interface_by_identity: fn(facts: SemaPluginInterfaceFacts, identity:
 // One plugin artifact the driver read: `artifact` the literal path a
 // `.load("…")` call names, `exports` its Component's function exports
 // (JetPlugin jet_plugin_component_exports).
-SemaPluginComponent: struct {
+PluginComponent: struct {
     artifact: String,
-    exports: [ComponentExportFact],
+    exports: [checked_mod.ComponentExportFact],
 }
 
 // The interfaces of the project's plugins, read from their Components. An
 // interface is named by its artifact's stem (`mathkit` for `…/mathkit.wasm`)
 // and its identity pins the exports' signatures, so a changed Component is a
 // different type.
-sema_plugin_interface_facts: fn(components: [SemaPluginComponent]) -> SemaPluginInterfaceFacts {
-    ^interfaces: [SemaPluginInterface]{}
-    ^aliases: [SemaPluginArtifactAlias]{}
+plugin_interface_facts: fn(components: [PluginComponent]) -> PluginInterfaceFacts {
+    ^interfaces: [PluginInterface]{}
+    ^aliases: [PluginArtifactAlias]{}
     ^digests: ""
     loop component in components {
-        stem: sema_plugin_normalize_artifact(component.artifact) ?? skip
-        ^exports: [SemaPluginInterfaceExport]{}
+        stem: plugin_normalize_artifact(component.artifact) ?? skip
+        ^exports: [PluginInterfaceExport]{}
         loop fact in component.exports {
-            sema_plugin_put_export(^exports, sema_plugin_component_export(fact))
+            plugin_put_export(^exports, plugin_component_export(fact))
         }
-        sema_plugin_sort_exports(^exports)
-        signatures: ([loop export in exports { export.signature }]).join("\n")
-        digest: sema_plugin_sha256(signatures)
-        identity: sema_plugin_identity(stem, digest)
-        sema_plugin_put_interface(^interfaces, SemaPluginInterface{artifact: stem, identity: identity.copy(), digest: digest, exports: exports})
-        sema_plugin_put_alias(^aliases, component.artifact, identity)
+        plugin_sort_exports(^exports)
+        signatures: ([loop export in exports { export.signature.copy() }]).join("\n")
+        digest: plugin_sha256(signatures)
+        identity: plugin_identity(stem, digest)
+        plugin_put_interface(^interfaces, PluginInterface{artifact: stem, identity: identity.copy(), digest: digest, exports: exports})
+        plugin_put_alias(^aliases, component.artifact, identity)
         digests = "{digests}{identity}\n"
     }
-    sema_plugin_sort_interfaces(^interfaces)
-    SemaPluginInterfaceFacts{interfaces: interfaces, artifacts: aliases, digest: sema_plugin_sha256(digests)}
+    plugin_sort_interfaces(^interfaces)
+    PluginInterfaceFacts{interfaces: interfaces, artifacts: aliases, digest: plugin_sha256(digests)}
 }
 
 // A Component export as a plugin method: each parameter is read, and the
 // signature spells the export as `name: fn(a: T, …) R`.
-sema_plugin_component_export: fn(fact: ComponentExportFact) -> SemaPluginInterfaceExport {
-    params: [loop parameter in fact.params { SemaPluginExportParam{convention: AccessConvention.Read, ty: parameter.ty.copy()} }]
-    labels: [loop parameter in fact.params { "{parameter.name}: {type_name(parameter.ty)}" }]
-    result: if fact.result == .Val(ty) { " {type_name(ty)}" } else { "" }
-    SemaPluginInterfaceExport{name: fact.name.copy(), signature: "{fact.name}: fn({labels.join(", ")}){result}", params: params, return_type: fact.result.copy(), result_order: fact.result_order.copy(), unsupported: fact.unsupported.copy()}
+plugin_component_export: fn(fact: checked_mod.ComponentExportFact) -> PluginInterfaceExport {
+    params: [loop parameter in fact.params { PluginExportParam{convention: foundation.AccessConvention.Read, ty: parameter.ty.copy()} }]
+    labels: [loop parameter in fact.params { "{parameter.name}: {foundation.type_name(parameter.ty)}" }]
+    result: if fact.result == .Val(ty) { " {foundation.type_name(ty)}" } else { "" }
+    PluginInterfaceExport{name: fact.name.copy(), signature: "{fact.name}: fn({labels.join(", ")}){result}", params: params, return_type: fact.result.copy(), result_order: fact.result_order.copy(), unsupported: fact.unsupported.copy()}
 }
+
+// Identity prefix for a runtime-path plugin handle typed by a Jet trait
+// (`plugin.load<T>(path, policy)`). Distinct from `PluginInterface__`
+// (build-time literal artifact handles).
+PLUGIN_TRAIT_PREFIX: "PluginTrait__"
+
+PLUGIN_TRAIT_CONTRACT_SEP: "__contract__"
+
+plugin_trait_identity: fn(canonical: String, contract: String) -> String {
+    if contract == "" { return "{PLUGIN_TRAIT_PREFIX}{canonical}" }
+    "{PLUGIN_TRAIT_PREFIX}{canonical}{PLUGIN_TRAIT_CONTRACT_SEP}{contract}"
+}
+
+plugin_is_trait_identity: fn(identity: String) -> Bool {
+    identity.starts_with(PLUGIN_TRAIT_PREFIX)
+}
+
+plugin_trait_canonical: fn(identity: String) -> String {
+    if !identity.starts_with(PLUGIN_TRAIT_PREFIX) { return "" }
+    rest: identity.slice(PLUGIN_TRAIT_PREFIX.len(), identity.len())
+    sep_index: plugin_find_substring(rest, PLUGIN_TRAIT_CONTRACT_SEP)
+    if sep_index >= 0 { return "{rest.slice(0, sep_index)}" }
+    "{rest}"
+}
+
+plugin_trait_contract: fn(identity: String) -> String? {
+    if !identity.starts_with(PLUGIN_TRAIT_PREFIX) { return None }
+    rest: identity.slice(PLUGIN_TRAIT_PREFIX.len(), identity.len())
+    sep_index: plugin_find_substring(rest, PLUGIN_TRAIT_CONTRACT_SEP)
+    if sep_index < 0 { return None }
+    Val("{rest.slice(sep_index + PLUGIN_TRAIT_CONTRACT_SEP.len(), rest.len())}")
+}
+
+plugin_find_substring: fn(text: String, needle: String) -> Int {
+    hay: text.bytes()
+    sub: needle.bytes()
+    if sub.len() == 0 || sub.len() > hay.len() { return -1 }
+    limit: hay.len() - sub.len() + 1
+    loop start in 0..<limit {
+        ^matched: true
+        loop offset in 0..<sub.len() {
+            if hay[start + offset] != sub[offset] {
+                matched = false
+                break
+            }
+        }
+        if matched { return start }
+    }
+    -1
+}
+
+// Compact Component type wire code for runtime load-time trait verification.
+// Matches PluginHost.jet value codes: 0 bool, I integer (s8..u64), F float
+// (f32/f64), 12 string, L(...) list, O(...) option, R(ok,err) result,
+// T(f0,...) scalar tuple, K(f0,...) record.
+plugin_descriptor_wire_code: fn(descriptor: checked_mod.ComponentTypeDescriptor) -> String {
+    if descriptor == {
+        .Bool -> "0"
+        .Int -> "I"
+        .Float -> "F"
+        .String -> "12"
+        .List(inner) -> "L({plugin_descriptor_wire_code(inner)})"
+        .Option(inner) -> "O({plugin_descriptor_wire_code(inner)})"
+        .Result(ok, err) -> "R({plugin_descriptor_wire_code(ok)},{plugin_descriptor_wire_code(err)})"
+        .Record(name, fields) -> {
+            parts: [loop field in fields { plugin_descriptor_wire_code(field.ty) }]
+            prefix: if name == "" { "T" } else { "K" }
+            "{prefix}({parts.join(",")})"
+        }
+    }
+}
+
+// Serializes a trait's required exports as a single-line deterministic
+// contract wire: `TraitName;method|p0,p1|ret;...` (`-1` for Unit result).
+plugin_trait_contract_wire: fn(trait_name: String, method_names: [String], signatures: [foundation.ComponentSignatureDescriptor], unit_results: [Bool]) -> String {
+    ^entries: [String]{}
+    entries.push("{trait_name}")
+    loop index in 0..<method_names.len() {
+        sig: signatures[index]
+        params: [loop param in sig.params { plugin_descriptor_wire_code(param) }]
+        result: if unit_results[index] { "-1" } else { plugin_descriptor_wire_code(sig.result) }
+        entries.push("{method_names[index]}|{params.join(",")}|{result}")
+    }
+    entries.join(";")
+}
+

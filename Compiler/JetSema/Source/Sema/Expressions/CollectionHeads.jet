@@ -1,169 +1,121 @@
 // Written collection and struct heads: static calls on a list type, list
 // literals, and the repeated-head and struct-head lints.
-use jet_foundation.[
-    ASTTables,
-    AST_NODE_GENERATED,
-    AccessConvention,
-    Binding,
-    Call,
-    CallArg,
-    Diagnostic,
-    ExprNode,
-    Interner,
-    InternerDelta,
-    Marker,
-    NameTable,
-    Span,
-    StmtNode,
-    SymbolKind,
-    TextEdit,
-    Type,
-    TypeID,
-    ast_add_expr_ident,
-    ast_add_expr_typed_lit,
-    ast_add_stmt_val,
-    ast_over_expr_kind,
-    ast_over_expr_span,
-    ast_over_expr_struct_lit,
-    ast_over_expr_typed_lit,
-    ast_over_name_text,
-    diagnostic_with_edit,
-    foundation_named_type,
-    interner,
-    name_empty,
-    type_is_none,
-    type_name,
-    type_none,
-    type_syntax,
-    type_view,
-    types_intern_syntax,
-    types_syntax,
-    types_view,
-]
-
-// A static call on a written list type. `[T#N].filled(value)` is N copies of
-// one value: it is the hand-written form `v: T = value` then `[T#N]{v, …, v}`
-// in a frame of its own, so the value is checked against `T` and evaluated
-// once, every slot but the last shares it and the last takes it. A copy that
-// `T` refuses is refused there (E0211). Any other static is E0311.
-sema_expr_check_list_type_static: fn(type_delta: ^[InternerDelta], tables: ASTTables, written: TypeID, method: String, method_span: Span, args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    if types_view(program.registration_graph.interner, type_delta, written) == .FixedList(element, _) && method == "filled" {
-        if args.len() != 1 {
-            check.diagnostics.push(sema_error("E0104", method_span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, written))}.filled` expects 1 argument, got {args.len()}", "`filled` takes the one value every slot holds; the length is the type's `#N`", "Call `.filled(value)` with one value."))
-            return None
-        }
-        length: sema_loop_fixed_length(program.registration_graph.interner, type_delta, sema_expr_expected_type(^type_delta, written, environment, program)) ?? {
-            check.diagnostics.push(sema_error("E0311", method_span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, written))}.filled` needs a known length", "`filled` writes one copy of the value per slot, so the length must be a number when the program is built", "write the length as a number, as in `[{type_name(types_syntax(program.registration_graph.interner, type_delta, element))}#3].filled(value)`"))
-            return None
-        }
-        span: Span{start: method_span.start, end: args[0].span.end}
-        name: "__jet_filled_{method_span.start}"
-        // copy: the literal holds its own `args[0].expr`; the caller keeps `args`.
-        interned_name_51_0: sema_intern_name(program, ^check.context, name)
-        binding: ast_add_stmt_val(^check.tables_own, Binding{mutable: false, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: interned_name_51_0, name_span: method_span, sigil_span: None, pattern: None, ty: Val(types_syntax(program.registration_graph.interner, type_delta, element)), ty_span: Val(method_span), init: args[0].expr.copy(), is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false})
-        // copy: each slot's `ast_add_expr_ident` stores its own `name`; the binding above holds `name` too.
-        slots: [loop _ in 0..<length { ast_add_expr_ident(^check.tables_own, interned_name_51_0, method_span, AST_NODE_GENERATED) }]
-        // copy: the result owns its `written`; the caller keeps `written`.
-        filled: ast_add_expr_typed_lit(^check.tables_own, if type_is_none(written) { None } else { Val(types_syntax(program.registration_graph.interner, type_delta, written)) }, TypedLitBody.Elements{elements: slots}, span, AST_NODE_GENERATED)
-        return_type: check.scopes.return_type
-        mark: sema_scope_mark(^check.scopes)
-        sema_scope_enter(^check.scopes, ^check.state, "filled@{method_span.start}")
-        checked_binding: sema_check_statements(^type_delta, tables, [StmtNode]{binding}, return_type, program, environment, ^check, check.scopes.loop_depth)
-        if !checked_binding.complete {
-            sema_scope_leave(^check.scopes, ^check.state)
-            return None
-        }
-        value: sema_check_expression(^type_delta, tables, filled, expected, program, environment, ^check) ?? {
-            sema_scope_leave(^check.scopes, ^check.state)
-            return None
-        }
-        sema_linear_leave_scope(^check)
-        sema_scope_rollback(^check.scopes, mark)
-        ^body: checked_binding.value
-        body.push(TStmt.ExprStmt{value: value.copy(), span: span})
-        return Val(sema_tree_node(program.registration_graph.interner, type_delta, value.ty, TExprKind.InlineBlock{body: body}, span))
-    }
-    check.diagnostics.push(sema_expr_list_type_static_error(program.registration_graph.interner, type_delta, written, method, method_span))
-    None
+use foundation: jet_foundation.common
+use {
+    diagnostic: jet_foundation.diagnostic
+    expressions: jet_foundation.expressions
+    names: jet_foundation.names
+    overlay: jet_foundation.overlay
+    type_views: jet_foundation.type_views
+    types: jet_foundation.types
+    views: jet_foundation.views
 }
 
-// E0311 for a static named through a list type, which has none but the
-// fixed array's `filled`. The fix names the list literal and `[T#N].filled`.
-sema_expr_list_type_static_error: fn(type_table: Interner, type_delta: [InternerDelta], written: TypeID, method: String, method_span: Span) -> Diagnostic {
-    shown: type_name(types_syntax(type_table, type_delta, written))
-    fixed: types_view(type_table, type_delta, written) == .FixedList(_, _)
-    why: if fixed { "`{shown}` before `.` is a fixed-array type, whose one static is `filled`" } else { "`{shown}` before `.` is a list type, and a list type has no static methods; list statics belong to `List`" }
-    fix: if {
-        fixed -> "write `{shown}.filled(value)` for a copy of one value in every slot, or the literal `{shown}{{…}}` for a fixed array of values"
-        method == "filled" -> {
-            element: if types_view(type_table, type_delta, written) == {
-                .List(inner) | .FixedList(inner, _) -> type_name(types_syntax(type_table, type_delta, inner))
-                .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_name(types_syntax(type_table, type_delta, written))
+// `[T#N].filled(value)` evaluates `value` once as `T` and fills every slot of
+// `[T#N]` via `TBuiltinOp.FixedFilled`, copying into every slot but the last
+// and taking a fresh value for the last (with no synthetic local binding). A
+// `T` the copy law refuses, such as a value with cleanup, is refused up front
+// (E0211) with `from_fn`, which makes one value per slot.
+expr_check_fixed_filled: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, written: foundation.TypeID, element: foundation.TypeID, method_span: foundation.Span, value: foundation.ExprNode, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+    facts: shared3.classify(^type_delta, element, shared3.Intent.Clone, environment, program, check.context.generic_params, false)
+    if !facts.accepted {
+        shown: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, written))
+        element_shown: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, element))
+        why: if shared3.refusal2(^type_delta, facts, method_span, environment, program) == .Val(refusal) { refusal.why.copy() } else { "`{element_shown}` can't be copied" }
+        check.diagnostics.push(shared3.error2("E0211", method_span, "`{shown}.filled` would copy one `{element_shown}` into every slot", why, "make a separate `{element_shown}` for every slot with `{shown}.from_fn(i -> …)`, which calls the function once per position"))
+        return None
+    }
+    checked_value: shared3.check_expression(^type_delta, tables, value, element, program, environment, ^check) ?? return None
+    typed_value: shared3.expr_expected_owned(^type_delta, checked_value, element, environment, program, ^check.diagnostics) ?? return None
+    fill: shared3.tree_node(program.registration_graph.interner, type_delta, written, shared3.TExprKind.BuiltinMethod{receiver: typed_value, operation: foundation.TBuiltinOp.FixedFilled, args: [shared3.TExpr]{}}, span)
+    shared3.expr_expected_owned(^type_delta, fill, expected, environment, program, ^check.diagnostics)
+}
+
+// `[T#N].from_fn(make)` binds `make` once, then builds the array from
+// `make(0)` through `make(N - 1)`, in order, so N = 0 makes no call. A lambda
+// whose position parameter has no written type takes `Int`. When `make`
+// fails (`fn(Int) -> T E!`), the result is `[T#N] E!`: the slots are built
+// one binding at a time inside a function of their own, so the first `Err`
+// leaves through `?` and the slots already built are dropped once, newest
+// first, by the ordinary cleanup; that `Err` is the result unchanged.
+expr_check_fixed_from_fn: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, written: foundation.TypeID, length: Int, method_span: foundation.Span, make: foundation.ExprNode, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+    // copy: the binding holds its own `make`; the caller keeps its arguments.
+    ^init: make.copy()
+    if foundation.ast_over_expr_kind(tables, check.tables_own, make) == .Lambda {
+        view: foundation.ast_over_expr_lambda(tables, check.tables_own, make)
+        ^lambda: view.lambda.copy()
+        loop index in 0..<lambda.params.len() {
+            if lambda.params[index].ty == None { lambda.params[index].ty = Val(foundation.Type.Int) }
+        }
+        if lambda.result == None && foundation.types_view(program.registration_graph.interner, type_delta, written) == .FixedList(elem, _) {
+            lambda.result = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, elem))
+        }
+        init = views.ast_add_expr_lambda(^check.tables_own, lambda, view.id)
+    }
+    make_name: shared3.intern_name(program, ^check.context, "__jet_make_{method_span.start}")
+    binding: views.ast_add_stmt_val(^check.tables_own, foundation.Binding{mutable: false, markers: [foundation.Marker]{}, reactive_upgrade: false, meta: None, name: make_name, name_span: method_span, sigil_span: None, pattern: None, ty: None, ty_span: None, init: init, is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false})
+    return_type: check.scopes.return_type
+    mark: shared3.scope_mark2(^check.scopes)
+    shared3.scope_enter(^check.scopes, ^check.state, "from_fn@{method_span.start}")
+    checked_binding: shared3.check_statements2(^type_delta, tables, [foundation.StmtNode]{binding}, return_type, program, environment, ^check, check.scopes.loop_depth)
+    if !checked_binding.complete {
+        shared3.scope_leave(^check.scopes, ^check.state)
+        return None
+    }
+    // The bound function's failure, when its result is a `Result`.
+    ^failure: foundation.Type?{None}
+    if shared3.scope_resolve_index(check.scopes, "__jet_make_{method_span.start}") == .Val(index) && check.scopes.bindings[index].symbol.ty == .Val(make_type) {
+        make_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, make_type)
+        if foundation.types_view(program.registration_graph.interner, type_delta, make_id) == .Fn(_, ret, _, _, _, _) {
+            if foundation.types_view(program.registration_graph.interner, type_delta, ret) == .Result(_, err) { failure = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, err)) }
+        }
+    }
+    written_syntax: foundation.types_syntax(program.registration_graph.interner, type_delta, written)
+    calls: [loop position in 0..<length {
+        callee: foundation.ast_add_expr_ident(^check.tables_own, make_name, method_span, foundation.AST_NODE_GENERATED)
+        at: views.ast_add_expr_int(^check.tables_own, position, method_span, None, names.name_empty(), foundation.AST_NODE_GENERATED)
+        call_args: [foundation.CallArg]{foundation.CallArg{convention: foundation.AccessConvention.Read, expr: at, span: method_span, flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}
+        views.ast_add_expr_call_value(^check.tables_own, callee, call_args, method_span, foundation.AST_NODE_GENERATED)
+    }]
+    built: if failure == {
+        // `{ s0: make(0)?  s1: make(1)?  …  [T#N]{s0, s1, …} }` as a
+        // function of its own, called at once.
+        .Val(err) -> {
+            ^body: [foundation.StmtNode]{}
+            ^slots: [foundation.ExprNode]{}
+            loop (position, call) in calls {
+                slot_name: shared3.intern_name(program, ^check.context, "__jet_slot_{method_span.start}_{position}")
+                tried: views.ast_add_expr_try(^check.tables_own, call, method_span, foundation.TryConvert.NoConversion, None, false, foundation.AST_NODE_GENERATED)
+                body.push(views.ast_add_stmt_val(^check.tables_own, foundation.Binding{mutable: false, markers: [foundation.Marker]{}, reactive_upgrade: false, meta: None, name: slot_name, name_span: method_span, sigil_span: None, pattern: None, ty: None, ty_span: None, init: tried, is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false}))
+                slots.push(foundation.ast_add_expr_ident(^check.tables_own, slot_name, method_span, foundation.AST_NODE_GENERATED))
             }
-            "write the list literal `[{element}]{{…}}` for a list of values, or `[{element}#N].filled(value)` for a fixed array of N copies of one value"
+            array: views.ast_add_expr_typed_lit(^check.tables_own, Val(written_syntax.copy()), foundation.TypedLitBody.Elements{elements: slots}, span, foundation.AST_NODE_GENERATED)
+            body.push(views.ast_add_stmt_expr(^check.tables_own, array))
+            lambda: foundation.Lambda{take_names: [foundation.NamedSpan]{}, params: [foundation.LambdaParam]{}, effects: None, body: foundation.LambdaBody.Block{body: body}, span: span, meta: expressions.ast_empty_lambda_meta(), result: Val(foundation.Type.Result{ok: written_syntax, err: err})}
+            function: views.ast_add_expr_lambda(^check.tables_own, lambda, foundation.AST_NODE_GENERATED)
+            callee: views.ast_add_expr_paren(^check.tables_own, function, span, foundation.AST_NODE_GENERATED)
+            views.ast_add_expr_call_value(^check.tables_own, callee, [foundation.CallArg]{}, span, foundation.AST_NODE_GENERATED)
         }
-        else -> "write `List.try_with_capacity(n) ?? …` where `{shown}` is the expected type, for an empty list with room for n items, or `{shown}{{…}}` for a list of values"
+        .None -> views.ast_add_expr_typed_lit(^check.tables_own, Val(written_syntax), foundation.TypedLitBody.Elements{elements: calls}, span, foundation.AST_NODE_GENERATED)
     }
-    sema_error("E0311", method_span, "`{shown}` has no `{method}`", why, fix)
-}
-
-// Whether `name`, written alone inside `[…]` before `.`, spells a type: a
-// type binding in scope or a primitive. A value binding of that name keeps
-// the ordinary one-element list literal.
-sema_expr_names_list_element_type: fn(name: String, scopes: SemaScopeTable) -> Bool {
-    if sema_scope_resolve_index(scopes, name) == .Val(index) {
-        return scopes.bindings[index].symbol.kind == SymbolKind.Type
+    value: shared3.check_expression(^type_delta, tables, built, expected, program, environment, ^check) ?? {
+        shared3.scope_leave(^check.scopes, ^check.state)
+        return None
     }
-    foundation_named_type(name) != (Type.Named{name: name.copy()})
-}
-
-// Whether the plain call `receiver.method(args)` resolves to a method that
-// writes its receiver. The call is checked as a probe: scopes, context and
-// ownership state roll back and its diagnostics are dropped.
-sema_expr_shared_place_call_writes: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, owner_type_args: [TypeID], type_args: [TypeID], args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    scope_mark: sema_scope_mark(^check.scopes)
-    context_mark: sema_check_context_mark(^check.context)
-    fork: sema_ownership_fork(^check.state)
-    ^probe_diagnostics: [Diagnostic]{}
-    unmarked: sema_receiver_mark_begin(tables, check.tables_own, ^check.state, receiver)
-    sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
-    ^_: sema_expr_check_method_call(^type_delta, tables, unmarked, method, method_span, owner_type_args, type_args, args, type_none(), program, environment, ^check)
-    sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
-    writes: if check.state.receiver_frames.pop() == .Val(frame) { frame.convention == (Val(AccessConvention.Write)) } else { false }
-    sema_ownership_fork_rollback(^check.state, fork)
-    sema_ownership_fork_close(^check.state, fork)
-    sema_check_context_rollback(^check.context, ^^context_mark)
-    sema_scope_rollback(^check.scopes, scope_mark)
-    writes
-}
-
-sema_expr_check_list_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables, elements: [ExprNode], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    expanded: sema_expression_list_member_spreads(tables, elements, ^check)
-    checked: sema_expression_list(^type_delta, tables, expanded, span, expected, program, environment, ^check)
-    if checked != None && sema_expr_repeated_list_head(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, elements) == .Val(head) && !head.starts_with("__jet_grammar_") {
-        lint: sema_lint("L0523", span, "this list repeats `{head}` on every element", "a typed list head states the shared element type once and leaves each record body focused on its fields", "write `[{head}]{{{{…}}, {{…}}}}` and remove the repeated element heads")
-        // A fixed-length list keeps its literal: `[T]{…}` builds a growable one.
-        ^fixed: false
-        if !type_is_none(expected) {
-            ty: TypeID{id: expected.id}
-            if types_view(program.registration_graph.interner, type_delta, ty) == .FixedList(_, _) { fixed = true }
-        }
-        ^edit: TextEdit?{None}
-        if !fixed { edit = sema_expr_repeated_list_head_edit(tables, elements, span, head, program, environment, check) }
-        if edit == .Val(rewrite) { check.diagnostics.push(diagnostic_with_edit(lint, rewrite)) } else {
-            check.diagnostics.push(lint)
-        }
-    }
-    checked
+    shared3.leave_scope(^check)
+    shared3.scope_rollback(^check.scopes, mark)
+    ^block: checked_binding.value.copy()
+    block.push(shared3.TStmt.ExprStmt{value: value.copy(), span: span})
+    Val(shared3.tree_node(program.registration_graph.interner, type_delta, value.ty, shared3.TExprKind.InlineBlock{body: block}, span))
 }
 
 // The L0523 rewrite of the list literal at `span`: `[Head]{` in place of `[`,
 // each element's head deleted, `}` in place of `]`; everything else, comments
 // and layout included, stays as written. A head written with anything but
 // blanks before its `{` (a comment, say) gets no edit.
-sema_expr_repeated_list_head_edit: fn(tables: ASTTables, elements: [ExprNode], span: Span, head: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TextEdit? {
+expr_repeated_list_head_edit: fn(tables: foundation.ASTTables, elements: [foundation.ExprNode], span: foundation.Span, head: String, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> foundation.TextEdit? {
     graph: program.registration_graph
-    caller: sema_scope_caller_index(environment, graph) ?? return None
+    caller: shared3.scope_caller_index(environment, graph) ?? return None
     raw: graph.modules[caller].source_bytes
     if span.start < 0 || span.end > raw.len() || span.end - span.start < 2 { return None }
     if raw[span.start] != 91 || raw[span.end - 1] != 93 { return None }
@@ -171,7 +123,7 @@ sema_expr_repeated_list_head_edit: fn(tables: ASTTables, elements: [ExprNode], s
     ^out: "[{head}]{{"
     ^at: span.start + 1
     loop element in elements {
-        from: ast_over_expr_span(tables, check.tables_own, element).start
+        from: overlay.ast_over_expr_span(tables, check.tables_own, element).start
         ^brace: if from > at { from } else { at }
         loop brace < span.end && raw[brace] != 123 { brace += 1 }
         if brace >= span.end { return None }
@@ -195,40 +147,40 @@ sema_expr_repeated_list_head_edit: fn(tables: ASTTables, elements: [ExprNode], s
         at = brace
     }
     rest: String.from_bytes(raw[at..<(span.end - 1)]) !! return None
-    Val(TextEdit{span: span, new_text: "{out}{rest}}}"})
+    Val(foundation.TextEdit{span: span, new_text: "{out}{rest}}}"})
 }
 
 // L0523 (repeated_struct_list_edit): two or more elements that each spell the
 // same struct head (`[Point{…}, Point{…}]`, parsed as typed literals with field
 // bodies, or `alias.Type{…}`). The head named in the message is the written
 // one.
-sema_expr_repeated_list_head: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, elements: [ExprNode]) -> String? {
+expr_repeated_list_head: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, elements: [foundation.ExprNode]) -> String? {
     if elements.len() < 2 { return None }
     ^head: ""
     loop element in elements {
-        written: sema_expr_struct_literal_head(type_table, ^type_delta, ast_names, tables, own, element) ?? return None
+        written: expr_struct_literal_head(type_table, ^type_delta, ast_names, tables, own, element) ?? return None
         if head == "" { head = written } else if head != written { return None }
     }
     Val(head)
 }
 
 // The written head of a struct literal element with a field body.
-sema_expr_struct_literal_head: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, element: ExprNode) -> String? {
-    if ast_over_expr_kind(tables, own, element) == {
+expr_struct_literal_head: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, element: foundation.ExprNode) -> String? {
+    if foundation.ast_over_expr_kind(tables, own, element) == {
         .StructLit -> {
-            struct_lit_view: ast_over_expr_struct_lit(tables, own, element)
-            type_name: struct_lit_view.type_name
+            struct_lit_view: foundation.ast_over_expr_struct_lit(tables, own, element)
+            lit_type_name: struct_lit_view.type_name
             type_args: struct_lit_view.type_args
             import_ns: struct_lit_view.import_ns
             as_trait: struct_lit_view.as_trait
             inferred: struct_lit_view.inferred
-            if inferred || as_trait != name_empty() { return None }
+            if inferred || as_trait != names.name_empty() { return None }
             ^local_delta: type_delta.copy()
-            type_arg_ids: [loop arg in type_args { types_intern_syntax(type_table, ^local_delta, arg) }]
-            Val(sema_expr_struct_head_text(type_table, local_delta, ast_over_name_text(ast_names, own, type_name), type_arg_ids, (if import_ns != name_empty() { Val(ast_over_name_text(ast_names, own, import_ns)) } else { None })))
+            type_arg_ids: [loop arg in type_args { foundation.types_intern_syntax(type_table, ^local_delta, arg) }]
+            Val(expr_struct_head_text(type_table, local_delta, foundation.ast_over_name_text(ast_names, own, lit_type_name), type_arg_ids, (if import_ns != names.name_empty() { Val(foundation.ast_over_name_text(ast_names, own, import_ns)) } else { None })))
         }
         .TypedLit -> {
-            typed_lit_view: ast_over_expr_typed_lit(tables, own, element)
+            typed_lit_view: foundation.ast_over_expr_typed_lit(tables, own, element)
             head: typed_lit_view.head
             body: typed_lit_view.body
             if body == {
@@ -237,7 +189,7 @@ sema_expr_struct_literal_head: fn(type_table: Interner, type_delta: ^[InternerDe
             }
             if head == .Val(ty) {
                 if ty == {
-                    .Named(_) | .Never | .Apply(_, _) -> return Val(type_name(ty))
+                    .Named(_) | .Never | .Apply(_, _) -> return Val(foundation.type_name(ty))
                     .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
                 }
             }
@@ -247,8 +199,114 @@ sema_expr_struct_literal_head: fn(type_table: Interner, type_delta: ^[InternerDe
     }
 }
 
-sema_expr_struct_head_text: fn(type_table: Interner, type_delta: [InternerDelta], head_name: String, type_args: [TypeID], import_ns: String?) -> String {
+expr_struct_head_text: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], head_name: String, type_args: [foundation.TypeID], import_ns: String?) -> String {
     text: if import_ns == .Val(namespace) { "{namespace}.{head_name}" } else { head_name.copy() }
     if type_args.len() == 0 { return text }
-    "{text}<{([loop arg in type_args { type_name(types_syntax(type_table, type_delta, arg)) }]).join(", ")}>"
+    "{text}<{([loop arg in type_args { foundation.type_name(foundation.types_syntax(type_table, type_delta, arg)) }]).join(", ")}>"
+}
+
+shared3: module {
+// A static call on a written list type. A fixed array has two. `[T#N].filled(value)`
+// is N copies of one value; `[T#N].from_fn(make)` is `make(0)` through
+// `make(N - 1)`, one fresh value per slot, and needs N as a number. A
+// `filled` whose N is a number parameter of the declaration being checked is
+// filled per instance, each with its own N. Any other static is E0311.
+expr_check_list_type_static: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, written: foundation.TypeID, method: String, method_span: foundation.Span, args: [foundation.CallArg], expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
+    if foundation.types_view(program.registration_graph.interner, type_delta, written) == .FixedList(element, _) && (method == "filled" || method == "from_fn") {
+        shown: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, written))
+        filled: method == "filled"
+        if args.len() != 1 {
+            takes: if filled { "the one value every slot holds" } else { "the function that makes each slot's value from its position" }
+            call: if filled { "`.filled(value)` with one value" } else { "`.from_fn(make)` with one function" }
+            check.diagnostics.push(error2("E0104", method_span, "`{shown}.{method}` expects 1 argument, got {args.len()}", "`{method}` takes {takes}; the length is the type's `#N`", "Call {call}."))
+            return None
+        }
+        resolved: expr_expected_type(^type_delta, written, environment, program)
+        span: foundation.Span{start: method_span.start, end: args[0].span.end}
+        length: loop_fixed_length(program.registration_graph.interner, type_delta, resolved)
+        if filled && length == None && foundation.types_view(program.registration_graph.interner, type_delta, resolved) == .FixedList(_, measure) && expression_number_parameter_measure_name(measure, check.context.generic_params) != None {
+            return expr_check_fixed_filled(^type_delta, tables, resolved, element, method_span, args[0].expr, span, expected, program, environment, ^check)
+        }
+        count: length ?? {
+            why: if filled { "`filled` writes one copy of the value per slot" } else { "`from_fn` makes one value per slot" }
+            check.diagnostics.push(error2("E0311", method_span, "`{shown}.{method}` needs a known length", "{why}, so the length must be a number when the program is built", "write the length as a number, as in `[{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, element))}#3].{method}({if filled { "value" } else { "make" }})`"))
+            return None
+        }
+        if filled { return expr_check_fixed_filled(^type_delta, tables, resolved, element, method_span, args[0].expr, span, expected, program, environment, ^check) }
+        return expr_check_fixed_from_fn(^type_delta, tables, written, count, method_span, args[0].expr, span, expected, program, environment, ^check)
+    }
+    check.diagnostics.push(expr_list_type_static_error(program.registration_graph.interner, type_delta, written, method, method_span))
+    None
+}
+
+// E0311 for a static named through a list type, which has none but the
+// fixed array's `filled` and `from_fn`. The fix names the list literal and
+// the fixed array's statics.
+expr_list_type_static_error: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], written: foundation.TypeID, method: String, method_span: foundation.Span) -> foundation.Diagnostic {
+    shown: foundation.type_name(foundation.types_syntax(type_table, type_delta, written))
+    fixed: foundation.types_view(type_table, type_delta, written) == .FixedList(_, _)
+    why: if fixed { "`{shown}` before `.` is a fixed-array type, whose statics are `filled` and `from_fn`" } else { "`{shown}` before `.` is a list type, and a list type has no static methods; list statics belong to `List`" }
+    fix: if {
+        fixed -> "write `{shown}.filled(value)` for a copy of one value in every slot, `{shown}.from_fn(i -> …)` for a value made from each position, or the literal `{shown}{{…}}` for a fixed array of values"
+        method == "filled" -> {
+            element: if foundation.types_view(type_table, type_delta, written) == {
+                .List(inner) | .FixedList(inner, _) -> foundation.type_name(foundation.types_syntax(type_table, type_delta, inner))
+                .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.type_name(foundation.types_syntax(type_table, type_delta, written))
+            }
+            "write the list literal `[{element}]{{…}}` for a list of values, or `[{element}#N].filled(value)` for a fixed array of N copies of one value"
+        }
+        else -> "write `List.try_with_capacity(n) ?? …` where `{shown}` is the expected type, for an empty list with room for n items, or `{shown}{{…}}` for a list of values"
+    }
+    error2("E0311", method_span, "`{shown}` has no `{method}`", why, fix)
+}
+
+// Whether `name`, written alone inside `[…]` before `.`, spells a type: a
+// type binding in scope or a primitive. A value binding of that name keeps
+// the ordinary one-element list literal.
+expr_names_list_element_type: fn(name: String, scopes: ScopeTable) -> Bool {
+    if scope_resolve_index(scopes, name) == .Val(index) {
+        return scopes.bindings[index].symbol.kind == types.SymbolKind.Type
+    }
+    types.named_type(name) != (foundation.Type.Named{name: name.copy()})
+}
+
+// Whether the plain call `receiver.method(args)` resolves to a method that
+// writes its receiver. The call is checked as a probe: scopes, context and
+// ownership state roll back and its diagnostics are dropped.
+expr_shared_place_call_writes: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, method: String, method_span: foundation.Span, owner_type_args: [foundation.TypeID], type_args: [foundation.TypeID], args: [foundation.CallArg], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
+    scope_mark: scope_mark2(^check.scopes)
+    context_mark: check_context_mark(^check.context)
+    fork: ownership_fork2(^check.state)
+    ^probe_diagnostics: [foundation.Diagnostic]{}
+    unmarked: receiver_mark_begin(tables, check.tables_own, ^check.state, receiver)
+    body_check_swap_diagnostics(^check, ^probe_diagnostics)
+    ^_: expr_check_method_call(^type_delta, tables, unmarked, method, method_span, owner_type_args, type_args, args, foundation.type_none(), program, environment, ^check)
+    body_check_swap_diagnostics(^check, ^probe_diagnostics)
+    writes: if check.state.receiver_frames.pop() == .Val(frame) { frame.convention == (Val(foundation.AccessConvention.Write)) } else { false }
+    ownership_fork_rollback(^check.state, fork)
+    ownership_fork_close(^check.state, fork)
+    check_context_rollback(^check.context, ^^context_mark)
+    scope_rollback(^check.scopes, scope_mark)
+    writes
+}
+
+expr_check_list_literal: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, elements: [foundation.ExprNode], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
+    expanded: expression_list_member_spreads(tables, elements, ^check)
+    checked: expression_list(^type_delta, tables, expanded, span, expected, program, environment, ^check)
+    if checked != None && expr_repeated_list_head(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, elements) == .Val(head) && !head.starts_with("__jet_grammar_") {
+        lint: lint2("L0523", span, "this list repeats `{head}` on every element", "a typed list head states the shared element type once and leaves each record body focused on its fields", "write `[{head}]{{{{…}}, {{…}}}}` and remove the repeated element heads")
+        // A fixed-length list keeps its literal: `[T]{…}` builds a growable one.
+        ^fixed: false
+        if !foundation.type_is_none(expected) {
+            ty: foundation.TypeID{id: expected.id}
+            if foundation.types_view(program.registration_graph.interner, type_delta, ty) == .FixedList(_, _) { fixed = true }
+        }
+        ^edit: foundation.TextEdit?{None}
+        if !fixed { edit = expr_repeated_list_head_edit(tables, elements, span, head, program, environment, check) }
+        if edit == .Val(rewrite) { check.diagnostics.push(diagnostic.with_edit(lint, rewrite)) } else {
+            check.diagnostics.push(lint)
+        }
+    }
+    checked
+}
 }

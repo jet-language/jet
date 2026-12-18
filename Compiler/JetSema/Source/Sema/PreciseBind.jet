@@ -1,5 +1,5 @@
 // An exact number's operations run core.math's own source. A checked precise
-// operation on a Decimal, Fraction or Complex (`a + b`, `d.to_float()`, a
+// operation on a Decimal, Fraction or Complex (`a + b`, `Float{d}`, a
 // literal's constructor, a Complex magnitude) names the type and the
 // operation; the core.math function that runs it fills the jet_builtins role
 // of the two (sema_precise_role: `Decimal` `add` is DecimalAdd). Once a body
@@ -9,29 +9,34 @@
 // lowers: a Fraction `/`, whose zero divisor stops at the operator's own line
 // before Core runs (ir_precise_division), and, in a program without
 // core.math, every one, through its runtime route (ir_precise_route).
-use jet_foundation.[BodyCallArg, BodyHandleOp, BodyTree, NameTable, NodeKind, PRECISE_ROLE_TYPES, SymbolID, Type, module_is_core, name_column, name_column_get, name_column_set, name_column_table, sema_casing_pascal_words, sema_casing_snake_words, TypeID, type_none]
+use foundation: jet_foundation.common
+use {
+    casing: jet_foundation.casing
+    core_modules: jet_foundation.core_modules
+    names: jet_foundation.names
+}
 
 // The jet_builtins role of the core.math function that runs `operation` of
 // precise type `owner`: the type, then the operation's words (`Fraction`
 // `try_int` is FractionTryInt).
-sema_precise_role: fn(owner: String, operation: String) -> String {
-    "{owner}{sema_casing_pascal_words(operation)}"
+precise_role: fn(owner: String, operation: String) -> String {
+    "{owner}{casing.sema_casing_pascal_words(operation)}"
 }
 
 // A precise type and one of its operations.
-SemaPreciseRole: struct {
+PreciseRole: struct {
     owner: String,
     operation: String,
 }
 
 // The precise type and operation whose core.math function fills `role`
 // (sema_precise_role), or None for any other role.
-sema_precise_role_operation: fn(role: String) -> SemaPreciseRole? {
-    loop owner in PRECISE_ROLE_TYPES {
+precise_role_operation: fn(role: String) -> PreciseRole? {
+    loop owner in core_modules.PRECISE_ROLE_TYPES {
         if role.len() <= owner.len() || !role.starts_with(owner) { skip }
-        operation: sema_casing_snake_words(role.slice(owner.len(), role.len()))
-        if sema_precise_role(owner, operation) == role {
-            return Val(SemaPreciseRole{owner: owner, operation: operation})
+        operation: foundation.sema_casing_snake_words(role.slice(owner.len(), role.len()))
+        if precise_role(owner, operation) == role {
+            return Val(PreciseRole{owner: owner, operation: operation})
         }
     }
     None
@@ -39,7 +44,7 @@ sema_precise_role_operation: fn(role: String) -> SemaPreciseRole? {
 
 // A checked precise operation: the role of the core.math function that would
 // run it and the nodes it passes, in order (a method's receiver first).
-SemaPreciseOperation: struct {
+PreciseOperation: struct {
     role: String,
     args: [Int],
 }
@@ -47,58 +52,30 @@ SemaPreciseOperation: struct {
 // The core.math functions that fill precise roles: each role
 // (sema_precise_role) keys, at its id in `roles`, the index of its function
 // in the module's `functions`.
-SemaPreciseFillers: struct {
-    roles: NameTable{name_column_table()},
-    rows: [Int]{name_column()},
-}
-
-// Rewrites each precise operation of the finished body `tree` whose role a
-// core.math function fills into a direct call of that function.
-sema_precise_bind: fn(tree: ^BodyTree, program: SemaProgramTables) {
-    graph: program.registration_graph
-    // Most bodies hold no precise operation: core.math is looked up at
-    // the first one.
-    ^first: -1
-    loop index in 0..<tree.nodes.len() {
-        if sema_precise_operation(tree.nodes[index].kind) != None {
-            first = index
-            break
-        }
-    }
-    if first < 0 {
-        return
-    }
-    math: sema_precise_math_module(graph) ?? return
-    fillers: sema_precise_fillers(graph, math)
-    loop index in first..<tree.nodes.len() {
-        operation: sema_precise_operation(tree.nodes[index].kind) ?? skip
-        row: name_column_get(fillers.roles, fillers.rows, operation.role) ?? skip
-        export: sema_registration_direct_symbol(program.registration_graph.interner.names, graph.modules[math], sema_program_name_text(program, graph.modules[math].functions[row].declaration.name)) ?? skip
-        callee: sema_registration_callable_id(graph, export.symbol.id) ?? skip
-        args: [loop argument in operation.args { BodyCallArg{value: argument, template_items: [SymbolID]{}, borrow: false, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: type_none(), box_as_trait: type_none(), label: None, spread: false} }]
-        tree.nodes[index].kind = NodeKind.Call{callee: callee, type_args: [TypeID]{}, args: args}
-    }
+PreciseFillers: struct {
+    roles: names.NameTable{names.name_column_table()},
+    rows: [Int]{names.name_column()},
 }
 
 // The functions of core.math (registration row `math`) that fill a precise
 // operation's role, by that role.
-sema_precise_fillers: fn(graph: SemaRegistrationGraph, math: Int) -> SemaPreciseFillers {
-    ^fillers: SemaPreciseFillers{}
+precise_fillers: fn(graph: shared3.RegistrationGraph, math: Int) -> PreciseFillers {
+    ^fillers: PreciseFillers{}
     module_row: graph.modules[math]
     loop (index, function) in module_row.functions {
         if function.declaration.markers.len() == 0 { skip }
-        role: sema_core_role(function.declaration.markers, graph, module_row.module_identity)
-        if sema_precise_role_operation(role) != None {
-            name_column_set(^fillers.roles, ^fillers.rows, role, index)
+        role: shared3.core_role(function.declaration.markers, graph, module_row.module_identity)
+        if precise_role_operation(role) != None {
+            names.name_column_set(^fillers.roles, ^fillers.rows, role, index)
         }
     }
     fillers
 }
 
 // The registration row of the loaded core.math module, or None.
-sema_precise_math_module: fn(graph: SemaRegistrationGraph) -> Int? {
+precise_math_module: fn(graph: shared3.RegistrationGraph) -> Int? {
     loop index in 0..<graph.modules.len() {
-        if graph.modules[index].module_name == "core.math" && module_is_core(graph.modules[index].module_identity) {
+        if graph.modules[index].module_name == "core.math" && names.module_is_core(graph.modules[index].module_identity) {
             return Val(index)
         }
     }
@@ -106,17 +83,17 @@ sema_precise_math_module: fn(graph: SemaRegistrationGraph) -> Int? {
 }
 
 // The precise operation node `kind` holds, or None for any other node.
-sema_precise_operation: fn(kind: NodeKind) -> SemaPreciseOperation? {
+precise_operation: fn(kind: foundation.NodeKind) -> PreciseOperation? {
     if kind == .PreciseBuiltin(type_name, function, args) {
-        return sema_precise_operation_of(type_name, function, -1, args)
+        return precise_operation_of(type_name, function, -1, args)
     }
     if kind == .MathBuiltin(type_name, function, args) {
-        if type_name == "Complex" { return sema_precise_operation_of(type_name, function, -1, args) }
+        if type_name == "Complex" { return precise_operation_of(type_name, function, -1, args) }
         return None
     }
     if kind == .HandleMethod(receiver, operation, args) {
         if operation == .PreciseMethod(type_name, method) {
-            return sema_precise_operation_of(type_name, method, receiver, args)
+            return precise_operation_of(type_name, method, receiver, args)
         }
     }
     None
@@ -125,30 +102,60 @@ sema_precise_operation: fn(kind: NodeKind) -> SemaPreciseOperation? {
 // The operation `function` of precise type `type_name` on `receiver` (a
 // method's; -1 for none) and then `args`. A Fraction `div` stays the
 // operation: JetIR tests its divisor first.
-sema_precise_operation_of: fn(type_name: String, function: String, receiver: Int, args: [Int]) -> SemaPreciseOperation? {
-    if !PRECISE_ROLE_TYPES.contains(type_name) { return None }
+precise_operation_of: fn(type_name: String, function: String, receiver: Int, args: [Int]) -> PreciseOperation? {
+    if !core_modules.PRECISE_ROLE_TYPES.contains(type_name) { return None }
     if type_name == "Fraction" && function == "div" { return None }
     ^values: [Int]{}
     if receiver >= 0 { values.push(receiver) }
     loop argument in args { values.push(argument) }
-    Val(SemaPreciseOperation{role: sema_precise_role(type_name, function), args: values})
+    Val(PreciseOperation{role: precise_role(type_name, function), args: values})
 }
 
 #Test("a precise operation runs the core.math function that fills its type's and operation's role") {
-    assert_eq(sema_precise_role("Fraction", "from_owned_parts"), "FractionFromOwnedParts")
-    assert_eq(sema_precise_role_operation("DecimalToFloat"), Val(SemaPreciseRole{owner: "Decimal", operation: "to_float"}))
-    assert_eq(sema_precise_role_operation("FractionTryInt"), Val(SemaPreciseRole{owner: "Fraction", operation: "try_int"}))
-    assert_eq(sema_precise_role_operation("ComplexAbs"), Val(SemaPreciseRole{owner: "Complex", operation: "abs"}))
-    assert_eq(sema_precise_role_operation("Decimal"), None)
-    assert_eq(sema_precise_role_operation("AbsF32"), None)
-    operation: sema_precise_operation(NodeKind.PreciseBuiltin{type_name: "Decimal", function: "add", args: [Int]{3, 4}}) ?? panic("Decimal add is a precise operation")
+    assert_eq(precise_role("Fraction", "from_owned_parts"), "FractionFromOwnedParts")
+    assert_eq(precise_role_operation("DecimalToFloat"), Val(PreciseRole{owner: "Decimal", operation: "to_float"}))
+    assert_eq(precise_role_operation("FractionTryInt"), Val(PreciseRole{owner: "Fraction", operation: "try_int"}))
+    assert_eq(precise_role_operation("ComplexAbs"), Val(PreciseRole{owner: "Complex", operation: "abs"}))
+    assert_eq(precise_role_operation("Decimal"), None)
+    assert_eq(precise_role_operation("AbsF32"), None)
+    operation: precise_operation(foundation.NodeKind.PreciseBuiltin{type_name: "Decimal", function: "add", args: [Int]{3, 4}}) ?? panic("Decimal add is a precise operation")
     assert_eq(operation.role, "DecimalAdd")
     assert_eq(operation.args, [Int]{3, 4})
-    method: sema_precise_operation(NodeKind.HandleMethod{receiver: 1, operation: BodyHandleOp.PreciseMethod{type_name: "Decimal", method: "to_float"}, args: [Int]{}}) ?? panic("Decimal to_float is a precise method")
+    method: precise_operation(foundation.NodeKind.HandleMethod{receiver: 1, operation: foundation.HandleOp.PreciseMethod{type_name: "Decimal", method: "to_float"}, args: [Int]{}}) ?? panic("Decimal to_float is a precise method")
     assert_eq(method.role, "DecimalToFloat")
     assert_eq(method.args, [Int]{1})
-    assert_eq(sema_precise_operation(NodeKind.MathBuiltin{type_name: "F32", function: "abs", args: [Int]{2}}), None)
-    sum: sema_precise_operation(NodeKind.PreciseBuiltin{type_name: "Fraction", function: "add", args: [Int]{5, 6}}) ?? panic("Fraction add is a precise operation")
+    assert_eq(precise_operation(foundation.NodeKind.MathBuiltin{type_name: "F32", function: "abs", args: [Int]{2}}), None)
+    sum: precise_operation(foundation.NodeKind.PreciseBuiltin{type_name: "Fraction", function: "add", args: [Int]{5, 6}}) ?? panic("Fraction add is a precise operation")
     assert_eq(sum.role, "FractionAdd")
-    assert_eq(sema_precise_operation(NodeKind.PreciseBuiltin{type_name: "Fraction", function: "div", args: [Int]{5, 6}}), None)
+    assert_eq(precise_operation(foundation.NodeKind.PreciseBuiltin{type_name: "Fraction", function: "div", args: [Int]{5, 6}}), None)
+}
+
+shared3: module {
+// Rewrites each precise operation of the finished body `tree` whose role a
+// core.math function fills into a direct call of that function.
+precise_bind: fn(tree: ^foundation.Tree, program: ProgramTables) {
+    graph: program.registration_graph
+    // Most bodies hold no precise operation: core.math is looked up at
+    // the first one.
+    ^first: -1
+    loop index in 0..<tree.nodes.len() {
+        if precise_operation(tree.nodes[index].kind) != None {
+            first = index
+            break
+        }
+    }
+    if first < 0 {
+        return
+    }
+    math: precise_math_module(graph) ?? return
+    fillers: precise_fillers(graph, math)
+    loop index in first..<tree.nodes.len() {
+        operation: precise_operation(tree.nodes[index].kind) ?? skip
+        row: names.name_column_get(fillers.roles, fillers.rows, operation.role) ?? skip
+        export: registration_direct_symbol(program.registration_graph.interner.names, graph.modules[math], program_name_text(program, graph.modules[math].functions[row].declaration.name)) ?? skip
+        callee: registration_callable_id(graph, export.symbol.id) ?? skip
+        args: [loop argument in operation.args { foundation.CallArg2{value: argument, template_items: [foundation.SymbolID]{}, borrow: false, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: foundation.type_none(), box_as_trait: foundation.type_none(), label: None, spread: false} }]
+        tree.nodes[index].kind = foundation.NodeKind.Call{callee: callee, type_args: [foundation.TypeID]{}, args: args}
+    }
+}
 }

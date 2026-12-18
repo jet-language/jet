@@ -1,0 +1,230 @@
+// The role index reads every Prelude marker, derive, value tag, fact plane
+// and effect into the row the parser records for it, field for field: the
+// marker parameters and rule members it reads from the authored struct and
+// `impl Marker` block equal the declaration's, and every role it walks to is
+// one the parser declared.
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    entry: jet_parser.entry
+    prelude_derives: jet_sema.prelude_derives
+}
+use {
+    core_menus: jet_foundation.core_menus
+    effect_vocabulary: jet_foundation.effect_vocabulary
+    foundation: jet_foundation.common
+    items_mod: jet_foundation.items
+    names_mod: jet_foundation.names
+    prelude_facts: jet_foundation.prelude_facts
+    role_index: jet_sema.role_index
+    shared3: jet_sema.shared3
+}
+
+// The parser's own records of one source, gathered as the index walks it.
+IndexRecords: struct {
+    markers: [foundation.RoleImpl],
+    derives: [foundation.RoleImpl],
+    tags: [foundation.TagDef],
+    facts: [foundation.RoleImpl],
+    effects: [foundation.EffectEntry],
+}
+
+index_parsed: fn(label: String, source: String) -> foundation.ParseResult {
+    parsed: entry.parse_generated_source(source.bytes())
+    loop diagnostic in parsed.diagnostics {
+        if diagnostic.severity == diagnostic_mod.ERROR { panic("{label} does not parse: {diagnostic.what}") }
+    }
+    parsed
+}
+
+index_records: fn(items: ^^[foundation.Item]) -> IndexRecords {
+    ^records: IndexRecords{markers: [foundation.RoleImpl]{}, derives: [foundation.RoleImpl]{}, tags: [foundation.TagDef]{}, facts: [foundation.RoleImpl]{}, effects: [foundation.EffectEntry]{}}
+    records_add(^^items, ^records)
+    records
+}
+
+records_add: fn(items: ^^[foundation.Item], records: ^IndexRecords) {
+    loop item in items.move() {
+        if item.move() == {
+            .Struct(definition) -> {
+                if definition.marker.move() == .Val(declared) { records.markers.push(declared) }
+                if definition.tag.move() == .Val(declared) { records.tags.push(declared) }
+                if definition.fact.move() == .Val(declared) { records.facts.push(declared) }
+                if definition.effect_impl.move() == .Val(declared) {
+                    loop effect in declared.decls.move() { records.effects.push(effect) }
+                }
+            }
+            .Enum(definition) -> {
+                if definition.effect_impl.move() == .Val(declared) {
+                    loop effect in declared.decls.move() { records.effects.push(effect) }
+                }
+            }
+            .Impl(definition) -> {
+                if definition.derive.move() == .Val(declared) { records.derives.push(declared) }
+            }
+            .Module(definition) -> {
+                if items_mod.ast_module_is_code(definition) && definition.body.move() == .Val(inner) {
+                    records_add(^^inner, ^records)
+                }
+            }
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
+        }
+    }
+}
+
+// The index's rows equal the parser's records of `label`, one for one.
+require: fn(label: String, parsed: foundation.ParseResult, index: role_index.RoleIndex, records: IndexRecords) {
+    assert_eq(index.markers.len(), records.markers.len())
+    loop (at, declared) in records.markers {
+        read: "{index.markers[at]:Debug}"
+        recorded: "{role_index.role_bridge_marker(declared):Debug}"
+        if read != recorded {
+            panic("{label}: the index reads the marker `{names_mod.ast_name_text(parsed.names, declared.name)}` as {read}, the parser records {recorded}")
+        }
+    }
+    assert_eq(index.derives.len(), records.derives.len())
+    loop (at, declared) in records.derives {
+        if "{index.derives[at]:Debug}" != "{role_index.role_bridge_marker(declared):Debug}" {
+            panic("{label}: the index reads the derive `{names_mod.ast_name_text(parsed.names, declared.name)}` unlike the parser")
+        }
+    }
+    assert_eq(index.tags.len(), records.tags.len())
+    loop (at, declared) in records.tags {
+        if "{index.tags[at]:Debug}" != "{role_index.role_bridge_tag(declared):Debug}" {
+            panic("{label}: the index reads the tag `{names_mod.ast_name_text(parsed.names, declared.name)}` unlike the parser")
+        }
+    }
+    assert_eq(index.facts.len(), records.facts.len())
+    loop (at, declared) in records.facts {
+        if "{index.facts[at]:Debug}" != "{role_index.role_bridge_fact(declared):Debug}" {
+            panic("{label}: the index reads the fact plane `{names_mod.ast_name_text(parsed.names, declared.name)}` unlike the parser")
+        }
+    }
+    effects: role_index.effects5(index)
+    assert_eq(effects.len(), records.effects.len())
+    loop (at, declared) in records.effects {
+        if "{effects[at]:Debug}" != "{role_index.role_bridge_effect(declared):Debug}" {
+            panic("{label}: the index reads the effect `{declared.name}` unlike the parser")
+        }
+    }
+}
+
+require_source: fn(label: String, source: String) -> IndexRecords {
+    ^parsed: index_parsed(label, source)
+    index: role_index.build3(parsed.names, parsed.program.items)
+    records: index_records(parsed.program.items.move())
+    require(label, parsed, index, records)
+    records
+}
+
+#Test("the role index reads every Prelude marker and value tag as the parser records it") {
+    records: require_source("Prelude/Markers.jet", foundation.MARKER_SOURCE)
+    assert(records.markers.len() > 20, "Prelude/Markers.jet declares no markers")
+    assert_eq(records.tags.len(), 4)
+}
+
+#Test("the role index reads every Prelude fact plane as the parser records it") {
+    records: require_source("Prelude/Facts.jet", prelude_facts.FACT_SOURCE)
+    assert(records.facts.len() > 20, "Prelude/Facts.jet declares no fact planes")
+}
+
+#Test("the role index reads every canonical effect as the parser records it") {
+    records: require_source("the canonical effect module", effect_vocabulary.EFFECT_CANONICAL_MODULE.source)
+    assert_eq(records.effects.len(), effect_vocabulary.EFFECT_CANONICAL_MODULE.decls.len())
+    loop (at, declared) in effect_vocabulary.EFFECT_CANONICAL_MODULE.decls {
+        assert_eq(records.effects[at].name, declared.name)
+    }
+}
+
+#Test("the driver's packed effect declarations select the Prelude marker catalog") {
+    items: [foundation.Item]{items_mod.ast_canonical_effect_item(effect_vocabulary.EFFECT_CANONICAL_MODULE.decls)}
+    roles: role_index.build3(names_mod.name_table(), items, include_modules: false)
+    assert(shared3.marker_module_effect_roots_are_canonical(roles), "the pinned roots must match in declaration order")
+    empty: [foundation.Item]{items_mod.ast_canonical_effect_item([foundation.EffectEntry]{})}
+    assert(!role_index.has_effects(role_index.build3(names_mod.name_table(), empty, include_modules: false)), "an empty carrier declares no effects")
+}
+
+#Test("a custom Effect menu keeps module roots in order, excluding cases and nested roles") {
+    source: `Store: enum {
+    Read,
+    Write,
+
+    impl Effect {}
+}
+inner: module {
+    Local: struct {
+        impl Effect {}
+    }
+}
+Audit: struct {
+    impl Effect {}
+}
+`
+    parsed: index_parsed("custom effect roots", source)
+    all: role_index.build3(parsed.names, parsed.program.items)
+    assert(role_index.effect2(all, "Local") != None, "whole-program lookup includes inner roles")
+    roles: role_index.build3(parsed.names, parsed.program.items, include_modules: false)
+    assert(!shared3.marker_module_effect_roots_are_canonical(roles), "custom roots must not select the Prelude catalog")
+    catalog: shared3.marker_module_custom_applied_catalog(roles) ?? panic("missing custom marker catalog")
+    menu: core_menus.rule_arg_declaration("Effect", catalog.argument_menus) ?? panic("missing Effect menu")
+    assert_eq(menu.variants, [String]{"Store", "Audit"})
+}
+
+#Test("the role index reads every Prelude and lazy Core derive as the parser records it") {
+    prelude: require_source("Prelude/Derives.jet", prelude_derives.PRELUDE_DERIVE_SOURCE)
+    assert(prelude.derives.len() > 0, "Prelude/Derives.jet declares no derive")
+    lazy_source: #run embed_file("toolchain:Core/Encoding/Codable.jet")
+    lazy: require_source("Core/Encoding/Codable.jet", lazy_source)
+    assert(lazy.derives.len() > 0, "Core/Encoding/Codable.jet declares no derive")
+}
+
+// A marker's parameters are its fields (a last list field with no default
+// takes the remaining arguments), then its settings in source order: a
+// setting written twice counts once, at its first place, and a setting that
+// is no constant value keeps its place among the others.
+#Test("a marker's parameters are its fields, then its settings once each in source order") {
+    source: `Limit: struct {
+    at_most: Int,
+    names: [String],
+
+    impl Marker {
+        sites: [.Function],
+        companion: [Job, .Function],
+        sites: [.Type],
+        unique: true,
+
+        check: fn(self, call: CompilerCall) {}
+    }
+}
+`
+    ^parsed: index_parsed("the Limit marker", source)
+    index: role_index.build3(parsed.names, parsed.program.items)
+    require("the Limit marker", parsed, index, index_records(parsed.program.items.move()))
+    view: role_index.marker5(parsed.names, index, "Limit") ?? panic("the index holds no `Limit` marker")
+    assert(view.check != None, "the `check` rule is read from the struct's rule method")
+    names: [loop param in view.params { names_mod.ast_name_text(parsed.names, param.name) }]
+    assert_eq(names, [String]{"at_most", "names", "$sites", "$companion", "$unique"})
+    assert(!view.params[0].variadic && view.params[1].variadic, "only the last list field with no default is variadic")
+    assert(view.params[2].ty == None && view.params[2].value != None, "a setting has a value and no type")
+    assert(role_index.effect2(index, "Limit") == None, "a marker declares no effect")
+}
+
+#Test("an effect family's index row names the family and each case") {
+    source: `Store: enum {
+    Read,
+    Write,
+
+    impl Effect {
+        irreversible: fn(self) -> Bool { self == .Write }
+    }
+}
+`
+    ^parsed: index_parsed("the Store family", source)
+    index: role_index.build3(parsed.names, parsed.program.items)
+    require("the Store family", parsed, index, index_records(parsed.program.items.move()))
+    names: [loop effect in role_index.effects5(index) { effect.name.move() }]
+    assert_eq(names, [String]{"Store", "Store.Read", "Store.Write"})
+    write: role_index.effect2(index, "Store.Write") ?? panic("the index holds no `Store.Write`")
+    assert(write.irreversible, "`Store.Write` is irreversible")
+    read: role_index.effect2(index, "Store.Read") ?? panic("the index holds no `Store.Read`")
+    assert(!read.irreversible, "`Store.Read` is reversible")
+}

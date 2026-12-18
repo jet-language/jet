@@ -1,0 +1,49 @@
+# Claim: `jet inspect guarantees` renders deterministic effective policy rules,
+# authority grants, and per-dependency guarantee postures (`proven`, `watched`,
+# `fenced`, `TRUSTED`) for a mixed fixture package. Under `harden: true`, every
+# foreign dependency is `fenced` and no `TRUSTED` row appears. Single-file runs
+# and freestanding targets state their honest limits lines.
+fixture: Fixtures/MixedGuarantees
+env: NO_COLOR=1
+step mixed: jet inspect guarantees main.jet
+cwd: app
+exit: 0
+stdout: ~ "Guarantees: mixed_guarantees" # the report names the selected package
+stdout: ~ "pure_lib  proven" # the pure dependency is proven
+stdout: ~ "raw_lib  watched" # the raw dependency is watched
+stdout: ~ "fenced_c  fenced" # containment fences the selected foreign library
+stdout: ~ "trusted_c  TRUSTED" # the other foreign library requires trust
+stdout: ~ "Authority: allow=[IO], deny=[Net]" # the report shows both grants and denials
+stdout: ~ "Policy: harden=false, contain=[fenced_c]" # containment is selective without global hardening
+stdout: !~ "Limits: freestanding target:" # the hosted app has no freestanding restrictions
+step repeated: jet inspect guarantees main.jet
+cwd: app
+exit: 0
+stdout: == mixed
+step mixed_json: jet inspect guarantees --json main.jet
+cwd: app
+exit: 0
+json: stdout doc $.action = "inspect.guarantees"
+json: stdout doc $.harden = false
+json: stdout doc $.contain = ["fenced_c"]
+json: stdout doc $.authority_allow = ["IO"]
+json: stdout doc $.authority_deny = ["Net"]
+stdout: ~ "\"posture\":\"proven\"" # JSON includes the proven posture
+stdout: ~ "\"posture\":\"watched\"" # JSON includes the watched posture
+stdout: ~ "\"posture\":\"fenced\"" # JSON includes the fenced posture
+stdout: ~ "\"posture\":\"TRUSTED\"" # JSON marks explicit trust in uppercase
+step hardened: jet inspect guarantees main.jet
+cwd: hardened
+exit: 0
+stdout: ~ "harden=true" # the report reflects package-wide hardening
+stdout: ~ "fenced_c  fenced" # the selected library stays fenced
+stdout: ~ "trusted_c  fenced" # hardening also fences the previously trusted library
+stdout: !~ "TRUSTED" # no dependency still relies on trust
+step single_file: jet inspect guarantees solo.jet
+exit: 0
+stdout: ~ "Guarantees (single-file)" # the report distinguishes a standalone file from a package
+stdout: ~ "Limits: single-file run:" # standalone runs disclose their limits
+step freestanding: jet inspect guarantees --target wasm.no-os pure_lib.jet
+cwd: pure_lib
+exit: 0
+stdout: ~ "Limits: freestanding target: no hosted OS sandbox; runtime containment and sentry isolation are unavailable" # the core-only package discloses the missing isolation

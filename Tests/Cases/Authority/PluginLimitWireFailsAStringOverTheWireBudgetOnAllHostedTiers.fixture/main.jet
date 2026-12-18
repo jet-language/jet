@@ -1,10 +1,13 @@
 use plugin: core.plugin
 
-// One string argument or result may carry at most 1048576 bytes across the
-// plugin wire. A larger argument fails before the guest's realloc is asked
-// for room, and a larger result fails before the host copies it out; both as
-// PluginError.Budget(.Wire, fault) with no guest frames. Strings within the
-// budget still cross, and the plugin keeps serving calls after a refusal.
+// One string argument or result may carry at most 16777216 bytes (16 MiB)
+// across the plugin wire, a fixed bound that `Limits` does not change. A
+// larger argument fails before the guest's realloc is asked for room, and a
+// larger result fails before the host copies it out; both as
+// PluginError.Budget(.Wire, fault) with no guest frames. A string of exactly
+// the budget crosses both ways, and the plugin keeps serving calls after a
+// refusal. The guest's memory holds a 16 MiB argument, so the load raises the
+// memory limit; the wire budget stays the same.
 show: fn(label: String, error: plugin.PluginError) {
     if error == {
         .Budget(limit, fault) -> {
@@ -19,16 +22,25 @@ show: fn(label: String, error: plugin.PluginError) {
 
 run: fn() {
     policy: Authority.from_rights(["FS.Read(\".\")"])
-    wire: plugin.load("wire.wat", policy)
-    ^large: "x"
-    loop large.len() <= 1048576 { large = "{large}{large}" }
-    if wire.size(large) == {
+    wire: plugin.load("wire.wat", policy, limits: plugin.Limits{memory_bytes: 33_554_432})
+    ^exact: "x"
+    loop exact.len() < 16777216 { exact = "{exact}{exact}" }
+    over: "{exact}x"
+    if wire.size(over) == {
         .Ok(length) -> { print("large argument crossed: {length}") }
         .Err(error) -> show("large argument", error)
     }
     if wire.big() == {
         .Ok(text) -> { print("large result crossed: {text.len()}") }
         .Err(error) -> show("large result", error)
+    }
+    if wire.size(exact) == {
+        .Ok(length) -> { print("exact argument: {length}") }
+        .Err(error) -> show("exact argument", error)
+    }
+    if wire.exact() == {
+        .Ok(text) -> { print("exact result: {text.len()}") }
+        .Err(error) -> show("exact result", error)
     }
     small_length: wire.size("abc") !! panic("a small argument failed")
     print("small argument: {small_length}")

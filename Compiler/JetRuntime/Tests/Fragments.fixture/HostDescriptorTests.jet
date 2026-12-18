@@ -1,0 +1,56 @@
+// Runtime fragment tests for HostDescriptors: R2 generation retirement at
+// HOST_DESCRIPTOR_GENERATION_MAX (2^43 - 1) with no positive-token overflow,
+// and R3 pin/unpin synchronization blocking release until active pins drain.
+host_descriptor_test_require: fn(ok: Bool) {
+    if !ok { jet_rt_unreachable(I64{0}, I64{0}) }
+}
+
+host_descriptor_test_pipe_end: fn() -> I64 {
+    ends: jet_rt_alloc(I64{8}, I64{8})
+    thread_zero(ends, I64{8})
+    ^made: I64{-4}
+    loop made == (I64{-4}) { made = host_sys_pipe2(ends, I64{524288}) }
+    host_descriptor_test_require(made == I64{0})
+    reader: net_load_uint(ends, I64{4})
+    writer: net_load_uint(wrapping(ends + I64{4}), I64{4})
+    jet_rt_free(ends, I64{8}, I64{8})
+    ^_: host_sys_close(writer)
+    reader
+}
+
+host_descriptor_tests: fn() {
+    jet_rt_descriptor_table_init()
+
+    // R2: driving a slot to HOST_DESCRIPTOR_GENERATION_MAX and releasing it
+    // retires that slot permanently (HOST_DESCRIPTOR_RETIRED == -2), so the
+    // next insert skips it and never overflows `(generation << 20) | index`.
+    fd1: host_descriptor_test_pipe_end()
+    t1: host_descriptor_insert(fd1, I64{0}, I64{0})
+    host_descriptor_test_require(t1 > I64{0})
+    slot1: t1 & HOST_DESCRIPTOR_INDEX_MASK
+    t1_max: host_descriptor_set_generation(t1, HOST_DESCRIPTOR_GENERATION_MAX)
+    host_descriptor_test_require(t1_max > I64{0})
+    host_descriptor_release(t1_max)
+    // Stale token after release names nothing.
+    stale: host_descriptor_pin(t1_max)
+    host_descriptor_test_require(stale.index < I64{0})
+    // Next insert must skip the retired slot and yield a positive token.
+    fd2: host_descriptor_test_pipe_end()
+    t2: host_descriptor_insert(fd2, I64{0}, I64{0})
+    host_descriptor_test_require(t2 > I64{0})
+    slot2: t2 & HOST_DESCRIPTOR_INDEX_MASK
+    host_descriptor_test_require(slot2 != slot1)
+
+    // R3: pinning keeps the entry's descriptor open and blocks concurrent
+    // lookups once closing starts, then unpinning lets release finish cleanly.
+    pin: host_descriptor_pin(t2)
+    host_descriptor_test_require(pin.index == slot2 && pin.descriptor == fd2)
+    // A second pin succeeds while open.
+    pin2: host_descriptor_pin(t2)
+    host_descriptor_test_require(pin2.index == slot2 && pin2.descriptor == fd2)
+    host_descriptor_unpin(pin2.index)
+    host_descriptor_unpin(pin.index)
+    host_descriptor_release(t2)
+    after: host_descriptor_pin(t2)
+    host_descriptor_test_require(after.index < I64{0})
+}

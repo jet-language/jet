@@ -39,16 +39,16 @@ run: fn() {
     // TCP: half-close the client's write side.
     listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
     address: net.listener_local_socket_addr(listener) !! panic("listener addr")
-    client: net.tcp_connect_addr(address) !! panic("connect")
-    server: net.tcp_accept(listener) !! panic("accept")
+    ^client: net.tcp_connect_addr(address) !! panic("connect")
+    ^server: net.tcp_accept(listener) !! panic("accept")
     client.write("ping") !! panic("client write")
-    net.tcp_shutdown(client, NetShutdown.Write) !! panic("shutdown")
-    first: net.tcp_read_text(server, 64) !! panic("server read")
+    client.shutdown(NetShutdown.Write) !! panic("shutdown")
+    first: server.read(64) !! panic("server read")
     print("tcp server read:{first}")
-    eof: net.tcp_read_text(server, 64) !! panic("server eof read")
+    eof: server.read(64) !! panic("server eof read")
     print("tcp server after half-close:[{eof}]")
     server.write("pong") !! panic("server write")
-    reply: net.tcp_read_text(client, 64) !! panic("client read")
+    reply: client.read(64) !! panic("client read")
     print("tcp client still reads:{reply}")
 
     // Deadline: nothing more will arrive on the client, so readiness times out.
@@ -64,7 +64,11 @@ run: fn() {
     if client.write("late") == {
         .Ok(_) -> { print("tcp write after close:accepted") }
         .Err(error) -> {
-            print("tcp write after close:{net.error_operation(error)}:{net.error_message(error)}")
+            shown: if {
+                error == .Closed(context) -> "Closed:{context.cause ?? "none"}"
+                else -> "{error:Debug}"
+            }
+            print("tcp write after close:{shown}")
         }
     }
     close(server)

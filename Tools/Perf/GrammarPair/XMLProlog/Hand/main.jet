@@ -1,0 +1,301 @@
+// The hand arm of the xml_prolog grammar pair (Tools/Perf/GrammarPair.jet):
+// the hand-written readers core.encoding.xml had for an XML declaration's
+// fields and a DOCTYPE header before its DeclFields and DoctypeBody grammars,
+// run N times over the pair's corpus. A corpus line is `X ` and the text
+// inside `<?xml … ?>`, or `D ` and the text inside `<!DOCTYPE … >`.
+// Grammar/main.jet reads the same text through the grammars of
+// Core/Encoding/Syntax/XML.jet into the same values, and both print the same
+// digest. Core's checks after the read (the DOCTYPE name, the version,
+// encoding and standalone values) run the same on both paths, so neither arm
+// runs them.
+use {
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+Field: struct {
+    key: String,
+    value: String,
+}
+
+// One prolog line as read: a DOCTYPE header (core.encoding.xml
+// `DoctypeFields`) or an XML declaration's fields.
+Row: enum {
+    Doctype(name: String, public_id: String?, system_id: String?, internal_subset: String?),
+    Declaration(fields: [Field]),
+}
+
+Entry: struct {
+    doctype: Bool,
+    text: String,
+}
+
+// copy: core.encoding.xml `UTF8Scalar`, `utf8_scalar`, `ascii_space`,
+// `scalar_space`, `skip_ascii_space`, `whitespace_offset` and `byte_text`,
+// over [U8] where Core takes View<U8>. byte_text checks UTF-8 where Core
+// trusts its already-validated source.
+UTF8Scalar: struct {
+    value: Int,
+    width: Int,
+}
+
+utf8_scalar: fn(bytes: [U8], offset: Int) -> UTF8Scalar {
+    first: Int{bytes[offset]}
+    if first < 128 { return UTF8Scalar{value: first, width: 1} }
+    if first < 224 {
+        return UTF8Scalar{
+            value: (first % 32) * 64 + Int{bytes[offset + 1]} % 64,
+            width: 2,
+        }
+    }
+    if first < 240 {
+        return UTF8Scalar{
+            value: (first % 16) * 4096 + (Int{bytes[offset + 1]} % 64) * 64 + Int{bytes[offset + 2]} % 64,
+            width: 3,
+        }
+    }
+    UTF8Scalar{
+        value: (first % 8) * 262144 + (Int{bytes[offset + 1]} % 64) * 4096 + (Int{bytes[offset + 2]} % 64) * 64 + Int{bytes[offset + 3]} % 64,
+        width: 4,
+    }
+}
+
+ascii_space: fn(byte: U8) -> Bool { byte == U8{32} || (byte >= U8{9} && byte <= U8{13}) }
+
+scalar_space: fn(code: Int) -> Bool {
+    (code >= 9 && code <= 13) || code == 32 || code == 0x85 || code == 0xa0 || code == 0x1680 || (code >= 0x2000 && code <= 0x200a) || code == 0x2028 || code == 0x2029 || code == 0x202f || code == 0x205f || code == 0x3000
+}
+
+skip_ascii_space: fn(bytes: [U8], cursor: ^Int) {
+    loop cursor < bytes.len() && ascii_space(bytes[cursor]) { cursor += 1 }
+}
+
+whitespace_offset: fn(bytes: [U8], start: Int) -> Int {
+    ^cursor: start
+    loop cursor < bytes.len() {
+        scalar: utf8_scalar(bytes, cursor)
+        if scalar_space(scalar.value) { return cursor }
+        cursor += scalar.width
+    }
+    cursor
+}
+
+byte_text: fn(bytes: [U8], start: Int, end: Int) -> String {
+    if start == end { return "" }
+    ^owned: [U8]{}
+    loop index in start..<end { owned.push(bytes[index]) }
+    String.from_bytes(owned) !! panic("byte_text: a prolog window is not UTF-8: {err:Debug}")
+}
+
+// copy: core.encoding.xml `take_doctype_literal` before its grammars, with
+// None for each of its faults.
+take_doctype_literal: fn(source: [U8], cursor: ^Int) -> String? {
+    skip_ascii_space(source, ^cursor)
+    if cursor >= source.len() { return None }
+    quote: source[cursor]
+    if quote != (U8{39}) && quote != (U8{34}) { return None }
+    cursor += 1
+    start: cursor
+    loop cursor < source.len() && source[cursor] != quote { cursor += 1 }
+    if cursor == source.len() { return None }
+    value: byte_text(source, start, cursor)
+    cursor += 1
+    Val(value)
+}
+
+// copy: core.encoding.xml `doctype_fields` before its DoctypeBody grammar,
+// up to its name check, with None for each of its faults. The open quote and
+// the subset's start are 0 and -1 for none where Core holds Int? values.
+doctype_fields: fn(inside: String) -> Row? {
+    bytes: inside.bytes()
+    ^subset_start: -1
+    ^quote: 0
+    ^offset: 0
+    loop offset < bytes.len() {
+        scalar: utf8_scalar(bytes, offset)
+        character: scalar.value
+        if {
+            quote != 0 -> {
+                if character == quote { quote = 0 }
+            }
+            character == 39 || character == 34 -> quote = character
+            character == 91 -> {
+                subset_start = offset
+                break
+            }
+            else -> {}
+        }
+        offset += scalar.width
+    }
+    ^header: ""
+    ^internal_subset: String?{None}
+    if {
+        subset_start >= 0 -> {
+            tail: byte_text(bytes, subset_start + 1, bytes.len()).trim_end()
+            if !tail.ends_with("]") { return None }
+            header = byte_text(bytes, 0, subset_start).trim()
+            internal_subset = Val(tail.slice(0, tail.len() - 1))
+        }
+        else -> header = inside.trim()
+    }
+    header_bytes: header.bytes()
+    name_end: whitespace_offset(header_bytes, 0)
+    name: byte_text(header_bytes, 0, name_end)
+    external: byte_text(header_bytes, name_end, header_bytes.len()).trim()
+    if external.is_empty() {
+        return Val(Row.Doctype{name: name, public_id: None, system_id: None, internal_subset: internal_subset})
+    }
+    if !external.starts_with("SYSTEM") && !external.starts_with("PUBLIC") { return None }
+    ^cursor: 6
+    external_bytes: external.bytes()
+    ^public_id: String?{None}
+    if external.starts_with("PUBLIC") {
+        public: take_doctype_literal(external_bytes, ^cursor) ?? return None
+        public_id = Val(public)
+    }
+    system: take_doctype_literal(external_bytes, ^cursor) ?? return None
+    if !byte_text(external_bytes, cursor, external_bytes.len()).trim().is_empty() { return None }
+    Val(Row.Doctype{name: name, public_id: public_id, system_id: Val(system), internal_subset: internal_subset})
+}
+
+// copy: core.encoding.xml `declaration_fields`' field loop before its
+// DeclFields grammar, with None for each of its faults.
+declaration_fields: fn(data: String) -> Row? {
+    bytes: data.bytes()
+    ^cursor: 0
+    ^fields: [Field]{}
+    loop cursor < bytes.len() {
+        skip_ascii_space(bytes, ^cursor)
+        if cursor == bytes.len() { break }
+        key_start: cursor
+        loop cursor < bytes.len() && !ascii_space(bytes[cursor]) && bytes[cursor] != (U8{61}) {
+            cursor += 1
+        }
+        key: byte_text(bytes, key_start, cursor)
+        skip_ascii_space(bytes, ^cursor)
+        if cursor >= bytes.len() || bytes[cursor] != (U8{61}) { return None }
+        cursor += 1
+        value: take_doctype_literal(bytes, ^cursor) ?? return None
+        fields.push(Field{key: key, value: value})
+    }
+    Val(Row.Declaration{fields: fields})
+}
+
+read_row: fn(entry: Entry) -> Row? {
+    if entry.doctype { return doctype_fields(entry.text) }
+    declaration_fields(entry.text)
+}
+
+// One corpus line's text: `\n`, `\r` and `\\` spell a line feed, a carriage
+// return and a backslash.
+unescape: fn(raw: [U8], start: Int) -> String {
+    ^out: [U8]{}
+    ^i: start
+    loop i < raw.len() {
+        b: raw[i]
+        if b == (U8{92}) && i + 1 < raw.len() {
+            next: raw[i + 1]
+            code: if {
+                next == (U8{110}) -> U8{10}
+                next == (U8{114}) -> U8{13}
+                else -> next
+            }
+            out.push(code)
+            i += 2
+            skip
+        }
+        out.push(b)
+        i += 1
+    }
+    String.from_bytes(out) !! panic("unescape: a corpus line is not UTF-8: {err:Debug}")
+}
+
+corpus_entries: fn(text: String) -> [Entry] {
+    ^entries: [Entry]{}
+    loop line in text.split("\n") {
+        raw: line.bytes()
+        if raw.len() >= 2 { entries.push(Entry{doctype: raw[0] == (U8{68}), text: unescape(raw, 2)}) }
+    }
+    entries
+}
+
+read_all: fn(entries: [Entry]) -> [Row?] {
+    ^out: [Row?]{}
+    loop entry in entries { out.push(read_row(entry)) }
+    out
+}
+
+// The rows and fields read: each pass sums them, so none is dead work.
+row_sum: fn(rows: [Row?]) -> Int {
+    ^sum: 0
+    loop row in rows {
+        if row == .Val(read) {
+            sum += if read == {
+                .Doctype(_, _, _, _) -> 1
+                .Declaration(fields) -> 1 + fields.len()
+            }
+        }
+    }
+    sum
+}
+
+// A polynomial hash of one text's bytes, folded into `hash`, with a
+// separator so that adjacent texts cannot trade bytes.
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+optional_text: fn(value: String?) -> String {
+    if value == .Val(text) { return "={text}" }
+    "-"
+}
+
+digest: fn(rows: [Row?]) -> String {
+    ^doctypes: 0
+    ^declarations: 0
+    ^field_count: 0
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        read: row.copy() ?? {
+            refused += 1
+            hash = mix(hash, "refused")
+            skip
+        }
+        if read == {
+            .Doctype(name, public_id, system_id, internal_subset) -> {
+                doctypes += 1
+                hash = mix(mix(mix(mix(hash, name), optional_text(public_id)), optional_text(system_id)), optional_text(internal_subset))
+            }
+            .Declaration(fields) -> {
+                declarations += 1
+                loop field in fields {
+                    field_count += 1
+                    hash = mix(mix(hash, field.key), field.value)
+                }
+            }
+        }
+    }
+    "rows {rows.len()} doctypes {doctypes} declarations {declarations} fields {field_count} refused {refused} hash {hash}"
+}
+
+// The digest is taken once, so the timed work is the reading.
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    entries: corpus_entries(text)
+    first: read_all(entries)
+    per_pass: row_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += row_sum(read_all(entries))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

@@ -31,7 +31,7 @@ what works. [AGENTS.md](../../AGENTS.md) defines authority and decision rights.
 When priorities conflict, the earlier one wins:
 
 1. **Memory and type safety.** Safe by default. Safe Jet cannot leak memory:
-   every value it allocates is freed, and only `#Unsafe` code may leak. Expert
+   every value it allocates is freed, and only `#Raw` code may leak. Expert
    escape requires explicit, audited opt-in; unsafe power must not spread into
    ordinary code.
 2. **Beginner experience.** Prefer useful defaults, little ceremony, and errors

@@ -1,0 +1,491 @@
+// Pure Rust bridge declaration parser and boundary validator for the external
+// `rust` bridge package.
+//
+// Parses `RustBridge{ ... }` declarations referencing `c@"<dir>"` static
+// archives (built via an ordinary Jet build program using `Exec`, `FS`, `Env`)
+// or pinned crate versions, declared owned handles with infallible
+// `Close.close(^^self)` and optional consuming `finish(^^self)`, and typed
+// C-ABI `#Import c.<crate>` function bindings.
+
+/// Access convention of one Rust bridge parameter.
+ParamAccess: enum {
+    RustRead,
+    RustWrite,
+    RustMove,
+
+    sigil: fn(self) -[]> String {
+        if self == {
+            .RustRead -> ""
+            .RustWrite -> "^"
+            .RustMove -> "^^"
+        }
+    }
+}
+
+/// One typed parameter of a bound Rust function.
+Param: struct {
+    name: String,
+    access: ParamAccess,
+    ty: String,
+}
+
+/// One bound Rust function declaration (`= "c_symbol"` or `"crate::path"`).
+Function: struct {
+    name: String,
+    params: [Param],
+    return_type: String,
+    rust_path: String,
+    is_unsafe: Bool,
+}
+
+/// One owned Rust foreign handle with infallible `Close` and optional consuming `finish`.
+Handle: struct {
+    name: String,
+    close_fn: String,
+    finish_fn: String,
+    finish_return: String,
+}
+
+/// Complete compile-time plan parsed from a `RustBridge{ ... }` DSL body.
+BridgePlan: struct {
+    crate_name: String,
+    dep_key: String,
+    dep_spec: String,
+    crate_path: String,
+    crate_version: String,
+    target: String,
+    toolchain_fingerprint: String,
+    handles: [Handle],
+    functions: [Function],
+    raw_source: String,
+}
+
+/// Builds the error for an unpinned non-`std` Rust bridge crate.
+bridge_missing_version_error: fn(crate_name: String, span: DSLSpan) -[]> DSLError {
+    DSLError{
+        span: span,
+        message: "Non-`std` Rust bridge crate `{crate_name}` missing `@version` pin or `c@\"<dir>\"` archive path",
+        why: "A foreign Rust crate must pin an exact version or declare a `c@\"<dir>\"` static archive path so every build uses the same code",
+        fix: "Add `dep: c@\"<dir>\"` or an `@version` pin to `{crate_name}`.",
+        code: "rust-bridge-missing-version",
+    }
+}
+
+/// Builds the E0702 diagnostic for a disallowed FFI boundary type or
+/// unaudited mutable/moving foreign access.
+bridge_boundary_error: fn(subject: String, reason: String, fix_text: String, span: DSLSpan) -[]> DSLError {
+    DSLError{
+        span: span,
+        message: "An FFI boundary rejects {subject}",
+        why: reason.copy(),
+        fix: fix_text.copy(),
+        code: "E0702",
+    }
+}
+
+/// Builds the error when `cargo` is unavailable for building a Rust archive.
+bridge_missing_cargo_error: fn(crate_name: String) -[]> DSLError {
+    DSLError{
+        span: DSLSpan{start: 0, end: 0},
+        message: "`cargo` not installed (needed to build Rust bridge crate `{crate_name}`)",
+        why: "The Rust bridge builds its static archive with `cargo`, and it couldn't be found",
+        fix: "Install `cargo` or provide it on `PATH`.",
+        code: "rust-bridge-missing-cargo",
+    }
+}
+
+/// Builds the error when Cargo fails to fetch or build a crate.
+bridge_crate_build_failed_error: fn(crate_name: String, detail: String) -[]> DSLError {
+    DSLError{
+        span: DSLSpan{start: 0, end: 0},
+        message: "Foreign crate `{crate_name}` fetch/build failed: {detail}",
+        why: "Cargo could not fetch or build the foreign crate this program uses",
+        fix: "Inspect the cargo error, then fix the foreign crate and rerun the build.",
+        code: "rust-bridge-build-failed",
+    }
+}
+
+/// Builds the error when `= "rust::path"` mismatches or is malformed.
+bridge_signature_mismatch_error: fn(rust_path: String, detail: String, span: DSLSpan) -[]> DSLError {
+    DSLError{
+        span: span,
+        message: "`= \"{rust_path}\"` doesn't match the Jet signature ({detail})",
+        why: "The Jet signature is the checked contract for the foreign function, so the foreign path must have the same signature",
+        fix: "Make the Rust path and Jet signature agree.",
+        code: "rust-bridge-signature-mismatch",
+    }
+}
+
+/// Verifies a bound Jet function against observed Rust arity and return presence,
+/// returning a signature-mismatch error on mismatch.
+bridge_check_signature_match: fn(func: Function, rust_arity: Int, rust_returns_value: Bool) -[]> DSLError? {
+    if func.params.len() != rust_arity {
+        return Val(bridge_signature_mismatch_error(func.rust_path, "expected {func.params.len()} parameter(s), Rust path takes {rust_arity}", DSLSpan{start: 0, end: 0}))
+    }
+    jet_returns: func.return_type != "" && func.return_type != "Unit"
+    if jet_returns != rust_returns_value {
+        return Val(bridge_signature_mismatch_error(func.rust_path, "return value presence disagrees with Jet signature", DSLSpan{start: 0, end: 0}))
+    }
+    None
+}
+
+priv rust_is_word: fn(code: Int) -[]> Bool {
+    (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code == 95
+}
+
+priv rust_is_ident: fn(value: String) -[]> Bool {
+    bytes: value.trim().bytes()
+    if bytes.len() == 0 { return false }
+    first: Int{bytes[0]}
+    if first >= 48 && first <= 57 { return false }
+    loop byte in bytes {
+        if !rust_is_word(Int{byte}) { return false }
+    }
+    true
+}
+
+priv rust_strip_quotes: fn(text: String) -[]> String {
+    trimmed: text.trim()
+    if trimmed.len() >= 2 && trimmed.starts_with("\"") && trimmed.ends_with("\"") {
+        return trimmed.removeprefix("\"").removesuffix("\"")
+    }
+    trimmed.copy()
+}
+
+priv rust_find_byte: fn(bytes: [U8], target: Int, from: Int) -[]> Int {
+    ^i: if from < 0 { 0 } else { from }
+    loop i < bytes.len() {
+        if (Int{bytes[i]}) == target { return i }
+        i += 1
+    }
+    -1
+}
+
+priv rust_words: fn(text: String) -[]> [String] {
+    bytes: text.bytes()
+    ^out: [String]{}
+    ^start: -1
+    loop i in 0..<bytes.len() {
+        code: Int{bytes[i]}
+        if code == 32 || code == 9 || code == 10 || code == 13 {
+            if start >= 0 {
+                out.push(DSLSpan.byte_slice(bytes, start, i))
+                start = -1
+            }
+        } else if start < 0 {
+            start = i
+        }
+    }
+    if start >= 0 { out.push(DSLSpan.byte_slice(bytes, start, bytes.len())) }
+    out
+}
+
+priv rust_snake_ident: fn(raw: String, fallback: String) -[]> String {
+    bytes: raw.bytes()
+    ^out: [U8]{}
+    ^prev_sep: true
+    ^prev_lower: false
+    loop byte in bytes {
+        code: Int{byte}
+        if code >= 65 && code <= 90 {
+            if prev_lower && !prev_sep && out.len() > 0 { out.push(U8{95}) }
+            out.push(U8{code + 32})
+            prev_sep = false
+            prev_lower = false
+        } else if (code >= 97 && code <= 122) || (code >= 48 && code <= 57) {
+            out.push(byte)
+            prev_sep = false
+            prev_lower = code >= 97 && code <= 122
+        } else {
+            if !prev_sep && out.len() > 0 {
+                out.push(U8{95})
+                prev_sep = true
+            }
+            prev_lower = false
+        }
+    }
+    loop out.len() > 0 && (Int{out[out.len() - 1]}) == 95 { _: out.pop() }
+    if out.len() == 0 { return fallback.copy() }
+    String.from_bytes(out) !! fallback.copy()
+}
+
+priv rust_valid_path: fn(path: String) -[]> Bool {
+    trimmed: path.trim()
+    if trimmed == "" || trimmed.contains(" ") || trimmed.contains("\t") { return false }
+    parts: trimmed.split("::").to_list()
+    if parts.len() == 0 { return false }
+    loop seg in parts {
+        if !rust_is_ident(seg) { return false }
+    }
+    true
+}
+
+priv rust_is_handle_type: fn(handles: [Handle], ty: String) -[]> Bool {
+    loop h in handles {
+        if h.name == ty { return true }
+    }
+    false
+}
+
+priv rust_boundary_type_allowed: fn(raw_ty: String, handles: [Handle]) -[]> Bool {
+    ty: raw_ty.trim()
+    if ty == "" { return false }
+    if ty.starts_with("*") || ty.starts_with("fn(") || ty.starts_with("dyn ") || ty.contains("|") {
+        return false
+    }
+    if ty.starts_with("[") && ty.ends_with("]") && ty.len() > 2 {
+        return rust_boundary_type_allowed(ty.removeprefix("[").removesuffix("]"), handles)
+    }
+    if ty.ends_with("?") && ty.len() > 1 {
+        return rust_boundary_type_allowed(ty.removesuffix("?"), handles)
+    }
+    if ty == {
+        "Int" | "Float" | "F32" | "Bool" | "Char" | "String" | "Unit" -> return true
+        "I8" | "I16" | "I32" | "I64" | "U8" | "U16" | "U32" | "U64" -> return true
+        else -> {}
+    }
+    if rust_is_handle_type(handles, ty.copy()) { return true }
+    rust_is_ident(ty.copy())
+}
+
+priv rust_parse_handle_directive: fn(text: String) -[]> Handle? {
+    words: rust_words(text)
+    if words.len() < 3 { return None }
+    name: rust_strip_quotes(words[0])
+    if !rust_is_ident(name) { return None }
+    ^close_fn: ""
+    ^finish_fn: ""
+    ^finish_ret: "Unit"
+    ^i: 1
+    loop i < words.len() {
+        w: words[i]
+        if w == "close:" && i + 1 < words.len() {
+            close_fn = rust_strip_quotes(words[i + 1])
+            i += 2
+            skip
+        }
+        if w.starts_with("close:") {
+            close_fn = rust_strip_quotes(w.removeprefix("close:"))
+            i += 1
+            skip
+        }
+        if w == "finish:" && i + 1 < words.len() {
+            finish_fn = rust_strip_quotes(words[i + 1])
+            i += 2
+            skip
+        }
+        if w.starts_with("finish:") {
+            finish_fn = rust_strip_quotes(w.removeprefix("finish:"))
+            i += 1
+            skip
+        }
+        if w == "->" && i + 1 < words.len() {
+            finish_ret = words[i + 1].trim()
+            i += 2
+            skip
+        }
+        i += 1
+    }
+    if !rust_is_ident(close_fn) { return None }
+    Val(Handle{name: name, close_fn: close_fn, finish_fn: finish_fn, finish_return: finish_ret})
+}
+
+priv rust_parse_params: fn(params_src: String, is_unsafe: Bool, handles: [Handle], span: DSLSpan, errors: ^[DSLError]) -[]> [Param] {
+    ^out: [Param]{}
+    if params_src.trim() == "" { return out }
+    loop raw in params_src.split(",") {
+        part: raw.trim()
+        bytes: part.bytes()
+        colon: rust_find_byte(bytes, 58, 0)
+        if colon < 0 {
+            errors.push(bridge_boundary_error("parameter `{part}`", "every foreign Rust parameter needs an explicit Jet type", "Write `name: Type`.", span))
+            return out
+        }
+        pname: DSLSpan.byte_slice(bytes, 0, colon).trim()
+        raw_ty: DSLSpan.byte_slice(bytes, colon + 1, bytes.len()).trim()
+        ^access: ParamAccess.RustRead
+        ^base_ty: raw_ty.copy()
+        if raw_ty.starts_with("^^") {
+            access = ParamAccess.RustMove
+            base_ty = raw_ty.removeprefix("^^").trim()
+        } else if raw_ty.starts_with("^") {
+            access = ParamAccess.RustWrite
+            base_ty = raw_ty.removeprefix("^").trim()
+        }
+        if !rust_boundary_type_allowed(base_ty, handles) {
+            errors.push(bridge_boundary_error("type `{raw_ty}`", "the type has no checked layout agreed across the Rust boundary", "Use an FFI-safe scalar, `String`, list, option, or declared handle type.", span))
+            return out
+        }
+        is_handle: rust_is_handle_type(handles, base_ty)
+        if access != ParamAccess.RustRead && !is_unsafe && !is_handle {
+            errors.push(bridge_boundary_error("`{access.sigil()}{base_ty}` outside an audited `#Raw` boundary", "`{access.sigil()}` gives foreign Rust code mutable or consuming access to Jet storage", "Pass a read-only value, use an owned handle, or mark the binding `#Raw`.", span))
+            return out
+        }
+        out.push(Param{name: pname, access: access, ty: base_ty})
+    }
+    out
+}
+
+priv rust_parse_fn_line: fn(line: String, handles: [Handle], span: DSLSpan, errors: ^[DSLError]) -[]> Function? {
+    ^rest: line.trim()
+    ^is_unsafe: false
+    if rest.starts_with("#Raw") {
+        is_unsafe = true
+        rest = rest.removeprefix("#Raw").trim()
+    }
+    ^fname: ""
+    ^sig: ""
+    if rest.starts_with("fn ") {
+        after_fn: rest.removeprefix("fn ").trim()
+        bytes: after_fn.bytes()
+        open: rust_find_byte(bytes, 40, 0)
+        if open < 0 { return None }
+        fname = DSLSpan.byte_slice(bytes, 0, open).trim()
+        sig = DSLSpan.byte_slice(bytes, open, bytes.len())
+    } else if rest.contains(": fn(") {
+        split: rest.split_once(": fn(") ?? return None
+        fname = split.before.trim()
+        sig = "({split.after}"
+    } else {
+        return None
+    }
+    if !rust_is_ident(fname) {
+        errors.push(bridge_signature_mismatch_error(fname, "invalid Jet function name", span))
+        return None
+    }
+    sig_bytes: sig.bytes()
+    close: rust_find_byte(sig_bytes, 41, 1)
+    if close < 0 {
+        errors.push(bridge_signature_mismatch_error(fname, "unclosed parameter list", span))
+        return None
+    }
+    before_errs: errors.len()
+    params: rust_parse_params(DSLSpan.byte_slice(sig_bytes, 1, close), is_unsafe, handles, span, ^errors)
+    if errors.len() > before_errs { return None }
+    tail: DSLSpan.byte_slice(sig_bytes, close + 1, sig_bytes.len()).trim()
+    eq_split: tail.split_once("=") ?? {
+        errors.push(bridge_signature_mismatch_error(fname, "missing `= \"crate::path\"` target", span))
+        return None
+    }
+    ret_part: eq_split.before.trim()
+    ^ret_ty: ""
+    if ret_part.starts_with("->") {
+        ret_ty = ret_part.removeprefix("->").trim()
+        if !rust_boundary_type_allowed(ret_ty, handles) {
+            errors.push(bridge_boundary_error("return type `{ret_ty}`", "the return type has no checked layout agreed across the Rust boundary", "Return an FFI-safe scalar, `String`, list, option, or declared handle type.", span))
+            return None
+        }
+    }
+    rust_path: rust_strip_quotes(eq_split.after)
+    if !rust_valid_path(rust_path) {
+        errors.push(bridge_signature_mismatch_error(rust_path, "invalid Rust path spelling", span))
+        return None
+    }
+    Val(Function{name: fname, params: params, return_type: ret_ty, rust_path: rust_path, is_unsafe: is_unsafe})
+}
+
+/// Parses a `RustBridge{ ... }` DSL body into a `RustBridgePlan`, tokens, and validation errors.
+bridge_parse_body: fn(raw: String) -[]> DSLParseResult<BridgePlan, DSLSlot> {
+    ^crate_name: ""
+    ^dep_key: ""
+    ^dep_spec: ""
+    ^crate_path: ""
+    ^crate_version: ""
+    ^target: ""
+    ^toolchain: ""
+    ^handles: [Handle]{}
+    ^functions: [Function]{}
+    ^tokens: [DSLToken]{}
+    ^errors: [DSLError]{}
+    ^offset: 0
+    loop raw_line in raw.split("\n") {
+        line_len: raw_line.bytes().len()
+        span: DSLSpan{start: offset, end: offset + line_len}
+        line: raw_line.trim()
+        if line == "" || line.starts_with("//") {
+            offset += line_len + 1
+            skip
+        }
+        if {
+            line.starts_with("crate:") -> {
+                tokens.push(DSLToken.keyword(offset, offset + line_len))
+                raw_crate: rust_strip_quotes(line.removeprefix("crate:"))
+                if raw_crate.contains("@") {
+                    parts: raw_crate.split_once("@") ?? {before: raw_crate.copy(), after: ""}
+                    crate_name = parts.before.trim()
+                    crate_version = parts.after.trim()
+                } else {
+                    crate_name = raw_crate
+                }
+            }
+            line.starts_with("dep_key:") -> {
+                tokens.push(DSLToken.keyword(offset, offset + line_len))
+                dep_key = rust_strip_quotes(line.removeprefix("dep_key:"))
+            }
+            line.starts_with("dep:") -> {
+                tokens.push(DSLToken.keyword(offset, offset + line_len))
+                dep_spec = line.removeprefix("dep:").trim()
+                if dep_spec.starts_with("c@") {
+                    inner: rust_strip_quotes(dep_spec.removeprefix("c@"))
+                    if inner.contains("@") {
+                        parts: inner.split_once("@") ?? {before: inner.copy(), after: ""}
+                        if crate_name == "" { crate_name = parts.before.trim() }
+                        crate_version = parts.after.trim()
+                    } else {
+                        crate_path = inner
+                    }
+                }
+            }
+            line.starts_with("path:") -> {
+                tokens.push(DSLToken.keyword(offset, offset + line_len))
+                crate_path = rust_strip_quotes(line.removeprefix("path:"))
+                if dep_spec == "" { dep_spec = "c@\"{crate_path}\"" }
+            }
+            line.starts_with("version:") -> {
+                tokens.push(DSLToken.keyword(offset, offset + line_len))
+                crate_version = rust_strip_quotes(line.removeprefix("version:"))
+            }
+            line.starts_with("target:") -> {
+                tokens.push(DSLToken.keyword(offset, offset + line_len))
+                target = rust_strip_quotes(line.removeprefix("target:"))
+            }
+            line.starts_with("toolchain:") -> {
+                tokens.push(DSLToken.keyword(offset, offset + line_len))
+                toolchain = rust_strip_quotes(line.removeprefix("toolchain:"))
+            }
+            line.starts_with("handle:") -> {
+                tokens.push(DSLToken.keyword(offset, offset + line_len))
+                if rust_parse_handle_directive(line.removeprefix("handle:")) == .Val(h) {
+                    handles.push(h)
+                }
+            }
+            else -> {
+                if rust_parse_fn_line(line.copy(), handles, span, ^errors) == .Val(func) {
+                    tokens.push(DSLToken.func(offset, offset + line_len))
+                    functions.push(func)
+                }
+            }
+        }
+        offset += line_len + 1
+    }
+    if crate_name != "" && crate_name != "std" && crate_path == "" && crate_version == "" {
+        errors.push(bridge_missing_version_error(crate_name, DSLSpan{start: 0, end: 0}))
+    }
+    plan: BridgePlan{
+        crate_name: crate_name,
+        dep_key: dep_key,
+        dep_spec: dep_spec,
+        crate_path: crate_path,
+        crate_version: crate_version,
+        target: target,
+        toolchain_fingerprint: toolchain,
+        handles: handles,
+        functions: functions,
+        raw_source: raw.copy(),
+    }
+    DSLParseResult<BridgePlan, DSLSlot>{shape: Val(plan), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: tokens, errors: errors}
+}
+
+bridge_snake_ident: fn(raw: String, fallback: String) -[]> String {
+    rust_snake_ident(raw, fallback)
+}

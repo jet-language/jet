@@ -1,0 +1,187 @@
+// `.para().fold(start, step, merge)` folds fixed 64-item chunks, each from its
+// own start that the start function makes, and merges the chunk results with
+// an adjacent-pair tree. The result is the sequential fold's whenever merge
+// is associative, every start is merge's identity and step agrees with
+// merge; it never depends on how many workers ran the chunks.
+#Error
+FoldStop: struct {
+    message: String,
+}
+
+Counter: struct {
+    n: Int,
+}
+
+Bucket: struct {
+    sum: Int,
+    count: Int,
+    closes: Shared<Counter>,
+
+    impl Close {
+        close: fn(^^self) {
+            self.closes.n += 1
+        }
+    }
+}
+
+// 130 items make chunks of 64, 64 and 2, merged as (c0 merge c1) merge c2.
+laws: fn(items: [Int]) {
+    sum: items.para().fold(fn() { 0 }, fn(acc: Int, n: Int) { acc + n }, fn(left: Int, right: Int) { left + right })
+    print("sum: {sum}, fold {items.fold(0, fn(acc: Int, n: Int) { acc + n })}")
+    // Subtraction is not associative, so the merge tree shows.
+    minus: items.para().fold(fn() { 0 }, fn(acc: Int, n: Int) { acc - n }, fn(left: Int, right: Int) { left - right })
+    print("minus: {minus}, fold {items.fold(0, fn(acc: Int, n: Int) { acc - n })}")
+    // Joining text is associative but not commutative: the order holds.
+    digits: items.para().fold(fn() { "" }, fn(acc: String, n: Int) { "{acc}{n % 10}" }, fn(left: String, right: String) { "{left}{right}" })
+    joined: items.fold("", fn(acc: String, n: Int) { "{acc}{n % 10}" })
+    print("digits: {digits.len()} characters, same as fold: {digits == joined}")
+    // Empty input runs the start function once.
+    none: [Int]{}
+    print("empty: {none.para().fold(fn() { 7 }, fn(acc: Int, n: Int) { acc + n }, fn(left: Int, right: Int) { left + right })}")
+}
+
+stop_at_ten_or_seventy: fn(acc: Int, n: Int) -> Int FoldStop! {
+    if n == 10 || n == 70 { return Err(FoldStop{message: "at {n}"}) }
+    Ok(acc + n)
+}
+
+guarded_total: fn(items: [Int]) -> Int FoldStop! {
+    Ok(items.para().fold(fn() { 0 }, stop_at_ten_or_seventy, fn(left: Int, right: Int) { left + right })!)
+}
+
+// A failing step stops the fold; the lowest failing item wins, whichever
+// chunk finished first.
+failures: fn(items: [Int]) {
+    loop list in [[Int]]{items.copy(), [Int]{1, 2, 3}} {
+        if guarded_total(list) == {
+            .Ok(total) -> print("guarded: total {total}")
+            .Err(err) -> print("guarded: stopped {err.message}")
+        }
+    }
+}
+
+stop_bucket_at_ten_or_seventy: fn(acc: Bucket, n: Int) -> Bucket FoldStop! {
+    if n == 10 || n == 70 { return Err(FoldStop{message: "at {n}"}) }
+    Ok(Bucket{sum: acc.sum + n, count: acc.count + 1, closes: acc.closes.copy()})
+}
+
+// A Close resource accumulator: each chunk starts from a fresh resource
+// without copying any seed, and every replaced or discarded accumulator
+// closes exactly once.
+resource_fold: fn(items: [Int]) {
+    closes: Shared.new(Counter{n: 0})
+    folded: items.para().fold(
+        fn() -> Bucket { Bucket{sum: 0, count: 0, closes: closes.copy()} },
+        fn(acc: Bucket, n: Int) -> Bucket { Bucket{sum: acc.sum + n, count: acc.count + 1, closes: acc.closes.copy()} },
+        fn(left: Bucket, right: Bucket) -> Bucket { Bucket{sum: left.sum + right.sum, count: left.count + right.count, closes: left.closes.copy()} },
+    )
+    total: folded.sum
+    count: folded.count
+    close(folded)
+    print("resource: sum {total}, count {count}, closes {closes.n}")
+
+    none: [Int]{}
+    empty_closes: Shared.new(Counter{n: 0})
+    empty_bucket: none.para().fold(
+        fn() -> Bucket { Bucket{sum: 7, count: 0, closes: empty_closes.copy()} },
+        fn(acc: Bucket, n: Int) -> Bucket { Bucket{sum: acc.sum + n, count: acc.count + 1, closes: acc.closes.copy()} },
+        fn(left: Bucket, right: Bucket) -> Bucket { Bucket{sum: left.sum + right.sum, count: left.count + right.count, closes: left.closes.copy()} },
+    )
+    empty_sum: empty_bucket.sum
+    close(empty_bucket)
+    print("resource empty: sum {empty_sum}, closes {empty_closes.n}")
+
+    err_closes: Shared.new(Counter{n: 0})
+    if items.para().fold(
+        fn() -> Bucket { Bucket{sum: 0, count: 0, closes: err_closes.copy()} },
+        stop_bucket_at_ten_or_seventy,
+        fn(left: Bucket, right: Bucket) -> Bucket { Bucket{sum: left.sum + right.sum, count: left.count + right.count, closes: left.closes.copy()} },
+    ) == {
+        .Ok(done) -> {
+            done_sum: done.sum
+            close(done)
+            print("resource guarded: sum {done_sum}, closes {err_closes.n}")
+        }
+        .Err(err) -> print("resource guarded: stopped {err.message}, closes {err_closes.n}")
+    }
+}
+
+stop_unit_at_ten_or_seventy: fn(_acc: Unit, n: Int) FoldStop! {
+    if n == 10 || n == 70 { return Err(FoldStop{message: "at {n}"}) }
+    Ok()
+}
+
+// A Unit accumulator runs each chunk's start, step, and merge tree with no
+// accumulator buffer allocation, and supports fallible steps identically.
+unit_fold: fn(items: [Int]) {
+    seeds: Shared.new(Counter{n: 0})
+    steps: Shared.new(Counter{n: 0})
+    merges: Shared.new(Counter{n: 0})
+    items.para().fold(
+        fn() { seeds.n += 1 },
+        fn(_acc: Unit, _n: Int) { steps.n += 1 },
+        fn(_left: Unit, _right: Unit) { merges.n += 1 },
+    )
+    print("unit: seeds {seeds.n}, steps {steps.n}, merges {merges.n}")
+
+    none: [Int]{}
+    empty_seeds: Shared.new(Counter{n: 0})
+    none.para().fold(
+        fn() { empty_seeds.n += 1 },
+        fn(_acc: Unit, _n: Int) {},
+        fn(_left: Unit, _right: Unit) {},
+    )
+    print("unit empty: seeds {empty_seeds.n}")
+
+    loop list in [[Int]]{items.copy(), [Int]{1, 2, 3}} {
+        if list.para().fold(fn() {}, stop_unit_at_ten_or_seventy, fn(_left: Unit, _right: Unit) {}) == {
+            .Ok(_) -> print("unit guarded: ok")
+            .Err(err) -> print("unit guarded: stopped {err.message}")
+        }
+    }
+}
+
+// A Float sum: the same chunks and tree on every worker count, so the same
+// bits as the chunked reference below; that grouping rounds differently from
+// a left fold over the whole list.
+float_sum: fn() {
+    ^values: [Float]{}
+    ^x: Float{0.0}
+    step: Float{0.1}
+    loop _n in 0..<1000 {
+        values.push(x)
+        x = x + step
+    }
+    total: values.para().fold(fn() { Float{0.0} }, fn(acc: Float, v: Float) { acc + v }, fn(left: Float, right: Float) { left + right })
+    ^partials: [Float]{}
+    ^at: 0
+    loop at < values.len() {
+        end: if at + 64 < values.len() { at + 64 } else { values.len() }
+        ^chunk: Float{0.0}
+        loop i in at..<end { chunk = chunk + values[i] }
+        partials.push(chunk)
+        at = end
+    }
+    loop partials.len() > 1 {
+        ^paired: [Float]{}
+        ^i: 0
+        loop i < partials.len() {
+            if i + 1 < partials.len() { paired.push(partials[i] + partials[i + 1]) } else { paired.push(partials[i]) }
+            i += 2
+        }
+        partials = paired
+    }
+    ^left_fold: Float{0.0}
+    loop v in values { left_fold = left_fold + v }
+    print("float sum: equals the chunk tree {total == partials[0]}, equals a left fold {total == left_fold}")
+}
+
+run: fn() {
+    ^items: [Int]{}
+    loop i in 0..<130 { items.push(i) }
+    laws(items)
+    failures(items)
+    resource_fold(items)
+    unit_fold(items)
+    float_sum()
+}

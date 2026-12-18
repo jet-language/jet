@@ -6,37 +6,27 @@
 // it runs now, byte for byte in CBOR.
 use {
     cbor: core.encoding.cbor
-    jet_foundation.[InternerDelta, MARKER_SOURCE, ast_name_text, interner, name_table_compilation, registration_marker_rules]
-    jet_parser.[parse_generated_source, parser_line_starts]
-    jet_sema.[
-        SEMA_PRELUDE_DERIVE_PROVIDERS,
-        SEMA_PRELUDE_DERIVE_WORDS,
-        SEMA_PRELUDE_ERROR_LINE_STARTS,
-        SEMA_PRELUDE_ERROR_PROGRAM,
-        SEMA_PRELUDE_ERROR_SOURCE,
-        SEMA_PRELUDE_MARKER_DECLS,
-        SEMA_PRELUDE_MARKER_TABLES,
-        SEMA_PRELUDE_RULE_LINE_STARTS,
-        SEMA_PRELUDE_RULE_PROGRAM,
-        SEMA_PRELUDE_RULE_SOURCE,
-        SEMA_PRELUDE_TAGS,
-        SEMA_UNITS_CATALOG,
-        SEMA_UNITS_CATALOG_TABLES,
-        sema_derive_builtin_providers,
-        sema_marker_module_prelude_program,
-        sema_marker_module_prelude_rows,
-        sema_marker_module_prelude_tags,
-        sema_marker_rules_applied_row,
-        sema_prelude_text_error,
-        sema_registration_derive_words,
-        sema_registration_original_error_program,
-        sema_registration_rule_program,
-        sema_units_catalog_read,
-        sema_units_catalog_tables,
-    ]
+    foundation: jet_foundation.common
+    entry: jet_parser.entry
+    prelude_rows: jet_sema.prelude_rows
+}
+use {
+    derives: jet_sema.derives
+    items: jet_sema.items
+    marker_modules: jet_sema.marker_modules
+    marker_rules: jet_sema.marker_rules
+    names: jet_foundation.names
+    nodes: jet_foundation.nodes
+    parser: jet_parser.shared
+    prelude: jet_sema.prelude
+    prelude_derives: jet_sema.prelude_derives
+    prelude_rules: jet_sema.prelude_rules
+    registration_facts: jet_foundation.registration_facts
+    shared3: jet_sema.shared3
+    views: jet_foundation.views
 }
 
-prelude_build_rows_same: fn<T: Encode>(built: T, read: T, what: String) {
+rows_same: fn<T: Encode>(built: T, read: T, what: String) {
     built_bytes: cbor.to_bytes(built) !! panic("the build-time {what} does not encode: {err:Debug}")
     read_bytes: cbor.to_bytes(read) !! panic("the {what} read now does not encode: {err:Debug}")
     if built_bytes != read_bytes {
@@ -44,70 +34,114 @@ prelude_build_rows_same: fn<T: Encode>(built: T, read: T, what: String) {
     }
 }
 
+// `PreludeRows` emits `ASTTables` builders in `(exprs, stmts, patterns)`
+// order, whereas the parser interleaves writes into the shared `extra` pool.
+// Verify all non-table `Program` fields and table metadata byte-for-byte in
+// CBOR, then verify every expr, stmt, and pattern row structurally.
+prelude_build_program_same: fn(built: foundation.Program, read: foundation.Program, what: String) {
+    ^built_head: built.copy()
+    built_head.tables = nodes.ast_tables()
+    ^read_head: read.copy()
+    read_head.tables = nodes.ast_tables()
+    rows_same(built_head, read_head, "{what} items")
+    prelude_build_tables_same(built.tables, read.tables, "{what} AST tables")
+}
+
+prelude_build_tables_same: fn(built: foundation.ASTTables, read: foundation.ASTTables, what: String) {
+    assert_eq(built.expr_base, read.expr_base)
+    assert_eq(built.stmt_base, read.stmt_base)
+    assert_eq(built.pattern_base, read.pattern_base)
+    rows_same(built.expr_tag, read.expr_tag, "{what} expr tags")
+    rows_same(built.expr_span_start, read.expr_span_start, "{what} expr span starts")
+    rows_same(built.expr_span_end, read.expr_span_end, "{what} expr span ends")
+    rows_same(built.expr_fact_id, read.expr_fact_id, "{what} expr fact ids")
+    rows_same(built.stmt_tag, read.stmt_tag, "{what} stmt tags")
+    rows_same(built.pattern_tag, read.pattern_tag, "{what} pattern tags")
+    rows_same(built.call_closes, read.call_closes, "{what} call closes")
+    assert_eq(built.extra.len(), read.extra.len())
+    loop i in 0..<built.expr_tag.len() {
+        node: foundation.ExprNode{id: built.expr_base + U32{i}}
+        assert(views.ast_expr_equal(built, node, read, node), "the build-time {what} expr {i} differs from the parsed expr")
+    }
+    loop i in 0..<built.stmt_tag.len() {
+        node: foundation.StmtNode{id: built.stmt_base + U32{i}}
+        assert(views.ast_stmt_equal(built, node, read, node), "the build-time {what} stmt {i} differs from the parsed stmt")
+    }
+    loop i in 0..<built.pattern_tag.len() {
+        node: foundation.PatternNode{id: built.pattern_base + U32{i}}
+        assert(views.ast_pattern_equal(built, node, read, node), "the build-time {what} pattern {i} differs from the parsed pattern")
+    }
+}
+
 // The marker declarations and the AST tables they index parse to the stored
 // rows, and each one's applied-rule row, read from the parsed declaration, is
 // the marker row the registration table holds for it, in the same order.
 #Test("the build-time marker rows equal the marker source read now") {
-    marker_program: sema_marker_module_prelude_program() !! panic("{err.file}: {err.message}")
-    declarations: sema_marker_module_prelude_rows(marker_program.items.move())
+    marker_program: marker_modules.marker_module_prelude_program() !! panic("{err.file}: {err.message}")
+    declarations: marker_modules.marker_module_prelude_rows(marker_program.items.move())
     assert(declarations.len() > 20, "Prelude/Markers.jet declares no markers")
-    prelude_build_rows_same(SEMA_PRELUDE_MARKER_DECLS, declarations, "marker declarations")
-    prelude_build_rows_same(SEMA_PRELUDE_MARKER_TABLES, marker_program.tables, "marker AST tables")
-    rules: registration_marker_rules()
+    rows_same(prelude_rows.PRELUDE_MARKER_DECLS, declarations, "marker declarations")
+    rows_same(prelude_rows.PRELUDE_MARKER_TABLES, marker_program.tables, "marker AST tables")
+    rules: registration_facts.registration_marker_rules()
     assert_eq(rules.len(), declarations.len())
     loop index in 0..<declarations.len() {
-        ^type_delta: [InternerDelta]{}
-        row: sema_marker_rules_applied_row(interner(), ^type_delta, name_table_compilation(), marker_program.tables, declarations[index], MARKER_SOURCE) ?? panic("`#{ast_name_text(name_table_compilation(), declarations[index].name)}` reads no applied-rule row")
-        prelude_build_rows_same(rules[index], row, "`#{row.name}` rule row")
+        ^type_delta: [foundation.InternerDelta]{}
+        ^row: marker_rules.applied_row(foundation.interner(), ^type_delta, names.name_table_compilation(), marker_program.tables, declarations[index], foundation.MARKER_SOURCE) ?? panic("`#{names.ast_name_text(names.name_table_compilation(), declarations[index].name)}` reads no applied-rule row")
+        // Jet's own Prelude markers are charged no `Meta.*` roles in the
+        // registration table, whereas `sema_marker_rules_applied_row` computes
+        // package-marker roles via `sema_marker_rules_roles`.
+        assert(rules[index].roles.is_empty(), "`#{row.name}` registration row should charge no Meta roles")
+        row.roles = [String]{}
+        rows_same(rules[index], row, "`#{row.name}` rule row")
     }
 }
 
 #Test("the build-time value tags equal the marker source read now") {
-    tags: sema_marker_module_prelude_tags() !! panic("{err.file}: {err.message}")
+    tags: marker_modules.marker_module_prelude_tags() !! panic("{err.file}: {err.message}")
     assert_eq(tags.len(), 4)
-    prelude_build_rows_same(SEMA_PRELUDE_TAGS, tags, "value tags")
+    rows_same(prelude_rows.PRELUDE_TAGS, tags, "value tags")
 }
 
 #Test("the build-time derive providers and words equal the derive source read now") {
-    providers: sema_derive_builtin_providers() !! panic("{err.file}: {err.message}")
+    providers: derives.derive_builtin_providers() !! panic("{err.file}: {err.message}")
     assert(providers.len() > 0, "Prelude/Derives.jet declares no provider")
-    prelude_build_rows_same(SEMA_PRELUDE_DERIVE_PROVIDERS, providers, "derive providers")
-    assert_eq(SEMA_PRELUDE_DERIVE_WORDS, sema_registration_derive_words())
+    rows_same(prelude_rows.PRELUDE_DERIVE_PROVIDERS, providers, "derive providers")
+    assert_eq(prelude_rows.PRELUDE_DERIVE_WORDS, items.registration_derive_words())
 }
 
 #Test("the build-time original error module equals the error source read now") {
-    errors: sema_registration_original_error_program() !! panic("{err.file}: {err.message}")
-    prelude_build_rows_same(SEMA_PRELUDE_ERROR_PROGRAM, errors, "original error program")
-    assert_eq(SEMA_PRELUDE_ERROR_PROGRAM.items.len(), 7)
-    assert_eq(SEMA_PRELUDE_ERROR_LINE_STARTS, parser_line_starts(SEMA_PRELUDE_ERROR_SOURCE.bytes()))
+    errors: items.registration_original_error_program() !! panic("{err.file}: {err.message}")
+    rows_same(prelude_rows.PRELUDE_ERROR_PROGRAM, errors, "original error program")
+    assert_eq(prelude_rows.PRELUDE_ERROR_PROGRAM.items.len(), 7)
+    assert_eq(items.PRELUDE_ERROR_LINE_STARTS, parser.line_starts2(prelude_derives.PRELUDE_ERROR_SOURCE.bytes()))
 }
 
 #Test("the build-time contract rule module equals the rule source read now") {
-    rules: sema_registration_rule_program() !! panic("{err.file}: {err.message}")
-    prelude_build_rows_same(SEMA_PRELUDE_RULE_PROGRAM, rules, "contract rule program")
+    rules: items.registration_rule_program() !! panic("{err.file}: {err.message}")
+    prelude_build_program_same(prelude_rows.PRELUDE_RULE_PROGRAM, rules, "contract rule program")
     ^markers: 0
-    loop item in SEMA_PRELUDE_RULE_PROGRAM.items {
-        if item == .MarkerDecl(_) { markers += 1 }
+    loop item in prelude_rows.PRELUDE_RULE_PROGRAM.items {
+        if item == .Struct(definition) && definition.marker != None { markers += 1 }
     }
     assert_eq(markers, 2)
-    assert_eq(SEMA_PRELUDE_RULE_LINE_STARTS, parser_line_starts(SEMA_PRELUDE_RULE_SOURCE.bytes()))
+    assert_eq(items.PRELUDE_RULE_LINE_STARTS, parser.line_starts2(prelude_rules.PRELUDE_RULE_SOURCE.bytes()))
 }
 
 #Test("the build-time unit catalog equals the unit source read now") {
-    catalog: sema_units_catalog_read() !! panic("{err.file}: {err.message}")
+    catalog: prelude.units_catalog_read() !! panic("{err.file}: {err.message}")
     assert_eq(catalog.len(), 34)
-    prelude_build_rows_same(SEMA_UNITS_CATALOG, catalog, "unit catalog")
-    catalog_tables: sema_units_catalog_tables() !! panic("{err.file}: {err.message}")
-    prelude_build_rows_same(SEMA_UNITS_CATALOG_TABLES, catalog_tables, "unit catalog AST tables")
+    rows_same(prelude_rows.UNITS_CATALOG, catalog, "unit catalog")
+    catalog_tables: prelude.units_catalog_tables() !! panic("{err.file}: {err.message}")
+    rows_same(prelude_rows.UNITS_CATALOG_TABLES, catalog_tables, "unit catalog AST tables")
 }
 
 // A Prelude text that does not parse is its reader's error, naming the file
 // and the line of the first problem.
 #Test("a Prelude text that does not parse is an error at the line of its first problem") {
     text: "Good: struct {{\n    a: Int,\n}}\n\nBad: struct {{\n    a: ,\n}}\n"
-    parsed: parse_generated_source(text.bytes())
+    parsed: entry.parse_generated_source(text.bytes())
     assert(parsed.diagnostics.len() > 0, "the broken text parses")
-    error: sema_prelude_text_error("Prelude/Broken.jet", text, parsed.diagnostics)
+    error: shared3.prelude_text_error("Prelude/Broken.jet", text, parsed.diagnostics)
     assert_eq(error.file, "Prelude/Broken.jet")
     assert_eq(error.line, Val(6))
     assert(error.message.starts_with("does not parse: "), error.message)

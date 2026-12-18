@@ -1,0 +1,930 @@
+use {
+    core.encoding.[Dyn, Encode]
+    core.grammar.[Grammar]
+    core.grammar.sink.[GrammarSink]
+}
+
+// core.text.template — one bounded renderer for data templates. A template is
+// parsed once (`parse_html` or `parse_text`) into an immutable `Template`, and
+// `render` fills it from any `Encode` value's canonical encoded tree, so a
+// field's `#Rename` is the name a tag uses and no JSON text is made or read.
+//
+// Grammar. `{{name}}` interpolates; `{{a.b}}` walks fields; `{{.}}` is the
+// current item. `{{#name}}…{{/name}}` is a section and `{{^name}}…{{/name}}`
+// an inverted section; `{{! comment }}` renders nothing. In an HTML template
+// `{{name}}` escapes `&`, `<`, `>`, `"` and `'`, and `{{{name}}}` writes the
+// value raw; raw output is not a sanitizer, and HTML escaping makes no
+// promise for JavaScript, CSS or URL contexts. A text template writes every
+// value unescaped and rejects triple braces. Tags never consume the spaces or
+// newlines around them. There are no partials, delimiter changes, file
+// includes, calls or ambient values.
+//
+// Names. A name is looked up in the innermost section's item first, then in
+// each enclosing one out to the root; the rest of a dotted name is looked up
+// only inside what the first part found. An interpolation of a name found
+// nowhere is an error, so a typo never renders as empty text; a section
+// tests presence, so a name found nowhere (such as an Option field its
+// encoding omits) is false there.
+//
+// Values. Null writes nothing; a Bool writes `true` or `false`; an Int its
+// digits; a Float its shortest round-trip display (`1.5`, `1e20`);
+// a lossless number its own spelling; text itself. A list, map or bytes in an
+// interpolation is an error. In a section Null, `false` and an empty list are
+// false; a list renders the body once per item with the item innermost; any
+// other value renders it once with the value innermost. An inverted section
+// renders its body once exactly when the value is false.
+//
+// Bounds. `TemplateLimits` caps the template's bytes and section depth at
+// parse, and the section depth, emitted bytes and steps (one per node visit
+// and one per list item) at render; each is refused before it is exceeded.
+// The result is all or nothing: an error returns no partial text.
+
+/// `#HTML("page.html")` on a web file or block names the companion host page
+/// the web build serves the program in.
+HTML: struct {
+    page: Path,
+
+    impl Marker {
+        sites: [.File, .Block],
+    }
+}
+
+/// The bounds of one parse or render. Each limit is refused before it is
+/// exceeded.
+#Equatable
+TemplateLimits: struct {
+    max_template_bytes: Int{1048576},
+    max_depth: Int{128},
+    max_output_bytes: Int{8388608},
+    max_steps: Int{1000000},
+}
+
+#Equatable
+TemplateErrorKind: enum {
+    /// A tag is empty, unterminated, or names nothing usable.
+    MalformedTag,
+    /// A section is never closed, or a close tag matches no open section.
+    Unbalanced,
+    /// A text template used HTML-only triple braces.
+    RawInText,
+    /// A name is found in no enclosing item.
+    MissingField,
+    /// An interpolation found a list, map or bytes.
+    NotScalar,
+    /// The template is longer than `max_template_bytes`.
+    TemplateTooLarge,
+    /// Sections nest deeper than `max_depth`.
+    TooDeep,
+    /// The output would pass `max_output_bytes`.
+    OutputTooLarge,
+    /// Rendering would take more than `max_steps` steps.
+    TooManySteps,
+}
+
+/// Where and why a parse or render failed. `start` and `end` are the byte
+/// span of the template tag at fault (0 and 0 for the whole template);
+/// `line` and `column` are its 1-based start, the column in scalars. `path`
+/// is the data path the render had reached, such as `items[1].name`.
+#[Error, Equatable]
+TemplateError: struct {
+    kind: TemplateErrorKind,
+    start: Int,
+    end: Int,
+    line: Int,
+    column: Int,
+    path: String,
+    reason: String,
+
+    impl Display {
+        /// `template LINE:COLUMN: REASON`, then the data path when the render
+        /// had reached one.
+        ///
+        /// ```jet
+        /// failed: if parse_text("a {{{{name") == {
+        ///     .Ok(_) -> "parsed"
+        ///     .Err(error) -> error.display()
+        /// }
+        /// failed // => template 1:3: the tag is never closed with `}}`
+        /// missing: TemplateError{kind: TemplateErrorKind.MissingField, start: 3, end: 11, line: 1, column: 4, path: "name", reason: "`name` is a field of no enclosing item"}
+        /// missing.display() // => template 1:4: `name` is a field of no enclosing item at `name`
+        /// ```
+        display: fn(self) -> String {
+            at: if self.path == "" { "" } else { " at `{self.path}`" }
+            "template {self.line}:{self.column}: {self.reason}{at}"
+        }
+    }
+}
+
+/// A parsed template: immutable, reusable for any number of renders, and
+/// holding no global or cached state.
+#[!Equatable, !Comparable]
+Template: struct {
+    priv html: Bool,
+    priv nodes: [TemplateNode],
+
+    /// Render `data`'s canonical encoded tree. Returns the whole text or the
+    /// first error, never partial output.
+    ///
+    /// ```jet
+    /// list: parse_text("{{{{#.}}}}<{{{{.}}}}>{{{{/.}}}}") !! panic("{err}")
+    /// list.render(["a", "b"]) !! "failed" // => <a><b>
+    /// ```
+    render: fn<T: Encode>(self, data: T, limits: TemplateLimits{TemplateLimits{}}) -> String TemplateError! {
+        self.render_tree(data.encode(), limits)!
+    }
+
+    /// Render an already encoded tree, as `render` does.
+    ///
+    /// ```jet
+    /// greet: parse_text("Hi {{{{name}}}}{{{{#admin}}}} (admin){{{{/admin}}}}") !! panic("{err}")
+    /// ann: Dyn.Object([{key: "name", value: Dyn.Text("Ann")}, {key: "admin", value: Dyn.Bool(true)}])
+    /// greet.render_tree(ann) !! "failed" // => Hi Ann (admin)
+    /// missing: if greet.render_tree(Dyn.Object([])) == {
+    ///     .Ok(text) -> text
+    ///     .Err(error) -> "{error.kind} {error.start}..{error.end}"
+    /// }
+    /// missing // => MissingField 3..11
+    /// ```
+    render_tree: fn(self, tree: Dyn, limits: TemplateLimits{TemplateLimits{}}) -> String TemplateError! {
+        ^state: RenderState{out: [U8]{}, steps: 0, stack: [Dyn]{tree}, paths: [String]{""}, limits: limits}
+        render_range(self.nodes, self.html, 0, self.nodes.len(), ^state)!
+        Ok(String.from_bytes(state.out) !! panic("template output joins whole UTF-8 runs"))
+    }
+
+    /// The number of parsed nodes: text runs, tags and section closes.
+    ///
+    /// ```jet
+    /// parsed: parse_text("a{{{{b}}}}c{{{{! note }}}}") !! panic("{err}")
+    /// parsed.node_count() // => 3
+    /// ```
+    node_count: fn(self) -> Int { self.nodes.len() }
+}
+
+/// Parse an HTML template: `{{name}}` escapes and `{{{name}}}` is raw.
+///
+/// ```jet
+/// page: parse_html("<b>{{{{name}}}}</b> {{{{{{name}}}}}}") !! panic("{err}")
+/// page.render_tree(Dyn.Object([{key: "name", value: Dyn.Text("<i>")}])) !! "failed" // => <b>&lt;i&gt;</b> <i>
+/// ```
+parse_html: fn(source: String, limits: TemplateLimits{TemplateLimits{}}) -> Template TemplateError! {
+    compile(source, true, limits)!
+}
+
+/// Parse a text template: every value is written unescaped and triple braces
+/// are rejected.
+///
+/// ```jet
+/// shout: parse_text("{{{{word}}}}!") !! panic("{err}")
+/// shout.render_tree(Dyn.Object([{key: "word", value: Dyn.Text("<hi>")}])) !! "failed" // => <hi>!
+/// raw: if parse_text("{{{{{{word}}}}}}") == {
+///     .Ok(_) -> "parsed"
+///     .Err(error) -> "{error.kind}"
+/// }
+/// raw // => RawInText
+/// ```
+parse_text: fn(source: String, limits: TemplateLimits{TemplateLimits{}}) -> Template TemplateError! {
+    compile(source, false, limits)!
+}
+
+#Equatable
+priv NodeKind: enum {
+    Text,
+    Escaped,
+    Raw,
+    Section,
+    Inverted,
+    Close,
+}
+
+priv TemplateNode: struct {
+    kind: NodeKind,
+    // The tag's name as written; empty for a Text node.
+    text: String,
+    // A Text node's literal bytes, written as they are; empty for a tag.
+    bytes: [U8],
+    // The name split on `.`; empty for `.`.
+    path: [String],
+    start: Int,
+    end: Int,
+    line: Int,
+    column: Int,
+    // A section's matching Close node.
+    close: Int,
+}
+
+priv RenderState: struct {
+    out: [U8],
+    steps: Int,
+    stack: [Dyn],
+    paths: [String],
+    limits: TemplateLimits,
+}
+
+priv TemplateDoc: Grammar{
+        template_doc    : lead=text_run? tags+=tag_and_text* trail=LBRACE? EOF ;
+        text_run        : lead=PLAIN tail+=brace_text*        # PlainFirst
+                        | tail+=brace_text+                   # BraceFirst
+                        ;
+        brace_text      : LBRACE text=PLAIN ;
+        tag_and_text    : tag=tpl_tag tail=text_run? ;
+        tpl_tag         : RAW_OPEN body=raw_content? RAW_CLOSE # RawTag
+                        | TAG_OPEN body=tag_content? TAG_CLOSE # Tag
+                        ;
+        raw_content     : lead=RAW_PLAIN tail+=raw_rbrace*    # PlainFirst
+                        | tail+=raw_rbrace+                   # BraceFirst
+                        ;
+        raw_rbrace      : RBRACE2 text=RAW_PLAIN              # Two
+                        | RBRACE1 text=RAW_PLAIN              # One
+                        ;
+        tag_content     : lead=TAG_PLAIN_FIRST tail+=tag_rbrace* # PlainFirst
+                        | tail+=tag_rbrace+                      # BraceFirst
+                        ;
+        tag_rbrace      : RBRACE1 text=TAG_PLAIN ;
+        RAW_OPEN        : '\u{7B}\u{7B}\u{7B}' ;
+        RAW_CLOSE       : '\u{7D}\u{7D}\u{7D}' ;
+        TAG_OPEN        : '\u{7B}\u{7B}' ;
+        TAG_CLOSE       : '\u{7D}\u{7D}' ;
+        RBRACE2         : '\u{7D}\u{7D}' ;
+        RBRACE1         : '\u{7D}' ;
+        RAW_PLAIN       : [^\u{7D}]+ ;
+        TAG_PLAIN_FIRST : [^\u{7B}\u{7D}] [^\u{7D}]* ;
+        TAG_PLAIN       : [^\u{7D}]+ ;
+        PLAIN           : [^\u{7B}]+ ;
+        LBRACE          : '\u{7B}' ;
+}
+
+priv TagBody: Grammar{
+        tag_body     : lead=WS? inner=tag_inner EOF ;
+        tag_inner    : '!' body=COMMENT_BODY?                # Comment
+                     | '#' gap=WS? name=field_name trail=WS? # Section
+                     | '^' gap=WS? name=field_name trail=WS? # Inverted
+                     | '/' gap=WS? name=field_name trail=WS? # Close
+                     | name=escaped_name trail=WS?           # Escaped
+                     ;
+        field_name   : '.'                                   # Current
+                     | first=SEG rest+=dot_seg*              # Dotted
+                     ;
+        escaped_name : '.'                                   # Current
+                     | first=ESC_SEG rest+=dot_seg*          # Dotted
+                     ;
+        dot_seg      : '.' seg=SEG ;
+        COMMENT_BODY : [\u{0}-\u{10FFFF}]+ ;
+        ESC_SEG      : [^!#^/. \t\r\n\u{7B}\u{7D}] [^. \t\r\n\u{7B}\u{7D}]* ;
+        SEG          : [^. \t\r\n\u{7B}\u{7D}]+ ;
+        WS           : [ \t\r\n]+ ;
+}
+
+priv RawTagBody: Grammar{
+        raw_tag_body : lead=WS? name=raw_name trail=WS? EOF ;
+        raw_name     : '.'                                   # Current
+                     | first=RAW_SEG rest+=raw_dot_seg*      # Dotted
+                     ;
+        raw_dot_seg  : '.' seg=RAW_SEG ;
+        RAW_SEG      : [^. \t\r\n\u{7B}\u{7D}]+ ;
+        WS           : [ \t\r\n]+ ;
+}
+
+priv field_name_parts: fn(name: FieldName) -> {text: String, path: [String]} {
+    if name == {
+        .Current -> {text: ".", path: [String]{}}
+        .Dotted(first, rest) -> {
+            ^parts: [String]{first.copy()}
+            loop seg in rest { parts.push(seg.seg.copy()) }
+            {text: parts.join("."), path: parts}
+        }
+    }
+}
+
+priv escaped_name_parts: fn(name: EscapedName) -> {text: String, path: [String]} {
+    if name == {
+        .Current -> {text: ".", path: [String]{}}
+        .Dotted(first, rest) -> {
+            ^parts: [String]{first.copy()}
+            loop seg in rest { parts.push(seg.seg.copy()) }
+            {text: parts.join("."), path: parts}
+        }
+    }
+}
+
+priv raw_name_parts: fn(name: RawName) -> {text: String, path: [String]} {
+    if name == {
+        .Current -> {text: ".", path: [String]{}}
+        .Dotted(first, rest) -> {
+            ^parts: [String]{first.copy()}
+            loop seg in rest { parts.push(seg.seg.copy()) }
+            {text: parts.join("."), path: parts}
+        }
+    }
+}
+
+priv TemplateSink: struct {
+    raw: [U8],
+    html: Bool,
+    limits: TemplateLimits,
+    nodes: [TemplateNode],
+    open: [Int],
+    cursor: Cursor,
+    text_start: Int,
+    text_end: Int,
+    in_tag: Bool,
+    tag_triple: Bool,
+    tag_start: Int,
+    body_start: Int,
+    body_end: Int,
+    error: TemplateError?,
+
+    flush_text: fn(^self) {
+        if self.text_start >= 0 && self.text_end > self.text_start {
+            self.nodes.push(text_node(self.raw, self.text_start, self.text_end, ^self.cursor))
+        }
+        self.text_start = -1
+        self.text_end = -1
+    }
+
+    finish_tag: fn(^self, triple: Bool, tag_start: Int, tag_end: Int, body_start: Int, body_end: Int) {
+        ^first: body_start
+        loop first < body_end && is_space(self.raw[first]) { first += 1 }
+        ^last: body_end
+        loop last > first && is_space(self.raw[last - 1]) { last -= 1 }
+        if first == last {
+            self.error = Val(tag_error(self.raw, .MalformedTag, tag_start, tag_end, "the tag is empty"))
+            return
+        }
+        body_text: byte_text(self.raw, body_start, body_end)
+        ^kind: NodeKind.Escaped
+        ^name_text: ""
+        ^path: [String]{}
+        if triple {
+            parsed: RawTagBody.parse(body_text) !! {
+                self.error = Val(tag_error(self.raw, .MalformedTag, tag_start, tag_end, "`{byte_text(self.raw, first, last)}` names no field; a name is `.` or dot-separated parts without spaces or braces"))
+                return
+            }
+            info: raw_name_parts(parsed.name)
+            kind = NodeKind.Raw
+            name_text = info.text.copy()
+            path = info.path.copy()
+        } else {
+            parsed: TagBody.parse(body_text) !! {
+                self.error = Val(tag_error(self.raw, .MalformedTag, tag_start, tag_end, "`{byte_text(self.raw, first, last)}` names no field; a name is `.` or dot-separated parts without spaces or braces"))
+                return
+            }
+            if parsed.inner == {
+                .Comment(_) -> return
+                .Section(_, name, _) -> {
+                    info: field_name_parts(name)
+                    kind = NodeKind.Section
+                    name_text = info.text.copy()
+                    path = info.path.copy()
+                }
+                .Inverted(_, name, _) -> {
+                    info: field_name_parts(name)
+                    kind = NodeKind.Inverted
+                    name_text = info.text.copy()
+                    path = info.path.copy()
+                }
+                .Close(_, name, _) -> {
+                    info: field_name_parts(name)
+                    kind = NodeKind.Close
+                    name_text = info.text.copy()
+                    path = info.path.copy()
+                }
+                .Escaped(name, _) -> {
+                    info: escaped_name_parts(name)
+                    kind = NodeKind.Escaped
+                    name_text = info.text.copy()
+                    path = info.path.copy()
+                }
+            }
+        }
+        advance(self.raw, ^self.cursor, tag_start)
+        node: TemplateNode{kind: kind.copy(), text: name_text, bytes: [U8]{}, path: path, start: tag_start, end: tag_end, line: self.cursor.line, column: self.cursor.column, close: -1}
+        if {
+            kind == .Section || kind == .Inverted -> {
+                if self.open.len() >= self.limits.max_depth {
+                    self.error = Val(tag_error(self.raw, .TooDeep, tag_start, tag_end, "sections nest deeper than max_depth {self.limits.max_depth}"))
+                    return
+                }
+                self.open.push(self.nodes.len())
+            }
+            kind == .Close -> {
+                if self.open.len() == 0 {
+                    self.error = Val(tag_error(self.raw, .Unbalanced, tag_start, tag_end, "`{{{{/{node.text}}}}}` closes no open section"))
+                    return
+                }
+                opener: self.open[self.open.len() - 1]
+                if self.nodes[opener].text != node.text {
+                    self.error = Val(tag_error(self.raw, .Unbalanced, tag_start, tag_end, "`{{{{/{node.text}}}}}` closes the section `{self.nodes[opener].text}` opened at {self.nodes[opener].line}:{self.nodes[opener].column}"))
+                    return
+                }
+                _: self.open.pop()
+                self.nodes[opener].close = self.nodes.len()
+            }
+            else -> {}
+        }
+        self.nodes.push(node)
+    }
+
+    impl GrammarSink {
+        open: fn(^self, _rule: Int) {}
+
+        close: fn(^self, _rule: Int) {}
+
+        token: fn(^self, kind: Int, start: Int, end: Int) {
+            if self.error != None { return }
+            tok: TemplateDocToken.from_int(kind) !! return
+            if tok == {
+                .Plain | .Lbrace -> {
+                    if self.text_start < 0 { self.text_start = start }
+                    self.text_end = end
+                }
+                .RawOpen -> {
+                    self.flush_text()
+                    if !self.html {
+                        self.error = Val(tag_error(self.raw, .RawInText, start, start + 3, "triple braces are raw HTML output; a text template writes every value as it is"))
+                        return
+                    }
+                    self.in_tag = true
+                    self.tag_triple = true
+                    self.tag_start = start
+                    self.body_start = end
+                    self.body_end = end
+                }
+                .TagOpen -> {
+                    self.flush_text()
+                    self.in_tag = true
+                    self.tag_triple = false
+                    self.tag_start = start
+                    self.body_start = end
+                    self.body_end = end
+                }
+                .RawPlain | .TagPlainFirst | .TagPlain | .Rbrace2 | .Rbrace1 -> {
+                    self.body_end = end
+                }
+                .RawClose | .TagClose -> {
+                    self.in_tag = false
+                    self.finish_tag(self.tag_triple, self.tag_start, end, self.body_start, self.body_end)
+                }
+                .Eof -> self.flush_text()
+            }
+        }
+    }
+}
+
+priv compile: fn(source: String, html: Bool, limits: TemplateLimits) -> Template TemplateError! {
+    raw: source.bytes()
+    if raw.len() > limits.max_template_bytes {
+        return Err(whole_error(.TemplateTooLarge, "the template is {raw.len()} bytes, above max_template_bytes {limits.max_template_bytes}"))
+    }
+    ^sink: TemplateSink{
+        raw: raw.copy(),
+        html: html,
+        limits: limits,
+        nodes: [TemplateNode]{},
+        open: [Int]{},
+        cursor: Cursor{at: 0, line: 1, column: 1},
+        text_start: -1,
+        text_end: -1,
+        in_tag: false,
+        tag_triple: false,
+        tag_start: 0,
+        body_start: 0,
+        body_end: 0,
+        error: None,
+    }
+    if TemplateDoc.parse_into(source, ^sink) == {
+        .Ok(_) -> {
+            if sink.error == .Val(err) { return Err(err) }
+        }
+        .Err(_) -> {
+            if sink.error == .Val(err) { return Err(err) }
+            closer: if sink.tag_triple { "}}}}}}" } else { "}}}}" }
+            return Err(tag_error(raw, .MalformedTag, sink.tag_start, raw.len(), "the tag is never closed with `{closer}`"))
+        }
+    }
+    if sink.open.len() > 0 {
+        opener: sink.nodes[sink.open[sink.open.len() - 1]]
+        return Err(TemplateError{kind: .Unbalanced, start: opener.start, end: opener.end, line: opener.line, column: opener.column, path: "", reason: "the section `{opener.text}` is never closed"})
+    }
+    Ok(Template{html: html, nodes: sink.nodes.copy()})
+}
+
+priv is_space: fn(b: U8) -> Bool { b == (U8{32}) || b == (U8{9}) || b == (U8{10}) || b == (U8{13}) }
+
+priv text_node: fn(raw: [U8], start: Int, end: Int, cursor: ^Cursor) -> TemplateNode {
+    advance(raw, ^cursor, start)
+    TemplateNode{kind: .Text, text: "", bytes: raw[start..<end].copy(), path: [String]{}, start: start, end: end, line: cursor.line, column: cursor.column, close: -1}
+}
+
+// A slice that starts and ends at ASCII bytes or the ends, so whole UTF-8.
+priv byte_text: fn(raw: [U8], start: Int, end: Int) -> String {
+    String.from_bytes(raw[start..<end].copy()) !! panic("a template slice ends at ASCII bytes")
+}
+
+// A 1-based line and scalar column, moved forward only, so the parse reads
+// each source byte once to place every node.
+priv Cursor: struct {
+    at: Int,
+    line: Int,
+    column: Int,
+}
+
+priv advance: fn(raw: [U8], cursor: ^Cursor, offset: Int) {
+    loop cursor.at < offset {
+        b: raw[cursor.at]
+        if {
+            b == (U8{10}) -> {
+                cursor.line += 1
+                cursor.column = 1
+            }
+            (b & U8{192}) != (U8{128}) -> { cursor.column += 1 }
+            else -> {}
+        }
+        cursor.at += 1
+    }
+}
+
+priv line_column: fn(raw: [U8], offset: Int) -> {line: Int, column: Int} {
+    ^cursor: Cursor{at: 0, line: 1, column: 1}
+    advance(raw, ^cursor, offset)
+    {line: cursor.line, column: cursor.column}
+}
+
+priv tag_error: fn(raw: [U8], kind: TemplateErrorKind, start: Int, end: Int, reason: String) -> TemplateError {
+    position: line_column(raw, start)
+    TemplateError{kind: kind, start: start, end: end, line: position.line, column: position.column, path: "", reason: reason.copy()}
+}
+
+priv whole_error: fn(kind: TemplateErrorKind, reason: String) -> TemplateError {
+    TemplateError{kind: kind, start: 0, end: 0, line: 1, column: 1, path: "", reason: reason.copy()}
+}
+
+priv node_error: fn(node: TemplateNode, kind: TemplateErrorKind, path: String, reason: String) -> TemplateError {
+    TemplateError{kind: kind, start: node.start, end: node.end, line: node.line, column: node.column, path: path.copy(), reason: reason.copy()}
+}
+
+priv render_range: fn(nodes: [TemplateNode], html: Bool, from: Int, to: Int, state: ^RenderState) TemplateError! {
+    ^i: from
+    loop i < to {
+        node: nodes[i]
+        if !take_step(^state) { return Err(steps_error(state, node)) }
+        if node.kind == {
+            .Text -> {
+                if !emit(^state, node.bytes, false) { return Err(output_error(state, node)) }
+            }
+            .Escaped | .Raw -> {
+                value: lookup(state, node)!
+                bytes: scalar_bytes(state, value, node)!
+                if !emit(^state, bytes, html && node.kind == .Escaped) { return Err(output_error(state, node)) }
+            }
+            .Section | .Inverted -> {
+                // A section tests presence: an absent name (an Option the
+                // encoding left out) is false, not an error.
+                value: lookup(state, node) !! if err.kind == .MissingField { Dyn.Null } else { return Err(err) }
+                if {
+                    node.kind == .Inverted -> {
+                        if !truthy(value) { render_range(nodes, html, i + 1, node.close, ^state)! }
+                    }
+                    value == .Array(items) -> {
+                        base: data_path(state, node)
+                        loop index in 0..<items.len() {
+                            if !take_step(^state) { return Err(steps_error(state, node)) }
+                            enter(^state, node, items[index].copy(), "{base}[{index}]")!
+                            render_range(nodes, html, i + 1, node.close, ^state)!
+                            leave(^state)
+                        }
+                    }
+                    truthy(value) -> {
+                        path: data_path(state, node)
+                        enter(^state, node, value, path)!
+                        render_range(nodes, html, i + 1, node.close, ^state)!
+                        leave(^state)
+                    }
+                    else -> {}
+                }
+                i = node.close
+            }
+            .Close -> {}
+        }
+        i += 1
+    }
+}
+
+// Count one step; false, counting nothing, when that would pass max_steps.
+priv take_step: fn(state: ^RenderState) -> Bool {
+    if state.steps >= state.limits.max_steps { return false }
+    state.steps += 1
+    true
+}
+
+priv steps_error: fn(state: RenderState, node: TemplateNode) -> TemplateError {
+    node_error(node, .TooManySteps, state.paths[state.paths.len() - 1], "rendering takes more than max_steps {state.limits.max_steps} steps")
+}
+
+priv enter: fn(state: ^RenderState, node: TemplateNode, value: ^^Dyn, path: ^^String) TemplateError! {
+    if state.stack.len() > state.limits.max_depth {
+        return Err(node_error(node, .TooDeep, path, "sections nest deeper than max_depth {state.limits.max_depth}"))
+    }
+    state.stack.push(value)
+    state.paths.push(path)
+}
+
+priv leave: fn(state: ^RenderState) {
+    _: state.stack.pop()
+    _: state.paths.pop()
+}
+
+// Append `bytes`, HTML-escaped when `escape`; false, appending nothing, when
+// that would pass max_output_bytes.
+priv emit: fn(state: ^RenderState, bytes: [U8], escape: Bool) -> Bool {
+    ^added: bytes.len()
+    if escape {
+        loop b in bytes { added += escaped_extra(b) }
+    }
+    if state.out.len() + added > state.limits.max_output_bytes { return false }
+    if !escape {
+        loop b in bytes { state.out.push(b) }
+        return true
+    }
+    loop b in bytes {
+        if {
+            b == (U8{38}) -> state.out.extend("&amp;".bytes())
+            b == (U8{60}) -> state.out.extend("&lt;".bytes())
+            b == (U8{62}) -> state.out.extend("&gt;".bytes())
+            b == (U8{34}) -> state.out.extend("&quot;".bytes())
+            b == (U8{39}) -> state.out.extend("&#x27;".bytes())
+            else -> state.out.push(b)
+        }
+    }
+    true
+}
+
+priv output_error: fn(state: RenderState, node: TemplateNode) -> TemplateError {
+    node_error(node, .OutputTooLarge, state.paths[state.paths.len() - 1], "the output would pass max_output_bytes {state.limits.max_output_bytes}")
+}
+
+// The bytes HTML escaping adds for `b`: `&amp;` `&lt;` `&gt;` `&quot;` `&#x27;`.
+priv escaped_extra: fn(b: U8) -> Int {
+    if {
+        b == (U8{38}) -> 4
+        b == (U8{60}) || b == (U8{62}) -> 3
+        b == (U8{34}) || b == (U8{39}) -> 5
+        else -> 0
+    }
+}
+
+// The data path a node's name reaches: from the innermost item that has its
+// first part, or from the innermost item when none has it.
+priv data_path: fn(state: RenderState, node: TemplateNode) -> String {
+    top: state.stack.len() - 1
+    if node.path.len() == 0 { return state.paths[top].copy() }
+    frame: owner_frame(state, node)
+    base: state.paths[if frame < 0 { top } else { frame }]
+    if base == "" { node.text.copy() } else { "{base}.{node.text}" }
+}
+
+// The innermost frame whose item has the name's first part; -1 for none.
+priv owner_frame: fn(state: RenderState, node: TemplateNode) -> Int {
+    ^frame: state.stack.len() - 1
+    loop frame >= 0 {
+        if state.stack[frame] == .Object(entries) {
+            loop entry in entries {
+                if entry.key == node.path[0] { return frame }
+            }
+        }
+        frame -= 1
+    }
+    -1
+}
+
+priv lookup: fn(state: RenderState, node: TemplateNode) -> Dyn TemplateError! {
+    top: state.stack.len() - 1
+    if node.path.len() == 0 { return Ok(state.stack[top].copy()) }
+    ^frame: top
+    loop frame >= 0 {
+        if field(state.stack[frame], node.path[0]) == .Val(found) {
+            ^current: found
+            loop k in 1..<node.path.len() {
+                current = field(current, node.path[k]) ?? return Err(node_error(node, .MissingField, data_path(state, node), "`{node.text}` has no field `{node.path[k]}`"))
+            }
+            return Ok(current)
+        }
+        frame -= 1
+    }
+    Err(node_error(node, .MissingField, data_path(state, node), "`{node.path[0]}` is a field of no enclosing item"))
+}
+
+// The first entry named `key` of an Object; None for any other value.
+priv field: fn(value: Dyn, key: String) -> Dyn? {
+    if value == .Object(entries) {
+        loop entry in entries {
+            if entry.key == key { return Val(entry.value.copy()) }
+        }
+    }
+    None
+}
+
+priv truthy: fn(value: Dyn) -> Bool {
+    if value == {
+        .Null -> false
+        .Bool(v) -> v
+        .Array(items) -> items.len() > 0
+        .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> true
+    }
+}
+
+// The bytes an interpolation writes; the data path is spelled only on error.
+priv scalar_bytes: fn(state: RenderState, value: Dyn, node: TemplateNode) -> [U8] TemplateError! {
+    if value == {
+        .Null -> Ok([U8]{})
+        .Bool(v) -> Ok(if v { "true".bytes() } else { "false".bytes() })
+        .Int(n) -> Ok("{n}".bytes())
+        .Float(n) -> Ok("{n}".bytes())
+        .Number(text) -> Ok(text.bytes())
+        .Text(s) -> Ok(s.bytes())
+        .DateTime(_) -> Ok((value.to_text() ?? "").bytes())
+        .Bytes(_) -> Err(node_error(node, .NotScalar, data_path(state, node), "`{node.text}` is bytes, which have no text form; encode them as text first"))
+        .Array(_) -> Err(node_error(node, .NotScalar, data_path(state, node), "`{node.text}` is a list; use a section `{{{{#{node.text}}}}}` to render each item"))
+        .Object(_) -> Err(node_error(node, .NotScalar, data_path(state, node), "`{node.text}` is a map; name one of its fields, as `{node.text}.field`"))
+    }
+}
+
+#Test("template interpolation escapes HTML and writes raw and text values as they are") {
+    data: TestScalars{name: "<Ann & 'Bo' \"C\">", count: 3, ratio: 0.5, big: 1e20, on: true, off: false, none: None}
+    // `#Rename` names the field a tag uses.
+    page: parse_html("Hi {{{{display_name}}}}! raw={{{{{{display_name}}}}}}") !! panic("{err}")
+    assert_eq(page.render(data) !! panic("{err}"), "Hi &lt;Ann &amp; &#x27;Bo&#x27; &quot;C&quot;&gt;! raw=<Ann & 'Bo' \"C\">")
+    plain: parse_text("{{{{display_name}}}} {{{{count}}}} {{{{ratio}}}} {{{{big}}}} {{{{on}}}} {{{{off}}}} [{{{{#none}}}}{{{{none}}}}{{{{/none}}}}]{{{{! a comment }}}}.") !! panic("{err}")
+    assert_eq(plain.render(data) !! panic("{err}"), "<Ann & 'Bo' \"C\"> 3 0.5 1e20 true false [].")
+    // One parsed template renders any number of times with the same result.
+    assert_eq(plain.render(data) !! panic("{err}"), plain.render(data) !! panic("{err}"))
+}
+
+#Test("template sections walk lists, enter maps, and test emptiness") {
+    data: TestShop{shop: "Jet", items: [TestLine]{{name: "pen", qty: 2}, {name: "ink", qty: 0}}, owner: TestOwner{name: "Ann", city: TestCity{name: "Oslo"}}, empty: [Int]{}, tags: ["a", "b"]}
+    list: parse_text("{{{{#items}}}}[{{{{name}}}}x{{{{qty}}}} at {{{{shop}}}}]{{{{/items}}}}") !! panic("{err}")
+    assert_eq(list.render(data) !! panic("{err}"), "[penx2 at Jet][inkx0 at Jet]")
+    nested: parse_text("{{{{#owner}}}}{{{{name}}}} of {{{{city.name}}}}{{{{/owner}}}}; {{{{owner.city.name}}}}") !! panic("{err}")
+    assert_eq(nested.render(data) !! panic("{err}"), "Ann of Oslo; Oslo")
+    items: parse_text("{{{{#tags}}}}<{{{{.}}}}>{{{{/tags}}}}{{{{^empty}}}}none{{{{/empty}}}}{{{{#empty}}}}never{{{{/empty}}}}") !! panic("{err}")
+    assert_eq(items.render(data) !! panic("{err}"), "<a><b>none")
+    flags: parse_text("{{{{#on}}}}yes{{{{/on}}}}{{{{^off}}}}no{{{{/off}}}}{{{{^none}}}}null{{{{/none}}}}{{{{^on}}}}hidden{{{{/on}}}}") !! panic("{err}")
+    assert_eq(flags.render(TestFlags{on: true, off: false, none: None}) !! panic("{err}"), "yesnonull")
+    some: parse_text("{{{{#none}}}}n={{{{none}}}}{{{{/none}}}}") !! panic("{err}")
+    assert_eq(some.render(TestFlags{on: true, off: false, none: Val(7)}) !! panic("{err}"), "n=7")
+    assert_eq(some.render(TestFlags{on: true, off: false, none: None}) !! panic("{err}"), "")
+}
+
+#Test("template errors carry kind, span, position and data path") {
+    kind_of: fn(parsed: Template TemplateError!) -> String {
+        if parsed == {
+            .Ok(_) -> "parsed"
+            .Err(error) -> "{error.kind} {error.start}..{error.end}"
+        }
+    }
+    // An encoded tree may lack a field a tag names.
+    pen: Dyn.Object([{key: "name", value: Dyn.Text("pen")}, {key: "qty", value: Dyn.Int(2)}])
+    ink: Dyn.Object([{key: "name", value: Dyn.Text("ink")}])
+    data: Dyn.Object([{key: "items", value: Dyn.Array([pen, ink])}])
+    list: parse_text("Items:\n  {{{{#items}}}}{{{{name}}}}={{{{qty}}}} {{{{/items}}}}") !! panic("{err}")
+    if list.render(data) == {
+        .Ok(text) -> panic("rendered {text}")
+        .Err(error) -> {
+            assert_eq(error.kind, TemplateErrorKind.MissingField)
+            assert_eq(error.path, "items[1].qty")
+            assert_eq(error.line, 2)
+            assert_eq(error.column, 22)
+            assert_eq(error.start, 28)
+            assert_eq(error.end, 35)
+            assert_eq("{error}", "template 2:22: `qty` is a field of no enclosing item at `items[1].qty`")
+        }
+    }
+    assert_eq(kind_of(parse_text("{{{{{{raw}}}}}}")), "RawInText 0..3")
+    assert_eq(kind_of(parse_text("a {{{{name")), "MalformedTag 2..8")
+    assert_eq(kind_of(parse_text("{{{{  }}}}")), "MalformedTag 0..6")
+    assert_eq(kind_of(parse_text("{{{{a b}}}}")), "MalformedTag 0..7")
+    assert_eq(kind_of(parse_text("{{{{a..b}}}}")), "MalformedTag 0..8")
+    assert_eq(kind_of(parse_text("{{{{#a}}}}x")), "Unbalanced 0..6")
+    assert_eq(kind_of(parse_text("{{{{#a}}}}{{{{/b}}}}")), "Unbalanced 6..12")
+    assert_eq(kind_of(parse_text("{{{{/a}}}}")), "Unbalanced 0..6")
+    shown: parse_text("{{{{items}}}}") !! panic("{err}")
+    if shown.render(data) == {
+        .Ok(text) -> panic("rendered {text}")
+        .Err(error) -> assert_eq("{error.kind} {error.path}", "NotScalar items")
+    }
+    // A name found in an enclosing item reports that item's path.
+    outer: parse_text("{{{{#items}}}}{{{{#name}}}}{{{{items}}}}{{{{/name}}}}{{{{/items}}}}") !! panic("{err}")
+    if outer.render(data) == {
+        .Ok(text) -> panic("rendered {text}")
+        .Err(error) -> assert_eq("{error.kind} {error.path}", "NotScalar items")
+    }
+}
+
+#Test("template limits refuse growth before it happens and return no partial output") {
+    kind_of: fn(parsed: Template TemplateError!) -> String {
+        if parsed == {
+            .Ok(_) -> "parsed"
+            .Err(error) -> "{error.kind} {error.start}..{error.end}"
+        }
+    }
+    assert_eq(kind_of(parse_text("abcd", TemplateLimits{max_template_bytes: 3})), "TemplateTooLarge 0..0")
+    assert_eq(kind_of(parse_text("{{{{#a}}}}{{{{#b}}}}{{{{/b}}}}{{{{/a}}}}", TemplateLimits{max_depth: 1})), "TooDeep 6..12")
+    shout: parse_html("<{{{{word}}}}>") !! panic("{err}")
+    assert_eq(shout.render(TestWord{word: "&&"}, TemplateLimits{max_output_bytes: 12}) !! panic("{err}"), "<&amp;&amp;>")
+    if shout.render(TestWord{word: "&&"}, TemplateLimits{max_output_bytes: 10}) == {
+        .Ok(text) -> panic("rendered {text}")
+        .Err(error) -> assert_eq("{error.kind} {error.start}..{error.end}", "OutputTooLarge 1..9")
+    }
+    // A text run that would pass the limit carries its own line and column.
+    tail: parse_text("ab\ncd{{{{word}}}}efgh") !! panic("{err}")
+    if tail.render(TestWord{word: "&&"}, TemplateLimits{max_output_bytes: 8}) == {
+        .Ok(text) -> panic("rendered {text}")
+        .Err(error) -> assert_eq("{error.kind} {error.line}:{error.column} {error.start}..{error.end}", "OutputTooLarge 2:11 13..17")
+    }
+    each: parse_text("{{{{#xs}}}}.{{{{/xs}}}}") !! panic("{err}")
+    // One step for the section, one per item and one per body node.
+    assert_eq(each.render(TestXs{xs: [1, 2, 3]}, TemplateLimits{max_steps: 7}) !! panic("{err}"), "...")
+    if each.render(TestXs{xs: [1, 2, 3]}, TemplateLimits{max_steps: 6}) == {
+        .Ok(text) -> panic("rendered {text}")
+        .Err(error) -> assert_eq("{error.kind} {error.path}", "TooManySteps xs[2]")
+    }
+    deep: parse_text("{{{{#a}}}}{{{{#b}}}}x{{{{/b}}}}{{{{/a}}}}") !! panic("{err}")
+    if deep.render(Dyn.Object([{key: "a", value: Dyn.Object([{key: "b", value: Dyn.Bool(true)}])}]), TemplateLimits{max_depth: 1}) == {
+        .Ok(text) -> panic("rendered {text}")
+        .Err(error) -> assert_eq("{error.kind} {error.path}", "TooDeep a.b")
+    }
+}
+
+#Test("template grammar handles lone braces, extra closing braces, raw tags, and dotted-space errors") {
+    kind_of: fn(parsed: Template TemplateError!) -> String {
+        if parsed == {
+            .Ok(_) -> "parsed"
+            .Err(error) -> "{error.kind} {error.start}..{error.end}"
+        }
+    }
+    data: Dyn.Object([{key: "a", value: Dyn.Text("<b>")}, {key: "!raw", value: Dyn.Text("<r>")}])
+    // Lone `{` in text and at EOF stay literal text.
+    lone: parse_text("x {{ y }} {{{{a}}}} z {{") !! panic("{err}")
+    assert_eq(lone.render_tree(data) !! panic("{err}"), "x {{ y }} <b> z {{")
+    // Extra `}` after `}}` or `}}}` stays literal text.
+    extra2: parse_text("{{{{a}}}}}}") !! panic("{err}")
+    assert_eq(extra2.render_tree(data) !! panic("{err}"), "<b>}}")
+    extra3: parse_html("{{{{{{a}}}}}}}}") !! panic("{err}")
+    assert_eq(extra3.render_tree(data) !! panic("{err}"), "<b>}}")
+    // Raw tags treat `!` as part of the field name, not a comment; double-brace comments skip multiline text.
+    raw_bang: parse_html("{{{{{{ !raw }}}}}}{{{{! line1\nline2 }}}}") !! panic("{err}")
+    assert_eq(raw_bang.render_tree(data) !! panic("{err}"), "<r>")
+    // Malformed / unclosed brace edge cases.
+    assert_eq(kind_of(parse_html("{{{{{{a}}}}")), "MalformedTag 0..6")
+    assert_eq(kind_of(parse_html("{{{{{{{{a}}}}}}}}")), "MalformedTag 0..8")
+    assert_eq(kind_of(parse_text("{{{{a}}b}}}}")), "MalformedTag 0..7")
+    assert_eq(kind_of(parse_text("{{{{ a . b }}}}")), "MalformedTag 0..11")
+    assert_eq(kind_of(parse_text("{{{{}}}}}}")), "MalformedTag 0..4")
+    assert_eq(kind_of(parse_html("{{{{{{}}}}}}")), "MalformedTag 0..6")
+}
+
+// Encoded test data for the #Tests above.
+priv TestScalars: struct {
+    #Rename("display_name") name: String,
+    count: Int,
+    ratio: Float,
+    big: Float,
+    on: Bool,
+    off: Bool,
+    none: Int?,
+}
+
+priv TestLine: struct {
+    name: String,
+    qty: Int,
+}
+
+priv TestCity: struct {
+    name: String,
+}
+
+priv TestOwner: struct {
+    name: String,
+    city: TestCity,
+}
+
+priv TestShop: struct {
+    shop: String,
+    items: [TestLine],
+    owner: TestOwner,
+    empty: [Int],
+    tags: [String],
+}
+
+priv TestFlags: struct {
+    on: Bool,
+    off: Bool,
+    none: Int?,
+}
+
+priv TestWord: struct {
+    word: String,
+}
+
+priv TestXs: struct {
+    xs: [Int],
+}

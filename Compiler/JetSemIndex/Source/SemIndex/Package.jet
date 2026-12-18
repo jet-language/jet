@@ -4,49 +4,48 @@
 // from, and a package or lock it cannot trust is a diagnostic, never a
 // silently partial index.
 use {
-    jet_foundation.[Diagnostic]
-    jet_pkg_model.[
-        AuthorityResolver,
-        ManifestError,
-        OverlayPolicy,
-        WorkspaceDeclarationCache,
-        WorkspacePlan,
-        pkg_lock_e1202_workspace,
-        pkg_lock_looks_like_workspace_lock,
-        pkg_package_facts_for_entry,
-        pkg_path_parent,
-        pkg_workspace_lock_load_checked_file,
-    ]
-    jetpack_foundation.[UNIFIED_LOCK_FILE]
+    foundation: jet_foundation.common
+    shared5: jet_pkg_model.shared5
+    syntax_registry: jetpack_foundation.syntax_registry
+}
+use {
+    entry_carrier: jet_pkg_model.entry_carrier
+    overlay_policy: jet_pkg_model.overlay_policy
+    parse: jet_pkg_model.parse
+    shared4: jet_pkg_model.shared4
+    types
+    verify: jet_pkg_model.verify
+    workspace_lock_read: jet_pkg_model.workspace_lock_read
+    workspace_plan: jet_pkg_model.workspace_plan
 }
 
 // The overlay policy of the nearest workspace around `entry`. The walk stops
 // at the first workspace source, even when its lock is missing, is not a
 // workspace lock or holds an empty policy; None when no workspace is found.
-semindex_workspace_overlay_policy_for_entry: fn(cache: ^WorkspaceDeclarationCache, entry: String) -[FS, Env]> OverlayPolicy? ManifestError! {
+workspace_overlay_policy_for_entry: fn(cache: ^shared5.WorkspaceDeclarationCache, entry: String) -[FS, Env]> overlay_policy.OverlayPolicy? shared4.Error2! {
     if entry == "" || entry == "/" { return Ok(None) }
-    first: AuthorityResolver.open(pkg_path_parent(entry)) !! return Err(ManifestError{diagnostic: err.diagnostic()})
-    ^dir: first.root
+    first: shared5.AuthorityResolver.open(shared5.pkg_path_parent(entry)) !! return Err(shared4.Error2{diagnostic: err.diagnostic()})
+    ^dir: first.root.copy()
     loop {
-        resolver: AuthorityResolver.open(dir) !! return Err(ManifestError{diagnostic: err.diagnostic()})
+        resolver: shared5.AuthorityResolver.open(dir) !! return Err(shared4.Error2{diagnostic: err.diagnostic()})
         found: if resolver.resolve_workspace_source(^cache) == {
             .Ok(source) -> source != None
             .Err(error) -> {
-                return Err(ManifestError{diagnostic: error.workspace_diagnostic()})
+                return Err(shared4.Error2{diagnostic: error.workspace_diagnostic()})
             }
         }
         if found {
-            if semindex_workspace_lock_at(^cache, resolver) == {
+            if workspace_lock_at(^cache, resolver) == {
                 .Ok(plan) -> {
                     loaded: plan ?? return Ok(None)
                     if loaded.overlay_policy.is_empty() { return Ok(None) }
-                    return Ok(Val(loaded.overlay_policy))
+                    return Ok(Val(loaded.overlay_policy.copy()))
                 }
                 .Err(error) -> return Err(error)
             }
         }
         if dir == "/" || dir == "" { return Ok(None) }
-        parent: pkg_path_parent(dir)
+        parent: shared5.pkg_path_parent(dir)
         if parent == dir { return Ok(None) }
         dir = parent
     }
@@ -56,20 +55,20 @@ semindex_workspace_overlay_policy_for_entry: fn(cache: ^WorkspaceDeclarationCach
 // lock, or the lock is a package lock; a workspace lock that is malformed or
 // no longer matches its sources is Jet.StaleLockFile, and never sends the
 // walk outward.
-semindex_workspace_lock_at: fn(cache: ^WorkspaceDeclarationCache, resolver: AuthorityResolver) -[FS, Env]> WorkspacePlan? ManifestError! {
-    lock_file: if resolver.checked_file(UNIFIED_LOCK_FILE) == {
+workspace_lock_at: fn(cache: ^shared5.WorkspaceDeclarationCache, resolver: shared5.AuthorityResolver) -[FS, Env]> workspace_plan.WorkspacePlan? shared4.Error2! {
+    lock_file: if resolver.checked_file(syntax_registry.UNIFIED_LOCK_FILE) == {
         .Ok(file) -> file
         .Err(error) -> {
             if error.is_missing() { return Ok(None) }
-            return Err(ManifestError{diagnostic: error.diagnostic()})
+            return Err(shared4.Error2{diagnostic: error.diagnostic()})
         }
     }
-    raw: lock_file.text() !! return Err(ManifestError{diagnostic: err.diagnostic()})
-    if !pkg_lock_looks_like_workspace_lock(raw) { return Ok(None) }
+    raw: lock_file.text() !! return Err(shared4.Error2{diagnostic: err.diagnostic()})
+    if !parse.pkg_lock_looks_like_workspace_lock(raw) { return Ok(None) }
     lock_path: lock_file.path
-    if pkg_workspace_lock_load_checked_file(^cache, resolver, lock_file) == {
+    if workspace_lock_read.pkg_workspace_lock_load_checked_file(^cache, resolver, lock_file) == {
         .Val(plan) -> Ok(Val(plan))
-        .None -> Err(ManifestError{diagnostic: pkg_lock_e1202_workspace(lock_path)})
+        .None -> Err(shared4.Error2{diagnostic: verify.pkg_lock_e1202_workspace(lock_path)})
     }
 }
 
@@ -79,18 +78,18 @@ semindex_workspace_lock_at: fn(cache: ^WorkspaceDeclarationCache, resolver: Auth
 // The package comes first, and a package the model cannot compose is the
 // model's own diagnostic; a workspace failure is reported rather than
 // leaving the index half attached.
-semindex_attach_package_facts: fn(index: ^SemIndex, entry: String) -[FS, Env]> Diagnostic? {
-    ^cache: WorkspaceDeclarationCache.new()
-    facts: if pkg_package_facts_for_entry(^cache, entry) == {
+attach_package_facts: fn(index: ^types.SemIndex, entry: String) -[FS, Env]> foundation.Diagnostic? {
+    ^cache: shared5.WorkspaceDeclarationCache.new()
+    facts: if entry_carrier.pkg_package_facts_for_entry(^cache, entry) == {
         .Ok(found) -> found
         .Err(error) -> {
-            return Val(error.diagnostic)
+            return Val(error.diagnostic.copy())
         }
     }
-    policy: if semindex_workspace_overlay_policy_for_entry(^cache, entry) == {
+    policy: if workspace_overlay_policy_for_entry(^cache, entry) == {
         .Ok(found) -> found
         .Err(error) -> {
-            return Val(error.diagnostic)
+            return Val(error.diagnostic.copy())
         }
     }
     index.package_facts = facts

@@ -1,9 +1,11 @@
 // A finished child's receipt says what it used, read from the kernel when the
 // child is reaped. `peak_memory_bytes` is the peak resident memory of the
 // largest single process (the child, or one descendant it waited for), never
-// the sum of the tree. `user_cpu_ns` and `system_cpu_ns` are the CPU time of
-// the child and every descendant it waited for. A pipeline receipt reports
-// the largest step's peak and the steps' summed CPU time.
+// the sum of the tree. A child starts inside this program's memory, so a
+// peak no larger than this program's own could be this program's: the
+// receipt then leaves the peak out. `user_cpu_ns` and `system_cpu_ns` are the
+// CPU time of the child and every descendant it waited for. A pipeline
+// receipt reports the largest step's peak and the steps' summed CPU time.
 package: {
     name: "process_usage"
     authority: { allow: [Env, Exec, Exec.Args, IO] }
@@ -21,21 +23,29 @@ spin: fn(rounds: Int) -> Int {
     total
 }
 
+// Whether a receipt's peak, when it has one, is past `own`, this program's
+// peak before the child started.
+attributed: fn(receipt: process.ProcessReceipt, own: Int) -> Bool {
+    if receipt.peak_memory_bytes == .Val(peak) { return peak > own }
+    true
+}
+
 run: fn() IOError! {
     exe: os.executable()
     if (process.args().get(0) ?? "") == "spin" {
         print("spun: {spin(300000) >= 0}")
         process.exit(0)
     }
+    own: os.usage()!.peak_memory
     receipt: process.run_spec(process.cmd([exe.copy(), "spin"]).stdout(.Capture))!
     print("child: {receipt.output.trim()}")
-    print("peak memory recorded: {(receipt.peak_memory_bytes ?? -1) > 0}")
+    print("peak memory, if recorded, the child's own: {attributed(receipt, own)}")
     user: receipt.user_cpu_ns ?? -1
     system: receipt.system_cpu_ns ?? -1
     print("CPU time recorded: {user >= 0 && system >= 0 && user + system > 0}")
 
     piped: process.pipeline([process.cmd([exe.copy(), "spin"]), process.cmd([exe, "spin"])])!
     print("pipeline: {piped.output.trim()}")
-    print("pipeline peak memory recorded: {(piped.peak_memory_bytes ?? -1) > 0}")
+    print("pipeline peak memory, if recorded, a step's own: {attributed(piped, own)}")
     print("pipeline CPU time recorded: {(piped.user_cpu_ns ?? -1) + (piped.system_cpu_ns ?? -1) > 0}")
 }

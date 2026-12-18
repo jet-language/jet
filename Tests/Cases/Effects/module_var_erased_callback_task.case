@@ -1,0 +1,58 @@
+# Claim: a task that may outlive its starter is refused when it calls a
+# function value whose code may touch a module variable, even when the value
+# is erased: returned from another function inside a struct, or stored and
+# called in the task itself. The check can't see which function the value
+# holds, so it fails closed, the same way it refuses a task that reaches the
+# variable through a named function. A function type whose row leaves out
+# `State` keeps the value from module state, so that task runs.
+# The refused programs never build, so nothing prints on any tier.
+fixture: ModuleVarErasedCallbackTask.fixture
+env: NO_COLOR=1
+step direct: jet check direct.jet
+exit: 1
+stderr: ~ "Jet.ValueNotSendable" # the task reaches `score` through a named function
+stderr: ~ "This task reaches changeable module state `score`" # the refusal names the variable
+step direct_o0: jet run -O0 direct.jet
+exit: 1
+stdout: = ""
+stderr: ~ "This task reaches changeable module state `score`" # the run stops at the same check
+step direct_o1: jet run -O1 direct.jet
+exit: 1
+stdout: = ""
+stderr: ~ "This task reaches changeable module state `score`" # the run stops at the same check
+step direct_o2: jet run -O2 direct.jet
+exit: 1
+stdout: = ""
+stderr: ~ "This task reaches changeable module state `score`" # the run stops at the same check
+step returned: jet check returned.jet
+exit: 1
+stderr: ~ "Jet.ValueNotSendable" # the value `make` returns is erased, so the check fails closed
+stderr: ~ "This task calls `Worker.work`, whose code may reach changeable module state" # named by the field that holds it
+step returned_o0: jet run -O0 returned.jet
+exit: 1
+stdout: = ""
+stderr: ~ "This task calls `Worker.work`, whose code may reach changeable module state" # the run stops at the same check
+step returned_o1: jet run -O1 returned.jet
+exit: 1
+stdout: = ""
+stderr: ~ "This task calls `Worker.work`, whose code may reach changeable module state" # the run stops at the same check
+step returned_o2: jet run -O2 returned.jet
+exit: 1
+stdout: = ""
+stderr: ~ "This task calls `Worker.work`, whose code may reach changeable module state" # the run stops at the same check
+step stored: jet check stored.jet
+exit: 1
+stderr: ~ "This task calls `Worker.work`, whose code may reach changeable module state" # called in the task itself
+step listed: jet check listed.jet
+exit: 1
+stderr: ~ "This task calls `Worker.work`, whose code may reach changeable module state" # the value reaches the task inside a list
+step bound: jet check bound.jet
+exit: 1
+stderr: ~ "Jet.CallbackEffectBoundExceeded" # a `-[]>` row still refuses a function that touches module state
+stderr: ~ "State.Replace" # the refusal names the state effect the row leaves out
+step pure: jet run pure.jet
+exit: 0
+stdout: = "2 1\n"
+step main_task: jet run main_task.jet
+exit: 0
+stdout: = "1\n2\n2\n" # the main task owns `score`: direct, parameter and returned calls all run

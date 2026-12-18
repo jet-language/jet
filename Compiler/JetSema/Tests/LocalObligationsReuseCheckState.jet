@@ -1,0 +1,118 @@
+// Checked local obligations ride on the check result itself
+// (`FnBody.local_obligations`). Each point is a snapshot of the checker's own
+// ownership state at one statement edge, taken while that check runs: a later
+// move never rewrites an earlier point, the move a point reports is the one
+// the checker recorded, and checking the same text again gives the same points.
+use {
+    foundation: jet_foundation.common
+    entry: jet_parser.entry
+    shared4: jet_driver.shared4
+    shared3: jet_sema.shared3
+}
+use {
+    comptime_items: jet_sema.comptime_items
+    effect_vocabulary: jet_foundation.effect_vocabulary
+    finalize: jet_sema.finalize
+    items: jet_sema.items
+    names: jet_foundation.names
+    target_machine: jet_foundation.target_machine
+    threads: jet_foundation.threads
+}
+
+LO_REUSE_SOURCE: `take_all: fn(items: ^^[Int]) -> Int {
+    items.len()
+}
+
+run: fn() -> Int {
+    ^values: [Int]{1, 2}
+    values.push(3)
+    moved: take_all(^^values)
+    moved
+}
+`
+
+LO_REUSE_MOVE_TEXT: "take_all(^^values)"
+
+// The points of `run` from one check of LO_REUSE_SOURCE, which must check clean.
+lo_reuse_points: fn() -> [foundation.LocalObligationPoint] {
+    parsed: entry.parse_generated_source(LO_REUSE_SOURCE.bytes())
+    if parsed.diagnostics.len() != 0 { panic("local obligations fixture did not parse") }
+    ^table: names.module_table()
+    module_id: names.module_intern(^table, "user/fixture")
+    effects: shared4.canonical_effect_module2(effect_vocabulary.vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\nPanic: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("canonical effect module declares no effects")
+    effects_id: effects.module_identity
+    file: "user/fixture/obligations.jet"
+    facts: shared3.BuildFacts{package_name: "user", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
+    segment: shared3.SourceSegment{generated: foundation.Span{start: 0, end: LO_REUSE_SOURCE.count_bytes()}, source_file: file.copy(), source_start: 0, line_starts: [Int]{0}, origin: shared3.SourceOrigin.Snapshot}
+    input: shared3.RegistrationModuleInput{package_identity: "user", module_identity: module_id, module_name: "fixture", core_source_alias: "", module_path: "obligations.jet", source_file: file.move(), source_segments: [shared3.SourceSegment]{segment}, source_origin: shared3.SourceOrigin.Snapshot, program: parsed.program.move(), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: LO_REUSE_SOURCE.copy()}
+    graph: items.registration_prepare_graph([shared3.RegistrationModuleInput]{input, effects}, [shared3.RegistrationImportEdge]{}, "user", module_id, effects_id, table, [shared3.ForeignProviderInput]{}, target_machine.jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads.compiler_threads_single(), compilation_names: parsed.names.move()) !! panic("local obligations registration failed {err:Debug}")
+    hooks: shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable}
+    ^type_delta: [foundation.InternerDelta]{}
+    ^stage: comptime_items.collect_comptime_declarations(^type_delta, graph, [shared3.RegistrationPackagePolicy]{}, threads.compiler_threads_single(), None) !! panic("local obligations declaration check failed {err:Debug}")
+    declared: stage.graph.move()
+    stage.graph = None
+    registration: declared.move() ?? panic("local obligations declaration pass lost registration graph")
+    checked: finalize.registration_graph(^type_delta, registration, None, stage, [shared3.ComptimeItemValue]{}, [shared3.ComptimeFunctionResult]{}, hooks, threads.compiler_threads_single(), None) !! panic("local obligations finalization failed {err:Debug}")
+    loop diagnostic in checked.diagnostics {
+        if diagnostic.code.starts_with("E") { panic("local obligations fixture: {diagnostic.code}: {diagnostic.what}") }
+    }
+    loop module_row in checked.modules {
+        loop function in module_row.functions {
+            if function.name != "run" { skip }
+            assert(!function.local_obligations_truncated, "a short body is not truncated")
+            return function.local_obligations.copy()
+        }
+    }
+    panic("run was not checked")
+}
+
+lo_reuse_point: fn(points: [foundation.LocalObligationPoint], binding: String, access: String, edge: String) -> foundation.LocalObligationPoint {
+    ^found: foundation.LocalObligationPoint?{None}
+    loop point in points {
+        if point.binding_name != binding || point.access_required != access || point.edge != edge { skip }
+        if found == .Val(_) { panic("more than one {edge} point for {binding} needing {access}") }
+        found = Val(point.copy())
+    }
+    found ?? panic("no {edge} point for {binding} needing {access}")
+}
+
+#Test("local_obligations_reuse_check_state: a point is the checker's snapshot at its edge") {
+    points: lo_reuse_points()
+    move_start: (LO_REUSE_SOURCE.split_once(LO_REUSE_MOVE_TEXT) ?? panic("fixture lost its move")).before.count_bytes()
+    move_end: move_start + LO_REUSE_MOVE_TEXT.count_bytes()
+
+    // Writing through the mutable binding: required and available.
+    pushed: lo_reuse_point(points, "values", "write", "before")
+    assert(pushed.binding_mutable, "values is a mutable binding")
+    assert(pushed.access_available, "nothing borrows or moved values before push")
+    assert_eq(pushed.ownership_state, "available")
+
+    // Before the move the snapshot still holds values; the move that follows
+    // does not reach back into it.
+    before_move: lo_reuse_point(points, "values", "take", "before")
+    assert_eq(before_move.ownership_state, "available")
+    assert(before_move.moved_span == None, "nothing has moved values before the move")
+    assert(before_move.access_available, "values can be taken before the move")
+
+    // After the move the snapshot reads the move the checker recorded, at the
+    // call that took it.
+    after_move: lo_reuse_point(points, "values", "take", "after")
+    assert_eq(after_move.ownership_state, "moved")
+    assert(!after_move.access_available, "a moved binding cannot be taken again")
+    moved_at: after_move.moved_span ?? panic("a moved point names where it moved")
+    assert(moved_at.start >= move_start && moved_at.end <= move_end, "the move is the call's: {moved_at.start}..{moved_at.end} in {move_start}..{move_end}")
+    assert(after_move.cleanup_obligations.len() == 0, "a moved binding owes no cleanup")
+
+    loop point in points {
+        assert(point.reachability_state == "reachable", "every edge of run is reachable")
+    }
+}
+
+#Test("local_obligations_reuse_check_state: checking the same text again gives the same points") {
+    first: lo_reuse_points()
+    second: lo_reuse_points()
+    assert_eq(first.len(), second.len())
+    loop (index, point) in first {
+        assert_eq("{point:Debug}", "{second[index]:Debug}")
+    }
+}

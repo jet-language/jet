@@ -1,81 +1,127 @@
 // Check results: what checking a program, a module and a function produces,
 // the facts a checked graph hands on, and a function's published result.
-use jet_foundation.[
-    BodyExpr,
-    FnBody,
-    body_tree_new,
-    ResolvedOutput,
-    Diagnostic,
-    InternerDelta,
-    NameAlias,
-    NameDeclaration,
-    NameFacts,
-    NameModule,
-    NameReference,
-    RuntimeLayer,
-    StructureFact,
-    Program,
-    SymbolLocalKeys,
-    TConstantDef,
-    TDeclarationFacts,
-    TTestFact,
-    Type,
-    compiler_take_rows,
-    TypeID,
-]
-
-SemaResult: struct {
-    module_name: String,
-    functions: [FnBody],
-    call_facts: [SemaCallSiteFact],
-    name_references: [SemaNameReferenceFact],
-    comptime_requests: [SemaComptimeRequest],
-    comptime_body_sources: [SemaComptimeBodySource],
-    compute_facts: [SemaComputeFunctionFacts],
-    exact_int_reachable: Bool,
-    copy_events: [SemaCopyEvent],
-    diagnostics: [Diagnostic],
-    complete: Bool,
-    interner: Interner,
+use body: jet_foundation.body
+use {
+    declarations_mod: jet_foundation.declarations_mod
+    foundation: jet_foundation.common
+    items: jet_foundation.items
+    name_facts: jet_foundation.name_facts
+    names: jet_foundation.names
+    target_facts: jet_foundation.target_facts
+    test_artifacts: jet_foundation.test_artifacts
 }
 
-SemaGraphModuleResult: struct {
-    module_identity: ModuleID,
+// The facts of a checked module that only sema's whole-program passes read:
+// its call, name and copy facts, generic crossing and failure facts, comptime
+// sites and registration impl, export and import rows
+// (sema_graph_modules_take_checked_facts).
+CheckedFacts: struct {
+    name_references: [shared3.NameReferenceFact],
+    call_facts: [shared3.CallSiteFact],
+    comptime_requests: [shared3.ComptimeRequest],
+    comptime_body_sources: [shared3.ComptimeBodySource],
+    generic_crossing_facts: [shared3.GenericCrossingFacts],
+    copy_events: [shared3.Event],
+    failure_facts: [shared3.FunctionFailureFacts],
+    impls: [shared3.RegistrationImpl],
+    exports: [shared3.RegistrationExport],
+    imports: [shared3.RegistrationImport],
+}
+
+graph_modules_take_checked_facts: fn(modules: ^[shared3.GraphModuleResult]) -> [CheckedFacts] {
+    ^taken: [CheckedFacts]{}
+    taken.try_reserve(modules.len()) !! ()
+    loop i in 0..<modules.len() {
+        taken.push(
+            CheckedFacts{
+                name_references: replace(^modules[i].name_references, [shared3.NameReferenceFact]{}),
+                call_facts: replace(^modules[i].call_facts, [shared3.CallSiteFact]{}),
+                comptime_requests: replace(^modules[i].comptime_requests, [shared3.ComptimeRequest]{}),
+                comptime_body_sources: replace(^modules[i].comptime_body_sources, [shared3.ComptimeBodySource]{}),
+                generic_crossing_facts: replace(^modules[i].generic_crossing_facts, [shared3.GenericCrossingFacts]{}),
+                copy_events: replace(^modules[i].copy_events, [shared3.Event]{}),
+                failure_facts: replace(^modules[i].failure_facts, [shared3.FunctionFailureFacts]{}),
+                impls: replace(^modules[i].impls, [shared3.RegistrationImpl]{}),
+                exports: replace(^modules[i].exports, [shared3.RegistrationExport]{}),
+                imports: replace(^modules[i].imports, [shared3.RegistrationImport]{}),
+            },
+        )
+    }
+    taken
+}
+
+check_body_job_index: fn(job: shared3.BodyJob) -> Int {
+    if job.kind == {
+        .TopLevel -> job.owner
+        .NominalMethod | .ImplMethod -> job.ordinal
+    }
+}
+
+function_generic_crossing_facts: fn(function_key: String, context: ^^shared3.CheckContext) -> shared3.GenericCrossingFacts {
+    shared3.GenericCrossingFacts{
+        function_key: function_key.copy(),
+        autodiff_safe_panic: context.autodiff_safe_panic,
+        autodiff_unsafe_panic: context.autodiff_unsafe_panic,
+        generic_crossings: context.generic_crossings.move(),
+        generic_calls: context.generic_calls.move(),
+        generic_duties: context.generic_duties.move(),
+        streams: None,
+    }
+}
+
+shared3: module {
+Result4: struct {
+    module_name: String,
+    functions: [foundation.FnBody],
+    call_facts: [CallSiteFact],
+    name_references: [NameReferenceFact],
+    comptime_requests: [ComptimeRequest],
+    comptime_body_sources: [ComptimeBodySource],
+    generic_crossing_facts: [GenericCrossingFacts],
+    exact_int_reachable: Bool,
+    copy_events: [Event],
+    diagnostics: [foundation.Diagnostic],
+    complete: Bool,
+    interner: foundation.Interner,
+}
+
+GraphModuleResult: struct {
+    module_identity: names.ModuleID,
     module_name: String,
     package_identity: String,
     module_path: String,
     source_file: String,
-    declarations: TDeclarationFacts,
+    declarations: declarations_mod.TDeclarationFacts,
     // This module's checked functions as flat bodies: each function check
     // seals and flattens its own tree (sema_function_check_pass), so sema's
     // whole-program passes and every later package read only these.
-    functions: [FnBody],
-    nominals: [SemaRegistrationNominal],
-    constants: [SemaRegistrationConstant],
-    impls: [SemaRegistrationImpl],
-    exports: [SemaRegistrationExport],
-    imports: [SemaRegistrationImport],
-    foreign_functions: [SemaCheckedForeignFunction],
-    foreign_providers: [SemaCheckedForeignProvider],
-    call_facts: [SemaCallSiteFact],
-    name_references: [SemaNameReferenceFact],
-    comptime_requests: [SemaComptimeRequest],
-    comptime_body_sources: [SemaComptimeBodySource],
-    compute_facts: [SemaComputeFunctionFacts],
+    functions: [foundation.FnBody],
+    nominals: [RegistrationNominal],
+    constants: [RegistrationConstant],
+    impls: [RegistrationImpl],
+    exports: [RegistrationExport],
+    imports: [RegistrationImport],
+    foreign_functions: [ForeignFunction],
+    foreign_providers: [ForeignProvider],
+    call_facts: [CallSiteFact],
+    name_references: [NameReferenceFact],
+    comptime_requests: [ComptimeRequest],
+    comptime_body_sources: [ComptimeBodySource],
+    generic_crossing_facts: [GenericCrossingFacts],
     exact_int_reachable: Bool,
-    copy_events: [SemaCopyEvent],
+    copy_events: [Event],
     // The answers of the debugger's probes inside this module's functions,
     // which the effect pass judges and the finalization takes
     // (sema_eval_probe_answers).
-    eval_answers: [SemaEvalProbeAnswer]{[SemaEvalProbeAnswer]{}},
-    diagnostics: [Diagnostic],
+    eval_answers: [Answer]{[Answer]{}},
+    diagnostics: [foundation.Diagnostic],
     complete: Bool,
     // #3708: the failure rows of this module's checked top-level functions.
-    failure_facts: [SemaFunctionFailureFacts]{[SemaFunctionFailureFacts]{}},
+    failure_facts: [FunctionFailureFacts]{[FunctionFailureFacts]{}},
     // The calls of `#Recorded` callees its checked top-level functions make,
     // which fill their FunctionInfos (Calls/Recorded.jet). They stay past
     // sema_graph_modules_take_checked_facts: the compiler services read them.
-    recorded_calls: [SemaRecordedCall]{[SemaRecordedCall]{}},
+    recorded_calls: [RecordedCall]{[RecordedCall]{}},
     // Why `complete` is false, one line per cause, so a no-diagnostic
     // incomplete module still names what stopped it.
     incomplete_reasons: [String]{[String]{}},
@@ -91,12 +137,12 @@ SemaGraphModuleResult: struct {
     // Test mode: one fact per named `#Test` of this module whose body checked,
     // in declaration order; the checked synthetic function is in `functions`
     // and its key in `injected_function_keys`.
-    tests: [TTestFact]{[TTestFact]{}},
+    tests: [test_artifacts.TTestFact]{[test_artifacts.TTestFact]{}},
     // Outside test mode (`jet check`, a build's root tests): the fields this
     // module's checked `#Test` bodies read and the cases they build. The
     // bodies are dropped, so liveness reads a test's member uses from here
     // (sema_liveness_member_uses).
-    test_member_uses: SemaLivenessMemberUses{SemaLivenessMemberUses.empty()},
+    test_member_uses: MemberUses{MemberUses.empty()},
     // Under a per-function trace: each Core body a demand wave checked into
     // this module, as its position in `functions`, and the task CPU time
     // (ns) its check took at the same position of `core_check_ns`
@@ -107,27 +153,10 @@ SemaGraphModuleResult: struct {
     // packets, in the order they were checked (CoreBodies.jet
     // sema_core_body_capture); a demand wave appends its own after the
     // body pass's.
-    core_bodies: [SemaCoreBody]{[SemaCoreBody]{}},
+    core_bodies: [CoreBody]{[CoreBody]{}},
     // Worker-local types minted while checking this module's bodies, merged
     // deterministically into graph.interner when the pass closes.
-    type_delta: [InternerDelta]{[InternerDelta]{}},
-}
-
-// The facts of a checked module that only sema's whole-program passes read:
-// its call, name and copy facts, compute and failure facts, comptime sites
-// and registration impl, export and import rows
-// (sema_graph_modules_take_checked_facts).
-SemaCheckedFacts: struct {
-    name_references: [SemaNameReferenceFact],
-    call_facts: [SemaCallSiteFact],
-    comptime_requests: [SemaComptimeRequest],
-    comptime_body_sources: [SemaComptimeBodySource],
-    compute_facts: [SemaComputeFunctionFacts],
-    copy_events: [SemaCopyEvent],
-    failure_facts: [SemaFunctionFailureFacts],
-    impls: [SemaRegistrationImpl],
-    exports: [SemaRegistrationExport],
-    imports: [SemaRegistrationImport],
+    type_delta: [foundation.InternerDelta]{[foundation.InternerDelta]{}},
 }
 
 // Moves the SemaCheckedFacts out of every module of `modules`, one row per
@@ -137,65 +166,54 @@ SemaCheckedFacts: struct {
 // its own thread. The nominals stay, with the positions that index them. The
 // modules pop off whole and go back in order, so no fact moves one at a time
 // and none drops here.
-sema_graph_modules_take_checked_facts: fn(modules: ^[SemaGraphModuleResult]) -> [SemaCheckedFacts] {
-    ^taken: [SemaCheckedFacts]{}
-    ^kept: [SemaGraphModuleResult]{}
-    loop {
-        ^graph_module: modules.pop() ?? break
-        taken.push(
-            SemaCheckedFacts{
-                name_references: graph_module.name_references.move(),
-                call_facts: graph_module.call_facts.move(),
-                comptime_requests: graph_module.comptime_requests.move(),
-                comptime_body_sources: graph_module.comptime_body_sources.move(),
-                compute_facts: graph_module.compute_facts.move(),
-                copy_events: graph_module.copy_events.move(),
-                failure_facts: graph_module.failure_facts.move(),
-                impls: graph_module.impls.move(),
-                exports: graph_module.exports.move(),
-                imports: graph_module.imports.move(),
-            },
-        )
-        graph_module.name_references = [SemaNameReferenceFact]{}
-        graph_module.call_facts = [SemaCallSiteFact]{}
-        graph_module.comptime_requests = [SemaComptimeRequest]{}
-        graph_module.comptime_body_sources = [SemaComptimeBodySource]{}
-        graph_module.compute_facts = [SemaComputeFunctionFacts]{}
-        graph_module.copy_events = [SemaCopyEvent]{}
-        graph_module.failure_facts = [SemaFunctionFailureFacts]{}
-        graph_module.impls = [SemaRegistrationImpl]{}
-        graph_module.exports = [SemaRegistrationExport]{}
-        graph_module.imports = [SemaRegistrationImport]{}
-        kept.push(graph_module)
+graph_module_result_empty: fn() -> GraphModuleResult {
+    GraphModuleResult{
+        module_identity: names.module_none(),
+        module_name: "",
+        package_identity: "",
+        module_path: "",
+        source_file: "",
+        declarations: declarations_mod.TDeclarationFacts{type_defs: [foundation.TTypeDef]{}, traits: [foundation.TTraitDef]{}, impls: [foundation.TImplDef]{}, constants: [foundation.TConstantDef]{}, core_builtin_owners: [declarations_mod.TCoreBuiltinOwner]{}},
+        functions: [foundation.FnBody]{},
+        nominals: [RegistrationNominal]{},
+        constants: [RegistrationConstant]{},
+        impls: [RegistrationImpl]{},
+        exports: [RegistrationExport]{},
+        imports: [RegistrationImport]{},
+        foreign_functions: [ForeignFunction]{},
+        foreign_providers: [ForeignProvider]{},
+        call_facts: [CallSiteFact]{},
+        name_references: [NameReferenceFact]{},
+        comptime_requests: [ComptimeRequest]{},
+        comptime_body_sources: [ComptimeBodySource]{},
+        generic_crossing_facts: [GenericCrossingFacts]{},
+        exact_int_reachable: false,
+        copy_events: [Event]{},
+        diagnostics: [foundation.Diagnostic]{},
+        complete: true,
     }
-    loop {
-        graph_module: kept.pop() ?? break
-        modules.push(graph_module)
-    }
-    taken.reverse()
-    taken
 }
 
 // #3708: what one checked function body propagates: the keys of the declared
 // functions whose failures pass up ("" for a source of its own) and whether a
 // statement or returned value is a direct failure source.
-SemaFunctionFailureFacts: struct {
+FunctionFailureFacts: struct {
     function_key: String,
     direct: Bool,
     edges: [String],
     // This body's default-route row.
-    union_members: [TypeID]{[TypeID]{}},
-    union_cases: [SemaFailureCase]{[SemaFailureCase]{}},
+    union_members: [foundation.TypeID]{[foundation.TypeID]{}},
+    union_cases: [FailureCase]{[FailureCase]{}},
     union_edges: [String]{[String]{}},
     union_general: Bool{false},
 }
 
-SemaRegistrationPackagePolicy: struct {
+RegistrationPackagePolicy: struct {
     package_identity: String,
     authority_allow: [String]?,
     authority_deny: [String]?,
     authority_needs: [String],
-    runtime_ceiling: RuntimeLayer?,
+    runtime_ceiling: target_facts.RuntimeLayer?,
     edition: String,
     // The organization policy's `authority: { deny: [...] }`, carried on the
     // root package's row, and the policy file it names.
@@ -212,36 +230,36 @@ SemaRegistrationPackagePolicy: struct {
 
 // A checked item expression as a flat body of its own; its Flat nodes are
 // rows of `context.arena`.
-sema_publish_expression: fn(value: TExpr, program: SemaProgramTables, context: ^SemaCheckContext) -> BodyExpr {
-    ^flat: BodyFlat{tree: body_tree_new(), arena: context.arena.tree.copy(), into_arena: false}
-    root: body_flat_expr(program.registration_graph.interner, [InternerDelta]{}, value, ^flat)
+publish_expression: fn(value: TExpr, program: ProgramTables, context: ^CheckContext) -> body.Expr {
+    ^flat: BodyFlat{tree: body.tree_new(), arena: context.arena.tree.copy(), into_arena: false}
+    root: body_flat_expr(program.registration_graph.interner, [foundation.InternerDelta]{}, value, ^flat)
     // The arena's syntax column lends itself to the resolve only when an
     // arena row waits on it.
     lends: flat.out_arena_rows.len() > 0
-    syntax: if lends { compiler_take_rows<TypeID>(^context.arena.arena_syntax) } else { [TypeID]{} }
+    syntax: if lends { foundation.compiler_take_rows<foundation.TypeID>(^context.arena.arena_syntax) } else { [foundation.TypeID]{} }
     body_flat_resolve_types(^flat, syntax, program, ^context)
     if lends { context.arena.arena_syntax = syntax.move() }
     ^tree: flat.tree.move()
-    sema_precise_bind(^tree, program)
+    precise_bind(^tree, program)
     // The expression's own symbol keys leave with it (body_flat_function).
     tree.symbols = context.arena.tree.symbols.copy()
     body_tree_finish(^tree)
-    BodyExpr{root: root, tree: tree.move()}
+    body.Expr{root: root, tree: tree.move()}
 }
 
-SemaGraphResult: struct {
+GraphResult: struct {
     package_identity: String,
-    entry_module_identity: ModuleID,
-    modules: [SemaGraphModuleResult],
-    imports: [SemaRegistrationImport],
-    package_policies: [SemaRegistrationPackagePolicy],
-    core_usage: SemaCoreUsageResult,
-    call_facts: [SemaCallSiteFact],
-    comptime_requests: [SemaComptimeRequest],
-    comptime_body_sources: [SemaComptimeBodySource],
-    compute_facts: [SemaComputeFunctionFacts],
-    names: NameFacts,
-    diagnostics: [Diagnostic],
+    entry_module_identity: names.ModuleID,
+    modules: [GraphModuleResult],
+    imports: [RegistrationImport],
+    package_policies: [RegistrationPackagePolicy],
+    core_usage: Result2,
+    call_facts: [CallSiteFact],
+    comptime_requests: [ComptimeRequest],
+    comptime_body_sources: [ComptimeBodySource],
+    generic_crossing_facts: [GenericCrossingFacts],
+    names: name_facts.NameFacts,
+    diagnostics: [foundation.Diagnostic],
     complete: Bool,
     // #3708: the unannotated top-level functions the bundle failure solve
     // proved infallible, by symbol key.
@@ -252,7 +270,7 @@ SemaGraphResult: struct {
     // SemaRegistrationGraph.core_seal: the Core function checks as captured,
     // in capture order, which the Core library writes as the bodies file
     // (CoreBodies.jet sema_core_bodies_bytes); empty otherwise.
-    core_bodies: SemaCoreCaptures{SemaCoreCaptures{bodies: [SemaCoreBody]{}, context: ""}},
+    core_bodies: CoreCaptures{CoreCaptures{bodies: [CoreBody]{}, context: ""}},
     // A run bound to the Core image (SemaRegistrationGraph.core_stand_ins):
     // how many Core functions its demand checked as stand-ins, and, when
     // something they assume did not hold, why the finalization must run
@@ -261,94 +279,75 @@ SemaGraphResult: struct {
     core_stand_in_rerun: String{""},
     // `SemaRegistrationGraph.retain_programs`: each module's program as sema
     // settled it, indexed like `modules`; empty otherwise.
-    programs: [Program]{[Program]{}},
-    outputs: [ResolvedOutput]{[ResolvedOutput]{}},
-    memory_declarations: [SemaMemoryFactDeclaration]{[SemaMemoryFactDeclaration]{}},
-    memory_projections: [SemaMemoryProjectionRow]{[SemaMemoryProjectionRow]{}},
+    programs: [foundation.Program]{[foundation.Program]{}},
+    outputs: [items.ResolvedOutput]{[items.ResolvedOutput]{}},
+    memory_declarations: [MemoryFactDeclaration]{[MemoryFactDeclaration]{}},
+    memory_projections: [Row4]{[Row4]{}},
     // The answers of the debugger's probes (EvalProbe.jet), ordered by
     // probe, expression and function; empty without probes.
-    eval_answers: [SemaEvalProbeAnswer]{[SemaEvalProbeAnswer]{}},
+    eval_answers: [Answer]{[Answer]{}},
     // The constant row of each instance of a read each instance answers
     // (sema_fact_instance_constants): the TypeInfo record of a `T.reflect()`
     // read, the value of a generic body's compile-time site. The program's
     // rows, never a module's.
-    type_reflections: [TConstantDef]{[TConstantDef]{}},
+    type_reflections: [foundation.TConstantDef]{[foundation.TConstantDef]{}},
     // The copy of a generic site each instance stages
     // (sema_comptime_generic_site_instance) whose value has not landed yet.
-    instance_sources: [SemaComptimeBodySource]{[SemaComptimeBodySource]{}},
+    instance_sources: [ComptimeBodySource]{[ComptimeBodySource]{}},
+    // Each function key's undischarged `#Effect` provider-trait Prelude
+    // effects (after `#Context` discharge), for application authority.
+    provider_effects: [String:[String]]{[String:[String]]{}},
 }
 
 // What sema_finalize_graph hands back: its result, and the registration graph
 // the finalization checked against (values and failure projections applied),
 // moved back to the caller so it can undo the edits (sema_graph_trail_undo).
-SemaFinalized: struct {
-    result: SemaGraphResult,
-    graph: SemaRegistrationGraph,
+Finalized: struct {
+    result: GraphResult,
+    graph: RegistrationGraph,
 }
 
-sema_name_facts_empty: fn() -> NameFacts {
-    NameFacts{modules: [NameModule]{}, declarations: [NameDeclaration]{}, aliases: [NameAlias]{}, references: [NameReference]{}, structure_facts: [StructureFact]{}}
+name_facts_empty: fn() -> name_facts.NameFacts {
+    name_facts.NameFacts{modules: [name_facts.NameModule]{}, declarations: [name_facts.NameDeclaration]{}, aliases: [name_facts.NameAlias]{}, references: [name_facts.NameReference]{}, structure_facts: [name_facts.StructureFact]{}}
 }
 
-sema_check_body_job_index: fn(job: SemaBodyJob) -> Int {
-    if job.kind == {
-        .TopLevel -> job.owner
-        .NominalMethod | .ImplMethod -> job.ordinal
-    }
-}
-
-SemaFunctionResult: struct {
-    value: FnBody?,
+FunctionResult: struct {
+    value: foundation.FnBody?,
     complete: Bool,
     exact_int_reachable: Bool,
-    copy_events: [SemaCopyEvent],
-    comptime_body_sources: [SemaComptimeBodySource],
-    compute_facts: SemaComputeFunctionFacts,
-    failure: SemaFunctionFailureFacts?,
+    copy_events: [Event],
+    comptime_body_sources: [ComptimeBodySource],
+    generic_crossing_facts: GenericCrossingFacts,
+    failure: FunctionFailureFacts?,
     // Why an incomplete result has no diagnostic (SemaCheckContext rows).
     incomplete_reasons: [String]{[String]{}},
     // The value's prelude conversion demands (sema_prelude_conversion_demands),
     // when the compiler thread that checked the body walked it there.
-    prelude_demands: [SemaPreludeConversionDemand]?{None},
+    prelude_demands: [PreludeConversionDemand]?{None},
     // The symbols of a check that built no `value`: the local ids its name
     // references carry are rows of these (sema_keep_going_trap_references).
-    failed_locals: SymbolLocalKeys?{None},
+    failed_locals: foundation.SymbolLocalKeys?{None},
     // The answers of the debugger's probes inside the body (EvalProbe.jet).
-    eval_answers: [SemaEvalProbeAnswer]{[SemaEvalProbeAnswer]{}},
+    eval_answers: [Answer]{[Answer]{}},
     // The calls of `#Recorded` callees the body makes (Calls/Recorded.jet).
-    recorded_calls: [SemaRecordedCall]{[SemaRecordedCall]{}},
+    recorded_calls: [RecordedCall]{[RecordedCall]{}},
     // The compiler fault that ended the check, when it ended on one: a
     // runtime stop caught at its task's join (sema_keep_going_stop_result).
     fault: String?{None},
 }
 
-sema_function_compute_facts: fn(function_key: String, context: ^^SemaCheckContext) -> SemaComputeFunctionFacts {
-    SemaComputeFunctionFacts{
-        function_key: function_key.copy(),
-        compute_calls: context.compute_calls.move(),
-        autodiff_obligations: context.autodiff_obligations.move(),
-        autodiff_safe_panic: context.autodiff_safe_panic,
-        autodiff_unsafe_panic: context.autodiff_unsafe_panic,
-        generic_crossings: context.generic_crossings.move(),
-        generic_calls: context.generic_calls.move(),
-        generic_duties: context.generic_duties.move(),
-    }
-}
-
 // A function's result: `value` when its check completed, None when it did
 // not, with the facts its check gathered taken out of the spent context.
-sema_function_result: fn(value: ^^FnBody?, function_key: String, context: ^^SemaCheckContext) -> SemaFunctionResult {
+function_result: fn(value: ^^foundation.FnBody?, function_key: String, context: ^^CheckContext) -> FunctionResult {
     complete: value != None
-    SemaFunctionResult{
+    FunctionResult{
         value: value.move(),
         complete: complete,
         exact_int_reachable: context.exact_int_reachable,
         copy_events: context.copy_events.move(),
         comptime_body_sources: context.comptime_body_sources.move(),
-        compute_facts: SemaComputeFunctionFacts{
+        generic_crossing_facts: GenericCrossingFacts{
             function_key: function_key.copy(),
-            compute_calls: context.compute_calls.move(),
-            autodiff_obligations: context.autodiff_obligations.move(),
             autodiff_safe_panic: context.autodiff_safe_panic,
             autodiff_unsafe_panic: context.autodiff_unsafe_panic,
             // The crossings the body's type parameters reach and its generic
@@ -357,14 +356,15 @@ sema_function_result: fn(value: ^^FnBody?, function_key: String, context: ^^Sema
             generic_crossings: context.generic_crossings.move(),
             generic_calls: context.generic_calls.move(),
             generic_duties: context.generic_duties.move(),
+            streams: None,
         },
-        failure: Val(SemaFunctionFailureFacts{
+        failure: Val(FunctionFailureFacts{
             function_key: function_key.copy(),
             direct: context.failure_direct_source,
             edges: context.failure_edges.move(),
             union_members: context.failure_union_members.move(),
             union_cases: context.failure_union_cases.move(),
-            union_edges: sema_failure_union_edges_once(context.failure_union_edges.move()),
+            union_edges: failure_union_edges_once(context.failure_union_edges.move()),
             union_general: context.failure_union_general || context.failure_direct_source,
         }),
         incomplete_reasons: if complete { [String]{} } else { context.incomplete_reasons.move() },
@@ -374,15 +374,16 @@ sema_function_result: fn(value: ^^FnBody?, function_key: String, context: ^^Sema
     }
 }
 
-sema_function_check_unavailable: fn(function_key: String, reason: String) -> SemaFunctionResult {
-    SemaFunctionResult{
+function_check_unavailable: fn(function_key: String, reason: String) -> FunctionResult {
+    FunctionResult{
         value: None,
         complete: false,
         exact_int_reachable: false,
-        copy_events: [SemaCopyEvent]{},
-        comptime_body_sources: [SemaComptimeBodySource]{},
-        compute_facts: sema_compute_facts_empty(function_key),
+        copy_events: [Event]{},
+        comptime_body_sources: [ComptimeBodySource]{},
+        generic_crossing_facts: generic_crossing_facts_empty(function_key),
         failure: None,
         incomplete_reasons: [String]{reason},
     }
+}
 }

@@ -27,16 +27,32 @@ RealtimeReceipt: struct {
     start_identity: Int,
     end_identity: Int,
 
-    // Fixed JSON key order, no whitespace.
+    /// The receipt as JSON: fixed key order, no whitespace.
+    ///
+    /// ```jet
+    /// receipt: RealtimeReceipt{requested_rate_hz: 48000, requested_frames: 128, completed_callbacks: 3, completed_frames: 384, missed: 1, max_lateness_ns: 25, start_identity: 7, end_identity: 8}
+    /// receipt.render_json() // => {"requested_rate_hz":48000,"requested_frames":128,"completed_callbacks":3,"completed_frames":384,"missed":1,"max_lateness_ns":25,"start_identity":7,"end_identity":8}
+    /// ```
     render_json: fn(self) -> String {
         "{{\"requested_rate_hz\":{self.requested_rate_hz},\"requested_frames\":{self.requested_frames},\"completed_callbacks\":{self.completed_callbacks},\"completed_frames\":{self.completed_frames},\"missed\":{self.missed},\"max_lateness_ns\":{self.max_lateness_ns},\"start_identity\":{self.start_identity},\"end_identity\":{self.end_identity}}}"
     }
 
-    // Preserve every label, comma and space.
+    /// The receipt as one line, every label, comma and space preserved.
+    ///
+    /// ```jet
+    /// receipt: RealtimeReceipt{requested_rate_hz: 48000, requested_frames: 128, completed_callbacks: 3, completed_frames: 384, missed: 1, max_lateness_ns: 25, start_identity: 7, end_identity: 8}
+    /// receipt.render() // => RealtimeReceipt(rate_hz=48000, frames=128, callbacks=3, completed_frames=384, missed=1, max_lateness_ns=25, start_identity=7, end_identity=8)
+    /// ```
     render: fn(self) -> String {
         "RealtimeReceipt(rate_hz={self.requested_rate_hz}, frames={self.requested_frames}, callbacks={self.completed_callbacks}, completed_frames={self.completed_frames}, missed={self.missed}, max_lateness_ns={self.max_lateness_ns}, start_identity={self.start_identity}, end_identity={self.end_identity})"
     }
 
+    /// The frames each callback buffer held.
+    ///
+    /// ```jet
+    /// receipt: RealtimeReceipt{requested_rate_hz: 48000, requested_frames: 128, completed_callbacks: 0, completed_frames: 0, missed: 0, max_lateness_ns: 0, start_identity: 0, end_identity: 0}
+    /// receipt.frames_per_buffer() // => 128
+    /// ```
     frames_per_buffer: fn(self) -> Int { self.requested_frames }
 }
 
@@ -79,6 +95,12 @@ RealtimeReceipt: struct {
 
 /// Start a fixed-rate callback stream. The callback receives one reusable
 /// sample buffer per invocation and must keep its work bounded.
+///
+/// ```jet
+/// ^stream: callback(1000, 64, fn(buffer: [Float]) {})
+/// stream.cancel()
+/// stream.is_canceled() // => true
+/// ```
 callback: fn(rate_hz: Int, frames_per_buffer: Int, on_buffer: fn([Float]) -[]>) -> RealtimeStream {
     if rate_hz <= 0 { panic("real-time callback rate must be positive") }
     realtime_rt.callback(rate_hz, frames_per_buffer, on_buffer)
@@ -87,11 +109,42 @@ callback: fn(rate_hz: Int, frames_per_buffer: Int, on_buffer: fn([Float]) -[]>) 
 // Atomic observations and cancellation joining belong to the provider stream,
 // not a source DTO: copying this handle retains the same worker.
 impl RealtimeStream {
+    /// When the next callback is due.
+    ///
+    /// ```jet
+    /// ^stream: callback(1000, 64, fn(buffer: [Float]) {})
+    /// _: stream.next_deadline()
+    /// stream.cancel()
+    /// stream.is_canceled() // => true
+    /// ```
     next_deadline: fn(self) -> time.Instant { realtime_rt.next_deadline(self) }
 
+    /// The stream's callback facts so far.
+    ///
+    /// ```jet
+    /// ^stream: callback(1000, 64, fn(buffer: [Float]) {})
+    /// stream.cancel()
+    /// stream.receipt().requested_rate_hz // => 1000
+    /// ```
     receipt: fn(self) -> RealtimeReceipt { realtime_rt.receipt(self) }
 
+    /// Stops the stream and joins its worker.
+    ///
+    /// ```jet
+    /// ^stream: callback(1000, 64, fn(buffer: [Float]) {})
+    /// stream.cancel()
+    /// stream.is_canceled() // => true
+    /// ```
     cancel: fn(^self) { realtime_rt.cancel(^self) }
 
+    /// Whether the stream was canceled.
+    ///
+    /// ```jet
+    /// ^stream: callback(1000, 64, fn(buffer: [Float]) {})
+    /// running: stream.is_canceled()
+    /// stream.cancel()
+    /// running // => false
+    /// stream.is_canceled() // => true
+    /// ```
     is_canceled: fn(self) -> Bool { realtime_rt.is_canceled(self) }
 }

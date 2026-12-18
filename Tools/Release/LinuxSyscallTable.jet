@@ -1,0 +1,608 @@
+// Generate Compiler/JetBackend/Source/OS/LinuxX64Syscalls.jet (integer-only)
+// and Compiler/JetBackend/Source/OS/LinuxX64SyscallNames.jet from a Linux
+// x86-64 syscall table (`syscall_64.tbl` or uapi `unistd_64.h`) and the
+// hand-written Compiler/JetBackend/Source/OS/LinuxX64Leaves.jet.
+//
+// Usage (via Tools/Release/Main.jet):
+//   jet run Tools/Release/Main.jet -- syscalls --tbl <path> --tag <vX.Y> [--check]
+//   jet Tools/Release/LinuxSyscallTable.jet --tbl <path> --tag <vX.Y> [--check]
+//
+// --check recomputes both generated files and exits non-zero when either
+// differs from disk. The `.tbl` / `unistd_64.h` path is always an explicit
+// input, never fetched over the network.
+use {
+    files: core.files
+    term: core.term
+}
+
+SYSCALL_TABLE_USAGE: "usage: jet run Tools/Release/Main.jet -- syscalls --tbl <path> --tag <vX.Y> [--leaves <path>] [--out <path>] [--names-out <path>] [--check]"
+
+SYSCALL_TABLE_DEFAULT_LEAVES: "Compiler/JetBackend/Source/OS/LinuxX64Leaves.jet"
+
+SYSCALL_TABLE_DEFAULT_OUT: "Compiler/JetBackend/Source/OS/LinuxX64Syscalls.jet"
+
+SYSCALL_TABLE_DEFAULT_NAMES_OUT: "Compiler/JetBackend/Source/OS/LinuxX64SyscallNames.jet"
+
+SYSCALL_TABLE_FLOOR: 51400
+
+SyscallTableOptions: struct {
+    tbl_path: String,
+    tag: String,
+    leaves_path: String,
+    out_path: String,
+    names_out_path: String,
+    check: Bool,
+    errors: [String],
+}
+
+SyscallTableKernelRow: struct {
+    number: Int,
+    name: String,
+}
+
+SyscallTableErrnoRow: struct {
+    short_name: String,
+    const_name: String,
+    value: Int,
+}
+
+SyscallTableLeafRow: struct {
+    name: String,
+    number: Int,
+    arity: Int,
+    args: [String],
+    use_kind: String,
+    since: String,
+    missing: String,
+    fallback: String,
+    unavailable: [String],
+    reissue: Bool,
+}
+
+SyscallTableFlagRow: struct {
+    syscall: String,
+    name: String,
+    value: Int,
+    since: String,
+    missing: String,
+    fallback: String,
+    unavailable: [String],
+}
+
+SYSCALL_TABLE_ERRNOS: [SyscallTableErrnoRow]{
+    {short_name: "EPERM", const_name: "OS_ERRNO_EPERM", value: 1},
+    {short_name: "EINTR", const_name: "OS_ERRNO_EINTR", value: 4},
+    {short_name: "EAGAIN", const_name: "OS_ERRNO_EAGAIN", value: 11},
+    {short_name: "EXDEV", const_name: "OS_ERRNO_EXDEV", value: 18},
+    {short_name: "EINVAL", const_name: "OS_ERRNO_EINVAL", value: 22},
+    {short_name: "ESPIPE", const_name: "OS_ERRNO_ESPIPE", value: 29},
+    {short_name: "ENOSYS", const_name: "OS_ERRNO_ENOSYS", value: 38},
+    {short_name: "ELOOP", const_name: "OS_ERRNO_ELOOP", value: 40},
+    {short_name: "EOPNOTSUPP", const_name: "OS_ERRNO_EOPNOTSUPP", value: 95},
+}
+
+SYSCALL_TABLE_PROCESS_INTEGRITY: [String]{
+    "arch_prctl", "brk", "chdir", "clone", "clone3", "epoll_create1", "execve", "exit",
+    "exit_group", "fchdir", "fork", "ioprio_set", "kcmp", "kill", "landlock_add_rule", "landlock_create_ruleset",
+    "landlock_restrict_self", "madvise", "membarrier", "memfd_create", "mlock", "mlockall", "mmap", "mount",
+    "mprotect", "mremap", "msync", "munmap", "personality", "pidfd_open", "prctl", "prlimit64",
+    "process_vm_readv", "ptrace", "rseq", "rt_sigaction", "rt_sigreturn", "sched_setaffinity", "sched_setscheduler", "seccomp",
+    "set_robust_list", "set_tid_address", "setgid", "setgroups", "setpgid", "setpriority", "setresgid", "setresuid",
+    "setrlimit", "setsid", "setuid", "sigaltstack", "signalfd4", "socket", "socketpair", "tgkill",
+    "timer_delete", "tkill", "umask", "unshare",
+}
+
+// Parses CLI flags for `syscalls`.
+linux_syscall_table_parse_args: fn(args: [String]) -> SyscallTableOptions {
+    ^options: SyscallTableOptions{
+        tbl_path: "",
+        tag: "",
+        leaves_path: SYSCALL_TABLE_DEFAULT_LEAVES,
+        out_path: SYSCALL_TABLE_DEFAULT_OUT,
+        names_out_path: SYSCALL_TABLE_DEFAULT_NAMES_OUT,
+        check: false,
+        errors: [String]{},
+    }
+    ^index: 0
+    loop index < args.len() {
+        arg: args[index]
+        if {
+            arg == "--tbl" || arg == "--tag" || arg == "--leaves" || arg == "--out" || arg == "--names-out" -> {
+                if index + 1 >= args.len() {
+                    options.errors.push("{arg} needs a value")
+                    break
+                }
+                value: args[index + 1].copy()
+                if {
+                    arg == "--tbl" -> options.tbl_path = value
+                    arg == "--tag" -> options.tag = value
+                    arg == "--leaves" -> options.leaves_path = value
+                    arg == "--out" -> options.out_path = value
+                    else -> options.names_out_path = value
+                }
+                index += 2
+                skip
+            }
+            arg == "--check" -> options.check = true
+            else -> options.errors.push("unknown argument {arg}")
+        }
+        index += 1
+    }
+    if options.tbl_path == "" { options.errors.push("--tbl <path> is required") }
+    if options.tag == "" { options.errors.push("--tag <vX.Y> is required") }
+    options
+}
+
+// Basename of a slash-separated path without any host directory prefix.
+linux_syscall_table_basename: fn(path: String) -> String {
+    parts: path.split("/").to_list()
+    if parts.len() == 0 { return path.copy() }
+    parts[parts.len() - 1].copy()
+}
+
+// Encodes "vM.m[.p]" or "M.m[.p]" as major * 10000 + minor * 100 + patch, or -1 if invalid.
+linux_syscall_table_version_code: fn(text: String) -> Int {
+    trimmed: text.trim().removeprefix("v")
+    parts: trimmed.split(".").to_list()
+    if parts.len() < 2 { return -1 }
+    major: Int.parse(parts[0]) !! return -1
+    minor: Int.parse(parts[1]) !! return -1
+    patch: if parts.len() >= 3 { Int.parse(parts[2]) !! return -1 } else { 0 }
+    major * 10000 + minor * 100 + patch
+}
+
+// Looks up an errno row by `OS_ERRNO_*` constant name; returns its index or -1.
+linux_syscall_table_errno_index: fn(const_name: String) -> Int {
+    loop (index, row) in SYSCALL_TABLE_ERRNOS {
+        if row.const_name == const_name { return index }
+    }
+    -1
+}
+
+// Parses a kernel `syscall_64.tbl` (`<num> <abi> <name> ...`, common/64 only)
+// or uapi `unistd_64.h` (`#define __NR_<name> <num>`), sorted ascending by number.
+linux_syscall_table_parse_tbl: fn(text: String) -> [SyscallTableKernelRow] {
+    ^rows: [SyscallTableKernelRow]{}
+    loop raw_line in text.split("\n").to_list() {
+        line: raw_line.trim()
+        if line == "" { skip }
+        if line.starts_with("#define") {
+            tokens: line.words()
+            if tokens.len() >= 3 && tokens[1].starts_with("__NR_") {
+                nr: Int.parse(tokens[2]) !! skip
+                rows.push(SyscallTableKernelRow{number: nr, name: tokens[1].removeprefix("__NR_").copy()})
+            }
+            skip
+        }
+        if line.starts_with("#") { skip }
+        tokens: line.words()
+        if tokens.len() >= 3 && (tokens[1] == "common" || tokens[1] == "64") {
+            nr: Int.parse(tokens[0]) !! skip
+            rows.push(SyscallTableKernelRow{number: nr, name: tokens[2].copy()})
+        }
+    }
+    rows.sort_by(fn(left: SyscallTableKernelRow, right: SyscallTableKernelRow) { left.number <=> right.number })
+    rows
+}
+
+// Extracts the quoted string value of `key: "..."` from a single-line row.
+linux_syscall_table_str_field: fn(body: String, key: String) -> String {
+    first: body.partition("{key}: \"")
+    if first.sep == "" { return "" }
+    first.tail.partition("\"").head.copy()
+}
+
+// Extracts the scalar token of `key: <value>,` (or end of row) from a single-line row.
+linux_syscall_table_scalar_field: fn(body: String, key: String) -> String {
+    first: body.partition("{key}: ")
+    if first.sep == "" { return "" }
+    first.tail.partition(",").head.trim().copy()
+}
+
+// Extracts comma-separated items from `key: [Type]{a, b}` in a single-line row.
+linux_syscall_table_list_field: fn(body: String, key: String) -> [String] {
+    ^items: [String]{}
+    first: body.partition("{key}: ")
+    if first.sep == "" { return items }
+    open: first.tail.partition("{{")
+    if open.sep == "" { return items }
+    inside: open.tail.partition("}}").head.trim()
+    if inside == "" { return items }
+    loop piece in inside.split(",").to_list() {
+        item: piece.trim()
+        if item != "" { items.push(item.copy()) }
+    }
+    items
+}
+
+// Parses `LINUX_X64_LEAVES` rows from `LinuxX64Leaves.jet`.
+linux_syscall_table_parse_leaves: fn(text: String) -> [SyscallTableLeafRow] {
+    ^rows: [SyscallTableLeafRow]{}
+    ^in_section: false
+    loop raw_line in text.split("\n").to_list() {
+        trimmed: raw_line.trim()
+        if trimmed == "LINUX_X64_LEAVES: [LinuxLeafRow]{{" {
+            in_section = true
+            skip
+        }
+        if !in_section { skip }
+        if trimmed == "}}" { break }
+        if !trimmed.starts_with("{{") { skip }
+        body: if trimmed.ends_with("}},") { trimmed.removeprefix("{{").removesuffix("}},") } else { trimmed.removeprefix("{{").removesuffix("}}") }
+        name: linux_syscall_table_str_field(body, "name")
+        if name == "" { skip }
+        number: Int.parse(linux_syscall_table_scalar_field(body, "number")) !! -1
+        arity: Int.parse(linux_syscall_table_scalar_field(body, "arity")) !! -1
+        args: linux_syscall_table_list_field(body, "args")
+        use_kind: linux_syscall_table_scalar_field(body, "use").removeprefix(".").copy()
+        since: linux_syscall_table_str_field(body, "since")
+        missing: linux_syscall_table_scalar_field(body, "missing").removeprefix(".").copy()
+        fallback: linux_syscall_table_str_field(body, "fallback")
+        unavailable: linux_syscall_table_list_field(body, "unavailable")
+        reissue: linux_syscall_table_scalar_field(body, "reissue") == "true"
+        rows.push(SyscallTableLeafRow{
+            name: name,
+            number: number,
+            arity: arity,
+            args: args,
+            use_kind: use_kind,
+            since: since,
+            missing: missing,
+            fallback: fallback,
+            unavailable: unavailable,
+            reissue: reissue,
+        })
+    }
+    rows
+}
+
+// Parses `LINUX_X64_FLAGS` rows from `LinuxX64Leaves.jet`.
+linux_syscall_table_parse_flags: fn(text: String) -> [SyscallTableFlagRow] {
+    ^rows: [SyscallTableFlagRow]{}
+    ^in_section: false
+    loop raw_line in text.split("\n").to_list() {
+        trimmed: raw_line.trim()
+        if trimmed == "LINUX_X64_FLAGS: [LinuxFlagRow]{{" {
+            in_section = true
+            skip
+        }
+        if !in_section { skip }
+        if trimmed == "}}" { break }
+        if !trimmed.starts_with("{{") { skip }
+        body: if trimmed.ends_with("}},") { trimmed.removeprefix("{{").removesuffix("}},") } else { trimmed.removeprefix("{{").removesuffix("}}") }
+        name: linux_syscall_table_str_field(body, "name")
+        if name == "" { skip }
+        syscall: linux_syscall_table_str_field(body, "syscall")
+        value: Int.parse(linux_syscall_table_scalar_field(body, "value")) !! -1
+        since: linux_syscall_table_str_field(body, "since")
+        missing: linux_syscall_table_scalar_field(body, "missing").removeprefix(".").copy()
+        fallback: linux_syscall_table_str_field(body, "fallback")
+        unavailable: linux_syscall_table_list_field(body, "unavailable")
+        rows.push(SyscallTableFlagRow{
+            syscall: syscall,
+            name: name,
+            value: value,
+            since: since,
+            missing: missing,
+            fallback: fallback,
+            unavailable: unavailable,
+        })
+    }
+    rows
+}
+
+// Finds `name` in `tbl_rows`; returns its number or -1.
+linux_syscall_table_find_kernel_number: fn(tbl_rows: [SyscallTableKernelRow], name: String) -> Int {
+    loop row in tbl_rows {
+        if row.name == name { return row.number }
+    }
+    -1
+}
+
+// Finds `name` in `leaves`; returns its index or -1.
+linux_syscall_table_find_leaf: fn(leaves: [SyscallTableLeafRow], name: String) -> Int {
+    loop (index, row) in leaves {
+        if row.name == name { return index }
+    }
+    -1
+}
+
+// Validates parsed kernel rows, leaf rows, and flag rows against `--tag` and the 5.14 floor.
+linux_syscall_table_validate: fn(tbl_rows: [SyscallTableKernelRow], leaves: [SyscallTableLeafRow], flags: [SyscallTableFlagRow], tag: String) -> [String] {
+    ^problems: [String]{}
+    tag_code: linux_syscall_table_version_code(tag)
+    if tag_code < 0 {
+        problems.push("invalid --tag kernel version {tag}")
+        return problems
+    }
+    if tbl_rows.len() == 0 {
+        problems.push("kernel syscall table parsed zero common/64 rows")
+    }
+    if leaves.len() == 0 {
+        problems.push("LinuxX64Leaves.jet parsed zero leaf rows")
+    }
+    loop (index, row) in leaves {
+        if index > 0 && leaves[index - 1].number >= row.number {
+            problems.push("leaf row {row.name} ({row.number}) is not strictly ascending after {leaves[index - 1].name} ({leaves[index - 1].number})")
+        }
+        kernel_nr: linux_syscall_table_find_kernel_number(tbl_rows, row.name)
+        if kernel_nr < 0 {
+            problems.push("leaf row {row.name} is absent from kernel table")
+        } else if kernel_nr != row.number {
+            problems.push("leaf row {row.name} has number {row.number}, kernel table has {kernel_nr}")
+        }
+        if row.arity != row.args.len() {
+            problems.push("leaf row {row.name} has arity {row.arity} but {row.args.len()} args")
+        }
+        if row.reissue && row.arity > 5 {
+            problems.push("reissued leaf row {row.name} has arity {row.arity} > 5")
+        }
+        ^needs_raw: SYSCALL_TABLE_PROCESS_INTEGRITY.contains(row.name)
+        loop arg in row.args {
+            if arg == ".Address" || arg == ".Out" || arg == ".Fd" { needs_raw = true }
+        }
+        if needs_raw && row.use_kind != "Raw" {
+            problems.push("leaf row {row.name} must be .Raw (has Address/Out/Fd or process-integrity contract), got .{row.use_kind}")
+        }
+        since_code: linux_syscall_table_version_code(row.since)
+        if since_code < 0 {
+            problems.push("leaf row {row.name} has invalid since version {row.since}")
+        } else {
+            if since_code > tag_code {
+                problems.push("leaf row {row.name} since {row.since} exceeds --tag {tag}")
+            }
+            if since_code > SYSCALL_TABLE_FLOOR && row.missing == "Floor" {
+                problems.push("leaf row {row.name} since {row.since} is past 5.14 floor but marked .Floor")
+            }
+        }
+        if row.missing == "Floor" {
+            if row.fallback != "" || row.unavailable.len() > 0 {
+                problems.push("leaf row {row.name} is .Floor and must not declare fallback or unavailable errnos")
+            }
+        } else if row.missing == "Fallback" {
+            if row.fallback == "" || row.unavailable.len() == 0 {
+                problems.push("leaf row {row.name} is .Fallback and requires both fallback and unavailable errnos")
+            } else {
+                fb_idx: linux_syscall_table_find_leaf(leaves, row.fallback)
+                if fb_idx < 0 {
+                    problems.push("leaf row {row.name} fallback {row.fallback} has no leaf row")
+                } else if linux_syscall_table_version_code(leaves[fb_idx].since) > SYSCALL_TABLE_FLOOR {
+                    problems.push("leaf row {row.name} fallback {row.fallback} is above 5.14 floor")
+                }
+            }
+        } else if row.missing == "Refuse" {
+            if row.fallback != "" || row.unavailable.len() == 0 {
+                problems.push("leaf row {row.name} is .Refuse and requires empty fallback and non-empty unavailable errnos")
+            }
+        } else {
+            problems.push("leaf row {row.name} has unknown missing kind {row.missing}")
+        }
+        loop econst in row.unavailable {
+            if linux_syscall_table_errno_index(econst) < 0 {
+                problems.push("leaf row {row.name} names unknown unavailable errno {econst}")
+            }
+        }
+    }
+    loop flag in flags {
+        if linux_syscall_table_find_leaf(leaves, flag.syscall) < 0 {
+            problems.push("flag {flag.name} references unknown syscall {flag.syscall}")
+        }
+        since_code: linux_syscall_table_version_code(flag.since)
+        if since_code < 0 {
+            problems.push("flag {flag.name} has invalid since version {flag.since}")
+        } else {
+            if since_code > tag_code {
+                problems.push("flag {flag.name} since {flag.since} exceeds --tag {tag}")
+            }
+            if since_code > SYSCALL_TABLE_FLOOR && flag.missing == "Floor" {
+                problems.push("flag {flag.name} since {flag.since} is past 5.14 floor but marked .Floor")
+            }
+        }
+        if flag.missing == "Fallback" && (flag.fallback == "" || flag.unavailable.len() == 0) {
+            problems.push("flag {flag.name} is .Fallback and requires fallback text and unavailable errnos")
+        }
+        if flag.missing == "Refuse" && (flag.fallback != "" || flag.unavailable.len() == 0) {
+            problems.push("flag {flag.name} is .Refuse and requires empty fallback and unavailable errnos")
+        }
+        loop econst in flag.unavailable {
+            if linux_syscall_table_errno_index(econst) < 0 {
+                problems.push("flag {flag.name} names unknown unavailable errno {econst}")
+            }
+        }
+    }
+    problems
+}
+
+// Renders integer-only `Compiler/JetBackend/Source/OS/LinuxX64Syscalls.jet`.
+linux_syscall_table_render_syscalls: fn(tbl_rows: [SyscallTableKernelRow], leaves: [SyscallTableLeafRow], flags: [SyscallTableFlagRow], tag: String, tbl_name: String, tbl_sha: String, leaves_sha: String) -> String {
+    ^lines: [String]{
+        "// generated by Tools/Release/LinuxSyscallTable.jet from Linux {tag} {tbl_name} sha256 {tbl_sha} and LinuxX64Leaves.jet sha256 {leaves_sha}; do not edit",
+        "// Integer-only Linux x86-64 system-call numbers, leaf injection ids, flags, and unavailable errnos.",
+        "// Safe to include in Compiler/JetRuntime/sources.list and JetBackend's .Kernel policy.",
+        "",
+        "// Positive Linux errno values used by leaf and flag unavailable contracts.",
+    }
+    loop row in SYSCALL_TABLE_ERRNOS {
+        lines.push("{row.const_name}: {row.value}")
+        lines.push("")
+    }
+    lines.push("// Linux x86-64 system-call numbers from the kernel table.")
+    loop row in tbl_rows {
+        lines.push("OS_SYS_{row.name.removeprefix("_").to_upper()}: {row.number}")
+        lines.push("")
+    }
+    lines.push("// Stable 1-based fault-injection ids for each LinuxX64Leaves row.")
+    loop (index, row) in leaves {
+        lines.push("OS_LEAF_INJECT_{row.name.to_upper()}: {index + 1}")
+        lines.push("")
+    }
+    lines.push("// Flag values tracked in LinuxX64Leaves.")
+    loop flag in flags {
+        lines.push("OS_FLAG_{flag.name}: {flag.value}")
+        lines.push("")
+    }
+    lines.push("// Unavailable errno constants per system-call row.")
+    loop row in leaves {
+        loop econst in row.unavailable {
+            eidx: linux_syscall_table_errno_index(econst)
+            if eidx >= 0 {
+                lines.push("OS_UNAVAILABLE_{row.name.to_upper()}_{SYSCALL_TABLE_ERRNOS[eidx].short_name}: {SYSCALL_TABLE_ERRNOS[eidx].value}")
+                lines.push("")
+            }
+        }
+    }
+    lines.push("// Unavailable errno constants per flag row.")
+    loop flag in flags {
+        loop econst in flag.unavailable {
+            eidx: linux_syscall_table_errno_index(econst)
+            if eidx >= 0 {
+                lines.push("OS_FLAG_UNAVAILABLE_{flag.name}_{SYSCALL_TABLE_ERRNOS[eidx].short_name}: {SYSCALL_TABLE_ERRNOS[eidx].value}")
+                lines.push("")
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+// Renders compiler-side `Compiler/JetBackend/Source/OS/LinuxX64SyscallNames.jet`.
+linux_syscall_table_render_names: fn(tbl_rows: [SyscallTableKernelRow], tag: String, tbl_name: String, tbl_sha: String, leaves_sha: String) -> String {
+    ^max_num: 0
+    loop row in tbl_rows {
+        if row.number > max_num { max_num = row.number }
+    }
+    ^by_num: [String]{}
+    loop _ in 0..<max_num + 1 { by_num.push("") }
+    loop row in tbl_rows {
+        by_num[row.number] = row.name.copy()
+    }
+    ^lines: [String]{
+        "// generated by Tools/Release/LinuxSyscallTable.jet from Linux {tag} {tbl_name} sha256 {tbl_sha} and LinuxX64Leaves.jet sha256 {leaves_sha}; do not edit",
+        "// Compiler-side Linux x86-64 system-call name table indexed by number (\"\" for gaps).",
+        "",
+        "LINUX_X64_SYSCALL_NAMES: [String]{{",
+    }
+    loop name in by_num {
+        lines.push("    \"{name}\",")
+    }
+    lines.push("}}")
+    lines.push("")
+    lines.join("\n")
+}
+
+linux_syscall_table_resolve_path: fn(root: String, path: String) -> String {
+    if path.starts_with("/") { return path.copy() }
+    files.join(root, path)
+}
+
+linux_syscall_table_main: fn(args: [String], root: String) -[FS, IO]> Int {
+    options: linux_syscall_table_parse_args(args)
+    if options.errors.len() > 0 {
+        loop message in options.errors { term.eprint("syscalls: {message}") }
+        term.eprint(SYSCALL_TABLE_USAGE)
+        return 2
+    }
+    tbl_full: linux_syscall_table_resolve_path(root, options.tbl_path)
+    leaves_full: linux_syscall_table_resolve_path(root, options.leaves_path)
+    out_full: linux_syscall_table_resolve_path(root, options.out_path)
+    names_full: linux_syscall_table_resolve_path(root, options.names_out_path)
+    tbl_text: files.read(tbl_full) !! {
+        term.eprint("syscalls: cannot read {tbl_full}: {err:Debug}")
+        return 2
+    }
+    leaves_text: files.read(leaves_full) !! {
+        term.eprint("syscalls: cannot read {leaves_full}: {err:Debug}")
+        return 2
+    }
+    tbl_rows: linux_syscall_table_parse_tbl(tbl_text)
+    leaves: linux_syscall_table_parse_leaves(leaves_text)
+    flags: linux_syscall_table_parse_flags(leaves_text)
+    problems: linux_syscall_table_validate(tbl_rows, leaves, flags, options.tag)
+    if problems.len() > 0 {
+        loop message in problems { term.eprint("syscalls: {message}") }
+        return 1
+    }
+    tbl_name: linux_syscall_table_basename(options.tbl_path)
+    tbl_sha: sha256_hex(tbl_text.bytes())
+    leaves_sha: sha256_hex(leaves_text.bytes())
+    rendered_syscalls: linux_syscall_table_render_syscalls(tbl_rows, leaves, flags, options.tag, tbl_name, tbl_sha, leaves_sha)
+    rendered_names: linux_syscall_table_render_names(tbl_rows, options.tag, tbl_name, tbl_sha, leaves_sha)
+    if options.check {
+        ^stale: 0
+        if (files.read(out_full) !! "") != rendered_syscalls {
+            term.eprint("syscalls: {options.out_path} is out of date")
+            stale += 1
+        }
+        if (files.read(names_full) !! "") != rendered_names {
+            term.eprint("syscalls: {options.names_out_path} is out of date")
+            stale += 1
+        }
+        if stale > 0 { return 1 }
+        print("linux x86-64 syscall tables check passed ({tbl_rows.len()} kernel syscalls, {leaves.len()} leaves, {flags.len()} flags)")
+        return 0
+    }
+    files.write(out_full, rendered_syscalls) !! {
+        term.eprint("syscalls: cannot write {out_full}: {err:Debug}")
+        return 1
+    }
+    files.write(names_full, rendered_names) !! {
+        term.eprint("syscalls: cannot write {names_full}: {err:Debug}")
+        return 1
+    }
+    print("wrote {options.out_path} and {options.names_out_path} ({tbl_rows.len()} kernel syscalls, {leaves.len()} leaves, {flags.len()} flags)")
+    0
+}
+
+#Test("parser accepts both syscall_64.tbl and unistd_64.h inputs and skips x32 rows") {
+    tbl: "# comment\n0\tcommon\tread\tsys_read\n512\tx32\trt_sigaction\tcompat_sys_rt_sigaction\n1\tcommon\twrite\tsys_write\n"
+    from_tbl: linux_syscall_table_parse_tbl(tbl)
+    assert_eq(from_tbl.len(), 2)
+    assert_eq(from_tbl[0].name, "read")
+    assert_eq(from_tbl[0].number, 0)
+    assert_eq(from_tbl[1].name, "write")
+    assert_eq(from_tbl[1].number, 1)
+    hdr: "#ifndef _ASM_UNISTD_64_H\n#define __NR_read 0\n#define __NR_openat2 437\n#endif\n"
+    from_hdr: linux_syscall_table_parse_tbl(hdr)
+    assert_eq(from_hdr.len(), 2)
+    assert_eq(from_hdr[1].name, "openat2")
+    assert_eq(from_hdr[1].number, 437)
+}
+
+#Test("validator refuses past-tag rows, past-floor .Floor rows, reissue arity > 5, and unsafe .Typed rows") {
+    tbl: [SyscallTableKernelRow]{
+        {number: 0, name: "read"},
+        {number: 437, name: "openat2"},
+        {number: 462, name: "mseal"},
+    }
+    bad_leaves: [SyscallTableLeafRow]{
+        {name: "read", number: 0, arity: 6, args: [String]{".Fd", ".Out", ".Length", ".Value", ".Value", ".Value"}, use_kind: "Typed", since: "2.6.16", missing: "Floor", fallback: "", unavailable: [String]{}, reissue: true},
+        {name: "openat2", number: 437, arity: 4, args: [String]{".Fd", ".Address", ".Address", ".Length"}, use_kind: "Raw", since: "5.6", missing: "Refuse", fallback: "", unavailable: [String]{"OS_ERRNO_ENOSYS"}, reissue: false},
+        {name: "mseal", number: 462, arity: 3, args: [String]{".Address", ".Length", ".Flags"}, use_kind: "Raw", since: "6.10", missing: "Floor", fallback: "", unavailable: [String]{}, reissue: false},
+    }
+    problems: linux_syscall_table_validate(tbl, bad_leaves, [SyscallTableFlagRow]{}, "v6.8")
+    joined: problems.join("\n")
+    assert(joined.contains("arity 6 > 5"))
+    assert(joined.contains("must be .Raw"))
+    assert(joined.contains("exceeds --tag v6.8"))
+    assert(joined.contains("past 5.14 floor"))
+}
+
+#Test("renderer emits deterministic headers, integer constants, and indexed name array") {
+    tbl: [SyscallTableKernelRow]{
+        {number: 0, name: "read"},
+        {number: 2, name: "open"},
+    }
+    leaves: [SyscallTableLeafRow]{
+        {name: "read", number: 0, arity: 3, args: [String]{".Fd", ".Out", ".Length"}, use_kind: "Raw", since: "2.6.16", missing: "Floor", fallback: "", unavailable: [String]{}, reissue: true},
+    }
+    flags: [SyscallTableFlagRow]{
+        {syscall: "read", name: "TEST_FLAG", value: 7, since: "6.1", missing: "Fallback", fallback: "skip", unavailable: [String]{"OS_ERRNO_EINVAL"}},
+    }
+    syscalls_out: linux_syscall_table_render_syscalls(tbl, leaves, flags, "v6.18.7", "syscall_64.tbl", "aaa", "bbb")
+    assert(syscalls_out.starts_with("// generated by Tools/Release/LinuxSyscallTable.jet from Linux v6.18.7 syscall_64.tbl sha256 aaa and LinuxX64Leaves.jet sha256 bbb; do not edit"))
+    assert(syscalls_out.contains("OS_SYS_READ: 0"))
+    assert(syscalls_out.contains("OS_LEAF_INJECT_READ: 1"))
+    assert(syscalls_out.contains("OS_FLAG_TEST_FLAG: 7"))
+    assert(syscalls_out.contains("OS_FLAG_UNAVAILABLE_TEST_FLAG_EINVAL: 22"))
+    names_out: linux_syscall_table_render_names(tbl, "v6.18.7", "syscall_64.tbl", "aaa", "bbb")
+    assert(names_out.contains("    \"read\",\n    \"\",\n    \"open\","))
+}

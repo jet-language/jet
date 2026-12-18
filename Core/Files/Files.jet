@@ -22,6 +22,8 @@ use {
     scope_reads.[scope_roots, scope_has_parent, scope_part_name, scope_input_error, scope_target, scope_bytes_at, scope_stat_at, scope_list_at]
     process_rt: jet.runtime.process
     path_syntax: __core_files_syntax_path
+    effects: core.effects
+    core.prelude.[Transient]
 }
 
 // The units under `Core/Files/Runtime/` implement this module and stay
@@ -89,6 +91,11 @@ impl Path.DSL {
     /// ```jet
     /// name: "a b/c"
     /// Path{/srv/{name}/log}.to_string() // => /srv/a%20b%2Fc/log
+    /// ^direct: ""
+    /// #Raw("parts and holes come from Path.parse") {
+    ///     direct = Path.build([String]{"/srv/", "/log"}, [String]{name.copy()}).to_string()
+    /// }
+    /// direct // => /srv/a%20b%2Fc/log
     /// ```
     build: fn(parts: [String], holes: [String]) -[]> Path { Path.from(path_dsl_text(parts, holes)) }
 }
@@ -113,7 +120,7 @@ path_dsl_parse: fn(raw: String) -[]> DSLParseResult<[String], DSLSlot> {
         }
     }
     holes: [loop hspan in holes_split.hole_spans { DSLHoleSpec{span: hspan, slot: DSLSlot.Text} }]
-    DSLParseResult{shape: Val(holes_split.parts), holes: holes, tokens: tokens, errors: [DSLError]{}}
+    DSLParseResult{shape: Val(holes_split.parts.copy()), holes: holes, tokens: tokens, errors: [DSLError]{}}
 }
 
 // A `Path{…}` literal's text: each hole's display text is one percent-encoded
@@ -238,6 +245,8 @@ impl Path {
     normalize: fn(self) -> Path { rt.path_normalize(self) }
 
     /// Whether this path lies under `other`, compared lexically.
+    /// This is pure lexical comparison and is not symlink truth; canonicalize
+    /// both paths on the filesystem when symlink identity matters.
     ///
     /// ```jet
     /// log: Path.from("/srv/app/log")
@@ -336,11 +345,15 @@ priv raw_name_order: fn(left: [U8], right: [U8]) -> Ordering {
     left.len() <=> right.len()
 }
 
-/// Whether a call follows a final symbolic link. `Refuse`
-/// reports `IOError.InvalidInput` when the path ends in a link.
+/// Whether a call follows a symbolic link. `Refuse` reports
+/// `IOError.InvalidInput` when the path ends in a link. `InsideRoot` is for a
+/// held root and is accepted only by `scope`: a link is followed only while
+/// its target stays below the root. A path call or a held-directory method has
+/// no root to stay below, so `InsideRoot` there reports `IOError.InvalidInput`.
 LinkPolicy: enum {
     Follow,
     Refuse,
+    InsideRoot,
 }
 
 /// What `rename` does when the target name exists.
@@ -391,7 +404,9 @@ FileID: struct {
 /// What `stat` reports about one directory entry. A final link is described
 /// itself, never its target. `owner` is None where the system has no numeric
 /// owner (Windows), and `created` is None where the file system keeps no
-/// birth time. Times are wall-clock `DateTime` values with nanosecond
+/// birth time. `reparse_tag` is the Windows reparse tag of an entry that is a
+/// reparse point, and None for every other entry and on Unix, which has no
+/// reparse points. Times are wall-clock `DateTime` values with nanosecond
 /// precision.
 Stat: struct {
     size: Int,
@@ -404,11 +419,13 @@ Stat: struct {
     id: FileID,
     links: Int,
     owner: Int?,
-    /// Unix reports allocated 512-byte blocks multiplied by 512 with signed saturation; Windows and other non-Unix platforms report logical file length in bytes, not allocated space.
+    /// Bytes allocated for the file on disk: on Unix, `st_blocks * 512` with signed saturation; on Windows, `AllocationSize` from `FileStandardInfo` (falling back to logical `size` only on other platforms that do not expose allocated bytes).
     size_on_disk: Int,
     modified: DateTime,
+    /// Last metadata or content change time: `st_ctime` on Unix and `ChangeTime` from `FileBasicInfo` on Windows.
     changed: DateTime,
     created: DateTime?,
+    reparse_tag: U32?,
 }
 
 /// The room on the file system holding a path, in bytes (`space`). `free`
@@ -454,12 +471,20 @@ WalkEntry: struct {
 // outside core.files reads or replaces the authority behind it.
 FileScope: struct {
     priv authority: Authority,
+    priv links: LinkPolicy,
 
     // Every method reaches `path` only below one of the authority's
     // `FS.Read("<root>")` roots: a relative path below each root in turn, an
-    // absolute one below each absolute root it starts with. The root and every
-    // part below it are opened from their held parent without following a
-    // link, and a path outside every root is `IOError.PermissionDenied`.
+    // absolute one below each absolute root it starts with. The root is opened
+    // without following a link, and the path below it is resolved by the
+    // system in one step that never leaves the held root (`openat2` with
+    // `RESOLVE_BENEATH` on Linux). A path outside every root is
+    // `IOError.PermissionDenied`. By default no link below the root is
+    // followed (`IOError.InvalidInput`). With `links: .InsideRoot` a link
+    // below the root is followed while its target stays below the root; an
+    // absolute target or one that climbs out is `IOError.PermissionDenied`.
+    // A scope never follows a link out of its root, so a scope made with
+    // `links: .Follow` refuses every call with `IOError.InvalidInput`.
 
     /// The text of the regular file at `path` below a root.
     ///
@@ -482,7 +507,9 @@ FileScope: struct {
     /// ```
     read_bytes: fn(self, path: String) -[FS.Read]> [U8] IOError! { scoped_read_bytes(self, path)! }
 
-    /// Describe the entry `path` below a root without following a final link.
+    /// Describe the entry `path` below a root without following a final link,
+    /// unless the scope was made with `links: .InsideRoot`, which describes the
+    /// target of a link that stays below the root.
     ///
     /// ```jet
     /// root: core.testing.temp_dir("scope-stat")
@@ -511,7 +538,7 @@ FileScope: struct {
         /// write("{root}/a.txt", "kept") !! panic("{err}")
         /// held: scope(Authority.from_rights([String]{"FS.Read(\"{root}\")"}))
         /// text: held.read("a.txt") !! ""
-        /// close(held)
+        /// held.close()
         /// text // => kept
         /// ```
         close: fn(^^self) {}
@@ -668,7 +695,7 @@ MappedWrite: struct {
     /// root: core.testing.temp_dir("map-write-len")
     /// write("{root}/f", "abc") !! panic("{err}")
     /// ^count: -1
-    /// #Unsafe("a doc example owns its temporary file") {
+    /// #Raw("a doc example owns its temporary file") {
     ///     mapped: map_write("{root}/f") !! panic("{err}")
     ///     count = mapped.len()
     /// }
@@ -680,7 +707,7 @@ MappedWrite: struct {
     /// root: core.testing.temp_dir("map-write-is-empty")
     /// write("{root}/f", "abc") !! panic("{err}")
     /// ^empty: true
-    /// #Unsafe("a doc example owns its temporary file") {
+    /// #Raw("a doc example owns its temporary file") {
     ///     mapped: map_write("{root}/f") !! panic("{err}")
     ///     empty = mapped.is_empty()
     /// }
@@ -695,7 +722,7 @@ MappedWrite: struct {
     /// root: core.testing.temp_dir("map-write-at")
     /// write("{root}/f", "abcd") !! panic("{err}")
     /// ^outside: false
-    /// #Unsafe("a doc example owns its temporary file") {
+    /// #Raw("a doc example owns its temporary file") {
     ///     ^mapped: map_write("{root}/f") !! panic("{err}")
     ///     mapped.write_at(1, "XY".bytes()) !! panic("{err}")
     ///     outside = mapped.write_at(3, "XY".bytes()) == .Err(_)
@@ -718,7 +745,7 @@ MappedWrite: struct {
     /// root: core.testing.temp_dir("map-write-sync")
     /// write("{root}/f", "ab") !! panic("{err}")
     /// ^text: ""
-    /// #Unsafe("a doc example owns its temporary file") {
+    /// #Raw("a doc example owns its temporary file") {
     ///     ^mapped: map_write("{root}/f") !! panic("{err}")
     ///     mapped.write_at(0, "z".bytes()) !! panic("{err}")
     ///     mapped.sync() !! panic("{err}")
@@ -739,7 +766,7 @@ MappedWrite: struct {
         /// write("{root}/f", "A") !! panic("{err}")
         /// ^first: false
         /// ^past: false
-        /// #Unsafe("a doc example owns its temporary file") {
+        /// #Raw("a doc example owns its temporary file") {
         ///     mapped: map_write("{root}/f") !! panic("{err}")
         ///     first = mapped.get(0) == Val(U8{65})
         ///     past = mapped.get(1) == None
@@ -759,7 +786,7 @@ MappedWrite: struct {
         /// ```jet
         /// root: core.testing.temp_dir("map-write-set")
         /// write("{root}/f", "A") !! panic("{err}")
-        /// #Unsafe("a doc example owns its temporary file") {
+        /// #Raw("a doc example owns its temporary file") {
         ///     ^mapped: map_write("{root}/f") !! panic("{err}")
         ///     mapped.set(0, U8{66})
         ///     mapped.close()
@@ -782,7 +809,7 @@ MappedWrite: struct {
         /// root: core.testing.temp_dir("map-write-close")
         /// write("{root}/f", "A") !! panic("{err}")
         /// ^count: 0
-        /// #Unsafe("a doc example owns its temporary file") {
+        /// #Raw("a doc example owns its temporary file") {
         ///     first: map_write("{root}/f") !! panic("{err}")
         ///     first.close()
         ///     second: map_write("{root}/f") !! panic("{err}")
@@ -837,7 +864,7 @@ FileLock: struct {
         /// root: core.testing.temp_dir("lock-close")
         /// held: lock("{root}/held.lock") !! panic("{err}")
         /// while_held: try_lock("{root}/held.lock") !! None
-        /// close(held)
+        /// held.close()
         /// after: try_lock("{root}/held.lock") !! None
         /// while_held == None // => true
         /// after != None // => true
@@ -865,26 +892,6 @@ priv lock_owner: fn(path: ^^String, fd: ^LockFd) -> FileLock {
     value: fd.fd
     fd.fd = -1
     rt.lock_owner(path, value)
-}
-
-/// An exclusive advisory lock on a held directory. Closing this owner releases
-/// the OS lock without removing any filesystem name.
-AdvisoryLock: struct {
-    priv handle: Int,
-
-    impl Close {
-        /// Releases the directory's lock, so it can be taken again.
-        ///
-        /// ```jet
-        /// root: core.testing.temp_dir("advisory-close")
-        /// folder: open_directory(root) !! panic("{err}")
-        /// first: folder.lock() !! panic("{err}")
-        /// again_refused: folder.lock() == .Err(_)
-        /// first.close()
-        /// again_refused && folder.lock() == .Ok(_) // => true
-        /// ```
-        close: fn(^^self) { rt.close_directory(self.handle) }
-    }
 }
 
 /// A read-only handle (`files.open`) refuses the write methods and a
@@ -1092,7 +1099,7 @@ FileReader: struct {
         /// root: core.testing.temp_dir("reader-close")
         /// write("{root}/f", "kept") !! panic("{err}")
         /// reader: open("{root}/f") !! panic("{err}")
-        /// close(reader)
+        /// reader.close()
         /// read("{root}/f") !! "" // => kept
         /// ```
         close: fn(^^self) {}
@@ -1134,7 +1141,10 @@ FileWriter: struct {
     /// writer.set_mode(384) !! panic("{err}")
     /// (stat("{root}/f") !! panic("{err}")).mode % 512 // => 384
     /// ```
-    set_mode: fn(self, mode: Int) -[FS.Replace]> IOError! { rt.writer_set_mode(self, mode)! }
+    set_mode: fn(self, mode: Int) -[FS.Replace]> IOError! {
+        file_fault_replace(.Write, self.path)!
+        rt.writer_set_mode(self, mode)!
+    }
 
     /// Reserve disk space for the first `size` bytes (posix_fallocate), so
     /// later writes there cannot fail for lack of space. A shorter file grows
@@ -1147,7 +1157,10 @@ FileWriter: struct {
     /// writer.allocate(10) !! panic("{err}")
     /// (stat("{root}/f") !! panic("{err}")).size // => 10
     /// ```
-    allocate: fn(self, size: Int) -[FS.Add]> IOError! { rt.writer_allocate(self, size)! }
+    allocate: fn(self, size: Int) -[FS.Add]> IOError! {
+        file_fault_add(.Write, self.path)!
+        rt.writer_allocate(self, size)!
+    }
 
     /// Write every byte in `bytes` to the buffered handle.
     ///
@@ -1170,6 +1183,23 @@ FileWriter: struct {
     /// read("{root}/f") !! "" // => durable
     /// ```
     fsync: fn(^self) -[Time.Wait]> IOError! { rt.writer_fsync(^self)! }
+
+    /// Flush buffered bytes and close the file, reporting any flush or close
+    /// failure. Consumes the writer so it cannot be used after finishing.
+    ///
+    /// ```jet
+    /// root: core.testing.temp_dir("writer-finish")
+    /// if create("{root}/f") == .Ok(w) {
+    ///     ^writer: w
+    ///     _: writer.write_all("done".bytes())
+    ///     _: writer.finish()
+    /// }
+    /// read("{root}/f") !! "" // => done
+    /// ```
+    finish: fn(^^self) -[Time.Wait]> IOError! {
+        ^writer: self
+        rt.writer_finish(^writer)!
+    }
 
     /// `write_bytes` hands over every byte; the bytes are buffered until
     /// `flush`, `fsync` or close. `write` and `write_line` are the Prelude
@@ -1211,7 +1241,7 @@ FileWriter: struct {
         /// root: core.testing.temp_dir("writer-close")
         /// ^writer: create("{root}/f") !! panic("{err}")
         /// writer.write_line("line") !! panic("{err}")
-        /// close(writer)
+        /// writer.close()
         /// (read("{root}/f") !! "") == "line\n" // => true
         /// ```
         close: fn(^^self) {}
@@ -1219,7 +1249,11 @@ FileWriter: struct {
 }
 
 /// A `FileScope` that reads only below the `FS.Read` roots `authority`
-/// grants.
+/// grants. `links` says what the scope does with a symbolic link below a
+/// root: `.Refuse` (the default) refuses it with `IOError.InvalidInput`, and
+/// `.InsideRoot` follows it while its target stays below the root. A scope
+/// never follows a link out of its root, so a scope made with `.Follow`
+/// refuses every call with `IOError.InvalidInput`.
 ///
 /// ```jet
 /// root: core.testing.temp_dir("files-scope")
@@ -1227,8 +1261,10 @@ FileWriter: struct {
 /// held: scope(Authority.from_rights([String]{"FS.Read(\"{root}\")"}))
 /// held.read("a.txt") !! "" // => inside
 /// held.read("/etc/hostname") == .Err(_) // => true
+/// followed: scope(Authority.from_rights([String]{"FS.Read(\"{root}\")"}), links: .Follow)
+/// followed.read("a.txt") == .Err(.InvalidInput(_)) // => true
 /// ```
-scope: fn(authority: Authority) -[FS]> FileScope { authority: authority.copy() }
+scope: fn(authority: Authority, links: LinkPolicy{.Refuse}) -[FS]> FileScope { authority: authority.copy(), links: links }
 
 /// Open `path` for reading. `links: .Refuse` refuses a
 /// path that ends in a symbolic link. Every handle is close-on-exec.
@@ -1242,7 +1278,9 @@ scope: fn(authority: Authority) -[FS]> FileScope { authority: authority.copy() }
 /// open("{root}/missing") == .Err(.NotFound(_)) // => true
 /// ```
 open: fn(path: Path | String, links: LinkPolicy{.Follow}) -[FS.Read]> FileReader IOError! {
-    rt.open_reader(-1, path_text(path), link_code(links))!
+    text: path_text(path)
+    file_fault_read(.Read, text)!
+    rt.open_reader(-1, text, link_code(links, .Read, text)!)!
 }
 
 /// Open `path` for reading without waiting: a FIFO with no writer opens at
@@ -1256,7 +1294,9 @@ open: fn(path: Path | String, links: LinkPolicy{.Follow}) -[FS.Read]> FileReader
 /// bytes == "abc".bytes() // => true
 /// ```
 open_nonblocking: fn(path: Path | String) -[FS.Read]> FileReader IOError! {
-    rt.open_reader_nonblocking(path_text(path))!
+    text: path_text(path)
+    file_fault_read(.Read, text)!
+    rt.open_reader_nonblocking(text)!
 }
 
 /// Open `path` for writing from empty: an existing file's bytes are replaced.
@@ -1272,7 +1312,9 @@ open_nonblocking: fn(path: Path | String) -[FS.Read]> FileReader IOError! {
 /// read("{root}/f") !! "" // => new
 /// ```
 create: fn(path: Path | String, mode: Int?{None}, links: LinkPolicy{.Follow}) -[FS.Replace]> FileWriter IOError! {
-    rt.open_writer(-1, path_text(path), false, 0, mode ?? -1, link_code(links))!
+    text: path_text(path)
+    file_fault_replace(.Write, text)!
+    rt.open_writer(-1, text, false, 0, mode ?? -1, link_code(links, .Write, text)!)!
 }
 
 /// Create the new file `path` and open it for writing. An existing name is
@@ -1289,7 +1331,9 @@ create: fn(path: Path | String, mode: Int?{None}, links: LinkPolicy{.Follow}) -[
 /// read("{root}/fresh") !! "" // => made
 /// ```
 create_new: fn(path: Path | String, mode: Int?{None}, links: LinkPolicy{.Follow}) -[FS.Add]> FileWriter IOError! {
-    rt.open_writer_add(-1, path_text(path), false, 1, mode ?? -1, link_code(links))!
+    text: path_text(path)
+    file_fault_add(.Write, text)!
+    rt.open_writer_add(-1, text, false, 1, mode ?? -1, link_code(links, .Write, text)!)!
 }
 
 /// Open `path` for appending, creating it when missing.
@@ -1303,7 +1347,9 @@ create_new: fn(path: Path | String, mode: Int?{None}, links: LinkPolicy{.Follow}
 /// (read("{root}/log") !! "") == "a\nb\n" // => true
 /// ```
 append: fn(path: Path | String, mode: Int?{None}, links: LinkPolicy{.Follow}) -[FS.Add]> FileWriter IOError! {
-    rt.open_writer_add(-1, path_text(path), true, 0, mode ?? -1, link_code(links))!
+    text: path_text(path)
+    file_fault_add(.Write, text)!
+    rt.open_writer_add(-1, text, true, 0, mode ?? -1, link_code(links, .Write, text)!)!
 }
 
 /// Path parameters take text or a `Path`, the same shape as every other
@@ -1315,9 +1361,26 @@ priv path_text: fn(path: Path | String) -> String {
     }
 }
 
-priv link_code: fn(links: LinkPolicy) -> Int {
-    if links == .Refuse { return 1 }
-    0
+// The runtime's link code for a path call: 0 follows, 1 refuses a final
+// link. A path call holds no root to stay below, so `InsideRoot` is
+// `IOError.InvalidInput`; only `scope` accepts it.
+priv link_code: fn(links: LinkPolicy, operation: IOOperation, path: String) -> Int IOError! {
+    if links == {
+        .Follow -> Ok(0)
+        .Refuse -> Ok(1)
+        .InsideRoot -> Err(link_inside_root_refused(operation, path))
+    }
+}
+
+priv link_inside_root_refused: fn(operation: IOOperation, path: String) -> IOError {
+    IOError.InvalidInput(
+        IOContext{
+            operation: operation,
+            resource: Val(path.copy()),
+            os_code: None,
+            cause: Val("links: .InsideRoot needs a held root; hold one with files.scope(authority, links: .InsideRoot)"),
+        },
+    )
 }
 
 priv rename_code: fn(if_exists: RenameIfExists) -> Int {
@@ -1350,6 +1413,7 @@ Directory: struct {
     /// ```
     open: fn(self, name: String) -[FS.Read]> FileReader IOError! {
         held_name(self.path, name, false)!
+        file_fault_read(.Read, name)!
         rt.open_reader(self.handle, name, 1)!
     }
 
@@ -1366,6 +1430,7 @@ Directory: struct {
     /// ```
     create: fn(self, name: String, mode: Int?{None}) -[FS.Replace]> FileWriter IOError! {
         held_name(self.path, name, true)!
+        file_fault_replace(.Write, name)!
         rt.open_writer(self.handle, name, false, 0, mode ?? -1, 1)!
     }
 
@@ -1380,6 +1445,7 @@ Directory: struct {
     /// ```
     create_new: fn(self, name: String, mode: Int?{None}) -[FS.Add]> FileWriter IOError! {
         held_name(self.path, name, true)!
+        file_fault_add(.Write, name)!
         rt.open_writer_add(self.handle, name, false, 1, mode ?? -1, 1)!
     }
 
@@ -1399,6 +1465,7 @@ Directory: struct {
     /// ```
     open_raw: fn(self, name: [U8]) -[FS.Read]> FileReader IOError! {
         raw_held_name(self.path, name, false)!
+        file_fault_read(.Read, self.path)!
         rt.open_reader_raw(self.handle, name)!
     }
 
@@ -1416,6 +1483,7 @@ Directory: struct {
     /// ```
     create_raw: fn(self, name: [U8], mode: Int?{None}) -[FS.Replace]> FileWriter IOError! {
         raw_held_name(self.path, name, true)!
+        file_fault_replace(.Write, self.path)!
         rt.open_writer_raw(self.handle, name, 0, mode ?? -1)!
     }
 
@@ -1431,6 +1499,7 @@ Directory: struct {
     /// ```
     create_new_raw: fn(self, name: [U8], mode: Int?{None}) -[FS.Add]> FileWriter IOError! {
         raw_held_name(self.path, name, true)!
+        file_fault_add(.Write, self.path)!
         rt.open_writer_raw_add(self.handle, name, 1, mode ?? -1)!
     }
 
@@ -1445,7 +1514,7 @@ Directory: struct {
     /// ```
     open_directory: fn(self, name: String) -[FS.Read]> Directory IOError! {
         held_name(self.path, name, false)!
-        key: rt.open_directory(self.handle, name)!
+        key: rt.open_directory(self.handle, name, 1)!
         Ok(Directory{stored_path: join(self.path, name), handle: key})
     }
 
@@ -1462,7 +1531,7 @@ Directory: struct {
     create_directory: fn(self, name: String, mode: Int?{None}) -[FS.Read, FS.Add]> Directory IOError! {
         held_name(self.path, name, true)!
         rt.create_directory(self.handle, name, mode ?? -1)!
-        key: rt.open_directory(self.handle, name)!
+        key: rt.open_directory(self.handle, name, 1)!
         Ok(Directory{stored_path: join(self.path, name), handle: key})
     }
 
@@ -1485,28 +1554,35 @@ Directory: struct {
     list: fn(self) -[FS.Read]> [DirectoryEntry] IOError! {
         rows: rt.list_directory(self.handle)!
         ^out: [DirectoryEntry]{}
-        loop row in rows {
-            ^raw: [U8]{}
-            ^i: 1
-            loop i < row.len() {
-                raw.push(row[i])
-                i += 1
-            }
-            text: unicode_basename(raw)
-            unicode: text != None
-            name: text ?? replacement_name(raw)
-            out.push(
-                DirectoryEntry{
-                    name: name.copy(),
-                    path: join(self.path, name),
-                    is_dir: row[0] == (U8{1}),
-                    raw_name: raw,
-                    name_is_unicode: unicode,
-                },
-            )
-        }
+        loop row in rows { out.push(directory_row_entry(self.path, row, 1)) }
         out.sort_by(fn(left: DirectoryEntry, right: DirectoryEntry) { raw_name_order(left.raw_name, right.raw_name) })
         Ok(out)
+    }
+
+    /// The entries read lazily, in the order the system gives them, with no
+    /// order promised: a loop over the result yields each one as
+    /// `DirectoryEntry IOError!` and can stop before the rest are read. A
+    /// name whose type can't be read yields its error and the loop goes on; a
+    /// failed directory read yields its error and ends the listing. The
+    /// listing opens its own descriptor when the loop starts and closes it at
+    /// the end or when the loop is left early. `list` reads every entry and
+    /// sorts them instead.
+    ///
+    /// ```jet
+    /// root: core.testing.temp_dir("directory-entries")
+    /// write("{root}/b.txt", "") !! panic("{err}")
+    /// create_dir_all("{root}/a") !! panic("{err}")
+    /// folder: open_directory(root) !! panic("{err}")
+    /// ^names: [String]{}
+    /// loop item in folder.entries() {
+    ///     entry: item !! panic("{err}")
+    ///     names.push("{entry.name}:{entry.is_dir}")
+    /// }
+    /// names.sort()
+    /// names == [String]{"a:true", "b.txt:false"} // => true
+    /// ```
+    entries: fn(self) -[FS.Read]> DirectoryEntries {
+        DirectoryEntries{stored_path: self.path, parent: self.handle}
     }
 
     /// Describe the held directory itself.
@@ -1593,6 +1669,23 @@ Directory: struct {
         rt.remove_at(self.handle, name, false)!
     }
 
+    /// Set the modification time, the access time or both of the entry
+    /// `name`, as `files.set_times` does, through this directory: a renamed
+    /// or replaced ancestor cannot redirect the change.
+    ///
+    /// ```jet
+    /// root: core.testing.temp_dir("directory-set-times")
+    /// write("{root}/a.txt", "") !! panic("{err}")
+    /// folder: open_directory(root) !! panic("{err}")
+    /// at: core.time.from_unix_nanoseconds(1700000000123456789)
+    /// folder.set_times("a.txt", modified: Val(at)) !! panic("{err}")
+    /// (folder.entry_stat("a.txt") !! panic("{err}")).modified == at // => true
+    /// ```
+    set_times: fn(self, name: String, modified: DateTime?{None}, accessed: DateTime?{None}, links: LinkPolicy{.Follow}) -[FS.Replace]> IOError! {
+        held_name(self.path, name, true)!
+        times_at(self.handle, name, modified, accessed, links)!
+    }
+
     /// Remove the non-directory entry whose name is exactly the bytes `name`;
     /// `open_raw` says which names are refused.
     ///
@@ -1636,24 +1729,64 @@ Directory: struct {
     /// ```
     fsync: fn(self) -[FS.Add]> IOError! { rt.fsync_directory(self.handle)! }
 
-    /// Acquire an exclusive, nonblocking flock on this directory's identity.
-    /// An independent descriptor owns the lock until the returned owner closes,
-    /// even if the directory is renamed or this Directory is closed.
+    /// Wait for the exclusive lock on the regular file `name` in this
+    /// directory, as `files.lock` does for a path, and return its `FileLock`.
+    /// The file is opened through this handle, never by path: a missing one
+    /// is created owner-only, and a final link is refused. Closing the owner
+    /// releases the lock but never removes the file, so a store keeps its
+    /// lock name (such as `.lock`) for good and leaves it out of its data.
+    /// The lock binds only writers that take it; it cannot stop one that
+    /// replaces the name without taking it.
     ///
     /// ```jet
     /// root: core.testing.temp_dir("directory-lock")
     /// folder: open_directory(root) !! panic("{err}")
-    /// held: folder.lock() !! panic("{err}")
-    /// folder.lock() == .Err(_) // => true
+    /// held: folder.lock(".lock") !! panic("{err}")
+    /// while_held: folder.try_lock(".lock") !! None
+    /// close(held)
+    /// after: folder.try_lock(".lock") !! None
+    /// while_held == None // => true
+    /// after != None // => true
+    /// exists("{root}/.lock") // => true
     /// ```
-    lock: fn(self) -[FS.Read, FS.Add]> AdvisoryLock IOError! {
-        key: rt.open_directory(self.handle, ".")!
-        if rt.flock(key, 6) == {
-            .Ok(_) -> Ok(AdvisoryLock{handle: key})
-            .Err(error) -> {
-                rt.close_directory(key)
-                Err(error)
+    lock: fn(self, name: String, timeout: Duration?{None}) -[FS, Env]> FileLock IOError! {
+        held_name(self.path, name, true)!
+        shown: join(self.path, name)
+        bounded: timeout != None
+        ns: if timeout == .Val(duration) { duration.ns } else { 0 }
+        ^deadline: 0
+        loop {
+            ^fd: held_lock_open(self, name, shown)!
+            waited: rt.lock_wait(fd.fd, ns, bounded, deadline)
+            deadline = waited.deadline_ns
+            if waited.timed_out { return Err(lock_timeout(shown)) }
+            if !waited.acquired { return Err(lock_errno(shown, waited.errno, waited.platform)) }
+            if held_lock_current(self, name, shown, fd.fd)! { return Ok(lock_owner(shown, ^fd)) }
+        }
+    }
+
+    /// Take the lock `lock` waits for without waiting: None only when
+    /// another owner holds it.
+    ///
+    /// ```jet
+    /// root: core.testing.temp_dir("directory-try-lock")
+    /// folder: open_directory(root) !! panic("{err}")
+    /// first: folder.try_lock(".lock") !! None
+    /// second: folder.try_lock(".lock") !! None
+    /// first != None // => true
+    /// second == None // => true
+    /// ```
+    try_lock: fn(self, name: String) -[FS, Env]> FileLock? IOError! {
+        held_name(self.path, name, true)!
+        shown: join(self.path, name)
+        loop {
+            ^fd: held_lock_open(self, name, shown)!
+            result: rt.lock_try(fd.fd)
+            if result.value != 0 {
+                if lock_contended(result.errno, result.platform) { return Ok(None) }
+                return Err(lock_errno(shown, result.errno, result.platform))
             }
+            if held_lock_current(self, name, shown, fd.fd)! { return Ok(Val(lock_owner(shown, ^fd))) }
         }
     }
 
@@ -1672,7 +1805,7 @@ Directory: struct {
     /// (twin.list() !! panic("{err}"))[0].name // => a.txt
     /// ```
     duplicate: fn(self) -[FS.Read]> Directory IOError! {
-        key: rt.open_directory(self.handle, ".")!
+        key: rt.open_directory(self.handle, ".", 1)!
         Ok(Directory{stored_path: self.stored_path.copy(), handle: key})
     }
 
@@ -1705,6 +1838,120 @@ Directory: struct {
         /// ```
         close: fn(^^self) { rt.close_directory(self.handle) }
     }
+}
+
+/// The entries of one directory, read as the loop goes (see
+/// `Directory.entries`). A loop over it yields each entry as
+/// `DirectoryEntry IOError!` in system order.
+DirectoryEntries: struct {
+    priv stored_path: String,
+    priv parent: Int,
+
+    impl Iterable {
+        Iter: DirectoryEntriesCursor,
+
+        /// The cursor that reads the listing one entry at a time.
+        ///
+        /// ```jet
+        /// root: core.testing.temp_dir("directory-entries-iter")
+        /// write("{root}/a.txt", "") !! panic("{err}")
+        /// folder: open_directory(root) !! panic("{err}")
+        /// ^cursor: folder.entries().iter()
+        /// first: cursor.next() ?? panic("the listing is empty")
+        /// rest: cursor.next()
+        /// (first !! panic("{err}")).name // => a.txt
+        /// rest == None // => true
+        /// ```
+        iter: fn(^^self) -> DirectoryEntriesCursor {
+            DirectoryEntriesCursor{stored_path: self.stored_path.copy(), parent: self.parent, handle: 0, rows: [[U8]]{}, at: 0, done: false}
+        }
+    }
+}
+
+// A listing being read: its own held directory, 0 until the first step opens
+// it, and the batch of rows the last read gave with the next one to yield.
+priv DirectoryEntriesCursor: struct {
+    stored_path: String,
+    parent: Int,
+    handle: Int,
+    rows: [[U8]],
+    at: Int,
+    done: Bool,
+
+    impl Iterator {
+        Item: DirectoryEntry IOError!,
+
+        // Yield the next row's entry, reading the next batch when this one
+        // is spent.
+        next: fn(^self) -[FS.Read]> (DirectoryEntry IOError!)? {
+            if self.done { return None }
+            if self.handle == 0 {
+                if rt.open_directory(self.parent, ".", 1) == {
+                    .Ok(key) -> { self.handle = key }
+                    .Err(error) -> {
+                        self.done = true
+                        return Val(Err(error))
+                    }
+                }
+            }
+            if self.at == self.rows.len() {
+                if rt.read_directory(self.handle) == {
+                    .Ok(rows) -> {
+                        self.rows = rows
+                        self.at = 0
+                    }
+                    .Err(error) -> {
+                        entries_finish(^self)
+                        return Val(Err(error))
+                    }
+                }
+                if self.rows.len() == 0 {
+                    entries_finish(^self)
+                    return None
+                }
+            }
+            at: self.at
+            self.at += 1
+            if self.rows[at][0] == (U8{2}) {
+                entry: directory_row_entry(self.stored_path, self.rows[at], 3)
+                code: Int{self.rows[at][1]} + Int{self.rows[at][2]} * 256
+                context: IOContext{operation: .Read, resource: Val(entry.path.copy()), os_code: Val(code), cause: Val("the entry's type could not be read")}
+                if code == 1 || code == 13 { return Val(Err(IOError.PermissionDenied(context))) }
+                return Val(Err(IOError.Other(context)))
+            }
+            Val(Ok(directory_row_entry(self.stored_path, self.rows[at], 1)))
+        }
+    }
+
+    impl Close {
+        close: fn(^^self) {
+            if self.handle != 0 { rt.close_directory(self.handle) }
+        }
+    }
+}
+
+// The listing is over: close its held directory so no descriptor outlives it.
+priv entries_finish: fn(cursor: ^DirectoryEntriesCursor) -[FS.Read]> {
+    cursor.done = true
+    cursor.rows = [[U8]]{}
+    if cursor.handle != 0 { rt.close_directory(cursor.handle) }
+    cursor.handle = 0
+}
+
+// The entry a listing row names under `base`. The row's first byte is 1 for
+// a directory; the raw name starts at `start`.
+priv directory_row_entry: fn(base: String, row: [U8], start: Int) -> DirectoryEntry {
+    ^raw: [U8]{}
+    ^i: start
+    loop i < row.len() {
+        raw.push(row[i])
+        i += 1
+    }
+    text: unicode_basename(raw)
+    unicode: text != None
+    name: text ?? replacement_name(raw)
+    // copy: the name is both the entry's name and the last part of its path.
+    DirectoryEntry{name: name.copy(), path: join(base, name), is_dir: row[0] == (U8{1}), raw_name: raw, name_is_unicode: unicode}
 }
 
 // Duplicate the held directory into `spec` at `child_fd`, optionally as the
@@ -1756,7 +2003,7 @@ priv process_directory: fn(spec: ProcessSpec, directory: Directory, child_fd: In
             ),
         )
     }
-    Ok(row.spec)
+    Ok(row.spec.copy())
 }
 
 // `toolchain.link_into`'s body: link the file `source` reads into `folder` as
@@ -1799,7 +2046,7 @@ priv link_held: fn(source: FileReader, folder: Directory, name: String) -[FS, En
     fd: if handle == {
         .FileReader(reader) -> rt.reader_fd(reader) !! -1
         .FileWriter(writer) -> rt.writer_fd(writer) !! -1
-        .FileLock(lock) -> rt.lock_fd(lock) !! -1
+        .FileLock(lock_value) -> rt.lock_fd(lock_value) !! -1
         .Directory(directory) -> {
             held: rt.directory_fd(directory.handle)
             if held.available && held.held { held.fd } else { -1 }
@@ -1865,7 +2112,7 @@ keep_open_spec: fn(spec: ^^ProcessSpec, handle: ^^Directory | FileLock | FileRea
         close(original)
         ^names: [String]{}
         entries: twin.list() !! panic("list through the duplicate")
-        loop entry in entries { names.push(entry.name) }
+        loop entry in entries { names.push(entry.name.copy()) }
         assert(names == [String]{"held.txt"})
         close(twin)
         remove_all(root) !! panic("cleanup")
@@ -1881,7 +2128,7 @@ keep_open_spec: fn(spec: ^^ProcessSpec, handle: ^^Directory | FileLock | FileRea
 /// open_directory("{root}/missing") == .Err(.NotFound(_)) // => true
 /// ```
 open_directory: fn(path: String) -[FS.Read]> Directory IOError! {
-    key: rt.open_directory(-1, path)!
+    key: rt.open_directory(-1, path, 1)!
     Ok(Directory{stored_path: path.copy(), handle: key})
 }
 
@@ -1921,11 +2168,10 @@ priv held_name: fn(base: String, name: String, for_write: Bool) IOError! {
     loop i <= raw.len() {
         if i == raw.len() || raw[i] == (U8{47}) || raw[i] == (U8{92}) {
             part: slice_path(name.copy(), start, i)
-            if part == "" {
-                return Err(held_name_error(shown, for_write, "the name has an empty part; remove the doubled or trailing `/`"))
-            }
-            if part == "." || part == ".." {
-                return Err(held_name_error(shown, for_write, "the part `{part}` is refused; a held directory takes only plain names, so open the parent directory instead"))
+            if part == {
+                "" -> return Err(held_name_error(shown, for_write, "the name has an empty part; remove the doubled or trailing `/`"))
+                "." | ".." -> return Err(held_name_error(shown, for_write, "the part `{part}` is refused; a held directory takes only plain names, so open the parent directory instead"))
+                else -> {}
             }
             start = i + 1
         }
@@ -1954,16 +2200,43 @@ priv raw_names: module {
     }
 }
 
+/// The Windows reparse tag of a symbolic link.
+REPARSE_TAG_SYMLINK: U32{0xA000000C}
+
+/// The Windows reparse tag of a mount point, which a directory junction is.
+REPARSE_TAG_MOUNT_POINT: U32{0xA0000003}
+
+/// The Windows reparse tag of an app execution alias.
+REPARSE_TAG_APPEXECLINK: U32{0x8000001B}
+
+/// The Windows reparse tag of a cloud-files placeholder.
+REPARSE_TAG_CLOUD: U32{0x9000001A}
+
+/// The Windows reparse tag of a deduplicated file.
+REPARSE_TAG_DEDUP: U32{0x80000013}
+
+/// Whether a reparse tag names another entry, as a link or a junction does,
+/// rather than marking data a filter driver serves in place.
+///
+/// ```jet
+/// is_name_surrogate(REPARSE_TAG_SYMLINK) // => true
+/// is_name_surrogate(REPARSE_TAG_DEDUP) // => false
+/// ```
+is_name_surrogate: fn(tag: U32) -> Bool { (tag & U32{0x20000000}) != U32{0} }
+
 priv stat_kind: fn(code: Int) -> String {
-    if code == 0 { return "file" }
-    if code == 1 { return "dir" }
-    if code == 2 { return "symlink" }
+    if code == {
+        0 -> return "file"
+        1 -> return "dir"
+        2 -> return "symlink"
+        else -> {}
+    }
     "other"
 }
 
 // The provider row order: kind, size, mode, readonly, device, inode, links,
 // owner (-1: none), size_on_disk, modified_ns, changed_ns, created present,
-// created_ns.
+// created_ns, reparse_tag (0: none).
 priv stat_from_row: fn(row: [Int]) -> Stat {
     kind_code: row[0]
     ^owner: Int?{None}
@@ -1974,6 +2247,8 @@ priv stat_from_row: fn(row: [Int]) -> Stat {
     if row[11] == 1 {
         created = Val(if row[12] == row[9] { modified.copy() } else if row[12] == row[10] { changed.copy() } else { core.time.from_unix_nanoseconds(row[12]) })
     }
+    ^reparse_tag: U32?{None}
+    if row.len() > 13 && row[13] != 0 { reparse_tag = Val(U32{row[13]}) }
     Stat{
         size: row[1],
         kind: stat_kind(kind_code),
@@ -1989,6 +2264,7 @@ priv stat_from_row: fn(row: [Int]) -> Stat {
         modified: modified,
         changed: changed,
         created: created,
+        reparse_tag: reparse_tag,
     }
 }
 
@@ -2028,25 +2304,28 @@ set_extended_attribute: fn(path: String, name: String, value: [U8]) -[FS.Replace
 }
 
 priv io_err: fn(operation: String, path: String, message: String) -> IOError {
-    if operation == "write" || operation == "mkdir" || operation == "truncate" {
-        return IOError.InvalidInput(
-            IOContext{
-                operation: .Write,
-                resource: Val(path.copy()),
-                os_code: None,
-                cause: Val(message.copy()),
-            },
-        )
-    }
-    if operation == "resolve" || operation == "home" || operation == "samefile" {
-        return IOError.InvalidInput(
-            IOContext{
-                operation: .Resolve,
-                resource: Val(path.copy()),
-                os_code: None,
-                cause: Val(message.copy()),
-            },
-        )
+    if operation == {
+        "write" | "mkdir" | "truncate" -> {
+            return IOError.InvalidInput(
+                IOContext{
+                    operation: .Write,
+                    resource: Val(path.copy()),
+                    os_code: None,
+                    cause: Val(message.copy()),
+                },
+            )
+        }
+        "resolve" | "home" | "samefile" -> {
+            return IOError.InvalidInput(
+                IOContext{
+                    operation: .Resolve,
+                    resource: Val(path.copy()),
+                    os_code: None,
+                    cause: Val(message.copy()),
+                },
+            )
+        }
+        else -> {}
     }
     IOError.InvalidInput(
         IOContext{
@@ -2058,26 +2337,37 @@ priv io_err: fn(operation: String, path: String, message: String) -> IOError {
     )
 }
 
-// Public checkpoints precede OS work exactly once, not once per raw leaf.
-priv file_fault: fn(operation_path: String, operation: IOOperation, path: String) IOError! {
-    if rt.fault_should_fail(operation_path) {
-        return Err(
-            IOError.Other(
-                IOContext{
-                    operation: operation.copy(),
-                    resource: Val(path.copy()),
-                    os_code: None,
-                    cause: Val("fault injected: {operation_path}"),
-                },
-            ),
-        )
-    }
+// Public checkpoints precede OS work exactly once, routed through the active
+// `core.effects.FS` provider (`FaultingFS` under `#Test(faults:)`).
+priv file_fault_error: fn(operation_path: String, operation: IOOperation, path: String) -> IOError {
+    IOError.Other(
+        IOContext{
+            operation: operation.copy(),
+            resource: Val(path.copy()),
+            os_code: None,
+            cause: Val("fault injected: {operation_path}"),
+        },
+    )
+}
+
+priv file_fault_read: fn(operation: IOOperation, path: String) -[FS.Read]> IOError! {
+    if effects.FS.check_read() { return Err(file_fault_error("FS.Read", operation, path)) }
+    Ok()
+}
+
+priv file_fault_add: fn(operation: IOOperation, path: String) -[FS.Add]> IOError! {
+    if effects.FS.check_add() { return Err(file_fault_error("FS.Add", operation, path)) }
+    Ok()
+}
+
+priv file_fault_replace: fn(operation: IOOperation, path: String) -[FS.Replace]> IOError! {
+    if effects.FS.check_replace() { return Err(file_fault_error("FS.Replace", operation, path)) }
     Ok()
 }
 
 // Boolean metadata probes answer `false` for any failed probe, so an injected
 // FS.Read fault (the same checkpoint `stat` takes) answers `false` too.
-priv read_probe_fault: fn() -> Bool { rt.fault_should_fail("FS.Read") }
+priv read_probe_fault: fn() -[FS.Read]> Bool { effects.FS.check_read() }
 
 // The runtime's refusal of a write to `path` while this process maps it
 // read-only. It looks only at the process's table of mapped files, so a
@@ -2099,9 +2389,8 @@ priv file_writer_refusal: fn(path: String) IOError! {
 /// read_bytes("{root}/missing") == .Err(.NotFound(_)) // => true
 /// ```
 read_bytes: fn(path: Path | String) -[FS.Read]> [U8] IOError! {
-    source: path_text(path)
-    file_fault("FS.Read", .Read, source)!
-    rt.read_bytes_os(source)!
+    bytes: effects.FS.read_bytes(path_text(path))!
+    Ok(bytes)
 }
 
 // The file is read once into a buffer that, as valid UTF-8, becomes the text.
@@ -2115,9 +2404,8 @@ read_bytes: fn(path: Path | String) -[FS.Read]> [U8] IOError! {
 /// read("{root}/bad") == .Err(_) // => true
 /// ```
 read: fn(path: Path | String) -[FS.Read]> String IOError! {
-    source: path_text(path)
-    file_fault("FS.Read", .Read, source)!
-    rt.read_text_os(source)!
+    text: effects.FS.read_text(path_text(path))!
+    Ok(text)
 }
 
 /// The text of the file at `path`, or `fallback` when it cannot be read
@@ -2145,26 +2433,33 @@ read_or: fn(path: Path | String, fallback: String) -[FS.Read]> String {
 /// ```
 map: fn(path: Path | String) -[FS.Read]> MappedFile IOError! {
     text: path_text(path)
-    files8_preflight("FS.Read", .Read, text)!
-    rt.map_raw(text)!
+    if effects.FS.is_host() {
+        file_fault_read(.Read, text)!
+        mapped: rt.map_raw(text)!
+        return Ok(mapped)
+    }
+    bytes: effects.FS.read_bytes(text)!
+    mapped: rt.map_from_bytes(text, bytes)!
+    Ok(mapped)
 }
 
 /// Map `path` directly with a live shared read-only mapping (`MAP_SHARED`),
 /// without a clone, read lease, or copy fallback. External writes to the file
 /// are visible live through the map and external truncation can fault with
 /// `SIGBUS`, so every caller must vouch for the file's stability inside
-/// `#Unsafe`.
+/// `#Raw`.
 ///
 /// ```jet
 /// root: core.testing.temp_dir("files-map-raw")
 /// write("{root}/f", "abc") !! panic("{err}")
-/// mapped: #Unsafe("a doc example owns its temporary file") { map_raw("{root}/f") !! panic("{err}") }
+/// mapped: #Raw("a doc example owns its temporary file") { map_raw("{root}/f") !! panic("{err}") }
 /// mapped.bytes == "abc".bytes() // => true
 /// ```
-#Unsafe("no external writer modifies or truncates the file while this raw shared mapping or any view into it is live")
-map_raw: fn(path: Path | String) -[FS.Read]> MappedFile IOError! {
+/// Caller guarantees: no external writer modifies or truncates the file while
+/// this raw shared mapping or any view into it is live.
+map_raw: fn(path: Path | String) -[FS.Read, Raw]> MappedFile IOError! {
     text: path_text(path)
-    files8_preflight("FS.Read", .Read, text)!
+    file_fault_read(.Read, text)!
     rt.map_shared_raw(text)!
 }
 
@@ -2177,19 +2472,20 @@ map_raw: fn(path: Path | String) -[FS.Read]> MappedFile IOError! {
 /// cannot share a writable mapping of a file (a web page) reports
 /// `IOError.Unsupported`. Another process that truncates the file makes a
 /// store or read past its new end fault with `SIGBUS`, so every caller
-/// vouches for the file inside `#Unsafe`.
+/// vouches for the file inside `#Raw`.
 ///
 /// ```jet
 /// root: core.testing.temp_dir("files-map-write")
 /// write("{root}/f", "abc") !! panic("{err}")
-/// ^mapped: #Unsafe("a doc example owns its temporary file") { map_write("{root}/f") !! panic("{err}") }
+/// ^mapped: #Raw("a doc example owns its temporary file") { map_write("{root}/f") !! panic("{err}") }
 /// mapped.write_at(0, "X".bytes()) !! panic("{err}")
 /// read("{root}/f") !! "" // => Xbc
 /// ```
-#Unsafe("no other process truncates or replaces the file while this writable shared mapping is live")
-map_write: fn(path: Path | String) -[FS.Read, FS.Replace]> MappedWrite IOError! {
+/// Caller guarantees: no other process truncates or replaces the file while
+/// this writable shared mapping is live.
+map_write: fn(path: Path | String) -[FS.Read, FS.Replace, Raw]> MappedWrite IOError! {
     text: path_text(path)
-    files8_preflight("FS.Replace", .Write, text)!
+    file_fault_replace(.Write, text)!
     file_writer_refusal(text)!
     mapping: rt.map_write_raw(text)!
     Ok(MappedWrite{stored_path: text, mapping: mapping})
@@ -2205,10 +2501,7 @@ map_write: fn(path: Path | String) -[FS.Read, FS.Replace]> MappedWrite IOError! 
 /// ```
 #Repeatable("write truncates and rewrites the whole file, so a second write of the same text leaves the file as the first")
 write: fn(path: Path | String, text: String) -[FS.Replace]> IOError! {
-    target: path_text(path)
-    file_writer_refusal(target)!
-    file_fault("FS.Replace", .Write, target)!
-    rt.write_bytes_os(target, text.bytes())!
+    effects.FS.write_text(path_text(path), text)!
 }
 
 /// Replace the file at `path` with `bytes`, creating it when missing.
@@ -2220,10 +2513,7 @@ write: fn(path: Path | String, text: String) -[FS.Replace]> IOError! {
 /// ```
 #Repeatable("write_bytes truncates and rewrites the whole file, so a second write of the same bytes leaves the file as the first")
 write_bytes: fn(path: Path | String, bytes: [U8]) -[FS.Replace]> IOError! {
-    target: path_text(path)
-    file_writer_refusal(target)!
-    file_fault("FS.Replace", .Write, target)!
-    rt.write_bytes_os(target, bytes)!
+    effects.FS.write_bytes(path_text(path), bytes)!
 }
 
 /// Append `text` to the file at `path`, creating it when missing.
@@ -2235,10 +2525,7 @@ write_bytes: fn(path: Path | String, bytes: [U8]) -[FS.Replace]> IOError! {
 /// read("{root}/log") !! "" // => ab
 /// ```
 append_all: fn(path: Path | String, text: String) -[FS.Add]> IOError! {
-    target: path_text(path)
-    file_writer_refusal(target)!
-    file_fault("FS.Add", .Write, target)!
-    rt.append_bytes_os(target, text.bytes())!
+    effects.FS.append_text(path_text(path), text)!
 }
 
 // `Path.write_atomic(bytes)` calls this with its receiver (one atomic writer).
@@ -2255,7 +2542,7 @@ append_all: fn(path: Path | String, text: String) -[FS.Add]> IOError! {
 write_atomic: fn(path: Path | String, bytes: [U8]) -[FS.Replace]> IOError! {
     destination: path_text(path)
     file_writer_refusal(destination)!
-    file_fault("FS.Replace", .Write, destination)!
+    file_fault_replace(.Write, destination)!
     platform: file_path_platform()
     target: host_path.from_text(destination, platform)
     parent_span: host_path.parent_span(target)
@@ -2282,7 +2569,7 @@ write_atomic: fn(path: Path | String, bytes: [U8]) -[FS.Replace]> IOError! {
             .Ok(handle) -> {
                 if rt.atomic_finish(handle, bytes, destination, candidate_text) == {
                     .Err(error) -> {
-                        _: rt.atomic_remove(candidate_text)!
+                        rt.atomic_remove(candidate_text)!
                         rt.atomic_close(handle)
                         return Err(error)
                     }
@@ -2291,7 +2578,7 @@ write_atomic: fn(path: Path | String, bytes: [U8]) -[FS.Replace]> IOError! {
                 rt.atomic_close(handle)
                 if rt.atomic_rename(candidate_text, destination) == {
                     .Err(error) -> {
-                        _: rt.atomic_remove(candidate_text)!
+                        rt.atomic_remove(candidate_text)!
                         return Err(error)
                     }
                     .Ok(_) -> {}
@@ -2321,7 +2608,7 @@ write_atomic: fn(path: Path | String, bytes: [U8]) -[FS.Replace]> IOError! {
 /// ```
 read_at: fn(path: Path | String, offset: Int, count: Int) -[FS.Read]> [U8] IOError! {
     source: path_text(path)
-    file_fault("FS.Read", .Read, source)!
+    file_fault_read(.Read, source)!
     rt.read_at_os(source, if offset < 0 { 0 } else { offset }, if count < 0 { 0 } else { count })!
 }
 
@@ -2336,7 +2623,7 @@ read_at: fn(path: Path | String, offset: Int, count: Int) -[FS.Read]> [U8] IOErr
 write_at: fn(path: Path | String, offset: Int, bytes: [U8]) -[FS.Replace]> IOError! {
     target: path_text(path)
     file_writer_refusal(target)!
-    file_fault("FS.Replace", .Write, target)!
+    file_fault_replace(.Write, target)!
     rt.write_at_os(target, if offset < 0 { 0 } else { offset }, bytes)!
 }
 
@@ -2353,7 +2640,7 @@ write_at: fn(path: Path | String, offset: Int, bytes: [U8]) -[FS.Replace]> IOErr
 /// ```
 fsync: fn(path: Path | String) -[FS.Add]> IOError! {
     text: path_text(path)
-    files8_preflight("FS.Add", .Flush, text)!
+    file_fault_add(.Flush, text)!
     rt.fsync_raw(text)!
 }
 
@@ -2372,7 +2659,7 @@ fsync: fn(path: Path | String) -[FS.Add]> IOError! {
 /// ```
 sync_filesystem: fn(path: Path | String) -[FS.Add]> IOError! {
     text: path_text(path)
-    files8_preflight("FS.Add", .Flush, text)!
+    file_fault_add(.Flush, text)!
     rt.syncfs_raw(text)!
 }
 
@@ -2385,7 +2672,7 @@ sync_filesystem: fn(path: Path | String) -[FS.Add]> IOError! {
 /// ```
 space: fn(path: Path | String) -[FS.Read]> DiskSpace IOError! {
     text: path_text(path)
-    files8_preflight("FS.Read", .Read, text)!
+    file_fault_read(.Read, text)!
     row: rt.space(text)!
     Ok(DiskSpace{total: row[0], free: row[1], available: row[2]})
 }
@@ -2429,7 +2716,7 @@ can_execute: fn(path: Path | String) -[FS.Read]> Bool { access_check(path, 1) }
 // map.advise: not part of the files surface.
 priv access_codes: module {
     // faccessat's mode bits: R_OK 4, W_OK 2, X_OK 1.
-    access_check: fn(path: Path | String, mode: Int) -> Bool {
+    access_check: fn(path: Path | String, mode: Int) -[FS.Read]> Bool {
         if read_probe_fault() { return false }
         if rt.access_raw(path_text(path), mode) == {
             .Ok(_) -> true
@@ -2458,12 +2745,6 @@ priv access_codes: module {
     }
 }
 
-// A final link is followed, so a broken link does not exist; `lexists` sees the link itself.
-priv exists_impl: fn(path: String) -> Bool {
-    row: rt.stat_at(-1, path, true) !! return false
-    row[0] >= 0
-}
-
 /// Whether something exists at `path`. A final symbolic link is followed, so a
 /// broken link is false (`lexists` sees the link itself), and a path that
 /// cannot be inspected is false too, never an error.
@@ -2476,8 +2757,7 @@ priv exists_impl: fn(path: String) -> Bool {
 /// exists("{root}/broken") // => false
 /// ```
 exists: fn(path: Path | String) -[FS.Read]> Bool {
-    if read_probe_fault() { return false }
-    exists_impl(path_text(path))
+    effects.FS.exists(path_text(path))
 }
 
 /// Whether `path` is a directory, following a final link; a path that
@@ -2497,7 +2777,8 @@ is_dir: fn(path: Path | String) -[FS.Read]> Bool {
 
 /// Describe `path`. By default a final symbolic link is described itself;
 /// `links: .Follow` describes what it points to, and `links: .Refuse`
-/// reports `IOError.InvalidInput` when the path ends in a link.
+/// reports `IOError.InvalidInput` when the path ends in a link. A path holds
+/// no root, so `links: .InsideRoot` is `IOError.InvalidInput`.
 ///
 /// ```jet
 /// root: core.testing.temp_dir("files-stat")
@@ -2512,22 +2793,19 @@ is_dir: fn(path: Path | String) -[FS.Read]> Bool {
 /// ```
 stat: fn(path: Path | String, links: LinkPolicy?{None}) -[FS.Read]> Stat IOError! {
     text: path_text(path)
-    if rt.fault_should_fail("FS.Read") {
-        return Err(
-            IOError.Other(
-                IOContext{
-                    operation: .Read,
-                    resource: Val(text),
-                    os_code: None,
-                    cause: Val("fault injected: FS.Read"),
-                },
-            ),
-        )
-    }
+    file_fault_read(.Read, text)!
+    if links == .Val(.InsideRoot) { return Err(link_inside_root_refused(.Read, text)) }
     follow: links == .Val(.Follow)
     info: stat_from_row(rt.stat_at(-1, text, follow)!)
-    if links == .Val(.Refuse) && info.is_symlink {
-        return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(text), os_code: None, cause: Val("path ends in a symbolic link")}))
+    if links == .Val(.Refuse) {
+        is_surrogate: if info.reparse_tag == {
+            .Val(tag) -> is_name_surrogate(tag)
+            .None -> false
+        }
+        if info.is_symlink || is_surrogate {
+            cause: if info.is_symlink { "path ends in a symbolic link" } else { "path ends in a name-surrogate reparse point" }
+            return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(text), os_code: None, cause: Val(cause)}))
+        }
     }
     Ok(info)
 }
@@ -2554,8 +2832,8 @@ lstat: fn(path: Path | String) -[FS.Read]> Stat IOError! { stat(path)! }
 /// ```
 set_mode: fn(path: Path | String, mode: Int) -[FS.Replace]> IOError! {
     text: path_text(path)
-    files8_preflight("FS.Replace", .Write, text)!
-    if rt.os_family() == "unix" {
+    file_fault_replace(.Write, text)!
+    if sys.family() == "unix" {
         if !files8_u32(mode) {
             return Err(files8_other(.Write, Val(text), "file mode must be between 0 and U32.MAX"))
         }
@@ -2563,6 +2841,54 @@ set_mode: fn(path: Path | String, mode: Int) -[FS.Replace]> IOError! {
         return Err(files8_other(.Write, Val(text), "file mode must contain only the readonly bit on this platform"))
     }
     rt.set_mode_raw(text, mode)!
+}
+
+/// Set the modification time, the access time or both of `path`. A time left
+/// None keeps the one stored, and with neither the call changes nothing.
+/// `links: .Refuse` reports `IOError.InvalidInput` when `path` ends in a
+/// link; the default `.Follow` sets the target's times, and `.InsideRoot`,
+/// which needs a held root, is `IOError.InvalidInput`. A file system may
+/// keep coarser times than nanoseconds; a later `stat` reports what it kept.
+///
+/// ```jet
+/// root: core.testing.temp_dir("files-set-times")
+/// write("{root}/f", "") !! panic("{err}")
+/// at: core.time.from_unix_nanoseconds(-1500000000)
+/// set_times("{root}/f", modified: Val(at)) !! panic("{err}")
+/// (stat("{root}/f") !! panic("{err}")).modified == at // => true
+/// set_times("{root}/missing", accessed: Val(at)) == .Err(.NotFound(_)) // => true
+/// ```
+set_times: fn(path: Path | String, modified: DateTime?{None}, accessed: DateTime?{None}, links: LinkPolicy{.Follow}) -[FS.Replace]> IOError! {
+    text: path_text(path)
+    file_fault_replace(.Write, text)!
+    times_at(-1, text, modified, accessed, links)!
+}
+
+// One timestamp update for paths (handle -1) and held directories. An
+// omitted time passes the nanoseconds UTIME_OMIT (1073741822), so the kernel
+// keeps it; with neither there is nothing to change and no call.
+priv times_at: fn(handle: Int, name: String, modified: DateTime?, accessed: DateTime?, links: LinkPolicy) -[FS.Replace]> IOError! {
+    if links == .InsideRoot { return Err(link_inside_root_refused(.Write, name)) }
+    if modified == None && accessed == None { return }
+    ^modified_s: 0
+    ^modified_ns: 1073741822
+    if modified == {
+        Val(at) -> {
+            modified_s = at.to_unix_s()
+            modified_ns = at.nanosecond()
+        }
+        .None -> {}
+    }
+    ^accessed_s: 0
+    ^accessed_ns: 1073741822
+    if accessed == {
+        Val(at) -> {
+            accessed_s = at.to_unix_s()
+            accessed_ns = at.nanosecond()
+        }
+        .None -> {}
+    }
+    rt.set_times_at(handle, name, modified_s, modified_ns, accessed_s, accessed_ns, links == .Follow)!
 }
 
 /// Change the owner and group of `path`; -1 keeps the current one.
@@ -2577,7 +2903,7 @@ set_mode: fn(path: Path | String, mode: Int) -[FS.Replace]> IOError! {
 /// ```
 chown: fn(path: Path | String, owner: Int, group: Int) -[FS.Replace]> IOError! {
     text: path_text(path)
-    if rt.os_family() != "unix" {
+    if sys.family() != "unix" {
         return Err(files8_other(.Write, None, "chown is unavailable on this platform"))
     }
     if owner != -1 && !files8_u32(owner) {
@@ -2604,7 +2930,7 @@ chown: fn(path: Path | String, owner: Int, group: Int) -[FS.Replace]> IOError! {
 /// ```
 is_fifo: fn(path: Path | String) -[FS.Read]> Bool IOError! {
     text: path_text(path)
-    files8_preflight("FS.Read", .Read, text)!
+    file_fault_read(.Read, text)!
     mode: rt.stat_mode_raw(text)!
     Ok((mode & 61440) == 4096)
 }
@@ -2613,13 +2939,6 @@ priv files8_u32: fn(value: Int) -> Bool { value >= 0 && value <= 4294967295 }
 
 priv files8_other: fn(operation: IOOperation, resource: String?, cause: String) -> IOError {
     IOError.Other(IOContext{operation: operation, resource: resource.copy(), os_code: None, cause: Val(cause.copy())})
-}
-
-priv files8_preflight: fn(probe: String, operation: IOOperation, path: String) IOError! {
-    if rt.fault_should_fail(probe) {
-        return Err(files8_other(operation, Val(path), "fault injected: {probe}"))
-    }
-    Ok()
 }
 
 priv anchor_for_parts: fn(drive: String, is_rooted: Bool) -> String {
@@ -2731,17 +3050,20 @@ priv collapse_impl: fn(path: String) -> String {
     tail: slice(raw, start, raw.len())
     ^out: [String]{}
     loop p in split_slash_impl(tail) {
-        if p == "" || p == "." { skip }
-        if p == ".." {
-            if out.len() > 0 {
-                prev: out[out.len() - 1]
-                if prev != ".." {
-                    _: out.pop()
-                    skip
+        if p == {
+            "" | "." -> skip
+            ".." -> {
+                if out.len() > 0 {
+                    prev: out[out.len() - 1]
+                    if prev != ".." {
+                        _: out.pop()
+                        skip
+                    }
                 }
+                if !is_rooted { out.push("..") }
+                skip
             }
-            if !is_rooted { out.push("..") }
-            skip
+            else -> {}
         }
         out.push(p)
     }
@@ -2884,7 +3206,7 @@ priv temp_prefix: fn(prefix: String) -> String {
 mktemp: fn(prefix: String) -[FS, Env, Time]> String {
     clean: temp_prefix(prefix)
     row: rt.temp_path_sample()
-    nanos: if row.clock_available { row.nanos } else { "0" }
+    nanos: if row.clock_available { row.nanos.copy() } else { "0" }
     pid: sys.getpid()
     rt.host_path_join(rt.temp_directory(), "{clean}_{pid}_{nanos}")
 }
@@ -2909,7 +3231,7 @@ mktemp: fn(prefix: String) -[FS, Env, Time]> String {
 /// ```
 canonicalize: fn(path: Path | String, missing_last: Bool{false}) -[FS.Read]> String IOError! {
     text: path_text(path)
-    files8_preflight("FS.Read", .Read, text)!
+    file_fault_read(.Read, text)!
     whole: rt.canonicalize_raw(text) !! {
         missing: err == .NotFound(_)
         if !missing_last || !missing { return Err(err) }
@@ -2937,7 +3259,7 @@ canonicalize: fn(path: Path | String, missing_last: Bool{false}) -[FS.Read]> Str
 /// ```
 list_dir: fn(path: Path | String, matching: String?{None}) -[FS.Read]> [DirEntry] IOError! {
     text: path_text(path)
-    files8_preflight("FS.Read", .Read, text)!
+    file_fault_read(.Read, text)!
     entries: rt.list_dir_raw(text)!
     pattern: matching.copy() ?? return Ok(entries)
     ^kept: [DirEntry]{}
@@ -3006,7 +3328,7 @@ dirname: fn(path: String) -> String { dirname_impl(path) }
 #Repeatable("an existing directory is success, so creating the same directories again leaves the tree as the first call")
 create_dir_all: fn(path: Path | String) -[FS.Add]> IOError! {
     target: path_text(path)
-    file_fault("FS.Add", .Write, target)!
+    file_fault_add(.Write, target)!
     rt.create_dirs_os(target)!
 }
 
@@ -3022,7 +3344,7 @@ create_dir_all: fn(path: Path | String) -[FS.Add]> IOError! {
 #Repeatable("a removed file stays removed; a second call may answer NotFound but leaves the tree as the first")
 remove: fn(path: Path | String) -[FS.Replace]> IOError! {
     text: path_text(path)
-    files8_preflight("FS.Replace", .Write, text)!
+    file_fault_replace(.Write, text)!
     rt.remove_raw(text)!
 }
 
@@ -3039,7 +3361,7 @@ remove: fn(path: Path | String) -[FS.Replace]> IOError! {
 #Repeatable("a removed directory stays removed; a second call may answer NotFound but leaves the tree as the first")
 remove_dir: fn(path: Path | String) -[FS.Replace]> IOError! {
     text: path_text(path)
-    files8_preflight("FS.Replace", .Write, text)!
+    file_fault_replace(.Write, text)!
     rt.remove_dir_raw(text)!
 }
 
@@ -3055,7 +3377,7 @@ remove_dir: fn(path: Path | String) -[FS.Replace]> IOError! {
 #Repeatable("a removed tree stays removed; a second call may answer NotFound but leaves the tree as the first")
 remove_all: fn(path: Path | String) -[FS.Read, FS.Replace]> IOError! {
     text: path_text(path)
-    files8_preflight("FS.Replace", .Write, text)!
+    file_fault_replace(.Write, text)!
     directory: rt.metadata_directory(text) !! false
     rt.remove_all_raw(text, directory)!
 }
@@ -3072,8 +3394,8 @@ remove_all: fn(path: Path | String) -[FS.Read, FS.Replace]> IOError! {
 copy: fn(from: Path | String, to: Path | String) -[FS.Read, FS.Replace]> IOError! {
     source: path_text(from)
     target: path_text(to)
-    files8_preflight("FS.Read", .Read, source)!
-    files8_preflight("FS.Replace", .Write, target)!
+    file_fault_read(.Read, source)!
+    file_fault_replace(.Write, target)!
     rt.copy_raw(source, target)!
 }
 
@@ -3097,8 +3419,8 @@ priv copy_file_impl: fn(from: String, to: String) -[FS]> IOError! {
 copy_dir: fn(from: Path | String, to: Path | String) -[FS]> IOError! {
     source: path_text(from)
     destination: path_text(to)
-    files8_preflight("FS.Read", .Read, source)!
-    files8_preflight("FS.Replace", .Write, destination)!
+    file_fault_read(.Read, source)!
+    file_fault_replace(.Write, destination)!
     context: rt.entries_context(source, destination, true)
     #Defer { rt.entries_close(context) }
     entries_copy_tree(context, 0, source)!
@@ -3176,8 +3498,8 @@ rename: fn(from: Path | String, to: Path | String, if_exists: RenameIfExists{.Re
 symlink: fn(original: Path | String, link: Path | String, replace replace_existing: Bool{false}) -[FS.Replace, FS.Add]> IOError! {
     source: path_text(original)
     target: path_text(link)
-    files8_preflight("FS.Replace", .Write, target)!
-    platform: rt.os_family()
+    file_fault_replace(.Write, target)!
+    platform: sys.family()
     if platform != "unix" && platform != "windows" {
         return Err(files8_other(.Write, Val(target), "symbolic links are unavailable on this platform"))
     }
@@ -3360,7 +3682,7 @@ best_effort: fn() -> BestEffort { failures: [IOError]{} }
 hard_link: fn(original: Path | String, link: Path | String) -[FS.Add]> IOError! {
     source: path_text(original)
     target: path_text(link)
-    files8_preflight("FS.Add", .Write, target)!
+    file_fault_add(.Write, target)!
     rt.hard_link_raw(source, target)!
 }
 
@@ -3373,7 +3695,7 @@ hard_link: fn(original: Path | String, link: Path | String) -[FS.Add]> IOError! 
 /// ```
 is_socket: fn(path: Path | String) -[FS.Read]> Bool IOError! {
     text: path_text(path)
-    files8_preflight("FS.Read", .Read, text)!
+    file_fault_read(.Read, text)!
     mode: rt.stat_mode_raw(text)!
     Ok((mode & 61440) == 49152)
 }
@@ -3388,7 +3710,7 @@ is_socket: fn(path: Path | String) -[FS.Read]> Bool IOError! {
 /// ```
 read_link: fn(path: Path | String) -[FS.Read]> String IOError! {
     source: path_text(path)
-    file_fault("FS.Read", .Read, source)!
+    file_fault_read(.Read, source)!
     rt.read_link_os(source)!
 }
 
@@ -3664,7 +3986,7 @@ priv walk_batch: fn(context: Int, directory: Int, depth: Int, root: String, igno
             skipped = entry.rules_file || rt.walk_ignored(context, directory, entry.relative, entry.directory)
         }
         if !skipped && (!files_only || (!entry.directory && entry.file)) {
-            entries.push(WalkEntry{path: entry.path, relative: entry.relative, is_dir: entry.directory, depth: depth})
+            entries.push(WalkEntry{path: entry.path.copy(), relative: entry.relative.copy(), is_dir: entry.directory, depth: depth})
         }
         if skipped || !entry.directory {
             // Only a directory has a child slot to release.
@@ -3777,7 +4099,7 @@ Walk: struct {
         /// rest == None // => true
         /// ```
         iter: fn(^^self) -> WalkCursor {
-            WalkCursor{root: self.root, ignore: self.ignore, files_only: self.files_only, skip: self.skip, context: 0, frames: [WalkFrame]{}, done: false}
+            WalkCursor{root: self.root.copy(), ignore: self.ignore.copy(), files_only: self.files_only, skip: self.skip.copy(), context: 0, frames: [WalkFrame]{}, done: false}
         }
     }
 }
@@ -3849,7 +4171,7 @@ priv WalkCursor: struct {
 }
 
 priv walk_open: fn(cursor: ^WalkCursor) -[FS]> IOError! {
-    files8_preflight("FS.Read", .Read, cursor.root)!
+    file_fault_read(.Read, cursor.root)!
     cursor.context = rt.walk_context(cursor.root, cursor.ignore ?? "", cursor.ignore != None)
     walk_validate(cursor.context, 0, cursor.root)!
     if cursor.ignore != None { rt.walk_matcher_new(cursor.context) }
@@ -3982,8 +4304,8 @@ priv entries_glob_tree: fn(context: Int, directory: Int, resource: String, outpu
 /// ```
 glob: fn(pattern: Path | String) -[FS]> [String] IOError! {
     resource: path_text(pattern)
-    files8_preflight("FS.Read", .Read, resource)!
-    separator: if rt.os_family() == "windows" { U8{92} } else { U8{47} }
+    file_fault_read(.Read, resource)!
+    separator: if sys.family() == "windows" { U8{92} } else { U8{47} }
     root: entries_glob_root(resource, separator)
     context: rt.entries_context(root, "", false)
     #Defer { rt.entries_close(context) }
@@ -4009,7 +4331,7 @@ glob: fn(pattern: Path | String) -[FS]> [String] IOError! {
 /// ```
 temp_dir: fn(prefix: String) -[FS, State]> TempDir IOError! {
     path: files_run_temp_path(prefix)!
-    files8_preflight("FS.Add", .Write, path)!
+    file_fault_add(.Write, path)!
     rt.temp_dir_raw(path)!
 }
 
@@ -4024,7 +4346,7 @@ temp_dir: fn(prefix: String) -[FS, State]> TempDir IOError! {
 /// ```
 mkdtemp: fn(prefix: String) -[FS]> String IOError! {
     path: files_temp_path(prefix)
-    files8_preflight("FS.Add", .Write, path)!
+    file_fault_add(.Write, path)!
     rt.mkdtemp_raw(path)!
 }
 
@@ -4037,7 +4359,7 @@ priv files_temp_path: fn(prefix: String) -[FS]> String {
 priv files_temp_name: fn(prefix: String) -[FS]> String {
     clean: temp_prefix(prefix)
     clock: rt.temp_clock_raw()
-    nanos: if clock.clock_available { clock.nanos } else { "0" }
+    nanos: if clock.clock_available { clock.nanos.copy() } else { "0" }
     pid: rt.process_id_raw()
     "{clean}_{pid}_{nanos}"
 }
@@ -4067,7 +4389,7 @@ priv files_run_temp_root: fn() -[FS, State]> String IOError! {
         return Ok(held.value.path.copy())
     }
     clock: rt.temp_clock_raw()
-    nanos: if clock.clock_available { clock.nanos } else { "0" }
+    nanos: if clock.clock_available { clock.nanos.copy() } else { "0" }
     root: rt.host_path_join(files_run_temp_base(), "jet-run-{pid}-{nanos}")
     files_run_temp_make(root)!
     removed: root.copy()
@@ -4096,9 +4418,9 @@ priv files_run_temp_base: fn() -[FS]> String {
 
 // Makes the run temp folder `root`, readable and writable by its owner only.
 priv files_run_temp_make: fn(root: String) -[FS]> IOError! {
-    files8_preflight("FS.Add", .Write, root)!
+    file_fault_add(.Write, root)!
     ^_: rt.mkdtemp_raw(root)!
-    if rt.os_family() == "unix" { set_mode(root, 448)! }
+    if sys.family() == "unix" { set_mode(root, 448)! }
     Ok()
 }
 
@@ -4116,7 +4438,7 @@ priv files_run_temp_path: fn(prefix: String) -[FS, State]> String IOError! {
 /// ```
 temp_file: fn(prefix: String) -[FS, State]> TempFile IOError! {
     path: files_run_temp_path(prefix)!
-    files8_preflight("FS.Add", .Write, path)!
+    file_fault_add(.Write, path)!
     rt.temp_file_raw(path)!
 }
 
@@ -4133,7 +4455,7 @@ temp_file: fn(prefix: String) -[FS, State]> TempFile IOError! {
 /// ```
 lock: fn(path: Path | String, timeout: Duration?{None}) -[FS, Env]> FileLock IOError! {
     text: path_text(path)
-    files8_preflight("FS.Add", .Write, text)!
+    file_fault_add(.Write, text)!
     lock_path(text)!
     bounded: timeout != None
     ns: if timeout == .Val(duration) { duration.ns } else { 0 }
@@ -4162,7 +4484,7 @@ lock: fn(path: Path | String, timeout: Duration?{None}) -[FS, Env]> FileLock IOE
 /// ```
 try_lock: fn(path: Path | String) -[FS, Env]> FileLock? IOError! {
     text: path_text(path)
-    files8_preflight("FS.Add", .Write, text)!
+    file_fault_add(.Write, text)!
     lock_path(text)!
     loop {
         ^fd: lock_open(text)!
@@ -4209,26 +4531,26 @@ priv lock_errno: fn(path: String, code: Int, platform: Int) -> IOError {
     if platform == 3 {
         // std library/std/src/sys/io/error/windows.rs decode_error_kind (blob 6056f177),
         // constants in library/std/src/sys/pal/windows/c/windows_sys.rs (blob 0c865494).
-        if code == 2 || code == 3 || code == 15 || code == 53 || code == 67 {
-            return IOError.NotFound(context)
+        if code == {
+            2 | 3 | 15 | 53 | 67 -> return IOError.NotFound(context)
+            5 | 10013 -> return IOError.PermissionDenied(context)
+            80 | 183 -> return IOError.AlreadyExists(context)
+            87 | 131 | 10022 -> return IOError.InvalidInput(context)
+            109 | 232 | 10057 | 10058 -> return IOError.Closed(context)
+            121 | 258 | 594 | 995 | 1053 | 1121 | 1460 | 5910 | 7012 | 7040 | 8014 | 8226 | 9705 | 10060 | 13805 | 15402 | 15403 -> return IOError.TimedOut(context)
+            // FILEERROR1: ERROR_NOT_SUPPORTED(50); std: ERROR_CALL_NOT_IMPLEMENTED(120).
+            50 | 120 -> return IOError.Unsupported(context)
+            else -> {}
         }
-        if code == 5 || code == 10013 { return IOError.PermissionDenied(context) }
-        if code == 80 || code == 183 { return IOError.AlreadyExists(context) }
-        if code == 87 || code == 131 || code == 10022 { return IOError.InvalidInput(context) }
-        if code == 109 || code == 232 || code == 10057 || code == 10058 {
-            return IOError.Closed(context)
-        }
-        if code == 121 || code == 258 || code == 594 || code == 995 || code == 1053 || code == 1121 || code == 1460 || code == 5910 || code == 7012 || code == 7040 || code == 8014 || code == 8226 || code == 9705 || code == 10060 || code == 13805 || code == 15402 || code == 15403 {
-            return IOError.TimedOut(context)
-        }
-        // FILEERROR1: ERROR_NOT_SUPPORTED(50); std: ERROR_CALL_NOT_IMPLEMENTED(120).
-        if code == 50 || code == 120 { return IOError.Unsupported(context) }
     } else {
-        if code == 2 { return IOError.NotFound(context) }
-        // The standard errno-to-kind rows (decode_error_kind), observed on Linux.
-        if code == 1 || code == 13 { return IOError.PermissionDenied(context) }
-        if code == 22 { return IOError.InvalidInput(context) }
-        if code == 17 { return IOError.AlreadyExists(context) }
+        if code == {
+            2 -> return IOError.NotFound(context)
+            // The standard errno-to-kind rows (decode_error_kind), observed on Linux.
+            1 | 13 -> return IOError.PermissionDenied(context)
+            22 -> return IOError.InvalidInput(context)
+            17 -> return IOError.AlreadyExists(context)
+            else -> {}
+        }
         if code == 32 || (platform == 1 && code == 107) || (platform == 2 && code == 57) {
             return IOError.Closed(context)
         }
@@ -4250,7 +4572,17 @@ priv lock_errno: fn(path: String, code: Int, platform: Int) -> IOError {
 priv lock_open: fn(path: String) -[FS, Env]> LockFd IOError! {
     opened: rt.lock_open(path)
     if opened.value < 0 { return Err(lock_errno(path, opened.errno, opened.platform)) }
-    fd: LockFd{fd: opened.value}
+    Ok(lock_regular(path, LockFd{fd: opened.value})!)
+}
+
+// A held directory's lock file `name`, opened through its handle, never by
+// path; `shown` is the path its errors name.
+priv held_lock_open: fn(directory: Directory, name: String, shown: String) -[FS, Env]> LockFd IOError! {
+    Ok(lock_regular(shown, LockFd{fd: rt.lock_open_at(directory.handle, name)!})!)
+}
+
+// A fresh lock descriptor must name a regular file, never a directory or link.
+priv lock_regular: fn(path: String, fd: ^^LockFd) -[FS, Env]> LockFd IOError! {
     identity: rt.lock_fd_identity(fd.fd)
     if identity.errno != 0 { return Err(lock_errno(path, identity.errno, identity.platform)) }
     if !identity.regular || identity.reparse {
@@ -4272,6 +4604,26 @@ priv lock_current: fn(path: String, fd: Int) -[FS, Env]> Bool IOError! {
         return Err(lock_errno(path, current.errno, current.platform))
     }
     Ok(current.regular && !current.reparse && held.device == current.device && held.low == current.low && held.high == current.high)
+}
+
+// Whether `name` under the held directory still names the locked file, as
+// `lock_current` asks for a path: disappearance and replacement release and
+// reopen. The entry is looked up through the handle, never by path.
+priv held_lock_current: fn(directory: Directory, name: String, shown: String, fd: Int) -[FS, Env]> Bool IOError! {
+    held: rt.lock_fd_identity(fd)
+    if held.errno != 0 { return Err(lock_errno(shown, held.errno, held.platform)) }
+    row: rt.stat_at(directory.handle, name, false) !! {
+        if err == .NotFound(_) { return Ok(false) }
+        return Err(err)
+    }
+    current: stat_from_row(row)
+    Ok(current.is_file && held.device == current.id.device && lock_inode(held.low, held.high) == current.id.inode)
+}
+
+// The signed 64-bit inode word a stat row carries, from the two unsigned
+// 32-bit halves a lock identity reports.
+priv lock_inode: fn(low: Int, high: Int) -> Int {
+    if high >= 2147483648 { (high - 4294967296) * 4294967296 + low } else { high * 4294967296 + low }
 }
 
 /// The last part of `path`, after its last `/` or `\`.
@@ -4440,7 +4792,7 @@ expanduser: fn(path: String) -[FS, Env]> String IOError! {
 /// read("{root}/kept") !! "" // => data
 /// ```
 touch: fn(path: String) -[FS]> IOError! {
-    if exists_impl(path) {
+    if exists(path) {
         core.files.fsync(path)!
         return Ok()
     }
@@ -4720,7 +5072,7 @@ getsize: fn(path: String) -[FS.Read]> Int IOError! {
 /// (getmtime("{root}/f") !! 0) > 1600000000000 // => true
 /// ```
 getmtime: fn(path: String) -[FS.Read]> Int IOError! {
-    file_fault("FS.Read", .Read, path)!
+    file_fault_read(.Read, path)!
     row: rt.stat_at(-1, path, false)!
     Ok(row[9] /% 1000000)
 }
@@ -4734,7 +5086,7 @@ getmtime: fn(path: String) -[FS.Read]> Int IOError! {
 /// lexists("{root}/broken") // => true
 /// exists("{root}/broken") // => false
 /// ```
-lexists: fn(path: String) -[FS.Read]> Bool { exists_impl(path) || is_symlink(path) }
+lexists: fn(path: String) -[FS.Read]> Bool { exists(path) || is_symlink(path) }
 
 /// Whether `a` and `b` name the same file (equal ids).
 ///
@@ -4856,7 +5208,7 @@ makedirs: fn(path: String) -[FS.Add]> IOError! { create_dir_all(path)! }
 listdir: fn(path: String) -[FS.Read]> [String] IOError! {
     entries: core.files.list_dir(path)!
     ^out: [String]{}
-    loop e in entries { out.push(e.name) }
+    loop e in entries { out.push(e.name.copy()) }
     Ok(out)
 }
 
@@ -4955,12 +5307,9 @@ walkdir: fn(root: String, ignore: String?) -[FS]> Walk {
 #Repeatable("truncate sets the file to `size` bytes, so a second call with the same size leaves the file as the first")
 truncate: fn(path: String, size: Int) -[FS.Read, FS.Replace]> IOError! {
     if size < 0 { return Err(io_err("truncate", path, "negative size")) }
-    bytes: read_bytes(path.copy())!
-    if size < bytes.len() { write_bytes(path.copy(), slice_bytes(bytes, 0, size))! } else {
-        ^out: bytes
-        loop out.len() < size { out.push(U8{0}) }
-        write_bytes(path.copy(), out)!
-    }
+    file_writer_refusal(path)!
+    file_fault_replace(.Write, path)!
+    rt.truncate_raw(path, size)!
 }
 
 /// The `create_dir_all` of `path`.
@@ -5101,15 +5450,18 @@ priv scope_reads: module {
         loop right in rt.authority_to_wire(file_scope.authority).split("\n") {
             if !right.starts_with("FS.Read(\"") || !right.ends_with("\")") { skip }
             root: right.removeprefix("FS.Read(\"").removesuffix("\")")
-            if root == "" { skip }
-            if root == "repo" {
-                roots.push(ScopeRoot{encoded: ".".bytes(), absolute: false})
-                skip
+            if root == {
+                "" -> skip
+                "repo" -> {
+                    roots.push(ScopeRoot{encoded: ".".bytes(), absolute: false})
+                    skip
+                }
+                else -> {}
             }
             path: host_path.from_text(root, platform)
             if scope_has_parent(path) { skip }
             is_rooted: host_path.is_absolute(path)
-            roots.push(ScopeRoot{encoded: path.encoded, absolute: is_rooted})
+            roots.push(ScopeRoot{encoded: path.encoded.copy(), absolute: is_rooted})
         }
         roots
     }
@@ -5144,9 +5496,10 @@ priv scope_reads: module {
         scope_relative(host_path.owned_span(requested, extent))
     }
 
-    // Hold `root` and the directories `parts[..<depth]` below it, each opened
-    // from its held parent without following a link, the deepest one last.
-    scope_parents: fn(root: ScopeRoot, parts: [String], depth: Int, platform: host_path.PathPlatform, requested: String, directories: ^[Directory]) -[FS.Read]> IOError! {
+    // Hold `root` itself: opened from "/" or "." one part at a time without
+    // following a link, the root last. The root's own path is the grant's
+    // text, so a link in it is refused rather than resolved.
+    scope_hold_root: fn(root: ScopeRoot, platform: host_path.PathPlatform, requested: String, directories: ^[Directory]) -[FS.Read]> IOError! {
         directories.push(open_directory(if root.absolute { "/" } else { "." })!)
         root_path: host_path.OSPath{encoded: root.encoded.copy(), platform: platform}
         ^cursor: host_path.components(root_path)
@@ -5158,23 +5511,24 @@ priv scope_reads: module {
                 directories.push(directories[directories.len() - 1].open_directory(name)!)
             }
         }
-        loop index in 0..<depth {
-            directories.push(directories[directories.len() - 1].open_directory(parts[index])!)
-        }
         Ok()
     }
 
-    scope_parts: fn(rel_path: String, platform: host_path.PathPlatform) -> [String] {
-        rel_path.split(if platform == .Windows { "\\" } else { "/" }).to_list()
+    // The runtime's held-walk code for a scope: 1 refuses every link below
+    // the root, 2 follows a link while its target stays below the root. The
+    // system resolves the whole relative path from the held root in one step
+    // (openat2 with RESOLVE_BENEATH on Linux), so a link swapped in during
+    // the call is refused or kept below the root, never followed out of it.
+    scope_link_code: fn(links: LinkPolicy) -> Int {
+        if links == .InsideRoot { 2 } else { 1 }
     }
 
-    // The bytes of the regular file `relative` (from scope_target, not "")
+    // The bytes of the regular file `rel_path` (from scope_target, not "")
     // below `root`, read from that same opened file.
-    scope_bytes_at: fn(root: ScopeRoot, rel_path: String, platform: host_path.PathPlatform, requested: String) -[FS.Read]> [U8] IOError! {
-        parts: scope_parts(rel_path, platform)
+    scope_bytes_at: fn(root: ScopeRoot, rel_path: String, links: LinkPolicy, platform: host_path.PathPlatform, requested: String) -[FS.Read]> [U8] IOError! {
         ^directories: [Directory]{}
-        scope_parents(root, parts, parts.len() - 1, platform, requested, ^directories)!
-        ^reader: directories[directories.len() - 1].open(parts[parts.len() - 1])!
+        scope_hold_root(root, platform, requested, ^directories)!
+        ^reader: rt.open_reader(directories[directories.len() - 1].handle, rel_path, scope_link_code(links))!
         opened: reader.stat()!
         if !opened.is_file {
             return Err(scope_input_error(requested, "file authority input is not a regular file"))
@@ -5195,28 +5549,51 @@ priv scope_reads: module {
         Ok(bytes)
     }
 
-    // The entry `relative` (from scope_target, not "") below `root`, its
-    // final link described, never followed.
-    scope_stat_at: fn(root: ScopeRoot, rel_path: String, platform: host_path.PathPlatform, requested: String) -[FS.Read]> Stat IOError! {
-        parts: scope_parts(rel_path, platform)
+    // The entry `rel_path` (from scope_target, not "") below `root`. Its
+    // final link is described, never followed, unless `links` is
+    // `InsideRoot`, which describes the target of a link that stays below
+    // the root; a link that resolves to the root itself is refused, as the
+    // root is not an entry below it.
+    scope_stat_at: fn(root: ScopeRoot, rel_path: String, links: LinkPolicy, platform: host_path.PathPlatform, requested: String) -[FS.Read]> Stat IOError! {
         ^directories: [Directory]{}
-        scope_parents(root, parts, parts.len() - 1, platform, requested, ^directories)!
-        directories[directories.len() - 1].entry_stat(parts[parts.len() - 1])!
+        scope_hold_root(root, platform, requested, ^directories)!
+        held: directories[directories.len() - 1].handle
+        info: stat_from_row(rt.stat_at(held, rel_path, links == .InsideRoot)!)
+        if links == .InsideRoot && info.id == stat_from_row(rt.stat_at(held, "", false)!).id {
+            return Err(scope_denied(requested))
+        }
+        Ok(info)
     }
 
-    // The entries of the directory `relative` (from scope_target; "" is
-    // `root` itself), held without following a link.
-    scope_list_at: fn(root: ScopeRoot, rel_path: String, platform: host_path.PathPlatform, requested: String) -[FS.Read]> [DirectoryEntry] IOError! {
+    // The entries of the directory `rel_path` (from scope_target; "" is
+    // `root` itself), opened below the held root under `links`.
+    scope_list_at: fn(root: ScopeRoot, rel_path: String, links: LinkPolicy, platform: host_path.PathPlatform, requested: String) -[FS.Read]> [DirectoryEntry] IOError! {
         ^directories: [Directory]{}
-        if rel_path == "" {
-            scope_parents(root, [String]{}, 0, platform, requested, ^directories)!
-            return Ok(directories[directories.len() - 1].list()!)
-        }
-        parts: scope_parts(rel_path, platform)
-        scope_parents(root, parts, parts.len() - 1, platform, requested, ^directories)!
-        listed: directories[directories.len() - 1].open_directory(parts[parts.len() - 1])!
+        scope_hold_root(root, platform, requested, ^directories)!
+        if rel_path == "" { return Ok(directories[directories.len() - 1].list()!) }
+        held: directories[directories.len() - 1].handle
+        key: rt.open_directory(held, rel_path, scope_link_code(links))!
+        listed: Directory{stored_path: join(directories[directories.len() - 1].path, rel_path), handle: key}
         listed.list()!
     }
+}
+
+// A scope never follows a link out of its root, so a scope made with
+// `links: .Follow` refuses every call before it touches the file system.
+priv scope_follow_refused: fn(file_scope: FileScope, path: String) IOError! {
+    if file_scope.links == .Follow {
+        return Err(
+            IOError.InvalidInput(
+                IOContext{
+                    operation: .Read,
+                    resource: Val(path.copy()),
+                    os_code: None,
+                    cause: Val("a file scope never follows a link out of its root; pass links: .Refuse or links: .InsideRoot to scope"),
+                },
+            ),
+        )
+    }
+    Ok()
 }
 
 /// The text of the UTF-8 file at `path` below one of `scope`'s roots;
@@ -5246,14 +5623,15 @@ scoped_read: fn(file_scope: FileScope, path: String) -[FS.Read]> String IOError!
 /// (scoped_read_bytes(held, "a.bin") !! [U8]{}) == [U8]{1, 2} // => true
 /// ```
 scoped_read_bytes: fn(file_scope: FileScope, path: String) -[FS.Read]> [U8] IOError! {
-    file_fault("FS.Read", .Read, path)!
+    file_fault_read(.Read, path)!
+    scope_follow_refused(file_scope, path)!
     platform: file_path_platform()
     requested: host_path.from_text(path, platform)
     ^last: scope_denied(path)
     loop root in scope_roots(file_scope, platform) {
         rel_path: scope_target(root, requested) ?? skip
         if rel_path == "" { skip }
-        if scope_bytes_at(root, rel_path, platform, path) == {
+        if scope_bytes_at(root, rel_path, file_scope.links, platform, path) == {
             .Err(error) -> { last = error }
             .Ok(bytes) -> return Ok(bytes)
         }
@@ -5262,7 +5640,8 @@ scoped_read_bytes: fn(file_scope: FileScope, path: String) -[FS.Read]> [U8] IOEr
 }
 
 /// The entry `path` below one of `scope`'s roots, without following a final
-/// link.
+/// link, unless the scope was made with `links: .InsideRoot`, which
+/// describes the target of a link that stays below the root.
 ///
 /// ```jet
 /// root: core.testing.temp_dir("scoped-stat")
@@ -5271,14 +5650,15 @@ scoped_read_bytes: fn(file_scope: FileScope, path: String) -[FS.Read]> [U8] IOEr
 /// (scoped_stat(held, "a.txt") !! panic("{err}")).size // => 3
 /// ```
 scoped_stat: fn(file_scope: FileScope, path: String) -[FS.Read]> Stat IOError! {
-    file_fault("FS.Read", .Read, path)!
+    file_fault_read(.Read, path)!
+    scope_follow_refused(file_scope, path)!
     platform: file_path_platform()
     requested: host_path.from_text(path, platform)
     ^last: scope_denied(path)
     loop root in scope_roots(file_scope, platform) {
         rel_path: scope_target(root, requested) ?? skip
         if rel_path == "" { skip }
-        if scope_stat_at(root, rel_path, platform, path) == {
+        if scope_stat_at(root, rel_path, file_scope.links, platform, path) == {
             .Err(error) -> { last = error }
             .Ok(info) -> return Ok(info)
         }
@@ -5296,18 +5676,111 @@ scoped_stat: fn(file_scope: FileScope, path: String) -[FS.Read]> Stat IOError! {
 /// (scoped_list(held, "") !! panic("{err}"))[0].name // => a.txt
 /// ```
 scoped_list: fn(file_scope: FileScope, path: String) -[FS.Read]> [DirectoryEntry] IOError! {
-    file_fault("FS.Read", .Read, path)!
+    file_fault_read(.Read, path)!
+    scope_follow_refused(file_scope, path)!
     platform: file_path_platform()
     requested: host_path.from_text(path, platform)
     ^last: scope_denied(path)
     loop root in scope_roots(file_scope, platform) {
         rel_path: scope_target(root, requested) ?? skip
-        if scope_list_at(root, rel_path, platform, path) == {
+        if scope_list_at(root, rel_path, file_scope.links, platform, path) == {
             .Err(error) -> { last = error }
             .Ok(entries) -> return Ok(entries)
         }
     }
     Err(last)
+}
+
+#Test("a file scope with links InsideRoot follows links that stay below its root and refuses every other link") {
+    root: mktemp("file-scope-inside-root")
+    outside: mktemp("file-scope-outside-root")
+    assert(create_dir_all(join(root, "v2")) == .Ok(_), "scope root")
+    assert(write(join(root, "v2/a.txt"), "inside") == .Ok(_), "scope file")
+    assert(write(join(root, "v2/b.txt"), "twice") == .Ok(_), "hard-linked file")
+    assert(hard_link(join(root, "v2/b.txt"), join(root, "v2/b_twin.txt")) == .Ok(_), "hard link")
+    assert(write(join(outside, "secret.txt"), "outside") == .Ok(_), "outside file")
+    assert(symlink("v2", join(root, "latest")) == .Ok(_), "relative in-root link")
+    assert(symlink("v2/../v2/a.txt", join(root, "hop.txt")) == .Ok(_), "climbing in-root link")
+    assert(symlink("l2", join(root, "l1")) == .Ok(_), "first link of a chain")
+    assert(symlink("v2/a.txt", join(root, "l2")) == .Ok(_), "second link of a chain")
+    assert(symlink("loop_b", join(root, "loop_a")) == .Ok(_), "first link of a loop")
+    assert(symlink("loop_a", join(root, "loop_b")) == .Ok(_), "second link of a loop")
+    assert(symlink("missing.txt", join(root, "dangling")) == .Ok(_), "dangling link")
+    assert(symlink(".", join(root, "self")) == .Ok(_), "link to the root")
+    assert(symlink("..", join(root, "up")) == .Ok(_), "escaping link")
+    assert(symlink("../../x", join(root, "v2/esc")) == .Ok(_), "climbing escape")
+    assert(symlink(join(outside, "secret.txt"), join(root, "abs.txt")) == .Ok(_), "absolute link")
+    grant: Authority.from_rights(["FS.Read(\"{root}\")"])
+    strict: scope(grant)
+    opted: scope(grant, links: .InsideRoot)
+    followed: scope(grant, links: .Follow)
+    // The default scope refuses every link below the root.
+    assert(strict.read(join(root, "latest/a.txt")) == .Err(.InvalidInput(_)))
+    assert(strict.read(join(root, "abs.txt")) == .Err(.InvalidInput(_)))
+    if strict.stat(join(root, "latest")) == {
+        .Ok(info) -> assert(info.is_symlink)
+        .Err(_) -> assert(false, "strict stat of a link")
+    }
+    // InsideRoot follows links, chains and climbs that stay below the root.
+    assert_eq(opted.read(join(root, "latest/a.txt")) !! "", "inside")
+    assert_eq(opted.read(join(root, "hop.txt")) !! "", "inside")
+    assert_eq(opted.read(join(root, "l1")) !! "", "inside")
+    assert_eq(opted.read(join(root, "self/v2/a.txt")) !! "", "inside")
+    if opted.stat(join(root, "latest")) == {
+        .Ok(info) -> assert(info.is_dir)
+        .Err(_) -> assert(false, "stat through an in-root link")
+    }
+    if opted.stat(join(root, "l1")) == {
+        .Ok(info) -> assert_eq(info.size, 6)
+        .Err(_) -> assert(false, "stat through an in-root chain")
+    }
+    assert_eq([loop entry in (opted.list(join(root, "latest")) !! [DirectoryEntry]{}) { entry.name.copy() }], [String]{"a.txt", "b.txt", "b_twin.txt", "esc"})
+    assert(opted.list(join(root, "self")) == .Ok(_))
+    // The root is no entry below itself: a link to it is not described or read.
+    assert(opted.stat(join(root, "self")) == .Err(.PermissionDenied(_)))
+    assert(opted.read(join(root, "self")) == .Err(.InvalidInput(_)))
+    // A loop, a dangling link and a hard link keep their own kinds.
+    assert(opted.read(join(root, "loop_a")) == .Err(.InvalidInput(_)))
+    assert(opted.read(join(root, "dangling")) == .Err(.NotFound(_)))
+    assert(opted.read(join(root, "v2/b_twin.txt")) == .Err(.PermissionDenied(_)))
+    // Every way out of the root is PermissionDenied, never the outside bytes.
+    assert(opted.read(join(root, "up/x.txt")) == .Err(.PermissionDenied(_)))
+    assert(opted.read(join(root, "v2/esc")) == .Err(.PermissionDenied(_)))
+    assert(opted.read(join(root, "abs.txt")) == .Err(.PermissionDenied(_)))
+    assert(opted.list(join(root, "up")) == .Err(.PermissionDenied(_)))
+    // A scope never follows a link out of its root, so `.Follow` refuses every call.
+    assert(followed.read(join(root, "v2/a.txt")) == .Err(.InvalidInput(_)))
+    assert(followed.read_bytes(join(root, "v2/a.txt")) == .Err(.InvalidInput(_)))
+    assert(followed.stat(join(root, "v2/a.txt")) == .Err(.InvalidInput(_)))
+    assert(followed.list(join(root, "v2")) == .Err(.InvalidInput(_)))
+    // A directory swapped for a link out of the root after the scope was made
+    // is refused by the one kernel walk; the outside bytes are never read.
+    assert(rename(join(root, "v2"), join(root, "v2_old")) == .Ok(_), "move the release folder")
+    assert(symlink(outside, join(root, "v2")) == .Ok(_), "swap in an absolute link")
+    assert(opted.read(join(root, "v2/secret.txt")) == .Err(.PermissionDenied(_)))
+    assert(strict.read(join(root, "v2/secret.txt")) == .Err(.InvalidInput(_)))
+    assert(remove_all(root) == .Ok(_), "cleanup scope root")
+    assert(remove_all(outside) == .Ok(_), "cleanup outside root")
+}
+
+#Test("links InsideRoot names a held root, so every path call and held-directory method refuses it") {
+    root: mktemp("links-inside-root-paths")
+    path: join(root, "a.txt")
+    assert(write(path, "kept") == .Ok(_), "file")
+    at: core.time.from_unix_nanoseconds(1700000000000000000)
+    assert(open(path, links: .InsideRoot) == .Err(.InvalidInput(_)))
+    assert(create(path, links: .InsideRoot) == .Err(.InvalidInput(_)))
+    assert(create_new(join(root, "new.txt"), links: .InsideRoot) == .Err(.InvalidInput(_)))
+    assert(append(path, links: .InsideRoot) == .Err(.InvalidInput(_)))
+    assert(stat(path, links: .InsideRoot) == .Err(.InvalidInput(_)))
+    assert(set_times(path, modified: Val(at), links: .InsideRoot) == .Err(.InvalidInput(_)))
+    if open_directory(root) == {
+        .Ok(folder) -> assert(folder.set_times("a.txt", modified: Val(at), links: .InsideRoot) == .Err(.InvalidInput(_)))
+        .Err(_) -> assert(false, "held root")
+    }
+    assert_eq(read(path) !! "", "kept")
+    assert(!exists(join(root, "new.txt")))
+    assert(remove_all(root) == .Ok(_), "cleanup")
 }
 
 #Test("a file scope reads, describes and lists only below its FS.Read roots and never through a link") {
@@ -5323,7 +5796,7 @@ scoped_list: fn(file_scope: FileScope, path: String) -[FS.Read]> [DirectoryEntry
     assert(scope_has_parent(host_path.from_text("a/../b", platform)))
     assert(!scope_has_parent(host_path.from_text("a/b", platform)))
     assert_eq(scope_part_name(host_path.from_text("ab", platform), host_path.PathComponent{kind: .Normal, span: host_path.span(0, 2)}, "ab") !! panic("part name"), "ab")
-    assert_eq(scope_bytes_at(roots[0], "inner/note.txt", platform, "note") !! panic("held read"), "scoped".bytes())
+    assert_eq(scope_bytes_at(roots[0], "inner/note.txt", .Refuse, platform, "note") !! [U8]{}, "scoped".bytes())
     assert_eq(scope_target(roots[0], host_path.from_text(join(root, "inner/./note.txt"), platform)), Val("inner/note.txt"))
     assert_eq(scope_target(roots[0], host_path.from_text(root, platform)), Val(""))
     assert_eq(scope_target(roots[0], host_path.from_text(join(root, "../x"), platform)), None)
@@ -5331,8 +5804,8 @@ scoped_list: fn(file_scope: FileScope, path: String) -[FS.Read]> [DirectoryEntry
     assert_eq(here.read_bytes(join(root, "inner/note.txt")) !! panic("bytes inside the root"), "scoped".bytes())
     assert((here.stat(join(root, "inner/note.txt")) !! panic("stat inside the root")).is_file)
     assert((here.stat(join(root, "link.txt")) !! panic("stat of a link inside the root")).is_symlink)
-    assert_eq([loop entry in here.list(root) !! panic("list the root") { entry.name }], [String]{"inner", "link.txt"})
-    assert_eq([loop entry in here.list(join(root, "inner")) !! panic("list inside the root") { entry.name }], [String]{"note.txt"})
+    assert_eq([loop entry in here.list(root) !! panic("list the root") { entry.name.copy() }], [String]{"inner", "link.txt"})
+    assert_eq([loop entry in here.list(join(root, "inner")) !! panic("list inside the root") { entry.name.copy() }], [String]{"note.txt"})
     if here.list("/etc") == {
         .Ok(_) -> { panic("a scoped list left its root") }
         .Err(_) -> {}
@@ -5381,13 +5854,19 @@ priv file_utf8_error: fn(bytes: [U8]) -> String {
         if lead >= 194 && lead <= 223 { width = 2 }
         if lead >= 224 && lead <= 239 {
             width = 3
-            if lead == 224 { low = 160 }
-            if lead == 237 { high = 159 }
+            if lead == {
+                224 -> low = 160
+                237 -> high = 159
+                else -> {}
+            }
         }
         if lead >= 240 && lead <= 244 {
             width = 4
-            if lead == 240 { low = 144 }
-            if lead == 244 { high = 143 }
+            if lead == {
+                240 -> low = 144
+                244 -> high = 143
+                else -> {}
+            }
         }
         if width == 0 { return "invalid utf-8 sequence of 1 bytes from index {at}" }
         loop part in 1..<width {
@@ -5419,18 +5898,7 @@ priv file_utf8_error: fn(bytes: [U8]) -> String {
 // the source owns the public fault checkpoint, EOF, UTF-8 error and
 // file-specific terminator trimming.
 priv __reader_read_line: fn(reader: ^FileReader) -[FS.Read]> String? IOError! {
-    if rt.fault_should_fail("FS.Read") {
-        return Err(
-            IOError.Other(
-                IOContext{
-                    operation: .Read,
-                    resource: Val(rt.reader_path(reader)),
-                    os_code: None,
-                    cause: Val("fault injected: FS.Read"),
-                },
-            ),
-        )
-    }
+    file_fault_read(.Read, rt.reader_path(reader))!
     ^bytes: rt.reader_line_bytes(^reader)!
     if bytes.len() == 0 { return Ok(None) }
     trim_file_line(^bytes)
@@ -5569,7 +6037,7 @@ priv trim_file_line: fn(bytes: ^[U8]) {
     create_dir_all(join(source, "nested")) !! panic("nested source")
     write(join(source, "top.txt"), "top") !! panic("top")
     write(join(source, "nested/deep.txt"), "deep") !! panic("deep")
-    if rt.os_family() == "unix" { symlink("nested", join(source, "link")) !! panic("symlink") }
+    if sys.family() == "unix" { symlink("nested", join(source, "link")) !! panic("symlink") }
     copy_dir(Path.from(source), Path.from(destination)) !! panic("copy")
     assert_eq(read(join(destination, "top.txt")) !! panic("copied top"), "top")
     assert_eq(read(join(destination, "nested/deep.txt")) !! panic("copied deep"), "deep")
@@ -5594,7 +6062,7 @@ priv trim_file_line: fn(bytes: ^[U8]) {
     base: canonicalize(root) !! panic("canonical root")
     assert_eq(canonicalize(join(root, "new.txt"), missing_last: true) !! panic("missing last"), join(base, "new.txt"))
     assert(canonicalize(join(root, "new.txt")) == .Err(_))
-    if rt.os_family() == "unix" {
+    if sys.family() == "unix" {
         link: join(root, "current")
         symlink("keep", link) !! panic("first link")
         assert(symlink("out", link) == .Err(_))
@@ -5626,7 +6094,7 @@ priv trim_file_line: fn(bytes: ^[U8]) {
     done.copy_file(join(root, "missing"), join(root, "out/b"))
     assert_eq(done.canonicalize(join(root, "missing/x")), join(root, "missing/x"))
     assert_eq(done.canonicalize(join(root, "a")), canonicalize(join(root, "a")) !! panic("canonical a"))
-    if rt.os_family() == "unix" {
+    if sys.family() == "unix" {
         done.symlink("a", join(root, "link"))
         done.symlink("out", join(root, "link"))
         done.symlink("out", join(root, "link"), replace: true)
@@ -5634,7 +6102,7 @@ priv trim_file_line: fn(bytes: ^[U8]) {
     }
     assert_eq(read(join(root, "again/a")) !! panic("copied"), "one")
     assert(done.failed())
-    expected: if rt.os_family() == "unix" { 3 } else { 2 }
+    expected: if sys.family() == "unix" { 3 } else { 2 }
     assert_eq(done.failures.len(), expected)
     assert_eq(done.report().split("\n").len(), expected)
     remove_all(root) !! panic("cleanup")
@@ -5709,7 +6177,7 @@ priv metadata_fault_seen: fn(probe: String, error: IOError) {
     print("files fault observed: {probe}")
 }
 
-#Test(faults: [FS.Read]) files_stat_takes_the_read_fault: fn() {
+#Test("files_stat_takes_the_read_fault", faults: [FS.Read]) {
     fixture: metadata_fault_fixture("stat_fault") ?? return
     if stat(fixture.file) == {
         .Ok(info) -> { assert_eq(info.size, 1) }
@@ -5717,7 +6185,7 @@ priv metadata_fault_seen: fn(probe: String, error: IOError) {
     }
 }
 
-#Test(faults: [FS.Read]) files_getmtime_takes_the_read_fault: fn() {
+#Test("files_getmtime_takes_the_read_fault", faults: [FS.Read]) {
     fixture: metadata_fault_fixture("mtime_fault") ?? return
     if getmtime(fixture.file) == {
         .Ok(_) -> {}
@@ -5725,22 +6193,22 @@ priv metadata_fault_seen: fn(probe: String, error: IOError) {
     }
 }
 
-#Test(faults: [FS.Read]) files_exists_takes_the_read_fault: fn() {
+#Test("files_exists_takes_the_read_fault", faults: [FS.Read]) {
     fixture: metadata_fault_fixture("exists_fault") ?? return
     if !exists(fixture.file) { print("files fault observed: exists") }
 }
 
-#Test(faults: [FS.Read]) files_is_dir_takes_the_read_fault: fn() {
+#Test("files_is_dir_takes_the_read_fault", faults: [FS.Read]) {
     fixture: metadata_fault_fixture("is_dir_fault") ?? return
     if !is_dir(fixture.dir) { print("files fault observed: is_dir") }
 }
 
-#Test(faults: [FS.Read]) files_is_file_takes_the_read_fault: fn() {
+#Test("files_is_file_takes_the_read_fault", faults: [FS.Read]) {
     fixture: metadata_fault_fixture("is_file_fault") ?? return
     if !is_file(fixture.file) { print("files fault observed: is_file") }
 }
 
-#Test(faults: [FS.Read]) files_is_symlink_takes_the_read_fault: fn() {
+#Test("files_is_symlink_takes_the_read_fault", faults: [FS.Read]) {
     fixture: metadata_fault_fixture("is_symlink_fault") ?? return
     if !is_symlink(fixture.link) { print("files fault observed: is_symlink") }
 }
@@ -5771,10 +6239,10 @@ priv metadata_fault_seen: fn(probe: String, error: IOError) {
     writer.write_all("defghij".bytes()) !! panic("write_all")
     writer.flush() !! panic("flush")
     writer.fsync() !! panic("fsync")
-    if rt.os_family() == "unix" { writer.set_mode(0o640) !! panic("set_mode") }
+    if sys.family() == "unix" { writer.set_mode(0o640) !! panic("set_mode") }
     wstat: writer.stat() !! panic("writer.stat")
     assert_eq(wstat.size, 10)
-    if rt.os_family() == "unix" { assert_eq(wstat.mode % 512, 0o640) }
+    if sys.family() == "unix" { assert_eq(wstat.mode % 512, 0o640) }
 
     ^reader: open(path) !! panic("open")
     rstat: reader.stat() !! panic("reader.stat")
@@ -5843,7 +6311,7 @@ priv metadata_fault_seen: fn(probe: String, error: IOError) {
     link1: join(root.path, "link1")
     link2: join(root.path, "link2")
     broken: join(root.path, "broken")
-    if rt.os_family() == "unix" {
+    if sys.family() == "unix" {
         symlink(target, link1) !! panic("symlink link1")
         symlink(link1, link2) !! panic("symlink link2")
         symlink(join(root.path, "missing"), broken) !! panic("symlink broken")
@@ -5908,3 +6376,115 @@ priv metadata_fault_seen: fn(probe: String, error: IOError) {
         assert_eq(rstat.modified.to_unix_ns() !! -1, canonical.modified.to_unix_ns() !! -2)
     }
 }
+
+#Test("canonical IOError kinds, IOContext, ProcessResourceLimit and projections agree") {
+    ctx: IOContext{operation: .Read, resource: Val("missing.txt"), os_code: Val(2), cause: Val("no such file")}
+    all: [IOError]{
+        IOError.InvalidInput(ctx.copy()),
+        IOError.NotFound(ctx.copy()),
+        IOError.PermissionDenied(ctx.copy()),
+        IOError.TimedOut(ctx.copy()),
+        IOError.Canceled(ctx.copy()),
+        IOError.Closed(ctx.copy()),
+        IOError.Protocol(ctx.copy()),
+        IOError.Other(ctx.copy()),
+        IOError.AlreadyExists(ctx.copy()),
+        IOError.Unsupported(ctx),
+        IOError.ResourceLimit(.Memory),
+    }
+    assert_eq(all.len(), 11)
+    assert_eq("{all[0]}", "Invalid input.")
+    assert_eq("{all[1]}", "Resource not found.")
+    assert_eq("{all[2]}", "Permission denied.")
+    assert_eq("{all[3]}", "Operation timed out.")
+    assert_eq("{all[4]}", "Operation canceled.")
+    assert_eq("{all[5]}", "Resource is closed.")
+    assert_eq("{all[6]}", "An I/O error occurred.")
+    assert_eq("{all[7]}", "An I/O error occurred.")
+    assert_eq("{all[8]}", "Resource already exists.")
+    assert_eq("{all[9]}", "Operation is not supported.")
+    assert_eq("{all[10]}", "Resource limit exceeded.")
+    assert_eq("{all[1]:Debug}", "not found during read `missing.txt`: no such file")
+    assert_eq("{IOError.ResourceLimit(.WallTime):Debug}", "process resource limit exceeded: wall time")
+    assert_eq("{IOError.ResourceLimit(.CPUTime):Debug}", "process resource limit exceeded: CPU time")
+    assert_eq("{IOError.ResourceLimit(.Memory):Debug}", "process resource limit exceeded: memory")
+    assert_eq("{IOError.ResourceLimit(.OpenFiles):Debug}", "process resource limit exceeded: open file handles")
+    assert_eq("{IOError.ResourceLimit(.Output):Debug}", "process resource limit exceeded: output")
+    assert(all[3].transient())
+    assert(!all[1].transient())
+    assert(!all[10].transient())
+}
+
+#Test("Stat.reparse_tag is None on Unix, REPARSE_TAG constants and is_name_surrogate agree, and stat_from_row decodes slot 13") {
+    assert_eq(REPARSE_TAG_SYMLINK, U32{0xA000000C})
+    assert_eq(REPARSE_TAG_MOUNT_POINT, U32{0xA0000003})
+    assert_eq(REPARSE_TAG_APPEXECLINK, U32{0x8000001B})
+    assert_eq(REPARSE_TAG_CLOUD, U32{0x9000001A})
+    assert_eq(REPARSE_TAG_DEDUP, U32{0x80000013})
+    assert(is_name_surrogate(REPARSE_TAG_SYMLINK))
+    assert(is_name_surrogate(REPARSE_TAG_MOUNT_POINT))
+    assert(!is_name_surrogate(REPARSE_TAG_APPEXECLINK))
+    assert(!is_name_surrogate(REPARSE_TAG_CLOUD))
+    assert(!is_name_surrogate(REPARSE_TAG_DEDUP))
+    assert(!is_name_surrogate(U32{0}))
+
+    legacy_row: [Int]{0, 12, 420, 0, 1, 2, 1, 1000, 4096, 1000, 1000, 0, 0}
+    assert(stat_from_row(legacy_row).reparse_tag == None)
+    zero_tag_row: [Int]{0, 12, 420, 0, 1, 2, 1, 1000, 4096, 1000, 1000, 0, 0, 0}
+    assert(stat_from_row(zero_tag_row).reparse_tag == None)
+    mount_row: [Int]{1, 0, 493, 0, 1, 3, 1, -1, 0, 1000, 1000, 0, 0, 0xA0000003}
+    assert(stat_from_row(mount_row).reparse_tag == Val(REPARSE_TAG_MOUNT_POINT))
+    dedup_row: [Int]{0, 64, 420, 0, 1, 4, 1, -1, 64, 1000, 1000, 0, 0, 0x80000013}
+    assert(stat_from_row(dedup_row).reparse_tag == Val(REPARSE_TAG_DEDUP))
+
+    if sys.family() == "unix" {
+        root: temp_dir("stat-reparse-tag-unix") !! panic("temp_dir")
+        file_path: join(root.path, "regular.txt")
+        write(file_path, "hello") !! panic("write regular")
+        link_path: join(root.path, "link")
+        symlink(file_path, link_path) !! panic("symlink")
+
+        assert((stat(file_path) !! panic("stat regular")).reparse_tag == None)
+        assert((stat(root.path) !! panic("stat dir")).reparse_tag == None)
+        assert((stat(link_path) !! panic("stat link")).reparse_tag == None)
+        assert((lstat(link_path) !! panic("lstat link")).reparse_tag == None)
+        reader: open(file_path) !! panic("open regular")
+        assert((reader.stat() !! panic("reader.stat")).reparse_tag == None)
+        close(reader)
+        writer: append(file_path) !! panic("append regular")
+        assert((writer.stat() !! panic("writer.stat")).reparse_tag == None)
+        close(writer)
+    }
+}
+
+#Test("truncate extends sparse files in constant time via ftruncate and preserves error mapping") {
+    root: temp_dir("files-truncate-sparse") !! panic("temp_dir")
+    sparse: join(root.path, "sparse.bin")
+    write(sparse, "abc") !! panic("write sparse")
+
+    watch: core.time.start()
+    truncate(sparse, 100000000) !! panic("sparse truncate")
+    elapsed_ms: watch.elapsed_millis()
+    info: stat(sparse) !! panic("stat sparse")
+    assert_eq(info.size, 100000000)
+    assert(elapsed_ms < 50)
+
+    truncate(sparse, 2) !! panic("shrink truncate")
+    assert_eq(read(sparse) !! "", "ab")
+    truncate(sparse, 4) !! panic("zero-extend truncate")
+    assert_eq(read_bytes(sparse) !! [U8]{}, [U8]{97, 98, 0, 0})
+
+    if truncate(sparse, -1) == {
+        .Ok(_) -> assert(false)
+        .Err(.InvalidInput(_)) -> {}
+        .Err(_) -> assert(false)
+    }
+    missing: join(root.path, "missing.bin")
+    if truncate(missing, 16) == {
+        .Ok(_) -> assert(false)
+        .Err(.NotFound(_)) -> {}
+        .Err(_) -> assert(false)
+    }
+}
+
+

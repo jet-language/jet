@@ -1,161 +1,25 @@
 // Soft-public checks: uses of another package's soft-public names, the
 // signatures that expose them, and the module values their consumers read.
-use jet_foundation.[
-    ast_name_text,
-    NameTable,
-    DIAGNOSTIC_ERROR,
-    Diagnostic,
-    DiagnosticLabel,
-    module_index,
-    module_is_core,
-    module_is_none,
-    module_text,
-    classify_identifier,
-    IdentifierClass,
-    Func,
-    Item,
-    Span,
-    SymbolID,
-    SymbolKind,
-    Type,
-    symbol_is_local,
-    TypeID,
-    Interner,
-    InternerDelta,
-    interner,
-    type_is_none,
-]
-
-// A public `_name` is soft-public: a use outside its declaring module is
-// allowed with one warning per occurrence (L0601), on the spelling the use
-// site writes, so a re-export under a plain name does not warn and one
-// under an underscore name does. Core's own modules are vetted internals.
-// Only module `module_index`'s own text is read: the rows in
-// `generated_references` and `generated_calls` (sorted, disjoint row ranges)
-// carry spans into other text and are skipped.
-sema_check_soft_public_uses: fn(program: SemaProgramTables, module_index_value: Int, generated_references: [Span], generated_calls: [Span], module_result: ^SemaGraphModuleResult) {
-    graph: program.registration_graph
-    module_identity: module_text(graph.module_table, graph.modules[module_index_value].module_identity)
-    if module_is_core(graph.modules[module_index_value].module_identity) {
-        return
-    }
-    raw: graph.modules[module_index_value].source_bytes
-    ^seen: [Int:Bool]{}
-    ^skipped: 0
-    loop (index, reference) in module_result.name_references {
-        loop skipped < generated_references.len() && generated_references[skipped].end <= index {
-            skipped += 1
-        }
-        if skipped < generated_references.len() && index >= generated_references[skipped].start {
-            skip
-        }
-        owner: reference.symbol.module_identity
-        if module_is_none(owner) || owner == graph.modules[module_index_value].module_identity { skip }
-        leaf: sema_soft_public_written_leaf(raw, reference.span) ?? skip
-        sema_soft_public_warn(leaf, ^seen, ^module_result.diagnostics)
-    }
-    // A call's callee is a call fact, not a name reference.
-    skipped = 0
-    loop (index, call) in module_result.call_facts {
-        loop skipped < generated_calls.len() && generated_calls[skipped].end <= index {
-            skipped += 1
-        }
-        if skipped < generated_calls.len() && index >= generated_calls[skipped].start { skip }
-        callee: call.callee ?? skip
-        if symbol_is_local(callee) { skip }
-        leaf: sema_soft_public_written_leaf(raw, call.span) ?? skip
-        callee_key: sema_program_symbol_key(program, callee)
-        // The callee's module identity follows its key's kind
-        // (symbol_key_text); a builtin, which no module registers, has
-        // none.
-        path: callee_key.split_once(":") ?? skip
-        if path.after.starts_with("{module_identity}.") || sema_registration_callable_row(graph, callee_key) == None {
-            skip
-        }
-        sema_soft_public_warn(leaf, ^seen, ^module_result.diagnostics)
-    }
-    sema_check_soft_public_signatures(program.registration_graph.interner.names, graph.modules[module_index_value], raw, ^seen, ^module_result.diagnostics)
+use names: jet_foundation.names
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    foundation: jet_foundation.common
+    spellings: jet_foundation.spellings
+    types: jet_foundation.types
 }
 
 // One consumer's read of a module value, from a body of this module.
-SemaModuleValueRead: struct {
-    key: SymbolID,
+ModuleValueRead: struct {
+    key: foundation.SymbolID,
     name: String,
     consumer: String,
-    span: Span,
-}
-
-// A module value has one type and one value for every consumer. When one
-// consumer reads it as the value it is and another needs something else (a
-// String where the value is an Int, or a field the value lacks), the
-// disagreement belongs to the value: the consumer's error moves to the
-// value's name, and its labels name both consumers. A value whose consumers
-// all fail, or that one consumer alone reads, keeps the error at the read.
-sema_check_module_value_consumers: fn(program: SemaProgramTables, module_index_value: Int, generated_references: [Span], module_result: ^SemaGraphModuleResult) {
-    graph: program.registration_graph
-    has_error: loop diagnostic in module_result.diagnostics {
-        if diagnostic.severity == DIAGNOSTIC_ERROR {
-            break true
-        }
-    } ?? false
-    if !has_error {
-        return
-    }
-    module_identity: graph.modules[module_index_value].module_identity
-    raw: graph.modules[module_index_value].source.bytes()
-    segments: graph.modules[module_index_value].source_segments
-    ^candidates: [SemaModuleValueRead]{}
-    ^skipped: 0
-    loop (index, reference) in module_result.name_references {
-        loop skipped < generated_references.len() && generated_references[skipped].end <= index {
-            skipped += 1
-        }
-        if skipped < generated_references.len() && index >= generated_references[skipped].start {
-            skip
-        }
-        if reference.kind != Val(SymbolKind.Constant) { skip }
-        owner: reference.symbol.module_identity
-        if !module_is_none(owner) && owner != module_identity { skip }
-        candidates.push(SemaModuleValueRead{key: reference.symbol.id, name: reference.symbol.name.copy(), consumer: "", span: reference.span})
-    }
-    // A read's consumer is looked up only when some error may fail a read.
-    if candidates.len() < 2 || !sema_module_value_reads_failed(candidates, raw, module_result.diagnostics) {
-        return
-    }
-    reads: [loop candidate in candidates {
-        consumer: sema_module_value_consumer(program.registration_graph.interner.names, graph.modules[module_index_value].declarations, candidate.span) ?? skip
-        SemaModuleValueRead{key: candidate.key, name: candidate.name, consumer: consumer, span: candidate.span}
-    }]
-    if reads.len() < 2 {
-        return
-    }
-    ^moved: [{position: Int, diagnostic: Diagnostic}]{}
-    loop (position, diagnostic) in module_result.diagnostics {
-        failed: sema_module_value_failed_read(reads, raw, segments, diagnostic) ?? skip
-        read: reads[failed]
-        agreeing: reads[sema_module_value_agreeing_read(reads, module_result.diagnostics, raw, segments, read) ?? skip]
-        constant_index: sema_module_value_constant(program.registration_graph.interner.names, graph.modules[module_index_value].constants, read.key) ?? skip
-        constant: graph.modules[module_index_value].constants[constant_index]
-        shown: if !type_is_none(constant.ty) { " as {sema_module_value_type_show(program.registration_graph.interner, [InternerDelta]{}, constant.ty)}" } else { "" }
-        ^updated: diagnostic.copy()
-        // The value's name is located afresh: it may sit in another file of
-        // this module than the read.
-        updated.span = Val(constant.declaration.name_span)
-        updated.source_path = None
-        updated.source_offset = None
-        updated.source_start = None
-        updated.what = "`{read.consumer}` and `{agreeing.consumer}` disagree about `{read.name}`: {diagnostic.what}"
-        updated.labels.push(DiagnosticLabel{span: read.span, message: "`{read.consumer}` reads `{read.name}` here"})
-        updated.labels.push(DiagnosticLabel{span: agreeing.span, message: "`{agreeing.consumer}` reads it here{shown}"})
-        moved.push({position: position, diagnostic: sema_diagnostic_with_source_location(updated, segments)})
-    }
-    loop row in moved.move() { module_result.diagnostics[row.position] = row.diagnostic }
+    span: foundation.Span,
 }
 
 // Another consumer's read of `read`'s value that no error fails.
-sema_module_value_agreeing_read: fn(reads: [SemaModuleValueRead], diagnostics: [Diagnostic], raw: [U8], segments: [SemaSourceSegment], read: SemaModuleValueRead) -> Int? {
+module_value_agreeing_read: fn(reads: [ModuleValueRead], diagnostics: [foundation.Diagnostic], raw: [U8], segments: [shared3.SourceSegment], read: ModuleValueRead) -> Int? {
     loop (index, other) in reads {
-        if other.key == read.key && other.consumer != read.consumer && sema_module_value_read_agrees(diagnostics, reads, raw, segments, other) {
+        if other.key == read.key && other.consumer != read.consumer && module_value_read_agrees(diagnostics, reads, raw, segments, other) {
             return Val(index)
         }
     }
@@ -164,35 +28,35 @@ sema_module_value_agreeing_read: fn(reads: [SemaModuleValueRead], diagnostics: [
 
 // A module value's type as its reader wrote it: a registered nominal type
 // carries its module's key, and the reader wrote only its name.
-sema_module_value_type_show: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String {
-    leaf: sema_type_nominal_leaf(type_table, type_delta, ty)
+module_value_type_show: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String {
+    leaf: shared3.type_nominal_leaf(type_table, type_delta, ty)
     if leaf != "" { return "`{leaf}`" }
-    sema_type_show(type_table, type_delta, ty)
+    shared3.type_show(type_table, type_delta, ty)
 }
 
-sema_module_value_constant: fn(ast_names: NameTable, constants: [SemaRegistrationConstant], key: SymbolID) -> Int? {
+module_value_constant: fn(ast_names: names.NameTable, constants: [shared3.RegistrationConstant], key: foundation.SymbolID) -> Int? {
     loop (index, row) in constants {
         if row.symbol.id == key { return Val(index) }
     }
     None
 }
 
-priv sema_module_value_method_consumer: fn(ast_names: NameTable, methods: [Func], span: Span) -> String? {
+priv sema_module_value_method_consumer: fn(ast_names: names.NameTable, methods: [foundation.Func], span: foundation.Span) -> String? {
     loop method in methods {
         if method.span.start <= span.start && span.end <= method.span.end {
-            return Val(ast_name_text(ast_names, method.name.copy()))
+            return Val(names.ast_name_text(ast_names, method.name.copy()))
         }
     }
     None
 }
 
 // The first function or method of `declarations` whose text holds `span`.
-sema_module_value_consumer: fn(ast_names: NameTable, declarations: [Item], span: Span) -> String? {
+module_value_consumer: fn(ast_names: names.NameTable, declarations: [foundation.Item], span: foundation.Span) -> String? {
     loop item in declarations {
         if item == {
             .Func(function) -> {
                 if function.span.start <= span.start && span.end <= function.span.end {
-                    return Val(ast_name_text(ast_names, function.name.copy()))
+                    return Val(names.ast_name_text(ast_names, function.name.copy()))
                 }
             }
             .Impl(implementation) -> {
@@ -204,7 +68,7 @@ sema_module_value_consumer: fn(ast_names: NameTable, declarations: [Item], span:
             .Enum(definition) -> {
                 if sema_module_value_method_consumer(ast_names, definition.methods, span) == .Val(name) { return Val(name) }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     None
@@ -213,7 +77,7 @@ sema_module_value_consumer: fn(ast_names: NameTable, declarations: [Item], span:
 // Whether an error of `diagnostics` may fail one of `reads`: one that starts
 // at a read, or just past the `.` after one (sema_module_value_failed_read,
 // before its location checks). Most modules' errors fail none.
-sema_module_value_reads_failed: fn(reads: [SemaModuleValueRead], raw: [U8], diagnostics: [Diagnostic]) -> Bool {
+module_value_reads_failed: fn(reads: [ModuleValueRead], raw: [U8], diagnostics: [foundation.Diagnostic]) -> Bool {
     ^starts: [Int:Bool]{}
     loop read in reads {
         starts[read.span.start] = true
@@ -222,7 +86,7 @@ sema_module_value_reads_failed: fn(reads: [SemaModuleValueRead], raw: [U8], diag
         }
     }
     loop diagnostic in diagnostics {
-        if diagnostic.severity != DIAGNOSTIC_ERROR { skip }
+        if diagnostic.severity != diagnostic_mod.ERROR { skip }
         at: diagnostic.span ?? skip
         if starts.has_key(at.start) { return true }
     }
@@ -232,13 +96,13 @@ sema_module_value_reads_failed: fn(reads: [SemaModuleValueRead], raw: [U8], diag
 // The row in `reads` that an error of this module's text fails: an error at
 // the read itself (the value is the wrong type there), or at the member
 // written right after the read's `.` (the value lacks that field).
-sema_module_value_failed_read: fn(reads: [SemaModuleValueRead], raw: [U8], segments: [SemaSourceSegment], diagnostic: Diagnostic) -> Int? {
-    if diagnostic.severity != DIAGNOSTIC_ERROR { return None }
+module_value_failed_read: fn(reads: [ModuleValueRead], raw: [U8], segments: [shared3.SourceSegment], diagnostic: foundation.Diagnostic) -> Int? {
+    if diagnostic.severity != diagnostic_mod.ERROR { return None }
     at: diagnostic.span ?? return None
     // Only this module's own written text: a diagnostic located where its
     // segment maps, not one on generated text or another file.
-    location: sema_source_location_at(segments, at) ?? return None
-    if location.origin == SemaSourceOrigin.CompilerGenerated || diagnostic.source_path != Val(location.source_path) || diagnostic.source_offset != Val(location.aggregate_start) {
+    location: shared3.source_location_at(segments, at) ?? return None
+    if location.origin == shared3.SourceOrigin.CompilerGenerated || diagnostic.source_path != Val(location.source_path) || diagnostic.source_offset != Val(location.aggregate_start) {
         return None
     }
     loop (index, read) in reads {
@@ -250,25 +114,25 @@ sema_module_value_failed_read: fn(reads: [SemaModuleValueRead], raw: [U8], segme
     None
 }
 
-sema_module_value_read_agrees: fn(diagnostics: [Diagnostic], reads: [SemaModuleValueRead], raw: [U8], segments: [SemaSourceSegment], read: SemaModuleValueRead) -> Bool {
+module_value_read_agrees: fn(diagnostics: [foundation.Diagnostic], reads: [ModuleValueRead], raw: [U8], segments: [shared3.SourceSegment], read: ModuleValueRead) -> Bool {
     loop diagnostic in diagnostics {
-        failed: sema_module_value_failed_read(reads, raw, segments, diagnostic) ?? skip
+        failed: module_value_failed_read(reads, raw, segments, diagnostic) ?? skip
         if reads[failed].span.start == read.span.start { return false }
     }
     true
 }
 
-sema_soft_public_warn: fn(leaf: {start: Int, name: String}, seen: ^[Int:Bool], diagnostics: ^[Diagnostic]) {
-    if classify_identifier(leaf.name) != IdentifierClass.SoftPublic || sema_soft_public_positional(leaf.name) || seen.has_key(leaf.start) {
+warn: fn(leaf: {start: Int, name: String}, seen: ^[Int:Bool], diagnostics: ^[foundation.Diagnostic]) {
+    if spellings.classify_identifier(leaf.name) != spellings.IdentifierClass.SoftPublic || positional2(leaf.name) || seen.has_key(leaf.start) {
         return
     }
     seen[leaf.start] = true
-    diagnostics.push(sema_lint("L0601", Span{start: leaf.start, end: leaf.start + leaf.name.count_bytes()}, "`{leaf.name}` is a soft-public API", "A leading underscore allows outside use but carries no compatibility promise across minor releases.", "Use a public name without a leading underscore when callers need a stable API."))
+    diagnostics.push(shared3.lint2("L0601", foundation.Span{start: leaf.start, end: leaf.start + leaf.name.count_bytes()}, "`{leaf.name}` is a soft-public API", "A leading underscore allows outside use but carries no compatibility promise across minor releases.", "Use a public name without a leading underscore when callers need a stable API."))
 }
 
 // `_0`, `_1`, …: a positional parameter reference (as in `from _0`), never an
 // API name.
-sema_soft_public_positional: fn(name: String) -> Bool {
+positional2: fn(name: String) -> Bool {
     bytes: name.bytes()
     if bytes.len() < 2 { return false }
     loop byte in bytes[1..<bytes.len()] {
@@ -282,62 +146,62 @@ sema_soft_public_positional: fn(name: String) -> Bool {
 // outside; an unqualified `_Shape` is outside unless the module declares it
 // (a local declaration wins over an imported one) or the function's own
 // type parameters name it.
-sema_check_soft_public_signatures: fn(ast_names: NameTable, source_module: SemaRegistrationModule, raw: [U8], seen: ^[Int:Bool], diagnostics: ^[Diagnostic]) {
+check_soft_public_signatures: fn(ast_names: names.NameTable, source_module: shared3.RegistrationModule, raw: [U8], seen: ^[Int:Bool], diagnostics: ^[foundation.Diagnostic]) {
     loop item in source_module.declarations {
         if item == {
             .Func(function) -> {
-                sema_check_soft_public_signature(ast_names, function, source_module, raw, ^seen, ^diagnostics)
+                check_soft_public_signature(ast_names, function, source_module, raw, ^seen, ^diagnostics)
             }
             .Impl(implementation) -> {
                 loop method in implementation.methods {
-                    sema_check_soft_public_signature(ast_names, method, source_module, raw, ^seen, ^diagnostics)
+                    check_soft_public_signature(ast_names, method, source_module, raw, ^seen, ^diagnostics)
                 }
             }
             .Struct(definition) -> {
                 loop method in definition.methods {
-                    sema_check_soft_public_signature(ast_names, method, source_module, raw, ^seen, ^diagnostics)
+                    check_soft_public_signature(ast_names, method, source_module, raw, ^seen, ^diagnostics)
                 }
             }
             .Enum(definition) -> {
                 loop method in definition.methods {
-                    sema_check_soft_public_signature(ast_names, method, source_module, raw, ^seen, ^diagnostics)
+                    check_soft_public_signature(ast_names, method, source_module, raw, ^seen, ^diagnostics)
                 }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
 }
 
-sema_check_soft_public_signature: fn(ast_names: NameTable, function: Func, module_row: SemaRegistrationModule, raw: [U8], seen: ^[Int:Bool], diagnostics: ^[Diagnostic]) {
+check_soft_public_signature: fn(ast_names: names.NameTable, function: foundation.Func, module_row: shared3.RegistrationModule, raw: [U8], seen: ^[Int:Bool], diagnostics: ^[foundation.Diagnostic]) {
     if function.compiler_generated {
         return
     }
-    local: [loop parameter in function.type_params { ast_name_text(ast_names, parameter.name) }]
-    ^ranges: [Span]{}
+    local: [loop parameter in function.type_params { names.ast_name_text(ast_names, parameter.name) }]
+    ^ranges: [foundation.Span]{}
     loop parameter in function.params { ranges.push(parameter.ty_span) }
     if function.return_type_span == .Val(span) { ranges.push(span.copy()) }
     // A bound runs from the parameter's name to its `,`, `>` or default `=`.
     loop parameter in function.type_params {
         ^end: parameter.name_span.end
         loop end < raw.len() && raw[end] != 44 && raw[end] != 62 && raw[end] != 61 { end += 1 }
-        ranges.push(Span{start: parameter.name_span.end, end: end})
+        ranges.push(foundation.Span{start: parameter.name_span.end, end: end})
     }
     loop range in ranges {
         ^at: if range.start < 0 { 0 } else { range.start }
         limit: if range.end > raw.len() { raw.len() } else { range.end }
         loop at < limit {
-            if raw[at] != 95 || (at > 0 && sema_soft_public_word_byte(raw[at - 1])) {
+            if raw[at] != 95 || (at > 0 && word_byte3(raw[at - 1])) {
                 at += 1
                 skip
             }
             start: at
-            loop at < limit && sema_soft_public_word_byte(raw[at]) { at += 1 }
+            loop at < limit && word_byte3(raw[at]) { at += 1 }
             name: String.from_bytes(raw[start..<at]) !! skip
             qualified: start > 0 && raw[start - 1] == 46
-            if !qualified && (sema_registration_declaration_row(module_row, name) != None || local.contains(name)) {
+            if !qualified && (shared3.registration_declaration_row(module_row, name) != None || local.contains(name)) {
                 skip
             }
-            sema_soft_public_warn({start: start, name: name}, ^seen, ^diagnostics)
+            warn({start: start, name: name}, ^seen, ^diagnostics)
         }
     }
 }
@@ -349,7 +213,7 @@ sema_check_soft_public_signature: fn(ast_names: NameTable, function: Func, modul
 // closes (type arguments skipped). A written name is a whole token of the
 // source, so a span that cuts an identifier is no use site of this text (a
 // span another source owns) and names nothing.
-sema_soft_public_written_leaf: fn(raw: [U8], span: Span) -> {start: Int, name: String}? {
+written_leaf: fn(raw: [U8], span: foundation.Span) -> {start: Int, name: String}? {
     if span.start < 0 || span.end > raw.len() || span.start >= span.end { return None }
     ^end: span.end
     loop end > span.start && (raw[end - 1] == 32 || raw[end - 1] == 10) { end -= 1 }
@@ -379,15 +243,135 @@ sema_soft_public_written_leaf: fn(raw: [U8], span: Span) -> {start: Int, name: S
         }
     }
     ^start: end
-    loop start > span.start && sema_soft_public_word_byte(raw[start - 1]) { start -= 1 }
+    loop start > span.start && word_byte3(raw[start - 1]) { start -= 1 }
     if start == end || raw[start] != 95 { return None }
-    if (start > 0 && sema_soft_public_word_byte(raw[start - 1])) || (end < raw.len() && sema_soft_public_word_byte(raw[end])) {
+    if (start > 0 && word_byte3(raw[start - 1])) || (end < raw.len() && word_byte3(raw[end])) {
         return None
     }
     name: String.from_bytes(raw[start..<end]) !! return None
     Val({start: start, name: name})
 }
 
-sema_soft_public_word_byte: fn(byte: U8) -> Bool {
+word_byte3: fn(byte: U8) -> Bool {
     byte == 95 || (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+}
+
+shared3: module {
+// A public `_name` is soft-public: a use outside its declaring module is
+// allowed with one warning per occurrence (L0601), on the spelling the use
+// site writes, so a re-export under a plain name does not warn and one
+// under an underscore name does. Core's own modules are vetted internals.
+// Only module `module_index`'s own text is read: the rows in
+// `generated_references` and `generated_calls` (sorted, disjoint row ranges)
+// carry spans into other text and are skipped.
+check_soft_public_uses: fn(program: ProgramTables, module_index_value: Int, generated_references: [foundation.Span], generated_calls: [foundation.Span], module_result: ^GraphModuleResult) {
+    graph: program.registration_graph
+    module_identity: names.module_text(graph.module_table, graph.modules[module_index_value].module_identity)
+    if names.module_is_core(graph.modules[module_index_value].module_identity) {
+        return
+    }
+    raw: graph.modules[module_index_value].source_bytes
+    ^seen: [Int:Bool]{}
+    ^skipped: 0
+    loop (index, reference) in module_result.name_references {
+        loop skipped < generated_references.len() && generated_references[skipped].end <= index {
+            skipped += 1
+        }
+        if skipped < generated_references.len() && index >= generated_references[skipped].start {
+            skip
+        }
+        owner: reference.symbol.module_identity
+        if names.module_is_none(owner) || owner == graph.modules[module_index_value].module_identity { skip }
+        leaf: written_leaf(raw, reference.span) ?? skip
+        warn(leaf, ^seen, ^module_result.diagnostics)
+    }
+    // A call's callee is a call fact, not a name reference.
+    skipped = 0
+    loop (index, call) in module_result.call_facts {
+        loop skipped < generated_calls.len() && generated_calls[skipped].end <= index {
+            skipped += 1
+        }
+        if skipped < generated_calls.len() && index >= generated_calls[skipped].start { skip }
+        callee: call.callee ?? skip
+        if types.symbol_is_local(callee) { skip }
+        leaf: written_leaf(raw, call.span) ?? skip
+        callee_key: program_symbol_key(program, callee)
+        // The callee's module identity follows its key's kind
+        // (symbol_key_text); a builtin, which no module registers, has
+        // none.
+        path: callee_key.split_once(":") ?? skip
+        if path.after.starts_with("{module_identity}.") || registration_callable_row(graph, callee_key) == None {
+            skip
+        }
+        warn(leaf, ^seen, ^module_result.diagnostics)
+    }
+    check_soft_public_signatures(program.registration_graph.interner.names, graph.modules[module_index_value], raw, ^seen, ^module_result.diagnostics)
+}
+
+// A module value has one type and one value for every consumer. When one
+// consumer reads it as the value it is and another needs something else (a
+// String where the value is an Int, or a field the value lacks), the
+// disagreement belongs to the value: the consumer's error moves to the
+// value's name, and its labels name both consumers. A value whose consumers
+// all fail, or that one consumer alone reads, keeps the error at the read.
+check_module_value_consumers: fn(program: ProgramTables, module_index_value: Int, generated_references: [foundation.Span], module_result: ^GraphModuleResult) {
+    graph: program.registration_graph
+    has_error: loop diagnostic in module_result.diagnostics {
+        if diagnostic.severity == diagnostic_mod.ERROR {
+            break true
+        }
+    } ?? false
+    if !has_error {
+        return
+    }
+    module_identity: graph.modules[module_index_value].module_identity
+    raw: graph.modules[module_index_value].source.bytes()
+    segments: graph.modules[module_index_value].source_segments
+    ^candidates: [ModuleValueRead]{}
+    ^skipped: 0
+    loop (index, reference) in module_result.name_references {
+        loop skipped < generated_references.len() && generated_references[skipped].end <= index {
+            skipped += 1
+        }
+        if skipped < generated_references.len() && index >= generated_references[skipped].start {
+            skip
+        }
+        if reference.kind != Val(types.SymbolKind.Constant) { skip }
+        owner: reference.symbol.module_identity
+        if !names.module_is_none(owner) && owner != module_identity { skip }
+        candidates.push(ModuleValueRead{key: reference.symbol.id, name: reference.symbol.name.copy(), consumer: "", span: reference.span})
+    }
+    // A read's consumer is looked up only when some error may fail a read.
+    if candidates.len() < 2 || !module_value_reads_failed(candidates, raw, module_result.diagnostics) {
+        return
+    }
+    reads: [loop candidate in candidates {
+        consumer: module_value_consumer(program.registration_graph.interner.names, graph.modules[module_index_value].declarations, candidate.span) ?? skip
+        ModuleValueRead{key: candidate.key.copy(), name: candidate.name.copy(), consumer: consumer, span: candidate.span.copy()}
+    }]
+    if reads.len() < 2 {
+        return
+    }
+    ^moved: [{position: Int, diagnostic: foundation.Diagnostic}]{}
+    loop (position, diagnostic) in module_result.diagnostics {
+        failed: module_value_failed_read(reads, raw, segments, diagnostic) ?? skip
+        read: reads[failed]
+        agreeing: reads[module_value_agreeing_read(reads, module_result.diagnostics, raw, segments, read) ?? skip]
+        constant_index: module_value_constant(program.registration_graph.interner.names, graph.modules[module_index_value].constants, read.key) ?? skip
+        constant: graph.modules[module_index_value].constants[constant_index]
+        shown: if !foundation.type_is_none(constant.ty) { " as {module_value_type_show(program.registration_graph.interner, [foundation.InternerDelta]{}, constant.ty)}" } else { "" }
+        ^updated: diagnostic.copy()
+        // The value's name is located afresh: it may sit in another file of
+        // this module than the read.
+        updated.span = Val(constant.declaration.name_span)
+        updated.source_path = None
+        updated.source_offset = None
+        updated.source_start = None
+        updated.what = "`{read.consumer}` and `{agreeing.consumer}` disagree about `{read.name}`: {diagnostic.what}"
+        updated.labels.push(diagnostic_mod.Label{span: read.span, message: "`{read.consumer}` reads `{read.name}` here"})
+        updated.labels.push(diagnostic_mod.Label{span: agreeing.span, message: "`{agreeing.consumer}` reads it here{shown}"})
+        moved.push({position: position, diagnostic: diagnostic_with_source_location(updated, segments)})
+    }
+    loop row in moved.move() { module_result.diagnostics[row.position] = row.diagnostic.copy() }
+}
 }

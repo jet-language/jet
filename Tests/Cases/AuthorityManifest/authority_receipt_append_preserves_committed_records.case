@@ -1,0 +1,25 @@
+# Two independent launches append to one receipt ledger. Neither may replace
+# the other's record, and a torn trailing record must stop the next launch.
+fixture: Fixtures/receipts
+env: NO_COLOR=1
+step initial: jet run run.jet
+exit: 0
+stdout: = "done\n"
+capture: first = text file .jet/receipts/authority.jsonl
+spawn left: jet run run.jet
+spawn right: jet run run.jet
+wait: left
+exit: 0
+stdout: == initial
+wait: right
+exit: 0
+stdout: == initial
+json: file .jet/receipts/authority.jsonl ndjson $ #= 3
+file: .jet/receipts/authority.jsonl = "{cap:first}{cap:first}{cap:first}"
+write: .jet/receipts/authority.jsonl = "{cap:first}partial"
+step refused: jet run run.jet
+exit: 1
+stdout: empty
+stderr: ~ "Error: Jet.DriverOperationFailed" # the driver refuses the launch
+stderr: ~ "incomplete record in `authority.jsonl`" # the refusal identifies the torn ledger entry
+file: .jet/receipts/authority.jsonl = "{cap:first}partial"

@@ -1,0 +1,38 @@
+// `#!Copy fn(...)` is a repeatable, movable function value that cannot be copied.
+// Capabilities weaken only one way: `fn` -> `#!Copy fn` -> `#Once fn`.
+#!Copy
+Token: struct {
+    id: Int,
+}
+
+Holder: struct<T> {
+    item: T,
+}
+
+Handler<T>: #!Copy fn(T) -> T
+
+run_twice: fn(f: Handler<Int>) -> Int { f(10) + f(20) }
+
+run_once: fn(f: #Once fn(Int) -> Int) -> Int { f(5) }
+
+make_reader: fn(token: ^^Token) -> Handler<Int> { fn(delta: Int) -> Int { token.id + delta } }
+
+run: fn() {
+    // 1. Plain copyable `fn` widens to `#!Copy fn` and `#Once fn`.
+    add_one: fn(x: Int) -> Int { x + 1 }
+    print("plain->unique: {run_twice(add_one)}")
+    print("plain->once: {run_once(add_one)}")
+
+    // 2. Lambda capturing a `#!Copy` owner infers `#!Copy fn` and runs repeatedly.
+    reader: make_reader(Token{id: 100})
+    print("inferred: {reader(1)} {reader(2)}")
+    print("unique->unique: {run_twice(reader)}")
+
+    // 3. `#!Copy fn` widens to `#Once fn`.
+    reader2: make_reader(Token{id: 50})
+    print("unique->once: {run_once(reader2)}")
+
+    // 4. Generic holder stores a `#!Copy fn` and moves/calls it without copying.
+    box: Holder<#!Copy fn(Int) -> Int>{item: make_reader(Token{id: 7})}
+    print("holder: {(box.item)(3)} {(box.item)(4)}")
+}

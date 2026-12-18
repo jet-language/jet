@@ -1,0 +1,194 @@
+// The hand arm of the xkb grammar pair (Tools/Perf/GrammarPair.jet): the
+// hand-written byte lexer core.ui.xkb had before its TokenStream grammar, run
+// N times over the pair's corpus, one XKB text-v1 keymap as xkbcomp writes
+// it. It reads words, numbers, strings, key names and punctuation with their
+// 1-based lines. Grammar/main.jet reads the same keymap through the
+// TokenStream grammar of Core/UI/Syntax/Xkb.jet into the same tokens, and
+// both print the same digest.
+use {
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// copy: core.ui.xkb `T_WORD` through `T_END` and `Token`.
+T_WORD: 1
+
+T_NUMBER: 2
+
+T_STRING: 3
+
+T_KEY: 4
+
+T_PUNCT: 5
+
+T_END: 6
+
+Token: struct {
+    kind: Int,
+    text: String,
+    value: Int,
+    line: Int,
+}
+
+// copy: core.ui.xkb `is_word_byte` before its TokenStream grammar.
+is_word_byte: fn(c: Int) -> Bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+// copy: core.ui.xkb `hex_digit` and `number_value`.
+hex_digit: fn(c: Int) -> Int {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    Int{-1}
+}
+
+number_value: fn(word: [U8]) -> Int {
+    if word.len() > 2 && (Int{word[0]}) == 48 && (Int{word[1]} == 120 || Int{word[1]} == 88) {
+        if word.len() > 10 { return -1 }
+        ^value: 0
+        loop i in 2..<word.len() {
+            digit: hex_digit(Int{word[i]})
+            if digit < 0 { return -1 }
+            value = value * 16 + digit
+        }
+        return value
+    }
+    if word.len() > 12 { return -1 }
+    ^value: 0
+    loop b in word {
+        c: Int{b}
+        if c < 48 || c > 57 { return -1 }
+        value = value * 10 + c - 48
+    }
+    value
+}
+
+// The text of one ASCII punctuation byte: core.ui.xkb `utf8` below 128,
+// the only range the lexer passes it.
+ascii_text: fn(c: Int) -> String {
+    String.from_bytes([U8]{U8{c}}) !! panic("ascii_text: built text is not UTF-8: {err:Debug}")
+}
+
+// copy: core.ui.xkb `lex` before its TokenStream grammar, with None for
+// its line-scoped syntax errors.
+lex: fn(source: [U8]) -> [Token]? {
+    ^out: [Token]{}
+    n: source.len()
+    ^i: 0
+    ^line: 1
+    loop i < n {
+        c: Int{source[i]}
+        if {
+            c == 10 -> {
+                line += 1
+                i += 1
+            }
+            c == 32 || c == 9 || c == 13 || c == 12 || c == 0 -> { i += 1 }
+            c == 35 || (c == 47 && i + 1 < n && Int{source[i + 1]} == 47) -> {
+                loop i < n && (Int{source[i]}) != 10 { i += 1 }
+            }
+            c == 34 -> {
+                start_line: line
+                ^text: [U8]{}
+                i += 1
+                loop i < n && (Int{source[i]}) != 34 {
+                    if (Int{source[i]}) == 92 && i + 1 < n { i += 1 }
+                    if (Int{source[i]}) == 10 { line += 1 }
+                    text.push(source[i])
+                    i += 1
+                }
+                if i >= n { return None }
+                i += 1
+                decoded: String.from_bytes(text) !! return None
+                out.push(Token{kind: T_STRING, text: decoded, value: 0, line: start_line})
+            }
+            c == 60 -> {
+                start: i + 1
+                i += 1
+                loop i < n && (Int{source[i]}) != 62 && (Int{source[i]}) != 10 { i += 1 }
+                if i >= n || (Int{source[i]}) != 62 { return None }
+                name: String.from_bytes(source[start..<i]) !! return None
+                i += 1
+                out.push(Token{kind: T_KEY, text: name, value: 0, line: line})
+            }
+            is_word_byte(c) -> {
+                start: i
+                loop i < n && is_word_byte(Int{source[i]}) { i += 1 }
+                word: source.slice(start, i)
+                text: String.from_bytes(word) !! panic("lex: an ASCII word is not UTF-8: {err:Debug}")
+                value: if c >= 48 && c <= 57 { number_value(word) } else { Int{-1} }
+                if {
+                    value >= 0 -> out.push(Token{kind: T_NUMBER, text: text, value: value, line: line})
+                    else -> out.push(Token{kind: T_WORD, text: text, value: 0, line: line})
+                }
+            }
+            c >= 128 -> return None
+            else -> {
+                out.push(Token{kind: T_PUNCT, text: ascii_text(c), value: 0, line: line})
+                i += 1
+            }
+        }
+    }
+    out.push(Token{kind: T_END, text: "", value: 0, line: line})
+    Val(out)
+}
+
+// The values and lines of the tokens read: each pass sums them, so none is
+// dead work.
+token_sum: fn(tokens: [Token]) -> Int {
+    ^sum: 0
+    loop token in tokens { sum += token.value + token.line }
+    sum
+}
+
+// A polynomial hash of one text's bytes, folded into `hash`, with a
+// separator so that adjacent texts cannot trade bytes.
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(tokens: [Token]) -> String {
+    ^words: 0
+    ^numbers: 0
+    ^strings: 0
+    ^keys: 0
+    ^punct: 0
+    ^hash: 7
+    ^last_line: 0
+    loop token in tokens {
+        if token.kind == {
+            1 -> words += 1
+            2 -> numbers += 1
+            3 -> strings += 1
+            4 -> keys += 1
+            5 -> punct += 1
+            else -> {}
+        }
+        hash = mix(mix(hash, "{token.kind} {token.value} {token.line}"), token.text)
+        last_line = token.line
+    }
+    "tokens {tokens.len()} words {words} numbers {numbers} strings {strings} keys {keys} punct {punct} lines {last_line} hash {hash}"
+}
+
+// The digest is taken once, so the timed work is the lexing.
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    source: text.bytes()
+    first: lex(source) ?? panic("{args.corpus}: the keymap does not lex")
+    per_pass: token_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        tokens: lex(source) ?? panic("{args.corpus}: the keymap does not lex")
+        count += token_sum(tokens)
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

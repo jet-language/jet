@@ -1,21 +1,11 @@
 // What module evaluation shares: the scope every computed value is read
 // from, and the expression helpers the record sites use to match the shape
 // a value was written in.
-use jet_foundation.[
-        NameTable, ast_name_text, name_table_compilation,
-    CtKey,
-    CtMapEntry,
-    CtValue,
-    ExprField,
-    ast_comptime_key_compare,
-    comptime_walk_identifiers,
-    ASTTables,
-    ExprNode,
-    ast_expr_kind,
-    ast_expr_paren,
-    ast_expr_struct_lit,
-    ast_expr_typed_lit,
-]
+use names: jet_foundation.names
+use {
+    comptime: jet_foundation.comptime
+    foundation: jet_foundation.common
+}
 
 // What every module value read needs besides its own expression: the
 // directory the compiler resolves `embed_file` against, the source text the
@@ -24,18 +14,18 @@ use jet_foundation.[
 ModuleEvalScope: struct {
     base_dir: String,
     source: String,
-    values: [Int:CtValue],
-    names: NameTable{name_table_compilation()},
+    values: [Int:foundation.CtValue],
+    names: names.NameTable{names.name_table_compilation()},
 }
 
 // `expr` with every enclosing parenthesis removed.
-envmodel_unparen: fn(tables: ASTTables, expr: ExprNode) -> ExprNode {
+envmodel_unparen: fn(tables: foundation.ASTTables, expr: foundation.ExprNode) -> foundation.ExprNode {
     ^current: expr
     loop {
-        if ast_expr_kind(tables, current) == {
+        if foundation.ast_expr_kind(tables, current) == {
             .Paren -> {
-                paren_view: ast_expr_paren(tables, current)
-                inner: paren_view.value.move()
+                paren_view: foundation.ast_expr_paren(tables, current)
+                inner: paren_view.value.copy()
                 current = inner
             }
             .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {
@@ -50,25 +40,25 @@ envmodel_unparen: fn(tables: ASTTables, expr: ExprNode) -> ExprNode {
 // with an empty type name, and a headed `Env{ … }` or `Env{}` as
 // Expr.TypedLit with a named head; both are read here, so no site builds a
 // node. Any other expression is None, so a site matches it as written.
-EnvModelRecord: struct {
+Record: struct {
     type_name: String,
-    fields: [ExprField],
+    fields: [foundation.ExprField],
 }
 
-envmodel_record_literal: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode) -> EnvModelRecord? {
-    if ast_expr_kind(tables, expr) == {
+envmodel_record_literal: fn(ast_names: names.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode) -> Record? {
+    if foundation.ast_expr_kind(tables, expr) == {
         .StructLit -> {
-            struct_lit_view: ast_expr_struct_lit(tables, expr)
-            return Val(EnvModelRecord{type_name: ast_name_text(ast_names, struct_lit_view.type_name), fields: struct_lit_view.fields.copy()})
+            struct_lit_view: foundation.ast_expr_struct_lit(tables, expr)
+            return Val(Record{type_name: names.ast_name_text(ast_names, struct_lit_view.type_name), fields: struct_lit_view.fields.copy()})
         }
         .TypedLit -> {
-            typed_lit_view: ast_expr_typed_lit(tables, expr)
+            typed_lit_view: foundation.ast_expr_typed_lit(tables, expr)
             head: typed_lit_view.head.move()
             body: typed_lit_view.body.move()
             if head == .Val(.Named(name)) {
                 if body == {
-                    .Fields(fields) -> return Val(EnvModelRecord{type_name: name, fields: fields})
-                    .Empty -> return Val(EnvModelRecord{type_name: name, fields: [ExprField]{}})
+                    .Fields(fields) -> return Val(Record{type_name: name, fields: fields})
+                    .Empty -> return Val(Record{type_name: name, fields: [foundation.ExprField]{}})
                     .Elements(_) | .Entries(_) | .Value(_) | .ByteText(_) -> {}
                 }
             }
@@ -79,10 +69,10 @@ envmodel_record_literal: fn(ast_names: NameTable, tables: ASTTables, expr: ExprN
 }
 
 // The sibling field names `expr` reads, sorted and de-duplicated.
-envmodel_dependencies_for_expression: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode, field_names: [String]) -> [String] {
+envmodel_dependencies_for_expression: fn(ast_names: names.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode, field_names: [String]) -> [String] {
     ^dependencies: [String]{}
-    loop site in comptime_walk_identifiers(tables, tables, expr) {
-        site_name: ast_name_text(ast_names, site.name)
+    loop site in comptime.walk_identifiers(tables, tables, expr) {
+        site_name: names.ast_name_text(ast_names, site.name)
         if field_names.contains(site_name) && !dependencies.contains(site_name) {
             dependencies.push(site_name)
         }
@@ -93,14 +83,14 @@ envmodel_dependencies_for_expression: fn(ast_names: NameTable, tables: ASTTables
 
 // Insert into a key-ordered comptime map; false when the key was already
 // present, in which case the map is unchanged.
-envmodel_ct_map_insert: fn(entries: ^[CtMapEntry], key: CtKey, value: CtValue) -> Bool {
+envmodel_ct_map_insert: fn(entries: ^[foundation.CtMapEntry], key: comptime.CtKey, value: foundation.CtValue) -> Bool {
     ^index: 0
     loop index < entries.len() {
-        order: ast_comptime_key_compare(entries[index].key, key)
+        order: comptime.ast_comptime_key_compare(entries[index].key, key)
         if order == 0 { return false }
         if order > 0 { break }
         index += 1
     }
-    entries.insert(index, CtMapEntry{key: key.copy(), value: value.copy()})
+    entries.insert(index, foundation.CtMapEntry{key: key.copy(), value: value.copy()})
     true
 }

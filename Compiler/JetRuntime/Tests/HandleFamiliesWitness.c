@@ -44,17 +44,15 @@ static void observe_free(void *p,int64_t size,int64_t align) {
     ++intercepted;
     for(size_t i=0;i<count;++i) if(watched[i].pointer==p) { assert(size==watched[i].size && align==watched[i].align);assert(++watched[i].frees==1); }
 }
-// Texts are shared by refcount, so a value and its clone can name one text
-// block: it is watched once and must be freed exactly once.
-static void watch(void *p,int64_t size,int64_t align) { for(size_t i=0;i<count;++i) if(watched[i].pointer==p) { assert(watched[i].size==size && watched[i].align==align);return; } assert(count<32);watched[count].pointer=p;watched[count].size=size;watched[count].align=align;watched[count++].frees=0; }
+// Every value owns its own text, so no block is watched twice.
+static void watch(void *p,int64_t size,int64_t align) { for(size_t i=0;i<count;++i) assert(watched[i].pointer!=p); assert(count<32);watched[count].pointer=p;watched[count].size=size;watched[count].align=align;watched[count++].frees=0; }
 static void freed(unsigned before) { assert(intercepted>before);for(size_t i=0;i<count;++i) assert(watched[i].frees==1);count=0; }
-static int64_t owners(const void *t) { return *(const int64_t *)((const char *)t-8) & 0x3fffffffffffffff; }
 // Swaps in a value of the slot's bytes with the first one flipped, checks the
-// two carriers then differ, and puts the shared value back.
+// two carriers then differ, and puts the original value back.
 static void probe(JetString *slot,bool (*differs)(void *,void *),void *a,void *b) {
-    JetString shared=*slot;char bytes[64];int64_t n=jet_string_len(&shared);assert(n>0 && n<=64);
-    memcpy(bytes,jet_string_data(&shared),(size_t)n);bytes[0]^=1;jet_rt_string_from_static_into(slot,bytes,n);
-    assert(differs(a,b));jet_rt_string_drop((Text *)(void *)slot);*slot=shared;
+    JetString kept=*slot;char bytes[64];int64_t n=jet_string_len(&kept);assert(n>0 && n<=64);
+    memcpy(bytes,jet_string_data(&kept),(size_t)n);bytes[0]^=1;jet_rt_string_from_static_into(slot,bytes,n);
+    assert(differs(a,b));jet_rt_string_drop((Text *)(void *)slot);*slot=kept;
 }
 static bool failure_differs(void *a,void *b) { return !jet_rt_handle_eq_jet_task_failure(a,b); }
 // A rendering is a String value the caller owns.
@@ -80,13 +78,15 @@ static void failure_cases(void) {
         JetString getter={0,0,0};
         if(kind==2) {
             // A short reason is inline in each carrier and the getter's value;
-            // a long one is one more owner of the caller's text in each.
-            bool shared=n>JET_STRING_INLINE_MAX;
+            // a long one is a copy each of them owns, none the caller's text.
+            bool held=n>JET_STRING_INLINE_MAX;
             assert(jet_string_len(&a->reason)==n && memcmp(jet_string_data(&a->reason),said,(size_t)n)==0 && jet_rt_handle_eq_jet_task_failure(a,b));
-            if(shared) assert(jet_string_owner(&a->reason)==(uintptr_t)input && jet_string_owner(&b->reason)==(uintptr_t)input && owners(input)==3);
-            else assert(jet_string_is_inline(&a->reason) && !memcmp(&a->reason,&b->reason,sizeof(JetString)) && owners(input)==1);
-            getter=jet_rt_record_get_jet_task_failure_panicked(a);assert(shared?jet_string_owner(&getter)==(uintptr_t)input && owners(input)==4:jet_string_is_inline(&getter));
-            if(shared) { expect(jet_rt_handle_show_jet_task_failure(a),"Panicked(a panic reason past the inline bytes)");expect(jet_rt_handle_debug_jet_task_failure(a),"Panicked(\"a panic reason past the inline bytes\")"); }
+            if(held) assert(jet_string_is_owned(&a->reason) && jet_string_is_owned(&b->reason) && jet_string_owner(&a->reason)!=(uintptr_t)input && jet_string_owner(&b->reason)!=(uintptr_t)input && jet_string_owner(&a->reason)!=jet_string_owner(&b->reason));
+            else assert(jet_string_is_inline(&a->reason) && !memcmp(&a->reason,&b->reason,sizeof(JetString)));
+            getter=jet_rt_record_get_jet_task_failure_panicked(a);
+            if(held) assert(jet_string_is_owned(&getter) && jet_string_owner(&getter)!=(uintptr_t)input && jet_string_owner(&getter)!=jet_string_owner(&a->reason) && jet_string_owner(&getter)!=jet_string_owner(&b->reason));
+            else assert(jet_string_is_inline(&getter));
+            if(held) { expect(jet_rt_handle_show_jet_task_failure(a),"Panicked(a panic reason past the inline bytes)");expect(jet_rt_handle_debug_jet_task_failure(a),"Panicked(\"a panic reason past the inline bytes\")"); }
             else {
                 expect_value(jet_rt_handle_show_jet_task_failure(a),raw,(int64_t)sizeof(raw)-1);expect_value(jet_rt_handle_display_jet_task_failure(a),raw,(int64_t)sizeof(raw)-1);
                 expect(jet_rt_handle_debug_jet_task_failure(a),"Panicked(\"\\u{301}panic \\\"x\\\"\\n\\0\")");
@@ -95,7 +95,6 @@ static void failure_cases(void) {
         } else { const char *s=kind==0?"Canceled":"DeadlineBlown";expect(jet_rt_handle_show_jet_task_failure(a),s);expect(jet_rt_handle_debug_jet_task_failure(a),s);expect(jet_rt_handle_display_jet_task_failure(a),s); }
         jet_rt_string_drop(input);b->kind=(kind+1)%3;assert(!jet_rt_handle_eq_jet_task_failure(a,b));b->kind=kind;
         watch(a,32,8);watch(b,32,8);jet_string_watch_blocks(&a->reason,watch);jet_string_watch_blocks(&b->reason,watch);
-        if(round==3) assert(owners(input)==3);
         unsigned before=intercepted;jet_rt_handle_drop_jet_task_failure(a);jet_rt_handle_drop_jet_task_failure(b);
         if(kind==2) expect_value(getter,said,n);
         freed(before);

@@ -1,6 +1,6 @@
 // Plain ProcessSpec collector/lifecycle on the existing Child104 syscall seam.
 // ExecutionChild168 and launch/receipt metadata are owned by ProcessExecutionRoutes.
-// stop120 bits: requested=1, closed=2, explicit wait=4, group swept=8.
+// stop120 bits: requested=1, closed=2, explicit wait=4, group swept=8, sigint armed=16.
 process_execution_flags_add: fn(child: I64, flag: I64) {
     loop {
         before: sync_load(wrapping(child + I64{120}))
@@ -8,6 +8,101 @@ process_execution_flags_add: fn(child: I64, flag: I64) {
             return
         }
     }
+}
+
+// Wait-time SIGINT forwarding state (96 bytes):
+// active0 (armed process_execution_wait count), installed8 (1 while our mark
+// handler is installed on SIGINT), saved16..48 (previous 4-word kernel action),
+// baseline48 (process_signal_state count before install), probe64..96 (scratch
+// under process_signal_state's installMutex16). Allocated once under
+// scheduler_root and never freed.
+^process_execution_sigint: I64{0}
+
+process_execution_sigint_ensure: fn() -> I64 {
+    if (process_execution_sigint != I64{0}) { return process_execution_sigint }
+    sync_thread_lock(scheduler_root)
+    if (process_execution_sigint == I64{0}) {
+        slot: jet_rt_alloc(I64{96}, I64{8})
+        thread_zero(slot, I64{96})
+        #Raw("written under the scheduler root mutex") { process_execution_sigint = slot }
+    }
+    sync_thread_unlock(scheduler_root)
+    process_execution_sigint
+}
+
+// Arms SIGINT forwarding for a non-detached wait while SIGINT is at SIG_DFL.
+// Returns the baseline pending count (>= 0) when armed, else -1.
+process_execution_sigint_enter: fn(child: I64) -> I64 {
+    if (fd_word(fd_word(child, I64{24}), PROCESS_SPEC_DETACHED) & I64{255} != I64{0}) {
+        return I64{-1}
+    }
+    if (sync_load(wrapping(child + I64{40})) != I64{0}) { return I64{-1} }
+    state: process_signal_state_ensure()
+    sigint: process_execution_sigint_ensure()
+    sync_mutex_lock(wrapping(state + I64{16}))
+    if (sync_load(wrapping(state + I64{8})) != I64{0}) {
+        sync_mutex_unlock(wrapping(state + I64{16}))
+        return I64{-1}
+    }
+    if (sync_load(sigint) == I64{0}) {
+        saved: wrapping(sigint + I64{16})
+        probe: wrapping(sigint + I64{64})
+        if (host_sys_rt_sigaction(I64{2}, I64{-1}, I64{0}, I64{0}, I64{0}, probe) < I64{0} || sync_load(probe) != I64{0}) {
+            sync_mutex_unlock(wrapping(state + I64{16}))
+            return I64{-1}
+        }
+        before: sync_load(state)
+        sync_store(wrapping(sigint + I64{48}), before)
+        if (host_sys_rt_sigaction(I64{2}, rt_process_signal_mark_address(), I64{469762048}, rt_process_signal_restore_address(), I64{0}, saved) < I64{0}) {
+            sync_mutex_unlock(wrapping(state + I64{16}))
+            return I64{-1}
+        }
+        if (sync_load(saved) != I64{0}) {
+            ^_: host_sys_rt_sigaction(I64{2}, sync_load(saved), sync_load(wrapping(saved + I64{8})), sync_load(wrapping(saved + I64{16})), sync_load(wrapping(saved + I64{24})), I64{0})
+            sync_mutex_unlock(wrapping(state + I64{16}))
+            return I64{-1}
+        }
+        sync_store(wrapping(sigint + I64{8}), I64{1})
+    }
+    if (sync_load(wrapping(sigint + I64{8})) == I64{0}) {
+        sync_mutex_unlock(wrapping(state + I64{16}))
+        return I64{-1}
+    }
+    seen: sync_load(wrapping(sigint + I64{48}))
+    sync_store(sigint, sync_load(sigint) + I64{1})
+    sync_mutex_unlock(wrapping(state + I64{16}))
+    process_execution_flags_add(child, I64{16})
+    seen
+}
+
+// Releases one armed wait; when the last armed wait ends, restores SIGINT if
+// our mark handler is still installed and returns true if a SIGINT arrived so
+// the caller can re-raise it under SIG_DFL.
+process_execution_sigint_leave: fn(seen: I64) -> Bool {
+    if (seen < I64{0}) { return false }
+    state: process_signal_state
+    sigint: process_execution_sigint
+    if (state == I64{0} || sigint == I64{0}) { return false }
+    sync_mutex_lock(wrapping(state + I64{16}))
+    remaining: sync_load(sigint) - I64{1}
+    sync_store(sigint, remaining)
+    ^reraise: false
+    if (remaining == I64{0}) {
+        was_installed: sync_load(wrapping(sigint + I64{8})) != I64{0}
+        sync_store(wrapping(sigint + I64{8}), I64{0})
+        interrupted: sync_load(state) > seen
+        if (was_installed && sync_load(wrapping(state + I64{8})) == I64{0}) {
+            probe: wrapping(sigint + I64{64})
+            saved: wrapping(sigint + I64{16})
+            if (host_sys_rt_sigaction(I64{2}, I64{-1}, I64{0}, I64{0}, I64{0}, probe) >= I64{0} && sync_load(probe) == rt_process_signal_mark_address()) {
+                ^_: host_sys_rt_sigaction(I64{2}, sync_load(saved), sync_load(wrapping(saved + I64{8})), sync_load(wrapping(saved + I64{16})), sync_load(wrapping(saved + I64{24})), I64{0})
+                sync_store(state, sync_load(wrapping(sigint + I64{48})))
+                reraise = interrupted
+            }
+        }
+    }
+    sync_mutex_unlock(wrapping(state + I64{16}))
+    reraise
 }
 
 process_execution_first_error: fn(child: I64, operation: I64, path: I64, cause: I64) {
@@ -19,7 +114,7 @@ process_execution_first_error: fn(child: I64, operation: I64, path: I64, cause: 
 }
 
 process_execution_sweep: fn(child: I64) {
-    result: host_call(I64{62}, -fd_word(process_execution_native(child), I64{8}), I64{9}, I64{0})
+    result: host_sys_kill(-fd_word(process_execution_native(child), I64{8}), I64{9})
     if (result < I64{0} && result != I64{-3}) {
         process_execution_first_error(child, HOST_IO_OP_CLOSE, rt_static_text("process"), host_errno_cause(-result))
     }
@@ -150,7 +245,7 @@ process_execution_capture: fn(child: I64, native: I64, stream: I64, scratch: I64
     spec: fd_word(child, I64{24})
     limit: fd_word(spec, PROCESS_SPEC_OUTPUT_LIMIT)
     loop {
-        count: host_call(I64{0}, number, scratch, I64{8192})
+        count: host_sys_read(number, scratch, I64{8192})
         if (count == I64{-4}) { skip }
         if (count == I64{-11}) { return false }
         if (count < I64{0} && !(offset == I64{56} && count == I64{-5})) {
@@ -198,8 +293,8 @@ process_execution_capture: fn(child: I64, native: I64, stream: I64, scratch: I64
     loop stream <= (I64{2}) {
         number: fd_word(native, spawn_stream_offset(native, stream))
         if (number >= I64{0}) {
-            flags: host_call(I64{72}, number, I64{3}, I64{0})
-            result: if (flags < I64{0}) { flags } else { host_call(I64{72}, number, I64{4}, flags | I64{2048}) }
+            flags: host_sys_fcntl(number, I64{3}, I64{0})
+            result: if (flags < I64{0}) { flags } else { host_sys_fcntl(number, I64{4}, flags | I64{2048}) }
             if (result < I64{0}) {
                 process_execution_first_error(child, HOST_IO_OP_READ, if (stream == I64{1}) { rt_static_text("process stdout") } else { rt_static_text("process stderr") }, host_errno_cause(-result))
                 process_execution_stop(child)
@@ -215,16 +310,29 @@ process_execution_capture: fn(child: I64, native: I64, stream: I64, scratch: I64
     }
     // The child's exit wakes the idle collector through its pidfd (Linux
     // 5.3+); without one the collector polls the exit every millisecond.
-    pidfd: host_call(I64{434}, fd_word(native, I64{8}), I64{0}, I64{0})
+    pidfd: host_sys_pidfd_open(fd_word(native, I64{8}), I64{0})
     ^exited: false
     ^output_done: false
     ^errors_done: false
     ^status: I64{0}
     ^resource_limit: I64{-1}
+    ^sigint_seen: I64{-1}
     loop {
         if !output_done { output_done = process_execution_capture(child, native, I64{1}, scratch) }
         if !errors_done { errors_done = process_execution_capture(child, native, I64{2}, scratch) }
         if !exited {
+            if (sync_load(wrapping(child + I64{120})) & I64{16} != I64{0}) {
+                sigint_state: process_signal_state
+                sigint_slot: process_execution_sigint
+                if (sigint_state != I64{0} && sigint_slot != I64{0}) {
+                    if (sigint_seen < I64{0}) { sigint_seen = sync_load(wrapping(sigint_slot + I64{48})) }
+                    pending_sigint: sync_load(sigint_state)
+                    if (pending_sigint > sigint_seen) {
+                        sigint_seen = pending_sigint
+                        ^_: host_sys_kill(-fd_word(native, I64{8}), I64{2})
+                    }
+                }
+            }
             if (resource_limit < I64{0}) {
                 resource_limit = process_execution_live_limit(child, scratch)
                 if (resource_limit >= I64{0}) { process_execution_stop(child) }
@@ -283,7 +391,8 @@ process_execution_capture: fn(child: I64, native: I64, stream: I64, scratch: I64
     if (resource_limit >= I64{0} && fd_word(child, I64{56}) == I64{0}) {
         fd_put(child, I64{56}, jet_rt_record_new_io_error_resource_limit(resource_limit))
     }
-    if (status & I64{127} == I64{24} && fd_word(spec, PROCESS_SPEC_CPU_TIME_LIMIT) != I64{0} && fd_word(child, I64{56}) == I64{0}) {
+    cpu: fd_word(spec, PROCESS_SPEC_CPU_TIME_LIMIT)
+    if (cpu != I64{0} && fd_word(child, I64{56}) == I64{0} && spawn_cpu_exhausted(status, fd_word(cpu, I64{0}), fd_word(native, I64{80}), fd_word(native, I64{88}))) {
         fd_put(child, I64{56}, jet_rt_record_new_io_error_resource_limit(PROCESS_RESOURCE_CPU_TIME))
     }
     if (fd_word(child, I64{56}) == I64{0}) {
@@ -307,8 +416,9 @@ process_execution_capture: fn(child: I64, native: I64, stream: I64, scratch: I64
 // Sleeps until the child exits or a captured stream has bytes or EOF: poll(2)
 // on the pidfd and the open pipes, as PollFd8 rows at `fds` (fd I32, events
 // I16 = POLLIN, revents I16). The exit of a child with no pidfd, a spec
-// timeout and a live resource limit still need their 1 ms check; otherwise
-// the 50 ms timeout only bounds an event that never comes.
+// timeout and a live resource limit still need their 1 ms check; an active
+// wait forwarding SIGINT polls every 10 ms; otherwise the 50 ms timeout only
+// bounds an event that never comes.
 process_execution_idle: fn(child: I64, native: I64, pidfd: I64, exited: Bool, output_done: Bool, errors_done: Bool, fds: I64) {
     ^count: I64{0}
     if (!exited && pidfd >= I64{0}) {
@@ -327,7 +437,13 @@ process_execution_idle: fn(child: I64, native: I64, pidfd: I64, exited: Bool, ou
     }
     spec: fd_word(child, I64{24})
     periodic: !exited && (pidfd < I64{0} || fd_word(spec, PROCESS_SPEC_TIMEOUT) != I64{0} || fd_word(spec, PROCESS_SPEC_MEMORY_LIMIT) != I64{0} || fd_word(spec, PROCESS_SPEC_OPEN_FILE_LIMIT) != I64{0})
-    ^_: host_call(I64{7}, fds, count, if periodic { I64{1} } else { I64{50} })
+    watching_sigint: !exited && sync_load(wrapping(child + I64{120})) & I64{16} != I64{0}
+    wait_ms: if {
+        periodic -> I64{1}
+        watching_sigint -> I64{10}
+        else -> I64{50}
+    }
+    ^_: host_sys_poll(fds, count, wait_ms)
 }
 
 process_execution_wait: fn(child: I64, ok: I64, failure: I64) -> I64 {
@@ -337,6 +453,7 @@ process_execution_wait: fn(child: I64, ok: I64, failure: I64) -> I64 {
     }
     process_execution_flags_add(child, I64{4})
     if !process_execution_collect_start(child, failure) { return I64{0} }
+    sigint_seen: process_execution_sigint_enter(child)
     // Wait drops the public readers before joining the collector: a stream
     // read after an explicit wait is at EOF.
     park: sync_park_new()
@@ -361,12 +478,16 @@ process_execution_wait: fn(child: I64, ok: I64, failure: I64) -> I64 {
             process_execution_park_return(child, I64{64}, park)
             process_execution_stop(child)
             process_execution_await_cleanup(child)
+            reraise: process_execution_sigint_leave(sigint_seen)
+            if reraise { ^_: host_sys_tgkill(host_sys_getpid(), host_sys_gettid(), I64{2}) }
             return I64{0}
         }
     }
     process_execution_park_return(child, I64{64}, park)
     // Detached spawn/drop does not sweep descendants. Explicit wait does.
     if (sync_load(wrapping(child + I64{120})) & I64{8} == I64{0}) { process_execution_sweep(child) }
+    reraise: process_execution_sigint_leave(sigint_seen)
+    if reraise { ^_: host_sys_tgkill(host_sys_getpid(), host_sys_gettid(), I64{2}) }
     sync_mutex_lock(child)
     error: fd_word(child, I64{56})
     if (error != I64{0}) {
@@ -412,7 +533,7 @@ process_execution_signal: fn(child: I64, signal: I64, failure: I64) -> I64 {
     native: process_execution_native(child)
     if (sync_load(wrapping(child + I64{120})) & I64{2} != I64{0}) { return I64{1} }
     if (fd_word(native, I64{16}) == I64{1}) { return I64{1} }
-    result: host_call(I64{62}, -fd_word(native, I64{8}), signal, I64{0})
+    result: host_sys_kill(-fd_word(native, I64{8}), signal)
     // ESRCH: the group has nobody left to signal, because the child already
     // exited and was reaped. Signaling a finished child succeeds.
     if (result == I64{-3}) { return I64{1} }
@@ -591,7 +712,7 @@ process_stdin_write_bytes: fn(stdin: I64, data_value: I64, length: I64, error_va
     ^offset: I64{0}
     ^failure: I64{0}
     loop offset < length {
-        written: host_call(I64{1}, native, wrapping(data_value + offset), length - offset)
+        written: host_sys_write(native, wrapping(data_value + offset), length - offset)
         if (written == I64{-4}) { skip }
         if (written == I64{0}) {
             failure = I64{32}
@@ -615,8 +736,8 @@ process_stdin_write_bytes: fn(stdin: I64, data_value: I64, length: I64, error_va
     if (packed == I64{-9}) { return process_stdin_closed(failure) }
     if (packed < I64{0}) { return process_stdin_failure(-packed, failure) }
     native: packed & I64{4294967295}
-    ^written: host_call(I64{1}, native, data_value, length)
-    loop written == (I64{-4}) { written = host_call(I64{1}, native, data_value, length) }
+    ^written: host_sys_write(native, data_value, length)
+    loop written == (I64{-4}) { written = host_sys_write(native, data_value, length) }
     spawn_close(native)
     if (written < I64{0}) { return process_stdin_failure(-written, failure) }
     rt_text_store(ok, jet_int_owned_from_i64(written))

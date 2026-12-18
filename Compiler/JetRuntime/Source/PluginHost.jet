@@ -44,6 +44,8 @@ PG_PLUGIN_ARG_CAP: I64{80}
 
 PG_PLUGIN_PATH: I64{88}
 
+// The export argument and result area, on the instance's guest page; 0
+// before instantiation (the descriptor read takes none).
 PG_PLUGIN_AREA: I64{112}
 
 PG_PLUGIN_ACTIVE: I64{120}
@@ -58,7 +60,9 @@ PG_PLUGIN_PAGES: I64{144}
 
 PG_PLUGIN_TABLE: I64{152}
 
-PG_PLUGIN_BYTES: I64{160}
+PG_PLUGIN_CLOSED: I64{160}
+
+PG_PLUGIN_BYTES: I64{168}
 
 // A staged argument: kind0, its scalar word or String value at 8, and a
 // lowered string's guest pointer at 32.
@@ -66,37 +70,105 @@ PG_ARG_BYTES: I64{40}
 
 PG_AREA_BYTES: I64{512}
 
+// An instance is one mapping of two parts plus a heap record:
+// - its guest page(s), at the instance pointer translated code receives:
+//   the words below, then from PG_INST_HEADER the globals, the export
+//   argument and result area, and the data and element dropped flags.
+//   Translated code reads and writes only the trap, fuel and depth words,
+//   the globals and the area, and reads the row pointers;
+// - its read-only page(s), right after: the host record's pointer, then
+//   the memory rows and the table rows (24 bytes each: base, size,
+//   maximum). Host code opens them only to write a row (pg_rows_open);
+// - the host record (PG_HOST_*), a heap block translated code never sees.
 PG_INST_TRAP: I64{0}
-
-PG_INST_MESSAGE: I64{8}
 
 PG_INST_FUEL: I64{16}
 
 PG_INST_DEPTH: I64{24}
 
-PG_INST_FRAME_COUNT: I64{32}
-
-PG_INST_FRAMES: I64{40}
-
+// The memory rows and the table rows, on the read-only page.
 PG_INST_MEMORIES: I64{48}
 
 PG_INST_TABLES: I64{56}
 
+// The globals, the data dropped flags and the element dropped flags, on
+// the guest page.
 PG_INST_GLOBALS: I64{64}
-
-PG_INST_DESC: I64{72}
-
-PG_INST_PLUGIN: I64{80}
 
 PG_INST_DATA_DROPPED: I64{88}
 
 PG_INST_ELEM_DROPPED: I64{96}
 
-PG_INST_FUEL_RESERVE: I64{104}
+PG_INST_HEADER: I64{128}
 
-PG_INST_DEADLINE: I64{112}
+// The read-only page's first word, the host record; the memory rows follow.
+PG_ROWS_FIRST: I64{8}
 
-PG_INST_BYTES: I64{120}
+PG_HOST_MESSAGE: I64{0}
+
+PG_HOST_FRAME_COUNT: I64{8}
+
+PG_HOST_FRAMES: I64{16}
+
+PG_HOST_DESC: I64{24}
+
+PG_HOST_PLUGIN: I64{32}
+
+PG_HOST_FUEL_RESERVE: I64{40}
+
+PG_HOST_DEADLINE: I64{48}
+
+// The bytes of the guest page(s) and of the read-only page(s).
+PG_HOST_GUEST_BYTES: I64{56}
+
+PG_HOST_ROWS_BYTES: I64{64}
+
+// The guest stack's mapping (its guard first), 0 before instantiation
+// maps it.
+PG_HOST_STACK: I64{72}
+
+// The host stack pointer the switch onto the guest stack saved, which the
+// switch back and a guard fault's landing resume.
+PG_HOST_HOST_SP: I64{80}
+
+// Where the switch back saves the guest stack's pointer: never resumed.
+PG_HOST_GUEST_SP: I64{88}
+
+// The running call's entry, op, area and result word.
+PG_HOST_CALL_CODE: I64{96}
+
+PG_HOST_CALL_OP: I64{104}
+
+PG_HOST_CALL_AREA: I64{112}
+
+PG_HOST_CALL_RESULT: I64{120}
+
+// The TCB's call word and stack limit before the running call, restored
+// after it.
+PG_HOST_CALL_OUTER: I64{128}
+
+PG_HOST_CALL_LIMIT: I64{136}
+
+// 1 while a call runs on the guest stack.
+PG_HOST_CALL_ACTIVE: I64{144}
+
+// 1 + the trap code (pg_trap_text) of the guard fault that ended the
+// running call, set by the fault handler; 0 when none did.
+PG_HOST_FAULT: I64{152}
+
+PG_HOST_BYTES: I64{160}
+
+// Each instance's guest code runs on a stack of its own: PG_STACK_BYTES over
+// PG_STACK_GUARD inaccessible bytes. The translated depth check
+// (PLUG_DEPTH_LIMIT) traps first in a well-formed guest; the guard catches
+// what it misses, and a fault there is the trap "call stack exhausted".
+PG_STACK_GUARD: I64{1048576}
+
+PG_STACK_BYTES: I64{67108864}
+
+// The TCB word naming the instance whose guest stack the running call is
+// on, 0 outside one (Thread.jet's layout).
+PG_TCB_CALL: I64{856}
 
 // Trap kinds in PG_INST_TRAP.
 PG_TRAP_GUEST: I64{1}
@@ -134,7 +206,11 @@ PG_MAX_FRAMES: I64{32}
 
 PG_MAX_FLAT: I64{16}
 
-PG_MAX_WIRE: I64{1048576}
+// The wire budget: the most bytes one string argument or result carries
+// across the plugin boundary, 16 MiB. It is a fixed safety bound, not a
+// `Limits` field, so a host cannot lift it. A guest `FS.Read` import reads at
+// most this many bytes too, because its result crosses the same wire.
+PG_MAX_WIRE: I64{16777216}
 
 PG_U32: I64{4294967295}
 
@@ -183,10 +259,245 @@ pg_munmap: fn(address: I64, bytes: I64) {
     if (address != I64{0}) { trap_unmap(address, bytes) }
 }
 
+// Runs guest entry `code` for `op` over `area`; the linked entry reads the
+// live instance and argument area only for this synchronous call. A call
+// into an instance runs on the instance's guest stack. Two calls run where
+// they are: one with no instance (the descriptor read before
+// instantiation), and one made from code already on that stack (a host
+// import's realloc), whose guard fault ends the call that switched.
 pg_call: fn(code: I64, op: I64, instance: I64, area: I64) -> I64 {
-    // The linked guest entry reads the live instance and argument area only for
-    // this synchronous call.
-    coll_call3(code, op, instance, area)
+    if (instance == I64{0}) { return coll_call3(code, op, instance, area) }
+    host: pg_host(instance)
+    if (pg_word(wrapping(host + PG_HOST_STACK)) == I64{0} || pg_word(wrapping(host + PG_HOST_CALL_ACTIVE)) != I64{0}) {
+        return coll_call3(code, op, instance, area)
+    }
+    tcb: thread_base()
+    if (tcb == I64{0} || tcb == thread_detached_base()) { return coll_call3(code, op, instance, area) }
+    pg_store(wrapping(host + PG_HOST_CALL_CODE), code)
+    pg_store(wrapping(host + PG_HOST_CALL_OP), op)
+    pg_store(wrapping(host + PG_HOST_CALL_AREA), area)
+    pg_store(wrapping(host + PG_HOST_CALL_RESULT), I64{0})
+    pg_store(wrapping(host + PG_HOST_FAULT), I64{0})
+    pg_store(wrapping(host + PG_HOST_CALL_ACTIVE), I64{1})
+    pg_store(wrapping(host + PG_HOST_CALL_OUTER), sync_load(wrapping(tcb + PG_TCB_CALL)))
+    pg_store(wrapping(host + PG_HOST_CALL_LIMIT), sync_load(wrapping(tcb + STACK_TCB_LIMIT)))
+    // Nothing on the guest stack moves onto stack segments: its frames run
+    // in place, and an overflow faults in its guard.
+    sync_store(wrapping(tcb + STACK_TCB_LIMIT), I64{0})
+    sync_store(wrapping(tcb + PG_TCB_CALL), instance)
+    top: wrapping(wrapping(pg_word(wrapping(host + PG_HOST_STACK)) + PG_STACK_GUARD) + PG_STACK_BYTES)
+    stack_enter(wrapping(host + PG_HOST_HOST_SP), top, rt_plugin_guest_entry_address())
+    sync_store(wrapping(tcb + PG_TCB_CALL), pg_word(wrapping(host + PG_HOST_CALL_OUTER)))
+    sync_store(wrapping(tcb + STACK_TCB_LIMIT), pg_word(wrapping(host + PG_HOST_CALL_LIMIT)))
+    pg_store(wrapping(host + PG_HOST_CALL_ACTIVE), I64{0})
+    fault: pg_word(wrapping(host + PG_HOST_FAULT))
+    if (fault != I64{0}) {
+        pg_store(wrapping(host + PG_HOST_FAULT), I64{0})
+        pg_set_trap(instance, PG_TRAP_GUEST, pg_trap_text(fault - I64{1}))
+        return I64{0}
+    }
+    pg_word(wrapping(host + PG_HOST_CALL_RESULT))
+}
+
+// RuntimeLower alone replaces this body with FunctionAddress of the checked
+// #Export(c) jet_plugin_guest_entry: the guest stack's seeded start.
+rt_plugin_guest_entry_address: fn() -> I64 {
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
+}
+
+// A call's first frame on the guest stack (pg_call): runs the call the
+// TCB's call word names and switches back with its result. When invoked
+// while a call is already active on the guest stack (from a host-emitted
+// runtime-path helper trampoline), dispatches directly to the real host
+// runtime helper named by the request frame at `req`.
+#Export(c) jet_plugin_guest_entry: fn(req: I64) -> I64 {
+    tcb: thread_base()
+    if (tcb != I64{0} && tcb != thread_detached_base()) {
+        instance: sync_load(wrapping(tcb + PG_TCB_CALL))
+        if (instance != I64{0}) {
+            host: pg_host(instance)
+            if (pg_word(wrapping(host + PG_HOST_CALL_ACTIVE)) == I64{1}) {
+                pg_store(wrapping(host + PG_HOST_CALL_ACTIVE), I64{2})
+                result: coll_call3(pg_word(wrapping(host + PG_HOST_CALL_CODE)), pg_word(wrapping(host + PG_HOST_CALL_OP)), instance, pg_word(wrapping(host + PG_HOST_CALL_AREA)))
+                pg_store(wrapping(host + PG_HOST_CALL_RESULT), result)
+                stack_leave(wrapping(host + PG_HOST_GUEST_SP), pg_word(wrapping(host + PG_HOST_HOST_SP)))
+                loop { jet_rt_unreachable(I64{0}, I64{0}) }
+            }
+        }
+    }
+    pg_dispatch_helper(req)
+}
+
+// Dispatches a host-emitted helper trampoline frame (11 words at `req`):
+//   +0  helper_id (0..33, matching PLUG_RUNTIME_NAMES order)
+//   +8..+64  integer arguments a0..a7
+//   +72      xmm0 bits in (and Float return bits out)
+//   +80      xmm1 bits in
+pg_dispatch_helper: fn(req: I64) -> I64 {
+    id: pg_word(req)
+    a0: pg_word(wrapping(req + I64{8}))
+    a1: pg_word(wrapping(req + I64{16}))
+    a2: pg_word(wrapping(req + I64{24}))
+    a3: pg_word(wrapping(req + I64{32}))
+    a4: pg_word(wrapping(req + I64{40}))
+    a5: pg_word(wrapping(req + I64{48}))
+    a6: pg_word(wrapping(req + I64{56}))
+    a7: pg_word(wrapping(req + I64{64}))
+    if (id == I64{0}) {
+        jet_plugin_frame(a0, a1, a2)
+        return I64{0}
+    }
+    if (id == I64{1}) {
+        jet_plugin_trap(a0, a1, a2, a3)
+        return I64{0}
+    }
+    if (id == I64{2}) {
+        jet_plugin_fuel(a0, a1, a2)
+        return I64{0}
+    }
+    if (id == I64{3}) { return jet_plugin_memory_grow(a0, a1, a2, a3, a4) }
+    if (id == I64{4}) {
+        jet_plugin_memory_fill(a0, a1, a2, a3, a4, a5, a6)
+        return I64{0}
+    }
+    if (id == I64{5}) {
+        jet_plugin_memory_copy(a0, a1, a2, a3, a4, a5, a6, a7)
+        return I64{0}
+    }
+    if (id == I64{6}) {
+        jet_plugin_memory_init(a0, a1, a2, a3, a4, a5, a6, a7)
+        return I64{0}
+    }
+    if (id == I64{7}) {
+        jet_plugin_data_drop(a0, a1)
+        return I64{0}
+    }
+    if (id == I64{8}) { return jet_plugin_table_size(a0, a1) }
+    if (id == I64{9}) { return jet_plugin_table_grow(a0, a1, a2, a3, a4, a5) }
+    if (id == I64{10}) { return jet_plugin_table_get(a0, a1, a2, a3, a4) }
+    if (id == I64{11}) {
+        jet_plugin_table_set(a0, a1, a2, a3, a4, a5)
+        return I64{0}
+    }
+    if (id == I64{12}) {
+        jet_plugin_table_fill(a0, a1, a2, a3, a4, a5, a6)
+        return I64{0}
+    }
+    if (id == I64{13}) {
+        jet_plugin_table_copy(a0, a1, a2, a3, a4, a5, a6, a7)
+        return I64{0}
+    }
+    if (id == I64{14}) {
+        jet_plugin_table_init(a0, a1, a2, a3, a4, a5, a6, a7)
+        return I64{0}
+    }
+    if (id == I64{15}) {
+        jet_plugin_elem_drop(a0, a1)
+        return I64{0}
+    }
+    if (id == I64{16}) { return jet_plugin_table_fid(a0, a1, a2, a3, a4, a5) }
+    if (id == I64{17}) { return jet_plugin_clz(a0, a1) }
+    if (id == I64{18}) { return jet_plugin_ctz(a0, a1) }
+    if (id == I64{19}) { return jet_plugin_popcnt(a0, a1) }
+    f0: rt_f64_from_bits(pg_word(wrapping(req + I64{72})))
+    f1: rt_f64_from_bits(pg_word(wrapping(req + I64{80})))
+    if (id == I64{20}) { return jet_plugin_trunc(a0, f0, a1, a2, a3) }
+    if (id == I64{21}) {
+        pg_store(wrapping(req + I64{72}), rt_f64_bits(jet_plugin_f64_from_u64(a0)))
+        return I64{0}
+    }
+    if (id == I64{22}) {
+        pg_store(wrapping(req + I64{72}), rt_f64_bits(jet_plugin_f32_from_i64(a0, a1)))
+        return I64{0}
+    }
+    if (id == I64{23}) {
+        pg_store(wrapping(req + I64{72}), rt_f64_bits(jet_plugin_f64_min(f0, f1)))
+        return I64{0}
+    }
+    if (id == I64{24}) {
+        pg_store(wrapping(req + I64{72}), rt_f64_bits(jet_plugin_f64_max(f0, f1)))
+        return I64{0}
+    }
+    if (id == I64{25}) {
+        pg_store(wrapping(req + I64{72}), rt_f64_bits(jet_plugin_f64_copysign(f0, f1)))
+        return I64{0}
+    }
+    if (id == I64{26}) {
+        pg_store(wrapping(req + I64{72}), rt_f64_bits(jet_plugin_f64_abs(f0)))
+        return I64{0}
+    }
+    if (id == I64{27}) {
+        pg_store(wrapping(req + I64{72}), rt_f64_bits(jet_plugin_f64_neg(f0)))
+        return I64{0}
+    }
+    if (id == I64{28}) {
+        pg_store(wrapping(req + I64{72}), rt_f64_bits(jet_plugin_f64_nearest(f0)))
+        return I64{0}
+    }
+    if (id == I64{29}) { return jet_plugin_host_import(a0, a1, a2, a3) }
+    if (id == I64{30}) {
+        pg_store(wrapping(req + I64{72}), rt_f64_bits(jet_std_math_ceil(f0)))
+        return I64{0}
+    }
+    if (id == I64{31}) {
+        pg_store(wrapping(req + I64{72}), rt_f64_bits(jet_std_math_floor(f0)))
+        return I64{0}
+    }
+    if (id == I64{32}) {
+        pg_store(wrapping(req + I64{72}), rt_f64_bits(jet_std_math_trunc(f0)))
+        return I64{0}
+    }
+    if (id == I64{33}) {
+        pg_store(wrapping(req + I64{72}), rt_f64_bits(jet_std_math_sqrt(f0)))
+        return I64{0}
+    }
+    I64{-1}
+}
+
+// A guard fault in a plugin call (Fault.jet jet_rt_fault_signal): a SIGSEGV
+// at an address in a guard of the instance whose guest stack the faulting
+// thread is on resumes that call's host side, as its switch back would, and
+// pg_call turns the fault into the trap the guard means. The handler then
+// returns through the restorer, so rt_sigreturn loads the edited context.
+// What was left on the guest stack is abandoned; the next call seeds it
+// afresh. It reads and writes plain words only, as a handler must. False
+// for any other fault, which the report handles.
+pg_fault_land: fn(signal: I64, info: I64, context: I64) -> Bool {
+    if (signal != I64{11}) { return false }
+    // Probed, not read through GS: a thread the runtime never attached may
+    // fault here with no GS base at all.
+    tcb: scheduler_report_base()
+    if (tcb == I64{0}) { return false }
+    instance: sync_load(wrapping(tcb + PG_TCB_CALL))
+    if (instance == I64{0}) { return false }
+    // siginfo_t's si_addr.
+    code: pg_guard_code(instance, pg_word(wrapping(info + I64{16})))
+    if (code < I64{0}) { return false }
+    host: pg_host(instance)
+    pg_store(wrapping(host + PG_HOST_FAULT), code + I64{1})
+    saved: pg_word(wrapping(host + PG_HOST_HOST_SP))
+    // ucontext_t's rsp (160) and rip (168): the switch's own resume, which
+    // pops the host's saved registers from saved + 8 up.
+    pg_store(wrapping(context + I64{160}), wrapping(saved + I64{8}))
+    pg_store(wrapping(context + I64{168}), pg_word(saved))
+    true
+}
+
+// The trap code (pg_trap_text) of a fault at `address` in one of the
+// instance's guards: 8 in the guest stack's, 1 in a memory reservation past
+// its open size (the open pages don't fault). -1 elsewhere.
+pg_guard_code: fn(instance: I64, address: I64) -> I64 {
+    host: pg_host(instance)
+    stack: pg_word(wrapping(host + PG_HOST_STACK))
+    if (address >= stack && address < wrapping(stack + PG_STACK_GUARD)) { return I64{8} }
+    memories: pg_desc(pg_word(wrapping(host + PG_HOST_DESC)), I64{11})
+    ^at: I64{0}
+    loop at < memories {
+        base: pg_word(pg_memory(instance, at))
+        if (base != I64{0} && address >= base && address < wrapping(base + PG_MEMORY_RESERVATION)) { return I64{1} }
+        at += I64{1}
+    }
+    I64{-1}
 }
 
 pg_guest: fn(plugin: I64, op: I64) -> I64 {
@@ -256,19 +567,21 @@ pg_set_trap: fn(instance: I64, kind: I64, message: I64) {
         return
     }
     pg_store(wrapping(instance + PG_INST_TRAP), kind)
-    jet_rt_string_drop(pg_word(wrapping(instance + PG_INST_MESSAGE)))
-    pg_store(wrapping(instance + PG_INST_MESSAGE), message)
+    host: pg_host(instance)
+    jet_rt_string_drop(pg_word(wrapping(host + PG_HOST_MESSAGE)))
+    pg_store(wrapping(host + PG_HOST_MESSAGE), message)
 }
 
 #Export(c) jet_plugin_frame: fn(instance: I64, fid: I64, offset: I64) {
-    count: pg_word(wrapping(instance + PG_INST_FRAME_COUNT))
+    host: pg_host(instance)
+    count: pg_word(wrapping(host + PG_HOST_FRAME_COUNT))
     if (count >= PG_MAX_FRAMES) {
         return
     }
-    frame: wrapping(pg_word(wrapping(instance + PG_INST_FRAMES)) + count * I64{16})
+    frame: wrapping(pg_word(wrapping(host + PG_HOST_FRAMES)) + count * I64{16})
     pg_store(frame, fid)
     pg_store(wrapping(frame + I64{8}), offset)
-    pg_store(wrapping(instance + PG_INST_FRAME_COUNT), count + I64{1})
+    pg_store(wrapping(host + PG_HOST_FRAME_COUNT), count + I64{1})
 }
 
 pg_trap_text: fn(code: I64) -> I64 {
@@ -302,18 +615,19 @@ pg_trap_at: fn(instance: I64, code: I64, fid: I64, offset: I64) -> I64 {
 // the trap with this frame. Otherwise the next slice comes out of the
 // reserve, with the unit that ran out already spent from it.
 #Export(c) jet_plugin_fuel: fn(instance: I64, fid: I64, offset: I64) {
-    reserve: pg_word(wrapping(instance + PG_INST_FUEL_RESERVE))
+    host: pg_host(instance)
+    reserve: pg_word(wrapping(host + PG_HOST_FUEL_RESERVE))
     if (reserve <= I64{0}) {
         jet_plugin_trap(instance, I64{9}, fid, offset)
         return
     }
-    if (time_host_monotonic_i64() > pg_word(wrapping(instance + PG_INST_DEADLINE))) {
+    if (time_host_monotonic_i64() > pg_word(wrapping(host + PG_HOST_DEADLINE))) {
         pg_set_trap(instance, PG_TRAP_TIME, rt_static_text("time budget exhausted"))
         jet_plugin_frame(instance, fid, offset)
         return
     }
     slice: if (reserve < PG_FUEL_SLICE) { reserve } else { PG_FUEL_SLICE }
-    pg_store(wrapping(instance + PG_INST_FUEL_RESERVE), reserve - slice)
+    pg_store(wrapping(host + PG_HOST_FUEL_RESERVE), reserve - slice)
     pg_store(wrapping(instance + PG_INST_FUEL), slice - I64{1})
 }
 
@@ -327,19 +641,55 @@ pg_table: fn(instance: I64, index: I64) -> I64 {
     pg_word(wrapping(instance + PG_INST_TABLES)) + index * I64{24}
 }
 
+// The instance's read-only page(s), whose first word is the host record.
+pg_rows: fn(instance: I64) -> I64 { wrapping(pg_word(wrapping(instance + PG_INST_MEMORIES)) - PG_ROWS_FIRST) }
+
+pg_host: fn(instance: I64) -> I64 { pg_word(pg_rows(instance)) }
+
+// Opens the read-only page(s) for a row's write; false when the system
+// refuses. pg_rows_seal closes them again.
+pg_rows_open: fn(instance: I64) -> Bool {
+    alloc_open(pg_rows(instance), pg_word(wrapping(pg_host(instance) + PG_HOST_ROWS_BYTES)))
+}
+
+pg_rows_seal: fn(instance: I64) {
+    _: alloc_seal(pg_rows(instance), pg_word(wrapping(pg_host(instance) + PG_HOST_ROWS_BYTES)))
+}
+
 // The pages and table elements a plugin's limits allow each memory and
-// table, and the bytes each reserves for them (one page at least, so a
-// sub-page limit still maps the zero-page memory it allows).
+// table, and the bytes a table reserves for them.
 pg_max_pages: fn(plugin: I64) -> I64 { pg_word(wrapping(plugin + PG_PLUGIN_PAGES)) }
 
 pg_max_table: fn(plugin: I64) -> I64 { pg_word(wrapping(plugin + PG_PLUGIN_TABLE)) }
 
-pg_memory_reserve: fn(plugin: I64) -> I64 {
-    pages: pg_max_pages(plugin)
-    if (pages < I64{1}) { PG_PAGE } else { pages * PG_PAGE }
+pg_table_reserve: fn(plugin: I64) -> I64 { pg_max_table(plugin) * I64{8} }
+
+// Each guest memory is one reservation of inaccessible address space with
+// only its current size open read-write. A translated access is the base
+// plus a zero-extended 32-bit index, a 32-bit offset and at most 16 bytes,
+// so it ends inside 8 GiB and one page: an access past the open size that a
+// dropped bounds check lets through lands in the guard, never in host
+// memory. The explicit checks stay, so traps keep their meaning; the guard
+// is the backstop. Memory64 stays refused at decode, since the guard relies
+// on 32-bit addresses.
+PG_MEMORY_RESERVATION: I64{8590000128}
+
+// A fresh memory reservation with nothing open, or 0 when the address space
+// has no room for it. Nothing in it is backed until pg_memory_open opens a
+// part and the guest touches it.
+pg_memory_map: fn() -> I64 {
+    address: alloc_map_inaccessible(PG_MEMORY_RESERVATION)
+    if (address < I64{0}) { return I64{0} }
+    jet_rt_sentry_register_allocation(address, PG_MEMORY_RESERVATION)
+    address
 }
 
-pg_table_reserve: fn(plugin: I64) -> I64 { pg_max_table(plugin) * I64{8} }
+// Opens bytes `from ..< to` of the memory reservation at `base` read-write,
+// both whole guest pages; false when the system refuses.
+pg_memory_open: fn(base: I64, from: I64, to: I64) -> Bool {
+    if (to <= from) { return true }
+    alloc_open(wrapping(base + from), to - from)
+}
 
 pg_in_bounds: fn(start: I64, count: I64, size: I64) -> Bool {
     start >= I64{0} && count >= I64{0} && start <= size && count <= size - start
@@ -352,12 +702,17 @@ pg_in_bounds: fn(start: I64, count: I64, size: I64) -> Bool {
     wanted: pages + more
     maximum: pg_word(wrapping(memory + I64{16}))
     if (maximum >= I64{0} && wanted > maximum) { return I64{-1} }
-    if (wanted > pg_max_pages(pg_word(wrapping(instance + PG_INST_PLUGIN)))) {
+    if (wanted > pg_max_pages(pg_word(wrapping(pg_host(instance) + PG_HOST_PLUGIN)))) {
         pg_set_trap(instance, PG_TRAP_MEMORY, rt_static_text("memory budget exhausted"))
         jet_plugin_frame(instance, fid, offset)
         return I64{-1}
     }
+    // A system that refuses the new pages fails the grow, as WebAssembly's
+    // memory.grow may.
+    if !pg_memory_open(pg_word(memory), pages * PG_PAGE, wanted * PG_PAGE) { return I64{-1} }
+    if !pg_rows_open(instance) { return I64{-1} }
     pg_store(wrapping(memory + I64{8}), wanted * PG_PAGE)
+    pg_rows_seal(instance)
     pages
 }
 
@@ -392,7 +747,7 @@ pg_in_bounds: fn(start: I64, count: I64, size: I64) -> Bool {
 }
 
 #Export(c) jet_plugin_memory_init: fn(instance: I64, index: I64, segment: I64, target: I64, source: I64, count: I64, fid: I64, offset: I64) {
-    desc: pg_word(wrapping(instance + PG_INST_DESC))
+    desc: pg_word(wrapping(pg_host(instance) + PG_HOST_DESC))
     record: wrapping(wrapping(desc + pg_desc(desc, I64{18})) + segment * I64{40})
     dropped: rt_text_byte(wrapping(pg_word(wrapping(instance + PG_INST_DATA_DROPPED)) + segment)) != I64{0}
     available: if dropped { I64{0} } else { pg_word(wrapping(record + I64{32})) }
@@ -421,11 +776,12 @@ pg_in_bounds: fn(start: I64, count: I64, size: I64) -> Bool {
     wanted: size + (delta & PG_U32)
     maximum: pg_word(wrapping(table + I64{16}))
     if (maximum >= I64{0} && wanted > maximum) { return I64{-1} }
-    if (wanted > pg_max_table(pg_word(wrapping(instance + PG_INST_PLUGIN)))) {
+    if (wanted > pg_max_table(pg_word(wrapping(pg_host(instance) + PG_HOST_PLUGIN)))) {
         pg_set_trap(instance, PG_TRAP_TABLE, rt_static_text("table budget exhausted"))
         jet_plugin_frame(instance, fid, offset)
         return I64{-1}
     }
+    if !pg_rows_open(instance) { return I64{-1} }
     data_value: pg_word(table)
     ^at: size
     loop at < wanted {
@@ -433,6 +789,7 @@ pg_in_bounds: fn(start: I64, count: I64, size: I64) -> Bool {
         at += I64{1}
     }
     pg_store(wrapping(table + I64{8}), wanted)
+    pg_rows_seal(instance)
     size
 }
 
@@ -484,7 +841,7 @@ pg_in_bounds: fn(start: I64, count: I64, size: I64) -> Bool {
 }
 
 #Export(c) jet_plugin_table_init: fn(instance: I64, index: I64, segment: I64, target: I64, source: I64, count: I64, fid: I64, offset: I64) {
-    desc: pg_word(wrapping(instance + PG_INST_DESC))
+    desc: pg_word(wrapping(pg_host(instance) + PG_HOST_DESC))
     record: wrapping(wrapping(desc + pg_desc(desc, I64{20})) + segment * I64{40})
     dropped: rt_text_byte(wrapping(pg_word(wrapping(instance + PG_INST_ELEM_DROPPED)) + segment)) != I64{0}
     available: if dropped { I64{0} } else { pg_word(wrapping(record + I64{32})) }
@@ -514,7 +871,7 @@ pg_in_bounds: fn(start: I64, count: I64, size: I64) -> Bool {
     entry: pg_word(wrapping(pg_word(table) + at * I64{8}))
     if (entry == I64{0}) { return pg_trap_at(instance, I64{6}, fid, offset) }
     target: entry - I64{1}
-    desc: pg_word(wrapping(instance + PG_INST_DESC))
+    desc: pg_word(wrapping(pg_host(instance) + PG_HOST_DESC))
     if (pg_word(wrapping(wrapping(wrapping(desc + pg_desc(desc, I64{22})) + target * I64{40}) + I64{32})) != signature) {
         return pg_trap_at(instance, I64{7}, fid, offset)
     }
@@ -791,7 +1148,7 @@ pg_read_fd: fn(fd: I64, error: I64, limit: I64, deadline: I64) -> I64 {
         if (deadline != PG_I64_MAX && time_host_monotonic_i64() > deadline) {
             failure = PG_READ_PAST_DEADLINE
         } else {
-            count: trap_syscall(I64{0}, fd, chunk, want, I64{0}, I64{0}, I64{0})
+            count: host_sys_read(fd, chunk, want)
             if (count > I64{0}) {
                 rt_text_append(text, chunk, count)
                 if (limit >= I64{0} && rt_text_len(text) > limit) { failure = PG_READ_OVER_LIMIT }
@@ -809,18 +1166,13 @@ pg_read_fd: fn(fd: I64, error: I64, limit: I64, deadline: I64) -> I64 {
     }
 }
 
-// Linux x86-64 open flags for the rooted read: O_CLOEXEC, O_NOFOLLOW,
-// O_DIRECTORY, O_NONBLOCK, and openat2's RESOLVE_BENEATH |
-// RESOLVE_NO_SYMLINKS.
+// Linux x86-64 open flags for the rooted read: O_CLOEXEC, O_DIRECTORY and
+// O_NONBLOCK. The walk below the root is fs_held_open_beneath's.
 PG_O_CLOEXEC: I64{524288}
-
-PG_O_NOFOLLOW: I64{131072}
 
 PG_O_DIRECTORY: I64{65536}
 
 PG_O_NONBLOCK: I64{2048}
-
-PG_RESOLVE_BENEATH_NO_SYMLINKS: I64{12}
 
 // st_mode's file-type bits and a regular file's type.
 PG_S_IFMT: I64{61440}
@@ -845,7 +1197,7 @@ pg_cpath: fn(path: I64) -> I64 {
 
 // close(2); not retried, since Linux releases the descriptor even on EINTR.
 pg_close: fn(fd: I64) {
-    if (fd >= I64{0}) { ^_: trap_syscall(I64{3}, fd, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}) }
+    if (fd >= I64{0}) { ^_: host_sys_close(fd) }
 }
 
 // openat(2) of the root directory (following symlinks, as the root right
@@ -853,20 +1205,19 @@ pg_close: fn(fd: I64) {
 pg_open_dir: fn(path: I64) -> I64 {
     ^fd: I64{-4}
     loop fd == (I64{-4}) {
-        fd = trap_syscall(I64{257}, I64{-100}, path, PG_O_DIRECTORY | PG_O_CLOEXEC, I64{0}, I64{0}, I64{0})
+        fd = host_sys_openat(I64{-100}, path, PG_O_DIRECTORY | PG_O_CLOEXEC, I64{0})
     }
     fd
 }
 
-// openat2(2) of `name` below `dir`, read-only, refusing every symlink and
-// any escape from `dir`. O_NONBLOCK keeps the open of a named pipe or device
-// from waiting; pg_read_below then refuses anything but a regular file.
-// `how` is 24 writable scratch bytes.
+// `name` opened read-only below `dir` through the one held walk
+// (fs_held_open_beneath, HostHeldDirectory.jet), refusing every symlink and
+// any escape from `dir`: a guest's read never follows a link, and the import
+// surface has no link mode to ask for one. O_NONBLOCK keeps the open of a
+// named pipe or device from waiting; pg_read_below then refuses anything but
+// a regular file. `how` is 24 writable scratch bytes.
 pg_open_beneath: fn(dir: I64, name: I64, how: I64) -> I64 {
-    rt_text_store(how, PG_O_NOFOLLOW | PG_O_CLOEXEC | PG_O_NONBLOCK)
-    rt_text_store(wrapping(how + I64{8}), I64{0})
-    rt_text_store(wrapping(how + I64{16}), PG_RESOLVE_BENEATH_NO_SYMLINKS)
-    trap_syscall(I64{437}, dir, name, how, I64{24}, I64{0}, I64{0})
+    fs_held_open_beneath(dir, name, PG_O_NONBLOCK, I64{0}, false, how)
 }
 
 // Opens `relative` below `root` without following any symlink and, when it
@@ -1071,8 +1422,31 @@ pg_is: fn(text: I64, other: I64) -> Bool { jet_rt_string_eq(text, other) }
 // would block, a `write` or a `run`) is refused here as unsupported, so no
 // guest code, start functions included, can reach it.
 pg_preflight: fn(plugin: I64, desc: I64, path: I64) -> I64 {
+    pg_preflight_with_needs(plugin, desc, path, pg_desc_text(desc, I64{23}))
+}
+
+// The loading package's `authority.needs` for runtime-path loads: read from
+// the executable's embedded `jet.plugin.needs` ELF part on built binaries, or
+// from the `JET_PLUGIN_NEEDS` handoff env when running in-memory under `jet run`.
+pg_host_needs: fn() -> I64 {
+    part_name: rt_static_text("jet.plugin.needs")
+    note: host_image_part(part_name)
+    if (note != I64{0}) {
+        part_len: host_image_part_length(note, part_name)
+        part_bytes: wrapping(note + wrapping(I64{16} + host_image_part_label(part_name)))
+        return rt_text_copy(part_bytes, part_len)
+    }
+    if (host_getauxval(HOST_AT_EXECUTABLE) != I64{0}) {
+        raw: host_environment_value(rt_static_text("JET_PLUGIN_NEEDS"))
+        if (raw != I64{0}) {
+            return rt_text_copy(raw, host_startup_byte_length(raw))
+        }
+    }
+    rt_text_copy(rt_text_data(rt_static_text("")), I64{0})
+}
+
+pg_preflight_with_needs: fn(plugin: I64, desc: I64, path: I64, needs: I64) -> I64 {
     wire: wrapping(plugin + PG_PLUGIN_WIRE)
-    needs: pg_desc_text(desc, I64{23})
     count: pg_desc(desc, I64{9})
     records: wrapping(desc + pg_desc(desc, I64{10}))
     ^at: I64{0}
@@ -1124,27 +1498,39 @@ pg_preflight: fn(plugin: I64, desc: I64, path: I64) -> I64 {
     I64{0}
 }
 
-// Allocates the instance, its memories, tables and globals, applies the
-// active segments and runs the start functions. 0, or the load failure.
+// Maps the instance and allocates its host record, memories, tables and
+// globals, applies the active segments and runs the start functions. 0, or
+// the load failure.
 pg_instantiate: fn(plugin: I64, desc: I64, path: I64) -> I64 {
-    instance: jet_rt_alloc(PG_INST_BYTES, I64{8})
-    coll_zero(instance, PG_INST_BYTES)
-    pg_store(wrapping(plugin + PG_PLUGIN_INST), instance)
-    pg_store(wrapping(instance + PG_INST_DESC), desc)
-    pg_store(wrapping(instance + PG_INST_PLUGIN), plugin)
-    pg_store(wrapping(instance + PG_INST_FRAMES), jet_rt_alloc(PG_MAX_FRAMES * I64{16}, I64{8}))
     memories: pg_desc(desc, I64{11})
-    pg_store(wrapping(instance + PG_INST_MEMORIES), jet_rt_alloc(memories * I64{24} + I64{8}, I64{8}))
     tables: pg_desc(desc, I64{13})
-    pg_store(wrapping(instance + PG_INST_TABLES), jet_rt_alloc(tables * I64{24} + I64{8}, I64{8}))
     globals: pg_desc(desc, I64{15})
-    pg_store(wrapping(instance + PG_INST_GLOBALS), jet_rt_alloc(globals * I64{8} + I64{8}, I64{8}))
     datas: pg_desc(desc, I64{17})
-    pg_store(wrapping(instance + PG_INST_DATA_DROPPED), jet_rt_alloc(datas + I64{8}, I64{8}))
-    coll_zero(pg_word(wrapping(instance + PG_INST_DATA_DROPPED)), datas + I64{8})
     elems: pg_desc(desc, I64{19})
-    pg_store(wrapping(instance + PG_INST_ELEM_DROPPED), jet_rt_alloc(elems + I64{8}, I64{8}))
-    coll_zero(pg_word(wrapping(instance + PG_INST_ELEM_DROPPED)), elems + I64{8})
+    area_at: PG_INST_HEADER + globals * I64{8}
+    data_at: area_at + PG_AREA_BYTES
+    guest_bytes: trap_pages(data_at + datas + elems)
+    rows_bytes: trap_pages(PG_ROWS_FIRST + (memories + tables) * I64{24})
+    instance: pg_mmap(guest_bytes + rows_bytes)
+    if (instance == I64{0}) {
+        return pg_instantiate_failure(PLUGIN_ERROR_DEFECT, I64{0}, path, rt_static_text("no room for the plugin's instance"))
+    }
+    host: jet_rt_alloc(PG_HOST_BYTES, I64{8})
+    coll_zero(host, PG_HOST_BYTES)
+    rows: wrapping(instance + guest_bytes)
+    pg_store(rows, host)
+    pg_store(wrapping(instance + PG_INST_MEMORIES), wrapping(rows + PG_ROWS_FIRST))
+    pg_store(wrapping(instance + PG_INST_TABLES), wrapping(wrapping(rows + PG_ROWS_FIRST) + memories * I64{24}))
+    pg_store(wrapping(instance + PG_INST_GLOBALS), wrapping(instance + PG_INST_HEADER))
+    pg_store(wrapping(instance + PG_INST_DATA_DROPPED), wrapping(instance + data_at))
+    pg_store(wrapping(instance + PG_INST_ELEM_DROPPED), wrapping(wrapping(instance + data_at) + datas))
+    pg_store(wrapping(host + PG_HOST_DESC), desc)
+    pg_store(wrapping(host + PG_HOST_PLUGIN), plugin)
+    pg_store(wrapping(host + PG_HOST_FRAMES), jet_rt_alloc(PG_MAX_FRAMES * I64{16}, I64{8}))
+    pg_store(wrapping(host + PG_HOST_GUEST_BYTES), guest_bytes)
+    pg_store(wrapping(host + PG_HOST_ROWS_BYTES), rows_bytes)
+    pg_store(wrapping(plugin + PG_PLUGIN_INST), instance)
+    pg_store(wrapping(plugin + PG_PLUGIN_AREA), wrapping(instance + area_at))
     ^at: I64{0}
     loop at < memories {
         record: desc + pg_desc(desc, I64{12}) + at * I64{16}
@@ -1162,6 +1548,15 @@ pg_instantiate: fn(plugin: I64, desc: I64, path: I64) -> I64 {
         pg_store(wrapping(table + I64{16}), I64{0})
         at += I64{1}
     }
+    // The guest stack, its guard first; the release unmaps whatever was mapped.
+    stack: alloc_map_inaccessible(PG_STACK_GUARD + PG_STACK_BYTES)
+    if (stack < I64{0}) {
+        return pg_instantiate_failure(PLUGIN_ERROR_DEFECT, I64{0}, path, rt_static_text("no room for the plugin's guard pages"))
+    }
+    pg_store(wrapping(host + PG_HOST_STACK), stack)
+    if !alloc_open(wrapping(stack + PG_STACK_GUARD), PG_STACK_BYTES) {
+        return pg_instantiate_failure(PLUGIN_ERROR_DEFECT, I64{0}, path, rt_static_text("the system refused the plugin's stack"))
+    }
     at = I64{0}
     loop at < memories {
         record: desc + pg_desc(desc, I64{12}) + at * I64{16}
@@ -1169,12 +1564,15 @@ pg_instantiate: fn(plugin: I64, desc: I64, path: I64) -> I64 {
         if (pages > pg_max_pages(plugin)) {
             return pg_instantiate_failure(PLUGIN_ERROR_BUDGET, PG_LIMIT_MEMORY, path, rt_static_text("memory budget exhausted"))
         }
-        base: pg_mmap(pg_memory_reserve(plugin))
+        base: pg_memory_map()
         if (base == I64{0}) {
-            return pg_instantiate_failure(PLUGIN_ERROR_DEFECT, I64{0}, path, rt_static_text("couldn't reserve plugin linear memory"))
+            return pg_instantiate_failure(PLUGIN_ERROR_DEFECT, I64{0}, path, rt_static_text("no room for the plugin's guard pages"))
         }
         memory: pg_memory(instance, at)
         pg_store(memory, base)
+        if !pg_memory_open(base, I64{0}, pages * PG_PAGE) {
+            return pg_instantiate_failure(PLUGIN_ERROR_DEFECT, I64{0}, path, rt_static_text("the system refused the plugin's linear memory"))
+        }
         pg_store(wrapping(memory + I64{8}), pages * PG_PAGE)
         at += I64{1}
     }
@@ -1195,6 +1593,8 @@ pg_instantiate: fn(plugin: I64, desc: I64, path: I64) -> I64 {
         pg_store(wrapping(table + I64{16}), pg_word(wrapping(record + I64{8})))
         at += I64{1}
     }
+    // The rows are written; from here on only a grow opens them.
+    pg_rows_seal(instance)
     at = I64{0}
     loop at < globals {
         pg_store(wrapping(pg_word(wrapping(instance + PG_INST_GLOBALS)) + at * I64{8}), pg_word(wrapping(wrapping(desc + pg_desc(desc, I64{16})) + at * I64{8})))
@@ -1258,54 +1658,1401 @@ pg_instantiate_failure: fn(kind: I64, limit: I64, path: I64, reason: I64) -> I64
 }
 
 pg_reset: fn(instance: I64) {
+    host: pg_host(instance)
     pg_store(wrapping(instance + PG_INST_TRAP), I64{0})
-    jet_rt_string_drop(pg_word(wrapping(instance + PG_INST_MESSAGE)))
-    pg_store(wrapping(instance + PG_INST_MESSAGE), I64{0})
+    jet_rt_string_drop(pg_word(wrapping(host + PG_HOST_MESSAGE)))
+    pg_store(wrapping(host + PG_HOST_MESSAGE), I64{0})
     // Each call starts with the load's whole fuel and time budgets.
-    plugin: pg_word(wrapping(instance + PG_INST_PLUGIN))
+    plugin: pg_word(wrapping(host + PG_HOST_PLUGIN))
     fuel: pg_word(wrapping(plugin + PG_PLUGIN_FUEL))
     slice: if (fuel < PG_FUEL_SLICE) { fuel } else { PG_FUEL_SLICE }
     pg_store(wrapping(instance + PG_INST_FUEL), slice)
-    pg_store(wrapping(instance + PG_INST_FUEL_RESERVE), fuel - slice)
+    pg_store(wrapping(host + PG_HOST_FUEL_RESERVE), fuel - slice)
     now: time_host_monotonic_i64()
     budget: pg_word(wrapping(plugin + PG_PLUGIN_TIME_NS))
     deadline: if (budget > PG_I64_MAX - now) { PG_I64_MAX } else { now + budget }
-    pg_store(wrapping(instance + PG_INST_DEADLINE), deadline)
+    pg_store(wrapping(host + PG_HOST_DEADLINE), deadline)
     pg_store(wrapping(instance + PG_INST_DEPTH), I64{0})
-    pg_store(wrapping(instance + PG_INST_FRAME_COUNT), I64{0})
+    pg_store(wrapping(host + PG_HOST_FRAME_COUNT), I64{0})
 }
 
-pg_load: fn(plugin: I64, path: I64, wire: I64) -> I64 {
-    if (pg_word(wrapping(plugin + PG_PLUGIN_GUEST)) == I64{0}) {
-        return pg_load_failure(PLUGIN_ERROR_GUEST, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: the artifact was not embedded when this program was built (plugin.load needs a literal artifact path)")))
+// ---- runtime-path trait verification and child translator ------------------
+
+// Linux memfd / sealing / rlimit / prctl / mmap constants for isolated child
+// translation and never-writable executable code mapping.
+PG_MFD_CLOEXEC: I64{1}
+
+PG_MFD_ALLOW_SEALING: I64{2}
+
+PG_MFD_NOEXEC_SEAL: I64{8}
+
+PG_F_DUPFD: I64{0}
+
+PG_F_SETFD: I64{2}
+
+PG_F_ADD_SEALS: I64{1033}
+
+// F_SEAL_SEAL (1) | F_SEAL_SHRINK (2) | F_SEAL_GROW (4) | F_SEAL_WRITE (8).
+PG_SEALS_ALL: I64{15}
+
+// PROT_READ (1) | PROT_EXEC (4), MAP_SHARED (1).
+PG_PROT_RX: I64{5}
+
+PG_MAP_SHARED: I64{1}
+
+// RLIMIT_AS (9) and 1 GiB translation memory ceiling.
+PG_RLIMIT_AS: I64{9}
+
+PG_TRANSLATE_MEM_CAP: I64{1073741824}
+
+// Shared runtime-path state block (16 bytes, allocated once):
+//   +0  translation serialization lock (0 free, 1 held)
+//   +8  head of SHA-256 verified-code cache list
+^pg_runtime_state: I64{0}
+
+pg_runtime_state_get: fn() -> I64 {
+    host_lock()
+    if (pg_runtime_state == I64{0}) {
+        fresh: jet_rt_alloc(I64{16}, I64{8})
+        coll_zero(fresh, I64{16})
+        #Raw("process-lifetime plugin runtime state block, serialized under the host lock") { pg_runtime_state = fresh }
     }
-    desc: pg_guest(plugin, I64{-1})
-    pg_store(wrapping(plugin + PG_PLUGIN_DESC), desc)
+    state: pg_runtime_state
+    host_unlock()
+    state
+}
+
+// Acquires the runtime translation lock, waiting at most until `deadline`.
+// Returns false if the caller's deadline expires while waiting.
+pg_translate_lock: fn(state: I64, deadline: I64) -> Bool {
+    loop {
+        if (sync_cas(state, I64{0}, I64{1}) == I64{0}) { return true }
+        if (deadline != PG_I64_MAX && time_host_monotonic_i64() > deadline) {
+            return false
+        }
+        wait_until: if (deadline == PG_I64_MAX) { I64{0} } else { deadline }
+        ^_: sync_wait(state, I64{1}, wait_until)
+    }
+}
+
+pg_translate_unlock: fn(state: I64) {
+    sync_store(state, I64{0})
+    sync_wake(state, I64{1})
+}
+
+// Cache entry (56 bytes): 32-byte sha256 digest at +0, guest entry address
+// at +32, descriptor address at +40, next entry pointer at +48.
+pg_cache_lookup: fn(state: I64, digest: I64, out_desc: I64) -> I64 {
+    ^node: sync_load(wrapping(state + I64{8}))
+    loop node != (I64{0}) {
+        if rt_text_equal_bytes(node, digest, I64{32}) {
+            pg_store(out_desc, pg_word(wrapping(node + I64{40})))
+            return pg_word(wrapping(node + I64{32}))
+        }
+        node = pg_word(wrapping(node + I64{48}))
+    }
+    I64{0}
+}
+
+pg_cache_insert: fn(state: I64, digest: I64, entry: I64, desc: I64) {
+    node: jet_rt_alloc(I64{56}, I64{8})
+    rt_text_bytes_copy(node, digest, I64{32})
+    pg_store(wrapping(node + I64{32}), entry)
+    pg_store(wrapping(node + I64{40}), desc)
+    pg_store(wrapping(node + I64{48}), sync_load(wrapping(state + I64{8})))
+    sync_store(wrapping(state + I64{8}), node)
+}
+
+// Whether byte range `data[start..<start+length]` matches Component value
+// code `actual` (and tuple field table when `actual == PG_VALUE_TUPLE`).
+pg_contract_code_matches: fn(data_value: I64, start: I64, length: I64, actual: I64, record: I64, desc: I64) -> Bool {
+    if (length == I64{1}) {
+        ch: rt_text_byte(wrapping(data_value + start))
+        // '0' -> bool (0)
+        if (ch == I64{48}) { return actual == I64{0} }
+        // 'I' -> s8..u64 (1..8)
+        if (ch == I64{73}) { return actual >= I64{1} && actual <= I64{8} }
+        // 'F' -> f32/f64 (9..10)
+        if (ch == I64{70}) { return actual == I64{9} || actual == I64{10} }
+        return false
+    }
+    if (length == I64{2}) {
+        b0: rt_text_byte(wrapping(data_value + start))
+        b1: rt_text_byte(wrapping(wrapping(data_value + start) + I64{1}))
+        // "12" -> string (12)
+        if (b0 == I64{49} && b1 == I64{50}) { return actual == PG_VALUE_STRING }
+        // "-1" -> unit / none (-1)
+        if (b0 == I64{45} && b1 == I64{49}) { return actual == I64{-1} }
+        return false
+    }
+    // "T(c0,c1,...)" or "K(c0,c1,...)" -> tuple or scalar record result whose field codes match in order.
+    lead: if (length >= I64{3}) { rt_text_byte(wrapping(data_value + start)) } else { I64{0} }
+    if (length >= I64{3} && (lead == I64{84} || lead == I64{75}) && rt_text_byte(wrapping(wrapping(data_value + start) + I64{1})) == I64{40} && rt_text_byte(wrapping(wrapping(data_value + start) + length - I64{1})) == I64{41}) {
+        if (actual != PG_VALUE_TUPLE || record == I64{0}) { return false }
+        field_count: pg_word(wrapping(record + I64{80}))
+        field_codes: wrapping(desc + pg_word(wrapping(record + I64{88})))
+        inner_start: start + I64{2}
+        inner_end: start + length - I64{1}
+        ^idx: I64{0}
+        ^cur: inner_start
+        ^seg: inner_start
+        loop cur <= inner_end {
+            if (cur == inner_end || rt_text_byte(wrapping(data_value + cur)) == I64{44}) {
+                if (idx >= field_count) { return false }
+                code: pg_word(wrapping(field_codes + idx * I64{8}))
+                if !pg_contract_code_matches(data_value, seg, cur - seg, code, I64{0}, desc) {
+                    return false
+                }
+                idx += I64{1}
+                seg = cur + I64{1}
+            }
+            cur += I64{1}
+        }
+        return idx == field_count
+    }
+    false
+}
+
+// Verifies every trait method encoded in `contract` (`Trait;m|p0,p1|ret;...`)
+// against the Component descriptor `desc`. Extra exports are ignored.
+// Returns 0 on match, or a PluginError.Guest load failure naming the path,
+// export and trait on a missing or mismatched export.
+pg_verify_trait_contract: fn(desc: I64, path: I64, contract: I64) -> I64 {
+    length: rt_text_len(contract)
+    if (length == I64{0}) { return I64{0} }
+    data_value: rt_text_data(contract)
+    ^semi: I64{0}
+    loop semi < length && rt_text_byte(wrapping(data_value + semi)) != I64{59} {
+        semi += I64{1}
+    }
+    trait_name: rt_text_copy(data_value, semi)
+    ^pos: semi + I64{1}
+    loop pos < length {
+        ^entry_end: pos
+        loop entry_end < length && rt_text_byte(wrapping(data_value + entry_end)) != I64{59} {
+            entry_end += I64{1}
+        }
+        if (entry_end > pos) {
+            // Split `method|params|result`.
+            ^bar1: pos
+            loop bar1 < entry_end && rt_text_byte(wrapping(data_value + bar1)) != I64{124} {
+                bar1 += I64{1}
+            }
+            ^bar2: bar1 + I64{1}
+            loop bar2 < entry_end && rt_text_byte(wrapping(data_value + bar2)) != I64{124} {
+                bar2 += I64{1}
+            }
+            if (bar1 < entry_end && bar2 < entry_end) {
+                method: rt_text_copy(wrapping(data_value + pos), bar1 - pos)
+                record: pg_find_export(desc, method)
+                if (record == I64{0}) {
+                    detail: jet_rt_string_builder_new()
+                    jet_rt_string_builder_push(detail, rt_static_text("couldn't load plugin `"))
+                    jet_rt_string_builder_push(detail, path)
+                    jet_rt_string_builder_push(detail, rt_static_text("`: "))
+                    jet_rt_string_builder_push(detail, path)
+                    jet_rt_string_builder_push(detail, rt_static_text(" does not export `"))
+                    jet_rt_string_builder_push(detail, method)
+                    jet_rt_string_builder_push(detail, rt_static_text("` required by "))
+                    jet_rt_string_builder_push(detail, trait_name)
+                    jet_rt_string_drop(method)
+                    jet_rt_string_drop(trait_name)
+                    return pg_load_failure(PLUGIN_ERROR_GUEST, detail)
+                }
+                ^mismatch: pg_word(wrapping(record + I64{72})) != I64{0}
+                // Check parameters.
+                actual_params: pg_word(wrapping(record + I64{24}))
+                actual_types: wrapping(desc + pg_word(wrapping(record + I64{32})))
+                params_start: bar1 + I64{1}
+                params_end: bar2
+                ^expected_count: I64{0}
+                if (!mismatch && params_end > params_start) {
+                    ^cur: params_start
+                    ^seg: params_start
+                    ^depth: I64{0}
+                    loop cur <= params_end {
+                        ch: if (cur < params_end) { rt_text_byte(wrapping(data_value + cur)) } else { I64{0} }
+                        if (ch == I64{40}) { depth += I64{1} }
+                        if (ch == I64{41}) { depth -= I64{1} }
+                        if (cur == params_end || (ch == I64{44} && depth == I64{0})) {
+                            if (expected_count >= actual_params) {
+                                mismatch = true
+                            } else {
+                                actual_code: pg_word(wrapping(actual_types + expected_count * I64{8}))
+                                if !pg_contract_code_matches(data_value, seg, cur - seg, actual_code, I64{0}, desc) {
+                                    mismatch = true
+                                }
+                            }
+                            expected_count += I64{1}
+                            seg = cur + I64{1}
+                        }
+                        cur += I64{1}
+                    }
+                }
+                if (!mismatch && expected_count != actual_params) { mismatch = true }
+                // Check result type.
+                if !mismatch {
+                    result_code: pg_word(wrapping(record + I64{40}))
+                    if !pg_contract_code_matches(data_value, bar2 + I64{1}, entry_end - (bar2 + I64{1}), result_code, record, desc) {
+                        mismatch = true
+                    }
+                }
+                if mismatch {
+                    detail: jet_rt_string_builder_new()
+                    jet_rt_string_builder_push(detail, rt_static_text("couldn't load plugin `"))
+                    jet_rt_string_builder_push(detail, path)
+                    jet_rt_string_builder_push(detail, rt_static_text("`: export `"))
+                    jet_rt_string_builder_push(detail, method)
+                    jet_rt_string_builder_push(detail, rt_static_text("` does not match the Component type required by "))
+                    jet_rt_string_builder_push(detail, trait_name)
+                    jet_rt_string_drop(method)
+                    jet_rt_string_drop(trait_name)
+                    return pg_load_failure(PLUGIN_ERROR_GUEST, detail)
+                }
+                jet_rt_string_drop(method)
+            }
+        }
+        pos = entry_end + I64{1}
+    }
+    jet_rt_string_drop(trait_name)
+    I64{0}
+}
+
+// Whether `path` ends with `.wat` (ASCII case-insensitive).
+pg_is_wat_path: fn(path: I64) -> Bool {
+    length: rt_text_len(path)
+    if (length < I64{4}) { return false }
+    data_value: rt_text_data(path)
+    b0: rt_text_byte(wrapping(data_value + length - I64{4}))
+    b1: rt_text_byte(wrapping(data_value + length - I64{3}))
+    b2: rt_text_byte(wrapping(data_value + length - I64{2}))
+    b3: rt_text_byte(wrapping(data_value + length - I64{1}))
+    b0 == I64{46} && (b1 == I64{119} || b1 == I64{87}) && (b2 == I64{97} || b2 == I64{65}) && (b3 == I64{116} || b3 == I64{84})
+}
+
+// Whether `bytes` starts with the binary WebAssembly magic header `\0asm`.
+pg_has_wasm_magic: fn(bytes: I64) -> Bool {
+    if (rt_text_len(bytes) < I64{8}) { return false }
+    d: rt_text_data(bytes)
+    rt_text_byte(d) == I64{0} && rt_text_byte(wrapping(d + I64{1})) == I64{97} && rt_text_byte(wrapping(d + I64{2})) == I64{115} && rt_text_byte(wrapping(d + I64{3})) == I64{109}
+}
+
+// Effective monotonic deadline in nanoseconds from the caller's `#Deadline`,
+// or PG_I64_MAX when no deadline is active.
+pg_load_deadline: fn() -> I64 {
+    if !jet_ctx_deadline_present() { return PG_I64_MAX }
+    rem_ms: jet_deadline_remaining_ms()
+    now: time_host_monotonic_i64()
+    if (rem_ms <= I64{0}) { return now - I64{1} }
+    rem_ns: rem_ms * I64{1000000}
+    if (rem_ns > PG_I64_MAX - now) { return PG_I64_MAX }
+    now + rem_ns
+}
+
+// Bundle constants shared with JetCLI translator and independent verifier.
+PG_BUNDLE_MAGIC: I64{1196183626}
+
+PG_BUNDLE_VERSION: I64{2}
+
+PG_BUNDLE_HEADER_BYTES: I64{112}
+
+PG_BUNDLE_FUNC_BYTES: I64{48}
+
+PG_BUNDLE_RELOC_BYTES: I64{16}
+
+PG_BUNDLE_MAX_BYTES: I64{67108864}
+
+PG_HELPER_COUNT: I64{34}
+
+PG_TRAMPOLINE_COMMON_BYTES: I64{112}
+
+PG_TRAMPOLINE_ENTRY_BYTES: I64{16}
+
+PG_TRAMPOLINE_TOTAL_BYTES: I64{656}
+
+// Creates a sealable memfd for verified translated code, attempting
+// MFD_NOEXEC_SEAL first and falling back to MFD_CLOEXEC | MFD_ALLOW_SEALING
+// on kernels without it.
+pg_create_code_memfd: fn() -> I64 {
+    name: jet_rt_alloc(I64{16}, I64{8})
+    // "jet-plug\0"
+    rt_text_put(name, I64{106})
+    rt_text_put(wrapping(name + I64{1}), I64{101})
+    rt_text_put(wrapping(name + I64{2}), I64{116})
+    rt_text_put(wrapping(name + I64{3}), I64{45})
+    rt_text_put(wrapping(name + I64{4}), I64{112})
+    rt_text_put(wrapping(name + I64{5}), I64{108})
+    rt_text_put(wrapping(name + I64{6}), I64{117})
+    rt_text_put(wrapping(name + I64{7}), I64{103})
+    rt_text_put(wrapping(name + I64{8}), I64{0})
+    ^fd: host_sys_memfd_create(name, PG_MFD_CLOEXEC | PG_MFD_ALLOW_SEALING | PG_MFD_NOEXEC_SEAL)
+    if (fd < I64{0}) {
+        fd = host_sys_memfd_create(name, PG_MFD_CLOEXEC | PG_MFD_ALLOW_SEALING)
+    }
+    jet_rt_free(name, I64{16}, I64{8})
+    fd
+}
+
+// Writes all `length` bytes from `buf` to `fd`; returns true on full write.
+pg_write_all: fn(fd: I64, buf: I64, length: I64) -> Bool {
+    ^at: I64{0}
+    loop at < length {
+        wrote: host_sys_write(fd, wrapping(buf + at), length - at)
+        if (wrote > I64{0}) {
+            at += wrote
+        } else if (wrote != I64{-4}) {
+            return false
+        }
+    }
+    true
+}
+
+// Creates a non-executable anonymous memfd holding `buf[0..<length]` rewound
+// to offset 0, so a child can read the entire input without pipe deadlocks.
+pg_make_ro_memfd: fn(buf: I64, length: I64) -> I64 {
+    name: jet_rt_alloc(I64{16}, I64{8})
+    // "jet-pio\0"
+    rt_text_put(name, I64{106})
+    rt_text_put(wrapping(name + I64{1}), I64{101})
+    rt_text_put(wrapping(name + I64{2}), I64{116})
+    rt_text_put(wrapping(name + I64{3}), I64{45})
+    rt_text_put(wrapping(name + I64{4}), I64{112})
+    rt_text_put(wrapping(name + I64{5}), I64{105})
+    rt_text_put(wrapping(name + I64{6}), I64{111})
+    rt_text_put(wrapping(name + I64{7}), I64{0})
+    fd: host_sys_memfd_create(name, PG_MFD_CLOEXEC)
+    jet_rt_free(name, I64{16}, I64{8})
+    if (fd < I64{0}) { return I64{-1} }
+    if (!pg_write_all(fd, buf, length) || host_sys_lseek(fd, I64{0}, I64{0}) != I64{0}) {
+        pg_close(fd)
+        return I64{-1}
+    }
+    fd
+}
+
+// Whether `path_text` names an executable file (access X_OK).
+pg_executable_ok: fn(path_text: I64) -> Bool {
+    cpath: pg_cpath(path_text)
+    if (cpath == I64{0}) { return false }
+    ok: host_sys_access(cpath, I64{1}) == I64{0}
+    jet_rt_free(cpath, rt_text_len(path_text) + I64{1}, I64{1})
+    ok
+}
+
+// Resolves the Jet toolchain binary used for isolated translation and
+// independent verification across every hosted tier (`jet run` and `jet build`
+// O0/O1/O2), never execing `/proc/self/exe` on a standalone user binary.
+pg_find_translator_exe: fn() -> I64 {
+    // Guard against re-entering from inside a translator/verifier child.
+    t_flag: host_environment_value(rt_static_text("JET_PLUGIN_TRANSLATOR"))
+    if (t_flag != I64{0} && rt_text_byte(t_flag) == I64{49}) { return I64{0} }
+    v_flag: host_environment_value(rt_static_text("JET_PLUGIN_VERIFIER"))
+    if (v_flag != I64{0} && rt_text_byte(v_flag) == I64{49}) { return I64{0} }
+    // 1. Explicit override `JET_PLUGIN_TRANSLATOR_BIN`.
+    env_bin: host_environment_value(rt_static_text("JET_PLUGIN_TRANSLATOR_BIN"))
+    if (env_bin != I64{0}) {
+        env_len: host_startup_byte_length(env_bin)
+        if (env_len > I64{0}) {
+            cand: rt_text_copy(env_bin, env_len)
+            if pg_executable_ok(cand) { return cand }
+            jet_rt_string_drop(cand)
+        }
+    }
+    // 2. In-memory `jet run`: HOST_AT_EXECUTABLE is set only when the host
+    //    loader ran this program inside the `jet` process image.
+    if (host_getauxval(HOST_AT_EXECUTABLE) != I64{0}) {
+        self_text: rt_static_text("/proc/self/exe")
+        return rt_text_copy(rt_text_data(self_text), rt_text_len(self_text))
+    }
+    // 3. Embedded read-only ELF part `jet.plugin.translator` written by `jet build`.
+    part_name: rt_static_text("jet.plugin.translator")
+    note: host_image_part(part_name)
+    if (note != I64{0}) {
+        part_len: host_image_part_length(note, part_name)
+        part_bytes: wrapping(note + wrapping(I64{16} + host_image_part_label(part_name)))
+        if (part_len > I64{0}) {
+            cand: rt_text_copy(part_bytes, part_len)
+            if pg_executable_ok(cand) { return cand }
+            jet_rt_string_drop(cand)
+        }
+    }
+    // 4. Fallback: locate `jet` on `PATH`.
+    raw_path: host_environment_value(rt_static_text("PATH"))
+    if (raw_path != I64{0}) {
+        path_len: host_startup_byte_length(raw_path)
+        ^start: I64{0}
+        ^at: I64{0}
+        loop at <= path_len {
+            if (at == path_len || rt_text_byte(wrapping(raw_path + at)) == I64{58}) {
+                seg_len: at - start
+                if (seg_len > I64{0}) {
+                    cand: jet_rt_string_builder_new()
+                    rt_text_append(cand, wrapping(raw_path + start), seg_len)
+                    if (rt_text_byte(wrapping(raw_path + at - I64{1})) != I64{47}) {
+                        jet_rt_string_builder_push(cand, rt_static_text("/"))
+                    }
+                    jet_rt_string_builder_push(cand, rt_static_text("jet"))
+                    if pg_executable_ok(cand) { return cand }
+                    jet_rt_string_drop(cand)
+                }
+                start = at + I64{1}
+            }
+            at += I64{1}
+        }
+    }
+    I64{0}
+}
+
+// Overflow-safe range check `[offset, offset + size) <= total`.
+pg_in_range: fn(offset: I64, size: I64, total: I64) -> Bool {
+    offset >= I64{0} && size >= I64{0} && offset <= total && size <= total - offset
+}
+
+// The first word is common to embedded and runtime-translated descriptors.
+// Do not interpret even the load-error offsets until the layout is known.
+pg_descriptor_supported: fn(desc: I64) -> Bool {
+    desc != I64{0} && pg_desc(desc, I64{0}) == I64{2}
+}
+
+// Validates every header offset, table range, and embedded artifact copy inside
+// a Component descriptor blob in host memory before any host code reads it.
+pg_validate_descriptor: fn(desc: I64, desc_len: I64, raw_bytes: I64) -> Bool {
+    if (desc_len < I64{208}) { return false }
+    if !pg_descriptor_supported(desc) { return false }
+    // Load error (1-2), component name (3-4), artifact bytes (5-6), needs (23-24).
+    if !pg_in_range(pg_desc(desc, I64{1}), pg_desc(desc, I64{2}), desc_len) { return false }
+    if !pg_in_range(pg_desc(desc, I64{3}), pg_desc(desc, I64{4}), desc_len) { return false }
+    art_off: pg_desc(desc, I64{5})
+    art_len: pg_desc(desc, I64{6})
+    if !pg_in_range(art_off, art_len, desc_len) { return false }
+    if (art_len != rt_text_len(raw_bytes) || !rt_text_equal_bytes(wrapping(desc + art_off), rt_text_data(raw_bytes), art_len)) {
+        return false
+    }
+    if !pg_in_range(pg_desc(desc, I64{23}), pg_desc(desc, I64{24}), desc_len) { return false }
+    // Exports table (7-8): 12 words (96 bytes) per export.
+    exp_count: pg_desc(desc, I64{7})
+    exp_off: pg_desc(desc, I64{8})
+    if (exp_count < I64{0} || exp_count > I64{65536} || !pg_in_range(exp_off, exp_count * PG_EXPORT_BYTES, desc_len)) {
+        return false
+    }
+    ^i: I64{0}
+    loop i < exp_count {
+        rec: wrapping(wrapping(desc + exp_off) + i * PG_EXPORT_BYTES)
+        if !pg_in_range(pg_word(rec), pg_word(wrapping(rec + I64{8})), desc_len) { return false }
+        pc: pg_word(wrapping(rec + I64{24}))
+        po: pg_word(wrapping(rec + I64{32}))
+        if (pc < I64{0} || pc > I64{1024} || !pg_in_range(po, pc * I64{8}, desc_len)) { return false }
+        fc: pg_word(wrapping(rec + I64{80}))
+        fo: pg_word(wrapping(rec + I64{88}))
+        if (fc < I64{0} || fc > I64{1024} || !pg_in_range(fo, fc * I64{8}, desc_len)) { return false }
+        i += I64{1}
+    }
+    // Imports table (9-10): 8 words (64 bytes) per import.
+    imp_count: pg_desc(desc, I64{9})
+    imp_off: pg_desc(desc, I64{10})
+    if (imp_count < I64{0} || imp_count > I64{65536} || !pg_in_range(imp_off, imp_count * I64{64}, desc_len)) {
+        return false
+    }
+    i = I64{0}
+    loop i < imp_count {
+        rec: wrapping(wrapping(desc + imp_off) + i * I64{64})
+        if !pg_in_range(pg_word(rec), pg_word(wrapping(rec + I64{8})), desc_len) { return false }
+        pc: pg_word(wrapping(rec + I64{16}))
+        po: pg_word(wrapping(rec + I64{24}))
+        if (pc < I64{0} || pc > I64{1024} || !pg_in_range(po, pc * I64{8}, desc_len)) { return false }
+        i += I64{1}
+    }
+    // Memories (11-12, 16 bytes each), tables (13-14, 16 bytes each), globals (15-16, 8 bytes each).
+    mem_count: pg_desc(desc, I64{11})
+    if (mem_count < I64{0} || mem_count > I64{65536} || !pg_in_range(pg_desc(desc, I64{12}), mem_count * I64{16}, desc_len)) {
+        return false
+    }
+    tab_count: pg_desc(desc, I64{13})
+    if (tab_count < I64{0} || tab_count > I64{65536} || !pg_in_range(pg_desc(desc, I64{14}), tab_count * I64{16}, desc_len)) {
+        return false
+    }
+    glob_count: pg_desc(desc, I64{15})
+    if (glob_count < I64{0} || glob_count > I64{65536} || !pg_in_range(pg_desc(desc, I64{16}), glob_count * I64{8}, desc_len)) {
+        return false
+    }
+    // Data segments (17-18, 40 bytes each) and elem segments (19-20, 40 bytes each).
+    data_count: pg_desc(desc, I64{17})
+    data_off: pg_desc(desc, I64{18})
+    if (data_count < I64{0} || data_count > I64{65536} || !pg_in_range(data_off, data_count * I64{40}, desc_len)) {
+        return false
+    }
+    i = I64{0}
+    loop i < data_count {
+        rec: wrapping(wrapping(desc + data_off) + i * I64{40})
+        if !pg_in_range(pg_word(wrapping(rec + I64{24})), pg_word(wrapping(rec + I64{32})), desc_len) { return false }
+        i += I64{1}
+    }
+    elem_count: pg_desc(desc, I64{19})
+    elem_off: pg_desc(desc, I64{20})
+    if (elem_count < I64{0} || elem_count > I64{65536} || !pg_in_range(elem_off, elem_count * I64{40}, desc_len)) {
+        return false
+    }
+    i = I64{0}
+    loop i < elem_count {
+        rec: wrapping(wrapping(desc + elem_off) + i * I64{40})
+        cnt: pg_word(wrapping(rec + I64{32}))
+        if (cnt < I64{0} || cnt > I64{1048576} || !pg_in_range(pg_word(wrapping(rec + I64{24})), cnt * I64{8}, desc_len)) {
+            return false
+        }
+        i += I64{1}
+    }
+    // Functions table (21-22, 40 bytes each).
+    fn_count: pg_desc(desc, I64{21})
+    fn_off: pg_desc(desc, I64{22})
+    if (fn_count < I64{0} || fn_count > I64{131072} || !pg_in_range(fn_off, fn_count * I64{40}, desc_len)) {
+        return false
+    }
+    i = I64{0}
+    loop i < fn_count {
+        rec: wrapping(wrapping(desc + fn_off) + i * I64{40})
+        if !pg_in_range(pg_word(rec), pg_word(wrapping(rec + I64{8})), desc_len) { return false }
+        if !pg_in_range(pg_word(wrapping(rec + I64{16})), pg_word(wrapping(rec + I64{24})), desc_len) { return false }
+        i += I64{1}
+    }
+    true
+}
+
+// Validates the untrusted translator's bundle in host memory, verifies
+// descriptor bounds and artifact equality, and patches every helper call site
+// to target the host's fixed trusted trampoline offsets at `stub_base`.
+// Writes `[guest_off, guest_len, desc_offset, stub_base]` to `out_info` (32 bytes).
+pg_validate_and_patch_bundle: fn(bundle_data: I64, bundle_len: I64, raw_bytes: I64, out_info: I64) -> Bool {
+    if (bundle_len < PG_BUNDLE_HEADER_BYTES || bundle_len > PG_BUNDLE_MAX_BYTES) { return false }
+    if (pg_word(bundle_data) != PG_BUNDLE_MAGIC || pg_word(wrapping(bundle_data + I64{8})) != PG_BUNDLE_VERSION) {
+        return false
+    }
+    guest_len: pg_word(wrapping(bundle_data + I64{16}))
+    desc_offset: pg_word(wrapping(bundle_data + I64{24}))
+    desc_len: pg_word(wrapping(bundle_data + I64{32}))
+    func_count: pg_word(wrapping(bundle_data + I64{40}))
+    reloc_count: pg_word(wrapping(bundle_data + I64{48}))
+    b_mem: pg_word(wrapping(bundle_data + I64{56}))
+    b_tab: pg_word(wrapping(bundle_data + I64{64}))
+    b_glob: pg_word(wrapping(bundle_data + I64{72}))
+    b_data: pg_word(wrapping(bundle_data + I64{80}))
+    b_elem: pg_word(wrapping(bundle_data + I64{88}))
+    stub_base: pg_word(wrapping(bundle_data + I64{96}))
+    if (guest_len <= I64{0} || guest_len > PG_BUNDLE_MAX_BYTES || guest_len % I64{8} != I64{0}) { return false }
+    expected_stub_base: ((guest_len + I64{15}) /% I64{16}) * I64{16}
+    if (stub_base != expected_stub_base) { return false }
+    if (func_count < I64{1} || func_count > I64{65536}) { return false }
+    if (reloc_count < I64{0} || reloc_count > I64{1048576}) { return false }
+    func_table_off: PG_BUNDLE_HEADER_BYTES
+    reloc_table_off: func_table_off + func_count * PG_BUNDLE_FUNC_BYTES
+    guest_off: reloc_table_off + reloc_count * PG_BUNDLE_RELOC_BYTES
+    if (guest_off + guest_len != bundle_len) { return false }
+    if (desc_offset % I64{8} != I64{0} || !pg_in_range(desc_offset, desc_len, guest_len)) { return false }
+    guest_data: wrapping(bundle_data + guest_off)
+    // Validate function table: row 0 starts at 0 with host-entry ABI, rows > 0
+    // are strictly ordered non-overlapping guest functions (inst_reg == 7).
+    ^prev_end: I64{0}
+    ^fi: I64{0}
+    loop fi < func_count {
+        frow: wrapping(bundle_data + func_table_off + fi * PG_BUNDLE_FUNC_BYTES)
+        foff: pg_word(frow)
+        fsize: pg_word(wrapping(frow + I64{8}))
+        farea: pg_word(wrapping(frow + I64{16}))
+        fareareg: pg_word(wrapping(frow + I64{24}))
+        finst: pg_word(wrapping(frow + I64{32}))
+        fstack: pg_word(wrapping(frow + I64{40}))
+        if (fsize <= I64{0} || !pg_in_range(foff, fsize, guest_len) || foff < prev_end) { return false }
+        if (fstack < I64{0} || fstack > I64{65536} || fstack % I64{8} != I64{0}) { return false }
+        if (fi == I64{0}) {
+            if (foff != I64{0} || finst != I64{6} || farea != I64{1} || fareareg != I64{2}) { return false }
+        } else {
+            if (finst != I64{7}) { return false }
+            if (farea != I64{0} && farea != I64{1}) { return false }
+        }
+        prev_end = foff + fsize
+        fi += I64{1}
+    }
+    // Validate descriptor bounds, embedded artifact bytes, and verifier bounds equality.
+    desc: wrapping(guest_data + desc_offset)
+    if !pg_validate_descriptor(desc, desc_len, raw_bytes) { return false }
+    if (b_mem != pg_desc(desc, I64{11}) || b_tab != pg_desc(desc, I64{13}) || b_glob != pg_desc(desc, I64{15}) || b_data != pg_desc(desc, I64{17}) || b_elem != pg_desc(desc, I64{19})) {
+        return false
+    }
+    // Validate and patch every runtime helper call relocation to target the
+    // trusted host's fixed trampoline entry `stub_base + 96 + helper_id * 16`.
+    ^ri: I64{0}
+    loop ri < reloc_count {
+        rrow: wrapping(bundle_data + reloc_table_off + ri * PG_BUNDLE_RELOC_BYTES)
+        place: pg_word(rrow)
+        helper_id: pg_word(wrapping(rrow + I64{8}))
+        if (helper_id < I64{0} || helper_id >= PG_HELPER_COUNT) { return false }
+        if (place < I64{1} || place + I64{4} > prev_end) { return false }
+        if (rt_text_byte(wrapping(guest_data + place - I64{1})) != I64{232}) { return false }
+        target: stub_base + PG_TRAMPOLINE_COMMON_BYTES + helper_id * PG_TRAMPOLINE_ENTRY_BYTES
+        disp: target - (place + I64{4})
+        if (disp < I64{-2147483648} || disp > I64{2147483647}) { return false }
+        pg_put_u32(wrapping(guest_data + place), disp)
+        ri += I64{1}
+    }
+    pg_store(out_info, guest_off)
+    pg_store(wrapping(out_info + I64{8}), guest_len)
+    pg_store(wrapping(out_info + I64{16}), desc_offset)
+    pg_store(wrapping(out_info + I64{24}), stub_base)
+    true
+}
+
+// Writes the trusted host's 656-byte helper trampoline block into `dst`:
+//   +0..+111  shared SysV AMD64 argument-capture stub calling `dispatch_addr`
+//   +112..+655 34 fixed 16-byte per-helper entry stubs (`mov r10d, id; jmp common`)
+pg_emit_trusted_trampolines: fn(dst: I64, dispatch_addr: I64) {
+    // sub rsp, 104
+    rt_text_put(wrapping(dst + I64{0}), I64{72})
+    rt_text_put(wrapping(dst + I64{1}), I64{131})
+    rt_text_put(wrapping(dst + I64{2}), I64{236})
+    rt_text_put(wrapping(dst + I64{3}), I64{104})
+    // mov [rsp+0], r10
+    rt_text_put(wrapping(dst + I64{4}), I64{76})
+    rt_text_put(wrapping(dst + I64{5}), I64{137})
+    rt_text_put(wrapping(dst + I64{6}), I64{20})
+    rt_text_put(wrapping(dst + I64{7}), I64{36})
+    // mov [rsp+8], rdi
+    rt_text_put(wrapping(dst + I64{8}), I64{72})
+    rt_text_put(wrapping(dst + I64{9}), I64{137})
+    rt_text_put(wrapping(dst + I64{10}), I64{124})
+    rt_text_put(wrapping(dst + I64{11}), I64{36})
+    rt_text_put(wrapping(dst + I64{12}), I64{8})
+    // mov [rsp+16], rsi
+    rt_text_put(wrapping(dst + I64{13}), I64{72})
+    rt_text_put(wrapping(dst + I64{14}), I64{137})
+    rt_text_put(wrapping(dst + I64{15}), I64{116})
+    rt_text_put(wrapping(dst + I64{16}), I64{36})
+    rt_text_put(wrapping(dst + I64{17}), I64{16})
+    // mov [rsp+24], rdx
+    rt_text_put(wrapping(dst + I64{18}), I64{72})
+    rt_text_put(wrapping(dst + I64{19}), I64{137})
+    rt_text_put(wrapping(dst + I64{20}), I64{84})
+    rt_text_put(wrapping(dst + I64{21}), I64{36})
+    rt_text_put(wrapping(dst + I64{22}), I64{24})
+    // mov [rsp+32], rcx
+    rt_text_put(wrapping(dst + I64{23}), I64{72})
+    rt_text_put(wrapping(dst + I64{24}), I64{137})
+    rt_text_put(wrapping(dst + I64{25}), I64{76})
+    rt_text_put(wrapping(dst + I64{26}), I64{36})
+    rt_text_put(wrapping(dst + I64{27}), I64{32})
+    // mov [rsp+40], r8
+    rt_text_put(wrapping(dst + I64{28}), I64{76})
+    rt_text_put(wrapping(dst + I64{29}), I64{137})
+    rt_text_put(wrapping(dst + I64{30}), I64{68})
+    rt_text_put(wrapping(dst + I64{31}), I64{36})
+    rt_text_put(wrapping(dst + I64{32}), I64{40})
+    // mov [rsp+48], r9
+    rt_text_put(wrapping(dst + I64{33}), I64{76})
+    rt_text_put(wrapping(dst + I64{34}), I64{137})
+    rt_text_put(wrapping(dst + I64{35}), I64{76})
+    rt_text_put(wrapping(dst + I64{36}), I64{36})
+    rt_text_put(wrapping(dst + I64{37}), I64{48})
+    // mov rax, [rsp+112]; mov [rsp+56], rax
+    rt_text_put(wrapping(dst + I64{38}), I64{72})
+    rt_text_put(wrapping(dst + I64{39}), I64{139})
+    rt_text_put(wrapping(dst + I64{40}), I64{68})
+    rt_text_put(wrapping(dst + I64{41}), I64{36})
+    rt_text_put(wrapping(dst + I64{42}), I64{112})
+    rt_text_put(wrapping(dst + I64{43}), I64{72})
+    rt_text_put(wrapping(dst + I64{44}), I64{137})
+    rt_text_put(wrapping(dst + I64{45}), I64{68})
+    rt_text_put(wrapping(dst + I64{46}), I64{36})
+    rt_text_put(wrapping(dst + I64{47}), I64{56})
+    // mov rax, [rsp+120]; mov [rsp+64], rax
+    rt_text_put(wrapping(dst + I64{48}), I64{72})
+    rt_text_put(wrapping(dst + I64{49}), I64{139})
+    rt_text_put(wrapping(dst + I64{50}), I64{68})
+    rt_text_put(wrapping(dst + I64{51}), I64{36})
+    rt_text_put(wrapping(dst + I64{52}), I64{120})
+    rt_text_put(wrapping(dst + I64{53}), I64{72})
+    rt_text_put(wrapping(dst + I64{54}), I64{137})
+    rt_text_put(wrapping(dst + I64{55}), I64{68})
+    rt_text_put(wrapping(dst + I64{56}), I64{36})
+    rt_text_put(wrapping(dst + I64{57}), I64{64})
+    // movsd [rsp+72], xmm0
+    rt_text_put(wrapping(dst + I64{58}), I64{242})
+    rt_text_put(wrapping(dst + I64{59}), I64{15})
+    rt_text_put(wrapping(dst + I64{60}), I64{17})
+    rt_text_put(wrapping(dst + I64{61}), I64{68})
+    rt_text_put(wrapping(dst + I64{62}), I64{36})
+    rt_text_put(wrapping(dst + I64{63}), I64{72})
+    // movsd [rsp+80], xmm1
+    rt_text_put(wrapping(dst + I64{64}), I64{242})
+    rt_text_put(wrapping(dst + I64{65}), I64{15})
+    rt_text_put(wrapping(dst + I64{66}), I64{17})
+    rt_text_put(wrapping(dst + I64{67}), I64{76})
+    rt_text_put(wrapping(dst + I64{68}), I64{36})
+    rt_text_put(wrapping(dst + I64{69}), I64{80})
+    // mov rdi, rsp
+    rt_text_put(wrapping(dst + I64{70}), I64{72})
+    rt_text_put(wrapping(dst + I64{71}), I64{137})
+    rt_text_put(wrapping(dst + I64{72}), I64{231})
+    // movabs r11, dispatch_addr
+    rt_text_put(wrapping(dst + I64{73}), I64{73})
+    rt_text_put(wrapping(dst + I64{74}), I64{187})
+    pg_store(wrapping(dst + I64{75}), dispatch_addr)
+    // call r11
+    rt_text_put(wrapping(dst + I64{83}), I64{65})
+    rt_text_put(wrapping(dst + I64{84}), I64{255})
+    rt_text_put(wrapping(dst + I64{85}), I64{211})
+    // movsd xmm0, [rsp+72]
+    rt_text_put(wrapping(dst + I64{86}), I64{242})
+    rt_text_put(wrapping(dst + I64{87}), I64{15})
+    rt_text_put(wrapping(dst + I64{88}), I64{16})
+    rt_text_put(wrapping(dst + I64{89}), I64{68})
+    rt_text_put(wrapping(dst + I64{90}), I64{36})
+    rt_text_put(wrapping(dst + I64{91}), I64{72})
+    // add rsp, 104
+    rt_text_put(wrapping(dst + I64{92}), I64{72})
+    rt_text_put(wrapping(dst + I64{93}), I64{131})
+    rt_text_put(wrapping(dst + I64{94}), I64{196})
+    rt_text_put(wrapping(dst + I64{95}), I64{104})
+    // ret
+    rt_text_put(wrapping(dst + I64{96}), I64{195})
+    // NOP pad bytes 97..111
+    ^pad: I64{97}
+    loop pad < PG_TRAMPOLINE_COMMON_BYTES {
+        rt_text_put(wrapping(dst + pad), I64{144})
+        pad += I64{1}
+    }
+    // 34 fixed 16-byte helper entry stubs at +112 + id * 16:
+    //   mov r10d, id (41 ba <u32>); jmp rel32 common_stub (e9 <s32>); nop*5
+    ^id: I64{0}
+    loop id < PG_HELPER_COUNT {
+        off: PG_TRAMPOLINE_COMMON_BYTES + id * PG_TRAMPOLINE_ENTRY_BYTES
+        rt_text_put(wrapping(dst + off), I64{65})
+        rt_text_put(wrapping(dst + off + I64{1}), I64{186})
+        pg_put_u32(wrapping(dst + off + I64{2}), id)
+        rt_text_put(wrapping(dst + off + I64{6}), I64{233})
+        disp: wrapping(I64{0} - (off + I64{11}))
+        pg_put_u32(wrapping(dst + off + I64{7}), disp)
+        rt_text_put(wrapping(dst + off + I64{11}), I64{144})
+        rt_text_put(wrapping(dst + off + I64{12}), I64{144})
+        rt_text_put(wrapping(dst + off + I64{13}), I64{144})
+        rt_text_put(wrapping(dst + off + I64{14}), I64{144})
+        rt_text_put(wrapping(dst + off + I64{15}), I64{144})
+        id += I64{1}
+    }
+}
+
+// Forks and execs `exe_path` with sole environment entry `env_text` under
+// RLIMIT_AS and NO_NEW_PRIVS, wiring `src_fd3` -> fd 3, `src_fd4` -> fd 4,
+// and `src_fd5` -> fd 5. Returns child pid (> 0) or negative errno on fork failure.
+pg_spawn_isolated: fn(exe_path: I64, env_text: I64, src_fd3: I64, src_fd4: I64, src_fd5: I64) -> I64 {
+    c_exe: pg_cpath(exe_path)
+    c_env: pg_cpath(env_text)
+    if (c_exe == I64{0} || c_env == I64{0}) {
+        if (c_exe != I64{0}) { jet_rt_free(c_exe, rt_text_len(exe_path) + I64{1}, I64{1}) }
+        if (c_env != I64{0}) { jet_rt_free(c_env, rt_text_len(env_text) + I64{1}, I64{1}) }
+        return I64{-22}
+    }
+    argv: jet_rt_alloc(I64{16}, I64{8})
+    envp: jet_rt_alloc(I64{16}, I64{8})
+    rlimit: jet_rt_alloc(I64{16}, I64{8})
+    pg_store(argv, c_exe)
+    pg_store(wrapping(argv + I64{8}), I64{0})
+    pg_store(envp, c_env)
+    pg_store(wrapping(envp + I64{8}), I64{0})
+    pg_store(rlimit, PG_TRANSLATE_MEM_CAP)
+    pg_store(wrapping(rlimit + I64{8}), PG_TRANSLATE_MEM_CAP)
+    pid: host_sys_fork()
+    if (pid == I64{0}) {
+        ^c3: src_fd3
+        ^c4: src_fd4
+        ^c5: src_fd5
+        if (c3 >= I64{3} && c3 <= I64{5}) {
+            moved: host_sys_fcntl(c3, PG_F_DUPFD, I64{6})
+            if (moved < I64{0}) { ^_: host_sys_exit_group(I64{127}) }
+            c3 = moved
+        }
+        if (c4 >= I64{3} && c4 <= I64{5}) {
+            moved: host_sys_fcntl(c4, PG_F_DUPFD, I64{6})
+            if (moved < I64{0}) { ^_: host_sys_exit_group(I64{127}) }
+            c4 = moved
+        }
+        if (c5 >= I64{3} && c5 <= I64{5}) {
+            moved: host_sys_fcntl(c5, PG_F_DUPFD, I64{6})
+            if (moved < I64{0}) { ^_: host_sys_exit_group(I64{127}) }
+            c5 = moved
+        }
+        ^r3: host_sys_dup2(c3, I64{3})
+        loop r3 == I64{-4} { r3 = host_sys_dup2(c3, I64{3}) }
+        if (r3 < I64{0}) { ^_: host_sys_exit_group(I64{127}) }
+        ^r4: host_sys_dup2(c4, I64{4})
+        loop r4 == I64{-4} { r4 = host_sys_dup2(c4, I64{4}) }
+        if (r4 < I64{0}) { ^_: host_sys_exit_group(I64{127}) }
+        ^r5: host_sys_dup2(c5, I64{5})
+        loop r5 == I64{-4} { r5 = host_sys_dup2(c5, I64{5}) }
+        if (r5 < I64{0}) { ^_: host_sys_exit_group(I64{127}) }
+        if (host_sys_fcntl(I64{3}, PG_F_SETFD, I64{0}) < I64{0}) { ^_: host_sys_exit_group(I64{127}) }
+        if (host_sys_fcntl(I64{4}, PG_F_SETFD, I64{0}) < I64{0}) { ^_: host_sys_exit_group(I64{127}) }
+        if (host_sys_fcntl(I64{5}, PG_F_SETFD, I64{0}) < I64{0}) { ^_: host_sys_exit_group(I64{127}) }
+        if (c3 >= I64{6}) { pg_close(c3) }
+        if (c4 >= I64{6}) { pg_close(c4) }
+        if (c5 >= I64{6}) { pg_close(c5) }
+        ^_: host_sys_setrlimit(PG_RLIMIT_AS, rlimit)
+        ^_: host_sys_prctl(I64{38}, I64{1}, I64{0}, I64{0}, I64{0})
+        ^_: host_sys_execve(c_exe, argv, envp)
+        ^_: host_sys_exit_group(I64{127})
+    }
+    jet_rt_free(c_exe, rt_text_len(exe_path) + I64{1}, I64{1})
+    jet_rt_free(c_env, rt_text_len(env_text) + I64{1}, I64{1})
+    jet_rt_free(argv, I64{16}, I64{8})
+    jet_rt_free(envp, I64{16}, I64{8})
+    jet_rt_free(rlimit, I64{16}, I64{8})
+    pid
+}
+
+// Reaps `pid` retrying EINTR and returns its raw wait4 status word.
+pg_wait_child: fn(pid: I64) -> I64 {
+    status_box: jet_rt_alloc(I64{8}, I64{8})
+    pg_store(status_box, I64{0})
+    ^reaped: I64{-4}
+    loop reaped == (I64{-4}) {
+        reaped = host_sys_wait4(pid, status_box, I64{0}, I64{0})
+    }
+    wstatus: pg_u32(status_box)
+    jet_rt_free(status_box, I64{8}, I64{8})
+    wstatus
+}
+
+// Stage 1: spawns the untrusted translator child (`JET_PLUGIN_TRANSLATOR=1`)
+// with raw `.wasm` bytes on fd 3, drains the non-executable bundle from fd 4
+// and diagnostics from fd 5 bounded by `deadline`, and reaps the child.
+// Returns an owned Text buffer containing the bundle, or 0 on failure.
+pg_translate_stage: fn(exe_path: I64, bytes: I64, path: I64, deadline: I64, out_err: I64) -> I64 {
+    pg_store(wrapping(out_err + I64{16}), I64{0})
+    in_fd: pg_make_ro_memfd(rt_text_data(bytes), rt_text_len(bytes))
+    if (in_fd < I64{0}) {
+        pg_store(out_err, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: this system refuses executable in-memory files")))
+        pg_store(wrapping(out_err + I64{8}), PLUGIN_ERROR_GUEST)
+        return I64{0}
+    }
+    out_pipe: jet_rt_alloc(I64{16}, I64{8})
+    err_pipe: jet_rt_alloc(I64{16}, I64{8})
+    if (host_sys_pipe2(out_pipe, PG_O_CLOEXEC) < I64{0}) {
+        pg_close(in_fd)
+        jet_rt_free(out_pipe, I64{16}, I64{8})
+        jet_rt_free(err_pipe, I64{16}, I64{8})
+        pg_store(out_err, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: couldn't start the plugin translator")))
+        pg_store(wrapping(out_err + I64{8}), PLUGIN_ERROR_GUEST)
+        return I64{0}
+    }
+    if (host_sys_pipe2(err_pipe, PG_O_CLOEXEC) < I64{0}) {
+        pg_close(in_fd)
+        pg_close(pg_u32(out_pipe))
+        pg_close(pg_u32(wrapping(out_pipe + I64{4})))
+        jet_rt_free(out_pipe, I64{16}, I64{8})
+        jet_rt_free(err_pipe, I64{16}, I64{8})
+        pg_store(out_err, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: couldn't start the plugin translator")))
+        pg_store(wrapping(out_err + I64{8}), PLUGIN_ERROR_GUEST)
+        return I64{0}
+    }
+    out_r: pg_u32(out_pipe)
+    out_w: pg_u32(wrapping(out_pipe + I64{4}))
+    err_r: pg_u32(err_pipe)
+    err_w: pg_u32(wrapping(err_pipe + I64{4}))
+    jet_rt_free(out_pipe, I64{16}, I64{8})
+    jet_rt_free(err_pipe, I64{16}, I64{8})
+    pid: pg_spawn_isolated(exe_path, rt_static_text("JET_PLUGIN_TRANSLATOR=1"), in_fd, out_w, err_w)
+    pg_close(in_fd)
+    pg_close(out_w)
+    pg_close(err_w)
+    if (pid < I64{0}) {
+        pg_close(out_r)
+        pg_close(err_r)
+        pg_store(out_err, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: couldn't start the plugin translator")))
+        pg_store(wrapping(out_err + I64{8}), PLUGIN_ERROR_GUEST)
+        return I64{0}
+    }
+    bundle: jet_rt_string_builder_new()
+    report: jet_rt_string_builder_new()
+    chunk: jet_rt_alloc(I64{16384}, I64{8})
+    pollfds: jet_rt_alloc(I64{16}, I64{8})
+    ^out_open: true
+    ^err_open: true
+    ^timed_out: false
+    ^oversized: false
+    loop out_open || err_open {
+        ^timeout_ms: I64{-1}
+        if (deadline != PG_I64_MAX) {
+            now: time_host_monotonic_i64()
+            if (now >= deadline) {
+                timed_out = true
+                break
+            }
+            diff_ms: (deadline - now) /% I64{1000000}
+            timeout_ms = if (diff_ms <= I64{0}) { I64{1} } else { diff_ms }
+        }
+        pg_put_u32(pollfds, if out_open { out_r } else { I64{-1} })
+        rt_text_put(wrapping(pollfds + I64{4}), I64{1})
+        rt_text_put(wrapping(pollfds + I64{5}), I64{0})
+        rt_text_put(wrapping(pollfds + I64{6}), I64{0})
+        rt_text_put(wrapping(pollfds + I64{7}), I64{0})
+        pg_put_u32(wrapping(pollfds + I64{8}), if err_open { err_r } else { I64{-1} })
+        rt_text_put(wrapping(pollfds + I64{12}), I64{1})
+        rt_text_put(wrapping(pollfds + I64{13}), I64{0})
+        rt_text_put(wrapping(pollfds + I64{14}), I64{0})
+        rt_text_put(wrapping(pollfds + I64{15}), I64{0})
+        ready: host_sys_poll(pollfds, I64{2}, timeout_ms)
+        if (ready == I64{0}) {
+            timed_out = true
+            break
+        }
+        if (ready < I64{0}) {
+            if (ready == I64{-4}) { skip }
+            break
+        }
+        out_rev: rt_text_byte(wrapping(pollfds + I64{6})) | (rt_text_byte(wrapping(pollfds + I64{7})) << I64{8})
+        err_rev: rt_text_byte(wrapping(pollfds + I64{14})) | (rt_text_byte(wrapping(pollfds + I64{15})) << I64{8})
+        if (out_open && out_rev != I64{0}) {
+            got: host_sys_read(out_r, chunk, I64{16384})
+            if (got > I64{0}) {
+                if (rt_text_len(bundle) + got > PG_BUNDLE_MAX_BYTES) {
+                    oversized = true
+                    break
+                }
+                rt_text_append(bundle, chunk, got)
+            } else if (got == I64{0} || got != I64{-4}) {
+                out_open = false
+            }
+        }
+        if (err_open && err_rev != I64{0}) {
+            got: host_sys_read(err_r, chunk, I64{4096})
+            if (got > I64{0}) {
+                if (rt_text_len(report) < I64{65536}) { rt_text_append(report, chunk, got) }
+            } else if (got == I64{0} || got != I64{-4}) {
+                err_open = false
+            }
+        }
+    }
+    jet_rt_free(chunk, I64{16384}, I64{8})
+    jet_rt_free(pollfds, I64{16}, I64{8})
+    pg_close(out_r)
+    pg_close(err_r)
+    if (timed_out || oversized) { ^_: host_sys_kill(pid, I64{9}) }
+    wstatus: pg_wait_child(pid)
+    if timed_out {
+        jet_rt_string_drop(bundle)
+        jet_rt_string_drop(report)
+        pg_store(out_err, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: time budget exhausted during translation")))
+        pg_store(wrapping(out_err + I64{8}), PLUGIN_ERROR_BUDGET)
+        pg_store(wrapping(out_err + I64{16}), PG_LIMIT_TIME)
+        return I64{0}
+    }
+    if oversized {
+        jet_rt_string_drop(bundle)
+        jet_rt_string_drop(report)
+        pg_store(out_err, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: memory budget exhausted during translation")))
+        pg_store(wrapping(out_err + I64{8}), PLUGIN_ERROR_BUDGET)
+        pg_store(wrapping(out_err + I64{16}), PG_LIMIT_MEMORY)
+        return I64{0}
+    }
+    exited: (wstatus & I64{127}) == I64{0}
+    exit_code: (wstatus >> I64{8}) & I64{255}
+    if (!exited || exit_code != I64{0}) {
+        jet_rt_string_drop(bundle)
+        if (exited && exit_code == I64{127}) {
+            jet_rt_string_drop(report)
+            pg_store(out_err, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: couldn't start the plugin translator")))
+            pg_store(wrapping(out_err + I64{8}), PLUGIN_ERROR_GUEST)
+            return I64{0}
+        }
+        if (exited && exit_code == I64{2}) {
+            detail: pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: "))
+            jet_rt_string_builder_push(detail, report)
+            jet_rt_string_drop(report)
+            pg_store(out_err, detail)
+            pg_store(wrapping(out_err + I64{8}), PLUGIN_ERROR_GUEST)
+            return I64{0}
+        }
+        if (exited && exit_code == I64{3}) {
+            jet_rt_string_drop(report)
+            pg_store(out_err, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: memory budget exhausted during translation")))
+            pg_store(wrapping(out_err + I64{8}), PLUGIN_ERROR_BUDGET)
+            pg_store(wrapping(out_err + I64{16}), PG_LIMIT_MEMORY)
+            return I64{0}
+        }
+        detail: pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: the translator failed: "))
+        if (rt_text_len(report) > I64{0}) {
+            jet_rt_string_builder_push(detail, report)
+        } else {
+            jet_rt_string_builder_push(detail, rt_static_text("child exited abnormally"))
+        }
+        jet_rt_string_drop(report)
+        pg_store(out_err, detail)
+        pg_store(wrapping(out_err + I64{8}), PLUGIN_ERROR_DEFECT)
+        return I64{0}
+    }
+    jet_rt_string_drop(report)
+    bundle
+}
+
+// Stage 2: spawns a separate, fresh independent verifier process
+// (`JET_PLUGIN_VERIFIER=1`) over the host-patched bundle (fd 3) and raw
+// `.wasm` Component bytes (fd 4). Never shares memory with the translator.
+// Returns true iff independent x86-64 + Component export verification succeeds.
+pg_verify_stage: fn(exe_path: I64, bundle_data: I64, bundle_len: I64, bytes: I64, path: I64, deadline: I64, out_err: I64) -> Bool {
+    pg_store(wrapping(out_err + I64{16}), I64{0})
+    bundle_fd: pg_make_ro_memfd(bundle_data, bundle_len)
+    if (bundle_fd < I64{0}) {
+        pg_store(out_err, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: couldn't prepare verifier input")))
+        pg_store(wrapping(out_err + I64{8}), PLUGIN_ERROR_DEFECT)
+        return false
+    }
+    wasm_fd: pg_make_ro_memfd(rt_text_data(bytes), rt_text_len(bytes))
+    if (wasm_fd < I64{0}) {
+        pg_close(bundle_fd)
+        pg_store(out_err, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: couldn't prepare verifier input")))
+        pg_store(wrapping(out_err + I64{8}), PLUGIN_ERROR_DEFECT)
+        return false
+    }
+    err_pipe: jet_rt_alloc(I64{16}, I64{8})
+    if (host_sys_pipe2(err_pipe, PG_O_CLOEXEC) < I64{0}) {
+        pg_close(bundle_fd)
+        pg_close(wasm_fd)
+        jet_rt_free(err_pipe, I64{16}, I64{8})
+        pg_store(out_err, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: couldn't start the plugin verifier")))
+        pg_store(wrapping(out_err + I64{8}), PLUGIN_ERROR_DEFECT)
+        return false
+    }
+    err_r: pg_u32(err_pipe)
+    err_w: pg_u32(wrapping(err_pipe + I64{4}))
+    jet_rt_free(err_pipe, I64{16}, I64{8})
+    pid: pg_spawn_isolated(exe_path, rt_static_text("JET_PLUGIN_VERIFIER=1"), bundle_fd, wasm_fd, err_w)
+    pg_close(bundle_fd)
+    pg_close(wasm_fd)
+    pg_close(err_w)
+    if (pid < I64{0}) {
+        pg_close(err_r)
+        pg_store(out_err, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: couldn't start the plugin verifier")))
+        pg_store(wrapping(out_err + I64{8}), PLUGIN_ERROR_DEFECT)
+        return false
+    }
+    report: jet_rt_string_builder_new()
+    chunk: jet_rt_alloc(I64{4096}, I64{8})
+    pollfd: jet_rt_alloc(I64{8}, I64{8})
+    ^timed_out: false
+    loop {
+        ^timeout_ms: I64{-1}
+        if (deadline != PG_I64_MAX) {
+            now: time_host_monotonic_i64()
+            if (now >= deadline) {
+                timed_out = true
+                break
+            }
+            diff_ms: (deadline - now) /% I64{1000000}
+            timeout_ms = if (diff_ms <= I64{0}) { I64{1} } else { diff_ms }
+        }
+        pg_put_u32(pollfd, err_r)
+        rt_text_put(wrapping(pollfd + I64{4}), I64{1})
+        rt_text_put(wrapping(pollfd + I64{5}), I64{0})
+        rt_text_put(wrapping(pollfd + I64{6}), I64{0})
+        rt_text_put(wrapping(pollfd + I64{7}), I64{0})
+        ready: host_sys_poll(pollfd, I64{1}, timeout_ms)
+        if (ready == I64{0}) {
+            timed_out = true
+            break
+        }
+        if (ready < I64{0}) {
+            if (ready == I64{-4}) { skip }
+            break
+        }
+        got: host_sys_read(err_r, chunk, I64{4096})
+        if (got > I64{0}) {
+            if (rt_text_len(report) < I64{65536}) { rt_text_append(report, chunk, got) }
+        } else if (got == I64{0} || got != I64{-4}) {
+            break
+        }
+    }
+    jet_rt_free(chunk, I64{4096}, I64{8})
+    jet_rt_free(pollfd, I64{8}, I64{8})
+    pg_close(err_r)
+    if timed_out { ^_: host_sys_kill(pid, I64{9}) }
+    wstatus: pg_wait_child(pid)
+    if timed_out {
+        jet_rt_string_drop(report)
+        pg_store(out_err, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: time budget exhausted during verification")))
+        pg_store(wrapping(out_err + I64{8}), PLUGIN_ERROR_BUDGET)
+        pg_store(wrapping(out_err + I64{16}), PG_LIMIT_TIME)
+        return false
+    }
+    exited: (wstatus & I64{127}) == I64{0}
+    exit_code: (wstatus >> I64{8}) & I64{255}
+    if (!exited || exit_code != I64{0}) {
+        detail: pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: verification failed: "))
+        if (rt_text_len(report) > I64{0}) {
+            jet_rt_string_builder_push(detail, report)
+        } else {
+            jet_rt_string_builder_push(detail, rt_static_text("verifier exited abnormally"))
+        }
+        jet_rt_string_drop(report)
+        pg_store(out_err, detail)
+        pg_store(wrapping(out_err + I64{8}), PLUGIN_ERROR_DEFECT)
+        return false
+    }
+    jet_rt_string_drop(report)
+    true
+}
+
+// Writes the independently verified `guest_data[0..<guest_len]`, NOP padding
+// up to `stub_base`, and the host's own 656-byte helper trampoline block into
+// a fresh sealed memfd, then maps it shared read-execute (never W+X).
+pg_seal_and_map_code: fn(guest_data: I64, guest_len: I64, stub_base: I64, path: I64, out_err: I64) -> I64 {
+    code_fd: pg_create_code_memfd()
+    if (code_fd < I64{0}) {
+        pg_store(out_err, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: this system refuses executable in-memory files")))
+        pg_store(wrapping(out_err + I64{8}), PLUGIN_ERROR_GUEST)
+        return I64{0}
+    }
+    tramp: jet_rt_alloc(PG_TRAMPOLINE_TOTAL_BYTES, I64{8})
+    pg_emit_trusted_trampolines(tramp, rt_plugin_guest_entry_address())
+    pad_len: stub_base - guest_len
+    pad_buf: jet_rt_alloc(I64{16}, I64{8})
+    ^p: I64{0}
+    loop p < I64{16} {
+        rt_text_put(wrapping(pad_buf + p), I64{144})
+        p += I64{1}
+    }
+    ok: pg_write_all(code_fd, guest_data, guest_len) && (pad_len == I64{0} || pg_write_all(code_fd, pad_buf, pad_len)) && pg_write_all(code_fd, tramp, PG_TRAMPOLINE_TOTAL_BYTES)
+    jet_rt_free(pad_buf, I64{16}, I64{8})
+    jet_rt_free(tramp, PG_TRAMPOLINE_TOTAL_BYTES, I64{8})
+    if !ok {
+        pg_close(code_fd)
+        pg_store(out_err, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: couldn't write verified plugin code")))
+        pg_store(wrapping(out_err + I64{8}), PLUGIN_ERROR_DEFECT)
+        return I64{0}
+    }
+    if (host_sys_fcntl(code_fd, PG_F_ADD_SEALS, PG_SEALS_ALL) < I64{0}) {
+        pg_close(code_fd)
+        pg_store(out_err, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: couldn't seal the translated code memfd")))
+        pg_store(wrapping(out_err + I64{8}), PLUGIN_ERROR_DEFECT)
+        return I64{0}
+    }
+    total_size: stub_base + PG_TRAMPOLINE_TOTAL_BYTES
+    mapped: host_sys_mmap(I64{0}, total_size, PG_PROT_RX, PG_MAP_SHARED, code_fd, I64{0})
+    pg_close(code_fd)
+    if (mapped < I64{0}) {
+        if (mapped == I64{-1} || mapped == I64{-13}) {
+            pg_store(out_err, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: this system refuses executable in-memory files")))
+            pg_store(wrapping(out_err + I64{8}), PLUGIN_ERROR_GUEST)
+        } else {
+            pg_store(out_err, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: couldn't map the verified plugin code")))
+            pg_store(wrapping(out_err + I64{8}), PLUGIN_ERROR_DEFECT)
+        }
+        return I64{0}
+    }
+    mapped
+}
+
+// Runtime-path load (`plugin.load<T>(path, policy)`): reads the binary .wasm
+// component once under FS.Read, translates it in an isolated child, validates
+// the bundle, descriptor, trait contract `T`, and host-import preflight in the
+// trusted host before mapping executable code, runs an independent verifier
+// child over the finalized code + raw `.wasm` exports, seals the W^X memfd
+// with real host helper trampolines, and instantiates behind guard pages.
+pg_load_runtime: fn(plugin: I64, path: I64, wire: I64, contract: I64) -> I64 {
     if !pg_holds_family(wire, rt_static_text("FS.Read")) {
         return pg_load_failure(PLUGIN_ERROR_DENIED, rt_static_text("plugin load requires an FS.Read authority"))
     }
-    // The host program names the artifact, so its read has no byte limit or
-    // deadline; the bytes must still equal the built artifact.
+    if pg_is_wat_path(path) {
+        return pg_load_failure(PLUGIN_ERROR_GUEST, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: a run-time path must name a binary .wasm component")))
+    }
+    deadline: pg_load_deadline()
     error: jet_rt_alloc(I64{24}, I64{8})
-    bytes: pg_scoped_read(path, wire, rt_static_text("FS.Read"), error, I64{-1}, PG_I64_MAX)
+    bytes: pg_scoped_read(path, wire, rt_static_text("FS.Read"), error, I64{-1}, deadline)
     if (bytes == I64{0}) {
         kind: pg_word(wrapping(error + I64{8}))
+        limit: pg_word(wrapping(error + I64{16}))
         detail: pg_word(error)
         jet_rt_free(error, I64{24}, I64{8})
-        return pg_load_failure(kind, detail)
+        res: pg_load_failure(kind, detail)
+        pg_store(wrapping(res + PLUGIN_ERROR_LIMIT), limit)
+        return res
     }
-    jet_rt_free(error, I64{24}, I64{8})
-    built: pg_desc(desc, I64{6})
-    same: rt_text_len(bytes) == built && rt_text_equal_bytes(rt_text_data(bytes), wrapping(desc + pg_desc(desc, I64{5})), built)
+    if !pg_has_wasm_magic(bytes) {
+        jet_rt_free(error, I64{24}, I64{8})
+        jet_rt_string_drop(bytes)
+        return pg_load_failure(PLUGIN_ERROR_GUEST, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: not a WebAssembly Component: magic header not detected (at byte 0)")))
+    }
+    digest: jet_rt_alloc(I64{32}, I64{8})
+    // SHA256.jet requires a word-aligned 576-byte workspace, separate
+    // from the 32-byte cache key that survives translation.
+    scratch_size: I64{576}
+    scratch: jet_rt_alloc(scratch_size, I64{8})
+    jet_rt_native_sha256(rt_text_data(bytes), rt_text_len(bytes), digest, scratch)
+    jet_rt_free(scratch, scratch_size, I64{8})
+    state: pg_runtime_state_get()
+    if !pg_translate_lock(state, deadline) {
+        jet_rt_free(digest, I64{32}, I64{8})
+        jet_rt_free(error, I64{24}, I64{8})
+        jet_rt_string_drop(bytes)
+        res: pg_load_failure(PLUGIN_ERROR_BUDGET, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: time budget exhausted waiting to translate")))
+        pg_store(wrapping(res + PLUGIN_ERROR_LIMIT), PG_LIMIT_TIME)
+        return res
+    }
+    desc_box: jet_rt_alloc(I64{8}, I64{8})
+    pg_store(desc_box, I64{0})
+    cached_entry: pg_cache_lookup(state, digest, desc_box)
+    if (cached_entry != I64{0}) {
+        cached_desc: pg_word(desc_box)
+        jet_rt_free(desc_box, I64{8}, I64{8})
+        pg_translate_unlock(state)
+        jet_rt_free(digest, I64{32}, I64{8})
+        jet_rt_free(error, I64{24}, I64{8})
+        jet_rt_string_drop(bytes)
+        pg_store(wrapping(plugin + PG_PLUGIN_GUEST), cached_entry)
+        pg_store(wrapping(plugin + PG_PLUGIN_DESC), cached_desc)
+        contract_failure: pg_verify_trait_contract(cached_desc, path, contract)
+        if (contract_failure != I64{0}) { return contract_failure }
+        preflight: pg_preflight_with_needs(plugin, cached_desc, path, pg_host_needs())
+        if (preflight != I64{0}) { return preflight }
+        return pg_instantiate(plugin, cached_desc, path)
+    }
+    jet_rt_free(desc_box, I64{8}, I64{8})
+    exe_path: pg_find_translator_exe()
+    if (exe_path == I64{0}) {
+        pg_translate_unlock(state)
+        jet_rt_free(digest, I64{32}, I64{8})
+        jet_rt_free(error, I64{24}, I64{8})
+        jet_rt_string_drop(bytes)
+        return pg_load_failure(PLUGIN_ERROR_GUEST, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: couldn't locate the Jet plugin translator executable")))
+    }
+    bundle: pg_translate_stage(exe_path, bytes, path, deadline, error)
+    if (bundle == I64{0}) {
+        pg_translate_unlock(state)
+        jet_rt_string_drop(exe_path)
+        jet_rt_free(digest, I64{32}, I64{8})
+        jet_rt_string_drop(bytes)
+        kind: pg_word(wrapping(error + I64{8}))
+        limit: pg_word(wrapping(error + I64{16}))
+        detail: pg_word(error)
+        jet_rt_free(error, I64{24}, I64{8})
+        res: pg_load_failure(kind, detail)
+        pg_store(wrapping(res + PLUGIN_ERROR_LIMIT), limit)
+        return res
+    }
+    info: jet_rt_alloc(I64{32}, I64{8})
+    if !pg_validate_and_patch_bundle(rt_text_data(bundle), rt_text_len(bundle), bytes, info) {
+        jet_rt_free(info, I64{32}, I64{8})
+        pg_translate_unlock(state)
+        jet_rt_string_drop(bundle)
+        jet_rt_string_drop(exe_path)
+        jet_rt_free(digest, I64{32}, I64{8})
+        jet_rt_free(error, I64{24}, I64{8})
+        jet_rt_string_drop(bytes)
+        return pg_load_failure(PLUGIN_ERROR_DEFECT, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: the translator produced a malformed code bundle")))
+    }
+    guest_off: pg_word(info)
+    guest_len: pg_word(wrapping(info + I64{8}))
+    desc_offset: pg_word(wrapping(info + I64{16}))
+    stub_base: pg_word(wrapping(info + I64{24}))
+    jet_rt_free(info, I64{32}, I64{8})
+    guest_data: wrapping(rt_text_data(bundle) + guest_off)
+    desc_buf: wrapping(guest_data + desc_offset)
+    if (pg_desc(desc_buf, I64{2}) != I64{0}) {
+        detail: pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: "))
+        rt_text_append(detail, wrapping(desc_buf + pg_desc(desc_buf, I64{1})), pg_desc(desc_buf, I64{2}))
+        pg_translate_unlock(state)
+        jet_rt_string_drop(bundle)
+        jet_rt_string_drop(exe_path)
+        jet_rt_free(digest, I64{32}, I64{8})
+        jet_rt_free(error, I64{24}, I64{8})
+        jet_rt_string_drop(bytes)
+        return pg_load_failure(PLUGIN_ERROR_GUEST, detail)
+    }
+    // Verify the trait contract and host-import preflight in the trusted host
+    // BEFORE spawning the verifier or mapping executable code.
+    contract_failure: pg_verify_trait_contract(desc_buf, path, contract)
+    if (contract_failure != I64{0}) {
+        pg_translate_unlock(state)
+        jet_rt_string_drop(bundle)
+        jet_rt_string_drop(exe_path)
+        jet_rt_free(digest, I64{32}, I64{8})
+        jet_rt_free(error, I64{24}, I64{8})
+        jet_rt_string_drop(bytes)
+        return contract_failure
+    }
+    preflight: pg_preflight_with_needs(plugin, desc_buf, path, pg_host_needs())
+    if (preflight != I64{0}) {
+        pg_translate_unlock(state)
+        jet_rt_string_drop(bundle)
+        jet_rt_string_drop(exe_path)
+        jet_rt_free(digest, I64{32}, I64{8})
+        jet_rt_free(error, I64{24}, I64{8})
+        jet_rt_string_drop(bytes)
+        return preflight
+    }
+    // Independent Stage 2 verification in a fresh isolated process: verifies
+    // every translated guest instruction AND cross-checks `desc` exports
+    // against the raw `.wasm` Component bytes.
+    if !pg_verify_stage(exe_path, rt_text_data(bundle), rt_text_len(bundle), bytes, path, deadline, error) {
+        pg_translate_unlock(state)
+        jet_rt_string_drop(bundle)
+        jet_rt_string_drop(exe_path)
+        jet_rt_free(digest, I64{32}, I64{8})
+        jet_rt_string_drop(bytes)
+        kind: pg_word(wrapping(error + I64{8}))
+        limit: pg_word(wrapping(error + I64{16}))
+        detail: pg_word(error)
+        jet_rt_free(error, I64{24}, I64{8})
+        res: pg_load_failure(kind, detail)
+        pg_store(wrapping(res + PLUGIN_ERROR_LIMIT), limit)
+        return res
+    }
+    entry: pg_seal_and_map_code(guest_data, guest_len, stub_base, path, error)
+    jet_rt_string_drop(bundle)
+    jet_rt_string_drop(exe_path)
     jet_rt_string_drop(bytes)
-    if !same {
-        return pg_load_failure(PLUGIN_ERROR_GUEST, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: the artifact changed since this program was built; rebuild the host")))
+    if (entry == I64{0}) {
+        pg_translate_unlock(state)
+        jet_rt_free(digest, I64{32}, I64{8})
+        kind: pg_word(wrapping(error + I64{8}))
+        limit: pg_word(wrapping(error + I64{16}))
+        detail: pg_word(error)
+        jet_rt_free(error, I64{24}, I64{8})
+        res: pg_load_failure(kind, detail)
+        pg_store(wrapping(res + PLUGIN_ERROR_LIMIT), limit)
+        return res
     }
+    desc: wrapping(entry + desc_offset)
+    pg_cache_insert(state, digest, entry, desc)
+    pg_translate_unlock(state)
+    jet_rt_free(digest, I64{32}, I64{8})
+    jet_rt_free(error, I64{24}, I64{8})
+    pg_store(wrapping(plugin + PG_PLUGIN_GUEST), entry)
+    pg_store(wrapping(plugin + PG_PLUGIN_DESC), desc)
+    pg_instantiate(plugin, desc, path)
+}
+
+pg_load: fn(plugin: I64, path: I64, wire: I64, contract: I64) -> I64 {
+    if (pg_word(wrapping(plugin + PG_PLUGIN_GUEST)) == I64{0}) {
+        if (rt_text_len(contract) > I64{0}) {
+            return pg_load_runtime(plugin, path, wire, contract)
+        }
+        return pg_load_failure(PLUGIN_ERROR_GUEST, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: the artifact was not embedded when this program was built (plugin.load needs a literal artifact path)")))
+    }
+    if !pg_holds_family(wire, rt_static_text("FS.Read")) {
+        return pg_load_failure(PLUGIN_ERROR_DENIED, rt_static_text("plugin load requires an FS.Read authority"))
+    }
+    // Literal-path guests are verified and embedded at build time; load uses
+    // the embedded descriptor and code directly without re-reading the file
+    // from the working directory at run time.
+    desc: pg_guest(plugin, I64{-1})
+    if !pg_descriptor_supported(desc) {
+        return pg_load_failure(PLUGIN_ERROR_GUEST, pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: unsupported Component descriptor version")))
+    }
+    pg_store(wrapping(plugin + PG_PLUGIN_DESC), desc)
     if (pg_desc(desc, I64{2}) != I64{0}) {
         detail: pg_path_detail(rt_static_text("couldn't load plugin `"), path, rt_static_text("`: "))
         rt_text_append(detail, desc + pg_desc(desc, I64{1}), pg_desc(desc, I64{2}))
         return pg_load_failure(PLUGIN_ERROR_GUEST, detail)
     }
+    contract_failure: pg_verify_trait_contract(desc, path, contract)
+    if (contract_failure != I64{0}) { return contract_failure }
     preflight: pg_preflight(plugin, desc, path)
     if (preflight != I64{0}) { return preflight }
     pg_instantiate(plugin, desc, path)
@@ -1337,9 +3084,11 @@ pg_limits_refusal: fn(fuel: I64, memory_bytes: I64, table_elements: I64, timeout
     I64{0}
 }
 
-// `plugin.load(path, authority, limits:)`: the limits arrive as exact Ints,
-// the timeout in nanoseconds; tables cap at the 32-bit indices a table has.
-#Export(c) jet_plugin_load: fn(path: I64, wire: I64, guest: I64, fuel: I64, memory_bytes: I64, table_elements: I64, timeout_ns: I64) -> I64 {
+// `plugin.load(path, authority, limits:)` and `plugin.load<T>(path, authority,
+// limits:)`: the limits arrive as exact Ints, the timeout in nanoseconds, and
+// `contract` carries the trait-export verification wire (empty for literal
+// loads); tables cap at the 32-bit indices a table has.
+#Export(c) jet_plugin_load: fn(path: I64, wire: I64, guest: I64, fuel: I64, memory_bytes: I64, table_elements: I64, timeout_ns: I64, contract: I64) -> I64 {
     code: jet_int_owned_to_i64(guest)
     fuel_budget: pg_limit_word(fuel)
     memory_budget: pg_limit_word(memory_bytes)
@@ -1351,7 +3100,6 @@ pg_limits_refusal: fn(fuel: I64, memory_bytes: I64, table_elements: I64, timeout
     pg_store(wrapping(plugin + PG_PLUGIN_GUEST), code)
     jet_rt_string_clone_into(wrapping(plugin + PG_PLUGIN_WIRE), wire)
     jet_rt_string_clone_into(wrapping(plugin + PG_PLUGIN_PATH), path)
-    pg_store(wrapping(plugin + PG_PLUGIN_AREA), jet_rt_alloc(PG_AREA_BYTES, I64{8}))
     pg_store(wrapping(plugin + PG_PLUGIN_ARG_CAP), I64{8})
     pg_store(wrapping(plugin + PG_PLUGIN_ARG_DATA), jet_rt_alloc(I64{8} * PG_ARG_BYTES, I64{8}))
     pg_store(wrapping(plugin + PG_PLUGIN_FUEL), fuel_budget)
@@ -1359,7 +3107,7 @@ pg_limits_refusal: fn(fuel: I64, memory_bytes: I64, table_elements: I64, timeout
     pg_store(wrapping(plugin + PG_PLUGIN_PAGES), memory_budget /% PG_PAGE)
     pg_store(wrapping(plugin + PG_PLUGIN_TABLE), if (table_budget > PG_U32) { PG_U32 } else { table_budget })
     refusal: pg_limits_refusal(fuel_budget, memory_budget, table_budget, time_budget)
-    failure: if (refusal != I64{0}) { pg_load_failure(PLUGIN_ERROR_GUEST, pg_path_detail(rt_static_text("couldn't load plugin `"), path, refusal)) } else { pg_load(plugin, path, wire) }
+    failure: if (refusal != I64{0}) { pg_load_failure(PLUGIN_ERROR_GUEST, pg_path_detail(rt_static_text("couldn't load plugin `"), path, refusal)) } else { pg_load(plugin, path, wire, contract) }
     pg_store(wrapping(plugin + PG_PLUGIN_FAILURE), failure)
     plugin
 }
@@ -1367,6 +3115,52 @@ pg_limits_refusal: fn(fuel: I64, memory_bytes: I64, table_elements: I64, timeout
 #Export(c) jet_rt_handle_clone_jet_plugin: fn(plugin: I64) -> I64 {
     pg_store(wrapping(plugin + PG_PLUGIN_RC), pg_word(wrapping(plugin + PG_PLUGIN_RC)) + I64{1})
     plugin
+}
+
+pg_release_instance: fn(plugin: I64) {
+    if (plugin == I64{0}) {
+        return
+    }
+    if (pg_word(wrapping(plugin + PG_PLUGIN_CLOSED)) != I64{0}) {
+        return
+    }
+    pg_store(wrapping(plugin + PG_PLUGIN_CLOSED), I64{1})
+    // Closing an alias during a host import invalidates it immediately.
+    // The outer invocation still owns the store through lift/post-return.
+    if (pg_word(wrapping(plugin + PG_PLUGIN_ACTIVE)) != I64{0}) { return }
+    pg_clear_args(plugin)
+    pg_release_store(plugin)
+}
+
+pg_release_store: fn(plugin: I64) {
+    instance: pg_word(wrapping(plugin + PG_PLUGIN_INST))
+    pg_store(wrapping(plugin + PG_PLUGIN_INST), I64{0})
+    if (instance != I64{0}) {
+        host: pg_host(instance)
+        desc: pg_word(wrapping(host + PG_HOST_DESC))
+        memories: pg_desc(desc, I64{11})
+        ^at: I64{0}
+        loop at < memories {
+            pg_munmap(pg_word(pg_memory(instance, at)), PG_MEMORY_RESERVATION)
+            at += I64{1}
+        }
+        tables: pg_desc(desc, I64{13})
+        at = I64{0}
+        loop at < tables {
+            pg_munmap(pg_word(pg_table(instance, at)), pg_table_reserve(plugin))
+            at += I64{1}
+        }
+        stack: pg_word(wrapping(host + PG_HOST_STACK))
+        if (stack != I64{0}) { alloc_unmap(stack, PG_STACK_GUARD + PG_STACK_BYTES) }
+        pg_munmap(instance, pg_word(wrapping(host + PG_HOST_GUEST_BYTES)) + pg_word(wrapping(host + PG_HOST_ROWS_BYTES)))
+        jet_rt_free(pg_word(wrapping(host + PG_HOST_FRAMES)), PG_MAX_FRAMES * I64{16}, I64{8})
+        jet_rt_string_drop(pg_word(wrapping(host + PG_HOST_MESSAGE)))
+        jet_rt_free(host, PG_HOST_BYTES, I64{8})
+    }
+}
+
+#Export(c) jet_plugin_close: fn(plugin: I64) {
+    pg_release_instance(plugin)
 }
 
 #Export(c) jet_rt_handle_drop_jet_plugin: fn(plugin: I64) {
@@ -1378,40 +3172,21 @@ pg_limits_refusal: fn(fuel: I64, memory_bytes: I64, table_elements: I64, timeout
     if (count > I64{0}) {
         return
     }
-    pg_clear_args(plugin)
+    pg_release_instance(plugin)
     jet_rt_free(pg_word(wrapping(plugin + PG_PLUGIN_ARG_DATA)), pg_word(wrapping(plugin + PG_PLUGIN_ARG_CAP)) * PG_ARG_BYTES, I64{8})
-    jet_rt_free(pg_word(wrapping(plugin + PG_PLUGIN_AREA)), PG_AREA_BYTES, I64{8})
     jet_rt_string_drop(wrapping(plugin + PG_PLUGIN_WIRE))
     jet_rt_string_drop(wrapping(plugin + PG_PLUGIN_PATH))
     jet_rt_handle_drop_plugin_error(pg_word(wrapping(plugin + PG_PLUGIN_FAILURE)))
-    instance: pg_word(wrapping(plugin + PG_PLUGIN_INST))
-    if (instance != I64{0}) {
-        desc: pg_word(wrapping(instance + PG_INST_DESC))
-        memories: pg_desc(desc, I64{11})
-        ^at: I64{0}
-        loop at < memories {
-            pg_munmap(pg_word(pg_memory(instance, at)), pg_memory_reserve(plugin))
-            at += I64{1}
-        }
-        tables: pg_desc(desc, I64{13})
-        at = I64{0}
-        loop at < tables {
-            pg_munmap(pg_word(pg_table(instance, at)), pg_table_reserve(plugin))
-            at += I64{1}
-        }
-        jet_rt_free(pg_word(wrapping(instance + PG_INST_MEMORIES)), memories * I64{24} + I64{8}, I64{8})
-        jet_rt_free(pg_word(wrapping(instance + PG_INST_TABLES)), tables * I64{24} + I64{8}, I64{8})
-        jet_rt_free(pg_word(wrapping(instance + PG_INST_GLOBALS)), pg_desc(desc, I64{15}) * I64{8} + I64{8}, I64{8})
-        jet_rt_free(pg_word(wrapping(instance + PG_INST_DATA_DROPPED)), pg_desc(desc, I64{17}) + I64{8}, I64{8})
-        jet_rt_free(pg_word(wrapping(instance + PG_INST_ELEM_DROPPED)), pg_desc(desc, I64{19}) + I64{8}, I64{8})
-        jet_rt_free(pg_word(wrapping(instance + PG_INST_FRAMES)), PG_MAX_FRAMES * I64{16}, I64{8})
-        jet_rt_string_drop(pg_word(wrapping(instance + PG_INST_MESSAGE)))
-        jet_rt_free(instance, PG_INST_BYTES, I64{8})
-    }
     jet_rt_free(plugin, PG_PLUGIN_BYTES, I64{8})
 }
 
 // ---- argument staging --------------------------------------------------------------
+
+// The argument buffer belongs to the outer invocation until post-return.
+// A rejected call must neither stage arguments nor clear that buffer.
+pg_can_stage: fn(plugin: I64) -> Bool {
+    plugin != I64{0} && pg_word(wrapping(plugin + PG_PLUGIN_CLOSED)) == I64{0} && pg_word(wrapping(plugin + PG_PLUGIN_ACTIVE)) == I64{0}
+}
 
 // Appends an argument of `kind` and returns its entry, the value unset.
 pg_arg_reserve: fn(plugin: I64, kind: I64) -> I64 {
@@ -1433,6 +3208,7 @@ pg_arg_reserve: fn(plugin: I64, kind: I64) -> I64 {
 }
 
 pg_push_arg: fn(plugin: I64, kind: I64, value: I64) {
+    if !pg_can_stage(plugin) { return }
     pg_store(wrapping(pg_arg_reserve(plugin, kind) + I64{8}), value)
 }
 
@@ -1461,6 +3237,7 @@ pg_clear_args: fn(plugin: I64) {
 }
 
 #Export(c) jet_plugin_arg_text: fn(plugin: I64, value: I64) {
+    if !pg_can_stage(plugin) { return }
     jet_rt_string_clone_into(wrapping(pg_arg_reserve(plugin, I64{3}) + I64{8}), value)
 }
 
@@ -1537,8 +3314,9 @@ pg_find_export: fn(desc: I64, name: I64) -> I64 {
 
 // The PluginError for the trap recorded in `instance`.
 pg_trap_failure: fn(instance: I64, kind: I64, name: I64, call: Bool) -> I64 {
-    ^message: pg_word(wrapping(instance + PG_INST_MESSAGE))
-    pg_store(wrapping(instance + PG_INST_MESSAGE), I64{0})
+    host: pg_host(instance)
+    ^message: pg_word(wrapping(host + PG_HOST_MESSAGE))
+    pg_store(wrapping(host + PG_HOST_MESSAGE), I64{0})
     if (message == I64{0}) {
         message = rt_static_text("host/runtime failed while executing the guest")
     }
@@ -1549,12 +3327,12 @@ pg_trap_failure: fn(instance: I64, kind: I64, name: I64, call: Bool) -> I64 {
     jet_rt_string_builder_push(detail, message)
     jet_rt_string_drop(message)
     keep_value: kind == PG_TRAP_GUEST || kind == PG_TRAP_FUEL || kind == PG_TRAP_TIME || kind == PG_TRAP_WIRE || kind == PG_TRAP_MEMORY || kind == PG_TRAP_TABLE
-    count: if keep_value { pg_word(wrapping(instance + PG_INST_FRAME_COUNT)) } else { I64{0} }
+    count: if keep_value { pg_word(wrapping(host + PG_HOST_FRAME_COUNT)) } else { I64{0} }
     frames: jet_rt_record_seq_list_rec_plugin_frame_new(count)
-    desc: pg_word(wrapping(instance + PG_INST_DESC))
+    desc: pg_word(wrapping(host + PG_HOST_DESC))
     ^at: I64{0}
     loop at < count {
-        slot: wrapping(pg_word(wrapping(instance + PG_INST_FRAMES)) + at * I64{16})
+        slot: wrapping(pg_word(wrapping(host + PG_HOST_FRAMES)) + at * I64{16})
         record: wrapping(wrapping(desc + pg_desc(desc, I64{22})) + pg_word(slot) * I64{40})
         function: rt_text_cell(pg_text(wrapping(desc + pg_word(record)), pg_word(wrapping(record + I64{8}))))
         component: rt_text_cell(if (pg_word(wrapping(record + I64{24})) != I64{0}) { pg_text(wrapping(desc + pg_word(wrapping(record + I64{16}))), pg_word(wrapping(record + I64{24}))) } else { pg_desc_text(desc, I64{3}) })
@@ -1588,22 +3366,31 @@ pg_count_detail: fn(want: I64, got: I64) -> I64 {
 // `error`, or 1 with the lifted result word in `error` (Text owned, Float
 // bits, int raw, a tuple's buffer of field words from pg_lift_fields).
 pg_invoke: fn(plugin: I64, name: I64, want: I64, error: I64) -> I64 {
+    if (plugin == I64{0} || pg_word(wrapping(plugin + PG_PLUGIN_CLOSED)) != I64{0}) {
+        pg_store(error, pg_call_failure(name, PLUGIN_ERROR_DEFECT, rt_static_text("plugin handle is closed")))
+        return I64{0}
+    }
+    if (pg_word(wrapping(plugin + PG_PLUGIN_ACTIVE)) != I64{0}) {
+        pg_store(error, pg_call_failure(name, PLUGIN_ERROR_DEFECT, rt_static_text("plugin re-entry is not supported during an active call")))
+        return I64{0}
+    }
     failure: pg_word(wrapping(plugin + PG_PLUGIN_FAILURE))
     if (failure != I64{0}) {
         pg_clear_args(plugin)
         pg_store(error, jet_rt_handle_clone_plugin_error(failure))
         return I64{0}
     }
+    pg_store(wrapping(plugin + PG_PLUGIN_ACTIVE), I64{1})
     status: pg_invoke_loaded(plugin, name, want, error)
     pg_clear_args(plugin)
+    pg_store(wrapping(plugin + PG_PLUGIN_ACTIVE), I64{0})
+    if (pg_word(wrapping(plugin + PG_PLUGIN_CLOSED)) != I64{0}) {
+        pg_release_store(plugin)
+    }
     status
 }
 
 pg_invoke_loaded: fn(plugin: I64, name: I64, want: I64, error: I64) -> I64 {
-    if (pg_word(wrapping(plugin + PG_PLUGIN_ACTIVE)) != I64{0}) {
-        pg_store(error, pg_call_failure(name, PLUGIN_ERROR_DEFECT, rt_static_text("plugin re-entry is not supported during an active call")))
-        return I64{0}
-    }
     desc: pg_word(wrapping(plugin + PG_PLUGIN_DESC))
     instance: pg_word(wrapping(plugin + PG_PLUGIN_INST))
     record: pg_find_export(desc, name)
@@ -1660,7 +3447,6 @@ pg_invoke_loaded: fn(plugin: I64, name: I64, want: I64, error: I64) -> I64 {
         pg_store(error, pg_call_failure(name, PLUGIN_ERROR_GUEST, rt_static_text("the export's signature is outside the supported Component Model subset")))
         return I64{0}
     }
-    pg_store(wrapping(plugin + PG_PLUGIN_ACTIVE), I64{1})
     pg_reset(instance)
     area: pg_word(wrapping(plugin + PG_PLUGIN_AREA))
     // Lower the strings first: realloc runs guest code over the same area.
@@ -1699,7 +3485,6 @@ pg_invoke_loaded: fn(plugin: I64, name: I64, want: I64, error: I64) -> I64 {
         if (result_code == PG_VALUE_STRING) {
             length: pg_text_result_length(instance, pg_word(wrapping(record + I64{64})), raw & PG_U32)
             if (length > PG_MAX_WIRE) {
-                pg_store(wrapping(plugin + PG_PLUGIN_ACTIVE), I64{0})
                 detail: jet_rt_string_builder_new()
                 jet_rt_string_builder_push(detail, rt_static_text("the string result"))
                 pg_store(error, pg_wire_failure(name, detail, length))
@@ -1712,7 +3497,6 @@ pg_invoke_loaded: fn(plugin: I64, name: I64, want: I64, error: I64) -> I64 {
             jet_rt_string_builder_push(detail, rt_static_text("returned an unsupported Component Model value ("))
             jet_rt_string_builder_push(detail, pg_type_name(result_code))
             rt_text_push_word(detail, I64{41}, I64{1})
-            pg_store(wrapping(plugin + PG_PLUGIN_ACTIVE), I64{0})
             pg_store(error, pg_call_failure(name, PLUGIN_ERROR_GUEST, detail))
             return I64{0}
         }
@@ -1730,14 +3514,12 @@ pg_invoke_loaded: fn(plugin: I64, name: I64, want: I64, error: I64) -> I64 {
             return pg_call_trapped(plugin, name, error)
         }
     }
-    pg_store(wrapping(plugin + PG_PLUGIN_ACTIVE), I64{0})
     pg_store(error, value)
     I64{1}
 }
 
 pg_call_trapped: fn(plugin: I64, name: I64, error: I64) -> I64 {
     instance: pg_word(wrapping(plugin + PG_PLUGIN_INST))
-    pg_store(wrapping(plugin + PG_PLUGIN_ACTIVE), I64{0})
     pg_store(error, pg_trap_failure(instance, pg_word(wrapping(instance + PG_INST_TRAP)), name, true))
     I64{0}
 }
@@ -2013,8 +3795,14 @@ pg_field_word: fn(code: I64, raw: I64) -> I64 {
 // A lowered host import: `area` holds the flat core arguments. Returns the
 // flat result word; a refusal sets the instance trap (the caller tests it).
 #Export(c) jet_plugin_host_import: fn(instance: I64, index: I64, area: I64, count: I64) -> I64 {
-    plugin: pg_word(wrapping(instance + PG_INST_PLUGIN))
-    desc: pg_word(wrapping(instance + PG_INST_DESC))
+    host: pg_host(instance)
+    plugin: pg_word(wrapping(host + PG_HOST_PLUGIN))
+    desc: pg_word(wrapping(host + PG_HOST_DESC))
+    imports: pg_desc(desc, I64{9})
+    if (index < I64{0} || index >= imports) {
+        pg_set_trap(instance, PG_TRAP_DEFECT, rt_static_text("plugin host import index out of bounds"))
+        return I64{0}
+    }
     record: wrapping(wrapping(desc + pg_desc(desc, I64{10})) + index * I64{64})
     name: pg_text(wrapping(desc + pg_word(record)), pg_word(wrapping(record + I64{8})))
     right: pg_leaf_right(name)
@@ -2042,7 +3830,7 @@ pg_host_import: fn(plugin: I64, instance: I64, record: I64, name: I64, right: I6
     if !pg_is(right, rt_static_text("FS.Read")) {
         return pg_import_refusal(instance, PG_TRAP_DEFECT, name, rt_static_text("` has no runtime adapter for `"), right, rt_static_text("`"))
     }
-    desc: pg_word(wrapping(instance + PG_INST_DESC))
+    desc: pg_word(wrapping(pg_host(instance) + PG_HOST_DESC))
     params: pg_word(wrapping(record + I64{16}))
     types: wrapping(desc + pg_word(wrapping(record + I64{24})))
     memory_index: pg_word(wrapping(record + I64{40}))
@@ -2065,7 +3853,7 @@ pg_host_import: fn(plugin: I64, instance: I64, record: I64, name: I64, right: I6
     // The read is bounded by the call: at most the wire budget, and nothing
     // after the call's deadline.
     error: jet_rt_alloc(I64{24}, I64{8})
-    bytes: pg_scoped_read(path, wire, rt_static_text("FS.Read"), error, PG_MAX_WIRE, pg_word(wrapping(instance + PG_INST_DEADLINE)))
+    bytes: pg_scoped_read(path, wire, rt_static_text("FS.Read"), error, PG_MAX_WIRE, pg_word(wrapping(pg_host(instance) + PG_HOST_DEADLINE)))
     if (bytes == I64{0}) {
         detail: pg_word(error)
         kind: pg_word(wrapping(error + I64{8}))

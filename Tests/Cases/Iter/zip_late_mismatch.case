@@ -1,0 +1,60 @@
+fixture: ZipLateMismatch.fixture
+env: NO_COLOR=1
+step o0: jet run -O0 main.jet
+exit: 70
+stdout: = "1,3,5\n"
+stderr: ~i "stop: jet.ziplengthmismatch:" # Pin the stop code independently of the excerpt.
+stderr: ~i "inputs have different lengths under `strict` policy" # Identify the policy that refused the row.
+stderr: ~i "loop row in zip(left: [1, 2], right: [3, 4], tail: [5])" # Show the original named inputs.
+stderr: ~ "--> main.jet:2:17 in run\n" # Blame the call rather than the pull.
+stderr: ~ "Why: Strict `zip` requires every input to end on the same row." # Check the equal-length rule separately.
+stderr: ~ "Fix: Use `zip_short` to intentionally truncate or `zip_pad` to intentionally pad; neither changes strictness automatically." # Require both alternatives.
+stderr: ~ "More: jet-lang.dev/e/Jet.ZipLengthMismatch" # Check the diagnostic link.
+stderr: !~ "Jet.Panic" # A mismatch must not also report a panic.
+step o1: jet run -O1 main.jet
+exit: 70
+stdout: == o0
+stderr: == o0
+step o2: jet run -O2 main.jet
+exit: 70
+stdout: == o0
+stderr: == o0
+step method_o0: jet run -O0 method.jet
+exit: 70
+stdout: = "1,3\n"
+stderr: ~ "Stop: Jet.ZipLengthMismatch: Zip inputs have different lengths under `strict` policy" # Method syntax must give the same refusal.
+stderr: ~ "--> method.jet:2:21 in run\n" # Locate the method name despite the comment.
+stderr: ~ "loop row in [1].zip /* strict */ ([3, 4].lazy())" # Preserve the commented call in the excerpt.
+stderr: ~ "More: jet-lang.dev/e/Jet.ZipLengthMismatch" # Check the method diagnostic link.
+stderr: !~ "Jet.Panic" # Method syntax must not fall back to panic.
+step method_o1: jet run -O1 method.jet
+exit: 70
+stdout: == method_o0
+stderr: == method_o0
+step method_o2: jet run -O2 method.jet
+exit: 70
+stdout: == method_o0
+stderr: == method_o0
+
+# Exhaust the cursor after its creator returns. The multibyte comment
+# distinguishes the checked byte offset from the report's character column.
+write: delayed.jet = "pairs: fn() -> Iter<{a: Int, b: Int}> {\n    /* é */ zip([1], [2, 3])\n}\n\nrun: fn() {\n    loop row in pairs() { print(row.a + row.b) }\n}\n"
+step delayed_o0: jet run -O0 delayed.jet
+exit: 70
+stdout: = "3\n"
+stderr: ~ "Stop: Jet.ZipLengthMismatch: Zip inputs have different lengths under `strict` policy" # A delayed pull preserves the stop.
+stderr: ~ "--> delayed.jet:2:13 in pairs\n" # Report the creator after it returns.
+stderr: ~ "    /* é */ zip([1], [2, 3])\n    |             ^^^\n" # Align carets by character, not byte.
+step delayed_o1: jet run -O1 delayed.jet
+exit: 70
+stdout: == delayed_o0
+stderr: == delayed_o0
+step delayed_o2: jet run -O2 delayed.jet
+exit: 70
+stdout: == delayed_o0
+stderr: == delayed_o0
+
+write: mismatch.jet = "count: fn() -> Int { zip([1, 2], [3]).to_list().len() }\nCOUNT: #run count()\nrun: fn() { print(COUNT) }\n"
+step: jet run mismatch.jet
+exit: 1
+stderr: ~ "Error: Jet.ArithmeticOrBoundsFailure: `Zip inputs have different lengths under `strict``" # Pin the compile-time cause, not the evaluation trace.

@@ -1,0 +1,59 @@
+use {
+    files: core.files
+    process: core.process
+}
+
+run: fn() {
+    args: process.args()
+    if args.len() > 0 && args[args.len() - 1] == "live" {
+        live()
+        return
+    }
+    grants: Authority.from_rights(["Exec", "FS.Read(\"/proj/src\")", "FS(\"/proj/out\")"])
+    base: process.sandbox(grants)
+    mapped: base.copy().remap("/proj/src", as: "/work/src").remap("/proj/src/lib", as: "/lib")
+    print(base.guest_path("/proj/src/a.c") !! panic("{err}"))
+    print(mapped.guest_path("/proj/src/a.c") !! panic("{err}"))
+    print(mapped.guest_path("/proj/src/lib/a.c") !! panic("{err}"))
+    print(mapped.guest_path("/proj/out/a.o") !! panic("{err}"))
+    loop bad in [String]{"/proj/src2", "/proj/src/../private", "/etc"} {
+        invalid: base.copy().remap(bad, as: "/work")
+        if invalid.guest_path("/proj/src/a.c") == .Err(.PermissionDenied(_)) {} else { panic("translated an invalid projection") }
+        spec: process.cmd(["sh", "-c", "echo started"]).under(invalid)
+        if spec.plan() == .Err(.PermissionDenied(_)) {} else { panic("planned an invalid projection") }
+        if spec.spawn() == .Err(.PermissionDenied(_)) {} else { panic("spawned an invalid projection") }
+    }
+    status: process.sandbox_status()
+    refused: !status.available && status.reason != ""
+    print("refused: {refused}")
+}
+
+live: fn() {
+    status: process.sandbox_status()
+    if !status.available { panic(status.reason) }
+    print(status.backend)
+    cwd: files.cwd() !! panic("{err}")
+    source: "{cwd}/source"
+    output: "{cwd}/out"
+    files.create_dir_all(source) !! panic("{err}")
+    files.create_dir_all(output) !! panic("{err}")
+    files.write("{source}/input", "from-source\n") !! panic("{err}")
+    grants: Authority.from_rights(["Exec", "FS.Read(\"{source}\")", "FS(\"{output}\")"])
+    base: process.sandbox(grants)
+    mapped: base.copy().remap(source, as: "/work/source").remap(output, as: "/work/out")
+    ^commands: [ProcessSpec]{}
+    loop policy in [process.ProcessSandbox]{base, mapped.copy(), mapped} {
+        input: policy.guest_path("{source}/input") !! panic("{err}")
+        target: policy.guest_path("{output}/result-{commands.len()}") !! panic("{err}")
+        commands.push(process.cmd(["sh", "-c", "read -r line < \"$0\" && ! printf broken > \"$0\" && printf %s \"$line\" > \"$1\"", input, target]).under(policy))
+    }
+    results: process.run_all(commands, 2) !! panic("{err}")
+    loop result in results {
+        receipt: result !! panic("{err}")
+        if !receipt.success { panic(receipt.errors) }
+    }
+    loop i in 0..<commands.len() {
+        print(files.read("{output}/result-{i}") !! panic("{err}"))
+    }
+    print((files.read("{source}/input") !! panic("{err}")).trim())
+}

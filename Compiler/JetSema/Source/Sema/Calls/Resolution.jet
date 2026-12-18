@@ -3,183 +3,54 @@
 // This layer resolves only declarations/candidates supplied by Sema. It does
 // not maintain a second registry: module lookup remains SemaScopeTable's job,
 // while cross-module and Core candidates are supplied by Registration.
-use jet_foundation.[
-    ASTTables,
-    AccessConvention,
-    CallArg,
-    Diagnostic,
-    EffectRowEntry,
-    ExprNode,
-    FunctionCallMetadata,
-    FunctionDefaultRef,
-    Interner,
-    InternerDelta,
-    ModuleID,
-    NAME_SELF,
-    NameTable,
-    OwnedMethod,
-    Span,
-    Symbol,
-    SymbolID,
-    SymbolKind,
-    TEffectFacts,
-    TFailureCarrier,
-    TGenericParam,
-    TMethodRef,
-    TYPE_ID_UNIT,
-    TextEdit,
-    Type,
-    TypeID,
-    TypeView,
-    diagnostic_with_edit,
-    interner,
-    module_text,
-    name_empty,
-    owned_trait,
-    symbol_builtin_method,
-    symbol_key_leaf,
-    symbol_table_key,
-    type_is_none,
-    type_name,
-    type_none,
-    type_or,
-    type_syntax,
-    type_view,
-    types_intern_syntax,
-    types_make,
-    types_syntax,
-    types_view,
-]
-
-SemaCallFacts: struct {
-    return_type: TypeID,
-    failure_carrier: TFailureCarrier,
-    effect_bound: [EffectRowEntry]?,
-    type_args: [TypeID],
-    default_refs: [FunctionDefaultRef],
-    // The call goes through a `:` local bound to a lambda written in this
-    // body, whose effect facts these are (SemaScopeBinding.lambda_effects).
-    local_lambda: TEffectFacts?{None},
+use foundation: jet_foundation.common
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    names_mod: jet_foundation.names
+    type_views: jet_foundation.type_views
+    types: jet_foundation.types
 }
 
-SemaCallChecked: struct {
-    value: TExpr,
-    binding: SemaCallBinding,
-    facts: SemaCallFacts,
-    return_view_facts: [SemaCallReturnViewFact],
-}
-
-// Registration resolves these references against the owning declaration and
-// passes the original expression here. A missing row is never replaced with a
-// fabricated unit/default expression. `run` marks a default written
-// `Type{#run value}`, which each call computes while building.
-SemaCallDefaultValue: struct {
-    reference: FunctionDefaultRef,
-    expression: ExprNode,
-    run: Bool,
-}
-
-SemaCallDirectTarget: struct {
-    symbol: Symbol,
-    signature: TypeID,
-    type_args: [TypeID],
-    generic_params: [SemaInferenceTypeParam],
-    generic_substitutions: [SemaInferenceBinding],
-    generic_evidence: [SemaInferenceBoundEvidence],
-}
-
-// Registration supplies one row for every viable method/trait/Core candidate.
-// `signature` includes the receiver at `receiver_offset`; `method` is the
-// canonical checked-tree reference and is never reconstructed from source spelling.
-SemaCallMethodCandidate: struct {
-    method: TMethodRef,
-    signature: TypeID,
-    receiver_type: TypeID,
-    receiver_convention: AccessConvention,
-    receiver_offset: Int,
-    type_args: [TypeID],
-    generic_params: [SemaInferenceTypeParam],
-    generic_substitutions: [SemaInferenceBinding],
-    generic_evidence: [SemaInferenceBoundEvidence],
-    receiver_footprint: [String]?{None},
-}
-
-sema_call_signature_return: fn(type_table: Interner, type_delta: [InternerDelta], signature: TypeID) -> TypeID {
-    if types_view(type_table, type_delta, signature) == {
-        .Fn(_, ret, _, _, _, _) -> type_or(ret, TYPE_ID_UNIT)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
-    }
-}
-
-sema_call_type_is_function: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
-        .Fn(_, _, _, _, _, _) -> true
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-}
-
-sema_call_failure_carrier: fn(type_table: Interner, type_delta: ^[InternerDelta], return_type: TypeID) -> TFailureCarrier {
-    ty: TypeID{id: return_type.id}
-    if type_is_none(ty) { return TFailureCarrier.Result{success: TYPE_ID_UNIT, error: types_make(type_table, ^type_delta, TypeView.Named{name: "Err"})} }
-    if types_view(type_table, type_delta, ty) == {
-        .Never -> TFailureCarrier.Diverges{value: ty}
-        .Named(_) -> TFailureCarrier.Result{success: ty, error: types_make(type_table, ^type_delta, TypeView.Named{name: "Err"})}
-        .Option(value) -> TFailureCarrier.Optional{value: value}
-        .Result(ok, err) -> if types_view(type_table, type_delta, err) == {
-            .Never -> TFailureCarrier.Infallible
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> TFailureCarrier.Result{success: ok, error: err}
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> TFailureCarrier.Result{success: ty, error: types_make(type_table, ^type_delta, TypeView.Named{name: "Err"})}
-    }
-}
-
-sema_call_facts: fn(type_table: Interner, type_delta: ^[InternerDelta], signature: TypeID, type_args: [TypeID], binding: SemaCallBinding) -> SemaCallFacts? {
-    if types_view(type_table, type_delta, signature) == {
-        .Fn(_, ret, effects, _, _, _) -> {
-            return_type: type_or(sema_call_signature_return(type_table, type_delta, signature), TYPE_ID_UNIT)
-            Val(SemaCallFacts{
-                return_type: return_type,
-                failure_carrier: sema_call_failure_carrier(type_table, ^type_delta, ret),
-                effect_bound: effects,
-                type_args: [TypeID]{},
-                default_refs: [FunctionDefaultRef]{},
-            })
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
-    }
-}
-
-sema_call_unknown_function: fn(name: String, span: Span) -> Diagnostic {
-    if name == "reject" { return sema_call_reject_outside_template(span) }
-    sema_error("E0102", span, "nothing named `{name}` exists here", "only functions that have been defined (or built in, like `print` / `panic`) can be called", "define it first (fn {name}() {{ ... }}), or call one that exists")
+call_unknown_function: fn(name: String, span: foundation.Span) -> foundation.Diagnostic {
+    if name == "reject" { return call_reject_outside_template(span) }
+    shared3.error2("E0102", span, "nothing named `{name}` exists here", "only functions that have been defined (or built in, like `print` / `panic`) can be called", "define it first (fn {name}() {{ ... }}), or call one that exists")
 }
 
 // `reject(value)` is a marker template's report call (Registration/Derives.jet
 // `sema_derive_reject`) and ends a marker's `check` rule
 // (sema_call_check_marker_reject); elsewhere it names no function.
-sema_call_reject_outside_template: fn(span: Span) -> Diagnostic {
-    sema_error("E0962", span, "`reject` runs only inside a marker's `expand` template or `check` rule.", "`reject(value)` raises a diagnostic at a marker's use site while the compiler expands the marker, or at a call its `check` rule hears; ordinary code has no use site to report at, so the call has nothing to run.", "Move the check into a marker's `expand: fn(self, target: Target)` or `check: fn(self, call: CompilerCall)` body, or return an error value from this function instead.")
+call_reject_outside_template: fn(span: foundation.Span) -> foundation.Diagnostic {
+    shared3.error2("E0962", span, "`reject` runs only inside a marker's `expand` template or `check` rule.", "`reject(value)` raises a diagnostic at a marker's use site while the compiler expands the marker, or at a call its `check` rule hears; ordinary code has no use site to report at, so the call has nothing to run.", "Move the check into a marker's `expand: fn(self, target: Target)` or `check: fn(self, call: CompilerCall)` body, or return an error value from this function instead.")
 }
 
-// The ambient functions the readable prelude (Compiler/Prelude/Core/prelude.jet)
-// opens; an unknown call may be a misspelling of one. The ambient `input` is
-// a value, not a call.
-SEMA_CALL_PRELUDE_NAMES: [String]{"print", "panic", "assert", "assert_eq", "debug", "keep", "min", "max", "clamp", "eprint", "Clock", "Instant", "Date", "Duration", "Path", "read_file", "write_file", "file_exists", "channel", "embed_file", "embed_bytes", "find", "fetch"}
+// The ambient functions and types the readable prelude
+// (Compiler/Prelude/Core/prelude.jet) opens; an unknown call may be a
+// misspelling of one. The ambient `input` is a value, not a call.
+call_prelude_names: fn(source: String) -> [String] {
+    ^names: [String]{"print", "panic", "assert", "assert_eq", "debug", "channel", "embed_file", "embed_bytes", "find", "fetch"}
+    loop line in source.split("\n").to_list() {
+        if line == "" || line.starts_with(" ") || line.starts_with("\t") || line.starts_with("//") { skip }
+        row: line.split_once(": ") ?? skip
+        if row.before == "" || row.before.contains(" ") || row.after.starts_with("trait ") { skip }
+        if !names.contains(row.before) { names.push(row.before.copy()) }
+    }
+    names
+}
 
 // E0102 for an unknown direct call, suggesting the one nearest visible
 // function or prelude name within two edits and offering the rename as an edit.
-sema_call_unknown_function_in: fn(name: String, span: Span, scopes: SemaScopeTable, no_prelude: Bool) -> Diagnostic {
-    if name == "reject" { return sema_call_reject_outside_template(span) }
+call_unknown_function_in: fn(name: String, span: foundation.Span, scopes: shared3.ScopeTable, no_prelude: Bool) -> foundation.Diagnostic {
+    if name == "reject" { return call_reject_outside_template(span) }
     ^best: ""
     ^best_distance: 3
     ^ambiguous: false
     ^frame: scopes.current
     loop frame >= 0 {
         loop binding in scopes.bindings {
-            if binding.frame != frame || binding.symbol.kind != SymbolKind.Function { skip }
+            if binding.frame != frame || binding.symbol.kind != types.SymbolKind.Function { skip }
             candidate: binding.symbol.name
             if candidate.starts_with("__") || candidate.starts_with("@") { skip }
-            distance: sema_taint_edit_distance(name, candidate)
+            distance: shared3.edit_distance2(name, candidate)
             if distance == 0 || distance > 2 { skip }
             if {
                 distance < best_distance -> {
@@ -193,8 +64,8 @@ sema_call_unknown_function_in: fn(name: String, span: Span, scopes: SemaScopeTab
         frame = scopes.frames[frame].parent
     }
     if !no_prelude {
-        loop prelude in SEMA_CALL_PRELUDE_NAMES {
-            distance: sema_taint_edit_distance(name, prelude)
+        loop prelude in shared3.CALL_PRELUDE_NAMES {
+            distance: shared3.edit_distance2(name, prelude)
             if distance == 0 || distance > 2 { skip }
             if {
                 distance < best_distance -> {
@@ -206,37 +77,33 @@ sema_call_unknown_function_in: fn(name: String, span: Span, scopes: SemaScopeTab
             }
         }
     }
-    if best == "" || ambiguous { return sema_call_unknown_function(name, span) }
-    diagnostic: sema_error("E0102", span, "nothing named `{name}` exists here", "only functions that have been defined (or built in, like `print` / `panic`) can be called", "did you mean `{best}`?")
-    diagnostic_with_edit(diagnostic, TextEdit{span: span, new_text: best})
+    if best == "" || ambiguous { return call_unknown_function(name, span) }
+    diagnostic: shared3.error2("E0102", span, "nothing named `{name}` exists here", "only functions that have been defined (or built in, like `print` / `panic`) can be called", "did you mean `{best}`?")
+    diagnostic_mod.with_edit(diagnostic, foundation.TextEdit{span: span, new_text: best})
 }
 
 // E0311 for `name(value, …)` when `name` is only a method of a type this module
 // declares (`owners`, each quoted): a method has one spelling, `value.name(…)`.
-sema_call_method_called_as_function: fn(name: String, owners: [String], span: Span) -> Diagnostic {
-    sema_error("E0311", span, "`{name}` is a method of {owners.join(" and ")}, not a function", "a method is called on its value, which goes before the dot; only a free function whose first parameter is `#Root` takes both spellings", "call it on the value: `value.{name}(…)`")
-}
-
-sema_call_not_callable: fn(type_table: Interner, type_delta: [InternerDelta], name: String, ty: TypeID, span: Span) -> Diagnostic {
-    sema_error("E0803", span, "`{name}` is {sema_type_show(type_table, type_delta, ty)}, not a function", "a direct call target must have a function type", "call a function or use a function value with a callable type")
+call_method_called_as_function: fn(name: String, owners: [String], span: foundation.Span) -> foundation.Diagnostic {
+    shared3.error2("E0311", span, "`{name}` is a method of {owners.join(" and ")}, not a function", "a method is called on its value, which goes before the dot; only a free function whose first parameter is `#Root` takes both spellings", "call it on the value: `value.{name}(…)`")
 }
 
 // Parentheses call functions and lambdas only. A value binding
 // of another type names its type and the instance methods its own
 // declaration body writes; methods a derive generates are not written there.
-sema_call_not_callable_value: fn(type_delta: [InternerDelta], name: String, ty: TypeID, program: SemaProgramTables, span: Span) -> Diagnostic {
-    shown: type_name(types_syntax(program.registration_graph.interner, type_delta, ty))
-    nominal: if types_view(program.registration_graph.interner, type_delta, ty) == {
+call_not_callable_value: fn(type_delta: [foundation.InternerDelta], name: String, ty: foundation.TypeID, program: shared3.ProgramTables, span: foundation.Span) -> foundation.Diagnostic {
+    shown: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, ty))
+    nominal: if foundation.types_view(program.registration_graph.interner, type_delta, ty) == {
         .Named(_) | .Never -> true
         .Apply(_, _) -> true
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
-    described: if nominal { shown.copy() } else { sema_type_show(program.registration_graph.interner, type_delta, ty) }
+    described: if nominal { shown.copy() } else { shared3.type_show(program.registration_graph.interner, type_delta, ty) }
     ^methods: [String]{}
     graph: program.registration_graph
     if nominal {
-        base_name: sema_expr_type_base_name(program.registration_graph.interner, type_delta, ty) ?? ""
-        loop nominal_row in sema_registration_nominal_rows_named(graph, sema_expr_operator_row_name(base_name)) {
+        base_name: shared3.expr_type_base_name(program.registration_graph.interner, type_delta, ty) ?? ""
+        loop nominal_row in shared3.registration_nominal_rows_named(graph, shared3.expr_operator_row_name(base_name)) {
             loop function in graph.modules[nominal_row.module_index].nominals[nominal_row.row].methods {
                 receiver: function.parameters.len() > 0 && function.parameters[0].name == "self"
                 if receiver && !function.declaration.compiler_generated && !methods.contains(function.symbol.name) {
@@ -247,55 +114,47 @@ sema_call_not_callable_value: fn(type_delta: [InternerDelta], name: String, ty: 
     }
     methods.sort()
     if methods.len() == 0 {
-        return sema_error("E0803", span, "`{name}` is {described}, not a function", "parentheses call functions and lambdas only", "remove the parentheses after `{name}`, or bind a function or lambda to call")
+        return shared3.error2("E0803", span, "`{name}` is {described}, not a function", "parentheses call functions and lambdas only", "remove the parentheses after `{name}`, or bind a function or lambda to call")
     }
-    sema_error("E0803", span, "`{name}` is {described}, not a function", "parentheses call functions and lambdas only; `{shown}` has the methods {methods.join(", ")}", "call one of its methods, such as `{name}.{methods[0]}(…)`, or write a method that returns a lambda")
-}
-
-sema_call_generic_count_diagnostic: fn(name: String, expected: Int, actual: Int, span: Span) -> Diagnostic {
-    sema_error("E0119", span, "`{name}` expects {expected} type argument{if expected == 1 { "" } else { "s" }}, got {actual}", "generic parameters and call-site type arguments have to line up", "provide exactly the declared type arguments")
+    shared3.error2("E0803", span, "`{name}` is {described}, not a function", "parentheses call functions and lambdas only; `{shown}` has the methods {methods.join(", ")}", "call one of its methods, such as `{name}.{methods[0]}(…)`, or write a method that returns a lambda")
 }
 
 // (explicit call-site type arguments of a direct call).
-sema_call_direct_type_arg_count_diagnostic: fn(name: String, expected: Int, actual: Int, span: Span) -> Diagnostic {
+call_direct_type_arg_count_diagnostic: fn(name: String, expected: Int, actual: Int, span: foundation.Span) -> foundation.Diagnostic {
     plural: if expected == 1 { "" } else { "s" }
-    sema_error("E0119", span, "`{name}` expects {expected} type argument{plural}, got {actual}", "a generic call must provide one type for every declared type parameter", "write {name} with {expected} type argument{plural}")
-}
-
-sema_call_not_generic_diagnostic: fn(name: String, span: Span) -> Diagnostic {
-    sema_error("E0119", span, "`{name}` is not generic", "only functions declared with type parameters accept call-site type arguments", "call {name} without type arguments")
+    shared3.error2("E0119", span, "`{name}` expects {expected} type argument{plural}, got {actual}", "a generic call must provide one type for every declared type parameter", "write {name} with {expected} type argument{plural}")
 }
 
 // An explicit `Never` type argument may fill
 // only a failure-domain type parameter, one the signature names as a `!`
 // domain (`fn(T) -> U E!`); in any other parameter it puts `Never` in a value
 // position (E2422 at the callee name).
-sema_call_type_names_failure_domain: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, name: String) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
+call_type_names_failure_domain: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, name: String) -> Bool {
+    if foundation.types_view(type_table, type_delta, ty) == {
         .Result(ok, err) -> {
-            if types_view(type_table, type_delta, err) == .Named(domain) {
+            if foundation.types_view(type_table, type_delta, err) == .Named(domain) {
                 if domain == name { return true }
             }
-            sema_call_type_names_failure_domain(type_table, type_delta, ok, name) || sema_call_type_names_failure_domain(type_table, type_delta, err, name)
+            call_type_names_failure_domain(type_table, type_delta, ok, name) || call_type_names_failure_domain(type_table, type_delta, err, name)
         }
-        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> sema_call_type_names_failure_domain(type_table, type_delta, inner, name)
-        .Map(key, _, value) -> sema_call_type_names_failure_domain(type_table, type_delta, key, name) || sema_call_type_names_failure_domain(type_table, type_delta, value, name)
+        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> call_type_names_failure_domain(type_table, type_delta, inner, name)
+        .Map(key, _, value) -> call_type_names_failure_domain(type_table, type_delta, key, name) || call_type_names_failure_domain(type_table, type_delta, value, name)
         .Fn(params, ret, _, _, _, _) -> {
             loop param in params {
-                if sema_call_type_names_failure_domain(type_table, type_delta, param, name) { return true }
+                if call_type_names_failure_domain(type_table, type_delta, param, name) { return true }
             }
-            if !type_is_none(ret) { return sema_call_type_names_failure_domain(type_table, type_delta, ret, name) }
+            if !foundation.type_is_none(ret) { return call_type_names_failure_domain(type_table, type_delta, ret, name) }
             false
         }
         .Apply(_, args) | .Union(args) -> {
             loop arg in args {
-                if sema_call_type_names_failure_domain(type_table, type_delta, arg, name) { return true }
+                if call_type_names_failure_domain(type_table, type_delta, arg, name) { return true }
             }
             false
         }
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_call_type_names_failure_domain(type_table, type_delta, field.ty, name) { return true }
+                if call_type_names_failure_domain(type_table, type_delta, field.ty, name) { return true }
             }
             false
         }
@@ -303,108 +162,30 @@ sema_call_type_names_failure_domain: fn(type_table: Interner, type_delta: [Inter
     }
 }
 
-sema_call_never_type_args_valid: fn(type_table: Interner, type_delta: [InternerDelta], signature: TypeID, generic_params: [SemaInferenceTypeParam], type_args: [TypeID], span: Span, diagnostics: ^[Diagnostic]) -> Bool {
+call_never_type_args_valid: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], signature: foundation.TypeID, generic_params: [shared3.InferenceTypeParam], type_args: [foundation.TypeID], span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> Bool {
     loop index in 0..<type_args.len() {
-        if types_view(type_table, type_delta, type_args[index]) == .Never && !sema_call_type_names_failure_domain(type_table, type_delta, signature, generic_params[index].name) {
-            diagnostics.push(sema_never_as_value(span))
+        if foundation.types_view(type_table, type_delta, type_args[index]) == .Never && !call_type_names_failure_domain(type_table, type_delta, signature, generic_params[index].name) {
+            diagnostics.push(shared3.never_as_value(span))
             return false
         }
     }
     true
 }
 
-// A call resolves a lexical value binding before a same-named file function,
-// so the nearest binding of `name` decides. A value binding that is not a
-// function is E0803 even when a declared function of the same name is visible
-// further out.
-sema_call_resolve_direct: fn(type_delta: ^[InternerDelta], name: String, type_args: [TypeID], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span) -> SemaCallDirectTarget? {
-    nearest: sema_scope_resolve_index(check.scopes, name) ?? {
-        owners: sema_call_method_owners(program, environment, check, name)
-        if owners.len() > 0 {
-            check.diagnostics.push(sema_call_method_called_as_function(name, owners, span))
-            return None
-        }
-        check.diagnostics.push(sema_call_unknown_function_in(name, span, check.scopes, sema_module_no_prelude(environment, program)))
-        return None
-    }
-    symbol: sema_scope_binding_symbol(environment, check.scopes, nearest)
-    if symbol.kind != SymbolKind.Function {
-        ty: symbol.ty ?? {
-            // A binding whose type was already lost to a reported error is
-            // poisoned: calling it adds no second report.
-            if check.diagnostics.len() == 0 {
-                check.diagnostics.push(sema_call_not_callable(program.registration_graph.interner, type_delta, name, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Unknown"}), span))
-            }
-            return None
-        }
-        // A distinct type is not a conversion function: its destination-owned
-        // conversion names the base, `UserID.from_int(value)`.
-        if symbol.kind == SymbolKind.Type && sema_scope_declaration_distinct(program, environment, check, symbol.id) == .Val(definition) {
-            check.diagnostics.push(sema_error("E0753", span, "`{name}(value)` is not a distinct conversion", "explicit conversions are owned by the destination type and name their source", "write `{name}.{sema_call_distinct_base_method(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, definition.base))}(value)`"))
-            return None
-        }
-        check.diagnostics.push(sema_call_not_callable_value(type_delta, name, types_intern_syntax(program.registration_graph.interner, ^type_delta, ty), program, span))
-        return None
-    }
-    signature: symbol.ty ?? {
-        check.diagnostics.push(sema_call_not_callable(program.registration_graph.interner, type_delta, name, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Unknown"}), span))
-        return None
-    }
-    if !sema_call_type_is_function(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, signature)) {
-        check.diagnostics.push(sema_call_not_callable(program.registration_graph.interner, type_delta, name, types_intern_syntax(program.registration_graph.interner, ^type_delta, signature), span))
-        return None
-    }
-    // I47: a header whose written type names nothing already failed with its
-    // one E0119 at the declaration. A call to it checks to nothing, so the
-    // bindings it feeds stay poisoned instead of cascading into mismatches.
-    signature_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, signature)
-    if sema_call_header_poisoned(^type_delta, program, environment, check, symbol.id, signature_id) { return None }
-
-    // Only the callee's type parameters: its declaration is never copied.
-    generic_params_source: sema_scope_declaration_function_type_params(program, environment, check, symbol.id)
-    callee_bound_module: sema_call_direct_bound_module(program, environment, symbol)
-    generic_params: sema_inference_type_params(program.registration_graph.interner.names, generic_params_source, callee_bound_module)
-    if generic_params.len() == 0 {
-        if type_args.len() > 0 {
-            check.diagnostics.push(sema_call_not_generic_diagnostic(name, span))
-            return None
-        }
-        return SemaCallDirectTarget{symbol: symbol, signature: types_intern_syntax(program.registration_graph.interner, ^type_delta, signature), type_args: [TypeID]{}, generic_params: [SemaInferenceTypeParam]{}, generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}}
-    }
-    if type_args.len() == 0 {
-        return SemaCallDirectTarget{symbol: symbol, signature: types_intern_syntax(program.registration_graph.interner, ^type_delta, signature), type_args: [TypeID]{}, generic_params: generic_params, generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}}
-    }
-    if type_args.len() != generic_params.len() {
-        check.diagnostics.push(sema_call_direct_type_arg_count_diagnostic(name, generic_params.len(), type_args.len(), span))
-        return None
-    }
-    signature_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, signature)
-    if !sema_call_never_type_args_valid(program.registration_graph.interner, type_delta, signature_id2, generic_params, type_args, span, ^check.diagnostics) {
-        return None
-    }
-    caller_module: check.scopes.module_identity
-    caller_package: program.registration_graph.package_identity
-    ^context: sema_inference_context(caller_module, caller_package, generic_params, environment.generic_params, type_none())
-    result: sema_infer_validate_explicit(^type_delta, program.registration_graph, ^context, type_args, span, ^check.diagnostics) ?? return None
-    signature_id3: types_intern_syntax(program.registration_graph.interner, ^type_delta, signature)
-    specialized: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, signature_id3, result.substitutions)
-    SemaCallDirectTarget{symbol: symbol, signature: specialized, type_args: result.type_args, generic_params: generic_params, generic_substitutions: result.substitutions, generic_evidence: result.evidence}
-}
-
-priv sema_call_direct_bound_module: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, symbol: Symbol) -> ModuleID {
+priv sema_call_direct_bound_module: fn(program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, symbol: types.Symbol) -> names_mod.ModuleID {
     graph: program.registration_graph
-    if sema_scope_declaration_site(environment, program, symbol.id) == .Val(site) {
+    if shared3.scope_declaration_site(environment, program, symbol.id) == .Val(site) {
         if site == {
             .Function(module_index, function_row) -> {
                 if module_index >= 0 && module_index < graph.modules.len() && function_row >= 0 && function_row < graph.modules[module_index].functions.len() {
                     def_mod: graph.modules[module_index].functions[function_row].declaration.definition_module
-                    return sema_definition_module_id(graph, def_mod, graph.modules[module_index].module_identity)
+                    return shared3.definition_module_id(graph, def_mod, graph.modules[module_index].module_identity)
                 }
             }
             .Local(decl_index) -> {
                 if decl_index >= 0 && decl_index < environment.declarations.len() {
                     if environment.declarations[decl_index].item == .Func(func) {
-                        return sema_definition_module_id(graph, func.definition_module, symbol.module_identity)
+                        return shared3.definition_module_id(graph, func.definition_module, symbol.module_identity)
                     }
                 }
             }
@@ -418,20 +199,20 @@ priv sema_call_direct_bound_module: fn(program: SemaProgramTables, environment: 
 // nothing in its own module (sema_type_names_nothing), or a generic bound that
 // names no trait (sema_type_bound_names_nothing): its header already failed,
 // and every use of it is poisoned.
-sema_call_header_poisoned: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, id: SymbolID, signature: TypeID) -> Bool {
+call_header_poisoned: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, id: foundation.SymbolID, signature: foundation.TypeID) -> Bool {
     graph: program.registration_graph
-    site: sema_scope_declaration_site(environment, program, id) ?? return false
+    site: shared3.scope_declaration_site(environment, program, id) ?? return false
     ^row: -1
     ^has_def_mod: false
     if site == .Function(module_index, _) { row = module_index }
-    if site == .Local(_) { row = sema_scope_caller_row(environment, graph) }
+    if site == .Local(_) { row = shared3.scope_caller_row(environment, graph) }
     if row < 0 || row >= graph.modules.len() { return false }
     ^bound_mod: graph.modules[row].module_identity
     if site == .Function(module_index, function_row) {
         if module_index >= 0 && module_index < graph.modules.len() && function_row >= 0 && function_row < graph.modules[module_index].functions.len() {
             if graph.modules[module_index].functions[function_row].declaration.definition_module != "" {
                 has_def_mod = true
-                bound_mod = sema_definition_module_id(graph, graph.modules[module_index].functions[function_row].declaration.definition_module, bound_mod)
+                bound_mod = shared3.definition_module_id(graph, graph.modules[module_index].functions[function_row].declaration.definition_module, bound_mod)
             }
         }
     }
@@ -439,205 +220,37 @@ sema_call_header_poisoned: fn(type_delta: ^[InternerDelta], program: SemaProgram
         if decl_index >= 0 && decl_index < environment.declarations.len() {
             if environment.declarations[decl_index].item == .Func(func) && func.definition_module != "" {
                 has_def_mod = true
-                bound_mod = sema_definition_module_id(graph, func.definition_module, bound_mod)
+                bound_mod = shared3.definition_module_id(graph, func.definition_module, bound_mod)
             }
         }
     }
-    type_params: sema_scope_declaration_function_type_params(program, environment, check, id)
+    type_params: shared3.scope_declaration_function_type_params(program, environment, check, id)
     loop param in type_params {
         loop bound in param.bounds {
-            if sema_type_bound_names_nothing(^type_delta, graph, bound_mod, bound) { return true }
+            if shared3.type_bound_names_nothing(^type_delta, graph, bound_mod, bound) { return true }
         }
     }
     if has_def_mod { return false }
     generic_names: [loop param in type_params { param.name.copy() }]
-    sema_type_names_nothing(^type_delta, graph, row, signature, [loop _n in generic_names { sema_name_text(program, check.context, _n) }])
+    shared3.type_names_nothing(^type_delta, graph, row, signature, [loop _n in generic_names { shared3.name_text2(program, check.context, _n) }])
 }
 
-// A call whose type-argument count doesn't match leaves the callee's type
-// parameters unbound, and its arguments are still checked against the declared
-// parameter types. The declared signature when `type_args` is that mismatch,
-// else None.
-sema_call_direct_type_arg_mismatch_signature: fn(type_delta: ^[InternerDelta], name: String, type_args: [TypeID], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TypeID {
-    if type_args.len() == 0 { return type_none() }
-    nearest: sema_scope_resolve_index(check.scopes, name) ?? return type_none()
-    symbol: sema_scope_binding_symbol(environment, check.scopes, nearest)
-    if symbol.kind != SymbolKind.Function { return type_none() }
-    generic_params: sema_inference_type_params(program.registration_graph.interner.names, sema_scope_declaration_function_type_params(program, environment, check, symbol.id), sema_call_direct_bound_module(program, environment, symbol))
-    if generic_params.len() == 0 || generic_params.len() == type_args.len() { return type_none() }
-    if symbol.ty == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
-}
-
-sema_call_direct_target_generic_ready: fn(type_table: Interner, type_delta: [InternerDelta], target: SemaCallDirectTarget, diagnostics: ^[Diagnostic], span: Span) -> Bool {
-    if target.generic_params.len() > 0 && target.generic_substitutions.len() != target.generic_params.len() {
-        diagnostics.push(sema_error("E0904", span, "cannot infer type arguments for `{target.symbol.name}`", "generic call checking requires a complete inference result", "provide the function's type arguments explicitly"))
-        return false
-    }
-    if !sema_inference_bounds_checked(type_table, type_delta, target.generic_params, target.generic_evidence, target.generic_substitutions) {
-        if target.generic_params.len() > 0 {
-            diagnostics.push(sema_error("E0905", span, "generic bounds for `{target.symbol.name}` were not resolved", "the shared inference solver must prove every declared bound", "use a registered specialized callable target"))
-            return false
-        }
-    }
-    true
-}
-
-sema_call_direct_target_with_inference: fn(type_table: Interner, type_delta: ^[InternerDelta], target: SemaCallDirectTarget, result: SemaInferenceResult) -> SemaCallDirectTarget? {
+call_direct_target_with_inference: fn(graph: shared3.RegistrationGraph, type_delta: ^[foundation.InternerDelta], caller: Int, lexical_generic_params: [foundation.TGenericParam], target: shared3.CallDirectTarget, result: shared3.InferenceResult) -> shared3.CallDirectTarget? {
     if !result.complete { return None }
     ^specialized: target
-    specialized.signature = sema_inference_substitute_type_bindings(type_table, ^type_delta, target.signature, result.substitutions)
+    specialized.signature = shared3.projection_substitute_and_normalize(^type_delta, graph, caller, target.signature, result.substitutions, lexical_generic_params)
     specialized.type_args = result.type_args.copy()
     specialized.generic_substitutions = result.substitutions.copy()
     specialized.generic_evidence = result.evidence.copy()
     Val(specialized)
 }
 
-sema_call_infer_direct_target_from_types: fn(type_delta: ^[InternerDelta], target: SemaCallDirectTarget, parameter_types: [TypeID], arg_types: [TypeID], expected: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, span: Span, diagnostics: ^[Diagnostic]) -> SemaCallDirectTarget? {
-    if target.generic_params.len() == 0 { return Val(target) }
-    return_type: sema_call_signature_return(program.registration_graph.interner, type_delta, target.signature)
-    if type_is_none(return_type) { return None }
-    caller_module: scopes.module_identity
-    caller_package: program.registration_graph.package_identity
-    ^context: sema_inference_context(caller_module, caller_package, target.generic_params, environment.generic_params, expected)
-    result: sema_infer_callable(^type_delta, program.registration_graph, ^context, parameter_types, return_type, arg_types, target.type_args, span, ^diagnostics) ?? return None
-    sema_call_direct_target_with_inference(program.registration_graph.interner, ^type_delta, target, result)
+call_direct_shape_matches: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, target: shared3.CallDirectTarget, name: String, args: [foundation.CallArg], span: foundation.Span) -> Bool {
+    ^probe_context: shared3.check_context_init()
+    shared3.call_direct_shape_matches_in(type_table, type_delta, ast_names, ^probe_context, tables, own, target, name, args, span)
 }
 
-sema_call_direct_target_from_registration: fn(type_delta: ^[InternerDelta], function: SemaRegistrationFunction, graph: SemaRegistrationGraph, caller_module_identity: ModuleID, caller_package_identity: String, lexical_generic_params: [TGenericParam], type_args: [TypeID], span: Span, diagnostics: ^[Diagnostic]) -> SemaCallDirectTarget? {
-    generic_params: sema_inference_registration_params(function.generic_params)
-    if generic_params.len() == 0 {
-        if type_args.len() > 0 {
-            diagnostics.push(sema_call_not_generic_diagnostic(function.symbol.name, span))
-            return None
-        }
-        return SemaCallDirectTarget{symbol: function.symbol.copy(), signature: function.signature, type_args: [TypeID]{}, generic_params: [SemaInferenceTypeParam]{}, generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}}
-    }
-    if type_args.len() == 0 {
-        return SemaCallDirectTarget{symbol: function.symbol.copy(), signature: function.signature, type_args: [TypeID]{}, generic_params: generic_params.copy(), generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}}
-    }
-    if type_args.len() == generic_params.len() && !sema_call_never_type_args_valid(graph.interner, type_delta, function.signature, generic_params, type_args, span, ^diagnostics) {
-        return None
-    }
-    ^context: sema_inference_context(caller_module_identity, caller_package_identity, generic_params, lexical_generic_params, type_none())
-    result: sema_infer_validate_explicit(^type_delta, graph, ^context, type_args, span, ^diagnostics) ?? return None
-    signature: sema_inference_substitute_type_bindings(graph.interner, ^type_delta, function.signature, result.substitutions)
-    SemaCallDirectTarget{symbol: function.symbol.copy(), signature: signature, type_args: result.type_args, generic_params: generic_params, generic_substitutions: result.substitutions, generic_evidence: result.evidence}
-}
-
-// `signature` is the registered function's signature as the caller
-// specialized it; only it and `function_generic_params` are read, so a caller
-// never copies the registered row (and its declaration body) to swap one field.
-sema_call_method_candidate_from_registration: fn(type_delta: ^[InternerDelta], signature: TypeID, function_generic_params: [SemaRegistrationGenericParam], graph: SemaRegistrationGraph, caller_module_identity: ModuleID, caller_package_identity: String, lexical_generic_params: [TGenericParam], receiver_type: TypeID, receiver_convention: AccessConvention, receiver_offset: Int, method: TMethodRef, type_args: [TypeID], span: Span, diagnostics: ^[Diagnostic]) -> SemaCallMethodCandidate? {
-    generic_params: sema_inference_registration_params(function_generic_params)
-    if generic_params.len() == 0 {
-        if type_args.len() > 0 {
-            diagnostics.push(sema_error("E0119", span, "`{method.name}` is not generic", "only a registered generic method accepts type arguments", "remove the explicit type arguments"))
-            return None
-        }
-        return SemaCallMethodCandidate{method: method.copy(), signature: signature, receiver_type: receiver_type, receiver_convention: receiver_convention, receiver_offset: receiver_offset, type_args: [TypeID]{}, generic_params: [SemaInferenceTypeParam]{}, generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}}
-    }
-    if type_args.len() == 0 {
-        return SemaCallMethodCandidate{method: method.copy(), signature: signature, receiver_type: receiver_type, receiver_convention: receiver_convention, receiver_offset: receiver_offset, type_args: [TypeID]{}, generic_params: generic_params, generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}}
-    }
-    ^context: sema_inference_context(caller_module_identity, caller_package_identity, generic_params, lexical_generic_params, type_none())
-    result: sema_infer_validate_explicit(^type_delta, graph, ^context, type_args, span, ^diagnostics) ?? return None
-    substituted: sema_inference_substitute_type_bindings(graph.interner, ^type_delta, signature, result.substitutions)
-    SemaCallMethodCandidate{method: method.copy(), signature: substituted, receiver_type: receiver_type, receiver_convention: receiver_convention, receiver_offset: receiver_offset, type_args: result.type_args, generic_params: generic_params, generic_substitutions: result.substitutions, generic_evidence: result.evidence}
-}
-
-sema_call_method_receiver_candidate_type: fn(type_table: Interner, type_delta: [InternerDelta], candidate: SemaCallMethodCandidate) -> TypeID {
-    if !type_is_none(candidate.receiver_type) { return candidate.receiver_type }
-    sema_call_method_receiver_type(type_table, type_delta, candidate.signature, candidate.receiver_offset)
-}
-
-sema_call_direct_shape_matches: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, target: SemaCallDirectTarget, name: String, args: [CallArg], span: Span) -> Bool {
-    ^probe: [CallArg]{}
-    loop arg in args { probe.push(arg.copy()) }
-    ^probe_diagnostics: [Diagnostic]{}
-    ^probe_context: sema_check_context_init()
-    sema_call_bind_direct(type_table, type_delta, ast_names, ^probe_context, tables, own, name, target.signature, ^probe, span, ^probe_diagnostics) != None
-}
-
-sema_call_resolve_direct_candidates: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, name: String, args: [CallArg], candidates: [SemaCallDirectTarget], span: Span, diagnostics: ^[Diagnostic]) -> SemaCallDirectTarget? {
-    if candidates.len() == 0 {
-        diagnostics.push(sema_call_unknown_function(name, span))
-        return None
-    }
-    shape_matches: [loop candidate in candidates if sema_call_direct_shape_matches(type_table, type_delta, ast_names, tables, own, candidate, name, args, span) { candidate.copy() }]
-    if {
-        shape_matches.len() == 1 -> Val(shape_matches[0].copy())
-        shape_matches.len() > 1 -> {
-            diagnostics.push(sema_error("E0772", span, "this call to `{name}` matches more than one callable body", "overload resolution requires one candidate after argument shape filtering", "add labels or explicit type arguments that select one callable"))
-            None
-        }
-        candidates.len() == 1 -> Val(candidates[0].copy())
-        else -> {
-            diagnostics.push(sema_error("E0772", span, "this call to `{name}` matches more than one callable body", "the overload set has no unique argument shape", "add labels or explicit type arguments that select one callable"))
-            None
-        }
-    }
-}
-
-sema_call_method_shape_matches: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, candidate: SemaCallMethodCandidate, method: String, args: [CallArg], span: Span) -> Bool {
-    ^probe: [CallArg]{}
-    loop arg in args { probe.push(arg.copy()) }
-    ^probe_diagnostics: [Diagnostic]{}
-    ^probe_context: sema_check_context_init()
-    sema_call_bind_method(type_table, type_delta, ast_names, ^probe_context, tables, own, method, candidate.signature, candidate.receiver_offset, ^probe, span, ^probe_diagnostics) != None
-}
-
-sema_call_resolve_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver_type: TypeID, method: String, args: [CallArg], span: Span, candidates: [SemaCallMethodCandidate], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaCallMethodCandidate? {
-    ^receiver_matches: [Int]{}
-    loop (index, candidate) in candidates {
-        if candidate.method.name == method {
-            expected: sema_call_method_receiver_candidate_type(program.registration_graph.interner, type_delta, candidate)
-            if !type_is_none(expected) {
-                compatible: sema_call_type_assignable(^type_delta, expected, receiver_type, program, environment, check) ?? false
-                if compatible { receiver_matches.push(index) }
-            }
-        }
-    }
-    if receiver_matches.len() == 0 {
-        check.diagnostics.push(sema_call_missing_method_diagnostic(^type_delta, receiver_type, method, args.len(), span, environment, program))
-        return None
-    }
-    shape_matches: [loop index in receiver_matches if sema_call_method_shape_matches(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, candidates[index], method, args, span) { index }]
-    if {
-        shape_matches.len() == 1 -> Val(candidates[shape_matches[0]].copy())
-        shape_matches.len() > 1 -> {
-            check.diagnostics.push(sema_error("E0772", span, "this call to `{method}` matches more than one callable body", "overload resolution requires one candidate after receiver and argument shape filtering", "add an explicit type argument or make the argument labels/types select one method"))
-            None
-        }
-        receiver_matches.len() == 1 -> Val(candidates[receiver_matches[0]].copy())
-        else -> {
-            check.diagnostics.push(sema_error("E0772", span, "this call to `{method}` matches more than one callable body", "the receiver candidates disagree about this call's argument shape", "add labels or type arguments that select one method"))
-            None
-        }
-    }
-}
-
-sema_call_trait_row_for_bound: fn(graph: SemaRegistrationGraph, bound: String) -> SemaRegistrationRowRef? {
-    loop (module_index, graph_module) in graph.modules {
-        loop (row, nominal) in graph_module.nominals {
-            if nominal.kind != SemaRegistrationNominalKind.Trait { skip }
-            canonical: "{module_text(graph.module_table, nominal.symbol.module_identity)}.{nominal.symbol.name}"
-            if bound == canonical {
-                return Val(SemaRegistrationRowRef{module_index: module_index, row: row})
-            }
-        }
-    }
-    None
-}
-
-sema_call_trait_row_for_symbol: fn(graph: SemaRegistrationGraph, symbol: SymbolID) -> SemaRegistrationRowRef? {
-    row: sema_type_graph_nominal_row(graph, symbol) ?? return None
-    if graph.modules[row.module_index].nominals[row.row].kind != SemaRegistrationNominalKind.Trait {
-        return None
-    }
-    Val(row)
-}
-
-sema_call_trait_rows_push: fn(graph: SemaRegistrationGraph, rows: ^[SemaRegistrationRowRef], row: ^^SemaRegistrationRowRef) {
+call_trait_rows_push: fn(graph: shared3.RegistrationGraph, rows: ^[shared3.RegistrationRowRef], row: ^^shared3.RegistrationRowRef) {
     id: graph.modules[row.module_index].nominals[row.row].symbol.id
     loop existing in rows {
         if graph.modules[existing.module_index].nominals[existing.row].symbol.id == id {
@@ -647,8 +260,8 @@ sema_call_trait_rows_push: fn(graph: SemaRegistrationGraph, rows: ^[SemaRegistra
     rows.push(row)
 }
 
-sema_call_generic_receiver_name: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
-    if types_view(type_table, type_delta, ty) == {
+call_generic_receiver_name: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String? {
+    if foundation.types_view(type_table, type_delta, ty) == {
         .Never -> Val("Never")
         .Named(name) -> Val(name)
         .Apply(name, _) -> Val(name)
@@ -656,34 +269,31 @@ sema_call_generic_receiver_name: fn(type_table: Interner, type_delta: [InternerD
     }
 }
 
-sema_call_trait_visible: fn(graph: SemaRegistrationGraph, nominal: SemaRegistrationNominal, caller_module: ModuleID, caller_package: String) -> Bool {
-    ^owner_package: ""
-    if sema_registration_module_index(graph, nominal.symbol.module_identity) == .Val(owner_index) {
-        if graph.modules[owner_index].module_identity == caller_module { return true }
-        owner_package = graph.modules[owner_index].package_identity.copy()
-    }
-    if nominal.symbol.visibility >= 2 { return true }
-    nominal.symbol.visibility >= 1 && owner_package == caller_package
-}
-
-sema_call_trait_signature_with_receiver: fn(type_table: Interner, type_delta: ^[InternerDelta], signature: TypeID, receiver_type: TypeID) -> TypeID {
-    if types_view(type_table, type_delta, signature) == {
+call_trait_signature_with_receiver: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], signature: foundation.TypeID, receiver_type: foundation.TypeID) -> foundation.TypeID {
+    if foundation.types_view(type_table, type_delta, signature) == {
         .Fn(params, ret, effects, contract, metadata, provenance) -> {
-            if params.len() == 0 { return type_none() }
+            if params.len() == 0 { return foundation.type_none() }
             ^rewritten: params
             rewritten[0] = receiver_type
-            types_make(type_table, ^type_delta, TypeView.Fn{params: rewritten, ret: ret, effect_bound: effects, param_contract: contract, call_metadata: metadata, return_view_provenance: provenance})
+            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Fn{params: rewritten, ret: ret, effect_bound: effects, param_contract: contract, call_metadata: metadata, return_view_provenance: provenance})
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.type_none()
     }
 }
 
-sema_call_trait_method_candidate_from_registration: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, trait_nominal: SemaRegistrationNominal, method: SemaRegistrationTraitMethod, receiver_type: TypeID, type_args: [TypeID], caller_module: ModuleID, generic_params: [TGenericParam], span: Span, diagnostics: ^[Diagnostic]) -> SemaCallMethodCandidate? {
+// The associated types the row of compiler-owned trait `trait_name` declares
+// (`Iterator`'s `Item` and `Error`).
+call_owned_associated_names: fn(trait_name: String) -> [String] {
+    owned: foundation.owned_trait(trait_name) ?? return [String]{}
+    if owned.contract == .Methods(_, associated, _) { associated.copy() } else { [String]{} }
+}
+
+call_trait_method_candidate_from_registration: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, trait_nominal: shared3.RegistrationNominal, method: shared3.RegistrationTraitMethod, receiver_type: foundation.TypeID, type_args: [foundation.TypeID], caller_module: names_mod.ModuleID, generic_params: [foundation.TGenericParam], span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> shared3.CallMethodCandidate? {
     if type_args.len() > 0 {
-        diagnostics.push(sema_error("E0119", span, "`{sema_graph_name_text(graph, method.declaration.name)}` is not generic", "trait method declarations do not carry independent type parameters", "remove the explicit method type arguments"))
+        diagnostics.push(shared3.error2("E0119", span, "`{shared3.graph_name_text(graph, method.declaration.name)}` is not generic", "trait method declarations do not carry independent type parameters", "remove the explicit method type arguments"))
         return None
     }
-    if method.parameters.len() == 0 || method.declaration.params.len() == 0 || method.declaration.params[0].name != NAME_SELF {
+    if method.parameters.len() == 0 || method.declaration.params.len() == 0 || method.declaration.params[0].name != names_mod.NAME_SELF {
         return None
     }
     // The call's signature is the trait method's registered one, its return
@@ -691,47 +301,617 @@ sema_call_trait_method_candidate_from_registration: fn(type_delta: ^[InternerDel
     // trait object is failure-checked as a direct call is: a method that can
     // fail needs the call's `!`. A call on a bounded type parameter hands
     // back that parameter where the trait writes `Self`, so
-    // `fn<T: Roundable>(n: T) -> T { n.rounded(mode) }` returns a T. A trait
-    // object keeps `Self`.
+    // `fn<T: Roundable>(n: T) -> T { n.rounded(mode) }` returns a T, and
+    // each associated type the trait writes (`Item`) the parameter's
+    // projection (sema_call_bound_receiver_names). A trait object keeps `Self`.
     // copy: the trait keeps its registered signature; the candidate owns this one.
-    own: if types_view(graph.interner, type_delta, receiver_type) == .TraitObject(_) { method.signature.copy() } else { sema_inference_substitute_type(graph.interner, ^type_delta, method.signature, [String]{"Self"}, [TypeID]{receiver_type.copy()}) }
-    declared_signature: sema_type_resolve_declared_with_generics(^type_delta, graph, own, caller_module, generic_params)
-    signature: sema_call_trait_signature_with_receiver(graph.interner, ^type_delta, declared_signature, receiver_type)
-    if type_is_none(signature) { return None }
-    reference: TMethodRef{symbol: method.symbol.id, name: sema_graph_name_text(graph, method.declaration.name), mangled: false, trait_owner: Val(trait_nominal.symbol.id), operator_identity: None}
-    SemaCallMethodCandidate{
+    own: if foundation.types_view(graph.interner, type_delta, receiver_type) == .TraitObject(_) { method.signature.copy() } else {
+        bound: shared3.call_bound_receiver_names(^type_delta, graph, receiver_type, shared3.call_trait_associated_names(graph, trait_nominal))
+        shared3.inference_substitute_type(graph.interner, ^type_delta, method.signature, bound.names, bound.actuals)
+    }
+    declared_signature: shared3.type_resolve_declared_with_generics(^type_delta, graph, own, caller_module, generic_params)
+    ^signature: call_trait_signature_with_receiver(graph.interner, ^type_delta, declared_signature, receiver_type)
+    if foundation.type_is_none(signature) { return None }
+    if foundation.types_view(graph.interner, type_delta, signature) == .Fn(fn_params, fn_ret, fn_effects, fn_contract, fn_meta, fn_prov) {
+        if !foundation.type_is_none(fn_ret) {
+            unwrapped_ret: shared3.owned_infallible(graph.interner, type_delta, fn_ret)
+            if unwrapped_ret.id != fn_ret.id {
+                signature = foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Fn{params: fn_params, ret: unwrapped_ret, effect_bound: fn_effects, param_contract: fn_contract, call_metadata: fn_meta, return_view_provenance: fn_prov})
+            }
+        }
+    }
+    reference: foundation.TMethodRef{symbol: method.symbol.id, name: shared3.graph_name_text(graph, method.declaration.name), mangled: false, trait_owner: Val(trait_nominal.symbol.id), operator_identity: None}
+    shared3.CallMethodCandidate{
         method: reference,
         signature: signature,
         receiver_type: receiver_type,
         receiver_convention: method.parameters[0].convention,
         receiver_offset: 1,
-        type_args: [TypeID]{},
-        generic_params: [SemaInferenceTypeParam]{},
-        generic_substitutions: [SemaInferenceBinding]{},
-        generic_evidence: [SemaInferenceBoundEvidence]{},
+        type_args: [foundation.TypeID]{},
+        generic_params: [shared3.InferenceTypeParam]{},
+        generic_substitutions: [shared3.InferenceBinding]{},
+        generic_evidence: [shared3.InferenceBoundEvidence]{},
     }
 }
 
-sema_call_trait_method_candidates: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, receiver_type: TypeID, method: String, type_args: [TypeID], caller_module: ModuleID, caller_package: String, generic_params: [TGenericParam], span: Span, diagnostics: ^[Diagnostic]) -> [SemaCallMethodCandidate] {
-    resolved_receiver: sema_type_resolve_declared_with_generics(^type_delta, graph, receiver_type, caller_module, generic_params)
-    ^trait_rows: [SemaRegistrationRowRef]{}
+// A type parameter bounded by a bare-bound compiler-owned trait (OWNED_TRAITS,
+// which no module declares, so it has no registered row) calls the method
+// that trait's row declares, its parameter and return types resolved where the
+// call is and each parameter taking the access the row gives it (`buffer:
+// &[U8]` is a Write argument). The reference names the trait, so IR
+// dispatches each instance's call to its receiver's implementation
+// (ir_method_key).
+call_owned_trait_method_candidate: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, bound: foundation.SymbolID, receiver_type: foundation.TypeID, method: String, type_args: [foundation.TypeID], caller_module: names_mod.ModuleID, generic_params: [foundation.TGenericParam], span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> shared3.CallMethodCandidate? {
+    // A builtin bound is a row of the builtin range; its key ends in the
+    // trait's name.
+    trait_name: foundation.symbol_key_leaf(types.symbol_table_key(graph.symbols, bound))
+    builtin: shared3.type_builtin_trait_symbol(trait_name) ?? return None
+    if builtin.id != bound { return None }
+    owned: foundation.owned_trait(trait_name) ?? return None
+    ^wanted: foundation.OwnedMethod?{None}
+    ^associated: [String]{}
+    if owned.contract == .Methods(methods, declared_associated, _) {
+        associated = declared_associated.copy()
+        loop declared in methods {
+            if declared.name == method {
+                wanted = Val(declared)
+                break
+            }
+        }
+    } else if owned.contract == .Operator(hook, result) && hook == method {
+        associated = if result == None { [String]{"Rhs", "Output"} } else { [String]{"Rhs"} }
+        ret_ty: result ?? foundation.Type.Named{name: "Output"}
+        wanted = Val(foundation.OwnedMethod{
+            name: hook,
+            receiver: foundation.OwnedReceiver.Fixed{access: foundation.AccessConvention.Read},
+            params: [foundation.OwnedParam]{foundation.OwnedParam{name: "rhs", access: foundation.AccessConvention.Read, ty: foundation.Type.Named{name: "Rhs"}}},
+            returns: Val(ret_ty),
+        })
+    }
+    found: wanted ?? return None
+    if found.receiver == .Static { return None }
+    convention: if found.receiver == {
+        .Fixed(access) -> access
+        .Static | .Any -> foundation.AccessConvention.Read
+    }
+    if type_args.len() > 0 {
+        diagnostics.push(shared3.error2("E0119", span, "`{method}` is not generic", "trait method declarations do not carry independent type parameters", "remove the explicit method type arguments"))
+        return None
+    }
+    // The row's return is the written one, a `T E!` included, as a registered
+    // trait method's is (sema_call_trait_method_candidate_from_registration),
+    // so `source.read(n) ?? ...` takes the read's IOError; its `Self` and
+    // associated types bind as that one's do (sema_call_bound_receiver_names).
+    bound_names: shared3.call_bound_receiver_names(^type_delta, graph, receiver_type, associated)
+    ret: if !foundation.type_is_none(if found.returns == .Val(each_type) { foundation.types_intern_syntax(graph.interner, ^type_delta, each_type) } else { foundation.type_none() }) {
+        returned: found.returns
+        returned_id: if returned == .Val(each_type) { foundation.types_intern_syntax(graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
+        bound_return: shared3.inference_substitute_type(graph.interner, ^type_delta, returned_id, bound_names.names, bound_names.actuals)
+        resolved_return: shared3.type_resolve_declared_with_generics(^type_delta, graph, bound_return, caller_module, generic_params)
+        Val(shared3.owned_infallible(graph.interner, type_delta, resolved_return))
+    } else {
+        None
+    }
+    ^params: [foundation.TypeID]{receiver_type.copy()}
+    ^names: [String]{"self"}
+    ^conventions: [foundation.AccessConvention]{convention}
+    // move: `found` is this call's own row; its parameter names become the metadata's.
+    loop param in found.params.move() {
+        ty_id: foundation.types_intern_syntax(graph.interner, ^type_delta, param.ty)
+        bound_param: shared3.inference_substitute_type(graph.interner, ^type_delta, ty_id, bound_names.names, bound_names.actuals)
+        params.push(shared3.type_resolve_declared_with_generics(^type_delta, graph, bound_param, caller_module, generic_params))
+        conventions.push(param.access.copy())
+        names.push(param.name.copy())
+    }
+    count: params.len()
+    defaults: [loop _ in 0..<count { foundation.FunctionDefaultRef?{None} }]
+    variadic: [loop _ in 0..<count { false }]
+    metadata: foundation.FunctionCallMetadata{names: names, defaults: defaults, variadic: variadic, conventions: conventions}
+    shared3.CallMethodCandidate{
+        method: foundation.TMethodRef{symbol: types.symbol_builtin_method(trait_name, method) ?? return None, name: method.copy(), mangled: false, trait_owner: Val(builtin.id.copy()), operator_identity: None},
+        signature: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Fn{params: [loop each_type in params.move() { 
+            _tid_791: each_type
+            _tid_791
+        }], ret: ret ?? foundation.type_none(), effect_bound: None, param_contract: None, call_metadata: Val(metadata), return_view_provenance: None}),
+        receiver_type: receiver_type.copy(),
+        receiver_convention: convention,
+        receiver_offset: 1,
+        type_args: [foundation.TypeID]{},
+        generic_params: [shared3.InferenceTypeParam]{},
+        generic_substitutions: [shared3.InferenceBinding]{},
+        generic_evidence: [shared3.InferenceBoundEvidence]{},
+    }
+}
+
+// The trait's `method` for an impl that doesn't write it: its default body,
+// or any method when the impl delegates.
+call_unwritten_trait_method_candidates: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, trait_row: shared3.RegistrationRowRef, delegated: Bool, receiver_type: foundation.TypeID, method: String, type_args: [foundation.TypeID], caller_module: names_mod.ModuleID, caller_package: String, generic_params: [foundation.TGenericParam], span: foundation.Span, diagnostics: ^[foundation.Diagnostic], candidates: ^[shared3.CallMethodCandidate]) {
+    trait_nominal: graph.modules[trait_row.module_index].nominals[trait_row.row]
+    if !shared3.call_trait_visible(graph, trait_nominal, caller_module, caller_package) {
+        return
+    }
+    loop trait_method in trait_nominal.trait_methods {
+        if shared3.graph_name_text(graph, trait_method.declaration.name) != method { skip }
+        if !delegated && trait_method.declaration.default_body == .None { skip }
+        candidate: call_trait_method_candidate_from_registration(^type_delta, graph, trait_nominal, trait_method, receiver_type, type_args, caller_module, generic_params, span, ^diagnostics) ?? skip
+        duplicate: loop existing in candidates {
+            if existing.method.symbol == candidate.method.symbol {
+                break true
+            }
+        } ?? false
+        if !duplicate { candidates.push(candidate) }
+    }
+}
+
+shared3: module {
+CallFacts: struct {
+    return_type: foundation.TypeID,
+    failure_carrier: foundation.TFailureCarrier,
+    effect_bound: [foundation.EffectRowEntry]?,
+    type_args: [foundation.TypeID],
+    default_refs: [foundation.FunctionDefaultRef],
+    // The call goes through a `:` local bound to a lambda written in this
+    // body, whose effect facts these are (SemaScopeBinding.lambda_effects).
+    local_lambda: foundation.TEffectFacts?{None},
+}
+
+CallChecked: struct {
+    value: TExpr,
+    binding: CallBinding,
+    facts: CallFacts,
+    return_view_facts: [CallReturnViewFact],
+}
+
+// Registration resolves these references against the owning declaration and
+// passes the original expression here. A missing row is never replaced with a
+// fabricated unit/default expression. `run` marks a default written
+// `Type{#run value}`, which each call computes while building.
+CallDefaultValue: struct {
+    reference: foundation.FunctionDefaultRef,
+    expression: foundation.ExprNode,
+    run: Bool,
+}
+
+CallDirectTarget: struct {
+    symbol: types.Symbol,
+    signature: foundation.TypeID,
+    type_args: [foundation.TypeID],
+    generic_params: [InferenceTypeParam],
+    generic_substitutions: [InferenceBinding],
+    generic_evidence: [InferenceBoundEvidence],
+    suppress_positional_bool_lint: Bool{false},
+}
+
+// Registration supplies one row for every viable method/trait/Core candidate.
+// `signature` includes the receiver at `receiver_offset`; `method` is the
+// canonical checked-tree reference and is never reconstructed from source spelling.
+CallMethodCandidate: struct {
+    method: foundation.TMethodRef,
+    signature: foundation.TypeID,
+    receiver_type: foundation.TypeID,
+    receiver_convention: foundation.AccessConvention,
+    receiver_offset: Int,
+    type_args: [foundation.TypeID],
+    generic_params: [InferenceTypeParam],
+    generic_substitutions: [InferenceBinding],
+    generic_evidence: [InferenceBoundEvidence],
+    receiver_footprint: [String]?{None},
+    suppress_positional_bool_lint: Bool{false},
+}
+
+call_signature_return: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], signature: foundation.TypeID) -> foundation.TypeID {
+    if foundation.types_view(type_table, type_delta, signature) == {
+        .Fn(_, ret, _, _, _, _) -> foundation.type_or(ret, foundation.TYPE_ID_UNIT)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.type_none()
+    }
+}
+
+call_type_is_function: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    if foundation.types_view(type_table, type_delta, ty) == {
+        .Fn(_, _, _, _, _, _) -> true
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+call_failure_carrier: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], return_type: foundation.TypeID) -> foundation.TFailureCarrier {
+    ty: foundation.TypeID{id: return_type.id}
+    if foundation.type_is_none(ty) { return foundation.TFailureCarrier.Result{success: foundation.TYPE_ID_UNIT, error: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "Err"})} }
+    if foundation.types_view(type_table, type_delta, ty) == {
+        .Never -> foundation.TFailureCarrier.Diverges{value: ty}
+        .Named(_) -> foundation.TFailureCarrier.Result{success: ty, error: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "Err"})}
+        .Option(value) -> foundation.TFailureCarrier.Optional{value: value}
+        .Result(ok, err) -> if foundation.types_view(type_table, type_delta, err) == {
+            .Never -> foundation.TFailureCarrier.Infallible
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.TFailureCarrier.Result{success: ok, error: err}
+        }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.TFailureCarrier.Result{success: ty, error: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "Err"})}
+    }
+}
+
+call_facts2: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], signature: foundation.TypeID, type_args: [foundation.TypeID], binding: CallBinding) -> CallFacts? {
+    if foundation.types_view(type_table, type_delta, signature) == {
+        .Fn(_, ret, effects, _, _, _) -> {
+            return_type: foundation.type_or(call_signature_return(type_table, type_delta, signature), foundation.TYPE_ID_UNIT)
+            Val(CallFacts{
+                return_type: return_type,
+                failure_carrier: call_failure_carrier(type_table, ^type_delta, ret),
+                effect_bound: effects,
+                type_args: [foundation.TypeID]{},
+                default_refs: [foundation.FunctionDefaultRef]{},
+            })
+        }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+    }
+}
+
+CALL_PRELUDE_NAMES: #run call_prelude_names(embed_file("toolchain:Compiler/Prelude/Core/prelude.jet"))
+
+call_not_callable: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], name: String, ty: foundation.TypeID, span: foundation.Span) -> foundation.Diagnostic {
+    error2("E0803", span, "`{name}` is {type_show(type_table, type_delta, ty)}, not a function", "a direct call target must have a function type", "call a function or use a function value with a callable type")
+}
+
+call_generic_count_diagnostic: fn(name: String, expected: Int, actual: Int, span: foundation.Span) -> foundation.Diagnostic {
+    error2("E0119", span, "`{name}` expects {expected} type argument{if expected == 1 { "" } else { "s" }}, got {actual}", "generic parameters and call-site type arguments have to line up", "provide exactly the declared type arguments")
+}
+
+call_not_generic_diagnostic: fn(name: String, span: foundation.Span) -> foundation.Diagnostic {
+    error2("E0119", span, "`{name}` is not generic", "only functions declared with type parameters accept call-site type arguments", "call {name} without type arguments")
+}
+
+// A call resolves a lexical value binding before a same-named file function,
+// so the nearest binding of `name` decides. A value binding that is not a
+// function is E0803 even when a declared function of the same name is visible
+// further out.
+call_resolve_direct: fn(type_delta: ^[foundation.InternerDelta], name: String, type_args: [foundation.TypeID], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, span: foundation.Span) -> CallDirectTarget? {
+    nearest: scope_resolve_index(check.scopes, name) ?? {
+        owners: call_method_owners(program, environment, check, name)
+        if owners.len() > 0 {
+            check.diagnostics.push(call_method_called_as_function(name, owners, span))
+            return None
+        }
+        check.diagnostics.push(call_unknown_function_in(name, span, check.scopes, module_no_prelude(environment, program)))
+        return None
+    }
+    symbol: scope_binding_symbol(environment, check.scopes, nearest)
+    if symbol.kind != types.SymbolKind.Function {
+        ty: symbol.ty.copy() ?? {
+            // A binding whose type was already lost to a reported error is
+            // poisoned: calling it adds no second report.
+            if check.diagnostics.len() == 0 {
+                check.diagnostics.push(call_not_callable(program.registration_graph.interner, type_delta, name, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Unknown"}), span))
+            }
+            return None
+        }
+        // A distinct type is not a conversion function: its destination-owned
+        // conversion names the base, `UserID.from_int(value)`.
+        if symbol.kind == types.SymbolKind.Type && scope_declaration_distinct(program, environment, check, symbol.id) == .Val(definition) {
+            check.diagnostics.push(error2("E0753", span, "`{name}(value)` is not a distinct conversion", "explicit conversions are owned by the destination type and name their source", "write `{name}.{call_distinct_base_method(program.registration_graph.interner, type_delta, foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, definition.base))}(value)`"))
+            return None
+        }
+        check.diagnostics.push(call_not_callable_value(type_delta, name, foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, ty), program, span))
+        return None
+    }
+    signature: symbol.ty.copy() ?? {
+        check.diagnostics.push(call_not_callable(program.registration_graph.interner, type_delta, name, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Unknown"}), span))
+        return None
+    }
+    if !call_type_is_function(program.registration_graph.interner, type_delta, foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, signature)) {
+        check.diagnostics.push(call_not_callable(program.registration_graph.interner, type_delta, name, foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, signature), span))
+        return None
+    }
+    // I47: a header whose written type names nothing already failed with its
+    // one E0119 at the declaration. A call to it checks to nothing, so the
+    // bindings it feeds stay poisoned instead of cascading into mismatches.
+    signature_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, signature)
+    if call_header_poisoned(^type_delta, program, environment, check, symbol.id, signature_id) { return None }
+
+    // Only the callee's type parameters: its declaration is never copied.
+    generic_params_source: scope_declaration_function_type_params(program, environment, check, symbol.id)
+    callee_bound_module: sema_call_direct_bound_module(program, environment, symbol)
+    generic_params: inference_type_params(program.registration_graph.interner.names, generic_params_source, callee_bound_module)
+    if generic_params.len() == 0 {
+        ^kept_type_args: [foundation.TypeID]{}
+        if type_args.len() > 0 {
+            if core_symbol_role(program.registration_graph, symbol) != CORE_ROLE_PLUGIN_LOAD {
+                check.diagnostics.push(call_not_generic_diagnostic(name, span))
+                return None
+            }
+            loop arg in type_args { kept_type_args.push(foundation.TypeID{id: arg.id}) }
+        }
+        target: CallDirectTarget{symbol: symbol.copy(), signature: signature_id, type_args: kept_type_args, generic_params: [InferenceTypeParam]{}, generic_substitutions: [InferenceBinding]{}, generic_evidence: [InferenceBoundEvidence]{}}
+        if core_symbol_role(program.registration_graph, symbol) == CORE_ROLE_PLUGIN_LOAD {
+            if !call_plugin_load_check_target(program, span, ^check) {
+                return None
+            }
+        }
+        if target.type_args.len() > 0 && !call_plugin_load_validate_trait(^type_delta, target, span, program, environment, ^check) {
+            return None
+        }
+        return target
+    }
+    if type_args.len() == 0 {
+        return CallDirectTarget{symbol: symbol, signature: signature_id, type_args: [foundation.TypeID]{}, generic_params: generic_params.copy(), generic_substitutions: [InferenceBinding]{}, generic_evidence: [InferenceBoundEvidence]{}}
+    }
+    if type_args.len() != generic_params.len() {
+        check.diagnostics.push(call_direct_type_arg_count_diagnostic(name, generic_params.len(), type_args.len(), span))
+        return None
+    }
+    if !call_never_type_args_valid(program.registration_graph.interner, type_delta, signature_id, generic_params, type_args, span, ^check.diagnostics) {
+        return None
+    }
+    caller_module: check.scopes.module_identity
+    caller_package: program.registration_graph.package_identity
+    ^context: inference_context2(caller_module, caller_package, generic_params, environment.generic_params, foundation.type_none())
+    result: infer_validate_explicit(^type_delta, program.registration_graph, ^context, type_args, span, ^check.diagnostics) ?? return None
+    specialized: projection_substitute_and_normalize(^type_delta, program.registration_graph, type_module_row(program.registration_graph, caller_module), signature_id, result.substitutions, environment.generic_params)
+    CallDirectTarget{symbol: symbol, signature: specialized, type_args: result.type_args.copy(), generic_params: generic_params, generic_substitutions: result.substitutions.copy(), generic_evidence: result.evidence.copy()}
+}
+
+// A call whose type-argument count doesn't match leaves the callee's type
+// parameters unbound, and its arguments are still checked against the declared
+// parameter types. The declared signature when `type_args` is that mismatch,
+// else None.
+call_direct_type_arg_mismatch_signature: fn(type_delta: ^[foundation.InternerDelta], name: String, type_args: [foundation.TypeID], program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> foundation.TypeID {
+    if type_args.len() == 0 { return foundation.type_none() }
+    nearest: scope_resolve_index(check.scopes, name) ?? return foundation.type_none()
+    symbol: scope_binding_symbol(environment, check.scopes, nearest)
+    if symbol.kind != types.SymbolKind.Function { return foundation.type_none() }
+    generic_params: inference_type_params(program.registration_graph.interner.names, scope_declaration_function_type_params(program, environment, check, symbol.id), sema_call_direct_bound_module(program, environment, symbol))
+    if generic_params.len() == 0 || generic_params.len() == type_args.len() { return foundation.type_none() }
+    if symbol.ty == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
+}
+
+call_direct_target_generic_ready: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], target: CallDirectTarget, diagnostics: ^[foundation.Diagnostic], span: foundation.Span) -> Bool {
+    if target.generic_params.len() > 0 && target.generic_substitutions.len() != target.generic_params.len() {
+        diagnostics.push(error2("E0904", span, "cannot infer type arguments for `{target.symbol.name}`", "generic call checking requires a complete inference result", "provide the function's type arguments explicitly"))
+        return false
+    }
+    if !inference_bounds_checked(type_table, type_delta, target.generic_params, target.generic_evidence, target.generic_substitutions) {
+        if target.generic_params.len() > 0 {
+            diagnostics.push(error2("E0905", span, "generic bounds for `{target.symbol.name}` were not resolved", "the shared inference solver must prove every declared bound", "use a registered specialized callable target"))
+            return false
+        }
+    }
+    true
+}
+
+call_infer_direct_target_from_types: fn(type_delta: ^[foundation.InternerDelta], target: CallDirectTarget, parameter_types: [foundation.TypeID], arg_types: [foundation.TypeID], expected: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables, scopes: ScopeTable, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> CallDirectTarget? {
+    if target.generic_params.len() == 0 { return Val(target) }
+    return_type: call_signature_return(program.registration_graph.interner, type_delta, target.signature)
+    if foundation.type_is_none(return_type) { return None }
+    caller_module: scopes.module_identity
+    caller_package: program.registration_graph.package_identity
+    ^context: inference_context2(caller_module, caller_package, target.generic_params, environment.generic_params, expected)
+    result: infer_callable(^type_delta, program.registration_graph, ^context, parameter_types, return_type, arg_types, target.type_args, span, ^diagnostics) ?? return None
+    call_direct_target_with_inference(program.registration_graph, ^type_delta, type_module_row(program.registration_graph, caller_module), environment.generic_params, target, result)
+}
+
+call_direct_target_from_registration: fn(type_delta: ^[foundation.InternerDelta], function: RegistrationFunction, graph: RegistrationGraph, caller_module_identity: names_mod.ModuleID, caller_package_identity: String, lexical_generic_params: [foundation.TGenericParam], type_args: [foundation.TypeID], span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> CallDirectTarget? {
+    generic_params: inference_registration_params(function.generic_params)
+    if generic_params.len() == 0 {
+        ^kept_type_args: [foundation.TypeID]{}
+        if type_args.len() > 0 {
+            if core_symbol_role(graph, function.symbol) != CORE_ROLE_PLUGIN_LOAD {
+                diagnostics.push(call_not_generic_diagnostic(function.symbol.name, span))
+                return None
+            }
+            loop arg in type_args { kept_type_args.push(foundation.TypeID{id: arg.id}) }
+        }
+        return CallDirectTarget{symbol: function.symbol.copy(), signature: function.signature, type_args: kept_type_args, generic_params: [InferenceTypeParam]{}, generic_substitutions: [InferenceBinding]{}, generic_evidence: [InferenceBoundEvidence]{}}
+    }
+    if type_args.len() == 0 {
+        return CallDirectTarget{symbol: function.symbol.copy(), signature: function.signature, type_args: [foundation.TypeID]{}, generic_params: generic_params.copy(), generic_substitutions: [InferenceBinding]{}, generic_evidence: [InferenceBoundEvidence]{}}
+    }
+    if type_args.len() == generic_params.len() && !call_never_type_args_valid(graph.interner, type_delta, function.signature, generic_params, type_args, span, ^diagnostics) {
+        return None
+    }
+    ^context: inference_context2(caller_module_identity, caller_package_identity, generic_params, lexical_generic_params, foundation.type_none())
+    result: infer_validate_explicit(^type_delta, graph, ^context, type_args, span, ^diagnostics) ?? return None
+    signature: projection_substitute_and_normalize(^type_delta, graph, type_module_row(graph, caller_module_identity), function.signature, result.substitutions, lexical_generic_params)
+    CallDirectTarget{symbol: function.symbol.copy(), signature: signature, type_args: result.type_args.copy(), generic_params: generic_params, generic_substitutions: result.substitutions.copy(), generic_evidence: result.evidence.copy()}
+}
+
+// `signature` is the registered function's signature as the caller
+// specialized it; only it and `function_generic_params` are read, so a caller
+// never copies the registered row (and its declaration body) to swap one field.
+call_method_candidate_from_registration: fn(type_delta: ^[foundation.InternerDelta], signature: foundation.TypeID, function_generic_params: [RegistrationGenericParam], graph: RegistrationGraph, caller_module_identity: names_mod.ModuleID, caller_package_identity: String, lexical_generic_params: [foundation.TGenericParam], receiver_type: foundation.TypeID, receiver_convention: foundation.AccessConvention, receiver_offset: Int, method: foundation.TMethodRef, type_args: [foundation.TypeID], span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> CallMethodCandidate? {
+    generic_params: inference_registration_params(function_generic_params)
+    if generic_params.len() == 0 {
+        if type_args.len() > 0 {
+            diagnostics.push(error2("E0119", span, "`{method.name}` is not generic", "only a registered generic method accepts type arguments", "remove the explicit type arguments"))
+            return None
+        }
+        return CallMethodCandidate{method: method.copy(), signature: signature, receiver_type: receiver_type, receiver_convention: receiver_convention, receiver_offset: receiver_offset, type_args: [foundation.TypeID]{}, generic_params: [InferenceTypeParam]{}, generic_substitutions: [InferenceBinding]{}, generic_evidence: [InferenceBoundEvidence]{}}
+    }
+    if type_args.len() == 0 {
+        return CallMethodCandidate{method: method.copy(), signature: signature, receiver_type: receiver_type, receiver_convention: receiver_convention, receiver_offset: receiver_offset, type_args: [foundation.TypeID]{}, generic_params: generic_params, generic_substitutions: [InferenceBinding]{}, generic_evidence: [InferenceBoundEvidence]{}}
+    }
+    ^context: inference_context2(caller_module_identity, caller_package_identity, generic_params, lexical_generic_params, foundation.type_none())
+    result: infer_validate_explicit(^type_delta, graph, ^context, type_args, span, ^diagnostics) ?? return None
+    substituted: projection_substitute_and_normalize(^type_delta, graph, type_module_row(graph, caller_module_identity), signature, result.substitutions, lexical_generic_params)
+    CallMethodCandidate{method: method.copy(), signature: substituted, receiver_type: receiver_type, receiver_convention: receiver_convention, receiver_offset: receiver_offset, type_args: result.type_args.copy(), generic_params: generic_params, generic_substitutions: result.substitutions.copy(), generic_evidence: result.evidence.copy()}
+}
+
+call_method_receiver_candidate_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], candidate: CallMethodCandidate) -> foundation.TypeID {
+    if !foundation.type_is_none(candidate.receiver_type) { return candidate.receiver_type }
+    call_method_receiver_type(type_table, type_delta, candidate.signature, candidate.receiver_offset)
+}
+
+call_direct_shape_matches_in: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names_mod.NameTable, context: ^CheckContext, tables: foundation.ASTTables, own: foundation.ASTTables, target: CallDirectTarget, name: String, args: [foundation.CallArg], span: foundation.Span) -> Bool {
+    ^probe: [foundation.CallArg]{}
+    loop arg in args { probe.push(arg.copy()) }
+    ^probe_diagnostics: [foundation.Diagnostic]{}
+    was_suppressed: context.suppress_positional_bool_lint
+    context.suppress_positional_bool_lint = true
+    matched: call_bind_direct(type_table, type_delta, ast_names, ^context, tables, own, name, target.signature, ^probe, span, ^probe_diagnostics) != None
+    context.suppress_positional_bool_lint = was_suppressed
+    matched
+}
+
+call_resolve_direct_candidates: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, name: String, args: [foundation.CallArg], candidates: [CallDirectTarget], span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> CallDirectTarget? {
+    if candidates.len() == 0 {
+        diagnostics.push(call_unknown_function(name, span))
+        return None
+    }
+    shape_matches: [loop candidate in candidates if call_direct_shape_matches(type_table, type_delta, ast_names, tables, own, candidate, name, args, span) { candidate.copy() }]
+    if {
+        shape_matches.len() == 1 -> Val(shape_matches[0].copy())
+        shape_matches.len() > 1 -> {
+            diagnostics.push(error2("E0772", span, "this call to `{name}` matches more than one callable body", "overload resolution requires one candidate after argument shape filtering", "add labels or explicit type arguments that select one callable"))
+            None
+        }
+        candidates.len() == 1 -> Val(candidates[0].copy())
+        else -> {
+            diagnostics.push(error2("E0772", span, "this call to `{name}` matches more than one callable body", "the overload set has no unique argument shape", "add labels or explicit type arguments that select one callable"))
+            None
+        }
+    }
+}
+
+call_method_shape_matches_in: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names_mod.NameTable, context: ^CheckContext, tables: foundation.ASTTables, own: foundation.ASTTables, candidate: CallMethodCandidate, method: String, args: [foundation.CallArg], span: foundation.Span) -> Bool {
+    ^probe: [foundation.CallArg]{}
+    loop arg in args { probe.push(arg.copy()) }
+    ^probe_diagnostics: [foundation.Diagnostic]{}
+    was_suppressed: context.suppress_positional_bool_lint
+    context.suppress_positional_bool_lint = true
+    matched: call_bind_method(type_table, type_delta, ast_names, ^context, tables, own, method, candidate.signature, candidate.receiver_offset, ^probe, span, ^probe_diagnostics) != None
+    context.suppress_positional_bool_lint = was_suppressed
+    matched
+}
+
+call_method_shape_matches: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, candidate: CallMethodCandidate, method: String, args: [foundation.CallArg], span: foundation.Span) -> Bool {
+    ^probe_context: check_context_init()
+    call_method_shape_matches_in(type_table, type_delta, ast_names, ^probe_context, tables, own, candidate, method, args, span)
+}
+
+call_resolve_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver_type: foundation.TypeID, method: String, args: [foundation.CallArg], span: foundation.Span, candidates: [CallMethodCandidate], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> CallMethodCandidate? {
+    ^receiver_matches: [Int]{}
+    loop (index, candidate) in candidates {
+        if candidate.method.name == method {
+            expected: call_method_receiver_candidate_type(program.registration_graph.interner, type_delta, candidate)
+            if !foundation.type_is_none(expected) {
+                compatible: call_type_assignable(^type_delta, expected, receiver_type, program, environment, check) ?? false
+                if compatible { receiver_matches.push(index) }
+            }
+        }
+    }
+    if receiver_matches.len() == 0 {
+        check.diagnostics.push(call_missing_method_diagnostic(^type_delta, receiver_type, method, args.len(), span, environment, program))
+        return None
+    }
+    shape_matches: [loop index in receiver_matches if call_method_shape_matches(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, candidates[index], method, args, span) { index }]
+    if {
+        shape_matches.len() == 1 -> {
+            ^winner: candidates[shape_matches[0]].copy()
+            if receiver_matches.len() > 1 {
+                if call_positional_bool_labeled_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, method, winner.signature, winner.receiver_offset, args, span) == .Val(labeled_args) {
+                    ^labeled_matches: 0
+                    ^same_winner: false
+                    loop index in receiver_matches {
+                        if call_method_shape_matches_in(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, candidates[index], method, labeled_args, span) {
+                            labeled_matches += 1
+                            if candidates[index].method.symbol.id == winner.method.symbol.id { same_winner = true }
+                        }
+                    }
+                    if labeled_matches != 1 || !same_winner {
+                        winner.suppress_positional_bool_lint = true
+                    }
+                }
+            }
+            Val(winner)
+        }
+        shape_matches.len() > 1 -> {
+            check.diagnostics.push(error2("E0772", span, "this call to `{method}` matches more than one callable body", "overload resolution requires one candidate after receiver and argument shape filtering", "add an explicit type argument or make the argument labels/types select one method"))
+            None
+        }
+        receiver_matches.len() == 1 -> Val(candidates[receiver_matches[0]].copy())
+        else -> {
+            check.diagnostics.push(error2("E0772", span, "this call to `{method}` matches more than one callable body", "the receiver candidates disagree about this call's argument shape", "add labels or type arguments that select one method"))
+            None
+        }
+    }
+}
+
+call_trait_row_for_bound: fn(graph: RegistrationGraph, bound: String) -> RegistrationRowRef? {
+    loop (module_index, graph_module) in graph.modules {
+        loop (row, nominal) in graph_module.nominals {
+            if nominal.kind != RegistrationNominalKind.Trait { skip }
+            canonical: "{names_mod.module_text(graph.module_table, nominal.symbol.module_identity)}.{nominal.symbol.name}"
+            if bound == canonical {
+                return Val(RegistrationRowRef{module_index: module_index, row: row})
+            }
+        }
+    }
+    None
+}
+
+call_trait_row_for_symbol: fn(graph: RegistrationGraph, symbol: foundation.SymbolID) -> RegistrationRowRef? {
+    row: type_graph_nominal_row(graph, symbol) ?? return None
+    if graph.modules[row.module_index].nominals[row.row].kind != RegistrationNominalKind.Trait {
+        return None
+    }
+    Val(row)
+}
+
+call_trait_visible: fn(graph: RegistrationGraph, nominal: RegistrationNominal, caller_module: names_mod.ModuleID, caller_package: String) -> Bool {
+    ^owner_package: ""
+    if registration_module_index2(graph, nominal.symbol.module_identity) == .Val(owner_index) {
+        if graph.modules[owner_index].module_identity == caller_module { return true }
+        owner_package = graph.modules[owner_index].package_identity.copy()
+    }
+    if nominal.symbol.visibility >= 2 { return true }
+    nominal.symbol.visibility >= 1 && owner_package == caller_package
+}
+
+// The associated types `trait_nominal` declares (`Item`): its declaration's,
+// or the row's of a compiler-owned trait.
+call_trait_associated_names: fn(graph: RegistrationGraph, trait_nominal: RegistrationNominal) -> [String] {
+    if trait_nominal.source == {
+        .SourceAST(item) -> if item == .Trait(definition) { [loop assoc in definition.assoc_types { graph_name_text(graph, assoc.name) }] } else { [String]{} }
+        .CompilerBuiltinTrait(_) -> call_owned_associated_names(trait_nominal.symbol.name)
+        .ForeignHandle(_) -> [String]{}
+    }
+}
+
+// What a call through type parameter or projection `receiver_type` binds in a
+// signature its bound declares: `Self` to the receiver, and each of the bound's
+// `associated` types (`Item` and `Self.Item`) to the receiver's projection
+// (`S.Item`, `S.Item.Output`).
+call_bound_receiver_names: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, receiver_type: foundation.TypeID, associated: [String]) -> {names: [String], actuals: [foundation.TypeID]} {
+    ^names: [String]{"Self"}
+    ^actuals: [foundation.TypeID]{receiver_type.copy()}
+    if call_generic_receiver_name(graph.interner, type_delta, receiver_type) == .Val(parameter) {
+        loop name in associated {
+            proj: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: "{parameter}.{name}"})
+            actuals.push(proj)
+            names.push("Self.{name}")
+            actuals.push(proj)
+            names.push(name.copy())
+        }
+    }
+    {names: names, actuals: actuals}
+}
+
+call_trait_method_candidates: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, receiver_type: foundation.TypeID, method: String, type_args: [foundation.TypeID], caller_module: names_mod.ModuleID, caller_package: String, generic_params: [foundation.TGenericParam], span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> [CallMethodCandidate] {
+    resolved_receiver: type_resolve_declared_with_generics(^type_delta, graph, receiver_type, caller_module, generic_params)
+    ^trait_rows: [RegistrationRowRef]{}
     // Bounds naming a bare-bound compiler-owned trait, which has no row.
-    ^owned_bounds: [SymbolID]{}
+    ^owned_bounds: [foundation.SymbolID]{}
     // A type parameter's bounds dispatch in the order they are written: the
     // first bound that declares the method answers it, so `...[Inspect, Edit]`
     // calls `Inspect.touch`
     // (`multi_trait_receiver_access_follows_first_match_dispatch_order`).
     ^first_match: false
-    if types_view(graph.interner, type_delta, resolved_receiver) == {
+    if foundation.types_view(graph.interner, type_delta, resolved_receiver) == {
         .TraitObject(bounds) -> {
             loop bound in bounds {
-                row: sema_call_trait_row_for_bound(graph, bound) ?? skip
-                sema_call_trait_rows_push(graph, ^trait_rows, row)
+                row: call_trait_row_for_bound(graph, bound) ?? skip
+                call_trait_rows_push(graph, ^trait_rows, row)
             }
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-            receiver_name: sema_call_generic_receiver_name(graph.interner, type_delta, resolved_receiver) ?? return [SemaCallMethodCandidate]{}
-            ^parameter: TGenericParam?{None}
+            receiver_name: call_generic_receiver_name(graph.interner, type_delta, resolved_receiver) ?? return [CallMethodCandidate]{}
+            ^parameter: foundation.TGenericParam?{None}
             ^index: generic_params.len()
             loop index > 0 {
                 index -= 1
@@ -741,22 +921,47 @@ sema_call_trait_method_candidates: fn(type_delta: ^[InternerDelta], graph: SemaR
                     break
                 }
             }
-            current: parameter ?? return [SemaCallMethodCandidate]{}
-            first_match = true
-            loop bound in current.bounds {
-                if sema_call_trait_row_for_symbol(graph, bound) == .Val(row) {
-                    sema_call_trait_rows_push(graph, ^trait_rows, row)
-                } else { owned_bounds.push(bound.copy()) }
+            if parameter == .Val(current) {
+                first_match = true
+                loop bound in current.bounds {
+                    if call_trait_row_for_symbol(graph, bound) == .Val(row) {
+                        call_trait_rows_push(graph, ^trait_rows, row)
+                    } else { owned_bounds.push(bound.copy()) }
+                }
+                if projection_has_constraints(generic_params) {
+                    extra_bounds: projection_trait_bounds_of(^type_delta, graph, type_module_row(graph, caller_module), resolved_receiver, generic_params)
+                    loop bound in extra_bounds {
+                        if call_trait_row_for_symbol(graph, bound) == .Val(row) {
+                            call_trait_rows_push(graph, ^trait_rows, row)
+                        } else {
+                            has_owned: loop existing in owned_bounds { if existing == bound { break true } } ?? false
+                            if !has_owned { owned_bounds.push(bound) }
+                        }
+                    }
+                }
+            } else if projection_is_generic_path(receiver_name, generic_params) {
+                first_match = true
+                proj_bounds: projection_trait_bounds_of(^type_delta, graph, type_module_row(graph, caller_module), resolved_receiver, generic_params)
+                loop bound in proj_bounds {
+                    if call_trait_row_for_symbol(graph, bound) == .Val(row) {
+                        call_trait_rows_push(graph, ^trait_rows, row)
+                    } else {
+                        has_owned: loop existing in owned_bounds { if existing == bound { break true } } ?? false
+                        if !has_owned { owned_bounds.push(bound) }
+                    }
+                }
+            } else {
+                return [CallMethodCandidate]{}
             }
         }
     }
-    ^candidates: [SemaCallMethodCandidate]{}
+    ^candidates: [CallMethodCandidate]{}
     loop trait_row in trait_rows {
         nominal: graph.modules[trait_row.module_index].nominals[trait_row.row]
-        if !sema_call_trait_visible(graph, nominal, caller_module, caller_package) { skip }
+        if !call_trait_visible(graph, nominal, caller_module, caller_package) { skip }
         loop trait_method in nominal.trait_methods {
-            if sema_graph_name_text(graph, trait_method.declaration.name) != method { skip }
-            candidate: sema_call_trait_method_candidate_from_registration(^type_delta, graph, nominal, trait_method, resolved_receiver, type_args, caller_module, generic_params, span, ^diagnostics) ?? skip
+            if graph_name_text(graph, trait_method.declaration.name) != method { skip }
+            candidate: call_trait_method_candidate_from_registration(^type_delta, graph, nominal, trait_method, resolved_receiver, type_args, caller_module, generic_params, span, ^diagnostics) ?? skip
             duplicate: loop existing in candidates {
                 if existing.method.symbol == candidate.method.symbol {
                     break true
@@ -768,84 +973,11 @@ sema_call_trait_method_candidates: fn(type_delta: ^[InternerDelta], graph: SemaR
     }
     if candidates.len() > 0 { return candidates }
     loop bound in owned_bounds {
-        candidate: sema_call_owned_trait_method_candidate(^type_delta, graph, bound, resolved_receiver, method, type_args, caller_module, generic_params, span, ^diagnostics) ?? skip
+        candidate: call_owned_trait_method_candidate(^type_delta, graph, bound, resolved_receiver, method, type_args, caller_module, generic_params, span, ^diagnostics) ?? skip
         candidates.push(candidate)
         break
     }
     candidates
-}
-
-// A type parameter bounded by a bare-bound compiler-owned trait (OWNED_TRAITS,
-// which no module declares, so it has no registered row) calls the method
-// that trait's row declares, its parameter and return types resolved where the
-// call is and each parameter taking the access the row gives it (`buffer:
-// &[U8]` is a Write argument). The reference names the trait, so IR
-// dispatches each instance's call to its receiver's implementation
-// (ir_method_key).
-sema_call_owned_trait_method_candidate: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, bound: SymbolID, receiver_type: TypeID, method: String, type_args: [TypeID], caller_module: ModuleID, generic_params: [TGenericParam], span: Span, diagnostics: ^[Diagnostic]) -> SemaCallMethodCandidate? {
-    // A builtin bound is a row of the builtin range; its key ends in the
-    // trait's name.
-    trait_name: symbol_key_leaf(symbol_table_key(graph.symbols, bound))
-    builtin: sema_type_builtin_trait_symbol(trait_name) ?? return None
-    if builtin.id != bound { return None }
-    owned: owned_trait(trait_name) ?? return None
-    ^wanted: OwnedMethod?{None}
-    if owned.contract == .Methods(methods, _, _) {
-        loop declared in methods {
-            if declared.name == method {
-                wanted = Val(declared)
-                break
-            }
-        }
-    }
-    found: wanted ?? return None
-    if found.receiver == .Static { return None }
-    convention: if found.receiver == {
-        .Fixed(access) -> access
-        .Static | .Any -> AccessConvention.Read
-    }
-    if type_args.len() > 0 {
-        diagnostics.push(sema_error("E0119", span, "`{method}` is not generic", "trait method declarations do not carry independent type parameters", "remove the explicit method type arguments"))
-        return None
-    }
-    // The row's return is the written one, a `T E!` included, as a registered
-    // trait method's is (sema_call_trait_method_candidate_from_registration),
-    // so `source.read(n) ?? ...` takes the read's IOError.
-    ret: if !type_is_none(if found.returns == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }) {
-        returned: found.returns
-        returned_id: if returned == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
-        Val(sema_type_resolve_declared_with_generics(^type_delta, graph, returned_id, caller_module, generic_params))
-    } else {
-        None
-    }
-    ^params: [TypeID]{receiver_type.copy()}
-    ^names: [String]{"self"}
-    ^conventions: [AccessConvention]{convention}
-    // move: `found` is this call's own row; its parameter names become the metadata's.
-    loop param in found.params.move() {
-        ty_id: types_intern_syntax(graph.interner, ^type_delta, param.ty)
-        params.push(sema_type_resolve_declared_with_generics(^type_delta, graph, ty_id, caller_module, generic_params))
-        conventions.push(param.access)
-        names.push(param.name)
-    }
-    count: params.len()
-    defaults: [loop _ in 0..<count { FunctionDefaultRef?{None} }]
-    variadic: [loop _ in 0..<count { false }]
-    metadata: FunctionCallMetadata{names: names, defaults: defaults, variadic: variadic, conventions: conventions}
-    SemaCallMethodCandidate{
-        method: TMethodRef{symbol: symbol_builtin_method(trait_name, method) ?? return None, name: method.copy(), mangled: false, trait_owner: Val(builtin.id.move()), operator_identity: None},
-        signature: types_make(graph.interner, ^type_delta, TypeView.Fn{params: [loop each_type in params.move() { 
-            _tid_791: each_type
-            _tid_791
-        }], ret: ret ?? type_none(), effect_bound: None, param_contract: None, call_metadata: Val(metadata), return_view_provenance: None}),
-        receiver_type: receiver_type.copy(),
-        receiver_convention: convention,
-        receiver_offset: 1,
-        type_args: [TypeID]{},
-        generic_params: [SemaInferenceTypeParam]{},
-        generic_substitutions: [SemaInferenceBinding]{},
-        generic_evidence: [SemaInferenceBoundEvidence]{},
-    }
 }
 
 // A nominal's trait impl answers a method it doesn't write with the trait's
@@ -853,8 +985,8 @@ sema_call_owned_trait_method_candidate: fn(type_delta: ^[InternerDelta], graph: 
 // dispatches through the trait, whose emitted form carries the default body and
 // the delegation forwarding. A top-level `impl T.Trait` and an `impl Trait`
 // block in the body of `T` answer the same way.
-sema_call_implemented_trait_method_candidates: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, nominal: SemaRegistrationNominal, receiver_type: TypeID, method: String, type_args: [TypeID], caller_module: ModuleID, caller_package: String, generic_params: [TGenericParam], span: Span, diagnostics: ^[Diagnostic]) -> [SemaCallMethodCandidate] {
-    ^candidates: [SemaCallMethodCandidate]{}
+call_implemented_trait_method_candidates: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, nominal: RegistrationNominal, receiver_type: foundation.TypeID, method: String, type_args: [foundation.TypeID], caller_module: names_mod.ModuleID, caller_package: String, generic_params: [foundation.TGenericParam], span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> [CallMethodCandidate] {
+    ^candidates: [CallMethodCandidate]{}
     loop graph_module_index in 0..<graph.modules.len() {
         loop implementation_index in 0..<graph.modules[graph_module_index].impls.len() {
             if graph.modules[graph_module_index].impls[implementation_index].target_identity_key != nominal.identity_key {
@@ -867,41 +999,22 @@ sema_call_implemented_trait_method_candidates: fn(type_delta: ^[InternerDelta], 
                 }
             } ?? false
             if written { skip }
-            trait_row: sema_call_trait_row_for_symbol(graph, trait_symbol.id) ?? skip
+            trait_row: call_trait_row_for_symbol(graph, trait_symbol.id) ?? skip
             delegated: graph.modules[graph_module_index].impls[implementation_index].delegation_field != .None
-            sema_call_unwritten_trait_method_candidates(^type_delta, graph, trait_row, delegated, receiver_type, method, type_args, caller_module, caller_package, generic_params, span, ^diagnostics, ^candidates)
+            call_unwritten_trait_method_candidates(^type_delta, graph, trait_row, delegated, receiver_type, method, type_args, caller_module, caller_package, generic_params, span, ^diagnostics, ^candidates)
         }
     }
     if nominal.source == .SourceAST(item) {
-        loop block in sema_registration_item_trait_blocks(item) {
+        loop block in registration_item_trait_blocks(item) {
             ^written: false
             loop function in block.methods {
-                if sema_graph_name_text(graph, function.name) == method { written = true }
+                if graph_name_text(graph, function.name) == method { written = true }
             }
             if written { skip }
-            trait_row: sema_checked_trait_nominal_row(^type_delta, graph, nominal.symbol.module_identity, sema_graph_name_text(graph, block.trait_name)) ?? skip
-            sema_call_unwritten_trait_method_candidates(^type_delta, graph, trait_row, block.delegation_field != name_empty(), receiver_type, method, type_args, caller_module, caller_package, generic_params, span, ^diagnostics, ^candidates)
+            trait_row: trait_nominal_row(^type_delta, graph, nominal.symbol.module_identity, graph_name_text(graph, block.trait_name)) ?? skip
+            call_unwritten_trait_method_candidates(^type_delta, graph, trait_row, block.delegation_field != names_mod.name_empty(), receiver_type, method, type_args, caller_module, caller_package, generic_params, span, ^diagnostics, ^candidates)
         }
     }
     candidates
 }
-
-// The trait's `method` for an impl that doesn't write it: its default body,
-// or any method when the impl delegates.
-sema_call_unwritten_trait_method_candidates: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, trait_row: SemaRegistrationRowRef, delegated: Bool, receiver_type: TypeID, method: String, type_args: [TypeID], caller_module: ModuleID, caller_package: String, generic_params: [TGenericParam], span: Span, diagnostics: ^[Diagnostic], candidates: ^[SemaCallMethodCandidate]) {
-    trait_nominal: graph.modules[trait_row.module_index].nominals[trait_row.row]
-    if !sema_call_trait_visible(graph, trait_nominal, caller_module, caller_package) {
-        return
-    }
-    loop trait_method in trait_nominal.trait_methods {
-        if sema_graph_name_text(graph, trait_method.declaration.name) != method { skip }
-        if !delegated && trait_method.declaration.default_body == .None { skip }
-        candidate: sema_call_trait_method_candidate_from_registration(^type_delta, graph, trait_nominal, trait_method, receiver_type, type_args, caller_module, generic_params, span, ^diagnostics) ?? skip
-        duplicate: loop existing in candidates {
-            if existing.method.symbol == candidate.method.symbol {
-                break true
-            }
-        } ?? false
-        if !duplicate { candidates.push(candidate) }
-    }
 }

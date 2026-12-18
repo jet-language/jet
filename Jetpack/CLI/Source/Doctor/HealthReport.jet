@@ -350,7 +350,7 @@ cli_doctor_git_registry_probe: fn(url: String) -[Env, Exec, Time, Time.Wait]> Do
 cli_doctor_registry_url_has_credentials: fn(value: String) -> Bool {
     if value.contains("?") || value.contains("#") { return true }
     halves: value.split_once("://") ?? return false
-    ^authority: halves.after
+    ^authority: halves.after.copy()
     separators: [String]{"/", "?", "#"}
     loop separator in separators { authority = authority.split_once(separator)?.before ?? authority }
     authority.contains("@")
@@ -375,9 +375,9 @@ cli_doctor_check_locks: fn(project: String, roots: HangarRoots) -[FS, Env]> Doct
             if files.suffix(entry.path) != ".lock" { skip }
             if env_lock_state(entry.path) == {
                 .Ok(state) -> {
-                    if state == RuntimeLockState.Held { held.push(entry.name) }
+                    if state == RuntimeLockState.Held { held.push(entry.name.copy()) }
                 }
-                .Err(_) -> unknown.push(entry.name)
+                .Err(_) -> unknown.push(entry.name.copy())
             }
         }
     }
@@ -405,18 +405,10 @@ cli_doctor_check_cache: fn(roots: HangarRoots) -[FS, Env, Time]> DoctorCheck {
 
 // ── Signing key ──
 
-// `JET_KEYS_DIR`, else `<home>/.jet/keys` (HOME, then USERPROFILE, then `.`).
-cli_doctor_keys_dir: fn() -[Env]> String {
-    explicit: sys.get(ENV_JET_KEYS_DIR) ?? ""
-    if explicit != "" { return explicit }
-    home: sys.get("HOME") ?? sys.get("USERPROFILE") ?? "."
-    files.join(home, ".jet/keys")
-}
-
 cli_doctor_check_signing_key: fn() -[FS, Env]> DoctorCheck {
     registry: sys.get(ENV_JET_REGISTRY_NAME) ?? "jet"
-    secret: files.join(cli_doctor_keys_dir(), "{registry}.ed25519")
-    public: files.join(cli_doctor_keys_dir(), "{registry}.ed25519.pub")
+    secret: files.join(foundation_user_keys_dir(), "{registry}.ed25519")
+    public: files.join(foundation_user_keys_dir(), "{registry}.ed25519.pub")
     if !files.is_file(secret) || !files.is_file(public) {
         return DoctorCheck.degraded("signing", "signing key for `{registry}` is missing or incomplete", "run `jet registry keygen` before publishing")
     }

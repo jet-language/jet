@@ -4,85 +4,6 @@ use {
     sys: core.sys
 }
 
-kit_steps_capture_valid: fn(words: [String], original: String) -> Bool {
-    if words.len() < 3 || words[0] == "" { return false }
-    if words[1] == "=" {
-        kind: words[2]
-        if kind == "first-spawnable" { return words.len() > 3 }
-        // `NAME = elapsed`: the last step's wall time, in nanoseconds.
-        if kind == "elapsed" { return words.len() == 3 }
-        if kind == "prefixed" {
-            if words.len() < 5 || !kit_steps_subject_valid(words[3]) { return false }
-            loop index in 4..<words.len() {
-                if index % 2 == 1 && words[index] != "|" { return false }
-            }
-            return words.len() % 2 == 1
-        }
-        if kind == "replace-range" {
-            return words.len() == 8 && words[3] == "file" && kit_steps_relative_path(words[4]) && kit_steps_range_bound_valid(words[5]) && kit_steps_range_bound_valid(words[6])
-        }
-        if kind == "tree-contents" {
-            return (words.len() == 4 || (words.len() == 5 && words[4] == "recursive")) && kit_steps_relative_path(words[3])
-        }
-        if kind == "concat-files" {
-            return words.len() == 5 && words[4] == "sorted" && kit_steps_relative_path(words[3])
-        }
-        if kind == "entries" || kind == "sole-entry" || kind == "first-entry" || kind == "tree-bytes" {
-            if words.len() < 4 { return false }
-            if kind == "first-entry" {
-                return (words.len() == 4 || (words.len() == 6 && words[4] == "child-is-file" && kit_steps_relative_path(words[5]))) && kit_steps_relative_path(words[3])
-            }
-            if kind == "tree-bytes" { return words.len() == 4 && kit_steps_relative_path(words[3]) }
-            return kit_steps_entries_valid(words.slice(3, words.len()))
-        }
-        if kind == "size" || kind == "opt-bytes" || kind == "sha256" || kind == "permissions" {
-            return words.len() == 5 && words[3] == "file" && kit_steps_relative_path(words[4])
-        }
-        if kind == "text" || kind == "lines" {
-            if words.len() < 4 { return false }
-            if !kit_steps_subject_valid(words[3]) { return false }
-            subject: kit_steps_subject(words[3])
-            if subject == "file" || subject == "file?" {
-                return words.len() == 5 && kit_steps_relative_path(words[4])
-            }
-            return words.len() == 4
-        }
-        return false
-    }
-    if !kit_steps_subject_valid(words[1]) { return false }
-    subject: kit_steps_subject(words[1])
-    offset: if subject == "file" || subject == "file?" { 1 } else { 0 }
-    if words.len() <= 3 + offset { return false }
-    if offset == 1 && !kit_steps_relative_path(words[2]) { return false }
-    kind: words[2 + offset]
-    if kind == "doc" || kind == "ndjson" || kind == "toml" {
-        return words.len() == 4 + offset && kit_steps_json_path(kit_steps_json_preview(words[3 + offset])) != None
-    }
-    if kind == "line" {
-        return words.len() == 5 + offset && words[3 + offset] == "^=" && kit_steps_reason(original)
-    }
-    if kind == "after" {
-        return (words.len() == 4 + offset || (words.len() == 5 + offset && words[4 + offset] == "trim")) && kit_steps_reason(original)
-    }
-    false
-}
-
-kit_steps_capture_subject: fn(selector: String, path: String, context: KitStepCtx, state: KitStepState) -> String Err! {
-    subject: kit_steps_subject(selector)
-    ^text: kit_steps_select_stream(state.last.stdout, state.last.stderr, subject)
-    if subject.starts_with("cap:") {
-        text = kit_steps_state_subject(kit_steps_byte_slice(subject, 4, subject.count_bytes()), state) ?? return Err("captured subject unavailable")
-    }
-    if subject == "file" || subject == "file?" {
-        location: kit_steps_work_path(path, context.env, context.work, context.scratch, state.built) ?? return Err("capture file escapes work")
-        // A binary file's text pieces stay capturable.
-        if subject == "file?" && !files.exists(location) { text = "" } else {
-            text = kit_steps_utf8_lossy(files.read_bytes(location) !! return Err("capture file: {err:Debug}"))
-        }
-    }
-    Ok(kit_steps_transform(text, kit_steps_subject_transform(selector)) ?? return Err("capture subject transform failed"))
-}
-
 kit_steps_tree_bytes: fn(directory: String) -> Int Err! {
     ^total: 0
     entries: files.list_dir(directory) !! return Err("tree bytes directory: {err:Debug}")
@@ -96,12 +17,12 @@ kit_steps_tree_bytes: fn(directory: String) -> Int Err! {
     Ok(total)
 }
 
-kit_steps_capture_result: fn(value: String) -> KitSubjectResult {
-    KitSubjectResult{value: KitCapturedValue.Text(value.copy()), verdict: kit_expect_verdict("PASS", "")}
+kit_steps_capture_result: fn(value: String) -> common.SubjectResult {
+    common.SubjectResult{value: common.CapturedValue.Text(value.copy()), verdict: common.kit_expect_verdict("PASS", "")}
 }
 
-kit_steps_capture_failure: fn(status: String, detail: String) -> KitSubjectResult {
-    KitSubjectResult{verdict: kit_expect_verdict(status, detail)}
+kit_steps_capture_failure: fn(status: String, detail: String) -> common.SubjectResult {
+    common.SubjectResult{verdict: common.kit_expect_verdict(status, detail)}
 }
 
 // A name may join disjoint branches only for immutable host facts, or for
@@ -109,7 +30,7 @@ kit_steps_capture_failure: fn(status: String, detail: String) -> KitSubjectResul
 // Mutable files/env/captures/probes and unnamed streams are not evidence of
 // exclusion. Loop-local declarations disappear at their existing scope end;
 // += never grants permission to redeclare a capture.
-kit_steps_capture_guards: fn(plan: KitPlan, before: Int, inline: [String]) -> [String] {
+kit_steps_capture_guards: fn(plan: common.Plan, before: Int, inline: [String]) -> [String] {
     ^guards: [String]{}
     ^frames: [Int]{}
     loop index in 0..<before {
@@ -127,37 +48,37 @@ kit_steps_capture_guards: fn(plan: KitPlan, before: Int, inline: [String]) -> [S
     guards
 }
 
-kit_steps_capture_history_owner: fn(plan: KitPlan, subject: String, before: Int) -> Int {
-    label: if subject.ends_with(".stdout+stderr") { kit_steps_byte_slice(subject, 0, subject.count_bytes() - 14) } else { kit_steps_relation_label(subject) }
+kit_steps_capture_history_owner: fn(plan: common.Plan, subject: String, before: Int) -> Int {
+    label: if subject.ends_with(".stdout+stderr") { common.kit_steps_byte_slice(subject, 0, subject.count_bytes() - 14) } else { common.kit_steps_relation_label(subject) }
     ^owner: -1
     loop index in 0..<before {
         step: plan.steps[index]
-        if label != "" && step.label == label && kit_expect_named(["", "wait", "close", "poll"], step.action) {
+        if label != "" && step.label == label && common.kit_expect_named(["", "wait", "close", "poll"], step.action) {
             owner = index
         }
     }
     owner
 }
 
-kit_steps_capture_guard_disjoint: fn(plan: KitPlan, left: String, left_before: Int, right: String, right_before: Int) -> Bool {
-    a: kit_steps_tokens(kit_steps_body(left)) ?? return false
-    b: kit_steps_tokens(kit_steps_body(right)) ?? return false
+kit_steps_capture_guard_disjoint: fn(plan: common.Plan, left: String, left_before: Int, right: String, right_before: Int) -> Bool {
+    a: common.kit_steps_tokens(common.kit_steps_body(left)) ?? return false
+    b: common.kit_steps_tokens(common.kit_steps_body(right)) ?? return false
     if a.len() != b.len() || a.len() < 2 || a[0].text != b[0].text { return false }
-    if a.len() == 2 && kit_expect_named(["os", "os-name", "arch"], a[0].text) {
+    if a.len() == 2 && common.kit_expect_named(["os", "os-name", "arch"], a[0].text) {
         loop token in [a[1].text.copy(), b[1].text.copy()] {
             if token.starts_with("!") || token.contains("|") || token.contains("{{") { return false }
         }
         return a[1].text != b[1].text
     }
-    if a.len() != 3 || !kit_expect_named(["=", "!="], a[1].text) || !kit_expect_named(["=", "!="], b[1].text) || a[1].text == b[1].text || a[2].text != b[2].text || a[2].text.contains("{{") {
+    if a.len() != 3 || !common.kit_expect_named(["=", "!="], a[1].text) || !common.kit_expect_named(["=", "!="], b[1].text) || a[1].text == b[1].text || a[2].text != b[2].text || a[2].text.contains("{{") {
         return false
     }
     subject: a[0].text
     if !subject.ends_with(".stdout") && !subject.ends_with(".stderr") && !subject.ends_with(".stdout+stderr") {
         return false
     }
-    left_raw: kit_steps_byte_slice(left, a[2].start, a[2].end)
-    right_raw: kit_steps_byte_slice(right, b[2].start, b[2].end)
+    left_raw: common.kit_steps_byte_slice(left, a[2].start, a[2].end)
+    right_raw: common.kit_steps_byte_slice(right, b[2].start, b[2].end)
     if (!left_raw.starts_with("\"") && !left_raw.starts_with("'")) || (!right_raw.starts_with("\"") && !right_raw.starts_with("'")) {
         return false
     }
@@ -165,7 +86,115 @@ kit_steps_capture_guard_disjoint: fn(plan: KitPlan, left: String, left_before: I
     owner >= 0 && owner == kit_steps_capture_history_owner(plan, subject, right_before)
 }
 
-kit_steps_capture_duplicate_valid: fn(plan: KitPlan, name: String, conditions: [String]) -> Bool {
+kit_steps_range_capture_name: fn(word: String) -> String? {
+    if !word.starts_with("{{cap:") || !word.ends_with("}}") { return None }
+    name: common.kit_steps_byte_slice(word, 5, word.count_bytes() - 1)
+    if !common.kit_steps_env_name(name) { return None }
+    Val(name)
+}
+
+kit_steps_range_bound_valid: fn(word: String) -> Bool {
+    kit_steps_range_capture_name(word) != None || (Int.parse(word) !! -1) >= 0
+}
+
+// A whole `{cap:name}` word reads that capture; any other word is literal.
+kit_steps_range_word: fn(word: String, captures: [common.Capture]) -> String? {
+    name: kit_steps_range_capture_name(word) ?? return Val(word)
+    common.kit_steps_captured_subject(name, captures)
+}
+
+kit_steps_tree_contents: fn(directory: String, root: String, recursive: Bool) -> [common.TreeItem] Err! {
+    ^result: [common.TreeItem]{}
+    entries: files.list_dir(directory) !! return Err("tree-contents directory: {err:Debug}")
+    loop entry in entries {
+        info: files.stat(entry.path) !! return Err("tree-contents stat: {err:Debug}")
+        if info.is_symlink { skip }
+        if info.is_file {
+            bytes: files.read_bytes(entry.path) !! return Err("tree-contents read: {err:Debug}")
+            result.push(common.TreeItem{path: files.relative(entry.path, root), bytes: bytes})
+        } else if info.is_dir && recursive {
+            nested: kit_steps_tree_contents(entry.path, root, recursive) !! return Err(err)
+            loop item in nested { result.push(item) }
+        }
+    }
+    result.sort_by(fn(item) { item.path })
+    Ok(result)
+}
+
+common: module {
+kit_steps_capture_valid: fn(words: [String], original: String) -> Bool {
+    if words.len() < 3 || words[0] == "" { return false }
+    if words[1] == "=" {
+        kind: words[2]
+        if kind == {
+            "first-spawnable" -> return words.len() > 3
+            // `NAME = elapsed`: the last step's wall time, in nanoseconds.
+            "elapsed" -> return words.len() == 3
+            "prefixed" -> {
+                if words.len() < 5 || !kit_steps_subject_valid(words[3]) { return false }
+                loop index in 4..<words.len() {
+                    if index % 2 == 1 && words[index] != "|" { return false }
+                }
+                return words.len() % 2 == 1
+            }
+            "replace-range" -> return words.len() == 8 && words[3] == "file" && kit_steps_relative_path(words[4]) && kit_steps_range_bound_valid(words[5]) && kit_steps_range_bound_valid(words[6])
+            "tree-contents" -> return (words.len() == 4 || (words.len() == 5 && words[4] == "recursive")) && kit_steps_relative_path(words[3])
+            "concat-files" -> return words.len() == 5 && words[4] == "sorted" && kit_steps_relative_path(words[3])
+            "entries" | "sole-entry" | "first-entry" | "tree-bytes" -> {
+                if words.len() < 4 { return false }
+                if kind == {
+                    "first-entry" -> return (words.len() == 4 || (words.len() == 6 && words[4] == "child-is-file" && kit_steps_relative_path(words[5]))) && kit_steps_relative_path(words[3])
+                    "tree-bytes" -> return words.len() == 4 && kit_steps_relative_path(words[3])
+                    else -> {}
+                }
+                return kit_steps_entries_valid(words.slice(3, words.len()))
+            }
+            "size" | "opt-bytes" | "sha256" | "permissions" -> return words.len() == 5 && words[3] == "file" && kit_steps_relative_path(words[4])
+            "text" | "lines" -> {
+                if words.len() < 4 { return false }
+                if !kit_steps_subject_valid(words[3]) { return false }
+                subject: kit_steps_subject(words[3])
+                if subject == "file" || subject == "file?" {
+                    return words.len() == 5 && kit_steps_relative_path(words[4])
+                }
+                return words.len() == 4
+            }
+            else -> {}
+        }
+        return false
+    }
+    if !kit_steps_subject_valid(words[1]) { return false }
+    subject: kit_steps_subject(words[1])
+    offset: if subject == "file" || subject == "file?" { 1 } else { 0 }
+    if words.len() <= 3 + offset { return false }
+    if offset == 1 && !kit_steps_relative_path(words[2]) { return false }
+    kind: words[2 + offset]
+    if kind == {
+        "doc" | "ndjson" | "toml" -> return words.len() == 4 + offset && kit_steps_json_path(kit_steps_json_preview(words[3 + offset])) != None
+        "line" -> return words.len() == 5 + offset && words[3 + offset] == "^=" && kit_steps_reason(original)
+        "after" -> return (words.len() == 4 + offset || (words.len() == 5 + offset && words[4 + offset] == "trim")) && kit_steps_reason(original)
+        else -> {}
+    }
+    false
+}
+
+kit_steps_capture_subject: fn(selector: String, path: String, context: StepCtx, state: StepState) -> String Err! {
+    subject: kit_steps_subject(selector)
+    ^text: kit_steps_select_stream(state.last.stdout, state.last.stderr, subject)
+    if subject.starts_with("cap:") {
+        text = kit_steps_state_subject(kit_steps_byte_slice(subject, 4, subject.count_bytes()), state) ?? return Err("captured subject unavailable")
+    }
+    if subject == "file" || subject == "file?" {
+        location: kit_steps_work_path(path, context.env, context.work, context.scratch, state.built) ?? return Err("capture file escapes work")
+        // A binary file's text pieces stay capturable.
+        if subject == "file?" && !files.exists(location) { text = "" } else {
+            text = kit_steps_utf8_lossy(files.read_bytes(location) !! return Err("capture file: {err:Debug}"))
+        }
+    }
+    Ok(kit_steps_transform(text, kit_steps_subject_transform(selector)) ?? return Err("capture subject transform failed"))
+}
+
+kit_steps_capture_duplicate_valid: fn(plan: Plan, name: String, conditions: [String]) -> Bool {
     ^active: [Int]{}
     ^scopes: [Int]{}
     loop (index, step) in plan.steps {
@@ -200,7 +229,7 @@ kit_steps_capture_duplicate_valid: fn(plan: KitPlan, name: String, conditions: [
     true
 }
 
-kit_steps_captured_subject: fn(name: String, captures: [KitCapture]) -> String? {
+kit_steps_captured_subject: fn(name: String, captures: [Capture]) -> String? {
     loop capture in captures {
         if capture.name != name { skip }
         if capture.value == {
@@ -217,7 +246,7 @@ kit_steps_captured_subject: fn(name: String, captures: [KitCapture]) -> String? 
 }
 
 // A `cap:NAME` subject reads the innermost loop binding of that name, else the capture.
-kit_steps_state_named: fn(name: String, state: KitStepState) -> KitCapturedValue? {
+kit_steps_state_named: fn(name: String, state: StepState) -> CapturedValue? {
     count: state.bindings.len()
     loop offset in 0..<count {
         binding: state.bindings[count - 1 - offset]
@@ -226,7 +255,7 @@ kit_steps_state_named: fn(name: String, state: KitStepState) -> KitCapturedValue
     kit_steps_capture_named(name, state.captures)
 }
 
-kit_steps_state_subject: fn(name: String, state: KitStepState) -> String? {
+kit_steps_state_subject: fn(name: String, state: StepState) -> String? {
     count: state.bindings.len()
     loop offset in 0..<count {
         binding: state.bindings[count - 1 - offset]
@@ -239,134 +268,123 @@ kit_steps_state_subject: fn(name: String, state: KitStepState) -> String? {
     kit_steps_captured_subject(name, state.captures)
 }
 
-kit_steps_range_capture_name: fn(word: String) -> String? {
-    if !word.starts_with("{{cap:") || !word.ends_with("}}") { return None }
-    name: kit_steps_byte_slice(word, 5, word.count_bytes() - 1)
-    if !kit_steps_env_name(name) { return None }
-    Val(name)
-}
-
-kit_steps_range_bound_valid: fn(word: String) -> Bool {
-    kit_steps_range_capture_name(word) != None || (Int.parse(word) !! -1) >= 0
-}
-
-// A whole `{cap:name}` word reads that capture; any other word is literal.
-kit_steps_range_word: fn(word: String, captures: [KitCapture]) -> String? {
-    name: kit_steps_range_capture_name(word) ?? return Val(word)
-    kit_steps_captured_subject(name, captures)
-}
-
-kit_steps_capture_value: fn(words: [String], context: KitStepCtx, state: KitStepState) -> KitSubjectResult {
+kit_steps_capture_value: fn(words: [String], context: StepCtx, state: StepState) -> SubjectResult {
     if words[1] == "=" {
         kind: words[2]
-        if kind == "elapsed" { return kit_steps_capture_result("{state.last.elapsed_ns}") }
-        if kind == "first-spawnable" {
-            ^start: 3
-            loop index in 3..<(words.len() + 1) {
-                if index < words.len() && words[index] != "|" { skip }
-                if index == start {
-                    return kit_steps_capture_failure("REFUSED", "empty first-spawnable alternative")
+        if kind == {
+            "elapsed" -> return kit_steps_capture_result("{state.last.elapsed_ns}")
+            "first-spawnable" -> {
+                ^start: 3
+                loop index in 3..<(words.len() + 1) {
+                    if index < words.len() && words[index] != "|" { skip }
+                    if index == start {
+                        return kit_steps_capture_failure("REFUSED", "empty first-spawnable alternative")
+                    }
+                    ^argv: words.slice(start, index)
+                    if argv[0] == "jet" { argv[0] = context.env.jet.copy() }
+                    if argv[0] == "jetpack" { argv[0] = context.env.jetpack.copy() }
+                    overlay: kit_steps_environment(context.plan, context.env, context.work, context.scratch, state.built)
+                    if kit_exec_prepare(context.env, context.work, context.scratch, overlay) == .Val(stopped) {
+                        return kit_steps_capture_failure(if stopped.refused { "REFUSED" } else { "ERROR" }, stopped.error)
+                    }
+                    child: kit_exec_spawn(kit_exec_spec(context.env, argv, context.work, context.scratch, overlay), context.env.timeout) !! {
+                        start = index + 1
+                        skip
+                    }
+                    child.stdin.close()
+                    _: child.wait() !! return kit_steps_capture_failure("ERROR", "first-spawnable wait: {err:Debug}")
+                    return kit_steps_capture_result(argv[0])
                 }
-                ^argv: words.slice(start, index)
-                if argv[0] == "jet" { argv[0] = context.env.jet.copy() }
-                if argv[0] == "jetpack" { argv[0] = context.env.jetpack.copy() }
-                overlay: kit_steps_environment(context.plan, context.env, context.work, context.scratch, state.built)
-                if kit_exec_prepare(context.env, context.work, context.scratch, overlay) == .Val(stopped) {
-                    return kit_steps_capture_failure(if stopped.refused { "REFUSED" } else { "ERROR" }, stopped.error)
-                }
-                child: kit_exec_spawn(kit_exec_spec(context.env, argv, context.work, context.scratch, overlay), context.env.timeout) !! {
-                    start = index + 1
-                    skip
-                }
-                child.stdin.close()
-                _: child.wait() !! return kit_steps_capture_failure("ERROR", "first-spawnable wait: {err:Debug}")
-                return kit_steps_capture_result(argv[0])
+                return SubjectResult{value: CapturedValue.Absent, verdict: kit_expect_verdict("PASS", "")}
             }
-            return KitSubjectResult{value: KitCapturedValue.Absent, verdict: kit_expect_verdict("PASS", "")}
-        }
-        if kind == "prefixed" {
-            source: kit_steps_capture_subject(words[3], "", context, state) !! return kit_steps_capture_failure("ERROR", "{err:Debug}")
-            lines: source.lines()
-            loop index in 4..<words.len() {
-                if words[index] == "|" { skip }
-                prefix: words[index]
-                loop line in lines {
-                    if line.starts_with(prefix) {
-                        return kit_steps_capture_result(kit_steps_byte_slice(line, prefix.count_bytes(), line.count_bytes()))
+            "prefixed" -> {
+                source: kit_steps_capture_subject(words[3], "", context, state) !! return kit_steps_capture_failure("ERROR", "{err:Debug}")
+                lines: source.lines()
+                loop index in 4..<words.len() {
+                    if words[index] == "|" { skip }
+                    prefix: words[index]
+                    loop line in lines {
+                        if line.starts_with(prefix) {
+                            return kit_steps_capture_result(kit_steps_byte_slice(line, prefix.count_bytes(), line.count_bytes()))
+                        }
                     }
                 }
+                return kit_steps_capture_failure("FAIL", "capture prefix markers missing")
             }
-            return kit_steps_capture_failure("FAIL", "capture prefix markers missing")
-        }
-        if kind == "text" || kind == "lines" {
-            source: kit_steps_capture_subject(words[3], if words.len() == 5 { words[4] } else { "" }, context, state) !! return kit_steps_capture_failure("ERROR", "{err:Debug}")
-            if kind == "text" {
-                transform: kit_steps_subject_transform(words[3])
-                if transform.ends_with("cursor_up_counts") || transform.ends_with("visible_cols") {
-                    ^numbers: [Int]{}
-                    loop line in kit_steps_rust_lines(source) {
-                        numbers.push(Int.parse(line) !! return kit_steps_capture_failure("FAIL", "list transform produced a non-integer"))
+            "text" | "lines" -> {
+                source: kit_steps_capture_subject(words[3], if words.len() == 5 { words[4] } else { "" }, context, state) !! return kit_steps_capture_failure("ERROR", "{err:Debug}")
+                if kind == "text" {
+                    transform: kit_steps_subject_transform(words[3])
+                    if transform.ends_with("cursor_up_counts") || transform.ends_with("visible_cols") {
+                        ^numbers: [Int]{}
+                        loop line in kit_steps_rust_lines(source) {
+                            numbers.push(Int.parse(line) !! return kit_steps_capture_failure("FAIL", "list transform produced a non-integer"))
+                        }
+                        return SubjectResult{value: CapturedValue.Numbers(numbers), verdict: kit_expect_verdict("PASS", "")}
                     }
-                    return KitSubjectResult{value: KitCapturedValue.Numbers(numbers), verdict: kit_expect_verdict("PASS", "")}
                 }
+                return kit_steps_capture_result(if kind == "text" { source } else { "{kit_steps_lines(source)}" })
             }
-            return kit_steps_capture_result(if kind == "text" { source } else { "{kit_steps_lines(source)}" })
+            else -> {}
         }
         raw: if kind == "size" || kind == "sha256" || kind == "permissions" || kind == "replace-range" { words[4].copy() } else { words[3].copy() }
         directory: kit_steps_work_path(raw, context.env, context.work, context.scratch, state.built) ?? return kit_steps_capture_failure("REFUSED", "capture path escapes work")
-        if kind == "size" {
-            info: files.stat(directory) !! return kit_steps_capture_failure("ERROR", "capture size: {err:Debug}")
-            return kit_steps_capture_result("{info.size}")
-        }
-        if kind == "sha256" {
-            bytes: files.read_bytes(directory) !! return kit_steps_capture_failure("ERROR", "capture digest: {err:Debug}")
-            return kit_steps_capture_result(crypto.sha256(bytes).hex())
-        }
-        if kind == "permissions" {
-            info: files.stat(directory) !! return kit_steps_capture_failure("ERROR", "capture permissions: {err:Debug}")
-            return kit_steps_capture_result(if sys.family() == "windows" { "{info.readonly}" } else { kit_steps_octal_text(info.mode % 4096) })
-        }
-        if kind == "replace-range" {
-            text: files.read(directory) !! return kit_steps_capture_failure("ERROR", "replace-range read: {err:Debug}")
-            start: Int.parse(kit_steps_range_word(words[5], state.captures) ?? return kit_steps_capture_failure("ERROR", "replace-range start capture unavailable")) !! -1
-            end: Int.parse(kit_steps_range_word(words[6], state.captures) ?? return kit_steps_capture_failure("ERROR", "replace-range end capture unavailable")) !! -1
-            replacement: kit_steps_range_word(words[7], state.captures) ?? return kit_steps_capture_failure("ERROR", "replace-range text capture unavailable")
-            bytes: text.bytes()
-            if start < 0 || end < start || end > bytes.len() {
-                return kit_steps_capture_failure("FAIL", "replace-range invalid span")
+        if kind == {
+            "size" -> {
+                info: files.stat(directory) !! return kit_steps_capture_failure("ERROR", "capture size: {err:Debug}")
+                return kit_steps_capture_result("{info.size}")
             }
-            if (start < bytes.len() && Int{bytes[start]} >= 128 && Int{bytes[start]} < 192) || (end < bytes.len() && Int{bytes[end]} >= 128 && Int{bytes[end]} < 192) {
-                return kit_steps_capture_failure("FAIL", "replace-range not on UTF-8 boundaries")
+            "sha256" -> {
+                bytes: files.read_bytes(directory) !! return kit_steps_capture_failure("ERROR", "capture digest: {err:Debug}")
+                return kit_steps_capture_result(crypto.sha256(bytes).hex())
             }
-            return kit_steps_capture_result("{kit_steps_byte_slice(text, 0, start)}{replacement}{kit_steps_byte_slice(text, end, text.count_bytes())}")
-        }
-        if kind == "tree-contents" {
-            items: kit_steps_tree_contents(directory, directory, words.len() == 5) !! return kit_steps_capture_failure("ERROR", "{err:Debug}")
-            return KitSubjectResult{value: KitCapturedValue.Tree(items), verdict: kit_expect_verdict("PASS", "")}
-        }
-        if kind == "concat-files" {
-            ^entries: files.list_dir(directory) !! return kit_steps_capture_failure("ERROR", "concat-files directory: {err:Debug}")
-            entries.sort_by(fn(entry) { entry.name })
-            ^combined: ""
-            loop entry in entries {
-                bytes: files.read_bytes(entry.path) !! return kit_steps_capture_failure("ERROR", "concat-files read: {err:Debug}")
-                combined = "{combined}{kit_steps_utf8_lossy(bytes)}"
+            "permissions" -> {
+                info: files.stat(directory) !! return kit_steps_capture_failure("ERROR", "capture permissions: {err:Debug}")
+                return kit_steps_capture_result(if sys.family() == "windows" { "{info.readonly}" } else { kit_steps_octal_text(info.mode % 4096) })
             }
-            return kit_steps_capture_result(combined)
-        }
-        if kind == "tree-bytes" {
-            size: kit_steps_tree_bytes(directory) !! return kit_steps_capture_failure("ERROR", "{err:Debug}")
-            return kit_steps_capture_result("{size}")
-        }
-        if kind == "first-entry" {
-            entries: files.list_dir(directory) !! return kit_steps_capture_failure("ERROR", "first-entry: {err:Debug}")
-            loop entry in entries {
-                if words.len() == 6 && !kit_steps_path_is_file(files.join(entry.path, words[5])) {
-                    skip
+            "replace-range" -> {
+                text: files.read(directory) !! return kit_steps_capture_failure("ERROR", "replace-range read: {err:Debug}")
+                start: Int.parse(kit_steps_range_word(words[5], state.captures) ?? return kit_steps_capture_failure("ERROR", "replace-range start capture unavailable")) !! -1
+                end: Int.parse(kit_steps_range_word(words[6], state.captures) ?? return kit_steps_capture_failure("ERROR", "replace-range end capture unavailable")) !! -1
+                replacement: kit_steps_range_word(words[7], state.captures) ?? return kit_steps_capture_failure("ERROR", "replace-range text capture unavailable")
+                bytes: text.bytes()
+                if start < 0 || end < start || end > bytes.len() {
+                    return kit_steps_capture_failure("FAIL", "replace-range invalid span")
                 }
-                return kit_steps_capture_result(entry.path)
+                if (start < bytes.len() && Int{bytes[start]} >= 128 && Int{bytes[start]} < 192) || (end < bytes.len() && Int{bytes[end]} >= 128 && Int{bytes[end]} < 192) {
+                    return kit_steps_capture_failure("FAIL", "replace-range not on UTF-8 boundaries")
+                }
+                return kit_steps_capture_result("{kit_steps_byte_slice(text, 0, start)}{replacement}{kit_steps_byte_slice(text, end, text.count_bytes())}")
             }
-            return kit_steps_capture_failure("FAIL", "first-entry directory has no matching entry")
+            "tree-contents" -> {
+                items: kit_steps_tree_contents(directory, directory, words.len() == 5) !! return kit_steps_capture_failure("ERROR", "{err:Debug}")
+                return SubjectResult{value: CapturedValue.Tree(items), verdict: kit_expect_verdict("PASS", "")}
+            }
+            "concat-files" -> {
+                ^entries: files.list_dir(directory) !! return kit_steps_capture_failure("ERROR", "concat-files directory: {err:Debug}")
+                entries.sort_by(fn(entry) { entry.name })
+                ^combined: ""
+                loop entry in entries {
+                    bytes: files.read_bytes(entry.path) !! return kit_steps_capture_failure("ERROR", "concat-files read: {err:Debug}")
+                    combined = "{combined}{kit_steps_utf8_lossy(bytes)}"
+                }
+                return kit_steps_capture_result(combined)
+            }
+            "tree-bytes" -> {
+                size: kit_steps_tree_bytes(directory) !! return kit_steps_capture_failure("ERROR", "{err:Debug}")
+                return kit_steps_capture_result("{size}")
+            }
+            "first-entry" -> {
+                entries: files.list_dir(directory) !! return kit_steps_capture_failure("ERROR", "first-entry: {err:Debug}")
+                loop entry in entries {
+                    if words.len() == 6 && !kit_steps_path_is_file(files.join(entry.path, words[5])) {
+                        skip
+                    }
+                    return kit_steps_capture_result(entry.path)
+                }
+                return kit_steps_capture_failure("FAIL", "first-entry directory has no matching entry")
+            }
+            else -> {}
         }
         paths: kit_steps_entries(directory, words.slice(3, words.len())) !! return kit_steps_capture_failure("ERROR", "{err:Debug}")
         if kind == "entries" { return kit_steps_capture_result("{paths.len()}") }
@@ -379,15 +397,16 @@ kit_steps_capture_value: fn(words: [String], context: KitStepCtx, state: KitStep
     offset: if subject == "file" || subject == "file?" { 1 } else { 0 }
     source: kit_steps_capture_subject(words[1], if offset == 1 { words[2] } else { "" }, context, state) !! return kit_steps_capture_failure("ERROR", "{err:Debug}")
     kind: words[2 + offset]
-    if kind == "line" {
-        return kit_steps_capture_result(kit_steps_line(source, words[4 + offset], "") ?? return kit_steps_capture_failure("FAIL", "capture prefix line missing"))
-    }
-    if kind == "after" {
-        marker: words[3 + offset]
-        line: kit_steps_first_line(source, marker) ?? return kit_steps_capture_failure("FAIL", "capture marker line missing")
-        at: kit_steps_byte_index(line, marker) ?? return kit_steps_capture_failure("FAIL", "capture marker missing")
-        value: kit_steps_byte_slice(line, at + marker.count_bytes(), line.count_bytes())
-        return kit_steps_capture_result(if words.len() == 5 + offset { value.trim().copy() } else { value })
+    if kind == {
+        "line" -> return kit_steps_capture_result(kit_steps_line(source, words[4 + offset], "") ?? return kit_steps_capture_failure("FAIL", "capture prefix line missing"))
+        "after" -> {
+            marker: words[3 + offset]
+            line: kit_steps_first_line(source, marker) ?? return kit_steps_capture_failure("FAIL", "capture marker line missing")
+            at: kit_steps_byte_index(line, marker) ?? return kit_steps_capture_failure("FAIL", "capture marker missing")
+            value: kit_steps_byte_slice(line, at + marker.count_bytes(), line.count_bytes())
+            return kit_steps_capture_result(if words.len() == 5 + offset { value.trim().copy() } else { value })
+        }
+        else -> {}
     }
     kit_steps_capture_result(kit_steps_json_scalar(source, kind, words[3 + offset]) !! return kit_steps_capture_failure("FAIL", "{err:Debug}"))
 }
@@ -409,27 +428,10 @@ kit_steps_path_is_file: fn(path: String) -> Bool {
     info.is_file
 }
 
-kit_steps_tree_contents: fn(directory: String, root: String, recursive: Bool) -> [KitTreeItem] Err! {
-    ^result: [KitTreeItem]{}
-    entries: files.list_dir(directory) !! return Err("tree-contents directory: {err:Debug}")
-    loop entry in entries {
-        info: files.stat(entry.path) !! return Err("tree-contents stat: {err:Debug}")
-        if info.is_symlink { skip }
-        if info.is_file {
-            bytes: files.read_bytes(entry.path) !! return Err("tree-contents read: {err:Debug}")
-            result.push(KitTreeItem{path: files.relative(entry.path, root), bytes: bytes})
-        } else if info.is_dir && recursive {
-            nested: kit_steps_tree_contents(entry.path, root, recursive) !! return Err(err)
-            loop item in nested { result.push(item) }
-        }
-    }
-    result.sort_by(fn(item) { item.path })
-    Ok(result)
-}
-
-kit_steps_capture_named: fn(name: String, captures: [KitCapture]) -> KitCapturedValue? {
+kit_steps_capture_named: fn(name: String, captures: [Capture]) -> CapturedValue? {
     loop capture in captures {
         if capture.name == name { return Val(capture.value.copy()) }
     }
     None
+}
 }

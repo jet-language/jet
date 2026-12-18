@@ -1,27 +1,15 @@
 // The sandboxed build executor (front end complete, no remote binding, no
 // compiler runner: the entry `jet cc` / `jet c++` use).
 // Every action and probe runs through the one native child boundary
-// (Foundation NativeSandbox: Linux Bubblewrap, macOS Seatbelt); there is no
+// (Foundation NativeSandbox: Linux native isolation, macOS Seatbelt); there is no
 // unsandboxed fallback. The actions of one batch run at once, each in its
 // own child; every member still runs and the batch reports its first error
 // in action order.
 use {
     jet_environment_names.[ENV_JET_BUILD_THREADS]
-    jet_foundation.[DiagnosticBuildError, DiagnosticErrorDetails, DiagnosticErrorField, foundation_json_quote]
-    jet_pkg_model.[pkg_json_text]
-    jetpack_foundation.[
-        BuildEffect,
-        NATIVE_SANDBOX_DEFAULT_ACTION_TIMEOUT_MS,
-        NativeSandboxCommand,
-        NativeSandboxError,
-        NativeSandboxMount,
-        foundation_find_folder,
-        foundation_library_folders,
-        foundation_native_sandbox_command,
-        foundation_native_sandbox_finish,
-        foundation_run_native_sandboxed_with_timeout_and_mounts,
-        foundation_sandbox_program_argument,
-    ]
+    diagnostic: jet_foundation.diagnostic
+    json_tree: jet_pkg_model.json_tree
+    build_effect: jetpack_foundation.build_effect
     files: core.files
     process: core.process
     random: core.crypto.random
@@ -29,32 +17,31 @@ use {
     sys: core.sys
     time: core.time
 }
-
-BuildProbeFact: struct {
-    name: String,
-    success: Bool,
-    detail: String,
-    reproducibility: ReproducibilityClass,
-    toolchain: ToolchainHandle,
-    toolchain_provenance: ContentDigest,
+use {
+    build_types
+    files_mod: files
+    find_folder: jetpack_foundation.find_folder
+    json_mod: jet_foundation.json
+    model_mod: model
+    native_sandbox: jetpack_foundation.native_sandbox
 }
 
 BuildExecutionResult: struct {
-    report: BuildExecutionReport,
-    probes: [BuildProbeFact],
+    report: common.BuildExecutionReport,
+    probes: [common.BuildProbeFact],
 }
 
 #Error
 BuildExecutionError: enum {
-    MissingGrant(action: String, capability: BuildEffect),
+    MissingGrant(action: String, capability: build_effect.BuildEffect),
     SandboxUnavailable(reason: String),
     IO(action: String, detail: String),
     TimedOut(action: String, limit_ms: Int),
     OverCPU(action: String, limit_ms: Int, cores: Int, used_ms: Int),
     ProbeFailed(probe: String, detail: String),
     FolderNotFound(probe: String, file: String, searched: [String]),
-    Reported(report: DiagnosticBuildError),
-    InvalidGraph(HermeticBuildError),
+    Reported(report: diagnostic.BuildFault),
+    InvalidGraph(model_mod.HermeticBuildError),
     HandEdited(action: String, path: String),
 
     // No native sandbox can run the action here; `reason` says why.
@@ -70,7 +57,7 @@ BuildExecutionError: enum {
     // The action's kept output `path` holds bytes no build wrote, so the
     // action published none of its outputs.
 
-    report: fn(self) -> DiagnosticBuildError? {
+    report: fn(self) -> diagnostic.BuildFault? {
         if self == {
             .Reported(report) -> Val(report)
             .MissingGrant(_, _) | .SandboxUnavailable(_) | .IO(_, _) | .TimedOut(_, _) | .OverCPU(_, _, _, _) | .ProbeFailed(_, _) | .FolderNotFound(_, _, _) | .InvalidGraph(_) | .HandEdited(_, _) -> None
@@ -81,17 +68,17 @@ BuildExecutionError: enum {
 }
 
 // E3505 with the `BuildActionFailure` details.
-build_action_failure_report: fn(action: String, exit_code: Int, stderr: String) -> DiagnosticBuildError {
-    DiagnosticBuildError{
+build_action_failure_report: fn(action: String, exit_code: Int, stderr: String) -> diagnostic.BuildFault {
+    diagnostic.BuildFault{
         code: Val("E3505"),
         message: "build action `{action}` exited with status {exit_code}",
         typed_identity: Val("BuildAction.Failed"),
-        details: Val(DiagnosticErrorDetails{
+        details: Val(diagnostic.ErrorDetails{
             variant: "BuildActionFailure",
-            fields: [DiagnosticErrorField]{
-                {name: "action", value: foundation_json_quote(action)},
+            fields: [diagnostic.ErrorField]{
+                {name: "action", value: json_mod.quote2(action)},
                 {name: "exit_code", value: "{exit_code}"},
-                {name: "stderr", value: foundation_json_quote(stderr)},
+                {name: "stderr", value: json_mod.quote2(stderr)},
             },
             source_span: None,
         }),
@@ -100,12 +87,12 @@ build_action_failure_report: fn(action: String, exit_code: Int, stderr: String) 
 
 // The failed action's stderr as it wrote it, read back from the report
 // build_action_failure_report keeps it quoted in.
-build_action_failure_stderr: fn(report: DiagnosticBuildError) -> String? {
+build_action_failure_stderr: fn(report: diagnostic.BuildFault) -> String? {
     details: report.details ?? return None
     loop field in details.fields {
         if field.name != "stderr" { skip }
         tree: json.parse(field.value) !! return None
-        return pkg_json_text(tree)
+        return json_tree.pkg_json_text(tree)
     }
     None
 }
@@ -114,35 +101,35 @@ build_action_failure_stderr: fn(report: DiagnosticBuildError) -> String? {
 // boundary. Every selected action's declared abilities must be granted
 // before anything runs; probes need the Exec grant. Every selected action
 // runs; nothing is kept for a later build.
-build_execute_build_plan: fn(plan: HermeticBuildPlan, project_root: String, grants: [BuildEffect]) -[FS, Env, Exec, Time, Time.Wait, Rand]> BuildExecutionResult BuildExecutionError! {
+build_execute_build_plan: fn(plan: common.HermeticBuildPlan, project_root: String, grants: [build_effect.BuildEffect]) -[FS, Env, Exec, Time, Time.Wait, Rand]> BuildExecutionResult BuildExecutionError! {
     selected_actions: plan.selected_action_ids() !! return Err(BuildExecutionError.InvalidGraph(err))
     loop action in plan.actions {
         if !selected_actions.contains(action.id) { skip }
         loop cap in action.caps {
             if !grants.contains(cap) {
-                return Err(BuildExecutionError.MissingGrant{action: action.name.copy(), capability: cap})
+                return Err(BuildExecutionError.MissingGrant{action: action.name.copy(), capability: cap.copy()})
             }
         }
     }
     selected_probes: plan.selected_probe_ids() !! return Err(BuildExecutionError.InvalidGraph(err))
-    if selected_probes.len() > 0 && !grants.contains(BuildEffect.Exec) {
+    if selected_probes.len() > 0 && !grants.contains(build_effect.BuildEffect.Exec) {
         probe: plan.probes[selected_probes[0]]
-        return Err(BuildExecutionError.MissingGrant{action: "probe {probe.name}", capability: BuildEffect.Exec})
+        return Err(BuildExecutionError.MissingGrant{action: "probe {probe.name}", capability: build_effect.BuildEffect.Exec})
     }
     probes: build_execute_probes(plan, selected_probes)!
     model: plan.execution_model() !! return Err(BuildExecutionError.InvalidGraph(err))
-    ^outcomes: [BuildActionOutcomeRow]{}
+    ^outcomes: [common.BuildActionOutcomeRow]{}
     loop stage in model.stages {
         loop batch in build_execution_batches(plan, stage.actions) {
             results: build_execute_actions(plan, batch, project_root, grants, probes, batch.len(), None, None)
-            ^completed: [BuildActionOutcomeRow]{}
+            ^completed: [common.BuildActionOutcomeRow]{}
             loop index in 0..<batch.len() {
                 if results[index] == {
-                    .Ok(outcome) -> completed.push(BuildActionOutcomeRow{action: HermeticActionHandle{id: batch[index], context: plan.context}, outcome: outcome})
+                    .Ok(outcome) -> completed.push(common.BuildActionOutcomeRow{action: model_mod.HermeticActionHandle{id: batch[index], context: plan.context}, outcome: outcome})
                     .Err(error) -> return Err(error)
                 }
             }
-            completed.sort_by(fn(left: BuildActionOutcomeRow, right: BuildActionOutcomeRow) { left.action.id <=> right.action.id })
+            completed.sort_by(fn(left: common.BuildActionOutcomeRow, right: common.BuildActionOutcomeRow) { left.action.id <=> right.action.id })
             loop row in completed { outcomes.push(row) }
         }
     }
@@ -152,15 +139,15 @@ build_execute_build_plan: fn(plan: HermeticBuildPlan, project_root: String, gran
 
 // Deterministic resource-pool packing. CPU and memory have automatic capacity;
 // linker, console, GPU and custom pools serialize by name.
-build_execution_batches: fn(plan: HermeticBuildPlan, actions: [Int]) -> [[Int]] {
+build_execution_batches: fn(plan: common.HermeticBuildPlan, actions: [Int]) -> [[Int]] {
     ^batches: [[Int]]{}
     ^limits: [String:Int]{}
     loop spec in plan.resource_pools() { limits[spec.pool.as_str()] = spec.slots }
     ^held: [[String:Int]]{}
     loop action_id in actions {
         ^pools: [String]{}
-        loop pool in build_action_pools(plan.actions[action_id]) {
-            build_insert_sorted_text(^pools, pool.as_str())
+        loop pool in common.build_action_pools(plan.actions[action_id]) {
+            model_mod.build_insert_sorted_text(^pools, pool.as_str())
         }
         ^slot: -1
         loop index in 0..<held.len() {
@@ -190,11 +177,11 @@ build_execution_batches: fn(plan: HermeticBuildPlan, actions: [Int]) -> [[Int]] 
     batches
 }
 
-build_io_action: fn(action: HermeticBuildAction, error: BuildIOError) -> BuildExecutionError {
+build_io_action: fn(action: model_mod.HermeticBuildAction, error: shared.BuildIOError) -> BuildExecutionError {
     BuildExecutionError.IO{action: action.name.copy(), detail: error.message.copy()}
 }
 
-build_native_sandbox_error: fn(action: HermeticBuildAction, error: NativeSandboxError) -> BuildExecutionError {
+build_native_sandbox_error: fn(action: model_mod.HermeticBuildAction, error: native_sandbox.Error) -> BuildExecutionError {
     if error == {
         .Unsupported(reason) -> BuildExecutionError.SandboxUnavailable{reason: reason.copy()}
         .IO(detail) -> BuildExecutionError.IO{action: action.name.copy(), detail: detail.copy()}
@@ -204,7 +191,7 @@ build_native_sandbox_error: fn(action: HermeticBuildAction, error: NativeSandbox
 
 // The environment an action child receives: only its declared variables,
 // filtered to the allowlist when one is declared. Nothing ambient enters.
-build_action_environment: fn(action: HermeticBuildAction) -> [String:String] {
+build_action_environment: fn(action: model_mod.HermeticBuildAction) -> [String:String] {
     ^env: [String:String]{}
     loop name in action.env.keys() {
         if action.env_allowlist.len() == 0 || action.env_allowlist.contains(name) {
@@ -215,16 +202,16 @@ build_action_environment: fn(action: HermeticBuildAction) -> [String:String] {
 }
 
 // Network is shared only when the root grants Net and the action declares it.
-build_action_shares_network: fn(grants: [BuildEffect], caps: [BuildEffect]) -> Bool {
-    grants.contains(BuildEffect.Net) && caps.contains(BuildEffect.Net)
+build_action_shares_network: fn(grants: [build_effect.BuildEffect], caps: [build_effect.BuildEffect]) -> Bool {
+    grants.contains(build_effect.BuildEffect.Net) && caps.contains(build_effect.BuildEffect.Net)
 }
 
 // One action keyed and staged in its fresh private work tree, ready to run
 // under the native sandbox.
 BuildActionRun: struct {
-    action: HermeticBuildAction,
+    action: model_mod.HermeticBuildAction,
     sandbox: String,
-    command: NativeSandboxCommand,
+    command: native_sandbox.Command,
     // The CPU time, in ms on each of the host's cores, the action's process
     // tree may use; 0 where the host cannot read a tree's CPU time, and the
     // command's wall-clock timeout is the step's limit.
@@ -283,16 +270,16 @@ BUILD_STEP_TRACE_FOLDER: ".jet-trace"
 // succeeded or not. With `threads`, the build's compiler thread cap, each
 // staged child also runs with `JET_BUILD_THREADS` (outside its key too: a cap
 // changes no output), which each jet it starts takes as its own.
-build_execute_actions: fn(plan: HermeticBuildPlan, ids: [Int], project_root: String, grants: [BuildEffect], probe_facts: [BuildProbeFact], jobs: Int, traces: String?, threads: Int?) -[FS, Env, Exec, Time, Time.Wait, Rand]> [ActionOutcome BuildExecutionError!] {
-    ^results: [ActionOutcome BuildExecutionError!]{}
+build_execute_actions: fn(plan: common.HermeticBuildPlan, ids: [Int], project_root: String, grants: [build_effect.BuildEffect], probe_facts: [common.BuildProbeFact], jobs: Int, traces: String?, threads: Int?) -[FS, Env, Exec, Time, Time.Wait, Rand]> [files_mod.ActionOutcome BuildExecutionError!] {
+    ^results: [files_mod.ActionOutcome BuildExecutionError!]{}
     ^runs: [BuildActionRun]{}
     ^slots: [Int]{}
     loop action_id in ids {
         if build_start_action(plan, plan.actions[action_id], project_root, grants, probe_facts, traces, threads) == {
-            .Ok(run) -> {
+            .Ok(action_run) -> {
                 slots.push(results.len())
-                results.push(Err(BuildExecutionError.IO{action: run.action.name.copy(), detail: "the action never ran"}))
-                runs.push(run)
+                results.push(Err(BuildExecutionError.IO{action: action_run.action.name.copy(), detail: "the action never ran"}))
+                runs.push(action_run)
             }
             .Err(error) -> results.push(Err(error))
         }
@@ -338,22 +325,22 @@ build_keep_step_traces: fn(run_value: BuildActionRun, traces: String) -[FS]> {
 // run_all runs them under their wall-clock limits.
 build_run_actions: fn(runs: [BuildActionRun], jobs: Int) -[FS, Env, Exec, Time, Time.Wait]> [ProcessReceipt BuildExecutionError!] {
     ^results: [ProcessReceipt BuildExecutionError!]{}
-    if !runs.any(fn(run) { run.cpu_limit_ms > 0 }) {
-        specs: [loop run in runs { run.command.spec.copy() }]
+    if !runs.any(fn(action_run) { action_run.cpu_limit_ms > 0 }) {
+        specs: [loop action_run in runs { action_run.command.spec.copy() }]
         if process.run_all(specs, jobs) == {
             .Ok(receipts) -> {
                 loop index in 0..<runs.len() {
                     if receipts[index] == {
                         .Ok(receipt) -> { results.push(Ok(receipt)) }
                         .Err(error) -> {
-                            results.push(Err(build_abandon_action(runs[index], NativeSandboxError.IO("{error:Debug}"))))
+                            results.push(Err(build_abandon_action(runs[index], native_sandbox.Error.IO("{error:Debug}"))))
                         }
                     }
                 }
             }
             .Err(error) -> {
                 loop index in 0..<runs.len() {
-                    results.push(Err(build_abandon_action(runs[index], NativeSandboxError.IO("{error:Debug}"))))
+                    results.push(Err(build_abandon_action(runs[index], native_sandbox.Error.IO("{error:Debug}"))))
                 }
             }
         }
@@ -377,7 +364,7 @@ build_run_actions: fn(runs: [BuildActionRun], jobs: Int) -[FS, Env, Exec, Time, 
                     running += 1
                 }
                 .Err(error) -> {
-                    finished[started] = Val(Err(build_abandon_action(runs[started], NativeSandboxError.IO("{error:Debug}"))))
+                    finished[started] = Val(Err(build_abandon_action(runs[started], native_sandbox.Error.IO("{error:Debug}"))))
                 }
             }
             started += 1
@@ -417,7 +404,7 @@ build_run_actions: fn(runs: [BuildActionRun], jobs: Int) -[FS, Env, Exec, Time, 
 // receipt counts the children the child waited for; the last sample also
 // counts descendants that were live then.
 build_wait_action: fn(run_value: BuildActionRun, child: ProcessChild, watch: BuildActionWatch, cores: Int) -[FS, Exec, Time.Wait]> ProcessReceipt BuildExecutionError! {
-    receipt: child.wait() !! return Err(build_abandon_action(run_value, NativeSandboxError.IO("{err:Debug}")))
+    receipt: child.wait() !! return Err(build_abandon_action(run_value, native_sandbox.Error.IO("{err:Debug}")))
     if !watch.stopped { return Ok(receipt) }
     files.remove_all(run_value.sandbox).drop("the action sandbox is removed best-effort; the CPU limit is reported")
     waited: (receipt.user_cpu_ns ?? 0) + (receipt.system_cpu_ns ?? 0)
@@ -433,57 +420,57 @@ build_wait_action: fn(run_value: BuildActionRun, child: ProcessChild, watch: Bui
 // its path and each found program it is passed named by the path it runs at
 // there; with `traces` (build_execute_actions) it also gets its trace folder
 // and `JET_TRACE_FILE`, and with `threads` `JET_BUILD_THREADS`.
-build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, project_root: String, grants: [BuildEffect], probe_facts: [BuildProbeFact], traces: String?, threads: Int?) -[FS, Env, Exec, Time, Time.Wait, Rand]> BuildActionRun BuildExecutionError! {
+build_start_action: fn(plan: common.HermeticBuildPlan, declared: model_mod.HermeticBuildAction, project_root: String, grants: [build_effect.BuildEffect], probe_facts: [common.BuildProbeFact], traces: String?, threads: Int?) -[FS, Env, Exec, Time, Time.Wait, Rand]> BuildActionRun BuildExecutionError! {
     loop cap in declared.caps {
         if !grants.contains(cap) {
-            return Err(BuildExecutionError.MissingGrant{action: declared.name.copy(), capability: cap})
+            return Err(BuildExecutionError.MissingGrant{action: declared.name.copy(), capability: cap.copy()})
         }
     }
     action: build_found_folders(plan, declared, probe_facts) !! return Err(err)
-    handle: HermeticActionHandle{id: action.id, context: plan.context}
+    handle: model_mod.HermeticActionHandle{id: action.id, context: plan.context}
     if plan.action(handle) == None {
-        return Err(BuildExecutionError.InvalidGraph(HermeticBuildError.UnknownAction(handle.id)))
+        return Err(BuildExecutionError.InvalidGraph(model_mod.HermeticBuildError.UnknownAction(handle.id)))
     }
-    inputs: build_snapshot_declared_inputs(project_root, action) !! return Err(build_io_action(action, err))
-    ^snapshots: [loop input in inputs { input.snapshot }]
-    snapshots.extend(build_snapshot_folders(project_root, action) !! return Err(build_io_action(action, err)))
+    inputs: files_mod.build_snapshot_declared_inputs(project_root, action) !! return Err(build_io_action(action, err))
+    ^snapshots: [loop input in inputs { input.snapshot.copy() }]
+    snapshots.extend(files_mod.build_snapshot_folders(project_root, action) !! return Err(build_io_action(action, err)))
     // A tool another step makes is a declared input, run from the work
     // tree; any other tool is looked up through the action's toolchain.
     made_tool: action.inputs.contains(action.argv[0])
-    ^executable: if made_tool { files.join(project_root, action.argv[0]) } else { build_resolve_program_path(plan, action.toolchain, action.argv[0]) ?? return Err(BuildExecutionError.IO{action: action.name, detail: "tool {action.argv[0]} was not found"}) }
+    ^executable: if made_tool { files.join(project_root, action.argv[0]) } else { build_resolve_program_path(plan, action.toolchain, action.argv[0]) ?? return Err(BuildExecutionError.IO{action: action.name.copy(), detail: "tool {action.argv[0]} was not found"}) }
     executable_digest: build_tool_digest(action, inputs, executable) !! return Err(err)
     ^action_probe_names: [String]{}
     loop probe in action.probes { action_probe_names.push(plan.probes[probe.id].name.copy()) }
-    ^effective_probe_facts: [BuildProbeFact]{}
+    ^effective_probe_facts: [common.BuildProbeFact]{}
     loop fact in probe_facts {
         if action_probe_names.contains(fact.name) { effective_probe_facts.push(fact.copy()) }
     }
     programs: build_found_programs(plan, action, probe_facts) !! return Err(err)
-    ^program_digests: [ContentDigest]{}
+    ^program_digests: [build_types.ContentDigest]{}
     loop program in programs {
-        digest: build_stream_host_digest(program) !! return Err(build_io_action(action, err))
+        digest: files_mod.build_stream_host_digest(program) !! return Err(build_io_action(action, err))
         program_digests.push(digest)
     }
-    key: build_canonical_effective_action_key(plan, action, snapshots, grants, executable_digest, program_digests, effective_probe_facts)
+    key: common.build_canonical_effective_action_key(plan, action, snapshots, grants, executable_digest, program_digests, effective_probe_facts)
     sandbox: files.join(files.join(project_root, ".jet/build-sandbox"), "{sys.pid()}-{action.id}-{key.removeprefix("act-sha256:")}")
-    build_ensure_real_directory(files.dirname(sandbox)) !! return Err(build_io_action(action, err))
+    files_mod.build_ensure_real_directory(files.dirname(sandbox)) !! return Err(build_io_action(action, err))
     if files.stat(sandbox) == {
         .Ok(info) -> {
             if info.is_symlink || !info.is_dir {
-                return Err(build_io_action(action, BuildIOError.new(.PermissionDenied, "action sandbox is not a real directory")))
+                return Err(build_io_action(action, shared.BuildIOError.new(.PermissionDenied, "action sandbox is not a real directory")))
             }
-            files.remove_all(sandbox) !! return Err(build_io_action(action, BuildIOError.from(err)))
+            files.remove_all(sandbox) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
         }
         .Err(_) -> {}
     }
-    build_ensure_real_directory(sandbox) !! return Err(build_io_action(action, err))
-    ^mounts: [NativeSandboxMount]{}
+    files_mod.build_ensure_real_directory(sandbox) !! return Err(build_io_action(action, err))
+    ^mounts: [native_sandbox.Mount]{}
     if plan.toolchain(action.toolchain) == .Val(toolchain) {
         loop mount in toolchain.mounts {
-            mounts.push(NativeSandboxMount{source: mount.source, destination: mount.destination})
+            mounts.push(native_sandbox.Mount{source: mount.source.copy(), destination: mount.destination.copy()})
         }
     }
-    ^staged_inputs: [ActionInputCapture]{}
+    ^staged_inputs: [files_mod.ActionInputCapture]{}
     if sys.is_linux() {
         loop input in inputs {
             if action.outputs.contains(input.snapshot.path) { staged_inputs.push(input) } else {
@@ -492,7 +479,7 @@ build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, p
                 if build_stage_folder(sandbox, input) == .Val(error) {
                     return Err(build_io_action(action, error))
                 }
-                mounts.push(NativeSandboxMount{source: input.source, destination: build_folder_mount(input.snapshot.path)})
+                mounts.push(native_sandbox.Mount{source: input.source.copy(), destination: build_folder_mount(input.snapshot.path)})
             }
         }
     } else { staged_inputs = inputs }
@@ -500,17 +487,17 @@ build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, p
         build_stage_inputs(sandbox, staged_inputs) !! return Err(build_io_action(action, err))
     }
     loop output in action.outputs {
-        path: build_resolve_under(sandbox, output) !! return Err(build_io_action(action, err))
+        path: shared.build_resolve_under(sandbox, output) !! return Err(build_io_action(action, err))
         parent: files.dirname(path)
         if parent != "" {
-            files.create_dir_all(parent) !! return Err(build_io_action(action, BuildIOError.from(err)))
+            files.create_dir_all(parent) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
         }
     }
 
     ^runtime_args: build_runtime_toolchain_arguments(plan, action.toolchain, action.argv.slice(1, action.argv.len()))
     ^runtime_env: build_runtime_toolchain_environment(plan, action.toolchain, build_action_environment(action))
     if traces != None {
-        files.create_dir_all(files.join(sandbox, BUILD_STEP_TRACE_FOLDER)) !! return Err(build_io_action(action, BuildIOError.from(err)))
+        files.create_dir_all(files.join(sandbox, BUILD_STEP_TRACE_FOLDER)) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
         // The child's own path to its work tree: the Linux sandbox binds it
         // at BUILD_WORK_MOUNT; Seatbelt runs it where it is.
         work: if sys.is_linux() { BUILD_WORK_MOUNT } else { sandbox.copy() }
@@ -518,43 +505,43 @@ build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, p
     }
     if threads == .Val(cap) { runtime_env[ENV_JET_BUILD_THREADS] = "{cap}" }
     loop folder in action.folders {
-        source: build_folder_source(project_root, folder) !! return Err(build_io_action(action, err))
+        source: files_mod.build_folder_source(project_root, folder) !! return Err(build_io_action(action, err))
         if sys.is_linux() {
-            mounts.push(NativeSandboxMount{source: source, destination: build_folder_mount(folder.path)})
+            mounts.push(native_sandbox.Mount{source: source, destination: build_folder_mount(folder.path)})
         } else {
             // Seatbelt has no mount namespace: the work tree links the
             // folder's host path, which the profile lets the child read.
-            link: build_resolve_under(sandbox, folder.path) !! return Err(build_io_action(action, err))
+            link: shared.build_resolve_under(sandbox, folder.path) !! return Err(build_io_action(action, err))
             parent: files.dirname(link)
             if parent != "" {
-                files.create_dir_all(parent) !! return Err(build_io_action(action, BuildIOError.from(err)))
+                files.create_dir_all(parent) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
             }
-            real: files.realpath(source) !! return Err(build_io_action(action, BuildIOError.from(err)))
-            files.symlink(real, link) !! return Err(build_io_action(action, BuildIOError.from(err)))
-            mounts.push(NativeSandboxMount{source: real.copy(), destination: real.copy()})
+            real: files.realpath(source) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
+            files.symlink(real, link) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
+            mounts.push(native_sandbox.Mount{source: real.copy(), destination: real.copy()})
         }
     }
     if made_tool {
         if sys.is_linux() {
-            mounts.push(NativeSandboxMount{source: executable.copy(), destination: "{BUILD_MADE_TOOL_MOUNT}/{files.basename(executable)}"})
+            mounts.push(native_sandbox.Mount{source: executable.copy(), destination: "{BUILD_MADE_TOOL_MOUNT}/{files.basename(executable)}"})
         } else {
-            executable = build_resolve_under(sandbox, action.argv[0]) !! return Err(build_io_action(action, err))
-            files.set_mode(executable, 493) !! return Err(build_io_action(action, BuildIOError.from(err)))
-            mounts.push(NativeSandboxMount{source: files.dirname(executable), destination: BUILD_MADE_TOOL_MOUNT})
+            executable = shared.build_resolve_under(sandbox, action.argv[0]) !! return Err(build_io_action(action, err))
+            files.set_mode(executable, 493) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
+            mounts.push(native_sandbox.Mount{source: files.dirname(executable), destination: BUILD_MADE_TOOL_MOUNT})
         }
     }
     loop index in 0..<programs.len() {
         passed: action.programs[index]
-        runtime_args[passed.at - 1] = "{passed.flag}{foundation_sandbox_program_argument(programs[index], mounts)}"
+        runtime_args[passed.at - 1] = "{passed.flag}{native_sandbox.foundation_sandbox_program_argument(programs[index], mounts)}"
     }
     share_network: build_action_shares_network(grants, action.caps)
-    limit_ms: action.timeout_ms ?? NATIVE_SANDBOX_DEFAULT_ACTION_TIMEOUT_MS
+    limit_ms: action.timeout_ms ?? native_sandbox.DEFAULT_ACTION_TIMEOUT_MS
     // Where the host can read a process tree's CPU time, the step's limit is
     // CPU time and the wall clock only a far-out hang guard; elsewhere the
     // limit stays wall-clock time.
     cpu_limit_ms: if sys.is_linux() { limit_ms } else { 0 }
     timeout: time.duration_ms(if cpu_limit_ms > 0 { limit_ms * BUILD_WALL_GUARD } else { limit_ms })
-    command: foundation_native_sandbox_command(executable, runtime_args, sandbox, None, runtime_env, share_network, mounts, programs, Val(timeout)) !! {
+    command: native_sandbox.foundation_native_sandbox_command(executable, runtime_args, sandbox, None, runtime_env, share_network, mounts, programs, Val(timeout)) !! {
         files.remove_all(sandbox).drop("the action sandbox is removed best-effort; the sandbox error is reported")
         return Err(build_native_sandbox_error(action, err))
     }
@@ -565,10 +552,10 @@ build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, p
 // runnable where the input is. The folders are made in order first; then
 // the files, each streamed on a task of its own without holding full file
 // bytes in memory. The error is the one writing them in order meets first.
-build_stage_inputs: fn(sandbox: String, inputs: [ActionInputCapture]) -[FS, Env]> BuildIOError! {
+build_stage_inputs: fn(sandbox: String, inputs: [files_mod.ActionInputCapture]) -[FS, Env]> shared.BuildIOError! {
     // The inputs before the first whose folder can't be made.
     ^staged: 0
-    ^folder_failure: BuildIOError?{None}
+    ^folder_failure: shared.BuildIOError?{None}
     loop input in inputs {
         if build_stage_folder(sandbox, input) == .Val(error) {
             folder_failure = Val(error)
@@ -576,11 +563,11 @@ build_stage_inputs: fn(sandbox: String, inputs: [ActionInputCapture]) -[FS, Env]
         }
         staged += 1
     }
-    ^write_failure: BuildIOError?{None}
+    ^write_failure: shared.BuildIOError?{None}
     staging: #Task(.Group, limit: sys.cpu_count()) {
         writes: [loop index in 0..<staged { #Task build_stage_input(sandbox, inputs[index]) }]
         loop (index, handle) in writes {
-            written: handle.join() !! {written: false, error: Val(BuildIOError.new(.Other, "writing `{inputs[index].snapshot.path}` stopped"))}
+            written: handle.join() !! {written: false, error: Val(shared.BuildIOError.new(.Other, "writing `{inputs[index].snapshot.path}` stopped"))}
             if write_failure == None && written.error == .Val(error) { write_failure = Val(error) }
         }
     }
@@ -589,29 +576,29 @@ build_stage_inputs: fn(sandbox: String, inputs: [ActionInputCapture]) -[FS, Env]
 }
 
 // Makes the folder input `input` lands in under `sandbox`.
-build_stage_folder: fn(sandbox: String, input: ActionInputCapture) -[FS]> BuildIOError? {
-    to: build_resolve_under(sandbox, input.snapshot.path) !! return Val(err)
+build_stage_folder: fn(sandbox: String, input: files_mod.ActionInputCapture) -[FS]> shared.BuildIOError? {
+    to: shared.build_resolve_under(sandbox, input.snapshot.path) !! return Val(err)
     parent: files.dirname(to)
-    if parent != "" { files.create_dir_all(parent) !! return Val(BuildIOError.from(err)) }
+    if parent != "" { files.create_dir_all(parent) !! return Val(shared.BuildIOError.from(err)) }
     None
 }
 
 // Streams input `input` into `sandbox` in chunks without holding its bytes
 // in memory and without creating hard links (`st_nlink` stays 1).
-build_stage_input: fn(sandbox: String, input: ActionInputCapture) -[FS]> {written: Bool, error: BuildIOError?} {
-    to: build_resolve_under(sandbox, input.snapshot.path) !! return {written: false, error: Val(err)}
-    ^reader: files.open(input.source) !! return {written: false, error: Val(BuildIOError.from(err))}
+build_stage_input: fn(sandbox: String, input: files_mod.ActionInputCapture) -[FS]> {written: Bool, error: shared.BuildIOError?} {
+    to: shared.build_resolve_under(sandbox, input.snapshot.path) !! return {written: false, error: Val(err)}
+    ^reader: files.open(input.source) !! return {written: false, error: Val(shared.BuildIOError.from(err))}
     mode: if input.snapshot.executable { 0o755 } else { 0o600 }
-    ^writer: files.create(to, mode: Val(mode)) !! return {written: false, error: Val(BuildIOError.from(err))}
+    ^writer: files.create(to, mode: Val(mode)) !! return {written: false, error: Val(shared.BuildIOError.from(err))}
     loop {
-        chunk: reader.read_bytes(BUILD_READ_CHUNK_BYTES) !! {
+        chunk: reader.read_bytes(files_mod.BUILD_READ_CHUNK_BYTES) !! {
             close(writer)
-            return {written: false, error: Val(BuildIOError.from(err))}
+            return {written: false, error: Val(shared.BuildIOError.from(err))}
         }
         if chunk.len() == 0 { break }
         writer.write_bytes(chunk) !! {
             close(writer)
-            return {written: false, error: Val(BuildIOError.from(err))}
+            return {written: false, error: Val(shared.BuildIOError.from(err))}
         }
     }
     close(writer)
@@ -623,21 +610,21 @@ build_stage_input: fn(sandbox: String, input: ActionInputCapture) -[FS]> {writte
 // bytes (a made jet is over a hundred megabytes), so they are read and hashed
 // once; any other tool's is that of its file's bytes (streamed), or of its
 // name when it is no file.
-build_tool_digest: fn(action: HermeticBuildAction, inputs: [ActionInputCapture], executable: String) -[FS]> ContentDigest BuildExecutionError! {
+build_tool_digest: fn(action: model_mod.HermeticBuildAction, inputs: [files_mod.ActionInputCapture], executable: String) -[FS]> build_types.ContentDigest BuildExecutionError! {
     loop input in inputs {
         if input.snapshot.path == action.argv[0] { return Ok(input.snapshot.digest.copy()) }
     }
     if files.is_file(executable) {
-        return Ok(build_stream_host_digest(executable) !! return Err(build_io_action(action, err)))
+        return Ok(files_mod.build_stream_host_digest(executable) !! return Err(build_io_action(action, err)))
     }
-    Ok(ContentDigest.from_bytes(action.argv[0].bytes()))
+    Ok(build_types.ContentDigest.from_bytes(action.argv[0].bytes()))
 }
 
 // `action` with each found folder bound from the folder its find_folder
 // probe chose, which the probe's fact names.
-build_found_folders: fn(plan: HermeticBuildPlan, action: HermeticBuildAction, probe_facts: [BuildProbeFact]) -> HermeticBuildAction BuildExecutionError! {
+build_found_folders: fn(plan: common.HermeticBuildPlan, action: model_mod.HermeticBuildAction, probe_facts: [common.BuildProbeFact]) -> model_mod.HermeticBuildAction BuildExecutionError! {
     ^resolved: action
-    ^folders: [ActionFolder]{}
+    ^folders: [model_mod.ActionFolder]{}
     loop folder in action.folders {
         probe: folder.found.copy() ?? {
             folders.push(folder.copy())
@@ -649,7 +636,7 @@ build_found_folders: fn(plan: HermeticBuildPlan, action: HermeticBuildAction, pr
                 break fact.detail.copy()
             }
         } ?? return Err(BuildExecutionError.IO{action: action.name.copy(), detail: "the folder `{folder.path}` is the one the probe `{name}` finds, and that probe did not run"})
-        folders.push(ActionFolder{path: folder.path.copy(), source: Val(chosen), found: folder.found.copy()})
+        folders.push(model_mod.ActionFolder{path: folder.path.copy(), source: Val(chosen), found: folder.found.copy()})
     }
     resolved.folders = folders
     Ok(resolved)
@@ -658,7 +645,7 @@ build_found_folders: fn(plan: HermeticBuildPlan, action: HermeticBuildAction, pr
 // The canonical host path of each found program `action` is passed, in
 // argument order: the program its find_program probe found, which the
 // probe's fact names.
-build_found_programs: fn(plan: HermeticBuildPlan, action: HermeticBuildAction, probe_facts: [BuildProbeFact]) -[FS, Env]> [String] BuildExecutionError! {
+build_found_programs: fn(plan: common.HermeticBuildPlan, action: model_mod.HermeticBuildAction, probe_facts: [common.BuildProbeFact]) -[FS, Env]> [String] BuildExecutionError! {
     ^programs: [String]{}
     loop program in action.programs {
         name: plan.probes[program.probe.id].name
@@ -667,23 +654,23 @@ build_found_programs: fn(plan: HermeticBuildPlan, action: HermeticBuildAction, p
                 break fact.detail.copy()
             }
         } ?? return Err(BuildExecutionError.IO{action: action.name.copy(), detail: "argument {program.at} is the program the probe `{name}` finds, and that probe found none"})
-        programs.push(files.canonicalize(found) !! return Err(build_io_action(action, BuildIOError.from(err))))
+        programs.push(files.canonicalize(found) !! return Err(build_io_action(action, shared.BuildIOError.from(err))))
     }
     Ok(programs)
 }
 
 // A staged action whose child never ran to a receipt: its work tree goes.
-build_abandon_action: fn(run_value: BuildActionRun, error: NativeSandboxError) -[FS]> BuildExecutionError {
+build_abandon_action: fn(run_value: BuildActionRun, error: native_sandbox.Error) -[FS]> BuildExecutionError {
     files.remove_all(run_value.sandbox).drop("the action sandbox is removed best-effort; the sandbox error is reported")
     build_native_sandbox_error(run_value.action, error)
 }
 
 // Read the receipt of a staged action's child: report a failure, else
 // publish its declared outputs.
-build_finish_action: fn(run_value: BuildActionRun, receipt: ProcessReceipt, project_root: String) -[FS, Env, Exec, Time, Rand]> ActionOutcome BuildExecutionError! {
+build_finish_action: fn(run_value: BuildActionRun, receipt: ProcessReceipt, project_root: String) -[FS, Env, Exec, Time, Rand]> files_mod.ActionOutcome BuildExecutionError! {
     action: run_value.action
     sandbox: run_value.sandbox
-    ran: foundation_native_sandbox_finish(run_value.command, receipt) !! return Err(build_abandon_action(run_value, err))
+    ran: native_sandbox.foundation_native_sandbox_finish(run_value.command, receipt) !! return Err(build_abandon_action(run_value, err))
     code: if ran.receipt.signal != None { 1 } else { ran.receipt.code }
     if !ran.receipt.success {
         files.remove_all(sandbox).drop("the action sandbox is removed best-effort; the action failure is reported")
@@ -700,8 +687,8 @@ build_finish_action: fn(run_value: BuildActionRun, receipt: ProcessReceipt, proj
         files.remove_all(sandbox).drop("the action sandbox is removed best-effort; the hand edit is reported")
         return Err(BuildExecutionError.HandEdited{action: action.name.copy(), path: path})
     }
-    outcome: ActionOutcome.Succeeded{exit_code: code}
-    files.remove_all(sandbox) !! return Err(build_io_action(action, BuildIOError.from(err)))
+    outcome: files_mod.ActionOutcome.Succeeded{exit_code: code}
+    files.remove_all(sandbox) !! return Err(build_io_action(action, shared.BuildIOError.from(err)))
     Ok(outcome)
 }
 
@@ -713,37 +700,37 @@ build_finish_action: fn(run_value: BuildActionRun, receipt: ProcessReceipt, proj
 // is stream-hashed first so one that already holds its bytes is left as it is
 // and one holding bytes no build wrote (build_output_write) refuses
 // publication and returns its path.
-build_publish_sandbox_outputs: fn(sandbox: String, project_root: String, action: HermeticBuildAction) -[FS, Rand]> String? BuildIOError! {
-    ^writes: [BuildOutputWrite]{}
+build_publish_sandbox_outputs: fn(sandbox: String, project_root: String, action: model_mod.HermeticBuildAction) -[FS, Rand]> String? shared.BuildIOError! {
+    ^writes: [files_mod.BuildOutputWrite]{}
     loop declared in action.outputs {
-        from: build_resolve_under(sandbox, declared)!
-        if build_kept_output(action, declared) == {
+        from: shared.build_resolve_under(sandbox, declared)!
+        if files_mod.build_kept_output(action, declared) == {
             .Val(kept) -> {
-                streamed: build_stream_file_digest(sandbox, from, shown: declared) !! return Err(err)
-                write: build_output_write(project_root, kept, streamed.digest) !! return Err(err)
+                streamed: files_mod.build_stream_file_digest(sandbox, from, shown: declared) !! return Err(err)
+                write: files_mod.build_output_write(project_root, kept, streamed.digest) !! return Err(err)
                 if write == .HandEdited { return Ok(Val(declared.copy())) }
                 writes.push(write)
             }
             .None -> {
-                build_check_work_output(sandbox, from)!
-                writes.push(BuildOutputWrite.Write)
+                files_mod.build_check_work_output(sandbox, from)!
+                writes.push(files_mod.BuildOutputWrite.Write)
             }
         }
     }
     loop index in 0..<action.outputs.len() {
         if writes[index] == .Unchanged { skip }
         declared: action.outputs[index]
-        to: build_resolve_under(project_root, declared)!
-        build_prepare_output_destination(project_root, to)!
-        build_move_output(sandbox, build_resolve_under(sandbox, declared)!, project_root, to)!
+        to: shared.build_resolve_under(project_root, declared)!
+        files_mod.build_prepare_output_destination(project_root, to)!
+        files_mod.build_move_output(sandbox, shared.build_resolve_under(sandbox, declared)!, project_root, to)!
     }
     Ok(None)
 }
 
 // Each selected probe resolves through its toolchain and runs inside the
 // sandbox; the first failure stops the build.
-build_execute_probes: fn(plan: HermeticBuildPlan, selected: [Int]) -[FS, Env, Exec, Time.Wait, Rand]> [BuildProbeFact] BuildExecutionError! {
-    ^facts: [BuildProbeFact]{}
+build_execute_probes: fn(plan: common.HermeticBuildPlan, selected: [Int]) -[FS, Env, Exec, Time.Wait, Rand]> [common.BuildProbeFact] BuildExecutionError! {
+    ^facts: [common.BuildProbeFact]{}
     loop probe in plan.probes {
         if !selected.contains(probe.id) { skip }
         result: if probe.kind == {
@@ -752,7 +739,7 @@ build_execute_probes: fn(plan: HermeticBuildPlan, selected: [Int]) -[FS, Env, Ex
                 .None -> {success: false, detail: "program `{program}` not found"}
             }
             .FindFolder(file) -> {
-                search: foundation_find_folder(file, foundation_library_folders())
+                search: find_folder.foundation_find_folder(file, find_folder.foundation_library_folders())
                 found: search.found ?? return Err(BuildExecutionError.FolderNotFound{probe: probe.name.copy(), file: file.copy(), searched: [loop miss in search.misses { "{miss.folder}: {miss.reason}" }]})
                 {success: true, detail: found.folder.copy()}
             }
@@ -762,7 +749,7 @@ build_execute_probes: fn(plan: HermeticBuildPlan, selected: [Int]) -[FS, Env, Ex
                     .Val(version) -> "{package} >= {version}"
                     .None -> package.copy()
                 }
-                receipt: build_run_probe_sandboxed(pkg_config, [String]{"--exists", requirement}, None, time.duration_ms(NATIVE_SANDBOX_DEFAULT_ACTION_TIMEOUT_MS))!
+                receipt: build_run_probe_sandboxed(pkg_config, [String]{"--exists", requirement}, None, time.duration_ms(native_sandbox.DEFAULT_ACTION_TIMEOUT_MS))!
                 {success: receipt.success, detail: "pkg-config exit {build_receipt_code(receipt)}"}
             }
             .HeaderCheck(header) -> build_run_compile_probe(plan, probe.toolchain, "#include <{header}>\nint main(void) {{ return 0; }}\n")!
@@ -773,9 +760,9 @@ build_execute_probes: fn(plan: HermeticBuildPlan, selected: [Int]) -[FS, Env, Ex
                 build_run_compile_probe(plan, probe.toolchain, source)!
             }
         }
-        facts.push(BuildProbeFact{name: probe.name.copy(), success: result.success, detail: result.detail, reproducibility: probe.reproducibility, toolchain: probe.toolchain, toolchain_provenance: build_toolchain_provenance_digest(plan, probe.toolchain)})
+        facts.push(common.BuildProbeFact{name: probe.name.copy(), success: result.success, detail: result.detail.copy(), reproducibility: probe.reproducibility, toolchain: probe.toolchain, toolchain_provenance: build_toolchain_provenance_digest(plan, probe.toolchain)})
         if !result.success {
-            return Err(BuildExecutionError.ProbeFailed{probe: probe.name.copy(), detail: result.detail})
+            return Err(BuildExecutionError.ProbeFailed{probe: probe.name.copy(), detail: result.detail.copy()})
         }
     }
     Ok(facts)
@@ -784,7 +771,7 @@ build_execute_probes: fn(plan: HermeticBuildPlan, selected: [Int]) -[FS, Env, Ex
 // Whether a probe in `selected` runs a program, which it does only inside the
 // native sandbox (build_run_probe_sandboxed); finding a program or a folder
 // only reads the host.
-build_probes_run_sandboxed: fn(plan: HermeticBuildPlan, selected: [Int]) -> Bool {
+build_probes_run_sandboxed: fn(plan: common.HermeticBuildPlan, selected: [Int]) -> Bool {
     loop probe in plan.probes {
         if !selected.contains(probe.id) { skip }
         runs: if probe.kind == {
@@ -806,7 +793,7 @@ build_receipt_code: fn(receipt: ProcessReceipt) -> Int {
 // action: a probe past `timeout` is killed and fails the build.
 build_run_probe_sandboxed: fn(executable: String, args: [String], source: {path: String, contents: String}?, timeout: Duration) -[FS, Env, Exec, Time.Wait, Rand]> ProcessReceipt BuildExecutionError! {
     nonce: random.bytes(8) !! return Err(BuildExecutionError.IO{action: "build probe sandbox", detail: "{err:Debug}"})
-    root: files.join(sys.temp_dir(), "jet-build-probe-{sys.pid()}-{build_hex_encode(nonce)}")
+    root: files.join(sys.temp_dir(), "jet-build-probe-{sys.pid()}-{files_mod.build_hex_encode(nonce)}")
     if files.create_dir_all(root) == .Err(error) {
         files.remove_all(root).drop("the probe root is removed best-effort; the create error is reported")
         return Err(BuildExecutionError.IO{action: "build probe sandbox", detail: "{error:Debug}"})
@@ -817,7 +804,7 @@ build_run_probe_sandboxed: fn(executable: String, args: [String], source: {path:
             return Err(BuildExecutionError.IO{action: "build probe input", detail: "{error:Debug}"})
         }
     }
-    if foundation_run_native_sandboxed_with_timeout_and_mounts(executable, args, root, None, [String:String]{}, false, [NativeSandboxMount]{}, Val(timeout)) == {
+    if native_sandbox.foundation_run_native_sandboxed(executable, args, root, None, [String:String]{}, false, timeout: Val(timeout)) == {
         .Ok(output) -> {
             files.remove_all(root).drop("the probe root is removed best-effort after the run")
             Ok(output.receipt)
@@ -837,14 +824,14 @@ build_run_probe_sandboxed: fn(executable: String, args: [String], source: {path:
 
 // The first declared `cc`, `clang` or `gcc` checks the probe source's syntax
 // inside the sandbox.
-build_run_compile_probe: fn(plan: HermeticBuildPlan, toolchain: ToolchainHandle, source: String) -[FS, Env, Exec, Time.Wait, Rand]> {success: Bool, detail: String} BuildExecutionError! {
+build_run_compile_probe: fn(plan: common.HermeticBuildPlan, toolchain: model_mod.ToolchainHandle, source: String) -[FS, Env, Exec, Time.Wait, Rand]> {success: Bool, detail: String} BuildExecutionError! {
     ^compiler: String?{None}
     names: [String]{"cc", "clang", "gcc"}
     loop name in names {
         if compiler == None { compiler = build_resolve_program_path(plan, toolchain, name) }
     }
     found: compiler ?? return Ok({success: false, detail: "no C compiler (`cc`, `clang`, or `gcc`) was found"})
-    receipt: build_run_probe_sandboxed(found, [String]{"-x", "c", "-fsyntax-only", "probe.c"}, Val({path: "probe.c", contents: source}), time.duration_ms(NATIVE_SANDBOX_DEFAULT_ACTION_TIMEOUT_MS))!
+    receipt: build_run_probe_sandboxed(found, [String]{"-x", "c", "-fsyntax-only", "probe.c"}, Val({path: "probe.c", contents: source}), time.duration_ms(native_sandbox.DEFAULT_ACTION_TIMEOUT_MS))!
     if receipt.success { return Ok({success: true, detail: "{found} accepted the syntax probe"}) }
     detail: receipt.errors.trim()
     Ok({success: false, detail: if detail == "" { "{found} rejected the syntax probe" } else { "{found}: {detail}" }})
@@ -892,7 +879,7 @@ build_find_program_path: fn(program: String) -[FS, Env]> String? {
 // The toolchain's declared tool (by name, then basename) through its mounts; a
 // declared-only toolchain stops there. Only the host toolchain, or a target
 // that is the running host, may fall back to an explicit path or PATH.
-build_resolve_program_path: fn(plan: HermeticBuildPlan, toolchain_handle: ToolchainHandle, program: String) -[FS, Env]> String? {
+build_resolve_program_path: fn(plan: common.HermeticBuildPlan, toolchain_handle: model_mod.ToolchainHandle, program: String) -[FS, Env]> String? {
     toolchain: plan.toolchain(toolchain_handle) ?? return None
     if toolchain.tools.get(program) == .Val(declared) {
         return build_canonical_tool_path(toolchain, declared)
@@ -903,11 +890,11 @@ build_resolve_program_path: fn(plan: HermeticBuildPlan, toolchain_handle: Toolch
             return build_canonical_tool_path(toolchain, declared)
         }
     }
-    if toolchain.resolution == ToolchainResolution.DeclaredOnly { return None }
+    if toolchain.resolution == model_mod.ToolchainResolution.DeclaredOnly { return None }
     if build_path_component_count(program) > 1 {
         if build_canonical_executable_path(program) == .Val(path) { return Val(path) }
     }
-    if toolchain.role == ToolchainRole.Host { return build_find_program_path(program) }
+    if toolchain.role == model_mod.ToolchainRole.Host { return build_find_program_path(program) }
     if build_target_matches_running_host(toolchain.target_triple) {
         return build_find_program_path(program)
     }
@@ -929,7 +916,7 @@ build_target_matches_running_host: fn(triple: String) -[Env]> Bool {
 // component refuses it); otherwise the declared path itself. Matching and
 // joining use path components, so `//` or `.` after a destination stays under
 // its source.
-build_canonical_tool_path: fn(toolchain: HermeticBuildToolchain, declared: String) -[FS, Env]> String? {
+build_canonical_tool_path: fn(toolchain: model_mod.HermeticBuildToolchain, declared: String) -[FS, Env]> String? {
     loop mount in toolchain.mounts {
         relative: build_strip_path_prefix(declared, mount.destination) ?? skip
         if relative.contains("..") { return None }
@@ -966,13 +953,13 @@ build_strip_path_prefix: fn(path: String, prefix: String) -> [String]? {
 
 // Linux keeps declared virtual paths (the sandbox projects the mounts); macOS
 // and Windows translate only the declared mount paths at the adapter boundary.
-build_runtime_toolchain_arguments: fn(plan: HermeticBuildPlan, handle: ToolchainHandle, args: [String]) -[Env]> [String] {
+build_runtime_toolchain_arguments: fn(plan: common.HermeticBuildPlan, handle: model_mod.ToolchainHandle, args: [String]) -[Env]> [String] {
     if sys.is_linux() { return args.copy() }
     toolchain: plan.toolchain(handle) ?? return args
     [loop argument in args { build_runtime_toolchain_argument(toolchain, argument) }]
 }
 
-build_runtime_toolchain_environment: fn(plan: HermeticBuildPlan, handle: ToolchainHandle, env: [String:String]) -[Env]> [String:String] {
+build_runtime_toolchain_environment: fn(plan: common.HermeticBuildPlan, handle: model_mod.ToolchainHandle, env: [String:String]) -[Env]> [String:String] {
     if sys.is_linux() { return env.copy() }
     toolchain: plan.toolchain(handle) ?? return env
     ^out: [String:String]{}
@@ -980,7 +967,7 @@ build_runtime_toolchain_environment: fn(plan: HermeticBuildPlan, handle: Toolcha
     out
 }
 
-build_runtime_toolchain_argument: fn(toolchain: HermeticBuildToolchain, argument: String) -> String {
+build_runtime_toolchain_argument: fn(toolchain: model_mod.HermeticBuildToolchain, argument: String) -> String {
     if build_runtime_mount_path(toolchain, argument) == .Val(path) { return path }
     prefixes: [String]{"--sysroot=", "-isysroot=", "-I", "-L", "-include", "-isystem", "-iquote", "-idirafter", "-imacros"}
     loop prefix in prefixes {
@@ -992,7 +979,7 @@ build_runtime_toolchain_argument: fn(toolchain: HermeticBuildToolchain, argument
     argument.copy()
 }
 
-build_runtime_mount_path: fn(toolchain: HermeticBuildToolchain, value: String) -> String? {
+build_runtime_mount_path: fn(toolchain: model_mod.HermeticBuildToolchain, value: String) -> String? {
     loop mount in toolchain.mounts {
         ^destination: mount.destination.copy()
         loop destination.ends_with("/") || destination.ends_with("\\") {
@@ -1009,46 +996,46 @@ build_runtime_mount_path: fn(toolchain: HermeticBuildToolchain, value: String) -
 }
 
 // SHA-256 of the toolchain's derived `Debug` text.
-build_toolchain_provenance_digest: fn(plan: HermeticBuildPlan, handle: ToolchainHandle) -> ContentDigest {
+build_toolchain_provenance_digest: fn(plan: common.HermeticBuildPlan, handle: model_mod.ToolchainHandle) -> build_types.ContentDigest {
     identity: if plan.toolchain(handle) == {
         .Val(toolchain) -> build_debug_toolchain(toolchain)
         .None -> "missing-toolchain"
     }
-    ContentDigest.from_bytes(identity.bytes())
+    build_types.ContentDigest.from_bytes(identity.bytes())
 }
 
 // The derived `Debug` form of `BuildToolchain` and the types inside it.
-build_debug_toolchain: fn(t: HermeticBuildToolchain) -> String {
-    role: if t.role == ToolchainRole.Host { "Host" } else { "Target" }
+build_debug_toolchain: fn(t: model_mod.HermeticBuildToolchain) -> String {
+    role: if t.role == model_mod.ToolchainRole.Host { "Host" } else { "Target" }
     sdk: if t.sdk == {
-        .Val(value) -> "Some(SdkIdentity {{ name: {build_debug_quote(value.name)}, version: {build_debug_quote(value.version)}, provenance: {build_debug_provenance(value.provenance)} }})"
+        .Val(value) -> "Some(SdkIdentity {{ name: {model_mod.build_debug_quote(value.name)}, version: {model_mod.build_debug_quote(value.version)}, provenance: {build_debug_provenance(value.provenance)} }})"
         .None -> "None"
     }
     linker: if t.linker == {
-        .Val(value) -> "Some(LinkerIdentity {{ name: {build_debug_quote(value.name)}, provenance: {build_debug_provenance(value.provenance)} }})"
+        .Val(value) -> "Some(LinkerIdentity {{ name: {model_mod.build_debug_quote(value.name)}, provenance: {build_debug_provenance(value.provenance)} }})"
         .None -> "None"
     }
     sysroot: if t.sysroot == {
-        .Val(value) -> "Some(SysrootIdentity {{ name: {build_debug_quote(value.name)}, path_digest: {build_debug_quote(value.path_digest)}, provenance: {build_debug_provenance(value.provenance)} }})"
+        .Val(value) -> "Some(SysrootIdentity {{ name: {model_mod.build_debug_quote(value.name)}, path_digest: {model_mod.build_debug_quote(value.path_digest)}, provenance: {build_debug_provenance(value.provenance)} }})"
         .None -> "None"
     }
     ^tool_keys: t.tools.keys().to_list()
     tool_keys.sort()
-    tools: [loop key in tool_keys { "{build_debug_quote(key)}: {build_debug_quote(t.tools[key])}" }]
-    resolution: if t.resolution == ToolchainResolution.Ambient { "Ambient" } else { "DeclaredOnly" }
-    mounts: [loop mount in t.mounts { "BuildMount {{ source: {build_debug_quote(mount.source)}, destination: {build_debug_quote(mount.destination)}, identity: {build_debug_quote(mount.identity)} }}" }]
-    "BuildToolchain {{ id: ToolchainId({t.id}), name: {build_debug_quote(t.name)}, role: {role}, host_triple: {build_debug_quote(t.host_triple)}, target_triple: {build_debug_quote(t.target_triple)}, sdk: {sdk}, linker: {linker}, sysroot: {sysroot}, tools: {{{tools.join(", ")}}}, resolution: {resolution}, mounts: [{mounts.join(", ")}], provenance: {build_debug_provenance(t.provenance)} }}"
+    tools: [loop key in tool_keys { "{model_mod.build_debug_quote(key)}: {model_mod.build_debug_quote(t.tools[key])}" }]
+    resolution: if t.resolution == model_mod.ToolchainResolution.Ambient { "Ambient" } else { "DeclaredOnly" }
+    mounts: [loop mount in t.mounts { "BuildMount {{ source: {model_mod.build_debug_quote(mount.source)}, destination: {model_mod.build_debug_quote(mount.destination)}, identity: {model_mod.build_debug_quote(mount.identity)} }}" }]
+    "BuildToolchain {{ id: ToolchainId({t.id}), name: {model_mod.build_debug_quote(t.name)}, role: {role}, host_triple: {model_mod.build_debug_quote(t.host_triple)}, target_triple: {model_mod.build_debug_quote(t.target_triple)}, sdk: {sdk}, linker: {linker}, sysroot: {sysroot}, tools: {{{tools.join(", ")}}}, resolution: {resolution}, mounts: [{mounts.join(", ")}], provenance: {build_debug_provenance(t.provenance)} }}"
 }
 
-build_debug_provenance: fn(provenance: BuildProvenance) -> String {
+build_debug_provenance: fn(provenance: model_mod.BuildProvenance) -> String {
     source: if provenance.source == {
         .InferredHost -> "InferredHost"
-        .JetpackDependency(dep) -> "JetpackDependency({build_debug_quote(dep)})"
-        .AmbientRecord(record) -> "AmbientRecord({build_debug_quote(record)})"
-        .UserDeclared(value) -> "UserDeclared({build_debug_quote(value)})"
+        .JetpackDependency(dep) -> "JetpackDependency({model_mod.build_debug_quote(dep)})"
+        .AmbientRecord(record) -> "AmbientRecord({model_mod.build_debug_quote(record)})"
+        .UserDeclared(value) -> "UserDeclared({model_mod.build_debug_quote(value)})"
     }
     lock: if provenance.lock == {
-        .Val(record) -> "Some(LockRecord {{ key: {build_debug_quote(record.key)}, digest: {build_debug_quote(record.digest)} }})"
+        .Val(record) -> "Some(LockRecord {{ key: {model_mod.build_debug_quote(record.key)}, digest: {model_mod.build_debug_quote(record.digest)} }})"
         .None -> "None"
     }
     "BuildProvenance {{ source: {source}, lock: {lock} }}"
@@ -1065,29 +1052,29 @@ build_debug_provenance: fn(provenance: BuildProvenance) -> String {
     out_sandbox: files.join(sandbox, "big.out")
     files.write_bytes(out_sandbox, [U8]{}) !! panic("create big.out: {err:Debug}")
     files.truncate(out_sandbox, big_size) !! panic("truncate big.out: {err:Debug}")
-    action: HermeticBuildAction{
+    action: model_mod.HermeticBuildAction{
         id: 0,
         name: "big-step",
         inputs: [String]{"big.in"},
         outputs: [String]{"big.out"},
-        kept: [KeptOutput]{},
-        folders: [ActionFolder]{},
-        programs: [ActionProgram]{},
+        kept: [model_mod.KeptOutput]{},
+        folders: [model_mod.ActionFolder]{},
+        programs: [model_mod.ActionProgram]{},
         argv: [String]{"true"},
         env: [String:String]{},
         env_allowlist: [String]{},
-        caps: [BuildEffect]{},
-        kind: ActionKind.Generic,
-        toolchain: ToolchainHandle{id: 0, context: 0},
-        probes: [ProbeHandle]{},
+        caps: [build_effect.BuildEffect]{},
+        kind: model_mod.ActionKind.Generic,
+        toolchain: model_mod.ToolchainHandle{id: 0, context: 0},
+        probes: [model_mod.ProbeHandle]{},
         signing_identity: None,
         labels: [String:String]{},
         helper_versions: [String:String]{},
-        resource_pools: [BuildResourcePool]{},
+        resource_pools: [model_mod.BuildResourcePool]{},
         variant_identity: None,
         timeout_ms: None,
     }
-    inputs: build_snapshot_declared_inputs(root, action) !! panic("snapshot failed: {err.message}")
+    inputs: files_mod.build_snapshot_declared_inputs(root, action) !! panic("snapshot failed: {err.message}")
     assert_eq(inputs.len(), 1)
     assert_eq(inputs[0].snapshot.byte_len, big_size)
     build_stage_inputs(sandbox, inputs) !! panic("stage sparse input failed: {err.message}")
@@ -1101,3 +1088,16 @@ build_debug_provenance: fn(provenance: BuildProvenance) -> String {
     assert_eq(published.size, big_size)
     files.remove_all(root).drop("cleanup sparse test dir")
 }
+
+common: module {
+BuildProbeFact: struct {
+    name: String,
+    success: Bool,
+    detail: String,
+    reproducibility: model_mod.ReproducibilityClass,
+    toolchain: model_mod.ToolchainHandle,
+    toolchain_provenance: build_types.ContentDigest,
+}
+}
+
+shared: module {}

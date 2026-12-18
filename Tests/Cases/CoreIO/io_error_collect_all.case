@@ -1,0 +1,40 @@
+# The io_error unit tests pass across O0, O1, and O2; a collect-all regression
+# shows later independent cases still run after an earlier failure and keep a
+# nonzero aggregate exit; and a missing provider or build artifact is reported
+# BLOCKED with a nonzero exit, never PASS.
+fixture: IOErrorCollectAll.fixture
+env: NO_COLOR=1
+step: jet fmt --check io_error_unit.jet
+exit: 0
+step: jet fmt --check collect_all.jet
+exit: 0
+step: jet test io_error_unit.jet -O0 --threads 1
+exit: 0
+stdout: ~ "io_error all eleven kinds and context agree: pass" # unit test covers all eleven IOError kinds
+stdout: ~ "io_error resource limit payloads and display/debug agree: pass" # unit test covers all five ResourceLimit payloads
+stdout: ~ "0 failed" # zero failing unit tests at O0
+step: jet test io_error_unit.jet -O1 --threads 1
+exit: 0
+stdout: ~ "0 failed" # zero failing unit tests at O1
+step: jet test io_error_unit.jet --release --threads 1
+exit: 0
+stdout: ~ "0 failed" # zero failing unit tests at O2
+step: jet test collect_all.jet -O0 --threads 1
+exit: 1
+stdout: ~ "io_error first independent case: pass" # first independent test passes
+stdout: ~ "io_error deliberate middle failure: FAIL" # middle test fails deliberately
+stdout: ~ "io_error later independent case after failure: pass" # independent test after failure still runs and passes
+stdout: ~ "2 passed, 1 failed" # aggregate summary reports both passes and the failure
+step: jet run -A {root}/Compiler/JetRuntime/Tests/UIWitness.jet io {work}/missing-out {work}/no_such_io_witness
+exit: 2
+stderr: ~ "BLOCKED:" # missing witness binary reports BLOCKED
+stdout: !~ "PASS" # missing witness binary never reports PASS
+stderr: !~ "PASS" # missing witness binary never reports PASS
+write: stub_io_witness.sh = "#!/usr/bin/env sh\nexit 0\n"
+chmod: stub_io_witness.sh 0755
+step: jet run -A {root}/Compiler/JetRuntime/Tests/UIWitness.jet io {work}/missing-provider-out {work}/stub_io_witness.sh
+exit: 2
+stderr: ~ "BLOCKED:" # missing witness provider golden reports BLOCKED
+stderr: ~ "missing witness provider golden" # specifically exercises the missing provider golden path
+stdout: !~ "PASS" # missing witness provider golden never reports PASS
+stderr: !~ "PASS" # missing witness provider golden never reports PASS

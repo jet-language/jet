@@ -54,10 +54,6 @@ extern int64_t jet_rt_record_new_terminal_size(int64_t, int64_t);
 extern int64_t jet_rt_record_new_terminal_policy(int64_t, int64_t);
 extern int64_t jet_rt_record_new_text_width(int64_t, int64_t);
 extern void jet_string_slice_into(JetString *, JetString *, int64_t, int64_t, JetString *, int64_t);
-extern int64_t jet_rt_native_bits_new(void);
-extern bool jet_bitset_add(int64_t, int64_t);
-extern int64_t jet_bit_set_len(int64_t);
-extern void jet_rt_handle_drop_jet_bit_set(int64_t);
 extern int64_t jet_int_div(int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_int_rem(int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_int_floor_div(int64_t, int64_t, int64_t, int64_t, int64_t);
@@ -69,9 +65,6 @@ extern int64_t jet_int_shl(int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_int_shr(int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_int_checked_fixed(int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_rt_int_clone(int64_t);
-extern bool jet_bit_set_has(int64_t, int64_t);
-extern void jet_bitset_remove(int64_t, int64_t);
-extern int64_t jet_loop_range_init(int64_t, int64_t, int64_t, uint8_t, uint8_t);
 extern int64_t jet_rt_record_new_dyn_int(int64_t);
 extern int64_t jet_rt_record_get_dyn_int(int64_t);
 extern int64_t jet_rt_record_new_duration(int64_t);
@@ -79,12 +72,10 @@ extern int64_t jet_rt_record_new_encoding_limits(int64_t, int64_t, int64_t, int6
 extern int64_t jet_rt_record_new_data_limits(int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_rt_record_new_io_context(int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_rt_record_new_alloc_error(int64_t, JetString *);
-extern int64_t jet_rt_record_new_jet_memo_stats(int64_t, int64_t, int64_t, JetString *);
 extern int64_t jet_rt_record_new_encoding_limits(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_rt_record_new_log_span(int64_t, JetString *);
 extern int64_t jet_rt_record_new_plugin_frame(JetString *, JetString *, int64_t);
 extern void jet_string_repeat_into(JetString *, JetString *, int64_t);
-extern void jet_string_slice_builtin_into(JetString *, JetString *, int64_t, int64_t);
 extern void jet_rt_native_channel(int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_rt_native_receiver_clone(int64_t);
 extern void jet_rt_native_receiver_drop(int64_t);
@@ -191,16 +182,7 @@ static void run_int_stop(int64_t test) {
         assert(jet_int_checked_fixed(test == 12 ? -1 : big, test == 12 ? 4 : test == 13 ? 8 : 0, 0, 0, 0) == 0);
     } else if (test == 14) assert(jet_int_owned_to_i64(big) == 0);
     else if (test == 15) jet_rt_panic_overflow();
-    else if (test >= 16 && test <= 18) {
-        int64_t bits = jet_rt_native_bits_new();
-        if (test == 16) assert(!jet_bit_set_has(bits, big));
-        if (test == 17) assert(!jet_bitset_add(bits, big));
-        if (test == 18) jet_bitset_remove(bits, big);
-        jet_rt_handle_drop_jet_bit_set(bits);
-    } else if (test >= 19 && test <= 21) {
-        assert(jet_loop_range_init(test == 20 ? big : 0, test == 21 ? big : 1, test == 19 ? big : 1, 1, 0) == 0);
-    } else if (test == 22) assert(jet_rt_record_new_jet_async_policy(big, 0) == 0);
-    else if (test == 23) assert(jet_rt_record_new_jet_memo_stats(1, big, 1, 0) == 0);
+    else if (test == 22) assert(jet_rt_record_new_jet_async_policy(big, 0) == 0);
     else if (test == 24) {
         /* Canonical Dyn keeps large exact Int instead of narrowing it. */
         int64_t tree = jet_rt_record_new_dyn_int(big);
@@ -234,8 +216,6 @@ static void run_int_stop(int64_t test) {
     else if (test == 42) jet_udp_socket_timeout_set_raw(0, big);
     else if (test == 43) assert(jet_rt_record_new_terminal_size(big, 24) == 0);
     else if (test == 44) assert(jet_rt_record_new_alloc_error(big, JET_STRING_ARG(WORD(&key))) == 0);
-    else if (test == 45) assert(jet_rt_record_new_jet_memo_stats(big, 1, 1, 0) == 0);
-    else if (test == 46) assert(jet_rt_record_new_jet_memo_stats(1, 1, big, 0) == 0);
     else if (test == 47) assert(jet_rt_record_new_encoding_limits(1, 1, 1, WORD(&one), 1, big) == 0);
     else if (test == 48) assert(jet_rt_record_new_log_span(big, JET_STRING_ARG(WORD(&key))) == 0);
     else if (test == 49) assert(jet_rt_record_new_plugin_frame(JET_STRING_ARG(WORD(&key)), JET_STRING_ARG(WORD(&key)), big) == 0);
@@ -246,8 +226,8 @@ static void run_int_stop(int64_t test) {
         /* A stopped String route leaves the empty text in its cell. */
         JetString out = jet_string_static("unwritten");
         if (test == 53) jet_string_repeat_into(&out, JET_STRING_ARG(WORD(&key)), big);
-        else if (test <= 56) jet_string_slice_into(&out, JET_STRING_ARG(WORD(&key)), test == 54 ? big : 0, test == 55 ? big : 1, JET_STRING_ARG(WORD(&key)), test == 56 ? big : 0);
-        else jet_string_slice_builtin_into(&out, JET_STRING_ARG(WORD(&key)), test == 57 ? big : 0, test == 58 ? big : 1);
+        /* 54 to 58: the start, the end, the line, both bounds, the end and the line past the host range. */
+        else jet_string_slice_into(&out, JET_STRING_ARG(WORD(&key)), test == 54 || test == 57 ? big : 0, test == 55 || test >= 57 ? big : 1, JET_STRING_ARG(WORD(&key)), test == 56 || test == 58 ? big : 0);
         assert(jet_string_is_inline(&out) && jet_string_len(&out) == 0);
     } else if (test == 59) jet_rt_native_channel(1, big, a, b);
     else if (test >= 60 && test <= 62) {
@@ -379,7 +359,7 @@ static void run_stop(int64_t mode) {
         /* Reject tags before touching borrowed text or optional slots. */
         /* Error adopts a real cause even when its tag validation fails. */
         int64_t cause = mode == 7 ? jet_rt_record_new_encoding_cause(JET_STRING_ARG(WORD(&key)), 0, JET_STRING_ARG(WORD(&other))) : 0;
-        assert(jet_rt_record_new_encoding_error(mode == 7 ? 10 : 0, mode == 8 ? 6 : 0,
+        assert(jet_rt_record_new_encoding_error(mode == 7 ? 13 : 0, mode == 8 ? 6 : 0,
             0, 0, 0, JET_STRING_ARG(WORD(&key)), JET_STRING_ARG(WORD(&other)), cause) == 0);
     } else if (mode == 9 || mode == 10) {
         assert(jet_rt_record_new_watch_event(mode == 9 ? 3 : 0, mode == 10 ? 6 : 0,
@@ -400,13 +380,6 @@ static void run_stop(int64_t mode) {
         JetString out = jet_string_static("unwritten");
         jet_string_slice_into(&out, JET_STRING_ARG(WORD(&key)), 0, 1, JET_STRING_ARG(WORD(&other)), -1);
         assert(jet_string_is_inline(&out) && jet_string_len(&out) == 0);
-    } else if (mode == 18) {
-        int64_t bits = jet_rt_native_bits_new();
-        int64_t last = jet_int_owned_from_i64(INT64_MAX);
-        assert(jet_bitset_add(bits, last));
-        jet_rt_int_drop(last);
-        assert(jet_bit_set_len(bits) == 0);
-        jet_rt_handle_drop_jet_bit_set(bits);
     } else if (mode >= 101 && mode <= 105) {
         /* Actual task cleanup carries an already-delivered stop. */
         assert(jet_rt_control_publish_stop(mode - 100, -1, -1, -1, -1, WORD(reason), sizeof(reason) - 1, 0));
@@ -467,9 +440,16 @@ int main(int argc, char **argv, char **envp) {
         first = 100 + strtol(argv[1] + 7, NULL, 10);
         last = first + 1;
     }
+    unsigned ran = 0;
     for (int64_t ordinal = first; ordinal < last; ++ordinal) {
         int64_t mode = !double_panic && ordinal >= MODE_COUNT && ordinal < MODE_COUNT + INT_MODE_COUNT ?
             INT_MODE_BASE + ordinal - MODE_COUNT : ordinal;
+        if (mode == 18) continue;
+        if (mode >= INT_MODE_BASE) {
+            int64_t test = mode - INT_MODE_BASE;
+            if ((test >= 16 && test <= 21) || test == 23 || test == 45 || test == 46) continue;
+        }
+        ++ran;
         Env env = {.mode = mode};
         atomic_init(&env.ready, false);
         atomic_init(&env.proceed, false);
@@ -496,7 +476,7 @@ int main(int argc, char **argv, char **envp) {
         jet_rt_handle_drop_jet_task_failure(out[0]);
         assert(jet_scheduler_native_propagate() == 0);
     }
-    assert(released == MODE_COUNT + INT_MODE_COUNT);
+    assert(released == ran);
     jet_rt_control_leave(WORD(save));
     jet_rt_scheduler_control_drop(control);
     puts("task variant/panic/numeric/checked-ops joined Panicked(reason); process survived");

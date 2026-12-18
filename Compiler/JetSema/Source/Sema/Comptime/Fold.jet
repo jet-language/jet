@@ -30,71 +30,28 @@
 // `ConstRef` reads `values` and an unlanded one fails the whole fold. `symbols`
 // is the run's table, which names a `ConstRef`'s constant and an enum
 // constructor's variant.
-use jet_foundation.[
-    NAME_NEW,
-    BodyEnumPayload,
-    BodyIfCond,
-    BodyMapEntry,
-    BodyTree,
-    NodeKind,
-    BinOp,
-    TBuiltinOp,
-    TComptimeEnumArg,
-    TComptimeField,
-    TComptimeKey,
-    TComptimeKeyField,
-    TComptimeMapEntry,
-    TComptimeReport,
-    TComptimeValue,
-    TUnaryOp,
-    SymbolKind,
-    SymbolTable,
-    Type,
-    Interner,
-    InternerDelta,
-    body_node_index,
-    body_type_id,
-    delta_type_syntax,
-    type_syntax,
-    checked_comptime_integer_key,
-    decl_id_index,
-    module_is_core,
-    name_index,
-    name_intern,
-    name_table,
-    symbol_key,
-    symbol_key_leaf,
-    symbol_kind_name,
-    TYPE_ID_BOOL,
-    TYPE_ID_FLOAT,
-    TYPE_ID_INT,
-    TYPE_ID_STRING,
-    TypeID, TypeView, types_make,
-    type_is_none,
-    types_view,
-    types_intern_syntax,
-    types_syntax,
-]
-
-// The fold over `program`'s run table.
-sema_comptime_fold_in: fn(program: SemaProgramTables, tree: BodyTree, expression: Int, values: [SemaComptimeItemValue], type_delta: [InternerDelta]{[InternerDelta]{}}) -> TComptimeValue? {
-    graph: program.registration_graph
-    sema_comptime_fold(graph.interner, tree, expression, values, graph.symbols, type_delta)
+use body: jet_foundation.body
+use {
+    comptime_mod: jet_foundation.comptime_mod
+    core_modules: jet_foundation.core_modules
+    foundation: jet_foundation.common
+    names: jet_foundation.names
+    types: jet_foundation.types
 }
 
-sema_comptime_fold: fn(interner: Interner, tree: BodyTree, expression: Int, values: [SemaComptimeItemValue], symbols: SymbolTable, type_delta: [InternerDelta]{[InternerDelta]{}}) -> TComptimeValue? {
+comptime_fold: fn(interner: foundation.Interner, tree: foundation.Tree, expression: Int, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta]{[foundation.InternerDelta]{}}) -> foundation.TComptimeValue? {
     // Passed straight through: a local binding of a row would copy it.
-    tid: body_type_id(tree, expression)
-    sema_comptime_fold_node(interner, tree, expression, tree.nodes[body_node_index(tree, expression)].kind, tid, values, symbols, type_delta)
+    tid: body.type_id(tree, expression)
+    comptime_fold_node(interner, tree, expression, tree.nodes[body.node_index(tree, expression)].kind, tid, values, symbols, type_delta)
 }
 
 // The payload node of a module `Shared{X}` holder: `expression` is the
-// `Shared.new` static (`jet_std.JetShared`) over its one argument. The build
+// `jet_std.JetShared` static constructor over its one argument. The build
 // folds the payload; the program allocates the cell on its first read
 // (JetIR ir_shared_holder_read).
-sema_comptime_shared_payload: fn(tree: BodyTree, expression: Int) -> Int? {
-    if tree.nodes[body_node_index(tree, expression)].kind == .StaticCall(owner, _, method, _, args) {
-        if owner == .Prelude(rooted, path, _) && rooted && path == "jet_std.JetShared" && method.name == "new" && args.len() == 1 {
+comptime_shared_payload: fn(tree: foundation.Tree, expression: Int) -> Int? {
+    if tree.nodes[body.node_index(tree, expression)].kind == .StaticCall(owner, _, method, _, args) {
+        if owner == .Prelude(rooted, path, _) && rooted && path == "jet_std.JetShared" && shared3.call_builtin_static_is_prelude_ctor("jet_std.JetShared", 1, method.name) && args.len() == 1 {
             return Val(args[0].value)
         }
     }
@@ -110,39 +67,40 @@ sema_comptime_shared_payload: fn(tree: BodyTree, expression: Int) -> Int? {
 // per process, and every read shares it (JetIR ir_point_holder_read). The
 // constructors return on the `Never` rail, so the checked call sits under
 // that rail's propagation (sema_expression_auto_propagate).
-SemaComptimeModulePoint: struct {
+ComptimeModulePoint: struct {
     option: Int?,
 }
 
-sema_comptime_module_point: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, tree: BodyTree, expression: Int) -[]> SemaComptimeModulePoint? {
-    point_ty: types_syntax(program.registration_graph.interner, type_delta, body_type_id(tree, expression))
-    if !sema_comptime_point_type(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, point_ty)) { return None }
+comptime_module_point: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, tree: foundation.Tree, expression: Int) -[]> ComptimeModulePoint? {
+    point_ty: foundation.types_syntax(program.registration_graph.interner, type_delta, body.type_id(tree, expression))
+    if !comptime_point_type(program.registration_graph.interner, type_delta, foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, point_ty)) { return None }
     ^call: expression
-    if tree.nodes[body_node_index(tree, expression)].kind == .TryWithContext(inner, _, _, _, _, _) {
+    if tree.nodes[body.node_index(tree, expression)].kind == .TryWithContext(inner, _, _, _, _, _) {
         call = inner
     }
-    if tree.nodes[body_node_index(tree, call)].kind == .Call(callee, _, args) {
+    if tree.nodes[body.node_index(tree, call)].kind == .Call(callee, _, args) {
         if args.len() > 1 { return None }
         graph: program.registration_graph
-        if decl_id_index(callee) >= graph.callables.len() { return None }
-        row: graph.callables[decl_id_index(callee)]
-        if !sema_core_point_constructor(graph, row) && !sema_comptime_event_new(graph, row) {
+        if types.decl_id_index(callee) >= graph.callables.len() { return None }
+        row: graph.callables[types.decl_id_index(callee)]
+        if !shared3.core_point_constructor(graph, row) && !comptime_event_new(graph, row) {
             return None
         }
-        if args.len() == 0 { return Val(SemaComptimeModulePoint{option: None}) }
-        return Val(SemaComptimeModulePoint{option: Val(args[0].value)})
+        if args.len() == 0 { return Val(ComptimeModulePoint{option: None}) }
+        return Val(ComptimeModulePoint{option: Val(args[0].value)})
     }
     None
 }
 
-// Whether callable `row` is core.event's `new`. Core's own module events
-// (app.LIFECYCLE) keep `event.new<T>()` until the compiler that builds
-// Core knows the point constructors, so as a module binding's whole value
-// it still declares an event point.
-sema_comptime_event_new: fn(graph: SemaRegistrationGraph, row: SemaRegistrationCallableRow) -[]> Bool {
+// Whether callable `row` is core.events's nullary generic event constructor.
+// Core's own module events (app.LIFECYCLE) keep that constructor until the
+// compiler that builds Core knows the point constructors, so as a module
+// binding's whole value it still declares an event point.
+comptime_event_new: fn(graph: shared3.RegistrationGraph, row: shared3.RegistrationCallableRow) -[]> Bool {
     if row == .Function(declaring, index) {
         module_row: graph.modules[declaring]
-        return module_is_core(module_row.module_identity) && module_row.module_name == "core.event" && module_row.functions[index].declaration.name == NAME_NEW
+        decl: module_row.functions[index].declaration
+        return names.module_is_core(module_row.module_identity) && module_row.module_name == "core.events" && decl.params.len() == 0 && decl.type_params.len() == 1
     }
     false
 }
@@ -150,85 +108,92 @@ sema_comptime_event_new: fn(graph: SemaRegistrationGraph, row: SemaRegistrationC
 // Whether `ty` is a point's carrier, an `Event<T>`, `Hook<T, R>` or
 // `DecisionHook<T, E>`: a landed module value of that type is a declared
 // point's (sema_comptime_module_point), which no read folds.
-sema_comptime_point_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -[]> Bool {
-    if sema_event_handle_family(type_table, type_delta, ty) == .Val(family) {
-        return family == "Event" || family == "Hook" || family == "DecisionHook"
+comptime_point_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -[]> Bool {
+    if foundation.types_view(type_table, type_delta, ty) == .Apply(name, args) {
+        if core_modules.core_identity_module(name) == Val("core.events") {
+            leaf: core_modules.core_record_leaf(name)
+            if leaf == "Event" { return args.len() == 1 }
+            return (leaf == "Hook" || leaf == "DecisionHook") && args.len() == 2
+        }
+        if name.contains(".") || name.contains(":") || name.starts_with("<") { return false }
+        if name == "Event" { return args.len() == 1 }
+        return (name == "Hook" || name == "DecisionHook") && args.len() == 2
     }
     false
 }
 
-sema_comptime_fold_node: fn(interner: Interner, tree: BodyTree, expression: Int, kind: NodeKind, expression_ty: ^^TypeID, values: [SemaComptimeItemValue], symbols: SymbolTable, type_delta: [InternerDelta]) -> TComptimeValue? {
+comptime_fold_node: fn(interner: foundation.Interner, tree: foundation.Tree, expression: Int, kind: foundation.NodeKind, expression_ty: ^^foundation.TypeID, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta]) -> foundation.TComptimeValue? {
     if kind == {
-        .IntLit(value, _) -> return sema_comptime_fold_int(interner, type_delta, value, expression_ty)
+        .IntLit(value, _) -> return shared3.comptime_fold_int(interner, type_delta, value, expression_ty)
         .FloatLit(value) -> {
-            if expression_ty == TYPE_ID_FLOAT {
-                return Val(TComptimeValue.Float{value: value, bits: 64})
+            if expression_ty == foundation.TYPE_ID_FLOAT {
+                return Val(foundation.TComptimeValue.Float{value: value, bits: 64})
             }
         }
-        .BoolLit(value) -> return Val(TComptimeValue.Bool{value: value})
-        .CharLit(value) -> return Val(TComptimeValue.Char{value: value})
+        .BoolLit(value) -> return Val(foundation.TComptimeValue.Bool{value: value})
+        .CharLit(value) -> return Val(foundation.TComptimeValue.Char{value: value})
         .StrLit(parts) -> {
-            if expression_ty != TYPE_ID_STRING { return None }
-            if parts.len() == 0 { return Val(TComptimeValue.String{value: ""}) }
+            if expression_ty != foundation.TYPE_ID_STRING { return None }
+            if parts.len() == 0 { return Val(foundation.TComptimeValue.String{value: ""}) }
             if parts.len() == 1 {
-                if parts[0] == .Literal(text) { return Val(TComptimeValue.String{value: text.copy()}) }
+                if parts[0] == .Literal(text) { return Val(foundation.TComptimeValue.String{value: text.copy()}) }
             }
         }
         // A checked literal that already carries its value (an
         // integer outside the i64 range is a BigInt constant; a `$` fact read
         // is its reflection record).
         .CtLit(value) -> {
-            if sema_comptime_fold_data(value) { return Val(value.copy()) }
+            if comptime_fold_data(value) { return Val(value.copy()) }
         }
         .Field(receiver, field) -> {
-            folded: sema_comptime_fold(interner, tree, receiver, values, symbols, type_delta) ?? return None
-            if (field.name == "layout" || field.name == "fields") && sema_fact_type_info_stores(folded) { return None }
+            folded: comptime_fold(interner, tree, receiver, values, symbols, type_delta) ?? return None
+            if (field.name == "layout" || field.name == "fields") && shared3.fact_type_info_stores(folded) { return None }
             if folded == .Struct(_, fields) {
                 loop member in fields {
-                    if member.name == field.name { return Val(member.value) }
+                    if member.name == field.name { return Val(member.value.copy()) }
                 }
             }
         }
         .IfExpr(cond, then_body, then_value, else_body, else_value) -> {
             if then_body.len() != 0 || else_body.len() != 0 { return None }
-            selected: sema_comptime_fold_condition(interner, tree, cond, values, symbols, type_delta) ?? return None
-            return sema_comptime_fold(interner, tree, if selected { then_value } else { else_value }, values, symbols, type_delta)
+            selected: comptime_fold_condition(interner, tree, cond, values, symbols, type_delta) ?? return None
+            return comptime_fold(interner, tree, if selected { then_value } else { else_value }, values, symbols, type_delta)
         }
         .ConstRef(symbol) -> {
-            key: symbol_key(symbols, tree.symbols, symbol)
+            key: types.symbol_key(symbols, tree.symbols, symbol)
             // A named function read as a value (`f: double`) is the function
             // itself: the program makes its value where it reads it.
-            if types_view(interner, type_delta, expression_ty) == .Fn(_, _, _, _, _, _) && key.starts_with("{symbol_kind_name(SymbolKind.Function)}:") {
-                return Val(TComptimeValue.Function{key: key})
+            if foundation.types_view(interner, type_delta, expression_ty) == .Fn(_, _, _, _, _, _) && key.starts_with("{types.symbol_kind_name(types.SymbolKind.Function)}:") {
+                return Val(foundation.TComptimeValue.Function{key: key})
             }
-            return sema_comptime_fold_landed(interner, type_delta, values, key)
+            return comptime_fold_landed(interner, type_delta, values, key)
         }
         // Copying a constant's value is that value.
-        .Clone(value, _) | .ExplicitCopy(value) -> return sema_comptime_fold(interner, tree, value, values, symbols, type_delta)
+        .Clone(value, _) | .ExplicitCopy(value) -> return comptime_fold(interner, tree, value, values, symbols, type_delta)
         .StructLit(fields) -> {
-            type_name: sema_comptime_fold_type_name(interner, type_delta, expression_ty) ?? return None
-            ^folded: [TComptimeField]{}
+            type_name: comptime_fold_type_name(interner, type_delta, expression_ty) ?? return None
+            ^folded: [comptime_mod.TComptimeField]{}
             loop field in fields {
-                folded.push(TComptimeField{name: field.field.name.copy(), value: sema_comptime_fold(interner, tree, field.value, values, symbols, type_delta) ?? return None})
+                folded.push(comptime_mod.TComptimeField{name: field.field.name.copy(), value: comptime_fold(interner, tree, field.value, values, symbols, type_delta) ?? return None})
             }
-            return Val(TComptimeValue.Struct{type_name: type_name, fields: folded})
+            return Val(foundation.TComptimeValue.Struct{type_name: type_name, fields: folded})
         }
         .EnumCtor(owner, variant, payload) -> {
-            type_name: sema_comptime_fold_type_name(interner, type_delta, expression_ty) ?? return None
-            owner_key: symbol_key(symbols, tree.symbols, owner)
-            variant_key: symbol_key(symbols, tree.symbols, variant)
-            variant_name: sema_comptime_fold_variant_name(owner_key, variant_key)
-            return sema_comptime_fold_enum(interner, tree, type_name, variant_name, payload, values, symbols, type_delta)
+            type_name: comptime_fold_type_name(interner, type_delta, expression_ty) ?? return None
+            owner_key: types.symbol_key(symbols, tree.symbols, owner)
+            variant_key: types.symbol_key(symbols, tree.symbols, variant)
+            variant_name: shared3.comptime_fold_variant_name(owner_key, variant_key)
+            return comptime_fold_enum(interner, tree, type_name, variant_name, payload, values, symbols, type_delta)
         }
-        .EnumLit(enum_type, variant, payload) -> return sema_comptime_fold_enum(interner, tree, symbol_key_leaf(enum_type), variant, payload, values, symbols, type_delta)
+        .EnumLit(enum_type, variant, payload) -> return comptime_fold_enum(interner, tree, foundation.symbol_key_leaf(enum_type), variant, payload, values, symbols, type_delta)
         .Present(value) -> {
-            if types_view(interner, type_delta, expression_ty) == .Option(_) {
-                return Val(TComptimeValue.Present{value: sema_comptime_fold(interner, tree, value, values, symbols, type_delta) ?? return None})
+            if foundation.types_view(interner, type_delta, expression_ty) == .Option(_) {
+                return Val(foundation.TComptimeValue.Present{value: comptime_fold(interner, tree, value, values, symbols, type_delta) ?? return None})
             }
         }
         .Absent -> {
-            if types_view(interner, type_delta, expression_ty.move()) == .Option(inner) {
-                return Val(TComptimeValue.Failed{report: TComptimeReport.Clean{ty: inner}})
+            if foundation.types_view(interner, type_delta, expression_ty.move()) == .Option(inner) {
+                return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: inner}})
             }
         }
         // `x ?? fallback`: a present value is itself, an absent one takes a
@@ -236,67 +201,67 @@ sema_comptime_fold_node: fn(interner: Interner, tree: BodyTree, expression: Int,
         // generators' spelling of a string holding a control character (no
         // escape spells NUL): present when the folded bytes are UTF-8.
         .OrFallback(value, fallback, _) -> {
-            subject: sema_comptime_fold(interner, tree, value, values, symbols, type_delta) ?? sema_comptime_fold_from_bytes(interner, tree, value, values, symbols, type_delta) ?? return None
+            subject: comptime_fold(interner, tree, value, values, symbols, type_delta) ?? comptime_fold_from_bytes(interner, tree, value, values, symbols, type_delta) ?? return None
             if subject == .Present(inner) { return Val(inner) }
             if subject == .Failed(_) {
                 if fallback == .Value(otherwise) {
-                    return sema_comptime_fold(interner, tree, otherwise, values, symbols, type_delta)
+                    return comptime_fold(interner, tree, otherwise, values, symbols, type_delta)
                 }
             }
         }
         .Unary(op, operand) -> {
-            folded: sema_comptime_fold(interner, tree, operand, values, symbols, type_delta) ?? return None
-            if op == TUnaryOp.Neg {
+            folded: comptime_fold(interner, tree, operand, values, symbols, type_delta) ?? return None
+            if op == foundation.TUnaryOp.Neg {
                 if folded == .Int(number) {
-                    return sema_comptime_fold_int(interner, type_delta, 0 - number, expression_ty)
+                    return shared3.comptime_fold_int(interner, type_delta, 0 - number, expression_ty)
                 }
                 // `-170141…728` checks as the negation of a BigInt literal.
                 if folded == .BigInt(decimal) {
-                    return sema_comptime_fold_int(interner, type_delta, 0 - (Int.parse(decimal) !! return None), expression_ty)
+                    return shared3.comptime_fold_int(interner, type_delta, 0 - (Int.parse(decimal) !! return None), expression_ty)
                 }
                 if folded == .Float(number, bits) {
-                    if bits == 64 && expression_ty == TYPE_ID_FLOAT {
-                        return Val(TComptimeValue.Float{value: number * -1.0, bits: 64})
+                    if bits == 64 && expression_ty == foundation.TYPE_ID_FLOAT {
+                        return Val(foundation.TComptimeValue.Float{value: number * -1.0, bits: 64})
                     }
                 }
             }
-            if op == TUnaryOp.Not && expression_ty == TYPE_ID_BOOL {
-                if folded == .Bool(flag) { return Val(TComptimeValue.Bool{value: !flag}) }
+            if op == foundation.TUnaryOp.Not && expression_ty == foundation.TYPE_ID_BOOL {
+                if folded == .Bool(flag) { return Val(foundation.TComptimeValue.Bool{value: !flag}) }
             }
         }
         // `I64{n}` checked without its head: the checked Int-to-fixed
         // conversion of a literal, which traps exactly when n is outside.
         .NumericMethod(receiver, operation) -> {
             if operation == .CheckedIntToFixed(_, _) {
-                folded: sema_comptime_fold(interner, tree, receiver, values, symbols, type_delta) ?? return None
-                if folded == .Int(number) { return sema_comptime_fold_int(interner, type_delta, number, expression_ty) }
+                folded: comptime_fold(interner, tree, receiver, values, symbols, type_delta) ?? return None
+                if folded == .Int(number) { return shared3.comptime_fold_int(interner, type_delta, number, expression_ty) }
                 if folded == .BigInt(decimal) {
-                    return sema_comptime_fold_int(interner, type_delta, Int.parse(decimal) !! return None, expression_ty)
+                    return shared3.comptime_fold_int(interner, type_delta, Int.parse(decimal) !! return None, expression_ty)
                 }
             }
         }
         .Binary(op, _, _, lhs, rhs) -> {
-            left: sema_comptime_fold(interner, tree, lhs, values, symbols, type_delta) ?? return None
-            right: sema_comptime_fold(interner, tree, rhs, values, symbols, type_delta) ?? return None
-            return sema_comptime_fold_binary(interner, type_delta, op, expression_ty, left, right)
+            left: comptime_fold(interner, tree, lhs, values, symbols, type_delta) ?? return None
+            right: comptime_fold(interner, tree, rhs, values, symbols, type_delta) ?? return None
+            return comptime_fold_binary(interner, type_delta, op, expression_ty, left, right)
         }
         .List(elements, coercion) -> {
-            if type_is_none(coercion) {
-                return sema_comptime_fold_list(interner, tree, elements, values, symbols, type_delta)
+            if foundation.type_is_none(coercion) {
+                return comptime_fold_list(interner, tree, elements, values, symbols, type_delta)
             }
         }
-        .ListLit(elements) -> return sema_comptime_fold_list(interner, tree, elements, values, symbols, type_delta)
+        .ListLit(elements) -> return comptime_fold_list(interner, tree, elements, values, symbols, type_delta)
         .Map(entries) | .MapLit(entries) -> {
-            if types_view(interner, type_delta, expression_ty) == .Map(_, _, _) {
-                return sema_comptime_fold_map(interner, tree, entries, values, symbols, type_delta)
+            if foundation.types_view(interner, type_delta, expression_ty) == .Map(_, _, _) {
+                return comptime_fold_map(interner, tree, entries, values, symbols, type_delta)
             }
         }
         // An unsuffixed decimal literal checks as `Decimal.from_str("…")`
         // (sema_expr_decimal_literal); its value is the Core Decimal record.
         .PreciseBuiltin(type_name, function, args) -> {
             if type_name == "Decimal" && function == "from_str" && args.len() == 1 {
-                folded: sema_comptime_fold(interner, tree, args[0], values, symbols, type_delta) ?? return None
-                if folded == .String(text) { return sema_comptime_fold_decimal(text) }
+                folded: comptime_fold(interner, tree, args[0], values, symbols, type_delta) ?? return None
+                if folded == .String(text) { return comptime_fold_decimal(text) }
             }
         }
         .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .CompareChain(_, _, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .JSONLit(_, _, _) | .ListSpread(_) | .PoolSlot(_, _, _, _, _, _) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
@@ -307,7 +272,7 @@ sema_comptime_fold_node: fn(interner: Interner, tree: BodyTree, expression: Int,
 // Core math.jet `__decimal_from_str` over a literal spelling: the record
 // {negative, magnitude, scale} it returns (magnitude unnormalized), or None
 // when it would stop on the text or the exponent is out of reach.
-sema_comptime_fold_decimal: fn(text: String) -> TComptimeValue? {
+comptime_fold_decimal: fn(text: String) -> foundation.TComptimeValue? {
     bytes: text.trim().bytes()
     if bytes.len() == 0 { return None }
     ^index: 0
@@ -359,43 +324,43 @@ sema_comptime_fold_decimal: fn(text: String) -> TComptimeValue? {
         magnitude *= (10).pow(0 - places)
         places = 0
     }
-    magnitude_value: if sema_comptime_fold_small_int(magnitude) { TComptimeValue.Int{value: magnitude} } else { TComptimeValue.BigInt{decimal: "{magnitude}"} }
-    Val(TComptimeValue.Struct{
+    magnitude_value: if shared3.comptime_fold_small_int(magnitude) { foundation.TComptimeValue.Int{value: magnitude} } else { foundation.TComptimeValue.BigInt{decimal: "{magnitude}"} }
+    Val(foundation.TComptimeValue.Struct{
         type_name: "Decimal",
-        fields: [TComptimeField]{
-            TComptimeField{name: "negative", value: TComptimeValue.Bool{value: negative && magnitude != 0}},
-            TComptimeField{name: "magnitude", value: magnitude_value},
-            TComptimeField{name: "scale", value: TComptimeValue.Int{value: places}},
+        fields: [comptime_mod.TComptimeField]{
+            comptime_mod.TComptimeField{name: "negative", value: foundation.TComptimeValue.Bool{value: negative && magnitude != 0}},
+            comptime_mod.TComptimeField{name: "magnitude", value: magnitude_value},
+            comptime_mod.TComptimeField{name: "scale", value: foundation.TComptimeValue.Int{value: places}},
         },
     })
 }
 
 // A landed value is data: no closure anywhere in it.
-sema_comptime_fold_data: fn(value: TComptimeValue) -> Bool {
+comptime_fold_data: fn(value: foundation.TComptimeValue) -> Bool {
     if value == {
         .List(items) -> {
             loop item in items {
-                if !sema_comptime_fold_data(item) { return false }
+                if !comptime_fold_data(item) { return false }
             }
         }
         .Map(entries) -> {
             loop entry in entries {
-                if !sema_comptime_fold_data(entry.value) { return false }
+                if !comptime_fold_data(entry.value) { return false }
             }
         }
         .Struct(_, fields) -> {
             loop field in fields {
-                if !sema_comptime_fold_data(field.value) { return false }
+                if !comptime_fold_data(field.value) { return false }
             }
         }
         .Enum(_, _, args) -> {
             loop argument in args {
-                if !sema_comptime_fold_data(argument.value) { return false }
+                if !comptime_fold_data(argument.value) { return false }
             }
         }
-        .Present(inner) -> return sema_comptime_fold_data(inner)
+        .Present(inner) -> return comptime_fold_data(inner)
         .Failed(report) -> {
-            if report == .Told(inner) { return sema_comptime_fold_data(inner) }
+            if report == .Told(inner) { return comptime_fold_data(inner) }
         }
         .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .Unit | .Function(_) -> {}
     }
@@ -403,18 +368,18 @@ sema_comptime_fold_data: fn(value: TComptimeValue) -> Bool {
 }
 
 // A value `if` condition: a folded Bool, or both halves of `&&`-joined ones.
-sema_comptime_fold_condition: fn(interner: Interner, tree: BodyTree, cond: BodyIfCond, values: [SemaComptimeItemValue], symbols: SymbolTable, type_delta: [InternerDelta]) -> Bool? {
+comptime_fold_condition: fn(interner: foundation.Interner, tree: foundation.Tree, cond: foundation.IfCond, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta]) -> Bool? {
     if cond == {
         .Plain(value) -> {
-            folded: sema_comptime_fold(interner, tree, value, values, symbols, type_delta) ?? return None
+            folded: comptime_fold(interner, tree, value, values, symbols, type_delta) ?? return None
             if folded == .Bool(flag) { return Val(flag) }
             None
         }
         .And(left, right) -> {
-            if !(sema_comptime_fold_condition(interner, tree, left, values, symbols, type_delta) ?? return None) {
+            if !(comptime_fold_condition(interner, tree, left, values, symbols, type_delta) ?? return None) {
                 return Val(false)
             }
-            sema_comptime_fold_condition(interner, tree, right, values, symbols, type_delta)
+            comptime_fold_condition(interner, tree, right, values, symbols, type_delta)
         }
         .IfLet(_, _) -> None
     }
@@ -422,10 +387,10 @@ sema_comptime_fold_condition: fn(interner: Interner, tree: BodyTree, cond: BodyI
 
 // `String.from_bytes(<folded [U8]>)` as its Result: the decoded text, or a
 // clean failure when the bytes are not UTF-8.
-sema_comptime_fold_from_bytes: fn(interner: Interner, tree: BodyTree, value: Int, values: [SemaComptimeItemValue], symbols: SymbolTable, type_delta: [InternerDelta]) -> TComptimeValue? {
-    if tree.nodes[body_node_index(tree, value)].kind == .BuiltinMethod(receiver, operation, args) {
-        if operation != TBuiltinOp.StringFromBytes || args.len() != 0 { return None }
-        folded: sema_comptime_fold(interner, tree, receiver, values, symbols, type_delta) ?? return None
+comptime_fold_from_bytes: fn(interner: foundation.Interner, tree: foundation.Tree, value: Int, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta]) -> foundation.TComptimeValue? {
+    if tree.nodes[body.node_index(tree, value)].kind == .BuiltinMethod(receiver, operation, args) {
+        if operation != foundation.TBuiltinOp.StringFromBytes || args.len() != 0 { return None }
+        folded: comptime_fold(interner, tree, receiver, values, symbols, type_delta) ?? return None
         ^bytes: [U8]{}
         if folded.move() == {
             // A checked `[U8]{"…"}` byte value folds to its bytes.
@@ -439,59 +404,59 @@ sema_comptime_fold_from_bytes: fn(interner: Interner, tree: BodyTree, value: Int
             }
             .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> return None
         }
-        ^local_delta: [InternerDelta]{}
-        utf8_err_ty: types_make(interner, ^local_delta, TypeView.Named{name: "UTF8Error"})
-        decoded: String.from_bytes(bytes) !! return Val(TComptimeValue.Failed{report: TComptimeReport.Clean{ty: utf8_err_ty}})
-        return Val(TComptimeValue.Present{value: TComptimeValue.String{value: decoded}})
+        ^local_delta: [foundation.InternerDelta]{}
+        utf8_err_ty: foundation.types_make(interner, ^local_delta, foundation.TypeView.Named{name: "UTF8Error"})
+        decoded: String.from_bytes(bytes) !! return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: utf8_err_ty}})
+        return Val(foundation.TComptimeValue.Present{value: foundation.TComptimeValue.String{value: decoded}})
     }
     None
 }
 
-sema_comptime_fold_list: fn(interner: Interner, tree: BodyTree, elements: [Int], values: [SemaComptimeItemValue], symbols: SymbolTable, type_delta: [InternerDelta]) -> TComptimeValue? {
-    ^folded: [TComptimeValue]{}
+comptime_fold_list: fn(interner: foundation.Interner, tree: foundation.Tree, elements: [Int], values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta]) -> foundation.TComptimeValue? {
+    ^folded: [foundation.TComptimeValue]{}
     loop element in elements {
-        folded.push(sema_comptime_fold(interner, tree, element, values, symbols, type_delta) ?? return None)
+        folded.push(comptime_fold(interner, tree, element, values, symbols, type_delta) ?? return None)
     }
-    Val(TComptimeValue.List{values: folded})
+    Val(foundation.TComptimeValue.List{values: folded})
 }
 
 // A map literal's entries in their written order. A key is a scalar, a
 // payload-free enum case, or a struct of keys; a repeated key is not folded,
 // so the evaluator's later-entry-wins insert decides it.
-sema_comptime_fold_map: fn(interner: Interner, tree: BodyTree, entries: [BodyMapEntry], values: [SemaComptimeItemValue], symbols: SymbolTable, type_delta: [InternerDelta]) -> TComptimeValue? {
-    ^folded: [TComptimeMapEntry]{}
+comptime_fold_map: fn(interner: foundation.Interner, tree: foundation.Tree, entries: [body.MapEntry], values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta]) -> foundation.TComptimeValue? {
+    ^folded: [comptime_mod.TComptimeMapEntry]{}
     // Each key's spelling by name id, and whether an entry wrote it.
-    ^spellings: name_table()
+    ^spellings: names.name_table()
     ^taken: [Bool]{false}
     loop entry in entries {
-        key: sema_comptime_fold_key(sema_comptime_fold(interner, tree, entry.key, values, symbols, type_delta) ?? return None) ?? return None
-        id: name_index(name_intern(^spellings, sema_comptime_fold_key_text(key)))
+        key: comptime_fold_key(comptime_fold(interner, tree, entry.key, values, symbols, type_delta) ?? return None) ?? return None
+        id: names.name_index(names.name_intern(^spellings, comptime_fold_key_text(key)))
         if id == taken.len() { taken.push(false) }
         if taken[id] { return None }
         taken[id] = true
-        folded.push(TComptimeMapEntry{key: key, value: sema_comptime_fold(interner, tree, entry.value, values, symbols, type_delta) ?? return None})
+        folded.push(comptime_mod.TComptimeMapEntry{key: key, value: comptime_fold(interner, tree, entry.value, values, symbols, type_delta) ?? return None})
     }
-    Val(TComptimeValue.Map{entries: folded})
+    Val(foundation.TComptimeValue.Map{entries: folded})
 }
 
 // The map key a folded key value spells; None for a value no key spells.
-sema_comptime_fold_key: fn(value: TComptimeValue) -> TComptimeKey? {
+comptime_fold_key: fn(value: foundation.TComptimeValue) -> comptime_mod.TComptimeKey? {
     if value == {
-        .Int(number) -> Val(checked_comptime_integer_key(number))
-        .BigInt(decimal) -> Val(TComptimeKey.BigInt{decimal: decimal.copy()})
-        .String(text) -> Val(TComptimeKey.String{value: text.copy()})
-        .Bool(flag) -> Val(TComptimeKey.Bool{value: flag})
-        .Char(code) -> Val(TComptimeKey.Char{value: code})
+        .Int(number) -> Val(comptime_mod.checked_comptime_integer_key(number))
+        .BigInt(decimal) -> Val(comptime_mod.TComptimeKey.BigInt{decimal: decimal.copy()})
+        .String(text) -> Val(comptime_mod.TComptimeKey.String{value: text.copy()})
+        .Bool(flag) -> Val(comptime_mod.TComptimeKey.Bool{value: flag})
+        .Char(code) -> Val(comptime_mod.TComptimeKey.Char{value: code})
         .Enum(type_name, variant, args) -> {
             if args.len() > 0 { return None }
-            Val(TComptimeKey.Enum{type_name: type_name.copy(), variant: variant.copy()})
+            Val(comptime_mod.TComptimeKey.Enum{type_name: type_name.copy(), variant: variant.copy()})
         }
         .Struct(type_name, fields) -> {
-            ^keys: [TComptimeKeyField]{}
+            ^keys: [comptime_mod.TComptimeKeyField]{}
             loop field in fields {
-                keys.push(TComptimeKeyField{name: field.name.copy(), key: sema_comptime_fold_key(field.value) ?? return None})
+                keys.push(comptime_mod.TComptimeKeyField{name: field.name.copy(), key: comptime_fold_key(field.value) ?? return None})
             }
-            Val(TComptimeKey.Struct{type_name: type_name.copy(), fields: keys})
+            Val(comptime_mod.TComptimeKey.Struct{type_name: type_name.copy(), fields: keys})
         }
         .Float(_, _) | .Bytes(_) | .List(_) | .Map(_) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> None
     }
@@ -499,62 +464,50 @@ sema_comptime_fold_key: fn(value: TComptimeValue) -> TComptimeKey? {
 
 // One text per distinct key: each part is tagged and each text is
 // length-prefixed, so two different keys never spell the same text.
-sema_comptime_fold_key_text: fn(key: TComptimeKey) -> String {
+comptime_fold_key_text: fn(key: comptime_mod.TComptimeKey) -> String {
     if key == {
         .Int(value) -> "i{value};"
         .BigInt(decimal) -> "i{decimal};"
         .String(value) -> "s{value.bytes().len()}:{value}"
         .Bool(value) -> "b{value};"
         .Char(value) -> "c{value};"
-        .Tuple(fields) -> "t{sema_comptime_fold_key_fields(fields)}"
-        .Struct(type_name, fields) -> "r{type_name.bytes().len()}:{type_name}{sema_comptime_fold_key_fields(fields)}"
+        .Tuple(fields) -> "t{comptime_fold_key_fields(fields)}"
+        .Struct(type_name, fields) -> "r{type_name.bytes().len()}:{type_name}{comptime_fold_key_fields(fields)}"
         .Enum(type_name, variant) -> "e{type_name.bytes().len()}:{type_name}{variant.bytes().len()}:{variant}"
     }
 }
 
 // The field part of a tuple or struct key's text.
-sema_comptime_fold_key_fields: fn(fields: [TComptimeKeyField]) -> String {
-    parts: [loop field in fields { "{field.name.bytes().len()}:{field.name}{sema_comptime_fold_key_text(field.key)}" }]
+comptime_fold_key_fields: fn(fields: [comptime_mod.TComptimeKeyField]) -> String {
+    parts: [loop field in fields { "{field.name.bytes().len()}:{field.name}{comptime_fold_key_text(field.key)}" }]
     "{fields.len()}({parts.join("")})"
 }
 
-// The variant's full name inside its enum (preserving group prefixes such as
-// `Net.Packet` rather than stripping to `Packet`).
-sema_comptime_fold_variant_name: fn(owner_key: String, variant_key: String) -> String {
-    if owner_key != "" {
-        marker: ".{owner_key}."
-        if variant_key.split_once(marker) == .Val(parts) { return parts.after }
-        prefix: ":{owner_key}."
-        if variant_key.split_once(prefix) == .Val(parts) { return parts.after }
-    }
-    symbol_key_leaf(variant_key)
-}
-
-sema_comptime_fold_enum: fn(interner: Interner, tree: BodyTree, type_name: String, variant: String, payload: BodyEnumPayload, values: [SemaComptimeItemValue], symbols: SymbolTable, type_delta: [InternerDelta]) -> TComptimeValue? {
-    ^args: [TComptimeEnumArg]{}
+comptime_fold_enum: fn(interner: foundation.Interner, tree: foundation.Tree, type_name: String, variant: String, payload: body.EnumPayload, values: [shared3.ComptimeItemValue], symbols: types.SymbolTable, type_delta: [foundation.InternerDelta]) -> foundation.TComptimeValue? {
+    ^args: [comptime_mod.TComptimeEnumArg]{}
     if payload == {
         .Unit -> {}
         .Positional(positional) -> {
             loop argument in positional {
-                args.push(TComptimeEnumArg{name: None, value: sema_comptime_fold(interner, tree, argument.value, values, symbols, type_delta) ?? return None})
+                args.push(comptime_mod.TComptimeEnumArg{name: None, value: comptime_fold(interner, tree, argument.value, values, symbols, type_delta) ?? return None})
             }
         }
         .Named(named) -> {
             loop argument in named {
-                args.push(TComptimeEnumArg{name: Val(argument.name.copy()), value: sema_comptime_fold(interner, tree, argument.value.value, values, symbols, type_delta) ?? return None})
+                args.push(comptime_mod.TComptimeEnumArg{name: Val(argument.name.copy()), value: comptime_fold(interner, tree, argument.value.value, values, symbols, type_delta) ?? return None})
             }
         }
     }
-    Val(TComptimeValue.Enum{type_name: type_name.copy(), variant: variant.copy(), args: args})
+    Val(foundation.TComptimeValue.Enum{type_name: type_name.copy(), variant: variant.copy(), args: args})
 }
 
 // The declared (leaf) name of a nominal checked type, the name a landed
 // aggregate carries and constant lowering resolves against its type.
-sema_comptime_fold_type_name: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
-    if types_view(type_table, type_delta, ty) == {
-        .Never -> Val(symbol_key_leaf("Never"))
-        .Named(name) -> Val(symbol_key_leaf(name))
-        .Apply(name, _) -> Val(symbol_key_leaf(name))
+comptime_fold_type_name: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String? {
+    if foundation.types_view(type_table, type_delta, ty) == {
+        .Never -> Val(foundation.symbol_key_leaf("Never"))
+        .Named(name) -> Val(foundation.symbol_key_leaf(name))
+        .Apply(name, _) -> Val(foundation.symbol_key_leaf(name))
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
@@ -562,26 +515,123 @@ sema_comptime_fold_type_name: fn(type_table: Interner, type_delta: [InternerDelt
 // The value of a constant that already landed in this run. A `Shared`
 // holder's landed value is its payload, not the holder, and a declared
 // point's is its construction option or no value, so neither folds a read.
-sema_comptime_fold_landed: fn(type_table: Interner, type_delta: [InternerDelta], values: [SemaComptimeItemValue], key: String) -> TComptimeValue? {
+comptime_fold_landed: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], values: [shared3.ComptimeItemValue], key: String) -> foundation.TComptimeValue? {
     loop value in values {
-        if value.kind == SemaComptimeItemKind.Constant && value.key == key && !value.shared_holder && !sema_comptime_point_type(type_table, type_delta, value.ty) {
+        if value.kind == shared3.ComptimeItemKind.Constant && value.key == key && !value.shared_holder && !comptime_point_type(type_table, type_delta, value.ty) {
             return Val(value.value.copy())
         }
     }
     None
 }
 
+comptime_fold_binary: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], op: foundation.BinOp, ty: foundation.TypeID, left: foundation.TComptimeValue, right: foundation.TComptimeValue) -> foundation.TComptimeValue? {
+    if left == .Int(a) {
+        if right == .Int(b) {
+            if ty == foundation.TYPE_ID_BOOL {
+                if op == {
+                    .Eq -> return Val(foundation.TComptimeValue.Bool{value: a == b})
+                    .Ne -> return Val(foundation.TComptimeValue.Bool{value: a != b})
+                    .Lt -> return Val(foundation.TComptimeValue.Bool{value: a < b})
+                    .Gt -> return Val(foundation.TComptimeValue.Bool{value: a > b})
+                    .Le -> return Val(foundation.TComptimeValue.Bool{value: a <= b})
+                    .Ge -> return Val(foundation.TComptimeValue.Bool{value: a >= b})
+                    .Add | .Sub | .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Compare | .And | .Or -> return None
+                }
+            }
+            if op == {
+                .Add -> return shared3.comptime_fold_int(type_table, type_delta, a + b, ty)
+                .Sub -> return shared3.comptime_fold_int(type_table, type_delta, a - b, ty)
+                .Mul -> return shared3.comptime_fold_int(type_table, type_delta, a * b, ty)
+                .BitAnd -> return shared3.comptime_fold_int(type_table, type_delta, a & b, ty)
+                .BitOr -> return shared3.comptime_fold_int(type_table, type_delta, a | b, ty)
+                .BitXor -> return shared3.comptime_fold_int(type_table, type_delta, a ~ b, ty)
+                // A non-negative value shifted by less than its width; the
+                // result must still fit the checked type.
+                .Shl -> {
+                    if a < 0 || b < 0 || b > 63 { return None }
+                    return shared3.comptime_fold_int(type_table, type_delta, a * (1 << b), ty)
+                }
+                .Shr -> {
+                    if a < 0 || b < 0 || b > 63 { return None }
+                    return shared3.comptime_fold_int(type_table, type_delta, a /% (1 << b), ty)
+                }
+                .Div | .FloorDiv | .Mod | .Rem | .Pow | .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .Compare | .And | .Or -> return None
+            }
+        }
+        return None
+    }
+    if left == .Float(a, left_bits) {
+        if right == .Float(b, right_bits) {
+            if left_bits != 64 || right_bits != 64 { return None }
+            if ty == foundation.TYPE_ID_BOOL {
+                if op == {
+                    .Eq -> return Val(foundation.TComptimeValue.Bool{value: a == b})
+                    .Ne -> return Val(foundation.TComptimeValue.Bool{value: a != b})
+                    .Lt -> return Val(foundation.TComptimeValue.Bool{value: a < b})
+                    .Gt -> return Val(foundation.TComptimeValue.Bool{value: a > b})
+                    .Le -> return Val(foundation.TComptimeValue.Bool{value: a <= b})
+                    .Ge -> return Val(foundation.TComptimeValue.Bool{value: a >= b})
+                    .Add | .Sub | .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Compare | .And | .Or -> return None
+                }
+            }
+            if ty != foundation.TYPE_ID_FLOAT { return None }
+            if op == {
+                .Add -> return Val(foundation.TComptimeValue.Float{value: a + b, bits: 64})
+                .Sub -> return Val(foundation.TComptimeValue.Float{value: a - b, bits: 64})
+                .Mul -> return Val(foundation.TComptimeValue.Float{value: a * b, bits: 64})
+                // IEEE-754 binary64 division never traps: a zero divisor
+                // gives an infinity or NaN, as the evaluator's does.
+                .Div -> return Val(foundation.TComptimeValue.Float{value: a / b, bits: 64})
+                .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .Compare | .And | .Or -> return None
+            }
+        }
+        return None
+    }
+    if left == .Bool(a) {
+        if right == .Bool(b) {
+            if ty != foundation.TYPE_ID_BOOL { return None }
+            if op == {
+                .And -> return Val(foundation.TComptimeValue.Bool{value: a && b})
+                .Or -> return Val(foundation.TComptimeValue.Bool{value: a || b})
+                .Eq -> return Val(foundation.TComptimeValue.Bool{value: a == b})
+                .Ne -> return Val(foundation.TComptimeValue.Bool{value: a != b})
+                .Add | .Sub | .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Lt | .Gt | .Le | .Ge | .Compare -> return None
+            }
+        }
+    }
+    None
+}
+
+shared3: module {
+// The fold over `program`'s run table.
+comptime_fold_in: fn(program: ProgramTables, tree: foundation.Tree, expression: Int, values: [ComptimeItemValue], type_delta: [foundation.InternerDelta]{[foundation.InternerDelta]{}}) -> foundation.TComptimeValue? {
+    graph: program.registration_graph
+    comptime_fold(graph.interner, tree, expression, values, graph.symbols, type_delta)
+}
+
+// The variant's full name inside its enum (preserving group prefixes such as
+// `Net.Packet` rather than stripping to `Packet`).
+comptime_fold_variant_name: fn(owner_key: String, variant_key: String) -> String {
+    if owner_key != "" {
+        marker: ".{owner_key}."
+        if variant_key.split_once(marker) == .Val(parts) { return parts.after.copy() }
+        prefix: ":{owner_key}."
+        if variant_key.split_once(prefix) == .Val(parts) { return parts.after.copy() }
+    }
+    foundation.symbol_key_leaf(variant_key)
+}
+
 // An integer value of checked type `ty`: any exact Int, or a fixed width of
 // at most 64 bits only when it lies in that type's range.
-sema_comptime_fold_int: fn(type_table: Interner, type_delta: [InternerDelta], value: Int, ty: TypeID) -> TComptimeValue? {
-    if ty == TYPE_ID_INT {
+comptime_fold_int: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: Int, ty: foundation.TypeID) -> foundation.TComptimeValue? {
+    if ty == foundation.TYPE_ID_INT {
         // An exact Int outside the i64 range is a BigInt value.
-        if !sema_comptime_fold_small_int(value) {
-            return Val(TComptimeValue.BigInt{decimal: "{value}"})
+        if !comptime_fold_small_int(value) {
+            return Val(foundation.TComptimeValue.BigInt{decimal: "{value}"})
         }
-        return Val(TComptimeValue.Int{value: value})
+        return Val(foundation.TComptimeValue.Int{value: value})
     }
-    if types_view(type_table, type_delta, ty) == .IntN(signed, bits) {
+    if foundation.types_view(type_table, type_delta, ty) == .IntN(signed, bits) {
         if bits < 8 || bits > 64 { return None }
         ^low: 0
         ^high: 18446744073709551615
@@ -596,89 +646,12 @@ sema_comptime_fold_int: fn(type_table: Interner, type_delta: [InternerDelta], va
             high = 9223372036854775807
         }
         if value < low || value > high { return None }
-        return Val(TComptimeValue.Int{value: value})
+        return Val(foundation.TComptimeValue.Int{value: value})
     }
     None
 }
 
-sema_comptime_fold_binary: fn(type_table: Interner, type_delta: [InternerDelta], op: BinOp, ty: TypeID, left: TComptimeValue, right: TComptimeValue) -> TComptimeValue? {
-    if left == .Int(a) {
-        if right == .Int(b) {
-            if ty == TYPE_ID_BOOL {
-                if op == {
-                    .Eq -> return Val(TComptimeValue.Bool{value: a == b})
-                    .Ne -> return Val(TComptimeValue.Bool{value: a != b})
-                    .Lt -> return Val(TComptimeValue.Bool{value: a < b})
-                    .Gt -> return Val(TComptimeValue.Bool{value: a > b})
-                    .Le -> return Val(TComptimeValue.Bool{value: a <= b})
-                    .Ge -> return Val(TComptimeValue.Bool{value: a >= b})
-                    .Add | .Sub | .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Compare | .And | .Or -> return None
-                }
-            }
-            if op == {
-                .Add -> return sema_comptime_fold_int(type_table, type_delta, a + b, ty)
-                .Sub -> return sema_comptime_fold_int(type_table, type_delta, a - b, ty)
-                .Mul -> return sema_comptime_fold_int(type_table, type_delta, a * b, ty)
-                .BitAnd -> return sema_comptime_fold_int(type_table, type_delta, a & b, ty)
-                .BitOr -> return sema_comptime_fold_int(type_table, type_delta, a | b, ty)
-                .BitXor -> return sema_comptime_fold_int(type_table, type_delta, a ~ b, ty)
-                // A non-negative value shifted by less than its width; the
-                // result must still fit the checked type.
-                .Shl -> {
-                    if a < 0 || b < 0 || b > 63 { return None }
-                    return sema_comptime_fold_int(type_table, type_delta, a * (1 << b), ty)
-                }
-                .Shr -> {
-                    if a < 0 || b < 0 || b > 63 { return None }
-                    return sema_comptime_fold_int(type_table, type_delta, a /% (1 << b), ty)
-                }
-                .Div | .FloorDiv | .Mod | .Rem | .Pow | .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .Compare | .And | .Or -> return None
-            }
-        }
-        return None
-    }
-    if left == .Float(a, left_bits) {
-        if right == .Float(b, right_bits) {
-            if left_bits != 64 || right_bits != 64 { return None }
-            if ty == TYPE_ID_BOOL {
-                if op == {
-                    .Eq -> return Val(TComptimeValue.Bool{value: a == b})
-                    .Ne -> return Val(TComptimeValue.Bool{value: a != b})
-                    .Lt -> return Val(TComptimeValue.Bool{value: a < b})
-                    .Gt -> return Val(TComptimeValue.Bool{value: a > b})
-                    .Le -> return Val(TComptimeValue.Bool{value: a <= b})
-                    .Ge -> return Val(TComptimeValue.Bool{value: a >= b})
-                    .Add | .Sub | .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Compare | .And | .Or -> return None
-                }
-            }
-            if ty != TYPE_ID_FLOAT { return None }
-            if op == {
-                .Add -> return Val(TComptimeValue.Float{value: a + b, bits: 64})
-                .Sub -> return Val(TComptimeValue.Float{value: a - b, bits: 64})
-                .Mul -> return Val(TComptimeValue.Float{value: a * b, bits: 64})
-                // IEEE-754 binary64 division never traps: a zero divisor
-                // gives an infinity or NaN, as the evaluator's does.
-                .Div -> return Val(TComptimeValue.Float{value: a / b, bits: 64})
-                .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .Compare | .And | .Or -> return None
-            }
-        }
-        return None
-    }
-    if left == .Bool(a) {
-        if right == .Bool(b) {
-            if ty != TYPE_ID_BOOL { return None }
-            if op == {
-                .And -> return Val(TComptimeValue.Bool{value: a && b})
-                .Or -> return Val(TComptimeValue.Bool{value: a || b})
-                .Eq -> return Val(TComptimeValue.Bool{value: a == b})
-                .Ne -> return Val(TComptimeValue.Bool{value: a != b})
-                .Add | .Sub | .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Lt | .Gt | .Le | .Ge | .Compare -> return None
-            }
-        }
-    }
-    None
-}
-
-sema_comptime_fold_small_int: fn(value: Int) -> Bool {
+comptime_fold_small_int: fn(value: Int) -> Bool {
     value >= -9223372036854775807 - 1 && value <= 9223372036854775807
+}
 }

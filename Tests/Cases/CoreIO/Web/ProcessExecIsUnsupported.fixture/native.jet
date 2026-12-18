@@ -1,0 +1,40 @@
+package: {
+    name: "io_one_law_native"
+    authority: { allow: [Exec, FS, FS.Add, FS.Read, FS.Replace, IO, Net, Time] }
+}
+
+use {
+    files: core.files
+    net: core.net
+    process: core.process
+}
+
+run: fn() {
+    scratch: files.temp_dir("one-law") !! panic("temp dir")
+    path: files.join(scratch.path, "data.txt")
+    files.write(path, "hello\nworld\n") !! panic("write")
+    text: files.read(path) !! panic("read")
+    print("file.read={text.trim().replace("\n", "|")}")
+
+    missing: if files.read(files.join(scratch.path, "absent.txt")) == {
+        .Ok(_) -> "unexpected-ok"
+        .Err(.NotFound(ctx)) -> if ctx.operation == .Read {
+            "NotFound:Read"
+        } else {
+            "NotFound:OtherOp"
+        }
+        .Err(err) -> "other:{err:Debug}"
+    }
+    print("file.missing={missing}")
+
+    listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
+    addr: listener.local_addr() !! panic("addr")
+    ^client: net.tcp_connect(addr) !! panic("connect")
+    ^server: listener.accept(deadline: 1s) !! panic("accept")
+    client.write("ping") !! panic("write")
+    got: server.read(4) !! panic("read")
+    print("net.tcp={got}")
+
+    receipt: process.run(["printf", "%s", "subproc"]) !! panic("process.run")
+    print("process.run=code:{receipt.code} out:{receipt.output}")
+}

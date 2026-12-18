@@ -92,29 +92,22 @@
 // the passes' partial totals only free memory. After the leaf, i = n and
 // the total is inline, so the Loop's one pass leaves by its exit test.
 use {
-    jet_backend.[X64_INT_SUM_DECLINED, X64_R8, X64_RAX, X64_RCX, X64_RDI, X64_RDX, X64_RSI, x64_count_code, x64_fill_code, x64_int_sum_code]
-    jet_foundation.[CompilerThreads, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, name_empty]
+    int_sum: jet_backend.int_sum
+    threads_mod: jet_foundation.threads
+}
+use {
+    count_mod: jet_backend.count
+    encoder: jet_backend.encoder
+    fill_mod: jet_backend.fill
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
 }
 
-// The leaves, as an IRReduceLoop's `kind`: the int sum; the counts of
-// one-byte (Word or Bool), Int and 8-byte word elements, and of unsigned
-// bytes widened to Int (`Int{b} == v`); the fills of 1-, 2-, 4- and
-// 8-byte words (IR_REDUCE_FILL + log2 of the width) and of Ints.
-IR_REDUCE_SUM: 0
+REDUCE_FILL: 5
 
-IR_REDUCE_COUNT_BYTES: 1
+REDUCE_FILL_INTS: 9
 
-IR_REDUCE_COUNT_INTS: 2
-
-IR_REDUCE_COUNT_WORDS: 3
-
-IR_REDUCE_COUNT_WIDENED: 4
-
-IR_REDUCE_FILL: 5
-
-IR_REDUCE_FILL_INTS: 9
-
-IR_REDUCE_KINDS: 10
+REDUCE_KINDS: 10
 
 // A Loop a leaf takes: where it starts (`at`), which leaf (`kind`), its
 // total (-1 for a fill), index, bound, element base and counted or stored
@@ -122,7 +115,7 @@ IR_REDUCE_KINDS: 10
 // when that is not the bound (-1 for none), and the kind of the checked
 // conversion of the stored value (`narrow`, jet_int_checked_fixed's 0..7;
 // -1 for none).
-IRReduceLoop: struct {
+ReduceLoop: struct {
     at: Int,
     kind: Int,
     total: Int,
@@ -135,169 +128,95 @@ IRReduceLoop: struct {
 }
 
 // The leaf's function name; its key is "jet_<name>#asm".
-ir_reduce_leaf_name: fn(kind: Int) -> String {
-    if kind == IR_REDUCE_COUNT_BYTES { return "rt_count_bytes" }
-    if kind == IR_REDUCE_COUNT_INTS { return "rt_count_ints" }
-    if kind == IR_REDUCE_COUNT_WORDS { return "rt_count_words" }
-    if kind == IR_REDUCE_COUNT_WIDENED { return "rt_count_widened" }
-    if kind == IR_REDUCE_FILL_INTS { return "rt_fill_ints" }
-    if ir_reduce_is_fill(kind) { return "rt_fill_{ir_reduce_width(kind)}" }
+reduce_leaf_name: fn(kind: Int) -> String {
+    if kind == shared3.REDUCE_COUNT_BYTES { return "rt_count_bytes" }
+    if kind == shared3.REDUCE_COUNT_INTS { return "rt_count_ints" }
+    if kind == shared3.REDUCE_COUNT_WORDS { return "rt_count_words" }
+    if kind == shared3.REDUCE_COUNT_WIDENED { return "rt_count_widened" }
+    if kind == REDUCE_FILL_INTS { return "rt_fill_ints" }
+    if reduce_is_fill(kind) { return "rt_fill_{shared3.reduce_width(kind)}" }
     "rt_int_sum"
 }
 
-ir_reduce_key: fn(kind: Int) -> String { "jet_{ir_reduce_leaf_name(kind)}#asm" }
+reduce_key: fn(kind: Int) -> String { "jet_{reduce_leaf_name(kind)}#asm" }
 
-ir_reduce_is_fill: fn(kind: Int) -> Bool { kind >= IR_REDUCE_FILL }
-
-// The bytes of one element the leaf steps over.
-ir_reduce_width: fn(kind: Int) -> Int {
-    if kind == IR_REDUCE_COUNT_BYTES || kind == IR_REDUCE_COUNT_WIDENED { return 1 }
-    if ir_reduce_is_fill(kind) && kind != IR_REDUCE_FILL_INTS { return 1 << (kind - IR_REDUCE_FILL) }
-    8
-}
-
-// Runs the pass over every body; makes each leaf some Loop calls (once,
-// after the last body). The report gets one note per Loop with an Int
-// total fed by a load or by an equality test of a loaded element, and per
-// Loop that stores one value. Returns the bodies the pass changed.
-//
-// Each body's Loops are found on their own (ir_opt_reduce_loops), then the
-// leaves get their rows in the order the bodies first call them, then each
-// body is rewritten on its own (ir_opt_reduce_rewrite). So both split the
-// bodies into consecutive parts (compiler_threads_partition by size), one
-// thread each, joined in part order: every body, every row and the report
-// are the same for any thread count.
-ir_opt_reduce_module: fn(m: ^IRModule, functions: ^[IRFunction], threads: CompilerThreads, report: ^IROptReport) -> [Int] {
-    word_row: ir_word_row(^m)
-    bodies: functions.len()
-    ^weights: [Int]{}
-    ^total: 0
-    loop f in functions {
-        weights.push(1 + f.op.len())
-        total += 1 + f.op.len()
-    }
-    ^taken: [[IRReduceLoop]]{}
-    workers: compiler_threads_admit(threads, bodies, total, IR_OPT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
-    if workers <= 1 {
-        loop id in 0..<bodies { taken.push(ir_opt_reduce_loops(m, ^functions[id], ^report)) }
-        leaves: ir_opt_reduce_leaves(m, taken)
-        loop id in 0..<bodies { ir_opt_reduce_rewrite(^functions[id], taken[id], leaves, word_row) }
-        ir_opt_reduce_add_leaves(^m, ^functions, leaves, bodies, word_row)
-        return ir_opt_reduce_changed(taken)
-    }
-    bounds: compiler_threads_partition(weights, workers)
-    // Parts leave the list last-first: part `workers - 1` pops first.
-    ^parts: [[IRFunction]]{}
-    ^part: workers - 1
-    loop part >= 0 {
-        ^rows: [IRFunction]{}
-        rows.try_reserve(functions.len() - bounds[part]) !! ()
-        loop functions.len() > bounds[part] {
-            row: functions.pop() ?? break
-            rows.push(row)
-        }
-        rows.reverse()
-        parts.push(^^rows)
-        part -= 1
-    }
-    parts.reverse()
-    ^view: ir_opt_lend(^m)
-    ^found: ir_opt_reduce_searchers(view, ^parts, 0)
-    ir_opt_lend_into(^m, ^view)
-    parts = [[IRFunction]]{}
-    loop at in 0..<found.len() {
-        taken.extend(compiler_take_rows<[IRReduceLoop]>(^found[at].taken))
-        ir_opt_report_add(^report, ^found[at].report)
-        parts.push(compiler_take_rows<IRFunction>(^found[at].functions))
-    }
-    leaves: ir_opt_reduce_leaves(m, taken)
-    changed: ir_opt_reduce_changed(taken)
-    if changed.len() > 0 {
-        rewritten: ir_opt_reduce_rewriters(^parts, bounds, taken, leaves, word_row, 0)
-        parts = rewritten
-    }
-    loop at in 0..<parts.len() {
-        functions.extend(compiler_take_rows<IRFunction>(^parts[at]))
-    }
-    ir_opt_reduce_add_leaves(^m, ^functions, leaves, bodies, word_row)
-    changed
-}
+reduce_is_fill: fn(kind: Int) -> Bool { kind >= REDUCE_FILL }
 
 // The functions of one search thread of ir_opt_reduce_module, in order,
 // with the Loops its search found in each (ir_opt_reduce_loops) and its
 // notes.
-IROptReducePart: struct {
-    functions: [IRFunction],
-    taken: [[IRReduceLoop]],
-    report: IROptReport,
+Part3: struct {
+    functions: [shared3.Function],
+    taken: [[ReduceLoop]],
+    report: shared3.Report,
 }
 
 // Searches `parts[at..]`: one thread per part, each part moved into its
 // thread, the last part on this thread; returns the parts in part order.
 // Every thread reads the module's lent rows (ir_opt_lend) in place.
-ir_opt_reduce_searchers: fn(view: IRModule, parts: ^[[IRFunction]], at: Int) -> [IROptReducePart] {
-    ^done: [IROptReducePart]{}
+searchers: fn(view: shared3.Module, parts: ^[[shared3.Function]], at: Int) -> [Part3] {
+    ^done: [Part3]{}
     if at >= parts.len() { return done }
     if at == parts.len() - 1 {
-        done.push(ir_opt_reduce_search_part(view, compiler_take_rows<IRFunction>(^parts[at])))
+        done.push(search_part(view, foundation.compiler_take_rows<shared3.Function>(^parts[at])))
         return done
     }
-    head_rows: compiler_take_rows<IRFunction>(^parts[at])
+    head_rows: foundation.compiler_take_rows<shared3.Function>(^parts[at])
     ir_opt_reduce_search_group: #Task(.Group) {
         head: #Task ^^head_rows {
-            ir_opt_reduce_search_part(view, head_rows)
+            search_part(view, head_rows)
         }
-        rest: ir_opt_reduce_searchers(view, ^parts, at + 1)
-        done.push(compiler_threads_joined(head))
+        rest: searchers(view, ^parts, at + 1)
+        done.push(threads_mod.compiler_threads_joined(head))
         loop item in rest.move() { done.push(item) }
     }
     done
 }
 
-ir_opt_reduce_search_part: fn(view: IRModule, functions: ^^[IRFunction]) -> IROptReducePart {
+search_part: fn(view: shared3.Module, functions: ^^[shared3.Function]) -> Part3 {
     ^rows: functions.move()
-    ^taken: [[IRReduceLoop]]{}
-    ^part_report: ir_opt_report(0)
+    ^taken: [[ReduceLoop]]{}
+    ^part_report: shared3.report2(0)
     loop row in 0..<rows.len() {
-        taken.push(ir_opt_reduce_loops(view, ^rows[row], ^part_report))
+        taken.push(loops2(view, ^rows[row], ^part_report))
     }
-    IROptReducePart{functions: rows.move(), taken: taken.move(), report: part_report}
+    Part3{functions: rows.move(), taken: taken.move(), report: part_report}
 }
 
 // Rewrites `parts[at..]` (part `p` starts at function `bounds[p]`): one
 // thread per part, each part moved into its thread, the last part on this
 // thread; returns the parts in part order. Every thread reads the leaves'
 // rows (ir_opt_reduce_leaves) and every body's Loops in place.
-ir_opt_reduce_rewriters: fn(parts: ^[[IRFunction]], bounds: [Int], taken: [[IRReduceLoop]], leaves: [Int], word_row: Int, at: Int) -> [[IRFunction]] {
-    ^done: [[IRFunction]]{}
+rewriters: fn(parts: ^[[shared3.Function]], bounds: [Int], taken: [[ReduceLoop]], leaves: [Int], word_row: Int, at: Int) -> [[shared3.Function]] {
+    ^done: [[shared3.Function]]{}
     if at >= parts.len() { return done }
     if at == parts.len() - 1 {
-        done.push(ir_opt_reduce_rewrite_part(compiler_take_rows<IRFunction>(^parts[at]), bounds[at], taken, leaves, word_row))
+        done.push(rewrite_part(foundation.compiler_take_rows<shared3.Function>(^parts[at]), bounds[at], taken, leaves, word_row))
         return done
     }
-    head_rows: compiler_take_rows<IRFunction>(^parts[at])
+    head_rows: foundation.compiler_take_rows<shared3.Function>(^parts[at])
     start: bounds[at]
     ir_opt_reduce_rewrite_group: #Task(.Group) {
         head: #Task ^^head_rows {
-            ir_opt_reduce_rewrite_part(head_rows, start, taken, leaves, word_row)
+            rewrite_part(head_rows, start, taken, leaves, word_row)
         }
-        rest: ir_opt_reduce_rewriters(^parts, bounds, taken, leaves, word_row, at + 1)
-        done.push(compiler_threads_joined(head))
+        rest: rewriters(^parts, bounds, taken, leaves, word_row, at + 1)
+        done.push(threads_mod.compiler_threads_joined(head))
         loop item in rest.move() { done.push(item) }
     }
     done
 }
 
-ir_opt_reduce_rewrite_part: fn(functions: ^^[IRFunction], start: Int, taken: [[IRReduceLoop]], leaves: [Int], word_row: Int) -> [IRFunction] {
+rewrite_part: fn(functions: ^^[shared3.Function], start: Int, taken: [[ReduceLoop]], leaves: [Int], word_row: Int) -> [shared3.Function] {
     ^rows: functions.move()
     loop row in 0..<rows.len() {
-        ir_opt_reduce_rewrite(^rows[row], taken[start + row], leaves, word_row)
+        rewrite2(^rows[row], taken[start + row], leaves, word_row)
     }
     rows
 }
 
 // The bodies some Loop of which (`taken`, by body) calls a leaf.
-ir_opt_reduce_changed: fn(taken: [[IRReduceLoop]]) -> [Int] {
+changed2: fn(taken: [[ReduceLoop]]) -> [Int] {
     ^changed: [Int]{}
     loop (id, plans) in taken {
         if plans.len() > 0 { changed.push(id) }
@@ -308,10 +227,10 @@ ir_opt_reduce_changed: fn(taken: [[IRReduceLoop]]) -> [Int] {
 // Per kind its leaf's function row: the module's when it has one, else
 // the next row after the bodies (one per entry of `taken`) in the order
 // the Loops (`taken`, by body) first call it; -1 when none does.
-ir_opt_reduce_leaves: fn(m: IRModule, taken: [[IRReduceLoop]]) -> [Int] {
+leaves2: fn(m: shared3.Module, taken: [[ReduceLoop]]) -> [Int] {
     ^leaves: [Int]{}
-    loop kind in 0..<IR_REDUCE_KINDS {
-        leaves.push(ir_keyed_function(m, ir_reduce_key(kind)) ?? -1)
+    loop kind in 0..<REDUCE_KINDS {
+        leaves.push(shared3.keyed_function(m, reduce_key(kind)) ?? -1)
     }
     ^row: taken.len()
     loop plans in taken {
@@ -327,37 +246,37 @@ ir_opt_reduce_leaves: fn(m: IRModule, taken: [[IRReduceLoop]]) -> [Int] {
 
 // Appends, after the module's `bodies`, the leaves the Loops call that it
 // did not have, at their rows (ir_opt_reduce_leaves).
-ir_opt_reduce_add_leaves: fn(m: ^IRModule, functions: ^[IRFunction], leaves: [Int], bodies: Int, word_row: Int) {
-    loop row in bodies..<bodies + IR_REDUCE_KINDS {
+add_leaves: fn(m: ^shared3.Module, functions: ^[shared3.Function], leaves: [Int], bodies: Int, word_row: Int) {
+    loop row in bodies..<bodies + REDUCE_KINDS {
         ^kind: -1
-        loop k in 0..<IR_REDUCE_KINDS {
+        loop k in 0..<REDUCE_KINDS {
             if leaves[k] == row { kind = k }
         }
         if kind < 0 { break }
-        name: ir_reduce_leaf_name(kind)
-        ^f: ir_function_new(^m, name, ir_reduce_key(kind), "jet_{name}__asm", "", 0)
-        fill: ir_reduce_is_fill(kind)
+        name: reduce_leaf_name(kind)
+        ^f: shared3.function_new(^m, name, reduce_key(kind), "jet_{name}__asm", "", 0)
+        fill: reduce_is_fill(kind)
         ^names: [String]{"data", "first", "end", if fill { "value" } else { "total" }}
-        ^regs: [Int]{X64_RDI, X64_RSI, X64_RDX, X64_RCX}
-        if kind != IR_REDUCE_SUM && !fill {
+        ^regs: [Int]{encoder.X64_RDI, encoder.X64_RSI, encoder.X64_RDX, encoder.X64_RCX}
+        if kind != shared3.REDUCE_SUM && !fill {
             names.push("value")
-            regs.push(X64_R8)
+            regs.push(encoder.X64_R8)
         }
         loop param in names {
-            ^_: ir_slot(^f, word_row, IRSlotKind.Param, ir_intern_name(^m, param), 0)
+            ^_: shared3.slot2(^f, word_row, shared3.SlotKind.Param, shared3.intern_name(^m, param), 0)
         }
         f.result = word_row
-        exact: kind == IR_REDUCE_COUNT_INTS || kind == IR_REDUCE_COUNT_WIDENED || kind == IR_REDUCE_FILL_INTS
+        exact: kind == shared3.REDUCE_COUNT_INTS || kind == shared3.REDUCE_COUNT_WIDENED || kind == REDUCE_FILL_INTS
         code: if {
-            kind == IR_REDUCE_SUM -> x64_int_sum_code()
-            fill -> x64_fill_code(ir_reduce_width(kind), exact)
-            else -> x64_count_code(ir_reduce_width(kind), exact)
+            kind == shared3.REDUCE_SUM -> int_sum.x64_int_sum_code()
+            fill -> fill_mod.x64_fill_code(shared3.reduce_width(kind), exact)
+            else -> count_mod.x64_count_code(shared3.reduce_width(kind), exact)
         }
         f.asm = true
         f.asm_code = code
         f.asm_regs = regs
-        f.asm_result = X64_RAX
-        ir_function_bind_name(^m, f.key, functions.len())
+        f.asm_result = encoder.X64_RAX
+        shared3.function_bind_name(^m, f.key, functions.len())
         functions.push(f)
     }
 }
@@ -365,8 +284,8 @@ ir_opt_reduce_add_leaves: fn(m: ^IRModule, functions: ^[IRFunction], leaves: [In
 // The Loops of `f` a leaf takes, in order, with a note in the report per
 // Loop it counts (ir_opt_reduce_module); `f` comes out compacted when it
 // has a Loop.
-ir_opt_reduce_loops: fn(m: IRModule, f: ^IRFunction, report: ^IROptReport) -> [IRReduceLoop] {
-    ^taken: [IRReduceLoop]{}
+loops2: fn(m: shared3.Module, f: ^shared3.Function, report: ^shared3.Report) -> [ReduceLoop] {
+    ^taken: [ReduceLoop]{}
     if f.asm { return taken }
     ^has_loop: false
     loop op in f.op {
@@ -376,7 +295,7 @@ ir_opt_reduce_loops: fn(m: IRModule, f: ^IRFunction, report: ^IROptReport) -> [I
         }
     }
     if !has_loop { return taken }
-    ir_opt_compact(^f)
+    shared3.compact(^f)
     // Per slot the first and last instruction naming it.
     ^first: [Int]{}
     ^latest: [Int]{}
@@ -386,8 +305,8 @@ ir_opt_reduce_loops: fn(m: IRModule, f: ^IRFunction, report: ^IROptReport) -> [I
     }
     ^reads: [Int]{}
     loop k in 0..<f.op.len() {
-        ir_x64_reads_into(f, k, ^reads)
-        written: ir_x64_write(f, k)
+        shared3.x64_reads_into(f, k, ^reads)
+        written: shared3.x64_write(f, k)
         if written >= 0 { reads.push(written) }
         loop slot in reads {
             if slot < 0 { skip }
@@ -397,22 +316,22 @@ ir_opt_reduce_loops: fn(m: IRModule, f: ^IRFunction, report: ^IROptReport) -> [I
     }
     loop at in 0..<f.op.len() {
         if f.op[at] != .Loop { skip }
-        found: ir_reduce_loop(m, f, at, first, latest)
+        found: reduce_loop(m, f, at, first, latest)
         what: if {
-            found.plan.kind == IR_REDUCE_SUM -> "sum"
-            ir_reduce_is_fill(found.plan.kind) -> "fill"
+            found.plan.kind == shared3.REDUCE_SUM -> "sum"
+            reduce_is_fill(found.plan.kind) -> "fill"
             else -> "count"
         }
         if found.reason == "" {
-            taken.push(found.plan)
+            taken.push(found.plan.copy())
             report.reduced += 1
-            report.reductions.push("{what} reduction {ir_name(m, f.name)}: vectorized")
+            report.reductions.push("{what} reduction {shared3.name2(m, f.name)}: vectorized")
         } else if found.reason != "-" {
             report.reductions_declined += 1
-            report.reductions.push("{what} reduction {ir_name(m, f.name)}: declined ({found.reason})")
+            report.reductions.push("{what} reduction {shared3.name2(m, f.name)}: declined ({found.reason})")
         }
     }
-    ir_reduce_collapse_versioned(^f, latest, ^taken)
+    reduce_collapse_versioned(^f, latest, ^taken)
     taken
 }
 
@@ -422,7 +341,7 @@ ir_opt_reduce_loops: fn(m: IRModule, f: ^IRFunction, report: ^IROptReport) -> [I
 // leaf before the fallback loop already handles the entire inline-Int fast path.
 // Drop the redundant fast copy (replacing it with Nops until rewrite compacts)
 // and keep only the fallback loop's single leaf.
-ir_reduce_collapse_versioned: fn(f: ^IRFunction, latest: [Int], taken: ^[IRReduceLoop]) {
+reduce_collapse_versioned: fn(f: ^shared3.Function, latest: [Int], taken: ^[ReduceLoop]) {
     if taken.len() < 2 {
         return
     }
@@ -433,7 +352,7 @@ ir_reduce_collapse_versioned: fn(f: ^IRFunction, latest: [Int], taken: ^[IRReduc
         p2: taken[i + 1]
         at1: p1.at
         at2: p2.at
-        if f.b[at1] != IR_LOOP_VERSIONED || f.b[at2] != IR_LOOP_VERSIONED {
+        if f.b[at1] != shared3.LOOP_VERSIONED || f.b[at2] != shared3.LOOP_VERSIONED {
             i += 1
             skip
         }
@@ -487,7 +406,7 @@ ir_reduce_collapse_versioned: fn(f: ^IRFunction, latest: [Int], taken: ^[IRReduc
         }
         if safe {
             loop k in (fast_blk + 1)..<fast_end {
-                w: ir_x64_write(f, k)
+                w: shared3.x64_write(f, k)
                 if w >= 0 && w != p2.total && w != p2.index && latest[w] > fast_end {
                     safe = false
                     break
@@ -498,12 +417,12 @@ ir_reduce_collapse_versioned: fn(f: ^IRFunction, latest: [Int], taken: ^[IRReduc
             i += 1
             skip
         }
-        loop k in fast_blk..<(fast_end + 1) { ir_opt_kill(^f, k) }
+        loop k in fast_blk..<(fast_end + 1) { shared3.kill2(^f, k) }
         keep_value[i] = false
         i += 2
     }
     // Compact taken in place without copying.
-    ^out: [IRReduceLoop]{}
+    ^out: [ReduceLoop]{}
     ^idx: taken.len() - 1
     loop idx >= 0 {
         item: taken.pop() ?? break
@@ -516,18 +435,18 @@ ir_reduce_collapse_versioned: fn(f: ^IRFunction, latest: [Int], taken: ^[IRReduc
 
 // Puts the leaf call (`leaves`, by kind) in front of each Loop of `f` in
 // `taken`.
-ir_opt_reduce_rewrite: fn(f: ^IRFunction, taken: [IRReduceLoop], leaves: [Int], word_row: Int) {
+rewrite2: fn(f: ^shared3.Function, taken: [ReduceLoop], leaves: [Int], word_row: Int) {
     if taken.len() == 0 {
         return
     }
-    ^code: IROptCode{op: [IROp]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    ^code: shared3.OptCode{op: [shared3.Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
     ^pending: 0
     loop at in 0..<f.op.len() {
         if pending < taken.len() && taken[pending].at == at {
-            ir_reduce_call(^f, ^code, taken[pending], leaves[taken[pending].kind], word_row)
+            reduce_call(^f, ^code, taken[pending], leaves[taken[pending].kind], word_row)
             pending += 1
         }
-        ir_opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
+        shared3.opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
     }
     f.op = code.op.move()
     f.dst = code.dst.move()
@@ -535,20 +454,20 @@ ir_opt_reduce_rewrite: fn(f: ^IRFunction, taken: [IRReduceLoop], leaves: [Int], 
     f.b = code.b.move()
     f.c = code.c.move()
     f.code_line = code.line.move()
-    ir_opt_compact(^f)
+    shared3.compact(^f)
 }
 
 // What ir_reduce_loop found: `reason` "" when the leaf takes the Loop,
 // "-" when the Loop has no Int total fed by a load or by an equality test
 // of a loaded element and stores no one value, else why the leaf
 // (`plan.kind`) does not take it.
-IRReduceFound: struct {
-    plan: IRReduceLoop,
+ReduceFound: struct {
+    plan: ReduceLoop,
     reason: String,
 }
 
-ir_reduce_declined: fn(kind: Int, reason: String) -> IRReduceFound {
-    IRReduceFound{plan: IRReduceLoop{at: -1, kind: kind, total: -1, index: -1, bound: -1, base: -1, value: -1, limit: -1, narrow: -1}, reason: reason.copy()}
+reduce_declined: fn(kind: Int, reason: String) -> ReduceFound {
+    ReduceFound{plan: ReduceLoop{at: -1, kind: kind, total: -1, index: -1, bound: -1, base: -1, value: -1, limit: -1, narrow: -1}, reason: reason.copy()}
 }
 
 // How a pass of the Loop updates its total or its List: the leaf `kind`,
@@ -560,7 +479,7 @@ ir_reduce_declined: fn(kind: Int, reason: String) -> IRReduceFound {
 // stores (`clone`, -1 for none) and the checked conversion it stores
 // (`convert`, -1 for none) with its constant kind (`narrow`, -1 for none).
 // `reason` as in IRReduceFound.
-IRReduceUpdate: struct {
+ReduceUpdate: struct {
     kind: Int,
     add: Int,
     total: Int,
@@ -576,14 +495,14 @@ IRReduceUpdate: struct {
     reason: String,
 }
 
-ir_reduce_no_update: fn(kind: Int, reason: String) -> IRReduceUpdate {
-    IRReduceUpdate{kind: kind, add: -1, total: -1, element: -1, carry: -1, match: -1, value: -1, widened: -1, store: -1, clone: -1, convert: -1, narrow: -1, reason: reason.copy()}
+reduce_no_update: fn(kind: Int, reason: String) -> ReduceUpdate {
+    ReduceUpdate{kind: kind, add: -1, total: -1, element: -1, carry: -1, match: -1, value: -1, widened: -1, store: -1, clone: -1, convert: -1, narrow: -1, reason: reason.copy()}
 }
 
 // The Loop at `at`, against the shape the header comment gives.
-ir_reduce_loop: fn(m: IRModule, f: IRFunction, at: Int, first: [Int], latest: [Int]) -> IRReduceFound {
+reduce_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], latest: [Int]) -> ReduceFound {
     end: f.a[at]
-    if f.op[end - 1] != .Br || f.a[end - 1] != 0 { return ir_reduce_declined(IR_REDUCE_SUM, "-") }
+    if f.op[end - 1] != .Br || f.a[end - 1] != 0 { return reduce_declined(shared3.REDUCE_SUM, "-") }
     // The Loop's own instructions, without the bodies of its fault tests
     // (an If with no Else whose body ends in `unreachable`; `faults`) or of
     // its guard exits (an If with no Else whose body only moves slots and
@@ -595,10 +514,10 @@ ir_reduce_loop: fn(m: IRModule, f: IRFunction, at: Int, first: [Int], latest: [I
     // The Ifs of stop points (a stop or turn poll's call, then an If with no
     // Else on what it returned), whose bodies are left out too.
     ^polls: [Int]{}
-    poll: ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -2
-    turn: ir_keyed_function(m, IR_STOP_TURN_KEY) ?? -2
+    poll: shared3.keyed_function(m, shared3.STOP_POLL_KEY) ?? -2
+    turn: shared3.keyed_function(m, shared3.STOP_TURN_KEY) ?? -2
     loop ^k: at + 1, k < end - 1 {
-        if f.op[k] == .Loop { return ir_reduce_declined(IR_REDUCE_SUM, "-") }
+        if f.op[k] == .Loop { return reduce_declined(shared3.REDUCE_SUM, "-") }
         body.push(k)
         if f.op[k] == .If && f.b[k] < 0 && f.c[k] > k + 1 && f.op[f.c[k] - 1] == .Unreachable {
             faults.push(k)
@@ -606,16 +525,16 @@ ir_reduce_loop: fn(m: IRModule, f: IRFunction, at: Int, first: [Int], latest: [I
         } else if f.op[k] == .If && f.b[k] < 0 && k > at + 1 && f.op[k - 1] == .Call && (f.a[k - 1] == poll || f.a[k - 1] == turn) && f.dst[k - 1] >= 0 && f.a[k] == f.dst[k - 1] {
             polls.push(k)
             k = f.c[k] + 1
-        } else if f.op[k] == .If && f.b[k] < 0 && ir_reduce_leaves(f, k) {
+        } else if f.op[k] == .If && f.b[k] < 0 && reduce_leaves(f, k) {
             guards.push(k)
             k = f.c[k] + 1
         } else { k += 1 }
     }
-    ^update: ir_reduce_sum_update(m, f, at, end, body)
-    if update.reason == "-" { update = ir_reduce_count_update(m, f, at, end, body, faults, guards) }
-    if update.reason == "-" { update = ir_reduce_fill_update(m, f, at, end, body) }
+    ^update: reduce_sum_update(m, f, at, end, body)
+    if update.reason == "-" { update = reduce_count_update(m, f, at, end, body, faults, guards) }
+    if update.reason == "-" { update = reduce_fill_update(m, f, at, end, body) }
     kind: update.kind
-    if update.reason != "" { return ir_reduce_declined(kind, update.reason) }
+    if update.reason != "" { return reduce_declined(kind, update.reason) }
     add: update.add
     total: update.total
     element: update.element
@@ -623,7 +542,7 @@ ir_reduce_loop: fn(m: IRModule, f: IRFunction, at: Int, first: [Int], latest: [I
     fill: update.store >= 0
     convert: update.convert
     // The element access: the load of a sum or count, the Store of a fill.
-    access: if fill { update.store } else { ir_reduce_def(f, at, end, element) }
+    access: if fill { update.store } else { reduce_def(f, at, end, element) }
     // A fill's loads, which only its List's length and data may be.
     ^loads: [Int]{}
     loop k in body {
@@ -641,64 +560,64 @@ ir_reduce_loop: fn(m: IRModule, f: IRFunction, at: Int, first: [Int], latest: [I
         // after it still checks.
         checked: (f.op[k] == .Call && (f.a[k] == poll || f.a[k] == turn) && polls.contains(k + 1)) || (f.op[k] == .If && polls.contains(k))
         if fill && f.op[k] == .Load { loads.push(k) }
-        if !ir_reduce_allowed(f.op[k]) && !dropped && !inline_drop && !closes && !stored && !converted && !checked && !(f.op[k] == .If && (faults.contains(k) || guards.contains(k) || k == update.match)) {
-            return ir_reduce_declined(kind, "the Loop holds a {ir_op_name(f.op[k])}")
+        if !reduce_allowed(f.op[k]) && !dropped && !inline_drop && !closes && !stored && !converted && !checked && !(f.op[k] == .If && (faults.contains(k) || guards.contains(k) || k == update.match)) {
+            return reduce_declined(kind, "the Loop holds a {shared3.op_name(f.op[k])}")
         }
     }
-    if f.b[access] != 0 || (kind == IR_REDUCE_SUM && m.types[f.slot_type[element]].kind != .Int) {
-        return ir_reduce_declined(kind, "the element is not a whole {if kind == IR_REDUCE_SUM { "Int word" } else { "element" }}")
+    if f.b[access] != 0 || (kind == shared3.REDUCE_SUM && m.types[f.slot_type[element]].kind != .Int) {
+        return reduce_declined(kind, "the element is not a whole {if kind == shared3.REDUCE_SUM { "Int word" } else { "element" }}")
     }
-    stride: ir_reduce_width(kind)
+    stride: shared3.reduce_width(kind)
     // The address: data + index * stride, or data + index for one-byte
     // elements. `user` reads the (scaled) index for it.
-    address: ir_reduce_def(f, at, end, f.a[access])
-    if address < 0 || f.op[address] != .Add || f.c[address] != IR_OVERFLOW_WRAP {
-        return ir_reduce_declined(kind, "the element address")
+    address: reduce_def(f, at, end, f.a[access])
+    if address < 0 || f.op[address] != .Add || f.c[address] != shared3.OVERFLOW_WRAP {
+        return reduce_declined(kind, "the element address")
     }
     ^scaled: -1
     ^base: -1
     ^scaled_index: -1
     if stride != 1 {
-        left_offset: ir_reduce_def(f, at, end, f.a[address])
-        scaled = if left_offset >= 0 && f.op[left_offset] == .Mul { left_offset } else { ir_reduce_def(f, at, end, f.b[address]) }
-        if scaled < 0 || f.op[scaled] != .Mul || f.c[scaled] != IR_OVERFLOW_WRAP {
-            return ir_reduce_declined(kind, "the element address")
+        left_offset: reduce_def(f, at, end, f.a[address])
+        scaled = if left_offset >= 0 && f.op[left_offset] == .Mul { left_offset } else { reduce_def(f, at, end, f.b[address]) }
+        if scaled < 0 || f.op[scaled] != .Mul || f.c[scaled] != shared3.OVERFLOW_WRAP {
+            return reduce_declined(kind, "the element address")
         }
         base = if scaled == left_offset { f.b[address] } else { f.a[address] }
-        stride_right: ir_reduce_is_const(f, at, end, f.b[scaled], stride)
-        if !stride_right && !ir_reduce_is_const(f, at, end, f.a[scaled], stride) {
-            return ir_reduce_declined(kind, "the element stride")
+        stride_right: reduce_is_const(f, at, end, f.b[scaled], stride)
+        if !stride_right && !reduce_is_const(f, at, end, f.a[scaled], stride) {
+            return reduce_declined(kind, "the element stride")
         }
         scaled_index = if stride_right { f.a[scaled] } else { f.b[scaled] }
     } else {
-        base_left: ir_reduce_invariant(m, f, at, end, f.a[address], 0)
+        base_left: reduce_invariant(m, f, at, end, f.a[address], 0)
         base = if base_left { f.a[address] } else { f.b[address] }
         scaled_index = if base_left { f.b[address] } else { f.a[address] }
     }
     user: if scaled >= 0 { scaled } else { address }
-    if !ir_reduce_invariant(m, f, at, end, base, 0) {
-        return ir_reduce_declined(kind, "the List's data changes in the Loop")
+    if !reduce_invariant(m, f, at, end, base, 0) {
+        return reduce_declined(kind, "the List's data changes in the Loop")
     }
     // The index: written once, by `i <- i + 1`; the scaled slot is it or a
     // Move or Copy of it.
-    widen: ir_reduce_def(f, at, end, scaled_index)
+    widen: reduce_def(f, at, end, scaled_index)
     index: if widen >= 0 && (f.op[widen] == .Move || f.op[widen] == .Copy) { f.a[widen] } else { scaled_index }
-    step: ir_reduce_def(f, at, end, index)
-    if step < 0 || f.op[step] != .Add || f.a[step] != index || !ir_reduce_is_const(f, at, end, f.b[step], 1) {
-        return ir_reduce_declined(kind, "the index does not step by 1")
+    step: reduce_def(f, at, end, index)
+    if step < 0 || f.op[step] != .Add || f.a[step] != index || !reduce_is_const(f, at, end, f.b[step], 1) {
+        return reduce_declined(kind, "the index does not step by 1")
     }
-    if !ir_reduce_counter(m, f, index) {
-        return ir_reduce_declined(kind, "the index is not an Int or a word")
+    if !reduce_counter(m, f, index) {
+        return reduce_declined(kind, "the index is not an Int or a word")
     }
-    if !fill && ir_reduce_def(f, at, end, total) != (if carry >= 0 { carry } else { add }) {
-        return ir_reduce_declined(kind, "the total has another write")
+    if !fill && reduce_def(f, at, end, total) != (if carry >= 0 { carry } else { add }) {
+        return reduce_declined(kind, "the total has another write")
     }
     loop k in body {
         if k == add || k == step || f.dst[k] < 0 || m.types[f.slot_type[f.dst[k]]].kind != .Int {
             skip
         }
         if f.op[k] == .Add || f.op[k] == .Sub || f.op[k] == .Mul {
-            return ir_reduce_declined(kind, "more Int arithmetic")
+            return reduce_declined(kind, "more Int arithmetic")
         }
     }
     // The exits: one test of the index against its bound, and IntBig guards
@@ -708,24 +627,24 @@ ir_reduce_loop: fn(m: IRModule, f: IRFunction, at: Int, first: [Int], latest: [I
     loop k in body {
         if f.op[k] != .BrIf && !guards.contains(k) { skip }
         if (f.op[k] == .BrIf && f.b[k] < 1) || k > access {
-            return ir_reduce_declined(kind, "an exit after the element {if fill { "store" } else { "load" }}")
+            return reduce_declined(kind, "an exit after the element {if fill { "store" } else { "load" }}")
         }
-        test: ir_reduce_def(f, at, end, f.a[k])
-        if test < 0 { return ir_reduce_declined(kind, "an exit") }
+        test: reduce_def(f, at, end, f.a[k])
+        if test < 0 { return reduce_declined(kind, "an exit") }
         if f.op[test] == .IntBig && (f.a[test] == total || f.a[test] == index) { skip }
-        if f.op[k] == .If { return ir_reduce_declined(kind, "an exit other than the index test") }
-        found: ir_reduce_bound(f, at, end, test, index)
+        if f.op[k] == .If { return reduce_declined(kind, "an exit other than the index test") }
+        found: reduce_bound(f, at, end, test, index)
         if found < 0 || bound >= 0 {
-            return ir_reduce_declined(kind, "an exit other than the index test")
+            return reduce_declined(kind, "an exit other than the index test")
         }
         bound = found
     }
-    if bound < 0 { return ir_reduce_declined(kind, "no index test") }
-    if !ir_reduce_invariant(m, f, at, end, bound, 0) || !ir_reduce_counter(m, f, bound) {
-        return ir_reduce_declined(kind, "the bound changes in the Loop")
+    if bound < 0 { return reduce_declined(kind, "no index test") }
+    if !reduce_invariant(m, f, at, end, bound, 0) || !reduce_counter(m, f, bound) {
+        return reduce_declined(kind, "the bound changes in the Loop")
     }
     if (fill && step < access) || (!fill && (access > add || step < add)) || step < user || (widen >= 0 && step < widen) {
-        return ir_reduce_declined(kind, "the Loop's order")
+        return reduce_declined(kind, "the Loop's order")
     }
     // A fault test the run may skip: `x >= n`, before the step, with `x`
     // the index (or a Move or Copy of it made in the same pass) and `n` the
@@ -736,17 +655,17 @@ ir_reduce_loop: fn(m: IRModule, f: IRFunction, at: Int, first: [Int], latest: [I
     // The words the fault tests check the index against.
     ^checks: [Int]{}
     loop k in faults {
-        test: ir_reduce_def(f, at, end, f.a[k])
-        if test < 0 || test > k || k > step || f.op[test] != .Ge || !ir_reduce_from_index(f, at, end, f.a[test], index, step, 0) {
-            return ir_reduce_declined(kind, "a fault test the run does not rule out")
+        test: reduce_def(f, at, end, f.a[k])
+        if test < 0 || test > k || k > step || f.op[test] != .Ge || !reduce_from_index(f, at, end, f.a[test], index, step, 0) {
+            return reduce_declined(kind, "a fault test the run does not rule out")
         }
         checked: f.b[test]
         checks.push(checked)
-        if ir_reduce_same(m, f, at, end, checked, bound, 0) || (limit >= 0 && ir_reduce_same(m, f, at, end, checked, limit, 0)) {
+        if reduce_same(m, f, at, end, checked, bound, 0) || (limit >= 0 && reduce_same(m, f, at, end, checked, limit, 0)) {
             skip
         }
-        if limit >= 0 || !ir_reduce_invariant(m, f, at, end, checked, 0) || m.types[f.slot_type[checked]].kind != .Word || m.types[f.slot_type[checked]].size != 8 {
-            return ir_reduce_declined(kind, "a fault test the run does not rule out")
+        if limit >= 0 || !reduce_invariant(m, f, at, end, checked, 0) || m.types[f.slot_type[checked]].kind != .Word || m.types[f.slot_type[checked]].size != 8 {
+            return reduce_declined(kind, "a fault test the run does not rule out")
         }
         limit = checked
     }
@@ -759,60 +678,60 @@ ir_reduce_loop: fn(m: IRModule, f: IRFunction, at: Int, first: [Int], latest: [I
         source: f.a[k]
         through_row: f.slot_type[source]
         loaded: f.dst[k]
-        if (loaded != base && loaded != bound && !checks.contains(loaded)) || m.types[f.slot_type[loaded]].size != 8 || m.types[through_row].kind != .Aggregate || m.types[through_row].size < 24 || !ir_reduce_invariant(m, f, at, end, source, 0) {
-            return ir_reduce_declined(kind, "a load in a Loop that stores")
+        if (loaded != base && loaded != bound && !checks.contains(loaded)) || m.types[f.slot_type[loaded]].size != 8 || m.types[through_row].kind != .Aggregate || m.types[through_row].size < 24 || !reduce_invariant(m, f, at, end, source, 0) {
+            return reduce_declined(kind, "a load in a Loop that stores")
         }
     }
     // Who reads the total and the index in the Loop, and the slots that
     // live within one pass.
     ^reads: [Int]{}
     loop k in body {
-        ir_x64_reads_into(f, k, ^reads)
+        shared3.x64_reads_into(f, k, ^reads)
         loop slot in reads {
             if total >= 0 && slot == total && k != add && f.op[k] != .IntBig && f.op[k] != .Drop {
-                return ir_reduce_declined(kind, "the total is read in the Loop")
+                return reduce_declined(kind, "the total is read in the Loop")
             }
-            if slot == index && k != step && k != user && k != widen && f.op[k] != .IntBig && !ir_reduce_is_test(f, k, index) {
-                return ir_reduce_declined(kind, "the index is read in the Loop")
+            if slot == index && k != step && k != user && k != widen && f.op[k] != .IntBig && !reduce_is_test(f, k, index) {
+                return reduce_declined(kind, "the index is read in the Loop")
             }
         }
-        written: ir_x64_write(f, k)
+        written: shared3.x64_write(f, k)
         if written < 0 || written == total || written == index { skip }
         if written < f.param_count || first[written] < at || latest[written] > end || first[written] != k {
-            return ir_reduce_declined(kind, "a slot lives past one pass")
+            return reduce_declined(kind, "a slot lives past one pass")
         }
     }
-    IRReduceFound{plan: IRReduceLoop{at: at, kind: kind, total: total, index: index, bound: bound, base: base, value: update.value, limit: limit, narrow: update.narrow}, reason: ""}
+    ReduceFound{plan: ReduceLoop{at: at, kind: kind, total: total, index: index, bound: bound, base: base, value: update.value, limit: limit, narrow: update.narrow}, reason: ""}
 }
 
 // A sum's update: an Int Add `t <- t + e` (either order) with `e` loaded
 // in the Loop, or `s <- t + e` carried back by `move t <- s` (`carry`; an
 // owned total, which the Loop may drop in between).
-ir_reduce_sum_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: [Int]) -> IRReduceUpdate {
-    ^found: ir_reduce_no_update(IR_REDUCE_SUM, "-")
+reduce_sum_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, body: [Int]) -> ReduceUpdate {
+    ^found: reduce_no_update(shared3.REDUCE_SUM, "-")
     ^adds: 0
     loop k in body {
         if f.op[k] != .Add || f.dst[k] < 0 || m.types[f.slot_type[f.dst[k]]].kind != .Int { skip }
-        total: ir_reduce_total(f, body, k)
+        total: reduce_total(f, body, k)
         if total < 0 { skip }
         other: if f.a[k] == total { f.b[k] } else { f.a[k] }
-        def: ir_reduce_def(f, at, end, other)
+        def: reduce_def(f, at, end, other)
         if def < 0 || f.op[def] != .Load { skip }
         adds += 1
-        found = IRReduceUpdate{kind: IR_REDUCE_SUM, add: k, total: total, element: other, carry: if total == f.dst[k] { -1 } else { ir_reduce_carry(f, body, k, total) }, match: -1, value: -1, widened: -1, store: -1, clone: -1, convert: -1, narrow: -1, reason: ""}
+        found = ReduceUpdate{kind: shared3.REDUCE_SUM, add: k, total: total, element: other, carry: if total == f.dst[k] { -1 } else { reduce_carry(f, body, k, total) }, match: -1, value: -1, widened: -1, store: -1, clone: -1, convert: -1, narrow: -1, reason: ""}
     }
-    if adds > 1 { return ir_reduce_no_update(IR_REDUCE_SUM, "more than one total") }
+    if adds > 1 { return reduce_no_update(shared3.REDUCE_SUM, "more than one total") }
     found
 }
 
 // The total the Int Add at `k` adds into: its own operand and result
 // (`t <- t + x`), or the operand a `move t <- s` (s its result) carries
 // back; -1 for none.
-ir_reduce_total: fn(f: IRFunction, body: [Int], k: Int) -> Int {
+reduce_total: fn(f: shared3.Function, body: [Int], k: Int) -> Int {
     sum: f.dst[k]
     if f.a[k] == sum || f.b[k] == sum { return sum }
-    if ir_reduce_carry(f, body, k, f.a[k]) >= 0 { return f.a[k] }
-    if ir_reduce_carry(f, body, k, f.b[k]) >= 0 { return f.b[k] }
+    if reduce_carry(f, body, k, f.a[k]) >= 0 { return f.a[k] }
+    if reduce_carry(f, body, k, f.b[k]) >= 0 { return f.b[k] }
     return -1
 }
 
@@ -822,8 +741,8 @@ ir_reduce_total: fn(f: IRFunction, body: [Int], k: Int) -> Int {
 // carry), on `t <- e == v` (either order) with `e` loaded in the Loop, or
 // an Int an unsigned byte loaded in the Loop is widened to, and `v` of e's
 // type, unchanged by the Loop. The element's type picks the leaf.
-ir_reduce_count_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: [Int], faults: [Int], guards: [Int]) -> IRReduceUpdate {
-    ^found: ir_reduce_no_update(IR_REDUCE_COUNT_BYTES, "-")
+reduce_count_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, body: [Int], faults: [Int], guards: [Int]) -> ReduceUpdate {
+    ^found: reduce_no_update(shared3.REDUCE_COUNT_BYTES, "-")
     ^counts: 0
     loop k in body {
         if f.op[k] != .If || f.b[k] >= 0 || faults.contains(k) || guards.contains(k) { skip }
@@ -831,16 +750,16 @@ ir_reduce_count_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: 
             if f.op[j] != .Add || f.dst[j] < 0 || m.types[f.slot_type[f.dst[j]]].kind != .Int {
                 skip
             }
-            total: ir_reduce_total(f, body, j)
+            total: reduce_total(f, body, j)
             if total < 0 { skip }
             one: if f.a[j] == total { f.b[j] } else { f.a[j] }
-            if !ir_reduce_is_const(f, at, end, one, 1) { skip }
+            if !reduce_is_const(f, at, end, one, 1) { skip }
             counts += 1
-            found = IRReduceUpdate{kind: IR_REDUCE_COUNT_BYTES, add: j, total: total, element: -1, carry: if total == f.dst[j] { -1 } else { ir_reduce_carry(f, body, j, total) }, match: k, value: -1, widened: -1, store: -1, clone: -1, convert: -1, narrow: -1, reason: ""}
+            found = ReduceUpdate{kind: shared3.REDUCE_COUNT_BYTES, add: j, total: total, element: -1, carry: if total == f.dst[j] { -1 } else { reduce_carry(f, body, j, total) }, match: k, value: -1, widened: -1, store: -1, clone: -1, convert: -1, narrow: -1, reason: ""}
         }
     }
     if counts == 0 { return found }
-    if counts > 1 { return ir_reduce_no_update(IR_REDUCE_COUNT_BYTES, "more than one total") }
+    if counts > 1 { return reduce_no_update(shared3.REDUCE_COUNT_BYTES, "more than one total") }
     k: found.match
     loop j in (k + 1)..<f.c[k] {
         if j == found.add || j == found.carry { skip }
@@ -849,48 +768,48 @@ ir_reduce_count_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: 
             skip
         }
         // Other work under the test: not a count.
-        return ir_reduce_no_update(IR_REDUCE_COUNT_BYTES, "-")
+        return reduce_no_update(shared3.REDUCE_COUNT_BYTES, "-")
     }
     if found.carry > f.c[k] {
-        return ir_reduce_no_update(IR_REDUCE_COUNT_BYTES, "the total is carried after the count's If")
+        return reduce_no_update(shared3.REDUCE_COUNT_BYTES, "the total is carried after the count's If")
     }
-    test: ir_reduce_def(f, at, end, f.a[k])
+    test: reduce_def(f, at, end, f.a[k])
     if test < 0 || test > k || f.op[test] != .Eq {
-        return ir_reduce_no_update(IR_REDUCE_COUNT_BYTES, "the count's test is not an equality")
+        return reduce_no_update(shared3.REDUCE_COUNT_BYTES, "the count's test is not an equality")
     }
-    left: ir_reduce_element(m, f, at, end, f.a[test])
-    right: ir_reduce_element(m, f, at, end, f.b[test])
+    left: reduce_element(m, f, at, end, f.a[test])
+    right: reduce_element(m, f, at, end, f.b[test])
     // `operand` the test's element side: the loaded element or its Int.
     ^operand: -1
     ^element: -1
     ^value: -1
-    if left >= 0 && ir_reduce_invariant(m, f, at, end, f.b[test], 0) {
+    if left >= 0 && reduce_invariant(m, f, at, end, f.b[test], 0) {
         operand = f.a[test]
         element = left
         value = f.b[test]
-    } else if right >= 0 && ir_reduce_invariant(m, f, at, end, f.a[test], 0) {
+    } else if right >= 0 && reduce_invariant(m, f, at, end, f.a[test], 0) {
         operand = f.b[test]
         element = right
         value = f.a[test]
     } else {
-        return ir_reduce_no_update(IR_REDUCE_COUNT_BYTES, "the count's test is not element == value")
+        return reduce_no_update(shared3.REDUCE_COUNT_BYTES, "the count's test is not element == value")
     }
     ty_row: f.slot_type[operand]
     vt_row: f.slot_type[value]
     ty_kind: m.types[ty_row].kind
     ty_size: m.types[ty_row].size
     if ty_kind != m.types[vt_row].kind || ty_size != m.types[vt_row].size {
-        return ir_reduce_no_update(IR_REDUCE_COUNT_BYTES, "the element and the value differ in type")
+        return reduce_no_update(shared3.REDUCE_COUNT_BYTES, "the element and the value differ in type")
     }
     kind: if {
-        operand != element -> IR_REDUCE_COUNT_WIDENED
-        (ty_kind == .Word || ty_kind == .Bool) && ty_size == 1 -> IR_REDUCE_COUNT_BYTES
-        ty_kind == .Int -> IR_REDUCE_COUNT_INTS
-        ty_kind == .Word && ty_size == 8 -> IR_REDUCE_COUNT_WORDS
+        operand != element -> shared3.REDUCE_COUNT_WIDENED
+        (ty_kind == .Word || ty_kind == .Bool) && ty_size == 1 -> shared3.REDUCE_COUNT_BYTES
+        ty_kind == .Int -> shared3.REDUCE_COUNT_INTS
+        ty_kind == .Word && ty_size == 8 -> shared3.REDUCE_COUNT_WORDS
         else -> -1
     }
     if kind < 0 {
-        return ir_reduce_no_update(IR_REDUCE_COUNT_BYTES, "the element is not a byte, a Bool, an Int or an 8-byte word")
+        return reduce_no_update(shared3.REDUCE_COUNT_BYTES, "the element is not a byte, a Bool, an Int or an 8-byte word")
     }
     found.kind = kind
     found.element = element
@@ -906,51 +825,51 @@ ir_reduce_count_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: 
 // changes is not a fill. A Bool, Char or word of no drop picks the fill of
 // its stored width (X64Select.jet ir_x64_value_width), an Int the fill of
 // Ints.
-ir_reduce_fill_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: [Int]) -> IRReduceUpdate {
+reduce_fill_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, body: [Int]) -> ReduceUpdate {
     ^store: -1
     loop k in body {
         if f.op[k] != .Store { skip }
-        if store >= 0 { return ir_reduce_no_update(IR_REDUCE_FILL, "-") }
+        if store >= 0 { return reduce_no_update(REDUCE_FILL, "-") }
         store = k
     }
-    if store < 0 { return ir_reduce_no_update(IR_REDUCE_FILL, "-") }
+    if store < 0 { return reduce_no_update(REDUCE_FILL, "-") }
     stored: f.c[store]
     ^value: stored
     ^clone: -1
     ^convert: -1
     ^narrow: -1
-    def: ir_reduce_def(f, at, end, stored)
-    if def >= 0 && ir_opt_calls_route(m, f, def, "jet_rt_int_clone") && f.c[def] == 1 {
+    def: reduce_def(f, at, end, stored)
+    if def >= 0 && shared3.calls_route(m, f, def, "jet_rt_int_clone") && f.c[def] == 1 {
         clone = def
         value = f.args[f.b[def]]
     }
-    if def >= 0 && ir_opt_calls_route(m, f, def, "jet_int_checked_fixed") && f.c[def] == 5 && m.types[f.slot_type[f.args[f.b[def]]]].kind == .Int {
+    if def >= 0 && shared3.calls_route(m, f, def, "jet_int_checked_fixed") && f.c[def] == 5 && m.types[f.slot_type[f.args[f.b[def]]]].kind == .Int {
         loop fixed in 0..<8 {
-            if ir_reduce_is_const(f, at, end, f.args[f.b[def] + 1], fixed) { narrow = fixed }
+            if reduce_is_const(f, at, end, f.args[f.b[def] + 1], fixed) { narrow = fixed }
         }
         if narrow >= 0 {
             convert = def
             value = f.args[f.b[def]]
         }
     }
-    if !ir_reduce_invariant(m, f, at, end, value, 0) {
-        return ir_reduce_no_update(IR_REDUCE_FILL, "-")
+    if !reduce_invariant(m, f, at, end, value, 0) {
+        return reduce_no_update(REDUCE_FILL, "-")
     }
     ty_row: f.slot_type[stored]
     ty_kind: m.types[ty_row].kind
-    plain: (ty_kind == .Bool || ty_kind == .Char || ty_kind == .Word) && m.types[ty_row].drop == name_empty()
+    plain: (ty_kind == .Bool || ty_kind == .Char || ty_kind == .Word) && m.types[ty_row].drop == names_mod.name_empty()
     if ty_kind != .Int && !plain {
-        return ir_reduce_no_update(IR_REDUCE_FILL, "the stored value is not a Bool, a Char, an Int or a word")
+        return reduce_no_update(REDUCE_FILL, "the stored value is not a Bool, a Char, an Int or a word")
     }
     // The stored width's log2: 1, 2, 4 or 8 bytes.
-    width: ir_x64_value_width(ir_x64_shape(m.types[ty_row]))
+    width: shared3.x64_value_width(shared3.x64_shape(m.types[ty_row]))
     shift: if width == 1 { 0 } else if width == 2 { 1 } else if width == 4 { 2 } else { 3 }
     // A conversion stores a word of its kind's width.
     if convert >= 0 && (ty_kind != .Word || shift != narrow %% 4) {
-        return ir_reduce_no_update(IR_REDUCE_FILL, "-")
+        return reduce_no_update(REDUCE_FILL, "-")
     }
-    kind: if ty_kind == .Int { IR_REDUCE_FILL_INTS } else { IR_REDUCE_FILL + shift }
-    ^found: ir_reduce_no_update(kind, "")
+    kind: if ty_kind == .Int { REDUCE_FILL_INTS } else { REDUCE_FILL + shift }
+    ^found: reduce_no_update(kind, "")
     found.store = store
     found.clone = clone
     found.convert = convert
@@ -963,15 +882,15 @@ ir_reduce_fill_update: fn(m: IRModule, f: IRFunction, at: Int, end: Int, body: [
 // when the Loop loads it, or the unsigned byte the Loop loads and Copies
 // or Moves into the Int `slot` (`Int{b}`: an Int in 0..=255);
 // -1 for neither.
-ir_reduce_element: fn(m: IRModule, f: IRFunction, at: Int, end: Int, slot: Int) -> Int {
-    def: ir_reduce_def(f, at, end, slot)
+reduce_element: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, slot: Int) -> Int {
+    def: reduce_def(f, at, end, slot)
     if def < 0 { return -1 }
     if f.op[def] == .Load { return slot }
     if (f.op[def] != .Copy && f.op[def] != .Move) || m.types[f.slot_type[slot]].kind != .Int {
         return -1
     }
     source: f.a[def]
-    loaded: ir_reduce_def(f, at, end, source)
+    loaded: reduce_def(f, at, end, source)
     byte_row: f.slot_type[source]
     if loaded < 0 || f.op[loaded] != .Load || m.types[byte_row].kind != .Word || m.types[byte_row].size != 1 || m.types[byte_row].signed {
         return -1
@@ -981,7 +900,7 @@ ir_reduce_element: fn(m: IRModule, f: IRFunction, at: Int, end: Int, slot: Int) 
 
 // The one `move total <- s` after the Add at `k` (whose result is `s`) at
 // the Loop's top level, or -1.
-ir_reduce_carry: fn(f: IRFunction, body: [Int], k: Int, total: Int) -> Int {
+reduce_carry: fn(f: shared3.Function, body: [Int], k: Int, total: Int) -> Int {
     if total < 0 || total == f.dst[k] { return -1 }
     ^found: -1
     loop j in body {
@@ -994,7 +913,7 @@ ir_reduce_carry: fn(f: IRFunction, body: [Int], k: Int, total: Int) -> Int {
 
 // Whether the body of the If at `k` (a pass's top level) only moves slots
 // and then leaves the Loop: a `br` past the If and the Loop.
-ir_reduce_leaves: fn(f: IRFunction, k: Int) -> Bool {
+reduce_leaves: fn(f: shared3.Function, k: Int) -> Bool {
     last: f.c[k] - 1
     if last <= k || f.op[last] != .Br || f.a[last] < 2 { return false }
     loop j in (k + 1)..<last {
@@ -1005,11 +924,11 @@ ir_reduce_leaves: fn(f: IRFunction, k: Int) -> Bool {
 
 // The one write of `slot` inside the Loop at..end, or -1 (none, or more
 // than one).
-ir_reduce_def: fn(f: IRFunction, at: Int, end: Int, slot: Int) -> Int {
+reduce_def: fn(f: shared3.Function, at: Int, end: Int, slot: Int) -> Int {
     if slot < 0 { return -1 }
     ^def: -1
     loop k in (at + 1)..<end {
-        if ir_x64_write(f, k) != slot { skip }
+        if shared3.x64_write(f, k) != slot { skip }
         if def >= 0 { return -1 }
         def = k
     }
@@ -1019,29 +938,29 @@ ir_reduce_def: fn(f: IRFunction, at: Int, end: Int, slot: Int) -> Int {
 // Whether `slot` holds `value` in the Loop: the Loop writes it once with
 // that Const, or never writes it and its one write anywhere is that Const,
 // before the Loop.
-ir_reduce_is_const: fn(f: IRFunction, at: Int, end: Int, slot: Int, value: Int) -> Bool {
+reduce_is_const: fn(f: shared3.Function, at: Int, end: Int, slot: Int, value: Int) -> Bool {
     if slot < f.param_count { return false }
-    ^def: ir_reduce_def(f, at, end, slot)
+    ^def: reduce_def(f, at, end, slot)
     if def < 0 {
-        if ir_reduce_writes(f, at, end, slot) > 0 { return false }
-        def = ir_reduce_def(f, -1, f.op.len(), slot)
+        if reduce_writes(f, at, end, slot) > 0 { return false }
+        def = reduce_def(f, -1, f.op.len(), slot)
         if def < 0 || def > at { return false }
     }
     f.op[def] == .Const && f.a[def] == value
 }
 
 // The instructions a Loop the leaf takes may hold.
-ir_reduce_allowed: fn(op: IROp) -> Bool {
+reduce_allowed: fn(op: shared3.Op2) -> Bool {
     if op == {
         .Nop | .Const | .DataAddress | .Move | .Copy | .Add | .Sub | .Mul | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .IntBig | .Load | .BrIf -> true
         .ConstText | .ConstBigInt | .Drop | .Close | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .Return | .Unreachable | .Sqrt | .StreamStore -> false
     }
 }
 
-ir_reduce_writes: fn(f: IRFunction, at: Int, end: Int, slot: Int) -> Int {
+reduce_writes: fn(f: shared3.Function, at: Int, end: Int, slot: Int) -> Int {
     ^count: 0
     loop k in (at + 1)..<end {
-        if ir_x64_write(f, k) == slot { count += 1 }
+        if shared3.x64_write(f, k) == slot { count += 1 }
     }
     count
 }
@@ -1051,19 +970,19 @@ ir_reduce_writes: fn(f: IRFunction, at: Int, end: Int, slot: Int) -> Int {
 // Loop stores nothing, or only a fill's run, which no such load reads:
 // ir_reduce_loop), or a Move of one (a Copy, but not of an Int, which
 // may copy a big Int).
-ir_reduce_invariant: fn(m: IRModule, f: IRFunction, at: Int, end: Int, slot: Int, depth: Int) -> Bool {
+reduce_invariant: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, slot: Int, depth: Int) -> Bool {
     if slot < 0 || depth > 3 { return false }
-    if ir_reduce_writes(f, at, end, slot) == 0 { return true }
-    def: ir_reduce_def(f, at, end, slot)
+    if reduce_writes(f, at, end, slot) == 0 { return true }
+    def: reduce_def(f, at, end, slot)
     if def < 0 { return false }
     if f.op[def] == .Const { return true }
     copies: f.op[def] == .Move || (f.op[def] == .Copy && m.types[f.slot_type[slot]].kind != .Int)
-    (f.op[def] == .Load || copies) && ir_reduce_invariant(m, f, at, end, f.a[def], depth + 1)
+    (f.op[def] == .Load || copies) && reduce_invariant(m, f, at, end, f.a[def], depth + 1)
 }
 
 // An index or bound the leaf reads as a raw word: an Int, or an 8-byte
 // word.
-ir_reduce_counter: fn(m: IRModule, f: IRFunction, slot: Int) -> Bool {
+reduce_counter: fn(m: shared3.Module, f: shared3.Function, slot: Int) -> Bool {
     ty_row: f.slot_type[slot]
     kind: m.types[ty_row].kind
     kind == .Int || (kind == .Word && m.types[ty_row].size == 8)
@@ -1072,58 +991,58 @@ ir_reduce_counter: fn(m: IRModule, f: IRFunction, slot: Int) -> Bool {
 // Whether `slot` holds the index's value of the current pass: it is the
 // index, or the Loop writes it once, before the step, with a Move or Copy
 // of such a slot.
-ir_reduce_from_index: fn(f: IRFunction, at: Int, end: Int, slot: Int, index: Int, step: Int, depth: Int) -> Bool {
+reduce_from_index: fn(f: shared3.Function, at: Int, end: Int, slot: Int, index: Int, step: Int, depth: Int) -> Bool {
     if slot == index { return true }
     if depth > 3 { return false }
-    def: ir_reduce_def(f, at, end, slot)
+    def: reduce_def(f, at, end, slot)
     if def < 0 || def > step || (f.op[def] != .Move && f.op[def] != .Copy) { return false }
-    ir_reduce_from_index(f, at, end, f.a[def], index, step, depth + 1)
+    reduce_from_index(f, at, end, f.a[def], index, step, depth + 1)
 }
 
 // Whether `left` and `right` hold the same word in every pass: the same
 // slot, or each loaded once in the Loop, with the same width, from the
 // same offset of such slots (the Loop stores nothing). An Int and a word
 // load of one field read the same bits.
-ir_reduce_same: fn(m: IRModule, f: IRFunction, at: Int, end: Int, left: Int, right: Int, depth: Int) -> Bool {
+reduce_same: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, left: Int, right: Int, depth: Int) -> Bool {
     if left == right { return left >= 0 }
     if depth > 3 { return false }
-    l: ir_reduce_def(f, at, end, left)
-    r: ir_reduce_def(f, at, end, right)
+    l: reduce_def(f, at, end, left)
+    r: reduce_def(f, at, end, right)
     if l < 0 || r < 0 || f.op[l] != .Load || f.op[r] != .Load || f.b[l] != f.b[r] || m.types[f.slot_type[left]].size != m.types[f.slot_type[right]].size {
         return false
     }
-    ir_reduce_invariant(m, f, at, end, f.a[l], 0) && ir_reduce_same(m, f, at, end, f.a[l], f.a[r], depth + 1)
+    reduce_invariant(m, f, at, end, f.a[l], 0) && reduce_same(m, f, at, end, f.a[l], f.a[r], depth + 1)
 }
 
 // The bound `test` (the Bool a BrIf leaves on) compares `index` with: `i >=
 // n`, `n <= i`, `i == n`, or `!(i < n)`; -1 for any other test.
-ir_reduce_bound: fn(f: IRFunction, at: Int, end: Int, test: Int, index: Int) -> Int {
+reduce_bound: fn(f: shared3.Function, at: Int, end: Int, test: Int, index: Int) -> Int {
     op: f.op[test]
     if (op == .Ge || op == .Eq) && f.a[test] == index { return f.b[test] }
     if op == .Le && f.b[test] == index { return f.a[test] }
     if op != .Not { return -1 }
-    less: ir_reduce_def(f, at, end, f.a[test])
+    less: reduce_def(f, at, end, f.a[test])
     if less < 0 || f.op[less] != .Lt || f.a[less] != index { return -1 }
     f.b[less]
 }
 
 // Whether instruction `k` is part of the index test (a compare of `index`).
-ir_reduce_is_test: fn(f: IRFunction, k: Int, index: Int) -> Bool {
+reduce_is_test: fn(f: shared3.Function, k: Int, index: Int) -> Bool {
     op: f.op[k]
     (op == .Ge || op == .Eq || op == .Lt || op == .Le) && (f.a[k] == index || f.b[k] == index)
 }
 
 // The leaf call in front of the Loop `plan.at`, as the header comment shows.
-ir_reduce_call: fn(f: ^IRFunction, code: ^IROptCode, plan: IRReduceLoop, leaf: Int, word_row: Int) {
+reduce_call: fn(f: ^shared3.Function, code: ^shared3.OptCode, plan: ReduceLoop, leaf: Int, word_row: Int) {
     line: f.code_line[plan.at]
     end: f.a[plan.at]
-    data_value: ir_reduce_value(^f, ^code, plan.at, end, plan.base, line)
-    data: ir_reduce_word(^f, ^code, data_value, word_row, line)
-    bound_value: ir_reduce_value(^f, ^code, plan.at, end, plan.bound, line)
-    bound: ir_reduce_word(^f, ^code, bound_value, word_row, line)
-    first: ir_reduce_word(^f, ^code, plan.index, word_row, line)
+    data_value: reduce_value(^f, ^code, plan.at, end, plan.base, line)
+    data: reduce_word(^f, ^code, data_value, word_row, line)
+    bound_value: reduce_value(^f, ^code, plan.at, end, plan.bound, line)
+    bound: reduce_word(^f, ^code, bound_value, word_row, line)
+    first: reduce_word(^f, ^code, plan.index, word_row, line)
     // A fill has no total.
-    total: if plan.total >= 0 { ir_reduce_word(^f, ^code, plan.total, word_row, line) } else { -1 }
+    total: if plan.total >= 0 { reduce_word(^f, ^code, plan.total, word_row, line) } else { -1 }
     // The Bool row of the Loop's index test.
     ^bool_row: -1
     loop k in (plan.at + 1)..<end {
@@ -1136,93 +1055,183 @@ ir_reduce_call: fn(f: ^IRFunction, code: ^IROptCode, plan: IRReduceLoop, leaf: I
     // conversion's tests.
     ^opened: 0
     if plan.limit >= 0 {
-        limit_value: ir_reduce_value(^f, ^code, plan.at, end, plan.limit, line)
-        limit: ir_reduce_word(^f, ^code, limit_value, word_row, line)
-        within: ir_slot(^f, bool_row, IRSlotKind.Temp, -1, line)
-        ir_opt_code_put(^code, .Le, within, bound, limit, -1, line)
-        ir_opt_code_put(^code, .If, -1, within, -1, -1, line)
+        limit_value: reduce_value(^f, ^code, plan.at, end, plan.limit, line)
+        limit: reduce_word(^f, ^code, limit_value, word_row, line)
+        within: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, line)
+        shared3.opt_code_put(^code, .Le, within, bound, limit, -1, line)
+        shared3.opt_code_put(^code, .If, -1, within, -1, -1, line)
         opened += 1
     }
-    sum: ir_slot(^f, word_row, IRSlotKind.Temp, -1, line)
+    sum: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
     ^args: [Int]{data, first, bound}
     if total >= 0 { args.push(total) }
     if plan.value >= 0 {
-        value_value: ir_reduce_value(^f, ^code, plan.at, end, plan.value, line)
+        value_value: reduce_value(^f, ^code, plan.at, end, plan.value, line)
         if plan.narrow >= 0 {
-            big: ir_slot(^f, bool_row, IRSlotKind.Temp, -1, line)
-            ir_opt_code_put(^code, .IntBig, big, value_value, IR_INT_INLINE_BITS, -1, line)
-            inline: ir_slot(^f, bool_row, IRSlotKind.Temp, -1, line)
-            ir_opt_code_put(^code, .Not, inline, big, -1, -1, line)
-            ir_opt_code_put(^code, .If, -1, inline, -1, -1, line)
+            big: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, line)
+            shared3.opt_code_put(^code, .IntBig, big, value_value, shared3.INT_INLINE_BITS, -1, line)
+            inline: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, line)
+            shared3.opt_code_put(^code, .Not, inline, big, -1, -1, line)
+            shared3.opt_code_put(^code, .If, -1, inline, -1, -1, line)
             opened += 1
         }
-        value: ir_reduce_word(^f, ^code, value_value, word_row, line)
+        value: reduce_word(^f, ^code, value_value, word_row, line)
         if plan.narrow >= 0 {
-            opened += ir_reduce_narrow_tests(^f, ^code, value, plan.narrow, bool_row, word_row, line)
+            opened += reduce_narrow_tests(^f, ^code, value, plan.narrow, bool_row, word_row, line)
         }
         args.push(value)
     }
-    start: ir_args(^f, args)
-    ir_opt_code_put(^code, .Call, sum, leaf, start, args.len(), line)
-    declined: ir_slot(^f, word_row, IRSlotKind.Temp, -1, line)
-    ir_opt_code_put(^code, .Const, declined, X64_INT_SUM_DECLINED, -1, -1, line)
-    taken: ir_slot(^f, bool_row, IRSlotKind.Temp, -1, line)
-    ir_opt_code_put(^code, .Ne, taken, sum, declined, -1, line)
-    ir_opt_code_put(^code, .If, -1, taken, -1, -1, line)
-    if plan.total >= 0 { ir_opt_code_put(^code, .Move, plan.total, sum, -1, -1, line) }
-    ir_opt_code_put(^code, .Move, plan.index, bound, -1, -1, line)
-    ir_opt_code_put(^code, .End, -1, -1, -1, -1, line)
-    loop _ in 0..<opened { ir_opt_code_put(^code, .End, -1, -1, -1, -1, line) }
+    start: shared3.args2(^f, args)
+    shared3.opt_code_put(^code, .Call, sum, leaf, start, args.len(), line)
+    declined: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
+    shared3.opt_code_put(^code, .Const, declined, int_sum.X64_INT_SUM_DECLINED, -1, -1, line)
+    taken: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, line)
+    shared3.opt_code_put(^code, .Ne, taken, sum, declined, -1, line)
+    shared3.opt_code_put(^code, .If, -1, taken, -1, -1, line)
+    if plan.total >= 0 { shared3.opt_code_put(^code, .Move, plan.total, sum, -1, -1, line) }
+    shared3.opt_code_put(^code, .Move, plan.index, bound, -1, -1, line)
+    shared3.opt_code_put(^code, .End, -1, -1, -1, -1, line)
+    loop _ in 0..<opened { shared3.opt_code_put(^code, .End, -1, -1, -1, -1, line) }
 }
 
 // The Ifs that the inline Int word `value` lies inside jet_int_checked_fixed's
 // `kind` (0..3 the signed 8..64-bit integers, 4..7 the unsigned ones:
 // Int.jet), opened in turn; returns how many.
-ir_reduce_narrow_tests: fn(f: ^IRFunction, code: ^IROptCode, value: Int, kind: Int, bool_row: Int, word_row: Int, line: Int) -> Int {
+reduce_narrow_tests: fn(f: ^shared3.Function, code: ^shared3.OptCode, value: Int, kind: Int, bool_row: Int, word_row: Int, line: Int) -> Int {
     bits: 8 << (kind %% 4)
     signed: kind < 4
     ^opened: 0
     if !signed || bits < 64 {
-        ir_reduce_test_const(^f, ^code, .Ge, value, if signed { -(1 << (bits - 1)) } else { 0 }, bool_row, word_row, line)
+        reduce_test_const(^f, ^code, .Ge, value, if signed { -(1 << (bits - 1)) } else { 0 }, bool_row, word_row, line)
         opened += 1
     }
     if bits < 64 {
-        ir_reduce_test_const(^f, ^code, .Le, value, if signed { (1 << (bits - 1)) - 1 } else { (1 << bits) - 1 }, bool_row, word_row, line)
+        reduce_test_const(^f, ^code, .Le, value, if signed { (1 << (bits - 1)) - 1 } else { (1 << bits) - 1 }, bool_row, word_row, line)
         opened += 1
     }
     opened
 }
 
 // `if value <op> constant`, opened.
-ir_reduce_test_const: fn(f: ^IRFunction, code: ^IROptCode, op: IROp, value: Int, constant: Int, bool_row: Int, word_row: Int, line: Int) {
-    bound: ir_slot(^f, word_row, IRSlotKind.Temp, -1, line)
-    ir_opt_code_put(^code, .Const, bound, constant, -1, -1, line)
-    holds: ir_slot(^f, bool_row, IRSlotKind.Temp, -1, line)
-    ir_opt_code_put(^code, op, holds, value, bound, -1, line)
-    ir_opt_code_put(^code, .If, -1, holds, -1, -1, line)
+reduce_test_const: fn(f: ^shared3.Function, code: ^shared3.OptCode, op: shared3.Op2, value: Int, constant: Int, bool_row: Int, word_row: Int, line: Int) {
+    bound: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
+    shared3.opt_code_put(^code, .Const, bound, constant, -1, -1, line)
+    holds: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, line)
+    shared3.opt_code_put(^code, op, holds, value, bound, -1, line)
+    shared3.opt_code_put(^code, .If, -1, holds, -1, -1, line)
 }
 
 // `slot`'s value before the Loop: the slot itself when the Loop never
 // writes it, else its Const, load or Move again into a fresh slot.
-ir_reduce_value: fn(f: ^IRFunction, code: ^IROptCode, at: Int, end: Int, slot: Int, line: Int) -> Int {
-    def: ir_reduce_def(f, at, end, slot)
+reduce_value: fn(f: ^shared3.Function, code: ^shared3.OptCode, at: Int, end: Int, slot: Int, line: Int) -> Int {
+    def: reduce_def(f, at, end, slot)
     if def < 0 { return slot }
-    fresh: ir_slot(^f, f.slot_type[slot], IRSlotKind.Temp, -1, line)
+    fresh: shared3.slot2(^f, f.slot_type[slot], shared3.SlotKind.Temp, -1, line)
     if f.op[def] == .Const {
-        ir_opt_code_put(^code, .Const, fresh, f.a[def], -1, -1, line)
+        shared3.opt_code_put(^code, .Const, fresh, f.a[def], -1, -1, line)
         return fresh
     }
-    source: ir_reduce_value(^f, ^code, at, end, f.a[def], line)
-    if f.op[def] == .Load { ir_opt_code_put(^code, .Load, fresh, source, f.b[def], f.c[def], line) } else {
-        ir_opt_code_put(^code, .Move, fresh, source, -1, -1, line)
+    source: reduce_value(^f, ^code, at, end, f.a[def], line)
+    if f.op[def] == .Load { shared3.opt_code_put(^code, .Load, fresh, source, f.b[def], f.c[def], line) } else {
+        shared3.opt_code_put(^code, .Move, fresh, source, -1, -1, line)
     }
     fresh
 }
 
 // `slot` as a word of `word_row`: itself, or moved into a fresh one.
-ir_reduce_word: fn(f: ^IRFunction, code: ^IROptCode, slot: Int, word_row: Int, line: Int) -> Int {
+reduce_word: fn(f: ^shared3.Function, code: ^shared3.OptCode, slot: Int, word_row: Int, line: Int) -> Int {
     if f.slot_type[slot] == word_row { return slot }
-    fresh: ir_slot(^f, word_row, IRSlotKind.Temp, -1, line)
-    ir_opt_code_put(^code, .Move, fresh, slot, -1, -1, line)
+    fresh: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
+    shared3.opt_code_put(^code, .Move, fresh, slot, -1, -1, line)
     fresh
+}
+
+shared3: module {
+// The leaves, as an IRReduceLoop's `kind`: the int sum; the counts of
+// one-byte (Word or Bool), Int and 8-byte word elements, and of unsigned
+// bytes widened to Int (`Int{b} == v`); the fills of 1-, 2-, 4- and
+// 8-byte words (IR_REDUCE_FILL + log2 of the width) and of Ints.
+REDUCE_SUM: 0
+
+REDUCE_COUNT_BYTES: 1
+
+REDUCE_COUNT_INTS: 2
+
+REDUCE_COUNT_WORDS: 3
+
+REDUCE_COUNT_WIDENED: 4
+
+// The bytes of one element the leaf steps over.
+reduce_width: fn(kind: Int) -> Int {
+    if kind == REDUCE_COUNT_BYTES || kind == REDUCE_COUNT_WIDENED { return 1 }
+    if reduce_is_fill(kind) && kind != REDUCE_FILL_INTS { return 1 << (kind - REDUCE_FILL) }
+    8
+}
+
+// Runs the pass over every body; makes each leaf some Loop calls (once,
+// after the last body). The report gets one note per Loop with an Int
+// total fed by a load or by an equality test of a loaded element, and per
+// Loop that stores one value. Returns the bodies the pass changed.
+//
+// Each body's Loops are found on their own (ir_opt_reduce_loops), then the
+// leaves get their rows in the order the bodies first call them, then each
+// body is rewritten on its own (ir_opt_reduce_rewrite). So both split the
+// bodies into consecutive parts (compiler_threads_partition by size), one
+// thread each, joined in part order: every body, every row and the report
+// are the same for any thread count.
+module3: fn(m: ^Module, functions: ^[Function], threads: threads_mod.CompilerThreads, report: ^Report) -> [Int] {
+    word_row: word_row2(^m)
+    bodies: functions.len()
+    ^weights: [Int]{}
+    ^total: 0
+    loop f in functions {
+        weights.push(1 + f.op.len())
+        total += 1 + f.op.len()
+    }
+    ^taken: [[ReduceLoop]]{}
+    workers: threads_mod.compiler_threads_admit(threads, bodies, total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    if workers <= 1 {
+        loop id in 0..<bodies { taken.push(loops2(m, ^functions[id], ^report)) }
+        leaves: leaves2(m, taken)
+        loop id in 0..<bodies { rewrite2(^functions[id], taken[id], leaves, word_row) }
+        add_leaves(^m, ^functions, leaves, bodies, word_row)
+        return changed2(taken)
+    }
+    bounds: threads_mod.compiler_threads_partition(weights, workers)
+    // Parts leave the list last-first: part `workers - 1` pops first.
+    ^parts: [[Function]]{}
+    ^part: workers - 1
+    loop part >= 0 {
+        ^rows: [Function]{}
+        rows.try_reserve(functions.len() - bounds[part]) !! ()
+        loop functions.len() > bounds[part] {
+            row: functions.pop() ?? break
+            rows.push(row)
+        }
+        rows.reverse()
+        parts.push(^^rows)
+        part -= 1
+    }
+    parts.reverse()
+    ^view: lend2(^m)
+    ^found: searchers(view, ^parts, 0)
+    lend_into(^m, ^view)
+    parts = [[Function]]{}
+    loop at in 0..<found.len() {
+        taken.extend(foundation.compiler_take_rows<[ReduceLoop]>(^found[at].taken))
+        report_add(^report, ^found[at].report)
+        parts.push(foundation.compiler_take_rows<Function>(^found[at].functions))
+    }
+    leaves: leaves2(m, taken)
+    changed: changed2(taken)
+    if changed.len() > 0 {
+        rewritten: rewriters(^parts, bounds, taken, leaves, word_row, 0)
+        parts = rewritten
+    }
+    loop at in 0..<parts.len() {
+        functions.extend(foundation.compiler_take_rows<Function>(^parts[at]))
+    }
+    add_leaves(^m, ^functions, leaves, bodies, word_row)
+    changed
+}
 }

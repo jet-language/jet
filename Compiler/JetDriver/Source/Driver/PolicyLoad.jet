@@ -2,56 +2,82 @@
 // vocabulary/values; Foundation owns the one policy ladder. The bootstrap unit
 // already includes Jetpack's PackageModel source closure.
 use {
-    jet_foundation.[Diagnostic, PolicyDeclaration, PolicyError, PolicyKey, PolicyScope, Program, POLICY_RULES, Span, diagnostic_with_detail, diagnostic_with_label, diagnostic_with_source_path, policy_key_name, policy_resolve, policy_scope_name, policy_value_display]
-    jet_pkg_model.[
-        PackageParseError,
-        PackagePolicy,
-        pkg_parse_package_policy,
-        pkg_record_body,
-        pkg_retired_record_head_spans,
-    ]
+    foundation: jet_foundation.common
+    shared4_mod: jet_pkg_model.shared4
 }
-
-jet_driver_read_package_policy: fn(value: String) -> PackagePolicy PackageParseError! {
-    // PackageFacts.parse rejects this shape before reading any fields. Retain
-    // that same refusal when the driver asks for just the policy field.
-    if pkg_retired_record_head_spans(value).len() > 0 {
-        return Err(PackageParseError.RetiredRecordHead)
-    }
-    policy: pkg_parse_package_policy(pkg_record_body(value, "policy")!)!
-    Ok(policy)
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    package_parse: jet_pkg_model.package_parse
+    policy_mod: jet_foundation.policy
+    statements: jet_foundation.statements
 }
 
 // E0355 for a refused ladder, naming the outer rung it collides with: a
 // label on that declaration when it is in this file, else an `Outer:` line
 // naming its file (the package manifest, the organization policy).
-jet_driver_policy_ladder_diagnostic: fn(key: PolicyKey, error: PolicyError, path: String) -> Diagnostic {
-    diagnostic: diagnostic_with_source_path(jet_driver_diagnostic("E0355", jet_driver_policy_error_span(error), "invalid effective `{policy_key_name(key)}` policy", "package, module, function, and block declarations share one ladder; inner declarations may not conflict with or widen an outer safety constraint", "remove the conflict or tighten the inner declaration"), path, 0)
+policy_ladder_diagnostic: fn(key: statements.PolicyKey, error: policy_mod.Error3, path: String) -> foundation.Diagnostic {
+    diagnostic: diagnostic_mod.with_source_path(shared4.diagnostic2("E0355", policy_error_span(error), "invalid effective `{policy_mod.key_name2(key)}` policy", "package, module, function, and block declarations share one ladder; inner declarations may not conflict with or widen an outer safety constraint", "remove the conflict or tighten the inner declaration"), path, 0)
     outer: if error == {
         .ProhibitedScope(_, _, _) -> {
             return diagnostic
         }
         .Conflict(_, _, _, _, outer_site) | .Widening(_, _, _, _, outer_site) -> outer_site
     }
-    rung: "the {policy_scope_name(outer.scope)} rung sets `{policy_key_name(key)}: {policy_value_display(outer.value)}`"
+    rung: "the {policy_mod.scope_name2(outer.scope)} rung sets `{policy_mod.key_name2(key)}: {policy_mod.value_display(outer.value)}`"
     if outer.source == path && outer.span.end > outer.span.start {
-        return diagnostic_with_label(diagnostic, outer.span, "{rung} here")
+        return diagnostic_mod.with_label(diagnostic, outer.span, "{rung} here")
     }
-    diagnostic_with_detail(diagnostic, " Outer: {rung} in {outer.source}")
+    diagnostic_mod.with_detail(diagnostic, " Outer: {rung} in {outer.source}")
 }
 
-jet_driver_policy_error_span: fn(error: PolicyError) -> Span {
+policy_error_span: fn(error: policy_mod.Error3) -> foundation.Span {
     if error == {
         .ProhibitedScope(_, _, span) | .Widening(_, _, _, span, _) -> span
         .Conflict(_, _, _, second, _) -> second
     }
 }
 
-jet_driver_policy_outer: fn(scope: PolicyScope) -> Bool {
-    scope == PolicyScope.Organization || scope == PolicyScope.Package || scope == PolicyScope.Module
+policy_outer: fn(scope: statements.PolicyScope) -> Bool {
+    scope == statements.PolicyScope.Organization || scope == statements.PolicyScope.Package || scope == statements.PolicyScope.Module
 }
 
-jet_driver_load_policy: fn(program: ^Program, package_policy: [PolicyDeclaration], path: String, diagnostics: ^[Diagnostic]) -> Bool {
+policy_encloses: fn(enclosing: foundation.Span?, inner: foundation.Span) -> Bool {
+    span: enclosing ?? return false
+    span.start <= inner.start && inner.end <= span.end
+}
+
+// Order enclosing spans outermost first (larger span width first) so nested
+// block policies resolve outer-to-inner in `policy_resolve`.
+policy_sort_enclosing: fn(declarations: [foundation.PolicyDeclaration], indices: ^[Int]) {
+    loop i in 1..<indices.len() {
+        key_idx: indices[i]
+        key_width: policy_target_width(declarations[key_idx].target)
+        ^j: i - 1
+        loop j >= 0 && policy_target_width(declarations[indices[j]].target) < key_width {
+            indices[j + 1] = indices[j]
+            j -= 1
+        }
+        indices[j + 1] = key_idx
+    }
+}
+
+policy_target_width: fn(target: foundation.Span?) -> Int {
+    span: target ?? return 0
+    span.end - span.start
+}
+
+shared4: module {
+read_package_policy: fn(value: String) -> shared4_mod.PackagePolicy shared4_mod.PackageParseError! {
+    // PackageFacts.parse rejects this shape before reading any fields. Retain
+    // that same refusal when the driver asks for just the policy field.
+    if package_parse.pkg_retired_record_head_spans(value).len() > 0 {
+        return Err(shared4_mod.PackageParseError.RetiredRecordHead)
+    }
+    policy: package_parse.pkg_parse_package_policy(shared4_mod.pkg_record_body(value, "policy")!)!
+    Ok(policy)
+}
+
+load_policy: fn(program: ^foundation.Program, package_policy: [foundation.PolicyDeclaration], path: String, diagnostics: ^[foundation.Diagnostic]) -> Bool {
     if program.policy_declarations.len() == 0 && package_policy.len() == 0 { return true }
     // Rewrite only source-authored declarations, then prepend the package
     // chain. Package declarations retain their absolute manifest/carrier path.
@@ -64,33 +90,45 @@ jet_driver_load_policy: fn(program: ^Program, package_policy: [PolicyDeclaration
     ^effective: package_policy
     effective.extend(program.policy_declarations.copy())
     program.policy_declarations = effective.move()
-    ^outer: [PolicyDeclaration]{}
+    ^outer: [foundation.PolicyDeclaration]{}
     loop declaration in program.policy_declarations {
-        if jet_driver_policy_outer(declaration.scope) { outer.push(declaration.copy()) }
+        if policy_outer(declaration.scope) { outer.push(declaration.copy()) }
     }
-    loop rule in POLICY_RULES {
-        if policy_resolve(rule.key, outer) == .Err(error) {
-            diagnostics.push(jet_driver_policy_ladder_diagnostic(rule.key, error, path))
+    loop rule in policy_mod.rules2() {
+        if policy_mod.resolve2(rule.key, outer) == .Err(error) {
+            diagnostics.push(policy_ladder_diagnostic(rule.key, error, path))
             return false
         }
         // Target-specific chains: include every declaration at that exact
-        // function/block target, not a CLI reconstruction by line.
+        // function/block target, and for block-scoped tightening keys any
+        // enclosing function or block target in outer-to-inner order so inner
+        // widening is rejected.
+        chain_enclosing: rule.resolution == "Tighten" && rule.scopes.contains(statements.PolicyScope.Block)
         loop declaration in program.policy_declarations {
-            if jet_driver_policy_outer(declaration.scope) || declaration.key != rule.key { skip }
+            if policy_outer(declaration.scope) || declaration.key != rule.key { skip }
             target: declaration.target ?? skip
             // copy: each target's chain extends its own copy of the shared outer prefix, and
             // `outer` is reused for the next declaration and rule.
             ^chain: outer.copy()
-            loop candidate in program.policy_declarations {
-                if !jet_driver_policy_outer(candidate.scope) && candidate.target == (Val(target)) {
-                    chain.push(candidate.copy())
-                }
+            ^matched: [Int]{}
+            loop candidate_index in 0..<program.policy_declarations.len() {
+                candidate: program.policy_declarations[candidate_index]
+                if policy_outer(candidate.scope) { skip }
+                encloses: if chain_enclosing { candidate.key == rule.key && policy_encloses(candidate.target, target) } else { candidate.target == (Val(target)) }
+                if encloses { matched.push(candidate_index) }
             }
-            if policy_resolve(rule.key, chain) == .Err(error) {
-                diagnostics.push(jet_driver_policy_ladder_diagnostic(rule.key, error, path))
+            if chain_enclosing && matched.len() > 1 {
+                policy_sort_enclosing(program.policy_declarations, ^matched)
+            }
+            loop candidate_index in matched {
+                chain.push(program.policy_declarations[candidate_index].copy())
+            }
+            if policy_mod.resolve2(rule.key, chain) == .Err(error) {
+                diagnostics.push(policy_ladder_diagnostic(rule.key, error, path))
                 return false
             }
         }
     }
     true
+}
 }

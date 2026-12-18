@@ -1,18 +1,23 @@
 // Source cases come from the shared JSON corpus. The assembly runner generates
 // only calls into this production check.
 use {
-    jet_parser.[parse_source]
-    jet_sema.[SemaSourceSegment, check_program, sema_atomic_field_inner]
-    jet_foundation.[DIAGNOSTIC_ERROR, InternerDelta, body_node, body_stmt, body_type, type_is_none]
+    parser: jet_parser.shared
+    shared3: jet_sema.shared3
+    diagnostic_mod: jet_foundation.diagnostic
+}
+use {
+    body: jet_foundation.body
+    constructors: jet_sema.constructors
+    foundation: jet_foundation.common
 }
 
 atomic_field_test_source: fn(name: String, source: String, accepted: Bool, atomic: Bool) {
-    parsed: parse_source(source.bytes())
+    parsed: parser.parse_source(source.bytes())
     if parsed.diagnostics.len() != 0 { panic("{name}: parity source must parse") }
-    checked: check_program(parsed.names, parsed.program.move(), "atomic_field_parity", "{name}.jet", [SemaSourceSegment]{})
+    checked: shared3.check_program(parsed.names, parsed.program.move(), "atomic_field_parity", "{name}.jet", [shared3.SourceSegment]{})
     ^errors: 0
     loop diagnostic in checked.diagnostics {
-        if diagnostic.severity == DIAGNOSTIC_ERROR { errors += 1 }
+        if diagnostic.severity == diagnostic_mod.ERROR { errors += 1 }
     }
     if accepted && errors != 0 { panic("{name}: scalar initializer was rejected") }
     if !accepted && errors == 0 { panic("{name}: invalid initializer was accepted") }
@@ -25,15 +30,15 @@ atomic_field_test_source: fn(name: String, source: String, accepted: Bool, atomi
     ^found: false
     function: checked.functions[0]
     loop statement in function.body {
-        if body_stmt(function.tree, statement) == .Return(.Val(value), _) {
-            if body_node(function.tree, value).kind == .StructLit(fields) {
+        if body.stmt2(function.tree, statement) == .Return(.Val(value), _) {
+            if foundation.node2(function.tree, value).kind == .StructLit(fields) {
                 if fields.len() != 1 { panic("{name}: field order/count changed") }
                 field: fields[0]
                 if atomic {
-                    if type_is_none(sema_atomic_field_inner(checked.interner, [InternerDelta]{}, field.field.ty)) || body_type(checked.interner, function.tree, field.value) != field.field.ty {
+                    if foundation.type_is_none(constructors.atomic_field_inner(checked.interner, [foundation.InternerDelta]{}, field.field.ty)) || body.type(checked.interner, function.tree, field.value) != field.field.ty {
                         panic("{name}: field lost its Atomic carrier")
                     }
-                    if body_node(function.tree, field.value).kind == .StaticCall(owner, _, method, _, args) {
+                    if foundation.node2(function.tree, field.value).kind == .StaticCall(owner, _, method, _, args) {
                         if owner == .Prelude(_, path, generics) {
                             if path != "JetAtomic" || generics.len() != 1 || method.name != "new" || args.len() != 1 {
                                 panic("{name}: wrong Atomic constructor")
@@ -43,7 +48,7 @@ atomic_field_test_source: fn(name: String, source: String, accepted: Bool, atomi
                         }
                     } else { panic("{name}: Atomic initializer must be a typed constructor") }
                 } else {
-                    if !type_is_none(sema_atomic_field_inner(checked.interner, [InternerDelta]{}, field.field.ty)) {
+                    if !foundation.type_is_none(constructors.atomic_field_inner(checked.interner, [foundation.InternerDelta]{}, field.field.ty)) {
                         panic("{name}: ordinary generic acquired an Atomic carrier")
                     }
                 }

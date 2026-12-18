@@ -4,60 +4,19 @@
 // callback.
 use {
     debug_snapshot_math: core.math
-    jet_foundation.[TYPE_NAMES, Type, effect_vocabulary_enum_view_count, foundation_named_type, sha256_hex, Record, Variant, ast_expr_ident, ast_expr_kind, ast_name_text]
+    spellings: jet_foundation.spellings
 }
-
-// One value captured at a real paused source statement.
-ValueSnapshot: struct {
-    name: String,
-    type_name: String,
-    value: String,
-}
-
-// One Jet frame captured at a real paused statement.
-FrameSnapshot: struct {
-    function: String,
-    line: Int,
-}
-
-// A debug snapshot plus pause_id/frame_id/identity_digest. Identities hash
-// the exact `function:line|frame:line...|name:type=value...` material and keep
-// the first 24 SHA-256 hex characters.
-DebugSnapshot: struct {
-    function: String,
-    line: Int,
-    locals: [ValueSnapshot],
-    call_stack: [FrameSnapshot],
-
-    // Stable identity for this actual paused fact set.
-    pause_id: fn(self) -> String {
-        digest: self.identity_digest()
-        "pause-{digest.slice(0, 24)}"
-    }
-
-    // Stable identity for the current frame in this paused fact set.
-    frame_id: fn(self) -> String {
-        digest: sha256_hex(debug_snapshot_frame_key(self).join(""))
-        "frame-{digest.slice(0, 24)}"
-    }
-
-    identity_digest: fn(self) -> String {
-        ^key: debug_snapshot_frame_key(self)
-        loop local in self.locals {
-            key.push("|")
-            key.push(local.name.copy())
-            key.push(":")
-            key.push(local.type_name.copy())
-            key.push("=")
-            key.push(local.value.copy())
-        }
-        sha256_hex(key.join(""))
-    }
+use {
+    foundation: jet_foundation.common
+    names: jet_foundation.names
+    record_codec: jet_foundation.record_codec
+    sha256: jet_foundation.sha256
+    types: jet_foundation.types
 }
 
 // The shared `function:line` + `|function:line` stack prefix, collected as
 // pieces and joined once.
-debug_snapshot_frame_key: fn(snapshot: DebugSnapshot) -> [String] {
+frame_key: fn(snapshot: shared.Snapshot) -> [String] {
     ^key: [String]{snapshot.function.copy(), ":", "{snapshot.line}"}
     loop frame in snapshot.call_stack {
         key.push("|")
@@ -69,7 +28,7 @@ debug_snapshot_frame_key: fn(snapshot: DebugSnapshot) -> [String] {
 }
 
 // Aggregate shape retained by the safe evaluator.
-DebugAggregateKind: enum {
+AggregateKind: enum {
     Record,
     List,
     Map,
@@ -81,18 +40,18 @@ DebugAggregateKind: enum {
 // A value after the backend removed unsafe runtime layout. FloatBits is the
 // exact IEEE-754 u64 bit pattern; Bytes are length+SHA-256; aggregates publish
 // shape and length only.
-DebugValue: enum {
+Value: enum {
     Unit,
     Bool(value: Bool),
     Int(value: Int),
     FloatBits(bits: Int),
     Text(text: String),
     Bytes(length: Int, sha256: String),
-    Aggregate(kind: DebugAggregateKind, length: Int),
+    Aggregate(kind: AggregateKind, length: Int),
 }
 
 // Bounded accounting for one safe evaluation.
-DebugEvaluationUsage: struct {
+EvaluationUsage: struct {
     depth: Int,
     nodes: Int,
     bytes: Int,
@@ -100,61 +59,51 @@ DebugEvaluationUsage: struct {
 }
 
 // A read-only Jet local path resolved from a real pause.
-DebugEvaluation: struct {
+Evaluation: struct {
     expression: String,
     name: String,
     type_name: String,
-    value: DebugValue,
-    usage: DebugEvaluationUsage,
-}
-
-// An evaluation failure's message.
-#Error
-DebugEvaluationError: struct {
-    message: String,
-}
-
-debug_evaluation_error: fn(message: String) -> DebugEvaluationError {
-    DebugEvaluationError{message: message.copy()}
+    value: Value,
+    usage: EvaluationUsage,
 }
 
 // Resolve one bounded read-only Jet local path, read by the compiler's parser.
 // Only a readable root is published; nested places wait for child facts.
-evaluate_snapshot: fn(snapshot: DebugSnapshot, expression: String) -> DebugEvaluation DebugEvaluationError! {
+evaluate_snapshot: fn(snapshot: shared.Snapshot, expression: String) -> Evaluation shared.EvaluationError! {
     trimmed: expression.trim()
     refused: "only bounded read-only Jet local paths can be evaluated"
-    parsed: debug_parse_expression(trimmed.copy()) !! return Err(debug_evaluation_error(refused))
-    if !debug_is_place(parsed.names, parsed.tables, parsed.root) { return Err(debug_evaluation_error(refused)) }
+    parsed: shared.parse_expression(trimmed.copy()) !! return Err(shared.evaluation_error(refused))
+    if !shared.is_place(parsed.names, parsed.tables, parsed.root) { return Err(shared.evaluation_error(refused)) }
     root: if {
-        ast_expr_kind(parsed.tables, parsed.root) == .Ident -> ast_name_text(parsed.names, ast_expr_ident(parsed.tables, parsed.root).name)
+        foundation.ast_expr_kind(parsed.tables, parsed.root) == .Ident -> names.ast_name_text(parsed.names, foundation.ast_expr_ident(parsed.tables, parsed.root).name)
         else -> {
-            return Err(debug_evaluation_error("nested debugger evaluation is unavailable until the paused backend publishes child facts"))
+            return Err(shared.evaluation_error("nested debugger evaluation is unavailable until the paused backend publishes child facts"))
         }
     }
     loop local in snapshot.locals {
         if local.name == root {
-            typed: debug_value(local) !! return Err(err)
+            typed: value2(local) !! return Err(err)
             bytes: if typed == {
                 .Text(text) -> text.bytes().len()
                 .Unit | .Bool(_) | .Int(_) | .FloatBits(_) | .Bytes(_, _) | .Aggregate(_, _) -> 8
             }
             return Ok(
-                DebugEvaluation{
+                Evaluation{
                     expression: trimmed.copy(),
                     name: local.name.copy(),
                     type_name: local.type_name.copy(),
                     value: typed,
-                    usage: DebugEvaluationUsage{depth: 1, nodes: 1, bytes: bytes, steps: 1},
+                    usage: EvaluationUsage{depth: 1, nodes: 1, bytes: bytes, steps: 1},
                 },
             )
         }
     }
-    Err(debug_evaluation_error("no readable local named `{root}` at this stop"))
+    Err(shared.evaluation_error("no readable local named `{root}` at this stop"))
 }
 
 // Stable name-ordered `name = value` dump.
-debug_render_snapshot_locals: fn(values: [ValueSnapshot]) -> String {
-    if values.len() == 0 { return "{NATIVE_DEBUG_LOCALS_LABEL}  (none)" }
+render_snapshot_locals: fn(values: [shared.ValueSnapshot]) -> String {
+    if values.len() == 0 { return "{shared.LOCALS_LABEL}  (none)" }
     ^order: [Int]{}
     loop index in 0..<values.len() { order.push(index) }
     // Equal names keep their published order.
@@ -164,21 +113,24 @@ debug_render_snapshot_locals: fn(values: [ValueSnapshot]) -> String {
     ^parts: [String]{}
     loop index in order { parts.push("{values[index].name} = {values[index].value}") }
     body: parts.join("   ")
-    "{NATIVE_DEBUG_LOCALS_LABEL}  {body}"
+    "{shared.LOCALS_LABEL}  {body}"
 }
 
 // Typed safe projection of one published local value.
-debug_value: fn(value: ValueSnapshot) -> DebugValue DebugEvaluationError! {
+value2: fn(value: shared.ValueSnapshot) -> Value shared.EvaluationError! {
     raw: value.value.trim()
-    if raw == "<optimized out>" || raw == NATIVE_DEBUG_UNAVAILABLE || raw == NATIVE_DEBUG_NOT_KEPT {
-        return Err(debug_evaluation_error("local `{value.name}` has no readable value at this stop"))
+    if raw == "<optimized out>" || raw == shared.UNAVAILABLE || raw == shared.NOT_KEPT {
+        return Err(shared.evaluation_error("local `{value.name}` has no readable value at this stop"))
     }
     type_name: value.type_name.trim()
-    if debug_scalar_class(type_name) == {
+    if scalar_class(type_name) == {
         .Bool -> {
-            if raw == "true" { return Ok(DebugValue.Bool{value: true}) }
-            if raw == "false" { return Ok(DebugValue.Bool{value: false}) }
-            return Err(debug_evaluation_error("local `{value.name}` has an invalid Bool value"))
+            if raw == {
+                "true" -> return Ok(Value.Bool{value: true})
+                "false" -> return Ok(Value.Bool{value: false})
+                else -> {}
+            }
+            return Err(shared.evaluation_error("local `{value.name}` has an invalid Bool value"))
         }
         .Int -> {
             unavailable: "local `{value.name}` has an unavailable Int value"
@@ -186,11 +138,11 @@ debug_value: fn(value: ValueSnapshot) -> DebugValue DebugEvaluationError! {
                 .Ok(number) -> {
                     // Values are 64-bit; Core Int is exact, so bound it here.
                     if number < -9223372036854775808 || number > 9223372036854775807 {
-                        return Err(debug_evaluation_error(unavailable))
+                        return Err(shared.evaluation_error(unavailable))
                     }
-                    return Ok(DebugValue.Int{value: number})
+                    return Ok(Value.Int{value: number})
                 }
-                .Err(_) -> { return Err(debug_evaluation_error(unavailable)) }
+                .Err(_) -> { return Err(shared.evaluation_error(unavailable)) }
             }
         }
         .Float -> {
@@ -198,41 +150,41 @@ debug_value: fn(value: ValueSnapshot) -> DebugValue DebugEvaluationError! {
             if Float.parse(raw) == {
                 .Ok(number) -> {
                     if !debug_snapshot_math.is_finite(number) {
-                        return Err(debug_evaluation_error(unavailable))
+                        return Err(shared.evaluation_error(unavailable))
                     }
                     // Core to_bits reinterprets the u64 pattern as i64; publish u64.
                     ^bits: debug_snapshot_math.to_bits(number)
                     if bits < 0 { bits += 18446744073709551616 }
-                    return Ok(DebugValue.FloatBits{bits: bits})
+                    return Ok(Value.FloatBits{bits: bits})
                 }
-                .Err(_) -> { return Err(debug_evaluation_error(unavailable)) }
+                .Err(_) -> { return Err(shared.evaluation_error(unavailable)) }
             }
         }
         .Unit -> {
             // A Unit type with any other text falls through to shapes.
-            if raw == "" || raw == "()" { return Ok(DebugValue.Unit) }
+            if raw == "" || raw == "()" { return Ok(Value.Unit) }
         }
-        .Text -> { return Ok(DebugValue.Text{text: debug_unquote_text(raw)}) }
+        .Text -> { return Ok(Value.Text{text: unquote_text(raw)}) }
         .Other -> {}
     }
     raw_bytes: raw.bytes()
-    if debug_delimited(raw_bytes, 91, 93) {
-        return Ok(DebugValue.Aggregate{kind: DebugAggregateKind.List, length: debug_aggregate_length(raw)})
+    if delimited(raw_bytes, 91, 93) {
+        return Ok(Value.Aggregate{kind: AggregateKind.List, length: aggregate_length(raw)})
     }
-    if debug_delimited(raw_bytes, 123, 125) {
-        return Ok(DebugValue.Aggregate{kind: DebugAggregateKind.Record, length: debug_aggregate_length(raw)})
+    if delimited(raw_bytes, 123, 125) {
+        return Ok(Value.Aggregate{kind: AggregateKind.Record, length: aggregate_length(raw)})
     }
     if raw.contains("Map") || value.type_name.contains("Map") {
-        return Ok(DebugValue.Aggregate{kind: DebugAggregateKind.Map, length: debug_aggregate_length(raw)})
+        return Ok(Value.Aggregate{kind: AggregateKind.Map, length: aggregate_length(raw)})
     }
     if raw.contains("(") && raw.ends_with(")") {
-        return Ok(DebugValue.Aggregate{kind: DebugAggregateKind.Variant, length: debug_aggregate_length(raw)})
+        return Ok(Value.Aggregate{kind: AggregateKind.Variant, length: aggregate_length(raw)})
     }
-    Err(debug_evaluation_error("local `{value.name}` has a value shape the safe debugger cannot publish"))
+    Err(shared.evaluation_error("local `{value.name}` has a value shape the safe debugger cannot publish"))
 }
 
 // The scalar a published type name holds.
-DebugScalarClass: enum {
+ScalarClass: enum {
     Bool,
     Int,
     Float,
@@ -246,41 +198,41 @@ DebugScalarClass: enum {
 // Char, and `Other` is every other type. While the compiler builds,
 // DEBUG_SCALAR_CLASS_COUNT stops the build naming any other case
 // TYPE_NAMES lacks.
-DEBUG_SCALAR_CLASS_COUNT: #run effect_vocabulary_enum_view_count("Debug/Snapshot.jet", embed_file("Snapshot.jet"), "DebugScalarClass", TYPE_NAMES, "TYPE_NAMES", [String]{"Unit", "Text", "Other"})!
+SCALAR_CLASS_COUNT: #run foundation.enum_view_count("Debug/Snapshot.jet", embed_file("Snapshot.jet"), "ScalarClass", spellings.TYPE_NAMES, "TYPE_NAMES", [String]{"Unit", "Text", "Other"})!
 
 // The class of `type_name`, read from the language's own primitive
 // spellings (foundation_named_type), the names the image's debug types use:
 // the debugger keeps no list of scalar names of its own.
-debug_scalar_class: fn(type_name: String) -> DebugScalarClass {
-    ty: foundation_named_type(type_name)
+scalar_class: fn(type_name: String) -> ScalarClass {
+    ty: types.named_type(type_name)
     if ty == {
-        .Bool -> DebugScalarClass.Bool
-        .Int | .IntN(_, _) -> DebugScalarClass.Int
-        .Float | .Float32 -> DebugScalarClass.Float
-        .String | .Char -> DebugScalarClass.Text
-        .Named(_) | .Never -> if ty == (Type.Named{name: "Unit"}) { DebugScalarClass.Unit } else { DebugScalarClass.Other }
-        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> DebugScalarClass.Other
+        .Bool -> ScalarClass.Bool
+        .Int | .IntN(_, _) -> ScalarClass.Int
+        .Float | .Float32 -> ScalarClass.Float
+        .String | .Char -> ScalarClass.Text
+        .Named(_) | .Never -> if ty == (foundation.Type.Named{name: "Unit"}) { ScalarClass.Unit } else { ScalarClass.Other }
+        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ScalarClass.Other
     }
 }
 
 // Whether `text` starts with `open` and ends with `close`, for distinct ASCII
 // delimiters.
-debug_delimited: fn(bytes: [U8], open: Int, close: Int) -> Bool {
+delimited: fn(bytes: [U8], open: Int, close: Int) -> Bool {
     bytes.len() > 0 && Int{bytes[0]} == open && Int{bytes[bytes.len() - 1]} == close
 }
 
 // Strip one matching `[]`, `{}` or `()` pair (the whole raw text when the
 // opener has no closer), trim, then count depth-zero commas.
-debug_aggregate_length: fn(raw: String) -> Int {
+aggregate_length: fn(raw: String) -> Int {
     bytes: raw.bytes()
     ^start: 0
     ^end: bytes.len()
     if bytes.len() > 0 {
         first: Int{bytes[0]}
-        closer: if {
-            first == 91 -> 93
-            first == 123 -> 125
-            first == 40 -> 41
+        closer: if first == {
+            91 -> 93
+            123 -> 125
+            40 -> 41
             else -> -1
         }
         if closer >= 0 && bytes.len() >= 2 && (Int{bytes[bytes.len() - 1]}) == closer {
@@ -313,7 +265,7 @@ debug_aggregate_length: fn(raw: String) -> Int {
 // Strip one `"…"` pair and decode \n \r \t \\ \"; any other escaped scalar is
 // kept without its backslash, and a dangling final backslash is preserved.
 // Unquoted text is returned unchanged.
-debug_unquote_text: fn(raw: String) -> String {
+unquote_text: fn(raw: String) -> String {
     bytes: raw.bytes()
     if bytes.len() < 2 || (Int{bytes[0]}) != 34 || (Int{bytes[bytes.len() - 1]}) != 34 {
         return raw.copy()
@@ -324,10 +276,10 @@ debug_unquote_text: fn(raw: String) -> String {
         code: Int{bytes[index]}
         if {
             escaped -> {
-                if {
-                    code == 110 -> out.push(U8{10})
-                    code == 114 -> out.push(U8{13})
-                    code == 116 -> out.push(U8{9})
+                if code == {
+                    110 -> out.push(U8{10})
+                    114 -> out.push(U8{13})
+                    116 -> out.push(U8{9})
                     else -> out.push(bytes[index])
                 }
                 escaped = false
@@ -338,4 +290,64 @@ debug_unquote_text: fn(raw: String) -> String {
     }
     if escaped { out.push(U8{92}) }
     String.from_bytes(out) !! panic("debugger text unquoting preserves UTF-8")
+}
+
+shared: module {
+// One value captured at a real paused source statement.
+ValueSnapshot: struct {
+    name: String,
+    type_name: String,
+    value: String,
+}
+
+// One Jet frame captured at a real paused statement.
+FrameSnapshot: struct {
+    function: String,
+    line: Int,
+}
+
+// A debug snapshot plus pause_id/frame_id/identity_digest. Identities hash
+// the exact `function:line|frame:line...|name:type=value...` material and keep
+// the first 24 SHA-256 hex characters.
+Snapshot: struct {
+    function: String,
+    line: Int,
+    locals: [ValueSnapshot],
+    call_stack: [FrameSnapshot],
+
+    // Stable identity for this actual paused fact set.
+    pause_id: fn(self) -> String {
+        digest: self.identity_digest()
+        "pause-{digest.slice(0, 24)}"
+    }
+
+    // Stable identity for the current frame in this paused fact set.
+    frame_id: fn(self) -> String {
+        digest: sha256.hex2(frame_key(self).join(""))
+        "frame-{digest.slice(0, 24)}"
+    }
+
+    identity_digest: fn(self) -> String {
+        ^key: frame_key(self)
+        loop local in self.locals {
+            key.push("|")
+            key.push(local.name.copy())
+            key.push(":")
+            key.push(local.type_name.copy())
+            key.push("=")
+            key.push(local.value.copy())
+        }
+        sha256.hex2(key.join(""))
+    }
+}
+
+// An evaluation failure's message.
+#Error
+EvaluationError: struct {
+    message: String,
+}
+
+evaluation_error: fn(message: String) -> EvaluationError {
+    EvaluationError{message: message.copy()}
+}
 }

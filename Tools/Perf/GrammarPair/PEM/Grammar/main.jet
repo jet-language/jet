@@ -1,0 +1,387 @@
+// The grammar arm of the pem grammar pair (Tools/Perf/GrammarPair.jet): the
+// pair's corpus of PEM blocks read N times. For each block it finds the
+// BEGIN and END lines, reads the encapsulation header through the
+// EncapPrefix `Grammar` literal of Core/Crypto/Syntax/PEM.jet into a sink,
+// and maps the cipher name and IV as core.crypto.pem's `pem_read_buffer`
+// does. Hand/main.jet runs the hand-written header stepping that grammar
+// replaced, and both print the same digest.
+use {
+    core.grammar.[Grammar]
+    core.grammar.sink.[GrammarSink]
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// copy: Core/Crypto/Syntax/PEM.jet `EncapPrefix`.
+EncapPrefix: Grammar{
+        encap_prefix : sp=SP? eol=EOL enc=enc_block? rest=BODY_CHAR? ;
+        enc_block    : 'Proc-Type: 4,ENCRYPTED' eol1=EOL deks+=dek_line* ;
+        dek_line     : 'DEK-Info: ' alg=ALG ',' iv=RAW_IV? eol=EOL ;
+
+        ALG          : [A-Z0-9\-]+ ;
+        RAW_IV       : [^\r\n]+ ;
+        BODY_CHAR    : [^\r\n] ;
+        SP           : ' ' ;
+        EOL          : '\r'? '\n' ;
+}
+
+// copy: core.crypto.pem `PEMCipher`.
+PEMCipher: enum {
+    DESEDE3CBC,
+    DESCBC,
+    AES128CBC,
+    AES192CBC,
+    AES256CBC,
+}
+
+// copy: Core/Crypto/Syntax/PEM.jet `EncapHeaderStatus`.
+EncapHeaderStatus: enum {
+    Plain(body_offset: Int),
+    Encrypted(body_offset: Int, alg: String, iv_hex: String),
+    MissingHeaderEOL,
+    InvalidHeader,
+    UnknownAlg,
+}
+
+// copy: Core/Crypto/Syntax/PEM.jet `EncapSink`.
+EncapSink: struct {
+    saw_header_eol: Bool,
+    saw_proc_type: Bool,
+    in_dek: Bool,
+    alg_start: Int,
+    alg_end: Int,
+    iv_start: Int,
+    iv_end: Int,
+    dek_count: Int,
+    body_start: Int,
+
+    impl GrammarSink {
+        open: fn(^self, rule: Int) {
+            r: EncapPrefixRule.from_int(rule) !! EncapPrefixRule.EncapPrefix
+            if r == .EncBlock { self.saw_proc_type = true }
+            if r == .DekLine {
+                self.in_dek = true
+                self.dek_count += 1
+                self.alg_start = -1
+                self.alg_end = -1
+                self.iv_start = -1
+                self.iv_end = -1
+            }
+        }
+
+        close: fn(^self, rule: Int) {
+            r: EncapPrefixRule.from_int(rule) !! EncapPrefixRule.EncapPrefix
+            if r == .DekLine { self.in_dek = false }
+        }
+
+        token: fn(^self, kind: Int, start: Int, end: Int) {
+            t: EncapPrefixToken.from_int(kind) !! EncapPrefixToken.Eof
+            if t == .Eol && !self.saw_proc_type { self.saw_header_eol = true }
+            if t == .BodyChar && self.body_start < 0 { self.body_start = start }
+            if self.in_dek {
+                if {
+                    t == .Alg -> {
+                        self.alg_start = start
+                        self.alg_end = end
+                    }
+                    t == .RawIv -> {
+                        self.iv_start = start
+                        self.iv_end = end
+                    }
+                    else -> {}
+                }
+            }
+        }
+    }
+}
+
+// copy: Core/Crypto/Syntax/PEM.jet `slice_ascii`.
+slice_ascii: fn(bytes: [U8], start: Int, end: Int) -> String {
+    if start < 0 || end < start || end > bytes.len() { return "" }
+    String.from_bytes(bytes[start..<end]) !! panic("slice_ascii: built text is not UTF-8: {err:Debug}")
+}
+
+// copy: Core/Crypto/Syntax/PEM.jet `parse_encap_prefix`.
+parse_encap_prefix: fn(text: String) -> EncapHeaderStatus {
+    ^sink: EncapSink{
+        saw_header_eol: false,
+        saw_proc_type: false,
+        in_dek: false,
+        alg_start: -1,
+        alg_end: -1,
+        iv_start: -1,
+        iv_end: -1,
+        dek_count: 0,
+        body_start: -1,
+    }
+    if EncapPrefix.parse_into(text, ^sink) == {
+        .Ok(consumed) -> {
+            body_off: if sink.body_start >= 0 { sink.body_start } else { consumed }
+            if !sink.saw_proc_type { return EncapHeaderStatus.Plain{body_offset: body_off} }
+            if sink.dek_count == 0 { return EncapHeaderStatus.UnknownAlg }
+            raw: text.bytes()
+            alg: slice_ascii(raw, sink.alg_start, sink.alg_end)
+            iv_hex: slice_ascii(raw, sink.iv_start, sink.iv_end)
+            EncapHeaderStatus.Encrypted{body_offset: body_off, alg: alg, iv_hex: iv_hex}
+        }
+        .Err(_) -> {
+            if !sink.saw_header_eol { return EncapHeaderStatus.MissingHeaderEOL }
+            if sink.in_dek && sink.alg_start >= 0 && sink.iv_start < 0 { return EncapHeaderStatus.UnknownAlg }
+            EncapHeaderStatus.InvalidHeader
+        }
+    }
+}
+
+// What one block's encapsulation header read to: the cipher it names
+// (`plain` for none), where its Base64 body starts after the BEGIN line, and
+// the IV; or, in `refused`, the PEMError case that refused it.
+Encap: struct {
+    cipher: String,
+    offset: Int,
+    iv: [U8],
+    refused: String,
+}
+
+refuse: fn(why: String) -> Encap {
+    Encap{cipher: "", offset: 0, iv: [U8]{}, refused: why.copy()}
+}
+
+// Where one block's BEGIN line and END line start, and the BEGIN line's
+// length. The grammar path reads no text length past the bounds check.
+Span: struct {
+    header: Int,
+    header_len: Int,
+    footer: Int,
+}
+
+// copy: Hand/main.jet `starts_at`, `locate_from`, `text_len` and
+// `find_block`.
+starts_at: fn(data: [U8], at: Int, pat: [U8]) -> Bool {
+    if at + pat.len() > data.len() { return false }
+    loop i in 0..<pat.len() {
+        if data[at + i] != pat[i] { return false }
+    }
+    true
+}
+
+locate_from: fn(data: [U8], pat: [U8], start: Int) -> Int? {
+    if pat.len() > data.len() { return None }
+    loop at in start..(data.len() - pat.len()) {
+        if starts_at(data, at, pat) { return Val(at) }
+    }
+    None
+}
+
+text_len: fn(data: [U8]) -> Int {
+    loop i in 0..<data.len() {
+        if data[i] == (U8{0}) { return i }
+    }
+    data.len()
+}
+
+find_block: fn(data: [U8]) -> Span? {
+    begin: "-----BEGIN ".bytes()
+    dashes: "-----".bytes()
+    if !starts_at(data, 0, begin) { return None }
+    close: locate_from(data, dashes, begin.len()) ?? return None
+    ^header: [U8]{}
+    loop i in 0..<close { header.push(data[i]) }
+    loop b in dashes { header.push(b) }
+    ^footer: "-----END ".bytes()
+    loop i in begin.len()..<close { footer.push(data[i]) }
+    loop b in dashes { footer.push(b) }
+    start: locate_from(data, header, 0) ?? return None
+    s2: locate_from(data, footer, 0) ?? return None
+    n: text_len(data)
+    if start + header.len() > n || s2 + footer.len() > n || s2 <= start { return None }
+    Val(Span{header: start, header_len: header.len(), footer: s2})
+}
+
+// copy: core.crypto.pem `byte_at` and `get_iv`, with None for get_iv's
+// InvalidEncIV.
+byte_at: fn(data: [U8], n: Int, i: Int) -> U8 {
+    if i < n { return data[i] }
+    U8{0}
+}
+
+get_iv: fn(data: [U8], at: Int, count: Int) -> [U8]? {
+    ^iv: [U8]{}
+    loop _ in 0..<count { iv.push(U8{0}) }
+    loop i in 0..<(2 * count) {
+        c: byte_at(data, data.len(), at + i)
+        j: if {
+            c >= (U8{48}) && c <= (U8{57}) -> c - U8{48}
+            c >= (U8{65}) && c <= (U8{70}) -> c - U8{55}
+            c >= (U8{97}) && c <= (U8{102}) -> c - U8{87}
+            else -> {
+                return None
+            }
+        }
+        k: if i & 1 != 0 { j } else { j << 4 }
+        iv[i >> 1] = iv[i >> 1] | k
+    }
+    Val(iv)
+}
+
+// copy: core.crypto.pem `header_preview`.
+header_preview: fn(data: [U8], start: Int, stop: Int) -> String {
+    limit: if stop - start > 192 { start + 192 } else { stop }
+    ^buf: [U8]{}
+    loop i in start..<limit {
+        b: data[i]
+        buf.push(if b < (U8{128}) && b != (U8{0}) { b } else { U8{63} })
+    }
+    String.from_bytes(buf) !! panic("header_preview: built text is not UTF-8: {err:Debug}")
+}
+
+// copy: core.crypto.pem `parse_iv_hex`.
+parse_iv_hex: fn(iv_hex: String, count: Int) -> [U8]? {
+    raw: iv_hex.bytes()
+    if raw.len() != 2 * count { return None }
+    get_iv(raw, 0, count)
+}
+
+cipher_name: fn(alg: PEMCipher) -> String {
+    name: if alg == {
+        .DESEDE3CBC -> "DES-EDE3-CBC"
+        .DESCBC -> "DES-CBC"
+        .AES128CBC -> "AES-128-CBC"
+        .AES192CBC -> "AES-192-CBC"
+        .AES256CBC -> "AES-256-CBC"
+    }
+    name
+}
+
+// copy: core.crypto.pem `pem_read_buffer` from its header preview to its
+// empty-body check, returning the values the rest of it reads.
+read_encap: fn(data: [U8]) -> Encap {
+    span: find_block(data) ?? return refuse("NoHeaderFooterPresent")
+    s2: span.footer
+    after_hdr: span.header + span.header_len
+    preview: header_preview(data, after_hdr, s2)
+    ^s1: after_hdr
+    ^encrypted: false
+    ^alg: PEMCipher.DESCBC
+    ^iv: [U8]{}
+    if parse_encap_prefix(preview) == {
+        .Plain(body_offset) -> {
+            s1 = after_hdr + body_offset
+        }
+        .Encrypted(body_offset, alg_name, iv_hex) -> {
+            s1 = after_hdr + body_offset
+            encrypted = true
+            iv_len: if alg_name == {
+                "DES-EDE3-CBC" -> {
+                    alg = .DESEDE3CBC
+                    8
+                }
+                "DES-CBC" -> {
+                    alg = .DESCBC
+                    8
+                }
+                "AES-128-CBC" -> {
+                    alg = .AES128CBC
+                    16
+                }
+                "AES-192-CBC" -> {
+                    alg = .AES192CBC
+                    16
+                }
+                "AES-256-CBC" -> {
+                    alg = .AES256CBC
+                    16
+                }
+                else -> return refuse("UnknownEncAlg")
+            }
+            iv = parse_iv_hex(iv_hex, iv_len) ?? return refuse("InvalidEncIV")
+        }
+        .MissingHeaderEOL -> return refuse("NoHeaderFooterPresent")
+        .UnknownAlg -> return refuse("UnknownEncAlg")
+        .InvalidHeader -> return refuse("InvalidData")
+    }
+    if s1 >= s2 { return refuse("InvalidData") }
+    cipher: if encrypted { cipher_name(alg) } else { "plain" }
+    Encap{cipher: cipher, offset: s1 - after_hdr, iv: iv, refused: ""}
+}
+
+// copy: Hand/main.jet `corpus_blocks`, `read_all`, `read_sum`, `mix`,
+// `hex_digit`, `hex_text`, `digest` and `run`.
+corpus_blocks: fn(text: String) -> [String] {
+    ^blocks: [String]{}
+    loop block in text.split("%%\n") {
+        if block != "" { blocks.push(block) }
+    }
+    blocks
+}
+
+read_all: fn(blocks: [String]) -> [Encap] {
+    ^out: [Encap]{}
+    loop block in blocks { out.push(read_encap(block.bytes())) }
+    out
+}
+
+read_sum: fn(rows: [Encap]) -> Int {
+    ^sum: 0
+    loop row in rows {
+        sum += row.offset
+        loop b in row.iv { sum += Int{b} }
+    }
+    sum
+}
+
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+hex_digit: fn(n: Int) -> U8 {
+    if n < 10 { return U8{48 + n} }
+    U8{87 + n}
+}
+
+hex_text: fn(bytes: [U8]) -> String {
+    ^out: [U8]{}
+    loop b in bytes {
+        value: Int{b}
+        out.push(hex_digit(value >> 4))
+        out.push(hex_digit(value & 15))
+    }
+    String.from_bytes(out) !! panic("hex_text: built text is not UTF-8: {err:Debug}")
+}
+
+digest: fn(rows: [Encap]) -> String {
+    ^plain: 0
+    ^encrypted: 0
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        if row.refused != "" {
+            refused += 1
+            hash = mix(hash, "refused {row.refused}")
+            skip
+        }
+        if row.cipher == "plain" { plain += 1 } else { encrypted += 1 }
+        hash = mix(mix(mix(hash, row.cipher), "{row.offset}"), hex_text(row.iv))
+    }
+    "blocks {rows.len()} plain {plain} encrypted {encrypted} refused {refused} hash {hash}"
+}
+
+// The digest is taken once, so the timed work is the reading.
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    blocks: corpus_blocks(text)
+    first: read_all(blocks)
+    per_pass: read_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += read_sum(read_all(blocks))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

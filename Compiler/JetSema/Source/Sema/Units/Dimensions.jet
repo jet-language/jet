@@ -1,59 +1,63 @@
-use jet_foundation.[ASTTables, BinOp, Diagnostic, Dimension, Name, NameTable, Span, UnitDimensionDecl, UnitFamilyDef, dimension_base, dimension_divide, dimension_multiply, name_column, name_column_get, name_column_set, name_column_table, name_count, name_find, name_index, name_intern, name_pair_find_slot, name_pair_slot, name_table_sized, name_text, ExprNode, ast_expr_binary, ast_expr_field, ast_expr_ident, ast_expr_kind, ast_name_text]
+use foundation: jet_foundation.common
+use {
+    names_mod: jet_foundation.names
+    types: jet_foundation.types
+}
 
 // `DimensionLookup` and resolve_dimension_expression.
-SemaUnitDimensionLookup: enum {
-    Found(value: Dimension),
+UnitDimensionLookup: enum {
+    Found(value: foundation.Dimension),
     Missing,
     Ambiguous(name: String),
 }
 
-SemaUnitDimensionDeclaration: struct {
+UnitDimensionDeclaration: struct {
     module_index: Int,
     item: Int,
     family: String,
-    span: Span,
-    claim: UnitDimensionDecl,
-    preset: Dimension?,
+    span: foundation.Span,
+    claim: foundation.UnitDimensionDecl,
+    preset: foundation.Dimension?,
 }
 
 // Dimension family name -> declaration index, at the name's id in `names`.
-SemaUnitDimensionRows: struct {
-    names: NameTable{name_column_table()},
-    rows: [Int]{name_column()},
+UnitDimensionRows: struct {
+    names: names_mod.NameTable{names_mod.name_column_table()},
+    rows: [Int]{names_mod.name_column()},
 }
 
 // Imported dimension family name -> every declaration index it can name.
-SemaUnitDimensionCandidates: struct {
-    names: NameTable{name_table_sized(2)},
+UnitDimensionCandidates: struct {
+    names: names_mod.NameTable{names_mod.name_table_sized(2)},
     rows: [[Int]]{[[Int]]{[Int]{}}},
 }
 
-SemaUnitDimensionVisibility: struct {
-    local: SemaUnitDimensionRows,
-    imported: SemaUnitDimensionCandidates,
+UnitDimensionVisibility: struct {
+    local: UnitDimensionRows,
+    imported: UnitDimensionCandidates,
     // The (alias, name) pair slot over `qualified_names` (name_pair_slot)
     // -> the declaration index the alias's module exports as `name`.
-    qualified_names: NameTable{name_table_sized(2)},
+    qualified_names: names_mod.NameTable{names_mod.name_table_sized(2)},
     qualified: [Int:Int]{[Int:Int]{}},
     // The import aliases of the module.
-    aliases: NameTable{name_table_sized(2)},
+    aliases: names_mod.NameTable{names_mod.name_table_sized(2)},
 }
 
 // The declaration index the module under `alias` exports as `name`.
-sema_units_dimension_qualified: fn(visible: SemaUnitDimensionVisibility, alias: String, name: String) -> Int? {
-    slot: name_pair_find_slot(visible.qualified_names, alias, name) ?? return None
+units_dimension_qualified: fn(visible: UnitDimensionVisibility, alias: String, name: String) -> Int? {
+    slot: names_mod.name_pair_find_slot(visible.qualified_names, alias, name) ?? return None
     visible.qualified.get(slot)
 }
 
-sema_units_dimension_target: fn(visible: SemaUnitDimensionVisibility, qualifier: String?, name: String) -> {target: Int?, ambiguous: Bool} {
+units_dimension_target: fn(visible: UnitDimensionVisibility, qualifier: String?, name: String) -> {target: Int?, ambiguous: Bool} {
     if qualifier == .Val(alias) {
-        return {ambiguous: false, target: sema_units_dimension_qualified(visible, alias, name)}
+        return {ambiguous: false, target: units_dimension_qualified(visible, alias, name)}
     }
-    if name_column_get(visible.local.names, visible.local.rows, name) == .Val(index) {
+    if names_mod.name_column_get(visible.local.names, visible.local.rows, name) == .Val(index) {
         return {ambiguous: false, target: Val(index)}
     }
-    id: name_find(visible.imported.names, name) ?? return {ambiguous: false, target: Int?{None}}
-    row: name_index(id)
+    id: names_mod.name_find(visible.imported.names, name) ?? return {ambiguous: false, target: Int?{None}}
+    row: names_mod.name_index(id)
     if visible.imported.rows[row].len() > 1 { return {ambiguous: true, target: None} }
     if visible.imported.rows[row].len() == 1 {
         return {ambiguous: false, target: Val(visible.imported.rows[row][0])}
@@ -61,81 +65,60 @@ sema_units_dimension_target: fn(visible: SemaUnitDimensionVisibility, qualifier:
     {ambiguous: false, target: Int?{None}}
 }
 
-sema_units_dimension_lookup: fn(visible: SemaUnitDimensionVisibility, known: [Int:Dimension], qualifier: String?, name: String, ambiguity_only: Bool) -> SemaUnitDimensionLookup {
-    target: sema_units_dimension_target(visible, qualifier, name)
-    if target.ambiguous { return SemaUnitDimensionLookup.Ambiguous{name: name.copy()} }
-    if ambiguity_only { return SemaUnitDimensionLookup.Missing }
-    index: target.target ?? return SemaUnitDimensionLookup.Missing
-    if known.get(index) == .Val(value) { return SemaUnitDimensionLookup.Found{value: value} }
-    SemaUnitDimensionLookup.Missing
+units_dimension_lookup: fn(visible: UnitDimensionVisibility, known: [Int:foundation.Dimension], qualifier: String?, name: String, ambiguity_only: Bool) -> UnitDimensionLookup {
+    target: units_dimension_target(visible, qualifier, name)
+    if target.ambiguous { return UnitDimensionLookup.Ambiguous{name: name.copy()} }
+    if ambiguity_only { return UnitDimensionLookup.Missing }
+    index: target.target ?? return UnitDimensionLookup.Missing
+    if known.get(index) == .Val(value) { return UnitDimensionLookup.Found{value: value} }
+    UnitDimensionLookup.Missing
 }
 
-sema_units_dimension_expression: fn(ast_names: NameTable, tables: ASTTables, expression: ExprNode, visible: SemaUnitDimensionVisibility, known: [Int:Dimension], ambiguity_only: Bool) -> SemaUnitDimensionLookup {
-    if ast_expr_kind(tables, expression) == {
+units_dimension_expression: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expression: foundation.ExprNode, visible: UnitDimensionVisibility, known: [Int:foundation.Dimension], ambiguity_only: Bool) -> UnitDimensionLookup {
+    if foundation.ast_expr_kind(tables, expression) == {
         .Ident -> {
-            ident_view: ast_expr_ident(tables, expression)
+            ident_view: foundation.ast_expr_ident(tables, expression)
             name: ident_view.name
-            sema_units_dimension_lookup(visible, known, None, ast_name_text(ast_names, name), ambiguity_only)
+            units_dimension_lookup(visible, known, None, names_mod.ast_name_text(ast_names, name), ambiguity_only)
         }
         .Field -> {
-            field_view: ast_expr_field(tables, expression)
+            field_view: foundation.ast_expr_field(tables, expression)
             base: field_view.base
             name: field_view.member
-            if ast_expr_kind(tables, base) == {
+            if foundation.ast_expr_kind(tables, base) == {
                 .Ident -> {
-                    ident_view_2: ast_expr_ident(tables, base)
+                    ident_view_2: foundation.ast_expr_ident(tables, base)
                     alias: ident_view_2.name
-                    sema_units_dimension_lookup(visible, known, Val(ast_name_text(ast_names, alias)), ast_name_text(ast_names, name), ambiguity_only)
+                    units_dimension_lookup(visible, known, Val(names_mod.ast_name_text(ast_names, alias)), names_mod.ast_name_text(ast_names, name), ambiguity_only)
                 }
-                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> SemaUnitDimensionLookup.Missing
+                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> UnitDimensionLookup.Missing
             }
         }
         .Binary -> {
-            binary_view: ast_expr_binary(tables, expression)
+            binary_view: foundation.ast_expr_binary(tables, expression)
             op: binary_view.op
             left: binary_view.left
             right: binary_view.right
-            if op != BinOp.Mul && op != BinOp.Div { return SemaUnitDimensionLookup.Missing }
-            left_value: sema_units_dimension_expression(ast_names, tables, left, visible, known, ambiguity_only)
-            right_value: sema_units_dimension_expression(ast_names, tables, right, visible, known, ambiguity_only)
+            if op != foundation.BinOp.Mul && op != foundation.BinOp.Div { return UnitDimensionLookup.Missing }
+            left_value: units_dimension_expression(ast_names, tables, left, visible, known, ambiguity_only)
+            right_value: units_dimension_expression(ast_names, tables, right, visible, known, ambiguity_only)
             if left_value == .Ambiguous(name) {
-                return SemaUnitDimensionLookup.Ambiguous{name: name}
+                return UnitDimensionLookup.Ambiguous{name: name}
             }
             if right_value == .Ambiguous(name) {
-                return SemaUnitDimensionLookup.Ambiguous{name: name}
+                return UnitDimensionLookup.Ambiguous{name: name}
             }
             if left_value == .Found(l) {
                 if right_value == .Found(r) {
-                    value: if op == BinOp.Mul { dimension_multiply(l, r) } else { dimension_divide(l, r) }
+                    value: if op == foundation.BinOp.Mul { types.dimension_multiply(l, r) } else { types.dimension_divide(l, r) }
                     if value == .Val(dimension) {
-                        return SemaUnitDimensionLookup.Found{value: dimension}
+                        return UnitDimensionLookup.Found{value: dimension}
                     }
                 }
             }
-            SemaUnitDimensionLookup.Missing
+            UnitDimensionLookup.Missing
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> SemaUnitDimensionLookup.Missing
-    }
-}
-
-// The dependencies include identifiers on either side of any binary operator;
-// the resolver itself admits only multiplication/division.
-sema_units_dimension_dependencies: fn(ast_names: NameTable, tables: ASTTables, expression: ExprNode, names: ^[String]) {
-    if ast_expr_kind(tables, expression) == {
-        .Ident -> {
-            ident_view: ast_expr_ident(tables, expression)
-            name: ident_view.name
-            // copy: `names.push` stores its own `name`; `name` is a field of a borrowed node's view.
-            names.push(ast_name_text(ast_names, name.copy()))
-        }
-        .Binary -> {
-            binary_view: ast_expr_binary(tables, expression)
-            left: binary_view.left
-            right: binary_view.right
-            sema_units_dimension_dependencies(ast_names, tables, left, ^names)
-            sema_units_dimension_dependencies(ast_names, tables, right, ^names)
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> UnitDimensionLookup.Missing
     }
 }
 
@@ -143,41 +126,41 @@ sema_units_dimension_dependencies: fn(ast_names: NameTable, tables: ASTTables, e
 // reverse dependencies. Repeated references to one declaration count only
 // once. Aliases visit field bases even when the outer expression is not a
 // valid dimension expression. Unqualified names never visit a field.
-sema_units_dimension_aliases: fn(ast_names: NameTable, tables: ASTTables, expression: ExprNode, aliases: ^NameTable) {
-    if ast_expr_kind(tables, expression) == {
+units_dimension_aliases: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expression: foundation.ExprNode, aliases: ^names_mod.NameTable) {
+    if foundation.ast_expr_kind(tables, expression) == {
         .Field -> {
-            field_view: ast_expr_field(tables, expression)
+            field_view: foundation.ast_expr_field(tables, expression)
             base: field_view.base
-            if ast_expr_kind(tables, base) == .Ident { ^_: name_intern(^aliases, ast_name_text(ast_names, ast_expr_ident(tables, base).name)) }
-            sema_units_dimension_aliases(ast_names, tables, base, ^aliases)
+            if foundation.ast_expr_kind(tables, base) == .Ident { ^_: names_mod.name_intern(^aliases, names_mod.ast_name_text(ast_names, foundation.ast_expr_ident(tables, base).name)) }
+            units_dimension_aliases(ast_names, tables, base, ^aliases)
         }
         .Binary -> {
-            binary_view: ast_expr_binary(tables, expression)
+            binary_view: foundation.ast_expr_binary(tables, expression)
             left: binary_view.left
             right: binary_view.right
-            sema_units_dimension_aliases(ast_names, tables, left, ^aliases)
-            sema_units_dimension_aliases(ast_names, tables, right, ^aliases)
+            units_dimension_aliases(ast_names, tables, left, ^aliases)
+            units_dimension_aliases(ast_names, tables, right, ^aliases)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
 }
 
-sema_units_dimension_reads: fn(ast_names: NameTable, tables: ASTTables, expression: ExprNode, visible: SemaUnitDimensionVisibility, dependencies: ^[Int:Bool], aliases: ^NameTable) {
-    if ast_expr_kind(tables, expression) == {
+units_dimension_reads: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expression: foundation.ExprNode, visible: UnitDimensionVisibility, dependencies: ^[Int:Bool], aliases: ^names_mod.NameTable) {
+    if foundation.ast_expr_kind(tables, expression) == {
         .Ident -> {
-            ident_view: ast_expr_ident(tables, expression)
+            ident_view: foundation.ast_expr_ident(tables, expression)
             name: ident_view.name
-            target: sema_units_dimension_target(visible, None, ast_name_text(ast_names, name))
+            target: units_dimension_target(visible, None, names_mod.ast_name_text(ast_names, name))
             if target.target == .Val(index) { dependencies[index] = true }
-            if name_column_get(visible.local.names, visible.local.rows, ast_name_text(ast_names, name)) == None {
-                if name_find(visible.imported.names, ast_name_text(ast_names, name)) == .Val(candidates) {
-                    loop alias_id in 1..<name_count(visible.aliases) {
-                        alias: name_text(visible.aliases, Name{id: U32{alias_id}})
-                        loop candidate in visible.imported.rows[name_index(candidates)] {
+            if names_mod.name_column_get(visible.local.names, visible.local.rows, names_mod.ast_name_text(ast_names, name)) == None {
+                if names_mod.name_find(visible.imported.names, names_mod.ast_name_text(ast_names, name)) == .Val(candidates) {
+                    loop alias_id in 1..<names_mod.name_count(visible.aliases) {
+                        alias: names_mod.name_text(visible.aliases, names_mod.Name{id: U32{alias_id}})
+                        loop candidate in visible.imported.rows[names_mod.name_index(candidates)] {
                             // Declaration indices belong to their import module;
                             // qualified entries encode the exact family visibility.
-                            if sema_units_dimension_qualified(visible, alias, ast_name_text(ast_names, name)) == (Val(candidate)) {
-                                ^_: name_intern(^aliases, alias)
+                            if units_dimension_qualified(visible, alias, names_mod.ast_name_text(ast_names, name)) == (Val(candidate)) {
+                                ^_: names_mod.name_intern(^aliases, alias)
                             }
                         }
                     }
@@ -185,25 +168,25 @@ sema_units_dimension_reads: fn(ast_names: NameTable, tables: ASTTables, expressi
             }
         }
         .Field -> {
-            field_view: ast_expr_field(tables, expression)
+            field_view: foundation.ast_expr_field(tables, expression)
             base: field_view.base
             name: field_view.member
-            if ast_expr_kind(tables, base) == .Ident {
-                ident_view_2: ast_expr_ident(tables, base)
+            if foundation.ast_expr_kind(tables, base) == .Ident {
+                ident_view_2: foundation.ast_expr_ident(tables, base)
                 alias: ident_view_2.name
-                ^_: name_intern(^aliases, ast_name_text(ast_names, alias))
-                if sema_units_dimension_qualified(visible, ast_name_text(ast_names, alias), ast_name_text(ast_names, name)) == .Val(index) {
+                ^_: names_mod.name_intern(^aliases, names_mod.ast_name_text(ast_names, alias))
+                if units_dimension_qualified(visible, names_mod.ast_name_text(ast_names, alias), names_mod.ast_name_text(ast_names, name)) == .Val(index) {
                     dependencies[index] = true
                 }
             }
             // A field base is not an unqualified dimension read.
         }
         .Binary -> {
-            binary_view: ast_expr_binary(tables, expression)
+            binary_view: foundation.ast_expr_binary(tables, expression)
             left: binary_view.left
             right: binary_view.right
-            sema_units_dimension_reads(ast_names, tables, left, visible, ^dependencies, ^aliases)
-            sema_units_dimension_reads(ast_names, tables, right, visible, ^dependencies, ^aliases)
+            units_dimension_reads(ast_names, tables, left, visible, ^dependencies, ^aliases)
+            units_dimension_reads(ast_names, tables, right, visible, ^dependencies, ^aliases)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
@@ -212,27 +195,73 @@ sema_units_dimension_reads: fn(ast_names: NameTable, tables: ASTTables, expressi
 // The owning package identity, and that package's identity joined with the
 // package-root-relative module path. Never derive package identity from cwd,
 // display labels or root text.
-sema_units_owner: fn(input: SemaRegistrationModuleInput) -> {package: String, module_identity: String} {
+units_owner: fn(input: shared3.RegistrationModuleInput) -> {package: String, module_identity: String} {
     {module_identity: "{input.package_identity}.{input.module_path}", package: input.package_identity.copy()}
 }
 
-sema_units_resolve_standard: fn(ast_names: NameTable, tables: ASTTables, prelude: ^[UnitFamilyDef]) {
-    ^local: SemaUnitDimensionRows{}
-    ^known: [Int:Dimension]{}
+// Every unit family of `inputs` that claims a dimension, with each module's
+// local and exported family rows; each input is read in place.
+units_dimension_declarations: fn(ast_names: names_mod.NameTable, inputs: [shared3.RegistrationModuleInput], declarations: ^[UnitDimensionDeclaration], module_rows: ^[U32:Int], visibility: ^[UnitDimensionVisibility], exports: ^[UnitDimensionRows]) {
+    loop (module_index, input) in inputs {
+        module_rows[input.module_identity.id] = module_index
+        ^local: UnitDimensionRows{}
+        ^public: UnitDimensionRows{}
+        loop (item, value) in input.program.items {
+            if value == .UnitFamily(family) {
+                if family.dimension == .Val(claim) {
+                    index: declarations.len()
+                    names_mod.name_column_set(^local.names, ^local.rows, names_mod.ast_name_text(ast_names, family.family), index)
+                    if family.is_pub {
+                        names_mod.name_column_set(^public.names, ^public.rows, names_mod.ast_name_text(ast_names, family.family), index)
+                    }
+                    declarations.push(UnitDimensionDeclaration{module_index: module_index, item: item, family: names_mod.ast_name_text(ast_names, family.family), span: family.family_span, claim: claim.copy(), preset: family.resolved_dimension.copy()})
+                }
+            }
+        }
+        visibility.push(UnitDimensionVisibility{local: local.move(), imported: UnitDimensionCandidates{}})
+        exports.push(^^public)
+    }
+}
+
+shared3: module {
+// The dependencies include identifiers on either side of any binary operator;
+// the resolver itself admits only multiplication/division.
+units_dimension_dependencies: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expression: foundation.ExprNode, names: ^[String]) {
+    if foundation.ast_expr_kind(tables, expression) == {
+        .Ident -> {
+            ident_view: foundation.ast_expr_ident(tables, expression)
+            name: ident_view.name
+            // copy: `names.push` stores its own `name`; `name` is a field of a borrowed node's view.
+            names.push(names_mod.ast_name_text(ast_names, name.copy()))
+        }
+        .Binary -> {
+            binary_view: foundation.ast_expr_binary(tables, expression)
+            left: binary_view.left
+            right: binary_view.right
+            units_dimension_dependencies(ast_names, tables, left, ^names)
+            units_dimension_dependencies(ast_names, tables, right, ^names)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
+    }
+}
+
+units_resolve_standard: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, prelude: ^[foundation.UnitFamilyDef]) {
+    ^local: UnitDimensionRows{}
+    ^known: [Int:foundation.Dimension]{}
     loop (index, family) in prelude {
-        name_column_set(^local.names, ^local.rows, ast_name_text(ast_names, family.family), index)
+        names_mod.name_column_set(^local.names, ^local.rows, names_mod.ast_name_text(ast_names, family.family), index)
         if family.dimension == .Val(claim) {
-            if claim == .Base(_) { known[index] = dimension_base("core.units.{ast_name_text(ast_names, family.family)}") }
+            if claim == .Base(_) { known[index] = foundation.dimension_base("core.units.{names_mod.ast_name_text(ast_names, family.family)}") }
         }
     }
-    visible: SemaUnitDimensionVisibility{local: local, imported: SemaUnitDimensionCandidates{}}
+    visible: UnitDimensionVisibility{local: local, imported: UnitDimensionCandidates{}}
     loop {
         ^progress: false
         loop index in 0..<prelude.len() {
             if known.get(index) != None { skip }
             if prelude[index].dimension == .Val(claim) {
                 if claim == .Derived(expression) {
-                    if sema_units_dimension_expression(ast_names, tables, expression, visible, known, false) == .Found(value) {
+                    if units_dimension_expression(ast_names, tables, expression, visible, known, false) == .Found(value) {
                         known[index] = value
                         progress = true
                     }
@@ -251,12 +280,12 @@ sema_units_resolve_standard: fn(ast_names: NameTable, tables: ASTTables, prelude
 // import edges (the name-ledger import target), not guessed source paths.
 // Reverse edges wake only affected claims; forward references and cycles do
 // not incur a declarations × pending-claims scan each iteration.
-sema_units_resolve: fn(ast_names: NameTable, inputs: ^[SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], diagnostics: ^[Diagnostic]) {
-    ^declarations: [SemaUnitDimensionDeclaration]{}
+units_resolve: fn(ast_names: names_mod.NameTable, inputs: ^[RegistrationModuleInput], edges: [RegistrationImportEdge], diagnostics: ^[foundation.Diagnostic]) {
+    ^declarations: [UnitDimensionDeclaration]{}
     ^module_rows: [U32:Int]{}
-    ^visibility: [SemaUnitDimensionVisibility]{}
-    ^exports: [SemaUnitDimensionRows]{}
-    sema_units_dimension_declarations(ast_names, inputs, ^declarations, ^module_rows, ^visibility, ^exports)
+    ^visibility: [UnitDimensionVisibility]{}
+    ^exports: [UnitDimensionRows]{}
+    units_dimension_declarations(ast_names, inputs, ^declarations, ^module_rows, ^visibility, ^exports)
     if declarations.len() == 0 {
         return
     }
@@ -264,12 +293,12 @@ sema_units_resolve: fn(ast_names: NameTable, inputs: ^[SemaRegistrationModuleInp
         source: module_rows.get(edge.source_module_identity.id) ?? skip
         target: module_rows.get(edge.target_module_identity.id) ?? skip
         alias: edge.declaration.alias
-        ^_: name_intern(^visibility[source].aliases, ast_name_text(ast_names, alias))
-        loop id in 1..<name_count(exports[target].names) {
-            name: name_text(exports[target].names, Name{id: U32{id}})
+        ^_: names_mod.name_intern(^visibility[source].aliases, names_mod.ast_name_text(ast_names, alias))
+        loop id in 1..<names_mod.name_count(exports[target].names) {
+            name: names_mod.name_text(exports[target].names, names_mod.Name{id: U32{id}})
             index: exports[target].rows[id]
-            visibility[source].qualified[name_pair_slot(^visibility[source].qualified_names, ast_name_text(ast_names, alias), name)] = index
-            row: name_index(name_intern(^visibility[source].imported.names, name))
+            visibility[source].qualified[names_mod.name_pair_slot(^visibility[source].qualified_names, names_mod.ast_name_text(ast_names, alias), name)] = index
+            row: names_mod.name_index(names_mod.name_intern(^visibility[source].imported.names, name))
             if row == visibility[source].imported.rows.len() {
                 visibility[source].imported.rows.push([Int]{})
             }
@@ -280,7 +309,7 @@ sema_units_resolve: fn(ast_names: NameTable, inputs: ^[SemaRegistrationModuleInp
             if !seen { visibility[source].imported.rows[row].push(index) }
         }
     }
-    ^known: [Int:Dimension]{}
+    ^known: [Int:foundation.Dimension]{}
     ^dependents: [[Int]]{}
     ^waits: [Int]{}
     ^queue: [Int]{}
@@ -290,18 +319,18 @@ sema_units_resolve: fn(ast_names: NameTable, inputs: ^[SemaRegistrationModuleInp
     }
     loop (index, declaration) in declarations {
         if declaration.preset == .Val(value) { known[index] = value } else if declaration.claim == .Base(_) {
-            known[index] = dimension_base("{sema_units_owner(inputs[declaration.module_index]).module_identity}.{declaration.family}")
+            known[index] = foundation.dimension_base("{units_owner(inputs[declaration.module_index]).module_identity}.{declaration.family}")
         }
     }
     loop (index, declaration) in declarations {
         if declaration.claim == .Derived(expression) {
             ^dependencies: [Int:Bool]{}
-            ^aliases: name_table_sized(2)
-            sema_units_dimension_reads(ast_names, inputs[declaration.module_index].program.tables, expression, visibility[declaration.module_index], ^dependencies, ^aliases)
-            sema_units_dimension_aliases(ast_names, inputs[declaration.module_index].program.tables, expression, ^aliases)
-            loop alias_id in 1..<name_count(aliases) {
-                alias: name_text(aliases, Name{id: U32{alias_id}})
-                if name_find(visibility[declaration.module_index].aliases, alias) != None {
+            ^aliases: names_mod.name_table_sized(2)
+            units_dimension_reads(ast_names, inputs[declaration.module_index].program.tables, expression, visibility[declaration.module_index], ^dependencies, ^aliases)
+            units_dimension_aliases(ast_names, inputs[declaration.module_index].program.tables, expression, ^aliases)
+            loop alias_id in 1..<names_mod.name_count(aliases) {
+                alias: names_mod.name_text(aliases, names_mod.Name{id: U32{alias_id}})
+                if names_mod.name_find(visibility[declaration.module_index].aliases, alias) != None {
                     // The same source ledger used by L0103 and NameFacts.
                     ^used: false
                     loop name in inputs[declaration.module_index].program.used_import_names {
@@ -327,7 +356,7 @@ sema_units_resolve: fn(ast_names: NameTable, inputs: ^[SemaRegistrationModuleInp
         at += 1
         declaration: declarations[index]
         if declaration.claim == .Derived(expression) {
-            if sema_units_dimension_expression(ast_names, inputs[declaration.module_index].program.tables, expression, visibility[declaration.module_index], known, false) == .Found(value) {
+            if units_dimension_expression(ast_names, inputs[declaration.module_index].program.tables, expression, visibility[declaration.module_index], known, false) == .Found(value) {
                 known[index] = value
                 loop dependent in dependents[index] {
                     waits[dependent] = waits[dependent] - 1
@@ -339,17 +368,17 @@ sema_units_resolve: fn(ast_names: NameTable, inputs: ^[SemaRegistrationModuleInp
     loop (index, declaration) in declarations {
         resolved: known.get(index)
         if resolved == None {
-            ^diagnostic: sema_error("E0905", declaration.span, "dimension `{declaration.family}` cannot be resolved", "derived dimensions can use visible declared dimensions and cannot form a cycle", "import or declare every base dimension and remove any dimension cycle")
+            ^diagnostic: error2("E0905", declaration.span, "dimension `{declaration.family}` cannot be resolved", "derived dimensions can use visible declared dimensions and cannot form a cycle", "import or declare every base dimension and remove any dimension cycle")
             if declaration.claim == .Derived(expression) {
-                if sema_units_dimension_expression(ast_names, inputs[declaration.module_index].program.tables, expression, visibility[declaration.module_index], known, true) == .Ambiguous(name) {
-                    diagnostic = sema_error("E0905", declaration.span, "dimension name `{name}` is ambiguous", "more than one imported module exports that dimension", "qualify it with the intended module alias, such as `dep.{name}`")
+                if units_dimension_expression(ast_names, inputs[declaration.module_index].program.tables, expression, visibility[declaration.module_index], known, true) == .Ambiguous(name) {
+                    diagnostic = error2("E0905", declaration.span, "dimension name `{name}` is ambiguous", "more than one imported module exports that dimension", "qualify it with the intended module alias, such as `dep.{name}`")
                 }
             }
             start: diagnostics.len()
             diagnostics.push(diagnostic)
-            sema_attach_diagnostic_source_locations(^diagnostics, start, inputs[declaration.module_index].source_segments)
+            attach_diagnostic_source_locations(^diagnostics, start, inputs[declaration.module_index].source_segments)
         }
-        owner: sema_units_owner(inputs[declaration.module_index]).package
+        owner: units_owner(inputs[declaration.module_index]).package
         if inputs[declaration.module_index].program.items[declaration.item].in_place() == .UnitFamily(definition) {
             definition.resolved_dimension = resolved
             if definition.resolved_owner == None { definition.resolved_owner = Val(owner) }
@@ -358,7 +387,7 @@ sema_units_resolve: fn(ast_names: NameTable, inputs: ^[SemaRegistrationModuleInp
     // Open families still carry owner/scale/offset/kind provenance, even
     // without a dimension claim; conversion requires an explicit base.
     loop module_index in 0..<inputs.len() {
-        owner: sema_units_owner(inputs[module_index]).package
+        owner: units_owner(inputs[module_index]).package
         loop item in 0..<inputs[module_index].program.items.len() {
             if inputs[module_index].program.items[item].in_place() == .UnitFamily(definition) {
                 if definition.resolved_owner == None { definition.resolved_owner = Val(owner) }
@@ -366,27 +395,4 @@ sema_units_resolve: fn(ast_names: NameTable, inputs: ^[SemaRegistrationModuleInp
         }
     }
 }
-
-// Every unit family of `inputs` that claims a dimension, with each module's
-// local and exported family rows; each input is read in place.
-sema_units_dimension_declarations: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], declarations: ^[SemaUnitDimensionDeclaration], module_rows: ^[U32:Int], visibility: ^[SemaUnitDimensionVisibility], exports: ^[SemaUnitDimensionRows]) {
-    loop (module_index, input) in inputs {
-        module_rows[input.module_identity.id] = module_index
-        ^local: SemaUnitDimensionRows{}
-        ^public: SemaUnitDimensionRows{}
-        loop (item, value) in input.program.items {
-            if value == .UnitFamily(family) {
-                if family.dimension == .Val(claim) {
-                    index: declarations.len()
-                    name_column_set(^local.names, ^local.rows, ast_name_text(ast_names, family.family), index)
-                    if family.is_pub {
-                        name_column_set(^public.names, ^public.rows, ast_name_text(ast_names, family.family), index)
-                    }
-                    declarations.push(SemaUnitDimensionDeclaration{module_index: module_index, item: item, family: ast_name_text(ast_names, family.family), span: family.family_span, claim: claim.copy(), preset: family.resolved_dimension.copy()})
-                }
-            }
-        }
-        visibility.push(SemaUnitDimensionVisibility{local: local.move(), imported: SemaUnitDimensionCandidates{}})
-        exports.push(^^public)
-    }
 }

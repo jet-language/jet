@@ -1,72 +1,63 @@
 // Consumer contracts over real canonical GateLedger rows.
 use {
-    jet_foundation.[
-        GateLedger,
-        GateKind,
-        GateOperation,
-        Span,
-        gate_ledger_push,
-        gate_ledger_sort,
-        ast_program,
-    ]
-    jet_driver.[JetDriverSourceQueryModule]
-    jet_cli.[
-        jet_cli_gate_append_invocation,
-        jet_cli_gate_external,
-        jet_cli_gate_trust_entries,
-        jet_cli_gates_entry,
-        jet_cli_gates_report,
-    ]
-    jetpack_trust.[TrustGrant, TrustRecord]
+    gate_ledger: jet_foundation.gate_ledger
+    shared4: jet_driver.shared4
+    shared5: jet_cli.shared5
+    trust_store: jetpack_trust.trust_store
+}
+use {
+    foundation: jet_foundation.common
+    inspect_gates: jet_cli.inspect_gates
+    items: jet_foundation.items
 }
 
 #Test("inspect_gates") {
-    if jet_cli_gates_entry(["--kind", "unsafe", "--scope", "source", "--gate", "unsafe", "run.jet"]) != (Val("run.jet")) {
+    if inspect_gates.gates_entry(["--kind", "unsafe", "--scope", "source", "--gate", "unsafe", "run.jet"]) != (Val("run.jet")) {
         panic("raw gate entry grammar")
     }
-    if jet_cli_gates_entry(["--kind", "unsafe"]) != None { panic("option value became an entry") }
-    ^ledger: GateLedger{}
-    jet_cli_gate_append_invocation(^ledger, ["--allow", "IO", "--allow", "Net", "--force", "--offline", "--target", "x86_64", "--profile", "dev"])
+    if inspect_gates.gates_entry(["--kind", "unsafe"]) != None { panic("option value became an entry") }
+    ^ledger: gate_ledger.GateLedger{}
+    shared5.gate_append_invocation(^ledger, ["--allow", "IO", "--allow", "Net", "--force", "--offline", "--target", "x86_64", "--profile", "dev"])
     // Distinct --allow grants each have two rows; the repeated same fact
     // deduplicates in the canonical ledger, never in a CLI substitute.
     if ledger.rows.len() != 8 { panic("invocation authority writer rows") }
-    gate_ledger_sort(^ledger)
-    human: jet_cli_gates_report(ledger, [], None, Val("security"), false)
+    gate_ledger.ledger_sort(^ledger)
+    human: inspect_gates.gates_report(ledger, [], None, Val("security"), false)
     if !human.starts_with("Gates: 8\n") || !human.contains("--allow IO  invocation authority grant status=recorded") {
         panic("invocation human projection")
     }
-    session: jet_cli_gates_report(ledger, [], None, Val("session"), true)
+    session: inspect_gates.gates_report(ledger, [], None, Val("session"), true)
     if !session.contains("\"counts\":{{\"session_flag\":1}}") || session.contains("\"kind\":\"build_flag\"") {
         panic("domain/scope selection")
     }
-    empty: jet_cli_gates_report(ledger, [], Val(GateKind.Unsafe), None, true)
+    empty: inspect_gates.gates_report(ledger, [], Val(gate_ledger.GateKind.Unsafe), None, true)
     if !empty.contains("\"entries\":[],\"counts\":{{}}") { panic("empty JSON ledger") }
-    if jet_cli_gates_report(GateLedger{}, [], None, None, false) != "Gates: 0\n" {
+    if inspect_gates.gates_report(gate_ledger.GateLedger{}, [], None, None, false) != "Gates: 0\n" {
         panic("empty human ledger")
     }
 
-    ^large: GateLedger{}
+    ^large: gate_ledger.GateLedger{}
     loop index in 0..<17 {
-        gate_ledger_push(^large, jet_cli_gate_external(GateKind.PrecisionDemotion, "expression", "run.jet", "approx {index}", "demotion", ["run.jet"]))
+        gate_ledger.push(^large, shared5.gate_external(gate_ledger.GateKind.PrecisionDemotion, "expression", "run.jet", "approx {index}", "demotion", ["run.jet"]))
     }
-    if jet_cli_gates_report(large, [], None, None, false) != "Gates: 17\n  precision_demotion: 17 entries\n" {
+    if inspect_gates.gates_report(large, [], None, None, false) != "Gates: 17\n  precision_demotion: 17 entries\n" {
         panic("large non-security collapse")
     }
-    ^secure: GateLedger{}
+    ^secure: gate_ledger.GateLedger{}
     loop index in 0..<17 {
-        gate_ledger_push(^secure, jet_cli_gate_external(GateKind.TrustGrant, "trust", "trust", "hash {index}", "trusted project hash", ["trust"]))
+        gate_ledger.push(^secure, shared5.gate_external(gate_ledger.GateKind.TrustGrant, "trust", "trust", "hash {index}", "trusted project hash", ["trust"]))
     }
-    detail: jet_cli_gates_report(secure, [], None, None, false)
+    detail: inspect_gates.gates_report(secure, [], None, None, false)
     if detail.contains("17 entries") || !detail.contains("hash 16  trusted project hash status=recorded") {
         panic("security groups must never collapse")
     }
-    ^mixed: GateLedger{}
-    gate_ledger_push(^mixed, jet_cli_gate_external(GateKind.PrecisionDemotion, "expression", "run.jet", "approx", "demotion", ["run.jet"]))
-    gate_ledger_push(^mixed, jet_cli_gate_external(GateKind.HostFacts, "build", "run.jet", "#build.host.os", "read of the machine running the build", ["run.jet"]))
-    gate_ledger_push(^mixed, jet_cli_gate_external(GateKind.TaintScrub, "expression", "run.jet", "#Scrub(Input)", "scrub", ["run.jet"]))
-    gate_ledger_push(^mixed, jet_cli_gate_external(GateKind.LinkOverride, "build", "command line", "--link-args -lm", "link input", ["command line"]))
-    gate_ledger_sort(^mixed)
-    kinds: jet_cli_gates_report(mixed, [], None, None, false)
+    ^mixed: gate_ledger.GateLedger{}
+    gate_ledger.push(^mixed, shared5.gate_external(gate_ledger.GateKind.PrecisionDemotion, "expression", "run.jet", "approx", "demotion", ["run.jet"]))
+    gate_ledger.push(^mixed, shared5.gate_external(gate_ledger.GateKind.HostFacts, "build", "run.jet", "#build.host.os", "read of the machine running the build", ["run.jet"]))
+    gate_ledger.push(^mixed, shared5.gate_external(gate_ledger.GateKind.TaintScrub, "expression", "run.jet", "#Scrub(Input)", "scrub", ["run.jet"]))
+    gate_ledger.push(^mixed, shared5.gate_external(gate_ledger.GateKind.LinkOverride, "build", "command line", "--link-args -lm", "link input", ["command line"]))
+    gate_ledger.ledger_sort(^mixed)
+    kinds: inspect_gates.gates_report(mixed, [], None, None, false)
     link_at: kinds.index_of("link_override: 1") ?? panic("link_override count")
     host_at: kinds.index_of("host_facts: 1") ?? panic("host_facts count")
     scrub_at: kinds.index_of("taint_scrub: 1") ?? panic("taint_scrub count")
@@ -74,29 +65,29 @@ use {
     if !(link_at < host_at && host_at < scrub_at && scrub_at < demotion_at) {
         panic("security kinds come first")
     }
-    counted: jet_cli_gates_report(mixed, [], None, None, true)
+    counted: inspect_gates.gates_report(mixed, [], None, None, true)
     if !counted.contains("\"counts\":{{\"link_override\":1,\"host_facts\":1,\"taint_scrub\":1,\"precision_demotion\":1}}") {
         panic("JSON counts follow the kind order")
     }
-    trust: jet_cli_gate_trust_entries("/home/.jet/trust", [TrustRecord]{TrustRecord.Hash{hash: "abc"}, TrustRecord.Pattern{pattern: "/project/*"}, TrustRecord.Grant(TrustGrant{authority: "unknown", subject: "value:with:colons", scope: "repo"}), TrustRecord.Raw{line: "raw"}, TrustRecord.Hash{hash: "abc"}})
+    trust: shared5.gate_trust_entries("/home/.config/jet/trust", [trust_store.TrustRecord]{trust_store.TrustRecord.Hash{hash: "abc"}, trust_store.TrustRecord.Pattern{pattern: "/project/*"}, trust_store.TrustRecord.Grant(trust_store.TrustGrant{authority: "unknown", subject: "value:with:colons", scope: "repo"}), trust_store.TrustRecord.Raw{line: "raw"}, trust_store.TrustRecord.Hash{hash: "abc"}})
     if trust.len() != 5 || trust[2].subject != "unknown:value:with:colons" || trust[2].scope != "repo" || trust[3].detail != "raw trust record" {
         panic("typed trust records preserved")
     }
-    ^trusted: GateLedger{}
-    loop row in trust { gate_ledger_push(^trusted, row) }
+    ^trusted: gate_ledger.GateLedger{}
+    loop row in trust { gate_ledger.push(^trusted, row) }
     if trusted.rows.len() != 4 { panic("canonical trust duplicate coalescing") }
 
     source: "// é🙂\nrun: fn() {{}}\n"
-    modules: [JetDriverSourceQueryModule]{JetDriverSourceQueryModule{module_identity: "run", package_identity: "app", path: "run.jet", physical_path: "/app/run.jet", source: source, program: ast_program()}}
-    span: Span{start: 10, end: 12}
-    ^entry: jet_cli_gate_external(GateKind.Unsafe, "source", "run.jet", "#Unsafe", "mode=GateOnly", ["run.jet:10..12"])
+    modules: [shared4.SourceQueryModule]{shared4.SourceQueryModule{module_identity: "run", package_identity: "app", path: "run.jet", physical_path: "/app/run.jet", source: source, program: items.ast_program()}}
+    span: foundation.Span{start: 10, end: 12}
+    ^entry: shared5.gate_external(gate_ledger.GateKind.Unsafe, "source", "run.jet", "#Raw", "mode=GateOnly", ["run.jet:10..12"])
     entry.span = Val(span)
     entry.reason = Val("boundary")
     entry.status = Val("missing")
-    entry.operations = [GateOperation]{GateOperation{kind: "raw_pointer", span: span, required: ["no_alias"], asserted: [], discharged: false}}
-    ^scoped: GateLedger{}
-    gate_ledger_push(^scoped, entry)
-    machine: jet_cli_gates_report(scoped, modules, None, Val("run.jet"), true)
+    entry.operations = [gate_ledger.GateOperation]{gate_ledger.GateOperation{kind: "raw_pointer", span: span, required: ["no_alias"], asserted: [], discharged: false}}
+    ^scoped: gate_ledger.GateLedger{}
+    gate_ledger.push(^scoped, entry)
+    machine: inspect_gates.gates_report(scoped, modules, None, Val("run.jet"), true)
     if !machine.contains("\"location\":{{\"start\":{{\"line\":2,\"column\":1}}") || !machine.contains("\"discharged\":false") || !machine.contains("\"reason\":\"boundary\"") {
         panic("source location/operation facts")
     }

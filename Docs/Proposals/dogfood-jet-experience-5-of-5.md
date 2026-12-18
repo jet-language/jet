@@ -375,19 +375,24 @@ The original testimony table is at
 `Docs/Audits/dogfood-jetpack-usage-experience-2026-08-30.md:289-304`.
 Preference qualifiers are retained as `T-PREF`; they are not production claims.
 
-| ID | Testimony | Finding(s) | Owner or evidence | State at r1 gate |
-| --- | --- | --- | --- | --- |
-| T01 | Hand-written state machines and brace/interpolation confusion; teach canonical table-driven parsing. | F01, F09, F19, F24 | `#2391` finite-state, dispatch, and wire suites | open |
-| T02 | Large scanner/renderer caused repeated ownership edits; add typed profile parsing and deterministic output. | F12, F13, F25, F26 | `#2390`, `#2391` | open |
-| T03 | Project-root imports and incomplete module checks; check from any source file with project context. | F07, F10, F11 | `#2389` | open |
-| T04 | Direct fallible-call matching propagated instead of binding; make Result matching reliable. | F33 | closed `#2354`; rerun confirmation remains open | partial |
-| T05 | Entry resolution needed adapters and several checks; follow the checked source graph. | F10, F31, F32 | closed `#2352`; project-check proof `#2389` | partial |
-| T06 | Reusing consuming Core values required many `~` copies; improve move diagnostics. | F08 | `#2387` | open |
-| T07 | Cross-module AOT and test reachability needed correction; make modular AOT discovery reliable. | F31, F41 | `#2350`, `#2066` | partial |
-| T08 | Error-domain mismatches appeared at call sites; give fix-its naming the source helper. | F03, F05 | `#2388` | open |
-| T09 | View materialization and literal-brace syntax caused repair work; improve ownership guidance. | F08, F09 | `#2387`, `#2391` | open |
-| T10 | Helper error domains and public error visibility were hard to learn; give first-class guidance. | F03, F04, F05 | `#2388` | open |
-| T-PREF | Participants supplied production-negative qualifiers rather than a production preference. | F48 | `#2393` blind comparison; 9/9 measured choices were Rust | measured; fail |
+| ID | Testimony | Finding(s) | Owner or evidence | State at r1 gate | Closure (2026-12-05) |
+| --- | --- | --- | --- | --- | --- |
+| T01 | Hand-written state machines and brace/interpolation confusion; teach canonical table-driven parsing. | F01, F09, F19, F24 | `#2391` finite-state, dispatch, and wire suites | open | resolved: `#2391` done. `Tests/Cases/ControlAndData/guarded_dispatch_tables_check_coverage_in_sema.case`, `Examples/Basics/DispatchHole.jet` (subject tables), `UnterminatedText` in `Compiler/Prelude/Diagnostics.jet` (teaches `{{`/`}}` escapes) |
+| T02 | Large scanner/renderer caused repeated ownership edits; add typed profile parsing and deterministic output. | F12, F13, F25, F26 | `#2390`, `#2391` | open | resolved: `#2390`, `#2391` done. `Examples/Metaprogramming/BuildTime/CompilerAPIPackage/run.jet` (typed manifest/profile views), `Tests/Cases/ConfigExport/round_trip_json.case`, `Tests/Cases/ConfigExport/schema_and_type_error_refusal.case` |
+| T03 | Project-root imports and incomplete module checks; check from any source file with project context. | F07, F10, F11 | `#2389` | open | resolved: `#2389` done. `Tests/Cases/ProjectCheck/explicit_file_uses_owning_project_context.case`, `Tests/Cases/ProjectCheck/explicit_file_without_owning_project_context_teaches_missing_context.case` |
+| T04 | Direct fallible-call matching propagated instead of binding; make Result matching reliable. | F33 | closed `#2354`; rerun confirmation remains open | partial | resolved: `#2354` done. `Tests/Cases/ModulesAndEnums/imported_module_direct_result_match_uses_error_identity.case`, `Tests/Cases/ModulesAndEnums/imported_fallible_handler_return_flattens_before_result_match.case`; participant confirmation is the r2 T1-T4 receipts |
+| T05 | Entry resolution needed adapters and several checks; follow the checked source graph. | F10, F31, F32 | closed `#2352`; project-check proof `#2389` | partial | resolved: `#2352`, `#2389` done. `Tests/Cases/PackageOutputs/entry_resolution_requires_the_outputs_block.case`, `Tests/Cases/CLIPartsExpand/explicit_workspace_directory_uses_shared_entry_resolver.case`, `Tests/Cases/ProjectCheck/clean_project_check_then_default_run_and_aot_build_stay_clean.case` |
+| T06 | Reusing consuming Core values required many `~` copies; improve move diagnostics. | F08 | `#2387` | open | resolved: `#2387` done; `~` is retired for `.copy()`. `Tests/Cases/Ownership/core_string_view_copy_edit_names_consuming_expression.case`, `Tests/Cases/Copies/implicit_copy_site_list.case` |
+| T07 | Cross-module AOT and test reachability needed correction; make modular AOT discovery reliable. | F31, F41 | `#2350`, `#2066` | partial | resolved: `#2350`, `#2066` done. `Tests/Cases/ModulesAndEnums/imported_module_aot_root_helpers.case`, `Tests/Cases/MultiFilePackage/residual_cross_file_callable_aot.case`, `Tests/Cases/ProjectCheck/clean_project_check_then_default_run_and_aot_build_stay_clean.case` |
+| T08 | Error-domain mismatches appeared at call sites; give fix-its naming the source helper. | F03, F05 | `#2388` | open | resolved: `#2388` done. `Tests/Cases/ErrorConversions/fixing_the_named_helper_domain_clears_all_repeated_sites.case` |
+| T09 | View materialization and literal-brace syntax caused repair work; improve ownership guidance. | F08, F09 | `#2387`, `#2391` | open | resolved: `#2387`, `#2391` done. `Tests/Cases/ViewCopySemantics/list_string_view_materialization_runs_across_native_tiers.case`, `Tests/Cases/Ownership/core_string_view_copy_edit_names_consuming_expression.case`, `UnterminatedText` (brace escapes) |
+| T10 | Helper error domains and public error visibility were hard to learn; give first-class guidance. | F03, F04, F05 | `#2388` | open | resolved: `#2388` done. `Tests/Cases/ErrorConversions/declared_conversion_reaches_typed_error.case`, `Tests/Cases/SemaNestedErrorDomains/nested_error_domains_agree_across_execution_tiers.case` |
+| T-PREF | Participants supplied production-negative qualifiers rather than a production preference. | F48 | `#2393` blind comparison; 9/9 measured choices were Rust | measured; fail | open: only the r2 blind comparison can resolve it |
+
+A `resolved` row names its done owner card and the current executable
+evidence. Those cases are mechanism proof, not participant evidence: the r2
+receipts remain the confirmation that the testimony no longer recurs, and a
+recurrence reopens the row's owner.
 
 F46 is the explicit longitudinal-study decline. F47 remains owner-gated by
 `#2327`; neither is silently dropped or replaced by the smaller matched task
@@ -473,7 +478,7 @@ the exact command-and-observable unblock checklist.
 | Jet/Rust project-green tasks | not measured | blocked |
 | Seven-category Jet medians and raw-score floor | not measured | blocked |
 | Blind preference | not measured; no comparison session started | blocked |
-| Testimony closure | no new r2 closure evidence; all original rows remain mapped | open |
+| Testimony closure | T01–T10 resolved against done owners and current cases (2026-12-05); T-PREF awaits the r2 blind comparison | open on T-PREF |
 | Dated r2 verdict | `BLOCKED — execution did not start` | fail closed |
 
 The 2026-09-05 preflight attempted

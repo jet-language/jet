@@ -17,7 +17,7 @@ typedef struct { int64_t operation; OptText resource; int64_t present,code; OptT
 typedef struct { int64_t kind,operation; OptText resource; int64_t present,code; OptText cause; int64_t limit; } Error;
 _Static_assert(sizeof(Context)==88 && _Alignof(Context)==8 && offsetof(Context,present)==40 && offsetof(Context,cause)==56,"context ABI");
 _Static_assert(sizeof(Error)==104 && _Alignof(Error)==8 && offsetof(Error,resource)==16 && offsetof(Error,limit)==96,"error ABI");
-_Static_assert(sizeof(Text)==32 && _Alignof(Text)==8,"refcounted text body behind its owner word");
+_Static_assert(sizeof(Text)==32 && _Alignof(Text)==8,"heap text header");
 extern void jet_rt_alloc_init(void);
 extern void *jet_rt_alloc(int64_t,int64_t);
 extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
@@ -64,14 +64,13 @@ static const char *const lower_ops[]={"read","write","flush","connect","accept",
 struct Watch { void *ptr; int64_t size,align; unsigned freed; };
 static struct Watch watched[32768];
 static size_t count,intercepted;
-// Texts are shared by refcount, so one live block can be reached from several
-// carriers; it keeps a single watch entry and must be freed exactly once.
+// Every carrier owns its own text, so no live block is watched twice; an
+// address the heap reuses after a free is a new entry.
 static void watch(void *ptr,int64_t size,int64_t align) {
     assert(ptr && count<sizeof(watched)/sizeof(watched[0]));
-    for(size_t i=0;i<count;++i) if(watched[i].ptr==ptr && !watched[i].freed) { assert(watched[i].size==size && watched[i].align==align); return; }
+    for(size_t i=0;i<count;++i) assert(watched[i].ptr!=ptr || watched[i].freed);
     watched[count++]=(struct Watch){ptr,size,align,0};
 }
-static int64_t owners(Text *t) { return *(int64_t *)((char *)t-8) & 0x3fffffffffffffff; }
 // The checked heap reports every free it accepts here, the runtime's own
 // included (jet_rt_alloc_check_observe), before it reclaims the block.
 static void observe_free(void *ptr,int64_t size,int64_t align) {
@@ -97,11 +96,11 @@ static void text_is(const OptText *field,const char *wanted) {
 }
 // Swaps in an inline copy whose first byte differs, probes equality, restores.
 static void probe_text(Context *a,Context *b,JetString *slot) {
-    JetString shared=*slot; unsigned char bytes[8]; int64_t len=jet_string_len(&shared); assert(len<=8);
-    memcpy(bytes,jet_string_data(&shared),(size_t)len); bytes[0]^=1;
+    JetString kept=*slot; unsigned char bytes[8]; int64_t len=jet_string_len(&kept); assert(len<=8);
+    memcpy(bytes,jet_string_data(&kept),(size_t)len); bytes[0]^=1;
     *slot=jet_string_borrow(bytes,len,0);
     assert(!jet_rt_handle_eq_io_context(a,b));
-    *slot=shared;
+    *slot=kept;
 }
 static void context_eq_fields(Context *a,Context *b) {
     assert(jet_rt_handle_eq_io_context(a,b));
@@ -163,7 +162,8 @@ int main(int argc,char **argv) {
         if(mask&4) text_is(&c->cause,texts[ti]); else assert(!c->cause.present);
         // These texts are short, so the context holds inline copies and no
         // owner of the caller's texts.
-        assert(owners(resource)==1 && owners(cause)==1);
+        if(mask&1) assert(jet_string_is_inline(&c->resource.text));
+        if(mask&4) assert(jet_string_is_inline(&c->cause.text));
         JetString out; int64_t out_code=0;
         assert(jet_rt_record_get_io_context_resource_into(&out,c)==(int64_t)(mask&1));
         if(mask&1) { assert(jet_string_is_inline(&out)); expect(out,texts[ti]); }
@@ -220,16 +220,19 @@ int main(int argc,char **argv) {
     Context *q=jet_rt_record_new_io_context(7,&quoted_box,NULL,&quoted_box); context_watch(q);
     expect(jet_rt_handle_debug_io_context(q),"IOContext { operation: Codec, resource: Val(\"a\\0\\n\\r\\t\\\\\\\"'\\u{7f}\\u{85}\\u{301}\\u{200d}\xf0\x9f\x98\x80\"), os_code: None, cause: Val(\"a\\0\\n\\r\\t\\\\\\\"'\\u{7f}\\u{85}\\u{301}\\u{200d}\xf0\x9f\x98\x80\") }");
     jet_rt_handle_drop_io_context(q); jet_rt_string_drop(quoted);
-    // A long text is shared, not copied: each present field owns one more
-    // count of the caller's text, through every clone and move.
+    // A long text is copied: each present field owns a heap text of its own,
+    // through every clone; a move keeps the moved context's.
     static const char long_text[]="an IOContext resource past the inline cap";
     Text *held=jet_rt_string_from_static(long_text,sizeof(long_text)-1); text_watch(held);
     JetString held_value=jet_string_of_handle(held),*held_box=&held_value;
     Context *l=jet_rt_record_new_io_context(0,&held_box,NULL,&held_box); context_watch(l);
-    assert(owners(held)==3 && jet_string_is_owned(&l->resource.text) && jet_string_owner(&l->resource.text)==(uint64_t)(uintptr_t)held);
-    Context *lc=jet_rt_handle_clone_io_context(l); context_watch(lc); assert(owners(held)==5);
-    Error *le=jet_rt_record_new_io_error_other(lc); error_watch(le,false); assert(owners(held)==5);
-    jet_rt_handle_drop_io_error(le); jet_rt_handle_drop_io_context(l); assert(owners(held)==1);
+    assert(jet_string_is_owned(&l->resource.text) && jet_string_is_owned(&l->cause.text));
+    assert(jet_string_owner(&l->resource.text)!=(uint64_t)(uintptr_t)held && jet_string_owner(&l->cause.text)!=(uint64_t)(uintptr_t)held);
+    Context *lc=jet_rt_handle_clone_io_context(l); context_watch(lc);
+    OptText moved_resource=lc->resource,moved_cause=lc->cause;
+    Error *le=jet_rt_record_new_io_error_other(lc); error_watch(le,false);
+    assert(!memcmp(&le->resource,&moved_resource,sizeof(OptText)) && !memcmp(&le->cause,&moved_cause,sizeof(OptText)));
+    jet_rt_handle_drop_io_error(le); jet_rt_handle_drop_io_context(l);
     jet_rt_string_drop(held);
     assert(intercepted>0); for(size_t i=0;i<count;++i) assert(watched[i].freed==1);
     puts("IO37: operations=8 variants=11 limits=5 ownership/eq/render/options/word-presence OK");

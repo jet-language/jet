@@ -418,9 +418,10 @@ MixedLogicWithoutParentheses: struct {
     grouped: String,
 
     impl Diagnostic {
-        code: "E0082",
-        safety_class: .Opinion,
-        safety_reason: "`&&` binds tighter than `||`, so the program is defined, and the refusal only guards against a misread grouping.",
+        code: "L0082",
+        severity: .Lint,
+        tier: .Tidy,
+        lint_name: "mixed_logic_without_parentheses",
         stage: [.Parse],
         meaning: "`&&` and `||` are mixed without parentheses",
         structured_fix: .SourceEdit,
@@ -1245,7 +1246,7 @@ ReadOnlyValueNotOwned: struct {
         code: "E0120",
         safety_class: .Soundness,
         safety_reason: "Filling an owning destination from a read-only value would leave two owners of one resource.",
-        expert_path: "raw pointers under `#Unsafe` share the storage without taking ownership",
+        expert_path: "raw pointers under `#Raw` share the storage without taking ownership",
         meaning: "A read-only value cannot fill an owning destination as-is: an owning destination never copies on its own, so its copy is written",
         detail: true,
         structured_fix: .SourceEdit,
@@ -1274,7 +1275,7 @@ UseAfterMove: struct {
         code: "E0121",
         safety_class: .Soundness,
         safety_reason: "After a move the storage belongs to its new owner, so the old name would read or free it twice.",
-        expert_path: "raw pointers under `#Unsafe` reach storage without the ownership check",
+        expert_path: "raw pointers under `#Raw` reach storage without the ownership check",
         meaning: "Value used after it was given away",
         detail: true,
         structured_fix: .SourceEdit,
@@ -1291,32 +1292,6 @@ UseAfterMove: struct {
 
         fix: fn(self) -> String {
             "Stop using `{self.name}` after the move, or give {self.consumer} a copy with `{self.name}.copy()` where it moved."
-        }
-    }
-}
-
-ExplicitCopiesUnparsable: struct {
-    file: String,
-
-    impl Diagnostic {
-        code: "E0122",
-        safety_class: .Opinion,
-        safety_reason: "The formatter refuses to write a file it cannot parse; the program itself is left unchanged and still runs.",
-        stage: [.Tooling],
-        meaning: "`jet fmt --explicit-copies` wrote copy calls that do not parse; this is a compiler defect and the file is left unchanged",
-        detail: true,
-        no_fix: .Behavior,
-
-        what: fn(self) -> String {
-            "The copy calls for `{self.file}` do not parse, so `{self.file}` was left unchanged"
-        }
-
-        why: fn(self) -> String {
-            "`jet fmt --explicit-copies` writes `.copy()` at the copy sites the checker reports; a site that yields unparseable source is a defect in the copy-site data, not in your code, which checks clean."
-        }
-
-        fix: fn(self) -> String {
-            "Report the file to the Jet maintainers; format without `--explicit-copies` until the fix lands."
         }
     }
 }
@@ -1610,13 +1585,13 @@ ContractUsesEffect: struct {
         expert_path: "none: no opt-in makes an effect run the same whether its check is kept or erased",
         meaning: "A contract condition that uses an effect",
 
-        what: fn(self) -> String { "A `#Pre`/`#Post` contract condition uses an effect" }
+        what: fn(self) -> String { "A `#Requires`/`#Ensures` contract condition uses an effect" }
 
         why: fn(self) -> String {
             "A contract is checked at every call, so it must be a pure claim about values"
         }
 
-        fix: fn(self) -> String { "Keep `#Pre` and `#Post` conditions free of effects." }
+        fix: fn(self) -> String { "Keep `#Requires` and `#Ensures` conditions free of effects." }
     }
 }
 
@@ -1625,7 +1600,7 @@ LinearDropped: struct {
         code: "E0140",
         safety_class: .Soundness,
         safety_reason: "A `#Linear` value stands for a resource that must be consumed, and dropping it leaks or skips that step.",
-        expert_path: "`consume` the value inside an `#Unsafe` region",
+        expert_path: "`consume` the value inside a `#Raw` region",
         meaning: "A `#Linear` value that reaches the end of its scope unused",
 
         what: fn(self) -> String {
@@ -1645,7 +1620,7 @@ LinearConsumedOnOneBranch: struct {
         code: "E0141",
         safety_class: .Soundness,
         safety_reason: "On the other branch the `#Linear` resource is never consumed, so it leaks or its step is skipped.",
-        expert_path: "`consume` the value inside an `#Unsafe` region on that branch",
+        expert_path: "`consume` the value inside a `#Raw` region on that branch",
         meaning: "A `#Linear` value used on only one branch of an `if`",
 
         what: fn(self) -> String { "`#Linear` value consumed on only one `if` branch" }
@@ -1663,7 +1638,7 @@ LinearLent: struct {
         code: "E0142",
         safety_class: .Soundness,
         safety_reason: "Lending a `#Linear` value lets a second holder use the resource, so it could be consumed twice.",
-        expert_path: "`consume` the value inside an `#Unsafe` region",
+        expert_path: "`consume` the value inside a `#Raw` region",
         meaning: "A `#Linear` value lent or shared instead of moved",
 
         what: fn(self) -> String { "`#Linear` value lent/shared instead of moved" }
@@ -1681,19 +1656,19 @@ LinearConsumeOutsideUnsafe: struct {
         code: "E0143",
         safety_class: .Soundness,
         safety_reason: "`consume` ends a resource without its protocol, which only an audited region may do.",
-        expert_path: "the `#Unsafe` region with its reason is the expert path",
-        meaning: "A `#Linear` value discarded with `consume` outside `#Unsafe`",
+        expert_path: "a `#Raw(\"…\")` scrub with its reason, or a `-[Raw]>` function",
+        meaning: "A `#Linear` value discarded with `consume` outside a `#Raw` scrub or a `-[Raw]>` function",
 
         what: fn(self) -> String {
-            "`consume` of a `#Linear` value outside an `#Unsafe(\"reason\")` region/fn — the audited deliberate-discard hatch"
+            "`consume` of a `#Linear` value outside a `#Raw(\"reason\")` scrub or a `-[Raw]>` function — the audited deliberate-discard hatch"
         }
 
         why: fn(self) -> String {
-            "Throwing away a `#Linear` value skips its job, so that choice must be written down in an audited `#Unsafe` place"
+            "Throwing away a `#Linear` value skips its job, so that choice must be written down in an audited `#Raw` place"
         }
 
         fix: fn(self) -> String {
-            "Put the deliberate `consume` inside a `#Unsafe(\"reason\")` region or function."
+            "Put the deliberate `consume` inside a `#Raw(\"reason\") {{ … }}` scrub, or in a function whose row carries `-[Raw]>`."
         }
     }
 }
@@ -1704,17 +1679,17 @@ ResultInPrecondition: struct {
         safety_class: .Soundness,
         safety_reason: "`result` does not exist before the function returns, so the precondition would read a missing value.",
         expert_path: "none: a precondition runs before any result exists",
-        meaning: "`result` read in a `#Pre` condition",
+        meaning: "`result` read outside a function `#Ensures`",
 
         what: fn(self) -> String {
-            "`result` used inside a `#Pre` condition — it only exists once the function has returned"
+            "`result` only exists in a function `#Ensures`"
         }
 
         why: fn(self) -> String {
-            "`result` names the return value, which doesn't exist yet when a `#Pre` condition runs at entry"
+            "An entry condition or a block contract has no function result to read"
         }
 
-        fix: fn(self) -> String { "Use `result` in a `#Post` condition, not in `#Pre`." }
+        fix: fn(self) -> String { "Use a name in scope at entry, or move the condition to the function's `#Ensures`." }
     }
 }
 
@@ -1888,29 +1863,6 @@ TypestateUnknownState: struct {
     }
 }
 
-CompoundAssignToIndex: struct {
-    op: String,
-
-    impl Diagnostic {
-        code: "E0164",
-        safety_class: .Opinion,
-        safety_reason: "A missing key would stop with a defined panic, not a fault, and Jet asks for an explicit read and write.",
-        meaning: "Compound assignment can't target an indexed slot",
-        detail: true,
-        fix_next: "Give the map slot a starting value, such as `map[key, or: 0] += 1`.",
-
-        what: fn(self) -> String { "Compound assignment can't target an indexed slot." }
-
-        why: fn(self) -> String {
-            "A compound update reads an indexed slot before it writes; that read can panic when a map key is missing."
-        }
-
-        fix: fn(self) -> String {
-            "Give the slot a starting value, such as `map[key, or: 0] {self.op}= 1`"
-        }
-    }
-}
-
 CompoundAssignNotPlace: struct {
     op: String,
 
@@ -1966,7 +1918,7 @@ PlaneLoosenedWithoutGate: struct {
     impl Diagnostic {
         code: "E0156",
         safety_class: .Soundness,
-        safety_reason: "Loosening a knowledge plane without its gate widens what the value is trusted with, which is capability escalation.",
+        safety_reason: "Loosening a knowledge plane without its gate widens what the value is trusted with, which is authority escalation.",
         expert_path: "the written gate the report names, `gate(value)`, loosens the plane on purpose at that boundary",
         meaning: "A knowledge plane would be loosened without its written gate",
         detail: true,
@@ -2178,6 +2130,23 @@ DynCondition: struct {
     }
 }
 
+CompoundAssignToDynPath: struct {
+    impl Diagnostic {
+        code: "E0184",
+        safety_class: .Soundness,
+        safety_reason: "A Dyn path has no static arithmetic or storage type for a compound update, so reading and updating in place has no defined static operation.",
+        expert_path: "none: decode or compute the new value and assign the Dyn path explicitly",
+        meaning: "Compound assignment targeting a Dyn member or index path",
+        detail: true,
+
+        what: fn(self) -> String { "Compound assignment can't target a Dyn path" }
+
+        why: fn(self) -> String { "A compound update reads the path before it writes" }
+
+        fix: fn(self) -> String { "Write the Dyn path assignment explicitly" }
+    }
+}
+
 TypestateMoveWithoutArrow: struct {
     type: String,
     from: String,
@@ -2301,7 +2270,7 @@ AmbiguousCoreTypeName: struct {
     }
 }
 
-YieldOutsideStream: struct {
+EmitOutsideStream: struct {
     impl Diagnostic {
         code: "E0805",
         safety_class: .Soundness,
@@ -2337,7 +2306,7 @@ GeneratorReturnsValue: struct {
     }
 }
 
-YieldTypeMismatch: struct {
+EmitTypeMismatch: struct {
     impl Diagnostic {
         code: "E0807",
         safety_class: .Soundness,
@@ -2599,7 +2568,7 @@ MissingMoveMarker: struct {
         code: "E0201",
         safety_class: .Soundness,
         safety_reason: "Finding: one code covers a missing move mark and a move out of borrowed storage; the second would leave the owner holding a value it no longer owns, and that meaning decides the class.",
-        expert_path: "raw pointers under `#Unsafe` reach storage without the ownership check",
+        expert_path: "raw pointers under `#Raw` reach storage without the ownership check",
         meaning: "A value that can't be copied, given away without a marked move",
 
         what: fn(self) -> String { "This use needs to own a value that can't be copied" }
@@ -2619,7 +2588,7 @@ UseWhileWriteActive: struct {
         code: "E0204",
         safety_class: .Soundness,
         safety_reason: "Using the value while a write to it is active lets two accesses alias one place.",
-        expert_path: "raw pointers under `#Unsafe` alias the place",
+        expert_path: "raw pointers under `#Raw` alias the place",
         meaning: "An argument that reads a value another argument of the same call is changing",
 
         what: fn(self) -> String { "Same value used while a write parameter holds it in one call" }
@@ -2637,7 +2606,7 @@ FieldWriteWithoutMarker: struct {
         code: "E0205",
         safety_class: .Soundness,
         safety_reason: "The receiver is read-only, so callers that share it would see a write they did not allow.",
-        expert_path: "raw pointers under `#Unsafe` write through a read-only receiver",
+        expert_path: "raw pointers under `#Raw` write through a read-only receiver",
         meaning: "A field write through a read-only receiver",
 
         what: fn(self) -> String { "`self.field = v` in a method whose receiver is read-only" }
@@ -2652,24 +2621,90 @@ FieldWriteWithoutMarker: struct {
     }
 }
 
+UncheckedOutsideUnsafe: struct {
+    impl Diagnostic {
+        code: "E0454",
+        safety_class: .Soundness,
+        safety_reason: "A block without its bounds checks can read or write outside a list, so only an audited region may drop them.",
+        expert_path: "`#Unchecked(bounds)` inside a `#Raw` scrub or a `-[Raw]>` function",
+        meaning: "`#Unchecked(…)` outside `#Raw`",
+
+        what: fn(self) -> String {
+            "`#Unchecked(…)` is written outside `#Raw`"
+        }
+
+        why: fn(self) -> String {
+            "`#Unchecked(bounds)` drops the list bounds checks of its block on O1 and O2, so it is allowed only inside an audited `#Raw` region"
+        }
+
+        fix: fn(self) -> String {
+            "Write the block inside `#Raw(\"reason\") {{ … }}`, or remove `#Unchecked` to keep the checks."
+        }
+    }
+}
+
+UncheckedUnknownCheck: struct {
+    check: String,
+
+    impl Diagnostic {
+        code: "E0455",
+        safety_class: .Soundness,
+        safety_reason: "Only a check the compiler knows how to drop for one block can be dropped, so any other name would remove nothing it says.",
+        expert_path: "`#Unchecked(bounds)` inside a `#Raw` scrub or a `-[Raw]>` function",
+        meaning: "`#Unchecked(…)` names a check it cannot drop",
+
+        what: fn(self) -> String {
+            "`#Unchecked({self.check})` names no check a block can drop"
+        }
+
+        why: fn(self) -> String {
+            "`#Unchecked` drops one named check for its block, and `bounds`, the list bounds check, is the one it can drop"
+        }
+
+        fix: fn(self) -> String {
+            "Write `#Unchecked(bounds)`, or remove `#Unchecked({self.check})` to keep every check."
+        }
+    }
+}
+
+EmptyRecoveryBlock: struct {
+    impl Diagnostic {
+        code: "E0459",
+        safety_class: .Opinion,
+        safety_reason: "The program would run and silently forget the failure; Jet refuses the silent discard so every ignored failure is handled or names why.",
+        meaning: "A `!!` recovery that discards the failure with no handling: `!! {{}}` or `!! {{ _: err }}`",
+        detail: true,
+
+        what: fn(self) -> String { "This `!!` recovery discards the failure with no handling." }
+
+        why: fn(self) -> String {
+            "An empty recovery swallows the failure: nothing records what went wrong or why ignoring it is safe."
+        }
+
+        fix: fn(self) -> String {
+            "Propagate it with `!`, recover with a real fallback, or drop it on purpose with `.drop(\"why\")`."
+        }
+    }
+}
+
 RawPointerOutsideUnsafe: struct {
     impl Diagnostic {
         code: "E0208",
         safety_class: .Soundness,
         safety_reason: "A raw pointer can dangle or alias, so taking or reading one outside an audited region could fault memory.",
-        expert_path: "an `#Unsafe` block or function",
-        meaning: "A raw pointer operation outside `#Unsafe`",
+        expert_path: "a `#Raw` scrub or a `-[Raw]>` function",
+        meaning: "A raw pointer operation outside `#Raw`",
 
         what: fn(self) -> String {
-            "Raw pointer op outside `#Unsafe`: postfix `p.*` deref or prefix `*x` raw-of"
+            "Raw pointer op outside `#Raw`: postfix `p.*` deref or prefix `*x` raw-of"
         }
 
         why: fn(self) -> String {
-            "Raw pointer operations can break memory safety, so they are allowed only inside an audited `#Unsafe` region"
+            "Raw pointer operations can break memory safety, so they are allowed only inside an audited `#Raw` region"
         }
 
         fix: fn(self) -> String {
-            "Place the raw pointer operation inside an audited `#Unsafe` region."
+            "Place the raw pointer operation inside an audited `#Raw` region."
         }
     }
 }
@@ -2679,14 +2714,14 @@ MoveWithoutMarker: struct {
         code: "E0209",
         safety_class: .Soundness,
         safety_reason: "A copy that does more work than the move it replaces must be written, so no owning position or call keeps a costly copy unseen.",
-        expert_path: "raw pointers under `#Unsafe` reach storage without the ownership check",
+        expert_path: "raw pointers under `#Raw` reach storage without the ownership check",
         meaning: "An unwritten copy kept at an owning position or take argument, or a move left unwritten",
         structured_fix: .SourceEdit,
         no_fix: None,
         fix_safety: .BehaviorPreserving,
 
         what: fn(self) -> String {
-            "A named binding an owning position (a binding, field, element, return, conditional arm or lambda capture) or a take argument receives by its plain name while a later use, a later loop pass or another argument of the same call still reads it, so the site would keep a copy nobody wrote; or a value with cleanup that moves where no `x.move()` is written, or a std constructor consuming a borrowed value"
+            "A named binding an owning position (a binding, field, element, return, conditional arm or lambda capture) or a take argument receives by its plain name while a later use, a later loop pass or another argument of the same call still reads it, so the site would keep a copy nobody wrote; a field of an owned name such a position receives by its plain place, which its owner keeps, so the site would copy it; or a value with cleanup that moves where no `x.move()` is written, or a std constructor consuming a borrowed value"
         }
 
         why: fn(self) -> String {
@@ -2709,7 +2744,7 @@ CopyNotSupported: struct {
         no_fix: .Ambiguous,
 
         what: fn(self) -> String {
-            "`x.copy()` on a value that can't be copied — a function, a trait value, or a type Jet doesn't know how to duplicate"
+            "`x.copy()`, or `[T#N].filled(value)` that copies one value into every slot, on a value that can't be copied — a function, a trait value, a value with cleanup, or a type Jet doesn't know how to duplicate"
         }
 
         why: fn(self) -> String {
@@ -2717,7 +2752,7 @@ CopyNotSupported: struct {
         }
 
         fix: fn(self) -> String {
-            "Call `.copy()` only on a copyable value, or take the value with `.move()` instead."
+            "Call `.copy()` only on a copyable value, or take the value with `.move()` instead. For a fixed array, make a separate value for every slot with `[T#N].from_fn(i -> …)`."
         }
     }
 }
@@ -2727,7 +2762,7 @@ OwnerMovedWhileViewed: struct {
         code: "E0212",
         safety_class: .Soundness,
         safety_reason: "Moving or resizing the owner while a view points into it leaves the view reading freed or moved storage.",
-        expert_path: "raw pointers under `#Unsafe` point into storage without the view check",
+        expert_path: "raw pointers under `#Raw` point into storage without the view check",
         meaning: "An owner is moved, replaced, or resized while a live view still points into its storage",
         detail: true,
 
@@ -2773,7 +2808,7 @@ InvalidGuardMap: struct {
         code: "E0215",
         safety_class: .Soundness,
         safety_reason: "A mapped guard must point at a stored place under the lock, and a computed field is not one.",
-        expert_path: "raw pointers under `#Unsafe` reach the locked value directly",
+        expert_path: "raw pointers under `#Raw` reach the locked value directly",
         meaning: "`SharedGuard.map` projection is not a stable stored field place",
         detail: true,
 
@@ -2794,7 +2829,7 @@ InvalidGuardSplit: struct {
         code: "E0216",
         safety_class: .Soundness,
         safety_reason: "Two child guards over overlapping places would give two writers one place under one lock.",
-        expert_path: "raw pointers under `#Unsafe` reach the locked value directly",
+        expert_path: "raw pointers under `#Raw` reach the locked value directly",
         meaning: "`SharedGuard.split` projections overlap or are not stable stored field places",
         detail: true,
 
@@ -2836,7 +2871,7 @@ PinnedPlaceMoved: struct {
         code: "E0219",
         safety_class: .Soundness,
         safety_reason: "Moving a pinned place leaves every stored address pointing at the old storage.",
-        expert_path: "raw pointers under `#Unsafe` move storage without the pin check",
+        expert_path: "raw pointers under `#Raw` move storage without the pin check",
         meaning: "A pinned place is moved, replaced, or resized while a pin is still live",
         detail: true,
 
@@ -2859,7 +2894,7 @@ ReadDuringWriteWindow: struct {
         code: "E0220",
         safety_class: .Soundness,
         safety_reason: "An exclusive window already writes the place, so a read beside it aliases a write.",
-        expert_path: "raw pointers under `#Unsafe` alias the place",
+        expert_path: "raw pointers under `#Raw` alias the place",
         meaning: "A place is read through its owner while an exclusive write window / pin into it is still live",
         detail: true,
 
@@ -2908,7 +2943,7 @@ PersistentPartMoved: struct {
         code: "E0222",
         safety_class: .Soundness,
         safety_reason: "Persistent storage must stay whole, and a value that closes needs all its fields when it does.",
-        expert_path: "raw pointers under `#Unsafe` reach the part without the ownership check",
+        expert_path: "raw pointers under `#Raw` reach the part without the ownership check",
         meaning: "A part of persistent, static, or own-Close state cannot be moved independently",
         detail: true,
 
@@ -3152,7 +3187,7 @@ LambdaCarriesGuard: struct {
         code: "E0236",
         safety_class: .Soundness,
         safety_reason: "A lambda's type does not show the guard it captures, so a lambda that outlives the guard's scope would keep the cell locked for as long as it lives, and one a task runs would carry a thread-confined guard to another thread past the crossing check.",
-        expert_path: "raw pointers under `#Unsafe` reach the cell's storage",
+        expert_path: "raw pointers under `#Raw` reach the cell's storage",
         meaning: "A lambda that holds a guard is returned, stored, or handed to a task",
         detail: true,
 
@@ -3835,12 +3870,12 @@ DSLOutsideUnsafe: struct {
         code: "E0387",
         safety_class: .Soundness,
         safety_reason: "`Type.raw(text)` skips the type's DSL parser, so text that breaks the type's promise would pass as checked.",
-        expert_path: "`#Unsafe(reason)` around the `Type.raw(text)` call",
-        meaning: "DSL value built with `raw` outside `#Unsafe`",
+        expert_path: "`#Raw(reason)` around the `Type.raw(text)` call",
+        meaning: "DSL value built with `raw` outside `#Raw`",
         detail: true,
 
         what: fn(self) -> String {
-            "Raw DSL construction requires an audited `#Unsafe` region"
+            "Raw DSL construction requires an audited `#Raw` region"
         }
 
         why: fn(self) -> String {
@@ -3848,7 +3883,7 @@ DSLOutsideUnsafe: struct {
         }
 
         fix: fn(self) -> String {
-            "Wrap the call in `#Unsafe(\"reason\") {{ … }}`, or use `Type{{...}}` / `Type.from(text)` for validation"
+            "Wrap the call in `#Raw(\"reason\") {{ … }}`, or use `Type{{...}}` / `Type.from(text)` for validation"
         }
     }
 }
@@ -4375,7 +4410,7 @@ InvalidScopedPolicy: struct {
         }
 
         fix: fn(self) -> String {
-            "Use `#Policy(explicit_units)` or `#Policy(copies: .Explicit)`; write memory floors as `!Mem.*` effect denials."
+            "Use a policy the matrix knows, such as `#Policy(explicit_units)`; write memory floors as `!Mem.*` effect denials."
         }
     }
 }
@@ -4457,9 +4492,10 @@ AcronymCasing: struct {
     canonical: String,
 
     impl Diagnostic {
-        code: "E0358",
-        safety_class: .Opinion,
-        safety_reason: "Casing changes no behavior, and Jet keeps acronyms in capitals so one name has one spelling.",
+        code: "L0358",
+        severity: .Lint,
+        tier: .Tidy,
+        lint_name: "acronym_casing",
         meaning: "A type-like name writes an acronym word-cased; acronyms stay in caps",
         detail: true,
         structured_fix: .SourceEdit,
@@ -5845,28 +5881,6 @@ DeferLeavesItsBlock: struct {
     }
 }
 
-CryptoExpertNotAllowed: struct {
-    impl Diagnostic {
-        code: "E0510",
-        safety_class: .Soundness,
-        safety_reason: "The raw crypto primitives skip the checks that keep keys and nonces from being reused or leaked.",
-        expert_path: "`use core.crypto.expert` with an `#Unsafe(reason)` gate",
-        meaning: "A raw crypto primitive used outside the expert gate",
-
-        what: fn(self) -> String {
-            "Raw crypto expert API used without `use core.crypto.expert` and/or outside `#Unsafe` — use `crypto.seal`/`open` instead"
-        }
-
-        why: fn(self) -> String {
-            "Raw crypto primitives are easy to misuse, so they run only inside an explicit expert gate"
-        }
-
-        fix: fn(self) -> String {
-            "Import `core.crypto.expert` and use the required `#Unsafe` gate, or use `crypto.seal`/`open`."
-        }
-    }
-}
-
 ExpiringForce: struct {
     impl Diagnostic {
         code: "E0511",
@@ -5875,15 +5889,15 @@ ExpiringForce: struct {
         meaning: "`Expiring.force` reading past the expiry check",
 
         what: fn(self) -> String {
-            "`Expiring.force` bypasses fallible cache-expiry access — use `get(clock)`"
+            "`Expiring.force` bypasses fallible cache-expiry access — use `get()`"
         }
 
         why: fn(self) -> String {
-            "An expiring value can be past its time, so it is read through `get(clock)`, which reports the expiry"
+            "An expiring value can be past its time, so it is read through `get()`, which reports the expiry"
         }
 
         fix: fn(self) -> String {
-            "Use fallible `Expiring.get(clock)` instead of `Expiring.force`."
+            "Use fallible `Expiring.get()` instead of `Expiring.force`."
         }
     }
 }
@@ -5938,9 +5952,10 @@ MutableNeverReassigned: struct {
     name: String,
 
     impl Diagnostic {
-        code: "E0514",
-        safety_class: .Opinion,
-        safety_reason: "A `^` name nothing writes runs exactly like a `:` name, and Jet refuses it so the binding says what the code does.",
+        code: "L0544",
+        severity: .Lint,
+        tier: .Tidy,
+        lint_name: "mutable_never_reassigned",
         meaning: "A `^` name is never written",
         detail: true,
         structured_fix: .SourceEdit,
@@ -6004,15 +6019,15 @@ SealedBodyJump: struct {
     impl Diagnostic {
         code: "E0519",
         safety_class: .Soundness,
-        safety_reason: "An `#Off` body is in some builds and not others, a `#run` body runs while building, and a `#Pre` or `#Post` condition is checked around a call, so an exit or failure from any of them would make the program take a path its run-time code never chose.",
+        safety_reason: "An `#Off` body is in some builds and not others, a `#run` body runs while building, and a `#Requires` or `#Ensures` condition is checked around a call, so an exit or failure from any of them would make the program take a path its run-time code never chose.",
         expert_path: "none: choose the exit outside the sealed body and handle failures inside it",
-        meaning: "A jump or failure tries to leave an `#Off`, `#run`, `#Pre` or `#Post` body",
+        meaning: "A jump or failure tries to leave an `#Off`, `#run`, `#Requires` or `#Ensures` body",
         detail: true,
 
         what: fn(self) -> String { "{self.jump} can't leave a `{self.construct}` body" }
 
         why: fn(self) -> String {
-            "A sealed body is not the code around it: `#Off` is in some builds and not others, `#run` runs while building, and a `#Pre` or `#Post` condition is a claim checked around a call, so none of them can choose how that code goes on."
+            "A sealed body is not the code around it: `#Off` is in some builds and not others, `#run` runs while building, and a `#Requires` or `#Ensures` condition is a claim checked around a call, so none of them can choose how that code goes on."
         }
 
         fix: fn(self) -> String { "Choose the exit outside the `{self.construct}` body, and handle a failure inside it with `!!` or `or`." }
@@ -6424,6 +6439,7 @@ SubjectShorthandNesting: struct {
         code: "L0512",
         meaning: "Nested subject shorthands",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "subject_shorthand_nesting",
         detail: true,
         no_fix: .Behavior,
@@ -6444,6 +6460,7 @@ RedundantTailReturn: struct {
     impl Diagnostic {
         code: "L0513",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "redundant_tail_return",
         meaning: "Redundant arm-table fallback return",
         detail: true,
@@ -6469,6 +6486,7 @@ SameSubjectDispatch: struct {
     impl Diagnostic {
         code: "L0514",
         severity: .Lint,
+        tier: .Report,
         lint_name: "same_subject_dispatch",
         meaning: "Adjacent categorical guards can be one ordered subject table",
         detail: true,
@@ -6495,6 +6513,7 @@ MessageText: struct {
         code: "L0516",
         meaning: "The default body limit passed by hand through a lower-level call",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "message_text",
         detail: true,
         structured_fix: .SourceEdit,
@@ -6518,6 +6537,7 @@ PathContainmentStringPrefix: struct {
         code: "L0517",
         meaning: "A path containment check done with a string prefix",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "path_containment_string_prefix",
         detail: true,
         structured_fix: .SourceEdit,
@@ -6538,6 +6558,7 @@ RedundantFixedCleanup: struct {
     impl Diagnostic {
         code: "L0518",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "redundant_fixed_cleanup",
         meaning: "Fixed decimal output is immediately stripped of grouping separators",
         detail: true,
@@ -6561,6 +6582,7 @@ UnitScalarRewrap: struct {
     impl Diagnostic {
         code: "L0519",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "unit_scalar_rewrap",
         meaning: "Manual unit unwrap/scale/rewrap hides a direct scalar operation",
         detail: true,
@@ -6587,6 +6609,7 @@ CompleteAsciiCaseLadder: struct {
         code: "L0521",
         meaning: "A full ASCII case ladder instead of a case conversion",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "complete_ascii_case_ladder",
         detail: true,
         structured_fix: .SourceEdit,
@@ -6610,6 +6633,7 @@ WalkFilesFilter: struct {
         code: "L0522",
         meaning: "A hand-written directory filter over `fs.walk`",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "walk_files_filter",
         detail: true,
         structured_fix: .SourceEdit,
@@ -6632,6 +6656,7 @@ RepeatedListHead: struct {
     impl Diagnostic {
         code: "L0523",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "repeated_list_head",
         meaning: "A list repeats the same struct head on every element",
         detail: true,
@@ -6655,6 +6680,7 @@ RawMultilineHtml: struct {
     impl Diagnostic {
         code: "L0524",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "raw_multiline_html",
         meaning: "A multiline HTML fragment is still a plain String",
         detail: true,
@@ -6674,10 +6700,58 @@ RawMultilineHtml: struct {
     }
 }
 
+UnreachableAfterLoop: struct {
+    impl Diagnostic {
+        code: "L0525",
+        severity: .Lint,
+        tier: .Tidy,
+        lint_name: "unreachable_after_loop",
+        meaning: "Lines follow a loop that never ends on its own",
+        detail: true,
+        no_fix: .Ambiguous,
+        fix_next: "Add the `break` that should end the loop, or remove the lines after it.",
+
+        what: fn(self) -> String { "This line never runs: the loop above it never ends" }
+
+        why: fn(self) -> String {
+            "The loop has no `break` that leaves it, so it only ends by `return`, `panic` or the program stopping"
+        }
+
+        fix: fn(self) -> String { "Add the `break` that should end the loop, or remove the lines after it" }
+    }
+}
+
+ConstantLoopCondition: struct {
+    value: String,
+
+    impl Diagnostic {
+        code: "L0526",
+        severity: .Lint,
+        tier: .Report,
+        lint_name: "constant_loop_condition",
+        meaning: "A loop condition is the constant `true` or `false`",
+        detail: true,
+        structured_fix: .SourceEdit,
+        no_fix: None,
+        fix_safety: .BehaviorPreserving,
+
+        what: fn(self) -> String { "This loop condition is always `{self.value}`" }
+
+        why: fn(self) -> String {
+            "A constant condition decides nothing: `true` never stops the loop, which only `break` ends, and `false` never runs the body"
+        }
+
+        fix: fn(self) -> String {
+            "For `true`, write `loop {{ … }}` without the condition; for `false`, remove the loop or give it a condition that can change"
+        }
+    }
+}
+
 RedundantUnitBinding: struct {
     impl Diagnostic {
         code: "L0531",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "redundant_unit_binding",
         meaning: "A fallible Unit call is bound to a wildcard",
         detail: true,
@@ -6876,32 +6950,6 @@ NameSilentlyWins: struct {
     }
 }
 
-FailureDropped: struct {
-    impl Diagnostic {
-        code: "L0539",
-        meaning: "A statement `!!` recovery that never reads `err`, so the failure is dropped without a trace",
-        severity: .Lint,
-        tier: .Report,
-        lint_name: "failure_dropped",
-        detail: true,
-        structured_fix: .SourceEdit,
-        no_fix: None,
-        fix_safety: .BehaviorPreserving,
-
-        what: fn(self) -> String {
-            "This `!!` recovery drops the failure without reading `err`."
-        }
-
-        why: fn(self) -> String {
-            "A statement recovery that never reads `err` swallows the failure: nothing records what went wrong or why ignoring it is safe."
-        }
-
-        fix: fn(self) -> String {
-            "Read `err` in the recovery, or discard it on purpose with `_: err` (or run `jet fix`)."
-        }
-    }
-}
-
 OneShotMutAdjacent: struct {
     name: String,
 
@@ -6952,6 +7000,61 @@ EscapingCaptureWrite: struct {
 
         fix: fn(self) -> String {
             "Make the lambda after the last change to `{self.name}`, keep `{self.name}` in a `Shared` cell the lambda reads, or pass the value to the lambda as a parameter"
+        }
+    }
+}
+
+FilterRebuildToRetain: struct {
+    name: String,
+
+    impl Diagnostic {
+        code: "L0542",
+        severity: .Lint,
+        lint_name: "filter_rebuild_to_retain",
+        meaning: "A List local rebuilt by `filter` into its own name, which `retain` does in place",
+        structured_fix: .SuggestedSourceEdit,
+        no_fix: None,
+        fix_safety: .NeedsReview,
+
+        what: fn(self) -> String {
+            "`{self.name}` is rebuilt by `filter` to keep some of its items"
+        }
+
+        why: fn(self) -> String {
+            "`filter` builds a new list of the items it keeps and the old list is then dropped, one allocation and one copy of every kept item on each pass; `retain` keeps the same items in the same order inside `{self.name}`'s own storage, and a failing test leaves `{self.name}` as it was either way"
+        }
+
+        fix: fn(self) -> String {
+            "Keep the items in place: `{self.name}.retain(…)` with the same test"
+        }
+    }
+}
+
+OwesDebtSpelling: struct {
+    name: String,
+    spelling: String,
+
+    impl Diagnostic {
+        code: "L0543",
+        severity: .Lint,
+        tier: .Tidy,
+        lint_name: "owes_debt_spelling",
+        meaning: "A doc comment states a caller obligation in prose instead of using the compiler-checked debt marker",
+        detail: true,
+        structured_fix: .SuggestedSourceEdit,
+        no_fix: None,
+        fix_safety: .NeedsReview,
+
+        what: fn(self) -> String {
+            "Doc comment on `{self.name}` states a value obligation in prose instead of `{self.spelling}`"
+        }
+
+        why: fn(self) -> String {
+            "A doc comment cannot stop a caller from dropping or forgetting a value on an early return; `{self.spelling}` makes the compiler check every path."
+        }
+
+        fix: fn(self) -> String {
+            "Mark `{self.name}` with `{self.spelling}` so the compiler enforces this obligation."
         }
     }
 }
@@ -7496,55 +7599,23 @@ PersistSharedHandleChangeable: struct {
     }
 }
 
-RelativeImportInPackage: struct {
-    path: String,
-
-    impl Diagnostic {
-        code: "E0623",
-        safety_class: .Opinion,
-        safety_reason: "The import would reach names the package already shares and run safely, and Jet refuses it so a package stays one namespace without file imports.",
-        stage: [.Jet],
-        meaning: "A package file imports another file by relative path",
-        fix_next: "Remove the file import; package files share one namespace.",
-
-        what: fn(self) -> String {
-            "`use \"{self.path}\"` imports a file, but this file belongs to a package"
-        }
-
-        why: fn(self) -> String {
-            "The files of one package share one namespace, so they reach each other's names without imports; only loose files import files by path."
-        }
-
-        fix: fn(self) -> String {
-            "Remove the import and use the names directly, or import another package with `use <package>.[names]`."
-        }
-    }
-}
-
-DuplicatePackageName: struct {
+RedundantModulePrefix: struct {
     name: String,
-    package: String,
-    other: String,
+    owner: String,
+    shorter: String,
 
     impl Diagnostic {
-        code: "E0624",
-        safety_class: .Soundness,
-        safety_reason: "The files of a package share one namespace, so two declarations leave the name with two meanings.",
-        expert_path: "none: each top-level name belongs to one file of the package",
-        stage: [.Jet],
-        meaning: "Two files of one package declare the same top-level name",
+        code: "L3406",
+        severity: .Lint,
+        tier: .Tidy,
+        lint_name: "redundant_module_prefix",
+        meaning: "A public name repeats its package or module prefix",
+        detail: true,
         no_fix: .Ambiguous,
-        fix_next: "Rename one declaration so each package name is declared once.",
 
-        what: fn(self) -> String {
-            "`{self.name}` is declared in two files of package `{self.package}`"
-        }
-
-        why: fn(self) -> String {
-            "The files of one package share one namespace, so each top-level name belongs to exactly one file; the other declaration is in `{self.other}`."
-        }
-
-        fix: fn(self) -> String { "Rename one of the declarations, or keep only one of them." }
+        what: fn(self) -> String { "Public name `{self.name}` repeats `{self.owner}`" }
+        why: fn(self) -> String { "The package or module qualifier already identifies this export." }
+        fix: fn(self) -> String { "Consider `{self.shorter}` if available, or choose a distinct shorter name and update callers." }
     }
 }
 
@@ -7561,7 +7632,7 @@ RunInLibrary: struct {
         what: fn(self) -> String { "A library package can't declare `run: fn`" }
 
         why: fn(self) -> String {
-            "A package is one namespace: an executable package has one `run: fn`, or one in each entry file its `outputs` name, and a library package, which other code imports, has none."
+            "An executable package has one `run: fn`, or one in each entry file its `outputs` name, and a library package, which other code imports, has none."
         }
 
         fix: fn(self) -> String {
@@ -7698,6 +7769,49 @@ ImportPointsUpALayer: struct {
     }
 }
 
+TestRerunsNotACount: struct {
+    impl Diagnostic {
+        code: "E0649",
+        safety_class: .Soundness,
+        safety_reason: "`reruns: N` is how many task orders the test tries; a count below 1 tries none, so the test would pass without running.",
+        expert_path: "none: `reruns:` takes a whole number of at least 1",
+        stage: [.Sema],
+        meaning: "A `#Test` `reruns:` count that isn't a whole number of at least 1",
+        no_fix: .Ambiguous,
+
+        what: fn(self) -> String { "`reruns:` needs a whole number of at least 1" }
+
+        why: fn(self) -> String {
+            "`reruns: N` runs the test up to N times, each in another task order, so N is a count written as a number"
+        }
+
+        fix: fn(self) -> String { "Write a count such as `reruns: 100`." }
+    }
+}
+
+PropertyTestReruns: struct {
+    impl Diagnostic {
+        code: "E0650",
+        safety_class: .Soundness,
+        safety_reason: "A property test reruns its body with generated inputs; trying task orders too would leave a failure with no single seed that replays it.",
+        expert_path: "none: task orders are tried by a unit test",
+        stage: [.Sema],
+        meaning: "A property test (`#Test name: fn(x: T)`, with parameters) given `reruns:`",
+        no_fix: .Design,
+        fix_next: "Move the task-order check into a `#Test(\"…\", reruns: N) {{ … }}` unit test.",
+
+        what: fn(self) -> String { "A property test can't take `reruns:`" }
+
+        why: fn(self) -> String {
+            "A property test already reruns its body with generated inputs; `reruns:` tries task orders of one unit test, and one test does not search both at once"
+        }
+
+        fix: fn(self) -> String {
+            "Remove `reruns:`, or move the task-order check into a `#Test(\"…\", reruns: N) {{ … }}` unit test."
+        }
+    }
+}
+
 CompileTimeReadsRuntimeValue: struct {
     name: String,
 
@@ -7811,7 +7925,7 @@ ArenaViewEscapes: struct {
         code: "E0631",
         safety_class: .Soundness,
         safety_reason: "The view would outlive its arena and point into freed memory.",
-        expert_path: "raw pointers under `#Unsafe(reason)` reach arena storage without the region check",
+        expert_path: "raw pointers under `#Raw(reason)` reach arena storage without the region check",
         meaning: "An arena `view` escapes its region — returned, stored, given away, or captured",
         detail: true,
 
@@ -7837,7 +7951,7 @@ ArenaViewAfterReset: struct {
         code: "E0632",
         safety_class: .Soundness,
         safety_reason: "`reset` frees every value in the arena, so reading the view afterward would read reused memory.",
-        expert_path: "raw pointers under `#Unsafe(reason)` reach arena storage without the region check",
+        expert_path: "raw pointers under `#Raw(reason)` reach arena storage without the region check",
         meaning: "An arena `view` is read after its arena was reset",
         detail: true,
 
@@ -8016,23 +8130,6 @@ ClosedSetElse: struct {
     }
 }
 
-MissingCrateVersion: struct {
-    impl Diagnostic {
-        code: "E0701",
-        safety_class: .Opinion,
-        safety_reason: "An unpinned crate would build and run, and Jet asks for `@version` so each build uses the same crate.",
-        meaning: "A foreign Rust crate without a pinned version",
-
-        what: fn(self) -> String { "Non-`std` `extern rust` crate missing `@version` pin" }
-
-        why: fn(self) -> String {
-            "A foreign crate must pin an exact version so every build uses the same code"
-        }
-
-        fix: fn(self) -> String { "Add an `@version` pin to the non-`std` `extern rust` crate." }
-    }
-}
-
 FfiBoundaryTypeNotAllowed: struct {
     subject: String,
     reason: String,
@@ -8043,77 +8140,15 @@ FfiBoundaryTypeNotAllowed: struct {
         safety_class: .Soundness,
         safety_reason: "The type has no layout the foreign side agrees on, so a value crossing the boundary would be read as other bytes.",
         expert_path: "none: the boundary takes types with an agreed foreign layout",
-        meaning: "An FFI boundary rejects a type or capability outside its checked value/audited #Unsafe tiers",
+        meaning: "An FFI boundary rejects a type, or write or ownership access, outside its checked value/audited #Raw tiers",
         detail: true,
-        fix_next: "Use an FFI-safe scalar or capability type, or put the boundary in an audited #Unsafe region.",
+        fix_next: "Use an FFI-safe scalar or read-only parameter, or put the boundary in an audited #Raw region.",
 
         what: fn(self) -> String { "An FFI boundary rejects {self.subject}" }
 
         why: fn(self) -> String { "{self.reason}" }
 
         fix: fn(self) -> String { "{self.fix_text}" }
-    }
-}
-
-MissingCargo: struct {
-    impl Diagnostic {
-        code: "E0703",
-        safety_class: .Soundness,
-        safety_reason: "Without `cargo` the foreign crate is never built, so its functions have no code to call.",
-        expert_path: "none: install `cargo` to build `extern rust` crates",
-        stage: [.Jet],
-        meaning: "No `cargo` to build a foreign Rust crate",
-        no_fix: .Behavior,
-
-        what: fn(self) -> String { "`cargo` not installed (needed for `extern rust` crates)" }
-
-        why: fn(self) -> String {
-            "A foreign Rust crate is built with `cargo`, and it couldn't be found"
-        }
-
-        fix: fn(self) -> String { "Install `cargo` or provide it on `PATH`." }
-    }
-}
-
-ForeignCrateBuildFailed: struct {
-    impl Diagnostic {
-        code: "E0704",
-        safety_class: .Soundness,
-        safety_reason: "The foreign crate did not build, so its functions have no code to call.",
-        expert_path: "none: the crate builds before its functions are called",
-        stage: [.Jet],
-        meaning: "A foreign Rust crate that failed to fetch or build",
-        no_fix: .Behavior,
-
-        what: fn(self) -> String { "Foreign crate fetch/build failed (cargo detail indented)" }
-
-        why: fn(self) -> String {
-            "Cargo could not fetch or build the foreign crate this program uses"
-        }
-
-        fix: fn(self) -> String {
-            "Inspect the cargo error, then fix the foreign crate and rerun the build."
-        }
-    }
-}
-
-ForeignSignatureMismatch: struct {
-    impl Diagnostic {
-        code: "E0705",
-        safety_class: .Soundness,
-        safety_reason: "A Jet signature that differs from the foreign one would call the function with the wrong arguments or read its result as the wrong type.",
-        expert_path: "none: the Jet signature matches the foreign one",
-        stage: [.Jet],
-        meaning: "A foreign Rust path whose signature differs from the Jet one",
-        no_fix: .Behavior,
-
-        what: fn(self) -> String { "`= \"rust::path\"` doesn't match the Jet signature" }
-
-        why: fn(self) -> String {
-            "The Jet signature is the checked contract for the foreign function, so the foreign path must have the same signature"
-        }
-
-        fix: fn(self) -> String { "Make the Rust path and Jet signature agree." }
     }
 }
 
@@ -8555,6 +8590,7 @@ FixedTimingUnconfirmedTarget: struct {
         safety_class: .Soundness,
         safety_reason: "No engine on the target states that its code runs in fixed time, so a hardened package could leak its fixed-timing values there.",
         expert_path: "none: a hardened package with fixed-timing values builds for a confirmed target",
+        stage: [.Build],
         meaning: "A `policy.harden` package with `timing: .Fixed` values is built for a target where no host is confirmed to run them in fixed time",
         detail: true,
         fix_next: "Build for a native target, where the program checks its host when it starts, or remove `harden: true` from the package's `policy:`.",
@@ -8662,7 +8698,7 @@ ProhibitedEffectReached: struct {
         }
 
         fix: fn(self) -> String {
-            "Remove the offending effect, return a fallible result, add facts or a `#Pre`/refinement proof, widen the ceiling, or drop the prohibition"
+            "Remove the offending effect, return a fallible result, add facts or a `#Requires`/refinement proof, widen the ceiling, or drop the prohibition"
         }
     }
 }
@@ -9098,7 +9134,7 @@ UnknownContextField: struct {
         }
 
         fix: fn(self) -> String {
-            "Use a listed context field, install an `#Effect` trait's provider (`#Context(Clock: fixed_clock)`), or declare the key: `#ContextKey frame_index: 0`, then `#Context(frame_index: 3)` and `context.get(frame_index)`."
+            "Use a listed context field, install an `#Effect` trait's provider (`#Context(Time: fixed_clock)`), or declare the key: `#ContextKey frame_index: 0`, then `#Context(frame_index: 3)` and `context.get(frame_index)`."
         }
     }
 }
@@ -9107,20 +9143,20 @@ ContextFieldTypeMismatch: struct {
     impl Diagnostic {
         code: "E0762",
         safety_class: .Soundness,
-        safety_reason: "The code that reads the context field takes its declared type, so a value of another type would be read as the wrong type.",
-        expert_path: "none: the field takes its declared type",
-        meaning: "A `#Context` field given a value of the wrong type",
+        safety_reason: "The code that reads the context field or invokes the `#Effect` trait relies on its declared type or trait implementation, so a value of another type would violate type safety.",
+        expert_path: "none: the field or `#Effect` slot takes its declared type or trait implementation",
+        meaning: "A `#Context` field or `#Effect` trait slot given a value of the wrong type",
         no_fix: .Ambiguous,
 
         what: fn(self) -> String {
-            "`#Context` field type mismatch (`allocator` takes an allocator handle or `mem.Allocator`, `dir` takes `String` or `files.Path`, `env` takes `[String:String]` or `{{KEY: \"value\"}}`)"
+            "`#Context` field or `#Effect` handler type mismatch (`allocator` takes an allocator handle or `mem.Allocator`, `dir` takes `String` or `files.Path`, `env` takes `[String:String]` or `{{KEY: \"value\"}}`, and an `#Effect` trait label takes a type implementing that trait)"
         }
 
         why: fn(self) -> String {
-            "Each context field (`allocator`, `logger`, `on_stop`, `dir`, `env`) holds one kind of value, so the code under it can rely on that type"
+            "Each `#Context` field (`allocator`, `logger`, `on_stop`, `dir`, `env`) and `#Effect` trait slot holds one required type or trait implementation, so code under the block can rely on it"
         }
 
-        fix: fn(self) -> String { "Give each `#Context` field its required type." }
+        fix: fn(self) -> String { "Give each `#Context` field its required type, or pass a value implementing the named `#Effect` trait." }
     }
 }
 
@@ -9556,7 +9592,7 @@ NonSwappableEffectContext: struct {
     impl Diagnostic {
         code: "E0782",
         safety_class: .Soundness,
-        safety_reason: "Non-swappable machine and structural effects such as `Unsafe`, `Panic`, `Mem.*`, `FFI.*`, and `Meta.*` cannot be discharged by installing a user provider in `#Context`.",
+        safety_reason: "Non-swappable machine and structural effects such as `Raw`, `Panic`, `Mem.*`, `FFI.*`, and `Meta.*` cannot be discharged by installing a user provider in `#Context`.",
         expert_path: "none: structural and non-swappable effects are controlled by authority and effect rows, not `#Context` providers",
         meaning: "A `#Context` block tries to install a handler for a non-swappable effect",
 
@@ -9565,7 +9601,7 @@ NonSwappableEffectContext: struct {
         }
 
         why: fn(self) -> String {
-            "Structural and non-swappable effects (`Unsafe`, `Panic`, `Mem.*`, `FFI.*`, `Meta.*`, or any `#Effect(swappable: false)` trait) represent language or machine guarantees that cannot be replaced or discharged by a local handler"
+            "Structural and non-swappable effects (`Raw`, `Panic`, `Mem.*`, `FFI.*`, `Meta.*`, or any `#Effect(swappable: false)` trait) represent language or machine guarantees that cannot be replaced or discharged by a local handler"
         }
 
         fix: fn(self) -> String {
@@ -9673,6 +9709,34 @@ IdempotentRouteNotRepeatable: struct {
     }
 }
 
+StateArgumentNotModuleVariable: struct {
+    global: String,
+    entry: String,
+    reason: String,
+
+    impl Diagnostic {
+        code: "E0788",
+        safety_class: .Soundness,
+        safety_reason: "A scoped `State(…)` entry narrows module state to one changeable module variable; naming anything else leaves the row with no valid storage target.",
+        expert_path: "none: name a visible `^` module variable, or write bare `State`",
+        meaning: "A State(…) effect argument does not name a changeable module variable",
+        detail: true,
+        no_fix: .Ambiguous,
+
+        what: fn(self) -> String {
+            "`{self.global}` in `{self.entry}` is not a changeable module variable"
+        }
+
+        why: fn(self) -> String {
+            "A state entry narrows module state to one variable this code may read or change; `{self.global}` is {self.reason}"
+        }
+
+        fix: fn(self) -> String {
+            "Name a `^` module variable visible here, such as `State(score)`, or write `State` for every one."
+        }
+    }
+}
+
 FormActionInputMismatch: struct {
     action: String,
     form: String,
@@ -9683,7 +9747,7 @@ FormActionInputMismatch: struct {
         safety_reason: "The action boundary receives exactly the form's input type, so another type would reach the action as a value of the wrong type.",
         expert_path: "none: the action accepts the form's type",
         meaning: "A form action does not accept the form's derived input type",
-        fix_next: "Change the action's first parameter to `{{form}}`.",
+        fix_next: "Change the action's first parameter to the form's derived input type.",
 
         what: fn(self) -> String { "Form action `{self.action}` does not accept `{self.form}`" }
 
@@ -9859,18 +9923,18 @@ ContractFailed: struct {
         safety_reason: "A contract evaluated false, so the function ran outside the conditions it promised.",
         expert_path: "none: the caller or the function is fixed",
         stage: [.Runtime],
-        meaning: "A `#Pre`/`#Post` contract clause failed — checked in every build, not a debug/release split",
+        meaning: "A `#Requires`/`#Ensures` contract clause failed — checked in every build, not a debug/release split",
         detail: true,
         no_fix: .Behavior,
 
-        what: fn(self) -> String { "`#{{Pre|Post}} contract failed: {self.msg}`" }
+        what: fn(self) -> String { "`#{{Requires|Ensures}} contract failed: {self.msg}`" }
 
         why: fn(self) -> String {
-            "A `#Pre` (argument claim, checked at entry) or `#Post` (`result` claim, checked before return) condition evaluated false at runtime. `{self.msg}` is the clause's own message string. Checked in every build (not a debug/release split) — with file:line."
+            "A `#Requires` (argument claim, checked at entry) or `#Ensures` (`result` claim, checked before return) condition evaluated false at runtime. `{self.msg}` is the clause's own message string. Checked in every build (not a debug/release split) — with file:line."
         }
 
         fix: fn(self) -> String {
-            "Fix the caller (a failed `#Pre` means an argument violated the function's stated contract) or the function body (a failed `#Post` means it broke its own promise about the result)."
+            "Fix the caller (a failed `#Requires` means an argument violated the function's stated contract) or the function body (a failed `#Ensures` means it broke its own promise about the result)."
         }
     }
 }
@@ -10052,17 +10116,19 @@ MemoryOperationOutsideUnsafe: struct {
         code: "E3101",
         safety_class: .Soundness,
         safety_reason: "The operation can violate memory safety, so outside an audited region nobody vouches for it.",
-        expert_path: "`#Unsafe` around the operation",
-        meaning: "Low-level memory operation used outside an `#Unsafe(\"…\")` block",
+        expert_path: "`#Raw(\"…\")` around the operation, or `-[Raw]>` on the function",
+        meaning: "Low-level memory operation used outside a `#Raw(\"…\")` scrub and outside a `-[Raw]>` function",
         detail: true,
 
-        what: fn(self) -> String { "`{self.op}` can only run inside an `#Unsafe` block." }
+        what: fn(self) -> String { "`{self.op}` can only run where the `Raw` duty is held." }
 
         why: fn(self) -> String {
             "This operation can violate memory safety, so it must sit in an audited region."
         }
 
-        fix: fn(self) -> String { "Wrap it: `#Unsafe(\"why this is safe\") {{ … }}`." }
+        fix: fn(self) -> String {
+            "Wrap it: `#Raw(\"why this is safe\") {{ … }}`, or write `-[Raw]>` on the function so each caller vouches."
+        }
     }
 }
 
@@ -10087,110 +10153,44 @@ MemoryTierWithoutUse: struct {
     }
 }
 
-UnsafeCallOutsideUnsafe: struct {
+RawCallOutsideRaw: struct {
     fn_name: String,
 
     impl Diagnostic {
         code: "E3103",
         safety_class: .Soundness,
-        safety_reason: "The compiler cannot check an `#Unsafe` function's contract, so a caller outside an audited region vouches for nothing.",
-        expert_path: "`#Unsafe` around the call",
-        meaning: "`#Unsafe fn` called without an enclosing `#Unsafe(\"…\")` block",
+        safety_reason: "The compiler cannot check a `-[Raw]>` function's contract, so a caller that neither scrubs the duty nor passes it on vouches for nothing.",
+        expert_path: "`#Raw(\"…\")` around the call, or `-[Raw]>` on the caller",
+        meaning: "A `-[Raw]>` function called outside a `#Raw(\"…\")` scrub by a function whose row does not carry `Raw`",
         detail: true,
 
-        what: fn(self) -> String { "`{self.fn_name}` is an `#Unsafe` function." }
+        what: fn(self) -> String { "`{self.fn_name}` carries the `Raw` duty." }
 
         why: fn(self) -> String {
-            "Its contract can't be checked by the compiler, so the caller must vouch for it."
+            "Its contract can't be checked by the compiler, so the caller must vouch for it once or pass the duty on."
         }
 
-        fix: fn(self) -> String { "Call it inside `#Unsafe(\"…\") {{ … }}`." }
+        fix: fn(self) -> String {
+            "Call it inside `#Raw(\"why this is safe\") {{ … }}`, or write `-[Raw]>` on the caller so its own callers vouch."
+        }
     }
 }
 
-UnsafeForbiddenByPolicy: struct {
+RawForbiddenByPolicy: struct {
     impl Diagnostic {
         code: "E3105",
         safety_class: .Soundness,
-        safety_reason: "Policy forbids unsafe code here, and a lexical gate cannot widen the safety floor.",
+        safety_reason: "Policy forbids raw code here, and a lexical scrub cannot widen the safety floor.",
         expert_path: "none: the policy owner changes the outer policy",
-        meaning: "An `#Unsafe` gate violates an organization/package `.Forbid` floor",
+        meaning: "A `#Raw` scrub or a `Raw` duty violates an organization/package `.Forbid` floor",
         detail: true,
 
-        what: fn(self) -> String { "Organization or package policy forbids unsafe code." }
+        what: fn(self) -> String { "Organization or package policy forbids raw code." }
 
-        why: fn(self) -> String { "A lexical gate cannot widen the effective safety floor." }
+        why: fn(self) -> String { "A lexical `#Raw` scrub cannot widen the effective safety floor." }
 
         fix: fn(self) -> String {
             "Remove the operation or have the policy owner change the outer policy."
-        }
-    }
-}
-
-InvalidUnsafeObligationMode: struct {
-    impl Diagnostic {
-        code: "E3106",
-        safety_class: .Soundness,
-        safety_reason: "The obligation mode has no meaning at this gate, so the gate states no obligations.",
-        expert_path: "none: a permitted obligation mode",
-        meaning: "`.PerSite` gate selection is missing or `.Skip` is used without `.PerSite`",
-        detail: true,
-
-        what: fn(self) -> String { "This unsafe gate must choose a permitted obligation mode." }
-
-        why: fn(self) -> String {
-            "`.PerSite` requires `.Track`/`.Skip`, and `.Skip` has no ambient meaning outside `.PerSite`."
-        }
-
-        fix: fn(self) -> String {
-            "Add `obligations: .Track`, or use `.Skip` only under a package `.PerSite` policy."
-        }
-    }
-}
-
-MissingUnsafeObligation: struct {
-    operation: String,
-    obligations: String,
-
-    impl Diagnostic {
-        code: "E3107",
-        safety_class: .Soundness,
-        safety_reason: "The policy requires a typed proof after each low-level operation, so without it the operation has no proof.",
-        expert_path: "none: the obligations are stated",
-        meaning: "A low-level operation is missing one or more required typed obligations",
-        detail: true,
-
-        what: fn(self) -> String {
-            "`{self.operation}` is missing unsafe obligations: `{self.obligations}`."
-        }
-
-        why: fn(self) -> String {
-            "Effective `.Obligations` policy requires a typed proof immediately after each low-level operation."
-        }
-
-        fix: fn(self) -> String {
-            "Add `assert valid_ptr, aligned, no_alias`, reduced to the operation-specific required subset."
-        }
-    }
-}
-
-InvalidUnsafeOption: struct {
-    impl Diagnostic {
-        code: "E3108",
-        safety_class: .Soundness,
-        safety_reason: "Unsafe proof vocabulary is closed, so an unknown option proves nothing.",
-        expert_path: "none: options from the closed vocabulary",
-        stage: [.Parse, .Sema],
-        meaning: "Unknown unsafe option/obligation, or an obligation assertion outside `#Unsafe`",
-        detail: true,
-        no_fix: .Ambiguous,
-
-        what: fn(self) -> String { "Invalid unsafe option or obligation assertion." }
-
-        why: fn(self) -> String { "Unsafe proof vocabulary is closed and site-bound." }
-
-        fix: fn(self) -> String {
-            "Use only `obligations: .Track`/`.Skip` and `valid_ptr`, `aligned`, `no_alias` inside `#Unsafe`."
         }
     }
 }
@@ -10212,7 +10212,7 @@ InvalidGatePolicy: struct {
         }
 
         fix: fn(self) -> String {
-            "Fix `JET_ORG_UNSAFE_POLICY` and its manifest-shaped `policy: {{ unsafe: .Obligations, impure: .GateOnly, nondeterministic: .GateOnly }}` file, or remove the variable."
+            "Fix `JET_ORG_UNSAFE_POLICY` and its manifest-shaped `policy: {{ raw: .GateOnly, impure: .GateOnly, nondeterministic: .GateOnly }}` file, or remove the variable."
         }
     }
 }
@@ -10264,27 +10264,6 @@ DuplicateSwizzleLane: struct {
     }
 }
 
-MissingUnsafeReason: struct {
-    impl Diagnostic {
-        code: "E3112",
-        safety_class: .Opinion,
-        safety_reason: "The region would run the same with no reason, and Jet makes the audit sentence mandatory so a reviewer reads why it is safe.",
-        stage: [.Parse, .Sema],
-        meaning: "`#Unsafe` block/function missing its required reason argument",
-        detail: true,
-
-        what: fn(self) -> String { "This `#Unsafe` block/function has no reason." }
-
-        why: fn(self) -> String {
-            "Every gated region/function must record why it cannot break memory safety; the audit sentence is mandatory."
-        }
-
-        fix: fn(self) -> String {
-            "Add the reason: `#Unsafe(\"why this is safe\") {{ … }}` or `#Unsafe(\"why this is safe\") name: fn ...`."
-        }
-    }
-}
-
 RawMemoryOutsideKernel: struct {
     operation: String,
     path: String,
@@ -10317,8 +10296,8 @@ RawAddressIntoKernel: struct {
     impl Diagnostic {
         code: "E3114",
         safety_class: .Soundness,
-        safety_reason: "Code outside the kernel files reaches a kernel's public function or field without a gate, so the address it hands the raw operation is one no audit checked.",
-        expert_path: "`#Unsafe(\"…\")` on the kernel function, so each caller vouches for the address",
+        safety_reason: "Code outside the kernel files reaches a kernel's public function or field without carrying the `Raw` duty, so the address it hands the raw operation is one no audit checked.",
+        expert_path: "`-[Raw]>` on the kernel function, so each caller scrubs with `#Raw(\"…\")` and vouches for the address",
         meaning: "A memory kernel's public function or field carries a caller-chosen address to a raw memory operation",
         detail: true,
 
@@ -10327,11 +10306,34 @@ RawAddressIntoKernel: struct {
         }
 
         why: fn(self) -> String {
-            "Code outside the kernel files reaches `{self.subject}` without a gate, so the address `{self.operation}` uses would skip the kernel's audit."
+            "Code outside the kernel files reaches `{self.subject}` without the `Raw` duty, so the address `{self.operation}` uses would skip the kernel's audit."
         }
 
         fix: fn(self) -> String {
-            "Take an owner or a `View<T>` instead of the address, make the field `priv`, or mark the function `#Unsafe(\"…\")` so each caller vouches for the address."
+            "Take an owner or a `View<T>` instead of the address, make the field `priv`, or write `-[Raw]>` on the function so each caller scrubs with `#Raw(\"…\")` and vouches for the address."
+        }
+    }
+}
+
+RawFunctionSite: struct {
+    name: String,
+
+    impl Diagnostic {
+        code: "E3115",
+        safety_class: .Soundness,
+        safety_reason: "A `#Raw` on a function would scrub the `Raw` duty for every caller at once, so no caller's row or scrub would record that it reaches raw code.",
+        expert_path: "none: `-[Raw]>` passes the duty on, and `#Raw(\"…\")` scrubs it inside the body",
+        meaning: "`#Raw` on a function that is not a foreign-ABI vouch (`#[Raw(\"…\"), FFI(lang)]` or `#[Import(c), Raw(\"…\")]`)",
+        detail: true,
+
+        what: fn(self) -> String { "`#Raw` is written on `{self.name}`, which is not a foreign function." }
+
+        why: fn(self) -> String {
+            "On a function, `#Raw` is only the foreign-ABI vouch; any other function either passes the `Raw` duty on in its row or scrubs it once inside its body."
+        }
+
+        fix: fn(self) -> String {
+            "Write `-[Raw]>` on `{self.name}` so each caller vouches, or wrap the raw part of its body in `#Raw(\"why this is safe\") {{ … }}`."
         }
     }
 }
@@ -10340,6 +10342,7 @@ ImpureReason: struct {
     impl Diagnostic {
         code: "L3102",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "impure_reason",
         meaning: "`#Impure` block missing its reason argument — write `#Impure(\"…\") {{ … }}`",
         detail: true,
@@ -10359,6 +10362,7 @@ AllowReason: struct {
     impl Diagnostic {
         code: "L3103",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "allow_reason",
         meaning: "A lint allowance has no reason",
         detail: true,
@@ -10373,6 +10377,108 @@ AllowReason: struct {
         fix: fn(self) -> String {
             "Add the reason slot: `#Allow(Jet.LintName, \"why this lint does not apply\")`."
         }
+    }
+}
+
+RawReason: struct {
+    impl Diagnostic {
+        code: "L3104",
+        severity: .Lint,
+        tier: .Tidy,
+        lint_name: "raw_reason",
+        meaning: "A `#Raw` scrub or foreign-ABI vouch has no reason — write `#Raw(\"…\") {{ … }}`",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "This `#Raw` has no reason." }
+
+        why: fn(self) -> String {
+            "Every scrub of the `Raw` duty records, in one line, why the code it vouches for cannot break memory safety."
+        }
+
+        fix: fn(self) -> String { "Add the reason: `#Raw(\"the index is checked above\") {{ … }}`." }
+    }
+}
+
+DropReason: struct {
+    impl Diagnostic {
+        code: "L3105",
+        severity: .Lint,
+        tier: .Tidy,
+        lint_name: "drop_reason",
+        meaning: "A `.drop(…)` of a failure has no reason — write `.drop(\"…\")`",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "This `.drop` has no reason." }
+
+        why: fn(self) -> String {
+            "Every deliberately dropped failure records, in one line, why ignoring it is safe."
+        }
+
+        fix: fn(self) -> String { "Add the reason: `.drop(\"the cache is rebuilt on the next read\")`." }
+    }
+}
+
+WaiveReason: struct {
+    impl Diagnostic {
+        code: "L3106",
+        severity: .Lint,
+        tier: .Tidy,
+        lint_name: "waive_reason",
+        meaning: "A `#Waive` of a trait law has no reason — write `#Waive(Law, \"…\")`",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "This `#Waive` has no reason." }
+
+        why: fn(self) -> String {
+            "Every waived trait law records, in one line, why the implementation may break it."
+        }
+
+        fix: fn(self) -> String { "Add the reason: `#Waive(Law, \"why this implementation may break the law\")`." }
+    }
+}
+
+NondeterministicReason: struct {
+    impl Diagnostic {
+        code: "L3107",
+        severity: .Lint,
+        tier: .Tidy,
+        lint_name: "nondeterministic_reason",
+        meaning: "A `#Nondeterministic` block has no reason — write `#Nondeterministic(\"…\") {{ … }}`",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "This `#Nondeterministic` block has no reason." }
+
+        why: fn(self) -> String {
+            "Every nondeterministic block records, in one line, why its result is still reproducible."
+        }
+
+        fix: fn(self) -> String {
+            "Add the reason: `#Nondeterministic(\"the order is sorted before it is read\") {{ … }}`."
+        }
+    }
+}
+
+ScrubReason: struct {
+    impl Diagnostic {
+        code: "L3108",
+        severity: .Lint,
+        tier: .Tidy,
+        lint_name: "scrub_reason",
+        meaning: "A `#Scrub` of a value tag has no reason — write `#Scrub(Tag, \"…\")`",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "This `#Scrub` has no reason." }
+
+        why: fn(self) -> String {
+            "Every scrubbed value tag records, in one line, why the result no longer carries the tagged data."
+        }
+
+        fix: fn(self) -> String { "Add the reason: `#Scrub(Secret, \"only the hash leaves this function\")`." }
     }
 }
 
@@ -10433,7 +10539,7 @@ NonCAbiType: struct {
         safety_class: .Soundness,
         safety_reason: "The type has no stable C ABI, so the foreign function would read or write it with the wrong layout.",
         expert_path: "none: a C-compatible type at the edge",
-        meaning: "Non-C-ABI type in `#Import` / `#Bindgen` fn signature",
+        meaning: "Non-C-ABI type in `#Import` fn signature",
         detail: true,
 
         what: fn(self) -> String {
@@ -10441,7 +10547,7 @@ NonCAbiType: struct {
         }
 
         why: fn(self) -> String {
-            "`#Import` / `#Bindgen` functions must use types with a stable C ABI at the edge. A `jet build` run reports this C boundary or linker diagnostic."
+            "`#Import` functions must use types with a stable C ABI at the edge. A `jet build` run reports this C boundary or linker diagnostic."
         }
 
         fix: fn(self) -> String {
@@ -10474,81 +10580,6 @@ DuplicateCLibraryUse: struct {
     }
 }
 
-OverlayBindingConflict: struct {
-    name: String,
-    lib: String,
-
-    impl Diagnostic {
-        code: "E3205",
-        safety_class: .Soundness,
-        safety_reason: "The overlay's Jet signature disagrees with the C symbol it replaces, so calls would pass the wrong types.",
-        expert_path: "none: the overlay keeps a compatible signature",
-        meaning: "Overlay symbol clashes with bindgen (incompatible signature)",
-        detail: true,
-
-        what: fn(self) -> String { "Overlay `{self.name}` disagrees with the generated binding." }
-
-        why: fn(self) -> String {
-            "User `#Import c.{self.lib}: module` may override bindgen symbols, but the Jet signature must stay compatible when replacing."
-        }
-
-        fix: fn(self) -> String {
-            "Match the generated signature, or rename your overlay function."
-        }
-    }
-}
-
-ReservedBindgenSegment: struct {
-    path: String,
-    lib: String,
-
-    impl Diagnostic {
-        code: "E3206",
-        safety_class: .Soundness,
-        safety_reason: "The `__bindgen__` segment is where generated bindings live, so a user module there gives the path two owners.",
-        expert_path: "none: declare overlays as `#Import c.<lib>: module`",
-        stage: [.Parse],
-        meaning: "User declared reserved `__bindgen__` segment",
-        detail: true,
-        no_fix: .Ambiguous,
-
-        what: fn(self) -> String {
-            "Module path `{self.path}` uses the reserved segment `__bindgen__`."
-        }
-
-        why: fn(self) -> String {
-            "Autogen lives in `c.{self.lib}.__bindgen__`; users declare overlays as `#Import c.{self.lib}: module` only."
-        }
-
-        fix: fn(self) -> String {
-            "Drop `__bindgen__` from your module path, or use `#Import c.{self.lib}: module {{ … }}`."
-        }
-    }
-}
-
-BindgenOutsideGenerated: struct {
-    lib: String,
-
-    impl Diagnostic {
-        code: "E3207",
-        safety_class: .Soundness,
-        safety_reason: "`#Bindgen` signatures are trusted as generated from the header, so hand-written ones would be trusted without that check.",
-        expert_path: "none: use `#Import c.<lib>: module`",
-        meaning: "`#Bindgen` outside generated `.jet/bindings/c/` file",
-        detail: true,
-
-        what: fn(self) -> String { "`#Bindgen` is only allowed in generated cache files." }
-
-        why: fn(self) -> String {
-            "`.jet/bindings/c/{self.lib}.jet` is written by `jet inspect bind`; hand-written sources use `#Import c.{self.lib}: module`."
-        }
-
-        fix: fn(self) -> String {
-            "Edit your overlay file with `#Import c.{self.lib}: module`, or regenerate the cache with `jet inspect bind`."
-        }
-    }
-}
-
 BindingGenerationFailed: struct {
     header: String,
     reason: String,
@@ -10560,40 +10591,17 @@ BindingGenerationFailed: struct {
         safety_reason: "The header produced no bindings, so the library's names have no Jet signatures.",
         expert_path: "none: the header is fixed",
         stage: [.Jet],
-        meaning: "`jet inspect bind` / header translation failed",
+        meaning: "A bridge package or data binder could not generate bindings from its input",
         detail: true,
         no_fix: .Behavior,
-        fix_next: "Correct the header path or install the development headers, then inspect the binding if needed.",
+        fix_next: "Correct the header path or install the development headers.",
 
         what: fn(self) -> String { "Could not generate bindings from `{self.header}`." }
 
         why: fn(self) -> String { "{self.reason}" }
 
         fix: fn(self) -> String {
-            "Fix the header path, install dev headers, run `jet inspect bind` manually for details, or hand-write `#Import c.{self.lib}: module`."
-        }
-    }
-}
-
-ComWithoutWindows: struct {
-    impl Diagnostic {
-        code: "E3260",
-        safety_class: .Soundness,
-        safety_reason: "COM is a Windows facility, so on another host there is nothing to call.",
-        expert_path: "none: build for Windows",
-        stage: [.Load],
-        meaning: "`com.*` or COM binding requested away from a Windows host",
-        detail: true,
-        no_fix: .Behavior,
-
-        what: fn(self) -> String { "`com.*` needs a Windows host." }
-
-        why: fn(self) -> String {
-            "COM type libraries, apartments, the registry, and IDispatch are Windows facilities."
-        }
-
-        fix: fn(self) -> String {
-            "Generate, build, and run the COM module on a Windows host; use a non-COM boundary for other targets."
+            "Fix the header path, install dev headers, or hand-write `#Import c.{self.lib}: module`."
         }
     }
 }
@@ -10706,18 +10714,18 @@ UnknownCallingConvention: struct {
         safety_reason: "The calling convention is not a ratified ABI, so calls would pass arguments in no defined way.",
         expert_path: "none: a ratified ABI name",
         stage: [.Parse, .Sema],
-        meaning: "`#ABI` on `extern rust` (Rust FFI has no C calling convention to pick), or `#ABI(name)` names an unknown C calling convention",
+        meaning: "`#ABI(name)` names an unknown C calling convention",
         detail: true,
         no_fix: .Ambiguous,
 
         what: fn(self) -> String { "`{self.abi}` is not a known C calling convention." }
 
         why: fn(self) -> String {
-            "`#ABI` accepts only the ratified native ABI names — `#ABI` also never applies to `extern rust` (Rust FFI keeps its own declared ABI)."
+            "`#ABI` accepts only the ratified native ABI names."
         }
 
         fix: fn(self) -> String {
-            "Use `system`, `cdecl`, `stdcall`, `fastcall`, `win64`, or `sysv64`, or remove `#ABI` from the `extern rust` function."
+            "Use `system`, `cdecl`, `stdcall`, `fastcall`, `win64`, or `sysv64`."
         }
     }
 }
@@ -10769,20 +10777,20 @@ InlineForeignOutsideUnsafe: struct {
     impl Diagnostic {
         code: "E3215",
         safety_class: .Soundness,
-        safety_reason: "Inline C, C++ or asm can violate memory safety, so outside an audited region nobody vouches for it.",
-        expert_path: "an enclosing `#Unsafe(reason)` gate",
-        meaning: "An inline C, C++ or assembly function outside `#Unsafe`",
+        safety_reason: "Inline C or asm can violate memory safety, so without a foreign-ABI vouch nobody vouches for it.",
+        expert_path: "the foreign-ABI vouch `#[Raw(reason), FFI(lang)]` on the function",
+        meaning: "An inline C or assembly function without the `#[Raw(\"…\"), FFI(lang)]` foreign-ABI vouch",
 
         what: fn(self) -> String {
-            "`#FFI(<lang>)` inline foreign fn in an unsafe language (`c`/`cpp`/`asm`) lacks the enclosing `#Unsafe(\"reason\")` gate"
+            "`#FFI(<lang>)` inline foreign fn in an unsafe language (`c`/`asm`) lacks the `#Raw(\"reason\")` foreign-ABI vouch"
         }
 
         why: fn(self) -> String {
-            "C, C++ and assembly can break memory safety, so an inline body in one of them must state why it is sound inside `#Unsafe`"
+            "C and assembly can break memory safety, so an inline body in one of them must state why it is sound; this vouch is the one function site `#Raw` takes, and the function's callers still carry the `Raw` duty of the foreign call"
         }
 
         fix: fn(self) -> String {
-            "Wrap inline foreign code in an enclosing `#Unsafe(\"reason\")` gate."
+            "Vouch for the foreign body on the function: `#[Raw(\"reason\"), FFI(<lang>)] name: fn …`."
         }
     }
 }
@@ -10816,21 +10824,21 @@ CBindingMemberMissing: struct {
         code: "E3217",
         safety_class: .Soundness,
         safety_reason: "No binding declares the member, so the name has no foreign symbol.",
-        expert_path: "none: generate the binding or declare an overlay",
+        expert_path: "none: declare the member in `#Import c.<lib>: module`",
         stage: [.Sema],
         meaning: "A C library module has no binding for the named member",
         detail: true,
         no_fix: .Behavior,
-        fix_next: "Generate the library's binding from its header, or declare the member in an `#Import c.<lib>: module` overlay.",
+        fix_next: "Declare the member in the library's `#Import c.<lib>: module`.",
 
         what: fn(self) -> String { "C library `{self.lib}` has no binding named `{self.member}`." }
 
         why: fn(self) -> String {
-            "Neither the binding cache `.jet/bindings/c/{self.lib}.jet` nor an `#Import c.{self.lib}: module` overlay declares `{self.member}`; without a cache the library binds nothing."
+            "No `#Import c.{self.lib}: module` declares `{self.member}`, so the name binds no C symbol."
         }
 
         fix: fn(self) -> String {
-            "Import the header by path (`use name: \"<dir>/{self.lib}.h\"`) so the compiler binds it, refresh the cache with `jet inspect bind <header.h> --pkg {self.lib}`, or declare `{self.member}` in `#Import c.{self.lib}: module`."
+            "Declare `{self.member}` in `#Import c.{self.lib}: module`."
         }
     }
 }
@@ -10870,12 +10878,12 @@ CThreadTouchesModuleState: struct {
         code: "E3219",
         safety_class: .Soundness,
         safety_reason: "C calls an `#Export(c)` function or a C callback on a thread it chooses, where unsynchronized access to changeable module state would race the main task, which owns it.",
-        expert_path: "pass the state as a parameter, keep shared state in `Shared{{…}}`, or confine every write inside `#Unsafe`",
+        expert_path: "pass the state as a parameter, keep shared state in `Shared{{…}}`, or confine every write inside `#Raw`",
         stage: [.Sema],
         meaning: "An `#Export(c)` function or a C callback reads or writes changeable module state directly or transitively",
         detail: true,
         no_fix: .Behavior,
-        fix_next: "Pass the state as a parameter, keep shared state in `Shared{{…}}`, or confine every write inside `#Unsafe`.",
+        fix_next: "Pass the state as a parameter, keep shared state in `Shared{{…}}`, or confine every write inside `#Raw`.",
 
         what: fn(self) -> String { "{self.entry} uses changeable module state `{self.state_name}`." }
 
@@ -10884,7 +10892,7 @@ CThreadTouchesModuleState: struct {
         }
 
         fix: fn(self) -> String {
-            "Pass `{self.state_name}` as a parameter, keep shared state in `Shared{{…}}`, or confine every write to `{self.state_name}` inside `#Unsafe`."
+            "Pass `{self.state_name}` as a parameter, keep shared state in `Shared{{…}}`, or confine every write to `{self.state_name}` inside `#Raw`. State the runtime itself writes at start-up needs none of these: the runtime refuses to start or restart in a process that has already started or attached another thread (R0815)."
         }
     }
 }
@@ -10894,19 +10902,19 @@ NoInlineForeignBinder: struct {
         code: "E3220",
         safety_class: .Soundness,
         safety_reason: "The language has no inline foreign binder, so the body has no code.",
-        expert_path: "none: `c`, `cpp` or `asm`",
+        expert_path: "none: `c` or `asm`",
         meaning: "An inline foreign function in a language with no inline binder",
 
         what: fn(self) -> String {
-            "`#FFI(<lang>)` names a language with no inline foreign binder yet (the inline foreign tier ships `c`, `cpp` and `asm`)"
+            "`#FFI(<lang>)` names a language with no inline foreign binder (the inline foreign tier ships `c` and `asm`)"
         }
 
         why: fn(self) -> String {
-            "Inline foreign code is bound only for the languages with an inline binder: `c`, `cpp` and `asm`"
+            "Inline foreign code is bound only for the languages with an inline binder: `c` and `asm`"
         }
 
         fix: fn(self) -> String {
-            "Use an inline foreign binder for `c`, `cpp`, or `asm`, or remove the unsupported language."
+            "Use an inline foreign binder for `c` or `asm`, or remove the unsupported language."
         }
     }
 }
@@ -11200,7 +11208,7 @@ MmioFactViolation: struct {
         code: "E3313",
         safety_class: .Soundness,
         safety_reason: "An MMIO access outside a declared region, or without a reason, could write anywhere in device memory.",
-        expert_path: "none: addresses lie in a declared region and accesses carry an `#Unsafe` reason",
+        expert_path: "none: addresses lie in a declared region and accesses carry a `#Raw` reason",
         meaning: "Target MMIO access is outside its declared safety facts",
         detail: true,
 
@@ -11209,11 +11217,11 @@ MmioFactViolation: struct {
         }
 
         why: fn(self) -> String {
-            "MMIO addresses must lie inside a declared MMIO region and every access must carry a nonempty `#Unsafe` reason."
+            "MMIO addresses must lie inside a declared MMIO region and every access must carry a nonempty `#Raw` reason."
         }
 
         fix: fn(self) -> String {
-            "Declare a matching MMIO provider and region, then place the access inside `#Unsafe(\"reason\")`."
+            "Declare a matching MMIO provider and region, then place the access inside `#Raw(\"reason\")`."
         }
     }
 }
@@ -11242,6 +11250,89 @@ InvalidTargetFact: struct {
 
         fix: fn(self) -> String {
             "Select a complete typed target profile and correct the `{self.fact}` declaration."
+        }
+    }
+}
+
+FlashProgrammerNotFound: struct {
+    board: String,
+    looked: String,
+
+    impl Diagnostic {
+        code: "E3315",
+        safety_class: .Soundness,
+        safety_reason: "Without a programmer the board's own facts name, no command reaches the board, and a guessed tool could write another chip.",
+        expert_path: "none: attach the probe or install the programmer the board declares",
+        stage: [.Jet],
+        meaning: "`jet flash` found no programmer the board's target machine declares",
+        detail: true,
+
+        what: fn(self) -> String {
+            "No programmer for `{self.board}` is available."
+        }
+
+        why: fn(self) -> String {
+            "`jet flash` programs a board only through a programmer its target machine declares, and it looked for {self.looked}."
+        }
+
+        fix: fn(self) -> String {
+            "Attach the board's debug probe or install the programmer named above, or pick another declared one with `--adapter`."
+        }
+    }
+}
+
+ImageOverBudget: struct {
+    image: String,
+    board: String,
+    overruns: String,
+
+    impl Diagnostic {
+        code: "E3316",
+        safety_class: .Soundness,
+        safety_reason: "A section past the board's flash or RAM is cut off or overwrites other memory, so the program on the board is not the one built.",
+        expert_path: "none: the board's memory is fixed",
+        stage: [.Jet],
+        meaning: "A board image's sections need more flash or RAM than the board's target machine declares",
+        detail: true,
+
+        what: fn(self) -> String {
+            "`{self.image}` does not fit `{self.board}`."
+        }
+
+        why: fn(self) -> String {
+            "A board holds only the flash and RAM regions its target machine declares, and here {self.overruns}."
+        }
+
+        fix: fn(self) -> String {
+            "Shrink the sections over budget, or flash the image to a board with more memory."
+        }
+    }
+}
+
+FlashProgrammingFailed: struct {
+    board: String,
+    programmer: String,
+    outcome: String,
+
+    impl Diagnostic {
+        code: "E3317",
+        safety_class: .Soundness,
+        safety_reason: "A programmer that did not finish may leave no image or part of one on the board, so the board must not be taken as flashed.",
+        expert_path: "none: run the programming again",
+        stage: [.Jet],
+        meaning: "The programmer `jet flash` ran for a board could not start or did not finish",
+        detail: true,
+
+        what: fn(self) -> String {
+            "Programming `{self.board}` with `{self.programmer}` failed."
+        }
+
+        why: fn(self) -> String {
+            "The programmer {self.outcome}, so the board may hold no image or part of one; the receipt under `.jet/flash/receipts` records the image and the command."
+        }
+
+        fix: fn(self) -> String {
+            "Check that the board is powered and attached and read the programmer's own output above, then run `jet flash` again."
         }
     }
 }
@@ -11330,7 +11421,7 @@ ComptimeNetUnavailable: struct {
         safety_class: .Soundness,
         safety_reason: "Only hash-pinned `fetch` is hermetic at compile time, so another network call would make the build depend on the network.",
         expert_path: "none: `core.net.fetch(url, sha256:)`",
-        meaning: "`core.net.{{method}}()` is not available at comptime (only `fetch` is Tier-1)",
+        meaning: "This `core.net` operation is not available at comptime (only `fetch` is Tier-1)",
         detail: true,
 
         what: fn(self) -> String { "`core.net.{self.method}()` is not available at comptime." }
@@ -11482,7 +11573,7 @@ BuildProbeFailed: struct {
         what: fn(self) -> String { "Typed build probe or sandboxed action execution failed." }
 
         why: fn(self) -> String {
-            "Actions run only after graph validation, in a bubblewrap sandbox with declared inputs, outputs, tools, environment, authority, and probes. Jet does not fall back to ambient execution. A `jet build` run reports this typed build-action failure."
+            "Actions run only after graph validation, in a native sandbox with declared inputs, outputs, tools, environment, authority, and probes. On Linux the sandbox needs unprivileged user namespaces. Jet does not fall back to ambient execution. A `jet build` run reports this typed build-action failure."
         }
 
         fix: fn(self) -> String {
@@ -11933,18 +12024,18 @@ ImpureCallInPureContext: struct {
         safety_class: .Soundness,
         safety_reason: "A pure function's effect row is part of its type, so an impure call would break it.",
         expert_path: "none: the function's row declares the effect",
-        meaning: "Impure call or changeable module state read/write inside a `fn … -[]>` / pure-eval context, or reached from comptime evaluation — call-trace path",
+        meaning: "Impure call inside a `fn … -[]>` / pure-eval context, or reached from comptime evaluation — call-trace path",
         detail: true,
-        fix_next: "Remove the impure call or module-state access, pass the value as a parameter, drop the empty effect bound, or compute the value at runtime.",
+        fix_next: "Remove the impure call, pass the value as a parameter, drop the empty effect bound, or compute the value at runtime.",
 
         what: fn(self) -> String { "`{self.pure_fn}` calls the impure function `{self.call}`." }
 
         why: fn(self) -> String {
-            "A `fn … -[]>` may only call functions whose effect row is empty, declared or inferred, and pure builtins, and may not read or write changeable module state (`^name:`). Impure calls or changeable module state make the result depend on ambient state instead of its arguments alone. In `jet eval --pure` the whole call graph from `run` is checked transitively; the why-line shows the full chain (`run → a → b calls \\`print\\``) so the user can find the leak. Compile-time work (`#run` blocks and values) shares this same call-graph walk: the message reads `{self.call}` is not allowed in comptime code instead, since there is no enclosing `-[]>` function name to report."
+            "A `fn … -[]>` may only call functions whose effect row is empty, declared or inferred, and pure builtins; a body that reaches `State` or `Context` is E0740 instead. Impure calls make the result depend on ambient effects instead of its arguments alone. In `jet eval --pure` the whole call graph from `run` is checked transitively under `State.Read, Context.Read`; the why-line shows the full chain (`run → a → b calls \\`print\\``) so the user can find the leak. Compile-time work (`#run` blocks and values) shares this same call-graph walk: the message reads `{self.call}` is not allowed in comptime code instead, since there is no enclosing `-[]>` function name to report."
         }
 
         fix: fn(self) -> String {
-            "Remove the impure call or pass the changeable module state as a parameter, or drop the `-[]>` bound from `{self.pure_fn}` so its effects are inferred; at compile time, compute the value at runtime instead."
+            "Remove the impure call, or drop the `-[]>` bound from `{self.pure_fn}` so its effects are inferred; at compile time, compute the value at runtime instead."
         }
     }
 }
@@ -12659,7 +12750,7 @@ RecursiveInlineAlways: struct {
         }
 
         why: fn(self) -> String {
-            "`#Inline(Always)` guarantees every direct call is inlined on every tier, and a body that calls itself would be copied without end. Sema refuses each mark that can't keep the guarantee: a call of itself or a cycle of marked calls (Jet.RecursiveInlineAlways), a use as a value (Jet.InlineAlwaysAddressTaken), a body over the size ceiling (Jet.InlineAlwaysTooLarge), `#Scrub` (Jet.InlineAlwaysScrub), a read of `context.trace` (Jet.InlineAlwaysReadsTrace) and a foreign body (Jet.InlineAlwaysForeign)"
+            "`#Inline(Always)` guarantees every direct call is inlined on every tier, and a body that calls itself would be copied without end. Sema refuses each mark that can't keep the guarantee: a call of itself or a cycle of marked calls (Jet.RecursiveInlineAlways), a use as a value (Jet.InlineAlwaysAddressTaken), `#Scrub` (Jet.InlineAlwaysScrub), a read of `context.trace` (Jet.InlineAlwaysReadsTrace) and a foreign body (Jet.InlineAlwaysForeign)"
         }
 
         fix: fn(self) -> String {
@@ -12681,32 +12772,11 @@ InlineAlwaysAddressTaken: struct {
         }
 
         why: fn(self) -> String {
-            "`#Inline(Always)` guarantees every direct call is inlined on every tier, and a function value has no call site to copy into. Sema refuses each mark that can't keep the guarantee: a call of itself or a cycle of marked calls (Jet.RecursiveInlineAlways), a use as a value (Jet.InlineAlwaysAddressTaken), a body over the size ceiling (Jet.InlineAlwaysTooLarge), `#Scrub` (Jet.InlineAlwaysScrub), a read of `context.trace` (Jet.InlineAlwaysReadsTrace) and a foreign body (Jet.InlineAlwaysForeign)"
+            "`#Inline(Always)` guarantees every direct call is inlined on every tier, and a function value has no call site to copy into. Sema refuses each mark that can't keep the guarantee: a call of itself or a cycle of marked calls (Jet.RecursiveInlineAlways), a use as a value (Jet.InlineAlwaysAddressTaken), `#Scrub` (Jet.InlineAlwaysScrub), a read of `context.trace` (Jet.InlineAlwaysReadsTrace) and a foreign body (Jet.InlineAlwaysForeign)"
         }
 
         fix: fn(self) -> String {
             "Call the `#Inline(Always)` function directly or relax the marker before taking its address."
-        }
-    }
-}
-
-InlineAlwaysTooLarge: struct {
-    impl Diagnostic {
-        code: "E0919",
-        safety_class: .Opinion,
-        safety_reason: "Inlining the larger body would run safely, and Jet refuses it so `#Inline(Always)` keeps its guarantee small.",
-        meaning: "An `#Inline(Always)` function body over the size ceiling",
-
-        what: fn(self) -> String {
-            "`#Inline(Always) fn` body exceeds the guarantee's statement ceiling"
-        }
-
-        why: fn(self) -> String {
-            "`#Inline(Always)` guarantees every direct call is inlined on every tier, and copying a large body into every call grows the program. Sema refuses each mark that can't keep the guarantee: a call of itself or a cycle of marked calls (Jet.RecursiveInlineAlways), a use as a value (Jet.InlineAlwaysAddressTaken), a body over the size ceiling (Jet.InlineAlwaysTooLarge), `#Scrub` (Jet.InlineAlwaysScrub), a read of `context.trace` (Jet.InlineAlwaysReadsTrace) and a foreign body (Jet.InlineAlwaysForeign)"
-        }
-
-        fix: fn(self) -> String {
-            "Reduce the `#Inline(Always)` body below the checked statement ceiling or relax the marker."
         }
     }
 }
@@ -12966,15 +13036,15 @@ MemoNotPure: struct {
         safety_class: .Soundness,
         safety_reason: "A cached call skips the body, so an impure function would lose its effects and return stale results.",
         expert_path: "none: `#Memo` takes pure functions",
-        meaning: "`#Memo` on a function that has effects or reads/writes changeable module state",
+        meaning: "`#Memo` on a function whose row has effects, `State.Read` and `State.Replace` included",
 
         what: fn(self) -> String { "`#Memo` requires a pure function" }
 
         why: fn(self) -> String {
-            "A cached result is reused for the same arguments, which is safe only when the function has no effects and neither reads nor writes changeable module state (`^name:`)"
+            "A cached result is reused for the same arguments, which is safe only when the function's row has no effect: reading changeable module state reaches `State.Read` and writing it `State.Replace`, and a context read is the only one the cache key covers"
         }
 
-        fix: fn(self) -> String { "Remove effects and changeable module state access from the `#Memo` function (pass state as a parameter), or drop `#Memo`." }
+        fix: fn(self) -> String { "Remove the effects from the `#Memo` function (pass module state in as a parameter), or drop `#Memo`." }
     }
 }
 
@@ -13011,6 +13081,73 @@ MemoLazyIter: struct {
         }
 
         fix: fn(self) -> String { "Materialize the value or remove `#Memo` from the lazy `Iter`." }
+    }
+}
+
+InvalidOptInDiagnostic: struct {
+    impl Diagnostic {
+        code: "E0941",
+        safety_class: .Soundness,
+        safety_reason: "An opt-in diagnostic is activated by its lint name, so a non-lint or unnamed opt-in row can never be requested or denied.",
+        expert_path: "none: set `severity: .Lint` and `lint_name` on `.OptIn` diagnostics",
+        meaning: "A `Diagnostic` impl sets `tier: .OptIn` without `severity: .Lint` and a `lint_name`",
+        detail: true,
+
+        what: fn(self) -> String {
+            "A `Diagnostic` implementation sets `tier: .OptIn` without `severity: .Lint` and a `lint_name`."
+        }
+
+        why: fn(self) -> String {
+            "An opt-in diagnostic runs only when `--rule` or `policy.lints.deny` names its `lint_name`, so it must declare `severity: .Lint` and a non-empty `lint_name`."
+        }
+
+        fix: fn(self) -> String {
+            "Add `severity: .Lint` and `lint_name: \"...\"` to the `Diagnostic` impl, or change `tier` to `.Error`."
+        }
+    }
+}
+
+CycleOneShotSource: struct {
+    impl Diagnostic {
+        code: "E0456",
+        safety_class: .Soundness,
+        safety_reason: "A source that hands out each item once has nothing left for a second pass, so replaying it would either buffer every item unseen or run its effects again.",
+        expert_path: "none: collect the items into a List and cycle that, or bound the cycle with `cycle(n)`",
+        meaning: "`cycle()` with no count on a source that hands out each item once",
+
+        what: fn(self) -> String {
+            "`.cycle()` with no count reads its source again on each pass, but this source hands out its items only once"
+        }
+
+        why: fn(self) -> String {
+            "A generator's `Stream`, a user `Iterator`, lines and a channel give each item once, so a second pass would find nothing to read."
+        }
+
+        fix: fn(self) -> String {
+            "Collect the items first (`.to_list()`) and cycle the List, or pass a count: `cycle(n)` keeps the first pass's items and gives `n` of them."
+        }
+    }
+}
+
+EndlessFullDrain: struct {
+    impl Diagnostic {
+        code: "E0457",
+        safety_class: .Soundness,
+        safety_reason: "A result that needs every item of a source that never ends can never be produced, so the program would hang while it keeps pulling and holding items.",
+        expert_path: "none: bound the source with `take(n)` or `take_while`, or repeat it a fixed number of times with `cycle(n)`",
+        meaning: "a result that needs every item of a source that provably never ends",
+
+        what: fn(self) -> String {
+            "`.to_list()`, `.sum()` or another call that needs every item reads a source that never ends"
+        }
+
+        why: fn(self) -> String {
+            "`cycle()` over a non-empty list repeats it forever: the call keeps pulling and holding items, waiting for an end that never comes, and only cancelling its task stops it."
+        }
+
+        fix: fn(self) -> String {
+            "Bound the source before the call: `.take(n)` keeps the first `n` items, `.take_while(f)` stops at a condition, and `cycle(n)` repeats a fixed number of times."
+        }
     }
 }
 
@@ -13081,18 +13218,19 @@ ComptimeFileUnreadable: struct {
         code: "E0955",
         safety_class: .Soundness,
         safety_reason: "The comptime input is missing or unreadable, so the value built from it does not exist.",
-        expert_path: "none: the input file exists and is readable",
-        meaning: "A compile-time file input that is missing or unreadable",
+        expert_path: "none: the input file or folder exists and is readable",
+        stage: [.Sema, .Load],
+        meaning: "A compile-time file input, or a `#Dir` folder, that is missing or unreadable",
 
         what: fn(self) -> String {
-            "Comptime file input missing / unreadable (`embed_file` also: not UTF-8)"
+            "Comptime file input or `#Dir` folder missing / unreadable (`embed_file` also: not UTF-8)"
         }
 
         why: fn(self) -> String {
-            "A compile-time file input is read while building, so the file must exist and be readable"
+            "A compile-time file input or `#Dir` folder is read while building, so it must exist and be readable"
         }
 
-        fix: fn(self) -> String { "Provide a readable UTF-8 file at the comptime path." }
+        fix: fn(self) -> String { "Provide a readable UTF-8 file, or a readable folder for `#Dir`, at the comptime path." }
     }
 }
 
@@ -13122,10 +13260,11 @@ InvalidEmbedPath: struct {
         safety_class: .Soundness,
         safety_reason: "A path that is not a String names no file, and one outside the project would embed a file the project does not hold.",
         expert_path: "none: the path is a relative String inside the project",
-        meaning: "An `embed_file`, `embed_bytes` or `find` path that isn't a string, is absolute or leaves the project",
+        stage: [.Sema, .Load],
+        meaning: "An `embed_file`, `embed_bytes`, `find` or `#Dir` path that isn't a string, is absolute or leaves the project, or a `#Dir` path that names a `toolchain:` folder or holds a glob character",
 
         what: fn(self) -> String {
-            "`embed_file`/`embed_bytes` path or `find` glob not a String, absolute, or escaping via `..`"
+            "`embed_file`/`embed_bytes`/`#Dir` path or `find` glob not a String, absolute, or escaping via `..`"
         }
 
         why: fn(self) -> String {
@@ -13133,7 +13272,7 @@ InvalidEmbedPath: struct {
         }
 
         fix: fn(self) -> String {
-            "Use a relative path or glob, written or computed, that stays inside the project."
+            "Use a relative path or glob, written or computed, that stays inside the project; `#Dir` takes one written string."
         }
     }
 }
@@ -13324,22 +13463,22 @@ MisplacedVariadicParameter: struct {
     impl Diagnostic {
         code: "E1310",
         safety_class: .Soundness,
-        safety_reason: "A rest parameter collects every trailing argument, so a parameter after it or a default leaves no defined split of the arguments.",
-        expert_path: "none: the rest parameter is last, with no default",
+        safety_reason: "A rest parameter collects every trailing bare argument, so a positional parameter after it or a default leaves no defined split of the arguments.",
+        expert_path: "none: only label-only parameters, after `*`, follow the rest parameter, and it has no default",
         stage: [.Parse, .Sema],
-        meaning: "Variadic parameter not last, or variadic param has a default",
+        meaning: "Variadic parameter followed by a parameter that is not label-only, or variadic param has a default",
         detail: true,
 
         what: fn(self) -> String {
-            "A `...` rest parameter is not last, or a variadic parameter has a default value."
+            "A `...` rest parameter is followed by a parameter that is not label-only, or a variadic parameter has a default value."
         }
 
         why: fn(self) -> String {
-            "A variadic parameter collects every trailing argument, so nothing may follow it; a default would contradict that job."
+            "A variadic parameter collects every trailing bare argument, so a parameter after it can only be bound by its label; a default would contradict that job."
         }
 
         fix: fn(self) -> String {
-            "Move `name: ...T` to the end of the parameter list and remove any `{{…}}` default."
+            "Write `*` right after `name: ...T` so the parameters after it are label-only, or move it to the end, and remove any `{{…}}` default."
         }
     }
 }
@@ -13774,7 +13913,7 @@ WrapMemberShape: struct {
             "A wrap reads its own value and takes the marked body as a closure with no parameters, and gives back what the body gives."
         }
 
-        fix: fn(self) -> String { "Write `wrap: fn(self, call: fn() -> R) -> R {{ … }}`, with the body's own result type for `R`." }
+        fix: fn(self) -> String { "Write `wrap: fn(self, call: fn() -> R) -> R {{ … }}`, with the body's own result type for `R`, or `wrap: fn<R, F>(self, call: fn() -> R F!) -> R F! {{ … }}` to pass the body's failures through." }
     }
 }
 
@@ -13818,6 +13957,29 @@ MarkedValueBlockJump: struct {
     }
 }
 
+DirFieldUnnamed: struct {
+    impl Diagnostic {
+        code: "E0458",
+        safety_class: .Soundness,
+        safety_reason: "A `#Dir` field is how the program names one file, so an entry with no field of its own, or one sharing a field, would leave a reference naming the wrong file or none.",
+        expert_path: "none: each entry of the folder is named so it reads as a field of its own",
+        stage: [.Load],
+        meaning: "A `#Dir` folder entry that makes no field of its own: a name that starts with no letter, a keyword, a field two entries share, or a folder with no files",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "A `#Dir` folder entry makes no field of its own." }
+
+        why: fn(self) -> String {
+            "`#Dir` names each file by its name without the extension and each subfolder by its name, its words in lower case joined by `_`; a field must start with a letter, be no keyword and name one entry."
+        }
+
+        fix: fn(self) -> String {
+            "Rename the file or folder so its name starts with a letter and no other entry of its folder shares it."
+        }
+    }
+}
+
 UnknownCoreModule: struct {
     impl Diagnostic {
         code: "E1001",
@@ -13851,11 +14013,11 @@ ReservedRootShadowed: struct {
         no_fix: .Ambiguous,
 
         what: fn(self) -> String {
-            "A local module takes a reserved first-party or foreign root name."
+            "A local module takes a reserved first-party root name or the C ABI root `c`."
         }
 
         why: fn(self) -> String {
-            "`core`, `jet`, the first-party ring names, and the foreign-language roots name packages Jet provides, so a local module can't use them."
+            "`core`, `jet` and the first-party ring names name packages Jet provides, and `c` names the C ABI of `#Import c.<lib>: module`, so a local module can't use them."
         }
 
         fix: fn(self) -> String {
@@ -14196,7 +14358,7 @@ InlineAlwaysScrub: struct {
         }
 
         why: fn(self) -> String {
-            "`#Inline(Always)` guarantees every direct call is inlined on every tier, and a `#Scrub` routine reveals a fixed value as a public result: only its own call keeps the value fixed up to that result. Sema refuses each mark that can't keep the guarantee: a call of itself or a cycle of marked calls (Jet.RecursiveInlineAlways), a use as a value (Jet.InlineAlwaysAddressTaken), a body over the size ceiling (Jet.InlineAlwaysTooLarge), `#Scrub` (Jet.InlineAlwaysScrub), a read of `context.trace` (Jet.InlineAlwaysReadsTrace) and a foreign body (Jet.InlineAlwaysForeign)"
+            "`#Inline(Always)` guarantees every direct call is inlined on every tier, and a `#Scrub` routine reveals a fixed value as a public result: only its own call keeps the value fixed up to that result. Sema refuses each mark that can't keep the guarantee: a call of itself or a cycle of marked calls (Jet.RecursiveInlineAlways), a use as a value (Jet.InlineAlwaysAddressTaken), `#Scrub` (Jet.InlineAlwaysScrub), a read of `context.trace` (Jet.InlineAlwaysReadsTrace) and a foreign body (Jet.InlineAlwaysForeign)"
         }
 
         fix: fn(self) -> String { "Drop `#Inline(Always)` from the `#Scrub` routine." }
@@ -14216,7 +14378,7 @@ InlineAlwaysReadsTrace: struct {
         }
 
         why: fn(self) -> String {
-            "`#Inline(Always)` guarantees every direct call is inlined on every tier, and `context.trace` starts at the frame of the function that reads it, while an inlined copy runs in its caller's frame. Sema refuses each mark that can't keep the guarantee: a call of itself or a cycle of marked calls (Jet.RecursiveInlineAlways), a use as a value (Jet.InlineAlwaysAddressTaken), a body over the size ceiling (Jet.InlineAlwaysTooLarge), `#Scrub` (Jet.InlineAlwaysScrub), a read of `context.trace` (Jet.InlineAlwaysReadsTrace) and a foreign body (Jet.InlineAlwaysForeign)"
+            "`#Inline(Always)` guarantees every direct call is inlined on every tier, and `context.trace` starts at the frame of the function that reads it, while an inlined copy runs in its caller's frame. Sema refuses each mark that can't keep the guarantee: a call of itself or a cycle of marked calls (Jet.RecursiveInlineAlways), a use as a value (Jet.InlineAlwaysAddressTaken), `#Scrub` (Jet.InlineAlwaysScrub), a read of `context.trace` (Jet.InlineAlwaysReadsTrace) and a foreign body (Jet.InlineAlwaysForeign)"
         }
 
         fix: fn(self) -> String {
@@ -14314,7 +14476,7 @@ InlineAlwaysForeign: struct {
         }
 
         why: fn(self) -> String {
-            "`#Inline(Always)` guarantees every direct call is inlined on every tier, and the body of an `#FFI` or `#Import(c)` function is foreign code with no Jet body to copy into the caller. Sema refuses each mark that can't keep the guarantee: a call of itself or a cycle of marked calls (Jet.RecursiveInlineAlways), a use as a value (Jet.InlineAlwaysAddressTaken), a body over the size ceiling (Jet.InlineAlwaysTooLarge), `#Scrub` (Jet.InlineAlwaysScrub), a read of `context.trace` (Jet.InlineAlwaysReadsTrace) and a foreign body (Jet.InlineAlwaysForeign)"
+            "`#Inline(Always)` guarantees every direct call is inlined on every tier, and the body of an `#FFI` or `#Import(c)` function is foreign code with no Jet body to copy into the caller. Sema refuses each mark that can't keep the guarantee: a call of itself or a cycle of marked calls (Jet.RecursiveInlineAlways), a use as a value (Jet.InlineAlwaysAddressTaken), `#Scrub` (Jet.InlineAlwaysScrub), a read of `context.trace` (Jet.InlineAlwaysReadsTrace) and a foreign body (Jet.InlineAlwaysForeign)"
         }
 
         fix: fn(self) -> String {
@@ -15128,20 +15290,20 @@ TaskOutsideGroup: struct {
         code: "E1110",
         safety_class: .Soundness,
         safety_reason: "A task outside a lexical group, or a group stored or captured, could outlive the group that must join it.",
-        expert_path: "none: tasks start in the innermost `#Task(.Group)` or a `Group` parameter",
-        meaning: "`task` has no active lexical or parameter task group, targets a group other than the innermost active one, or lets `Group` escape",
+        expert_path: "none: a task joins the innermost `#Task(.Group)` or `Group` parameter, or the live group `#Task(group: g)` names",
+        meaning: "a spawn or group method names no live task group, or lets `Group` escape",
         detail: true,
 
         what: fn(self) -> String {
-            "The bare `task` keyword needs a lexical `#Task(.Group)` or a `Group` parameter, always targets the innermost active one, or `Group` is stored or captured by an escaping lambda."
+            "`#Task(group: g)` and `g.cancel()` need `g` to name a live `#Task(.Group)` or `Group` parameter, and a `Group` cannot be stored or captured."
         }
 
         why: fn(self) -> String {
-            "Structured spawning uses the innermost active lexical `#Task(.Group)` or a direct `Group` parameter. A group may flow down the call stack, but it cannot become stored state or escape its scope."
+            "Structured spawning uses the innermost active lexical `#Task(.Group)`, a direct `Group` parameter, or a named outer group. A group may flow down the call stack, but it cannot become stored state or escape its scope."
         }
 
         fix: fn(self) -> String {
-            "Write `task work()` inside the active group, or pass that handle directly to `helper: fn(group: Group)`; do not store or capture it."
+            "Name a live group with `#Task(group: g)`, spawn with a bare `#Task` inside the group, or pass the handle to `helper: fn(group: Group)`; do not store or capture it."
         }
     }
 }
@@ -15409,6 +15571,30 @@ PostfixMarker: struct {
     }
 }
 
+DeadlineValueFailure: struct {
+    error: String,
+
+    impl Diagnostic {
+        code: "E1808",
+        safety_class: .Soundness,
+        safety_reason: "A value-position `#Deadline` block gives its value or a `TimeoutError`, so a failure of another kind would leave the block with no place to go.",
+        expert_path: "none: handle the failure inside the block",
+        stage: [.Sema],
+        meaning: "A value-position `#Deadline` block whose value can fail with an error other than `TimeoutError`",
+        detail: true,
+
+        what: fn(self) -> String { "This `#Deadline` block's value can fail with {self.error}" }
+
+        why: fn(self) -> String {
+            "A value-position `#Deadline` block gives its value or a `TimeoutError`, so a failure of another kind has to be handled before the value leaves the block"
+        }
+
+        fix: fn(self) -> String {
+            "Handle it inside the block: `value!` passes it to the function, `value !! fallback` replaces it"
+        }
+    }
+}
+
 AsRepeated: struct {
     name: String,
     field: String,
@@ -15619,7 +15805,7 @@ ViewOutlivesOwner: struct {
         }
 
         why: fn(self) -> String {
-            "Each declared view slot keeps a bounded set of possible receiver, parameter, or static sources through every return path, call, generic instantiation, aggregate projection, function value, lambda, and trait implementation. Every possible owner must stay live; a consumed (`&&`) parameter or receiver is freed when the function returns, so it never owns a returned view. A `String` slice of a local reads that local's bytes, and the local frees them when its block ends or the function returns."
+            "Each declared view slot keeps a bounded set of possible receiver, parameter, or static sources through every return path, call, generic instantiation, aggregate projection, function value, lambda, and trait implementation. Every possible owner must stay live; a consumed (`^^`) parameter or receiver is freed when the function returns, so it never owns a returned view, and a `from` clause cannot name it. A `String` slice of a local reads that local's bytes, and the local frees them when its block ends or the function returns."
         }
 
         fix: fn(self) -> String {
@@ -16098,7 +16284,7 @@ DependencyAuthorityExceeded: struct {
         }
 
         fix: fn(self) -> String {
-            "For an ordinary effect, add `{self.effect_name}` to `{self.dep}`'s line in `authority.grants` (or to `authority.allow` when it has no line), or keep a version that stays inside it; for a denied effect or `Meta` rung, drop it from the root `deny` row or from the grant line's `deny` list, or stop reaching it; for deny-only `Panic`, return a fallible result or add facts/`#Pre`/refinement proof."
+            "For an ordinary effect, add `{self.effect_name}` to `{self.dep}`'s line in `authority.grants` (or to `authority.allow` when it has no line), or keep a version that stays inside it; for a denied effect or `Meta` rung, drop it from the root `deny` row or from the grant line's `deny` list, or stop reaching it; for deny-only `Panic`, return a fallible result or add facts/`#Requires`/refinement proof."
         }
     }
 }
@@ -16536,14 +16722,14 @@ MissingRustToolchain: struct {
         safety_reason: "No Rust toolchain is present, so the bridge dependency has no code.",
         expert_path: "none: a pinned Rust toolchain is realized into the hangar",
         stage: [.Jet],
-        meaning: "No realized Rust toolchain and no Nix to build an `extern rust` bridge dep",
+        meaning: "No realized Rust toolchain and no Nix to build a Rust package dependency",
         detail: true,
         no_fix: .Behavior,
 
         what: fn(self) -> String { "No Rust build toolchain is available to build this package." }
 
         why: fn(self) -> String {
-            "Building an `extern rust` bridge dependency needs a pinned Rust toolchain realized into the hangar, or Nix; neither is present. A `jet build` run reports this toolchain error."
+            "Building a Rust package dependency needs a pinned Rust toolchain realized into the hangar, or Nix; neither is present. A `jet build` run reports this toolchain error."
         }
 
         fix: fn(self) -> String {
@@ -16862,6 +17048,31 @@ SandboxInterfaceChanged: struct {
     }
 }
 
+PluginVerifierMissing: struct {
+    target_triple: String,
+
+    impl Diagnostic {
+        code: "E1375",
+        safety_class: .Soundness,
+        safety_reason: "Sandboxed guest code is mapped only after a target-specific machine-code verifier proves its isolation bounds; running unverified guest code would break sandbox safety.",
+        expert_path: "none: build for a target architecture with a plugin verifier",
+        stage: [.Sema],
+        meaning: "No plugin machine-code verifier is available for the selected target",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "No plugin code verifier is available for target `{self.target_triple}`." }
+
+        why: fn(self) -> String {
+            "Jet verifies translated sandbox machine code before mapping it, and target `{self.target_triple}` has no machine-code verifier yet."
+        }
+
+        fix: fn(self) -> String {
+            "Build for an x86-64 target, or remove `core.plugin.load` from targets without a plugin verifier."
+        }
+    }
+}
+
 UnsupportedExportSignature: struct {
     impl Diagnostic {
         code: "E1260",
@@ -16936,6 +17147,97 @@ UnknownServiceField: struct {
         fix: fn(self) -> String {
             "Rename `{self.field}` to one of the recognized keys (`enable`, `ports`, `run`, `shutdown`, `data_dir`, `ready`, `after`, `before_start`, `sockets`, `restart`, `watch`), or remove it."
         }
+    }
+}
+
+ServiceAddressInUse: struct {
+    address: String,
+
+    impl Diagnostic {
+        code: "E1366",
+        safety_class: .Soundness,
+        safety_reason: "Another process already listens on the declared port or socket, so a started service would never receive the connections meant for it.",
+        expert_path: "none: each declared port and socket is free when the service starts",
+        stage: [.Jet],
+        meaning: "A dev-supervised service's declared port or socket is already held by another listener",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Stop the process that holds the address, or declare a free port or socket path for the service.",
+
+        what: fn(self) -> String { "Declared service {self.address} is already in use." }
+
+        why: fn(self) -> String {
+            "`jet dev`/`jetpack services up` reserves every `ports:` and `sockets:` entry of a `services:` process before starting it; another process already listens on this one, so the supervisor couldn't reserve it."
+        }
+
+        fix: fn(self) -> String {
+            "Stop the process that holds {self.address}, or declare a free port or socket path for the service."
+        }
+    }
+}
+
+ServiceDependencyCycle: struct {
+    cycle: String,
+
+    impl Diagnostic {
+        code: "E1367",
+        safety_class: .Soundness,
+        safety_reason: "Each service in an `after:` cycle waits for another one in it, so none of them can start first.",
+        expert_path: "none: service dependencies form no cycle",
+        meaning: "Services in one environment name each other in `after:` lists that form a cycle",
+        detail: true,
+
+        what: fn(self) -> String { "These services depend on each other in a cycle: {self.cycle}." }
+
+        why: fn(self) -> String {
+            "A service starts only after every service in its `after:` list is ready. In a cycle, each service waits for another one in the cycle, so `jetpack services up` could never start the first one."
+        }
+
+        fix: fn(self) -> String { "Remove one `after:` entry in the cycle, so that one of these services can start first." }
+    }
+}
+
+ServiceRunUnknownOutput: struct {
+    output: String,
+    services: String,
+
+    impl Diagnostic {
+        code: "E1368",
+        safety_class: .Soundness,
+        safety_reason: "The service would run a program the package does not build, so it could never start.",
+        expert_path: "none: a service's `run: outputs.<name>` names a declared Service Output",
+        meaning: "A service's `run: outputs.<name>` names an Output the package does not declare",
+        detail: true,
+
+        what: fn(self) -> String { "This service runs `outputs.{self.output}`, but there is no Output named `{self.output}`." }
+
+        why: fn(self) -> String {
+            "`run: outputs.<name>` builds the package's own Service Output of that name and runs it as the service, so the name must be one the package declares."
+        }
+
+        fix: fn(self) -> String { "Name one of the package's Service Outputs (declared: {self.services}), or declare a Service Output named `{self.output}`." }
+    }
+}
+
+ServiceRunNotAService: struct {
+    output: String,
+    kind: String,
+
+    impl Diagnostic {
+        code: "E1369",
+        safety_class: .Soundness,
+        safety_reason: "Only a Service Output is a long-running program with no parameters, which is what a supervisor starts, waits for and restarts.",
+        expert_path: "none: a service's `run: outputs.<name>` names a Service Output",
+        meaning: "A service's `run: outputs.<name>` names an Output that is not a Service",
+        detail: true,
+
+        what: fn(self) -> String { "`outputs.{self.output}` is an Output of kind {self.kind}; only Service Outputs run as services." }
+
+        why: fn(self) -> String {
+            "A service is a long-running program that Jet starts, waits for and restarts, which is what a Service Output declares. An Output of kind {self.kind} is not one."
+        }
+
+        fix: fn(self) -> String { "Make `{self.output}` a Service Output, or point `run:` at one." }
     }
 }
 
@@ -17518,7 +17820,7 @@ SandboxUnavailable: struct {
         }
 
         fix: fn(self) -> String {
-            "Provide a trusted substitute or approved remote builder, or enable the native sandbox, then retry."
+            "Provide a trusted substitute or approved remote builder, or enable the native sandbox (including unprivileged user namespaces on Linux), then retry."
         }
     }
 }
@@ -17655,7 +17957,7 @@ ToolJobConflict: struct {
     impl Diagnostic {
         code: "E1297",
         safety_class: .Soundness,
-        safety_reason: "The tool and the job would both answer to one name on `~/.jet/bin`, so the name would have two meanings.",
+        safety_reason: "The tool and the job would both answer to one name on `~/.config/jet/bin`, so the name would have two meanings.",
         expert_path: "none: the tool or the job takes another name",
         stage: [.Jetpack],
         meaning: "`jetpack tool install` bin name collides with a project `#Job fn` (JPK-TOOL-COLLIDE)",
@@ -17665,7 +17967,7 @@ ToolJobConflict: struct {
         what: fn(self) -> String { "`{self.bin}` is already a job in {self.path}" }
 
         why: fn(self) -> String {
-            "JPK-TOOL-COLLIDE: `jetpack tool install` would project `{self.bin}` onto `~/.jet/bin`, but this project already declares `#Job {self.bin}: fn` — the project job wins here, so the global tool would be shadowed."
+            "JPK-TOOL-COLLIDE: `jetpack tool install` would project `{self.bin}` onto `~/.config/jet/bin`, but this project already declares `#Job {self.bin}: fn` — the project job wins here, so the global tool would be shadowed."
         }
 
         fix: fn(self) -> String {
@@ -17850,7 +18152,7 @@ UnknownFlag: struct {
         }
 
         fix: fn(self) -> String {
-            "Did you mean `{self.closest}`? Run `jet help` to see the flags."
+            "Did you mean `{self.closest}`? Run `jet help --all` to see the flags."
         }
     }
 }
@@ -18375,6 +18677,36 @@ PrebuiltCoreMismatch: struct {
     }
 }
 
+ForbiddenCheckKept: struct {
+    kind: String,
+    function: String,
+    reason: String,
+    suggestion: String,
+
+    impl Diagnostic {
+        code: "E2128",
+        safety_class: .Soundness,
+        safety_reason: "A `#Policy(checks: .Forbid)` scope promises that every run-time check inside it is proved away; keeping one would break that guarantee.",
+        expert_path: "none: prove the condition so the optimizer removes the check, or lift `#Policy(checks: .Forbid)` from the scope",
+        stage: [.Compile],
+        meaning: "The optimizer kept a run-time check inside a `#Policy(checks: .Forbid)` scope",
+        detail: true,
+        no_fix: .Ambiguous,
+
+        what: fn(self) -> String {
+            "Kept {self.kind} inside `#Policy(checks: .Forbid)` in `fn {self.function}`."
+        }
+
+        why: fn(self) -> String {
+            "{self.reason}; `#Policy(checks: .Forbid)` makes each kept run-time check a compile error."
+        }
+
+        fix: fn(self) -> String {
+            "{self.suggestion}, or remove `#Policy(checks: .Forbid)` from this scope."
+        }
+    }
+}
+
 DebuggerUnavailable: struct {
     detail: String,
 
@@ -18637,11 +18969,11 @@ CryptoMisuse: struct {
         safety_class: .Soundness,
         safety_reason: "The crypto call is used in a way that loses its security property.",
         expert_path: "none: the API is used as documented",
-        meaning: "Compiler-known crypto API misuse at the boundary (E2-M9)",
+        meaning: "Jet checks compiler-known arguments against the crypto API's bounds only after syntax, effects, and types pass. Dynamic values are checked at run time.",
         detail: true,
         structured_fix: .CryptoMisuse,
         no_fix: .Behavior,
-        fix_next: "Use the documented cryptographic bound or supply a runtime value when the value is not compiler-known",
+        fix_next: "Check the operation's documented bounds and pass a value within them. For dynamic input, handle the operation's failure at run time.",
 
         what: fn(self) -> String { "Crypto API misuse" }
 
@@ -18649,6 +18981,32 @@ CryptoMisuse: struct {
 
         fix: fn(self) -> String {
             "Replace the offending cryptographic argument with the concrete value or bound named in the diagnostic: {self.fix_text}"
+        }
+    }
+}
+
+CredentialRevealOnWeb: struct {
+    function: String,
+    target: String,
+
+    impl Diagnostic {
+        code: "E2729",
+        safety_class: .Soundness,
+        safety_reason: "A web build would hand raw key bytes to browser or response code that no `#Credential` rule yet guards.",
+        expert_path: "none: reveal keys only in a native or WASI build",
+        meaning: "A web build reaches `core.crypto.expert.reveal`",
+        detail: true,
+
+        what: fn(self) -> String {
+            "`{self.function}` reveals raw key bytes, which a web build for `{self.target}` refuses."
+        }
+
+        why: fn(self) -> String {
+            "Revealed key bytes are a `#Credential` view, and a web build cannot yet stop that view reaching the page or a response."
+        }
+
+        fix: fn(self) -> String {
+            "Keep the key in its `Secret` and use `core.crypto` on web, or reveal it only in a native or WASI build."
         }
     }
 }
@@ -19071,27 +19429,27 @@ DuplicateLayoutConstraint: struct {
     }
 }
 
-UiServiceWithoutCapability: struct {
+UIServiceWithoutAuthority: struct {
     service: String,
-    capability: String,
+    right: String,
 
     impl Diagnostic {
         code: "E2937",
         safety_class: .Soundness,
-        safety_reason: "The host service crosses an operating-system boundary, so using it without the capability would act with authority the package never declared.",
-        expert_path: "none: the package declares the capability",
-        meaning: "A UI host service is used without its declared package capability",
+        safety_reason: "The host service crosses an operating-system boundary, so using it without the right would act with authority the package never declared.",
+        expert_path: "none: the package declares the right in `authority.needs`",
+        meaning: "A UI host service is used without the authority its package declares",
         detail: true,
-        fix_next: "Add the required package capability to `authority.needs`, then rebuild.",
+        fix_next: "Add the required right to `authority.needs`, then rebuild.",
 
-        what: fn(self) -> String { "UI host service `{self.service}` needs `{self.capability}`." }
+        what: fn(self) -> String { "UI host service `{self.service}` needs `{self.right}`." }
 
         why: fn(self) -> String {
-            "The typed host row crosses an operating-system service boundary, so every tier must receive the same explicit package capability instead of discovering permission at runtime. During `jet check`, Jet reports this diagnostic."
+            "The typed host row crosses an operating-system service boundary, so every tier must receive the same authority, declared by the package, instead of discovering permission at runtime. During `jet check`, Jet reports this diagnostic."
         }
 
         fix: fn(self) -> String {
-            "Add `{self.capability}` to `authority.needs` in the package manifest, then rebuild."
+            "Add `{self.right}` to `authority.needs` in the package manifest, then rebuild."
         }
     }
 }
@@ -19180,7 +19538,7 @@ MissingErrorConversion: struct {
         safety_reason: "No declared conversion takes the error into `Err`, so the failure would reach the caller as a value of the wrong type.",
         expert_path: "none: declare the conversion",
         stage: [.Compile],
-        meaning: "Fallible call cannot convert `{{err}}` into `Err` — no declared conversion exists",
+        meaning: "A fallible call returns an error with no declared conversion to `Err`",
         detail: true,
         fix_next: "Declare an error conversion into `Err`, or change the enclosing fallible return type.",
 
@@ -20109,31 +20467,90 @@ InferredNeverReturn: struct {
     }
 }
 
-PositionalBoolParameter: struct {
+ConstantSibling: struct {
     fn_name: String,
-    param: String,
+    worker: String,
 
     impl Diagnostic {
-        code: "L2401",
-        meaning: "A public function with a positional `Bool` parameter",
+        code: "L2402",
+        meaning: "A public function that only passes constants to a private worker",
         severity: .Lint,
         tier: .Report,
-        lint_name: "positional_bool_parameter",
+        lint_name: "constant_sibling",
         stage: [.Compile],
         detail: true,
         no_fix: .Behavior,
-        fix_next: "Label the boolean argument at call sites or give it a default value.",
+        fix_next: "Make the worker the documented primitive, with each constant as a label-only option.",
 
         what: fn(self) -> String {
-            "Public function `{self.fn_name}` has a positional `Bool` parameter `{self.param}`."
+            "Public function `{self.fn_name}` only passes its parameters and constants to private `{self.worker}`."
         }
 
         why: fn(self) -> String {
-            "Positional booleans are easy to transpose: `connect(host, true, false)` is a guessing game. Argument labels make the intent clear at the call site."
+            "A wrapper over a hidden worker seals off every variant it does not spell, so a caller past its case has no documented route."
         }
 
         fix: fn(self) -> String {
-            "Callers can use `{self.param}: true` to document intent; or give the parameter a default value so it can be omitted."
+            "Make `{self.worker}` public and documented, give it each constant as a label-only option with that default, and fold `{self.fn_name}` into it."
+        }
+    }
+}
+
+LongPositionalList: struct {
+    fn_name: String,
+    count: String,
+
+    impl Diagnostic {
+        code: "L2403",
+        meaning: "A public function with more than four required positional parameters",
+        severity: .Lint,
+        tier: .Report,
+        lint_name: "long_positional_list",
+        stage: [.Compile],
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Move the options after `*` so callers write them by label, or give them defaults.",
+
+        what: fn(self) -> String {
+            "Public function `{self.fn_name}` takes {self.count} required parameters by position."
+        }
+
+        why: fn(self) -> String {
+            "Past four positional arguments a reader of a call cannot tell which argument is which."
+        }
+
+        fix: fn(self) -> String {
+            "Move the options after `*` so callers write them by label, or give them defaults."
+        }
+    }
+}
+
+PositionalBoolArgument: struct {
+    callee: String,
+    label: String,
+
+    impl Diagnostic {
+        code: "L2404",
+        meaning: "A bare `Bool` literal passed by position where a label is accepted",
+        severity: .Lint,
+        tier: .OptIn,
+        lint_name: "positional_bool_argument",
+        stage: [.Compile],
+        detail: true,
+        structured_fix: .SourceEdit,
+        no_fix: None,
+        fix_safety: .BehaviorPreserving,
+
+        what: fn(self) -> String {
+            "Bare `Bool` literal passed by position for `{self.label}` in call to `{self.callee}`."
+        }
+
+        why: fn(self) -> String {
+            "Positional boolean literals are easy to transpose at the call site; argument labels make the intent clear."
+        }
+
+        fix: fn(self) -> String {
+            "Label `{self.label}` and any following bare arguments, or run `jet fix --rule positional_bool_argument`."
         }
     }
 }
@@ -20841,6 +21258,26 @@ DSLHoleSlot: struct {
     }
 }
 
+SQLClassMismatch: struct {
+    impl Diagnostic {
+        code: "E2728",
+        safety_class: .Soundness,
+        safety_reason: "The database method cannot run a statement of this class, so the call would fail every time it runs.",
+        expert_path: "none: pass the method a statement of a class it takes",
+        stage: [.Compile],
+        meaning: "A SQL statement passed to a database method that does not take its class",
+        detail: true,
+
+        what: fn(self) -> String { "This database method does not take this SQL statement's class" }
+
+        why: fn(self) -> String {
+            "A `SQL{{...}}` literal's statement class (`Query`, `Mutation` or `Schema`) is read from its statement when it is compiled, and each database method takes only the classes it can run."
+        }
+
+        fix: fn(self) -> String { "Use `query` or `query_one` for a `Query` or a `Mutation` with `RETURNING`, `live` for a `Query`, `execute` for a `Mutation`, and `db.migrate` for `Schema` statements." }
+    }
+}
+
 DSLUnbalancedBrace: struct {
     impl Diagnostic {
         code: "E2727",
@@ -21279,33 +21716,6 @@ ServerOnlyMethod: struct {
     }
 }
 
-FieldErrorPathUnknown: struct {
-    path: String,
-    fields: String,
-
-    impl Diagnostic {
-        code: "E2813",
-        safety_class: .Soundness,
-        safety_reason: "A field error whose path names no field of the method's argument is shown beside no field, so the caller never sees what to correct.",
-        expert_path: "none: `FieldError{{path:, reason:}}` builds an error by hand where no argument field fits",
-        stage: [.Compile],
-        meaning: "An `app.field_error` whose `at:` path names no field of the method's arguments",
-        detail: true,
-
-        what: fn(self) -> String {
-            "`app.field_error` path `{self.path}` names no field of an argument."
-        }
-
-        why: fn(self) -> String {
-            "A field error shows beside the field its path names, so its path walks the fields of a decoded argument, a stored field by name and a list element by `[n]`; any other path is shown beside no field."
-        }
-
-        fix: fn(self) -> String {
-            "Write `at:` as a literal path through the arguments' fields; at the step that failed it can name {self.fields}."
-        }
-    }
-}
-
 WebhookKeyNotSigningKey: struct {
     key: String,
     service: String,
@@ -21595,6 +22005,76 @@ ServerCodeUsesBrowser: struct {
         fix: fn(self) -> String {
             "Do the `Browser` work in the page, in a screen or a `#Target(JS)` function, and keep `{self.method}` to work the server can do."
         }
+    }
+}
+
+ScreenInEntryPackage: struct {
+    state: String,
+
+    impl Diagnostic {
+        code: "E2825",
+        safety_class: .Soundness,
+        safety_reason: "A screen an entry package adds exists in that output's graph only, so a push, a mail link or an app link another output gives for its state would open nothing there.",
+        expert_path: "none: the package that builds the shared graph registers every screen, and each output serves that one graph",
+        stage: [.Compile],
+        meaning: "A `.screen` registration in a package an output names",
+        detail: true,
+
+        what: fn(self) -> String {
+            "The `.screen` for `{self.state}` is in an entry package, one an output names."
+        }
+
+        why: fn(self) -> String {
+            "Every output of an app (the web, the desktop and each phone) serves the one graph the shared package builds, and a push's `open:`, a mail link and an app link resolve through that graph's one route set, so a screen only an entry package adds has no address in the others."
+        }
+
+        fix: fn(self) -> String {
+            "Move the `.screen` for `{self.state}` into the package that builds the app graph with `app.new(…)`, and have the entry package only serve that graph."
+        }
+    }
+}
+
+LiveSourceContract: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E2826",
+        safety_class: .Soundness,
+        safety_reason: "A live binding is named on the wire by its source's module path, re-runs that source with its kept arguments, and stores and sends the source's result and error encoded; a source that is not a named, read-only, failing function with codable result and error could not be named, re-run or sent.",
+        expert_path: "none: a top-level `fn` whose parameters are all read, whose result is `T E!`, and whose `T` and `E` derive `Encode` and `Decode` is the form a live source takes",
+        stage: [.Compile],
+        meaning: "A `live`, `subscribe`, `push` or `invalidate` source that is not a named, read-only, failing function with a codable result and error",
+        detail: true,
+
+        what: fn(self) -> String { "{self.what_text}" }
+
+        why: fn(self) -> String { "{self.why_text}" }
+
+        fix: fn(self) -> String { "{self.fix_text}" }
+    }
+}
+
+LiveSourceEffects: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E2827",
+        safety_class: .Soundness,
+        safety_reason: "A binding re-runs its source whenever its read set changes or its poll interval passes; a source whose declared effects go past the row its binding re-runs under would write, or do work no reader asked for, on each re-run.",
+        expert_path: "none: `subscribe` is the form for a source that needs effects past a live query's reads",
+        stage: [.Compile],
+        meaning: "A `live` or `subscribe` source whose declared effects are not within the row its binding re-runs under",
+        detail: true,
+
+        what: fn(self) -> String { "{self.what_text}" }
+
+        why: fn(self) -> String { "{self.why_text}" }
+
+        fix: fn(self) -> String { "{self.fix_text}" }
     }
 }
 
@@ -22325,7 +22805,7 @@ FreezeNotSnapshotable: struct {
         }
 
         fix: fn(self) -> String {
-            "Give the owned value to the task with `task ^^name`, use `Shared` for deliberate shared state, or rebuild a plain owned value"
+            "Give the owned value to the task with `#Task ^^name`, use `Shared` for deliberate shared state, or rebuild a plain owned value"
         }
     }
 }
@@ -22371,7 +22851,7 @@ MixedTaskBranches: struct {
         }
 
         fix: fn(self) -> String {
-            "Use `#Task {{ first: work(), second: other() }}`, or remove every branch label."
+            "Use `#Task(.All) {{ first: work(), second: other() }}`, or remove every branch label."
         }
     }
 }
@@ -22687,14 +23167,14 @@ ParallelFoldSeedValue: struct {
         safety_class: .Soundness,
         safety_reason: "Each worker folds its chunk from its own start, so a single start value has no per-chunk meaning and would be counted once per chunk.",
         expert_path: "none: a function that makes the start is the one seed form",
-        meaning: "A `para_fold` start written as a value instead of a function that makes each chunk's start",
+        meaning: "A `.para().fold` start written as a value instead of a function that makes each chunk's start",
         detail: true,
         structured_fix: .SuggestedSourceEdit,
         no_fix: None,
         fix_safety: .NeedsReview,
 
         what: fn(self) -> String {
-            "`para_fold` needs a function that makes each chunk's start, not the value `{self.seed}`"
+            "`.para().fold` needs a function that makes each chunk's start, not the value `{self.seed}`"
         }
 
         why: fn(self) -> String {
@@ -22741,7 +23221,7 @@ RawAccessOutsideProvenance: struct {
         expert_path: "none: the access is bounded to the live allocation",
         stage: [.Runtime],
         moment: .Run,
-        meaning: "Raw `{{operation}}` outside `{{gate}}`'s allocation provenance",
+        meaning: "Raw access outside the allocation covered by the gate",
         detail: true,
         no_fix: .Behavior,
         fix_next: "Bound the raw access before it reaches storage and satisfy the named unsafe obligation.",
@@ -22749,7 +23229,7 @@ RawAccessOutsideProvenance: struct {
         what: fn(self) -> String { "Raw `{self.operation}` outside `{self.gate}`'s storage" }
 
         why: fn(self) -> String {
-            "The pointer is outside the allocation provenance tracked for the active `#Unsafe` gate ({self.detail}); runtime evidence never replaces a required static obligation."
+            "The pointer is outside the allocation provenance tracked for the active `#Raw` gate ({self.detail}); runtime evidence never replaces a required static obligation."
         }
 
         fix: fn(self) -> String {
@@ -22800,7 +23280,7 @@ MisalignedRawAccess: struct {
         expert_path: "none: an aligned pointer from the live allocation",
         stage: [.Runtime],
         moment: .Run,
-        meaning: "Misaligned raw `{{operation}}`",
+        meaning: "Misaligned raw access",
         detail: true,
         no_fix: .Behavior,
         fix_next: "Derive an aligned pointer from the live allocation and satisfy the named alignment obligation.",
@@ -22830,7 +23310,7 @@ DoubleRelease: struct {
         expert_path: "none: each raw allocation is released exactly once",
         stage: [.Runtime],
         moment: .Run,
-        meaning: "Raw `{{operation}}` of storage already released",
+        meaning: "Raw access to storage already released",
         detail: true,
         no_fix: .Behavior,
         fix_next: "Release each raw allocation once, drop every copy of its pointer at the release and satisfy the named release obligation.",
@@ -22860,7 +23340,7 @@ DataRace: struct {
         expert_path: "none: synchronize the tasks before they share the bytes",
         stage: [.Runtime],
         moment: .Run,
-        meaning: "Unsynchronized raw `{{operation}}` racing another task",
+        meaning: "Unsynchronized raw access racing another task",
         detail: true,
         no_fix: .Behavior,
         fix_next: "Order the two accesses with a join, a channel, a `Shared` guard or an atomic, and satisfy the named sharing obligation.",
@@ -22890,7 +23370,7 @@ UninitializedRawRead: struct {
         expert_path: "none: write the storage before reading it",
         stage: [.Runtime],
         moment: .Run,
-        meaning: "Raw `{{operation}}` of uninitialized memory",
+        meaning: "Raw read of uninitialized memory",
         detail: true,
         no_fix: .Behavior,
         fix_next: "Write the storage before its first read and satisfy the named initialization obligation.",
@@ -22920,7 +23400,7 @@ AliasedMutableWrite: struct {
         expert_path: "none: write only through the exclusive view while it is lent",
         stage: [.Runtime],
         moment: .Run,
-        meaning: "Raw `{{operation}}` through an alias of an exclusively lent view",
+        meaning: "Raw access through an alias of an exclusively lent view",
         detail: true,
         no_fix: .Behavior,
         fix_next: "Write through the lent `^` view itself, or end the call first, and satisfy the named aliasing obligation.",
@@ -22933,6 +23413,206 @@ AliasedMutableWrite: struct {
 
         fix: fn(self) -> String {
             "Write through the lent `^` view itself, or end the call before writing through the other pointer — obligation `{self.obligation}` was not met on this run."
+        }
+    }
+}
+
+LeafFdUseAfterClose: struct {
+    impl Diagnostic {
+        code: "R0808",
+        safety_class: .Soundness,
+        safety_reason: "Using a closed file descriptor can silently read or write an unrelated descriptor that reused the same kernel number.",
+        expert_path: "none: keep the descriptor open until every operation finishes",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "Runtime OS leaf used a file descriptor after it was closed",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Pin or hold the owning handle across every system call so no leaf uses a closed descriptor.",
+
+        what: fn(self) -> String { "Runtime OS leaf used a file descriptor after close" }
+
+        why: fn(self) -> String {
+            "Under checked mode, the shadow descriptor ledger recorded this descriptor as closed before the leaf call ran."
+        }
+
+        fix: fn(self) -> String {
+            "Pin the owning descriptor entry across the system call and drop or close it only after every concurrent user finishes."
+        }
+    }
+}
+
+LeafFdDoubleClose: struct {
+    impl Diagnostic {
+        code: "R0809",
+        safety_class: .Soundness,
+        safety_reason: "Closing a file descriptor twice can close an unrelated descriptor that another thread opened onto the same kernel number.",
+        expert_path: "none: close each descriptor at most once",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "Runtime OS leaf closed a file descriptor that was already closed",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Clear the stored descriptor slot before releasing it so each owned descriptor closes exactly once.",
+
+        what: fn(self) -> String { "Runtime OS leaf closed an already-closed file descriptor" }
+
+        why: fn(self) -> String {
+            "Under checked mode, the shadow descriptor ledger recorded this descriptor as closed before a second close ran."
+        }
+
+        fix: fn(self) -> String {
+            "Transfer ownership of the descriptor cleanly and mark the slot closed under its lock before calling close."
+        }
+    }
+}
+
+LeafFdRawCloseOwned: struct {
+    impl Diagnostic {
+        code: "R0810",
+        safety_class: .Soundness,
+        safety_reason: "A raw close of a runtime-owned descriptor breaks the handle's lifetime and lets the kernel reuse the number while Jet still holds it.",
+        expert_path: "none: close owned handles through their typed Close or finish API",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "A raw close call targeted a descriptor still owned by a live runtime handle",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Close only raw descriptors you own directly, never a descriptor owned by a live Jet handle.",
+
+        what: fn(self) -> String { "Raw close targeted a file descriptor owned by a live runtime handle" }
+
+        why: fn(self) -> String {
+            "Under checked mode, the shadow descriptor ledger owns this file descriptor through a live handle, so a raw close would corrupt that handle."
+        }
+
+        fix: fn(self) -> String {
+            "Use the owning handle's `close` or `finish` method instead of passing its raw descriptor number to a raw close."
+        }
+    }
+}
+
+LeafSharedWriteOutOfRange: struct {
+    impl Diagnostic {
+        code: "R0811",
+        safety_class: .Soundness,
+        safety_reason: "A shared-memory write past the mapped length corrupts adjacent memory or triggers SIGBUS/SIGSEGV.",
+        expert_path: "none: keep every write inside the mapping's checked bounds",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "Runtime shared-memory write exceeded its recorded mapping bounds",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Check offset and length against the mapping's byte size without overflow before writing.",
+
+        what: fn(self) -> String { "Runtime shared-memory write exceeded its mapping bounds" }
+
+        why: fn(self) -> String {
+            "Under checked mode, the shadow mapping ledger found that this write range extends outside the registered shared mapping."
+        }
+
+        fix: fn(self) -> String {
+            "Validate both offset and byte count against the mapping length before invoking the write leaf."
+        }
+    }
+}
+
+LeafPartialForeignUnmap: struct {
+    impl Diagnostic {
+        code: "R0812",
+        safety_class: .Soundness,
+        safety_reason: "Unmapping part of a mapping or unmapping pages owned by foreign code leaves dangling pointers or corrupts the host address space.",
+        expert_path: "none: unmap only whole mappings owned by the caller",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "Runtime munmap targeted a partial or foreign address mapping",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Pass the exact base address and byte length of an owned mapping to munmap.",
+
+        what: fn(self) -> String { "Runtime munmap targeted a partial or foreign mapping" }
+
+        why: fn(self) -> String {
+            "Under checked mode, the shadow mapping ledger found no exact owned mapping matching this unmap range."
+        }
+
+        fix: fn(self) -> String {
+            "Unmap only complete mappings created and owned by the runtime with their original base and length."
+        }
+    }
+}
+
+LeafFdLeakAtExit: struct {
+    impl Diagnostic {
+        code: "R0813",
+        safety_class: .Soundness,
+        safety_reason: "Leaked owned file descriptors exhaust the process descriptor table and leave buffered state unclosed.",
+        expert_path: "none: close every owned file descriptor before exit",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "Owned runtime file descriptors remained open at program exit under checked mode",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Close or finish every owned file descriptor before normal program exit.",
+
+        what: fn(self) -> String { "Owned file descriptor leaked at program exit" }
+
+        why: fn(self) -> String {
+            "Under checked mode, the exit sweep found an owned file descriptor still open in the shadow descriptor ledger."
+        }
+
+        fix: fn(self) -> String {
+            "Ensure every opened descriptor handle is closed or finished before the program returns."
+        }
+    }
+}
+
+LinuxKernelFloorMissing: struct {
+    impl Diagnostic {
+        code: "R0814",
+        safety_class: .Soundness,
+        safety_reason: "A host kernel that lacks a required Linux 5.14 system call cannot uphold the runtime's safety and isolation contracts.",
+        expert_path: "none: run on Linux 5.14 or newer without filtering required system calls",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "A required Linux 5.14 system call returned an unavailable errno",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Run on Linux 5.14 or newer (WSL2 or native Linux) and allow required runtime system calls in any seccomp filter.",
+
+        what: fn(self) -> String { "A required Linux 5.14 system call is unavailable on this host kernel" }
+
+        why: fn(self) -> String {
+            "Jet requires Linux 5.14 or newer; a required runtime system call returned ENOSYS, as on WSL1, an older kernel, or a restrictive filter."
+        }
+
+        fix: fn(self) -> String {
+            "Run on Linux 5.14 or newer (such as native Linux or WSL2) and do not block required runtime system calls."
+        }
+    }
+}
+
+StartupSecondThread: struct {
+    impl Diagnostic {
+        code: "R0815",
+        safety_class: .Soundness,
+        safety_reason: "The runtime's start-up words are written by one thread before any other runs; a second thread could read them half-written.",
+        expert_path: "none: start or restart the runtime before any other thread exists",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "The runtime started or restarted in a process that has already started or attached another thread",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Start or restart the runtime before the process starts or attaches any other thread, or restart in a fresh fork child.",
+
+        what: fn(self) -> String { "The runtime started or restarted after this process started or attached another thread" }
+
+        why: fn(self) -> String {
+            "Start-up writes the runtime's process-wide words with no lock, so it must run while this process has one thread. This process has already started a thread or attached one from native code."
+        }
+
+        fix: fn(self) -> String {
+            "Start or restart the runtime before starting or attaching any other thread. A server that restarts can fork first and restart in the child: a fork copies only the calling thread."
         }
     }
 }
@@ -23117,7 +23797,7 @@ NixCacheAdmissionFailed: struct {
         safety_reason: "The cache closure failed a check, so admitting it would bring in bytes nobody verified.",
         expert_path: "none: a closure that passes its checks",
         stage: [.Jetpack],
-        meaning: "Native Nix cache admission failed during {{kind}}",
+        meaning: "Native Nix cache admission failed",
         detail: true,
         no_fix: .Behavior,
 
@@ -23155,6 +23835,37 @@ UndocumentedPublicApi: struct {
 
         fix: fn(self) -> String {
             "Add a `///` summary before `{self.name}`, or move it into a `priv module` when it is not part of the public API."
+        }
+    }
+}
+
+InlineAlwaysExpansion: struct {
+    name: String,
+    copies: String,
+    size: String,
+    total: String,
+
+    impl Diagnostic {
+        code: "L0901",
+        severity: .Lint,
+        tier: .Report,
+        lint_name: "inline_always_expansion",
+        stage: [.Jet],
+        meaning: "Largest `#Inline(Always)` expansions across call sites",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Keep `#Inline(Always)` if the speed is measured, or use `#Inline` and let the compiler choose.",
+
+        what: fn(self) -> String {
+            "`{self.name}` is copied into {self.copies} callers ({self.size} nodes each, {self.total} in all)"
+        }
+
+        why: fn(self) -> String {
+            "`#Inline(Always)` copies the whole body into every call site, through marked callees too; this is the largest such copy in the program"
+        }
+
+        fix: fn(self) -> String {
+            "Keep it if the speed is measured, or use `#Inline` and let the compiler choose."
         }
     }
 }
@@ -23280,6 +23991,121 @@ CoreBundleMismatch: struct {
     }
 }
 
+PluginExportUnknown: struct {
+    impl Diagnostic {
+        code: "E1370",
+        safety_class: .Soundness,
+        safety_reason: "Calling an export a sandbox Component does not declare would have no target function on the far side of the boundary.",
+        expert_path: "none: call an export the sandbox Component exposes",
+        stage: [.Jet],
+        meaning: "A sandbox handle call names an export or method that its Component interface does not expose",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "This sandbox interface has no export with that name." }
+
+        why: fn(self) -> String {
+            "A loaded sandbox exposes only the named function exports in its Component interface (with `-` written `_`)."
+        }
+
+        fix: fn(self) -> String {
+            "Call one of the Component's declared exports, or rebuild the sandbox with this export."
+        }
+    }
+}
+
+PluginInterfaceUnknown: struct {
+    impl Diagnostic {
+        code: "E1371",
+        safety_class: .Soundness,
+        safety_reason: "Without a static Component interface or interface trait, the compiler cannot verify the export's existence or signature.",
+        expert_path: "none: supply a literal readable Component path or an interface trait",
+        stage: [.Jet],
+        meaning: "A sandbox export is called on a handle with no known Component interface or trait",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "This sandbox export has no Component interface." }
+
+        why: fn(self) -> String {
+            "Sandbox members resolve only through a literal artifact path whose Component the compiler reads while building the host, or an explicit interface trait."
+        }
+
+        fix: fn(self) -> String {
+            "Pass `core.plugin.load` a literal path to a readable WebAssembly Component, or name an interface trait: `plugin.load<Trait>(path, authority)`."
+        }
+    }
+}
+
+PluginInterfaceTraitShape: struct {
+    impl Diagnostic {
+        code: "E1372",
+        safety_class: .Soundness,
+        safety_reason: "A sandbox interface trait must map monomorphically to Component Model exports taking read-only values.",
+        expert_path: "none: declare a concrete trait whose methods take read-only `self` and read-only parameters",
+        stage: [.Jet],
+        meaning: "A sandbox interface trait or one of its methods violates the concrete, read-only Component interface shape",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "This sandbox interface trait has an unsupported shape." }
+
+        why: fn(self) -> String {
+            "A sandbox interface trait cannot declare type parameters or associated types, and every method must be non-generic with read-only `self` and non-variadic read-only parameters."
+        }
+
+        fix: fn(self) -> String {
+            "Declare a concrete trait whose methods are non-generic and take read-only `self` and read-only parameters."
+        }
+    }
+}
+
+PluginInterfaceNotTrait: struct {
+    impl Diagnostic {
+        code: "E1376",
+        safety_class: .Soundness,
+        safety_reason: "Only a source-declared Jet trait describes the exported methods a runtime-path sandbox must satisfy.",
+        expert_path: "none: pass a source-declared Jet trait as the type argument",
+        stage: [.Jet],
+        meaning: "A type argument to `plugin.load<T>` is not a source-declared Jet trait",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "This type cannot serve as a sandbox interface trait." }
+
+        why: fn(self) -> String {
+            "Runtime-path `plugin.load<T>(path, authority)` verifies the loaded Component's exports against the methods of a source-declared Jet trait `T`."
+        }
+
+        fix: fn(self) -> String {
+            "Pass a source-declared Jet trait whose methods describe the Component's exports."
+        }
+    }
+}
+
+PluginLoadTypeArguments: struct {
+    impl Diagnostic {
+        code: "E1377",
+        safety_class: .Soundness,
+        safety_reason: "A sandbox handle binds to at most one interface trait describing its Component exports.",
+        expert_path: "none: pass at most one interface trait type argument",
+        stage: [.Jet],
+        meaning: "`core.plugin.load` was called with more than one interface trait type argument",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "`core.plugin.load` takes at most one interface trait type argument." }
+
+        why: fn(self) -> String {
+            "Use `plugin.load<Trait>(path, authority)` for a runtime path with one interface trait, or `plugin.load(\"x.wasm\", authority)` for a literal artifact."
+        }
+
+        fix: fn(self) -> String {
+            "Pass a single Jet trait as the type argument."
+        }
+    }
+}
+
 InvalidMarkerGroupMember: struct {
     impl Diagnostic {
         code: "E0400",
@@ -23378,6 +24204,31 @@ MarkerLibraryCasing: struct {
 
         fix: fn(self) -> String {
             "Write the library part in PascalCase, such as `#Server.Get` through `use server: core.http.server`; `jet fix` applies this edit."
+        }
+    }
+}
+
+UnwindTaskDrainSlow: struct {
+    impl Diagnostic {
+        code: "R0816",
+        safety_class: .Soundness,
+        safety_reason: "An unwound task handle must cancel and drain its child before releasing frame memory so the child cannot touch freed storage.",
+        expert_path: "none: call `.detach()` for an independent task or reach a wait point inside the child",
+        stage: [.Runtime],
+        moment: .Run,
+        meaning: "A canceled child task is still running after 1 s during scope unwind",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Add a wait point or `tasks.yield_now()` in the child loop, or call `.detach()` for an independent task.",
+
+        what: fn(self) -> String { "A canceled child task is still running after 1 s during unwind" }
+
+        why: fn(self) -> String {
+            "An unwound task handle cancels its child and waits without a cap so the child never touches freed frame memory."
+        }
+
+        fix: fn(self) -> String {
+            "Add a wait point or `tasks.yield_now()` in the child loop, or call `.detach()` for an independent task."
         }
     }
 }

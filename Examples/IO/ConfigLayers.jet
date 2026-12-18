@@ -1,0 +1,100 @@
+// Layered JSON configuration: `load_json_layers` reads each file of `paths`
+// in order below one root directory, applies every `include` member where
+// it stands (an include path is relative to the file that names it), merges
+// objects member by member so the last value wins, and decodes the merged
+// result into the type once, at the end. A path that leaves the root, a
+// symbolic link anywhere on the way to a file and an include cycle are
+// refused before anything is read through them; ConfigLimits bounds the
+// file count, the include depth, the bytes read and each file's parse. A
+// field the type refuses is reported with the chain of files that set it
+// and never with its value, and a file that cannot be read is an IOError.
+package: {
+    name: "config_layers"
+    authority: { allow: [FS, IO, State] }
+}
+
+use {
+    files: core.files
+    file_path: core.files.path
+    layers: core.args.layers
+    core.files.path.[Path]
+}
+
+#Codable
+Server: struct {
+    host: String,
+    port: Int,
+}
+
+#Codable
+Settings: struct {
+    name: String,
+    server: Server,
+    workers: Int,
+}
+
+load: fn(root: String, names: [String], limits: layers.ConfigLimits) -[FS.Read]> Settings layers.ConfigError! {
+    ^paths: [Path]{}
+    loop name in names { paths.push(file_path.of("{root}/{name}")) }
+    layers.load_json_layers<Settings>(paths, file_path.of(root), "include", limits)!
+}
+
+show: fn(label: String, root: String, names: [String], limits: layers.ConfigLimits) -[FS.Read]> String {
+    if load(root, names, limits) == {
+        .Ok(settings) -> "{label}: {settings.name} {settings.server.host}:{settings.server.port} workers {settings.workers}"
+        .Err(err) -> {
+            if err.failure == .IO {
+                return "{label}: IO in {err.chain.join(" > ")}, not found {err.io == .Val(.NotFound(_))}"
+            }
+            "{label}: {err:Debug}"
+        }
+    }
+}
+
+put: fn(root: String, name: String, text: String) -[FS.Replace]> {
+    files.write("{root}/{name}", text) !! panic("{err:Debug}")
+}
+
+run: fn() {
+    held: files.temp_dir("config-layers") !! panic("{err:Debug}")
+    root: held.path
+    files.create_dir_all("{root}/env") !! panic("{err:Debug}")
+    put(root, "base.json", "{{\"name\": \"base\", \"server\": {{\"host\": \"localhost\", \"port\": 80}}, \"workers\": 1}}")
+    put(root, "env/prod.json", "{{\"server\": {{\"host\": \"example.org\"}}, \"workers\": 8}}")
+    put(root, "app.json", "{{\"include\": [\"base.json\", \"env/prod.json\"], \"name\": \"app\"}}")
+    put(root, "local.json", "{{\"server\": {{\"port\": 8080}}}}")
+    put(root, "late.json", "{{\"name\": \"mine\", \"include\": \"base.json\"}}")
+    put(root, "escape.json", "{{\"include\": \"../outside.json\"}}")
+    put(root, "env/up.json", "{{\"include\": \"../../outside.json\"}}")
+    files.symlink("{root}/base.json", "{root}/linked.json") !! panic("{err:Debug}")
+    put(root, "via_link.json", "{{\"include\": \"linked.json\"}}")
+    put(root, "loop_a.json", "{{\"include\": \"loop_b.json\"}}")
+    put(root, "loop_b.json", "{{\"server\": {{\"include\": \"loop_a.json\"}}}}")
+    put(root, "secret.json", "{{\"include\": \"base.json\", \"workers\": \"hunter2\"}}")
+    put(root, "short.json", "{{\"server\": {{\"port\": 1}}, \"workers\": 1}}")
+    put(root, "broken.json", "{{\"include\": \"env/broken.json\"}}")
+    put(root, "env/broken.json", "{{\"workers\": }}")
+    safe: layers.ConfigLimits.safe()
+    print(show("ordered", root, [String]{"app.json"}, safe))
+    print(show("layered", root, [String]{"app.json", "local.json"}, safe))
+    print(show("include last", root, [String]{"late.json"}, safe))
+    print(show("escape", root, [String]{"escape.json"}, safe))
+    print(show("escape from a subdirectory", root, [String]{"env/up.json"}, safe))
+    print(show("link", root, [String]{"via_link.json"}, safe))
+    print(show("cycle", root, [String]{"loop_a.json"}, safe))
+    secret: show("field", root, [String]{"secret.json"}, safe)
+    print(secret)
+    print("value hidden: {!secret.contains("hunter2")}")
+    print(show("missing fields", root, [String]{"short.json"}, safe))
+    print(show("syntax", root, [String]{"broken.json"}, safe))
+    print(show("missing file", root, [String]{"absent.json"}, safe))
+    ^few: layers.ConfigLimits.safe()
+    few.max_files = 2
+    print(show("file cap", root, [String]{"app.json"}, few))
+    ^shallow: layers.ConfigLimits.safe()
+    shallow.max_include_depth = 0
+    print(show("depth cap", root, [String]{"app.json"}, shallow))
+    ^small: layers.ConfigLimits.safe()
+    small.max_total_source_bytes = 64
+    print(show("byte cap", root, [String]{"app.json"}, small))
+}

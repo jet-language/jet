@@ -1,0 +1,3831 @@
+// Private Core source part: the assurance tests of Core's cryptography and
+// of the TLS engine's secret-dependent paths. It holds tests only: the
+// published test vectors of every algorithm core.crypto and core.net.tls
+// use, the dudect timing tests and the entry of the emission check.
+//
+// Written for Jet from the specifications:
+// - NIST CAVP: the GCM (SP 800-38D), ECC CDH (SP 800-56A), ECDSA SigVer
+//   (FIPS 186-4), RSA PKCS#1 v1.5 and RSASSA-PSS SigGen/SigVer (FIPS 186-4),
+//   TLS 1.2 PRF (SP 800-135) and HMAC_DRBG (SP 800-90A) response files.
+// - Wycheproof (C2SP): the AES-GCM, ChaCha20-Poly1305, XChaCha20-Poly1305,
+//   X25519, ECDH, ECDSA, Ed25519, RSA PKCS#1 v1.5, RSASSA-PSS, HMAC, HKDF
+//   and PBKDF2 test vector files.
+// - dudect: Reparaz, Balasch and Verbauwhede, "Dude, is my code constant
+//   time?", DATE 2017.
+// - TLS 1.3 key schedule: RFC 8446 section 7.1; vector RFC 8448 section 3.
+// - TLS 1.2 PRF: RFC 5246 section 5; extended master secret RFC 7627.
+// - TLS 1.3 record protection: RFC 8446 section 5.2.
+use {
+    core
+    __core_crypto_bignum.[RNG]
+    bn: __core_crypto_bignum
+    block_cipher: __core_crypto_block
+    cipher: __core_crypto_cipher
+    layer: __core_crypto_cipher_layer
+    hashes: __core_crypto_md
+    ctime: __core_crypto_ctime
+    ecp: __core_crypto_ecp
+    ecdh: __core_crypto_ecdh
+    oids: __core_crypto_oid
+    pk: __core_crypto_pk
+    aead: __core_crypto_aead
+    drbg: __core_crypto_drbg
+    des: __core_crypto_des
+    dhm: __core_crypto_dhm
+    jpake: __core_crypto_ecjpake
+    lms: __core_crypto_lms
+    ecdsa: __core_crypto_ecdsa
+    rsa: __core_crypto_rsa
+    asn1: __core_crypto_asn1
+    pem: __core_crypto_pem
+    crt: __core_crypto_x509crt
+    crl: __core_crypto_x509crl
+    csr: __core_crypto_x509csr
+    pkwrite: __core_crypto_pkwrite
+    entropy_source: core.crypto.random
+    pkparse: __core_crypto_pkparse
+    pkcs5: __core_crypto_pkcs5
+    pkcs12: __core_crypto_pkcs12
+    pkcs7: __core_crypto_pkcs7
+    xwrite: __core_crypto_x509write
+    fixed: __core_crypto_ct
+    wire: __core_net_tls_wire
+    sched: __core_net_tls_schedule
+    sched12: __core_net_tls_schedule12
+    record: __core_net_tls_record
+    core.encoding.[Dyn]
+    core.crypto.[Secret, X25519SecretKey, X25519PublicKey, SigningKey, Hasher, Sealed, WrappedKey, Digest256]
+    expert: __core_crypto_expert_engine
+}
+
+// ---------------------------------------------------------------------------
+// The published test vectors of every algorithm Core's TLS and crypto
+// callers use.
+//
+// NIST CAVP vectors (public domain) are committed under Tests/Vectors/Nist,
+// trimmed to the parameters Core's TLS enables; Tests/Vectors/UPSTREAM.md
+// names their sources. Wycheproof vectors (Apache-2.0) are not committed:
+// each test fetches the files it needs from the pinned Wycheproof commit over
+// Core's own HTTPS client, checks each against its SHA-256 pin and caches it
+// under $XDG_CACHE_HOME/jet/vectors/wycheproof/<commit>, or ~/.cache when
+// XDG_CACHE_HOME is unset. A cached file whose digest differs is fetched
+// again; a fetched file whose digest differs fails the test.
+//
+// The tests read Tests/Vectors/Nist relative to the working directory, so
+// they run from the repository root: `jet test Core/Crypto/Assurance.jet`.
+// ---------------------------------------------------------------------------
+
+/// The Wycheproof commit the pins below name.
+VEC_WYCHEPROOF_COMMIT: "d17cc89fa5c8f4f4d378b5385ebf75da5d0926c9"
+
+/// The committed NIST CAVP files, relative to the repository root.
+VEC_NIST_DIR: "Tests/Vectors/Nist"
+
+/// The SHA-256 of Wycheproof file `name` (testvectors_v1/<name>_test.json)
+/// at VEC_WYCHEPROOF_COMMIT; empty for a file without a pin.
+vec_wycheproof_pin: fn(name: String) -> String {
+    if name == {
+        "aes_gcm" -> "985e5ecc172e181eaf49e89508b9470dcf478002eb7e8559c707eb42dc97dfe7"
+        "chacha20_poly1305" -> "fe61d25f90e1bde4461d00eafe61049e5f29bd999f36b766df9cda90906ad53d"
+        "x25519" -> "35c3f5231cf25cc640b524d403461deee9e49441d5d915a3a25b2c8ff5adbe7d"
+        "ecdh_secp256r1_ecpoint" -> "648f16d077caf2400d02331ca51f44744c72c799830c8d0595d0b18b6dd9f886"
+        "ecdh_secp384r1_ecpoint" -> "ffa7835fe1de359dff762c8f1272b98acebd5578e2f855d969051ff956c6dca3"
+        "ecdsa_secp256r1_sha256" -> "182db4f3e230f6f9fa9f800d2a614dede30284b8e8438bbfe1171905402e9332"
+        "ecdsa_secp384r1_sha384" -> "8a5b3ae1760975143414811f13588c24d951d9d8c904195087ba327591dfe9cc"
+        "rsa_signature_2048_sha256" -> "94a917b01ff50fb874cfc05bf29b4af44868d944a6558201cf18380da93fb393"
+        "rsa_signature_2048_sha384" -> "c571c105d261c0ff588a2888a529f152563fb3b77894b7620d4e4f8f934f2c1d"
+        "rsa_signature_2048_sha512" -> "16ea24b039905d054bdb6004f5fd179374e150b7b6d73a7ba654b6d00eab12ef"
+        "rsa_signature_3072_sha256" -> "0f5f18cabfaad3e2792e82f7e9882f8999049b456714de924b8a5e202f61ca43"
+        "rsa_signature_3072_sha384" -> "73499ee649d8fb703b3f0f455fa36f7682fde677c590a736958ebce05ab27dae"
+        "rsa_signature_4096_sha256" -> "957aca128e30bd02c8982f8ca482d6521d16683f4bbc3f193cdfd4c8f04bc667"
+        "rsa_signature_4096_sha384" -> "bc26f16b9fc9a90628864d3d1111ef48a4bd00b9d4870bfab88ff326e309e073"
+        "rsa_signature_4096_sha512" -> "9d6e67b1eb0d7040db411835238efd20e9302399a258bdff82de3f38e0f2855a"
+        "rsa_pss_2048_sha256_mgf1_32" -> "7f6efafc160f4816b96cbf1c12188a31051d7e3f001e27505d9edb5f2a0e325c"
+        "rsa_pss_3072_sha256_mgf1_32" -> "cca48433e6d1accb57f65b3396c4f4dd93c776467101c3f0948e74c283fd4749"
+        "rsa_pss_4096_sha256_mgf1_32" -> "e627cbf5139a01e0a446c4fe15911f6268224fdd3ef4a1eb714b3942b5686410"
+        "rsa_pss_2048_sha384_mgf1_48" -> "66d464778b0b2f683a1d1a20e94f77e9472b8cc393b45f423fa08a48e677063c"
+        "rsa_pss_4096_sha384_mgf1_48" -> "d632649a7630f7c267eda576714ca11cf0ff068d6622f576b8701f923c112577"
+        "rsa_pss_4096_sha512_mgf1_64" -> "c93ceaa56a190c9fd4707441c5c6a75839f108202d88aec891697f9623042547"
+        "hmac_sha256" -> "2d201cfa61d1bf95e6f5d07d96634b4a348b31e8eaa277ad7c8d09677b7a743f"
+        "hmac_sha384" -> "28b9776e979dd755d852ca471043ea6cedce8b15f7a28abdf6ea9efd982b43c0"
+        "hkdf_sha256" -> "bb2b462a38b251cb52a2aede706d6d4b62b26864f4e80c95497507ddb07c5f1e"
+        "hkdf_sha384" -> "69ff6ea3657bb9c1b8cdffbbb4e7832353d08fd15c0d9997b03f7a6b180e3678"
+        "rsa_pkcs1_2048_sig_gen" -> "587b3d27d3429f2118cb02818da4d08eb3f36f50c747939eb550fae4337ccbf0"
+        "rsa_pkcs1_3072_sig_gen" -> "45153219d486fd135d35aa968a957a0c015c7829e8dc59bea5f87e6c30912677"
+        "rsa_pkcs1_4096_sig_gen" -> "f13eadbec6c45291cb33e6b2fa0a0c2b862d0bd2eaec29f930d3b78067cd48c7"
+        "pbkdf2_hmacsha256" -> "1bf37af2cefe40c829ee9ecebb3505bb6424be8824bc97aa3e1c2076e860d192"
+        "xchacha20_poly1305" -> "a79de072571b90eb40c3a63ce0c7f75dcb4b62323c8870228e1f61dcc61d63a9"
+        "ed25519" -> "ea80ffebac085e21cb9d3e903e7fa2b448d96702da5b31f061d0b83b430b74b3"
+        else -> ""
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tallies
+// ---------------------------------------------------------------------------
+
+/// The outcome of one vector file: records that agree, records that do not
+/// (each named in `failures`), and invalid Wycheproof signatures accepted
+/// because the DER reader takes BER lengths and INTEGERs without their sign
+/// byte, as the C reader does.
+VecTally: struct {
+    what: String,
+    pass: Int,
+    fail: Int,
+    lenient: Int,
+    failures: [String],
+}
+
+vec_tally: fn(what: String) -> VecTally {
+    VecTally{what: what.copy(), pass: 0, fail: 0, lenient: 0, failures: [String]{}}
+}
+
+vec_check: fn(t: ^VecTally, ok: Bool, label: String) {
+    if ok {
+        t.pass += 1
+        return
+    }
+    t.fail += 1
+    if t.failures.len() < 8 { t.failures.push(label.copy()) }
+}
+
+/// `got` holds exactly `want`.
+vec_is: fn(got: [U8]?, want: [U8]) -> Bool {
+    g: got.copy() ?? return false
+    g == want
+}
+
+/// Every record of `t` agreed, and there was at least one.
+vec_assert: fn(t: VecTally) {
+    if t.fail > 0 || t.pass == 0 {
+        ^detail: ""
+        loop f in t.failures { detail = "{detail}\n  {f}" }
+        panic("{t.what}: {t.pass} agree, {t.fail} disagree{detail}")
+    }
+}
+
+/// The bytes of hex `text`. CAVP files drop a leading zero nibble, as in
+/// `e = 7485b`, so an odd-length value takes one back.
+vec_hex: fn(text: String) -> [U8] {
+    digits: text.trim()
+    even: if digits.len() %% 2 == 1 { "0{digits}" } else { digits.copy() }
+    core.encoding.hex_to_bytes(even) !! panic("bad hex `{text}`")
+}
+
+vec_concat: fn(a: [U8], b: [U8]) -> [U8] {
+    ^out: a.copy()
+    loop x in b { out.push(x) }
+    out
+}
+
+vec_md_named: fn(name: String) -> hashes.Md? {
+    if name == {
+        "SHA-256" | "SHA256" -> Val(hashes.Md.SHA256)
+        "SHA-384" | "SHA384" -> Val(hashes.Md.SHA384)
+        "SHA-512" | "SHA512" -> Val(hashes.Md.SHA512)
+        else -> None
+    }
+}
+
+/// A deterministic generator for the blinding the ECDH and RSA operations ask
+/// for; the vectors' results do not depend on it.
+vec_rng: fn() -> drbg.HMACDrbg {
+    ^g: drbg.hmac_drbg_new(.SHA256)
+    drbg.hmac_drbg_seed_buf(^g, "Jet test vector blinding".bytes())
+    g
+}
+
+// ---------------------------------------------------------------------------
+// NIST CAVP response files
+// ---------------------------------------------------------------------------
+
+/// One blank-line-separated paragraph of a response file: the bracketed
+/// header lines of its section, joined, and its lines in order.
+VecRecord: struct {
+    section: String,
+    names: [String],
+    values: [String],
+}
+
+/// The paragraphs of Tests/Vectors/Nist/`file` that hold fields.
+vec_nist: fn(file: String) -[FS.Read]> [VecRecord] {
+    path: "{VEC_NIST_DIR}/{file}"
+    text: core.files.read(path) !! panic("{path}: {err:Debug}; the vector tests run from the repository root")
+    ^out: [VecRecord]{}
+    ^section: ""
+    ^in_header: false
+    ^names: [String]{}
+    ^values: [String]{}
+    loop raw in text.lines() {
+        line: raw.trim()
+        if line.starts_with("#") { skip }
+        if line.starts_with("[") {
+            if !in_header { section = "" }
+            in_header = true
+            section = "{section}{line}"
+            skip
+        }
+        in_header = false
+        if line.is_empty() {
+            if names.len() > 0 {
+                out.push(VecRecord{section: section.copy(), names: names.move(), values: values.move()})
+            }
+            names = [String]{}
+            values = [String]{}
+            skip
+        }
+        // `Name = value`, the value possibly empty.
+        if line.copy().split_once("=") == {
+            .Val(parts) -> {
+                names.push(parts.before.trim())
+                values.push(parts.after.trim())
+            }
+            None -> {
+                // A bare marker line, FAIL in the GCM decryption files.
+                names.push(line.copy())
+                values.push("")
+            }
+        }
+    }
+    if names.len() > 0 {
+        out.push(VecRecord{section: section.copy(), names: names.move(), values: values.move()})
+    }
+    out
+}
+
+vec_has: fn(r: VecRecord, name: String) -> Bool { r.names.contains(name) }
+
+/// The `nth` value named `name` in r (fields repeat in the DRBG files).
+vec_field_nth: fn(r: VecRecord, name: String, nth: Int) -> String {
+    ^seen: 0
+    loop i in 0..<r.names.len() {
+        if r.names[i] == name {
+            if seen == nth { return r.values[i].copy() }
+            seen += 1
+        }
+    }
+    panic("record has no field {name} #{nth}")
+}
+
+vec_field: fn(r: VecRecord, name: String) -> String { vec_field_nth(r, name, 0) }
+
+vec_bytes: fn(r: VecRecord, name: String) -> [U8] { vec_hex(vec_field(r, name)) }
+
+vec_label: fn(file: String, r: VecRecord, n: Int) -> String {
+    "{file} {r.section} record {n}"
+}
+
+// ---------------------------------------------------------------------------
+// Pinned external vector files
+// ---------------------------------------------------------------------------
+
+vec_cache_dir: fn(collection: String) -[Env]> String {
+    xdg: core.sys.get("XDG_CACHE_HOME") ?? ""
+    root: if !xdg.is_empty() { xdg } else { "{core.sys.home_dir() ?? panic("no home directory for the vector cache")}/.cache" }
+    "{root}/jet/vectors/{collection}"
+}
+
+vec_sha256_hex: fn(bytes: [U8]) -> String {
+    core.encoding.bytes_to_hex(hashes.hash(.SHA256, bytes))
+}
+
+/// The body of an HTTPS GET of `path` on `host` over this module's own
+/// client. The response must be a 200 with a Content-Length.
+vec_https_get: fn(host: String, path: String) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> [U8] {
+    url: "https://{host}{path}"
+    ^stream: core.net.tls.connect(host, 443) !! panic("Fetching {url}: {err:Debug}")
+    stream.write("GET {path} HTTP/1.1\r\nHost: {host}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n") !! panic("Fetching {url}: {err:Debug}")
+    ^raw: [U8]{}
+    ^head: -1
+    ^length: 0
+    loop {
+        if head < 0 {
+            head = vec_head_end(raw)
+            if head >= 0 { length = vec_body_length(url, raw.slice(0, head)) }
+        }
+        if head >= 0 && raw.len() >= head + length { break }
+        chunk: stream.read_bytes(65536) !! panic("Fetching {url}: {err:Debug}")
+        if chunk.is_empty() {
+            panic("Fetching {url}: the connection closed after {raw.len()} bytes")
+        }
+        loop b in chunk { raw.push(b) }
+    }
+    stream.finish() !! panic("Fetching {url}: {err:Debug}")
+    raw.slice(head, head + length)
+}
+
+/// The index just past the blank line that ends a response head in `raw`,
+/// or -1 while the head is incomplete.
+vec_head_end: fn(raw: [U8]) -> Int {
+    loop i in 3..<raw.len() {
+        if raw[i] == 10 && raw[i - 1] == 13 && raw[i - 2] == 10 && raw[i - 3] == 13 { return i + 1 }
+    }
+    -1
+}
+
+/// The Content-Length of the response `head`, which must have status 200.
+vec_body_length: fn(url: String, head: [U8]) -> Int {
+    text: String.from_bytes(head) !! panic("Fetching {url}: the response head is not UTF-8")
+    lines: text.split("\r\n").to_list()
+    if !lines[0].starts_with("HTTP/1.1 200") { panic("Fetching {url}: {lines[0]}") }
+    loop line in lines {
+        parts: line.split(":").to_list()
+        if parts.len() == 2 && parts[0].trim().to_lower() == "content-length" {
+            return Int.parse(parts[1].trim()) !! panic("Fetching {url}: Content-Length `{parts[1]}`")
+        }
+    }
+    panic("Fetching {url}: the response has no Content-Length")
+}
+
+vec_pinned_bytes: fn(collection: String, name: String, remote: String, pin: String) -[FS, Env, Net, Time, Rand, State.Replace]> [U8] {
+    dir: vec_cache_dir(collection)
+    path: "{dir}/{name}"
+    ^bytes: [U8]{}
+    if core.files.exists(path) {
+        cached: core.files.read_bytes(path) !! panic("{path}: {err:Debug}")
+        if vec_sha256_hex(cached) == pin { bytes = cached.copy() }
+    }
+    if bytes.is_empty() {
+        host: "raw.githubusercontent.com"
+        url: "https://{host}{remote}"
+        body: vec_https_get(host, remote)
+        got: vec_sha256_hex(body)
+        if got != pin { panic("{url} has SHA-256 {got}, not the pinned {pin}") }
+        core.files.create_dir_all(dir) !! panic("{dir}: {err:Debug}")
+        core.files.write_atomic(path, body) !! panic("{path}: {err:Debug}")
+        bytes = body.copy()
+    }
+    bytes
+}
+
+vec_pinned_text: fn(collection: String, name: String, remote: String, pin: String) -[FS, Env, Net, Time, Rand, State.Replace]> String {
+    bytes: vec_pinned_bytes(collection, name, remote, pin)
+    String.from_bytes(bytes) !! panic("{name}: not UTF-8")
+}
+
+// Auxiliary data from the release's framework gitlink, pinned separately
+// from the suite that names it.
+vec_framework_file: fn(file: String, pin: String) -[FS, Env, Net, Time, Rand, State.Replace]> [U8] {
+    remote: "/Mbed-TLS/mbedtls-framework/dde0c4a0e448a0552f18817dcea633bb851fd288/data_files/{file}"
+    vec_pinned_bytes("mbed-tls/3.6.7", file, remote, pin)
+}
+
+vec_md_file: fn(v: [String]) -[FS, Env, Net, Time, Rand, State.Replace]> Bool {
+    file: v[2].replace("../framework/data_files/", "")
+    data: if file == "hash_file_4" { [U8]{} } else if file == "hash_file_5" {
+        vec_fill(1000000, 97)
+    } else {
+        pin: if file == {
+            "hash_file_1" -> "975d0c620d3936886f8a3665e585a3e84aa0501f4225bf53029710242823e391"
+            "hash_file_2" -> "11fcbf1baa36ca45745f10cc5467aee86f066f80ba2c46806d876bf783022ad2"
+            "hash_file_3" -> "9ae4b369f9f4f03b86505b46a5469542e00aaff7cf7417a71af6d6d0aba3b70c"
+            else -> panic("unknown digest input {file}")
+        }
+        vec_framework_file(file, pin)
+    }
+    hashes.hash(vec_suite_md(v[1]), data) == vec_hex(v[3])
+}
+
+vec_key_file: fn(path: String) -[FS, Env, Net, Time, Rand, State.Replace]> [U8] {
+    file: path.removeprefix("../framework/data_files/")
+    pin: if file == {
+        "ec_256_long_prv.der" -> "74a4dc68e65c6882a333a5db845d5ea4ef5cec21089d6d8012cd0c381e200830"
+        "ec_256_long_prv.pem" -> "edbb78411c53e20a480854bd1c55e26668310d1729a0d7ce448138abe51dd763"
+        "ec_521_prv.der" -> "ad83ca58585e4b4dcf88feb1f14d25858aa3a011d9d022e16d1f973bc7ecddd5"
+        "ec_521_prv.pem" -> "ecb4bed1990396b35f4cc0d3e2fa99b4e3876c89bdd05b691e0c02ad4b43b73d"
+        "ec_521_pub.der" -> "2a3bf39a791ccb4e71029bd4924e8be98cd73bab1a61322a9200dab2a0ea66d6"
+        "ec_521_pub.pem" -> "20eb17b9dba162bbb2e6055da194b23c91ec71caa47bc022f74f239eb8c0d711"
+        "ec_521_short_prv.der" -> "1a317b113e33fb48df2a3d23dd6658959d5662e01bb6e2f821bcb39bbc563fad"
+        "ec_521_short_prv.pem" -> "f82aecefacddd06e07012fca5751cdca618487c0b97ade4354e082900cc061c2"
+        "ec_bp512_prv.der" -> "af7445cc9701f668131ecdfe1f328beec3e47f4bb5c1048294128be83eac0c1c"
+        "ec_bp512_prv.pem" -> "9873530d30669de09947d05a9a111a38cd81376e2f97726c42250b958c6a1a0f"
+        "ec_bp512_pub.der" -> "e65d6858fd9929d70d025f092366920ed255d76ecd5ecd6523fa0e1991de538e"
+        "ec_bp512_pub.pem" -> "31659f83a80457d707177c9436a46b4154ccd1c01f01c9de4685a7f8b59245cb"
+        "ec_prv.sec1.der" -> "c5eca7361e00be801678a707c5ca3c3b0dd588fbdfde82f1d29a410868f1c5c5"
+        "ec_prv.sec1.pem" -> "e4717c4b0e7e29eda161a63f5d778ce42e87e99e2ce8c440d209949f8fa49647"
+        "ec_pub.der" -> "f8fd956e8a86aa258fa961ffe80e53b561c290667f66b01a498b753d09d92957"
+        "ec_pub.pem" -> "966917f5c574401cd99caf893d0c6c545d3c07f05b7bfb862c9f999ad674eb8a"
+        "ec_x25519_prv.der" -> "ede0b64648401b4d26a293bd2d728525ed4a08eb1aeb26521bf4bc3de320a9a1"
+        "ec_x25519_prv.pem" -> "93721dd739894eb4f0d22efa3cccf57869bb121fece9cf5c287ec20fc1522b92"
+        "ec_x25519_pub.der" -> "5ae04a18d41d2096637cd25c2b0c4178ff64ecce3fb4de5776fe732118f3661c"
+        "ec_x25519_pub.pem" -> "db461c91ad22259c30e90616fbfabad9c24b732fb5e7ee8f2f3627072db5477f"
+        "ec_x448_prv.der" -> "e134635878b5c79eb795a0a52a5a732c6c3c9125f439808d4d2170ce62943ac1"
+        "ec_x448_prv.pem" -> "901889edd987b08e343f66f10a650bb1ebd7797595467232adbedb6af0ea3017"
+        "ec_x448_pub.der" -> "993abab8b5db9a36081611d7eeb018b3143f235d7f6407bcb2a786e286d108e4"
+        "ec_x448_pub.pem" -> "c977fcfee779ea7dc3f8a08d740756134def157d7939bbd09bc5c8f26545d0d4"
+        "rsa4096_prv.der" -> "29fa915cd292f1a2da8c9ba15e611f74b6dca858b7d59da34dae9d1eb27b7a69"
+        "rsa4096_prv.pem" -> "fe1368dfb5816c1697ff7842aa4da44fa0961aac16dea803f7b0b1af922f692f"
+        "rsa4096_pub.der" -> "9596b99a6c868114f4c1b3f7fa56e2bf41efe7a33005f24845f93898ac51d418"
+        "rsa4096_pub.pem" -> "e3afcd3274efeb06a3354eb8346a20f3cbcb58025b8a11cb485e896507c4fc64"
+        "server1.key" -> "469e1de4e72db7ddea4f5f56db4974a612da0f403a8a35464e52d53c60fd61bf"
+        "server1.key.der" -> "6907619eb86d3a7fee2dded6b2f73bfc877c1515f13dbe09ff855c1472153bb0"
+        "server1.pubkey" -> "1079e8fd1cbdd5fdb58009c8370aff59fd60e25bf747f96bff48f2efb562489e"
+        "server1.pubkey.der" -> "af0124ea50fbe17b3680aede200e89e4f0a5dc266970614679f7ae3aa1705592"
+        else -> panic("unknown key input {file}")
+    }
+    vec_framework_file(file, pin)
+}
+
+vec_write_key: fn(v: [String]) -[FS, Env, Net, Time, Rand, State.Replace]> Bool {
+    data: vec_key_file(v[1])
+    ^rng: vec_rng()
+    key: if v[0] == "pk_write_pubkey_check" {
+        pkparse.pk_parse_public_key(data) !! return false
+    } else {
+        pkparse.pk_parse_key(data, None, ^rng) !! return false
+    }
+    private_key: v[0] == "pk_write_key_check"
+    if v[2] == "TEST_PEM" {
+        text: if private_key {
+            pkwrite.pk_write_key_pem(key) !! return false
+        } else {
+            pkwrite.pk_write_pubkey_pem(key) !! return false
+        }
+        return text == data
+    }
+    want: if v[0] == "pk_write_public_from_private" { vec_key_file(v[2]) } else { data.copy() }
+    ^out: cipher.zero_bytes(want.len())
+    ^p: out.len()
+    len: if private_key {
+        pkwrite.pk_write_key_der(key, ^out, ^p, 0) !! return false
+    } else {
+        pkwrite.pk_write_pubkey_der(key, ^out, ^p, 0) !! return false
+    }
+    p == 0 && len == want.len() && out == want
+}
+
+vec_random_twice: fn(v: [String]) -[Rand]> Bool {
+    ^last: [U8]{}
+    loop _ in 0..<2 {
+        bytes: if v[0] == "random_twice_with_ctr_drbg" {
+            seed: entropy_source.bytes(drbg.CTR_ENTROPY_LEN) !! return false
+            ^source: drbg.DrbgTestSource{draws: [[U8]]{seed}, next: 0}
+            ^ctx: drbg.ctr_drbg_new()
+            drbg.ctr_drbg_seed(^ctx, ^source, [U8]{}) !! return false
+            drbg.ctr_drbg_random(^ctx, ^source, 32) !! return false
+        } else {
+            md: vec_suite_md(v[1])
+            size: if md == .SHA1 { 16 } else { 32 }
+            seed: entropy_source.bytes(size) !! return false
+            nonce: entropy_source.bytes(size /% 2) !! return false
+            ^source: drbg.DrbgTestSource{draws: [[U8]]{seed, nonce}, next: 0}
+            ^ctx: drbg.hmac_drbg_new(md)
+            drbg.hmac_drbg_seed(^ctx, ^source, [U8]{}) !! return false
+            drbg.hmac_drbg_random(^ctx, ^source, 32) !! return false
+        }
+        if bytes.len() != 32 || bytes == last { return false }
+        last = bytes.copy()
+    }
+    true
+}
+
+// Generated MPI suites. The data stays outside the tree. Width-dependent
+// records describe the radix of the inputs, not a reason to skip the row:
+// a partial high limb carries at bit 32, even on the native 64-bit engine.
+vec_mpi: fn(s: String) -> bn.Mpi {
+    bn.read_string(16, s) !! panic("bad MPI `{s}`")
+}
+
+vec_decimal: fn(s: String) -> Int { Int.parse(s) !! panic("bad integer `{s}`") }
+
+vec_words_are: fn(p: [U64], expected: String) -> Bool {
+    bn.cmp_mpi(bn.Mpi{s: 1, p: p.copy()}, vec_mpi(expected)) == 0
+}
+
+vec_mpi_signed: fn(v: [String]) -> Bool {
+    op: v[0]
+    a: vec_mpi(v[1])
+    b: vec_mpi(v[2])
+    if op == "mpi_cmp_abs" { return bn.cmp_abs(a, b) == vec_decimal(v[3]) }
+    if op == "mpi_cmp_mpi" { return bn.cmp_mpi(a, b) == vec_decimal(v[3]) }
+    if op == "mpi_add_mpi" {
+        sum: bn.add_mpi(a, b) !! return false
+        return bn.cmp_mpi(sum, vec_mpi(v[3])) == 0
+    }
+    if op == "mpi_gcd" {
+        g: bn.gcd(a, b) !! return false
+        return bn.cmp_mpi(g, vec_mpi(v[3])) == 0
+    }
+    if op == "mpi_inv_mod" {
+        x: bn.inv_mod(a, b) !! return err == .NotAcceptable && v[4].ends_with("_ERR_MPI_NOT_ACCEPTABLE")
+        return v[4] == "0" && bn.cmp_mpi(x, vec_mpi(v[3])) == 0
+    }
+    both: op == "mpi_gcd_modinv_odd_both"
+    inverse: both || op == "mpi_gcd_modinv_odd_only_modinv"
+    if !inverse && op != "mpi_gcd_modinv_odd_only_gcd" { return false }
+    status: v[v.len() - 1]
+    result: bn.gcd_modinv_odd(a, b, inverse) !! return err == .BadInput && status.ends_with("_ERR_MPI_BAD_INPUT_DATA")
+    if status != "0" { return false }
+    if (both || !inverse) && bn.cmp_mpi(result.g, vec_mpi(v[3])) != 0 { return false }
+    if !inverse { return true }
+    want: v[v.len() - 2]
+    if want == "no_inverse" { return bn.cmp_int(result.g, 1) != 0 }
+    bn.cmp_int(result.g, 1) == 0 && bn.cmp_mpi(result.i, vec_mpi(want)) == 0
+}
+
+vec_mpi_lookup: fn(bits: Int, window: Int) -> Bool {
+    m: (bits + 63) /% 64
+    count: 1 << window
+    ^table: cipher.words(m * count)
+    loop i in 0..<table.len() { table[i] = U64{i + 1} }
+    ^got: cipher.words(m)
+    loop i in 0..<count {
+        bn.core_ct_uint_table_lookup(^got, table, m, count, U64{i})
+        loop j in 0..<m {
+            if got[j] != table[i * m + j] { return false }
+        }
+    }
+    true
+}
+
+vec_mpi_core: fn(v: [String], narrow: Bool) -> Bool {
+    op: v[0]
+    if op == "mpi_core_ct_uint_table_lookup" { return vec_mpi_lookup(vec_decimal(v[1]), vec_decimal(v[2])) }
+    if op == "mpi_core_montmul" {
+        // These records supply both word sizes. Select the native tuple.
+        m: vec_decimal(v[3])
+        n: bn.limbs_of(vec_mpi(v[7]), m)
+        a: bn.limbs_of(vec_mpi(v[5]), m)
+        b: bn.limbs_of(vec_mpi(v[6]), m)
+        ^out: cipher.words(m)
+        ^tmp: cipher.words(2 * m + 1)
+        bn.core_montmul(^out, a, b, vec_decimal(v[4]), n, m, bn.core_montmul_init(n), ^tmp)
+        return vec_words_are(out, v[9])
+    }
+    a: vec_mpi(v[1])
+    m: a.p.len()
+    if op == "mpi_core_check_zero_ct" {
+        return (bn.core_check_zero_ct(a.p, m) == U64{0}) == (v[2] == "1")
+    }
+    if op == "mpi_core_shift_l" || op == "mpi_core_shift_r" {
+        ^shifted: a.p.copy()
+        shift: vec_decimal(v[2])
+        if op == "mpi_core_shift_r" {
+            bn.core_shift_r(^shifted, m, shift)
+        } else { bn.core_shift_l(^shifted, m, shift) }
+        if narrow && v[1].len() <= m * 16 - 8 { shifted[m - 1] &= U64{0xffffffff} }
+        return vec_words_are(shifted, v[3])
+    }
+    b: vec_mpi(v[2])
+    width: if m > b.p.len() { m } else { b.p.len() }
+    if op == "mpi_core_mla" {
+        ^d: bn.limbs_of(a, width)
+        factor: vec_mpi(v[3])
+        carry: bn.core_mla(^d, 0, width, b.p, b.p.len(), factor.p[0])
+        return vec_words_are(d, v[6]) && vec_words_are([U64]{carry}, v[7])
+    }
+    if op == "mpi_core_mul" {
+        ^product: cipher.words(m + b.p.len())
+        bn.core_mul(^product, a.p, m, b.p, b.p.len())
+        return vec_words_are(product, v[3])
+    }
+    if op == "mpi_core_gcd_modinv_odd" {
+        ^g: cipher.words(width)
+        ^inv: cipher.words(width)
+        want: !v[4].is_empty()
+        bn.core_gcd_modinv_odd(^g, ^inv, want, a.p, m, bn.limbs_of(b, width), width)
+        return vec_words_are(g, v[3]) && (!want || vec_words_are(inv, v[4]))
+    }
+    ^x: cipher.words(m)
+    if op == "mpi_core_exp_mod" {
+        e: vec_mpi(v[3])
+        rr: bn.core_get_mont_r2_unsafe(a) !! return false
+        bn.core_exp_mod(^x, bn.limbs_of(b, m), a.p, m, e.p, e.p.len(), 0, rr.p)
+        return vec_words_are(x, v[4])
+    }
+    ^flag: U64{0}
+    if op == "mpi_core_add_and_add_if" {
+        flag = bn.core_add(^x, a.p, b.p, m)
+        ^y: a.p.copy()
+        if bn.core_add_if(^y, b.p, m, U64{0}) != U64{0} || y != a.p { return false }
+        if bn.core_add_if(^y, b.p, m, U64{1}) != flag || y != x { return false }
+        if v[1].len() < m * 16 { flag = x[m - 1] >> 32 }
+    } else if op == "mpi_core_sub" {
+        flag = bn.core_sub(^x, a.p, b.p, m)
+    } else if op == "mpi_core_sub_int" {
+        flag = bn.core_sub_int(^x, a.p, b.p[0], m)
+    } else { return false }
+    if v[1].len() < m * 16 { x[m - 1] &= U64{0xffffffff} }
+    vec_words_are(x, v[3]) && flag == U64{vec_decimal(v[4])}
+}
+
+// Montgomery form uses R = 2^(encoded modulus width). When the record's
+// radix is half a limb short of the native one, rescale modulo n.
+vec_mpi_mod: fn(v: [String]) -> Bool {
+    op: v[0]
+    mul: op == "mpi_mod_mul" || op == "mpi_mod_raw_mul"
+    last_modulus: mul || op == "mpi_mod_raw_sub"
+    rep: op == "mpi_mod_raw_canonical_to_modulus_rep" || op == "mpi_mod_raw_modulus_to_canonical_rep"
+    n: vec_mpi(if last_modulus { v[3] } else { v[1] })
+    a: vec_mpi(if last_modulus { v[1] } else if rep { v[3] } else { v[2] })
+    m: n.p.len()
+    ^x: cipher.words(m)
+    if op == "mpi_mod_add" || op == "mpi_mod_raw_add" {
+        bn.core_add_mod(^x, a.p, vec_mpi(v[3]).p, n.p, m)
+        return vec_words_are(x, v[4])
+    }
+    if op == "mpi_mod_sub" || op == "mpi_mod_raw_sub" {
+        b: vec_mpi(if last_modulus { v[2] } else { v[3] })
+        bn.core_sub_mod(^x, a.p, b.p, n.p, m)
+        return vec_words_are(x, v[4])
+    }
+    if op == "mpi_mod_raw_neg" {
+        bn.core_sub_mod(^x, cipher.words(m), a.p, n.p, m)
+        return vec_words_are(x, v[3])
+    }
+    if op == "mpi_mod_raw_fix_quasi_reduction" {
+        bn.core_add_mod(^x, a.p, cipher.words(m), n.p, m)
+        return vec_words_are(x, v[3])
+    }
+    if rep && v[2].ends_with("_OPT_RED") { return vec_words_are(a.p, v[4]) }
+    mm: bn.core_montmul_init(n.p)
+    ^tmp: cipher.words(2 * m + 1)
+    width: if last_modulus { v[3].len() * 4 } else { v[1].len() * 4 }
+    if mul || op == "mpi_mod_raw_from_mont_rep" || op == "mpi_mod_raw_modulus_to_canonical_rep" {
+        if mul {
+            b: vec_mpi(v[2])
+            bn.core_montmul(^x, a.p, b.p, m, n.p, m, mm, ^tmp)
+        } else { bn.core_from_mont_rep(^x, a.p, n.p, m, mm, ^tmp) }
+        ^scaled: bn.Mpi{s: 1, p: x.copy()}
+        if width < m * 64 {
+            bn.shift_l(^scaled, m * 64 - width) !! return false
+            scaled = bn.mod_mpi(scaled, n) !! return false
+        }
+        return vec_words_are(scaled.p, if mul || rep { v[4] } else { v[3] })
+    }
+    if op == "mpi_mod_raw_to_mont_rep" || op == "mpi_mod_raw_canonical_to_modulus_rep" {
+        ^power: bn.from_int(1)
+        bn.shift_l(^power, m * 64 + width) !! return false
+        rr: bn.mod_mpi(power, n) !! return false
+        bn.core_to_mont_rep(^x, a.p, n.p, m, mm, bn.limbs_of(rr, m), ^tmp)
+        return vec_words_are(x, if rep { v[4] } else { v[3] })
+    }
+    if op == "mpi_mod_inv_non_mont" || op == "mpi_mod_inv_mont" || op == "mpi_mod_raw_inv_prime" {
+        ^inv: bn.inv_mod(a, n) !! return false
+        if op != "mpi_mod_inv_non_mont" {
+            bn.shift_l(^inv, 2 * width) !! return false
+            inv = bn.mod_mpi(inv, n) !! return false
+        }
+        return vec_words_are(inv.p, v[3])
+    }
+    false
+}
+
+// SP 800-90A section 10.1.2. A record packs all draws in order:
+// entropy, nonce, then one explicit reseed or two automatic reseeds.
+vec_hmac_drbg: fn(v: [String]) -> Bool {
+    md: if {
+        v[1].ends_with("_MD_SHA1") -> hashes.Md.SHA1
+        v[1].ends_with("_MD_SHA224") -> hashes.Md.SHA224
+        v[1].ends_with("_MD_SHA256") -> hashes.Md.SHA256
+        v[1].ends_with("_MD_SHA384") -> hashes.Md.SHA384
+        v[1].ends_with("_MD_SHA512") -> hashes.Md.SHA512
+        else -> return false
+    }
+    explicit: v[0] == "hmac_drbg_nopr"
+    pr: v[0] == "hmac_drbg_pr"
+    if !pr && !explicit && v[0] != "hmac_drbg_no_reseed" { return false }
+    material: vec_hex(v[2])
+    size: if md == .SHA1 { 16 } else if md == .SHA224 { 24 } else { 32 }
+    nonce_end: size + size /% 2
+    ^draws: [[U8]]{material.slice(0, size), material.slice(size, nonce_end)}
+    ^at: nonce_end
+    loop at < material.len() {
+        draws.push(material.slice(at, at + size))
+        at += size
+    }
+    ^source: drbg.DrbgTestSource{draws: draws, next: 0}
+    ^g: drbg.hmac_drbg_new(md)
+    drbg.hmac_drbg_seed(^g, ^source, vec_hex(v[3])) !! return false
+    g.prediction_resistance = pr
+    if explicit { drbg.hmac_drbg_reseed(^g, ^source, vec_hex(v[4])) !! return false }
+    last: v.len() - 1
+    want: vec_hex(v[last])
+    first: drbg.hmac_drbg_random(^g, ^source, want.len(), additional: vec_hex(v[last - 2])) !! return false
+    second: drbg.hmac_drbg_random(^g, ^source, want.len(), additional: vec_hex(v[last - 1])) !! return false
+    first.len() == want.len() && second == want && source.next == source.draws.len()
+}
+
+// Only count invocation forms for which we can check the upstream answer.
+// A bad tag must fail authentication, not just fail to parse the parameters.
+vec_auth: fn(name: String, key: [U8], iv: [U8], ad: [U8], sealed: [U8], tag: Int, plain: [U8], reject: Bool) -> Bool {
+    info: layer.cipher_info_from_string(name) ?? return false
+    ^dec: layer.cipher_setup(info)
+    layer.cipher_setkey(^dec, key, .Decrypt) !! return false
+    got: layer.cipher_auth_decrypt_ext(^dec, iv, ad, sealed, tag) !! return reject && err == .AuthFailed
+    if reject || got != plain { return false }
+    ^enc: layer.cipher_setup(info)
+    layer.cipher_setkey(^enc, key, .Encrypt) !! return false
+    (layer.cipher_auth_encrypt_ext(^enc, iv, ad, plain, tag) !! return false) == sealed
+}
+
+vec_block_case: fn(v: [String]) -> Bool {
+    op: v[0]
+    block: op == "test_vec"
+    family: if block { v[1].removeprefix("MBEDTLS_CIPHER_ID_") } else if op.starts_with("aria_") { "ARIA" } else if op.starts_with("camellia_") { "CAMELLIA" } else { "AES" }
+    mode: if block || op.ends_with("_ecb") { "ECB" } else if op.ends_with("_cbc") { "CBC" } else if op.ends_with("_cfb128") { "CFB128" } else if op.ends_with("_xts") { "XTS" } else if op.ends_with("_ofb") { "OFB" } else { "CTR" }
+    pos: if block || mode == "OFB" { 2 } else { 1 }
+    key: vec_hex(v[pos])
+    bits: if mode == "XTS" { key.len() * 4 } else { key.len() * 8 }
+    input: if mode == "ECB" { pos + 1 } else { pos + 2 }
+    reject: v.len() > input + 2 && v[input + 2] != "0"
+    info: layer.cipher_info_from_string("{family}-{bits}-{mode}") ?? return reject && family == "CAMELLIA" && bits != 128 && bits != 192 && bits != 256
+    ^ctx: layer.cipher_setup(info)
+    layer.cipher_setkey(^ctx, key, if op.contains("_decrypt_") { .Decrypt } else { .Encrypt }) !! return reject
+    if mode == "CBC" { layer.cipher_set_padding_mode(^ctx, .Unpadded) !! return false }
+    iv: if mode == "ECB" { [U8]{} } else { vec_hex(v[pos + 1]) }
+    // Unlike the other modes both XTS directions list plaintext first.
+    src: vec_hex(v[if op == "aes_decrypt_xts" { input + 1 } else { input }])
+    want: vec_hex(v[if op == "aes_decrypt_xts" { input } else { input + 1 }])
+    if mode == "ECB" {
+        if src.len() %% info.block_size != 0 { return false }
+        ^out: [U8]{}
+        ^off: 0
+        loop off < src.len() {
+            layer.cipher_update(^ctx, src, off, info.block_size, ^out) !! return false
+            off += info.block_size
+        }
+        layer.cipher_finish(^ctx, ^out) !! return false
+        return !reject && out == want
+    }
+    got: layer.cipher_crypt(^ctx, iv, src) !! return reject
+    if op == "aes_ctr" { return (got == want) == !reject }
+    !reject && got == want
+}
+
+vec_cipher_name: fn(id: String) -> String {
+    id.removeprefix("MBEDTLS_CIPHER_").replace("_", "-").replace("CCM-STAR-NO-TAG", "CCM*-NO-TAG")
+}
+
+vec_fill: fn(n: Int, value: Int) -> [U8] {
+    ^out: [U8]{}
+    loop _ in 0..<n { out.push(U8{value}) }
+    out
+}
+
+// Each multipart invocation specifies the exact bytes emitted at both
+// updates in each direction. The second decryption update includes padding.
+vec_cipher_updates: fn(ctx: ^layer.CipherContext, v: [String], data: [U8], pos: Int, out: ^[U8]) -> Bool {
+    if v[0] == "enc_dec_buf_multipart" {
+        first: vec_decimal(v[3])
+        layer.cipher_update(^ctx, data, 0, first, ^out) !! return false
+        if out.len() != vec_decimal(v[pos]) { return false }
+        layer.cipher_update(^ctx, data, first, data.len() - first, ^out) !! return false
+        if out.len() != vec_decimal(v[pos]) + vec_decimal(v[pos + 1]) { return false }
+    } else {
+        layer.cipher_update(^ctx, data, 0, data.len(), ^out) !! return false
+    }
+    layer.cipher_finish(^ctx, ^out) !! return false
+    true
+}
+
+vec_padding: fn(name: String) -> cipher.CBCPadding {
+    if name == {
+        "MBEDTLS_PADDING_NONE" -> .Unpadded
+        "MBEDTLS_PADDING_PKCS7" -> .PKCS7
+        "MBEDTLS_PADDING_ONE_AND_ZEROS" -> .OneAndZeros
+        "MBEDTLS_PADDING_ZEROS_AND_LEN" -> .ZerosAndLen
+        "MBEDTLS_PADDING_ZEROS" -> .Zeros
+        else -> panic("unknown padding {name}")
+    }
+}
+
+vec_ctr_parts: fn(size: Int, step: Int) -> Bool {
+    ^rng: vec_rng()
+    ^raw: cipher.zero_bytes(16)
+    ^data: cipher.zero_bytes(size)
+    if !rng.fill(^raw) || !rng.fill(^data) { return false }
+    key: cipher.aes_key(raw, false) ?? return false
+    ^counter: cipher.zero_bytes(16)
+    ^stream: cipher.zero_bytes(16)
+    ^full: [U8]{}
+    end: cipher.ctr(key, 0, ^counter, ^stream, data, 0, size, ^full)
+    ^ctr: cipher.zero_bytes(16)
+    ^block: cipher.zero_bytes(16)
+    ^out: [U8]{}
+    ^at: 0
+    ^offset: 0
+    loop at < size {
+        n: if size - at < step { size - at } else { step }
+        offset = cipher.ctr(key, offset, ^ctr, ^block, data, at, n, ^out)
+        at += n
+    }
+    full == out && end == offset && ctr == counter && block == stream
+}
+
+vec_cipher_buffer: fn(v: [String]) -> Bool {
+    multi: v[0] == "enc_dec_buf_multipart"
+    name: vec_cipher_name(v[1])
+    info: layer.cipher_info_from_string(name) ?? return false
+    bits: vec_decimal(v[if multi { 2 } else { 3 }])
+    if bits != info.key_bits || (!multi && v[2] != name) { return false }
+    key: vec_fill(bits >> 3, if multi { 0 } else { 42 })
+    ^enc: layer.cipher_setup(info)
+    ^dec: layer.cipher_setup(info)
+    layer.cipher_setkey(^enc, key, .Encrypt) !! return false
+    layer.cipher_setkey(^dec, key, .Decrypt) !! return false
+    if v[5] != "-1" {
+        padding: vec_padding(v[5])
+        layer.cipher_set_padding_mode(^enc, padding) !! return false
+        layer.cipher_set_padding_mode(^dec, padding) !! return false
+    }
+    size: vec_decimal(v[4]) + (if multi { vec_decimal(v[3]) } else { 0 })
+    iv_len: if name.ends_with("CCM*-NO-TAG") { 13 } else if name.starts_with("CHACHA20") { 12 } else { 16 }
+    auth: name.ends_with("-GCM") || name.ends_with("-POLY1305")
+    rounds: if multi { 1 } else { 3 }
+    loop i in 0..<rounds {
+        iv: vec_fill(iv_len, i)
+        layer.cipher_set_iv(^enc, iv) !! return false
+        layer.cipher_set_iv(^dec, iv) !! return false
+        layer.cipher_reset(^enc)
+        layer.cipher_reset(^dec)
+        if auth {
+            ad: if multi { [U8]{} } else { vec_fill(13 - i, 16 + i) }
+            layer.cipher_update_ad(^enc, ad) !! return false
+            layer.cipher_update_ad(^dec, ad) !! return false
+        }
+        src: vec_fill(size, if multi { 5 } else { 32 + i })
+        ^body: [U8]{}
+        ^out: [U8]{}
+        if !vec_cipher_updates(^enc, v, src, 6, ^body) || !vec_cipher_updates(^dec, v, body, 8, ^out) { return false }
+        if auth {
+            tag: layer.cipher_write_tag(^enc, 16) !! return false
+            layer.cipher_check_tag(^dec, tag) !! return false
+        }
+        if src != out { return false }
+    }
+    true
+}
+
+// The generic cipher suite puts the operation (or CBC padding for
+// decrypt-only rows) before the key. ECB-only rows omit the IV.
+vec_cipher_case: fn(v: [String]) -> Bool {
+    ecb: v[0] == "test_vec_ecb"
+    decrypt_only: v[0].starts_with("decrypt_")
+    name: vec_cipher_name(v[1])
+    cf: v[0] == "test_vec_crypt_cf"
+    key: vec_hex(v[if cf { 4 } else { 3 }])
+    info: layer.cipher_info_from_string(name) ?? return false
+    ^ctx: layer.cipher_setup(info)
+    layer.cipher_setkey(^ctx, key, if v[if cf { 3 } else { 2 }].ends_with("_ENCRYPT") { .Encrypt } else { .Decrypt }) !! return false
+    if name.ends_with("-CBC") {
+        layer.cipher_set_padding_mode(^ctx, if v[2].ends_with("_PKCS7") { .PKCS7 } else { .Unpadded }) !! return false
+    }
+    pos: if ecb { 4 } else if cf { 6 } else { 5 }
+    iv: if ecb { [U8]{} } else { vec_hex(v[pos - 1]) }
+    invalid: (decrypt_only && v[9].ends_with("_INVALID_PADDING")) || (cf && v[8].ends_with("_INVALID_PADDING"))
+    got: layer.cipher_crypt(^ctx, iv, vec_hex(v[pos])) !! return invalid && err == .InvalidPadding
+    !invalid && got == vec_hex(v[pos + 1])
+}
+
+vec_suite_md: fn(name: String) -> hashes.Md {
+    if name.ends_with("SHA3_224") { return .SHA3x224 }
+    if name.ends_with("SHA3_256") { return .SHA3x256 }
+    if name.ends_with("SHA3_384") { return .SHA3x384 }
+    if name.ends_with("SHA3_512") { return .SHA3x512 }
+    if name.ends_with("MD5") { return .MD5 }
+    if name.ends_with("RIPEMD160") { return .RIPEMD160 }
+    digest: name.replace("SHA_", "SHA").replace("sha", "SHA")
+    if digest.ends_with("SHA1") { return .SHA1 }
+    if digest.ends_with("SHA224") { return .SHA224 }
+    if digest.ends_with("SHA256") { return .SHA256 }
+    if digest.ends_with("SHA384") { return .SHA384 }
+    if digest.ends_with("SHA512") { return .SHA512 }
+    panic("unknown digest {name}")
+}
+
+vec_digest_case: fn(v: [String]) -> Bool? {
+    op: v[0]
+    if op == "md_info" {
+        md: vec_suite_md(v[1])
+        return Val(vec_suite_md(v[2].replace("-", "_")) == md && hashes.md_size(md) == vec_decimal(v[3]))
+    }
+    if op == "md5_text" || op == "ripemd160_text" {
+        return Val(hashes.hash(if op == "md5_text" { .MD5 } else { .RIPEMD160 }, v[1].bytes()) == vec_hex(v[2]))
+    }
+    if op == "hash_empty" { return Val(hashes.hash(vec_suite_md(v[1]), [U8]{}) == vec_hex(v[2])) }
+    if op == "hash_valid_one_shot" { return Val(hashes.hash(vec_suite_md(v[1]), vec_hex(v[2])) == vec_hex(v[3])) }
+    if op == "hash_valid_multipart" {
+        ^ctx: hashes.hash_start(vec_suite_md(v[1]))
+        hashes.hash_update(^ctx, vec_hex(v[2]))
+        ^first: hashes.hash_clone(ctx)
+        hashes.hash_update(^ctx, vec_hex(v[4]))
+        return Val(hashes.hash_finish(^first) == vec_hex(v[3]) && hashes.hash_finish(^ctx) == vec_hex(v[5]))
+    }
+    if op.ends_with("_sha1") || op == "sha224" || op.ends_with("_sha256") || op == "sha384" || op.ends_with("_sha512") {
+        return Val(hashes.hash(vec_suite_md(op), vec_hex(v[1])) == vec_hex(v[2]))
+    }
+    if op.ends_with("_sha3") || op.ends_with("_sha3_multi") || op.starts_with("md_hex") || op.starts_with("md_text") || op == "hash_finish" || op == "hash_verify" || op == "hash_multi_part" {
+        md: vec_suite_md(v[1])
+        data: if op.starts_with("md_text") { v[2].bytes() } else { vec_hex(v[2]) }
+        want: vec_hex(v[3])
+        if !op.contains("multi") { return Val(hashes.hash(md, data) == want) }
+        ^ctx: hashes.hash_start(md)
+        ^at: 0
+        loop at < data.len() {
+            n: if data.len() - at > 256 { 256 } else { data.len() - at }
+            hashes.hash_update_range(^ctx, data, at, n)
+            at += n
+        }
+        return Val(hashes.hash_finish(^ctx) == want)
+    }
+    if op == "hmac" {
+        ^key: [U8]{}
+        loop _ in 0..<32 { key.push(U8{0xaa}) }
+        return Val(hashes.hmac(vec_suite_md(v[1]), key, v[2].bytes()) == vec_hex(v[3]))
+    }
+    if op.ends_with("_md_hmac") || op == "md_hmac_multi" {
+        md: vec_suite_md(v[1])
+        key: vec_hex(v[3])
+        data: vec_hex(v[4])
+        mac: if op == "md_hmac_multi" {
+            k: hashes.hmac_key(md, key)
+            ^inner: hashes.hash_clone(k.inner)
+            split: data.len() >> 1
+            hashes.hash_update_range(^inner, data, 0, split)
+            hashes.hash_update_range(^inner, data, split, data.len() - split)
+            hashes.hmac_finish(k, ^inner)
+        } else { hashes.hmac(md, key, data) }
+        return Val(ct_take(mac, 0, vec_decimal(v[2])) == vec_hex(v[5]))
+    }
+    if op == "pbkdf2_hmac" {
+        return Val(hashes.pbkdf2(vec_suite_md(v[1]), vec_hex(v[2]), vec_hex(v[3]), vec_decimal(v[4]), vec_decimal(v[5])) == vec_hex(v[6]))
+    }
+    if op == "test_hkdf_extract" { return Val(hashes.hkdf_extract(vec_suite_md(v[1]), vec_hex(v[3]), vec_hex(v[2])) == vec_hex(v[4])) }
+    if op == "test_hkdf_expand" {
+        want: vec_hex(v[4])
+        return Val(hashes.hkdf_expand_bytes(vec_suite_md(v[1]), vec_hex(v[3]), vec_hex(v[2]), want.len()) == want)
+    }
+    if op == "test_hkdf" {
+        want: vec_hex(v[5])
+        return Val(vec_is(hashes.hkdf(vec_suite_md(v[1]), vec_hex(v[3]), vec_hex(v[2]), vec_hex(v[4]), want.len()), want))
+    }
+    None
+}
+
+vec_suite_group: fn(name: String) -> ecp.GroupID {
+    if name.ends_with("CURVE25519") { return .Curve25519 }
+    if name.ends_with("CURVE448") { return .Curve448 }
+    if name.ends_with("SECP192R1") { return .Secp192r1 }
+    if name.ends_with("SECP224R1") { return .Secp224r1 }
+    if name.ends_with("SECP256R1") { return .Secp256r1 }
+    if name.ends_with("SECP384R1") { return .Secp384r1 }
+    if name.ends_with("SECP521R1") { return .Secp521r1 }
+    panic("unknown curve {name}")
+}
+
+vec_det_signature: fn(v: [String]) -> Bool {
+    grp: ecp.group_load(vec_suite_group(v[1])) !! return false
+    d: bn.read_string(16, v[2]) !! return false
+    r: bn.read_string(16, v[5]) !! return false
+    s: bn.read_string(16, v[6]) !! return false
+    ^rng: vec_rng()
+    sig: ecdsa.ecdsa_sign_det(grp, d, vec_hex(v[4]), vec_suite_md(v[3]), ^rng) !! return false
+    bn.cmp_mpi(sig.r, r) == 0 && bn.cmp_mpi(sig.s, s) == 0
+}
+
+// Check DER acceptance, not the peer's C error numbers or its pretty printer.
+vec_der_agrees: fn(op: String, data: [U8], want: Bool) -> Bool? {
+    if op == "x509parse_crt" {
+        _: crt.x509_crt_parse_der_core(data) !! return Val(!want)
+    } else if op == "x509parse_crl" {
+        _: crl.x509_crl_parse_der_core(data) !! return Val(!want)
+    } else {
+        _: csr.x509_csr_parse_der(data) !! return Val(!want)
+    }
+    Val(want)
+}
+
+vec_pem_case: fn(v: [String]) -> Bool {
+    text: v[3].replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t").replace("@colon@", ":")
+    pwd: if v[4].is_empty() { None } else { Val(v[4].bytes()) }
+    block: pem.pem_read_buffer(v[1], v[2], text.bytes(), pwd) !! return v[5] != "0"
+    v[5] == "0" && block.der == vec_hex(v[6])
+}
+
+vec_der_length: fn(prefix: [U8], size: Int) -> Bool {
+    ^data: prefix.copy()
+    loop _ in 0..<size { data.push(0) }
+    ^p: 0
+    loop end in 0..<prefix.len() {
+        p = 0
+        if asn1.get_len(data, ^p, end) == .Ok(_) { return false }
+    }
+    p = 0
+    if asn1.get_len(data, ^p, data.len() - 1) == .Ok(_) { return false }
+    p = 0
+    got: asn1.get_len(data, ^p, data.len()) !! return false
+    got == size && p == prefix.len()
+}
+
+vec_psa_mac: fn(v: [String]) -> Bool {
+    key: vec_hex(v[2])
+    parts: v[3].replace(")", "").split(",").to_list()
+    data: vec_hex(v[4])
+    want: vec_hex(v[v.len() - 1])
+    if v[1] == "PSA_KEY_TYPE_AES" {
+        size: if parts.len() == 2 { vec_decimal(parts[1].trim()) } else { 16 }
+        k: cipher.aes_key(key, false) ?? return false
+        return ct_take(cipher.cmac(k, data), 0, size) == want
+    }
+    md: vec_suite_md(parts[0])
+    size: if parts.len() == 2 { vec_decimal(parts[1].trim()) } else { hashes.md_size(md) }
+    if want.len() != size { return false }
+    if ct_take(hashes.hmac(md, key, data), 0, size) != want { return false }
+    if v[0] != "mac_sign_verify_multi" { return true }
+    k: hashes.hmac_key(md, key)
+    loop chunk in 1..<(data.len() + 1) {
+        loop empty in 0..<2 {
+            ^inner: hashes.hash_clone(k.inner)
+            ^at: 0
+            if empty == 1 { hashes.hash_update_range(^inner, data, 0, 0) }
+            loop at < data.len() {
+                n: if data.len() - at > chunk { chunk } else { data.len() - at }
+                hashes.hash_update_range(^inner, data, at, n)
+                at += n
+                if empty == 1 { hashes.hash_update_range(^inner, data, at, 0) }
+            }
+            if ct_take(hashes.hmac_finish(k, ^inner), 0, size) != want { return false }
+        }
+    }
+    true
+}
+
+// Import the peer's key bytes into a scoped Secret. Re-import the export
+// after that scope ends, rather than comparing two views of the same owner.
+vec_export: fn(bytes: [U8]) -> [U8] {
+    key: Secret.from_bytes(bytes.copy())
+    expert.secret_bytes(key)
+}
+
+vec_key_material: fn(bytes: [U8], stored: [U8]) -> Bool {
+    exported: vec_export(bytes)
+    exported == stored && core.crypto.constant_time_equal(Secret.from_bytes(exported), Secret.from_bytes(stored.copy()))
+}
+
+vec_storage: fn(v: [String]) -> Bool {
+    raw: vec_hex(v[7])
+    blob: vec_hex(v[8])
+    if blob.len() != 36 + raw.len() || blob.slice(0, 12) != vec_hex("505341004b45590000000000") { return false }
+    bits: Int{blob[18]} | (Int{blob[19]} << 8)
+    bits == vec_decimal(v[3]) && Int{aead.load_le32(blob, 32)} == raw.len() && vec_key_material(raw, blob.slice(36, blob.len()))
+}
+
+vec_psa_sign: fn(v: [String]) -> Bool {
+    key: vec_hex(v[2])
+    grp: ecp.group_load(if key.len() == 32 { .Secp256r1 } else { .Secp384r1 }) !! return false
+    d: bn.read_binary(key) !! return false
+    md: vec_suite_md(v[3].replace(")", "").trim())
+    data: vec_hex(v[4])
+    digest: if v[0] == "sign_message_deterministic" { hashes.hash(md, data) } else { data }
+    ^rng: vec_rng()
+    sig: ecdsa.ecdsa_sign_det(grp, d, digest, md, ^rng) !! return false
+    r: bn.write_binary(sig.r, key.len()) !! return false
+    s: bn.write_binary(sig.s, key.len()) !! return false
+    vec_concat(r, s) == vec_hex(v[5])
+}
+
+// A derive_output record can deliberately exceed its quota or test a
+// prohibited input order. Only compare successful output byte requests.
+vec_psa_derive: fn(v: [String]) -> Bool? {
+    alg: v[1]
+    if !alg.starts_with("PSA_ALG_HKDF") && !alg.starts_with("PSA_ALG_PBKDF2_HMAC") { return None }
+    if v[4] != "PSA_SUCCESS" || v[7] != "PSA_SUCCESS" || v[10] != "PSA_SUCCESS" || v[13] != "PSA_SUCCESS" || v[20] != "0" { return None }
+    want: vec_concat(vec_hex(v[16]), vec_hex(v[17]))
+    md: vec_suite_md(alg.replace(")", ""))
+    capacity: if v[15].starts_with("255 *") { 255 * hashes.md_size(md) } else { vec_decimal(v[15]) }
+    if want.is_empty() || want.len() > capacity { return None }
+    if alg.contains("PBKDF2") {
+        split: v[8].ends_with("_SALT")
+        salt: if split { vec_concat(vec_hex(v[6]), vec_hex(v[9])) } else { vec_hex(v[6]) }
+        password: vec_hex(v[if split { 12 } else { 9 }])
+        return Val(hashes.pbkdf2(md, password, salt, vec_number("0x{v[3]}"), want.len()) == want)
+    }
+    if alg.contains("EXTRACT") {
+        return Val(ct_take(hashes.hkdf_extract(md, vec_hex(v[3]), vec_hex(v[6])), 0, want.len()) == want)
+    }
+    if alg.contains("EXPAND") {
+        return Val(hashes.hkdf_expand_bytes(md, vec_hex(v[3]), vec_hex(v[6]), want.len()) == want)
+    }
+    Val(vec_is(hashes.hkdf(md, vec_hex(v[3]), vec_hex(v[6]), vec_hex(v[9]), want.len()), want))
+}
+
+// These are primitive known answers, not tests of PSA key-slot policy.
+vec_psa_case: fn(v: [String]) -> Bool? {
+    op: v[0]
+    if op == "derive_output" { return vec_psa_derive(v) }
+    if op == "key_storage_read" || op == "key_storage_save" {
+        if v[3].starts_with("PSA_BYTES_TO_BITS") { return None }
+        return Val(vec_storage(v))
+    }
+    if op == "transient_slot_lifecycle" || op == "persistent_slot_lifecycle" || op == "copy_across_lifetimes" {
+        raw: vec_hex(v[if op == "transient_slot_lifecycle" { 5 } else { 8 }])
+        return Val(vec_key_material(raw, raw))
+    }
+    if op == "import_export_persistent_key" || op == "persistent_key_load_key_from_storage" {
+        raw: vec_hex(v[1])
+        return Val(vec_key_material(raw, raw))
+    }
+    if (op == "sign_hash_deterministic" || op == "sign_message_deterministic" || op == "sign_hash_interruptible") && v[3].contains("DETERMINISTIC_ECDSA") {
+        return Val(vec_psa_sign(v))
+    }
+    if op == "key_agreement_output" && v[1].contains("PSA_ALG_ECDH") {
+        z: vec_ecdh(.Secp256r1, vec_hex(v[3]), vec_hex(v[4])) ?? return Val(false)
+        want: vec_concat(vec_hex(v[5]), vec_hex(v[6]))
+        return Val(vec_is(hashes.hkdf(.SHA256, [U8]{}, z, [U8]{}, want.len()), want))
+    }
+    if op == "mac_sign" || op == "mac_verify" || op == "mac_sign_verify_multi" {
+        if v[1] == "PSA_KEY_TYPE_HMAC" || v[1] == "PSA_KEY_TYPE_AES" {
+            return Val(vec_psa_mac(v))
+        }
+        return None
+    }
+    if op == "aead_encrypt" || op == "aead_decrypt" || op == "aead_multipart_encrypt" || op == "aead_multipart_decrypt" || op == "aead_multipart_verify" {
+        verify: op == "aead_multipart_verify"
+        if verify && v[9] != "PSA_SUCCESS" { return None }
+        enc: op.ends_with("_encrypt")
+        reject: verify || (op == "aead_decrypt" && v[8] == "PSA_ERROR_INVALID_SIGNATURE")
+        if op == "aead_decrypt" && !reject && v[8] != "PSA_SUCCESS" { return None }
+        key: vec_hex(v[2])
+        alg: v[3]
+        bits: key.len() * 8
+        name: if alg.contains("CHACHA20") { "CHACHA20-POLY1305" } else if alg.contains("CCM") { "AES-{bits}-CCM" } else { "AES-{bits}-GCM" }
+        tag: if alg.contains("SHORTENED_TAG") { vec_decimal(alg.split(",").to_list()[1].replace(")", "").trim()) } else { 16 }
+        output: if op.starts_with("aead_multipart") { 8 } else { 7 }
+        sealed: if verify { vec_concat(vec_hex(v[6]), vec_hex(v[7])) } else if enc { vec_hex(v[output]) } else { vec_hex(v[6]) }
+        plain: if verify { [U8]{} } else if enc { vec_hex(v[6]) } else { vec_hex(v[output]) }
+        return Val(vec_auth(name, key, vec_hex(v[4]), vec_hex(v[5]), sealed, tag, plain, reject))
+    }
+    if (op == "cipher_decrypt" && v[2] == "PSA_KEY_TYPE_AES") || op == "cipher_encrypt_multipart" || op == "cipher_decrypt_multipart" || op == "ct_cipher_encrypt" || op == "ct_cipher_decrypt" {
+        multi: op.ends_with("_multipart")
+        reject: multi && v[10] == "PSA_ERROR_INVALID_ARGUMENT"
+        bad_padding: op == "ct_cipher_decrypt" && v[7] == "1"
+        mode: if v[1].contains("ECB") { "ECB" } else if v[1].contains("CBC") { "CBC" } else if v[1].contains("CCM") { "CCM*-NO-TAG" } else { "CTR" }
+        key: vec_hex(v[3])
+        bits: key.len() * 8
+        base: if v[2] == "PSA_KEY_TYPE_DES" {
+            if bits == 64 { "DES" } else if bits == 128 { "DES-EDE" } else { "DES-EDE3" }
+        } else { "AES-{bits}" }
+        name: if v[2] == "PSA_KEY_TYPE_CHACHA20" { "CHACHA20" } else { "{base}-{mode}" }
+        info: layer.cipher_info_from_string(name) ?? return Val(false)
+        ^ctx: layer.cipher_setup(info)
+        encrypt: op == "cipher_encrypt_multipart" || op == "ct_cipher_encrypt"
+        layer.cipher_setkey(^ctx, key, if encrypt { .Encrypt } else { .Decrypt }) !! return Val(false)
+        input: vec_hex(v[5])
+        want: vec_hex(v[if multi { 9 } else { 6 }])
+        ^out: [U8]{}
+        if mode == "ECB" {
+            if input.len() %% info.block_size != 0 {
+                layer.cipher_update(^ctx, input, 0, input.len(), ^out) !! return Val(reject && err == .FullBlockExpected)
+                return Val(false)
+            }
+            ^off: 0
+            loop off < input.len() {
+                layer.cipher_update(^ctx, input, off, info.block_size, ^out) !! return Val(false)
+                off += info.block_size
+            }
+            layer.cipher_finish(^ctx, ^out) !! return Val(false)
+            return Val(!reject && out == want)
+        }
+        if v[1] == "PSA_ALG_CBC_NO_PADDING" { layer.cipher_set_padding_mode(^ctx, .Unpadded) !! return Val(false) }
+        if v[1] == "PSA_ALG_CBC_PKCS7" { layer.cipher_set_padding_mode(^ctx, .PKCS7) !! return Val(false) }
+        layer.cipher_set_iv(^ctx, vec_hex(v[4])) !! return Val(false)
+        layer.cipher_reset(^ctx)
+        first: if multi { vec_decimal(v[6]) } else { input.len() }
+        layer.cipher_update(^ctx, input, 0, first, ^out) !! return Val(false)
+        if multi && !reject && out.len() != vec_decimal(v[7]) { return Val(false) }
+        layer.cipher_update(^ctx, input, first, input.len() - first, ^out) !! return Val(false)
+        if multi && !reject && out.len() != vec_decimal(v[7]) + vec_decimal(v[8]) { return Val(false) }
+        layer.cipher_finish(^ctx, ^out) !! return Val((reject && err == .FullBlockExpected) || (bad_padding && err == .InvalidPadding))
+        return Val(!reject && !bad_padding && out == want)
+    }
+    if op == "verify_hash" && v[1].starts_with("PSA_KEY_TYPE_ECC_PUBLIC_KEY") {
+        sig: vec_hex(v[5])
+        n: sig.len() >> 1
+        grp: ecp.group_load(if n == 32 { .Secp256r1 } else { .Secp384r1 }) !! return Val(false)
+        return Val(vec_ecdsa_raw(grp, vec_hex(v[2]), vec_hex(v[4]), sig.slice(0, n), sig.slice(n, sig.len())))
+    }
+    if op == "key_agreement" && v[1] == "PSA_ALG_ECDH" {
+        key: vec_hex(v[3])
+        n: key.len()
+        id: if v[2].contains("MONTGOMERY") {
+            if n == 32 { ecp.GroupID.Curve25519 } else { ecp.GroupID.Curve448 }
+        } else if v[2].contains("BRAINPOOL") {
+            if n == 32 { ecp.GroupID.Bp256r1 } else if n == 48 { ecp.GroupID.Bp384r1 } else { ecp.GroupID.Bp512r1 }
+        } else {
+            if n == 32 { ecp.GroupID.Secp256r1 } else if n == 48 { ecp.GroupID.Secp384r1 } else { ecp.GroupID.Secp521r1 }
+        }
+        got: vec_ecdh(id, key, vec_hex(v[4]))
+        if v[6] == "PSA_ERROR_INVALID_ARGUMENT" { return Val(got == None) }
+        return Val(v[6] == "PSA_SUCCESS" && got == Val(vec_hex(v[5])))
+    }
+    vec_digest_case(v)
+}
+
+vec_number: fn(text: String) -> Int {
+    if !text.starts_with("0x") { return vec_decimal(text) }
+    ^n: 0
+    loop b in vec_hex(text.removeprefix("0x")) { n = (n << 8) | Int{b} }
+    n
+}
+
+vec_named_data: fn(v: [String]) -> Bool {
+    ^list: [asn1.NamedData]{}
+    if v[0].starts_with("store_named_data_val") {
+        oid: [U8]{42}
+        found: v[0].ends_with("_found")
+        if found { asn1.store_named_data(^list, oid, vec_fill(vec_decimal(v[1]), 1)) }
+        value: vec_fill(vec_decimal(v[if found { 2 } else { 1 }]), 2)
+        i: asn1.store_named_data(^list, oid, value)
+        return list.len() == 1 && i == 0 && list[i].oid == oid && list[i].val == value
+    }
+    start: vec_decimal(v[6])
+    loop i in start..<4 {
+        list.push(asn1.NamedData{oid: vec_hex(v[i + 1]), val_tag: 0, val: [U8]{}, next_merged: false})
+    }
+    oid: vec_hex(v[5])
+    if v[0] == "find_named_data" {
+        got: asn1.find_named_data(list, oid) ?? return v[7] == "4"
+        return got + start == vec_decimal(v[7])
+    }
+    pos: asn1.store_named_data(^list, oid, [U8]{})
+    if v[7] == "-1" { return pos == 4 - start && list.len() == 5 - start }
+    pos + start == vec_decimal(v[7]) && list.len() == 4 - start
+}
+
+vec_asn1_read: fn(v: [String]) -> Bool {
+    data: vec_hex(v[1])
+    ^p: 0
+    if v[0] == "get_bitstring" {
+        ^q: 0
+        n: asn1.get_bitstring_null(data, ^q, data.len()) !! -1
+        if (n >= 0) != (v[5] == "0") || (n >= 0 && n != vec_decimal(v[2])) { return false }
+        bits: asn1.get_bitstring(data, ^p, data.len()) !! return v[4] != "0"
+        return v[4] == "0" && bits.len == vec_decimal(v[2]) && bits.unused_bits == vec_decimal(v[3])
+    }
+    if v[0] == "get_sequence_of" {
+        items: asn1.get_sequence_of(data, ^p, data.len(), vec_number(v[2])) !! return v[4] != "0"
+        ^pairs: ""
+        loop item in items {
+            if !pairs.is_empty() { pairs = "{pairs}," }
+            pairs = "{pairs}{item.p},{item.len}"
+        }
+        return v[4] == "0" && pairs == v[3]
+    }
+    if v[0] == "get_alg" {
+        a: asn1.get_alg(data, ^p, data.len()) !! return v[8] != "0"
+        return v[8] == "0" && a.alg.p == vec_number(v[2]) && a.alg.len == vec_number(v[3]) &&
+            a.params.tag_id == vec_number(v[4]) && (a.params.p == -1 || a.params.p == vec_number(v[5])) &&
+            a.params.len == vec_number(v[6]) && p == vec_number(v[7])
+    }
+    if v[0] == "get_boolean" {
+        got: asn1.get_bool(data, ^p, data.len()) !! return v[3] != "0"
+        return v[3] == "0" && got == (v[2] == "1")
+    }
+    // The suite also supplies negative and oversized MPI values. Its
+    // fixed-width reader accepts only nonnegative signed 32-bit integers.
+    invalid: v[3] != "0" || v[2].starts_with("-") || v[2].len() > 8
+    want: if invalid { -1 } else { vec_number("0x{v[2]}") }
+    got: asn1.get_tagged_int(data, ^p, data.len(), if v[0] == "get_integer" { 2 } else { 10 }) !! return invalid || want >= 0x80000000
+    got == want
+}
+
+vec_asn1_write: fn(v: [String]) -> Bool {
+    op: v[0]
+    pos: if op.ends_with("_null") { 1 } else if op.ends_with("_string") || op.ends_with("_identifier") || op.ends_with("_bitstrings") { 3 } else { 2 }
+    want: vec_hex(v[pos])
+    ^out: cipher.zero_bytes(if op.ends_with("_len") { vec_decimal(v[3]) } else { want.len() })
+    ^p: out.len()
+    if op == {
+        "mbedtls_asn1_write_null" -> { asn1.write_null(^out, ^p, 0) !! return false }
+        "mbedtls_asn1_write_bool" -> { asn1.write_bool(^out, ^p, 0, v[1] == "1") !! return false }
+        "mbedtls_asn1_write_int" -> { asn1.write_int(^out, ^p, 0, vec_number(v[1])) !! return false }
+        "mbedtls_asn1_write_enum" -> { asn1.write_enum(^out, ^p, 0, vec_number(v[1])) !! return false }
+        "mbedtls_asn1_write_mpi" -> {
+            x: bn.read_binary(vec_hex(v[1])) !! return false
+            asn1.write_mpi(^out, ^p, 0, x) !! return false
+        }
+        "mbedtls_asn1_write_string" -> {
+            tag: if v[1] == {
+                "MBEDTLS_ASN1_OCTET_STRING" -> 4
+                "MBEDTLS_ASN1_OID" -> 6
+                "MBEDTLS_ASN1_UTF8_STRING" -> 12
+                "MBEDTLS_ASN1_PRINTABLE_STRING" -> 19
+                "MBEDTLS_ASN1_IA5_STRING" -> 22
+                "MBEDTLS_ASN1_IA5_STRING | MBEDTLS_ASN1_CONTEXT_SPECIFIC" -> 150
+                else -> return false
+            }
+            asn1.write_tagged_string(^out, ^p, 0, tag, vec_hex(v[2])) !! return false
+        }
+        "mbedtls_asn1_write_algorithm_identifier" -> {
+            asn1.write_algorithm_identifier(^out, ^p, 0, vec_hex(v[1]), vec_number(v[2])) !! return false
+        }
+        "mbedtls_asn1_write_len" -> {
+            n: asn1.write_len(^out, ^p, 0, vec_number(v[1])) !! return err == .BufTooSmall && v[4].ends_with("_BUF_TOO_SMALL")
+            if n != vec_decimal(v[4]) { return false }
+        }
+        "test_asn1_write_bitstrings" -> {
+            if v[4] == "1" {
+                asn1.write_named_bitstring(^out, ^p, 0, vec_hex(v[1]), vec_number(v[2])) !! return false
+            } else {
+                asn1.write_bitstring(^out, ^p, 0, vec_hex(v[1]), vec_number(v[2])) !! return false
+            }
+        }
+        else -> return false
+    }
+    p == 0 && out == want
+}
+
+vec_pbe_case: fn(v: [String]) -> Bool? {
+    if v[0] == "pkcs12_derive_key" {
+        // A null pointer with nonzero length cannot be represented by a slice.
+        if v[9] != "0" { return None }
+        key: pkcs12.pkcs12_derivation(vec_suite_md(v[1]), vec_hex(v[3]), vec_hex(v[5]), 1, vec_decimal(v[7]), vec_decimal(v[2])) !! return Val(false)
+        return Val(key == vec_hex(v[8]))
+    }
+    legacy: v[0].starts_with("pkcs12_")
+    i: if legacy { 4 } else { 2 }
+    if v[i + 4].ends_with("_BUF_TOO_SMALL") { return None }
+    data: vec_hex(v[i])
+    params: asn1.ASN1Buf{tag_id: 48, p: 0, len: data.len()}
+    operation: if v[0].ends_with("_encrypt") { layer.CipherOperation.Encrypt } else { layer.CipherOperation.Decrypt }
+    password: vec_hex(v[i + 1])
+    input: vec_hex(v[i + 2])
+    reject: v[i + 4] != "0"
+    got: if legacy {
+        info: layer.cipher_info_from_string(vec_cipher_name(v[2])) ?? return Val(false)
+        pkcs12.pkcs12_pbe(data, params, operation, info, vec_suite_md(v[3]), password, input) !! return Val(reject)
+    } else {
+        pkcs5.pbes2(data, params, operation, password, input) !! return Val(reject)
+    }
+    Val(!reject && got == vec_hex(v[i + 5]))
+}
+
+vec_pk_verify_case: fn(v: [String]) -> Bool {
+    ^ctx: pk.pk_new()
+    accept: v[v.len() - 1] == "0"
+    if v[0] == "pk_ec_test_vec" {
+        kind: if v[1] == "MBEDTLS_PK_ECDSA" { oids.PKType.ECDSA } else { oids.PKType.ECKey }
+        pk.pk_setup(^ctx, Val(kind)) !! return false
+        pk.pk_ecc_set_group(^ctx, vec_suite_group(v[2])) !! return false
+        pk.pk_ecc_set_pubkey(^ctx, vec_hex(v[3])) !! return false
+        pk.pk_verify(^ctx, None, vec_hex(v[4]), vec_hex(v[5])) !! return !accept
+        return accept
+    }
+    ext: v[0] == "pk_rsa_verify_ext_test_vec"
+    i: if ext { 4 } else { 5 }
+    pk.pk_setup(^ctx, Val(oids.PKType.RSA)) !! return false
+    ctx.rsa = vec_rsa_key(vec_hex(v[i]), vec_hex(v[i + 1])) ?? return false
+    if pk.pk_get_bitlen(ctx) != vec_decimal(v[i - 1]) { return false }
+    digest: vec_hex(v[1])
+    ^sig: vec_hex(v[i + 2])
+    if !ext {
+        if v[2] == "MBEDTLS_RSA_PKCS_V21" { rsa.rsa_set_padding(^ctx.rsa, .PKCSV21, None) }
+        pk.pk_verify(^ctx, Val(vec_suite_md(v[3])), digest, sig) !! return !accept
+        return accept
+    }
+    kind: if v[7] == "MBEDTLS_PK_RSASSA_PSS" { oids.PKType.RSASSAPSS } else if v[7] == "MBEDTLS_PK_RSA" { oids.PKType.RSA } else { oids.PKType.ECDSA }
+    salt: if v[9] == "MBEDTLS_RSA_SALT_LEN_ANY" { rsa.SALT_LEN_ANY } else { vec_decimal(v[9]) }
+    opts: if v[8] == "-1" { None } else { Val(pk.PSSOptions{mgf1_hash_id: Val(vec_suite_md(v[8])), expected_salt_len: salt}) }
+    md: if v[2] == "MBEDTLS_MD_NONE" { None } else { Val(vec_suite_md(v[2])) }
+    // Overlong signatures must be rejected without reading past the buffer.
+    n: vec_decimal(v[10])
+    loop sig.len() < n { sig.push(0) }
+    pk.pk_verify_ext(kind, opts, ^ctx, md, digest, sig.slice(0, n)) !! return !accept
+    accept
+}
+
+// The nonce is already concatenated with personalization. The entropy
+// stream contains one draw per seed/reseed, including automatic reseeds.
+vec_ctr_drbg: fn(v: [String]) -> Bool {
+    pr: v[0].ends_with("_pr")
+    chunks: if pr { 3 } else if v[0].ends_with("_no_reseed") { 1 } else { 2 }
+    entropy: vec_hex(v[2])
+    size: entropy.len() /% chunks
+    draws: [loop i in 0..<chunks { entropy.slice(i * size, (i + 1) * size) }]
+    ^source: drbg.DrbgTestSource{draws: draws, next: 0}
+    ^g: drbg.ctr_drbg_new()
+    g.entropy_len = size
+    drbg.ctr_drbg_set_nonce_len(^g, 0) !! return false
+    drbg.ctr_drbg_seed(^g, ^source, vec_hex(v[1])) !! return false
+    g.prediction_resistance = pr
+    last: v.len() - 1
+    want: vec_hex(v[last])
+    if v[0].ends_with("_first") { drbg.ctr_drbg_reseed(^g, ^source, vec_hex(v[4])) !! return false }
+    first: drbg.ctr_drbg_random(^g, ^source, want.len(), additional: vec_hex(v[3])) !! return false
+    if v[0].ends_with("_between") { drbg.ctr_drbg_reseed(^g, ^source, vec_hex(v[4])) !! return false }
+    second: drbg.ctr_drbg_random(^g, ^source, want.len(), additional: vec_hex(v[last - 1])) !! return false
+    first.len() == want.len() && second == want && source.next == chunks
+}
+
+vec_des: fn(v: [String]) -> Bool {
+    at: if v[0].starts_with("des3_") { 2 } else { 1 }
+    raw: vec_hex(v[at])
+    decrypt: v[0].contains("_decrypt_")
+    key: if {
+        at == 1 && decrypt -> des.des_setkey_dec(raw) !! return false
+        at == 1 -> des.des_setkey_enc(raw) !! return false
+        v[1] == "2" && decrypt -> des.des3_set2key_dec(raw) !! return false
+        v[1] == "2" -> des.des3_set2key_enc(raw) !! return false
+        decrypt -> des.des3_set3key_dec(raw) !! return false
+        else -> des.des3_set3key_enc(raw) !! return false
+    }
+    if v[0].ends_with("_ecb") {
+        got: des.des_crypt_ecb(key, vec_hex(v[at + 1])) !! return false
+        return got == vec_hex(v[at + 2])
+    }
+    ^iv: vec_hex(v[at + 1])
+    got: des.des_crypt_cbc(key, if decrypt { .Decrypt } else { .Encrypt }, ^iv, vec_hex(v[at + 2])) !! return v[at + 4] != "0"
+    v[at + 4] == "0" && got == vec_hex(v[at + 3])
+}
+
+vec_cmac: fn(v: [String]) -> Bool {
+    key: cipher.aes_key(vec_hex(v[2]), false) ?? return false
+    groups: if v[0].ends_with("_blocks") { 1 } else { 2 }
+    ^at: 5
+    loop _ in 0..<groups {
+        ^msg: [U8]{}
+        loop _ in 0..<(if groups == 1 { 4 } else { 3 }) {
+            len: vec_decimal(v[at + 1])
+            if len > 0 { msg.extend(vec_hex(v[at]).slice(0, len)) }
+            at += 2
+        }
+        if cipher.cmac(key, msg) != vec_hex(v[at]) { return false }
+        at += 1
+    }
+    at == v.len()
+}
+
+vec_ct_word: fn(text: String) -> U64 {
+    if !text.starts_with("0x") { return U64{vec_decimal(text)} }
+    ^word: U64{0}
+    loop b in vec_hex(text.removeprefix("0x")) { word = (word << 8) | U64{b} }
+    word
+}
+
+vec_ct_case: fn(v: [String]) -> Bool? {
+    op: v[0]
+    if op == "mbedtls_ct_uchar_in_range_if" {
+        low: U8{vec_decimal(v[1])}
+        high: U8{vec_decimal(v[2])}
+        yes: U8{vec_decimal(v[3])}
+        loop i in 0..<256 {
+            x: U8{i}
+            want: if x >= low && x <= high { yes } else { U8{0} }
+            if ctime.uchar_in_range_if(low, high, x, yes) != want { return Val(false) }
+        }
+        return Val(true)
+    }
+    if op != "mbedtls_ct_bool" && op != "mbedtls_ct_bool_xxx" && op != "mbedtls_ct_if" { return None }
+    x: vec_ct_word(v[1])
+    c: ctime.cond_of(x)
+    on: x != U64{0}
+    if c.mask != (if on { ctime.ct_true().mask } else { ctime.ct_false().mask }) { return Val(false) }
+    if op == "mbedtls_ct_bool" { return Val(true) }
+    y: vec_ct_word(v[2])
+    if op == "mbedtls_ct_if" {
+        z: vec_ct_word(v[3])
+        return Val(ctime.select(c, y, z) == (if on { y } else { z }) && ctime.if_else_0(c, y) == (if on { y } else { U64{0} }))
+    }
+    other: ctime.cond_of(y)
+    off: y == U64{0}
+    Val((ctime.bool_not(c).mask != U64{0}) == !on &&
+        (ctime.bool_and(c, other).mask != U64{0}) == (on && !off) &&
+        (ctime.bool_or(c, other).mask != U64{0}) == (on || !off) &&
+        (ctime.uint_ne(x, y).mask != U64{0}) == (x != y) &&
+        (ctime.uint_eq(x, y).mask != U64{0}) == (x == y) &&
+        (ctime.uint_lt(x, y).mask != U64{0}) == (x < y) &&
+        (ctime.uint_gt(x, y).mask != U64{0}) == (x > y) &&
+        (ctime.uint_ge(x, y).mask != U64{0}) == (x >= y))
+}
+
+vec_oid_case: fn(v: [String]) -> Bool? {
+    if v[0] == "oid_from_numeric_string" {
+        bytes: oids.from_numeric_string(v[1]) !! return Val(v[2] != "0")
+        return Val(v[2] == "0" && bytes == vec_hex(v[3]))
+    }
+    bytes: vec_hex(v[1])
+    buf: asn1.ASN1Buf{tag_id: asn1.ASN1_OID, p: 0, len: bytes.len()}
+    if v[0] == "oid_get_numeric_string" {
+        text: oids.numeric_string(bytes, buf) !! return Val(v[2] != "0")
+        return Val(v[2] == "0" && text == v[3])
+    }
+    if v[0] == "oid_get_md_alg_id" || v[0] == "mbedtls_oid_get_md_hmac" {
+        md: if v[0] == "oid_get_md_alg_id" { oids.md_alg(bytes, buf) !! return Val(v[2] == "-1") } else { oids.md_hmac(bytes, buf) !! return Val(false) }
+        return Val(v[2] != "-1" && md == vec_suite_md(v[2]))
+    }
+    if v[0] == "oid_get_extended_key_usage" {
+        usage: oids.extended_key_usage(bytes, buf) !! return Val(v[2] == "")
+        return Val(usage == v[2])
+    }
+    None
+}
+
+// Compare parameter acceptance and both sides of the exchange. The
+// upstream test uses a deterministic RNG but does not pin its transcript.
+vec_dhm: fn(v: [String]) -> Bool {
+    ^rng: bn.StepRNG{state: U64{103}}
+    ^server: dhm.dhm_new()
+    ^client: dhm.dhm_new()
+    size: vec_decimal(v[2])
+    reject: v[4] != "0"
+    dhm.dhm_set_group(^server, vec_mpi(v[1]), vec_mpi(v[3])) !! return reject
+    params: dhm.dhm_make_params(^server, size, ^rng) !! return reject
+    if reject { return false }
+    ^at: 0
+    dhm.dhm_read_params(^client, params, ^at, params.len()) !! return false
+    n: dhm.dhm_get_len(client)
+    pub: dhm.dhm_make_public(^client, size, n, ^rng) !! return false
+    dhm.dhm_read_public(^server, pub) !! return false
+    a: dhm.dhm_calc_secret(^server, ^rng) !! return false
+    b: dhm.dhm_calc_secret(^client, ^rng) !! return false
+    at == params.len() && a.len() > 0 && a == b
+}
+
+vec_misc_mpi: fn(v: [String]) -> Bool? {
+    op: v[0]
+    if op == "mpi_cmp_abs" || op == "mpi_cmp_mpi" || op == "mpi_add_mpi" || op == "mpi_gcd" {
+        return Val(vec_mpi_signed(v))
+    }
+    if op == "mpi_random_fail" {
+        ^rng: bn.StepRNG{state: U64{103}}
+        bn.random(vec_decimal(v[1]), vec_mpi(v[2]), ^rng) !! return Val(err == .BadInput && v[3].ends_with("_BAD_INPUT_DATA"))
+        return Val(false)
+    }
+    if op == "mpi_lsb" { return Val(bn.lsb(vec_mpi(v[1])) == vec_decimal(v[2])) }
+    if op == "mpi_bitlen" || op == "mpi_core_bitlen" { return Val(bn.bitlen(vec_mpi(v[1])) == vec_decimal(v[2])) }
+    if op == "mpi_core_lt_ct" {
+        a: vec_mpi(v[1])
+        b: vec_mpi(v[2])
+        return Val(a.p.len() == b.p.len() && bn.core_lt_ct(a.p, b.p, a.p.len()) == U64{vec_decimal(v[3])})
+    }
+    if op.ends_with("_cond_assign") || op.ends_with("_cond_swap") {
+        a: vec_mpi(v[1])
+        b: vec_mpi(v[2])
+        limbs: (vec_decimal(v[3]) + 7) /% 8
+        if limbs > a.p.len() || limbs > b.p.len() { return Val(false) }
+        ^x: a.p.copy()
+        ^y: b.p.copy()
+        swap: op.ends_with("_swap")
+        loop bit in 0..<2 {
+            if swap { bn.core_cond_swap(^x, ^y, limbs, U64{bit}) } else { bn.core_cond_assign(^x, y, limbs, U64{bit}) }
+            loop i in 0..<x.len() {
+                changed: bit == 1 && i < limbs
+                if x[i] != (if changed { b.p[i] } else { a.p[i] }) { return Val(false) }
+                if y[i] != (if changed && swap { a.p[i] } else { b.p[i] }) { return Val(false) }
+            }
+        }
+        return Val(true)
+    }
+    if op == "mpi_mod_add" || op == "mpi_mod_sub" {
+        // Invalid residue widths are API contracts, not arithmetic vectors.
+        if v[5] != "0" { return None }
+        a: vec_mpi(v[2])
+        b: vec_mpi(v[3])
+        wide: if op == "mpi_mod_add" { bn.add_mpi(a, b) !! return Val(false) } else { bn.sub_mpi(a, b) !! return Val(false) }
+        reduced: bn.mod_mpi(wide, vec_mpi(v[1])) !! return Val(false)
+        return Val(bn.cmp_mpi(reduced, vec_mpi(v[4])) == 0)
+    }
+    if op == "mpi_add_abs" || op == "mpi_mul_mpi" || op == "mpi_sub_mpi" {
+        a: vec_mpi(v[1])
+        b: vec_mpi(v[2])
+        result: if {
+            op == "mpi_add_abs" -> bn.add_abs(a, b) !! return Val(false)
+            op == "mpi_mul_mpi" -> bn.mul_mpi(a, b) !! return Val(false)
+            else -> bn.sub_mpi(a, b) !! return Val(false)
+        }
+        return Val(bn.cmp_mpi(result, vec_mpi(v[3])) == 0)
+    }
+    None
+}
+
+vec_direct_case: fn(suite: String, v: [String]) -> Bool? {
+    op: v[0]
+    if suite == "gcm.misc" {
+        // Safe slices cannot overstate their size. Exercise the same
+        // cumulative limits with a one-byte update at the boundary.
+        zeros: cipher.zero_bytes(16)
+        key: aead.gcm_key(cipher.aes_key(zeros, false) ?? return Val(false))
+        if op == "gcm_invalid_iv_len" { return Val(aead.gcm_starts(key, false, [U8]{}) == None) }
+        ^st: aead.gcm_starts(key, false, zeros) ?? return Val(false)
+        if op == "gcm_add_len_too_long" {
+            st.ad_len = 2305843009213693951
+            return Val(!aead.gcm_update_ad(key, ^st, [U8]{0}))
+        }
+        if op == "gcm_input_len_too_long" {
+            st.len = 68719476704
+            ^out: [U8]{}
+            return Val(!aead.gcm_update(key, ^st, zeros, 0, 1, ^out))
+        }
+        return None
+    }
+    if suite.starts_with("bignum") { return vec_misc_mpi(v) }
+    if suite == "psa_crypto_util" && op == "ecdsa_raw_to_der" && v[4] == "0" {
+        width: (vec_decimal(v[1]) + 7) /% 8
+        raw: vec_hex(v[2])
+        if raw.len() != 2 * width { return Val(false) }
+        r: bn.read_binary(raw.slice(0, width)) !! return Val(false)
+        s: bn.read_binary(raw.slice(width, raw.len())) !! return Val(false)
+        want: vec_hex(v[3])
+        der: ecdsa.ecdsa_signature_to_asn1(ecdsa.ECDSASignature{r: r, s: s}, want.len()) !! return Val(false)
+        return Val(der == want)
+    }
+    if suite == "psa_crypto.pbkdf2" && op == "derive_output" && v[1] == "PSA_ALG_PBKDF2_HMAC(PSA_ALG_SHA_256)" {
+        ^cost: 0
+        loop byte in vec_hex(v[3]) { cost = cost * 256 + Int{byte} }
+        return Val(hashes.pbkdf2(.SHA256, vec_hex(v[9]), vec_hex(v[6]), cost, vec_decimal(v[15])) == vec_hex(v[16]))
+    }
+    if suite == "aes.rest" {
+        if op.ends_with("_ecb") { return Val(cipher.aes_key(vec_hex(v[1]), op.contains("_decrypt_")) == None && v[4] != "0") }
+        if op.ends_with("_cbc") { return Val(vec_block_case(v)) }
+    }
+    if op == "dhm_do_dhm" { return Val(vec_dhm(v)) }
+    if op == "read_round_one" {
+        ^ctx: jpake.ecjpake_setup(if v[1].ends_with("_CLIENT") { .Client } else { .Server }, .SHA256, .Secp256r1, [U8]{}) !! return Val(false)
+        jpake.ecjpake_read_round_one(^ctx, vec_hex(v[2])) !! return Val(v[3] != "0")
+        return Val(v[3] == "0")
+    }
+    if op == "mbedtls_ecp_check_privkey" {
+        grp: ecp.group_load(vec_suite_group(v[1])) !! return Val(false)
+        ecp.check_privkey(grp, vec_mpi(v[2])) !! return Val(v[3] != "0")
+        return Val(v[3] == "0")
+    }
+    if op == "hmac_drbg_buf" {
+        ^g: drbg.hmac_drbg_new(vec_suite_md(v[1]))
+        drbg.hmac_drbg_seed_buf(^g, vec_fill(100, 0))
+        g.reseed_interval = 3
+        g.prediction_resistance = true
+        ^source: drbg.DrbgTestSource{draws: [[U8]]{}, next: 0}
+        loop _ in 0..<30 {
+            out: drbg.hmac_drbg_random(^g, ^source, 16) !! return Val(false)
+            if out.len() != 16 { return Val(false) }
+        }
+        return Val(source.next == 0)
+    }
+    if suite == "constant_time" { return vec_ct_case(v) }
+    if suite == "oid" { return vec_oid_case(v) }
+    if op.starts_with("ctr_drbg_validate_") { return Val(vec_ctr_drbg(v)) }
+    if op == "des_check_weak" { return Val(des.des_key_check_weak(vec_hex(v[1])) == (v[2] == "1")) }
+    if suite == "des" && (op.ends_with("_ecb") || op.ends_with("_cbc")) { return Val(vec_des(v)) }
+    if op.starts_with("mbedtls_cmac_multiple_") { return Val(vec_cmac(v)) }
+    if op == "mbedtls_nist_kw_wrap" || op == "mbedtls_nist_kw_unwrap" {
+        unwrap: op.ends_with("_unwrap")
+        key: cipher.aes_key(vec_hex(v[3]), unwrap) ?? return Val(false)
+        padded: v[2].ends_with("_KWP")
+        if unwrap {
+            plain: cipher.kw_unwrap(key, padded, vec_hex(v[4])) !! return Val(v[6] != "0")
+            return Val(v[6] == "0" && plain == vec_hex(v[5]))
+        }
+        wrapped: cipher.kw_wrap(key, padded, vec_hex(v[4])) !! return Val(false)
+        return Val(wrapped == vec_hex(v[5]))
+    }
+    if suite == "base64" && v.len() >= 4 && !v[v.len() - 1].ends_with("_BUFFER_TOO_SMALL") {
+        if op.contains("_encode") {
+            src: if op.ends_with("_hex") { vec_hex(v[1]) } else { v[1].bytes() }
+            return Val(v[4] == "0" && pem.base64_encode(src) == v[2].bytes())
+        }
+        src: if op.ends_with("_hex_src") { vec_hex(v[1]) } else { v[1].bytes() }
+        got: pem.base64_decode(src) !! return Val(v[v.len() - 1] != "0")
+        want: if op.ends_with("_hex") { vec_hex(v[2]) } else { v[2].bytes() }
+        return Val(v[v.len() - 1] == "0" && got == want)
+    }
+    if op == "lmots_verify_test" || op == "lms_verify_test" {
+        if op == "lmots_verify_test" {
+            key: lms.lmots_import_public_key(vec_hex(v[3])) !! return Val(false)
+            lms.lmots_verify(key, vec_hex(v[1]), vec_hex(v[2])) !! return Val(v[4] != "0")
+        } else {
+            key: lms.lms_import_public_key(vec_hex(v[3])) !! return Val(false)
+            lms.lms_verify(key, vec_hex(v[1]), vec_hex(v[2])) !! return Val(v[4] != "0")
+        }
+        return Val(v[4] == "0")
+    }
+    if op == "lmots_import_export_test" {
+        key: lms.lmots_import_public_key(vec_hex(v[1])) !! return Val(v[2] != "0")
+        return Val(v[2] == "0" && lms.lmots_export_public_key(key) == vec_hex(v[1]))
+    }
+    if op == "lms_import_export_test" {
+        key: lms.lms_import_public_key(vec_hex(v[1])) !! return Val(v[2] != "0")
+        return Val(v[2] == "0" && lms.lms_export_public_key(key) == vec_hex(v[1]))
+    }
+    if op == "ecp_mod_p_generic_raw" {
+        reduced: bn.mod_mpi(vec_mpi(v[3]), vec_mpi(v[2])) !! return Val(false)
+        return Val(bn.cmp_mpi(reduced, vec_mpi(v[4])) == 0)
+    }
+    if op == "pkcs1_rsassa_v15_verify" {
+        md: vec_suite_md(v[4])
+        // The upstream message parameter already contains the digest.
+        return Val(vec_rsa_verifies(vec_hex(v[2]), vec_hex(v[3]), md, vec_hex(v[6]), vec_hex(v[8]), None) == (v[9] == "0"))
+    }
+    if op == "pkcs1_v15_decode" {
+        ^block: vec_hex(v[1])
+        loop block.len() < 128 { block.push(U8{100}) }
+        ^decoded: rsa.rsaes_pkcs1_v15_unpadding(^block, vec_decimal(v[3]))
+        msg: rsa.unpadded_message(^decoded) !! return Val(v[4] != "0")
+        return Val(v[4] == "0" && msg == vec_fill(vec_decimal(v[2]), 100))
+    }
+    None
+}
+
+vec_suite_case: fn(v: [String]) -> Bool? {
+    op: v[0]
+    if op == "pk_ec_test_vec" || op == "pk_rsa_verify_test_vec" || op == "pk_rsa_verify_ext_test_vec" { return Val(vec_pk_verify_case(v)) }
+    if op == "find_named_data" || op.starts_with("store_named_data_") { return Val(vec_named_data(v)) }
+    if op == "get_sequence_of" || op == "get_bitstring" { return Val(vec_asn1_read(v)) }
+    if op == "aes_encrypt_ctr_multipart" { return Val(vec_ctr_parts(vec_decimal(v[1]), vec_decimal(v[2]))) }
+    if op == "aes_encrypt_cfb8" || op == "aes_decrypt_cfb8" {
+        key: cipher.aes_key(vec_hex(v[1]), false) ?? return Val(false)
+        ^iv: vec_hex(v[2])
+        input: vec_hex(v[3])
+        ^out: [U8]{}
+        cipher.cfb8(key, op == "aes_decrypt_cfb8", ^iv, input, 0, input.len(), ^out)
+        return Val(out == vec_hex(v[4]))
+    }
+    if op == "set_padding" && v[2] != "-1" {
+        info: layer.cipher_info_from_string(vec_cipher_name(v[1])) ?? return Val(false)
+        ^ctx: layer.cipher_setup(info)
+        layer.cipher_set_padding_mode(^ctx, vec_padding(v[2])) !! return Val(v[3].ends_with("_BAD_INPUT_DATA") && err == .BadInputData)
+        return Val(v[3] == "0")
+    }
+    if op == "check_padding" || op == "get_pkcs_padding" {
+        i: if op == "check_padding" { 2 } else { 1 }
+        data: vec_hex(v[i])
+        mode: if i == 1 { cipher.CBCPadding.PKCS7 } else { vec_padding(v[1]) }
+        check: cipher.cbc_get_padding(mode, data, 0, data.len())
+        if v[i + 1] != "0" { return Val(check.bad != U64{0}) }
+        return Val(check.bad == U64{0} && Int{check.data_len} == vec_decimal(v[i + 2]))
+    }
+    if op.starts_with("pbes2_") || op.starts_with("pkcs12_") { return vec_pbe_case(v) }
+    if op == "enc_dec_buf" || op == "enc_dec_buf_multipart" { return Val(vec_cipher_buffer(v)) }
+    if op == "decrypt_test_vec" && (v[1].ends_with("_GCM") || v[1].ends_with("_POLY1305")) {
+        name: v[1].split("_CIPHER_").to_list()[1].replace("_", "-")
+        tag: vec_hex(v[8])
+        return Val(vec_auth(name, vec_hex(v[3]), vec_hex(v[4]), vec_hex(v[7]), vec_concat(vec_hex(v[5]), tag), tag.len(), vec_hex(v[6]), v[10].ends_with("_AUTH_FAILED")))
+    }
+    if op == "test_vec_ecb" || op == "test_vec_crypt" || op == "decrypt_test_vec" || op == "decrypt_padded_test_vec" || op == "test_vec_crypt_cf" || op == "decrypt_test_vec_cf" || op == "decrypt_padded_test_vec_cf" {
+        return Val(vec_cipher_case(v))
+    }
+    if op == "ecdsa_det_test_vectors" { return Val(vec_det_signature(v)) }
+    if op == "ecdh_exchange_calc_secret" {
+        return Val(vec_ecdh(vec_suite_group(v[1]), vec_hex(v[2]), vec_hex(v[3])) == Val(vec_hex(v[5])))
+    }
+    if op.ends_with("_rsa_pkcs1_verify") && v[3] != "255" {
+        valid: vec_rsa_verifies(vec_hex(v[5]), vec_hex(v[6]), vec_suite_md(v[3]), vec_hex(v[1]), vec_hex(v[7]), None)
+        return Val(valid == (v[8] == "0"))
+    }
+    if op == "pkcs1_rsassa_pss_verify" {
+        // The upstream verify operation ignores the signing RNG input (v[7]).
+        valid: vec_rsa_verifies(vec_hex(v[2]), vec_hex(v[3]), vec_suite_md(v[4]), vec_hex(v[6]), vec_hex(v[8]), Val(rsa.SALT_LEN_ANY))
+        return Val(valid == (v[9] == "0"))
+    }
+    if op == "get_len" { return Val(vec_der_length(vec_hex(v[1]), vec_decimal(v[2]))) }
+    if op == "get_integer" || op == "get_enum" || op == "get_boolean" || op == "get_alg" { return Val(vec_asn1_read(v)) }
+    if op.starts_with("mbedtls_asn1_write_") || op == "test_asn1_write_bitstrings" { return Val(vec_asn1_write(v)) }
+    if op == "pkcs7_asn1_fail" {
+        pkcs7.pkcs7_parse_der(vec_hex(v[1])) !! return Val(true)
+        return Val(false)
+    }
+    if op == "pk_parse_public_key_ec" {
+        pkparse.pk_parse_public_key(vec_hex(v[1])) !! return Val(v[2] != "0")
+        return Val(v[2] == "0")
+    }
+    if op == "pk_parse_key" || op == "pk_parse_key_encrypted" {
+        ^rng: vec_rng()
+        want: v[v.len() - 1] == "0"
+        pkparse.pk_parse_key(vec_hex(v[1]), if op == "pk_parse_key" { None } else { Val(v[2].bytes()) }, ^rng) !! return Val(!want)
+        return Val(want)
+    }
+    if op == "mbedtls_x509_string_to_names" {
+        ^names: [asn1.NamedData]{}
+        xwrite.x509_string_to_names(^names, v[1].replace("\\\\", "\\")) !! return Val(v[3] != "0")
+        return Val(v[3] == "0")
+    }
+    if op.ends_with("_pem_read_buffer") { return Val(vec_pem_case(v)) }
+    if op == "x509parse_crt" || op == "x509parse_crl" || op.ends_with("_x509_csr_parse") {
+        want: v[v.len() - 1] == "0"
+        return vec_der_agrees(op, vec_hex(v[1]), want)
+    }
+    if op == "test_vec" || op == "aes_ctr" || ((op.starts_with("aes_") || op.starts_with("aria_") || op.starts_with("camellia_")) && (op.contains("_encrypt_") || op.contains("_decrypt_")) && !op.ends_with("_cfb8") && !op.ends_with("_multipart")) {
+        return Val(vec_block_case(v))
+    }
+    if op == "mbedtls_poly1305" { return Val(fixed.poly1305(vec_hex(v[1]), vec_hex(v[3])) == vec_hex(v[2])) }
+    if op == "chacha20_crypt" {
+        ^ctx: aead.chacha20_key(vec_hex(v[1])) ?? return Val(false)
+        if !aead.chacha20_starts(^ctx, vec_hex(v[2]), vec_decimal(v[3])) { return Val(false) }
+        data: vec_hex(v[4])
+        ^out: [U8]{}
+        return Val(aead.chacha20_update(^ctx, data, 0, data.len(), ^out) && out == vec_hex(v[5]))
+    }
+    if op == "auth_crypt_tv" {
+        name: v[1].split("_CIPHER_").to_list()[1].replace("_", "-")
+        tag: vec_hex(v[6])
+        return Val(vec_auth(name, vec_hex(v[2]), vec_hex(v[3]), vec_hex(v[4]), vec_concat(vec_hex(v[5]), tag), tag.len(), vec_hex(v[8]), v[7] == "FAIL"))
+    }
+    if op == "gcm_encrypt_and_tag" || op == "gcm_decrypt_and_verify" {
+        key: vec_hex(v[2])
+        enc: op == "gcm_encrypt_and_tag"
+        plain: if enc { vec_hex(v[3]) } else { vec_hex(v[9]) }
+        body: if enc { vec_hex(v[6]) } else { vec_hex(v[3]) }
+        tag: if enc { vec_hex(v[8]) } else { vec_hex(v[7]) }
+        bits: key.len() * 8
+        family: v[1].removeprefix("MBEDTLS_CIPHER_ID_")
+        return Val(vec_auth("{family}-{bits}-GCM", key, vec_hex(v[4]), vec_hex(v[5]), vec_concat(body, tag), tag.len(), plain, !enc && v[8] == "FAIL"))
+    }
+    if op.ends_with("_ccm_encrypt_and_tag") || op.ends_with("_ccm_auth_decrypt") {
+        key: vec_hex(v[2])
+        bits: key.len() * 8
+        name: if v[1].ends_with("_AES") { "AES-{bits}-CCM" } else { "CAMELLIA-{bits}-CCM" }
+        enc: op.ends_with("_encrypt_and_tag")
+        plain: if enc { vec_hex(v[3]) } else { vec_hex(v[8]) }
+        sealed: if enc { vec_hex(v[6]) } else { vec_hex(v[3]) }
+        tag: if enc { sealed.len() - plain.len() } else { vec_decimal(v[6]) }
+        return Val(vec_auth(name, key, vec_hex(v[4]), vec_hex(v[5]), sealed, tag, plain, !enc && v[7] != "0"))
+    }
+    if op.ends_with("_chachapoly_enc") || op.ends_with("_chachapoly_dec") {
+        enc: op.ends_with("_enc")
+        body: if enc { vec_hex(v[5]) } else { vec_hex(v[4]) }
+        plain: if enc { vec_hex(v[4]) } else { vec_hex(v[5]) }
+        return Val(vec_auth("CHACHA20-POLY1305", vec_hex(v[1]), vec_hex(v[2]), vec_hex(v[3]), vec_concat(body, vec_hex(v[6])), 16, plain, !enc && v[7] != "0"))
+    }
+    vec_digest_case(v)
+}
+
+#Test("Crypto: Mbed TLS 3.6.7 pinned primitive vectors") {
+    manifest: core.files.read("Tests/Cases/Crypto/mbed-tls-vectors.tsv") !! panic("read vector pins")
+    rows: manifest.trim().split("\n").to_list()
+    if rows.len() != 141 { panic("incomplete vector manifest") }
+    ^files: [String:Bool]{}
+    ^records: 0
+    ^failed: ""
+    loop k in 1..<rows.len() {
+        fields: rows[k].split("\t").to_list()
+        file: fields[0]
+        if files.get(file) != None { panic("duplicate suite {file}") }
+        files[file.copy()] = true
+        suite: file.removeprefix("test_suite_").removesuffix(".data")
+        runner: fields[4]
+        exhaustive: runner == "mpi" || runner == "hmac"
+        text: vec_pinned_text("mbed-tls/3.6.7", file, "{rows[0]}/{file}", fields[2])
+        ^t: vec_tally(file)
+        ^label: ""
+        ^narrow: false
+        ^without_padding: false
+        ^ctr128: false
+        ^ordinal: 0
+        ^differences: ""
+        loop raw in text.lines() {
+            line: raw.trim()
+            if line.is_empty() || line.starts_with("#") { skip }
+            if label.is_empty() { label = line.copy(); without_padding = false; narrow = false; ctr128 = false; skip }
+            if line.starts_with("depends_on:") {
+                narrow = line.ends_with("_HAVE_INT32")
+                ctr128 = line.contains(":MBEDTLS_CTR_DRBG_USE_128_BIT_KEY")
+                without_padding = line.contains("!MBEDTLS_CIPHER_PADDING_PKCS7")
+                if exhaustive && !narrow && !line.ends_with("_HAVE_INT64") && !line.contains("_MD_CAN_SHA") {
+                    panic("unknown constraint {line}")
+                }
+                skip
+            }
+            ordinal += 1
+            if runner == "inventory" || ctr128 { label = ""; skip }
+            v: line.replace("\\:", "@colon@").replace("\"", "").split(":").to_list()
+            // Core's two password-based encryption APIs always use PKCS7.
+            if without_padding && (v[0].starts_with("pbes2_") || v[0].starts_with("pkcs12_pbe_")) { label = ""; skip }
+            ok: if v[0] == "mbedtls_md_file" {
+                vec_md_file(v)
+            } else if suite == "pkwrite" {
+                vec_write_key(v)
+            } else if v[0] == "random_twice_with_ctr_drbg" || v[0] == "random_twice_with_hmac_drbg" {
+                vec_random_twice(v)
+            } else if !exhaustive {
+                answer: if runner == {
+                    "direct" -> vec_direct_case(suite, v)
+                    "psa" -> vec_psa_case(v)
+                    "suite" -> vec_suite_case(v)
+                    else -> panic("unknown vector runner {runner}")
+                }
+                if answer == None { label = ""; narrow = false; skip }
+                answer ?? panic("missing vector result")
+            } else if v[0].starts_with("mpi_core_") {
+                vec_mpi_core(v, narrow)
+            } else if v[0].starts_with("mpi_mod_") {
+                vec_mpi_mod(v)
+            } else if v[0].starts_with("hmac_drbg_") {
+                vec_hmac_drbg(v)
+            } else { vec_mpi_signed(v) }
+            vec_check(^t, ok, label)
+            if !ok { differences = "{differences} {ordinal}" }
+            label = ""
+            narrow = false
+        }
+        records += ordinal
+        // Column six lists 1-based peer disagreements, never counted as
+        // passes. Pin their identities, not just their number: a changed
+        // outcome requires reconciliation with the upstream record.
+        known: if fields.len() == 6 { fields[5].copy() } else { "" }
+        if !label.is_empty() || ordinal != vec_decimal(fields[3]) || t.pass != vec_decimal(fields[1]) || differences.trim() != known {
+            failed = "{failed}\n{file}: {ordinal} records, {t.pass} agree, {t.fail} disagree:{differences}"
+            loop f in t.failures { failed = "{failed}\n  {f}" }
+        }
+    }
+    if records != 43989 { panic("incomplete vector inventory: {records} records") }
+    if !failed.is_empty() { panic("vector failures:{failed}") }
+}
+
+vec_wycheproof: fn(name: String) -[FS, Env, Net, Time, Rand, State.Replace]> Dyn {
+    pin: vec_wycheproof_pin(name)
+    if pin.is_empty() { panic("Wycheproof file {name} has no SHA-256 pin") }
+    file: "{name}_test.json"
+    remote: "/C2SP/wycheproof/{VEC_WYCHEPROOF_COMMIT}/testvectors_v1/{file}"
+    text: vec_pinned_text("wycheproof/{VEC_WYCHEPROOF_COMMIT}", file, remote, pin)
+    core.encoding.json.parse(text) !! panic("{name}: {err:Debug}")
+}
+
+vec_text: fn(d: Dyn, key: String) -> String {
+    if d[key] == {
+        .Text(s) -> s.copy()
+        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> panic("Wycheproof field {key} is missing")
+    }
+}
+
+vec_int: fn(d: Dyn, key: String) -> Int {
+    if d[key] == {
+        .Int(n) -> n
+        .Number(s) -> Int.parse(s) !! panic("Wycheproof field {key}: {s}")
+        .Float(x) -> checked(Int{core.math.trunc(x)}) ?? panic("Wycheproof field {key}: {x}")
+        .Null | .Bool(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> panic("Wycheproof field {key} is missing")
+    }
+}
+
+vec_items: fn(d: Dyn, key: String) -> [Dyn] {
+    if d[key] == {
+        .Array(items) -> items.copy()
+        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> panic("Wycheproof field {key} is missing")
+    }
+}
+
+vec_flags: fn(d: Dyn) -> [String] {
+    ^out: [String]{}
+    loop f in vec_items(d, "flags") {
+        if f == .Text(s) { out.push(s.copy()) }
+    }
+    out
+}
+
+vec_wy_hex: fn(d: Dyn, key: String) -> [U8] { vec_hex(vec_text(d, key)) }
+
+/// Tally Wycheproof case `c`: a valid case must be accepted, an invalid one
+/// refused, an acceptable one either. `lenient_der` counts invalid DER
+/// signatures with BER lengths or unsigned INTEGERs apart when accepted.
+vec_wy_verdict: fn(t: ^VecTally, file: String, c: Dyn, accepted: Bool, lenient_der: Bool) {
+    result: vec_text(c, "result")
+    ok: if result == {
+        "valid" -> accepted
+        "invalid" -> !accepted
+        else -> true
+    }
+    if ok {
+        t.pass += 1
+        return
+    }
+    flags: vec_flags(c)
+    comment: vec_text(c, "comment")
+    if lenient_der && result == "invalid" && (flags.contains("BerEncodedSignature") || flags.contains("MissingZero") || comment == "prepending 0's to r" || comment == "prepending 0's to s") {
+        t.lenient += 1
+        return
+    }
+    vec_check(^t, false, "{file} tcId {vec_int(c, "tcId")} ({result}: {comment})")
+}
+
+// ---------------------------------------------------------------------------
+// AEAD: AES-GCM and ChaCha20-Poly1305
+// ---------------------------------------------------------------------------
+
+vec_gcm_seal: fn(key: [U8], iv: [U8], aad: [U8], plain: [U8]) -> [U8]? {
+    k: aead.gcm_key(cipher.aes_key(key, false) ?? return None)
+    aead.gcm_encrypt(k, iv, aad, plain, 16) !! return None
+}
+
+vec_gcm_open: fn(key: [U8], iv: [U8], aad: [U8], sealed: [U8]) -> [U8]? {
+    k: aead.gcm_key(cipher.aes_key(key, false) ?? return None)
+    aead.gcm_decrypt(k, iv, aad, sealed, 16) !! return None
+}
+
+
+#Test("NIST CAVP GCM vectors seal and open with AES-128 and AES-256, 96-bit IVs and 128-bit tags") {
+    loop file in ([String]{"gcmEncryptExtIV128.rsp", "gcmEncryptExtIV256.rsp"}) {
+        ^t: vec_tally(file)
+        records: vec_nist(file)
+        loop n in 0..<records.len() {
+            r: records[n]
+            if !vec_has(r, "Key") { skip }
+            sealed: vec_concat(vec_bytes(r, "CT"), vec_bytes(r, "Tag"))
+            got: vec_gcm_seal(vec_bytes(r, "Key"), vec_bytes(r, "IV"), vec_bytes(r, "AAD"), vec_bytes(r, "PT"))
+            vec_check(^t, vec_is(got, sealed), vec_label(file, r, n))
+        }
+        vec_assert(t)
+    }
+    loop file in ([String]{"gcmDecrypt128.rsp", "gcmDecrypt256.rsp"}) {
+        ^t: vec_tally(file)
+        records: vec_nist(file)
+        loop n in 0..<records.len() {
+            r: records[n]
+            if !vec_has(r, "Key") { skip }
+            sealed: vec_concat(vec_bytes(r, "CT"), vec_bytes(r, "Tag"))
+            got: vec_gcm_open(vec_bytes(r, "Key"), vec_bytes(r, "IV"), vec_bytes(r, "AAD"), sealed)
+            ok: if vec_has(r, "FAIL") { got == None } else { vec_is(got, vec_bytes(r, "PT")) }
+            vec_check(^t, ok, vec_label(file, r, n))
+        }
+        vec_assert(t)
+    }
+}
+
+#Test("Wycheproof AES-GCM vectors with the key, IV and tag sizes TLS uses seal and open") {
+    file: "aes_gcm"
+    ^t: vec_tally(file)
+    loop g in vec_items(vec_wycheproof(file), "testGroups") {
+        key_size: vec_int(g, "keySize")
+        if (key_size != 128 && key_size != 256) || vec_int(g, "ivSize") != 96 || vec_int(g, "tagSize") != 128 {
+            skip
+        }
+        loop c in vec_items(g, "tests") {
+            key: vec_wy_hex(c, "key")
+            iv: vec_wy_hex(c, "iv")
+            aad: vec_wy_hex(c, "aad")
+            msg: vec_wy_hex(c, "msg")
+            sealed: vec_concat(vec_wy_hex(c, "ct"), vec_wy_hex(c, "tag"))
+            opened: vec_gcm_open(key, iv, aad, sealed)
+            ^accepted: vec_is(opened, msg)
+            if vec_text(c, "result") == "valid" {
+                accepted = accepted && vec_is(vec_gcm_seal(key, iv, aad, msg), sealed)
+            }
+            vec_wy_verdict(^t, file, c, accepted, false)
+        }
+    }
+    vec_assert(t)
+}
+
+#Test("Wycheproof ChaCha20-Poly1305 vectors with 96-bit nonces seal and open") {
+    file: "chacha20_poly1305"
+    ^t: vec_tally(file)
+    loop g in vec_items(vec_wycheproof(file), "testGroups") {
+        if vec_int(g, "ivSize") != 96 || vec_int(g, "tagSize") != 128 { skip }
+        loop c in vec_items(g, "tests") {
+            key: vec_wy_hex(c, "key")
+            iv: vec_wy_hex(c, "iv")
+            aad: vec_wy_hex(c, "aad")
+            msg: vec_wy_hex(c, "msg")
+            sealed: vec_concat(vec_wy_hex(c, "ct"), vec_wy_hex(c, "tag"))
+            ^accepted: vec_is(vec_chacha_open(key, iv, aad, sealed), msg)
+            if vec_text(c, "result") == "valid" {
+                accepted = accepted && vec_is(vec_chacha_seal(key, iv, aad, msg), sealed)
+            }
+            vec_wy_verdict(^t, file, c, accepted, false)
+        }
+    }
+    vec_assert(t)
+}
+
+vec_chacha_seal: fn(key: [U8], nonce: [U8], aad: [U8], plain: [U8]) -> [U8]? {
+    aead.chachapoly_encrypt(key, nonce, aad, plain) !! return None
+}
+
+vec_chacha_open: fn(key: [U8], nonce: [U8], aad: [U8], sealed: [U8]) -> [U8]? {
+    aead.chachapoly_decrypt(key, nonce, aad, sealed) !! return None
+}
+
+// ---------------------------------------------------------------------------
+// Key agreement: X25519 and ECDH over P-256 and P-384
+// ---------------------------------------------------------------------------
+
+/// The shared secret of private key `private` and peer point `public` on
+/// curve `id`, in its wire form: little-endian for X25519, big-endian
+/// field-size bytes otherwise.
+vec_ecdh: fn(id: ecp.GroupID, private: [U8], public: [U8]) -> [U8]? {
+    ^key: ecp.keypair_new()
+    ecp.load_key(id, ^key, private) !! return None
+    q: ecp.point_read_binary(key.grp, public) !! return None
+    ^rng: vec_rng()
+    z: ecdh.ecdh_compute_shared(key.grp, q, key.d, ^rng) !! return None
+    size: (key.grp.pbits + 7) >> 3
+    if ecp.group_type(key.grp) == .Montgomery {
+        return Val(bn.write_binary_le(z, size) !! return None)
+    }
+    Val(bn.write_binary(z, size) !! return None)
+}
+
+/// A big-endian scalar at exactly `size` bytes: Wycheproof's private keys
+/// carry a sign byte or drop leading zeros.
+vec_scalar: fn(bytes: [U8], size: Int) -> [U8]? {
+    x: bn.read_binary(bytes) !! return None
+    Val(bn.write_binary(x, size) !! return None)
+}
+
+#Test("NIST CAVP ECC CDH primitive vectors agree on P-256 and P-384") {
+    file: "ECC_CDH_Primitive.txt"
+    ^t: vec_tally(file)
+    records: vec_nist(file)
+    loop n in 0..<records.len() {
+        r: records[n]
+        if !vec_has(r, "dIUT") { skip }
+        id: if {
+            r.section.contains("P-256") -> ecp.GroupID.Secp256r1
+            r.section.contains("P-384") -> ecp.GroupID.Secp384r1
+            else -> panic("{file}: section {r.section}")
+        }
+        ^public: [U8]{0x04}
+        loop b in vec_bytes(r, "QCAVSx") { public.push(b) }
+        loop b in vec_bytes(r, "QCAVSy") { public.push(b) }
+        got: vec_ecdh(id, vec_bytes(r, "dIUT"), public)
+        vec_check(^t, got == Val(vec_bytes(r, "ZIUT")), vec_label(file, r, n))
+    }
+    vec_assert(t)
+}
+
+#Test("Wycheproof X25519 vectors agree, and low-order points give no secret") {
+    file: "x25519"
+    ^t: vec_tally(file)
+    loop g in vec_items(vec_wycheproof(file), "testGroups") {
+        if vec_text(g, "curve") != "curve25519" { skip }
+        loop c in vec_items(g, "tests") {
+            got: vec_ecdh(.Curve25519, vec_wy_hex(c, "private"), vec_wy_hex(c, "public"))
+            // The all-zero secret of a low-order point is refused, as RFC
+            // 7748 section 6.1 lets a TLS peer check.
+            zero: cipher.zero_bytes(32)
+            accepted: vec_is(got, vec_wy_hex(c, "shared")) && !vec_is(got, zero)
+            vec_wy_verdict(^t, file, c, accepted, false)
+        }
+    }
+    vec_assert(t)
+}
+
+#Test("Wycheproof ECDH vectors on uncompressed P-256 and P-384 points agree, and bad points are refused") {
+    loop file in ([String]{"ecdh_secp256r1_ecpoint", "ecdh_secp384r1_ecpoint"}) {
+        ^t: vec_tally(file)
+        id: if file.contains("256") { ecp.GroupID.Secp256r1 } else { ecp.GroupID.Secp384r1 }
+        size: if id == .Secp256r1 { 32 } else { 48 }
+        loop g in vec_items(vec_wycheproof(file), "testGroups") {
+            loop c in vec_items(g, "tests") {
+                private: vec_scalar(vec_wy_hex(c, "private"), size)
+                got: if private == {
+                    .Val(d) -> vec_ecdh(id, d, vec_wy_hex(c, "public"))
+                    None -> None
+                }
+                vec_wy_verdict(^t, file, c, got == Val(vec_wy_hex(c, "shared")), false)
+            }
+        }
+        vec_assert(t)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Signatures: ECDSA and RSA
+// ---------------------------------------------------------------------------
+
+#Test("NIST CAVP ECDSA SigVer vectors verify on P-256 with SHA-256 and P-384 with SHA-384") {
+    file: "ECDSA_SigVer.rsp"
+    ^t: vec_tally(file)
+    records: vec_nist(file)
+    loop n in 0..<records.len() {
+        r: records[n]
+        if !vec_has(r, "Msg") { skip }
+        p384: r.section == "[P-384,SHA-384]"
+        if !p384 && r.section != "[P-256,SHA-256]" { panic("{file}: section {r.section}") }
+        id: if p384 { ecp.GroupID.Secp384r1 } else { ecp.GroupID.Secp256r1 }
+        md: if p384 { hashes.Md.SHA384 } else { hashes.Md.SHA256 }
+        grp: ecp.group_load(id) !! panic("group {id}")
+        ^public: [U8]{0x04}
+        loop b in vec_bytes(r, "Qx") { public.push(b) }
+        loop b in vec_bytes(r, "Qy") { public.push(b) }
+        hash: hashes.hash(md, vec_bytes(r, "Msg"))
+        accepted: vec_ecdsa_raw(grp, public, hash, vec_bytes(r, "R"), vec_bytes(r, "S"))
+        vec_check(^t, accepted == vec_field(r, "Result").starts_with("P"), vec_label(file, r, n))
+    }
+    vec_assert(t)
+}
+
+/// Verify the raw signature (r, s) of `hash` under the uncompressed point
+/// `public` on `grp`.
+vec_ecdsa_raw: fn(grp: ecp.EcpGroup, public: [U8], hash: [U8], r: [U8], s: [U8]) -> Bool {
+    q: ecp.point_read_binary(grp, public) !! return false
+    sig_r: bn.read_binary(r) !! return false
+    sig_s: bn.read_binary(s) !! return false
+    ecdsa.ecdsa_verify(grp, hash, q, sig_r, sig_s) !! return false
+    true
+}
+
+/// Verify `sig` over `msg` with the SubjectPublicKeyInfo `der` through the
+/// PK layer, as a TLS peer's CertificateVerify is checked. `pss` carries the
+/// salt length for RSASSA-PSS, or is None for PKCS#1 v1.5 and ECDSA.
+vec_pk_verify: fn(der: [U8], md: hashes.Md, msg: [U8], sig: [U8], pss: Int?) -> Bool {
+    ^ctx: pkparse.pk_parse_public_key(der) !! return false
+    hash: hashes.hash(md, msg)
+    if pss == {
+        .Val(salt) -> {
+            pk.pk_verify_ext(.RSASSAPSS, Val(pk.PSSOptions{mgf1_hash_id: Val(md), expected_salt_len: salt}), ^ctx, Val(md), hash, sig) !! return false
+        }
+        None -> pk.pk_verify(^ctx, Val(md), hash, sig) !! return false
+    }
+    true
+}
+
+#Test("Wycheproof ECDSA vectors verify DER signatures on P-256 with SHA-256 and P-384 with SHA-384") {
+    loop file in ([String]{"ecdsa_secp256r1_sha256", "ecdsa_secp384r1_sha384"}) {
+        ^t: vec_tally(file)
+        loop g in vec_items(vec_wycheproof(file), "testGroups") {
+            md: vec_md_named(vec_text(g, "sha")) ?? panic("{file}: hash {vec_text(g, "sha")}")
+            der: vec_wy_hex(g, "publicKeyDer")
+            loop c in vec_items(g, "tests") {
+                accepted: vec_pk_verify(der, md, vec_wy_hex(c, "msg"), vec_wy_hex(c, "sig"), None)
+                vec_wy_verdict(^t, file, c, accepted, true)
+            }
+        }
+        vec_assert(t)
+    }
+}
+
+#Test("Wycheproof RSA PKCS#1 v1.5 vectors verify at 2048, 3072 and 4096 bits with SHA-256, SHA-384 and SHA-512") {
+    files: [String]{
+        "rsa_signature_2048_sha256",
+        "rsa_signature_2048_sha384",
+        "rsa_signature_2048_sha512",
+        "rsa_signature_3072_sha256",
+        "rsa_signature_3072_sha384",
+        "rsa_signature_4096_sha256",
+        "rsa_signature_4096_sha384",
+        "rsa_signature_4096_sha512",
+    }
+    loop file in files {
+        ^t: vec_tally(file)
+        loop g in vec_items(vec_wycheproof(file), "testGroups") {
+            md: vec_md_named(vec_text(g, "sha")) ?? panic("{file}: hash {vec_text(g, "sha")}")
+            der: vec_wy_hex(g, "publicKeyDer")
+            loop c in vec_items(g, "tests") {
+                accepted: vec_pk_verify(der, md, vec_wy_hex(c, "msg"), vec_wy_hex(c, "sig"), None)
+                vec_wy_verdict(^t, file, c, accepted, false)
+            }
+        }
+        vec_assert(t)
+    }
+}
+
+#Test("Wycheproof RSASSA-PSS vectors verify with MGF1 over the signing hash and a salt of its length") {
+    files: [String]{
+        "rsa_pss_2048_sha256_mgf1_32",
+        "rsa_pss_3072_sha256_mgf1_32",
+        "rsa_pss_4096_sha256_mgf1_32",
+        "rsa_pss_2048_sha384_mgf1_48",
+        "rsa_pss_4096_sha384_mgf1_48",
+        "rsa_pss_4096_sha512_mgf1_64",
+    }
+    loop file in files {
+        ^t: vec_tally(file)
+        loop g in vec_items(vec_wycheproof(file), "testGroups") {
+            md: vec_md_named(vec_text(g, "sha")) ?? panic("{file}: hash {vec_text(g, "sha")}")
+            if vec_md_named(vec_text(g, "mgfSha")) != Val(md) {
+                panic("{file}: MGF1 hash {vec_text(g, "mgfSha")}")
+            }
+            der: vec_wy_hex(g, "publicKeyDer")
+            salt: vec_int(g, "sLen")
+            loop c in vec_items(g, "tests") {
+                accepted: vec_pk_verify(der, md, vec_wy_hex(c, "msg"), vec_wy_hex(c, "sig"), Val(salt))
+                vec_wy_verdict(^t, file, c, accepted, false)
+            }
+        }
+        vec_assert(t)
+    }
+}
+
+/// The PKCS#1 v1.5 signature of `msg` under the PKCS#8 private key `der`,
+/// made through the PK layer as a TLS server signs, is `want`.
+vec_pk_signs: fn(der: [U8], md: hashes.Md, msg: [U8], want: [U8]) -> Bool {
+    ^rng: vec_rng()
+    ^ctx: pkparse.pk_parse_key(der, None, ^rng) !! return false
+    sig: pk.pk_sign(^ctx, Val(md), hashes.hash(md, msg), 1024, ^rng) !! return false
+    sig == want
+}
+
+#Test("Wycheproof RSA PKCS#1 v1.5 signing vectors sign at 2048, 3072 and 4096 bits with SHA-256, SHA-384 and SHA-512") {
+    loop file in
+        ([String]{"rsa_pkcs1_2048_sig_gen", "rsa_pkcs1_3072_sig_gen", "rsa_pkcs1_4096_sig_gen"}) {
+        ^t: vec_tally(file)
+        loop g in vec_items(vec_wycheproof(file), "testGroups") {
+            // SHA-1 and SHA-224 are not among the signature schemes Core's TLS offers.
+            md: vec_md_named(vec_text(g, "sha")) ?? skip
+            der: vec_wy_hex(g, "privateKeyPkcs8")
+            loop c in vec_items(g, "tests") {
+                vec_wy_verdict(^t, file, c, vec_pk_signs(der, md, vec_wy_hex(c, "msg"), vec_wy_hex(c, "sig")), false)
+            }
+        }
+        vec_assert(t)
+    }
+}
+
+/// An RSA public key with modulus `n` and exponent `e`, completed; None when
+/// the parts do not form a key.
+vec_rsa_key: fn(n: [U8], e: [U8]) -> rsa.RSAContext? {
+    ^ctx: rsa.rsa_new()
+    rsa.rsa_import_raw(^ctx, .N, n) !! return None
+    rsa.rsa_import_raw(^ctx, .E, e) !! return None
+    rsa.rsa_complete(^ctx) !! return None
+    Val(ctx)
+}
+
+/// (n, e) accepts `sig` over `hash`: PKCS#1 v1.5, or RSASSA-PSS with MGF1
+/// over `md` and a salt of `pss` bytes.
+vec_rsa_verifies: fn(n: [U8], e: [U8], md: hashes.Md, hash: [U8], sig: [U8], pss: Int?) -> Bool {
+    ^ctx: vec_rsa_key(n, e) ?? return false
+    if pss == {
+        .Val(salt) -> {
+            rsa.rsa_set_padding(^ctx, .PKCSV21, Val(md))
+            rsa.rsa_rsassa_pss_verify_ext(^ctx, Val(md), hash, Val(md), salt, sig) !! return false
+        }
+        None -> rsa.rsa_pkcs1_verify(^ctx, Val(md), hash, sig) !! return false
+    }
+    true
+}
+
+#Test("NIST CAVP RSA PKCS#1 v1.5 SigGen and SigVer and RSASSA-PSS SigVer vectors verify at 2048 and 3072 bits") {
+    // SigGen15 gives (n, e) and the deterministic signature of each message,
+    // which must verify.
+    gen_file: "RSA_SigGen15.rsp"
+    ^gen: vec_tally(gen_file)
+    gen_records: vec_nist(gen_file)
+    ^n_hex: ""
+    ^e_hex: ""
+    loop i in 0..<gen_records.len() {
+        r: gen_records[i]
+        if vec_has(r, "n") { n_hex = vec_field(r, "n") }
+        if vec_has(r, "e") { e_hex = vec_field(r, "e") }
+        if !vec_has(r, "SHAAlg") { skip }
+        md: vec_md_named(vec_field(r, "SHAAlg")) ?? skip
+        verified: vec_rsa_verifies(vec_hex(n_hex), vec_hex(e_hex), md, hashes.hash(md, vec_bytes(r, "Msg")), vec_bytes(r, "S"), None)
+        vec_check(^gen, verified, vec_label(gen_file, r, i))
+    }
+    vec_assert(gen)
+    // SigVer15 and SigVerPSS: n heads each modulus section; e, the message
+    // and the expected verdict are per record.
+    loop file in ([String]{"RSA_SigVer15.rsp", "RSA_SigVerPSS.rsp"}) {
+        ^t: vec_tally(file)
+        records: vec_nist(file)
+        pss: file.contains("PSS")
+        n_hex = ""
+        loop i in 0..<records.len() {
+            r: records[i]
+            if vec_has(r, "n") { n_hex = vec_field(r, "n") }
+            if !vec_has(r, "SHAAlg") { skip }
+            md: vec_md_named(vec_field(r, "SHAAlg")) ?? skip
+            hash: hashes.hash(md, vec_bytes(r, "Msg"))
+            sig: vec_bytes(r, "S")
+            salt: if !pss { None } else if vec_field(r, "SaltVal") == "00" { Val(0) } else { Val(vec_field(r, "SaltVal").len() >> 1) }
+            accepted: vec_rsa_verifies(vec_hex(n_hex), vec_bytes(r, "e"), md, hash, sig, salt)
+            vec_check(^t, accepted == vec_field(r, "Result").starts_with("P"), vec_label(file, r, i))
+        }
+        vec_assert(t)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MACs, key derivation and the generator
+// ---------------------------------------------------------------------------
+
+#Test("Wycheproof HMAC-SHA-256 and HMAC-SHA-384 vectors agree, truncated tags included") {
+    loop file in ([String]{"hmac_sha256", "hmac_sha384"}) {
+        ^t: vec_tally(file)
+        md: if file == "hmac_sha256" { hashes.Md.SHA256 } else { hashes.Md.SHA384 }
+        loop g in vec_items(vec_wycheproof(file), "testGroups") {
+            tag_bytes: vec_int(g, "tagSize") >> 3
+            loop c in vec_items(g, "tests") {
+                mac: hashes.hmac(md, vec_wy_hex(c, "key"), vec_wy_hex(c, "msg"))
+                want: vec_wy_hex(c, "tag")
+                ^accepted: want.len() == tag_bytes && tag_bytes <= mac.len()
+                if accepted {
+                    loop i in 0..<tag_bytes { accepted = accepted && mac[i] == want[i] }
+                }
+                vec_wy_verdict(^t, file, c, accepted, false)
+            }
+        }
+        vec_assert(t)
+    }
+}
+
+#Test("Wycheproof HKDF-SHA-256 and HKDF-SHA-384 vectors agree, and oversized outputs are refused") {
+    loop file in ([String]{"hkdf_sha256", "hkdf_sha384"}) {
+        ^t: vec_tally(file)
+        md: if file == "hkdf_sha256" { hashes.Md.SHA256 } else { hashes.Md.SHA384 }
+        loop g in vec_items(vec_wycheproof(file), "testGroups") {
+            loop c in vec_items(g, "tests") {
+                got: hashes.hkdf(md, vec_wy_hex(c, "salt"), vec_wy_hex(c, "ikm"), vec_wy_hex(c, "info"), vec_int(c, "size"))
+                vec_wy_verdict(^t, file, c, vec_is(got, vec_wy_hex(c, "okm")), false)
+            }
+        }
+        vec_assert(t)
+    }
+}
+
+#Test("Wycheproof HKDF-SHA-256 and PBKDF2-HMAC-SHA-256 vectors agree through core.crypto's public KDFs") {
+    hkdf_file: "hkdf_sha256"
+    ^t: vec_tally("core.crypto.hkdf_sha256")
+    loop g in vec_items(vec_wycheproof(hkdf_file), "testGroups") {
+        loop c in vec_items(g, "tests") {
+            accepted: vec_hkdf_public(c)
+            vec_wy_verdict(^t, hkdf_file, c, accepted, false)
+        }
+    }
+    vec_assert(t)
+    pbkdf2_file: "pbkdf2_hmacsha256"
+    ^p: vec_tally("core.crypto.pbkdf2_hmac")
+    loop g in vec_items(vec_wycheproof(pbkdf2_file), "testGroups") {
+        loop c in vec_items(g, "tests") {
+            accepted: vec_pbkdf2_public(c)
+            vec_wy_verdict(^p, pbkdf2_file, c, accepted, false)
+        }
+    }
+    vec_assert(p)
+}
+
+vec_hkdf_public: fn(c: Dyn) -> Bool {
+    out: core.crypto.hkdf_sha256(vec_wy_hex(c, "ikm"), vec_wy_hex(c, "salt"), vec_wy_hex(c, "info"), vec_int(c, "size")) !! return false
+    core.crypto.constant_time_equal(out, Secret.from_bytes(vec_wy_hex(c, "okm")))
+}
+
+vec_pbkdf2_public: fn(c: Dyn) -> Bool {
+    dk: core.crypto.pbkdf2_hmac(vec_wy_hex(c, "password"), vec_wy_hex(c, "salt"), vec_int(c, "iterationCount"), vec_int(c, "dkLen")) !! return false
+    dk == vec_wy_hex(c, "dk")
+}
+
+#Test("NIST CAVP TLS 1.2 PRF vectors derive the master secret and key block with SHA-256 and SHA-384") {
+    file: "TLS_PRF.rsp"
+    ^t: vec_tally(file)
+    records: vec_nist(file)
+    loop n in 0..<records.len() {
+        r: records[n]
+        md: if {
+            r.section.starts_with("[TLS 1.2, SHA-256]") -> hashes.Md.SHA256
+            r.section.starts_with("[TLS 1.2, SHA-384]") -> hashes.Md.SHA384
+            // TLS 1.0/1.1 and the SHA-512 PRF are not enabled in Core's TLS.
+            else -> skip
+        }
+        if !vec_has(r, "pre_master_secret") { skip }
+        want_master: vec_bytes(r, "master_secret")
+        want_block: vec_bytes(r, "key_block")
+        master: sched12.prf(md, vec_bytes(r, "pre_master_secret"), "master secret", vec_concat(vec_bytes(r, "clientHello_random"), vec_bytes(r, "serverHello_random")), want_master.len())
+        block: sched12.prf(md, master, "key expansion", vec_concat(vec_bytes(r, "server_random"), vec_bytes(r, "client_random")), want_block.len())
+        vec_check(^t, master == want_master && block == want_block, vec_label(file, r, n))
+    }
+    vec_assert(t)
+}
+
+#Test("NIST CAVP HMAC_DRBG SHA-256 vectors without prediction resistance return the expected bits") {
+    file: "HMAC_DRBG_SHA256.rsp"
+    ^t: vec_tally(file)
+    records: vec_nist(file)
+    loop n in 0..<records.len() {
+        r: records[n]
+        if !vec_has(r, "EntropyInput") { skip }
+        ^g: drbg.hmac_drbg_new(.SHA256)
+        ^seed: vec_concat(vec_bytes(r, "EntropyInput"), vec_bytes(r, "Nonce"))
+        loop b in vec_bytes(r, "PersonalizationString") { seed.push(b) }
+        drbg.hmac_drbg_seed_buf(^g, seed)
+        want: vec_bytes(r, "ReturnedBits")
+        ^none: drbg.NoEntropy{}
+        first: drbg.hmac_drbg_random(^g, ^none, want.len(), additional: vec_hex(vec_field_nth(r, "AdditionalInput", 0))) !! panic("first generate")
+        second: drbg.hmac_drbg_random(^g, ^none, want.len(), additional: vec_hex(vec_field_nth(r, "AdditionalInput", 1))) !! panic("second generate")
+        vec_check(^t, first.len() == want.len() && second == want, vec_label(file, r, n))
+    }
+    vec_assert(t)
+}
+
+// ---------------------------------------------------------------------------
+// core.crypto's own primitives: the AES-256-GCM, XChaCha20-Poly1305, X25519
+// and Ed25519 of core.crypto.expert (Core/Crypto/Expert.jet and
+// ExpertCt.jet), which core.crypto's envelopes, seal and signatures call
+// ---------------------------------------------------------------------------
+
+vec_expert_gcm_seal: fn(key: [U8], iv: [U8], aad: [U8], plain: [U8]) -> [U8]? {
+    out: expert.aes256gcm_seal(key, iv, plain, aad) !! return None
+    Val(out)
+}
+
+vec_expert_gcm_open: fn(key: [U8], iv: [U8], aad: [U8], sealed: [U8]) -> [U8]? {
+    out: expert.aes256gcm_open(key, iv, sealed, aad) !! return None
+    Val(out)
+}
+
+vec_expert_xchacha_seal: fn(key: [U8], iv: [U8], aad: [U8], plain: [U8]) -> [U8]? {
+    out: expert.xchacha20poly1305_seal(key, iv, plain, aad) !! return None
+    Val(out)
+}
+
+vec_expert_xchacha_open: fn(key: [U8], iv: [U8], aad: [U8], sealed: [U8]) -> [U8]? {
+    out: expert.xchacha20poly1305_open(key, iv, sealed, aad) !! return None
+    Val(out)
+}
+
+#Test("NIST CAVP GCM AES-256 vectors seal and open through core.crypto.expert") {
+    file: "gcmEncryptExtIV256.rsp"
+    ^t: vec_tally("{file} (expert)")
+    records: vec_nist(file)
+    loop n in 0..<records.len() {
+        r: records[n]
+        if !vec_has(r, "Key") { skip }
+        sealed: vec_concat(vec_bytes(r, "CT"), vec_bytes(r, "Tag"))
+        got: vec_expert_gcm_seal(vec_bytes(r, "Key"), vec_bytes(r, "IV"), vec_bytes(r, "AAD"), vec_bytes(r, "PT"))
+        vec_check(^t, vec_is(got, sealed), vec_label(file, r, n))
+    }
+    vec_assert(t)
+    open_file: "gcmDecrypt256.rsp"
+    ^u: vec_tally("{open_file} (expert)")
+    opened: vec_nist(open_file)
+    loop n in 0..<opened.len() {
+        r: opened[n]
+        if !vec_has(r, "Key") { skip }
+        sealed: vec_concat(vec_bytes(r, "CT"), vec_bytes(r, "Tag"))
+        got: vec_expert_gcm_open(vec_bytes(r, "Key"), vec_bytes(r, "IV"), vec_bytes(r, "AAD"), sealed)
+        ok: if vec_has(r, "FAIL") { got == None } else { vec_is(got, vec_bytes(r, "PT")) }
+        vec_check(^u, ok, vec_label(open_file, r, n))
+    }
+    vec_assert(u)
+}
+
+#Test("Wycheproof AES-256-GCM vectors with 96-bit IVs and 128-bit tags seal and open through core.crypto.expert") {
+    file: "aes_gcm"
+    ^t: vec_tally("{file} (expert)")
+    loop g in vec_items(vec_wycheproof(file), "testGroups") {
+        if vec_int(g, "keySize") != 256 || vec_int(g, "ivSize") != 96 || vec_int(g, "tagSize") != 128 {
+            skip
+        }
+        loop c in vec_items(g, "tests") {
+            key: vec_wy_hex(c, "key")
+            iv: vec_wy_hex(c, "iv")
+            aad: vec_wy_hex(c, "aad")
+            msg: vec_wy_hex(c, "msg")
+            sealed: vec_concat(vec_wy_hex(c, "ct"), vec_wy_hex(c, "tag"))
+            ^accepted: vec_is(vec_expert_gcm_open(key, iv, aad, sealed), msg)
+            if vec_text(c, "result") == "valid" {
+                accepted = accepted && vec_is(vec_expert_gcm_seal(key, iv, aad, msg), sealed)
+            }
+            vec_wy_verdict(^t, file, c, accepted, false)
+        }
+    }
+    vec_assert(t)
+}
+
+#Test("Wycheproof XChaCha20-Poly1305 vectors with 192-bit nonces seal and open through core.crypto.expert") {
+    file: "xchacha20_poly1305"
+    ^t: vec_tally(file)
+    loop g in vec_items(vec_wycheproof(file), "testGroups") {
+        if vec_int(g, "ivSize") != 192 || vec_int(g, "tagSize") != 128 { skip }
+        loop c in vec_items(g, "tests") {
+            key: vec_wy_hex(c, "key")
+            iv: vec_wy_hex(c, "iv")
+            aad: vec_wy_hex(c, "aad")
+            msg: vec_wy_hex(c, "msg")
+            sealed: vec_concat(vec_wy_hex(c, "ct"), vec_wy_hex(c, "tag"))
+            ^accepted: vec_is(vec_expert_xchacha_open(key, iv, aad, sealed), msg)
+            if vec_text(c, "result") == "valid" {
+                accepted = accepted && vec_is(vec_expert_xchacha_seal(key, iv, aad, msg), sealed)
+            }
+            vec_wy_verdict(^t, file, c, accepted, false)
+        }
+    }
+    vec_assert(t)
+}
+
+vec_expert_x25519: fn(private: [U8], public: [U8]) -> [U8]? {
+    shared: expert.x25519_raw(private, public) !! return None
+    Val(expert.secret_bytes(shared))
+}
+
+vec_expert_ed25519_verifies: fn(public: [U8], msg: [U8], sig: [U8]) -> Bool {
+    expert.ed25519_verify_strict(public, msg, sig) !! return false
+}
+
+#Test("Wycheproof X25519 vectors agree through core.crypto.expert, and low-order points give no secret") {
+    file: "x25519"
+    ^t: vec_tally("{file} (expert)")
+    loop g in vec_items(vec_wycheproof(file), "testGroups") {
+        if vec_text(g, "curve") != "curve25519" { skip }
+        loop c in vec_items(g, "tests") {
+            agreed: vec_is(vec_expert_x25519(vec_wy_hex(c, "private"), vec_wy_hex(c, "public")), vec_wy_hex(c, "shared"))
+            vec_wy_verdict(^t, file, c, agreed, false)
+        }
+    }
+    vec_assert(t)
+}
+
+#Test("Wycheproof Ed25519 vectors verify strictly through core.crypto.expert") {
+    file: "ed25519"
+    ^t: vec_tally(file)
+    loop g in vec_items(vec_wycheproof(file), "testGroups") {
+        public: vec_wy_hex(g["publicKey"], "pk")
+        loop c in vec_items(g, "tests") {
+            accepted: vec_expert_ed25519_verifies(public, vec_wy_hex(c, "msg"), vec_wy_hex(c, "sig"))
+            vec_wy_verdict(^t, file, c, accepted, false)
+        }
+    }
+    vec_assert(t)
+}
+
+// ---------------------------------------------------------------------------
+// Constant time: dudect timing tests
+// ---------------------------------------------------------------------------
+//
+// dudect (Reparaz, Balasch and Verbauwhede, "Dude, is my code constant
+// time?", DATE 2017, https://eprint.iacr.org/2016/1123): a primitive runs on
+// two classes of secret input, one fixed value and fresh random values.
+// The runs go in pairs, one of each class in an order drawn at random, so
+// drift and noise fall on both classes alike: a host whose load changes
+// over the measurement slows both members of a pair the same. When the time
+// does not depend on the secret, Welch's t between the two classes' timings
+// stays under 10, dudect's threshold for a leak, over all runs and under
+// each crop of the slow tail. Every input is made before the clock starts,
+// and each run reads its own copy, so both classes find memory in the same
+// state. A leak is a property of the code and shows in every measurement; a
+// t of 10 that a fresh measurement with other classes does not repeat came
+// from the host (a preemption burst on a loaded machine), so a primitive
+// fails only when each of three measurements finds it.
+
+/// xorshift64 (Marsaglia 2003) picks the classes and makes the random inputs:
+/// they must not correlate with the timings, and need not be unpredictable.
+CtRand: struct {
+    s: U64,
+
+    // The same xorshift as a primitive's random source, for timings that
+    // must not carry an HMAC_DRBG's own spread.
+    impl RNG {
+        fill: fn(^self, out: ^[U8]) -> Bool {
+            loop i in 0..<out.len() { out[i] = U8{ct_next(^self) & U64{255}} }
+            true
+        }
+    }
+}
+
+ct_next: fn(r: ^CtRand) -> U64 {
+    ^x: r.s.copy()
+    x ~= x << 13
+    x ~= x >> 7
+    x ~= x << 17
+    r.s = x.copy()
+    x
+}
+
+ct_bytes: fn(r: ^CtRand, n: Int) -> [U8] {
+    ^out: [U8]{}
+    loop _ in 0..<n { out.push(U8{ct_next(^r) & U64{255}}) }
+    out
+}
+
+ct_abs: fn(x: Float) -> Float { if x < (Float{0}) { Float{0} - x } else { x } }
+
+/// Welch's t between the random class's and the fixed class's timings, over
+/// the runs that took at most `limit` nanoseconds.
+ct_welch: fn(times: [Int], random: [Bool], limit: Int) -> Float {
+    ^n: [Int]{0, 0}
+    ^sum: [Float]{Float{0}, Float{0}}
+    loop i in 0..<times.len() {
+        if times[i] > limit { skip }
+        c: if random[i] { 1 } else { 0 }
+        n[c] = n[c] + 1
+        sum[c] = sum[c] + Float{times[i]}
+    }
+    if n[0] < 2 || n[1] < 2 { return Float{0} }
+    mean: [Float]{sum[0] / Float{n[0]}, sum[1] / Float{n[1]}}
+    ^sq: [Float]{Float{0}, Float{0}}
+    loop i in 0..<times.len() {
+        if times[i] > limit { skip }
+        c: if random[i] { 1 } else { 0 }
+        d: Float{times[i]} - mean[c]
+        sq[c] = sq[c] + d * d
+    }
+    spread: sq[0] / Float{n[0] - 1} / Float{n[0]} + sq[1] / Float{n[1] - 1} / Float{n[1]}
+    if spread <= (Float{0}) { return Float{0} }
+    (mean[1] - mean[0]) / core.math.sqrt(spread)
+}
+
+/// Times `samples` runs of `batch` calls of `op`, in pairs of one run on a
+/// copy of `fixed` and one on random bytes of its length, in an order the
+/// xorshift seeded with `seed` picks, and returns the t of largest size
+/// over all runs and the 50th, 75th, 90th, 95th and 99th percentile crops.
+ct_measure: fn(what: String, seed: U64, samples: Int, batch: Int, fixed: [U8], op: fn([U8]) -> Int Err!) -[Time, IO]> Float Err! {
+    ^r: CtRand{s: seed}
+    ^inputs: [[U8]]{}
+    ^random: [Bool]{}
+    loop i in 0..<samples {
+        pick: if i %% 2 == 0 { ct_next(^r) & U64{1} == U64{1} } else { !random[i - 1] }
+        random.push(pick)
+        if pick { inputs.push(ct_bytes(^r, fixed.len())) } else { inputs.push(fixed.copy()) }
+    }
+    ^sink: 0
+    loop i in 0..<32 { sink ~= op(inputs[i %% samples])! }
+    ^times: [Int]{}
+    loop i in 0..<samples {
+        x: inputs[i]
+        watch: core.time.start()
+        loop _ in 0..<batch { sink ~= op(x)! }
+        times.push(core.time.elapsed(watch).ns)
+    }
+    ^sorted: times.copy()
+    sorted.sort()
+    ^worst: ct_welch(times, random, sorted[samples - 1])
+    loop pct in ([Int]{50, 75, 90, 95, 99}) {
+        t: ct_welch(times, random, sorted[((samples - 1) * pct) /% 100])
+        if ct_abs(t) > ct_abs(worst) { worst = t }
+    }
+    print("dudect {what}: t {worst} over {samples} runs of {batch} (median run {sorted[samples /% 2]} ns, result {sink})")
+    worst
+}
+
+/// `ct_measure` up to three times, each with other classes, stopping at the
+/// first t under `bound` in size: every t it measured, in order. A leak is a
+/// list of three, each at least `bound` in size.
+ct_dudect_measures: fn(what: String, bound: Float, samples: Int, batch: Int, fixed: [U8], op: fn([U8]) -> Int Err!) -[Time, IO]> [Float] Err! {
+    seeds: [U64]{U64{88172645463325252}, U64{2463534242}, U64{6364136223846793005}}
+    ^found: [Float]{}
+    loop seed in seeds {
+        t: ct_measure(what, seed, samples, batch, fixed, op)!
+        found.push(t)
+        if ct_abs(t) < bound { return found }
+    }
+    found
+}
+
+/// `ct_dudect_measures`, failing when every t reaches `bound` in size.
+ct_dudect_within: fn(what: String, bound: Float, samples: Int, batch: Int, fixed: [U8], op: fn([U8]) -> Int Err!) -[Time, IO]> Float Err! {
+    found: ct_dudect_measures(what, bound, samples, batch, fixed, op)!
+    last: found[found.len() - 1]
+    if ct_abs(last) < bound { return last }
+    panic("{what}: Welch's t is {found} between the two classes over {samples} runs in each of {found.len()} measurements; the bound is {bound}")
+}
+
+/// `ct_dudect_within` dudect's leak threshold, 10.
+ct_dudect: fn(what: String, samples: Int, batch: Int, fixed: [U8], op: fn([U8]) -> Int Err!) -[Time, IO]> Float Err! {
+    ct_dudect_within(what, Float{10}, samples, batch, fixed, op)!
+}
+
+/// `bytes` with the last byte's low bit flipped: a tag that differs from
+/// `bytes` at the end only, where a random one differs at the start.
+ct_last_flipped: fn(bytes: [U8]) -> [U8] {
+    ^out: bytes.copy()
+    out[out.len() - 1] = out[out.len() - 1] ~ U8{1}
+    out
+}
+
+ct_take: fn(bytes: [U8], from: Int, count: Int) -> [U8] {
+    ^out: [U8]{}
+    loop i in from..<from + count { out.push(bytes[i]) }
+    out
+}
+
+/// The length of an opened message; 0 for a refused one.
+ct_opened: fn(got: [U8]?) -> Int {
+    g: got.copy() ?? return 0
+    g.len()
+}
+
+/// A comparison that stops at the first differing byte: the leak the
+/// harness must find.
+ct_early_exit: fn(a: [U8], b: [U8]) -> Int {
+    loop i in 0..<a.len() {
+        if a[i] != b[i] { return i + 1 }
+    }
+    0
+}
+
+#Test("dudect finds the leak in a comparison that stops at the first differing byte") {
+    ^r: CtRand{s: U64{3}}
+    mac: ct_bytes(^r, 32)
+    t: ct_measure("early-exit compare (the leak dudect must find)", U64{88172645463325252}, 20000, 64, ct_last_flipped(mac), fn(x) { ct_early_exit(mac, x) })!
+    if ct_abs(t) < (Float{10}) { panic("dudect missed an early-exit compare: t {t}") }
+    // The verdict the timing rows use, which passes on any of its three
+    // measurements under the bound, still fails the leak: all three are over it.
+    found: ct_dudect_measures("early-exit compare (the verdict must fail)", Float{10}, 20000, 64, ct_last_flipped(mac), fn(x) { ct_early_exit(mac, x) })!
+    if found.len() < 3 {
+        panic("dudect's three-measurement verdict passed an early-exit compare: t {found}")
+    }
+    loop f in found {
+        if ct_abs(f) < (Float{10}) {
+            panic("dudect's three-measurement verdict passed an early-exit compare: t {found}")
+        }
+    }
+}
+
+#Test("dudect: ctime.memcmp and core.crypto.constant_time_equal_bytes take as long wherever two tags differ") {
+    ^r: CtRand{s: U64{5}}
+    mac: ct_bytes(^r, 32)
+    fixed: ct_last_flipped(mac)
+    other: mac.copy()
+    ct_dudect("ctime.memcmp", 20000, 64, fixed, fn(x) { ctime.memcmp(mac, 0, x, 0, 32) })!
+    ct_dudect("core.crypto.constant_time_equal_bytes", 20000, 64, fixed, fn(x) { if core.crypto.constant_time_equal_bytes(other, x) { 1 } else { 0 } })!
+}
+
+ct_aes: fn(key: [U8], block: [U8]) -> Int {
+    k: cipher.aes_key(key, false) ?? return 0
+    ^out: ct_take(block, 0, 16)
+    cipher.encrypt_block(k, block, 0, ^out, 0)
+    Int{out[0]}
+}
+
+#Test("dudect: AES key expansion and block encryption take as long on fixed and random keys") {
+    ^r: CtRand{s: U64{7}}
+    block: ct_bytes(^r, 16)
+    other: block.copy()
+    ct_dudect("AES-128 key and block", 5000, 4, ct_bytes(^r, 16), fn(x) { ct_aes(x, block) })!
+    ct_dudect("AES-256 key and block", 5000, 4, ct_bytes(^r, 32), fn(x) { ct_aes(x, other) })!
+}
+
+#Test("dudect: AES-GCM and ChaCha20-Poly1305 refuse a forged tag in the same time wherever it differs") {
+    ^r: CtRand{s: U64{11}}
+    key: ct_bytes(^r, 32)
+    iv: ct_bytes(^r, 12)
+    aad: ct_bytes(^r, 13)
+    plain: ct_bytes(^r, 64)
+    gcm: vec_gcm_seal(key, iv, aad, plain) ?? panic("GCM seal failed")
+    chacha: vec_chacha_seal(key, iv, aad, plain) ?? panic("ChaCha20-Poly1305 seal failed")
+    gcm_body: ct_take(gcm, 0, 64)
+    chacha_body: ct_take(chacha, 0, 64)
+    k2: key.copy()
+    iv2: iv.copy()
+    aad2: aad.copy()
+    ct_dudect("AES-256-GCM open", 4000, 2, ct_last_flipped(ct_take(gcm, 64, 16)), fn(x) { ct_opened(vec_gcm_open(key, iv, aad, vec_concat(gcm_body, x))) })!
+    ct_dudect("ChaCha20-Poly1305 open", 4000, 2, ct_last_flipped(ct_take(chacha, 64, 16)), fn(x) { ct_opened(vec_chacha_open(k2, iv2, aad2, vec_concat(chacha_body, x))) })!
+}
+
+#Test("dudect: HMAC-SHA-256 and HMAC-SHA-384 take as long on fixed and random keys") {
+    ^r: CtRand{s: U64{13}}
+    data: ct_bytes(^r, 64)
+    other: data.copy()
+    ct_dudect("HMAC-SHA-256", 4000, 4, ct_bytes(^r, 32), fn(x) { Int{hashes.hmac(hashes.Md.SHA256, x, data)[0]} })!
+    ct_dudect("HMAC-SHA-384", 4000, 4, ct_bytes(^r, 48), fn(x) { Int{hashes.hmac(hashes.Md.SHA384, x, other)[0]} })!
+}
+
+/// A private key for curve `id` from `bytes`: the top bit cleared, so it is
+/// below the group order, and the low bit set, so it is not zero.
+ct_scalar: fn(bytes: [U8]) -> [U8] {
+    ^out: bytes.copy()
+    out[0] = out[0] & U8{0x7f}
+    out[out.len() - 1] = out[out.len() - 1] | U8{1}
+    out
+}
+
+/// The uncompressed generator of curve `id`, the peer point of the ECDH runs.
+ct_generator: fn(id: ecp.GroupID, size: Int) -> [U8] {
+    grp: ecp.group_load(id) !! panic("no group {id}")
+    ecp.point_write_binary(grp, grp.g, .Uncompressed, 1 + 2 * size) !! panic("no generator for {id}")
+}
+
+#Test("dudect: X25519, P-256 and P-384 ECDH take as long on fixed and random private keys") {
+    ^r: CtRand{s: U64{17}}
+    ^base: [U8]{9}
+    loop _ in 1..<32 { base.push(U8{0}) }
+    ct_dudect("X25519 ECDH", 600, 1, ct_bytes(^r, 32), fn(x) { ct_opened(vec_ecdh(.Curve25519, x, base)) })!
+    p256: ct_generator(.Secp256r1, 32)
+    ct_dudect("P-256 ECDH", 400, 1, ct_scalar(ct_bytes(^r, 32)), fn(x) { ct_opened(vec_ecdh(.Secp256r1, ct_scalar(x), p256)) })!
+    p384: ct_generator(.Secp384r1, 48)
+    ct_dudect("P-384 ECDH", 200, 1, ct_scalar(ct_bytes(^r, 48)), fn(x) { ct_opened(vec_ecdh(.Secp384r1, ct_scalar(x), p384)) })!
+}
+
+ct_ecdsa_sign: fn(id: ecp.GroupID, key: [U8], hash: [U8]) -> Int {
+    grp: ecp.group_load(id) !! return 0
+    d: bn.read_binary(ct_scalar(key)) !! return 0
+    ^rng: vec_rng()
+    sig: ecdsa.ecdsa_sign(grp, d, hash, ^rng) !! return 0
+    ct_opened(Val(bn.write_binary(sig.s, key.len()) !! return 0))
+}
+
+#Test("dudect: ECDSA signing on P-256 and P-384 takes as long on fixed and random private keys") {
+    ^r: CtRand{s: U64{19}}
+    h256: ct_bytes(^r, 32)
+    ct_dudect("P-256 ECDSA sign", 400, 1, ct_bytes(^r, 32), fn(x) { ct_ecdsa_sign(.Secp256r1, x, h256) })!
+    h384: ct_bytes(^r, 48)
+    ct_dudect("P-384 ECDSA sign", 200, 1, ct_bytes(^r, 48), fn(x) { ct_ecdsa_sign(.Secp384r1, x, h384) })!
+}
+
+ct_rsa_sign: fn(der: [U8], hash: [U8]) -> Int {
+    ^rng: vec_rng()
+    ^ctx: pkparse.pk_parse_key(der, None, ^rng) !! return 0
+    sig: pk.pk_sign(^ctx, Val(hashes.Md.SHA256), hash, 1024, ^rng) !! return 0
+    sig.len()
+}
+
+#Test("dudect: RSA-2048 PKCS#1 v1.5 signing takes as long on fixed and random hashes") {
+    groups: vec_items(vec_wycheproof("rsa_pkcs1_2048_sig_gen"), "testGroups")
+    der: vec_wy_hex(groups[0], "privateKeyPkcs8")
+    ^r: CtRand{s: U64{23}}
+    ct_dudect("RSA-2048 sign", 200, 1, ct_bytes(^r, 32), fn(x) { ct_rsa_sign(der, x) })!
+}
+
+/// `bytes` as base64 text, one digit per byte.
+ct_base64_text: fn(bytes: [U8]) -> [U8] {
+    digits: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".bytes()
+    ^out: [U8]{}
+    loop b in bytes { out.push(digits[Int{b & U8{63}}]) }
+    out
+}
+
+ct_base64_decoded: fn(bytes: [U8]) -> Int {
+    out: pem.base64_decode(ct_base64_text(bytes)) !! return 0
+    out.len()
+}
+
+#Test("dudect: PEM's base64 decoding of key text takes as long on fixed and random digits") {
+    ^r: CtRand{s: U64{29}}
+    ct_dudect("PEM base64 decode", 5000, 8, ct_bytes(^r, 64), fn(x) { ct_base64_decoded(x) })!
+}
+
+vec_expert_ed25519_sign: fn(seed: [U8], msg: [U8]) -> Int {
+    sig: expert.ed25519_sign(seed, msg) !! return 0
+    sig.bytes.len()
+}
+
+#Test("dudect: core.crypto.expert's X25519, Ed25519 signing and AEAD tag checks take as long on fixed and random secrets") {
+    ^r: CtRand{s: U64{31}}
+    ^base: [U8]{9}
+    loop _ in 1..<32 { base.push(U8{0}) }
+    msg: ct_bytes(^r, 64)
+    key: ct_bytes(^r, 32)
+    iv: ct_bytes(^r, 12)
+    xiv: ct_bytes(^r, 24)
+    aad: ct_bytes(^r, 13)
+    gcm: vec_expert_gcm_seal(key, iv, aad, msg) ?? panic("expert GCM seal failed")
+    xchacha: vec_expert_xchacha_seal(key, xiv, aad, msg) ?? panic("expert XChaCha20-Poly1305 seal failed")
+    gcm_body: ct_take(gcm, 0, 64)
+    xchacha_body: ct_take(xchacha, 0, 64)
+    k2: key.copy()
+    aad2: aad.copy()
+    ct_dudect("expert X25519", 600, 1, ct_bytes(^r, 32), fn(x) { ct_opened(vec_expert_x25519(x, base)) })!
+    ct_dudect("expert Ed25519 sign", 400, 1, ct_bytes(^r, 32), fn(x) { vec_expert_ed25519_sign(x, msg) })!
+    ct_dudect("expert AES-256-GCM open", 4000, 2, ct_last_flipped(ct_take(gcm, 64, 16)), fn(x) { ct_opened(vec_expert_gcm_open(key, iv, aad, vec_concat(gcm_body, x))) })!
+    ct_dudect("expert XChaCha20-Poly1305 open", 4000, 2, ct_last_flipped(ct_take(xchacha, 64, 16)), fn(x) { ct_opened(vec_expert_xchacha_open(k2, xiv, aad2, vec_concat(xchacha_body, x))) })!
+}
+
+/// The length of what core.crypto's envelope opens of `box` for `identity`;
+/// 0 for a refused one.
+ct_envelope_opened: fn(identity: X25519SecretKey, box: Sealed) -> Int {
+    opened: core.crypto.privatedecrypt(identity, box) !! return 0
+    opened.len()
+}
+
+/// The length of the key core.crypto unwraps of `wrapped` for `holder`; 0 for
+/// a refused one.
+ct_key_unwrapped: fn(holder: X25519SecretKey, wrapped: WrappedKey) -> Int {
+    key: core.crypto.unwrap(holder, wrapped) !! return 0
+    expert.secret_bytes(key).len()
+}
+
+/// The length of core.crypto's X25519 shared secret of the private key
+/// `secret` and `peer`; 0 for a refused one.
+ct_shared: fn(secret: [U8], peer: X25519PublicKey) -> Int {
+    key: X25519SecretKey.from_bytes(secret) !! return 0
+    shared: core.crypto.x25519(key, peer) !! return 0
+    expert.shared_secret_bytes(shared).len()
+}
+
+/// The length of core.crypto's Ed25519 signature of `msg` by the seed `seed`.
+ct_signed: fn(seed: [U8], msg: [U8]) -> Int {
+    key: SigningKey.from_bytes(seed) !! return 0
+    sig: core.crypto.sign(key, msg) !! return 0
+    sig.bytes.len()
+}
+
+/// The first byte of core.crypto's PBKDF2-HMAC-SHA256 of `password`.
+ct_pbkdf2: fn(password: [U8], salt: [U8]) -> Int {
+    out: core.crypto.pbkdf2_hmac(password, salt, 2, 32) !! return 0
+    Int{out[0]}
+}
+
+// Argon2id (core.crypto `password_hash`) is left out: from the second half
+// of its first pass it indexes memory by block contents by design (RFC 9106
+// section 3.4), so its time depends on the password; the emission check
+// lists it as expected.
+#Test("dudect: core.crypto's envelope open, key unwrap, X25519, Ed25519 signing, digests, hex and PBKDF2 take as long on fixed and random secrets") {
+    ^r: CtRand{s: U64{53}}
+    identity: X25519SecretKey.from_bytes(ct_bytes(^r, 32)) !! panic("identity")
+    holder: X25519SecretKey.from_bytes(ct_bytes(^r, 32)) !! panic("holder")
+    holder_public: core.crypto.x25519_public(holder) !! panic("holder public key")
+    // A one-byte input picks the envelope (of a random plaintext) and the
+    // wrapped key (a random one): the fixed class always gets the same one,
+    // the random class any of 32.
+    ^boxes: [Sealed]{}
+    ^wraps: [WrappedKey]{}
+    loop _ in 0..<32 {
+        boxes.push(core.crypto.privateencrypt(identity, ct_bytes(^r, 64)) !! panic("envelope seal"))
+        wraps.push(core.crypto.wrap(Secret.from_bytes(ct_bytes(^r, 32)), holder_public) !! panic("wrap"))
+    }
+    msg: ct_bytes(^r, 64)
+    salt: ct_bytes(^r, 16)
+    loop box in boxes { assert_eq(ct_envelope_opened(identity, box), 64) }
+    loop wrapped in wraps { assert_eq(ct_key_unwrapped(holder, wrapped), 32) }
+    assert_eq(ct_shared(ct_bytes(^r, 32), holder_public), 32)
+    assert_eq(ct_signed(ct_bytes(^r, 32), msg), 64)
+    ct_dudect("core.crypto envelope open, plaintext", 400, 1, ct_bytes(^r, 1), fn(x) { ct_envelope_opened(identity, boxes[Int{x[0]} %% 32]) })!
+    ct_dudect("core.crypto key unwrap, key", 400, 1, ct_bytes(^r, 1), fn(x) { ct_key_unwrapped(holder, wraps[Int{x[0]} %% 32]) })!
+    ct_dudect("core.crypto X25519, private key", 600, 1, ct_bytes(^r, 32), fn(x) { ct_shared(x, holder_public) })!
+    ct_dudect("core.crypto Ed25519 sign, seed", 400, 1, ct_bytes(^r, 32), fn(x) { ct_signed(x, msg) })!
+    ct_dudect("core.crypto SHA-1", 3000, 2, ct_bytes(^r, 64), fn(x) { Int{core.crypto.sha1(x).bytes()[0]} })!
+    ct_dudect("core.crypto SHA-224", 3000, 2, ct_bytes(^r, 64), fn(x) { Int{core.crypto.sha224(x).bytes()[0]} })!
+    ct_dudect("core.crypto SHA-384", 3000, 2, ct_bytes(^r, 64), fn(x) { Int{core.crypto.sha384(x).bytes()[0]} })!
+    ct_dudect("core.crypto SHA-512", 3000, 2, ct_bytes(^r, 64), fn(x) { Int{core.crypto.sha512(x).bytes[0]} })!
+    ct_dudect("core.crypto SHA3-256", 3000, 2, ct_bytes(^r, 64), fn(x) { Int{core.crypto.sha3_256(x).bytes()[0]} })!
+    ct_dudect("core.crypto SHA3-512", 3000, 2, ct_bytes(^r, 64), fn(x) { Int{core.crypto.sha3_512(x).bytes()[0]} })!
+    ct_dudect("core.crypto BLAKE3", 3000, 2, ct_bytes(^r, 64), fn(x) { Int{core.crypto.blake3(x).bytes[0]} })!
+    ct_dudect("core.crypto hex", 5000, 8, ct_bytes(^r, 32), fn(x) { Int{Digest256{bytes: x.copy()}.hex().bytes()[0]} })!
+    ct_dudect("core.crypto PBKDF2-HMAC-SHA256, password", 2000, 1, ct_bytes(^r, 32), fn(x) { ct_pbkdf2(x, salt) })!
+}
+
+/// The data block DB = lHash || PS || 0x01 || M of an EME-OAEP block
+/// under SHA-256 with label `label`, `len` bytes, of `kind`: 0 a good one
+/// with a 32-byte message; 1 a good DB (the block's first byte is spoiled
+/// later); 2 a label hash with its last byte flipped; 3 0x02 in place of
+/// the 0x01; 4 a good padding with a 40-byte message, longer than the 32
+/// bytes the output holds.
+ct_oaep_db: fn(r: ^CtRand, len: Int, label: [U8], kind: Int) -> [U8] {
+    ^db: [U8]{}
+    lhash: hashes.hash(.SHA256, label)
+    loop i in 0..<32 { db.push(lhash[i]) }
+    if kind == 2 { db[31] = db[31] ~ U8{1} }
+    message: if kind == 4 { 40 } else { 32 }
+    loop _ in 32..<(len - message - 1) { db.push(U8{0}) }
+    separator: if kind == 3 { U8{2} } else { U8{1} }
+    db.push(separator)
+    loop b in ct_bytes(^r, message) { db.push(b) }
+    db
+}
+
+/// The block an RSA private operation gives for an RSAES-OAEP ciphertext
+/// (RFC 8017 section 7.1.1 step 3): 0, the masked seed and the masked DB of
+/// ct_oaep_db, `len` bytes; kind 1 has a first byte of 1.
+ct_oaep_block: fn(r: ^CtRand, len: Int, label: [U8], kind: Int) -> [U8] {
+    seed: ct_bytes(^r, 32)
+    ^block: [U8]{U8{0}}
+    if kind == 1 { block[0] = U8{1} }
+    loop b in seed { block.push(b) }
+    loop b in ct_oaep_db(^r, len - 33, label, kind) { block.push(b) }
+    rsa.mgf_mask(^block, 33, len - 33, seed, .SHA256)
+    masked: cipher.bytes_of(block, 33, len - 33)
+    rsa.mgf_mask(^block, 1, 32, masked, .SHA256)
+    block
+}
+
+/// What an RSAES-OAEP decryption does with a block after its private
+/// operation (rsa.rsaes_oaep_unpadding), to an output of 32 bytes: the
+/// label's hash, the unmasking and the decoding, with its verdict in
+/// constant-time words. Gives the first byte out.
+ct_oaep_after_private: fn(block: [U8], label: [U8]) -> Int {
+    ^buf: block.copy()
+    lhash: hashes.hash(.SHA256, label)
+    decoded: rsa.rsaes_oaep_unpadding(^buf, .SHA256, lhash, 32)
+    Int{decoded.out[0]}
+}
+
+/// The ciphertext of an OAEP block under SHA-256 with the label `label`:
+/// good (kind 0) or bad of a kind 1 to 4 (ct_oaep_block). Public, as a
+/// ciphertext on the wire is.
+ct_oaep_sealed: fn(key: ^rsa.RSAContext, r: ^CtRand, label: [U8], kind: Int) -> [U8] {
+    block: ct_oaep_block(^r, key.len, label, kind)
+    rsa.rsa_public(^key, block) !! panic("public operation: {err:Debug}")
+}
+
+/// The blocks an OAEP timing after the private operation takes in turn: 16
+/// good and 16 bad, of each kind in turn.
+CtOaepBlocks: struct {
+    good: [[U8]],
+    bad: [[U8]],
+    turn: Int,
+    label: [U8],
+}
+
+/// One timed run: the input (255, 255), the fixed class's, takes the next
+/// good block, any other the next bad one, in the same turn.
+ct_oaep_block_turn: fn(blocks: ^CtOaepBlocks, x: [U8]) -> Int {
+    k: blocks.turn %% 16
+    blocks.turn += 1
+    if x[0] == (U8{255}) && x[1] == (U8{255}) {
+        return ct_oaep_after_private(blocks.good[k], blocks.label)
+    }
+    ct_oaep_after_private(blocks.bad[k], blocks.label)
+}
+
+// The decoding an RSAES-OAEP decryption runs on the private operation's
+// block, timed on a good block against bad ones of each kind: a spoiled
+// first byte, another label's hash, 0x02 for the 0x01, a message longer
+// than the output. Before the fix, when the decryption returned its verdict
+// as soon as it had one and copied out a message of the length it found,
+// this gave t = -47.6; now it gives -0.9, -1.3 and 0.8. The bound is 4.5.
+#Test("dudect: after its private operation an RSAES-OAEP decryption takes as long on a good block as on each kind of bad one") {
+    ^r: CtRand{s: U64{67}}
+    ^key: ct_rsa_key()
+    ^rng: vec_rng()
+    rsa.rsa_set_padding(^key, .PKCSV21, Val(hashes.Md.SHA256))
+    label: "jet oaep".bytes()
+    ^blocks: CtOaepBlocks{good: [[U8]]{}, bad: [[U8]]{}, turn: 0, label: label.copy()}
+    loop i in 0..<16 {
+        blocks.good.push(ct_oaep_block(^r, key.len, label, 0))
+        blocks.bad.push(ct_oaep_block(^r, key.len, label, 1 + i %% 4))
+    }
+    // The blocks are what the private operation gives: each good one's
+    // ciphertext decrypts to its message, each bad one's fails.
+    loop i in 0..<16 {
+        good: blocks.good[i]
+        sealed: rsa.rsa_public(^key, good) !! panic("public operation")
+        opened: rsa.rsa_rsaes_oaep_decrypt(^key, ^rng, label, sealed, 32) !! panic("decrypt a good block: {err:Debug}")
+        assert_eq(opened.len(), 32)
+        assert_eq(ct_oaep_after_private(good, label), Int{opened[0]})
+        bad_sealed: rsa.rsa_public(^key, blocks.bad[i]) !! panic("public operation")
+        if i %% 4 == 3 {
+            assert(rsa.rsa_rsaes_oaep_decrypt(^key, ^rng, label, bad_sealed, 32) == .Err(.OutputTooLarge))
+        } else {
+            assert(rsa.rsa_rsaes_oaep_decrypt(^key, ^rng, label, bad_sealed, 32) == .Err(.InvalidPadding))
+        }
+    }
+    _: ct_dudect_within("RSAES-OAEP after the private operation, good against bad blocks", Float{9} / Float{2}, 20000, 1, [U8]{255, 255}, fn(^blocks, x) { ct_oaep_block_turn(^blocks, x) })!
+}
+
+// ---------------------------------------------------------------------------
+// Constant time: the emission check's entry
+// ---------------------------------------------------------------------------
+
+/// A fixed RSA-1024 test key, completed.
+ct_rsa_key: fn() -> rsa.RSAContext {
+    ^ctx: rsa.rsa_new()
+    n: bn.read_string(16, "9292758453063D803DD603D5E777D7888ED1D5BF35786190FA2F23EBC0848AEADDA92CA6C3D80B32C4D109BE0F36D6AE7130B9CED7ACDF54CFC7555AC14EEBAB93A89813FBF3C4F8066D2D800F7C38A81AE31942917403FF4946B0A83D3D3E05EE57C6F5F5606FB5D4BC6CD34EE0801A5E94BB77B07507233A0BC7BAC8F90F79") !! panic("N")
+    p: bn.read_string(16, "C36D0EB7FCD285223CFB5AABA5BDA3D82C01CAD19EA484A87EA4377637E75500FCB2005C5C7DD6EC4AC023CDA285D796C3D9E75E1EFC42488BB4F1D13AC30A57") !! panic("P")
+    q: bn.read_string(16, "C000DF51A7C77AE8D7C7370C1FF55B69E211C2B9E5DB1ED0BF61D0D9899620F4910E4168387E3C30AA1E00C339A795088452DD96A9A5EA5D9DCA68DA636032AF") !! panic("Q")
+    d: bn.read_string(16, "24BF6185468786FDD303083D25E64EFC66CA472BC44D253102F8B4A9D3BFA75091386C0077937FE33FA3252D28855837AE1B484A8A9A45F7EE8C0C634F99E8CDDF79C5CE07EE72C7F123142198164234CABB724CF78B8173B9F880FC86322407AF1FEDFDDE2BEB674CA15F3E81A1521E071513A1E85B5DFA031F21ECAE91A34D") !! panic("D")
+    e: bn.read_string(16, "10001") !! panic("E")
+    rsa.rsa_import(^ctx, .N, n) !! panic("import N")
+    rsa.rsa_import(^ctx, .P, p) !! panic("import P")
+    rsa.rsa_import(^ctx, .Q, q) !! panic("import Q")
+    rsa.rsa_import(^ctx, .D, d) !! panic("import D")
+    rsa.rsa_import(^ctx, .E, e) !! panic("import E")
+    rsa.rsa_complete(^ctx) !! panic("complete")
+    ctx
+}
+
+/// P-256 private key `d` as a SEC1 ECPrivateKey naming the curve, with no
+/// public key (RFC 5915), so every key of the class has one layout and the
+/// parse derives the public point.
+ct_sec1_der: fn(d: [U8]) -> [U8] {
+    ^out: [U8]{0x30, 0x31, 0x02, 0x01, 0x01, 0x04, 0x20}
+    loop b in d { out.push(b) }
+    curve: [U8]{0xA0, 0x0A, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07}
+    loop b in curve { out.push(b) }
+    out
+}
+
+/// The same P-256 key as a PKCS#8 PrivateKeyInfo (RFC 5208, RFC 5480) whose
+/// SEC1 body leaves the curve to the algorithm identifier.
+ct_pkcs8_p256_der: fn(d: [U8]) -> [U8] {
+    ^out: [U8]{0x30, 0x41, 0x02, 0x01, 0x00, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07, 0x04, 0x27, 0x30, 0x25, 0x02, 0x01, 0x01, 0x04, 0x20}
+    loop b in d { out.push(b) }
+    out
+}
+
+/// An X25519 private key as a PKCS#8 PrivateKeyInfo (RFC 8410 section 7).
+ct_pkcs8_x25519_der: fn(k: [U8]) -> [U8] {
+    ^out: [U8]{0x30, 0x2E, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x6E, 0x04, 0x22, 0x04, 0x20}
+    loop b in k { out.push(b) }
+    out
+}
+
+/// `pkcs1`, an RSAPrivateKey, as a PKCS#8 PrivateKeyInfo (RFC 5208;
+/// rsaEncryption with NULL parameters, RFC 8017 A.1). `pkcs1` holds at
+/// least 256 bytes, so both lengths take the two-byte long form.
+ct_pkcs8_rsa_der: fn(pkcs1: [U8]) -> [U8] {
+    body: pkcs1.len()
+    total: body + 22
+    ^out: [U8]{0x30, 0x82, U8{total >> 8}, U8{total & 255}, 0x02, 0x01, 0x00, 0x30, 0x0D, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01, 0x05, 0x00, 0x04, 0x82, U8{body >> 8}, U8{body & 255}}
+    loop b in pkcs1 { out.push(b) }
+    out
+}
+
+/// The bit length of the key pk_parse_key reads from `key`, 0 when it
+/// refuses it.
+ct_parsed_bits: fn(key: [U8], rng: ^drbg.HMACDrbg) -> Int {
+    ctx: pkparse.pk_parse_key(key, None, ^rng) !! return 0
+    pk.pk_get_bitlen(ctx)
+}
+
+/// The PKCS#1 RSAPrivateKey of ct_rsa_key, written from a key of its own:
+/// the layout the emission check's RSA key parses draw their secrets into.
+ct_rsa_key_der: fn() -> [U8] {
+    ^buf: cipher.zero_bytes(2048)
+    ^at: buf.len()
+    len: rsa.rsa_write_key(ct_rsa_key(), ^buf, ^at, 0) !! panic("RSAPrivateKey: {err:Debug}")
+    cipher.bytes_of(buf, at, len)
+}
+
+/// `der`, a PKCS#1 RSAPrivateKey, with the content of its six private
+/// INTEGERs (d, p, q, dp, dq, qp) drawn again from r. Each keeps its length
+/// and its bit length, p and q stay odd, and n and e are kept. The parse
+/// checks the private values only for being positive and p and q for being
+/// odd (rsa_check_context), so the result parses, at the original's layout.
+ct_rsa_redrawn: fn(r: ^CtRand, der: [U8]) -> [U8] {
+    ^out: der.copy()
+    end: out.len()
+    ^p: 0
+    ^_: asn1.get_tag(out, ^p, end, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) !! panic("RSAPrivateKey: {err:Debug}")
+    ^_: asn1.get_int(out, ^p, end) !! panic("version: {err:Debug}")
+    loop part in 0..<8 {
+        len: asn1.get_tag(out, ^p, end, asn1.ASN1_INTEGER) !! panic("INTEGER {part}: {err:Debug}")
+        // n and e (parts 0 and 1) are public; p and q are parts 3 and 4.
+        if part >= 2 { ct_redraw_integer(^r, ^out, p, len, part == 3 || part == 4) }
+        p += len
+    }
+    out
+}
+
+/// The content buf[at..at + len] of a positive DER INTEGER drawn again from
+/// r: a leading zero byte and the top set bit stay where they are; `odd`
+/// sets the lowest bit.
+ct_redraw_integer: fn(r: ^CtRand, buf: ^[U8], at: Int, len: Int, odd: Bool) {
+    ^lead: at
+    if buf[lead] == (U8{0}) { lead += 1 }
+    ^top: U8{0x80}
+    loop top & buf[lead] == (U8{0}) { top = top >> 1 }
+    fresh: ct_bytes(^r, at + len - lead)
+    loop i in 0..<fresh.len() { buf[lead + i] = fresh[i] }
+    buf[lead] = buf[lead] & top - U8{1} | top
+    if odd { buf[at + len - 1] = buf[at + len - 1] | U8{1} }
+}
+
+// Each primitive of the dudect tests above runs once here, so a build of this
+// test alone selects every secret-dependent primitive; the case
+// Tests/Cases/CoreNetTLS/constant_time_primitives_emit_no_secret_branch_or_index.case
+// reads their emission log (JET_X64_EMIT_LOG) at O0, O1 and O2. The secrets
+// are ct_entry's parameters, which a build at O1 and O2 keeps where it drops
+// a test's locals.
+#Test("The secret-dependent primitives each run once on test secrets (the emission check's entry)") {
+    ^r: CtRand{s: U64{37}}
+    ^ctx: ct_rsa_key()
+    ^rng: vec_rng()
+    rsa_der: ct_rsa_key_der()
+    ct_entry(^r, ^ctx, ^rng, rsa_der)
+}
+
+ct_entry: fn(r: ^CtRand, ctx: ^rsa.RSAContext, rng: ^drbg.HMACDrbg, rsa_der: [U8]) {
+    mac: ct_bytes(^r, 32)
+    flipped: ct_last_flipped(mac)
+    assert(ctime.memcmp(mac, 0, flipped, 0, 32) != 0)
+    assert(!core.crypto.constant_time_equal_bytes(mac, flipped))
+    block: ct_bytes(^r, 16)
+    assert(ct_aes(ct_bytes(^r, 16), block) >= 0)
+    assert(ct_aes(ct_bytes(^r, 32), block) >= 0)
+    key: ct_bytes(^r, 32)
+    iv: ct_bytes(^r, 12)
+    xiv: ct_bytes(^r, 24)
+    aad: ct_bytes(^r, 13)
+    plain: ct_bytes(^r, 64)
+    gcm: vec_gcm_seal(key, iv, aad, plain) ?? panic("GCM seal failed")
+    assert_eq(ct_opened(vec_gcm_open(key, iv, aad, gcm)), 64)
+    chacha: vec_chacha_seal(key, iv, aad, plain) ?? panic("ChaCha20-Poly1305 seal failed")
+    assert_eq(ct_opened(vec_chacha_open(key, iv, aad, chacha)), 64)
+    assert_eq(hashes.hmac(hashes.Md.SHA256, key, plain).len(), 32)
+    assert_eq(hashes.hmac(hashes.Md.SHA384, ct_bytes(^r, 48), plain).len(), 48)
+    ^base: [U8]{9}
+    loop _ in 1..<32 { base.push(U8{0}) }
+    assert_eq(ct_opened(vec_ecdh(.Curve25519, ct_bytes(^r, 32), base)), 32)
+    assert_eq(ct_opened(vec_ecdh(.Secp256r1, ct_scalar(ct_bytes(^r, 32)), ct_generator(.Secp256r1, 32))), 32)
+    assert_eq(ct_opened(vec_ecdh(.Secp384r1, ct_scalar(ct_bytes(^r, 48)), ct_generator(.Secp384r1, 48))), 48)
+    assert(ct_ecdsa_sign(.Secp256r1, ct_bytes(^r, 32), ct_bytes(^r, 32)) > 0)
+    assert(ct_ecdsa_sign(.Secp384r1, ct_bytes(^r, 48), ct_bytes(^r, 48)) > 0)
+    sig: rsa.rsa_pkcs1_sign(^ctx, ^rng, Val(hashes.Md.SHA256), ct_bytes(^r, 32)) !! panic("RSA sign failed")
+    assert_eq(sig.len(), 128)
+    assert_eq(ct_base64_decoded(ct_bytes(^r, 64)), 48)
+    assert_eq(ct_opened(vec_expert_x25519(ct_bytes(^r, 32), base)), 32)
+    assert_eq(vec_expert_ed25519_sign(ct_bytes(^r, 32), plain), 64)
+    sealed: vec_expert_gcm_seal(key, iv, aad, plain) ?? panic("expert GCM seal failed")
+    assert_eq(ct_opened(vec_expert_gcm_open(key, iv, aad, sealed)), 64)
+    xsealed: vec_expert_xchacha_seal(key, xiv, aad, plain) ?? panic("expert XChaCha20-Poly1305 seal failed")
+    assert_eq(ct_opened(vec_expert_xchacha_open(key, xiv, aad, xsealed)), 64)
+    // The paths the tests below time: the bitsliced AES and the portable
+    // GHASH, HKDF and the TLS 1.3 key schedule, the TLS 1.2 PRF (extended
+    // master secret and Finished) and HMAC_DRBG.
+    assert_eq(ct_aes_portable(ct_bytes(^r, 32), ct_bytes(^r, 64)).len(), 64)
+    assert_eq(ct_ghash_portable(ct_bytes(^r, 16), ct_bytes(^r, 64)).len(), 16)
+    assert_eq(ct_opened(hashes.hkdf(.SHA256, ct_bytes(^r, 32), ct_bytes(^r, 32), ct_bytes(^r, 16), 32)), 32)
+    assert_eq(ct_opened(hashes.hkdf(.SHA384, ct_bytes(^r, 48), ct_bytes(^r, 48), ct_bytes(^r, 16), 48)), 48)
+    assert_eq(ct_tls13_schedule(ct_bytes(^r, 32), ct_bytes(^r, 32), ct_bytes(^r, 32)).len(), 16)
+    assert_eq(sched12.prf(.SHA256, ct_bytes(^r, 48), "extended master secret", ct_bytes(^r, 32), 48).len(), 48)
+    assert_eq(sched12.prf(.SHA384, ct_bytes(^r, 48), "client finished", ct_bytes(^r, 48), 12).len(), 12)
+    assert_eq(ct_drbg(ct_bytes(^r, 48)).len(), 32)
+    // The record layer: a TLS 1.3 AES-128-GCM record sealed and opened,
+    // and its tag forged.
+    record_key: ct_bytes(^r, 16)
+    record_iv: ct_bytes(^r, 12)
+    sealed13: ct_record_seal(record_key, record_iv, ct_bytes(^r, 64))
+    real: ct_take(sealed13, sealed13.len() - 16, 16)
+    assert_eq(ct_record_open(record_key, record_iv, sealed13, real), 64)
+    assert(ct_record_open(record_key, record_iv, sealed13, ct_last_flipped(real)) < 0)
+    // RSA-PSS signing, a TLS 1.3 CertificateVerify's.
+    pss: rsa.rsa_rsassa_pss_sign_no_mode_check(^ctx, ^rng, Val(hashes.Md.SHA256), ct_bytes(^r, 32)) !! panic("RSA-PSS sign: {err:Debug}")
+    assert_eq(pss.len(), 128)
+    // An RSAES-OAEP decryption of a good block and of a bad one: after the
+    // private operation only the decoding's verdict shows.
+    oaep_label: "jet oaep".bytes()
+    ^oaep: rsa.rsa_copy(ctx)
+    rsa.rsa_set_padding(^oaep, .PKCSV21, Val(hashes.Md.SHA256))
+    oaep_good_sealed: ct_oaep_sealed(^oaep, ^r, oaep_label, 0)
+    oaep_good: rsa.rsa_rsaes_oaep_decrypt(^oaep, ^rng, oaep_label, oaep_good_sealed, 32) !! panic("OAEP decrypt: {err:Debug}")
+    assert_eq(oaep_good.len(), 32)
+    oaep_bad_sealed: ct_oaep_sealed(^oaep, ^r, oaep_label, 2)
+    assert(rsa.rsa_rsaes_oaep_decrypt(^oaep, ^rng, oaep_label, oaep_bad_sealed, 32) == .Err(.InvalidPadding))
+    // Private-key parsing (pk_parse_key): a P-256 key as SEC1, as PKCS#8
+    // and as SEC1 in PEM, an X25519 key as PKCS#8, and an RSA key at
+    // ct_rsa_key's layout with its private INTEGERs drawn from r, as
+    // PKCS#1 and as PKCS#8. Each parse also runs the PEM header scans and
+    // the DER attempts before the one that takes the key.
+    ec_d: ct_scalar(ct_bytes(^r, 32))
+    assert_eq(ct_parsed_bits(ct_sec1_der(ec_d), ^rng), 256)
+    assert_eq(ct_parsed_bits(ct_pkcs8_p256_der(ec_d), ^rng), 256)
+    assert_eq(ct_parsed_bits(pem.pem_write_buffer("-----BEGIN EC PRIVATE KEY-----\n", "-----END EC PRIVATE KEY-----\n", ct_sec1_der(ec_d)), ^rng), 256)
+    assert_eq(ct_parsed_bits(ct_pkcs8_x25519_der(ct_bytes(^r, 32)), ^rng), 255)
+    rsa_redrawn: ct_rsa_redrawn(^r, rsa_der)
+    assert_eq(ct_parsed_bits(rsa_redrawn, ^rng), 1024)
+    assert_eq(ct_parsed_bits(ct_pkcs8_rsa_der(rsa_redrawn), ^rng), 1024)
+    // core.crypto's own paths beside the expert ones above: the envelope
+    // (X25519, HKDF-SHA256, XChaCha20-Poly1305) sealed to and opened by a
+    // test identity, a key wrapped and unwrapped, Ed25519 signing, X25519,
+    // HMAC, HKDF and PBKDF2, each digest over secret bytes with its hex
+    // (SHA-256 through the Hasher, as HMAC and HKDF run it), secret equality
+    // and Argon2id password hashing.
+    identity: X25519SecretKey.from_bytes(ct_bytes(^r, 32)) !! panic("identity")
+    boxed: core.crypto.privateencrypt(identity, plain) !! panic("envelope seal")
+    assert_eq((core.crypto.privatedecrypt(identity, boxed) !! panic("envelope open")).len(), 64)
+    holder: X25519SecretKey.from_bytes(ct_bytes(^r, 32)) !! panic("holder")
+    holder_public: core.crypto.x25519_public(holder) !! panic("holder public key")
+    wrapped: core.crypto.wrap(Secret.from_bytes(ct_bytes(^r, 32)), holder_public) !! panic("wrap")
+    unwrapped: core.crypto.unwrap(holder, wrapped) !! panic("unwrap")
+    signer: SigningKey.from_bytes(ct_bytes(^r, 32)) !! panic("signer")
+    assert_eq((core.crypto.sign(signer, plain) !! panic("sign")).bytes.len(), 64)
+    shared: core.crypto.x25519(identity, holder_public) !! panic("x25519")
+    assert_eq(core.crypto.hmac_sha256(key, plain).len(), 32)
+    hkdf_secret: core.crypto.hkdf_sha256(key, aad, aad, 42) !! panic("hkdf")
+    assert_eq((core.crypto.pbkdf2_hmac(key, aad, 2, 40) !! panic("pbkdf2")).len(), 40)
+    assert_eq(core.crypto.sha1(plain).bytes().len(), 40)
+    assert_eq(core.crypto.sha224(plain).bytes().len(), 56)
+    assert_eq(core.crypto.sha384(plain).bytes().len(), 96)
+    assert_eq(core.crypto.sha512(plain).hex().bytes().len(), 128)
+    assert_eq(core.crypto.sha3_224(plain).bytes().len(), 56)
+    assert_eq(core.crypto.sha3_256(plain).bytes().len(), 64)
+    assert_eq(core.crypto.sha3_384(plain).bytes().len(), 96)
+    assert_eq(core.crypto.sha3_512(plain).bytes().len(), 128)
+    assert_eq(core.crypto.blake3(plain).hex().bytes().len(), 64)
+    ^hasher: Hasher.new()
+    hasher.update(plain)
+    assert_eq(hasher.digest().bytes().len(), 64)
+    password: Secret.from_bytes(ct_bytes(^r, 16))
+    assert(!core.crypto.constant_time_equal(password, Secret.from_bytes(ct_bytes(^r, 16))))
+    assert_eq(expert.secret_bytes(unwrapped).len(), 32)
+    assert_eq(expert.shared_secret_bytes(shared).len(), 32)
+    assert_eq(expert.secret_bytes(hkdf_secret).len(), 42)
+    argon_dk: expert.argon2id(password, ct_bytes(^r, 16), 65536, 3, 1, 32) !! panic("argon2id")
+    assert_eq(expert.secret_bytes(argon_dk).len(), 32)
+    // Extended curves, block ciphers, CCM AEAD and CTR_DRBG: X448 and P-521
+    // ECDH, P-521 ECDSA signing, AES-128-CCM, ARIA-256, Camellia-256 and
+    // CTR_DRBG AES-256.
+    ^base448: [U8]{5}
+    loop _ in 1..<56 { base448.push(U8{0}) }
+    assert_eq(ct_opened(vec_ecdh(.Curve448, ct_bytes(^r, 56), base448)), 56)
+    assert_eq(ct_opened(vec_ecdh(.Secp521r1, ct_scalar_p521(ct_bytes(^r, 66)), ct_generator(.Secp521r1, 66))), 66)
+    assert(ct_ecdsa_sign_p521(ct_bytes(^r, 66), ct_bytes(^r, 64)) > 0)
+    loop len in ([Int]{16, 32}) {
+        ccm_key: ct_bytes(^r, len)
+        ccm_sealed: vec_ccm_seal(ccm_key, iv, aad, plain) ?? panic("CCM seal failed")
+        assert_eq(ct_opened(vec_ccm_open(ccm_key, iv, aad, ccm_sealed)), 64)
+        assert(vec_ccm_open(ccm_key, iv, aad, ct_last_flipped(ccm_sealed)) == None)
+        aes: cipher.aes_key(ccm_key, false) ?? panic("AES key")
+        assert_eq(cipher.cmac(aes, plain).len(), 16)
+    }
+    assert(ct_aria(ct_bytes(^r, 32), block) >= 0)
+    assert(ct_camellia(ct_bytes(^r, 32), block) >= 0)
+    assert_eq(ct_ctr_drbg(ct_bytes(^r, 48)).len(), 32)
+}
+
+// ---------------------------------------------------------------------------
+// Constant time: dudect timing of the paths the emission check does not enter
+// ---------------------------------------------------------------------------
+//
+// The tests below time the secret inputs the tests above hold fixed (the
+// ECDSA nonce, the ECDH peer point, the RSA key), the bitsliced AES and the
+// portable GHASH that a host with AES-NI and PCLMULQDQ never runs, and what
+// TLS builds on the primitives: AEAD key set-up and sealing, HKDF and the
+// TLS 1.3 key schedule, the TLS 1.2 PRF and Finished, HMAC_DRBG, the record
+// layer's record opening, and Bignum's exp_mod and gcd_modinv_odd. ct_entry
+// above also enters every one of these.
+
+/// ECDSA signing with a fixed key whose nonce generator is seeded from
+/// `seed`, so the nonce k is the secret that varies.
+ct_ecdsa_nonce: fn(id: ecp.GroupID, key: [U8], hash: [U8], seed: [U8]) -> Int {
+    grp: ecp.group_load(id) !! return 0
+    d: bn.read_binary(ct_scalar(key)) !! return 0
+    ^nonces: drbg.hmac_drbg_new(.SHA256)
+    drbg.hmac_drbg_seed_buf(^nonces, seed)
+    ^blind: vec_rng()
+    sig: ecdsa.ecdsa_sign_blinded(grp, d, hash, ^nonces, ^blind) !! return 0
+    ct_opened(Val(bn.write_binary(sig.s, key.len()) !! return 0))
+}
+
+#Test("dudect: ECDSA signing on P-256 and P-384 takes as long on fixed and random nonces") {
+    ^r: CtRand{s: U64{43}}
+    key256: ct_bytes(^r, 32)
+    h256: ct_bytes(^r, 32)
+    assert_eq(ct_ecdsa_nonce(.Secp256r1, key256, h256, ct_bytes(^r, 32)), 32)
+    ct_dudect("P-256 ECDSA sign, nonce", 400, 1, ct_bytes(^r, 32), fn(x) { ct_ecdsa_nonce(.Secp256r1, key256, h256, x) })!
+    key384: ct_bytes(^r, 48)
+    h384: ct_bytes(^r, 48)
+    assert_eq(ct_ecdsa_nonce(.Secp384r1, key384, h384, ct_bytes(^r, 32)), 48)
+    ct_dudect("P-384 ECDSA sign, nonce", 200, 1, ct_bytes(^r, 32), fn(x) { ct_ecdsa_nonce(.Secp384r1, key384, h384, x) })!
+}
+
+/// `count` uncompressed points of curve `id`, each the public key of a fresh
+/// private key: the peer points of the variable-base ECDH runs.
+ct_points: fn(id: ecp.GroupID, size: Int, count: Int) -> [[U8]] {
+    ^rng: vec_rng()
+    ^out: [[U8]]{}
+    loop _ in 0..<count {
+        pair: ecp.gen_key(id, ^rng) !! panic("gen_key {id}: {err:Debug}")
+        out.push(ecp.point_write_binary(pair.grp, pair.q, .Uncompressed, 1 + 2 * size) !! panic("point {id}: {err:Debug}"))
+    }
+    out
+}
+
+#Test("dudect: X25519, P-256 and P-384 ECDH take as long on fixed and random peer points") {
+    ^r: CtRand{s: U64{47}}
+    x25519_key: ct_bytes(^r, 32)
+    assert_eq(ct_opened(vec_ecdh(.Curve25519, x25519_key, ct_bytes(^r, 32))), 32)
+    ct_dudect("X25519 ECDH, peer point", 600, 1, ct_bytes(^r, 32), fn(x) { ct_opened(vec_ecdh(.Curve25519, x25519_key, x)) })!
+    // A one-byte input picks the peer point: the fixed class always gets
+    // the same one, the random class any of 32.
+    p256: ct_points(.Secp256r1, 32, 32)
+    p256_key: ct_scalar(ct_bytes(^r, 32))
+    loop p in p256 { assert_eq(ct_opened(vec_ecdh(.Secp256r1, p256_key, p)), 32) }
+    ct_dudect("P-256 ECDH, peer point", 400, 1, ct_bytes(^r, 1), fn(x) { ct_opened(vec_ecdh(.Secp256r1, p256_key, p256[Int{x[0]} %% 32])) })!
+    p384: ct_points(.Secp384r1, 48, 32)
+    p384_key: ct_scalar(ct_bytes(^r, 48))
+    loop p in p384 { assert_eq(ct_opened(vec_ecdh(.Secp384r1, p384_key, p)), 48) }
+    ct_dudect("P-384 ECDH, peer point", 200, 1, ct_bytes(^r, 1), fn(x) { ct_opened(vec_ecdh(.Secp384r1, p384_key, p384[Int{x[0]} %% 32])) })!
+}
+
+ct_rsa_pss_sign: fn(der: [U8], hash: [U8]) -> Int {
+    ^rng: vec_rng()
+    ^ctx: pkparse.pk_parse_key(der, None, ^rng) !! return 0
+    sig: pk.pk_sign_ext(.RSASSAPSS, ^ctx, Val(hashes.Md.SHA256), hash, 1024, ^rng) !! return 0
+    sig.len()
+}
+
+/// The private keys of the Wycheproof RSA-2048 PKCS#1 signing groups that
+/// share one shape: two 1024-bit primes and e = 65537, five keys. The other
+/// three groups have e = 3 and primes of about 1365 and 683 bits. A key's
+/// shape sets its signing time (the CRT halves run at the primes' sizes, the
+/// fault check at e's), so the key tests vary the secret values at one shape.
+ct_rsa_keys: fn() -[FS, Env, Net, Time, Rand, State.Replace]> [[U8]] {
+    ^out: [[U8]]{}
+    loop g in vec_items(vec_wycheproof("rsa_pkcs1_2048_sig_gen"), "testGroups") {
+        der: vec_wy_hex(g, "privateKeyPkcs8")
+        ctx: pkparse.pk_parse_key(der, None, vec_rng()) !! panic("an RSA-2048 test key parses")
+        e: rsa.rsa_export(ctx.rsa, .E) !! panic("E")
+        p: rsa.rsa_export(ctx.rsa, .P) !! panic("P")
+        q: rsa.rsa_export(ctx.rsa, .Q) !! panic("Q")
+        if bn.bitlen(p) == 1024 && bn.bitlen(q) == 1024 && bn.cmp_int(e, 65537) == 0 {
+            out.push(der)
+        }
+    }
+    out
+}
+
+#Test("dudect: RSA-2048 PKCS#1 v1.5 and PSS signing take as long on fixed and random keys, and PSS on fixed and random hashes") {
+    keys: ct_rsa_keys()
+    assert_eq(keys.len(), 5)
+    pss_keys: keys.copy()
+    pss_hash_keys: keys.copy()
+    ^r: CtRand{s: U64{53}}
+    // A one-byte input picks the key: the fixed class always gets the same
+    // one, the random class any of the five.
+    hash: ct_bytes(^r, 32)
+    pss_hash: hash.copy()
+    loop k in keys {
+        assert_eq(ct_rsa_sign(k, hash), 256)
+        assert_eq(ct_rsa_pss_sign(k, hash), 256)
+    }
+    ct_dudect("RSA-2048 sign, key", 200, 1, ct_bytes(^r, 1), fn(x) { ct_rsa_sign(keys[Int{x[0]} %% keys.len()], hash) })!
+    ct_dudect("RSA-2048 PSS sign, key", 200, 1, ct_bytes(^r, 1), fn(x) { ct_rsa_pss_sign(pss_keys[Int{x[0]} %% pss_keys.len()], pss_hash) })!
+    ct_dudect("RSA-2048 PSS sign, hash", 200, 1, ct_bytes(^r, 32), fn(x) { ct_rsa_pss_sign(pss_hash_keys[0], x) })!
+}
+
+/// Whole blocks of `blocks` through the bitsliced AES rounds alone, which
+/// run wherever the host leaf does not.
+ct_aes_portable: fn(key: [U8], blocks: [U8]) -> [U8] {
+    k: cipher.aes_key(key, false) ?? return [U8]{}
+    ^iv: cipher.zero_bytes(16)
+    ^out: [U8]{}
+    cipher.blocks_portable(k, cipher.ECB_ENC, ^iv, blocks, 0, blocks.len() /% 16, ^out)
+    out
+}
+
+/// GHASH of `data` on the Jet carry-less multiply alone, under the hash
+/// subkey of the AES key `key`.
+ct_ghash_portable: fn(key: [U8], data: [U8]) -> [U8] {
+    k: aead.gcm_key(cipher.aes_key(key, false) ?? return [U8]{})
+    ^y: cipher.zero_bytes(16)
+    aead.ghash_portable(k.g, ^y, data, 0, data.len() /% 16)
+    y
+}
+
+#Test("dudect: the bitsliced AES and the portable GHASH take as long on fixed and random keys and data") {
+    // FIPS-197 C.3's AES-256 block, and the GHASH of GCM test case 2 (the
+    // zero key's ciphertext block, then its length block).
+    assert_eq(ct_aes_portable(vec_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"), vec_hex("00112233445566778899aabbccddeeff")), vec_hex("8ea2b7ca516745bfeafc49904b496089"))
+    assert_eq(ct_ghash_portable(cipher.zero_bytes(16), vec_hex("0388dace60b6a392f328c2b971b2fe7800000000000000000000000000000080")), vec_hex("f38cbb1ad69223dcc3457ae5b6b0f885"))
+    ^r: CtRand{s: U64{67}}
+    blocks: ct_bytes(^r, 64)
+    aes_key: ct_bytes(^r, 32)
+    ghash_data: ct_bytes(^r, 64)
+    ghash_key: ct_bytes(^r, 16)
+    ct_dudect("bitsliced AES-256, key", 3000, 2, ct_bytes(^r, 32), fn(x) { Int{ct_aes_portable(x, blocks)[0]} })!
+    ct_dudect("bitsliced AES-256, data", 3000, 2, ct_bytes(^r, 64), fn(x) { Int{ct_aes_portable(aes_key, x)[0]} })!
+    ct_dudect("portable GHASH, key", 3000, 2, ct_bytes(^r, 16), fn(x) { Int{ct_ghash_portable(x, ghash_data)[0]} })!
+    ct_dudect("portable GHASH, data", 3000, 2, ct_bytes(^r, 64), fn(x) { Int{ct_ghash_portable(ghash_key, x)[0]} })!
+}
+
+#Test("dudect: AES-GCM and ChaCha20-Poly1305 key set-up and sealing take as long on fixed and random keys and plaintexts") {
+    ^r: CtRand{s: U64{71}}
+    iv: ct_bytes(^r, 12)
+    aad: ct_bytes(^r, 13)
+    plain: ct_bytes(^r, 64)
+    key: ct_bytes(^r, 32)
+    iv2: iv.copy()
+    aad2: aad.copy()
+    plain2: plain.copy()
+    iv3: iv.copy()
+    aad3: aad.copy()
+    iv4: iv.copy()
+    aad4: aad.copy()
+    key4: key.copy()
+    gcm: vec_gcm_seal(key, iv, aad, plain) ?? panic("GCM seal failed")
+    assert_eq(ct_opened(vec_gcm_open(key, iv, aad, gcm)), 64)
+    chacha: vec_chacha_seal(key, iv, aad, plain) ?? panic("ChaCha20-Poly1305 seal failed")
+    assert_eq(ct_opened(vec_chacha_open(key, iv, aad, chacha)), 64)
+    ct_dudect("AES-256-GCM key and seal", 3000, 2, ct_bytes(^r, 32), fn(x) { ct_opened(vec_gcm_seal(x, iv, aad, plain)) })!
+    ct_dudect("ChaCha20-Poly1305 key and seal", 3000, 2, ct_bytes(^r, 32), fn(x) { ct_opened(vec_chacha_seal(x, iv2, aad2, plain2)) })!
+    ct_dudect("AES-256-GCM seal, plaintext", 3000, 2, ct_bytes(^r, 64), fn(x) { ct_opened(vec_gcm_seal(key, iv3, aad3, x)) })!
+    ct_dudect("ChaCha20-Poly1305 seal, plaintext", 3000, 2, ct_bytes(^r, 64), fn(x) { ct_opened(vec_chacha_seal(key4, iv4, aad4, x)) })!
+}
+
+/// The TLS 1.3 key schedule from an early secret to a handshake traffic key:
+/// the handshake secret over a fixed (EC)DHE secret, the client handshake
+/// traffic secret and its AES-128 key (RFC 8446 7.1 and 7.3).
+ct_tls13_schedule: fn(early: [U8], shared: [U8], transcript: [U8]) -> [U8] {
+    handshake: sched.handshake_secret(.SHA256, early, shared)
+    traffic: sched.derive_secret(.SHA256, handshake, "c hs traffic", transcript)
+    sched.traffic_key(.SHA256, traffic, 16)
+}
+
+#Test("dudect: HKDF, the TLS 1.3 key schedule and the TLS 1.2 PRF and Finished take as long on fixed and random secrets") {
+    // RFC 8448 3's client handshake key: from the early secret, the ECDHE
+    // secret and the ClientHello..ServerHello transcript hash.
+    early: vec_hex("33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a")
+    ecdhe: vec_hex("8bd4054fb55b9d63fdfbacf9f04b9f0d35e6d63f537563efd46272900f89492d")
+    hello: vec_hex("860c06edc07858ee8e78f0e7428c58edd6b43f2ca3e6e95f02ed063cf0e1cad8")
+    assert_eq(ct_tls13_schedule(early, ecdhe, hello), vec_hex("dbfaa693d1762c5b666af5d950258d01"))
+    ^r: CtRand{s: U64{73}}
+    salt: ct_bytes(^r, 32)
+    info: ct_bytes(^r, 16)
+    salt2: salt.copy()
+    info2: info.copy()
+    shared: ct_bytes(^r, 32)
+    transcript: ct_bytes(^r, 32)
+    session_hash: ct_bytes(^r, 32)
+    finished_hash: ct_bytes(^r, 48)
+    assert_eq(ct_opened(hashes.hkdf(.SHA256, salt, shared, info, 32)), 32)
+    assert_eq(ct_opened(hashes.hkdf(.SHA384, salt, finished_hash, info, 48)), 48)
+    assert_eq(sched12.prf(.SHA256, shared, "extended master secret", session_hash, 48).len(), 48)
+    ct_dudect("HKDF-SHA-256", 3000, 2, ct_bytes(^r, 32), fn(x) { ct_opened(hashes.hkdf(.SHA256, salt, x, info, 32)) })!
+    ct_dudect("HKDF-SHA-384", 3000, 2, ct_bytes(^r, 48), fn(x) { ct_opened(hashes.hkdf(.SHA384, salt2, x, info2, 48)) })!
+    ct_dudect("TLS 1.3 key schedule", 2000, 1, ct_bytes(^r, 32), fn(x) { Int{ct_tls13_schedule(x, shared, transcript)[0]} })!
+    ct_dudect("TLS 1.2 PRF, extended master secret", 2000, 1, ct_bytes(^r, 32), fn(x) { Int{sched12.prf(.SHA256, x, "extended master secret", session_hash, 48)[0]} })!
+    ct_dudect("TLS 1.2 PRF, Finished", 2000, 1, ct_bytes(^r, 48), fn(x) { Int{sched12.prf(.SHA384, x, "client finished", finished_hash, 12)[0]} })!
+}
+
+/// HMAC_DRBG seeded with `seed`, and the 32 bytes it generates first.
+ct_drbg: fn(seed: [U8]) -> [U8] {
+    ^g: drbg.hmac_drbg_new(.SHA256)
+    drbg.hmac_drbg_seed_buf(^g, seed)
+    ^none: ecp.NoRNG{}
+    drbg.hmac_drbg_random(^g, ^none, 32) !! [U8]{}
+}
+
+#Test("dudect: HMAC_DRBG seeding and generation take as long on fixed and random seeds") {
+    ^r: CtRand{s: U64{79}}
+    assert_eq(ct_drbg(ct_bytes(^r, 48)).len(), 32)
+    ct_dudect("HMAC_DRBG-SHA-256", 3000, 2, ct_bytes(^r, 48), fn(x) { Int{ct_drbg(x)[0]} })!
+}
+
+/// A TLS 1.3 record layer that seals and opens under the AES-128-GCM
+/// traffic key `key` and IV `iv`, past the handshake.
+ct_record_layer: fn(key: [U8], iv: [U8]) -> record.RecordLayer {
+    ^rl: record.record_layer()
+    record.set_write_keys(^rl, wire.SUITE_AES_128_GCM_SHA256, key, iv) !! panic("write keys: {err.message}")
+    record.set_read_keys(^rl, wire.SUITE_AES_128_GCM_SHA256, key, iv) !! panic("read keys: {err.message}")
+    record.set_handshake_done(^rl)
+    rl
+}
+
+/// The first application-data record of `plain` sealed under `key` and
+/// `iv`: the 5-byte header, the ciphertext and its tag.
+ct_record_seal: fn(key: [U8], iv: [U8], plain: [U8]) -> [U8] {
+    ^rl: ct_record_layer(key, iv)
+    record.send_app(^rl, plain) !! panic("seal: {err.message}")
+    record.take_output(^rl)
+}
+
+/// The record layer's opening under `key` and `iv` of `sealed` with its tag
+/// replaced by `tag`: the plaintext length, or minus the alert it fails
+/// with.
+ct_record_open: fn(key: [U8], iv: [U8], sealed: [U8], tag: [U8]) -> Int {
+    ^rl: ct_record_layer(key, iv)
+    ^buf: sealed.copy()
+    loop i in 0..<tag.len() { buf[buf.len() - tag.len() + i] = tag[i] }
+    opened: record.open_record(^rl, buf.slice(0, wire.RECORD_HEADER_LEN), buf.slice(wire.RECORD_HEADER_LEN, buf.len())) !! return -err.alert
+    opened.content.len()
+}
+
+#Test("dudect: the TLS 1.3 record layer refuses a forged record tag in the same time wherever it differs") {
+    ^r: CtRand{s: U64{89}}
+    ^key_draw: CtRand{s: U64{83}}
+    key: ct_bytes(^key_draw, 16)
+    iv: ct_bytes(^key_draw, 12)
+    sealed: ct_record_seal(key, iv, ct_bytes(^r, 64))
+    mac: ct_take(sealed, sealed.len() - 16, 16)
+    assert_eq(ct_record_open(key, iv, sealed, mac), 64)
+    assert(ct_record_open(key, iv, sealed, ct_last_flipped(mac)) < 0)
+    ct_dudect("TLS 1.3 record open", 3000, 1, ct_last_flipped(mac), fn(x) { ct_record_open(key, iv, sealed, x) })!
+}
+
+/// exp_mod of the fixed `base` by the secret exponent `e` modulo the P-256
+/// prime.
+ct_exp_mod: fn(grp: ecp.EcpGroup, base: bn.Mpi, e: [U8]) -> Int {
+    x: bn.read_binary(e) !! return 0
+    ^rr: bn.mpi()
+    out: bn.exp_mod(base, x, grp.p, ^rr) !! return 0
+    ct_opened(Val(bn.write_binary(out, 32) !! return 0))
+}
+
+/// The inverse of the secret `a`, nonzero and below the P-256 order by
+/// ct_scalar, modulo that order.
+ct_modinv: fn(grp: ecp.EcpGroup, a: [U8]) -> Int {
+    x: bn.read_binary(ct_scalar(a)) !! return 0
+    got: bn.gcd_modinv_odd(x, grp.n, true) !! return 0
+    ct_opened(Val(bn.write_binary(got.i, 32) !! return 0))
+}
+
+#Test("dudect: Bignum exp_mod and gcd_modinv_odd take as long on fixed and random secrets") {
+    ^r: CtRand{s: U64{101}}
+    grp: ecp.group_load(.Secp256r1) !! panic("P-256: {err:Debug}")
+    order: ecp.group_load(.Secp256r1) !! panic("P-256: {err:Debug}")
+    base: bn.read_binary(ct_scalar(ct_bytes(^r, 32))) !! panic("base: {err:Debug}")
+    assert_eq(ct_exp_mod(grp, base, ct_bytes(^r, 32)), 32)
+    assert_eq(ct_modinv(order, ct_bytes(^r, 32)), 32)
+    ct_dudect("exp_mod, exponent", 1000, 1, ct_bytes(^r, 32), fn(x) { ct_exp_mod(grp, base, x) })!
+    ct_dudect("gcd_modinv_odd, value", 2000, 1, ct_bytes(^r, 32), fn(x) { ct_modinv(order, x) })!
+}
+
+// The soak tier: the elliptic-curve and RSA runs above, whose few hundred
+// samples find only a gross leak, over ten times the samples. It runs with
+// JET_DUDECT_SOAK=1 only, as it takes minutes.
+#Test("dudect soak tier (JET_DUDECT_SOAK=1): ECDH, ECDSA and RSA signing over ten times the samples") {
+    if (core.sys.get("JET_DUDECT_SOAK") ?? "") != "1" {
+        print("dudect soak tier: not run; set JET_DUDECT_SOAK=1 to run it")
+        return
+    }
+    ^r: CtRand{s: U64{97}}
+    ^base: [U8]{9}
+    loop _ in 1..<32 { base.push(U8{0}) }
+    ct_dudect("X25519 ECDH (soak)", 6000, 1, ct_bytes(^r, 32), fn(x) { ct_opened(vec_ecdh(.Curve25519, x, base)) })!
+    g256: ct_generator(.Secp256r1, 32)
+    ct_dudect("P-256 ECDH (soak)", 4000, 1, ct_scalar(ct_bytes(^r, 32)), fn(x) { ct_opened(vec_ecdh(.Secp256r1, ct_scalar(x), g256)) })!
+    g384: ct_generator(.Secp384r1, 48)
+    ct_dudect("P-384 ECDH (soak)", 2000, 1, ct_scalar(ct_bytes(^r, 48)), fn(x) { ct_opened(vec_ecdh(.Secp384r1, ct_scalar(x), g384)) })!
+    p256: ct_points(.Secp256r1, 32, 32)
+    p256_key: ct_scalar(ct_bytes(^r, 32))
+    ct_dudect("P-256 ECDH, peer point (soak)", 4000, 1, ct_bytes(^r, 1), fn(x) { ct_opened(vec_ecdh(.Secp256r1, p256_key, p256[Int{x[0]} %% 32])) })!
+    h256: ct_bytes(^r, 32)
+    ct_dudect("P-256 ECDSA sign (soak)", 4000, 1, ct_bytes(^r, 32), fn(x) { ct_ecdsa_sign(.Secp256r1, x, h256) })!
+    h384: ct_bytes(^r, 48)
+    ct_dudect("P-384 ECDSA sign (soak)", 2000, 1, ct_bytes(^r, 48), fn(x) { ct_ecdsa_sign(.Secp384r1, x, h384) })!
+    nonce_key: ct_bytes(^r, 32)
+    nonce_hash: ct_bytes(^r, 32)
+    ct_dudect("P-256 ECDSA sign, nonce (soak)", 4000, 1, ct_bytes(^r, 32), fn(x) { ct_ecdsa_nonce(.Secp256r1, nonce_key, nonce_hash, x) })!
+    keys: ct_rsa_keys()
+    first: keys[0].copy()
+    rsa_hash: ct_bytes(^r, 32)
+    ct_dudect("RSA-2048 sign (soak)", 2000, 1, ct_bytes(^r, 32), fn(x) { ct_rsa_sign(first, x) })!
+    ct_dudect("RSA-2048 sign, key (soak)", 2000, 1, ct_bytes(^r, 1), fn(x) { ct_rsa_sign(keys[Int{x[0]} %% keys.len()], rsa_hash) })!
+}
+
+/// A private key below the P-521 group order (521 bits, 66 bytes): the top
+/// byte cleared so d < N, and the low bit set so d > 0.
+ct_scalar_p521: fn(bytes: [U8]) -> [U8] {
+    ^out: bytes.copy()
+    out[0] = U8{0}
+    out[out.len() - 1] = out[out.len() - 1] | U8{1}
+    out
+}
+
+ct_ecdsa_sign_p521: fn(key: [U8], hash: [U8]) -> Int {
+    grp: ecp.group_load(.Secp521r1) !! return 0
+    d: bn.read_binary(ct_scalar_p521(key)) !! return 0
+    ^rng: vec_rng()
+    sig: ecdsa.ecdsa_sign(grp, d, hash, ^rng) !! return 0
+    ct_opened(Val(bn.write_binary(sig.s, 66) !! return 0))
+}
+
+vec_ccm_seal: fn(key: [U8], iv: [U8], aad: [U8], plain: [U8]) -> [U8]? {
+    k: cipher.aes_key(key, false) ?? return None
+    aead.ccm_encrypt(k, false, iv, aad, plain, 16) !! return None
+}
+
+vec_ccm_open: fn(key: [U8], iv: [U8], aad: [U8], sealed: [U8]) -> [U8]? {
+    k: cipher.aes_key(key, false) ?? return None
+    aead.ccm_decrypt(k, false, iv, aad, sealed, 16) !! return None
+}
+
+ct_aria: fn(key: [U8], input: [U8]) -> Int {
+    k: block_cipher.aria_setkey_enc(key) !! return 0
+    ^out: ct_take(input, 0, 16)
+    block_cipher.aria_block(k, ^out)
+    Int{out[0]}
+}
+
+ct_camellia: fn(key: [U8], input: [U8]) -> Int {
+    k: block_cipher.camellia_setkey_enc(key) !! return 0
+    ^out: ct_take(input, 0, 16)
+    block_cipher.camellia_block(k, ^out)
+    Int{out[0]}
+}
+
+ct_ctr_drbg: fn(seed: [U8]) -> [U8] {
+    ^g: drbg.ctr_drbg_new()
+    g.entropy_len = 48
+    ^src: drbg.DrbgTestSource{draws: [[U8]]{seed.copy()}, next: 0}
+    drbg.ctr_drbg_seed(^g, ^src, [U8]{}) !! return [U8]{}
+    drbg.ctr_drbg_random(^g, ^src, 32) !! [U8]{}
+}
+
+#Test("Extended curves: X448 RFC 7748, P-521, Brainpool P-256/384/512 and secp256k1 ECDH and ECDSA agree") {
+    x448_got: vec_ecdh(
+        .Curve448,
+        vec_hex("3d262fddf9ec8e88495266fea19a34d28882acef045104d0d1aae121700a779c984c24f8cdd78fbff44943eba368f54b29259a4f1c600ad3"),
+        vec_hex("06fce640fa3487bfda5f6cf2d5263f8aad88334cbd07437f020f08f9814dc031ddbdc38c19c6da2583fa5429db94ada18aa7a7fb4ef8a086"),
+    )
+    assert(vec_is(x448_got, vec_hex("ce3e4ff95a60dc6697da1db1d85e6afbdf79b50a2412d7546d5f239fe14fbaadeb445fc66a01b0779d98223961111e21766282f73dd96b6f")))
+    ^rng: bn.StepRNG{state: U64{103}}
+    curves: [ecp.GroupID]{.Secp521r1, .Bp256r1, .Bp384r1, .Bp512r1, .Secp256k1}
+    loop id in curves {
+        grp: ecp.group_load(id) !! panic("load curve: {err:Debug}")
+        coord: (grp.pbits + 7) >> 3
+        a: ecp.gen_keypair(grp, ^rng) !! panic("first keypair: {err:Debug}")
+        b: ecp.gen_keypair(grp, ^rng) !! panic("second keypair: {err:Debug}")
+        za: ecdh.ecdh_compute_shared(grp, b.q, a.d, ^rng) !! panic("first ECDH: {err:Debug}")
+        zb: ecdh.ecdh_compute_shared(grp, a.q, b.d, ^rng) !! panic("second ECDH: {err:Debug}")
+        left: bn.write_binary(za, coord) !! panic("first coordinate: {err:Debug}")
+        right: bn.write_binary(zb, coord) !! panic("second coordinate: {err:Debug}")
+        assert_eq(left, right)
+        digest: hashes.hash(.SHA512, "extended-curve-ecdsa".bytes())
+        sig: ecdsa.ecdsa_sign(grp, a.d, digest, ^rng) !! panic("sign: {err:Debug}")
+        ecdsa.ecdsa_verify(grp, digest, a.q, sig.r, sig.s) !! panic("verify: {err:Debug}")
+    }
+}
+
+#Test("dudect: X448, P-521, AES-CCM, ARIA, Camellia and CTR_DRBG take as long on fixed and random secrets") {
+    ^r: CtRand{s: U64{109}}
+    ^base448: [U8]{5}
+    loop _ in 1..<56 { base448.push(U8{0}) }
+    ct_dudect("X448 ECDH", 300, 1, ct_bytes(^r, 56), fn(x) { ct_opened(vec_ecdh(.Curve448, x, base448)) })!
+    g521: ct_generator(.Secp521r1, 66)
+    ct_dudect("P-521 ECDH", 160, 1, ct_scalar_p521(ct_bytes(^r, 66)), fn(x) { ct_opened(vec_ecdh(.Secp521r1, ct_scalar_p521(x), g521)) })!
+    h512: ct_bytes(^r, 64)
+    ct_dudect("P-521 ECDSA sign", 160, 1, ct_bytes(^r, 66), fn(x) { ct_ecdsa_sign_p521(x, h512) })!
+    blk: ct_bytes(^r, 16)
+    blk2: blk.copy()
+    ct_dudect("ARIA-256 key and block", 2000, 2, ct_bytes(^r, 32), fn(x) { ct_aria(x, blk) })!
+    ct_dudect("Camellia-256 key and block", 2000, 2, ct_bytes(^r, 32), fn(x) { ct_camellia(x, blk2) })!
+    ccm_iv: ct_bytes(^r, 12)
+    ccm_aad: ct_bytes(^r, 13)
+    ccm_plain: ct_bytes(^r, 64)
+    ct_dudect("AES-128-CCM seal", 2000, 2, ct_bytes(^r, 16), fn(x) { ct_opened(vec_ccm_seal(x, ccm_iv, ccm_aad, ccm_plain)) })!
+    ct_dudect("CTR_DRBG-AES-256", 2000, 2, ct_bytes(^r, 48), fn(x) { Int{ct_ctr_drbg(x)[0]} })!
+}
+
+#Test("dudect: AES-CCM rejects forged tags and PBKDF2 processes fixed and random passwords") {
+    ^r: CtRand{s: U64{127}}
+    key: ct_bytes(^r, 32)
+    iv: ct_bytes(^r, 12)
+    aad: ct_bytes(^r, 13)
+    sealed: vec_ccm_seal(key, iv, aad, ct_bytes(^r, 64)) ?? panic("CCM seal")
+    body: ct_take(sealed, 0, 64)
+    bad: ct_last_flipped(ct_take(sealed, 64, 16))
+    assert(vec_ccm_open(key, iv, aad, vec_concat(body, bad)) == None)
+    ct_dudect("AES-256-CCM open", 4000, 2, bad, fn(x) { ct_opened(vec_ccm_open(key, iv, aad, vec_concat(body, x))) })!
+    salt: ct_bytes(^r, 16)
+    ct_dudect("PBKDF2-HMAC-SHA256", 2000, 1, ct_bytes(^r, 24), fn(x) { Int{hashes.pbkdf2(.SHA256, x, salt, 8, 32)[0]} })!
+}

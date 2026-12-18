@@ -1,0 +1,106 @@
+use {
+    files: core.files
+    process: core.process
+    os: core.sys
+}
+
+// The directory of this process's cgroup v2 scope: the parent of the `0::`
+// row's cgroup (the child runs in the scope's `main` leaf).
+scope_dir: fn() -> String {
+    loop line in (files.read("/proc/self/cgroup") !! "").lines() {
+        if line.starts_with("0::") {
+            return "/sys/fs/cgroup{line.partition("::").tail.trim()}/.."
+        }
+    }
+    ""
+}
+
+// A cgroup interface file's value, or "" when the kernel has no such file.
+setting: fn(dir: String, name: String) -> String {
+    (files.read("{dir}/{name}") !! "").trim()
+}
+
+// The value of `key` in the scope report.
+field: fn(text: String, key: String) -> String {
+    loop line in text.lines() {
+        part: line.partition("=")
+        if part.head == key { return part.tail }
+    }
+    "missing"
+}
+
+why: fn(error: IOError) -> String {
+    if error == {
+        .InvalidInput(context) -> "InvalidInput: {context.cause ?? ""}"
+        .Unsupported(context) -> "Unsupported: {(context.cause ?? "").partition(" (").head}"
+        .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) -> "another error"
+    }
+}
+
+refuse: fn(label: String, spec: process.ProcessSpec) {
+    if process.run_spec(spec) == {
+        .Ok(_) -> print("{label}: refused: no")
+        .Err(error) -> print("{label}: refused: {why(error)}")
+    }
+}
+
+MIB: 1048576
+
+GIB: 1073741824
+
+run: fn() IOError! {
+    exe: os.executable()
+    mode: process.args().get(0) ?? ""
+    if mode == "scope" {
+        dir: scope_dir()
+        print("dir={dir.contains("/jet-scope-")}")
+        print("max={setting(dir, "memory.max")}")
+        print("high={setting(dir, "memory.high")}")
+        print("swap={setting(dir, "memory.swap.max")}")
+        print("oom={setting(dir, "memory.oom.group")}")
+        process.exit(0)
+    }
+    if mode == "no-cgroups" {
+        // /sys/fs/cgroup is an empty directory here: no cgroup to make a
+        // scope under, as on a host without cgroup v2.
+        refuse("no cgroups", process.cmd(["true"]).memory_scope(GIB))
+        process.exit(0)
+    }
+
+    // `.io_idle()` and `.io_priority(level)` set the child's I/O class before
+    // it execs, as the child's own ionice reports it.
+    idle: process.run_spec(process.cmd(["ionice"]).io_idle().stdout(.Capture))!
+    print("io_idle: the child's class: {idle.output.trim()}")
+    print("io_idle: the receipt names it: {idle.limits.contains("io-priority=idle")}")
+    level: process.run_spec(process.cmd(["ionice"]).io_priority(4).stdout(.Capture))!
+    print("io_priority: the child's class: {level.output.trim()}")
+
+    // `.memory_scope(bytes, high:, swap:)` sets the scope's cap, throttle
+    // point and swap before the child starts, with memory.oom.group so an
+    // overrun kills the scope together. A kernel without swap accounting has
+    // no memory.swap.max and no swap to allow. The caps leave room for `jet
+    // run`, which compiles this file again in the child.
+    scoped: process.run_spec(process.cmd([exe.copy(), "scope"]).memory_scope(GIB, high: GIB /% 2).stdout(.Capture))!
+    print("scope: the child runs in its own scope: {field(scoped.output, "dir") == "true"}")
+    cap_text: "{GIB}"
+    high_text: "{GIB /% 2}"
+    print("scope: memory.max is the cap: {cap_text == field(scoped.output, "max")}")
+    print("scope: memory.high is the throttle point: {high_text == field(scoped.output, "high")}")
+    print("scope: no swap by default: {field(scoped.output, "swap") == "0" || field(scoped.output, "swap") == ""}")
+    print("scope: an overrun kills the scope together: {field(scoped.output, "oom") == "1"}")
+    print("scope: the receipt names it: {scoped.limits.contains("memory-scope=1073741824,high=536870912")}")
+    plain: process.run_spec(process.cmd([exe.copy(), "scope"]).memory_scope(GIB).stdout(.Capture))!
+    print("default: no throttle point: {field(plain.output, "high") == "max"}")
+    print("default: the receipt keeps its plain form: {plain.limits.contains("memory-scope=1073741824")}")
+    swapping: process.run_spec(process.cmd([exe.copy(), "scope"]).memory_scope(GIB, swap: 16 * MIB).stdout(.Capture))!
+    print("swap: allowed as asked: {field(swapping.output, "swap") == "16777216" || field(swapping.output, "swap") == ""}")
+    print("swap: the receipt names it: {swapping.limits.contains("memory-scope=1073741824,swap=16777216")}")
+
+    refuse("high above the cap", process.cmd(["true"]).memory_scope(GIB, high: 2 * GIB))
+    refuse("negative swap", process.cmd(["true"]).memory_scope(GIB, swap: -1))
+
+    // Where there is no cgroup v2 to make a scope in, memory_scope refuses.
+    files.create_dir_all("empty")!
+    hidden: process.run_spec(process.cmd([exe, "no-cgroups"]).isolate().bind("empty", "/sys/fs/cgroup").stdout(.Capture))!
+    print(hidden.output.trim())
+}

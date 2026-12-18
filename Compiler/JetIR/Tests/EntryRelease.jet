@@ -1,0 +1,131 @@
+use {
+    foundation: jet_foundation.common
+    shared3: jet_ir.shared3
+}
+use {
+    body: jet_foundation.body
+    build_mod: jet_ir.build_mod
+    declarations_mod: jet_foundation.declarations_mod
+    threads: jet_foundation.threads
+    types: jet_foundation.types
+}
+
+priv entry_route: fn(m: shared3.Module, f: shared3.Function, symbol: String, start: Int{0}) -> Int {
+    loop at in start..<f.op.len() {
+        if f.op[at] == .CallRuntime && shared3.name_at(m, f.a[at]) == symbol { return at }
+    }
+    panic("missing {symbol}")
+}
+
+priv entry_stop_drops: fn(f: shared3.Function, call: Int) -> [Int] {
+    assert(f.op[call + 1] == .Call && f.op[call + 2] == .If)
+    ^drops: [Int]{}
+    loop at in (call + 3)..<f.c[call + 2] {
+        if f.op[at] == .Drop { drops.push(f.a[at]) }
+    }
+    drops
+}
+
+#Test("entry failure releases exactly the current owner before returning from a stop") {
+    loop mode in 0..<3 {
+        ^m: shared3.module_new()
+        ^table: foundation.interner()
+        ^definition: shared3.rows_test_struct(^table, "Err", [String]{}, [foundation.TypeTupleField]{})
+        definition.compiler_builtin = Val(declarations_mod.TCompilerBuiltin.DefaultErr)
+        p: shared3.program_declared([foundation.TTypeDef]{definition}, [foundation.TImplDef]{}, [foundation.TConstantDef]{}, [foundation.FnBody]{}, types.symbol_table(), table)
+        error: if mode == 0 { shared3.type_make2(^m, p, foundation.TypeView.Named{name: "Err"}) } else { foundation.TYPE_ID_STRING }
+        ty: if mode == 2 {
+            shared3.type_make2(^m, p, foundation.TypeView.Option{inner: foundation.TYPE_ID_STRING})
+        } else {
+            shared3.type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_UNIT, err: error})
+        }
+        row: shared3.value_type2(^m, p, ty) ?? panic("missing entry carrier")
+        ^callee: shared3.builder_new(shared3.function_new(^m, "run", "test:entry.run", "", "entry.jet", 1))
+        callee.f.result = row
+        returned: if mode == 2 { shared3.option_none_temp(m, ^callee, row) } else { shared3.result_box2(^m, p, ^callee, ty, true, -1) }
+        _: shared3.emit2(^callee.f, shared3.Op2.Return, -1, returned, -1, -1, 1)
+        id: m.functions.len()
+        m.functions.push(callee.f.move())
+        m.stop_points = true
+        ^b: shared3.builder_new(shared3.function_new(^m, "entry", "test:entry.run#entry", "", "entry.jet", 1))
+        build_mod.entry_call(^m, p, ^b, id, row, ty, foundation.Span{start: 0, end: 0})
+        assert_eq(b.error, "")
+        carrier: b.f.dst[0]
+        if mode == 0 {
+            report: entry_route(m, b.f, "jet_rt_entry_error_exit_err")
+            payload: b.f.args[b.f.b[report]]
+            assert_eq(entry_stop_drops(b.f, entry_route(m, b.f, "jet_rt_block_unique")), [Int]{carrier})
+            assert_eq(entry_stop_drops(b.f, entry_route(m, b.f, "jet_rt_free")), [Int]{payload})
+            assert_eq(entry_stop_drops(b.f, report), [Int]{})
+        } else {
+            if mode == 1 {
+                render: entry_route(m, b.f, "jet_rt_require_debug_string_into")
+                assert_eq(entry_stop_drops(b.f, render), [Int]{carrier})
+            }
+            report: entry_route(m, b.f, "jet_rt_entry_error_exit")
+            text: b.f.args[b.f.b[report]]
+            assert_eq(entry_stop_drops(b.f, report), [Int]{text})
+        }
+        last: b.f.op.len() - 1
+        assert(b.f.op[last] == .Drop && b.f.a[last] == carrier)
+        _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+        m.functions.push(b.f.move())
+        findings: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+        assert_eq(findings.len(), 0)
+    }
+}
+
+#Test("context installation stops release borrowed inputs and undo completed pushes") {
+    loop field in ([String]{"frame", "deadline_after_ns", "deadline_at_ns"}) {
+        p: shared3.program_standalone()
+        ^m: shared3.module_new()
+        m.stop_points = true
+        ^b: shared3.builder_new(shared3.function_new(^m, "install", "test:install", "", "entry.jet", 1))
+        span: foundation.Span{start: 0, end: 0}
+        big: shared3.node2(^m, p, ^b, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 9223372036854775807, width: None}, span)
+        value: if field == "frame" {
+            shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body.StrPart2]{body.StrPart2.Interpolation{value: big, debug: false}}}, span)
+        } else { big }
+        shared3.context_block(^m, p, ^b, [foundation.ContextGuard]{foundation.ContextGuard{field: field.copy(), value: value}}, [Int]{})
+        assert_eq(b.error, "")
+        push: entry_route(m, b.f, "jet_ctx_push_{field}")
+        borrow: if field == "frame" { push } else { entry_route(m, b.f, "jet_int_owned_to_i64") }
+        input: b.f.args[b.f.b[borrow]]
+        assert_eq(entry_stop_drops(b.f, borrow), [Int]{input})
+        pop: entry_route(m, b.f, if field == "frame" { "jet_ctx_pop_frame" } else { "jet_ctx_pop_deadline" })
+        assert(pop > push + 2 && pop < b.f.c[push + 2])
+        token: if field == "frame" { b.f.dst[push] } else { b.f.args[b.f.b[push] + 1] }
+        assert_eq(b.f.args[b.f.b[pop]], token)
+        _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+        m.functions.push(b.f.move())
+        findings: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+        assert_eq(findings.len(), 0)
+    }
+}
+
+#Test("a stop while installing effects pops linked handlers and drops only pending boxes") {
+    p: shared3.program_standalone()
+    ^m: shared3.module_new()
+    m.stop_points = true
+    ^b: shared3.builder_new(shared3.function_new(^m, "install", "test:install", "", "entry.jet", 1))
+    span: foundation.Span{start: 0, end: 0}
+    ^guards: [foundation.ContextGuard]{}
+    loop name in ([String]{"Clock", "Other"}) {
+        target: shared3.type_make2(^m, p, foundation.TypeView.TraitObject{bounds: [String]{name.copy()}})
+        value: shared3.node2(^m, p, ^b, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 9223372036854775807, width: None}, span)
+        boxed: shared3.node2(^m, p, ^b, target, foundation.NodeKind.TraitBox{value: value, target: target}, span)
+        guards.push(foundation.ContextGuard{field: "", key: "effect:{name}", effect_trait: name, value: boxed})
+    }
+    shared3.context_block(^m, p, ^b, guards, [Int]{})
+    assert_eq(b.error, "")
+    ^start: 0
+    loop linked in 1..<3 {
+        push: entry_route(m, b.f, "jet_ctx_value_push", start)
+        assert_eq(entry_stop_drops(b.f, push).len(), 2 - linked)
+        pop: entry_route(m, b.f, "jet_ctx_value_pop", push + 3)
+        assert(pop < b.f.c[push + 2])
+        count: b.f.args[b.f.b[pop]]
+        assert(b.f.op[pop - 1] == .Const && b.f.dst[pop - 1] == count && b.f.a[pop - 1] == linked)
+        start = pop + 1
+    }
+}

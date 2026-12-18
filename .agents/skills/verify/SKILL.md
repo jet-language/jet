@@ -27,7 +27,7 @@ contract. Do not run a suite merely because this skill was loaded.
   diagnostic, snapshot, golden, or generated-artifact proof.
 - Runtime claims require a fresh current-source binary before the actual CLI or
   UI path is exercised. Check every applicable I9 tier named by the criterion:
-  AOT, Cranelift JIT (`jet run`/`jet dev`), interpreter/deopt, and web when
+  O0 (`jet run`, `jet dev`, comptime), O1, O2, and web when
   applicable. Do not infer parity from another tier.
 - The card and linked-card cadence, including the focused proof, `done` query,
   commit-bound token, one composed targeted sweep, and one fresh-context review,

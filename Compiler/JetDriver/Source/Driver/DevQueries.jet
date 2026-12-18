@@ -2,12 +2,18 @@
 // evaluated like fn build; its `d.watch`, `d.serve` and `d.reload` calls
 // reach this adapter, which records them for `jet dev`.
 use {
-    jet_foundation.[ast_name_text, Diagnostic, Span, TComptimeValue, Type]
-    jet_eval.[JetEvalBuildHostAdapter, JetEvalBuildReply, jet_eval_runtime_config]
+    names: jet_foundation.names
+    eval_values: jet_eval.eval_values
+}
+use {
+    build_services
+    eval: jet_eval.shared
+    foundation: jet_foundation.common
+    source_queries
 }
 
 // The stock dev loop: watch the package and hot reload, no dev server.
-JetDriverDevConfig: struct {
+DevConfig: struct {
     // Extra watched paths, relative to the dev file's directory.
     watch: [String],
     // The dev server port `d.serve` chose.
@@ -18,13 +24,13 @@ JetDriverDevConfig: struct {
     configured: Bool,
 }
 
-jet_driver_dev_config_stock: fn() -> JetDriverDevConfig {
+dev_config_stock: fn() -> DevConfig {
     {watch: [String]{}, port: None, reload: "Hot", configured: false}
 }
 
 // What `d.watch`, `d.serve` or `d.reload` sets: a watched path, the dev
 // server port, or the reload mode.
-JetDriverDevSetting: enum {
+DevSetting: enum {
     Watch,
     Serve,
     Reload,
@@ -32,101 +38,101 @@ JetDriverDevSetting: enum {
 
 // One `Dev` call the dev adapter recorded: its setting, and the path or
 // mode (`text`) or port it names.
-JetDriverDevCall: struct {
-    setting: JetDriverDevSetting,
+DevCall: struct {
+    setting: DevSetting,
     text: String,
     port: Int,
 }
 
 // Sends each `Dev` call of the run to the dev query, which folds them into
 // the configuration once the run ends (jet_driver_query_dev_config).
-JetDriverDevAdapter: struct {
-    calls: Sender<JetDriverDevCall>,
+DevAdapter: struct {
+    calls: Sender<DevCall>,
 
-    impl JetEvalBuildHostAdapter {
-        build_call: fn(^self, member: String, args: [TComptimeValue], fallible: Bool, impure: Bool, span: Span, file: String) -[FS.Read, Net, Time.Wait]> JetEvalBuildReply? {
+    impl eval_values.BuildHostAdapter {
+        build_call: fn(^self, member: String, args: [foundation.TComptimeValue], fallible: Bool, impure: Bool, span: foundation.Span, file: String) -[FS.Read, Net, Time.Wait]> eval.BuildReply? {
             // The dev adapter records configuration only.
-            jet_driver_dev_host_call(self.calls, member, args)
+            dev_host_call(self.calls, member, args)
         }
 
         finish_adapter: fn(^self) -[]> {}
     }
 }
 
-jet_driver_dev_host_call: fn(calls: Sender<JetDriverDevCall>, member: String, args: [TComptimeValue]) -[Time.Wait]> JetEvalBuildReply? {
+dev_host_call: fn(calls: Sender<DevCall>, member: String, args: [foundation.TComptimeValue]) -[Time.Wait]> eval.BuildReply? {
     if !member.starts_with("Dev.") || args.len() != 2 { return None }
     method: member.slice("Dev.".len(), member.len())
-    value: jet_driver_build_session_input(args[1]) ?? return None
-    call: if {
-        method == "watch" -> {
-            if value.kind == .Text { JetDriverDevCall{setting: .Watch, text: value.text.move(), port: 0} } else { return None }
+    value: build_services.build_session_input(args[1]) ?? return None
+    call: if method == {
+        "watch" -> {
+            if value.kind == .Text { DevCall{setting: .Watch, text: value.text.move(), port: 0} } else { return None }
         }
-        method == "serve" -> {
-            if value.kind == .Int { JetDriverDevCall{setting: .Serve, text: "", port: value.number} } else { return None }
+        "serve" -> {
+            if value.kind == .Int { DevCall{setting: .Serve, text: "", port: value.number} } else { return None }
         }
-        method == "reload" -> {
-            if value.kind == .Text { JetDriverDevCall{setting: .Reload, text: value.text.move(), port: 0} } else { return None }
+        "reload" -> {
+            if value.kind == .Text { DevCall{setting: .Reload, text: value.text.move(), port: 0} } else { return None }
         }
         else -> return None
     }
     // The query holds the receiver until the run ends, so the send lands.
     calls.send(call) !! return None
-    Val(JetEvalBuildReply.Value{value: TComptimeValue.Unit})
+    Val(eval.BuildReply.Value{value: foundation.TComptimeValue.Unit})
 }
 
-JetDriverDevQueryResult: struct {
-    config: JetDriverDevConfig,
-    diagnostics: [Diagnostic],
+DevQueryResult: struct {
+    config: DevConfig,
+    diagnostics: [foundation.Diagnostic],
     complete: Bool,
     internal_problem: String?,
 }
 
-jet_driver_dev_query_failed: fn(diagnostics: ^^[Diagnostic], problem: ^^String?) -> JetDriverDevQueryResult {
-    {config: jet_driver_dev_config_stock(), diagnostics: diagnostics.move(), complete: false, internal_problem: problem.move()}
+dev_query_failed: fn(diagnostics: ^^[foundation.Diagnostic], problem: ^^String?) -> DevQueryResult {
+    {config: dev_config_stock(), diagnostics: diagnostics.move(), complete: false, internal_problem: problem.move()}
 }
 
 // The dev configuration of the request's entry package: the stock loop when the
 // package has no `dev: fn(d: Dev)`, otherwise what that function configures.
-jet_driver_query_dev_config: fn(owned_request: ^^JetDriverCompileRequest) -> JetDriverDevQueryResult Err! {
+query_dev_config: fn(owned_request: ^^shared4.CompileRequest) -> DevQueryResult Err! {
     ^request: owned_request.move()
-    sources: jet_driver_source_query(request)!
-    if !sources.complete { return jet_driver_dev_query_failed(sources.diagnostics.move(), None) }
+    sources: source_queries.source_query(request)!
+    if !sources.complete { return dev_query_failed(sources.diagnostics.move(), None) }
     if sources.entry_module_index < 0 || sources.entry_module_index >= sources.modules.len() {
-        return jet_driver_dev_query_failed(sources.diagnostics.move(), Val("loaded dev query has no exact entry module"))
+        return dev_query_failed(sources.diagnostics.move(), Val("loaded dev query has no exact entry module"))
     }
     package: sources.modules[sources.entry_module_index].package_identity
     ^selected: String?{None}
     loop loaded_module in sources.modules {
         if loaded_module.package_identity != package { skip }
         loop item in loaded_module.program.items {
-            if item == .Func(function) && ast_name_text(sources.ast_names, function.name) == "dev" && function.params.len() == 1 && function.params[0].ty == (Type.Named{name: "Dev"}) {
+            if item == .Func(function) && names.ast_name_text(sources.ast_names, function.name) == "dev" && function.params.len() == 1 && function.params[0].ty == (foundation.Type.Named{name: "Dev"}) {
                 if selected != None {
                     ^errors: sources.diagnostics.move()
-                    errors.push(jet_driver_diagnostic_without_span("E3520", "two dev entries for the package", "one package configures its dev loop once", "keep one `dev: fn(d: Dev)` in the package"))
-                    return jet_driver_dev_query_failed(errors, None)
+                    errors.push(shared4.diagnostic_without_span("E3520", "two dev entries for the package", "one package configures its dev loop once", "keep one `dev: fn(d: Dev)` in the package"))
+                    return dev_query_failed(errors, None)
                 }
                 selected = Val(loaded_module.physical_path.copy())
             }
         }
     }
-    path: selected ?? return JetDriverDevQueryResult{config: jet_driver_dev_config_stock(), diagnostics: sources.diagnostics.move(), complete: true, internal_problem: None}
-    selection: jet_driver_lowering_inputs_selection(^request, JetDriverCompileMode.RootRun, Val(path.move()), Val("dev"), true, false, None)!
+    path: selected ?? return DevQueryResult{config: dev_config_stock(), diagnostics: sources.diagnostics.move(), complete: true, internal_problem: None}
+    selection: shared4.lowering_inputs_selection(^request, shared4.CompileMode.RootRun, Val(path.move()), Val("dev"), true, false, None)!
     compiled: selection.compile.move()
     if !compiled.complete || compiled.internal_problem != None {
-        return jet_driver_dev_query_failed(compiled.diagnostics.move(), compiled.internal_problem.move())
+        return dev_query_failed(compiled.diagnostics.move(), compiled.internal_problem.move())
     }
-    inputs: selection.inputs.move() ?? return jet_driver_dev_query_failed(compiled.diagnostics.move(), Val("checked dev invocation lost its checked functions"))
-    ^configured: jet_driver_dev_config_stock()
+    inputs: selection.inputs.move() ?? return dev_query_failed(compiled.diagnostics.move(), Val("checked dev invocation lost its checked functions"))
+    ^configured: dev_config_stock()
     configured.configured = true
-    { sender: calls, receiver: recorded }: channel<JetDriverDevCall>()
-    ^config: jet_eval_runtime_config(request.eval_config)
+    { sender: calls, receiver: recorded }: channel<DevCall>()
+    ^config: eval_values.runtime_config(request.eval_config)
     // The `#Impure` file calls of `dev: fn` run natively when the package
     // holds `Meta.Host`; any other refused effect inside `#Impure` is E3411.
     config.host_held = sources.host_held
-    config.build_host_adapter = Val(JetDriverDevAdapter{calls: calls})
-    run: jet_driver_invocation_run(inputs, [TComptimeValue]{TComptimeValue.Struct{type_name: "Dev", fields: []}}, ^config, Span{start: 0, end: 0})
+    config.build_host_adapter = Val(DevAdapter{calls: calls})
+    run: shared4.invocation_run(inputs, [foundation.TComptimeValue]{foundation.TComptimeValue.Struct{type_name: "Dev", fields: []}}, ^config, foundation.Span{start: 0, end: 0})
     ^errors: compiled.diagnostics.move()
-    evaluated: run.result.move() ?? return jet_driver_dev_query_failed(errors, run.problem.move())
+    evaluated: run.result.move() ?? return dev_query_failed(errors, run.problem.move())
     if evaluated.error.move() == .Val(error) { errors.push(error.diagnostic.move()) }
     if evaluated.internal_problem != None || !evaluated.complete {
         problem: if evaluated.internal_problem == .Val(internal) {
@@ -134,15 +140,17 @@ jet_driver_query_dev_config: fn(owned_request: ^^JetDriverCompileRequest) -> Jet
         } else {
             None
         }
-        return jet_driver_dev_query_failed(errors, problem)
+        return dev_query_failed(errors, problem)
     }
     loop {
         call: recorded.try_receive() ?? break
         if call.setting == {
-            .Watch -> configured.watch.push(call.text)
+            .Watch -> configured.watch.push(call.text.copy())
             .Serve -> configured.port = Val(call.port)
-            .Reload -> configured.reload = call.text
+            .Reload -> configured.reload = call.text.copy()
         }
     }
-    JetDriverDevQueryResult{config: configured, diagnostics: errors.move(), complete: true, internal_problem: None}
+    DevQueryResult{config: configured, diagnostics: errors.move(), complete: true, internal_problem: None}
 }
+
+shared4: module {}

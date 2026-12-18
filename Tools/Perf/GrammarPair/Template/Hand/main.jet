@@ -1,0 +1,194 @@
+// The hand arm of the template grammar pair (Tools/Perf/GrammarPair.jet):
+// core.text.template's pre-cutover hand-written Mustache delimiter scanner
+// (before Core/Text/Template.jet moved onto `TemplateDoc`, `TagBody`, and
+// `RawTagBody` grammars), run N times over the corpus. Grammar/main.jet reads
+// the same corpus through those grammars, and both print the exact same digest.
+use {
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+#Equatable
+NodeKind: enum {
+    Text,
+    Escaped,
+    Raw,
+    Section,
+    Inverted,
+    Close,
+}
+
+TNode: struct {
+    kind: NodeKind,
+    text: String,
+    close: Int,
+}
+
+OPEN_BRACE: U8{123}
+CLOSE_BRACE: U8{125}
+
+is_space: fn(b: U8) -> Bool { b == (U8{32}) || b == (U8{9}) || b == (U8{10}) || b == (U8{13}) }
+
+byte_text: fn(raw: [U8], start: Int, end: Int) -> String {
+    String.from_bytes(raw[start..<end].copy()) !! ""
+}
+
+find_close: fn(raw: [U8], from: Int, width: Int) -> Int? {
+    ^at: from
+    loop at + width <= raw.len() {
+        if raw[at] == CLOSE_BRACE && raw[at + 1] == CLOSE_BRACE && (width == 2 || raw[at + 2] == CLOSE_BRACE) {
+            return Val(at)
+        }
+        at += 1
+    }
+    None
+}
+
+name_valid: fn(raw: [U8], start: Int, end: Int) -> Bool {
+    if start >= end { return false }
+    if end - start == 1 && raw[start] == (U8{46}) { return true }
+    ^part_start: start
+    loop at in start..<(end + 1) {
+        if {
+            at == end || raw[at] == (U8{46}) -> {
+                if at == part_start { return false }
+                part_start = at + 1
+            }
+            is_space(raw[at]) || raw[at] == OPEN_BRACE || raw[at] == CLOSE_BRACE -> return false
+            else -> {}
+        }
+    }
+    true
+}
+
+// copy: pre-cutover Core/Text/Template.jet `compile` (html = true).
+parse_tpl: fn(source: String) -> [TNode]? {
+    raw: source.bytes()
+    ^nodes: [TNode]{}
+    ^open: [Int]{}
+    ^text_start: 0
+    ^at: 0
+    loop at < raw.len() {
+        if raw[at] != OPEN_BRACE || at + 1 >= raw.len() || raw[at + 1] != OPEN_BRACE {
+            at += 1
+            skip
+        }
+        if at > text_start { nodes.push(TNode{kind: .Text, text: byte_text(raw, text_start, at), close: -1}) }
+        tag_start: at
+        triple: at + 2 < raw.len() && raw[at + 2] == OPEN_BRACE
+        body_start: tag_start + if triple { 3 } else { 2 }
+        width: if triple { 3 } else { 2 }
+        close_at: find_close(raw, body_start, width) ?? return None
+        tag_end: close_at + width
+        ^first: body_start
+        loop first < close_at && is_space(raw[first]) { first += 1 }
+        ^last: close_at
+        loop last > first && is_space(raw[last - 1]) { last -= 1 }
+        if first == last { return None }
+        sigil: if triple { U8{0} } else { raw[first] }
+        if sigil == (U8{33}) {
+            at = tag_end
+            text_start = at
+            skip
+        }
+        kind: if {
+            triple -> NodeKind.Raw
+            sigil == (U8{35}) -> NodeKind.Section
+            sigil == (U8{94}) -> NodeKind.Inverted
+            sigil == (U8{47}) -> NodeKind.Close
+            else -> NodeKind.Escaped
+        }
+        ^name_start: if kind == .Raw || kind == .Escaped { first } else { first + 1 }
+        loop name_start < last && is_space(raw[name_start]) { name_start += 1 }
+        if !name_valid(raw, name_start, last) { return None }
+        name: byte_text(raw, name_start, last)
+        if {
+            kind == .Section || kind == .Inverted -> open.push(nodes.len())
+            kind == .Close -> {
+                if open.len() == 0 { return None }
+                opener: open[open.len() - 1]
+                if nodes[opener].text != name { return None }
+                _: open.pop()
+                nodes[opener].close = nodes.len()
+            }
+            else -> {}
+        }
+        nodes.push(TNode{kind: kind, text: name, close: -1})
+        at = tag_end
+        text_start = at
+    }
+    if raw.len() > text_start { nodes.push(TNode{kind: .Text, text: byte_text(raw, text_start, raw.len()), close: -1}) }
+    if open.len() > 0 { return None }
+    Val(nodes)
+}
+
+corpus_docs: fn(raw: String) -> [String] {
+    ^docs: [String]{}
+    loop doc in raw.split("\n%%\n") {
+        if doc != "" { docs.push(doc) }
+    }
+    docs
+}
+
+read_all: fn(docs: [String]) -> [[TNode]?] {
+    ^out: [[TNode]?]{}
+    loop d in docs { out.push(parse_tpl(d)) }
+    out
+}
+
+node_sum: fn(rows: [[TNode]?]) -> Int {
+    ^sum: 0
+    loop row in rows {
+        if row == .Val(nodes) { sum += nodes.len() }
+    }
+    sum
+}
+
+mix: fn(hash: Int, s: String) -> Int {
+    ^h: hash
+    loop b in s.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [[TNode]?]) -> String {
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        nodes: row.copy() ?? {
+            refused += 1
+            hash = mix(hash, "refused")
+            skip
+        }
+        hash = mix(hash, "N:{nodes.len()}")
+        loop n in nodes {
+            tag: if n.kind == {
+                .Text -> "T"
+                .Escaped -> "E"
+                .Raw -> "R"
+                .Section -> "S"
+                .Inverted -> "I"
+                .Close -> "C"
+            }
+            hash = mix(hash, "{tag}:{n.text}:{n.close}")
+        }
+    }
+    "templates {rows.len()} refused {refused} hash {hash}"
+}
+
+run: fn(args: Args) {
+    raw: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    docs: corpus_docs(raw)
+    first: read_all(docs)
+    per_pass: node_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += node_sum(read_all(docs))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

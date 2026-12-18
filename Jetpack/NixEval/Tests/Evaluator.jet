@@ -1,30 +1,12 @@
 // Evaluator claims, driven by the committed nix-compat differential fixtures
 // (embedded verbatim below).
-use jetpack_nix_eval.[
-    NIXEVAL_EXPRESSION_LIMIT,
-    NIXEVAL_LATENCY_MICROS,
-    NIXEVAL_MEMORY_BYTES,
-    NIXEVAL_NIXPKGS_NAR_HASH,
-    NIXEVAL_NIXPKGS_REVISION,
-    NIXEVAL_TOKEN_LIMIT,
-    NixEvalAuthority,
-    NixEvalDerivation,
-    NixEvalDerivationOutput,
-    NixEvalDevShell,
-    NixEvalError,
-    NixEvalJSON,
-    NixEvalOracleIdentity,
-    NixEvalOracleManifest,
-    nixeval_budget,
-    nixeval_evaluate_derivation,
-    nixeval_evaluate_derivation_output,
-    nixeval_evaluate_derivation_with_import_authority,
-    nixeval_evaluate_devshell,
-    nixeval_evaluate_devshell_output,
-    nixeval_evaluate_devshell_with_import_authority,
-    nixeval_push_text,
-    nixeval_required_systems,
-]
+use jetpack_nix_eval_mod: jetpack_nix_eval.shared
+use {
+    evaluator_api: jetpack_nix_eval.evaluator_api
+    nix_json
+    oracle_manifest: jetpack_nix_eval.oracle_manifest
+    text_mod: jetpack_nix_eval.text
+}
 
 // The pinned stage-a evaluation, inlined.
 NIXEVAL_TEST_STAGE_A_JSON: #run { ``{
@@ -497,50 +479,50 @@ NIXEVAL_TEST_BREADTH_JSON: #run { ``{
 }
 `` }
 
-nixeval_test_shell: fn(source: String, system: String) -> NixEvalDevShell {
-    nixeval_evaluate_devshell(source, system) !! panic("devShell source must evaluate")
+nixeval_test_shell: fn(source: String, system: String) -> jetpack_nix_eval_mod.NixEvalDevShell {
+    evaluator_api.nixeval_evaluate_devshell(source, system) !! panic("devShell source must evaluate")
 }
 
-nixeval_test_shell_error: fn(source: String, system: String) -> NixEvalError {
-    if nixeval_evaluate_devshell(source, system) == {
+nixeval_test_shell_error: fn(source: String, system: String) -> jetpack_nix_eval_mod.NixEvalError {
+    if evaluator_api.nixeval_evaluate_devshell(source, system) == {
         .Ok(_) -> panic("devShell source must fail closed")
         .Err(error) -> error
     }
 }
 
-nixeval_test_authority_shell_error: fn(source: String, system: String, authority: ^^NixEvalAuthority) -> NixEvalError {
-    if nixeval_evaluate_devshell_with_import_authority(source, system, Val(authority)) == {
+nixeval_test_authority_shell_error: fn(source: String, system: String, authority: ^^jetpack_nix_eval_mod.NixEvalAuthority) -> jetpack_nix_eval_mod.NixEvalError {
+    if evaluator_api.nixeval_evaluate_devshell_authorized(source, system, Val(authority)) == {
         .Ok(_) -> panic("authorized devShell source must fail closed")
         .Err(error) -> error
     }
 }
 
-nixeval_test_derivation: fn(source: String, system: String) -> NixEvalDerivation {
-    nixeval_evaluate_derivation(source, system) !! panic("derivation source must evaluate")
+nixeval_test_derivation: fn(source: String, system: String) -> jetpack_nix_eval_mod.NixEvalDerivation {
+    evaluator_api.nixeval_evaluate_derivation(source, system) !! panic("derivation source must evaluate")
 }
 
-nixeval_test_derivation_error: fn(source: String, system: String) -> NixEvalError {
-    if nixeval_evaluate_derivation(source, system) == {
+nixeval_test_derivation_error: fn(source: String, system: String) -> jetpack_nix_eval_mod.NixEvalError {
+    if evaluator_api.nixeval_evaluate_derivation(source, system) == {
         .Ok(_) -> panic("derivation source must fail closed")
         .Err(error) -> error
     }
 }
 
-nixeval_test_unsupported: fn(error: NixEvalError) -> String {
+nixeval_test_unsupported: fn(error: jetpack_nix_eval_mod.NixEvalError) -> String {
     if error == {
         .Unsupported(reason) -> reason
         .InputTooLarge | .UnsupportedSystem(_) | .Invalid(_) | .ResourceLimit(_) | .Syntax(_) | .Missing(_) | .TypeMismatch(_, _) | .Cycle | .Denied(_) | .JSON(_) | .Manifest(_) | .Evaluation(_) | .UnsupportedOracleSystem(_) | .MissingOracleIdentity(_, _) | .MalformedSRI(_) | .OracleIdentityMismatch(_, _, _, _) | .OracleBuildBlocked(_, _) -> ""
     }
 }
 
-nixeval_test_invalid: fn(error: NixEvalError) -> String {
+nixeval_test_invalid: fn(error: jetpack_nix_eval_mod.NixEvalError) -> String {
     if error == {
         .Invalid(reason) -> reason
         .InputTooLarge | .UnsupportedSystem(_) | .Unsupported(_) | .ResourceLimit(_) | .Syntax(_) | .Missing(_) | .TypeMismatch(_, _) | .Cycle | .Denied(_) | .JSON(_) | .Manifest(_) | .Evaluation(_) | .UnsupportedOracleSystem(_) | .MissingOracleIdentity(_, _) | .MalformedSRI(_) | .OracleIdentityMismatch(_, _, _, _) | .OracleBuildBlocked(_, _) -> ""
     }
 }
 
-nixeval_test_resource_limit: fn(error: NixEvalError) -> String {
+nixeval_test_resource_limit: fn(error: jetpack_nix_eval_mod.NixEvalError) -> String {
     if error == {
         .ResourceLimit(reason) -> reason
         .InputTooLarge | .UnsupportedSystem(_) | .Unsupported(_) | .Invalid(_) | .Syntax(_) | .Missing(_) | .TypeMismatch(_, _) | .Cycle | .Denied(_) | .JSON(_) | .Manifest(_) | .Evaluation(_) | .UnsupportedOracleSystem(_) | .MissingOracleIdentity(_, _) | .MalformedSRI(_) | .OracleIdentityMismatch(_, _, _, _) | .OracleBuildBlocked(_, _) -> ""
@@ -549,30 +531,30 @@ nixeval_test_resource_limit: fn(error: NixEvalError) -> String {
 
 // An authority answering only the listed requests; unlisted requests are
 // denied with `<label> `<request>``.
-nixeval_test_map_authority: fn(answers: [String:String], label: String) -> NixEvalAuthority {
+nixeval_test_map_authority: fn(answers: [String:String], label: String) -> jetpack_nix_eval_mod.NixEvalAuthority {
     responses: answers.copy()
     prefix: label.copy()
-    NixEvalAuthority{
+    jetpack_nix_eval_mod.NixEvalAuthority{
         answer: fn(request: String) -[]> {
             if responses.get(request) == {
                 .Val(text) -> Ok(text)
-                .None -> Err(NixEvalError.Denied("{prefix} `{request}`"))
+                .None -> Err(jetpack_nix_eval_mod.NixEvalError.Denied("{prefix} `{request}`"))
             }
         },
     }
 }
 
-nixeval_test_string_map: fn(document: NixEvalJSON, index: Int) -> [String:String] {
+nixeval_test_string_map: fn(document: jetpack_nix_eval_mod.NixEvalJSON, index: Int) -> [String:String] {
     ^values: [String:String]{}
-    loop entry in nixeval_test_object(document, index) {
-        values[entry.key] = nixeval_test_string(document, entry.value)
+    loop entry in nix_json.nixeval_test_object(document, index) {
+        values[entry.key] = nix_json.nixeval_test_string(document, entry.value)
     }
     values
 }
 
 nixeval_test_repeat: fn(text: String, count: Int) -> String {
     ^bytes: [U8]{}
-    loop _ in 0..<count { nixeval_push_text(^bytes, text) }
+    loop _ in 0..<count { text_mod.nixeval_push_text(^bytes, text) }
     String.from_bytes(bytes) !! panic("repeated text is UTF-8")
 }
 
@@ -587,15 +569,15 @@ nixeval_test_breadth_variant: fn(source: String, seed: Int) -> String {
     }
 }
 
-nixeval_test_seeds: fn(document: NixEvalJSON, root: [String:Int]) -> [Int] {
+nixeval_test_seeds: fn(document: jetpack_nix_eval_mod.NixEvalJSON, root: [String:Int]) -> [Int] {
     ^seeds: [Int]{}
-    loop seed in nixeval_test_array(document, nixeval_test_get(root, "fuzz_seeds")) {
-        seeds.push(nixeval_test_integer(document, seed))
+    loop seed in nix_json.nixeval_test_array(document, nix_json.nixeval_test_get(root, "fuzz_seeds")) {
+        seeds.push(nix_json.nixeval_test_integer(document, seed))
     }
     seeds
 }
 
-nixeval_test_output_named: fn(outputs: [NixEvalDerivationOutput], name: String) -> NixEvalDerivationOutput {
+nixeval_test_output_named: fn(outputs: [evaluator_api.NixEvalDerivationOutput], name: String) -> evaluator_api.NixEvalDerivationOutput {
     loop output in outputs {
         if output.name == name { return output.copy() }
     }
@@ -634,18 +616,18 @@ nixeval_test_output_named: fn(outputs: [NixEvalDerivationOutput], name: String) 
 
 #Test("nixeval native devshell bounds lazy thunk chains") {
     ^source: [U8]{}
-    nixeval_push_text(^source, "let ")
+    text_mod.nixeval_push_text(^source, "let ")
     loop index in 0..<300 {
         next_index: index + 1
-        nixeval_push_text(^source, "v{index} = v{next_index}; ")
+        text_mod.nixeval_push_text(^source, "v{index} = v{next_index}; ")
     }
-    nixeval_push_text(^source, "v300 = pkgs.fd; in {{ devShells.x86_64-linux.default = pkgs.mkShell {{ packages = [ v0 ]; }}; }}")
+    text_mod.nixeval_push_text(^source, "v300 = pkgs.fd; in {{ devShells.x86_64-linux.default = pkgs.mkShell {{ packages = [ v0 ]; }}; }}")
     error: nixeval_test_shell_error(String.from_bytes(source) !! panic("source is UTF-8"), "x86_64-linux")
     assert(nixeval_test_resource_limit(error).contains("expression steps"))
 }
 
 #Test("nixeval native evaluator rejects deeply nested syntax before stack overflow") {
-    depth: NIXEVAL_EXPRESSION_LIMIT * 2
+    depth: jetpack_nix_eval_mod.NIXEVAL_EXPRESSION_LIMIT * 2
     opening: nixeval_test_repeat("(", depth)
     closing: nixeval_test_repeat(")", depth)
     source: "{opening}true{closing}"
@@ -655,15 +637,15 @@ nixeval_test_output_named: fn(outputs: [NixEvalDerivationOutput], name: String) 
 
 #Test("nixeval native evaluator applies memory budget before parser growth") {
     padding: nixeval_test_repeat(" ", 800000)
-    identifiers: nixeval_test_repeat("a ", NIXEVAL_TOKEN_LIMIT)
+    identifiers: nixeval_test_repeat("a ", jetpack_nix_eval_mod.NIXEVAL_TOKEN_LIMIT)
     source: "{padding}{identifiers}"
     error: nixeval_test_shell_error(source, "x86_64-linux")
     assert(nixeval_test_resource_limit(error).contains("memory budget"))
 }
 
 #Test("nixeval native evaluator applies json depth budget before recursive conversion") {
-    nesting: NIXEVAL_EXPRESSION_LIMIT + 1
-    json: nixeval_test_nested_arrays(nesting)
+    nesting: jetpack_nix_eval_mod.NIXEVAL_EXPRESSION_LIMIT + 1
+    json: nix_json.nixeval_test_nested_arrays(nesting)
     source: "{{ devShells.x86_64-linux.default = pkgs.mkShell {{ packages = builtins.fromJSON \"{json}\"; }}; }}"
     error: nixeval_test_shell_error(source, "x86_64-linux")
     assert(nixeval_test_resource_limit(error).contains("JSON value is too deeply nested"))
@@ -684,11 +666,11 @@ nixeval_test_output_named: fn(outputs: [NixEvalDerivationOutput], name: String) 
 
 #Test("nixeval native evaluator rejects oversized input before parsing") {
     source: nixeval_test_repeat("x", 1048576 + 1)
-    assert_eq(nixeval_test_shell_error(source, "x86_64-linux"), NixEvalError.InputTooLarge)
-    assert_eq(nixeval_test_derivation_error(source, "x86_64-linux"), NixEvalError.InputTooLarge)
-    if nixeval_evaluate_derivation_output(source, "x86_64-linux", "out") == {
+    assert_eq(nixeval_test_shell_error(source, "x86_64-linux"), jetpack_nix_eval_mod.NixEvalError.InputTooLarge)
+    assert_eq(nixeval_test_derivation_error(source, "x86_64-linux"), jetpack_nix_eval_mod.NixEvalError.InputTooLarge)
+    if evaluator_api.nixeval_evaluate_derivation_output(source, "x86_64-linux", "out") == {
         .Ok(_) -> { panic("oversized derivation output source must fail") }
-        .Err(error) -> assert_eq(error, NixEvalError.InputTooLarge)
+        .Err(error) -> assert_eq(error, jetpack_nix_eval_mod.NixEvalError.InputTooLarge)
     }
 }
 
@@ -731,21 +713,21 @@ nixeval_test_output_named: fn(outputs: [NixEvalDerivationOutput], name: String) 
     files["sub/shell.nix"] = `{ pkgs }: pkgs.mkShell { packages = [ "${pkgs.fd}" ]; buildInputs = import ../inputs.nix pkgs; }`
     files["inputs.nix"] = "pkgs: [ (builtins.toString pkgs.ripgrep) ]"
     authority: nixeval_test_map_authority(files, "missing test import")!
-    evaluated: nixeval_evaluate_devshell_with_import_authority("{{ outputs = {{ devShells.x86_64-linux.default = (import ./sub/shell.nix) {{ pkgs = pkgs; }}; }}; }}", "x86_64-linux", Val(authority)) !! panic("authorized relative imports must evaluate")
+    evaluated: evaluator_api.nixeval_evaluate_devshell_authorized("{{ outputs = {{ devShells.x86_64-linux.default = (import ./sub/shell.nix) {{ pkgs = pkgs; }}; }}; }}", "x86_64-linux", Val(authority)) !! panic("authorized relative imports must evaluate")
     assert_eq(evaluated.packages, [String]{"fd", "ripgrep"})
 }
 
 #Test("nixeval native devshell does not coerce path contexts into packages") {
-    authority: NixEvalAuthority{answer: fn(request: String) -[]> { Ok("pkgs.fd") }}
+    authority: jetpack_nix_eval_mod.NixEvalAuthority{answer: fn(request: String) -[]> { Ok("pkgs.fd") }}
     error: nixeval_test_authority_shell_error(`{ devShells.x86_64-linux.default = pkgs.mkShell { packages = [ "${./package}" ]; }; }`, "x86_64-linux", authority)
     assert(nixeval_test_unsupported(error).contains("path string contexts"))
 }
 
 #Test("nixeval native devshell import authority rejects escape and cycles") {
-    escape_authority: NixEvalAuthority{answer: fn(request: String) -[]> { Ok("{request}: not used") }}
+    escape_authority: jetpack_nix_eval_mod.NixEvalAuthority{answer: fn(request: String) -[]> { Ok("{request}: not used") }}
     escape: nixeval_test_authority_shell_error("{{ devShells.x86_64-linux.default = import ../outside.nix; }}", "x86_64-linux", escape_authority)
     assert(nixeval_test_unsupported(escape).contains("escapes"))
-    cycle_authority: NixEvalAuthority{
+    cycle_authority: jetpack_nix_eval_mod.NixEvalAuthority{
         answer: fn(request: String) -[]> {
             if request == {
                 "a.nix" -> Ok("import ./a.nix")
@@ -758,134 +740,134 @@ nixeval_test_output_named: fn(outputs: [NixEvalDerivationOutput], name: String) 
 }
 
 #Test("nixeval stage a authority fixture matches native projection") {
-    document: nixeval_test_json(NIXEVAL_TEST_STAGE_A_AUTHORITY_JSON)
-    root: nixeval_test_object(document, document.root)
-    loop value_index in nixeval_test_array(document, nixeval_test_get(root, "values")) {
-        value: nixeval_test_object(document, value_index)
-        source: nixeval_test_text(document, value, "source")
-        system: nixeval_test_text(document, value, "system")
-        authority: nixeval_test_map_authority(nixeval_test_string_map(document, nixeval_test_get(value, "files")), "fixture has no")!
-        evaluated: nixeval_evaluate_devshell_with_import_authority(source, system, Val(authority)) !! panic("authority fixture source must evaluate")
-        assert_eq(evaluated.packages, nixeval_test_strings(document, nixeval_test_get(value, "jet_packages")))
-        assert_eq(evaluated.unsupported, nixeval_test_strings(document, nixeval_test_get(value, "jet_unsupported")))
+    document: nix_json.nixeval_test_json(NIXEVAL_TEST_STAGE_A_AUTHORITY_JSON)
+    root: nix_json.nixeval_test_object(document, document.root)
+    loop value_index in nix_json.nixeval_test_array(document, nix_json.nixeval_test_get(root, "values")) {
+        value: nix_json.nixeval_test_object(document, value_index)
+        source: nix_json.nixeval_test_text(document, value, "source")
+        system: nix_json.nixeval_test_text(document, value, "system")
+        authority: nixeval_test_map_authority(nixeval_test_string_map(document, nix_json.nixeval_test_get(value, "files")), "fixture has no")!
+        evaluated: evaluator_api.nixeval_evaluate_devshell_authorized(source, system, Val(authority)) !! panic("authority fixture source must evaluate")
+        assert_eq(evaluated.packages, nix_json.nixeval_test_strings(document, nix_json.nixeval_test_get(value, "jet_packages")))
+        assert_eq(evaluated.unsupported, nix_json.nixeval_test_strings(document, nix_json.nixeval_test_get(value, "jet_unsupported")))
     }
 }
 
 #Test("nixeval stage a differential fixture matches native projection") {
-    document: nixeval_test_json(NIXEVAL_TEST_STAGE_A_JSON)
-    root: nixeval_test_object(document, document.root)
-    values: nixeval_test_array(document, nixeval_test_get(root, "values"))
+    document: nix_json.nixeval_test_json(NIXEVAL_TEST_STAGE_A_JSON)
+    root: nix_json.nixeval_test_object(document, document.root)
+    values: nix_json.nixeval_test_array(document, nix_json.nixeval_test_get(root, "values"))
     loop value_index in values {
-        value_case: nixeval_test_object(document, value_index)
-        source: nixeval_test_text(document, value_case, "source")
-        system: nixeval_test_text(document, value_case, "system")
+        value_case: nix_json.nixeval_test_object(document, value_index)
+        source: nix_json.nixeval_test_text(document, value_case, "source")
+        system: nix_json.nixeval_test_text(document, value_case, "system")
         ^output: "default"
         if value_case.get("output") == {
             .Val(output_index) -> { output = document.string(output_index) ?? "default" }
             .None -> {}
         }
-        evaluated: nixeval_evaluate_devshell_output(source, system, output) !! panic("pinned Stage A devShell value must evaluate")
-        assert_eq(evaluated.packages, nixeval_test_strings(document, nixeval_test_get(value_case, "jet_packages")))
-        assert_eq(evaluated.unsupported, nixeval_test_strings(document, nixeval_test_get(value_case, "jet_unsupported")))
+        evaluated: evaluator_api.nixeval_evaluate_devshell_output(source, system, output) !! panic("pinned Stage A devShell value must evaluate")
+        assert_eq(evaluated.packages, nix_json.nixeval_test_strings(document, nix_json.nixeval_test_get(value_case, "jet_packages")))
+        assert_eq(evaluated.unsupported, nix_json.nixeval_test_strings(document, nix_json.nixeval_test_get(value_case, "jet_unsupported")))
     }
 
-    first_case: nixeval_test_object(document, values[0])
-    nix_value: nixeval_test_object(document, nixeval_test_get(first_case, "nix_value"))
-    assert_eq(nixeval_test_strings(document, nixeval_test_get(nix_value, "packages")), [String]{"ripgrep", "fd"})
-    assert_eq(nixeval_test_strings(document, nixeval_test_get(nix_value, "buildInputs")), [String]{"nodejs"})
+    first_case: nix_json.nixeval_test_object(document, values[0])
+    nix_value: nix_json.nixeval_test_object(document, nix_json.nixeval_test_get(first_case, "nix_value"))
+    assert_eq(nix_json.nixeval_test_strings(document, nix_json.nixeval_test_get(nix_value, "packages")), [String]{"ripgrep", "fd"})
+    assert_eq(nix_json.nixeval_test_strings(document, nix_json.nixeval_test_get(nix_value, "buildInputs")), [String]{"nodejs"})
 
-    errors: nixeval_test_array(document, nixeval_test_get(root, "errors"))
-    error_case: nixeval_test_object(document, errors[0])
-    error: nixeval_test_shell_error(nixeval_test_text(document, error_case, "source"), "x86_64-linux")
-    assert_eq(error.message(), nixeval_test_text(document, error_case, "jet_error"))
-    error_value: nixeval_test_object(document, nixeval_test_get(error_case, "nix_value"))
-    assert_eq(nixeval_test_strings(document, nixeval_test_get(error_value, "packages")), [String]{"fd"})
+    errors: nix_json.nixeval_test_array(document, nix_json.nixeval_test_get(root, "errors"))
+    error_case: nix_json.nixeval_test_object(document, errors[0])
+    error: nixeval_test_shell_error(nix_json.nixeval_test_text(document, error_case, "source"), "x86_64-linux")
+    assert_eq(error.message(), nix_json.nixeval_test_text(document, error_case, "jet_error"))
+    error_value: nix_json.nixeval_test_object(document, nix_json.nixeval_test_get(error_case, "nix_value"))
+    assert_eq(nix_json.nixeval_test_strings(document, nix_json.nixeval_test_get(error_value, "packages")), [String]{"fd"})
 
-    locks: nixeval_test_array(document, nixeval_test_get(root, "locks"))
-    lock_case: nixeval_test_object(document, locks[0])
-    lock: nixeval_test_object(document, nixeval_test_get(lock_case, "nix_value"))
-    assert_eq(nixeval_test_integer(document, nixeval_test_get(lock, "version")), 7)
-    nodes: nixeval_test_object(document, nixeval_test_get(lock, "nodes"))
-    nixpkgs: nixeval_test_object(document, nixeval_test_get(nodes, "nixpkgs"))
-    locked: nixeval_test_object(document, nixeval_test_get(nixpkgs, "locked"))
-    assert_eq(nixeval_test_text(document, locked, "rev"), NIXEVAL_NIXPKGS_REVISION)
-    assert_eq(nixeval_test_text(document, locked, "narHash"), NIXEVAL_NIXPKGS_NAR_HASH)
+    locks: nix_json.nixeval_test_array(document, nix_json.nixeval_test_get(root, "locks"))
+    lock_case: nix_json.nixeval_test_object(document, locks[0])
+    lock: nix_json.nixeval_test_object(document, nix_json.nixeval_test_get(lock_case, "nix_value"))
+    assert_eq(nix_json.nixeval_test_integer(document, nix_json.nixeval_test_get(lock, "version")), 7)
+    nodes: nix_json.nixeval_test_object(document, nix_json.nixeval_test_get(lock, "nodes"))
+    nixpkgs: nix_json.nixeval_test_object(document, nix_json.nixeval_test_get(nodes, "nixpkgs"))
+    locked: nix_json.nixeval_test_object(document, nix_json.nixeval_test_get(nixpkgs, "locked"))
+    assert_eq(nix_json.nixeval_test_text(document, locked, "rev"), oracle_manifest.NIXEVAL_NIXPKGS_REVISION)
+    assert_eq(nix_json.nixeval_test_text(document, locked, "narHash"), oracle_manifest.NIXEVAL_NIXPKGS_NAR_HASH)
 
-    identities: nixeval_test_object(document, nixeval_test_get(root, "output_identities"))
-    manifest: NixEvalOracleManifest.embedded() !! panic("embedded manifest")
-    loop system in nixeval_required_systems() {
-        fixture_identity: nixeval_test_object(document, nixeval_test_get(identities, system))
+    identities: nix_json.nixeval_test_object(document, nix_json.nixeval_test_get(root, "output_identities"))
+    manifest: oracle_manifest.NixEvalOracleManifest.embedded() !! panic("embedded manifest")
+    loop system in evaluator_api.nixeval_required_systems() {
+        fixture_identity: nix_json.nixeval_test_object(document, nix_json.nixeval_test_get(identities, system))
         manifest_identity: manifest.build(system) ?? panic("required manifest system")
-        assert_eq(Val(nixeval_test_text(document, fixture_identity, "build_nar_hash")), manifest_identity.build_nar_hash)
-        assert_eq(Val(nixeval_test_text(document, fixture_identity, "executable_nar_hash")), manifest_identity.executable_nar_hash)
+        assert_eq(Val(nix_json.nixeval_test_text(document, fixture_identity, "build_nar_hash")), manifest_identity.build_nar_hash)
+        assert_eq(Val(nix_json.nixeval_test_text(document, fixture_identity, "executable_nar_hash")), manifest_identity.executable_nar_hash)
     }
 }
 
 #Test("nixeval breadth fixture matches native projection for every seed") {
-    document: nixeval_test_json(NIXEVAL_TEST_BREADTH_JSON)
-    root: nixeval_test_object(document, document.root)
+    document: nix_json.nixeval_test_json(NIXEVAL_TEST_BREADTH_JSON)
+    root: nix_json.nixeval_test_object(document, document.root)
     seeds: nixeval_test_seeds(document, root)
-    loop value_index in nixeval_test_array(document, nixeval_test_get(root, "values")) {
-        value: nixeval_test_object(document, value_index)
-        source: nixeval_test_text(document, value, "source")
-        system: nixeval_test_text(document, value, "system")
-        packages: nixeval_test_strings(document, nixeval_test_get(value, "jet_packages"))
-        unsupported: nixeval_test_strings(document, nixeval_test_get(value, "jet_unsupported"))
-        nix_value: nixeval_test_object(document, nixeval_test_get(value, "nix_value"))
-        assert_eq(nixeval_test_strings(document, nixeval_test_get(nix_value, "packages")), packages)
+    loop value_index in nix_json.nixeval_test_array(document, nix_json.nixeval_test_get(root, "values")) {
+        value: nix_json.nixeval_test_object(document, value_index)
+        source: nix_json.nixeval_test_text(document, value, "source")
+        system: nix_json.nixeval_test_text(document, value, "system")
+        packages: nix_json.nixeval_test_strings(document, nix_json.nixeval_test_get(value, "jet_packages"))
+        unsupported: nix_json.nixeval_test_strings(document, nix_json.nixeval_test_get(value, "jet_unsupported"))
+        nix_value: nix_json.nixeval_test_object(document, nix_json.nixeval_test_get(value, "nix_value"))
+        assert_eq(nix_json.nixeval_test_strings(document, nix_json.nixeval_test_get(nix_value, "packages")), packages)
         ^output: "default"
         if value.get("output") == {
             .Val(output_index) -> { output = document.string(output_index) ?? "default" }
             .None -> {}
         }
         loop seed in seeds {
-            evaluated: nixeval_evaluate_devshell_output(nixeval_test_breadth_variant(source, seed), system, output) !! panic("seeded breadth value must evaluate")
+            evaluated: evaluator_api.nixeval_evaluate_devshell_output(nixeval_test_breadth_variant(source, seed), system, output) !! panic("seeded breadth value must evaluate")
             assert_eq(evaluated.packages, packages)
             assert_eq(evaluated.unsupported, unsupported)
         }
     }
-    loop error_index in nixeval_test_array(document, nixeval_test_get(root, "errors")) {
-        error_case: nixeval_test_object(document, error_index)
-        source: nixeval_test_text(document, error_case, "source")
-        system: nixeval_test_text(document, error_case, "system")
-        expected: nixeval_test_text(document, error_case, "jet_error")
+    loop error_index in nix_json.nixeval_test_array(document, nix_json.nixeval_test_get(root, "errors")) {
+        error_case: nix_json.nixeval_test_object(document, error_index)
+        source: nix_json.nixeval_test_text(document, error_case, "source")
+        system: nix_json.nixeval_test_text(document, error_case, "system")
+        expected: nix_json.nixeval_test_text(document, error_case, "jet_error")
         loop seed in seeds {
             error: nixeval_test_shell_error(nixeval_test_breadth_variant(source, seed), system)
             assert_eq(error.message(), expected)
         }
     }
-    budgets: nixeval_test_object(document, nixeval_test_get(root, "budgets"))
-    budget: nixeval_budget()
-    assert_eq(nixeval_test_integer(document, nixeval_test_get(budgets, "input_bytes")), budget.input_bytes)
-    assert_eq(nixeval_test_integer(document, nixeval_test_get(budgets, "tokens")), budget.tokens)
-    assert_eq(nixeval_test_integer(document, nixeval_test_get(budgets, "expression_steps")), budget.expression_steps)
-    assert_eq(nixeval_test_integer(document, nixeval_test_get(budgets, "imports")), budget.imports)
-    assert_eq(nixeval_test_integer(document, nixeval_test_get(budgets, "string_bytes")), budget.string_bytes)
-    assert_eq(nixeval_test_integer(document, nixeval_test_get(budgets, "memory_bytes")), NIXEVAL_MEMORY_BYTES)
+    budgets: nix_json.nixeval_test_object(document, nix_json.nixeval_test_get(root, "budgets"))
+    budget: evaluator_api.nixeval_budget()
+    assert_eq(nix_json.nixeval_test_integer(document, nix_json.nixeval_test_get(budgets, "input_bytes")), budget.input_bytes)
+    assert_eq(nix_json.nixeval_test_integer(document, nix_json.nixeval_test_get(budgets, "tokens")), budget.tokens)
+    assert_eq(nix_json.nixeval_test_integer(document, nix_json.nixeval_test_get(budgets, "expression_steps")), budget.expression_steps)
+    assert_eq(nix_json.nixeval_test_integer(document, nix_json.nixeval_test_get(budgets, "imports")), budget.imports)
+    assert_eq(nix_json.nixeval_test_integer(document, nix_json.nixeval_test_get(budgets, "string_bytes")), budget.string_bytes)
+    assert_eq(nix_json.nixeval_test_integer(document, nix_json.nixeval_test_get(budgets, "memory_bytes")), jetpack_nix_eval_mod.NIXEVAL_MEMORY_BYTES)
     // The latency budget is a declared number, not a measurement: the
     // evaluator has no clock authority, and cost is pinned by the
     // deterministic budgets asserted above.
-    assert_eq(nixeval_test_integer(document, nixeval_test_get(budgets, "latency_micros")), NIXEVAL_LATENCY_MICROS)
+    assert_eq(nix_json.nixeval_test_integer(document, nix_json.nixeval_test_get(budgets, "latency_micros")), evaluator_api.NIXEVAL_LATENCY_MICROS)
 }
 
 #Test("nixeval breadth fixture pins lock and output identity corpus") {
-    breadth_document: nixeval_test_json(NIXEVAL_TEST_BREADTH_JSON)
-    breadth: nixeval_test_object(breadth_document, breadth_document.root)
-    stage_a_document: nixeval_test_json(NIXEVAL_TEST_STAGE_A_JSON)
-    stage_a: nixeval_test_object(stage_a_document, stage_a_document.root)
-    assert(breadth_document.same(nixeval_test_get(breadth, "locks"), stage_a_document, nixeval_test_get(stage_a, "locks")))
-    assert(breadth_document.same(nixeval_test_get(breadth, "output_identities"), stage_a_document, nixeval_test_get(stage_a, "output_identities")))
-    identities: nixeval_test_object(breadth_document, nixeval_test_get(breadth, "output_identities"))
-    manifest: NixEvalOracleManifest.embedded() !! panic("embedded oracle manifest")
+    breadth_document: nix_json.nixeval_test_json(NIXEVAL_TEST_BREADTH_JSON)
+    breadth: nix_json.nixeval_test_object(breadth_document, breadth_document.root)
+    stage_a_document: nix_json.nixeval_test_json(NIXEVAL_TEST_STAGE_A_JSON)
+    stage_a: nix_json.nixeval_test_object(stage_a_document, stage_a_document.root)
+    assert(breadth_document.same(nix_json.nixeval_test_get(breadth, "locks"), stage_a_document, nix_json.nixeval_test_get(stage_a, "locks")))
+    assert(breadth_document.same(nix_json.nixeval_test_get(breadth, "output_identities"), stage_a_document, nix_json.nixeval_test_get(stage_a, "output_identities")))
+    identities: nix_json.nixeval_test_object(breadth_document, nix_json.nixeval_test_get(breadth, "output_identities"))
+    manifest: oracle_manifest.NixEvalOracleManifest.embedded() !! panic("embedded oracle manifest")
     loop entry in identities {
-        identity: nixeval_test_object(breadth_document, entry.value)
-        observed: NixEvalOracleIdentity.new(entry.key, nixeval_test_text(breadth_document, identity, "build_nar_hash"), nixeval_test_text(breadth_document, identity, "executable_nar_hash")) !! panic("fixture output identity must use canonical SRI")
+        identity: nix_json.nixeval_test_object(breadth_document, entry.value)
+        observed: oracle_manifest.NixEvalOracleIdentity.new(entry.key, nix_json.nixeval_test_text(breadth_document, identity, "build_nar_hash"), nix_json.nixeval_test_text(breadth_document, identity, "executable_nar_hash")) !! panic("fixture output identity must use canonical SRI")
         manifest.verify_oracle(observed) !! panic("fixture output identity must match pinned oracle")
     }
 }
 
 #Test("nixeval native devshell rejects unknown systems and empty flakes") {
-    assert_eq(nixeval_test_shell_error("{{ }}", "x86_64-windows"), NixEvalError.UnsupportedSystem("x86_64-windows"))
+    assert_eq(nixeval_test_shell_error("{{ }}", "x86_64-windows"), jetpack_nix_eval_mod.NixEvalError.UnsupportedSystem("x86_64-windows"))
     assert(nixeval_test_unsupported(nixeval_test_shell_error("{{ }}", "x86_64-linux")).contains("devShell"))
 }
 
@@ -957,7 +939,7 @@ nixeval_test_output_named: fn(outputs: [NixEvalDerivationOutput], name: String) 
     assert(nixeval_test_unsupported(path_error).contains("canonical store-path context"))
     evaluated: nixeval_test_derivation(`builtins.derivation { name = "many"; system = "x86_64-linux"; builder = "/bin/sh"; outputs = [ "out" "dev" ]; }`, "x86_64-linux")
     ^names: [String]{}
-    loop output in evaluated.outputs { names.push(output.name) }
+    loop output in evaluated.outputs { names.push(output.name.copy()) }
     assert_eq(names, [String]{"out", "dev"})
     assert_eq(evaluated.env.get("dev"), Val(""))
 }
@@ -974,28 +956,28 @@ nixeval_test_output_named: fn(outputs: [NixEvalDerivationOutput], name: String) 
 }
 
 #Test("nixeval native derivation fixture matches pure request") {
-    document: nixeval_test_json(NIXEVAL_TEST_STAGE_A_DERIVATION_JSON)
-    root: nixeval_test_object(document, document.root)
-    loop value_index in nixeval_test_array(document, nixeval_test_get(root, "values")) {
-        value: nixeval_test_object(document, value_index)
-        evaluated: nixeval_evaluate_derivation(nixeval_test_text(document, value, "source"), nixeval_test_text(document, value, "system")) !! panic("fixture derivation must evaluate natively")
-        expected: nixeval_test_object(document, nixeval_test_get(value, "jet_request"))
-        assert_eq(evaluated.name, nixeval_test_text(document, expected, "name"))
-        assert_eq(evaluated.system, nixeval_test_text(document, expected, "system"))
-        assert_eq(evaluated.builder, nixeval_test_text(document, expected, "builder"))
-        assert_eq(evaluated.args, nixeval_test_strings(document, nixeval_test_get(expected, "args")))
-        assert_eq(evaluated.input_sources, nixeval_test_strings(document, nixeval_test_get(expected, "input_sources")))
+    document: nix_json.nixeval_test_json(NIXEVAL_TEST_STAGE_A_DERIVATION_JSON)
+    root: nix_json.nixeval_test_object(document, document.root)
+    loop value_index in nix_json.nixeval_test_array(document, nix_json.nixeval_test_get(root, "values")) {
+        value: nix_json.nixeval_test_object(document, value_index)
+        evaluated: evaluator_api.nixeval_evaluate_derivation(nix_json.nixeval_test_text(document, value, "source"), nix_json.nixeval_test_text(document, value, "system")) !! panic("fixture derivation must evaluate natively")
+        expected: nix_json.nixeval_test_object(document, nix_json.nixeval_test_get(value, "jet_request"))
+        assert_eq(evaluated.name, nix_json.nixeval_test_text(document, expected, "name"))
+        assert_eq(evaluated.system, nix_json.nixeval_test_text(document, expected, "system"))
+        assert_eq(evaluated.builder, nix_json.nixeval_test_text(document, expected, "builder"))
+        assert_eq(evaluated.args, nix_json.nixeval_test_strings(document, nix_json.nixeval_test_get(expected, "args")))
+        assert_eq(evaluated.input_sources, nix_json.nixeval_test_strings(document, nix_json.nixeval_test_get(expected, "input_sources")))
         ^expected_outputs: [Int]{}
         if expected.get("outputs") == {
-            .Val(outputs) -> { expected_outputs = nixeval_test_array(document, outputs) }
-            .None -> expected_outputs.push(nixeval_test_get(expected, "output"))
+            .Val(outputs) -> { expected_outputs = nix_json.nixeval_test_array(document, outputs) }
+            .None -> expected_outputs.push(nix_json.nixeval_test_get(expected, "output"))
         }
         assert_eq(evaluated.outputs.len(), expected_outputs.len())
         loop expected_index in expected_outputs {
-            expected_output: nixeval_test_object(document, expected_index)
-            output: nixeval_test_output_named(evaluated.outputs, nixeval_test_text(document, expected_output, "name"))
-            assert_eq(output.method_algo, nixeval_test_text(document, expected_output, "method_algo"))
-            assert_eq(output.hash_hex, nixeval_test_text(document, expected_output, "hash_hex"))
+            expected_output: nix_json.nixeval_test_object(document, expected_index)
+            output: nixeval_test_output_named(evaluated.outputs, nix_json.nixeval_test_text(document, expected_output, "name"))
+            assert_eq(output.method_algo, nix_json.nixeval_test_text(document, expected_output, "method_algo"))
+            assert_eq(output.hash_hex, nix_json.nixeval_test_text(document, expected_output, "hash_hex"))
         }
     }
 }
@@ -1096,65 +1078,65 @@ nixeval_test_output_named: fn(outputs: [NixEvalDerivationOutput], name: String) 
 }
 
 #Test("nixeval breadth authority fixture matches pinned values and derivation inputs") {
-    document: nixeval_test_json(NIXEVAL_TEST_BREADTH_JSON)
-    root: nixeval_test_object(document, document.root)
+    document: nix_json.nixeval_test_json(NIXEVAL_TEST_BREADTH_JSON)
+    root: nix_json.nixeval_test_object(document, document.root)
     seeds: nixeval_test_seeds(document, root)
-    loop case_index in nixeval_test_array(document, nixeval_test_get(root, "authority_values")) {
-        value: nixeval_test_object(document, case_index)
-        source: nixeval_test_text(document, value, "source")
-        system: nixeval_test_text(document, value, "system")
-        responses: nixeval_test_string_map(document, nixeval_test_get(value, "authority"))
-        expected_packages: nixeval_test_strings(document, nixeval_test_get(value, "jet_packages"))
-        expected_cross_packages: nixeval_test_strings(document, nixeval_test_get(value, "jet_cross_packages"))
-        expected_unsupported: nixeval_test_strings(document, nixeval_test_get(value, "jet_unsupported"))
-        nix_value: nixeval_test_object(document, nixeval_test_get(value, "nix_value"))
-        assert_eq(nixeval_test_strings(document, nixeval_test_get(nix_value, "packages")), expected_packages)
+    loop case_index in nix_json.nixeval_test_array(document, nix_json.nixeval_test_get(root, "authority_values")) {
+        value: nix_json.nixeval_test_object(document, case_index)
+        source: nix_json.nixeval_test_text(document, value, "source")
+        system: nix_json.nixeval_test_text(document, value, "system")
+        responses: nixeval_test_string_map(document, nix_json.nixeval_test_get(value, "authority"))
+        expected_packages: nix_json.nixeval_test_strings(document, nix_json.nixeval_test_get(value, "jet_packages"))
+        expected_cross_packages: nix_json.nixeval_test_strings(document, nix_json.nixeval_test_get(value, "jet_cross_packages"))
+        expected_unsupported: nix_json.nixeval_test_strings(document, nix_json.nixeval_test_get(value, "jet_unsupported"))
+        nix_value: nix_json.nixeval_test_object(document, nix_json.nixeval_test_get(value, "nix_value"))
+        assert_eq(nix_json.nixeval_test_strings(document, nix_json.nixeval_test_get(nix_value, "packages")), expected_packages)
         ^nix_cross_packages: [String]{}
         if nix_value.get("cross_packages") == {
             .Val(cross_index) -> {
-                nix_cross_packages = nixeval_test_strings(document, cross_index)
+                nix_cross_packages = nix_json.nixeval_test_strings(document, cross_index)
             }
             .None -> {}
         }
         assert_eq(nix_cross_packages, expected_cross_packages)
         loop seed in seeds {
             authority: nixeval_test_map_authority(responses, "unlisted authority request")!
-            evaluated: nixeval_evaluate_devshell_with_import_authority(nixeval_test_breadth_variant(source, seed), system, Val(authority)) !! panic("authorized breadth value must evaluate")
+            evaluated: evaluator_api.nixeval_evaluate_devshell_authorized(nixeval_test_breadth_variant(source, seed), system, Val(authority)) !! panic("authorized breadth value must evaluate")
             assert_eq(evaluated.packages, expected_packages)
             assert_eq(evaluated.cross_packages, expected_cross_packages)
             assert_eq(evaluated.unsupported, expected_unsupported)
         }
     }
-    loop case_index in nixeval_test_array(document, nixeval_test_get(root, "authority_derivations")) {
-        value: nixeval_test_object(document, case_index)
-        source: nixeval_test_text(document, value, "source")
-        system: nixeval_test_text(document, value, "system")
-        responses: nixeval_test_string_map(document, nixeval_test_get(value, "authority"))
-        expected_inputs: nixeval_test_strings(document, nixeval_test_get(value, "jet_input_sources"))
+    loop case_index in nix_json.nixeval_test_array(document, nix_json.nixeval_test_get(root, "authority_derivations")) {
+        value: nix_json.nixeval_test_object(document, case_index)
+        source: nix_json.nixeval_test_text(document, value, "source")
+        system: nix_json.nixeval_test_text(document, value, "system")
+        responses: nixeval_test_string_map(document, nix_json.nixeval_test_get(value, "authority"))
+        expected_inputs: nix_json.nixeval_test_strings(document, nix_json.nixeval_test_get(value, "jet_input_sources"))
         loop seed in seeds {
             authority: nixeval_test_map_authority(responses, "unlisted authority request")!
-            evaluated: nixeval_evaluate_derivation_with_import_authority(nixeval_test_breadth_variant(source, seed), system, Val(authority)) !! panic("authorized fixed-output derivation must evaluate")
+            evaluated: evaluator_api.nixeval_evaluate_derivation_authorized(nixeval_test_breadth_variant(source, seed), system, Val(authority)) !! panic("authorized fixed-output derivation must evaluate")
             assert_eq(evaluated.input_sources, expected_inputs)
         }
-        nix_value: nixeval_test_object(document, nixeval_test_get(value, "nix_value"))
-        assert_eq(expected_inputs, nixeval_test_strings(document, nixeval_test_get(nix_value, "input_sources")))
+        nix_value: nix_json.nixeval_test_object(document, nix_json.nixeval_test_get(value, "nix_value"))
+        assert_eq(expected_inputs, nix_json.nixeval_test_strings(document, nix_json.nixeval_test_get(nix_value, "input_sources")))
     }
 }
 
 #Test("nixeval breadth derivation fixture matches native multi output request") {
-    document: nixeval_test_json(NIXEVAL_TEST_BREADTH_JSON)
-    root: nixeval_test_object(document, document.root)
-    loop case_index in nixeval_test_array(document, nixeval_test_get(root, "derivations")) {
-        value: nixeval_test_object(document, case_index)
-        evaluated: nixeval_evaluate_derivation(nixeval_test_text(document, value, "source"), nixeval_test_text(document, value, "system")) !! panic("breadth derivation must evaluate natively")
-        assert_eq(evaluated.input_sources, nixeval_test_strings(document, nixeval_test_get(value, "jet_input_sources")))
-        expected_outputs: nixeval_test_array(document, nixeval_test_get(value, "jet_outputs"))
+    document: nix_json.nixeval_test_json(NIXEVAL_TEST_BREADTH_JSON)
+    root: nix_json.nixeval_test_object(document, document.root)
+    loop case_index in nix_json.nixeval_test_array(document, nix_json.nixeval_test_get(root, "derivations")) {
+        value: nix_json.nixeval_test_object(document, case_index)
+        evaluated: evaluator_api.nixeval_evaluate_derivation(nix_json.nixeval_test_text(document, value, "source"), nix_json.nixeval_test_text(document, value, "system")) !! panic("breadth derivation must evaluate natively")
+        assert_eq(evaluated.input_sources, nix_json.nixeval_test_strings(document, nix_json.nixeval_test_get(value, "jet_input_sources")))
+        expected_outputs: nix_json.nixeval_test_array(document, nix_json.nixeval_test_get(value, "jet_outputs"))
         assert_eq(evaluated.outputs.len(), expected_outputs.len())
         loop expected_index in expected_outputs {
-            expected: nixeval_test_object(document, expected_index)
-            actual: nixeval_test_output_named(evaluated.outputs, nixeval_test_text(document, expected, "name"))
-            assert_eq(actual.method_algo, nixeval_test_text(document, expected, "method_algo"))
-            assert_eq(actual.hash_hex, nixeval_test_text(document, expected, "hash_hex"))
+            expected: nix_json.nixeval_test_object(document, expected_index)
+            actual: nixeval_test_output_named(evaluated.outputs, nix_json.nixeval_test_text(document, expected, "name"))
+            assert_eq(actual.method_algo, nix_json.nixeval_test_text(document, expected, "method_algo"))
+            assert_eq(actual.hash_hex, nix_json.nixeval_test_text(document, expected, "hash_hex"))
         }
     }
 }

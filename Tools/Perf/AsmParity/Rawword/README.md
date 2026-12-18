@@ -11,7 +11,7 @@ read. `ref.S` is the machine ceiling. It does the same work from the same
 generator, with the same layout. Each access is one instruction, with the
 index scaled into the address operand. Neither side checks anything on the
 access: every index is below the block's length by construction, and the
-`#Unsafe` block states this.
+`#Raw` block states this.
 
 The cell is a memory kernel cell (its `kernel` entry in `../cells.json`). Its
 release row (O2) must satisfy Jet / ceiling <= 1.00 in two measures:

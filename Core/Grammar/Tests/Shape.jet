@@ -8,6 +8,11 @@ use {
     core.grammar.plan.[GrammarField, GrammarPlan, GrammarShape, GrammarSource]
 }
 
+/// Analyzes `text` into a `GrammarPlan`, panicking on any fault.
+///
+/// ```jet
+/// plan_of("item : name=NAME ; NAME : [a-z]+ ;").shapes.len() // => 1
+/// ```
 plan_of: fn(text: String) -> GrammarPlan {
     if analyze(text, "", [GrammarSource]{}) == {
         .Ok(plan) -> plan
@@ -15,6 +20,11 @@ plan_of: fn(text: String) -> GrammarPlan {
     }
 }
 
+/// Analyzes `text` and returns all reported faults, or an empty list if valid.
+///
+/// ```jet
+/// faults_of("item : name=NAME ; NAME : [a-z]+ ;").len() // => 0
+/// ```
 faults_of: fn(text: String) -> [GrammarFault] {
     if analyze(text, "", [GrammarSource]{}) == {
         .Ok(_) -> [GrammarFault]{}
@@ -23,6 +33,11 @@ faults_of: fn(text: String) -> [GrammarFault] {
 }
 
 /// A field as it would be declared.
+///
+/// ```jet
+/// plan: plan_of("item : name=NAME ; NAME : [a-z]+ ;")
+/// show_field(plan, plan.shapes[0].fields[0]) // => name: String
+/// ```
 show_field: fn(plan: GrammarPlan, field: GrammarField) -> String {
     ^base: "String"
     if field.kind == .Flag { base = "Bool" }
@@ -34,6 +49,12 @@ show_field: fn(plan: GrammarPlan, field: GrammarField) -> String {
     "{field.name}: {base}"
 }
 
+/// Renders a list of `fields` in brace-delimited declaration form.
+///
+/// ```jet
+/// plan: plan_of("item : name=NAME ; NAME : [a-z]+ ;")
+/// show_fields(plan, plan.shapes[0].fields) // => {name: String}
+/// ```
 show_fields: fn(plan: GrammarPlan, fields: [GrammarField]) -> String {
     ^parts: [String]{}
     loop field in fields { parts.push(show_field(plan, field)) }
@@ -42,6 +63,11 @@ show_fields: fn(plan: GrammarPlan, fields: [GrammarField]) -> String {
 
 /// A shape as it would be declared: `Name{fields}` for a struct, or
 /// `Name = A(Rule) | B{fields} | C` for an enum.
+///
+/// ```jet
+/// plan: plan_of("item : name=NAME ; NAME : [a-z]+ ;")
+/// show(plan, plan.shapes[0]) // => Item{name: String}
+/// ```
 show: fn(plan: GrammarPlan, shape: GrammarShape) -> String {
     if !shape.is_enum { return "{shape.name}{show_fields(plan, shape.fields)}" }
     ^cases: [String]{}
@@ -56,6 +82,11 @@ show: fn(plan: GrammarPlan, shape: GrammarShape) -> String {
     "{shape.name} = {cases.join(" | ")}"
 }
 
+/// Analyzes `text` and formats every generated shape declaration.
+///
+/// ```jet
+/// shapes_of("item : name=NAME ; NAME : [a-z]+ ;")[0] // => Item{name: String}
+/// ```
 shapes_of: fn(text: String) -> [String] {
     plan: plan_of(text)
     ^shown: [String]{}
@@ -63,11 +94,16 @@ shapes_of: fn(text: String) -> [String] {
     shown
 }
 
+/// Asserts that `text` fails with a single `FieldShape` fault and returns it.
+///
+/// ```jet
+/// only_fault("a : '(' a ')' ;").kind == .FieldShape // => true
+/// ```
 only_fault: fn(text: String) -> GrammarFault {
     faults: faults_of(text)
     assert_eq(faults.len(), 1)
     assert_eq(faults[0].kind, GrammarFaultKind.FieldShape)
-    faults[0]
+    faults[0].copy()
 }
 
 #Test("an INI grammar gives a struct per rule of one alternative and an enum per rule of several") {

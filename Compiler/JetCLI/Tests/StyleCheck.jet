@@ -4,9 +4,10 @@
 // stays (rule g: its markers would become the type's); a trait impl moves
 // with its own markers where they were written, above it or in its head.
 use {
-    jet_cli.[jet_cli_fix_style]
-    jet_parser.[JetParserImplPlacementRule, parse_source, parser_impl_placement_exception, parser_impl_placement_lints]
+    shared5: jet_cli.shared5
+    impl_placement: jet_parser.impl_placement
 }
+use parser: jet_parser.shared
 
 // A struct with a marked trait impl and a marked inherent impl outside it.
 style_marked_source: fn() -> String {
@@ -15,39 +16,65 @@ style_marked_source: fn() -> String {
 
 #Test("impl placement: a marked inherent impl stays, a marked trait impl is flagged") {
     source: style_marked_source()
-    parsed: parse_source(source.bytes())
-    lints: parser_impl_placement_lints(parsed.names, parsed.program, source.bytes(), parsed.diagnostics)
+    parsed: parser.parse_source(source.bytes())
+    lints: impl_placement.lints(parsed.names, parsed.program, source.bytes(), parsed.diagnostics)
     assert_eq(lints.len(), 1)
     assert(lints[0].what.contains("`impl Meters.Add"))
     ^rules: [String]{}
     loop item in parsed.program.items {
         if item == .Impl(value) {
-            rule: parser_impl_placement_exception(parsed.names, value)
-            rules.push(if rule == Val(JetParserImplPlacementRule.MarkedInherent) { "g" } else if rule == None { "-" } else { "other" })
+            rule: impl_placement.exception(parsed.names, value)
+            rules.push(if rule == Val(impl_placement.Rule.MarkedInherent) { "g" } else if rule == None { "-" } else { "other" })
         }
     }
     assert_eq(rules.join(" "), "- g")
 }
 
+#Test("impl placement exempts an OS gate but not a local marker named Target") {
+    gated: `Meters: struct {
+    value: Int,
+}
+
+#Target(OS.Linux)
+impl Meters.Add(Int) {
+    add: fn(self, other: Int) -> Meters { Meters{value: self.value + other} }
+}
+`
+    parsed_gate: parser.parse_source(gated.bytes())
+    assert_eq(parsed_gate.diagnostics.len(), 0)
+    parsed_gate.program.items[1] == .Impl(impl_gate) ?? panic("OS-gated impl")
+    assert_eq(impl_placement.exception(parsed_gate.names, impl_gate), Val(impl_placement.Rule.TargetSpecific))
+    assert_eq(shared5.fix_style(gated).applied, 0)
+    local: "Target: struct {{ os: OS, impl Marker {{ sites: [.Impl] }} }}\n\n{gated}"
+    parsed: parser.parse_source(local.bytes())
+    assert_eq(parsed.diagnostics.len(), 0)
+    lints: impl_placement.lints(parsed.names, parsed.program, local.bytes(), parsed.diagnostics)
+    assert_eq(lints.len(), 1)
+    assert(lints[0].what.contains("`impl Meters.Add"))
+    moved: shared5.fix_style(local)
+    assert_eq(moved.applied, 1)
+    assert(moved.source.contains("    #Target(OS.Linux)\n    impl Add(Int)"))
+}
+
 #Test("jet fix --style moves a trait impl with the markers above it and leaves the marked inherent impl") {
     source: style_marked_source()
-    moved: jet_cli_fix_style(source)
+    moved: shared5.fix_style(source)
     assert_eq(moved.applied, 1)
     assert_eq(moved.deferred, 0)
     assert_eq(moved.source, "Meters: struct {{\n    value: Int,\n\n    #Commutative\n    impl Add(Int) {{\n        add: fn(self, other: Int) -> Meters {{ Meters{{value: self.value + other}} }}\n    }}\n}}\n\n#Inline\nimpl Meters {{\n    double: fn(self) -> Meters {{ Meters{{value: self.value * 2}} }}\n}}\n")
-    assert_eq(jet_cli_fix_style(moved.source).applied, 0)
+    assert_eq(shared5.fix_style(moved.source).applied, 0)
 }
 
 #Test("jet fix --style keeps a marker written in the trait impl's head") {
     source: "Money: struct {{\n    cents: Int,\n}}\n\nimpl Money.Mul(Int) #Commutative {{\n    mul: fn(self, rhs: Int) -> Money {{ Money{{cents: self.cents * rhs}} }}\n}}\n"
-    moved: jet_cli_fix_style(source)
+    moved: shared5.fix_style(source)
     assert_eq(moved.applied, 1)
     assert_eq(moved.source, "Money: struct {{\n    cents: Int,\n\n    impl Mul(Int) #Commutative {{\n        mul: fn(self, rhs: Int) -> Money {{ Money{{cents: self.cents * rhs}} }}\n    }}\n}}\n")
 }
 
 #Test("jet fix --style leaves an impl it cannot lift whole and counts it deferred") {
     source: "Tile: struct {{ size: Int }}\n\nimpl Tile {{\n    area: fn(self) -> Int {{ self.size }}\n}}\n"
-    moved: jet_cli_fix_style(source)
+    moved: shared5.fix_style(source)
     assert_eq(moved.applied, 0)
     assert_eq(moved.deferred, 1)
     assert_eq(moved.source, source)

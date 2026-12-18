@@ -61,13 +61,13 @@ that launches it.
 Before measuring, the main agent must admit a written pre-flight. Use the same
 trusted hello project, build profile, environment and machine for both compiler
 artifacts. Persist every process's stdout/stderr and exit status through the
-proof lane; retain verbose output from the pinned `GNU_TIME` exported by
-`Tools/Perf/Throughput/measure.mjs`, the canonical compile receipt,
+proof lane; retain the canonical compile receipt,
 emitted `out.rs` and `JET_TRACE_FILE` trace. After one warmup per arm, interleave
 at least three matched trials under `plain/trial-001/` and
 `optimized/trial-001/`, and so on. Each trial has `rc`, the canonical
-line-oriented `receipt` (factory tier `Aot`), `out.rs`, `trace.json`,
-`time.txt` and `invocation.json`.
+line-oriented `receipt` (factory tier `Aot`), `out.rs`, `trace.json` and
+`invocation.json`, whose recorded process window (below) is the trial's wall
+time.
 
 Keep the actual immutable project snapshot in the pair's `inputs/` directory
 and use that same absolute `JET_BOOTSTRAP_SOURCE_ROOT` for every process.

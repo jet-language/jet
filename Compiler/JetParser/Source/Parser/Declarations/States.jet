@@ -4,58 +4,86 @@
 // member as written; Core's `States` reads the body, and sema lowers what
 // it reads into the owner's state list.
 use {
-    jet_foundation.[
-        Span,
-        StateDecl,
-        TextEdit,
-    ]
-    jet_lexer.[
-        TOKEN_DSL_BODY,
-        TOKEN_IDENT,
-        TOKEN_LBRACE,
-        TOKEN_RBRACE,
-        token_text,
-    ]
+    foundation: jet_foundation.common
+    lexer: jet_lexer.shared
 }
 
+// A `States{…}` member as written, with the cursor past its `}`.
+ParsedStatesMember: struct {
+    head_span: foundation.Span,
+    open_span: foundation.Span,
+    raw: String,
+    raw_span: foundation.Span,
+    span: foundation.Span,
+}
+
+// Reads `States{…}` at the cursor. The body is the source between the
+// balanced braces (or the lexer's raw DSL body token). A body that never
+// closes is reported at its `{`, and the member then runs to the file's end.
+take_states_member: fn(state: ^shared.State) -> ParsedStatesMember {
+    head: shared.bump(^state)
+    open_pos: state.position
+    open: shared.current2(^state)
+    if shared.kind_at(^state, 1) == lexer.TOKEN_DSL_BODY && shared.kind_at(^state, 2) == lexer.TOKEN_RBRACE {
+        shared.bump(^state)
+        body: shared.bump(^state)
+        close: shared.bump(^state)
+        raw_span: foundation.Span{start: open.span.end, end: close.span.start}
+        return ParsedStatesMember{head_span: head.span.copy(), open_span: open.span.copy(), raw: lexer.token_text(state.tables[0], body), raw_span: raw_span, span: shared.cover(head.span, close.span)}
+    }
+    close_pos: shared.dsl_balanced_rbrace(state, open_pos)
+    if close_pos < 0 {
+        shared.add_error(^state, open.span, "this `States{{` never closes", "a `States{{…}}` body runs to its matching `}}`", "close the body with `}}`")
+        state.position = state.tokens.len() - 1
+        end: shared.current2(^state).span.start
+        raw_span: foundation.Span{start: open.span.end, end: end}
+        return ParsedStatesMember{head_span: head.span.copy(), open_span: open.span.copy(), raw: shared.dsl_source_slice(state, raw_span.start, raw_span.end), raw_span: raw_span, span: foundation.Span{start: head.span.start, end: end}}
+    }
+    close: state.tokens[close_pos]
+    state.position = close_pos + 1
+    raw_span: foundation.Span{start: open.span.end, end: close.span.start}
+    ParsedStatesMember{head_span: head.span.copy(), open_span: open.span.copy(), raw: shared.dsl_source_slice(state, raw_span.start, raw_span.end), raw_span: raw_span, span: shared.cover(head.span, close.span)}
+}
+
+shared: module {
 // `States` followed by `{`. The `{` may be spaced off, so a spaced head
 // reaches its own report instead of reading as a case, a group or a field.
-parser_states_member_ahead: fn(state: ^JetParserState) -> Bool {
-    parser_current_kind(^state) == TOKEN_IDENT && parser_value_at(^state, 0) == "States" && parser_kind_at(^state, 1) == TOKEN_LBRACE
+member_ahead: fn(state: ^State) -> Bool {
+    current_kind(^state) == lexer.TOKEN_IDENT && value_at(^state, 0) == "States" && kind_at(^state, 1) == lexer.TOKEN_LBRACE
 }
 
 // The `States{…}` member at the cursor, in the body of the struct or enum
 // `type_name_value`: its head, its raw body and where each sits. The lists
 // stay empty until sema lowers the body. A space between `States` and `{`
 // is refused (E3631) with an edit deleting it; the member is still read.
-parser_parse_states_member: fn(state: ^JetParserState, type_name_value: String, type_name_span: Span) -> StateDecl {
-    member: parser_take_states_member(^state)
+parse_states_member: fn(state: ^State, type_name_value: String, type_name_span: foundation.Span) -> foundation.StateDecl {
+    member: take_states_member(^state)
     if member.head_span.end != member.open_span.start {
-        parser_add_error_code_edit(
+        add_error_code_edit(
             ^state,
             "E3631",
-            Span{start: member.head_span.start, end: member.open_span.end},
+            foundation.Span{start: member.head_span.start, end: member.open_span.end},
             "`States {{` has a space before its `{{`",
             "a `States{{…}}` member opens with `States` touching its `{{`, as every DSL head does; a spaced `{{` would read as a case group in an enum",
             "write `States{{`",
-            TextEdit{span: Span{start: member.head_span.end, end: member.open_span.start}, new_text: ""},
+            foundation.TextEdit{span: foundation.Span{start: member.head_span.end, end: member.open_span.start}, new_text: ""},
         )
     }
-    StateDecl{
-        type_name: parser_intern(^state, type_name_value),
+    foundation.StateDecl{
+        type_name: intern(^state, type_name_value),
         type_name_span: type_name_span,
-        head_span: member.head_span,
-        raw: member.raw,
-        raw_span: member.raw_span,
-        span: member.span,
+        head_span: member.head_span.copy(),
+        raw: member.raw.copy(),
+        raw_span: member.raw_span.copy(),
+        span: member.span.copy(),
     }
 }
 
 // A `States{…}` member where no struct or enum owns it (E0158): `owner`
 // names the site. The member is skipped whole; its span is returned.
-parser_refuse_states_member: fn(state: ^JetParserState, owner: String) -> Span {
-    member: parser_take_states_member(^state)
-    parser_add_error_code(
+refuse_states_member: fn(state: ^State, owner: String) -> foundation.Span {
+    member: take_states_member(^state)
+    add_error_code(
         ^state,
         "E0158",
         member.span,
@@ -63,12 +91,12 @@ parser_refuse_states_member: fn(state: ^JetParserState, owner: String) -> Span {
         "a `States{{ … }}` member lists the states of the named struct or enum whose body holds it; traits, impls, modules, anonymous shapes and the file's top level own no states",
         "move `States{{ … }}` into the body of the named struct or enum it describes",
     )
-    member.span
+    member.span.copy()
 }
 
 // A second `States{…}` member of one owner (E0168), at the second member.
-parser_report_repeated_states_member: fn(state: ^JetParserState, member: StateDecl, type_name_value: String) {
-    parser_add_error_code(
+report_repeated_states_member: fn(state: ^State, member: foundation.StateDecl, type_name_value: String) {
+    add_error_code(
         ^state,
         "E0168",
         member.span,
@@ -77,40 +105,4 @@ parser_report_repeated_states_member: fn(state: ^JetParserState, member: StateDe
         "merge the states and moves into one `States{{ … }}` member",
     )
 }
-
-// A `States{…}` member as written, with the cursor past its `}`.
-ParsedStatesMember: struct {
-    head_span: Span,
-    open_span: Span,
-    raw: String,
-    raw_span: Span,
-    span: Span,
-}
-
-// Reads `States{…}` at the cursor. The body is the source between the
-// balanced braces (or the lexer's raw DSL body token). A body that never
-// closes is reported at its `{`, and the member then runs to the file's end.
-parser_take_states_member: fn(state: ^JetParserState) -> ParsedStatesMember {
-    head: parser_bump(^state)
-    open_pos: state.position
-    open: parser_current(^state)
-    if parser_kind_at(^state, 1) == TOKEN_DSL_BODY && parser_kind_at(^state, 2) == TOKEN_RBRACE {
-        parser_bump(^state)
-        body: parser_bump(^state)
-        close: parser_bump(^state)
-        raw_span: Span{start: open.span.end, end: close.span.start}
-        return ParsedStatesMember{head_span: head.span, open_span: open.span, raw: token_text(state.tables[0], body), raw_span: raw_span, span: parser_cover(head.span, close.span)}
-    }
-    close_pos: parser_dsl_balanced_rbrace(state, open_pos)
-    if close_pos < 0 {
-        parser_add_error(^state, open.span, "this `States{{` never closes", "a `States{{…}}` body runs to its matching `}}`", "close the body with `}}`")
-        state.position = state.tokens.len() - 1
-        end: parser_current(^state).span.start
-        raw_span: Span{start: open.span.end, end: end}
-        return ParsedStatesMember{head_span: head.span, open_span: open.span, raw: parser_dsl_source_slice(state, raw_span.start, raw_span.end), raw_span: raw_span, span: Span{start: head.span.start, end: end}}
-    }
-    close: state.tokens[close_pos]
-    state.position = close_pos + 1
-    raw_span: Span{start: open.span.end, end: close.span.start}
-    ParsedStatesMember{head_span: head.span, open_span: open.span, raw: parser_dsl_source_slice(state, raw_span.start, raw_span.end), raw_span: raw_span, span: parser_cover(head.span, close.span)}
 }

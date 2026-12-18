@@ -3,23 +3,22 @@
 // the same dependency order with the same provenance,
 // and a permuted copy of the revision plans identically (#4276 c39).
 use {
-    jet_env_model.[
-        ENVMODEL_ENVIRONMENT_SCHEMA,
-        PromptPathMode,
-        ReloadPolicy,
-        SecretGenerator,
-        SecretRotationPolicy,
-        envmodel_evaluate_env,
-        envmodel_evaluate_source,
-        envmodel_find_jet_binary,
-        envmodel_parse_program,
-        module_values_evaluate,
-        module_values_program,
-    ]
-    jet_foundation.[CtValue, ast_comptime_value_show]
-    jet_pkg_model.[EntryContribution, FactValue]
+    compiler_service: jet_env_model.compiler_service
+    foundation: jet_foundation.common
+    merge: jet_pkg_model.merge
     files: core.files
     process: core.process
+}
+use {
+    comptime: jet_foundation.comptime
+    env_model: jet_env_model.shared
+    env_plan_builder: jet_env_model.env_plan_builder
+    fact_law: jet_pkg_model.fact_law
+    lifecycle_mod: jet_env_model.lifecycle
+    module_eval: jet_env_model.module_eval
+    module_eval_support
+    module_eval_support.[envmodel_test_env_error]
+    plans: jet_env_model.plans
 }
 
 // `PORT` comes from a pure helper and feeds every consumer; `label` and
@@ -88,10 +87,10 @@ image.server: module { from: packages.app, expose: [STEP, BASE, PORT] }
 
 // What `run` prints when `jet run` builds `source` as a program.
 module_values_as_the_program_prints_them: fn(source: String) -[FS, Env, Exec, Time.Wait]> String {
-    dir: envmodel_test_fresh_dir("module-value-program")
+    dir: module_eval_support.envmodel_test_fresh_dir("module-value-program")
     program: files.join(dir, "main.jet")
     files.write(program, source) !! panic("write the program")
-    child: process.cmd([String]{envmodel_find_jet_binary(), "run", program}).stdout(.Capture).stderr(.Capture).spawn() !! panic("start jet run: {err:Debug}")
+    child: process.cmd([String]{compiler_service.envmodel_find_jet_binary(), "run", program}).stdout(.Capture).stderr(.Capture).spawn() !! panic("start jet run: {err:Debug}")
     receipt: child.wait() !! panic("await jet run: {err:Debug}")
     assert(receipt.code == 0, receipt.errors)
     files.remove_all(dir) !! panic("remove the program")
@@ -100,43 +99,43 @@ module_values_as_the_program_prints_them: fn(source: String) -[FS, Env, Exec, Ti
 
 #Test("module_values_with_and_without_run_match_the_program") {
     assert_eq(module_values_as_the_program_prints_them("{MODULE_VALUES_PLAIN_AND_RUN}{MODULE_VALUES_PRINTED}"), "8000 2 8002 web-8002")
-    dir: envmodel_test_oci_base_dir("module-value-plain")
+    dir: module_eval_support.envmodel_test_oci_base_dir("module-value-plain")
     source: "{MODULE_VALUES_PLAIN_AND_RUN}{MODULE_VALUES_CONSUMED}"
-    plan: envmodel_evaluate_env(source, dir) !! panic("the revision plans: {err.diagnostic.what}")
+    plan: env_plan_builder.envmodel_evaluate_env(source, dir) !! panic("the revision plans: {err.diagnostic.what}")
     assert_eq(plan.images[0].expose, [Int]{2, 8000, 8002})
-    modules: envmodel_evaluate_source(source, dir) !! panic("the revision evaluates")
+    modules: module_eval.envmodel_evaluate_source(source, dir) !! panic("the revision evaluates")
     entry: modules[0].entries[0].entry
-    assert_eq(envmodel_test_setting_value(entry, "base"), Val(FactValue.Text{value: "8000"}))
-    assert_eq(envmodel_test_setting_value(entry, "step"), Val(FactValue.Text{value: "2"}))
-    assert_eq(envmodel_test_setting_value(entry, "port"), Val(FactValue.Text{value: "8002"}))
-    assert_eq(envmodel_test_setting_value(entry, "label"), Val(FactValue.Text{value: "web-8002"}))
+    assert_eq(module_eval_support.envmodel_test_setting_value(entry, "base"), Val(fact_law.FactValue.Text{value: "8000"}))
+    assert_eq(module_eval_support.envmodel_test_setting_value(entry, "step"), Val(fact_law.FactValue.Text{value: "2"}))
+    assert_eq(module_eval_support.envmodel_test_setting_value(entry, "port"), Val(fact_law.FactValue.Text{value: "8002"}))
+    assert_eq(module_eval_support.envmodel_test_setting_value(entry, "label"), Val(fact_law.FactValue.Text{value: "web-8002"}))
     files.remove_all(dir) !! return
 }
 
 #Test("module_value_consumers_read_one_value_in_one_order") {
-    dir: envmodel_test_oci_base_dir("module-value-parity")
-    plan: envmodel_evaluate_env(MODULE_VALUE_SOURCE, dir) !! panic("the revision plans")
-    modules: envmodel_evaluate_source(MODULE_VALUE_SOURCE, dir) !! panic("the revision evaluates")
-    ^env_entry: EntryContribution?{None}
+    dir: module_eval_support.envmodel_test_oci_base_dir("module-value-parity")
+    plan: env_plan_builder.envmodel_evaluate_env(MODULE_VALUE_SOURCE, dir) !! panic("the revision plans")
+    modules: module_eval.envmodel_evaluate_source(MODULE_VALUE_SOURCE, dir) !! panic("the revision evaluates")
+    ^env_entry: merge.EntryContribution?{None}
     loop evaluated in modules {
         if evaluated.name == "dev" { env_entry = Val(evaluated.entries[0].entry.copy()) }
     }
     entry: env_entry ?? panic("the dev module has an environment entry")
-    assert_eq(envmodel_test_setting_value(entry, "port"), Val(FactValue.Text{value: "8001"}))
-    assert_eq(envmodel_test_setting_value(entry, "label"), Val(FactValue.Text{value: "ready"}))
+    assert_eq(module_eval_support.envmodel_test_setting_value(entry, "port"), Val(fact_law.FactValue.Text{value: "8001"}))
+    assert_eq(module_eval_support.envmodel_test_setting_value(entry, "label"), Val(fact_law.FactValue.Text{value: "ready"}))
     assert_eq(plan.images[0].expose, [Int]{8001})
     files.remove_all(dir) !! return
 }
 
 #Test("module_value_consumers_plan_a_permuted_revision_identically") {
-    dir: envmodel_test_oci_base_dir("module-value-permuted")
-    written: envmodel_evaluate_env(MODULE_VALUE_SOURCE, dir) !! panic("the revision plans")
-    permuted: envmodel_evaluate_env(MODULE_VALUE_SOURCE_PERMUTED, dir) !! panic("the permuted revision plans")
-    again: envmodel_evaluate_env(MODULE_VALUE_SOURCE, dir) !! panic("the revision plans again")
+    dir: module_eval_support.envmodel_test_oci_base_dir("module-value-permuted")
+    written: env_plan_builder.envmodel_evaluate_env(MODULE_VALUE_SOURCE, dir) !! panic("the revision plans")
+    permuted: env_plan_builder.envmodel_evaluate_env(MODULE_VALUE_SOURCE_PERMUTED, dir) !! panic("the permuted revision plans")
+    again: env_plan_builder.envmodel_evaluate_env(MODULE_VALUE_SOURCE, dir) !! panic("the revision plans again")
     assert_eq(written.images, permuted.images)
     assert_eq(written.prompt, permuted.prompt)
     assert_eq(written, again)
-    changed: envmodel_evaluate_env(MODULE_VALUE_SOURCE.replace("8000", "9000"), dir) !! panic("the changed revision plans")
+    changed: env_plan_builder.envmodel_evaluate_env(MODULE_VALUE_SOURCE.replace("8000", "9000"), dir) !! panic("the changed revision plans")
     assert_eq(changed.images[0].expose, [Int]{9001})
     assert(changed.images != written.images, "a changed value changes the plan")
     files.remove_all(dir) !! return
@@ -144,8 +143,8 @@ module_values_as_the_program_prints_them: fn(source: String) -[FS, Env, Exec, Ti
 
 #Test("module_value_self_cycle_is_reported_before_any_consumer") {
     source: "PORT: #run {{ PORT + 1 }}\nimage.server: module {{ from: packages.app, expose: [PORT] }}\n"
-    dir: envmodel_test_oci_base_dir("module-value-self-cycle")
-    error: envmodel_test_env_error(envmodel_evaluate_env(source, dir))
+    dir: module_eval_support.envmodel_test_oci_base_dir("module-value-self-cycle")
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(source, dir))
     assert_eq(error.code, "E0338")
     assert(error.what.contains("PORT -> PORT"), error.what)
     files.remove_all(dir) !! return
@@ -153,7 +152,7 @@ module_values_as_the_program_prints_them: fn(source: String) -[FS, Env, Exec, Ti
 
 #Test("module_value_multi_node_cycle_is_reported_before_any_consumer") {
     source: "FIRST: #run {{ SECOND + 1 }}\nSECOND: #run {{ FIRST + 1 }}\ndev: module {{ env.dev: Env{{ port: FIRST }} }}\n"
-    error: envmodel_test_env_error(envmodel_evaluate_env(source, envmodel_test_base_dir()))
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(source, module_eval_support.envmodel_test_base_dir()))
     assert_eq(error.code, "E0338")
     assert(error.what.contains("FIRST -> SECOND -> FIRST"), error.what)
 }
@@ -176,10 +175,10 @@ module_value_refusal_head: fn(rendered: String) -> String {
 
 // What `jet run` refuses `program` with.
 module_values_as_the_program_refuses_them: fn(program: String) -[FS, Env, Exec, Time.Wait]> String {
-    dir: envmodel_test_fresh_dir("module-value-refusal")
+    dir: module_eval_support.envmodel_test_fresh_dir("module-value-refusal")
     path: files.join(dir, "main.jet")
     files.write(path, program) !! panic("write the program")
-    child: process.cmd([String]{envmodel_find_jet_binary(), "run", path}).stdout(.Capture).stderr(.Capture).spawn() !! panic("start jet run: {err:Debug}")
+    child: process.cmd([String]{compiler_service.envmodel_find_jet_binary(), "run", path}).stdout(.Capture).stderr(.Capture).spawn() !! panic("start jet run: {err:Debug}")
     receipt: child.wait() !! panic("await jet run: {err:Debug}")
     assert(receipt.code != 0, receipt.output)
     files.remove_all(dir) !! panic("remove the program")
@@ -189,26 +188,26 @@ module_values_as_the_program_refuses_them: fn(program: String) -[FS, Env, Exec, 
 // `declarations` as a program that prints `TOTAL`, refused by `jet run`,
 // and as an environment whose image exposes `TOTAL`: the environment is
 // refused with the program's diagnostic at the program's place.
-module_value_refusal_matches_the_program: fn(declarations: String, slug: String) -[FS, Env, Exec, Time.Wait]> String {
+module_value_refusal_matches_the_program: fn(declarations: String, slug: String) -[FS, Env, Exec, Net, State.Read, State.Replace, Time.Wait]> String {
     program: "{declarations}\nrun: fn() {{ print(TOTAL) }}\n"
     expected: module_values_as_the_program_refuses_them(program)
     source: "{program}\nimage.server: module {{ from: packages.app, expose: [TOTAL] }}\n"
-    dir: envmodel_test_oci_base_dir(slug)
-    error: envmodel_test_env_error(envmodel_evaluate_env(source, dir))
+    dir: module_eval_support.envmodel_test_oci_base_dir(slug)
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(source, dir))
     files.remove_all(dir) !! panic("remove the environment")
-    assert_eq(module_value_refusal_head(envmodel_test_render("main.jet", source, error)), expected)
+    assert_eq(module_value_refusal_head(module_eval_support.envmodel_test_render("main.jet", source, error)), expected)
     expected
 }
 
 #Test("module_value_typed_struct_with_field_defaults_matches_the_program") {
     declarations: "Server: struct {{\n    port: Int{{80}},\n    host: String{{\"web\"}},\n}}\n\nSERVER: Server{{}}\n\nTOTAL: #run {{ SERVER.port + 1 }}\nLABEL: \"{{SERVER.host}}-{{TOTAL}}\"\n"
     assert_eq(module_values_as_the_program_prints_them("{declarations}\nrun: fn() {{ print(\"{{TOTAL}} {{LABEL}}\") }}\n"), "81 web-81")
-    dir: envmodel_test_oci_base_dir("module-value-typed")
+    dir: module_eval_support.envmodel_test_oci_base_dir("module-value-typed")
     source: "{declarations}\ndev: module {{ env.dev: Env{{ label: LABEL }} }}\n\nimage.server: module {{ from: packages.app, expose: [TOTAL] }}\n"
-    plan: envmodel_evaluate_env(source, dir) !! panic("the revision plans: {err.diagnostic.what}")
+    plan: env_plan_builder.envmodel_evaluate_env(source, dir) !! panic("the revision plans: {err.diagnostic.what}")
     assert_eq(plan.images[0].expose, [Int]{81})
-    modules: envmodel_evaluate_source(source, dir) !! panic("the revision evaluates")
-    assert_eq(envmodel_test_setting_value(modules[0].entries[0].entry, "label"), Val(FactValue.Text{value: "web-81"}))
+    modules: module_eval.envmodel_evaluate_source(source, dir) !! panic("the revision evaluates")
+    assert_eq(module_eval_support.envmodel_test_setting_value(modules[0].entries[0].entry, "label"), Val(fact_law.FactValue.Text{value: "web-81"}))
     files.remove_all(dir) !! return
 }
 
@@ -232,50 +231,50 @@ module_value_refusal_matches_the_program: fn(declarations: String, slug: String)
 }
 
 // The field names of a checked record, in order.
-module_value_field_names: fn(value: CtValue) -> [String] {
+module_value_field_names: fn(value: foundation.CtValue) -> [String] {
     if value == .Struct(_, fields) { return [loop field in fields { field.name.copy() }] }
-    panic("not a record: {ast_comptime_value_show(value)}")
+    panic("not a record: {comptime.ast_comptime_value_show(value)}")
 }
 
 SCHEMA_VALUES: "PROMPT: Prompt{{ label: \"x\", path: .Short }}\nLANGS: [\"rust\": Lang{{ enable: true, channel: .Stable }}]\n"
 
 #Test("environment_schema_types_the_programs_values") {
-    printed: module_values_as_the_program_prints_them("{SCHEMA_VALUES}\nrun: fn() {{ print(\"{{PROMPT.label ?? \"\"}} {{LANGS.len()}} {{PROMPT.strip == None}}\") }}\n\n{ENVMODEL_ENVIRONMENT_SCHEMA}")
+    printed: module_values_as_the_program_prints_them("{SCHEMA_VALUES}\nrun: fn() {{ print(\"{{PROMPT.label ?? \"\"}} {{LANGS.len()}} {{PROMPT.strip == None}}\") }}\n\n{compiler_service.ENVMODEL_ENVIRONMENT_SCHEMA}")
     assert_eq(printed, "x 1 true")
 }
 
 #Test("module_value_of_a_schema_type_is_its_written_fields") {
-    dir: envmodel_test_oci_base_dir("module-value-schema")
-    parsed: envmodel_parse_program(SCHEMA_VALUES) !! panic("the values parse: {err.diagnostic.what}")
-    values_program: module_values_program(parsed.program.items, SCHEMA_VALUES, [String:CtValue]{}, "") !! panic("the program builds: {err.diagnostic.what}")
-    outcome: module_values_evaluate(values_program.text, dir) !! panic("the compiler answers: {err.detail}")
+    dir: module_eval_support.envmodel_test_oci_base_dir("module-value-schema")
+    parsed: module_eval.envmodel_parse_program(SCHEMA_VALUES) !! panic("the values parse: {err.diagnostic.what}")
+    values_program: compiler_service.module_values_program(parsed.program.items, SCHEMA_VALUES, [String:foundation.CtValue]{}, "") !! panic("the program builds: {err.diagnostic.what}")
+    outcome: compiler_service.module_values_evaluate(values_program.text.copy(), dir) !! panic("the compiler answers: {err.detail}")
     files.remove_all(dir) !! panic("remove the directory")
     if outcome.refused == .Val(diagnostic) { panic("the values are refused: {diagnostic.what}") }
     assert_eq(outcome.unreadable, [String]{})
-    ^computed: [String:CtValue]{}
-    loop named in outcome.values { computed[named.name] = named.value }
+    ^computed: [String:foundation.CtValue]{}
+    loop named in outcome.values { computed[named.name] = named.value.copy() }
     prompt: computed.get("PROMPT") ?? panic("PROMPT is computed")
     assert_eq(module_value_field_names(prompt), [String]{"label", "path"})
-    assert(ast_comptime_value_show(prompt).contains("Short"), ast_comptime_value_show(prompt))
+    assert(comptime.ast_comptime_value_show(prompt).contains("Short"), comptime.ast_comptime_value_show(prompt))
     languages: computed.get("LANGS") ?? panic("LANGS is computed")
     if {
         languages == .Map(entries) -> {
             assert_eq(entries.len(), 1)
             assert_eq(module_value_field_names(entries[0].value), [String]{"enable", "channel"})
-            assert(ast_comptime_value_show(entries[0].value).contains("Stable"), ast_comptime_value_show(entries[0].value))
+            assert(comptime.ast_comptime_value_show(entries[0].value).contains("Stable"), comptime.ast_comptime_value_show(entries[0].value))
         }
-        else -> { panic("LANGS is a map: {ast_comptime_value_show(languages)}") }
+        else -> { panic("LANGS is a map: {comptime.ast_comptime_value_show(languages)}") }
     }
 }
 
 #Test("module_value_of_a_schema_type_is_refused_at_the_value_as_the_program_is") {
     declarations: "PROMPT: Prompt{{ label: 5 }}\n"
-    expected: module_values_as_the_program_refuses_them("{declarations}\nrun: fn() {{}}\n\n{ENVMODEL_ENVIRONMENT_SCHEMA}")
+    expected: module_values_as_the_program_refuses_them("{declarations}\nrun: fn() {{}}\n\n{compiler_service.ENVMODEL_ENVIRONMENT_SCHEMA}")
     source: "{declarations}\nimage.server: module {{ from: packages.app }}\n"
-    dir: envmodel_test_oci_base_dir("module-value-schema-refusal")
-    error: envmodel_test_env_error(envmodel_evaluate_env(source, dir))
+    dir: module_eval_support.envmodel_test_oci_base_dir("module-value-schema-refusal")
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(source, dir))
     files.remove_all(dir) !! panic("remove the environment")
-    head: module_value_refusal_head(envmodel_test_render("main.jet", source, error))
+    head: module_value_refusal_head(module_eval_support.envmodel_test_render("main.jet", source, error))
     assert_eq(head, expected)
     assert(head.contains("--> main.jet:1:"), head)
 }
@@ -297,10 +296,10 @@ dev: module {
 `
 
 #Test("env_field_values_are_the_compilers_in_any_order") {
-    dir: envmodel_test_oci_base_dir("env-field-values")
-    plan: envmodel_evaluate_env(ENV_FIELD_VALUES, dir) !! panic("the revision plans: {err.diagnostic.what}")
+    dir: module_eval_support.envmodel_test_oci_base_dir("env-field-values")
+    plan: env_plan_builder.envmodel_evaluate_env(ENV_FIELD_VALUES, dir) !! panic("the revision plans: {err.diagnostic.what}")
     assert_eq(plan.prompt, Val("dev-8001"))
-    assert_eq(plan.prompt_path, PromptPathMode.Full)
+    assert_eq(plan.prompt_path, plans.PromptPathMode.Full)
     assert_eq(plan.presets.len(), 2)
     loop preset in plan.presets {
         if preset.name == "ambient" {
@@ -309,10 +308,10 @@ dev: module {
         }
         if preset.name == "base" { assert_eq(preset.variables.get("MODE"), Val("dev")) }
     }
-    modules: envmodel_evaluate_source(ENV_FIELD_VALUES, dir) !! panic("the revision evaluates")
+    modules: module_eval.envmodel_evaluate_source(ENV_FIELD_VALUES, dir) !! panic("the revision evaluates")
     entry: modules[0].entries[0].entry
-    assert_eq(envmodel_test_setting_value(entry, "url"), Val(FactValue.Text{value: "http://localhost:8001"}))
-    assert_eq(envmodel_test_setting_value(entry, "port"), Val(FactValue.Text{value: "8001"}))
+    assert_eq(module_eval_support.envmodel_test_setting_value(entry, "url"), Val(fact_law.FactValue.Text{value: "http://localhost:8001"}))
+    assert_eq(module_eval_support.envmodel_test_setting_value(entry, "port"), Val(fact_law.FactValue.Text{value: "8001"}))
     files.remove_all(dir) !! return
 }
 
@@ -332,20 +331,20 @@ dev: module {
 `
 
 #Test("env_field_calls_are_computed_whole") {
-    dir: envmodel_test_oci_base_dir("env-field-calls")
-    modules: envmodel_evaluate_source(ENV_FIELD_CALLS, dir) !! panic("the revision evaluates")
+    dir: module_eval_support.envmodel_test_oci_base_dir("env-field-calls")
+    modules: module_eval.envmodel_evaluate_source(ENV_FIELD_CALLS, dir) !! panic("the revision evaluates")
     files.remove_all(dir) !! panic("remove the environment")
     entry: modules[0].entries[0].entry
-    assert_eq(envmodel_test_setting_value(entry, "port"), Val(FactValue.Text{value: "8002"}))
-    assert_eq(envmodel_test_setting_value(entry, "size"), Val(FactValue.Text{value: "8"}))
+    assert_eq(module_eval_support.envmodel_test_setting_value(entry, "port"), Val(fact_law.FactValue.Text{value: "8002"}))
+    assert_eq(module_eval_support.envmodel_test_setting_value(entry, "size"), Val(fact_law.FactValue.Text{value: "8"}))
 }
 
 #Test("env_field_cycle_names_the_fields_at_the_field") {
     source: "dev: module {{\n    env.dev: Env{{\n        port: label.len(),\n        label: \"x{{port}}\",\n    }}\n}}\n"
-    dir: envmodel_test_oci_base_dir("env-field-cycle")
-    error: envmodel_test_env_error(envmodel_evaluate_env(source, dir))
+    dir: module_eval_support.envmodel_test_oci_base_dir("env-field-cycle")
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(source, dir))
     files.remove_all(dir) !! panic("remove the environment")
-    head: module_value_refusal_head(envmodel_test_render("main.jet", source, error))
+    head: module_value_refusal_head(module_eval_support.envmodel_test_render("main.jet", source, error))
     assert_eq(error.code, "E0338")
     assert(error.what.contains("port -> label -> port") || error.what.contains("label -> port -> label"), error.what)
     assert(!error.what.contains("ENVMODEL_VALUE"), error.what)
@@ -354,10 +353,10 @@ dev: module {
 
 #Test("env_field_error_inside_a_nested_record_is_at_its_line") {
     source: "dev: module {{\n    env.dev: Env{{\n        presets: [\n            \"ambient\": {{ user: \"me\" }},\n            \"web\": {{ hostname: 5 }},\n        ],\n    }}\n}}\n"
-    dir: envmodel_test_oci_base_dir("env-field-nested-error")
-    error: envmodel_test_env_error(envmodel_evaluate_env(source, dir))
+    dir: module_eval_support.envmodel_test_oci_base_dir("env-field-nested-error")
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(source, dir))
     files.remove_all(dir) !! panic("remove the environment")
-    head: module_value_refusal_head(envmodel_test_render("main.jet", source, error))
+    head: module_value_refusal_head(module_eval_support.envmodel_test_render("main.jet", source, error))
     assert(head.contains("Jet.BindingTypeMismatch"), head)
     assert(head.contains("--> main.jet:5:32"), head)
     assert(!error.what.contains("ENVMODEL_VALUE"), error.what)
@@ -385,16 +384,16 @@ dev: module {
 `
 
 #Test("lifecycle_and_secret_values_are_the_compilers") {
-    dir: envmodel_test_oci_base_dir("env-lifecycle-secret-values")
-    plan: envmodel_evaluate_env(ENV_LIFECYCLE_SECRET_VALUES, dir) !! panic("the revision plans: {err.diagnostic.what}")
+    dir: module_eval_support.envmodel_test_oci_base_dir("env-lifecycle-secret-values")
+    plan: env_plan_builder.envmodel_evaluate_env(ENV_LIFECYCLE_SECRET_VALUES, dir) !! panic("the revision plans: {err.diagnostic.what}")
     files.remove_all(dir) !! panic("remove the environment")
     assert_eq(plan.lifecycle.git_hooks_path, Val("scripts/githooks"))
     assert_eq(plan.lifecycle.unset, [String]{"OLD_TOKEN"})
-    assert_eq(plan.lifecycle.reload, ReloadPolicy.Watch{paths: [String]{"src/app"}, debounce_ms: 200})
+    assert_eq(plan.lifecycle.reload, lifecycle_mod.ReloadPolicy.Watch{paths: [String]{"src/app"}, debounce_ms: 200})
     assert_eq(plan.secrets.len(), 1)
     assert_eq(plan.secrets[0].description, Val("key for scripts"))
     assert(!plan.secrets[0].required)
-    assert_eq(plan.secrets[0].generate, SecretGenerator.Random{length: 32})
+    assert_eq(plan.secrets[0].generate, env_model.SecretGenerator.Random{length: 32})
 }
 
 #Test("lifecycle_and_secret_value_errors_are_at_their_line") {
@@ -402,10 +401,10 @@ dev: module {
     secret: "dev: module {{\n    env.dev: Env{{\n        secrets: {{\n            API_KEY: {{ required: false, generate: random(length: \"x\" * 2) }},\n        }},\n    }}\n}}\n"
     sources: [String]{lifecycle, secret}
     loop source in sources {
-        dir: envmodel_test_oci_base_dir("env-lifecycle-secret-error")
-        error: envmodel_test_env_error(envmodel_evaluate_env(source, dir))
+        dir: module_eval_support.envmodel_test_oci_base_dir("env-lifecycle-secret-error")
+        error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(source, dir))
         files.remove_all(dir) !! panic("remove the environment")
-        head: module_value_refusal_head(envmodel_test_render("main.jet", source, error))
+        head: module_value_refusal_head(module_eval_support.envmodel_test_render("main.jet", source, error))
         assert(head.contains("--> main.jet:4:"), head)
         assert(!error.what.contains("ENVMODEL_VALUE"), error.what)
     }
@@ -431,19 +430,19 @@ dev: module {
 `
 
 #Test("secret_policy_calls_are_the_schemas") {
-    dir: envmodel_test_oci_base_dir("env-secret-policy-calls")
-    plan: envmodel_evaluate_env(ENV_SECRET_POLICY_CALLS, dir) !! panic("the revision plans: {err.diagnostic.what}")
+    dir: module_eval_support.envmodel_test_oci_base_dir("env-secret-policy-calls")
+    plan: env_plan_builder.envmodel_evaluate_env(ENV_SECRET_POLICY_CALLS, dir) !! panic("the revision plans: {err.diagnostic.what}")
     files.remove_all(dir) !! panic("remove the environment")
-    ^ages: [String:SecretRotationPolicy]{}
+    ^ages: [String:env_model.SecretRotationPolicy]{}
     loop secret in plan.secrets {
-        ages[secret.name] = secret.rotation
-        if secret.name == "DAILY" { assert_eq(secret.generate, SecretGenerator.Random{length: 32}) }
+        ages[secret.name] = secret.rotation.copy()
+        if secret.name == "DAILY" { assert_eq(secret.generate, env_model.SecretGenerator.Random{length: 32}) }
     }
-    assert_eq(ages.get("DAILY"), Val(SecretRotationPolicy.MaxAge{seconds: 7776000}))
-    assert_eq(ages.get("HOURLY"), Val(SecretRotationPolicy.MaxAge{seconds: 7200}))
-    assert_eq(ages.get("MINUTELY"), Val(SecretRotationPolicy.MaxAge{seconds: 1800}))
-    assert_eq(ages.get("SECONDLY"), Val(SecretRotationPolicy.MaxAge{seconds: 45}))
-    assert_eq(ages.get("FOREVER"), Val(SecretRotationPolicy.MaxAge{seconds: 9223372036854775807}))
+    assert_eq(ages.get("DAILY"), Val(env_model.SecretRotationPolicy.MaxAge{seconds: 7776000}))
+    assert_eq(ages.get("HOURLY"), Val(env_model.SecretRotationPolicy.MaxAge{seconds: 7200}))
+    assert_eq(ages.get("MINUTELY"), Val(env_model.SecretRotationPolicy.MaxAge{seconds: 1800}))
+    assert_eq(ages.get("SECONDLY"), Val(env_model.SecretRotationPolicy.MaxAge{seconds: 45}))
+    assert_eq(ages.get("FOREVER"), Val(env_model.SecretRotationPolicy.MaxAge{seconds: 9223372036854775807}))
 }
 
 #Test("secret_policy_call_errors_are_at_their_line") {
@@ -451,10 +450,10 @@ dev: module {
     length: "dev: module {{\n    env.dev: Env{{\n        secrets: {{\n            API_KEY: {{ required: false, generate: random(size: 32) }},\n        }},\n    }}\n}}\n"
     sources: [String]{age, length}
     loop source in sources {
-        dir: envmodel_test_oci_base_dir("env-secret-policy-error")
-        error: envmodel_test_env_error(envmodel_evaluate_env(source, dir))
+        dir: module_eval_support.envmodel_test_oci_base_dir("env-secret-policy-error")
+        error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(source, dir))
         files.remove_all(dir) !! panic("remove the environment")
-        head: module_value_refusal_head(envmodel_test_render("main.jet", source, error))
+        head: module_value_refusal_head(module_eval_support.envmodel_test_render("main.jet", source, error))
         assert(head.contains("--> main.jet:4:"), head)
         assert(!error.what.contains("ENVMODEL_VALUE"), error.what)
     }

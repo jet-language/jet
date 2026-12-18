@@ -1,0 +1,30 @@
+// `xs.para(limit: n)` runs one List adapter over at most n workers, and the
+// fused `xs.lazy().para(limit: n)` plane runs every `.map` / `.filter` stage
+// of an item in one pass before `.to_list()` or `.fold`. 130 items make
+// input chunks of 64, 64 and 2 for an unfiltered fold.
+run: fn() {
+    ^items: [Int]{}
+    loop i in 0..<130 { items.push(i) }
+
+    doubled: items.para(limit: 2).map(fn(n: Int) { n * 2 })
+    print("map: {doubled.len()} {doubled.first()} {doubled.last()} {doubled == items.map(fn(n: Int) { n * 2 })}")
+    evens: items.para(limit: 2).filter(fn(n: Int) { n % 2 == 0 })
+    print("filter: {evens.len()} {evens == items.filter(fn(n: Int) { n % 2 == 0 })}")
+    split: items.para(limit: 2).partition(fn(n: Int) { n % 3 == 0 })
+    print("partition: {split.false_.len()} {split.true_.len()} {split.true_.first()} {split.true_.last()}")
+    total: items.para(limit: 2).fold(fn() { 0 }, fn(acc: Int, n: Int) { acc + n }, fn(left: Int, right: Int) { left + right })
+    print("fold: {total} {total == items.fold(0, fn(acc: Int, n: Int) { acc + n })}")
+
+    serial: items.map(fn(n: Int) { n * 3 }).filter(fn(n: Int) { n % 2 == 0 })
+    fused: items.lazy().para(limit: 2).map(fn(n: Int) { n * 3 }).filter(fn(n: Int) { n % 2 == 0 }).to_list()
+    print("fused to_list: {fused.len()} {fused.first()} {fused.last()} {fused == serial}")
+    fused_total: items.lazy().para(limit: 2).map(fn(n: Int) { n * 3 }).filter(fn(n: Int) { n % 2 == 0 }).fold(fn() { 0 }, fn(acc: Int, n: Int) { acc + n }, fn(left: Int, right: Int) { left + right })
+    print("fused fold: {fused_total} {fused_total == serial.sum()}")
+
+    // The 65 survivors form two chunks, not three input ranges. Subtraction
+    // exposes the split: (0 + 2 + ... + 126) - 128, at every worker limit.
+    loop limit in [Int]{1, 2, 8} {
+        shape: items.lazy().para(limit: limit).filter(fn(n: Int) { n % 2 == 0 }).fold(fn() { 0 }, fn(acc: Int, n: Int) { acc + n }, fn(left: Int, right: Int) { left - right })
+        assert(shape == 3904, "fold must chunk survivors, not input ranges")
+    }
+}

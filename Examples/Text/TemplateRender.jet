@@ -1,0 +1,80 @@
+use template: core.text.template
+
+// A template is parsed once and rendered from any Encode value: tags name the
+// value's encoded fields, so a #Rename is the name a tag uses. An HTML
+// template escapes `{{name}}` and writes `{{{name}}}` raw; a text template
+// escapes nothing and refuses triple braces. Sections repeat over a list,
+// test a Bool or a present Option, and `{{^name}}` renders when the value is
+// false. Every failure is a TemplateError with the byte span, line and column
+// of the tag at fault, and every limit is refused before it is passed, with
+// no partial output.
+
+Line: struct {
+    name: String,
+    qty: Int,
+    price: Float,
+}
+
+Order: struct {
+    #Rename("customer_name") customer: String,
+    lines: [Line],
+    note: String?,
+    rush: Bool,
+}
+
+show: fn(label: String, rendered: String template.TemplateError!) {
+    if rendered == {
+        .Ok(text) -> print("{label}: {text}")
+        .Err(error) -> print("{label}: {error.kind} {error.start}..{error.end} | {error}")
+    }
+}
+
+run: fn() {
+    first: Order{
+        customer: "Ann & <Bo>",
+        lines: [Line]{{name: "tea", qty: 2, price: 3.5}, {name: "cup", qty: 1, price: 12.0}},
+        note: "ring twice",
+        rush: true,
+    }
+    second: Order{customer: "Cy", lines: [], note: None, rush: false}
+
+    page: template.parse_html("<p>{{{{customer_name}}}} | {{{{{{customer_name}}}}}}</p><ul>{{{{#lines}}}}<li>{{{{qty}}}} {{{{name}}}} at {{{{price}}}}</li>{{{{/lines}}}}{{{{^lines}}}}<li>empty</li>{{{{/lines}}}}</ul>{{{{#note}}}}<i>{{{{.}}}}</i>{{{{/note}}}}{{{{#rush}}}} RUSH{{{{/rush}}}}{{{{! staff only }}}}") !! panic("{err}")
+    print("nodes: {page.node_count()}")
+    // One parsed template, rendered for two orders.
+    show("html first", page.render(first))
+    show("html second", page.render(second))
+
+    plain: template.parse_text("{{{{customer_name}}}}: {{{{#lines}}}}{{{{qty}}}}x{{{{name}}}} {{{{/lines}}}}") !! panic("{err}")
+    show("text", plain.render(first))
+
+    // The encoded name is the one a tag uses.
+    old_name: template.parse_text("Dear {{{{customer}}}}") !! panic("{err}")
+    show("renamed field", old_name.render(first))
+    nested: template.parse_text("{{{{#lines}}}}{{{{name}}}}={{{{cost}}}} {{{{/lines}}}}") !! panic("{err}")
+    show("missing in a list", nested.render(first))
+    whole: template.parse_text("{{{{lines}}}}") !! panic("{err}")
+    show("list as text", whole.render(first))
+
+    // Malformed templates fail at parse.
+    loop source in ["Hi {{{{name", "Hi {{{{}}}}", "{{{{#lines}}}}x", "x{{{{/lines}}}}", "{{{{#a}}}}{{{{/b}}}}", "{{{{{{raw}}}}}}"] {
+        if template.parse_text(source) == {
+            .Ok(_) -> print("parsed {source}")
+            .Err(error) -> print("parse {source}: {error.kind} {error.start}..{error.end} | {error}")
+        }
+    }
+
+    // Limits.
+    show("output limit", page.render(first, template.TemplateLimits{max_output_bytes: 20}))
+    show("step limit", page.render(first, template.TemplateLimits{max_steps: 5}))
+    deep: template.parse_text("{{{{#lines}}}}{{{{#name}}}}{{{{#qty}}}}{{{{.}}}}{{{{/qty}}}}{{{{/name}}}}{{{{/lines}}}}") !! panic("{err}")
+    show("depth fits", deep.render(first))
+    show("depth limit", deep.render(first, template.TemplateLimits{max_depth: 2}))
+    if template.parse_text("{{{{#a}}}}{{{{#b}}}}{{{{#c}}}}x{{{{/c}}}}{{{{/b}}}}{{{{/a}}}}", template.TemplateLimits{max_depth: 2}) == {
+        .Ok(_) -> print("parsed too deep")
+        .Err(error) -> print("parse depth: {error.kind} {error.start}..{error.end}")
+    }
+    if template.parse_text("0123456789", template.TemplateLimits{max_template_bytes: 8}) == {
+        .Ok(_) -> print("parsed too large")
+        .Err(error) -> print("parse size: {error.kind} | {error}")
+    }
+}

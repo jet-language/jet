@@ -1,33 +1,18 @@
 // audit: read the bounded cross-run witness ledger. Runtime observations are
 // never described as whole-program proof.
 use {
-    jet_foundation.[
-        diagnostic_display_name,
-        diagnostic_registry_row,
-        diagnostic_theme_paint,
-        Diagnostic,
-        diagnostic_from_registry,
-        diagnostic_render_all,
-    ]
-    jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR]
+    foundation: jet_foundation.common
+    verbs: jet_driver.verbs
     cli_files: core.files
 }
-
-JetCLIMemoryRow: struct {
-    kind: String,
-    code: String,
-    source: String,
-    span_start: Int,
-    span_end: Int,
-    byte_spans: Bool,
-    scope: String,
-    provenance: String,
-    detail: String,
-    expected: String?,
-    repairs: [String],
+use {
+    diagnostics: jet_foundation.diagnostics
+    render: jet_foundation.render
+    status
+    status_read
 }
 
-jet_cli_text_has_control: fn(value: String) -> Bool {
+text_has_control: fn(value: String) -> Bool {
     raw: value.bytes()
     loop (index, byte) in raw {
         code: Int{byte}
@@ -40,89 +25,89 @@ jet_cli_text_has_control: fn(value: String) -> Bool {
     false
 }
 
-jet_cli_memory_field: fn(value: JetCLIStatusValue, name: String, line: Int) -> JetCLIStatusValue JetCLIReadError! {
-    Ok(jet_cli_status_get(value, name) ?? return Err(jet_cli_read_error("memory ledger row {line} is missing `{name}`")))
+memory_field: fn(value: status.Value2, name: String, line: Int) -> status.Value2 status_read.ReadError! {
+    Ok(status_read.status_get(value, name) ?? return Err(status_read.read_error("memory ledger row {line} is missing `{name}`")))
 }
 
-jet_cli_memory_string: fn(value: JetCLIStatusValue, name: String, line: Int) -> String JetCLIReadError! {
-    field: jet_cli_memory_field(value, name, line)!
-    Ok(jet_cli_status_string(Val(field)) ?? return Err(jet_cli_read_error("memory ledger row {line} `{name}` is not text")))
+memory_string: fn(value: status.Value2, name: String, line: Int) -> String status_read.ReadError! {
+    field: memory_field(value, name, line)!
+    Ok(status_read.status_string(Val(field)) ?? return Err(status_read.read_error("memory ledger row {line} `{name}` is not text")))
 }
 
-jet_cli_memory_safe: fn(value: JetCLIStatusValue, name: String, line: Int) -> String JetCLIReadError! {
-    text: jet_cli_memory_string(value, name, line)!
-    if text == "" || text.bytes().len() > 4096 || jet_cli_text_has_control(text) {
-        return Err(jet_cli_read_error("memory ledger row {line} `{name}` is empty, unsafe, or too long"))
+memory_safe: fn(value: status.Value2, name: String, line: Int) -> String status_read.ReadError! {
+    text: memory_string(value, name, line)!
+    if text == "" || text.bytes().len() > 4096 || text_has_control(text) {
+        return Err(status_read.read_error("memory ledger row {line} `{name}` is empty, unsafe, or too long"))
     }
     Ok(text)
 }
 
-jet_cli_memory_uint: fn(value: JetCLIStatusValue, name: String, line: Int) -> Int JetCLIReadError! {
-    field: jet_cli_memory_field(value, name, line)!
-    number: jet_cli_status_integer(Val(field)) ?? return Err(jet_cli_read_error("memory ledger row {line} `{name}` is not a non-negative integer"))
+memory_uint: fn(value: status.Value2, name: String, line: Int) -> Int status_read.ReadError! {
+    field: memory_field(value, name, line)!
+    number: status_read.status_integer(Val(field)) ?? return Err(status_read.read_error("memory ledger row {line} `{name}` is not a non-negative integer"))
     if number < 0 || number > 18446744073709551615 {
-        return Err(jet_cli_read_error("memory ledger row {line} `{name}` is not a non-negative integer"))
+        return Err(status_read.read_error("memory ledger row {line} `{name}` is not a non-negative integer"))
     }
     Ok(number)
 }
 
-jet_cli_memory_bool: fn(value: JetCLIStatusValue, name: String, line: Int) -> Bool JetCLIReadError! {
-    field: jet_cli_memory_field(value, name, line)!
-    Ok(jet_cli_status_boolean(Val(field)) ?? return Err(jet_cli_read_error("memory ledger row {line} `{name}` is not Bool")))
+memory_bool: fn(value: status.Value2, name: String, line: Int) -> Bool status_read.ReadError! {
+    field: memory_field(value, name, line)!
+    Ok(status_read.status_boolean(Val(field)) ?? return Err(status_read.read_error("memory ledger row {line} `{name}` is not Bool")))
 }
 
-jet_cli_memory_parse_row: fn(value: JetCLIStatusValue, line: Int) -> JetCLIMemoryRow JetCLIReadError! {
-    if !jet_cli_status_is_object(Val(value)) {
-        return Err(jet_cli_read_error("memory ledger row {line} is not an object"))
+memory_parse_row: fn(value: status.Value2, line: Int) -> shared5.MemoryRow status_read.ReadError! {
+    if !status_read.status_is_object(Val(value)) {
+        return Err(status_read.read_error("memory ledger row {line} is not an object"))
     }
-    schema: jet_cli_memory_string(value, "schema", line)!
-    version: jet_cli_memory_uint(value, "version", line)!
+    schema: memory_string(value, "schema", line)!
+    version: memory_uint(value, "version", line)!
     if schema != "jet.memory.ledger" || version != 1 {
-        return Err(jet_cli_read_error("memory ledger row {line} has an incompatible schema"))
+        return Err(status_read.read_error("memory ledger row {line} has an incompatible schema"))
     }
-    start: jet_cli_memory_uint(value, "span_start", line)!
-    end: jet_cli_memory_uint(value, "span_end", line)!
-    if start > end { return Err(jet_cli_read_error("memory ledger row {line} has a reversed span")) }
+    start: memory_uint(value, "span_start", line)!
+    end: memory_uint(value, "span_end", line)!
+    if start > end { return Err(status_read.read_error("memory ledger row {line} has a reversed span")) }
     ^expected: String?{None}
-    if jet_cli_status_get(value, "expected") == .Val(field) {
-        if field != JetCLIStatusValue.Null {
-            text: jet_cli_status_string(Val(field)) ?? return Err(jet_cli_read_error("memory ledger row {line} has invalid expected text"))
+    if status_read.status_get(value, "expected") == .Val(field) {
+        if field != status.Value2.Null {
+            text: status_read.status_string(Val(field)) ?? return Err(status_read.read_error("memory ledger row {line} has invalid expected text"))
             if text.len() > 4096 {
-                return Err(jet_cli_read_error("memory ledger row {line} has invalid expected text"))
+                return Err(status_read.read_error("memory ledger row {line} has invalid expected text"))
             }
             expected = Val(text)
         }
     }
-    repair_values: jet_cli_status_list(jet_cli_status_get(value, "repairs")) ?? return Err(jet_cli_read_error("memory ledger row {line} has invalid repairs"))
+    repair_values: status_read.status_list(status_read.status_get(value, "repairs")) ?? return Err(status_read.read_error("memory ledger row {line} has invalid repairs"))
     if repair_values.len() > 16 {
-        return Err(jet_cli_read_error("memory ledger row {line} has invalid repairs"))
+        return Err(status_read.read_error("memory ledger row {line} has invalid repairs"))
     }
     ^repairs: [String]{}
     loop repair in repair_values {
-        text: jet_cli_status_string(Val(repair)) ?? return Err(jet_cli_read_error("memory ledger row {line} has an invalid repair"))
+        text: status_read.status_string(Val(repair)) ?? return Err(status_read.read_error("memory ledger row {line} has an invalid repair"))
         if text == "" || text.len() > 4096 {
-            return Err(jet_cli_read_error("memory ledger row {line} has an invalid repair"))
+            return Err(status_read.read_error("memory ledger row {line} has an invalid repair"))
         }
         repairs.push(text)
     }
     Ok(
-        JetCLIMemoryRow{
-            kind: jet_cli_memory_safe(value, "kind", line)!,
-            code: jet_cli_memory_safe(value, "code", line)!,
-            source: jet_cli_memory_safe(value, "source", line)!,
+        shared5.MemoryRow{
+            kind: memory_safe(value, "kind", line)!,
+            code: memory_safe(value, "code", line)!,
+            source: memory_safe(value, "source", line)!,
             span_start: start,
             span_end: end,
-            byte_spans: jet_cli_memory_bool(value, "byte_spans", line)!,
-            scope: jet_cli_memory_safe(value, "scope", line)!,
-            provenance: jet_cli_memory_safe(value, "provenance", line)!,
-            detail: jet_cli_memory_safe(value, "detail", line)!,
+            byte_spans: memory_bool(value, "byte_spans", line)!,
+            scope: memory_safe(value, "scope", line)!,
+            provenance: memory_safe(value, "provenance", line)!,
+            detail: memory_safe(value, "detail", line)!,
             expected: expected,
             repairs: repairs,
         },
     )
 }
 
-jet_cli_memory_before: fn(left: JetCLIMemoryRow, right: JetCLIMemoryRow) -> Bool {
+memory_before: fn(left: shared5.MemoryRow, right: shared5.MemoryRow) -> Bool {
     if left.source != right.source { return left.source < right.source }
     if left.span_start != right.span_start { return left.span_start < right.span_start }
     if left.span_end != right.span_end { return left.span_end < right.span_end }
@@ -139,36 +124,51 @@ jet_cli_memory_before: fn(left: JetCLIMemoryRow, right: JetCLIMemoryRow) -> Bool
     left.repairs.len() < right.repairs.len()
 }
 
-jet_cli_memory_read: fn(path: String) -[FS]> [JetCLIMemoryRow] JetCLIReadError! {
+shared5: module {
+MemoryRow: struct {
+    kind: String,
+    code: String,
+    source: String,
+    span_start: Int,
+    span_end: Int,
+    byte_spans: Bool,
+    scope: String,
+    provenance: String,
+    detail: String,
+    expected: String?,
+    repairs: [String],
+}
+
+memory_read: fn(path: String) -[FS]> [MemoryRow] status_read.ReadError! {
     stat: cli_files.stat(path) !! {
         if err == .NotFound(_) {
-            return Err(jet_cli_read_error("no memory ledger exists at `{path}`"))
+            return Err(status_read.read_error("no memory ledger exists at `{path}`"))
         }
-        return Err(jet_cli_read_error("cannot inspect memory ledger `{path}`: {jet_cli_io_error_text(err)}"))
+        return Err(status_read.read_error("cannot inspect memory ledger `{path}`: {io_error_text(err)}"))
     }
     if !stat.is_file {
-        return Err(jet_cli_read_error("memory ledger `{path}` is not a regular file"))
+        return Err(status_read.read_error("memory ledger `{path}` is not a regular file"))
     }
     if stat.size > 4194304 {
-        return Err(jet_cli_read_error("memory ledger exceeds its 4 MiB safety limit"))
+        return Err(status_read.read_error("memory ledger exceeds its 4 MiB safety limit"))
     }
-    raw: cli_files.read(path) !! return Err(jet_cli_read_error("cannot read memory ledger `{path}`: {jet_cli_io_error_text(err)}"))
-    ^rows: [JetCLIMemoryRow]{}
+    raw: cli_files.read(path) !! return Err(status_read.read_error("cannot read memory ledger `{path}`: {io_error_text(err)}"))
+    ^rows: [MemoryRow]{}
     ^line: 0
     loop text in raw.lines() {
         if text.trim() == "" { skip }
         if rows.len() >= 65536 {
-            return Err(jet_cli_read_error("memory ledger has more than 65536 rows"))
+            return Err(status_read.read_error("memory ledger has more than 65536 rows"))
         }
         line += 1
-        tree: jet_cli_status_tree_parse(text) !! return Err(jet_cli_read_error("memory ledger row {line} is malformed"))
-        rows.push(jet_cli_memory_parse_row(jet_cli_status_from_tree(tree)!, line)!)
+        tree: status_read.status_tree_parse(text) !! return Err(status_read.read_error("memory ledger row {line} is malformed"))
+        rows.push(memory_parse_row(status_read.status_from_tree(tree)!, line)!)
     }
     // Stable merge sort by the same tuple; avoid quadratic insertion when the
     // bounded ledger contains its full 65,536 rows.
     ^width: 1
     loop width < rows.len() {
-        ^merged: [JetCLIMemoryRow]{}
+        ^merged: [MemoryRow]{}
         ^start: 0
         loop start < rows.len() {
             middle: if start + width < rows.len() { start + width } else { rows.len() }
@@ -177,7 +177,7 @@ jet_cli_memory_read: fn(path: String) -[FS]> [JetCLIMemoryRow] JetCLIReadError! 
             ^right: middle
             loop left < middle || right < end {
                 if {
-                    right >= end || (left < middle && !jet_cli_memory_before(rows[right], rows[left])) -> {
+                    right >= end || (left < middle && !memory_before(rows[right], rows[left])) -> {
                         merged.push(rows[left].copy())
                         left += 1
                     }
@@ -195,56 +195,56 @@ jet_cli_memory_read: fn(path: String) -[FS]> [JetCLIMemoryRow] JetCLIReadError! 
     Ok(rows)
 }
 
-jet_cli_memory_fail: fn(detail: String, color: Bool, json: Bool) -> JetCLIPlan {
-    row: diagnostic_registry_row("E2112") ?? panic("E2112 registry row missing")
-    diagnostic: diagnostic_from_registry("E2112", None, "Memory ledger cannot be used: {detail}.", row.why, row.fix)
+memory_fail: fn(detail: String, color: Bool, json: Bool) -> Plan4 {
+    row: foundation.diagnostic_registry_row("E2112") ?? panic("E2112 registry row missing")
+    diagnostic: diagnostics.diagnostic_from_registry("E2112", None, "Memory ledger cannot be used: {detail}.", row.why, row.fix)
     if json {
-        return jet_cli_done(jet_cli_render_all_json(None, "", "", [Diagnostic]{diagnostic}), "", JET_DRIVER_EXIT_USER_ERROR)
+        return done2(render_all_json(None, "", "", [foundation.Diagnostic]{diagnostic}), "", verbs.EXIT_USER_ERROR2)
     }
-    jet_cli_done("", diagnostic_render_all("", "", [Diagnostic]{diagnostic}, color), JET_DRIVER_EXIT_USER_ERROR)
+    done2("", render.diagnostic_render_all("", "", [foundation.Diagnostic]{diagnostic}, color), verbs.EXIT_USER_ERROR2)
 }
 
-jet_cli_audit_memory_at: fn(root: String, args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan {
-    operands: jet_cli_operands(args)
+at2: fn(root: String, args: [String], color: Bool, json: Bool) -[FS, Env]> Plan4 {
+    operands: operands2(args)
     if operands.len() > 0 {
-        return jet_cli_memory_fail("unexpected audit memory argument `{operands[0]}`", color, json)
+        return memory_fail("unexpected audit memory argument `{operands[0]}`", color, json)
     }
-    path: jet_cli_control_path("memory_ledger", "audit memory", args, "{root}/.jet/memory/ledger-v1.jsonl")
-    rows: jet_cli_memory_read(path) !! return jet_cli_memory_fail(err.message, color, json)
+    path: control_path("memory_ledger", "audit memory", args, "{root}/.jet/memory/ledger-v1.jsonl")
+    rows: memory_read(path) !! return memory_fail(err.message, color, json)
     if json {
-        ^values: [JetCLIStatusValue]{}
+        ^values: [status.Value2]{}
         loop row in rows {
             values.push(
-                jet_cli_status_object(
-                    [JetCLIStatusField]{
-                        jet_cli_status_field("kind", jet_cli_status_text(row.kind)),
-                        jet_cli_status_field("code", jet_cli_status_text(row.code)),
-                        jet_cli_status_field("source", jet_cli_status_text(row.source)),
-                        jet_cli_status_field("span_start", jet_cli_status_int(row.span_start)),
-                        jet_cli_status_field("span_end", jet_cli_status_int(row.span_end)),
-                        jet_cli_status_field("byte_spans", jet_cli_status_bool(row.byte_spans)),
-                        jet_cli_status_field("scope", jet_cli_status_text(row.scope)),
-                        jet_cli_status_field("provenance", jet_cli_status_text(row.provenance)),
-                        jet_cli_status_field("detail", jet_cli_status_text(row.detail)),
-                        jet_cli_status_field("repairs", jet_cli_status_texts(row.repairs)),
+                status.object3(
+                    [status.Field2]{
+                        status.field4("kind", status.text10(row.kind)),
+                        status.field4("code", status.text10(row.code)),
+                        status.field4("source", status.text10(row.source)),
+                        status.field4("span_start", status.int2(row.span_start)),
+                        status.field4("span_end", status.int2(row.span_end)),
+                        status.field4("byte_spans", status.bool4(row.byte_spans)),
+                        status.field4("scope", status.text10(row.scope)),
+                        status.field4("provenance", status.text10(row.provenance)),
+                        status.field4("detail", status.text10(row.detail)),
+                        status.field4("repairs", status.texts2(row.repairs)),
                     },
                 ),
             )
         }
-        memory: jet_cli_status_object(
-            [JetCLIStatusField]{
-                jet_cli_status_field("coverage", jet_cli_status_text("exercised runs only")),
-                jet_cli_status_field("witnesses", jet_cli_status_int(rows.len())),
-                jet_cli_status_field("rows", jet_cli_status_array(values)),
+        memory: status.object3(
+            [status.Field2]{
+                status.field4("coverage", status.text10("exercised runs only")),
+                status.field4("witnesses", status.int2(rows.len())),
+                status.field4("rows", status.array3(values)),
             },
         )
-        return jet_cli_done("{jet_cli_status_render("audit.memory", true, [JetCLIStatusField]{jet_cli_status_field("memory", memory)})}\n", "", JET_DRIVER_EXIT_OK)
+        return done2("{status.render10("audit.memory", true, [status.Field2]{status.field4("memory", memory)})}\n", "", verbs.EXIT_OK2)
     }
-    title: diagnostic_theme_paint(color, "1;36", "jet audit memory")
+    title: render.diagnostic_theme_paint(color, "1;36", "jet audit memory")
     ^out: "{title}\nCoverage: exercised runs only\nWitnesses: {rows.len()}\n"
     if rows.len() == 0 { out = "{out}\nNo runtime memory witnesses recorded.\n" }
     loop row in rows {
-        out = "{out}\n{row.source}:{row.span_start}..{row.span_end}  {row.kind} {diagnostic_display_name(row.code)}\n  Scope: {row.scope}\n  Provenance: {row.provenance}\n  Witness: {row.detail}\n"
+        out = "{out}\n{row.source}:{row.span_start}..{row.span_end}  {row.kind} {foundation.diagnostic_display_name(row.code)}\n  Scope: {row.scope}\n  Provenance: {row.provenance}\n  Witness: {row.detail}\n"
         if {
             row.repairs.len() == 1 && row.byte_spans && row.expected != None -> {
                 out = "{out}  Static repair: {row.repairs[0]}\n"
@@ -256,5 +256,6 @@ jet_cli_audit_memory_at: fn(root: String, args: [String], color: Bool, json: Boo
             }
         }
     }
-    jet_cli_done(out, "", JET_DRIVER_EXIT_OK)
+    done2(out, "", verbs.EXIT_OK2)
+}
 }

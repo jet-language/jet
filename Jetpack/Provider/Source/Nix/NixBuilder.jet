@@ -128,7 +128,7 @@ NativeNixBuild: struct {
 // Execute one evaluated derivation in the shared native sandbox.
 provider_nix_build_derivation: fn(roots: HangarRoots, source_dir: String, evaluation: NixNativeDerivation) -[FS, Env, Exec, Time.Wait, State]> NativeNixBuild NativeNixBuildError! {
     status: foundation_native_sandbox_status()
-    if !status.available { return Err(NativeNixBuildError.SandboxUnavailable(status.reason)) }
+    if !status.available { return Err(NativeNixBuildError.SandboxUnavailable(status.reason.copy())) }
     nix_builder_validate_source_dir(source_dir)!
     nix_builder_validate_builder(evaluation)!
     if evaluation.input_sources.len() > 0 {
@@ -137,7 +137,7 @@ provider_nix_build_derivation: fn(roots: HangarRoots, source_dir: String, evalua
     nix_builder_validate_literal_store_paths(evaluation)!
     scratch: NixBuildScratch.new(roots.hangar_dir(), evaluation.drv_path)!
     if nix_builder_run_in_scratch(scratch, source_dir, evaluation) == {
-        .Ok(built) -> return Ok(NativeNixBuild{drv_path: evaluation.drv_path.copy(), outputs: built.outputs, sandbox_mechanism: built.mechanism, sandbox_policy: built.policy, scratch: scratch})
+        .Ok(built) -> return Ok(NativeNixBuild{drv_path: evaluation.drv_path.copy(), outputs: built.outputs.copy(), sandbox_mechanism: built.mechanism.copy(), sandbox_policy: built.policy.copy(), scratch: scratch})
         .Err(error) -> {
             scratch.remove()
             return Err(error)
@@ -175,7 +175,7 @@ nix_builder_run_in_scratch: fn(scratch: NixBuildScratch, source_dir: String, eva
         digest: pkg_try_output_hash_of(path) !! return Err(NativeNixBuildError.Store("output `{name}`: {err.message()}"))
         outputs[name] = NativeNixOutput{name: name.copy(), store_path: declared.path.copy(), path: path, digest: digest}
     }
-    Ok({outputs: outputs, mechanism: sandbox.mechanism, policy: sandbox.policy})
+    Ok({outputs: outputs, mechanism: sandbox.mechanism.copy(), policy: sandbox.policy.copy()})
 }
 
 // Replace every declared output store path in `value` with its sandbox
@@ -237,7 +237,7 @@ nix_builder_admit: fn(verification: StoreVerification, roots: HangarRoots, build
         facts["nix.output.{name}.digest"] = output.digest.copy()
     }
     identity: CacheIdentity{
-        source_fingerprint: primary.digest,
+        source_fingerprint: primary.digest.copy(),
         recipe_fingerprint: pkg_sha256_hex(PROVIDER_NIX_RECIPE_ID.bytes()),
         policy_fingerprint: env_cache_policy_fingerprint(false),
         platform: pkg_host_platform(),
@@ -258,10 +258,10 @@ nix_builder_admit: fn(verification: StoreVerification, roots: HangarRoots, build
         name: nix_builder_name_from_store_path(primary.store_path),
         version: version.copy(),
         reference: reference.copy(),
-        out: primary.path,
+        out: primary.path.copy(),
         bin: bin,
         rlib: "",
-        envelope: Envelope{output_hash: primary.digest, platform: identity.platform, signature: "", provenance: "{reference} via nix-native-build"},
+        envelope: Envelope{output_hash: primary.digest.copy(), platform: identity.platform.copy(), signature: "", provenance: "{reference} via nix-native-build"},
         cache_identity: identity,
         source_state: SourceState.Built,
         named_outputs: nixeval_key_ordered(named_outputs),
@@ -366,7 +366,7 @@ nix_builder_command_failure: fn(receipt: ProcessReceipt) -> String {
 nix_builder_name_from_store_path: fn(path: String) -> String {
     parts: nix_path_basename(path).split_once("-") ?? return "nix-output"
     if parts.after == "" { return "nix-output" }
-    parts.after
+    parts.after.copy()
 }
 
 // Add owner access to every non-symlink node so the tree can be removed.

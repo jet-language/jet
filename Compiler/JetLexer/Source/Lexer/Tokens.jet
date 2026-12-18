@@ -2,116 +2,15 @@
 // original source. A token names its exact source spelling (`text`) and its
 // decoded value (`decoded`) in the lexed source's `NameTable`; literal facts
 // live in `TokenTables.literals`, so a token holds no heap data.
-use jet_foundation.[
-    Diagnostic,
-    Name,
-    NameTable,
-    Span,
-    name_empty,
-    name_find,
-    name_index,
-    name_intern,
-    name_table_compilation,
-    name_text,
-]
-
-Token: struct {
-    kind: Int,
-    span: Span,
-    text: Name,
-    decoded: Name,
-    // Row in `TokenTables.literals`, or -1 when the token has no literal facts.
-    literal: Int,
-}
-
-// Number and string facts of one literal token. Quoted text right after
-// `Name{`, `.{` or `[U8]{` may be a typed head's body, which the lexer can't
-// tell from a block's first line, so it gets two readings: this row decodes
-// its escapes, and the row `head` (with spelling `head_decoded`) keeps its
-// backslashes as written or reads its `\xNN` escapes as bytes. The parser
-// picks one (parser_text_reading) and reports that reading's diagnostics
-// (text_reading_diagnostics): what it kept in `deferred`, and an E0001 for
-// each of its `escapes`. A byte asset's plain reading has one unknown escape
-// per byte, so it builds its diagnostics only if the parser picks it.
-TokenLiteral: struct {
-    integer: Int?,
-    decimal: Float?,
-    suffix: Name,
-    interpolations: Int,
-    string_parts: [StringPart],
-    // The typed-head reading's row, or -1 when no typed head can take the text.
-    head: Int,
-    head_decoded: Name,
-    deferred: [Diagnostic],
-    escapes: [TextEscape],
-}
-
-// An escape a deferred reading doesn't know: `span` covers the `\` and the
-// escaped scalar, whose UTF-8 bytes `bytes` packs, first byte highest. It
-// reports right before `deferred[before]`, where the lexer met it.
-TextEscape: struct {
-    span: Span,
-    bytes: Int,
-    before: Int,
-}
-
-StringPart: struct {
-    kind: Int,
-    span: Span,
-    text: Name,
-    byte: Int,
-    tokens: [Token],
-}
-
-STRING_PART_TEXT: 1
-
-STRING_PART_INTERPOLATION: 2
-
-STRING_PART_BYTE: 3
-
-// The spellings and literal facts a lexed source's tokens refer to,
-// interpolated tokens included.
-TokenTables: struct {
-    names: NameTable,
-    literals: [TokenLiteral],
-    // Per token kind, the name id of its one spelling once a keyword or
-    // punctuation token of that kind interned it (-1 before), so the next
-    // such token skips the hash probe (`intern_token_source`).
-    spellings: [Int],
-    has_fences: Bool{false},
-    has_paste: Bool{false},
-    // Set by `lexed_sweep_names`: `name_remap[local_id]` is the compilation
-    // `Name` id for each local spelling, `global_slots` maps `global_id ->
-    // local_id` in O(1) (`(global_id << 32) | (local_id + 1)`), and
-    // `late_local_start`/`late_global_start`/`global_next` track synthetic
-    // spellings minted by the parser after the sweep so the caller merges
-    // them into the compilation `NameTable` and remaps their ids.
-    name_remap: [Name]{[Name]{}},
-    global_slots: [Int]{[Int]{}},
-    global_mask: Int{0},
-    global_next: Int{0},
-    late_local_start: Int{0},
-    late_global_start: Int{0},
-}
+use foundation: jet_foundation.common
+use names: jet_foundation.names
 
 // Sentinel base for parser-interned spellings minted after `lexed_sweep_names`
 // (bit 29: disjoint from compilation Name ids and safe under `<< 32`).
 TOKEN_LATE_NAME_BASE: 536870912
 
-Lexed: struct {
-    tokens: [Token],
-    tables: TokenTables,
-    diagnostics: [Diagnostic],
-}
-
 // One `TokenTables.spellings` slot per token kind.
 TOKEN_KIND_SLOTS: 115
-
-token_tables: fn() -> TokenTables {
-    ^spellings: [Int]{}
-    loop _ in 0..<TOKEN_KIND_SLOTS { spellings.push(-1) }
-    TokenTables{names: name_table_compilation(), literals: [TokenLiteral]{}, spellings: spellings.move()}
-}
 
 token_global_slot_insert: fn(slots: ^[Int], mask: Int, global_id: Int, local_id: Int) {
     ^slot: Int{wrapping(I64{global_id} * I64{2654435761}) & I64{mask}}
@@ -128,35 +27,21 @@ token_global_slot_insert: fn(slots: ^[Int], mask: Int, global_id: Int, local_id:
 // Maps a swept compilation `Name` id back to its local id in `tables.names`
 // in O(1); returns `name` unchanged when `tables` has not been swept or when
 // `name` maps to itself (including id 0 and the well-known prefix).
-token_local_name: fn(tables: TokenTables, name: Name) -> Name {
-    if tables.global_mask == 0 { return Name{id: name.id} }
-    g: name_index(name)
+token_local_name: fn(tables: shared.TokenTables, name: names.Name) -> names.Name {
+    if tables.global_mask == 0 { return names.Name{id: name.id} }
+    g: names.name_index(name)
     if g >= TOKEN_LATE_NAME_BASE {
-        return Name{id: U32{tables.late_local_start + (g - TOKEN_LATE_NAME_BASE)}}
+        return names.Name{id: U32{tables.late_local_start + (g - TOKEN_LATE_NAME_BASE)}}
     }
-    if g < tables.name_remap.len() && tables.name_remap[g] == name { return Name{id: name.id} }
+    if g < tables.name_remap.len() && tables.name_remap[g] == name { return names.Name{id: name.id} }
     mask: tables.global_mask
     ^slot: Int{wrapping(I64{g} * I64{2654435761}) & I64{mask}}
     loop {
         entry: tables.global_slots[slot]
-        if entry == 0 { return Name{id: name.id} }
-        if (entry >> 32) == g { return Name{id: U32{(entry & 0xffffffff) - 1}} }
+        if entry == 0 { return names.Name{id: name.id} }
+        if (entry >> 32) == g { return names.Name{id: U32{(entry & 0xffffffff) - 1}} }
         slot = (slot + 1) & mask
     }
-    Name{id: name.id}
-}
-
-// The spelling of `name` (swept or unswept) in `tables`.
-token_name_text: fn(tables: TokenTables, name: Name) -> String {
-    name_text(tables.names, token_local_name(tables, name))
-}
-
-// The `Name` id of `text` in `tables` (in the swept compilation id space when
-// `lexed_sweep_names` has run, otherwise local); never interns.
-token_find_name: fn(tables: TokenTables, text: String) -> Name? {
-    local: name_find(tables.names, text) ?? return None
-    if tables.name_remap.len() == 0 { return Val(local) }
-    Val(tables.name_remap[name_index(local)])
 }
 
 // Returns `text`'s existing `Name` id in `tables` without interning when
@@ -165,23 +50,208 @@ token_find_name: fn(tables: TokenTables, text: String) -> Name? {
 // compound import paths, raw DSL slices, fence expansions), assigning a
 // disjoint provisional id `>= TOKEN_LATE_NAME_BASE` that `ast_merge_late_names`
 // later interns into the compilation `NameTable`.
-token_intern_name: fn(tables: ^TokenTables, text: String) -> Name {
-    if token_find_name(tables, text) == .Val(existing) { return existing }
-    local: name_intern(^tables.names, text)
+token_intern_name: fn(tables: ^shared.TokenTables, text: String) -> names.Name {
+    if shared.token_find_name(tables, text) == .Val(existing) { return existing }
+    local: names.name_intern(^tables.names, text)
     if tables.global_mask == 0 { return local }
-    local_id: name_index(local)
+    local_id: names.name_index(local)
     g: tables.global_next
     tables.global_next += 1
-    loop tables.name_remap.len() <= local_id { tables.name_remap.push(name_empty()) }
-    tables.name_remap[local_id] = Name{id: U32{g}}
-    Name{id: U32{g}}
+    loop tables.name_remap.len() <= local_id { tables.name_remap.push(names.name_empty()) }
+    tables.name_remap[local_id] = names.Name{id: U32{g}}
+    names.Name{id: U32{g}}
 }
 
-lexer_sweep_tokens: fn(tokens: ^[Token], remap: [Name]) {
+sweep_tokens: fn(tokens: ^[shared.Token], remap: [names.Name]) {
     loop index in 0..<tokens.len() {
-        tokens[index].text = remap[name_index(tokens[index].text)]
-        tokens[index].decoded = remap[name_index(tokens[index].decoded)]
+        tokens[index].text = remap[names.name_index(tokens[index].text)]
+        tokens[index].decoded = remap[names.name_index(tokens[index].decoded)]
     }
+}
+
+// Whether `token` is an authored `;`: an accepted one (above), or the
+// full-width `;` of a source lexed with no terminator pass (an interpolation
+// hole).
+token_is_authored_semicolon: fn(token: shared.Token) -> Bool {
+    token.kind == shared.TOKEN_SEMI && (token.literal == -2 || token.span.start < token.span.end)
+}
+
+token_integer: fn(tables: shared.TokenTables, token: shared.Token) -> Int? {
+    if token.literal < 0 { return None }
+    tables.literals[token.literal].integer.copy()
+}
+
+token_decimal: fn(tables: shared.TokenTables, token: shared.Token) -> Float? {
+    if token.literal < 0 { return None }
+    tables.literals[token.literal].decimal.copy()
+}
+
+token_suffix: fn(tables: shared.TokenTables, token: shared.Token) -> String {
+    if token.literal < 0 { return "" }
+    shared.token_name_text(tables, tables.literals[token.literal].suffix)
+}
+
+token_suffix_name: fn(tables: shared.TokenTables, token: shared.Token) -> names.Name {
+    if token.literal < 0 { return names.name_empty() }
+    tables.literals[token.literal].suffix
+}
+
+token_interpolations: fn(tables: shared.TokenTables, token: shared.Token) -> Int {
+    if token.literal < 0 { return 0 }
+    tables.literals[token.literal].interpolations
+}
+
+token_string_part_count: fn(tables: shared.TokenTables, token: shared.Token) -> Int {
+    if token.literal < 0 { return 0 }
+    tables.literals[token.literal].string_parts.len()
+}
+
+token_string_parts: fn(tables: shared.TokenTables, token: shared.Token) -> [shared.StringPart] {
+    if token.literal < 0 { return [shared.StringPart]{} }
+    tables.literals[token.literal].string_parts.copy()
+}
+
+shifted_token_span: fn(span: foundation.Span, offset: Int) -> foundation.Span {
+    foundation.Span{start: span.start + offset, end: span.end + offset}
+}
+
+// Moves a literal row's string parts, their tokens, its deferred diagnostics
+// and escapes, and its typed-head reading by `offset`.
+literal_shift_spans: fn(row: Int, offset: Int, literals: ^[shared.TokenLiteral]) {
+    loop part_index in 0..<literals[row].string_parts.len() {
+        literals[row].string_parts[part_index].span = shifted_token_span(literals[row].string_parts[part_index].span, offset)
+        loop nested_index in 0..<literals[row].string_parts[part_index].tokens.len() {
+            ^nested: literals[row].string_parts[part_index].tokens[nested_index]
+            shared.token_shift_spans(^nested, offset, ^literals)
+            literals[row].string_parts[part_index].tokens[nested_index] = nested
+        }
+    }
+    loop index in 0..<literals[row].deferred.len() {
+        ^diagnostic: literals[row].deferred[index].copy()
+        shared.shifted_diagnostic(^diagnostic, offset)
+        literals[row].deferred[index] = diagnostic
+    }
+    loop index in 0..<literals[row].escapes.len() {
+        literals[row].escapes[index].span = shifted_token_span(literals[row].escapes[index].span, offset)
+    }
+    if literals[row].head >= 0 { literal_shift_spans(literals[row].head, offset, ^literals) }
+}
+
+// `without_comments`: the code tokens of `tokens`, comment trivia dropped, in
+// source order.
+without_comments: fn(tokens: [shared.Token]) -> [shared.Token] {
+    ^kept: [shared.Token]{}
+    loop token in tokens {
+        if token.kind != shared.TOKEN_LINE_COMMENT && token.kind != shared.TOKEN_BLOCK_COMMENT {
+            kept.push(token.copy())
+        }
+    }
+    kept
+}
+
+shared: module {
+Token: struct {
+    kind: Int,
+    span: foundation.Span,
+    text: names.Name,
+    decoded: names.Name,
+    // Row in `TokenTables.literals`, or -1 when the token has no literal facts.
+    literal: Int,
+}
+
+// Number and string facts of one literal token. Quoted text right after
+// `Name{`, `.{` or `[U8]{` may be a typed head's body, which the lexer can't
+// tell from a block's first line, so it gets two readings: this row decodes
+// its escapes, and the row `head` (with spelling `head_decoded`) keeps its
+// backslashes as written or reads its `\xNN` escapes as bytes. The parser
+// picks one (parser_text_reading) and reports that reading's diagnostics
+// (text_reading_diagnostics): what it kept in `deferred`, and an E0001 for
+// each of its `escapes`. A byte asset's plain reading has one unknown escape
+// per byte, so it builds its diagnostics only if the parser picks it.
+TokenLiteral: struct {
+    integer: Int?,
+    decimal: Float?,
+    suffix: names.Name,
+    interpolations: Int,
+    string_parts: [StringPart],
+    // The typed-head reading's row, or -1 when no typed head can take the text.
+    head: Int,
+    head_decoded: names.Name,
+    deferred: [foundation.Diagnostic],
+    escapes: [TextEscape],
+}
+
+// An escape a deferred reading doesn't know: `span` covers the `\` and the
+// escaped scalar, whose UTF-8 bytes `bytes` packs, first byte highest. It
+// reports right before `deferred[before]`, where the lexer met it.
+TextEscape: struct {
+    span: foundation.Span,
+    bytes: Int,
+    before: Int,
+}
+
+StringPart: struct {
+    kind: Int,
+    span: foundation.Span,
+    text: names.Name,
+    byte: Int,
+    tokens: [Token],
+}
+
+STRING_PART_TEXT: 1
+
+STRING_PART_INTERPOLATION: 2
+
+STRING_PART_BYTE: 3
+
+// The spellings and literal facts a lexed source's tokens refer to,
+// interpolated tokens included.
+TokenTables: struct {
+    names: names.NameTable,
+    literals: [TokenLiteral],
+    // Per token kind, the name id of its one spelling once a keyword or
+    // punctuation token of that kind interned it (-1 before), so the next
+    // such token skips the hash probe (`intern_token_source`).
+    spellings: [Int],
+    has_fences: Bool{false},
+    has_paste: Bool{false},
+    // Set by `lexed_sweep_names`: `name_remap[local_id]` is the compilation
+    // `Name` id for each local spelling, `global_slots` maps `global_id ->
+    // local_id` in O(1) (`(global_id << 32) | (local_id + 1)`), and
+    // `late_local_start`/`late_global_start`/`global_next` track synthetic
+    // spellings minted by the parser after the sweep so the caller merges
+    // them into the compilation `NameTable` and remaps their ids.
+    name_remap: [names.Name]{[names.Name]{}},
+    global_slots: [Int]{[Int]{}},
+    global_mask: Int{0},
+    global_next: Int{0},
+    late_local_start: Int{0},
+    late_global_start: Int{0},
+}
+
+Lexed: struct {
+    tokens: [Token],
+    tables: TokenTables,
+    diagnostics: [foundation.Diagnostic],
+}
+
+token_tables: fn() -> TokenTables {
+    ^spellings: [Int]{}
+    loop _ in 0..<TOKEN_KIND_SLOTS { spellings.push(-1) }
+    TokenTables{names: names.name_table_compilation(), literals: [TokenLiteral]{}, spellings: spellings.move()}
+}
+
+// The spelling of `name` (swept or unswept) in `tables`.
+token_name_text: fn(tables: TokenTables, name: names.Name) -> String {
+    names.name_text(tables.names, token_local_name(tables, name))
+}
+
+// The `Name` id of `text` in `tables` (in the swept compilation id space when
+// `lexed_sweep_names` has run, otherwise local); never interns.
+token_find_name: fn(tables: TokenTables, text: String) -> names.Name? {
+    local: names.name_find(tables.names, text) ?? return None
+    if tables.name_remap.len() == 0 { return Val(local) }
+    Val(tables.name_remap[names.name_index(local)])
 }
 
 // Flat O(tokens + literals) sweep updating every `Name` id in `lexed`
@@ -189,20 +259,20 @@ lexer_sweep_tokens: fn(tokens: ^[Token], remap: [Name]) {
 // spellings, string-part texts and nested interpolation tokens) through
 // `remap` into the compilation `NameTable` id space, and indexing the compact
 // reverse lookup on `lexed.tables` so readers keep zero-copy access.
-lexed_sweep_names: fn(lexed: ^Lexed, remap: [Name]) {
-    lexer_sweep_tokens(^lexed.tokens, remap)
+lexed_sweep_names: fn(lexed: ^Lexed, remap: [names.Name]) {
+    sweep_tokens(^lexed.tokens, remap)
     loop row in 0..<lexed.tables.literals.len() {
-        lexed.tables.literals[row].suffix = remap[name_index(lexed.tables.literals[row].suffix)]
-        lexed.tables.literals[row].head_decoded = remap[name_index(lexed.tables.literals[row].head_decoded)]
+        lexed.tables.literals[row].suffix = remap[names.name_index(lexed.tables.literals[row].suffix)]
+        lexed.tables.literals[row].head_decoded = remap[names.name_index(lexed.tables.literals[row].head_decoded)]
         loop part_index in 0..<lexed.tables.literals[row].string_parts.len() {
-            lexed.tables.literals[row].string_parts[part_index].text = remap[name_index(lexed.tables.literals[row].string_parts[part_index].text)]
-            lexer_sweep_tokens(^lexed.tables.literals[row].string_parts[part_index].tokens, remap)
+            lexed.tables.literals[row].string_parts[part_index].text = remap[names.name_index(lexed.tables.literals[row].string_parts[part_index].text)]
+            sweep_tokens(^lexed.tables.literals[row].string_parts[part_index].tokens, remap)
         }
     }
     loop kind in 0..<lexed.tables.spellings.len() {
         cached: lexed.tables.spellings[kind]
         if cached >= 0 && cached < remap.len() {
-            lexed.tables.spellings[kind] = name_index(remap[cached])
+            lexed.tables.spellings[kind] = names.name_index(remap[cached])
         }
     }
     count: remap.len()
@@ -212,11 +282,11 @@ lexed_sweep_names: fn(lexed: ^Lexed, remap: [Name]) {
     ^slots: [Int]{}
     slots.try_reserve(capacity) !! ()
     loop _ in 0..<capacity { slots.push(0) }
-    ^local_to_global: [Name]{}
+    ^local_to_global: [names.Name]{}
     local_to_global.try_reserve(count) !! ()
     loop local_id in 0..<count {
         global_name: remap[local_id]
-        g: name_index(global_name)
+        g: names.name_index(global_name)
         local_to_global.push(global_name)
         token_global_slot_insert(^slots, mask, g, local_id)
     }
@@ -229,22 +299,15 @@ lexed_sweep_names: fn(lexed: ^Lexed, remap: [Name]) {
 }
 
 // A token with no spelling and no literal facts.
-token_synthetic: fn(kind: Int, span: Span) -> Token {
-    Token{kind: kind, span: span, text: name_empty(), decoded: name_empty(), literal: -1}
+token_synthetic: fn(kind: Int, span: foundation.Span) -> Token {
+    Token{kind: kind, span: span, text: names.name_empty(), decoded: names.name_empty(), literal: -1}
 }
 
 // An accepted authored `;` lands as the zero-width terminator a
 // line break leaves, at the `;` itself, marked by literal -2 so the parser
 // can tell it from a line break's with no source at hand.
 token_authored_semicolon: fn(at: Int) -> Token {
-    Token{kind: TOKEN_SEMI, span: Span{start: at, end: at}, text: name_empty(), decoded: name_empty(), literal: -2}
-}
-
-// Whether `token` is an authored `;`: an accepted one (above), or the
-// full-width `;` of a source lexed with no terminator pass (an interpolation
-// hole).
-token_is_authored_semicolon: fn(token: Token) -> Bool {
-    token.kind == TOKEN_SEMI && (token.literal == -2 || token.span.start < token.span.end)
+    Token{kind: TOKEN_SEMI, span: foundation.Span{start: at, end: at}, text: names.name_empty(), decoded: names.name_empty(), literal: -2}
 }
 
 token_text: fn(tables: TokenTables, token: Token) -> String {
@@ -255,71 +318,10 @@ token_decoded: fn(tables: TokenTables, token: Token) -> String {
     token_name_text(tables, token.decoded)
 }
 
-token_integer: fn(tables: TokenTables, token: Token) -> Int? {
-    if token.literal < 0 { return None }
-    tables.literals[token.literal].integer.copy()
-}
-
-token_decimal: fn(tables: TokenTables, token: Token) -> Float? {
-    if token.literal < 0 { return None }
-    tables.literals[token.literal].decimal.copy()
-}
-
-token_suffix: fn(tables: TokenTables, token: Token) -> String {
-    if token.literal < 0 { return "" }
-    token_name_text(tables, tables.literals[token.literal].suffix)
-}
-
-token_suffix_name: fn(tables: TokenTables, token: Token) -> Name {
-    if token.literal < 0 { return name_empty() }
-    tables.literals[token.literal].suffix
-}
-
-token_interpolations: fn(tables: TokenTables, token: Token) -> Int {
-    if token.literal < 0 { return 0 }
-    tables.literals[token.literal].interpolations
-}
-
-token_string_part_count: fn(tables: TokenTables, token: Token) -> Int {
-    if token.literal < 0 { return 0 }
-    tables.literals[token.literal].string_parts.len()
-}
-
-token_string_parts: fn(tables: TokenTables, token: Token) -> [StringPart] {
-    if token.literal < 0 { return [StringPart]{} }
-    tables.literals[token.literal].string_parts.copy()
-}
-
-shifted_token_span: fn(span: Span, offset: Int) -> Span {
-    Span{start: span.start + offset, end: span.end + offset}
-}
-
 // Moves a token, its literal's string parts and their tokens by `offset`.
 token_shift_spans: fn(token: ^Token, offset: Int, literals: ^[TokenLiteral]) {
     token.span = shifted_token_span(token.span, offset)
     if token.literal >= 0 { literal_shift_spans(token.literal, offset, ^literals) }
-}
-
-// Moves a literal row's string parts, their tokens, its deferred diagnostics
-// and escapes, and its typed-head reading by `offset`.
-literal_shift_spans: fn(row: Int, offset: Int, literals: ^[TokenLiteral]) {
-    loop part_index in 0..<literals[row].string_parts.len() {
-        literals[row].string_parts[part_index].span = shifted_token_span(literals[row].string_parts[part_index].span, offset)
-        loop nested_index in 0..<literals[row].string_parts[part_index].tokens.len() {
-            ^nested: literals[row].string_parts[part_index].tokens[nested_index]
-            token_shift_spans(^nested, offset, ^literals)
-            literals[row].string_parts[part_index].tokens[nested_index] = nested
-        }
-    }
-    loop index in 0..<literals[row].deferred.len() {
-        ^diagnostic: literals[row].deferred[index].copy()
-        shifted_diagnostic(^diagnostic, offset)
-        literals[row].deferred[index] = diagnostic
-    }
-    loop index in 0..<literals[row].escapes.len() {
-        literals[row].escapes[index].span = shifted_token_span(literals[row].escapes[index].span, offset)
-    }
-    if literals[row].head >= 0 { literal_shift_spans(literals[row].head, offset, ^literals) }
 }
 
 // These numeric tags are stable at the Jet parser boundary and align with the
@@ -458,8 +460,6 @@ TOKEN_KW_LOOP: 76
 
 TOKEN_KW_USE: 78
 
-TOKEN_KW_EXTERN: 79
-
 TOKEN_KW_MODULE: 80
 
 TOKEN_FENCE_OPEN: 81
@@ -526,7 +526,7 @@ TOKEN_AMP_TILDE: 111
 
 TOKEN_AMP_TILDE_EQ: 112
 
-// `^^` is the take mark (`^^T`, `^^self`, `task ^^name`), one token as `&&` is;
+// `^^` is the take mark (`^^T`, `^^self`, `#Task ^^name`), one token as `&&` is;
 // a lone `^` is the write mark. Neither is an operator.
 TOKEN_CARET_CARET: 113
 
@@ -535,15 +535,4 @@ TOKEN_CARET_CARET: 113
 // reject (e.g. `\`, `://`, multi-char `'...'`, prose apostrophe, or `[}]`), or
 // when pinned by Stage-2 `DSL.scan_end` recovery.
 TOKEN_DSL_BODY: 114
-
-// `without_comments`: the code tokens of `tokens`, comment trivia dropped, in
-// source order.
-lexer_without_comments: fn(tokens: [Token]) -> [Token] {
-    ^kept: [Token]{}
-    loop token in tokens {
-        if token.kind != TOKEN_LINE_COMMENT && token.kind != TOKEN_BLOCK_COMMENT {
-            kept.push(token.copy())
-        }
-    }
-    kept
 }

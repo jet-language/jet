@@ -20,21 +20,19 @@
 // first channel.
 ^observe_channels_code: I64{0}
 
-// runtime-init: 4 when observe_root,observe_task_key
-#Export(c) jet_rt_observe_init: fn() {
+#[Export(c), Startup(4, if_linked: [observe_root, observe_task_key])]
+priv jet_rt_observe_init: fn() {
     if (observe_root != I64{0}) {
         return
     }
     root: jet_rt_alloc(I64{176}, I64{8})
-    #Unsafe("runtime-init runs before any other thread exists") { observe_root = root }
+    observe_root = root
     thread_zero(observe_root, I64{176})
     sync_store(wrapping(observe_root + I64{8}), I64{2})
     sync_store(wrapping(observe_root + I64{16}), I64{1})
     sync_store(wrapping(observe_root + I64{80}), I64{1})
     sync_store(wrapping(observe_root + I64{168}), I64{1})
-    #Unsafe("runtime-init runs before any other thread exists") {
-        observe_task_key = jet_rt_tls_key_new(I64{0})
-    }
+    observe_task_key = jet_rt_tls_key_new(I64{0})
 }
 
 observe_current_task: fn() -> I64 {
@@ -232,7 +230,7 @@ rt_observe_exit_address: fn() -> I64 {
 ^observe_task_linked: I64{0}
 
 #Export(c) jet_rt_observe_task_register: fn(control: I64, site: I64, label: I64) -> I64 {
-    #Unsafe("an idempotent flag: every writer stores the same 1") { observe_task_linked = I64{1} }
+    #Raw("an idempotent flag: every writer stores the same 1") { observe_task_linked = I64{1} }
     observe_exit_install()
     parent: observe_current_task()
     id: sync_add(wrapping(observe_root + I64{8}), I64{1})
@@ -448,7 +446,7 @@ observe_cancel_live_tasks: fn() {
 // writes to fd 2 and reads the registry without its lock, as a debugger
 // reads a stopped program's, since the faulting thread may hold it.
 observe_fault_task: fn() {
-    main: trap_syscall(I64{186}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}) == trap_syscall(I64{39}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    main: host_sys_gettid() == host_sys_getpid()
     id: perf_flight_task(thread_base(), main)
     observe_fault_write(rt_static_text("Task: "))
     if (id == I64{0}) {
@@ -472,7 +470,7 @@ observe_fault_task: fn() {
 }
 
 observe_fault_write: fn(text: I64) {
-    ^_: perf_flight_syscall(I64{1}, I64{2}, rt_text_data(text), rt_text_len(text))
+    ^_: os_write_i64(I64{2}, rt_text_data(text), rt_text_len(text))
 }
 
 #Export(c) jet_rt_observe_pool: fn(workers: I64, queued_delta: I64) {
@@ -482,7 +480,7 @@ observe_fault_write: fn(text: I64) {
 
 #Export(c) jet_rt_observe_channel_new: fn(bounded: I64, capacity: I64) -> I64 {
     if (observe_channels_code == I64{0}) {
-        #Unsafe("an idempotent install: every writer stores the same code address") {
+        #Raw("an idempotent install: every writer stores the same code address") {
             observe_channels_code = rt_observe_raw_channels_address()
         }
     }

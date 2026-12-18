@@ -2,10 +2,21 @@
 // unique `.jet` file that declares `<name>: module` at the top level, and
 // project `#Job` declarations into the shared job registry.
 use {
-    jetpack_foundation.[KW_MODULE, PACKAGE_FILE]
-    jet_foundation.[name_table_compilation, name_table_merge_resolved, name_table_resolve, Diagnostic, Item, JobRegistry, diagnostic_headline, ast_tables, ast_copy_item]
-    jet_lexer.[lexed_sweep_names, lex]
-    jet_parser.[parse_lexed]
+    syntax_registry: jetpack_foundation.syntax_registry
+    names: jet_foundation.names
+    lexer: jet_lexer.shared
+    entry: jet_parser.entry
+}
+use {
+    byte_text
+    foundation: jet_foundation.common
+    inline_package.[pkg_mask_inline_package_source]
+    items: jet_foundation.items
+    marker_names: jet_foundation.marker_names
+    nodes: jet_foundation.nodes
+    schema: jet_foundation.schema
+    terminators: jet_lexer.terminators
+    views: jet_foundation.views
 }
 
 // Why discovering a package's module failed (U10).
@@ -21,12 +32,12 @@ DiscoveryError: enum {
 // The directory holding the one file declaring `module <name>`. An explicit
 // named lookup, so does not filter `_name`.
 pkg_discover_module_in: fn(root: String, name: String) -[FS, Env]> String DiscoveryError! {
-    resolver: AuthorityResolver.open(root) !! return Err(DiscoveryError.NotFound{name: name.copy()})
+    resolver: shared5.AuthorityResolver.open(root) !! return Err(DiscoveryError.NotFound{name: name.copy()})
     listed: resolver.discover_source_files() !! return Err(DiscoveryError.NotFound{name: name.copy()})
     ^matches: [String]{}
     loop file in listed {
-        file_name: pkg_path_file_name(file.relative)
-        if file_name == PACKAGE_FILE { skip }
+        file_name: shared5.pkg_path_file_name(file.relative)
+        if file_name == syntax_registry.PACKAGE_FILE { skip }
         text: file.text() !! skip
         if pkg_file_declares_module(text, name) {
             if resolver.revalidate_file(file) == .Err(_) {
@@ -39,7 +50,7 @@ pkg_discover_module_in: fn(root: String, name: String) -[FS, Env]> String Discov
     if matches.len() == {
         0 -> Err(DiscoveryError.NotFound{name: name.copy()})
         1 -> {
-            parent: pkg_path_parent(matches[0])
+            parent: shared5.pkg_path_parent(matches[0])
             Ok(if parent == "" { root.copy() } else { parent })
         }
         else -> {
@@ -61,8 +72,8 @@ JobDiscoveryError: struct {
 
 // Parse every checked source file below `root` and project its `#Job`
 // declarations, in sorted relative-path order; metadata files are skipped.
-pkg_discover_jobs_in: fn(root: String) -[FS, Env]> JobRegistry JobDiscoveryError! {
-    resolver: if AuthorityResolver.open(root) == {
+pkg_discover_jobs_in: fn(root: String) -[FS, Env]> schema.JobRegistry JobDiscoveryError! {
+    resolver: if shared5.AuthorityResolver.open(root) == {
         .Ok(opened) -> opened
         .Err(error) -> {
             return Err(JobDiscoveryError{message: error.message()})
@@ -74,12 +85,12 @@ pkg_discover_jobs_in: fn(root: String) -[FS, Env]> JobRegistry JobDiscoveryError
             return Err(JobDiscoveryError{message: error.message()})
         }
     }
-    ^job_names: name_table_compilation()
-    ^job_tables: ast_tables()
-    ^job_items: [Item]{}
+    ^job_names: names.name_table_compilation()
+    ^job_tables: nodes.ast_tables()
+    ^job_items: [foundation.Item]{}
     loop file in listed {
-        file_name: pkg_path_file_name(file.relative)
-        if file_name == PACKAGE_FILE { skip }
+        file_name: shared5.pkg_path_file_name(file.relative)
+        if file_name == syntax_registry.PACKAGE_FILE { skip }
         text: if file.text() == {
             .Ok(read) -> read
             .Err(error) -> {
@@ -92,20 +103,22 @@ pkg_discover_jobs_in: fn(root: String) -[FS, Env]> JobRegistry JobDiscoveryError
                 return Err(JobDiscoveryError{message: error.message()})
             }
         }
-        ^lexed: lex(masked.bytes())
+        ^lexed: terminators.lex(masked.bytes())
         if lexed.diagnostics.len() > 0 {
             return Err(JobDiscoveryError{message: "{file.path}: lexer diagnostics: {pkg_diagnostic_headlines(lexed.diagnostics)}"})
         }
-        ^resolved: name_table_resolve(job_names, lexed.tables.names)
-        name_table_merge_resolved(^job_names, lexed.tables.names, ^resolved)
-        lexed_sweep_names(^lexed, resolved.remap)
-        parsed: parse_lexed(lexed)
+        ^resolved: names.name_table_resolve(job_names, lexed.tables.names)
+        names.name_table_merge_resolved(^job_names, lexed.tables.names, ^resolved)
+        lexer.lexed_sweep_names(^lexed, resolved.remap)
+        parsed: entry.parse_lexed(lexed)
         if parsed.diagnostics.len() > 0 {
             return Err(JobDiscoveryError{message: "{file.path}: parser diagnostics: {pkg_diagnostic_headlines(parsed.diagnostics)}"})
         }
         loop item in parsed.program.items {
             if item == .Func(function) {
-                if function.is_job { job_items.push(ast_copy_item(parsed.program.tables, parsed.program.tables, item, ^job_tables)) }
+                // Parsed markers are unbound, so an empty module table reads
+                // `#Job` by its written name.
+                if items.ast_func_marker(job_names, names.module_table(), function, marker_names.MARKER_JOB) != None { job_items.push(views.ast_copy_item(parsed.program.tables, parsed.program.tables, item, ^job_tables)) }
             }
         }
         if resolver.revalidate_file(file) == .Err(error) {
@@ -115,14 +128,14 @@ pkg_discover_jobs_in: fn(root: String) -[FS, Env]> JobRegistry JobDiscoveryError
     if resolver.revalidate_root() == .Err(error) {
         return Err(JobDiscoveryError{message: error.message()})
     }
-    Ok(JobRegistry.from_items(job_names, job_tables, job_items))
+    Ok(schema.JobRegistry.from_items(job_names, names.module_table(), job_tables, job_items))
 }
 
 // The headline of each diagnostic, one per line.
-pkg_diagnostic_headlines: fn(diagnostics: [Diagnostic]) -> String {
+pkg_diagnostic_headlines: fn(diagnostics: [foundation.Diagnostic]) -> String {
     ^lines: [String]{}
     loop diagnostic in diagnostics {
-        lines.push(diagnostic_headline(diagnostic.code, diagnostic.what))
+        lines.push(foundation.diagnostic_headline(diagnostic.code, diagnostic.what))
     }
     lines.join("\n")
 }
@@ -130,24 +143,31 @@ pkg_diagnostic_headlines: fn(diagnostics: [Diagnostic]) -> String {
 // Whether `text` declares `<name>: module` at brace depth 0 (line comments
 // stripped; not a dotted `owner.<name>` head).
 pkg_file_declares_module: fn(input: String, name: String) -> Bool {
-    bytes: pkg_strip_comments(input).bytes()
-    keyword: KW_MODULE.bytes()
+    bytes: shared4.pkg_strip_comments(input).bytes()
+    keyword: syntax_registry.KW_MODULE.bytes()
     wanted: name.bytes()
     ^depth: 0
     loop index in 0..<bytes.len() {
         code: Int{bytes[index]}
-        if code == 123 {
-            depth += 1
+        if code == {
+            123 -> {
+                depth += 1
+                skip
+            }
+            125 -> {
+                if depth > 0 { depth -= 1 }
+                skip
+            }
+            else -> {}
+        }
+        if depth != 0 || !byte_text.pkg_bytes_starts_with(bytes, index, wanted) || byte_text.pkg_bytes_is_word(byte_text.pkg_bytes_code(bytes, index - 1)) || byte_text.pkg_bytes_code(bytes, index - 1) == 46 {
             skip
         }
-        if code == 125 {
-            if depth > 0 { depth -= 1 }
-            skip
-        }
-        if depth != 0 || !pkg_bytes_starts_with(bytes, index, wanted) || pkg_bytes_is_word(pkg_bytes_code(bytes, index - 1)) || pkg_bytes_code(bytes, index - 1) == 46 {
-            skip
-        }
-        if pkg_bytes_colon_keyword_end(bytes, index + wanted.len(), keyword) >= 0 { return true }
+        if byte_text.pkg_bytes_colon_keyword_end(bytes, index + wanted.len(), keyword) >= 0 { return true }
     }
     false
 }
+
+shared4: module {}
+
+shared5: module {}

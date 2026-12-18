@@ -9,30 +9,55 @@
 // (Fiber.jet sync_lot), which exists once a fiber may run, so these
 // primitives link no fiber or scheduler code into a program.
 priv sync_load: fn(address: I64) -> I64 {
-    #Unsafe("borrows an aligned live synchronization word") { return os_load_i64(address) }
+    #Raw("borrows an aligned live synchronization word") { return os_load_i64(address) }
 }
 
 priv sync_store: fn(address: I64, value: I64) {
-    #Unsafe("publishes an aligned live synchronization word with x86 release ordering") {
+    #Raw("publishes an aligned live synchronization word with x86 release ordering") {
         os_store_i64(address, value)
     }
 }
 
 priv sync_swap: fn(address: I64, value: I64) -> I64 {
-    #Unsafe("atomic exchange on an aligned live synchronization word") {
+    #Raw("atomic exchange on an aligned live synchronization word") {
         return os_swap_i64(address, value)
     }
 }
 
 priv sync_add: fn(address: I64, value: I64) -> I64 {
-    #Unsafe("atomic fetch-add on an aligned live synchronization word") {
+    #Raw("atomic fetch-add on an aligned live synchronization word") {
         return os_fetch_add_i64(address, value)
     }
 }
 
 priv sync_cas: fn(address: I64, expected: I64, desired: I64) -> I64 {
-    #Unsafe("atomic compare-exchange on an aligned live synchronization word") {
+    #Raw("atomic compare-exchange on an aligned live synchronization word") {
         return os_cas_i64(address, expected, desired)
+    }
+}
+
+// The 4-byte forms, for a core.mem.native AtomicWord32 at its own width and
+// alignment: each touches those four bytes only and answers the word
+// zero-extended.
+priv sync_store_u32: fn(address: I64, value: I64) {
+    #Raw("initializes caller-owned unpublished 4-byte word storage") { os_store_u32(address, value) }
+}
+
+priv sync_load_u32: fn(address: I64) -> I64 {
+    #Raw("borrows an aligned live 4-byte atomic word") { return os_load_u32(address) }
+}
+
+priv sync_swap_u32: fn(address: I64, value: I64) -> I64 {
+    #Raw("atomic exchange on an aligned live 4-byte atomic word") { return os_swap_u32(address, value) }
+}
+
+priv sync_add_u32: fn(address: I64, value: I64) -> I64 {
+    #Raw("atomic fetch-add on an aligned live 4-byte atomic word") { return os_fetch_add_u32(address, value) }
+}
+
+priv sync_cas_u32: fn(address: I64, expected: I64, desired: I64) -> I64 {
+    #Raw("atomic compare-exchange on an aligned live 4-byte atomic word") {
+        return os_cas_u32(address, expected, desired)
     }
 }
 
@@ -62,9 +87,7 @@ sync_futex_wake: fn(address: I64, count: I64) {
     if (sync_sole != I64{0}) {
         return
     }
-    #Unsafe("futex wake borrows a live aligned word and retains no pointer") {
-        ^_: host_syscall(I64{202}, address, I64{129}, count, I64{0}, I64{0}, I64{0})
-    }
+    ^_: host_sys_futex(address, I64{129}, count, I64{0}, I64{0}, I64{0})
 }
 
 // deadline_ns = -1 means unbounded. An absolute monotonic deadline survives
@@ -85,14 +108,14 @@ sync_futex_wait: fn(address: I64, expected: I64, deadline_ns: I64) -> I64 {
     if (jet_rt_host_can_wait() != I64{0}) {
         return jet_rt_host_wait(address, expected, deadline_ns)
     }
-    #Unsafe("futex borrows live state; timed wait uses this attached thread's reserved TCB scratch until the syscall returns") {
-        if (deadline_ns < I64{0}) {
-            return host_syscall(I64{202}, address, I64{128}, expected, I64{0}, I64{0}, I64{0})
-        }
+    if (deadline_ns < I64{0}) {
+        return host_sys_futex(address, I64{128}, expected, I64{0}, I64{0}, I64{0})
+    }
+    #Raw("the timed wait's timespec lives in this attached thread's reserved TCB scratch until the syscall returns") {
         timeout: wrapping(os_tls_base_i64() + I64{216})
         os_store_i64(timeout, deadline_ns /% I64{1000000000})
         os_store_i64(wrapping(timeout + I64{8}), deadline_ns % I64{1000000000})
-        return host_syscall(I64{202}, address, I64{137}, expected, timeout, I64{0}, I64{4294967295})
+        return host_sys_futex(address, I64{137}, expected, timeout, I64{0}, I64{4294967295})
     }
 }
 
@@ -101,9 +124,7 @@ sync_futex_wait: fn(address: I64, expected: I64, deadline_ns: I64) -> I64 {
 // host's wait, as in sync_futex_wait.
 sync_futex_wait_shared: fn(address: I64, expected: I64) -> I64 {
     if (jet_rt_host_can_wait() != I64{0}) { return jet_rt_host_wait(address, expected, I64{-1}) }
-    #Unsafe("futex borrows a live aligned word and retains no pointer") {
-        return host_syscall(I64{202}, address, I64{0}, expected, I64{0}, I64{0}, I64{0})
-    }
+    host_sys_futex(address, I64{0}, expected, I64{0}, I64{0}, I64{0})
 }
 
 // The host's wait seam (JetIR IR.jet IR_HOST_PROVIDER). A host whose event
@@ -117,7 +138,7 @@ sync_futex_wait_shared: fn(address: I64, expected: I64) -> I64 {
 // can.
 #Export(c) jet_rt_host_can_wait: fn() -> I64 { I64{0} }
 
-#Export(c) jet_rt_host_wait: fn(address: I64, expected: I64, deadline_ns: I64) -> I64 { I64{-38} }
+#Export(c) jet_rt_host_wait: fn(address: I64, expected: I64, deadline_ns: I64) -> I64 { I64{0} - I64{OS_ERRNO_ENOSYS} }
 
 // Whether another thread runs while the running one computes (JetIR IR.jet
 // IR_HOST_PROVIDER): 1 on a native host, whose kernel preempts. A host that
@@ -186,7 +207,7 @@ sync_vdso_lookup: fn() -> I64 {
         info: net_load_uint(wrapping(symbol + I64{4}), I64{1})
         // Compared one by one, not as musl's masks: a shift by a count read
         // from the image is checked, and its stop report allocates, which
-        // would link the heap into every program (host_syscall's timing
+        // would link the heap into every program (a counted call's timing
         // links this lookup).
         kind: info & I64{15}
         binding: info >> I64{4}
@@ -204,7 +225,7 @@ sync_vdso_lookup: fn() -> I64 {
 // One word of the vDSO image, which the kernel maps readable for the
 // process lifetime.
 priv sync_word: fn(base: I64, offset: I64) -> I64 {
-    #Unsafe("base points into the kernel's vDSO image, mapped readable for the process lifetime") {
+    #Raw("base points into the kernel's vDSO image, mapped readable for the process lifetime") {
         return os_load_i64(wrapping(base + offset))
     }
 }
@@ -228,18 +249,18 @@ sync_clock_read: fn(clock: I64, timespec: I64) {
     ^code: sync_vdso_clock
     if (code == I64{0}) {
         code = sync_vdso_lookup()
-        #Unsafe("an idempotent install: every writer stores the same resolved address") {
+        #Raw("an idempotent install: every writer stores the same resolved address") {
             sync_vdso_clock = code
         }
     }
-    ^status: I64{-38}
+    ^status: I64{0} - I64{OS_ERRNO_ENOSYS}
     if (code != I64{1}) {
-        #Unsafe("the vDSO's clock_gettime(clockid_t, struct timespec *) writes the caller's two timespec words") {
+        #Raw("the vDSO's clock_gettime(clockid_t, struct timespec *) writes the caller's two timespec words") {
             status = net_i32(os_call_address_two_i64(code, clock, timespec))
         }
     }
     if (status != I64{0} && status != I64{-22}) {
-        // Not counted (HostProcess.jet host_syscall): perf's sampler handler
+        // Not counted (HostSyscalls.jet): perf's sampler handler
         // reads its clock here (PerfSamples.jet perf_samples_read), and so
         // does a counted call where the vDSO has no clock (perf_syscall_now).
         status = os_clock_gettime_i64(clock, timespec)
@@ -248,7 +269,7 @@ sync_clock_read: fn(clock: I64, timespec: I64) {
 }
 
 sync_now_ns: fn() -> I64 {
-    #Unsafe("clock_gettime writes two words of thread-owned TCB scratch; no pointer escapes") {
+    #Raw("clock_gettime writes two words of thread-owned TCB scratch; no pointer escapes") {
         scratch: wrapping(os_tls_base_i64() + I64{232})
         sync_clock_read(I64{1}, scratch)
         return wrapping(os_load_i64(scratch) * I64{1000000000} + os_load_i64(wrapping(scratch + I64{8})))
@@ -257,7 +278,7 @@ sync_now_ns: fn() -> I64 {
 
 // The calling thread's CPU time (CLOCK_THREAD_CPUTIME_ID) in nanoseconds.
 sync_thread_cpu_ns: fn() -> I64 {
-    #Unsafe("clock_gettime writes two words of thread-owned TCB scratch; no pointer escapes") {
+    #Raw("clock_gettime writes two words of thread-owned TCB scratch; no pointer escapes") {
         scratch: wrapping(os_tls_base_i64() + I64{232})
         sync_clock_read(I64{3}, scratch)
         return wrapping(os_load_i64(scratch) * I64{1000000000} + os_load_i64(wrapping(scratch + I64{8})))
@@ -289,6 +310,35 @@ sync_mutex_unlock: fn(address: I64) {
     if (sync_swap(address, I64{0}) == I64{2}) { sync_wake(address, I64{1}) }
 }
 
+// Fiber-aware cell mutex lock/unlock for `#Memo` static cells (JetIR
+// BuildMemo.jet, BuildTests.jet) and `core.mem`'s memo LRU store helpers.
+#Export(c) jet_rt_memo_lock: fn(cell: I64) { sync_mutex_lock(cell) }
+
+#Export(c) jet_rt_memo_unlock: fn(cell: I64) { sync_mutex_unlock(cell) }
+
+#Export(c) jet_rt_cell_lock: fn(cell_int: I64) { sync_mutex_lock(int_saturated(cell_int)) }
+
+#Export(c) jet_rt_cell_unlock: fn(cell_int: I64) { sync_mutex_unlock(int_saturated(cell_int)) }
+
+// Separate cancellable mutex acquire for user-facing lock waits only: observes
+// cancellation as a wait point before and between bounded wait slices without
+// changing internal runtime critical sections (`sync_mutex_lock`). Returns
+// true when the lock is acquired and false when cancellation stops the wait.
+sync_mutex_lock_cancelable: fn(address: I64) -> Bool {
+    if (sync_cas(address, I64{0}, I64{1}) == I64{0}) {
+        return true
+    }
+    loop {
+        if (scheduler_wait_point_cancel_check() != I64{0} || scheduler_root_cancel_observed()) {
+            return false
+        }
+        if (sync_swap(address, I64{2}) == I64{0}) {
+            return true
+        }
+        ^_: sync_wait(address, I64{2}, I64{10000000})
+    }
+}
+
 // A lock whose waiters block their OS thread even on a fiber: the
 // scheduler's own short critical sections (its root, the fiber timers, the
 // lot buckets), which a fiber wake itself takes and which no holder parks in.
@@ -301,7 +351,7 @@ sync_thread_lock: fn(address: I64) {
     }
     ^spins: I64{0}
     loop spins < (I64{128}) {
-        #Unsafe("x86 pause only hints that this thread is waiting in a spin loop") {
+        #Raw("x86 pause only hints that this thread is waiting in a spin loop") {
             os_spin_pause()
         }
         if (sync_load(address) == I64{0} && sync_cas(address, I64{0}, I64{1}) == I64{0}) {
@@ -359,7 +409,7 @@ sync_thread_unlock: fn(address: I64) {
 // counts) is updated in it with a plain load and store. false: nothing was
 // opened.
 #Inline(Always) priv sync_sole_try: fn() -> Bool {
-    #Unsafe("sync_sole_inflight is this sole thread's own count until sync_sole is cleared; sync_sole_end reads it only after a membarrier") {
+    #Raw("sync_sole_inflight is this sole thread's own count until sync_sole is cleared; sync_sole_end reads it only after a membarrier") {
         if (sync_sole == I64{0}) { return false }
         sync_sole_inflight = wrapping(sync_sole_inflight + I64{1})
         if (sync_sole != I64{0}) { return true }
@@ -369,7 +419,7 @@ sync_thread_unlock: fn(address: I64) {
 }
 
 #Inline(Always) priv sync_sole_leave: fn() {
-    #Unsafe("an elided section: only this thread has written the count since sync_sole_try") {
+    #Raw("an elided section: only this thread has written the count since sync_sole_try") {
         sync_sole_inflight = wrapping(sync_sole_inflight - I64{1})
     }
 }
@@ -380,7 +430,7 @@ sync_thread_unlock: fn(address: I64) {
 // NATIVE_EVAL_UNIT_LOCKING); the exit takes no lock, so it is inlined.
 priv sync_sole_enter: fn(address: I64) -> Bool {
     if sync_sole_try() {
-        #Unsafe("an elided section: no other thread runs Jet code until it closes") { os_store_i64(address, I64{1}) }
+        #Raw("an elided section: no other thread runs Jet code until it closes") { os_store_i64(address, I64{1}) }
         return true
     }
     sync_mutex_lock(address)
@@ -392,7 +442,7 @@ priv sync_sole_enter: fn(address: I64) -> Bool {
         sync_mutex_unlock(address)
         return
     }
-    #Unsafe("an elided section: only this thread has written the lock word since sync_sole_enter") {
+    #Raw("an elided section: only this thread has written the lock word since sync_sole_enter") {
         os_store_i64(address, I64{0})
     }
     sync_sole_leave()
@@ -431,8 +481,8 @@ sync_sole_end: fn() {
     if (sync_sole_drained != I64{0}) {
         return
     }
-    #Unsafe("getpid, membarrier and sched_yield retain no memory; sync_sole only ever goes from 1 to 0 and sync_sole_drained from 0 to 1") {
-        pid: host_syscall(I64{39}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    #Raw("sync_sole only ever goes from 1 to 0 and sync_sole_drained from 0 to 1, and sync_sole_clearer names the process that cleared it") {
+        pid: host_sys_getpid()
         if (sync_sole == I64{0}) {
             loop {
                 if (sync_sole_drained != I64{0}) { break }
@@ -440,20 +490,20 @@ sync_sole_end: fn() {
                     sync_sole_drained = I64{1}
                     break
                 }
-                ^_: host_syscall(I64{24}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+                ^_: host_sys_sched_yield()
             }
             return
         }
         sync_sole_clearer = pid
         sync_sole = I64{0}
-        ^fenced: host_syscall(I64{324}, I64{16}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}) == I64{0}
+        ^fenced: host_sys_membarrier(I64{16}, I64{0}) == I64{0}
         if fenced {
-            fenced = host_syscall(I64{324}, I64{8}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}) == I64{0}
+            fenced = host_sys_membarrier(I64{8}, I64{0}) == I64{0}
         }
-        if !fenced { ^_: host_syscall(I64{324}, I64{1}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}) }
+        if !fenced { ^_: host_sys_membarrier(I64{1}, I64{0}) }
         loop {
             if (sync_sole_inflight == I64{0}) { break }
-            ^_: host_syscall(I64{24}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+            ^_: host_sys_sched_yield()
         }
         sync_sole_drained = I64{1}
     }

@@ -8,278 +8,193 @@
 // path (jet_driver_run_comptime) as a body item of its own module, on every
 // tier alike: it reads the round and cannot change the program.
 use {
-    jet_foundation.[
-        ASTTables,
-        COMPILER_EVENT_SETTLED,
-        DIAGNOSTIC_ERROR,
-        Diagnostic,
-        ExprNode,
-        InternerDelta,
-        ModuleID,
-        Span,
-        TComptimeValue,
-        TypeID,
-        ast_name_text,
-        ast_stmt_expr,
-        ast_stmt_kind,
-        compiler_take_rows,
-        stage_hook_settled,
-        type_none,
-        types_view,
-    ]
-    jet_parser.[parse_generated_source]
-    jet_sema.[
-        SemaComptimeFunctionResult,
-        SemaComptimeItemKind,
-        SemaComptimeItemSource,
-        SemaComptimeItemValue,
-        SemaComptimePreparedLocal,
-        SemaCoreBodiesCache,
-        SemaDSLEvaluation,
-        SemaFunctionMemoryPlan,
-        SemaGraphModuleResult,
-        SemaGraphResult,
-        SemaRegistrationGraph,
-        sema_call_rule_rejects,
-        sema_comptime_reflection_drop_types,
-        sema_fact_declared_value,
-        sema_graph_trail_undo,
-    ]
-    jet_eval.[jet_eval_compiler_services_functions]
+    foundation: jet_foundation.common
+    entry: jet_parser.entry
+    comptime_items: jet_sema.comptime_items
+    compiler_services: jet_eval.compiler_services
+}
+use {
+    compiler_events: jet_foundation.compiler_events
+    comptime_precheck: jet_sema.comptime_precheck
+    diagnostic_mod: jet_foundation.diagnostic
+    names: jet_foundation.names
+    shared3: jet_sema.shared3
+    threads_mod: jet_foundation.threads
+    tool_stages: jet_foundation.tool_stages
 }
 
 // The local a hook's item calls the hook with: the round.
-JET_DRIVER_SETTLED_ROUND_LOCAL: "__jet_settled_round"
+SETTLED_ROUND_LOCAL: "__jet_settled_round"
 
 // The key prefix of a hook's item; its value is the hook's answer.
-JET_DRIVER_SETTLED_KEY: "settled."
+SETTLED_KEY: "settled."
 
-// The settled round's `functions`: the FunctionInfo of each function and
-// written method the checked program declares
-// (jet_eval_compiler_services_functions), each Type of a type
-// `registration` has no row for read as none. The round is a constant of
-// the hook's program, so each record keeps only the fields its Core record
-// rows declare (sema_fact_declared_value).
-jet_driver_settled_functions: fn(registration: SemaRegistrationGraph, graph: SemaGraphResult) -> TComptimeValue {
-    ^reflected: [InternerDelta]{}
-    ^listed: TComptimeValue.List{values: jet_eval_compiler_services_functions(registration, graph, ^reflected, methods: true)}
-    sema_comptime_reflection_drop_types(^listed, ^reflected)
-    sema_fact_declared_value(listed)
+// The single shared constant key holding the settled Round for all hooks in a
+// run, referenced via ConstRef instead of duplicating Round across every hook's
+// prepared local, precheck CtLit, and IR static blob.
+SETTLED_ROUND_KEY: "settled.__round"
+
+// The prepared local value instructing sema_comptime_declare_prepared_locals to
+// bind the local as a zero-copy ConstRef to `JET_DRIVER_SETTLED_ROUND_KEY`.
+priv jet_driver_settled_round_ref: fn() -> foundation.TComptimeValue {
+    foundation.TComptimeValue.String{value: "{comptime_items.COMPTIME_PREPARED_CONST_PREFIX}{SETTLED_ROUND_KEY}"}
+}
+
+priv jet_driver_settled_records_chunk: fn(chunk: ^^[foundation.TComptimeValue], dropped: foundation.InternerRemap) -> [foundation.TComptimeValue] {
+    ^rows: chunk.move()
+    has_remap: dropped.types.len() > 0
+    loop index in 0..<rows.len() {
+        if has_remap { foundation.value_remap_types(^rows[index], dropped) }
+        rows[index] = shared3.fact_declared_value(rows[index])
+    }
+    rows
+}
+
+priv jet_driver_settled_records_parts: fn(parts: ^[[foundation.TComptimeValue]], dropped: foundation.InternerRemap, done: ^[[foundation.TComptimeValue]]) {
+    if parts.len() == 0 { return }
+    part: parts.pop() ?? return
+    if parts.len() == 0 {
+        done.push(jet_driver_settled_records_chunk(^^part, dropped))
+        return
+    }
+    settled_records_threads: #Task(.Group) {
+        head: #Task jet_driver_settled_records_chunk(^^part, dropped)
+        jet_driver_settled_records_parts(^parts, dropped, ^done)
+        done.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+// Drop transient handles across the same list as before, then replace each
+// producer row with its declared value before folding the next. Parallelizes
+// row normalization across `threads` in deterministic order.
+settled_records: fn(listed: ^foundation.TComptimeValue, reflected: ^[foundation.InternerDelta], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
+    dropped: shared3.comptime_reflection_dropped_types(^reflected)
+    if listed.in_place() == .List(rows) {
+        count: rows.len()
+        workers: threads_mod.compiler_threads_admit(threads, count, count, 64, 0, 0)
+        if workers <= 1 {
+            has_remap: dropped.types.len() > 0
+            loop index in 0..<count {
+                if has_remap { foundation.value_remap_types(^rows[index], dropped) }
+                rows[index] = shared3.fact_declared_value(rows[index])
+            }
+            return
+        }
+        ^taken: foundation.compiler_take_rows<foundation.TComptimeValue>(^rows)
+        taken.reverse()
+        chunk_size: (count + workers - 1) /% workers
+        ^parts: [[foundation.TComptimeValue]]{}
+        loop taken.len() > 0 {
+            ^chunk: [foundation.TComptimeValue]{}
+            ^n: 0
+            loop n < chunk_size && taken.len() > 0 {
+                row: taken.pop() ?? break
+                chunk.push(row)
+                n += 1
+            }
+            parts.push(^^chunk)
+        }
+        parts.reverse()
+        ^done: [[foundation.TComptimeValue]]{}
+        jet_driver_settled_records_parts(^parts, dropped, ^done)
+        // `done` holds chunks in reverse order (last popped chunk pushed first);
+        // popping from `done` restores exact forward chunk order.
+        loop done.len() > 0 {
+            ^chunk: done.pop() ?? break
+            chunk.reverse()
+            loop chunk.len() > 0 {
+                row: chunk.pop() ?? break
+                rows.push(row)
+            }
+        }
+    }
 }
 
 // One `#On(compiler.settled)` hook: its module, its name, its path
 // (`tools.peek`) and where it is written, the round type its one parameter
 // takes, and its module's file.
-JetDriverSettledHook: struct {
-    module_identity: ModuleID,
+SettledHook: struct {
+    module_identity: names.ModuleID,
     name: String,
     path: String,
-    span: Span,
-    round: TypeID,
-    answer: TypeID,
+    span: foundation.Span,
+    round: foundation.TypeID,
+    answer: foundation.TypeID,
     file: String,
 }
 
-// The hooks of the moment `compiler.settled` the modules of `registration`
-// declare, by module then declaration order: the root package's, each
-// dependency package's and each loaded Core module's, as a marker's rules
-// run wherever its module is loaded. E0930 holds each to one
-// `compiler.Round` parameter (sema_marker_rules_check_moment_hook).
-jet_driver_settled_hooks_declared: fn(registration: SemaRegistrationGraph) -> [JetDriverSettledHook] {
-    ^hooks: [JetDriverSettledHook]{}
-    no_delta: [InternerDelta]{}
-    loop registration_module in registration.modules {
-        loop registered in registration_module.functions {
-            if registered.symbol.owner != None || registered.parameters.len() != 1 || registered.declaration.markers.len() == 0 { skip }
-            if !stage_hook_settled(registration.interner.names, registration_module.program.tables, registered.declaration.markers) { skip }
-            ^answer: type_none()
-            if types_view(registration.interner, no_delta, registered.signature) == .Fn(_, ret, _, _, _, _) { answer = ret }
-            name: ast_name_text(registration.interner.names, registered.declaration.name)
-            hooks.push(JetDriverSettledHook{
-                module_identity: registration_module.module_identity,
-                name: "{name}",
-                path: "{registration_module.module_name}.{name}",
-                span: registered.declaration.name_span,
-                round: registered.parameters[0].ty,
-                answer: answer,
-                file: "{registration_module.source_file}",
-            })
+// Whether `hook`'s own declaring module already reported an error or failed to
+// check completely: such a hook is skipped when earlier phases reported errors
+// so broken hooks never cascade while clean library hooks still audit `round`.
+settled_hook_module_has_error: fn(hook: SettledHook, checked: shared3.GraphResult, diagnostics: [foundation.Diagnostic]) -> Bool {
+    loop diagnostic in diagnostics {
+        if diagnostic.severity != diagnostic_mod.ERROR { skip }
+        if {
+            diagnostic.source_path == .Val(path) -> {
+                if path == hook.file { return true }
+            }
+            !names.module_is_core(hook.module_identity) -> return true
         }
     }
-    hooks
+    loop graph_module in checked.modules {
+        if graph_module.module_identity == hook.module_identity && !graph_module.complete { return true }
+    }
+    false
+}
+
+settled_runnable_hooks: fn(hooks: ^^[SettledHook], checked: shared3.GraphResult, diagnostics: [foundation.Diagnostic]) -> [SettledHook] {
+    ^runnable: [SettledHook]{}
+    loop hook in hooks.move() {
+        if settled_hook_module_has_error(hook, checked, diagnostics) { skip }
+        runnable.push(hook)
+    }
+    runnable
 }
 
 // The key of `hook`'s item: JET_DRIVER_SETTLED_KEY, its file and its name.
-jet_driver_settled_key: fn(hook: JetDriverSettledHook) -> String {
-    "{JET_DRIVER_SETTLED_KEY}{hook.file}.{hook.name}"
+settled_key: fn(hook: SettledHook) -> String {
+    "{SETTLED_KEY}{hook.file}.{hook.name}"
 }
 
 // The call `hook(__jet_settled_round)`, parsed as generated source and its
 // names taken into `names`: its expression and the tables that hold it.
-JetDriverSettledCall: struct {
-    expression: ExprNode,
-    tables: ASTTables,
+SettledCall: struct {
+    expression: foundation.ExprNode,
+    tables: foundation.ASTTables,
 }
 
-jet_driver_settled_call: fn(registration: ^SemaRegistrationGraph, hook: String) -> JetDriverSettledCall? {
-    ^parsed: parse_generated_source("__jet_settled: fn() {{\n    {hook}({JET_DRIVER_SETTLED_ROUND_LOCAL})\n}}\n".bytes())
+settled_call: fn(registration: ^shared3.RegistrationGraph, hook: String) -> SettledCall? {
+    ^parsed: entry.parse_generated_source("__jet_settled: fn() {{\n    {hook}({SETTLED_ROUND_LOCAL})\n}}\n".bytes())
     if parsed.diagnostics.len() > 0 || parsed.program.items.len() != 1 { return None }
-    jet_driver_remap_parsed_tables(^registration.interner.names, parsed.names.move(), ^parsed.program.tables)
+    shared4.remap_parsed_tables(^registration.interner.names, parsed.names.move(), ^parsed.program.tables)
     if parsed.program.items.pop() == .Val(.Func(function)) {
-        if function.body.len() != 1 || ast_stmt_kind(parsed.program.tables, function.body[0]) != .Expr { return None }
-        expression: ast_stmt_expr(parsed.program.tables, function.body[0]).expr
-        return Val(JetDriverSettledCall{expression: expression, tables: parsed.program.tables.move()})
+        if function.body.len() != 1 || foundation.ast_stmt_kind(parsed.program.tables, function.body[0]) != .Expr { return None }
+        expression: foundation.ast_stmt_expr(parsed.program.tables, function.body[0]).expr
+        return Val(SettledCall{expression: expression, tables: parsed.program.tables.move()})
     }
     None
 }
 
 // What the settled hooks of a compile did: the registration graph moved in,
 // handed back, and why their run failed when it did not complete.
-JetDriverSettledRun: struct {
-    registration: SemaRegistrationGraph,
+SettledRun: struct {
+    registration: shared3.RegistrationGraph,
     internal_problem: String?,
-}
-
-// Runs each `#On(compiler.settled)` hook `registration` declares on the
-// settled round of `checked`, when the check left no error in
-// `diagnostics`, and adds each finding a hook answers to `diagnostics`, at
-// the part of the round its `reject` names. The run's values and functions
-// join `values` and `functions`; the hooks' own answers do not.
-jet_driver_settled_hooks: fn(
-    graph: ^^SemaRegistrationGraph,
-    checked: ^SemaGraphResult,
-    values: ^[SemaComptimeItemValue],
-    functions: ^[SemaComptimeFunctionResult],
-    request: JetDriverCompileRequest,
-    diagnostics: ^[Diagnostic],
-    core_cache: ^SemaCoreBodiesCache,
-) -> JetDriverSettledRun Err! {
-    ^registration: graph.move()
-    if jet_driver_has_errors(diagnostics) { return JetDriverSettledRun{registration: registration.move(), internal_problem: None} }
-    hooks: jet_driver_settled_hooks_declared(registration)
-    if hooks.len() == 0 { return JetDriverSettledRun{registration: registration.move(), internal_problem: None} }
-    // One round for every hook: each hook's item takes its own copy.
-    ^records: jet_driver_checked_events(checked, registration)
-    round: (records.pop() ?? return JetDriverSettledRun{registration: registration.move(), internal_problem: Val("the checked program has no settled round")}).data
-    ^sources: [SemaComptimeItemSource]{}
-    loop hook in hooks {
-        call: jet_driver_settled_call(^registration, hook.name) ?? {
-            return JetDriverSettledRun{registration: registration.move(), internal_problem: Val("the call of the settled hook `{hook.name}` did not parse")}
-        }
-        sources.push(SemaComptimeItemSource{
-            module_identity: hook.module_identity,
-            key: jet_driver_settled_key(hook),
-            destination_key: jet_driver_settled_key(hook),
-            name: "{hook.name}",
-            source_file: hook.file,
-            kind: SemaComptimeItemKind.BodyExpression,
-            expression: call.expression,
-            tables: [ASTTables]{call.tables.move()},
-            expected_type: hook.answer,
-            span: hook.span,
-            dependencies: [String]{},
-            dsl: [SemaDSLEvaluation]{},
-            prepared: [SemaComptimePreparedLocal]{
-                SemaComptimePreparedLocal{name: JET_DRIVER_SETTLED_ROUND_LOCAL, ty: hook.round, value: round.copy(), span: hook.span},
-            },
-        })
-    }
-    ^memory_plan: [SemaFunctionMemoryPlan]{}
-    ^run_diagnostics: [Diagnostic]{}
-    lent_declared: compiler_take_rows<SemaGraphModuleResult>(^checked.modules)
-    ^run: jet_driver_run_comptime(
-        registration,
-        lent_declared,
-        None,
-        sources,
-        compiler_take_rows<SemaComptimeItemValue>(^values),
-        compiler_take_rows<SemaComptimeFunctionResult>(^functions),
-        request,
-        ^run_diagnostics,
-        ^memory_plan,
-        ^core_cache,
-    )!
-    checked.modules = run.declared.move()
-    ^framed: [Diagnostic]{}
-    loop diagnostic in run_diagnostics.move() { framed.push(jet_driver_settled_framed(diagnostic, hooks)) }
-    jet_driver_comptime_diagnostics_add(^diagnostics, framed)
-    finished_registration: run.graph.move()
-    run.graph = None
-    partial_registration: run.partial_graph.move()
-    run.partial_graph = None
-    ^returned: jet_driver_comptime_take_registration(finished_registration, partial_registration)
-    sema_graph_trail_undo(^returned, ^run.trail)
-    functions.extend(run.functions.move())
-    ^answered: 0
-    // AGENTS.md I2: a hook's checked answer is a `[CompilerRejection]`; any
-    // other value the run hands back is the compiler's own fault.
-    ^malformed: String?{None}
-    loop value in run.values.move() {
-        if !value.key.starts_with(JET_DRIVER_SETTLED_KEY) {
-            values.push(value)
-            skip
-        }
-        answered += 1
-        ^fallback: Span{start: 0, end: 0}
-        ^home: ModuleID?{None}
-        loop hook in hooks {
-            if value.key == jet_driver_settled_key(hook) {
-                fallback = hook.span
-                home = Val(hook.module_identity)
-            }
-        }
-        // The run lands the answer as a present value, as it lands a rule's.
-        answer: if value.value == .Present(inner) { inner } else { value.value }
-        findings: if answer == .List(listed) { listed } else {
-            malformed = Val("the settled hook item `{value.key}` answered {answer:Debug}, not a list of findings")
-            skip
-        }
-        loop finding in findings {
-            rejection: if finding == .Struct(type_name, _) { type_name == "CompilerRejection" } else { false }
-            if rejection {
-                // The finding names the part of the round it is at by its
-                // SourceSpan, whose `file` is that part's module's file.
-                ^found: [Diagnostic]{}
-                ^_: sema_call_rule_rejects(finding, fallback, ^found)
-                ^owner: home.copy()
-                if jet_driver_settled_finding_module(returned, finding) == .Val(named) { owner = Val(named) }
-                loop diagnostic in found.move() {
-                    if owner == .Val(at) {
-                        diagnostics.push(jet_driver_attach_registration_source_location(diagnostic, returned, at))
-                    } else {
-                        diagnostics.push(diagnostic)
-                    }
-                }
-                skip
-            }
-            malformed = Val("the settled hook item `{value.key}` answered {finding:Debug}, not a CompilerRejection")
-        }
-    }
-    if malformed != None {
-        return JetDriverSettledRun{registration: returned.move(), internal_problem: malformed.move()}
-    }
-    if !run.complete || (answered < hooks.len() && !jet_driver_has_errors(diagnostics)) {
-        problem: run.internal_problem ?? "a settled hook's run did not return its findings or a diagnostic"
-        if !jet_driver_has_errors(diagnostics) {
-            return JetDriverSettledRun{registration: returned.move(), internal_problem: Val(problem)}
-        }
-    }
-    JetDriverSettledRun{registration: returned, internal_problem: None}
 }
 
 // `diagnostic`, a report of the settled hooks' run. An error names the hook
 // that did not run, as a stopped moment hook's report does
 // (jet_cli_moment_hooks_run), under the error's own code: the hook its span
 // is at, or the one hook when only one ran.
-jet_driver_settled_framed: fn(diagnostic: ^^Diagnostic, hooks: [JetDriverSettledHook]) -> Diagnostic {
+settled_framed: fn(diagnostic: ^^foundation.Diagnostic, hooks: [SettledHook]) -> foundation.Diagnostic {
     ^framed: diagnostic
-    if framed.severity != DIAGNOSTIC_ERROR { return framed }
-    ^named: "A `{COMPILER_EVENT_SETTLED}` hook"
-    if hooks.len() == 1 { named = "The `{COMPILER_EVENT_SETTLED}` hook `{hooks[0].path}`" }
+    if framed.severity != diagnostic_mod.ERROR { return framed }
+    ^named: "A `{compiler_events.COMPILER_EVENT_SETTLED}` hook"
+    if hooks.len() == 1 { named = "The `{compiler_events.COMPILER_EVENT_SETTLED}` hook `{hooks[0].path}`" }
     if framed.span == .Val(span) {
         loop hook in hooks {
             if hook.span.start == span.start && hook.span.end == span.end {
-                named = "The `{COMPILER_EVENT_SETTLED}` hook `{hook.path}`"
+                named = "The `{compiler_events.COMPILER_EVENT_SETTLED}` hook `{hook.path}`"
             }
         }
     }
@@ -289,7 +204,7 @@ jet_driver_settled_framed: fn(diagnostic: ^^Diagnostic, hooks: [JetDriverSettled
 
 // The module whose file the `span` of `finding`, a CompilerRejection, names
 // (its SourceSpan's `file`); None when it names no module of `registration`.
-jet_driver_settled_finding_module: fn(registration: SemaRegistrationGraph, finding: TComptimeValue) -> ModuleID? {
+settled_finding_module: fn(registration: shared3.RegistrationGraph, finding: foundation.TComptimeValue) -> names.ModuleID? {
     ^file: ""
     if finding == .Struct(_, fields) {
         loop field in fields {
@@ -303,7 +218,383 @@ jet_driver_settled_finding_module: fn(registration: SemaRegistrationGraph, findi
     }
     if file == "" { return None }
     loop registration_module in registration.modules {
-        if "{registration_module.source_file}" == file { return Val(registration_module.module_identity) }
+        if registration_module.source_file == file { return Val(registration_module.module_identity) }
     }
     None
+}
+
+// The second prepared local for an on-demand settled projection: its mode string.
+SETTLED_MODE_LOCAL: "__jet_settled_mode"
+
+// The key prefix of an on-demand settled projection item.
+SETTLED_PROJECTION_KEY: "settled.projection."
+
+// Result of running one on-demand settled projection hook.
+SettledProjectionRun: struct {
+    registration: shared3.RegistrationGraph,
+    output: String?,
+    internal_problem: String?,
+}
+
+settled_projection_call: fn(registration: ^shared3.RegistrationGraph, function_name: String) -> SettledCall? {
+    ^parsed: entry.parse_generated_source("__jet_settled: fn() {{\n    {function_name}({SETTLED_ROUND_LOCAL}, {SETTLED_MODE_LOCAL})\n}}\n".bytes())
+    if parsed.diagnostics.len() > 0 || parsed.program.items.len() != 1 { return None }
+    shared4.remap_parsed_tables(^registration.interner.names, parsed.names.move(), ^parsed.program.tables)
+    if parsed.program.items.pop() == .Val(.Func(function)) {
+        if function.body.len() != 1 || foundation.ast_stmt_kind(parsed.program.tables, function.body[0]) != .Expr { return None }
+        expression: foundation.ast_stmt_expr(parsed.program.tables, function.body[0]).expr
+        return Val(SettledCall{expression: expression, tables: parsed.program.tables.move()})
+    }
+    None
+}
+
+shared4: module {
+// The settled round's `functions`: the FunctionInfo of each function, written
+// method and `#Test` the checked program declares
+// (jet_eval_compiler_services_functions), each Type of a type
+// `registration` has no row for read as none. The round is a constant of
+// the hook's program, so each record keeps only the fields its Core record
+// rows declare (sema_fact_declared_value).
+settled_functions2: fn(registration: shared3.RegistrationGraph, graph: shared3.GraphResult, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> foundation.TComptimeValue {
+    ^reflected: [foundation.InternerDelta]{}
+    ^listed: foundation.TComptimeValue.List{values: compiler_services.functions2(registration, graph, ^reflected, methods: true, root_only: true, tests: true)}
+    settled_records(^listed, ^reflected, threads)
+    listed
+}
+
+// The settled round's `types`: the TypeInfo of each struct, enum and distinct
+// type the checked program declares (jet_eval_compiler_services_types), keeping
+// only the fields its Core record rows declare (sema_fact_declared_value).
+settled_types2: fn(registration: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> foundation.TComptimeValue {
+    ^reflected: [foundation.InternerDelta]{}
+    ^listed: foundation.TComptimeValue.List{values: compiler_services.types2(registration, ^reflected, root_only: true)}
+    settled_records(^listed, ^reflected, threads)
+    listed
+}
+
+// The hooks of the moment `compiler.settled` the modules of `registration`
+// declare, by module then declaration order: the root package's, each
+// dependency package's and each loaded Core module's, as a marker's rules
+// run wherever its module is loaded. E0930 holds each to one
+// `compiler.Round` parameter (sema_marker_rules_check_moment_hook).
+declared2: fn(registration: shared3.RegistrationGraph) -> [SettledHook] {
+    ^hooks: [SettledHook]{}
+    no_delta: [foundation.InternerDelta]{}
+    loop registration_module in registration.modules {
+        loop registered in registration_module.functions {
+            if registered.symbol.owner != None || registered.parameters.len() != 1 || registered.declaration.markers.len() == 0 { skip }
+            if !tool_stages.stage_hook_settled(registration.interner.names, registration_module.program.tables, registered.declaration.markers) { skip }
+            ^answer: foundation.type_none()
+            if foundation.types_view(registration.interner, no_delta, registered.signature) == .Fn(_, ret, _, _, _, _) { answer = ret }
+            name: names.ast_name_text(registration.interner.names, registered.declaration.name)
+            hooks.push(SettledHook{
+                module_identity: registration_module.module_identity,
+                name: "{name}",
+                path: "{registration_module.module_name}.{name}",
+                span: registered.declaration.name_span,
+                round: registered.parameters[0].ty,
+                answer: answer,
+                file: "{registration_module.source_file}",
+            })
+        }
+    }
+    hooks
+}
+
+// Runs each `#On(compiler.settled)` hook `registration` declares on the
+// settled round of `checked` and adds each finding a hook answers to
+// `diagnostics`, at the part of the round its `reject` names. When earlier
+// phases reported errors, only hooks whose own declaring module checked
+// cleanly run, and hook-execution cascades do not mask the prior errors.
+// The run's values and functions join `values` and `functions`; the hooks'
+// own answers do not.
+settled_hooks: fn(
+    graph: ^^shared3.RegistrationGraph,
+    checked: ^shared3.GraphResult,
+    values: ^[shared3.ComptimeItemValue],
+    functions: ^[shared3.ComptimeFunctionResult],
+    request: CompileRequest,
+    diagnostics: ^[foundation.Diagnostic],
+    core_cache: ^shared3.CoreBodiesCache,
+) -> SettledRun Err! {
+    ^registration: graph.move()
+    if !registration.complete { return SettledRun{registration: registration.move(), internal_problem: None} }
+    had_prior_errors: has_errors2(diagnostics)
+    ^hooks: declared2(registration)
+    if had_prior_errors {
+        hooks = settled_runnable_hooks(^^hooks, checked, diagnostics)
+    }
+    if hooks.len() == 0 { return SettledRun{registration: registration.move(), internal_problem: None} }
+    // Every hook references one shared `Round` constant via `ConstRef`
+    // (`JET_DRIVER_SETTLED_ROUND_KEY`), avoiding deep-copying `Round` per hook
+    // in precheck, IR staging, and native load.
+    ^sources: [shared3.ComptimeItemSource]{}
+    loop hook in hooks {
+        call: settled_call(^registration, hook.name) ?? {
+            return SettledRun{registration: registration.move(), internal_problem: if had_prior_errors { None } else { Val("the call of the settled hook `{hook.name}` did not parse") }}
+        }
+        sources.push(shared3.ComptimeItemSource{
+            module_identity: hook.module_identity.copy(),
+            key: settled_key(hook),
+            destination_key: settled_key(hook),
+            name: "{hook.name}",
+            source_file: hook.file.copy(),
+            kind: shared3.ComptimeItemKind.BodyExpression,
+            expression: call.expression.move(),
+            tables: [foundation.ASTTables]{call.tables.move()},
+            expected_type: hook.answer.copy(),
+            span: hook.span.copy(),
+            dependencies: [String]{SETTLED_ROUND_KEY},
+            dsl: [shared3.DSLEvaluation]{},
+            prepared: [shared3.ComptimePreparedLocal]{
+                shared3.ComptimePreparedLocal{name: SETTLED_ROUND_LOCAL, ty: hook.round.copy(), value: jet_driver_settled_round_ref(), span: hook.span.copy()},
+            },
+        })
+    }
+    trace_step_begin(request.trace_sink, "comptime.settled.round")
+    round: settled_round(checked, registration, threads: request.compiler_threads)
+    trace_step_end(request.trace_sink, "comptime.settled.round", hooks.len())
+    ^run_values: foundation.compiler_take_rows<shared3.ComptimeItemValue>(^values)
+    run_values.push(shared3.ComptimeItemValue{
+        module_identity: hooks[0].module_identity.copy(),
+        key: SETTLED_ROUND_KEY,
+        destination_key: SETTLED_ROUND_KEY,
+        kind: shared3.ComptimeItemKind.Constant,
+        value: round.move(),
+        ty: hooks[0].round.copy(),
+    })
+    if request.trace_sink == .Val(sink) {
+        sink.progress("counters.comptime.settled_round_shared", hooks.len(), -1)
+    }
+    ^memory_plan: [shared3.Plan]{}
+    ^run_diagnostics: [foundation.Diagnostic]{}
+    lent_declared: foundation.compiler_take_rows<shared3.GraphModuleResult>(^checked.modules)
+    trace_step_begin(request.trace_sink, "comptime.settled.run")
+    ^run: run_comptime(
+        registration,
+        lent_declared,
+        None,
+        sources,
+        run_values,
+        foundation.compiler_take_rows<shared3.ComptimeFunctionResult>(^functions),
+        request,
+        ^run_diagnostics,
+        ^memory_plan,
+        ^core_cache,
+    )!
+    trace_step_end(request.trace_sink, "comptime.settled.run", hooks.len())
+    trace_step_begin(request.trace_sink, "comptime.settled.collect")
+    run_values = [shared3.ComptimeItemValue]{}
+    checked.modules = run.declared.move()
+    if !had_prior_errors {
+        ^framed: [foundation.Diagnostic]{}
+        loop diagnostic in run_diagnostics.move() { framed.push(settled_framed(diagnostic, hooks)) }
+        comptime_diagnostics_add(^diagnostics, framed)
+    }
+    finished_registration: run.graph.move()
+    run.graph = None
+    partial_registration: run.partial_graph.move()
+    run.partial_graph = None
+    ^returned: comptime_take_registration(finished_registration, partial_registration)
+    comptime_precheck.graph_trail_undo(^returned, ^run.trail)
+    functions.extend(run.functions.move())
+    ^answered: 0
+    // AGENTS.md I2: a hook's checked answer is a `[CompilerRejection]`; any
+    // other value the run hands back is the compiler's own fault.
+    ^malformed: String?{None}
+    loop value in run.values.move() {
+        if !value.key.starts_with(SETTLED_KEY) {
+            values.push(value)
+            skip
+        }
+        if value.key == SETTLED_ROUND_KEY { skip }
+        answered += 1
+        ^fallback: foundation.Span{start: 0, end: 0}
+        ^home: names.ModuleID?{None}
+        loop hook in hooks {
+            if value.key == settled_key(hook) {
+                fallback = hook.span.copy()
+                home = Val(hook.module_identity.copy())
+            }
+        }
+        // The run lands the answer as a present value, as it lands a rule's.
+        answer: if value.value == .Present(inner) { inner } else { value.value.copy() }
+        findings: if answer == .List(listed) { listed } else {
+            malformed = Val("the settled hook item `{value.key}` answered {answer:Debug}, not a list of findings")
+            skip
+        }
+        loop finding in findings {
+            rejection: if finding == .Struct(type_name, _) { type_name == "CompilerRejection" } else { false }
+            if rejection {
+                // The finding names the part of the round it is at by its
+                // SourceSpan, whose `file` is that part's module's file.
+                ^found: [foundation.Diagnostic]{}
+                ^_: shared3.call_rule_rejects(finding, fallback, ^found)
+                ^owner: home.copy()
+                if settled_finding_module(returned, finding) == .Val(named) { owner = Val(named) }
+                loop diagnostic in found.move() {
+                    if owner == .Val(at) {
+                        diagnostics.push(attach_registration_source_location(diagnostic, returned, at))
+                    } else {
+                        diagnostics.push(diagnostic)
+                    }
+                }
+                skip
+            }
+            malformed = Val("the settled hook item `{value.key}` answered {finding:Debug}, not a CompilerRejection")
+        }
+    }
+    trace_step_end(request.trace_sink, "comptime.settled.collect", answered)
+    if had_prior_errors {
+        return SettledRun{registration: returned.move(), internal_problem: None}
+    }
+    if malformed != None {
+        return SettledRun{registration: returned.move(), internal_problem: malformed.move()}
+    }
+    if !run.complete || (answered < hooks.len() && !has_errors2(diagnostics)) {
+        problem: run.internal_problem.copy() ?? "a settled hook's run did not return its findings or a diagnostic"
+        if !has_errors2(diagnostics) {
+            return SettledRun{registration: returned.move(), internal_problem: Val(problem)}
+        }
+    }
+    SettledRun{registration: returned.move(), internal_problem: None}
+}
+
+// Runs one on-demand Core projection `projection.module_name.projection.function_name(round, mode) -> String`
+// through the one comptime path (`jet_driver_run_comptime`) over the settled
+// `compiler.Round`, returning its rendered String in `output`.
+settled_projection: fn(
+    graph: ^^shared3.RegistrationGraph,
+    checked: ^shared3.GraphResult,
+    values: ^[shared3.ComptimeItemValue],
+    functions: ^[shared3.ComptimeFunctionResult],
+    request: CompileRequest,
+    projection: SettledProjection,
+    diagnostics: ^[foundation.Diagnostic],
+    core_cache: ^shared3.CoreBodiesCache,
+) -> SettledProjectionRun Err! {
+    ^registration: graph.move()
+    if !registration.complete {
+        return SettledProjectionRun{registration: registration.move(), output: None, internal_problem: None}
+    }
+    no_delta: [foundation.InternerDelta]{}
+    ^found: false
+    ^target_module: names.ModuleID{id: 0}
+    ^target_file: ""
+    ^target_span: foundation.Span{start: 0, end: 0}
+    ^target_round: foundation.type_none()
+    ^target_mode: foundation.type_none()
+    ^target_answer: foundation.type_none()
+    loop registration_module in registration.modules {
+        if registration_module.module_name != projection.module_name { skip }
+        loop registered in registration_module.functions {
+            if registered.symbol.owner != None || registered.parameters.len() != 2 { skip }
+            if names.ast_name_text(registration.interner.names, registered.declaration.name) != projection.function_name { skip }
+            found = true
+            target_module = names.ModuleID{id: registration_module.module_identity.id}
+            target_file = "{registration_module.source_file}"
+            target_span = foundation.Span{start: registered.declaration.name_span.start, end: registered.declaration.name_span.end}
+            target_round = foundation.TypeID{id: registered.parameters[0].ty.id}
+            target_mode = foundation.TypeID{id: registered.parameters[1].ty.id}
+            if foundation.types_view(registration.interner, no_delta, registered.signature) == .Fn(_, ret, _, _, _, _) {
+                target_answer = foundation.TypeID{id: ret.id}
+            }
+            break
+        }
+        if found { break }
+    }
+    if !found {
+        return SettledProjectionRun{
+            registration: registration.move(),
+            output: None,
+            internal_problem: Val("the settled projection `{projection.module_name}.{projection.function_name}` was not loaded"),
+        }
+    }
+    call: settled_projection_call(^registration, projection.function_name) ?? {
+        return SettledProjectionRun{
+            registration: registration.move(),
+            output: None,
+            internal_problem: Val("the call of the settled projection `{projection.module_name}.{projection.function_name}` did not parse"),
+        }
+    }
+    round: settled_round(checked, registration, threads: request.compiler_threads)
+    item_key: "{SETTLED_PROJECTION_KEY}{projection.module_name}.{projection.function_name}"
+    sources: [shared3.ComptimeItemSource]{
+        shared3.ComptimeItemSource{
+            module_identity: names.ModuleID{id: target_module.id},
+            key: "{item_key}",
+            destination_key: "{item_key}",
+            name: "{projection.function_name}",
+            source_file: "{target_file}",
+            kind: shared3.ComptimeItemKind.BodyExpression,
+            expression: call.expression,
+            tables: [foundation.ASTTables]{call.tables.move()},
+            expected_type: foundation.TypeID{id: target_answer.id},
+            span: foundation.Span{start: target_span.start, end: target_span.end},
+            dependencies: [String]{SETTLED_ROUND_KEY},
+            dsl: [shared3.DSLEvaluation]{},
+            prepared: [shared3.ComptimePreparedLocal]{
+                shared3.ComptimePreparedLocal{name: SETTLED_ROUND_LOCAL, ty: foundation.TypeID{id: target_round.id}, value: jet_driver_settled_round_ref(), span: foundation.Span{start: target_span.start, end: target_span.end}},
+                shared3.ComptimePreparedLocal{name: SETTLED_MODE_LOCAL, ty: foundation.TypeID{id: target_mode.id}, value: foundation.TComptimeValue.String{value: "{projection.mode}"}, span: foundation.Span{start: target_span.start, end: target_span.end}},
+            },
+        },
+    }
+    ^run_values: foundation.compiler_take_rows<shared3.ComptimeItemValue>(^values)
+    run_values.push(shared3.ComptimeItemValue{
+        module_identity: names.ModuleID{id: target_module.id},
+        key: SETTLED_ROUND_KEY,
+        destination_key: SETTLED_ROUND_KEY,
+        kind: shared3.ComptimeItemKind.Constant,
+        value: round.move(),
+        ty: foundation.TypeID{id: target_round.id},
+    })
+    ^memory_plan: [shared3.Plan]{}
+    ^run_diagnostics: [foundation.Diagnostic]{}
+    lent_declared: foundation.compiler_take_rows<shared3.GraphModuleResult>(^checked.modules)
+    ^run: run_comptime(
+        registration,
+        lent_declared,
+        None,
+        sources,
+        run_values,
+        foundation.compiler_take_rows<shared3.ComptimeFunctionResult>(^functions),
+        request,
+        ^run_diagnostics,
+        ^memory_plan,
+        ^core_cache,
+    )!
+    run_values = [shared3.ComptimeItemValue]{}
+    checked.modules = run.declared.move()
+    comptime_diagnostics_add(^diagnostics, run_diagnostics)
+    finished_registration: run.graph.move()
+    run.graph = None
+    partial_registration: run.partial_graph.move()
+    run.partial_graph = None
+    ^returned: comptime_take_registration(finished_registration, partial_registration)
+    comptime_precheck.graph_trail_undo(^returned, ^run.trail)
+    functions.extend(run.functions.move())
+    ^output: String?{None}
+    ^malformed: String?{None}
+    loop value in run.values.move() {
+        if value.key == SETTLED_ROUND_KEY { skip }
+        if value.key != item_key {
+            values.push(value)
+            skip
+        }
+        answer: if value.value == .Present(inner) { inner } else { value.value.copy() }
+        if answer == .String(text) {
+            output = Val(text)
+        } else {
+            malformed = Val("the settled projection `{item_key}` answered {answer:Debug}, not a String")
+        }
+    }
+    if malformed != None {
+        return SettledProjectionRun{registration: returned.move(), output: None, internal_problem: malformed.move()}
+    }
+    if (!run.complete || output == None) && !has_errors2(diagnostics) {
+        problem: if run.internal_problem == .Val(text) { "{text}" } else { "the settled projection `{item_key}` did not return its text or a diagnostic" }
+        return SettledProjectionRun{registration: returned.move(), output: None, internal_problem: Val(problem)}
+    }
+    SettledProjectionRun{registration: returned.move(), output: output.move(), internal_problem: None}
+}
 }

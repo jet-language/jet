@@ -5,14 +5,18 @@
 // `^T` take sigil is `^^T`. A test marked expected_fail states a behavior the
 // producer does not have yet; its comment names the gap.
 use {
-    jet_cli.[JetCLIDocRequest, jet_cli_compile_file, jet_cli_doc_result, jet_cli_publish_public_api]
-    jet_driver.[JetDriverCompileMode]
-    jet_foundation.[PublicAPIItem]
-    jet_pkg_model.[PKG_API_SNAPSHOT_VERSION, pkg_api_snapshot_render, pkg_capability_snapshot_parse]
-    jetpack_publication.[PublicationBreakingChange, publication_api_snapshot_items, publication_diff_public_api]
+    shared5: jet_cli.shared5
+    shared4: jet_driver.shared4
+    public_api: jet_foundation.public_api
+    capability_digest: jet_pkg_model.capability_digest
+    diff: jetpack_publication.diff
     pap_files: core.files
     pap_process: core.process
     pap_sys: core.sys
+}
+use {
+    host_mod: jet_cli.host_mod
+    publish: jet_cli.publish
 }
 
 PapFixtureRoot: struct {
@@ -32,39 +36,39 @@ pap_root: fn(label: String) -[FS, Env]> String {
 
 // The rows `jet registry publish` freezes for a one-file package named
 // `package` whose entry is `source`, in its own directory `root/label`.
-pap_api: fn(root: String, label: String, package: String, source: String) -> [PublicAPIItem] Err! {
+pap_api: fn(root: String, label: String, package: String, source: String) -> [public_api.APIItem] Err! {
     dir: pap_files.join(root, label)
     pap_files.create_dir_all(dir) !! panic("create {dir}")
     pap_files.write(pap_files.join(dir, "package.jet"), "name: \"{package}\"\nversion: \"1.0.0\"\nedition: \"2026\"\n") !! panic("write {dir}/package.jet")
     entry: pap_files.join(dir, "main.jet")
     pap_files.write(entry, source) !! panic("write {entry}")
-    api: jet_cli_publish_public_api(dir, entry, package, false)!
+    api: publish.public_api2(dir, entry, package, false)!
     if api.refusal != "" { panic("{label} does not compile:\n{api.refusal}") }
-    api.rows
+    api.rows.copy()
 }
 
 // The rows a published snapshot of `rows` reads back as: what the next
 // publish of the package diffs against.
-pap_frozen: fn(package: String, rows: [PublicAPIItem]) -> [PublicAPIItem] {
-    text: pkg_api_snapshot_render(package, "1.0.0", [loop row in rows { row.signature.copy() }])
-    snapshot: pkg_capability_snapshot_parse(text) ?? panic("the snapshot of {package} does not parse:\n{text}")
-    assert_eq(snapshot.api_version, PKG_API_SNAPSHOT_VERSION)
-    publication_api_snapshot_items(snapshot)
+pap_frozen: fn(package: String, rows: [public_api.APIItem]) -> [public_api.APIItem] {
+    text: capability_digest.pkg_api_snapshot_render(package, "1.0.0", [loop row in rows { row.signature.copy() }])
+    snapshot: capability_digest.pkg_capability_snapshot_parse(text) ?? panic("the snapshot of {package} does not parse:\n{text}")
+    assert_eq(snapshot.api_version, capability_digest.PKG_API_SNAPSHOT_VERSION)
+    diff.publication_api_snapshot_items(snapshot)
 }
 
-pap_find: fn(rows: [PublicAPIItem], name: String) -> PublicAPIItem {
+pap_find: fn(rows: [public_api.APIItem], name: String) -> public_api.APIItem {
     loop row in rows {
         if row.name == name { return row.copy() }
     }
     panic("no public API row `{name}` in:\n{pap_text(rows)}")
 }
 
-pap_text: fn(rows: [PublicAPIItem]) -> String {
+pap_text: fn(rows: [public_api.APIItem]) -> String {
     ([loop row in rows { row.signature.copy() }]).join("\n")
 }
 
-pap_changes: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> [PublicationBreakingChange] {
-    publication_diff_public_api(old, new)
+pap_changes: fn(old: [public_api.APIItem], new: [public_api.APIItem]) -> [diff.PublicationBreakingChange] {
+    diff.publication_diff_public_api(old, new)
 }
 
 #Test("capability_sigil_frozen_in_public_api") {
@@ -266,11 +270,11 @@ pap_cap_source: fn(receipt: String) -> String {
     assert(blend.signature.starts_with("reexport blend = fn core.math.lerp(a: Float, b: Float, t: Float)"), pap_text(lerp_api))
     assert_eq(pap_changes(pap_frozen("blender", lerp_api), lerp_api).len(), 0)
     entry: pap_files.join(pap_files.join(root, "lerp"), "main.jet")
-    compiled: jet_cli_compile_file(entry, false, None, JetDriverCompileMode.Doc)!
+    compiled: shared5.compile_file(entry, false, None, shared4.CompileMode.Doc)!
     if compiled == {
         .Refused(refusal) -> { panic("blender does not compile for `jet doc`:\n{refusal.stderr}") }
         .Compiled(result, snapshot) -> {
-            doc: jet_cli_doc_result(entry, pap_files.read(entry) !! panic("read {entry}"), false, true, JetCLIDocRequest{check: false, out: None}, result, snapshot)
+            doc: host_mod.doc_result(entry, pap_files.read(entry) !! panic("read {entry}"), false, true, shared5.DocRequest{check: false, out: None}, result, snapshot)
             assert(doc.stdout.contains("blend: core.math.lerp\\nTarget: fn core.math.lerp(a: Float, b: Float, t: Float)"), "{doc.stdout}{doc.stderr}")
         }
     }

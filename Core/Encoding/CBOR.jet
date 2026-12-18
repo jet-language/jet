@@ -1,7 +1,7 @@
 use {
     core: core
     // Whole-value and bounded streaming CBOR; typed `decode<T>` reads the parsed tree.
-    core.encoding.[Dyn, DataEvent, EncodingError, EncodingLimits, Format, FormatError]
+    core.encoding.[Decode, Dyn, Encode, DataEvent, EncodingError, EncodingLimits, Format, FormatError]
     stream: __core_encoding_stream
     math: core.math
     parser: __core_encoding_cbor_parse
@@ -50,6 +50,7 @@ CBORReader: struct<R: Reader> {
 /// ```
 CBORWriter: struct<W: Writer> {
     output: codec.CBORPush<W>,
+    priv finished: Bool{false},
 
     /// Writes one event; a structural mistake or a limit is a sticky error.
     ///
@@ -80,20 +81,28 @@ CBORWriter: struct<W: Writer> {
     /// ```
     flush: fn(^self) -[IO, Time.Wait]> EncodingError! { self.output.flush()! }
 
-    /// Ends the stream; a write after it is an error.
+    /// Consume the writer, requiring a complete root and flushing the sink.
     ///
     /// ```jet
     /// dir: core.testing.temp_dir("cbor-finish")
     /// ^sink: writer(core.files.create("{dir}/out.cbor") !! panic("{err}")) !! panic("{err}")
     /// sink.write(DataEvent.Null) !! panic("{err}")
     /// sink.finish() !! panic("{err}")
-    /// again_failed: if sink.write(DataEvent.Null) == {
-    ///     .Ok(_) -> false
-    ///     .Err(_) -> true
-    /// }
-    /// again_failed // => true
+    /// (core.files.read_bytes("{dir}/out.cbor") !! [U8]{}) == [U8]{246} // => true
     /// ```
-    finish: fn(^self) -[IO, Time.Wait]> EncodingError! { self.output.finish()! }
+    finish: fn(^^self) -[IO, Time.Wait]> EncodingError! {
+        ^writer: self
+        writer.finished = true
+        writer.output.flush_complete()!
+    }
+
+    impl Close {
+        close: fn(^^self) {
+            if self.finished || self.output.terminal != None { return }
+            ^output: self.output.move()
+            output.flush() !! panic("CBOR writer cleanup failed: {err}")
+        }
+    }
 }
 
 // A bounded CBOR event stream over any byte source: a FileReader, a socket,
@@ -270,7 +279,7 @@ priv unsupported: fn(path: String, reason: String) -> CBORError {
 }
 
 priv validate: fn(value: Dyn, path: String) CBORError! {
-    #Unsafe("inspect private typed carriers without changing public Dyn variants") {
+    #Raw("inspect private typed carriers without changing public Dyn variants") {
         if value == {
             .Number(_) -> {
                 if value.decode<Int>() == .Err(_) {
@@ -345,7 +354,7 @@ priv key_before: fn(left: String, right: String) -> Bool {
 }
 
 priv encode_value: fn(value: Dyn, out: ^[U8], canonical: Bool) CBORError! {
-    #Unsafe("validated private carriers retain byte strings for typed Encode") {
+    #Raw("validated private carriers retain byte strings for typed Encode") {
         if value == {
             .Null -> { out.push(U8{246}) }
             .Bool(b) -> { out.push(if b { U8{245} } else { U8{244} }) }

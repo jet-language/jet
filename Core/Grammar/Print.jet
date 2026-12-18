@@ -12,6 +12,7 @@
 // binds looser than its place. A token that prints nothing, and two tokens
 // nothing can keep apart, are refused.
 use {
+    core.collections.map.[Map]
     core.grammar.error.[grammar_fault]
     core.grammar.plan.[GrammarField, GrammarLexer, GrammarPrinter, GrammarShape]
     core.grammar.runtime.[code_point_at, fold_code_point, is_word_byte, lexer_match, word_shaped]
@@ -158,8 +159,8 @@ run_on: fn(work: ^GrammarWork, lexer: GrammarLexer, points: [[Int]], a: Int, k: 
     } else {
         count: lexer.accept.len()
         first: lexer.starts[a] * count + lexer.starts[k]
-        ^seen: [Int:Bool]{}
-        _: seen.add(first, true)
+        ^seen: empty_set(set_words(count * count))
+        set_add(^seen, first)
         ^queue: [Int]{first}
         ^at: 0
         loop at < queue.len() {
@@ -177,8 +178,8 @@ run_on: fn(work: ^GrammarWork, lexer: GrammarLexer, points: [[Int]], a: Int, k: 
                 nk: lexer.next[sk * lexer.columns + column]
                 if na < 0 || nk < 0 { skip }
                 to: na * count + nk
-                if seen.get(to) ?? false { skip }
-                _: seen.add(to, true)
+                if set_has(seen, to) { skip }
+                set_add(^seen, to)
                 queue.push(to)
             }
         }
@@ -264,7 +265,7 @@ viable_kinds: fn(work: GrammarWork) -> [[Int]] {
     }
     ^viable: [[Int]]{}
     loop _ in work.tokens { viable.push(skips.copy()) }
-    ^done: [String:Bool]{}
+    ^done: Map<String, Bool>.new()
     loop n in 0..<work.tree.nodes.len() {
         if !parsed(work, n) || !is_terminal(work, n) { skip }
         key: set_key(work.follow[n])
@@ -327,8 +328,8 @@ ends_in_word: fn(work: GrammarWork, lexer: GrammarLexer, points: [[Int]], word: 
         if text.len() == 0 { return false }
         return set_meets(char_columns(lexer, text[text.len() - 1], false), word)
     }
-    ^seen: [Int:Bool]{}
-    _: seen.add(lexer.starts[a], true)
+    ^seen: empty_set(set_words(lexer.accept.len()))
+    set_add(^seen, lexer.starts[a])
     ^queue: [Int]{lexer.starts[a]}
     ^at: 0
     loop at < queue.len() {
@@ -339,8 +340,8 @@ ends_in_word: fn(work: GrammarWork, lexer: GrammarLexer, points: [[Int]], word: 
             to: lexer.next[s * lexer.columns + column]
             if to < 0 { skip }
             if lexer.accept[to] > 0 && set_has(word, column) { return true }
-            if seen.get(to) ?? false { skip }
-            _: seen.add(to, true)
+            if set_has(seen, to) { skip }
+            set_add(^seen, to)
             queue.push(to)
         }
     }
@@ -372,7 +373,7 @@ plan_printer: fn(work: ^GrammarWork, lexer: GrammarLexer, shapes: [GrammarShape]
     // The literals that run on past each literal text, by their folded
     // prefixes; a literal can run on only into one of these, or into a
     // token rule.
-    ^prefix_of: [String:Int]{}
+    ^prefix_of: Map<String, Int>.new()
     ^extending: [[Int]]{}
     ^rule_kinds: [Int]{}
     loop k in 0..<kinds {
@@ -448,7 +449,7 @@ plan_printer: fn(work: ^GrammarWork, lexer: GrammarLexer, shapes: [GrammarShape]
     }
     // Each kind's clashes: the kinds a text of it can run on into. Kinds
     // that run on into the same columns share one.
-    ^clash_of: [String:Int]{}
+    ^clash_of: Map<String, Int>.new()
     ^clashes: [[Int]]{}
     ^clash_at: [Int]{}
     ^glue: empty_set(set_words(kinds * kinds))
@@ -472,20 +473,20 @@ plan_printer: fn(work: ^GrammarWork, lexer: GrammarLexer, shapes: [GrammarShape]
         if apart && ends_in_word(work, lexer, points, word, a) { _: set_union(^row, spaced) }
         place_row(^glue, row, a * kinds)
     }
-    ^reported: [Int:Bool]{}
+    ^reported: empty_set(set_words(kinds * kinds))
     loop n in 0..<work.tree.nodes.len() {
         if !parsed(work, n) || !is_terminal(work, n) { skip }
         a: work.tree.nodes[n].token
         if !printed_kind(work, a) || !set_meets(work.follow[n], clashes[clash_at[a]]) { skip }
         loop b in set_items(work.follow[n]) {
             if b >= kinds || !set_has(clashes[clash_at[a]], b) { skip }
-            if reported.get(a * kinds + b) ?? false { skip }
+            if set_has(reported, a * kinds + b) { skip }
             names: "{work.tokens[a].name} and {work.tokens[b].name}"
             if separator == "" {
-                _: reported.add(a * kinds + b, true)
+                set_add(^reported, a * kinds + b)
                 work.faults.push(grammar_fault(.Unprintable, work.tree.nodes[n].at, "the tokens {names} can come one after the other and lex as one, and no `skip` token matches a space to keep them apart", "Add a skip token, such as `WS : [ \\t\\r\\n]+ -> skip ;`"))
             } else if set_meets(runs[a], separator_columns) || set_meets(runs[spacer], starts[b]) {
-                _: reported.add(a * kinds + b, true)
+                set_add(^reported, a * kinds + b)
                 work.faults.push(grammar_fault(.Unprintable, work.tree.nodes[n].at, "the tokens {names} can come one after the other and lex as one, and the separator between them would run on into them too", "Make one of them stop before the other, or before whitespace"))
             }
         }

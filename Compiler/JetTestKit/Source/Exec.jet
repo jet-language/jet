@@ -3,73 +3,15 @@ use {
     files: core.files
     sys: core.sys
     time: core.time
-    jet_environment_names.[
-        CONTROL_VARIABLES,
-        ENV_JETPACK_BIN,
-        ENV_JETPACK_ROOT,
-        ENV_JET_CC_PACK_ROOT,
-        ENV_JET_COMPILER_EXTENSION,
-        ENV_JET_COMPILER_IDENTITY,
-        ENV_JET_FFI_CACHE_DIR,
-        ENV_JET_HOME,
-        ENV_JET_REPL_HISTORY,
-        ENV_JET_SCHEMA_CACHE_DIR,
-        ENV_JET_TEST_SCRATCH_DIR,
-        ENV_JET_TEST_TOOLCHAIN_ROOT,
-        ENV_JET_TOOLCHAIN_ROOT,
-    ]
+    environment_names: jet_environment_names
 }
+use exit_codes
 
 // Each step's process tree may use `--timeout` (60) seconds of CPU time on
 // each core; a step that must finish in a wall time of its own declares
 // `limit: time=`.
-kit_exec_defaults: fn() -> KitOptions {
-    KitOptions{suite: "golden", jet: sys.get("JET") ?? "", jetpack: "", tiers: ([loop tier in kit_golden_tiers() { tier.name }]), filter: "", cases: "", shard_index: 1, shard_count: 1, sharded: false, timeout: 60, scratch: "", results: "", list: false, coverage: false, bless: KitBless{ids: [], all: false, reason: "", allow_shrink: [], first_tier: true}, error: ""}
-}
-
-// The wall-clock guard is this many times `--timeout`: a hang guard only, so
-// a loaded host that slows a working step never reaches it.
-KIT_WALL_GUARD: 10
-
-// The corpus ids `options` selects of `all_ids`. A `cases` file names only
-// corpus ids, unless others_selected lets it name the run's other tests too.
-kit_exec_select_ids: fn(all_ids: [String], options: KitOptions) -> KitSelection {
-    ^requested: [String]{}
-    listed: options.cases != ""
-    if listed {
-        text: files.read(options.cases) !! return KitSelection{ids: [], error: "read cases file: {err:Debug}"}
-        loop raw in text.split("\n") {
-            id: raw.trim().copy()
-            if id == "" || id.starts_with("#") { skip }
-            if kit_expect_named(requested, id) {
-                return KitSelection{ids: [], error: "duplicate case ID: {id}"}
-            }
-            if !kit_expect_named(all_ids, id) {
-                if options.others_selected { skip }
-                return KitSelection{ids: [], error: "unknown case ID: {id}"}
-            }
-            requested.push(id)
-        }
-    }
-    loop (index, id) in options.bless.ids {
-        loop previous in 0..<index {
-            if options.bless.ids[previous] == id {
-                return KitSelection{ids: [], error: "duplicate bless ID: {id}"}
-            }
-        }
-        if !kit_expect_named(all_ids, id) {
-            return KitSelection{ids: [], error: "unknown bless ID: {id}"}
-        }
-    }
-    ^selected: [String]{}
-    loop (index, id) in all_ids {
-        if listed && !kit_expect_named(requested, id) { skip }
-        if options.bless.ids.len() > 0 && !kit_expect_named(options.bless.ids, id) { skip }
-        if options.filter != "" && !id.contains(options.filter) { skip }
-        if index % options.shard_count != options.shard_index - 1 { skip }
-        selected.push(id.copy())
-    }
-    KitSelection{ids: selected, error: ""}
+kit_exec_defaults: fn() -> common.Options {
+    common.Options{suite: "golden", jet: sys.get("JET") ?? "", jetpack: "", tiers: ([loop tier in common.kit_golden_tiers() { tier.name.copy() }]), filter: "", cases: "", shard_index: 1, shard_count: 1, sharded: false, timeout: 60, scratch: "", results: "", list: false, coverage: false, checked_alloc: false, bless: common.Bless{ids: [], all: false, reason: "", allow_shrink: [], first_tier: true}, error: ""}
 }
 
 // The positions in `ids` of a code suite's runs `filter` selects, in order,
@@ -92,17 +34,13 @@ kit_exec_nothing_selected: fn(filter: String) -> String {
     "the filter `{filter}` matches no test: 0 selected"
 }
 
-kit_exec_failed: fn(message: String) -> KitRun {
-    KitRun{stdout: "", stderr: "", code: -1, signal: None, timed_out: false, error: message.copy()}
+kit_exec_refused: fn(message: String) -> common.Run {
+    common.Run{stdout: "", stderr: "", code: -1, signal: None, timed_out: false, error: message.copy(), refused: true}
 }
 
-kit_exec_refused: fn(message: String) -> KitRun {
-    KitRun{stdout: "", stderr: "", code: -1, signal: None, timed_out: false, error: message.copy(), refused: true}
-}
-
-// Each case's children get a home of their own under its scratch: HOME,
-// JET_HOME and the XDG roots, so no case reads or writes the invoking user's
-// ~/.jet, configuration or caches.
+// Each case's children get a home of their own under its scratch: HOME and
+// the XDG roots, so no case reads or writes the invoking user's Jet
+// configuration, caches or data.
 kit_exec_home: fn(scratch: String) -> String { files.join(scratch, "home") }
 
 // Every child of a run gets one soft stack limit, as it gets a home of its
@@ -117,20 +55,6 @@ kit_exec_home: fn(scratch: String) -> String { files.join(scratch, "home") }
 // character in PATH can move the fault from a function's entry to its call.
 // The limit is 8 MiB, Linux's usual soft one.
 KIT_STACK_BYTES: 8388608
-
-// Sets the kit's soft stack limit to KIT_STACK_BYTES, within the hard limit,
-// for every child it starts to inherit; why when the system refuses. The
-// kit's own main stack can then grow only that far, and the kit, which
-// recurses shallowly, needs no more.
-kit_exec_stack_limit: fn() -> String? {
-    limit: sys.stack_limit() !! return Val("{err:Debug}")
-    ^soft: KIT_STACK_BYTES
-    if limit.hard == .Val(most) {
-        if most < soft { soft = most }
-    }
-    sys.set_stack_limit(Val(soft), limit.hard) !! return Val("{err:Debug}")
-    None
-}
 
 // The invoking user's home from the password database; HOME only when the
 // database has no row for this user, and "" when neither is known.
@@ -156,16 +80,25 @@ kit_exec_resolved: fn(value: String?, cwd: String) -> String? {
     Val(files.join(parent, files.basename(absolute)))
 }
 
-// A child whose HOME or JET_HOME is the invoking user's own would write that
-// user's ~/.jet; the kit refuses to start it and names why.
-kit_exec_home_refusal: fn(env: KitEnv, cwd: String, scratch: String, overlay: [KitEnvVar]) -> String? {
+// A child whose HOME, XDG_CONFIG_HOME or XDG_CACHE_HOME is the invoking
+// user's own would write that user's Jet configuration or cache; the kit
+// refuses to start it and names why.
+kit_exec_home_refusal: fn(env: common.Env2, cwd: String, scratch: String, overlay: [common.EnvVar]) -> String? {
     user: kit_exec_resolved(Val(kit_exec_user_home()), "/") ?? return None
-    if (kit_exec_resolved(kit_steps_env_value("HOME", env, scratch, overlay), cwd) ?? "") == user {
+    if (kit_exec_resolved(common.kit_steps_env_value("HOME", env, scratch, overlay), cwd) ?? "") == user {
         return Val("refused: the child's HOME is the invoking user's home {user}")
     }
-    user_jet: kit_exec_resolved(Val(files.join(user, ".jet")), "/") ?? return None
-    if (kit_exec_resolved(kit_steps_env_value(ENV_JET_HOME, env, scratch, overlay), cwd) ?? "") == user_jet {
-        return Val("refused: the child's JET_HOME is the invoking user's {user_jet}")
+    config: kit_exec_user_dir_refusal("XDG_CONFIG_HOME", ".config", user, env, cwd, scratch, overlay)
+    if config != None { return config }
+    kit_exec_user_dir_refusal("XDG_CACHE_HOME", ".cache", user, env, cwd, scratch, overlay)
+}
+
+// Why a child whose `name` resolves to the invoking user's `<home>/<leaf>`
+// is refused, if it does.
+kit_exec_user_dir_refusal: fn(name: String, leaf: String, user: String, env: common.Env2, cwd: String, scratch: String, overlay: [common.EnvVar]) -> String? {
+    own: kit_exec_resolved(Val(files.join(user, leaf)), "/") ?? return None
+    if (kit_exec_resolved(common.kit_steps_env_value(name, env, scratch, overlay), cwd) ?? "") == own {
+        return Val("refused: the child's {name} is the invoking user's {own}")
     }
     None
 }
@@ -180,8 +113,8 @@ kit_exec_home_refusal: fn(env: KitEnv, cwd: String, scratch: String, overlay: [K
 // gate's release side): the runner reads its own Core through
 // JET_TOOLCHAIN_ROOT, and the rows read the older tree's.
 kit_exec_toolchain_root: fn(root: String) -> String? {
-    if sys.get(ENV_JET_TEST_TOOLCHAIN_ROOT) == .Val(set) && set != "" { return Val(set) }
-    if sys.get(ENV_JET_TOOLCHAIN_ROOT) == .Val(set) && set != "" { return Val(set) }
+    if sys.get(environment_names.ENV_JET_TEST_TOOLCHAIN_ROOT) == .Val(set) && set != "" { return Val(set) }
+    if sys.get(environment_names.ENV_JET_TOOLCHAIN_ROOT) == .Val(set) && set != "" { return Val(set) }
     loop start in [files.cwd() !! "", root] {
         if start == "" { skip }
         ^current: files.canonicalize(start) !! skip
@@ -203,7 +136,7 @@ kit_exec_toolchain_root: fn(root: String) -> String? {
 // that one's directory instead. The inherited PATH when neither names a `jet`.
 // A case that proves jet alone (KitEnv.jet_alone) has no outside debugger or
 // profiler on it.
-kit_exec_path: fn(env: KitEnv, scratch: String) -> String? {
+kit_exec_path: fn(env: common.Env2, scratch: String) -> String? {
     inherited: sys.get("PATH")
     under_test: if env.jet.ends_with(".jet") { sys.get("JET") ?? "" } else { env.jet.copy() }
     path: if kit_exec_jet_directory(under_test) == {
@@ -211,7 +144,7 @@ kit_exec_path: fn(env: KitEnv, scratch: String) -> String? {
         .None -> inherited ?? return None
     }
     if !env.jet_alone { return Val(path) }
-    Val(kit_exec_path_without(path, KIT_OUTSIDE_TOOLS, scratch))
+    Val(kit_exec_path_without(path, common.KIT_OUTSIDE_TOOLS, scratch))
 }
 
 // `path` without the tools `hidden`: each directory that holds one of them is
@@ -248,171 +181,11 @@ kit_exec_jet_directory: fn(jet: String) -> String? {
     Val(files.dirname(canonical))
 }
 
-kit_exec_base_value: fn(name: String, env: KitEnv, scratch: String) -> String? {
-    if env.env_clear { return None }
-    if {
-        name == ENV_JET_COMPILER_EXTENSION -> None
-        name == "NO_COLOR" -> Val("1")
-        // Every build under test runs IR Lint after each optimizer pass, which
-        // reads the code and changes none of it.
-        name == "JET_OPT_VERIFY" -> Val("1")
-        // Any other compiler control (CONTROL_VARIABLES), or a compiler
-        // identity, in the caller's shell would change what every row checks or
-        // which compiler it names: a row runs under one only when its case sets it.
-        name == ENV_JET_COMPILER_IDENTITY || CONTROL_VARIABLES.contains(name) -> None
-        name == "CLICOLOR" -> Val("0")
-        name == "TERM" -> Val("dumb")
-        name == ENV_JET_REPL_HISTORY -> Val("off")
-        // Cases run outside the checkout: the compiler under test reads the kit's toolchain tree.
-        name == ENV_JET_TOOLCHAIN_ROOT -> kit_exec_toolchain_root(env.root)
-        name == "PATH" -> kit_exec_path(env, scratch)
-        // Children that run `jet` themselves (jetpack, scripts) run the `jet`
-        // under test, never the caller's JET.
-        name == "JET" -> if env.jet != "" { Val(env.jet.copy()) } else { None }
-        name == ENV_JET_FFI_CACHE_DIR -> if env.ffi_cache != "" { Val(env.ffi_cache.copy()) } else { Val(files.join(env.scratch, "ffi")) }
-        // A row's tools that stage files of their own keep them in its tree.
-        name == "TMPDIR" || name == "TMP" || name == "TEMP" || name == ENV_JET_TEST_SCRATCH_DIR -> Val(files.join(scratch, "tmp"))
-        name == "HOME" -> Val(kit_exec_home(scratch))
-        name == ENV_JET_HOME -> Val(files.join(kit_exec_home(scratch), ".jet"))
-        name == "XDG_CONFIG_HOME" -> Val(files.join(kit_exec_home(scratch), ".config"))
-        name == "XDG_CACHE_HOME" -> Val(files.join(kit_exec_home(scratch), ".cache"))
-        name == "XDG_DATA_HOME" -> Val(files.join(kit_exec_home(scratch), ".local/share"))
-        name == "XDG_STATE_HOME" -> Val(files.join(kit_exec_home(scratch), ".local/state"))
-        name == ENV_JETPACK_ROOT -> Val(files.join(scratch, "jetpack"))
-        // The `jet` under test runs its engine verbs with the run's jetpack.
-        name == ENV_JETPACK_BIN -> if env.jetpack != "" { Val(env.jetpack.copy()) } else { sys.get(name) }
-        name == ENV_JET_CC_PACK_ROOT -> if env.cc_pack != "" { Val(env.cc_pack.copy()) } else { sys.get(name) }
-        name == ENV_JET_SCHEMA_CACHE_DIR -> Val(files.join(scratch, "schema"))
-        else -> sys.get(name)
-    }
-}
-
-// Inherit the caller's environment, removing the compiler-extension hook, the
-// compiler identity and every compiler control the kit does not set itself.
-// Cache roots are run-wide; temporary, schema, jetpack and home roots are
-// case-local. Callers check kit_exec_home_refusal before spawning. Output is
-// streamed, not text-captured: a child may write any bytes, so the kit reads
-// them as bytes and its receipt text is lossy instead of a failed wait.
-kit_exec_spec: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, overlay: [KitEnvVar]) -> ProcessSpec {
-    ^spec: process.cmd(argv).cwd(cwd).stdout(.Stream).stderr(.Stream).stdin(.Stream).timeout(env.timeout)
-    if env.env_clear { spec = spec.env_clear() } else {
-        spec = spec.env_remove(ENV_JET_COMPILER_EXTENSION).env_remove(ENV_JET_COMPILER_IDENTITY)
-        loop variable in CONTROL_VARIABLES { spec = spec.env_remove(variable) }
-        spec = spec
-            .env("NO_COLOR", kit_exec_base_value("NO_COLOR", env, scratch) ?? "")
-            .env("CLICOLOR", kit_exec_base_value("CLICOLOR", env, scratch) ?? "")
-            .env("TERM", kit_exec_base_value("TERM", env, scratch) ?? "")
-            .env("JET_OPT_VERIFY", kit_exec_base_value("JET_OPT_VERIFY", env, scratch) ?? "")
-            .env(ENV_JET_REPL_HISTORY, kit_exec_base_value(ENV_JET_REPL_HISTORY, env, scratch) ?? "")
-            .env(ENV_JET_FFI_CACHE_DIR, kit_exec_base_value(ENV_JET_FFI_CACHE_DIR, env, scratch) ?? "")
-            .env("TMPDIR", kit_exec_base_value("TMPDIR", env, scratch) ?? "")
-            .env("TMP", kit_exec_base_value("TMP", env, scratch) ?? "")
-            .env("TEMP", kit_exec_base_value("TEMP", env, scratch) ?? "")
-            .env(ENV_JET_TEST_SCRATCH_DIR, kit_exec_base_value(ENV_JET_TEST_SCRATCH_DIR, env, scratch) ?? "")
-            .env("HOME", kit_exec_base_value("HOME", env, scratch) ?? "")
-            .env(ENV_JET_HOME, kit_exec_base_value(ENV_JET_HOME, env, scratch) ?? "")
-            .env("XDG_CONFIG_HOME", kit_exec_base_value("XDG_CONFIG_HOME", env, scratch) ?? "")
-            .env("XDG_CACHE_HOME", kit_exec_base_value("XDG_CACHE_HOME", env, scratch) ?? "")
-            .env("XDG_DATA_HOME", kit_exec_base_value("XDG_DATA_HOME", env, scratch) ?? "")
-            .env("XDG_STATE_HOME", kit_exec_base_value("XDG_STATE_HOME", env, scratch) ?? "")
-            .env(ENV_JETPACK_ROOT, kit_exec_base_value(ENV_JETPACK_ROOT, env, scratch) ?? "")
-            .env(ENV_JETPACK_BIN, kit_exec_base_value(ENV_JETPACK_BIN, env, scratch) ?? "")
-            .env(ENV_JET_CC_PACK_ROOT, kit_exec_base_value(ENV_JET_CC_PACK_ROOT, env, scratch) ?? "")
-            .env(ENV_JET_SCHEMA_CACHE_DIR, kit_exec_base_value(ENV_JET_SCHEMA_CACHE_DIR, env, scratch) ?? "")
-        // With no toolchain tree the variable is removed: an empty one names `/`.
-        // The child gets the resolved tree as JET_TOOLCHAIN_ROOT alone, so a
-        // kit it runs resolves it the same way.
-        spec = spec.env_remove(ENV_JET_TEST_TOOLCHAIN_ROOT)
-        if kit_exec_base_value(ENV_JET_TOOLCHAIN_ROOT, env, scratch) == {
-            .Val(toolchain) -> { spec = spec.env(ENV_JET_TOOLCHAIN_ROOT, toolchain) }
-            .None -> spec = spec.env_remove(ENV_JET_TOOLCHAIN_ROOT)
-        }
-        if kit_exec_base_value("PATH", env, scratch) == .Val(path) { spec = spec.env("PATH", path) }
-        if kit_exec_base_value("JET", env, scratch) == {
-            .Val(jet) -> { spec = spec.env("JET", jet) }
-            .None -> spec = spec.env_remove("JET")
-        }
-    }
-    if env.memory_limit > 0 { spec = spec.memory_limit(env.memory_limit) }
-    loop variable in overlay {
-        if variable.value == {
-            .Val(value) -> { spec = spec.env(variable.name, value) }
-            .None -> spec = spec.env_remove(variable.name)
-        }
-    }
-    spec
-}
-
-// Refuses a child that would run in the invoking user's home and creates the
-// case's temporary and home directories: the run that stops the spawn, or None.
-kit_exec_prepare: fn(env: KitEnv, cwd: String, scratch: String, overlay: [KitEnvVar]) -> KitRun? {
-    if kit_exec_home_refusal(env, cwd, scratch, overlay) == .Val(reason) {
-        return Val(kit_exec_refused(reason))
-    }
-    files.create_dir_all(files.join(scratch, "tmp")) !! return Val(kit_exec_failed("create child temp directory: {err:Debug}"))
-    files.create_dir_all(kit_exec_home(scratch)) !! return Val(kit_exec_failed("create child home directory: {err:Debug}"))
-    None
-}
-
-kit_exec_receipt: fn(receipt: ProcessReceipt, elapsed_ns: Int, input_error: String) -> KitRun {
-    // CPU time is the limit the others leave, so this file never spells that
-    // case: the compiler that builds it may still spell it `CpuTime`.
-    limit_hit: if receipt.limit_hit == {
-        .Val(limit) -> if {
-            limit == .WallTime -> "time"
-            limit == .Memory -> "memory"
-            limit == .OpenFiles -> "open-files"
-            limit == .Output -> "output"
-            else -> "cpu"
-        }
-        .None -> ""
-    }
-    KitRun{
-        stdout: receipt.output.copy(),
-        stderr: receipt.errors.copy(),
-        code: receipt.code,
-        signal: receipt.signal.copy(),
-        timed_out: receipt.timed_out,
-        error: input_error.copy(),
-        elapsed_ns: elapsed_ns,
-        limit_hit: limit_hit,
-    }
-}
-
-// Writes a step's input to its child: the kit's error, or "". A child that
-// exits, or closes its stdin, before it reads every byte leaves the pipe
-// closed (EPIPE). That ends the input, and the step is judged on the child's
-// exit and streams, as one that read it all; whether the child left before
-// or after the write began must not change the verdict.
-kit_exec_feed: fn(child: ProcessChild, bytes: [U8], label: String) -> String {
-    if bytes.len() == 0 { return "" }
-    child.stdin.write_bytes(bytes) !! return kit_exec_input_failure(label, err)
-    ""
-}
-
 // A write into a closed input is no error (kit_exec_feed); any other write
 // failure is the kit's own, named by `label`.
 kit_exec_input_failure: fn(label: String, error: IOError) -> String {
     if error == .Closed(_) { return "" }
     "{label}: {error}"
-}
-
-// Spawns `spec`, retrying only ETXTBSY until `timeout` has passed. A file a
-// case just wrote was opened O_CLOEXEC and closed before its step, but a
-// child another thread spawned in that moment holds a copy of the writer
-// from its clone until its own execve, and Linux refuses to run a file with
-// a writer. That copy is gone once the other child runs, so a retry finds
-// none; any other spawn error, or ETXTBSY past `timeout`, is returned.
-kit_exec_spawn: fn(spec: ProcessSpec, timeout: Duration) -> ProcessChild IOError! {
-    started: time.instant()
-    loop {
-        child: spec.spawn() !! {
-            if !kit_exec_text_busy(err) || started.elapsed().ns >= timeout.ns { return Err(err) }
-            time.sleep(time.duration_ms(5))
-            skip
-        }
-        return Ok(child)
-    }
 }
 
 // ETXTBSY: the spawn's cause is the OS text "Text file busy (os error 26)".
@@ -421,33 +194,8 @@ kit_exec_text_busy: fn(error: IOError) -> Bool {
     false
 }
 
-// The first nonblank line of a child's stderr, cut at 160 bytes; "" when it
-// wrote none.
-kit_exec_first_line: fn(errors: String) -> String {
-    loop line in errors.lines() {
-        if line.trim() == "" { skip }
-        // copy: the trimmed line is returned past the loop's borrow of `errors`.
-        first: line.trim().copy()
-        if first.count_bytes() > 160 { return kit_steps_byte_slice(first, 0, 160) }
-        return first
-    }
-    ""
-}
-
-kit_exec_invoke_with_env: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdin: [U8], overlay: [KitEnvVar]) -> KitRun {
-    kit_exec_run(env, argv, cwd, scratch, stdin, overlay, None)
-}
-
-// Runs the child on a terminal: its stdin and stdout share the terminal and
-// stdout is the terminal transcript. `stdin` is typed at spawn and each event
-// at its time from spawn. Input never closes the terminal, which would hang
-// up the child; a close event types the end-of-file character instead.
-kit_exec_invoke_terminal: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdin: [U8], overlay: [KitEnvVar], terminal: KitTerminal) -> KitRun {
-    kit_exec_run(env, argv, cwd, scratch, stdin, overlay, Val(terminal))
-}
-
 // Event positions by time; events at the same time keep their line order.
-kit_exec_terminal_order: fn(events: [KitTerminalEvent]) -> [Int] {
+kit_exec_terminal_order: fn(events: [common.TerminalEvent]) -> [Int] {
     ^ordered: [Int]{}
     loop index in 0..<events.len() {
         ordered.push(index)
@@ -462,92 +210,6 @@ kit_exec_terminal_order: fn(events: [KitTerminalEvent]) -> [Int] {
     ordered
 }
 
-// `signal_child`, when not 0, is the signal the child's own child gets once
-// it runs (kit_exec_signal_child).
-kit_exec_run: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdin: [U8], overlay: [KitEnvVar], terminal: KitTerminal?, signal_child: Int{0}) -> KitRun {
-    if kit_exec_prepare(env, cwd, scratch, overlay) == .Val(stopped) { return stopped }
-    started: time.instant()
-    ^spec: kit_exec_spec(env, argv, cwd, scratch, overlay)
-    if terminal == .Val(shape) {
-        spec = spec.terminal(TerminalPolicy{size: TerminalSize{cols: shape.cols, rows: shape.rows}, mode: .Cooked})
-    }
-    child: kit_exec_spawn(spec, env.timeout) !! return kit_exec_failed("spawn: {err:Debug}")
-    // A row's files on a memory-backed scratch are memory it holds: the guard
-    // counts them beside the child's resident memory.
-    files_in_memory: if env.scratch_memory { scratch.copy() } else { "" }
-    ^watched: KitResident{pid: if env.resident_limit > 0 { child.id() } else { 0 }, limit: env.resident_limit, tree: env.resident_tree, claim: env.resident_claim, due: 0, killed: false, starved: false, peak: 0, scratch: files_in_memory.copy(), scratch_due: 0, scratch_bytes: 0}
-    cpu_limit: if env.cpu_limit == .Val(limit) { limit.ns } else { 0 }
-    ^spent: KitCPU{pid: if cpu_limit > 0 { child.id() } else { 0 }, limit: cpu_limit, due: 0, used: 0, killed: false}
-    ^input_error: kit_exec_feed(child, stdin, "stdin")
-    if terminal == {
-        .Val(shape) -> {
-            eof: String.from_bytes([U8{4}]) !! panic("EOF character")
-            loop event_index in kit_exec_terminal_order(shape.events) {
-                event: shape.events[event_index]
-                kit_exec_wait(child, ^watched, ^spent, started, event.at)
-                if event.kind == "resize" {
-                    session: child.terminal ?? {
-                        if input_error == "" { input_error = "terminal resize: no terminal session" }
-                        skip
-                    }
-                    session.resize(TerminalSize{cols: event.cols, rows: event.rows}) !! {
-                        if input_error == "" { input_error = "terminal resize: {err:Debug}" }
-                        ()
-                    }
-                } else if event.kind == "close" {
-                    // Like closing a pipe, ending input after the child has
-                    // exited is no error.
-                    child.stdin.write(eof).drop("the child may have exited before its input ended")
-                } else {
-                    child.stdin.write(event.text) !! {
-                        if input_error == "" {
-                            input_error = kit_exec_input_failure("terminal input", err)
-                        }
-                        ()
-                    }
-                }
-            }
-        }
-        .None -> child.stdin.close()
-    }
-    signal_error: if signal_child > 0 { kit_exec_signal_child(child, ^watched, ^spent, started, signal_child, env.timeout.ns) } else { "" }
-    kit_exec_wait(child, ^watched, ^spent, started, -1)
-    // Every output byte, read before the wait detaches the readers.
-    ^output: [U8]{}
-    ^errors: [U8]{}
-    ^read_error: kit_exec_read_stdout(child.stdout, ^output)
-    errors_read: kit_exec_read_stderr(child.stderr, ^errors)
-    if read_error == "" { read_error = errors_read }
-    receipt: child.wait() !! return kit_exec_failed("wait: {err:Debug}")
-    if read_error != "" { return kit_exec_failed(read_error) }
-    if signal_error != "" { return kit_exec_failed(signal_error) }
-    // The entry's claim: the child's resident peak and, on a memory-backed
-    // scratch, the files the row holds once it is done.
-    if env.peak == .Val(cell) {
-        held: watched.peak + if files_in_memory == "" { 0 } else { kit_exec_tree_bytes(files_in_memory) }
-        ^permit: cell.guard_edit()
-        if held > permit.value.bytes { permit.value.bytes = held }
-    }
-    errors_text: kit_exec_redact(kit_steps_utf8_lossy(errors), overlay)
-    ^run: kit_exec_receipt(receipt, started.elapsed().ns, input_error)
-    run.stdout = kit_exec_redact(kit_steps_utf8_lossy(output), overlay)
-    run.stderr = errors_text
-    run.stdout_bytes = Val(output)
-    run.stderr_bytes = Val(errors)
-    if watched.killed { run.limit_hit = if watched.starved { "room" } else { "memory" } }
-    // The receipt counts the children the child waited for; a sample also
-    // counts descendants still live when it was taken.
-    waited: (receipt.user_cpu_ns ?? 0) + (receipt.system_cpu_ns ?? 0)
-    run.cpu_ns = if spent.used > waited { spent.used } else { waited }
-    run.cpu_limit_ns = cpu_limit
-    run.wall_limit_ns = env.timeout.ns
-    if spent.killed {
-        run.timed_out = true
-        run.limit_hit = "cpu"
-    }
-    run
-}
-
 // The collector holds each output whole, so reading one to its end before the
 // other cannot stall the child.
 kit_exec_read_stdout: fn(stream: ProcessStdoutStream, bytes: ^[U8]) -> String {
@@ -556,7 +218,6 @@ kit_exec_read_stdout: fn(stream: ProcessStdoutStream, bytes: ^[U8]) -> String {
         if chunk.len() == 0 { return "" }
         bytes.extend(chunk)
     }
-    ""
 }
 
 kit_exec_read_stderr: fn(stream: ProcessStderrStream, bytes: ^[U8]) -> String {
@@ -565,7 +226,6 @@ kit_exec_read_stderr: fn(stream: ProcessStderrStream, bytes: ^[U8]) -> String {
         if chunk.len() == 0 { return "" }
         bytes.extend(chunk)
     }
-    ""
 }
 
 // The receipt's redaction of captured output: each nonempty value of a
@@ -574,7 +234,7 @@ kit_exec_read_stderr: fn(stream: ProcessStderrStream, bytes: ^[U8]) -> String {
 // text its predicates read; the exact bytes stay unredacted. A secret name
 // holds one of the parts Core's process receipt treats as secret, ASCII
 // case-insensitive.
-kit_exec_redact: fn(text: String, overlay: [KitEnvVar]) -> String {
+kit_exec_redact: fn(text: String, overlay: [common.EnvVar]) -> String {
     ^secrets: [Int]{}
     ^lengths: [Int]{}
     loop (index, variable) in overlay {
@@ -638,7 +298,7 @@ kit_exec_signal_child: fn(child: ProcessChild, watched: ^KitResident, spent: ^Ki
     ^pause: 1
     loop {
         if kit_exec_running_child(pid) == .Val(target) {
-            #Unsafe("the testkit signals the child of its own step child, as the row's `@signal_child` asks") {
+            #Raw("the testkit signals the child of its own step child, as the row's `@signal_child` asks") {
                 sys.kill(target, signal) !! return "@signal_child: can't signal process {target}: {err:Debug}"
             }
             return ""
@@ -657,7 +317,6 @@ kit_exec_signal_child: fn(child: ProcessChild, watched: ^KitResident, spent: ^Ki
         time.sleep(time.duration_ms(pause))
         if pause < 10 { pause = if pause * 2 > 10 { 10 } else { pause * 2 } }
     }
-    ""
 }
 
 // The CPU time, in clock ticks, a child has spent once it runs
@@ -732,7 +391,7 @@ kit_exec_watch_cpu: fn(spent: ^KitCPU, at: Int) {
 // Kills `pid` and the descendants listed beside it in `pids`; false when
 // `pid` itself could not be signaled.
 kit_exec_stop_tree: fn(pid: Int, pids: [Int]) -> Bool {
-    #Unsafe("the testkit stops its own step child at a resource guard") {
+    #Raw("the testkit stops its own step child at a resource guard") {
         sys.kill(pid, 9) !! return false
         loop descendant in pids {
             if descendant != pid {
@@ -786,7 +445,7 @@ kit_exec_watch_resident: fn(watched: ^KitResident, at: Int) {
     watched.due = at + 100000000
     if watched.scratch != "" && at >= watched.scratch_due {
         watched.scratch_due = at + 1000000000
-        watched.scratch_bytes = kit_exec_tree_bytes(watched.scratch)
+        watched.scratch_bytes = common.kit_exec_tree_bytes(watched.scratch)
     }
     ^pids: [Int]{}
     used: kit_exec_tree_resident(watched.pid, watched.tree, ^pids)
@@ -812,40 +471,8 @@ KIT_EXEC_ROOM_FLOOR: 1073741824
 // Whether the memory this process may still claim (kit_exec_available_memory)
 // is known and under KIT_EXEC_ROOM_FLOOR.
 kit_exec_room_exhausted: fn() -> Bool {
-    room: kit_exec_available_memory()
+    room: common.kit_exec_available_memory()
     room > 0 && room < KIT_EXEC_ROOM_FLOOR
-}
-
-// The bytes of the files under `path`, never following a link; 0 when it is
-// gone.
-kit_exec_tree_bytes: fn(path: String) -> Int {
-    entries: files.list_dir(path) !! return 0
-    ^total: 0
-    loop entry in entries {
-        info: files.stat(entry.path) !! skip
-        if info.is_symlink { skip }
-        total += if info.is_dir { kit_exec_tree_bytes(entry.path) } else { info.size }
-    }
-    total
-}
-
-// Whether the canonical `path` lies on a memory-backed filesystem (tmpfs or
-// ramfs): the type of the mount with the longest mount point holding it
-// (/proc/self/mounts). False when the table can't be read.
-kit_exec_memory_backed: fn(path: String) -> Bool {
-    mounts: files.read("/proc/self/mounts") !! return false
-    ^best: -1
-    ^memory: false
-    loop line in mounts.split("\n") {
-        fields: line.split(" ").to_list()
-        if fields.len() < 3 { skip }
-        point: fields[1]
-        holds: point == "/" || path == point || path.starts_with("{point}/")
-        if !holds || point.count_bytes() <= best { skip }
-        best = point.count_bytes()
-        memory = fields[2] == "tmpfs" || fields[2] == "ramfs"
-    }
-    memory
 }
 
 // The resident bytes of `pid`, plus under `tree` those of its live descendants
@@ -888,27 +515,6 @@ kit_exec_kib_field: fn(text: String, field: String) -> Int {
     0
 }
 
-// Memory this process may still claim, in bytes; 0 when unknown. That is the host's
-// MemAvailable less the kit's headroom (kit_exec_host_room), lowered to the room left under every
-// memory.high and memory.max on the cgroup path this process runs in: a build-slot scope
-// caps its suites far below the host, and a pool sized from the host alone overruns the cap
-// and drives the machine into swap.
-kit_exec_available_memory: fn() -> Int {
-    meminfo: files.read("/proc/meminfo") !! return 0
-    ^available: kit_exec_host_room(kit_exec_kib_field(meminfo, "MemAvailable:"), kit_exec_kib_field(meminfo, "MemTotal:"))
-    membership: files.read("/proc/self/cgroup") !! return available
-    ^prefix: ""
-    loop part in kit_exec_cgroup_path(membership).split("/") {
-        if part == "" { skip }
-        prefix = "{prefix}/{part}"
-        dir: "/sys/fs/cgroup{prefix}"
-        current: kit_exec_cgroup_value(files.read("{dir}/memory.current") !! "")
-        available = kit_exec_room(available, kit_exec_cgroup_value(files.read("{dir}/memory.high") !! ""), current)
-        available = kit_exec_room(available, kit_exec_cgroup_value(files.read("{dir}/memory.max") !! ""), current)
-    }
-    available
-}
-
 // The unified-hierarchy path in a /proc/self/cgroup listing (its `0::` row), or "".
 kit_exec_cgroup_path: fn(membership: String) -> String {
     loop line in membership.split("\n") {
@@ -941,37 +547,442 @@ kit_exec_host_room: fn(available: Int, total: Int) -> Int {
     available - headroom
 }
 
-// A run with no environment overlay whose stdin is `stdin`'s text.
-kit_exec_invoke: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdin: String) -> KitRun {
-    kit_exec_invoke_with_env(env, argv, cwd, scratch, stdin.bytes(), [KitEnvVar]{})
-}
-
-kit_exec_process_failure: fn(run: KitRun) -> KitVerdict? {
-    if run.refused { return Val(kit_expect_verdict("REFUSED", run.error)) }
-    if run.error != "" { return Val(kit_expect_verdict("ERROR", run.error)) }
-    if run.timed_out { return Val(kit_expect_verdict("TIMEOUT", kit_exec_timeout_detail(run))) }
-    if run.limit_hit == "memory" { return Val(kit_expect_verdict("ERROR", "memory limit hit")) }
-    if run.limit_hit == "room" { return Val(kit_expect_verdict("ERROR", kit_exec_room_detail())) }
-    if run.signal != None { return Val(kit_expect_verdict("ERROR", "child terminated by signal")) }
-    if run.code == KIT_EXIT_ICE { return Val(kit_expect_verdict("ERROR", kit_exec_ice_detail())) }
-    None
-}
-
-// An ERROR verdict's detail for a child that ended with the ICE status.
-kit_exec_ice_detail: fn() -> String { "internal compiler error (exit {KIT_EXIT_ICE})" }
-
 // An ERROR verdict's detail for a child stopped past its claim when the run's
 // memory ran low (kit_exec_watch_resident).
 kit_exec_room_detail: fn() -> String { "stopped past its memory claim: the run's memory was nearly gone" }
 
 // A TIMEOUT's reason: the limit it hit and the CPU and wall seconds the
 // step's processes used.
-kit_exec_timeout_detail: fn(run: KitRun) -> String {
-    used: "used {kit_exec_seconds(run.cpu_ns)}s CPU in {kit_exec_seconds(run.elapsed_ns)}s wall"
-    if run.limit_hit == "cpu" { return "cpu limit {kit_exec_seconds(run.cpu_limit_ns)}s: {used}" }
+kit_exec_timeout_detail: fn(run: common.Run) -> String {
+    used: "used {common.kit_exec_seconds(run.cpu_ns)}s CPU in {common.kit_exec_seconds(run.elapsed_ns)}s wall"
+    if run.limit_hit == "cpu" { return "cpu limit {common.kit_exec_seconds(run.cpu_limit_ns)}s: {used}" }
     if run.wall_limit_ns <= 0 { return "wall-clock limit: {used}" }
-    "wall-clock guard {kit_exec_seconds(run.wall_limit_ns)}s: {used}"
+    "wall-clock guard {common.kit_exec_seconds(run.wall_limit_ns)}s: {used}"
 }
+
+kit_exec_make_writable: fn(path: String) {
+    info: files.stat(path) !! return
+    if info.is_symlink || !info.is_dir {
+        return
+    }
+    files.chmod(path, info.mode % 64 + 448) !! return
+    entries: files.list_dir(path) !! return
+    loop entry in entries { kit_exec_make_writable(entry.path) }
+}
+
+// The checked-in part of a source tree's `.jet`: its generated binding caches.
+KIT_EXEC_CHECKED_IN_STATE: [String]{"bindings"}
+
+common: module {
+// The wall-clock guard is this many times `--timeout`: a hang guard only, so
+// a loaded host that slows a working step never reaches it.
+KIT_WALL_GUARD: 10
+
+// The corpus ids `options` selects of `all_ids`. A `cases` file names only
+// corpus ids, unless others_selected lets it name the run's other tests too.
+kit_exec_select_ids: fn(all_ids: [String], options: Options) -> Selection {
+    ^requested: [String]{}
+    listed: options.cases != ""
+    if listed {
+        text: files.read(options.cases) !! return Selection{ids: [], error: "read cases file: {err:Debug}"}
+        loop raw in text.split("\n") {
+            id: raw.trim().copy()
+            if id == "" || id.starts_with("#") { skip }
+            if kit_expect_named(requested, id) {
+                return Selection{ids: [], error: "duplicate case ID: {id}"}
+            }
+            if !kit_expect_named(all_ids, id) {
+                if options.others_selected { skip }
+                return Selection{ids: [], error: "unknown case ID: {id}"}
+            }
+            requested.push(id)
+        }
+    }
+    loop (index, id) in options.bless.ids {
+        loop previous in 0..<index {
+            if options.bless.ids[previous] == id {
+                return Selection{ids: [], error: "duplicate bless ID: {id}"}
+            }
+        }
+        if !kit_expect_named(all_ids, id) {
+            return Selection{ids: [], error: "unknown bless ID: {id}"}
+        }
+    }
+    ^selected: [String]{}
+    loop (index, id) in all_ids {
+        if listed && !kit_expect_named(requested, id) { skip }
+        if options.bless.ids.len() > 0 && !kit_expect_named(options.bless.ids, id) { skip }
+        if options.filter != "" && !id.contains(options.filter) { skip }
+        if index % options.shard_count != options.shard_index - 1 { skip }
+        selected.push(id.copy())
+    }
+    Selection{ids: selected, error: ""}
+}
+
+kit_exec_failed: fn(message: String) -> Run {
+    Run{stdout: "", stderr: "", code: -1, signal: None, timed_out: false, error: message.copy()}
+}
+
+// Sets the kit's soft stack limit to KIT_STACK_BYTES, within the hard limit,
+// for every child it starts to inherit; why when the system refuses. The
+// kit's own main stack can then grow only that far, and the kit, which
+// recurses shallowly, needs no more.
+kit_exec_stack_limit: fn() -> String? {
+    limit: sys.stack_limit() !! return Val("{err:Debug}")
+    ^soft: KIT_STACK_BYTES
+    if limit.hard == .Val(most) {
+        if most < soft { soft = most }
+    }
+    sys.set_stack_limit(Val(soft), limit.hard) !! return Val("{err:Debug}")
+    None
+}
+
+kit_exec_base_value: fn(name: String, env: Env2, scratch: String) -> String? {
+    if env.env_clear { return None }
+    if {
+        name == environment_names.ENV_JET_COMPILER_EXTENSION -> None
+        name == "NO_COLOR" -> Val("1")
+        // Every build under test runs IR Lint after each optimizer pass, which
+        // reads the code and changes none of it.
+        name == "JET_OPT_VERIFY" -> Val("1")
+        // Any other compiler control (CONTROL_VARIABLES), or a compiler
+        // identity, in the caller's shell would change what every row checks or
+        // which compiler it names: a row runs under one only when its case sets it.
+        name == environment_names.ENV_JET_COMPILER_IDENTITY || environment_names.CONTROL_VARIABLES.contains(name) -> None
+        name == "CLICOLOR" -> Val("0")
+        name == "TERM" -> Val("dumb")
+        name == environment_names.ENV_JET_REPL_HISTORY -> Val("off")
+        // Cases run outside the checkout: the compiler under test reads the kit's toolchain tree.
+        name == environment_names.ENV_JET_TOOLCHAIN_ROOT -> kit_exec_toolchain_root(env.root)
+        name == "PATH" -> kit_exec_path(env, scratch)
+        // Children that run `jet` themselves (jetpack, scripts) run the `jet`
+        // under test, never the caller's JET.
+        name == "JET" -> if env.jet != "" { Val(env.jet.copy()) } else { None }
+        // A row's tools that stage files of their own keep them in its tree.
+        name == "TMPDIR" || name == "TMP" || name == "TEMP" || name == environment_names.ENV_JET_TEST_SCRATCH_DIR -> Val(files.join(scratch, "tmp"))
+        name == "HOME" -> Val(kit_exec_home(scratch))
+        name == "XDG_CONFIG_HOME" -> Val(files.join(kit_exec_home(scratch), ".config"))
+        name == "XDG_CACHE_HOME" -> Val(files.join(kit_exec_home(scratch), ".cache"))
+        name == "XDG_DATA_HOME" -> Val(files.join(kit_exec_home(scratch), ".local/share"))
+        name == "XDG_STATE_HOME" -> Val(files.join(kit_exec_home(scratch), ".local/state"))
+        name == environment_names.ENV_JETPACK_ROOT -> Val(files.join(scratch, "jetpack"))
+        // The `jet` under test runs its engine verbs with the run's jetpack.
+        name == environment_names.ENV_JETPACK_BIN -> if env.jetpack != "" { Val(env.jetpack.copy()) } else { sys.get(name) }
+        name == environment_names.ENV_JET_CC_PACK_ROOT -> if env.cc_pack != "" { Val(env.cc_pack.copy()) } else { sys.get(name) }
+        name == environment_names.ENV_JET_SCHEMA_CACHE_DIR -> Val(files.join(scratch, "schema"))
+        else -> sys.get(name)
+    }
+}
+
+// Inherit the caller's environment, removing the compiler-extension hook, the
+// compiler identity and every compiler control the kit does not set itself.
+// Cache roots are run-wide; temporary, schema, jetpack and home roots are
+// case-local. Callers check kit_exec_home_refusal before spawning. Output is
+// streamed, not text-captured: a child may write any bytes, so the kit reads
+// them as bytes and its receipt text is lossy instead of a failed wait.
+kit_exec_spec: fn(env: Env2, argv: [String], cwd: String, scratch: String, overlay: [EnvVar]) -> ProcessSpec {
+    ^spec: process.cmd(argv).cwd(cwd).stdout(.Stream).stderr(.Stream).stdin(.Stream).timeout(env.timeout)
+    if env.env_clear { spec = spec.env_clear() } else {
+        spec = spec.env_remove(environment_names.ENV_JET_COMPILER_EXTENSION).env_remove(environment_names.ENV_JET_COMPILER_IDENTITY)
+        loop variable in environment_names.CONTROL_VARIABLES { spec = spec.env_remove(variable) }
+        spec = spec
+            .env("NO_COLOR", kit_exec_base_value("NO_COLOR", env, scratch) ?? "")
+            .env("CLICOLOR", kit_exec_base_value("CLICOLOR", env, scratch) ?? "")
+            .env("TERM", kit_exec_base_value("TERM", env, scratch) ?? "")
+            .env("JET_OPT_VERIFY", kit_exec_base_value("JET_OPT_VERIFY", env, scratch) ?? "")
+            .env(environment_names.ENV_JET_REPL_HISTORY, kit_exec_base_value(environment_names.ENV_JET_REPL_HISTORY, env, scratch) ?? "")
+            .env("TMPDIR", kit_exec_base_value("TMPDIR", env, scratch) ?? "")
+            .env("TMP", kit_exec_base_value("TMP", env, scratch) ?? "")
+            .env("TEMP", kit_exec_base_value("TEMP", env, scratch) ?? "")
+            .env(environment_names.ENV_JET_TEST_SCRATCH_DIR, kit_exec_base_value(environment_names.ENV_JET_TEST_SCRATCH_DIR, env, scratch) ?? "")
+            .env("HOME", kit_exec_base_value("HOME", env, scratch) ?? "")
+            .env("XDG_CONFIG_HOME", kit_exec_base_value("XDG_CONFIG_HOME", env, scratch) ?? "")
+            .env("XDG_CACHE_HOME", kit_exec_base_value("XDG_CACHE_HOME", env, scratch) ?? "")
+            .env("XDG_DATA_HOME", kit_exec_base_value("XDG_DATA_HOME", env, scratch) ?? "")
+            .env("XDG_STATE_HOME", kit_exec_base_value("XDG_STATE_HOME", env, scratch) ?? "")
+            .env(environment_names.ENV_JETPACK_ROOT, kit_exec_base_value(environment_names.ENV_JETPACK_ROOT, env, scratch) ?? "")
+            .env(environment_names.ENV_JETPACK_BIN, kit_exec_base_value(environment_names.ENV_JETPACK_BIN, env, scratch) ?? "")
+            .env(environment_names.ENV_JET_CC_PACK_ROOT, kit_exec_base_value(environment_names.ENV_JET_CC_PACK_ROOT, env, scratch) ?? "")
+            .env(environment_names.ENV_JET_SCHEMA_CACHE_DIR, kit_exec_base_value(environment_names.ENV_JET_SCHEMA_CACHE_DIR, env, scratch) ?? "")
+        // With no toolchain tree the variable is removed: an empty one names `/`.
+        // The child gets the resolved tree as JET_TOOLCHAIN_ROOT alone, so a
+        // kit it runs resolves it the same way.
+        spec = spec.env_remove(environment_names.ENV_JET_TEST_TOOLCHAIN_ROOT)
+        if kit_exec_base_value(environment_names.ENV_JET_TOOLCHAIN_ROOT, env, scratch) == {
+            .Val(toolchain) -> { spec = spec.env(environment_names.ENV_JET_TOOLCHAIN_ROOT, toolchain) }
+            .None -> spec = spec.env_remove(environment_names.ENV_JET_TOOLCHAIN_ROOT)
+        }
+        if kit_exec_base_value("PATH", env, scratch) == .Val(path) { spec = spec.env("PATH", path) }
+        if kit_exec_base_value("JET", env, scratch) == {
+            .Val(jet) -> { spec = spec.env("JET", jet) }
+            .None -> spec = spec.env_remove("JET")
+        }
+    }
+    if env.memory_limit > 0 { spec = spec.memory_limit(env.memory_limit) }
+    // A `host-port:` row's program runs in user, mount and network namespaces
+    // of its own, its loopback up, so the fixed port it binds is free whatever
+    // the host holds.
+    if env.own_network { spec = spec.isolate() }
+    loop variable in overlay {
+        if variable.value == {
+            .Val(value) -> { spec = spec.env(variable.name, value) }
+            .None -> spec = spec.env_remove(variable.name)
+        }
+    }
+    spec
+}
+
+// Refuses a child that would run in the invoking user's home and creates the
+// case's temporary and home directories: the run that stops the spawn, or None.
+kit_exec_prepare: fn(env: Env2, cwd: String, scratch: String, overlay: [EnvVar]) -> Run? {
+    if kit_exec_home_refusal(env, cwd, scratch, overlay) == .Val(reason) {
+        return Val(kit_exec_refused(reason))
+    }
+    files.create_dir_all(files.join(scratch, "tmp")) !! return Val(kit_exec_failed("create child temp directory: {err:Debug}"))
+    files.create_dir_all(kit_exec_home(scratch)) !! return Val(kit_exec_failed("create child home directory: {err:Debug}"))
+    None
+}
+
+kit_exec_receipt: fn(receipt: ProcessReceipt, elapsed_ns: Int, input_error: String) -> Run {
+    // CPU time is the limit the others leave, so this file never spells that
+    // case: the compiler that builds it may still spell it `CpuTime`.
+    limit_hit: if receipt.limit_hit == {
+        .Val(limit) -> if {
+            limit == .WallTime -> "time"
+            limit == .Memory -> "memory"
+            limit == .OpenFiles -> "open-files"
+            limit == .Output -> "output"
+            else -> "cpu"
+        }
+        .None -> ""
+    }
+    Run{
+        stdout: receipt.output.copy(),
+        stderr: receipt.errors.copy(),
+        code: receipt.code,
+        signal: receipt.signal.copy(),
+        timed_out: receipt.timed_out,
+        error: input_error.copy(),
+        elapsed_ns: elapsed_ns,
+        limit_hit: limit_hit,
+    }
+}
+
+// Writes a step's input to its child: the kit's error, or "". A child that
+// exits, or closes its stdin, before it reads every byte leaves the pipe
+// closed (EPIPE). That ends the input, and the step is judged on the child's
+// exit and streams, as one that read it all; whether the child left before
+// or after the write began must not change the verdict.
+kit_exec_feed: fn(child: ProcessChild, bytes: [U8], label: String) -> String {
+    if bytes.len() == 0 { return "" }
+    child.stdin.write_bytes(bytes) !! return kit_exec_input_failure(label, err)
+    ""
+}
+
+// Spawns `spec`, retrying only ETXTBSY until `timeout` has passed. A file a
+// case just wrote was opened O_CLOEXEC and closed before its step, but a
+// child another thread spawned in that moment holds a copy of the writer
+// from its clone until its own execve, and Linux refuses to run a file with
+// a writer. That copy is gone once the other child runs, so a retry finds
+// none; any other spawn error, or ETXTBSY past `timeout`, is returned.
+kit_exec_spawn: fn(spec: ProcessSpec, timeout: Duration) -> ProcessChild IOError! {
+    started: time.instant()
+    loop {
+        child: spec.spawn() !! {
+            if !kit_exec_text_busy(err) || started.elapsed().ns >= timeout.ns { return Err(err) }
+            time.sleep(time.duration_ms(5))
+            skip
+        }
+        return Ok(child)
+    }
+}
+
+// The first nonblank line of a child's stderr, cut at 160 bytes; "" when it
+// wrote none.
+kit_exec_first_line: fn(errors: String) -> String {
+    loop line in errors.lines() {
+        if line.trim() == "" { skip }
+        // copy: the trimmed line is returned past the loop's borrow of `errors`.
+        first: line.trim().copy()
+        if first.count_bytes() > 160 { return kit_steps_byte_slice(first, 0, 160) }
+        return first
+    }
+    ""
+}
+
+kit_exec_invoke_with_env: fn(env: Env2, argv: [String], cwd: String, scratch: String, stdin: [U8], overlay: [EnvVar]) -> Run {
+    kit_exec_run(env, argv, cwd, scratch, stdin, overlay, None)
+}
+
+// Runs the child on a terminal: its stdin and stdout share the terminal and
+// stdout is the terminal transcript. `stdin` is typed at spawn and each event
+// at its time from spawn. Input never closes the terminal, which would hang
+// up the child; a close event types the end-of-file character instead.
+kit_exec_invoke_terminal: fn(env: Env2, argv: [String], cwd: String, scratch: String, stdin: [U8], overlay: [EnvVar], terminal: Terminal) -> Run {
+    kit_exec_run(env, argv, cwd, scratch, stdin, overlay, Val(terminal))
+}
+
+// `signal_child`, when not 0, is the signal the child's own child gets once
+// it runs (kit_exec_signal_child).
+kit_exec_run: fn(env: Env2, argv: [String], cwd: String, scratch: String, stdin: [U8], overlay: [EnvVar], terminal: Terminal?, signal_child: Int{0}) -> Run {
+    if kit_exec_prepare(env, cwd, scratch, overlay) == .Val(stopped) { return stopped }
+    started: time.instant()
+    stdin_null_pty: if terminal == .Val(shape) { shape.stdin_null } else { false }
+    ^spec: if {
+        stdin_null_pty -> kit_exec_spec(env, [String]{"/bin/sh", "-c", "exec \"$@\" </dev/null", "_"}, cwd, scratch, overlay).args_extend(argv)
+        else -> kit_exec_spec(env, argv, cwd, scratch, overlay)
+    }
+    if terminal == .Val(shape) {
+        spec = spec.terminal(TerminalPolicy{size: TerminalSize{cols: shape.cols, rows: shape.rows}, mode: .Cooked})
+    }
+    child: kit_exec_spawn(spec, env.timeout) !! return kit_exec_failed("spawn: {err:Debug}")
+    // A row's files on a memory-backed scratch are memory it holds: the guard
+    // counts them beside the child's resident memory.
+    files_in_memory: if env.scratch_memory { scratch.copy() } else { "" }
+    ^watched: KitResident{pid: if env.resident_limit > 0 { child.id() } else { 0 }, limit: env.resident_limit, tree: env.resident_tree, claim: env.resident_claim, due: 0, killed: false, starved: false, peak: 0, scratch: files_in_memory.copy(), scratch_due: 0, scratch_bytes: 0}
+    cpu_limit: if env.cpu_limit == .Val(limit) { limit.ns } else { 0 }
+    ^spent: KitCPU{pid: if cpu_limit > 0 { child.id() } else { 0 }, limit: cpu_limit, due: 0, used: 0, killed: false}
+    ^input_error: if stdin_null_pty { "" } else { kit_exec_feed(child, stdin, "stdin") }
+    if terminal == {
+        .Val(shape) -> {
+            eof: String.from_bytes([U8{4}]) !! panic("EOF character")
+            loop event_index in kit_exec_terminal_order(shape.events) {
+                event: shape.events[event_index]
+                kit_exec_wait(child, ^watched, ^spent, started, event.at)
+                if event.kind == "resize" {
+                    session: child.terminal.copy() ?? {
+                        if input_error == "" { input_error = "terminal resize: no terminal session" }
+                        skip
+                    }
+                    session.resize(TerminalSize{cols: event.cols, rows: event.rows}) !! {
+                        if input_error == "" { input_error = "terminal resize: {err:Debug}" }
+                        ()
+                    }
+                } else if event.kind == "close" {
+                    // Like closing a pipe, ending input after the child has
+                    // exited is no error.
+                    child.stdin.write(eof).drop("the child may have exited before its input ended")
+                } else {
+                    child.stdin.write(event.text) !! {
+                        if input_error == "" {
+                            input_error = kit_exec_input_failure("terminal input", err)
+                        }
+                        ()
+                    }
+                }
+            }
+        }
+        .None -> child.stdin.close()
+    }
+    signal_error: if signal_child > 0 { kit_exec_signal_child(child, ^watched, ^spent, started, signal_child, env.timeout.ns) } else { "" }
+    kit_exec_wait(child, ^watched, ^spent, started, -1)
+    // Every output byte, read before the wait detaches the readers.
+    ^output: [U8]{}
+    ^errors: [U8]{}
+    ^read_error: kit_exec_read_stdout(child.stdout, ^output)
+    errors_read: kit_exec_read_stderr(child.stderr, ^errors)
+    if read_error == "" { read_error = errors_read }
+    receipt: child.wait() !! return kit_exec_failed("wait: {err:Debug}")
+    if read_error != "" { return kit_exec_failed(read_error) }
+    if signal_error != "" { return kit_exec_failed(signal_error) }
+    // The entry's claim: the child's resident peak and, on a memory-backed
+    // scratch, the files the row holds once it is done.
+    if env.peak == .Val(cell) {
+        held: watched.peak + if files_in_memory == "" { 0 } else { kit_exec_tree_bytes(files_in_memory) }
+        ^permit: cell.guard_edit()
+        if held > permit.value.bytes { permit.value.bytes = held }
+    }
+    errors_text: kit_exec_redact(kit_steps_utf8_lossy(errors), overlay)
+    ^run: kit_exec_receipt(receipt, started.elapsed().ns, input_error)
+    run.stdout = kit_exec_redact(kit_steps_utf8_lossy(output), overlay)
+    run.stderr = errors_text
+    run.stdout_bytes = Val(output)
+    run.stderr_bytes = Val(errors)
+    if watched.killed { run.limit_hit = if watched.starved { "room" } else { "memory" } }
+    // The receipt counts the children the child waited for; a sample also
+    // counts descendants still live when it was taken.
+    waited: (receipt.user_cpu_ns ?? 0) + (receipt.system_cpu_ns ?? 0)
+    run.cpu_ns = if spent.used > waited { spent.used } else { waited }
+    run.cpu_limit_ns = cpu_limit
+    run.wall_limit_ns = env.timeout.ns
+    if spent.killed {
+        run.timed_out = true
+        run.limit_hit = "cpu"
+    }
+    run
+}
+
+// The bytes of the files under `path`, never following a link; 0 when it is
+// gone.
+kit_exec_tree_bytes: fn(path: String) -> Int {
+    entries: files.list_dir(path) !! return 0
+    ^total: 0
+    loop entry in entries {
+        info: files.stat(entry.path) !! skip
+        if info.is_symlink { skip }
+        total += if info.is_dir { kit_exec_tree_bytes(entry.path) } else { info.size }
+    }
+    total
+}
+
+// Whether the canonical `path` lies on a memory-backed filesystem (tmpfs or
+// ramfs): the type of the mount with the longest mount point holding it
+// (/proc/self/mounts). False when the table can't be read.
+kit_exec_memory_backed: fn(path: String) -> Bool {
+    mounts: files.read("/proc/self/mounts") !! return false
+    ^best: -1
+    ^memory: false
+    loop line in mounts.split("\n") {
+        fields: line.split(" ").to_list()
+        if fields.len() < 3 { skip }
+        point: fields[1]
+        holds: point == "/" || path == point || path.starts_with("{point}/")
+        if !holds || point.count_bytes() <= best { skip }
+        best = point.count_bytes()
+        memory = fields[2] == "tmpfs" || fields[2] == "ramfs"
+    }
+    memory
+}
+
+// Memory this process may still claim, in bytes; 0 when unknown. That is the host's
+// MemAvailable less the kit's headroom (kit_exec_host_room), lowered to the room left under every
+// memory.high and memory.max on the cgroup path this process runs in: a build-slot scope
+// caps its suites far below the host, and a pool sized from the host alone overruns the cap
+// and drives the machine into swap.
+kit_exec_available_memory: fn() -> Int {
+    meminfo: files.read("/proc/meminfo") !! return 0
+    ^available: kit_exec_host_room(kit_exec_kib_field(meminfo, "MemAvailable:"), kit_exec_kib_field(meminfo, "MemTotal:"))
+    membership: files.read("/proc/self/cgroup") !! return available
+    ^prefix: ""
+    loop part in kit_exec_cgroup_path(membership).split("/") {
+        if part == "" { skip }
+        prefix = "{prefix}/{part}"
+        dir: "/sys/fs/cgroup{prefix}"
+        current: kit_exec_cgroup_value(files.read("{dir}/memory.current") !! "")
+        available = kit_exec_room(available, kit_exec_cgroup_value(files.read("{dir}/memory.high") !! ""), current)
+        available = kit_exec_room(available, kit_exec_cgroup_value(files.read("{dir}/memory.max") !! ""), current)
+    }
+    available
+}
+
+// A run with no environment overlay whose stdin is `stdin`'s text.
+kit_exec_invoke: fn(env: Env2, argv: [String], cwd: String, scratch: String, stdin: String) -> Run {
+    kit_exec_invoke_with_env(env, argv, cwd, scratch, stdin.bytes(), [EnvVar]{})
+}
+
+kit_exec_process_failure: fn(run: Run) -> Verdict? {
+    if run.refused { return Val(kit_expect_verdict("REFUSED", run.error)) }
+    if run.error != "" { return Val(kit_expect_verdict("ERROR", run.error)) }
+    if run.timed_out { return Val(kit_expect_verdict("TIMEOUT", kit_exec_timeout_detail(run))) }
+    if run.limit_hit == "memory" { return Val(kit_expect_verdict("ERROR", "memory limit hit")) }
+    if run.limit_hit == "room" { return Val(kit_expect_verdict("ERROR", kit_exec_room_detail())) }
+    if run.signal != None { return Val(kit_expect_verdict("ERROR", "child terminated by signal")) }
+    if run.code == exit_codes.KIT_EXIT_ICE { return Val(kit_expect_verdict("ERROR", kit_exec_ice_detail())) }
+    None
+}
+
+// An ERROR verdict's detail for a child that ended with the ICE status.
+kit_exec_ice_detail: fn() -> String { "internal compiler error (exit {exit_codes.KIT_EXIT_ICE})" }
 
 // Nanoseconds as seconds to a tenth, rounded down.
 kit_exec_seconds: fn(ns: Int) -> String {
@@ -1021,20 +1032,10 @@ kit_exec_stop_strays: fn(scratch: String) {
         if !executable.starts_with(inside) && !directory.starts_with(inside) && directory != root {
             skip
         }
-        #Unsafe("the testkit stops a process its own case left running in the case scratch") {
+        #Raw("the testkit stops a process its own case left running in the case scratch") {
             sys.kill(pid, 9).drop("a stray may exit before its signal")
         }
     }
-}
-
-kit_exec_make_writable: fn(path: String) {
-    info: files.stat(path) !! return
-    if info.is_symlink || !info.is_dir {
-        return
-    }
-    files.chmod(path, info.mode % 64 + 448) !! return
-    entries: files.list_dir(path) !! return
-    loop entry in entries { kit_exec_make_writable(entry.path) }
 }
 
 kit_exec_optional: fn(path: String) -> String? {
@@ -1052,9 +1053,6 @@ kit_exec_copy_tree: fn(source: String, destination: String, fixture_state: Bool,
     entries: files.list_dir(source) !! panic("list {source}: {err:Debug}")
     loop entry in entries { kit_exec_copy_entry(entry, destination, fixture_state, authored_jet) }
 }
-
-// The checked-in part of a source tree's `.jet`: its generated binding caches.
-KIT_EXEC_CHECKED_IN_STATE: [String]{"bindings"}
 
 // Copies one listed `entry` of a tree into `destination` (kit_exec_copy_tree).
 kit_exec_copy_entry: fn(entry: files.DirEntry, destination: String, fixture_state: Bool, authored_jet: Bool) {
@@ -1080,7 +1078,7 @@ kit_exec_copy_entry: fn(entry: files.DirEntry, destination: String, fixture_stat
     }
 }
 
-kit_exec_requires: fn(requirement: String, env: KitEnv, work: String, scratch: String) -> KitVerdict? {
+kit_exec_requires: fn(requirement: String, env: Env2, work: String, scratch: String) -> Verdict? {
     if requirement.starts_with("first-existing ") { return None }
     if requirement.starts_with("path-exists:") {
         path: kit_steps_expand(requirement.slice(12, requirement.len()), env, work, scratch, "")
@@ -1135,4 +1133,5 @@ kit_exec_requires: fn(requirement: String, env: KitEnv, work: String, scratch: S
         }
     } else { return Val(kit_expect_verdict("REFUSED", "unknown host requirement: {requirement}")) }
     None
+}
 }

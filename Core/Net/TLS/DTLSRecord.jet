@@ -1,0 +1,777 @@
+// Private Core source part: the DTLS 1.2 record layer.
+//
+// Written for Jet from the specifications:
+// - DTLS 1.2: RFC 6347 section 4.1 (the record: version {254, 253}, an
+//   explicit 16-bit epoch and 48-bit sequence number in every header; a
+//   record never spans datagrams and a datagram may hold several),
+//   section 4.1.1 (records sized to the path MTU), section 4.1.2.1 (the
+//   64-bit sequence number a MAC or AEAD covers is epoch || sequence),
+//   section 4.1.2.6 (the sliding anti-replay window, moved only by records
+//   that authenticate) and section 4.1.2.7 (invalid records are silently
+//   discarded; records of the next epoch may be held until its keys).
+// - TLS 1.2 AEAD records: RFC 5246 section 6.2.3.3 (additional_data is
+//   the sequence number, type, version and plaintext length) and section
+//   6.2.3 (a protected fragment is at most 2^14 + 2048 bytes).
+// - AES-GCM suites: RFC 5288 section 3 (the nonce is the 4-byte salt and an
+//   8-byte explicit part sent before the ciphertext; this end sends the
+//   64-bit sequence number there).
+// - ChaCha20-Poly1305 suites: RFC 7905 section 2 (the nonce is the 12-byte
+//   IV XOR the left-padded 64-bit sequence number; nothing is sent).
+//
+// Sans-IO: whole datagrams from the peer go in with `push_datagram`, and
+// `next` hands out one unit at a time: the handshake content of a record
+// (one or more DTLS handshake fragments, for the flight layer), a
+// change_cipher_spec, application data, or the peer's close_notify.
+// Records that do not parse, authenticate or fit the replay window are
+// dropped and counted, never fatal. Outbound records are packed into
+// datagrams of at most `mtu` bytes that `take_datagrams` empties. The
+// previous write epoch stays usable so a flight that spans a key change is
+// retransmitted under the epochs it was first sent in; of the previous
+// read epoch only fatal alerts count, since every flight's last message
+// (which shows a peer retransmission) is of the current one.
+use {
+    core
+    wire: __core_net_tls_wire
+    prim: __core_net_tls_primitives
+    record: __core_net_tls_record
+}
+
+/// The DTLS 1.2 record version {254, 253}, and DTLS 1.0's {254, 255},
+/// which a first ClientHello and a HelloVerifyRequest may carry.
+DTLS12_VERSION: 0xFEFD
+DTLS10_VERSION: 0xFEFF
+
+/// The record header: type, version, epoch, 48-bit sequence number,
+/// length.
+DTLS_HEADER_LEN: 13
+
+/// The datagram size used when the caller gives none: the IPv6 minimum
+/// MTU (1280) less the IPv6 and UDP headers.
+DEFAULT_MTU: 1232
+
+// The largest protected fragment accepted (RFC 5246 section 6.2.3).
+MAX_PROTECTED: 18432
+
+// The last sequence number of an epoch (48 bits), and the last epoch:
+// the 64-bit `epoch << 48 | sequence` stays a non-negative Int.
+SEQ_MAX: 0xFFFFFFFFFFFF
+EPOCH_MAX: 0x7FFF
+
+// The anti-replay window, in records.
+WINDOW: 64
+
+// Records of the next epoch held until its keys arrive.
+PENDING_MAX: 32
+
+// An AES-GCM write IV is the 4-byte salt; its records carry the 8-byte
+// explicit nonce. Any other IV is the 12-byte XOR IV of RFC 7905.
+GCM_SALT_LEN: 4
+EXPLICIT_NONCE_LEN: 8
+
+/// One unit of received data.
+DTLSInbound: enum {
+    // The content of one handshake record of the current read epoch: DTLS
+    // handshake fragments, each with its 12-byte header, for the flight
+    // layer to reassemble.
+    Handshake([U8]),
+    // A change_cipher_spec of the current read epoch: the peer's next
+    // records use the next epoch.
+    ChangeCipherSpec,
+    // Application data, never empty.
+    AppData([U8]),
+    // The peer's close_notify: it sends nothing more.
+    Closed,
+}
+
+// One direction's AEAD for an epoch, with its write IV (salt or XOR IV).
+Protection12: struct {
+    aead: prim.Aead,
+    iv: [U8],
+}
+
+// The anti-replay window: `top` is the highest sequence number accepted
+// (-1 before any), `seen[s % WINDOW]` whether `s` in (top - WINDOW, top]
+// was accepted.
+ReplayWindow: struct {
+    top: Int,
+    seen: [Bool],
+}
+
+// One epoch of the read side.
+ReadEpoch: struct {
+    epoch: Int,
+    protection: Protection12?,
+    window: ReplayWindow,
+}
+
+// One epoch of the write side, with the sequence number of its next record.
+WriteEpoch: struct {
+    epoch: Int,
+    protection: Protection12?,
+    seq: Int,
+}
+
+// A record that opened: its type, whether it is of the current read
+// epoch, and its plaintext.
+Opened: struct {
+    kind: Int,
+    current: Bool,
+    content: [U8],
+}
+
+/// The DTLS record layer of one association.
+DTLSRecordLayer: struct {
+    // Records split out of received datagrams; those before rx_at are used.
+    rx: [[U8]],
+    rx_at: Int,
+    // Records of the next read epoch, until its keys.
+    pending: [[U8]],
+    read: ReadEpoch,
+    read_prev: ReadEpoch?,
+    write: WriteEpoch,
+    write_prev: WriteEpoch?,
+    // Whole datagrams to send, and the one being filled.
+    out: [[U8]],
+    packing: [U8],
+    mtu: Int,
+    anti_replay: Bool,
+    // The handshake is over: application data is accepted.
+    handshake_done: Bool,
+    // close_notify received.
+    closed: Bool,
+    // Records discarded as invalid, replayed or stale.
+    dropped: Int,
+}
+
+window_new: fn() -> ReplayWindow {
+    ^seen: [Bool]{}
+    loop _ in 0..<WINDOW { seen.push(false) }
+    ReplayWindow{top: -1, seen: seen}
+}
+
+// Whether `seq` is new and not below the window.
+window_fresh: fn(w: ReplayWindow, seq: Int) -> Bool {
+    if seq > w.top { return true }
+    if w.top - seq >= WINDOW { return false }
+    !w.seen[seq % WINDOW]
+}
+
+// Record `seq` as accepted, sliding the window up to it.
+window_mark: fn(w: ^ReplayWindow, seq: Int) {
+    if seq > w.top {
+        if w.top < 0 || seq - w.top >= WINDOW {
+            loop i in 0..<WINDOW { w.seen[i] = false }
+        } else {
+            loop s in (w.top + 1)..<seq { w.seen[s % WINDOW] = false }
+        }
+        w.top = seq
+    }
+    w.seen[seq % WINDOW] = true
+}
+
+/// A record layer at epoch 0 both ways, sending datagrams of at most `mtu`
+/// bytes (`DEFAULT_MTU` when `mtu` is 0 or less), with anti-replay on.
+dtls_record_layer: fn(mtu: Int) -> DTLSRecordLayer {
+    DTLSRecordLayer{
+        rx: [[U8]]{},
+        rx_at: 0,
+        pending: [[U8]]{},
+        read: ReadEpoch{epoch: 0, protection: None, window: window_new()},
+        read_prev: None,
+        write: WriteEpoch{epoch: 0, protection: None, seq: 0},
+        write_prev: None,
+        out: [[U8]]{},
+        packing: [U8]{},
+        mtu: if mtu > 0 { mtu } else { DEFAULT_MTU },
+        anti_replay: true,
+        handshake_done: false,
+        closed: false,
+        dropped: 0,
+    }
+}
+
+/// Send datagrams of at most `mtu` bytes from now on (`DEFAULT_MTU` when
+/// `mtu` is 0 or less).
+set_mtu: fn(rl: ^DTLSRecordLayer, mtu: Int) {
+    rl.mtu = if mtu > 0 { mtu } else { DEFAULT_MTU }
+}
+
+/// Drop replayed records (`on`, the default) or deliver them.
+set_anti_replay: fn(rl: ^DTLSRecordLayer, on: Bool) {
+    rl.anti_replay = on
+}
+
+/// The handshake is over: application data of the current epoch is
+/// accepted and a change_cipher_spec is dropped.
+set_handshake_done: fn(rl: ^DTLSRecordLayer) {
+    rl.handshake_done = true
+}
+
+/// The number of records dropped as malformed, unauthentic, replayed or
+/// of an epoch this end cannot read.
+dropped: fn(rl: DTLSRecordLayer) -> Int { rl.dropped }
+
+/// The current write epoch.
+write_epoch: fn(rl: DTLSRecordLayer) -> Int { rl.write.epoch }
+
+/// The current read epoch.
+read_epoch: fn(rl: DTLSRecordLayer) -> Int { rl.read.epoch }
+
+// The AEAD of TLS 1.2 suite `suite` keyed with `key`, with its fixed IV
+// `iv`: 4 bytes for an AES-GCM salt, 12 for an RFC 7905 IV.
+protection_for: fn(suite: Int, key: [U8], iv: [U8], sealing: Bool) -> Protection12 wire.TLSFailure! {
+    info: prim.suite12_info(suite) ?? return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "no AEAD for TLS 1.2 cipher suite {suite}"))
+    if iv.len() != info.fixed_iv_len {
+        return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "the {info.name} write IV is {info.fixed_iv_len} bytes, not {iv.len()}"))
+    }
+    aead: prim.aead12_for(suite, key, sealing)!
+    Ok(Protection12{aead: aead, iv: iv.copy()})
+}
+
+/// Read the next epoch under `suite`'s AEAD with `key` and `iv` (the
+/// peer's write key and IV of the TLS 1.2 key block). The current epoch
+/// stays readable as the previous one; held records of the new epoch are
+/// read next.
+set_read_keys: fn(rl: ^DTLSRecordLayer, suite: Int, key: [U8], iv: [U8]) wire.TLSFailure! {
+    epoch: rl.read.epoch + 1
+    if epoch > EPOCH_MAX { return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "the read epoch is used up")) }
+    protection: protection_for(suite, key, iv, false)!
+    fresh: ReadEpoch{epoch: epoch, protection: Val(protection), window: window_new()}
+    rl.read_prev = Val(replace(^rl.read, fresh))
+    // Held records of the new epoch go first, in arrival order; held
+    // records of any other epoch cannot be read now.
+    ^requeue: [[U8]]{}
+    ^stale: 0
+    loop held in rl.pending {
+        held_epoch: (Int{held[3]} << 8) | Int{held[4]}
+        if held_epoch == epoch { requeue.push(held.copy()) } else { stale += 1 }
+    }
+    loop i in rl.rx_at..<rl.rx.len() { requeue.push(rl.rx[i].copy()) }
+    rl.dropped += stale
+    rl.pending = [[U8]]{}
+    rl.rx = requeue
+    rl.rx_at = 0
+}
+
+/// Write the next epoch under `suite`'s AEAD with `key` and `iv` (this
+/// end's write key and IV of the TLS 1.2 key block), sequence number 0.
+/// The current epoch stays writable as the previous one, for
+/// retransmissions.
+set_write_keys: fn(rl: ^DTLSRecordLayer, suite: Int, key: [U8], iv: [U8]) wire.TLSFailure! {
+    epoch: rl.write.epoch + 1
+    if epoch > EPOCH_MAX { return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "the write epoch is used up")) }
+    protection: protection_for(suite, key, iv, true)!
+    fresh: WriteEpoch{epoch: epoch, protection: Val(protection), seq: 0}
+    rl.write_prev = Val(replace(^rl.write, fresh))
+}
+
+/// Continue epoch 0's write sequence numbers at `seq` when that is ahead.
+/// A stateless server starts at the record number of the ClientHello that
+/// carried a valid cookie, so its records follow the HelloVerifyRequest
+/// that reused the first ClientHello's number (RFC 6347 section 4.2.1).
+start_write_seq: fn(rl: ^DTLSRecordLayer, seq: Int) {
+    if rl.write.epoch == 0 && seq > rl.write.seq && seq <= SEQ_MAX { rl.write.seq = seq }
+}
+
+/// One plaintext epoch-0 record of `kind` with sequence number `seq`, made
+/// outside any record layer: a stateless server's HelloVerifyRequest.
+plaintext_record: fn(kind: Int, seq: Int, content: [U8]) -> [U8] {
+    ^out: [U8]{}
+    wire.put_u8(^out, kind)
+    wire.put_u16(^out, DTLS12_VERSION)
+    wire.put_uint(^out, seq, 8)
+    wire.put_vec(^out, content, 2)
+    out
+}
+
+// The bytes protection adds to a record's plaintext.
+expansion: fn(protection: Protection12?) -> Int {
+    if protection == {
+        .Val(p) -> if p.iv.len() == GCM_SALT_LEN { EXPLICIT_NONCE_LEN + prim.AEAD_TAG_LEN } else { prim.AEAD_TAG_LEN }
+        None -> 0
+    }
+}
+
+/// The most plaintext one record of write `epoch` (the current or the
+/// previous one) carries inside one datagram; at least 1.
+payload_room: fn(rl: DTLSRecordLayer, epoch: Int) -> Int {
+    ^added: expansion(rl.write.protection)
+    if epoch != rl.write.epoch {
+        if rl.write_prev == {
+            .Val(prev) -> { added = expansion(prev.protection) }
+            None -> {}
+        }
+    }
+    room: rl.mtu - DTLS_HEADER_LEN - added
+    if room > wire.MAX_PLAINTEXT { wire.MAX_PLAINTEXT } else if room < 1 { 1 } else { room }
+}
+
+// additional_data (RFC 5246 section 6.2.3.3) for a record whose 64-bit
+// sequence number is `seq64`.
+additional_data: fn(seq64: Int, kind: Int, length: Int) -> [U8] {
+    ^aad: [U8]{}
+    wire.put_uint(^aad, seq64, 8)
+    wire.put_u8(^aad, kind)
+    wire.put_u16(^aad, DTLS12_VERSION)
+    wire.put_u16(^aad, length)
+    aad
+}
+
+// One record of `kind` holding `content` under write epoch `w`.
+seal_record: fn(w: ^WriteEpoch, kind: Int, content: [U8]) -> [U8] wire.TLSFailure! {
+    if w.seq > SEQ_MAX { return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "the write sequence number of epoch {w.epoch} is used up")) }
+    seq64: (w.epoch << 48) | w.seq
+    ^out: [U8]{}
+    wire.put_u8(^out, kind)
+    wire.put_u16(^out, DTLS12_VERSION)
+    wire.put_uint(^out, seq64, 8)
+    if w.protection.in_place() == {
+        .Val(p) -> {
+            aad: additional_data(seq64, kind, content.len())
+            if p.iv.len() == GCM_SALT_LEN {
+                ^explicit: [U8]{}
+                wire.put_uint(^explicit, seq64, 8)
+                ^nonce: p.iv.copy()
+                wire.put_bytes(^nonce, explicit)
+                sealed: prim.aead_seal(^p.aead, nonce, aad, content)!
+                wire.put_u16(^out, EXPLICIT_NONCE_LEN + sealed.len())
+                wire.put_bytes(^out, explicit)
+                wire.put_bytes(^out, sealed)
+            } else {
+                sealed: prim.aead_seal(^p.aead, record.nonce_for(p.iv, seq64), aad, content)!
+                wire.put_vec(^out, sealed, 2)
+            }
+        }
+        None -> wire.put_vec(^out, content, 2)
+    }
+    w.seq += 1
+    Ok(out)
+}
+
+// Close the datagram being filled.
+flush_packing: fn(rl: ^DTLSRecordLayer) {
+    if rl.packing.len() > 0 {
+        rl.out.push(replace(^rl.packing, [U8]{}))
+    }
+}
+
+// Add one record to the datagram being filled, or start a new one when it
+// would not fit. A record larger than the MTU goes alone.
+queue_record: fn(rl: ^DTLSRecordLayer, bytes: [U8]) {
+    if rl.packing.len() > 0 && rl.packing.len() + bytes.len() > rl.mtu { flush_packing(^rl) }
+    wire.put_bytes(^rl.packing, bytes)
+    if rl.packing.len() >= rl.mtu { flush_packing(^rl) }
+}
+
+/// Queue one record of `kind` holding `content` (at most 2^14 bytes) under
+/// write `epoch`: the current one, or the previous one for a
+/// retransmitted flight.
+send: fn(rl: ^DTLSRecordLayer, kind: Int, epoch: Int, content: [U8]) wire.TLSFailure! {
+    if content.len() > wire.MAX_PLAINTEXT { return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "a record of {content.len()} bytes is over 2^14")) }
+    ^bytes: [U8]{}
+    if epoch == rl.write.epoch {
+        bytes = seal_record(^rl.write, kind, content)!
+    } else {
+        if rl.write_prev.in_place() == {
+            .Val(prev) -> {
+                if prev.epoch != epoch { return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "write epoch {epoch} is gone")) }
+                bytes = seal_record(^prev, kind, content)!
+            }
+            None -> return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "write epoch {epoch} is gone"))
+        }
+    }
+    queue_record(^rl, bytes)
+}
+
+/// Queue a handshake record holding `fragments` (DTLS handshake fragments
+/// with their headers) under write `epoch`.
+send_handshake: fn(rl: ^DTLSRecordLayer, epoch: Int, fragments: [U8]) wire.TLSFailure! {
+    send(^rl, wire.CT_HANDSHAKE, epoch, fragments)!
+}
+
+/// Queue a change_cipher_spec under write `epoch`; the caller switches the
+/// write keys after it.
+send_ccs: fn(rl: ^DTLSRecordLayer, epoch: Int) wire.TLSFailure! {
+    send(^rl, wire.CT_CHANGE_CIPHER_SPEC, epoch, [U8]{U8{1}})!
+}
+
+/// Queue an alert under the current write epoch.
+send_alert: fn(rl: ^DTLSRecordLayer, level: Int, description: Int) wire.TLSFailure! {
+    send(^rl, wire.CT_ALERT, rl.write.epoch, [U8]{U8{level}, U8{description}})!
+}
+
+/// Queue application data under the current write epoch: one record per
+/// 2^14 bytes, nothing for an empty `data`. A record keeps its datagram
+/// boundary at the peer, so a caller that wants one datagram per message
+/// keeps it within `payload_room`.
+send_app: fn(rl: ^DTLSRecordLayer, data: [U8]) wire.TLSFailure! {
+    ^at: 0
+    loop at < data.len() {
+        n: if data.len() - at > wire.MAX_PLAINTEXT { wire.MAX_PLAINTEXT } else { data.len() - at }
+        send(^rl, wire.CT_APPLICATION_DATA, rl.write.epoch, data.slice(at, at + n))!
+        at += n
+    }
+}
+
+/// Take the datagrams queued for the peer, closing the one being filled.
+take_datagrams: fn(rl: ^DTLSRecordLayer) -> [[U8]] {
+    flush_packing(^rl)
+    replace(^rl.out, [[U8]]{})
+}
+
+/// Add one datagram read from the peer. Its records are split out; a
+/// truncated last record is dropped.
+push_datagram: fn(rl: ^DTLSRecordLayer, datagram: [U8]) {
+    ^at: 0
+    loop datagram.len() - at >= DTLS_HEADER_LEN {
+        length: (Int{datagram[at + 11]} << 8) | Int{datagram[at + 12]}
+        end: at + DTLS_HEADER_LEN + length
+        if end > datagram.len() {
+            rl.dropped += 1
+            return
+        }
+        rl.rx.push(datagram.slice(at, end))
+        at = end
+    }
+    if at < datagram.len() { rl.dropped += 1 }
+}
+
+// Open `fragment`, of record `seq` in `kind`, under read epoch `r`: None
+// when it is replayed, too old, or does not authenticate.
+open_in: fn(r: ^ReadEpoch, anti_replay: Bool, kind: Int, seq: Int, fragment: [U8]) -> [U8]? {
+    if anti_replay && !window_fresh(r.window, seq) { return None }
+    seq64: (r.epoch << 48) | seq
+    content: if r.protection.in_place() == {
+        .Val(p) -> {
+            if p.iv.len() == GCM_SALT_LEN {
+                if fragment.len() < EXPLICIT_NONCE_LEN + prim.AEAD_TAG_LEN { return None }
+                ^nonce: p.iv.copy()
+                wire.put_bytes(^nonce, fragment.slice(0, EXPLICIT_NONCE_LEN))
+                sealed: fragment.slice(EXPLICIT_NONCE_LEN, fragment.len())
+                aad: additional_data(seq64, kind, sealed.len() - prim.AEAD_TAG_LEN)
+                prim.aead_open(^p.aead, nonce, aad, sealed) ?? return None
+            } else {
+                if fragment.len() < prim.AEAD_TAG_LEN { return None }
+                aad: additional_data(seq64, kind, fragment.len() - prim.AEAD_TAG_LEN)
+                prim.aead_open(^p.aead, record.nonce_for(p.iv, seq64), aad, fragment) ?? return None
+            }
+        }
+        None -> fragment.copy()
+    }
+    if content.len() > wire.MAX_PLAINTEXT { return None }
+    window_mark(^r.window, seq)
+    Val(content)
+}
+
+// Count one discarded record.
+discard: fn(rl: ^DTLSRecordLayer) -> Opened? {
+    rl.dropped += 1
+    None
+}
+
+// The record `bytes` opened under its epoch: None when it is dropped, or
+// held for the next epoch.
+accept: fn(rl: ^DTLSRecordLayer, bytes: [U8]) -> Opened? {
+    ^r: wire.reader(bytes)
+    kind: wire.read_u8(bytes, ^r) ?? return discard(^rl)
+    version: wire.read_u16(bytes, ^r) ?? return discard(^rl)
+    epoch: wire.read_u16(bytes, ^r) ?? return discard(^rl)
+    seq: wire.read_uint(bytes, ^r, 6) ?? return discard(^rl)
+    length: wire.read_u16(bytes, ^r) ?? return discard(^rl)
+    if version != DTLS12_VERSION && (epoch != 0 || version != DTLS10_VERSION) { return discard(^rl) }
+    if length > MAX_PROTECTED || wire.left(r) != length { return discard(^rl) }
+    fragment: bytes.slice(DTLS_HEADER_LEN, bytes.len())
+    if epoch == rl.read.epoch {
+        content: open_in(^rl.read, rl.anti_replay, kind, seq, fragment) ?? return discard(^rl)
+        return Val(Opened{kind: kind, current: true, content: content})
+    }
+    if epoch == rl.read.epoch + 1 {
+        if rl.pending.len() >= PENDING_MAX { return discard(^rl) }
+        rl.pending.push(bytes.copy())
+        return None
+    }
+    anti_replay: rl.anti_replay
+    from_prev: if rl.read_prev.in_place() == {
+        .Val(prev) -> if prev.epoch == epoch { open_in(^prev, anti_replay, kind, seq, fragment) } else { None }
+        None -> None
+    }
+    if from_prev == {
+        .Val(content) -> Val(Opened{kind: kind, current: false, content: content})
+        None -> discard(^rl)
+    }
+}
+
+// The unit an opened record gives, None when it gives nothing.
+deliver: fn(rl: ^DTLSRecordLayer, opened: Opened) -> DTLSInbound? wire.TLSFailure! {
+    if opened.kind == wire.CT_HANDSHAKE {
+        // An older epoch's handshake record is a retransmission of a
+        // message already taken.
+        if !opened.current || opened.content.len() == 0 {
+            rl.dropped += 1
+            return Ok(None)
+        }
+        return Ok(Val(.Handshake(opened.content.copy())))
+    }
+    if opened.kind == wire.CT_CHANGE_CIPHER_SPEC {
+        // One of an older epoch, or after the handshake, is a
+        // retransmission of a flight already taken.
+        if !opened.current || rl.handshake_done || opened.content.len() != 1 || opened.content[0] != U8{1} {
+            rl.dropped += 1
+            return Ok(None)
+        }
+        return Ok(Val(.ChangeCipherSpec))
+    }
+    if opened.kind == wire.CT_ALERT {
+        if opened.content.len() != 2 {
+            rl.dropped += 1
+            return Ok(None)
+        }
+        level: Int{opened.content[0]}
+        description: Int{opened.content[1]}
+        if description == wire.ALERT_CLOSE_NOTIFY || description == wire.ALERT_USER_CANCELED || level == wire.ALERT_LEVEL_WARNING {
+            // Only the current epoch may end the association: a stale or
+            // forged older-epoch close_notify is dropped. Other warnings
+            // change nothing.
+            if description != wire.ALERT_CLOSE_NOTIFY { return Ok(None) }
+            if !opened.current {
+                rl.dropped += 1
+                return Ok(None)
+            }
+            rl.closed = true
+            return Ok(Val(.Closed))
+        }
+        // A peer that failed before its key change sends its fatal alert
+        // under the older epoch.
+        return Err(wire.TLSFailure{alert: description, received: true, message: "the peer sent {wire.alert_name(description)}"})
+    }
+    if opened.kind == wire.CT_APPLICATION_DATA {
+        if !opened.current || !rl.handshake_done {
+            rl.dropped += 1
+            return Ok(None)
+        }
+        if opened.content.len() == 0 { return Ok(None) }
+        return Ok(Val(.AppData(opened.content.copy())))
+    }
+    rl.dropped += 1
+    Ok(None)
+}
+
+/// The next unit the received datagrams hold, or None until more arrive.
+/// Invalid, replayed and unreadable records are dropped and counted; a
+/// fatal alert from the peer is a received failure. After close_notify
+/// every call gives Closed.
+next: fn(rl: ^DTLSRecordLayer) -> DTLSInbound? wire.TLSFailure! {
+    loop {
+        if rl.closed { return Ok(Val(.Closed)) }
+        if rl.rx_at == rl.rx.len() {
+            rl.rx = [[U8]]{}
+            rl.rx_at = 0
+            return Ok(None)
+        }
+        bytes: rl.rx[rl.rx_at].copy()
+        rl.rx_at += 1
+        if accept(^rl, bytes) == {
+            .Val(opened) -> if deliver(^rl, opened)! == {
+                .Val(unit) -> return Ok(Val(unit))
+                None -> {}
+            }
+            None -> {}
+        }
+    }
+}
+
+// ---- tests ------------------------------------------------------------------
+
+// For the tests: the next unit; a failure panics.
+next_unit: fn(rl: ^DTLSRecordLayer) -> DTLSInbound? {
+    next(^rl) !! panic("next failed: {err.message}")
+}
+
+// For the tests: the content of the next handshake record, None when there
+// is none; any other unit panics.
+next_handshake: fn(rl: ^DTLSRecordLayer) -> [U8]? {
+    if next_unit(^rl) == {
+        .Val(unit) -> if unit == {
+            .Handshake(content) -> Val(content)
+            .ChangeCipherSpec | .AppData(_) | .Closed -> panic("not a handshake record")
+        }
+        None -> None
+    }
+}
+
+// For the tests: the next application data, None when there is none; any
+// other unit panics.
+next_app: fn(rl: ^DTLSRecordLayer) -> [U8]? {
+    if next_unit(^rl) == {
+        .Val(unit) -> if unit == {
+            .AppData(data) -> Val(data)
+            .Handshake(_) | .ChangeCipherSpec | .Closed -> panic("not application data")
+        }
+        None -> None
+    }
+}
+
+// For the tests: `count` plaintext handshake records of one byte each, one
+// datagram per record.
+plain_records: fn(count: Int) -> [[U8]] {
+    ^writer: dtls_record_layer(DTLS_HEADER_LEN + 1)
+    loop i in 0..<count { send_handshake(^writer, 0, [U8]{U8{i & 255}}) !! panic("send: {err.message}") }
+    take_datagrams(^writer)
+}
+
+#Test("An AES-GCM record of epoch 1, sequence 5 carries the explicit nonce epoch||sequence and matches an independent seal") {
+    key: wire.unhex("000102030405060708090a0b0c0d0e0f")
+    salt: wire.unhex("a0a1a2a3")
+    content: wire.unhex("1400000c000500000000000c000102030405060708090a0b")
+    expected: wire.unhex("16fefd000100000000000500300001000000000005d80a518a2492ea94f445b3f3741c0da7c69a0176f4a3de4492eec18b83593a3a9d62039c71309558")
+    ^writer: dtls_record_layer(0)
+    set_write_keys(^writer, wire.SUITE_ECDHE_RSA_AES_128_GCM_SHA256, key, salt) !! panic("write keys: {err.message}")
+    loop _ in 0..<5 { send_handshake(^writer, 1, [U8]{U8{0}}) !! panic("send: {err.message}") }
+    _: take_datagrams(^writer)
+    send_handshake(^writer, 1, content) !! panic("send: {err.message}")
+    assert(take_datagrams(^writer) == [[U8]]{expected.copy()})
+    ^reader: dtls_record_layer(0)
+    set_read_keys(^reader, wire.SUITE_ECDHE_RSA_AES_128_GCM_SHA256, key, salt) !! panic("read keys: {err.message}")
+    push_datagram(^reader, expected)
+    assert((next_handshake(^reader) ?? panic("no record")) == content)
+    assert(dropped(reader) == 0)
+}
+
+#Test("A ChaCha20-Poly1305 record XORs epoch||sequence into the IV, matches an independent seal, and its replay is dropped") {
+    key: wire.unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    iv: wire.unhex("000102030405060708090a0b")
+    expected: wire.unhex("17fefd0001000000000007001a79fdcb051176952961bf284062976b7bea7c1df3eec7c6268e64")
+    ^writer: dtls_record_layer(0)
+    set_write_keys(^writer, wire.SUITE_ECDHE_RSA_CHACHA20_POLY1305_SHA256, key, iv) !! panic("write keys: {err.message}")
+    loop _ in 0..<7 { send_app(^writer, [U8]{U8{0}}) !! panic("send: {err.message}") }
+    _: take_datagrams(^writer)
+    send_app(^writer, "hello dtls".bytes()) !! panic("send: {err.message}")
+    assert(take_datagrams(^writer) == [[U8]]{expected.copy()})
+    ^reader: dtls_record_layer(0)
+    set_read_keys(^reader, wire.SUITE_ECDHE_RSA_CHACHA20_POLY1305_SHA256, key, iv) !! panic("read keys: {err.message}")
+    set_handshake_done(^reader)
+    push_datagram(^reader, expected)
+    push_datagram(^reader, expected)
+    assert((next_app(^reader) ?? panic("no data")) == "hello dtls".bytes())
+    assert(next_app(^reader) == None)
+    assert(dropped(reader) == 1)
+    // With anti-replay off the copy is delivered.
+    set_anti_replay(^reader, false)
+    push_datagram(^reader, expected)
+    assert((next_app(^reader) ?? panic("no data")) == "hello dtls".bytes())
+}
+
+#Test("The replay window takes late records inside it once and drops those below it") {
+    records: plain_records(101)
+    ^reader: dtls_record_layer(0)
+    push_datagram(^reader, records[100])
+    push_datagram(^reader, records[30])
+    push_datagram(^reader, records[40])
+    push_datagram(^reader, records[40])
+    push_datagram(^reader, records[99])
+    assert((next_handshake(^reader) ?? panic("no 100")) == [U8]{U8{100}})
+    assert((next_handshake(^reader) ?? panic("no 40")) == [U8]{U8{40}})
+    assert((next_handshake(^reader) ?? panic("no 99")) == [U8]{U8{99}})
+    assert(next_handshake(^reader) == None)
+    assert(dropped(reader) == 2)
+}
+
+#Test("A tampered or truncated record is dropped silently and the next one still reads") {
+    key: wire.unhex("000102030405060708090a0b0c0d0e0f")
+    salt: wire.unhex("a0a1a2a3")
+    ^writer: dtls_record_layer(0)
+    set_write_keys(^writer, wire.SUITE_ECDHE_RSA_AES_128_GCM_SHA256, key, salt) !! panic("write keys: {err.message}")
+    send_handshake(^writer, 1, [U8]{U8{1}, U8{2}, U8{3}}) !! panic("send: {err.message}")
+    first: take_datagrams(^writer)[0].copy()
+    send_handshake(^writer, 1, [U8]{U8{4}}) !! panic("send: {err.message}")
+    second: take_datagrams(^writer)[0].copy()
+    ^tampered: first.copy()
+    tampered[tampered.len() - 1] = tampered[tampered.len() - 1] ~ U8{1}
+    ^reader: dtls_record_layer(0)
+    set_read_keys(^reader, wire.SUITE_ECDHE_RSA_AES_128_GCM_SHA256, key, salt) !! panic("read keys: {err.message}")
+    push_datagram(^reader, tampered)
+    push_datagram(^reader, first.slice(0, first.len() - 1))
+    push_datagram(^reader, second)
+    assert((next_handshake(^reader) ?? panic("no record")) == [U8]{U8{4}})
+    assert(dropped(reader) == 2)
+    // The tampered record did not move the window: the genuine one reads.
+    push_datagram(^reader, first)
+    assert((next_handshake(^reader) ?? panic("no record")) == [U8]{U8{1}, U8{2}, U8{3}})
+}
+
+#Test("A record of the next epoch is held until its keys, and after the switch the old epoch's change_cipher_spec and handshake records are dropped") {
+    key: wire.unhex("000102030405060708090a0b0c0d0e0f")
+    salt: wire.unhex("b0b1b2b3")
+    ^writer: dtls_record_layer(0)
+    send_ccs(^writer, 0) !! panic("ccs: {err.message}")
+    ccs: take_datagrams(^writer)[0].copy()
+    set_write_keys(^writer, wire.SUITE_ECDHE_RSA_AES_128_GCM_SHA256, key, salt) !! panic("write keys: {err.message}")
+    send_handshake(^writer, 1, [U8]{U8{20}}) !! panic("send: {err.message}")
+    finished: take_datagrams(^writer)[0].copy()
+    ^reader: dtls_record_layer(0)
+    // Reordered: the epoch-1 record arrives first.
+    push_datagram(^reader, finished)
+    push_datagram(^reader, ccs)
+    if next_unit(^reader) == {
+        .Val(unit) -> if unit == {
+            .ChangeCipherSpec -> {}
+            .Handshake(_) | .AppData(_) | .Closed -> panic("not a change_cipher_spec")
+        }
+        None -> panic("no change_cipher_spec")
+    }
+    assert(next_handshake(^reader) == None)
+    set_read_keys(^reader, wire.SUITE_ECDHE_RSA_AES_128_GCM_SHA256, key, salt) !! panic("read keys: {err.message}")
+    assert((next_handshake(^reader) ?? panic("held record lost")) == [U8]{U8{20}})
+    // A retransmitted epoch-0 change_cipher_spec, and an epoch-0 handshake
+    // record, are now stale.
+    push_datagram(^reader, ccs)
+    send_handshake(^writer, 0, [U8]{U8{1}}) !! panic("old epoch: {err.message}")
+    push_datagram(^reader, take_datagrams(^writer)[0].copy())
+    assert(next_handshake(^reader) == None)
+    assert(dropped(reader) == 2)
+}
+
+#Test("Records pack into datagrams up to the MTU, split back out, and the previous write epoch still sends") {
+    ^writer: dtls_record_layer(100)
+    content: [U8]{U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}, U8{7}}
+    loop _ in 0..<3 { send_handshake(^writer, 0, content) !! panic("send: {err.message}") }
+    datagrams: take_datagrams(^writer)
+    assert(datagrams.len() == 2)
+    assert(datagrams[0].len() == 2 * (DTLS_HEADER_LEN + 30))
+    assert(datagrams[1].len() == DTLS_HEADER_LEN + 30)
+    assert(payload_room(writer, 0) == 100 - DTLS_HEADER_LEN)
+    set_write_keys(^writer, wire.SUITE_ECDHE_RSA_AES_128_GCM_SHA256, wire.unhex("000102030405060708090a0b0c0d0e0f"), wire.unhex("a0a1a2a3")) !! panic("write keys: {err.message}")
+    assert(payload_room(writer, 1) == 100 - DTLS_HEADER_LEN - EXPLICIT_NONCE_LEN - prim.AEAD_TAG_LEN)
+    // A retransmission under epoch 0 keeps counting epoch 0's sequence.
+    send_handshake(^writer, 0, content) !! panic("resend: {err.message}")
+    again: take_datagrams(^writer)
+    assert(again.len() == 1 && again[0][4] == U8{0} && again[0][10] == U8{3})
+    ^reader: dtls_record_layer(0)
+    push_datagram(^reader, datagrams[0])
+    assert((next_handshake(^reader) ?? panic("first")) == content)
+    assert((next_handshake(^reader) ?? panic("second")) == content)
+    assert(next_handshake(^reader) == None)
+}
+
+#Test("A fatal alert is a received failure; close_notify closes the association") {
+    ^writer: dtls_record_layer(0)
+    send_alert(^writer, wire.ALERT_LEVEL_WARNING, wire.ALERT_USER_CANCELED) !! panic("send: {err.message}")
+    send_alert(^writer, wire.ALERT_LEVEL_FATAL, wire.ALERT_HANDSHAKE_FAILURE) !! panic("send: {err.message}")
+    alerts: take_datagrams(^writer)
+    ^reader: dtls_record_layer(0)
+    push_datagram(^reader, alerts[0])
+    if next(^reader) == {
+        .Ok(_) -> panic("the fatal alert was not reported")
+        .Err(e) -> assert(e.received && e.alert == wire.ALERT_HANDSHAKE_FAILURE)
+    }
+    send_alert(^writer, wire.ALERT_LEVEL_WARNING, wire.ALERT_CLOSE_NOTIFY) !! panic("send: {err.message}")
+    ^closing: dtls_record_layer(0)
+    push_datagram(^closing, take_datagrams(^writer)[0])
+    if next_unit(^closing) == {
+        .Val(unit) -> if unit == {
+            .Closed -> {}
+            .Handshake(_) | .ChangeCipherSpec | .AppData(_) -> panic("not close_notify")
+        }
+        None -> panic("close_notify was not delivered")
+    }
+}

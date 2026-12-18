@@ -5,34 +5,29 @@
 use {
     envmodel_plan_files: core.files
     envmodel_plan_sys: core.sys
-    jet_lexer.[TOKEN_KW_MODULE, lex_config]
-    jet_parser.[parse_lexed]
-    jet_pkg_model.[
-        PackageFacts,
-        PackageKind,
-        ProviderFactValue,
-        ProviderFacts,
-        RefError,
-        RefSource,
-        RefSpec,
-        SourceTable,
-        pkg_provider_is_external,
-        pkg_split_channel_ref,
-        pkg_with_default_source,
-    ]
-    jetpack_foundation.[
-        DEFAULT_SOURCE,
-        ENV_FIELD_PROMPT,
-        ENV_FILE,
-        PROMPT_PATH_FULL,
-        PROMPT_SETTING_PATH,
-        PROMPT_SETTING_STRIP,
-        PROMPT_STRIP_ON,
-        REF_CHANNEL_MARKER,
-        REF_PROVIDER_AT,
-        REF_SEPARATOR,
-    ]
-    jet_foundation.[Namespace, Span]
+    lexer: jet_lexer.shared
+    entry_mod: jet_parser.entry
+    shared4: jet_pkg_model.shared4
+    syntax_registry: jetpack_foundation.syntax_registry
+    items: jet_foundation.items
+}
+use {
+    diagnostics
+    env_fields
+    foundation: jet_foundation.common
+    integrations_mod: integrations
+    language_packs
+    lifecycle_mod: lifecycle
+    module_eval
+    package_profiles_mod: package_profiles
+    plans
+    presets_mod: presets
+    provider_facts: jet_pkg_model.provider_facts
+    ref_spec: jet_pkg_model.ref_spec
+    secret_specs
+    shared3: jet_pkg_model.shared3
+    source_loader
+    terminators: jet_lexer.terminators
 }
 
 // True when `src` uses the typed `module { … }` surface (U3/U8) rather than
@@ -41,20 +36,20 @@ use {
 // the legacy directive surface uses the tolerant fallback scanner.
 envmodel_is_module_surface: fn(src: String) -> Bool {
     source: src.bytes()
-    lexed: lex_config(source)
+    lexed: terminators.lex_config(source)
     ^has_module: false
     loop token in lexed.tokens {
-        if token.kind == TOKEN_KW_MODULE { has_module = true }
+        if token.kind == lexer.TOKEN_KW_MODULE { has_module = true }
     }
     if lexed.diagnostics.len() > 0 { return has_module }
-    parsed: parse_lexed(lexed)
-    if envmodel_first_error(parsed.diagnostics) != None { return has_module }
+    parsed: entry_mod.parse_lexed(lexed)
+    if module_eval.envmodel_first_error(parsed.diagnostics) != None { return has_module }
     loop item in parsed.program.items {
         if item == {
             .Module(declared) -> {
                 if declared.config != None { return true }
             }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
     false
@@ -63,88 +58,74 @@ envmodel_is_module_surface: fn(src: String) -> Bool {
 // Evaluate a typed `env.jet` into an `EnvPlan`. Sources merge across modules
 // by key (U5); package sugar resolves to `package@source` refs; the `prompt`
 // fact becomes the label. Module values run through the Compiler's comptime
-// driver (dynamic host calls), so this chain declares no effect row.
-envmodel_evaluate_env: fn(src: String, base_dir: String) -> EnvPlan EnvModelEvalError! {
-    Ok(envmodel_evaluate_env_with_selections(src, base_dir, None, None)!)
-}
-
-// Evaluate a typed environment with one authoritative preset selection. An
-// explicit CLI choice is resolved before ambient hostname/user matching, so
-// an unrelated ambient preset cannot reject or augment the requested plan.
-envmodel_evaluate_env_with_preset: fn(src: String, base_dir: String, requested_preset: String?) -> EnvPlan EnvModelEvalError! {
-    Ok(envmodel_evaluate_env_with_selections(src, base_dir, requested_preset, None)!)
-}
-
-// Evaluate an environment while explicitly selecting one `env.<name>` module.
-// The ordinary CLI uses the deterministic default (`dev`, then `default`,
-// then lexical order) when it has no selector.
-envmodel_evaluate_env_with_environment: fn(src: String, base_dir: String, requested_environment: String?) -> EnvPlan EnvModelEvalError! {
-    Ok(envmodel_evaluate_env_with_selections(src, base_dir, None, requested_environment)!)
-}
-
-envmodel_unresolved_root: fn(base_dir: String, cause: IOError) -> EnvModelEvalError {
-    envmodel_error("E1331", "environment root `{base_dir}` cannot be resolved: {cause}", "one environment graph must resolve from a real project directory before it follows imports or path-backed facts", "run the command from an existing project directory", None)
-}
-
-envmodel_evaluate_env_with_selections: fn(src: String, base_dir: String, requested_preset: String?, requested_environment: String?) -> EnvPlan EnvModelEvalError! {
+// driver (dynamic host calls), so this chain declares no effect row. An
+// explicit preset is resolved before ambient hostname/user matching, so an
+// unrelated ambient preset cannot reject or augment the requested plan; with
+// no environment selector the deterministic default (`dev`, then `default`,
+// then lexical order) applies.
+envmodel_evaluate_env: fn(src: String, base_dir: String, *, requested_preset: String?{None}, requested_environment: String?{None}) -> plans.EnvPlan diagnostics.EvalError! {
     environment_root: envmodel_plan_files.canonicalize(base_dir) !! return Err(envmodel_unresolved_root(base_dir, err))
-    ^loader: FileSystemSourceLoader{root: environment_root.copy()}
-    Ok(envmodel_evaluate_env_with_source_loader(src, environment_root, ^loader, requested_preset, requested_environment)!)
+    ^loader: source_loader.FileSystemSourceLoader{root: environment_root.copy()}
+    Ok(envmodel_evaluate_env_loaded(src, environment_root, ^loader, requested_preset: requested_preset, requested_environment: requested_environment)!)
+}
+
+envmodel_unresolved_root: fn(base_dir: String, cause: IOError) -> diagnostics.EvalError {
+    diagnostics.envmodel_error("E1331", "environment root `{base_dir}` cannot be resolved: {cause}", "one environment graph must resolve from a real project directory before it follows imports or path-backed facts", "run the command from an existing project directory", None)
 }
 
 // Evaluate one source-backed package generation without realizing or mutating
 // the store. This is the production path for `jet profile plan`: provider
 // identity, source provenance, and collision selections come from the same
 // graph used by environment evaluation.
-envmodel_evaluate_package_profile: fn(src: String, base_dir: String, name: String) -> PackageProfilePlan EnvModelEvalError! {
+envmodel_evaluate_package_profile: fn(src: String, base_dir: String, name: String) -> package_profiles_mod.PackageProfilePlan diagnostics.EvalError! {
     env: envmodel_evaluate_env(src, base_dir)!
-    ^profiles: PackageProfileSet{}
+    ^profiles: package_profiles_mod.PackageProfileSet{}
     loop profile in env.package_profiles {
-        profiles.insert_checked(profile) !! return Err(envmodel_error("E1332", "package generation composition failed: {err.message()}", "one source-backed package generation cannot silently choose different inheritance, package, or collision facts", "merge the declarations so they agree, or give the generations different names", None))
+        profiles.insert_checked(profile) !! return Err(diagnostics.envmodel_error("E1332", "package generation composition failed: {err.message()}", "one source-backed package generation cannot silently choose different inheritance, package, or collision facts", "merge the declarations so they agree, or give the generations different names", None))
     }
-    resolved: profiles.resolve(name) !! return Err(envmodel_error("E1332", "package generation `{name}` could not be resolved: {err.message()}", "generation inheritance is resolved parent-first and must remain acyclic", "fix the generation name, parent reference, or inheritance cycle", None))
+    resolved: profiles.resolve(name) !! return Err(diagnostics.envmodel_error("E1332", "package generation `{name}` could not be resolved: {err.message()}", "generation inheritance is resolved parent-first and must remain acyclic", "fix the generation name, parent reference, or inheritance cycle", None))
     ^package_names: [String]{}
-    loop package in resolved.packages { package_names.push(package.raw) }
-    loop path in envmodel_sorted_keys_of(resolved.collisions) {
+    loop package in resolved.packages { package_names.push(package.raw.copy()) }
+    loop path in shared.envmodel_sorted_keys_of(resolved.collisions) {
         provider: resolved.collisions[path]
         if !package_names.contains(provider) {
-            return Err(envmodel_error("E1335", "package generation `{name}` selects `{provider}` for `{path}`, but that provider is not in the generation", "a collision selection must name one exact package contender retained by the source-backed generation", "add the selected package ref to `packages`, or select one of the existing contenders", None))
+            return Err(diagnostics.envmodel_error("E1335", "package generation `{name}` selects `{provider}` for `{path}`, but that provider is not in the generation", "a collision selection must name one exact package contender retained by the source-backed generation", "add the selected package ref to `packages`, or select one of the existing contenders", None))
         }
     }
-    ^packages: [PackageProfileFact]{}
+    ^packages: [package_profiles_mod.PackageProfileFact]{}
     loop package in resolved.packages {
-        spec: envmodel_classify_profile_ref(package.raw, env.table) !! return Err(envmodel_error("E1335", "package generation `{name}` contains unsupported ref `{package.raw}`: {err:Debug}", "generation package facts must retain one lossless package and provider identity", "use `package@source` with a built-in or declared source", None))
-        split: pkg_split_channel_ref(spec.package)
+        spec: envmodel_classify_profile_ref(package.raw, env.table) !! return Err(diagnostics.envmodel_error("E1335", "package generation `{name}` contains unsupported ref `{package.raw}`: {err:Debug}", "generation package facts must retain one lossless package and provider identity", "use `package@source` with a built-in or declared source", None))
+        split: ref_spec.pkg_split_channel_ref(spec.package)
         target: split.base
         channel_value: split.channel
         // Keep the source token from the declaration. `default` is the
         // package-sugar spelling for nixpkgs, but changing it to `nixpkgs`
         // here would erase source identity from the plan and later lock views.
-        source: package.raw.cut_last(REF_PROVIDER_AT)?.after ?? spec.source.label()
+        source: package.raw.cut_last(syntax_registry.REF_PROVIDER_AT)?.after ?? spec.source.label()
         provider: envmodel_profile_provider_label(spec.source, source, env.table)
         upstream: env.table.upstream(source)
-        ^facts: ProviderFacts.for_reference(provider, package.raw)
+        ^facts: provider_facts.ProviderFacts.for_reference(provider, package.raw)
         facts.set_profile(resolved.name, package.declared_by.join(","))
-        facts.add_fact("package.target", ProviderFactValue.Text(target.copy()), "profile.declaration")
-        facts.add_fact("package.source", ProviderFactValue.Text(source.copy()), "profile.declaration")
+        facts.add_fact("package.target", provider_facts.ProviderFactValue.Text(target.copy()), "profile.declaration")
+        facts.add_fact("package.source", provider_facts.ProviderFactValue.Text(source.copy()), "profile.declaration")
         if channel_value == {
             .Val(value) -> {
-                facts.add_fact("package.channel", ProviderFactValue.Text(value.as_str()), "profile.declaration")
+                facts.add_fact("package.channel", provider_facts.ProviderFactValue.Text(value.as_str()), "profile.declaration")
             }
             .None -> {}
         }
-        if pkg_provider_is_external(provider) && channel_value != None {
+        if provider_facts.pkg_provider_is_external(provider) && channel_value != None {
             facts.add_loss("provider.selector", "external provider references must retain an exact version, revision, or digest", "profile.declaration")
         }
         if upstream == {
             .Val(resolved_upstream) -> {
                 facts.set_resolved_source(resolved_upstream)
-                facts.add_fact("provider.upstream", ProviderFactValue.Text(resolved_upstream.copy()), "env.source")
+                facts.add_fact("provider.upstream", provider_facts.ProviderFactValue.Text(resolved_upstream.copy()), "env.source")
                 resolved_reference: envmodel_provider_reference_from_upstream(resolved_upstream, provider)
-                resolved_facts: ProviderFacts.for_reference(provider, resolved_reference)
+                resolved_facts: provider_facts.ProviderFacts.for_reference(provider, resolved_reference)
                 if resolved_facts.selector.is_exact() {
                     facts.set_resolved_selector(resolved_facts.selector.raw, "env.source")
-                } else if pkg_provider_is_external(provider) {
+                } else if provider_facts.pkg_provider_is_external(provider) {
                     facts.add_loss("provider.upstream", "ambiguous provider fact: unresolved inference for source `{source}` from `{resolved_upstream}`", "env.source")
                 }
             }
@@ -155,25 +136,25 @@ envmodel_evaluate_package_profile: fn(src: String, base_dir: String, name: Strin
             ^details: [String]{}
             loop loss in facts.losses {
                 if loss.reason.contains("ambiguous provider fact") { ambiguous = true }
-                details.push(loss.reason)
+                details.push(loss.reason.copy())
             }
-            loop conflict in facts.conflicts { details.push(conflict.right) }
+            loop conflict in facts.conflicts { details.push(conflict.right.copy()) }
             message: if ambiguous { "package generation `{name}` has ambiguous provider fact: {details.join("; ")}" } else { "package generation `{name}` has lossy or conflicting provider fact: {details.join("; ")}" }
-            return Err(envmodel_error("E1335", message, "provider identity, selector, and native meaning must remain explicit across planning and locking", "pin the provider with an exact version, revision, or digest, or declare a lossless built-in source", None))
+            return Err(diagnostics.envmodel_error("E1335", message, "provider identity, selector, and native meaning must remain explicit across planning and locking", "pin the provider with an exact version, revision, or digest, or declare a lossless built-in source", None))
         }
         channel_text: if channel_value == {
             .Val(value) -> Val(value.as_str())
             .None -> None
         }
-        packages.push(PackageProfileFact{raw: package.raw, target: target.copy(), source: source, upstream: upstream, provider: provider, channel: channel_text, declared_by: package.declared_by, provider_facts: facts})
+        packages.push(package_profiles_mod.PackageProfileFact{raw: package.raw.copy(), target: target.copy(), source: source, upstream: upstream, provider: provider, channel: channel_text, declared_by: package.declared_by.copy(), provider_facts: facts})
     }
-    plan: PackageProfilePlan{
-        name: resolved.name,
-        selected_profiles: resolved.selected_profiles,
-        applied: resolved.applied,
+    plan: package_profiles_mod.PackageProfilePlan{
+        name: resolved.name.copy(),
+        selected_profiles: resolved.selected_profiles.copy(),
+        applied: resolved.applied.copy(),
         packages: packages,
-        collisions: resolved.collisions,
-        sources: resolved.sources,
+        collisions: resolved.collisions.copy(),
+        sources: resolved.sources.copy(),
     }
     Ok(plan.finalize())
 }
@@ -182,7 +163,7 @@ envmodel_evaluate_package_profile: fn(src: String, base_dir: String, name: Strin
 // source realizes through. The `jetpack` index realizes through `nix`, a
 // bare path through `core`, and release artifacts through `jetpackage`;
 // every other built-in source is its own provider.
-envmodel_profile_provider_label: fn(source: RefSource, source_name: String, table: SourceTable) -> String {
+envmodel_profile_provider_label: fn(source: shared3.RefSource, source_name: String, table: ref_spec.SourceTable) -> String {
     if source == {
         .Jetpack | .Nixpkgs -> "nix"
         .Path -> "core"
@@ -203,81 +184,81 @@ envmodel_profile_provider_label: fn(source: RefSource, source_name: String, tabl
 // shared carrier uses `target@provider#selector` so identity and selectors
 // remain parseable and comparable.
 envmodel_provider_reference_from_upstream: fn(upstream: String, provider: String) -> String {
-    halves: upstream.split_once(REF_SEPARATOR) ?? return upstream
-    if halves.after.split_once(REF_CHANNEL_MARKER) == .Val(target) {
-        return "{target.before}{REF_PROVIDER_AT}{provider}{REF_CHANNEL_MARKER}{target.after}"
+    halves: upstream.split_once(syntax_registry.REF_SEPARATOR) ?? return upstream
+    if halves.after.split_once(syntax_registry.REF_CHANNEL_MARKER) == .Val(target) {
+        return "{target.before}{syntax_registry.REF_PROVIDER_AT}{provider}{syntax_registry.REF_CHANNEL_MARKER}{target.after}"
     }
-    "{halves.after}{REF_PROVIDER_AT}{provider}"
+    "{halves.after}{syntax_registry.REF_PROVIDER_AT}{provider}"
 }
 
-envmodel_classify_profile_ref: fn(raw: String, table: SourceTable) -> RefSpec RefError! {
-    if raw.cut_last(REF_PROVIDER_AT) == {
+envmodel_classify_profile_ref: fn(raw: String, table: ref_spec.SourceTable) -> ref_spec.RefSpec ref_spec.RefError! {
+    if raw.cut_last(syntax_registry.REF_PROVIDER_AT) == {
         .Val(halves) -> {
             package: halves.before
             source_with_selector: halves.after
-            selector_split: source_with_selector.split_once(REF_CHANNEL_MARKER)
+            selector_split: source_with_selector.split_once(syntax_registry.REF_CHANNEL_MARKER)
             source: selector_split?.before ?? source_with_selector.copy()
-            if source == DEFAULT_SOURCE && !package.contains(REF_CHANNEL_MARKER) {
+            if source == syntax_registry.DEFAULT_SOURCE && !package.contains(syntax_registry.REF_CHANNEL_MARKER) {
                 qualified: if selector_split == {
-                    .Val(parts) -> "{package}{REF_CHANNEL_MARKER}{parts.after}"
+                    .Val(parts) -> "{package}{syntax_registry.REF_CHANNEL_MARKER}{parts.after}"
                     .None -> package.copy()
                 }
-                return Ok(RefSpec{source: RefSource.Jetpack, package: qualified.copy(), raw: pkg_with_default_source(qualified)})
+                return Ok(ref_spec.RefSpec{source: shared3.RefSource.Jetpack, package: qualified.copy(), raw: ref_spec.pkg_default_source_ref(qualified)})
             }
         }
         .None -> {}
     }
-    Ok(RefSpec.classify_in(raw, table)!)
+    Ok(ref_spec.RefSpec.classify_in(raw, table)!)
 }
 
 // Evaluate an environment with caller-owned, authority-checked source access.
-// This is the same graph evaluator as `envmodel_evaluate_env_with_selections`;
-// only the file and directory boundary changes. Package tooling uses it to
-// keep every imported profile source inside the already-pinned package root.
-envmodel_evaluate_env_with_source_loader: fn<L: SourceLoader>(src: String, base_dir: String, loader: ^L, requested_preset: String?, requested_environment: String?) -> EnvPlan EnvModelEvalError! {
-    parsed: envmodel_parse_program(src)!
+// This is the same graph evaluator as `envmodel_evaluate_env`; only the file
+// and directory boundary changes. Package tooling uses it to keep every
+// imported profile source inside the already-pinned package root.
+envmodel_evaluate_env_loaded: fn<L: source_loader.SourceLoader>(src: String, base_dir: String, loader: ^L, *, requested_preset: String?{None}, requested_environment: String?{None}) -> plans.EnvPlan diagnostics.EvalError! {
+    parsed: module_eval.envmodel_parse_program(src)!
     program: parsed.program
     environment_root: envmodel_plan_files.canonicalize(base_dir) !! return Err(envmodel_unresolved_root(base_dir, err))
     // The root `env.jet` plus every file reachable through `imports: find(…)`
     // (U4). Each unit owns its source text (spans index into it) and the dir
     // its relative refs / `embed_file` resolve against.
-    ^units: [EvalUnit]{EvalUnit{names: parsed.names, tables: program.tables.move(), items: program.items.copy(), src: src.copy(), base_dir: environment_root.copy(), source_path: envmodel_plan_files.join(environment_root, ENV_FILE)}}
-    loop unit in envmodel_discover_imports(units[0], environment_root, ^loader)! { units.push(unit) }
+    ^units: [source_loader.EvalUnit]{source_loader.EvalUnit{names: parsed.names.copy(), tables: program.tables.move(), items: program.items.copy(), src: src.copy(), base_dir: environment_root.copy(), source_path: envmodel_plan_files.join(environment_root, syntax_registry.ENV_FILE)}}
+    loop unit in source_loader.envmodel_discover_imports(units[0], environment_root, ^loader)! { units.push(unit) }
     ^source_files: [String]{}
     loop unit in units {
-        if envmodel_path_within(unit.source_path, environment_root) && unit.source_path != environment_root {
+        if source_loader.envmodel_path_within(unit.source_path, environment_root) && unit.source_path != environment_root {
             source_files.push(unit.source_path.removeprefix("{environment_root}/"))
         }
     }
-    table: envmodel_build_source_table(units)!
+    table: source_loader.envmodel_build_source_table(units)!
     // Evaluate every unit's modules (each against its own source + base dir),
     // then merge all contributions through the §6 engine as one pass — so a
     // discovered module's `env.dev` packages combine with the root's, and a
     // cross-file source conflict still surfaces as E0967.
-    ^modules: [EvaluatedModule]{}
+    ^modules: [shared.EvaluatedModule]{}
     loop unit in units {
-        loop evaluated in envmodel_evaluate_modules(unit.names, unit.tables, unit.items, unit.src, unit.base_dir)! {
+        loop evaluated in module_eval.envmodel_evaluate_modules(unit.names, unit.tables, unit.items, unit.src, unit.base_dir)! {
             modules.push(evaluated)
         }
     }
-    ^images: [ImagePlan]{}
-    ^env_reads: [EnvironmentRead]{}
-    ^dev_services: [DevServicePlan]{}
-    ^secrets: [SecretSpec]{}
-    ^adapters: [AdapterPlan]{}
-    ^lifecycle: EnvironmentLifecycle{}
-    ^presets: PresetSet{}
-    ^package_profiles: PackageProfileSet{}
-    ^languages: [LanguageSpec]{}
-    ^managed_files: [ManagedFile]{}
-    ^integrations: [EnvironmentIntegration]{}
-    ^integration_facts: IntegrationFactProjection{}
+    ^images: [shared.ImagePlan]{}
+    ^env_reads: [shared.EnvironmentRead]{}
+    ^dev_services: [shared.DevServicePlan]{}
+    ^secrets: [shared.SecretSpec]{}
+    ^adapters: [shared.AdapterPlan]{}
+    ^lifecycle: lifecycle_mod.EnvironmentLifecycle{}
+    ^presets: presets_mod.PresetSet{}
+    ^package_profiles: package_profiles_mod.PackageProfileSet{}
+    ^languages: [shared.LanguageSpec]{}
+    ^managed_files: [shared.ManagedFile]{}
+    ^integrations: [shared.EnvironmentIntegration]{}
+    ^integration_facts: shared.IntegrationFactProjection{}
     ^integration_packages: [String]{}
     ^environment_names: [String]{}
     loop evaluated in modules {
         loop keyed in evaluated.entries {
-            if keyed.key.namespace == Namespace.Env && !environment_names.contains(keyed.key.path) {
-                environment_names.push(keyed.key.path)
+            if keyed.key.namespace == items.Namespace.Env && !environment_names.contains(keyed.key.path) {
+                environment_names.push(keyed.key.path.copy())
             }
         }
     }
@@ -289,7 +270,7 @@ envmodel_evaluate_env_with_source_loader: fn<L: SourceLoader>(src: String, base_
     loop evaluated in modules {
         loop image in evaluated.images { images.push(image) }
         loop profile in evaluated.package_profiles {
-            package_profiles.insert_checked(profile) !! return Err(envmodel_error("E1332", "package generation composition failed: {err.message()}", "one source-backed package generation cannot silently choose different inheritance, package, or collision facts", "merge the declarations so they agree, or give the generations different names", None))
+            package_profiles.insert_checked(profile) !! return Err(diagnostics.envmodel_error("E1332", "package generation composition failed: {err.message()}", "one source-backed package generation cannot silently choose different inheritance, package, or collision facts", "merge the declarations so they agree, or give the generations different names", None))
         }
         active_name: active_environment ?? skip
         ^contributes: false
@@ -309,26 +290,26 @@ envmodel_evaluate_env_with_source_loader: fn<L: SourceLoader>(src: String, base_
             loop service in contribution.dev_services {
                 loop existing in dev_services {
                     if existing.name == service.name {
-                        return Err(envmodel_error("E1262", "service `{service.name}` is declared more than once", "one environment supervisor owns each service name and cannot choose between different process facts", "merge the service records or give them distinct names", None))
+                        return Err(diagnostics.envmodel_error("E1262", "service `{service.name}` is declared more than once", "one environment supervisor owns each service name and cannot choose between different process facts", "merge the service records or give them distinct names", None))
                     }
                 }
                 dev_services.push(service)
             }
             loop secret in contribution.secrets { envmodel_merge_secret_spec(^secrets, secret)! }
             loop adapter in contribution.adapters { adapters.push(adapter) }
-            envmodel_lifecycle_merge(^lifecycle, contribution.lifecycle, evaluated.name)!
+            env_fields.envmodel_lifecycle_merge(^lifecycle, contribution.lifecycle, evaluated.name)!
             loop preset in contribution.presets {
-                presets.insert_checked(preset) !! return Err(envmodel_error("E1332", "environment preset composition failed: {err.message()}", "one environment graph cannot silently choose between different facts for the same preset", "merge the preset declarations so they are identical, or give them different names", None))
+                presets.insert_checked(preset) !! return Err(diagnostics.envmodel_error("E1332", "environment preset composition failed: {err.message()}", "one environment graph cannot silently choose between different facts for the same preset", "merge the preset declarations so they are identical, or give them different names", None))
             }
             loop language in contribution.languages {
-                ^existing: LanguageSpec?{None}
+                ^existing: shared.LanguageSpec?{None}
                 loop candidate in languages {
                     if candidate.key() == language.key() { existing = Val(candidate) }
                 }
                 if existing == {
                     .Val(candidate) -> {
                         if !candidate.same_selection(language) {
-                            return Err(envmodel_error("E1333", "language pack `{language.name}` has conflicting selection facts", "one environment graph cannot silently choose a version, channel, venv, or extra-package selection", "merge the language records so their typed facts agree", None))
+                            return Err(diagnostics.envmodel_error("E1333", "language pack `{language.name}` has conflicting selection facts", "one environment graph cannot silently choose a version, channel, venv, or extra-package selection", "merge the language records so their typed facts agree", None))
                         }
                     }
                     .None -> { languages.push(language) }
@@ -337,14 +318,14 @@ envmodel_evaluate_env_with_source_loader: fn<L: SourceLoader>(src: String, base_
             loop file in contribution.files { envmodel_merge_managed_file(^managed_files, file)! }
         }
         loop integration in evaluated.integrations {
-            ^existing: EnvironmentIntegration?{None}
+            ^existing: shared.EnvironmentIntegration?{None}
             loop candidate in integrations {
                 if candidate.name == integration.name { existing = Val(candidate) }
             }
             if existing == {
                 .Val(candidate) -> {
                     if candidate != integration {
-                        return Err(envmodel_error("E1335", "integration `{integration.name}` has conflicting declarations", "one environment graph cannot silently choose different SDK, host, credential, or grant facts", "merge the integration options so they agree, or keep one declaration", None))
+                        return Err(diagnostics.envmodel_error("E1335", "integration `{integration.name}` has conflicting declarations", "one environment graph cannot silently choose different SDK, host, credential, or grant facts", "merge the integration options so they agree, or keep one declaration", None))
                     }
                 }
                 .None -> { integrations.push(integration.copy()) }
@@ -354,7 +335,7 @@ envmodel_evaluate_env_with_source_loader: fn<L: SourceLoader>(src: String, base_
                 loop existing_secret in secrets {
                     if existing_secret.name == secret_name { declared = true }
                 }
-                if !declared { secrets.push(SecretSpec.implicit_source(secret_name)) }
+                if !declared { secrets.push(shared.SecretSpec.implicit_source(secret_name)) }
             }
             loop package in integration.packages {
                 envmodel_push_unique(^integration_packages, package)
@@ -362,7 +343,7 @@ envmodel_evaluate_env_with_source_loader: fn<L: SourceLoader>(src: String, base_
             loop file in integration.files { envmodel_merge_managed_file(^managed_files, file)! }
             loop task_name in integration.tasks {
                 envmodel_push_unique(^integration_facts.tasks, task_name)
-                fact: IntegrationTaskFact{name: task_name, integration: integration.kind, packages: integration.packages, secrets: integration.secrets, providers: integration.providers, host_checks: integration.host_checks, grants: integration.grants}
+                fact: integrations_mod.IntegrationTaskFact{name: task_name, integration: integration.kind.copy(), packages: integration.packages.copy(), secrets: integration.secrets.copy(), providers: integration.providers.copy(), host_checks: integration.host_checks.copy(), grants: integration.grants.copy()}
                 if !integration_facts.task_facts.contains(fact) {
                     integration_facts.task_facts.push(fact)
                 }
@@ -379,7 +360,7 @@ envmodel_evaluate_env_with_source_loader: fn<L: SourceLoader>(src: String, base_
             loop loss in integration.losses { envmodel_push_unique(^integration_facts.losses, loss) }
         }
     }
-    integration_facts.validate() !! return Err(envmodel_error("E1335", "environment integration lowering was lossy", err.message, "use named secret references and supported typed integration arguments", None))
+    integration_facts.validate() !! return Err(diagnostics.envmodel_error("E1335", "environment integration lowering was lossy", err.message, "use named secret references and supported typed integration arguments", None))
     // A package image's `from: packages.<name>` cross-checks against this
     // project's own package manifest (E1267) — a different manifest than the
     // environment this pass evaluates, so it is loaded here rather than
@@ -388,16 +369,16 @@ envmodel_evaluate_env_with_source_loader: fn<L: SourceLoader>(src: String, base_
     loop image in images {
         if !image.from_environment { needs_package_facts = true }
     }
-    ^manifest: PackageFacts?{None}
+    ^manifest: shared4.PackageFacts?{None}
     if needs_package_facts { manifest = loader.package_facts()! }
     loop image in images {
         if image.from_environment {
             if !environment_names.contains(image.from) {
-                return Err(envmodel_error("E1327", "the image `{image.name}` names unknown environment `{image.from}`", "an environment image projects one declared `env.<name>` fact graph into a runnable OCI image", "declare `env.{image.from}: module {{ … }}`, or point `from:` at an existing environment", None))
+                return Err(diagnostics.envmodel_error("E1327", "the image `{image.name}` names unknown environment `{image.from}`", "an environment image projects one declared `env.<name>` fact graph into a runnable OCI image", "declare `env.{image.from}: module {{ … }}`, or point `from:` at an existing environment", None))
             }
             skip
         }
-        ^kind: PackageKind?{None}
+        ^kind: shared4.PackageKind?{None}
         if manifest == {
             .Val(facts) -> { kind = facts.package_kind(image.from) }
             .None -> {}
@@ -414,49 +395,49 @@ envmodel_evaluate_env_with_source_loader: fn<L: SourceLoader>(src: String, base_
             .None -> {}
         }
         if !is_executable {
-            return Err(envmodel_oci_from_non_executable(image.name, image.from, is_library))
+            return Err(diagnostics.envmodel_oci_from_non_executable(image.name, image.from, is_library))
         }
     }
-    envmodel_validate_secret_graph(secrets, Span{start: 0, end: 0})!
+    secret_specs.envmodel_validate_secret_graph(secrets, foundation.Span{start: 0, end: 0})!
     if requested_environment != None {
         loop secret in secrets {
             loop environment in secret.allowed_environments {
                 if !environment_names.contains(environment) {
-                    return Err(envmodel_error("E1333", "secret `{secret.name}` names undeclared environment `{environment}`", "a known active profile can validate every allowed-environment label before activation", "declare that `env.<name>` profile or defer selection with a dynamic profile", None))
+                    return Err(diagnostics.envmodel_error("E1333", "secret `{secret.name}` names undeclared environment `{environment}`", "a known active profile can validate every allowed-environment label before activation", "declare that `env.<name>` profile or defer selection with a dynamic profile", None))
                 }
             }
         }
     }
-    merged: envmodel_merge_all(modules) !! return Err(envmodel_merge_error_to_diagnostic(err))
+    merged: module_eval.envmodel_merge_all(modules) !! return Err(diagnostics.envmodel_merge_error_to_diagnostic(err))
     // The selected name is explicit when a host asks for it; otherwise `dev`,
     // then `default`, then lexical order gives one stable beginner path
     // instead of silently merging sibling modules.
     ^active_environment_provenance: [String]{}
     ^package_refs: integration_packages
     ^prompt: String?{None}
-    ^prompt_path: PromptPathMode.Short
-    ^prompt_strip: PromptStripMode.Off
+    ^prompt_path: plans.PromptPathMode.Short
+    ^prompt_strip: plans.PromptStripMode.Off
     if active_environment == {
         .Val(active_name) -> {
-            key: ModuleEntryKey{namespace: Namespace.Env, path: active_name}
+            key: shared.ModuleEntryKey{namespace: items.Namespace.Env, path: active_name}
             loop evaluated in modules {
                 ^contributed: false
                 loop keyed in evaluated.entries {
                     if keyed.key == key { contributed = true }
                 }
-                if contributed { active_environment_provenance.push(evaluated.name) }
+                if contributed { active_environment_provenance.push(evaluated.name.copy()) }
             }
-            entry: envmodel_merged_entry(merged, key) ?? panic("the active environment is a merged entry key")
-            loop pkg in entry.packages { envmodel_push_unique(^package_refs, envmodel_pkg_ref(pkg)) }
-            if entry.settings.get(ENV_FIELD_PROMPT) == {
+            entry: module_eval.envmodel_merged_entry(merged, key) ?? panic("the active environment is a merged entry key")
+            loop pkg in entry.packages { envmodel_push_unique(^package_refs, shared.envmodel_pkg_ref(pkg)) }
+            if entry.settings.get(syntax_registry.ENV_FIELD_PROMPT) == {
                 .Val(label) -> { prompt = Val(label) }
                 .None -> {}
             }
-            if entry.settings.get(PROMPT_SETTING_PATH) == {
+            if entry.settings.get(syntax_registry.PROMPT_SETTING_PATH) == {
                 .Val(path) -> { prompt_path = envmodel_prompt_path_mode(path) }
                 .None -> {}
             }
-            if entry.settings.get(PROMPT_SETTING_STRIP) == {
+            if entry.settings.get(syntax_registry.PROMPT_SETTING_STRIP) == {
                 .Val(strip) -> { prompt_strip = envmodel_prompt_strip_mode(strip) }
                 .None -> {}
             }
@@ -467,24 +448,24 @@ envmodel_evaluate_env_with_source_loader: fn<L: SourceLoader>(src: String, base_
         .Val(name) -> [String]{name.copy()}
         .None -> presets.auto_select_many(envmodel_plan_sys.get("HOSTNAME") ?? "", envmodel_plan_sys.get("USER") ?? (envmodel_plan_sys.get("USERNAME") ?? ""))
     }
-    ^selected_preset: ResolvedPreset?{None}
+    ^selected_preset: shared.ResolvedPreset?{None}
     if selected_names.len() > 0 {
-        resolved: presets.resolve_many(selected_names) !! return Err(envmodel_error("E1332", "environment preset could not be resolved: {err.message()}", "preset inheritance is resolved parent-first and must remain acyclic", "fix the preset name, parent reference, or inheritance cycle", None))
+        resolved: presets.resolve_many(selected_names) !! return Err(diagnostics.envmodel_error("E1332", "environment preset could not be resolved: {err.message()}", "preset inheritance is resolved parent-first and must remain acyclic", "fix the preset name, parent reference, or inheritance cycle", None))
         loop package in resolved.packages { envmodel_push_unique(^package_refs, package) }
         selected_preset = Val(resolved)
     }
-    language_expansion: LanguagePackCatalog.builtin().expand(languages) !! return Err(envmodel_error("E1333", "environment language pack could not be expanded: {err.message}", "language packs expand through one closed catalog into ordinary package refs", "choose a language name from the catalog exposed by `jet env info`", None))
+    language_expansion: language_packs.LanguagePackCatalog.builtin().expand(languages) !! return Err(diagnostics.envmodel_error("E1333", "environment language pack could not be expanded: {err.message}", "language packs expand through one closed catalog into ordinary package refs", "choose a language name from the catalog exposed by `jet env info`", None))
     loop package in language_expansion.packages { envmodel_push_unique(^package_refs, package) }
-    ^preset_list: [PresetSpec]{}
+    ^preset_list: [shared.PresetSpec]{}
     loop preset_name in envmodel_sorted_preset_names(presets) {
         preset_list.push(presets.presets[preset_name].copy())
     }
-    ^profile_list: [PackageProfileSpec]{}
+    ^profile_list: [shared.PackageProfileSpec]{}
     loop profile_name in envmodel_sorted_profile_names(package_profiles) {
         profile_list.push(package_profiles.profiles[profile_name].copy())
     }
     Ok(
-        EnvPlan{
+        plans.EnvPlan{
             table: table,
             source_files: source_files,
             graph_identity: None,
@@ -515,24 +496,24 @@ envmodel_evaluate_env_with_source_loader: fn<L: SourceLoader>(src: String, base_
     )
 }
 
-envmodel_sorted_preset_names: fn(presets: PresetSet) -> [String] {
+envmodel_sorted_preset_names: fn(presets: presets_mod.PresetSet) -> [String] {
     ^names: presets.presets.keys().to_list()
     names.sort()
     names
 }
 
-envmodel_sorted_profile_names: fn(profiles: PackageProfileSet) -> [String] {
+envmodel_sorted_profile_names: fn(profiles: package_profiles_mod.PackageProfileSet) -> [String] {
     ^names: profiles.profiles.keys().to_list()
     names.sort()
     names
 }
 
 // One managed file per destination; a second, different owner conflicts.
-envmodel_merge_managed_file: fn(managed_files: ^[ManagedFile], file: ManagedFile) EnvModelEvalError! {
+envmodel_merge_managed_file: fn(managed_files: ^[shared.ManagedFile], file: shared.ManagedFile) diagnostics.EvalError! {
     loop existing in managed_files {
         if existing.destination == file.destination {
             if existing != file {
-                return Err(envmodel_error("E1326", "managed file `{file.destination}` has conflicting declarations", "one environment graph cannot apply two different owners to the same destination", "merge the file declarations or choose distinct destinations", None))
+                return Err(diagnostics.envmodel_error("E1326", "managed file `{file.destination}` has conflicting declarations", "one environment graph cannot apply two different owners to the same destination", "merge the file declarations or choose distinct destinations", None))
             }
             return
         }
@@ -542,11 +523,11 @@ envmodel_merge_managed_file: fn(managed_files: ^[ManagedFile], file: ManagedFile
 
 // `names` is sorted: the requested module if declared, else `dev`, then
 // `default`, then the first name.
-envmodel_select_active_environment: fn(names: [String], requested_environment: String?) -> String? EnvModelEvalError! {
+envmodel_select_active_environment: fn(names: [String], requested_environment: String?) -> String? diagnostics.EvalError! {
     if requested_environment == {
         .Val(name) -> {
             if names.contains(name) { return Ok(Val(name.copy())) }
-            return Err(envmodel_error("E1337", "environment module `{name}` is not declared", "one environment plan activates one declared `env.<name>` module; siblings stay available for explicit selection", "choose one of the declared `env.<name>` module names", None))
+            return Err(diagnostics.envmodel_error("E1337", "environment module `{name}` is not declared", "one environment plan activates one declared `env.<name>` module; siblings stay available for explicit selection", "choose one of the declared `env.<name>` module names", None))
         }
         .None -> {}
     }
@@ -562,7 +543,7 @@ envmodel_push_unique: fn(values: ^[String], value: String) {
 
 // An explicit declaration replaces an integration's implicit source name;
 // any other repeated declaration conflicts.
-envmodel_merge_secret_spec: fn(specs: ^[SecretSpec], incoming: SecretSpec) EnvModelEvalError! {
+envmodel_merge_secret_spec: fn(specs: ^[shared.SecretSpec], incoming: shared.SecretSpec) diagnostics.EvalError! {
     loop index in 0..<specs.len() {
         existing: specs[index]
         if existing.name != incoming.name { skip }
@@ -573,21 +554,23 @@ envmodel_merge_secret_spec: fn(specs: ^[SecretSpec], incoming: SecretSpec) EnvMo
         if incoming.implicit {
             return
         }
-        return Err(envmodel_error("E1333", "secret `{incoming.name}` is declared more than once", "one selected environment has one declaration for each secret name", "merge the metadata into one map entry or give the declarations different names", None))
+        return Err(diagnostics.envmodel_error("E1333", "secret `{incoming.name}` is declared more than once", "one selected environment has one declaration for each secret name", "merge the metadata into one map entry or give the declarations different names", None))
     }
     specs.push(incoming.copy())
 }
 
-envmodel_prompt_path_mode: fn(value: String) -> PromptPathMode {
+envmodel_prompt_path_mode: fn(value: String) -> plans.PromptPathMode {
     if value == {
-        PROMPT_PATH_FULL -> PromptPathMode.Full
-        else -> PromptPathMode.Short
+        syntax_registry.PROMPT_PATH_FULL -> plans.PromptPathMode.Full
+        else -> plans.PromptPathMode.Short
     }
 }
 
-envmodel_prompt_strip_mode: fn(value: String) -> PromptStripMode {
+envmodel_prompt_strip_mode: fn(value: String) -> plans.PromptStripMode {
     if value == {
-        PROMPT_STRIP_ON -> PromptStripMode.On
-        else -> PromptStripMode.Off
+        syntax_registry.PROMPT_STRIP_ON -> plans.PromptStripMode.On
+        else -> plans.PromptStripMode.Off
     }
 }
+
+shared: module {}

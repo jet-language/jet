@@ -263,10 +263,13 @@ resolve: fn(cwd: String, path: String) -> String {
     joined: if path.starts_with("/") { path.copy() } else { "{cwd}/{path}" }
     ^kept: [String]{}
     loop part in joined.split("/") {
-        if part == "" || part == "." { skip }
-        if part == ".." {
-            if kept.len() > 0 { ^_: kept.pop() }
-            skip
+        if part == {
+            "" | "." -> skip
+            ".." -> {
+                if kept.len() > 0 { ^_: kept.pop() }
+                skip
+            }
+            else -> {}
         }
         kept.push(part.copy())
     }
@@ -508,17 +511,17 @@ read_board: fn(path: String, label: String) -[FS]> BoardFile Failure! {
 
 load_live: fn(place: Place) -[FS]> Live Failure! {
     board: read_board(place.file, "live store") !! return Err(err)
-    cards: board.cards ?? [CardRow]{}
+    cards: board.cards.copy() ?? [CardRow]{}
     loop card in cards {
         if card.invalid != "" { return Err(fail("E_INVALID", card.invalid)) }
     }
-    decisions: board.decisions ?? [DecisionRow]{}
+    decisions: board.decisions.copy() ?? [DecisionRow]{}
     loop decision in decisions {
         if decision.invalid != "" { return Err(fail("E_INVALID", decision.invalid)) }
     }
     milestones: (board.milestones ?? [Dyn]{}).map(normalize_milestone)
     tier1: decisions.any(fn(decision) { decision.id == "D-ONCE-TIER1" })
-    Ok(Live{cards: cards, decisions: decisions, questions: board.questions ?? [QuestionRow]{}, milestones: milestones, events: board.events ?? [EventRow]{}, tier1: tier1})
+    Ok(Live{cards: cards, decisions: decisions, questions: board.questions.copy() ?? [QuestionRow]{}, milestones: milestones, events: board.events.copy() ?? [EventRow]{}, tier1: tier1})
 }
 
 shard_failure: fn(file: String) -> Failure {
@@ -542,8 +545,8 @@ load_archive: fn(place: Place, keep_value: ArchiveKeep) -[FS]> Archive Failure! 
         if has(manifest, "layout") { return load_shards(place, manifest, keep_value)! }
     }
     history: read_board(path, "history store") !! return Err(err)
-    ^cards: history.cards ?? [CardRow]{}
-    ^decisions: history.decisions ?? [DecisionRow]{}
+    ^cards: history.cards.copy() ?? [CardRow]{}
+    ^decisions: history.decisions.copy() ?? [DecisionRow]{}
     kept_cards(^cards, keep_value)
     kept_decisions(^decisions, keep_value)
     Ok(Archive{cards: cards, decisions: decisions})
@@ -588,13 +591,13 @@ load_shards: fn(place: Place, manifest: Dyn, keep_value: ArchiveKeep) -[FS]> Arc
             ^count: 0
             if kind == {
                 "cards" -> {
-                    ^listed: rows.cards ?? [CardRow]{}
+                    ^listed: rows.cards.copy() ?? [CardRow]{}
                     count = listed.len()
                     kept_cards(^listed, keep_value)
                     loop row in listed { cards.push(row) }
                 }
                 "decisions" -> {
-                    ^listed: rows.decisions ?? [DecisionRow]{}
+                    ^listed: rows.decisions.copy() ?? [DecisionRow]{}
                     count = listed.len()
                     kept_decisions(^listed, keep_value)
                     loop row in listed { decisions.push(row) }
@@ -727,7 +730,7 @@ migrated_losses: fn(losses: Dyn) -> Dyn {
             out = without(out, "whyUnavoidable")
         }
         mitigation: text(field(out, "mitigation"))
-        if mitigation.count_bytes() >= 11 && String.from_bytes_lossy(mitigation.bytes()[0..<11]).lower() == "mitigation:" {
+        if mitigation.count_bytes() >= 11 && String.from_bytes_lossy(mitigation.bytes()[0..<11]).to_lower() == "mitigation:" {
             out = with(out, "mitigation", Dyn.Text(String.from_bytes_lossy(mitigation.bytes()[11..<mitigation.count_bytes()]).trim_start()))
         }
         shaped.push(out)
@@ -894,9 +897,10 @@ lane: fn(name: String, who: Dyn, label: String) -> [{key: String, value: Dyn}] {
 lane_of: fn(card: Dyn, live: Live) -> Dyn {
     phase: text(field(card, "phase"))
     id: text(field(card, "id"))
-    if phase == "done" { return object(lane("done", Dyn.Null, "Done")) }
-    if phase == "frozen" {
-        return object(lane("frozen", Dyn.Text("owner"), "Frozen — owner reactivates it"))
+    if phase == {
+        "done" -> return object(lane("done", Dyn.Null, "Done"))
+        "frozen" -> return object(lane("frozen", Dyn.Text("owner"), "Frozen — owner reactivates it"))
+        else -> {}
     }
     ^open: [Dyn]{}
     loop decision in live.decisions {
@@ -935,33 +939,34 @@ lane_of: fn(card: Dyn, live: Live) -> Dyn {
         return object(pairs)
     }
     planned: truthy(field(card, "plan"))
-    if phase == "deciding" {
-        if planned { return object(lane("implement", Dyn.Text("agent"), "Ready to implement")) }
-        return object(lane("plan", Dyn.Text("agent"), "Build a plan + raise decisions"))
-    }
-    if phase == "planning" || phase == "triage" {
-        label: if planned { "Vet the plan + raise decisions" } else { "Build a plan + raise decisions" }
-        return object(lane("plan", Dyn.Text("agent"), label))
-    }
-    if phase == "ready" { return object(lane("implement", Dyn.Text("agent"), "Ready to implement")) }
-    if phase == "building" {
-        return object(lane("building", Dyn.Text("agent"), "Continue building"))
-    }
-    if phase == "verify" {
-        if truthy(field(card, "needsAcceptance")) {
-            ballot: "D-ACCEPT-{json.to_string(field(card, "num")) !! ""}"
-            ^accept_open: false
-            loop decision in live.decisions {
-                if !decision.draft && decision.id == ballot && decision.status != "ratified" {
-                    accept_open = true
-                }
-            }
-            if accept_open {
-                return object(lane("verify", Dyn.Text("owner"), "Owner visual/UX acceptance"))
-            }
-            return object(lane("verify", Dyn.Text("agent"), "Finish criteria before owner visual review"))
+    if phase == {
+        "deciding" -> {
+            if planned { return object(lane("implement", Dyn.Text("agent"), "Ready to implement")) }
+            return object(lane("plan", Dyn.Text("agent"), "Build a plan + raise decisions"))
         }
-        return object(lane("verify", Dyn.Text("agent"), "Close when exit criteria are met"))
+        "planning" | "triage" -> {
+            label: if planned { "Vet the plan + raise decisions" } else { "Build a plan + raise decisions" }
+            return object(lane("plan", Dyn.Text("agent"), label))
+        }
+        "ready" -> return object(lane("implement", Dyn.Text("agent"), "Ready to implement"))
+        "building" -> return object(lane("building", Dyn.Text("agent"), "Continue building"))
+        "verify" -> {
+            if truthy(field(card, "needsAcceptance")) {
+                ballot: "D-ACCEPT-{json.to_string(field(card, "num")) !! ""}"
+                ^accept_open: false
+                loop decision in live.decisions {
+                    if !decision.draft && decision.id == ballot && decision.status != "ratified" {
+                        accept_open = true
+                    }
+                }
+                if accept_open {
+                    return object(lane("verify", Dyn.Text("owner"), "Owner visual/UX acceptance"))
+                }
+                return object(lane("verify", Dyn.Text("agent"), "Finish criteria before owner visual review"))
+            }
+            return object(lane("verify", Dyn.Text("agent"), "Close when exit criteria are met"))
+        }
+        else -> {}
     }
     object(lane("blocked", Dyn.Null, ""))
 }
@@ -1030,73 +1035,76 @@ answer_request: fn(request: Request, place: Place) -[FS]> String Failure! {
     if (verb == "card list" || verb == "decision list" || verb == "milestone list") && !json_out {
         return Err(fail("E_USAGE", "`{verb}` answers only with --json here; Tools/Tower/tower.mjs prints the human list"))
     }
-    if verb == "card show" {
-        live: load_live(place) !! return Err(err)
-        if find_by_ref(live.cards, ref) == .Val(at) {
-            return pretty(project_card(live, at, hidden_ids(live)) !! return Err(err))!
-        }
-        archive: load_archive(place, ArchiveKeep.Card(ref.copy())) !! return Err(err)
-        if find_by_ref(archive.cards, ref) == .Val(at) {
-            return pretty(archived_card(archive.cards[at]) !! return Err(err))!
-        }
-        return Err(fail("E_NOT_FOUND", "no card {ref}"))
-    }
-    if verb == "card list" {
-        live: load_live(place) !! return Err(err)
-        hidden: hidden_ids(live)
-        ^shown: [String]{}
-        loop at in 0..<live.cards.len() {
-            shown.push(pretty(project_card(live, at, hidden) !! return Err(err)) !! return Err(err))
-        }
-        return Ok(pretty_list(shown))
-    }
-    if verb == "decision show" {
-        live: load_live(place) !! return Err(err)
-        loop decision in live.decisions {
-            if decision.id == ref { return pretty(live_decision(decision, live) !! return Err(err))! }
-        }
-        archive: load_archive(place, ArchiveKeep.Decision(ref.copy())) !! return Err(err)
-        loop decision in archive.decisions {
-            if decision.id == ref { return pretty(archived_decision(decision) !! return Err(err))! }
-        }
-        return Err(fail("E_NOT_FOUND", "no decision {ref}"))
-    }
-    if verb == "decision list" {
-        live: load_live(place) !! return Err(err)
-        drafts: request.flags.has_key("drafts")
-        open_only: request.flags.has_key("open")
-        ^card_id: ""
-        ^by_card: false
-        if request.flags.get("card") == .Val(card_ref) {
-            by_card = true
-            if find_by_ref(live.cards, card_ref) == .Val(at) { card_id = live.cards[at].id.copy() }
-        }
-        ^shown: [String]{}
-        loop decision in live.decisions {
-            if !drafts && decision.draft { skip }
-            if open_only && decision.status == "ratified" { skip }
-            if by_card && (card_id == "" || decision.card_id != card_id) { skip }
-            shown.push(pretty(live_decision(decision, live) !! return Err(err)) !! return Err(err))
-        }
-        return Ok(pretty_list(shown))
-    }
-    if verb == "milestone list" {
-        live: load_live(place) !! return Err(err)
-        archive: load_archive(place, ArchiveKeep.Index) !! return Err(err)
-        index: cards_by_milestone(live.cards, archive.cards)
-        ^list: [Dyn]{}
-        loop milestone in live.milestones {
-            linked: index.get(text(field(milestone, "id"))) ?? [Linked]{}
-            synced: sync_milestone(milestone, linked)
-            if !request.flags.has_key("retired") && is_text(field(synced, "status"), "retired") {
-                skip
+    if verb == {
+        "card show" -> {
+            live: load_live(place) !! return Err(err)
+            if find_by_ref(live.cards, ref) == .Val(at) {
+                return pretty(project_card(live, at, hidden_ids(live)) !! return Err(err))!
             }
-            if request.flags.get("epoch") == .Val(epoch) {
-                if !is_text(field(synced, "epochId"), epoch) { skip }
+            archive: load_archive(place, ArchiveKeep.Card(ref.copy())) !! return Err(err)
+            if find_by_ref(archive.cards, ref) == .Val(at) {
+                return pretty(archived_card(archive.cards[at]) !! return Err(err))!
             }
-            list.push(with(synced, "progress", milestone_progress(synced, linked)))
+            return Err(fail("E_NOT_FOUND", "no card {ref}"))
         }
-        return pretty(Dyn.Array(list))!
+        "card list" -> {
+            live: load_live(place) !! return Err(err)
+            hidden: hidden_ids(live)
+            ^shown: [String]{}
+            loop at in 0..<live.cards.len() {
+                shown.push(pretty(project_card(live, at, hidden) !! return Err(err)) !! return Err(err))
+            }
+            return Ok(pretty_list(shown))
+        }
+        "decision show" -> {
+            live: load_live(place) !! return Err(err)
+            loop decision in live.decisions {
+                if decision.id == ref { return pretty(live_decision(decision, live) !! return Err(err))! }
+            }
+            archive: load_archive(place, ArchiveKeep.Decision(ref.copy())) !! return Err(err)
+            loop decision in archive.decisions {
+                if decision.id == ref { return pretty(archived_decision(decision) !! return Err(err))! }
+            }
+            return Err(fail("E_NOT_FOUND", "no decision {ref}"))
+        }
+        "decision list" -> {
+            live: load_live(place) !! return Err(err)
+            drafts: request.flags.has_key("drafts")
+            open_only: request.flags.has_key("open")
+            ^card_id: ""
+            ^by_card: false
+            if request.flags.get("card") == .Val(card_ref) {
+                by_card = true
+                if find_by_ref(live.cards, card_ref) == .Val(at) { card_id = live.cards[at].id.copy() }
+            }
+            ^shown: [String]{}
+            loop decision in live.decisions {
+                if !drafts && decision.draft { skip }
+                if open_only && decision.status == "ratified" { skip }
+                if by_card && (card_id == "" || decision.card_id != card_id) { skip }
+                shown.push(pretty(live_decision(decision, live) !! return Err(err)) !! return Err(err))
+            }
+            return Ok(pretty_list(shown))
+        }
+        "milestone list" -> {
+            live: load_live(place) !! return Err(err)
+            archive: load_archive(place, ArchiveKeep.Index) !! return Err(err)
+            index: cards_by_milestone(live.cards, archive.cards)
+            ^list: [Dyn]{}
+            loop milestone in live.milestones {
+                linked: index.get(text(field(milestone, "id"))) ?? [Linked]{}
+                synced: sync_milestone(milestone, linked)
+                if !request.flags.has_key("retired") && is_text(field(synced, "status"), "retired") {
+                    skip
+                }
+                if request.flags.get("epoch") == .Val(epoch) {
+                    if !is_text(field(synced, "epochId"), epoch) { skip }
+                }
+                list.push(with(synced, "progress", milestone_progress(synced, linked)))
+            }
+            return pretty(Dyn.Array(list))!
+        }
+        else -> {}
     }
     Err(fail("E_USAGE", "Tools/Tower/Board.jet reads `card show|list`, `decision show|list` and `milestone list`, and lints `--docs`; other Tower commands stay in Tools/Tower/tower.mjs"))
 }
@@ -1212,7 +1220,7 @@ spec_files: fn(dir: String, out: ^[String]) -[FS]> Failure! {
         if entry.name.starts_with(".") { skip }
         path: "{dir}/{entry.name}"
         if entry.is_dir && !files.is_symlink(path) { spec_files(path, ^out) !! return Err(err) } else {
-            folded: entry.name.lower()
+            folded: entry.name.to_lower()
             if SPEC_EXTENSIONS.any(fn(extension) { folded.ends_with(extension) }) { out.push(path) }
         }
     }
@@ -1290,14 +1298,14 @@ card_context: fn(bytes: [U8]) -> Bool {
         }
         start: at
         loop at < bytes.len() && ascii_word(bytes[at]) { at += 1 }
-        if CARD_WORDS.contains(String.from_bytes_lossy(bytes[start..<at]).lower()) { return true }
+        if CARD_WORDS.contains(String.from_bytes_lossy(bytes[start..<at]).to_lower()) { return true }
     }
     decision_ids(bytes).len() > 0
 }
 
 // `/^D-(?:X+|Y+|EXAMPLE|TODO)$/i`.
 placeholder_decision: fn(id: String) -> Bool {
-    rest: id.upper().removeprefix("D-")
+    rest: id.to_upper().removeprefix("D-")
     if rest == "EXAMPLE" || rest == "TODO" { return true }
     rest != "" && (rest == "X".repeat(rest.len()) || rest == "Y".repeat(rest.len()))
 }

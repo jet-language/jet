@@ -47,83 +47,34 @@
 // The address sums below are no sweep of it: Opt.jet ir_opt_function moves
 // them once per function, last (ir_opt_sink_addresses).
 use {
-    jet_backend.[X64_RDI, X64_RSI]
-    jet_foundation.[Type, compiler_threads_single, name_empty, TYPE_ID_BOOL, TYPE_ID_FLOAT, TYPE_ID_I64, TYPE_ID_INT, TYPE_ID_U64]
+    encoder: jet_backend.encoder
+    foundation: jet_foundation.common
+}
+use {
+    constants
+    names: jet_foundation.names
+    threads: jet_foundation.threads
 }
 
-IR_OPT_SIMPLIFY_ROUNDS: 8
-
-ir_opt_simplify: fn(m: IRModule, f: ^IRFunction, report: ^IROptReport) {
-    ^round: 0
-    fixed: ir_interned_name(m, "jet_int_checked_fixed") ?? -2
-    scalars: ir_interned_name(m, "jet_char_len") ?? -2
-    // The facts stay true until a sweep changes the function, so they are
-    // computed again (in place, their buffers reused) only after one does
-    // (most sweeps change nothing, and the last round none). `fresh` says
-    // they describe the function as it is: every sweep up to dead leaves
-    // them so, dead included (it refills after each sweep that removes
-    // something), and the compaction keeps them so (ir_opt_compact_facts).
-    ^facts: ir_opt_facts(f)
-    ^fresh: true
-    loop round < IR_OPT_SIMPLIFY_ROUNDS {
-        if !fresh { ir_opt_facts_refill(f, ^facts) }
-        ^changed: ir_opt_fold(m, ^f, facts, fixed, scalars, ^report)
-        changed += ir_opt_unreachable(^f, ^report)
-        if changed > 0 { ir_opt_facts_refill(f, ^facts) }
-        ^step: ir_opt_fuse_compares(m, ^f, facts, ^report)
-        if step > 0 { ir_opt_facts_refill_counts(f, ^facts) }
-        changed += step
-        step = ir_opt_common(m, ^f, facts)
-        if step > 0 { ir_opt_facts_refill_counts(f, ^facts) }
-        changed += step
-        step = ir_opt_propagate(m, ^f, facts, ^report)
-        if step > 0 { ir_opt_facts_refill_counts(f, ^facts) }
-        changed += step
-        step = ir_opt_addresses(m, ^f, facts)
-        if step > 0 { ir_opt_facts_refill_counts(f, ^facts) }
-        changed += step
-        step = ir_opt_coalesce(^f, facts, ^report)
-        if step > 0 { ir_opt_facts_refill_counts(f, ^facts) }
-        changed += step
-        changed += ir_opt_dead(m, ^f, ^facts, ^report)
-        ^reshaped: ir_opt_structure(^f, ^report)
-        reshaped += ir_opt_unwrap(^f)
-        changed += reshaped
-        fresh = reshaped == 0
-        // A later round that changed nothing up to here finds the function
-        // as the last round's compaction (or short circuits) left it.
-        if changed > 0 || (round == 0 && f.op.contains(IROp.Nop)) {
-            if fresh { ir_opt_compact_facts(^f, ^facts) } else { ir_opt_compact(^f) }
-        }
-        step = ir_opt_short_circuits(^f, ^facts, fresh, ^report)
-        if step > 0 { fresh = false }
-        changed += step
-        if changed == 0 { break }
-        round += 1
-    }
-}
+ROUNDS: 8
 
 // The layout of `slot`'s type (kind, width, signedness; no type tree copy).
-ir_opt_type: fn(m: IRModule, f: IRFunction, slot: Int) -> IRX64Shape {
-    ir_x64_type(m, f, slot)
+opt_type: fn(m: shared3.Module, f: shared3.Function, slot: Int) -> shared3.IRX64Shape {
+    shared3.x64_type(m, f, slot)
 }
 
-ir_opt_structural: fn(op: IROp) -> Bool {
-    op == .Block || op == .Loop || op == .If || op == .Else || op == .End || op == .Br || op == .BrIf || op == .Return || op == .Unreachable
-}
-
-ir_opt_is_compare: fn(op: IROp) -> Bool {
+opt_is_compare: fn(op: shared3.Op2) -> Bool {
     op == .Eq || op == .Ne || op == .Lt || op == .Le || op == .Gt || op == .Ge
 }
 
-ir_opt_inverse: fn(op: IROp) -> IROp {
+opt_inverse: fn(op: shared3.Op2) -> shared3.Op2 {
     if op == {
-        .Eq -> IROp.Ne
-        .Ne -> IROp.Eq
-        .Lt -> IROp.Ge
-        .Le -> IROp.Gt
-        .Gt -> IROp.Le
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> IROp.Lt
+        .Eq -> shared3.Op2.Ne
+        .Ne -> shared3.Op2.Eq
+        .Lt -> shared3.Op2.Ge
+        .Le -> shared3.Op2.Gt
+        .Gt -> shared3.Op2.Le
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> shared3.Op2.Lt
     }
 }
 
@@ -134,7 +85,7 @@ OptNesting: struct {
     els: [Int],
 }
 
-ir_opt_nesting: fn(f: IRFunction) -> OptNesting {
+opt_nesting: fn(f: shared3.Function) -> OptNesting {
     ^end: [Int]{}
     ^els: [Int]{}
     loop _ in 0..<f.op.len() {
@@ -147,7 +98,7 @@ ir_opt_nesting: fn(f: IRFunction) -> OptNesting {
         if op == .Block || op == .Loop || op == .If { open.push(I64{at}) } else if op == .Else {
             els[Int{open[open.len() - 1]}] = at
         } else if op == .End {
-            opener: Int{ir_construct_closed(^open)}
+            opener: Int{shared3.construct_closed(^open)}
             end[opener] = at
         }
     }
@@ -157,26 +108,9 @@ ir_opt_nesting: fn(f: IRFunction) -> OptNesting {
 // ---------------------------------------------------------------------------
 // Constant folding.
 
-// `value` as a word of `ty`, or None when it is out of range and `trap`
-// (the operation stops at run time), or when it would be an unsigned 64-bit
-// carrier above the signed range (left to selection).
-ir_opt_word: fn(ty: IRX64Shape, value: Int, trap: Bool) -> Int? {
-    bits: if ty.bits > 0 && ty.bits < 64 { ty.bits } else { 64 }
-    lo: if ty.signed { 0 - (1 << (bits - 1)) } else { 0 }
-    hi: if ty.signed || bits == 64 { (1 << (bits - 1)) - 1 } else { (1 << bits) - 1 }
-    if value >= lo && value <= hi { return Val(value) }
-    if trap { return None }
-    span: 1 << bits
-    ^wrapped: value % span
-    if wrapped < 0 { wrapped += span }
-    if ty.signed && wrapped > hi { wrapped -= span }
-    if wrapped < lo || wrapped > hi { return None }
-    Val(wrapped)
-}
-
 // The folded value of `op` over constants of `ty`, or None.
-ir_opt_fold_value: fn(ty: IRX64Shape, op: IROp, left: Int, right: Int, trap: Bool) -> Int? {
-    if ir_opt_is_compare(op) {
+opt_fold_value: fn(ty: shared3.IRX64Shape, op: shared3.Op2, left: Int, right: Int, trap: Bool) -> Int? {
+    if opt_is_compare(op) {
         if ty.kind != .Int && ty.kind != .Word && ty.kind != .Bool && ty.kind != .Char {
             return None
         }
@@ -199,56 +133,45 @@ ir_opt_fold_value: fn(ty: IRX64Shape, op: IROp, left: Int, right: Int, trap: Boo
         .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> left * right
     }
     if ty.kind == .Int {
-        if ir_int_inline(exact) { return Val(exact) }
+        if constants.int_inline(exact) { return Val(exact) }
         return None
     }
-    ir_opt_word(ty, exact, trap)
+    shared3.opt_word(ty, exact, trap)
 }
 
-ir_opt_set_const: fn(f: ^IRFunction, at: Int, value: Int) {
+opt_set_const: fn(f: ^shared3.Function, at: Int, value: Int) {
     f.op[at] = .Const
     f.a[at] = value
     f.b[at] = -1
     f.c[at] = -1
 }
 
-ir_opt_set_copy: fn(f: ^IRFunction, at: Int, source: Int) {
-    if f.dst[at] == source { return ir_opt_kill(^f, at) }
+opt_set_copy: fn(f: ^shared3.Function, at: Int, source: Int) {
+    if f.dst[at] == source { return shared3.kill2(^f, at) }
     f.op[at] = .Copy
     f.a[at] = source
     f.b[at] = -1
     f.c[at] = -1
 }
 
-// The Unicode scalars of UTF-8 text `bytes[start..<end]`: its bytes less
-// its continuation bytes, as JetRuntime Text.jet rt_text_scalars counts them.
-ir_opt_text_scalars: fn(bytes: [U8], start: Int, end: Int) -> Int {
-    ^continuations: 0
-    loop at in start..<end {
-        code: Int{bytes[at]}
-        if code >= 128 && code < 192 { continuations += 1 }
-    }
-    end - start - continuations
-}
-
 // The scalar count of an immortal String is the count of its data row,
 // noted in `report.text_lengths`. Returns whether instruction `at` (a call of
 // route `scalars`) folded.
-ir_opt_fold_text: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, scalars: Int, at: Int, report: ^IROptReport) -> Bool {
+opt_fold_text: fn(m: shared3.Module, f: ^shared3.Function, facts: shared3.Facts, scalars: Int, at: Int, report: ^shared3.Report) -> Bool {
     if f.a[at] != scalars || f.c[at] != 1 || f.dst[at] < 0 { return false }
-    row: ir_opt_text_at(f, facts, f.args[f.b[at]], at) ?? return false
+    row: shared3.text_at(f, facts, f.args[f.b[at]], at) ?? return false
     if row >= m.data_len.len() { return false }
-    kind: ir_opt_type(m, f, f.dst[at]).kind
+    kind: opt_type(m, f, f.dst[at]).kind
     if kind != .Int && kind != .Word { return false }
     start: m.data_start[row]
-    count: ir_opt_text_scalars(m.data_bytes, start, start + m.data_len[row])
-    if kind == .Int && !ir_int_inline(count) { return false }
-    ir_opt_set_const(^f, at, count)
-    report.text_lengths.push("text length {ir_name(m, f.name)}: the scalar count of a {m.data_len[row]}-byte text folds to {count}")
+    count: shared3.opt_text_scalars(m.data_bytes, start, start + m.data_len[row])
+    if kind == .Int && !constants.int_inline(count) { return false }
+    opt_set_const(^f, at, count)
+    report.text_lengths.push("text length {shared3.name2(m, f.name)}: the scalar count of a {m.data_len[row]}-byte text folds to {count}")
     true
 }
 
-ir_opt_fold: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, fixed: Int, scalars: Int, report: ^IROptReport) -> Int {
+opt_fold: fn(m: shared3.Module, f: ^shared3.Function, facts: shared3.Facts, fixed: Int, scalars: Int, report: ^shared3.Report) -> Int {
     // Only folding an If reads the nesting. The folds before the first one
     // change no Block, Loop, If, Else or End, so it is taken there.
     ^nesting: OptNesting{end: [Int]{}, els: [Int]{}}
@@ -256,48 +179,48 @@ ir_opt_fold: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, fixed: Int, scalar
     loop at in 0..<f.op.len() {
         op: f.op[at]
         if op == .If || op == .BrIf {
-            value: ir_opt_const_at(f, facts, f.a[at], at) ?? skip
-            if op == .If && nesting.end.len() == 0 { nesting = ir_opt_nesting(f) }
-            ir_opt_fold_branch(^f, nesting, at, value != 0)
+            value: shared3.const_at(f, facts, f.a[at], at) ?? skip
+            if op == .If && nesting.end.len() == 0 { nesting = opt_nesting(f) }
+            opt_fold_branch(^f, nesting, at, value != 0)
             report.branches_folded += 1
             changed += 1
             skip
         }
         if op == .Not {
-            ty: ir_opt_type(m, f, f.a[at])
+            ty: opt_type(m, f, f.a[at])
             if ty.kind != .Bool { skip }
-            value: ir_opt_const_at(f, facts, f.a[at], at) ?? skip
-            ir_opt_set_const(^f, at, if value != 0 { 0 } else { 1 })
+            value: shared3.const_at(f, facts, f.a[at], at) ?? skip
+            opt_set_const(^f, at, if value != 0 { 0 } else { 1 })
             report.folded += 1
             changed += 1
             skip
         }
         if op == .Neg {
-            ty: ir_opt_type(m, f, f.a[at])
-            value: ir_opt_const_at(f, facts, f.a[at], at) ?? skip
+            ty: opt_type(m, f, f.a[at])
+            value: shared3.const_at(f, facts, f.a[at], at) ?? skip
             ^folded: Int?{None}
-            if ty.kind == .Int && ir_int_inline(0 - value) { folded = Val(0 - value) }
+            if ty.kind == .Int && constants.int_inline(0 - value) { folded = Val(0 - value) }
             if ty.kind == .Word && ty.signed {
-                folded = ir_opt_word(ty, 0 - value, f.c[at] != IR_OVERFLOW_WRAP)
+                folded = shared3.opt_word(ty, 0 - value, f.c[at] != shared3.OVERFLOW_WRAP)
             }
             result: folded ?? skip
-            ir_opt_set_const(^f, at, result)
+            opt_set_const(^f, at, result)
             report.folded += 1
             changed += 1
             skip
         }
         if op == .CallRuntime {
-            if ir_opt_fold_text(m, ^f, facts, scalars, at, ^report) {
+            if opt_fold_text(m, ^f, facts, scalars, at, ^report) {
                 report.folded += 1
                 changed += 1
                 skip
             }
             if f.a[at] != fixed || f.c[at] != 5 || f.dst[at] < 0 { skip }
             value: f.args[f.b[at]]
-            if ir_opt_type(m, f, value).kind != .Int { skip }
-            mask: ir_opt_masked_at(f, facts, value, at) ?? skip
-            kind: ir_opt_const_at(f, facts, f.args[f.b[at] + 1], at) ?? skip
-            if mask > ir_opt_fixed_high(kind) { skip }
+            if opt_type(m, f, value).kind != .Int { skip }
+            mask: opt_masked_at(f, facts, value, at) ?? skip
+            kind: shared3.const_at(f, facts, f.args[f.b[at] + 1], at) ?? skip
+            if mask > opt_fixed_high(kind) { skip }
             f.op[at] = .Move
             f.a[at] = value
             f.b[at] = -1
@@ -310,58 +233,58 @@ ir_opt_fold: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, fixed: Int, scalar
         bitwise: op == .BitAnd || op == .BitOr || op == .BitXor
         // Shifts and division only through their identities (x<<0, x>>0, x/1).
         identity_only: op == .Shl || op == .Shr || op == .Div
-        if !arithmetic && !bitwise && !identity_only && !ir_opt_is_compare(op) { skip }
-        ty: ir_opt_type(m, f, f.a[at])
+        if !arithmetic && !bitwise && !identity_only && !opt_is_compare(op) { skip }
+        ty: opt_type(m, f, f.a[at])
         if ty.kind != .Int && ty.kind != .Word && ty.kind != .Bool && ty.kind != .Char { skip }
         left_slot: f.a[at]
         right_slot: f.b[at]
-        if ir_opt_is_compare(op) && left_slot == right_slot {
+        if opt_is_compare(op) && left_slot == right_slot {
             // A value against itself (never Float: NaN).
-            ir_opt_set_const(^f, at, if op == .Eq || op == .Le || op == .Ge { 1 } else { 0 })
+            opt_set_const(^f, at, if op == .Eq || op == .Le || op == .Ge { 1 } else { 0 })
             report.folded += 1
             changed += 1
             skip
         }
-        left: ir_opt_const_at(f, facts, left_slot, at)
-        right: ir_opt_const_at(f, facts, right_slot, at)
+        left: shared3.const_at(f, facts, left_slot, at)
+        right: shared3.const_at(f, facts, right_slot, at)
         has_l: left != None
         has_r: right != None
         l: left ?? 0
         r: right ?? 0
         if has_l && has_r && !bitwise && !identity_only {
-            value: ir_opt_fold_value(ty, op, l, r, !ir_overflow_wraps(f.c[at])) ?? skip
-            ir_opt_set_const(^f, at, value)
+            value: opt_fold_value(ty, op, l, r, !shared3.overflow_wraps(f.c[at])) ?? skip
+            opt_set_const(^f, at, value)
             report.folded += 1
             changed += 1
             skip
         }
-        if op == .Mul && ir_opt_floor_multiple(^f, facts, at, ty) {
+        if op == .Mul && opt_floor_multiple(^f, facts, at, ty) {
             report.folded += 1
             changed += 1
             skip
         }
-        if ir_opt_is_compare(op) || (ty.kind != .Int && ty.kind != .Word) { skip }
+        if opt_is_compare(op) || (ty.kind != .Int && ty.kind != .Word) { skip }
         // Identities: the other operand's value (a copy), or zero. `& -1`
         // only where -1 is every bit (Int, signed words).
         all_ones: ty.kind == .Int || ty.signed
         zero_l: has_l && l == 0
         zero_r: has_r && r == 0
         if (op == .Add || op == .Sub || op == .BitOr || op == .BitXor) && zero_r {
-            ir_opt_set_copy(^f, at, left_slot)
+            opt_set_copy(^f, at, left_slot)
         } else if (op == .Add || op == .BitOr || op == .BitXor) && zero_l {
-            ir_opt_set_copy(^f, at, right_slot)
-        } else if op == .Mul && has_r && r == 1 { ir_opt_set_copy(^f, at, left_slot) } else if op == .Mul && has_l && l == 1 {
-            ir_opt_set_copy(^f, at, right_slot)
-        } else if (op == .Mul || op == .BitAnd) && (zero_l || zero_r) { ir_opt_set_const(^f, at, 0) } else if (op == .Sub || op == .BitXor) && left_slot == right_slot {
-            ir_opt_set_const(^f, at, 0)
+            opt_set_copy(^f, at, right_slot)
+        } else if op == .Mul && has_r && r == 1 { opt_set_copy(^f, at, left_slot) } else if op == .Mul && has_l && l == 1 {
+            opt_set_copy(^f, at, right_slot)
+        } else if (op == .Mul || op == .BitAnd) && (zero_l || zero_r) { opt_set_const(^f, at, 0) } else if (op == .Sub || op == .BitXor) && left_slot == right_slot {
+            opt_set_const(^f, at, 0)
         } else if (op == .BitAnd || op == .BitOr) && left_slot == right_slot {
-            ir_opt_set_copy(^f, at, left_slot)
-        } else if (op == .Shl || op == .Shr) && zero_r { ir_opt_set_copy(^f, at, left_slot) } else if op == .Div && has_r && r == 1 {
-            ir_opt_set_copy(^f, at, left_slot)
+            opt_set_copy(^f, at, left_slot)
+        } else if (op == .Shl || op == .Shr) && zero_r { opt_set_copy(^f, at, left_slot) } else if op == .Div && has_r && r == 1 {
+            opt_set_copy(^f, at, left_slot)
         } else if op == .BitAnd && all_ones && has_r && r == -1 {
-            ir_opt_set_copy(^f, at, left_slot)
+            opt_set_copy(^f, at, left_slot)
         } else if op == .BitAnd && all_ones && has_l && l == -1 {
-            ir_opt_set_copy(^f, at, right_slot)
+            opt_set_copy(^f, at, right_slot)
         } else { skip }
         report.folded += 1
         changed += 1
@@ -377,23 +300,23 @@ ir_opt_fold: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, fixed: Int, scalar
 // and k's constant is read by the Mul only (it becomes -k). The FloorDiv,
 // then unread, goes as dead code. The BitAnd of an Int is exact
 // (OptRange.jet proves its operands inline); of a word it cannot overflow.
-ir_opt_floor_multiple: fn(f: ^IRFunction, facts: OptFacts, at: Int, ty: IRX64Shape) -> Bool {
+opt_floor_multiple: fn(f: ^shared3.Function, facts: shared3.Facts, at: Int, ty: shared3.IRX64Shape) -> Bool {
     if ty.kind != .Int && !(ty.kind == .Word && ty.signed) { return false }
     loop side in 0..<2 {
         quotient: if side == 0 { f.a[at] } else { f.b[at] }
         factor: if side == 0 { f.b[at] } else { f.a[at] }
-        k: ir_opt_const_at(f, facts, factor, at) ?? skip
+        k: shared3.const_at(f, facts, factor, at) ?? skip
         if k < 2 || k & k - 1 != 0 || facts.uses[factor] != 1 { skip }
-        def: ir_opt_reaching_def(f, facts, quotient, at)
+        def: shared3.reaching_def(f, facts, quotient, at)
         if def < 0 || f.op[def] != .FloorDiv { skip }
-        divisor: ir_opt_const_at(f, facts, f.b[def], def) ?? skip
+        divisor: shared3.const_at(f, facts, f.b[def], def) ?? skip
         x: f.a[def]
-        if divisor != k || x == quotient || !ir_opt_unchanged(f, facts, x, def, at) { skip }
+        if divisor != k || x == quotient || !opt_unchanged(f, facts, x, def, at) { skip }
         f.a[facts.def_at[factor]] = 0 - k
         f.op[at] = .BitAnd
         f.a[at] = x
         f.b[at] = factor
-        f.c[at] = if ty.kind == .Word { IR_OVERFLOW_WRAP } else { IR_OVERFLOW_TRAP }
+        f.c[at] = if ty.kind == .Word { shared3.OVERFLOW_WRAP } else { shared3.OVERFLOW_TRAP }
         return true
     }
     false
@@ -403,10 +326,10 @@ ir_opt_floor_multiple: fn(f: ^IRFunction, facts: OptFacts, at: Int, ty: IRX64Sha
 // (before `at`, in the same region): no instruction between them writes it.
 // A scalar slot changes only by an instruction writing it (a binding the
 // code takes the address of lives in a cell of its own).
-ir_opt_unchanged: fn(f: IRFunction, facts: OptFacts, x: Int, from: Int, at: Int) -> Bool {
+opt_unchanged: fn(f: shared3.Function, facts: shared3.Facts, x: Int, from: Int, at: Int) -> Bool {
     if from >= at || facts.region[from] != facts.region[at] { return false }
     loop between in (from + 1)..<at {
-        if ir_x64_write(f, between) == x { return false }
+        if shared3.x64_write(f, between) == x { return false }
     }
     true
 }
@@ -414,12 +337,12 @@ ir_opt_unchanged: fn(f: IRFunction, facts: OptFacts, x: Int, from: Int, at: Int)
 // The constant c >= 0 an Int `slot` is masked by at instruction `at`, when
 // its single reaching write is `x & c` (or `c & x`): the value lies in
 // [0, c], an inline Int.
-ir_opt_masked_at: fn(f: IRFunction, facts: OptFacts, slot: Int, at: Int) -> Int? {
-    def: ir_opt_reaching_def(f, facts, slot, at)
+opt_masked_at: fn(f: shared3.Function, facts: shared3.Facts, slot: Int, at: Int) -> Int? {
+    def: shared3.reaching_def(f, facts, slot, at)
     if def < 0 || f.op[def] != .BitAnd { return None }
-    right: ir_opt_const_at(f, facts, f.b[def], def) ?? -1
+    right: shared3.const_at(f, facts, f.b[def], def) ?? -1
     if right >= 0 { return Val(right) }
-    left: ir_opt_const_at(f, facts, f.a[def], def) ?? -1
+    left: shared3.const_at(f, facts, f.a[def], def) ?? -1
     if left >= 0 { return Val(left) }
     None
 }
@@ -427,7 +350,7 @@ ir_opt_masked_at: fn(f: IRFunction, facts: OptFacts, slot: Int, at: Int) -> Int?
 // The largest value of jet_int_checked_fixed's `kind` (0..3 the signed
 // 8..64-bit integers, 4..7 the unsigned ones; OptRange ir_range_fixed_kind),
 // or -1 for none.
-ir_opt_fixed_high: fn(kind: Int) -> Int {
+opt_fixed_high: fn(kind: Int) -> Int {
     if kind == {
         0 -> 127
         1 -> 32767
@@ -442,9 +365,9 @@ ir_opt_fixed_high: fn(kind: Int) -> Int {
 }
 
 // An If or BrIf at `at` whose condition is the constant `taken`.
-ir_opt_fold_branch: fn(f: ^IRFunction, nesting: OptNesting, at: Int, taken: Bool) {
+opt_fold_branch: fn(f: ^shared3.Function, nesting: OptNesting, at: Int, taken: Bool) {
     if f.op[at] == .BrIf {
-        if !taken { return ir_opt_kill(^f, at) }
+        if !taken { return shared3.kill2(^f, at) }
         depth: f.b[at]
         f.op[at] = .Br
         f.a[at] = depth
@@ -458,23 +381,23 @@ ir_opt_fold_branch: fn(f: ^IRFunction, nesting: OptNesting, at: Int, taken: Bool
         f.op[at] = .Block
         f.a[at] = -1
         if other >= 0 {
-            loop k in other..<end { ir_opt_kill(^f, k) }
+            loop k in other..<end { shared3.kill2(^f, k) }
         }
         return
     }
     if other < 0 {
-        loop k in at..<(end + 1) { ir_opt_kill(^f, k) }
+        loop k in at..<(end + 1) { shared3.kill2(^f, k) }
         return
     }
     f.op[at] = .Block
     f.a[at] = -1
-    loop k in (at + 1)..<(other + 1) { ir_opt_kill(^f, k) }
+    loop k in (at + 1)..<(other + 1) { shared3.kill2(^f, k) }
 }
 
 // ---------------------------------------------------------------------------
 // Unreachable code.
 
-ir_opt_unreachable: fn(f: ^IRFunction, report: ^IROptReport) -> Int {
+opt_unreachable: fn(f: ^shared3.Function, report: ^shared3.Report) -> Int {
     ^removed: 0
     ^at: 0
     loop at < f.op.len() {
@@ -491,7 +414,7 @@ ir_opt_unreachable: fn(f: ^IRFunction, report: ^IROptReport) -> Int {
             if (next_op == .Else || next_op == .End) && depth == 0 { break }
             if next_op == .Block || next_op == .Loop || next_op == .If { depth += 1 }
             if next_op == .End { depth -= 1 }
-            ir_opt_kill(^f, at)
+            shared3.kill2(^f, at)
             removed += 1
             at += 1
         }
@@ -511,12 +434,12 @@ ir_opt_unreachable: fn(f: ^IRFunction, report: ^IROptReport) -> Int {
 // reads what the compare read, so the compare of an inlined verdict
 // function (`!ok(diff)`) stays in that function's site rather than moving
 // to the caller's code with the Not.
-ir_opt_fuse_compares: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^IROptReport) -> Int {
+opt_fuse_compares: fn(m: shared3.Module, f: ^shared3.Function, facts: shared3.Facts, report: ^shared3.Report) -> Int {
     ^changed: 0
     ^pairs: [Int]{}
     loop _ in 0..<f.slot_type.len() { pairs.push(0) }
     loop at in 1..<f.op.len() {
-        if f.op[at] == .Not && f.a[at] >= 0 && ir_opt_fused_def(f, at) >= 0 {
+        if f.op[at] == .Not && f.a[at] >= 0 && opt_fused_def(f, at) >= 0 {
             pairs[f.a[at]] = pairs[f.a[at]] + 1
         }
     }
@@ -526,16 +449,16 @@ ir_opt_fuse_compares: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^
         if tested < f.param_count || facts.defs[tested] != pairs[tested] || facts.uses[tested] != pairs[tested] {
             skip
         }
-        def: ir_opt_fused_def(f, at)
+        def: opt_fused_def(f, at)
         if def < 0 { skip }
-        kind: ir_opt_type(m, f, f.a[def]).kind
+        kind: opt_type(m, f, f.a[def]).kind
         if kind == .Float || kind == .Float32 { skip }
-        f.op[at] = ir_opt_inverse(f.op[def])
+        f.op[at] = opt_inverse(f.op[def])
         f.a[at] = f.a[def]
         f.b[at] = f.b[def]
         f.c[at] = f.c[def]
         f.code_line[at] = f.code_line[def]
-        ir_opt_kill(^f, def)
+        shared3.kill2(^f, def)
         report.compares_fused += 1
         changed += 1
     }
@@ -544,10 +467,10 @@ ir_opt_fuse_compares: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^
 
 // The compare into the slot Not `at` reads, with only Nops between them;
 // -1 when there is none.
-ir_opt_fused_def: fn(f: IRFunction, at: Int) -> Int {
+opt_fused_def: fn(f: shared3.Function, at: Int) -> Int {
     ^k: at - 1
     loop k >= 0 && f.op[k] == .Nop { k -= 1 }
-    if k < 0 || f.dst[k] != f.a[at] || !ir_opt_is_compare(f.op[k]) { return -1 }
+    if k < 0 || f.dst[k] != f.a[at] || !opt_is_compare(f.op[k]) { return -1 }
     k
 }
 
@@ -595,11 +518,11 @@ ir_opt_fused_def: fn(f: IRFunction, at: Int) -> Int {
 // `facts` is ir_opt_simplify's buffer: each pass that finds a candidate
 // refills it in place (ir_opt_facts_refill), the first one only when they
 // are not `fresh` (the function as it is).
-ir_opt_short_circuits: fn(f: ^IRFunction, facts: ^OptFacts, fresh: Bool, report: ^IROptReport) -> Int {
+opt_short_circuits: fn(f: ^shared3.Function, facts: ^shared3.Facts, fresh: Bool, report: ^shared3.Report) -> Int {
     ^exposed: [Int]{}
-    ^total: ir_opt_short_pass(^f, ^facts, ^report, ^exposed, true, fresh)
+    ^total: opt_short_pass(^f, ^facts, ^report, ^exposed, true, fresh)
     loop exposed.len() > 0 {
-        found: ir_opt_short_pass(^f, ^facts, ^report, ^exposed, false, false)
+        found: opt_short_pass(^f, ^facts, ^report, ^exposed, false, false)
         if found == 0 { break }
         total += found
     }
@@ -610,14 +533,14 @@ ir_opt_short_circuits: fn(f: ^IRFunction, facts: ^OptFacts, fresh: Bool, report:
 // those whose negated branch tests an r in `exposed`. `exposed` comes back
 // as the r of each rewritten short circuit whose c2 is a Not of the short
 // circuit ending right before it.
-ir_opt_short_pass: fn(f: ^IRFunction, facts: ^OptFacts, report: ^IROptReport, exposed: ^[Int], first: Bool, fresh: Bool) -> Int {
+opt_short_pass: fn(f: ^shared3.Function, facts: ^shared3.Facts, report: ^shared3.Report, exposed: ^[Int], first: Bool, fresh: Bool) -> Int {
     count: f.op.len()
     // A short circuit's If has the Copy or Move of its test right before
     // it (ir_opt_short_circuit_copy): without one there is nothing to find,
     // and no facts or nesting to take.
     ^candidate: false
     loop at in 1..<count {
-        if f.op[at] == .If && ir_opt_short_circuit_copy(f, at) >= 0 {
+        if f.op[at] == .If && opt_short_circuit_copy(f, at) >= 0 {
             candidate = true
             break
         }
@@ -626,8 +549,8 @@ ir_opt_short_pass: fn(f: ^IRFunction, facts: ^OptFacts, report: ^IROptReport, ex
         exposed.clear()
         return 0
     }
-    if !fresh { ir_opt_facts_refill(f, ^facts) }
-    nesting: ir_opt_nesting(f)
+    if !fresh { shared3.facts_refill(f, ^facts) }
+    nesting: opt_nesting(f)
     ^wanted: [Bool]{}
     if !first {
         loop _ in 0..<f.slot_kind.len() { wanted.push(false) }
@@ -638,10 +561,10 @@ ir_opt_short_pass: fn(f: ^IRFunction, facts: ^OptFacts, report: ^IROptReport, ex
     loop _ in 0..<count { seeds.push(-1) }
     ^found: 0
     loop at in 1..<count {
-        if f.op[at] == .If && ir_opt_short_circuit_at(f, facts, nesting, at) {
+        if f.op[at] == .If && opt_short_circuit_at(f, facts, nesting, at) {
             end: nesting.end[at]
             if !first && (f.op[end + 1] != .Not || !wanted[f.dst[end + 1]]) { skip }
-            seeds[ir_opt_short_circuit_copy(f, at)] = at
+            seeds[opt_short_circuit_copy(f, at)] = at
             found += 1
             last: end - 1
             if f.op[last] == .Not && f.op[last - 1] == .End { exposed.push(f.dst[last]) }
@@ -657,16 +580,16 @@ ir_opt_short_pass: fn(f: ^IRFunction, facts: ^OptFacts, report: ^IROptReport, ex
         if op == .Block || op == .Loop || op == .If || op == .Else { depth += 1 }
     }
     plan: OptShortPlan{nesting: nesting.move(), seeds: seeds.move(), open: open.move()}
-    ^rows: OptRows{op: [IROp]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    ^rows: OptRows{op: [shared3.Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
     ^levels: [OptShift]{}
-    ir_opt_short_moved(^rows, ^f, plan, ^levels, 0, count, 0)
+    opt_short_moved(^rows, ^f, plan, ^levels, 0, count, 0)
     f.op = rows.op.move()
     f.dst = rows.dst.move()
     f.a = rows.a.move()
     f.b = rows.b.move()
     f.c = rows.c.move()
     f.code_line = rows.line.move()
-    ir_opt_compact(^f)
+    shared3.compact(^f)
     report.short_circuits += found
     found
 }
@@ -689,7 +612,7 @@ OptShift: struct {
 
 // The Copy writing r before If `at` (r = copy c1), or -1 when `at` does not
 // open a short circuit.
-ir_opt_short_circuit_copy: fn(f: IRFunction, at: Int) -> Int {
+opt_short_circuit_copy: fn(f: shared3.Function, at: Int) -> Int {
     tested: f.a[at]
     prev: at - 1
     if f.op[prev] == .Not && f.dst[prev] == tested {
@@ -704,7 +627,7 @@ ir_opt_short_circuit_copy: fn(f: IRFunction, at: Int) -> Int {
 
 // The Not `n = not r` read only by the branch after it, at `at`; -1 when
 // `at` is no such Not.
-ir_opt_short_circuit_not: fn(f: IRFunction, facts: OptFacts, at: Int, r: Int) -> Int {
+opt_short_circuit_not: fn(f: shared3.Function, facts: shared3.Facts, at: Int, r: Int) -> Int {
     if at + 1 >= f.op.len() || f.op[at] != .Not || f.a[at] != r { return -1 }
     n: f.dst[at]
     if n < f.param_count || f.slot_kind[n] != .Temp || facts.defs[n] != 1 || facts.uses[n] != 1 {
@@ -714,9 +637,9 @@ ir_opt_short_circuit_not: fn(f: IRFunction, facts: OptFacts, at: Int, r: Int) ->
     at
 }
 
-ir_opt_short_circuit_at: fn(f: IRFunction, facts: OptFacts, nesting: OptNesting, at: Int) -> Bool {
+opt_short_circuit_at: fn(f: shared3.Function, facts: shared3.Facts, nesting: OptNesting, at: Int) -> Bool {
     if at < 1 || nesting.els[at] >= 0 { return false }
-    seed: ir_opt_short_circuit_copy(f, at)
+    seed: opt_short_circuit_copy(f, at)
     if seed < 0 { return false }
     is_or: seed != at - 1
     if is_or && (facts.defs[f.a[at]] != 1 || facts.uses[f.a[at]] != 1) { return false }
@@ -727,11 +650,11 @@ ir_opt_short_circuit_at: fn(f: IRFunction, facts: OptFacts, nesting: OptNesting,
     if r < f.param_count || r == c1 || f.slot_kind[r] != .Temp || facts.defs[r] != 2 || facts.uses[r] != 1 {
         return false
     }
-    if last <= at || ir_opt_structural(f.op[last]) || ir_x64_write(f, last) != r { return false }
+    if last <= at || shared3.opt_structural(f.op[last]) || shared3.x64_write(f, last) != r { return false }
     ^branch: end + 1
     if branch >= f.op.len() { return false }
     if f.op[branch] == .Not {
-        negation: ir_opt_short_circuit_not(f, facts, branch, r)
+        negation: opt_short_circuit_not(f, facts, branch, r)
         if negation < 0 { return false }
         branch = negation + 1
     } else if (f.op[branch] != .If && f.op[branch] != .BrIf) || f.a[branch] != r { return false }
@@ -750,7 +673,7 @@ ir_opt_short_circuit_at: fn(f: IRFunction, facts: OptFacts, nesting: OptNesting,
 // The instruction rows of a function being rebuilt (Ir_opt_compact
 // recomputes the structural indexes).
 OptRows: struct {
-    op: [IROp],
+    op: [shared3.Op2],
     dst: [Int],
     a: [Int],
     b: [Int],
@@ -758,7 +681,7 @@ OptRows: struct {
     line: [Int],
 }
 
-ir_opt_row: fn(rows: ^OptRows, op: IROp, dst: Int, a: Int, b: Int, c: Int, line: Int) {
+opt_row: fn(rows: ^OptRows, op: shared3.Op2, dst: Int, a: Int, b: Int, c: Int, line: Int) {
     rows.op.push(op.copy())
     rows.dst.push(dst)
     rows.a.push(a)
@@ -771,7 +694,7 @@ ir_opt_row: fn(rows: ^OptRows, op: IROp, dst: Int, a: Int, b: Int, c: Int, line:
 // range `shift` constructs deeper on top of what the ranges around it
 // (`levels`, outermost first) shift it, and each short circuit whose Copy
 // is among them rewritten.
-ir_opt_short_moved: fn(rows: ^OptRows, f: ^IRFunction, plan: OptShortPlan, levels: ^[OptShift], from: Int, to: Int, shift: Int) {
+opt_short_moved: fn(rows: ^OptRows, f: ^shared3.Function, plan: OptShortPlan, levels: ^[OptShift], from: Int, to: Int, shift: Int) {
     if from >= to {
         return
     }
@@ -780,15 +703,15 @@ ir_opt_short_moved: fn(rows: ^OptRows, f: ^IRFunction, plan: OptShortPlan, level
     loop k < to {
         at: plan.seeds[k]
         if at >= 0 {
-            k = ir_opt_short_circuit_rewrite(^rows, ^f, plan, ^levels, at)
+            k = opt_short_circuit_rewrite(^rows, ^f, plan, ^levels, at)
             skip
         }
         op: f.op[k]
         ^a: f.a[k]
         ^b: f.b[k]
-        if op == .Br { a = ir_opt_short_depth(plan, levels, k, a) }
-        if op == .BrIf { b = ir_opt_short_depth(plan, levels, k, b) }
-        ir_opt_row(^rows, op, f.dst[k], a, b, f.c[k], f.code_line[k])
+        if op == .Br { a = opt_short_depth(plan, levels, k, a) }
+        if op == .BrIf { b = opt_short_depth(plan, levels, k, b) }
+        opt_row(^rows, op, f.dst[k], a, b, f.c[k], f.code_line[k])
         k += 1
     }
     ^_: levels.pop()
@@ -797,7 +720,7 @@ ir_opt_short_moved: fn(rows: ^OptRows, f: ^IRFunction, plan: OptShortPlan, level
 // Br depth `depth` of instruction `k` once every range in `levels` moved it:
 // a range shifts it when it leaves the range, judged on the depth as the
 // ranges around that one left it.
-ir_opt_short_depth: fn(plan: OptShortPlan, levels: [OptShift], k: Int, depth: Int) -> Int {
+opt_short_depth: fn(plan: OptShortPlan, levels: [OptShift], k: Int, depth: Int) -> Int {
     ^out: depth
     loop level in levels {
         if out >= plan.open[k] - level.open { out += level.shift }
@@ -806,15 +729,15 @@ ir_opt_short_depth: fn(plan: OptShortPlan, levels: [OptShift], k: Int, depth: In
 }
 
 // A fresh Bool temporary of `like`'s type.
-ir_opt_bool_temp: fn(f: ^IRFunction, like: Int) -> Int {
-    ir_slot(^f, f.slot_type[like], IRSlotKind.Temp, -1, 0)
+opt_bool_temp: fn(f: ^shared3.Function, like: Int) -> Int {
+    shared3.slot2(^f, f.slot_type[like], shared3.SlotKind.Temp, -1, 0)
 }
 
 // Short circuit If `at` rewritten onto `rows`; returns the instruction
 // after its branch. Its Bools come first, as rewriting it alone would make
 // them before any short circuit inside it.
-ir_opt_short_circuit_rewrite: fn(rows: ^OptRows, f: ^IRFunction, plan: OptShortPlan, levels: ^[OptShift], at: Int) -> Int {
-    seed: ir_opt_short_circuit_copy(f, at)
+opt_short_circuit_rewrite: fn(rows: ^OptRows, f: ^shared3.Function, plan: OptShortPlan, levels: ^[OptShift], at: Int) -> Int {
+    seed: opt_short_circuit_copy(f, at)
     is_or: seed != at - 1
     r: f.dst[seed]
     c1: f.a[seed]
@@ -825,26 +748,26 @@ ir_opt_short_circuit_rewrite: fn(rows: ^OptRows, f: ^IRFunction, plan: OptShortP
     branch: if negated { end + 2 } else { end + 1 }
     // `t = not c1` stays for the forms that test t; dead code drops it
     // where they do not.
-    if is_or { ir_opt_short_moved(^rows, ^f, plan, ^levels, seed + 1, at, 0) }
+    if is_or { opt_short_moved(^rows, ^f, plan, ^levels, seed + 1, at, 0) }
     if f.op[branch] == .BrIf {
-        d: ir_opt_short_depth(plan, levels, branch, f.b[branch])
+        d: opt_short_depth(plan, levels, branch, f.b[branch])
         if is_or == negated {
             // and: c1 && c2; negated or: !c1 && !c2. Both branch inside If.
-            test: if negated { ir_opt_bool_temp(^f, r) } else { r }
-            ir_opt_row(^rows, IROp.If, -1, t, -1, -1, line)
-            ir_opt_short_moved(^rows, ^f, plan, ^levels, at + 1, end, 0)
-            if negated { ir_opt_row(^rows, IROp.Not, test, r, -1, -1, line) }
-            ir_opt_row(^rows, IROp.BrIf, -1, test, d + 1, -1, line)
-            ir_opt_row(^rows, IROp.End, -1, -1, -1, -1, line)
+            test: if negated { opt_bool_temp(^f, r) } else { r }
+            opt_row(^rows, shared3.Op2.If, -1, t, -1, -1, line)
+            opt_short_moved(^rows, ^f, plan, ^levels, at + 1, end, 0)
+            if negated { opt_row(^rows, shared3.Op2.Not, test, r, -1, -1, line) }
+            opt_row(^rows, shared3.Op2.BrIf, -1, test, d + 1, -1, line)
+            opt_row(^rows, shared3.Op2.End, -1, -1, -1, -1, line)
         } else {
             // or: c1 || c2; negated and: !c1 || !c2. Branch on either.
-            first: if negated { ir_opt_bool_temp(^f, r) } else { c1 }
-            test: if negated { ir_opt_bool_temp(^f, r) } else { r }
-            if negated { ir_opt_row(^rows, IROp.Not, first, c1, -1, -1, line) }
-            ir_opt_row(^rows, IROp.BrIf, -1, first, d, -1, line)
-            ir_opt_short_moved(^rows, ^f, plan, ^levels, at + 1, end, -1)
-            if negated { ir_opt_row(^rows, IROp.Not, test, r, -1, -1, line) }
-            ir_opt_row(^rows, IROp.BrIf, -1, test, d, -1, line)
+            first: if negated { opt_bool_temp(^f, r) } else { c1 }
+            test: if negated { opt_bool_temp(^f, r) } else { r }
+            if negated { opt_row(^rows, shared3.Op2.Not, first, c1, -1, -1, line) }
+            opt_row(^rows, shared3.Op2.BrIf, -1, first, d, -1, line)
+            opt_short_moved(^rows, ^f, plan, ^levels, at + 1, end, -1)
+            if negated { opt_row(^rows, shared3.Op2.Not, test, r, -1, -1, line) }
+            opt_row(^rows, shared3.Op2.BrIf, -1, test, d, -1, line)
         }
         return branch + 1
     }
@@ -863,45 +786,45 @@ ir_opt_short_circuit_rewrite: fn(rows: ^OptRows, f: ^IRFunction, plan: OptShortP
         no_to = then_end
     }
     if !is_or && no_from == no_to {
-        ir_opt_row(^rows, IROp.If, -1, c1, -1, -1, line)
-        ir_opt_short_moved(^rows, ^f, plan, ^levels, at + 1, end, 0)
-        ir_opt_row(^rows, IROp.If, -1, r, -1, -1, line)
-        ir_opt_short_moved(^rows, ^f, plan, ^levels, yes_from, yes_to, 1)
-        ir_opt_row(^rows, IROp.End, -1, -1, -1, -1, line)
-        ir_opt_row(^rows, IROp.End, -1, -1, -1, -1, line)
+        opt_row(^rows, shared3.Op2.If, -1, c1, -1, -1, line)
+        opt_short_moved(^rows, ^f, plan, ^levels, at + 1, end, 0)
+        opt_row(^rows, shared3.Op2.If, -1, r, -1, -1, line)
+        opt_short_moved(^rows, ^f, plan, ^levels, yes_from, yes_to, 1)
+        opt_row(^rows, shared3.Op2.End, -1, -1, -1, -1, line)
+        opt_row(^rows, shared3.Op2.End, -1, -1, -1, -1, line)
     } else if !is_or {
-        ir_opt_short_blocks(^rows, 1, c1, line)
-        ir_opt_row(^rows, IROp.If, -1, c1, -1, -1, line)
-        ir_opt_short_moved(^rows, ^f, plan, ^levels, at + 1, end, 1)
-        if yes_from == yes_to { ir_opt_row(^rows, IROp.BrIf, -1, r, 1, -1, line) } else {
-            ir_opt_row(^rows, IROp.If, -1, r, -1, -1, line)
-            ir_opt_short_moved(^rows, ^f, plan, ^levels, yes_from, yes_to, 2)
-            ir_opt_row(^rows, IROp.Br, -1, 2, -1, -1, line)
-            ir_opt_row(^rows, IROp.End, -1, -1, -1, -1, line)
+        opt_short_blocks(^rows, 1, c1, line)
+        opt_row(^rows, shared3.Op2.If, -1, c1, -1, -1, line)
+        opt_short_moved(^rows, ^f, plan, ^levels, at + 1, end, 1)
+        if yes_from == yes_to { opt_row(^rows, shared3.Op2.BrIf, -1, r, 1, -1, line) } else {
+            opt_row(^rows, shared3.Op2.If, -1, r, -1, -1, line)
+            opt_short_moved(^rows, ^f, plan, ^levels, yes_from, yes_to, 2)
+            opt_row(^rows, shared3.Op2.Br, -1, 2, -1, -1, line)
+            opt_row(^rows, shared3.Op2.End, -1, -1, -1, -1, line)
         }
-        ir_opt_row(^rows, IROp.End, -1, -1, -1, -1, line)
-        ir_opt_short_moved(^rows, ^f, plan, ^levels, no_from, no_to, 0)
-        ir_opt_row(^rows, IROp.End, -1, -1, -1, -1, line)
+        opt_row(^rows, shared3.Op2.End, -1, -1, -1, -1, line)
+        opt_short_moved(^rows, ^f, plan, ^levels, no_from, no_to, 0)
+        opt_row(^rows, shared3.Op2.End, -1, -1, -1, -1, line)
     } else if no_from == no_to {
-        skip: ir_opt_bool_temp(^f, r)
-        ir_opt_short_blocks(^rows, 1, c1, line)
-        ir_opt_row(^rows, IROp.If, -1, t, -1, -1, line)
-        ir_opt_short_moved(^rows, ^f, plan, ^levels, at + 1, end, 1)
-        ir_opt_row(^rows, IROp.Not, skip, r, -1, -1, line)
-        ir_opt_row(^rows, IROp.BrIf, -1, skip, 1, -1, line)
-        ir_opt_row(^rows, IROp.End, -1, -1, -1, -1, line)
-        ir_opt_short_moved(^rows, ^f, plan, ^levels, yes_from, yes_to, 0)
-        ir_opt_row(^rows, IROp.End, -1, -1, -1, -1, line)
+        skip: opt_bool_temp(^f, r)
+        opt_short_blocks(^rows, 1, c1, line)
+        opt_row(^rows, shared3.Op2.If, -1, t, -1, -1, line)
+        opt_short_moved(^rows, ^f, plan, ^levels, at + 1, end, 1)
+        opt_row(^rows, shared3.Op2.Not, skip, r, -1, -1, line)
+        opt_row(^rows, shared3.Op2.BrIf, -1, skip, 1, -1, line)
+        opt_row(^rows, shared3.Op2.End, -1, -1, -1, -1, line)
+        opt_short_moved(^rows, ^f, plan, ^levels, yes_from, yes_to, 0)
+        opt_row(^rows, shared3.Op2.End, -1, -1, -1, -1, line)
     } else {
-        ir_opt_short_blocks(^rows, 2, c1, line)
-        ir_opt_row(^rows, IROp.BrIf, -1, c1, 0, -1, line)
-        ir_opt_short_moved(^rows, ^f, plan, ^levels, at + 1, end, 1)
-        ir_opt_row(^rows, IROp.BrIf, -1, r, 0, -1, line)
-        ir_opt_short_moved(^rows, ^f, plan, ^levels, no_from, no_to, 1)
-        ir_opt_row(^rows, IROp.Br, -1, 1, -1, -1, line)
-        ir_opt_row(^rows, IROp.End, -1, -1, -1, -1, line)
-        ir_opt_short_moved(^rows, ^f, plan, ^levels, yes_from, yes_to, 0)
-        ir_opt_row(^rows, IROp.End, -1, -1, -1, -1, line)
+        opt_short_blocks(^rows, 2, c1, line)
+        opt_row(^rows, shared3.Op2.BrIf, -1, c1, 0, -1, line)
+        opt_short_moved(^rows, ^f, plan, ^levels, at + 1, end, 1)
+        opt_row(^rows, shared3.Op2.BrIf, -1, r, 0, -1, line)
+        opt_short_moved(^rows, ^f, plan, ^levels, no_from, no_to, 1)
+        opt_row(^rows, shared3.Op2.Br, -1, 1, -1, -1, line)
+        opt_row(^rows, shared3.Op2.End, -1, -1, -1, -1, line)
+        opt_short_moved(^rows, ^f, plan, ^levels, yes_from, yes_to, 0)
+        opt_row(^rows, shared3.Op2.End, -1, -1, -1, -1, line)
     }
     close + 1
 }
@@ -911,16 +834,16 @@ ir_opt_short_circuit_rewrite: fn(rows: ^OptRows, f: ^IRFunction, plan: OptShortP
 // branch on c1 then follows its comparison directly, so the comparison's
 // flags feed the branch (X64Select ir_x64_fusable). A Block opener runs
 // nothing, so the rows it now encloses run as before.
-ir_opt_short_blocks: fn(rows: ^OptRows, count: Int, c1: Int, line: Int) {
+opt_short_blocks: fn(rows: ^OptRows, count: Int, c1: Int, line: Int) {
     total: rows.op.len()
     ^tail: total
     if tail > 0 && rows.op[tail - 1] == .Not && rows.a[tail - 1] == c1 { tail -= 1 }
-    if tail > 0 && ir_opt_is_compare(rows.op[tail - 1]) && rows.dst[tail - 1] == c1 { tail -= 1 } else {
+    if tail > 0 && opt_is_compare(rows.op[tail - 1]) && rows.dst[tail - 1] == c1 { tail -= 1 } else {
         tail = total
     }
-    ^moved: OptRows{op: [IROp]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    ^moved: OptRows{op: [shared3.Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
     loop k in tail..<total {
-        ir_opt_row(^moved, rows.op[k], rows.dst[k], rows.a[k], rows.b[k], rows.c[k], rows.line[k])
+        opt_row(^moved, rows.op[k], rows.dst[k], rows.a[k], rows.b[k], rows.c[k], rows.line[k])
     }
     loop _ in tail..<total {
         ^_: rows.op.pop()
@@ -930,9 +853,9 @@ ir_opt_short_blocks: fn(rows: ^OptRows, count: Int, c1: Int, line: Int) {
         ^_: rows.c.pop()
         ^_: rows.line.pop()
     }
-    loop _ in 0..<count { ir_opt_row(^rows, IROp.Block, -1, -1, -1, -1, line) }
+    loop _ in 0..<count { opt_row(^rows, shared3.Op2.Block, -1, -1, -1, -1, line) }
     loop k in 0..<moved.op.len() {
-        ir_opt_row(^rows, moved.op[k], moved.dst[k], moved.a[k], moved.b[k], moved.c[k], moved.line[k])
+        opt_row(^rows, moved.op[k], moved.dst[k], moved.a[k], moved.b[k], moved.c[k], moved.line[k])
     }
 }
 
@@ -946,10 +869,10 @@ ir_opt_short_blocks: fn(rows: ^OptRows, count: Int, c1: Int, line: Int) {
 // (the `r2 = r` an outer short circuit leaves between an inner one's End
 // and the branch on it).
 
-ir_opt_propagate: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^IROptReport) -> Int {
+opt_propagate: fn(m: shared3.Module, f: ^shared3.Function, facts: shared3.Facts, report: ^shared3.Report) -> Int {
     count: f.slot_type.len()
-    ^replace: [Int]{}
-    loop _ in 0..<count { replace.push(-1) }
+    ^slot_map: [Int]{}
+    loop _ in 0..<count { slot_map.push(-1) }
     ^killed: [Bool]{}
     loop _ in 0..<f.op.len() { killed.push(false) }
     ^any: false
@@ -960,13 +883,13 @@ ir_opt_propagate: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^IROp
         y: f.a[at]
         if x == y || x < f.param_count || facts.defs[x] != 1 { skip }
         if f.slot_type[x] != f.slot_type[y] { skip }
-        if op == .Copy && m.types[f.slot_type[y]].drop != name_empty() { skip }
+        if op == .Copy && m.types[f.slot_type[y]].drop != names.name_empty() { skip }
         // y keeps the value it had at the Move for as long as x is read.
-        if !ir_opt_propagate_adjacent(m, f, facts, at, x, y) {
-            if y >= f.param_count && ir_opt_reaching_def(f, facts, y, at) < 0 { skip }
+        if !opt_propagate_adjacent(m, f, facts, at, x, y) {
+            if y >= f.param_count && shared3.reaching_def(f, facts, y, at) < 0 { skip }
             if y < f.param_count && facts.defs[y] != 1 { skip }
         }
-        replace[x] = y
+        slot_map[x] = y
         killed[at] = true
         any = true
     }
@@ -974,34 +897,34 @@ ir_opt_propagate: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^IROp
     // Every read of a replaced slot must be reached by its Move/Copy.
     ^reads: [Int]{}
     loop at in 0..<f.op.len() {
-        ir_x64_reads_into(f, at, ^reads)
+        shared3.x64_reads_into(f, at, ^reads)
         loop slot in reads {
-            if slot < 0 || replace[slot] < 0 { skip }
-            if ir_opt_reaching_def(f, facts, slot, at) < 0 {
+            if slot < 0 || slot_map[slot] < 0 { skip }
+            if shared3.reaching_def(f, facts, slot, at) < 0 {
                 killed[facts.def_at[slot]] = false
-                replace[slot] = -1
+                slot_map[slot] = -1
             }
         }
     }
     // A source that is itself replaced resolves to its own source (chains).
     loop slot in 0..<count {
-        ^target: replace[slot]
+        ^target: slot_map[slot]
         ^steps: 0
-        loop target >= 0 && replace[target] >= 0 && steps < count {
-            target = replace[target]
+        loop target >= 0 && slot_map[target] >= 0 && steps < count {
+            target = slot_map[target]
             steps += 1
         }
-        if target >= 0 { replace[slot] = target }
+        if target >= 0 { slot_map[slot] = target }
     }
-    ir_opt_propagate_binds(^f, facts, replace)
+    opt_propagate_binds(^f, facts, slot_map)
     ^changed: 0
     loop at in 0..<f.op.len() {
         if killed[at] {
-            ir_opt_kill(^f, at)
+            shared3.kill2(^f, at)
             changed += 1
             skip
         }
-        ir_opt_rename_reads(^f, at, replace)
+        opt_rename_reads(^f, at, slot_map)
     }
     report.copies_coalesced += changed
     changed
@@ -1010,11 +933,11 @@ ir_opt_propagate: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, report: ^IROp
 // Whether `x = move/copy y` at `at` has x's only read in instruction
 // `at + 1`, y is written more than once (so no Move/Copy of this sweep
 // replaces y itself) and its type has no drop.
-ir_opt_propagate_adjacent: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, x: Int, y: Int) -> Bool {
+opt_propagate_adjacent: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, at: Int, x: Int, y: Int) -> Bool {
     if facts.uses[x] != 1 || facts.defs[y] == 1 || at + 1 >= f.op.len() { return false }
-    if m.types[f.slot_type[y]].drop != name_empty() { return false }
+    if m.types[f.slot_type[y]].drop != names.name_empty() { return false }
     ^reads: [Int]{}
-    ir_x64_reads_into(f, at + 1, ^reads)
+    shared3.x64_reads_into(f, at + 1, ^reads)
     reads.contains(x)
 }
 
@@ -1022,31 +945,31 @@ ir_opt_propagate_adjacent: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: I
 // (IRFunction.binds), and a bind into a replaced slot follows it, when that
 // source is written once (a parameter: never), so it holds the value
 // wherever the debugger reads it; otherwise the bind goes.
-ir_opt_propagate_binds: fn(f: ^IRFunction, facts: OptFacts, replace: [Int]) {
+opt_propagate_binds: fn(f: ^shared3.Function, facts: shared3.Facts, slot_map: [Int]) {
     ^kept: [Int]{}
     ^pair: 0
     loop pair + 1 < f.binds.len() {
         named: f.binds[pair]
         held: f.binds[pair + 1]
         pair += 2
-        moved: ir_opt_renamed(replace, held)
+        moved: opt_renamed(slot_map, held)
         if moved != held && facts.defs[moved] != 1 { skip }
         kept.push(named)
         kept.push(moved)
     }
-    loop (slot, source) in replace {
+    loop (slot, source) in slot_map {
         if source < 0 || f.slot_name[slot] < 0 || facts.defs[source] != 1 { skip }
         kept.push(slot)
         kept.push(source)
     }
     f.binds = kept
     // A scattered address a replaced slot held is its source's now.
-    loop k in 0..<f.scattered.len() { f.scattered[k] = ir_opt_renamed(replace, f.scattered[k]) }
+    loop k in 0..<f.scattered.len() { f.scattered[k] = opt_renamed(slot_map, f.scattered[k]) }
 }
 
 // Renames `from` to `to` among the slots IRFunction.binds locates named
 // slots in.
-ir_opt_rebind: fn(f: ^IRFunction, from: Int, to: Int) {
+opt_rebind: fn(f: ^shared3.Function, from: Int, to: Int) {
     loop k in 0..<(f.binds.len() /% 2) {
         if f.binds[2 * k + 1] == from { f.binds[2 * k + 1] = to }
     }
@@ -1055,35 +978,35 @@ ir_opt_rebind: fn(f: ^IRFunction, from: Int, to: Int) {
     }
 }
 
-// Rewrites the slots instruction `at` reads through `replace` (-1: kept).
-ir_opt_rename_reads: fn(f: ^IRFunction, at: Int, replace: [Int]) {
+// Rewrites the slots instruction `at` reads through `slot_map` (-1: kept).
+opt_rename_reads: fn(f: ^shared3.Function, at: Int, slot_map: [Int]) {
     op: f.op[at]
     if op == {
         .Copy | .Move | .Drop | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset | .If | .BrIf -> {
-            f.a[at] = ir_opt_renamed(replace, f.a[at])
+            f.a[at] = opt_renamed(slot_map, f.a[at])
         }
         .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .CopyBytes -> {
-            f.a[at] = ir_opt_renamed(replace, f.a[at])
-            f.b[at] = ir_opt_renamed(replace, f.b[at])
+            f.a[at] = opt_renamed(slot_map, f.a[at])
+            f.b[at] = opt_renamed(slot_map, f.b[at])
         }
         .Store | .StreamStore -> {
-            f.a[at] = ir_opt_renamed(replace, f.a[at])
-            f.c[at] = ir_opt_renamed(replace, f.c[at])
+            f.a[at] = opt_renamed(slot_map, f.a[at])
+            f.c[at] = opt_renamed(slot_map, f.c[at])
         }
-        .Return -> f.a[at] = ir_opt_renamed(replace, f.a[at])
+        .Return -> f.a[at] = opt_renamed(slot_map, f.a[at])
         .Call | .CallRuntime | .CallIndirect -> {
-            if op == .CallIndirect { f.a[at] = ir_opt_renamed(replace, f.a[at]) }
+            if op == .CallIndirect { f.a[at] = opt_renamed(slot_map, f.a[at]) }
             loop index in f.b[at]..<(f.b[at] + f.c[at]) {
-                f.args[index] = ir_opt_renamed(replace, f.args[index])
+                f.args[index] = opt_renamed(slot_map, f.args[index])
             }
         }
         .Nop | .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Unreachable -> {}
     }
 }
 
-ir_opt_renamed: fn(replace: [Int], slot: Int) -> Int {
-    if slot < 0 || slot >= replace.len() || replace[slot] < 0 { return slot }
-    replace[slot]
+opt_renamed: fn(slot_map: [Int], slot: Int) -> Int {
+    if slot < 0 || slot >= slot_map.len() || slot_map[slot] < 0 { return slot }
+    slot_map[slot]
 }
 
 // ---------------------------------------------------------------------------
@@ -1101,23 +1024,23 @@ ir_opt_renamed: fn(replace: [Int], slot: Int) -> Int {
 // first already. The table keeps per (op, fields) the latest instruction,
 // so a twin in an arm the later one cannot see gives way to it.
 
-ir_opt_common: fn(m: IRModule, f: ^IRFunction, facts: OptFacts) -> Int {
+opt_common: fn(m: shared3.Module, f: ^shared3.Function, facts: shared3.Facts) -> Int {
     ^seen: [Int:Int]{}
     ^changed: 0
     loop at in 0..<f.op.len() {
-        key: ir_opt_common_key(m, f, facts, at)
+        key: opt_common_key(m, f, facts, at)
         if key < 0 { skip }
         twin: seen.get(key) ?? -1
         seen[key] = at
         if twin < 0 { skip }
         x: f.dst[at]
         y: f.dst[twin]
-        if f.slot_type[x] != f.slot_type[y] || ir_opt_reaching_def(f, facts, y, at) != twin { skip }
-        if !ir_opt_holds(f, facts, f.a[at], twin, at) { skip }
-        if ir_x64_read_form(f.op[at]) == IR_X64_READS_AB && !ir_opt_holds(f, facts, f.b[at], twin, at) {
+        if f.slot_type[x] != f.slot_type[y] || shared3.reaching_def(f, facts, y, at) != twin { skip }
+        if !opt_holds(f, facts, f.a[at], twin, at) { skip }
+        if shared3.x64_read_form(f.op[at]) == shared3.X64_READS_AB && !opt_holds(f, facts, f.b[at], twin, at) {
             skip
         }
-        f.op[at] = IROp.Move
+        f.op[at] = shared3.Op2.Move
         f.a[at] = y
         f.b[at] = -1
         f.c[at] = -1
@@ -1129,11 +1052,11 @@ ir_opt_common: fn(m: IRModule, f: ^IRFunction, facts: OptFacts) -> Int {
 
 // The table key of instruction `at` for ir_opt_common, -1 when it is no
 // candidate: its op's code and fields packed in 53 bits.
-ir_opt_common_key: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int) -> Int {
-    code: ir_opt_common_code(f.op[at])
+opt_common_key: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, at: Int) -> Int {
+    code: opt_common_code(f.op[at])
     if code == 0 { return -1 }
     x: f.dst[at]
-    if x < f.param_count || facts.defs[x] != 1 || m.types[f.slot_type[x]].drop != name_empty() { return -1 }
+    if x < f.param_count || facts.defs[x] != 1 || m.types[f.slot_type[x]].drop != names.name_empty() { return -1 }
     a: f.a[at]
     b: f.b[at]
     c: f.c[at]
@@ -1143,7 +1066,7 @@ ir_opt_common_key: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int) -> I
 }
 
 // ir_opt_common's code of `op`, 0 for none.
-ir_opt_common_code: fn(op: IROp) -> Int {
+opt_common_code: fn(op: shared3.Op2) -> Int {
     if op == {
         .Add -> 1
         .Sub -> 2
@@ -1165,11 +1088,11 @@ ir_opt_common_code: fn(op: IROp) -> Int {
 }
 
 // Whether operand `slot` holds at `at` the value it held at `twin`.
-ir_opt_holds: fn(f: IRFunction, facts: OptFacts, slot: Int, twin: Int, at: Int) -> Bool {
+opt_holds: fn(f: shared3.Function, facts: shared3.Facts, slot: Int, twin: Int, at: Int) -> Bool {
     if slot < 0 { return false }
     if slot < f.param_count { return facts.defs[slot] == 1 }
-    def: ir_opt_reaching_def(f, facts, slot, twin)
-    def >= 0 && ir_opt_reaching_def(f, facts, slot, at) == def
+    def: shared3.reaching_def(f, facts, slot, twin)
+    def >= 0 && shared3.reaching_def(f, facts, slot, at) == def
 }
 
 // ---------------------------------------------------------------------------
@@ -1179,24 +1102,24 @@ ir_opt_holds: fn(f: IRFunction, facts: OptFacts, slot: Int, twin: Int, at: Int) 
 // header's length through p is marked IR_LOAD_LENGTH first: its address no
 // longer names the List, and OptRange bounds the length by the mark.
 
-ir_opt_addresses: fn(m: IRModule, f: ^IRFunction, facts: OptFacts) -> Int {
+opt_addresses: fn(m: shared3.Module, f: ^shared3.Function, facts: shared3.Facts) -> Int {
     ^changed: 0
     loop at in 0..<f.op.len() {
         op: f.op[at]
         if op == .Offset || op == .Load || op == .Store || op == .StreamStore {
-            def: ir_opt_address_def(f, facts, f.a[at], at)
+            def: opt_address_def(f, facts, f.a[at], at)
             if def < 0 { skip }
-            if op == .Load && ir_range_length_load(m, f, at) { f.c[at] = IR_LOAD_LENGTH }
+            if op == .Load && shared3.range_length_load(m, f, at) { f.c[at] = shared3.LOAD_LENGTH }
             f.b[at] = f.b[at] + f.b[def]
             f.a[at] = f.a[def]
             changed += 1
         } else if op == .CopyBytes {
-            target: ir_opt_address_def(f, facts, f.a[at], at)
+            target: opt_address_def(f, facts, f.a[at], at)
             if target >= 0 && f.b[target] == 0 {
                 f.a[at] = f.a[target]
                 changed += 1
             }
-            source: ir_opt_address_def(f, facts, f.b[at], at)
+            source: opt_address_def(f, facts, f.b[at], at)
             if source >= 0 && f.b[source] == 0 {
                 f.b[at] = f.a[source]
                 changed += 1
@@ -1208,21 +1131,21 @@ ir_opt_addresses: fn(m: IRModule, f: ^IRFunction, facts: OptFacts) -> Int {
 
 // The `offset slot <- t k` that gives address `slot` its value at `at`,
 // when t holds there the value it had at that Offset; -1 otherwise.
-ir_opt_address_def: fn(f: IRFunction, facts: OptFacts, slot: Int, at: Int) -> Int {
+opt_address_def: fn(f: shared3.Function, facts: shared3.Facts, slot: Int, at: Int) -> Int {
     if slot < 0 { return -1 }
-    def: ir_opt_reaching_def(f, facts, slot, at)
+    def: shared3.reaching_def(f, facts, slot, at)
     if def < 0 || f.op[def] != .Offset { return -1 }
     base: f.a[def]
     if base < 0 || base == slot { return -1 }
     if base < f.param_count { return if facts.defs[base] == 1 { def } else { -1 } }
-    if ir_opt_reaching_def(f, facts, base, at) < 0 { return -1 }
+    if shared3.reaching_def(f, facts, base, at) < 0 { return -1 }
     def
 }
 
 // ---------------------------------------------------------------------------
 // Coalescing.
 
-ir_opt_coalesce: fn(f: ^IRFunction, facts: OptFacts, report: ^IROptReport) -> Int {
+opt_coalesce: fn(f: ^shared3.Function, facts: shared3.Facts, report: ^shared3.Report) -> Int {
     ^changed: 0
     ^reads: [Int]{}
     loop at in 0..<f.op.len() {
@@ -1236,11 +1159,11 @@ ir_opt_coalesce: fn(f: ^IRFunction, facts: OptFacts, report: ^IROptReport) -> In
         if def < 0 || def >= at || f.dst[def] != t { skip }
         ^clean: true
         loop k in (def + 1)..<at {
-            if ir_opt_structural(f.op[k]) || ir_x64_write(f, k) == x {
+            if shared3.opt_structural(f.op[k]) || shared3.x64_write(f, k) == x {
                 clean = false
                 break
             }
-            ir_x64_reads_into(f, k, ^reads)
+            shared3.x64_reads_into(f, k, ^reads)
             loop slot in reads {
                 if slot == x { clean = false }
             }
@@ -1248,8 +1171,8 @@ ir_opt_coalesce: fn(f: ^IRFunction, facts: OptFacts, report: ^IROptReport) -> In
         }
         if !clean { skip }
         f.dst[def] = x
-        ir_opt_rebind(^f, t, x)
-        ir_opt_kill(^f, at)
+        opt_rebind(^f, t, x)
+        shared3.kill2(^f, at)
         report.copies_coalesced += 1
         changed += 1
     }
@@ -1259,74 +1182,25 @@ ir_opt_coalesce: fn(f: ^IRFunction, facts: OptFacts, report: ^IROptReport) -> In
 // ---------------------------------------------------------------------------
 // Address sums.
 
-// The last pass of each function (Opt.jet ir_opt_function): a wrapping word
-// Add whose one reader is the address of a later memory access moves to just
-// before that access, and a wrapping word Mul whose one reader is such a sum
-// moves to just before the sum. A pointer step (core.mem `offset`) adds
-// words and copies the sum into a pointer that the access reads: that Copy
-// moves to just before the access, and the sum and its product move up to
-// it as they do to the access. A memory access is a Load, a Store, or a
-// call of an inline template (an `#FFI(asm)` leaf, keyed "<key>#asm")
-// through its first argument. Only plain instructions may sit between: no
-// structured control, no call of a body, runtime routine or stop poll, and
-// none writes the moved instruction's operands or result, so its operands
-// hold the same values at the new place. Nothing then holds the sum across
-// the instructions between, and it sits where an addressing mode can take it
-// (X64Select ir_x64_indexed). Pure word arithmetic moves within one
-// straight-line run, so the program means the same on every target.
-// Instructions are visited last first: a move shifts only instructions after
-// the one moved. `keys` are the module's function keys by id.
-ir_opt_sink_addresses: fn(m: IRModule, keys: [String], f: ^IRFunction) -> Int {
-    count: f.op.len()
-    if count < 3 { return 0 }
-    ^first_cand: -1
-    ^has_access: false
-    loop at in 0..<count {
-        op: f.op[at]
-        if first_cand < 0 && (op == .Copy || ((op == .Add || op == .Mul) && f.c[at] == IR_OVERFLOW_WRAP)) {
-            first_cand = at
-        } else if first_cand >= 0 && at >= first_cand + 2 {
-            if op == .Load || op == .Store || op == .StreamStore || (op == .Call && f.c[at] >= 1 && ir_opt_template_call(keys, f, at)) {
-                has_access = true
-                break
-            }
-        }
-    }
-    if !has_access { return 0 }
-    facts: ir_opt_facts(f)
-    ^changed: 0
-    ^reads: [Int]{}
-    ^at: count - 1
-    loop at >= 0 {
-        to: ir_opt_sink_target(m, keys, f, facts, at, ^reads)
-        if to > at + 1 {
-            ir_opt_rotate(^f, at, to - 1)
-            changed += 1
-        }
-        at -= 1
-    }
-    changed
-}
-
 // The reader instruction `at` moves next to (ir_opt_sink_addresses), else -1.
-ir_opt_sink_target: fn(m: IRModule, keys: [String], f: IRFunction, facts: OptFacts, at: Int, reads: ^[Int]) -> Int {
+opt_sink_target: fn(m: shared3.Module, keys: [String], f: shared3.Function, facts: shared3.Facts, at: Int, reads: ^[Int]) -> Int {
     op: f.op[at]
-    step: ir_x64_pointer_copy(m, f, at)
-    if !step && ((op != .Add && op != .Mul) || f.c[at] != IR_OVERFLOW_WRAP) { return -1 }
+    step: shared3.x64_pointer_copy(m, f, at)
+    if !step && ((op != .Add && op != .Mul) || f.c[at] != shared3.OVERFLOW_WRAP) { return -1 }
     sum: f.dst[at]
     if sum < f.param_count || facts.defs[sum] != 1 || facts.uses[sum] != 1 { return -1 }
-    if !step && ir_opt_type(m, f, sum).kind != .Word { return -1 }
+    if !step && opt_type(m, f, sum).kind != .Word { return -1 }
     left: f.a[at]
     right: f.b[at]
     ^k: at + 1
     loop k < f.op.len() {
-        if ir_opt_structural(f.op[k]) { return -1 }
-        ir_x64_reads_into(f, k, ^reads)
+        if shared3.opt_structural(f.op[k]) { return -1 }
+        shared3.x64_reads_into(f, k, ^reads)
         loop slot in reads {
-            if slot == sum { return if ir_opt_addresses_at(m, keys, f, op, sum, k) { k } else { -1 } }
+            if slot == sum { return if opt_addresses_at(m, keys, f, op, sum, k) { k } else { -1 } }
         }
-        if !ir_opt_plain(keys, f, k) { return -1 }
-        written: ir_x64_write(f, k)
+        if !opt_plain(keys, f, k) { return -1 }
+        written: shared3.x64_write(f, k)
         if written >= 0 && (written == left || written == right || written == sum) { return -1 }
         k += 1
     }
@@ -1337,50 +1211,50 @@ ir_opt_sink_target: fn(m: IRModule, keys: [String], f: IRFunction, facts: OptFac
 // (`op` Copy), as that address or the word a pointer Copy right before the
 // access copies (`op` Add), or as an operand of a wrapping Add that is such
 // an address right after it (`op` Mul).
-ir_opt_addresses_at: fn(m: IRModule, keys: [String], f: IRFunction, op: IROp, slot: Int, k: Int) -> Bool {
-    if op == .Copy { return ir_opt_access_address(keys, f, k) == slot }
-    if op == .Add { return ir_opt_addressed(m, keys, f, slot, k) }
-    if f.op[k] != .Add || f.c[k] != IR_OVERFLOW_WRAP || k + 1 >= f.op.len() { return false }
-    ir_opt_addressed(m, keys, f, f.dst[k], k + 1)
+opt_addresses_at: fn(m: shared3.Module, keys: [String], f: shared3.Function, op: shared3.Op2, slot: Int, k: Int) -> Bool {
+    if op == .Copy { return opt_access_address(keys, f, k) == slot }
+    if op == .Add { return opt_addressed(m, keys, f, slot, k) }
+    if f.op[k] != .Add || f.c[k] != shared3.OVERFLOW_WRAP || k + 1 >= f.op.len() { return false }
+    opt_addressed(m, keys, f, f.dst[k], k + 1)
 }
 
 // Whether instruction `k` is a memory access whose address is `slot`, or a
 // pointer Copy of `slot` whose pointer the access right after it reads as
 // its address.
-ir_opt_addressed: fn(m: IRModule, keys: [String], f: IRFunction, slot: Int, k: Int) -> Bool {
-    if ir_opt_access_address(keys, f, k) == slot { return true }
-    if f.op[k] != .Copy || f.a[k] != slot || k + 1 >= f.op.len() || !ir_x64_pointer_copy(m, f, k) {
+opt_addressed: fn(m: shared3.Module, keys: [String], f: shared3.Function, slot: Int, k: Int) -> Bool {
+    if opt_access_address(keys, f, k) == slot { return true }
+    if f.op[k] != .Copy || f.a[k] != slot || k + 1 >= f.op.len() || !shared3.x64_pointer_copy(m, f, k) {
         return false
     }
-    ir_opt_access_address(keys, f, k + 1) == f.dst[k]
+    opt_access_address(keys, f, k + 1) == f.dst[k]
 }
 
 // The address slot memory access `k` reads, else -1.
-ir_opt_access_address: fn(keys: [String], f: IRFunction, k: Int) -> Int {
+opt_access_address: fn(keys: [String], f: shared3.Function, k: Int) -> Int {
     op: f.op[k]
     if op == .Load || op == .Store || op == .StreamStore { return f.a[k] }
-    if ir_opt_template_call(keys, f, k) && f.c[k] >= 1 { return f.args[f.b[k]] }
+    if opt_template_call(keys, f, k) && f.c[k] >= 1 { return f.args[f.b[k]] }
     return -1
 }
 
 // Whether instruction `k` calls an inline template: an `#FFI(asm)` leaf
 // other than the stop polls, which the selector calls.
-ir_opt_template_call: fn(keys: [String], f: IRFunction, k: Int) -> Bool {
+opt_template_call: fn(keys: [String], f: shared3.Function, k: Int) -> Bool {
     if f.op[k] != .Call || f.a[k] < 0 || f.a[k] >= keys.len() { return false }
     key: keys[f.a[k]]
-    key.ends_with("#asm") && !ir_stop_key(key)
+    key.ends_with("#asm") && !shared3.stop_key(key)
 }
 
 // Whether instruction `k` calls nothing but an inline template: no body,
 // runtime routine, release (Drop, Close) or runtime-backed operation.
-ir_opt_plain: fn(keys: [String], f: IRFunction, k: Int) -> Bool {
+opt_plain: fn(keys: [String], f: shared3.Function, k: Int) -> Bool {
     op: f.op[k]
-    if op == .Call { return ir_opt_template_call(keys, f, k) }
+    if op == .Call { return opt_template_call(keys, f, k) }
     op != .CallRuntime && op != .CallIndirect && op != .Drop && op != .Close && op != .CopyBytes && op != .IntBig && op != .ConstBigInt
 }
 
 // Moves instruction `from` to `to` (> from); the ones between move up one.
-ir_opt_rotate: fn(f: ^IRFunction, from: Int, to: Int) {
+opt_rotate: fn(f: ^shared3.Function, from: Int, to: Int) {
     op: f.op[from]
     dst: f.dst[from]
     a: f.a[from]
@@ -1406,71 +1280,48 @@ ir_opt_rotate: fn(f: ^IRFunction, from: Int, to: Int) {
 // ---------------------------------------------------------------------------
 // Dead code.
 
-// Whether instruction `at` does nothing but write its result.
-ir_opt_removable: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
-    op: f.op[at]
-    if op == {
-        .Const | .ConstText | .ConstBigInt | .DataAddress | .FunctionAddress | .StackAddress | .Offset | .Load | .Not | .Sqrt | .IntBig | .Convert | .Copy | .Move -> return true
-        .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> return true
-        .Add | .Sub | .Mul | .Neg | .BitAnd | .BitOr | .BitXor | .Div | .Shl | .Shr -> {
-            kind: ir_opt_type(m, f, f.a[at]).kind
-            if kind == .Float || kind == .Float32 {
-                return op != .BitAnd && op != .BitOr && op != .BitXor && op != .Shl && op != .Shr
-            }
-            if kind == .Int { return op != .Div && op != .Shl && op != .Shr }
-            if kind == .Word {
-                if op == .BitAnd || op == .BitOr || op == .BitXor { return true }
-                if op == .Div { return false }
-                return f.c[at] == IR_OVERFLOW_WRAP
-            }
-            return false
-        }
-        .Nop | .Drop | .Close | .Rem | .FloorDiv | .Mod | .Call | .CallRuntime | .CallIndirect | .Store | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .StreamStore -> return false
-    }
-}
-
 // `facts` are the function's as it is now; each sweep after one that removed
 // something reads new ones, refilled in place (ir_opt_facts_refill).
-ir_opt_dead: fn(m: IRModule, f: ^IRFunction, facts: ^OptFacts, report: ^IROptReport) -> Int {
-    ^total: ir_opt_dead_sweep(m, ^f, facts)
+opt_dead: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts, report: ^shared3.Report) -> Int {
+    ^total: opt_dead_sweep(m, ^f, facts)
     ^removed: total
     loop removed > 0 {
-        ir_opt_facts_refill_counts(f, ^facts)
-        removed = ir_opt_dead_sweep(m, ^f, facts)
+        shared3.facts_refill_counts(f, ^facts)
+        removed = opt_dead_sweep(m, ^f, facts)
         total += removed
     }
     report.dead_removed += total
     total
 }
 
-ir_opt_dead_sweep: fn(m: IRModule, f: ^IRFunction, facts: OptFacts) -> Int {
+opt_dead_sweep: fn(m: shared3.Module, f: ^shared3.Function, facts: shared3.Facts) -> Int {
     ^removed: 0
-    enter: ir_interned_name(m, "jet_rt_cleanup_enter") ?? -2
-    leave: ir_interned_name(m, "jet_rt_cleanup_leave") ?? -2
+    enter: shared3.interned_name(m, "jet_rt_cleanup_enter") ?? -2
+    leave: shared3.interned_name(m, "jet_rt_cleanup_leave") ?? -2
     loop at in 0..<f.op.len() {
         op: f.op[at]
         if op == .Drop {
             slot: f.a[at]
-            immortal: ir_opt_text_at(f, facts, slot, at) != None
-            if immortal || (ir_opt_type(m, f, slot).kind == .Int && (ir_opt_const_at(f, facts, slot, at) != None || ir_opt_masked_at(f, facts, slot, at) != None)) {
-                ir_opt_kill(^f, at)
+            immortal: shared3.text_at(f, facts, slot, at) != None
+            if immortal || (opt_type(m, f, slot).kind == .Int && (shared3.const_at(f, facts, slot, at) != None || opt_masked_at(f, facts, slot, at) != None)) {
+                shared3.kill2(^f, at)
                 removed += 1
             }
             skip
         }
         if op == .CallRuntime && f.a[at] == leave && f.c[at] == 1 {
-            opened: ir_opt_empty_cleanup(f, facts, at, enter)
+            opened: opt_empty_cleanup(f, facts, at, enter)
             if opened >= 0 {
-                ir_opt_kill(^f, opened)
-                ir_opt_kill(^f, at)
+                shared3.kill2(^f, opened)
+                shared3.kill2(^f, at)
                 removed += 2
             }
             skip
         }
         dst: f.dst[at]
         if dst < 0 || facts.uses[dst] != 0 { skip }
-        if !ir_opt_removable(m, f, at) && !ir_opt_quiet_division(m, f, facts, at) { skip }
-        ir_opt_kill(^f, at)
+        if !shared3.opt_removable(m, f, at) && !opt_quiet_division(m, f, facts, at) { skip }
+        shared3.kill2(^f, at)
         removed += 1
     }
     removed
@@ -1481,7 +1332,7 @@ ir_opt_dead_sweep: fn(m: IRModule, f: ^IRFunction, facts: OptFacts) -> Int {
 // (route `enter`); else -1. Such a scope cleans nothing (a stop edge whose
 // drops the facts removed), and leaving it restores what entering it saved:
 // both calls go.
-ir_opt_empty_cleanup: fn(f: IRFunction, facts: OptFacts, at: Int, enter: Int) -> Int {
+opt_empty_cleanup: fn(f: shared3.Function, facts: shared3.Facts, at: Int, enter: Int) -> Int {
     token: f.args[f.b[at]]
     if token < 0 || facts.uses[token] != 1 || facts.defs[token] != 1 { return -1 }
     ^opened: at - 1
@@ -1495,25 +1346,25 @@ ir_opt_empty_cleanup: fn(f: IRFunction, facts: OptFacts, at: Int, enter: Int) ->
 // A division or remainder of an Int or a word by a positive constant: it
 // cannot stop (no zero divisor, no MIN / -1), so unread it only writes its
 // result.
-ir_opt_quiet_division: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int) -> Bool {
+opt_quiet_division: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, at: Int) -> Bool {
     op: f.op[at]
     if op != .Div && op != .Rem && op != .FloorDiv && op != .Mod { return false }
-    kind: ir_opt_type(m, f, f.a[at]).kind
+    kind: opt_type(m, f, f.a[at]).kind
     if kind != .Int && kind != .Word { return false }
-    divisor: ir_opt_const_at(f, facts, f.b[at], at) ?? return false
+    divisor: shared3.const_at(f, facts, f.b[at], at) ?? return false
     divisor > 0
 }
 
 // ---------------------------------------------------------------------------
 // Structure: `br 0` that only falls through, and empty constructs.
 
-ir_opt_next_live: fn(f: IRFunction, from: Int) -> Int {
+opt_next_live: fn(f: shared3.Function, from: Int) -> Int {
     ^at: from
     loop at < f.op.len() && f.op[at] == .Nop { at += 1 }
     at
 }
 
-ir_opt_structure: fn(f: ^IRFunction, report: ^IROptReport) -> Int {
+opt_structure: fn(f: ^shared3.Function, report: ^shared3.Report) -> Int {
     ^changed: 0
     ^open: [Int]{}
     ^at: 0
@@ -1521,20 +1372,20 @@ ir_opt_structure: fn(f: ^IRFunction, report: ^IROptReport) -> Int {
         op: f.op[at]
         if op == {
             .Block | .Loop | .If -> {
-                after: ir_opt_next_live(f, at + 1)
+                after: opt_next_live(f, at + 1)
                 if after < f.op.len() && f.op[after] == .End {
-                    ir_opt_kill(^f, at)
-                    ir_opt_kill(^f, after)
+                    shared3.kill2(^f, at)
+                    shared3.kill2(^f, after)
                     changed += 1
                     at = after + 1
                     skip
                 }
                 if op == .If && after < f.op.len() && f.op[after] == .Else {
-                    closing: ir_opt_next_live(f, after + 1)
+                    closing: opt_next_live(f, after + 1)
                     if closing < f.op.len() && f.op[closing] == .End {
-                        ir_opt_kill(^f, at)
-                        ir_opt_kill(^f, after)
-                        ir_opt_kill(^f, closing)
+                        shared3.kill2(^f, at)
+                        shared3.kill2(^f, after)
+                        shared3.kill2(^f, closing)
                         changed += 1
                         at = closing + 1
                         skip
@@ -1546,9 +1397,9 @@ ir_opt_structure: fn(f: ^IRFunction, report: ^IROptReport) -> Int {
             .Br -> {
                 if f.a[at] == 0 && open.len() > 0 {
                     target: f.op[open[open.len() - 1]]
-                    after: ir_opt_next_live(f, at + 1)
+                    after: opt_next_live(f, at + 1)
                     if after < f.op.len() && target != .Loop && (f.op[after] == .End || (f.op[after] == .Else && target == .If)) {
-                        ir_opt_kill(^f, at)
+                        shared3.kill2(^f, at)
                         changed += 1
                     }
                 }
@@ -1564,7 +1415,7 @@ ir_opt_structure: fn(f: ^IRFunction, report: ^IROptReport) -> Int {
 // A Block no Br targets is only nesting: it goes, and every Br inside it
 // that leaves past it counts one construct fewer. One Block at a time, in
 // order, each over the depths the previous ones left.
-ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
+opt_unwrap: fn(f: ^shared3.Function) -> Int {
     ^has_block: false
     loop op in f.op {
         if op == .Block {
@@ -1573,7 +1424,7 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
         }
     }
     if !has_block { return 0 }
-    nesting: ir_opt_nesting(f)
+    nesting: opt_nesting(f)
     ^changed: 0
     loop at in 0..<f.op.len() {
         if f.op[at] != .Block { skip }
@@ -1597,8 +1448,8 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
             if op == .BrIf && f.b[k] > depth { f.b[k] = f.b[k] - 1 }
             if op == .Block || op == .Loop || op == .If { depth += 1 }
         }
-        ir_opt_kill(^f, at)
-        ir_opt_kill(^f, end)
+        shared3.kill2(^f, at)
+        shared3.kill2(^f, end)
         changed += 1
     }
     changed
@@ -1608,31 +1459,31 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
 // `x & -2`, and IR Lint finds nothing after any pass.
 #Test("A floored quotient times its power-of-two divisor is the dividend masked") {
     loop level in 1..<3 {
-        ^m: ir_module_new()
-        exact: ir_scalar_type_row(^m, TYPE_ID_INT)
-        flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-        ^g: ir_function_new(^m, "even", "test:even.jet.even", "", "even.jet", 1)
-        x: ir_slot(^g, exact, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
+        ^m: shared3.module_new()
+        exact: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+        flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+        ^g: shared3.function_new(^m, "even", "test:even.jet.even", "", "even.jet", 1)
+        x: shared3.slot2(^g, exact, shared3.SlotKind.Param, shared3.intern_name(^m, "x"), 1)
         g.result = flag
-        two: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Const, two, 2, -1, -1, 2)
-        half: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.FloorDiv, half, x, two, IR_OVERFLOW_TRAP, 2)
-        factor: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Const, factor, 2, -1, -1, 2)
-        twice: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Mul, twice, half, factor, IR_OVERFLOW_TRAP, 2)
-        ^_: ir_emit(^g, IROp.Drop, -1, half, -1, -1, 2)
-        same: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Eq, same, twice, x, -1, 2)
-        ^_: ir_emit(^g, IROp.Drop, -1, twice, -1, -1, 2)
-        ^_: ir_emit(^g, IROp.Return, -1, same, -1, -1, 2)
+        two: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Const, two, 2, -1, -1, 2)
+        half: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.FloorDiv, half, x, two, shared3.OVERFLOW_TRAP, 2)
+        factor: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Const, factor, 2, -1, -1, 2)
+        twice: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Mul, twice, half, factor, shared3.OVERFLOW_TRAP, 2)
+        ^_: shared3.emit2(^g, shared3.Op2.Drop, -1, half, -1, -1, 2)
+        same: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Eq, same, twice, x, -1, 2)
+        ^_: shared3.emit2(^g, shared3.Op2.Drop, -1, twice, -1, -1, 2)
+        ^_: shared3.emit2(^g, shared3.Op2.Return, -1, same, -1, -1, 2)
         m.entry = 0
-        ir_function_bind_name(^m, g.key, 0)
+        shared3.function_bind_name(^m, g.key, 0)
         m.functions.push(g)
-        ^options: ir_opt_options(level)
+        ^options: shared3.options2(level)
         options.verify = true
-        report: ir_optimize_module(^m, options, compiler_threads_single())
+        report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
         assert_eq(report.lint.len(), 0)
         f: m.functions[0]
         ^masks: 0
@@ -1648,28 +1499,28 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
 // and the temporary t by p. The bind of a into b follows it to p, the bind
 // of d into e goes (c changes under it), and x is bound to p.
 #Test("A bind follows its slot's replacement only to a slot written once") {
-    ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, TYPE_ID_I64)
-    ^f: ir_function_new(^m, "pick", "test:pick.jet.pick", "", "pick.jet", 1)
-    p: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "p"), 1)
-    a: ir_slot(^f, word, IRSlotKind.Local, ir_intern_name(^m, "a"), 2)
-    b: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
-    d: ir_slot(^f, word, IRSlotKind.Local, ir_intern_name(^m, "d"), 3)
-    e: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
-    c: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
-    x: ir_slot(^f, word, IRSlotKind.Local, ir_intern_name(^m, "x"), 4)
-    t: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^f, IROp.Const, c, 2, -1, -1, 2)
-    ^_: ir_emit(^f, IROp.Const, c, 3, -1, -1, 3)
-    ^_: ir_emit(^f, IROp.Return, -1, c, -1, -1, 4)
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    ^f: shared3.function_new(^m, "pick", "test:pick.jet.pick", "", "pick.jet", 1)
+    p: shared3.slot2(^f, word, shared3.SlotKind.Param, shared3.intern_name(^m, "p"), 1)
+    a: shared3.slot2(^f, word, shared3.SlotKind.Local, shared3.intern_name(^m, "a"), 2)
+    b: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+    d: shared3.slot2(^f, word, shared3.SlotKind.Local, shared3.intern_name(^m, "d"), 3)
+    e: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+    c: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+    x: shared3.slot2(^f, word, shared3.SlotKind.Local, shared3.intern_name(^m, "x"), 4)
+    t: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, c, 2, -1, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, c, 3, -1, -1, 3)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, c, -1, -1, 4)
     f.binds = [Int]{a, b, d, e}
     ^replace: [loop _ in 0..<f.slot_type.len() { -1 }]
     replace[b] = p
     replace[e] = c
     replace[x] = p
     replace[t] = p
-    facts: ir_opt_facts(f)
-    ir_opt_propagate_binds(^f, facts, replace)
+    facts: shared3.facts3(f)
+    opt_propagate_binds(^f, facts, replace)
     assert_eq(f.binds, [Int]{a, p, x, p})
 }
 
@@ -1678,33 +1529,33 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
 // three Muls and one Add are left, and IR Lint finds nothing after any pass.
 #Test("A Float value computed again from the same operands is the first one") {
     loop level in 1..<3 {
-        ^m: ir_module_new()
-        float: ir_scalar_type_row(^m, TYPE_ID_FLOAT)
-        ^g: ir_function_new(^m, "hyp", "test:hyp.jet.hyp", "", "hyp.jet", 1)
-        x: ir_slot(^g, float, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
-        y: ir_slot(^g, float, IRSlotKind.Param, ir_intern_name(^m, "y"), 1)
+        ^m: shared3.module_new()
+        float: shared3.scalar_type_row(^m, foundation.TYPE_ID_FLOAT)
+        ^g: shared3.function_new(^m, "hyp", "test:hyp.jet.hyp", "", "hyp.jet", 1)
+        x: shared3.slot2(^g, float, shared3.SlotKind.Param, shared3.intern_name(^m, "x"), 1)
+        y: shared3.slot2(^g, float, shared3.SlotKind.Param, shared3.intern_name(^m, "y"), 1)
         g.result = float
         ^sums: [Int]{}
         loop _ in 0..<2 {
-            xx: ir_slot(^g, float, IRSlotKind.Temp, -1, 0)
-            ^_: ir_emit(^g, IROp.Mul, xx, x, x, -1, 2)
-            yy: ir_slot(^g, float, IRSlotKind.Temp, -1, 0)
-            ^_: ir_emit(^g, IROp.Mul, yy, y, y, -1, 2)
-            sum: ir_slot(^g, float, IRSlotKind.Temp, -1, 0)
-            ^_: ir_emit(^g, IROp.Add, sum, xx, yy, -1, 2)
+            xx: shared3.slot2(^g, float, shared3.SlotKind.Temp, -1, 0)
+            ^_: shared3.emit2(^g, shared3.Op2.Mul, xx, x, x, -1, 2)
+            yy: shared3.slot2(^g, float, shared3.SlotKind.Temp, -1, 0)
+            ^_: shared3.emit2(^g, shared3.Op2.Mul, yy, y, y, -1, 2)
+            sum: shared3.slot2(^g, float, shared3.SlotKind.Temp, -1, 0)
+            ^_: shared3.emit2(^g, shared3.Op2.Add, sum, xx, yy, -1, 2)
             sums.push(sum)
         }
-        root: ir_slot(^g, float, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Sqrt, root, sums[1], -1, -1, 2)
-        out: ir_slot(^g, float, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Mul, out, sums[0], root, -1, 2)
-        ^_: ir_emit(^g, IROp.Return, -1, out, -1, -1, 2)
+        root: shared3.slot2(^g, float, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Sqrt, root, sums[1], -1, -1, 2)
+        out: shared3.slot2(^g, float, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Mul, out, sums[0], root, -1, 2)
+        ^_: shared3.emit2(^g, shared3.Op2.Return, -1, out, -1, -1, 2)
         m.entry = 0
-        ir_function_bind_name(^m, g.key, 0)
+        shared3.function_bind_name(^m, g.key, 0)
         m.functions.push(g)
-        ^options: ir_opt_options(level)
+        ^options: shared3.options2(level)
         options.verify = true
-        report: ir_optimize_module(^m, options, compiler_threads_single())
+        report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
         assert_eq(report.lint.len(), 0)
         f: m.functions[0]
         ^muls: 0
@@ -1723,44 +1574,44 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
 // copy is left, and IR Lint finds nothing after any pass.
 #Test("A short-circuit Bool read only by a branch becomes branches on its operands") {
     loop level in 1..<3 {
-        ^m: ir_module_new()
-        exact: ir_scalar_type_row(^m, TYPE_ID_INT)
-        flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-        ^g: ir_function_new(^m, "pick", "test:pick.jet.pick", "", "pick.jet", 1)
-        p: ir_slot(^g, flag, IRSlotKind.Param, ir_intern_name(^m, "p"), 1)
-        q: ir_slot(^g, flag, IRSlotKind.Param, ir_intern_name(^m, "q"), 1)
+        ^m: shared3.module_new()
+        exact: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+        flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+        ^g: shared3.function_new(^m, "pick", "test:pick.jet.pick", "", "pick.jet", 1)
+        p: shared3.slot2(^g, flag, shared3.SlotKind.Param, shared3.intern_name(^m, "p"), 1)
+        q: shared3.slot2(^g, flag, shared3.SlotKind.Param, shared3.intern_name(^m, "q"), 1)
         g.result = exact
-        both: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Copy, both, p, -1, -1, 2)
-        ^_: ir_open_if(^g, p, 2)
-        ^_: ir_emit(^g, IROp.Copy, both, q, -1, -1, 2)
-        ir_end(^g, 2)
-        ^_: ir_open_if(^g, both, 2)
-        one: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 2)
-        ^_: ir_emit(^g, IROp.Return, -1, one, -1, -1, 2)
-        ir_end(^g, 2)
-        either: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Copy, either, p, -1, -1, 3)
-        unset: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Not, unset, p, -1, -1, 3)
-        ^_: ir_open_if(^g, unset, 3)
-        ^_: ir_emit(^g, IROp.Copy, either, q, -1, -1, 3)
-        ir_end(^g, 3)
-        ^_: ir_open_if(^g, either, 3)
-        two: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Const, two, 2, -1, -1, 3)
-        ^_: ir_emit(^g, IROp.Return, -1, two, -1, -1, 3)
-        ir_end(^g, 3)
-        zero: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Const, zero, 0, -1, -1, 4)
-        ^_: ir_emit(^g, IROp.Return, -1, zero, -1, -1, 4)
+        both: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Copy, both, p, -1, -1, 2)
+        ^_: shared3.open_if(^g, p, 2)
+        ^_: shared3.emit2(^g, shared3.Op2.Copy, both, q, -1, -1, 2)
+        shared3.end2(^g, 2)
+        ^_: shared3.open_if(^g, both, 2)
+        one: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Const, one, 1, -1, -1, 2)
+        ^_: shared3.emit2(^g, shared3.Op2.Return, -1, one, -1, -1, 2)
+        shared3.end2(^g, 2)
+        either: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Copy, either, p, -1, -1, 3)
+        unset: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Not, unset, p, -1, -1, 3)
+        ^_: shared3.open_if(^g, unset, 3)
+        ^_: shared3.emit2(^g, shared3.Op2.Copy, either, q, -1, -1, 3)
+        shared3.end2(^g, 3)
+        ^_: shared3.open_if(^g, either, 3)
+        two: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Const, two, 2, -1, -1, 3)
+        ^_: shared3.emit2(^g, shared3.Op2.Return, -1, two, -1, -1, 3)
+        shared3.end2(^g, 3)
+        zero: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Const, zero, 0, -1, -1, 4)
+        ^_: shared3.emit2(^g, shared3.Op2.Return, -1, zero, -1, -1, 4)
         m.entry = 0
-        ir_function_bind_name(^m, g.key, 0)
+        shared3.function_bind_name(^m, g.key, 0)
         m.functions.push(g)
-        ^options: ir_opt_options(level)
+        ^options: shared3.options2(level)
         options.verify = true
-        report: ir_optimize_module(^m, options, compiler_threads_single())
+        report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
         assert_eq(report.lint.len(), 0)
         assert_eq(report.short_circuits, 2)
         f: m.functions[0]
@@ -1777,42 +1628,42 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
 // nothing after any pass.
 #Test("Every link of a short-circuit chain becomes a branch on its operand") {
     loop level in 1..<3 {
-        ^m: ir_module_new()
-        exact: ir_scalar_type_row(^m, TYPE_ID_INT)
-        flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-        ^g: ir_function_new(^m, "any", "test:any.jet.any", "", "any.jet", 1)
-        p: ir_slot(^g, flag, IRSlotKind.Param, ir_intern_name(^m, "p"), 1)
-        q: ir_slot(^g, flag, IRSlotKind.Param, ir_intern_name(^m, "q"), 1)
-        s: ir_slot(^g, flag, IRSlotKind.Param, ir_intern_name(^m, "s"), 1)
+        ^m: shared3.module_new()
+        exact: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+        flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+        ^g: shared3.function_new(^m, "any", "test:any.jet.any", "", "any.jet", 1)
+        p: shared3.slot2(^g, flag, shared3.SlotKind.Param, shared3.intern_name(^m, "p"), 1)
+        q: shared3.slot2(^g, flag, shared3.SlotKind.Param, shared3.intern_name(^m, "q"), 1)
+        s: shared3.slot2(^g, flag, shared3.SlotKind.Param, shared3.intern_name(^m, "s"), 1)
         g.result = exact
-        outer: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Copy, outer, p, -1, -1, 2)
-        not_p: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Not, not_p, p, -1, -1, 2)
-        ^_: ir_open_if(^g, not_p, 2)
-        inner: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Copy, inner, q, -1, -1, 2)
-        not_q: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Not, not_q, q, -1, -1, 2)
-        ^_: ir_open_if(^g, not_q, 2)
-        ^_: ir_emit(^g, IROp.Copy, inner, s, -1, -1, 2)
-        ir_end(^g, 2)
-        ^_: ir_emit(^g, IROp.Copy, outer, inner, -1, -1, 2)
-        ir_end(^g, 2)
-        ^_: ir_open_if(^g, outer, 2)
-        one: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 2)
-        ^_: ir_emit(^g, IROp.Return, -1, one, -1, -1, 2)
-        ir_end(^g, 2)
-        zero: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Const, zero, 0, -1, -1, 3)
-        ^_: ir_emit(^g, IROp.Return, -1, zero, -1, -1, 3)
+        outer: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Copy, outer, p, -1, -1, 2)
+        not_p: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Not, not_p, p, -1, -1, 2)
+        ^_: shared3.open_if(^g, not_p, 2)
+        inner: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Copy, inner, q, -1, -1, 2)
+        not_q: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Not, not_q, q, -1, -1, 2)
+        ^_: shared3.open_if(^g, not_q, 2)
+        ^_: shared3.emit2(^g, shared3.Op2.Copy, inner, s, -1, -1, 2)
+        shared3.end2(^g, 2)
+        ^_: shared3.emit2(^g, shared3.Op2.Copy, outer, inner, -1, -1, 2)
+        shared3.end2(^g, 2)
+        ^_: shared3.open_if(^g, outer, 2)
+        one: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Const, one, 1, -1, -1, 2)
+        ^_: shared3.emit2(^g, shared3.Op2.Return, -1, one, -1, -1, 2)
+        shared3.end2(^g, 2)
+        zero: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Const, zero, 0, -1, -1, 3)
+        ^_: shared3.emit2(^g, shared3.Op2.Return, -1, zero, -1, -1, 3)
         m.entry = 0
-        ir_function_bind_name(^m, g.key, 0)
+        shared3.function_bind_name(^m, g.key, 0)
         m.functions.push(g)
-        ^options: ir_opt_options(level)
+        ^options: shared3.options2(level)
         options.verify = true
-        report: ir_optimize_module(^m, options, compiler_threads_single())
+        report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
         assert_eq(report.lint.len(), 0)
         assert_eq(report.short_circuits, 2)
         f: m.functions[0]
@@ -1829,39 +1680,39 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
 // nothing after any pass.
 #Test("An address sum moves to just before the access it addresses") {
     loop level in 1..<3 {
-        ^m: ir_module_new()
-        word: ir_scalar_type_row(^m, TYPE_ID_I64)
-        ^g: ir_function_new(^m, "copy", "test:copy.jet.copy", "", "copy.jet", 1)
-        p: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "p"), 1)
-        q: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "q"), 1)
-        i: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "i"), 1)
+        ^m: shared3.module_new()
+        word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+        ^g: shared3.function_new(^m, "copy", "test:copy.jet.copy", "", "copy.jet", 1)
+        p: shared3.slot2(^g, word, shared3.SlotKind.Param, shared3.intern_name(^m, "p"), 1)
+        q: shared3.slot2(^g, word, shared3.SlotKind.Param, shared3.intern_name(^m, "q"), 1)
+        i: shared3.slot2(^g, word, shared3.SlotKind.Param, shared3.intern_name(^m, "i"), 1)
         g.result = word
-        target: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Add, target, p, i, IR_OVERFLOW_WRAP, 2)
-        source: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Add, source, q, i, IR_OVERFLOW_WRAP, 2)
-        both: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Add, both, p, q, IR_OVERFLOW_WRAP, 2)
-        value: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Load, value, source, 0, -1, 2)
-        ^_: ir_emit(^g, IROp.Store, -1, target, 0, value, 2)
-        args: ir_args(^g, [Int]{both, value})
-        ^_: ir_emit(^g, IROp.Call, -1, 1, args, 2, 3)
-        ^_: ir_emit(^g, IROp.Return, -1, value, -1, -1, 3)
-        ^put: ir_function_new(^m, "put", "test:put#asm", "", "copy.jet", 1)
-        ^_: ir_slot(^put, word, IRSlotKind.Param, ir_intern_name(^m, "address"), 1)
-        ^_: ir_slot(^put, word, IRSlotKind.Param, ir_intern_name(^m, "value"), 1)
+        target: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Add, target, p, i, shared3.OVERFLOW_WRAP, 2)
+        source: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Add, source, q, i, shared3.OVERFLOW_WRAP, 2)
+        both: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Add, both, p, q, shared3.OVERFLOW_WRAP, 2)
+        value: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Load, value, source, 0, -1, 2)
+        ^_: shared3.emit2(^g, shared3.Op2.Store, -1, target, 0, value, 2)
+        args: shared3.args2(^g, [Int]{both, value})
+        ^_: shared3.emit2(^g, shared3.Op2.Call, -1, 1, args, 2, 3)
+        ^_: shared3.emit2(^g, shared3.Op2.Return, -1, value, -1, -1, 3)
+        ^put: shared3.function_new(^m, "put", "test:put#asm", "", "copy.jet", 1)
+        ^_: shared3.slot2(^put, word, shared3.SlotKind.Param, shared3.intern_name(^m, "address"), 1)
+        ^_: shared3.slot2(^put, word, shared3.SlotKind.Param, shared3.intern_name(^m, "value"), 1)
         put.asm = true
         put.asm_code = [U8]{0x48, 0x89, 0x37}
-        put.asm_regs = [Int]{X64_RDI, X64_RSI}
+        put.asm_regs = [Int]{encoder.X64_RDI, encoder.X64_RSI}
         m.entry = 0
-        ir_function_bind_name(^m, g.key, 0)
+        shared3.function_bind_name(^m, g.key, 0)
         m.functions.push(g)
-        ir_function_bind_name(^m, put.key, 1)
+        shared3.function_bind_name(^m, put.key, 1)
         m.functions.push(put)
-        ^options: ir_opt_options(level)
+        ^options: shared3.options2(level)
         options.verify = true
-        report: ir_optimize_module(^m, options, compiler_threads_single())
+        report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
         assert_eq(report.lint.len(), 0)
         f: m.functions[0]
         ^accesses: 0
@@ -1882,35 +1733,35 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
 // that reads the pointer, and IR Lint finds nothing after any pass.
 #Test("A pointer step moves to just before the access it addresses") {
     loop level in 1..<3 {
-        ^m: ir_module_new()
-        word: ir_scalar_type_row(^m, TYPE_ID_I64)
-        pointer_row: ir_pointer_row(^m)
-        ^g: ir_function_new(^m, "step", "test:step.jet.step", "", "step.jet", 1)
-        p: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "p"), 1)
-        q: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "q"), 1)
-        i: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "i"), 1)
+        ^m: shared3.module_new()
+        word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+        pointer_row: shared3.pointer_row2(^m)
+        ^g: shared3.function_new(^m, "step", "test:step.jet.step", "", "step.jet", 1)
+        p: shared3.slot2(^g, word, shared3.SlotKind.Param, shared3.intern_name(^m, "p"), 1)
+        q: shared3.slot2(^g, word, shared3.SlotKind.Param, shared3.intern_name(^m, "q"), 1)
+        i: shared3.slot2(^g, word, shared3.SlotKind.Param, shared3.intern_name(^m, "i"), 1)
         g.result = word
-        eight: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Const, eight, 8, -1, -1, 2)
-        scaled: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Mul, scaled, i, eight, IR_OVERFLOW_WRAP, 2)
-        sum: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Add, sum, p, scaled, IR_OVERFLOW_WRAP, 2)
-        pointer: ir_slot(^g, pointer_row, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Copy, pointer, sum, -1, -1, 2)
-        first: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Load, first, q, 0, -1, 3)
-        second: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Load, second, pointer, 0, -1, 3)
-        both: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^g, IROp.Add, both, first, second, IR_OVERFLOW_WRAP, 3)
-        ^_: ir_emit(^g, IROp.Return, -1, both, -1, -1, 3)
+        eight: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Const, eight, 8, -1, -1, 2)
+        scaled: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Mul, scaled, i, eight, shared3.OVERFLOW_WRAP, 2)
+        sum: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Add, sum, p, scaled, shared3.OVERFLOW_WRAP, 2)
+        pointer: shared3.slot2(^g, pointer_row, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Copy, pointer, sum, -1, -1, 2)
+        first: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Load, first, q, 0, -1, 3)
+        second: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Load, second, pointer, 0, -1, 3)
+        both: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Add, both, first, second, shared3.OVERFLOW_WRAP, 3)
+        ^_: shared3.emit2(^g, shared3.Op2.Return, -1, both, -1, -1, 3)
         m.entry = 0
-        ir_function_bind_name(^m, g.key, 0)
+        shared3.function_bind_name(^m, g.key, 0)
         m.functions.push(g)
-        ^options: ir_opt_options(level)
+        ^options: shared3.options2(level)
         options.verify = true
-        report: ir_optimize_module(^m, options, compiler_threads_single())
+        report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
         assert_eq(report.lint.len(), 0)
         f: m.functions[0]
         ^stepped: 0
@@ -1931,24 +1782,180 @@ ir_opt_unwrap: fn(f: ^IRFunction) -> Int {
 // fused Ne stays at the site, so the verdict's compare stays in the verdict
 // function (an emission log's `sites` row names it).
 #Test("A fused compare keeps the inline site of the compare it replaces") {
-    ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, TYPE_ID_U64)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    ^f: ir_function_new(^m, "run", "test:run.jet.run", "", "run.jet", 1)
-    diff: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "diff"), 1)
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_U64)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    ^f: shared3.function_new(^m, "run", "test:run.jet.run", "", "run.jet", 1)
+    diff: shared3.slot2(^f, word, shared3.SlotKind.Param, shared3.intern_name(^m, "diff"), 1)
     f.result = flag
     f.inline_sites = [Int]{0, 0, 2}
-    zero: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^f, IROp.Const, zero, 0, -1, -1, ir_code_line_at(5, 1))
-    ok: ir_slot(^f, flag, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^f, IROp.Eq, ok, diff, zero, -1, ir_code_line_at(5, 1))
-    bad: ir_slot(^f, flag, IRSlotKind.Temp, -1, 0)
-    at: ir_emit(^f, IROp.Not, bad, ok, -1, -1, 2)
-    ^_: ir_emit(^f, IROp.Return, -1, bad, -1, -1, 2)
-    ^report: ir_opt_report(1)
-    facts: ir_opt_facts(f)
-    assert_eq(ir_opt_fuse_compares(m, ^f, facts, ^report), 1)
+    zero: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, zero, 0, -1, -1, shared3.code_line_at(5, 1))
+    ok: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^f, shared3.Op2.Eq, ok, diff, zero, -1, shared3.code_line_at(5, 1))
+    bad: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 0)
+    at: shared3.emit2(^f, shared3.Op2.Not, bad, ok, -1, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, bad, -1, -1, 2)
+    ^report: shared3.report2(1)
+    facts: shared3.facts3(f)
+    assert_eq(opt_fuse_compares(m, ^f, facts, ^report), 1)
     assert(f.op[at] == .Ne && f.a[at] == diff && f.b[at] == zero)
-    assert_eq(ir_code_line_site(f.code_line[at]), 1)
-    assert_eq(ir_code_line_source(f.code_line[at]), 5)
+    assert_eq(shared3.code_line_site(f.code_line[at]), 1)
+    assert_eq(shared3.code_line_source(f.code_line[at]), 5)
+}
+
+shared3: module {
+opt_simplify: fn(m: Module, f: ^Function, report: ^Report) {
+    ^round: 0
+    fixed: interned_name(m, "jet_int_checked_fixed") ?? -2
+    scalars: interned_name(m, "jet_char_len") ?? -2
+    // The facts stay true until a sweep changes the function, so they are
+    // computed again (in place, their buffers reused) only after one does
+    // (most sweeps change nothing, and the last round none). `fresh` says
+    // they describe the function as it is: every sweep up to dead leaves
+    // them so, dead included (it refills after each sweep that removes
+    // something), and the compaction keeps them so (ir_opt_compact_facts).
+    ^facts: facts3(f)
+    ^fresh: true
+    loop round < ROUNDS {
+        if !fresh { facts_refill(f, ^facts) }
+        ^changed: opt_fold(m, ^f, facts, fixed, scalars, ^report)
+        changed += opt_unreachable(^f, ^report)
+        if changed > 0 { facts_refill(f, ^facts) }
+        ^step: opt_fuse_compares(m, ^f, facts, ^report)
+        if step > 0 { facts_refill_counts(f, ^facts) }
+        changed += step
+        step = opt_common(m, ^f, facts)
+        if step > 0 { facts_refill_counts(f, ^facts) }
+        changed += step
+        step = opt_propagate(m, ^f, facts, ^report)
+        if step > 0 { facts_refill_counts(f, ^facts) }
+        changed += step
+        step = opt_addresses(m, ^f, facts)
+        if step > 0 { facts_refill_counts(f, ^facts) }
+        changed += step
+        step = opt_coalesce(^f, facts, ^report)
+        if step > 0 { facts_refill_counts(f, ^facts) }
+        changed += step
+        changed += opt_dead(m, ^f, ^facts, ^report)
+        ^reshaped: opt_structure(^f, ^report)
+        reshaped += opt_unwrap(^f)
+        changed += reshaped
+        fresh = reshaped == 0
+        // A later round that changed nothing up to here finds the function
+        // as the last round's compaction (or short circuits) left it.
+        if changed > 0 || (round == 0 && f.op.contains(Op2.Nop)) {
+            if fresh { compact_facts(^f, ^facts) } else { compact(^f) }
+        }
+        step = opt_short_circuits(^f, ^facts, fresh, ^report)
+        if step > 0 { fresh = false }
+        changed += step
+        if changed == 0 { break }
+        round += 1
+    }
+}
+
+opt_structural: fn(op: Op2) -> Bool {
+    op == .Block || op == .Loop || op == .If || op == .Else || op == .End || op == .Br || op == .BrIf || op == .Return || op == .Unreachable
+}
+
+// `value` as a word of `ty`, or None when it is out of range and `trap`
+// (the operation stops at run time), or when it would be an unsigned 64-bit
+// carrier above the signed range (left to selection).
+opt_word: fn(ty: IRX64Shape, value: Int, trap: Bool) -> Int? {
+    bits: if ty.bits > 0 && ty.bits < 64 { ty.bits } else { 64 }
+    lo: if ty.signed { 0 - (1 << (bits - 1)) } else { 0 }
+    hi: if ty.signed || bits == 64 { (1 << (bits - 1)) - 1 } else { (1 << bits) - 1 }
+    if value >= lo && value <= hi { return Val(value) }
+    if trap { return None }
+    span: 1 << bits
+    ^wrapped: value % span
+    if wrapped < 0 { wrapped += span }
+    if ty.signed && wrapped > hi { wrapped -= span }
+    if wrapped < lo || wrapped > hi { return None }
+    Val(wrapped)
+}
+
+// The Unicode scalars of UTF-8 text `bytes[start..<end]`: its bytes less
+// its continuation bytes, as JetRuntime Text.jet rt_text_scalars counts them.
+opt_text_scalars: fn(bytes: [U8], start: Int, end: Int) -> Int {
+    ^continuations: 0
+    loop at in start..<end {
+        code: Int{bytes[at]}
+        if code >= 128 && code < 192 { continuations += 1 }
+    }
+    end - start - continuations
+}
+
+// The last pass of each function (Opt.jet ir_opt_function): a wrapping word
+// Add whose one reader is the address of a later memory access moves to just
+// before that access, and a wrapping word Mul whose one reader is such a sum
+// moves to just before the sum. A pointer step (core.mem `offset`) adds
+// words and copies the sum into a pointer that the access reads: that Copy
+// moves to just before the access, and the sum and its product move up to
+// it as they do to the access. A memory access is a Load, a Store, or a
+// call of an inline template (an `#FFI(asm)` leaf, keyed "<key>#asm")
+// through its first argument. Only plain instructions may sit between: no
+// structured control, no call of a body, runtime routine or stop poll, and
+// none writes the moved instruction's operands or result, so its operands
+// hold the same values at the new place. Nothing then holds the sum across
+// the instructions between, and it sits where an addressing mode can take it
+// (X64Select ir_x64_indexed). Pure word arithmetic moves within one
+// straight-line run, so the program means the same on every target.
+// Instructions are visited last first: a move shifts only instructions after
+// the one moved. `keys` are the module's function keys by id.
+opt_sink_addresses: fn(m: Module, keys: [String], f: ^Function) -> Int {
+    count: f.op.len()
+    if count < 3 { return 0 }
+    ^first_cand: -1
+    ^has_access: false
+    loop at in 0..<count {
+        op: f.op[at]
+        if first_cand < 0 && (op == .Copy || ((op == .Add || op == .Mul) && f.c[at] == OVERFLOW_WRAP)) {
+            first_cand = at
+        } else if first_cand >= 0 && at >= first_cand + 2 {
+            if op == .Load || op == .Store || op == .StreamStore || (op == .Call && f.c[at] >= 1 && opt_template_call(keys, f, at)) {
+                has_access = true
+                break
+            }
+        }
+    }
+    if !has_access { return 0 }
+    facts: facts3(f)
+    ^changed: 0
+    ^reads: [Int]{}
+    ^at: count - 1
+    loop at >= 0 {
+        to: opt_sink_target(m, keys, f, facts, at, ^reads)
+        if to > at + 1 {
+            opt_rotate(^f, at, to - 1)
+            changed += 1
+        }
+        at -= 1
+    }
+    changed
+}
+
+// Whether instruction `at` does nothing but write its result.
+opt_removable: fn(m: Module, f: Function, at: Int) -> Bool {
+    op: f.op[at]
+    if op == {
+        .Const | .ConstText | .ConstBigInt | .DataAddress | .FunctionAddress | .StackAddress | .Offset | .Load | .Not | .Sqrt | .IntBig | .Convert | .Copy | .Move -> return true
+        .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> return true
+        .Add | .Sub | .Mul | .Neg | .BitAnd | .BitOr | .BitXor | .Div | .Shl | .Shr -> {
+            kind: opt_type(m, f, f.a[at]).kind
+            if kind == .Float || kind == .Float32 {
+                return op != .BitAnd && op != .BitOr && op != .BitXor && op != .Shl && op != .Shr
+            }
+            if kind == .Int { return op != .Div && op != .Shl && op != .Shr }
+            if kind == .Word {
+                if op == .BitAnd || op == .BitOr || op == .BitXor { return true }
+                if op == .Div { return false }
+                return f.c[at] == OVERFLOW_WRAP
+            }
+            return false
+        }
+        .Nop | .Drop | .Close | .Rem | .FloorDiv | .Mod | .Call | .CallRuntime | .CallIndirect | .Store | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .StreamStore -> return false
+    }
+}
 }

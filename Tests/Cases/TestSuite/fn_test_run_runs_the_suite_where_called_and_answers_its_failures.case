@@ -1,0 +1,35 @@
+# A package's `test: fn(t: Test)` owns its run: the harness installs its suite runner on
+# the main thread, so `t.run()` runs the package's tests where it is called and answers
+# their failure count, and a suite taken afterwards reads the run's iteration and result
+# from the thread's suite state. The plan step installs no runner, so a setting before
+# `t.run()` shapes the run without running a test. `--show-default` runs the tests with
+# no `test: fn`. Each part has its negative control.
+fixture: Fixtures/SuiteRunner
+env: NO_COLOR=1
+env: TERM=dumb
+step: jet test --serial --capture all
+cwd: {work}/app
+exit: 1
+stderr: ~ "jet test: using fn test override" # the package's test: fn runs
+stdout: ~ "before 0:0" # a fresh suite has run nothing
+stdout: ~ "after 1:1 failures 1" # t.run() ran both tests once and counted the one failure
+stdout: ~ "1 passed, 1 failed" # the run's report holds both tests' outcomes
+step: jet test --capture all
+cwd: {work}/app
+exit: 1
+stdout: ~ "after 1:0 failures 0" # each test runs alone in its own child, whose test: fn runs only that test
+stdout: ~ "after 1:1 failures 1" # the failing test's child counts its one failure
+stdout: ~ "1 passed, 1 failed" # the parallel run reports both tests once
+step: jet test --show-default --serial --capture all
+cwd: {work}/app
+exit: 1
+stdout: !~ "before" # the stock harness never calls test: fn
+stdout: ~ "1 passed, 1 failed" # the stock harness runs the same tests
+copy: alt/filtered-test.jet app/test.jet
+step: jet test --serial --capture all
+cwd: {work}/app
+exit: 0
+stderr: ~ "filter adds (fn test)" # the plan step recorded the setting
+stdout: ~ "after 1:0 failures 0" # t.run() ran only the selected test
+stdout: ~ "1 passed, 0 failed" # the filtered run reports one test
+stdout: !~ "miscounts" # the unselected test never ran

@@ -1,0 +1,80 @@
+// Comptime and runtime parity for pure `KeyPath<T, V>`, `KeyPath -> fn`
+// coercion (`books.sort_by(p)`, `books.map(p)`), and shallow `#Patchable`
+// `T.Patch.set(.field, val)`: reading, writing, compound assignment,
+// composition via `.then`, `.modify`, `.name`, `.segments`, `==`, `Display`,
+// and generic-root inference produce identical results under `#run` and at
+// runtime across all tiers.
+Address: struct {
+    city: String,
+    zip: Int,
+}
+
+#Patchable
+User: struct {
+    name: String,
+    age: Int,
+    address: Address,
+}
+
+Book: struct {
+    title: String,
+    pages: Int,
+}
+
+read_field: fn<T, V>(root: T, path: KeyPath<T, V>) -[]> V { root[path] }
+
+write_field: fn<T, V>(root: ^T, path: KeyPath<T, V>, value: ^^V) -[]> {
+    root[path] = value.move()
+}
+
+pure_compose_and_update: fn(user: ^User, addr_path: KeyPath<User, Address>) -[]> String {
+    city_path: addr_path.then(KeyPath<Address, String>{.city})
+    zip_path: addr_path.then(KeyPath<Address, Int>{.zip})
+    before_city: read_field(user, .address.city)
+    before_zip: user[.address.zip]
+    city_path.set(^user, "Wellington")
+    zip_path.set(^user, zip_path.get(user) + 23)
+    write_field(^user, .name, "Grace")
+    "{city_path.name()}:{city_path.segments().len()}:{before_city}:{before_zip}"
+}
+
+exercise_key_paths: fn() -> String {
+    city_path: KeyPath<User, String>{.address.city}
+    addr_path: KeyPath<User, Address>{.address}
+    zip_path: addr_path.then(KeyPath<Address, Int>{.zip})
+    city_composed: addr_path.then(KeyPath<Address, String>{.city})
+
+    ^user: User{
+        name: "Ada",
+        age: 36,
+        address: Address{city: "London", zip: 1000},
+    }
+
+    pure_summary: pure_compose_and_update(^user, addr_path)
+    user[.age] += 1
+    city_path.modify(^user, fn(c: ^String) Never! { c = "{c} NZ" })
+
+    pages_path: KeyPath<Book, Int>{.pages}
+    title_path: KeyPath<Book, String>{.title}
+    ^books: [Book]{
+        Book{title: "Zed", pages: 320},
+        Book{title: "Ada", pages: 120},
+        Book{title: "Mid", pages: 210},
+    }
+    books.sort_by(pages_path)
+    sorted_titles: books.map(title_path).join(",")
+
+    ^patch: User.Patch{}
+    patch.set(.name, "Linus")
+    patch.set(.age, 55)
+    patched: user.apply(patch)
+
+    "path={city_path} eq={city_path == city_composed} pure={pure_summary} after={user.name}:{user.age}:{user[city_path]}:{user[zip_path]} sort={sorted_titles} patch={patched.name}:{patched.age}:{patched.address.city}"
+}
+
+COMPTIME_RESULT: #run exercise_key_paths()
+
+run: fn() {
+    print("comptime: {COMPTIME_RESULT}")
+    print("runtime:  {exercise_key_paths()}")
+}

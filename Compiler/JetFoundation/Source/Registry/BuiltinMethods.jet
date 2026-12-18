@@ -1,5 +1,5 @@
 // Built-in value receiver methods: `String`, `Bytes`, the numeric scalars,
-// `Ordering`, and `Atomic<T>`. Collection receivers keep their own table in
+// `Ordering`, `Atomic<T>` and core.mem.native's atomic words. Collection receivers keep their own table in
 // Collections.jet (COLLECTION_OPERATIONS).
 //
 // The rows mirror the bootstrap's `Collections.builtin_method_return`, its
@@ -8,6 +8,11 @@
 // by receiver family, method name and argument count; an absent row is not a
 // built-in method. Parameter and result types may name two placeholders:
 // `Self` is the (untagged) receiver type and `T` is the `Atomic<T>` scalar.
+
+use {
+    layout
+    runtime_handles
+}
 
 BuiltinMethodReceiver: enum {
     String,
@@ -22,6 +27,8 @@ BuiltinMethodReceiver: enum {
     Atomic,
     AtomicAdd,
     AtomicInt,
+    AtomicWord64,
+    AtomicWord32,
 }
 
 // Int, Float, Bool, Char, the fixed widths, F32 and inline ranges.
@@ -32,9 +39,10 @@ BuiltinMethodReceiver: enum {
 // The `Range` value (`lo..hi`).
 // `Atomic<T>` over a lock-free scalar; `AtomicAdd` also needs an addable
 // scalar and `AtomicInt` an exact Int.
+// core.mem.native's `AtomicWord64` and `AtomicWord32` (atomic_word_bits).
 
 BuiltinMethodLowering: enum {
-    Builtin(operation: TBuiltinOp),
+    Builtin(operation: common.TBuiltinOp),
     StringSlice,
     StringRangeSlice,
     StringSplitOnce,
@@ -43,7 +51,7 @@ BuiltinMethodLowering: enum {
     Show,
     Predicate,
     BitCount,
-    Arithmetic(operation: BinOp),
+    Arithmetic(operation: common.BinOp),
     Euclidean(remainder: Bool),
     Overflow(prefix: String, operation: String),
     Atomic(operation: String),
@@ -52,7 +60,7 @@ BuiltinMethodLowering: enum {
     CoreSource(owner: String, role: String),
 }
 
-// `s.slice(a, b)`: TBuiltinOp.Slice carrying the receiver line.
+// `s.slice(a, b)`: the checked slice expression `s[a..<b]`.
 // `s.slice(range)`: the checked Range slice expression.
 // Optional `(before, after)` splits; the op names the result tuple struct.
 // `n.to_radix(base)`: TBuiltinOp.IntToRadix carrying the call line.
@@ -63,7 +71,7 @@ BuiltinMethodLowering: enum {
 // Exact Int Euclidean quotient and remainder (NumericBinaryMethod).
 // Fixed-width rotation (`rotate_left`, `rotate_right`) on the overflow-word seam.
 // An Atomic method: the runtime operation it performs on the scalar's lane
-// (`observe` is a `load`, `publish` a `store`).
+// (`observe` is a `load`, `publish` a `store`), or on an atomic word.
 // A call of the Core source helper `owner.member(receiver, args…)`: the
 // method's body is Jet in the `owner` module (String's pattern methods
 // run the one core.regex engine), and the loader loads `owner` for the
@@ -72,10 +80,10 @@ BuiltinMethodLowering: enum {
 BuiltinMethodRow: struct {
     receiver: BuiltinMethodReceiver,
     name: String,
-    parameters: [Type],
-    result: Type,
+    parameters: [common.Type],
+    result: common.Type,
     // Write rows mutate the receiver in place and record `Mem`.
-    access: AccessConvention,
+    access: common.AccessConvention,
     lowering: BuiltinMethodLowering,
 }
 
@@ -86,302 +94,344 @@ BuiltinMethodRow: struct {
 BUILTIN_METHOD_ROWS: #run { [BuiltinMethodRow]{
     // String: measures and predicates. `len` counts characters, as the
     // bootstrap's `LenString` does; `count_bytes` counts UTF-8 bytes.
-    {receiver: BuiltinMethodReceiver.String, name: "len", parameters: [Type]{}, result: Type.Int, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.LenString}},
-    {receiver: BuiltinMethodReceiver.String, name: "count_bytes", parameters: [Type]{}, result: Type.Int, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_string_count_bytes"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "len", parameters: [common.Type]{}, result: common.Type.Int, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.LenString}},
+    {receiver: BuiltinMethodReceiver.String, name: "count_bytes", parameters: [common.Type]{}, result: common.Type.Int, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_string_count_bytes"}}},
     // `hash` is a non-cryptographic U64 of the UTF-8 bytes, read in place:
     // equal strings hash equal, and values are stable within one process run
     // only, never across runs or compiler versions.
-    {receiver: BuiltinMethodReceiver.String, name: "hash", parameters: [Type]{}, result: Type.IntN{signed: false, bits: 64}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_string_hash"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "is_empty", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.IsEmpty}},
-    {receiver: BuiltinMethodReceiver.String, name: "try_push", parameters: [Type]{Type.String}, result: Type.Result{ok: Type.Named{name: "Unit"}, err: core_type("AllocError")}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.TryStringPush}},
+    {receiver: BuiltinMethodReceiver.String, name: "hash", parameters: [common.Type]{}, result: common.Type.IntN{signed: false, bits: 64}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_string_hash"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "is_empty", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.IsEmpty}},
+    {receiver: BuiltinMethodReceiver.String, name: "try_push", parameters: [common.Type]{common.Type.String}, result: common.Type.Result{ok: common.Type.Named{name: "Unit"}, err: common.core_type("AllocError")}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.TryStringPush}},
     // In-place edits of a changeable String or a `^String` parameter, the
     // unique owner's builder surface. Positions count characters, as `slice`
     // does: `push_str` appends `text` (as `s += text` does), `push_byte`
     // appends one byte (an ASCII byte as itself, any other as U+FFFD, so the
     // text stays UTF-8), `insert` puts `text` before character `at`, `remove`
     // drops characters `from` up to (not including) `to`, `truncate` keeps
-    // the first `n` (all when there are fewer), `reserve` makes room for `n`
-    // more bytes, and `clear` empties the text (as `s = ""` does). A sole
-    // owner is edited in its own buffer and keeps it across `clear`;
-    // `capacity` is that buffer's size in bytes. An edit's row names the
-    // runtime symbol that edits the owner.
-    {receiver: BuiltinMethodReceiver.String, name: "push_str", parameters: [Type]{Type.String}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringEdit{symbol: "jet_rt_string_push_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "push_byte", parameters: [Type]{Type.IntN{signed: false, bits: 8}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringEdit{symbol: "jet_rt_string_push_byte_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "clear", parameters: [Type]{}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringEdit{symbol: "jet_rt_string_clear_edit_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "insert", parameters: [Type]{Type.Int, Type.String}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringEdit{symbol: "jet_rt_string_insert_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "remove", parameters: [Type]{Type.Int, Type.Int}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringEdit{symbol: "jet_rt_string_remove_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "truncate", parameters: [Type]{Type.Int}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringEdit{symbol: "jet_rt_string_truncate_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "reserve", parameters: [Type]{Type.Int}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringEdit{symbol: "jet_rt_string_reserve_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "capacity", parameters: [Type]{}, result: Type.Int, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_string_capacity"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "contains", parameters: [Type]{Type.String}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.Contains}},
-    {receiver: BuiltinMethodReceiver.String, name: "starts_with", parameters: [Type]{Type.String}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StartsWith}},
-    {receiver: BuiltinMethodReceiver.String, name: "startswith", parameters: [Type]{Type.String}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StartsWith}},
-    {receiver: BuiltinMethodReceiver.String, name: "ends_with", parameters: [Type]{Type.String}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.EndsWith}},
-    {receiver: BuiltinMethodReceiver.String, name: "endswith", parameters: [Type]{Type.String}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.EndsWith}},
-    {receiver: BuiltinMethodReceiver.String, name: "is_alphabetic", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringIsAlphabetic}},
-    {receiver: BuiltinMethodReceiver.String, name: "is_numeric", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringIsNumeric}},
-    {receiver: BuiltinMethodReceiver.String, name: "is_whitespace", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringIsWhitespace}},
-    {receiver: BuiltinMethodReceiver.String, name: "is_ascii", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringIsASCII}},
-    {receiver: BuiltinMethodReceiver.String, name: "is_lower", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_is_lower"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "is_upper", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_is_upper"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "isalnum", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_isalnum"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "isalpha", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_is_alphabetic"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "isascii", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_unicode_is_ascii"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "isdecimal", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_isdecimal"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "isdigit", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_isdigit"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "isidentifier", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_isidentifier"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "islower", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_is_lower"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "isnumeric", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_isnumeric"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "isprintable", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_isprintable"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "isspace", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_is_whitespace"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "istitle", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_istitle"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "isupper", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_is_upper"}}},
+    // the first `n` (all when there are fewer), `truncate_bytes` keeps at
+    // most the first `n` bytes, cut back to a character boundary (so it never
+    // stops), `reserve` makes room for `n` more bytes, and `clear` empties
+    // the text (as `s = ""` does). A sole owner is edited in its own buffer
+    // and keeps it across `clear`; `capacity` is that buffer's size in bytes.
+    // An edit's row names the runtime symbol that edits the owner.
+    {receiver: BuiltinMethodReceiver.String, name: "push_str", parameters: [common.Type]{common.Type.String}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringEdit{symbol: "jet_rt_string_push_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "push_byte", parameters: [common.Type]{common.Type.IntN{signed: false, bits: 8}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringEdit{symbol: "jet_rt_string_push_byte_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "clear", parameters: [common.Type]{}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringEdit{symbol: "jet_rt_string_clear_edit_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "insert", parameters: [common.Type]{common.Type.Int, common.Type.String}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringEdit{symbol: "jet_rt_string_insert_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "remove", parameters: [common.Type]{common.Type.Int, common.Type.Int}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringEdit{symbol: "jet_rt_string_remove_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "truncate", parameters: [common.Type]{common.Type.Int}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringEdit{symbol: "jet_rt_string_truncate_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "truncate_bytes", parameters: [common.Type]{common.Type.Int}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringEdit{symbol: "jet_rt_string_truncate_bytes_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "reserve", parameters: [common.Type]{common.Type.Int}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringEdit{symbol: "jet_rt_string_reserve_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "capacity", parameters: [common.Type]{}, result: common.Type.Int, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_string_capacity"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "contains", parameters: [common.Type]{common.Type.String}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.Contains}},
+    {receiver: BuiltinMethodReceiver.String, name: "starts_with", parameters: [common.Type]{common.Type.String}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StartsWith}},
+    {receiver: BuiltinMethodReceiver.String, name: "startswith", parameters: [common.Type]{common.Type.String}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StartsWith}},
+    {receiver: BuiltinMethodReceiver.String, name: "ends_with", parameters: [common.Type]{common.Type.String}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.EndsWith}},
+    {receiver: BuiltinMethodReceiver.String, name: "endswith", parameters: [common.Type]{common.Type.String}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.EndsWith}},
+    {receiver: BuiltinMethodReceiver.String, name: "is_alphabetic", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringIsAlphabetic}},
+    {receiver: BuiltinMethodReceiver.String, name: "is_numeric", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringIsNumeric}},
+    {receiver: BuiltinMethodReceiver.String, name: "is_whitespace", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringIsWhitespace}},
+    {receiver: BuiltinMethodReceiver.String, name: "is_ascii", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringIsASCII}},
+    {receiver: BuiltinMethodReceiver.String, name: "is_lower", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_is_lower"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "is_upper", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_is_upper"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "isalnum", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_isalnum"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "isalpha", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_is_alphabetic"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "isascii", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_unicode_is_ascii"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "isdecimal", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_isdecimal"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "isdigit", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_isdigit"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "isidentifier", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_isidentifier"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "islower", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_is_lower"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "isnumeric", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_isnumeric"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "isprintable", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_isprintable"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "isspace", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_is_whitespace"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "istitle", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.CoreSource{owner: "core.text.parse", role: "StringIsTitle"}},
+    {receiver: BuiltinMethodReceiver.String, name: "isupper", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_is_upper"}}},
     // String: owned transforms.
-    {receiver: BuiltinMethodReceiver.String, name: "trim", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.Trim}},
-    {receiver: BuiltinMethodReceiver.String, name: "trim_start", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.TrimStart}},
-    {receiver: BuiltinMethodReceiver.String, name: "trim_end", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.TrimEnd}},
-    {receiver: BuiltinMethodReceiver.String, name: "strip", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_parse_strip_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "lstrip", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_parse_lstrip_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "rstrip", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_parse_rstrip_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "to_upper", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ToUpper}},
-    {receiver: BuiltinMethodReceiver.String, name: "to_lower", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ToLower}},
-    {receiver: BuiltinMethodReceiver.String, name: "to_ascii_upper", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ToASCIIUpper}},
-    {receiver: BuiltinMethodReceiver.String, name: "to_ascii_lower", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ToASCIILower}},
-    {receiver: BuiltinMethodReceiver.String, name: "to_title", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringToTitle}},
-    {receiver: BuiltinMethodReceiver.String, name: "to_string", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ToString}},
-    {receiver: BuiltinMethodReceiver.String, name: "lower", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_unicode_lower_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "upper", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_unicode_upper_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "title", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_title_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "casefold", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_casefold_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "capitalize", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_capitalize_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "swapcase", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_swapcase_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "reverse", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_reverse_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "normalize", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_normalize_nfc_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "removeprefix", parameters: [Type]{Type.String}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_remove_prefix_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "removesuffix", parameters: [Type]{Type.String}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_remove_suffix_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "remove_prefix", parameters: [Type]{Type.String}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_remove_prefix_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "remove_suffix", parameters: [Type]{Type.String}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_remove_suffix_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "center", parameters: [Type]{Type.Int, Type.String}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_center_ref_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "ljust", parameters: [Type]{Type.Int, Type.String}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_pad_end_ref_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "rjust", parameters: [Type]{Type.Int, Type.String}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_pad_start_ref_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "zfill", parameters: [Type]{Type.Int}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_zfill_ref_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "expandtabs", parameters: [Type]{Type.Int}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_expandtabs_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "pad_start", parameters: [Type]{Type.Int, Type.String}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.PadStart}},
-    {receiver: BuiltinMethodReceiver.String, name: "pad_end", parameters: [Type]{Type.Int, Type.String}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.PadEnd}},
-    {receiver: BuiltinMethodReceiver.String, name: "replace", parameters: [Type]{Type.String, Type.String}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_string_replace_into"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "repeat", parameters: [Type]{Type.Int}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.Repeat}},
-    {receiver: BuiltinMethodReceiver.String, name: "slice", parameters: [Type]{Type.Int, Type.Int}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.StringSlice},
-    {receiver: BuiltinMethodReceiver.String, name: "slice", parameters: [Type]{Type.Named{name: "Range"}}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.StringRangeSlice},
-    // `text.byte_slice(a..<b)`: a clamped UTF-8 byte range (JetRuntime TextRoutes.jet).
-    {receiver: BuiltinMethodReceiver.String, name: "byte_slice", parameters: [Type]{Type.Named{name: "Range"}}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_string_byte_slice_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "trim", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.Trim}},
+    {receiver: BuiltinMethodReceiver.String, name: "trim_start", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.TrimStart}},
+    {receiver: BuiltinMethodReceiver.String, name: "trim_end", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.TrimEnd}},
+    {receiver: BuiltinMethodReceiver.String, name: "strip", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_parse_strip_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "lstrip", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_parse_lstrip_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "rstrip", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_parse_rstrip_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "to_upper", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ToUpper}},
+    {receiver: BuiltinMethodReceiver.String, name: "to_lower", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ToLower}},
+    {receiver: BuiltinMethodReceiver.String, name: "to_ascii_upper", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ToASCIIUpper}},
+    {receiver: BuiltinMethodReceiver.String, name: "to_ascii_lower", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ToASCIILower}},
+    {receiver: BuiltinMethodReceiver.String, name: "to_title", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringToTitle}},
+    {receiver: BuiltinMethodReceiver.String, name: "to_string", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ToString}},
+    {receiver: BuiltinMethodReceiver.String, name: "lower", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_unicode_lower_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "upper", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_unicode_upper_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "title", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_title_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "casefold", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_casefold_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "capitalize", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_capitalize_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "swapcase", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_swapcase_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "reverse", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_reverse_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "normalize", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_normalize_nfc_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "removeprefix", parameters: [common.Type]{common.Type.String}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_remove_prefix_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "removesuffix", parameters: [common.Type]{common.Type.String}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_remove_suffix_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "remove_prefix", parameters: [common.Type]{common.Type.String}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_remove_prefix_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "remove_suffix", parameters: [common.Type]{common.Type.String}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_remove_suffix_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "center", parameters: [common.Type]{common.Type.Int, common.Type.String}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_center_ref_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "ljust", parameters: [common.Type]{common.Type.Int, common.Type.String}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_pad_end_ref_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "rjust", parameters: [common.Type]{common.Type.Int, common.Type.String}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_pad_start_ref_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "zfill", parameters: [common.Type]{common.Type.Int}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_zfill_ref_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "expandtabs", parameters: [common.Type]{common.Type.Int}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_expandtabs_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "pad_start", parameters: [common.Type]{common.Type.Int, common.Type.String}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.PadStart}},
+    {receiver: BuiltinMethodReceiver.String, name: "pad_end", parameters: [common.Type]{common.Type.Int, common.Type.String}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.PadEnd}},
+    {receiver: BuiltinMethodReceiver.String, name: "replace", parameters: [common.Type]{common.Type.String, common.Type.String}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_string_replace_into"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "repeat", parameters: [common.Type]{common.Type.Int}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.Repeat}},
+    {receiver: BuiltinMethodReceiver.String, name: "slice", parameters: [common.Type]{common.Type.Int, common.Type.Int}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.StringSlice},
+    {receiver: BuiltinMethodReceiver.String, name: "slice", parameters: [common.Type]{common.Type.Named{name: "Range"}}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.StringRangeSlice},
+    // `text.byte_slice(a..<b)`: the UTF-8 bytes a..<b; a bound past the text
+    // or inside a character stops (JetRuntime TextRoutes.jet
+    // rt_text_byte_slice_into, builtin_method_may_stop).
+    {receiver: BuiltinMethodReceiver.String, name: "byte_slice", parameters: [common.Type]{common.Type.Named{name: "Range"}}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_rt_text_byte_slice_owned_into"}}},
     // First-occurrence substring split; an absent separator
     // yields the whole original string. A `:` binding of `trim`/`after`/
     // `before` becomes a zero-copy view (Ownership/StringViews.jet).
-    {receiver: BuiltinMethodReceiver.String, name: "after", parameters: [Type]{Type.String}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.After}},
-    {receiver: BuiltinMethodReceiver.String, name: "before", parameters: [Type]{Type.String}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.Before}},
+    {receiver: BuiltinMethodReceiver.String, name: "after", parameters: [common.Type]{common.Type.String}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.After}},
+    {receiver: BuiltinMethodReceiver.String, name: "before", parameters: [common.Type]{common.Type.String}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.Before}},
     // String: search.
-    {receiver: BuiltinMethodReceiver.String, name: "index_of", parameters: [Type]{Type.String}, result: Type.Option{inner: Type.Int}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringIndexOf}},
-    {receiver: BuiltinMethodReceiver.String, name: "index", parameters: [Type]{Type.String}, result: Type.Option{inner: Type.Int}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringIndexOf}},
-    {receiver: BuiltinMethodReceiver.String, name: "last_index_of", parameters: [Type]{Type.String}, result: Type.Option{inner: Type.Int}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_unicode_last_index_of"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "rindex", parameters: [Type]{Type.String}, result: Type.Option{inner: Type.Int}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_unicode_last_index_of"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "find", parameters: [Type]{Type.String}, result: Type.Option{inner: Type.Int}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_parse_find"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "rfind", parameters: [Type]{Type.String}, result: Type.Option{inner: Type.Int}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_parse_rfind"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "count", parameters: [Type]{Type.String}, result: Type.Int, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringCount}},
-    {receiver: BuiltinMethodReceiver.String, name: "compare", parameters: [Type]{Type.String}, result: Type.Int, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_compare"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "equal", parameters: [Type]{Type.String}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_eq"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "partition", parameters: [Type]{Type.String}, result: Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "head", ty: Type.String}, TypeTupleField{name: "sep", ty: Type.String}, TypeTupleField{name: "tail", ty: Type.String}}}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_parse_partition"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "rpartition", parameters: [Type]{Type.String}, result: Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "head", ty: Type.String}, TypeTupleField{name: "sep", ty: Type.String}, TypeTupleField{name: "tail", ty: Type.String}}}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_parse_rpartition"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "index_of", parameters: [common.Type]{common.Type.String}, result: common.Type.Option{inner: common.Type.Int}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringIndexOf}},
+    {receiver: BuiltinMethodReceiver.String, name: "index", parameters: [common.Type]{common.Type.String}, result: common.Type.Option{inner: common.Type.Int}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringIndexOf}},
+    {receiver: BuiltinMethodReceiver.String, name: "last_index_of", parameters: [common.Type]{common.Type.String}, result: common.Type.Option{inner: common.Type.Int}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_unicode_last_index_of"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "rindex", parameters: [common.Type]{common.Type.String}, result: common.Type.Option{inner: common.Type.Int}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_unicode_last_index_of"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "find", parameters: [common.Type]{common.Type.String}, result: common.Type.Option{inner: common.Type.Int}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_parse_find"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "rfind", parameters: [common.Type]{common.Type.String}, result: common.Type.Option{inner: common.Type.Int}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_parse_rfind"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "count", parameters: [common.Type]{common.Type.String}, result: common.Type.Int, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringCount}},
+    {receiver: BuiltinMethodReceiver.String, name: "compare", parameters: [common.Type]{common.Type.String}, result: common.Type.Int, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_compare"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "equal", parameters: [common.Type]{common.Type.String}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_eq"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "partition", parameters: [common.Type]{common.Type.String}, result: common.Type.Tuple{fields: [common.TypeTupleField]{common.TypeTupleField{name: "head", ty: common.Type.String}, common.TypeTupleField{name: "sep", ty: common.Type.String}, common.TypeTupleField{name: "tail", ty: common.Type.String}}}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_parse_partition"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "rpartition", parameters: [common.Type]{common.Type.String}, result: common.Type.Tuple{fields: [common.TypeTupleField]{common.TypeTupleField{name: "head", ty: common.Type.String}, common.TypeTupleField{name: "sep", ty: common.Type.String}, common.TypeTupleField{name: "tail", ty: common.Type.String}}}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_text_parse_rpartition"}}},
     // The named pair is `(before: String, after: String)`, in that order.
-    {receiver: BuiltinMethodReceiver.String, name: "split_once", parameters: [Type]{Type.String}, result: Type.Option{inner: Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "before", ty: Type.String}, TypeTupleField{name: "after", ty: Type.String}}}}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.StringSplitOnce},
-    {receiver: BuiltinMethodReceiver.String, name: "cut_last", parameters: [Type]{Type.String}, result: Type.Option{inner: Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "before", ty: Type.String}, TypeTupleField{name: "after", ty: Type.String}}}}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.StringCutLast},
+    {receiver: BuiltinMethodReceiver.String, name: "split_once", parameters: [common.Type]{common.Type.String}, result: common.Type.Option{inner: common.Type.Tuple{fields: [common.TypeTupleField]{common.TypeTupleField{name: "before", ty: common.Type.String}, common.TypeTupleField{name: "after", ty: common.Type.String}}}}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.StringSplitOnce},
+    {receiver: BuiltinMethodReceiver.String, name: "cut_last", parameters: [common.Type]{common.Type.String}, result: common.Type.Option{inner: common.Type.Tuple{fields: [common.TypeTupleField]{common.TypeTupleField{name: "before", ty: common.Type.String}, common.TypeTupleField{name: "after", ty: common.Type.String}}}}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.StringCutLast},
     // String: decomposition and parsing.
-    {receiver: BuiltinMethodReceiver.String, name: "split", parameters: [Type]{Type.String}, result: Type.Apply{name: "Iter", args: [Type]{Type.String}}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.Split}},
-    {receiver: BuiltinMethodReceiver.String, name: "rsplit", parameters: [Type]{Type.String}, result: Type.Apply{name: "Iter", args: [Type]{Type.String}}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_iter_string_rsplit"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "split", parameters: [common.Type]{common.Type.String}, result: common.Type.Apply{name: "Iter", args: [common.Type]{common.Type.String}}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.Split}},
+    {receiver: BuiltinMethodReceiver.String, name: "rsplit", parameters: [common.Type]{common.Type.String}, result: common.Type.Apply{name: "Iter", args: [common.Type]{common.Type.String}}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_iter_string_rsplit"}}},
     // The fields between runs of whitespace: perl's `split ' '`, awk's fields.
-    {receiver: BuiltinMethodReceiver.String, name: "words", parameters: [Type]{}, result: Type.List{element: Type.String}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_string_words"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "lines", parameters: [Type]{}, result: Type.List{element: Type.String}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.Lines}},
+    {receiver: BuiltinMethodReceiver.String, name: "words", parameters: [common.Type]{}, result: common.Type.List{element: common.Type.String}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.StringMethod{symbol: "jet_string_words"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "lines", parameters: [common.Type]{}, result: common.Type.List{element: common.Type.String}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.Lines}},
     // Shell-style line and field work, by the `lines()` rule: `head -n`,
     // `tail -n`, `grep -q '^prefix'`, `$(…)`'s trailing-newline drop and
     // tab-separated records.
-    {receiver: BuiltinMethodReceiver.String, name: "first_lines", parameters: [Type]{Type.Int}, result: Type.List{element: Type.String}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.CoreSource{owner: "core.text.parse", role: "StringFirstLines"}},
-    {receiver: BuiltinMethodReceiver.String, name: "last_lines", parameters: [Type]{Type.Int}, result: Type.List{element: Type.String}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.CoreSource{owner: "core.text.parse", role: "StringLastLines"}},
-    {receiver: BuiltinMethodReceiver.String, name: "has_line_prefix", parameters: [Type]{Type.String}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.CoreSource{owner: "core.text.parse", role: "StringHasLinePrefix"}},
-    {receiver: BuiltinMethodReceiver.String, name: "trim_newlines", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.CoreSource{owner: "core.text.parse", role: "StringTrimNewlines"}},
-    {receiver: BuiltinMethodReceiver.String, name: "tsv_records", parameters: [Type]{}, result: Type.List{element: Type.List{element: Type.String}}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.CoreSource{owner: "core.text.parse", role: "StringTSVRecords"}},
+    {receiver: BuiltinMethodReceiver.String, name: "first_lines", parameters: [common.Type]{common.Type.Int}, result: common.Type.List{element: common.Type.String}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.CoreSource{owner: "core.text.parse", role: "StringFirstLines"}},
+    {receiver: BuiltinMethodReceiver.String, name: "last_lines", parameters: [common.Type]{common.Type.Int}, result: common.Type.List{element: common.Type.String}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.CoreSource{owner: "core.text.parse", role: "StringLastLines"}},
+    {receiver: BuiltinMethodReceiver.String, name: "has_line_prefix", parameters: [common.Type]{common.Type.String}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.CoreSource{owner: "core.text.parse", role: "StringHasLinePrefix"}},
+    {receiver: BuiltinMethodReceiver.String, name: "trim_newlines", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.CoreSource{owner: "core.text.parse", role: "StringTrimNewlines"}},
+    {receiver: BuiltinMethodReceiver.String, name: "tsv_records", parameters: [common.Type]{}, result: common.Type.List{element: common.Type.List{element: common.Type.String}}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.CoreSource{owner: "core.text.parse", role: "StringTSVRecords"}},
     // `sort -V`'s version order, for `lines.sort_by((a, b) -> a.compare_version(b))`.
-    {receiver: BuiltinMethodReceiver.String, name: "compare_version", parameters: [Type]{Type.String}, result: Type.Named{name: "Ordering"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.CoreSource{owner: "core.text.parse", role: "StringCompareVersion"}},
-    {receiver: BuiltinMethodReceiver.String, name: "splitlines", parameters: [Type]{}, result: Type.List{element: Type.String}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.Lines}},
-    {receiver: BuiltinMethodReceiver.String, name: "chars", parameters: [Type]{}, result: Type.List{element: Type.Char}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.Chars}},
-    {receiver: BuiltinMethodReceiver.String, name: "bytes", parameters: [Type]{}, result: Type.List{element: Type.IntN{signed: false, bits: 8}}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.Bytes{owned: false}}},
-    {receiver: BuiltinMethodReceiver.String, name: "encode", parameters: [Type]{}, result: Type.List{element: Type.IntN{signed: false, bits: 8}}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.Bytes{owned: false}}},
-    {receiver: BuiltinMethodReceiver.String, name: "parse", parameters: [Type]{}, result: Type.Result{ok: Type.Int, err: core_type("ParseError")}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ParseInt}},
-    {receiver: BuiltinMethodReceiver.String, name: "to_int", parameters: [Type]{}, result: Type.Result{ok: Type.Int, err: core_type("ParseError")}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ParseInt}},
-    {receiver: BuiltinMethodReceiver.String, name: "to_float", parameters: [Type]{}, result: Type.Result{ok: Type.Float, err: core_type("ParseError")}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ParseFloat}},
+    {receiver: BuiltinMethodReceiver.String, name: "compare_version", parameters: [common.Type]{common.Type.String}, result: common.Type.Named{name: "Ordering"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.CoreSource{owner: "core.text.parse", role: "StringCompareVersion"}},
+    {receiver: BuiltinMethodReceiver.String, name: "splitlines", parameters: [common.Type]{}, result: common.Type.List{element: common.Type.String}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.Lines}},
+    {receiver: BuiltinMethodReceiver.String, name: "chars", parameters: [common.Type]{}, result: common.Type.List{element: common.Type.Char}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.Chars}},
+    {receiver: BuiltinMethodReceiver.String, name: "bytes", parameters: [common.Type]{}, result: common.Type.List{element: common.Type.IntN{signed: false, bits: 8}}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.Bytes{owned: false}}},
+    {receiver: BuiltinMethodReceiver.String, name: "encode", parameters: [common.Type]{}, result: common.Type.List{element: common.Type.IntN{signed: false, bits: 8}}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.Bytes{owned: false}}},
+    {receiver: BuiltinMethodReceiver.String, name: "parse", parameters: [common.Type]{}, result: common.Type.Result{ok: common.Type.Int, err: common.core_type("ParseError")}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ParseInt}},
+    {receiver: BuiltinMethodReceiver.String, name: "to_int", parameters: [common.Type]{}, result: common.Type.Result{ok: common.Type.Int, err: common.core_type("ParseError")}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ParseInt}},
+    {receiver: BuiltinMethodReceiver.String, name: "to_float", parameters: [common.Type]{}, result: common.Type.Result{ok: common.Type.Float, err: common.core_type("ParseError")}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ParseFloat}},
     // One core.regex engine; a bad pattern is compile's RegexError. The
     // checked call has its source helper's declared result.
-    {receiver: BuiltinMethodReceiver.String, name: "matches", parameters: [Type]{Type.String}, result: Type.Result{ok: Type.Bool, err: core_type("RegexError")}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.CoreSource{owner: "core.regex", role: "StringMatches"}},
-    {receiver: BuiltinMethodReceiver.String, name: "match", parameters: [Type]{Type.String}, result: Type.Result{ok: Type.Option{inner: Type.String}, err: core_type("RegexError")}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.CoreSource{owner: "core.regex", role: "StringMatch"}},
+    {receiver: BuiltinMethodReceiver.String, name: "matches", parameters: [common.Type]{common.Type.String}, result: common.Type.Result{ok: common.Type.Bool, err: common.core_type("RegexError")}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.CoreSource{owner: "core.regex", role: "StringMatches"}},
+    {receiver: BuiltinMethodReceiver.String, name: "match", parameters: [common.Type]{common.Type.String}, result: common.Type.Result{ok: common.Type.Option{inner: common.Type.String}, err: common.core_type("RegexError")}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.CoreSource{owner: "core.regex", role: "StringMatch"}},
     // A quoted pattern is a checked `Regex` literal here, so the call has no
     // compile or failure step.
-    {receiver: BuiltinMethodReceiver.String, name: "has_line", parameters: [Type]{core_type("Regex")}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.CoreSource{owner: "core.regex", role: "StringHasLine"}},
+    {receiver: BuiltinMethodReceiver.String, name: "has_line", parameters: [common.Type]{common.core_type("Regex")}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.CoreSource{owner: "core.regex", role: "StringHasLine"}},
     // Bytes: builder, read cursor and string-like reads (#1467).
-    {receiver: BuiltinMethodReceiver.Bytes, name: "len", parameters: [Type]{}, result: Type.Int, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.len"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "capacity", parameters: [Type]{}, result: Type.Int, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.capacity"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "position", parameters: [Type]{}, result: Type.Int, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.position"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "is_empty", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.is_empty"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "eof", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.eof"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "is_ascii", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.is_ascii"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "clear", parameters: [Type]{}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.clear"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "rewind", parameters: [Type]{}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.rewind"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "flush", parameters: [Type]{}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.flush"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "close", parameters: [Type]{}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.close"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "shutdown", parameters: [Type]{}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.shutdown"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "to_bytes", parameters: [Type]{}, result: Type.List{element: Type.IntN{signed: false, bits: 8}}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferToBytes}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "get_buffer", parameters: [Type]{}, result: Type.List{element: Type.IntN{signed: false, bits: 8}}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.get_buffer"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "buffer", parameters: [Type]{}, result: Type.List{element: Type.IntN{signed: false, bits: 8}}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.buffer"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "to_string", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.to_string"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "string", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.string"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "trim", parameters: [Type]{}, result: Type.Named{name: "Bytes"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.trim"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "trim_start", parameters: [Type]{}, result: Type.Named{name: "Bytes"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.trim_start"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "trim_end", parameters: [Type]{}, result: Type.Named{name: "Bytes"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.trim_end"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "to_lower", parameters: [Type]{}, result: Type.Named{name: "Bytes"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.to_lower"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "to_upper", parameters: [Type]{}, result: Type.Named{name: "Bytes"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.to_upper"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "to_title", parameters: [Type]{}, result: Type.Named{name: "Bytes"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.to_title"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "title", parameters: [Type]{}, result: Type.Named{name: "Bytes"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.title"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "clone", parameters: [Type]{}, result: Type.Named{name: "Bytes"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.clone"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "lines", parameters: [Type]{}, result: Type.List{element: Type.String}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.lines"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "first", parameters: [Type]{}, result: Type.Option{inner: Type.IntN{signed: false, bits: 8}}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.first"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "next", parameters: [Type]{}, result: Type.Option{inner: Type.IntN{signed: false, bits: 8}}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.next"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "read_byte", parameters: [Type]{}, result: Type.Option{inner: Type.IntN{signed: false, bits: 8}}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.read_byte"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "read", parameters: [Type]{}, result: Type.Option{inner: Type.List{element: Type.IntN{signed: false, bits: 8}}}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.read"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "get", parameters: [Type]{Type.Int}, result: Type.Option{inner: Type.IntN{signed: false, bits: 8}}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.get"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "seek", parameters: [Type]{Type.Int}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.seek"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "read_bytes", parameters: [Type]{Type.Int}, result: Type.Option{inner: Type.List{element: Type.IntN{signed: false, bits: 8}}}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.read_bytes"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "read_string", parameters: [Type]{Type.Int}, result: Type.Option{inner: Type.String}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.read_string"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "contains", parameters: [Type]{Type.String}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.contains"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "starts_with", parameters: [Type]{Type.String}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.starts_with"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "ends_with", parameters: [Type]{Type.String}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.ends_with"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "index_of", parameters: [Type]{Type.String}, result: Type.Option{inner: Type.Int}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.index_of"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "last_index_of", parameters: [Type]{Type.String}, result: Type.Option{inner: Type.Int}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.last_index_of"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "split", parameters: [Type]{Type.String}, result: Type.List{element: Type.String}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.split"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "partition", parameters: [Type]{Type.Named{name: "Bytes"}}, result: Type.Result{ok: Type.List{element: Type.Named{name: "Bytes"}}, err: Type.String}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.partition"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "join", parameters: [Type]{Type.List{element: Type.String}}, result: Type.Named{name: "Bytes"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.join"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "replace", parameters: [Type]{Type.String, Type.String}, result: Type.Named{name: "Bytes"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.replace"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "equal", parameters: [Type]{Type.Named{name: "Bytes"}}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.equal"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "compare", parameters: [Type]{Type.Named{name: "Bytes"}}, result: Type.Int, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.compare"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "copy_to", parameters: [Type]{Type.Named{name: "Bytes"}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.copy_to"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write_to", parameters: [Type]{Type.Named{name: "Bytes"}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.write_to"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "parse", parameters: [Type]{}, result: Type.Result{ok: Type.Int, err: Type.String}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.parse"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write_u8", parameters: [Type]{Type.IntN{signed: false, bits: 8}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_u8"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write_byte", parameters: [Type]{Type.IntN{signed: false, bits: 8}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_byte"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write_i8", parameters: [Type]{Type.IntN{signed: true, bits: 8}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_i8"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write_u16_le", parameters: [Type]{Type.IntN{signed: false, bits: 16}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_u16_le"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write_u16_be", parameters: [Type]{Type.IntN{signed: false, bits: 16}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_u16_be"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write_i16_le", parameters: [Type]{Type.IntN{signed: true, bits: 16}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_i16_le"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write_i16_be", parameters: [Type]{Type.IntN{signed: true, bits: 16}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_i16_be"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write_u32_le", parameters: [Type]{Type.IntN{signed: false, bits: 32}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_u32_le"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write_u32_be", parameters: [Type]{Type.IntN{signed: false, bits: 32}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_u32_be"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write_i32_le", parameters: [Type]{Type.IntN{signed: true, bits: 32}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_i32_le"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write_i32_be", parameters: [Type]{Type.IntN{signed: true, bits: 32}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_i32_be"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write_u64_le", parameters: [Type]{Type.IntN{signed: false, bits: 64}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_u64_le"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write_u64_be", parameters: [Type]{Type.IntN{signed: false, bits: 64}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_u64_be"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write_i64_le", parameters: [Type]{Type.IntN{signed: true, bits: 64}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_i64_le"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write_i64_be", parameters: [Type]{Type.IntN{signed: true, bits: 64}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_i64_be"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write_f32_le", parameters: [Type]{Type.Float32}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_f32_le"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write_f32_be", parameters: [Type]{Type.Float32}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_f32_be"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write_f64_le", parameters: [Type]{Type.Float}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_f64_le"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write_f64_be", parameters: [Type]{Type.Float}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_f64_be"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write_bytes", parameters: [Type]{Type.List{element: Type.IntN{signed: false, bits: 8}}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_bytes"}}},
-    {receiver: BuiltinMethodReceiver.Bytes, name: "write", parameters: [Type]{Type.List{element: Type.IntN{signed: false, bits: 8}}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "len", parameters: [common.Type]{}, result: common.Type.Int, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.len"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "capacity", parameters: [common.Type]{}, result: common.Type.Int, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.capacity"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "position", parameters: [common.Type]{}, result: common.Type.Int, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.position"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "is_empty", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.is_empty"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "eof", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.eof"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "is_ascii", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.is_ascii"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "clear", parameters: [common.Type]{}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.clear"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "rewind", parameters: [common.Type]{}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.rewind"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "flush", parameters: [common.Type]{}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.flush"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "close", parameters: [common.Type]{}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.close"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "shutdown", parameters: [common.Type]{}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.shutdown"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "to_bytes", parameters: [common.Type]{}, result: common.Type.List{element: common.Type.IntN{signed: false, bits: 8}}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferToBytes}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "get_buffer", parameters: [common.Type]{}, result: common.Type.List{element: common.Type.IntN{signed: false, bits: 8}}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.get_buffer"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "buffer", parameters: [common.Type]{}, result: common.Type.List{element: common.Type.IntN{signed: false, bits: 8}}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.buffer"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "to_string", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.to_string"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "string", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.string"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "trim", parameters: [common.Type]{}, result: common.Type.Named{name: "Bytes"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.trim"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "trim_start", parameters: [common.Type]{}, result: common.Type.Named{name: "Bytes"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.trim_start"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "trim_end", parameters: [common.Type]{}, result: common.Type.Named{name: "Bytes"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.trim_end"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "to_lower", parameters: [common.Type]{}, result: common.Type.Named{name: "Bytes"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.to_lower"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "to_upper", parameters: [common.Type]{}, result: common.Type.Named{name: "Bytes"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.to_upper"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "to_title", parameters: [common.Type]{}, result: common.Type.Named{name: "Bytes"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.to_title"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "title", parameters: [common.Type]{}, result: common.Type.Named{name: "Bytes"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.title"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "clone", parameters: [common.Type]{}, result: common.Type.Named{name: "Bytes"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.clone"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "lines", parameters: [common.Type]{}, result: common.Type.List{element: common.Type.String}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.lines"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "first", parameters: [common.Type]{}, result: common.Type.Option{inner: common.Type.IntN{signed: false, bits: 8}}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.first"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "next", parameters: [common.Type]{}, result: common.Type.Option{inner: common.Type.IntN{signed: false, bits: 8}}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.next"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "read_byte", parameters: [common.Type]{}, result: common.Type.Option{inner: common.Type.IntN{signed: false, bits: 8}}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.read_byte"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "read", parameters: [common.Type]{}, result: common.Type.Option{inner: common.Type.List{element: common.Type.IntN{signed: false, bits: 8}}}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.read"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "get", parameters: [common.Type]{common.Type.Int}, result: common.Type.Option{inner: common.Type.IntN{signed: false, bits: 8}}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.get"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "seek", parameters: [common.Type]{common.Type.Int}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.seek"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "read_bytes", parameters: [common.Type]{common.Type.Int}, result: common.Type.Option{inner: common.Type.List{element: common.Type.IntN{signed: false, bits: 8}}}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.read_bytes"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "read_string", parameters: [common.Type]{common.Type.Int}, result: common.Type.Option{inner: common.Type.String}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.read_string"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "contains", parameters: [common.Type]{common.Type.String}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.contains"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "starts_with", parameters: [common.Type]{common.Type.String}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.starts_with"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "ends_with", parameters: [common.Type]{common.Type.String}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.ends_with"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "index_of", parameters: [common.Type]{common.Type.String}, result: common.Type.Option{inner: common.Type.Int}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.index_of"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "last_index_of", parameters: [common.Type]{common.Type.String}, result: common.Type.Option{inner: common.Type.Int}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.last_index_of"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "split", parameters: [common.Type]{common.Type.String}, result: common.Type.List{element: common.Type.String}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.split"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "partition", parameters: [common.Type]{common.Type.Named{name: "Bytes"}}, result: common.Type.Result{ok: common.Type.List{element: common.Type.Named{name: "Bytes"}}, err: common.Type.String}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.partition"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "join", parameters: [common.Type]{common.Type.List{element: common.Type.String}}, result: common.Type.Named{name: "Bytes"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.join"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "replace", parameters: [common.Type]{common.Type.String, common.Type.String}, result: common.Type.Named{name: "Bytes"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.replace"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "equal", parameters: [common.Type]{common.Type.Named{name: "Bytes"}}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.equal"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "compare", parameters: [common.Type]{common.Type.Named{name: "Bytes"}}, result: common.Type.Int, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.compare"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "copy_to", parameters: [common.Type]{common.Type.Named{name: "Bytes"}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.copy_to"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write_to", parameters: [common.Type]{common.Type.Named{name: "Bytes"}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.write_to"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "parse", parameters: [common.Type]{}, result: common.Type.Result{ok: common.Type.Int, err: common.Type.String}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferMethod{symbol: "JetByteBuffer.parse"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write_u8", parameters: [common.Type]{common.Type.IntN{signed: false, bits: 8}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_u8"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write_byte", parameters: [common.Type]{common.Type.IntN{signed: false, bits: 8}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_byte"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write_i8", parameters: [common.Type]{common.Type.IntN{signed: true, bits: 8}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_i8"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write_u16_le", parameters: [common.Type]{common.Type.IntN{signed: false, bits: 16}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_u16_le"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write_u16_be", parameters: [common.Type]{common.Type.IntN{signed: false, bits: 16}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_u16_be"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write_i16_le", parameters: [common.Type]{common.Type.IntN{signed: true, bits: 16}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_i16_le"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write_i16_be", parameters: [common.Type]{common.Type.IntN{signed: true, bits: 16}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_i16_be"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write_u32_le", parameters: [common.Type]{common.Type.IntN{signed: false, bits: 32}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_u32_le"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write_u32_be", parameters: [common.Type]{common.Type.IntN{signed: false, bits: 32}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_u32_be"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write_i32_le", parameters: [common.Type]{common.Type.IntN{signed: true, bits: 32}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_i32_le"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write_i32_be", parameters: [common.Type]{common.Type.IntN{signed: true, bits: 32}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_i32_be"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write_u64_le", parameters: [common.Type]{common.Type.IntN{signed: false, bits: 64}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_u64_le"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write_u64_be", parameters: [common.Type]{common.Type.IntN{signed: false, bits: 64}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_u64_be"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write_i64_le", parameters: [common.Type]{common.Type.IntN{signed: true, bits: 64}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_i64_le"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write_i64_be", parameters: [common.Type]{common.Type.IntN{signed: true, bits: 64}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_i64_be"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write_f32_le", parameters: [common.Type]{common.Type.Float32}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_f32_le"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write_f32_be", parameters: [common.Type]{common.Type.Float32}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_f32_be"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write_f64_le", parameters: [common.Type]{common.Type.Float}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_f64_le"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write_f64_be", parameters: [common.Type]{common.Type.Float}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_f64_be"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write_bytes", parameters: [common.Type]{common.Type.List{element: common.Type.IntN{signed: false, bits: 8}}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write_bytes"}}},
+    {receiver: BuiltinMethodReceiver.Bytes, name: "write", parameters: [common.Type]{common.Type.List{element: common.Type.IntN{signed: false, bits: 8}}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Write, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.ByteBufferWrite{symbol: "JetByteBuffer.write"}}},
     // Numbers.
-    {receiver: BuiltinMethodReceiver.Scalar, name: "to_string", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Show},
-    {receiver: BuiltinMethodReceiver.Integer, name: "pow", parameters: [Type]{Type.Named{name: "Self"}}, result: Type.Named{name: "Self"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Arithmetic{operation: BinOp.Pow}},
-    {receiver: BuiltinMethodReceiver.Float, name: "pow", parameters: [Type]{Type.Named{name: "Self"}}, result: Type.Named{name: "Self"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Arithmetic{operation: BinOp.Pow}},
+    {receiver: BuiltinMethodReceiver.Scalar, name: "to_string", parameters: [common.Type]{}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Show},
+    {receiver: BuiltinMethodReceiver.Integer, name: "pow", parameters: [common.Type]{common.Type.Named{name: "Self"}}, result: common.Type.Named{name: "Self"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Arithmetic{operation: common.BinOp.Pow}},
+    {receiver: BuiltinMethodReceiver.Float, name: "pow", parameters: [common.Type]{common.Type.Named{name: "Self"}}, result: common.Type.Named{name: "Self"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Arithmetic{operation: common.BinOp.Pow}},
     // IEEE 754 totalOrder, as `<=>`: -NaN < -inf < ... < -0.0 < +0.0 < ... <
     // +inf < NaN.
-    {receiver: BuiltinMethodReceiver.Float, name: "compare", parameters: [Type]{Type.Named{name: "Self"}}, result: Type.Named{name: "Ordering"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Arithmetic{operation: BinOp.Compare}},
-    {receiver: BuiltinMethodReceiver.Float, name: "is_nan", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Predicate},
-    {receiver: BuiltinMethodReceiver.Float, name: "is_infinite", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Predicate},
-    {receiver: BuiltinMethodReceiver.Float, name: "is_finite", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Predicate},
-    {receiver: BuiltinMethodReceiver.Integer, name: "count_ones", parameters: [Type]{}, result: Type.Int, access: AccessConvention.Read, lowering: BuiltinMethodLowering.BitCount},
-    {receiver: BuiltinMethodReceiver.Integer, name: "count_zeros", parameters: [Type]{}, result: Type.Int, access: AccessConvention.Read, lowering: BuiltinMethodLowering.BitCount},
-    {receiver: BuiltinMethodReceiver.Integer, name: "leading_zeros", parameters: [Type]{}, result: Type.Int, access: AccessConvention.Read, lowering: BuiltinMethodLowering.BitCount},
-    {receiver: BuiltinMethodReceiver.Integer, name: "trailing_zeros", parameters: [Type]{}, result: Type.Int, access: AccessConvention.Read, lowering: BuiltinMethodLowering.BitCount},
-    {receiver: BuiltinMethodReceiver.Integer, name: "bit_count", parameters: [Type]{}, result: Type.Int, access: AccessConvention.Read, lowering: BuiltinMethodLowering.BitCount},
-    {receiver: BuiltinMethodReceiver.Integer, name: "bit_length", parameters: [Type]{}, result: Type.Int, access: AccessConvention.Read, lowering: BuiltinMethodLowering.BitCount},
-    {receiver: BuiltinMethodReceiver.ExactInt, name: "div_nonneg", parameters: [Type]{Type.Int}, result: Type.Int, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Euclidean{remainder: false}},
-    {receiver: BuiltinMethodReceiver.ExactInt, name: "rem_nonneg", parameters: [Type]{Type.Int}, result: Type.Int, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Euclidean{remainder: true}},
-    {receiver: BuiltinMethodReceiver.ExactInt, name: "to_radix", parameters: [Type]{Type.Int}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.IntToRadix},
+    {receiver: BuiltinMethodReceiver.Float, name: "compare", parameters: [common.Type]{common.Type.Named{name: "Self"}}, result: common.Type.Named{name: "Ordering"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Arithmetic{operation: common.BinOp.Compare}},
+    {receiver: BuiltinMethodReceiver.Float, name: "is_nan", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Predicate},
+    {receiver: BuiltinMethodReceiver.Float, name: "is_infinite", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Predicate},
+    {receiver: BuiltinMethodReceiver.Float, name: "is_finite", parameters: [common.Type]{}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Predicate},
+    {receiver: BuiltinMethodReceiver.Integer, name: "count_ones", parameters: [common.Type]{}, result: common.Type.Int, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.BitCount},
+    {receiver: BuiltinMethodReceiver.Integer, name: "count_zeros", parameters: [common.Type]{}, result: common.Type.Int, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.BitCount},
+    {receiver: BuiltinMethodReceiver.Integer, name: "leading_zeros", parameters: [common.Type]{}, result: common.Type.Int, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.BitCount},
+    {receiver: BuiltinMethodReceiver.Integer, name: "trailing_zeros", parameters: [common.Type]{}, result: common.Type.Int, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.BitCount},
+    {receiver: BuiltinMethodReceiver.Integer, name: "bit_count", parameters: [common.Type]{}, result: common.Type.Int, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.BitCount},
+    {receiver: BuiltinMethodReceiver.Integer, name: "bit_length", parameters: [common.Type]{}, result: common.Type.Int, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.BitCount},
+    {receiver: BuiltinMethodReceiver.ExactInt, name: "div_nonneg", parameters: [common.Type]{common.Type.Int}, result: common.Type.Int, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Euclidean{remainder: false}},
+    {receiver: BuiltinMethodReceiver.ExactInt, name: "rem_nonneg", parameters: [common.Type]{common.Type.Int}, result: common.Type.Int, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Euclidean{remainder: true}},
+    {receiver: BuiltinMethodReceiver.ExactInt, name: "to_radix", parameters: [common.Type]{common.Type.Int}, result: common.Type.String, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.IntToRadix},
     // Rotations lower through the overflow-word seam that `wrapping(a + b)` uses.
-    {receiver: BuiltinMethodReceiver.FixedInt, name: "rotate_left", parameters: [Type]{Type.Named{name: "Self"}}, result: Type.Named{name: "Self"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Overflow{prefix: "rotate_left", operation: "rotate"}},
-    {receiver: BuiltinMethodReceiver.FixedInt, name: "rotate_right", parameters: [Type]{Type.Named{name: "Self"}}, result: Type.Named{name: "Self"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Overflow{prefix: "rotate_right", operation: "rotate"}},
+    {receiver: BuiltinMethodReceiver.FixedInt, name: "rotate_left", parameters: [common.Type]{common.Type.Named{name: "Self"}}, result: common.Type.Named{name: "Self"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Overflow{prefix: "rotate_left", operation: "rotate"}},
+    {receiver: BuiltinMethodReceiver.FixedInt, name: "rotate_right", parameters: [common.Type]{common.Type.Named{name: "Self"}}, result: common.Type.Named{name: "Self"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Overflow{prefix: "rotate_right", operation: "rotate"}},
     // Ordering combinators.
-    {receiver: BuiltinMethodReceiver.Ordering, name: "then", parameters: [Type]{Type.Named{name: "Ordering"}}, result: Type.Named{name: "Ordering"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.OrderingThen}},
-    {receiver: BuiltinMethodReceiver.Ordering, name: "reverse", parameters: [Type]{}, result: Type.Named{name: "Ordering"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.OrderingReverse}},
-    {receiver: BuiltinMethodReceiver.Range, name: "contains", parameters: [Type]{Type.Int}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.Contains}},
-    {receiver: BuiltinMethodReceiver.Range, name: "rev", parameters: [Type]{}, result: Type.Apply{name: "Iter", args: [Type]{Type.Int}}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.RangeRev}},
+    {receiver: BuiltinMethodReceiver.Ordering, name: "then", parameters: [common.Type]{common.Type.Named{name: "Ordering"}}, result: common.Type.Named{name: "Ordering"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.OrderingThen}},
+    {receiver: BuiltinMethodReceiver.Ordering, name: "reverse", parameters: [common.Type]{}, result: common.Type.Named{name: "Ordering"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.OrderingReverse}},
+    {receiver: BuiltinMethodReceiver.Range, name: "contains", parameters: [common.Type]{common.Type.Int}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.Contains}},
+    {receiver: BuiltinMethodReceiver.Range, name: "rev", parameters: [common.Type]{}, result: common.Type.Apply{name: "Iter", args: [common.Type]{common.Type.Int}}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: common.TBuiltinOp.RangeRev}},
     // Atomic<T> one lock-free scalar, read and written through a shared receiver.
-    {receiver: BuiltinMethodReceiver.Atomic, name: "load", parameters: [Type]{}, result: Type.Named{name: "T"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "load"}},
-    {receiver: BuiltinMethodReceiver.Atomic, name: "observe", parameters: [Type]{}, result: Type.Named{name: "T"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "load"}},
-    {receiver: BuiltinMethodReceiver.Atomic, name: "store", parameters: [Type]{Type.Named{name: "T"}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "store"}},
-    {receiver: BuiltinMethodReceiver.Atomic, name: "publish", parameters: [Type]{Type.Named{name: "T"}}, result: Type.Named{name: "Unit"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "store"}},
-    {receiver: BuiltinMethodReceiver.AtomicAdd, name: "add", parameters: [Type]{Type.Named{name: "T"}}, result: Type.Named{name: "T"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "add"}},
-    {receiver: BuiltinMethodReceiver.AtomicInt, name: "try_add", parameters: [Type]{Type.Int}, result: Type.Result{ok: Type.Int, err: core_type("AllocError")}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "try_add"}},
-    {receiver: BuiltinMethodReceiver.Atomic, name: "compare_exchange", parameters: [Type]{Type.Named{name: "T"}, Type.Named{name: "T"}}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "compare_exchange"}},
+    {receiver: BuiltinMethodReceiver.Atomic, name: "load", parameters: [common.Type]{}, result: common.Type.Named{name: "T"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "load"}},
+    {receiver: BuiltinMethodReceiver.Atomic, name: "observe", parameters: [common.Type]{}, result: common.Type.Named{name: "T"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "load"}},
+    {receiver: BuiltinMethodReceiver.Atomic, name: "store", parameters: [common.Type]{common.Type.Named{name: "T"}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "store"}},
+    {receiver: BuiltinMethodReceiver.Atomic, name: "publish", parameters: [common.Type]{common.Type.Named{name: "T"}}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "store"}},
+    {receiver: BuiltinMethodReceiver.AtomicAdd, name: "add", parameters: [common.Type]{common.Type.Named{name: "T"}}, result: common.Type.Named{name: "T"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "add"}},
+    {receiver: BuiltinMethodReceiver.AtomicInt, name: "try_add", parameters: [common.Type]{common.Type.Int}, result: common.Type.Result{ok: common.Type.Int, err: common.core_type("AllocError")}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "try_add"}},
+    {receiver: BuiltinMethodReceiver.Atomic, name: "compare_exchange", parameters: [common.Type]{common.Type.Named{name: "T"}, common.Type.Named{name: "T"}}, result: common.Type.Bool, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "compare_exchange"}},
+    // core.mem.native's AtomicWord64 and AtomicWord32: one inline word read
+    // and written in place through a shared receiver. Each order is typed by
+    // the operation that takes it (LoadOrder, StoreOrder, Order), so an
+    // order an operation does not take is a type error at its argument.
+    {receiver: BuiltinMethodReceiver.AtomicWord64, name: "load", parameters: [common.Type]{builtin_method_native_type("LoadOrder")}, result: common.Type.IntN{signed: false, bits: 64}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "load"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord64, name: "store", parameters: [common.Type]{common.Type.IntN{signed: false, bits: 64}, builtin_method_native_type("StoreOrder")}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "store"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord64, name: "swap", parameters: [common.Type]{common.Type.IntN{signed: false, bits: 64}, builtin_method_native_type("Order")}, result: common.Type.IntN{signed: false, bits: 64}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "swap"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord64, name: "fetch_add_relaxed", parameters: [common.Type]{common.Type.IntN{signed: false, bits: 64}}, result: common.Type.IntN{signed: false, bits: 64}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "fetch_add_relaxed"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord64, name: "compare_exchange", parameters: [common.Type]{common.Type.IntN{signed: false, bits: 64}, common.Type.IntN{signed: false, bits: 64}, builtin_method_native_type("Order"), builtin_method_native_type("LoadOrder")}, result: builtin_method_word_exchange(common.Type.IntN{signed: false, bits: 64}), access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "compare_exchange"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord64, name: "compare_exchange_weak", parameters: [common.Type]{common.Type.IntN{signed: false, bits: 64}, common.Type.IntN{signed: false, bits: 64}, builtin_method_native_type("Order"), builtin_method_native_type("LoadOrder")}, result: builtin_method_word_exchange(common.Type.IntN{signed: false, bits: 64}), access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "compare_exchange_weak"}},
+    // The exact Int a word publishes, read under the runtime's exact-Int
+    // hazard; core.mem.native's ExactWord.clone_from_atomic is its one caller.
+    {receiver: BuiltinMethodReceiver.AtomicWord64, name: "clone_exact_int", parameters: [common.Type]{}, result: common.Type.Int, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "clone_exact_int"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord32, name: "load", parameters: [common.Type]{builtin_method_native_type("LoadOrder")}, result: common.Type.IntN{signed: false, bits: 32}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "load"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord32, name: "store", parameters: [common.Type]{common.Type.IntN{signed: false, bits: 32}, builtin_method_native_type("StoreOrder")}, result: common.Type.Named{name: "Unit"}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "store"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord32, name: "swap", parameters: [common.Type]{common.Type.IntN{signed: false, bits: 32}, builtin_method_native_type("Order")}, result: common.Type.IntN{signed: false, bits: 32}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "swap"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord32, name: "fetch_add_relaxed", parameters: [common.Type]{common.Type.IntN{signed: false, bits: 32}}, result: common.Type.IntN{signed: false, bits: 32}, access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "fetch_add_relaxed"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord32, name: "compare_exchange", parameters: [common.Type]{common.Type.IntN{signed: false, bits: 32}, common.Type.IntN{signed: false, bits: 32}, builtin_method_native_type("Order"), builtin_method_native_type("LoadOrder")}, result: builtin_method_word_exchange(common.Type.IntN{signed: false, bits: 32}), access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "compare_exchange"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord32, name: "compare_exchange_weak", parameters: [common.Type]{common.Type.IntN{signed: false, bits: 32}, common.Type.IntN{signed: false, bits: 32}, builtin_method_native_type("Order"), builtin_method_native_type("LoadOrder")}, result: builtin_method_word_exchange(common.Type.IntN{signed: false, bits: 32}), access: common.AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "compare_exchange_weak"}},
 } }
 
-builtin_method_strip_tags: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
-    if types_view(type_table, type_delta, ty) == {
+builtin_method_strip_tags: fn(type_table: common.Interner, type_delta: [common.InternerDelta], ty: common.TypeID) -> common.TypeID {
+    if common.types_view(type_table, type_delta, ty) == {
         .Tagged(_, inner) -> builtin_method_strip_tags(type_table, type_delta, inner)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ty
     }
 }
 
 // The `Atomic<T>` scalar a receiver carries, if it is a lock-free atomic.
-builtin_method_atomic_scalar: fn(type_table: Interner, type_delta: [InternerDelta], receiver: TypeID) -> TypeID {
-    if types_view(type_table, type_delta, builtin_method_strip_tags(type_table, type_delta, receiver)) == {
+builtin_method_atomic_scalar: fn(type_table: common.Interner, type_delta: [common.InternerDelta], receiver: common.TypeID) -> common.TypeID {
+    if common.types_view(type_table, type_delta, builtin_method_strip_tags(type_table, type_delta, receiver)) == {
         .Apply(name, args) -> {
-            if atomic_carrier_named(name) && args.len() == 1 && jet_target_layout_atomic_scalar_type(type_table, type_delta, args[0]) {
+            if common.atomic_carrier_named(name) && args.len() == 1 && layout.jet_target_layout_atomic_scalar_type(type_table, type_delta, args[0]) {
                 return args[0]
             }
-            type_none()
+            common.type_none()
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> common.type_none()
     }
 }
 
-builtin_method_receiver_accepts: fn(type_table: Interner, type_delta: [InternerDelta], family: BuiltinMethodReceiver, receiver: TypeID) -> Bool {
+// The width of the core.mem.native atomic word a receiver is, 0 for any
+// other type (atomic_word_bits).
+builtin_method_atomic_word_bits: fn(type_table: common.Interner, type_delta: [common.InternerDelta], receiver: common.TypeID) -> Int {
+    if common.types_view(type_table, type_delta, receiver) == .Named(name) { return common.atomic_word_bits(name) }
+    0
+}
+
+// A core.mem.native type an atomic word row names: an order or the word's
+// exchange record.
+builtin_method_native_type: fn(leaf: ^^String) -> common.Type { common.Type.Named{name: common.core_module_type_head(common.ATOMIC_WORD_MODULE, leaf)} }
+
+// What a word's compare-exchange answers: whether it exchanged, and the word
+// it observed (the expected word when it did).
+builtin_method_word_exchange: fn(word: ^^common.Type) -> common.Type {
+    common.Type.Tuple{fields: [common.TypeTupleField]{common.TypeTupleField{name: "exchanged", ty: common.Type.Bool}, common.TypeTupleField{name: "observed", ty: word}}}
+}
+
+builtin_method_receiver_accepts: fn(type_table: common.Interner, type_delta: [common.InternerDelta], family: BuiltinMethodReceiver, receiver: common.TypeID) -> Bool {
     ty: builtin_method_strip_tags(type_table, type_delta, receiver)
     if family == {
-        .String -> ty == TYPE_ID_STRING
-        .Bytes -> types_view(type_table, type_delta, ty) == TypeView.Named{name: "Bytes"}
-        .Scalar -> if types_view(type_table, type_delta, ty) == {
+        .String -> ty == common.TYPE_ID_STRING
+        .Bytes -> common.types_view(type_table, type_delta, ty) == common.TypeView.Named{name: "Bytes"}
+        .Scalar -> if common.types_view(type_table, type_delta, ty) == {
             .Int | .Float | .Bool | .Char | .IntN(_, _) | .Float32 | .InlineRange(_, _, _) -> true
             .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
-        .Float -> ty == TYPE_ID_FLOAT || ty == TYPE_ID_FLOAT32
-        .Integer -> if types_view(type_table, type_delta, ty) == {
+        .Float -> ty == common.TYPE_ID_FLOAT || ty == common.TYPE_ID_FLOAT32
+        .Integer -> if common.types_view(type_table, type_delta, ty) == {
             .Int | .IntN(_, _) -> true
             .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
-        .ExactInt -> ty == TYPE_ID_INT
-        .FixedInt -> if types_view(type_table, type_delta, ty) == {
+        .ExactInt -> ty == common.TYPE_ID_INT
+        .FixedInt -> if common.types_view(type_table, type_delta, ty) == {
             .IntN(_, _) -> true
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
-        .Ordering -> types_view(type_table, type_delta, ty) == TypeView.Named{name: "Ordering"}
-        .Range -> types_view(type_table, type_delta, ty) == TypeView.Named{name: "Range"}
-        .Atomic -> !type_is_none(builtin_method_atomic_scalar(type_table, type_delta, ty))
+        .Ordering -> common.types_view(type_table, type_delta, ty) == common.TypeView.Named{name: "Ordering"}
+        .Range -> common.types_view(type_table, type_delta, ty) == common.TypeView.Named{name: "Range"}
+        .Atomic -> !common.type_is_none(builtin_method_atomic_scalar(type_table, type_delta, ty))
         .AtomicAdd -> {
             scalar: builtin_method_atomic_scalar(type_table, type_delta, ty)
-            if type_is_none(scalar) { return false }
-            jet_target_layout_atomic_add_type(type_table, type_delta, scalar)
+            if common.type_is_none(scalar) { return false }
+            layout.jet_target_layout_atomic_add_type(type_table, type_delta, scalar)
         }
         .AtomicInt -> {
             scalar: builtin_method_atomic_scalar(type_table, type_delta, ty)
-            if type_is_none(scalar) { return false }
-            builtin_method_strip_tags(type_table, type_delta, scalar) == TYPE_ID_INT && jet_target_layout_atomic_add_type(type_table, type_delta, scalar)
+            if common.type_is_none(scalar) { return false }
+            builtin_method_strip_tags(type_table, type_delta, scalar) == common.TYPE_ID_INT && layout.jet_target_layout_atomic_add_type(type_table, type_delta, scalar)
         }
+        .AtomicWord64 -> builtin_method_atomic_word_bits(type_table, type_delta, ty) == 64
+        .AtomicWord32 -> builtin_method_atomic_word_bits(type_table, type_delta, ty) == 32
     }
 }
 
@@ -389,13 +439,13 @@ builtin_method_keys: fn(rows: [BuiltinMethodRow]) -> [String] {
     [loop row in rows { row.name.copy() }]
 }
 
-BUILTIN_METHOD_ORDER: #run ir_key_order(builtin_method_keys(BUILTIN_METHOD_ROWS))
+BUILTIN_METHOD_ORDER: #run runtime_handles.ir_key_order(builtin_method_keys(BUILTIN_METHOD_ROWS))
 
-BUILTIN_METHOD_KEYS: #run ir_key_index_keys(builtin_method_keys(BUILTIN_METHOD_ROWS), BUILTIN_METHOD_ORDER)
+BUILTIN_METHOD_KEYS: #run common.ir_key_index_keys(builtin_method_keys(BUILTIN_METHOD_ROWS), BUILTIN_METHOD_ORDER)
 
 // The one lookup: the row for this receiver, method and argument count.
-builtin_method_row: fn(type_table: Interner, type_delta: [InternerDelta], receiver: TypeID, method: String, argument_count: Int) -> BuiltinMethodRow? {
-    ^at: ir_key_first_at(BUILTIN_METHOD_KEYS, method)
+builtin_method_row: fn(type_table: common.Interner, type_delta: [common.InternerDelta], receiver: common.TypeID, method: String, argument_count: Int) -> BuiltinMethodRow? {
+    ^at: runtime_handles.ir_key_first_at(BUILTIN_METHOD_KEYS, method)
     if at < 0 { return None }
     limit: BUILTIN_METHOD_ORDER.len()
     loop at < limit && BUILTIN_METHOD_KEYS[at] == method {
@@ -409,13 +459,21 @@ builtin_method_row: fn(type_table: Interner, type_delta: [InternerDelta], receiv
 }
 
 // The table is a read parameter, so the scan reads its rows in place.
-builtin_method_row_in: fn(type_table: Interner, type_delta: [InternerDelta], rows: [BuiltinMethodRow], receiver: TypeID, method: String, argument_count: Int) -> BuiltinMethodRow? {
+builtin_method_row_in: fn(type_table: common.Interner, type_delta: [common.InternerDelta], rows: [BuiltinMethodRow], receiver: common.TypeID, method: String, argument_count: Int) -> BuiltinMethodRow? {
     loop row in rows {
         if row.parameters.len() == argument_count && row.name == method && builtin_method_receiver_accepts(type_table, type_delta, row.receiver, receiver) {
             return Val(row.copy())
         }
     }
     None
+}
+
+// Whether a call lowered to `op` can stop the program on its arguments, as
+// a `slice` past the text does: `byte_slice` with a bound past the text or
+// inside a character (JetRuntime TextRoutes.jet rt_text_byte_slice_into).
+builtin_method_may_stop: fn(op: common.TBuiltinOp) -> Bool {
+    if op == .StringMethod(symbol) { return symbol == "jet_rt_text_byte_slice_owned_into" }
+    false
 }
 
 // The Bytes row whose lowering names the runtime symbol `symbol`: the row
@@ -432,23 +490,26 @@ builtin_byte_buffer_row: fn(symbol: String) -> BuiltinMethodRow? {
 }
 
 // Replace the `Self` and `T` placeholders with the receiver's types.
-builtin_method_bind: fn(type_table: Interner, type_delta: ^[InternerDelta], ty: Type, receiver: TypeID) -> TypeID {
+builtin_method_bind: fn(type_table: common.Interner, type_delta: ^[common.InternerDelta], ty: common.Type, receiver: common.TypeID) -> common.TypeID {
     self_type: builtin_method_strip_tags(type_table, type_delta, receiver)
     if ty == {
         .Named(name) -> {
-            if name == "Self" { return self_type }
-            if name == "T" {
-                scalar: builtin_method_atomic_scalar(type_table, type_delta, self_type)
-                if !type_is_none(scalar) { return scalar }
-                return types_intern_syntax(type_table, ^type_delta, ty)
+            if name == {
+                "Self" -> return self_type
+                "T" -> {
+                    scalar: builtin_method_atomic_scalar(type_table, type_delta, self_type)
+                    if !common.type_is_none(scalar) { return scalar }
+                    return common.types_intern_syntax(type_table, ^type_delta, ty)
+                }
+                else -> {}
             }
-            types_intern_syntax(type_table, ^type_delta, ty)
+            common.types_intern_syntax(type_table, ^type_delta, ty)
         }
         .Option(inner) -> {
             bound: builtin_method_bind(type_table, ^type_delta, inner, receiver)
-            types_make(type_table, ^type_delta, TypeView.Option{inner: bound})
+            common.types_make(type_table, ^type_delta, common.TypeView.Option{inner: bound})
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> types_intern_syntax(type_table, ^type_delta, ty)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> common.types_intern_syntax(type_table, ^type_delta, ty)
     }
 }
 
@@ -492,3 +553,5 @@ duration_source_method_takes: fn(method: String, count: Int) -> Bool {
     row: duration_source_method(method) ?? return false
     count >= row.minimum && count <= row.maximum
 }
+
+common: module {}

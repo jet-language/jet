@@ -40,9 +40,11 @@ Run a lesson from the repository root, for example `jet run Examples/Math/<Lesso
 - [Powers](Powers.jet) — x^n for a whole n and e^(y ln x), correctly rounded: the same bits on every tier, exact powers exact, and every Int exponent taken exactly.
 - [PreludeMinMaxClamp](PreludeMinMaxClamp.jet) — `min`, `max` and `clamp` are prelude names over one ordered type, with no import.
 - [RandomAudit](RandomAudit.jet)
+- [RandomSampling](RandomSampling.jet) — core.math.random keeps every draw on an explicit seeded state.
 - [RandomSeededSequence](RandomSeededSequence.jet)
 - [ReciprocalSquareRoot](ReciprocalSquareRoot.jet) — 1/sqrt(x) correctly rounded, and powers of ten. Both give the same bits on every tier.
 - [Roots](Roots.jet) — The nth root of x and (1 + x)^n for a whole n, correctly rounded: the same bits on every tier, exact roots exact, and 1 + x never rounded first.
+- [Roundings](Roundings.jet) — math.trunc, floor, ceil, round and round_even keep the type they are given, for every number type and both tie rules.
 - [Spaceship](Spaceship.jet) — Primitive `<=>`, Ordering combinators, and a user comparator.
 - [SplittableRandom](SplittableRandom.jet) — Keyed splittable `RNG` (`rng.split(key…)` and `random.rng(seed, key…)`): child streams depend only on parent seed and keys across split orders, concurrent tasks, and tiers.
 - [TypedAbs](TypedAbs.jet)
@@ -53,9 +55,14 @@ Run a lesson from the repository root, for example `jet run Examples/Math/<Lesso
 - [ComputeAutoDiff](Compute/ComputeAutoDiff.jet)
 - [ComputeCapabilities](Compute/ComputeCapabilities.jet)
 - [ComputeDevice](Compute/ComputeDevice.jet)
+- [ComputeErrorDetail](Compute/ComputeErrorDetail.jet) — A handled `ComputeError` shows its caller-facing sentence, its `:Debug` case and its matchable case.
 - [ComputeKernel](Compute/ComputeKernel.jet)
 - [ComputeLinalg](Compute/ComputeLinalg.jet)
 - [ComputeNDArray](Compute/ComputeNDArray.jet)
 - [ComputeSIMD](Compute/ComputeSIMD.jet)
+- [ComputeSerialize](Compute/ComputeSerialize.jet) — A tensor round-trips its canonical text form with shape, values and profile; a damaged payload is refused.
 - [ComputeTensor](Compute/ComputeTensor.jet)
+- [ComputeViews](Compute/ComputeViews.jet) — Bracket windows read and write whole first-axis slabs of a tensor.
 - [ComputeVulkanWebGPU](Compute/ComputeVulkanWebGPU.jet)
+- [Fft](Compute/Fft.jet) — The rank-1 FFT on empty, singleton, power-of-two, prime and composite lengths.
+- [KernelHelper](Compute/KernelHelper.jet) — A `#Kernel(.parallel)` calls its module's ordinary helpers; sema proves each one it reaches under the kernel's obligations.

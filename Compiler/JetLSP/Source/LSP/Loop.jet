@@ -12,88 +12,59 @@ use {
     textparse: core.text.parse
     core.encoding.[Dyn]
     lsp_loop_term: core.term
-    jet_foundation.[foundation_byte_text]
+    foundation: jet_foundation.common
 }
-
-// The longest message body the server reads.
-LSP_MAX_MESSAGE_BYTES: 67108864
+use check
 
 // The most input bytes one read asks for.
-LSP_READ_BYTES: 65536
+READ_BYTES: 65536
 
 // A message read whole and not yet served: the parsed message, or, for a
 // body that is not a JSON-RPC message, the error response that answers it.
 // A framing or read problem, `stop`, ends the session where it stands in the
 // order.
-LSPQueued: struct {
+Queued: struct {
     message: Dyn?,
     refusal: String{""},
     stop: String{""},
 }
 
-// The input read and not yet served: the bytes of a message still arriving,
-// and the queue of framed messages in two parts. `next` holds the oldest,
-// newest first, so the next message pops off its end; `arrived` holds those
-// framed since, oldest first, and moves into `next` when `next` runs out.
-// `ended` is set at the end of input and after a stop, when nothing more is
-// read.
-LSPInput: struct {
-    pending: [U8],
-    next: [LSPQueued],
-    arrived: [LSPQueued],
-    ended: Bool,
-}
-
-lsp_input: fn() -> LSPInput {
-    LSPInput{pending: [U8]{}, next: [LSPQueued]{}, arrived: [LSPQueued]{}, ended: false}
+input2: fn() -> shared.Input {
+    shared.Input{pending: [U8]{}, next: [Queued]{}, arrived: [Queued]{}, ended: false}
 }
 
 // Waits for input, then frames what came.
-lsp_read_waiting: fn(input: ^LSPInput) -[IO, Time.Wait]> {
+read_waiting: fn(input: ^shared.Input) -[IO, Time.Wait]> {
     ^stdin: lsp_loop_term.stdin()
-    bytes: stdin.read_bytes(LSP_READ_BYTES) !! return lsp_read_failed(^input, err)
-    lsp_take_in(^input, bytes)
-}
-
-// Frames the input that has already arrived, without waiting for more.
-lsp_read_more: fn(input: ^LSPInput) -[IO, Time.Wait]> {
-    loop !input.ended {
-        if lsp_loop_term.take_within(LSP_READ_BYTES, 0ms) == {
-            .Ok(got) -> {
-                if got == .Val(bytes) { lsp_take_in(^input, bytes) } else {
-                    return
-                }
-            }
-            .Err(failure) -> return lsp_read_failed(^input, failure)
-        }
-    }
+    bytes: stdin.read_bytes(READ_BYTES) !! return read_failed(^input, err)
+    take_in(^input, bytes)
 }
 
 // The end of a message header block: byte `offset` of the blank line and its
 // separator byte length (`4` for `\r\n\r\n`, `2` for `\n\n`, or `0` when no
 // header terminator has arrived yet).
-LSPHeaderEnd: struct {
+HeaderEnd: struct {
     offset: Int,
     sep_len: Int,
 }
 
 // A read that failed ends the session after the messages framed before it.
-lsp_read_failed: fn(input: ^LSPInput, failure: IOError) {
-    part: if lsp_header_end(input.pending, 0).offset < 0 { "header" } else { "body" }
-    lsp_stop_input(^input, "could not read a message {part}: {failure}")
+read_failed: fn(input: ^shared.Input, failure: IOError) {
+    part: if header_end(input.pending, 0).offset < 0 { "header" } else { "body" }
+    stop_input(^input, "could not read a message {part}: {failure}")
 }
 
 // An empty read is the end of input.
-lsp_take_in: fn(input: ^LSPInput, bytes: ^^[U8]) {
+take_in: fn(input: ^shared.Input, bytes: ^^[U8]) {
     if {
         bytes.is_empty() -> input.ended = true
         else -> input.pending.extend(bytes)
     }
-    lsp_frame(^input)
+    frame(^input)
 }
 
-lsp_stop_input: fn(input: ^LSPInput, problem: String) {
-    input.arrived.push(LSPQueued{message: None, stop: problem.copy()})
+stop_input: fn(input: ^shared.Input, problem: String) {
+    input.arrived.push(Queued{message: None, stop: problem.copy()})
     input.pending = [U8]{}
     input.ended = true
 }
@@ -101,20 +72,20 @@ lsp_stop_input: fn(input: ^LSPInput, problem: String) {
 // Queues each complete message in `pending`. At the end of input, bytes left
 // without a header's blank line are read as a header whose body never came;
 // none left is a clean end.
-lsp_frame: fn(input: ^LSPInput) {
+frame: fn(input: ^shared.Input) {
     ^at: 0
     size: input.pending.len()
     loop at < size {
-        end: lsp_header_end(input.pending, at)
+        end: header_end(input.pending, at)
         if end.offset < 0 && !input.ended { break }
-        length: lsp_content_length(foundation_byte_text(input.pending, at, if end.offset < 0 { size } else { end.offset })) !! return lsp_stop_input(^input, err.message)
+        length: content_length(foundation.byte_text(input.pending, at, if end.offset < 0 { size } else { end.offset })) !! return stop_input(^input, err.message)
         start: end.offset + end.sep_len
         if end.offset < 0 || size - start < length {
-            if input.ended { return lsp_stop_input(^input, "input ended inside a message body") }
+            if input.ended { return stop_input(^input, "input ended inside a message body") }
             break
         }
-        text: String.from_bytes(input.pending.slice(start, start + length)) !! return lsp_stop_input(^input, "a message body is not UTF-8")
-        input.arrived.push(lsp_queued(text))
+        text: String.from_bytes(input.pending.slice(start, start + length)) !! return stop_input(^input, "a message body is not UTF-8")
+        input.arrived.push(queued2(text))
         at = start + length
     }
     if at > 0 { input.pending = input.pending.slice(at, size) }
@@ -122,48 +93,48 @@ lsp_frame: fn(input: ^LSPInput) {
 
 // The offset and byte length of the first header's blank line (`\r\n\r\n` or
 // `\n\n`) at or after `from` in `bytes`; `offset: -1` when none has arrived.
-lsp_header_end: fn(bytes: [U8], from: Int) -> LSPHeaderEnd {
+header_end: fn(bytes: [U8], from: Int) -> HeaderEnd {
     ^at: from
     loop at + 2 <= bytes.len() {
         if at + 4 <= bytes.len() && bytes[at] == 13 && bytes[at + 1] == 10 && bytes[at + 2] == 13 && bytes[at + 3] == 10 {
-            return LSPHeaderEnd{offset: at, sep_len: 4}
+            return HeaderEnd{offset: at, sep_len: 4}
         }
         if bytes[at] == 10 && bytes[at + 1] == 10 {
-            return LSPHeaderEnd{offset: at, sep_len: 2}
+            return HeaderEnd{offset: at, sep_len: 2}
         }
         at += 1
     }
-    LSPHeaderEnd{offset: -1, sep_len: 0}
+    HeaderEnd{offset: -1, sep_len: 0}
 }
 
 // The body length a header names in its `Content-Length` line.
-lsp_content_length: fn(header: String) -> Int LSPRPCError! {
+content_length: fn(header: String) -> Int shared.LSPRPCError! {
     ^length: -1
     loop line in header.split("\n") {
         colon: textparse.find(line, ":") ?? skip
         // `find` counts bytes, so the name and value are cut from the bytes.
         bytes: line.bytes()
-        if foundation_byte_text(bytes, 0, colon).trim().to_lower() != "content-length" { skip }
-        length = Int.parse(foundation_byte_text(bytes, colon + 1, bytes.len()).trim()) !! return Err(LSPRPCError{code: -32700, message: "Content-Length is not a number"})
+        if foundation.byte_text(bytes, 0, colon).trim().to_lower() != "content-length" { skip }
+        length = Int.parse(foundation.byte_text(bytes, colon + 1, bytes.len()).trim()) !! return Err(shared.LSPRPCError{code: -32700, message: "Content-Length is not a number"})
     }
     if length < 0 {
-        return Err(LSPRPCError{code: -32700, message: "a message header has no Content-Length"})
+        return Err(shared.LSPRPCError{code: -32700, message: "a message header has no Content-Length"})
     }
-    if length > LSP_MAX_MESSAGE_BYTES {
-        return Err(LSPRPCError{code: -32700, message: "a message is longer than {LSP_MAX_MESSAGE_BYTES} bytes"})
+    if length > shared.MAX_MESSAGE_BYTES {
+        return Err(shared.LSPRPCError{code: -32700, message: "a message is longer than {shared.MAX_MESSAGE_BYTES} bytes"})
     }
     Ok(length)
 }
 
-lsp_queued: fn(body: String) -> LSPQueued {
-    if lsp_parse_rpc_message(body) == {
-        .Ok(message) -> LSPQueued{message: Val(message)}
-        .Err(problem) -> LSPQueued{message: None, refusal: lsp_error_response(lsp_refused_id(body), problem.code, problem.message)}
+queued2: fn(body: String) -> Queued {
+    if shared.parse_rpc_message(body) == {
+        .Ok(message) -> Queued{message: Val(message)}
+        .Err(problem) -> Queued{message: None, refusal: shared.error_response(shared.refused_id(body), problem.code, problem.message)}
     }
 }
 
 // The oldest queued message; None when the queue is empty.
-lsp_next_queued: fn(input: ^LSPInput) -> LSPQueued? {
+next_queued: fn(input: ^shared.Input) -> Queued? {
     if input.next.is_empty() {
         loop !input.arrived.is_empty() { input.next.push(input.arrived.pop() ?? return None) }
     }
@@ -171,103 +142,92 @@ lsp_next_queued: fn(input: ^LSPInput) -> LSPQueued? {
 }
 
 // Whether a `$/cancelRequest` naming the request `id` is queued.
-lsp_cancel_queued: fn(input: LSPInput, id: Dyn) -> Bool {
-    named: lsp_serialize_id(id)
+cancel_queued: fn(input: shared.Input, id: Dyn) -> Bool {
+    named: shared.serialize_id(id)
     if named == "null" { return false }
     loop queued in input.next {
-        if lsp_queued_cancels(queued, named) { return true }
+        if queued_cancels(queued, named) { return true }
     }
     loop queued in input.arrived {
-        if lsp_queued_cancels(queued, named) { return true }
+        if queued_cancels(queued, named) { return true }
     }
     false
 }
 
-lsp_queued_cancels: fn(queued: LSPQueued, named: String) -> Bool {
+queued_cancels: fn(queued: Queued, named: String) -> Bool {
     message: queued.message ?? return false
-    if lsp_text_member(message, "method") != Val("$/cancelRequest") { return false }
-    lsp_serialize_id(lsp_param(lsp_member(message, "params"), "id") ?? return false) == named
+    if shared.text_member(message, "method") != Val("$/cancelRequest") { return false }
+    shared.serialize_id(shared.param2(shared.member2(message, "params"), "id") ?? return false) == named
 }
 
-// Whether a `textDocument/didChange` of the document `uri` is queued.
-lsp_edit_queued: fn(input: LSPInput, uri: String) -> Bool {
-    loop queued in input.next {
-        if lsp_queued_edits(queued, uri) { return true }
-    }
-    loop queued in input.arrived {
-        if lsp_queued_edits(queued, uri) { return true }
-    }
-    false
-}
-
-lsp_queued_edits: fn(queued: LSPQueued, uri: String) -> Bool {
+queued_edits: fn(queued: Queued, uri: String) -> Bool {
     message: queued.message ?? return false
-    if lsp_text_member(message, "method") != Val("textDocument/didChange") { return false }
-    lsp_params_uri(lsp_member(message, "params")) == Val((uri))
+    if shared.text_member(message, "method") != Val("textDocument/didChange") { return false }
+    shared.params_uri(shared.member2(message, "params")) == Val((uri))
 }
 
 // Optional host hook for `jet self lsp --serve` to multiplex workspace session
 // socket requests and clean SIGINT/SIGTERM teardown alongside LSP stdio.
-LSPServeHook: trait {
-    wait_for_input: fn(^self) -[FS, Env, Exec, IO, Time, Net, Rand, FFI, State]> Bool,
-    poll_once: fn(^self) -[FS, Env, Exec, IO, Time, Net, Rand, FFI, State]>,
+ServeHook: trait {
+    wait_for_input: fn(^self) -[FS, Env, Exec, IO, Time, Net, Rand, FFI, State, Context.Read]> Bool,
+    poll_once: fn(^self) -[FS, Env, Exec, IO, Time, Net, Rand, FFI, State, Context.Read]>,
     close_owner: fn(^self) -[FS, Env, Exec, IO, Time, Net, Rand, FFI]>,
 }
 
 // Serves until `exit` or the end of input. The exit code is 0 when a
 // `shutdown` request came first, else 1.
-lsp_serve: fn(checker: ^^LSPChecker) -> Int {
-    ^server: lsp_server(checker)
+serve: fn(checker: ^^check.Checker) -> Int {
+    ^server: shared.server2(checker)
     ^stdout: lsp_loop_term.stdout()
-    ^input: lsp_input()
+    ^input: input2()
     loop {
         if {
-            lsp_next_queued(^input) == .Val(queued) -> {
-                if queued.stop != "" { return lsp_stop(queued.stop) }
-                lsp_serve_message(^server, queued, ^input, ^stdout) !! return lsp_stop("could not write to the client: {err:Debug}")
-                if server.exited { return lsp_exit_code(server) }
+            next_queued(^input) == .Val(queued) -> {
+                if queued.stop != "" { return stop(queued.stop) }
+                serve_message(^server, queued, ^input, ^stdout) !! return stop("could not write to the client: {err:Debug}")
+                if server.exited { return exit_code(server) }
             }
-            input.ended -> return lsp_exit_code(server)
-            else -> lsp_read_waiting(^input)
+            input.ended -> return exit_code(server)
+            else -> read_waiting(^input)
         }
     }
 }
 
 // Like `lsp_serve`, invoking `hook` while idle and after each LSP message so
 // `jet self lsp --serve` accepts workspace session clients with zero delay.
-lsp_serve_with_hook: fn(checker: ^^LSPChecker, hook: ^^LSPServeHook) -> Int {
-    ^server: lsp_server(checker)
+serve_with_hook: fn(checker: ^^check.Checker, hook: ^^ServeHook) -> Int {
+    ^server: shared.server2(checker)
     ^active: hook
     ^stdout: lsp_loop_term.stdout()
-    ^input: lsp_input()
+    ^input: input2()
     ^code: 1
     loop {
         if {
-            lsp_next_queued(^input) == .Val(queued) -> {
+            next_queued(^input) == .Val(queued) -> {
                 if queued.stop != "" {
-                    code = lsp_stop(queued.stop)
+                    code = stop(queued.stop)
                     break
                 }
-                if lsp_serve_message(^server, queued, ^input, ^stdout) == .Err(error) {
-                    code = lsp_stop("could not write to the client: {error:Debug}")
+                if serve_message(^server, queued, ^input, ^stdout) == .Err(error) {
+                    code = stop("could not write to the client: {error:Debug}")
                     break
                 }
                 if server.exited {
-                    code = lsp_exit_code(server)
+                    code = exit_code(server)
                     break
                 }
                 active.poll_once()
             }
             input.ended -> {
-                code = lsp_exit_code(server)
+                code = exit_code(server)
                 break
             }
             else -> {
                 if !active.wait_for_input() {
-                    code = lsp_exit_code(server)
+                    code = exit_code(server)
                     break
                 }
-                lsp_read_waiting(^input)
+                read_waiting(^input)
             }
         }
     }
@@ -275,41 +235,82 @@ lsp_serve_with_hook: fn(checker: ^^LSPChecker, hook: ^^LSPServeHook) -> Int {
     code
 }
 
-lsp_exit_code: fn(server: LSPServer) -> Int { if server.shutdown { 0 } else { 1 } }
+exit_code: fn(server: shared.Server) -> Int { if server.shutdown { 0 } else { 1 } }
 
-lsp_stop: fn(message: String) -> Int {
-    lsp_write_log(message).drop("standard error is the log; a failed log write has nowhere to go")
+stop: fn(message: String) -> Int {
+    shared.write_log(message).drop("standard error is the log; a failed log write has nowhere to go")
     1
 }
 
-lsp_serve_message: fn(server: ^LSPServer, queued: LSPQueued, input: ^LSPInput, stdout: ^lsp_loop_term.Stdout) IOError! {
-    message: queued.message ?? return lsp_write_message(^stdout, queued.refusal)!
-    method: lsp_text_member(message, "method") ?? return
-    params: lsp_member(message, "params")
-    if lsp_member(message, "id") == {
+serve_message: fn(server: ^shared.Server, queued: Queued, input: ^shared.Input, stdout: ^lsp_loop_term.Stdout) IOError! {
+    message: queued.message ?? return shared.write_message(^stdout, queued.refusal)!
+    method: shared.text_member(message, "method") ?? return
+    params: shared.member2(message, "params")
+    if shared.member2(message, "id") == {
         .None -> {
             if !server.initialized && method != "exit" {
                 return
             }
-            lsp_handle_notification(^server, method, params, ^input, ^stdout) !! return Err(err)
+            shared.handle_notification(^server, method, params, ^input, ^stdout) !! return Err(err)
         }
         .Val(id) -> {
             if !server.initialized && method != "initialize" {
-                return lsp_write_message(^stdout, lsp_error_response(id, -32002, "the server is not initialized"))!
+                return shared.write_message(^stdout, shared.error_response(id, -32002, "the server is not initialized"))!
             }
             if server.shutdown {
-                return lsp_write_message(^stdout, lsp_error_response(id, -32600, "the server is shutting down"))!
+                return shared.write_message(^stdout, shared.error_response(id, -32600, "the server is shutting down"))!
             }
             if method == "initialize" && server.initialized {
-                return lsp_write_message(^stdout, lsp_error_response(id, -32600, "the server is already initialized"))!
+                return shared.write_message(^stdout, shared.error_response(id, -32600, "the server is already initialized"))!
             }
-            lsp_read_more(^input)
-            if lsp_cancel_queued(input, id) {
-                return lsp_write_message(^stdout, lsp_error_response(id, -32800, "the request was canceled"))!
+            shared.read_more(^input)
+            if cancel_queued(input, id) {
+                return shared.write_message(^stdout, shared.error_response(id, -32800, "the request was canceled"))!
             }
             if method == "initialize" { server.initialized = true }
-            lsp_flush_dirty(^server, input, ^stdout) !! return Err(err)
-            lsp_write_message(^stdout, lsp_handle_request(^server, method, params, id)) !! return Err(err)
+            shared.flush_dirty(^server, input, ^stdout) !! return Err(err)
+            shared.write_message(^stdout, shared.handle_request(^server, method, params, id)) !! return Err(err)
         }
     }
+}
+
+shared: module {
+// The longest message body the server reads.
+MAX_MESSAGE_BYTES: 67108864
+
+// The input read and not yet served: the bytes of a message still arriving,
+// and the queue of framed messages in two parts. `next` holds the oldest,
+// newest first, so the next message pops off its end; `arrived` holds those
+// framed since, oldest first, and moves into `next` when `next` runs out.
+// `ended` is set at the end of input and after a stop, when nothing more is
+// read.
+Input: struct {
+    pending: [U8],
+    next: [Queued],
+    arrived: [Queued],
+    ended: Bool,
+}
+
+// Frames the input that has already arrived, without waiting for more: a
+// read under a deadline that has already passed takes what is buffered or
+// ready, and times out when nothing is.
+read_more: fn(input: ^Input) -[IO, Time.Wait]> {
+    loop !input.ended {
+        bytes: (#Deadline(0ms) {
+            lsp_loop_term.take_bytes(READ_BYTES) !! return read_failed(^input, err)
+        }) !! return
+        take_in(^input, bytes)
+    }
+}
+
+// Whether a `textDocument/didChange` of the document `uri` is queued.
+edit_queued: fn(input: Input, uri: String) -> Bool {
+    loop queued in input.next {
+        if queued_edits(queued, uri) { return true }
+    }
+    loop queued in input.arrived {
+        if queued_edits(queued, uri) { return true }
+    }
+    false
+}
 }

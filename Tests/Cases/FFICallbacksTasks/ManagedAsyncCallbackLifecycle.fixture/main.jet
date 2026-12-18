@@ -1,56 +1,80 @@
 use source: c.source
 
+#Import c.source: module {
+    on_data: fn(callback: fn(FfiCallbackEvent<I64>)) -> FfiCallbackRegistration = "on_data"
+    emit_async: fn(value: I64) -> Task<I64 Err!> = "source_emit_async"
+    unsubscribe: fn(subscription: ^^FfiCallbackRegistration) -> Task<Err!> = "source_unsubscribe"
+    start_inflight_pthread: fn(value: I64) -> I64 = "start_inflight_pthread"
+    wait_inflight_entered: fn() -> I64 = "wait_inflight_entered"
+    wait_for_unsubscribe: fn() -> I64 = "wait_for_unsubscribe"
+    mark_inflight_done: fn() -> I64 = "mark_inflight_done"
+    read_inflight_done: fn() -> I64 = "read_inflight_done"
+    join_inflight_pthread: fn() -> I64 = "join_inflight_pthread"
+    invoke_stale_callback: fn(value: I64) -> I64 = "invoke_stale_callback"
+    read_unsub_count: fn() -> I64 = "read_unsub_count"
+    fail_next_close: fn() -> I64 = "fail_next_close"
+}
+
 register_capture: fn(tag: String) -> FfiCallbackRegistration {
     label: "{tag}-captured"
     source.on_data(fn(event) {
         print("{label}: {event.value}")
-        if (event.value == I64{12}) { event.stop() }
-    })?
+        if event.value == I64{12} { event.stop() }
+    })
 }
 
 register_drain_callback: fn(tag: String) -> FfiCallbackRegistration {
-    label: "{tag}-captured"
+    label: "{tag}-owned-heap-string-captured-on-foreign-thread"
     source.on_data(fn(event) {
-        _: source.mark_inflight_entered_and_delay()?
+        if event.value == I64{42} { _: source.wait_for_unsubscribe() }
         print("{label}: {event.value}")
-        _: source.mark_inflight_done()?
-    })?
+        if event.value == I64{42} { _: source.mark_inflight_done() }
+    })
 }
 
 run: fn() {
-    // 1. Captured heap String outlives register_capture; event.stop() is
-    //    non-blocking; post-stop emission (13) is refused before unsubscribe.
     sub1: register_capture("ok")
-    t11: source.emit_async(I64{11})?
-    _: (t11.join() ?? panic("task 11 failed")) ?? panic("emit 11 failed")
-    t12: source.emit_async(I64{12})?
-    _: (t12.join() ?? panic("task 12 failed")) ?? panic("emit 12 failed")
-    t13: source.emit_async(I64{13})?
-    v13: (t13.join() ?? panic("task 13 failed")) ?? panic("emit 13 failed")
+    t11: source.emit_async(I64{11})
+    _: (t11.join() !! panic("task 11 failed")) !! panic("emit 11 failed")
+    t12: source.emit_async(I64{12})
+    _: (t12.join() !! panic("task 12 failed")) !! panic("emit 12 failed")
+    t13: source.emit_async(I64{13})
+    v13: (t13.join() !! panic("task 13 failed")) !! panic("emit 13 failed")
     print("after-stop-emitted: {v13}")
-    u1: source.unsubscribe(sub1)?
-    _: (u1.join() ?? panic("unsub 1 task failed")) ?? panic("unsub 1 failed")
+    u1: source.unsubscribe(sub1)
+    _: (u1.join() !! panic("unsub 1 task failed")) !! panic("unsub 1 failed")
 
-    // 2. Concurrent in-flight callback on a foreign C pthread drains completely
-    //    before unsubscribe resolves and releases captures.
+    // The same pthread calls three times, blocking inside the last callback
+    // until native unsubscribe. Read the completion flag before joining it.
     sub2: register_drain_callback("drain")
-    started: source.start_inflight_pthread(I64{42})?
-    if started != 0 { panic("pthread start failed") }
-    _: source.wait_inflight_entered()?
-    u2: source.unsubscribe(sub2)?
-    _: (u2.join() ?? panic("unsub 2 task failed")) ?? panic("unsub 2 failed")
-    done_before_return: source.read_inflight_done()?
-    print("drain-done: {done_before_return}")
-    _: source.join_inflight_pthread()?
-
-    // 3. Stale foreign invocation after unsubscribe is cleanly refused (no UAF).
-    _: source.invoke_stale_callback(I64{99})?
+    if source.start_inflight_pthread(I64{42}) != I64{0} { panic("pthread start failed") }
+    _: source.wait_inflight_entered()
+    u2: source.unsubscribe(sub2)
+    _: (u2.join() !! panic("unsub 2 task failed")) !! panic("unsub 2 failed")
+    print("drain-done: {source.read_inflight_done()}")
+    _: source.join_inflight_pthread()
+    _: source.invoke_stale_callback(I64{99})
     print("stale-refused")
 
-    // 4. Scope-end drop without explicit unsubscribe closes and drains cleanly.
     if true { _sub3: register_capture("dropped") }
-    unsubs: source.read_unsub_count()?
-    print("scope-drop-unsub: {unsubs}")
-    _: source.invoke_stale_callback(I64{100})?
+    print("scope-drop-unsub: {source.read_unsub_count()}")
+    _: source.invoke_stale_callback(I64{100})
+
+    // Either the task body or its environment release owns the close, never both.
+    sub4: register_capture("cancelled")
+    u4: source.unsubscribe(sub4)
+    u4.cancel()
+    if u4.join() == .Ok(closed) {
+        if closed == .Err(_) { panic("unsub 4 failed") }
+    }
+    print("cancel-unsub: {source.read_unsub_count()}")
+
+    sub5: register_capture("failed")
+    _: source.fail_next_close()
+    u5: source.unsubscribe(sub5)
+    result: u5.join() !! panic("unsub 5 task failed")
+    if result == .Ok(_) { panic("native unsubscribe failure lost") }
+    _: source.invoke_stale_callback(I64{101})
+    print("failed-unsub: {source.read_unsub_count()}")
     print("all-ok")
 }

@@ -1,8 +1,15 @@
 // Checked-name presentation, ported and origin/port/compiler. The indexed ledger
 // owns the existing checked name rows, not a second resolver.
 
+use {
+    diagnostics
+    name_facts
+    names_mod: "../AST/Names.jet"
+    types
+}
+
 NameLedger: struct {
-    facts: NameFacts,
+    facts: name_facts.NameFacts,
     declarations: [{module_index: Int, name: String}:Int],
     aliases: [{module_index: Int, name: String}:Int],
     declaration_names: NameLeafRows,
@@ -10,14 +17,14 @@ NameLedger: struct {
     display_paths: [{module_index: Int, path: String}:String],
     // The run's symbol table: it names the SymbolIDs the facts the ledger
     // presents carry (a call fact's callee, a body's constant).
-    symbols: SymbolTable{symbol_table()},
+    symbols: types.SymbolTable{types.symbol_table()},
 }
 
 name_facts_leaf: fn(name: String) -> String {
     bytes: name.bytes()
     ^start: bytes.len()
     loop start > 0 && bytes[start - 1] != 46 { start -= 1 }
-    foundation_byte_text(bytes, start, bytes.len())
+    common.byte_text(bytes, start, bytes.len())
 }
 
 // Where a dotted path splits over a program's module graph: at its longest
@@ -32,7 +39,7 @@ DottedPathSplit: struct {
 
 // The split of `path` over the program's modules, each named by its dotted
 // `alias`; a name two modules share is ambiguous.
-dotted_path_split: fn(path: String, modules: [NameModule]) -> DottedPathSplit {
+dotted_path_split: fn(path: String, modules: [name_facts.NameModule]) -> DottedPathSplit {
     bytes: path.bytes()
     ^cut: bytes.len()
     loop cut > 0 {
@@ -45,7 +52,7 @@ dotted_path_split: fn(path: String, modules: [NameModule]) -> DottedPathSplit {
 }
 
 // How many of `modules` are named `name`.
-dotted_path_named: fn(name: String, modules: [NameModule]) -> Int {
+dotted_path_named: fn(name: String, modules: [name_facts.NameModule]) -> Int {
     ^named: 0
     loop row in modules {
         if row.alias == name { named += 1 }
@@ -59,7 +66,7 @@ DOTTED_PATH_SHOWN: 3
 // The E2122 report of a path whose split names no one module: its fix offers
 // the names only one module has among those of `package`, the program's own,
 // in graph order.
-dotted_path_unresolved: fn(path: String, modules: [NameModule], package: String, split: DottedPathSplit) -> Diagnostic {
+dotted_path_unresolved: fn(path: String, modules: [name_facts.NameModule], package: String, split: DottedPathSplit) -> common.Diagnostic {
     start: if split.named > 1 { "`{path.slice(0..<split.cut)}`, the name of more than one module of this program" } else { "no module of this program" }
     ^shown: [String]{}
     ^more: 0
@@ -72,25 +79,25 @@ dotted_path_unresolved: fn(path: String, modules: [NameModule], package: String,
         more > 0 -> "{shown.join(", ")} and {more} more"
         else -> shown.join(", ")
     }
-    row: diagnostic_registry_row_of("E2122")
+    row: common.diagnostic_registry_row_of("E2122")
     what: row.what.replace("{{path}}", path).replace("{{start}}", start).replace("{{modules}}", offered)
     why: row.why.replace("{{path}}", path).replace("{{start}}", start).replace("{{modules}}", offered)
     fix: row.fix.replace("{{path}}", path).replace("{{start}}", start).replace("{{modules}}", offered)
-    diagnostic_from_registry("E2122", None, what, why, fix)
+    diagnostics.diagnostic_from_registry("E2122", None, what, why, fix)
 }
 
 // A map keeps its keys sorted and an insert moves every later key, so each
 // map is filled in key order, where it grows at its end; filling it in row
 // order would cost time quadratic in the rows. A repeated key keeps its last
 // row, as a fill in row order does.
-name_ledger_from_facts: fn(facts: ^^NameFacts) -> NameLedger {
+name_ledger_from_facts: fn(facts: ^^name_facts.NameFacts) -> NameLedger {
     ^ledger: NameLedger{facts: facts.move(), declarations: [{module_index: Int, name: String}:Int]{}, aliases: [{module_index: Int, name: String}:Int]{}, declaration_names: NameLeafRows{}, alias_names: NameLeafRows{}, display_paths: [{module_index: Int, path: String}:String]{}}
     ^modules: [Int]{}
     ^names: [String]{}
     ^leaves: [String]{}
     loop row in ledger.facts.declarations {
         modules.push(row.module_index)
-        names.push(row.name)
+        names.push(row.name.copy())
         leaves.push(name_facts_leaf(row.name))
     }
     loop index in name_rows_by_key(modules, names) {
@@ -102,7 +109,7 @@ name_ledger_from_facts: fn(facts: ^^NameFacts) -> NameLedger {
     leaves = [String]{}
     loop row in ledger.facts.aliases {
         modules.push(row.module_index)
-        names.push(row.name)
+        names.push(row.name.copy())
         leaves.push(name_facts_leaf(row.name))
     }
     loop index in name_rows_by_key(modules, names) {
@@ -113,7 +120,7 @@ name_ledger_from_facts: fn(facts: ^^NameFacts) -> NameLedger {
     names = [String]{}
     loop row in ledger.facts.display_paths {
         modules.push(row.module_index)
-        names.push(row.internal_path)
+        names.push(row.internal_path.copy())
     }
     loop index in name_rows_by_key(modules, names) {
         ledger.display_paths[{module_index: modules[index], path: names[index].copy()}] = ledger.facts.display_paths[index].display_path.copy()
@@ -123,27 +130,68 @@ name_ledger_from_facts: fn(facts: ^^NameFacts) -> NameLedger {
 
 // The rows ordered by (module, name), equal keys in row order.
 name_rows_by_key: fn(modules: [Int], names: [String]) -> [Int] {
+    n: names.len()
     ^order: [Int]{}
-    loop index in 0..<names.len() { order.push(index) }
-    order.sort_by(fn(a: Int, b: Int) { (modules[a] <=> modules[b]).then(names[a] <=> names[b]).then(a <=> b) })
+    order.try_reserve(n) !! ()
+    loop index in 0..<n { order.push(index) }
+    if n < 2 { return order }
+    ^buf: [Int]{}
+    buf.try_reserve(n) !! ()
+    loop _ in 0..<n { buf.push(0) }
+    ^width: 1
+    loop width < n {
+        ^left: 0
+        loop left < n {
+            mid: if left + width < n { left + width } else { n }
+            right: if left + width * 2 < n { left + width * 2 } else { n }
+            ^i: left
+            ^j: mid
+            ^k: left
+            loop i < mid && j < right {
+                a: order[i]
+                b: order[j]
+                if modules[a] < modules[b] || (modules[a] == modules[b] && (names[a] < names[b] || (names[a] == names[b] && a <= b))) {
+                    buf[k] = a
+                    i += 1
+                } else {
+                    buf[k] = b
+                    j += 1
+                }
+                k += 1
+            }
+            loop i < mid {
+                buf[k] = order[i]
+                i += 1
+                k += 1
+            }
+            loop j < right {
+                buf[k] = order[j]
+                j += 1
+                k += 1
+            }
+            left += width * 2
+        }
+        loop idx in 0..<n { order[idx] = buf[idx] }
+        width *= 2
+    }
     order
 }
 
 // Each leaf's row positions, ascending: a leaf's id in `leaves` binds its
 // row in `positions`.
 NameLeafRows: struct {
-    leaves: NameTable{name_column_table()},
-    rows: [Int]{name_column()},
+    leaves: names_mod.NameTable{names_mod.name_column_table()},
+    rows: [Int]{names_mod.name_column()},
     positions: [[Int]]{[[Int]]{}},
 }
 
 name_leaf_positions: fn(leaves: [String]) -> NameLeafRows {
-    ^index: NameLeafRows{leaves: name_column_table(leaves.len()), rows: name_column(leaves.len()), positions: [[Int]]{}}
+    ^index: NameLeafRows{leaves: names_mod.name_column_table(leaves.len()), rows: names_mod.name_column(leaves.len()), positions: [[Int]]{}}
     loop position in 0..<leaves.len() {
-        if name_column_get(index.leaves, index.rows, leaves[position]) == {
+        if names_mod.name_column_get(index.leaves, index.rows, leaves[position]) == {
             .Val(row) -> { index.positions[row].push(position) }
             .None -> {
-                name_column_set(^index.leaves, ^index.rows, leaves[position], index.positions.len())
+                names_mod.name_column_set(^index.leaves, ^index.rows, leaves[position], index.positions.len())
                 index.positions.push([Int]{position})
             }
         }
@@ -153,29 +201,29 @@ name_leaf_positions: fn(leaves: [String]) -> NameLeafRows {
 
 // The rows whose leaf is `leaf`, ascending; none when no row has it.
 name_leaf_rows: fn(index: NameLeafRows, leaf: String) -> [Int] {
-    row: name_column_get(index.leaves, index.rows, leaf) ?? return [Int]{}
+    row: names_mod.name_column_get(index.leaves, index.rows, leaf) ?? return [Int]{}
     index.positions[row].copy()
 }
 
-name_ledger_declaration: fn(ledger: NameLedger, module_index_value: Int, name: String) -> NameDeclaration? {
+name_ledger_declaration: fn(ledger: NameLedger, module_index_value: Int, name: String) -> name_facts.NameDeclaration? {
     index: ledger.declarations.get({module_index: module_index_value, name: name}) ?? return None
     Val(ledger.facts.declarations[index].copy())
 }
 
-name_ledger_alias: fn(ledger: NameLedger, module_index_value: Int, name: String) -> NameAlias? {
+name_ledger_alias: fn(ledger: NameLedger, module_index_value: Int, name: String) -> name_facts.NameAlias? {
     index: ledger.aliases.get({module_index: module_index_value, name: name}) ?? return None
     Val(ledger.facts.aliases[index].copy())
 }
 
 name_ledger_canonical_path: fn(ledger: NameLedger, module_index_value: Int, name: String) -> String? {
-    if name_ledger_declaration(ledger, module_index_value, name) == .Val(row) { return Val(row.path) }
+    if name_ledger_declaration(ledger, module_index_value, name) == .Val(row) { return Val(row.path.copy()) }
     alias: name_ledger_alias(ledger, module_index_value, name) ?? return None
     if alias.target_module == .Val(target) {
         if name_ledger_declaration(ledger, target, name_facts_leaf(alias.target)) == .Val(row) {
-            return Val(row.path)
+            return Val(row.path.copy())
         }
     }
-    if alias.target.contains(".") { Val(alias.target) } else { None }
+    if alias.target.contains(".") { Val(alias.target.copy()) } else { None }
 }
 
 name_ledger_visible: fn(ledger: NameLedger, from: Int, module_index_value: Int, name: String) -> Bool {
@@ -185,21 +233,21 @@ name_ledger_visible: fn(ledger: NameLedger, from: Int, module_index_value: Int, 
     }
     source: ledger.facts.modules[from]
     target: ledger.facts.modules[module_index_value]
-    if source.namespace != None && source.namespace == target.namespace { return true }
-    ^visibility: NameVisibility?{None}
+    if source.package == target.package && source.package != "" && !source.package.starts_with("source-root:") { return true }
+    ^visibility: common.NameVisibility?{None}
     if name_ledger_declaration(ledger, module_index_value, name) == .Val(row) {
-        visibility = Val(row.visibility)
+        visibility = Val(row.visibility.copy())
     }
     if visibility == None && name_ledger_alias(ledger, module_index_value, name) == .Val(row) {
-        visibility = Val(row.visibility)
+        visibility = Val(row.visibility.copy())
     }
-    if visibility == (Val(NameVisibility.Public)) { return true }
-    visibility == (Val(NameVisibility.Package)) && source.package == target.package
+    if visibility == (Val(common.NameVisibility.Public)) { return true }
+    visibility == (Val(common.NameVisibility.Package)) && source.package == target.package
 }
 
 name_ledger_display_declaration_path: fn(ledger: NameLedger, module_index_value: Int, name: String) -> String? {
     row: name_ledger_declaration(ledger, module_index_value, name) ?? return None
-    Val(ledger.display_paths.get({module_index: module_index_value, path: row.path}) ?? row.path)
+    Val(ledger.display_paths.get({module_index: module_index_value, path: row.path.copy()}) ?? row.path.copy())
 }
 
 name_ledger_display_path: fn(ledger: NameLedger, from: Int, name: String, resolved_module: Int?) -> String? {
@@ -252,7 +300,7 @@ name_ledger_display_path: fn(ledger: NameLedger, from: Int, name: String, resolv
     Val(path)
 }
 
-name_ledger_display_path_at: fn(ledger: NameLedger, module_index_value: Int, span: Span, name: String, owner: String?, resolved_module: Int?) -> String? {
+name_ledger_display_path_at: fn(ledger: NameLedger, module_index_value: Int, span: common.Span, name: String, owner: String?, resolved_module: Int?) -> String? {
     key: if owner == .Val(value) { "{value}.{name}" } else { name.copy() }
     ^declaration: name_ledger_declaration(ledger, module_index_value, key)
     if declaration == .Val(row) && row.span != span { declaration = None }
@@ -280,3 +328,5 @@ name_ledger_display_path_at: fn(ledger: NameLedger, module_index_value: Int, spa
     }
     canonical
 }
+
+common: module {}

@@ -2,7 +2,7 @@
 // runtime-object cell, 1M 64-byte alloc/write/checksum/free operations. One C
 // driver (allocator.c) links against the Jet runtime at O0, at O1, and
 // against Rust's std::alloc (allocator.rs), and each binary runs seven
-// rounds, pinned with taskset, the arm order rotating each round. It reports
+// rounds pinned to the CPU list given, the arm order rotating each round. It reports
 // the numbers and applies no threshold; Main owns performance admission.
 //
 //   jet Tools/Perf/RuntimeLibrary/Allocator/run.jet -- OUTPUT O0_JET_OBJECT O1_JET_OBJECT REMAINING_NATIVE_STATICLIB CPU
@@ -222,7 +222,7 @@ run: fn() -> Never Err! {
         loop j in 0..<ARMS.len() {
             k: (round + j) %% ARMS.len()
             started: time.instant()
-            ended: spawn(process.cmd(["taskset", "-c", cpu.copy(), arms[k].binary.copy()]).output_limit(RUN_OUTPUT).timeout(time.duration_seconds(RUN_TIMEOUT_SECONDS)), "taskset")
+            ended: spawn(process.cmd([arms[k].binary.copy()]).cpu_affinity(parse_cpus(cpu)).output_limit(RUN_OUTPUT).timeout(time.duration_seconds(RUN_TIMEOUT_SECONDS)), arms[k].binary)
             elapsed: started.elapsed().ns
             ok: ended.rc == Val(0) && ended.output == EXPECTED && ended.errors == ""
             files.append_all(samples, "{json.stringify(Sample{arm: arms[k].name.copy(), round: round + 1, cpu: cpu.copy(), wall_ns: "{elapsed}", rc: ended.rc.encode(), signal: ended.signal.encode(), stdout: ended.output.copy(), stderr: ended.errors.copy(), error: ended.error.copy(), verdict: if ok { "PASS" } else { "WRONG" }}, 0)}\n")!  // copy: the arm and the run keep their text
@@ -263,6 +263,18 @@ step: fn(steps: ^[Step], out: String, tree: String, name: String, argv: [String]
     files.write(files.join(out, "{name}.log"), "{ended.output}{ended.errors}")!
     steps.push(Step{name: name.copy(), rc: ended.rc.encode(), signal: ended.signal.encode(), error: ended.error})
     Ok(ended.rc == Val(0))
+}
+
+// A CPU list ("24-31,40") as its CPUs.
+parse_cpus: fn(text: String) -> [Int] {
+    ^cpus: [Int]{}
+    loop part in text.split(",") {
+        span: part.trim().partition("-")
+        first: Int.parse(span.head) !! skip
+        last: if span.sep == "" { first } else { Int.parse(span.tail) !! first }
+        loop cpu in first..<(last + 1) { cpus.push(cpu) }
+    }
+    cpus
 }
 
 // A spawnSync of `spec`: the child's exit code or signal name, or the error

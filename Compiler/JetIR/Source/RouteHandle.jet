@@ -1,97 +1,84 @@
 // Closed Prelude routing and ordinary IR lowering for checked BodyHandleOp nodes.
 // Special expression families stay with their structural IR builders.
-use jet_foundation.[
-    BodyHandleOp,
-    Type,
-    TypeID,
-]
+use foundation: jet_foundation.common
 
 // A checked handle operation's runtime export and the borrow mask of its
 // operands.
-IRHandleRoute: struct {
+HandleRoute: struct {
     symbol: String,
     borrow_mask: [Bool],
 }
 
-ir_handle_h: fn(symbol: String, borrow_mask: [Bool]) -> IRHandleRoute {
-    IRHandleRoute{symbol: symbol.copy(), borrow_mask: borrow_mask.copy()}
+handle_h: fn(symbol: String, borrow_mask: [Bool]) -> HandleRoute {
+    HandleRoute{symbol: symbol.copy(), borrow_mask: borrow_mask.copy()}
 }
 
-ir_handle_type_without_tags: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
-    if ir_type_view(m, p, ty) == {
-        .Tagged(_, inner) | .InlineRange(inner, _, _) -> return ir_handle_type_without_tags(m, p, inner)
+shared3: module {
+handle_type_without_tags: fn(m: Module, p: Program, ty: foundation.TypeID) -> foundation.TypeID {
+    if type_view2(m, p, ty) == {
+        .Tagged(_, inner) | .InlineRange(inner, _, _) -> return handle_type_without_tags(m, p, inner)
         // copy: the untagged type is a new owned Type. Otherwise it equals `ty`, the caller's
         // checked type (a read parameter), which stays on its node.
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return ty.copy()
     }
 }
 
-ir_general_handle_route: fn(operation: BodyHandleOp, receiver: TypeID) -> IRHandleRoute? {
+general_handle_route: fn(operation: foundation.HandleOp, receiver: foundation.TypeID) -> HandleRoute? {
     if operation == {
         .DurationNew(unit, is_float) -> {
             symbol: if is_float { "jet_duration_from_float" } else { "jet_duration_from_int" }
-            return Val(ir_handle_h(symbol, [Bool]{false, false}))
+            // Both constructors read their scale and magnitude. In particular
+            // the exact integer is still the caller's after the conversion.
+            return Val(handle_h(symbol, [Bool]{true, true}))
         }
-        .DataStreamNext -> return Val(ir_handle_h("jet_data_stream_next", [Bool]{true}))
-        .RealtimeNextDeadline -> return Val(ir_handle_h("jet_rt_next_deadline", [Bool]{true}))
-        .RealtimeReceipt -> return Val(ir_handle_h("jet_rt_receipt", [Bool]{true}))
-        .RealtimeCancel -> return Val(ir_handle_h("jet_rt_cancel", [Bool]{false}))
-        .RealtimeIsCanceled -> return Val(ir_handle_h("jet_rt_is_canceled", [Bool]{true}))
-        .GameSceneNew -> return Val(ir_handle_h("jet_game_scene_new", [Bool]{true}))
-        .GameReplayRecord -> return Val(ir_handle_h("jet_game_replay_record", [Bool]{true}))
-        .GameBackendHeadless -> return Val(ir_handle_h("jet_game_backend_headless", [Bool]{}))
-        .GameBackendShouldContinue -> return Val(ir_handle_h("jet_game_backend_should_continue", [Bool]{true}))
-        .GameBackendPresent -> return Val(ir_handle_h("jet_game_backend_present", [Bool]{true}))
-        .GameSceneOnFrame(_, _) -> return Val(ir_handle_h("jet_game_scene_on_frame", [Bool]{true, false, false, false}))
-        .GameSceneComponent -> return Val(ir_handle_h("jet_game_scene_component", [Bool]{true, true}))
-        .GameSceneQuery -> return Val(ir_handle_h("jet_game_scene_query", [Bool]{true, true}))
-        .GameAssetsImage -> return Val(ir_handle_h("jet_game_assets_image", [Bool]{true, true}))
-        .GameAssetsSound -> return Val(ir_handle_h("jet_game_assets_sound", [Bool]{true, true}))
-        .GameInputBind -> return Val(ir_handle_h("jet_game_input_bind", [Bool]{true, true, true}))
-        .GameInputPressed -> return Val(ir_handle_h("jet_game_input_pressed", [Bool]{true, true}))
-        .DurationScale -> return Val(ir_handle_h("jet_duration_scale", [Bool]{true, true}))
-        .DurationDivide -> return Val(ir_handle_h("jet_duration_divide", [Bool]{true, true}))
+        .DataStreamNext -> return Val(handle_h("jet_data_stream_next", [Bool]{true}))
+        .RealtimeNextDeadline -> return Val(handle_h("jet_rt_next_deadline", [Bool]{true}))
+        .RealtimeReceipt -> return Val(handle_h("jet_rt_receipt", [Bool]{true}))
+        .RealtimeCancel -> return Val(handle_h("jet_rt_cancel", [Bool]{false}))
+        .RealtimeIsCanceled -> return Val(handle_h("jet_rt_is_canceled", [Bool]{true}))
+        .DurationScale -> return Val(handle_h("jet_duration_scale", [Bool]{true, true}))
+        .DurationDivide -> return Val(handle_h("jet_duration_divide", [Bool]{true, true}))
         .ReaderOver(owned) -> {
             symbol: if owned { "jet_reader_over_owned" } else { "jet_reader_over" }
             mask: if owned { [Bool]{false, false} } else { [Bool]{true, false} }
-            return Val(ir_handle_h(symbol, mask))
+            return Val(handle_h(symbol, mask))
         }
-        .ReaderReadU8 -> return Val(ir_handle_h("jet_reader_read_u8", [Bool]{true}))
-        .ReaderReadI8 -> return Val(ir_handle_h("jet_reader_read_i8", [Bool]{true}))
-        .ReaderReadU16Le -> return Val(ir_handle_h("jet_reader_read_u16_le", [Bool]{true}))
-        .ReaderReadU16Be -> return Val(ir_handle_h("jet_reader_read_u16_be", [Bool]{true}))
-        .ReaderReadI16Le -> return Val(ir_handle_h("jet_reader_read_i16_le", [Bool]{true}))
-        .ReaderReadI16Be -> return Val(ir_handle_h("jet_reader_read_i16_be", [Bool]{true}))
-        .ReaderReadU32Le -> return Val(ir_handle_h("jet_reader_read_u32_le", [Bool]{true}))
-        .ReaderReadU32Be -> return Val(ir_handle_h("jet_reader_read_u32_be", [Bool]{true}))
-        .ReaderReadI32Le -> return Val(ir_handle_h("jet_reader_read_i32_le", [Bool]{true}))
-        .ReaderReadI32Be -> return Val(ir_handle_h("jet_reader_read_i32_be", [Bool]{true}))
-        .ReaderReadU64Le -> return Val(ir_handle_h("jet_reader_read_u64_le", [Bool]{true}))
-        .ReaderReadU64Be -> return Val(ir_handle_h("jet_reader_read_u64_be", [Bool]{true}))
-        .ReaderReadI64Le -> return Val(ir_handle_h("jet_reader_read_i64_le", [Bool]{true}))
-        .ReaderReadI64Be -> return Val(ir_handle_h("jet_reader_read_i64_be", [Bool]{true}))
-        .ReaderReadF32Le -> return Val(ir_handle_h("jet_reader_read_f32_le", [Bool]{true}))
-        .ReaderReadF32Be -> return Val(ir_handle_h("jet_reader_read_f32_be", [Bool]{true}))
-        .ReaderReadF64Le -> return Val(ir_handle_h("jet_reader_read_f64_le", [Bool]{true}))
-        .ReaderReadF64Be -> return Val(ir_handle_h("jet_reader_read_f64_be", [Bool]{true}))
-        .ReaderPeek -> return Val(ir_handle_h("jet_reader_peek", [Bool]{true}))
-        .ReaderSeek -> return Val(ir_handle_h("jet_reader_seek", [Bool]{true, false}))
-        .ReaderSkip -> return Val(ir_handle_h("jet_reader_skip", [Bool]{true, false}))
-        .ReaderTake -> return Val(ir_handle_h("jet_reader_take", [Bool]{true, false, false}))
-        .ReaderRemaining -> return Val(ir_handle_h("jet_reader_remaining", [Bool]{true}))
-        .ReaderAtEnd -> return Val(ir_handle_h("jet_reader_at_end", [Bool]{true}))
-        .CursorOver -> return Val(ir_handle_h("jet_cursor_over", [Bool]{true}))
-        .CursorTakeUntil -> return Val(ir_handle_h("jet_cursor_take_until", [Bool]{true, true}))
-        .CursorSkipWs -> return Val(ir_handle_h("jet_cursor_skip_ws", [Bool]{true}))
-        .ReflectValueRead(symbol) -> return Val(ir_handle_h(symbol, [Bool]{true}))
-        .ReflectValueFields -> return Val(ir_handle_h("jet_jit_reflect_fields", [Bool]{true}))
-        .ReflectFieldName -> return Val(ir_handle_h("jet_jit_reflect_field_name", [Bool]{true}))
-        .ReflectFieldValue -> return Val(ir_handle_h("jet_jit_reflect_field_value", [Bool]{true}))
+        .ReaderReadU8 -> return Val(handle_h("jet_reader_read_u8", [Bool]{true}))
+        .ReaderReadI8 -> return Val(handle_h("jet_reader_read_i8", [Bool]{true}))
+        .ReaderReadU16Le -> return Val(handle_h("jet_reader_read_u16_le", [Bool]{true}))
+        .ReaderReadU16Be -> return Val(handle_h("jet_reader_read_u16_be", [Bool]{true}))
+        .ReaderReadI16Le -> return Val(handle_h("jet_reader_read_i16_le", [Bool]{true}))
+        .ReaderReadI16Be -> return Val(handle_h("jet_reader_read_i16_be", [Bool]{true}))
+        .ReaderReadU32Le -> return Val(handle_h("jet_reader_read_u32_le", [Bool]{true}))
+        .ReaderReadU32Be -> return Val(handle_h("jet_reader_read_u32_be", [Bool]{true}))
+        .ReaderReadI32Le -> return Val(handle_h("jet_reader_read_i32_le", [Bool]{true}))
+        .ReaderReadI32Be -> return Val(handle_h("jet_reader_read_i32_be", [Bool]{true}))
+        .ReaderReadU64Le -> return Val(handle_h("jet_reader_read_u64_le", [Bool]{true}))
+        .ReaderReadU64Be -> return Val(handle_h("jet_reader_read_u64_be", [Bool]{true}))
+        .ReaderReadI64Le -> return Val(handle_h("jet_reader_read_i64_le", [Bool]{true}))
+        .ReaderReadI64Be -> return Val(handle_h("jet_reader_read_i64_be", [Bool]{true}))
+        .ReaderReadF32Le -> return Val(handle_h("jet_reader_read_f32_le", [Bool]{true}))
+        .ReaderReadF32Be -> return Val(handle_h("jet_reader_read_f32_be", [Bool]{true}))
+        .ReaderReadF64Le -> return Val(handle_h("jet_reader_read_f64_le", [Bool]{true}))
+        .ReaderReadF64Be -> return Val(handle_h("jet_reader_read_f64_be", [Bool]{true}))
+        .ReaderPeek -> return Val(handle_h("jet_reader_peek", [Bool]{true}))
+        .ReaderSeek -> return Val(handle_h("jet_reader_seek", [Bool]{true, false}))
+        .ReaderSkip -> return Val(handle_h("jet_reader_skip", [Bool]{true, false}))
+        .ReaderTake -> return Val(handle_h("jet_reader_take", [Bool]{true, false, false}))
+        .ReaderRemaining -> return Val(handle_h("jet_reader_remaining", [Bool]{true}))
+        .ReaderAtEnd -> return Val(handle_h("jet_reader_at_end", [Bool]{true}))
+        .CursorOver -> return Val(handle_h("jet_cursor_over", [Bool]{true}))
+        .CursorTakeUntil -> return Val(handle_h("jet_cursor_take_until", [Bool]{true, true}))
+        .CursorSkipWs -> return Val(handle_h("jet_cursor_skip_ws", [Bool]{true}))
+        .ReflectValueRead(symbol) -> return Val(handle_h(symbol, [Bool]{true}))
+        .ReflectValueFields -> return Val(handle_h("jet_jit_reflect_fields", [Bool]{true}))
+        .ReflectFieldName -> return Val(handle_h("jet_jit_reflect_field_name", [Bool]{true}))
+        .ReflectFieldValue -> return Val(handle_h("jet_jit_reflect_field_value", [Bool]{true}))
         .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .SerdeEncode(_) | .ReaderTakePattern(_, _) | .CursorTakePattern(_, _) | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .ProcessLines -> return None
         // ir_handle_method lowers task control (ir_task_detach,
-        // ir_task_control) and every channel endpoint method
-        // (ir_channel_method) before it asks for a route.
-        .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .SenderSend | .SenderTrySend | .ChannelClose -> return None
-        .LinesIter | .DurationNsValue | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .TaskJoin | .EventMethod(_) | .LayoutMethod(_) | .DynIndexKey(_, _) | .DynIndexAt(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .PluginInvoke(_, _) -> return None
+        // ir_task_control) before it asks for a route.
+        .TaskDetach | .TaskPause | .TaskResume | .TaskCancel -> return None
+        .LinesIter | .IteratorIter(_) | .IteratorFlatten(_) | .DurationNsValue | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .TaskJoin | .FFICallbackEventStop | .LayoutMethod(_) | .DynIndexKey(_, _) | .DynIndexAt(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .PluginInvoke(_, _) -> return None
     }
+}
 }

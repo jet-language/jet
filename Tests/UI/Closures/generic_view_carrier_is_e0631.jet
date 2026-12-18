@@ -1,0 +1,110 @@
+// Generic passthrough calls, closures, and `if`-expression branches must
+// preserve view-carrier provenance so a `View`-holding struct cannot escape
+// its borrowed backing storage without E0631, while non-escaping local use,
+// parameter-backed returns, and owned generic values stay allowed.
+ViewBox: struct {
+    v: View<String>,
+}
+
+OwnedBox: struct {
+    text: String,
+}
+
+id: fn<T>(x: ^^T) -> T {
+    x
+}
+
+apply: fn<T>(x: ^^T, f: fn(^^T) -> T) -> T {
+    f(x)
+}
+
+extract_owned: fn(b: ViewBox) -> OwnedBox {
+    OwnedBox{text: b.v[0].copy()}
+}
+
+escape_via_generic_id: fn() -> ViewBox {
+    items: [String]{"hello"}
+    id<ViewBox>(ViewBox{v: items[0..1]})
+}
+
+escape_via_inferred_id_binding: fn() -> ViewBox {
+    items: [String]{"hello"}
+    kept: id(ViewBox{v: items[0..1]})
+    kept
+}
+
+escape_via_direct_closure: fn() -> ViewBox {
+    items: [String]{"hello"}
+    pass: fn(x: ^^ViewBox) -> ViewBox { x }
+    pass(ViewBox{v: items[0..1]})
+}
+
+escape_via_generic_closure: fn() -> ViewBox {
+    items: [String]{"hello"}
+    apply<ViewBox>(ViewBox{v: items[0..1]}, fn(x: ^^ViewBox) -> ViewBox { x })
+}
+
+escape_via_if_direct: fn(flag: Bool) -> ViewBox {
+    items: [String]{"hello"}
+    if {
+        flag -> id<ViewBox>(ViewBox{v: items[0..1]})
+        else -> id<ViewBox>(ViewBox{v: items[0..1]})
+    }
+}
+
+escape_via_if_bound: fn(outer: [String], flag: Bool) -> ViewBox {
+    local_items: [String]{"hello"}
+    chosen: if {
+        flag -> id<ViewBox>(ViewBox{v: local_items[0..1]})
+        else -> ViewBox{v: outer[0..1]}
+    }
+    chosen
+}
+
+local_id_ok: fn() -> String {
+    items: [String]{"hello"}
+    kept: id<ViewBox>(ViewBox{v: items[0..1]})
+    kept.v[0].copy()
+}
+
+local_apply_ok: fn() -> String {
+    items: [String]{"hello"}
+    kept: apply<ViewBox>(ViewBox{v: items[0..1]}, fn(x: ^^ViewBox) -> ViewBox { x })
+    kept.v[0].copy()
+}
+
+param_id_ok: fn(items: [String]) -> ViewBox {
+    id<ViewBox>(ViewBox{v: items[0..1]})
+}
+
+owned_extract_ok: fn() -> OwnedBox {
+    items: [String]{"hello"}
+    extract_owned(ViewBox{v: items[0..1]})
+}
+
+owned_id_ok: fn() -> String {
+    text: "ok"
+    id<String>(text)
+}
+
+run: fn() {
+    outer: [String]{"outer"}
+    a: escape_via_generic_id()
+    print(a.v[0])
+    b: escape_via_inferred_id_binding()
+    print(b.v[0])
+    c: escape_via_direct_closure()
+    print(c.v[0])
+    d: escape_via_generic_closure()
+    print(d.v[0])
+    e: escape_via_if_direct(true)
+    print(e.v[0])
+    f: escape_via_if_bound(outer, true)
+    print(f.v[0])
+    print(local_id_ok())
+    print(local_apply_ok())
+    p: param_id_ok(outer)
+    print(p.v[0])
+    print(owned_extract_ok().text)
+    print(owned_id_ok())
+}

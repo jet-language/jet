@@ -8,7 +8,7 @@ use {
     core.data.[DataError, DataErrorKind]
     core.db.[DBError]
     core.encoding.[EncodingError, EncodingErrorKind, EncodingFormat, FormatError, HexError]
-    core.event.[EventConfigError]
+    core.events.[EventConfigError]
     files: core.files
     core.git.[GitError]
     core.http.[FormDecodeError, HTTPError, HTTPRequest]
@@ -16,7 +16,6 @@ use {
     core.image.[ImageError]
     core.jobs.[JobError]
     core.mem.[AllocError]
-    core.mod.[ModError]
     net: core.net
     core.net.[NetError, NetErrorDetail]
     core.net.mime.[MIMEError]
@@ -44,8 +43,8 @@ assert_no_leaks: fn(label: String, text: String) {
     assert(!text.contains("EACCES"), "{label} leaked OS error code: {text}")
 }
 
-raw_http_get: fn(addr: String, path: String) -[Net]> String NetError! {
-    stream: net.tcp_connect(addr)!
+raw_http_get: fn(addr: String, path: String) -[Net]> String (IOError | NetError)! {
+    ^stream: net.tcp_connect(addr)!
     crlf: "\r\n"
     stream.write_bytes("GET {path} HTTP/1.1{crlf}Host: localhost{crlf}Connection: close{crlf}{crlf}".bytes())!
     ^parts: [String]{}
@@ -68,7 +67,7 @@ boom_page: fn() -> web.WebPage Err! {
     Err(Err("query {SECRET_SQL} on {SECRET_HOST} failed", code: "ERR_DB_500", cause: inner_cause))
 }
 
-prove_http_500: fn() -[Net, FS.Read, State, Time, Rand]> (HTTPError | NetError | TaskFailure)! {
+prove_http_500: fn() -[Net, FS.Read, State, Time, Rand]> (HTTPError | IOError | NetError | TaskFailure)! {
     captured: Shared{[HTTPErrorRecord]{}}
     sink_ref: captured.copy()
     app: web.app()
@@ -89,7 +88,7 @@ prove_http_500: fn() -[Net, FS.Read, State, Time, Rand]> (HTTPError | NetError |
 
     listening: app.bind("127.0.0.1:0")!
     addr: listening.local_addr()!
-    serving: task {
+    serving: #Task {
         listening.serve() !! panic("serve failed: {err}")
     }
 
@@ -287,7 +286,7 @@ prove_core_errors: fn() -[FS.Read]> {
     hex_err: HexError.new("bad byte at {SECRET_PATH}")
     assert_no_leaks("HexError.display()", hex_err.display())
 
-    // AllocError, RegexError, TimeError, EnvError, URLError, MIMEError, WsError, ArchiveError, CryptoError, UUIDError, ModError, GitError, FormDecodeError
+    // AllocError, RegexError, TimeError, EnvError, URLError, MIMEError, WsError, ArchiveError, CryptoError, UUIDError, GitError, FormDecodeError
     alloc_err: AllocError{requested_bytes: 999999999, allocator: SECRET_PATH}
     assert_no_leaks("AllocError.display()", alloc_err.display())
     assert(!alloc_err.display().contains("999999999"))
@@ -307,8 +306,6 @@ prove_core_errors: fn() -[FS.Read]> {
     assert(FileCryptoError.OpenFailed.display().len() > 0)
     uuid_err: UUIDError{reason: SECRET_PATH}
     assert_no_leaks("UUIDError.display()", uuid_err.display())
-    mod_err: ModError.NotFound(SECRET_PATH)
-    assert_no_leaks("ModError.display()", mod_err.display())
     assert(GitError.NoApply.display().len() > 0)
     assert(FormDecodeError.Escape.display().len() > 0)
 }

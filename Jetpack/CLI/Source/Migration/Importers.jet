@@ -50,8 +50,8 @@ cli_import_nix_facts: fn(source_path: String, facts_json: String) -> ImportPlan 
     ^plan: ImportPlan.empty("nix")
     object: cli_import_json_object(facts_json) ?? [String:Dyn]{}
     report: provider_normalize_document(ProviderFamily.Nix, facts_json)
-    name: if report.facts.name == "" { cli_import_nix_string(object, "name") ?? "nix-import" } else { report.facts.name }
-    version: if report.facts.version == "" || report.facts.version == "set" { "0.1.0" } else { report.facts.version }
+    name: if report.facts.name == "" { cli_import_nix_string(object, "name") ?? "nix-import" } else { report.facts.name.copy() }
+    version: if report.facts.version == "" || report.facts.version == "set" { "0.1.0" } else { report.facts.version.copy() }
     root_reference: if report.facts.name != "" && report.facts.version != "" && report.facts.version != "set" { report.shared_facts().qualified_reference() } else { "{name}@nix" }
     plan.packages.push(ImportedPackage{name: name, version: version})
     cli_import_retain_normalized_root(^plan, ProviderFamily.Nix, facts_json, root_reference, source_path)
@@ -84,7 +84,7 @@ impl ImportPlan {
             self.record_provider_finding(source_path, "Nix provider package entry {index} has no usable package identity; migration is unresolved")
             return
         }
-        self.deps.push(ImportedDep{name: package.name, provider_ref: package.provider_ref, locked_version: package.locked, dev: false})
+        self.deps.push(ImportedDep{name: package.name.copy(), provider_ref: package.provider_ref.copy(), locked_version: package.locked.copy(), dev: false})
         ^facts: ProviderFacts.for_reference("nix", package.provider_ref)
         record: pkg_json_object(value)
         if record != None {
@@ -92,7 +92,7 @@ impl ImportPlan {
             cli_import_merge_provider_projection(^facts, package_report.shared_facts_for(package.provider_ref), source_path)
         }
         facts.set_native_document("flake-facts.json", facts_json)
-        facts.add_fact("package.name", ProviderFactValue.Text(package.name), source_path)
+        facts.add_fact("package.name", ProviderFactValue.Text(package.name.copy()), source_path)
         if package.immutable_source == {
             .Val(source) -> {
                 if facts.resolved_source == "" { facts.set_resolved_source(source) }
@@ -202,9 +202,9 @@ cli_import_nix_package: fn(value: Dyn) -> NixImportPackage? {
     }
     selector_facts: ProviderFacts.for_reference("nix", provider_ref)
     locked: if {
-        selector_facts.selector.version != "" -> selector_facts.selector.version
-        selector_facts.selector.revision != "" -> selector_facts.selector.revision
-        else -> selector_facts.selector.digest
+        selector_facts.selector.version != "" -> selector_facts.selector.version.copy()
+        selector_facts.selector.revision != "" -> selector_facts.selector.revision.copy()
+        else -> selector_facts.selector.digest.copy()
     }
     Val(NixImportPackage{name: trimmed.copy(), provider_ref: provider_ref, locked: locked, immutable_source: immutable_source, exact: selector_facts.selector.is_exact()})
 }

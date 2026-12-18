@@ -8,17 +8,20 @@ package: {
 //
 // A `fn … -[]>` rejects ambient wall-clock / OS-RNG (`time.now()`, `random.int()`)
 // because they break reproducibility (E3403). To use time or randomness inside a
-// pure function, take a deterministic input as a PARAMETER — a `Clock` or
-// `Rng` the caller seeds — and read THROUGH it. The nondeterminism becomes the
+// pure function, pass a deterministic `SteppingClock` / `RNG` or install a pure
+// `Time` provider via `#Context(Time: ...)`. The nondeterminism becomes the
 // caller's explicit, seeded choice, so the result is the same on every machine.
 //
 // For the rare case where you KNOW a construct is deterministic but the checker
-// can't prove it, `assume_deterministic { … }` is the expert escape hatch.
-use core.math.random
+// can't prove it, `#Nondeterministic("reason") { … }` is the expert escape hatch.
+use {
+    core.effects.[SteppingClock]
+    core.math.random
+}
 
-// Pure: reads time + randomness only through the injected inputs.
-// `clock` is read-only (`now`); `rng` advances its stream, so it is `^Rng`.
-roll_at: fn(clock: Clock, rng: ^RNG) -[]> String {
+// Pure: reads time + randomness only through the deterministic inputs.
+// `clock` is read-only (`now`); `rng` advances its stream, so it is `^RNG`.
+roll_at: fn(clock: SteppingClock, rng: ^RNG) -[]> String {
     ts: clock.now()
     die: rng.int(1, 6)
     return "t={ts} rolled {die}"
@@ -31,7 +34,7 @@ two_rolls: fn(rng: ^RNG) -[]> String {
     return "{a} then {b}"
 }
 
-// D-DET-CAPAPI: the widened `Rng` surface — a coin and a uniform choice — read
+// The widened `RNG` surface — a coin and a uniform choice — read
 // through the same injected, seeded handle, so still pure + reproducible.
 coin_and_card: fn(rng: ^RNG) -[]> String {
     flip: rng.bool()
@@ -41,23 +44,23 @@ coin_and_card: fn(rng: ^RNG) -[]> String {
 }
 
 run: fn() {
-    ^clock: Clock.new(1000)
+    clock: SteppingClock.new(1000)
     ^rng: random.rng(42)
     print(roll_at(clock, ^rng))
     print(two_rolls(^rng))
     print(coin_and_card(^rng))
-    // D-DET-CAPAPI: in-place deterministic shuffle (Fisher–Yates) — the list arg
+    // In-place deterministic shuffle (Fisher–Yates) — the list arg
     // needs `^`, the rng receiver needs `^` (every draw advances the stream).
     ^deck: [1, 2, 3, 4, 5]
     rng.shuffle(^deck)
     print("deck={deck}")
-    // D-DET-CAPAPI: the widened clock — absolute `advance`, and a `Duration`-based
-    // `wait`. Fixed waits use exact duration literals.
+    // SteppingClock supports `set` and `tick` for deterministic time steps.
     print("now={clock.now()}")
-    print("advanced={clock.advance(5000)}")
+    clock.set(5000)
+    print("advanced={clock.now()}")
     span: 2s
     span_ms: span.in(.Milliseconds)
-    print("span={span_ms}ms waited={clock.wait(span)}")
+    print("span={span_ms}ms waited={clock.tick(span_ms)}")
     // The expert escape: inside this block the determinism check is suspended.
     // A footgun — use only when you can guarantee reproducibility yourself.
     ^fixed: 0

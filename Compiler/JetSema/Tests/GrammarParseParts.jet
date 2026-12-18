@@ -4,30 +4,34 @@
 // - attaches a private comptime data constant when `Data` is non-empty;
 // - keeps the binding and reports structured diagnostics when `errors` is non-empty.
 use {
-    jet_sema.[sema_expand_items_apply, sema_expand_items_data_constant, sema_expand_items_pack]
-    jet_parser.[parse_source]
-    jet_foundation.[CtValue, Diagnostic, InternerDelta, Item, NamedCtValue, ast_name_text, interner]
+    shared3: jet_sema.shared3
+    parser: jet_parser.shared
+    foundation: jet_foundation.common
+}
+use {
+    expand_items: jet_sema.expand_items
+    names_mod: jet_foundation.names
 }
 
-priv make_result: fn(source: String, errors: [CtValue]) -> CtValue {
-    CtValue.Struct{type_name: "ExpandItemsResult", fields: [NamedCtValue]{
-        NamedCtValue{name: "source", value: CtValue.Str{value: source.copy()}},
-        NamedCtValue{name: "errors", value: CtValue.List{values: errors.copy()}},
+priv make_result: fn(source: String, errors: [foundation.CtValue]) -> foundation.CtValue {
+    foundation.CtValue.Struct{type_name: "ExpandItemsResult", fields: [foundation.NamedCtValue]{
+        foundation.NamedCtValue{name: "source", value: foundation.CtValue.Str{value: source.copy()}},
+        foundation.NamedCtValue{name: "errors", value: foundation.CtValue.List{values: errors.copy()}},
     }}
 }
 
 #Test("sema_expand_items_apply stamps definition_module, data const, and distinct function spans") {
     src: "priv Item: SomeExpander{{ raw }}\n"
-    parsed: parse_source(src.bytes())
+    parsed: parser.parse_source(src.bytes())
     assert_eq(parsed.diagnostics.len(), 0)
-    ^program: parsed.program
-    ^names: parsed.names
+    ^program: parsed.program.move()
+    ^names: parsed.names.move()
     generated_src: "Item: struct {{\n    parse: fn(text: String) -> Int {{ 1 }}\n    print: fn(self) -> String {{ \"\" }}\n}}\npriv helper: fn() -> Bool Never! {{ return true }}\n"
-    data_ct: CtValue.Int{value: 42}
-    packed: sema_expand_items_pack("core.example", "ExampleData", make_result(generated_src, [CtValue]{}), Val(data_ct)) ?? panic("pack failed")
-    ^diagnostics: [Diagnostic]{}
-    ^delta: [InternerDelta]{}
-    sema_expand_items_apply(interner(), ^delta, ^names, ^program, [NamedCtValue]{NamedCtValue{name: "Item", value: packed}}, ^diagnostics)
+    data_ct: foundation.CtValue.Int{value: 42}
+    packed: expand_items.pack2("core.example", "ExampleData", make_result(generated_src, [foundation.CtValue]{}), Val(data_ct)) ?? panic("pack failed")
+    ^diagnostics: [foundation.Diagnostic]{}
+    ^delta: [foundation.InternerDelta]{}
+    shared3.apply3(foundation.interner(), ^delta, ^names, ^program, [foundation.NamedCtValue]{foundation.NamedCtValue{name: "Item", value: packed}}, ^diagnostics)
     assert_eq(diagnostics.len(), 0)
 
     ^saw_struct: false
@@ -37,12 +41,12 @@ priv make_result: fn(source: String, errors: [CtValue]) -> CtValue {
     loop item in program.items {
         if item == {
             .Struct(def) -> {
-                if ast_name_text(names, def.name) == "Item" {
+                if names_mod.ast_name_text(names, def.name) == "Item" {
                     saw_struct = true
                     assert(!def.is_pub)
                     assert_eq(def.definition_module, "core.example")
                     assert(def.site_names.contains("Item"))
-                    assert(def.site_names.contains(sema_expand_items_data_constant("Item")))
+                    assert(def.site_names.contains(expand_items.data_constant("Item")))
                     loop m in def.methods {
                         assert(!m.is_pub)
                         assert_eq(m.definition_module, "core.example")
@@ -51,21 +55,21 @@ priv make_result: fn(source: String, errors: [CtValue]) -> CtValue {
                 }
             }
             .Func(f) -> {
-                if ast_name_text(names, f.name) == "helper" {
+                if names_mod.ast_name_text(names, f.name) == "helper" {
                     saw_helper = true
                     assert_eq(f.definition_module, "core.example")
                     fn_spans.push(f.span.start)
                 }
             }
             .Const(c) -> {
-                if ast_name_text(names, c.name) == sema_expand_items_data_constant("Item") {
+                if names_mod.ast_name_text(names, c.name) == expand_items.data_constant("Item") {
                     saw_data = true
                     assert(!c.is_pub)
                     assert_eq(c.definition_module, "core.example")
                     assert(c.ct != None)
                 }
             }
-            .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     assert(saw_struct)
@@ -79,20 +83,20 @@ priv make_result: fn(source: String, errors: [CtValue]) -> CtValue {
 
 #Test("sema_expand_items_apply reports diagnostics and preserves declaring binding on error") {
     src: "Entry: SomeExpander{{ raw }}\n"
-    parsed: parse_source(src.bytes())
+    parsed: parser.parse_source(src.bytes())
     assert_eq(parsed.diagnostics.len(), 0)
-    ^program: parsed.program
-    ^names: parsed.names
-    err_ct: CtValue.Struct{type_name: "DSLError", fields: [NamedCtValue]{
-        NamedCtValue{name: "code", value: CtValue.Str{value: "E2718"}},
-        NamedCtValue{name: "message", value: CtValue.Str{value: "`Entry` names no rule of its grammar"}},
-        NamedCtValue{name: "why", value: CtValue.Str{value: "why text"}},
-        NamedCtValue{name: "fix", value: CtValue.Str{value: "fix text"}},
+    ^program: parsed.program.move()
+    ^names: parsed.names.move()
+    err_ct: foundation.CtValue.Struct{type_name: "DSLError", fields: [foundation.NamedCtValue]{
+        foundation.NamedCtValue{name: "code", value: foundation.CtValue.Str{value: "E2718"}},
+        foundation.NamedCtValue{name: "message", value: foundation.CtValue.Str{value: "`Entry` names no rule of its grammar"}},
+        foundation.NamedCtValue{name: "why", value: foundation.CtValue.Str{value: "why text"}},
+        foundation.NamedCtValue{name: "fix", value: foundation.CtValue.Str{value: "fix text"}},
     }}
-    packed: sema_expand_items_pack("core.example", "", make_result("", [CtValue]{err_ct}), None) ?? panic("pack failed")
-    ^diagnostics: [Diagnostic]{}
-    ^delta: [InternerDelta]{}
-    sema_expand_items_apply(interner(), ^delta, ^names, ^program, [NamedCtValue]{NamedCtValue{name: "Entry", value: packed}}, ^diagnostics)
+    packed: expand_items.pack2("core.example", "", make_result("", [foundation.CtValue]{err_ct}), None) ?? panic("pack failed")
+    ^diagnostics: [foundation.Diagnostic]{}
+    ^delta: [foundation.InternerDelta]{}
+    shared3.apply3(foundation.interner(), ^delta, ^names, ^program, [foundation.NamedCtValue]{foundation.NamedCtValue{name: "Entry", value: packed}}, ^diagnostics)
     assert_eq(diagnostics.len(), 1)
     assert_eq(diagnostics[0].code, "E2718")
     assert_eq(program.items.len(), 1)

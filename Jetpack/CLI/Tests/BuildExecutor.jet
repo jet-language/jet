@@ -19,7 +19,7 @@ build_test_root: fn(label: String) -[FS, Env]> String {
 
 build_test_restore_env: fn(name: String, previous: String?) -[Env]> {
     if previous == {
-        .Val(value) -> { sys.set(name, value) }
+        .Val(value) -> { sys.set(name, value) !! panic("restore environment") }
         .None -> { sys.unset(name) !! panic("restore environment") }
     }
 }
@@ -35,12 +35,7 @@ build_test_owner_executable: fn(path: String) -[FS]> Bool {
 // it. Sandboxed fixture scripts use shell builtins only.
 BUILD_TEST_COPY_SCRIPT: "read -r line < input.txt; printf %s \"$line\" > out.txt"
 
-// A fixture that exercises the native boundary needs the backend: false once
-// the claim reports SKIP-HOST for the backend's absent tool (Linux runs it
-// under bubblewrap), so the claim ends there. A present backend that fails its
-// probe fails the claim; it never passes without running anything.
 build_test_require_sandbox: fn() -[FS, Env, Exec, Time.Wait]> Bool {
-    if sys.is_linux() && kit_require_tool("bwrap") == None { return false }
     status: foundation_native_sandbox_status()
     if !status.available {
         panic("this fixture needs the native sandbox backend ({status.mechanism}): {status.reason}")
@@ -117,7 +112,7 @@ build_test_plan: fn(caps: [BuildEffect], script: String) -[Rand]> HermeticBuildP
     // With both abilities granted the gate passes; the fake-sandbox override
     // then stops the action at the sandbox boundary instead.
     previous: sys.get("JETPACK_FAKE_SANDBOX")
-    sys.set("JETPACK_FAKE_SANDBOX", "1")
+    sys.set("JETPACK_FAKE_SANDBOX", "1")!
     if build_execute_build_plan(plan, root, [BuildEffect]{BuildEffect.Exec, BuildEffect.Net}) == {
         .Err(error) -> {
             build_test_restore_env("JETPACK_FAKE_SANDBOX", previous)
@@ -163,7 +158,7 @@ build_test_plan: fn(caps: [BuildEffect], script: String) -[Rand]> HermeticBuildP
     files.write(files.join(root, "input.txt"), "input") !! panic("input")
     plan: build_test_plan([BuildEffect]{BuildEffect.Exec}, BUILD_TEST_COPY_SCRIPT)
     previous: sys.get("JETPACK_FAKE_SANDBOX")
-    sys.set("JETPACK_FAKE_SANDBOX", "1")
+    sys.set("JETPACK_FAKE_SANDBOX", "1")!
     if build_execute_build_plan(plan, root, [BuildEffect]{BuildEffect.Exec}) == {
         .Err(error) -> {
             build_test_restore_env("JETPACK_FAKE_SANDBOX", previous)
@@ -431,7 +426,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     files.symlink(outside, files.join(root, "linked")) !! panic("parent link")
     assert(build_move_output(work, files.join(work, "b.o"), root, files.join(root, "linked/b.o")) == .Err(_))
     assert(!files.exists(files.join(outside, "b.o")))
-    names: [loop entry in files.list_dir(files.join(root, "build/obj")) !! panic("list") { entry.name }]
+    names: [loop entry in files.list_dir(files.join(root, "build/obj")) !! panic("list") { entry.name.copy() }]
     assert_eq(names, [String]{"a.o"})
     files.remove_all(root).drop("test cleanup")
     files.remove_all(work).drop("test cleanup")
@@ -478,9 +473,9 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     previous_path: sys.get("PATH")
     previous_cwd: sys.current_dir() !! panic("working directory")
     sys.set_current_dir(root) !! panic("enter the fixture root")
-    sys.set("PATH", ":.:relative/bin:")
+    sys.set("PATH", ":.:relative/bin:")!
     from_cwd: build_find_program_path(tool)
-    sys.set("PATH", "/nonexistent-jet-path:{root}")
+    sys.set("PATH", "/nonexistent-jet-path:{root}")!
     from_absolute: build_find_program_path(tool)
     sys.set_current_dir(previous_cwd) !! panic("restore the working directory")
     build_test_restore_env("PATH", previous_path)
@@ -659,7 +654,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     build.action("read", ActionSpec.new([String]{"sh"}).with_outputs([String]{"out.txt"}).with_folder("data", None)) !! panic("action")
     plan: build.plan() !! panic("plan")
     first: build_snapshot_folders(root, plan.actions[0]) !! panic("snapshot")
-    paths: [loop snapshot in first { snapshot.path }]
+    paths: [loop snapshot in first { snapshot.path.copy() }]
     assert(paths.contains("data/a.txt"))
     assert(paths.contains("data/sub/b.txt"))
     assert(!paths.contains("data/.jet/state"))
@@ -673,7 +668,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     files.write(files.join(root, "data/a.txt"), "AA") !! panic("edit a")
     files.write(files.join(root, "data/c.txt"), "c") !! panic("add c")
     second: build_snapshot_folders(root, plan.actions[0]) !! panic("second snapshot")
-    assert(([loop snapshot in second { snapshot.path }]).contains("data/c.txt"))
+    assert(([loop snapshot in second { snapshot.path.copy() }]).contains("data/c.txt"))
     loop snapshot in second {
         if snapshot.path == "data/a.txt" {
             assert_eq(snapshot.digest, ContentDigest.from_bytes("AA".bytes()))
@@ -719,7 +714,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     lib: build_test_root("found-folder-lib")
     files.write(files.join(lib, "marker.txt"), "found") !! panic("marker")
     previous: sys.get("LIBRARY_PATH")
-    sys.set("LIBRARY_PATH", "{files.join(root, "none")}:{lib}")
+    sys.set("LIBRARY_PATH", "{files.join(root, "none")}:{lib}")!
     ^build: HermeticBuildContext.new()
     probe: build.probe("marks", ProbeSpec.find_folder("marker.txt")) !! panic("probe")
     script: "read -r line < .jet/found/marks/marker.txt; printf %s \"$line\" > out.txt"
@@ -784,12 +779,12 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     root: build_test_root("timeout")
     bash: build_find_program_path("bash") ?? panic("bash is required for the sandbox descendant fixtures")
     exit_started: time.instant()
-    quick: foundation_run_native_sandboxed_with_timeout_and_mounts(bash, [String]{"-c", build_test_delayed_descendant("exit-marker", "exit 0")}, root, None, [String:String]{}, false, [NativeSandboxMount]{}, Val(time.duration_ms(5000))) !! panic("quick child")
+    quick: foundation_run_native_sandboxed(bash, [String]{"-c", build_test_delayed_descendant("exit-marker", "exit 0")}, root, None, [String:String]{}, false, timeout: Val(time.duration_ms(5000))) !! panic("quick child")
     assert(quick.receipt.success)
     assert(exit_started.elapsed_millis() < 3000)
     build_test_assert_descendant_reaped(files.join(root, "exit-marker"))
     timeout_started: time.instant()
-    if foundation_run_native_sandboxed_with_timeout_and_mounts(bash, [String]{"-c", build_test_delayed_descendant("timeout-marker", "while :; do :; done")}, root, None, [String:String]{}, false, [NativeSandboxMount]{}, Val(time.duration_ms(500))) == {
+    if foundation_run_native_sandboxed(bash, [String]{"-c", build_test_delayed_descendant("timeout-marker", "while :; do :; done")}, root, None, [String:String]{}, false, timeout: Val(time.duration_ms(500))) == {
         .Err(error) -> { assert(error == NativeSandboxError.TimedOut{limit_ms: 500}) }
         .Ok(_) -> panic("a child past its budget must be killed")
     }

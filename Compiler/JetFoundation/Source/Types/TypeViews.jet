@@ -13,290 +13,285 @@
 // table holds without forking, and forks `own` on the first miss.
 
 
-// A tuple type's field, as its view reads it.
-#Equatable
-TypeIDTupleField: struct {
-    name: String,
-    ty: TypeID,
-}
+use names: "../AST/Names.jet"
 
 // The view of `id`, one level: its children stay ids.
-type_view: fn(table: Interner, id: TypeID) -> TypeView {
-    side: Int{type_side(table, id)}
-    if type_kind(table, id) == {
-        .Int -> TypeView.Int
-        .Float -> TypeView.Float
-        .Bool -> TypeView.Bool
-        .String -> TypeView.String
-        .Char -> TypeView.Char
-        .Float32 -> TypeView.Float32
-        .List -> TypeView.List{element: type_a_type(table, id)}
+type_view: fn(table: common.Interner, id: common.TypeID) -> common.TypeView {
+    side: Int{common.type_side(table, id)}
+    if common.type_kind(table, id) == {
+        .Int -> common.TypeView.Int
+        .Float -> common.TypeView.Float
+        .Bool -> common.TypeView.Bool
+        .String -> common.TypeView.String
+        .Char -> common.TypeView.Char
+        .Float32 -> common.TypeView.Float32
+        .List -> common.TypeView.List{element: common.type_a_type(table, id)}
         .Map -> {
-            key_span: if side == 0 { Span?{None} } else { Val(table.key_spans.rows[side - 1]) }
-            TypeView.Map{key: type_a_type(table, id), key_span: key_span, value: type_b_type(table, id)}
+            key_span: if side == 0 { common.Span?{None} } else { Val(table.key_spans.rows[side - 1]) }
+            common.TypeView.Map{key: common.type_a_type(table, id), key_span: key_span, value: common.type_b_type(table, id)}
         }
-        .Shared -> TypeView.Shared{inner: type_a_type(table, id)}
-        .Option -> TypeView.Option{inner: type_a_type(table, id)}
-        .Result -> TypeView.Result{ok: type_a_type(table, id), err: type_b_type(table, id)}
+        .Shared -> common.TypeView.Shared{inner: common.type_a_type(table, id)}
+        .Option -> common.TypeView.Option{inner: common.type_a_type(table, id)}
+        .Result -> common.TypeView.Result{ok: common.type_a_type(table, id), err: common.type_b_type(table, id)}
         .Fn -> {
-            params: [loop index in 0..<type_child_count(table, id) { type_child_type(table, id, index) }]
-            metadata: type_fn_metadata_of(table, U32{side})
-            TypeView.Fn{params: params, ret: type_a_type(table, id), effect_bound: metadata.effect_bound.move(), param_contract: metadata.param_contract.move(), call_metadata: metadata.call_metadata.move(), return_view_provenance: metadata.return_view_provenance.move()}
+            params: [loop index in 0..<common.type_child_count(table, id) { common.type_child_type(table, id, index) }]
+            metadata: common.type_fn_metadata_of(table, U32{side})
+            common.TypeView.Fn{params: params, ret: common.type_a_type(table, id), effect_bound: metadata.effect_bound.move(), param_contract: metadata.param_contract.move(), call_metadata: metadata.call_metadata.move(), return_view_provenance: metadata.return_view_provenance.move()}
         }
-        .Never -> TypeView.Never
-        .Named -> TypeView.Named{name: name_text(table.names, type_a_name(table, id))}
+        .Never -> common.TypeView.Never
+        .Named -> common.TypeView.Named{name: names.name_text(table.names, common.type_a_name(table, id))}
         .Apply -> {
-            args: [loop index in 0..<type_child_count(table, id) { type_child_type(table, id, index) }]
-            TypeView.Apply{name: name_text(table.names, type_a_name(table, id)), args: args}
+            args: [loop index in 0..<common.type_child_count(table, id) { common.type_child_type(table, id, index) }]
+            common.TypeView.Apply{name: names.name_text(table.names, common.type_a_name(table, id)), args: args}
         }
         .TraitObject -> {
-            bounds: [loop index in 0..<type_child_count(table, id) { name_text(table.names, Name{id: type_child(table, id, index)}) }]
-            TypeView.TraitObject{bounds: bounds}
+            bounds: [loop index in 0..<common.type_child_count(table, id) { names.name_text(table.names, names.Name{id: common.type_child(table, id, index)}) }]
+            common.TypeView.TraitObject{bounds: bounds}
         }
         .Tuple -> {
-            ^fields: [TypeIDTupleField]{}
-            loop index in 0..<type_child_count(table, id) {
+            ^fields: [common.TypeIDTupleField]{}
+            loop index in 0..<common.type_child_count(table, id) {
                 if index % 2 == 1 { skip }
-                fields.push(TypeIDTupleField{name: name_text(table.names, Name{id: type_child(table, id, index)}), ty: type_child_type(table, id, index + 1)})
+                fields.push(common.TypeIDTupleField{name: names.name_text(table.names, names.Name{id: common.type_child(table, id, index)}), ty: common.type_child_type(table, id, index + 1)})
             }
-            TypeView.Tuple{fields: fields}
+            common.TypeView.Tuple{fields: fields}
         }
-        .FixedList -> TypeView.FixedList{elem: type_a_type(table, id), len: type_measure_of(table, U32{side})}
-        .IntN -> TypeView.IntN{signed: type_a(table, id) != U32{0}, bits: Int{type_b(table, id)}}
+        .FixedList -> common.TypeView.FixedList{elem: common.type_a_type(table, id), len: common.type_measure_of(table, U32{side})}
+        .IntN -> common.TypeView.IntN{signed: common.type_a(table, id) != U32{0}, bits: Int{common.type_b(table, id)}}
         .InlineRange -> {
             bounds: table.ranges.rows[side - 1]
-            TypeView.InlineRange{base: type_a_type(table, id), lo: bounds.lo, hi: bounds.hi}
+            common.TypeView.InlineRange{base: common.type_a_type(table, id), lo: bounds.lo, hi: bounds.hi}
         }
-        .Tagged -> TypeView.Tagged{marker: type_tag_of(table, U32{side}), inner: type_a_type(table, id)}
+        .Tagged -> common.TypeView.Tagged{marker: common.type_tag_of(table, U32{side}), inner: common.type_a_type(table, id)}
         .Union -> {
-            members: [loop index in 0..<type_child_count(table, id) { type_child_type(table, id, index) }]
-            TypeView.Union{members: members}
+            members: [loop index in 0..<common.type_child_count(table, id) { common.type_child_type(table, id, index) }]
+            common.TypeView.Union{members: members}
         }
-        .Case -> TypeView.Case{name: name_text(table.names, type_a_name(table, id)), payload: type_b_type(table, id)}
-        .Quantity -> TypeView.Quantity{base: type_a_type(table, id), dimension: type_dimension_of(table, U32{side})}
-        .Measure -> TypeView.Measure{measure: type_measure_of(table, U32{side})}
+        .Case -> common.TypeView.Case{name: names.name_text(table.names, common.type_a_name(table, id)), payload: common.type_b_type(table, id)}
+        .Quantity -> common.TypeView.Quantity{base: common.type_a_type(table, id), dimension: common.type_dimension_of(table, U32{side})}
+        .Measure -> common.TypeView.Measure{measure: common.type_measure_of(table, U32{side})}
     }
 }
 
 // The id of `view`, interned into `table`: the inverse of type_view, as
 // type_intern_syntax is of type_syntax, so equal views are one id.
-type_make: fn(table: ^Interner, view: TypeView) -> TypeID {
+type_make: fn(table: ^common.Interner, view: common.TypeView) -> common.TypeID {
     none: U32{0}
     if view == {
-        .Int -> TYPE_ID_INT
-        .Float -> TYPE_ID_FLOAT
-        .Bool -> TYPE_ID_BOOL
-        .String -> TYPE_ID_STRING
-        .Char -> TYPE_ID_CHAR
-        .Float32 -> TYPE_ID_FLOAT32
-        .Never -> TYPE_ID_NEVER
-        .List(element) -> type_intern_scalar(^table, TypeKind.List, element.id, none, none)
+        .Int -> common.TYPE_ID_INT
+        .Float -> common.TYPE_ID_FLOAT
+        .Bool -> common.TYPE_ID_BOOL
+        .String -> common.TYPE_ID_STRING
+        .Char -> common.TYPE_ID_CHAR
+        .Float32 -> common.TYPE_ID_FLOAT32
+        .Never -> common.TYPE_ID_NEVER
+        .List(element) -> common.type_intern_scalar(^table, common.TypeKind.List, element.id, none, none)
         .Map(key, key_span, value) -> {
-            side: if key_span == .Val(span) { type_sides_intern(^table.key_spans, Span{start: span.start, end: span.end}, span.start * 31 + span.end) } else { none }
-            type_intern_scalar(^table, TypeKind.Map, key.id, value.id, side)
+            side: if key_span == .Val(span) { common.type_sides_intern(^table.key_spans, common.Span{start: span.start, end: span.end}, span.start * 31 + span.end) } else { none }
+            common.type_intern_scalar(^table, common.TypeKind.Map, key.id, value.id, side)
         }
-        .Shared(inner) -> type_intern_scalar(^table, TypeKind.Shared, inner.id, none, none)
-        .Option(inner) -> type_intern_scalar(^table, TypeKind.Option, inner.id, none, none)
-        .Result(ok, err) -> type_intern_scalar(^table, TypeKind.Result, ok.id, err.id, none)
+        .Shared(inner) -> common.type_intern_scalar(^table, common.TypeKind.Shared, inner.id, none, none)
+        .Option(inner) -> common.type_intern_scalar(^table, common.TypeKind.Option, inner.id, none, none)
+        .Result(ok, err) -> common.type_intern_scalar(^table, common.TypeKind.Result, ok.id, err.id, none)
         .Fn(params, ret, effect_bound, param_contract, call_metadata, return_view_provenance) -> {
             children: [loop param in params { param.id }]
-            side: type_node_fn(^table, effect_bound, param_contract, call_metadata, return_view_provenance)
-            type_intern(^table, TypeKind.Fn, ret.id, none, side, children)
+            side: common.type_node_fn(^table, effect_bound, param_contract, call_metadata, return_view_provenance)
+            common.type_intern(^table, common.TypeKind.Fn, ret.id, none, side, children)
         }
         .Named(name) -> {
-            if name == "Unit" { return TYPE_ID_UNIT }
-            name_id: name_intern(^table.names, name)
-            type_intern_scalar(^table, TypeKind.Named, name_id.id, none, none)
+            if name == "Unit" { return common.TYPE_ID_UNIT }
+            name_id: names.name_intern(^table.names, name)
+            common.type_intern_scalar(^table, common.TypeKind.Named, name_id.id, none, none)
         }
         .Apply(name, args) -> {
             children: [loop arg in args { arg.id }]
-            name_id: name_intern(^table.names, name)
-            type_intern(^table, TypeKind.Apply, name_id.id, none, none, children)
+            name_id: names.name_intern(^table.names, name)
+            common.type_intern(^table, common.TypeKind.Apply, name_id.id, none, none, children)
         }
         .TraitObject(bounds) -> {
-            children: [loop bound in bounds { name_intern(^table.names, bound).id }]
-            type_intern(^table, TypeKind.TraitObject, none, none, none, children)
+            children: [loop bound in bounds { names.name_intern(^table.names, bound).id }]
+            common.type_intern(^table, common.TypeKind.TraitObject, none, none, none, children)
         }
         .Tuple(fields) -> {
             ^children: [U32]{}
             loop field in fields {
-                children.push(name_intern(^table.names, field.name).id)
+                children.push(names.name_intern(^table.names, field.name).id)
                 children.push(field.ty.id)
             }
-            type_intern(^table, TypeKind.Tuple, none, none, none, children)
+            common.type_intern(^table, common.TypeKind.Tuple, none, none, none, children)
         }
         .FixedList(elem, len) -> {
-            side: type_node_measure(^table, len)
-            type_intern_scalar(^table, TypeKind.FixedList, elem.id, none, side)
+            side: common.type_node_measure(^table, len)
+            common.type_intern_scalar(^table, common.TypeKind.FixedList, elem.id, none, side)
         }
-        .IntN(signed, bits) -> type_id_int_n(^table, signed, bits)
+        .IntN(signed, bits) -> common.type_id_int_n(^table, signed, bits)
         .InlineRange(base, lo, hi) -> {
-            side: type_sides_intern(^table.ranges, TypeRange{lo: lo, hi: hi}, lo * 31 + hi)
-            type_intern_scalar(^table, TypeKind.InlineRange, base.id, none, side)
+            side: common.type_sides_intern(^table.ranges, common.TypeRange{lo: lo, hi: hi}, lo * 31 + hi)
+            common.type_intern_scalar(^table, common.TypeKind.InlineRange, base.id, none, side)
         }
         .Tagged(marker, inner) -> {
-            side: type_node_tag(^table, marker)
-            type_intern_scalar(^table, TypeKind.Tagged, inner.id, none, side)
+            side: common.type_node_tag(^table, marker)
+            common.type_intern_scalar(^table, common.TypeKind.Tagged, inner.id, none, side)
         }
         .Union(members) -> {
             children: [loop member in members { member.id }]
-            type_intern(^table, TypeKind.Union, none, none, none, children)
+            common.type_intern(^table, common.TypeKind.Union, none, none, none, children)
         }
         .Case(name, payload) -> {
-            name_id: name_intern(^table.names, name)
-            type_intern_scalar(^table, TypeKind.Case, name_id.id, payload.id, none)
+            name_id: names.name_intern(^table.names, name)
+            common.type_intern_scalar(^table, common.TypeKind.Case, name_id.id, payload.id, none)
         }
         .Quantity(base, dimension) -> {
-            side: type_node_dimension(^table, dimension)
-            type_intern_scalar(^table, TypeKind.Quantity, base.id, none, side)
+            side: common.type_node_dimension(^table, dimension)
+            common.type_intern_scalar(^table, common.TypeKind.Quantity, base.id, none, side)
         }
         .Measure(measure) -> {
-            side: type_node_measure(^table, measure)
-            type_intern_scalar(^table, TypeKind.Measure, none, none, side)
+            side: common.type_node_measure(^table, measure)
+            common.type_intern_scalar(^table, common.TypeKind.Measure, none, none, side)
         }
     }
 }
 
 // type_view of `id` read through `delta` over `shared`.
-delta_type_view: fn(shared: Interner, delta: InternerDelta, id: TypeID) -> TypeView {
-    if type_row(id) < delta.base.types { return type_view(shared, id) }
-    side: Int{delta_type_side(shared, delta, id)}
-    if delta_type_kind(shared, delta, id) == {
-        .Int -> TypeView.Int
-        .Float -> TypeView.Float
-        .Bool -> TypeView.Bool
-        .String -> TypeView.String
-        .Char -> TypeView.Char
-        .Float32 -> TypeView.Float32
-        .List -> TypeView.List{element: delta_type_a_type(shared, delta, id)}
+delta_type_view: fn(shared: common.Interner, delta: common.InternerDelta, id: common.TypeID) -> common.TypeView {
+    if common.type_row(id) < delta.base.types { return type_view(shared, id) }
+    side: Int{common.delta_type_side(shared, delta, id)}
+    if common.delta_type_kind(shared, delta, id) == {
+        .Int -> common.TypeView.Int
+        .Float -> common.TypeView.Float
+        .Bool -> common.TypeView.Bool
+        .String -> common.TypeView.String
+        .Char -> common.TypeView.Char
+        .Float32 -> common.TypeView.Float32
+        .List -> common.TypeView.List{element: common.delta_type_a_type(shared, delta, id)}
         .Map -> {
             key_span: if {
-                side == 0 -> Span?{None}
+                side == 0 -> common.Span?{None}
                 side <= delta.base.key_spans -> Val(shared.key_spans.rows[side - 1])
                 else -> Val(delta.key_spans.rows[side - delta.base.key_spans - 1])
             }
-            TypeView.Map{key: delta_type_a_type(shared, delta, id), key_span: key_span, value: delta_type_b_type(shared, delta, id)}
+            common.TypeView.Map{key: common.delta_type_a_type(shared, delta, id), key_span: key_span, value: common.delta_type_b_type(shared, delta, id)}
         }
-        .Shared -> TypeView.Shared{inner: delta_type_a_type(shared, delta, id)}
-        .Option -> TypeView.Option{inner: delta_type_a_type(shared, delta, id)}
-        .Result -> TypeView.Result{ok: delta_type_a_type(shared, delta, id), err: delta_type_b_type(shared, delta, id)}
+        .Shared -> common.TypeView.Shared{inner: common.delta_type_a_type(shared, delta, id)}
+        .Option -> common.TypeView.Option{inner: common.delta_type_a_type(shared, delta, id)}
+        .Result -> common.TypeView.Result{ok: common.delta_type_a_type(shared, delta, id), err: common.delta_type_b_type(shared, delta, id)}
         .Fn -> {
-            params: [loop index in 0..<delta_type_child_count(shared, delta, id) { delta_type_child_type(shared, delta, id, index) }]
-            metadata: delta_fn_metadata_of(shared, delta, U32{side})
-            TypeView.Fn{params: params, ret: delta_type_a_type(shared, delta, id), effect_bound: metadata.effect_bound.move(), param_contract: metadata.param_contract.move(), call_metadata: metadata.call_metadata.move(), return_view_provenance: metadata.return_view_provenance.move()}
+            params: [loop index in 0..<common.delta_type_child_count(shared, delta, id) { common.delta_type_child_type(shared, delta, id, index) }]
+            metadata: common.delta_fn_metadata_of(shared, delta, U32{side})
+            common.TypeView.Fn{params: params, ret: common.delta_type_a_type(shared, delta, id), effect_bound: metadata.effect_bound.move(), param_contract: metadata.param_contract.move(), call_metadata: metadata.call_metadata.move(), return_view_provenance: metadata.return_view_provenance.move()}
         }
-        .Never -> TypeView.Never
-        .Named -> TypeView.Named{name: delta_name_text(shared, delta, delta_type_a_name(shared, delta, id))}
+        .Never -> common.TypeView.Never
+        .Named -> common.TypeView.Named{name: common.delta_name_text(shared, delta, common.delta_type_a_name(shared, delta, id))}
         .Apply -> {
-            args: [loop index in 0..<delta_type_child_count(shared, delta, id) { delta_type_child_type(shared, delta, id, index) }]
-            TypeView.Apply{name: delta_name_text(shared, delta, delta_type_a_name(shared, delta, id)), args: args}
+            args: [loop index in 0..<common.delta_type_child_count(shared, delta, id) { common.delta_type_child_type(shared, delta, id, index) }]
+            common.TypeView.Apply{name: common.delta_name_text(shared, delta, common.delta_type_a_name(shared, delta, id)), args: args}
         }
         .TraitObject -> {
-            bounds: [loop index in 0..<delta_type_child_count(shared, delta, id) { delta_name_text(shared, delta, Name{id: delta_type_child(shared, delta, id, index)}) }]
-            TypeView.TraitObject{bounds: bounds}
+            bounds: [loop index in 0..<common.delta_type_child_count(shared, delta, id) { common.delta_name_text(shared, delta, names.Name{id: common.delta_type_child(shared, delta, id, index)}) }]
+            common.TypeView.TraitObject{bounds: bounds}
         }
         .Tuple -> {
-            ^fields: [TypeIDTupleField]{}
-            loop index in 0..<delta_type_child_count(shared, delta, id) {
+            ^fields: [common.TypeIDTupleField]{}
+            loop index in 0..<common.delta_type_child_count(shared, delta, id) {
                 if index % 2 == 1 { skip }
-                fields.push(TypeIDTupleField{name: delta_name_text(shared, delta, Name{id: delta_type_child(shared, delta, id, index)}), ty: delta_type_child_type(shared, delta, id, index + 1)})
+                fields.push(common.TypeIDTupleField{name: common.delta_name_text(shared, delta, names.Name{id: common.delta_type_child(shared, delta, id, index)}), ty: common.delta_type_child_type(shared, delta, id, index + 1)})
             }
-            TypeView.Tuple{fields: fields}
+            common.TypeView.Tuple{fields: fields}
         }
-        .FixedList -> TypeView.FixedList{elem: delta_type_a_type(shared, delta, id), len: delta_measure_of(shared, delta, U32{side})}
-        .IntN -> TypeView.IntN{signed: delta_type_a(shared, delta, id) != U32{0}, bits: Int{delta_type_b(shared, delta, id)}}
+        .FixedList -> common.TypeView.FixedList{elem: common.delta_type_a_type(shared, delta, id), len: common.delta_measure_of(shared, delta, U32{side})}
+        .IntN -> common.TypeView.IntN{signed: common.delta_type_a(shared, delta, id) != U32{0}, bits: Int{common.delta_type_b(shared, delta, id)}}
         .InlineRange -> {
             bounds: if side <= delta.base.ranges { shared.ranges.rows[side - 1] } else { delta.ranges.rows[side - delta.base.ranges - 1] }
-            TypeView.InlineRange{base: delta_type_a_type(shared, delta, id), lo: bounds.lo, hi: bounds.hi}
+            common.TypeView.InlineRange{base: common.delta_type_a_type(shared, delta, id), lo: bounds.lo, hi: bounds.hi}
         }
-        .Tagged -> TypeView.Tagged{marker: delta_tag_of(shared, delta, U32{side}), inner: delta_type_a_type(shared, delta, id)}
+        .Tagged -> common.TypeView.Tagged{marker: common.delta_tag_of(shared, delta, U32{side}), inner: common.delta_type_a_type(shared, delta, id)}
         .Union -> {
-            members: [loop index in 0..<delta_type_child_count(shared, delta, id) { delta_type_child_type(shared, delta, id, index) }]
-            TypeView.Union{members: members}
+            members: [loop index in 0..<common.delta_type_child_count(shared, delta, id) { common.delta_type_child_type(shared, delta, id, index) }]
+            common.TypeView.Union{members: members}
         }
-        .Case -> TypeView.Case{name: delta_name_text(shared, delta, delta_type_a_name(shared, delta, id)), payload: delta_type_b_type(shared, delta, id)}
-        .Quantity -> TypeView.Quantity{base: delta_type_a_type(shared, delta, id), dimension: delta_dimension_of(shared, delta, U32{side})}
-        .Measure -> TypeView.Measure{measure: delta_measure_of(shared, delta, U32{side})}
+        .Case -> common.TypeView.Case{name: common.delta_name_text(shared, delta, common.delta_type_a_name(shared, delta, id)), payload: common.delta_type_b_type(shared, delta, id)}
+        .Quantity -> common.TypeView.Quantity{base: common.delta_type_a_type(shared, delta, id), dimension: common.delta_dimension_of(shared, delta, U32{side})}
+        .Measure -> common.TypeView.Measure{measure: common.delta_measure_of(shared, delta, U32{side})}
     }
 }
 
 // type_make of `view` into `delta` over `shared`: a view the shared
 // interner already holds is its shared id, as delta_type_intern_syntax's.
-delta_type_make: fn(shared: Interner, delta: ^InternerDelta, view: TypeView) -> TypeID {
+delta_type_make: fn(shared: common.Interner, delta: ^common.InternerDelta, view: common.TypeView) -> common.TypeID {
     none: U32{0}
     if view == {
-        .Int -> TYPE_ID_INT
-        .Float -> TYPE_ID_FLOAT
-        .Bool -> TYPE_ID_BOOL
-        .String -> TYPE_ID_STRING
-        .Char -> TYPE_ID_CHAR
-        .Float32 -> TYPE_ID_FLOAT32
-        .Never -> TYPE_ID_NEVER
-        .List(element) -> delta_type_intern_scalar(shared, ^delta, TypeKind.List, element.id, none, none)
+        .Int -> common.TYPE_ID_INT
+        .Float -> common.TYPE_ID_FLOAT
+        .Bool -> common.TYPE_ID_BOOL
+        .String -> common.TYPE_ID_STRING
+        .Char -> common.TYPE_ID_CHAR
+        .Float32 -> common.TYPE_ID_FLOAT32
+        .Never -> common.TYPE_ID_NEVER
+        .List(element) -> common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.List, element.id, none, none)
         .Map(key, key_span, value) -> {
-            side: if key_span == .Val(span) { delta_sides_intern(shared.key_spans, ^delta.key_spans, delta.base.key_spans, Span{start: span.start, end: span.end}, span.start * 31 + span.end) } else { none }
-            delta_type_intern_scalar(shared, ^delta, TypeKind.Map, key.id, value.id, side)
+            side: if key_span == .Val(span) { common.delta_sides_intern(shared.key_spans, ^delta.key_spans, delta.base.key_spans, common.Span{start: span.start, end: span.end}, span.start * 31 + span.end) } else { none }
+            common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.Map, key.id, value.id, side)
         }
-        .Shared(inner) -> delta_type_intern_scalar(shared, ^delta, TypeKind.Shared, inner.id, none, none)
-        .Option(inner) -> delta_type_intern_scalar(shared, ^delta, TypeKind.Option, inner.id, none, none)
-        .Result(ok, err) -> delta_type_intern_scalar(shared, ^delta, TypeKind.Result, ok.id, err.id, none)
+        .Shared(inner) -> common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.Shared, inner.id, none, none)
+        .Option(inner) -> common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.Option, inner.id, none, none)
+        .Result(ok, err) -> common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.Result, ok.id, err.id, none)
         .Fn(params, ret, effect_bound, param_contract, call_metadata, return_view_provenance) -> {
             children: [loop param in params { param.id }]
-            side: delta_node_fn(shared, ^delta, effect_bound, param_contract, call_metadata, return_view_provenance)
-            delta_type_intern(shared, ^delta, TypeKind.Fn, ret.id, none, side, children)
+            side: common.delta_node_fn(shared, ^delta, effect_bound, param_contract, call_metadata, return_view_provenance)
+            common.delta_type_intern(shared, ^delta, common.TypeKind.Fn, ret.id, none, side, children)
         }
         .Named(name) -> {
-            if name == "Unit" { return TYPE_ID_UNIT }
-            name_id: delta_name_intern(shared, ^delta, name)
-            delta_type_intern_scalar(shared, ^delta, TypeKind.Named, name_id.id, none, none)
+            if name == "Unit" { return common.TYPE_ID_UNIT }
+            name_id: common.delta_name_intern(shared, ^delta, name)
+            common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.Named, name_id.id, none, none)
         }
         .Apply(name, args) -> {
             children: [loop arg in args { arg.id }]
-            name_id: delta_name_intern(shared, ^delta, name)
-            delta_type_intern(shared, ^delta, TypeKind.Apply, name_id.id, none, none, children)
+            name_id: common.delta_name_intern(shared, ^delta, name)
+            common.delta_type_intern(shared, ^delta, common.TypeKind.Apply, name_id.id, none, none, children)
         }
         .TraitObject(bounds) -> {
-            children: [loop bound in bounds { delta_name_intern(shared, ^delta, bound).id }]
-            delta_type_intern(shared, ^delta, TypeKind.TraitObject, none, none, none, children)
+            children: [loop bound in bounds { common.delta_name_intern(shared, ^delta, bound).id }]
+            common.delta_type_intern(shared, ^delta, common.TypeKind.TraitObject, none, none, none, children)
         }
         .Tuple(fields) -> {
             ^children: [U32]{}
             loop field in fields {
-                children.push(delta_name_intern(shared, ^delta, field.name).id)
+                children.push(common.delta_name_intern(shared, ^delta, field.name).id)
                 children.push(field.ty.id)
             }
-            delta_type_intern(shared, ^delta, TypeKind.Tuple, none, none, none, children)
+            common.delta_type_intern(shared, ^delta, common.TypeKind.Tuple, none, none, none, children)
         }
         .FixedList(elem, len) -> {
-            side: delta_node_measure(shared, ^delta, len)
-            delta_type_intern_scalar(shared, ^delta, TypeKind.FixedList, elem.id, none, side)
+            side: common.delta_node_measure(shared, ^delta, len)
+            common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.FixedList, elem.id, none, side)
         }
         // A standard size is a well-known row of the shared interner, which
         // the intern finds there.
-        .IntN(signed, bits) -> delta_type_intern_scalar(shared, ^delta, TypeKind.IntN, if signed { U32{1} } else { none }, U32{bits}, none)
+        .IntN(signed, bits) -> common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.IntN, if signed { U32{1} } else { none }, U32{bits}, none)
         .InlineRange(base, lo, hi) -> {
-            side: delta_sides_intern(shared.ranges, ^delta.ranges, delta.base.ranges, TypeRange{lo: lo, hi: hi}, lo * 31 + hi)
-            delta_type_intern_scalar(shared, ^delta, TypeKind.InlineRange, base.id, none, side)
+            side: common.delta_sides_intern(shared.ranges, ^delta.ranges, delta.base.ranges, common.TypeRange{lo: lo, hi: hi}, lo * 31 + hi)
+            common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.InlineRange, base.id, none, side)
         }
         .Tagged(marker, inner) -> {
-            side: delta_node_tag(shared, ^delta, marker)
-            delta_type_intern_scalar(shared, ^delta, TypeKind.Tagged, inner.id, none, side)
+            side: common.delta_node_tag(shared, ^delta, marker)
+            common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.Tagged, inner.id, none, side)
         }
         .Union(members) -> {
             children: [loop member in members { member.id }]
-            delta_type_intern(shared, ^delta, TypeKind.Union, none, none, none, children)
+            common.delta_type_intern(shared, ^delta, common.TypeKind.Union, none, none, none, children)
         }
         .Case(name, payload) -> {
-            name_id: delta_name_intern(shared, ^delta, name)
-            delta_type_intern_scalar(shared, ^delta, TypeKind.Case, name_id.id, payload.id, none)
+            name_id: common.delta_name_intern(shared, ^delta, name)
+            common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.Case, name_id.id, payload.id, none)
         }
         .Quantity(base, dimension) -> {
-            side: delta_node_dimension(shared, ^delta, dimension)
-            delta_type_intern_scalar(shared, ^delta, TypeKind.Quantity, base.id, none, side)
+            side: common.delta_node_dimension(shared, ^delta, dimension)
+            common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.Quantity, base.id, none, side)
         }
         .Measure(measure) -> {
-            side: delta_node_measure(shared, ^delta, measure)
-            delta_type_intern_scalar(shared, ^delta, TypeKind.Measure, none, none, side)
+            side: common.delta_node_measure(shared, ^delta, measure)
+            common.delta_type_intern_scalar(shared, ^delta, common.TypeKind.Measure, none, none, side)
         }
     }
 }
@@ -304,45 +299,206 @@ delta_type_make: fn(shared: Interner, delta: ^InternerDelta, view: TypeView) -> 
 // The id of `view` when `table` holds it, else type_none(). A view with a
 // side row (a function's metadata, a measure, a key span, a range, a tag or
 // a dimension) is never found: making it forks.
-type_find_view: fn(table: Interner, view: TypeView) -> TypeID {
+type_find_view: fn(table: common.Interner, view: common.TypeView) -> common.TypeID {
     none: U32{0}
     if view == {
-        .Int -> TYPE_ID_INT
-        .Float -> TYPE_ID_FLOAT
-        .Bool -> TYPE_ID_BOOL
-        .String -> TYPE_ID_STRING
-        .Char -> TYPE_ID_CHAR
-        .Float32 -> TYPE_ID_FLOAT32
-        .Never -> TYPE_ID_NEVER
-        .List(element) -> type_find_scalar(table, TypeKind.List, element.id, none, none) ?? type_none()
-        .Shared(inner) -> type_find_scalar(table, TypeKind.Shared, inner.id, none, none) ?? type_none()
-        .Option(inner) -> type_find_scalar(table, TypeKind.Option, inner.id, none, none) ?? type_none()
-        .Result(ok, err) -> type_find_scalar(table, TypeKind.Result, ok.id, err.id, none) ?? type_none()
+        .Int -> common.TYPE_ID_INT
+        .Float -> common.TYPE_ID_FLOAT
+        .Bool -> common.TYPE_ID_BOOL
+        .String -> common.TYPE_ID_STRING
+        .Char -> common.TYPE_ID_CHAR
+        .Float32 -> common.TYPE_ID_FLOAT32
+        .Never -> common.TYPE_ID_NEVER
+        .List(element) -> common.type_find_scalar(table, common.TypeKind.List, element.id, none, none) ?? common.type_none()
+        .Shared(inner) -> common.type_find_scalar(table, common.TypeKind.Shared, inner.id, none, none) ?? common.type_none()
+        .Option(inner) -> common.type_find_scalar(table, common.TypeKind.Option, inner.id, none, none) ?? common.type_none()
+        .Result(ok, err) -> common.type_find_scalar(table, common.TypeKind.Result, ok.id, err.id, none) ?? common.type_none()
         .Map(key, key_span, value) -> {
-            if key_span != None { return type_none() }
-            type_find_scalar(table, TypeKind.Map, key.id, value.id, none) ?? type_none()
+            if key_span != None { return common.type_none() }
+            common.type_find_scalar(table, common.TypeKind.Map, key.id, value.id, none) ?? common.type_none()
         }
         .Named(name) -> {
-            if name == "Unit" { return TYPE_ID_UNIT }
-            found: name_find(table.names, name) ?? return type_none()
-            type_find_scalar(table, TypeKind.Named, found.id, none, none) ?? type_none()
+            if name == "Unit" { return common.TYPE_ID_UNIT }
+            found: names.name_find(table.names, name) ?? return common.type_none()
+            common.type_find_scalar(table, common.TypeKind.Named, found.id, none, none) ?? common.type_none()
         }
         .Apply(name, args) -> {
-            found: name_find(table.names, name) ?? return type_none()
+            found: names.name_find(table.names, name) ?? return common.type_none()
             children: [loop arg in args { arg.id }]
-            type_find(table, TypeKind.Apply, found.id, none, none, children) ?? type_none()
+            common.type_find(table, common.TypeKind.Apply, found.id, none, none, children) ?? common.type_none()
         }
         .Case(name, payload) -> {
-            found: name_find(table.names, name) ?? return type_none()
-            type_find_scalar(table, TypeKind.Case, found.id, payload.id, none) ?? type_none()
+            found: names.name_find(table.names, name) ?? return common.type_none()
+            common.type_find_scalar(table, common.TypeKind.Case, found.id, payload.id, none) ?? common.type_none()
         }
         .Union(members) -> {
             children: [loop member in members { member.id }]
-            type_find(table, TypeKind.Union, none, none, none, children) ?? type_none()
+            common.type_find(table, common.TypeKind.Union, none, none, none, children) ?? common.type_none()
         }
-        .IntN(signed, bits) -> type_find_scalar(table, TypeKind.IntN, if signed { U32{1} } else { none }, U32{bits}, none) ?? type_none()
-        .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
+        .IntN(signed, bits) -> common.type_find_scalar(table, common.TypeKind.IntN, if signed { U32{1} } else { none }, U32{bits}, none) ?? common.type_none()
+        .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Quantity(_, _) | .Measure(_) -> common.type_none()
     }
+}
+
+// The view of a well-known TypeID (type_id_well_known_syntax), read without
+// an interner; None for any other id.
+type_id_well_known_view: fn(id: common.TypeID) -> common.TypeView? {
+    value: common.type_row(id)
+    if value >= common.type_row(common.TYPE_ID_I8) && value <= common.type_row(common.TYPE_ID_U64) {
+        step: value - common.type_row(common.TYPE_ID_I8)
+        return Val(common.TypeView.IntN{signed: step < 4, bits: 8 << (step % 4)})
+    }
+    if value == {
+        1 -> Val(common.TypeView.Int)
+        2 -> Val(common.TypeView.Float)
+        3 -> Val(common.TypeView.Bool)
+        4 -> Val(common.TypeView.String)
+        5 -> Val(common.TypeView.Char)
+        6 -> Val(common.TypeView.Float32)
+        7 -> Val(common.TypeView.Named{name: "Unit"})
+        8 -> Val(common.TypeView.Never)
+        17 -> Val(common.TypeView.Named{name: "Pointer"})
+        else -> None
+    }
+}
+
+// The shapes the view tests intern, then read and make again.
+type_view_test_shapes: fn() -> [common.Type] {
+    [common.Type]{
+        common.Type.Map{key: common.Type.String, key_span: Val(common.Span{start: 3, end: 9}), value: common.Type.List{element: common.Type.Named{name: "Point"}}},
+        common.Type.Fn{params: [common.Type]{common.Type.Int, common.Type.Option{inner: common.Type.Char}}, ret: Val(common.Type.Result{ok: common.Type.Named{name: "Unit"}, err: common.Type.Named{name: "Err"}}), effect_bound: Val([common.EffectRowEntry]{common.EffectRowEntry{name: "IO", span: common.Span{start: 1, end: 2}}}), param_contract: None, call_metadata: None, return_view_provenance: None},
+        common.Type.Fn{params: [common.Type]{}, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None},
+        common.Type.Apply{name: "Box", args: [common.Type]{common.Type.Bool, common.Type.Shared{inner: common.Type.Float}}},
+        common.Type.TraitObject{bounds: [String]{"Show", "Eq"}},
+        common.Type.Tuple{fields: [common.TypeTupleField]{common.TypeTupleField{name: "x", ty: common.Type.Int}, common.TypeTupleField{name: "y", ty: common.Type.Float32}}},
+        common.Type.InlineRange{base: common.Type.Int, lo: -5, hi: 5},
+        common.Type.Union{members: [common.Type]{common.Type.Case{name: "Some", payload: common.Type.Int}, common.Type.Never}},
+        common.Type.Tagged{marker: common.TagMarker.User{name: "Celsius"}, inner: common.Type.Float},
+        common.Type.FixedList{elem: common.Type.IntN{signed: false, bits: 8}, len: common.Measure.Literal{kind: "count", value: 4}},
+        common.Type.IntN{signed: true, bits: 24},
+        common.Type.Quantity{base: common.Type.Float, dimension: common.dimension_base("Length")},
+    }
+}
+
+#Test("a type's view makes the same id, and its children are the ids of its parts") {
+    ^table: common.interner()
+    loop shape in type_view_test_shapes() {
+        id: common.type_intern_syntax(^table, shape)
+        assert_eq(type_make(^table, type_view(table, id)), id)
+    }
+    loop row in 1..<18 {
+        known: type_id_well_known_view(common.TypeID{id: U32{row}})
+        if known == .Val(view) { assert_eq(view, type_view(table, common.TypeID{id: U32{row}})) }
+    }
+    point: common.type_intern_syntax(^table, common.Type.Named{name: "Point"})
+    list: common.type_intern_syntax(^table, common.Type.List{element: common.Type.Named{name: "Point"}})
+    assert_eq(type_view(table, list), common.TypeView.List{element: point})
+    assert_eq(type_make(^table, common.TypeView.Named{name: "Unit"}), common.TYPE_ID_UNIT)
+    assert_eq(type_make(^table, common.TypeView.IntN{signed: false, bits: 16}), common.TYPE_ID_U16)
+    no_result: common.type_intern_syntax(^table, common.Type.Fn{params: [common.Type]{}, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    assert(type_view(table, no_result) == common.TypeView.Fn{params: [common.TypeID]{}, ret: common.type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+}
+
+#Test("a delta's view and make agree with the interner's, and a shared view makes the shared id") {
+    ^shared: common.interner()
+    point: common.type_intern_syntax(^shared, common.Type.Named{name: "Point"})
+    ^delta: common.interner_fork_delta(shared)
+    assert_eq(delta_type_make(shared, ^delta, common.TypeView.Named{name: "Point"}), point)
+    assert_eq(delta_type_make(shared, ^delta, common.TypeView.IntN{signed: true, bits: 32}), common.TYPE_ID_I32)
+    assert_eq(delta.types.kind.len(), 0)
+    ^serial: common.interner()
+    _: common.type_intern_syntax(^serial, common.Type.Named{name: "Point"})
+    loop shape in type_view_test_shapes() {
+        own: common.delta_type_intern_syntax(shared, ^delta, shape)
+        assert_eq(delta_type_make(shared, ^delta, delta_type_view(shared, delta, own)), own)
+        assert_eq(common.delta_type_syntax(shared, delta, own), common.type_syntax(serial, common.type_intern_syntax(^serial, shape)))
+    }
+    fresh: delta_type_make(shared, ^delta, common.TypeView.Named{name: "Fresh"})
+    nested: delta_type_make(shared, ^delta, common.TypeView.List{element: fresh})
+    assert_eq(common.delta_type_syntax(shared, delta, nested), common.Type.List{element: common.Type.Named{name: "Fresh"}})
+}
+
+// The canonical type name of the thread-confined shared cell (`Cell<T>`).
+// Every compiler pass that identifies a confined shared handle routes through
+// these helpers rather than matching the raw string independently.
+CONFINED_SHARED_TYPE_NAME: "Cell"
+
+// True when `name` is the canonical thread-confined shared cell type name.
+type_name_is_confined_shared: fn(name: String) -> Bool {
+    name == CONFINED_SHARED_TYPE_NAME
+}
+
+// The payload `TypeID` when `view` is a thread-confined shared cell (`Cell<T>`),
+// or `type_none()` otherwise.
+type_view_confined_shared_inner: fn(view: common.TypeView) -> common.TypeID {
+    if view == .Apply(name, args) {
+        if type_name_is_confined_shared(name) && args.len() == 1 { return common.TypeID{id: args[0].id} }
+    }
+    common.type_none()
+}
+
+// The payload `TypeID` when `ty` in `table` is a thread-confined shared cell
+// (`Cell<T>`), or `type_none()` otherwise.
+type_confined_shared_inner: fn(table: common.Interner, ty: common.TypeID) -> common.TypeID {
+    view: type_view(table, ty)
+    type_view_confined_shared_inner(view)
+}
+
+// The payload `TypeID` when `ty` in `(shared, own)` is a thread-confined shared
+// cell (`Cell<T>`), or `type_none()` otherwise.
+types_confined_shared_inner: fn(shared: common.Interner, own: [common.InternerDelta], ty: common.TypeID) -> common.TypeID {
+    view: common.types_view(shared, own, ty)
+    type_view_confined_shared_inner(view)
+}
+
+// True when `ty` in `table` is a thread-confined shared cell (`Cell<T>`).
+type_is_confined_shared: fn(table: common.Interner, ty: common.TypeID) -> Bool {
+    !common.type_is_none(type_confined_shared_inner(table, ty))
+}
+
+// True when `ty` in `(shared, own)` is a thread-confined shared cell (`Cell<T>`).
+types_is_confined_shared: fn(shared: common.Interner, own: [common.InternerDelta], ty: common.TypeID) -> Bool {
+    !common.type_is_none(types_confined_shared_inner(shared, own, ty))
+}
+
+#Test("types_make finds a shared type without forking and forks on the first miss") {
+    ^shared: common.interner()
+    points: common.type_intern_syntax(^shared, common.Type.List{element: common.Type.Named{name: "Point"}})
+    point: common.type_intern_syntax(^shared, common.Type.Named{name: "Point"})
+    ^own: [common.InternerDelta]{}
+    assert_eq(common.types_make(shared, ^own, common.TypeView.List{element: point}), points)
+    assert_eq(type_find_view(shared, common.TypeView.Result{ok: common.TYPE_ID_INT, err: point}), common.type_none())
+    assert_eq(own.len(), 0)
+    fresh: common.types_make(shared, ^own, common.TypeView.Named{name: "Fresh"})
+    assert_eq(own.len(), 1)
+    assert_eq(common.types_view(shared, own, common.types_make(shared, ^own, common.TypeView.Option{inner: fresh})), common.TypeView.Option{inner: fresh})
+    assert_eq(common.types_view(shared, own, points), common.TypeView.List{element: point})
+}
+
+#Test("confined shared helpers identify single-argument Cell applications only") {
+    ^shared: common.interner()
+    cell_int: type_make(^shared, common.TypeView.Apply{name: CONFINED_SHARED_TYPE_NAME, args: [common.TypeID]{common.TYPE_ID_INT}})
+    bad_arity: type_make(^shared, common.TypeView.Apply{name: CONFINED_SHARED_TYPE_NAME, args: [common.TypeID]{common.TYPE_ID_INT, common.TYPE_ID_BOOL}})
+    other: type_make(^shared, common.TypeView.Apply{name: "Box", args: [common.TypeID]{common.TYPE_ID_INT}})
+    shared_int: type_make(^shared, common.TypeView.Shared{inner: common.TYPE_ID_INT})
+    own: [common.InternerDelta]{}
+    assert(type_name_is_confined_shared(CONFINED_SHARED_TYPE_NAME))
+    assert(!type_name_is_confined_shared("Shared"))
+    assert(type_is_confined_shared(shared, cell_int))
+    assert_eq(type_confined_shared_inner(shared, cell_int), common.TYPE_ID_INT)
+    assert(types_is_confined_shared(shared, own, cell_int))
+    assert_eq(types_confined_shared_inner(shared, own, cell_int), common.TYPE_ID_INT)
+    assert(!type_is_confined_shared(shared, bad_arity))
+    assert(!type_is_confined_shared(shared, other))
+    assert(!type_is_confined_shared(shared, shared_int))
+}
+
+common: module {
+// A tuple type's field, as its view reads it.
+#Equatable
+TypeIDTupleField: struct {
+    name: String,
+    ty: TypeID,
 }
 
 // type_view of `id` in a check's or a lowering's `(shared, own)` pair.
@@ -378,95 +534,4 @@ types_intern_syntax: fn(shared: Interner, own: ^[InternerDelta], ty: Type) -> Ty
     }
     delta_type_intern_syntax(shared, ^own[0], ty)
 }
-
-// The view of a well-known TypeID (type_id_well_known_syntax), read without
-// an interner; None for any other id.
-type_id_well_known_view: fn(id: TypeID) -> TypeView? {
-    value: type_row(id)
-    if value >= type_row(TYPE_ID_I8) && value <= type_row(TYPE_ID_U64) {
-        step: value - type_row(TYPE_ID_I8)
-        return Val(TypeView.IntN{signed: step < 4, bits: 8 << (step % 4)})
-    }
-    if value == {
-        1 -> Val(TypeView.Int)
-        2 -> Val(TypeView.Float)
-        3 -> Val(TypeView.Bool)
-        4 -> Val(TypeView.String)
-        5 -> Val(TypeView.Char)
-        6 -> Val(TypeView.Float32)
-        7 -> Val(TypeView.Named{name: "Unit"})
-        8 -> Val(TypeView.Never)
-        17 -> Val(TypeView.Named{name: "Pointer"})
-        else -> None
-    }
-}
-
-// The shapes the view tests intern, then read and make again.
-type_view_test_shapes: fn() -> [Type] {
-    [Type]{
-        Type.Map{key: Type.String, key_span: Val(Span{start: 3, end: 9}), value: Type.List{element: Type.Named{name: "Point"}}},
-        Type.Fn{params: [Type]{Type.Int, Type.Option{inner: Type.Char}}, ret: Val(Type.Result{ok: Type.Named{name: "Unit"}, err: Type.Named{name: "Err"}}), effect_bound: Val([EffectRowEntry]{EffectRowEntry{name: "IO", span: Span{start: 1, end: 2}}}), param_contract: None, call_metadata: None, return_view_provenance: None},
-        Type.Fn{params: [Type]{}, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None},
-        Type.Apply{name: "Box", args: [Type]{Type.Bool, Type.Shared{inner: Type.Float}}},
-        Type.TraitObject{bounds: [String]{"Show", "Eq"}},
-        Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "x", ty: Type.Int}, TypeTupleField{name: "y", ty: Type.Float32}}},
-        Type.InlineRange{base: Type.Int, lo: -5, hi: 5},
-        Type.Union{members: [Type]{Type.Case{name: "Some", payload: Type.Int}, Type.Never}},
-        Type.Tagged{marker: TagMarker.User{name: "Celsius"}, inner: Type.Float},
-        Type.FixedList{elem: Type.IntN{signed: false, bits: 8}, len: Measure.Literal{kind: "count", value: 4}},
-        Type.IntN{signed: true, bits: 24},
-        Type.Quantity{base: Type.Float, dimension: dimension_base("Length")},
-    }
-}
-
-#Test("a type's view makes the same id, and its children are the ids of its parts") {
-    ^table: interner()
-    loop shape in type_view_test_shapes() {
-        id: type_intern_syntax(^table, shape)
-        assert_eq(type_make(^table, type_view(table, id)), id)
-    }
-    loop row in 1..<18 {
-        known: type_id_well_known_view(TypeID{id: U32{row}})
-        if known == .Val(view) { assert_eq(view, type_view(table, TypeID{id: U32{row}})) }
-    }
-    point: type_intern_syntax(^table, Type.Named{name: "Point"})
-    list: type_intern_syntax(^table, Type.List{element: Type.Named{name: "Point"}})
-    assert_eq(type_view(table, list), TypeView.List{element: point})
-    assert_eq(type_make(^table, TypeView.Named{name: "Unit"}), TYPE_ID_UNIT)
-    assert_eq(type_make(^table, TypeView.IntN{signed: false, bits: 16}), TYPE_ID_U16)
-    no_result: type_intern_syntax(^table, Type.Fn{params: [Type]{}, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
-    assert(type_view(table, no_result) == TypeView.Fn{params: [TypeID]{}, ret: type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
-}
-
-#Test("a delta's view and make agree with the interner's, and a shared view makes the shared id") {
-    ^shared: interner()
-    point: type_intern_syntax(^shared, Type.Named{name: "Point"})
-    ^delta: interner_fork_delta(shared)
-    assert_eq(delta_type_make(shared, ^delta, TypeView.Named{name: "Point"}), point)
-    assert_eq(delta_type_make(shared, ^delta, TypeView.IntN{signed: true, bits: 32}), TYPE_ID_I32)
-    assert_eq(delta.types.kind.len(), 0)
-    ^serial: interner()
-    _: type_intern_syntax(^serial, Type.Named{name: "Point"})
-    loop shape in type_view_test_shapes() {
-        own: delta_type_intern_syntax(shared, ^delta, shape)
-        assert_eq(delta_type_make(shared, ^delta, delta_type_view(shared, delta, own)), own)
-        assert_eq(delta_type_syntax(shared, delta, own), type_syntax(serial, type_intern_syntax(^serial, shape)))
-    }
-    fresh: delta_type_make(shared, ^delta, TypeView.Named{name: "Fresh"})
-    nested: delta_type_make(shared, ^delta, TypeView.List{element: fresh})
-    assert_eq(delta_type_syntax(shared, delta, nested), Type.List{element: Type.Named{name: "Fresh"}})
-}
-
-#Test("types_make finds a shared type without forking and forks on the first miss") {
-    ^shared: interner()
-    points: type_intern_syntax(^shared, Type.List{element: Type.Named{name: "Point"}})
-    point: type_intern_syntax(^shared, Type.Named{name: "Point"})
-    ^own: [InternerDelta]{}
-    assert_eq(types_make(shared, ^own, TypeView.List{element: point}), points)
-    assert_eq(type_find_view(shared, TypeView.Result{ok: TYPE_ID_INT, err: point}), type_none())
-    assert_eq(own.len(), 0)
-    fresh: types_make(shared, ^own, TypeView.Named{name: "Fresh"})
-    assert_eq(own.len(), 1)
-    assert_eq(types_view(shared, own, types_make(shared, ^own, TypeView.Option{inner: fresh})), TypeView.Option{inner: fresh})
-    assert_eq(types_view(shared, own, points), TypeView.List{element: point})
 }

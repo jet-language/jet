@@ -7,261 +7,13 @@
 //   `owner/my-fastfetch-jet-config@github`
 //   `./my-env`
 use {
-    jet_foundation.[effect_vocabulary_view_count]
-    jetpack_foundation.[
-        REF_CHANNEL_AUTO,
-        REF_CHANNEL_LATEST,
-        REF_CHANNEL_MAIN,
-        REF_CHANNEL_MARKER,
-        REF_PROVIDER_AT,
-        REF_SEPARATOR,
-        REF_SOURCE_JETPACK,
-        REF_SOURCE_NIXPKGS,
-    ]
-}
-
-// Where a ref is resolved from. The built-in sources need no declaration;
-// `Named` is a source declared in an `env.jet` that resolves to an
-// upstream/pin through a `SourceTable`.
-RefSource: enum {
-    Jetpack,
-    Nixpkgs,
-    Github,
-    Path,
-    Cran,
-    LuaRocks,
-    RubyGems,
-    Cpan,
-    Packagist,
-    JetRegistry,
-    Npm,
-    Cargo,
-    PyPI,
-    SwiftPM,
-    Maven,
-    NuGet,
-    Conan,
-    Vcpkg,
-    Homebrew,
-    Binary,
-    Releases,
-    Named(String),
-
-    // The canonical Jetpack package catalog.
-    // The nixpkgs collection, retained as an internal migration alias; its
-    // locked identity is canonicalized to `jetpack`.
-    // A GitHub repo holding an `env.jet` (or a translatable `flake.nix`).
-    // A local directory holding a pack file or used as a flake fallback.
-    // A package from the CRAN R package registry.
-    // A package from the LuaRocks registry.
-    // A package from RubyGems.
-    // A distribution from CPAN.
-    // A package from Packagist.
-    // A package from Jet's first-party registry.
-    // A package from npm.
-    // A package from Cargo.
-    // A distribution from PyPI.
-    // A package from Swift Package Manager.
-    // A package from Maven.
-    // A package from NuGet.
-    // A package from Conan.
-    // A port from vcpkg.
-    // A formula or cask from Homebrew.
-    // A verified binary artifact named by URL and digest.
-    // A verified release artifact admitted directly by Jetpack (card #2166).
-    // A pack-declared named source, e.g. `stable` -> a pinned nixpkgs.
-
-    // The source token as written after the `@` in a ref: the provider row
-    // that names this built-in source, or the declared name.
-    label: fn(self) -> String {
-        if self == {
-            .Named(name) -> return name.copy()
-            .Jetpack | .Nixpkgs | .Github | .Path | .Cran | .LuaRocks | .RubyGems | .Cpan | .Packagist | .JetRegistry | .Npm | .Cargo | .PyPI | .SwiftPM | .Maven | .NuGet | .Conan | .Vcpkg | .Homebrew | .Binary | .Releases -> {}
-        }
-        loop row in PROVIDER_ROWS {
-            if row.source == .Val(source) {
-                if source == self { return row.name }
-            }
-        }
-        panic("every built-in ref source has one provider row")
-    }
-
-    // Whether `name` is one of the built-in source keywords.
-    is_builtin: fn(name: String) -> Bool { RefSource.builtin(name) != None }
-
-    // Resolve the source half of a `package@source` ref: a public built-in or
-    // a declared named source. `path` and `nixpkgs` are internal source
-    // words, so a ref naming either is malformed.
-    resolve: fn(source: String, raw: String, table: SourceTable) -> RefSource RefError! {
-        if RefSource.builtin(source) == {
-            .Val(builtin) -> {
-                if builtin == {
-                    .Path | .Nixpkgs -> return Err(RefError.Malformed(raw.copy()))
-                    .Jetpack | .Github | .Cran | .LuaRocks | .RubyGems | .Cpan | .Packagist | .JetRegistry | .Npm | .Cargo | .PyPI | .SwiftPM | .Maven | .NuGet | .Conan | .Vcpkg | .Homebrew | .Binary | .Releases | .Named(_) -> return Ok(builtin)
-                }
-            }
-            .None -> {}
-        }
-        if table.upstream(source) != None { return Ok(RefSource.Named(source.copy())) }
-        Err(RefError.UnknownSource{source: source.copy(), raw: raw.copy(), declared: table.declared_names()})
-    }
-
-    // The built-in source the provider row `name` declares.
-    builtin: fn(name: String) -> RefSource? {
-        row: pkg_provider_row(name) ?? return None
-        row.source
-    }
-
-    // The provider kind a direct `package@source` ref realizes through
-    // without consulting a source table: the kind of this source's provider
-    // row, unless that row realizes through the `nix` compatibility provider
-    // or infers its kind from the target.
-    direct_kind: fn(self) -> ProviderKind? {
-        loop row in PROVIDER_ROWS {
-            if row.source == .Val(source) {
-                if source == self {
-                    kind: row.kind ?? return None
-                    if kind == ProviderKind.Nix { return None }
-                    return Val(kind)
-                }
-            }
-        }
-        None
-    }
-}
-
-// Which backend realizes a source: the `nix` compatibility provider, the
-// first-party `core` provider, or an explicit external provider boundary.
-// Unknown named-source declarations default to `nix`, while direct external
-// roots retain their concrete kind for fail-closed dispatch.
-//
-// `Infer` is the unresolved state of the typed surface (U9): a `…@github`
-// source's kind depends on whether the remote repo carries a `package.jet`,
-// which only a realize-time probe can answer. It never reaches a provider.
-ProviderKind: enum {
-    Nix,
-    Core,
-    Cran,
-    LuaRocks,
-    RubyGems,
-    Cpan,
-    Packagist,
-    JetRegistry,
-    Npm,
-    Cargo,
-    PyPI,
-    SwiftPM,
-    Maven,
-    NuGet,
-    Conan,
-    Vcpkg,
-    Homebrew,
-    Binary,
-    JetPackage,
-    Infer,
-
-    // A native Jetpack release-artifact recipe.
-    // Decide `Nix` vs `Core` at realize time by peeking the source's
-    // `package.jet` (U9). Only the typed `…@github` surface produces this.
-
-    // The provider row's name; `Infer` has no row because it is resolved
-    // before any listing or diagnostic.
-    label: fn(self) -> String {
-        if self == ProviderKind.Infer { return "infer" }
-        loop row in PROVIDER_ROWS {
-            if row.kind == .Val(kind) {
-                if kind == self { return row.name }
-            }
-        }
-        panic("every provider kind but Infer has one provider row")
-    }
-
-    // The variant identity folded into the trust-gate hash (`trust_lines`).
-    // These bytes are the persisted identity and must not change.
-    identity: fn(self) -> String {
-        if self == {
-            .Nix -> "Nix"
-            .Core -> "Core"
-            .Cran -> "Cran"
-            .LuaRocks -> "LuaRocks"
-            .RubyGems -> "RubyGems"
-            .Cpan -> "Cpan"
-            .Packagist -> "Packagist"
-            .JetRegistry -> "JetRegistry"
-            .Npm -> "Npm"
-            .Cargo -> "Cargo"
-            .PyPI -> "PyPI"
-            .SwiftPM -> "SwiftPM"
-            .Maven -> "Maven"
-            .NuGet -> "NuGet"
-            .Conan -> "Conan"
-            .Vcpkg -> "Vcpkg"
-            .Homebrew -> "Homebrew"
-            .Binary -> "Binary"
-            .JetPackage -> "JetPackage"
-            .Infer -> "Infer"
-        }
-    }
-
-    // Parse a provider name from a source declaration's third argument.
-    // A provider row with a kind keeps that concrete kind; every other name
-    // stays the default `nix` for named-source inference.
-    parse: fn(name: String) -> ProviderKind {
-        row: pkg_provider_row(name) ?? return ProviderKind.Nix
-        row.kind ?? ProviderKind.Nix
-    }
+    foundation: jet_foundation.common
+    syntax_registry: jetpack_foundation.syntax_registry
 }
 
 // ProviderKind picks from ProviderFamily: each backend is a provider family,
 // apart from `Infer`, which is resolved before any provider runs.
-PROVIDER_KIND_COUNT: #run effect_vocabulary_view_count("Refs/RefSpec.jet", embed_file("RefSpec.jet"), "ProviderKind", "Refs/RefSpec.jet", embed_file("RefSpec.jet"), "ProviderFamily", [String]{"Infer"})!
-
-// Federated provider families: the third view of the provider rows, beside
-// RefSource and ProviderKind. Their contracts and first-party split are in
-// Provider/Source/Federation/ProviderFamily.jet.
-ProviderFamily: enum {
-    Core,
-    Nix,
-    Path,
-    Github,
-    JetRegistry,
-    Npm,
-    PyPI,
-    Cargo,
-    SwiftPM,
-    Maven,
-    NuGet,
-    Conan,
-    Vcpkg,
-    Homebrew,
-    Binary,
-    Cran,
-    LuaRocks,
-    RubyGems,
-    Cpan,
-    Packagist,
-    JetPackage,
-
-    // The first provider row holding this family.
-    label: fn(self) -> String {
-        loop row in PROVIDER_ROWS {
-            if row.family == .Val(family) {
-                if family == self { return row.name }
-            }
-        }
-        panic("every provider family has a provider row")
-    }
-
-    // Every family once, in provider-row order.
-    all: fn() -> [ProviderFamily] {
-        ^families: [ProviderFamily]{}
-        loop row in PROVIDER_ROWS {
-            family: row.family ?? skip
-            if !families.contains(family) { families.push(family.copy()) }
-        }
-        families
-    }
-}
+PROVIDER_KIND_COUNT: #run foundation.view_count("Refs/RefSpec.jet", embed_file("RefSpec.jet"), "ProviderKind", "Refs/RefSpec.jet", embed_file("RefSpec.jet"), "ProviderFamily", [String]{"Infer"})!
 
 // Who is allowed to move a source pin.
 ChannelPolicy: enum {
@@ -291,8 +43,8 @@ ChannelPolicy: enum {
     // The policy a channel selector declares, or None for an exact selector.
     for_selector: fn(selector: String) -> ChannelPolicy? {
         if selector == {
-            REF_CHANNEL_AUTO -> Val(ChannelPolicy.Automatic)
-            REF_CHANNEL_LATEST -> Val(ChannelPolicy.Manual)
+            syntax_registry.REF_CHANNEL_AUTO -> Val(ChannelPolicy.Automatic)
+            syntax_registry.REF_CHANNEL_LATEST -> Val(ChannelPolicy.Manual)
             else -> if ChannelRef.parse_selector(selector) != None { Val(ChannelPolicy.Manual) } else { None }
         }
     }
@@ -308,12 +60,12 @@ ChannelPolicy: enum {
 NamedSourceDecl: struct {
     name: String,
     upstream: String,
-    via: ProviderKind,
+    via: shared3.ProviderKind,
 }
 
 SourceTableEntry: struct {
     upstream: String,
-    via: ProviderKind,
+    via: shared3.ProviderKind,
     policy: ChannelPolicy,
     raw: String,
 }
@@ -339,7 +91,7 @@ SourceTable: struct {
 
     // Add a declaration when a CLI surface supplies a built-in native catalog
     // entry alongside project declarations. An existing name is kept.
-    ensure_decl: fn(^self, name: String, upstream: String, via: ProviderKind) {
+    ensure_decl: fn(^self, name: String, upstream: String, via: shared3.ProviderKind) {
         if self.named.has_key(name) {
             return
         }
@@ -359,8 +111,8 @@ SourceTable: struct {
     upstream: fn(self, name: String) -> String? { self.named.get(name)?.upstream }
 
     // The provider a declared name uses (`nix` when undeclared).
-    provider: fn(self, name: String) -> ProviderKind {
-        self.named.get(name)?.via ?? ProviderKind.Nix
+    provider: fn(self, name: String) -> shared3.ProviderKind {
+        self.named.get(name)?.via ?? shared3.ProviderKind.Nix
     }
 
     // The source's movement policy. Undeclared names are pinned.
@@ -411,13 +163,13 @@ SourceTable: struct {
 // A classified ref. `package` is the target before the final `@`: an attr
 // name for nixpkgs or an `owner/repo[/subpath]` for GitHub.
 RefSpec: struct {
-    source: RefSource,
+    source: shared3.RefSource,
     package: String,
     raw: String,
 
     // A short, human display name for the package (last path segment).
     short_name: fn(self) -> String {
-        package: self.package.split_once(REF_CHANNEL_MARKER)?.before ?? self.package.copy()
+        package: self.package.split_once(syntax_registry.REF_CHANNEL_MARKER)?.before ?? self.package.copy()
         package.cut_last("/")?.after ?? package
     }
 
@@ -432,10 +184,10 @@ RefSpec: struct {
     // package name.
     classify_in: fn(input: String, table: SourceTable) -> RefSpec RefError! {
         raw: input.trim()
-        if pkg_is_bare_path(raw.copy()) && !raw.contains(REF_PROVIDER_AT) {
-            return Ok(RefSpec{source: RefSource.Path, package: raw.copy(), raw: raw.copy()})
+        if pkg_is_bare_path(raw.copy()) && !raw.contains(syntax_registry.REF_PROVIDER_AT) {
+            return Ok(RefSpec{source: shared3.RefSource.Path, package: raw.copy(), raw: raw.copy()})
         }
-        if raw.copy().cut_last(REF_PROVIDER_AT) == {
+        if raw.copy().cut_last(syntax_registry.REF_PROVIDER_AT) == {
             .Val(halves) -> {
                 package: halves.before
                 if halves.after == "" || package == "" { return Err(RefError.EmptyHalf(raw.copy())) }
@@ -444,9 +196,9 @@ RefSpec: struct {
                 if split.empty_half || !pkg_ref_valid_source(split.source) {
                     return Err(RefError.Malformed(raw.copy()))
                 }
-                source: RefSource.resolve(split.source, raw.copy(), table)!
+                source: shared3.RefSource.resolve(split.source, raw.copy(), table)!
                 if split.selector == {
-                    .Val(selector) -> return Ok(RefSpec{source: source, package: "{package}{REF_CHANNEL_MARKER}{selector}", raw: raw.copy()})
+                    .Val(selector) -> return Ok(RefSpec{source: source, package: "{package}{syntax_registry.REF_CHANNEL_MARKER}{selector}", raw: raw.copy()})
                     .None -> return Ok(RefSpec{source: source, package: package.copy(), raw: raw.copy()})
                 }
             }
@@ -455,7 +207,7 @@ RefSpec: struct {
         if raw.copy().split_once(".") == {
             .Val(parts) -> {
                 if parts.before != "" && parts.after != "" && table.upstream(parts.before) != None {
-                    return Ok(RefSpec{source: RefSource.Named(parts.before), package: parts.after, raw: raw.copy()})
+                    return Ok(RefSpec{source: shared3.RefSource.Named(parts.before.copy()), package: parts.after.copy(), raw: raw.copy()})
                 }
             }
             .None -> {}
@@ -464,7 +216,7 @@ RefSpec: struct {
         // Workspace-aware callers probe their member index before reaching
         // this branch; a direct classifier has no workspace to consult.
         if raw.copy() != "" && !raw.contains("/") {
-            return RefSpec.classify_in(pkg_with_default_source(raw.copy()), table)!
+            return RefSpec.classify_in(pkg_default_source_ref(raw.copy()), table)!
         }
         Err(RefError.MissingSeparator(raw.copy()))
     }
@@ -483,7 +235,7 @@ RefSpec: struct {
     // that matches more than one is `AmbiguousMember` (E1230).
     classify_with_workspace: fn(input: String, table: SourceTable, index: WorkspaceIndex) -> RefSpec RefError! {
         raw: input.trim()
-        if !raw.contains(REF_PROVIDER_AT) && !pkg_is_bare_path(raw.copy()) && !index.is_empty() {
+        if !raw.contains(syntax_registry.REF_PROVIDER_AT) && !pkg_is_bare_path(raw.copy()) && !index.is_empty() {
             // Preserve an explicitly declared `source.package` form before the
             // source-less workspace lookup. A bare package's Jetpack default is
             // deliberately deferred so an unknown member remains E1231.
@@ -624,7 +376,7 @@ WorkspaceIndex: struct {
         if matches.len() == {
             // A workspace member is a local package directory: it realizes
             // through the `path` source at its relative path.
-            1 -> return Ok(RefSpec{source: RefSource.Path, package: matches[0].copy(), raw: query.copy()})
+            1 -> return Ok(RefSpec{source: shared3.RefSource.Path, package: matches[0].copy(), raw: query.copy()})
             0 -> return Err(RefError.UnknownMember{query: query.copy(), suggestions: pkg_ref_nearest(query.copy(), self.candidate_labels(path_form))})
             else -> return Err(RefError.AmbiguousMember{query: query.copy(), candidates: matches})
         }
@@ -648,25 +400,25 @@ pkg_is_bare_path: fn(raw: String) -> Bool {
 // Attach the canonical built-in package source to a bare package ref.
 // Workspace member/path refs stay untouched and are resolved by the caller's
 // index.
-pkg_with_default_source: fn(input: String) -> String {
+pkg_default_source_ref: fn(input: String) -> String {
     raw: input.trim()
-    if raw.contains(REF_PROVIDER_AT) || pkg_is_bare_path(raw.copy()) { return raw.copy() }
-    if raw.copy().split_once(REF_CHANNEL_MARKER) == {
+    if raw.contains(syntax_registry.REF_PROVIDER_AT) || pkg_is_bare_path(raw.copy()) { return raw.copy() }
+    if raw.copy().split_once(syntax_registry.REF_CHANNEL_MARKER) == {
         .Val(parts) -> {
             if parts.before != "" && parts.after != "" {
-                return "{parts.before}{REF_PROVIDER_AT}{REF_SOURCE_JETPACK}{REF_CHANNEL_MARKER}{parts.after}"
+                return "{parts.before}{syntax_registry.REF_PROVIDER_AT}{syntax_registry.REF_SOURCE_JETPACK}{syntax_registry.REF_CHANNEL_MARKER}{parts.after}"
             }
         }
         .None -> {}
     }
-    "{raw}{REF_PROVIDER_AT}{REF_SOURCE_JETPACK}"
+    "{raw}{syntax_registry.REF_PROVIDER_AT}{syntax_registry.REF_SOURCE_JETPACK}"
 }
 
 // Whether `target`, the half before `@`, is a package or upstream target: no
 // whitespace or control byte and no `#`, since a version or channel follows
 // the source.
 pkg_ref_valid_target: fn(target: String) -> Bool {
-    if target.contains(REF_CHANNEL_MARKER) { return false }
+    if target.contains(syntax_registry.REF_CHANNEL_MARKER) { return false }
     loop byte in target.bytes() {
         if (Int{byte}) <= 32 { return false }
     }
@@ -688,9 +440,9 @@ pkg_ref_valid_source: fn(source: String) -> Bool {
 // Split `source#selector`. `empty_half` reports a present `#` with an empty
 // side, which every ref classifier rejects.
 pkg_ref_split_selector: fn(text: String) -> {source: String, selector: String?, empty_half: Bool} {
-    parts: text.split_once(REF_CHANNEL_MARKER) ?? return {empty_half: false, selector: None, source: text}
+    parts: text.split_once(syntax_registry.REF_CHANNEL_MARKER) ?? return {empty_half: false, selector: None, source: text}
     empty_half: parts.before == "" || parts.after == ""
-    {empty_half: empty_half, selector: Val(parts.after), source: parts.before}
+    {empty_half: empty_half, selector: Val(parts.after.copy()), source: parts.before.copy()}
 }
 
 // Up to three closest labels to `query` by edit distance, for a did-you-mean
@@ -707,7 +459,7 @@ pkg_ref_nearest: fn(query: String, labels: [String]) -> [String] {
         if out.len() == 3 { break }
         label_len: entry.label.bytes().len()
         longest: if query_len > label_len { query_len } else { label_len }
-        if entry.distance <= longest /% 2 + 1 { out.push(entry.label) }
+        if entry.distance <= longest /% 2 + 1 { out.push(entry.label.copy()) }
     }
     out
 }
@@ -758,16 +510,16 @@ ChannelRef: enum {
 
     as_str: fn(self) -> String {
         if self == {
-            .Latest -> REF_CHANNEL_LATEST
-            .Main -> REF_CHANNEL_MAIN
+            .Latest -> syntax_registry.REF_CHANNEL_LATEST
+            .Main -> syntax_registry.REF_CHANNEL_MAIN
             .SemverMask(mask) -> mask
         }
     }
 
     parse_selector: fn(selector: String) -> ChannelRef? {
         if selector == {
-            REF_CHANNEL_LATEST -> Val(ChannelRef.Latest)
-            REF_CHANNEL_MAIN -> Val(ChannelRef.Main)
+            syntax_registry.REF_CHANNEL_LATEST -> Val(ChannelRef.Latest)
+            syntax_registry.REF_CHANNEL_MAIN -> Val(ChannelRef.Main)
             else -> {
                 if !pkg_is_semver_mask(selector) { return None }
                 Val(ChannelRef.SemverMask(selector.copy()))
@@ -794,7 +546,7 @@ pkg_is_semver_mask: fn(selector: String) -> Bool {
 // (or path for a bare path); `target` is the upstream locator (a repo+rev, a
 // local path, a channel/pin).
 ProviderRef: struct {
-    provider: RefSource,
+    provider: shared3.RefSource,
     target: String,
     channel: ChannelRef?,
     policy: ChannelPolicy,
@@ -805,32 +557,32 @@ ProviderRef: struct {
     // so channel intent must survive the typed lowering pass.
     upstream: fn(self) -> String {
         channel_value: if self.channel == {
-            .Val(value) -> "{REF_CHANNEL_MARKER}{value.as_str()}"
+            .Val(value) -> "{syntax_registry.REF_CHANNEL_MARKER}{value.as_str()}"
             .None -> ""
         }
-        "{self.provider.label()}{REF_SEPARATOR}{self.target}{channel_value}"
+        "{self.provider.label()}{syntax_registry.REF_SEPARATOR}{self.target}{channel_value}"
     }
 
     // Classify a `target@provider[#selector]` source ref or a bare local path.
     classify: fn(input: String) -> ProviderRef RefError! {
         raw: input.trim()
-        if pkg_is_bare_path(raw.copy()) && !raw.contains(REF_PROVIDER_AT) {
-            return Ok(ProviderRef{provider: RefSource.Path, target: raw.copy(), channel: None, policy: ChannelPolicy.Pinned, raw: raw.copy()})
+        if pkg_is_bare_path(raw.copy()) && !raw.contains(syntax_registry.REF_PROVIDER_AT) {
+            return Ok(ProviderRef{provider: shared3.RefSource.Path, target: raw.copy(), channel: None, policy: ChannelPolicy.Pinned, raw: raw.copy()})
         }
-        halves: raw.copy().cut_last(REF_PROVIDER_AT) ?? return Err(RefError.MissingSeparator(raw.copy()))
+        halves: raw.copy().cut_last(syntax_registry.REF_PROVIDER_AT) ?? return Err(RefError.MissingSeparator(raw.copy()))
         if halves.after == "" || halves.before == "" { return Err(RefError.EmptyHalf(raw.copy())) }
         if !pkg_ref_valid_target(halves.before) { return Err(RefError.Malformed(raw.copy())) }
         split: pkg_ref_split_selector(halves.after)
         if split.empty_half || !pkg_ref_valid_source(split.source) {
             return Err(RefError.Malformed(raw.copy()))
         }
-        provider: RefSource.builtin(split.source) ?? return Err(RefError.UnknownSource{source: split.source, raw: raw.copy(), declared: [String]{}})
+        provider: shared3.RefSource.builtin(split.source) ?? return Err(RefError.UnknownSource{source: split.source.copy(), raw: raw.copy(), declared: [String]{}})
         if provider == {
             .Path | .Nixpkgs -> return Err(RefError.Malformed(raw.copy()))
             .Jetpack | .Github | .Cran | .LuaRocks | .RubyGems | .Cpan | .Packagist | .JetRegistry | .Npm | .Cargo | .PyPI | .SwiftPM | .Maven | .NuGet | .Conan | .Vcpkg | .Homebrew | .Binary | .Releases | .Named(_) -> {}
         }
         tracked: ProviderRef.track(halves.before, split.selector)
-        Ok(ProviderRef{provider: provider, target: tracked.target, channel: tracked.channel, policy: tracked.policy, raw: raw.copy()})
+        Ok(ProviderRef{provider: provider, target: tracked.target.copy(), channel: tracked.channel.copy(), policy: tracked.policy.copy(), raw: raw.copy()})
     }
 
     // Read a source selector: `#auto` and `#latest` track the latest release
@@ -839,11 +591,11 @@ ProviderRef: struct {
     track: fn(target: String, selector: String?) -> {target: String, channel: ChannelRef?, policy: ChannelPolicy} {
         value: selector.copy() ?? return {channel: None, policy: ChannelPolicy.Pinned, target: target}
         if value == {
-            REF_CHANNEL_AUTO -> {channel: Val(ChannelRef.Latest), policy: ChannelPolicy.Automatic, target: target}
-            REF_CHANNEL_LATEST -> {channel: Val(ChannelRef.Latest), policy: ChannelPolicy.Manual, target: target}
+            syntax_registry.REF_CHANNEL_AUTO -> {channel: Val(ChannelRef.Latest), policy: ChannelPolicy.Automatic, target: target}
+            syntax_registry.REF_CHANNEL_LATEST -> {channel: Val(ChannelRef.Latest), policy: ChannelPolicy.Manual, target: target}
             else -> if ChannelRef.parse_selector(value) == {
-                .Val(channel) -> {channel: Val(channel), policy: ChannelPolicy.Manual, target: target}
-                .None -> {channel: None, policy: ChannelPolicy.Pinned, target: "{target}{REF_CHANNEL_MARKER}{value}"}
+                .Val(chan_ref) -> {channel: Val(chan_ref), policy: ChannelPolicy.Manual, target: target}
+                .None -> {channel: None, policy: ChannelPolicy.Pinned, target: "{target}{syntax_registry.REF_CHANNEL_MARKER}{value}"}
             }
         }
     }
@@ -854,22 +606,22 @@ ProviderRef: struct {
 // package never gets a second lock entry.
 pkg_canonical_locked_ref: fn(raw: String) -> String {
     canonical: raw.trim()
-    halves: canonical.copy().cut_last(REF_PROVIDER_AT) ?? return canonical.copy()
+    halves: canonical.copy().cut_last(syntax_registry.REF_PROVIDER_AT) ?? return canonical.copy()
     source: pkg_ref_split_selector(halves.after)
-    if source.source != REF_SOURCE_NIXPKGS && source.source != REF_SOURCE_JETPACK {
+    if source.source != syntax_registry.REF_SOURCE_NIXPKGS && source.source != syntax_registry.REF_SOURCE_JETPACK {
         return canonical.copy()
     }
     suffix: if source.selector == {
-        .Val(selector) -> "{REF_CHANNEL_MARKER}{selector}"
+        .Val(selector) -> "{syntax_registry.REF_CHANNEL_MARKER}{selector}"
         .None -> ""
     }
-    "{halves.before}{REF_PROVIDER_AT}{REF_SOURCE_JETPACK}{suffix}"
+    "{halves.before}{syntax_registry.REF_PROVIDER_AT}{syntax_registry.REF_SOURCE_JETPACK}{suffix}"
 }
 
 // The policy encoded in a canonical ref's source selector.
 pkg_policy_for_ref: fn(raw: String) -> ChannelPolicy {
-    source: raw.trim().cut_last(REF_PROVIDER_AT)?.after ?? return ChannelPolicy.Pinned
-    selector: source.cut_last(REF_CHANNEL_MARKER)?.after ?? return ChannelPolicy.Pinned
+    source: raw.trim().cut_last(syntax_registry.REF_PROVIDER_AT)?.after ?? return ChannelPolicy.Pinned
+    selector: source.cut_last(syntax_registry.REF_CHANNEL_MARKER)?.after ?? return ChannelPolicy.Pinned
     ChannelPolicy.for_selector(selector) ?? ChannelPolicy.Pinned
 }
 
@@ -878,7 +630,248 @@ pkg_policy_for_ref: fn(raw: String) -> ChannelPolicy {
 pkg_split_channel_ref: fn(text: String) -> {base: String, channel: ChannelRef?} {
     halves: text.cut_last("#") ?? return {base: text, channel: None}
     if ChannelRef.parse_selector(halves.after) == {
-        .Val(channel) -> {base: halves.before, channel: Val(channel)}
+        .Val(chan_ref) -> {base: halves.before.copy(), channel: Val(chan_ref)}
         .None -> {base: text, channel: None}
     }
+}
+
+shared3: module {
+// Where a ref is resolved from. The built-in sources need no declaration;
+// `Named` is a source declared in an `env.jet` that resolves to an
+// upstream/pin through a `SourceTable`.
+RefSource: enum {
+    Jetpack,
+    Nixpkgs,
+    Github,
+    Path,
+    Cran,
+    LuaRocks,
+    RubyGems,
+    Cpan,
+    Packagist,
+    JetRegistry,
+    Npm,
+    Cargo,
+    PyPI,
+    SwiftPM,
+    Maven,
+    NuGet,
+    Conan,
+    Vcpkg,
+    Homebrew,
+    Binary,
+    Releases,
+    Named(String),
+
+    // The canonical Jetpack package catalog.
+    // The nixpkgs collection, retained as an internal migration alias; its
+    // locked identity is canonicalized to `jetpack`.
+    // A GitHub repo holding an `env.jet` (or a translatable `flake.nix`).
+    // A local directory holding a pack file or used as a flake fallback.
+    // A package from the CRAN R package registry.
+    // A package from the LuaRocks registry.
+    // A package from RubyGems.
+    // A distribution from CPAN.
+    // A package from Packagist.
+    // A package from Jet's first-party registry.
+    // A package from npm.
+    // A package from Cargo.
+    // A distribution from PyPI.
+    // A package from Swift Package Manager.
+    // A package from Maven.
+    // A package from NuGet.
+    // A package from Conan.
+    // A port from vcpkg.
+    // A formula or cask from Homebrew.
+    // A verified binary artifact named by URL and digest.
+    // A verified release artifact admitted directly by Jetpack (card #2166).
+    // A pack-declared named source, e.g. `stable` -> a pinned nixpkgs.
+
+    // The source token as written after the `@` in a ref: the provider row
+    // that names this built-in source, or the declared name.
+    label: fn(self) -> String {
+        if self == {
+            .Named(name) -> return name.copy()
+            .Jetpack | .Nixpkgs | .Github | .Path | .Cran | .LuaRocks | .RubyGems | .Cpan | .Packagist | .JetRegistry | .Npm | .Cargo | .PyPI | .SwiftPM | .Maven | .NuGet | .Conan | .Vcpkg | .Homebrew | .Binary | .Releases -> {}
+        }
+        loop row in shared3.PROVIDER_ROWS {
+            if row.source == .Val(source) {
+                if source == self { return row.name.copy() }
+            }
+        }
+        panic("every built-in ref source has one provider row")
+    }
+
+    // Whether `name` is one of the built-in source keywords.
+    is_builtin: fn(name: String) -> Bool { RefSource.builtin(name) != None }
+
+    // Resolve the source half of a `package@source` ref: a public built-in or
+    // a declared named source. `path` and `nixpkgs` are internal source
+    // words, so a ref naming either is malformed.
+    resolve: fn(source: String, raw: String, table: SourceTable) -> RefSource RefError! {
+        if RefSource.builtin(source) == {
+            .Val(builtin) -> {
+                if builtin == {
+                    .Path | .Nixpkgs -> return Err(RefError.Malformed(raw.copy()))
+                    .Jetpack | .Github | .Cran | .LuaRocks | .RubyGems | .Cpan | .Packagist | .JetRegistry | .Npm | .Cargo | .PyPI | .SwiftPM | .Maven | .NuGet | .Conan | .Vcpkg | .Homebrew | .Binary | .Releases | .Named(_) -> return Ok(builtin)
+                }
+            }
+            .None -> {}
+        }
+        if table.upstream(source) != None { return Ok(RefSource.Named(source.copy())) }
+        Err(RefError.UnknownSource{source: source.copy(), raw: raw.copy(), declared: table.declared_names()})
+    }
+
+    // The built-in source the provider row `name` declares.
+    builtin: fn(name: String) -> RefSource? {
+        row: shared3.pkg_provider_row(name) ?? return None
+        row.source.copy()
+    }
+
+    // The provider kind a direct `package@source` ref realizes through
+    // without consulting a source table: the kind of this source's provider
+    // row, unless that row realizes through the `nix` compatibility provider
+    // or infers its kind from the target.
+    direct_kind: fn(self) -> ProviderKind? {
+        loop row in shared3.PROVIDER_ROWS {
+            if row.source == .Val(source) {
+                if source == self {
+                    kind: row.kind ?? return None
+                    if kind == ProviderKind.Nix { return None }
+                    return Val(kind)
+                }
+            }
+        }
+        None
+    }
+}
+
+// Which backend realizes a source: the `nix` compatibility provider, the
+// first-party `core` provider, or an explicit external provider boundary.
+// Unknown named-source declarations default to `nix`, while direct external
+// roots retain their concrete kind for fail-closed dispatch.
+//
+// `Infer` is the unresolved state of the typed surface (U9): a `…@github`
+// source's kind depends on whether the remote repo carries a `package.jet`,
+// which only a realize-time probe can answer. It never reaches a provider.
+ProviderKind: enum {
+    Nix,
+    Core,
+    Cran,
+    LuaRocks,
+    RubyGems,
+    Cpan,
+    Packagist,
+    JetRegistry,
+    Npm,
+    Cargo,
+    PyPI,
+    SwiftPM,
+    Maven,
+    NuGet,
+    Conan,
+    Vcpkg,
+    Homebrew,
+    Binary,
+    JetPackage,
+    Infer,
+
+    // A native Jetpack release-artifact recipe.
+    // Decide `Nix` vs `Core` at realize time by peeking the source's
+    // `package.jet` (U9). Only the typed `…@github` surface produces this.
+
+    // The provider row's name; `Infer` has no row because it is resolved
+    // before any listing or diagnostic.
+    label: fn(self) -> String {
+        if self == ProviderKind.Infer { return "infer" }
+        loop row in shared3.PROVIDER_ROWS {
+            if row.kind == .Val(kind) {
+                if kind == self { return row.name.copy() }
+            }
+        }
+        panic("every provider kind but Infer has one provider row")
+    }
+
+    // The variant identity folded into the trust-gate hash (`trust_lines`).
+    // These bytes are the persisted identity and must not change.
+    identity: fn(self) -> String {
+        if self == {
+            .Nix -> "Nix"
+            .Core -> "Core"
+            .Cran -> "Cran"
+            .LuaRocks -> "LuaRocks"
+            .RubyGems -> "RubyGems"
+            .Cpan -> "Cpan"
+            .Packagist -> "Packagist"
+            .JetRegistry -> "JetRegistry"
+            .Npm -> "Npm"
+            .Cargo -> "Cargo"
+            .PyPI -> "PyPI"
+            .SwiftPM -> "SwiftPM"
+            .Maven -> "Maven"
+            .NuGet -> "NuGet"
+            .Conan -> "Conan"
+            .Vcpkg -> "Vcpkg"
+            .Homebrew -> "Homebrew"
+            .Binary -> "Binary"
+            .JetPackage -> "JetPackage"
+            .Infer -> "Infer"
+        }
+    }
+
+    // Parse a provider name from a source declaration's third argument.
+    // A provider row with a kind keeps that concrete kind; every other name
+    // stays the default `nix` for named-source inference.
+    parse: fn(name: String) -> ProviderKind {
+        row: shared3.pkg_provider_row(name) ?? return ProviderKind.Nix
+        row.kind ?? ProviderKind.Nix
+    }
+}
+
+// Federated provider families: the third view of the provider rows, beside
+// RefSource and ProviderKind. Their contracts and first-party split are in
+// Provider/Source/Federation/ProviderFamily.jet.
+ProviderFamily: enum {
+    Core,
+    Nix,
+    Path,
+    Github,
+    JetRegistry,
+    Npm,
+    PyPI,
+    Cargo,
+    SwiftPM,
+    Maven,
+    NuGet,
+    Conan,
+    Vcpkg,
+    Homebrew,
+    Binary,
+    Cran,
+    LuaRocks,
+    RubyGems,
+    Cpan,
+    Packagist,
+    JetPackage,
+
+    // The first provider row holding this family.
+    label: fn(self) -> String {
+        loop row in shared3.PROVIDER_ROWS {
+            if row.family == .Val(family) {
+                if family == self { return row.name.copy() }
+            }
+        }
+        panic("every provider family has a provider row")
+    }
+
+    // Every family once, in provider-row order.
+    all: fn() -> [ProviderFamily] {
+        ^families: [ProviderFamily]{}
+        loop row in shared3.PROVIDER_ROWS {
+            family: row.family ?? skip
+            if !families.contains(family) { families.push(family.copy()) }
+        }
+        families
+    }
+}
 }

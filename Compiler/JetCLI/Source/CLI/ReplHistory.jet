@@ -17,93 +17,55 @@
 // `JET_REPL_HISTORY_LIMIT=N` sets the retained bound.
 use {
     history_sys: core.sys
-    jet_environment_names.[ENV_JET_REPL_HISTORY, ENV_JET_REPL_HISTORY_LIMIT]
+    environment_names: jet_environment_names
 }
+use status_read
 
-JET_CLI_REPL_HISTORY_FILE: "repl-history"
+FILE: "repl-history"
 
 // The retained bound when `JET_REPL_HISTORY_LIMIT` does not set one.
-JET_CLI_REPL_HISTORY_LIMIT: 2000
+LIMIT: 2000
 
 // The largest history file a session reads.
-JET_CLI_REPL_HISTORY_MAX_BYTES: 67108864
-
-JetCLIReplHistory: struct {
-    // Every successful submission the session knows, oldest first; the latest
-    // `limit` are the ones searched and stored.
-    entries: [String],
-    limit: Int,
-    // The held state directory; None when history is session-only.
-    held: JetCLIRootedDirectory?,
-}
+MAX_BYTES2: 67108864
 
 // The records of a history file's valid prefix, and that prefix's length in
 // bytes.
-JetCLIReplHistoryRecords: struct {
+Records: struct {
     entries: [String],
     valid: Int,
 }
 
-// Session-only history with the default bound (`jet eval`, and a session
-// before its store opens).
-jet_cli_repl_history_none: fn() -> JetCLIReplHistory {
-    JetCLIReplHistory{entries: [String]{}, limit: JET_CLI_REPL_HISTORY_LIMIT, held: None}
+unavailable3: fn(reason: String) {
+    shared5.err2("Warning: REPL history is unavailable ({reason}); continuing with session-only history\n")
 }
 
-jet_cli_repl_history_unavailable: fn(reason: String) {
-    jet_cli_repl_err("Warning: REPL history is unavailable ({reason}); continuing with session-only history\n")
-}
-
-jet_cli_repl_history_limit: fn() -> Int {
-    text: history_sys.get(ENV_JET_REPL_HISTORY_LIMIT) ?? return JET_CLI_REPL_HISTORY_LIMIT
+limit2: fn() -> Int {
+    text: history_sys.get(environment_names.ENV_JET_REPL_HISTORY_LIMIT) ?? return LIMIT
     limit: Int.parse(text.trim()) !! -1
     if limit < 0 {
-        jet_cli_repl_err("Warning: JET_REPL_HISTORY_LIMIT `{text}` is not a count; keeping the latest {JET_CLI_REPL_HISTORY_LIMIT} submissions\n")
-        return JET_CLI_REPL_HISTORY_LIMIT
+        shared5.err2("Warning: JET_REPL_HISTORY_LIMIT `{text}` is not a count; keeping the latest {LIMIT} submissions\n")
+        return LIMIT
     }
     limit
 }
 
 // The parts of `<state>/jet` below `/` (jet_cli_state_dir), or None when
 // there is no user state directory.
-jet_cli_repl_history_parts: fn() -> [String]? {
-    path: jet_cli_state_dir(JET_CLI_REPL_HISTORY_FILE) ?? return None
+parts4: fn() -> [String]? {
+    path: shared5.state_dir(FILE) ?? return None
     ^parts: [String]{}
-    loop part in path.removesuffix("/{JET_CLI_REPL_HISTORY_FILE}").split("/") {
+    loop part in path.removesuffix("/{FILE}").split("/") {
         if part != "" { parts.push(part) }
     }
     Val(parts)
 }
 
-// The session's history: the stored submissions, unless history is off or
-// the store cannot be held or read.
-jet_cli_repl_history_open: fn() -> JetCLIReplHistory {
-    ^history: jet_cli_repl_history_none()
-    history.limit = jet_cli_repl_history_limit()
-    if history_sys.get(ENV_JET_REPL_HISTORY) == .Val(setting) {
-        if setting == "off" { return history }
-    }
-    parts: jet_cli_repl_history_parts() ?? {
-        jet_cli_repl_history_unavailable("there is no user state directory")
-        return history
-    }
-    held: JetCLIRootedDirectory.open("/", parts, true) !! {
-        jet_cli_repl_history_unavailable(err.message)
-        return history
-    }
-    history.entries = jet_cli_repl_history_load(held) !! {
-        jet_cli_repl_history_unavailable(err.message)
-        return history
-    }
-    history.held = Val(held)
-    history
-}
-
 // The stored submissions. A corrupt tail is discarded with a warning and the
 // valid prefix written back.
-jet_cli_repl_history_load: fn(held: JetCLIRootedDirectory) -> [String] JetCLIReadError! {
+load4: fn(held: shared5.RootedDirectory) -> [String] status_read.ReadError! {
     _owner: held.lock("REPL history") !! return Err(err)
-    bytes: if held.read(JET_CLI_REPL_HISTORY_FILE, JET_CLI_REPL_HISTORY_MAX_BYTES) == {
+    bytes: if held.read(FILE, MAX_BYTES2) == {
         .Val(stored) -> stored
         .None -> {
             return Ok([String]{})
@@ -112,17 +74,17 @@ jet_cli_repl_history_load: fn(held: JetCLIRootedDirectory) -> [String] JetCLIRea
             return Err(error)
         }
     }
-    records: jet_cli_repl_history_parse(bytes)
+    records: parse9(bytes)
     if records.valid < bytes.len() {
-        jet_cli_repl_err("Warning: corrupt history tail in `{jet_cli_rooted_join(held.path, JET_CLI_REPL_HISTORY_FILE)}`: {bytes.len() - records.valid} byte(s) discarded, {records.entries.len()} entries kept\n")
-        held.replace(JET_CLI_REPL_HISTORY_FILE, bytes.slice(0, records.valid), Val(0o600)) !! return Err(err)
+        shared5.err2("Warning: corrupt history tail in `{shared5.rooted_join(held.path, FILE)}`: {bytes.len() - records.valid} byte(s) discarded, {records.entries.len()} entries kept\n")
+        held.replace(FILE, bytes.slice(0, records.valid), Val(0o600)) !! return Err(err)
     }
-    Ok(records.entries)
+    Ok(records.entries.copy())
 }
 
 // The byte an escape sequence's second byte stands for: `n` newline, `r`
 // carriage return, `\` itself; any other byte is no escape.
-jet_cli_repl_history_unescape: fn(byte: U8) -> U8? {
+unescape: fn(byte: U8) -> U8? {
     if byte == (U8{110}) { return Val(U8{10}) }
     if byte == (U8{114}) { return Val(U8{13}) }
     if byte == (U8{92}) { return Val(U8{92}) }
@@ -130,7 +92,7 @@ jet_cli_repl_history_unescape: fn(byte: U8) -> U8? {
 }
 
 // The records a history file's bytes hold, up to the first corrupt one.
-jet_cli_repl_history_parse: fn(bytes: [U8]) -> JetCLIReplHistoryRecords {
+parse9: fn(bytes: [U8]) -> Records {
     ^entries: [String]{}
     ^valid: 0
     ^record: [U8]{}
@@ -140,7 +102,7 @@ jet_cli_repl_history_parse: fn(bytes: [U8]) -> JetCLIReplHistoryRecords {
         if {
             escaped -> {
                 escaped = false
-                decoded: jet_cli_repl_history_unescape(byte) ?? break
+                decoded: unescape(byte) ?? break
                 record.push(decoded)
             }
             byte == (U8{92}) -> escaped = true
@@ -153,38 +115,22 @@ jet_cli_repl_history_parse: fn(bytes: [U8]) -> JetCLIReplHistoryRecords {
             else -> record.push(byte)
         }
     }
-    JetCLIReplHistoryRecords{entries: entries, valid: valid}
+    Records{entries: entries, valid: valid}
 }
 
-jet_cli_repl_history_encode: fn(entry: String) -> String {
+encode: fn(entry: String) -> String {
     entry.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
-}
-
-// Keep one successful submission: in the session, then in the held store.
-jet_cli_repl_history_add: fn(history: ^JetCLIReplHistory, entry: ^^String) {
-    record: "{jet_cli_repl_history_encode(entry)}\n"
-    history.entries.push(entry)
-    ^failed: String?{None}
-    if history.held == .Val(held) {
-        if jet_cli_repl_history_append(held, record, history.limit) == .Err(error) {
-            failed = Val(error.message)
-        }
-    }
-    if failed == .Val(reason) {
-        jet_cli_repl_history_unavailable(reason)
-        history.held = None
-    }
 }
 
 // Under the store's lock: the file's valid records, then `record`, keeping
 // the latest `limit`.
-jet_cli_repl_history_append: fn(held: JetCLIRootedDirectory, record: String, limit: Int) JetCLIReadError! {
+append2: fn(held: shared5.RootedDirectory, record: String, limit: Int) status_read.ReadError! {
     _owner: held.lock("REPL history") !! return Err(err)
     ^kept: [U8]{}
     ^count: 0
-    if held.read(JET_CLI_REPL_HISTORY_FILE, JET_CLI_REPL_HISTORY_MAX_BYTES) == {
+    if held.read(FILE, MAX_BYTES2) == {
         .Val(current) -> {
-            records: jet_cli_repl_history_parse(current)
+            records: parse9(current)
             count = records.entries.len()
             kept = current.slice(0, records.valid)
         }
@@ -201,31 +147,31 @@ jet_cli_repl_history_append: fn(held: JetCLIRootedDirectory, record: String, lim
         if kept[start] == (U8{10}) { drop -= 1 }
         start += 1
     }
-    held.replace(JET_CLI_REPL_HISTORY_FILE, kept.slice(start, kept.len()), Val(0o600)) !! return Err(err)
+    held.replace(FILE, kept.slice(start, kept.len()), Val(0o600)) !! return Err(err)
 }
 
 // `:history clear`: the session's entries and the stored file.
-jet_cli_repl_history_clear: fn(history: ^JetCLIReplHistory) {
+clear2: fn(history: ^shared5.ReplHistory) {
     history.entries = [String]{}
     ^failed: String?{None}
     if history.held == .Val(held) {
-        if jet_cli_repl_history_erase(held) == .Err(error) { failed = Val(error.message) }
+        if erase(held) == .Err(error) { failed = Val(error.message.copy()) }
     }
     if failed == .Val(reason) {
-        jet_cli_repl_history_unavailable(reason)
+        unavailable3(reason)
         history.held = None
     }
-    jet_cli_repl_out("History cleared.\n")
+    shared5.out2("History cleared.\n")
 }
 
-jet_cli_repl_history_erase: fn(held: JetCLIRootedDirectory) JetCLIReadError! {
+erase: fn(held: shared5.RootedDirectory) status_read.ReadError! {
     _owner: held.lock("REPL history") !! return Err(err)
-    _: held.remove(JET_CLI_REPL_HISTORY_FILE) !! return Err(err)
+    _: held.remove(FILE) !! return Err(err)
 }
 
 // `:history search <text>`: every retained submission holding `text`,
 // numbered oldest first.
-jet_cli_repl_history_search: fn(history: JetCLIReplHistory, text: String) {
+search3: fn(history: shared5.ReplHistory, text: String) {
     total: history.entries.len()
     first: if total > history.limit { total - history.limit } else { 0 }
     ^shown: ""
@@ -234,18 +180,75 @@ jet_cli_repl_history_search: fn(history: JetCLIReplHistory, text: String) {
             shown = "{shown}{index - first + 1}  {history.entries[index].replace("\n", "\n   ")}\n"
         }
     }
-    if shown == "" { jet_cli_repl_out("No history matches.\n") } else { jet_cli_repl_out(shown) }
+    if shown == "" { shared5.out2("No history matches.\n") } else { shared5.out2(shown) }
+}
+
+shared5: module {
+ReplHistory: struct {
+    // Every successful submission the session knows, oldest first; the latest
+    // `limit` are the ones searched and stored.
+    entries: [String],
+    limit: Int,
+    // The held state directory; None when history is session-only.
+    held: RootedDirectory?,
+}
+
+// Session-only history with the default bound (`jet eval`, and a session
+// before its store opens).
+none2: fn() -> ReplHistory {
+    ReplHistory{entries: [String]{}, limit: LIMIT, held: None}
+}
+
+// The session's history: the stored submissions, unless history is off or
+// the store cannot be held or read.
+open3: fn() -> ReplHistory {
+    ^history: none2()
+    history.limit = limit2()
+    if history_sys.get(environment_names.ENV_JET_REPL_HISTORY) == .Val(setting) {
+        if setting == "off" { return history }
+    }
+    parts: parts4() ?? {
+        unavailable3("there is no user state directory")
+        return history
+    }
+    held: RootedDirectory.open("/", parts, true) !! {
+        unavailable3(err.message)
+        return history
+    }
+    history.entries = load4(held) !! {
+        unavailable3(err.message)
+        return history
+    }
+    history.held = Val(held)
+    history
+}
+
+// Keep one successful submission: in the session, then in the held store.
+add2: fn(history: ^ReplHistory, entry: ^^String) {
+    record: "{encode(entry)}\n"
+    history.entries.push(entry)
+    ^failed: String?{None}
+    if history.held == .Val(held) {
+        if append2(held, record, history.limit) == .Err(error) {
+            failed = Val(error.message.copy())
+        }
+    }
+    if failed == .Val(reason) {
+        unavailable3(reason)
+        history.held = None
+    }
 }
 
 // `:history search <text>` or `:history clear`.
-jet_cli_repl_history_meta: fn(history: ^JetCLIReplHistory, argument: String?) {
+meta2: fn(history: ^ReplHistory, argument: String?) {
     words: (argument ?? "").trim()
     if {
-        words == "clear" -> jet_cli_repl_history_clear(^history)
-        words == "search" -> jet_cli_repl_history_search(history, "")
+        words == "clear" -> clear2(^history)
+        words == "search" -> search3(history, "")
         words.starts_with("search ") -> {
-            jet_cli_repl_history_search(history, words.slice(7, words.len()).trim())
+            search3(history, words.slice(7, words.len()).trim())
         }
-        else -> jet_cli_repl_err("Usage: :history search <text> | :history clear\n")
+        else -> err2("Usage: :history search <text> | :history clear\n")
     }
+}
 }

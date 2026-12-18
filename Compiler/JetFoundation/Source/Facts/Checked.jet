@@ -1,12 +1,14 @@
 // Checked facts that sema attaches to checked bodies and that IR lowering reads: codec traits,
 // shared lifetimes, authority decisions, component descriptors, typed literal heads, copy facts.
 
+use stable_id_mod: stable_id
+
 TraitID: struct {
     value: U64,
 }
 
 trait_ref_id: fn(identity: String) -> TraitID {
-    TraitID{value: stable_id("trait", identity)}
+    TraitID{value: stable_id_mod.stable_id("trait", identity)}
 }
 
 SerdeCodec: enum {
@@ -49,39 +51,14 @@ AuthorityDecision: struct {
     inherited: Bool,
 }
 
-// Core publication sites use the same Global path as module storage. The
-// initializer declaration, not a callsite, supplies their identity.
-SharedLifetime: enum {
-    Process,
-    World,
-    Thread,
-    Attempt,
-}
-
-shared_lifetime_core_member: fn(name: String) -> SharedLifetime? {
+shared_lifetime_core_member: fn(name: String) -> common.SharedLifetime? {
     if name == {
-        "__process_shared" -> Val(SharedLifetime.Process)
-        "__world_shared" -> Val(SharedLifetime.World)
-        "__thread_shared" -> Val(SharedLifetime.Thread)
-        "__attempt_shared" -> Val(SharedLifetime.Attempt)
+        "__process_shared" -> Val(common.SharedLifetime.Process)
+        "__world_shared" -> Val(common.SharedLifetime.World)
+        "__thread_shared" -> Val(common.SharedLifetime.Thread)
+        "__attempt_shared" -> Val(common.SharedLifetime.Attempt)
         else -> None
     }
-}
-
-// Both decimals are canonical BigInt keys, so sign, digit count, then lexical
-// order compare their exact numeric values without parsing or allocating limbs.
-big_integer_key_compare: fn(left: String, right: String) -> Int {
-    left_negative: left.starts_with("-")
-    right_negative: right.starts_with("-")
-    if left_negative != right_negative { return if left_negative { -1 } else { 1 } }
-    order: if {
-        left.len() < right.len() -> -1
-        left.len() > right.len() -> 1
-        left < right -> -1
-        left > right -> 1
-        else -> 0
-    }
-    if left_negative { -order } else { order }
 }
 
 // A view of Type, plus `Record`; ClosedListViews.jet checks it.
@@ -105,11 +82,6 @@ ComponentTypeField: struct {
     ty: ComponentTypeDescriptor,
 }
 
-ComponentSignatureDescriptor: struct {
-    params: [ComponentTypeDescriptor],
-    result: ComponentTypeDescriptor,
-}
-
 // One function export of a Component, read from the Component itself: its
 // name as a Jet method (`is-enabled` is `is_enabled`), its labeled parameters
 // and its result as Jet types, `result_order`, the members of a tuple result
@@ -119,14 +91,14 @@ ComponentSignatureDescriptor: struct {
 ComponentExportFact: struct {
     name: String,
     params: [ComponentExportParam],
-    result: Type?,
+    result: common.Type?,
     result_order: [String],
     unsupported: String,
 }
 
 ComponentExportParam: struct {
     name: String,
-    ty: Type,
+    ty: common.Type,
 }
 
 // The built-in boundary typed heads; boundary_head_owner_module names each
@@ -135,7 +107,7 @@ BOUNDARY_TYPED_HEADS: [String]{"Path", "URL", "DateTime", "HTML", "Sh", "SQL", "
 
 // One remapped semantic token produced by a DSL literal's `parse`/`highlight`.
 DSLSemanticTokenFact: struct {
-    span: Span,
+    span: common.Span,
     kind: Int,
     modifiers: Int,
 }
@@ -143,8 +115,8 @@ DSLSemanticTokenFact: struct {
 // One DSL literal region in a module: its raw body span and the absolute spans
 // of its embedded Jet expression holes.
 DSLRegionFact: struct {
-    body_span: Span,
-    hole_spans: [Span],
+    body_span: common.Span,
+    hole_spans: [common.Span],
 }
 
 // The Core module whose runtime serves a boundary typed head (its usage and
@@ -159,10 +131,195 @@ boundary_head_owner_module: fn(name: String) -> String? {
 // stays the native boundary carrier, distinct from core.files.path's record.
 boundary_head_carrier_module: fn(name: String) -> String? {
     if name == "Path" || !BOUNDARY_TYPED_HEADS.contains(name) { return None }
-    if name == "DateTime" { return Val("core.time") }
-    if name == "Regex" { return Val("core.regex") }
-    if name == "Complex" || name == "Complex32" || name == "Quaternion" { return Val("core.math") }
-    core_bare_source_module(name)
+    if name == {
+        "DateTime" -> return Val("core.time")
+        "Complex" | "Complex32" | "Quaternion" -> return Val("core.math")
+        else -> {}
+    }
+    common.core_bare_source_module(name)
+}
+
+TAddressLifetime: enum {
+    Stack,
+    Heap,
+    Static,
+    Borrowed,
+    Foreign,
+    Unknown,
+}
+
+integer_bounds_exact: fn(value: Int) -> common.TIntegerBounds {
+    common.TIntegerBounds{lo: value, hi: value}
+}
+
+user_local: fn(name: String, span: common.Span, ty: common.TypeID) -> common.TLocal {
+    common.TLocal{name: name.copy(), span: span, ty: ty, generated: false, deref: false, address_lifetime: None, persist_key: None, persist_ty: common.type_none(), mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
+}
+
+symbol_local: fn(name: String, span: common.Span, symbol_id: common.SymbolID, ty: common.TypeID) -> common.TLocal {
+    ^local: user_local(name, span, ty)
+    local.symbol_id = Val(symbol_id)
+    local
+}
+
+generated_local: fn(name: String, span: common.Span, ty: common.TypeID) -> common.TLocal {
+    common.TLocal{name: name.copy(), span: span, ty: ty, generated: true, deref: false, address_lifetime: None, persist_key: None, persist_ty: common.type_none(), mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
+}
+
+persistent_local: fn(name: String, module_name: String, ty: common.TypeID, span: common.Span) -> common.TLocal {
+    common.TLocal{name: name.copy(), span: span, ty: ty.copy(), generated: false, deref: false, address_lifetime: Val(TAddressLifetime.Static), persist_key: Val("{module_name}.{name}"), persist_ty: ty, mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
+}
+
+TLetWrapper: enum {
+    Plain,
+}
+
+TDeferWhen: enum {
+    Always,
+    Ok,
+    Err,
+}
+
+TDeferScope: enum {
+    Block,
+    Fn,
+    Transact,
+}
+
+TDeferMultiplicity: enum {
+    Once,
+    Bounded,
+    Unbounded,
+}
+
+TDeferHandover: struct {
+    local: common.TLocal,
+    ty: common.TypeID,
+    slot_id: Int,
+    takes: Bool,
+    decl_scope_depth: Int,
+}
+
+TPreludeArg: enum {
+    Jet(ty: common.TypeID),
+    HostUsize,
+}
+
+// What a narrowing integer conversion yields for a value the destination
+// can't hold: the E3010 stop, the low bits (`wrapping`), the nearest bound
+// (`saturating`), or no value (`checked`, whose result is `T?`).
+TNarrowOutcome: enum {
+    Stop,
+    Wrap,
+    Saturate,
+    Absent,
+}
+
+TPanicLocal: struct {
+    display_name: String,
+    local: common.TLocal,
+}
+
+// A failure value read as the default `Err` (an argument, a binding, a
+// returned or compared value) converts the way a `!` into an `Err` contract
+// does: through its conversion routine, keeping the failure's own value and
+// its `source -> Err` step on the Err. The checked tree holds it as the host
+// method `FAILURE_INTO_ERR_METHOD` followed by the routine's key, on the
+// failure value, with the failure's type as its one argument (a type path).
+FAILURE_INTO_ERR_METHOD: "__jet_into_err "
+
+FailureIntoErr: struct {
+    // The conversion routine's symbol key.
+    key: String,
+    // The failure type it converts.
+    source: common.TypeID,
+}
+
+// The conversion a checked node that reads a failure value as `Err` names,
+// or None for any other node.
+failure_into_err_node: fn(tree: common.Tree, kind: common.NodeKind) -> FailureIntoErr? {
+    if kind == .HostCall(call) {
+        if call == .Method(_, method, args) {
+            if !method.starts_with(FAILURE_INTO_ERR_METHOD) || args.len() != 1 { return None }
+            if common.node2(tree, args[0]).kind == .TypePath(source) {
+                return Val(FailureIntoErr{key: method.slice(FAILURE_INTO_ERR_METHOD.len(), method.len()), source: source})
+            }
+        }
+    }
+    None
+}
+
+// A union error whose every member is a member of the enclosing union.
+// A failure outside an open union contract (`(ParseError | Err)!`):
+// `fn_name` converts it into `target`, the union's `Err` member, which
+// then boxes under that member's `tag`.
+
+TWebParamField: struct {
+    field: String,
+    parameter: String,
+    ty: common.TypeID,
+}
+
+TContractResultMode: enum {
+    Direct,
+    ResultPayload,
+    OptionPayload,
+}
+
+// A typed cost site's kind. StopPoll is a check the compiler emits where a
+// stop can be delivered (JetIR Build.jet ir_loop_check, ir_entry_check),
+// which JetDriver CostQueries.jet jet_driver_cost_stop_polls places.
+TCostKind: enum {
+    ViewMaterialization,
+    ImplicitCopy,
+    CollectionCopyOnWrite,
+    ExactIntSpill,
+    OutcomeConstruction,
+    RepresentationFallback,
+    StopPoll,
+}
+
+TCostState: enum {
+    SemanticRemainder,
+    OptimizerRemoved,
+}
+
+// The first function-local id the checker hands out (sema_check_record_expr_id).
+TEXPR_FIRST_LOCAL_ID: -2
+
+// The first flat-local id the flattener (body_flat_expr) hands a node the
+// checker gave no id, far below the checker's function-local ids.
+TEXPR_FIRST_FLAT_ID: -549755813888
+
+common: module {
+// Core publication sites use the same Global path as module storage. The
+// initializer declaration, not a callsite, supplies their identity.
+SharedLifetime: enum {
+    Process,
+    World,
+    Thread,
+    Attempt,
+}
+
+// Both decimals are canonical BigInt keys, so sign, digit count, then lexical
+// order compare their exact numeric values without parsing or allocating limbs.
+big_integer_key_compare: fn(left: String, right: String) -> Int {
+    left_negative: left.starts_with("-")
+    right_negative: right.starts_with("-")
+    if left_negative != right_negative { return if left_negative { -1 } else { 1 } }
+    order: if {
+        left.len() < right.len() -> -1
+        left.len() > right.len() -> 1
+        left < right -> -1
+        left > right -> 1
+        else -> 0
+    }
+    if left_negative { -order } else { order }
+}
+
+ComponentSignatureDescriptor: struct {
+    params: [ComponentTypeDescriptor],
+    result: ComponentTypeDescriptor,
 }
 
 // #4318: why a checked clone duplicates its operand. Every copy carries the
@@ -181,22 +338,9 @@ CopyFact: enum {
 // locals, method and call facts, constants, type and impl rows. The checker's
 // own expression tree is private to JetSema (Sema/Tree.jet).
 
-TAddressLifetime: enum {
-    Stack,
-    Heap,
-    Static,
-    Borrowed,
-    Foreign,
-    Unknown,
-}
-
 TIntegerBounds: struct {
     lo: Int,
     hi: Int,
-}
-
-integer_bounds_exact: fn(value: Int) -> TIntegerBounds {
-    TIntegerBounds{lo: value, hi: value}
 }
 
 // A binder (or a read of one): `ty` is its checked type in its function's
@@ -232,24 +376,6 @@ TLocal: struct {
     // run time: compiling could not compute it (it stops, runs out of steps,
     // reaches the outside world, or can't run while compiling).
     run_time_reason: String?{None},
-}
-
-checked_user_local: fn(name: String, span: Span, ty: TypeID) -> TLocal {
-    TLocal{name: name.copy(), span: span, ty: ty, generated: false, deref: false, address_lifetime: None, persist_key: None, persist_ty: type_none(), mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
-}
-
-checked_symbol_local: fn(name: String, span: Span, symbol_id: SymbolID, ty: TypeID) -> TLocal {
-    ^local: checked_user_local(name, span, ty)
-    local.symbol_id = Val(symbol_id)
-    local
-}
-
-checked_generated_local: fn(name: String, span: Span, ty: TypeID) -> TLocal {
-    TLocal{name: name.copy(), span: span, ty: ty, generated: true, deref: false, address_lifetime: None, persist_key: None, persist_ty: type_none(), mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
-}
-
-checked_persistent_local: fn(name: String, module_name: String, ty: TypeID, span: Span) -> TLocal {
-    TLocal{name: name.copy(), span: span, ty: ty.copy(), generated: false, deref: false, address_lifetime: Val(TAddressLifetime.Static), persist_key: Val("{module_name}.{name}"), persist_ty: ty, mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
 }
 
 TUnaryOp: enum {
@@ -321,10 +447,6 @@ TBinaryPatternPart: enum {
     Rest(name: String, ty: TypeID, span: Span),
 }
 
-TLetWrapper: enum {
-    Plain,
-}
-
 TLetTy: enum {
     Inferred,
     StrView,
@@ -343,7 +465,7 @@ TContractDisposition: enum {
 }
 
 // Where a contract clause is declared: the file, line and column of its
-// condition. A `#Pre` clause is checked at each call site, so its checked
+// condition. A `#Requires` clause is checked at each call site, so its checked
 // contract's `file`/`line` are the caller's; this stays the callee's clause
 // (the site of `jet prove`'s contract evidence, JetIR BuildContracts.jet).
 // `core` is true for a clause declared in Core: Core's implementation, not a
@@ -370,32 +492,6 @@ TDestructureBinding: struct {
 
 TTransactionSnapshot: struct {
     local: TLocal,
-}
-
-TDeferWhen: enum {
-    Always,
-    Ok,
-    Err,
-}
-
-TDeferScope: enum {
-    Block,
-    Fn,
-    Transact,
-}
-
-TDeferMultiplicity: enum {
-    Once,
-    Bounded,
-    Unbounded,
-}
-
-TDeferHandover: struct {
-    local: TLocal,
-    ty: TypeID,
-    slot_id: Int,
-    takes: Bool,
-    decl_scope_depth: Int,
 }
 
 TDeferSpec: struct {
@@ -446,16 +542,10 @@ TForInMethod: enum {
     LinesFile,
     LinesStdin,
     LinesProcessStream,
-    ChannelReceiver,
     EncodingReader(reader_type: String),
     // `failure` routes a failure of `next` up from the loop header, as an
     // implicit fallible call routes it; `Never` when `next` can't fail.
     Iterable(coll_type: String, iter_type: String, iter_symbol: String, next_symbol: String, item_type: TypeID, failure: TTryConvert),
-}
-
-TPreludeArg: enum {
-    Jet(ty: TypeID),
-    HostUsize,
 }
 
 TStaticOwner: enum {
@@ -478,13 +568,6 @@ TClosureOp: enum {
     Each,
     EachMut,
     TryEach,
-    EachMap,
-    MapAny,
-    MapAll,
-    MapFilter,
-    MapMap,
-    MapFold,
-    MapFlatMap,
     ListBinarySearchBy,
     ListMinMaxBy,
     Find,
@@ -521,6 +604,17 @@ TClosureOp: enum {
     OptionMap,
     ViewFold,
     ViewMap,
+    IntersperseWith,
+    Retain,
+    TryRetain,
+    MinByCompare,
+    MaxByCompare,
+    Drain,
+    TryDrain,
+    ExtractIf,
+    TryExtractIf,
+    Splice,
+    TrySplice,
 }
 
 TCanonicalField: struct {
@@ -532,18 +626,6 @@ TListRemoveMode: enum {
     Value,
     Slot,
     Dynamic,
-}
-
-TZipMode: enum {
-    Strict,
-    Short,
-    Pad,
-}
-
-TZipFillMode: enum {
-    DefaultNone,
-    Common,
-    Columns,
 }
 
 TBuiltinOp: enum {
@@ -558,26 +640,18 @@ TBuiltinOp: enum {
     ListTryWithCapacity,
     TryPush,
     TryReserve,
-    TryInsertMap,
     TryStringPush,
     // An in-place String edit by the runtime symbol its BUILTIN_METHOD_ROWS
     // row declares.
     StringEdit(symbol: String),
     Pop,
     PriorityQueuePop,
-    InsertMap,
-    AddNewMap,
-    MapUpdate,
-    MapMerge,
-    MapMergeWith,
     InsertList,
-    RemoveMap,
     RemoveList(line: Int, mode: TListRemoveMode),
     CountList,
     Counts,
     ExtendList,
     ConcatList,
-    GetMap,
     GetList,
     First,
     Last,
@@ -585,7 +659,6 @@ TBuiltinOp: enum {
     IndexOf,
     Reverse,
     SwapList,
-    SwapMap,
     ListFill,
     ListFillRepeat,
     Sort,
@@ -635,15 +708,11 @@ TBuiltinOp: enum {
     ToASCIILower,
     ToASCIIUpper,
     Repeat,
-    Slice(line: Int),
     After,
     Before,
     TrimView,
     AfterView,
     BeforeView,
-    Keys,
-    Values,
-    ContainsKey,
     ToString,
     Take,
     Skip,
@@ -658,10 +727,8 @@ TBuiltinOp: enum {
     IterCycle,
     IterDropLast,
     IterNext,
-    IterShuffle,
     IterIsSorted,
     IterLastIndexOf,
-    IterAverage(float: Bool),
     IterCompare,
     IterSplit,
     ListSlice,
@@ -672,45 +739,10 @@ TBuiltinOp: enum {
     ListDifference,
     ListRandom,
     ListMinMax,
-    MapEqual,
-    MapFirst,
-    MapToList,
-    MapTopN,
-    MapMin,
-    MapMax,
-    MapIntersection,
-    MapSliceKeys,
-    MapFromKeys,
-    MapContainsValue,
-    MapPopFirst,
     ListReplace,
     Indexed,
     Indexes,
-    Zip(mode: TZipMode, fields: [String], flatten: Bool, input_count: Int, fill_mode: TZipFillMode, field_types: [TypeID]),
     OptionZip(elem_ty: TypeID),
-    SetFrom,
-    SetInsert,
-    SetUpdate,
-    SetDifferenceUpdate,
-    SetIntersectionUpdate,
-    SetSymmetricDifferenceUpdate,
-    SetRemove,
-    SetToList,
-    SetUnion,
-    SetIntersection,
-    SetDifference,
-    SetSymmetricDifference,
-    SetIsSubset,
-    SetIsSuperset,
-    SetIsDisjoint,
-    SetEqual,
-    SetCapacity,
-    SetFirst,
-    SetValues,
-    SetPop,
-    SetReplace,
-    SetSort,
-    SetShuffle,
     SortedSetFrom,
     SortedSetInsert,
     SortedSetRemove,
@@ -768,6 +800,10 @@ TBuiltinOp: enum {
     SplitWrite,
     GetDisjointWrite,
     RangeRev,
+    // `[T#N].filled(value)` where N is a number parameter: each instance
+    // fills its own N slots with the receiver, the value (JetIR
+    // ir_fixed_filled).
+    FixedFilled,
 }
 
 // `s.insert(at, text)`, `s.remove(from, to)`, `s.truncate(n)` and
@@ -812,16 +848,6 @@ TNumericOp: enum {
 // `Char.from_u32(word)`: the Char of a Unicode scalar value, or None for
 // a surrogate (0xD800 through 0xDFFF) or a word above 0x10FFFF.
 
-// What a narrowing integer conversion yields for a value the destination
-// can't hold: the E3010 stop, the low bits (`wrapping`), the nearest bound
-// (`saturating`), or no value (`checked`, whose result is `T?`).
-TNarrowOutcome: enum {
-    Stop,
-    Wrap,
-    Saturate,
-    Absent,
-}
-
 TPanicLoc: struct {
     file: String,
     source_line: String,
@@ -830,11 +856,6 @@ TPanicLoc: struct {
     caret: Int,
     function: String,
     locals: [TPanicLocal],
-}
-
-TPanicLocal: struct {
-    display_name: String,
-    local: TLocal,
 }
 
 // A view of TryConvert, plus the two open-union widenings;
@@ -848,40 +869,6 @@ TTryConvert: enum {
     RewidenUnion(enum_name: String),
     TypedIntoUnion(fn_name: String, source: TypeID, target: TypeID, enum_name: String, tag: String),
 }
-
-// A failure value read as the default `Err` (an argument, a binding, a
-// returned or compared value) converts the way a `!` into an `Err` contract
-// does: through its conversion routine, keeping the failure's own value and
-// its `source -> Err` step on the Err. The checked tree holds it as the host
-// method `FAILURE_INTO_ERR_METHOD` followed by the routine's key, on the
-// failure value, with the failure's type as its one argument (a type path).
-FAILURE_INTO_ERR_METHOD: "__jet_into_err "
-
-FailureIntoErr: struct {
-    // The conversion routine's symbol key.
-    key: String,
-    // The failure type it converts.
-    source: TypeID,
-}
-
-// The conversion a checked node that reads a failure value as `Err` names,
-// or None for any other node.
-failure_into_err_node: fn(tree: BodyTree, kind: NodeKind) -> FailureIntoErr? {
-    if kind == .HostCall(call) {
-        if call == .Method(_, method, args) {
-            if !method.starts_with(FAILURE_INTO_ERR_METHOD) || args.len() != 1 { return None }
-            if body_node(tree, args[0]).kind == .TypePath(source) {
-                return Val(FailureIntoErr{key: method.slice(FAILURE_INTO_ERR_METHOD.len(), method.len()), source: source})
-            }
-        }
-    }
-    None
-}
-
-// A union error whose every member is a member of the enclosing union.
-// A failure outside an open union contract (`(ParseError | Err)!`):
-// `fn_name` converts it into `target`, the union's `Err` member, which
-// then boxes under that member's `tag`.
 
 TFailureCarrier: enum {
     Infallible,
@@ -930,12 +917,6 @@ TWebParamReconstruction: struct {
     fields: [TWebParamField],
 }
 
-TWebParamField: struct {
-    field: String,
-    parameter: String,
-    ty: TypeID,
-}
-
 TOriginProjection: struct {
     receiver: String?,
     span: Span,
@@ -973,12 +954,6 @@ TIndexProof: struct {
     len: Int,
 }
 
-TContractResultMode: enum {
-    Direct,
-    ResultPayload,
-    OptionPayload,
-}
-
 TSerdeCodec: enum {
     Encode,
     Decode,
@@ -990,28 +965,10 @@ TFuncKind: enum {
     TraitMethod(is_unsafe: Bool, self_convention: AccessConvention?, owner_type: TypeID, trait_name: SymbolID, serde_codec: TSerdeCodec?),
 }
 
-// A typed cost site's kind. StopPoll is a check the compiler emits where a
-// stop can be delivered (JetIR Build.jet ir_loop_check, ir_entry_check),
-// which JetDriver CostQueries.jet jet_driver_cost_stop_polls places.
-TCostKind: enum {
-    ViewMaterialization,
-    ImplicitCopy,
-    CollectionCopyOnWrite,
-    ExactIntSpill,
-    OutcomeConstruction,
-    RepresentationFallback,
-    StopPoll,
-}
-
-TCostState: enum {
-    SemanticRemainder,
-    OptimizerRemoved,
-}
-
 // The interned TypeID that a body's sorted rows (BodyTree.expr_types) file
 // for node id `id`. The row as far from the end as `id` is from the last id
 // is tried first, as body_node does.
-checked_expr_type_id: fn(rows: [TExprType], id: Int) -> TypeID? {
+expr_type_id: fn(rows: [TExprType], id: Int) -> TypeID? {
     count: rows.len()
     if count > 0 {
         last_idx: count - 1
@@ -1031,10 +988,4 @@ checked_expr_type_id: fn(rows: [TExprType], id: Int) -> TypeID? {
     if low < count && rows[low].id == id { return Val(rows[low].ty) }
     None
 }
-
-// The first function-local id the checker hands out (sema_check_record_expr_id).
-TEXPR_FIRST_LOCAL_ID: -2
-
-// The first flat-local id the flattener (body_flat_expr) hands a node the
-// checker gave no id, far below the checker's function-local ids.
-TEXPR_FIRST_FLAT_ID: -549755813888
+}

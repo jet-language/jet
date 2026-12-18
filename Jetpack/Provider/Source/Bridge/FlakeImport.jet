@@ -42,7 +42,7 @@ ImportCatalog: struct {
                 if found == {
                     .Val(index) -> {
                         loop package in index.packages {
-                            if provider_is_catalog_name(package.name) { names.push(package.name) }
+                            if provider_is_catalog_name(package.name) { names.push(package.name.copy()) }
                         }
                     }
                     .None -> {}
@@ -228,7 +228,7 @@ provider_read_import_devshell_facts: fn(project_dir: String, source_path: String
     root_path: if parent == "" { project_dir.copy() } else { parent }
     source_root: files.canonicalize(root_path) !! return Err(ProviderError.Unsupported("couldn't resolve Nix project root `{root_path}`: {err:Debug}"))
     authority: provider_native_authority(source_root)!
-    evaluation: nix_evaluate_devshell_with_import_authority(source, provider_bridge_host_system(), Val(authority)) !! return Err(provider_projection_error(err.message()))
+    evaluation: nix_evaluate_devshell_authorized(source, provider_bridge_host_system(), Val(authority)) !! return Err(provider_projection_error(err.message()))
     Ok(provider_devshell_facts_from(evaluation))
 }
 
@@ -418,7 +418,7 @@ provider_cmd_import: fn(theme: Theme, dir: String, requested: String?, fixtures:
     catalog: ImportCatalog.load(dir, fixtures, local_catalog)
     projection: provider_import_projection(facts, catalog)
     packages: projection.packages
-    ^gaps: projection.gaps
+    ^gaps: projection.gaps.copy()
     file: files.basename(source_path)
     env: provider_render_import_env(packages)
     env_path: files.join(dir, ENV_FILE)
@@ -446,7 +446,7 @@ provider_cmd_import: fn(theme: Theme, dir: String, requested: String?, fixtures:
         if FlakeGraph.load(source_path) == {
             .Ok(graph) -> {
                 graph_lock: graph.semantic_lock()
-                lock.inputs = graph_lock.inputs
+                lock.inputs = graph_lock.inputs.copy()
                 loop record in graph_lock.records { lock.records.push(record) }
                 source_channel = provider_import_nixpkgs_channel(graph)
             }
@@ -466,8 +466,8 @@ provider_cmd_import: fn(theme: Theme, dir: String, requested: String?, fixtures:
     loop gap in gaps { provider_add_import_gap_record(^lock, file, gap) }
     provider_add_import_evaluator_record(^lock, file, packages, gaps, system)
     if source_channel == {
-        .Val(channel) -> {
-            if pkg_lock_record_source_channel(dir, channel) == {
+        .Val(chan_lock) -> {
+            if pkg_lock_record_source_channel(dir, chan_lock) == {
                 .Ok(_) -> {}
                 .Err(error) -> {
                     theme.error_coded("E1224", "couldn't write the imported source channel lock", error.message(), "fix the project lock permissions and rerun the import")

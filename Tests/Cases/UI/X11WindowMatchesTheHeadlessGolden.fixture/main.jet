@@ -1,0 +1,325 @@
+package: {
+    name: "x11_window_matches_the_headless_golden"
+    authority: { allow: [Env, FS, IO, Net, State, Time] }
+}
+
+use {
+    net: core.net
+    sys: core.sys
+    process: core.process
+    time: core.time
+    ui: core.ui
+    core.ui.[UIError]
+    core.color.[Color]
+    core.term.[Key]
+}
+
+// The headless golden's scene on an X window. `ui.open` speaks to the X
+// server $DISPLAY names; a second client of this program's own types the
+// golden's keys through XTEST, closes the window as a window manager
+// would, and reads every presented frame back with GetImage. The frame
+// lines, the checksums of the frames read back and their anchor pixels
+// are the headless golden's, byte for byte.
+
+Tester: struct {
+    stream: net.UnixStream,
+    inbox: [U8],
+    sequence: Int,
+    root: Int,
+    min_keycode: Int,
+    max_keycode: Int,
+    xtest: Int,
+    window: Int,
+    wm_protocols: Int,
+    wm_delete: Int,
+}
+
+put16: fn(out: ^[U8], value: Int) {
+    out.push(U8{value & 255})
+    out.push(U8{(value >> 8) & 255})
+}
+
+put32: fn(out: ^[U8], value: Int) {
+    v: value & 4294967295
+    out.push(U8{v & 255})
+    out.push(U8{(v >> 8) & 255})
+    out.push(U8{(v >> 16) & 255})
+    out.push(U8{(v >> 24) & 255})
+}
+
+u16_at: fn(bytes: [U8], at: Int) -> Int { Int{bytes[at]} + (Int{bytes[at + 1]} << 8) }
+
+u32_at: fn(bytes: [U8], at: Int) -> Int {
+    Int{bytes[at]} + (Int{bytes[at + 1]} << 8) + (Int{bytes[at + 2]} << 16) + (Int{bytes[at + 3]} << 24)
+}
+
+// A request: opcode, its data byte, its length in words, then `body`
+// padded to words.
+request: fn(opcode: Int, data: Int, body: [U8]) -> [U8] {
+    ^out: [U8]{U8{opcode}, U8{data}}
+    put16(^out, 1 + (body.len() + 3) /% 4)
+    loop b in body { out.push(b) }
+    loop out.len() %% 4 != 0 { out.push(U8{0}) }
+    out
+}
+
+// A name as InternAtom and QueryExtension carry it: its length, two pad
+// bytes, its bytes.
+named: fn(name: String) -> [U8] {
+    ^out: [U8]{}
+    put16(^out, name.len())
+    put16(^out, 0)
+    loop b in name.bytes() { out.push(b) }
+    out
+}
+
+ints: fn(values: [Int]) -> [U8] {
+    ^out: [U8]{}
+    loop value in values { put32(^out, value) }
+    out
+}
+
+pull: fn(t: ^Tester) -[Net, Time]> UIError! {
+    ready: net.unix_wait(^t.stream, 5000000000) !! return Err(UIError.Protocol("waiting for the X server: {err}"))
+    if !ready { return Err(UIError.Protocol("the X server went quiet")) }
+    message: net.unix_receive(^t.stream, 65536) !! return Err(UIError.Protocol("reading from the X server: {err}"))
+    if message.bytes.len() == 0 { return Err(UIError.Protocol("the X server closed the connection")) }
+    loop b in message.bytes { t.inbox.push(b) }
+    Ok()
+}
+
+send: fn(t: ^Tester, bytes: [U8]) -[Net, Time]> UIError! {
+    t.sequence += 1
+    net.unix_send(^t.stream, bytes, [sys.Fd]{}) !! return Err(UIError.Protocol("writing to the X server: {err}"))
+    Ok()
+}
+
+// Sends `bytes` and returns the reply to it; the events this client is
+// sent (none are selected) are passed over.
+call: fn(t: ^Tester, bytes: [U8]) -[Net, Time]> [U8] UIError! {
+    send(^t, bytes)!
+    wanted: t.sequence & 65535
+    loop {
+        loop t.inbox.len() >= 32 {
+            code: Int{t.inbox[0]} & 127
+            size: if code == 1 { 32 + 4 * u32_at(t.inbox, 4) } else { 32 }
+            if t.inbox.len() < size { break }
+            message: t.inbox[0..<size].copy()
+            t.inbox = t.inbox[size..<t.inbox.len()].copy()
+            if code == 0 { return Err(UIError.Protocol("X error {Int{message[1]}} on request {Int{message[10]}}")) }
+            if code == 1 && u16_at(message, 2) == wanted { return Ok(message) }
+        }
+        pull(^t)!
+    }
+}
+
+// A round trip: the server has handled every request before it.
+sync: fn(t: ^Tester) -[Net, Time]> UIError! {
+    _: call(^t, request(43, 0, [U8]{}))!
+    Ok()
+}
+
+intern: fn(t: ^Tester, name: String) -[Net, Time]> Int UIError! {
+    reply: call(^t, request(16, 0, named(name)))!
+    Ok(u32_at(reply, 8))
+}
+
+connect: fn(path: String) -[Net, Time]> Tester UIError! {
+    ^stream: net.unix_connect(path) !! return Err(UIError.Protocol("connecting to {path}: {err}"))
+    // Little-endian, protocol 11.0, no authorization.
+    ^setup: [U8]{U8{108}, U8{0}}
+    put16(^setup, 11)
+    put16(^setup, 0)
+    put16(^setup, 0)
+    put16(^setup, 0)
+    put16(^setup, 0)
+    net.unix_send(^stream, setup, [sys.Fd]{}) !! return Err(UIError.Protocol("writing the setup: {err}"))
+    ^t: Tester{
+        stream: stream,
+        inbox: [U8]{},
+        sequence: 0,
+        root: 0,
+        min_keycode: 0,
+        max_keycode: 0,
+        xtest: 0,
+        window: 0,
+        wm_protocols: 0,
+        wm_delete: 0,
+    }
+    loop t.inbox.len() < 8 || t.inbox.len() < 8 + 4 * u16_at(t.inbox, 6) { pull(^t)! }
+    if t.inbox[0] != U8{1} { return Err(UIError.Protocol("the X server refused the connection")) }
+    vendor: u16_at(t.inbox, 24)
+    formats: Int{t.inbox[29]}
+    t.min_keycode = Int{t.inbox[34]}
+    t.max_keycode = Int{t.inbox[35]}
+    screen: 40 + (vendor + 3) /% 4 * 4 + 8 * formats
+    t.root = u32_at(t.inbox, screen)
+    t.inbox = t.inbox[(8 + 4 * u16_at(t.inbox, 6))..<t.inbox.len()].copy()
+    extension: call(^t, request(98, 0, named("XTEST")))!
+    if extension[8] == U8{0} { return Err(UIError.Protocol("the X server has no XTEST")) }
+    t.xtest = Int{extension[9]}
+    t.wm_protocols = intern(^t, "WM_PROTOCOLS")!
+    t.wm_delete = intern(^t, "WM_DELETE_WINDOW")!
+    Ok(t)
+}
+
+// Connects once the X server is listening, waiting up to 10 s.
+connect_when_up: fn(path: String) -[Net, Time]> Tester UIError! {
+    ^tries: 0
+    loop {
+        tester: connect(path) !! {
+            if tries >= 200 { return Err(err) }
+            tries += 1
+            time.sleep(50ms)
+            skip
+        }
+        return Ok(tester)
+    }
+}
+
+// The keycode whose first keysym is `keysym`.
+keycode: fn(t: ^Tester, keysym: Int) -[Net, Time]> Int UIError! {
+    count: t.max_keycode - t.min_keycode + 1
+    ^body: [U8]{U8{t.min_keycode}, U8{count}}
+    put16(^body, 0)
+    reply: call(^t, request(101, 0, body))!
+    per: Int{reply[1]}
+    loop index in 0..<count {
+        if u32_at(reply, 32 + 4 * index * per) == keysym { return Ok(t.min_keycode + index) }
+    }
+    Err(UIError.Protocol("no keycode types keysym {keysym}"))
+}
+
+// Gives the keyboard to the window `ui.open` mapped: the root's top
+// child, the only one.
+focus_window: fn(t: ^Tester) -[Net, Time]> UIError! {
+    tree: call(^t, request(15, 0, ints([Int]{t.root})))!
+    children: u16_at(tree, 16)
+    if children == 0 { return Err(UIError.Protocol("the X server shows no window")) }
+    t.window = u32_at(tree, 32 + 4 * (children - 1))
+    send(^t, request(42, 2, ints([Int]{t.window, 0})))!
+    sync(^t)!
+    Ok()
+}
+
+// XTEST FakeInput: a key's press (2) or release (3), then two round trips
+// so the server has delivered it.
+key: fn(t: ^Tester, code: Int, kind: Int) -[Net, Time]> UIError! {
+    ^body: [U8]{U8{kind}, U8{code}}
+    loop _ in 0..<30 { body.push(U8{0}) }
+    send(^t, request(t.xtest, 2, body))!
+    sync(^t)!
+    sync(^t)!
+    Ok()
+}
+
+// WM_DELETE_WINDOW, sent to the window's owner as a window manager does.
+close_window: fn(t: ^Tester) -[Net, Time]> UIError! {
+    ^event: [U8]{U8{33}, U8{32}}
+    put16(^event, 0)
+    loop b in ints([Int]{t.window, t.wm_protocols, t.wm_delete, 0, 0, 0, 0}) { event.push(b) }
+    ^body: ints([Int]{t.window, 0})
+    loop b in event { body.push(b) }
+    send(^t, request(25, 0, body))!
+    sync(^t)!
+    sync(^t)!
+    Ok()
+}
+
+// The window's pixels as RGBA, read back with GetImage (ZPixmap): the
+// server's 24-bit TrueColor stores B, G, R, X.
+read_back: fn(t: ^Tester, width: Int, height: Int) -[Net, Time]> [U8] UIError! {
+    ^body: ints([Int]{t.window})
+    put16(^body, 0)
+    put16(^body, 0)
+    put16(^body, width)
+    put16(^body, height)
+    put32(^body, 4294967295)
+    reply: call(^t, request(73, 2, body))!
+    ^pixels: [U8]{}
+    loop index in 0..<(width * height) {
+        at: 32 + 4 * index
+        pixels.push(reply[at + 2])
+        pixels.push(reply[at + 1])
+        pixels.push(reply[at])
+        pixels.push(U8{255})
+    }
+    Ok(pixels)
+}
+
+// FNV-1a, 32-bit: the headless window's frame checksum.
+checksum: fn(bytes: [U8]) -> Int {
+    ^hash: 2166136261
+    loop b in bytes { hash = ((hash ~ Int{b}) * 16777619) & 4294967295 }
+    hash
+}
+
+show: fn(name: String, pixels: [U8], x: Int, y: Int) {
+    at: (y * 8 + x) * 4
+    print("{name}: {Int{pixels[at]}} {Int{pixels[at + 1]}} {Int{pixels[at + 2]}} {Int{pixels[at + 3]}}")
+}
+
+// The golden's input, typed after frame `index` for the next.
+type_after: fn(t: ^Tester, index: Int, right: Int, letter: Int) -[Net, Time]> UIError! {
+    if index == {
+        0 -> key(^t, right, 2)!
+        1 -> key(^t, letter, 2)!
+        2 -> {
+            key(^t, right, 3)!
+            key(^t, letter, 3)!
+        }
+        else -> close_window(^t)!
+    }
+    Ok()
+}
+
+scene: fn(path: String, atlas_path: String) -[Env, FS, IO, Net, State.Replace, Time]> UIError! {
+    ^t: connect_when_up(path)!
+    atlas: ui.load_texture_atlas(atlas_path)
+    print("atlas {atlas.name()} loaded {atlas.loaded()}")
+    window: ui.open(width: 8, height: 4, title: "x11 golden")!
+    focus_window(^t)!
+    right: keycode(^t, 65363)!
+    letter: keycode(^t, 120)!
+    x: Key.Char('x')
+    ^sums: [Int]{}
+    ^last: [U8]{}
+    ^hero_x: 1
+    loop frame in window.frames() {
+        if frame.index > 0 {
+            last = read_back(^t, 8, 4)!
+            sums.push(checksum(last))
+        }
+        if frame.events().contains(ui.UIEvent.Close) {
+            print("frame {frame.index}: close")
+            skip
+        }
+        if frame.is_key_down(Key.Right) { hero_x += 2 }
+        frame.clear_background(Color{r: 11, g: 11, b: 13, a: 255})
+        frame.draw_sprite(atlas, "hero", hero_x, 1)
+        if frame.is_key_down(x) { frame.draw_sprite(atlas, "gem", 0, 0) }
+        frame.draw_rectangle(0, 3, 8, 1, Color{r: 232, g: 35, b: 42, a: 128})
+        right_state: "{frame.is_key_down(Key.Right)}/{frame.is_key_pressed(Key.Right)}/{frame.is_key_released(Key.Right)}"
+        letter_state: "{frame.is_key_down(x)}/{frame.is_key_pressed(x)}/{frame.is_key_released(x)}"
+        print("frame {frame.index}: right {right_state} x {letter_state} hero at {hero_x}")
+        type_after(^t, frame.index, right, letter)!
+    }
+    if window.failure() == .Val(failure) { return Err(failure) }
+    print("checksums {sums}")
+    show("corner", last, 0, 0)
+    show("hero", last, 5, 1)
+    show("hero below", last, 6, 2)
+    show("bar", last, 0, 3)
+    Ok()
+}
+
+run: fn() {
+    display: sys.get("DISPLAY") ?? ""
+    number: display.split(":").to_list().last() ?? ""
+    args: process.args()
+    atlas_path: args.last() ?? ""
+    scene("/tmp/.X11-unix/X{number}", atlas_path) !! {
+        print("FAIL {err:Debug}")
+        process.exit(1)
+    }
+}

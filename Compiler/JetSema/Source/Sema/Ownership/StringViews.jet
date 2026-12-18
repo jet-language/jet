@@ -1,150 +1,41 @@
-// This rule stage S5 string views. `x: s.trim()`,
-// `x: s.after(sep)` and `x: s.before(sep)` on a local or parameter
-// `String` bind a zero-copy window into `s`. `String` stays one type,
-// so the view-ness lives on the binding (SemaScopeBinding.string_view) and on
-// its read view fact over `s`; the let lowers through TLetTy.StrView and the
-// borrowed TrimView/AfterView/BeforeView operations. A bare read of the view
-// at an owning destination is a copy site, refused with E0120 like any other:
-// its copy is written `.copy()`.
-use jet_foundation.[
-    ast_over_name_is,
-    ast_over_name_text,
-    Name,
-    NameTable,
-    AccessConvention,
-    DiagnosticFixApplicability,
-    Span,
-    SymbolID,
-    SymbolKind,
-    symbol_is_local,
-    TBuiltinOp,
-    TextEdit,
-    Type,
-    builtin_method_row,
-    diagnostic_with_edit_grade,
-    diagnostic_with_source_derived_suggestion,
-    type_string_view,
-    ASTTables,
-    ExprNode,
-    ast_over_expr_ident,
-    ast_over_expr_kind,
-    ast_over_expr_method_call,
-    ast_over_expr_struct_lit,
-    TYPE_ID_STRING,
-    Interner,
-    InternerDelta,
-    types_intern_syntax,
-    types_syntax,
-    ast_view_owned,
-]
-
-// The owner places of a `trim`/`after`/`before`/`slice` call on a plain local
-// or parameter `String` name; empty for any other initializer.
-sema_string_view_call_sources: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, init: ExprNode, scopes: SemaScopeTable, state: SemaOwnershipState) -> [SemaOwnershipPlace] {
-    none: [SemaOwnershipPlace]{}
-    if ast_over_expr_kind(tables, own, init) == {
-        .MethodCall -> {
-            method_call_view: ast_over_expr_method_call(tables, own, init)
-            receiver: method_call_view.receiver
-            method: method_call_view.method
-            args: method_call_view.args
-            arity_ok: ((ast_over_name_is(ast_names, own, method, "trim") || ast_over_name_is(ast_names, own, method, "trim_start") || ast_over_name_text(ast_names, own, method) == "trim_end") && args.len() == 0) || ((method == Name{id: U32{229}} || ast_over_name_text(ast_names, own, method) == "before") && args.len() == 1) || (ast_over_name_text(ast_names, own, method) == "slice" && (args.len() == 1 || args.len() == 2))
-            if !arity_ok { return none }
-            if ast_over_expr_kind(tables, own, receiver) == {
-                .Ident -> {
-                    ident_view: ast_over_expr_ident(tables, own, receiver)
-                    name: ident_view.name
-                    symbol: sema_scope_resolve(scopes, ast_over_name_text(ast_names, own, name)) ?? return none
-                    if symbol.kind != SymbolKind.Local && symbol.kind != SymbolKind.Parameter {
-                        return none
-                    }
-                    if symbol.ty != (Val(types_syntax(type_table, type_delta, TYPE_ID_STRING))) { return none }
-                    return sema_ownership_places_from_expr_in_state(ast_names, tables, own, receiver, scopes, state)
-                }
-                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return none
-            }
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> none
-    }
+// Zero-copy string views: `x: s.trim()`, `x: s.trim_start()`, `x: s.trim_end()`,
+// `x: s.after(sep)`, `x: s.before(sep)` and `x: s.byte_slice(range)` on a local
+// or parameter `String` bind a zero-copy window into `s`. `String` stays one
+// type, so the view-ness lives on the binding (SemaScopeBinding.string_view)
+// and on its read view fact over `s`; the let lowers through TLetTy.StrView
+// and the borrowed frame-view operations. A bare read of the view at an owning
+// destination is a copy site, refused with E0120 like any other (or E2305 when
+// it would outlive a local owner): its copy is written `.copy()`.
+use overlay: jet_foundation.overlay
+use {
+    builtin_methods: jet_foundation.builtin_methods
+    diagnostic_mod: jet_foundation.diagnostic
+    foundation: jet_foundation.common
+    names: jet_foundation.names
+    types: jet_foundation.types
 }
 
-sema_string_view_is_slice_call: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, init: ExprNode) -> Bool {
-    if ast_over_expr_kind(tables, own, init) == .MethodCall { return ast_over_name_is(ast_names, own, ast_over_expr_method_call(tables, own, init).method, "slice") }
-    false
-}
-
-// The borrowed sibling of the owned String operation, typed with the internal
-// string-view type (type_string_view, which no source spells) so the place
-// keeps its borrowed text shape. A `slice` keeps its operation: only its type
-// becomes the view.
-sema_string_view_lower_init: fn(type_table: Interner, type_delta: ^[InternerDelta], init: TExpr) -> TExpr? {
-    view_type: type_string_view()
-    if init.kind == {
-        .BuiltinMethod(receiver, operation, args) -> {
-            view_operation: if operation == {
-                .Trim -> TBuiltinOp.TrimView
-                .TrimStart -> TBuiltinOp.TrimStart
-                .TrimEnd -> TBuiltinOp.TrimEnd
-                .After -> TBuiltinOp.AfterView
-                .Before -> TBuiltinOp.BeforeView
-                .Slice(line) -> TBuiltinOp.Slice{line: line}
-                .AtomicMethod(_) | .LenString | .LenList | .IsEmpty | .Push | .ListTryNew | .ListTryWithCapacity | .TryPush | .TryReserve | .TryInsertMap | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertMap | .AddNewMap | .MapUpdate | .MapMerge | .MapMergeWith | .InsertList | .RemoveMap | .RemoveList(_, _) | .CountList | .Counts | .ExtendList | .ConcatList | .GetMap | .GetList | .First | .Last | .Contains | .IndexOf | .Reverse | .SwapList | .SwapMap | .ListFill | .Sort | .SortDesc | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Clear | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .TrimView | .AfterView | .BeforeView | .Keys | .Values | .ContainsKey | .ToString | .Take | .Skip | .IterToList | .IterCollect | .ListLazy | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterNext | .IterShuffle | .IterIsSorted | .IterLastIndexOf | .IterAverage(_) | .IterCompare | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListMinMax | .MapEqual | .MapFirst | .MapToList | .MapTopN | .MapMin | .MapMax | .MapIntersection | .MapSliceKeys | .MapFromKeys | .MapContainsValue | .MapPopFirst | .ListReplace | .Indexed | .Indexes | .Zip(_, _, _, _, _, _) | .OptionZip(_) | .SetFrom | .SetInsert | .SetUpdate | .SetDifferenceUpdate | .SetIntersectionUpdate | .SetSymmetricDifferenceUpdate | .SetRemove | .SetToList | .SetUnion | .SetIntersection | .SetDifference | .SetSymmetricDifference | .SetIsSubset | .SetIsSuperset | .SetIsDisjoint | .SetEqual | .SetCapacity | .SetFirst | .SetValues | .SetPop | .SetReplace | .SetSort | .SetShuffle | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeDelete | .DequeToList | .DequeJoin | .DequeReverse | .DequeSplit | .DequeFrom | .TryCollect | .ViewNew(_) | .SplitWrite | .GetDisjointWrite | .ListFillRepeat | .RangeRev -> {
-                    return None
-                }
-            }
-            return Val(TExpr{ty: types_intern_syntax(type_table, ^type_delta, view_type), kind: TExprKind.BuiltinMethod{receiver: receiver.copy(), operation: view_operation, args: args.copy()}, span: init.span})
-        }
-        .Slice(base, _, _, _, _) -> {
-            if base.ty != TYPE_ID_STRING { return None }
-            ^viewed: init
-            view_type_id: types_intern_syntax(type_table, ^type_delta, view_type)
-            tree_expr_retype(type_table, type_delta, ^viewed, view_type_id)
-            return Val(viewed)
-        }
-        .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> return None
-    }
-}
-
-// A read view fact from the binding into its owner.
-sema_string_view_record_binding: fn(check: ^SemaBodyCheck, name: String, name_span: Span, places: [SemaOwnershipPlace]) -> Bool {
-    fact: SemaOwnershipCallViewFact{output_path: [String]{}, access: AccessConvention.Read, places: places.copy()}
-    sema_ownership_record_call_view_batch(^check.state, name, name_span, [SemaOwnershipCallViewFact]{fact}, check.scopes)
-}
-
-sema_string_view_binding: fn(scopes: SemaScopeTable, name: String) -> Bool {
-    index: sema_scope_resolve_index(scopes, name) ?? return false
+string_view_binding: fn(scopes: shared3.ScopeTable, name: String) -> Bool {
+    index: shared3.scope_resolve_index(scopes, name) ?? return false
     scopes.bindings[index].string_view
 }
 
-// `.trim()`/`.trim_start()`/`.trim_end()`/`.after()`/`.before()` take the view
-// as the borrowed text it is, and a scalar read (sema_string_view_read_method)
-// reads it in place.
-sema_string_view_exempt_receiver: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, receiver: ExprNode, method: String, argument_count: Int, scopes: SemaScopeTable) -> Bool {
-    if method != "trim" && method != "trim_start" && method != "trim_end" && method != "after" && method != "before" && !sema_string_view_read_method(type_table, type_delta, method, argument_count) {
-        return false
-    }
-    if ast_over_expr_kind(tables, own, receiver) == {
-        .Ident -> {
-            ident_view: ast_over_expr_ident(tables, own, receiver)
-            name: ident_view.name
-            sema_string_view_binding(scopes, ast_over_name_text(ast_names, own, name))
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
-    }
-}
-
 // A builtin `String` method that only reads its receiver (`len`, `is_empty`,
-// `index_of`, `split`, `lines`, `parse`, …): its runtime routine borrows the
-// text, so a view receiver is passed as the view it is, and a read receiver
-// is no owning destination.
-sema_string_view_read_method: fn(type_table: Interner, type_delta: [InternerDelta], method: String, argument_count: Int) -> Bool {
+// `index_of`, `slice`, `split_once`, `cut_last`, `split`, `lines`, `parse`,
+// …): its runtime routine borrows the text, so a view receiver is passed as
+// the view it is, and a read receiver is no owning destination.
+string_view_read_method: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], method: String, argument_count: Int) -> Bool {
     if method == "copy" { return false }
-    row: builtin_method_row(type_table, type_delta, TYPE_ID_STRING, method, argument_count) ?? return false
-    row.access == AccessConvention.Read && row.lowering == .Builtin(_)
+    row: builtin_methods.builtin_method_row(type_table, type_delta, foundation.TYPE_ID_STRING, method, argument_count) ?? return false
+    if row.access != foundation.AccessConvention.Read { return false }
+    if row.lowering == {
+        .Builtin(_) | .StringSlice | .StringRangeSlice | .StringSplitOnce | .StringCutLast -> true
+        .IntToRadix | .Show | .Predicate | .BitCount | .Arithmetic(_) | .Euclidean(_) | .Overflow(_, _) | .Atomic(_) | .CoreSource(_, _) -> false
+    }
 }
 
-sema_string_view_owner: fn(check: SemaBodyCheck, name: String) -> String {
-    index: sema_scope_resolve_index(check.scopes, name) ?? return "its owner"
+string_view_owner: fn(check: shared3.BodyCheck, name: String) -> String {
+    index: shared3.scope_resolve_index(check.scopes, name) ?? return "its owner"
     id: check.scopes.bindings[index].symbol.id
     ^owner: "its owner"
     loop fact_index in 0..<check.state.views.len() {
@@ -155,23 +46,14 @@ sema_string_view_owner: fn(check: SemaBodyCheck, name: String) -> String {
     owner
 }
 
-// A bare string-view read outside the positions that take a view (`.copy()`,
-// interpolation, a view method receiver) is the copy site's E0120, with its
-// Safe `.copy()` edit: an owning destination never copies on its own.
-sema_string_view_check_read: fn(name: String, span: Span, check: ^SemaBodyCheck) {
-    if check.context.allow_string_view_read || !sema_string_view_binding(check.scopes, name) {
-        return
-    }
-    owner: sema_string_view_owner(check, name)
-    diagnostic: sema_error("E0120", span, "`{name}` shares `{owner}`'s bytes, so filling this owning destination would copy it", "an owning destination never copies on its own, so a copy of the view must be written", "copy it explicitly with `{name}.copy()`")
-    check.diagnostics.push(diagnostic_with_edit_grade(diagnostic, TextEdit{span: Span{start: span.end, end: span.end}, new_text: ".copy()"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
-}
-
 // The String methods that hand back a range of their receiver's text: a
 // slice, borrowing its receiver's owner as a view binding of it does.
-sema_string_view_slice_method: fn(method: String, argument_count: Int) -> Bool {
-    if method == "trim" || method == "trim_start" || method == "trim_end" { return argument_count == 0 }
-    if method == "after" || method == "before" || method == "byte_slice" { return argument_count == 1 }
+string_view_slice_method: fn(method: String, argument_count: Int) -> Bool {
+    if method == {
+        "trim" | "trim_start" | "trim_end" -> return argument_count == 0
+        "after" | "before" | "byte_slice" -> return argument_count == 1
+        else -> {}
+    }
     method == "slice" && (argument_count == 1 || argument_count == 2)
 }
 
@@ -180,31 +62,31 @@ sema_string_view_slice_method: fn(method: String, argument_count: Int) -> Bool {
 // binding of such a local, or a slice call (sema_string_view_slice_method)
 // on one or on a view binding of one. None for any other value: a slice of a
 // parameter, the receiver, a module value, a loop item or a temporary.
-sema_string_view_local_slice_owner: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode, scopes: SemaScopeTable, state: SemaOwnershipState) -> SymbolID? {
+string_view_local_slice_owner: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode, scopes: shared3.ScopeTable, state: shared3.OwnershipState) -> foundation.SymbolID? {
     ^named: value
     ^call: false
-    if ast_over_expr_kind(tables, own, value) == .MethodCall {
-        method_call_view: ast_over_expr_method_call(tables, own, value)
-        if !sema_string_view_slice_method(ast_over_name_text(ast_names, own, method_call_view.method), method_call_view.args.len()) { return None }
-        named = method_call_view.receiver
+    if foundation.ast_over_expr_kind(tables, own, value) == .MethodCall {
+        method_call_view: foundation.ast_over_expr_method_call(tables, own, value)
+        if !string_view_slice_method(foundation.ast_over_name_text(ast_names, own, method_call_view.method), method_call_view.args.len()) { return None }
+        named = method_call_view.receiver.copy()
         call = true
     }
-    if ast_over_expr_kind(tables, own, named) != .Ident { return None }
-    index: sema_scope_resolve_index(scopes, ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, named).name)) ?? return None
+    if foundation.ast_over_expr_kind(tables, own, named) != .Ident { return None }
+    index: shared3.scope_resolve_index(scopes, foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, named).name)) ?? return None
     id: scopes.bindings[index].symbol.id
     if scopes.bindings[index].string_view {
         loop fact_index in 0..<state.views.len() {
             if !state.views[fact_index].active || state.views[fact_index].carrier_id != id { skip }
-            if sema_string_view_local_owner(state.views[fact_index].source.root_id, scopes) { return Val(state.views[fact_index].source.root_id) }
+            if string_view_local_owner(state.views[fact_index].source.root_id, scopes) { return Val(state.views[fact_index].source.root_id) }
         }
         return None
     }
-    if !call || scopes.bindings[index].symbol.ty != (Val(Type.String)) || !sema_string_view_local_owner(id, scopes) { return None }
+    if !call || scopes.bindings[index].symbol.ty != (Val(foundation.Type.String)) || !string_view_local_owner(id, scopes) { return None }
     Val(id)
 }
 
 // The name the binding `id` is declared with.
-sema_string_view_symbol_name: fn(id: SymbolID, scopes: SemaScopeTable) -> String {
+string_view_symbol_name: fn(id: foundation.SymbolID, scopes: shared3.ScopeTable) -> String {
     loop binding_index in 0..<scopes.bindings.len() {
         if scopes.bindings[binding_index].symbol.id == id { return scopes.bindings[binding_index].symbol.name.copy() }
     }
@@ -213,19 +95,32 @@ sema_string_view_symbol_name: fn(id: SymbolID, scopes: SemaScopeTable) -> String
 
 // How `value` is written in E2305's text: the view binding's name, or the
 // slice call on its receiver's name.
-sema_string_view_slice_spelling: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode) -> String {
-    if ast_over_expr_kind(tables, own, value) == .Ident { return "`{ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, value).name)}`" }
-    if ast_over_expr_kind(tables, own, value) != .MethodCall { return "this slice" }
-    method_call_view: ast_over_expr_method_call(tables, own, value)
-    receiver: if ast_over_expr_kind(tables, own, method_call_view.receiver) == .Ident { ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, method_call_view.receiver).name) } else { "" }
+string_view_slice_spelling: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode) -> String {
+    if foundation.ast_over_expr_kind(tables, own, value) == .Ident { return "`{foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, value).name)}`" }
+    if foundation.ast_over_expr_kind(tables, own, value) != .MethodCall { return "this slice" }
+    method_call_view: foundation.ast_over_expr_method_call(tables, own, value)
+    receiver: if foundation.ast_over_expr_kind(tables, own, method_call_view.receiver) == .Ident { foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, method_call_view.receiver).name) } else { "" }
     arguments: if method_call_view.args.len() == 0 { "()" } else { "(…)" }
-    "`{receiver}.{ast_over_name_text(ast_names, own, method_call_view.method)}{arguments}`"
+    "`{receiver}.{foundation.ast_over_name_text(ast_names, own, method_call_view.method)}{arguments}`"
 }
 
 // The `.copy()` E2305's fix names: on the view binding, or after the call.
-sema_string_view_copy_spelling: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode) -> String {
-    if ast_over_expr_kind(tables, own, value) == .Ident { return "`{ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, value).name)}.copy()`" }
+string_view_copy_spelling: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode) -> String {
+    if foundation.ast_over_expr_kind(tables, own, value) == .Ident { return "`{foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, value).name)}.copy()`" }
     "`.copy()` after the call"
+}
+
+// When a bare view read is refused as an outliving slice (E2305), drop the
+// generic E0120 that sema_string_view_check_read already emitted at the same
+// span so the site reports one diagnostic.
+string_view_drop_read_e0120: fn(span: foundation.Span, check: ^shared3.BodyCheck) {
+    ^index: check.diagnostics.len()
+    loop index > 0 {
+        index -= 1
+        if check.diagnostics[index].code == "E0120" && check.diagnostics[index].span == (Val(span)) {
+            ^_: check.diagnostics.remove(index, .Slot)
+        }
+    }
 }
 
 // A String slice handed back (a `return`, a value tail, or an arm handed
@@ -234,25 +129,143 @@ sema_string_view_copy_spelling: fn(ast_names: NameTable, tables: ASTTables, own:
 // E2305, with its suggested `.copy()` edit. A slice of a parameter or the
 // receiver borrows the caller's owner and is handed back as the owning read
 // it is. Answers whether it reported.
-sema_string_view_report_escape: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode, check: ^SemaBodyCheck) -> Bool {
-    root: sema_string_view_local_slice_owner(ast_names, tables, check.tables_own, value, check.scopes, check.state) ?? return false
-    owner: sema_string_view_symbol_name(root, check.scopes)
-    span: sema_shared_access_written_span(tables, check.tables_own, value)
-    slice: sema_string_view_slice_spelling(ast_names, tables, check.tables_own, value)
-    copy_spelling: sema_string_view_copy_spelling(ast_names, tables, check.tables_own, value)
-    diagnostic: sema_error("E2305", span, "{slice} is a slice of `{owner}`, which this function owns", "`{owner}` is made here and freed when the function returns, so a slice of it handed back would outlive the bytes it borrows", "return an owned copy with {copy_spelling}, or take the text as a parameter so the caller keeps owning it")
-    check.diagnostics.push(diagnostic_with_source_derived_suggestion(diagnostic, Span{start: span.end, end: span.end}, ".copy()"))
+string_view_report_escape: fn(ast_names: names.NameTable, tables: foundation.ASTTables, value: foundation.ExprNode, check: ^shared3.BodyCheck) -> Bool {
+    root: string_view_local_slice_owner(ast_names, tables, check.tables_own, value, check.scopes, check.state) ?? return false
+    owner: string_view_symbol_name(root, check.scopes)
+    span: shared3.written_span(tables, check.tables_own, value)
+    slice: string_view_slice_spelling(ast_names, tables, check.tables_own, value)
+    copy_spelling: string_view_copy_spelling(ast_names, tables, check.tables_own, value)
+    string_view_drop_read_e0120(span, ^check)
+    diagnostic: shared3.error2("E2305", span, "{slice} is a slice of `{owner}`, which this function owns", "`{owner}` is made here and freed when the function returns, so a slice of it handed back would outlive the bytes it borrows", "return an owned copy with {copy_spelling}, or take the text as a parameter so the caller keeps owning it")
+    check.diagnostics.push(diagnostic_mod.with_source_derived_suggestion(diagnostic, foundation.Span{start: span.end, end: span.end}, ".copy()"))
     true
+}
+
+// Whether the owner bound as `root` is a local this function makes: not a
+// parameter, the receiver, a module value, a loop item, or a name reading
+// storage this scope does not own (SemaScopeBinding.place_alias).
+string_view_local_owner: fn(root: foundation.SymbolID, scopes: shared3.ScopeTable) -> Bool {
+    loop binding_index in 0..<scopes.bindings.len() {
+        if scopes.bindings[binding_index].symbol.id != root { skip }
+        return scopes.bindings[binding_index].symbol.kind == types.SymbolKind.Local && types.symbol_is_local(root) && !scopes.bindings[binding_index].loop_item && !scopes.bindings[binding_index].place_alias
+    }
+    false
+}
+
+shared3: module {
+// The owner places of a `trim`/`after`/`before`/`byte_slice`/`slice` call on a
+// plain local or parameter `String` name; empty for any other initializer.
+string_view_call_sources: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, init: foundation.ExprNode, scopes: ScopeTable, state: OwnershipState) -> [OwnershipPlace] {
+    none: [OwnershipPlace]{}
+    if foundation.ast_over_expr_kind(tables, own, init) == {
+        .MethodCall -> {
+            method_call_view: foundation.ast_over_expr_method_call(tables, own, init)
+            receiver: method_call_view.receiver
+            method: method_call_view.method
+            args: method_call_view.args
+            arity_ok: ((overlay.ast_over_name_is(ast_names, own, method, "trim") || overlay.ast_over_name_is(ast_names, own, method, "trim_start") || foundation.ast_over_name_text(ast_names, own, method) == "trim_end") && args.len() == 0) || ((method == names.Name{id: U32{229}} || foundation.ast_over_name_text(ast_names, own, method) == "before" || foundation.ast_over_name_text(ast_names, own, method) == "byte_slice") && args.len() == 1) || (foundation.ast_over_name_text(ast_names, own, method) == "slice" && (args.len() == 1 || args.len() == 2))
+            if !arity_ok { return none }
+            if foundation.ast_over_expr_kind(tables, own, receiver) == {
+                .Ident -> {
+                    ident_view: foundation.ast_over_expr_ident(tables, own, receiver)
+                    name: ident_view.name
+                    symbol: scope_resolve(scopes, foundation.ast_over_name_text(ast_names, own, name)) ?? return none
+                    if symbol.kind != types.SymbolKind.Local && symbol.kind != types.SymbolKind.Parameter {
+                        return none
+                    }
+                    if symbol.ty != (Val(foundation.types_syntax(type_table, type_delta, foundation.TYPE_ID_STRING))) { return none }
+                    return ownership_places_from_expr_in_state(ast_names, tables, own, receiver, scopes, state)
+                }
+                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return none
+            }
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> none
+    }
+}
+
+string_view_is_slice_call: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, init: foundation.ExprNode) -> Bool {
+    if foundation.ast_over_expr_kind(tables, own, init) == .MethodCall { return overlay.ast_over_name_is(ast_names, own, foundation.ast_over_expr_method_call(tables, own, init).method, "slice") }
+    false
+}
+
+// The borrowed sibling of the owned String operation, typed with the internal
+// string-view type (type_string_view, which no source spells) so the place
+// keeps its borrowed text shape. `trim_start`, `trim_end`, `byte_slice` and
+// `slice` keep their operation: only their type becomes the view.
+string_view_lower_init: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], init: TExpr) -> TExpr? {
+    view_type: types.type_string_view()
+    if init.kind == {
+        .BuiltinMethod(receiver, operation, args) -> {
+            view_operation: if operation == {
+                .Trim -> foundation.TBuiltinOp.TrimView
+                .TrimStart -> foundation.TBuiltinOp.TrimStart
+                .TrimEnd -> foundation.TBuiltinOp.TrimEnd
+                .After -> foundation.TBuiltinOp.AfterView
+                .Before -> foundation.TBuiltinOp.BeforeView
+                .StringMethod(symbol) -> {
+                    if symbol != "jet_rt_text_byte_slice_owned_into" { return None }
+                    foundation.TBuiltinOp.StringMethod{symbol: symbol.copy()}
+                }
+                .AtomicMethod(_) | .LenString | .LenList | .IsEmpty | .Push | .ListTryNew | .ListTryWithCapacity | .TryPush | .TryReserve | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertList | .RemoveList(_, _) | .CountList | .Counts | .ExtendList | .ConcatList | .GetList | .First | .Last | .Contains | .IndexOf | .Reverse | .SwapList | .ListFill | .Sort | .SortDesc | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Clear | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .TrimView | .AfterView | .BeforeView | .ToString | .Take | .Skip | .IterToList | .IterCollect | .ListLazy | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterNext | .IterIsSorted | .IterLastIndexOf | .IterCompare | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListMinMax | .ListReplace | .Indexed | .Indexes | .OptionZip(_) | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeDelete | .DequeToList | .DequeJoin | .DequeReverse | .DequeSplit | .DequeFrom | .TryCollect | .ViewNew(_) | .SplitWrite | .GetDisjointWrite | .ListFillRepeat | .RangeRev | .FixedFilled -> {
+                    return None
+                }
+            }
+            return Val(TExpr{ty: foundation.types_intern_syntax(type_table, ^type_delta, view_type), kind: TExprKind.BuiltinMethod{receiver: receiver.copy(), operation: view_operation, args: args.copy()}, span: init.span})
+        }
+        .Slice(base, _, _, _, _) -> {
+            if base.ty != foundation.TYPE_ID_STRING { return None }
+            ^viewed: init
+            view_type_id: foundation.types_intern_syntax(type_table, ^type_delta, view_type)
+            expr_retype(type_table, type_delta, ^viewed, view_type_id)
+            return Val(viewed)
+        }
+        .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> return None
+    }
+}
+
+// A read view fact from the binding into its owner.
+string_view_record_binding: fn(check: ^BodyCheck, name: String, name_span: foundation.Span, places: [OwnershipPlace]) -> Bool {
+    fact: OwnershipCallViewFact{output_path: [String]{}, access: foundation.AccessConvention.Read, places: places.copy()}
+    ownership_record_call_view_batch(^check.state, name, name_span, [OwnershipCallViewFact]{fact}, check.scopes)
+}
+
+// `.trim()`/`.trim_start()`/`.trim_end()`/`.after()`/`.before()` take the view
+// as the borrowed text it is, and a scalar read (sema_string_view_read_method)
+// reads it in place.
+string_view_exempt_receiver: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, receiver: foundation.ExprNode, method: String, argument_count: Int, scopes: ScopeTable) -> Bool {
+    if method != "trim" && method != "trim_start" && method != "trim_end" && method != "after" && method != "before" && !string_view_read_method(type_table, type_delta, method, argument_count) {
+        return false
+    }
+    if foundation.ast_over_expr_kind(tables, own, receiver) == {
+        .Ident -> {
+            ident_view: foundation.ast_over_expr_ident(tables, own, receiver)
+            name: ident_view.name
+            string_view_binding(scopes, foundation.ast_over_name_text(ast_names, own, name))
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
+    }
+}
+
+// A bare string-view read outside the positions that take a view (`.copy()`,
+// interpolation, a view method receiver) is the copy site's E0120, with its
+// Safe `.copy()` edit: an owning destination never copies on its own.
+string_view_check_read: fn(name: String, span: foundation.Span, check: ^BodyCheck) {
+    if check.context.allow_string_view_read || !string_view_binding(check.scopes, name) {
+        return
+    }
+    owner: string_view_owner(check, name)
+    diagnostic: error2("E0120", span, "`{name}` shares `{owner}`'s bytes, so filling this owning destination would copy it", "an owning destination never copies on its own, so a copy of the view must be written", "copy it explicitly with `{name}.copy()`")
+    check.diagnostics.push(diagnostic_mod.with_edit_grade(diagnostic, foundation.TextEdit{span: foundation.Span{start: span.end, end: span.end}, new_text: ".copy()"}, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
 }
 
 // sema_string_view_report_escape over a value handed back and, for a struct
 // literal, over each field it fills. Answers whether any reported.
-sema_string_view_report_escapes: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode, check: ^SemaBodyCheck) -> Bool {
-    if ast_over_expr_kind(tables, check.tables_own, value) != .StructLit { return sema_string_view_report_escape(ast_names, tables, value, ^check) }
+string_view_report_escapes: fn(ast_names: names.NameTable, tables: foundation.ASTTables, value: foundation.ExprNode, check: ^BodyCheck) -> Bool {
+    if foundation.ast_over_expr_kind(tables, check.tables_own, value) != .StructLit { return string_view_report_escape(ast_names, tables, value, ^check) }
     ^reported: false
-    fields: ast_view_owned(ast_over_expr_struct_lit(tables, check.tables_own, value).fields)
+    fields: foundation.ast_view_owned(foundation.ast_over_expr_struct_lit(tables, check.tables_own, value).fields)
     loop field in fields {
-        if sema_string_view_report_escapes(ast_names, tables, field.value, ^check) { reported = true }
+        if string_view_report_escapes(ast_names, tables, field.value, ^check) { reported = true }
     }
     reported
 }
@@ -265,38 +278,29 @@ sema_string_view_report_escapes: fn(ast_names: NameTable, tables: ASTTables, val
 // freed when its block ends, while `carrier` is still readable) or is a
 // parameter or the receiver (the caller keeps it after this function
 // returns). Answers whether it reported.
-sema_string_view_report_store_escape: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode, carrier: String, carrier_id: SymbolID, check: ^SemaBodyCheck) -> Bool {
-    root: sema_string_view_local_slice_owner(ast_names, tables, check.tables_own, value, check.scopes, check.state) ?? return false
+string_view_report_store_escape: fn(ast_names: names.NameTable, tables: foundation.ASTTables, value: foundation.ExprNode, carrier: String, carrier_id: foundation.SymbolID, check: ^BodyCheck) -> Bool {
+    root: string_view_local_slice_owner(ast_names, tables, check.tables_own, value, check.scopes, check.state) ?? return false
     if root == carrier_id { return false }
     ^carrier_local: false
     ^carrier_found: false
     loop binding_index in 0..<check.scopes.bindings.len() {
         if check.scopes.bindings[binding_index].symbol.id != carrier_id { skip }
         carrier_found = true
-        carrier_local = check.scopes.bindings[binding_index].symbol.kind == SymbolKind.Local && symbol_is_local(carrier_id)
+        carrier_local = check.scopes.bindings[binding_index].symbol.kind == types.SymbolKind.Local && types.symbol_is_local(carrier_id)
     }
     if !carrier_found { return false }
-    owner_row: sema_ownership_declaration_index(check.state, root) ?? return false
+    owner_row: ownership_declaration_index(check.state, root) ?? return false
     if carrier_local {
-        carrier_row: sema_ownership_declaration_index(check.state, carrier_id) ?? return false
+        carrier_row: ownership_declaration_index(check.state, carrier_id) ?? return false
         if check.state.declarations[owner_row].scope_depth <= check.state.declarations[carrier_row].scope_depth { return false }
     }
-    owner: sema_string_view_symbol_name(root, check.scopes)
-    span: sema_shared_access_written_span(tables, check.tables_own, value)
-    slice: sema_string_view_slice_spelling(ast_names, tables, check.tables_own, value)
+    owner: string_view_symbol_name(root, check.scopes)
+    span: written_span(tables, check.tables_own, value)
+    slice: string_view_slice_spelling(ast_names, tables, check.tables_own, value)
+    string_view_drop_read_e0120(span, ^check)
     why: if carrier_local { "`{owner}` is declared in an inner block and freed when that block ends, while `{carrier}` is still readable after it, so the stored slice would outlive the bytes it borrows" } else { "`{owner}` is made here and freed when the function returns, while the caller keeps `{carrier}`, so the stored slice would outlive the bytes it borrows" }
-    diagnostic: sema_error("E2305", span, "`{carrier}` cannot keep {slice}, a slice of `{owner}`, which ends before it", why, "store an owned copy with `.copy()`, or keep the slice where `{owner}` lives")
-    check.diagnostics.push(diagnostic_with_source_derived_suggestion(diagnostic, Span{start: span.end, end: span.end}, ".copy()"))
+    diagnostic: error2("E2305", span, "`{carrier}` cannot keep {slice}, a slice of `{owner}`, which ends before it", why, "store an owned copy with `.copy()`, or keep the slice where `{owner}` lives")
+    check.diagnostics.push(diagnostic_mod.with_source_derived_suggestion(diagnostic, foundation.Span{start: span.end, end: span.end}, ".copy()"))
     true
 }
-
-// Whether the owner bound as `root` is a local this function makes: not a
-// parameter, the receiver, a module value, a loop item, or a name reading
-// storage this scope does not own (SemaScopeBinding.place_alias).
-sema_string_view_local_owner: fn(root: SymbolID, scopes: SemaScopeTable) -> Bool {
-    loop binding_index in 0..<scopes.bindings.len() {
-        if scopes.bindings[binding_index].symbol.id != root { skip }
-        return scopes.bindings[binding_index].symbol.kind == SymbolKind.Local && symbol_is_local(root) && !scopes.bindings[binding_index].loop_item && !scopes.bindings[binding_index].place_alias
-    }
-    false
 }

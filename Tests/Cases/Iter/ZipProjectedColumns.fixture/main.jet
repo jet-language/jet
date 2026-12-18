@@ -1,0 +1,117 @@
+use iter: core.collections.iter
+
+// A second pull after the end is observable even when the other column
+// can still supply items.
+Count: struct {
+    at: Int,
+    end: Int,
+
+    impl Iterator {
+        Item: Int,
+        next: fn(^self) -> Int? {
+            if self.at > self.end { panic("pulled a spent column") }
+            self.at += 1
+            if self.at > self.end { return None }
+            Val(self.at)
+        }
+    }
+}
+
+Word: struct {
+    spent: Bool,
+
+    impl Iterator {
+        Item: String,
+        next: fn(^self) -> String? {
+            if self.spent { return None }
+            self.spent = true
+            Val("word1")
+        }
+    }
+}
+
+Pairs: struct {
+    cursor: iter.ZipIter<Count, Word>,
+
+    impl Iterable {
+        Iter: iter.ZipIter<Count, Word>,
+        iter: fn(^^self) -> iter.ZipIter<Count, Word> { self.cursor }
+    }
+}
+
+priv first_item: fn<I: Iterator, I.Error == Never>(source: ^I) -> I.Item? {
+    source.next()
+}
+
+projected_sum: fn() -> Int {
+    columns: iter.unzip_iter<iter.ZipPadNoneIter<Count, Count>, Int?, Int?>(iter.zip_pad_none_iter(Count{at: 0, end: 3}, Count{at: 9, end: 10}))
+    ^total: 0
+    loop index in 0..<columns.a.len() {
+        total += (columns.a[index] ?? 0) * 100 + (columns.b[index] ?? 0)
+    }
+    // Walk the adapter itself, without an explicit pair type from unzip.
+    ^direct: 0
+    loop row in iter.zip_pad_none_iter(iter.take_iter(Count{at: 0, end: 4}, 3), Count{at: 9, end: 10}) {
+        direct += (row.a ?? 0) * 100 + (row.b ?? 0)
+    }
+    if direct != total { panic("direct iteration disagrees with unzip") }
+    direct
+}
+
+COMPTIME_SUM: #run projected_sum()
+
+run: fn() {
+    print(COMPTIME_SUM)
+    print(projected_sum())
+
+    ^short: iter.zip_iter(Count{at: 0, end: 3}, Count{at: 0, end: 0})
+    if short.next() != None || short.next() != None { panic("expected an empty zip") }
+
+    // A local explicit specialization must resolve both levels of Item.
+    ^nested: iter.zip_iter(iter.take_iter(Count{at: 0, end: 2}, 1), Word{spent: false})
+    projected: first_item<iter.ZipIter<iter.TakeIter<Count>, Word>>(^nested) ?? panic("missing projected pair")
+    if projected.a != 1 || projected.b != "word1" { panic("wrong projected pair") }
+
+    pairs: Pairs{cursor: iter.zip_iter(Count{at: 2, end: 4}, Word{spent: false})}
+    ^seen: 0
+    loop row in pairs {
+        if row.a != 3 || row.b != "word1" { panic("wrong Iterable pair") }
+        seen += 1
+    }
+    if seen != 1 { panic("wrong Iterable length") }
+
+    columns: iter.unzip_iter<iter.ZipPadNoneIter<Count, Word>, Int?, String?>(iter.zip_pad_none_iter(Count{at: 0, end: 3}, Word{spent: false}))
+    loop index in 0..<columns.a.len() {
+        a: columns.a[index] ?? 0
+        b: columns.b[index].copy() ?? "-"
+        print("{a}:{b}")
+    }
+    // The built-in spelling must produce the same inline and boxed options.
+    loop row in [1, 2, 3].zip_pad(["word1"].lazy()) {
+        a: row.a ?? 0
+        b: row.b.copy() ?? "-"
+        print("{a}:{b}")
+    }
+
+    // The short source ends on its second pull. A third would reach the trap.
+    first: [1, 2, 3].lazy().map(fn(n: Int) -> Int {
+        if n == 3 { panic("pulled past short zip") }
+        n
+    }).zip_short([1])
+    // A present zero is not an absent byte.
+    loop row in zip_pad(x: first, y: [U8]{0, 255}, z: [7, 8, 9]) {
+        pair: row.x ?? {a: -1, b: -1}
+        x: pair.a
+        y: row.y ?? U8{4}
+        z: row.z ?? -1
+        print("{x},{y},{z}")
+    }
+
+    // A tuple-valued fill is one item, unlike a tuple of column fills.
+    loop row in [{x: 1, y: 2}].zip_pad([{x: 3, y: 4}, {x: 5, y: 6}], fill: {x: 7, y: 8}) {
+        print("{row.a.x},{row.b.y}")
+    }
+    loop row in zip_pad(a: [Int]{}, b: [1], fills: {b: 7, a: 8}) {
+        print("{row.a},{row.b}")
+    }
+}

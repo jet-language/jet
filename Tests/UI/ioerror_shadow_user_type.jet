@@ -1,0 +1,70 @@
+// @run_cli
+// A program declares `IOOperation`, the name of Core's IO operation enum,
+// with cases and payloads Core's lacks. IOError's context still carries
+// Core's IOOperation: a failed read's operation matches Core's `.Read`, an
+// IOError the program builds takes Core's `.Write`, and each error's fields,
+// Display and Debug show the payloads it was given. The program's own enum
+// keeps its payloads.
+package: {
+    name: "ioerror_shadow_user_type"
+    authority: { allow: [FS, IO] }
+}
+
+use files: core.files
+
+Pair: struct {
+    text: String,
+    count: Int,
+}
+
+// The name of Core's IO operation enum, with cases and payloads Core's lacks.
+IOOperation: enum {
+    Mine(Pair),
+    Codec(String),
+}
+
+describe: fn(value: IOOperation) -> String {
+    if value == {
+        .Mine(pair) -> "{pair.text} {pair.count}"
+        .Codec(name) -> "codec {name}"
+    }
+}
+
+run: fn() {
+    if files.read("definitely-missing/ioerror-shadow") == {
+        .Ok(_) -> { print("missing file read succeeded") }
+        .Err(error) -> {
+            if error == {
+                .NotFound(context) -> {
+                    print(if context.operation == .Read { "read {context.resource ?? "no resource"}" } else { "not a read" })
+                }
+                .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> {
+                    print("not NotFound")
+                }
+            }
+            print("{error}")
+            print("{error:Debug}")
+        }
+    }
+    made: IOError.Other(
+        IOContext{
+            operation: .Write,
+            resource: Val("made/resource"),
+            os_code: Val(28),
+            cause: Val("disk full"),
+        },
+    )
+    if made == {
+        .Other(context) -> {
+            print(if context.operation == .Write { "write" } else { "not a write" })
+            print("{context.resource ?? "no resource"} {context.os_code ?? -1} {context.cause ?? "no cause"}")
+        }
+        .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> {
+            print("not Other")
+        }
+    }
+    print("{made}")
+    print("{made:Debug}")
+    print(describe(IOOperation.Mine(Pair{text: "own", count: 2})))
+    print(describe(IOOperation.Codec("utf8")))
+}

@@ -4,100 +4,46 @@
 // tests — while shipped builds (`ir_build_program`) emit zero reset data or
 // code. Verifies IR lint and x86-64 codegen across O0, O1, and O2.
 use {
-    jet_foundation.[
-        AccessConvention,
-        BodyCallArg,
-        BodyNode,
-        BodyParameter,
-        BodyPlace,
-        BodyRequireKind,
-        BodyTree,
-        DeclTable,
-        FnBody,
-        NameVisibility,
-        NodeKind,
-        ParamZone,
-        Span,
-        StmtKind,
-        Symbol,
-        SymbolID,
-        SymbolKind,
-        TComptimeValue,
-        TConstantDef,
-        TEffectFacts,
-        TEffectSpan,
-        TExprType,
-        TFailureCarrier,
-        TFuncKind,
-        TGenericParam,
-        TImplDef,
-        TLocal,
-        TPanicLoc,
-        TPanicLocal,
-        TTypeDef,
-        TWebParamReconstruction,
-        TYPE_ID_INT,
-        TYPE_ID_UNIT,
-        Type,
-        TypeID,
-        body_tree_new,
-        compiler_threads_single,
-        decl_table_add,
-        decl_table_index,
-        interner,
-        module_none,
-        symbol_intern,
-        symbol_table,
-        type_intern_syntax,
-        type_none,
-    ]
-    jet_ir.[
-        IRBacktrace,
-        IRBoundsMode,
-        IRBuildResult,
-        IRChecks,
-        IRModule,
-        IROp,
-        IROutputCheck,
-        IRSourceTexts,
-        IRTestCase,
-        IRTestHarness,
-        ir_build_program,
-        ir_build_tests,
-        ir_lint_module,
-        ir_lint_text,
-        ir_name,
-        ir_name_at,
-        ir_opt_options,
-        ir_optimize_module,
-        ir_x64_compile_module,
-    ]
-    jet_sema.[SemaCheckedForeignFunction]
+    foundation: jet_foundation.common
+    build_mod: jet_ir.build_mod
+    shared3_mod: jet_sema.shared3
+}
+use {
+    body_mod: jet_foundation.body
+    build_tests: jet_ir.build_tests
+    checked_mod: jet_foundation.checked_mod
+    declarations_mod: jet_foundation.declarations_mod
+    lint_mod: jet_ir.lint
+    names_mod: jet_foundation.names
+    shared3: jet_ir.shared3
+    threads: jet_foundation.threads
+    types_mod: jet_foundation.types
+    verify_own: jet_ir.verify_own
 }
 
-priv tgr_checks: fn() -> IRChecks {
-    IRChecks{bounds: IRBoundsMode.Fatal, modules: [U32:Bool]{}, backtrace: IRBacktrace.Off, keep: false}
+priv tgr_checks: fn() -> shared3.Checks {
+    shared3.Checks{modules: [U32:Bool]{}, backtrace: build_mod.Backtrace.Off, keep: false}
 }
 
-priv tgr_fn_body: fn(name: String, key: String, params: [BodyParameter], ret: TypeID, body: [Int], tree: ^^BodyTree, memo: Bool) -> FnBody {
-    FnBody{
+priv tgr_fn_body: fn(name: String, key: String, params: [body_mod.Parameter], ret: foundation.TypeID, body: [Int], tree: ^^foundation.Tree, memo: Bool) -> foundation.FnBody {
+    foundation.FnBody{
         name: name.copy(),
         module_name: "demo",
-        module_identity: module_none(),
+        module_identity: names_mod.module_none(),
         key: key.copy(),
         source_file: "demo.jet",
-        source_span: Span{start: 0, end: 1},
-        failure_carrier: TFailureCarrier.Infallible,
-        effects: TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [TEffectSpan]{}},
+        source_span: foundation.Span{start: 0, end: 1},
+        failure_carrier: foundation.TFailureCarrier.Infallible,
+        effects: foundation.TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [declarations_mod.TEffectSpan]{}},
         web_bucket: None,
         web_marker: None,
-        visibility: NameVisibility.Public,
+        visibility: foundation.NameVisibility.Public,
         foreign: None,
         params: params.copy(),
-        web_param_reconstructions: [TWebParamReconstruction]{},
+        web_param_reconstructions: [foundation.TWebParamReconstruction]{},
         ret: ret,
         return_view_provenance: None,
-        generic_params: [TGenericParam]{},
+        generic_params: [foundation.TGenericParam]{},
         is_main: false,
         line: 1,
         synthetic: false,
@@ -114,19 +60,41 @@ priv tgr_fn_body: fn(name: String, key: String, params: [BodyParameter], ret: Ty
         kernel_proof: None,
         uses_stack_sentry: false,
         body: body.copy(),
-        kind: TFuncKind.TopLevel,
+        kind: foundation.TFuncKind.TopLevel,
         tree: tree.move(),
     }
 }
 
-priv tgr_storage_def: fn(key: String, name: String, ty: TypeID, value: TComptimeValue, shared_holder: Bool) -> TConstantDef {
-    TConstantDef{
-        module_identity: module_none(),
+// This synthetic program has no Core bodies. Supply the Core.Mem call
+// signatures used when lowering the bounded cache and its reset.
+priv tgr_memo_role: fn(role: String, names: [String], ret: foundation.TypeID) -> foundation.FnBody {
+    span: foundation.Span{start: 0, end: 1}
+    ^params: [body_mod.Parameter]{}
+    loop name in names {
+        local: foundation.TLocal{name: name.copy(), symbol_id: None, span: span, ty: foundation.TYPE_ID_I64, generated: false, deref: false, address_lifetime: None, persist_key: None, persist_ty: foundation.type_none(), mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
+        params.push(body_mod.Parameter{local: local, name: name.copy(), span: span, ty: foundation.TYPE_ID_I64, convention: foundation.AccessConvention.Read, public_label: name.copy(), zone: foundation.ParamZone.Either, default: None, variadic: false})
+    }
+    ^tree: body_mod.tree_new()
+    ^body: [Int]{}
+    if ret == foundation.TYPE_ID_I64 {
+        tree.nodes.push(body_mod.Node{id: 1, kind: foundation.NodeKind.IntLit{value: 0, width: None}, span: span})
+        tree.expr_types.push(foundation.TExprType{id: 1, ty: ret})
+        tree.stmts.push(foundation.StmtKind.Return{value: Val(1), span: span})
+        body.push(0)
+    }
+    ^function: tgr_fn_body(role, "function:demo.{role}", params, ret, body, ^^tree, false)
+    function.role = role.copy()
+    function
+}
+
+priv tgr_storage_def: fn(key: String, name: String, ty: foundation.TypeID, value: foundation.TComptimeValue, shared_holder: Bool) -> foundation.TConstantDef {
+    foundation.TConstantDef{
+        module_identity: names_mod.module_none(),
         key: key.copy(),
         name: name.copy(),
         symbol_key: key.copy(),
-        span: Span{start: 0, end: 1},
-        visibility: NameVisibility.Public,
+        span: foundation.Span{start: 0, end: 1},
+        visibility: foundation.NameVisibility.Public,
         ty: ty,
         is_comptime: false,
         is_storage: !shared_holder,
@@ -142,16 +110,16 @@ priv tgr_storage_def: fn(key: String, name: String, ty: TypeID, value: TComptime
 // - deferred-start mutable global (`cell: Shared<Int>`)
 // - module `Shared<Int>` holder (`counter: Shared<Int>`)
 // - `#Memo` pure function (`cost(x: Int) -> Int`, called twice)
-priv tgr_build: fn(as_tests: Bool) -> IRBuildResult {
-    span: Span{start: 0, end: 1}
-    ^symbols: symbol_table()
-    ^decls: DeclTable{}
-    ^types: interner()
+priv tgr_build: fn(as_tests: Bool) -> shared3.Result2 {
+    span: foundation.Span{start: 0, end: 1}
+    ^symbols: types_mod.symbol_table()
+    ^decls: types_mod.DeclTable{}
+    ^types: foundation.interner()
 
-    int_list_ty: Type.List{element: Type.Int}
-    shared_int_ty: Type.Shared{inner: Type.Int}
-    int_list_tid: type_intern_syntax(^types, int_list_ty)
-    shared_int_tid: type_intern_syntax(^types, shared_int_ty)
+    int_list_ty: foundation.Type.List{element: foundation.Type.Int}
+    shared_int_ty: foundation.Type.Shared{inner: foundation.Type.Int}
+    int_list_tid: foundation.type_intern_syntax(^types, int_list_ty)
+    shared_int_tid: foundation.type_intern_syntax(^types, shared_int_ty)
 
     score_key: "constant:demo.score"
     items_key: "constant:demo.items"
@@ -160,28 +128,27 @@ priv tgr_build: fn(as_tests: Bool) -> IRBuildResult {
     memo_key: "function:demo.cost"
     entry_key: "function:demo.test_one"
 
-    score_sym: symbol_intern(^symbols, score_key)
-    items_sym: symbol_intern(^symbols, items_key)
-    cell_sym: symbol_intern(^symbols, cell_key)
-    counter_sym: symbol_intern(^symbols, counter_key)
-    memo_sym: symbol_intern(^symbols, memo_key)
-    entry_sym: symbol_intern(^symbols, entry_key)
+    score_sym: types_mod.symbol_intern(^symbols, score_key)
+    items_sym: types_mod.symbol_intern(^symbols, items_key)
+    cell_sym: types_mod.symbol_intern(^symbols, cell_key)
+    counter_sym: types_mod.symbol_intern(^symbols, counter_key)
+    memo_sym: types_mod.symbol_intern(^symbols, memo_key)
+    entry_sym: types_mod.symbol_intern(^symbols, entry_key)
 
-    memo_decl: decl_table_add(^decls, Symbol{id: memo_sym, kind: SymbolKind.Function, name: "cost", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
-    _: decl_table_add(^decls, Symbol{id: entry_sym, kind: SymbolKind.Function, name: "test_one", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
-    decl_table_index(^decls)
+    memo_decl: types_mod.decl_table_add(^decls, types_mod.Symbol{id: memo_sym, kind: types_mod.SymbolKind.Function, name: "cost", module_identity: names_mod.module_none(), owner: None, span: span, ty: None, visibility: 0})
+    _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: entry_sym, kind: types_mod.SymbolKind.Function, name: "test_one", module_identity: names_mod.module_none(), owner: None, span: span, ty: None, visibility: 0})
 
     // #Memo(16) cost: fn(x: Int) -[]> Int { return x }
-    x_local: TLocal{name: "x", symbol_id: None, span: span, ty: TYPE_ID_INT, generated: false, deref: false, address_lifetime: None, persist_key: None, persist_ty: type_none(), mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
-    ^memo_tree: body_tree_new()
-    memo_tree.nodes.push(BodyNode{id: 1, kind: NodeKind.Local{local: x_local.copy()}, span: span})
-    memo_tree.expr_types.push(TExprType{id: 1, ty: TYPE_ID_INT})
-    memo_tree.stmts.push(StmtKind.Return{value: Val(1), span: span})
+    x_local: foundation.TLocal{name: "x", symbol_id: None, span: span, ty: foundation.TYPE_ID_INT, generated: false, deref: false, address_lifetime: None, persist_key: None, persist_ty: foundation.type_none(), mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
+    ^memo_tree: body_mod.tree_new()
+    memo_tree.nodes.push(body_mod.Node{id: 1, kind: foundation.NodeKind.Local{local: x_local.copy()}, span: span})
+    memo_tree.expr_types.push(foundation.TExprType{id: 1, ty: foundation.TYPE_ID_INT})
+    memo_tree.stmts.push(foundation.StmtKind.Return{value: Val(1), span: span})
     memo_fn: tgr_fn_body(
         "cost",
         memo_key,
-        [BodyParameter]{BodyParameter{local: x_local, name: "x", span: span, ty: TYPE_ID_INT, convention: AccessConvention.Read, public_label: "x", zone: ParamZone.Either, default: None, variadic: false}},
-        TYPE_ID_INT,
+        [body_mod.Parameter]{body_mod.Parameter{local: x_local, name: "x", span: span, ty: foundation.TYPE_ID_INT, convention: foundation.AccessConvention.Read, public_label: "x", zone: foundation.ParamZone.Either, default: None, variadic: false}},
+        foundation.TYPE_ID_INT,
         [Int]{0},
         ^^memo_tree,
         true,
@@ -195,106 +162,117 @@ priv tgr_build: fn(as_tests: Bool) -> IRBuildResult {
     //   _: counter
     //   _: cost(5)
     //   _: cost(5)
-    loc: TPanicLoc{file: "demo.jet", source_line: "assert_eq(score, 0)", line: 1, column: 1, caret: 1, function: "test_one", locals: [TPanicLocal]{}}
-    score_local: TLocal{name: "score", symbol_id: Val(score_sym), span: span, ty: TYPE_ID_INT, generated: false, deref: false, address_lifetime: None, persist_key: Val(score_key.copy()), persist_ty: TYPE_ID_INT, mutable: true, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
-    items_local: TLocal{name: "items", symbol_id: Val(items_sym), span: span, ty: int_list_tid, generated: false, deref: false, address_lifetime: None, persist_key: Val(items_key.copy()), persist_ty: int_list_tid, mutable: true, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
-    ^entry_tree: body_tree_new()
-    entry_tree.nodes.push(BodyNode{id: 1, kind: NodeKind.ConstRef{symbol: score_sym}, span: span})
-    entry_tree.expr_types.push(TExprType{id: 1, ty: TYPE_ID_INT})
-    entry_tree.nodes.push(BodyNode{id: 2, kind: NodeKind.IntLit{value: 0, width: None}, span: span})
-    entry_tree.expr_types.push(TExprType{id: 2, ty: TYPE_ID_INT})
-    entry_tree.nodes.push(BodyNode{id: 3, kind: NodeKind.RequireStop{kind: BodyRequireKind.RequireEq{left: 1, right: 2, hook: None}, location: loc, always_stops: false}, span: span})
-    entry_tree.expr_types.push(TExprType{id: 3, ty: TYPE_ID_UNIT})
-    entry_tree.nodes.push(BodyNode{id: 4, kind: NodeKind.IntLit{value: 42, width: None}, span: span})
-    entry_tree.expr_types.push(TExprType{id: 4, ty: TYPE_ID_INT})
-    entry_tree.nodes.push(BodyNode{id: 5, kind: NodeKind.IntLit{value: 99, width: None}, span: span})
-    entry_tree.expr_types.push(TExprType{id: 5, ty: TYPE_ID_INT})
-    entry_tree.nodes.push(BodyNode{id: 6, kind: NodeKind.List{values: [Int]{5}, trait_coercion: type_none()}, span: span})
-    entry_tree.expr_types.push(TExprType{id: 6, ty: int_list_tid})
-    entry_tree.nodes.push(BodyNode{id: 7, kind: NodeKind.ConstRef{symbol: cell_sym}, span: span})
-    entry_tree.expr_types.push(TExprType{id: 7, ty: shared_int_tid})
-    entry_tree.nodes.push(BodyNode{id: 8, kind: NodeKind.ConstRef{symbol: counter_sym}, span: span})
-    entry_tree.expr_types.push(TExprType{id: 8, ty: shared_int_tid})
-    entry_tree.nodes.push(BodyNode{id: 9, kind: NodeKind.IntLit{value: 5, width: None}, span: span})
-    entry_tree.expr_types.push(TExprType{id: 9, ty: TYPE_ID_INT})
+    loc: foundation.TPanicLoc{file: "demo.jet", source_line: "assert_eq(score, 0)", line: 1, column: 1, caret: 1, function: "test_one", locals: [checked_mod.TPanicLocal]{}}
+    score_local: foundation.TLocal{name: "score", symbol_id: Val(score_sym), span: span, ty: foundation.TYPE_ID_INT, generated: false, deref: false, address_lifetime: None, persist_key: Val(score_key.copy()), persist_ty: foundation.TYPE_ID_INT, mutable: true, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
+    items_local: foundation.TLocal{name: "items", symbol_id: Val(items_sym), span: span, ty: int_list_tid, generated: false, deref: false, address_lifetime: None, persist_key: Val(items_key.copy()), persist_ty: int_list_tid, mutable: true, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
+    ^entry_tree: body_mod.tree_new()
+    entry_tree.nodes.push(body_mod.Node{id: 1, kind: foundation.NodeKind.ConstRef{symbol: score_sym}, span: span})
+    entry_tree.expr_types.push(foundation.TExprType{id: 1, ty: foundation.TYPE_ID_INT})
+    entry_tree.nodes.push(body_mod.Node{id: 2, kind: foundation.NodeKind.IntLit{value: 0, width: None}, span: span})
+    entry_tree.expr_types.push(foundation.TExprType{id: 2, ty: foundation.TYPE_ID_INT})
+    entry_tree.nodes.push(body_mod.Node{id: 3, kind: foundation.NodeKind.RequireStop{kind: body_mod.RequireKind.RequireEq{left: 1, right: 2, hook: None}, location: loc, always_stops: false}, span: span})
+    entry_tree.expr_types.push(foundation.TExprType{id: 3, ty: foundation.TYPE_ID_UNIT})
+    entry_tree.nodes.push(body_mod.Node{id: 4, kind: foundation.NodeKind.IntLit{value: 42, width: None}, span: span})
+    entry_tree.expr_types.push(foundation.TExprType{id: 4, ty: foundation.TYPE_ID_INT})
+    entry_tree.nodes.push(body_mod.Node{id: 5, kind: foundation.NodeKind.IntLit{value: 99, width: None}, span: span})
+    entry_tree.expr_types.push(foundation.TExprType{id: 5, ty: foundation.TYPE_ID_INT})
+    entry_tree.nodes.push(body_mod.Node{id: 6, kind: foundation.NodeKind.List{values: [Int]{5}, trait_coercion: foundation.type_none()}, span: span})
+    entry_tree.expr_types.push(foundation.TExprType{id: 6, ty: int_list_tid})
+    entry_tree.nodes.push(body_mod.Node{id: 7, kind: foundation.NodeKind.ConstRef{symbol: cell_sym}, span: span})
+    entry_tree.expr_types.push(foundation.TExprType{id: 7, ty: shared_int_tid})
+    entry_tree.nodes.push(body_mod.Node{id: 8, kind: foundation.NodeKind.ConstRef{symbol: counter_sym}, span: span})
+    entry_tree.expr_types.push(foundation.TExprType{id: 8, ty: shared_int_tid})
+    entry_tree.nodes.push(body_mod.Node{id: 9, kind: foundation.NodeKind.IntLit{value: 5, width: None}, span: span})
+    entry_tree.expr_types.push(foundation.TExprType{id: 9, ty: foundation.TYPE_ID_INT})
     entry_tree.nodes.push(
-        BodyNode{
+        body_mod.Node{
             id: 10,
-            kind: NodeKind.Call{
+            kind: foundation.NodeKind.Call{
                 callee: memo_decl,
-                type_args: [TypeID]{},
-                args: [BodyCallArg]{BodyCallArg{value: 9, template_items: [SymbolID]{}, borrow: true, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: type_none(), box_as_trait: type_none(), label: None, spread: false}},
+                type_args: [foundation.TypeID]{},
+                args: [foundation.CallArg2]{foundation.CallArg2{value: 9, template_items: [foundation.SymbolID]{}, borrow: true, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: foundation.type_none(), box_as_trait: foundation.type_none(), label: None, spread: false}},
             },
             span: span,
         },
     )
-    entry_tree.expr_types.push(TExprType{id: 10, ty: TYPE_ID_INT})
-    entry_tree.nodes.push(BodyNode{id: 11, kind: NodeKind.IntLit{value: 5, width: None}, span: span})
-    entry_tree.expr_types.push(TExprType{id: 11, ty: TYPE_ID_INT})
+    entry_tree.expr_types.push(foundation.TExprType{id: 10, ty: foundation.TYPE_ID_INT})
+    entry_tree.nodes.push(body_mod.Node{id: 11, kind: foundation.NodeKind.IntLit{value: 5, width: None}, span: span})
+    entry_tree.expr_types.push(foundation.TExprType{id: 11, ty: foundation.TYPE_ID_INT})
     entry_tree.nodes.push(
-        BodyNode{
+        body_mod.Node{
             id: 12,
-            kind: NodeKind.Call{
+            kind: foundation.NodeKind.Call{
                 callee: memo_decl,
-                type_args: [TypeID]{},
-                args: [BodyCallArg]{BodyCallArg{value: 11, template_items: [SymbolID]{}, borrow: true, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: type_none(), box_as_trait: type_none(), label: None, spread: false}},
+                type_args: [foundation.TypeID]{},
+                args: [foundation.CallArg2]{foundation.CallArg2{value: 11, template_items: [foundation.SymbolID]{}, borrow: true, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: foundation.type_none(), box_as_trait: foundation.type_none(), label: None, spread: false}},
             },
             span: span,
         },
     )
-    entry_tree.expr_types.push(TExprType{id: 12, ty: TYPE_ID_INT})
-    entry_tree.nodes.push(BodyNode{id: 13, kind: NodeKind.Local{local: score_local}, span: span})
-    entry_tree.expr_types.push(TExprType{id: 13, ty: TYPE_ID_INT})
-    entry_tree.nodes.push(BodyNode{id: 14, kind: NodeKind.Local{local: items_local}, span: span})
-    entry_tree.expr_types.push(TExprType{id: 14, ty: int_list_tid})
-    entry_tree.stmts.push(StmtKind.ExprStmt{value: 3, span: span})
-    entry_tree.stmts.push(StmtKind.Assign{place: BodyPlace.Expr{value: 13}, op: None, value: 4, line: 1, span: span})
-    entry_tree.stmts.push(StmtKind.Assign{place: BodyPlace.Expr{value: 14}, op: None, value: 6, line: 1, span: span})
-    entry_tree.stmts.push(StmtKind.ExprStmt{value: 7, span: span})
-    entry_tree.stmts.push(StmtKind.ExprStmt{value: 8, span: span})
-    entry_tree.stmts.push(StmtKind.ExprStmt{value: 10, span: span})
-    entry_tree.stmts.push(StmtKind.ExprStmt{value: 12, span: span})
-    entry_fn: tgr_fn_body("test_one", entry_key, [BodyParameter]{}, type_none(), [Int]{0, 1, 2, 3, 4, 5, 6}, ^^entry_tree, false)
+    entry_tree.expr_types.push(foundation.TExprType{id: 12, ty: foundation.TYPE_ID_INT})
+    entry_tree.nodes.push(body_mod.Node{id: 13, kind: foundation.NodeKind.Local{local: score_local}, span: span})
+    entry_tree.expr_types.push(foundation.TExprType{id: 13, ty: foundation.TYPE_ID_INT})
+    entry_tree.nodes.push(body_mod.Node{id: 14, kind: foundation.NodeKind.Local{local: items_local}, span: span})
+    entry_tree.expr_types.push(foundation.TExprType{id: 14, ty: int_list_tid})
+    entry_tree.stmts.push(foundation.StmtKind.ExprStmt{value: 3, span: span})
+    entry_tree.stmts.push(foundation.StmtKind.Assign{place: foundation.Place.Expr{value: 13}, op: None, value: 4, line: 1, span: span})
+    entry_tree.stmts.push(foundation.StmtKind.Assign{place: foundation.Place.Expr{value: 14}, op: None, value: 6, line: 1, span: span})
+    entry_tree.stmts.push(foundation.StmtKind.ExprStmt{value: 7, span: span})
+    entry_tree.stmts.push(foundation.StmtKind.ExprStmt{value: 8, span: span})
+    entry_tree.stmts.push(foundation.StmtKind.ExprStmt{value: 10, span: span})
+    entry_tree.stmts.push(foundation.StmtKind.ExprStmt{value: 12, span: span})
+    entry_fn: tgr_fn_body("test_one", entry_key, [body_mod.Parameter]{}, foundation.type_none(), [Int]{0, 1, 2, 3, 4, 5, 6}, ^^entry_tree, false)
 
-    constants: [TConstantDef]{
-        tgr_storage_def(score_key, "score", TYPE_ID_INT, TComptimeValue.Int{value: 0}, false),
-        tgr_storage_def(items_key, "items", int_list_tid, TComptimeValue.List{values: [TComptimeValue]{TComptimeValue.Int{value: 1}, TComptimeValue.Int{value: 2}}}, false),
-        tgr_storage_def(cell_key, "cell", shared_int_tid, TComptimeValue.Int{value: 10}, false),
-        tgr_storage_def(counter_key, "counter", shared_int_tid, TComptimeValue.Int{value: 0}, true),
+    constants: [foundation.TConstantDef]{
+        tgr_storage_def(score_key, "score", foundation.TYPE_ID_INT, foundation.TComptimeValue.Int{value: 0}, false),
+        tgr_storage_def(items_key, "items", int_list_tid, foundation.TComptimeValue.List{values: [foundation.TComptimeValue]{foundation.TComptimeValue.Int{value: 1}, foundation.TComptimeValue.Int{value: 2}}}, false),
+        tgr_storage_def(cell_key, "cell", shared_int_tid, foundation.TComptimeValue.Int{value: 10}, false),
+        tgr_storage_def(counter_key, "counter", shared_int_tid, foundation.TComptimeValue.Int{value: 0}, true),
     }
-    functions: [FnBody]{memo_fn, entry_fn}
-    type_defs: [TTypeDef]{}
-    impls: [TImplDef]{}
-    sources: IRSourceTexts{}
-    foreign: [SemaCheckedForeignFunction]{}
+    functions: [foundation.FnBody]{
+        memo_fn, entry_fn,
+        tgr_memo_role("MemoHitPromote", [String]{"cell", "index"}, foundation.type_none()),
+        tgr_memo_role("MemoFileEntry", [String]{"cell", "entry", "bound"}, foundation.TYPE_ID_I64),
+        tgr_memo_role("MemoResetFree", [String]{"entries"}, foundation.type_none()),
+    }
+    loop function in functions {
+        if function.role == "" { skip }
+        sym: types_mod.symbol_intern(^symbols, function.key)
+        _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: sym, kind: types_mod.SymbolKind.Function, name: function.name.copy(), module_identity: names_mod.module_none(), owner: None, span: span, ty: None, visibility: 0})
+    }
+    types_mod.decl_table_index(^decls)
+    type_defs: [foundation.TTypeDef]{}
+    impls: [foundation.TImplDef]{}
+    sources: shared3.SourceTexts{}
+    foreign: [shared3_mod.ForeignFunction]{}
 
     if as_tests {
-        harness: IRTestHarness{
-            tests: [IRTestCase]{IRTestCase{id: 1, key: entry_key.copy(), name: "first", expected_failure: false}, IRTestCase{id: 2, key: entry_key, name: "second", expected_failure: false}},
-            checks: [IROutputCheck]{},
+        harness: build_tests.TestHarness{
+            tests: [build_tests.TestCase]{build_tests.TestCase{id: 1, key: entry_key.copy(), name: "first", expected_failure: false}, build_tests.TestCase{id: 2, key: entry_key, name: "second", expected_failure: false}},
+            checks: [build_tests.OutputCheck]{},
             serial: true,
         }
-        return ir_build_tests(^^functions, decls, ^^symbols, ^^types, ^^type_defs, ^^impls, ^^sources, ^^constants, ^^foreign, harness, tgr_checks())
+        return build_tests.build_tests(^^functions, decls, ^^symbols, ^^types, ^^type_defs, ^^impls, ^^sources, ^^constants, ^^foreign, harness, tgr_checks())
     }
-    ir_build_program(^^functions, decls, ^^symbols, ^^types, ^^type_defs, ^^impls, ^^sources, ^^constants, ^^foreign, entry_key, tgr_checks(), compiler_threads_single(), None)
+    build_mod.program2(^^functions, decls, ^^symbols, ^^types, ^^type_defs, ^^impls, ^^sources, ^^constants, ^^foreign, entry_key, tgr_checks(), threads.compiler_threads_single(), None)
 }
 
-priv tgr_find_fn: fn(m: IRModule, key: String) -> Int? {
+priv tgr_find_fn: fn(m: shared3.Module, key: String) -> Int? {
     loop (index, f) in m.functions {
-        if ir_name(m, f.key) == key { return Val(index) }
+        if shared3.name2(m, f.key) == key { return Val(index) }
     }
     None
 }
 
-priv tgr_fn_calls_runtime: fn(m: IRModule, fn_id: Int, runtime_name: String) -> Bool {
+priv tgr_fn_calls_runtime: fn(m: shared3.Module, fn_id: Int, runtime_name: String) -> Bool {
     f: m.functions[fn_id]
     loop at in 0..<f.op.len() {
-        if f.op[at] == IROp.CallRuntime && ir_name_at(m, f.a[at]) == runtime_name { return true }
+        if f.op[at] == shared3.Op2.CallRuntime && shared3.name_at(m, f.a[at]) == runtime_name { return true }
     }
     false
 }
 
-priv tgr_fn_has_op: fn(m: IRModule, fn_id: Int, target: IROp) -> Bool {
+priv tgr_fn_has_op: fn(m: shared3.Module, fn_id: Int, target: shared3.Op2) -> Bool {
     f: m.functions[fn_id]
     loop at in 0..<f.op.len() {
         if f.op[at] == target { return true }
@@ -302,57 +280,97 @@ priv tgr_fn_has_op: fn(m: IRModule, fn_id: Int, target: IROp) -> Bool {
     false
 }
 
-priv tgr_fn_calls_fn: fn(m: IRModule, fn_id: Int, target_id: Int) -> Bool {
+priv tgr_fn_calls_fn: fn(m: shared3.Module, fn_id: Int, target_id: Int) -> Bool {
     f: m.functions[fn_id]
     loop at in 0..<f.op.len() {
-        if f.op[at] == IROp.Call && f.a[at] == target_id { return true }
+        if f.op[at] == shared3.Op2.Call && f.a[at] == target_id { return true }
     }
     false
 }
 
+#Test("test_run_releases_records_and_append_errors_on_stop") {
+    loop serial in ([Bool]{false, true}) {
+        key: "function:demo.record"
+        ^symbols: types_mod.symbol_table()
+        ^decls: types_mod.DeclTable{}
+        sym: types_mod.symbol_intern(^symbols, key)
+        _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: sym, kind: types_mod.SymbolKind.Function, name: "record", module_identity: names_mod.module_none(), owner: None, span: foundation.Span{start: 0, end: 1}, ty: None, visibility: 0})
+        types_mod.decl_table_index(^decls)
+        // Use the checked test body's carrier so test.invoke also has a
+        // stopping error-render path, not just the poll after the body call.
+        ^types: foundation.interner()
+        ret: foundation.type_intern_syntax(^types, foundation.Type.Result{ok: foundation.Type.Named{name: "Unit"}, err: foundation.Type.Named{name: "Err"}})
+        ^body: tgr_fn_body("record", key, [body_mod.Parameter]{}, ret, [Int]{}, body_mod.tree_new(), false)
+        body.failure_carrier = foundation.TFailureCarrier.Result{success: foundation.TYPE_ID_UNIT, error: foundation.type_intern_syntax(^types, foundation.Type.Named{name: "Err"})}
+        harness: build_tests.TestHarness{
+            tests: [build_tests.TestCase]{build_tests.TestCase{id: 1, key: key.copy(), name: "record", expected_failure: false}},
+            checks: [build_tests.OutputCheck]{},
+            serial: serial,
+        }
+        built: build_tests.build_tests([foundation.FnBody]{body}, decls, ^^symbols, ^^types, [foundation.TTypeDef]{}, [foundation.TImplDef]{}, shared3.SourceTexts{}, [foundation.TConstantDef]{}, [shared3_mod.ForeignFunction]{}, harness, tgr_checks())
+        assert_eq(built.failures.len(), 0)
+        m: built.program.move()
+        assert(m.stop_points, "the regression requires stop edges")
+        runner: tgr_find_fn(m, "jet_ir_test_run") ?? panic("missing suite runner")
+        invoke: tgr_find_fn(m, "{key}#test.invoke") ?? panic("missing test invocation")
+        assert(tgr_fn_calls_runtime(m, invoke, "jet_rt_handle_debug_jet_err_into"))
+        context: verify_own.context3(m)
+        ^findings: [shared3.Finding]{}
+        verify_own.function6(m, context, m.functions[runner], "ir.build", ^findings)
+        assert(findings.len() == 0, "test.run ownership (serial={serial}): {lint_mod.text2(findings)}")
+        verify_own.function6(m, context, m.functions[invoke], "ir.build", ^findings)
+        assert(findings.len() == 0, "test.invoke ownership (serial={serial}): {lint_mod.text2(findings)}")
+    }
+}
+
 #Test("global_reset_shipped_build_has_zero_test_reset_overhead") {
     built: tgr_build(false)
+    loop failure in built.failures { panic("{failure.key}: {failure.message}") }
     assert_eq(built.failures.len(), 0)
-    ^m: built.program
+    ^m: built.program.move()
     assert(!m.test_reset)
     assert_eq(m.test_storage_resets.len(), 0)
     assert_eq(m.test_memo_resets.len(), 0)
-    assert_eq(tgr_find_fn(m, "jet_ir_test_reset"), None)
+    assert_eq(tgr_find_fn(m, "jet_ir_test_reset"), Int?{None})
     loop id in 0..<m.functions.len() {
         assert(!tgr_fn_calls_runtime(m, id, "jet_rt_global_reset_registered"))
     }
-    lint: ir_lint_module(^m, "shipped", compiler_threads_single())
-    assert(lint.len() == 0, "shipped IR lint failed: {ir_lint_text(lint)}")
+    lint: shared3.module2(^m, "shipped", threads.compiler_threads_single())
+    assert(lint.len() == 0, "shipped IR lint failed: {lint_mod.text2(lint)}")
 }
 
 #Test("global_reset_test_build_emits_reset_and_compiles_o0_o1_o2") {
     loop level in ([Int]{0, 1, 2}) {
         built: tgr_build(true)
+        loop failure in built.failures { panic("{failure.key}: {failure.message}") }
         assert_eq(built.failures.len(), 0)
-        ^m: built.program
+        ^m: built.program.move()
         reset_id: tgr_find_fn(m, "jet_ir_test_reset") ?? panic("expected jet_ir_test_reset in test build")
-        assert(tgr_fn_calls_fn(m, m.entry, reset_id))
+        runner_id: tgr_find_fn(m, "jet_ir_test_run") ?? panic("expected the jet_ir_test_run suite runner in test build")
+        assert(tgr_fn_calls_fn(m, m.entry, runner_id))
+        assert(tgr_fn_calls_fn(m, runner_id, reset_id))
         assert(tgr_fn_calls_runtime(m, reset_id, "jet_rt_global_reset_registered"))
         assert(tgr_fn_calls_runtime(m, reset_id, "jet_rt_mem_move"))
         assert(tgr_fn_calls_runtime(m, reset_id, "jet_rt_atomic_i64_load"))
         assert(tgr_fn_calls_runtime(m, reset_id, "jet_rt_atomic_i64_store"))
         assert(tgr_fn_calls_runtime(m, reset_id, "jet_rt_memo_lock"))
-        assert(tgr_fn_calls_runtime(m, reset_id, "jet_rt_memo_entry"))
         assert(tgr_fn_calls_runtime(m, reset_id, "jet_rt_free"))
         assert(tgr_fn_calls_runtime(m, reset_id, "jet_rt_memo_unlock"))
-        assert(tgr_fn_has_op(m, reset_id, IROp.Drop))
+        free_id: tgr_find_fn(m, "function:demo.MemoResetFree") ?? panic("missing memo reset helper")
+        assert(tgr_fn_calls_fn(m, reset_id, free_id))
+        assert(tgr_fn_has_op(m, reset_id, shared3.Op2.Drop))
 
-        pre_lint: ir_lint_module(^m, "pre-opt", compiler_threads_single())
-        assert(pre_lint.len() == 0, "pre-opt lint failed at O{level}: {ir_lint_text(pre_lint)}")
+        pre_lint: shared3.module2(^m, "pre-opt", threads.compiler_threads_single())
+        assert(pre_lint.len() == 0, "pre-opt lint failed at O{level}: {lint_mod.text2(pre_lint)}")
 
         if level > 0 {
-            ^_: ir_optimize_module(^m, ir_opt_options(level), compiler_threads_single())
-            post_lint: ir_lint_module(^m, "post-opt", compiler_threads_single())
-            assert(post_lint.len() == 0, "post-opt lint failed at O{level}: {ir_lint_text(post_lint)}")
+            ^_: shared3.optimize_module(^m, shared3.options2(level), threads.compiler_threads_single())
+            post_lint: shared3.module2(^m, "post-opt", threads.compiler_threads_single())
+            assert(post_lint.len() == 0, "post-opt lint failed at O{level}: {lint_mod.text2(post_lint)}")
         }
 
         m.fast_o0 = level == 0
-        compiled: ir_x64_compile_module(m, compiler_threads_single())
+        compiled: shared3.x64_compile_module(m, threads.compiler_threads_single())
         assert(compiled.errors.len() == 0, "x64 compile failed at O{level}: {compiled.errors.join("; ")}")
     }
 }

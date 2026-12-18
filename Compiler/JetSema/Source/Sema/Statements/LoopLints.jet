@@ -1,0 +1,64 @@
+// Loop lints: the lines after a loop that never ends on its own, and a loop
+// condition written as a constant.
+use foundation: jet_foundation.common
+use {
+    diagnostic: jet_foundation.diagnostic
+    overlay: jet_foundation.overlay
+}
+
+// A `true` or `false` the source writes, through parentheses.
+stmt_written_bool: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> Bool? {
+    kind: foundation.ast_over_expr_kind(tables, own, expr)
+    if kind == .Paren { return stmt_written_bool(tables, own, foundation.ast_over_expr_paren(tables, own, expr).value) }
+    if kind != .Bool { return None }
+    written: foundation.ast_over_expr_bool(tables, own, expr)
+    if written.id == foundation.AST_NODE_GENERATED { return None }
+    Val(written.value)
+}
+
+// The L0526 edit of `loop true {`: the blanks before the condition and the
+// condition go, leaving `loop {`. None unless `loop` and blanks directly
+// precede the condition.
+stmt_constant_loop_condition_edit: fn(span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment) -> foundation.TextEdit? {
+    graph: program.registration_graph
+    caller: shared3.scope_caller_index(environment, graph) ?? return None
+    raw: graph.modules[caller].source_bytes
+    if span.start < 0 || span.end > raw.len() { return None }
+    ^start: span.start
+    loop start > 0 && (raw[start - 1] == 32 || raw[start - 1] == 9) { start -= 1 }
+    if start == span.start || start < 4 { return None }
+    // `loop` is 108 111 111 112.
+    if raw[start - 4] != 108 || raw[start - 3] != 111 || raw[start - 2] != 111 || raw[start - 1] != 112 { return None }
+    Val(foundation.TextEdit{span: foundation.Span{start: start, end: span.end}, new_text: ""})
+}
+
+shared3: module {
+// L0525 (unreachable_after_loop): `statements[index]` is a loop that never
+// ends on its own (`loop { … }`, or a literal `true` condition, with no
+// `break` that leaves it), so the statement after it never runs. Reported
+// once, at that statement; a statement the source does not write after the
+// loop is no report.
+stmt_lint_unreachable_after_loop: fn(tables: foundation.ASTTables, own: foundation.ASTTables, statements: [foundation.StmtNode], index: Int, diagnostics: ^[foundation.Diagnostic]) {
+    if index + 1 >= statements.len() { return }
+    loop_span: compiler_index_stmt_span(tables, own, statements[index])
+    next: compiler_index_stmt_span(tables, own, statements[index + 1])
+    if next.start < loop_span.end || next.end <= next.start { return }
+    diagnostics.push(lint2("L0525", next, "this line never runs: the loop above it never ends", "the loop has no `break` that leaves it, so it only ends by `return`, `panic` or the program stopping", "add the `break` that should end the loop, or remove the lines after it"))
+}
+
+// L0526 (constant_loop_condition): a `loop` condition written as the literal
+// `true` (the loop only ends by `break`, which `loop { … }` already says) or
+// `false` (the body never runs). With `rewrite`, `loop true` takes the edit
+// to `loop`.
+stmt_lint_constant_loop_condition: fn(tables: foundation.ASTTables, cond: foundation.ExprNode, rewrite: Bool, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) {
+    value: stmt_written_bool(tables, check.tables_own, cond) ?? return
+    span: overlay.ast_over_expr_span(tables, check.tables_own, cond)
+    if !value {
+        check.diagnostics.push(lint2("L0526", span, "this loop condition is always `false`", "a constant condition decides nothing: `false` never runs the body", "remove the loop, or give it a condition that can change"))
+        return
+    }
+    lint: lint2("L0526", span, "this loop condition is always `true`", "a constant condition decides nothing: `true` never stops the loop, which only `break` ends", "write `loop {{ … }}` without the condition")
+    edit: if rewrite { stmt_constant_loop_condition_edit(span, program, environment) } else { foundation.TextEdit?{None} }
+    if edit == .Val(drop_condition) { check.diagnostics.push(diagnostic.with_edit(lint, drop_condition)) } else { check.diagnostics.push(lint) }
+}
+}

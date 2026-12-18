@@ -51,14 +51,10 @@ terminal_process_invalid_size: fn(cols: I64, rows: I64) -> I64 {
     winsize: rows | cols << I64{16}
     sync_mutex_lock(child)
     master: fd_word(child, I64{56})
-    ^result: I64{-9}
-    if (master >= I64{0}) {
-        // Same mechanical ioctl/lock seam as jet_process_resize_raw, without
-        // an allocated ErrorOut32: this route needs only the errno result.
-        #Unsafe("TIOCSWINSZ borrows one initialized stack winsize word; the Child104 lock prevents close/recycling until ioctl returns") {
-            result = os_ioctl_word_i64(master, I64{21524}, winsize)
-        }
-    }
+    // Same lock seam as jet_process_resize_raw, without an allocated
+    // ErrorOut32: this route needs only the errno result. The Child104 lock
+    // keeps the master open and unrecycled until the ioctl returns.
+    result: if (master >= I64{0}) { fd_set_window_size(master, winsize) } else { I64{-9} }
     sync_mutex_unlock(child)
     if (result == I64{0}) { return I64{1} }
     cause: jet_rt_string_builder_new()

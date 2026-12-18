@@ -14,7 +14,7 @@
 // `to_string` emits a minimal table document; it does not preserve comments.
 use {
     builtin: jet_builtins
-    core.encoding.[Dyn, EncodingError, Format, FormatError]
+    core.encoding.[Decode, Dyn, Encode, EncodingError, Format, FormatError]
     json: core.encoding.json
     stream: __core_encoding_stream
     toml_syntax: __core_encoding_syntax_toml
@@ -70,7 +70,7 @@ loads: fn(text: String) -> Dyn EncodingError! { parse(text)! }
 /// ```
 load: fn(text: String) -> Dyn EncodingError! { parse(text)! }
 
-to_string: fn<T: Encode>(value: T) -> String { render_toml(value.encode()) }
+#Core.Encoding.EncodeCheck to_string: fn<T: Encode>(value: T) -> String { render_toml(value.encode()) }
 
 /// TOML as a `Format`: UTF-8 text, read as `parse` reads it and written as
 /// `to_string` writes it.
@@ -109,7 +109,7 @@ priv render_toml_table: fn(value: Dyn, prefix: String) -> String {
         out = "{out}{pair.key} = {toml_leaf(pair.value)}\n"
     }
     loop pair in entries {
-        path: if prefix == "" { pair.key } else { "{prefix}.{pair.key}" }
+        path: if prefix == "" { pair.key.copy() } else { "{prefix}.{pair.key}" }
         if pair.value == {
             .Object(_) -> { out = "{out}\n[{path}]\n{render_toml_table(pair.value, path)}" }
             .Array(items) -> {
@@ -304,3 +304,34 @@ priv toml_leaf: fn(value: Dyn) -> String {
         .Err(error) -> assert(error.reason.contains("unsupported"))
     }
 }
+
+#Codable
+priv TOMLBoundedI64: struct {
+    n: I64,
+}
+
+#Codable
+priv TOMLWideInt: struct {
+    n: Int,
+}
+
+#Test("TOML preserves signed 64-bit boundaries and wide integers while bounded typed decode enforces target range") {
+    doc: "max_i64 = 9223372036854775807\nmin_i64 = -9223372036854775808\nwide_pos = 9223372036854775808\nwide_neg = -9223372036854775809\nwide_hex = 0x1_0000_0000_0000_0000\n"
+    tree: parse(doc) !! panic("wide TOML parse")
+    assert((tree.get("max_i64") ?? panic("max_i64")) == stream.typed_number("9223372036854775807"))
+    assert((tree.get("min_i64") ?? panic("min_i64")) == stream.typed_number("-9223372036854775808"))
+    assert((tree.get("wide_pos") ?? panic("wide_pos")) == stream.typed_number("9223372036854775808"))
+    assert((tree.get("wide_neg") ?? panic("wide_neg")) == stream.typed_number("-9223372036854775809"))
+    assert((tree.get("wide_hex") ?? panic("wide_hex")) == stream.typed_number("18446744073709551616"))
+    dups: parse_allow_duplicates("n = 1\nn = 9223372036854775808\n") !! panic("dup wide TOML")
+    assert((dups.get("n") ?? panic("dup n")) == stream.typed_number("9223372036854775808"))
+    ok_max: (parse("n = 9223372036854775807\n") !! panic("max")).decode<TOMLBoundedI64>() !! panic("I64 max")
+    assert_eq(ok_max.n, I64{9223372036854775807})
+    ok_min: (parse("n = -9223372036854775808\n") !! panic("min")).decode<TOMLBoundedI64>() !! panic("I64 min")
+    assert_eq(ok_min.n, I64{-9223372036854775808})
+    assert((parse("n = 9223372036854775808\n") !! panic("over")).decode<TOMLBoundedI64>() == .Err(_))
+    assert((parse("n = -9223372036854775809\n") !! panic("under")).decode<TOMLBoundedI64>() == .Err(_))
+    wide: (parse("n = 9223372036854775808\n") !! panic("wide")).decode<TOMLWideInt>() !! panic("Int wide")
+    assert_eq(wide.n, 9223372036854775808)
+}
+

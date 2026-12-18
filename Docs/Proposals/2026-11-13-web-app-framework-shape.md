@@ -793,12 +793,12 @@ column: fn(tasks: [Task], status: Status) -> [Task] {
 // Tasks whose title holds every word of the query, in the order given.
 matching: fn(tasks: [Task], query: String) -> [Task] {
     words := [String]{}
-    loop w in query.lower().split(" ") {
+    loop w in query.to_lower().split(" ") {
         if w.len() > 0 { words.push(w) }
     }
     out := [Task]{}
     loop t in tasks {
-        title: t.title.lower()
+        title: t.title.to_lower()
         hit := true
         loop w in words {
             if !title.contains(w) { hit = false }
@@ -1377,7 +1377,7 @@ Crew: struct {
     #App.SignedIn
     invite: fn(self, project: ProjectID, draft: InviteDraft) -[DB.Read, DB.Write, Time]> Invite TaskError! {
         found: self.projects.get(project) ?? return Err(TaskError.NotFound)
-        sent: self.invites.put(Invite{project: project, project_name: found.name, email: draft.email.trim().lower(), role: draft.role, expires: time.today().add_days(14)})
+        sent: self.invites.put(Invite{project: project, project_name: found.name, email: draft.email.trim().to_lower(), role: draft.role, expires: time.today().add_days(14)})
         self.queue_invite(sent.project, sent.email)
         Ok(sent)
     }

@@ -28,7 +28,7 @@ strategic guidance document.
 | [Syntax decisions](Spec/syntax-decisions.md) | Ratified syntax and semantics decisions and their rationale |
 | [Architecture](Spec/architecture.md) | Compiler structure, execution tiers, and the self-hosting boundary |
 | [Compiler data](Spec/compiler-data.md) | How the compiler holds its data: id spaces, columns, phase lifetimes, no reference counts |
-| [Safety](Spec/safety.md) | The memory-safety model and audited `#Unsafe` regions |
+| [Safety](Spec/safety.md) | The memory-safety model and audited `#Raw` regions |
 | [Diagnostics](Spec/diagnostics.md) | What every diagnostic must contain |
 | [Standard library API laws](Spec/stdlib-api-laws.md) and [native contract](Spec/core-library-native-contract.md) | Rules every Core API follows |
 | [Release policy](Spec/release-policy.md) | Pre-1.0 compatibility and release rules |
@@ -52,7 +52,7 @@ strategic guidance document.
 | Language checks | The semantic checker ([`Compiler/JetSema/`](../Compiler/JetSema/Source/)) and [tests](../Tests/) |
 | Core APIs and runtime meaning | [Core library sources](../Core/) and the [Prelude](../Compiler/Prelude/) |
 | Diagnostic text | [Diagnostic registry](../Compiler/Prelude/Diagnostics.jet), [UI snapshots](../Tests/UI/), and `jet explain Jet.Name` |
-| Commands and flags | `jet help` and the [command registry](../Compiler/JetFoundation/Source/Registry/CLICommands.jet) |
+| Commands and flags | `jet help --all` and the [command registry](../Compiler/JetFoundation/Source/Registry/CLICommands.jet) |
 
 The Jet-authored compiler under `Compiler/` is the production implementation;
 it builds itself from an admitted seed compiler. See

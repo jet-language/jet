@@ -67,7 +67,7 @@ The workaround is explicit manual chain rule in `Pkg/run.jet:48-64`; it trains t
 
 A typed Dataset/Loader primitive is missing for bounded batching, shuffle order, and collate. The package hand-writes two near-identical batch constructors at `Pkg/run.jet:16-46`, then repeats epoch and batch control at `:66-85` and prints its own loader receipt. The successful run prints `loader epoch=0 batch_count=2` through epoch 3, so the loop is buildable, but the common lifecycle remains author boilerplate.
 
-Workaround: an author can use `[Int].shuffle().to_list()` and explicit batch helper functions, as this package does. The research baseline is PyTorch `DataLoader(dataset, batch_size, shuffle, num_workers)`; no equivalent typed Jet primitive was found.
+Workaround: an author can use `random.rng(seed)` with `rng.shuffle(^order)` and explicit batch helper functions, as this package does. The research baseline is PyTorch `DataLoader(dataset, batch_size, shuffle, num_workers)`; no equivalent typed Jet primitive was found.
 
 ### area-ai-G3 — slow, blocks
 

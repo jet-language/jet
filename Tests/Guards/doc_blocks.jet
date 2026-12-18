@@ -4,6 +4,12 @@ use {
     doc_blocks_files: core.files
     doc_blocks_process: core.process
 }
+use {
+    corpus_policy
+    machine_doors_unchanged_by_case_law
+    repo_root
+    truthfulness
+}
 
 DocBlock: struct {
     file: String,
@@ -12,7 +18,7 @@ DocBlock: struct {
     code: String,
 }
 
-doc_blocks_is_runnable: fn(code: String) -> Bool {
+is_runnable: fn(code: String) -> Bool {
     loop raw in code.lines() {
         trimmed: raw.trim()
         if trimmed.starts_with("run: fn") || trimmed.starts_with("run:fn") || trimmed.starts_with("fn run") {
@@ -22,7 +28,7 @@ doc_blocks_is_runnable: fn(code: String) -> Bool {
     false
 }
 
-doc_blocks_extract: fn(file: String, text: String) -> [DocBlock] {
+extract: fn(file: String, text: String) -> [DocBlock] {
     ^blocks: [DocBlock]{}
     ^in_block: false
     ^tag: ""
@@ -42,7 +48,7 @@ doc_blocks_extract: fn(file: String, text: String) -> [DocBlock] {
         } else {
             if trimmed.starts_with("```") {
                 code: buf.join("\n")
-                if doc_blocks_is_runnable(code) {
+                if is_runnable(code) {
                     blocks.push(DocBlock{file: file.copy(), line: start_line, tag: tag.copy(), code: code})
                 }
                 in_block = false
@@ -52,48 +58,96 @@ doc_blocks_extract: fn(file: String, text: String) -> [DocBlock] {
     blocks
 }
 
-doc_blocks_first_error: fn(output: String) -> String {
-    loop line in output.lines() {
-        if line.starts_with("Error:") { return line }
+json_ok: fn(line: String) -> Bool {
+    line.starts_with(`{"schema":"jet.status/v1","action":"check","ok":true,`) || line.starts_with(`{"schema":"jet.status/v1","action":"diagnostics","ok":true,`)
+}
+
+json_field: fn(line: String, key: String) -> String {
+    raw: line.bytes()
+    needle: "\"{key}\":\"".bytes()
+    pos: truthfulness.s3_truth_find_bytes(raw, needle, 0)
+    if pos < 0 { return "" }
+    val_start: pos + needle.len()
+    ^end: val_start
+    ^escaped: false
+    loop end < raw.len() {
+        b: raw[end]
+        if escaped {
+            escaped = false
+            end += 1
+            skip
+        }
+        if b == (U8{92}) {
+            escaped = true
+            end += 1
+            skip
+        }
+        if b == (U8{34}) { break }
+        end += 1
     }
-    output.trim()
+    if end <= val_start { return "" }
+    corpus_policy.policy_slice_raw(raw, val_start, end).replace("\\\"", "\"")
+}
+
+first_json_error: fn(line: String) -> String {
+    code: json_field(line, "code")
+    message: json_field(line, "message")
+    if code != "" && message != "" { return "Error[{code}]: {message}" }
+    if message != "" { return "Error: {message}" }
+    line.trim()
 }
 
 #Test("doc_blocks") {
-    guards_enter_root()
-    jet: md_jet()
+    repo_root.guards_enter_root()
+    jet: machine_doors_unchanged_by_case_law.md_jet()
     ^docs: [String]{"README.md"}
-    loop path in s3_truth_md_paths("Docs/Spec") { docs.push(path) }
+    loop path in truthfulness.s3_truth_md_paths("Docs/Spec") { docs.push(path) }
     docs.sort()
     ^blocks: [DocBlock]{}
     loop doc in docs {
         text: doc_blocks_files.read(doc) !! panic("read {doc}: {err}")
-        loop block in doc_blocks_extract(doc, text) { blocks.push(block) }
+        loop block in extract(doc, text) { blocks.push(block) }
     }
     assert(blocks.len() > 0, "no runnable ```jet blocks found in README.md or Docs/Spec/")
     scratch: doc_blocks_files.temp_dir("jet-doc-blocks-") !! panic("create temp dir: {err}")
     scratch_path: "{scratch.path}"
-    ^failures: [String]{}
-    ^checked: 0
+    ^runnable: [DocBlock]{}
+    ^argv: [String]{jet.copy(), "check", "--json"}
     ^idx: 0
-    loop block in blocks {
+    loop block in blocks.move() {
         if block.tag == "jet ignore" { skip }
         idx += 1
-        probe: "{scratch_path}/block_{idx}.jet"
+        block_dir: "{scratch_path}/b_{idx}"
+        doc_blocks_files.create_dir_all(block_dir) !! panic("create {block_dir}: {err}")
+        probe: "{block_dir}/block_{idx}.jet"
         doc_blocks_files.write(probe, "{block.code}\n") !! panic("write {probe}: {err}")
-        ran: doc_blocks_process.cmd([String]{jet.copy(), "check", probe}).stdout(.Capture).stderr(.Capture).run() !! panic("run jet check on {block.file}:{block.line}: {err}")
-        checked += 1
+        argv.push(probe)
+        runnable.push(block)
+    }
+    checked: runnable.len()
+    assert(checked > 0, "doc_blocks checked zero runnable blocks")
+    ran: doc_blocks_process.cmd(argv).stdout(.Capture).stderr(.Capture).run() !! panic("run batched jet check on {checked} doc blocks: {err}")
+    assert(ran.code != 101, "batched jet check hit ICE (exit 101):\n{doc_blocks_process.combined_output(ran)}")
+    ^lines: [String]{}
+    loop line in ran.output.lines() {
+        if line.trim() != "" { lines.push(line) }
+    }
+    assert(lines.len() == checked, "batched jet check returned {lines.len()} JSON lines for {checked} blocks (exit {ran.code}):\n{doc_blocks_process.combined_output(ran)}")
+    ^failures: [String]{}
+    loop i in 0..<checked {
+        block: runnable[i]
+        line: lines[i]
+        passed: json_ok(line)
         if block.tag == "jet error" {
-            if ran.code == 0 {
+            if passed {
                 failures.push("{block.file}:{block.line} [jet error]: expected jet check to fail, but it passed")
             }
         } else {
-            if ran.code != 0 {
-                msg: doc_blocks_first_error(doc_blocks_process.combined_output(ran))
+            if !passed {
+                msg: first_json_error(line)
                 failures.push("{block.file}:{block.line} [{block.tag}]: {msg}")
             }
         }
     }
-    assert(checked > 0, "doc_blocks checked zero runnable blocks")
     assert(failures.len() == 0, "doc_blocks failures ({failures.len()} of {checked} checked):\n{failures.join("\n")}")
 }

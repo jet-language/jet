@@ -1,39 +1,10 @@
 // One Jet provider for perf consumers. The command layer provisions/awaits the
 // producer and supplies observation ticks; no synthetic samples or durations.
-use jet_foundation.[TraceSkeleton, TraceToolchain, TraceHardware, CapturePolicy, TraceSample, TraceAllocation, TraceBrowser, TraceGameFrame, TraceGameDrawEvent, TraceTask, TraceLock, TraceIO, TraceNative, TraceSpan, TraceStackFrame, TraceReceiptSection, SourceIdentity, TraceSourceMap, TraceProfile, JetSymbolRef, capture_policy_default_exclusions, trace_profile_unsupported, trace_source_map_jet_with_source, build_skeleton_bytes, verify_jettrace]
-
-JetCLIPerfObservation: struct {
-    at_ns: U64,
-    live: JetCLIPerfLive,
-}
-
-// `task_ids` maps each observed task's runtime id to the id its trace row
-// carries, and `task_phases` each task's runtime id to the name of the
-// first zone or log span it opened (jet_cli_perf_log_spans_read).
-// `game_frames` and `game_draw_events` are a core.game run's relayed frames
-// and callbacks (GameCapture.jet).
-JetCLIPerfCapture: struct {
-    samples: [TraceSample],
-    profile: TraceProfile,
-    allocations: [TraceAllocation],
-    browser: [TraceBrowser],
-    game_frames: [TraceGameFrame],
-    game_draw_events: [TraceGameDrawEvent],
-    tasks: [TraceTask],
-    locks: [TraceLock],
-    io: [TraceIO],
-    native: [TraceNative],
-    spans: [TraceSpan],
-    source_identity: [SourceIdentity],
-    source_maps: [TraceSourceMap],
-    policy: CapturePolicy,
-    receipts: [TraceReceiptSection],
-    task_ids: [U64:U64],
-    task_phases: [U64:String],
-}
-
-jet_cli_perf_capture_new: fn(profile: TraceProfile, sources: [SourceIdentity]) -> JetCLIPerfCapture {
-    JetCLIPerfCapture{samples: [TraceSample]{}, profile: profile.copy(), allocations: [TraceAllocation]{}, browser: [TraceBrowser]{}, game_frames: [TraceGameFrame]{}, game_draw_events: [TraceGameDrawEvent]{}, tasks: [TraceTask]{}, locks: [TraceLock]{}, io: [TraceIO]{}, native: [TraceNative]{}, spans: [TraceSpan]{}, source_identity: sources.copy(), source_maps: [TraceSourceMap]{}, policy: capture_policy_default_exclusions(), receipts: [TraceReceiptSection]{}, task_ids: [U64:U64]{}, task_phases: [U64:String]{}}
+use shared5_mod: jet_foundation.shared5
+use {
+    carriers: jet_foundation.carriers
+    status_read
+    trace: jet_foundation.jet_trace
 }
 
 // `wall_ns` is the session's wall time on its own clock (`jet perf run`:
@@ -41,12 +12,12 @@ jet_cli_perf_capture_new: fn(profile: TraceProfile, sources: [SourceIdentity]) -
 // the attached process's age. The locks and the arena's allocations are taken
 // over every observation, not the last alone: by a run's exit snapshot the
 // program has dropped its arenas and its waiters have gone.
-jet_cli_perf_capture_observations: fn(capture: ^JetCLIPerfCapture, observations: [JetCLIPerfObservation], symbol: JetSymbolRef, target: String, wall_ns: U64?) JetCLIReadError! {
+perf_capture_observations: fn(capture: ^shared5.PerfCapture, observations: [shared5.PerfObservation], symbol: carriers.JetSymbolRef, target: String, wall_ns: U64?) status_read.ReadError! {
     if observations.len() == 0 {
-        return Err(jet_cli_read_error("perf capture requires a real runtime observation"))
+        return Err(status_read.read_error("perf capture requires a real runtime observation"))
     }
     if observations.len() > 4096 {
-        return Err(jet_cli_read_error("perf observation collection exceeds 4096 rows"))
+        return Err(status_read.read_error("perf observation collection exceeds 4096 rows"))
     }
     first: observations[0]
     latest: observations[observations.len() - 1]
@@ -60,16 +31,16 @@ jet_cli_perf_capture_observations: fn(capture: ^JetCLIPerfCapture, observations:
     loop observed in observations {
         live: observed.live
         if live.pid != first.live.pid || live.start_id != first.live.start_id || live.session_id != first.live.session_id || live.source_id != first.live.source_id || live.build_id != first.live.build_id || live.revision != first.live.revision || live.world_id != first.live.world_id {
-            return Err(jet_cli_read_error("perf observations cross a process/session/source/build revision boundary"))
+            return Err(status_read.read_error("perf observations cross a process/session/source/build revision boundary"))
         }
         if observed.at_ns < previous {
-            return Err(jet_cli_read_error("perf observation clock is not monotonic"))
+            return Err(status_read.read_error("perf observation clock is not monotonic"))
         }
         previous = observed.at_ns
         // Each channel that had waiters, as last seen with them.
         loop ch in live.channels {
             if ch.send_waiters == (U64{0}) && ch.recv_waiters == (U64{0}) { skip }
-            lock: TraceLock{kind: "channel", id: ch.id, depth: ch.depth, capacity: ch.capacity.copy(), send_waiters: ch.send_waiters, recv_waiters: ch.recv_waiters, closed: ch.closed, symbol: symbol.copy()}
+            lock: carriers.TraceLock{kind: "channel", id: ch.id, depth: ch.depth, capacity: ch.capacity.copy(), send_waiters: ch.send_waiters, recv_waiters: ch.recv_waiters, closed: ch.closed, symbol: symbol.copy()}
             if lock_indexes.has_key(ch.id) { capture.locks[lock_indexes[ch.id]] = lock } else {
                 lock_indexes[ch.id] = capture.locks.len()
                 capture.locks.push(lock)
@@ -82,12 +53,12 @@ jet_cli_perf_capture_observations: fn(capture: ^JetCLIPerfCapture, observations:
             if !([String]{"running", "queued", "blocked", "done"}).contains(observed_task.state) {
                 skip
             }
-            fact: TraceTask{id: observed_task.id, parent: observed_task.parent, state: observed_task.state.copy(), wait: observed_task.wait.copy(), canceled: observed_task.canceled, symbol: symbol.copy()}
+            fact: carriers.TraceTask{id: observed_task.id, parent: observed_task.parent, state: observed_task.state.copy(), wait: observed_task.wait.copy(), canceled: observed_task.canceled, symbol: symbol.copy()}
             if {
                 task_indexes.has_key(observed_task.id) -> {
                     index: task_indexes[observed_task.id]
                     if capture.tasks[index].parent != observed_task.parent {
-                        return Err(jet_cli_read_error("observed task parent changed"))
+                        return Err(status_read.read_error("observed task parent changed"))
                     }
                     capture.tasks[index] = fact
                 }
@@ -109,7 +80,7 @@ jet_cli_perf_capture_observations: fn(capture: ^JetCLIPerfCapture, observations:
         observed_id: capture.tasks[index].id
         observed_parent: capture.tasks[index].parent
         if observed_parent != (U64{0}) && !task_indexes.has_key(observed_parent) {
-            return Err(jet_cli_read_error("observed task has an unobserved parent"))
+            return Err(status_read.read_error("observed task has an unobserved parent"))
         }
         stable_id: U64{index + 1}
         stable_parent: if observed_parent == (U64{0}) { U64{0} } else { U64{task_indexes[observed_parent] + 1} }
@@ -117,11 +88,11 @@ jet_cli_perf_capture_observations: fn(capture: ^JetCLIPerfCapture, observations:
         capture.tasks[index].parent = stable_parent
         capture.task_ids[observed_id] = stable_id
         if observations.len() > 1 {
-            capture.spans.push(TraceSpan{awaited_task_id: None, channel_id: None, clock: "monotonic", start_ns: Val(first_seen[observed_id]), end_ns: Val(last_seen[observed_id]), kind: "task_observed", local_address: None, parent_task_id: if stable_parent == (U64{0}) { None } else { Val(stable_parent) }, peer_address: None, reason: "", spawn_line: None, status: "captured", symbol: symbol.copy(), task_id: Val(stable_id), wait_stack: [TraceStackFrame]{}, waker: "", waker_line: None, waker_task_id: None})
+            capture.spans.push(carriers.TraceSpan{awaited_task_id: None, channel_id: None, clock: "monotonic", start_ns: Val(first_seen[observed_id]), end_ns: Val(last_seen[observed_id]), kind: "task_observed", local_address: None, parent_task_id: if stable_parent == (U64{0}) { None } else { Val(stable_parent) }, peer_address: None, reason: "", spawn_line: None, status: "captured", symbol: symbol.copy(), task_id: Val(stable_id), wait_stack: [carriers.TraceStackFrame]{}, waker: "", waker_line: None, waker_task_id: None})
         }
     }
     if capture.spans.len() == 0 {
-        capture.spans.push(TraceSpan{awaited_task_id: None, channel_id: None, clock: "monotonic", start_ns: None, end_ns: None, kind: "task_observed", local_address: None, parent_task_id: None, peer_address: None, reason: "task span requires multiple live observations", spawn_line: None, status: "unavailable", symbol: symbol.copy(), task_id: None, wait_stack: [TraceStackFrame]{}, waker: "", waker_line: None, waker_task_id: None})
+        capture.spans.push(carriers.TraceSpan{awaited_task_id: None, channel_id: None, clock: "monotonic", start_ns: None, end_ns: None, kind: "task_observed", local_address: None, parent_task_id: None, peer_address: None, reason: "task span requires multiple live observations", spawn_line: None, status: "unavailable", symbol: symbol.copy(), task_id: None, wait_stack: [carriers.TraceStackFrame]{}, waker: "", waker_line: None, waker_task_id: None})
     }
     // A run's exit publication ends every task it observed.
     if latest.live.runtime.exit {
@@ -131,7 +102,7 @@ jet_cli_perf_capture_observations: fn(capture: ^JetCLIPerfCapture, observations:
         }
     }
     if arena_allocations > (U64{0}) || arena_bytes > (U64{0}) {
-        capture.allocations.push(TraceAllocation{count: arena_allocations, bytes: arena_bytes, symbol: symbol.copy()})
+        capture.allocations.push(carriers.TraceAllocation{count: arena_allocations, bytes: arena_bytes, symbol: symbol.copy()})
     }
     ^root: U64?{None}
     loop observed_task in capture.tasks {
@@ -141,28 +112,63 @@ jet_cli_perf_capture_observations: fn(capture: ^JetCLIPerfCapture, observations:
         }
     }
     window: latest.live.runtime
-    jet_cli_perf_window(^capture.profile, window)
+    shared5.perf_window(^capture.profile, window)
     wall: wall_ns.copy() ?? window.elapsed_ns
     // An honest wall: none when zero, never an invented minimum.
     if wall > (U64{0}) {
-        capture.samples.push(TraceSample{domain: "wall", duration_ns: wall, symbol: symbol.copy()})
+        capture.samples.push(carriers.TraceSample{domain: "wall", duration_ns: wall, symbol: symbol.copy()})
     }
     if {
         window.cpu_ns == .Val(cpu) -> {
-            capture.samples.push(TraceSample{domain: "cpu", duration_ns: cpu, symbol: symbol.copy()})
+            capture.samples.push(carriers.TraceSample{domain: "cpu", duration_ns: cpu, symbol: symbol.copy()})
             if {
                 root != None -> {
-                    capture.native.push(TraceNative{clock: "process_cpu", duration_ns: Val(cpu), observed_at_ns: latest.at_ns, reason: "", status: "captured", symbol: symbol.copy(), target: target.copy(), task_id: root})
+                    capture.native.push(carriers.TraceNative{clock: "process_cpu", duration_ns: Val(cpu), observed_at_ns: latest.at_ns, reason: "", status: "captured", symbol: symbol.copy(), target: target.copy(), task_id: root})
                 }
                 else -> {
-                    capture.native.push(TraceNative{clock: "process_cpu", duration_ns: None, observed_at_ns: latest.at_ns, reason: "root task causality was not observable", status: "unavailable", symbol: symbol.copy(), target: target.copy(), task_id: None})
+                    capture.native.push(carriers.TraceNative{clock: "process_cpu", duration_ns: None, observed_at_ns: latest.at_ns, reason: "root task causality was not observable", status: "unavailable", symbol: symbol.copy(), target: target.copy(), task_id: None})
                 }
             }
         }
         else -> {
-            capture.native.push(TraceNative{clock: "process_cpu", duration_ns: None, observed_at_ns: latest.at_ns, reason: "the runtime did not publish process CPU timing", status: "unavailable", symbol: symbol.copy(), target: target.copy(), task_id: None})
+            capture.native.push(carriers.TraceNative{clock: "process_cpu", duration_ns: None, observed_at_ns: latest.at_ns, reason: "the runtime did not publish process CPU timing", status: "unavailable", symbol: symbol.copy(), target: target.copy(), task_id: None})
         }
     }
+}
+
+shared5: module {
+PerfObservation: struct {
+    at_ns: U64,
+    live: PerfLive,
+}
+
+// `task_ids` maps each observed task's runtime id to the id its trace row
+// carries, and `task_phases` each task's runtime id to the name of the
+// first zone or log span it opened (jet_cli_perf_log_spans_read).
+// `game_frames` and `game_draw_events` are a core.game run's relayed frames
+// and callbacks (GameCapture.jet).
+PerfCapture: struct {
+    samples: [carriers.TraceSample],
+    profile: carriers.TraceProfile,
+    allocations: [carriers.TraceAllocation],
+    browser: [carriers.TraceBrowser],
+    game_frames: [carriers.TraceGameFrame],
+    game_draw_events: [carriers.TraceGameDrawEvent],
+    tasks: [carriers.TraceTask],
+    locks: [carriers.TraceLock],
+    io: [carriers.TraceIO],
+    native: [carriers.TraceNative],
+    spans: [carriers.TraceSpan],
+    source_identity: [carriers.SourceIdentity],
+    source_maps: [carriers.TraceSourceMap],
+    policy: carriers.CapturePolicy,
+    receipts: [shared5_mod.TraceReceiptSection],
+    task_ids: [U64:U64],
+    task_phases: [U64:String],
+}
+
+perf_capture_new: fn(profile: carriers.TraceProfile, sources: [carriers.SourceIdentity]) -> PerfCapture {
+    PerfCapture{samples: [carriers.TraceSample]{}, profile: profile.copy(), allocations: [carriers.TraceAllocation]{}, browser: [carriers.TraceBrowser]{}, game_frames: [carriers.TraceGameFrame]{}, game_draw_events: [carriers.TraceGameDrawEvent]{}, tasks: [carriers.TraceTask]{}, locks: [carriers.TraceLock]{}, io: [carriers.TraceIO]{}, native: [carriers.TraceNative]{}, spans: [carriers.TraceSpan]{}, source_identity: sources.copy(), source_maps: [carriers.TraceSourceMap]{}, policy: carriers.capture_policy_default_exclusions(), receipts: [shared5_mod.TraceReceiptSection]{}, task_ids: [U64:U64]{}, task_phases: [U64:String]{}}
 }
 
 // A run that published no observation still records its source identity and
@@ -175,62 +181,63 @@ jet_cli_perf_capture_observations: fn(capture: ^JetCLIPerfCapture, observations:
 // program too short for a sample to land in it keeps the same rows' shape
 // as one where some did. A core.game run's relayed frames join it
 // (jet_cli_perf_games_capture).
-jet_cli_perf_capture_source: fn(path: String, text: String, observations: [JetCLIPerfObservation], samples: JetCLIPerfSamples?, target: String, wall_ns: U64?) -> JetCLIPerfCapture JetCLIReadError! {
+perf_capture_source: fn(path: String, text: String, observations: [PerfObservation], samples: PerfSamples?, target: String, wall_ns: U64?) -> PerfCapture status_read.ReadError! {
     if observations.len() > 4096 {
-        return Err(jet_cli_read_error("source sampling exceeds its observation bound"))
+        return Err(status_read.read_error("source sampling exceeds its observation bound"))
     }
-    source: jet_cli_perf_source(path, text)
-    place: jet_cli_perf_run_place(source)!
-    ^sampled: TraceProfile?{None}
+    source: perf_source(path, text)
+    place: perf_run_place(source)!
+    ^sampled: carriers.TraceProfile?{None}
     if samples == .Val(found) {
-        sampled = jet_cli_perf_samples_profile(source, found, wall: place, wall_samples: U64{observations.len()})
+        sampled = perf_samples_profile(source, found, wall: place, wall_samples: U64{observations.len()})
     }
     ^cpu_samples: U64{0}
     loop observed in observations {
         if observed.live.runtime.cpu_ns != None { cpu_samples += U64{1} }
     }
-    ^identities: [SourceIdentity]{}
+    ^identities: [carriers.SourceIdentity]{}
     if sampled != None && samples == .Val(found) {
         loop other in found.sources { identities.push(other.identity.copy()) }
     }
-    profile: sampled ?? jet_cli_perf_source_profile(source, U64{observations.len()}, cpu_samples, false)!
-    identities.insert(0, source.identity)
-    ^capture: jet_cli_perf_capture_new(profile, identities)
+    profile: sampled ?? perf_source_profile(source, U64{observations.len()}, cpu_samples, false)!
+    identities.insert(0, source.identity.copy())
+    ^capture: perf_capture_new(profile, identities)
     // copy: the run symbol below keeps the path; the source map owns its own.
-    capture.source_maps.push(trace_source_map_jet_with_source(path.copy(), text) !! return Err(jet_cli_read_error(err.message)))
+    capture.source_maps.push(carriers.trace_source_map_jet_with_source(path.copy(), text) !! return Err(status_read.read_error(err.message)))
     if observations.len() == 0 { return Ok(capture) }
-    jet_cli_perf_window(^capture.profile, observations[observations.len() - 1].live.runtime)
+    perf_window(^capture.profile, observations[observations.len() - 1].live.runtime)
     if source.run_span != None {
-        jet_cli_perf_capture_observations(^capture, observations, JetSymbolRef{path: path.copy(), name: "run"}, target, wall_ns)!
+        perf_capture_observations(^capture, observations, carriers.JetSymbolRef{path: path.copy(), name: "run"}, target, wall_ns)!
     }
-    jet_cli_perf_games_capture(^capture, observations, path)!
+    perf_games_capture(^capture, observations, path)!
     Ok(capture)
 }
 
-jet_cli_perf_capture_browser: fn(browser: JetCLIPerfBrowser, observations: [JetCLIPerfObservation], target: String) -> JetCLIPerfCapture JetCLIReadError! {
-    ^capture: jet_cli_perf_capture_new(trace_profile_unsupported("browser relay supplies compiler-checked symbol identities, not parser-span samples"), browser.sources)
+perf_capture_browser: fn(browser: PerfBrowser, observations: [PerfObservation], target: String) -> PerfCapture status_read.ReadError! {
+    ^capture: perf_capture_new(carriers.trace_profile_unsupported("browser relay supplies compiler-checked symbol identities, not parser-span samples"), browser.sources)
     capture.browser = browser.rows.copy()
     capture.source_maps = browser.source_maps.copy()
     capture.policy.browser_rows_truncated = browser.truncated
     if observations.len() > 0 {
-        ^symbol: JetSymbolRef?{None}
+        ^symbol: carriers.JetSymbolRef?{None}
         loop source in capture.source_identity {
             loop named in source.symbols {
                 if symbol == None || (named.name == "run" && named.kind == "fn") {
-                    symbol = Val(JetSymbolRef{path: source.path, name: named.name})
+                    symbol = Val(carriers.JetSymbolRef{path: source.path.copy(), name: named.name.copy()})
                 }
             }
         }
-        checked: symbol ?? return Err(jet_cli_read_error("browser runtime facts require a compiler-provided symbol"))
-        jet_cli_perf_capture_observations(^capture, observations, checked, target, None)!
+        checked: symbol ?? return Err(status_read.read_error("browser runtime facts require a compiler-provided symbol"))
+        perf_capture_observations(^capture, observations, checked, target, None)!
     }
     Ok(capture)
 }
 
 // Only the shared JetTrace codec writes bytes, then authenticates its own wire.
-jet_cli_perf_capture_bytes: fn(capture: JetCLIPerfCapture, command: String, argv: [String], toolchain: TraceToolchain, hardware: TraceHardware) -> [U8] JetCLIReadError! {
-    skeleton: TraceSkeleton{command: command.copy(), argv: argv.copy(), toolchain: toolchain.copy(), hardware: hardware.copy(), capture_policy: capture.policy.copy(), samples: capture.samples.copy(), profile: capture.profile.copy(), allocations: capture.allocations.copy(), browser: capture.browser.copy(), game_frames: capture.game_frames.copy(), game_draw_events: capture.game_draw_events.copy(), tasks: capture.tasks.copy(), locks: capture.locks.copy(), io: capture.io.copy(), native: capture.native.copy(), spans: capture.spans.copy(), receipt_sections: capture.receipts.copy(), source_identity: capture.source_identity.copy(), source_maps: capture.source_maps.copy()}
-    bytes: build_skeleton_bytes(skeleton) !! return Err(jet_cli_read_error(err.message))
-    _: verify_jettrace(bytes) !! return Err(jet_cli_read_error(err.message))
+perf_capture_bytes: fn(capture: PerfCapture, command: String, argv: [String], toolchain: carriers.TraceToolchain, hardware: carriers.TraceHardware) -> [U8] status_read.ReadError! {
+    skeleton: shared5_mod.TraceSkeleton{command: command.copy(), argv: argv.copy(), toolchain: toolchain.copy(), hardware: hardware.copy(), capture_policy: capture.policy.copy(), samples: capture.samples.copy(), profile: capture.profile.copy(), allocations: capture.allocations.copy(), browser: capture.browser.copy(), game_frames: capture.game_frames.copy(), game_draw_events: capture.game_draw_events.copy(), tasks: capture.tasks.copy(), locks: capture.locks.copy(), io: capture.io.copy(), native: capture.native.copy(), spans: capture.spans.copy(), receipt_sections: capture.receipts.copy(), source_identity: capture.source_identity.copy(), source_maps: capture.source_maps.copy()}
+    bytes: trace.build_skeleton_bytes(skeleton) !! return Err(status_read.read_error(err.message))
+    _: trace.verify_jettrace(bytes) !! return Err(status_read.read_error(err.message))
     Ok(bytes)
+}
 }

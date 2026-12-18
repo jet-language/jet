@@ -47,6 +47,8 @@ MachineFacts: struct {
     files: String?{None},
     processes: String?{None},
     env: String?{None},
+    log: String?{None},
+    db: String?{None},
     // The page's DOM, storage and JavaScript bridge.
     browser: String?{None},
     gpu: String?{None},
@@ -56,6 +58,11 @@ MachineFacts: struct {
     // `core.tasks.Scheduler`, which the build binds the runtime's queue to.
     // None keeps the runtime's own first-in, first-out queue.
     scheduler: String?{None},
+
+    // Whether this machine provides the native C-ABI foreign-call service.
+    priv has_native_ffi: fn(self) -> Bool {
+        self.ffi != None
+    }
 
     // Single ordered table mapping each machine service slot to the effect it
     // supplies (in Prelude effect-root declaration order). Absent providers
@@ -73,21 +80,27 @@ MachineFacts: struct {
             MachineEffectSlot{effect: "Env", provided: self.env != None},
             MachineEffectSlot{effect: "Exec", provided: self.processes != None},
             MachineEffectSlot{effect: "GPU", provided: self.gpu != None},
-            // The browser carries the JavaScript bridge, so a page lacks only
-            // the C side of foreign calls.
-            MachineEffectSlot{
-                effect: if self.browser == None { "FFI" } else { "c.FFI" },
-                provided: self.ffi != None,
-            },
+            // Native-ABI foreign calls require a native FFI provider, keyed on
+            // the open `FFI` root rather than any package alias.
+            MachineEffectSlot{effect: "FFI", provided: self.has_native_ffi()},
             MachineEffectSlot{effect: "Browser", provided: self.browser != None},
             MachineEffectSlot{effect: "Panic", provided: self.panic != None},
             MachineEffectSlot{effect: "Mem.Alloc", provided: self.allocator != None},
         }
     }
 
-    // The provider string configured for an effect or target service name, or
-    // None when the machine lacks it.
+    /// The provider string configured for an effect or target service name, or
+    /// None when the machine lacks it.
+    ///
+    /// ```jet
+    /// facts: MachineFacts{triple: "x86_64-unknown-linux-gnu", layout: MachineLayout{pointer_bits: 64, word_bits: 64, cache_line: 64, atomic_bits: 64}, allocator: Val("libc"), panic: Val("stderr"), byte_sink: Val("stdio")}
+    /// facts.provider("IO") ?? "none" // => stdio
+    /// facts.provider("GPU") ?? "none" // => none
+    /// ```
     provider: fn(self, effect: String) -> String? {
+        if effect == "FFI" || effect.ends_with(".FFI") || effect.ends_with("/FFI") {
+            return self.ffi.copy()
+        }
         if effect == {
             "Net" -> self.sockets.copy()
             "FS" -> self.files.copy()
@@ -96,9 +109,10 @@ MachineFacts: struct {
             "Time.Wait" -> self.sleep.copy()
             "Rand" -> self.entropy.copy()
             "Env" -> self.env.copy()
+            "Log" -> self.log.copy()
+            "DB" -> self.db.copy()
             "Exec" -> self.processes.copy()
             "GPU" -> self.gpu.copy()
-            "FFI" | "c.FFI" -> self.ffi.copy()
             "Browser" -> self.browser.copy()
             "Panic" -> self.panic.copy()
             "Mem.Alloc" -> self.allocator.copy()
@@ -107,8 +121,14 @@ MachineFacts: struct {
         }
     }
 
-    // The effects every artifact built for the machine is denied, one for
-    // each service it lacks, in the order the effect roots are declared.
+    /// The effects every artifact built for the machine is denied, one for
+    /// each service it lacks, in the order the effect roots are declared.
+    ///
+    /// ```jet
+    /// facts: MachineFacts{triple: "wasm32-unknown-unknown", layout: MachineLayout{pointer_bits: 32, word_bits: 32, cache_line: 64, atomic_bits: 32}, allocator: None, panic: None}
+    /// facts.row().contains("!Net") // => true
+    /// facts.row().contains("!Mem.Alloc") // => true
+    /// ```
     row: fn(self) -> [String] {
         ^denied: [String]{}
         loop slot in self.effect_slots() {

@@ -2,21 +2,16 @@
 // through the Core trait `core.args.CLIDecode` implemented by `#CLI`
 // expansion (`core.cli`) with no compiler special route.
 use {
-    jet_driver.[
-        JetDriverAuthorizedSourceFile,
-        JetDriverAuthorizedSourceRoot,
-        JetDriverAuthorizedSourceSnapshot,
-        JetDriverCompileMode,
-        JetDriverLoweringInputsResult,
-        jet_driver_has_errors,
-        jet_driver_lowering_inputs,
-        jet_driver_runtime_interface_sources,
-    ]
-    jet_cli.[jet_cli_builtin_core_rows, jet_cli_driver_request]
-    jet_sema.[SchemaSnapshots]
+    shared4: jet_driver.shared4
+    shared5: jet_cli.shared5
+    shared3: jet_sema.shared3
+}
+use {
+    pipeline: jet_driver.pipeline
+    runtime_interface: jet_driver.runtime_interface
 }
 
-CLI_ARGS_DECODE_SOURCE: `use args: core.args
+SOURCE: `use args: core.args
 
 #CLI
 Tool: struct {
@@ -37,7 +32,7 @@ run: fn() [FieldError]! {
 }
 `
 
-CLI_ARGS_DECODE_PLAIN_SOURCE: `use args: core.args
+PLAIN_SOURCE: `use args: core.args
 
 Plain: struct {
     count: Int{1},
@@ -49,40 +44,39 @@ run: fn() [FieldError]! {
 }
 `
 
-cli_args_decode_front: fn(source: String) -> JetDriverLoweringInputsResult Err! {
-    snapshot: JetDriverAuthorizedSourceSnapshot{
-        roots: [JetDriverAuthorizedSourceRoot]{
-            JetDriverAuthorizedSourceRoot{
+decode_front: fn(source: String) -> pipeline.LoweringInputsResult Err! {
+    snapshot: shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{
+            shared4.AuthorizedSourceRoot{
                 canonical_path: "/cli-args-decode",
                 identity: "cli-args-decode-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/cli-args-decode/main.jet", relative_path: "main.jet", identity: "cli-args-decode-file", source: source.copy()}},
-                foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
+                files: [shared4.AuthorizedSourceFile]{shared4.AuthorizedSourceFile{path: "/cli-args-decode/main.jet", relative_path: "main.jet", identity: "cli-args-decode-file", source: source.copy()}},
             },
         },
         entry_root_identity: "cli-args-decode-root",
         entry_path: "/cli-args-decode/main.jet",
     }
-    ^core_rows: jet_cli_builtin_core_rows()
-    core_rows.extend(jet_driver_runtime_interface_sources())
-    ^request: jet_cli_driver_request(snapshot, core_rows, Val(1), JetDriverCompileMode.Program)
-    request.schema_snapshots = Val(SchemaSnapshots{})
-    jet_driver_lowering_inputs(request, None)!
+    ^core_rows: shared5.builtin_core_rows()
+    core_rows.extend(runtime_interface.sources2())
+    ^request: shared5.driver_request(snapshot, core_rows, Val(1), shared4.CompileMode.Program)
+    request.schema_snapshots = Val(shared3.Snapshots{})
+    pipeline.lowering_inputs(request, None)!
 }
 
-cli_args_decode_findings: fn(front: JetDriverLoweringInputsResult) -> [String] {
+decode_findings: fn(front: pipeline.LoweringInputsResult) -> [String] {
     [loop diagnostic in front.compile.diagnostics { "{diagnostic.code} {diagnostic.what}" }]
 }
 
 #Test("args.decode dispatches through core.args.CLIDecode directly and generically") {
-    front: cli_args_decode_front(CLI_ARGS_DECODE_SOURCE)!
-    assert(front.compile.complete && front.compile.internal_problem == None && !jet_driver_has_errors(front.compile.diagnostics), "{front.compile.internal_problem:Debug} {cli_args_decode_findings(front)}")
+    front: decode_front(SOURCE)!
+    assert(front.compile.complete && front.compile.internal_problem == None && !shared4.has_errors2(front.compile.diagnostics), "{front.compile.internal_problem:Debug} {decode_findings(front)}")
     assert(front.inputs != None, "the checked program reaches lowering")
 }
 
 #Test("args.decode refuses a non-CLI struct through the CLIDecode trait bound") {
-    front: cli_args_decode_front(CLI_ARGS_DECODE_PLAIN_SOURCE)!
-    assert(!front.compile.complete || jet_driver_has_errors(front.compile.diagnostics), "Plain must not satisfy CLIDecode")
-    findings: cli_args_decode_findings(front)
+    front: decode_front(PLAIN_SOURCE)!
+    assert(!front.compile.complete || shared4.has_errors2(front.compile.diagnostics), "Plain must not satisfy CLIDecode")
+    findings: decode_findings(front)
     assert(findings.any(fn(row) { row.contains("CLIDecode") }), "{findings}")
 }

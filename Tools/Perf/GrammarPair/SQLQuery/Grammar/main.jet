@@ -1,0 +1,399 @@
+// The grammar arm of the sql_query grammar pair (Tools/Perf/GrammarPair.jet):
+// core.db.sql's `TokenStream` and `QueryStmt` grammars from Core/DB/SQL.jet,
+// run N times over the corpus. Hand/main.jet runs the pre-cutover `sql_tokens`
+// and `parse_sql_query` readers, and both print the exact same digest.
+use {
+    core.grammar.[Grammar]
+    core.grammar.sink.[GrammarSink]
+    files: core.files
+    text: core.text
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+#Equatable
+AggKind: enum {
+    Count,
+    Sum,
+    Avg,
+    Min,
+    Max,
+}
+
+SelectItem: enum {
+    Wildcard,
+    Field(field: String, alias: String?),
+    Aggregate(function: AggKind, field: String?, alias: String?),
+}
+
+GroupKey: enum {
+    Field(String),
+    Ordinal(Int),
+}
+
+QueryFilter: struct {
+    field: String,
+    operator: String,
+    value: String,
+}
+
+QueryOrder: struct {
+    field: String,
+    descending: Bool,
+}
+
+QueryRead: struct {
+    tokens: Int,
+    source: String,
+    projection: [SelectItem],
+    group_by: [GroupKey],
+    filter: QueryFilter?,
+    order: QueryOrder?,
+    limit: Int?,
+}
+
+// copy: Core/DB/SQL.jet `TokenStream`, `SQLTokenSink`, and `QueryStmt`.
+TokenStream: Grammar{
+        token_stream     : items+=tok_item* EOF ;
+        tok_item         : text=SQ_STR # Sq
+                         | text=DQ_STR # Dq
+                         | text=OP # Op
+                         | text=PUNCT # Punct
+                         | text=WORD # Word
+                         | text=MINUS # Minus
+                         | text=SLASH # Slash
+                         ;
+
+        LINE_COMMENT     : '--' [^\n]* -> skip ;
+        BLOCK_COMMENT    : '/*' ([^*] | '*' [^/])* '*/' -> skip ;
+        WS               : \p{White_Space}+ -> skip ;
+        SQ_STR           : '\'' ('\'\'' | [^'])* '\'' ;
+        DQ_STR           : '"' ('""' | [^"])* '"' ;
+        OP               : '==' | '!=' | '>=' | '<=' | '=' | '!' | '>' | '<' ;
+        PUNCT            : ',' | '(' | ')' | ';' ;
+        WORD             : ([^\p{White_Space},();=!><'"\-/] | '-' [^\p{White_Space},();=!><'"\-/] | '/' [^\p{White_Space},();=!><'"\-/*])+ ;
+        MINUS            : '-' ;
+        SLASH            : '/' ;
+}
+
+SQLTokenSink: struct {
+    bytes: [U8],
+    tokens: [String],
+    unclosed_comment: Bool,
+
+    impl GrammarSink {
+        open: fn(^self, _rule: Int) {}
+        close: fn(^self, _rule: Int) {}
+
+        token: fn(^self, kind: Int, start: Int, end: Int) {
+            if self.unclosed_comment { return }
+            tok: TokenStreamToken.from_int(kind) !! TokenStreamToken.Eof
+            if tok == {
+                .Ws | .LineComment | .BlockComment | .Eof -> {}
+                .Slash -> {
+                    if end < self.bytes.len() && self.bytes[end] == (U8{42}) {
+                        self.unclosed_comment = true
+                        return
+                    }
+                    self.tokens.push(String.from_bytes(self.bytes[start..<end]) !! panic("SQL token slice produced invalid UTF-8"))
+                }
+                .SqStr | .DqStr | .Op | .Punct | .Word | .Minus -> {
+                    self.tokens.push(String.from_bytes(self.bytes[start..<end]) !! panic("SQL token slice produced invalid UTF-8"))
+                }
+            }
+        }
+    }
+}
+
+QueryStmt: Grammar{
+        query_stmt    : 'SELECT'i items+=q_item (',' items+=q_item)* 'FROM'i source=q_ident where_part=q_where? group_part=q_group? order_part=q_order? limit_part=q_limit? ';'? EOF ;
+        q_item        : '*' # Wildcard
+                      | head=q_ident tail=q_tail? alias=q_alias? # Expr
+                      ;
+        q_tail        : '(' arg=q_arg ')' ;
+        q_arg         : '*' # Star
+                      | col=q_ident # Col
+                      ;
+        q_alias       : 'AS'i name=q_ident # As
+                      | name=q_ident # Bare
+                      ;
+        q_where       : 'WHERE'i field=q_ident op=CMP_OP value=q_val ;
+        q_val         : text=NUMBER # Num
+                      | text=QMARK # Hole
+                      | name=q_ident # Ident
+                      ;
+        q_group       : 'GROUP'i 'BY'i keys+=q_gkey (',' keys+=q_gkey)* ;
+        q_gkey        : text=NUMBER # Ordinal
+                      | field=q_ident # Field
+                      ;
+        q_order       : 'ORDER'i 'BY'i target=q_otarget dir=q_odir? ;
+        q_otarget     : text=NUMBER # Ordinal
+                      | field=q_ident # Field
+                      ;
+        q_odir        : 'ASC'i # Asc
+                      | 'DESC'i # Desc
+                      ;
+        q_limit       : 'LIMIT'i count=NUMBER ;
+        q_ident       : text=IDENT # Bare
+                      | text=SQ_STR # Sq
+                      | text=DQ_STR # Dq
+                      ;
+
+        LINE_COMMENT  : '--' [^\n]* -> skip ;
+        BLOCK_COMMENT : '/*' ([^*] | '*' [^/])* '*/' -> skip ;
+        WS            : \p{White_Space}+ -> skip ;
+        SQ_STR        : '\'' ('\'\'' | [^'])* '\'' ;
+        DQ_STR        : '"' ('""' | [^"])* '"' ;
+        CMP_OP        : '!=' | '>=' | '<=' | '=' | '>' | '<' ;
+        QMARK         : '?' ;
+        NUMBER        : [+\-]? [0-9]+ ('.' [0-9]+)? ([eE] [+\-]? [0-9]+)? ;
+        IDENT         : [A-Za-z_] [A-Za-z0-9_.$]* ;
+}
+
+ascii_alpha: fn(c: Int) -> Bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+
+ascii_lower: fn(s: String) -> String {
+    ^out: [U8]{}
+    loop b in s.bytes() {
+        c: Int{b}
+        if c >= 65 && c <= 90 { out.push(U8{c + 32}) } else { out.push(b) }
+    }
+    String.from_bytes(out) !! ""
+}
+
+parse_count: fn(s: String) -> Int? {
+    raw: s.bytes()
+    if raw.len() == 0 { return None }
+    loop b in raw {
+        if b < (U8{48}) || b > (U8{57}) { return None }
+    }
+    Int.parse(s) !! return None
+}
+
+unquote: fn(value: String) -> String {
+    raw: value.bytes()
+    if raw.len() < 2 { return value.copy() }
+    first: Int{raw[0]}
+    if (first != 39 && first != 34) || raw[raw.len() - 1] != raw[0] { return value.copy() }
+    ^out: [U8]{}
+    ^at: 1
+    end: raw.len() - 1
+    loop at < end {
+        b: raw[at]
+        at += 1
+        out.push(b)
+        if Int{b} == first && at < end && Int{raw[at]} == first { at += 1 }
+    }
+    String.from_bytes(out) !! ""
+}
+
+identifier: fn(value: String?) -> String? {
+    given: value.copy() ?? return None
+    raw: text.trim(given)
+    bytes: raw.bytes()
+    quoted: bytes.len() >= 2 && (bytes[0] == (U8{39}) || bytes[0] == (U8{34})) && bytes[0] == bytes[bytes.len() - 1]
+    name: text.trim(unquote(raw))
+    chars: name.bytes()
+    if chars.len() == 0 { return None }
+    first: Int{chars[0]}
+    if !quoted && !ascii_alpha(first) && first != 95 { return None }
+    loop i in 1..<chars.len() {
+        c: Int{chars[i]}
+        if !ascii_alpha(c) && !(c >= 48 && c <= 57) && c != 95 && c != 46 && c != 36 { return None }
+    }
+    Val(name)
+}
+
+sql_tokens: fn(sql: String) -> [String]? {
+    raw: sql.bytes()
+    ^sink: SQLTokenSink{bytes: raw, tokens: [String]{}, unclosed_comment: false}
+    if TokenStream.parse_into(sql, ^sink) == .Err(_) { return None }
+    if sink.unclosed_comment { return None }
+    Val(sink.tokens.copy())
+}
+
+sql_q_ident_raw: fn(id: QIdent) -> String {
+    if id == {
+        .Bare(t) -> t.copy()
+        .Sq(t) -> t.copy()
+        .Dq(t) -> t.copy()
+    }
+}
+
+sql_q_val_raw: fn(value: QVal) -> String {
+    if value == {
+        .Num(t) -> t.copy()
+        .Hole(t) -> t.copy()
+        .Ident(id) -> sql_q_ident_raw(id)
+    }
+}
+
+sql_q_alias_name: fn(alias: QAlias?) -> {ok: Bool, name: String?} {
+    chosen: alias.copy() ?? return {ok: true, name: None}
+    raw: if chosen == {
+        .As(name) -> sql_q_ident_raw(name)
+        .Bare(name) -> sql_q_ident_raw(name)
+    }
+    name: identifier(Val(raw)) ?? return {ok: false, name: None}
+    {ok: true, name: Val(name)}
+}
+
+sql_q_project_item: fn(item: QItem) -> SelectItem? {
+    if item == {
+        .Wildcard -> Val(SelectItem.Wildcard)
+        .Expr(head, tail, alias) -> {
+            name: identifier(Val(sql_q_ident_raw(head))) ?? return None
+            alias_res: sql_q_alias_name(alias)
+            if !alias_res.ok { return None }
+            call: tail.copy() ?? return Val(SelectItem.Field{field: name, alias: alias_res.name.copy()})
+            ^function: AggKind.Count
+            lower: ascii_lower(name)
+            if lower == {
+                "count" -> function = AggKind.Count
+                "sum" -> function = AggKind.Sum
+                "avg" | "average" -> function = AggKind.Avg
+                "min" -> function = AggKind.Min
+                "max" -> function = AggKind.Max
+                else -> return None
+            }
+            ^field: String?{None}
+            if call.arg == {
+                .Star -> {
+                    if function != AggKind.Count { return None }
+                }
+                .Col(col) -> {
+                    column: identifier(Val(sql_q_ident_raw(col))) ?? return None
+                    field = Val(column)
+                }
+            }
+            Val(SelectItem.Aggregate{function: function, field: field, alias: alias_res.name.copy()})
+        }
+    }
+}
+
+read_query: fn(sql: String) -> QueryRead? {
+    trimmed: text.trim(sql)
+    if trimmed == "" { return None }
+    tokens: sql_tokens(trimmed) ?? return None
+    parsed: QueryStmt.parse(trimmed) !! return None
+    ^projection: [SelectItem]{}
+    loop item in parsed.items {
+        projected: sql_q_project_item(item) ?? return None
+        projection.push(projected)
+    }
+    source: identifier(Val(sql_q_ident_raw(parsed.source))) ?? return None
+    filter: if parsed.where_part == .Val(clause) {
+        field: identifier(Val(sql_q_ident_raw(clause.field))) ?? return None
+        Val(QueryFilter{field: field, operator: clause.op.copy(), value: sql_q_val_raw(clause.value)})
+    } else { None }
+    ^group_by: [GroupKey]{}
+    if parsed.group_part == .Val(clause) {
+        loop key in clause.keys {
+            if key == {
+                .Ordinal(raw) -> {
+                    ordinal: parse_count(raw) ?? return None
+                    if ordinal == 0 { return None }
+                    group_by.push(.Ordinal(ordinal))
+                }
+                .Field(id) -> {
+                    field: identifier(Val(sql_q_ident_raw(id))) ?? return None
+                    group_by.push(.Field(field))
+                }
+            }
+        }
+    }
+    order: if parsed.order_part == .Val(clause) {
+        field: if clause.target == {
+            .Ordinal(raw) -> {
+                if parse_count(raw) == None { return None }
+                raw.copy()
+            }
+            .Field(id) -> identifier(Val(sql_q_ident_raw(id))) ?? return None
+        }
+        descending: if clause.dir == .Val(.Desc) { true } else { false }
+        Val(QueryOrder{field: field, descending: descending})
+    } else { None }
+    ^limit: Int?{None}
+    if parsed.limit_part == .Val(clause) {
+        parsed_limit: parse_count(clause.count) ?? return None
+        limit = Val(parsed_limit)
+    }
+    Val(QueryRead{tokens: tokens.len(), source: source, projection: projection, group_by: group_by, filter: filter, order: order, limit: limit})
+}
+
+corpus_queries: fn(raw: String) -> [String] {
+    ^queries: [String]{}
+    loop line in raw.split("\n") {
+        if line != "" { queries.push(line) }
+    }
+    queries
+}
+
+read_all: fn(queries: [String]) -> [QueryRead?] {
+    ^out: [QueryRead?]{}
+    loop q in queries { out.push(read_query(q)) }
+    out
+}
+
+item_sum: fn(rows: [QueryRead?]) -> Int {
+    ^sum: 0
+    loop row in rows {
+        if row == .Val(q) { sum += q.tokens + q.projection.len() + q.group_by.len() + (q.limit ?? 0) }
+    }
+    sum
+}
+
+mix: fn(hash: Int, s: String) -> Int {
+    ^h: hash
+    loop b in s.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [QueryRead?]) -> String {
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        q: row.copy() ?? {
+            refused += 1
+            hash = mix(hash, "refused")
+            skip
+        }
+        hash = mix(hash, "{q.tokens}:{q.source}:{q.projection.len()}:{q.group_by.len()}:{q.limit ?? -1}")
+        loop p in q.projection {
+            if p == {
+                .Wildcard -> hash = mix(hash, "*")
+                .Field(f, a) -> hash = mix(hash, "F:{f}:{a ?? ""}")
+                .Aggregate(fnk, f, a) -> {
+                    tag: if fnk == {
+                        .Count -> "C"
+                        .Sum -> "S"
+                        .Avg -> "A"
+                        .Min -> "N"
+                        .Max -> "X"
+                    }
+                    hash = mix(hash, "G:{tag}:{f ?? "*"}:{a ?? ""}")
+                }
+            }
+        }
+        if q.filter == .Val(flt) { hash = mix(hash, "W:{flt.field}:{flt.operator}:{flt.value}") }
+        if q.order == .Val(ord) { hash = mix(hash, "O:{ord.field}:{if ord.descending { "D" } else { "A" }}") }
+    }
+    "queries {rows.len()} refused {refused} hash {hash}"
+}
+
+run: fn(args: Args) {
+    raw: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    queries: corpus_queries(raw)
+    first: read_all(queries)
+    per_pass: item_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += item_sum(read_all(queries))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

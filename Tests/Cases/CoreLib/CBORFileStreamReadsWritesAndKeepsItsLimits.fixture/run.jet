@@ -71,11 +71,7 @@ sorted_keys_and_flush_before_the_root_ends: fn() {
     sink.write(DataEvent.Float(Float{1.5})) !! panic("value")
     sink.write(DataEvent.ObjectEnd) !! panic("end")
     sink.finish() !! panic("finish")
-    sink.finish() !! panic("repeat finish")
     assert_eq(files.read_bytes(path) !! panic("read"), [U8]{162, 97, 98, 249, 62, 0, 98, 97, 97, 1})
-    if sink.write(DataEvent.Null) == .Err(failure) {
-        assert_eq(failure.reason, "write called after finish")
-    } else { panic("write after finish must fail") }
     print("sorted keys, and a flush does not complete a container")
 }
 
@@ -89,9 +85,15 @@ incomplete_finish_and_root_total_limit: fn() {
     if sink.finish() == .Err(failure) {
         assert_eq(failure.reason, "finish requires one complete CBOR root")
     } else { panic("incomplete finish must fail") }
-    if sink.flush() == .Err(failure) {
-        assert_eq(failure.reason, "finish requires one complete CBOR root")
-    } else { panic("flush must retain first failure") }
+    assert_eq(files.read_bytes(path) !! panic("read partial"), [U8]{})
+    invalid_output: files.create("{dir.path}/invalid.cbor") !! panic("create")
+    ^invalid: cbor.writer(invalid_output) !! panic("writer")
+    invalid.write(DataEvent.ArrayStart) !! panic("start")
+    if invalid.write(DataEvent.ObjectEnd) == .Err(first) {
+        if invalid.finish() == .Err(last) {
+            assert_eq(last, first)
+        } else { panic("finish must preserve the mismatched container error") }
+    } else { panic("mismatched end must fail") }
     limited_output: files.create("{dir.path}/limit.cbor") !! panic("create")
     ^limits: EncodingLimits.safe()
     limits.max_total_bytes = Val(1)
@@ -101,6 +103,9 @@ incomplete_finish_and_root_total_limit: fn() {
     if limited.write(DataEvent.ArrayEnd) == .Err(failure) {
         assert_eq(failure.reason, "max_total_bytes 1 exceeded")
     } else { panic("root wire limit must fail") }
+    if limited.finish() == .Err(failure) {
+        assert_eq(failure.reason, "max_total_bytes 1 exceeded")
+    } else { panic("finish must preserve the root limit failure") }
     print("a sticky incomplete finish, and the total limit checked at the root")
 }
 

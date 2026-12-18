@@ -5,42 +5,20 @@
 // (sema_script_probe_recheck). A method job is its own type (SemaMethodJob),
 // so the method lists and checks never meet a top-level job.
 use {
-    jet_foundation.[InternerDelta, Span, compiler_threads_single, effect_vocabulary_module, jet_target_machine_hosted, module_intern, module_table, name_table_compilation]
-    jet_parser.[parse_source]
-    jet_driver.[jet_driver_canonical_effect_module, jet_driver_remap_parsed_program]
-    jet_sema.[
-        SemaBodyJob,
-        SemaBodyJobKind,
-        SemaMethodJob,
-        SemaMethodOwnerKind,
-        SemaBuildFacts,
-        SemaComptimeFunctionResult,
-        SemaComptimeItemValue,
-        SemaCoreBodiesCache,
-        SemaForeignProviderInput,
-        SemaParallelBody,
-        SemaPreludeConversionDemand,
-        SemaRegistrationForeignHandleFacts,
-        SemaRegistrationGraph,
-        SemaRegistrationHostHooks,
-        SemaRegistrationImportEdge,
-        SemaRegistrationModuleInput,
-        SemaRegistrationPackagePolicy,
-        SemaScriptProbe,
-        SemaSourceOrigin,
-        SemaSourceSegment,
-        SemaUnitConversion,
-        sema_check_method_jobs,
-        sema_check_registration_module_start,
-        sema_check_registration_top_level,
-        sema_collect_comptime_declarations,
-        sema_comptime_checked_function_rows,
-        sema_function_memory_plan_new,
-        sema_method_body_job,
-        sema_registration_prepare_graph,
-        sema_script_probe_open,
-        sema_script_probe_recheck,
-    ]
+    foundation: jet_foundation.common
+    parser: jet_parser.shared
+    shared4: jet_driver.shared4
+    shared3: jet_sema.shared3
+}
+use {
+    comptime_functions: jet_sema.comptime_functions
+    comptime_items: jet_sema.comptime_items
+    effect_vocabulary: jet_foundation.effect_vocabulary
+    items: jet_sema.items
+    names: jet_foundation.names
+    script_helpers: jet_sema.script_helpers
+    target_machine: jet_foundation.target_machine
+    threads: jet_foundation.threads
 }
 
 TOP_LEVEL_JOB_SOURCE: "Point: struct {{ x: Int }}\nanswer: fn() -> Int {{ 42 }}\n"
@@ -50,35 +28,33 @@ METHOD_JOB_SOURCE: "Sized: trait {{\n    size: fn(self) -> Int,\n}}\n\nPoint: st
 // A probe of `source`'s module after its declaration pass, and the type
 // delta its declaration pass and checks share.
 TopLevelJobProbe: struct {
-    probe: SemaScriptProbe,
-    type_delta: [InternerDelta],
+    probe: script_helpers.ScriptProbe,
+    type_delta: [foundation.InternerDelta],
 }
 
 top_level_job_probe: fn(source: String) -> TopLevelJobProbe {
-    parsed: parse_source(source.bytes())
+    parsed: parser.parse_source(source.bytes())
     if parsed.diagnostics.len() != 0 { panic("fixture did not parse: {parsed.diagnostics:Debug}") }
-    // The fixture's words join the compilation's names, as the loader merges
-    // each source's.
-    ^names: name_table_compilation()
-    program: jet_driver_remap_parsed_program(^names, parsed.names, parsed.program.move())
-    ^table: module_table()
-    main_id: module_intern(^table, "user/main")
-    effects: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\nPanic: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("canonical effect module declares no effects")
+    ^table: names.module_table()
+    main_id: names.module_intern(^table, "user/main")
+    effects: shared4.canonical_effect_module2(effect_vocabulary.vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\nPanic: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("canonical effect module declares no effects")
     effects_id: effects.module_identity
     file: "user/main.jet"
-    facts: SemaBuildFacts{package_name: "user", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
-    segment: SemaSourceSegment{generated: Span{start: 0, end: source.len()}, source_file: file.copy(), source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
-    input: SemaRegistrationModuleInput{package_identity: "user", module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: file, source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source.copy()}
-    graph: sema_registration_prepare_graph([SemaRegistrationModuleInput]{input, effects}, [SemaRegistrationImportEdge]{}, "user", main_id, effects_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single(), compilation_names: Val(names.move())) !! panic("registration failed {err:Debug}")
-    ^type_delta: [InternerDelta]{}
-    stage: sema_collect_comptime_declarations(^type_delta, graph, [SemaRegistrationPackagePolicy]{}, compiler_threads_single(), None) !! panic("declaration checking failed {err:Debug}")
-    probe: sema_script_probe_open(^type_delta, stage) ?? panic("the declaration pass kept no registration graph")
+    facts: shared3.BuildFacts{package_name: "user", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
+    segment: shared3.SourceSegment{generated: foundation.Span{start: 0, end: source.len()}, source_file: file.copy(), source_start: 0, line_starts: [Int]{0}, origin: shared3.SourceOrigin.Snapshot}
+    input: shared3.RegistrationModuleInput{package_identity: "user", module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: file, source_segments: [shared3.SourceSegment]{segment}, source_origin: shared3.SourceOrigin.Snapshot, program: parsed.program.move(), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: source.copy()}
+    // The parse's names, which start with the compilation's well-known
+    // prefix, are the compilation names the program's nodes carry.
+    graph: items.registration_prepare_graph([shared3.RegistrationModuleInput]{input, effects}, [shared3.RegistrationImportEdge]{}, "user", main_id, effects_id, table, [shared3.ForeignProviderInput]{}, target_machine.jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads.compiler_threads_single(), compilation_names: parsed.names.move()) !! panic("registration failed {err:Debug}")
+    ^type_delta: [foundation.InternerDelta]{}
+    stage: comptime_items.collect_comptime_declarations(^type_delta, graph, [shared3.RegistrationPackagePolicy]{}, threads.compiler_threads_single(), None) !! panic("declaration checking failed {err:Debug}")
+    probe: script_helpers.script_probe_open(^type_delta, stage) ?? panic("the declaration pass kept no registration graph")
     TopLevelJobProbe{probe: probe, type_delta: type_delta}
 }
 
 // The index of the first top-level item of `graph`'s module `module_index`
 // that is a function when `function`, else the first that is not.
-top_level_job_item: fn(graph: SemaRegistrationGraph, module_index: Int, function: Bool) -> Int {
+top_level_job_item: fn(graph: shared3.RegistrationGraph, module_index: Int, function: Bool) -> Int {
     loop index in 0..<graph.modules[module_index].program.items.len() {
         if graph.modules[module_index].program.items[index] == .Func(_) {
             if function { return index }
@@ -91,17 +67,17 @@ top_level_job_item: fn(graph: SemaRegistrationGraph, module_index: Int, function
     ^held: top_level_job_probe(TOP_LEVEL_JOB_SOURCE)
     module_index: held.probe.module_index
     other: top_level_job_item(held.probe.program.registration_graph, module_index, false)
-    ^result: sema_check_registration_module_start(^held.type_delta, held.probe.environment, held.probe.program, module_index, [SemaComptimeItemValue]{}, ^held.probe.scopes)
+    ^result: shared3.check_registration_module_start(^held.type_delta, held.probe.environment, held.probe.program, module_index, [shared3.ComptimeItemValue]{}, ^held.probe.scopes)
     reasons_before: result.incomplete_reasons.len()
     ^return_view_rows: [U32:Int]{}
-    ^ready: [SemaParallelBody]{}
-    ^ready_deltas: [InternerDelta?]{}
-    ^prelude_demands: [Int:[SemaPreludeConversionDemand]]{}
+    ^ready: [shared3.ParallelBody]{}
+    ^ready_deltas: [foundation.InternerDelta?]{}
+    ^prelude_demands: [Int:[shared3.PreludeConversionDemand]]{}
     ^scopes_changed: false
     ^functions_checked: 0
-    hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
-    ^core_cache: SemaCoreBodiesCache{}
-    sema_check_registration_top_level(^held.type_delta, held.probe.program.registration_graph, module_index, other, sema_function_memory_plan_new(), ^held.probe.environment, held.probe.program, ^held.probe.scopes, ^return_view_rows, ^ready, ^ready_deltas, hooks, ^core_cache, [SemaComptimeFunctionResult]{}, sema_comptime_checked_function_rows([SemaComptimeFunctionResult]{}), ^result, ^prelude_demands, ^scopes_changed, false, false, None, 1, false, ^functions_checked)
+    hooks: shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable}
+    ^core_cache: shared3.CoreBodiesCache{}
+    shared3.check_registration_top_level(^held.type_delta, held.probe.program.registration_graph, module_index, other, shared3.plan_new(), ^held.probe.environment, held.probe.program, ^held.probe.scopes, ^return_view_rows, ^ready, ^ready_deltas, hooks, ^core_cache, [shared3.ComptimeFunctionResult]{}, comptime_functions.comptime_checked_function_rows([shared3.ComptimeFunctionResult]{}), ^result, ^prelude_demands, ^scopes_changed, false, false, None, 1, false, ^functions_checked)
     assert(!result.complete, "a top-level job on a struct left the module complete")
     assert_eq(result.incomplete_reasons.len(), reasons_before + 1)
     assert_eq(result.incomplete_reasons[reasons_before], "top-level item {other}: it is not a function")
@@ -113,18 +89,18 @@ top_level_job_item: fn(graph: SemaRegistrationGraph, module_index: Int, function
     ^held: top_level_job_probe(TOP_LEVEL_JOB_SOURCE)
     module_index: held.probe.module_index
     other: top_level_job_item(held.probe.program.registration_graph, module_index, false)
-    missed: sema_script_probe_recheck(^held.type_delta, ^held.probe, sema_function_memory_plan_new(), SemaBodyJob{kind: SemaBodyJobKind.TopLevel, owner: other})
+    missed: script_helpers.script_probe_recheck(^held.type_delta, ^held.probe, shared3.plan_new(), shared3.BodyJob{kind: shared3.BodyJobKind.TopLevel, owner: other})
     assert(!missed.complete, "a re-check of a struct's job came back complete")
     assert(missed.value == None, "a re-check of a struct's job gave a body")
     assert(missed.incomplete_reasons == [String]{"top-level item {other}: it is not a function"}, "{missed.incomplete_reasons:Debug}")
     function: top_level_job_item(held.probe.program.registration_graph, module_index, true)
-    checked: sema_script_probe_recheck(^held.type_delta, ^held.probe, sema_function_memory_plan_new(), SemaBodyJob{kind: SemaBodyJobKind.TopLevel, owner: function})
+    checked: script_helpers.script_probe_recheck(^held.type_delta, ^held.probe, shared3.plan_new(), shared3.BodyJob{kind: shared3.BodyJobKind.TopLevel, owner: function})
     assert(checked.complete, "the re-check of `answer` is incomplete: {checked.incomplete_reasons:Debug}")
     assert(checked.value != None, "the re-check of `answer` gave no body")
 }
 
 // Whether `job` names the same method row, at the same ordinal, as `method`.
-method_job_is: fn(method: SemaMethodJob, job: SemaBodyJob) -> Bool {
+method_job_is: fn(method: shared3.MethodJob, job: shared3.BodyJob) -> Bool {
     if method.kind == {
         .Nominal -> job.kind == .NominalMethod && job.ordinal == method.ordinal && job.owner == method.owner && job.method_index == method.method_index
         .Impl -> job.kind == .ImplMethod && job.ordinal == method.ordinal && job.owner == method.owner && job.method_index == method.method_index
@@ -137,10 +113,10 @@ method_job_is: fn(method: SemaMethodJob, job: SemaBodyJob) -> Bool {
     ^scanned: 0
     ^nominal: 0
     ^implemented: 0
-    loop (index, job) in sema_check_method_jobs(^held.type_delta, graph, graph.modules[held.probe.module_index], ^scanned, false) {
-        assert(method_job_is(job, sema_method_body_job(job)), "method job {index}'s body job names another row")
+    loop (index, job) in shared3.check_method_jobs(^held.type_delta, graph, graph.modules[held.probe.module_index], ^scanned, false) {
+        assert(method_job_is(job, shared3.method_body_job(job)), "method job {index}'s body job names another row")
         assert_eq(job.ordinal, index)
-        if job.kind == SemaMethodOwnerKind.Nominal { nominal += 1 } else { implemented += 1 }
+        if job.kind == shared3.MethodOwnerKind.Nominal { nominal += 1 } else { implemented += 1 }
     }
     // `total` and the methods the compiler derives for Point.
     assert(nominal >= 1, "Point's methods gave no nominal job")
@@ -151,9 +127,9 @@ method_job_is: fn(method: SemaMethodJob, job: SemaBodyJob) -> Bool {
     ^held: top_level_job_probe(METHOD_JOB_SOURCE)
     graph: held.probe.program.registration_graph
     ^scanned: 0
-    jobs: sema_check_method_jobs(^held.type_delta, graph, graph.modules[held.probe.module_index], ^scanned, false)
+    jobs: shared3.check_method_jobs(^held.type_delta, graph, graph.modules[held.probe.module_index], ^scanned, false)
     loop job in jobs {
-        checked: sema_script_probe_recheck(^held.type_delta, ^held.probe, sema_function_memory_plan_new(), sema_method_body_job(job))
+        checked: script_helpers.script_probe_recheck(^held.type_delta, ^held.probe, shared3.plan_new(), shared3.method_body_job(job))
         assert(checked.complete, "a method's re-check is incomplete: {checked.incomplete_reasons:Debug}")
         assert(checked.value != None, "a method's re-check gave no body")
     }

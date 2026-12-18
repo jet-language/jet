@@ -1,0 +1,43 @@
+package: {
+    name: "tooling_compute_fft"
+    version: "0.1.0"
+    authority: { allow: [IO] }
+}
+
+// The rank-1 real FFT returns the complex spectrum as interleaved
+// (real, imaginary) pairs, twice the input length, for every length:
+// empty, singleton, a power of two, a prime and a composite length.
+use {
+    compute: core.compute
+    math: core.math
+}
+
+spectrum_of: fn(label: String, input: [Float], expected: [Float]) {
+    signal: compute.from_list(input) !! panic("signal")
+    spectrum: compute.fft(signal) !! panic("fft")
+    actual: compute.to_list(spectrum)
+    ^error: Float{0.0}
+    if actual.len() == expected.len() {
+        loop index in 0..<expected.len() { error += math.abs(actual[index] - expected[index]) }
+    }
+    print("{label}:shape={compute.shape(spectrum)} match={actual.len() == expected.len() && error < 0.000000001}")
+}
+
+run: fn() {
+    spectrum_of("empty", [Float]{}, [Float]{})
+    spectrum_of("singleton", [5.0], [5.0, 0.0])
+    spectrum_of("power_of_two_4", [1.0, 2.0, 3.0, 4.0], [10.0, 0.0, -2.0, 2.0, -2.0, 0.0, -2.0, -2.0])
+    spectrum_of("power_of_two_8", [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0], [8.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    spectrum_of("prime_3", [1.0, 2.0, 3.0], [6.0, 0.0, -1.5, 0.8660254037844386, -1.5, -0.8660254037844386])
+    spectrum_of("prime_5", [0.0, 1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.30901699437494745, -0.9510565162951535, -0.8090169943749475, -0.5877852522924731, -0.8090169943749475, 0.5877852522924731, 0.30901699437494745, 0.9510565162951535])
+    spectrum_of("composite_6", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [21.0, 0.0, -3.0, 5.196152422706632, -3.0, 1.7320508075688772, -3.0, 0.0, -3.0, -1.7320508075688772, -3.0, -5.196152422706632])
+
+    square: compute.zeros([2, 2]) !! panic("square")
+    print("rank_2_refused:{compute.fft(square) == .Err(.RankMismatch)}")
+
+    seed: compute.matrix(1, 1, 2.0) !! panic("seed")
+    tile: compute.matmul_f32_tile(seed, seed) !! panic("tile")
+    narrow: compute.reshape(tile, [1]) !! panic("reshape")
+    narrow_spectrum: compute.fft(narrow) !! panic("fft f32")
+    print("f32:{compute.to_list(narrow_spectrum)} kept_profile={compute.placement(narrow_spectrum).contains("profile=F32Strict+Reproducible")}")
+}

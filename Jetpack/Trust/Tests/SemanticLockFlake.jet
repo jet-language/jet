@@ -1,51 +1,44 @@
 // The pinned fixture's flake.nix and flake.lock are inlined; its expected
 // values are the literals asserted below. Claims that write project files
 // wait for the file boundary.
-use jetpack_trust.[
-    FlakeComposition,
-    FlakeGraph,
-    FlakeOutputKind,
-    LockInput,
-    SemanticLockFile,
-    TrustError,
-    trust_flake_find_node,
-    trust_flake_lock_node_name,
-    trust_json_object,
-    trust_json_parse,
-    trust_json_string_field,
-    trust_parse_semantic_lock,
-    trust_text_replace_all,
-    trust_write_semantic_lock,
-]
-
-trust_test_flake: fn(text: String) -> FlakeGraph {
-    FlakeGraph.parse("flake.nix", text) !! panic("flake should parse")
+use flake_model: jetpack_trust.flake_model
+use {
+    flake_lock: jetpack_trust.flake_lock
+    jetpack_trust_mod: jetpack_trust.common
+    lock_codec: jetpack_trust.lock_codec
+    lock_record: jetpack_trust.lock_record
+    shared3: jetpack_trust.shared3
+    trust_text: jetpack_trust.trust_text
 }
 
-trust_test_flake_error: fn(text: String) -> TrustError {
-    if FlakeGraph.parse("flake.nix", text) == {
+trust_test_flake: fn(text: String) -> shared3.FlakeGraph {
+    shared3.FlakeGraph.parse("flake.nix", text) !! panic("flake should parse")
+}
+
+trust_test_flake_error: fn(text: String) -> jetpack_trust_mod.TrustError {
+    if shared3.FlakeGraph.parse("flake.nix", text) == {
         .Ok(_) -> panic("expected the flake to fail closed")
         .Err(error) -> error
     }
 }
 
-trust_test_locked_flake: fn(text: String, lock: String) -> FlakeGraph {
-    FlakeGraph.parse_with_lock("flake.nix", text, Val(lock), true) !! panic("locked flake should parse")
+trust_test_locked_flake: fn(text: String, lock: String) -> shared3.FlakeGraph {
+    shared3.FlakeGraph.parse_with_lock("flake.nix", text, Val(lock), true) !! panic("locked flake should parse")
 }
 
-trust_test_locked_flake_error: fn(text: String, lock: String) -> TrustError {
-    if FlakeGraph.parse_with_lock("flake.nix", text, Val(lock), true) == {
+trust_test_locked_flake_error: fn(text: String, lock: String) -> jetpack_trust_mod.TrustError {
+    if shared3.FlakeGraph.parse_with_lock("flake.nix", text, Val(lock), true) == {
         .Ok(_) -> panic("expected the locked flake to fail closed")
         .Err(error) -> error
     }
 }
 
-trust_test_restored: fn(graph: FlakeGraph) -> FlakeGraph {
-    FlakeGraph.from_semantic_lock(".jet/lock", graph.semantic_lock()) !! panic("the semantic lock should restore the graph")
+trust_test_restored: fn(graph: shared3.FlakeGraph) -> shared3.FlakeGraph {
+    shared3.FlakeGraph.from_semantic_lock(".jet/lock", graph.semantic_lock()) !! panic("the semantic lock should restore the graph")
 }
 
 // The `Io` reason, or "" for any other failure.
-trust_test_io_reason: fn(error: TrustError) -> String {
+trust_test_io_reason: fn(error: jetpack_trust_mod.TrustError) -> String {
     if error == {
         .IO(reason) -> reason
         .EmptyInputName | .DuplicateInput(_) | .ConflictingInput(_, _) | .MissingFollows(_, _) | .FollowsCycle(_) | .MissingRevision(_) | .InvalidAssignment(_) | .StaleSemanticLock(_) | .Rejected(_) | .Grant(_) | .Secret(_) | .Root(_) | .Pin(_) -> ""
@@ -53,8 +46,8 @@ trust_test_io_reason: fn(error: TrustError) -> String {
 }
 
 trust_test_json_object: fn(text: String) -> [String:Dyn] {
-    if trust_json_parse(text) == {
-        .Parsed(tree) -> trust_json_object(tree) ?? panic("expected a JSON object")
+    if flake_lock.trust_json_parse(text) == {
+        .Parsed(tree) -> flake_lock.trust_json_object(tree) ?? panic("expected a JSON object")
         .Failed(reason) -> panic("JSON should parse: {reason}")
     }
 }
@@ -171,13 +164,13 @@ TRUST_TEST_STAGE_A_LOCK: #run { `{
     )
     ^package_outputs: [String]{}
     loop output in graph.outputs {
-        if output.kind == FlakeOutputKind.Package { package_outputs.push(output.attribute) }
+        if output.kind == flake_model.FlakeOutputKind.Package { package_outputs.push(output.attribute.copy()) }
     }
     assert_eq(package_outputs, [String]{"fetched"})
 }
 
 #Test("pinned flake lock fixture preserves nodes edges and registry resolution") {
-    graph: FlakeGraph.parse_with_lock("Tests/Fixtures/NixCompat/stage-a-flake.nix", TRUST_TEST_STAGE_A_FLAKE, Val(TRUST_TEST_STAGE_A_LOCK), true) !! panic("the pinned fixture should parse")
+    graph: shared3.FlakeGraph.parse_with_lock("Tests/Fixtures/NixCompat/stage-a-flake.nix", TRUST_TEST_STAGE_A_FLAKE, Val(TRUST_TEST_STAGE_A_LOCK), true) !! panic("the pinned fixture should parse")
     ^expected_revisions: [String:String]{}
     expected_revisions["flake-utils"] = "11707dc2f618dd54ca8739b309ec4fc024de578b"
     expected_revisions["nixpkgs"] = "148bab9c1c3c53136ecb44a6ea356a0ed5b39b06"
@@ -185,9 +178,9 @@ TRUST_TEST_STAGE_A_LOCK: #run { `{
         assert_eq(input.revision, expected_revisions.get(input.name) ?? panic("unexpected input {input.name}"))
     }
     ^node_names: [String]{}
-    loop node in graph.lock_nodes { node_names.push(node.name) }
+    loop node in graph.lock_nodes { node_names.push(node.name.copy()) }
     assert_eq(node_names, [String]{"flake-utils", "nixpkgs", "root", "systems"})
-    flake_utils: trust_flake_find_node(graph.lock_nodes, "flake-utils") ?? panic("flake-utils node")
+    flake_utils: shared3.trust_flake_find_node(graph.lock_nodes, "flake-utils") ?? panic("flake-utils node")
     assert_eq(flake_utils.inputs[0].name, "systems")
     assert_eq(flake_utils.inputs[0].target, "[\"systems\"]")
 
@@ -195,9 +188,9 @@ TRUST_TEST_STAGE_A_LOCK: #run { `{
     assert_eq(registry.alias, "nixpkgs")
     assert_eq(registry.node, "nixpkgs")
     locked: trust_test_json_object(registry.locked)
-    assert_eq(trust_json_string_field(locked, "type"), Val("github"))
-    assert_eq(trust_json_string_field(locked, "owner"), Val("NixOS"))
-    assert_eq(trust_json_string_field(locked, "repo"), Val("nixpkgs"))
+    assert_eq(shared3.trust_json_string_field(locked, "type"), Val("github"))
+    assert_eq(shared3.trust_json_string_field(locked, "owner"), Val("NixOS"))
+    assert_eq(shared3.trust_json_string_field(locked, "repo"), Val("nixpkgs"))
 
     restored: trust_test_restored(graph)
     assert_eq(restored, graph)
@@ -274,9 +267,9 @@ TRUST_TEST_STAGE_A_LOCK: #run { `{
     assert_eq(graph.registries[0].node, "nixpkgs")
     assert_eq(trust_test_restored(graph), graph)
 
-    wrong_ref: trust_text_replace_all(lock, "\"ref\": \"nixos-unstable\"", "\"ref\": \"nixos-24.11\"")
+    wrong_ref: trust_text.replace_all(lock, "\"ref\": \"nixos-unstable\"", "\"ref\": \"nixos-24.11\"")
     assert(trust_test_io_reason(trust_test_locked_flake_error(source, wrong_ref)).contains("different source URL"))
-    wrong_query: trust_text_replace_all(lock, "\"dir\": \"lib\"", "\"dir\": \"share\"")
+    wrong_query: trust_text.replace_all(lock, "\"dir\": \"lib\"", "\"dir\": \"share\"")
     assert(trust_test_io_reason(trust_test_locked_flake_error(source, wrong_query)).contains("different source URL"))
 }
 
@@ -288,12 +281,12 @@ TRUST_TEST_STAGE_A_LOCK: #run { `{
   "systems": { "inputs": {} }
 }`,
     )
-    through_root: if trust_flake_lock_node_name(Val(Dyn.Array([Dyn]{Dyn.Text("flake-utils"), Dyn.Text("systems")})), nodes, "root") == {
+    through_root: if shared3.trust_flake_lock_node_name(Val(Dyn.Array([Dyn]{Dyn.Text("flake-utils"), Dyn.Text("systems")})), nodes, "root") == {
         .Ok(name) -> name
         .Err(error) -> panic("the follow path should resolve")
     }
     assert_eq(through_root, Val("systems"))
-    direct: if trust_flake_lock_node_name(Val(Dyn.Array([Dyn]{Dyn.Text("systems")})), nodes, "flake-utils") == {
+    direct: if shared3.trust_flake_lock_node_name(Val(Dyn.Array([Dyn]{Dyn.Text("systems")})), nodes, "flake-utils") == {
         .Ok(name) -> name
         .Err(error) -> panic("the direct reference should resolve")
     }
@@ -446,9 +439,9 @@ TRUST_TEST_STAGE_A_LOCK: #run { `{
 }
 
 #Test("semantic lock requires every flake input record") {
-    ^lock: SemanticLockFile.empty()
-    lock.inputs = [LockInput]{LockInput{name: "nixpkgs", url: "github:NixOS/nixpkgs", follows: ""}}
-    missing: if FlakeGraph.from_semantic_lock("flake.nix", lock) == {
+    ^lock: lock_record.SemanticLockFile.empty()
+    lock.inputs = [lock_record.LockInput]{lock_record.LockInput{name: "nixpkgs", url: "github:NixOS/nixpkgs", follows: ""}}
+    missing: if shared3.FlakeGraph.from_semantic_lock("flake.nix", lock) == {
         .Ok(_) -> false
         .Err(error) -> if error == {
             .MissingRevision(input) -> input == "nixpkgs"
@@ -461,15 +454,15 @@ TRUST_TEST_STAGE_A_LOCK: #run { `{
 #Test("a changed flake rejects a stale semantic lock") {
     source: `{ inputs.nixpkgs.url = "github:NixOS/nixpkgs?rev=0123456789abcdef0123456789abcdef01234567"; }`
     graph: trust_test_flake(source)
-    lock_body: trust_write_semantic_lock(graph.semantic_lock())
-    locked: FlakeGraph.from_semantic_lock("flake.nix", trust_parse_semantic_lock(lock_body)) !! panic("the written lock should restore")
-    current: FlakeGraph.parse_with_lock("flake.nix", source, None, false) !! panic("unchanged flake should project")
+    lock_body: lock_codec.trust_write_semantic_lock(graph.semantic_lock())
+    locked: shared3.FlakeGraph.from_semantic_lock("flake.nix", lock_codec.trust_parse_semantic_lock(lock_body)) !! panic("the written lock should restore")
+    current: shared3.FlakeGraph.parse_with_lock("flake.nix", source, None, false) !! panic("unchanged flake should project")
     unchanged_ok: if locked.ensure_current(current) == {
         .Ok(_) -> true
         .Err(_) -> false
     }
     assert(unchanged_ok, "an unchanged flake keeps its lock")
-    changed: FlakeGraph.parse_with_lock("flake.nix", "{source}\n# changed\n", None, false) !! panic("changed flake should project")
+    changed: shared3.FlakeGraph.parse_with_lock("flake.nix", "{source}\n# changed\n", None, false) !! panic("changed flake should project")
     stale: if locked.ensure_current(changed) == {
         .Ok(_) -> false
         .Err(error) -> if error == {
@@ -504,7 +497,7 @@ TRUST_TEST_STAGE_A_LOCK: #run { `{
     )
     assert_eq(
         graph.composition,
-        Val(FlakeComposition{
+        Val(flake_model.FlakeComposition{
             framework: "flake-parts",
             modules: [String]{"./parts/dev.nix"},
             module_sources: [String]{},

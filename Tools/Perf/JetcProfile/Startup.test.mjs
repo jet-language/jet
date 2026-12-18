@@ -19,17 +19,17 @@ const events = (parse, end) => [
   { name: entry, cat: 'parse', ph: 'E', ts: parse + 1 },
   { name: 'compile', cat: 'compile', ph: 'E', ts: end },
 ].map(event => ({ pid: 42, tid: 1, ...event }));
-const timing = wall => `Elapsed (wall clock) time (h:mm:ss or m:ss): ${wall}\n`;
 const receipt = identity => ({ complete: true, report_count: 0, source_bytes: 123, selected_factory_tier: 'Aot', actual_factory_tier: 'Aot', compiler_identity: identity });
 const receiptText = identity => Object.entries(receipt(identity)).map(([key, value]) => `${key}=${value}`).join('\n') + '\n';
 const row = ns => ({ receipt: receipt('compiler'), source_sha256: 'c'.repeat(64), artifact_sha256: 'a'.repeat(64), timing: { wall_ns: ns, compile_ns: ns, pre_parse_ns: ns } });
 
-test('startup timings use compile and first parse trace boundaries plus process wall time', () => {
-  assert.deepEqual(startupTiming(events(101, 201), timing('0:03.33'), entry), { wall_ns: 3330000000n, compile_ns: 200000n, pre_parse_ns: 100000n });
-  assert.equal(startupTiming(events(101, 201), timing('1:02:03.33'), entry).wall_ns, 3723330000000n);
-  assert.throws(() => startupTiming(events(1, 201), timing('0:03.33'), entry), /boundaries/);
-  assert.throws(() => startupTiming(events(101, 101), timing('0:03.33'), entry), /boundaries/);
-  assert.throws(() => startupTiming(events(101, 201), '', entry), /wall time/);
+test('startup timings use compile and first parse trace boundaries plus the process window', () => {
+  assert.deepEqual(startupTiming(events(101, 201), 3330, entry), { wall_ns: 3330000000n, compile_ns: 200000n, pre_parse_ns: 100000n });
+  assert.equal(startupTiming(events(101, 201), 3723330, entry).wall_ns, 3723330000000n);
+  assert.throws(() => startupTiming(events(1, 201), 3330, entry), /boundaries/);
+  assert.throws(() => startupTiming(events(101, 101), 3330, entry), /boundaries/);
+  assert.throws(() => startupTiming(events(101, 201), NaN, entry), /missing process wall time/);
+  assert.throws(() => startupTiming(events(101, 201), 0, entry), /invalid process wall time/);
 });
 
 test('startup receipt parses the actual line-oriented canonical Aot receipt', () => {
@@ -75,7 +75,7 @@ test('completed trace consumes the actual open stream and rejects corrupt or unb
 });
 
 test('startup selected-entry boundaries reject missing, ambiguous and wrong-thread spans', () => {
-  const wall = timing('0:03.33');
+  const wall = 3330;
   const good = events(101, 201);
   assert.throws(() => startupTiming(good, wall, 'other.jet'), /missing or ambiguous/);
   assert.throws(() => startupTiming(good.slice(0, -1), wall, entry), /missing or ambiguous/);
@@ -127,9 +127,8 @@ test('startup filesystem cell reads matching immutable trial evidence and reject
         fs.writeFileSync(path.join(dir, 'trace.json'), trace);
         fs.writeFileSync(path.join(dir, 'invocation.json'), JSON.stringify({
           source_root: inputRoot, source_sha256, entry, trace_sha256: digest(trace),
-          process_pid: processIdentity.pid, process_started_unix_ms: processIdentity.startedUnixMs, process_finished_unix_ms: processIdentity.finishedUnixMs,
+          process_pid: processIdentity.pid, process_started_unix_ms: processIdentity.startedUnixMs, process_finished_unix_ms: processIdentity.startedUnixMs + (arm === 'plain' ? 3330 : 2000),
         }));
-        fs.writeFileSync(path.join(dir, 'time.txt'), timing(arm === 'plain' ? '0:03.33' : '0:02.00'));
       }
     }
     const result = compareStartupDirectory(root);

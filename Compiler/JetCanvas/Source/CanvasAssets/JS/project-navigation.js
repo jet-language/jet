@@ -950,7 +950,7 @@
       const scope = fact.scope ? `scope ${fact.scope}` : "scope from source";
       return `<div class="signature-board" data-event-kind="${escapeAttr(fact.kind)}"><div class="signature-head"><div><span class="sig-eyebrow">${escapeHtml(eventFactLabel(fact))}</span><b>${escapeHtml(fact.receiver || fact.kind)}</b><code>${escapeHtml(type)}</code></div>${jumpButton(fact.source_span, "Open Source")}</div><div class="lane-meta">${escapeHtml(scope)} · source-backed · ${escapeHtml(fact.lifetime || "EventScope-owned")}</div><code>${escapeHtml(fact.source || "")}</code></div>`;
     }).join("");
-    panel.innerHTML = `<section class="project-section"><div class="lane-head"><h3>Events</h3><span class="lane-meta">${dispatchers.length}</span></div><div class="edit-grid"><button type="button" data-event-actions>Open Event Actions</button></div>${rows || "<div class=\"tag\">no core.event calls</div>"}</section>`;
+    panel.innerHTML = `<section class="project-section"><div class="lane-head"><h3>Events</h3><span class="lane-meta">${dispatchers.length}</span></div><div class="edit-grid"><button type="button" data-event-actions>Open Event Actions</button></div>${rows || "<div class=\"tag\">no core.events calls</div>"}</section>`;
     panel.querySelectorAll("[data-event-jump]").forEach((button) => {
       button.addEventListener("click", () => {
         const target = jumps[Number(button.getAttribute("data-event-jump"))];
@@ -962,7 +962,7 @@
     });
     panel.querySelectorAll("[data-event-actions]").forEach((button) => {
       button.addEventListener("click", () => {
-        openGraphActionPalette(window.innerWidth / 2 - 210, 72, "core.event");
+        openGraphActionPalette(window.innerWidth / 2 - 210, 72, "core.events");
       });
     });
     window.__jetCanvasEventsPanel = {
@@ -1166,7 +1166,7 @@
       color = state.color || color;
     } else if (hoverPin) {
       title = "Pin";
-      detail = pinName(hoverPin) + " : " + exactPinType(hoverPin);
+      detail = pinTooltipText(hoverPin);
       color = colorForType(hoverPin.type || "Value");
     }
     wireStatus.style.setProperty("--wire-color", color);
@@ -1435,6 +1435,9 @@
     }
     if (node.staged) actions.unshift({ title: "Delete Staged Node", detail: "local view", group: "Edit", run: () => { removeStagedNode(node.node_id); drawGraph(latestDoc); } });
     if (graphForFunctionName(node.title)) actions.unshift({ title: "Open Function", detail: "function", group: "Graph", run: () => openFunctionGraph(node.title) });
+    const helperCall = helperCallOfNode(graph, node);
+    if (helperCall) actions.unshift({ title: "Inline Helper", detail: "checked source transaction", group: "Refactor", run: () => inlineHelperCall(helperCall) });
+    if (node.collapsed_region_id) actions.unshift({ title: "Extract Helper", detail: "source transaction", group: "Collapse", run: () => extractCollapsedRegion(node) });
     return actions;
   }
 
@@ -1610,6 +1613,31 @@
     if (!graph) return false;
     switchGraph(graph.graph_id, { toast: "Opened " + graph.title });
     return true;
+  }
+
+  // Extract the statements a collapsed region views into a helper whose
+  // parameters and return are the region's tunnel pins.
+  function extractCollapsedRegion(node) {
+    if (!latestDoc || !node || !node.collapsed_region_id) return;
+    const suggested = String(node.title || "helper").toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "") || "helper";
+    const name = window.prompt("Helper function", /^[a-z_]/.test(suggested) ? suggested : "helper_" + suggested);
+    if (!name) return;
+    postTransaction({ schema_version: 1, op: "extract_collapsed_region", revision: latestDoc.revision, region_id: node.collapsed_region_id, function: name.trim() });
+  }
+
+  // The inline expression of `node` that calls a function this file draws as
+  // a graph: the call Inline Helper replaces with the helper's body.
+  function helperCallOfNode(graph, node) {
+    return (graph.inline_exprs || []).find((expr) => {
+      if (expr.node_id !== node.node_id) return false;
+      const call = /^([A-Za-z_][A-Za-z0-9_]*)\(/.exec(String(expr.source || ""));
+      return !!call && !!graphForFunctionName(call[1]);
+    }) || null;
+  }
+
+  function inlineHelperCall(expr) {
+    if (!latestDoc || !expr) return;
+    postTransaction({ schema_version: 1, op: "inline_helper_call", revision: latestDoc.revision, inline_expr_id: expr.inline_expr_id });
   }
 
   function debugStorageKey(doc) {

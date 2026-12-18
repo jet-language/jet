@@ -3,22 +3,34 @@
 // types the script's own statements give them, which only a check of the
 // generated `run: fn` (sema_script_entry) knows, and a parameter is `^` when
 // a check of the function's body finds it written.
-use jet_foundation.[ASTTables, AST_NODE_GENERATED, AccessConvention, BodyTree, DIAGNOSTIC_ERROR, DeclID, Diagnostic, ExprNode, FnBody, Func, Interner, InternerDelta, InternerRemap, Item, ModuleID, NAME_RUN, NameTable, Span, Symbol, SymbolKind, TEffectSpan, TFuncKind, TLocal, TTypeDef, Type, TypeID, TypeKind, ast_add_expr_ident, ast_copy_item, ast_expr_call, ast_expr_ident, ast_expr_kind, ast_name_text, ast_over_expr_ident, ast_over_expr_kind, ast_over_name_text, ast_stmt_kind, ast_stmt_val, ast_visit_body, body_node, body_stmt, body_tree_remap_types, body_type_id, checked_builtin_mutates_receiver, compiler_transfer_rows, decl_table_add, decl_table_index, delta_has_rows, diagnostic_with_label, fn_body_remap_types, interner_merge_delta, module_text, name_column, name_column_get, name_column_set_first, name_column_table, symbol_is_local, symbol_key_text, symbol_local_keys_text, type_id_remap, type_kind, types_syntax]
+use foundation: jet_foundation.common
+use {
+    body: jet_foundation.body
+    body_remap: jet_foundation.body_remap
+    cost_facts: jet_foundation.cost_facts
+    declarations_mod: jet_foundation.declarations_mod
+    diagnostic_mod: jet_foundation.diagnostic
+    names_mod: jet_foundation.names
+    type_id_ops: jet_foundation.type_id_ops
+    types_mod: jet_foundation.types
+    views: jet_foundation.views
+    walk: jet_foundation.walk
+}
 
 // A script variable as the script's own statements bind it: its checked type,
 // and whether it is a changeable binding a function may change.
-SemaScriptVariable: struct {
-    ty: Type,
+ScriptVariable: struct {
+    ty: foundation.Type,
     mutable: Bool,
 }
 
 // A check of one module's functions against one declaration pass, whose
 // reports are dropped.
-SemaScriptProbe: struct {
+ScriptProbe: struct {
     module_index: Int,
-    environment: SemaScopeEnvironment,
-    program: SemaProgramTables,
-    scopes: SemaScopeTable,
+    environment: shared3.ScopeEnvironment,
+    program: shared3.ProgramTables,
+    scopes: shared3.ScopeTable,
 }
 
 // For each script variable in `names`, by its row there, how the entry's
@@ -27,11 +39,11 @@ SemaScriptProbe: struct {
 // dropped: a call to a function whose extra parameters aren't written yet is
 // refused there, and the real check reports it. A name whose binding didn't
 // check has None. `stage` is the probe's own and is used up.
-sema_script_entry_local_types: fn(type_delta: ^[InternerDelta], ast_names: NameTable, stage: ^^SemaComptimeDeclarationStage, names: [String]) -> [SemaScriptVariable?] {
-    ^found: [loop _ in names { SemaScriptVariable?{None} }]
-    ^probe: sema_script_probe_open(^type_delta, stage) ?? return found
-    function: sema_script_probe_check(^type_delta, ast_names, ^probe, "run") ?? return found
-    sema_script_entry_bound_types(probe.program.registration_graph.interner, type_delta, function, names, ^found)
+script_entry_local_types: fn(type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, stage: ^^shared3.ComptimeDeclarationStage, names: [String]) -> [ScriptVariable?] {
+    ^found: [loop _ in names { ScriptVariable?{None} }]
+    ^probe: script_probe_open(^type_delta, stage) ?? return found
+    function: script_probe_check(^type_delta, ast_names, ^probe, "run") ?? return found
+    script_entry_bound_types(probe.program.registration_graph.interner, type_delta, function, names, ^found)
     found
 }
 
@@ -42,18 +54,18 @@ sema_script_entry_local_types: fn(type_delta: ^[InternerDelta], ast_names: NameT
 // write checks; one the body only reads becomes a read parameter. A
 // parameter a call passes on to another script function's parameter is not
 // written here: the caller chains the callee's writes. `stage` is used up.
-sema_script_helper_writes: fn(type_delta: ^[InternerDelta], ast_names: NameTable, stage: ^^SemaComptimeDeclarationStage, functions: [String], candidates: [[String]]) -> [[String]?] {
+script_helper_writes: fn(type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, stage: ^^shared3.ComptimeDeclarationStage, functions: [String], candidates: [[String]]) -> [[String]?] {
     ^written: [loop _ in functions { [String]?{None} }]
-    ^probe: sema_script_probe_open(^type_delta, stage) ?? return written
+    ^probe: script_probe_open(^type_delta, stage) ?? return written
     loop (row, names) in candidates {
         if names.len() == 0 { skip }
-        function: sema_script_probe_check(^type_delta, ast_names, ^probe, functions[row]) ?? skip
-        passed: sema_script_passed_on(function.tree)
+        function: script_probe_check(^type_delta, ast_names, ^probe, functions[row]) ?? skip
+        passed: script_passed_on(function.tree)
         ^writes: [String]{}
         loop parameter in function.params {
             // copy: the checked body keeps its parameter's name; the answer holds its own
-            if names.contains(parameter.name) && sema_script_body_writes(function.tree, parameter.local, passed) {
-                writes.push(parameter.name)
+            if names.contains(parameter.name) && script_body_writes(function.tree, parameter.local, passed) {
+                writes.push(parameter.name.copy())
             }
         }
         written[row] = Val(writes)
@@ -61,58 +73,58 @@ sema_script_helper_writes: fn(type_delta: ^[InternerDelta], ast_names: NameTable
     written
 }
 
-sema_script_probe_open: fn(type_delta: ^[InternerDelta], stage: ^^SemaComptimeDeclarationStage) -> SemaScriptProbe? {
+script_probe_open: fn(type_delta: ^[foundation.InternerDelta], stage: ^^shared3.ComptimeDeclarationStage) -> ScriptProbe? {
     ^declarations: stage
     taken: declarations.graph.move()
     declarations.graph = None
     graph: taken.move() ?? return None
     entry: graph.entry_module_identity
-    sema_script_probe_over(^type_delta, graph, ^declarations.modules, entry)
+    script_probe_over(^type_delta, graph, ^declarations.modules, entry)
 }
 
 // A probe of the module `module_identity` of `graph`. The program's types
 // come from `modules`, a declaration pass's or a check's. The probe takes
 // the graph and those rows.
-sema_script_probe_over: fn(type_delta: ^[InternerDelta], graph: ^^SemaRegistrationGraph, modules: ^[SemaGraphModuleResult], module_identity: ModuleID) -> SemaScriptProbe? {
-    module_index: sema_registration_module_index(graph, module_identity) ?? return None
-    ^types: [TTypeDef]{}
+script_probe_over: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.RegistrationGraph, modules: ^[shared3.GraphModuleResult], module_identity: names_mod.ModuleID) -> ScriptProbe? {
+    module_index: shared3.registration_module_index2(graph, module_identity) ?? return None
+    ^types: [foundation.TTypeDef]{}
     loop row in 0..<modules.len() {
-        compiler_transfer_rows<TTypeDef>(^types, ^modules[row].declarations.type_defs)
+        foundation.compiler_transfer_rows<foundation.TTypeDef>(^types, ^modules[row].declarations.type_defs)
     }
-    fixed_length_write_params: sema_fixed_length_write_params_in_graph(^type_delta, graph)
-    ^program: sema_program_tables_init(^type_delta, ^^graph, types)
-    ^environment: sema_check_pass_environment(^program, fixed_length_write_params, SemaComptimeBodyValues{})
-    scopes: sema_check_module_summary_scope_init(environment, program, module_index)
-    sema_scope_environment_enter_module(^environment, program, module_index, SemaComptimeBodyValues{})
-    Val(SemaScriptProbe{module_index: module_index, environment: environment, program: program, scopes: scopes})
+    fixed_length_write_params: shared3.fixed_length_write_params_in_graph(^type_delta, graph)
+    ^program: shared3.program_tables_init(^type_delta, ^^graph, types)
+    ^environment: shared3.check_pass_environment(^program, fixed_length_write_params, shared3.ComptimeBodyValues{})
+    scopes: shared3.check_module_summary_scope_init(environment, program, module_index)
+    shared3.scope_environment_enter_module(^environment, program, module_index, shared3.ComptimeBodyValues{})
+    Val(ScriptProbe{module_index: module_index, environment: environment, program: program, scopes: scopes})
 }
 
 // The probe moved to the module `module_identity`, whose scope its next
 // checks read: false when its graph has no such module.
-sema_script_probe_enter: fn(probe: ^SemaScriptProbe, module_identity: ModuleID) -> Bool {
+script_probe_enter: fn(probe: ^ScriptProbe, module_identity: names_mod.ModuleID) -> Bool {
     ^found: Int?{None}
     graph: probe.program.registration_graph
-    found = sema_registration_module_index(graph, module_identity)
+    found = shared3.registration_module_index2(graph, module_identity)
     module_index: found ?? return false
     if module_index == probe.module_index { return true }
-    probe.scopes = sema_check_module_summary_scope_init(probe.environment, probe.program, module_index)
-    sema_scope_environment_enter_module(^probe.environment, probe.program, module_index, SemaComptimeBodyValues{})
+    probe.scopes = shared3.check_module_summary_scope_init(probe.environment, probe.program, module_index)
+    shared3.scope_environment_enter_module(^probe.environment, probe.program, module_index, shared3.ComptimeBodyValues{})
     probe.module_index = module_index
     true
 }
 
 // The checked body of the entry's top-level function `name`.
-sema_script_probe_check: fn(type_delta: ^[InternerDelta], ast_names: NameTable, probe: ^SemaScriptProbe, name: String) -> FnBody? {
+script_probe_check: fn(type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, probe: ^ScriptProbe, name: String) -> foundation.FnBody? {
     graph: probe.program.registration_graph
-    item_index: sema_script_entry_function_item(ast_names, graph.modules[probe.module_index].program.items, name) ?? return None
-    ^dropped: [Diagnostic]{}
-    ^calls: [SemaCallSiteFact]{}
-    ^requests: [SemaComptimeRequest]{}
-    ^references: [SemaNameReferenceFact]{}
-    checked: sema_script_probe_check_item(^type_delta, probe.program.registration_graph.modules[probe.environment.module_row].program.tables, probe.program.registration_graph, item_index, probe.module_index, sema_function_memory_plan_new(), ^probe.environment, probe.program, ^probe.scopes, ^dropped, ^calls, ^requests, ^references) ?? return None
-    remap: sema_script_probe_merge_delta(^probe)
+    item_index: script_entry_function_item(ast_names, graph.modules[probe.module_index].program.items, name) ?? return None
+    ^dropped: [foundation.Diagnostic]{}
+    ^calls: [shared3.CallSiteFact]{}
+    ^requests: [shared3.ComptimeRequest]{}
+    ^references: [shared3.NameReferenceFact]{}
+    checked: script_probe_check_item(^type_delta, probe.program.registration_graph.modules[probe.environment.module_row].program.tables, probe.program.registration_graph, item_index, probe.module_index, shared3.plan_new(), ^probe.environment, probe.program, ^probe.scopes, ^dropped, ^calls, ^requests, ^references) ?? return None
+    remap: script_probe_merge_delta(^probe)
     ^function: checked.value.move() ?? return None
-    if remap == .Val(renumber) { fn_body_remap_types(^function, renumber) }
+    if remap == .Val(renumber) { body_remap.fn_body_remap_types(^function, renumber) }
     Val(function.move())
 }
 
@@ -120,12 +132,12 @@ sema_script_probe_check: fn(type_delta: ^[InternerDelta], ast_names: NameTable, 
 // `module_index` against `plan`, read once here (`graph` is `program`'s
 // registration graph, a read parameter so the function is borrowed); None
 // when that item is not a function.
-sema_script_probe_check_item: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, item_index: Int, module_index: Int, plan: SemaFunctionMemoryPlan, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, diagnostics: ^[Diagnostic], calls: ^[SemaCallSiteFact], requests: ^[SemaComptimeRequest], references: ^[SemaNameReferenceFact]) -> SemaFunctionResult? {
+script_probe_check_item: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, graph: shared3.RegistrationGraph, item_index: Int, module_index: Int, plan: shared3.Plan, environment: ^shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: ^shared3.ScopeTable, diagnostics: ^[foundation.Diagnostic], calls: ^[shared3.CallSiteFact], requests: ^[shared3.ComptimeRequest], references: ^[shared3.NameReferenceFact]) -> shared3.FunctionResult? {
     if graph.modules[module_index].program.items[item_index] == .Func(declaration) {
-        job: SemaBodyJob{kind: SemaBodyJobKind.TopLevel, owner: item_index}
-        owner_id: sema_check_registered_function_id(job, declaration, module_index, environment, program)
-        position: sema_check_registered_memory_position(job, declaration, module_index, plan, environment, program)
-        return Val(sema_function_check_registered(^type_delta, tables, job, declaration, module_index, plan, position, owner_id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, sema_host_services_unavailable(), ^diagnostics, ^calls, ^requests, ^references))
+        job: shared3.BodyJob{kind: shared3.BodyJobKind.TopLevel, owner: item_index}
+        owner_id: shared3.check_registered_function_id(job, declaration, module_index, environment, program)
+        position: shared3.check_registered_memory_position(job, declaration, module_index, plan, environment, program)
+        return Val(shared3.function_check_registered(^type_delta, tables, job, declaration, module_index, plan, position, owner_id, foundation.TFuncKind.TopLevel, false, ^environment, program, ^scopes, shared3.host_services_unavailable(), ^diagnostics, ^calls, ^requests, ^references))
     }
     None
 }
@@ -135,11 +147,11 @@ sema_script_probe_check_item: fn(type_delta: ^[InternerDelta], tables: ASTTables
 // renumbering of what names them there; None when it interned none. Each
 // check takes its rows, whether its body is kept or not: a delta left in
 // the scope would read a name interned after it as one of its own rows.
-sema_script_probe_merge_delta: fn(probe: ^SemaScriptProbe) -> InternerRemap? {
+script_probe_merge_delta: fn(probe: ^ScriptProbe) -> foundation.InternerRemap? {
     delta: probe.scopes.type_delta.pop() ?? return None
-    if !delta_has_rows(delta) { return None }
+    if !type_id_ops.delta_has_rows(delta) { return None }
     graph: probe.program.registration_graph.in_place()
-    Val(interner_merge_delta(^graph.interner, delta.move()))
+    Val(foundation.interner_merge_delta(^graph.interner, delta.move()))
 }
 
 // A function no registration holds, checked by a probe
@@ -147,11 +159,11 @@ sema_script_probe_merge_delta: fn(probe: ^SemaScriptProbe) -> InternerRemap? {
 // couldn't make one, the check's reports, whether it finished, and what its
 // body propagates (SemaFunctionFailureFacts), which no failure solve reads:
 // the body keeps its declared carrier (sema_eval_held_failure_settle).
-SemaScriptProbeChecked: struct {
-    function: FnBody?,
-    diagnostics: [Diagnostic],
+ScriptProbeChecked: struct {
+    function: foundation.FnBody?,
+    diagnostics: [foundation.Diagnostic],
     complete: Bool,
-    failure: SemaFunctionFailureFacts?{None},
+    failure: shared3.FunctionFailureFacts?{None},
 }
 
 // `func`, a top-level function of the probe's module that no registration
@@ -165,27 +177,27 @@ SemaScriptProbeChecked: struct {
 // kept. A name the module already binds is not checked. No effect pass runs
 // over it: its own effects and the functions it calls are gathered from its
 // calls, as a lambda's are (sema_expression_lambda_add_call_effects).
-sema_script_probe_check_func: fn(type_delta: ^[InternerDelta], probe: ^SemaScriptProbe, tables: ASTTables, func: Func) -> SemaScriptProbeChecked {
-    ^diagnostics: [Diagnostic]{}
+script_probe_check_func: fn(type_delta: ^[foundation.InternerDelta], probe: ^ScriptProbe, tables: foundation.ASTTables, func: foundation.Func) -> ScriptProbeChecked {
+    ^diagnostics: [foundation.Diagnostic]{}
     ast_names: probe.program.registration_graph.interner.names
-    module_name: sema_scope_environment_module_text(probe.environment, probe.program)
-    key: symbol_key_text(SymbolKind.Function, module_name, "", ast_name_text(ast_names, func.name))
-    symbol: sema_script_probe_symbol(probe.program.registration_graph.interner, ^type_delta, tables, probe, func, key) ?? return SemaScriptProbeChecked{function: None, diagnostics: diagnostics, complete: false}
-    mark: sema_scope_mark(^probe.scopes)
-    if !sema_scope_add_module_symbol(^probe.scopes, symbol, key) {
-        sema_scope_rollback(^probe.scopes, mark)
-        return SemaScriptProbeChecked{function: None, diagnostics: diagnostics, complete: false}
+    module_name: shared3.scope_environment_module_text(probe.environment, probe.program)
+    key: types_mod.symbol_key_text(types_mod.SymbolKind.Function, module_name, "", names_mod.ast_name_text(ast_names, func.name))
+    symbol: script_probe_symbol(probe.program.registration_graph.interner, ^type_delta, tables, probe, func, key) ?? return ScriptProbeChecked{function: None, diagnostics: diagnostics, complete: false}
+    mark: shared3.scope_mark2(^probe.scopes)
+    if !shared3.scope_add_module_symbol(^probe.scopes, symbol, key) {
+        shared3.scope_rollback(^probe.scopes, mark)
+        return ScriptProbeChecked{function: None, diagnostics: diagnostics, complete: false}
     }
-    ^call_facts: [SemaCallSiteFact]{}
-    ^requests: [SemaComptimeRequest]{}
-    ^references: [SemaNameReferenceFact]{}
-    checked: sema_function_check_shared(^type_delta, tables, func, key, TFuncKind.TopLevel, false, probe.environment, probe.program, ^probe.scopes, sema_host_services_unavailable(), ^diagnostics, ^call_facts, ^requests, ^references)
-    sema_scope_rollback(^probe.scopes, mark)
-    remap: sema_script_probe_merge_delta(^probe)
-    ^function: checked.value.move() ?? return SemaScriptProbeChecked{function: None, diagnostics: diagnostics, complete: false}
-    if remap == .Val(renumber) { fn_body_remap_types(^function, renumber) }
-    sema_script_probe_call_effects(probe.program, ^function, call_facts)
-    SemaScriptProbeChecked{function: Val(function.move()), diagnostics: diagnostics, complete: checked.complete, failure: checked.failure.move()}
+    ^call_facts: [shared3.CallSiteFact]{}
+    ^requests: [shared3.ComptimeRequest]{}
+    ^references: [shared3.NameReferenceFact]{}
+    checked: shared3.shared2(^type_delta, tables, func, key, foundation.TFuncKind.TopLevel, false, probe.environment, probe.program, ^probe.scopes, shared3.host_services_unavailable(), ^diagnostics, ^call_facts, ^requests, ^references)
+    shared3.scope_rollback(^probe.scopes, mark)
+    remap: script_probe_merge_delta(^probe)
+    ^function: checked.value.move() ?? return ScriptProbeChecked{function: None, diagnostics: diagnostics, complete: false}
+    if remap == .Val(renumber) { body_remap.fn_body_remap_types(^function, renumber) }
+    script_probe_call_effects(probe.program, ^function, call_facts)
+    ScriptProbeChecked{function: Val(function.move()), diagnostics: diagnostics, complete: checked.complete, failure: checked.failure.move()}
 }
 
 // The debugger's answer (EvalProbe.jet) for `expression`, parsed at `at` in
@@ -202,23 +214,23 @@ sema_script_probe_check_func: fn(type_delta: ^[InternerDelta], probe: ^SemaScrip
 // the statement it lies in, its types named in the held graph's interner
 // (sema_script_probe_merge_delta); None when no function holds `at` or none
 // answers.
-sema_script_probe_answer: fn(type_delta: ^[InternerDelta], probe: ^SemaScriptProbe, plan: SemaFunctionMemoryPlan, at: Int, probe_tables: ^^ASTTables, expression: ExprNode) -> SemaEvalProbeAnswer? {
+script_probe_answer: fn(type_delta: ^[foundation.InternerDelta], probe: ^ScriptProbe, plan: shared3.Plan, at: Int, probe_tables: ^^foundation.ASTTables, expression: foundation.ExprNode) -> shared3.Answer? {
     module_index: probe.module_index
-    job: sema_script_probe_job(^type_delta, probe.program.registration_graph, module_index, at) ?? return None
-    asked: SemaEvalProbe{module_identity: probe.program.registration_graph.modules[module_index].module_identity, offset: at, tables: probe_tables.move(), expressions: [ExprNode]{expression}}
-    probe.program.registration_graph.eval_probes = Val(sema_eval_probes([SemaEvalProbe]{asked.move()}))
-    checked: sema_script_probe_recheck(^type_delta, ^probe, plan, job)
+    job: script_probe_job(^type_delta, probe.program.registration_graph, module_index, at) ?? return None
+    asked: shared3.EvalProbe{module_identity: probe.program.registration_graph.modules[module_index].module_identity, offset: at, tables: probe_tables.move(), expressions: [foundation.ExprNode]{expression}}
+    probe.program.registration_graph.eval_probes = Val(shared3.eval_probes([shared3.EvalProbe]{asked.move()}))
+    checked: script_probe_recheck(^type_delta, ^probe, plan, job)
     probe.program.registration_graph.eval_probes = None
-    remap: sema_script_probe_merge_delta(^probe)
-    ^chosen: SemaEvalProbeAnswer?{None}
+    remap: script_probe_merge_delta(^probe)
+    ^chosen: shared3.Answer?{None}
     loop answer in checked.eval_answers.move() {
         if chosen == None || answer.exact { chosen = Val(answer) }
     }
     ^answered: chosen.move() ?? return None
     if remap == .Val(renumber) {
-        answered.value_type = type_id_remap(answered.value_type, renumber)
+        answered.value_type = foundation.type_id_remap(answered.value_type, renumber)
         loop index in 0..<answered.captures.len() {
-            answered.captures[index].ty = type_id_remap(answered.captures[index].ty, renumber)
+            answered.captures[index].ty = foundation.type_id_remap(answered.captures[index].ty, renumber)
         }
     }
     Val(answered.move())
@@ -228,58 +240,58 @@ sema_script_probe_answer: fn(type_delta: ^[InternerDelta], probe: ^SemaScriptPro
 // (sema_script_probe_answer), its reports and facts dropped. A method
 // checks with its owner's generic parameters, as the program's check
 // prepares it (sema_check_registration_method).
-sema_script_probe_recheck: fn(type_delta: ^[InternerDelta], probe: ^SemaScriptProbe, plan: SemaFunctionMemoryPlan, job: SemaBodyJob) -> SemaFunctionResult {
+script_probe_recheck: fn(type_delta: ^[foundation.InternerDelta], probe: ^ScriptProbe, plan: shared3.Plan, job: shared3.BodyJob) -> shared3.FunctionResult {
     module_index: probe.module_index
-    ^dropped: [Diagnostic]{}
-    ^calls: [SemaCallSiteFact]{}
-    ^requests: [SemaComptimeRequest]{}
-    ^references: [SemaNameReferenceFact]{}
+    ^dropped: [foundation.Diagnostic]{}
+    ^calls: [shared3.CallSiteFact]{}
+    ^requests: [shared3.ComptimeRequest]{}
+    ^references: [shared3.NameReferenceFact]{}
     if job.kind == {
-        .TopLevel -> sema_script_probe_check_item(^type_delta, probe.program.registration_graph.modules[probe.environment.module_row].program.tables, probe.program.registration_graph, job.owner, module_index, plan, ^probe.environment, probe.program, ^probe.scopes, ^dropped, ^calls, ^requests, ^references) ?? sema_function_check_unavailable("", "top-level item {job.owner}: it is not a function")
-        .NominalMethod -> sema_script_probe_recheck_method(^type_delta, probe.program.registration_graph.modules[probe.environment.module_row].program.tables, SemaMethodJob{ordinal: job.ordinal, kind: SemaMethodOwnerKind.Nominal, owner: job.owner, method_index: job.method_index}, probe.program.registration_graph.modules[module_index].nominals[job.owner].methods[job.method_index].declaration, module_index, plan, probe.environment, probe.program, ^probe.scopes, ^dropped, ^calls, ^requests, ^references)
-        .ImplMethod -> sema_script_probe_recheck_method(^type_delta, probe.program.registration_graph.modules[probe.environment.module_row].program.tables, SemaMethodJob{ordinal: job.ordinal, kind: SemaMethodOwnerKind.Impl, owner: job.owner, method_index: job.method_index}, probe.program.registration_graph.modules[module_index].impls[job.owner].methods[job.method_index].declaration, module_index, plan, probe.environment, probe.program, ^probe.scopes, ^dropped, ^calls, ^requests, ^references)
+        .TopLevel -> script_probe_check_item(^type_delta, probe.program.registration_graph.modules[probe.environment.module_row].program.tables, probe.program.registration_graph, job.owner, module_index, plan, ^probe.environment, probe.program, ^probe.scopes, ^dropped, ^calls, ^requests, ^references) ?? shared3.function_check_unavailable("", "top-level item {job.owner}: it is not a function")
+        .NominalMethod -> script_probe_recheck_method(^type_delta, probe.program.registration_graph.modules[probe.environment.module_row].program.tables, shared3.MethodJob{ordinal: job.ordinal, kind: shared3.MethodOwnerKind.Nominal, owner: job.owner, method_index: job.method_index}, probe.program.registration_graph.modules[module_index].nominals[job.owner].methods[job.method_index].declaration, module_index, plan, probe.environment, probe.program, ^probe.scopes, ^dropped, ^calls, ^requests, ^references)
+        .ImplMethod -> script_probe_recheck_method(^type_delta, probe.program.registration_graph.modules[probe.environment.module_row].program.tables, shared3.MethodJob{ordinal: job.ordinal, kind: shared3.MethodOwnerKind.Impl, owner: job.owner, method_index: job.method_index}, probe.program.registration_graph.modules[module_index].impls[job.owner].methods[job.method_index].declaration, module_index, plan, probe.environment, probe.program, ^probe.scopes, ^dropped, ^calls, ^requests, ^references)
     }
 }
 
 // sema_script_probe_recheck of method `method`, whose method row's
 // declaration is `declaration`.
-sema_script_probe_recheck_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, method: SemaMethodJob, declaration: Func, module_index: Int, plan: SemaFunctionMemoryPlan, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, diagnostics: ^[Diagnostic], calls: ^[SemaCallSiteFact], requests: ^[SemaComptimeRequest], references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
-    job: sema_method_body_job(method)
-    owner_id: sema_check_registered_function_id(job, declaration, module_index, environment, program)
-    position: sema_check_registered_memory_position(job, declaration, module_index, plan, environment, program)
-    input: sema_check_method_input(^type_delta, method, module_index, plan, position, environment, program)
-    raw: sema_check_registered_raw_protocol_return(method, module_index, environment, program)
-    sema_function_check_registered_on_thread(^type_delta, tables, job, declaration, module_index, plan, input.memory_position, owner_id, input.function_kind, raw, input.generic_params, environment, program, ^scopes, sema_host_services_unavailable(), ^diagnostics, ^calls, ^requests, ^references)
+script_probe_recheck_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, method: shared3.MethodJob, declaration: foundation.Func, module_index: Int, plan: shared3.Plan, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: ^shared3.ScopeTable, diagnostics: ^[foundation.Diagnostic], calls: ^[shared3.CallSiteFact], requests: ^[shared3.ComptimeRequest], references: ^[shared3.NameReferenceFact]) -> shared3.FunctionResult {
+    job: shared3.method_body_job(method)
+    owner_id: shared3.check_registered_function_id(job, declaration, module_index, environment, program)
+    position: shared3.check_registered_memory_position(job, declaration, module_index, plan, environment, program)
+    input: shared3.check_method_input(^type_delta, method, module_index, plan, position, environment, program)
+    raw: shared3.check_registered_raw_protocol_return(method, module_index, environment, program)
+    shared3.function_check_registered_on_thread(^type_delta, tables, job, declaration, module_index, plan, input.memory_position, owner_id, input.function_kind, raw, input.generic_params, environment, program, ^scopes, shared3.host_services_unavailable(), ^diagnostics, ^calls, ^requests, ^references)
 }
 
 // The job of the function of `graph`'s module `module_index` whose body
 // holds `at`, the innermost (sema_script_probe_answer). A body the compiler
 // generated has no stop of its own (sema_eval_walk_open).
-sema_script_probe_job: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, at: Int) -> SemaBodyJob? {
-    ^found: SemaBodyJob?{None}
+script_probe_job: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_index: Int, at: Int) -> shared3.BodyJob? {
+    ^found: shared3.BodyJob?{None}
     ^width: -1
     loop (index, item) in graph.modules[module_index].program.items {
         if item == .Func(func) {
-            if !func.compiler_generated && sema_script_probe_inside(func.span, at, width) {
-                found = Val(SemaBodyJob{kind: SemaBodyJobKind.TopLevel, owner: index})
+            if !func.compiler_generated && script_probe_inside(func.span, at, width) {
+                found = Val(shared3.BodyJob{kind: shared3.BodyJobKind.TopLevel, owner: index})
                 width = func.span.end - func.span.start
             }
         }
     }
     ^scanned: 0
-    loop job in sema_check_method_jobs(^type_delta, graph, graph.modules[module_index], ^scanned, false) {
+    loop job in shared3.check_method_jobs(^type_delta, graph, graph.modules[module_index], ^scanned, false) {
         owner: job.owner
         row: job.method_index
         if job.kind == {
             .Nominal -> {
-                if sema_script_probe_method_inside(graph.modules[module_index].nominals[owner].methods[row].declaration, at, width) {
-                    found = Val(sema_method_body_job(job))
+                if script_probe_method_inside(graph.modules[module_index].nominals[owner].methods[row].declaration, at, width) {
+                    found = Val(shared3.method_body_job(job))
                     width = graph.modules[module_index].nominals[owner].methods[row].declaration.span.end - graph.modules[module_index].nominals[owner].methods[row].declaration.span.start
                 }
             }
             .Impl -> {
-                if sema_script_probe_method_inside(graph.modules[module_index].impls[owner].methods[row].declaration, at, width) {
-                    found = Val(sema_method_body_job(job))
+                if script_probe_method_inside(graph.modules[module_index].impls[owner].methods[row].declaration, at, width) {
+                    found = Val(shared3.method_body_job(job))
                     width = graph.modules[module_index].impls[owner].methods[row].declaration.span.end - graph.modules[module_index].impls[owner].methods[row].declaration.span.start
                 }
             }
@@ -288,37 +300,38 @@ sema_script_probe_job: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationG
     found
 }
 
-sema_script_probe_method_inside: fn(declaration: Func, at: Int, width: Int) -> Bool {
-    !declaration.compiler_generated && sema_script_probe_inside(declaration.span, at, width)
+script_probe_method_inside: fn(declaration: foundation.Func, at: Int, width: Int) -> Bool {
+    !declaration.compiler_generated && script_probe_inside(declaration.span, at, width)
 }
 
 // Whether `span` holds `at` and is narrower than `width` (-1: none yet).
-sema_script_probe_inside: fn(span: Span, at: Int, width: Int) -> Bool {
+script_probe_inside: fn(span: foundation.Span, at: Int, width: Int) -> Bool {
     at >= span.start && at < span.end && (width < 0 || span.end - span.start < width)
 }
 
 // The module scope's symbol of `func`, a top-level function of the probe's
 // module keyed `key` whose nodes are rows of `tables`, with no id.
-sema_script_probe_symbol: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, probe: SemaScriptProbe, func: Func, key: String) -> Symbol? {
-    ^symbol: sema_item_symbol(type_table, ^type_delta, probe.program.registration_graph.interner.names, tables, Item.Func{value: func.copy()}, probe.environment.module_identity, sema_scope_environment_module_text(probe.environment, probe.program), probe.environment.source_file, probe.environment.source_origin, probe.environment.source_segments) ?? return None
-    symbol.ty = Val(types_syntax(type_table, type_delta, sema_function_symbol_type(type_table, ^type_delta, probe.program.registration_graph.interner.names, tables, tables, func, false, key, probe.environment.source_file, probe.environment.source_origin, probe.environment.source_segments)))
+script_probe_symbol: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, probe: ScriptProbe, func: foundation.Func, key: String) -> types_mod.Symbol? {
+    seg_guard: probe.environment.source_segments.guard_read()
+    ^symbol: shared3.item_symbol(type_table, ^type_delta, probe.program.registration_graph.interner.names, tables, foundation.Item.Func{value: func.copy()}, probe.environment.module_identity, shared3.scope_environment_module_text(probe.environment, probe.program), probe.environment.source_file, probe.environment.source_origin, seg_guard.value) ?? return None
+    symbol.ty = Val(foundation.types_syntax(type_table, type_delta, shared3.function_symbol_type(type_table, ^type_delta, probe.program.registration_graph.interner.names, tables, tables, func, false, key, probe.environment.source_file, probe.environment.source_origin, seg_guard.value)))
     Val(symbol)
 }
 
 // The effects of `function`, a probe's check, from its calls `call_facts`:
 // no effect pass runs over it, so its own effects and the functions it
 // calls are gathered as a lambda's are (sema_expression_lambda_add_call_effects).
-sema_script_probe_call_effects: fn(program: SemaProgramTables, function: ^FnBody, call_facts: [SemaCallSiteFact]) {
+script_probe_call_effects: fn(program: shared3.ProgramTables, function: ^foundation.FnBody, call_facts: [shared3.CallSiteFact]) {
     ^direct: [String]{}
     ^edges: [String]{}
-    ^spans: [TEffectSpan]{}
+    ^spans: [declarations_mod.TEffectSpan]{}
     ^maximal: false
     loop fact in call_facts {
         ^callee_key: String?{None}
         if fact.callee == .Val(callee) {
-            callee_key = Val(if symbol_is_local(callee) { symbol_local_keys_text(function.tree.symbols, callee) } else { sema_program_symbol_key(program, callee) })
+            callee_key = Val(if types_mod.symbol_is_local(callee) { types_mod.symbol_local_keys_text(function.tree.symbols, callee) } else { shared3.program_symbol_key(program, callee) })
         }
-        if sema_expression_lambda_add_call_effects(fact, callee_key, ^direct, ^edges, ^spans) {
+        if shared3.expression_lambda_add_call_effects(fact, callee_key, ^direct, ^edges, ^spans) {
             maximal = true
         }
     }
@@ -330,9 +343,9 @@ sema_script_probe_call_effects: fn(program: SemaProgramTables, function: ^FnBody
 
 // A function a probe appended to its module (sema_script_probe_append):
 // its checked body and the declaration a call of it names.
-SemaScriptProbeAppended: struct {
-    function: FnBody,
-    decl: DeclID,
+ScriptProbeAppended: struct {
+    function: foundation.FnBody,
+    decl: foundation.DeclID,
 }
 
 // `item`, a top-level function of the program's source parsed in `tables`
@@ -348,95 +361,96 @@ SemaScriptProbeAppended: struct {
 // infallible (sema_eval_held_failure_settle). Each function it calls must
 // be held already: a call of one with no declaration, itself included,
 // doesn't check. Otherwise the module is left as it was, and None.
-sema_script_probe_append: fn(type_delta: ^[InternerDelta], probe: ^SemaScriptProbe, tables: ASTTables, item: ^^Item, functions: [FnBody], by_key: SemaEvalHeldRows) -> SemaScriptProbeAppended? {
+script_probe_append: fn(type_delta: ^[foundation.InternerDelta], probe: ^ScriptProbe, tables: foundation.ASTTables, item: ^^foundation.Item, functions: [foundation.FnBody], by_key: shared3.EvalHeldRows) -> ScriptProbeAppended? {
     module_index: probe.module_index
-    taken: sema_script_probe_adopt_item(^probe, tables, item.move())
+    taken: script_probe_adopt_item(^probe, tables, item.move())
     ^candidate: false
     ^name: ""
     ^key: ""
-    ^symbol: Symbol?{None}
+    ^symbol: types_mod.Symbol?{None}
     if taken == .Func(func) {
         if func.type_params.len() > 0 { return None }
-        candidate = sema_failure_inference_candidate(probe.program.registration_graph.interner, ^type_delta, func)
-        name = ast_name_text(probe.program.registration_graph.interner.names, func.name)
-        key = symbol_key_text(SymbolKind.Function, sema_scope_environment_module_text(probe.environment, probe.program), "", name)
-        symbol = sema_script_probe_symbol(probe.program.registration_graph.interner, ^type_delta, probe.program.registration_graph.modules[probe.environment.module_row].program.tables, probe, func, key)
+        candidate = shared3.failure_inference_candidate(probe.program.registration_graph.interner, probe.program.registration_graph.interner.names, probe.program.registration_graph.module_table, ^type_delta, func)
+        name = names_mod.ast_name_text(probe.program.registration_graph.interner.names, func.name)
+        key = types_mod.symbol_key_text(types_mod.SymbolKind.Function, shared3.scope_environment_module_text(probe.environment, probe.program), "", name)
+        symbol = script_probe_symbol(probe.program.registration_graph.interner, ^type_delta, probe.program.registration_graph.modules[probe.environment.module_row].program.tables, probe, func, key)
     }
     ^scoped: symbol.move() ?? return None
     // The function registers in the module in place, as a minted failure
     // union does (sema_failure_union_mint).
-    ^mark: SemaGraphModuleMark?{None}
+    ^mark: shared3.GraphModuleMark?{None}
     ^item_index: -1
     graph: probe.program.registration_graph.in_place()
     // A call names the declaration row its callable row shares
     // (sema_registration_index_callables).
     if graph.decls.rows.len() != graph.callables.len() { return None }
-    marked: sema_graph_module_mark(graph.modules[module_index])
-    ^registered: [Diagnostic]{}
-    registered_module: module_text(graph.module_table, graph.modules[module_index].module_identity)
-    added: sema_registration_add_root(graph.interner, ^type_delta, graph.interner.names, ^graph.modules[module_index], registered_module, ^graph.symbols, taken, probe.environment.source_file, probe.environment.source_origin, probe.environment.source_segments, ^registered)
+    marked: shared3.graph_module_mark(graph.modules[module_index])
+    ^registered: [foundation.Diagnostic]{}
+    registered_module: names_mod.module_text(graph.module_table, graph.modules[module_index].module_identity)
+    seg_guard: probe.environment.source_segments.guard_read()
+    added: shared3.registration_add_root(graph.interner, ^type_delta, graph.interner.names, ^graph.modules[module_index], registered_module, ^graph.symbols, taken, probe.environment.source_file, probe.environment.source_origin, seg_guard.value, ^registered)
     if !added || registered.len() > 0 {
-        sema_graph_module_rollback(^graph.modules[module_index], marked, name)
+        shared3.graph_module_rollback(^graph.modules[module_index], marked, name)
         return None
     }
     graph.modules[module_index].program.items.push(^^taken)
     item_index = graph.modules[module_index].program.items.len() - 1
     mark = Val(marked)
     mark_at: mark ?? return None
-    owner_id: sema_check_top_level_function_id(probe.program, module_index, name)
+    owner_id: shared3.check_top_level_function_id(probe.program, module_index, name)
     scoped.id = owner_id
     // A registered body checks only when the module scope binds it as
     // itself (sema_function_check_unregistered).
-    scope_mark: sema_scope_mark(^probe.scopes)
-    if !sema_scope_add_module_symbol(^probe.scopes, scoped, key) {
-        return sema_script_probe_unappend(^probe, module_index, mark_at, scope_mark, name)
+    scope_mark: shared3.scope_mark2(^probe.scopes)
+    if !shared3.scope_add_module_symbol(^probe.scopes, scoped, key) {
+        return script_probe_unappend(^probe, module_index, mark_at, scope_mark, name)
     }
-    ^diagnostics: [Diagnostic]{}
-    ^calls: [SemaCallSiteFact]{}
-    ^requests: [SemaComptimeRequest]{}
-    ^references: [SemaNameReferenceFact]{}
-    checked: sema_script_probe_check_item(^type_delta, probe.program.registration_graph.modules[probe.environment.module_row].program.tables, probe.program.registration_graph, item_index, module_index, sema_function_memory_plan_new(), ^probe.environment, probe.program, ^probe.scopes, ^diagnostics, ^calls, ^requests, ^references) ?? return sema_script_probe_unappend(^probe, module_index, mark_at, scope_mark, name)
-    remap: sema_script_probe_merge_delta(^probe)
-    ^function: checked.value.move() ?? return sema_script_probe_unappend(^probe, module_index, mark_at, scope_mark, name)
-    if remap == .Val(renumber) { fn_body_remap_types(^function, renumber) }
-    if !checked.complete || requests.len() > 0 || sema_script_probe_failed(diagnostics) {
-        return sema_script_probe_unappend(^probe, module_index, mark_at, scope_mark, name)
+    ^diagnostics: [foundation.Diagnostic]{}
+    ^calls: [shared3.CallSiteFact]{}
+    ^requests: [shared3.ComptimeRequest]{}
+    ^references: [shared3.NameReferenceFact]{}
+    checked: script_probe_check_item(^type_delta, probe.program.registration_graph.modules[probe.environment.module_row].program.tables, probe.program.registration_graph, item_index, module_index, shared3.plan_new(), ^probe.environment, probe.program, ^probe.scopes, ^diagnostics, ^calls, ^requests, ^references) ?? return script_probe_unappend(^probe, module_index, mark_at, scope_mark, name)
+    remap: script_probe_merge_delta(^probe)
+    ^function: checked.value.move() ?? return script_probe_unappend(^probe, module_index, mark_at, scope_mark, name)
+    if remap == .Val(renumber) { body_remap.fn_body_remap_types(^function, renumber) }
+    if !checked.complete || requests.len() > 0 || script_probe_failed(diagnostics) {
+        return script_probe_unappend(^probe, module_index, mark_at, scope_mark, name)
     }
-    sema_script_probe_call_effects(probe.program, ^function, calls)
-    sema_eval_held_failure_settle(probe.program.registration_graph.interner, ^type_delta, ^function, candidate, checked.failure.move(), functions, by_key)
-    pure: sema_script_probe_pure(probe.program.registration_graph.interner, function, functions, by_key)
+    script_probe_call_effects(probe.program, ^function, calls)
+    shared3.eval_held_failure_settle(probe.program.registration_graph.interner, ^type_delta, ^function, candidate, checked.failure.move(), functions, by_key)
+    pure: script_probe_pure(probe.program.registration_graph.interner, function, functions, by_key)
     if (candidate && function.failure_carrier != .Infallible) || !pure {
-        return sema_script_probe_unappend(^probe, module_index, mark_at, scope_mark, name)
+        return script_probe_unappend(^probe, module_index, mark_at, scope_mark, name)
     }
     held: probe.program.registration_graph.in_place()
     row: held.modules[module_index].functions.len() - 1
-    id: decl_table_add(^held.decls, held.modules[module_index].functions[row].symbol)
-    decl_table_index(^held.decls)
-    held.callables.push(SemaRegistrationCallableRow.Function{module_index: module_index, row: row})
-    Val(SemaScriptProbeAppended{function: function.move(), decl: id})
+    id: types_mod.decl_table_add(^held.decls, held.modules[module_index].functions[row].symbol)
+    types_mod.decl_table_index(^held.decls)
+    held.callables.push(shared3.RegistrationCallableRow.Function{module_index: module_index, row: row})
+    Val(ScriptProbeAppended{function: function.move(), decl: id})
 }
 
 // `item`, parsed in `tables`, copied into the tables of the probe's module,
 // whose checks read its nodes there.
-sema_script_probe_adopt_item: fn(probe: ^SemaScriptProbe, tables: ASTTables, item: Item) -> Item {
+script_probe_adopt_item: fn(probe: ^ScriptProbe, tables: foundation.ASTTables, item: foundation.Item) -> foundation.Item {
     graph: probe.program.registration_graph.in_place()
-    ast_copy_item(tables, tables, item, ^graph.modules[probe.module_index].program.tables)
+    views.ast_copy_item(tables, tables, item, ^graph.modules[probe.module_index].program.tables)
 }
 
 // Gives back the probe's module `module_index` as it was at `mark`, and its
 // scopes as they were at `scope_mark`, before an append of the function
 // `name` (sema_script_probe_append): None.
-sema_script_probe_unappend: fn(probe: ^SemaScriptProbe, module_index: Int, mark: SemaGraphModuleMark, scope_mark: SemaScopeMark, name: String) -> SemaScriptProbeAppended? {
-    sema_scope_rollback(^probe.scopes, scope_mark)
+script_probe_unappend: fn(probe: ^ScriptProbe, module_index: Int, mark: shared3.GraphModuleMark, scope_mark: shared3.ScopeMark, name: String) -> ScriptProbeAppended? {
+    shared3.scope_rollback(^probe.scopes, scope_mark)
     graph: probe.program.registration_graph.in_place()
-    sema_graph_module_rollback(^graph.modules[module_index], mark, name)
+    shared3.graph_module_rollback(^graph.modules[module_index], mark, name)
     None
 }
 
 // Whether the reports `diagnostics` hold an error.
-sema_script_probe_failed: fn(diagnostics: [Diagnostic]) -> Bool {
+script_probe_failed: fn(diagnostics: [foundation.Diagnostic]) -> Bool {
     loop diagnostic in diagnostics {
-        if diagnostic.severity == DIAGNOSTIC_ERROR { return true }
+        if diagnostic.severity == diagnostic_mod.ERROR { return true }
     }
     false
 }
@@ -447,17 +461,17 @@ sema_script_probe_failed: fn(diagnostics: [Diagnostic]) -> Bool {
 // (sema_eval_held_effect_refusals), it writes no module state, and it
 // takes no function as a value, a trait value's method included, which
 // only the effect pass's value edges would follow.
-sema_script_probe_pure: fn(interner: Interner, function: FnBody, functions: [FnBody], by_key: SemaEvalHeldRows) -> Bool {
-    if function.effects.module_writes.len() > 0 || sema_eval_held_effect_refusals(function, functions, by_key, function.source_span).len() > 0 {
+script_probe_pure: fn(interner: foundation.Interner, function: foundation.FnBody, functions: [foundation.FnBody], by_key: shared3.EvalHeldRows) -> Bool {
+    if function.effects.module_state.writes.len() > 0 || shared3.eval_held_effect_refusals(function, functions, by_key, function.source_span).len() > 0 {
         return false
     }
     loop node in function.tree.nodes {
         if node.kind == .FnValue(_) { return false }
-        if node.kind == .ConstRef(_) && type_kind(interner, body_type_id(function.tree, node.id)) == TypeKind.Fn {
+        if node.kind == .ConstRef(_) && foundation.type_kind(interner, body.type_id(function.tree, node.id)) == foundation.TypeKind.Fn {
             return false
         }
         if node.kind == .MethodCall(receiver, _, _, _) {
-            if type_kind(interner, body_type_id(function.tree, receiver)) == TypeKind.TraitObject {
+            if foundation.type_kind(interner, body.type_id(function.tree, receiver)) == foundation.TypeKind.TraitObject {
                 return false
             }
         }
@@ -466,9 +480,9 @@ sema_script_probe_pure: fn(interner: Interner, function: FnBody, functions: [FnB
 }
 
 // The row of the top-level function `name` among an entry file's items.
-sema_script_entry_function_item: fn(ast_names: NameTable, items: [Item], name: String) -> Int? {
+script_entry_function_item: fn(ast_names: names_mod.NameTable, items: [foundation.Item], name: String) -> Int? {
     loop (index, item) in items {
-        if item == .Func(function) && ast_name_text(ast_names, function.name) == name {
+        if item == .Func(function) && names_mod.ast_name_text(ast_names, function.name) == name {
             return Val(index)
         }
     }
@@ -477,14 +491,14 @@ sema_script_entry_function_item: fn(ast_names: NameTable, items: [Item], name: S
 
 // Each top-level binding of `function` named in `names`, at its name's row
 // in `found`; a later binding of a name replaces an earlier one.
-sema_script_entry_bound_types: fn(interner: Interner, type_delta: [InternerDelta], function: FnBody, names: [String], found: ^[SemaScriptVariable?]) {
-    ^table: name_column_table()
-    ^rows: name_column()
-    loop (row, name) in names { name_column_set_first(^table, ^rows, name, row) }
+script_entry_bound_types: fn(interner: foundation.Interner, type_delta: [foundation.InternerDelta], function: foundation.FnBody, names: [String], found: ^[ScriptVariable?]) {
+    ^table: names_mod.name_column_table()
+    ^rows: names_mod.name_column()
+    loop (row, name) in names { names_mod.name_column_set_first(^table, ^rows, name, row) }
     loop index in function.body {
-        if body_stmt(function.tree, index) == .Let(local, _, _, _) {
-            if name_column_get(table, rows, local.name) == .Val(row) {
-                found[row] = Val(SemaScriptVariable{ty: types_syntax(interner, type_delta, local.ty), mutable: local.mutable})
+        if body.stmt2(function.tree, index) == .Let(local, _, _, _) {
+            if names_mod.name_column_get(table, rows, local.name) == .Val(row) {
+                found[row] = Val(ScriptVariable{ty: foundation.types_syntax(interner, type_delta, local.ty), mutable: local.mutable})
             }
         }
     }
@@ -494,27 +508,27 @@ sema_script_entry_bound_types: fn(interner: Interner, type_delta: [InternerDelta
 // write borrow (a `^` argument, a changing method's receiver, a written
 // index), a changing built-in method's receiver (`words.push(…)`), lambdas
 // included. The reads in `passed` don't count.
-sema_script_body_writes: fn(tree: BodyTree, parameter: TLocal, passed: [Int]) -> Bool {
+script_body_writes: fn(tree: foundation.Tree, parameter: foundation.TLocal, passed: [Int]) -> Bool {
     loop statement in tree.stmts {
         if statement == .Assign(place, _, _, _, _) {
             if place == {
                 .Local(local) -> {
-                    if sema_script_same_local(local, parameter) { return true }
+                    if script_same_local(local, parameter) { return true }
                 }
                 .Expr(value) -> {
-                    if sema_script_place_rooted_at(tree, value, parameter, passed) { return true }
+                    if script_place_rooted_at(tree, value, parameter, passed) { return true }
                 }
             }
         }
     }
     loop node in tree.nodes {
-        if node.kind == .Borrow(place, access) && access == AccessConvention.Write && sema_script_place_rooted_at(tree, place, parameter, passed) {
+        if node.kind == .Borrow(place, access) && access == foundation.AccessConvention.Write && script_place_rooted_at(tree, place, parameter, passed) {
             return true
         }
-        if node.kind == .Index(base, _, _, access, _, _) && access == AccessConvention.Write && sema_script_place_rooted_at(tree, base, parameter, passed) {
+        if node.kind == .Index(base, _, _, access, _, _) && access == foundation.AccessConvention.Write && script_place_rooted_at(tree, base, parameter, passed) {
             return true
         }
-        if node.kind == .BuiltinMethod(receiver, operation, _) && checked_builtin_mutates_receiver(operation) && sema_script_place_rooted_at(tree, receiver, parameter, passed) {
+        if node.kind == .BuiltinMethod(receiver, operation, _) && cost_facts.checked_builtin_mutates_receiver(operation) && script_place_rooted_at(tree, receiver, parameter, passed) {
             return true
         }
     }
@@ -524,14 +538,14 @@ sema_script_body_writes: fn(tree: BodyTree, parameter: TLocal, passed: [Int]) ->
 // The reads of a script variable a call passes on as another script
 // function's default: the call reads each at its own name
 // (sema_script_variable_default), so the read carries the call's span.
-sema_script_passed_on: fn(tree: BodyTree) -> [Int] {
+script_passed_on: fn(tree: foundation.Tree) -> [Int] {
     ^passed: [Int]{}
     loop node in tree.nodes {
         if node.kind == .Call(_, _, args) {
             loop argument in args {
                 ^at: argument.value
-                if body_node(tree, at).kind == .Borrow(place, _) { at = place }
-                read: body_node(tree, at)
+                if foundation.node2(tree, at).kind == .Borrow(place, _) { at = place }
+                read: foundation.node2(tree, at)
                 if read.kind == .Local(_) && read.span.start == node.span.start && read.span.end == node.span.end {
                     passed.push(at)
                 }
@@ -543,12 +557,12 @@ sema_script_passed_on: fn(tree: BodyTree) -> [Int] {
 
 // Whether node `id` is a place whose root local is `parameter`, other than a
 // read in `passed`. A place's chain is no longer than the tree.
-sema_script_place_rooted_at: fn(tree: BodyTree, id: Int, parameter: TLocal, passed: [Int]) -> Bool {
+script_place_rooted_at: fn(tree: foundation.Tree, id: Int, parameter: foundation.TLocal, passed: [Int]) -> Bool {
     ^at: id
     loop _ in 0..<tree.nodes.len() {
-        node: body_node(tree, at)
+        node: foundation.node2(tree, at)
         if node.kind == .Local(local) {
-            return !passed.contains(at) && sema_script_same_local(local, parameter)
+            return !passed.contains(at) && script_same_local(local, parameter)
         }
         if node.kind == .Field(receiver, _) { at = receiver } else if node.kind == .Index(base, _, _, _, _, _) {
             at = base
@@ -559,31 +573,31 @@ sema_script_place_rooted_at: fn(tree: BodyTree, id: Int, parameter: TLocal, pass
 
 // A function's own local of a parameter's name is another binding: the
 // parameter's span is where it was declared.
-sema_script_same_local: fn(local: TLocal, parameter: TLocal) -> Bool {
+script_same_local: fn(local: foundation.TLocal, parameter: foundation.TLocal) -> Bool {
     local.name == parameter.name && local.span.start == parameter.span.start && local.span.end == parameter.span.end
 }
 
 // What one script function's body uses: the script variables it names and
 // the rows of the script functions it calls or names.
-SemaScriptUses: struct {
+ScriptUses: struct {
     variables: [String],
     functions: [Int],
 }
 
 // Whether `function` is a script function, which may take script variables:
 // a top-level function of the entry script but `run`. A method is none.
-sema_script_function: fn(function: Func) -> Bool {
-    function.name != NAME_RUN
+script_function: fn(function: foundation.Func) -> Bool {
+    function.name != names_mod.NAME_RUN
 }
 
 // The names of the script functions among an entry script's items, in item
 // order: a function's row in the lists that go with it.
-sema_script_functions: fn(ast_names: NameTable, items: [Item]) -> [String] {
+script_functions: fn(ast_names: names_mod.NameTable, items: [foundation.Item]) -> [String] {
     ^functions: [String]{}
     loop item in items {
         // copy: the function keeps its name; the row list holds one per function
-        if item == .Func(function) && sema_script_function(function) {
-            functions.push(ast_name_text(ast_names, function.name.copy()))
+        if item == .Func(function) && script_function(function) {
+            functions.push(names_mod.ast_name_text(ast_names, function.name.copy()))
         }
     }
     functions
@@ -592,31 +606,33 @@ sema_script_functions: fn(ast_names: NameTable, items: [Item]) -> [String] {
 // The script variables among `locals` that the body of `function` names, in
 // the order it first names them, and the rows of the script functions it
 // calls or names. A name `function` binds itself is its own.
-sema_script_function_uses: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, function: Func, locals: [String], functions: [String]) -> SemaScriptUses {
-    ^uses: SemaScriptUses{variables: [String]{}, functions: [Int]{}}
-    ast_visit_body(tables, tables, function.body, fn(^uses, expression: ExprNode) { sema_script_note_use(ast_names, tables, ^uses, locals, functions, function, expression) }, true)
+script_function_uses: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, function: foundation.Func, locals: [String], functions: [String]) -> ScriptUses {
+    ^uses: ScriptUses{variables: [String]{}, functions: [Int]{}}
+    ^visit_exprs_597: [foundation.ExprNode]{}
+    walk.ast_visit_body(tables, tables, function.body, fn(^visit_exprs_597, expression: foundation.ExprNode) { visit_exprs_597.push(expression) }, true)
+    loop expression in visit_exprs_597 { script_note_use(ast_names, tables, ^uses, locals, functions, function, expression) }
     uses
 }
 
-sema_script_note_use: fn(ast_names: NameTable, tables: ASTTables, uses: ^SemaScriptUses, locals: [String], functions: [String], function: Func, expression: ExprNode) {
-    if ast_expr_kind(tables, expression) == .Ident {
-        ident_view: ast_expr_ident(tables, expression)
+script_note_use: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, uses: ^ScriptUses, locals: [String], functions: [String], function: foundation.Func, expression: foundation.ExprNode) {
+    if foundation.ast_expr_kind(tables, expression) == .Ident {
+        ident_view: foundation.ast_expr_ident(tables, expression)
         name: ident_view.name
         // copy: the expression keeps its name; the list owns one per variable
-        if locals.contains(ast_name_text(ast_names, name)) && !uses.variables.contains(ast_name_text(ast_names, name)) && !sema_script_function_hides(ast_names, tables, function, ast_name_text(ast_names, name)) {
-            uses.variables.push(ast_name_text(ast_names, name.copy()))
+        if locals.contains(names_mod.ast_name_text(ast_names, name)) && !uses.variables.contains(names_mod.ast_name_text(ast_names, name)) && !script_function_hides(ast_names, tables, function, names_mod.ast_name_text(ast_names, name)) {
+            uses.variables.push(names_mod.ast_name_text(ast_names, name.copy()))
         }
-        sema_script_note_function(ast_names, tables, ^uses, functions, function, ast_name_text(ast_names, name))
+        script_note_function(ast_names, tables, ^uses, functions, function, names_mod.ast_name_text(ast_names, name))
     }
-    if ast_expr_kind(tables, expression) == .Call {
-        call_view: ast_expr_call(tables, expression)
+    if foundation.ast_expr_kind(tables, expression) == .Call {
+        call_view: foundation.ast_expr_call(tables, expression)
         call: call_view.call
-        sema_script_note_function(ast_names, tables, ^uses, functions, function, ast_name_text(ast_names, call.name))
+        script_note_function(ast_names, tables, ^uses, functions, function, names_mod.ast_name_text(ast_names, call.name))
     }
 }
 
-sema_script_note_function: fn(ast_names: NameTable, tables: ASTTables, uses: ^SemaScriptUses, functions: [String], function: Func, name: String) {
-    if sema_script_function_hides(ast_names, tables, function, name) {
+script_note_function: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, uses: ^ScriptUses, functions: [String], function: foundation.Func, name: String) {
+    if script_function_hides(ast_names, tables, function, name) {
         return
     }
     loop (row, candidate) in functions {
@@ -629,82 +645,32 @@ sema_script_note_function: fn(ast_names: NameTable, tables: ASTTables, uses: ^Se
 
 // Whether `function` binds `name` itself, as a parameter it declares or a
 // local of its top-level statements.
-sema_script_function_hides: fn(ast_names: NameTable, tables: ASTTables, function: Func, name: String) -> Bool {
+script_function_hides: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, function: foundation.Func, name: String) -> Bool {
     loop parameter in function.params {
-        if ast_name_text(ast_names, parameter.name) == name && !parameter.script_variable { return true }
+        if names_mod.ast_name_text(ast_names, parameter.name) == name && !parameter.script_variable { return true }
     }
     loop statement in function.body {
-        if ast_stmt_kind(tables, statement) == .Val && ast_name_text(ast_names, ast_stmt_val(tables, statement).binding.name) == name { return true }
+        if foundation.ast_stmt_kind(tables, statement) == .Val && names_mod.ast_name_text(ast_names, foundation.ast_stmt_val(tables, statement).binding.name) == name { return true }
     }
     false
 }
 
-// The span of the function the checker gave `parameter`, when `argument`, the
-// default a call filled in for it, is a script variable's: such a parameter's
-// default names the parameter itself, at the function's name.
-sema_script_variable_default: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, argument: ExprNode, parameter: SemaCallParam) -> Span? {
-    if ast_over_expr_kind(tables, own, argument) != .Ident { return None }
-    ident_view: ast_over_expr_ident(tables, own, argument)
-    if ident_view.id == AST_NODE_GENERATED && ast_over_name_text(ast_names, own, ident_view.name) == parameter.name {
-        return Val(ident_view.span)
-    }
-    None
-}
-
-// A script variable's default as the call reads it: the caller's binding of
-// `name`, at the call.
-sema_script_variable_read: fn(ast_names: NameTable, tables: ^ASTTables, context: ^SemaCheckContext, name: String, call_span: Span) -> ExprNode {
-    id: sema_check_intern_name(ast_names, ^context, name)
-    sema_sync_own_names_from_context(^tables, context)
-    ast_add_expr_ident(^tables, id, call_span, AST_NODE_GENERATED)
-}
-
-// E0107 for a call to a script function that needs script variable `name`
-// where the caller hasn't bound it: a script line before the one that sets
-// it, or code outside the script's lines, such as a `#Test` or a method,
-// which passes it by name. `declared` is the function's name, where its
-// parameter's default is spanned.
-sema_script_unbound_variable: fn(type_delta: ^[InternerDelta], declared: Span, name: String, call_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic {
-    graph: program.registration_graph
-    module_index: sema_registration_module_index(graph, environment.module_identity) ?? return sema_unknown_name_in(name, call_span, check.scopes)
-    items: graph.modules[module_index].program.items
-    helper_index: sema_script_function_at(items, declared) ?? return sema_unknown_name_in(name, call_span, check.scopes)
-    if items[helper_index] == .Func(helper_fn) {
-        return sema_script_unbound_variable_for(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, graph.modules[module_index].program.tables, items, graph.modules[module_index].program.entry_locals, sema_name_text(program, check.context, helper_fn.name), name, call_span)
-    }
-    sema_unknown_name_in(name, call_span, check.scopes)
-}
-
-priv sema_script_unbound_variable_for: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], locals: [String], helper: String, name: String, call_span: Span) -> Diagnostic {
-    chain_text: sema_script_chain_formatted(type_table, ^type_delta, ast_names, tables, items, locals, helper, name)
+priv sema_script_unbound_variable_for: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, items: [foundation.Item], locals: [String], helper: String, name: String, call_span: foundation.Span) -> foundation.Diagnostic {
+    chain_text: script_chain_formatted(type_table, ^type_delta, ast_names, tables, items, locals, helper, name)
     through: if chain_text == "" { "" } else { " through {chain_text}" }
-    in_lines: sema_script_lines_hold(items, call_span)
+    in_lines: shared3.script_lines_hold(items, call_span)
     what: if in_lines { "`{helper}` needs `{name}`, which the script hasn't set yet here" } else { "`{helper}` needs the script's `{name}`, which isn't bound here" }
     why: if in_lines { "`{helper}` uses the script's `{name}`{through}, so each call passes it, and this call runs before the line that sets it" } else { "`{helper}` uses `{name}`{through}, and only the script's own lines pass it by themselves" }
     fix: if in_lines { "move this call below the line that sets `{name}`" } else { "pass it by name: `{helper}(…, {name}: …)`" }
-    diagnostic: sema_error("E0107", call_span, what, why, fix)
-    bound: sema_script_binding_span(ast_names, tables, items, name) ?? return diagnostic
-    diagnostic_with_label(diagnostic, bound, "`{name}` is set here")
-}
-
-// Where the script's own lines bind `name`, at the binding's name.
-sema_script_binding_span: fn(ast_names: NameTable, tables: ASTTables, items: [Item], name: String) -> Span? {
-    entry: sema_script_entry_function_item(ast_names, items, "run") ?? return None
-    if items[entry] == .Func(function) {
-        loop statement in function.body {
-            if ast_stmt_kind(tables, statement) == .Val {
-                binding: ast_stmt_val(tables, statement).binding
-                if ast_name_text(ast_names, binding.name) == name { return Val(binding.name_span) }
-            }
-        }
-    }
-    None
+    diagnostic: shared3.error2("E0107", call_span, what, why, fix)
+    bound: shared3.script_binding_span(ast_names, tables, items, name) ?? return diagnostic
+    diagnostic_mod.with_label(diagnostic, bound, "`{name}` is set here")
 }
 
 // The item index of the script function named at `declared`.
-sema_script_function_at: fn(items: [Item], declared: Span) -> Int? {
+script_function_at: fn(items: [foundation.Item], declared: foundation.Span) -> Int? {
     loop (index, item) in items {
-        if item == .Func(function) && sema_script_function(function) && function.name_span.start == declared.start && function.name_span.end == declared.end {
+        if item == .Func(function) && script_function(function) && function.name_span.start == declared.start && function.name_span.end == declared.end {
             return Val(index)
         }
     }
@@ -714,14 +680,14 @@ sema_script_function_at: fn(items: [Item], declared: Span) -> Int? {
 // The formatted chain of script functions through which `helper` reaches `name`,
 // along the fewest calls: from the one it calls to the one whose body names
 // `name`. Empty when `helper` names it itself.
-sema_script_chain_formatted: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], locals: [String], helper: String, name: String) -> String {
-    functions: sema_script_functions(ast_names, items)
-    ^uses: [SemaScriptUses]{}
+script_chain_formatted: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, items: [foundation.Item], locals: [String], helper: String, name: String) -> String {
+    functions: script_functions(ast_names, items)
+    ^uses: [ScriptUses]{}
     ^hides: [Bool]{}
     loop item in items {
-        if item == .Func(function) && sema_script_function(function) {
-            uses.push(sema_script_function_uses(type_table, ^type_delta, ast_names, tables, function, locals, functions))
-            hides.push(sema_script_function_hides(ast_names, tables, function, name))
+        if item == .Func(function) && script_function(function) {
+            uses.push(script_function_uses(type_table, ^type_delta, ast_names, tables, function, locals, functions))
+            hides.push(script_function_hides(ast_names, tables, function, name))
         }
     }
     ^parents: [Int]{}
@@ -759,7 +725,7 @@ sema_script_chain_formatted: fn(type_table: Interner, type_delta: ^[InternerDelt
     ""
 }
 
-sema_script_chain_text: fn(chain: [String]) -> String {
+script_chain_text: fn(chain: [String]) -> String {
     ^text: ""
     loop (index, function) in chain {
         text = if index == 0 { "`{function}`" } else { "{text}, then `{function}`" }
@@ -767,14 +733,65 @@ sema_script_chain_text: fn(chain: [String]) -> String {
     text
 }
 
+shared3: module {
+// The span of the function the checker gave `parameter`, when `argument`, the
+// default a call filled in for it, is a script variable's: such a parameter's
+// default names the parameter itself, at the function's name.
+script_variable_default: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, argument: foundation.ExprNode, parameter: CallParam) -> foundation.Span? {
+    if foundation.ast_over_expr_kind(tables, own, argument) != .Ident { return None }
+    ident_view: foundation.ast_over_expr_ident(tables, own, argument)
+    if ident_view.id == foundation.AST_NODE_GENERATED && foundation.ast_over_name_text(ast_names, own, ident_view.name) == parameter.name {
+        return Val(ident_view.span.copy())
+    }
+    None
+}
+
+// A script variable's default as the call reads it: the caller's binding of
+// `name`, at the call.
+script_variable_read: fn(ast_names: names_mod.NameTable, tables: ^foundation.ASTTables, context: ^CheckContext, name: String, call_span: foundation.Span) -> foundation.ExprNode {
+    id: check_intern_name(ast_names, ^context, name)
+    sync_own_names_from_context(^tables, context)
+    foundation.ast_add_expr_ident(^tables, id, call_span, foundation.AST_NODE_GENERATED)
+}
+
+// E0107 for a call to a script function that needs script variable `name`
+// where the caller hasn't bound it: a script line before the one that sets
+// it, or code outside the script's lines, such as a `#Test` or a method,
+// which passes it by name. `declared` is the function's name, where its
+// parameter's default is spanned.
+script_unbound_variable: fn(type_delta: ^[foundation.InternerDelta], declared: foundation.Span, name: String, call_span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> foundation.Diagnostic {
+    graph: program.registration_graph
+    module_index: registration_module_index2(graph, environment.module_identity) ?? return unknown_name_in(name, call_span, check.scopes)
+    items: graph.modules[module_index].program.items
+    helper_index: script_function_at(items, declared) ?? return unknown_name_in(name, call_span, check.scopes)
+    if items[helper_index] == .Func(helper_fn) {
+        return sema_script_unbound_variable_for(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, graph.modules[module_index].program.tables, items, graph.modules[module_index].program.entry_locals, name_text2(program, check.context, helper_fn.name), name, call_span)
+    }
+    unknown_name_in(name, call_span, check.scopes)
+}
+
+// Where the script's own lines bind `name`, at the binding's name.
+script_binding_span: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, items: [foundation.Item], name: String) -> foundation.Span? {
+    entry: script_entry_function_item(ast_names, items, "run") ?? return None
+    if items[entry] == .Func(function) {
+        loop statement in function.body {
+            if foundation.ast_stmt_kind(tables, statement) == .Val {
+                binding: foundation.ast_stmt_val(tables, statement).binding
+                if names_mod.ast_name_text(ast_names, binding.name) == name { return Val(binding.name_span.copy()) }
+            }
+        }
+    }
+    None
+}
+
 // Whether `span` is among the script's own lines rather than inside one of
 // the file's declarations.
-sema_script_lines_hold: fn(items: [Item], span: Span) -> Bool {
+script_lines_hold: fn(items: [foundation.Item], span: foundation.Span) -> Bool {
     loop item in items {
-        if item == .Func(function) && function.name == NAME_RUN {
+        if item == .Func(function) && function.name == names_mod.NAME_RUN {
             skip
         }
-        declared: sema_compiler_index_item_span(item)
+        declared: compiler_index_item_span(item)
         if declared.start <= span.start && span.end <= declared.end { return false }
     }
     true
@@ -782,25 +799,26 @@ sema_script_lines_hold: fn(items: [Item], span: Span) -> Bool {
 
 // E0227 for a script function that changes script variable `variable`, used
 // as a function value: the value has no place for the variable.
-sema_script_value_diagnostic: fn(helper: String, variable: String, span: Span) -> Diagnostic {
-    sema_error("E0227", span, "`{helper}` changes the script's `{variable}`, so it can't be used as a function value", "each call of `{helper}` passes the script's `{variable}` to its extra `^` parameter `{variable}:`, and a function value has no place for it", "call `{helper}` directly, or pass a lambda that makes that call")
+script_value_diagnostic: fn(helper: String, variable: String, span: foundation.Span) -> foundation.Diagnostic {
+    error2("E0227", span, "`{helper}` changes the script's `{variable}`, so it can't be used as a function value", "each call of `{helper}` passes the script's `{variable}` to its extra `^` parameter `{variable}:`, and a function value has no place for it", "call `{helper}` directly, or pass a lambda that makes that call")
 }
 
 // E1101 for a call in a task to a script function that changes script
 // variable `variable`: the task would change it beside the script.
-sema_script_task_diagnostic: fn(helper: String, variable: String, span: Span) -> Diagnostic {
-    sema_error("E1101", span, "`{helper}` changes the script's `{variable}`, so it can't be called in a task", "each call of `{helper}` passes the script's `{variable}` to its extra `^` parameter `{variable}:`, and a task runs beside the script, so the change would race it", "call `{helper}` outside the task, or pass the task's own value by name: `{helper}(…, {variable}: …)`")
+script_task_diagnostic: fn(helper: String, variable: String, span: foundation.Span) -> foundation.Diagnostic {
+    error2("E1101", span, "`{helper}` changes the script's `{variable}`, so it can't be called in a task", "each call of `{helper}` passes the script's `{variable}` to its extra `^` parameter `{variable}:`, and a task runs beside the script, so the change would race it", "call `{helper}` outside the task, or pass the task's own value by name: `{helper}(…, {variable}: …)`")
 }
 
 // E0204 for a call whose extra parameter for a script variable overlaps an
 // argument the call already passes.
-sema_script_alias_diagnostic: fn(helper: String, parameter: SemaCallParam, active_write: Bool, span: Span) -> Diagnostic {
+script_alias_diagnostic: fn(helper: String, parameter: CallParam, active_write: Bool, span: foundation.Span) -> foundation.Diagnostic {
     variable: parameter.name
-    writes: parameter.convention == AccessConvention.Write
+    writes: parameter.convention == foundation.AccessConvention.Write
     through: if writes { "change it through its extra `^` parameter `{variable}:`" } else { "read it through its extra parameter `{variable}:`" }
     passes: if writes { "`{helper}` changes the script's `{variable}`, so each call passes it as an extra `^` parameter" } else { "`{helper}` reads the script's `{variable}`, so each call passes it as an extra parameter" }
     if active_write {
-        return sema_error("E0204", span, "`{variable}` is being changed in this call, so `{helper}` can't also {through}", "{passes}, and while something is being changed through a write parameter, nobody else may be looking at it", "pass `{variable}` only once, or pass a copy of it")
+        return error2("E0204", span, "`{variable}` is being changed in this call, so `{helper}` can't also {through}", "{passes}, and while something is being changed through a write parameter, nobody else may be looking at it", "pass `{variable}` only once, or pass a copy of it")
     }
-    sema_error("E0204", span, "`{variable}` is already shared in this call, so `{helper}` can't also {through}", "{passes}, and while something is being looked at, nobody else may be changing it", "drop the extra use of `{variable}`, or pass a copy of it there")
+    error2("E0204", span, "`{variable}` is already shared in this call, so `{helper}` can't also {through}", "{passes}, and while something is being looked at, nobody else may be changing it", "drop the extra use of `{variable}`, or pass a copy of it there")
+}
 }

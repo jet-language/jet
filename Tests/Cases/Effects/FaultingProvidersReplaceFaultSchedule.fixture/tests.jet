@@ -1,0 +1,69 @@
+use {
+    core.crypto.[X25519SecretKey, x25519_public]
+    core.effects.[FaultingFS, SealedFaultMode]
+    files: core.files
+    sealed: core.files.sealed
+    term: core.term
+    testing: core.testing
+}
+
+#Test("FaultingFS.with_sealed injects all five sealed-file partial-IO modes through FS") {
+    root: testing.temp_dir("sealed-fault-provider")
+    source: Path.from("{root}/plain.bin")
+    ^payload: [U8]{}
+    loop i in 0..<64 { payload.push(U8{i}) }
+    assert(files.write_bytes(source, payload) == .Ok(_))
+    ^key_bytes: [U8]{}
+    loop _ in 0..<32 { key_bytes.push(U8{9}) }
+    identity: X25519SecretKey.from_bytes(key_bytes) !! {
+        assert(false, "invalid test key")
+        return
+    }
+    recipient: x25519_public(identity) !! {
+        assert(false, "invalid test public key")
+        return
+    }
+
+    // Short read retries until the whole payload is sealed and recovered.
+    out_short: Path.from("{root}/short.jetc")
+    opened_short: Path.from("{root}/short.out")
+    #Context(FS: FaultingFS.with_sealed("seal-source-read", SealedFaultMode.Short)) {
+        assert(sealed.seal([recipient.copy()], source, out_short) == .Ok(_))
+    }
+    assert(sealed.open(identity, out_short, opened_short) == .Ok(_))
+    assert((files.read_bytes(opened_short) !! [U8]{}) == payload)
+
+    // Interrupted read retries cleanly.
+    out_intr: Path.from("{root}/intr.jetc")
+    #Context(FS: FaultingFS.with_sealed("seal-source-read", SealedFaultMode.Interrupted)) {
+        assert(sealed.seal([recipient.copy()], source, out_intr) == .Ok(_))
+    }
+
+    // Zero write fails with DestinationIO.
+    out_zero: Path.from("{root}/zero.jetc")
+    #Context(FS: FaultingFS.with_sealed("seal-stage-write", SealedFaultMode.Zero)) {
+        assert(sealed.seal([recipient.copy()], source, out_zero) == .Err(.DestinationIO))
+    }
+
+    // Premature EOF during open fails with OpenFailed.
+    opened_eof: Path.from("{root}/eof.out")
+    #Context(FS: FaultingFS.with_sealed("open-input-read", SealedFaultMode.EOF)) {
+        assert(sealed.open(identity, out_short, opened_eof) == .Err(.OpenFailed))
+    }
+
+    // Stage fsync failure fails with DestinationIO.
+    out_fail: Path.from("{root}/fail.jetc")
+    #Context(FS: FaultingFS.with_sealed("seal-stage-fsync", SealedFaultMode.Fail)) {
+        assert(sealed.seal([recipient], source, out_fail) == .Err(.DestinationIO))
+    }
+}
+
+#Test("IO.Write and IO.Flush faults route through FaultingIO", faults: [IO.Write, IO.Flush]) {
+    ^out: term.stdout()
+    if out.write_bytes([U8]{}) == .Err(err) {
+        assert(err == .Other(_))
+    }
+    if out.flush() == .Err(err) {
+        assert(err == .Other(_))
+    }
+}

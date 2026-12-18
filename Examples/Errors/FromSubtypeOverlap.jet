@@ -1,0 +1,76 @@
+// Union membership takes precedence over a declared `impl Err.From(Source)`:
+// propagating `Source` into `(Source | Err)!` keeps its `Source` variant,
+// while propagating `Source` into `Err!` runs the declared conversion.
+#Error
+Source: enum {
+    Empty,
+}
+
+#Error
+Other: enum {
+    Busy,
+}
+
+impl Err.From(Source) {
+    from: fn(error: Source) -> Err {
+        Err("declared")
+    }
+}
+
+read: fn() -> Int Source! {
+    Err(Source.Empty)
+}
+
+read_pair: fn(flag: Bool) -> Int (Source | Other)! {
+    if flag { return Err(Source.Empty) }
+    Err(Other.Busy)
+}
+
+// `Source` is already a member of `(Source | Err)`, so it widens as itself.
+union_contract: fn() -> Int (Source | Err)! {
+    value: read()!
+    value + 1
+}
+
+// Every member of `(Source | Other)` belongs to `(Source | Other | Err)`.
+sub_union_contract: fn(flag: Bool) -> Int (Source | Other | Err)! {
+    value: read_pair(flag)!
+    value + 1
+}
+
+// `Source` is outside `Err`, so the declared `impl Err.From(Source)` runs.
+direct_contract: fn() -> Int Err! {
+    value: read()!
+    value + 1
+}
+
+run: fn() {
+    union_result: if union_contract() == {
+        .Ok(v) -> "ok:{v}"
+        .Err(.Source(.Empty)) -> "union:Source.Empty"
+        .Err(.Err(e)) -> "union:Err:{e.message}"
+    }
+    print(union_result)
+
+    sub_source: if sub_union_contract(true) == {
+        .Ok(v) -> "ok:{v}"
+        .Err(.Source(.Empty)) -> "sub:Source.Empty"
+        .Err(.Other(.Busy)) -> "sub:Other.Busy"
+        .Err(.Err(e)) -> "sub:Err:{e.message}"
+    }
+    print(sub_source)
+
+    sub_other: if sub_union_contract(false) == {
+        .Ok(v) -> "ok:{v}"
+        .Err(.Source(.Empty)) -> "sub:Source.Empty"
+        .Err(.Other(.Busy)) -> "sub:Other.Busy"
+        .Err(.Err(e)) -> "sub:Err:{e.message}"
+    }
+    print(sub_other)
+
+    direct_result: direct_contract() !! {
+        print("direct:Err:{err.message}")
+        0
+    }
+    print("direct:value:{direct_result}")
+}

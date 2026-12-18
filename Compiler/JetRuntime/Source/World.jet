@@ -76,6 +76,37 @@ world_now: fn(world: I64) -> I64 {
     value
 }
 
+#Export(c) jet_world_monotonic_ns: fn(world: I64) -> I64 {
+    jet_int_owned_from_i64(jet_rt_world_monotonic_ns(world))
+}
+
+// Parks the current world task on `world` for `duration_int` nanoseconds
+// (exact-Int carrier, read saturated) without consulting the host OS clock.
+// Mirrors `scheduler_park_duration`'s world path, including deadline checks
+// and root-thread sleep refusal.
+#Export(c) jet_world_sleep_ns: fn(world: I64, duration_int: I64) {
+    world_require(world)
+    duration_ns: int_saturated(duration_int)
+    if (jet_scheduler_native_propagate() != I64{0}) { return }
+    kind: scheduler_msg_sleep()
+    if (scheduler_deadline_check(kind) == I64{0}) {
+        if (duration_ns > I64{0}) {
+            if ((sync_load(wrapping(thread_base() + I64{112})) & I64{1}) == I64{0}) {
+                scheduler_fatal(services_msg_world_sleep())
+            } else {
+                virtual_slot: sync_park_new()
+                world_park(world, duration_ns, virtual_slot)
+                if (jet_scheduler_native_propagate() == I64{0}) {
+                    ^_: scheduler_yield(kind, virtual_slot, I64{-1})
+                }
+                sync_park_drop(virtual_slot)
+            }
+        }
+        ^_: scheduler_deadline_check(kind)
+    }
+    jet_rt_string_drop(kind)
+}
+
 // Presence is independent of the sample: epoch zero is a controlled value.
 // output borrows one writable raw I64 word; false leaves it untouched.
 world_monotonic_ns: fn(output: I64) -> Bool {
@@ -481,6 +512,19 @@ world_wait: fn(world: I64, accept_timer: Bool) {
     true
 }
 
+#Export(c) jet_world_rng_next: fn(world: I64) -> I64 {
+    world_require(world)
+    sync_mutex_lock(wrapping(world + I64{8}))
+    ^value: sync_load(wrapping(world + I64{40}))
+    value ~= (value << I64{7})
+    value ~= ((value >> I64{9}) & I64{36028797018963967})
+    value = wrapping(value * I64{-7046029254386353131})
+    sync_store(wrapping(world + I64{40}), value)
+    world_event(world, services_msg_rng(), value, I64{0}, I64{1})
+    sync_mutex_unlock(wrapping(world + I64{8}))
+    jet_int_owned_from_i64(value & I64{9223372036854775807})
+}
+
 #Export(c) jet_rt_world_reject_uncontrolled: fn(effect_kind: I64) {
     if (world_current() == I64{0}) {
         return
@@ -493,6 +537,10 @@ world_wait: fn(world: I64, accept_timer: Bool) {
         else -> services_msg_world_external()
     }
     scheduler_fatal(message)
+}
+
+#Export(c) jet_world_reject_entropy: fn() {
+    jet_rt_world_reject_uncontrolled(I64{3})
 }
 
 // jet.runtime.testing world: the body crosses as its handed-over closure box
@@ -647,25 +695,24 @@ store_entry_swap: fn(entry: I64, expected: I64, expected_length: I64, next: I64,
 // device_mutex guards the list, every entry and every file write, so the
 // files take the replaces in the order they happened.
 
-// <data>/<package>, an owned String value's cell (rt_text_cell); 0 with no
-// store.
-^device_directory: I64{0}
+// Process-lifetime words in the zeroed state page. The device is chosen
+// by the program entry, not by a runtime initializer. Its directory is an
+// owned String cell, or zero when there is no device store.
+device_mutex: fn() -> I64 { wrapping(alloc_root + I64{4016}) }
 
-^device_mutex: I64{0}
+device_directory: fn() -> I64 { sync_load(wrapping(alloc_root + I64{4024})) }
 
-^device_first: I64{0}
+device_head: fn() -> I64 { wrapping(alloc_root + I64{4032}) }
 
 // The entry function's package name, owned.
 #Export(c) jet_rt_entry_package_set: fn(package: I64) {
     built: device_directory_of(package)
     directory: if (built == I64{0}) { I64{0} } else { rt_text_cell(built) }
     jet_rt_string_drop(package)
-    mutex: jet_rt_alloc(I64{8}, I64{8})
-    sync_store(mutex, I64{0})
-    #Unsafe("the entry function sets the device store before any other thread exists") {
-        device_directory = directory
-        device_mutex = mutex
-    }
+    sync_mutex_lock(device_mutex())
+    previous: sync_swap(wrapping(alloc_root + I64{4024}), directory)
+    sync_mutex_unlock(device_mutex())
+    if (previous != I64{0}) { rt_text_cell_free(previous) }
 }
 
 // <data>/<package>, owned, or 0 when the package is "" or the environment
@@ -696,7 +743,7 @@ device_directory_of: fn(package: I64) -> I64 {
 // (rt_text_cell) the caller frees with rt_text_cell_free.
 device_store_path: fn(store: I64, temporary: Bool) -> I64 {
     path: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(path, device_directory)
+    jet_rt_string_builder_push(path, device_directory())
     jet_rt_string_builder_push(path, rt_static_text("/"))
     jet_rt_string_builder_push(path, store)
     if temporary { jet_rt_string_builder_push(path, rt_static_text(".tmp")) }
@@ -706,14 +753,14 @@ device_store_path: fn(store: I64, temporary: Bool) -> I64 {
 // The entry for `store`, holding its file's bytes from its first use (empty
 // when there is no file or it can't be read). The caller holds device_mutex.
 device_store_entry: fn(store: I64) -> I64 {
-    ^entry: device_first
+    ^entry: sync_load(device_head())
     loop entry != (I64{0}) {
         if jet_rt_string_eq(wrapping(entry + STORE_ENTRY_NAME), store) { return entry }
         entry = sync_load(entry)
     }
     entry = jet_rt_alloc(STORE_ENTRY_BYTES, I64{8})
     thread_zero(entry, STORE_ENTRY_BYTES)
-    sync_store(entry, device_first)
+    sync_store(entry, sync_load(device_head()))
     jet_rt_string_clone_into(wrapping(entry + STORE_ENTRY_NAME), store)
     path: device_store_path(store, false)
     cells: jet_rt_alloc(I64{24}, I64{8})
@@ -724,9 +771,9 @@ device_store_entry: fn(store: I64) -> I64 {
         capacity: sync_load(wrapping(cells + I64{8}))
         used: sync_load(wrapping(cells + I64{16}))
         if (used != I64{0}) {
-            data: jet_rt_alloc(used, I64{1})
-            rt_text_bytes_copy(data, bytes, used)
-            sync_store(wrapping(entry + STORE_ENTRY_DATA), data)
+            buf_data: jet_rt_alloc(used, I64{1})
+            rt_text_bytes_copy(buf_data, bytes, used)
+            sync_store(wrapping(entry + STORE_ENTRY_DATA), buf_data)
             sync_store(wrapping(entry + STORE_ENTRY_LENGTH), used)
         }
         jet_rt_free(bytes, capacity, I64{1})
@@ -735,7 +782,7 @@ device_store_entry: fn(store: I64) -> I64 {
     jet_rt_free(error, I64{8}, I64{8})
     jet_rt_free(cells, I64{24}, I64{8})
     rt_text_cell_free(path)
-    #Unsafe("device_mutex is held") { device_first = entry }
+    sync_store(device_head(), entry)
     entry
 }
 
@@ -747,11 +794,11 @@ device_store_write: fn(store: I64, data_value: I64, length: I64) {
     temporary: device_store_path(store, true)
     error: jet_rt_alloc(I64{8}, I64{8})
     sync_store(error, I64{0})
-    ^written: jet_files_create_dirs_os(device_directory, error) == I64{1}
+    ^written: jet_files_create_dirs_os(device_directory(), error) == I64{1}
     written = written && jet_files_write_bytes_os(temporary, data_value, length, error) == I64{1}
     written = written && jet_std_fs_fsync_raw(temporary, error) == I64{1}
     written = written && jet_files_atomic_rename_raw(temporary, target, error) == I64{1}
-    if written { ^_: jet_std_fs_fsync_raw(device_directory, error) }
+    if written { ^_: jet_std_fs_fsync_raw(device_directory(), error) }
     jet_rt_handle_drop_io_error(sync_load(error))
     jet_rt_free(error, I64{8}, I64{8})
     rt_text_cell_free(temporary)
@@ -763,11 +810,14 @@ device_store_write: fn(store: I64, data_value: I64, length: I64) {
 #Export(c) jet_rt_device_load: fn(store: I64, data_out: I64, length_out: I64) -> I64 {
     sync_store(data_out, I64{0})
     sync_store(length_out, I64{0})
-    if (device_directory == I64{0}) { return I64{0} }
-    sync_mutex_lock(device_mutex)
+    sync_mutex_lock(device_mutex())
+    if (device_directory() == I64{0}) {
+        sync_mutex_unlock(device_mutex())
+        return I64{0}
+    }
     entry: device_store_entry(store)
     length: packed_bytes_out(sync_load(wrapping(entry + STORE_ENTRY_DATA)), sync_load(wrapping(entry + STORE_ENTRY_LENGTH)), data_out)
-    sync_mutex_unlock(device_mutex)
+    sync_mutex_unlock(device_mutex())
     sync_store(length_out, length)
     I64{1}
 }
@@ -777,13 +827,16 @@ device_store_write: fn(store: I64, data_value: I64, length: I64) {
 // to `some`, presence 1. With no device store nothing changes: 0.
 #Export(c) jet_rt_device_replace: fn(store: I64, expected: I64, expected_length: I64, next: I64, next_length: I64, some: I64) -> I64 {
     rt_text_store(some, I64{0})
-    if (device_directory == I64{0}) { return I64{0} }
-    sync_mutex_lock(device_mutex)
+    sync_mutex_lock(device_mutex())
+    if (device_directory() == I64{0}) {
+        sync_mutex_unlock(device_mutex())
+        return I64{0}
+    }
     swapped: store_entry_swap(device_store_entry(store), expected, expected_length, next, next_length)
     if swapped {
         device_store_write(store, next, if (next_length < I64{0} || next == I64{0}) { I64{0} } else { next_length })
     }
-    sync_mutex_unlock(device_mutex)
+    sync_mutex_unlock(device_mutex())
     if swapped { rt_text_store(some, I64{1}) }
     I64{1}
 }

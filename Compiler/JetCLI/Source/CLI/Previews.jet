@@ -1,0 +1,237 @@
+// Named previews: `jet dev <file> --preview` and `POST
+// /__jet_canvas/preview` (and `/canvas/preview`, `/panel/preview`) of `jet dev
+// <file> --canvas` (Docs/Spec/Reference/canvas-protocol.md, "Preview"). Both
+// run the same checked entry the same way (jet_cli_preview_run): its
+// `previews: fn()` builds a `ui.UIPreviewRegistry` from ordinary `ui.preview`
+// and `ui.playground` values, called once a run, and every entry renders as
+// HTML in registration order. The run is named by the entry's source revision,
+// as its output and its errors are. The Canvas session keeps its last run and
+// the frames of the last run that rendered: a request at the same revision
+// (another variant selected) runs nothing again, and a run that fails reports
+// its errors while the last good frames stay served.
+use {
+    core.encoding.[Dyn]
+    canvas: jet_canvas.common
+    shared4: jet_driver.shared4
+    protocol_json: jet_foundation.protocol_json
+}
+use {
+    canvas_debug_session: jet_canvas.canvas_debug_session
+    canvas_edit: jet_canvas.canvas_edit
+    json: jet_foundation.json
+    preview_queries: jet_driver.preview_queries
+    source_documents: jet_driver.source_documents
+    source_model: jet_canvas.source_model
+    verbs: jet_driver.verbs
+}
+
+PREVIEW_SCHEMA: 1
+
+// One preview run of the entry at one source revision: the frames it
+// rendered, or what kept them from rendering (`code` and its plain report;
+// both "" when they rendered), and the run's own output.
+PreviewRun: struct {
+    revision: String,
+    frames: [preview_queries.PreviewFrame],
+    code: String,
+    report: String,
+    stdout: String,
+    stderr: String,
+}
+
+preview_failed: fn(revision: String, code: String, report: String, stdout: String{""}, stderr: String{""}) -> PreviewRun {
+    PreviewRun{revision: revision.copy(), frames: [preview_queries.PreviewFrame]{}, code: code.copy(), report: report.copy(), stdout: stdout.copy(), stderr: stderr.copy()}
+}
+
+// Run the previews of `source`, the text of the entry `file`: check it with
+// the harness appended, then render every entry once.
+preview_run: fn(file: String, source: String, threads: Int?) -> PreviewRun Err! {
+    revision: source_model.source_revision(source)
+    found_harness: preview_queries.preview_harness(source)
+    if !found_harness.appended {
+        return preview_failed(revision, "E2104", shared5.report10("E2104", "`{file}` has no previews to show: {found_harness.problem}", shared5.why3("E2104"), found_harness.fix, false))
+    }
+    harness: found_harness.text
+    overlaid: "{source}{harness}"
+    prepared: shared5.prepare_overlays(file, file, [source_documents.SourceDocument]{source_documents.SourceDocument{path: file.copy(), source: overlaid.copy()}}, false, threads, shared4.CompileMode.Doc, appended: true)
+    if prepared.move() == {
+        .Refused(output) -> preview_failed(revision, "E2105", output.stderr)
+        .Prepared(request, _) -> {
+            queried: preview_queries.query_preview_frames(request)!
+            errors: shared5.errors2(queried.diagnostics)
+            if errors.len() > 0 {
+                return preview_failed(revision, errors[0].code, verbs.report_problems(file, overlaid, errors, false, false), queried.stdout, queried.stderr)
+            }
+            if queried.internal_problem == .Val(problem) {
+                return preview_failed(revision, "E2105", shared5.report10("E2105", "the previews of `{file}` stopped: {problem}", shared5.why3("E2105"), "fix the preview the run stopped in, then save again", false), queried.stdout, queried.stderr)
+            }
+            if !queried.complete {
+                return preview_failed(revision, "E2105", shared5.report10("E2105", "the previews of `{file}` did not finish", shared5.why3("E2105"), "fix the preview the run stopped in, then save again", false), queried.stdout, queried.stderr)
+            }
+            if queried.failure != "" {
+                return preview_failed(revision, "E2105", shared5.report10("E2105", "the previews of `{file}` failed: {queried.failure}", shared5.why3("E2105"), "give each preview a name of its own, at most 64 of them, then save again", false), queried.stdout, queried.stderr)
+            }
+            PreviewRun{revision: revision, frames: queried.frames.copy(), code: "", report: "", stdout: queried.stdout.copy(), stderr: queried.stderr.copy()}
+        }
+    }
+}
+
+// The jet.preview document of `run`.
+preview_document: fn(run: PreviewRun) -> String {
+    ok: if run.code == "" { "true" } else { "false" }
+    "{{\"protocol\":\"jet.preview\",\"schema_version\":{PREVIEW_SCHEMA},\"revision\":{json.quote2(run.revision)},\"ok\":{ok},\"frames\":{preview_frames_json(run.frames)},\"console\":{preview_console_json(run)},\"problems\":{preview_problems_json(run)}}}"
+}
+
+preview_frames_json: fn(frames: [preview_queries.PreviewFrame]) -> String {
+    ^rows: [String]{}
+    loop frame in frames { rows.push(preview_frame_json(frame)) }
+    "[{rows.join(",")}]"
+}
+
+preview_frame_json: fn(frame: preview_queries.PreviewFrame) -> String {
+    "{{\"kind\":{json.quote2(frame.kind)},\"name\":{json.quote2(frame.name)},\"device\":{json.quote2(frame.device)},\"width\":{frame.width},\"height\":{frame.height},\"scale\":{frame.scale},\"line\":{frame.line},\"column\":{frame.column},\"html\":{json.quote2(frame.html)}}}"
+}
+
+// The run's output, named by the revision it ran.
+preview_console_json: fn(run: PreviewRun) -> String {
+    "{{\"revision\":{json.quote2(run.revision)},\"stdout\":{json.quote2(run.stdout)},\"stderr\":{json.quote2(run.stderr)}}}"
+}
+
+// What kept the run from rendering, named by its revision; null when it rendered.
+preview_problems_json: fn(run: PreviewRun) -> String {
+    if run.code == "" { return "null" }
+    "{{\"revision\":{json.quote2(run.revision)},\"code\":{json.quote2(run.code)},\"report\":{json.quote2(run.report)}}}"
+}
+
+// The dev loop's preview state: how many runs it made, its last run, and the
+// frames of the last run that rendered with their revision ("" none yet).
+CanvasPreviews: struct {
+    runs: Int,
+    last: PreviewRun?,
+    good: [preview_queries.PreviewFrame],
+    good_revision: String,
+}
+
+// The members of a preview request this route reads; a member of the wrong
+// type reads as absent.
+CanvasPreviewRequest: struct {
+    schema_version: Int,
+    source_id: String?,
+    preview: String?,
+}
+
+// The answer to the preview request `body`: run the previews when the entry
+// changed since the last run, then answer the last good frames, the one the
+// request selects, and the last run's output and problems. A refused request
+// is a 409 carrying its jet.canvas.preview error.
+canvas_preview_reply: fn(previews: ^CanvasPreviews, file: String, source_id: String, body: String) -> canvas_edit.HostReply Err! {
+    parsed: protocol_json.json_parse(body) !! return canvas_preview_refused("bad_request", "Canvas preview request is not JSON: {err.message}")
+    request: canvas_preview_request(^^parsed)
+    if request.schema_version != PREVIEW_SCHEMA {
+        return canvas_preview_refused("schema", "Canvas preview schema_version must be 1")
+    }
+    named: request.source_id ?? return canvas_preview_refused("bad_request", "missing `source_id`")
+    if named != source_id {
+        return canvas_preview_refused("not_found", "Canvas preview source_id must name the projected entry `{source_id}`")
+    }
+    src: source_model.read_source_without_symlinks(file) !! return canvas_preview_refused("io", err.message)
+    revision: source_model.source_revision(src)
+    current: if previews.last == .Val(last) { last.revision == revision } else { false }
+    if !current {
+        run: preview_run(file, src, None)!
+        previews.runs += 1
+        if run.code == "" {
+            previews.good = run.frames.copy()
+            previews.good_revision = revision.copy()
+        }
+        previews.last = Val(run)
+    }
+    ^selected: "null"
+    if request.preview == .Val(wanted) {
+        ^found: false
+        loop frame in previews.good {
+            if frame.name == wanted {
+                selected = preview_frame_json(frame)
+                found = true
+            }
+        }
+        if !found {
+            return canvas_preview_refused("not_found", "no preview named `{wanted}` rendered at the last good revision")
+        }
+    }
+    ^console: "null"
+    ^problems: "null"
+    if previews.last == .Val(last) {
+        console = preview_console_json(last)
+        problems = preview_problems_json(last)
+    }
+    good_revision: if previews.good_revision == "" { "null" } else { json.quote2(previews.good_revision) }
+    payload: "{{\"protocol\":\"jet.canvas.preview\",\"schema_version\":{PREVIEW_SCHEMA},\"source_id\":{json.quote2(source_id)},\"revision\":{json.quote2(revision)},\"runs\":{previews.runs},\"frames_revision\":{good_revision},\"frames\":{preview_frames_json(previews.good)},\"selected\":{selected},\"console\":{console},\"problems\":{problems}}}"
+    canvas_edit.HostReply{status: 200, body: canvas.machine_output("canvas.preview", true, payload)}
+}
+
+canvas_preview_refused: fn(kind: String, message: String) -> canvas_edit.HostReply {
+    error: "{{\"protocol\":\"jet.canvas.preview\",\"schema_version\":{PREVIEW_SCHEMA},\"ok\":false,\"kind\":{json.quote2(kind)},\"message\":{json.quote2(message)}}}"
+    canvas_edit.HostReply{status: 409, body: canvas.machine_output("canvas.preview", false, error)}
+}
+
+// The request `value` is, taken out of it.
+canvas_preview_request: fn(value: ^^Dyn) -> CanvasPreviewRequest {
+    ^request: CanvasPreviewRequest{schema_version: -1, source_id: None, preview: None}
+    ^fields: shared5.dap_members(^^value)
+    fields.reverse()
+    loop fields.len() > 0 {
+        field: fields.pop() ?? break
+        if field.key == {
+            "schema_version" -> request.schema_version = shared5.dap_number(field.value)
+            "source_id" -> request.source_id = canvas_debug_session.debug_text(field.value.move())
+            "preview" -> request.preview = canvas_debug_session.debug_text(field.value.move())
+            else -> {}
+        }
+    }
+    request
+}
+
+shared5: module {
+// The plan of `jet dev <file> --preview`: the entry check `jet dev` makes,
+// then one preview run (jet_cli_dev_preview_host). `--canvas` serves the
+// previews instead, so the two are refused together.
+dev_preview_plan: fn(jet_argv: [String], args: [String], color: Bool, quiet: Bool, threads: Int?) -[FS, Env]> Plan4 {
+    if jet_argv.contains("--canvas") {
+        return fail2("E2104", "`--preview` prints the previews once, and `--canvas` serves them", why3("E2104"), "run `jet dev <file.jet> --preview`, or `jet dev <file.jet> --canvas` and ask its preview route", color, verbs.EXIT_USAGE2)
+    }
+    entry: check3(jet_argv, args, "dev", color, quiet, threads, false)
+    if entry == .Check(file, _, _, _, _, _, notice, _, _, _, _, _, _, _) {
+        return Plan4.Inspect{job: Job{action: "dev-preview", file: file, subject: None, json: jet_argv.contains("--json"), color: color, threads: threads.copy(), notice: notice, project: false}}
+    }
+    entry
+}
+
+// `jet dev <file> --preview [--json]`: one preview run, printed. Its output
+// comes first, as it ran, then each frame's header and HTML; the revision is
+// a notice on stderr. With `--json`, one jet.preview document. A run that
+// does not render exits 1 with its report.
+dev_preview_host: fn(job: Job, source: String) -> verbs.VerbOutput Err! {
+    run: preview_run(job.file, source, job.threads)!
+    exit_code: if run.code == "" { verbs.EXIT_OK2 } else { verbs.EXIT_USER_ERROR2 }
+    if job.json {
+        return verbs.VerbOutput{stdout: "{preview_document(run)}\n", stderr: "", exit_code: exit_code}
+    }
+    ^shown: [String]{}
+    loop frame in run.frames {
+        shown.push("{frame.kind} {frame.name}: {frame.device} {frame.width}x{frame.height} @{frame.scale}x, {job.file}:{frame.line}:{frame.column}\n{frame.html}\n")
+    }
+    notice: "jet dev: previews of {job.file} at {run.revision}\n"
+    verbs.VerbOutput{stdout: "{run.stdout}{shown.join("")}", stderr: "{notice}{run.stderr}{run.report}", exit_code: exit_code}
+}
+
+canvas_previews: fn() -> CanvasPreviews {
+    CanvasPreviews{runs: 0, last: None, good: [preview_queries.PreviewFrame]{}, good_revision: ""}
+}
+
+// Answer one preview request the listener handed the dev loop.
+canvas_preview_answer: fn(previews: ^CanvasPreviews, file: String, source_id: String, taken: canvas.HostEdit) Err! {
+    reply: canvas_preview_reply(^previews, file, source_id, taken.body)!
+    taken.reply.send(reply)!
+}
+}

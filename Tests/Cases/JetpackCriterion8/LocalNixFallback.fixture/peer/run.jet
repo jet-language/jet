@@ -186,10 +186,10 @@ peer_object_count: fn(counts: [String:Int], path: String, kind: String) -> Int {
 
 peer_control: fn(port: String, path: String) {
     ^stream: net.tcp_connect("127.0.0.1:{port}") !! panic("connect fixture control")
-    net.tcp_write_text(stream, "GET /{path} HTTP/1.1{PEER_CRLF}Host: 127.0.0.1{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}") !! panic("write fixture control")
+    stream.write("GET /{path} HTTP/1.1{PEER_CRLF}Host: 127.0.0.1{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}") !! panic("write fixture control")
     ^bytes: [U8]{}
     loop {
-        chunk: net.tcp_read_bytes(stream, 16384) !! panic("read fixture control")
+        chunk: stream.read_bytes(16384) !! panic("read fixture control")
         if chunk.len() == 0 { break }
         loop byte in chunk { bytes.push(byte) }
     }
@@ -226,7 +226,7 @@ run: fn() {
         ^request: [U8]{}
         ^first_line: false
         loop !first_line {
-            chunk: net.tcp_read_bytes(stream, 16384) !! panic("read Nix fixture request")
+            chunk: stream.read_bytes(16384) !! panic("read Nix fixture request")
             assert(chunk.len() > 0)
             loop byte in chunk {
                 request.push(byte)
@@ -243,11 +243,11 @@ run: fn() {
         body: if path == "/counts" { Val("{{\"root\":{peer_object_count(counts, PEER_ROOT, "root")},\"lib\":{peer_object_count(counts, PEER_LIB, "lib")},\"runtime\":{peer_object_count(counts, PEER_RUNTIME, "runtime")}}}".bytes()) } else if stop { Val("".bytes()) } else { routes.get(path) }
         if body == {
             .Val(payload) -> {
-                net.tcp_write_text(stream, "HTTP/1.1 200 OK{PEER_CRLF}Content-Length: {payload.len()}{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}") !! panic("write Nix fixture header")
-                net.tcp_write_all_bytes(stream, payload) !! panic("write Nix fixture bytes")
+                stream.write("HTTP/1.1 200 OK{PEER_CRLF}Content-Length: {payload.len()}{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}") !! panic("write Nix fixture header")
+                stream.write_bytes(payload) !! panic("write Nix fixture bytes")
             }
             .None -> {
-                net.tcp_write_text(stream, "HTTP/1.1 503 Service Unavailable{PEER_CRLF}Content-Length: 0{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}") !! panic("write Nix fixture miss")
+                stream.write("HTTP/1.1 503 Service Unavailable{PEER_CRLF}Content-Length: 0{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}") !! panic("write Nix fixture miss")
             }
         }
         net.tcp_close(stream) !! panic("close Nix fixture request")

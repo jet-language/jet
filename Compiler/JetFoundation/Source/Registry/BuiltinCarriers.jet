@@ -9,18 +9,22 @@
 // here rather than from a list of names.
 
 use textparse: core.text.parse
+use {
+    marker_hooks
+    names: "../AST/Names.jet"
+}
 
-BUILTIN_CARRIERS_PATH: "Core/Builtins/Builtins.jet"
+PATH: "Core/Builtins/Builtins.jet"
 
 // One arity-only declaration, the hooks of the markers written on it, and
 // the methods its block declares on `^^self`, in source order.
 BuiltinCarrier: struct {
     name: String,
-    hooks: [MarkerHook],
+    hooks: [marker_hooks.MarkerHook],
     consumes: [String],
 }
 
-BUILTIN_CARRIERS: #run builtin_carrier_rows(embed_file("toolchain:{BUILTIN_CARRIERS_PATH}"))
+BUILTIN_CARRIERS: #run builtin_carrier_rows(embed_file("toolchain:{PATH}"))
 
 // Each top-level `priv Name: struct<…> {}` or `priv Name: struct {}` of
 // `text`, in source order, with the hooks of the markers on the lines right
@@ -30,7 +34,7 @@ BUILTIN_CARRIERS: #run builtin_carrier_rows(embed_file("toolchain:{BUILTIN_CARRI
 // consumes the carrier.
 builtin_carrier_rows: fn(text: String) -> [BuiltinCarrier] {
     ^rows: [BuiltinCarrier]{}
-    ^hooks: [MarkerHook]{}
+    ^hooks: [marker_hooks.MarkerHook]{}
     ^in_block: false
     loop line in text.split("\n").to_list() {
         if in_block {
@@ -46,12 +50,12 @@ builtin_carrier_rows: fn(text: String) -> [BuiltinCarrier] {
         }
         if line.starts_with("#[") && line.ends_with("]") {
             loop name in line.slice(2..<line.len() - 1).split(", ").to_list() {
-                if marker_hook_of_written(name) == .Val(hook) { hooks.push(hook) }
+                if marker_hooks.marker_hook_of_written(name) == .Val(hook) { hooks.push(hook) }
             }
             skip
         }
         if line.starts_with("#") {
-            if marker_hook_of_written(line.slice(1..<line.len())) == .Val(hook) {
+            if marker_hooks.marker_hook_of_written(line.slice(1..<line.len())) == .Val(hook) {
                 hooks.push(hook)
             }
             skip
@@ -62,28 +66,20 @@ builtin_carrier_rows: fn(text: String) -> [BuiltinCarrier] {
             rows.push(BuiltinCarrier{name: line.slice("priv ".len()..<colon), hooks: hooks.move(), consumes: [String]{}})
             in_block = opens
         }
-        hooks = [MarkerHook]{}
+        hooks = [marker_hooks.MarkerHook]{}
     }
     rows
 }
 
 // Whether `name` is a carrier whose declaration carries the marker that
 // reaches `hook`.
-builtin_carrier_declares: fn(name: String, hook: MarkerHook) -> Bool {
+builtin_carrier_declares: fn(name: String, hook: marker_hooks.MarkerHook) -> Bool {
     loop row in BUILTIN_CARRIERS {
         if row.name != name { skip }
         loop declared in row.hooks {
             if declared == hook { return true }
         }
         return false
-    }
-    false
-}
-
-// Whether `name` is a carrier Core declares.
-builtin_carrier_named: fn(name: String) -> Bool {
-    loop row in BUILTIN_CARRIERS {
-        if row.name == name { return true }
     }
     false
 }
@@ -106,8 +102,8 @@ builtin_carrier_consumes: fn(name: String) -> [String] {
 // declaration says so itself, so a compiler built before Core declared a
 // carrier still never takes the declaration for the type: no bare name
 // finds it, and it derives nothing.
-builtin_carrier_declaration: fn(module_name: String, visibility: NameVisibility) -> Bool {
-    module_name == CORE_BUILTINS_MODULE && visibility == NameVisibility.Private
+builtin_carrier_declaration: fn(module_name: String, visibility: common.NameVisibility) -> Bool {
+    module_name == names.CORE_BUILTINS_MODULE && visibility == common.NameVisibility.Private
 }
 
 #Test("a carrier takes the hooks of the markers right above it") {
@@ -115,22 +111,33 @@ builtin_carrier_declaration: fn(module_name: String, visibility: NameVisibility)
     rows: builtin_carrier_rows(text)
     assert_eq(rows.len(), 5)
     assert_eq(rows[0].name, "Atomic")
-    assert_eq(rows[0].hooks, [MarkerHook]{MarkerHook.Copy})
-    assert_eq(rows[1].hooks, [MarkerHook]{MarkerHook.Copy, MarkerHook.Local})
+    assert_eq(rows[0].hooks, [marker_hooks.MarkerHook]{marker_hooks.MarkerHook.Copy})
+    assert_eq(rows[1].hooks, [marker_hooks.MarkerHook]{marker_hooks.MarkerHook.Copy, marker_hooks.MarkerHook.Local})
     assert_eq(rows[2].name, "Plain")
     assert_eq(rows[2].hooks.len(), 0)
     assert_eq(rows[3].name, "Job")
-    assert_eq(rows[3].hooks, [MarkerHook]{MarkerHook.Linear})
+    assert_eq(rows[3].hooks, [marker_hooks.MarkerHook]{marker_hooks.MarkerHook.Linear})
     assert_eq(rows[3].consumes, [String]{"finish", "drop_it"})
     assert_eq(rows[4].name, "Handle")
     assert_eq(rows[4].consumes.len(), 0)
-    assert(builtin_carrier_declares("Atomic", MarkerHook.Copy) && !builtin_carrier_declares("Atomic", MarkerHook.Local))
-    assert(builtin_carrier_declares("ViewMut", MarkerHook.Copy))
-    assert(builtin_carrier_declares("SharedGuard", MarkerHook.Local) && builtin_carrier_declares("SharedGuard", MarkerHook.Copy))
-    assert(builtin_carrier_declares("Task", MarkerHook.Linear) && builtin_carrier_consumes("Task") == [String]{"join", "detach"})
-    assert(builtin_carrier_named("Receiver") && builtin_carrier_named("Sender") && builtin_carrier_named("ProcessChild"))
-    assert(builtin_carrier_declaration(CORE_BUILTINS_MODULE, NameVisibility.Private))
-    assert(!builtin_carrier_declaration(CORE_BUILTINS_MODULE, NameVisibility.Public) && !builtin_carrier_declaration(CORE_BUILTINS_MODULE, NameVisibility.Package))
-    assert(!builtin_carrier_declaration("core.process", NameVisibility.Private))
-    assert(!builtin_carrier_named("Word") && !builtin_carrier_named("Arena") && builtin_carrier_consumes("Arena").len() == 0)
+    assert(builtin_carrier_declares("Atomic", marker_hooks.MarkerHook.Copy) && !builtin_carrier_declares("Atomic", marker_hooks.MarkerHook.Local))
+    assert(builtin_carrier_declares("ViewMut", marker_hooks.MarkerHook.Copy))
+    assert(builtin_carrier_declares("SharedGuard", marker_hooks.MarkerHook.Local) && builtin_carrier_declares("SharedGuard", marker_hooks.MarkerHook.Copy))
+    assert(builtin_carrier_declares("Task", marker_hooks.MarkerHook.Linear) && builtin_carrier_consumes("Task") == [String]{"join", "detach"})
+    assert(common.builtin_carrier_named("Receiver") && common.builtin_carrier_named("Sender") && common.builtin_carrier_named("ProcessChild"))
+    assert(common.builtin_carrier_named("Lineage") && !builtin_carrier_declares("Lineage", marker_hooks.MarkerHook.Copy) && builtin_carrier_consumes("Lineage").len() == 0)
+    assert(builtin_carrier_declaration(names.CORE_BUILTINS_MODULE, common.NameVisibility.Private))
+    assert(!builtin_carrier_declaration(names.CORE_BUILTINS_MODULE, common.NameVisibility.Public) && !builtin_carrier_declaration(names.CORE_BUILTINS_MODULE, common.NameVisibility.Package))
+    assert(!builtin_carrier_declaration("core.process", common.NameVisibility.Private))
+    assert(!common.builtin_carrier_named("Word") && !common.builtin_carrier_named("Arena") && builtin_carrier_consumes("Arena").len() == 0)
+}
+
+common: module {
+// Whether `name` is a carrier Core declares.
+builtin_carrier_named: fn(name: String) -> Bool {
+    loop row in BUILTIN_CARRIERS {
+        if row.name == name { return true }
+    }
+    false
+}
 }

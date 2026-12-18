@@ -17,22 +17,15 @@
 // target the component has no validator for is refused, never passed
 // unchecked (jet_timing_check timing_check_selected).
 use {
-    jet_foundation.[Type, TYPE_ID_U64]
-    jet_backend.[X64EmitRow]
-    jet_timing_check.[TimingCode, TimingDst, TimingFacts, TimingOp, TimingRow, TimingViolation, TIMING_TARGET_X64, timing_at, timing_check_selected]
+    foundation: jet_foundation.common
+    encoder: jet_backend.encoder
+    facts_mod: jet_timing_check.facts
 }
-
-// Whether a slot of `f` is marked fixed.
-ir_timing_marked: fn(f: IRFunction) -> Bool {
-    loop bit in f.slot_fixed {
-        if bit { return true }
-    }
-    false
-}
+use timing_check: jet_timing_check.shared
 
 // The fixed slots of `f`: the marked ones and, to a fixed point, each one a
 // data instruction writes from a fixed operand (ir_timing_flows).
-ir_timing_fixed: fn(f: IRFunction) -> [Bool] {
+fixed2: fn(f: shared3.Function) -> [Bool] {
     ^fixed: f.slot_fixed.copy()
     ^grew: true
     loop grew {
@@ -40,7 +33,7 @@ ir_timing_fixed: fn(f: IRFunction) -> [Bool] {
         loop at in 0..<f.op.len() {
             dst: f.dst[at]
             if dst < 0 || fixed[dst] { skip }
-            if ir_timing_flows(f, fixed, at) {
+            if flows2(f, fixed, at) {
                 fixed[dst] = true
                 grew = true
             }
@@ -53,47 +46,16 @@ ir_timing_fixed: fn(f: IRFunction) -> [Bool] {
 // Copy, Move, arithmetic, bit, shift, compare, Neg, Not, Convert, Sqrt or
 // IntBig, an Offset of a fixed address or a Load from one. A call's result
 // and a load of a public address are fixed only as marked.
-ir_timing_flows: fn(f: IRFunction, fixed: [Bool], at: Int) -> Bool {
+flows2: fn(f: shared3.Function, fixed: [Bool], at: Int) -> Bool {
     if f.op[at] == {
-        .Copy | .Move | .Neg | .Not | .Convert | .Sqrt | .IntBig | .Offset | .Load -> timing_at(fixed, f.a[at])
-        .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> timing_at(fixed, f.a[at]) || timing_at(fixed, f.b[at])
+        .Copy | .Move | .Neg | .Not | .Convert | .Sqrt | .IntBig | .Offset | .Load -> timing_check.timing_at(fixed, f.a[at])
+        .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> timing_check.timing_at(fixed, f.a[at]) || timing_check.timing_at(fixed, f.b[at])
         .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .StreamStore -> false
     }
 }
 
-// The facts of `f` (of `m`) the validators read: its fixed slots and, per
-// instruction, its operation, which of its `a` and `b` fields and read
-// operands are fixed, its overflow policy, the kind of the slot it writes,
-// whether a Drop's type has no drop routine and whether a Call's callee is
-// an inline-asm leaf. `m.functions` may be empty (IR Lint's threads), so a
-// callee past it is no asm leaf.
-ir_timing_facts: fn(m: IRModule, f: IRFunction) -> TimingFacts {
-    fixed: ir_timing_fixed(f)
-    ^rows: [TimingRow]{}
-    ^reads: [Int]{}
-    loop at in 0..<f.op.len() {
-        op: f.op[at]
-        ir_x64_reads_into(f, at, ^reads)
-        ^operand: false
-        loop slot in reads {
-            if timing_at(fixed, slot) { operand = true }
-        }
-        a: f.a[at]
-        dst: f.dst[at]
-        kind: if dst >= 0 && dst < f.slot_type.len() {
-            ir_timing_dst(m.types[f.slot_type[dst]].kind)
-        } else {
-            TimingDst.Other
-        }
-        plain_drop: op == .Drop && a >= 0 && a < f.slot_type.len() && m.types[f.slot_type[a]].drop.id == U32{0}
-        asm_callee: op == .Call && a >= 0 && a < m.functions.len() && m.functions[a].asm
-        rows.push(TimingRow{op: ir_timing_op(op), a: timing_at(fixed, a), b: timing_at(fixed, f.b[at]), operand: operand, wraps: f.c[at] == IR_OVERFLOW_WRAP, dst: kind, plain_drop: plain_drop, asm_callee: asm_callee})
-    }
-    TimingFacts{rows: rows, fixed: fixed}
-}
-
 // The kind of a written slot as the validators read it.
-ir_timing_dst: fn(kind: IRTypeKind) -> TimingDst {
+dst2: fn(kind: shared3.TypeKind2) -> facts_mod.TimingDst {
     if kind == {
         .Word -> .Word
         .Bool -> .Bool
@@ -103,7 +65,7 @@ ir_timing_dst: fn(kind: IRTypeKind) -> TimingDst {
 }
 
 // The validators' row of IR operation `op`.
-ir_timing_op: fn(op: IROp) -> TimingOp {
+op3: fn(op: shared3.Op2) -> timing_check.TimingOp {
     if op == {
         .Nop -> .Nop
         .Const -> .Const
@@ -159,53 +121,42 @@ ir_timing_op: fn(op: IROp) -> TimingOp {
     }
 }
 
-// The findings of `code`, the code selected for `f` (of `m`) on target
-// `target`, into `errors`. A function with no marked slot is not checked.
-ir_timing_check_selected: fn(m: IRModule, f: IRFunction, target: String, code: ^^TimingCode, errors: ^[String]) {
-    if !ir_timing_marked(f) {
-        return
-    }
-    loop violation in timing_check_selected(target, ir_timing_facts(m, f), ^^code) {
-        errors.push(ir_timing_finding(m, f, violation))
-    }
-}
-
 // A violation of `f` (of `m`) as a finding: at its instruction, with its
 // source line, or of the whole function.
-ir_timing_finding: fn(m: IRModule, f: IRFunction, violation: TimingViolation) -> String {
+finding3: fn(m: shared3.Module, f: shared3.Function, violation: timing_check.TimingViolation) -> String {
     at: violation.at
     if at < 0 || at >= f.op.len() {
-        return "{ir_name(m, f.name)}: fixed timing: {violation.message}"
+        return "{shared3.name2(m, f.name)}: fixed timing: {violation.message}"
     }
-    line: if at < f.code_line.len() { ir_code_line_source(f.code_line[at]) } else { 0 }
-    "{ir_name(m, f.name)}: instruction {at} ({ir_op_name(f.op[at])}) at {ir_name(m, f.source_file)}:{line}: fixed timing: {violation.message}"
+    line: if at < f.code_line.len() { shared3.code_line_source(f.code_line[at]) } else { 0 }
+    "{shared3.name2(m, f.name)}: instruction {at} ({shared3.op_name(f.op[at])}) at {shared3.name2(m, f.source_file)}:{line}: fixed timing: {violation.message}"
 }
 
 // mix(key, data) = (key ^ data) + data, wrapping, with `key` fixed.
-ir_timing_test_function: fn(m: ^IRModule, op: IROp, overflow: Int) -> IRFunction {
-    word: ir_scalar_type_row(^m, TYPE_ID_U64)
-    ^f: ir_function_new(^m, "mix", "test:timing.jet.mix", "", "timing.jet", 1)
-    key: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "key"), 1)
-    data: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "data"), 1)
+test_function: fn(m: ^shared3.Module, op: shared3.Op2, overflow: Int) -> shared3.Function {
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_U64)
+    ^f: shared3.function_new(^m, "mix", "test:timing.jet.mix", "", "timing.jet", 1)
+    key: shared3.slot2(^f, word, shared3.SlotKind.Param, shared3.intern_name(^m, "key"), 1)
+    data: shared3.slot2(^f, word, shared3.SlotKind.Param, shared3.intern_name(^m, "data"), 1)
     f.result = word
-    mixed: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
-    sum: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
+    mixed: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+    sum: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
     f.slot_fixed[key] = true
-    ^_: ir_emit(^f, op, mixed, key, data, overflow, 2)
-    ^_: ir_emit(^f, IROp.Add, sum, mixed, data, IR_OVERFLOW_WRAP, 3)
-    ^_: ir_emit(^f, IROp.Return, -1, sum, -1, -1, 3)
+    ^_: shared3.emit2(^f, op, mixed, key, data, overflow, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Add, sum, mixed, data, shared3.OVERFLOW_WRAP, 3)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, sum, -1, -1, 3)
     f
 }
 
-ir_timing_test_errors: fn(op: IROp, overflow: Int) -> [String] {
-    ^m: ir_module_new()
-    f: ir_timing_test_function(^m, op, overflow)
+test_errors: fn(op: shared3.Op2, overflow: Int) -> [String] {
+    ^m: shared3.module_new()
+    f: test_function(^m, op, overflow)
     m.functions.push(f)
-    compiled: ir_x64_compile_function(m, ir_x64_tables(m), 0)
+    compiled: shared3.x64_compile_function(m, shared3.x64_tables(m), 0)
     compiled.errors.move()
 }
 
-ir_timing_test_has: fn(errors: [String], text: String) -> Bool {
+test_has: fn(errors: [String], text: String) -> Bool {
     loop error in errors {
         if error.contains(text) { return true }
     }
@@ -213,27 +164,27 @@ ir_timing_test_has: fn(errors: [String], text: String) -> Bool {
 }
 
 #Test("A fixed word's bit operations and wrapping arithmetic pass the x86-64 validator") {
-    assert_eq(ir_timing_test_errors(IROp.BitXor, IR_OVERFLOW_WRAP).len(), 0)
-    assert_eq(ir_timing_test_errors(IROp.Mul, IR_OVERFLOW_WRAP).len(), 0)
+    assert_eq(test_errors(shared3.Op2.BitXor, shared3.OVERFLOW_WRAP).len(), 0)
+    assert_eq(test_errors(shared3.Op2.Mul, shared3.OVERFLOW_WRAP).len(), 0)
 }
 
 #Test("The x86-64 validator refuses a division of a fixed word") {
-    errors: ir_timing_test_errors(IROp.Div, IR_OVERFLOW_WRAP)
+    errors: test_errors(shared3.Op2.Div, shared3.OVERFLOW_WRAP)
     assert(errors.len() > 0)
     assert(errors[0].starts_with("mix: instruction 0 (div) at timing.jet:2: fixed timing: "))
-    assert(ir_timing_test_has(errors, "the x86-64 table has no row for"))
-    assert(ir_timing_test_has(errors, "a division of a fixed value (`emit 0 div"))
+    assert(test_has(errors, "the x86-64 table has no row for"))
+    assert(test_has(errors, "a division of a fixed value (`emit 0 div"))
 }
 
 #Test("The x86-64 validator refuses a stop decided by a fixed word") {
-    errors: ir_timing_test_errors(IROp.Add, IR_OVERFLOW_TRAP)
-    assert(ir_timing_test_has(errors, "a stop decided by a fixed value (`emit 0 jcc"))
+    errors: test_errors(shared3.Op2.Add, shared3.OVERFLOW_TRAP)
+    assert(test_has(errors, "a stop decided by a fixed value (`emit 0 jcc"))
 }
 
 #Test("Facts carry the fixed slots and operands the compiler computed") {
-    ^m: ir_module_new()
-    f: ir_timing_test_function(^m, IROp.Div, IR_OVERFLOW_WRAP)
-    facts: ir_timing_facts(m, f)
+    ^m: shared3.module_new()
+    f: test_function(^m, shared3.Op2.Div, shared3.OVERFLOW_WRAP)
+    facts: shared3.facts4(m, f)
     assert_eq(facts.rows.len(), 3)
     assert(facts.rows[0].op == .Div)
     assert(facts.rows[0].a && !facts.rows[0].b && facts.rows[0].operand && facts.rows[0].wraps)
@@ -244,19 +195,71 @@ ir_timing_test_has: fn(errors: [String], text: String) -> Bool {
 }
 
 #Test("A target with no validator refuses a marked function and skips an unmarked one") {
-    ^m: ir_module_new()
-    f: ir_timing_test_function(^m, IROp.BitXor, IR_OVERFLOW_WRAP)
+    ^m: shared3.module_new()
+    f: test_function(^m, shared3.Op2.BitXor, shared3.OVERFLOW_WRAP)
     ^errors: [String]{}
-    code: TimingCode.X64Log{log: [X64EmitRow]{}}
-    ir_timing_check_selected(m, f, "aarch64", ^^code, ^errors)
+    code: facts_mod.TimingCode.X64Log{log: [encoder.X64EmitRow]{}}
+    shared3.check_selected(m, f, "aarch64", ^^code, ^errors)
     assert_eq(errors.len(), 1)
     assert_eq(errors[0], "mix: fixed timing: no validator is registered for target `aarch64`, so its selected code is refused unchecked")
-    ^unmarked: ir_timing_test_function(^m, IROp.BitXor, IR_OVERFLOW_WRAP)
+    ^unmarked: test_function(^m, shared3.Op2.BitXor, shared3.OVERFLOW_WRAP)
     unmarked.slot_fixed[0] = false
-    again: TimingCode.X64Log{log: [X64EmitRow]{}}
-    ir_timing_check_selected(m, unmarked, "aarch64", ^^again, ^errors)
+    again: facts_mod.TimingCode.X64Log{log: [encoder.X64EmitRow]{}}
+    shared3.check_selected(m, unmarked, "aarch64", ^^again, ^errors)
     assert_eq(errors.len(), 1)
-    checked: TimingCode.X64Log{log: [X64EmitRow]{}}
-    ir_timing_check_selected(m, f, TIMING_TARGET_X64, ^^checked, ^errors)
+    checked: facts_mod.TimingCode.X64Log{log: [encoder.X64EmitRow]{}}
+    shared3.check_selected(m, f, facts_mod.TIMING_TARGET_X64, ^^checked, ^errors)
     assert_eq(errors.len(), 1)
+}
+
+shared3: module {
+// Whether a slot of `f` is marked fixed.
+marked2: fn(f: Function) -> Bool {
+    loop bit in f.slot_fixed {
+        if bit { return true }
+    }
+    false
+}
+
+// The facts of `f` (of `m`) the validators read: its fixed slots and, per
+// instruction, its operation, which of its `a` and `b` fields and read
+// operands are fixed, its overflow policy, the kind of the slot it writes,
+// whether a Drop's type has no drop routine and whether a Call's callee is
+// an inline-asm leaf. `m.functions` may be empty (IR Lint's threads), so a
+// callee past it is no asm leaf.
+facts4: fn(m: Module, f: Function) -> timing_check.TimingFacts {
+    fixed: fixed2(f)
+    ^rows: [timing_check.TimingRow]{}
+    ^reads: [Int]{}
+    loop at in 0..<f.op.len() {
+        op: f.op[at]
+        x64_reads_into(f, at, ^reads)
+        ^operand: false
+        loop slot in reads {
+            if timing_check.timing_at(fixed, slot) { operand = true }
+        }
+        a: f.a[at]
+        dst: f.dst[at]
+        kind: if dst >= 0 && dst < f.slot_type.len() {
+            dst2(m.types[f.slot_type[dst]].kind)
+        } else {
+            facts_mod.TimingDst.Other
+        }
+        plain_drop: op == .Drop && a >= 0 && a < f.slot_type.len() && m.types[f.slot_type[a]].drop.id == U32{0}
+        asm_callee: op == .Call && a >= 0 && a < m.functions.len() && m.functions[a].asm
+        rows.push(timing_check.TimingRow{op: op3(op), a: timing_check.timing_at(fixed, a), b: timing_check.timing_at(fixed, f.b[at]), operand: operand, wraps: f.c[at] == OVERFLOW_WRAP, dst: kind, plain_drop: plain_drop, asm_callee: asm_callee})
+    }
+    timing_check.TimingFacts{rows: rows, fixed: fixed}
+}
+
+// The findings of `code`, the code selected for `f` (of `m`) on target
+// `target`, into `errors`. A function with no marked slot is not checked.
+check_selected: fn(m: Module, f: Function, target: String, code: ^^facts_mod.TimingCode, errors: ^[String]) {
+    if !marked2(f) {
+        return
+    }
+    loop violation in facts_mod.selected(target, facts4(m, f), ^^code) {
+        errors.push(finding3(m, f, violation))
+    }
+}
 }

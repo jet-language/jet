@@ -1,73 +1,10 @@
 use textparse: core.text.parse
 
-// Kit grammar spans and predicates use UTF-8 byte offsets.
-// String.len/index/slice use Unicode scalar positions, so do not mix them here.
-kit_steps_byte_slice: fn(text: String, start: Int, end: Int) -> String {
-    String.from_bytes(text.bytes().slice(start, end)) !! panic("kit byte span is not a UTF-8 boundary")
-}
-
-kit_steps_byte_index: fn(text: String, needle: String) -> Int? {
-    textparse.find(text, needle)
-}
-
-// UTF-8 subjects are already validated Strings. Scan scalars without allocating
-// an intermediate Char list or a one-character String for each predicate.
-kit_steps_scalar: fn(bytes: [U8], start: Int) -> KitScalar {
-    first: Int{bytes[start]}
-    width: if first < 128 { 1 } else if first < 224 { 2 } else if first < 240 { 3 } else { 4 }
-    ^value: if width == 1 { first } else if width == 2 { first % 32 } else if width == 3 { first % 16 } else { first % 8 }
-    loop index in (start + 1)..<(start + width) { value = value * 64 + (Int{bytes[index]}) % 64 }
-    KitScalar{value: value, next: start + width}
-}
-
-kit_steps_unicode_space: fn(code: Int) -> Bool {
-    (code >= 9 && code <= 13) || kit_expect_int_named([32, 133, 160, 5760, 8232, 8233, 8239, 8287, 12288], code) || (code >= 8192 && code <= 8202)
-}
-
 kit_expect_int_named: fn(items: [Int], target: Int) -> Bool {
     loop item in items {
         if item == target { return true }
     }
     false
-}
-
-kit_steps_scalar_count: fn(text: String) -> Int {
-    bytes: text.bytes()
-    ^index: 0
-    ^count: 0
-    loop index < bytes.len() {
-        index = kit_steps_scalar(bytes, index).next
-        count += 1
-    }
-    count
-}
-
-kit_steps_surround_punctuation: fn(text: String, commas: Bool) -> String {
-    ^output: [U8]{}
-    ^quote: 0
-    ^escaped: false
-    loop byte in text.bytes() {
-        code: Int{byte}
-        if quote != 0 {
-            output.push(byte)
-            if escaped { escaped = false } else if code == 92 { escaped = true } else if code == quote {
-                quote = 0
-            }
-        } else if code == 34 || code == 39 {
-            quote = code
-            output.push(byte)
-        } else if commas && code == 44 { output.push(U8{32}) } else if !commas && (code == 40 || code == 41) {
-            output.push(U8{32})
-            output.push(byte)
-            output.push(U8{32})
-        } else { output.push(byte) }
-    }
-    String.from_bytes(output) !! panic("punctuation scan changed UTF-8")
-}
-
-// One U+FFFD per maximal invalid subsequence.
-kit_steps_utf8_lossy: fn(bytes: [U8]) -> String {
-    String.from_bytes(bytes) !! return kit_steps_invalid_utf8(bytes)
 }
 
 kit_steps_invalid_utf8: fn(bytes: [U8]) -> String {
@@ -120,6 +57,70 @@ kit_steps_hex_nibble: fn(byte: U8) -> Int? {
     None
 }
 
+common: module {
+// Kit grammar spans and predicates use UTF-8 byte offsets.
+// String.len/index/slice use Unicode scalar positions, so do not mix them here.
+kit_steps_byte_slice: fn(text: String, start: Int, end: Int) -> String {
+    String.from_bytes(text.bytes().slice(start, end)) !! panic("kit byte span is not a UTF-8 boundary")
+}
+
+kit_steps_byte_index: fn(text: String, needle: String) -> Int? {
+    textparse.find(text, needle)
+}
+
+// UTF-8 subjects are already validated Strings. Scan scalars without allocating
+// an intermediate Char list or a one-character String for each predicate.
+kit_steps_scalar: fn(bytes: [U8], start: Int) -> Scalar {
+    first: Int{bytes[start]}
+    width: if first < 128 { 1 } else if first < 224 { 2 } else if first < 240 { 3 } else { 4 }
+    ^value: if width == 1 { first } else if width == 2 { first % 32 } else if width == 3 { first % 16 } else { first % 8 }
+    loop index in (start + 1)..<(start + width) { value = value * 64 + (Int{bytes[index]}) % 64 }
+    Scalar{value: value, next: start + width}
+}
+
+kit_steps_unicode_space: fn(code: Int) -> Bool {
+    (code >= 9 && code <= 13) || kit_expect_int_named([32, 133, 160, 5760, 8232, 8233, 8239, 8287, 12288], code) || (code >= 8192 && code <= 8202)
+}
+
+kit_steps_scalar_count: fn(text: String) -> Int {
+    bytes: text.bytes()
+    ^index: 0
+    ^count: 0
+    loop index < bytes.len() {
+        index = kit_steps_scalar(bytes, index).next
+        count += 1
+    }
+    count
+}
+
+kit_steps_surround_punctuation: fn(text: String, commas: Bool) -> String {
+    ^output: [U8]{}
+    ^quote: 0
+    ^escaped: false
+    loop byte in text.bytes() {
+        code: Int{byte}
+        if quote != 0 {
+            output.push(byte)
+            if escaped { escaped = false } else if code == 92 { escaped = true } else if code == quote {
+                quote = 0
+            }
+        } else if code == 34 || code == 39 {
+            quote = code
+            output.push(byte)
+        } else if commas && code == 44 { output.push(U8{32}) } else if !commas && (code == 40 || code == 41) {
+            output.push(U8{32})
+            output.push(byte)
+            output.push(U8{32})
+        } else { output.push(byte) }
+    }
+    String.from_bytes(output) !! panic("punctuation scan changed UTF-8")
+}
+
+// One U+FFFD per maximal invalid subsequence.
+kit_steps_utf8_lossy: fn(bytes: [U8]) -> String {
+    String.from_bytes(bytes) !! return kit_steps_invalid_utf8(bytes)
+}
+
 // #4834: switch this test-tooling decoder to Core hex.decode once its
 // duplicate HexError nominal identity is fixed. Validation shares the nibble
 // policy with each-line hex rather than maintaining a second alphabet.
@@ -143,4 +144,5 @@ kit_steps_hex_valid: fn(text: String) -> Bool {
         if kit_steps_hex_nibble(byte) == None { return false }
     }
     true
+}
 }

@@ -4,29 +4,36 @@
 // carries no JSON-writer, TrustError, or PackageGateError dependency: the
 // compiler unit assembles TrustStore.jet for `jet inspect gates` alone.
 use {
-    jetpack_foundation.[TRUST_SCOPE_REPO, TRUST_SCOPE_USER]
-    jet_pkg_model.[PackageGateError, pkg_check_project_gate]
-    jet_foundation.[PolicyKey]
+    syntax_registry: jetpack_foundation.syntax_registry
+    gate_policy: jet_pkg_model.gate_policy
+    foundation: jet_foundation.common
+}
+use {
+    diagnostics: jet_foundation.diagnostics
+    shared5: jet_pkg_model.shared5
+    statements: jet_foundation.statements
+    trust_store
+    trust_text
 }
 
-trust_record_tree: fn(record: TrustRecord) -> Dyn {
+trust_record_tree: fn(record: trust_store.TrustRecord) -> Dyn {
     if record == {
-        .Hash(hash) -> trust_json_object_tree(
-            [TrustJSONField]{
+        .Hash(hash) -> shared3.trust_json_object_tree(
+            [shared3.TrustJSONField]{
                 {key: "type", value: Dyn.Text("hash")},
                 {key: "hash", value: Dyn.Text(hash.copy())},
-                {key: "revocationKey", value: Dyn.Text("{TRUST_HASH_PREFIX}{hash}")},
+                {key: "revocationKey", value: Dyn.Text("{trust_store.TRUST_HASH_PREFIX}{hash}")},
             },
         )
-        .Pattern(pattern) -> trust_json_object_tree(
-            [TrustJSONField]{
+        .Pattern(pattern) -> shared3.trust_json_object_tree(
+            [shared3.TrustJSONField]{
                 {key: "type", value: Dyn.Text("pattern")},
                 {key: "pattern", value: Dyn.Text(pattern.copy())},
-                {key: "revocationKey", value: Dyn.Text("{TRUST_PATTERN_PREFIX}{pattern}")},
+                {key: "revocationKey", value: Dyn.Text("{trust_store.TRUST_PATTERN_PREFIX}{pattern}")},
             },
         )
-        .Grant(grant) -> trust_json_object_tree(
-            [TrustJSONField]{
+        .Grant(grant) -> shared3.trust_json_object_tree(
+            [shared3.TrustJSONField]{
                 {key: "type", value: Dyn.Text("grant")},
                 {key: "authority", value: Dyn.Text(grant.authority.copy())},
                 {key: "subject", value: Dyn.Text(grant.subject.copy())},
@@ -34,8 +41,8 @@ trust_record_tree: fn(record: TrustRecord) -> Dyn {
                 {key: "revocationKey", value: Dyn.Text(grant.key())},
             },
         )
-        .Raw(line) -> trust_json_object_tree(
-            [TrustJSONField]{
+        .Raw(line) -> shared3.trust_json_object_tree(
+            [shared3.TrustJSONField]{
                 {key: "type", value: Dyn.Text("raw")},
                 {key: "line", value: Dyn.Text(line.copy())},
                 {key: "revocationKey", value: Dyn.Text(line.copy())},
@@ -44,59 +51,81 @@ trust_record_tree: fn(record: TrustRecord) -> Dyn {
     }
 }
 
-trust_record_json: fn(record: TrustRecord) -> String TrustError! {
-    trust_json_canonical(trust_record_tree(record))!
+trust_record_json: fn(record: trust_store.TrustRecord) -> String common.TrustError! {
+    shared3.trust_json_canonical(trust_record_tree(record))!
 }
 
 // `{"grants":[...]}`.
-trust_records_json: fn(records: [TrustRecord]) -> String TrustError! {
+trust_records_json: fn(records: [trust_store.TrustRecord]) -> String common.TrustError! {
     ^rendered: [Dyn]{}
     loop record in records { rendered.push(trust_record_tree(record)) }
-    trust_json_canonical(Dyn.Object(["grants": Dyn.Array(rendered)]))!
+    shared3.trust_json_canonical(Dyn.Object(["grants": Dyn.Array(rendered)]))!
 }
 
 // `jet trust grant <selector> [--scope user|repo]`: an explicit
 // `authority:subject` selector, or a bare subject whose authority is
 // inferred.
-trust_parse_grant_selector: fn(selector: String, scope: String) -> TrustGrant TrustError! {
+trust_parse_grant_selector: fn(selector: String, scope: String) -> trust_store.TrustGrant common.TrustError! {
     trimmed: selector.trim()
-    if trimmed.copy() == "" { return Err(TrustError.Grant("grant selector is empty")) }
-    if trust_text_split_first(trimmed.copy(), TRUST_COLON) == {
+    if trimmed.copy() == "" { return Err(common.TrustError.Grant("grant selector is empty")) }
+    if trust_text.split_first(trimmed.copy(), trust_text.TRUST_COLON) == {
         .Val(parts) -> {
-            if TrustAuthority.parse(parts.before) != None && parts.after.trim() == "" {
-                return Err(TrustError.Grant("trust grant `{parts.before}:` needs a subject"))
+            if trust_store.TrustAuthority.parse(parts.before) != None && parts.after.trim() == "" {
+                return Err(common.TrustError.Grant("trust grant `{parts.before}:` needs a subject"))
             }
         }
         .None -> {}
     }
-    if scope != TRUST_SCOPE_USER && scope != TRUST_SCOPE_REPO {
-        return Err(TrustError.Grant("unknown trust scope `{scope}`"))
+    if scope != syntax_registry.TRUST_SCOPE_USER && scope != syntax_registry.TRUST_SCOPE_REPO {
+        return Err(common.TrustError.Grant("unknown trust scope `{scope}`"))
     }
-    if trust_text_split_first(trimmed.copy(), TRUST_COLON) == {
+    if trust_text.split_first(trimmed.copy(), trust_text.TRUST_COLON) == {
         .Val(parts) -> {
-            if TrustAuthority.parse(parts.before) != None {
-                return Ok(TrustGrant{authority: parts.before, subject: parts.after, scope: scope.copy()})
+            if trust_store.TrustAuthority.parse(parts.before) != None {
+                return Ok(trust_store.TrustGrant{authority: parts.before.copy(), subject: parts.after.copy(), scope: scope.copy()})
             }
         }
         .None -> {}
     }
-    Ok(TrustGrant{authority: TrustAuthority.infer(trimmed.copy()).label(), subject: trimmed.copy(), scope: scope.copy()})
+    Ok(trust_store.TrustGrant{authority: trust_store.TrustAuthority.infer(trimmed.copy()).label(), subject: trimmed.copy(), scope: scope.copy()})
 }
 
 // Gate before even reading the store.
-trust_grant_hash: fn(store: String, project_dir: String, hash: String) -[FS, Env]> Bool PackageGateError! {
-    pkg_check_project_gate(project_dir, PolicyKey.TrustGrant, "hash:{hash} -> {store}")!
-    Ok(trust_store_add_line(store, "{TRUST_HASH_PREFIX}{hash}"))
+trust_grant_hash: fn(store: String, project_dir: String, hash: String) -[FS, Env]> Bool gate_policy.PackageGateError! {
+    gate_policy.pkg_check_project_gate(project_dir, statements.PolicyKey.TrustGrant, "hash:{hash} -> {store}")!
+    trust_store_grant_line(store, "{trust_store.TRUST_HASH_PREFIX}{hash}")!
 }
 
 // False only when already present.
-trust_add_pattern: fn(store: String, project_dir: String, pattern: String) -[FS, Env]> Bool PackageGateError! {
-    pkg_check_project_gate(project_dir, PolicyKey.TrustGrant, "pattern:{pattern} -> {store}")!
-    Ok(trust_store_add_line(store, "{TRUST_PATTERN_PREFIX}{pattern}"))
+trust_add_pattern: fn(store: String, project_dir: String, pattern: String) -[FS, Env]> Bool gate_policy.PackageGateError! {
+    gate_policy.pkg_check_project_gate(project_dir, statements.PolicyKey.TrustGrant, "pattern:{pattern} -> {store}")!
+    trust_store_grant_line(store, "{trust_store.TRUST_PATTERN_PREFIX}{pattern}")!
 }
 
 // Keep the complete gate diagnostics.
-trust_add_grant: fn(store: String, project_dir: String, grant: TrustGrant) -[FS, Env]> Bool PackageGateError! {
-    pkg_check_project_gate(project_dir, PolicyKey.TrustGrant, "{grant.key()} -> {store}")!
-    Ok(trust_store_add_line(store, grant.line()))
+trust_add_grant: fn(store: String, project_dir: String, grant: trust_store.TrustGrant) -[FS, Env]> Bool gate_policy.PackageGateError! {
+    gate_policy.pkg_check_project_gate(project_dir, statements.PolicyKey.TrustGrant, "{grant.key()} -> {store}")!
+    trust_store_grant_line(store, grant.line())!
 }
+
+// Store one grant line (trust_store_add_line). A grant the store could not
+// hold is the E2105 refusal, so no gate goes on as granted without it.
+trust_store_grant_line: fn(store: String, line: String) -[FS, Env]> Bool gate_policy.PackageGateError! {
+    trust_store.add_line(store, line) !! return Err(
+        gate_policy.PackageGateError{
+            diagnostics: [foundation.Diagnostic]{
+                diagnostics.diagnostic_from_registry(
+                    "E2105",
+                    None,
+                    "couldn't store the trust grant in `{store}`",
+                    "the trust store at `{store}` could not take the grant: {shared5.pkg_io_cause(err)}",
+                    "make `{store}` a regular file in a writable directory, then grant again",
+                ),
+            },
+        },
+    )
+}
+
+common: module {}
+
+shared3: module {}

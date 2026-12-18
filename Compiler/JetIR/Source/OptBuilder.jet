@@ -14,18 +14,93 @@
 //   - At `jet_char_len(s)`, the static count and all `t_i` sums add up into `len`.
 // UTF-8 scalar count is strictly additive under concatenation of valid UTF-8
 // strings, so the result is bit-for-bit identical for every input.
-use jet_foundation.[Type, compiler_threads_single, TYPE_ID_I64, TYPE_ID_INT, TYPE_ID_STRING]
+use foundation: jet_foundation.common
+use {
+    constants
+    threads: jet_foundation.threads
+}
 
-ir_builder_route: fn(m: IRModule, name: String) -> Int { ir_interned_name(m, name) ?? -2 }
+builder_route: fn(m: shared3.Module, name: String) -> Int { shared3.interned_name(m, name) ?? -2 }
 
+#Test("Builder pass eliminates non-escaping string formatting whose only read is jet_char_len") {
+    ^m: shared3.module_new()
+    exact: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    ptr: shared3.pointer_row2(^m)
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    text: shared3.scalar_type_row(^m, foundation.TYPE_ID_STRING)
+    rt_ps: shared3.intern_name(^m, "jet_rt_string_builder_push_static")
+    rt_p: shared3.intern_name(^m, "jet_rt_string_builder_push")
+    rt_fin: shared3.intern_name(^m, "jet_rt_string_builder_finish_into")
+    rt_len: shared3.intern_name(^m, "jet_char_len")
+    row_lt: shared3.intern_text(^m, "<")
+    row_gt: shared3.intern_text(^m, ">")
+    ^g: shared3.function_new(^m, "wrap_len", "test:builder.jet.wrap_len", "", "builder.jet", 1)
+    w: shared3.slot2(^g, text, shared3.SlotKind.Param, shared3.intern_name(^m, "w"), 1)
+    g.result = exact
+    b: shared3.slot2(^g, ptr, shared3.SlotKind.Temp, -1, 0)
+    zero: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+    tag: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+    da1: shared3.slot2(^g, ptr, shared3.SlotKind.Temp, -1, 0)
+    c1: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+    da2: shared3.slot2(^g, ptr, shared3.SlotKind.Temp, -1, 0)
+    c2: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+    s: shared3.slot2(^g, text, shared3.SlotKind.Temp, -1, 0)
+    n: shared3.slot2(^g, exact, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^g, shared3.Op2.StackAddress, b, 24, 8, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, zero, 0, -1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, tag, shared3.TEXT_SINK_TAG, -1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Store, -1, b, 0, zero, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Store, -1, b, 8, zero, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Store, -1, b, 16, tag, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.DataAddress, da1, row_lt, -1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, c1, 1, -1, -1, 2)
+    a1: shared3.args2(^g, [Int]{b, da1, c1})
+    ^_: shared3.emit2(^g, shared3.Op2.CallRuntime, -1, rt_ps, a1, 3, 2)
+    a2: shared3.args2(^g, [Int]{b, w})
+    ^_: shared3.emit2(^g, shared3.Op2.CallRuntime, -1, rt_p, a2, 2, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.DataAddress, da2, row_gt, -1, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, c2, 1, -1, -1, 2)
+    a3: shared3.args2(^g, [Int]{b, da2, c2})
+    ^_: shared3.emit2(^g, shared3.Op2.CallRuntime, -1, rt_ps, a3, 3, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.StackAddress, s, 24, 8, -1, 2)
+    a4: shared3.args2(^g, [Int]{s, b})
+    ^_: shared3.emit2(^g, shared3.Op2.CallRuntime, -1, rt_fin, a4, 2, 2)
+    a5: shared3.args2(^g, [Int]{s})
+    ^_: shared3.emit2(^g, shared3.Op2.CallRuntime, n, rt_len, a5, 1, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Drop, -1, s, -1, -1, 3)
+    ^_: shared3.emit2(^g, shared3.Op2.Return, -1, n, -1, -1, 4)
+    m.entry = 0
+    shared3.function_bind_name(^m, g.key, 0)
+    m.functions.push(g)
+    ^options: shared3.options2(2)
+    options.verify = true
+    report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
+    assert_eq(report.lint.len(), 0)
+    f: m.functions[0]
+    ^builders: 0
+    ^lens: 0
+    ^cells: 0
+    loop at in 0..<f.op.len() {
+        if f.op[at] == .CallRuntime {
+            if f.a[at] == rt_fin || f.a[at] == rt_ps || f.a[at] == rt_p { builders += 1 }
+            if f.a[at] == rt_len { lens += 1 }
+        }
+        if f.op[at] == .StackAddress || f.op[at] == .Store { cells += 1 }
+    }
+    assert_eq(builders, 0)
+    assert_eq(lens, 1)
+    assert_eq(cells, 0)
+}
+
+shared3: module {
 // Rewrites non-escaping string-builder -> jet_char_len chains in `f`.
 // Returns the number of string builders eliminated.
-ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
+opt_builders: fn(m: Module, f: ^Function) -> Int {
     count: f.op.len()
     if count < 4 { return 0 }
-    rt_finish: ir_builder_route(m, "jet_rt_string_builder_finish_into")
+    rt_finish: builder_route(m, "jet_rt_string_builder_finish_into")
     if rt_finish < 0 { return 0 }
-    rt_char_len: ir_builder_route(m, "jet_char_len")
+    rt_char_len: builder_route(m, "jet_char_len")
     if rt_char_len < 0 { return 0 }
 
     // Fast check: does `f` contain both a builder finish and a jet_char_len call?
@@ -40,8 +115,8 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
         }
     }
     if !has_finish || !has_char_len { return 0 }
-    rt_push_static: ir_builder_route(m, "jet_rt_string_builder_push_static")
-    rt_push: ir_builder_route(m, "jet_rt_string_builder_push")
+    rt_push_static: builder_route(m, "jet_rt_string_builder_push_static")
+    rt_push: builder_route(m, "jet_rt_string_builder_push")
     slots: f.slot_type.len()
     ^writes: [loop _ in 0..<slots { 0 }]
     ^write_at: [loop _ in 0..<slots { -1 }]
@@ -50,7 +125,7 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
     ^drop_at: [loop _ in 0..<slots { -1 }]
     ^reads: [Int]{}
     loop at in 0..<count {
-        w: ir_x64_write(f, at)
+        w: x64_write(f, at)
         if w >= 0 {
             writes[w] = writes[w] + 1
             write_at[w] = at
@@ -63,7 +138,7 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
             }
             skip
         }
-        ir_x64_reads_into(f, at, ^reads)
+        x64_reads_into(f, at, ^reads)
         if f.op[at] == .If || f.op[at] == .BrIf { reads.push(f.a[at]) }
         loop r in reads {
             if r >= 0 && r < slots { read_count[r] = read_count[r] + 1 }
@@ -99,7 +174,7 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
         ^k: create_at + 1
         loop k < count {
             op: f.op[k]
-            if ir_opt_structural(op) {
+            if opt_structural(op) {
                 valid = false
                 break
             }
@@ -131,7 +206,7 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
                         break
                     }
                     data_at: m.data_start[row]
-                    static_scalars += ir_opt_text_scalars(m.data_bytes, data_at, data_at + blen)
+                    static_scalars += opt_text_scalars(m.data_bytes, data_at, data_at + blen)
                     static_pushes.push(k)
                     builder_uses += 1
                     k += 1
@@ -150,7 +225,7 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
                 }
             }
             // Reject if any other instruction touches `builder`.
-            ir_x64_reads_into(f, k, ^reads)
+            x64_reads_into(f, k, ^reads)
             if reads.contains(builder) {
                 valid = false
                 break
@@ -158,7 +233,7 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
             k += 1
         }
         if !valid || stores.len() != 3 || finish_at < 0 || builder_uses != read_count[builder] { skip }
-        if !ir_int_inline(static_scalars) { skip }
+        if !constants.int_inline(static_scalars) { skip }
 
         // Check finished String cell `s`: a fresh frame cell written once, read
         // only by the finish and ONCE by `jet_char_len(s)` in the same
@@ -173,7 +248,7 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
         ^j: finish_at + 1
         loop j < count {
             op: f.op[j]
-            if ir_opt_structural(op) { break }
+            if opt_structural(op) { break }
             if op == .CallRuntime && f.a[j] == rt_char_len && f.c[j] == 1 && f.args[f.b[j]] == str_slot && f.dst[j] >= f.param_count {
                 len_at = j
                 break
@@ -195,7 +270,7 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
             if d_at <= len_at { skip }
             ^straight: true
             loop m_at in (len_at + 1)..<d_at {
-                if ir_opt_structural(f.op[m_at]) {
+                if opt_structural(f.op[m_at]) {
                     straight = false
                     break
                 }
@@ -208,7 +283,7 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
         // each dynamic push's `jet_char_len(str_i)`.
         ^part_slots: [Int]{}
         loop p_at in pushes {
-            tmp: ir_slot(^f, f.slot_type[len_dst], IRSlotKind.Temp, -1, 0)
+            tmp: slot2(^f, f.slot_type[len_dst], SlotKind.Temp, -1, 0)
             push_dest[p_at] = tmp
             part_slots.push(tmp)
         }
@@ -226,7 +301,7 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
     if eliminated == 0 { return 0 }
 
     // Rebuild `f` with the rewritten instructions.
-    ^code: IROptCode{op: [IROp]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    ^code: OptCode{op: [Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
     loop at in 0..<count {
         if kill[at] { skip }
         if push_dest[at] >= 0 {
@@ -234,7 +309,7 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
             str_arg: f.args[f.b[at] + 1]
             arg_start: f.args.len()
             f.args.push(str_arg)
-            ir_opt_code_put(^code, IROp.CallRuntime, push_dest[at], rt_char_len, arg_start, 1, f.code_line[at])
+            opt_code_put(^code, Op2.CallRuntime, push_dest[at], rt_char_len, arg_start, 1, f.code_line[at])
             skip
         }
         if len_const[at] >= 0 {
@@ -244,30 +319,30 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
             line: f.code_line[at]
             base_c: len_const[at]
             parts: len_parts.get(at) ?? [Int]{}
-            if parts.len() == 0 { ir_opt_code_put(^code, IROp.Const, len_dst, base_c, -1, -1, line) } else if parts.len() == 1 && base_c == 0 {
-                ir_opt_code_put(^code, IROp.Move, len_dst, parts[0], -1, -1, line)
+            if parts.len() == 0 { opt_code_put(^code, Op2.Const, len_dst, base_c, -1, -1, line) } else if parts.len() == 1 && base_c == 0 {
+                opt_code_put(^code, Op2.Move, len_dst, parts[0], -1, -1, line)
             } else {
                 ^acc: parts[0]
                 if base_c > 0 {
-                    c_slot: ir_slot(^f, ty_row, IRSlotKind.Temp, -1, 0)
-                    ir_opt_code_put(^code, IROp.Const, c_slot, base_c, -1, -1, line)
+                    c_slot: slot2(^f, ty_row, SlotKind.Temp, -1, 0)
+                    opt_code_put(^code, Op2.Const, c_slot, base_c, -1, -1, line)
                     if parts.len() == 1 {
-                        ir_opt_code_put(^code, IROp.Add, len_dst, acc, c_slot, IR_OVERFLOW_WRAP, line)
+                        opt_code_put(^code, Op2.Add, len_dst, acc, c_slot, OVERFLOW_WRAP, line)
                         skip
                     }
-                    sum0: ir_slot(^f, ty_row, IRSlotKind.Temp, -1, 0)
-                    ir_opt_code_put(^code, IROp.Add, sum0, acc, c_slot, IR_OVERFLOW_WRAP, line)
+                    sum0: slot2(^f, ty_row, SlotKind.Temp, -1, 0)
+                    opt_code_put(^code, Op2.Add, sum0, acc, c_slot, OVERFLOW_WRAP, line)
                     acc = sum0
                 }
                 loop pi in 1..<parts.len() {
-                    target: if pi == parts.len() - 1 { len_dst } else { ir_slot(^f, ty_row, IRSlotKind.Temp, -1, 0) }
-                    ir_opt_code_put(^code, IROp.Add, target, acc, parts[pi], IR_OVERFLOW_WRAP, line)
+                    target: if pi == parts.len() - 1 { len_dst } else { slot2(^f, ty_row, SlotKind.Temp, -1, 0) }
+                    opt_code_put(^code, Op2.Add, target, acc, parts[pi], OVERFLOW_WRAP, line)
                     acc = target
                 }
             }
             skip
         }
-        ir_opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
+        opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
     }
 
     f.op = code.op.move()
@@ -276,76 +351,7 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
     f.b = code.b.move()
     f.c = code.c.move()
     f.code_line = code.line.move()
-    ir_opt_compact(^f)
+    compact(^f)
     eliminated
 }
-
-#Test("Builder pass eliminates non-escaping string formatting whose only read is jet_char_len") {
-    ^m: ir_module_new()
-    exact: ir_scalar_type_row(^m, TYPE_ID_INT)
-    ptr: ir_pointer_row(^m)
-    word: ir_scalar_type_row(^m, TYPE_ID_I64)
-    text: ir_scalar_type_row(^m, TYPE_ID_STRING)
-    rt_ps: ir_intern_name(^m, "jet_rt_string_builder_push_static")
-    rt_p: ir_intern_name(^m, "jet_rt_string_builder_push")
-    rt_fin: ir_intern_name(^m, "jet_rt_string_builder_finish_into")
-    rt_len: ir_intern_name(^m, "jet_char_len")
-    row_lt: ir_intern_text(^m, "<")
-    row_gt: ir_intern_text(^m, ">")
-    ^g: ir_function_new(^m, "wrap_len", "test:builder.jet.wrap_len", "", "builder.jet", 1)
-    w: ir_slot(^g, text, IRSlotKind.Param, ir_intern_name(^m, "w"), 1)
-    g.result = exact
-    b: ir_slot(^g, ptr, IRSlotKind.Temp, -1, 0)
-    zero: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-    tag: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-    da1: ir_slot(^g, ptr, IRSlotKind.Temp, -1, 0)
-    c1: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-    da2: ir_slot(^g, ptr, IRSlotKind.Temp, -1, 0)
-    c2: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
-    s: ir_slot(^g, text, IRSlotKind.Temp, -1, 0)
-    n: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^g, IROp.StackAddress, b, 24, 8, -1, 2)
-    ^_: ir_emit(^g, IROp.Const, zero, 0, -1, -1, 2)
-    ^_: ir_emit(^g, IROp.Const, tag, IR_TEXT_SINK_TAG, -1, -1, 2)
-    ^_: ir_emit(^g, IROp.Store, -1, b, 0, zero, 2)
-    ^_: ir_emit(^g, IROp.Store, -1, b, 8, zero, 2)
-    ^_: ir_emit(^g, IROp.Store, -1, b, 16, tag, 2)
-    ^_: ir_emit(^g, IROp.DataAddress, da1, row_lt, -1, -1, 2)
-    ^_: ir_emit(^g, IROp.Const, c1, 1, -1, -1, 2)
-    a1: ir_args(^g, [Int]{b, da1, c1})
-    ^_: ir_emit(^g, IROp.CallRuntime, -1, rt_ps, a1, 3, 2)
-    a2: ir_args(^g, [Int]{b, w})
-    ^_: ir_emit(^g, IROp.CallRuntime, -1, rt_p, a2, 2, 2)
-    ^_: ir_emit(^g, IROp.DataAddress, da2, row_gt, -1, -1, 2)
-    ^_: ir_emit(^g, IROp.Const, c2, 1, -1, -1, 2)
-    a3: ir_args(^g, [Int]{b, da2, c2})
-    ^_: ir_emit(^g, IROp.CallRuntime, -1, rt_ps, a3, 3, 2)
-    ^_: ir_emit(^g, IROp.StackAddress, s, 24, 8, -1, 2)
-    a4: ir_args(^g, [Int]{s, b})
-    ^_: ir_emit(^g, IROp.CallRuntime, -1, rt_fin, a4, 2, 2)
-    a5: ir_args(^g, [Int]{s})
-    ^_: ir_emit(^g, IROp.CallRuntime, n, rt_len, a5, 1, 3)
-    ^_: ir_emit(^g, IROp.Drop, -1, s, -1, -1, 3)
-    ^_: ir_emit(^g, IROp.Return, -1, n, -1, -1, 4)
-    m.entry = 0
-    ir_function_bind_name(^m, g.key, 0)
-    m.functions.push(g)
-    ^options: ir_opt_options(2)
-    options.verify = true
-    report: ir_optimize_module(^m, options, compiler_threads_single())
-    assert_eq(report.lint.len(), 0)
-    f: m.functions[0]
-    ^builders: 0
-    ^lens: 0
-    ^cells: 0
-    loop at in 0..<f.op.len() {
-        if f.op[at] == .CallRuntime {
-            if f.a[at] == rt_fin || f.a[at] == rt_ps || f.a[at] == rt_p { builders += 1 }
-            if f.a[at] == rt_len { lens += 1 }
-        }
-        if f.op[at] == .StackAddress || f.op[at] == .Store { cells += 1 }
-    }
-    assert_eq(builders, 0)
-    assert_eq(lens, 1)
-    assert_eq(cells, 0)
 }

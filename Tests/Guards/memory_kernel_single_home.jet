@@ -1,11 +1,14 @@
 // The memory kernel's single home. Core's kernel file (Core/Mem/Mem.jet, the
 // `Mem` entry of Core's `policy.memory`) declares each raw memory primitive
-// exactly once, with its precondition stated in the `#Unsafe` gate it opens.
-// No other compiler, Core or Jetpack source declares one of those names, every
-// `.Kernel([...])` a shipped package names is a real file or folder, and the
-// unsafe ratchet's count of raw memory regions outside a kernel stays zero, so
-// E3113 holds everywhere a package does not name the file.
+// exactly once, with a Raw duty and a documented caller precondition,
+// and each item of the table seam Core's tables store through (MKSH_SEAM)
+// exactly once. No other compiler, Core or Jetpack source declares one of
+// those names, every `.Kernel([...])` a shipped package names is a real file
+// or folder, and the unsafe ratchet's count of raw memory regions outside a
+// kernel stays zero, so E3113 holds everywhere a package does not name the
+// file.
 use mksh_files: core.files
+use repo_root
 
 MKSH_KERNEL: "Core/Mem/Mem.jet"
 
@@ -45,11 +48,32 @@ MKSH_PRIMITIVES: [MkshPrimitive]{
     MkshPrimitive{name: "__view_from_raw", action: "view over raw memory", unique: true},
 }
 
+// One item of the table seam: the buffer Core's tables keep their storage
+// in and the layout and key intrinsics it reads. Each is safe to name, so it
+// opens no gate, but its one home is still the kernel.
+MkshSeam: struct {
+    name: String,
+    // The declaration keyword after `name:` (`fn`, `struct`).
+    form: String,
+    action: String,
+}
+
+MKSH_SEAM: [MkshSeam]{
+    MkshSeam{name: "RawTableBuf", form: "struct", action: "table storage"},
+    MkshSeam{name: "__type_align", form: "fn", action: "layout query"},
+    MkshSeam{name: "__hash_key", form: "fn", action: "key hash"},
+}
+
 // Whether `line` declares a top-level function `name`: the line starts at
 // column 0 and `name: fn` follows the line start or the gate before it.
-mksh_declares: fn(line: String, name: String) -> Bool {
+mksh_declares: fn(line: String, name: String) -> Bool { mksh_declares_as(line, name, "fn") }
+
+// Whether `line` declares a top-level `form` (`fn`, `struct`) named `name`,
+// read as mksh_declares reads a function.
+mksh_declares_as: fn(line: String, name: String, form: String) -> Bool {
     if line.starts_with(" ") || line.starts_with("\t") || line.starts_with("//") { return false }
-    line.starts_with("{name}: fn") || line.contains(" {name}: fn") || line.contains("){name}: fn")
+    head: "{name}: {form}"
+    line.starts_with(head) || line.contains(" {head}") || line.contains("){head}")
 }
 
 mksh_walk: fn(path: String, out: ^[String]) {
@@ -82,22 +106,22 @@ mksh_kernel_entries: fn(manifest: String) -> [String] {
     entries
 }
 
-// The markers a declaration at `lines[index]` carries, as one text with the
-// line breaks and indentation gone: the declaration line itself, where a
-// marker may lead, and the marker lines right above it: `#…` lines, a
-// wrapped group's inner lines and its closing `]` or `)`. A gate reads the
-// same however its markers are laid out.
-mksh_gate: fn(lines: [String], index: Int) -> String {
-    ^gate: lines[index].trim()
+// A primitive passes its Raw duty to the caller. Its contract must sit
+// immediately above the declaration, including any stacked or wrapped markers.
+mksh_has_contract: fn(lines: [String], index: Int) -> Bool {
+    signature: lines[index].partition("//").head.partition("{{").head
+    if !signature.contains(") -[Raw]>") { return false }
     ^above: index - 1
     loop above >= 0 {
         line: lines[above]
-        marker: line.starts_with("#") || line.starts_with(" ") || line.starts_with("\t") || line.starts_with("]") || line.starts_with(")")
-        if !marker { break }
-        gate = "{line.trim()}{gate}"
+        if line.starts_with("/// Caller guarantees:") {
+            return !line.partition("/// Caller guarantees:").tail.trim().is_empty()
+        }
+        if line.trim().is_empty() || line.contains(": fn") { break }
+        if !(line.starts_with("#") || line.starts_with(" ") || line.starts_with("\t") || line.starts_with("]") || line.starts_with(")")) { break }
         above -= 1
     }
-    gate
+    false
 }
 
 // The kernel declarations of `source`, one finding per primitive that is not
@@ -111,28 +135,46 @@ mksh_home_findings: fn(source: String) -> [String] {
         loop index in 0..<lines.len() {
             if !mksh_declares(lines[index], primitive.name) { skip }
             count += 1
-            if mksh_gate(lines, index).contains("Unsafe(\"") { gated = true }
+            if mksh_has_contract(lines, index) { gated = true }
         }
         if count != 1 {
             findings.push("{MKSH_KERNEL}: `{primitive.name}` ({primitive.action}) is declared {count} times; the kernel declares each primitive once")
         }
         if count == 1 && !gated {
-            findings.push("{MKSH_KERNEL}: `{primitive.name}` ({primitive.action}) states no precondition; declare it behind `#Unsafe(\"…\")`")
+            findings.push("{MKSH_KERNEL}: `{primitive.name}` ({primitive.action}) needs a `-[Raw]>` duty and a nonempty `/// Caller guarantees:` precondition")
         }
     }
     findings
 }
 
-#Test("the memory kernel declares each raw memory primitive once, with its precondition") {
-    guards_enter_root()
+// The table seam's declarations in the kernel `source`: one finding per
+// item it does not declare exactly once.
+mksh_seam_findings: fn(source: String) -> [String] {
+    ^findings: [String]{}
+    lines: source.split("\n").to_list()
+    loop seam in MKSH_SEAM {
+        ^count: 0
+        loop line in lines {
+            if mksh_declares_as(line, seam.name, seam.form) { count += 1 }
+        }
+        if count != 1 {
+            findings.push("{MKSH_KERNEL}: `{seam.name}` ({seam.action}) is declared {count} times; the kernel declares each table seam item once")
+        }
+    }
+    findings
+}
+
+#Test("the memory kernel declares each raw memory primitive once, with its precondition, and each table seam item once") {
+    repo_root.guards_enter_root()
     source: mksh_files.read(MKSH_KERNEL) !! panic("read {MKSH_KERNEL}: {err}")
     assert_eq(mksh_home_findings(source).join("\n"), "")
+    assert_eq(mksh_seam_findings(source).join("\n"), "")
     core: mksh_files.read("Core/package.jet") !! panic("read Core/package.jet: {err}")
     assert(mksh_kernel_entries(core).contains("Mem"), "Core's policy.memory must name its kernel folder `Mem`")
 }
 
-#Test("no source outside the memory kernel declares a raw memory primitive") {
-    guards_enter_root()
+#Test("no source outside the memory kernel declares a raw memory primitive or a table seam item") {
+    repo_root.guards_enter_root()
     ^sources: [String]{}
     loop root in MKSH_ROOTS { mksh_walk(root, ^sources) }
     assert(sources.len() > 1000, "the walk found only {sources.len()} Jet sources")
@@ -143,7 +185,14 @@ mksh_home_findings: fn(source: String) -> [String] {
         loop line in source.lines() {
             loop primitive in MKSH_PRIMITIVES {
                 if primitive.unique && mksh_declares(line, primitive.name) {
+                    // BuildRoutes lowers a list append into IR; it takes a builder, not raw memory.
+                    if path == "Compiler/JetIR/Source/BuildRoutes.jet" && line.starts_with("list_append: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ") { skip }
                     findings.push("{path}: declares `{primitive.name}`, a primitive whose one home is {MKSH_KERNEL}")
+                }
+            }
+            loop seam in MKSH_SEAM {
+                if mksh_declares_as(line, seam.name, seam.form) {
+                    findings.push("{path}: declares `{seam.name}`, a table seam item whose one home is {MKSH_KERNEL}")
                 }
             }
         }
@@ -152,7 +201,7 @@ mksh_home_findings: fn(source: String) -> [String] {
 }
 
 #Test("every kernel a shipped package names exists, and no raw memory region stands outside one") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     ^sources: [String]{}
     loop root in MKSH_ROOTS { mksh_walk(root, ^sources) }
     ^manifests: 0
@@ -179,33 +228,46 @@ mksh_home_findings: fn(source: String) -> [String] {
 }
 
 #Test("the single-home census reads declarations, not mentions") {
-    assert(mksh_declares("#Unsafe(\"why\") alloc_raw: fn(size: Int) -> Int", "alloc_raw"))
+    assert(mksh_declares("#Builtin.Role(.InlineAllocRaw) alloc_raw: fn(size: Int) -[Raw]> Int", "alloc_raw"))
     assert(mksh_declares("window: fn<T, O>(owner: O) -> View<T>", "window"))
     assert(!mksh_declares("ir_core_alloc_raw: fn(m: ^IRModule) -> Int", "alloc_raw"))
     assert(!mksh_declares("    copy: fn(self) -> Int", "copy"))
     assert(!mksh_declares("// alloc_raw: fn is the kernel's", "alloc_raw"))
     assert_eq(mksh_kernel_entries("policy: {{\n    memory: .Kernel([\"Source/A.jet\", \"Source/B.jet\"]),\n}}"), [String]{"Source/A.jet", "Source/B.jet"})
     assert_eq(mksh_kernel_entries("name: \"x\""), [String]{})
-    // A gate reads the same on the declaration's line, on its own line above
-    // it, and wrapped as a marker group; a comment or another item above ends
-    // the markers.
+    assert(mksh_declares_as("priv RawTableBuf: struct<H, E> {{", "RawTableBuf", "struct"))
+    assert(!mksh_declares_as("priv RawTableBufView: struct {{", "RawTableBuf", "struct"))
+    assert(!mksh_declares_as("priv MyRawTableBuf: struct {{", "RawTableBuf", "struct"))
+    assert(!mksh_declares("priv RawTableBuf: struct<H, E> {{", "RawTableBuf"))
+    assert(mksh_declares("#Builtin.Role(.InlineHashKey) priv __hash_key: fn<K>(key: K) -> Int {{", "__hash_key"))
+    // A seam item the kernel leaves out, or declares twice, is named.
+    seam_source: "priv RawTableBuf: struct<H, E> {{\n}}\npriv __type_align: fn<T>() -> Int {{ 8 }}\npriv __type_align: fn<T>() -> Int {{ 8 }}\n"
+    assert_eq(mksh_seam_findings(seam_source), [String]{
+        "{MKSH_KERNEL}: `__type_align` (layout query) is declared 2 times; the kernel declares each table seam item once",
+        "{MKSH_KERNEL}: `__hash_key` (key hash) is declared 0 times; the kernel declares each table seam item once",
+    })
+    contract: "/// Caller guarantees: p names live storage"
+    primitive: "free_raw: fn(p: Int) -[Raw]> {{"
     gated: [String]{
-        "#Unsafe(\"why\") free_raw: fn(p: Int) {{",
-        "#Unsafe(\"why\")\nfree_raw: fn(p: Int) {{",
-        "#[Inline(Always), Unsafe(\"why\")]\nfree_raw: fn(p: Int) {{",
-        "#[\n    Inline(Always),\n    Unsafe(\"why\"),\n]\nfree_raw: fn(p: Int) {{",
-        "#Unsafe(\n    \"why\"\n)\nfree_raw: fn(p: Int) {{",
+        "{contract}\n{primitive}",
+        "{contract}\n#Builtin.Role(.InlineFreeRaw) {primitive}",
+        "{contract}\n#Inline(Always)\n{primitive}",
+        "{contract}\n#[\n    Inline(Always),\n]\n{primitive}",
     }
     loop source in gated {
         lines: source.split("\n").to_list()
-        assert(mksh_gate(lines, lines.len() - 1).contains("Unsafe(\""), "the gate of: {source}")
+        assert(mksh_has_contract(lines, lines.len() - 1), "the contract of: {source}")
     }
     ungated: [String]{
-        "#Unsafe(\"why\")\nother: fn() {{}}\n\nfree_raw: fn(p: Int) {{",
-        "#Unsafe(\"why\")\n// note\nfree_raw: fn(p: Int) {{",
+        primitive.copy(),
+        "/// Caller guarantees:   \n{primitive}",
+        "{contract}\nother: fn() {{}}\n{primitive}",
+        "{contract}\n// note\n{primitive}",
+        "{contract}\nfree_raw: fn(p: Int) {{}}",
+        "{contract}\nfree_raw: fn(p: Int) {{}} // ) -[Raw]>",
     }
     loop source in ungated {
         lines: source.split("\n").to_list()
-        assert(!mksh_gate(lines, lines.len() - 1).contains("Unsafe(\""), "no gate in: {source}")
+        assert(!mksh_has_contract(lines, lines.len() - 1), "no contract in: {source}")
     }
 }

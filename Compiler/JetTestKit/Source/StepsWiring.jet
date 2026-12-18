@@ -12,7 +12,14 @@ kit_steps_terminal_dimensions: fn(text: String) -> [Int]? {
     Val([Int]{rows, columns})
 }
 
-kit_steps_has_terminal: fn(step: KitStep) -> Bool {
+kit_steps_stream_nulled: fn(selector: String, output: Bool, errors: Bool) -> Bool {
+    subject: common.kit_steps_subject(selector)
+    if subject.starts_with("cap:") { return false }
+    (output && (subject.contains("stdout") || subject == "machine")) || (errors && (subject.contains("stderr") || subject == "machine"))
+}
+
+common: module {
+kit_steps_has_terminal: fn(step: Step) -> Bool {
     if step.terminal == {
         .Val(_) -> true
         .None -> false
@@ -21,7 +28,7 @@ kit_steps_has_terminal: fn(step: KitStep) -> Bool {
 
 // Whether `label` names a live terminal session, so its `pty-send` and
 // `pty-close` lines may follow the session's recv and send steps.
-kit_steps_terminal_session: fn(steps: [KitStep], label: String, joined: [String]) -> Bool {
+kit_steps_terminal_session: fn(steps: [Step], label: String, joined: [String]) -> Bool {
     if label == "" || kit_expect_named(joined, label) { return false }
     loop step in steps {
         if step.label == label && step.action == "session" && kit_steps_has_terminal(step) {
@@ -36,15 +43,17 @@ kit_steps_terminal_session: fn(steps: [KitStep], label: String, joined: [String]
 // spawn; on a terminal session, a send or close becomes a raw session send
 // (after a sleep for its delay) that runs where the line stands. A close
 // types the terminal's end-of-file character, as a terminal user ends input.
-// Partial terminal wiring such as `pty: stdout,stderr` stays refused.
-kit_steps_terminal_line: fn(plan: KitPlan, key: String, original: String, joined: [String]) -> KitPlan Err! {
+// `pty: stdout,stderr` is supported on one-shot steps with `stdin: null`;
+// other partial terminal wiring stays refused.
+kit_steps_terminal_line: fn(plan: Plan, key: String, original: String, joined: [String]) -> Plan Err! {
     ^result: plan
     i: result.steps.len() - 1
     tokens: kit_steps_tokens(kit_steps_body(original)) ?? return Err("invalid process wiring")
     ^words: [String]{}
-    loop token in tokens { words.push(token.text) }
+    loop token in tokens { words.push(token.text.copy()) }
     if key == "pty" {
-        if words[0] != "true" {
+        stdout_stderr: words[0] == "stdout,stderr" && result.steps[i].action == ""
+        if words[0] != "true" && !stdout_stderr {
             result.steps[i].refused_capability = "pty-stdio"
             return Ok(result)
         }
@@ -52,7 +61,7 @@ kit_steps_terminal_line: fn(plan: KitPlan, key: String, original: String, joined
             return Err("pty needs one process step or session")
         }
         size: if words.len() == 3 { kit_steps_terminal_dimensions(words[2]) ?? return Err("invalid terminal size") } else { [Int]{0, 0} }
-        result.steps[i].terminal = Val(KitTerminal{rows: size[0], cols: size[1]})
+        result.steps[i].terminal = Val(Terminal{rows: size[0], cols: size[1], stdin_null: stdout_stderr})
         return Ok(result)
     }
     if result.steps[i].refused_capability != "" { return Ok(result) }
@@ -61,12 +70,13 @@ kit_steps_terminal_line: fn(plan: KitPlan, key: String, original: String, joined
         if key == "pty-resize" {
             size: kit_steps_terminal_dimensions(words[0]) ?? return Err("invalid terminal size")
             at: kit_steps_offset_ns(words[2]) ?? return Err("invalid terminal event time")
-            terminal.events.push(KitTerminalEvent{kind: "resize", at: at, rows: size[0], cols: size[1]})
+            terminal.events.push(TerminalEvent{kind: "resize", at: at, rows: size[0], cols: size[1]})
         } else {
+            if terminal.stdin_null { return Err("{key} needs terminal stdin") }
             delay: kit_steps_offset_ns(words[words.len() - 1]) ?? return Err("invalid terminal event delay")
             terminal.clock += delay
             sending: key == "pty-send"
-            terminal.events.push(KitTerminalEvent{kind: if sending { "send" } else { "close" }, text: if sending { words[0].copy() } else { "" }, at: terminal.clock})
+            terminal.events.push(TerminalEvent{kind: if sending { "send" } else { "close" }, text: if sending { words[0].copy() } else { "" }, at: terminal.clock})
         }
         result.steps[i].terminal = Val(terminal)
         return Ok(result)
@@ -78,33 +88,32 @@ kit_steps_terminal_line: fn(plan: KitPlan, key: String, original: String, joined
     delay_word: words[words.len() - 1]
     delay: kit_steps_offset_ns(delay_word) ?? return Err("invalid terminal event delay")
     if delay > 0 {
-        result.steps.push(KitStep{argv: ["sleep", delay_word.copy()], stdin: "", exit: "0", assertions: [], action: "sleep"})
+        result.steps.push(Step{argv: ["sleep", delay_word.copy()], stdin: "", exit: "0", assertions: [], action: "sleep"})
     }
     eof: String.from_bytes([U8{4}]) !! panic("EOF character")
     text: if key == "pty-send" { words[0].copy() } else { eof }
-    result.steps.push(KitStep{argv: [text], stdin: "", exit: "0", assertions: [], label: label.copy(), action: "send", literal_input: true, session_mode: "raw"})
+    result.steps.push(Step{argv: [text], stdin: "", exit: "0", assertions: [], label: label.copy(), action: "send", literal_input: true, session_mode: "raw"})
     Ok(result)
 }
 
 kit_steps_wiring_valid: fn(key: String, original: String) -> Bool {
     tokens: kit_steps_tokens(kit_steps_body(original)) ?? return false
     ^words: [String]{}
-    loop token in tokens { words.push(token.text) }
-    if key == "stderr-to-stdout" { return words == ["true"] }
-    if key == "pty" {
-        if words.len() == 0 { return false }
-        if words[0] != "true" {
-            loop fd in words[0].split(",") {
-                if !kit_expect_named(["stdin", "stdout", "stderr"], fd) { return false }
+    loop token in tokens { words.push(token.text.copy()) }
+    if key == {
+        "stderr-to-stdout" -> return words == ["true"]
+        "pty" -> {
+            if words.len() == 0 { return false }
+            if words[0] != "true" {
+                loop fd in words[0].split(",") {
+                    if !kit_expect_named(["stdin", "stdout", "stderr"], fd) { return false }
+                }
             }
+            return words.len() == 1 || (words.len() == 3 && words[1] == "size" && kit_steps_terminal_size(words[2]))
         }
-        return words.len() == 1 || (words.len() == 3 && words[1] == "size" && kit_steps_terminal_size(words[2]))
-    }
-    if key == "pty-send" {
-        return words.len() == 3 && words[1] == "after" && original.starts_with("\"") && kit_steps_offset_ns(words[2]) != None
-    }
-    if key == "pty-close" {
-        return words.len() == 2 && words[0] == "after" && kit_steps_offset_ns(words[1]) != None
+        "pty-send" -> return words.len() == 3 && words[1] == "after" && original.starts_with("\"") && kit_steps_offset_ns(words[2]) != None
+        "pty-close" -> return words.len() == 2 && words[0] == "after" && kit_steps_offset_ns(words[1]) != None
+        else -> {}
     }
     words.len() == 3 && kit_steps_terminal_size(words[0]) && words[1] == "at" && kit_steps_offset_ns(words[2]) != None
 }
@@ -113,7 +122,7 @@ kit_steps_wiring_valid: fn(key: String, original: String) -> Bool {
 // and 64 MiB lifetime-budget differences require process-null-fd refusal where
 // the original observes either. File wiring is observable only after completion;
 // a live observation requires process-file-fd instead.
-kit_steps_wiring_finish: fn(step: KitStep, context: KitStepCtx, state: KitStepState) -> KitStepResult {
+kit_steps_wiring_finish: fn(step: Step, context: StepCtx, state: StepState) -> StepResult {
     ^result: state
     loop stream in ["stdout", "stderr"] {
         target: if stream == "stdout" { step.stdout_target.copy() } else { step.stderr_target.copy() }
@@ -121,23 +130,17 @@ kit_steps_wiring_finish: fn(step: KitStep, context: KitStepCtx, state: KitStepSt
         path: kit_steps_work_path(target, context.env, context.work, context.scratch, state.built) ?? return kit_steps_action_error(state, "output file escapes work")
         files.create_dir_all(files.dirname(path)) !! return kit_steps_action_error(state, "output file parent: {err:Debug}")
         // The file holds the bytes the child wrote, not their decoding.
-        bytes: if stream == "stdout" { result.last.stdout_bytes ?? result.last.stdout.bytes() } else { result.last.stderr_bytes ?? result.last.stderr.bytes() }
+        bytes: if stream == "stdout" { result.last.stdout_bytes.copy() ?? result.last.stdout.bytes() } else { result.last.stderr_bytes.copy() ?? result.last.stderr.bytes() }
         files.write_bytes(path, bytes) !! return kit_steps_action_error(state, "output file write: {err:Debug}")
     }
     if step.stdout_target == "null" { result.last.stdout = "" }
     if step.stderr_target == "null" { result.last.stderr = "" }
-    KitStepResult{state: result, verdict: kit_expect_verdict("PASS", "")}
-}
-
-kit_steps_stream_nulled: fn(selector: String, output: Bool, errors: Bool) -> Bool {
-    subject: kit_steps_subject(selector)
-    if subject.starts_with("cap:") { return false }
-    (output && (subject.contains("stdout") || subject == "machine")) || (errors && (subject.contains("stderr") || subject == "machine"))
+    StepResult{state: result, verdict: kit_expect_verdict("PASS", "")}
 }
 
 // Joining inherits the opener's wiring. Check at the plan boundary so neither
 // JSON/capture selectors nor a later recv can bypass the stream assertion rule.
-kit_steps_wiring_error: fn(plan: KitPlan) -> String {
+kit_steps_wiring_error: fn(plan: Plan) -> String {
     ^output: false
     ^errors: false
     loop step in plan.steps {
@@ -195,4 +198,5 @@ kit_steps_wiring_error: fn(plan: KitPlan) -> String {
         }
     }
     ""
+}
 }

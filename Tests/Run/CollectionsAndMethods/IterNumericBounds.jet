@@ -1,3 +1,5 @@
+use math: core.math
+
 // Iterator counts, sums, products, and averages follow Jet's exact Int law on
 // every tier: no host counter or accumulator narrows or wraps the result.
 run: fn() {
@@ -21,12 +23,51 @@ run: fn() {
     fs: [Float]{1.0, 2.0, 4.5}
     print("float average: {fs.average()} {fs.lazy().average()}")
     print("negative zero average: {[Float]{-0.0, -0.0}.lazy().average()}")
+    assert_eq(xs.lazy().average(), 3.0)
+    assert_eq(math.to_bits([Float]{-0.0, -0.0}.lazy().average()), math.to_bits(-0.0))
+    assert_eq(math.to_bits([Float]{}.lazy().average()), math.to_bits(0.0))
+
+    // Round halfway totals to even. A carry or cancellation must happen
+    // before conversion, even for fixed-width inputs and heap-backed Ints.
+    assert_eq([I64]{9007199254740993}.lazy().average(), 9007199254740992.0)
+    assert_eq([I64]{9007199254740995}.lazy().average(), 9007199254740996.0)
+    assert_eq([I64]{9007199254740993, 0, 0}.lazy().average(), 3002399751580330.5)
+    assert_eq([U64]{U64.MAX, 1}.lazy().average(), 9223372036854775808.0)
+    assert_eq([I64]{I64.MIN, I64.MIN}.lazy().average(), -9223372036854775808.0)
+    assert_eq([Int]{half * half, 3, -(half * half)}.lazy().average(), 1.0)
+    assert_eq([I64]{9007199254740993, -9007199254740992}.average(), 0.5)
+
+    // The final one survives running addition but not the fixed sum tree.
+    ordered: [Float]{18014398509481984.0, 0.0, -18014398509481984.0, 1.0}
+    assert_eq(ordered.lazy().sum(), 0.0)
+    assert_eq(ordered.lazy().average(), 0.25)
+    narrow: [F32]{F32{33554432.0}, F32{0.0}, F32{-33554432.0}, F32{1.0}}
+    assert_eq(narrow.lazy().sum(), F32{0.0})
+    assert_eq([F32]{F32{16777216.0}, F32{1.0}, F32{-16777216.0}}.lazy().average(), 1.0 / 3.0)
+    assert_eq([I8]{-7, 3}.lazy().sum(), I8{-4})
+    assert_eq([U16]{256, 3}.lazy().product(), U16{768})
+    assert_eq([I8]{I8.MIN, 1}.lazy().average(), -63.5)
+    ^remaining: xs.lazy()
+    assert_eq(remaining.next(), Val(1))
+    assert_eq(remaining.next(), Val(2))
+    assert_eq(remaining.product(), 60)
+    assert_eq(xs.lazy().skip(1).average(), 3.5)
+    assert_eq(xs.len(), 5)
+    assert_eq(fs.lazy().product(), 9.0)
+    pair: [F32]{F32{1.5}, F32{-2.0}}
+    assert_eq(pair.lazy().product(), F32{-3.0})
+    assert_eq(pair.lazy().average(), -0.25)
 
     // Empty reductions: sum and product keep their identities; average is
     // 0.0; min and max have no value.
     empty: [Int]{}
     print("empty sum: {empty.sum()} product: {empty.product()}")
     print("empty average: {empty.average()}")
+    assert_eq(empty.lazy().sum(), 0)
+    assert_eq(empty.lazy().product(), 1)
+    assert_eq(empty.lazy().average(), 0.0)
+    assert_eq([F32]{}.lazy().sum(), F32{0.0})
+    assert_eq([Float]{}.lazy().product(), 1.0)
     print("empty min absent: {empty.min() == None} max absent: {empty.max() == None}")
 
     // Float extrema use the collection sort order, IEEE 754 totalOrder: a

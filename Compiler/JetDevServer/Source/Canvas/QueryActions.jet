@@ -4,26 +4,27 @@
 // host's `LSPChecker` built for the checked file.
 use {
     query_files: core.files
-    jet_canvas.[
-        NodeQueryRef,
-        Projection,
-        QUERY_SCHEMA_VERSION,
-        insert_descriptor_id,
-        json_bool,
-        json_optional_str,
-        json_str,
-        palette_rank_fields,
-        query_error,
-        read_source_without_symlinks,
-        source_revision,
-        span_json,
-    ]
-    jet_driver.[JetDriverSourceDocument, jet_driver_apply_edits, jet_driver_has_errors]
-    jet_foundation.[CORE_MODULE_EXPORTS, Span, TextEdit, diagnostic_render_all, type_name]
-    jet_impact.[ImpactReport]
-    jet_lsp.[LSPChecker]
-    jet_pkg_model.[WorkspaceDeclarationCache, pkg_find_manifest_root_checked, pkg_package_facts_for_entry]
-    jet_semindex.[SemCallable, SemDef, SemIndex, SemRef]
+    graph_projection: jet_canvas.graph_projection
+    source_documents: jet_driver.source_documents
+    core_modules: jet_foundation.core_modules
+    impact_mod: jet_impact
+    check: jet_lsp.check
+    formatter: jet_parser.formatter
+    shared5: jet_pkg_model.shared5
+    types: jet_semindex.types
+}
+use {
+    canvas: jet_canvas.shared
+    declared_mod: jet_semindex.declared
+    entry_carrier: jet_pkg_model.entry_carrier
+    fix_engine: jet_driver.fix_engine
+    foundation: jet_foundation.common
+    graph_helpers: jet_canvas.graph_helpers
+    node_catalog: jet_canvas.node_catalog
+    queries: jet_semindex.queries
+    render: jet_foundation.render
+    shared4_mod: jet_driver.shared4
+    source_model: jet_canvas.source_model
 }
 
 PROJECT_QUERY_RESULT_LIMIT: 200
@@ -38,7 +39,7 @@ ProjectSourceIndex: struct {
     source_id: String,
     source: String,
     revision: String,
-    index: SemIndex,
+    index: types.SemIndex,
 }
 
 ProjectQueryContext: struct {
@@ -54,7 +55,7 @@ ProjectQueryContext: struct {
 // `ProjectQueryContext.sources`) that owns it.
 ProjectDefinitionHit: struct {
     source: Int,
-    def: SemDef,
+    def: types.SemDef,
 }
 
 // One input pin of a palette entry: its name and written type.
@@ -78,12 +79,20 @@ CoreCatalogModule: struct {
     members: [CoreCatalogMember],
 }
 
+// An exported Core name with what its Core declaration says. A name whose
+// module the checked file does not import, or whose module declares no
+// function by it, keeps the registry's spelling and no parameters.
 CoreCatalogMember: struct {
     name: String,
     signature: String,
     summary: String,
     source: String,
     pure: Bool,
+    params: [CanvasParam],
+    ret: String,
+    declared: declared_mod.SemDeclared?,
+    // The file's check read its module's Core declarations.
+    module_loaded: Bool,
 }
 
 // A Core module's compiler-known members.
@@ -108,7 +117,543 @@ CoreMemberStatus: struct {
     unavailable_reason: String,
 }
 
-canvas_find: fn(checker: LSPChecker, path: String, src: String, query: String) -> String Err! {
+// Whether `text`, lowered, holds `lowered`, a needle already lowered
+// (contains_ci without lowering the needle at each call).
+contains_lowered: fn(text: String, lowered: String) -> Bool {
+    text.to_ascii_lower().contains(lowered)
+}
+
+// Index every source file of the project the entry belongs to, refusing a
+// query drawn against an older project or selected source revision.
+open_project_query_context: fn(checker: check.Checker, entry: String, selected_path: String, selected_src: String, expected_project_revision: String?) -> ProjectQueryContext Err! {
+    project: shared4.project_context_for_entry(entry)
+    if project.authority_diagnostic == .Val(diagnostic) {
+        return Err(graph_helpers.query_error("stale", diagnostic.what))
+    }
+    if expected_project_revision == .Val(expected) {
+        if expected != project.project_revision {
+            return Err(graph_helpers.query_error("conflict", "project changed since this Canvas query was drawn"))
+        }
+    }
+    selected_source_id: shared4.rel_path(project.project_root, selected_path)
+    ^sources: [ProjectSourceIndex]{}
+    loop file in project.files {
+        if file.kind != "source" { skip }
+        path: query_files.join(project.project_root, file.path)
+        source: source_model.read_source_without_symlinks(path) !! return Err(graph_helpers.query_error("stale", "Canvas project source moved or unreadable: {err.message}"))
+        revision: source_model.source_revision(source)
+        if revision != file.revision {
+            return Err(graph_helpers.query_error("conflict", "project source changed while Canvas was building its query"))
+        }
+        checked: checker.check(path, [source_documents.SourceDocument]{source_documents.SourceDocument{path: path.copy(), source: source.copy()}})
+        if shared4_mod.has_errors2(checked.diagnostics) {
+            return Err(graph_helpers.query_error("check", render.diagnostic_render_all(path, source, checked.diagnostics, false)))
+        }
+        index: checked.index ?? return Err(graph_helpers.query_error("check", "Canvas has no semantic index for `{file.path}`"))
+        sources.push(ProjectSourceIndex{path: path, source_id: file.path.removeprefix("./"), source: source, revision: revision, index: index.copy()})
+    }
+    selected: project_source_at(sources, selected_source_id) ?? return Err(graph_helpers.query_error("not_found", "Canvas query source is not in the projected project"))
+    if sources[selected].revision != source_model.source_revision(selected_src) {
+        return Err(graph_helpers.query_error("conflict", "source changed since this Canvas graph was drawn"))
+    }
+    after: shared4.project_context_for_entry(entry)
+    if after.project_revision != project.project_revision {
+        return Err(graph_helpers.query_error("conflict", "project changed while Canvas was building its query"))
+    }
+    Ok(
+        ProjectQueryContext{
+            project_root: project.project_root.copy(),
+            project_revision: project.project_revision.copy(),
+            selected_source_id: selected_source_id,
+            selected_path: selected_path.copy(),
+            selected_source: selected_src.copy(),
+            sources: sources,
+        },
+    )
+}
+
+project_source_at: fn(sources: [ProjectSourceIndex], source_id: String) -> Int? {
+    loop at in 0..<sources.len() {
+        if sources[at].source_id == source_id { return Val(at) }
+    }
+    None
+}
+
+// The source whose file holds `module_path`, else `fallback`.
+project_source_owner: fn(context: ProjectQueryContext, fallback: Int, module_path: String) -> Int {
+    loop at in 0..<context.sources.len() {
+        if shared4.module_belongs_to(context.project_root, context.sources[at].path, module_path) {
+            return at
+        }
+    }
+    fallback
+}
+
+// Every definition named `symbol` in the project's indexes; `by_owner`
+// credits each to the source that holds its module.
+project_symbol_definitions: fn(context: ProjectQueryContext, symbol: String, by_owner: Bool) -> [ProjectDefinitionHit] {
+    ^hits: [ProjectDefinitionHit]{}
+    loop at in 0..<context.sources.len() {
+        loop definition in context.sources[at].index.definitions {
+            if definition.def.name != symbol { skip }
+            source: if by_owner { project_source_owner(context, at, definition.def.module_path) } else { at }
+            hits.push(ProjectDefinitionHit{source: source, def: definition.def.copy()})
+        }
+    }
+    hits
+}
+
+push_project_references: fn(results: ^[String], seen: ^[String:Bool], context: ProjectQueryContext, symbol: String, definitions: [ProjectDefinitionHit], projection: graph_projection.Projection) {
+    loop at in 0..<context.sources.len() {
+        source: context.sources[at]
+        loop reference in source.index.references {
+            if reference.name != symbol || !shared4.module_belongs_to(context.project_root, source.path, reference.module_path) || !reference_targets(reference, definitions) {
+                skip
+            }
+            owner: project_source_owner(context, at, reference.module_path)
+            push_project_result(^results, ^seen, "reference", reference.name, reference.module_path, reference.span, context.sources[owner], Val(projection), context.selected_source_id)
+        }
+    }
+}
+
+// Whether `reference` resolves to one of `definitions`; an unresolved
+// reference counts only when there is no definition to resolve to.
+reference_targets: fn(reference: types.SemRef, definitions: [ProjectDefinitionHit]) -> Bool {
+    target: reference.target ?? return definitions.len() == 0
+    loop hit in definitions {
+        if target.semantic_identity == .Val(identity) && identity == hit.def.identity { return true }
+        if target.module_path == hit.def.module_path && target.def_span.start == hit.def.def_span.start && target.def_span.end == hit.def.def_span.end {
+            return true
+        }
+    }
+    false
+}
+
+// One project result, kept once per kind, source, span and title; a result
+// in the selected source names its graph node.
+push_project_result: fn(results: ^[String], seen: ^[String:Bool], kind: String, title: String, module_path: String, span: foundation.Span, source: ProjectSourceIndex, projection: graph_projection.Projection?, selected_source_id: String) {
+    key: "{kind}|{source.source_id}|{span.start}|{span.end}|{title}"
+    if seen.has_key(key) {
+        return
+    }
+    seen[key] = true
+    ^node: graph_projection.NodeQueryRef?{None}
+    if source.source_id == selected_source_id && projection == .Val(value) {
+        node = shared4.node_for_span(value, span)
+    }
+    result: shared4.query_result_json(kind, title, title, module_path, span, node, source.source)
+    results.push("{result.slice(0, result.len() - 1)},\"source_id\":{canvas.str(source.source_id)},\"revision\":{canvas.str(source.revision)}}}")
+}
+
+// The sorted results, cut to PROJECT_QUERY_RESULT_LIMIT of them.
+project_query_ok: fn(op: String, context: ProjectQueryContext, results: ^[String], extra_fields: String) -> String {
+    results.sort()
+    truncated: results.len() > PROJECT_QUERY_RESULT_LIMIT
+    loop results.len() > PROJECT_QUERY_RESULT_LIMIT {
+        last: results.len() - 1
+        ^_: results.remove(last, .Slot)
+    }
+    "{{\"protocol\":\"jet.canvas.query\",\"schema_version\":{graph_helpers.QUERY_SCHEMA_VERSION},\"ok\":true,\"op\":{canvas.str(op)},\"revision\":{canvas.str(source_model.source_revision(context.selected_source))},\"source_id\":{canvas.str(context.selected_source_id)},\"project_revision\":{canvas.str(context.project_revision)},\"results\":[{results.join(",")}],\"result_limit\":{PROJECT_QUERY_RESULT_LIMIT},\"truncated\":{canvas.json_bool(truncated)},{extra_fields} }}"
+}
+
+// The callee an insertion in the entry module writes for `def`, when the
+// entry module can call it.
+callable_export_callee: fn(exports: [shared4.CanvasCallableExport], def: types.SemDef) -> String? {
+    loop export in exports {
+        if export.module_path == def.module_path && export.span.start == def.def_span.start && export.span.end == def.def_span.end {
+            return Val(export.callee.copy())
+        }
+    }
+    None
+}
+
+callable_params: fn(callable: types.SemCallable) -> [CanvasParam] {
+    [loop param in callable.params { CanvasParam{name: param.name.copy(), ty: foundation.type_name(param.ty)} }]
+}
+
+callable_return: fn(callable: types.SemCallable) -> String? {
+    ty: callable.return_type ?? return None
+    Val(foundation.type_name(ty))
+}
+
+// A function is pure when its checked effect row is known and empty.
+callable_is_pure: fn(callable: types.SemCallable) -> Bool {
+    if callable.effects == .Val(effects) { effects.len() == 0 } else { false }
+}
+
+canvas_core_catalog: fn(src: String, declared: [declared_mod.SemDeclared], query: String) -> String {
+    modules: [loop module_ref in core_catalog_entries(query, core_module_exports(), declared) { core_module_json(src, module_ref) }]
+    shared4.query_ok("core_catalog", src, "[]", "\"impact\":null,\"diff\":null,\"catalog_schema_version\":{shared4.CORE_CATALOG_SCHEMA_VERSION},\"authority\":[{canvas.str("canvas.catalog:core.read")}],\"writes\":\"none\",\"source\":{canvas.str(CORE_REGISTRY_SOURCE)},\"modules\":[{modules.join(",")}]")
+}
+
+canvas_core_catalog_action_jsons: fn(src: String, declared: [declared_mod.SemDeclared], authority: CanvasAuthority) -> [String] {
+    ^out: [String]{}
+    loop module_ref in core_catalog_entries("", core_module_exports(), declared) {
+        source_callee: core_source_callee(src, module_ref.path)
+        loop member in module_ref.members {
+            out.push(core_catalog_action_json(module_ref.path, source_callee, member, authority))
+        }
+    }
+    out
+}
+
+core_catalog_action_json: fn(module_path: String, source_callee_prefix: String, member: CoreCatalogMember, authority: CanvasAuthority) -> String {
+    action_id: "canvas.core_catalog:{module_path}:{member.name}"
+    callee: "{source_callee_prefix}.{member.name}"
+    status: core_member_status(member)
+    descriptor_id: node_catalog.insert_descriptor_id("insert_call", member.pure)
+    rank_fields: node_catalog.palette_rank_fields(descriptor_id)
+    "{{\"action_id\":{canvas.str(action_id)},\"node_descriptor_id\":{canvas.str(descriptor_id)}{rank_fields},\"kind\":\"canvas.core_catalog\",\"title\":{canvas.str("{member.name} · {module_path}")},\"module_path\":{canvas.str(module_path)},\"callee\":{canvas.str(callee)},\"insert_callee\":{canvas.str(callee)},\"insert_op\":\"insert_call\",\"engine\":\"checked+jit\",\"execution\":\"source_transaction\",{core_member_status_json(status)}\"authority\":[{canvas.str(authority.grant)}],\"package_id\":{canvas.str(authority.package_id)},\"version\":{canvas.str(authority.version)},\"touched_files\":[{canvas.str(authority.touched_file)}],\"writes\":\"source_transaction_only\",\"requires_confirmation\":false,\"audit\":[\"source\",\"module_path\",\"signature\",\"diff\",\"diagnostics\"],\"signature\":{canvas.str(member.signature)},\"ret\":{canvas.str(member.ret)},\"pure\":{canvas.json_bool(member.pure)},\"summary\":{canvas.str(member.summary)},\"source\":{canvas.str(member.source)},\"pins\":[{core_member_pins_json(member.params, status.receiver_type)}],\"default_args\":[{default_args_json(member.params)}]}}"
+}
+
+// The Core export registry's modules and members, filtered by `query` and
+// sorted by path and name.
+core_catalog_entries: fn(query: String, exports: [CoreCatalogExport], declared: [declared_mod.SemDeclared]) -> [CoreCatalogModule] {
+    // Lowered once: each search below compares against it.
+    lowered: query.trim().to_ascii_lower()
+    merged: core_registry_modules(exports, declared)
+    ^modules: [CoreCatalogModule]{}
+    loop module_ref in merged {
+        ^members: [CoreCatalogMember]{}
+        loop member in module_ref.members {
+            if lowered.is_empty() || contains_lowered(member.name, lowered) || contains_lowered(member.signature, lowered) || contains_lowered(member.summary, lowered) {
+                members.push(member)
+            }
+        }
+        if !lowered.is_empty() && members.len() == 0 && !contains_lowered(module_ref.path, lowered) && !contains_lowered(module_ref.title, lowered) && !contains_lowered(module_ref.summary, lowered) {
+            skip
+        }
+        members.sort_by(fn(left: CoreCatalogMember, right: CoreCatalogMember) { left.name <=> right.name })
+        modules.push(CoreCatalogModule{path: module_ref.path.copy(), title: module_ref.title.copy(), summary: module_ref.summary.copy(), members: members})
+    }
+    modules.sort_by(fn(left: CoreCatalogModule, right: CoreCatalogModule) { left.path <=> right.path })
+    modules
+}
+
+// The compiler-known Core module exports, keyed by user-facing module path.
+core_module_exports: fn() -> [CoreCatalogExport] {
+    ^out: [CoreCatalogExport]{}
+    loop row in core_modules.CORE_MODULE_EXPORTS {
+        if row.module_name == "core" || row.module_name.starts_with("core.") {
+            out.push(CoreCatalogExport{path: row.module_name.copy(), names: row.members.copy()})
+        }
+    }
+    out
+}
+
+// One module per exported path, holding every name its rows export, each
+// with its Core declaration from `declared`.
+core_registry_modules: fn(exports: [CoreCatalogExport], declared: [declared_mod.SemDeclared]) -> [CoreCatalogModule] {
+    ^merged: [CoreCatalogModule]{}
+    ^seen: [String:Bool]{}
+    loop export in exports {
+        if seen.has_key(export.path) { skip }
+        seen[export.path] = true
+        module_loaded: loop row in declared {
+            if row.def.module_path == export.path { break true }
+        } ?? false
+        ^members: [CoreCatalogMember]{}
+        loop other in exports {
+            if other.path != export.path { skip }
+            loop name in other.names {
+                if !core_catalog_has_member(members, name) {
+                    members.push(core_registry_member(other.path, name, declared, module_loaded))
+                }
+            }
+        }
+        merged.push(CoreCatalogModule{path: export.path.copy(), title: export.path.copy(), summary: CORE_REGISTRY_MODULE_SUMMARY, members: members})
+    }
+    merged
+}
+
+// The exported `name` of `module_path` with what its Core declaration says:
+// signature, summary, parameters, result and purity. A module function wins
+// over a method of one of the module's types of the same name.
+core_registry_member: fn(module_path: String, name: String, declared: [declared_mod.SemDeclared], module_loaded: Bool) -> CoreCatalogMember {
+    ^found: declared_mod.SemDeclared?{None}
+    loop row in declared {
+        if row.def.module_path != module_path || row.def.name != name { skip }
+        if row.symbol.owner == None {
+            found = Val(row.copy())
+            break
+        }
+        if found == None { found = Val(row.copy()) }
+    }
+    if found == .Val(row) && row.def.kind == .Function(callable) {
+        return CoreCatalogMember{
+            name: name.copy(),
+            signature: row.symbol.signature.copy(),
+            summary: row.symbol.summary.copy(),
+            source: row.def.identity.copy(),
+            pure: callable_is_pure(callable),
+            params: callable_params(callable),
+            ret: callable_return(callable) ?? "Void",
+            declared: Val(row.copy()),
+            module_loaded: module_loaded,
+        }
+    }
+    CoreCatalogMember{
+        name: name.copy(),
+        signature: "{module_path}.{name}",
+        summary: "Compiler-known Core item from the Core export registry.",
+        source: CORE_REGISTRY_SOURCE,
+        pure: false,
+        params: [CanvasParam]{},
+        ret: "Void",
+        declared: None,
+        module_loaded: module_loaded,
+    }
+}
+
+core_catalog_has_member: fn(members: [CoreCatalogMember], name: String) -> Bool {
+    loop member in members {
+        if member.name == name { return true }
+    }
+    false
+}
+
+// Whether Canvas can insert `member` as a direct call, and what stops it.
+core_member_status: fn(member: CoreCatalogMember) -> CoreMemberStatus {
+    blocked: core_member_direct_exclusion(member) ?? CoreMemberReason{code: "", reason: ""}
+    available: blocked.code.is_empty()
+    stageable: blocked.code == "needs_canvas_defaults" || blocked.code == "method_only"
+    CoreMemberStatus{
+        available: available,
+        stageable: stageable,
+        stage_reason_code: if stageable { blocked.code.copy() } else { "" },
+        stage_reason: if stageable { blocked.reason.copy() } else { "" },
+        receiver_type: if blocked.code == "method_only" { core_member_receiver_type(member) } else { "" },
+        unavailable_reason_code: if available { "" } else { blocked.code.copy() },
+        unavailable_reason: if available { "" } else { blocked.reason.copy() },
+    }
+}
+
+// What stops a direct call of `member`, read from its Core declaration: an
+// `#Unsafe` function, type parameters a call must write, a method, or
+// parameters Canvas writes no checked argument for.
+core_member_direct_exclusion: fn(member: CoreCatalogMember) -> CoreMemberReason? {
+    first: member.name.bytes()
+    if first.len() > 0 && (Int{first[0]}) >= 65 && (Int{first[0]}) <= 90 {
+        return Val(CoreMemberReason{code: "type_only", reason: "Use this as a type or constructor surface, not a direct call."})
+    }
+    if !member.module_loaded {
+        return Val(CoreMemberReason{code: "needs_import", reason: "Import this Core module before Canvas can insert its calls."})
+    }
+    found: member.declared ?? return Val(core_member_value_only())
+    if found.def.kind == .Function(callable) {
+        if callable.requires_unsafe {
+            return Val(CoreMemberReason{code: "needs_unsafe_region", reason: "Needs an #Raw region before Canvas can insert it."})
+        }
+        if callable.generic_parameters == .Val(names) && names.len() > 0 {
+            return Val(CoreMemberReason{code: "needs_type_arguments", reason: "Needs explicit type arguments before Canvas can insert it."})
+        }
+        if found.symbol.owner != None {
+            return Val(CoreMemberReason{code: "method_only", reason: "Use this as a method on its receiver value."})
+        }
+        loop param in member.params {
+            if !canvas_default_covers(param.ty) {
+                return Val(CoreMemberReason{code: "needs_canvas_defaults", reason: "Needs Canvas argument defaults before this entry can be inserted."})
+            }
+        }
+        return None
+    }
+    Val(core_member_value_only())
+}
+
+core_member_value_only: fn() -> CoreMemberReason {
+    CoreMemberReason{code: "not_direct_call", reason: "Its Core module declares no function by this name; use it as a value."}
+}
+
+// The receiver type of a method member, as its declaration's owner spells it.
+core_member_receiver_type: fn(member: CoreCatalogMember) -> String {
+    found: member.declared ?? return ""
+    found.symbol.owner.copy() ?? ""
+}
+
+core_source_callee: fn(src: String, module_path: String) -> String {
+    if imported_core_alias(src, module_path) == .Val(alias) { return alias }
+    if module_path.cut_last(".") == .Val(parts) { parts.after } else { module_path.copy() }
+}
+
+// The local name of `module_path` when the source imports it: an `alias:`
+// row, a bare path, or a `use {` block row (core_imports).
+imported_core_alias: fn(src: String, module_path: String) -> String? {
+    loop import in shared4.core_imports(src) {
+        if import.module_ref == module_path { return Val(import.alias.copy()) }
+    }
+    None
+}
+
+project_function_catalog_json: fn(def: types.SemDef, params: [CanvasParam], ret: String?, pure: Bool, callee: String) -> String {
+    descriptor_id: node_catalog.insert_descriptor_id("insert_call", pure)
+    rank_fields: node_catalog.palette_rank_fields(descriptor_id)
+    "{{\"name\":{canvas.str(def.name)},\"signature\":{canvas.str(function_signature_from_parts(def.name, params, ret))},\"callee\":{canvas.str(callee)},\"insert_callee\":{canvas.str(callee)},\"node_descriptor_id\":{canvas.str(descriptor_id)}{rank_fields},\"module_path\":{canvas.str(def.module_path)},\"pure\":{canvas.json_bool(pure)},\"ret\":{canvas.str(ret ?? "Void")},\"pins\":[{core_member_pins_json(params, "")}],\"default_args\":[{default_args_json(params)}],\"available\":true,\"source_span\":{canvas.span_json(def.def_span)},\"insert_op\":\"insert_call\"}}"
+}
+
+function_signature_from_parts: fn(name: String, params: [CanvasParam], ret: String?) -> String {
+    written: [loop param in params { "{param.name}: {param.ty}" }]
+    ret_text: if ret == .Val(ty) && ty != "!" { " {ty}" } else { "" }
+    "{name}: fn({written.join(", ")}){ret_text}"
+}
+
+core_module_json: fn(src: String, module_ref: CoreCatalogModule) -> String {
+    members: [loop member in module_ref.members { core_member_json(src, module_ref.path, member) }]
+    "{{\"path\":{canvas.str(module_ref.path)},\"title\":{canvas.str(module_ref.title)},\"summary\":{canvas.str(module_ref.summary)},\"source\":{canvas.str(CORE_REGISTRY_SOURCE)},\"members\":[{members.join(",")}]}}"
+}
+
+core_member_json: fn(src: String, module_path: String, member: CoreCatalogMember) -> String {
+    callee: "{core_source_callee(src, module_path)}.{member.name}"
+    status: core_member_status(member)
+    descriptor_id: node_catalog.insert_descriptor_id("insert_call", member.pure)
+    rank_fields: node_catalog.palette_rank_fields(descriptor_id)
+    "{{\"name\":{canvas.str(member.name)},\"callee\":{canvas.str(callee)},\"insert_callee\":{canvas.str(callee)},\"node_descriptor_id\":{canvas.str(descriptor_id)}{rank_fields},\"signature\":{canvas.str(member.signature)},\"ret\":{canvas.str(member.ret)},\"pure\":{canvas.json_bool(member.pure)},\"summary\":{canvas.str(member.summary)},\"source\":{canvas.str(member.source)},\"writes\":\"none\",{core_member_status_json(status)}\"pins\":[{core_member_pins_json(member.params, status.receiver_type)}],\"default_args\":[{default_args_json(member.params)}]}}"
+}
+
+core_member_status_json: fn(status: CoreMemberStatus) -> String {
+    receiver: if status.receiver_type.is_empty() { "" } else { "\"receiver_type\":{canvas.str(status.receiver_type)}," }
+    unavailable: if status.available { "" } else { "\"unavailable_reason_code\":{canvas.str(status.unavailable_reason_code)},\"denied_reason\":{canvas.str(status.unavailable_reason)}," }
+    "\"available\":{canvas.json_bool(status.available)},\"stageable\":{canvas.json_bool(status.stageable)},\"stage_reason_code\":{canvas.str(status.stage_reason_code)},\"stage_reason\":{canvas.str(status.stage_reason)},{receiver}{unavailable}"
+}
+
+// The input pins, after a `receiver` pin when the entry is a method.
+core_member_pins_json: fn(params: [CanvasParam], receiver_type: String) -> String {
+    ^pins: [String]{}
+    if !receiver_type.is_empty() {
+        pins.push("{{\"name\":\"receiver\",\"direction\":\"input\",\"type\":{canvas.str(receiver_type)}}}")
+    }
+    loop param in params {
+        pins.push("{{\"name\":{canvas.str(param.name)},\"direction\":\"input\",\"type\":{canvas.str(param.ty)}}}")
+    }
+    pins.join(",")
+}
+
+default_args_json: fn(params: [CanvasParam]) -> String {
+    args: [loop param in params { canvas.str(shared4.default_arg_for_type(param.ty)) }]
+    args.join(",")
+}
+
+canvas_action_json: fn(def: types.SemDef, params: [CanvasParam], ret: String?, pure: Bool, callee: String, authority: CanvasAuthority) -> String {
+    descriptor_id: node_catalog.insert_descriptor_id("insert_call", pure)
+    rank_fields: node_catalog.palette_rank_fields(descriptor_id)
+    action_id: "canvas.action:{def.module_path}:{callee}"
+    "{{\"action_id\":{canvas.str(action_id)},\"node_descriptor_id\":{canvas.str(descriptor_id)}{rank_fields},\"kind\":\"canvas.action\",\"title\":{canvas.str(def.name)},\"callee\":{canvas.str(callee)},\"insert_callee\":{canvas.str(callee)},\"module_path\":{canvas.str(def.module_path)},\"insert_op\":\"insert_call\",\"pure\":{canvas.json_bool(pure)},\"engine\":\"checked+jit\",\"authority\":[{canvas.str(authority.grant)}],\"package_id\":{canvas.str(authority.package_id)},\"version\":{canvas.str(authority.version)},\"touched_files\":[{canvas.str(authority.touched_file)}],\"writes\":\"source_transaction_only\",\"audit\":[\"package_id\",\"version\",\"hash\",\"authority\",\"touched_files\",\"diff\",\"diagnostics\"],\"source_span\":{canvas.span_json(def.def_span)},\"ret\":{canvas.str(ret ?? "Void")},\"pins\":[{core_member_pins_json(params, "")}],\"default_args\":[{default_args_json(params)}]}}"
+}
+
+canvas_builtin_action_json: fn(callee: String, title: String, params: [CanvasParam], ret: String, default_args: [String], authority: CanvasAuthority) -> String {
+    descriptor_id: node_catalog.insert_descriptor_id("insert_call", false)
+    rank_fields: node_catalog.palette_rank_fields(descriptor_id)
+    action_id: "canvas.action:builtin:{callee}"
+    args: [loop arg in default_args { canvas.str(arg) }]
+    "{{\"action_id\":{canvas.str(action_id)},\"node_descriptor_id\":{canvas.str(descriptor_id)}{rank_fields},\"kind\":\"canvas.builtin\",\"title\":{canvas.str(title)},\"callee\":{canvas.str(callee)},\"insert_callee\":{canvas.str(callee)},\"module_path\":\"builtin\",\"insert_op\":\"insert_call\",\"pure\":false,\"engine\":\"checked+jit\",\"authority\":[{canvas.str(authority.grant)}],\"package_id\":{canvas.str(authority.package_id)},\"version\":{canvas.str(authority.version)},\"touched_files\":[{canvas.str(authority.touched_file)}],\"writes\":\"source_transaction_only\",\"audit\":[\"package_id\",\"version\",\"hash\",\"authority\",\"touched_files\",\"diff\",\"diagnostics\"],\"source_span\":null,\"ret\":{canvas.str(ret)},\"pins\":[{core_member_pins_json(params, "")}],\"default_args\":[{args.join(",")}]}}"
+}
+
+// Whether Canvas writes an argument of type `ty` that checks
+// (`default_arg_for_type`).
+canvas_default_covers: fn(ty: String) -> Bool {
+    if without_optional(ty.trim()).trim() == {
+        "Bool" | "String" | "Path" | "URL" | "Float" | "F32" | "F64" | "Decimal" | "Int" | "I8" | "I16" | "I32" | "I64" | "U8" | "U16" | "U32" | "U64" -> true
+        else -> false
+    }
+}
+
+without_optional: fn(ty: String) -> String {
+    ^text: ty
+    loop text.ends_with("?") { text = text.removesuffix("?") }
+    text
+}
+
+canvas_game_action_json: fn(fact: shared4.CanvasGameFact, authority: CanvasAuthority, revision: String) -> String {
+    resource_kind: if fact.kind == "asset" { "asset" } else { "component" }
+    operation_leaf: if fact.operation.cut_last(".") == .Val(parts) { parts.after } else { fact.operation.copy() }
+    title: if fact.kind == "asset" { "Edit {operation_leaf} asset" } else { "Edit component" }
+    target: "{{\"source_id\":{canvas.str(fact.source_id)},\"revision\":{canvas.str(revision)},\"authored_instance_id\":{canvas.str(fact.authored_instance_id)},\"source_span\":{canvas.span_json(fact.source_span)}}}"
+    patch: "{{\"field\":{canvas.str(fact.field)},\"value\":{canvas.str(canvas_game_patch_value(fact))}}}"
+    "{{\"action_id\":{canvas.str("canvas.game:{fact.authored_instance_id}")},\"node_descriptor_id\":\"function_exec\",\"kind\":\"canvas.game\",\"resource_kind\":{canvas.str(resource_kind)},\"title\":{canvas.str(title)},\"op\":\"edit_game_selection\",\"engine\":\"source-transaction\",\"execution\":\"source_transaction\",\"available\":true,\"authority\":[{canvas.str(authority.grant)}],\"package_id\":{canvas.str(authority.package_id)},\"version\":{canvas.str(authority.version)},\"touched_files\":[{canvas.str(fact.source_id)}],\"writes\":\"source_transaction_only\",\"requires_confirmation\":false,\"targets\":[{target}],\"field_patch\":{patch},\"source_truth\":\"ordinary_jet_source\",\"fact\":{shared4.canvas_game_fact_json(fact)}}}"
+}
+
+// The value a game field edit starts from: a quoted literal's unescaped
+// text, else the written source.
+canvas_game_patch_value: fn(fact: shared4.CanvasGameFact) -> String {
+    value: fact.value_source.trim()
+    if value.len() < 2 || !value.starts_with("\"") || !value.ends_with("\"") { return value }
+    ^out: [String]{}
+    ^escaped: false
+    loop character in value.slice(1, value.len() - 1).chars() {
+        text: "{character}"
+        if !escaped {
+            if text == "\\" { escaped = true } else { out.push(text) }
+            skip
+        }
+        escaped = false
+        if text == {
+            "n" -> out.push("\n")
+            "r" -> out.push("\r")
+            "t" -> out.push("\t")
+            "\"" -> out.push("\"")
+            "\\" -> out.push("\\")
+            else -> {
+                out.push("\\")
+                out.push(text)
+            }
+        }
+    }
+    if escaped { out.push("\\") }
+    out.join("")
+}
+
+canvas_structural_action_jsons: fn(authority: CanvasAuthority) -> [String] {
+    [String]{
+        canvas_structural_action_json("branch", "Branch", "insert_branch", authority),
+        canvas_structural_action_json("dispatch", "Switch", "insert_switch", authority),
+        canvas_structural_action_json("loop", "Loop", "insert_loop", authority),
+        canvas_structural_action_json("fallible", "Failure rail", "insert_fallible_rail", authority),
+        canvas_task_action_json("task_spawn", "Spawn task", "insert_task_spawn", "", authority),
+        canvas_task_action_json("task_join", "Join task", "insert_task_join", "Task", authority),
+        canvas_task_action_json("channel", "Channel", "insert_channel", "", authority),
+        canvas_task_action_json("channel_send", "Send on channel", "insert_channel_send", "Sender", authority),
+        canvas_task_action_json("channel_receive", "Receive from channel", "insert_channel_receive", "Receiver", authority),
+        canvas_task_action_json("deadline", "Deadline", "insert_deadline", "", authority),
+    }
+}
+
+canvas_structural_action_json: fn(name: String, title: String, transaction: String, authority: CanvasAuthority) -> String {
+    descriptor_id: node_catalog.insert_descriptor_id(transaction, false)
+    rank_fields: node_catalog.palette_rank_fields(descriptor_id)
+    "{{\"action_id\":{canvas.str("canvas.structural:{name}")},\"node_descriptor_id\":{canvas.str(descriptor_id)}{rank_fields},\"kind\":\"canvas.structural\",\"title\":{canvas.str(title)},\"op\":{canvas.str(transaction)},\"engine\":\"source-transaction\",\"execution\":\"source_transaction\",\"available\":true,\"authority\":[{canvas.str(authority.grant)}],\"package_id\":{canvas.str(authority.package_id)},\"version\":{canvas.str(authority.version)},\"touched_files\":[{canvas.str(authority.touched_file)}],\"writes\":\"source_transaction_only\",\"requires_confirmation\":false}}"
+}
+
+// A core.tasks palette action. One that reads a handle names the type of
+// the pin it is offered on; the request carries that pin's local as
+// `receiver`.
+canvas_task_action_json: fn(name: String, title: String, transaction: String, pin_type: String, authority: CanvasAuthority) -> String {
+    descriptor_id: node_catalog.insert_descriptor_id(transaction, false)
+    rank_fields: node_catalog.palette_rank_fields(descriptor_id)
+    reads: if pin_type == "" { "null" } else { canvas.str(pin_type) }
+    "{{\"action_id\":{canvas.str("canvas.structural:{name}")},\"node_descriptor_id\":{canvas.str(descriptor_id)}{rank_fields},\"kind\":\"canvas.structural\",\"category\":\"Tasks\",\"title\":{canvas.str(title)},\"op\":{canvas.str(transaction)},\"reads_pin_type\":{reads},\"engine\":\"source-transaction\",\"execution\":\"source_transaction\",\"available\":true,\"authority\":[{canvas.str(authority.grant)}],\"package_id\":{canvas.str(authority.package_id)},\"version\":{canvas.str(authority.version)},\"touched_files\":[{canvas.str(authority.touched_file)}],\"writes\":\"source_transaction_only\",\"requires_confirmation\":false}}"
+}
+
+canvas_command_action_jsons: fn(authority: CanvasAuthority) -> [String] {
+    source: authority.touched_file
+    ^actions: [String]{
+        canvas_command_action_json("run", "Run program", [String]{"jet", "run", source.copy()}, "none", [String]{"canvas.command:run", authority.grant.copy()}, true, None, authority),
+        canvas_command_action_json("check", "Check project", [String]{"jet", "check", source.copy()}, "none", [String]{"canvas.command:check", authority.grant.copy()}, true, None, authority),
+        canvas_command_action_json("test", "Test project", [String]{"jet", "test", source.copy()}, "test_outputs", [String]{"canvas.command:test", "canvas.build_output:test", authority.grant.copy()}, true, None, authority),
+        canvas_command_action_json("build", "Build project", [String]{"jet", "build", source.copy()}, "build_outputs", [String]{"canvas.command:build", "canvas.build_output:binary", authority.grant.copy()}, true, None, authority),
+    }
+    services_available: shared4.env_project_json(authority.project_root).services.contains("\"enable\":true")
+    denied: if services_available { String?{None} } else { Val("no env service selected") }
+    actions.push(canvas_command_action_json("service.start", "Start service", [String]{"jet", "services", "up"}, "service_process", [String]{"canvas.service:start", "canvas.env:service"}, services_available, denied, authority))
+    actions
+}
+
+canvas_command_action_json: fn(name: String, title: String, command: [String], writes: String, grants: [String], available: Bool, denied: String?, authority: CanvasAuthority) -> String {
+    command_json: [loop part in command { canvas.str(part) }]
+    grants_json: [loop grant in grants { canvas.str(grant) }]
+    "{{\"action_id\":{canvas.str("canvas.command:{name}")},\"kind\":\"canvas.command\",\"title\":{canvas.str(title)},\"op\":\"command_authority\",\"engine\":\"jet-cli\",\"execution\":\"external_command\",\"available\":{canvas.json_bool(available)},\"denied_reason\":{canvas.optional_str(denied)},\"command\":[{command_json.join(",")}],\"authority\":[{grants_json.join(",")}],\"package_id\":{canvas.str(authority.package_id)},\"version\":{canvas.str(authority.version)},\"touched_files\":[{canvas.str(authority.touched_file)}],\"writes\":{canvas.str(writes)},\"requires_confirmation\":{canvas.json_bool(writes != "none")},\"audit\":[\"package_id\",\"version\",\"command\",\"authority\",\"touched_files\",\"diagnostics\"]}}"
+}
+
+shared4: module {
+canvas_find: fn(checker: check.Checker, path: String, src: String, query: String) -> String Err! {
     context: open_query_context(checker, path, src)!
     needle: "{query.trim()}"
     if needle.is_empty() { return Ok(query_ok("find", src, "[]", "\"impact\":null,\"diff\":null")) }
@@ -138,7 +683,7 @@ canvas_find: fn(checker: LSPChecker, path: String, src: String, query: String) -
     Ok(query_ok("find", src, "[{results.join(",")}]", "\"impact\":null,\"diff\":null"))
 }
 
-canvas_project_find: fn(checker: LSPChecker, entry: String, selected_path: String, selected_src: String, query: String, expected_project_revision: String?) -> String Err! {
+canvas_project_find: fn(checker: check.Checker, entry: String, selected_path: String, selected_src: String, query: String, expected_project_revision: String?) -> String Err! {
     context: open_project_query_context(checker, entry, selected_path, selected_src, expected_project_revision)!
     needle: "{query.trim()}"
     // Lowered once: each search below compares against it.
@@ -173,20 +718,14 @@ canvas_project_find: fn(checker: LSPChecker, entry: String, selected_path: Strin
             if !contains_lowered(node.title, lowered) && !contains_lowered(node.kind, lowered) {
                 skip
             }
-            selected: project_source_at(context.sources, context.selected_source_id) ?? return Err(query_error("not_found", "Canvas query source is not in the projected project"))
+            selected: project_source_at(context.sources, context.selected_source_id) ?? return Err(graph_helpers.query_error("not_found", "Canvas query source is not in the projected project"))
             push_project_result(^results, ^seen, "graph", node.title, context.selected_source_id, node.span, context.sources[selected], Val(projection), context.selected_source_id)
         }
     }
     Ok(project_query_ok("project_search", context, ^results, "\"impact\":null,\"diff\":null"))
 }
 
-// Whether `text`, lowered, holds `lowered`, a needle already lowered
-// (contains_ci without lowering the needle at each call).
-contains_lowered: fn(text: String, lowered: String) -> Bool {
-    text.to_ascii_lower().contains(lowered)
-}
-
-canvas_references: fn(checker: LSPChecker, path: String, src: String, symbol: String) -> String Err! {
+canvas_references: fn(checker: check.Checker, path: String, src: String, symbol: String) -> String Err! {
     context: open_query_context(checker, path, src)!
     ^results: [String]{}
     loop definition in context.index.definitions {
@@ -198,11 +737,11 @@ canvas_references: fn(checker: LSPChecker, path: String, src: String, symbol: St
         if reference.name != symbol { skip }
         results.push(query_result_json("reference", reference.name, reference.name, reference.module_path, reference.span, node_for_span(context.projection, reference.span), src))
     }
-    impact: ImpactReport.analyze(context.index, symbol, 3).to_json()
+    impact: impact_mod.Report.analyze(context.index, symbol, 3).to_json()
     Ok(query_ok("references", src, "[{results.join(",")}]", "\"impact\":{impact},\"diff\":null"))
 }
 
-canvas_project_references: fn(checker: LSPChecker, entry: String, selected_path: String, selected_src: String, symbol: String, expected_project_revision: String?) -> String Err! {
+canvas_project_references: fn(checker: check.Checker, entry: String, selected_path: String, selected_src: String, symbol: String, expected_project_revision: String?) -> String Err! {
     context: open_project_query_context(checker, entry, selected_path, selected_src, expected_project_revision)!
     projection: project_file(checker, selected_path) !! return Err(query_diagnostics_error(selected_path, selected_src, err.diagnostics))
     definitions: project_symbol_definitions(context, symbol, true)
@@ -214,25 +753,25 @@ canvas_project_references: fn(checker: LSPChecker, entry: String, selected_path:
     push_project_references(^results, ^seen, context, symbol, definitions, projection)
     ^impact: "null"
     loop source in context.sources {
-        if index_defines(source.index, symbol) {
-            impact = ImpactReport.analyze(source.index, symbol, 3).to_json()
+        if queries.lookup2(source.index, symbol) != None {
+            impact = impact_mod.Report.analyze(source.index, symbol, 3).to_json()
             break
         }
     }
     Ok(project_query_ok("references", context, ^results, "\"impact\":{impact},\"diff\":null"))
 }
 
-canvas_project_preview_rename: fn(checker: LSPChecker, entry: String, selected_path: String, selected_src: String, symbol: String, to: String, expected_project_revision: String?) -> String Err! {
+canvas_project_preview_rename: fn(checker: check.Checker, entry: String, selected_path: String, selected_src: String, symbol: String, to: String, expected_project_revision: String?) -> String Err! {
     context: open_project_query_context(checker, entry, selected_path, selected_src, expected_project_revision)!
     project: project_context_for_entry(entry)
     if project.project_revision != context.project_revision {
-        return Err(query_error("conflict", "project changed while Canvas was preparing its rename"))
+        return Err(graph_helpers.query_error("conflict", "project changed while Canvas was preparing its rename"))
     }
     projection: project_file(checker, selected_path) !! return Err(query_diagnostics_error(selected_path, selected_src, err.diagnostics))
-    plan: prepare_project_rename(checker, project, selected_path, symbol, to, None) !! return Err(query_error(err.kind, err.message))
-    ^changes: plan.changes
-    normalize_and_format_project_changes(project, ^changes) !! return Err(query_error("check", err.message))
-    validate_project_rename_overlay(checker, project, changes) !! return Err(query_error("check", err.message))
+    plan: prepare_project_rename(checker, project, selected_path, symbol, to, None) !! return Err(graph_helpers.query_error(err.kind, err.message))
+    ^changes: plan.changes.copy()
+    normalize_and_format_project_changes(project, ^changes) !! return Err(graph_helpers.query_error("check", err.message))
+    validate_project_rename_overlay(checker, project, changes) !! return Err(graph_helpers.query_error("check", err.message))
     definitions: project_symbol_definitions(context, symbol, false)
     ^results: [String]{}
     ^seen: [String:Bool]{}
@@ -240,160 +779,20 @@ canvas_project_preview_rename: fn(checker: LSPChecker, entry: String, selected_p
         push_project_result(^results, ^seen, "definition", hit.def.name, hit.def.module_path, hit.def.def_span, context.sources[hit.source], Val(projection), context.selected_source_id)
     }
     push_project_references(^results, ^seen, context, symbol, definitions, projection)
-    files: [loop change in changes { "{{\"path\":{json_str(change.rel)},\"revision\":{json_str(source_revision(change.before))},\"after_revision\":{json_str(source_revision(change.after))},\"changed\":{json_bool(change.before != change.after)}}}" }]
-    diffs: [loop change in changes { "diff -- {change.rel}\n{simple_diff(change.before, change.after)}" }]
+    files: [loop change in changes { "{{\"path\":{canvas.str(change.rel)},\"revision\":{canvas.str(source_model.source_revision(change.before))},\"after_revision\":{canvas.str(source_model.source_revision(change.after))},\"changed\":{canvas.json_bool(change.before != change.after)}}}" }]
+    diffs: [loop change in changes { formatter.jet_format_unified_diff(change.rel, change.before, change.after) }]
     after_project_revision: project_revision_after_changes(project, changes)
     ^selected_after_revision: "null"
     loop change in changes {
         if change.rel == context.selected_source_id {
-            selected_after_revision = json_str(source_revision(change.after))
+            selected_after_revision = canvas.str(source_model.source_revision(change.after))
             break
         }
     }
-    Ok(project_query_ok("preview_rename", context, ^results, "\"impact\":null,\"diff\":{{\"changed\":true,\"text\":{json_str(diffs.join("\n"))},\"after_revision\":{selected_after_revision},\"after_project_revision\":{json_str(after_project_revision)},\"files\":[{files.join(",")}]}}"))
+    Ok(project_query_ok("preview_rename", context, ^results, "\"impact\":null,\"diff\":{{\"changed\":true,\"text\":{canvas.str(diffs.join(""))},\"after_revision\":{selected_after_revision},\"after_project_revision\":{canvas.str(after_project_revision)},\"files\":[{files.join(",")}]}}"))
 }
 
-// Index every source file of the project the entry belongs to, refusing a
-// query drawn against an older project or selected source revision.
-open_project_query_context: fn(checker: LSPChecker, entry: String, selected_path: String, selected_src: String, expected_project_revision: String?) -> ProjectQueryContext Err! {
-    project: project_context_for_entry(entry)
-    if project.authority_diagnostic == .Val(diagnostic) {
-        return Err(query_error("stale", diagnostic.what))
-    }
-    if expected_project_revision == .Val(expected) {
-        if expected != project.project_revision {
-            return Err(query_error("conflict", "project changed since this Canvas query was drawn"))
-        }
-    }
-    selected_source_id: rel_path(project.project_root, selected_path)
-    ^sources: [ProjectSourceIndex]{}
-    loop file in project.files {
-        if file.kind != "source" { skip }
-        path: query_files.join(project.project_root, file.path)
-        source: read_source_without_symlinks(path) !! return Err(query_error("stale", "Canvas project source moved or unreadable: {err.message}"))
-        revision: source_revision(source)
-        if revision != file.revision {
-            return Err(query_error("conflict", "project source changed while Canvas was building its query"))
-        }
-        checked: checker.check(path, [JetDriverSourceDocument]{JetDriverSourceDocument{path: path.copy(), source: source.copy()}})
-        if jet_driver_has_errors(checked.diagnostics) {
-            return Err(query_error("check", diagnostic_render_all(path, source, checked.diagnostics, false)))
-        }
-        index: checked.index ?? return Err(query_error("check", "Canvas has no semantic index for `{file.path}`"))
-        sources.push(ProjectSourceIndex{path: path, source_id: file.path.removeprefix("./"), source: source, revision: revision, index: index.copy()})
-    }
-    selected: project_source_at(sources, selected_source_id) ?? return Err(query_error("not_found", "Canvas query source is not in the projected project"))
-    if sources[selected].revision != source_revision(selected_src) {
-        return Err(query_error("conflict", "source changed since this Canvas graph was drawn"))
-    }
-    after: project_context_for_entry(entry)
-    if after.project_revision != project.project_revision {
-        return Err(query_error("conflict", "project changed while Canvas was building its query"))
-    }
-    Ok(
-        ProjectQueryContext{
-            project_root: project.project_root,
-            project_revision: project.project_revision,
-            selected_source_id: selected_source_id,
-            selected_path: selected_path.copy(),
-            selected_source: selected_src.copy(),
-            sources: sources,
-        },
-    )
-}
-
-project_source_at: fn(sources: [ProjectSourceIndex], source_id: String) -> Int? {
-    loop at in 0..<sources.len() {
-        if sources[at].source_id == source_id { return Val(at) }
-    }
-    None
-}
-
-// The source whose file holds `module_path`, else `fallback`.
-project_source_owner: fn(context: ProjectQueryContext, fallback: Int, module_path: String) -> Int {
-    loop at in 0..<context.sources.len() {
-        if module_belongs_to(context.project_root, context.sources[at].path, module_path) {
-            return at
-        }
-    }
-    fallback
-}
-
-// Every definition named `symbol` in the project's indexes; `by_owner`
-// credits each to the source that holds its module.
-project_symbol_definitions: fn(context: ProjectQueryContext, symbol: String, by_owner: Bool) -> [ProjectDefinitionHit] {
-    ^hits: [ProjectDefinitionHit]{}
-    loop at in 0..<context.sources.len() {
-        loop definition in context.sources[at].index.definitions {
-            if definition.def.name != symbol { skip }
-            source: if by_owner { project_source_owner(context, at, definition.def.module_path) } else { at }
-            hits.push(ProjectDefinitionHit{source: source, def: definition.def.copy()})
-        }
-    }
-    hits
-}
-
-push_project_references: fn(results: ^[String], seen: ^[String:Bool], context: ProjectQueryContext, symbol: String, definitions: [ProjectDefinitionHit], projection: Projection) {
-    loop at in 0..<context.sources.len() {
-        source: context.sources[at]
-        loop reference in source.index.references {
-            if reference.name != symbol || !module_belongs_to(context.project_root, source.path, reference.module_path) || !reference_targets(reference, definitions) {
-                skip
-            }
-            owner: project_source_owner(context, at, reference.module_path)
-            push_project_result(^results, ^seen, "reference", reference.name, reference.module_path, reference.span, context.sources[owner], Val(projection), context.selected_source_id)
-        }
-    }
-}
-
-index_defines: fn(index: SemIndex, symbol: String) -> Bool {
-    loop definition in index.definitions {
-        if definition.def.name == symbol { return true }
-    }
-    false
-}
-
-// Whether `reference` resolves to one of `definitions`; an unresolved
-// reference counts only when there is no definition to resolve to.
-reference_targets: fn(reference: SemRef, definitions: [ProjectDefinitionHit]) -> Bool {
-    target: reference.target ?? return definitions.len() == 0
-    loop hit in definitions {
-        if target.semantic_identity == .Val(identity) && identity == hit.def.identity { return true }
-        if target.module_path == hit.def.module_path && target.def_span.start == hit.def.def_span.start && target.def_span.end == hit.def.def_span.end {
-            return true
-        }
-    }
-    false
-}
-
-// One project result, kept once per kind, source, span and title; a result
-// in the selected source names its graph node.
-push_project_result: fn(results: ^[String], seen: ^[String:Bool], kind: String, title: String, module_path: String, span: Span, source: ProjectSourceIndex, projection: Projection?, selected_source_id: String) {
-    key: "{kind}|{source.source_id}|{span.start}|{span.end}|{title}"
-    if seen.has_key(key) {
-        return
-    }
-    seen[key] = true
-    ^node: NodeQueryRef?{None}
-    if source.source_id == selected_source_id && projection == .Val(value) {
-        node = node_for_span(value, span)
-    }
-    result: query_result_json(kind, title, title, module_path, span, node, source.source)
-    results.push("{result.slice(0, result.len() - 1)},\"source_id\":{json_str(source.source_id)},\"revision\":{json_str(source.revision)}}}")
-}
-
-// The sorted results, cut to PROJECT_QUERY_RESULT_LIMIT of them.
-project_query_ok: fn(op: String, context: ProjectQueryContext, results: ^[String], extra_fields: String) -> String {
-    results.sort()
-    truncated: results.len() > PROJECT_QUERY_RESULT_LIMIT
-    loop results.len() > PROJECT_QUERY_RESULT_LIMIT {
-        last: results.len() - 1
-        ^_: results.remove(last, .Slot)
-    }
-    "{{\"protocol\":\"jet.canvas.query\",\"schema_version\":{QUERY_SCHEMA_VERSION},\"ok\":true,\"op\":{json_str(op)},\"revision\":{json_str(source_revision(context.selected_source))},\"source_id\":{json_str(context.selected_source_id)},\"project_revision\":{json_str(context.project_revision)},\"results\":[{results.join(",")}],\"result_limit\":{PROJECT_QUERY_RESULT_LIMIT},\"truncated\":{json_bool(truncated)},{extra_fields} }}"
-}
-
-canvas_source_to_graph: fn(checker: LSPChecker, path: String, src: String, span: Span) -> String Err! {
+canvas_source_to_graph: fn(checker: check.Checker, path: String, src: String, span: foundation.Span) -> String Err! {
     projection: project_file(checker, path) !! return Err(query_diagnostics_error(path, src, err.diagnostics))
     ^results: [String]{}
     loop node in projection.node_refs {
@@ -407,9 +806,9 @@ canvas_source_to_graph: fn(checker: LSPChecker, path: String, src: String, span:
     Ok(query_ok("source_to_graph", src, "[{results.join(",")}]", "\"impact\":null,\"diff\":null"))
 }
 
-canvas_preview_rename: fn(checker: LSPChecker, path: String, src: String, symbol: String, to: String) -> String Err! {
+canvas_preview_rename: fn(checker: check.Checker, path: String, src: String, symbol: String, to: String) -> String Err! {
     context: open_query_context(checker, path, src)!
-    ^edits: [TextEdit]{}
+    ^edits: [foundation.TextEdit]{}
     ^results: [String]{}
     loop definition in context.index.definitions {
         def: definition.def
@@ -423,15 +822,15 @@ canvas_preview_rename: fn(checker: LSPChecker, path: String, src: String, symbol
         results.push(query_result_json("reference", reference.name, reference.name, reference.module_path, reference.span, node_for_span(context.projection, reference.span), src))
     }
     if edits.len() == 0 {
-        return Err(query_error("not_found", "Canvas rename preview found no matching symbol"))
+        return Err(graph_helpers.query_error("not_found", "Canvas rename preview found no matching symbol"))
     }
-    changed: jet_driver_apply_edits(src, edits) !! return Err(query_error("overlap", "Canvas rename preview edits overlapped"))
-    Ok(query_ok("preview_rename", src, "[{results.join(",")}]", "\"impact\":null,\"diff\":{{\"changed\":{json_bool(changed != src)},\"text\":{json_str(simple_diff(src, changed))},\"after_revision\":{json_str(source_revision(changed))}}}"))
+    changed: fix_engine.apply_edits(src, edits) !! return Err(graph_helpers.query_error("overlap", "Canvas rename preview edits overlapped"))
+    Ok(query_ok("preview_rename", src, "[{results.join(",")}]", "\"impact\":null,\"diff\":{{\"changed\":{canvas.json_bool(changed != src)},\"text\":{canvas.str(formatter.jet_format_unified_diff(query_files.basename(path), src, changed))},\"after_revision\":{canvas.str(source_model.source_revision(changed))}}}"))
 }
 
 // The palette: the project's callable functions, `print`, the Core catalog,
 // the file's game edits, and the structural and command actions.
-canvas_actions: fn(checker: LSPChecker, path: String, src: String) -> String Err! {
+canvas_actions: fn(checker: check.Checker, path: String, src: String) -> String Err! {
     context: open_query_context(checker, path, src)!
     authority: canvas_authority_context(path)
     ^entries: [String]{}
@@ -450,8 +849,8 @@ canvas_actions: fn(checker: LSPChecker, path: String, src: String) -> String Err
         }
     }
     entries.push(canvas_builtin_action_json("print", "Print", [CanvasParam]{CanvasParam{name: "value", ty: "Any"}}, "Void", [String]{"\"canvas\""}, authority))
-    loop entry in canvas_core_catalog_action_jsons(src, authority) { entries.push(entry) }
-    revision: source_revision(src)
+    loop entry in canvas_core_catalog_action_jsons(src, context.core_declared, authority) { entries.push(entry) }
+    revision: source_model.source_revision(src)
     loop fact in context.game_facts {
         entries.push(canvas_game_action_json(fact, authority, revision))
     }
@@ -462,400 +861,8 @@ canvas_actions: fn(checker: LSPChecker, path: String, src: String) -> String Err
     Ok(query_ok("actions", src, "[]", "\"impact\":null,\"diff\":null,\"actions_schema_version\":{ACTION_SCHEMA_VERSION},\"project_functions\":[{project_functions.join(",")}],\"actions\":[{entries.join(",")}]"))
 }
 
-// The callee an insertion in the entry module writes for `def`, when the
-// entry module can call it.
-callable_export_callee: fn(exports: [CanvasCallableExport], def: SemDef) -> String? {
-    loop export in exports {
-        if export.module_path == def.module_path && export.span.start == def.def_span.start && export.span.end == def.def_span.end {
-            return Val(export.callee.copy())
-        }
-    }
-    None
-}
-
-callable_params: fn(callable: SemCallable) -> [CanvasParam] {
-    [loop param in callable.params { CanvasParam{name: param.name.copy(), ty: type_name(param.ty)} }]
-}
-
-callable_return: fn(callable: SemCallable) -> String? {
-    ty: callable.return_type ?? return None
-    Val(type_name(ty))
-}
-
-// A function is pure when its checked effect row is known and empty.
-callable_is_pure: fn(callable: SemCallable) -> Bool {
-    if callable.effects == .Val(effects) { effects.len() == 0 } else { false }
-}
-
-canvas_core_catalog_query: fn(src: String, request: String) -> String Err! {
-    canvas_core_catalog(src, json_string_field(request, "query") ?? "")!
-}
-
-canvas_core_catalog: fn(src: String, query: String) -> String Err! {
-    exports: core_module_exports()
-    modules: [loop module_ref in core_catalog_entries(query, exports) { core_module_json(src, module_ref, exports) }]
-    Ok(query_ok("core_catalog", src, "[]", "\"impact\":null,\"diff\":null,\"catalog_schema_version\":{CORE_CATALOG_SCHEMA_VERSION},\"authority\":[{json_str("canvas.catalog:core.read")}],\"writes\":\"none\",\"source\":{json_str(CORE_REGISTRY_SOURCE)},\"modules\":[{modules.join(",")}]"))
-}
-
-canvas_core_catalog_action_jsons: fn(src: String, authority: CanvasAuthority) -> [String] {
-    exports: core_module_exports()
-    ^out: [String]{}
-    loop module_ref in core_catalog_entries("", exports) {
-        source_callee: core_source_callee(src, module_ref.path)
-        loop member in module_ref.members {
-            out.push(core_catalog_action_json(module_ref.path, source_callee, member, exports, authority))
-        }
-    }
-    out
-}
-
-core_catalog_action_json: fn(module_path: String, source_callee_prefix: String, member: CoreCatalogMember, exports: [CoreCatalogExport], authority: CanvasAuthority) -> String {
-    action_id: "canvas.core_catalog:{module_path}:{member.name}"
-    callee: "{source_callee_prefix}.{member.name}"
-    params: core_member_params(member.signature)
-    status: core_member_status(module_path, member, exports)
-    descriptor_id: insert_descriptor_id("insert_call", member.pure)
-    rank_fields: palette_rank_fields(descriptor_id)
-    "{{\"action_id\":{json_str(action_id)},\"node_descriptor_id\":{json_str(descriptor_id)}{rank_fields},\"kind\":\"canvas.core_catalog\",\"title\":{json_str("{member.name} · {module_path}")},\"module_path\":{json_str(module_path)},\"callee\":{json_str(callee)},\"insert_callee\":{json_str(callee)},\"insert_op\":\"insert_call\",\"engine\":\"checked+jit\",\"execution\":\"source_transaction\",{core_member_status_json(status)}\"authority\":[{json_str(authority.grant)}],\"package_id\":{json_str(authority.package_id)},\"version\":{json_str(authority.version)},\"touched_files\":[{json_str(authority.touched_file)}],\"writes\":\"source_transaction_only\",\"requires_confirmation\":false,\"audit\":[\"source\",\"module_path\",\"signature\",\"diff\",\"diagnostics\"],\"signature\":{json_str(member.signature)},\"ret\":{json_str(core_member_return_type(module_path, member.name))},\"pure\":{json_bool(member.pure)},\"summary\":{json_str(member.summary)},\"source\":{json_str(member.source)},\"pins\":[{core_member_pins_json(params, status.receiver_type)}],\"default_args\":[{default_args_json(params)}]}}"
-}
-
-// The Core export registry's modules and members, filtered by `query` and
-// sorted by path and name.
-core_catalog_entries: fn(query: String, exports: [CoreCatalogExport]) -> [CoreCatalogModule] {
-    // Lowered once: each search below compares against it.
-    lowered: query.trim().to_ascii_lower()
-    merged: core_registry_modules(exports)
-    ^modules: [CoreCatalogModule]{}
-    loop module_ref in merged {
-        ^members: [CoreCatalogMember]{}
-        loop member in module_ref.members {
-            if lowered.is_empty() || contains_lowered(member.name, lowered) || contains_lowered(member.signature, lowered) || contains_lowered(member.summary, lowered) {
-                members.push(member)
-            }
-        }
-        if !lowered.is_empty() && members.len() == 0 && !contains_lowered(module_ref.path, lowered) && !contains_lowered(module_ref.title, lowered) && !contains_lowered(module_ref.summary, lowered) {
-            skip
-        }
-        members.sort_by(fn(left: CoreCatalogMember, right: CoreCatalogMember) { left.name <=> right.name })
-        modules.push(CoreCatalogModule{path: module_ref.path, title: module_ref.title, summary: module_ref.summary, members: members})
-    }
-    modules.sort_by(fn(left: CoreCatalogModule, right: CoreCatalogModule) { left.path <=> right.path })
-    modules
-}
-
-// The compiler-known Core module exports, keyed by user-facing module path.
-core_module_exports: fn() -> [CoreCatalogExport] {
-    ^out: [CoreCatalogExport]{}
-    loop row in CORE_MODULE_EXPORTS {
-        if row.module_name == "core" || row.module_name.starts_with("core.") {
-            out.push(CoreCatalogExport{path: row.module_name, names: row.members})
-        }
-    }
-    out
-}
-
-// One module per exported path, holding every name its rows export.
-core_registry_modules: fn(exports: [CoreCatalogExport]) -> [CoreCatalogModule] {
-    ^merged: [CoreCatalogModule]{}
-    ^seen: [String:Bool]{}
-    loop export in exports {
-        if seen.has_key(export.path) { skip }
-        seen[export.path] = true
-        ^members: [CoreCatalogMember]{}
-        loop other in exports {
-            if other.path != export.path { skip }
-            loop name in other.names {
-                if !core_catalog_has_member(members, name) {
-                    members.push(core_registry_member(other.path, name))
-                }
-            }
-        }
-        merged.push(CoreCatalogModule{path: export.path.copy(), title: export.path.copy(), summary: CORE_REGISTRY_MODULE_SUMMARY, members: members})
-    }
-    merged
-}
-
-core_registry_member: fn(module_path: String, name: String) -> CoreCatalogMember {
-    CoreCatalogMember{name: name.copy(), signature: "{module_path}.{name}", summary: "Compiler-known Core item from the Core export registry.", source: CORE_REGISTRY_SOURCE, pure: core_member_pure(module_path, name)}
-}
-
-core_catalog_has_member: fn(members: [CoreCatalogMember], name: String) -> Bool {
-    loop member in members {
-        if member.name == name { return true }
-    }
-    false
-}
-
-core_export_resolves: fn(exports: [CoreCatalogExport], module_path: String, member: String) -> Bool {
-    loop export in exports {
-        if export.path != module_path { skip }
-        loop name in export.names {
-            if name == member { return true }
-        }
-    }
-    false
-}
-
-// Whether Canvas can insert `member` as a direct call, and what stops it.
-core_member_status: fn(module_path: String, member: CoreCatalogMember, exports: [CoreCatalogExport]) -> CoreMemberStatus {
-    blocked: if core_export_resolves(exports, module_path, member.name) { core_member_direct_exclusion(module_path, member) ?? CoreMemberReason{code: "", reason: ""} } else { core_member_unavailable_reason(module_path, member) }
-    available: blocked.code.is_empty()
-    stageable: blocked.code == "needs_canvas_defaults" || blocked.code == "method_only"
-    CoreMemberStatus{
-        available: available,
-        stageable: stageable,
-        stage_reason_code: if stageable { blocked.code } else { "" },
-        stage_reason: if stageable { blocked.reason } else { "" },
-        receiver_type: if blocked.code == "method_only" { core_member_receiver_type(module_path, member.name, member.signature) } else { "" },
-        unavailable_reason_code: if available { "" } else { blocked.code },
-        unavailable_reason: if available { "" } else { blocked.reason },
-    }
-}
-
-core_member_direct_exclusion: fn(module_path: String, member: CoreCatalogMember) -> CoreMemberReason? {
-    first: member.name.bytes()
-    if first.len() > 0 && (Int{first[0]}) >= 65 && (Int{first[0]}) <= 90 {
-        return Val(CoreMemberReason{code: "type_only", reason: "Use this as a type or constructor surface, not a direct call."})
-    }
-    if core_member_requires_unsafe(module_path, member.name) {
-        return Val(CoreMemberReason{code: "needs_unsafe_region", reason: "Needs an #Unsafe region before Canvas can insert it."})
-    }
-    if module_path == "core.event" && core_event_needs_type_arguments(member.name) {
-        return Val(CoreMemberReason{code: "needs_signature", reason: "Needs explicit event type arguments and constructor inputs before Canvas can insert it."})
-    }
-    params: core_member_params(member.signature)
-    generated_signature: member.signature == "{module_path}.{member.name}"
-    if generated_signature && params.len() == 0 {
-        return Val(CoreMemberReason{code: "needs_signature", reason: "Needs parameter details before Canvas can insert it."})
-    }
-    if !core_member_has_safe_defaults(module_path, member.name) {
-        if params.len() == 0 { return None }
-        return Val(CoreMemberReason{code: "needs_canvas_defaults", reason: "Needs Canvas argument defaults before this entry can be inserted."})
-    }
-    if !member.signature.contains("(") && params.len() == 0 {
-        return Val(CoreMemberReason{code: "value_only", reason: "Use this as a value, not a direct call."})
-    }
-    None
-}
-
-core_event_needs_type_arguments: fn(name: String) -> Bool {
-    if name == {
-        "new" | "with_policy" | "async_result" | "hook" | "decision_hook" -> true
-        else -> false
-    }
-}
-
-// The Core calls whose Canvas defaults (`default_arg_for_type`) make a call
-// that checks and runs: the math functions and the text decoders.
-core_member_has_safe_defaults: fn(module_path: String, name: String) -> Bool {
-    if module_path == {
-        "core.math" -> true
-        "core.encoding.json" -> name == "parse" || name == "decode" || name == "loads"
-        "core.encoding.hex" | "core.encoding.base64" | "core.encoding.base32" -> if name == {
-            "decode" | "decode_url" | "b64decode" | "standard_b64decode" | "urlsafe_b64decode" | "b16decode" | "a85decode" | "b85decode" | "z85decode" -> true
-            else -> false
-        }
-        else -> false
-    }
-}
-
-core_member_requires_unsafe: fn(module_path: String, member: String) -> Bool {
-    if module_path == {
-        "core.crypto.expert" -> true
-        "core.files.sealed" -> member == "migrate_v1"
-        "core.crypto.vault" -> member != "get"
-        "core.mem" -> member == "from_addr" || member == "volatile_read" || member == "volatile_write"
-        "core.sys" -> if member == {
-            "fork" | "setuid" | "setgid" | "set_user_ids" | "set_group_ids" | "setpgid" | "setpgrp" | "setsid" | "initgroups" | "kill" | "reset_signal" | "wait" | "waitpid" | "pipe" | "close_fd" | "mkfifo" | "mknod" | "umask" | "getpriority" | "setpriority" | "set_scheduling" | "set_wall_clock" | "utime" | "atexit" | "stop" -> true
-            else -> false
-        }
-        else -> false
-    }
-}
-
-core_member_unavailable_reason: fn(module_path: String, member: CoreCatalogMember) -> CoreMemberReason {
-    sig: member.signature.trim()
-    if module_path == "core.args" && sig.starts_with(".") {
-        return CoreMemberReason{code: "method_only", reason: "Use this as a method on an ArgsSpec value."}
-    }
-    if sig.starts_with(".") || sig.contains(").") {
-        return CoreMemberReason{code: "method_only", reason: "Use this from the value shown in the signature."}
-    }
-    if sig.contains(".") && !sig.starts_with(module_path) {
-        return CoreMemberReason{code: "type_member", reason: "Use this from the type shown in the signature."}
-    }
-    CoreMemberReason{code: "not_direct_call", reason: "This Core entry is documentation only; it has no direct module call."}
-}
-
-core_member_receiver_type: fn(module_path: String, member_name: String, signature: String) -> String {
-    if module_path == "core.args" {
-        arity: core_member_params(signature).len()
-        if member_name == {
-            "flag" | "option" | "option_int" | "option_float" | "positional" -> return if arity == 1 { "ParsedArgs" } else { "ArgsSpec" }
-            "options" | "subcommand" -> return if arity <= 1 { "ParsedArgs" } else { "ArgsSpec" }
-            else -> return "ArgsSpec"
-        }
-    }
-    if module_path == {
-        "core.mod" -> "Option"
-        "core.reflect" -> if member_name == "name" || member_name == "value" { "Field" } else { "Value" }
-        "core.net.tls" -> "ClientConfig"
-        "core.http" -> "Client"
-        "core.perf" -> "String"
-        else -> ""
-    }
-}
-
-core_source_callee: fn(src: String, module_path: String) -> String {
-    if imported_core_alias(src, module_path) == .Val(alias) { return alias }
-    if module_path.cut_last(".") == .Val(parts) { parts.after } else { module_path.copy() }
-}
-
-// The local name of `module_path` when the source imports it: an `alias:`
-// row, a bare path, or a `use {` block row (core_imports).
-imported_core_alias: fn(src: String, module_path: String) -> String? {
-    loop import in core_imports(src) {
-        if import.module_ref == module_path { return Val(import.alias) }
-    }
-    None
-}
-
-core_member_pure: fn(module_path: String, name: String) -> Bool {
-    if module_path == {
-        "core.math" | "core.text.fmt" | "core.text" | "core.encoding" | "core.encoding.json" | "core.encoding.jsonl" | "core.encoding.jsonc" | "core.encoding.csv" | "core.encoding.toml" | "core.encoding.yaml" | "core.encoding.xml" | "core.encoding.cbor" | "core.encoding.ini" | "core.encoding.bson" | "core.encoding.hex" | "core.encoding.base64" | "core.encoding.base32" | "core.net.url" | "core.net.mime" | "core.reflect" | "core.compute.solve" | "core.data" -> true
-        "core.files" -> name == "exists" || name == "is_dir" || name == "absolute"
-        "core.sys" -> name == "get" || name == "current_dir" || name == "home_dir"
-        "core.time" -> if name == {
-            "ms" | "secs" | "seconds" | "minutes" | "hours" | "from_unix_ms" | "period" | "period_days" | "period_months" | "period_years" | "zone" | "utc" | "zoned" -> true
-            else -> false
-        }
-        else -> false
-    }
-}
-
-project_function_catalog_json: fn(def: SemDef, params: [CanvasParam], ret: String?, pure: Bool, callee: String) -> String {
-    descriptor_id: insert_descriptor_id("insert_call", pure)
-    rank_fields: palette_rank_fields(descriptor_id)
-    "{{\"name\":{json_str(def.name)},\"signature\":{json_str(function_signature_from_parts(def.name, params, ret))},\"callee\":{json_str(callee)},\"insert_callee\":{json_str(callee)},\"node_descriptor_id\":{json_str(descriptor_id)}{rank_fields},\"module_path\":{json_str(def.module_path)},\"pure\":{json_bool(pure)},\"ret\":{json_str(ret ?? "Void")},\"pins\":[{core_member_pins_json(params, "")}],\"default_args\":[{default_args_json(params)}],\"available\":true,\"source_span\":{span_json(def.def_span)},\"insert_op\":\"insert_call\"}}"
-}
-
-function_signature_from_parts: fn(name: String, params: [CanvasParam], ret: String?) -> String {
-    written: [loop param in params { "{param.name}: {param.ty}" }]
-    ret_text: if ret == .Val(ty) && ty != "!" { " {ty}" } else { "" }
-    "{name}: fn({written.join(", ")}){ret_text}"
-}
-
-core_module_json: fn(src: String, module_ref: CoreCatalogModule, exports: [CoreCatalogExport]) -> String {
-    members: [loop member in module_ref.members { core_member_json(src, module_ref.path, member, exports) }]
-    "{{\"path\":{json_str(module_ref.path)},\"title\":{json_str(module_ref.title)},\"summary\":{json_str(module_ref.summary)},\"source\":{json_str(CORE_REGISTRY_SOURCE)},\"members\":[{members.join(",")}]}}"
-}
-
-core_member_json: fn(src: String, module_path: String, member: CoreCatalogMember, exports: [CoreCatalogExport]) -> String {
-    callee: "{core_source_callee(src, module_path)}.{member.name}"
-    params: core_member_params(member.signature)
-    status: core_member_status(module_path, member, exports)
-    descriptor_id: insert_descriptor_id("insert_call", member.pure)
-    rank_fields: palette_rank_fields(descriptor_id)
-    "{{\"name\":{json_str(member.name)},\"callee\":{json_str(callee)},\"insert_callee\":{json_str(callee)},\"node_descriptor_id\":{json_str(descriptor_id)}{rank_fields},\"signature\":{json_str(member.signature)},\"ret\":{json_str(core_member_return_type(module_path, member.name))},\"pure\":{json_bool(member.pure)},\"summary\":{json_str(member.summary)},\"source\":{json_str(member.source)},\"writes\":\"none\",{core_member_status_json(status)}\"pins\":[{core_member_pins_json(params, status.receiver_type)}],\"default_args\":[{default_args_json(params)}]}}"
-}
-
-core_member_status_json: fn(status: CoreMemberStatus) -> String {
-    receiver: if status.receiver_type.is_empty() { "" } else { "\"receiver_type\":{json_str(status.receiver_type)}," }
-    unavailable: if status.available { "" } else { "\"unavailable_reason_code\":{json_str(status.unavailable_reason_code)},\"denied_reason\":{json_str(status.unavailable_reason)}," }
-    "\"available\":{json_bool(status.available)},\"stageable\":{json_bool(status.stageable)},\"stage_reason_code\":{json_str(status.stage_reason_code)},\"stage_reason\":{json_str(status.stage_reason)},{receiver}{unavailable}"
-}
-
-// The input pins, after a `receiver` pin when the entry is a method.
-core_member_pins_json: fn(params: [CanvasParam], receiver_type: String) -> String {
-    ^pins: [String]{}
-    if !receiver_type.is_empty() {
-        pins.push("{{\"name\":\"receiver\",\"direction\":\"input\",\"type\":{json_str(receiver_type)}}}")
-    }
-    loop param in params {
-        pins.push("{{\"name\":{json_str(param.name)},\"direction\":\"input\",\"type\":{json_str(param.ty)}}}")
-    }
-    pins.join(",")
-}
-
-default_args_json: fn(params: [CanvasParam]) -> String {
-    args: [loop param in params { json_str(default_arg_for_type(param.ty)) }]
-    args.join(",")
-}
-
-canvas_action_json: fn(def: SemDef, params: [CanvasParam], ret: String?, pure: Bool, callee: String, authority: CanvasAuthority) -> String {
-    descriptor_id: insert_descriptor_id("insert_call", pure)
-    rank_fields: palette_rank_fields(descriptor_id)
-    action_id: "canvas.action:{def.module_path}:{callee}"
-    "{{\"action_id\":{json_str(action_id)},\"node_descriptor_id\":{json_str(descriptor_id)}{rank_fields},\"kind\":\"canvas.action\",\"title\":{json_str(def.name)},\"callee\":{json_str(callee)},\"insert_callee\":{json_str(callee)},\"module_path\":{json_str(def.module_path)},\"insert_op\":\"insert_call\",\"pure\":{json_bool(pure)},\"engine\":\"checked+jit\",\"authority\":[{json_str(authority.grant)}],\"package_id\":{json_str(authority.package_id)},\"version\":{json_str(authority.version)},\"touched_files\":[{json_str(authority.touched_file)}],\"writes\":\"source_transaction_only\",\"audit\":[\"package_id\",\"version\",\"hash\",\"authority\",\"touched_files\",\"diff\",\"diagnostics\"],\"source_span\":{span_json(def.def_span)},\"ret\":{json_str(ret ?? "Void")},\"pins\":[{core_member_pins_json(params, "")}],\"default_args\":[{default_args_json(params)}]}}"
-}
-
-canvas_builtin_action_json: fn(callee: String, title: String, params: [CanvasParam], ret: String, default_args: [String], authority: CanvasAuthority) -> String {
-    descriptor_id: insert_descriptor_id("insert_call", false)
-    rank_fields: palette_rank_fields(descriptor_id)
-    action_id: "canvas.action:builtin:{callee}"
-    args: [loop arg in default_args { json_str(arg) }]
-    "{{\"action_id\":{json_str(action_id)},\"node_descriptor_id\":{json_str(descriptor_id)}{rank_fields},\"kind\":\"canvas.builtin\",\"title\":{json_str(title)},\"callee\":{json_str(callee)},\"insert_callee\":{json_str(callee)},\"module_path\":\"builtin\",\"insert_op\":\"insert_call\",\"pure\":false,\"engine\":\"checked+jit\",\"authority\":[{json_str(authority.grant)}],\"package_id\":{json_str(authority.package_id)},\"version\":{json_str(authority.version)},\"touched_files\":[{json_str(authority.touched_file)}],\"writes\":\"source_transaction_only\",\"audit\":[\"package_id\",\"version\",\"hash\",\"authority\",\"touched_files\",\"diff\",\"diagnostics\"],\"source_span\":null,\"ret\":{json_str(ret)},\"pins\":[{core_member_pins_json(params, "")}],\"default_args\":[{args.join(",")}]}}"
-}
-
-// The pins of a Core entry: its written parameters.
-core_member_params: fn(signature: String) -> [CanvasParam] {
-    params_from_signature(signature) ?? [CanvasParam]{}
-}
-
-// A Core call's result type: its Core source declares it. The event
-// constructors that take no type arguments name their type.
-core_member_return_type: fn(module_path: String, member_name: String) -> String {
-    if module_path == "core.event" { return constructor_type(member_name, "") ?? "Void" }
-    "Void"
-}
-
-params_from_signature: fn(signature: String) -> [CanvasParam]? {
-    open: signature.split_once("(") ?? return None
-    close: open.after.split_once(")") ?? return None
-    body: close.before.trim()
-    ^params: [CanvasParam]{}
-    if body.is_empty() { return Val(params) }
-    parts: body.split(",").to_list()
-    loop at in 0..<parts.len() {
-        part: parts[at].trim()
-        if part.is_empty() { skip }
-        ^name: ""
-        ^ty: ""
-        if {
-            part.split_once(":") == .Val(typed) -> {
-                name = typed.before.trim()
-                ty = normalize_param_type(typed.after.trim())
-            }
-            else -> {
-                name = ident_prefix(part)
-                ty = type_for_param_name(name)
-            }
-        }
-        if name.is_empty() { name = "arg{at + 1}" }
-        params.push(CanvasParam{name: name, ty: ty})
-    }
-    Val(params)
-}
-
-// A written parameter type without its default and optional marks.
-normalize_param_type: fn(ty: String) -> String {
-    ^written: ty
-    if written.split_once("=") == .Val(parts) { written = parts.before }
-    without_optional(written.trim()).trim()
-}
-
-without_optional: fn(ty: String) -> String {
-    ^text: ty
-    loop text.ends_with("?") { text = text.removesuffix("?") }
-    text
-}
-
-type_for_param_name: fn(name: String) -> String {
-    if name == {
-        "text" | "raw" | "body" | "path" | "name" | "url" | "host" | "scheme" | "query" | "fragment" | "delim" | "method" -> "String"
-        "ok" | "enabled" | "flag" -> "Bool"
-        else -> "Int"
-    }
+canvas_core_catalog_query: fn(src: String, declared: [declared_mod.SemDeclared], request: String) -> String {
+    canvas_core_catalog(src, declared, json_string_field(request, "query") ?? "")
 }
 
 // The argument Canvas writes for a parameter of type `ty`.
@@ -868,95 +875,22 @@ default_arg_for_type: fn(ty: String) -> String {
     }
 }
 
-canvas_game_action_json: fn(fact: CanvasGameFact, authority: CanvasAuthority, revision: String) -> String {
-    resource_kind: if fact.kind == "asset" { "asset" } else { "component" }
-    operation_leaf: if fact.operation.cut_last(".") == .Val(parts) { parts.after } else { fact.operation.copy() }
-    title: if fact.kind == "asset" { "Edit {operation_leaf} asset" } else { "Edit component" }
-    target: "{{\"source_id\":{json_str(fact.source_id)},\"revision\":{json_str(revision)},\"authored_instance_id\":{json_str(fact.authored_instance_id)},\"source_span\":{span_json(fact.source_span)}}}"
-    patch: "{{\"field\":{json_str(fact.field)},\"value\":{json_str(canvas_game_patch_value(fact))}}}"
-    "{{\"action_id\":{json_str("canvas.game:{fact.authored_instance_id}")},\"node_descriptor_id\":\"function_exec\",\"kind\":\"canvas.game\",\"resource_kind\":{json_str(resource_kind)},\"title\":{json_str(title)},\"op\":\"edit_game_selection\",\"engine\":\"source-transaction\",\"execution\":\"source_transaction\",\"available\":true,\"authority\":[{json_str(authority.grant)}],\"package_id\":{json_str(authority.package_id)},\"version\":{json_str(authority.version)},\"touched_files\":[{json_str(fact.source_id)}],\"writes\":\"source_transaction_only\",\"requires_confirmation\":false,\"targets\":[{target}],\"field_patch\":{patch},\"source_truth\":\"ordinary_jet_source\",\"fact\":{canvas_game_fact_json(fact)}}}"
-}
-
-// The value a game field edit starts from: a quoted literal's unescaped
-// text, else the written source.
-canvas_game_patch_value: fn(fact: CanvasGameFact) -> String {
-    value: fact.value_source.trim()
-    if value.len() < 2 || !value.starts_with("\"") || !value.ends_with("\"") { return value }
-    ^out: [String]{}
-    ^escaped: false
-    loop character in value.slice(1, value.len() - 1).chars() {
-        text: "{character}"
-        if !escaped {
-            if text == "\\" { escaped = true } else { out.push(text) }
-            skip
-        }
-        escaped = false
-        if text == {
-            "n" -> out.push("\n")
-            "r" -> out.push("\r")
-            "t" -> out.push("\t")
-            "\"" -> out.push("\"")
-            "\\" -> out.push("\\")
-            else -> {
-                out.push("\\")
-                out.push(text)
-            }
-        }
-    }
-    if escaped { out.push("\\") }
-    out.join("")
-}
-
-canvas_structural_action_jsons: fn(authority: CanvasAuthority) -> [String] {
-    [String]{
-        canvas_structural_action_json("branch", "Branch", "insert_branch", authority),
-        canvas_structural_action_json("dispatch", "Switch", "insert_switch", authority),
-        canvas_structural_action_json("loop", "Loop", "insert_loop", authority),
-        canvas_structural_action_json("fallible", "Failure rail", "insert_fallible_rail", authority),
-    }
-}
-
-canvas_structural_action_json: fn(name: String, title: String, transaction: String, authority: CanvasAuthority) -> String {
-    descriptor_id: insert_descriptor_id(transaction, false)
-    rank_fields: palette_rank_fields(descriptor_id)
-    "{{\"action_id\":{json_str("canvas.structural:{name}")},\"node_descriptor_id\":{json_str(descriptor_id)}{rank_fields},\"kind\":\"canvas.structural\",\"title\":{json_str(title)},\"op\":{json_str(transaction)},\"engine\":\"source-transaction\",\"execution\":\"source_transaction\",\"available\":true,\"authority\":[{json_str(authority.grant)}],\"package_id\":{json_str(authority.package_id)},\"version\":{json_str(authority.version)},\"touched_files\":[{json_str(authority.touched_file)}],\"writes\":\"source_transaction_only\",\"requires_confirmation\":false}}"
-}
-
-canvas_command_action_jsons: fn(authority: CanvasAuthority) -> [String] {
-    source: authority.touched_file
-    ^actions: [String]{
-        canvas_command_action_json("run", "Run program", [String]{"jet", "run", source.copy()}, "none", [String]{"canvas.command:run", authority.grant.copy()}, true, None, authority),
-        canvas_command_action_json("check", "Check project", [String]{"jet", "check", source.copy()}, "none", [String]{"canvas.command:check", authority.grant.copy()}, true, None, authority),
-        canvas_command_action_json("test", "Test project", [String]{"jet", "test", source.copy()}, "test_outputs", [String]{"canvas.command:test", "canvas.build_output:test", authority.grant.copy()}, true, None, authority),
-        canvas_command_action_json("build", "Build project", [String]{"jet", "build", source.copy()}, "build_outputs", [String]{"canvas.command:build", "canvas.build_output:binary", authority.grant.copy()}, true, None, authority),
-    }
-    services_available: env_project_json(authority.project_root).services.contains("\"enable\":true")
-    denied: if services_available { String?{None} } else { Val("no env service selected") }
-    actions.push(canvas_command_action_json("service.start", "Start service", [String]{"jet", "services", "up"}, "service_process", [String]{"canvas.service:start", "canvas.env:service"}, services_available, denied, authority))
-    actions
-}
-
-canvas_command_action_json: fn(name: String, title: String, command: [String], writes: String, grants: [String], available: Bool, denied: String?, authority: CanvasAuthority) -> String {
-    command_json: [loop part in command { json_str(part) }]
-    grants_json: [loop grant in grants { json_str(grant) }]
-    "{{\"action_id\":{json_str("canvas.command:{name}")},\"kind\":\"canvas.command\",\"title\":{json_str(title)},\"op\":\"command_authority\",\"engine\":\"jet-cli\",\"execution\":\"external_command\",\"available\":{json_bool(available)},\"denied_reason\":{json_optional_str(denied)},\"command\":[{command_json.join(",")}],\"authority\":[{grants_json.join(",")}],\"package_id\":{json_str(authority.package_id)},\"version\":{json_str(authority.version)},\"touched_files\":[{json_str(authority.touched_file)}],\"writes\":{json_str(writes)},\"requires_confirmation\":{json_bool(writes != "none")},\"audit\":[\"package_id\",\"version\",\"command\",\"authority\",\"touched_files\",\"diagnostics\"]}}"
-}
-
 // The authority a Canvas edit of `path` runs under: its package's, read
 // from the package facts, else the single file's.
 canvas_authority_context: fn(path: String) -> CanvasAuthority {
     dir: entry_parent(path)
-    ^cache: WorkspaceDeclarationCache.new()
-    if pkg_package_facts_for_entry(^cache, path) == {
+    ^cache: shared5.WorkspaceDeclarationCache.new()
+    if entry_carrier.pkg_package_facts_for_entry(^cache, path) == {
         .Val(package) -> {
-            root: if pkg_find_manifest_root_checked(^cache, dir) == {
+            root: if entry_carrier.pkg_find_manifest_root_checked(^cache, dir) == {
                 .Val(found) -> found
                 .None | .Err(_) -> dir
             }
-            return CanvasAuthority{grant: "canvas.source_edit:package", package_id: package.name, version: package.version ?? "unversioned", touched_file: rel_path(root, path), project_root: root}
+            return CanvasAuthority{grant: "canvas.source_edit:package", package_id: package.name.copy(), version: package.version.copy() ?? "unversioned", touched_file: rel_path(root, path), project_root: root}
         }
         .None | .Err(_) -> {}
     }
     name: query_files.basename(path)
     CanvasAuthority{grant: "canvas.source_edit:single_file", package_id: "single-file", version: "unpackaged", touched_file: if name.is_empty() { "current.jet" } else { name }, project_root: dir}
+}
 }

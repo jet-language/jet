@@ -17,15 +17,42 @@ Solver: struct {
     checked: Int,
     failures: Int,
 
+    /// A counter with no requirement checked yet.
+    ///
+    /// ```jet
+    /// Solver.new(7).status() // => ok
+    /// ```
     new: fn(seed: Int) -> Solver { Solver{seed: seed, checked: 0, failures: 0} }
 
+    /// Counts one requirement, and one failure when `ok` is false.
+    ///
+    /// ```jet
+    /// ^solver: Solver.new(7)
+    /// solver.require(true)
+    /// solver.require(false)
+    /// solver.failure_count() // => 1
+    /// ```
     require: fn(^self, ok: Bool) {
         self.checked += 1
         if !ok { self.failures += 1 }
     }
 
+    /// How many requirements failed.
+    ///
+    /// ```jet
+    /// ^solver: Solver.new(7)
+    /// solver.require(1 + 1 == 2)
+    /// solver.failure_count() // => 0
+    /// ```
     failure_count: fn(self) -> Int { self.failures }
 
+    /// "ok" while no requirement failed, else "failed".
+    ///
+    /// ```jet
+    /// ^solver: Solver.new(7)
+    /// solver.require(false)
+    /// solver.status() // => failed
+    /// ```
     status: fn(self) -> String {
         if self.failures == 0 { return "ok" }
         "failed"
@@ -69,9 +96,16 @@ LinearSolver: struct {
     device: String,
 }
 
-// LU with partial pivoting and the scale-relative singular test of
-// `factorize`, then forward and back substitution per right-hand column.
-// The solution is built through `from_list`/`reshape` in b's shape.
+/// LU with partial pivoting and the scale-relative singular test of
+/// `factorize`, then forward and back substitution per right-hand column.
+/// The solution is built through `from_list`/`reshape` in b's shape.
+///
+/// ```jet
+/// a: compute.reshape(compute.from_list([Float]{2.0, 0.0, 0.0, 4.0}) !! panic("{err}"), [Int]{2, 2}) !! panic("{err}")
+/// b: compute.from_list([Float]{2.0, 8.0}) !! panic("{err}")
+/// x: dense(a, b) !! panic("{err}")
+/// compute.to_list(x) == [Float]{1.0, 2.0} // => true
+/// ```
 dense: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
     shape: compute.shape(a)
     data: compute.to_list(a)
@@ -93,6 +127,14 @@ dense: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
     compute.reshape(flat, rhs_shape)!
 }
 
+/// The LU factorization of square matrix `a`, with its row pivots.
+///
+/// ```jet
+/// a: compute.reshape(compute.from_list([Float]{2.0, 1.0, 1.0, 3.0}) !! panic("{err}"), [Int]{2, 2}) !! panic("{err}")
+/// factored: lu(a) !! panic("{err}")
+/// factored.dimension // => 2
+/// factored.kind // => lu
+/// ```
 lu: fn(a: Tensor) -> LinearSolver ComputeError! {
     shape: compute.shape(a)
     data: compute.to_list(a)
@@ -102,7 +144,7 @@ lu: fn(a: Tensor) -> LinearSolver ComputeError! {
     if device != "CPU" { return Err(ComputeError.Unsupported) }
     n: shape[0]
     factors: factorize(data, n, profile)!
-    Ok(LinearSolver{kind: "lu", dimension: n, factors: factors.factors, pivots: factors.pivots, device: device})
+    Ok(LinearSolver{kind: "lu", dimension: n, factors: factors.factors.copy(), pivots: factors.pivots.copy(), device: device})
 }
 
 priv Factorization: struct {

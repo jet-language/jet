@@ -1,0 +1,32 @@
+use {
+    sys: core.sys
+    time: core.time
+}
+
+run: fn() Err! {
+    // Exercise concurrent shared-memory reads and closes across tasks to verify
+    // pinned spans keep mappings live while release waits for pins to drain.
+    loop _round in 0..<8 {
+        shared: Shared{sys.shared_memory(4096)!}
+        shared.edit(fn(mem) {
+            _: mem.write(0, [U8]{1, 2, 3, 4}) !! ()
+        })
+        reader: #Task {
+            loop _step in 0..<32 {
+                shared.read(fn(mem) {
+                    _: mem.read(0, 4) !! [U8]{}
+                })
+            }
+        }
+        writer: #Task {
+            time.sleep(1ms)
+            shared.edit(fn(mem) {
+                _: mem.write(0, [U8]{5, 6, 7, 8}) !! ()
+            })
+        }
+        reader.join() !! return Err(Err.new("reader failed"))
+        writer.join() !! return Err(Err.new("writer failed"))
+    }
+    print("pin-blocks-release: ok")
+    Ok()
+}

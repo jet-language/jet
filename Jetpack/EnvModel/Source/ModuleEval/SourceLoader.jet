@@ -4,22 +4,21 @@
 use {
     envmodel_source_files: core.files
     envmodel_paths: core.files.path
-    jet_pkg_model.[
-        ChannelPolicy,
-        InlinePackageBlock,
-        MergeError,
-        NamedSourceDecl,
-        PackageFacts,
-        ProviderKind,
-        ProviderRef,
-        SourceTable,
-        pkg_bytes_text,
-        pkg_extract_inline_package,
-        pkg_merge_sources,
-        pkg_split_channel_ref,
-    ]
-    jetpack_foundation.[BUILTIN_FIND, DEFAULT_ENTRY_FILE, FILE_EXT, PACKAGE_FILE]
-    jet_foundation.[NameTable, ast_name_text, name_table_compilation, ASTTables, Item, ModuleConfig, ExprNode, ast_expr_call, ast_expr_kind, ast_expr_span, ast_expr_str]
+    ref_spec: jet_pkg_model.ref_spec
+    syntax_registry: jetpack_foundation.syntax_registry
+    names_mod: jet_foundation.names
+}
+use {
+    byte_text: jet_pkg_model.byte_text
+    dev_service_eval
+    diagnostics
+    foundation: jet_foundation.common
+    inline_package: jet_pkg_model.inline_package
+    integration_imports
+    merge: jet_pkg_model.merge
+    module_eval
+    shared3: jet_pkg_model.shared3
+    shared4: jet_pkg_model.shared4
 }
 
 // Read-only source access for an environment graph. Paths passed to the
@@ -28,12 +27,12 @@ use {
 // reader supplies an authority-backed implementation so profile evaluation
 // cannot fall back to ambient filesystem reads.
 SourceLoader: trait {
-    read_file: fn(^self, relative: String) -[FS, Env]> String EnvModelEvalError!,
-    list_jet_files: fn(^self, relative: String) -[FS, Env]> [String] EnvModelEvalError!,
+    read_file: fn(^self, relative: String) -[FS, Env]> String diagnostics.EvalError!,
+    list_jet_files: fn(^self, relative: String) -[FS, Env]> [String] diagnostics.EvalError!,
     // Package cross-checks are needed only for image declarations. A loader
     // may decline them (None) when the graph has no image that names a
     // package.
-    package_facts: fn(^self) -[FS, Env]> PackageFacts? EnvModelEvalError!,
+    package_facts: fn(^self) -[FS, Env]> shared4.PackageFacts? diagnostics.EvalError!,
 }
 
 // The ambient-filesystem loader below one canonical environment root.
@@ -41,8 +40,8 @@ FileSystemSourceLoader: struct {
     root: String,
 
     // `relative` below the root, canonicalized and proven still inside it.
-    checked_path: fn(self, relative: String) -[FS, Env]> String EnvModelEvalError! {
-        if envmodel_source_files.is_absolute(relative) || envmodel_path_has_parent_component(relative) {
+    checked_path: fn(self, relative: String) -[FS, Env]> String diagnostics.EvalError! {
+        if envmodel_source_files.is_absolute(relative) || dev_service_eval.envmodel_path_has_parent_component(relative) {
             return Err(envmodel_source_loader_error(relative, "source import path must stay below the environment root"))
         }
         path: envmodel_source_files.join(self.root, relative)
@@ -54,18 +53,18 @@ FileSystemSourceLoader: struct {
     }
 
     impl SourceLoader {
-        read_file: fn(^self, relative: String) -[FS, Env]> String EnvModelEvalError! {
+        read_file: fn(^self, relative: String) -[FS, Env]> String diagnostics.EvalError! {
             path: self.checked_path(relative)!
             text: envmodel_source_files.read(path) !! return Err(envmodel_source_loader_error(path, "{err:Debug}"))
             Ok(text)
         }
 
-        list_jet_files: fn(^self, relative: String) -[FS, Env]> [String] EnvModelEvalError! {
+        list_jet_files: fn(^self, relative: String) -[FS, Env]> [String] diagnostics.EvalError! {
             directory: self.checked_path(relative)!
             entries: envmodel_source_files.list_dir(directory) !! return Err(envmodel_source_loader_error(directory, "{err:Debug}"))
             ^found: [String]{}
             loop entry in entries {
-                if !entry.name.ends_with(".{FILE_EXT}") || entry.name == (".{FILE_EXT}") { skip }
+                if !entry.name.ends_with(".{syntax_registry.FILE_EXT}") || entry.name == (".{syntax_registry.FILE_EXT}") { skip }
                 canonical: envmodel_source_files.canonicalize(entry.path) !! return Err(envmodel_source_loader_error(entry.path, "{err:Debug}"))
                 if !envmodel_path_within(canonical, self.root) || !envmodel_source_files.is_file(canonical) {
                     return Err(envmodel_source_loader_error(entry.path, "source import resolves outside the environment root"))
@@ -81,8 +80,8 @@ FileSystemSourceLoader: struct {
 
         // An inline `package: { … }` in the entry file, else the package root,
         // for the `.Oci` image cross-check (E1267).
-        package_facts: fn(^self) -[FS, Env]> PackageFacts? EnvModelEvalError! {
-            entry_files: [String]{DEFAULT_ENTRY_FILE, "src/{DEFAULT_ENTRY_FILE}"}
+        package_facts: fn(^self) -[FS, Env]> shared4.PackageFacts? diagnostics.EvalError! {
+            entry_files: [String]{syntax_registry.DEFAULT_ENTRY_FILE, "src/{syntax_registry.DEFAULT_ENTRY_FILE}"}
             loop relative in entry_files {
                 path: envmodel_source_files.join(self.root, relative)
                 ^source: ""
@@ -97,22 +96,22 @@ FileSystemSourceLoader: struct {
                         }
                     }
                 }
-                ^extracted: InlinePackageBlock?{None}
-                if pkg_extract_inline_package(source) == {
+                ^extracted: inline_package.PackageBlock?{None}
+                if inline_package.pkg_extract_inline_package(source) == {
                     .Ok(found) -> { extracted = found }
-                    .Err(error) -> { return Err(EnvModelEvalError{diagnostic: error.diagnostic()}) }
+                    .Err(error) -> { return Err(diagnostics.EvalError{diagnostic: error.diagnostic()}) }
                 }
                 block: extracted ?? skip
-                if envmodel_load_package_root(self.root)! == {
+                if common.envmodel_load_package_root(self.root)! == {
                     .Absent -> {}
                     .Loaded(_) | .Malformed -> {
-                        return Err(envmodel_error("E1363", "an inline Package conflicts with package.jet", "one project cannot carry both an inline Package block and a package.jet manifest", "remove package.jet or remove the inline Package block", Val(block.span)))
+                        return Err(diagnostics.envmodel_error("E1363", "an inline Package conflicts with package.jet", "one project cannot carry both an inline Package block and a package.jet manifest", "remove package.jet or remove the inline Package block", Val(block.span)))
                     }
                 }
-                facts: PackageFacts.parse(block.body(source), path) !! return Err(envmodel_error("E1362", "the inline Package body is malformed", err.message(), "fix the inline Package fields, then retry", Val(block.body_span)))
+                facts: shared4.PackageFacts.parse(block.body(source), path) !! return Err(diagnostics.envmodel_error("E1362", "the inline Package body is malformed", err.message(), "fix the inline Package fields, then retry", Val(block.body_span)))
                 return Ok(Val(facts))
             }
-            if envmodel_load_package_root(self.root)! == {
+            if common.envmodel_load_package_root(self.root)! == {
                 .Loaded(facts) -> Ok(Val(facts))
                 .Absent | .Malformed -> Ok(None)
             }
@@ -120,16 +119,8 @@ FileSystemSourceLoader: struct {
     }
 }
 
-// What `PackageFacts.load` found at a package root: no manifest, the
-// composed facts, or a manifest that does not load.
-EnvModelPackageRoot: enum {
-    Absent,
-    Loaded(facts: PackageFacts),
-    Malformed,
-}
-
-envmodel_source_loader_error: fn(path: String, cause: String) -> EnvModelEvalError {
-    envmodel_error("E1331", "environment source `{path}` cannot be read", cause, "restore a regular source file below the environment root", None)
+envmodel_source_loader_error: fn(path: String, cause: String) -> diagnostics.EvalError {
+    diagnostics.envmodel_error("E1331", "environment source `{path}` cannot be read", cause, "restore a regular source file below the environment root", None)
 }
 
 // True when `path` is `root` or lies below it.
@@ -147,7 +138,7 @@ envmodel_normalize_relative_path: fn(path: String) -> String {
 }
 
 // The configuration an item's config module holds, if it is one.
-envmodel_module_config: fn(item: Item) -> ModuleConfig? {
+envmodel_module_config: fn(item: foundation.Item) -> foundation.ModuleConfig? {
     if item == .Module(found) && found.config == .Val(config) {
         // copy: `config` is a payload of read parameter `item`, which keeps the original; the Val carrier owns this one
         return Val(config.copy())
@@ -161,9 +152,9 @@ envmodel_module_config: fn(item: Item) -> ModuleConfig? {
 // file's AST nodes; `base_dir` is the dir the file's relative refs and
 // `embed_file` calls resolve against.
 EvalUnit: struct {
-    names: NameTable{name_table_compilation()},
-    tables: ASTTables,
-    items: [Item],
+    names: names_mod.NameTable{names_mod.name_table_compilation()},
+    tables: foundation.ASTTables,
+    items: [foundation.Item],
     src: String,
     base_dir: String,
     source_path: String,
@@ -173,63 +164,63 @@ EvalUnit: struct {
 // skipping recognized typed integrations, and return one `EvalUnit` per
 // discovered `*.jet` file. Discovery is one level deep: a discovered file may
 // not itself import (the liftability law, E0971).
-envmodel_discover_imports: fn<L: SourceLoader>(root: EvalUnit, base_dir: String, loader: ^L) -[FS, Env]> [EvalUnit] EnvModelEvalError! {
+envmodel_discover_imports: fn<L: SourceLoader>(root: EvalUnit, base_dir: String, loader: ^L) -[FS, Env]> [EvalUnit] diagnostics.EvalError! {
     ^out: [EvalUnit]{}
-    environment_root: envmodel_source_files.canonicalize(base_dir) !! return Err(envmodel_error("E1331", "environment root `{base_dir}` cannot be resolved: {err:Debug}", "imports follow physical paths and cannot be evaluated from an unresolved root", "run the command from an existing project directory", None))
+    environment_root: envmodel_source_files.canonicalize(base_dir) !! return Err(diagnostics.envmodel_error("E1331", "environment root `{base_dir}` cannot be resolved: {err:Debug}", "imports follow physical paths and cannot be evaluated from an unresolved root", "run the command from an existing project directory", None))
     ^seen_files: [String]{}
     loop item in root.items {
         decl: envmodel_module_config(item) ?? skip
         if !decl.auto_discovered { skip }
-        ^directives: [ExprNode]{}
-        loop import in decl.imports { envmodel_collect_import_leaves(root.tables, import, ^directives) }
+        ^directives: [foundation.ExprNode]{}
+        loop import in decl.imports { integration_imports.envmodel_collect_import_leaves(root.tables, import, ^directives) }
         loop directive in directives {
-            if envmodel_qualified_call_name(root.names, root.tables, directive) == {
+            if shared.envmodel_qualified_call_name(root.names, root.tables, directive) == {
                 .Val(name) -> {
-                    if IntegrationKind.from_call(name) != None { skip }
+                    if shared.IntegrationKind.from_call(name) != None { skip }
                 }
                 .None -> {}
             }
             written: envmodel_find_dir_arg(root.names, root.tables, directive)!
             relative: envmodel_normalize_relative_path(written)
-            find_span: if ast_expr_kind(root.tables, directive) == {
+            find_span: if foundation.ast_expr_kind(root.tables, directive) == {
                 .Call -> {
-                    call_view: ast_expr_call(root.tables, directive)
+                    call_view: foundation.ast_expr_call(root.tables, directive)
                     call: call_view.call.move()
                     Val(call.name_span)
                 }
-                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> Val(ast_expr_span(root.tables, directive))
+                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> Val(foundation.ast_expr_span(root.tables, directive))
             }
-            if relative == "" || envmodel_source_files.is_absolute(written) || envmodel_path_has_parent_component(relative) {
-                return Err(envmodel_error("E1331", "module import `{written}` escapes the environment root", "one environment graph may compose files below its root, but an import cannot escape it", "use a project-relative directory without `..`", find_span))
+            if relative == "" || envmodel_source_files.is_absolute(written) || dev_service_eval.envmodel_path_has_parent_component(relative) {
+                return Err(diagnostics.envmodel_error("E1331", "module import `{written}` escapes the environment root", "one environment graph may compose files below its root, but an import cannot escape it", "use a project-relative directory without `..`", find_span))
             }
             if !envmodel_source_files.exists(envmodel_source_files.join(environment_root, relative)) {
-                return Err(envmodel_find_missing_directory("{environment_root}/{written}", find_span))
+                return Err(diagnostics.envmodel_find_missing_directory("{environment_root}/{written}", find_span))
             }
             listed: loader.list_jet_files(relative)!
             loop file_relative in listed {
                 file_norm: envmodel_normalize_relative_path(file_relative)
-                if envmodel_source_files.is_absolute(file_relative) || !envmodel_path_within(file_norm, relative) || envmodel_path_has_parent_component(file_relative) {
-                    return Err(envmodel_error("E1331", "discovered module `{file_relative}` escapes the environment root", "imports follow physical paths and cannot cross the project boundary", "remove the escaping import or move the module below the environment root", find_span))
+                if envmodel_source_files.is_absolute(file_relative) || !envmodel_path_within(file_norm, relative) || dev_service_eval.envmodel_path_has_parent_component(file_relative) {
+                    return Err(diagnostics.envmodel_error("E1331", "discovered module `{file_relative}` escapes the environment root", "imports follow physical paths and cannot cross the project boundary", "remove the escaping import or move the module below the environment root", find_span))
                 }
                 canonical_file: envmodel_source_files.join(environment_root, file_relative)
                 if seen_files.contains(canonical_file) { skip }
                 seen_files.push(canonical_file.copy())
                 file_src: loader.read_file(file_relative)!
-                parsed: envmodel_parse_program(file_src)!
+                parsed: module_eval.envmodel_parse_program(file_src)!
                 program: parsed.program
                 // Liftability law (U4): a discovered module may not import.
                 loop nested in program.items {
                     if nested == {
                         .Module(nested_module) -> {
                             if nested_module.config == .Val(nested_config) && nested_config.imports.len() > 0 {
-                                return Err(envmodel_discovered_module_imports(canonical_file))
+                                return Err(diagnostics.envmodel_discovered_module_imports(canonical_file))
                             }
                         }
-                        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
                     }
                 }
                 parent: envmodel_source_files.dirname(canonical_file)
-                out.push(EvalUnit{names: parsed.names, tables: program.tables.move(), items: program.items.copy(), src: file_src, base_dir: if parent == "" { base_dir.copy() } else { parent }, source_path: canonical_file})
+                out.push(EvalUnit{names: parsed.names.copy(), tables: program.tables.move(), items: program.items.copy(), src: file_src, base_dir: if parent == "" { base_dir.copy() } else { parent }, source_path: canonical_file})
             }
         }
     }
@@ -239,37 +230,37 @@ envmodel_discover_imports: fn<L: SourceLoader>(root: EvalUnit, base_dir: String,
 // Extract the literal directory path from an `imports: find("dir")`
 // directive. Anything else — a non-`find` expression, the wrong arity, or a
 // non-literal (interpolated) argument — is E0969.
-envmodel_find_dir_arg: fn(ast_names: NameTable, tables: ASTTables, directive: ExprNode) -> String EnvModelEvalError! {
-    call: if ast_expr_kind(tables, directive) == {
+envmodel_find_dir_arg: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, directive: foundation.ExprNode) -> String diagnostics.EvalError! {
+    call: if foundation.ast_expr_kind(tables, directive) == {
         // copy: `call` is a payload of read parameter `directive`, which keeps the original; the assigned `call` owns this one
         .Call -> {
-            call_view: ast_expr_call(tables, directive)
+            call_view: foundation.ast_expr_call(tables, directive)
             call: call_view.call
             call.copy()
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
-            return Err(envmodel_bad_import_directive(ast_expr_span(tables, directive)))
+            return Err(diagnostics.envmodel_bad_import_directive(foundation.ast_expr_span(tables, directive)))
         }
     }
-    if ast_name_text(ast_names, call.name) != BUILTIN_FIND || call.args.len() != 1 {
-        return Err(envmodel_bad_import_directive(ast_expr_span(tables, directive)))
+    if names_mod.ast_name_text(ast_names, call.name) != syntax_registry.BUILTIN_FIND || call.args.len() != 1 {
+        return Err(diagnostics.envmodel_bad_import_directive(foundation.ast_expr_span(tables, directive)))
     }
-    parts: if ast_expr_kind(tables, call.args[0].expr) == {
+    parts: if foundation.ast_expr_kind(tables, call.args[0].expr) == {
         .Str -> {
-            str_view: ast_expr_str(tables, call.args[0].expr)
+            str_view: foundation.ast_expr_str(tables, call.args[0].expr)
             parts: str_view.parts.copy()
             parts
         }
         .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
-            return Err(envmodel_bad_import_directive(ast_expr_span(tables, directive)))
+            return Err(diagnostics.envmodel_bad_import_directive(foundation.ast_expr_span(tables, directive)))
         }
     }
     ^path: ""
     loop part in parts {
         if part == {
-            .Lit(text) -> path = "{path}{ast_name_text(ast_names, text)}"
+            .Lit(text) -> path = "{path}{names_mod.ast_name_text(ast_names, text)}"
             .Interp(_, _) | .Byte(_) -> {
-                return Err(envmodel_bad_import_directive(ast_expr_span(tables, directive)))
+                return Err(diagnostics.envmodel_bad_import_directive(foundation.ast_expr_span(tables, directive)))
             }
         }
     }
@@ -280,14 +271,14 @@ envmodel_find_dir_arg: fn(ast_names: NameTable, tables: ASTTables, directive: Ex
 // discovered unit — into one `(name -> upstream)` table (U5: same name +
 // different ref conflicts, E0967). Each `target@provider` ref is
 // translated to the colon/flake upstream the providers realize.
-envmodel_build_source_table: fn(units: [EvalUnit]) -[FS]> SourceTable EnvModelEvalError! {
+envmodel_build_source_table: fn(units: [EvalUnit]) -[FS]> ref_spec.SourceTable diagnostics.EvalError! {
     ^maps: [[String:String]]{}
-    ^policies: [String:ChannelPolicy]{}
+    ^policies: [String:ref_spec.ChannelPolicy]{}
     ^raw_refs: [String:String]{}
     // U9: the provider kind is inferred, never declared. The §6 merge
     // guarantees a given name resolves to one upstream (else E0967), so the
     // probe result is consistent across units.
-    ^kinds: [String:ProviderKind]{}
+    ^kinds: [String:shared3.ProviderKind]{}
     loop index in 0..<units.len() {
         unit: units[index]
         // Spans index into each unit's own source, but the CLI renders against
@@ -299,16 +290,16 @@ envmodel_build_source_table: fn(units: [EvalUnit]) -[FS]> SourceTable EnvModelEv
             if !decl.auto_discovered { skip }
             ^map: [String:String]{}
             loop declaration in decl.sources {
-                ref_text: pkg_bytes_text(source_bytes, declaration.ref_span.start, declaration.ref_span.end).trim()
-                span: if is_root { Val(declaration.ref_span) } else { None }
-                reference: ProviderRef.classify(ref_text) !! return Err(envmodel_bad_source_ref(ref_text, span))
+                ref_text: byte_text.pkg_bytes_text(source_bytes, declaration.ref_span.start, declaration.ref_span.end).trim()
+                span: if is_root { Val(declaration.ref_span.copy()) } else { None }
+                reference: ref_spec.ProviderRef.classify(ref_text) !! return Err(diagnostics.envmodel_bad_source_ref(ref_text, span))
                 upstream: reference.upstream()
-                decl_name: ast_name_text(unit.names, declaration.name)
+                decl_name: names_mod.ast_name_text(unit.names, declaration.name)
                 if map.get(decl_name) == {
                     .Val(existing) -> {
-                        declared_policy: policies.get(decl_name) ?? ChannelPolicy.Pinned
+                        declared_policy: policies.get(decl_name) ?? ref_spec.ChannelPolicy.Pinned
                         if existing != upstream || !policies.has_key(decl_name) || declared_policy != reference.policy {
-                            return Err(envmodel_merge_error_to_diagnostic(MergeError.SourceConflict{name: decl_name, a: existing, b: upstream}))
+                            return Err(diagnostics.envmodel_merge_error_to_diagnostic(merge.Error3.SourceConflict{name: decl_name, a: existing, b: upstream}))
                         }
                         skip
                     }
@@ -320,28 +311,28 @@ envmodel_build_source_table: fn(units: [EvalUnit]) -[FS]> SourceTable EnvModelEv
                 if kinds.get(decl_name) == {
                     .Val(existing) -> {
                         if existing != kind {
-                            return Err(envmodel_error("E0967", "Source `{decl_name}` resolves to conflicting provider kinds", "One named source must have one deterministic realization path across the environment graph", "Make every declaration use the same source location and provider kind", span))
+                            return Err(diagnostics.envmodel_error("E0967", "Source `{decl_name}` resolves to conflicting provider kinds", "One named source must have one deterministic realization path across the environment graph", "Make every declaration use the same source location and provider kind", span))
                         }
                     }
                     .None -> kinds[decl_name] = kind
                 }
-                policies[decl_name] = reference.policy
-                raw_refs[decl_name] = reference.raw
+                policies[decl_name] = reference.policy.copy()
+                raw_refs[decl_name] = reference.raw.copy()
                 map[decl_name] = upstream
             }
             maps.push(map)
         }
     }
-    merged: pkg_merge_sources(maps) !! return Err(envmodel_merge_error_to_diagnostic(err))
+    merged: merge.pkg_merge_sources(maps) !! return Err(diagnostics.envmodel_merge_error_to_diagnostic(err))
     ^names: merged.keys().to_list()
     names.sort()
-    ^declarations: [NamedSourceDecl]{}
+    ^declarations: [ref_spec.NamedSourceDecl]{}
     loop name in names {
-        declarations.push(NamedSourceDecl{name: name.copy(), upstream: merged[name].copy(), via: kinds.get(name) ?? ProviderKind.Nix})
+        declarations.push(ref_spec.NamedSourceDecl{name: name.copy(), upstream: merged[name].copy(), via: kinds.get(name) ?? shared3.ProviderKind.Nix})
     }
-    ^table: SourceTable.from_decls(declarations)
+    ^table: ref_spec.SourceTable.from_decls(declarations)
     loop name in table.declared_names() {
-        policy: policies.get(name) ?? ChannelPolicy.Pinned
+        policy: policies.get(name) ?? ref_spec.ChannelPolicy.Pinned
         raw: raw_refs.get(name) ?? (table.upstream(name) ?? "")
         table.set_channel_metadata(name, policy, raw)
     }
@@ -353,14 +344,26 @@ envmodel_build_source_table: fn(units: [EvalUnit]) -[FS]> SourceTable EnvModelEv
 // stats the directory locally; `…@nixpkgs` is always `nix`; `…@github` is
 // left to a realize-time `package.jet` peek (`Infer`); the direct ecosystem
 // roots name their own providers (`RefSource.direct_kind`).
-envmodel_infer_provider_kind: fn(reference: ProviderRef, base_dir: String) -[FS]> ProviderKind {
+envmodel_infer_provider_kind: fn(reference: ref_spec.ProviderRef, base_dir: String) -[FS]> shared3.ProviderKind {
     if reference.provider == {
         .Path -> {
-            target: pkg_split_channel_ref(reference.target).base
+            target: ref_spec.pkg_split_channel_ref(reference.target).base
             directory: if envmodel_source_files.is_absolute(target) { target } else { envmodel_source_files.join(base_dir, target) }
-            if envmodel_source_files.is_file(envmodel_source_files.join(directory, PACKAGE_FILE)) { ProviderKind.Core } else { ProviderKind.Nix }
+            if envmodel_source_files.is_file(envmodel_source_files.join(directory, syntax_registry.PACKAGE_FILE)) { shared3.ProviderKind.Core } else { shared3.ProviderKind.Nix }
         }
-        .Github -> ProviderKind.Infer
-        .Jetpack | .Nixpkgs | .Cran | .LuaRocks | .RubyGems | .Cpan | .Packagist | .JetRegistry | .Npm | .Cargo | .PyPI | .SwiftPM | .Maven | .NuGet | .Conan | .Vcpkg | .Homebrew | .Binary | .Releases | .Named(_) -> reference.provider.direct_kind() ?? ProviderKind.Nix
+        .Github -> shared3.ProviderKind.Infer
+        .Jetpack | .Nixpkgs | .Cran | .LuaRocks | .RubyGems | .Cpan | .Packagist | .JetRegistry | .Npm | .Cargo | .PyPI | .SwiftPM | .Maven | .NuGet | .Conan | .Vcpkg | .Homebrew | .Binary | .Releases | .Named(_) -> reference.provider.direct_kind() ?? shared3.ProviderKind.Nix
     }
 }
+
+common: module {
+// What `PackageFacts.load` found at a package root: no manifest, the
+// composed facts, or a manifest that does not load.
+PackageRoot: enum {
+    Absent,
+    Loaded(facts: shared4.PackageFacts),
+    Malformed,
+}
+}
+
+shared: module {}

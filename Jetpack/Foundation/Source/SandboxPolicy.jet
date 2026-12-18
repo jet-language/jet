@@ -1,14 +1,18 @@
-// The sandbox policy and cache-policy identity. They depend only on `~/.jet`
-// and the native sandbox, so they live in Foundation where Store, Provider
-// and Environment can all reach them; the rest of RuntimePolicy reuses these
-// names.
+// The sandbox policy and cache-policy identity. They depend only on the
+// user's config home and the native sandbox, so they live in Foundation where
+// Store, Provider and Environment can all reach them; the rest of
+// RuntimePolicy reuses these names.
 use {
     sys: core.sys
     files: core.files
     crypto: core.crypto
 }
+use {
+    hangar_root
+    syntax_registry
+}
 
-SANDBOX_POLICY_FILE: "sandbox-policy"
+FILE: "sandbox-policy"
 
 SandboxPolicy: enum {
     AllowFallback,
@@ -17,8 +21,8 @@ SandboxPolicy: enum {
     // The persisted spelling (`jet config sandbox <verb>`).
     verb: fn(self) -> String {
         if self == {
-            .AllowFallback -> CONFIG_SANDBOX_VERB_ALLOW
-            .Require -> CONFIG_SANDBOX_VERB_REQUIRE
+            .AllowFallback -> syntax_registry.CONFIG_SANDBOX_VERB_ALLOW
+            .Require -> syntax_registry.CONFIG_SANDBOX_VERB_REQUIRE
         }
     }
 
@@ -35,23 +39,21 @@ env_sandbox_backend_name: fn() -[Env]> String {
     if {
         sys.is_windows() -> "windows-appcontainer"
         sys.is_macos() -> "macos-seatbelt"
-        sys.is_linux() -> "linux-bwrap"
+        sys.is_linux() -> "linux-namespaces"
         else -> "unsandboxed-fallback"
     }
 }
 
-// `~/.jet/sandbox-policy` (`HOME`, else `USERPROFILE`, else the current
-// directory).
+// `<config home>/sandbox-policy`.
 env_sandbox_policy_path: fn() -[Env]> String {
-    home: sys.get("HOME") ?? (sys.get("USERPROFILE") ?? ".")
-    files.join(files.join(home, CONFIG_DEFAULT_DIR), SANDBOX_POLICY_FILE)
+    files.join(hangar_root.foundation_user_config_root(), FILE)
 }
 
 // `Require` only when the policy file says exactly `require`; anything else,
 // including a missing or unreadable file, allows the fallback.
 env_read_sandbox_policy: fn() -[FS, Env]> SandboxPolicy {
     text: files.read(env_sandbox_policy_path()) !! return SandboxPolicy.AllowFallback
-    if text.trim() == CONFIG_SANDBOX_VERB_REQUIRE { return SandboxPolicy.Require }
+    if text.trim() == syntax_registry.CONFIG_SANDBOX_VERB_REQUIRE { return SandboxPolicy.Require }
     SandboxPolicy.AllowFallback
 }
 

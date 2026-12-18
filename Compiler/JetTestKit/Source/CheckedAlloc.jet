@@ -1,0 +1,73 @@
+use {
+    files: core.files
+}
+
+// A complete record is one canonical line. Reject overflow, negatives, extra
+// bytes and duplicate records. Unsafe blocks are counted, not a row exemption.
+kit_steps_witness_error: fn(record: String) -> String {
+    invalid: "invalid or incomplete checked allocation witness"
+    fields: record.trim().split(" ").to_list()
+    if fields.len() != 7 { return invalid }
+    loop index in 3..<7 {
+        if !common.kit_steps_i64(fields[index]) { return invalid }
+    }
+    safe: Int.parse(fields[3]) !! return invalid
+    unmanaged: Int.parse(fields[4]) !! return invalid
+    handles: Int.parse(fields[5]) !! return invalid
+    cycles: Int.parse(fields[6]) !! return invalid
+    if safe < 0 || unmanaged < 0 || handles < 0 || cycles < 0 { return invalid }
+    if record != "checked-alloc 1 complete {safe} {unmanaged} {handles} {cycles}\n" { return invalid }
+    if safe != 0 || handles != 0 || cycles != 0 {
+        return "checked allocation witness: {safe} owned blocks, {handles} unreleased handles, {cycles} Shared cycles ({unmanaged} unmanaged blocks)"
+    }
+    ""
+}
+
+#Test("checked allocations follow the effective command up to the argument separator") {
+    assert(common.kit_steps_checked_command([String]{"jet", "run", "--checked-alloc", "--", "--no-checked-alloc"}, "jet", "run"))
+    assert(!common.kit_steps_checked_command([String]{"jet", "run", "--checked-alloc", "--no-checked-alloc"}, "jet", "run"))
+    assert(!common.kit_steps_checked_command([String]{"jet", "build", "--checked-alloc"}, "jet", "run"))
+    assert(!common.kit_steps_checked_command([String]{"jet", "run", "--", "--checked-alloc"}, "jet", "run"))
+}
+
+#Test("checked allocations require one complete result and reject every owned leak") {
+    zero: "checked-alloc 1 complete 0 0 0 0\n"
+    assert(kit_steps_witness_error(zero) == "")
+    assert(kit_steps_witness_error("checked-alloc 1 complete 0 1 0 0\n") == "")
+    assert(kit_steps_witness_error("checked-alloc 1 complete 1 1 0 0\n").contains("1 owned"))
+    assert(kit_steps_witness_error("checked-alloc 1 complete 0 0 1 0\n").contains("1 unreleased"))
+    assert(kit_steps_witness_error("checked-alloc 1 complete 0 0 0 1\n").contains("1 Shared"))
+    loop bad in [String]{"", "{zero}{zero}", "checked-alloc 1 complete 0 0 0 0", "checked-alloc 2 complete 0 0 0 0\n", "checked-alloc 1 complete 0 -1 0 0\n", "checked-alloc 1 complete 0 9223372036854775808 0 0\n"} {
+        assert(kit_steps_witness_error(bad).contains("invalid"))
+    }
+}
+
+common: module {
+// Resolve the actual command after injection, never a program argument or the
+// setting of another step. `jet test` has its own per-test records channel.
+kit_steps_checked_command: fn(argv: [String], jet: String, verb: String) -> Bool {
+    if argv.len() < 2 || argv[0] != jet || argv[1] != verb { return false }
+    ^enabled: false
+    loop index in 2..<argv.len() {
+        if argv[index] == {
+            "--" -> break
+            "--checked-alloc" -> enabled = true
+            "--no-checked-alloc" -> enabled = false
+            else -> {}
+        }
+    }
+    enabled
+}
+
+kit_steps_read_witness: fn(path: String) -> String {
+    record: files.read(path) !! return "missing or unreadable checked allocation witness: {err:Debug}"
+    kit_steps_witness_error(record)
+}
+
+kit_steps_check_witness: fn(run: ^^Run, path: String) -> Run {
+    if path == "" || run.error != "" || run.timed_out || run.limit_hit != "" { return run }
+    ^result: run
+    result.error = kit_steps_read_witness(path)
+    result
+}
+}

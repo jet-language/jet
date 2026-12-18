@@ -1,0 +1,33 @@
+use {
+    server: core.http.server
+    web: core.web
+}
+
+Port: distinct Int(1024..65535)
+Label: distinct String
+
+Plan: struct {
+    groups: [Int(1..8)],
+    overflow: Int(2..6)?,
+    port: Port,
+    backup_ports: [Port],
+    fallback_port: Port?,
+    label: Label,
+}
+
+run: fn() {
+    app: web.app()
+        .post("/plans", fn(request: HTTPRequest) {
+            plan: request.json<Plan>() !! return Ok(server.response(400, "not a plan"))
+            Ok(server.response(201, "{plan.groups.len()}"))
+        })
+    schema: web.openapi(app) !! panic("openapi: {err}")
+    // `[Int(1..8)]`: list items carry minimum/maximum and x-jet-checks.
+    print(schema.contains("\"groups\":{{\"type\":\"array\",\"items\":{{\"type\":\"integer\",\"format\":\"int64\",\"minimum\":1,\"maximum\":8"))
+    // `Int(2..6)?`: optional inner schema carries minimum/maximum.
+    print(schema.contains("\"overflow\":{{\"anyOf\":[{{\"type\":\"integer\",\"format\":\"int64\",\"minimum\":2,\"maximum\":6"))
+    // `distinct Int(1024..65535)` direct, list, and optional fields carry minimum/maximum and x-jet-checks.
+    print(schema.contains("\"port\":{{\"type\":\"integer\",\"format\":\"int64\",\"minimum\":1024,\"maximum\":65535") && schema.contains("\"backup_ports\":{{\"type\":\"array\",\"items\":{{\"type\":\"integer\",\"format\":\"int64\",\"minimum\":1024,\"maximum\":65535") && schema.contains("\"fallback_port\":{{\"anyOf\":[{{\"type\":\"integer\",\"format\":\"int64\",\"minimum\":1024,\"maximum\":65535"))
+    // `distinct String` emits its underlying schema and range rules travel in x-jet-checks.
+    print(schema.contains("\"label\":{{\"type\":\"string\"}}") && schema.contains("must be from 1 to 8") && schema.contains("must be from 1024 to 65535"))
+}

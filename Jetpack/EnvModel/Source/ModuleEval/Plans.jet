@@ -2,10 +2,119 @@
 // per-module `EvaluatedModule`, image plans, dev-supervised services, typed
 // secret declarations, and the runnable `EnvPlan`.
 use {
-    jet_foundation.[Namespace]
-    jet_pkg_model.[BuildRecipe, EntryContribution, Pkg, SourceTable]
+    items: jet_foundation.items
+    build_recipe: jet_pkg_model.build_recipe
+}
+use {
+    lifecycle
+    merge: jet_pkg_model.merge
+    ref_spec: jet_pkg_model.ref_spec
 }
 
+PromptPathMode: enum {
+    Short,
+    Full,
+}
+
+PromptStripMode: enum {
+    Off,
+    On,
+}
+
+// The runnable environment plan, sharing captured image declarations with
+// the evaluator rather than maintaining another model.
+EnvPlan: struct {
+    table: ref_spec.SourceTable,
+    // The source files that contributed to this graph, relative to the
+    // environment root and in deterministic discovery order.
+    source_files: [String],
+    // The semantic identity of the Package graph that produced this plan.
+    // Legacy environment plans have no Package authority and keep this None.
+    graph_identity: String?,
+    // Every typed environment read in the selected environment's root and
+    // discovered module contributions, in source/discovery order.
+    environment_reads: [shared.EnvironmentRead],
+    package_refs: [String],
+    // U20 adapter packages declared in `packages:`. Kept separate from refs
+    // because they have inline build identity and no provider selector.
+    adapters: [shared.AdapterPlan],
+    prompt: String?,
+    prompt_path: PromptPathMode,
+    prompt_strip: PromptStripMode,
+    // U14: captured images, with source-referent validation owned by
+    // the shared evaluator before the selected tier realizes them.
+    images: [shared.ImagePlan],
+    // Every captured dev-supervised `Service` in the selected environment,
+    // in source order. `jetpack services <verb>`'s health gate is the only
+    // consumer.
+    dev_services: [shared.DevServicePlan],
+    // Every typed declaration
+    // in the selected environment's one `secrets:` map, in source order.
+    // Activation validates policy and source presence; the runtime Prelude
+    // resolves composed declarations on each `get` read.
+    secrets: [shared.SecretSpec],
+    // Typed lifecycle facts for activation, checks, and reload.
+    lifecycle: lifecycle.EnvironmentLifecycle,
+    // Named preset compositions from the selected environment before
+    // CLI/host selection.
+    presets: [shared.PresetSpec],
+    // Typed language-pack selections from the selected environment before
+    // catalog expansion.
+    languages: [shared.LanguageSpec],
+    // The preset selected by the evaluator/runtime, if one was requested.
+    selected_preset: shared.ResolvedPreset?,
+    // One evaluator-owned expansion shared by realization and trust. The
+    // `language_packs` field remains as a compatibility view for existing
+    // environment consumers; it is populated from this expansion.
+    language_expansion: shared.LanguageExpansion,
+    // Expanded language packs, kept in the plan for disclosure and hashing.
+    language_packs: [shared.LanguagePack],
+    // Exact typed language projection, including included/omitted tools and
+    // changed selection facts. Consumers must use this instead of reparsing
+    // the source or reconstructing pack defaults.
+    language_projections: [shared.LanguageProjection],
+    // Managed environment-file declarations from the selected environment
+    // before `jet env sync` applies them.
+    files: [shared.ManagedFile],
+    // Typed integrations from the selected environment
+    // before host realization.
+    integrations: [shared.EnvironmentIntegration],
+    integration_facts: shared.IntegrationFactProjection,
+    // Source-backed package-generation declarations. These
+    // remain separate from the selected environment preset.
+    package_profiles: [shared.PackageProfileSpec],
+    environment_names: [String],
+    // The one environment module whose packages/settings are active for this
+    // plan. `dev` is the deterministic beginner default when present.
+    active_environment: String?,
+    // Module names that contributed the selected environment module, in source order.
+    active_environment_provenance: [String],
+}
+
+EnvironmentFacts: struct {
+    environment_names: [String]{[String]{}},
+    active_environment: String?{None},
+    active_environment_provenance: [String]{[String]{}},
+    source_files: [String]{[String]{}},
+    // Every typed environment read retained for discovery and reporting from
+    // the selected environment. Consumers must use this projection instead of
+    // lexing `env.jet` again.
+    environment_reads: [shared.EnvironmentRead]{[shared.EnvironmentRead]{}},
+    dev_services: [shared.DevServicePlan]{[shared.DevServicePlan]{}},
+    lifecycle: lifecycle.EnvironmentLifecycle{lifecycle.EnvironmentLifecycle{}},
+    presets: [shared.PresetSpec]{[shared.PresetSpec]{}},
+    languages: [shared.LanguageSpec]{[shared.LanguageSpec]{}},
+    selected_preset: shared.ResolvedPreset?{None},
+    language_expansion: shared.LanguageExpansion{shared.LanguageExpansion{}},
+    language_packs: [shared.LanguagePack]{[shared.LanguagePack]{}},
+    language_projections: [shared.LanguageProjection]{[shared.LanguageProjection]{}},
+    files: [shared.ManagedFile]{[shared.ManagedFile]{}},
+    integrations: [shared.EnvironmentIntegration]{[shared.EnvironmentIntegration]{}},
+    integration_facts: shared.IntegrationFactProjection{shared.IntegrationFactProjection{}},
+    package_profiles: [shared.PackageProfileSpec]{[shared.PackageProfileSpec]{}},
+}
+
+shared: module {
 // One `$NAME` read captured from a config surface. Environment variables are
 // always text, so the type is explicit in the plan instead of being inferred
 // again by an inspect or deploy consumer.
@@ -65,7 +174,7 @@ SecretSpec: struct {
         }
         default_profiles: if self.default == {
             .Unset -> ""
-            .PerProfile(values) -> envmodel_sorted_keys_of(values).join(",")
+            .PerProfile(values) -> shared.envmodel_sorted_keys_of(values).join(",")
         }
         generator: if self.generate == {
             .Unset -> "none"
@@ -125,7 +234,7 @@ SecretDefault: enum {
         debug: fn(self) -> String {
             if self == {
                 .Unset -> "None"
-                .PerProfile(values) -> "PerProfile {{ profiles: {envmodel_sorted_keys_of(values):Debug} }}"
+                .PerProfile(values) -> "PerProfile {{ profiles: {shared.envmodel_sorted_keys_of(values):Debug} }}"
             }
         }
     }
@@ -146,16 +255,6 @@ SecretGenerator: enum {
     }
 }
 
-PromptPathMode: enum {
-    Short,
-    Full,
-}
-
-PromptStripMode: enum {
-    Off,
-    On,
-}
-
 // One environment's non-entry facts from one source module. Keeping these
 // facts beside the environment name prevents sibling `env.<name>` modules
 // from leaking services, lifecycle, files, or variable reads into the one
@@ -166,7 +265,7 @@ EnvironmentContribution: struct {
     dev_services: [DevServicePlan],
     secrets: [SecretSpec],
     adapters: [AdapterPlan],
-    lifecycle: EnvironmentLifecycle,
+    lifecycle: lifecycle.EnvironmentLifecycle,
     presets: [PresetSpec],
     languages: [LanguageSpec],
     files: [ManagedFile],
@@ -175,14 +274,14 @@ EnvironmentContribution: struct {
 // The `(namespace, path)` key a contribution merges under, so `merge_all`
 // can combine same-keyed contributions from different modules.
 ModuleEntryKey: struct {
-    namespace: Namespace,
+    namespace: items.Namespace,
     path: String,
 }
 
 // One keyed contribution of one module.
 ModuleEntry: struct {
     key: ModuleEntryKey,
-    entry: EntryContribution,
+    entry: merge.EntryContribution,
 }
 
 // One module's contributions, keyed by `(namespace, path)`.
@@ -207,14 +306,14 @@ AdapterPlan: struct {
     name: String,
     // A source ref string such as `"./vendor/weirdctl"`.
     source: String,
-    deps: [Pkg],
+    deps: [merge.Pkg],
     recipe: AdapterRecipe,
 }
 
 AdapterRecipe: enum {
     Copy,
     Prebuilt(bin: String, as_name: String),
-    Build(recipe: BuildRecipe),
+    Build(recipe: build_recipe.BuildRecipe),
 }
 
 // `Recipe.copy(...)`: copy the staged source tree as-is.
@@ -237,8 +336,11 @@ DevServicePlan: struct {
     ports: [Int]{[Int]{}},
     // `run: ["program", "arg", …]` — the executable and argv that start the
     // service. Falls back to the built-in catalog when the name matches a
-    // known service and this is unset.
+    // known service and neither this nor `run_output` is set.
     run: [String]?{None},
+    // `run: outputs.<name>` — the package's own Service Output of that name,
+    // built and run in place of a command. Set only when `run` is not.
+    run_output: String?{None},
     // `shutdown: .Term(...)`/`.Kill` — typed process shutdown policy. Falls
     // back to a bounded TERM-then-KILL sequence when unset.
     shutdown: ShutdownPolicy?{None},
@@ -337,102 +439,10 @@ ImageEnvVar: struct {
     value: String,
 }
 
-// The runnable environment plan, sharing captured image declarations with
-// the evaluator rather than maintaining another model.
-EnvPlan: struct {
-    table: SourceTable,
-    // The source files that contributed to this graph, relative to the
-    // environment root and in deterministic discovery order.
-    source_files: [String],
-    // The semantic identity of the Package graph that produced this plan.
-    // Legacy environment plans have no Package authority and keep this None.
-    graph_identity: String?,
-    // Every typed environment read in the selected environment's root and
-    // discovered module contributions, in source/discovery order.
-    environment_reads: [EnvironmentRead],
-    package_refs: [String],
-    // U20 adapter packages declared in `packages:`. Kept separate from refs
-    // because they have inline build identity and no provider selector.
-    adapters: [AdapterPlan],
-    prompt: String?,
-    prompt_path: PromptPathMode,
-    prompt_strip: PromptStripMode,
-    // U14: captured images, with source-referent validation owned by
-    // the shared evaluator before the selected tier realizes them.
-    images: [ImagePlan],
-    // Every captured dev-supervised `Service` in the selected environment,
-    // in source order. `jetpack services <verb>`'s health gate is the only
-    // consumer.
-    dev_services: [DevServicePlan],
-    // Every typed declaration
-    // in the selected environment's one `secrets:` map, in source order.
-    // Activation validates policy and source presence; the runtime Prelude
-    // resolves composed declarations on each `get` read.
-    secrets: [SecretSpec],
-    // Typed lifecycle facts for activation, checks, and reload.
-    lifecycle: EnvironmentLifecycle,
-    // Named preset compositions from the selected environment before
-    // CLI/host selection.
-    presets: [PresetSpec],
-    // Typed language-pack selections from the selected environment before
-    // catalog expansion.
-    languages: [LanguageSpec],
-    // The preset selected by the evaluator/runtime, if one was requested.
-    selected_preset: ResolvedPreset?,
-    // One evaluator-owned expansion shared by realization and trust. The
-    // `language_packs` field remains as a compatibility view for existing
-    // environment consumers; it is populated from this expansion.
-    language_expansion: LanguageExpansion,
-    // Expanded language packs, kept in the plan for disclosure and hashing.
-    language_packs: [LanguagePack],
-    // Exact typed language projection, including included/omitted tools and
-    // changed selection facts. Consumers must use this instead of reparsing
-    // the source or reconstructing pack defaults.
-    language_projections: [LanguageProjection],
-    // Managed environment-file declarations from the selected environment
-    // before `jet env sync` applies them.
-    files: [ManagedFile],
-    // Typed integrations from the selected environment
-    // before host realization.
-    integrations: [EnvironmentIntegration],
-    integration_facts: IntegrationFactProjection,
-    // Source-backed package-generation declarations. These
-    // remain separate from the selected environment preset.
-    package_profiles: [PackageProfileSpec],
-    environment_names: [String],
-    // The one environment module whose packages/settings are active for this
-    // plan. `dev` is the deterministic beginner default when present.
-    active_environment: String?,
-    // Module names that contributed the selected environment module, in source order.
-    active_environment_provenance: [String],
-}
-
-EnvironmentFacts: struct {
-    environment_names: [String]{[String]{}},
-    active_environment: String?{None},
-    active_environment_provenance: [String]{[String]{}},
-    source_files: [String]{[String]{}},
-    // Every typed environment read retained for discovery and reporting from
-    // the selected environment. Consumers must use this projection instead of
-    // lexing `env.jet` again.
-    environment_reads: [EnvironmentRead]{[EnvironmentRead]{}},
-    dev_services: [DevServicePlan]{[DevServicePlan]{}},
-    lifecycle: EnvironmentLifecycle{EnvironmentLifecycle{}},
-    presets: [PresetSpec]{[PresetSpec]{}},
-    languages: [LanguageSpec]{[LanguageSpec]{}},
-    selected_preset: ResolvedPreset?{None},
-    language_expansion: LanguageExpansion{LanguageExpansion{}},
-    language_packs: [LanguagePack]{[LanguagePack]{}},
-    language_projections: [LanguageProjection]{[LanguageProjection]{}},
-    files: [ManagedFile]{[ManagedFile]{}},
-    integrations: [EnvironmentIntegration]{[EnvironmentIntegration]{}},
-    integration_facts: IntegrationFactProjection{IntegrationFactProjection{}},
-    package_profiles: [PackageProfileSpec]{[PackageProfileSpec]{}},
-}
-
 // The keys of a string map in byte order.
 envmodel_sorted_keys_of: fn(values: [String:String]) -> [String] {
     ^keys: values.keys().to_list()
     keys.sort()
     keys
+}
 }

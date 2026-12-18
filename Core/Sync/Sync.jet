@@ -85,6 +85,12 @@ RowPolicy: struct {
 
 // ---- SyncText: an RGA sequence of single-scalar atoms --------------------
 
+/// A text document holding `value`, written by `replica`; a blank or control-character replica, or text over 1 MiB, gives an invalid document.
+///
+/// ```jet
+/// doc: text_new("a", "hi")
+/// text_show(doc) // => SyncText(hi)
+/// ```
 text_new: fn(replica: String, value: String) -> SyncText {
     doc: SyncText{atoms: [SyncTextAtom]{}, valid: true}
     if !valid_token(replica) || value.len() > MAX_TEXT { return invalid_text() }
@@ -93,9 +99,14 @@ text_new: fn(replica: String, value: String) -> SyncText {
     insert_after(doc, replica, "", inserted)
 }
 
-// Replace the whole document: every visible character becomes a tombstone and
-// the new text is written at the start, so a replica that never saw the
-// tombstones still converges after a merge.
+/// Replace the whole document: every visible character becomes a tombstone and
+/// the new text is written at the start, so a replica that never saw the
+/// tombstones still converges after a merge.
+///
+/// ```jet
+/// doc: text_new("a", "hi")
+/// text_show(text_set(doc, "b", "yo")) // => SyncText(yo)
+/// ```
 text_set: fn(doc: SyncText, replica: String, value: String) -> SyncText {
     if !doc.valid || !valid_token(replica) || value.len() > MAX_TEXT { return doc.copy() }
     inserted: scalars(value)
@@ -106,10 +117,15 @@ text_set: fn(doc: SyncText, replica: String, value: String) -> SyncText {
     insert_after(deleted, replica, "", inserted)
 }
 
-// One edit at a visible position: delete `delete_count` characters starting
-// at `index` (Unicode scalar positions), then insert `value` there. The insert
-// anchors to the character before the edited range, so it survives a
-// concurrent edit of that range.
+/// One edit at a visible position: delete `delete_count` characters starting
+/// at `index` (Unicode scalar positions), then insert `value` there. The insert
+/// anchors to the character before the edited range, so it survives a
+/// concurrent edit of that range.
+///
+/// ```jet
+/// doc: text_new("a", "hi")
+/// text_show(text_edit(doc, "b", 0, 1, "H")) // => SyncText(Hi)
+/// ```
 text_edit: fn(doc: SyncText, replica: String, index: Int, delete_count: Int, value: String) -> SyncText {
     if !doc.valid || !valid_token(replica) || index < 0 || delete_count < 0 || value.len() > MAX_TEXT {
         return doc.copy()
@@ -131,9 +147,17 @@ text_edit: fn(doc: SyncText, replica: String, index: Int, delete_count: Int, val
     insert_after(deleted, replica, anchor, inserted)
 }
 
-// Union of both atom sets. Nothing is dropped; a deletion seen by either side
-// stays. One identity with two readings (a replica name reused by two
-// writers) or an atom whose anchor is missing makes the merge invalid.
+/// Union of both atom sets. Nothing is dropped; a deletion seen by either side
+/// stays. One identity with two readings (a replica name reused by two
+/// writers) or an atom whose anchor is missing makes the merge invalid.
+///
+/// ```jet
+/// base: text_new("a", "hi")
+/// ours: text_edit(base, "a", 0, 1, "H")
+/// theirs: text_edit(base, "b", 2, 0, "!")
+/// text_show(text_merge(ours, theirs)) // => SyncText(Hi!)
+/// text_show(text_merge(theirs, ours)) // => SyncText(Hi!)
+/// ```
 text_merge: fn(left: SyncText, right: SyncText) -> SyncText {
     if !left.valid || !right.valid { return invalid_text() }
     ^merged: [String:SyncTextAtom]{}
@@ -165,6 +189,11 @@ text_merge: fn(left: SyncText, right: SyncText) -> SyncText {
     doc
 }
 
+/// The visible text, as `SyncText(...)`; an invalid document shows as `SyncError(invalid SyncText)`.
+///
+/// ```jet
+/// text_show(text_new("a", "hi")) // => SyncText(hi)
+/// ```
 text_show: fn(doc: SyncText) -> String {
     if !doc.valid { return "SyncError(invalid SyncText)" }
     ^out: ""
@@ -172,8 +201,13 @@ text_show: fn(doc: SyncText) -> String {
     "SyncText({out})"
 }
 
-// The highest counter each replica has written. This is a Lamport clock, not
-// a vector clock: it orders writes but cannot decide causality.
+/// The highest counter each replica has written. This is a Lamport clock, not
+/// a vector clock: it orders writes but cannot decide causality.
+///
+/// ```jet
+/// doc: text_edit(text_new("a", "hi"), "b", 2, 0, "!")
+/// text_metadata(doc) // => LamportClock(a=2,b=3)
+/// ```
 text_metadata: fn(doc: SyncText) -> String {
     if !doc.valid { return "SyncError(invalid SyncText)" }
     ^clocks: [String:Int]{}
@@ -194,12 +228,24 @@ text_metadata: fn(doc: SyncText) -> String {
 
 // ---- SyncCounter: per-replica positive/negative maxima (PN-counter) -------
 
+/// A counter at `value`, counted to `replica`.
+///
+/// ```jet
+/// counter: counter_new("a", 5)
+/// counter_value(counter) // => 5
+/// ```
 counter_new: fn(replica: String, value: Int) -> SyncCounter {
     if !valid_token(replica) { return invalid_counter() }
     counter: SyncCounter{counts: [String:CounterCount]{}, valid: true}
     counter_inc(counter, replica, value)
 }
 
+/// `counter` with `delta`, which may be negative, added for `replica`.
+///
+/// ```jet
+/// counter: counter_inc(counter_new("a", 5), "b", -2)
+/// counter_value(counter) // => 3
+/// ```
 counter_inc: fn(counter: SyncCounter, replica: String, delta: Int) -> SyncCounter {
     if !counter.valid || !valid_token(replica) { return counter.copy() }
     ^count: counter.counts.get(replica) ?? CounterCount{positive: 0, negative: 0}
@@ -221,6 +267,14 @@ counter_inc: fn(counter: SyncCounter, replica: String, delta: Int) -> SyncCounte
     updated
 }
 
+/// Both counters' counts, taking each replica's larger increments and decrements.
+///
+/// ```jet
+/// base: counter_new("a", 5)
+/// left: counter_inc(base, "a", 1)
+/// right: counter_inc(base, "b", 2)
+/// counter_value(counter_merge(left, right)) // => 8
+/// ```
 counter_merge: fn(left: SyncCounter, right: SyncCounter) -> SyncCounter {
     if !left.valid || !right.valid { return invalid_counter() }
     ^counts: [String:CounterCount]{}
@@ -243,6 +297,11 @@ counter_merge: fn(left: SyncCounter, right: SyncCounter) -> SyncCounter {
     merged
 }
 
+/// The counter's total; 0 for an invalid counter.
+///
+/// ```jet
+/// counter_value(counter_new("a", 5)) // => 5
+/// ```
 counter_value: fn(counter: SyncCounter) -> Int {
     if !counter.valid { return 0 }
     counter_total(counter) ?? 0
@@ -250,31 +309,59 @@ counter_value: fn(counter: SyncCounter) -> Int {
 
 // ---- SyncMap: last-writer-wins registers under a map-wide Lamport clock ---
 
+/// An empty map.
+///
+/// ```jet
+/// map_show(map_new()) // => SyncMap()
+/// ```
 map_new: fn() -> SyncMap { SyncMap{entries: [String:LWW]{}, valid: true} }
 
-// A write takes the next clock past every entry the map has observed, so a
-// write after a remote observation never loses to that older value.
+/// A write takes the next clock past every entry the map has observed, so a
+/// write after a remote observation never loses to that older value.
+///
+/// ```jet
+/// map: map_set(map_new(), "title", "Draft")
+/// map_show(map) // => SyncMap(title=Draft)
+/// ```
 map_set: fn(map: SyncMap, key: String, value: String) -> SyncMap {
     if !map.valid || !valid_token(key) || value.len() > MAX_TEXT { return map.copy() }
     write_entry(map, key, LWW{value: value.copy(), clock: 0, writer: "local", deleted: false})
 }
 
-// Delete by writing a tombstone at the next clock.
+/// Delete by writing a tombstone at the next clock.
+///
+/// ```jet
+/// map: map_delete(map_set(map_new(), "title", "Draft"), "title")
+/// map_get(map, "title") ?? "absent" // => absent
+/// ```
 map_delete: fn(map: SyncMap, key: String) -> SyncMap {
     if !map.valid || !valid_token(key) { return map.copy() }
     write_entry(map, key, LWW{value: "", clock: 0, writer: "local", deleted: true})
 }
 
-// An invalid map answers nothing, like its show; a deleted key is absent.
+/// An invalid map answers nothing, like its show; a deleted key is absent.
+///
+/// ```jet
+/// map: map_set(map_new(), "title", "Draft")
+/// map_get(map, "title") ?? "absent" // => Draft
+/// map_get(map, "owner") ?? "absent" // => absent
+/// ```
 map_get: fn(map: SyncMap, key: String) -> String? {
     if !map.valid { return None }
     entry: map.entries.get(key) ?? return None
     if entry.deleted { return None }
-    Val(entry.value)
+    Val(entry.value.copy())
 }
 
-// Per key the larger clock wins. Equal clocks order by writer; one writer's
-// fork lets a deletion win, then orders by value.
+/// Per key the larger clock wins. Equal clocks order by writer; one writer's
+/// fork lets a deletion win, then orders by value.
+///
+/// ```jet
+/// base: map_set(map_new(), "title", "Draft")
+/// left: map_set(base, "title", "Final")
+/// right: map_set(base, "owner", "ada")
+/// map_show(map_merge(left, right)) // => SyncMap(owner=ada,title=Final)
+/// ```
 map_merge: fn(left: SyncMap, right: SyncMap) -> SyncMap {
     if !left.valid || !right.valid { return invalid_map() }
     ^entries: [String:LWW]{}
@@ -305,6 +392,12 @@ map_merge: fn(left: SyncMap, right: SyncMap) -> SyncMap {
     SyncMap{entries: entries, valid: true}
 }
 
+/// The live entries in key order, as `SyncMap(key=value,...)`; an invalid map shows as `SyncError(invalid SyncMap)`.
+///
+/// ```jet
+/// map: map_set(map_set(map_new(), "b", "2"), "a", "1")
+/// map_show(map) // => SyncMap(a=1,b=2)
+/// ```
 map_show: fn(map: SyncMap) -> String {
     if !map.valid { return "SyncError(invalid SyncMap)" }
     ^keys: [String]{}
@@ -322,8 +415,19 @@ map_show: fn(map: SyncMap) -> String {
 
 // ---- SyncList: an add-wins set of (replica, value) items in one order -----
 
+/// An empty list.
+///
+/// ```jet
+/// list_show(list_new()) // => SyncList()
+/// ```
 list_new: fn() -> SyncList { SyncList{items: [RGAItem]{}, valid: true} }
 
+/// `list` with `value` added for `replica`; adding the same pair again changes nothing.
+///
+/// ```jet
+/// list: list_push(list_new(), "a", "milk")
+/// list_show(list_push(list, "a", "milk")) // => SyncList(a:milk)
+/// ```
 list_push: fn(list: SyncList, replica: String, value: String) -> SyncList {
     if !list.valid || !valid_token(replica) || value.len() > MAX_TEXT { return list.copy() }
     loop item in list.items {
@@ -333,6 +437,13 @@ list_push: fn(list: SyncList, replica: String, value: String) -> SyncList {
     SyncList{items: insert_item(list.items, RGAItem{replica: replica.copy(), value: value.copy()}), valid: true}
 }
 
+/// Every item of both lists, once each, ordered by replica then value.
+///
+/// ```jet
+/// left: list_push(list_new(), "b", "eggs")
+/// right: list_push(list_new(), "a", "milk")
+/// list_show(list_merge(left, right)) // => SyncList(a:milk|b:eggs)
+/// ```
 list_merge: fn(left: SyncList, right: SyncList) -> SyncList {
     if !left.valid || !right.valid { return invalid_list() }
     ^items: [RGAItem]{}
@@ -351,6 +462,11 @@ list_merge: fn(left: SyncList, right: SyncList) -> SyncList {
     SyncList{items: items, valid: true}
 }
 
+/// The items in order, as `SyncList(replica:value|...)`; an invalid list shows as `SyncError(invalid SyncList)`.
+///
+/// ```jet
+/// list_show(list_push(list_new(), "a", "milk")) // => SyncList(a:milk)
+/// ```
 list_show: fn(list: SyncList) -> String {
     if !list.valid { return "SyncError(invalid SyncList)" }
     ^out: ""
@@ -363,8 +479,20 @@ list_show: fn(list: SyncList) -> String {
 
 // ---- RowPolicy: closed allow/deny action list ------------------------------
 
+/// A policy with no rules, which allows every action.
+///
+/// ```jet
+/// policy_allows(policy_new(), "read") // => true
+/// ```
 policy_new: fn() -> RowPolicy { RowPolicy{allow: [String]{}, deny: [String]{}} }
 
+/// `policy` with `action` allowed; once any action is allowed, only allowed actions are.
+///
+/// ```jet
+/// policy: policy_grant(policy_new(), "read")
+/// policy_allows(policy, "read") // => true
+/// policy_allows(policy, "write") // => false
+/// ```
 policy_grant: fn(policy: RowPolicy, action: String) -> RowPolicy {
     if action.len() == 0 || contains(policy.allow, action) { return policy.copy() }
     ^allow: policy.allow.copy()
@@ -372,6 +500,12 @@ policy_grant: fn(policy: RowPolicy, action: String) -> RowPolicy {
     RowPolicy{allow: allow, deny: policy.deny.copy()}
 }
 
+/// `policy` with `action` denied; a denial beats any grant, and `*` denies every action.
+///
+/// ```jet
+/// policy: policy_deny(policy_grant(policy_new(), "read"), "read")
+/// policy_allows(policy, "read") // => false
+/// ```
 policy_deny: fn(policy: RowPolicy, action: String) -> RowPolicy {
     if action.len() == 0 || contains(policy.deny, action) { return policy.copy() }
     ^deny: policy.deny.copy()
@@ -379,6 +513,12 @@ policy_deny: fn(policy: RowPolicy, action: String) -> RowPolicy {
     RowPolicy{allow: policy.allow.copy(), deny: deny}
 }
 
+/// `policy` with every grant and denial of `action` removed.
+///
+/// ```jet
+/// policy: policy_revoke(policy_grant(policy_new(), "read"), "read")
+/// policy_show(policy) // => allow=0 deny=0
+/// ```
 policy_revoke: fn(policy: RowPolicy, action: String) -> RowPolicy {
     ^allow: [String]{}
     loop item in policy.allow.copy() {
@@ -391,6 +531,13 @@ policy_revoke: fn(policy: RowPolicy, action: String) -> RowPolicy {
     RowPolicy{allow: allow, deny: deny}
 }
 
+/// True when `policy` allows `action`.
+///
+/// ```jet
+/// policy: policy_deny(policy_new(), "delete")
+/// policy_allows(policy, "read") // => true
+/// policy_allows(policy, "delete") // => false
+/// ```
 policy_allows: fn(policy: RowPolicy, action: String) -> Bool {
     loop d in policy.deny {
         if d == action || d == "*" { return false }
@@ -402,6 +549,11 @@ policy_allows: fn(policy: RowPolicy, action: String) -> Bool {
     false
 }
 
+/// How many actions the policy allows and denies.
+///
+/// ```jet
+/// policy_show(policy_deny(policy_grant(policy_new(), "read"), "delete")) // => allow=1 deny=1
+/// ```
 policy_show: fn(policy: RowPolicy) -> String {
     "allow={policy.allow.len()} deny={policy.deny.len()}"
 }
@@ -536,7 +688,11 @@ priv text_visible: fn(doc: SyncText) -> [Int] {
     visible
 }
 
-// The document-wide Lamport clock: the largest counter any replica wrote.
+/// The document-wide Lamport clock: the largest counter any replica wrote.
+///
+/// ```jet
+/// text_clock(text_new("a", "hi")) // => 2
+/// ```
 text_clock: fn(doc: SyncText) -> Int {
     ^clock: 0
     loop atom in doc.atoms {

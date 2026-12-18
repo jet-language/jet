@@ -8,6 +8,7 @@
 use {
     files: core.files
     crypto: core.crypto
+    http: core.http
     http_client: core.http.client
 }
 
@@ -166,7 +167,7 @@ NixCacheEndpoint: struct {
                 if store_dir != None {
                     return Err(NixCacheError.new(.Metadata, "Nix cache-info repeats StoreDir"))
                 }
-                store_dir = Val(pair.after)
+                store_dir = Val(pair.after.move())
             }
         }
         dir: store_dir ?? return Err(NixCacheError.new(.Metadata, "Nix cache-info has no StoreDir"))
@@ -202,7 +203,7 @@ NixCacheEndpoint: struct {
             return Err(NixCacheError.new(.WrongKey, "Nix narinfo has no signature under a configured key name"))
         }
         verified: info.verified_signature(store_dir, self.trusted_keys) !! return Err(NixCacheError.new(.Signature, "Nix narinfo signature does not verify for {store_path}: {err.message()}"))
-        Ok(Val(FetchedInfo{info: info, fingerprint: fingerprint, key_id: verified.key_id, signature: verified.signature}))
+        Ok(Val(FetchedInfo{info: info, fingerprint: fingerprint, key_id: verified.key_id.move(), signature: verified.signature.move()}))
     }
 
     object_url: fn(self, relative: String) -> String NixCacheError! {
@@ -216,7 +217,7 @@ NixCacheEndpoint: struct {
 
     // Open one response. 404 and 410 are absence; callers judge other statuses.
     open: fn(self, url: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse? NixCacheError! {
-        request: http_client.request("GET", url).total_timeout(STORE_NIX_TRANSPORT_TIMEOUT_MS).redirects(0)
+        request: http_client.request("GET", url).total_timeout(STORE_NIX_TRANSPORT_TIMEOUT_MS * 1ms).redirects(0)
         response: http_client.send(request) !! return Err(NixCacheError.new(.Transport, "{err:Debug}"))
         if response.status() == 404 || response.status() == 410 { return Ok(None) }
         Ok(Val(response))
@@ -225,7 +226,8 @@ NixCacheEndpoint: struct {
     // Open bytes `first..=last` of one object, unencoded so the range counts
     // the stored bytes. 404 and 410 are absence; callers judge other statuses.
     open_range: fn(self, url: String, first: Int, last: Int) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse? NixCacheError! {
-        request: http_client.request("GET", url).header("Range", "bytes={first}-{last}").header("Accept-Encoding", "identity").total_timeout(STORE_NIX_TRANSPORT_TIMEOUT_MS).redirects(0)
+        range: http.HeaderValue.parse("bytes={first}-{last}") !! return Err(NixCacheError.new(.Transport, "{err:Debug}"))
+        request: http_client.request("GET", url).header("Range", range).header("Accept-Encoding", "identity").total_timeout(STORE_NIX_TRANSPORT_TIMEOUT_MS * 1ms).redirects(0)
         response: http_client.send(request) !! return Err(NixCacheError.new(.Transport, "{err:Debug}"))
         if response.status() == 404 || response.status() == 410 { return Ok(None) }
         Ok(Val(response))
@@ -388,7 +390,7 @@ store_nix_has_dot_component: fn(path: String) -> Bool {
 // The authority (host and port) of `rest` (`scheme://` already removed).
 store_nix_authority: fn(rest: String) -> String {
     parts: rest.split_once("/") ?? return rest
-    parts.before
+    parts.before.move()
 }
 
 store_nix_validate_endpoint: fn(endpoint: String) NixCacheError! {
@@ -410,14 +412,15 @@ store_nix_validate_endpoint: fn(endpoint: String) NixCacheError! {
     if store_nix_has_dot_component(path) || path.contains("//") || path.contains("%") {
         return Err(NixCacheError.new(.PathTraversal, "Nix cache endpoint path is unsafe"))
     }
-    if scheme == "https" {
-        return
-    }
-    if scheme == "http" {
-        if store_nix_http_host(authority) == {
-            "localhost" | "127.0.0.1" | "[::1]" | "::1" -> return
-            else -> {}
+    if scheme == {
+        "https" -> return
+        "http" -> {
+            if store_nix_http_host(authority) == {
+                "localhost" | "127.0.0.1" | "[::1]" | "::1" -> return
+                else -> {}
+            }
         }
+        else -> {}
     }
     Err(NixCacheError.new(.PathTraversal, "Nix cache endpoint must be HTTPS or loopback HTTP"))
 }
@@ -426,10 +429,10 @@ store_nix_http_host: fn(authority: String) -> String {
     if authority.starts_with("[") {
         inner: authority.removeprefix("[")
         bracketed: inner.split_once("]") ?? return inner
-        return bracketed.before
+        return bracketed.before.move()
     }
     host: authority.split_once(":") ?? return authority
-    host.before
+    host.before.move()
 }
 
 // Host and port syntax is checked here so malformed authorities keep their
@@ -462,8 +465,8 @@ store_nix_validate_relative_endpoint_url: fn(relative: String) NixCacheError! {
     ^path: relative
     ^query: ""
     if relative.split_once("?") == .Val(parts) {
-        path = parts.before
-        query = parts.after
+        path = parts.before.move()
+        query = parts.after.move()
     }
     ^rejected: path == "" || path.starts_with("/") || path.contains("//") || path.contains("\\")
     loop byte in path.bytes() {
@@ -512,7 +515,7 @@ store_nix_validate_store_path: fn(value: String, store_dir: String) NixCacheErro
 
 store_nix_store_basename: fn(value: String) -> String NixCacheError! {
     ^basename: value
-    if value.cut_last("/") == .Val(split) { basename = split.after }
+    if value.cut_last("/") == .Val(split) { basename = split.after.move() }
     raw: basename.bytes()
     if raw.len() < 34 || (Int{raw[32]}) != 45 {
         return Err(NixCacheError.new(.PathTraversal, "Nix StorePath basename is malformed"))

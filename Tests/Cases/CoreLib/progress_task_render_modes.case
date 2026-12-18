@@ -1,0 +1,51 @@
+# Claim: ProgressTask shares stderr output rules across non-TTY and TTY modes:
+# NO_COLOR strips ANSI escapes, FORCE_COLOR keeps them, JET_MACHINE_OUTPUT=1
+# suppresses all progress frames, default templates include the unit when set,
+# non-transient TTY tasks redraw in place and close with a newline, and
+# transient TTY tasks clear their line in place with CSI 2K on settle.
+# Hand-derived: draw advances 1/2 -> 2/2, xfer advances 2/4 B -> 4/4 B, scan
+# advances 1/2 -> 2/2 and clears with CR + ESC[2K on a terminal before "done".
+fixture: ProgressTaskRenderModes.fixture
+requires: os:unix
+step plain: jet run run.jet
+env: NO_COLOR=1
+unset: FORCE_COLOR
+unset: JET_MACHINE_OUTPUT
+exit: 0
+stdout: = "done\n"
+stderr: ~ "draw 1/2\ndraw 2/2\n" # NO_COLOR strips ANSI from custom template
+stderr: ~ "xfer 50% 2/4 B elapsed " # default format includes unit on first update
+stderr: ~ "xfer 100% 4/4 B elapsed " # default format includes unit on second update
+stderr: ~ "scan 1/2\nscan 2/2\n" # off a terminal each update is its own line
+stderr: !~ "\u001b[" # NO_COLOR emits no ANSI escape sequences off a terminal
+stderr: !~ "\r" # off a terminal never redraws with carriage return
+step forced: jet run run.jet
+unset: NO_COLOR
+env: FORCE_COLOR=1
+unset: JET_MACHINE_OUTPUT
+exit: 0
+stdout: = "done\n"
+stderr: ~ "\u001b[1mdraw\u001b[0m 1/2\n\u001b[1mdraw\u001b[0m 2/2\n" # FORCE_COLOR keeps ANSI off a terminal
+step machine: jet run run.jet
+unset: NO_COLOR
+unset: FORCE_COLOR
+env: JET_MACHINE_OUTPUT=1
+exit: 0
+stdout: = "done\n"
+stderr: empty # machine output suppresses all progress frames
+step tty_plain: jet run run.jet
+env: NO_COLOR=1
+unset: FORCE_COLOR
+unset: JET_MACHINE_OUTPUT
+pty: true
+exit: 0
+stdout: ~ "\rdraw 1/2\rdraw 2/2\r\n" # non-transient TTY task redraws in place and closes with newline
+stdout: ~ "\rxfer 50% 2/4 B elapsed " # TTY default format includes unit
+stdout: ~ "\rscan 1/2\rscan 2/2\r\u001b[2Kdone" # transient TTY task clears its line in place with CSI 2K
+step tty_forced: jet run run.jet
+unset: NO_COLOR
+env: FORCE_COLOR=1
+unset: JET_MACHINE_OUTPUT
+pty: true
+exit: 0
+stdout: ~ "\r\u001b[1mdraw\u001b[0m 1/2\r\u001b[1mdraw\u001b[0m 2/2\r\n" # FORCE_COLOR keeps ANSI on a terminal

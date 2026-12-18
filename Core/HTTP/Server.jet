@@ -5,11 +5,13 @@ use {
     log: core.log
     core.http.[Body, Header, Headers, HTTPError, HTTPRequest, HTTPResponse]
     json_codec: core.encoding.json
+    predicate: core.predicate
     route_url: core.net.url
     server_tls: core.net.tls
-    core.encoding.[Dyn]
+    core.encoding.[Dyn, Encode]
     core.prelude.[SourceLocation]
     rt: jet.runtime.time
+    net_rt: jet.runtime.net
     realtime_rt: jet.runtime.rt
     sys_rt: jet.runtime.sys
     term_rt: jet.runtime.term
@@ -135,6 +137,10 @@ priv C_MAX_FIELDS: 100
 
 priv C_MAX_BODY_BYTES: 1048576
 
+// A request body of more bytes than this is read as the handler takes it
+// (body_pump); a smaller one is read whole before the handler runs.
+priv C_HELD_BODY_BYTES: 65536
+
 priv C_MAX_CHUNK_DIGITS: 8
 
 priv C_READ_BYTES: 16384
@@ -224,6 +230,12 @@ HTTPErrorRecord: struct {
     public_message: String,
     detail: String,
 
+    /// Emits this error record as structured fields via `core.log.error_fields`.
+    ///
+    /// ```jet
+    /// rec: HTTPErrorRecord{request_id: "r1", method: "GET", path: "/items", status: 500, public_message: "Internal error", detail: "db closed"}
+    /// rec.log()
+    /// ```
     log: fn(self) -[Log]> {
         log.error_fields(
             "http request failed",
@@ -252,6 +264,12 @@ HTTPReadiness: enum {
     Closed,
 
     impl Display {
+        /// Renders the readiness probe word (`not ready`, `ready`, `draining`, or `closed`).
+        ///
+        /// ```jet
+        /// HTTPReadiness.Ready.display() // => ready
+        /// HTTPReadiness.Draining.display() // => draining
+        /// ```
         display: fn(self) -> String { readiness_word(self) }
     }
 }
@@ -265,6 +283,13 @@ priv HTTPHandlerCell: struct {
 HTTPHandler: struct {
     __cell: Shared<HTTPHandlerCell>,
 
+    /// Invokes the underlying handler function with `request`.
+    ///
+    /// ```jet
+    /// call: fn(h: HTTPHandler) -[Net, FS.Read, State]> HTTPResponse HTTPError! { Ok(h.handle(http.__request("GET", "/"))!) }
+    /// res: call(__handler(fn(req: HTTPRequest) { Ok(response(200, "ok")) })) !! panic("handler failed")
+    /// res.status() // => 200
+    /// ```
     handle: fn(self, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError! {
         guard: self.__cell.guard_read()
         guard.value.call(request)!
@@ -276,6 +301,10 @@ HTTPHandler: struct {
 // HTTPHandlerNew role (Sema Lambdas.jet sema_expression_lambda_http_handler).
 #Builtin.Role(.HTTPHandlerNew) priv __handler: fn(call: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!) -> HTTPHandler {
     HTTPHandler{__cell: Shared{HTTPHandlerCell{call: call.move()}}}
+}
+
+priv __handler_any: fn(call: ^^fn(HTTPRequest) -> HTTPResponse HTTPError!) -> HTTPHandler {
+    __handler(fn(__jet_app_call: HTTPRequest) { call(__jet_app_call)! })
 }
 
 priv HTTPSegment: enum {
@@ -384,12 +413,22 @@ HTTPMux: struct {
 
     /// Registers an operator-side sink invoked whenever the HTTP boundary
     /// records a failure with its full `detail()`.
+    ///
+    /// ```jet
+    /// attach: fn(mux: HTTPMux) { mux.on_error(fn(rec) -[]> { _: rec.status }) }
+    /// attach(mux_new())
+    /// ```
     on_error: fn(self, sink: ^^fn(HTTPErrorRecord) -[]>) {
         ^guard: self.__state.guard_edit()
         guard.value.error_sinks.push(^^sink)
     }
 
     /// Returns the operator-side error records captured by this mux.
+    ///
+    /// ```jet
+    /// count: fn(mux: HTTPMux) -> Int { mux.error_records().len() }
+    /// count(mux_new()) // => 0
+    /// ```
     error_records: fn(self) -> [HTTPErrorRecord] {
         guard: self.__state.guard_read()
         guard.value.errors.copy()
@@ -398,6 +437,11 @@ HTTPMux: struct {
     /// Turns any `Display` + `Debug` failure into an HTTP response carrying only
     /// `"{error}"` (`Display`) while recording `"{error:Debug}"` (`Debug`) (with its cause chain)
     /// for operators.
+    ///
+    /// ```jet
+    /// make: fn(mux: HTTPMux) -> HTTPResponse { mux.respond_error(http.__request("GET", "/"), 500, HTTPError.InvalidFraming) }
+    /// make(mux_new()).status() // => 500
+    /// ```
     respond_error: fn<E: [Display, Debug]>(self, request: HTTPRequest, status: Int, error: E) -> HTTPResponse {
         mux_record_error_response(self, request, status, error)
     }
@@ -535,30 +579,72 @@ HTTPServer: struct {
     __done: Sender<Int>,
     __finished: Receiver<Int>,
 
+    /// Returns the bound listener's local socket address while the server is open.
+    ///
+    /// ```jet
+    /// check: fn(srv: HTTPServer) -[Net, State.Replace]> String HTTPError! {
+    ///     addr: srv.local_addr()!
+    ///     _: srv.shutdown()!
+    ///     Ok(addr)
+    /// }
+    /// addr: check(server_bind("127.0.0.1:0", mux_new(), None, None) !! panic("bind")) !! panic("addr")
+    /// addr.starts_with("127.0.0.1:") // => true
+    /// ```
     local_addr: fn(self) -[Net]> String HTTPError! {
         listener: server_listener(self) ?? return Err(.IO{operation: "local address: the server has stopped serving, so its listener is closed"})
         listener.local_addr() !! return Err(.IO{operation: "local address: {err:Debug}"})
     }
 
-    // What a readiness probe reads now (HTTPReadiness). It does no I/O.
+    /// Returns the server's current readiness state without performing I/O.
+    ///
+    /// ```jet
+    /// check: fn(srv: HTTPServer) -[Net, State.Replace]> HTTPReadiness HTTPError! {
+    ///     state: srv.readiness()
+    ///     _: srv.shutdown()!
+    ///     Ok(state)
+    /// }
+    /// state: check(server_bind("127.0.0.1:0", mux_new(), None, None) !! panic("bind")) !! panic("readiness")
+    /// state == .NotReady // => true
+    /// ```
     readiness: fn(self) -> HTTPReadiness { server_readiness(self.__state) }
 
     /// Registers an operator-side error sink on this server's mux.
+    ///
+    /// ```jet
+    /// attach: fn(srv: HTTPServer) -[Net, State.Replace]> HTTPError! {
+    ///     srv.on_error(fn(rec) -[]> { _: rec.status })
+    ///     _: srv.shutdown()!
+    ///     Ok()
+    /// }
+    /// attach(server_bind("127.0.0.1:0", mux_new(), None, None) !! panic("bind")) !! panic("attach")
+    /// ```
     on_error: fn(self, sink: ^^fn(HTTPErrorRecord) -[]>) {
         self.__mux.on_error(^^sink)
     }
 
     /// Returns the operator-side error records captured by this server's mux.
+    ///
+    /// ```jet
+    /// count: fn(srv: HTTPServer) -[Net, State.Replace]> Int HTTPError! {
+    ///     n: srv.error_records().len()
+    ///     _: srv.shutdown()!
+    ///     Ok(n)
+    /// }
+    /// n: count(server_bind("127.0.0.1:0", mux_new(), None, None) !! panic("bind")) !! panic("count")
+    /// n // => 0
+    /// ```
     error_records: fn(self) -> [HTTPErrorRecord] { self.__mux.error_records() }
 
-    // Each admitted connection is served by its own task, so a held
-    // connection does not hold up the next; one over the connection limits
-    // is answered 503 and closed. A connection's task shields its request
-    // from cancellation, so a delivered signal (which cancels every task)
-    // stops accepting while the requests in flight are answered. Serving
-    // then waits up to one connection deadline for them; the report counts
-    // the connections still open after that as canceled. What the app runs
-    // as it stops (`__on_stop`) has the rest of that time.
+    /// Accepts and serves HTTP connections until shutdown or cancellation, returning the shutdown report.
+    ///
+    /// ```jet
+    /// run_srv: fn(srv: HTTPServer) -[Net, FS.Read, Time, Rand, State]> HTTPShutdownReport HTTPError! {
+    ///     _: srv.shutdown()!
+    ///     Ok(srv.serve()!)
+    /// }
+    /// rep: run_srv(server_bind("127.0.0.1:0", mux_new(), None, None) !! panic("bind")) !! panic("serve")
+    /// rep.accepted // => 0
+    /// ```
     serve: fn(self) -[Net, FS.Read, Time, Rand, State]> HTTPShutdownReport HTTPError! {
         if !server_begin(self) { return Err(.IO{operation: "HTTP server can only be served once"}) }
         stops: mux_serving(self.__mux)
@@ -582,13 +668,13 @@ HTTPServer: struct {
                     } else if admit(self.__state, peer) {
                         state: self.__state
                         mux: self.__mux
-                        tls: self.__tls
+                        tls_value: self.__tls
                         deadline: self.__deadline
                         // The stream reaches its task in a one-item list,
                         // as it reaches the TLS handshake.
                         handoff: Shared{[TCPStream]{stream}}
-                        connection: task ^^handoff {
-                            serve_admitted(state, handoff, peer, tls, mux, deadline)
+                        connection: #Task ^^handoff {
+                            serve_admitted(state, handoff, peer, tls_value, mux, deadline)
                         }
                         connection.detach()
                     } else {
@@ -660,19 +746,35 @@ HTTPServer: struct {
         Ok(report)
     }
 
+    /// Runs `serve` and waits for the server to finish, returning its shutdown report.
+    ///
+    /// ```jet
+    /// await_srv: fn(srv: HTTPServer) -[Net, FS.Read, Time, Rand, State]> HTTPShutdownReport HTTPError! {
+    ///     _: srv.shutdown()!
+    ///     Ok(srv.wait()!)
+    /// }
+    /// rep: await_srv(server_bind("127.0.0.1:0", mux_new(), None, None) !! panic("bind")) !! panic("wait")
+    /// rep.accepted // => 0
+    /// ```
     wait: fn(self) -[Net, FS.Read, Time, Rand, State]> HTTPShutdownReport HTTPError! { self.serve()! }
 
-    // `serve` answers the connections in flight before it reports, for at
-    // most `grace` (none by default), and shutdown waits for that report.
+    /// Stops accepting new connections, drains in-flight requests up to `grace`, and returns the report.
+    ///
+    /// ```jet
+    /// stop_srv: fn(srv: HTTPServer) -[Net, State.Replace]> HTTPShutdownReport HTTPError! { Ok(srv.shutdown()!) }
+    /// rep: stop_srv(server_bind("127.0.0.1:0", mux_new(), None, None) !! panic("bind")) !! panic("shutdown")
+    /// rep.accepted // => 0
+    /// ```
     shutdown: fn(self, grace: Duration{0ms}) -[Net, State.Replace]> HTTPShutdownReport HTTPError! {
         phase: server_request_stop(self, grace)
-        if phase == 0 {
-            return Ok(HTTPShutdownReport{accepted: 0, overloaded: 0, completed: 0, canceled: 0})
-        }
-        if phase == 1 {
-            // A closed channel means every worker already finished: nothing to wait for.
-            _: self.__finished.receive() !! 0
-            server_signal_done(self.__done).drop("the server holds its own finish end")
+        if phase == {
+            0 -> return Ok(HTTPShutdownReport{accepted: 0, overloaded: 0, completed: 0, canceled: 0})
+            1 -> {
+                // A closed channel means every worker already finished: nothing to wait for.
+                _: self.__finished.receive() !! 0
+                server_signal_done(self.__done).drop("the server holds its own finish end")
+            }
+            else -> {}
         }
         Ok(server_report(self))
     }
@@ -877,10 +979,10 @@ priv take_while_draining: fn(server: HTTPServer, stream: ^^TCPStream) -[Net, FS.
     if admit_refusing(server.__state, peer) {
         state: server.__state
         mux: server.__mux
-        tls: server.__tls
+        tls_value: server.__tls
         deadline: server.__deadline
         handoff: Shared{[TCPStream]{stream}}
-        refusal: task ^^handoff { serve_refusing(state, handoff, peer, tls, mux, deadline) }
+        refusal: #Task ^^handoff { serve_refusing(state, handoff, peer, tls_value, mux, deadline) }
         refusal.detach()
     } else { refuse(stream, server.__tls) }
 }
@@ -926,12 +1028,14 @@ priv settle: fn(state: Shared<HTTPServerState>, peer: String, refusing: Bool, an
 priv refuse: fn(stream: ^^TCPStream, tls_settings: HTTPServerTLS?) -[Net, Time]> {
     plain: tls_settings == None
     if plain {
-        if stream.write_bytes(error_wire(503), deadline: Duration{ns: C_ACCEPT_POLL_NS}) == {
-            .Ok(_) -> {}
-            .Err(_) -> {}
+        #Deadline(Duration{ns: C_ACCEPT_POLL_NS}) {
+            if net_rt.tcp_write_all_bytes(stream, error_wire(503)) == {
+                .Ok(_) -> {}
+                .Err(_) -> {}
+            }
         }
     }
-    if stream.shutdown(.Both) == {
+    if net_rt.tcp_shutdown(stream, .Both) == {
         .Ok(_) -> {}
         .Err(_) -> {}
     }
@@ -1074,7 +1178,7 @@ priv server_serve_once: fn(listener: TCPListener, mux: HTTPMux) -[Net, FS.Read, 
 }
 
 // `app.bind(addr, tls:, deadline:)` (Docs/Spec/syntax-decisions.md:5083,
-// Docs/Spec/spec.md:1928-1931): the labeled `tls:` option serves HTTPS. Its
+// Docs/Spec/Reference/core-domain-contracts.md "HTTPS and graphics"): the labeled `tls:` option serves HTTPS. Its
 // identity is checked here, so an unusable certificate or key fails the bind
 // instead of every handshake.
 priv server_bind: fn(addr: String, mux: HTTPMux, tls_settings: HTTPServerTLS?, deadline: Duration?) -[Net]> HTTPServer HTTPError! {
@@ -1097,8 +1201,8 @@ priv server_on: fn(listener: TCPListener, mux: HTTPMux, tls_settings: HTTPServer
         __mux: mux.copy(),
         __deadline: deadline.copy(),
         __tls: tls_settings.copy(),
-        __done: pair.sender,
-        __finished: pair.receiver,
+        __done: pair.sender.copy(),
+        __finished: pair.receiver.copy(),
     }
 }
 
@@ -1109,16 +1213,23 @@ priv mount_static_files: fn(mux: HTTPMux, prefix: String, root: String, index: B
     route_add(mux, "GET", "{base}/*jet_static_path", __handler(fn(request: HTTPRequest) { Ok(static_serve(mount, request)) }), "", at)
 }
 
-// A handler's calls of `response` and `json` are `#Recorded`: a rule reads
-// the ones its return paths return, with their status and body type, from
-// the handler's FunctionInfo.
+/// Builds an `HTTPResponse` with `status` and plain-text `body`.
+///
+/// ```jet
+/// response(200, "ok").status() // => 200
+/// ```
 #Recorded response: fn(status: Int, body: String) -> HTTPResponse {
     payload: core.http.body_text(body)
     fields: core.http.headers()
     response_body(status, payload, fields)
 }
 
-// Head policy stays in Jet: an out-of-range status is a 500.
+/// Builds an `HTTPResponse` with `status`, `body`, and `headers`; statuses outside `100..=599` become `500`.
+///
+/// ```jet
+/// res: response_body(201, core.http.body_text("created"), core.http.headers())
+/// res.status() // => 201
+/// ```
 response_body: fn(status: Int, body: ^^Body, headers: ^^Headers) -> HTTPResponse {
     if status < 100 || status > 599 {
         return core.http.make_response(500, core.http.body_text(status_text(500)), headers)
@@ -1132,27 +1243,51 @@ priv status_text: fn(status: Int) -> String { "{status} {http.reason_phrase(stat
 
 priv status_page: fn(status: Int) -> HTTPResponse { response(status, status_text(status)) }
 
-#Recorded json: fn<T: Encode>(status: Int, body: T) -> HTTPResponse HTTPError! {
+/// Encodes `body` as JSON and returns an `HTTPResponse` with `status` and `application/json` content type.
+///
+/// ```jet
+/// res: json(200, "ok") !! panic("json failed")
+/// res.status() // => 200
+/// ```
+#[Recorded, Core.Encoding.EncodeCheck(arg: 1)]
+json: fn<T: Encode>(status: Int, body: T) -> HTTPResponse HTTPError! {
     text: json_codec.to_string(body.encode()) !! return Err(HTTPError.InvalidFraming)
     fields: core.http.headers_set(core.http.headers(), "content-type", "application/json; charset=utf-8")
     payload: core.http.body_text(text)
     response_body(status, payload, fields)
 }
 
-static_file: fn(path: String, content_type: String) -[FS.Read]> HTTPResponse HTTPError! {
+/// Reads the file at `path` into a `200` response with `content_type`, or `HTTPError.IO` if unreadable.
+///
+/// ```jet
+/// missing: if static_file("/nonexistent-jet-static-doc-file", "text/plain") == { .Err(.IO(_)) -> true, .Ok(_) | .Err(_) -> false }
+/// missing // => true
+/// ```
+static_file: fn(path: String, content_type: http.HeaderValue) -[FS.Read]> HTTPResponse HTTPError! {
     bytes: file_read(path) ?? return Err(.IO{operation: "static file `{path}` could not be opened with held identity"})
     Ok(bytes_response(200, bytes, content_type))
 }
 
-static_file_range: fn(request: HTTPRequest, path: String, content_type: String) -[FS.Read]> HTTPResponse HTTPError! {
+/// Serves a full or single-range (`206`) file response for `request` from `path`.
+///
+/// ```jet
+/// missing: if static_file_range(http.__request("GET", "/"), "/nonexistent-jet-static-doc-file", "text/plain") == { .Err(.IO(_)) -> true, .Ok(_) | .Err(_) -> false }
+/// missing // => true
+/// ```
+static_file_range: fn(request: HTTPRequest, path: String, content_type: http.HeaderValue) -[FS.Read]> HTTPResponse HTTPError! {
     bytes: file_read(path) ?? return Err(.IO{operation: "static file `{path}` could not be opened with held identity"})
     spec: request.header("range") ?? return Ok(bytes_response(200, bytes, content_type))
     span: range_spec(spec, bytes.len()) ?? return Ok(response(416, "range not satisfiable"))
     ^partial: bytes_response(206, bytes.slice(span.start, span.end + 1), content_type)
-    partial.headers = http.headers_set(partial.headers, "content-range", "bytes {span.start}-{span.end}/{bytes.len()}")
+    partial.headers = http.headers_set(partial.headers, "content-range", built_value("bytes {span.start}-{span.end}/{bytes.len()}"))
     Ok(partial)
 }
 
+/// Constructs an `HTTPServerTLS` identity from PEM-encoded certificate and private key text.
+///
+/// ```jet
+/// tls("CERT", "KEY").cert_pem // => CERT
+/// ```
 tls: fn(cert: String, key: String) -> HTTPServerTLS {
     HTTPServerTLS{cert_pem: cert.copy(), key_pem: key.copy(), __ops: Shared{HTTPTLSOps{check: tls_check, accept: tls_accept}}}
 }
@@ -1174,6 +1309,11 @@ priv tls_accept: fn(accepted: Shared<[TCPStream]>, cert_pem: String, key_pem: St
     Val(http.secure_stream(secure))
 }
 
+/// Builds a `200` Server-Sent Events response (`text/event-stream`) carrying `data: <body>`.
+///
+/// ```jet
+/// sse("ping").status() // => 200
+/// ```
 sse: fn(body: String) -> HTTPResponse {
     fields: core.http.headers_set(core.http.headers(), "content-type", "text/event-stream")
     headers: core.http.headers_set(fields, "cache-control", "no-cache")
@@ -1181,6 +1321,12 @@ sse: fn(body: String) -> HTTPResponse {
     response_body(200, payload, headers)
 }
 
+/// Builds a validated `HTTPCorsPolicy`, rejecting `.Any` origins combined with `credentials: true`.
+///
+/// ```jet
+/// policy: cors_policy(HTTPCorsOrigins.Any) !! panic("cors")
+/// policy.max_age_secs // => 86400
+/// ```
 cors_policy: fn(origins: HTTPCorsOrigins | [String], methods: [String]{[String]{}}, headers: [String]{[String]{}}, credentials: Bool{false}, max_age: Int{86400}) -> HTTPCorsPolicy HTTPError! {
     selected: if origins == {
         .M__String_(names) -> HTTPCorsOrigins.List(names.copy())
@@ -1198,6 +1344,11 @@ cors_policy: fn(origins: HTTPCorsOrigins | [String], methods: [String]{[String]{
     }
 }
 
+/// Formats an access log line `"<METHOD> <route> <status>"`, stripping query strings when no route template is set.
+///
+/// ```jet
+/// access_log(http.__request("GET", "/items?secret=1"), 200) // => GET /items 200
+/// ```
 access_log: fn(request: HTTPRequest, status: Int) -[Net]> String {
     template: access_log_template(request)
     access_log_parts(request.method, request.path, template, status)
@@ -1210,6 +1361,11 @@ priv access_log_parts: fn(method: String, path: String, template: String?, statu
     "{method} {route} {status}"
 }
 
+/// Strips any `?query` suffix from `path` so query secrets do not appear in access logs.
+///
+/// ```jet
+/// access_log_path("/search?token=abc") // => /search
+/// ```
 access_log_path: fn(path: String) -> String {
     raw: path.bytes()
     ^end: 0
@@ -1249,17 +1405,20 @@ priv cors_allow_origin: fn(policy: HTTPCorsPolicy, origin: String) -> String? {
 
 priv cors_apply: fn(policy: HTTPCorsPolicy, next: HTTPHandler, request: HTTPRequest) -> HTTPResponse HTTPError! {
     origin: request.header("origin") ?? return next.handle(request)!
-    allowed: cors_allow_origin(policy, origin) ?? return next.handle(request)!
+    allowed_text: cors_allow_origin(policy, origin) ?? return next.handle(request)!
+    // The policy's fields and the request's origin are text, converted once
+    // here; one that is no field value fails the request with InvalidHeader.
+    allowed: http.HeaderValue.parse(allowed_text)!
     if request.method == "OPTIONS" && request.header("access-control-request-method") != None {
         ^fields: http.headers_set(http.headers(), "vary", "origin")
         fields = http.headers_set(fields, "access-control-allow-origin", allowed)
-        fields = http.headers_set(fields, "access-control-allow-methods", policy.allow_methods)
-        fields = http.headers_set(fields, "access-control-allow-headers", policy.allow_headers)
+        fields = http.headers_set(fields, "access-control-allow-methods", http.HeaderValue.parse(policy.allow_methods)!)
+        fields = http.headers_set(fields, "access-control-allow-headers", http.HeaderValue.parse(policy.allow_headers)!)
         if policy.credentials {
             fields = http.headers_set(fields, "access-control-allow-credentials", "true")
         }
         if policy.max_age_secs > 0 {
-            fields = http.headers_set(fields, "access-control-max-age", "{policy.max_age_secs}")
+            fields = http.headers_set(fields, "access-control-max-age", http.HeaderValue.number(policy.max_age_secs))
         }
         empty: http.body_empty()
         return Ok(response_body(204, empty, fields))
@@ -1268,7 +1427,7 @@ priv cors_apply: fn(policy: HTTPCorsPolicy, next: HTTPHandler, request: HTTPRequ
     answered.headers = http.headers_set(answered.headers, "access-control-allow-origin", allowed)
     vary: answered.header("vary") ?? ""
     if vary == "" { answered.headers = http.headers_set(answered.headers, "vary", "origin") } else if !list_has_token(vary, "origin") {
-        answered.headers = http.headers_set(answered.headers, "vary", "{vary}, origin")
+        answered.headers = http.headers_set(answered.headers, "vary", http.HeaderValue.parse("{vary}, origin")!)
     }
     if policy.credentials {
         answered.headers = http.headers_set(answered.headers, "access-control-allow-credentials", "true")
@@ -1284,7 +1443,7 @@ priv request_id_apply: fn(next: HTTPHandler, request: HTTPRequest) -> HTTPRespon
     id: request.header("x-request-id") ?? ""
     ^answered: next.handle(request) !! return Err(err)
     if id != "" && answered.header("x-request-id") == None {
-        answered.headers = http.headers_set(answered.headers, "x-request-id", id)
+        answered.headers = http.headers_set(answered.headers, "x-request-id", http.HeaderValue.parse(id)!)
     }
     Ok(answered)
 }
@@ -1315,10 +1474,14 @@ priv dispatch_shielded: fn(mux: HTTPMux, request: HTTPRequest) -[Net, FS.Read, S
     reply
 }
 
+// A route's failure is answered inside every layer, so each layer gets a
+// response either way and what it adds to one (a security header, CORS, a
+// request id) survives the failure; only a layer's own failure is answered
+// outside them all.
 priv __dispatch: fn(mux: HTTPMux, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     tagged: with_request_id(mux, request)
     layers: mux_layers(mux)
-    ^current: __handler(fn(routed: HTTPRequest) { select(mux, routed)! })
+    ^current: __handler(fn(routed: HTTPRequest) { Ok(select_answered(mux, routed)) })
     ^i: layers.len()
     loop i > 0 {
         i -= 1
@@ -1328,6 +1491,14 @@ priv __dispatch: fn(mux: HTTPMux, request: HTTPRequest) -[Net, FS.Read, State]> 
     if current.handle(tagged) == {
         .Ok(answered) -> answered
         .Err(error) -> mux_error_response(mux, tagged, error)
+    }
+}
+
+// The route's answer, or the response its failure gets.
+priv select_answered: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPResponse {
+    if select(mux, request) == {
+        .Ok(answered) -> answered
+        .Err(error) -> mux_error_response(mux, request, error)
     }
 }
 
@@ -1402,7 +1573,7 @@ priv mux_record_error_response: fn<E: [Display, Debug]>(mux: HTTPMux, request: H
 priv http_error_status: fn(error: HTTPError) -> Int {
     if error == {
         .BodyTooLarge(_) -> 413
-        .InvalidFraming -> 400
+        .InvalidFraming | .Decode(_) -> 400
         .UnsupportedEncoding -> 415
         .InvalidMethod | .InvalidURL | .InvalidHeader | .InvalidStatus | .BodyConsumed | .Canceled | .Resolve(_) | .Connect(_) | .TLS(_) | .Timeout(_) | .Proxy(_) | .Redirect(_) | .Protocol(_) | .IO(_) | .Policy(_) | .ResourceUnavailable(_) | .Internal(_) | .UnsupportedTarget(_) -> 500
     }
@@ -1434,7 +1605,7 @@ priv with_request_id: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPRequest {
     }
     seq: mux_next_seq(mux)
     ^out: request.copy()
-    out.headers = http.headers_set(out.headers, "x-request-id", "req-{__hex(rt.clock_mono_ns())}-{__hex(seq)}")
+    out.headers = http.headers_set(out.headers, "x-request-id", built_value("req-{__hex(rt.clock_mono_ns())}-{__hex(seq)}"))
     out
 }
 
@@ -1453,11 +1624,11 @@ priv mux_pick: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPPick {
         ^everything: [String]{}
         ^head: false
         loop route in routes {
-            if !list_contains(everything, route.method) { everything.push(route.method) }
+            if !list_contains(everything, route.method) { everything.push(route.method.copy()) }
             if route.method == "GET" && !route.websocket { head = true }
         }
         ^allowed: empty_response(204)
-        allowed.headers = http.headers_set(allowed.headers, "Allow", allow_value(everything, head))
+        allowed.headers = http.headers_set(allowed.headers, "Allow", built_value(allow_value(everything, head)))
         return HTTPPick{answer: Val(allowed), index: -1, request: request.copy(), routes: routes}
     }
     segments: path_segments(access_log_path(request.path)) ?? return HTTPPick{answer: Val(status_page(400)), index: -1, request: request.copy(), routes: routes}
@@ -1482,7 +1653,7 @@ priv mux_pick: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPPick {
             return HTTPPick{answer: Val(status_page(404)), index: -1, request: request.copy(), routes: routes}
         }
         ^refused: status_page(405)
-        refused.headers = http.headers_set(refused.headers, "Allow", allow_value(matched, head))
+        refused.headers = http.headers_set(refused.headers, "Allow", built_value(allow_value(matched, head)))
         return HTTPPick{answer: Val(refused), index: -1, request: request.copy(), routes: routes}
     }
     ^routed: request.copy()
@@ -1549,7 +1720,7 @@ priv list_contains: fn(values: [String], wanted: String) -> Bool {
 // Whether a comma-separated header list names `token`, ignoring case.
 priv list_has_token: fn(list: String, token: String) -> Bool {
     loop item in comma_items(list) {
-        if http.ascii_lower(item) == token { return true }
+        if item.to_ascii_lower() == token { return true }
     }
     false
 }
@@ -1607,8 +1778,11 @@ priv route_fault: fn(raw: [U8], at: Int) -> RouteFault {
     first: Int{piece[0]}
     if first == 42 && piece.len() == 1 { return .BareCatchAll }
     if first == 42 && at == end && end < raw.len() { return .CatchAllNotLast }
-    if first == 58 { return .BadParamName }
-    if first == 42 { return .BadCatchAllName }
+    if first == {
+        58 -> return .BadParamName
+        42 -> return .BadCatchAllName
+        else -> {}
+    }
     .BadStatic(piece)
 }
 
@@ -1636,14 +1810,14 @@ priv route_parse: fn(pattern: String) -> HTTPParsedRoute {
                     return route_problem("parameter `{seg.text}` appears twice")
                 }
                 names.push(seg.text.copy())
-                segments.push(HTTPSegment.Param(seg.text))
+                segments.push(HTTPSegment.Param(seg.text.copy()))
             }
             .CatchAll -> {
                 if list_contains(names, seg.text) {
                     return route_problem("parameter `{seg.text}` appears twice")
                 }
                 names.push(seg.text.copy())
-                segments.push(HTTPSegment.CatchAll(seg.text))
+                segments.push(HTTPSegment.CatchAll(seg.text.copy()))
             }
             .Static -> {
                 text: segment_decode(seg.text.bytes()) ?? return route_problem("invalid static segment")
@@ -1806,22 +1980,16 @@ priv route_contract: fn(method: String, pattern: String, segments: [HTTPSegment]
     completed
 }
 
-// Builds a handler-only OpenAPI route contract from `info` (`handler.reflect()`)
-// and `schemas` (JSON object mapping struct Type identities to object schemas).
+// Builds a handler-only OpenAPI route contract from `info` (`handler.reflect()`).
 // Used as the `#run` default of route registration so a handler reused across
 // many routes computes its contract once; each registration then fills in its
 // method, pattern, path parameters, and provenance via `route_complete_contract`.
-priv __route_handler_contract: fn(info: FunctionInfo, schemas: String) -> String {
-    ^schema_entries: [{key: String, value: Dyn}]{}
-    if schemas != "" {
-        if json_codec.parse(schemas) == .Ok(.Object(members)) {
-            schema_entries = members
-        }
-    }
+priv __route_handler_contract: fn(info: FunctionInfo) -> String {
     ^params: [String]{}
     loop param in info.signature.params {
         if param.name == "self" || param.type.name == "HTTPRequest" || param.type.identity == "core.http.HTTPRequest" { skip }
-        schema: route_type_schema(param.type, schema_entries) ?? return ""
+        ^active: [String]{}
+        schema: route_type_schema(param.type, ^active) ?? return ""
         required: if param.type.kind == .Option { false } else { true }
         name_json: json_codec.dump(Dyn.Text(param.name.copy())) !! "\"\""
         params.push("{{\"name\":{name_json},\"in\":\"query\",\"required\":{required},\"catch_all\":false,\"schema\":{schema}}}")
@@ -1831,7 +1999,8 @@ priv __route_handler_contract: fn(info: FunctionInfo, schemas: String) -> String
         if made.name.text == "json" && made.type_args.len() > 0 {
             if made.receiver == .Val(rec) {
                 if rec.type.name == "HTTPRequest" || rec.type.identity == "core.http.HTTPRequest" {
-                    schema: route_type_schema(made.type_args[0], schema_entries) ?? return ""
+                    ^active: [String]{}
+                    schema: route_type_schema(made.type_args[0], ^active) ?? return ""
                     request_body = "{{\"required\":true,\"content_type\":\"application/json\",\"schema\":{schema}}}"
                     break
                 }
@@ -1848,11 +2017,36 @@ priv __route_handler_contract: fn(info: FunctionInfo, schemas: String) -> String
             responses.push("{{\"status\":{status},\"description\":\"HTTP response\",\"schema\":{{\"type\":\"string\"}},\"content_type\":null}}")
         } else if made.callee == "fn:core.http.server.json" {
             body_ty: if made.type_args.len() > 0 { made.type_args[0].copy() } else { made.args[1].type.copy() }
-            schema: route_type_schema(body_ty, schema_entries) ?? skip
+            ^active: [String]{}
+            schema: route_type_schema(body_ty, ^active) ?? skip
             responses.push("{{\"status\":{status},\"description\":\"HTTP response\",\"schema\":{schema},\"content_type\":\"application/json\"}}")
         }
     }
     "{{\"method\":\"\",\"pattern\":\"\",\"path\":\"\",\"operation_id\":\"\",\"summary\":null,\"parameters\":[{params.join(",")}],\"request_body\":{request_body},\"responses\":[{responses.join(",")}],\"security\":[],\"provenance\":\"\"}}"
+}
+
+// E2805: a route handler's reflected contract is incomplete (unserializable
+// input/body type, or a router handler with no typed HTTPResponse return).
+priv RouteContractIncomplete: struct {
+    impl Diagnostic {
+        code: "E2805",
+
+        what: fn(self) -> String { "HTTP route handler has no complete checked endpoint contract" }
+
+        why: fn(self) -> String {
+            "router registration needs response metadata and serializable path/query/body schemas"
+        }
+
+        fix: fn(self) -> String { "return a typed `HTTPResponse` constructor from every handler path" }
+    }
+}
+
+priv __route_handler_contract_check: fn(info: FunctionInfo, require_responses: Bool) -> CompilerRejection? {
+    contract: __route_handler_contract(info)
+    if contract == "" || (require_responses && contract.contains("\"responses\":[]")) {
+        return Val(reject(RouteContractIncomplete{}, at: info))
+    }
+    None
 }
 
 priv route_binding_type: fn(ty: Type, name: String) -> Type? {
@@ -1862,7 +2056,73 @@ priv route_binding_type: fn(ty: Type, name: String) -> Type? {
     None
 }
 
-priv route_type_schema: fn(ty: Type, schemas: [{key: String, value: Dyn}]) -> String? {
+priv route_binding_size: fn(ty: Type, name: String) -> Int? {
+    loop binding in ty.generic_bindings {
+        if binding.name == name { return binding.size.copy() }
+    }
+    None
+}
+
+priv route_schema_with: fn(schema: String, members: String) -> String {
+    if members == "" { return schema.copy() }
+    if schema == "{{}}" { return "{{{members}}}" }
+    if schema.len() < 2 { return schema.copy() }
+    "{schema.slice(0, schema.len() - 1)},{members}}}"
+}
+
+priv route_strip_quotes: fn(raw: String) -> String {
+    if raw.len() >= 2 && raw.starts_with("\"") && raw.ends_with("\"") {
+        return raw.slice(1, raw.len() - 1)
+    }
+    raw.copy()
+}
+
+priv route_marker_leaf: fn(name: String) -> String {
+    if name.cut_last(".") == .Val(parts) { parts.after } else { name.copy() }
+}
+
+priv route_extract_check_predicates: fn(markers: [MarkerInfo], site: String, path: String) -> [predicate.PredicateInfo] {
+    ^rules: [predicate.PredicateInfo]{}
+    loop marker in markers {
+        if route_marker_leaf(marker.name) != "Check" { skip }
+        ^source: ""
+        ^message: "check failed"
+        loop (idx, arg) in marker.args {
+            if arg.name == "message" || (arg.name == "" && idx == 1) {
+                message = route_strip_quotes(arg.value_text)
+            } else if idx == 0 || arg.name == "rule" || arg.name == "expr" {
+                source = route_strip_quotes(arg.value_text)
+            }
+        }
+        if source != "" {
+            rules.push(predicate.PredicateInfo.of(.Check, site.copy(), path.copy(), message, source))
+        }
+    }
+    rules
+}
+
+priv route_extract_range_from_facts: fn(facts: [FactInfo]) -> {lo: Int, hi: Int}? {
+    loop fact in facts {
+        if fact.value.range == .Val(bounds) {
+            return Val({lo: bounds.start, hi: bounds.end})
+        }
+    }
+    None
+}
+
+priv route_range_rule: fn(lo: Int, hi: Int, target_path: String) -> predicate.PredicateInfo {
+    predicate.PredicateInfo.of(.Range, "", target_path.copy(), "must be from {lo} to {hi}", ".{target_path} >= {lo} && .{target_path} <= {hi}")
+}
+
+priv route_distinct_rules: fn(info: TypeInfo, target_path: String) -> [predicate.PredicateInfo] {
+    ^rules: route_extract_check_predicates(info.markers, target_path, target_path)
+    if route_extract_range_from_facts(info.facts) == .Val(bounds) {
+        rules.push(route_range_rule(bounds.lo, bounds.hi, target_path))
+    }
+    rules
+}
+
+priv route_type_schema: fn(ty: Type, active: ^[String]) -> String? {
     if ty.kind == {
         .Builtin -> {
             if ty.name == "Any" || ty.name == "JSON" { return Val("{{}}") }
@@ -1876,32 +2136,55 @@ priv route_type_schema: fn(ty: Type, schemas: [{key: String, value: Dyn}]) -> St
         }
         .List | .FixedList -> {
             elem: route_binding_type(ty, "element") ?? return None
-            inner: route_type_schema(elem, schemas) ?? return None
+            inner: route_type_schema(elem, ^active) ?? return None
             Val("{{\"type\":\"array\",\"items\":{inner}}}")
         }
         .Option -> {
             elem: route_binding_type(ty, "inner") ?? return None
-            inner: route_type_schema(elem, schemas) ?? return None
+            inner: route_type_schema(elem, ^active) ?? return None
             Val("{{\"anyOf\":[{inner},{{\"type\":\"null\"}}]}}")
         }
         .Result -> {
             ok: route_binding_type(ty, "ok") ?? return None
-            route_type_schema(ok, schemas)
+            route_type_schema(ok, ^active)
         }
         .Shared -> {
             inner: route_binding_type(ty, "inner") ?? return None
-            route_type_schema(inner, schemas)
+            route_type_schema(inner, ^active)
         }
-        .Distinct | .Range | .Quantity -> {
+        .Quantity -> {
             base: route_binding_type(ty, "base") ?? return None
-            route_type_schema(base, schemas)
+            route_type_schema(base, ^active)
+        }
+        .Range -> {
+            base: route_binding_type(ty, "base") ?? return None
+            rendered: route_type_schema(base, ^active) ?? return None
+            if route_binding_size(ty, "lo") == .Val(lo) && route_binding_size(ty, "hi") == .Val(hi) {
+                members: predicate.json_schema_field([predicate.PredicateInfo]{route_range_rule(lo, hi, "value")}, "value")
+                return Val(route_schema_with(rendered, members))
+            }
+            Val(rendered)
+        }
+        .Distinct -> {
+            key: if ty.identity != "" { ty.identity.copy() } else { ty.name.copy() }
+            if active.contains(key) { return None }
+            base: route_binding_type(ty, "base") ?? return None
+            active.push(key)
+            rendered_opt: route_type_schema(base, ^active)
+            ^_: active.pop()
+            rendered: rendered_opt ?? return None
+            if ty.type_info() == .Val(info) {
+                rules: route_distinct_rules(info, "value")
+                return Val(route_schema_with(rendered, predicate.json_schema_field(rules, "value")))
+            }
+            Val(rendered)
         }
         .Map -> Val("{{\"type\":\"object\",\"properties\":{{}},\"additionalProperties\":true}}")
         .Tuple -> {
             ^properties: [String]{}
             ^required: [String]{}
             loop binding in ty.generic_bindings {
-                field_schema: route_type_schema(binding.type, schemas) ?? return None
+                field_schema: route_type_schema(binding.type, ^active) ?? return None
                 key_json: json_codec.dump(Dyn.Text(binding.name.copy())) !! "\"\""
                 properties.push("{key_json}:{field_schema}")
                 required.push(key_json)
@@ -1912,15 +2195,72 @@ priv route_type_schema: fn(ty: Type, schemas: [{key: String, value: Dyn}]) -> St
             if ty.generic_bindings.len() == 0 { return None }
             ^members: [String]{}
             loop binding in ty.generic_bindings {
-                members.push(route_type_schema(binding.type, schemas) ?? return None)
+                members.push(route_type_schema(binding.type, ^active) ?? return None)
             }
             Val("{{\"oneOf\":[{members.join(",")}]}}")
         }
         .Struct -> {
             if ty.name == "Any" || ty.name == "JSON" { return Val("{{}}") }
-            found: contract_member(schemas, ty.identity) ?? return None
-            dumped: json_codec.dump(found) !! return None
-            Val(dumped)
+            key: if ty.identity != "" { ty.identity.copy() } else { ty.name.copy() }
+            if active.contains(key) { return None }
+            info: ty.type_info() ?? return None
+            active.push(key)
+            struct_rules: route_extract_check_predicates(info.markers, "", "")
+            ^properties: [String]{}
+            ^required: [String]{}
+            ^failed: false
+            loop field in info.fields {
+                if !field.is_pub { skip }
+                ^field_rules: [predicate.PredicateInfo]{}
+                loop rule in struct_rules { field_rules.push(rule.copy()) }
+                loop rule in route_extract_check_predicates(field.markers, field.name, field.name) {
+                    field_rules.push(rule)
+                }
+                ^field_schema_opt: String?{None}
+                if field.type.kind == .Range {
+                    if route_binding_type(field.type, "base") == .Val(base) {
+                        field_schema_opt = route_type_schema(base, ^active)
+                    }
+                    if route_binding_size(field.type, "lo") == .Val(lo) && route_binding_size(field.type, "hi") == .Val(hi) {
+                        field_rules.push(route_range_rule(lo, hi, field.name))
+                    } else if route_extract_range_from_facts(field.facts) == .Val(bounds) {
+                        field_rules.push(route_range_rule(bounds.lo, bounds.hi, field.name))
+                    }
+                } else if field.type.kind == .Distinct && field.type.type_info() == .Val(dinfo) && route_extract_range_from_facts(dinfo.facts) != None {
+                    dkey: if field.type.identity != "" { field.type.identity.copy() } else { field.type.name.copy() }
+                    if !active.contains(dkey) {
+                        if route_binding_type(field.type, "base") == .Val(base) {
+                            active.push(dkey)
+                            field_schema_opt = route_type_schema(base, ^active)
+                            ^_: active.pop()
+                            loop extra in route_distinct_rules(dinfo, field.name) {
+                                field_rules.push(extra)
+                            }
+                        }
+                    }
+                } else {
+                    field_schema_opt = route_type_schema(field.type, ^active)
+                    if route_extract_range_from_facts(field.facts) == .Val(bounds) {
+                        field_rules.push(route_range_rule(bounds.lo, bounds.hi, field.name))
+                    }
+                }
+                field_schema: field_schema_opt ?? {
+                    failed = true
+                    break
+                }
+                is_list: field.type.kind == .List || field.type.kind == .FixedList
+                key_json: json_codec.dump(Dyn.Text(field.name.copy())) !! "\"\""
+                merged: route_schema_with(field_schema, predicate.json_schema_field(field_rules, field.name, is_list))
+                properties.push("{key_json}:{merged}")
+                if field.type.kind != .Option {
+                    required.push(key_json)
+                }
+            }
+            ^_: active.pop()
+            if failed { return None }
+            required_json: if required.len() > 0 { ",\"required\":[{required.join(",")}]" } else { "" }
+            object_schema: "{{\"type\":\"object\",\"properties\":{{{properties.join(",")}}},\"additionalProperties\":false{required_json}}}"
+            Val(route_schema_with(object_schema, predicate.json_schema_object(struct_rules)))
         }
         .Enum | .Trait | .Function | .TraitObject -> None
     }
@@ -2266,9 +2606,10 @@ priv HTTPServed: struct {
 priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, server: Shared<HTTPServerState>?, refusing: Bool) -[Net, FS.Read, Time, State]> HTTPServed {
     budget: if deadline == .Val(limit) { limit.ns } else { C_IO_NS }
     ^wire: HTTPWire{buffer: [U8]{}, end_ns: rt.clock_mono_ns() + budget}
+    ^pump: HTTPPumpTo?{None}
     ^answered: false
     ^upgraded: false
-    if read_request(stream, ^wire, mux) == {
+    if read_request(stream, ^wire, ^pump, mux) == {
         .Ok(received) -> {
             own: server_answer(server, mux, received, refusing)
             if own == .Val(answer) {
@@ -2287,11 +2628,27 @@ priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, s
                 // connection is.
                 routed: request.copy()
                 upgrade: server_upgrade_track(server, cell)
-                handling: task { dispatch_shielded(mux, routed) }
+                // A body read as the handler takes it comes off the wire on a
+                // task of its own while the handler runs. Once the handler
+                // answers, that task stops, and what is left unread is
+                // linger_close's.
+                ^pumping: [Task<Int>]{}
+                if pump != None {
+                    pumped: HTTPPump{stream: stream.copy(), wire: wire, to: replace(^pump, None)}
+                    pumping.push(#Task ^^pumped { body_pump(pumped) })
+                }
+                handling: #Task { dispatch_shielded(mux, routed) }
                 ^failed: false
                 reply: handling.join() !! {
                     failed = true
                     mux_record_error_response(mux, request, 500, err)
+                }
+                loop running in pumping {
+                    running.cancel()
+                    if running.join() == {
+                        .Ok(_) -> {}
+                        .Err(_) -> {}
+                    }
                 }
                 server_upgrade_untrack(server, upgrade)
                 upgraded = http.cell_upgraded(cell)
@@ -2337,7 +2694,7 @@ priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, s
         // Past the drain, the socket closes at once.
         if drain_ended(server) {
             socket: plain.guard_read()
-            if socket.value.shutdown(.Both) == {
+            if net_rt.tcp_shutdown(socket.value, .Both) == {
                 .Ok(_) -> {}
                 .Err(_) -> {}
             }
@@ -2358,7 +2715,7 @@ priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, s
 // The connection's count is given back before it lingers, so neither the
 // drain nor the per-peer limit waits on a client slow to end its side.
 priv linger_close: fn(plain: TCPStream) -[Net, Time.Wait]> {
-    if plain.shutdown(.Write) == {
+    if net_rt.tcp_shutdown(plain, .Write) == {
         .Ok(_) -> {
             end_ns: rt.clock_mono_ns() + C_LINGER_NS
             ^dropped: [U8]{}
@@ -2366,7 +2723,10 @@ priv linger_close: fn(plain: TCPStream) -[Net, Time.Wait]> {
             loop read < C_LINGER_BYTES {
                 remaining: end_ns - rt.clock_mono_ns()
                 if remaining <= 0 { break }
-                count: plain.read_into(^dropped, C_READ_BYTES, deadline: Duration{ns: remaining}) !! break
+                ^count: 0
+                #Deadline(Duration{ns: remaining}) {
+                    count = net_rt.tcp_read_into(plain, ^dropped, C_READ_BYTES) !! break
+                }
                 if count == 0 { break }
                 read += count
                 dropped.clear()
@@ -2374,7 +2734,7 @@ priv linger_close: fn(plain: TCPStream) -[Net, Time.Wait]> {
         }
         .Err(_) -> {}
     }
-    if plain.shutdown(.Both) == {
+    if net_rt.tcp_shutdown(plain, .Both) == {
         .Ok(_) -> {}
         .Err(_) -> {}
     }
@@ -2406,10 +2766,14 @@ priv __send: fn(stream: HTTPConn, bytes: [U8], end_ns: Int) -[Net, Time.Wait, St
     }
     if stream.tcp == .Val(plain) {
         socket: plain.guard_read()
-        return if socket.value.write_bytes(bytes, deadline: Duration{ns: remaining}) == {
-            .Ok(_) -> true
-            .Err(_) -> false
+        ^sent: false
+        #Deadline(Duration{ns: remaining}) {
+            sent = if net_rt.tcp_write_all_bytes(socket.value, bytes) == {
+                .Ok(_) -> true
+                .Err(_) -> false
+            }
         }
+        return sent
     }
     false
 }
@@ -2432,9 +2796,12 @@ priv wire_fill: fn(stream: HTTPConn, wire: ^HTTPWire) -[Net, Time.Wait, State.Re
     }
     if stream.tcp == .Val(plain) {
         socket: plain.guard_read()
-        count: socket.value.read_into(^wire.buffer, C_READ_BYTES, deadline: Duration{ns: remaining}) !! {
-            if accept_timed_out(err) { return Err(.Reply(408)) }
-            return Ok(false)
+        ^count: 0
+        #Deadline(Duration{ns: remaining}) {
+            count = net_rt.tcp_read_into(socket.value, ^wire.buffer, C_READ_BYTES) !! {
+                if accept_timed_out(err) { return Err(.Reply(408)) }
+                return Ok(false)
+            }
         }
         return Ok(count > 0)
     }
@@ -2479,12 +2846,14 @@ priv forbidden_trailer: fn(lower: String) -> Bool {
 priv field_line: fn(raw: [U8]) -> Header? {
     text: String.from_bytes(raw) !! return None
     field: head_syntax.parse_field_line(text) ?? return None
-    Val(Header{name: field.name, value: field.value})
+    Val(Header{name: field.name.copy(), value: field.value.copy()})
 }
 
 // One request off the wire. When a route of `mux` admits requests by their
-// head (`mux_admit`), the head is checked before the body is read.
-priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS.Read, Time, State]> HTTPRequest HTTPFault! {
+// head (`mux_admit`), the head is checked before the body is read. A body
+// past C_HELD_BODY_BYTES is left on the wire, and `pump` names where its
+// bytes go (body_pump).
+priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, pump: ^HTTPPumpTo?, mux: HTTPMux) -[Net, FS.Read, Time, State]> HTTPRequest HTTPFault! {
     ^split: http.find_double_crlf(wire.buffer)
     loop split < 0 {
         if wire.buffer.len() > C_MAX_HEAD_BYTES { return Err(.Reply(431)) }
@@ -2520,7 +2889,7 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS
     if !parsed.fields_ok { return Err(.Reply(400)) }
     ^fields: http.headers()
     loop field in parsed.headers {
-        fields.fields.push(Header{name: field.name, value: field.value})
+        fields.fields.push(Header{name: field.name.copy(), value: field.value.copy()})
     }
     hosts: http.headers_all(fields, "host")
     if hosts.len() > 1 || (http11 && hosts.len() == 0) { return Err(.Reply(400)) }
@@ -2530,7 +2899,7 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS
     if codings.len() > 0 && lengths.len() > 0 { return Err(.Reply(400)) }
     ^chunked: false
     if codings.len() == 1 {
-        if !http11 || http.ascii_lower(codings[0]) != "chunked" { return Err(.Reply(400)) }
+        if !http11 || codings[0].to_ascii_lower() != "chunked" { return Err(.Reply(400)) }
         chunked = true
     }
     ^length: 0
@@ -2561,21 +2930,21 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS
             return Err(.Refuse(wire_bytes))
         }
         limit = admitted.admit.max_body
-        spool_cell = admitted.cell
+        spool_cell = admitted.cell.copy()
     }
     if length > limit { return Err(.Reply(413)) }
     if http.headers_get(fields, "content-encoding") != None { return Err(.Reply(415)) }
     ^declared: [String]{}
     loop value in http.headers_all(fields, "trailer") {
         loop name in comma_items(value) {
-            lower: http.ascii_lower(name)
+            lower: name.to_ascii_lower()
             if !http.valid_header_name(name) || forbidden_trailer(lower) { return Err(.Reply(400)) }
             declared.push(lower)
         }
     }
     if declared.len() > 0 && !chunked { return Err(.Reply(400)) }
     if http.headers_get(fields, "expect") == .Val(expect) {
-        if !http11 || http.ascii_lower(expect) != "100-continue" { return Err(.Reply(417)) }
+        if !http11 || expect.to_ascii_lower() != "100-continue" { return Err(.Reply(417)) }
         if !__send(stream, "HTTP/1.1 100 Continue\r\n\r\n".bytes(), wire.end_ns) {
             return Err(.Drop)
         }
@@ -2617,12 +2986,19 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS
             }
         }
     }
+    // A request that asks to upgrade keeps its body whole: the upgraded
+    // protocol takes the connection over.
+    if !chunked && length > C_HELD_BODY_BYTES && http.headers_get(fields, "upgrade") == None {
+        sent: http.body_sent(length)
+        pump = Val(HTTPPumpTo{sender: sent.sender.copy(), start: split, length: length})
+        return Ok(http.server_request(method, target, sent.body, fields))
+    }
     ^content: [U8]{}
     ^trailers: Headers?{None}
     if chunked {
         decoded: read_chunked(stream, ^wire, split, declared, limit, None) !! return Err(err)
-        content = decoded.body
-        trailers = Val(decoded.trailers)
+        content = decoded.body.copy()
+        trailers = Val(decoded.trailers.copy())
     } else if length > 0 {
         wire_need(stream, ^wire, split + length) !! return Err(err)
         content = wire.buffer.slice(split, split + length)
@@ -2643,10 +3019,60 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS
 priv spool_read: fn(stream: HTTPConn, wire: ^HTTPWire, start: Int, length: Int, chunked: Bool, declared: [String], limit: Int, to: HTTPSpoolTo) -[Net, FS.Read, Time.Wait, State.Replace]> Headers? HTTPFault! {
     if chunked {
         decoded: read_chunked(stream, ^wire, start, declared, limit, Val(to)) !! return Err(err)
-        return Ok(Val(decoded.trailers))
+        return Ok(Val(decoded.trailers.copy()))
     }
     _: spool_pass(stream, ^wire, start, length, to) !! return Err(err)
     Ok(None)
+}
+
+// Where a request body read as the handler takes it goes, and where it
+// starts in the wire (read_request).
+priv HTTPPumpTo: struct {
+    sender: http.HTTPBodySender,
+    start: Int,
+    length: Int,
+}
+
+// What the task that reads such a body owns (body_pump). The sending end
+// moves in, so the body ends when that task does.
+priv HTTPPump: struct {
+    stream: HTTPConn,
+    wire: HTTPWire,
+    to: HTTPPumpTo?,
+}
+
+// A request body of `length` bytes from `start` in the wire, sent on as it
+// arrives while the handler runs: the count sent. A body that ends short is
+// InvalidFraming to the handler's read, and one still arriving when the
+// connection's budget runs out a Timeout; a handler that takes no more
+// stops it.
+priv body_pump: fn(pumped: ^^HTTPPump) -[Net, Time.Wait, State.Replace]> Int {
+    ^own: pumped
+    to: replace(^own.to, None) ?? return 0
+    ^at: to.start
+    ^sent: 0
+    loop sent < to.length {
+        have: own.wire.buffer.len()
+        if have > at {
+            end: if have - at > to.length - sent { at + to.length - sent } else { have }
+            piece: own.wire.buffer.slice(at, end)
+            sent += end - at
+            own.wire.buffer.clear()
+            at = 0
+            if !http.body_send(to.sender, piece) { return sent }
+            skip
+        }
+        more: wire_fill(own.stream, ^own.wire) !! {
+            failure: if err == .Reply(408) { HTTPError.Timeout{phase: "request body"} } else { HTTPError.InvalidFraming }
+            http.body_send_failure(to.sender, failure)
+            return sent
+        }
+        if !more {
+            http.body_send_failure(to.sender, HTTPError.InvalidFraming)
+            return sent
+        }
+    }
+    sent
 }
 
 // Whether a route of `mux` admits requests by their head.
@@ -2667,7 +3093,7 @@ priv mux_admit: fn(mux: HTTPMux, head: HTTPRequest) -[Net, FS.Read, State]> HTTP
     cell: mux_admit_cell(mux, route.method, route.pattern) ?? return open
     picked: pick.request.copy()
     checked: cell.copy()
-    checking: task { mux_admit_run(checked, picked) }
+    checking: #Task { mux_admit_run(checked, picked) }
     decided: checking.join() !! HTTPAdmit{refused: Val(mux_record_error_response(mux, head, 500, err)), max_body: 0}
     HTTPAdmitted{admit: decided, cell: Val(cell)}
 }
@@ -2727,7 +3153,7 @@ priv read_chunked: fn(stream: HTTPConn, wire: ^HTTPWire, start: Int, declared: [
         line_end: wire_line(stream, ^wire, at) !! return Err(err)
         if line_end == at { break }
         field: field_line(wire.buffer.slice(at, line_end)) ?? return Err(.Reply(400))
-        if !list_contains(declared, http.ascii_lower(field.name)) { return Err(.Reply(400)) }
+        if !list_contains(declared, field.name.to_ascii_lower()) { return Err(.Reply(400)) }
         if trailers.fields.len() >= C_MAX_FIELDS { return Err(.Reply(431)) }
         trailers.fields.push(field)
         at = line_end + 2
@@ -2801,19 +3227,19 @@ priv response_wire: fn(method: String, reply: HTTPResponse) -[Net, Time, State]>
     no_body: (status >= 100 && status < 200) || status == 204 || status == 304
     ^skipped: [String]{"content-length", "transfer-encoding", "trailer", "connection"}
     loop value in http.headers_all(reply.headers, "connection") {
-        loop name in comma_items(value) { skipped.push(http.ascii_lower(name)) }
+        loop name in comma_items(value) { skipped.push(name.to_ascii_lower()) }
     }
     trailer_fields: reply.__trailers.copy() ?? http.headers()
     ^trailer_names: [String]{}
     ^trailer_lowers: [String]{}
     loop field in trailer_fields.fields {
-        lower: http.ascii_lower(field.name)
+        lower: field.name.to_ascii_lower()
         if !http.client_header_name(field.name) || !http.client_header_value(field.value) || forbidden_trailer(lower) {
             return Err(.InvalidHeader)
         }
         if !list_contains(trailer_lowers, lower) {
             trailer_lowers.push(lower)
-            trailer_names.push(field.name)
+            trailer_names.push(field.name.copy())
         }
     }
     if trailer_names.len() > 0 && (no_body || status == 205) { return Err(.InvalidFraming) }
@@ -2823,7 +3249,7 @@ priv response_wire: fn(method: String, reply: HTTPResponse) -[Net, Time, State]>
     push_text(^out, "HTTP/1.1 {status} {http.reason_phrase(status)}\r\n")
     if http.headers_get(reply.headers, "date") == None { push_text(^out, "Date: {imf_now()}\r\n") }
     loop field in reply.headers.fields {
-        if list_contains(skipped, http.ascii_lower(field.name)) { skip }
+        if list_contains(skipped, field.name.to_ascii_lower()) { skip }
         push_text(^out, "{field.name}: {field.value}\r\n")
     }
     if chunked {
@@ -2884,11 +3310,16 @@ priv file_read: fn(path: String) -[FS.Read]> [U8]? {
     Val(bytes)
 }
 
-priv bytes_response: fn(status: Int, bytes: [U8], content_type: String) -> HTTPResponse {
+priv bytes_response: fn(status: Int, bytes: [U8], content_type: http.HeaderValue) -> HTTPResponse {
     payload: http.body_bytes(bytes)
     fields: http.headers_set(http.headers(), "content-type", content_type)
     response_body(status, payload, fields)
 }
+
+// A field value this module built only from decimal and hex digits, checked
+// method tokens, HTTP dates and the media types of core.net.mime's extension
+// table, so it holds no control byte and needs no check.
+priv built_value: fn(text: String) -> http.HeaderValue { http.HeaderValue{__text: text.copy()} }
 
 // `bytes=a-b`, `bytes=a-` or `bytes=-n` against `length` bytes; one range.
 priv range_spec: fn(spec: String, length: Int) -> HTTPRange? {
@@ -2915,29 +3346,18 @@ priv range_spec: fn(spec: String, length: Int) -> HTTPRange? {
     Val(HTTPRange{start: first, end: last})
 }
 
-priv mime: fn(path: String) -> String {
+// The content type of the file at `path`, from core.net.mime's extension
+// table; a text type is served as UTF-8, and an extension the table lacks
+// is `application/octet-stream`.
+priv mime: fn(path: String) -> http.HeaderValue {
     raw: path.bytes()
     ^dot: raw.len() - 1
     loop dot >= 0 && raw[dot] != (U8{46}) && raw[dot] != (U8{47}) { dot -= 1 }
     if dot < 0 || raw[dot] != (U8{46}) { return "application/octet-stream" }
-    extension: http.ascii_lower(String.from_bytes(raw.slice(dot + 1, raw.len())) !! panic("core.http.server.mime: Core-built text is not UTF-8: {err:Debug}"))
-    if extension == "css" { return "text/css; charset=utf-8" }
-    if extension == "html" || extension == "htm" { return "text/html; charset=utf-8" }
-    if extension == "js" || extension == "mjs" { return "text/javascript; charset=utf-8" }
-    if extension == "txt" { return "text/plain; charset=utf-8" }
-    if extension == "gif" { return "image/gif" }
-    if extension == "jpeg" || extension == "jpg" { return "image/jpeg" }
-    if extension == "json" { return "application/json" }
-    if extension == "png" { return "image/png" }
-    if extension == "svg" { return "image/svg+xml" }
-    if extension == "webp" { return "image/webp" }
-    if extension == "ico" { return "image/x-icon" }
-    if extension == "woff2" { return "font/woff2" }
-    if extension == "woff" { return "font/woff" }
-    if extension == "ttf" { return "font/ttf" }
-    if extension == "otf" { return "font/otf" }
-    if extension == "wasm" { return "application/wasm" }
-    "application/octet-stream"
+    extension: String.from_bytes(raw.slice(dot + 1, raw.len())) !! panic("core.http.server.mime: Core-built text is not UTF-8: {err:Debug}")
+    essence: core.net.mime.from_extension(extension) ?? return "application/octet-stream"
+    if essence.starts_with("text/") { return built_value("{essence}; charset=utf-8") }
+    built_value(essence)
 }
 
 // ---- Hashed names ----
@@ -2949,9 +3369,6 @@ priv mime: fn(path: String) -> String {
 // name is not found and the new bytes have a new one. `static_hashed` gives
 // the name a page links to (core.web's `assets` root does this for every
 // page it serves).
-
-// A year, never revalidated: a hashed name names its bytes.
-priv C_STATIC_IMMUTABLE: "public, max-age=31536000, immutable"
 
 // The hex digits of the SHA-256 of a file's bytes that its hashed name holds.
 priv C_STATIC_HASH_DIGITS: 16
@@ -3004,7 +3421,8 @@ priv static_hashed_serve: fn(mount: HTTPStaticMount, relative: String) -[FS.Read
     bytes: core.files.read_bytes(target.path) !! return status_page(404)
     if static_hash(bytes) != hash { return status_page(404) }
     ^fields: http.headers_set(http.headers(), "content-type", mime(target.path))
-    fields = http.headers_set(fields, "cache-control", C_STATIC_IMMUTABLE)
+    // A year, never revalidated: a hashed name names its bytes.
+    fields = http.headers_set(fields, "cache-control", "public, max-age=31536000, immutable")
     response_body(200, http.body_bytes(bytes), fields)
 }
 
@@ -3013,8 +3431,11 @@ priv static_hashed_serve: fn(mount: HTTPStaticMount, relative: String) -[FS.Read
 priv static_target: fn(mount: HTTPStaticMount, relative: String) -[FS.Read]> HTTPStaticFile? {
     ^current: trim_trailing_slashes(mount.root)
     loop segment in relative.split("/").to_list() {
-        if segment == "" { skip }
-        if segment == "." || segment == ".." { return None }
+        if segment == {
+            "" -> skip
+            "." | ".." -> return None
+            else -> {}
+        }
         if http.index_byte_str(segment, 92) >= 0 || http.index_byte_str(segment, 0) >= 0 {
             return None
         }
@@ -3055,8 +3476,8 @@ priv static_serve: fn(mount: HTTPStaticMount, request: HTTPRequest) -[FS.Read]> 
     modified: imf_date(seconds)
     ^fields: http.headers_set(http.headers(), "content-type", mime(target.path))
     fields = http.headers_set(fields, "accept-ranges", "bytes")
-    fields = http.headers_set(fields, "etag", etag)
-    fields = http.headers_set(fields, "last-modified", modified)
+    fields = http.headers_set(fields, "etag", built_value(etag))
+    fields = http.headers_set(fields, "last-modified", built_value(modified))
     ^fresh: false
     if request.header("if-none-match") == .Val(tags) { fresh = etag_matches(tags, etag) } else if request.header("if-modified-since") == .Val(since) {
         fresh = since == modified
@@ -3077,13 +3498,13 @@ priv static_serve: fn(mount: HTTPStaticMount, request: HTTPRequest) -[FS.Read]> 
 priv range_response: fn(bytes: [U8], spec: String, fields: Headers) -> HTTPResponse {
     total: bytes.len()
     picked: range_spec(spec, total) ?? return range_unsatisfiable(total, fields)
-    ranged: http.headers_set(fields, "content-range", "bytes {picked.start}-{picked.end}/{total}")
+    ranged: http.headers_set(fields, "content-range", built_value("bytes {picked.start}-{picked.end}/{total}"))
     payload: http.body_bytes(bytes.slice(picked.start, picked.end + 1))
     response_body(206, payload, ranged)
 }
 
 priv range_unsatisfiable: fn(total: Int, fields: Headers) -> HTTPResponse {
-    unsatisfied: http.headers_set(fields, "content-range", "bytes */{total}")
+    unsatisfied: http.headers_set(fields, "content-range", built_value("bytes */{total}"))
     empty: http.body_empty()
     response_body(416, empty, unsatisfied)
 }

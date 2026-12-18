@@ -1,4 +1,5 @@
 // core.crypto.vault - typed plans and validation over the authenticated JVLT2 provider.
+// Jet-original: specified by this file and Docs/Spec/spec.md (Services, secrets, and vault keys) and Docs/Spec/Reference/core-library.md (`core.crypto.vault`).
 //
 // The registered raw leaves own authenticated repository state, persistence,
 // and key-material lifetimes. Jet validates names and authorization reasons;
@@ -8,6 +9,7 @@ use {
     core.crypto.[CryptoError, Secret, SigningKey, X25519PublicKey, X25519SecretKey, __secret_view, __x25519_secret_view]
     vault: core.crypto.vault
     crypto_rt: jet.runtime.crypto
+    effects: core.effects
     unicode: core.text
     time: core.time
 }
@@ -24,11 +26,23 @@ KeyRef: struct<T> {
     // A reference renders only its public repository name and generation.
     // Its phantom key type never needs Display and never exposes key bytes.
     impl Display {
+        /// Renders the key reference as `repo:<name>@v<version>`.
+        ///
+        /// ```jet
+        /// key_ref: KeyRef<SigningKey>{name: "release", version: 2, identity: [U8]{}}
+        /// key_ref.display() // => repo:release@v2
+        /// ```
         display: fn(self) -> String { "repo:{self.name}@v{self.version}" }
     }
 
     // Debug shows the public fields only; the identity stays private.
     impl Debug {
+        /// Formats the public `name` and `version` fields without exposing private identity bytes.
+        ///
+        /// ```jet
+        /// key_ref: KeyRef<SigningKey>{name: "release", version: 2, identity: [U8]{}}
+        /// key_ref.debug() // => KeyRef { name: "release", version: 2 }
+        /// ```
         debug: fn(^^self) -> String {
             "KeyRef {{ name: {self.name.debug()}, version: {self.version} }}"
         }
@@ -42,28 +56,64 @@ KeyStatus: enum {
 }
 
 // Main's owner-approved private-field correction: only a checked, non-escaping
-// loan exposes the credential; the original source clock observer stays live.
+// loan exposes the credential; expiry reads the ambient `Time` effect.
 #[!Debug, !Display, !Copy]
 ExpiringSecret: struct<T> {
     value: Shared<T?>,
     deadline_ms: Int,
-    observer: time.__ClockObserver,
 
-    new: fn<S>(value: ^^S, ttl: time.Duration, clock: time.Clock) -> ExpiringSecret<S> {
-        observer: clock.__observer()
-        deadline: time.__expiry_deadline(observer.now(), ttl)
-        ExpiringSecret<S>{value: Shared{(S?{Val(value)})}, deadline_ms: deadline, observer: observer}
+    /// Wraps `value` with a time-to-live measured on the ambient `Time` clock.
+    ///
+    /// ```jet
+    /// ^deadline: 0
+    /// #Context(Time: effects.FixedClock{at_ms: 100}) {
+    ///     wrapped: ExpiringSecret.new(Secret.from_text("token"), time.Duration{ns: 50_000_000})
+    ///     deadline = wrapped.expires_at_ms()
+    /// }
+    /// deadline // => 150
+    /// ```
+    new: fn<S>(value: ^^S, ttl: time.Duration) -[Time]> ExpiringSecret<S> {
+        deadline: time.__expiry_deadline(effects.Time.now_ms(), ttl)
+        ExpiringSecret<S>{value: Shared{(S?{Val(value)})}, deadline_ms: deadline}
     }
 
+    /// Returns the clock millisecond timestamp at which this secret expires.
+    ///
+    /// ```jet
+    /// ^deadline: 0
+    /// #Context(Time: effects.FixedClock{at_ms: 250}) {
+    ///     wrapped: ExpiringSecret.new(Secret.from_text("token"), time.Duration{ns: 0})
+    ///     deadline = wrapped.expires_at_ms()
+    /// }
+    /// deadline // => 250
+    /// ```
     expires_at_ms: fn(self) -> Int { self.deadline_ms }
 
-    with: fn<R, E>(self, callback: fn(T) -> R E!) -> R (E | Expired)! {
-        if self.observer.now() > self.deadline_ms { take_expired<T>(self.value) }
+    /// Loans the stored secret to `callback` while unexpired, returning `Err(Expired)` afterward.
+    ///
+    /// ```jet
+    /// ^out: 0
+    /// #Context(Time: effects.FixedClock{at_ms: 100}) {
+    ///     wrapped: ExpiringSecret.new(Secret.from_text("token"), time.Duration{ns: 1_000_000})
+    ///     out = wrapped.with(fn(secret) { 42 }) !! panic("expired")
+    /// }
+    /// out // => 42
+    /// ```
+    with: fn<R, E>(self, callback: fn(T) -> R E!) -[Time, State.Replace]> R (E | Expired)! {
+        if effects.Time.now_ms() > self.deadline_ms { take_expired<T>(self.value) }
         guard: self.value.guard_read()
         loan_secret<T, R, E>(guard.value, callback)!
     }
 
     impl Close {
+        /// Drops and closes the stored credential immediately.
+        ///
+        /// ```jet
+        /// #Context(Time: effects.FixedClock{at_ms: 100}) {
+        ///     wrapped: ExpiringSecret.new(Secret.from_text("token"), time.Duration{ns: 1_000_000})
+        ///     wrapped.close()
+        /// }
+        /// ```
         close: fn(^^self) { close_secret_storage<T>(self.value.move()) }
     }
 }
@@ -101,6 +151,14 @@ ExpiryCloseProbe: struct {
     count: Shared<ExpiryCloseCount>,
 
     impl Close {
+        /// Increments the shared close counter when the probe is closed.
+        ///
+        /// ```jet
+        /// count: Shared{ExpiryCloseCount{count: 0}}
+        /// probe: ExpiryCloseProbe{count: count.copy()}
+        /// probe.close()
+        /// count.guard_read().value.count // => 1
+        /// ```
         close: fn(^^self) {
             ^guard: self.count.guard_edit()
             guard.value.count += 1
@@ -135,19 +193,21 @@ priv ExpiryCloseOwner: struct {
     assert_eq(observed.value.count, 2)
 }
 
-#Test("ExpiringSecret loans live at equality and expires on its original source clock") {
-    ^clock: time.Clock.new(100)
-    wrapped: ExpiringSecret.new(Secret.from_text("credential"), time.Duration{ns: 0}, clock)
-    assert_eq(wrapped.expires_at_ms(), 100)
-    assert_eq(wrapped.with(fn(secret) { 7 }) !! panic("equality must remain live"), 7)
-    clock.tick(1)
-    if wrapped.with(fn(secret) { 7 }) == {
-        .Err(_) -> {}
-        .Ok(_) -> assert(false)
-    }
-    if wrapped.with(fn(secret) { 7 }) == {
-        .Err(_) -> {}
-        .Ok(_) -> assert(false)
+#Test("ExpiringSecret loans live at equality and expires on the ambient Time clock") {
+    clock: effects.SteppingClock.new(100)
+    #Context(Time: clock) {
+        wrapped: ExpiringSecret.new(Secret.from_text("credential"), time.Duration{ns: 0})
+        assert_eq(wrapped.expires_at_ms(), 100)
+        assert_eq(wrapped.with(fn(secret) { 7 }) !! panic("equality must remain live"), 7)
+        _: clock.tick(1)
+        if wrapped.with(fn(secret) { 7 }) == {
+            .Err(_) -> {}
+            .Ok(_) -> assert(false)
+        }
+        if wrapped.with(fn(secret) { 7 }) == {
+            .Err(_) -> {}
+            .Ok(_) -> assert(false)
+        }
     }
 }
 
@@ -187,6 +247,13 @@ VaultError: enum {
     Internal(incident_id: String),
 
     impl Display {
+        /// The caller-facing sentence; storage faults share one so no path leaks.
+        ///
+        /// ```jet
+        /// error: VaultError.Locked
+        /// shown: "{error}"
+        /// shown // => Vault is locked.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .InvalidName -> "Invalid secret name."
@@ -206,6 +273,12 @@ VaultError: enum {
     }
 
     impl Debug {
+        /// The fault with its payload, for operators.
+        ///
+        /// ```jet
+        /// VaultError.NotFound.debug() // => vault error: NotFound
+        /// VaultError.Internal{incident_id: "inc-7"}.debug() // => vault internal error (incident inc-7)
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .Crypto(inner) -> "vault crypto error: {inner.debug()}"
@@ -234,11 +307,29 @@ WrappedVaultKey: struct {
     origin_generation: Int,
     header_len: Int,
 
+    /// Validates a JVKW/v1 wrapped vault key envelope and extracts its public metadata.
+    ///
+    /// ```jet
+    /// bad: if WrappedVaultKey.from_bytes([U8]{}) == { .Err(_) -> true, .Ok(_) -> false }
+    /// bad // => true
+    /// ```
     from_bytes: fn(bytes: ^^[U8]) -> WrappedVaultKey KeyWrapError! { __wrapped_from_bytes(bytes)! }
 
+    /// Returns a copy of the encoded JVKW/v1 envelope bytes.
+    ///
+    /// ```jet
+    /// w: WrappedVaultKey{encoded: [U8]{1, 2, 3}, mode: 2, key_type: 1, origin_name: "release", origin_generation: 1, header_len: 154}
+    /// w.bytes().len() // => 3
+    /// ```
     bytes: fn(self) -> [U8] { __wrapped_bytes(self) }
 
     impl Display {
+        /// Renders the wrapped key's mode, key type, and origin generation.
+        ///
+        /// ```jet
+        /// w: WrappedVaultKey{encoded: [U8]{}, mode: 2, key_type: 1, origin_name: "release", origin_generation: 1, header_len: 154}
+        /// w.display() // => WrappedVaultKey(mode:passphrase,type:signing,origin:release@v1)
+        /// ```
         display: fn(self) -> String {
             mode: if self.mode == 1 { "recipient" } else { "passphrase" }
             key_type: if self.key_type == 1 { "signing" } else { "x25519" }
@@ -247,6 +338,12 @@ WrappedVaultKey: struct {
     }
 
     impl Debug {
+        /// Formats the wrapped key metadata without exposing ciphertext bytes.
+        ///
+        /// ```jet
+        /// w: WrappedVaultKey{encoded: [U8]{}, mode: 1, key_type: 2, origin_name: "transport", origin_generation: 3, header_len: 154}
+        /// w.debug() // => WrappedVaultKey(mode:recipient,type:x25519,origin:transport@v3)
+        /// ```
         debug: fn(^^self) -> String { self.display() }
     }
 }
@@ -273,12 +370,10 @@ KeyUnlock: struct {
 }
 
 // These retain a read borrow of the real owner's bytes, never a copied secret.
-#Unsafe("vault key import: the caller's unlock request borrows the private key's bytes for the unlock only")
 priv __key_unlock_recipient: fn(identity: X25519SecretKey) -> KeyUnlock {
     KeyUnlock{kind: 1, secret: __x25519_secret_view(identity)}
 }
 
-#Unsafe("vault key import: the caller's unlock request borrows the passphrase's bytes for the unlock only")
 priv __key_unlock_passphrase: fn(passphrase: Secret) -> KeyUnlock {
     KeyUnlock{kind: 2, secret: __secret_view(passphrase)}
 }
@@ -288,22 +383,49 @@ KeyWrapError: struct {
     reason: String,
 
     impl Display {
+        /// The caller-facing sentence; the reason stays out of it.
+        ///
+        /// ```jet
+        /// error: KeyWrapError{reason: "wrong passphrase"}
+        /// shown: "{error}"
+        /// shown // => Key wrapping failed.
+        /// ```
         display: fn(self) -> String { "Key wrapping failed." }
     }
 
     impl Debug {
+        /// The reason, for operators.
+        ///
+        /// ```jet
+        /// KeyWrapError{reason: "wrong passphrase"}.debug() // => key wrap error: wrong passphrase
+        /// ```
         debug: fn(self) -> String { "key wrap error: {self.reason}" }
     }
 }
 
-// `get` is the repository secret store, whose intentionally untyped optional
-// result is separate from typed vault key handles.
+/// Reads an untyped text secret from the repository secret store, returning `None` when absent.
+/// Callers must declare the `Secret` effect (`fn(...) -[Secret]> ...`).
+///
+/// ```text
+/// // Inside a function declaring -[Secret]>:
+/// read_secret: fn(name: String) -[Secret]> String? { get(name) }
+/// ```
 get: fn(name: String) -[Secret]> String? { crypto_rt.vault_get(name) }
 
+/// Loads the typed key material referenced by `key` from the vault provider.
+///
+/// ```jet
+/// load_signing: fn(key_ref: KeyRef<SigningKey>) -[Secret]> SigningKey VaultError! { Ok(load<SigningKey>(key_ref)!) }
+/// ```
 load: fn<T>(key: KeyRef<T>) -[Secret]> T VaultError! {
-    #Unsafe("vault typed load provider boundary") { return vault.load<T>(key)! }
+    return vault.load<T>(key)!
 }
 
+/// Returns the active generation reference for `name`, rejecting invalid names.
+///
+/// ```jet
+/// active_signing: fn(name: String) -[Secret]> KeyRef<SigningKey>? VaultError! { Ok(current<SigningKey>(name)!) }
+/// ```
 current: fn<T>(name: String) -[Secret]> KeyRef<T>? VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
     __current_key<T>(name)!
@@ -313,148 +435,224 @@ current: fn<T>(name: String) -[Secret]> KeyRef<T>? VaultError! {
 // compiler lowers its call as the provider call. Its body is what a compiler
 // that does not lower it runs.
 #Builtin.Role(.InlineVaultCurrent) priv __current_key: fn<T>(name: String) -[Secret]> KeyRef<T>? VaultError! {
-    #Unsafe("vault typed current provider boundary") { return vault.current<T>(name)! }
+    return vault.current<T>(name)!
 }
 
+/// Queries the lifecycle status (`Active`, `Retired`, or `Revoked`) of `key`.
+///
+/// ```jet
+/// key_status: fn(key_ref: KeyRef<SigningKey>) -[Secret]> KeyStatus VaultError! { Ok(status<SigningKey>(key_ref)!) }
+/// ```
 status: fn<T>(key: KeyRef<T>) -[Secret]> KeyStatus VaultError! {
-    #Unsafe("vault typed status provider boundary") { return vault.status<T>(key)! }
+    return vault.status<T>(key)!
 }
 
+/// Lists all stored generations of `name`, rejecting invalid vault key names.
+///
+/// ```jet
+/// all_versions: fn(name: String) -[Secret]> [KeyRef<SigningKey>] VaultError! { Ok(versions<SigningKey>(name)!) }
+/// ```
 versions: fn<T>(name: String) -[Secret]> [KeyRef<T>] VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault typed versions provider boundary") { return vault.versions<T>(name)! }
+    return vault.versions<T>(name)!
 }
 
+/// Prepares a plan to generate a new typed key under `name`.
+///
+/// ```jet
+/// plan_new: fn(name: String) -[Secret]> MutationPlan<SigningKey> VaultError! { Ok(prepare_generate<SigningKey>(name)!) }
+/// ```
 prepare_generate: fn<T>(name: String) -[Secret]> MutationPlan<T> VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault typed generation provider boundary") { return vault.prepare_generate<T>(name)! }
+    return vault.prepare_generate<T>(name)!
 }
 
+/// Prepares a plan to store an existing typed `key` under `name`.
+///
+/// ```jet
+/// plan_store: fn(name: String, key: ^^SigningKey) -[Secret]> MutationPlan<SigningKey> VaultError! { Ok(prepare_store<SigningKey>(name, key)!) }
+/// ```
 prepare_store: fn<T>(name: String, key: ^^T) -[Secret]> MutationPlan<T> VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault typed store provider boundary") { return vault.prepare_store<T>(name, key)! }
+    return vault.prepare_store<T>(name, key)!
 }
 
-prepare_import_signing: fn(name: String, bytes: ^^[U8]) -[Secret]> MutationPlan<SigningKey> VaultError! {
+/// Prepares a plan to import a 32-byte Ed25519 seed under `name`.
+///
+/// ```jet
+/// plan_import: fn(name: String, bytes: ^^[U8]) -[Secret, Secret.Expert]> MutationPlan<SigningKey> VaultError! { Ok(prepare_import_signing(name, bytes)!) }
+/// ```
+prepare_import_signing: fn(name: String, bytes: ^^[U8]) -[Secret, Secret.Expert]> MutationPlan<SigningKey> VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
     if bytes.len() != 32 { return Err(VaultError.InvalidEncoding) }
-    #Unsafe("vault key import: signing key material") {
-        return vault.prepare_import_signing(name, bytes)!
-    }
+    return vault.prepare_import_signing(name, bytes)!
 }
 
-prepare_import_x25519: fn(name: String, bytes: ^^[U8]) -[Secret]> MutationPlan<X25519SecretKey> VaultError! {
+/// Prepares a plan to import a 32-byte X25519 secret key under `name`.
+///
+/// ```jet
+/// plan_import: fn(name: String, bytes: ^^[U8]) -[Secret, Secret.Expert]> MutationPlan<X25519SecretKey> VaultError! { Ok(prepare_import_x25519(name, bytes)!) }
+/// ```
+prepare_import_x25519: fn(name: String, bytes: ^^[U8]) -[Secret, Secret.Expert]> MutationPlan<X25519SecretKey> VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
     if bytes.len() != 32 { return Err(VaultError.InvalidEncoding) }
-    #Unsafe("vault key import: X25519 secret material") {
-        return vault.prepare_import_x25519(name, bytes)!
-    }
+    return vault.prepare_import_x25519(name, bytes)!
 }
 
+/// Prepares a plan to import a wrapped vault backup under `name`.
+///
+/// ```jet
+/// plan_restore: fn(name: String, wrapped: WrappedVaultKey, unlock: KeyUnlock) -[Secret]> WrappedImportPlan<SigningKey> KeyWrapError! { Ok(prepare_import_wrapped<SigningKey>(name, wrapped, unlock)!) }
+/// ```
 prepare_import_wrapped: fn<T>(name: String, wrapped: WrappedVaultKey, unlock: KeyUnlock) -[Secret]> WrappedImportPlan<T> KeyWrapError! {
     validate_name(name) ?? return Err(KeyWrapError{reason: "invalid vault key name"})
     if wrapped.encoded.len() < 16 || wrapped.encoded.len() > 8192 {
         return Err(KeyWrapError{reason: "invalid wrapped key length"})
     }
-    #Unsafe("vault wrapped import provider boundary") {
-        return vault.prepare_import_wrapped<T>(name, wrapped, unlock)!
-    }
+    return vault.prepare_import_wrapped<T>(name, wrapped, unlock)!
 }
 
+/// Prepares a plan to rotate the active generation of `name`.
+///
+/// ```jet
+/// plan_rotate: fn(name: String) -[Secret]> MutationPlan<SigningKey> VaultError! { Ok(prepare_rotate<SigningKey>(name)!) }
+/// ```
 prepare_rotate: fn<T>(name: String) -[Secret]> MutationPlan<T> VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault typed rotation provider boundary") { return vault.prepare_rotate<T>(name)! }
+    return vault.prepare_rotate<T>(name)!
 }
 
+/// Prepares a plan to retire `key` with an audited `reason`.
+///
+/// ```jet
+/// plan_retire: fn(key_ref: KeyRef<SigningKey>, reason: String) -[Secret]> MutationPlan<SigningKey> VaultError! { Ok(prepare_retire<SigningKey>(key_ref, reason)!) }
+/// ```
 prepare_retire: fn<T>(key: KeyRef<T>, reason: String) -[Secret]> MutationPlan<T> VaultError! {
     validate_reason(reason) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault typed retirement provider boundary") {
-        return vault.prepare_retire<T>(key, reason)!
-    }
+    return vault.prepare_retire<T>(key, reason)!
 }
 
+/// Prepares a plan to revoke `key` with an audited `reason`.
+///
+/// ```jet
+/// plan_revoke: fn(key_ref: KeyRef<SigningKey>, reason: String) -[Secret]> MutationPlan<SigningKey> VaultError! { Ok(prepare_revoke<SigningKey>(key_ref, reason)!) }
+/// ```
 prepare_revoke: fn<T>(key: KeyRef<T>, reason: String) -[Secret]> MutationPlan<T> VaultError! {
     validate_reason(reason) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault typed revocation provider boundary") {
-        return vault.prepare_revoke<T>(key, reason)!
-    }
+    return vault.prepare_revoke<T>(key, reason)!
 }
 
+/// Requests write authorization for `plan` with an audited `reason`.
+///
+/// ```jet
+/// auth_plan: fn(plan: MutationPlan<SigningKey>, reason: String) -[Secret]> VaultWrite<SigningKey> VaultError! { Ok(authorize_write<SigningKey>(plan, reason)!) }
+/// ```
 authorize_write: fn<T>(plan: MutationPlan<T>, reason: String) -[Secret]> VaultWrite<T> VaultError! {
     validate_reason(reason) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault write authorization provider boundary") {
-        return vault.authorize_write<T>(plan, reason)!
-    }
+    return vault.authorize_write<T>(plan, reason)!
 }
 
+/// Requests write authorization for a wrapped-key import `plan` with an audited `reason`.
+///
+/// ```jet
+/// auth_import: fn(plan: WrappedImportPlan<SigningKey>, reason: String) -[Secret]> VaultWrite<SigningKey> KeyWrapError! { Ok(authorize_wrapped_import<SigningKey>(plan, reason)!) }
+/// ```
 authorize_wrapped_import: fn<T>(plan: WrappedImportPlan<T>, reason: String) -[Secret]> VaultWrite<T> KeyWrapError! {
     validate_reason(reason) ?? return Err(KeyWrapError{reason: "invalid authorization reason"})
-    #Unsafe("vault wrapped authorization provider boundary") {
-        return vault.authorize_wrapped_import<T>(plan, reason)!
-    }
+    return vault.authorize_wrapped_import<T>(plan, reason)!
 }
 
+/// Commits an authorized key-generation `plan`, returning the new `KeyRef`.
+///
+/// ```jet
+/// apply_generate: fn(write: ^^VaultWrite<SigningKey>, plan: ^^MutationPlan<SigningKey>) -[Secret]> KeyRef<SigningKey> VaultError! { Ok(commit_generate<SigningKey>(write, plan)!) }
+/// ```
 commit_generate: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]> KeyRef<T> VaultError! {
-    #Unsafe("vault typed generation commit provider boundary") {
-        return vault.commit_generate<T>(^^write, plan)!
-    }
+    return vault.commit_generate<T>(^^write, plan)!
 }
 
+/// Commits an authorized key-store `plan`, returning the stored `KeyRef`.
+///
+/// ```jet
+/// apply_store: fn(write: ^^VaultWrite<SigningKey>, plan: ^^MutationPlan<SigningKey>) -[Secret]> KeyRef<SigningKey> VaultError! { Ok(commit_store<SigningKey>(write, plan)!) }
+/// ```
 commit_store: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]> KeyRef<T> VaultError! {
-    #Unsafe("vault typed store commit provider boundary") {
-        return vault.commit_store<T>(^^write, plan)!
-    }
+    return vault.commit_store<T>(^^write, plan)!
 }
 
-commit_import_signing: fn(write: ^^VaultWrite<SigningKey>, plan: ^^MutationPlan<SigningKey>) -[Secret]> KeyRef<SigningKey> VaultError! {
-    #Unsafe("vault key import commit: signing key material") {
-        return vault.commit_import_signing(write, plan)!
-    }
+/// Commits an authorized raw Ed25519 signing-key import `plan`.
+///
+/// ```jet
+/// apply_import: fn(write: ^^VaultWrite<SigningKey>, plan: ^^MutationPlan<SigningKey>) -[Secret, Secret.Expert]> KeyRef<SigningKey> VaultError! { Ok(commit_import_signing(write, plan)!) }
+/// ```
+commit_import_signing: fn(write: ^^VaultWrite<SigningKey>, plan: ^^MutationPlan<SigningKey>) -[Secret, Secret.Expert]> KeyRef<SigningKey> VaultError! {
+    return vault.commit_import_signing(write, plan)!
 }
 
-commit_import_x25519: fn(write: ^^VaultWrite<X25519SecretKey>, plan: ^^MutationPlan<X25519SecretKey>) -[Secret]> KeyRef<X25519SecretKey> VaultError! {
-    #Unsafe("vault key import commit: X25519 secret material") {
-        return vault.commit_import_x25519(write, plan)!
-    }
+/// Commits an authorized raw X25519 secret-key import `plan`.
+///
+/// ```jet
+/// apply_import: fn(write: ^^VaultWrite<X25519SecretKey>, plan: ^^MutationPlan<X25519SecretKey>) -[Secret, Secret.Expert]> KeyRef<X25519SecretKey> VaultError! { Ok(commit_import_x25519(write, plan)!) }
+/// ```
+commit_import_x25519: fn(write: ^^VaultWrite<X25519SecretKey>, plan: ^^MutationPlan<X25519SecretKey>) -[Secret, Secret.Expert]> KeyRef<X25519SecretKey> VaultError! {
+    return vault.commit_import_x25519(write, plan)!
 }
 
+/// Commits an authorized wrapped-key import `plan`.
+///
+/// ```jet
+/// apply_restore: fn(write: ^^VaultWrite<SigningKey>, plan: ^^WrappedImportPlan<SigningKey>) -[Secret]> KeyRef<SigningKey> KeyWrapError! { Ok(commit_import_wrapped<SigningKey>(write, plan)!) }
+/// ```
 commit_import_wrapped: fn<T>(write: ^^VaultWrite<T>, plan: ^^WrappedImportPlan<T>) -[Secret]> KeyRef<T> KeyWrapError! {
-    #Unsafe("vault wrapped import commit provider boundary") {
-        return vault.commit_import_wrapped<T>(^^write, plan)!
-    }
+    return vault.commit_import_wrapped<T>(^^write, plan)!
 }
 
+/// Commits an authorized key-rotation `plan`, returning both generations.
+///
+/// ```jet
+/// apply_rotate: fn(write: ^^VaultWrite<SigningKey>, plan: ^^MutationPlan<SigningKey>) -[Secret]> Rotation<SigningKey> VaultError! { Ok(commit_rotate<SigningKey>(write, plan)!) }
+/// ```
 commit_rotate: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]> Rotation<T> VaultError! {
-    #Unsafe("vault typed rotation commit provider boundary") {
-        return vault.commit_rotate<T>(^^write, plan)!
-    }
+    return vault.commit_rotate<T>(^^write, plan)!
 }
 
+/// Commits an authorized key-retirement `plan`.
+///
+/// ```jet
+/// apply_retire: fn(write: ^^VaultWrite<SigningKey>, plan: ^^MutationPlan<SigningKey>) -[Secret]> VaultError! { commit_retire<SigningKey>(write, plan)!; Ok() }
+/// ```
 commit_retire: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]> VaultError! {
-    #Unsafe("vault typed retirement commit provider boundary") {
-        return vault.commit_retire<T>(^^write, plan)!
-    }
+    return vault.commit_retire<T>(^^write, plan)!
 }
 
+/// Commits an authorized key-revocation `plan`.
+///
+/// ```jet
+/// apply_revoke: fn(write: ^^VaultWrite<SigningKey>, plan: ^^MutationPlan<SigningKey>) -[Secret]> VaultError! { commit_revoke<SigningKey>(write, plan)!; Ok() }
+/// ```
 commit_revoke: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]> VaultError! {
-    #Unsafe("vault typed revocation commit provider boundary") {
-        return vault.commit_revoke<T>(^^write, plan)!
-    }
+    return vault.commit_revoke<T>(^^write, plan)!
 }
 
+/// Exports `key` as a passphrase-wrapped `WrappedVaultKey` envelope.
+///
+/// ```jet
+/// backup_passphrase: fn(key_ref: KeyRef<SigningKey>, passphrase: Secret) -[Secret]> WrappedVaultKey KeyWrapError! { Ok(export_to_passphrase<SigningKey>(key_ref, passphrase)!) }
+/// ```
 export_to_passphrase: fn<T>(key: KeyRef<T>, passphrase: Secret) -[Secret]> WrappedVaultKey KeyWrapError! {
-    #Unsafe("vault passphrase export provider boundary") {
-        return vault.export_to_passphrase<T>(key, passphrase)!
-    }
+    return vault.export_to_passphrase<T>(key, passphrase)!
 }
 
+/// Exports `key` wrapped for 1..=16 X25519 recipient public keys.
+///
+/// ```jet
+/// backup_recipients: fn(key_ref: KeyRef<SigningKey>, recipients: [X25519PublicKey]) -[Secret]> WrappedVaultKey KeyWrapError! { Ok(export_to_recipients<SigningKey>(key_ref, recipients)!) }
+/// ```
 export_to_recipients: fn<T>(key: KeyRef<T>, recipients: [X25519PublicKey]) -[Secret]> WrappedVaultKey KeyWrapError! {
     if recipients.len() == 0 || recipients.len() > 16 {
         return Err(KeyWrapError{reason: "recipient count must be 1..=16"})
     }
-    #Unsafe("vault recipient export provider boundary") {
-        return vault.export_to_recipients<T>(key, recipients)!
-    }
+    return vault.export_to_recipients<T>(key, recipients)!
 }
 
 VaultRec: struct {

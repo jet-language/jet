@@ -5,74 +5,27 @@
 // E3201. A declared `c@system` library falls back to the always-linked libc
 // set and then to provisioning from nixpkgs.
 use {
-    jet_foundation.[Diagnostic, diagnostic_from_registry]
+    syntax_registry: jet_foundation.syntax_registry
     jet_environment_names.[ENV_JET_BUILD_TARGET]
-    jetpack_foundation.[
-        ADA_MODULE_ROOT,
-        ASM_MODULE_ROOT,
-        COBOL_MODULE_ROOT,
-        COM_MODULE_ROOT,
-        CPP_MODULE_ROOT,
-        CS_MODULE_ROOT,
-        C_MODULE_ROOT,
-        DART_MODULE_ROOT,
-        DEP_PROVIDER_C,
-        FORTRAN_MODULE_ROOT,
-        GO_MODULE_ROOT,
-        JAVA_MODULE_ROOT,
-        JS_MODULE_ROOT,
-        KW_RUST,
-        LUA_MODULE_ROOT,
-        OCTAVE_MODULE_ROOT,
-        PACKAGE_FILE,
-        PASCAL_MODULE_ROOT,
-        PERL_MODULE_ROOT,
-        PHP_MODULE_ROOT,
-        PWSH_MODULE_ROOT,
-        PY_MODULE_ROOT,
-        REF_PROVIDER_AT,
-        RUBY_MODULE_ROOT,
-        R_MODULE_ROOT,
-        SOURCE_ROOT_DIR,
-        SWIFT_MODULE_ROOT,
-        SYSTEM_LIB_TARGET,
-        TCL_MODULE_ROOT,
-    ]
+    syntax_registry_mod: jetpack_foundation.syntax_registry
     files: core.files
     sys: core.sys
     process: core.process
-    jet_pkg_model.[
-        CFFI,
-        ForeignBridgeError,
-        PackageFacts,
-        pkg_ascii_lower,
-        pkg_bridge_error,
-        pkg_bridge_text_lines,
-        pkg_bytes_is_word,
-        pkg_bytes_skip_space,
-        pkg_bytes_space_width,
-        pkg_bytes_text,
-        pkg_extract_inline_package,
-        pkg_foreign_bindings_subdir,
-        pkg_foreign_bridge_prefix,
-        pkg_foreign_language_roots,
-    ]
+    binder_descriptor: jet_pkg_model.binder_descriptor
 }
-
-// `c@nixpkgs:<attr>` selects an explicit nixpkgs attribute.
-CFFI_NIXPKGS_TARGET_PREFIX: "nixpkgs:"
+use {
+    bridge_identity: jet_pkg_model.bridge_identity
+    bridge_provenance: jet_pkg_model.bridge_provenance
+    byte_text: jet_pkg_model.byte_text
+    diagnostics_mod: jet_foundation.diagnostics
+    foundation: jet_foundation.common
+    inline_package: jet_pkg_model.inline_package
+    pkg_model: jet_pkg_model.shared
+    shared4: jet_pkg_model.shared4
+}
 
 // Libc-family names the platform always links and that have no `.pc` file.
 CFFI_ALWAYS_LINKED_LIBC: [String]{"c", "m", "pthread", "dl", "rt", "util"}
-
-// The C++ runtime library a C++ binding links for `target`.
-pkg_ffi_cxx_runtime_for_target: fn(target: String) -> String {
-    if {
-        target.contains("apple") || target.contains("darwin") -> "c++"
-        target.contains("windows-msvc") -> "msvcprt"
-        else -> "stdc++"
-    }
-}
 
 // The shared-library suffix of a binding's link proof for `target`.
 pkg_ffi_proof_suffix_for_target: fn(target: String) -> String {
@@ -103,59 +56,41 @@ pkg_ffi_host_target: fn() -[Env, Exec, Time.Wait]> String {
     "unknown-rustc-target"
 }
 
-// Native-library link inputs for rustc.
-LinkFlags: struct {
-    include_dirs: [String],
-    lib_dirs: [String],
-    // Names passed to `-l` (e.g. `z`).
-    link_names: [String],
-    // Dirs baked into the binary's runtime search path (`-Wl,-rpath`), so a
-    // shared library realized into `/nix/store` is found at run time.
-    rpath_dirs: [String],
-
-    empty: fn() -> LinkFlags {
-        LinkFlags{include_dirs: [String]{}, lib_dirs: [String]{}, link_names: [String]{}, rpath_dirs: [String]{}}
-    }
-}
-
 // E3201: a C library was not found via a declared `c@…` dep or pkg-config.
-pkg_cffi_e3201: fn(lib: String) -> Diagnostic {
-    diagnostic_from_registry("E3201", None, "C library `{lib}` was not found.", "Jet looked for a `{lib}: {DEP_PROVIDER_C}@…` dep in `{PACKAGE_FILE}`, then tried `pkg-config {lib}` on the system; neither provided include/link paths.", "Install the system package (e.g. `pacman -S {lib}`), or declare it as `{lib}: {DEP_PROVIDER_C}{REF_PROVIDER_AT}{SYSTEM_LIB_TARGET}` in `deps:`.")
+pkg_cffi_e3201: fn(lib: String) -> foundation.Diagnostic {
+    diagnostics_mod.diagnostic_from_registry("E3201", None, "C library `{lib}` was not found.", "Jet looked for a `{lib}: {syntax_registry_mod.DEP_PROVIDER_C}@…` dep in `{syntax_registry_mod.PACKAGE_FILE}`, then tried `pkg-config {lib}` on the system; neither provided include/link paths.", "Install the system package (e.g. `pacman -S {lib}`), or declare it as `{lib}: {syntax_registry_mod.DEP_PROVIDER_C}{syntax_registry_mod.REF_PROVIDER_AT}{syntax_registry_mod.SYSTEM_LIB_TARGET}` in `deps:`.")
 }
 
 // E3209: resolution produced `-l<name>` but the linker could not find it.
 // A missing system library is a user or system problem, not an ICE.
-pkg_cffi_e3209: fn(lib: String) -> Diagnostic {
-    diagnostic_from_registry("E3209", None, "The linker couldn't find C library `{lib}`.", "Your program links against `{lib}`, but the linker reported `cannot find -l{lib}` — the library isn't on the link search path.", "Declare it in `deps:` so Jet provisions it: `{lib}: {DEP_PROVIDER_C}{REF_PROVIDER_AT}{SYSTEM_LIB_TARGET}` (host pkg-config, else fetched from nixpkgs), or `{lib}: {DEP_PROVIDER_C}@nixpkgs:<attr>` to pick the nixpkgs attribute, or install the system package.")
+pkg_cffi_e3209: fn(lib: String) -> foundation.Diagnostic {
+    diagnostics_mod.diagnostic_from_registry("E3209", None, "The linker couldn't find C library `{lib}`.", "Your program links against `{lib}`, but the linker reported `cannot find -l{lib}` — the library isn't on the link search path.", "Declare it in `deps:` so Jet provisions it: `{lib}: {syntax_registry_mod.DEP_PROVIDER_C}{syntax_registry_mod.REF_PROVIDER_AT}{syntax_registry_mod.SYSTEM_LIB_TARGET}` (host pkg-config, else fetched from nixpkgs), or `{lib}: {syntax_registry_mod.DEP_PROVIDER_C}@nixpkgs:<attr>` to pick the nixpkgs attribute, or install the system package.")
 }
 
 // E3210: a declared C dep could not be provisioned from nixpkgs.
-pkg_cffi_e3210: fn(lib: String, attr: String, reason: String) -> Diagnostic {
-    diagnostic_from_registry("E3210", None, "Couldn't fetch C library `{lib}` from nixpkgs.", "`{lib}: {DEP_PROVIDER_C}{REF_PROVIDER_AT}{SYSTEM_LIB_TARGET}` asked Jet to provision `nixpkgs#{attr}`, but `nix build` failed: {reason}", "Check the attr exists (`nix build nixpkgs#{attr}`), or point at a local build with `{lib}: {DEP_PROVIDER_C}@\"<path>\"`, or install it and use `{SYSTEM_LIB_TARGET}`.")
+pkg_cffi_e3210: fn(lib: String, attr: String, reason: String) -> foundation.Diagnostic {
+    diagnostics_mod.diagnostic_from_registry("E3210", None, "Couldn't fetch C library `{lib}` from nixpkgs.", "`{lib}: {syntax_registry_mod.DEP_PROVIDER_C}{syntax_registry_mod.REF_PROVIDER_AT}{syntax_registry_mod.SYSTEM_LIB_TARGET}` asked Jet to provision `nixpkgs#{attr}`, but `nix build` failed: {reason}", "Check the attr exists (`nix build nixpkgs#{attr}`), or point at a local build with `{lib}: {syntax_registry_mod.DEP_PROVIDER_C}@\"<path>\"`, or install it and use `{syntax_registry_mod.SYSTEM_LIB_TARGET}`.")
 }
 
 // Linker arguments for every C library this program uses, ready to append
 // to a `rustc` command; any unresolved library is an E3201.
-pkg_cffi_rustc_link_args: fn(cffi: CFFI, project_root: String) -[FS, Env, Exec, Time, Time.Wait]> [String] CFFIError! {
-    pkg_cffi_rustc_link_args_for_target_with_entry(cffi, project_root, pkg_ffi_host_target(), None)!
+pkg_cffi_rustc_link_args: fn(cffi: binder_descriptor.CFFI, project_root: String) -[FS, Env, Exec, Time, Time.Wait]> [String] shared.CFFIError! {
+    pkg_cffi_rustc_link_args_for_target(cffi, project_root, pkg_ffi_host_target())!
 }
 
-pkg_cffi_rustc_link_args_for_target: fn(cffi: CFFI, project_root: String, target: String) -[FS, Env, Exec, Time, Time.Wait]> [String] CFFIError! {
-    pkg_cffi_rustc_link_args_for_target_with_entry(cffi, project_root, target, None)!
-}
-
-// Link arguments using an optional entry source for an inline package.
-pkg_cffi_rustc_link_args_for_target_with_entry: fn(cffi: CFFI, project_root: String, target: String, entry: String?) -[FS, Env, Exec, Time, Time.Wait]> [String] CFFIError! {
+// Link arguments for `target`, using an optional entry source for an inline
+// package.
+pkg_cffi_rustc_link_args_for_target: fn(cffi: binder_descriptor.CFFI, project_root: String, target: String, *, entry: String?{None}) -[FS, Env, Exec, Time, Time.Wait]> [String] shared.CFFIError! {
     ^args: [String]{}
-    ^diagnostics: [Diagnostic]{}
+    ^diagnostics: [foundation.Diagnostic]{}
     ^direct: cffi.link_closure.direct.copy()
     if direct.len() == 0 {
         loop linked in cffi.libs { direct.push(linked.lib.copy()) }
     }
     loop lib in direct {
-        if pkg_cffi_resolve_link_for_target_with_entry(lib, project_root, target, entry) == {
+        if pkg_cffi_resolve_link_for_target(lib, project_root, target, entry: entry) == {
             .Ok(flags) -> {
-                if pkg_cffi_validate_link_inputs(lib, project_root, target, flags, cffi.overlay_overrides, entry) == {
+                if shared.pkg_cffi_validate_link_inputs(lib, project_root, target, flags, cffi.overlay_overrides, entry) == {
                     .Ok(_) -> { pkg_cffi_append_link_flags(^args, flags) }
                     .Err(error) -> {
                         loop diagnostic in error.diagnostics { diagnostics.push(diagnostic) }
@@ -170,18 +105,18 @@ pkg_cffi_rustc_link_args_for_target_with_entry: fn(cffi: CFFI, project_root: Str
     // Overlay-declared transitive libraries are explicit link inputs, but they
     // own no generated C binding and skip C artifact validation.
     loop lib in cffi.link_closure.transitive {
-        if pkg_cffi_resolve_link_for_target_with_entry(lib, project_root, target, entry) == {
+        if pkg_cffi_resolve_link_for_target(lib, project_root, target, entry: entry) == {
             .Ok(flags) -> { pkg_cffi_append_link_flags(^args, flags) }
             .Err(error) -> {
                 loop diagnostic in error.diagnostics { diagnostics.push(diagnostic) }
             }
         }
     }
-    if diagnostics.len() > 0 { return Err(CFFIError{diagnostics: diagnostics}) }
+    if diagnostics.len() > 0 { return Err(shared.CFFIError{diagnostics: diagnostics}) }
     Ok(args)
 }
 
-pkg_cffi_append_link_flags: fn(args: ^[String], flags: LinkFlags) {
+pkg_cffi_append_link_flags: fn(args: ^[String], flags: shared.LinkFlags) {
     loop dir in flags.lib_dirs {
         args.push("-L")
         args.push("native={dir}")
@@ -197,39 +132,35 @@ pkg_cffi_append_link_flags: fn(args: ^[String], flags: LinkFlags) {
 }
 
 // Link flags for one library on the host target.
-pkg_cffi_resolve_link: fn(lib: String, project_root: String) -[FS, Env, Exec, Time, Time.Wait]> LinkFlags CFFIError! {
-    pkg_cffi_resolve_link_for_target_with_entry(lib, project_root, pkg_ffi_host_target(), None)!
-}
-
-pkg_cffi_resolve_link_for_target: fn(lib: String, project_root: String, target: String) -[FS, Env, Exec, Time, Time.Wait]> LinkFlags CFFIError! {
-    pkg_cffi_resolve_link_for_target_with_entry(lib, project_root, target, None)!
+pkg_cffi_resolve_link: fn(lib: String, project_root: String) -[FS, Env, Exec, Time, Time.Wait]> shared.LinkFlags shared.CFFIError! {
+    pkg_cffi_resolve_link_for_target(lib, project_root, pkg_ffi_host_target())!
 }
 
 // The root of the foreign language whose generated bridge prefix names
 // `lib`, among the families that link a generated archive.
 pkg_cffi_generated_link_language: fn(lib: String) -> String? {
-    unlinked: [String]{C_MODULE_ROOT, ASM_MODULE_ROOT, KW_RUST, SWIFT_MODULE_ROOT}
-    loop root in pkg_foreign_language_roots() {
+    unlinked: [String]{syntax_registry.C_MODULE_ROOT, "asm", "rust", "swift"}
+    loop root in binder_descriptor.pkg_foreign_language_roots() {
         if unlinked.contains(root) { skip }
-        if lib.starts_with(pkg_foreign_bridge_prefix(root)) { return Val(root) }
+        if lib.starts_with(binder_descriptor.pkg_foreign_bridge_prefix(root)) { return Val(root) }
     }
     None
 }
 
-// Link flags for one library: a generated foreign binding's own archive, a
-// declared `c@…` dependency, else pkg-config, else E3201.
-pkg_cffi_resolve_link_for_target_with_entry: fn(lib: String, project_root: String, target: String, entry: String?) -[FS, Env, Exec, Time, Time.Wait]> LinkFlags CFFIError! {
+// Link flags for one library on `target`: a generated foreign binding's own
+// archive, a declared `c@…` dependency, else pkg-config, else E3201.
+pkg_cffi_resolve_link_for_target: fn(lib: String, project_root: String, target: String, *, entry: String?{None}) -[FS, Env, Exec, Time, Time.Wait]> shared.LinkFlags shared.CFFIError! {
     if pkg_cffi_generated_link_language(lib) == .Val(language) {
-        actual: lib.removeprefix(pkg_foreign_bridge_prefix(language))
-        dir: files.join(files.join(project_root, SOURCE_ROOT_DIR), pkg_foreign_bindings_subdir(language))
-        flags: pkg_cffi_generated_link(language, lib, actual, dir, target) ?? return Err(pkg_cffi_error(pkg_cffi_e3201(lib)))
+        actual: lib.removeprefix(binder_descriptor.pkg_foreign_bridge_prefix(language))
+        dir: files.join(files.join(project_root, syntax_registry_mod.SOURCE_ROOT_DIR), binder_descriptor.pkg_foreign_bindings_subdir(language))
+        flags: pkg_cffi_generated_link(language, lib, actual, dir, target) ?? return Err(shared.pkg_cffi_error(pkg_cffi_e3201(lib)))
         return Ok(flags)
     }
-    if pkg_cffi_declared_c_dep_for_entry(lib, project_root, entry) == .Val(declared) {
+    if shared.pkg_cffi_declared_c_dep_for_entry(lib, project_root, entry) == .Val(declared) {
         return pkg_cffi_clib_link(lib, declared)!
     }
     if pkg_cffi_pkg_config_link(lib) == .Found(flags) { return Ok(flags) }
-    Err(pkg_cffi_error(pkg_cffi_e3201(lib)))
+    Err(shared.pkg_cffi_error(pkg_cffi_e3201(lib)))
 }
 
 // A runtime shared library's host file name (`libjvm.so` / `libjvm.dylib`).
@@ -251,10 +182,10 @@ pkg_cffi_recorded_runtime_dir: fn(dir: String, actual: String, kind: String, run
 // The archive-plus-runtime families: the generated static archive, the
 // embedded runtime library from its recorded directory, and the system
 // libraries the runtime needs.
-pkg_cffi_runtime_link: fn(dir: String, archive: String, actual: String, kind: String, runtime: String, links: [String]) -[FS, Env]> LinkFlags? {
+pkg_cffi_runtime_link: fn(dir: String, archive: String, actual: String, kind: String, runtime: String, links: [String]) -[FS, Env]> shared.LinkFlags? {
     runtime_dir: pkg_cffi_recorded_runtime_dir(dir, actual, kind, runtime) ?? return None
     if !files.is_file(archive) { return None }
-    ^flags: LinkFlags.empty()
+    ^flags: shared.LinkFlags.empty()
     flags.lib_dirs = [String]{dir, runtime_dir.copy()}
     flags.link_names = links.copy()
     flags.rpath_dirs = [String]{runtime_dir}
@@ -262,9 +193,9 @@ pkg_cffi_runtime_link: fn(dir: String, archive: String, actual: String, kind: St
 }
 
 // A generated static archive plus fixed system libraries.
-pkg_cffi_archive_link: fn(dir: String, archive: String, links: [String]) -[FS]> LinkFlags? {
+pkg_cffi_archive_link: fn(dir: String, archive: String, links: [String]) -[FS]> shared.LinkFlags? {
     if !files.is_file(archive) { return None }
-    ^flags: LinkFlags.empty()
+    ^flags: shared.LinkFlags.empty()
     flags.lib_dirs = [String]{dir}
     flags.link_names = links.copy()
     Val(flags)
@@ -273,32 +204,32 @@ pkg_cffi_archive_link: fn(dir: String, archive: String, links: [String]) -[FS]> 
 // The link flags of one generated foreign binding (the language rooted at
 // `language`), or `None` (E3201) when its archive, runtime, or link record is
 // missing or stale.
-pkg_cffi_generated_link: fn(language: String, lib: String, actual: String, dir: String, target: String) -[FS, Env, Exec, Time.Wait]> LinkFlags? {
+pkg_cffi_generated_link: fn(language: String, lib: String, actual: String, dir: String, target: String) -[FS, Env, Exec, Time.Wait]> shared.LinkFlags? {
     archive: files.join(dir, "lib{lib}.a")
     static_link: "static={lib}"
     // The bare archive families, and the supervised-worker families whose
     // archive also needs the thread library.
-    bare: [String]{JS_MODULE_ROOT, DART_MODULE_ROOT, FORTRAN_MODULE_ROOT}
-    workers: [String]{PWSH_MODULE_ROOT, PY_MODULE_ROOT, PERL_MODULE_ROOT, RUBY_MODULE_ROOT, PHP_MODULE_ROOT, R_MODULE_ROOT, OCTAVE_MODULE_ROOT}
+    bare: [String]{"js", "dart", "fortran"}
+    workers: [String]{"pwsh", "py", "perl", "ruby", "php", "r", "octave"}
     if {
-        language == CPP_MODULE_ROOT -> pkg_cffi_cpp_link(lib, actual, dir, archive, target)
-        language == GO_MODULE_ROOT -> pkg_cffi_archive_link(dir, archive, [String]{static_link, "pthread", "dl", "m"})
+        language == "cpp" -> pkg_cffi_cpp_link(lib, actual, dir, archive, target)
+        language == "go" -> pkg_cffi_archive_link(dir, archive, [String]{static_link, "pthread", "dl", "m"})
         bare.contains(language) -> pkg_cffi_archive_link(dir, archive, [String]{static_link})
-        language == CS_MODULE_ROOT -> pkg_cffi_archive_link(dir, archive, [String]{static_link, "pthread", "dl"})
-        language == JAVA_MODULE_ROOT -> pkg_cffi_runtime_link(dir, archive, actual, "jvm", "jvm", [String]{static_link, "jvm", "pthread", "dl"})
-        language == TCL_MODULE_ROOT -> pkg_cffi_runtime_link(dir, archive, actual, "tcl", "tcl", [String]{static_link, "tcl", "pthread", "dl"})
-        language == LUA_MODULE_ROOT -> pkg_cffi_runtime_link(dir, archive, actual, "lua", "lua", [String]{static_link, "lua", "pthread", "dl", "m"})
-        language == ADA_MODULE_ROOT -> pkg_cffi_runtime_link(dir, archive, actual, "ada", "gnat", [String]{static_link, "gnat", "pthread", "dl", "m"})
-        language == COBOL_MODULE_ROOT -> pkg_cffi_runtime_link(dir, archive, actual, "cobol", "cob", [String]{static_link, "dylib=cob", "pthread", "dl", "m"})
-        language == PASCAL_MODULE_ROOT -> pkg_cffi_pascal_link(lib, dir, archive)
-        language == COM_MODULE_ROOT -> pkg_cffi_com_link(dir, archive, target, static_link)
+        language == "cs" -> pkg_cffi_archive_link(dir, archive, [String]{static_link, "pthread", "dl"})
+        language == "java" -> pkg_cffi_runtime_link(dir, archive, actual, "jvm", "jvm", [String]{static_link, "jvm", "pthread", "dl"})
+        language == "tcl" -> pkg_cffi_runtime_link(dir, archive, actual, "tcl", "tcl", [String]{static_link, "tcl", "pthread", "dl"})
+        language == "lua" -> pkg_cffi_runtime_link(dir, archive, actual, "lua", "lua", [String]{static_link, "lua", "pthread", "dl", "m"})
+        language == "ada" -> pkg_cffi_runtime_link(dir, archive, actual, "ada", "gnat", [String]{static_link, "gnat", "pthread", "dl", "m"})
+        language == "cobol" -> pkg_cffi_runtime_link(dir, archive, actual, "cobol", "cob", [String]{static_link, "dylib=cob", "pthread", "dl", "m"})
+        language == "pascal" -> pkg_cffi_pascal_link(lib, dir, archive)
+        language == "com" -> pkg_cffi_com_link(dir, archive, target, static_link)
         workers.contains(language) -> pkg_cffi_archive_link(dir, archive, [String]{static_link, "pthread"})
         else -> None
     }
 }
 
 // Pascal links its archive plus a generated runtime shared library.
-pkg_cffi_pascal_link: fn(lib: String, dir: String, archive: String) -[FS, Env]> LinkFlags? {
+pkg_cffi_pascal_link: fn(lib: String, dir: String, archive: String) -[FS, Env]> shared.LinkFlags? {
     suffix: if {
         sys.is_macos() -> ".dylib"
         sys.is_windows() -> ".dll"
@@ -306,7 +237,7 @@ pkg_cffi_pascal_link: fn(lib: String, dir: String, archive: String) -[FS, Env]> 
     }
     runtime: files.join(dir, "lib{lib}_runtime{suffix}")
     if !files.is_file(archive) || !files.is_file(runtime) { return None }
-    ^flags: LinkFlags.empty()
+    ^flags: shared.LinkFlags.empty()
     flags.lib_dirs = [String]{dir}
     flags.link_names = [String]{"static={lib}", "dylib={lib}_runtime", "pthread", "dl", "m"}
     flags.rpath_dirs = [String]{dir}
@@ -314,8 +245,8 @@ pkg_cffi_pascal_link: fn(lib: String, dir: String, archive: String) -[FS, Env]> 
 }
 
 // COM bindings link only for a Windows target from a Windows host.
-pkg_cffi_com_link: fn(dir: String, archive: String, target: String, static_link: String) -[FS, Env, Exec, Time.Wait]> LinkFlags? {
-    if !pkg_ascii_lower(pkg_ffi_host_target()).contains("windows") || !pkg_ascii_lower(target).contains("windows") {
+pkg_cffi_com_link: fn(dir: String, archive: String, target: String, static_link: String) -[FS, Env, Exec, Time.Wait]> shared.LinkFlags? {
+    if !byte_text.pkg_ascii_lower(pkg_ffi_host_target()).contains("windows") || !byte_text.pkg_ascii_lower(target).contains("windows") {
         return None
     }
     pkg_cffi_archive_link(dir, archive, [String]{static_link, "ole32", "oleaut32"})
@@ -323,10 +254,10 @@ pkg_cffi_com_link: fn(dir: String, archive: String, target: String, static_link:
 
 // C++ bindings link their archive plus the native libraries recorded in the
 // `<actual>.link` record, which must be bound to exactly this target.
-pkg_cffi_cpp_link: fn(lib: String, actual: String, dir: String, archive: String, target: String) -[FS]> LinkFlags? {
+pkg_cffi_cpp_link: fn(lib: String, actual: String, dir: String, archive: String, target: String) -[FS]> shared.LinkFlags? {
     if !files.is_file(archive) { return None }
     record: files.read(files.join(dir, "{actual}.link")) !! return None
-    lines: pkg_bridge_text_lines(record)
+    lines: bridge_provenance.pkg_bridge_text_lines(record)
     ^bound_target: String?{None}
     loop line in lines {
         if line.starts_with("target\t") {
@@ -336,10 +267,10 @@ pkg_cffi_cpp_link: fn(lib: String, actual: String, dir: String, archive: String,
         } else if line.starts_with("target") { return None }
     }
     if bound_target != Val(target) { return None }
-    ^flags: LinkFlags.empty()
+    ^flags: shared.LinkFlags.empty()
     flags.lib_dirs = [String]{dir}
     flags.link_names = [String]{"static={lib}"}
-    runtime: pkg_ffi_cxx_runtime_for_target(target)
+    runtime: shared.pkg_ffi_cxx_runtime_for_target(target)
     ^has_runtime: false
     loop line in lines {
         if line.starts_with("L\t") {
@@ -363,26 +294,15 @@ pkg_cffi_cpp_link: fn(lib: String, actual: String, dir: String, archive: String,
 // `[A-Za-z0-9_]*`: a plain linker library name.
 pkg_cffi_is_link_word: fn(value: String) -> Bool {
     loop byte in value.bytes() {
-        if !pkg_bytes_is_word(Int{byte}) { return false }
+        if !byte_text.pkg_bytes_is_word(Int{byte}) { return false }
     }
     true
 }
 
-// The `<lib>: c@<target>` dependency declared by the entry's inline package
-// or else the project's `package.jet`.
-pkg_cffi_declared_c_dep_for_entry: fn(lib: String, project_root: String, entry: String?) -[FS, Env]> String? {
-    facts: pkg_cffi_declared_package_facts(project_root, entry) ?? return None
-    source: facts.deps.get(lib) ?? return None
-    if source == {
-        .CLib(target) -> Val(target)
-        .Version(_) | .Provider(_, _) | .Git(_, _) | .Foreign(_, _) -> None
-    }
-}
-
-pkg_cffi_declared_package_facts: fn(project_root: String, entry: String?) -[FS, Env]> PackageFacts? {
+pkg_cffi_declared_package_facts: fn(project_root: String, entry: String?) -[FS, Env]> shared4.PackageFacts? {
     if entry == .Val(entry_path) {
         source: files.read(entry_path) !! return None
-        extracted: if pkg_extract_inline_package(source) == {
+        extracted: if inline_package.pkg_extract_inline_package(source) == {
             .Ok(block) -> block
             .Err(_) -> {
                 return None
@@ -392,35 +312,35 @@ pkg_cffi_declared_package_facts: fn(project_root: String, entry: String?) -[FS, 
             // An inline package inside a project with a manifest is not the
             // declaring authority.
             if pkg_cffi_project_facts(project_root) != None { return None }
-            parsed: PackageFacts.parse(block.body(source), entry_path) !! return None
+            parsed: shared4.PackageFacts.parse(block.body(source), entry_path) !! return None
             return Val(parsed)
         }
     }
     pkg_cffi_project_facts(project_root)
 }
 
-pkg_cffi_project_facts: fn(project_root: String) -[FS, Env]> PackageFacts? {
-    loaded: if PackageFacts.load(project_root) == { .Val(loaded) -> loaded, .None -> return None, .Err(_) -> return None }
+pkg_cffi_project_facts: fn(project_root: String) -[FS, Env]> shared4.PackageFacts? {
+    loaded: if shared4.PackageFacts.load(project_root) == { .Val(loaded) -> loaded, .None -> return None, .Err(_) -> return None }
     loaded
 }
 
 // A declared `c@<target>` dependency: `nixpkgs:<attr>` provisions that
 // attribute; `system` tries pkg-config, the always-linked libc set, then
 // nixpkgs; any other target is a local directory.
-pkg_cffi_clib_link: fn(lib: String, target: String) -[FS, Env, Exec, Time.Wait]> LinkFlags CFFIError! {
-    if target.starts_with(CFFI_NIXPKGS_TARGET_PREFIX) {
-        return pkg_cffi_provision_from_nixpkgs(lib, target.removeprefix(CFFI_NIXPKGS_TARGET_PREFIX))!
+pkg_cffi_clib_link: fn(lib: String, target: String) -[FS, Env, Exec, Time.Wait]> shared.LinkFlags shared.CFFIError! {
+    if target.starts_with(shared.CFFI_NIXPKGS_TARGET_PREFIX) {
+        return pkg_cffi_provision_from_nixpkgs(lib, target.removeprefix(shared.CFFI_NIXPKGS_TARGET_PREFIX))!
     }
-    if target == SYSTEM_LIB_TARGET {
+    if target == syntax_registry_mod.SYSTEM_LIB_TARGET {
         if pkg_cffi_pkg_config_link(lib) == .Found(flags) { return Ok(flags) }
         if CFFI_ALWAYS_LINKED_LIBC.contains(lib) {
-            ^flags: LinkFlags.empty()
+            ^flags: shared.LinkFlags.empty()
             flags.link_names = [String]{lib}
             return Ok(flags)
         }
         return pkg_cffi_provision_from_nixpkgs(lib, lib)!
     }
-    ^flags: LinkFlags.empty()
+    ^flags: shared.LinkFlags.empty()
     flags.include_dirs = [String]{target}
     flags.lib_dirs = [String]{target}
     flags.link_names = [String]{lib}
@@ -428,10 +348,10 @@ pkg_cffi_clib_link: fn(lib: String, target: String) -[FS, Env, Exec, Time.Wait]>
 }
 
 // Realize `nixpkgs#<attr>` and link from its store path.
-pkg_cffi_provision_from_nixpkgs: fn(lib: String, attr: String) -[Exec, Time.Wait]> LinkFlags CFFIError! {
-    store: pkg_cffi_realize_nixpkgs(attr) !! return Err(pkg_cffi_error(pkg_cffi_e3210(lib, attr, err.message)))
+pkg_cffi_provision_from_nixpkgs: fn(lib: String, attr: String) -[Exec, Time.Wait]> shared.LinkFlags shared.CFFIError! {
+    store: pkg_cffi_realize_nixpkgs(attr) !! return Err(shared.pkg_cffi_error(pkg_cffi_e3210(lib, attr, err.message)))
     lib_dir: "{store}/lib"
-    ^flags: LinkFlags.empty()
+    ^flags: shared.LinkFlags.empty()
     flags.include_dirs = [String]{"{store}/include"}
     flags.lib_dirs = [String]{lib_dir.copy()}
     flags.link_names = [String]{lib}
@@ -441,16 +361,16 @@ pkg_cffi_provision_from_nixpkgs: fn(lib: String, attr: String) -[Exec, Time.Wait
 
 // `nix build --no-link --print-out-paths nixpkgs#<attr>`: the first stdout
 // line, or the last stderr line as the reason.
-pkg_cffi_realize_nixpkgs: fn(attr: String) -[Exec, Time.Wait]> String ForeignBridgeError! {
-    receipt: process.cmd([String]{"nix", "build", "--no-link", "--print-out-paths", "nixpkgs#{attr}"}).run() !! return Err(pkg_bridge_error(pkg_cffi_nix_spawn_reason(err)))
+pkg_cffi_realize_nixpkgs: fn(attr: String) -[Exec, Time.Wait]> String pkg_model.ForeignBridgeError! {
+    receipt: process.cmd([String]{"nix", "build", "--no-link", "--print-out-paths", "nixpkgs#{attr}"}).run() !! return Err(bridge_identity.pkg_bridge_error(pkg_cffi_nix_spawn_reason(err)))
     if !receipt.success {
-        lines: pkg_bridge_text_lines(receipt.errors.trim())
+        lines: bridge_provenance.pkg_bridge_text_lines(receipt.errors.trim())
         reason: if lines.len() > 0 { lines[lines.len() - 1].copy() } else { "nix build failed" }
-        return Err(pkg_bridge_error(reason))
+        return Err(bridge_identity.pkg_bridge_error(reason))
     }
-    lines: pkg_bridge_text_lines(receipt.output)
+    lines: bridge_provenance.pkg_bridge_text_lines(receipt.output)
     path: if lines.len() > 0 { lines[0].trim() } else { "" }
-    if path == "" { return Err(pkg_bridge_error("nix build produced no store path")) }
+    if path == "" { return Err(bridge_identity.pkg_bridge_error("nix build produced no store path")) }
     Ok(path)
 }
 
@@ -463,7 +383,7 @@ pkg_cffi_nix_spawn_reason: fn(error: IOError) -> String {
 
 // The outcome of one `pkg-config` probe.
 PkgConfigOutcome: enum {
-    Found(LinkFlags),
+    Found(shared.LinkFlags),
     NotFound,
     Unavailable,
 }
@@ -477,9 +397,9 @@ pkg_cffi_pkg_config_link: fn(lib: String) -[Exec, Time.Wait]> PkgConfigOutcome {
 
 // Parse a pkg-config flag line into link flags; a line without `-l` links
 // the library by its own name.
-pkg_cffi_parse_pkg_config: fn(text: String, lib: String) -> LinkFlags {
-    ^flags: LinkFlags.empty()
-    loop token in pkg_cffi_whitespace_tokens(text) {
+pkg_cffi_parse_pkg_config: fn(text: String, lib: String) -> shared.LinkFlags {
+    ^flags: shared.LinkFlags.empty()
+    loop token in shared.pkg_cffi_whitespace_tokens(text) {
         if {
             token.starts_with("-I") -> { flags.include_dirs.push(token.removeprefix("-I")) }
             token.starts_with("-L") -> { flags.lib_dirs.push(token.removeprefix("-L")) }
@@ -491,17 +411,57 @@ pkg_cffi_parse_pkg_config: fn(text: String, lib: String) -> LinkFlags {
     flags
 }
 
+shared: module {
+// `c@nixpkgs:<attr>` selects an explicit nixpkgs attribute.
+CFFI_NIXPKGS_TARGET_PREFIX: "nixpkgs:"
+
+// The C++ runtime library a C++ binding links for `target`.
+pkg_ffi_cxx_runtime_for_target: fn(target: String) -> String {
+    if {
+        target.contains("apple") || target.contains("darwin") -> "c++"
+        target.contains("windows-msvc") -> "msvcprt"
+        else -> "stdc++"
+    }
+}
+
+// Native-library link inputs for rustc.
+LinkFlags: struct {
+    include_dirs: [String],
+    lib_dirs: [String],
+    // Names passed to `-l` (e.g. `z`).
+    link_names: [String],
+    // Dirs baked into the binary's runtime search path (`-Wl,-rpath`), so a
+    // shared library realized into `/nix/store` is found at run time.
+    rpath_dirs: [String],
+
+    empty: fn() -> LinkFlags {
+        LinkFlags{include_dirs: [String]{}, lib_dirs: [String]{}, link_names: [String]{}, rpath_dirs: [String]{}}
+    }
+}
+
+// The `<lib>: c@<target>` dependency declared by the entry's inline package
+// or else the project's `package.jet`.
+pkg_cffi_declared_c_dep_for_entry: fn(lib: String, project_root: String, entry: String?) -[FS, Env]> String? {
+    facts: pkg_cffi_declared_package_facts(project_root, entry) ?? return None
+    source: facts.deps.get(lib) ?? return None
+    if source == {
+        .CLib(target) -> Val(target)
+        .Version(_) | .Provider(_, _) | .Git(_, _) | .Foreign(_, _) -> None
+    }
+}
+
 // `str::split_whitespace`: non-empty runs between ASCII/Unicode spaces.
 pkg_cffi_whitespace_tokens: fn(text: String) -> [String] {
     bytes: text.bytes()
     ^tokens: [String]{}
     ^cursor: 0
     loop cursor < bytes.len() {
-        cursor = pkg_bytes_skip_space(bytes, cursor)
+        cursor = byte_text.pkg_bytes_skip_space(bytes, cursor)
         if cursor >= bytes.len() { break }
         start: cursor
-        loop cursor < bytes.len() && pkg_bytes_space_width(bytes, cursor) == 0 { cursor += 1 }
-        tokens.push(pkg_bytes_text(bytes, start, cursor))
+        loop cursor < bytes.len() && byte_text.pkg_bytes_space_width(bytes, cursor) == 0 { cursor += 1 }
+        tokens.push(byte_text.pkg_bytes_text(bytes, start, cursor))
     }
     tokens
+}
 }

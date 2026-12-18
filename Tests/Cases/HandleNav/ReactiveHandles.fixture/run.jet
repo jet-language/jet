@@ -1,0 +1,159 @@
+package: {
+    name: "reactive_handles"
+    version: "0.1.0"
+    authority: { allow: [IO] }
+}
+
+use reactive: core.reactive
+
+// Unwatched types: never read inside any reactive scope so zero track/notify
+// instructions are emitted for them.
+PlainCounter: struct {
+    n: Int,
+}
+
+PlainItem: struct {
+    v: Int,
+}
+
+Hero: struct {
+    name: String,
+    hp: Int,
+    mana: Int,
+}
+
+Person: struct {
+    name: String,
+    hp: Int,
+    parent: ID<Person>?,
+}
+
+Town: struct {
+    people: Slots<Person>,
+}
+
+bump_cell: fn(counter: Cell<PlainCounter>) -> Int {
+    value: counter.untracked(fn(c) -> Int { c.n }) + 1
+    counter.n = value
+    value
+}
+
+set_hp_with_guard: fn(hero: Shared<Hero>, value: Int) {
+    g: hero.guard_edit()
+    g.value.hp = value
+}
+
+rollback_hero: fn(hero: Shared<Hero>) {
+    #Transact {
+        hero.hp = 999
+        hero.name = "Ghost"
+        return
+    }
+}
+
+parent_name: fn(town: Shared<Town>, who: ID<Person>) -> String {
+    person: town.people.get(who) ?? return "nobody"
+    parent: person.parent ?? return "nobody"
+    found: town.people.get(parent) ?? return "nobody"
+    "{found.name}"
+}
+
+run: fn() {
+    // 1. Unwatched Shared and Slots stay plain data.
+    plain_s: Shared{PlainCounter{n: 1}}
+    plain_s.n = 5
+    ^plain_slots: Slots<PlainItem>.new()
+    pid: plain_slots.add(PlainItem{v: 10})
+    print("unwatched shared={plain_s.n} slot={plain_slots[pid].v}")
+
+    // 2. Shared<Hero> fine-grained field tracking + derived + sibling silence.
+    hero: Shared{Hero{name: "Aria", hp: 10, mana: 3}}
+    doubled: reactive.derived(fn() -> Int { hero.hp * 2 })
+    shared_runs: Cell.new(PlainCounter{n: 0})
+    eff_shared: reactive.autorun(fn() {
+        n: bump_cell(shared_runs)
+        print("shared[{n}] {hero.name} hp={hero.hp} doubled={doubled.get()}")
+    })
+    // Writing an unwatched sibling field (`mana`) must not re-run `eff_shared`.
+    hero.mana = 99
+    // Batching name + hp under `#Transact` fires `eff_shared` once.
+    #Transact {
+        hero.name = "Lyra"
+        hero.hp = 8
+    }
+    eff_shared.unsubscribe()
+
+    // 3. SharedGuard read/edit tracking and commit-on-drop notification.
+    guard_runs: Cell.new(PlainCounter{n: 0})
+    eff_guard: reactive.autorun(fn() {
+        n: bump_cell(guard_runs)
+        g: hero.guard_read()
+        print("guard[{n}] hp={g.value.hp}")
+    })
+    set_hp_with_guard(hero, 15)
+    eff_guard.unsubscribe()
+
+    // 4. `#Transact` batches commits and discards rolled-back notifications
+    // while rolling back `hero.hp` and `hero.name` via STM staging.
+    tx_runs: Cell.new(PlainCounter{n: 0})
+    eff_tx: reactive.autorun(fn() {
+        n: bump_cell(tx_runs)
+        print("tx[{n}] {hero.name} hp={hero.hp}")
+    })
+    #Transact {
+        hero.name = "Sage"
+        hero.hp = 20
+    }
+    rollback_hero(hero)
+    assert_eq(hero.hp, 20)
+    assert_eq(hero.name, "Sage")
+    print("tx_after_rollback runs={tx_runs.peek().n}")
+    eff_tx.unsubscribe()
+
+    // Cell-only `#Transact` must not leave transaction tracking active.
+    local_cell: Cell.new(PlainCounter{n: 1})
+    #Transact {
+        local_cell.n = 2
+    }
+    assert_eq(local_cell.n, 2)
+
+    // 5. `Slots<Person>` inside `Shared<Town>`: immutable `town: Shared{...}`
+    // binding avoids escaping mutable capture lints, and per-slot/field keys
+    // stay stable across reads, writes, `add`, and `remove`.
+    town: Shared{Town{people: Slots<Person>.new()}}
+    ada: town.people.add(Person{name: "Ada", hp: 10, parent: None})
+    ben_person: Person{name: "Ben", hp: 8, parent: Val(ada.copy())}
+    ben: town.people.add(ben_person)
+
+    ben_runs: Cell.new(PlainCounter{n: 0})
+    parent_runs: Cell.new(PlainCounter{n: 0})
+    eff_ben: reactive.autorun(fn() {
+        n: bump_cell(ben_runs)
+        hp: town.people[ben].hp
+        ada_hp: town.people.peek(ada)?.hp ?? -1
+        print("slot_ben[{n}] hp={hp} ada_peek={ada_hp}")
+    })
+    eff_parent: reactive.autorun(fn() {
+        n: bump_cell(parent_runs)
+        parent: parent_name(town, ben)
+        has_ada: town.people.has(ada)
+        count: town.people.len()
+        print("slot_parent[{n}]={parent} has_ada={has_ada} len={count}")
+    })
+
+    // Updating Ada's `hp` does not wake `eff_ben` (Ada is peeked) or
+    // `eff_parent` (only watches `parent`, `name`, `has(ada)`, `len`).
+    town.people.get(ada)?.hp -= 1
+    // Updating Ben's `hp` wakes only `eff_ben` (which sees Ada's updated hp).
+    town.people.get(ben)?.hp -= 1
+    // Adding a third person wakes only `eff_parent` (which watches `len`).
+    _: town.people.add(Person{name: "Cora", hp: 5, parent: None})
+    // Removing Ada wakes `eff_parent` synchronously before `removed Ada` prints.
+    gone: town.people.remove(ada)
+    print("removed {gone?.name ?? "nobody"}")
+    // Direct index write on Ben wakes `eff_ben` (Ada's peek is now absent -> -1).
+    town.people[ben].hp = 17
+    eff_ben.unsubscribe()
+    eff_parent.unsubscribe()
+    print("final ben_runs={ben_runs.peek().n} parent_runs={parent_runs.peek().n}")
+}

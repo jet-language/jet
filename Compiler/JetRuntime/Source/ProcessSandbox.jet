@@ -1,0 +1,251 @@
+// Lower the final authority, not a caller-supplied mount mode. A spec's bind
+// rows are only remaps until this pass; the launch copy carries a private
+// /r or /w tag, stripped by the child before constructing its mount tree.
+// Loopback in a fresh network namespace does not grant any host route.
+sandbox_loopback: fn() -> I64 { rt_static_text("Net(\"localhost\")") }
+
+sandbox_fs_start: fn(right: I64) -> I64 {
+    if (process_grant_enforceable(right)) { return I64{0} }
+    if (authority_scope_open(right) == I64{7} && jet_string_starts_with(right, rt_static_text("FS.Read(\"/"))) { return I64{9} }
+    if (authority_scope_open(right) == I64{2} && jet_string_starts_with(right, rt_static_text("FS(\"/"))) { return I64{4} }
+    I64{0}
+}
+
+sandbox_beneath: fn(path: I64, root: I64) -> Bool {
+    if !jet_string_starts_with(path, root) { return false }
+    rt_text_len(path) == rt_text_len(root) || rt_text_byte(wrapping(rt_text_data(path) + rt_text_len(root))) == I64{47}
+}
+
+sandbox_path: fn(path: I64) -> Bool {
+    length: rt_text_len(path)
+    data_value: rt_text_data(path)
+    if (length < I64{2} || length >= I64{4096} || rt_text_byte(data_value) != I64{47}) { return false }
+    ^start: I64{1}
+    ^at: start
+    loop at <= length {
+        byte: if (at == length) { I64{47} } else { rt_text_byte(wrapping(data_value + at)) }
+        if (byte < I64{32} || byte == I64{127} || byte == I64{34}) { return false }
+        if (byte == I64{47}) {
+            if (at == start) { return false }
+            if (rt_text_byte(wrapping(data_value + start)) == I64{46} && (at - start == I64{1} || (at - start == I64{2} && rt_text_byte(wrapping(data_value + start + I64{1})) == I64{46}))) { return false }
+            start = at + I64{1}
+        }
+        at += I64{1}
+    }
+    true
+}
+
+sandbox_reserved: fn(path: I64) -> Bool {
+    sandbox_beneath(path, rt_static_text("/proc")) || sandbox_beneath(path, rt_static_text("/dev")) || sandbox_beneath(path, rt_static_text("/sys"))
+}
+
+sandbox_row: fn(list: I64, index: I64) -> I64 {
+    wrapping(fd_word(list, I64{16}) + index * PROCESS_ENV_ROW_BYTES)
+}
+
+sandbox_count: fn(list: I64) -> I64 {
+    if (list == I64{0}) { return I64{0} }
+    fd_word(list, I64{0})
+}
+
+// The most specific covering row, or zero. Match at component boundaries.
+sandbox_cover: fn(rows: I64, path: I64) -> I64 {
+    ^best: I64{0}
+    ^at: I64{0}
+    loop at < sandbox_count(rows) {
+        row: sandbox_row(rows, at)
+        if (sandbox_beneath(path, row) && (best == I64{0} || rt_text_len(row) > rt_text_len(best))) { best = row }
+        at += I64{1}
+    }
+    best
+}
+
+sandbox_translate: fn(rows: I64, path: I64) -> I64 {
+    row: sandbox_cover(rows, path)
+    if (row == I64{0}) { return jet_rt_string_clone(path) }
+    tail: rt_text_copy(wrapping(rt_text_data(path) + rt_text_len(row)), rt_text_len(path) - rt_text_len(row))
+    result: scheduler_text_concat(wrapping(row + PROCESS_ENV_ROW_TEXT), tail)
+    jet_rt_string_drop(tail)
+    result
+}
+
+// An ordered table of the actual absolute grants. Workspace aliases are
+// resolved separately against a required cwd and never cover arbitrary paths.
+sandbox_grants: fn(rights: I64) -> I64 {
+    rows: data_sequence_new(I64{0}, PROCESS_ENV_ROW_BYTES)
+    ^at: I64{0}
+    loop at < fd_word(rights, I64{0}) {
+        right: process_text_at(rights, at)
+        start: sandbox_fs_start(right)
+        if (start != I64{0}) {
+            path: rt_text_copy(wrapping(rt_text_data(right) + start), rt_text_len(right) - start - I64{2})
+            if (!sandbox_path(path) || sandbox_reserved(path)) {
+                jet_rt_string_drop(path)
+                process_text_list_drop(rows, true)
+                return I64{0}
+            }
+            prior: sandbox_cover(rows, path)
+            if (prior == I64{0} || !jet_rt_string_eq(prior, path) || start == I64{4}) {
+                process_execution_env_set(rows, path, if (start == I64{4}) { rt_static_text("/w") } else { rt_static_text("/r") })
+            }
+            jet_rt_string_drop(path)
+        }
+        at += I64{1}
+    }
+    rows
+}
+
+sandbox_validate_projection: fn(spec: I64) -> Bool {
+    rights: process_authority_rights(spec)
+    grants: sandbox_grants(rights)
+    process_text_list_drop(rights, false)
+    if (grants == I64{0}) { return false }
+    maps: fd_word(spec, PROCESS_SPEC_BINDS)
+    ^valid: true
+    ^at: I64{0}
+    loop at < sandbox_count(maps) {
+        host: sandbox_row(maps, at)
+        guest: wrapping(host + PROCESS_ENV_ROW_TEXT)
+        if (!sandbox_path(host) || !sandbox_path(guest) || sandbox_reserved(guest) || sandbox_cover(grants, host) == I64{0}) { valid = false }
+        ^other: I64{0}
+        loop other < at {
+            prior: sandbox_row(maps, other)
+            if (jet_rt_string_eq(host, prior) || jet_rt_string_eq(guest, wrapping(prior + PROCESS_ENV_ROW_TEXT))) { valid = false }
+            other += I64{1}
+        }
+        at += I64{1}
+    }
+    process_text_list_drop(grants, true)
+    valid
+}
+
+sandbox_bind: fn(prepared: I64, host: I64, guest: I64, mode: I64) {
+    tagged: scheduler_text_concat(mode, guest)
+    ^_: jet_process_spec_bind(prepared, host, tagged)
+    jet_rt_string_drop(tagged)
+}
+
+sandbox_workspace: fn(spec: I64, prepared: I64, rights: I64, failure: I64) -> Bool {
+    read: process_authority_has(rights, process_grant_workspace_read())
+    write: process_authority_has(rights, process_grant_workspace_write())
+    if (!read && !write) {
+        if (fd_word(spec, PROCESS_SPEC_CWD) == I64{0}) { ^_: jet_process_spec_cwd(prepared, rt_static_text("/work")) }
+        return true
+    }
+    source: process_authority_real_directory(spec, fd_word(spec, PROCESS_SPEC_CWD), failure)
+    if (source == I64{0}) { return false }
+    work: if write { rt_static_text("/work/source") } else { rt_static_text("/work") }
+    if read { sandbox_bind(prepared, source, work, rt_static_text("/r")) }
+    ^_: jet_process_spec_cwd(prepared, if read { work } else { rt_static_text("/work") })
+    if write {
+        output: process_authority_output_directory(spec, source, failure)
+        if (output == I64{0}) {
+            jet_rt_string_drop(source)
+            return false
+        }
+        sandbox_bind(prepared, output, rt_static_text("/work/output"), rt_static_text("/w"))
+        process_execution_env_set(fd_word(prepared, PROCESS_SPEC_ENV_SET), rt_static_text("JET_BUILD_OUTPUT"), rt_static_text("/work/output"))
+        jet_rt_string_drop(output)
+    }
+    jet_rt_string_drop(source)
+    true
+}
+
+sandbox_prepare: fn(spec: I64, identity: I64, failure: I64) -> I64 {
+    rights: process_authority_rights(spec)
+    prepared: jet_rt_handle_clone_process_spec(spec)
+    jet_rt_string_drop(fd_word(prepared, PROCESS_SPEC_POLICY_WIRE))
+    fd_put(prepared, PROCESS_SPEC_POLICY_WIRE, I64{0})
+    maps: fd_word(spec, PROCESS_SPEC_BINDS)
+    if (maps != I64{0}) {
+        process_text_list_drop(fd_word(prepared, PROCESS_SPEC_BINDS), true)
+        fd_put(prepared, PROCESS_SPEC_BINDS, I64{0})
+    }
+    shared: process_authority_has(rights, process_grant_net())
+    ^_: jet_process_spec_isolate(prepared, true, shared)
+    sockets: if (shared || process_authority_has(rights, sandbox_loopback())) { I64{0} } else { PROCESS_ISOLATE_NO_SOCKET }
+    fd_put(prepared, PROCESS_SPEC_ISOLATE, fd_word(prepared, PROCESS_SPEC_ISOLATE) | PROCESS_ISOLATE_SANDBOX | sockets)
+    fd_put(prepared, PROCESS_SPEC_ENV_CLEAR, I64{1})
+    env: fd_word(prepared, PROCESS_SPEC_ENV_SET)
+    if (process_execution_env_get(env, rt_static_text("HOME")) == I64{0}) { process_execution_env_set(env, rt_static_text("HOME"), rt_static_text("/homeless-shelter")) }
+    if (process_execution_env_get(env, rt_static_text("PATH")) == I64{0}) { process_execution_env_set(env, rt_static_text("PATH"), rt_static_text("/nix/store")) }
+    if !sandbox_workspace(spec, prepared, rights, failure) {
+        process_text_list_drop(rights, false)
+        jet_rt_handle_drop_process_spec(prepared)
+        return I64{0}
+    }
+    grants: sandbox_grants(rights)
+    process_text_list_drop(rights, false)
+    ^at: I64{0}
+    loop at < sandbox_count(grants) {
+        host: sandbox_row(grants, at)
+        guest: sandbox_translate(maps, host)
+        sandbox_bind(prepared, host, guest, wrapping(host + PROCESS_ENV_ROW_TEXT))
+        jet_rt_string_drop(guest)
+        at += I64{1}
+    }
+    at = I64{0}
+    loop at < sandbox_count(maps) {
+        host: sandbox_row(maps, at)
+        grant: sandbox_cover(grants, host)
+        if !jet_rt_string_eq(host, grant) {
+            sandbox_bind(prepared, host, wrapping(host + PROCESS_ENV_ROW_TEXT), wrapping(grant + PROCESS_ENV_ROW_TEXT))
+        }
+        at += I64{1}
+    }
+    if (sandbox_cover(grants, identity) == I64{0} && !sandbox_beneath(identity, rt_static_text("/nix/store"))) {
+        sandbox_bind(prepared, identity, identity, rt_static_text("/r"))
+    }
+    process_text_list_drop(grants, true)
+    first: process_execution_first(prepared)
+    jet_rt_string_drop(first)
+    rt_text_settle(first, sandbox_translate(maps, identity))
+    if !sandbox_order(prepared) {
+        jet_rt_handle_drop_process_spec(prepared)
+        return compiler_fs_error(HOST_IO_KIND_PERMISSION_DENIED, HOST_IO_OP_RESOLVE, rt_static_text("sandbox"), I64{0}, rt_static_text("conflicting sandbox mount destinations"), failure)
+    }
+    prepared
+}
+
+// Parent directories before descendants, irrespective of grant spelling or
+// remap order. Reject aliases that could shadow an unrelated executable or
+// turn a granted read-only destination into a writable one.
+sandbox_order: fn(prepared: I64) -> Bool {
+    rows: fd_word(prepared, PROCESS_SPEC_BINDS)
+    ^at: I64{0}
+    loop at < sandbox_count(rows) {
+        tagged: wrapping(sandbox_row(rows, at) + PROCESS_ENV_ROW_TEXT)
+        name: rt_text_copy(wrapping(rt_text_data(tagged) + I64{2}), rt_text_len(tagged) - I64{2})
+        ^prior: I64{0}
+        ^position: at
+        ^valid: true
+        loop prior < at {
+            previous: wrapping(sandbox_row(rows, prior) + PROCESS_ENV_ROW_TEXT)
+            target: rt_text_copy(wrapping(rt_text_data(previous) + I64{2}), rt_text_len(previous) - I64{2})
+            if jet_rt_string_eq(name, target) { valid = false }
+            if (rt_text_len(target) > rt_text_len(name) && position == at) { position = prior }
+            jet_rt_string_drop(target)
+            prior += I64{1}
+        }
+        if (sandbox_beneath(name, rt_static_text("/nix/store")) || sandbox_beneath(rt_static_text("/nix/store"), name)) {
+            if (!jet_rt_string_eq(name, sandbox_row(rows, at)) || rt_text_byte(wrapping(rt_text_data(tagged) + I64{1})) != I64{114}) { valid = false }
+        }
+        jet_rt_string_drop(name)
+        if !valid { return false }
+        ^cursor: at
+        loop cursor > position {
+            left: sandbox_row(rows, cursor - I64{1})
+            right: sandbox_row(rows, cursor)
+            ^offset: I64{0}
+            loop offset < PROCESS_ENV_ROW_BYTES {
+                word: fd_word(left, offset)
+                fd_put(left, offset, fd_word(right, offset))
+                fd_put(right, offset, word)
+                offset += I64{8}
+            }
+            cursor -= I64{1}
+        }
+        at += I64{1}
+    }
+    true
+}

@@ -1,0 +1,40 @@
+// `.under(grant)` hands a child process the authority an #FX region holds,
+// and nothing more: the runtime checks each launch against that grant and
+// refuses, before anything spawns, one the grant does not cover.
+use process: core.process
+
+run: fn() {
+    // No grant, no plan: a spec never put under an authority has nothing to
+    // launch with.
+    if process.cmd(["sh", "-c", "exit 0"]).plan() == {
+        .Ok(_) -> print("unbound: planned")
+        .Err(err) -> print("unbound: {err}")
+    }
+    #FX(grant: Exec, IO) {
+        // The region's grant goes to the child, and its receipt must account
+        // for every byte, so output the receipt cannot capture is refused.
+        if process.cmd(["sh", "-c", "exit 0"]).stdout(.Inherit).under(grant).plan() == {
+            .Ok(_) -> print("live output: planned")
+            .Err(err) -> print("live output: {err}")
+        }
+    }
+    // A grant for one program does not cover another.
+    other: Authority.from_rights(["Exec(\"/opt/granted/tool\")", "IO"])
+    if process.cmd(["sh", "-c", "exit 0"]).under(other).plan() == {
+        .Ok(_) -> print("other program: planned")
+        .Err(err) -> print("other program: {err}")
+    }
+    // A right the process boundary cannot enforce is never passed on as if
+    // it were.
+    scoped: Authority.from_rights(["Exec", "Net(\"example.com\")"])
+    if process.cmd(["sh", "-c", "exit 0"]).under(scoped).plan() == {
+        .Ok(_) -> print("unenforceable right: planned")
+        .Err(err) -> print("unenforceable right: {err}")
+    }
+    // A path grant needs the absolute directory its paths are relative to.
+    paths: Authority.from_rights(["Exec", "FS.Read(\"repo\")"])
+    if process.cmd(["sh", "-c", "exit 0"]).under(paths).plan() == {
+        .Ok(_) -> print("path grant: planned")
+        .Err(err) -> print("path grant: {err}")
+    }
+}

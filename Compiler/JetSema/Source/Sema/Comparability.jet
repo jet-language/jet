@@ -1,58 +1,18 @@
 // Comparability and equality capability for operators and Core calls: a
 // registered implementation or bound first, then the structural rule. Every
 // user of the decision reads it from here (I8).
-use jet_foundation.[
-    ast_name_text,
-    name_empty,
-    BinOp,
-    ImplDef,
-    Diagnostic,
-    DiagnosticFixApplicability,
-    Span,
-    SymbolKind,
-    ModuleID,
-    NameTable,
-    TTypeDef,
-    Type,
-    type_identity_equal,
-    type_name,
-    Item,
-    TraitImplBlock,
-    IR_RUNTIME_HANDLES,
-    ir_handle_laid_opaque,
-    ir_runtime_handle_row,
-    diagnostic_registry_with_edit_grade,
-    owned_trait_implies,
-    owned_trait_requested,
-    core_enum_cases,
-    core_enum_payload_variants,
-    core_enum_variant_payload,
-    module_is_core,
-    module_text,
-    name_column,
-    name_column_get,
-    name_column_set,
-    name_column_table,
-    symbol_key_leaf,
-    type_written_head,
-    ASTTables,
-    TYPE_ID_BOOL,
-    TYPE_ID_CHAR,
-    TYPE_ID_STRING,
-    TypeID,
-    Interner,
-    InternerDelta,
-    interner,
-    type_is_none,
-    type_none,
-    type_syntax,
-    type_view,
-    TypeView,
-    types_make,
-    types_intern_syntax,
-    types_syntax,
-    types_view,
-]
+use names: jet_foundation.names
+use {
+    collections: jet_foundation.collections
+    core_modules: jet_foundation.core_modules
+    foundation: jet_foundation.common
+    owned_traits: jet_foundation.owned_traits
+    runtime_handles: jet_foundation.runtime_handles
+    runtime_layouts: jet_foundation.runtime_layouts
+    type_metadata
+    type_views: jet_foundation.type_views
+    types: jet_foundation.types
+}
 
 // One comparability query. A recursive type (`Expr: enum { Neg(inner: Expr) }`)
 // reaches itself through its fields, and shared field types are reached many
@@ -64,121 +24,52 @@ use jet_foundation.[
 // graph costs exponential time. Checked declarations are read through the
 // environment's keyed index, built once per pass. `answers` holds each
 // visited type's answer by its row in `names`.
-SemaComparabilityQuery: struct {
-    names: NameTable{name_column_table()},
-    rows: [Int]{name_column()},
+Query: struct {
+    names: names.NameTable{names.name_column_table()},
+    rows: [Int]{names.name_column()},
     answers: [Bool]{[Bool]{}},
 }
 
 // A comparison operator the comparability rule decided. `handled` is false when
 // the scalar operator path owns the operands; otherwise `value` is the typed
 // comparison, or None after this rule reported the rejection.
-SemaComparabilityBinary: struct {
+Binary: struct {
     handled: Bool,
-    value: TExpr?,
+    value: shared3.TExpr?,
 }
 
-sema_comparability_query: fn() -> SemaComparabilityQuery {
-    SemaComparabilityQuery{}
+query2: fn() -> Query {
+    Query{}
 }
 
 // The answer the query recorded for the type `key`, or None when the walk
 // hasn't reached it.
-priv sema_comparability_answer: fn(query: SemaComparabilityQuery, key: String) -> Bool? {
-    row: name_column_get(query.names, query.rows, key) ?? return None
+priv sema_comparability_answer: fn(query: Query, key: String) -> Bool? {
+    row: names.name_column_get(query.names, query.rows, key) ?? return None
     Val(query.answers[row])
 }
 
 // Records `answer` for the type `key`, in place of an answer recorded before.
-priv sema_comparability_record: fn(query: ^SemaComparabilityQuery, key: String, answer: Bool) {
-    if name_column_get(query.names, query.rows, key) == .Val(row) {
+priv sema_comparability_record: fn(query: ^Query, key: String, answer: Bool) {
+    if names.name_column_get(query.names, query.rows, key) == .Val(row) {
         query.answers[row] = answer
         return
     }
-    name_column_set(^query.names, ^query.rows, key, query.answers.len())
+    names.name_column_set(^query.names, ^query.rows, key, query.answers.len())
     query.answers.push(answer)
 }
 
 // Shared encoding value types compare by value.
-sema_comparability_encoding_value: fn(leaf: String) -> Bool {
+encoding_value: fn(leaf: String) -> Bool {
     leaf == "EncodingFormat" || leaf == "EncodingErrorKind" || leaf == "EncodingCause" || leaf == "EncodingError" || leaf == "EncodingLimits" || leaf == "DataError" || leaf == "DataErrorKind" || leaf == "DataLimits"
 }
 
-sema_comparability_data_equatable_value: fn(leaf: String) -> Bool {
+data_equatable_value: fn(leaf: String) -> Bool {
     leaf == "DataFreshness" || leaf == "DataFormat" || leaf == "DataLoaderKind" || leaf == "DataInvalidationCause" || leaf == "JetDataPlotMark" || leaf == "JetDataPlotValue" || leaf == "JetDataPlotRenderFormat"
 }
 
-sema_comparability_sealed_crypto_plan: fn(leaf: String) -> Bool {
+sealed_crypto_plan: fn(leaf: String) -> Bool {
     leaf == "MutationPlan" || leaf == "VaultWrite" || leaf == "Rotation"
-}
-
-// Resolve `name` from `module_identity` to its checked declaration. Field and
-// alias types are qualified in their declaring module, so nested lookups pass
-// that module rather than the caller's. Compile-time code is checked before
-// the program's types are (sema_comptime_environment_tables), so with no
-// checked types the registered declaration is checked here.
-sema_comparability_definition: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, name: String) -> TTypeDef? {
-    graph: program.registration_graph
-    // Snapshot: a lone program's definitions are its checked types.
-    index: if graph.mode == .Snapshot { sema_checked_type_row_named(program, name) ?? return None } else {
-        resolved: sema_type_graph_lookup_symbol(^type_delta, graph, module_identity, name) ?? return None
-        if sema_resolved_kind(graph, resolved) != SymbolKind.Type { return None }
-        if program.checked_types.len() == 0 {
-            row: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return None
-            // Its diagnostics are the program check's to report.
-            ^ignored: [Diagnostic]{}
-            return sema_checked_type_def(^type_delta, tables, own, graph, program.boxed_edges, graph.modules[row.module_index], None, graph.modules[row.module_index].nominals[row.row], ^ignored)
-        }
-        sema_scope_checked_type_row(environment, program, resolved.target_module_identity, sema_resolved_name(graph, resolved)) ?? return None
-    }
-    Val(program.checked_types[index].copy())
-}
-
-// A registered `trait_name` implementation, generic bound, or derive. An
-// auto-derived `Equatable` counts as registered, selected by the same
-// declaration-marker rule codegen uses for the generated body.
-sema_comparability_implements: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, ty: TypeID, trait_name: String) -> Bool {
-    // The Prelude carriers' value equality and order (LocalDate, DateTime,
-    // ...) are registered in the trait registry, so the trait check answers by
-    // name.
-    if types_view(program.registration_graph.interner, type_delta, ty) == .Named(carrier) {
-        if sema_derive_builtin_supports(symbol_key_leaf(carrier), trait_name) { return true }
-    }
-    graph: program.registration_graph
-    bound: sema_type_bound_satisfied_at(^type_delta, graph, ty, trait_name, sema_scope_caller_row(environment, graph), environment.generic_params) ?? false
-    if bound { return true }
-    name: sema_type_graph_base_name(program.registration_graph.interner, type_delta, ty) ?? return false
-    resolved: sema_type_graph_lookup_symbol_at(^type_delta, graph, sema_scope_caller_row(environment, graph), name) ?? return false
-    if sema_resolved_kind(graph, resolved) != SymbolKind.Type { return false }
-    if sema_scope_checked_type_row(environment, program, resolved.target_module_identity, sema_resolved_name(graph, resolved)) == .Val(checked_row) {
-        if program.checked_types[checked_row].derives.contains(trait_name) {
-            return true
-        }
-    }
-    // A KeyBy type is equal and ordered by its key.
-    if owned_trait_implies("KeyBy", trait_name) {
-        if sema_type_graph_resolved_nominal_row(graph, resolved) == .Val(key_row) {
-            if !type_is_none(sema_comparability_nominal_key(^type_delta, graph, graph.modules[key_row.module_index].nominals[key_row.row])) {
-                return true
-            }
-        }
-    }
-    if trait_name != "Equatable" { return false }
-    module_index: sema_registration_module_index(graph, resolved.target_module_identity) ?? return false
-    row: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return false
-    // Matched in place: a pattern on the indexed path copies the whole item.
-    nominal: graph.modules[row.module_index].nominals[row.row]
-    // An auto-derive that a field blocks has no compiler-generated
-    // `Equatable` block, and neither has any member of its recursive group
-    // or any type built on it.
-    if nominal.source == .SourceAST(item) {
-        if !sema_type_metadata_auto_derives(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, graph.modules[module_index].program.tables, item, graph.modules[module_index].declared_trait_impls).equatable {
-            return false
-        }
-        ^visited: [[Bool]]{}
-        return !sema_comparability_auto_blocked(^type_delta, graph, resolved.target_module_identity, item, "Equatable", ^visited)
-    }
-    false
 }
 
 // An auto-derived `Equatable`, `Display` or `Debug` (`trait_name`) is
@@ -189,14 +80,14 @@ sema_comparability_implements: fn(type_delta: ^[InternerDelta], environment: Sem
 // row the walk reached before, `visited`) adds no obligation; any other name
 // that resolves to no declared item leaves the decision to its registered
 // implementation.
-sema_comparability_auto_blocked: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, item: Item, trait_name: String, visited: ^[[Bool]]) -> Bool {
-    if sema_comparability_generated_block(graph.interner.names, item, trait_name) { return false }
+auto_blocked: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names.ModuleID, item: foundation.Item, trait_name: String, visited: ^[[Bool]]) -> Bool {
+    if generated_block(graph.interner.names, item, trait_name) { return false }
     if item == {
         .Struct(definition) -> {
             loop field in definition.fields {
                 if field.computed != None { skip }
-                ty_id: types_intern_syntax(graph.interner, ^type_delta, field.ty)
-                if sema_comparability_auto_blocked_type(^type_delta, graph, module_identity, ty_id, trait_name, ^visited) {
+                ty_id: foundation.types_intern_syntax(graph.interner, ^type_delta, field.ty)
+                if auto_blocked_type(^type_delta, graph, module_identity, ty_id, trait_name, ^visited) {
                     return true
                 }
             }
@@ -206,15 +97,15 @@ sema_comparability_auto_blocked: fn(type_delta: ^[InternerDelta], graph: SemaReg
                 if variant.payload == {
                     .Unit -> {}
                     .Single(ty, _) -> {
-                        ty_id2: types_intern_syntax(graph.interner, ^type_delta, ty)
-                        if sema_comparability_auto_blocked_type(^type_delta, graph, module_identity, ty_id2, trait_name, ^visited) {
+                        ty_id2: foundation.types_intern_syntax(graph.interner, ^type_delta, ty)
+                        if auto_blocked_type(^type_delta, graph, module_identity, ty_id2, trait_name, ^visited) {
                             return true
                         }
                     }
                     .Named(fields) -> {
                         loop field in fields {
-                            ty_id3: types_intern_syntax(graph.interner, ^type_delta, field.ty)
-                            if sema_comparability_auto_blocked_type(^type_delta, graph, module_identity, ty_id3, trait_name, ^visited) {
+                            ty_id3: foundation.types_intern_syntax(graph.interner, ^type_delta, field.ty)
+                            if auto_blocked_type(^type_delta, graph, module_identity, ty_id3, trait_name, ^visited) {
                                 return true
                             }
                         }
@@ -222,36 +113,36 @@ sema_comparability_auto_blocked: fn(type_delta: ^[InternerDelta], graph: SemaReg
                 }
             }
         }
-        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
     }
     false
 }
 
-sema_comparability_auto_blocked_type: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, ty: TypeID, trait_name: String, visited: ^[[Bool]]) -> Bool {
-    if types_view(graph.interner, type_delta, ty) == {
-        .List(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) -> sema_comparability_auto_blocked_type(^type_delta, graph, module_identity, inner, trait_name, ^visited)
-        .Map(key, _, value) -> sema_comparability_auto_blocked_type(^type_delta, graph, module_identity, key, trait_name, ^visited) || sema_comparability_auto_blocked_type(^type_delta, graph, module_identity, value, trait_name, ^visited)
-        .Result(ok, err) -> sema_comparability_auto_blocked_type(^type_delta, graph, module_identity, ok, trait_name, ^visited) || sema_comparability_auto_blocked_type(^type_delta, graph, module_identity, err, trait_name, ^visited)
+auto_blocked_type: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names.ModuleID, ty: foundation.TypeID, trait_name: String, visited: ^[[Bool]]) -> Bool {
+    if foundation.types_view(graph.interner, type_delta, ty) == {
+        .List(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) -> auto_blocked_type(^type_delta, graph, module_identity, inner, trait_name, ^visited)
+        .Map(key, _, value) -> auto_blocked_type(^type_delta, graph, module_identity, key, trait_name, ^visited) || auto_blocked_type(^type_delta, graph, module_identity, value, trait_name, ^visited)
+        .Result(ok, err) -> auto_blocked_type(^type_delta, graph, module_identity, ok, trait_name, ^visited) || auto_blocked_type(^type_delta, graph, module_identity, err, trait_name, ^visited)
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_comparability_auto_blocked_type(^type_delta, graph, module_identity, field.ty, trait_name, ^visited) {
+                if auto_blocked_type(^type_delta, graph, module_identity, field.ty, trait_name, ^visited) {
                     return true
                 }
             }
             false
         }
-        .Never -> sema_comparability_auto_blocked_named(^type_delta, graph, module_identity, ty, "Never", trait_name, ^visited)
-        .Named(name) -> sema_comparability_auto_blocked_named(^type_delta, graph, module_identity, ty, name, trait_name, ^visited)
+        .Never -> auto_blocked_named(^type_delta, graph, module_identity, ty, "Never", trait_name, ^visited)
+        .Named(name) -> auto_blocked_named(^type_delta, graph, module_identity, ty, name, trait_name, ^visited)
         // A generic type renders by its own selection, then each argument in
         // turn. Equality on one keeps its registered rule
         // (sema_comparability_equatable_arguments).
         .Apply(name, args) -> {
             if trait_name == "Equatable" { return false }
-            if sema_comparability_auto_blocked_named(^type_delta, graph, module_identity, ty, name, trait_name, ^visited) {
+            if auto_blocked_named(^type_delta, graph, module_identity, ty, name, trait_name, ^visited) {
                 return true
             }
             loop argument in args {
-                if sema_comparability_auto_blocked_type(^type_delta, graph, module_identity, argument, trait_name, ^visited) {
+                if auto_blocked_type(^type_delta, graph, module_identity, argument, trait_name, ^visited) {
                     return true
                 }
             }
@@ -262,53 +153,53 @@ sema_comparability_auto_blocked_type: fn(type_delta: ^[InternerDelta], graph: Se
 }
 
 // sema_comparability_auto_blocked_type for a nominal `ty` spelled `name`.
-sema_comparability_auto_blocked_named: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, ty: TypeID, name: String, trait_name: String, visited: ^[[Bool]]) -> Bool {
+auto_blocked_named: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names.ModuleID, ty: foundation.TypeID, name: String, trait_name: String, visited: ^[[Bool]]) -> Bool {
     // A name the graph doesn't hold (a `FileReader` field where the program
     // loads no core.files) answers by the runtime handle a Core declaration
     // of that name registers.
-    resolved: sema_type_graph_lookup_symbol(^type_delta, graph, module_identity, name) ?? {
-        if trait_name == "Equatable" { return sema_comparability_handle_without_eq(name) }
-        return sema_comparability_core_handle_unrendered(^type_delta, graph, module_identity, ty, sema_comparability_core_handle_row(name) ?? return false, trait_name)
+    resolved: shared3.type_graph_lookup_symbol(^type_delta, graph, module_identity, name) ?? {
+        if trait_name == "Equatable" { return handle_without_eq(name) }
+        return core_handle_unrendered(^type_delta, graph, module_identity, ty, core_handle_row(name) ?? return false, trait_name)
     }
-    if sema_resolved_kind(graph, resolved) != SymbolKind.Type { return false }
+    if shared3.resolved_kind2(graph, resolved) != types.SymbolKind.Type { return false }
     // A Core type renders through the library's own forms, except a runtime
     // handle registered under its declaration key that has none.
-    if trait_name != "Equatable" && module_is_core(resolved.target_module_identity) {
-        return sema_comparability_core_declaration_unrendered(^type_delta, graph, module_identity, ty, resolved, trait_name)
+    if trait_name != "Equatable" && names.module_is_core(resolved.target_module_identity) {
+        return shared3.core_declaration_unrendered(^type_delta, graph, module_identity, ty, resolved, trait_name)
     }
-    row: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return false
-    if !sema_comparability_first_visit(^visited, row.module_index, row.row) { return false }
+    row: shared3.type_graph_resolved_nominal_row(graph, resolved) ?? return false
+    if !first_visit(^visited, row.module_index, row.row) { return false }
     // Matched in place: a pattern on the indexed path copies the whole item.
     nominal: graph.modules[row.module_index].nominals[row.row]
     if nominal.source == .SourceAST(field_item) {
         // A plain alias compares as the type it names.
         if field_item == .TypeAlias(definition) {
             if definition.choices.len() == 0 {
-                target_id: types_intern_syntax(graph.interner, ^type_delta, definition.target)
-                return sema_comparability_auto_blocked_type(^type_delta, graph, resolved.target_module_identity, target_id, trait_name, ^visited)
+                target_id: foundation.types_intern_syntax(graph.interner, ^type_delta, definition.target)
+                return auto_blocked_type(^type_delta, graph, resolved.target_module_identity, target_id, trait_name, ^visited)
             }
         }
-        if sema_comparability_generated_block(graph.interner.names, field_item, trait_name) { return false }
+        if generated_block(graph.interner.names, field_item, trait_name) { return false }
         // An `#Error` field shows only through its own explicit `Display`
         // (sema_type_item_auto_display), so a type holding one derives no
         // `Display` that would render the error's fields.
-        error_display: trait_name == "Display" && sema_type_item_is_error(graph.interner.names, field_item)
-        if error_display || !sema_comparability_auto_selected(sema_type_metadata_auto_derives(graph.interner, ^type_delta, graph.interner.names, graph.modules[row.module_index].program.tables, field_item, graph.modules[row.module_index].declared_trait_impls), trait_name) {
+        error_display: trait_name == "Display" && shared3.type_item_is_error(graph.interner.names, field_item)
+        if error_display || !auto_selected(type_metadata.auto_derives2(graph.interner, ^type_delta, graph.interner.names, graph.modules[row.module_index].program.tables, field_item, graph.modules[row.module_index].declared_trait_impls), trait_name) {
             // A distinct or unit type renders by its own rule
             // (sema_expression_displayable), not by a derive.
-            if trait_name != "Equatable" && !sema_comparability_struct_or_enum(field_item) {
+            if trait_name != "Equatable" && !struct_or_enum(field_item) {
                 return false
             }
-            return sema_type_bound_satisfied(^type_delta, graph, ty, trait_name, module_identity) != (Val(true))
+            return shared3.type_bound_satisfied(^type_delta, graph, ty, trait_name, module_identity) != (Val(true))
         }
-        return sema_comparability_auto_blocked(^type_delta, graph, resolved.target_module_identity, field_item, trait_name, ^visited)
+        return auto_blocked(^type_delta, graph, resolved.target_module_identity, field_item, trait_name, ^visited)
     }
     false
 }
 
 // Marks nominal `row` of module `module_index` reached (`visited` holds, per
 // module, which of its rows are); false when it already was.
-sema_comparability_first_visit: fn(visited: ^[[Bool]], module_index: Int, row: Int) -> Bool {
+first_visit: fn(visited: ^[[Bool]], module_index: Int, row: Int) -> Bool {
     loop visited.len() <= module_index { visited.push([Bool]{}) }
     loop visited[module_index].len() <= row { visited[module_index].push(false) }
     if visited[module_index][row] { return false }
@@ -318,33 +209,28 @@ sema_comparability_first_visit: fn(visited: ^[[Bool]], module_index: Int, row: I
 
 // The structural auto-derive selection for `trait_name`, `Equatable`,
 // `Display` or `Debug` (sema_comparability_auto_blocked).
-sema_comparability_auto_selected: fn(auto: SemaTypeMetadataAutoDerives, trait_name: String) -> Bool {
-    if trait_name == "Display" { return auto.display }
-    if trait_name == "Debug" { return auto.debug }
+auto_selected: fn(auto: type_metadata.AutoDerives, trait_name: String) -> Bool {
+    if trait_name == {
+        "Display" -> return auto.display
+        "Debug" -> return auto.debug
+        else -> {}
+    }
     auto.equatable
 }
 
-sema_comparability_struct_or_enum: fn(item: Item) -> Bool {
+struct_or_enum: fn(item: foundation.Item) -> Bool {
     if item == {
         .Struct(_) | .Enum(_) -> true
-        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> false
+        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> false
     }
-}
-
-// Whether a field blocks the structural `Display` or `Debug`
-// (`trait_name`) of `item`, declared in `module_identity`: an auto-derive
-// holds only when every field qualifies.
-sema_comparability_rendering_blocked: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, item: Item, trait_name: String) -> Bool {
-    ^visited: [[Bool]]{}
-    sema_comparability_auto_blocked(^type_delta, graph, module_identity, item, trait_name, ^visited)
 }
 
 // A runtime handle whose registration has no `jet_rt_handle_eq_<runtime>`
 // routine: no tier can compare two of them, so nothing holding one derives
 // `Equatable`.
-sema_comparability_handle_without_eq: fn(name: String) -> Bool {
-    row: ir_runtime_handle_row(name) ?? return false
-    !IR_RUNTIME_HANDLES[row].eq
+handle_without_eq: fn(name: String) -> Bool {
+    row: runtime_handles.ir_runtime_handle_row(name) ?? return false
+    !foundation.IR_RUNTIME_HANDLES[row].eq
 }
 
 // The Core runtime handle (`FileReader`) at IR_RUNTIME_HANDLES row `row`, a
@@ -356,55 +242,47 @@ sema_comparability_handle_without_eq: fn(name: String) -> Bool {
 // native type row, a Core source declaration: `EncodingLimits`) renders as
 // that shape, and so does a Core declaration a bare table row also names
 // (`UIAccessibility`).
-sema_comparability_core_handle_unrendered: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, ty: TypeID, row: Int, trait_name: String) -> Bool {
-    handle: IR_RUNTIME_HANDLES[row]
-    if !ir_handle_laid_opaque(handle, handle.jet_name, handle.jet_name, true) { return false }
+core_handle_unrendered: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names.ModuleID, ty: foundation.TypeID, row: Int, trait_name: String) -> Bool {
+    handle: foundation.IR_RUNTIME_HANDLES[row].copy()
+    if !runtime_layouts.ir_handle_laid_opaque(handle, handle.jet_name, handle.jet_name, true) { return false }
     name: handle.jet_name
-    leaf: symbol_key_leaf(name)
+    leaf: foundation.symbol_key_leaf(name)
     if trait_name == "Debug" {
         if handle.debug { return false }
     } else {
         if handle.display || handle.show { return false }
-        if sema_type_bound_satisfied(^type_delta, graph, ty, "Display", module_identity) == (Val(true)) {
+        if shared3.type_bound_satisfied(^type_delta, graph, ty, "Display", module_identity) == (Val(true)) {
             return false
         }
     }
-    if sema_call_reflection_core_shown(name) || sema_derive_builtin_supports(leaf, trait_name) {
+    if shared3.call_reflection_core_shown(name) || shared3.derive_builtin_supports(leaf, trait_name) {
         return false
     }
-    sema_type_bound_satisfied(^type_delta, graph, ty, trait_name, module_identity) != (Val(true))
-}
-
-// sema_comparability_core_handle_unrendered for the Core declaration
-// `resolved`, by the handle row its declaration key registers; false when it
-// registers none.
-sema_comparability_core_declaration_unrendered: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, ty: TypeID, resolved: SemaRegistrationResolvedSymbol, trait_name: String) -> Bool {
-    key: "{module_text(graph.module_table, resolved.target_module_identity)}.{sema_resolved_name(graph, resolved)}"
-    sema_comparability_core_handle_unrendered(^type_delta, graph, module_identity, ty, ir_runtime_handle_row(key) ?? return false, trait_name)
+    shared3.type_bound_satisfied(^type_delta, graph, ty, trait_name, module_identity) != (Val(true))
 }
 
 // The IR_RUNTIME_HANDLES row keyed by the Core declaration named `name`
 // (`<corelib>/core.files.FileReader` for `FileReader`).
-sema_comparability_core_handle_row: fn(name: String) -> Int? {
-    loop row in 0..<IR_RUNTIME_HANDLES.len() {
-        if IR_RUNTIME_HANDLES[row].jet_name.starts_with("<corelib>/") && symbol_key_leaf(IR_RUNTIME_HANDLES[row].jet_name) == name {
+core_handle_row: fn(name: String) -> Int? {
+    loop row in 0..<foundation.IR_RUNTIME_HANDLES.len() {
+        if foundation.IR_RUNTIME_HANDLES[row].jet_name.starts_with("<corelib>/") && foundation.symbol_key_leaf(foundation.IR_RUNTIME_HANDLES[row].jet_name) == name {
             return Val(row)
         }
     }
     None
 }
 
-sema_comparability_generated_block: fn(ast_names: NameTable, item: Item, trait_name: String) -> Bool {
+generated_block: fn(ast_names: names.NameTable, item: foundation.Item, trait_name: String) -> Bool {
     if item == {
-        .Struct(definition) -> return sema_comparability_generated_in(ast_names, definition.trait_impls, trait_name)
-        .Enum(definition) -> return sema_comparability_generated_in(ast_names, definition.trait_impls, trait_name)
-        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> return false
+        .Struct(definition) -> return generated_in(ast_names, definition.trait_impls, trait_name)
+        .Enum(definition) -> return generated_in(ast_names, definition.trait_impls, trait_name)
+        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> return false
     }
 }
 
-sema_comparability_generated_in: fn(ast_names: NameTable, blocks: [TraitImplBlock], trait_name: String) -> Bool {
+generated_in: fn(ast_names: names.NameTable, blocks: [foundation.TraitImplBlock], trait_name: String) -> Bool {
     loop block in blocks {
-        if ast_name_text(ast_names, block.trait_name) == trait_name && block.compiler_generated { return true }
+        if names.ast_name_text(ast_names, block.trait_name) == trait_name && block.compiler_generated { return true }
     }
     false
 }
@@ -412,32 +290,32 @@ sema_comparability_generated_in: fn(ast_names: NameTable, blocks: [TraitImplBloc
 // The shapes whose ordering is the language's own lexicographic order.
 // `aliases` holds the non-generic aliases being expanded on this path, so an
 // alias cycle answers false.
-sema_comparability_native_ordering: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, ty: TypeID, aliases: ^[String], query: ^SemaComparabilityQuery) -> Bool {
-    if types_view(program.registration_graph.interner, type_delta, ty) == {
+native_ordering: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, module_identity: names.ModuleID, ty: foundation.TypeID, aliases: ^[String], query: ^Query) -> Bool {
+    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == {
         .Int | .Bool | .Float | .String | .Char | .IntN(_, _) | .Float32 -> true
-        .List(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) -> sema_comparability_native_ordering(^type_delta, tables, own, environment, program, module_identity, inner, ^aliases, ^query)
-        .Result(ok, err) -> sema_comparability_native_ordering(^type_delta, tables, own, environment, program, module_identity, ok, ^aliases, ^query) && sema_comparability_native_ordering(^type_delta, tables, own, environment, program, module_identity, err, ^aliases, ^query)
+        .List(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) -> native_ordering(^type_delta, tables, own, environment, program, module_identity, inner, ^aliases, ^query)
+        .Result(ok, err) -> native_ordering(^type_delta, tables, own, environment, program, module_identity, ok, ^aliases, ^query) && native_ordering(^type_delta, tables, own, environment, program, module_identity, err, ^aliases, ^query)
         .Tuple(fields) -> {
             loop field in fields {
-                if !sema_comparability_native_ordering(^type_delta, tables, own, environment, program, module_identity, field.ty, ^aliases, ^query) {
+                if !native_ordering(^type_delta, tables, own, environment, program, module_identity, field.ty, ^aliases, ^query) {
                     return false
                 }
             }
             true
         }
         .Named(_) | .Never -> {
-            name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, ty))
-            leaf: symbol_key_leaf(name)
+            name: foundation.type_written_head(foundation.types_syntax(program.registration_graph.interner, type_delta, ty))
+            leaf: foundation.symbol_key_leaf(name)
             if leaf == "U8" || leaf == "Ordering" { return true }
-            definition: sema_comparability_definition(^type_delta, tables, own, environment, program, module_identity, name) ?? return false
+            definition: shared3.definition2(^type_delta, tables, own, environment, program, module_identity, name) ?? return false
             if definition.generic_params.len() > 0 { return false }
             loop alias in aliases {
                 if alias == definition.key { return false }
             }
             if definition.kind == {
                 .Alias(target) -> {
-                    aliases.push(definition.key)
-                    ordered: sema_comparability_native_ordering(^type_delta, tables, own, environment, program, definition.module_identity, target, ^aliases, ^query)
+                    aliases.push(definition.key.copy())
+                    ordered: native_ordering(^type_delta, tables, own, environment, program, definition.module_identity, target, ^aliases, ^query)
                     ^_: aliases.pop()
                     ordered
                 }
@@ -449,78 +327,78 @@ sema_comparability_native_ordering: fn(type_delta: ^[InternerDelta], tables: AST
 }
 
 // The structural ordering rule without registered implementations.
-sema_comparability_structural: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, ty: TypeID, query: ^SemaComparabilityQuery) -> Bool {
-    if sema_call_reflection_secret_bearing(program.registration_graph.interner, type_delta, ty) { return false }
-    if types_view(program.registration_graph.interner, type_delta, ty) == {
+structural2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, module_identity: names.ModuleID, ty: foundation.TypeID, query: ^Query) -> Bool {
+    if shared3.call_reflection_secret_bearing(program.registration_graph.interner, type_delta, ty) { return false }
+    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == {
         .Int | .Bool | .Float | .String | .Char | .IntN(_, _) | .Float32 -> true
         .Option(inner) | .List(inner) | .FixedList(inner, _) | .Tagged(_, inner) -> {
             ^aliases: [String]{}
-            sema_comparability_native_ordering(^type_delta, tables, own, environment, program, module_identity, inner, ^aliases, ^query)
+            native_ordering(^type_delta, tables, own, environment, program, module_identity, inner, ^aliases, ^query)
         }
         .Result(ok, err) -> {
             ^aliases: [String]{}
-            sema_comparability_native_ordering(^type_delta, tables, own, environment, program, module_identity, ok, ^aliases, ^query) && sema_comparability_native_ordering(^type_delta, tables, own, environment, program, module_identity, err, ^aliases, ^query)
+            native_ordering(^type_delta, tables, own, environment, program, module_identity, ok, ^aliases, ^query) && native_ordering(^type_delta, tables, own, environment, program, module_identity, err, ^aliases, ^query)
         }
         .Tuple(fields) -> {
             ^aliases: [String]{}
             loop field in fields {
-                if !sema_comparability_native_ordering(^type_delta, tables, own, environment, program, module_identity, field.ty, ^aliases, ^query) {
+                if !native_ordering(^type_delta, tables, own, environment, program, module_identity, field.ty, ^aliases, ^query) {
                     return false
                 }
             }
             true
         }
         .Named(_) | .Never -> {
-            name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, ty))
-            leaf: symbol_key_leaf(name)
-            if leaf == "U8" || leaf == "Ordering" || sema_comparability_encoding_value(leaf) {
+            name: foundation.type_written_head(foundation.types_syntax(program.registration_graph.interner, type_delta, ty))
+            leaf: foundation.symbol_key_leaf(name)
+            if leaf == "U8" || leaf == "Ordering" || encoding_value(leaf) {
                 return true
             }
-            sema_comparability_named_fields(^type_delta, tables, own, environment, program, module_identity, name, ^query)
+            named_fields2(^type_delta, tables, own, environment, program, module_identity, name, ^query)
         }
         .Apply(name, args) -> {
-            leaf: symbol_key_leaf(name)
+            leaf: foundation.symbol_key_leaf(name)
             if leaf == "KeyRef" { return true }
-            if sema_comparability_sealed_crypto_plan(leaf) { return false }
+            if sealed_crypto_plan(leaf) { return false }
             loop arg in args {
-                if !sema_comparability_structural(^type_delta, tables, own, environment, program, module_identity, arg, ^query) {
+                if !structural2(^type_delta, tables, own, environment, program, module_identity, arg, ^query) {
                     return false
                 }
             }
             true
         }
-        .InlineRange(base, _, _) -> sema_comparability_structural(^type_delta, tables, own, environment, program, module_identity, base, ^query)
+        .InlineRange(base, _, _) -> structural2(^type_delta, tables, own, environment, program, module_identity, base, ^query)
         .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
 // A declared nominal is comparable when every field is; the query's visited set
 // makes the walk coinductive and linear.
-sema_comparability_named_fields: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, name: String, query: ^SemaComparabilityQuery) -> Bool {
-    definition: sema_comparability_definition(^type_delta, tables, own, environment, program, module_identity, name) ?? return false
-    if !sema_comparability_ordering_selected(^type_delta, program, module_identity, name) { return false }
+named_fields2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, module_identity: names.ModuleID, name: String, query: ^Query) -> Bool {
+    definition: shared3.definition2(^type_delta, tables, own, environment, program, module_identity, name) ?? return false
+    if !ordering_selected(^type_delta, program, module_identity, name) { return false }
     if sema_comparability_answer(query, definition.key) != None { return true }
     sema_comparability_record(^query, definition.key, true)
-    sema_comparability_definition_incomparable_field(^type_delta, tables, own, environment, program, definition, ^query) == None
+    definition_incomparable_field(^type_delta, tables, own, environment, program, definition, ^query) == None
 }
 
 // A declared struct or enum orders structurally only while it selects
 // `Comparable`: `#!Comparable` refuses it, and a handwritten implementation
 // still wins.
-sema_comparability_ordering_selected: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, module_identity: ModuleID, name: String) -> Bool {
+ordering_selected: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, module_identity: names.ModuleID, name: String) -> Bool {
     graph: program.registration_graph
-    resolved: sema_type_graph_lookup_symbol(^type_delta, graph, module_identity, name) ?? return true
-    if sema_resolved_kind(graph, resolved) != SymbolKind.Type { return true }
-    row: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return true
+    resolved: shared3.type_graph_lookup_symbol(^type_delta, graph, module_identity, name) ?? return true
+    if shared3.resolved_kind2(graph, resolved) != types.SymbolKind.Type { return true }
+    row: shared3.type_graph_resolved_nominal_row(graph, resolved) ?? return true
     // Matched in place: a pattern on the indexed path copies the whole item.
     nominal: graph.modules[row.module_index].nominals[row.row]
     if nominal.source == .SourceAST(item) {
         declared: graph.modules[row.module_index].declared_trait_impls
         mod_tables: graph.modules[row.module_index].program.tables
         if item == {
-            .Struct(value) -> return (owned_trait_requested(program.registration_graph.interner.names, mod_tables, mod_tables, value.type_markers, "Comparable") ?? value.auto_derive_default) || sema_type_metadata_has_trait_block(program.registration_graph.interner.names, value.trait_impls, "Comparable") || sema_type_metadata_has_explicit_impl(declared, sema_program_name_text(program, value.name), "Comparable")
-            .Enum(value) -> return (owned_trait_requested(program.registration_graph.interner.names, mod_tables, mod_tables, value.type_markers, "Comparable") ?? value.auto_derive_default) || sema_type_metadata_has_trait_block(program.registration_graph.interner.names, value.trait_impls, "Comparable") || sema_type_metadata_has_explicit_impl(declared, sema_program_name_text(program, value.name), "Comparable")
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> return true
+            .Struct(value) -> return (owned_traits.owned_trait_requested(program.registration_graph.interner.names, mod_tables, mod_tables, value.type_markers, "Comparable") ?? value.auto_derive_default) || type_metadata.has_trait_block(program.registration_graph.interner.names, value.trait_impls, "Comparable") || type_metadata.has_explicit_impl(declared, shared3.program_name_text(program, value.name), "Comparable")
+            .Enum(value) -> return (owned_traits.owned_trait_requested(program.registration_graph.interner.names, mod_tables, mod_tables, value.type_markers, "Comparable") ?? value.auto_derive_default) || type_metadata.has_trait_block(program.registration_graph.interner.names, value.trait_impls, "Comparable") || type_metadata.has_explicit_impl(declared, shared3.program_name_text(program, value.name), "Comparable")
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> return true
         }
     }
     true
@@ -528,12 +406,12 @@ sema_comparability_ordering_selected: fn(type_delta: ^[InternerDelta], program: 
 
 // Distinct and alias declarations wrap a comparable base only
 // struct fields and enum payloads can block comparison.
-sema_comparability_definition_incomparable_field: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, definition: TTypeDef, query: ^SemaComparabilityQuery) -> String? {
+definition_incomparable_field: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, definition: foundation.TTypeDef, query: ^Query) -> String? {
     owner: definition.module_identity
     if definition.kind == {
         .Struct(fields, _) -> {
             loop field in fields {
-                if !sema_comparability_structural(^type_delta, tables, own, environment, program, owner, field.ty, ^query) {
+                if !structural2(^type_delta, tables, own, environment, program, owner, field.ty, ^query) {
                     return Val(field.name.copy())
                 }
             }
@@ -542,13 +420,13 @@ sema_comparability_definition_incomparable_field: fn(type_delta: ^[InternerDelta
             loop variant in variants {
                 if variant.payload == {
                     .Single(payload) -> {
-                        if !sema_comparability_structural(^type_delta, tables, own, environment, program, owner, payload, ^query) {
+                        if !structural2(^type_delta, tables, own, environment, program, owner, payload, ^query) {
                             return Val("payload")
                         }
                     }
                     .Named(fields) -> {
                         loop field in fields {
-                            if !sema_comparability_structural(^type_delta, tables, own, environment, program, owner, field.ty, ^query) {
+                            if !structural2(^type_delta, tables, own, environment, program, owner, field.ty, ^query) {
                                 return Val(field.name.copy())
                             }
                         }
@@ -562,88 +440,52 @@ sema_comparability_definition_incomparable_field: fn(type_delta: ^[InternerDelta
     None
 }
 
-sema_comparability_incomparable_field: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, module_identity: ModuleID, ty: TypeID, query: ^SemaComparabilityQuery) -> String? {
-    if types_view(program.registration_graph.interner, type_delta, ty) == {
+incomparable_field: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, module_identity: names.ModuleID, ty: foundation.TypeID, query: ^Query) -> String? {
+    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == {
         .Named(_) | .Never -> {
-            name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, ty))
-            definition: sema_comparability_definition(^type_delta, tables, check.tables_own, environment, program, module_identity, name) ?? return None
+            name: foundation.type_written_head(foundation.types_syntax(program.registration_graph.interner, type_delta, ty))
+            definition: shared3.definition2(^type_delta, tables, check.tables_own, environment, program, module_identity, name) ?? return None
             if sema_comparability_answer(query, definition.key) == None { sema_comparability_record(^query, definition.key, true) }
-            sema_comparability_definition_incomparable_field(^type_delta, tables, check.tables_own, environment, program, definition, ^query)
+            definition_incomparable_field(^type_delta, tables, check.tables_own, environment, program, definition, ^query)
         }
-        .Option(inner) -> sema_comparability_incomparable_field(^type_delta, tables, program, environment, check, module_identity, inner, ^query)
+        .Option(inner) -> incomparable_field(^type_delta, tables, program, environment, check, module_identity, inner, ^query)
         .Result(ok, err) -> {
-            found: sema_comparability_incomparable_field(^type_delta, tables, program, environment, check, module_identity, ok, ^query)
+            found: incomparable_field(^type_delta, tables, program, environment, check, module_identity, ok, ^query)
             if found != None { return found }
-            sema_comparability_incomparable_field(^type_delta, tables, program, environment, check, module_identity, err, ^query)
+            incomparable_field(^type_delta, tables, program, environment, check, module_identity, err, ^query)
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
 
 // Structural ordering only.
-sema_types_comparable: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, ty: TypeID) -> Bool {
-    ^query: sema_comparability_query()
-    sema_comparability_structural(^type_delta, tables, own, environment, program, environment.module_identity, ty, ^query)
+types_comparable: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, ty: foundation.TypeID) -> Bool {
+    ^query: query2()
+    structural2(^type_delta, tables, own, environment, program, environment.module_identity, ty, ^query)
 }
 
 // The first field (or `payload`) that blocks comparing values of `ty`.
-sema_incomparable_field: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: TypeID) -> String? {
-    ^query: sema_comparability_query()
-    sema_comparability_incomparable_field(^type_delta, tables, program, environment, check, environment.module_identity, ty, ^query)
-}
-
-// A registered `Comparable` implementation, bound, or derive, else the
-// structural rule.
-sema_type_comparable: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, ty: TypeID) -> Bool {
-    if sema_comparability_implements(^type_delta, environment, program, ty, "Comparable") { return true }
-    sema_types_comparable(^type_delta, tables, own, environment, program, ty)
-}
-
-sema_comparability_stored_parameter: fn(type_table: Interner, type_delta: ^[InternerDelta], item: Item, name: String) -> Bool {
-    if item == {
-        .Struct(definition) -> {
-            loop field in definition.fields {
-                if field.computed == None && sema_type_mentions_parameter(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, field.ty), name) {
-                    return true
-                }
-            }
-        }
-        .Enum(definition) -> {
-            loop variant in definition.variants {
-                if variant.payload == {
-                    .Single(ty, _) -> {
-                        if sema_type_mentions_parameter(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty), name) { return true }
-                    }
-                    .Named(fields) -> {
-                        loop field in fields {
-                            if sema_type_mentions_parameter(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, field.ty), name) { return true }
-                        }
-                    }
-                    .Unit -> {}
-                }
-            }
-        }
-        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
-    }
-    false
+incomparable_field2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, ty: foundation.TypeID) -> String? {
+    ^query: query2()
+    incomparable_field(^type_delta, tables, program, environment, check, environment.module_identity, ty, ^query)
 }
 
 // Structural derives constrain stored generic parameters, not phantom names.
 // The declaration-owned fields resolve here; absent metadata keeps the strict
 // rule.
-sema_comparability_equatable_arguments: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, ty: TypeID, args: [TypeID]) -> Bool {
+equatable_arguments: fn(type_delta: ^[foundation.InternerDelta], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, ty: foundation.TypeID, args: [foundation.TypeID]) -> Bool {
     graph: program.registration_graph
-    name: sema_type_graph_base_name(program.registration_graph.interner, type_delta, ty) ?? ""
-    resolved: sema_type_graph_lookup_symbol(^type_delta, graph, environment.module_identity, name)
+    name: shared3.type_graph_base_name(program.registration_graph.interner, type_delta, ty) ?? ""
+    resolved: shared3.type_graph_lookup_symbol(^type_delta, graph, environment.module_identity, name)
     if resolved == .Val(symbol) {
-        row: sema_type_graph_resolved_nominal_row(graph, symbol)
+        row: shared3.type_graph_resolved_nominal_row(graph, symbol)
         if row == .Val(nominal_row) {
             nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
             if nominal.source == .SourceAST(item) {
                 if item == .Struct(_) || item == .Enum(_) {
                     if nominal.generic_params.len() != args.len() { return false }
                     loop (index, parameter) in nominal.generic_params {
-                        if sema_comparability_stored_parameter(program.registration_graph.interner, ^type_delta, item, parameter.name) && !sema_type_equatable(^type_delta, environment, program, args[index]) {
+                        if shared3.stored_parameter(program.registration_graph.interner, ^type_delta, item, parameter.name) && !shared3.type_equatable(^type_delta, environment, program, args[index]) {
                             return false
                         }
                     }
@@ -653,79 +495,30 @@ sema_comparability_equatable_arguments: fn(type_delta: ^[InternerDelta], environ
         }
     }
     loop arg in args {
-        if !sema_type_equatable(^type_delta, environment, program, arg) { return false }
+        if !shared3.type_equatable(^type_delta, environment, program, arg) { return false }
     }
     true
-}
-
-// Value equality is structural over the built-in shapes and registered
-// (`Equatable`) for nominals.
-sema_type_equatable: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, ty: TypeID) -> Bool {
-    if sema_call_reflection_secret_bearing(program.registration_graph.interner, type_delta, ty) { return false }
-    if types_view(program.registration_graph.interner, type_delta, ty) == {
-        .Int | .Bool | .Float | .String | .Char | .IntN(_, _) | .Float32 -> true
-        .Option(inner) | .List(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) -> sema_type_equatable(^type_delta, environment, program, inner)
-        .Result(ok, err) | .Map(ok, _, err) -> sema_type_equatable(^type_delta, environment, program, ok) && sema_type_equatable(^type_delta, environment, program, err)
-        .Named(_) | .Never -> {
-            name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, ty))
-            leaf: symbol_key_leaf(name)
-            if leaf == "U8" || leaf == "Ordering" || sema_comparability_encoding_value(leaf) || sema_comparability_data_equatable_value(leaf) {
-                return true
-            }
-            // The compiler's `Type` compares as the one word it is.
-            if sema_type_value_named(program.registration_graph.interner, type_delta, ty) { return true }
-            // Compiler fact enums compare by variant; codegen folds the test.
-            if sema_fact_enum_menu(^type_delta, ty, environment, program) != None { return true }
-            if sema_comparability_bare_core_enum(^type_delta, environment, program, name) == .Val(equatable) {
-                return equatable
-            }
-            sema_comparability_implements(^type_delta, environment, program, ty, "Equatable")
-        }
-        .Apply(name, args) -> {
-            leaf: symbol_key_leaf(name)
-            if leaf == "KeyRef" { return true }
-            // An `ID<T>` is a plain index and generation that
-            // never touches `T`, so ids compare whatever `T` is.
-            if leaf == "ID" { return true }
-            if sema_comparability_sealed_crypto_plan(leaf) { return false }
-            if !sema_comparability_implements(^type_delta, environment, program, ty, "Equatable") { return false }
-            sema_comparability_equatable_arguments(^type_delta, environment, program, ty, args)
-        }
-        .Tuple(fields) -> {
-            loop field in fields {
-                if !sema_type_equatable(^type_delta, environment, program, field.ty) { return false }
-            }
-            true
-        }
-        .Union(members) -> {
-            loop member in members {
-                if !sema_type_equatable(^type_delta, environment, program, member) { return false }
-            }
-            true
-        }
-        .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Quantity(_, _) | .Measure(_) -> false
-    }
 }
 
 // A Core enum named bare without its module in scope (`Key` with no `use
 // core.term`): it compares as its Core declaration does, by case and then by
 // payload, so it is equatable when every payload type is. None when the name
 // is no Core enum, or names a declaration in scope.
-sema_comparability_bare_core_enum: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, name: String) -> Bool? {
-    leaf: symbol_key_leaf(name)
-    cases: core_enum_cases(leaf) ?? core_enum_payload_variants(leaf) ?? return None
+bare_core_enum: fn(type_delta: ^[foundation.InternerDelta], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, name: String) -> Bool? {
+    leaf: foundation.symbol_key_leaf(name)
+    cases: core_modules.core_enum_cases(leaf) ?? core_modules.core_enum_payload_variants(leaf) ?? return None
     graph: program.registration_graph
-    named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: name.copy()})
-    if sema_type_resolve_nominal_row(^type_delta, graph, named_id, environment.module_identity) == .Val(row) {
+    named_id: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: name.copy()})
+    if shared3.type_resolve_nominal_row(^type_delta, graph, named_id, environment.module_identity) == .Val(row) {
         if !graph.modules[row.module_index].nominals[row.row].compiler_owned { return None }
     }
     loop case_name in cases {
-        payload: core_enum_variant_payload(leaf, case_name) ?? return Val(false)
+        payload: core_modules.core_enum_variant_payload(leaf, case_name) ?? return Val(false)
         loop ty in payload {
-            bare_ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
-            if types_view(program.registration_graph.interner, type_delta, bare_ty_id) == .Named(inner) && symbol_key_leaf(inner) == leaf { skip }
-            ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
-            if !sema_type_equatable(^type_delta, environment, program, ty_id) { return Val(false) }
+            bare_ty_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
+            if foundation.types_view(program.registration_graph.interner, type_delta, bare_ty_id) == .Named(inner) && foundation.symbol_key_leaf(inner) == leaf { skip }
+            ty_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
+            if !shared3.type_equatable(^type_delta, environment, program, ty_id) { return Val(false) }
         }
     }
     Val(true)
@@ -733,147 +526,34 @@ sema_comparability_bare_core_enum: fn(type_delta: ^[InternerDelta], environment:
 
 // Operands whose comparisons the scalar operator path already types, including
 // numeric literal joins and the precise number families.
-sema_comparability_scalar_operand: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    sema_expr_is_numeric(type_table, type_delta, ty) || sema_expr_is_integer(type_table, type_delta, ty) || sema_expr_precise_name(type_table, type_delta, ty) != None
+scalar_operand: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    shared3.expr_is_numeric(type_table, type_delta, ty) || shared3.expr_is_integer(type_table, type_delta, ty) || shared3.expr_precise_name(type_table, type_delta, ty) != None
 }
 
-// `==`/`!=`, `<=>` (Compare), and `<`/`<=`/`>`/`>=` over one operand type
-// without a registered operator hook. Mismatched operand types stay with the
-// scalar path's mismatch diagnostics.
-sema_comparability_check_binary: fn(type_delta: ^[InternerDelta], tables: ASTTables, op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, line: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaComparabilityBinary {
-    skipped: SemaComparabilityBinary{handled: false, value: None}
-    rejected: SemaComparabilityBinary{handled: true, value: None}
-    equality: op == BinOp.Eq || op == BinOp.Ne
-    ordering: op == BinOp.Compare || op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge
-    if !equality && !ordering { return skipped }
-    // A declared type names a nominal by its canonical `module.Name` while a
-    // literal keeps the written `Name`; the operands compare by the identity
-    // both spellings resolve to.
-    lhs_exp: sema_expr_expected_type(^type_delta, lhs.ty, environment, program)
-    rhs_exp: sema_expr_expected_type(^type_delta, rhs.ty, environment, program)
-    if !type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, lhs_exp), types_syntax(program.registration_graph.interner, type_delta, rhs_exp)) || sema_comparability_scalar_operand(program.registration_graph.interner, type_delta, lhs.ty) {
-        return skipped
-    }
-    shown: type_name(types_syntax(program.registration_graph.interner, type_delta, lhs.ty))
-    label: "`{sema_expr_binary_name(op)}`"
-    if equality {
-        if lhs.ty == TYPE_ID_BOOL || lhs.ty == TYPE_ID_STRING || lhs.ty == TYPE_ID_CHAR { return skipped }
-        if !sema_type_equatable(^type_delta, environment, program, lhs.ty) {
-            field: sema_incomparable_field(^type_delta, tables, program, environment, check, lhs.ty)
-            field_name: field ?? ""
-            if {
-                sema_call_reflection_secret_bearing(program.registration_graph.interner, type_delta, lhs.ty) -> {
-                    check.diagnostics.push(sema_error("E0312", span, "secret-bearing `{sema_call_reflection_leaf_name(shown)}` values cannot use {label}", "ordinary equality may leak secret information through timing and secret-bearing crypto types never implement comparison", "use `core.crypto.constant_time_equal` for `Secret` values; compare public keys through their canonical `.bytes()` values"))
-                }
-                field != None -> {
-                    check.diagnostics.push(sema_error("E0312", span, "`{shown}` can't be compared with `{type_name(types_syntax(program.registration_graph.interner, type_delta, rhs.ty))}` because field `{field_name}` doesn't support {label}", "value equality needs every field to support the comparison", "compare individual fields instead"))
-                }
-                else -> {
-                    check.diagnostics.push(sema_error("E0312", span, "`{shown}` doesn't support {label}", "value equality requires the Equatable trait", "add `#Equatable` before the type, implement `Equatable` by hand, or compare individual fields"))
-                }
-            }
-            return rejected
-        }
-        return SemaComparabilityBinary{handled: true, value: Val(sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_BOOL, TExprKind.Binary{op: op, overflow: false, line: line, lhs: lhs.copy(), rhs: rhs.copy()}, span))}
-    }
-    if !sema_type_comparable(^type_delta, tables, check.tables_own, environment, program, lhs.ty) {
-        check.diagnostics.push(sema_error("E0109", span, "{label} can't compare or combine {shown} and {type_name(types_syntax(program.registration_graph.interner, type_delta, rhs.ty))}", "{label} is not defined for {shown}", "use an operation supported by {shown}, or call a named method"))
-        return rejected
-    }
-    result_ty: if op == BinOp.Compare { types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Ordering"}) } else { TYPE_ID_BOOL }
-    SemaComparabilityBinary{handled: true, value: Val(sema_tree_node(program.registration_graph.interner, type_delta, result_ty, TExprKind.Binary{op: op, overflow: false, line: line, lhs: lhs.copy(), rhs: rhs.copy()}, span))}
-}
-
-// E0502: map keys are ordered values. Scalars and tuples of keys qualify, and
-// a nominal qualifies when it is a struct whose fields all qualify, an enum
-// without payloads, or a distinct type whose base qualifies. A nominal reached
-// again while it is still being decided lies on a cycle and answers false.
-sema_type_map_key_eligible: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, ty: TypeID) -> Bool {
-    ^query: sema_comparability_query()
-    sema_comparability_map_key(^type_delta, tables, own, environment, program, environment.module_identity, ty, ^query)
-}
-
-// E0502: every map written in a declared type needs a key-eligible key. False
-// when one was reported.
-sema_type_check_declared_map_keys: fn(type_delta: ^[InternerDelta], tables: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, ty: TypeID, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
-    if types_view(program.registration_graph.interner, type_delta, ty) == {
-        .Map(key, key_span, value) -> {
-            ^valid: sema_type_check_declared_map_keys(^type_delta, tables, environment, program, key, span, ^diagnostics)
-            if !sema_type_check_declared_map_keys(^type_delta, tables, environment, program, value, span, ^diagnostics) {
-                valid = false
-            }
-            if !sema_type_map_key_eligible(^type_delta, tables, tables, environment, program, key) {
-                diagnostics.push(sema_type_map_key_refusal(^type_delta, tables, tables, environment, program, key, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, key))}` can't be a map key type", key_span ?? span))
-                valid = false
-            }
-            valid
-        }
-        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) -> sema_type_check_declared_map_keys(^type_delta, tables, environment, program, inner, span, ^diagnostics)
-        .Result(ok, err) -> {
-            ^valid: sema_type_check_declared_map_keys(^type_delta, tables, environment, program, ok, span, ^diagnostics)
-            if !sema_type_check_declared_map_keys(^type_delta, tables, environment, program, err, span, ^diagnostics) {
-                valid = false
-            }
-            valid
-        }
-        .Apply(_, members) | .Union(members) -> {
-            ^valid: true
-            loop member in members {
-                if !sema_type_check_declared_map_keys(^type_delta, tables, environment, program, member, span, ^diagnostics) {
-                    valid = false
-                }
-            }
-            valid
-        }
-        .Fn(params, ret, _, _, _, _) -> {
-            ^valid: true
-            loop param in params {
-                if !sema_type_check_declared_map_keys(^type_delta, tables, environment, program, param, span, ^diagnostics) {
-                    valid = false
-                }
-            }
-            if !type_is_none(ret) && !sema_type_check_declared_map_keys(^type_delta, tables, environment, program, ret, span, ^diagnostics) {
-                result: ret
-                valid = false
-            }
-            valid
-        }
-        .Tuple(fields) -> {
-            ^valid: true
-            loop field in fields {
-                if !sema_type_check_declared_map_keys(^type_delta, tables, environment, program, field.ty, span, ^diagnostics) {
-                    valid = false
-                }
-            }
-            valid
-        }
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> true
-    }
-}
-
-sema_comparability_map_key: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, ty: TypeID, query: ^SemaComparabilityQuery) -> Bool {
-    if types_view(program.registration_graph.interner, type_delta, ty) == {
+map_key: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, module_identity: names.ModuleID, ty: foundation.TypeID, query: ^Query) -> Bool {
+    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == {
         .Int | .Bool | .String | .Char | .IntN(_, _) -> true
         // A list orders item by item, a shorter prefix first.
-        .List(inner) -> sema_comparability_map_key(^type_delta, tables, own, environment, program, module_identity, inner, ^query)
-        .Tagged(_, inner) -> sema_comparability_map_key(^type_delta, tables, own, environment, program, module_identity, inner, ^query)
+        .List(inner) -> map_key(^type_delta, tables, own, environment, program, module_identity, inner, ^query)
+        .Tagged(_, inner) -> map_key(^type_delta, tables, own, environment, program, module_identity, inner, ^query)
         .Tuple(fields) -> {
             loop field in fields {
-                if !sema_comparability_map_key(^type_delta, tables, own, environment, program, module_identity, field.ty, ^query) {
+                if !map_key(^type_delta, tables, own, environment, program, module_identity, field.ty, ^query) {
                     return false
                 }
             }
             true
         }
         .Named(_) | .Never -> {
-            name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, ty))
-            if symbol_key_leaf(name) == "U8" { return true }
+            name: foundation.type_written_head(foundation.types_syntax(program.registration_graph.interner, type_delta, ty))
+            if foundation.symbol_key_leaf(name) == "U8" { return true }
+            if shared3.type_name_is_generic(environment.generic_params, name) { return true }
             // The compiler's `Type` is one ordered word (Expressions/TypeValues.jet).
-            if sema_type_value_named(program.registration_graph.interner, type_delta, ty) { return true }
-            definition: sema_comparability_definition(^type_delta, tables, own, environment, program, module_identity, name) ?? return false
+            if shared3.type_value_named(program.registration_graph.interner, type_delta, ty) { return true }
+            definition: shared3.definition2(^type_delta, tables, own, environment, program, module_identity, name) ?? return false
             if sema_comparability_answer(query, definition.key) == .Val(answer) { return answer }
             sema_comparability_record(^query, definition.key, false)
-            eligible: sema_comparability_definition_map_key(^type_delta, tables, own, environment, program, definition, ^query)
+            eligible: definition_map_key(^type_delta, tables, own, environment, program, definition, ^query)
             sema_comparability_record(^query, definition.key, eligible)
             eligible
         }
@@ -881,18 +561,18 @@ sema_comparability_map_key: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     }
 }
 
-sema_comparability_definition_map_key: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, definition: TTypeDef, query: ^SemaComparabilityQuery) -> Bool {
+definition_map_key: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, definition: foundation.TTypeDef, query: ^Query) -> Bool {
     // A KeyBy type is a key exactly when its key is; a key that reaches its
     // own type is a cycle and answers false.
-    key: sema_comparability_key_type(^type_delta, program, definition)
-    if !type_is_none(key) {
-        return sema_comparability_map_key(^type_delta, tables, own, environment, program, definition.module_identity, key, ^query)
+    key: key_type2(^type_delta, program, definition)
+    if !foundation.type_is_none(key) {
+        return map_key(^type_delta, tables, own, environment, program, definition.module_identity, key, ^query)
     }
-    if sema_comparability_written_order(^type_delta, program, definition) != None { return false }
+    if written_order(^type_delta, program, definition) != None { return false }
     if definition.kind == {
         .Struct(fields, _) -> {
             loop field in fields {
-                if !sema_comparability_map_key(^type_delta, tables, own, environment, program, definition.module_identity, field.ty, ^query) {
+                if !map_key(^type_delta, tables, own, environment, program, definition.module_identity, field.ty, ^query) {
                     return false
                 }
             }
@@ -909,97 +589,53 @@ sema_comparability_definition_map_key: fn(type_delta: ^[InternerDelta], tables: 
         }
         // A distinct type is a key exactly when its base is: it hashes and
         // orders as the base value it wraps.
-        .Distinct(base, _) -> sema_comparability_map_key(^type_delta, tables, own, environment, program, definition.module_identity, base, ^query)
+        .Distinct(base, _) -> map_key(^type_delta, tables, own, environment, program, definition.module_identity, base, ^query)
         .Alias(_) | .UnitFamily(_, _) -> false
     }
 }
 
 // The key type of a KeyBy type (the `Key` its `impl KeyBy` binds), or None
 // when `definition` implements no KeyBy.
-sema_comparability_key_type: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, definition: TTypeDef) -> TypeID {
+key_type2: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, definition: foundation.TTypeDef) -> foundation.TypeID {
     graph: program.registration_graph
-    caller: sema_type_module_row(graph, definition.module_identity)
-    named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: definition.name.copy()})
-    row: sema_type_resolve_nominal_row_at(^type_delta, graph, named_id, caller) ?? return type_none()
-    sema_comparability_nominal_key(^type_delta, graph, graph.modules[row.module_index].nominals[row.row])
-}
-
-// The `Key` a KeyBy implementation of `nominal` binds, written as its own
-// `impl` item or as an `impl KeyBy` block in the type's body.
-sema_comparability_nominal_key: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, nominal: SemaRegistrationNominal) -> TypeID {
-    loop module_index in 0..<graph.modules.len() {
-        loop impl_index in 0..<graph.modules[module_index].impls.len() {
-            if sema_graph_name_text(graph, graph.modules[module_index].impls[impl_index].declaration.trait_name) != (Val("KeyBy")) {
-                skip
-            }
-            target_matches: sema_type_graph_impl_matches_nominal(^type_delta, graph, graph.modules[module_index].impls[impl_index], nominal) ?? skip
-            if !target_matches { skip }
-            loop associated in graph.modules[module_index].impls[impl_index].declaration.assoc_type_impls {
-                if sema_graph_name_is(graph, associated.name, "Key") {
-                    ty_id: types_intern_syntax(graph.interner, ^type_delta, associated.ty)
-                    return sema_type_resolve_declared(^type_delta, graph, ty_id, graph.modules[module_index].impls[impl_index].source_module_identity)
-                }
-            }
-        }
-    }
-    if nominal.source == .SourceAST(item) {
-        loop block in sema_registration_item_trait_blocks(item) {
-            if !sema_graph_name_is(graph, block.trait_name, "KeyBy") { skip }
-            loop associated in block.assoc_type_impls {
-                if sema_graph_name_is(graph, associated.name, "Key") {
-                    ty_id2: types_intern_syntax(graph.interner, ^type_delta, associated.ty)
-                    return sema_type_resolve_declared(^type_delta, graph, ty_id2, nominal.symbol.module_identity)
-                }
-            }
-        }
-    }
-    type_none()
-}
-
-// A written `impl Equatable` or `impl Comparable` of the nominal at `row`:
-// its trait, the module row it is written in, and the source it spans from
-// `impl` through its brace. `impl_index` is the top-level `impl Owner.Trait`
-// of that module; None for a block in the type's body.
-SemaWrittenOrder: struct {
-    trait_name: String,
-    module_index: Int,
-    row: SemaRegistrationRowRef,
-    impl_index: Int?,
-    span: Span?,
+    caller: shared3.type_module_row(graph, definition.module_identity)
+    named_id: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: definition.name.copy()})
+    row: shared3.type_resolve_nominal_row_at(^type_delta, graph, named_id, caller) ?? return foundation.type_none()
+    shared3.nominal_key3(^type_delta, graph, graph.modules[row.module_index].nominals[row.row])
 }
 
 // The written Equatable or Comparable of `definition`, which has no KeyBy:
 // the type's own `==` or order can call two values the same that a field
 // walk keeps apart, so it is no Map key or Set element. None when every such
 // impl is derived.
-sema_comparability_written_order: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, definition: TTypeDef) -> SemaWrittenOrder? {
+written_order: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, definition: foundation.TTypeDef) -> shared3.WrittenOrder? {
     graph: program.registration_graph
-    caller: sema_type_module_row(graph, definition.module_identity)
-    named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: definition.name.copy()})
-    row: sema_type_resolve_nominal_row_at(^type_delta, graph, named_id, caller) ?? return None
-    sema_comparability_nominal_written_order(^type_delta, graph, row)
+    caller: shared3.type_module_row(graph, definition.module_identity)
+    named_id: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: definition.name.copy()})
+    row: shared3.type_resolve_nominal_row_at(^type_delta, graph, named_id, caller) ?? return None
+    nominal_written_order(^type_delta, graph, row)
 }
 
-sema_comparability_nominal_written_order: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, row: SemaRegistrationRowRef) -> SemaWrittenOrder? {
+nominal_written_order: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, row: shared3.RegistrationRowRef) -> shared3.WrittenOrder? {
     nominal: graph.modules[row.module_index].nominals[row.row]
     loop module_index in 0..<graph.modules.len() {
         loop impl_index in 0..<graph.modules[module_index].impls.len() {
-            if graph.modules[module_index].impls[impl_index].compiler_generated || sema_comparability_impl_generated(graph.modules[module_index].impls[impl_index].declaration) {
+            if graph.modules[module_index].impls[impl_index].compiler_generated || impl_generated(graph.modules[module_index].impls[impl_index].declaration) {
                 skip
             }
-            written: (if graph.modules[module_index].impls[impl_index].declaration.trait_name != name_empty() { sema_graph_name_text(graph, graph.modules[module_index].impls[impl_index].declaration.trait_name) } else { skip })
-            if written == "KeyBy" || !owned_trait_implies("KeyBy", written) { skip }
-            target_matches: sema_type_graph_impl_matches_nominal(^type_delta, graph, graph.modules[module_index].impls[impl_index], nominal) ?? skip
+            written: (if graph.modules[module_index].impls[impl_index].declaration.trait_name != names.name_empty() { shared3.graph_name_text(graph, graph.modules[module_index].impls[impl_index].declaration.trait_name) } else { skip })
+            if written == "KeyBy" || !owned_traits.owned_trait_implies("KeyBy", written) { skip }
+            target_matches: shared3.type_graph_impl_matches_nominal(^type_delta, graph, graph.modules[module_index].impls[impl_index], nominal) ?? skip
             if !target_matches { skip }
-            return Val(SemaWrittenOrder{trait_name: sema_comparability_order_trait(written), module_index: module_index, row: row, impl_index: Val(impl_index), span: Val(graph.modules[module_index].impls[impl_index].declaration.span)})
+            return Val(shared3.WrittenOrder{trait_name: order_trait(written), module_index: module_index, row: row, impl_index: Val(impl_index), span: Val(graph.modules[module_index].impls[impl_index].declaration.span)})
         }
     }
     if nominal.source == .SourceAST(item) {
-        loop block in sema_registration_item_trait_blocks(item) {
-            if block.compiler_generated || sema_graph_name_is(graph, block.trait_name, "KeyBy") || !owned_trait_implies("KeyBy", sema_graph_name_text(graph, block.trait_name)) {
+        loop block in shared3.registration_item_trait_blocks(item) {
+            if block.compiler_generated || shared3.graph_name_is(graph, block.trait_name, "KeyBy") || !owned_traits.owned_trait_implies("KeyBy", shared3.graph_name_text(graph, block.trait_name)) {
                 skip
             }
-            return Val(SemaWrittenOrder{trait_name: sema_comparability_order_trait(sema_graph_name_text(graph, block.trait_name)), module_index: row.module_index, row: row, impl_index: None, span: block.span})
+            return Val(shared3.WrittenOrder{trait_name: order_trait(shared3.graph_name_text(graph, block.trait_name)), module_index: row.module_index, row: row, impl_index: None, span: block.span.copy()})
         }
     }
     None
@@ -1008,7 +644,7 @@ sema_comparability_nominal_written_order: fn(type_delta: ^[InternerDelta], graph
 // An impl registration appended as an item of its own, as a distinct type's
 // forwarded Equatable and Comparable are: every method in it is generated, so
 // it is no rule the type wrote.
-sema_comparability_impl_generated: fn(declaration: ImplDef) -> Bool {
+impl_generated: fn(declaration: foundation.ImplDef) -> Bool {
     if declaration.methods.len() == 0 { return false }
     loop method in declaration.methods {
         if !method.compiler_generated { return false }
@@ -1018,57 +654,18 @@ sema_comparability_impl_generated: fn(declaration: ImplDef) -> Bool {
 
 // The written order trait `written` names: Comparable, or Equatable, the
 // traits KeyBy derives.
-sema_comparability_order_trait: fn(written: String) -> String {
+order_trait: fn(written: String) -> String {
     if written == "Comparable" { "Comparable" } else { "Equatable" }
 }
 
-// E0502 for a Map key type `key` that isn't key-eligible. A type that writes
-// its own `equal` or `compare` is told to name its key with KeyBy, and
-// `jet fix` moves the rule to KeyBy (sema_key_by_migration).
-sema_type_map_key_refusal: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, key: TypeID, what: String, span: Span) -> Diagnostic {
-    written: sema_comparability_written_order_of(^type_delta, tables, own, environment, program, key) ?? return sema_map_key_error(what, span)
-    key_name: type_name(types_syntax(program.registration_graph.interner, type_delta, key))
-    sema_key_by_migrated(^type_delta, tables, own, sema_error("E0502", span, what, "`{key_name}` writes its own `{written.trait_name}`, so values its `==` calls the same could still be separate keys", "implement `KeyBy` with the value `{key_name}` compares, and remove the written `{written.trait_name}`"), program, written)
-}
-
-// `error` with the `jet fix` that moves `written`, a type's written rule, to
-// KeyBy (sema_key_by_migration), when there is one.
-sema_key_by_migrated: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, error: ^^Diagnostic, program: SemaProgramTables, written: SemaWrittenOrder) -> Diagnostic {
-    graph: program.registration_graph
-    migration: sema_key_by_migration(^type_delta, tables, own, graph, written) ?? return error
-    ^migrated: diagnostic_registry_with_edit_grade(error, migration.edit, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
-    migrated.fix_calls = migration.calls.move()
-    migrated
-}
-
-// The written Equatable or Comparable of the nominal `ty` names, when it has
-// no KeyBy (sema_comparability_written_order).
-sema_comparability_written_order_of: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, ty: TypeID) -> SemaWrittenOrder? {
-    if types_view(program.registration_graph.interner, type_delta, ty) == .Named(name) {
-        definition: sema_comparability_definition(^type_delta, tables, own, environment, program, environment.module_identity, name) ?? return None
-        if !type_is_none(sema_comparability_key_type(^type_delta, program, definition)) { return None }
-        return sema_comparability_written_order(^type_delta, program, definition)
-    }
-    None
-}
-
-// E0506: the `Hash + Eq` capability a `Set` or `Tally` element needs.
-// Structural carriers follow their parts; a nominal needs value equality and
-// hashable fields. A nominal still being decided answers false, and a finished
-// one reuses its answer.
-sema_type_hashable: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, ty: TypeID) -> Bool {
-    ^query: sema_comparability_query()
-    sema_comparability_hashable(^type_delta, tables, own, environment, program, environment.module_identity, ty, ^query)
-}
-
-sema_comparability_hashable: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, ty: TypeID, query: ^SemaComparabilityQuery) -> Bool {
-    if types_view(program.registration_graph.interner, type_delta, ty) == {
+hashable: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, module_identity: names.ModuleID, ty: foundation.TypeID, query: ^Query) -> Bool {
+    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == {
         .Int | .Bool | .String | .Char | .IntN(_, _) -> true
-        .List(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> sema_comparability_hashable(^type_delta, tables, own, environment, program, module_identity, inner, ^query)
-        .Result(ok, err) -> sema_comparability_hashable(^type_delta, tables, own, environment, program, module_identity, ok, ^query) && sema_comparability_hashable(^type_delta, tables, own, environment, program, module_identity, err, ^query)
+        .List(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) | .Quantity(inner, _) -> hashable(^type_delta, tables, own, environment, program, module_identity, inner, ^query)
+        .Result(ok, err) -> hashable(^type_delta, tables, own, environment, program, module_identity, ok, ^query) && hashable(^type_delta, tables, own, environment, program, module_identity, err, ^query)
         .Tuple(fields) -> {
             loop field in fields {
-                if !sema_comparability_hashable(^type_delta, tables, own, environment, program, module_identity, field.ty, ^query) {
+                if !hashable(^type_delta, tables, own, environment, program, module_identity, field.ty, ^query) {
                     return false
                 }
             }
@@ -1076,37 +673,38 @@ sema_comparability_hashable: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         }
         .Union(members) -> {
             loop member in members {
-                if !sema_comparability_hashable(^type_delta, tables, own, environment, program, module_identity, member, ^query) {
+                if !hashable(^type_delta, tables, own, environment, program, module_identity, member, ^query) {
                     return false
                 }
             }
             true
         }
         .Named(_) | .Never -> {
-            name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, ty))
-            if symbol_key_leaf(name) == "U8" { return true }
+            name: foundation.type_written_head(foundation.types_syntax(program.registration_graph.interner, type_delta, ty))
+            if foundation.symbol_key_leaf(name) == "U8" { return true }
             // The compiler's `Type` is one ordered word (Expressions/TypeValues.jet).
-            if sema_type_value_named(program.registration_graph.interner, type_delta, ty) { return true }
-            definition: sema_comparability_definition(^type_delta, tables, own, environment, program, module_identity, name) ?? return false
+            if shared3.type_value_named(program.registration_graph.interner, type_delta, ty) { return true }
+            definition: shared3.definition2(^type_delta, tables, own, environment, program, module_identity, name) ?? return false
             if sema_comparability_answer(query, definition.key) == .Val(answer) { return answer }
             sema_comparability_record(^query, definition.key, false)
-            eligible: sema_comparability_definition_hashable(^type_delta, tables, own, environment, program, definition, ty, [SemaInferenceBinding]{}, ^query)
+            eligible: definition_hashable(^type_delta, tables, own, environment, program, definition, ty, [shared3.InferenceBinding]{}, ^query)
             sema_comparability_record(^query, definition.key, eligible)
             eligible
         }
         .Apply(name, args) -> {
-            leaf: symbol_key_leaf(name)
-            if leaf == "ID" { return sema_type_equatable(^type_delta, environment, program, ty) }
-            if leaf == "Task" || leaf == "Sender" || leaf == "Receiver" || leaf == "SharedGuard" || leaf == "Slots" || leaf == "Set" {
-                return false
+            if collections.sema_collection_kind(program.registration_graph.interner, type_delta, ty) == .Val(.Set(_)) { return false }
+            leaf: foundation.symbol_key_leaf(name)
+            if leaf == {
+                "Task" | "Sender" | "Receiver" | "SharedGuard" | "Slots" | "Lineage" -> return false
+                else -> {}
             }
-            definition: sema_comparability_definition(^type_delta, tables, own, environment, program, module_identity, name) ?? return false
+            definition: shared3.definition2(^type_delta, tables, own, environment, program, module_identity, name) ?? return false
             if definition.generic_params.len() != args.len() { return false }
-            key: "<{type_name(types_syntax(program.registration_graph.interner, type_delta, ty))}>"
+            key: "<{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, ty))}>"
             if sema_comparability_answer(query, key) == .Val(answer) { return answer }
             sema_comparability_record(^query, key, false)
-            bindings: [loop (index, param) in definition.generic_params { SemaInferenceBinding{name: param.name, ty: args[index], source: "hashable owner"} }]
-            eligible: sema_comparability_definition_hashable(^type_delta, tables, own, environment, program, definition, ty, bindings, ^query)
+            bindings: [loop (index, param) in definition.generic_params { shared3.InferenceBinding{name: param.name.copy(), ty: args[index], source: "hashable owner"} }]
+            eligible: definition_hashable(^type_delta, tables, own, environment, program, definition, ty, bindings, ^query)
             sema_comparability_record(^query, key, eligible)
             eligible
         }
@@ -1114,48 +712,48 @@ sema_comparability_hashable: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     }
 }
 
-sema_comparability_definition_hashable: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, definition: TTypeDef, ty: TypeID, bindings: [SemaInferenceBinding], query: ^SemaComparabilityQuery) -> Bool {
+definition_hashable: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, definition: foundation.TTypeDef, ty: foundation.TypeID, bindings: [shared3.InferenceBinding], query: ^Query) -> Bool {
     owner: definition.module_identity
-    key: sema_comparability_key_type(^type_delta, program, definition)
-    if !type_is_none(key) {
-        return sema_comparability_hashable(^type_delta, tables, own, environment, program, owner, key, ^query)
+    key: key_type2(^type_delta, program, definition)
+    if !foundation.type_is_none(key) {
+        return hashable(^type_delta, tables, own, environment, program, owner, key, ^query)
     }
-    if sema_comparability_written_order(^type_delta, program, definition) != None { return false }
+    if written_order(^type_delta, program, definition) != None { return false }
     if definition.kind == {
         .Distinct(base, _) -> {
-            sub_base: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, base, bindings)
-            sema_type_equatable(^type_delta, environment, program, ty) && sema_comparability_hashable(^type_delta, tables, own, environment, program, owner, sub_base, ^query)
+            sub_base: shared3.inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, base, bindings)
+            shared3.type_equatable(^type_delta, environment, program, ty) && hashable(^type_delta, tables, own, environment, program, owner, sub_base, ^query)
         }
         .Alias(target) -> {
             if bindings.len() == 0 && definition.generic_params.len() > 0 { return false }
-            sub_target: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, target, bindings)
-            sema_comparability_hashable(^type_delta, tables, own, environment, program, owner, sub_target, ^query)
+            sub_target: shared3.inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, target, bindings)
+            hashable(^type_delta, tables, own, environment, program, owner, sub_target, ^query)
         }
         .Struct(fields, _) -> {
-            if !sema_type_equatable(^type_delta, environment, program, ty) { return false }
+            if !shared3.type_equatable(^type_delta, environment, program, ty) { return false }
             loop field in fields {
-                sub_field: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, field.ty, bindings)
-                if !sema_comparability_hashable(^type_delta, tables, own, environment, program, owner, sub_field, ^query) {
+                sub_field: shared3.inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, field.ty, bindings)
+                if !hashable(^type_delta, tables, own, environment, program, owner, sub_field, ^query) {
                     return false
                 }
             }
             true
         }
         .Enum(variants, _) -> {
-            if !sema_type_equatable(^type_delta, environment, program, ty) { return false }
+            if !shared3.type_equatable(^type_delta, environment, program, ty) { return false }
             loop variant in variants {
                 if variant.payload == {
                     .Unit -> {}
                     .Single(value) -> {
-                        sub_val: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, value, bindings)
-                        if !sema_comparability_hashable(^type_delta, tables, own, environment, program, owner, sub_val, ^query) {
+                        sub_val: shared3.inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, value, bindings)
+                        if !hashable(^type_delta, tables, own, environment, program, owner, sub_val, ^query) {
                             return false
                         }
                     }
                     .Named(fields) -> {
                         loop field in fields {
-                            sub_fty: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, field.ty, bindings)
-                            if !sema_comparability_hashable(^type_delta, tables, own, environment, program, owner, sub_fty, ^query) {
+                            sub_fty: shared3.inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, field.ty, bindings)
+                            if !hashable(^type_delta, tables, own, environment, program, owner, sub_fty, ^query) {
                                 return false
                             }
                         }
@@ -1166,4 +764,372 @@ sema_comparability_definition_hashable: fn(type_delta: ^[InternerDelta], tables:
         }
         .UnitFamily(_, _) -> false
     }
+}
+
+shared3: module {
+// Resolve `name` from `module_identity` to its checked declaration. Field and
+// alias types are qualified in their declaring module, so nested lookups pass
+// that module rather than the caller's. Compile-time code is checked before
+// the program's types are (sema_comptime_environment_tables), so with no
+// checked types the registered declaration is checked here.
+definition2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, environment: ScopeEnvironment, program: ProgramTables, module_identity: names.ModuleID, name: String) -> foundation.TTypeDef? {
+    graph: program.registration_graph
+    // Snapshot: a lone program's definitions are its checked types.
+    index: if graph.mode == .Snapshot { checked_type_row_named(program, name) ?? return None } else {
+        resolved: type_graph_lookup_symbol(^type_delta, graph, module_identity, name) ?? return None
+        if resolved_kind2(graph, resolved) != types.SymbolKind.Type { return None }
+        if program.checked_types.len() == 0 {
+            row: type_graph_resolved_nominal_row(graph, resolved) ?? return None
+            // Its diagnostics are the program check's to report.
+            ^ignored: [foundation.Diagnostic]{}
+            return type_def(^type_delta, tables, own, graph, program.boxed_edges, graph.modules[row.module_index], None, graph.modules[row.module_index].nominals[row.row], ^ignored)
+        }
+        scope_checked_type_row(environment, program, resolved.target_module_identity, resolved_name2(graph, resolved)) ?? return None
+    }
+    Val(program.checked_types[index].copy())
+}
+
+// A registered `trait_name` implementation, generic bound, or derive. An
+// auto-derived `Equatable` counts as registered, selected by the same
+// declaration-marker rule codegen uses for the generated body.
+implements: fn(type_delta: ^[foundation.InternerDelta], environment: ScopeEnvironment, program: ProgramTables, ty: foundation.TypeID, trait_name: String) -> Bool {
+    // The Prelude carriers' value equality and order (LocalDate, DateTime,
+    // ...) are registered in the trait registry, so the trait check answers by
+    // name.
+    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == .Named(carrier) {
+        if derive_builtin_supports(foundation.symbol_key_leaf(carrier), trait_name) { return true }
+    }
+    graph: program.registration_graph
+    bound: type_bound_satisfied_at(^type_delta, graph, ty, trait_name, scope_caller_row(environment, graph), environment.generic_params) ?? false
+    if bound { return true }
+    name: type_graph_base_name(program.registration_graph.interner, type_delta, ty) ?? return false
+    resolved: type_graph_lookup_symbol_at(^type_delta, graph, scope_caller_row(environment, graph), name) ?? return false
+    if resolved_kind2(graph, resolved) != types.SymbolKind.Type { return false }
+    if scope_checked_type_row(environment, program, resolved.target_module_identity, resolved_name2(graph, resolved)) == .Val(checked_row) {
+        if program.checked_types[checked_row].derives.contains(trait_name) {
+            return true
+        }
+    }
+    // A KeyBy type is equal and ordered by its key.
+    if owned_traits.owned_trait_implies("KeyBy", trait_name) {
+        if type_graph_resolved_nominal_row(graph, resolved) == .Val(key_row) {
+            if !foundation.type_is_none(nominal_key3(^type_delta, graph, graph.modules[key_row.module_index].nominals[key_row.row])) {
+                return true
+            }
+        }
+    }
+    if trait_name != "Equatable" { return false }
+    module_index: registration_module_index2(graph, resolved.target_module_identity) ?? return false
+    row: type_graph_resolved_nominal_row(graph, resolved) ?? return false
+    // Matched in place: a pattern on the indexed path copies the whole item.
+    nominal: graph.modules[row.module_index].nominals[row.row]
+    // An auto-derive that a field blocks has no compiler-generated
+    // `Equatable` block, and neither has any member of its recursive group
+    // or any type built on it.
+    if nominal.source == .SourceAST(item) {
+        if !type_metadata.auto_derives2(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, graph.modules[module_index].program.tables, item, graph.modules[module_index].declared_trait_impls).equatable {
+            return false
+        }
+        ^visited: [[Bool]]{}
+        return !auto_blocked(^type_delta, graph, resolved.target_module_identity, item, "Equatable", ^visited)
+    }
+    false
+}
+
+// Whether a field blocks the structural `Display` or `Debug`
+// (`trait_name`) of `item`, declared in `module_identity`: an auto-derive
+// holds only when every field qualifies.
+rendering_blocked: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, module_identity: names.ModuleID, item: foundation.Item, trait_name: String) -> Bool {
+    ^visited: [[Bool]]{}
+    auto_blocked(^type_delta, graph, module_identity, item, trait_name, ^visited)
+}
+
+// sema_comparability_core_handle_unrendered for the Core declaration
+// `resolved`, by the handle row its declaration key registers; false when it
+// registers none.
+core_declaration_unrendered: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, module_identity: names.ModuleID, ty: foundation.TypeID, resolved: RegistrationResolvedSymbol, trait_name: String) -> Bool {
+    key: "{names.module_text(graph.module_table, resolved.target_module_identity)}.{resolved_name2(graph, resolved)}"
+    core_handle_unrendered(^type_delta, graph, module_identity, ty, runtime_handles.ir_runtime_handle_row(key) ?? return false, trait_name)
+}
+
+// A registered `Comparable` implementation, bound, or derive, else the
+// structural rule.
+type_comparable: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, environment: ScopeEnvironment, program: ProgramTables, ty: foundation.TypeID) -> Bool {
+    if implements(^type_delta, environment, program, ty, "Comparable") { return true }
+    types_comparable(^type_delta, tables, own, environment, program, ty)
+}
+
+stored_parameter: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], item: foundation.Item, name: String) -> Bool {
+    if item == {
+        .Struct(definition) -> {
+            loop field in definition.fields {
+                if field.computed == None && type_mentions_parameter(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, field.ty), name) {
+                    return true
+                }
+            }
+        }
+        .Enum(definition) -> {
+            loop variant in definition.variants {
+                if variant.payload == {
+                    .Single(ty, _) -> {
+                        if type_mentions_parameter(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, ty), name) { return true }
+                    }
+                    .Named(fields) -> {
+                        loop field in fields {
+                            if type_mentions_parameter(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, field.ty), name) { return true }
+                        }
+                    }
+                    .Unit -> {}
+                }
+            }
+        }
+        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+    }
+    false
+}
+
+// Value equality is structural over the built-in shapes and registered
+// (`Equatable`) for nominals.
+type_equatable: fn(type_delta: ^[foundation.InternerDelta], environment: ScopeEnvironment, program: ProgramTables, ty: foundation.TypeID) -> Bool {
+    if call_reflection_secret_bearing(program.registration_graph.interner, type_delta, ty) { return false }
+    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == {
+        .Int | .Bool | .Float | .String | .Char | .IntN(_, _) | .Float32 -> true
+        .Option(inner) | .List(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) -> type_equatable(^type_delta, environment, program, inner)
+        .Result(ok, err) | .Map(ok, _, err) -> type_equatable(^type_delta, environment, program, ok) && type_equatable(^type_delta, environment, program, err)
+        .Named(_) | .Never -> {
+            name: foundation.type_written_head(foundation.types_syntax(program.registration_graph.interner, type_delta, ty))
+            leaf: foundation.symbol_key_leaf(name)
+            if leaf == "U8" || leaf == "Ordering" || encoding_value(leaf) || data_equatable_value(leaf) {
+                return true
+            }
+            // The compiler's `Type` compares as the one word it is.
+            if type_value_named(program.registration_graph.interner, type_delta, ty) { return true }
+            // Compiler fact enums compare by variant; codegen folds the test.
+            if fact_enum_menu(^type_delta, ty, environment, program) != None { return true }
+            if bare_core_enum(^type_delta, environment, program, name) == .Val(equatable) {
+                return equatable
+            }
+            implements(^type_delta, environment, program, ty, "Equatable")
+        }
+        .Apply(name, args) -> {
+            leaf: foundation.symbol_key_leaf(name)
+            // A `KeyRef` is a plain handle that never touches `T`, so it compares
+            // whatever `T` is.
+            if leaf == "KeyRef" { return true }
+            if sealed_crypto_plan(leaf) { return false }
+            if !implements(^type_delta, environment, program, ty, "Equatable") { return false }
+            equatable_arguments(^type_delta, environment, program, ty, args)
+        }
+        .Tuple(fields) -> {
+            loop field in fields {
+                if !type_equatable(^type_delta, environment, program, field.ty) { return false }
+            }
+            true
+        }
+        .Union(members) -> {
+            loop member in members {
+                if !type_equatable(^type_delta, environment, program, member) { return false }
+            }
+            true
+        }
+        .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+// `==`/`!=`, `<=>` (Compare), and `<`/`<=`/`>`/`>=` over one operand type
+// without a registered operator hook. Mismatched operand types stay with the
+// scalar path's mismatch diagnostics.
+check_binary: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, op: foundation.BinOp, lhs: TExpr, rhs: TExpr, span: foundation.Span, line: Int, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Binary {
+    skipped: Binary{handled: false, value: None}
+    rejected: Binary{handled: true, value: None}
+    equality: op == foundation.BinOp.Eq || op == foundation.BinOp.Ne
+    ordering: op == foundation.BinOp.Compare || op == foundation.BinOp.Lt || op == foundation.BinOp.Gt || op == foundation.BinOp.Le || op == foundation.BinOp.Ge
+    if !equality && !ordering { return skipped }
+    // A declared type names a nominal by its canonical `module.Name` while a
+    // literal keeps the written `Name`; the operands compare by the identity
+    // both spellings resolve to.
+    lhs_exp: expr_expected_type(^type_delta, lhs.ty, environment, program)
+    rhs_exp: expr_expected_type(^type_delta, rhs.ty, environment, program)
+    if !foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, lhs_exp), foundation.types_syntax(program.registration_graph.interner, type_delta, rhs_exp)) || scalar_operand(program.registration_graph.interner, type_delta, lhs.ty) {
+        return skipped
+    }
+    shown: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, lhs.ty))
+    label: "`{expr_binary_name(op)}`"
+    if equality {
+        if lhs.ty == foundation.TYPE_ID_BOOL || lhs.ty == foundation.TYPE_ID_STRING || lhs.ty == foundation.TYPE_ID_CHAR { return skipped }
+        if !type_equatable(^type_delta, environment, program, lhs.ty) {
+            field: incomparable_field2(^type_delta, tables, program, environment, check, lhs.ty)
+            field_name: field ?? ""
+            if {
+                call_reflection_secret_bearing(program.registration_graph.interner, type_delta, lhs.ty) -> {
+                    check.diagnostics.push(error2("E0312", span, "secret-bearing `{call_reflection_leaf_name(shown)}` values cannot use {label}", "ordinary equality may leak secret information through timing and secret-bearing crypto types never implement comparison", "use `core.crypto.constant_time_equal` for `Secret` values; compare public keys through their canonical `.bytes()` values"))
+                }
+                field != None -> {
+                    check.diagnostics.push(error2("E0312", span, "`{shown}` can't be compared with `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, rhs.ty))}` because field `{field_name}` doesn't support {label}", "value equality needs every field to support the comparison", "compare individual fields instead"))
+                }
+                else -> {
+                    check.diagnostics.push(error2("E0312", span, "`{shown}` doesn't support {label}", "value equality requires the Equatable trait", "add `#Equatable` before the type, implement `Equatable` by hand, or compare individual fields"))
+                }
+            }
+            return rejected
+        }
+        return Binary{handled: true, value: Val(tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_BOOL, TExprKind.Binary{op: op, overflow: false, line: line, lhs: lhs.copy(), rhs: rhs.copy()}, span))}
+    }
+    if !type_comparable(^type_delta, tables, check.tables_own, environment, program, lhs.ty) {
+        check.diagnostics.push(error2("E0109", span, "{label} can't compare or combine {shown} and {foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, rhs.ty))}", "{label} is not defined for {shown}", "use an operation supported by {shown}, or call a named method"))
+        return rejected
+    }
+    result_ty: if op == foundation.BinOp.Compare { foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Ordering"}) } else { foundation.TYPE_ID_BOOL }
+    Binary{handled: true, value: Val(tree_node(program.registration_graph.interner, type_delta, result_ty, TExprKind.Binary{op: op, overflow: false, line: line, lhs: lhs.copy(), rhs: rhs.copy()}, span))}
+}
+
+// E0502: map keys are ordered values. Scalars and tuples of keys qualify, and
+// a nominal qualifies when it is a struct whose fields all qualify, an enum
+// without payloads, or a distinct type whose base qualifies. A nominal reached
+// again while it is still being decided lies on a cycle and answers false.
+type_map_key_eligible: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, environment: ScopeEnvironment, program: ProgramTables, ty: foundation.TypeID) -> Bool {
+    ^query: query2()
+    map_key(^type_delta, tables, own, environment, program, environment.module_identity, ty, ^query)
+}
+
+// E0502: every map written in a declared type needs a key-eligible key. False
+// when one was reported.
+type_check_declared_map_keys: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, environment: ScopeEnvironment, program: ProgramTables, ty: foundation.TypeID, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> Bool {
+    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == {
+        .Map(key, key_span, value) -> {
+            ^valid: type_check_declared_map_keys(^type_delta, tables, environment, program, key, span, ^diagnostics)
+            if !type_check_declared_map_keys(^type_delta, tables, environment, program, value, span, ^diagnostics) {
+                valid = false
+            }
+            if !type_map_key_eligible(^type_delta, tables, tables, environment, program, key) {
+                diagnostics.push(type_map_key_refusal(^type_delta, tables, tables, environment, program, key, "`{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, key))}` can't be a map key type", key_span ?? span))
+                valid = false
+            }
+            valid
+        }
+        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) -> type_check_declared_map_keys(^type_delta, tables, environment, program, inner, span, ^diagnostics)
+        .Result(ok, err) -> {
+            ^valid: type_check_declared_map_keys(^type_delta, tables, environment, program, ok, span, ^diagnostics)
+            if !type_check_declared_map_keys(^type_delta, tables, environment, program, err, span, ^diagnostics) {
+                valid = false
+            }
+            valid
+        }
+        .Apply(_, members) | .Union(members) -> {
+            ^valid: true
+            loop member in members {
+                if !type_check_declared_map_keys(^type_delta, tables, environment, program, member, span, ^diagnostics) {
+                    valid = false
+                }
+            }
+            valid
+        }
+        .Fn(params, ret, _, _, _, _) -> {
+            ^valid: true
+            loop param in params {
+                if !type_check_declared_map_keys(^type_delta, tables, environment, program, param, span, ^diagnostics) {
+                    valid = false
+                }
+            }
+            if !foundation.type_is_none(ret) && !type_check_declared_map_keys(^type_delta, tables, environment, program, ret, span, ^diagnostics) {
+                result: ret
+                valid = false
+            }
+            valid
+        }
+        .Tuple(fields) -> {
+            ^valid: true
+            loop field in fields {
+                if !type_check_declared_map_keys(^type_delta, tables, environment, program, field.ty, span, ^diagnostics) {
+                    valid = false
+                }
+            }
+            valid
+        }
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> true
+    }
+}
+
+// The `Key` a KeyBy implementation of `nominal` binds, written as its own
+// `impl` item or as an `impl KeyBy` block in the type's body.
+nominal_key3: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, nominal: RegistrationNominal) -> foundation.TypeID {
+    loop module_index in 0..<graph.modules.len() {
+        loop impl_index in 0..<graph.modules[module_index].impls.len() {
+            if graph_name_text(graph, graph.modules[module_index].impls[impl_index].declaration.trait_name) != (Val("KeyBy")) {
+                skip
+            }
+            target_matches: type_graph_impl_matches_nominal(^type_delta, graph, graph.modules[module_index].impls[impl_index], nominal) ?? skip
+            if !target_matches { skip }
+            loop associated in graph.modules[module_index].impls[impl_index].declaration.assoc_type_impls {
+                if graph_name_is(graph, associated.name, "Key") {
+                    ty_id: foundation.types_intern_syntax(graph.interner, ^type_delta, associated.ty)
+                    return type_resolve_declared(^type_delta, graph, ty_id, graph.modules[module_index].impls[impl_index].source_module_identity)
+                }
+            }
+        }
+    }
+    if nominal.source == .SourceAST(item) {
+        loop block in registration_item_trait_blocks(item) {
+            if !graph_name_is(graph, block.trait_name, "KeyBy") { skip }
+            loop associated in block.assoc_type_impls {
+                if graph_name_is(graph, associated.name, "Key") {
+                    ty_id2: foundation.types_intern_syntax(graph.interner, ^type_delta, associated.ty)
+                    return type_resolve_declared(^type_delta, graph, ty_id2, nominal.symbol.module_identity)
+                }
+            }
+        }
+    }
+    foundation.type_none()
+}
+
+// A written `impl Equatable` or `impl Comparable` of the nominal at `row`:
+// its trait, the module row it is written in, and the source it spans from
+// `impl` through its brace. `impl_index` is the top-level `impl Owner.Trait`
+// of that module; None for a block in the type's body.
+WrittenOrder: struct {
+    trait_name: String,
+    module_index: Int,
+    row: RegistrationRowRef,
+    impl_index: Int?,
+    span: foundation.Span?,
+}
+
+// E0502 for a Map key type `key` that isn't key-eligible. A type that writes
+// its own `equal` or `compare` is told to name its key with KeyBy, and
+// `jet fix` moves the rule to KeyBy (sema_key_by_migration).
+type_map_key_refusal: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, environment: ScopeEnvironment, program: ProgramTables, key: foundation.TypeID, what: String, span: foundation.Span) -> foundation.Diagnostic {
+    written: written_order_of(^type_delta, tables, own, environment, program, key) ?? return map_key_error(what, span)
+    key_name: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, key))
+    key_by_migrated(^type_delta, tables, own, error2("E0502", span, what, "`{key_name}` writes its own `{written.trait_name}`, so values its `==` calls the same could still be separate keys", "implement `KeyBy` with the value `{key_name}` compares, and remove the written `{written.trait_name}`"), program, written)
+}
+
+// `error` with the `jet fix` that moves `written`, a type's written rule, to
+// KeyBy (sema_key_by_migration), when there is one.
+key_by_migrated: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, error: ^^foundation.Diagnostic, program: ProgramTables, written: WrittenOrder) -> foundation.Diagnostic {
+    graph: program.registration_graph
+    migration: migration2(^type_delta, tables, own, graph, written) ?? return error
+    ^migrated: foundation.diagnostic_registry_with_edit_grade(error, migration.edit, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
+    migrated.fix_calls = migration.calls.move()
+    migrated
+}
+
+// The written Equatable or Comparable of the nominal `ty` names, when it has
+// no KeyBy (sema_comparability_written_order).
+written_order_of: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, environment: ScopeEnvironment, program: ProgramTables, ty: foundation.TypeID) -> WrittenOrder? {
+    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == .Named(name) {
+        definition: definition2(^type_delta, tables, own, environment, program, environment.module_identity, name) ?? return None
+        if !foundation.type_is_none(key_type2(^type_delta, program, definition)) { return None }
+        return written_order(^type_delta, program, definition)
+    }
+    None
+}
+
+// E0506: the `Hash + Eq` capability a `Set` or `Tally` element needs.
+// Structural carriers follow their parts; a nominal needs value equality and
+// hashable fields. A nominal still being decided answers false, and a finished
+// one reuses its answer.
+type_hashable: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, environment: ScopeEnvironment, program: ProgramTables, ty: foundation.TypeID) -> Bool {
+    ^query: query2()
+    hashable(^type_delta, tables, own, environment, program, environment.module_identity, ty, ^query)
+}
 }

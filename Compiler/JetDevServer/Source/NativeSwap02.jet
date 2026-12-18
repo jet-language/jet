@@ -1,63 +1,68 @@
-impl NativeSwapState {
-    reject: fn(self, plan: NativeSwapPlan, explanation: NativeSwapExplanation) -> NativeSwapReceipt {
-        outcome: if explanation.disposition == .Restart { NativeSwapOutcome.RestartRequired } else { NativeSwapOutcome.Rejected }
-        NativeSwapReceipt{
+use {
+    shared3.[State]
+    vocabulary
+}
+
+impl State {
+    reject: fn(self, plan: shared3.Plan, explanation: shared3.Explanation) -> shared3.SwapReceipt {
+        outcome: if explanation.disposition == .Restart { vocabulary.NativeSwapOutcome.RestartRequired } else { vocabulary.NativeSwapOutcome.Rejected }
+        shared3.SwapReceipt{
             source: self.executable.source.copy(),
             outcome: outcome,
             before: self.executable.revision.copy(),
             after: plan.to.revision.copy(),
             before_generation: self.executable.generation,
             after_generation: self.executable.generation,
-            preserved_listeners: sorted_keys(self.listeners),
+            preserved_listeners: shared3.sorted_keys(self.listeners),
             reset_listeners: [String]{},
-            preserved_connections: sorted_keys(self.connections),
+            preserved_connections: shared3.sorted_keys(self.connections),
             reset_connections: [String]{},
             restart_boundary: plan.restart_boundary.copy(),
             explanation: Val(explanation.copy()),
         }
     }
 
-    fail: fn(^self, explanation: NativeSwapExplanation) -> NativeSwapReceipt NativeSwapError! {
+    fail: fn(^self, explanation: shared3.Explanation) -> shared3.SwapReceipt shared3.SwapError! {
         ^receipt: self.rollback()!
-        receipt.outcome = if explanation.disposition == .Restart { NativeSwapOutcome.RestartRequired } else { NativeSwapOutcome.Rejected }
+        receipt.outcome = if explanation.disposition == .Restart { vocabulary.NativeSwapOutcome.RestartRequired } else { vocabulary.NativeSwapOutcome.Rejected }
         receipt.explanation = Val(explanation)
         receipt
     }
 
-    validate_plan: fn(self, plan: NativeSwapPlan) NativeSwapError! {
+    validate_plan: fn(self, plan: shared3.Plan) shared3.SwapError! {
         plan.validate_shape()!
         source_id: self.source().canonical()
         if !plan.source.matches(self.source()) {
-            return Err(NativeSwapError.input(source_id, .SourceIdentityChanged, "plan source `{plan.source.canonical()}` does not match resident source"))
+            return Err(shared3.SwapError.input(source_id, .SourceIdentityChanged, "plan source `{plan.source.canonical()}` does not match resident source"))
         }
         if !plan.from.same_as(self.executable) {
-            return Err(NativeSwapError.input(source_id, .StalePlan, "plan `from` executable does not match resident executable"))
+            return Err(shared3.SwapError.input(source_id, .StalePlan, "plan `from` executable does not match resident executable"))
         }
         if !plan.to.source.matches(plan.source) {
-            return Err(NativeSwapError.input(source_id, .SourceIdentityChanged, "candidate executable belongs to another source"))
+            return Err(shared3.SwapError.input(source_id, .SourceIdentityChanged, "candidate executable belongs to another source"))
         }
         if plan.to.generation <= self.executable.generation {
-            return Err(NativeSwapError.input(source_id, .StalePlan, "candidate generation does not advance the resident generation"))
+            return Err(shared3.SwapError.input(source_id, .StalePlan, "candidate generation does not advance the resident generation"))
         }
         if plan.blocking_fact == .Val(fact) {
-            disposition: if plan.capability.restart && fact.is_restartable() { NativeSwapDisposition.Restart } else { NativeSwapDisposition.Rejected }
-            return Err(NativeSwapError{explanation: NativeSwapExplanation.new(source_id, disposition, fact, "checked producer marked this plan unsafe or incompatible")})
+            disposition: if plan.capability.restart && fact.is_restartable() { vocabulary.NativeSwapDisposition.Restart } else { vocabulary.NativeSwapDisposition.Rejected }
+            return Err(shared3.SwapError{explanation: shared3.Explanation.new(source_id, disposition, fact, "checked producer marked this plan unsafe or incompatible")})
         }
         if plan.removed_definitions.len() > 0 {
-            return Err(NativeSwapError.input(source_id, .StaleReference, "removed definitions would leave stale references: {plan.removed_definitions.join(",")}"))
+            return Err(shared3.SwapError.input(source_id, .StaleReference, "removed definitions would leave stale references: {plan.removed_definitions.join(",")}"))
         }
         if plan.restart_boundary.required {
-            fact: plan.restart_boundary.reason.copy() ?? NativeSwapBlockingFact.RestartRequired
+            fact: plan.restart_boundary.reason.copy() ?? vocabulary.NativeSwapBlockingFact.RestartRequired
             return Err(restart_or_reject(source_id, plan.capability.restart, fact, "candidate requires the announced clean restart boundary"))
         }
         if plan.capability.quiescence == .Required && (!plan.quiescence.required || !plan.quiescence.is_ready()) {
-            return Err(NativeSwapError.input(source_id, .QuiescenceRequired, "swap requires quiescence; active_operations={plan.quiescence.active_operations} reached={plan.quiescence.reached}"))
+            return Err(shared3.SwapError.input(source_id, .QuiescenceRequired, "swap requires quiescence; active_operations={plan.quiescence.active_operations} reached={plan.quiescence.reached}"))
         }
         if plan.code_changed() {
             if plan.capability.code == {
                 .Replace -> {}
                 .Restart -> return Err(restart_or_reject(source_id, plan.capability.restart, .CodeRevisionUnsupported, "code revision changed but capability permits replacement only at restart"))
-                .Reject -> return Err(NativeSwapError.input(source_id, .CodeRevisionUnsupported, "code revision changed and capability rejects in-place replacement"))
+                .Reject -> return Err(shared3.SwapError.input(source_id, .CodeRevisionUnsupported, "code revision changed and capability rejects in-place replacement"))
             }
         }
         if plan.data_changed() {
@@ -65,7 +70,7 @@ impl NativeSwapState {
                 .Preserve -> return Err(restart_or_reject(source_id, plan.capability.restart, .DataRevisionUnsupported, "data revision changed but resident data policy is preserve"))
                 .Replace | .Migrate -> {}
                 .Restart -> return Err(restart_or_reject(source_id, plan.capability.restart, .LayoutChanged, "data revision changed and capability requires a clean restart"))
-                .Reject -> return Err(NativeSwapError.input(source_id, .DataRevisionUnsupported, "data revision changed and capability rejects in-place replacement"))
+                .Reject -> return Err(shared3.SwapError.input(source_id, .DataRevisionUnsupported, "data revision changed and capability rejects in-place replacement"))
             }
         }
         changed: plan.code_changed() || plan.data_changed()
@@ -95,46 +100,46 @@ impl NativeSwapState {
         self.validate_connection_handles(plan)!
     }
 
-    validate_listener_handles: fn(self, plan: NativeSwapPlan) NativeSwapError! {
+    validate_listener_handles: fn(self, plan: shared3.Plan) shared3.SwapError! {
         source_id: self.source().canonical()
         if plan.preserve_listeners.len() > 0 && plan.capability.listeners == .Never {
-            return Err(NativeSwapError.input(source_id, .CapabilityUnavailable, "listener preservation was requested but capability forbids it"))
+            return Err(shared3.SwapError.input(source_id, .CapabilityUnavailable, "listener preservation was requested but capability forbids it"))
         }
         loop handle in plan.preserve_listeners {
             if !handle.source.matches(self.source()) {
-                return Err(NativeSwapError.input(source_id, .ListenerHandleStale, "listener handle `{handle.id}` belongs to another source"))
+                return Err(shared3.SwapError.input(source_id, .ListenerHandleStale, "listener handle `{handle.id}` belongs to another source"))
             }
-            current: self.listeners.get(handle.id) ?? return Err(NativeSwapError.input(source_id, .ListenerHandleMissing, "listener handle `{handle.id}` is not resident"))
+            current: self.listeners.get(handle.id) ?? return Err(shared3.SwapError.input(source_id, .ListenerHandleMissing, "listener handle `{handle.id}` is not resident"))
             if !handle.is_compatible() {
-                return Err(NativeSwapError.input(source_id, .ListenerHandleIncompatible, "listener handle `{handle.id}` is explicitly incompatible"))
+                return Err(shared3.SwapError.input(source_id, .ListenerHandleIncompatible, "listener handle `{handle.id}` is explicitly incompatible"))
             }
             if current.generation != handle.generation || !current.is_compatible() {
-                return Err(NativeSwapError.input(source_id, .ListenerHandleStale, "listener handle `{handle.id}` does not match the resident generation"))
+                return Err(shared3.SwapError.input(source_id, .ListenerHandleStale, "listener handle `{handle.id}` does not match the resident generation"))
             }
         }
     }
 
-    validate_connection_handles: fn(self, plan: NativeSwapPlan) NativeSwapError! {
+    validate_connection_handles: fn(self, plan: shared3.Plan) shared3.SwapError! {
         source_id: self.source().canonical()
         if plan.preserve_connections.len() > 0 && plan.capability.connections == .Never {
-            return Err(NativeSwapError.input(source_id, .CapabilityUnavailable, "connection preservation was requested but capability forbids it"))
+            return Err(shared3.SwapError.input(source_id, .CapabilityUnavailable, "connection preservation was requested but capability forbids it"))
         }
         ^listener_ids: [String:Bool]{}
         loop handle in plan.preserve_listeners { listener_ids[handle.id] = true }
         loop handle in plan.preserve_connections {
             if !handle.source.matches(self.source()) {
-                return Err(NativeSwapError.input(source_id, .ConnectionHandleStale, "connection handle `{handle.id}` belongs to another source"))
+                return Err(shared3.SwapError.input(source_id, .ConnectionHandleStale, "connection handle `{handle.id}` belongs to another source"))
             }
-            current: self.connections.get(handle.id) ?? return Err(NativeSwapError.input(source_id, .ConnectionHandleMissing, "connection handle `{handle.id}` is not resident"))
+            current: self.connections.get(handle.id) ?? return Err(shared3.SwapError.input(source_id, .ConnectionHandleMissing, "connection handle `{handle.id}` is not resident"))
             if !handle.is_compatible() {
-                return Err(NativeSwapError.input(source_id, .ConnectionHandleIncompatible, "connection handle `{handle.id}` is explicitly incompatible"))
+                return Err(shared3.SwapError.input(source_id, .ConnectionHandleIncompatible, "connection handle `{handle.id}` is explicitly incompatible"))
             }
             if current.generation != handle.generation || !current.is_compatible() {
-                return Err(NativeSwapError.input(source_id, .ConnectionHandleStale, "connection handle `{handle.id}` does not match the resident generation"))
+                return Err(shared3.SwapError.input(source_id, .ConnectionHandleStale, "connection handle `{handle.id}` does not match the resident generation"))
             }
             if listener_ids.get(handle.listener_id) == None {
                 return Err(
-                    NativeSwapError.input(
+                    shared3.SwapError.input(
                         source_id,
                         .ConnectionListenerNotPreserved,
                         "connection `{handle.id}` names listener `{handle.listener_id}` without an explicit compatible listener handle",
@@ -144,17 +149,26 @@ impl NativeSwapState {
         }
     }
 
-    error: fn(self, fact: NativeSwapBlockingFact, detail: String) -> NativeSwapError {
-        NativeSwapError.input(self.source().canonical(), fact, detail)
+    error: fn(self, fact: vocabulary.NativeSwapBlockingFact, detail: String) -> shared3.SwapError {
+        shared3.SwapError.input(self.source().canonical(), fact, detail)
     }
 
-    phase_error: fn(self, detail: String) -> NativeSwapError {
+    phase_error: fn(self, detail: String) -> shared3.SwapError {
         self.error(.InvalidPhase, "{detail}; current phase={self.phase.as_str()}")
     }
 }
 
+restart_or_reject: fn(source_id: String, allows_restart: Bool, fact: vocabulary.NativeSwapBlockingFact, detail: String) -> shared3.SwapError {
+    if allows_restart && fact.is_restartable() {
+        return shared3.SwapError.restart(source_id, fact, detail)
+    }
+    reason: if fact.is_restartable() { "capability does not allow a clean restart" } else { "blocking fact cannot be handled by a clean restart" }
+    shared3.SwapError.input(source_id, fact, "{detail}; {reason}")
+}
+
+shared3: module {
 // A paused plan matches the applied one when every checked fact it carries is the same.
-plans_match: fn(left: NativeSwapPlan, right: NativeSwapPlan) -> Bool {
+plans_match: fn(left: Plan, right: Plan) -> Bool {
     if !left.source.matches(right.source) || !left.from.same_as(right.from) || !left.to.same_as(right.to) {
         return false
     }
@@ -214,8 +228,8 @@ sorted_keys: fn<T>(map: [String:T]) -> [String] {
     keys
 }
 
-receipt_from_working: fn(working: NativeSwapWorkingReceipt, outcome: NativeSwapOutcome, explanation: NativeSwapExplanation?) -> NativeSwapReceipt {
-    NativeSwapReceipt{
+receipt_from_working: fn(working: WorkingReceipt, outcome: vocabulary.NativeSwapOutcome, explanation: Explanation?) -> SwapReceipt {
+    SwapReceipt{
         source: working.source.copy(),
         outcome: outcome,
         before: working.before.revision.copy(),
@@ -231,48 +245,48 @@ receipt_from_working: fn(working: NativeSwapWorkingReceipt, outcome: NativeSwapO
     }
 }
 
-listener_map: fn(source_id: String, executable: NativeSwapExecutable, listeners: [NativeSwapListenerHandle]) -> [String:NativeSwapListenerHandle] NativeSwapError! {
+listener_map: fn(source_id: String, executable: Executable, listeners: [ListenerHandle]) -> [String:ListenerHandle] SwapError! {
     if listeners.len() > MAX_NATIVE_SWAP_FACTS {
-        return Err(NativeSwapError.input(source_id, .FactLimit, "resident listener count exceeds its bounded fact limit"))
+        return Err(SwapError.input(source_id, .FactLimit, "resident listener count exceeds its bounded fact limit"))
     }
-    ^map: [String:NativeSwapListenerHandle]{}
+    ^map: [String:ListenerHandle]{}
     loop listener in listeners {
-        _: native_swap_validate_identity(listener.id, "listener handle identity") !! return Err(NativeSwapError.input(source_id, .InvalidIdentity, "{err}"))
-        _: native_swap_validate_source_identity(listener.source, "listener handle") !! return Err(NativeSwapError.input(source_id, .InvalidIdentity, "{err}"))
+        _: native_swap_validate_identity(listener.id, "listener handle identity") !! return Err(SwapError.input(source_id, .InvalidIdentity, "{err}"))
+        _: native_swap_validate_source_identity(listener.source, "listener handle") !! return Err(SwapError.input(source_id, .InvalidIdentity, "{err}"))
         if !listener.source.matches(executable.source) {
-            return Err(NativeSwapError.input(source_id, .ListenerHandleStale, "listener `{listener.id}` belongs to another source"))
+            return Err(SwapError.input(source_id, .ListenerHandleStale, "listener `{listener.id}` belongs to another source"))
         }
         if listener.generation != executable.generation {
-            return Err(NativeSwapError.input(source_id, .ListenerHandleStale, "listener `{listener.id}` does not match resident generation"))
+            return Err(SwapError.input(source_id, .ListenerHandleStale, "listener `{listener.id}` does not match resident generation"))
         }
         if map.get(listener.id) != None {
-            return Err(NativeSwapError.input(source_id, .DuplicateIdentity, "resident listener identities must be unique"))
+            return Err(SwapError.input(source_id, .DuplicateIdentity, "resident listener identities must be unique"))
         }
         map[listener.id] = listener.copy()
     }
     map
 }
 
-connection_map: fn(source_id: String, executable: NativeSwapExecutable, connections: [NativeSwapConnectionHandle], listeners: [String:NativeSwapListenerHandle]) -> [String:NativeSwapConnectionHandle] NativeSwapError! {
+connection_map: fn(source_id: String, executable: Executable, connections: [ConnectionHandle], listeners: [String:ListenerHandle]) -> [String:ConnectionHandle] SwapError! {
     if connections.len() > MAX_NATIVE_SWAP_FACTS {
-        return Err(NativeSwapError.input(source_id, .FactLimit, "resident connection count exceeds its bounded fact limit"))
+        return Err(SwapError.input(source_id, .FactLimit, "resident connection count exceeds its bounded fact limit"))
     }
-    ^map: [String:NativeSwapConnectionHandle]{}
+    ^map: [String:ConnectionHandle]{}
     loop connection in connections {
-        _: native_swap_validate_identity(connection.id, "connection handle identity") !! return Err(NativeSwapError.input(source_id, .InvalidIdentity, "{err}"))
-        _: native_swap_validate_identity(connection.listener_id, "connection listener identity") !! return Err(NativeSwapError.input(source_id, .InvalidIdentity, "{err}"))
-        _: native_swap_validate_source_identity(connection.source, "connection handle") !! return Err(NativeSwapError.input(source_id, .InvalidIdentity, "{err}"))
+        _: native_swap_validate_identity(connection.id, "connection handle identity") !! return Err(SwapError.input(source_id, .InvalidIdentity, "{err}"))
+        _: native_swap_validate_identity(connection.listener_id, "connection listener identity") !! return Err(SwapError.input(source_id, .InvalidIdentity, "{err}"))
+        _: native_swap_validate_source_identity(connection.source, "connection handle") !! return Err(SwapError.input(source_id, .InvalidIdentity, "{err}"))
         if !connection.source.matches(executable.source) {
-            return Err(NativeSwapError.input(source_id, .ConnectionHandleStale, "connection `{connection.id}` belongs to another source"))
+            return Err(SwapError.input(source_id, .ConnectionHandleStale, "connection `{connection.id}` belongs to another source"))
         }
         if connection.generation != executable.generation {
-            return Err(NativeSwapError.input(source_id, .ConnectionHandleStale, "connection `{connection.id}` does not match resident generation"))
+            return Err(SwapError.input(source_id, .ConnectionHandleStale, "connection `{connection.id}` does not match resident generation"))
         }
         if listeners.get(connection.listener_id) == None {
-            return Err(NativeSwapError.input(source_id, .ConnectionListenerNotPreserved, "connection `{connection.id}` names unknown listener `{connection.listener_id}`"))
+            return Err(SwapError.input(source_id, .ConnectionListenerNotPreserved, "connection `{connection.id}` names unknown listener `{connection.listener_id}`"))
         }
         if map.get(connection.id) != None {
-            return Err(NativeSwapError.input(source_id, .DuplicateIdentity, "resident connection identities must be unique"))
+            return Err(SwapError.input(source_id, .DuplicateIdentity, "resident connection identities must be unique"))
         }
         map[connection.id] = connection.copy()
     }
@@ -289,43 +303,43 @@ native_swap_validate_identity: fn(value: String, label: String) Err! {
     }
 }
 
-native_swap_validate_source_identity: fn(identity: NativeSwapSourceIdentity, label: String) Err! {
+native_swap_validate_source_identity: fn(identity: SourceIdentity, label: String) Err! {
     native_swap_validate_identity(identity.source_id, "{label} source")!
     native_swap_validate_identity(identity.module_ref, "{label} module")!
 }
 
-validate_listener_plan_facts: fn(source_id: String, expected_source: NativeSwapSourceIdentity, handles: [NativeSwapListenerHandle]) NativeSwapError! {
+validate_listener_plan_facts: fn(source_id: String, expected_source: SourceIdentity, handles: [ListenerHandle]) SwapError! {
     if handles.len() > MAX_NATIVE_SWAP_FACTS {
-        return Err(NativeSwapError.input(source_id, .FactLimit, "native swap plan exceeds its listener fact limit"))
+        return Err(SwapError.input(source_id, .FactLimit, "native swap plan exceeds its listener fact limit"))
     }
     ^seen: [String:Bool]{}
     loop handle in handles {
-        _: native_swap_validate_identity(handle.id, "listener handle identity") !! return Err(NativeSwapError.input(source_id, .InvalidIdentity, "{err}"))
-        _: native_swap_validate_source_identity(handle.source, "listener handle") !! return Err(NativeSwapError.input(source_id, .InvalidIdentity, "{err}"))
+        _: native_swap_validate_identity(handle.id, "listener handle identity") !! return Err(SwapError.input(source_id, .InvalidIdentity, "{err}"))
+        _: native_swap_validate_source_identity(handle.source, "listener handle") !! return Err(SwapError.input(source_id, .InvalidIdentity, "{err}"))
         if !handle.source.matches(expected_source) {
-            return Err(NativeSwapError.input(source_id, .ListenerHandleStale, "listener handle `{handle.id}` belongs to another source"))
+            return Err(SwapError.input(source_id, .ListenerHandleStale, "listener handle `{handle.id}` belongs to another source"))
         }
         if seen.get(handle.id) != None {
-            return Err(NativeSwapError.input(source_id, .DuplicateIdentity, "listener handle `{handle.id}` appears more than once"))
+            return Err(SwapError.input(source_id, .DuplicateIdentity, "listener handle `{handle.id}` appears more than once"))
         }
         seen[handle.id] = true
     }
 }
 
-validate_connection_plan_facts: fn(source_id: String, expected_source: NativeSwapSourceIdentity, handles: [NativeSwapConnectionHandle]) NativeSwapError! {
+validate_connection_plan_facts: fn(source_id: String, expected_source: SourceIdentity, handles: [ConnectionHandle]) SwapError! {
     if handles.len() > MAX_NATIVE_SWAP_FACTS {
-        return Err(NativeSwapError.input(source_id, .FactLimit, "native swap plan exceeds its connection fact limit"))
+        return Err(SwapError.input(source_id, .FactLimit, "native swap plan exceeds its connection fact limit"))
     }
     ^seen: [String:Bool]{}
     loop handle in handles {
-        _: native_swap_validate_identity(handle.id, "connection handle identity") !! return Err(NativeSwapError.input(source_id, .InvalidIdentity, "{err}"))
-        _: native_swap_validate_identity(handle.listener_id, "connection listener identity") !! return Err(NativeSwapError.input(source_id, .InvalidIdentity, "{err}"))
-        _: native_swap_validate_source_identity(handle.source, "connection handle") !! return Err(NativeSwapError.input(source_id, .InvalidIdentity, "{err}"))
+        _: native_swap_validate_identity(handle.id, "connection handle identity") !! return Err(SwapError.input(source_id, .InvalidIdentity, "{err}"))
+        _: native_swap_validate_identity(handle.listener_id, "connection listener identity") !! return Err(SwapError.input(source_id, .InvalidIdentity, "{err}"))
+        _: native_swap_validate_source_identity(handle.source, "connection handle") !! return Err(SwapError.input(source_id, .InvalidIdentity, "{err}"))
         if !handle.source.matches(expected_source) {
-            return Err(NativeSwapError.input(source_id, .ConnectionHandleStale, "connection handle `{handle.id}` belongs to another source"))
+            return Err(SwapError.input(source_id, .ConnectionHandleStale, "connection handle `{handle.id}` belongs to another source"))
         }
         if seen.get(handle.id) != None {
-            return Err(NativeSwapError.input(source_id, .DuplicateIdentity, "connection handle `{handle.id}` appears more than once"))
+            return Err(SwapError.input(source_id, .DuplicateIdentity, "connection handle `{handle.id}` appears more than once"))
         }
         seen[handle.id] = true
     }
@@ -335,15 +349,15 @@ native_swap_validate_revision: fn(value: String, label: String) Err! {
     native_swap_validate_identity(value, label)!
 }
 
-validate_fact_list: fn(source_id: String, facts: [String]) NativeSwapError! {
+validate_fact_list: fn(source_id: String, facts: [String]) SwapError! {
     if facts.len() > MAX_NATIVE_SWAP_FACTS {
-        return Err(NativeSwapError.input(source_id, .FactLimit, "native swap fact list exceeds its bounded fact limit"))
+        return Err(SwapError.input(source_id, .FactLimit, "native swap fact list exceeds its bounded fact limit"))
     }
     ^seen: [String:Bool]{}
     loop fact in facts {
-        _: native_swap_validate_identity(fact, "native swap fact") !! return Err(NativeSwapError.input(source_id, .InvalidIdentity, "{err}"))
+        _: native_swap_validate_identity(fact, "native swap fact") !! return Err(SwapError.input(source_id, .InvalidIdentity, "{err}"))
         if seen.get(fact) != None {
-            return Err(NativeSwapError.input(source_id, .DuplicateIdentity, "native swap fact `{fact}` appears more than once"))
+            return Err(SwapError.input(source_id, .DuplicateIdentity, "native swap fact `{fact}` appears more than once"))
         }
         seen[fact] = true
     }
@@ -369,11 +383,4 @@ bounded_text: fn(value: String, limit: Int) -> String {
     }
     output
 }
-
-restart_or_reject: fn(source_id: String, allows_restart: Bool, fact: NativeSwapBlockingFact, detail: String) -> NativeSwapError {
-    if allows_restart && fact.is_restartable() {
-        return NativeSwapError.restart(source_id, fact, detail)
-    }
-    reason: if fact.is_restartable() { "capability does not allow a clean restart" } else { "blocking fact cannot be handled by a clean restart" }
-    NativeSwapError.input(source_id, fact, "{detail}; {reason}")
 }

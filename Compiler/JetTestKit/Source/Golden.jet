@@ -1,28 +1,13 @@
 use files: core.files
-
-// The golden tiers, one per optimize level, the testkit's one table of tier
-// names and their flags: o0 runs the entry (`jet run`), o1 builds it with
-// `-O1` and o2 with `--release`.
-kit_golden_tiers: fn() -> [KitTier] {
-    [
-        KitTier{name: "o0", level: "O0", flags: [], direct: true, test_flags: ["-O0"]},
-        KitTier{name: "o1", level: "O1", flags: ["-O1"], direct: false, test_flags: ["-O1"]},
-        KitTier{name: "o2", level: "O2", flags: ["--release"], direct: false, test_flags: ["--release"]},
-    ]
-}
-
-// The tier named `name`; the first tier for any other name.
-kit_golden_tier: fn(name: String) -> KitTier {
-    loop row in kit_golden_tiers() {
-        if row.name == name { return row }
-    }
-    kit_golden_tiers()[0].copy()
+use {
+    exit_codes
+    source_languages
 }
 
 // The name of the tier that builds at optimize level `level`.
 kit_golden_tier_of_level: fn(level: String) -> String? {
-    loop row in kit_golden_tiers() {
-        if row.level == level { return Val(row.name) }
+    loop row in common.kit_golden_tiers() {
+        if row.level == level { return Val(row.name.copy()) }
     }
     None
 }
@@ -35,8 +20,8 @@ kit_golden_exists: fn(path: String) -> Bool { files.exists(path) }
 // extension, and a project folder (one holding `run.jet`) is the entry named
 // by the folder. A folder with `package.jet` or `workspace.jet` but no
 // `run.jet` is a library or workspace, not an entry.
-kit_golden_collect: fn(root: String, directory: String) -> [KitEntry] {
-    ^entries: [KitEntry]{}
+kit_golden_collect: fn(root: String, directory: String) -> [common.Entry] {
+    ^entries: [common.Entry]{}
     if !kit_golden_exists(files.join(root, directory)) { return entries }
     children: files.list_dir(files.join(root, directory)) !! panic("discover {directory}: {err:Debug}")
     loop child in children {
@@ -45,35 +30,23 @@ kit_golden_collect: fn(root: String, directory: String) -> [KitEntry] {
         if child.is_dir {
             if kit_golden_exists(files.join(child.path, "package.jet")) || kit_golden_exists(files.join(child.path, "workspace.jet")) || kit_golden_exists(files.join(child.path, "run.jet")) {
                 if kit_golden_exists(files.join(child.path, "run.jet")) {
-                    entries.push(KitEntry{path: files.join(shown, "run.jet"), expected: shown.copy(), project: shown, suite: "golden", mode: ""})
+                    entries.push(common.Entry{path: files.join(shown, "run.jet"), expected: shown.copy(), project: shown, suite: "golden", mode: ""})
                 }
                 skip
             }
             nested: kit_golden_collect(root, shown)
             loop entry in nested { entries.push(entry) }
-        } else if child.name != "package.jet" && child.name != "workspace.jet" && kit_golden_entry_stem(child.name) == .Val(stem) {
-            expected: kit_steps_byte_slice(shown, 0, shown.count_bytes() - child.name.count_bytes() + stem.count_bytes())
-            entries.push(KitEntry{path: shown, expected: expected, project: directory.copy(), suite: "golden", mode: ""})
+        } else if child.name != "package.jet" && child.name != "workspace.jet" && common.kit_golden_entry_stem(child.name) == .Val(stem) {
+            expected: common.kit_steps_byte_slice(shown, 0, shown.count_bytes() - child.name.count_bytes() + stem.count_bytes())
+            entries.push(common.Entry{path: shown, expected: expected, project: directory.copy(), suite: "golden", mode: ""})
         }
     }
     entries
 }
 
-// The file `name` without the extension of its entry source (Jet, C or C++:
-// KIT_SOURCE_LANGUAGES), or None for a file of any other extension.
-kit_golden_entry_stem: fn(name: String) -> String? {
-    loop row in KIT_SOURCE_LANGUAGES {
-        extension: ".{row.extension}"
-        if name.ends_with(extension) && name.count_bytes() > extension.count_bytes() {
-            return Val(kit_steps_byte_slice(name, 0, name.count_bytes() - extension.count_bytes()))
-        }
-    }
-    None
-}
-
 // Every entry of the golden corpora (checkout-relative directories).
-kit_golden_discover: fn(root: String, corpora: [String]) -> [KitEntry] {
-    ^all: [KitEntry]{}
+kit_golden_discover: fn(root: String, corpora: [String]) -> [common.Entry] {
+    ^all: [common.Entry]{}
     loop corpus in corpora {
         loop entry in kit_golden_collect(root, corpus) { all.push(entry) }
     }
@@ -87,16 +60,16 @@ kit_golden_discover: fn(root: String, corpora: [String]) -> [KitEntry] {
 // direct tier's `jet run` printed it.
 kit_golden_failure_exit: fn(expected: String, report: String) -> Int? {
     if report.starts_with("Stop: ") || report.starts_with("Error: Jet.DeadlineExceeded:") {
-        return Val(KIT_EXIT_RUNTIME_PANIC)
+        return Val(exit_codes.KIT_EXIT_RUNTIME_PANIC)
     }
     if kit_golden_sentry_report(report) {
         loop raw in report.split("\n") {
             line: raw.trim().copy()
-            if line.starts_with("exit:") && kit_steps_byte_slice(line, 5, line.count_bytes()).trim() != "{KIT_EXIT_RUNTIME_PANIC}" {
+            if line.starts_with("exit:") && common.kit_steps_byte_slice(line, 5, line.count_bytes()).trim() != "{exit_codes.KIT_EXIT_RUNTIME_PANIC}" {
                 return None
             }
         }
-        return Val(KIT_EXIT_RUNTIME_PANIC)
+        return Val(exit_codes.KIT_EXIT_RUNTIME_PANIC)
     }
     if report.starts_with("Error: Jet.") { return Val(1) }
     if report == "" {
@@ -132,44 +105,39 @@ kit_golden_tier_expected: fn(expected: String, tier: String) -> String {
 
 // `front_end` marks the streams of a build the front end rejected; a
 // rejected program exits 1, so its `.err.out` needs no runtime exit oracle.
-kit_golden_stream_verdict: fn(id: String, stem: String, tier: String, result: KitRun, bless: KitBless, argv0: String, source_name: String, front_end: Bool) -> KitVerdict {
-    failure: kit_exec_process_failure(result)
+kit_golden_stream_verdict: fn(id: String, stem: String, tier: String, result: common.Run, bless: common.Bless, argv0: String, source_name: String, front_end: Bool) -> common.Verdict {
+    failure: common.kit_exec_process_failure(result)
     if failure == {
         .Val(value) -> return value
         .None -> {}
     }
     expected: kit_golden_tier_expected(stem, tier)
-    error: kit_exec_optional("{expected}.err.out")
+    error: common.kit_exec_optional("{expected}.err.out")
     if error == .Val(report) {
-        code: if front_end { 1 } else { kit_golden_failure_exit(stem, report) ?? return kit_expect_verdict("FAIL", "failure report has no exact exit oracle") }
+        code: if front_end { 1 } else { kit_golden_failure_exit(stem, report) ?? return common.kit_expect_verdict("FAIL", "failure report has no exact exit oracle") }
         if result.code != code {
-            return kit_expect_verdict("FAIL", "exit {result.code}; expected {code}: {result.stderr}")
+            return common.kit_expect_verdict("FAIL", "exit {result.code}; expected {code}: {result.stderr}")
         }
-        stdout: kit_exec_optional("{expected}.out") ?? ""
-        output: kit_expect_exact(id, "{expected}.out", Val(stdout), result.stdout, bless, false)
+        stdout: common.kit_exec_optional("{expected}.out") ?? ""
+        output: common.kit_expect_exact(id, "{expected}.out", Val(stdout), result.stdout, bless, false)
         if output.status != "PASS" { return output }
-        return kit_expect_exact(id, "{expected}.err.out", error, result.stderr, bless, false)
+        return common.kit_expect_exact(id, "{expected}.err.out", error, result.stderr, bless, false)
     }
     if result.code != 0 {
-        return kit_expect_verdict("FAIL", "exit {result.code}; expected 0: {result.stderr}")
+        return common.kit_expect_verdict("FAIL", "exit {result.code}; expected 0: {result.stderr}")
     }
     ^stdout: result.stdout.copy()
-    if argv0 != "" { stdout = kit_expect_argv0(stdout, argv0, source_name) }
-    verdict: kit_expect_exact(id, "{expected}.out", kit_exec_optional("{expected}.out"), stdout, bless, false)
+    if argv0 != "" { stdout = common.kit_expect_argv0(stdout, argv0, source_name) }
+    verdict: common.kit_expect_exact(id, "{expected}.out", common.kit_exec_optional("{expected}.out"), stdout, bless, false)
     if verdict.status != "PASS" { return verdict }
-    stderr: kit_exec_optional("{expected}.stderr.out")
+    stderr: common.kit_exec_optional("{expected}.stderr.out")
     if stderr != None {
-        return kit_expect_exact(id, "{expected}.stderr.out", stderr, result.stderr, bless, false)
+        return common.kit_expect_exact(id, "{expected}.stderr.out", stderr, result.stderr, bless, false)
     }
     verdict
 }
 
-kit_golden_source_name: fn(entry: KitEntry) -> String {
-    file: files.basename(entry.path)
-    kit_golden_entry_stem(file) ?? file
-}
-
-kit_golden_tier_independent: fn(plan: KitPlan) -> Bool {
+kit_golden_tier_independent: fn(plan: common.Plan) -> Bool {
     if plan.steps.len() == 0 { return false }
     loop step in plan.steps {
         if step.argv[0] == "build" || step.argv[0] == "built" { return false }
@@ -177,38 +145,41 @@ kit_golden_tier_independent: fn(plan: KitPlan) -> Bool {
     true
 }
 
-kit_golden_build: fn(entry: KitEntry, tier: KitTier, plan: KitPlan, env: KitEnv, source: String, work: String, scratch: String, step: KitStep) -> KitOutcome {
+kit_golden_build: fn(entry: common.Entry, tier: common.Tier, plan: common.Plan, env: common.Env2, source: String, work: String, scratch: String, step: common.Step) -> common.Outcome {
     path: if step.cwd == "" { entry.path.copy() } else { files.join(source, entry.path) }
     ^args: [String]{env.jet.copy(), if tier.direct { "check" } else { "build" }, path}
     if !tier.direct {
         loop flag in tier.flags { args.push(flag.copy()) }
     }
-    case_env: kit_steps_environment(plan, env, work, scratch, "")
-    overlay: kit_steps_step_environment(step, env, work, scratch, "", case_env)
-    cwd: if step.cwd == "" { source.copy() } else { files.join(work, kit_steps_expand(step.cwd, env, work, scratch, "")) }
-    policy: kit_steps_policy(step, env) ?? return KitOutcome{verdict: kit_expect_verdict("ERROR", "time limit outside Duration range"), run: kit_exec_failed("time limit outside Duration range")}
+    case_env: common.kit_steps_environment(plan, env, work, scratch, "")
+    overlay: common.kit_steps_step_environment(step, env, work, scratch, "", case_env)
+    cwd: if step.cwd == "" { source.copy() } else { files.join(work, common.kit_steps_expand(step.cwd, env, work, scratch, "")) }
+    policy: common.kit_steps_policy(step, env) ?? return common.Outcome{verdict: common.kit_expect_verdict("ERROR", "time limit outside Duration range"), run: common.kit_exec_failed("time limit outside Duration range")}
+    if !tier.direct { args = common.kit_steps_with_checked_alloc(args, cwd, policy) }
+    checked: common.kit_steps_checked_command(args, env.jet, "build")
     if step.isolate == "no-nix" {
-        args = kit_no_nix_argv(policy, args, scratch, step.isolate_network) !! return KitOutcome{verdict: kit_expect_verdict("ERROR", "{err:Debug}"), run: kit_exec_failed("{err:Debug}")}
+        args = common.kit_no_nix_argv(policy, args, scratch, step.isolate_network) !! return common.Outcome{verdict: common.kit_expect_verdict("ERROR", "{err:Debug}"), run: common.kit_exec_failed("{err:Debug}")}
     }
-    result: kit_exec_invoke_with_env(policy, args, cwd, scratch, [U8]{}, overlay)
-    failure: kit_steps_failure(step, result)
+    ^result: common.kit_exec_invoke_with_env(policy, args, cwd, scratch, [U8]{}, overlay)
+    result.built_checked = checked
+    failure: common.kit_steps_failure(step, result)
     if failure == {
-        .Val(value) -> return KitOutcome{verdict: value, run: result}
+        .Val(value) -> return common.Outcome{verdict: value, run: result}
         .None -> {}
     }
     if result.stderr.contains("Warning: Jet.BranchArmTable:") {
-        return KitOutcome{verdict: kit_expect_verdict("FAIL", "feature example emitted Jet.BranchArmTable"), run: result}
+        return common.Outcome{verdict: common.kit_expect_verdict("FAIL", "feature example emitted Jet.BranchArmTable"), run: result}
     }
     if result.code != 0 {
         unsupported: result.stderr.contains("Error: Jet.InvalidCommandInput:")
-        verdict: kit_expect_verdict(if unsupported { "UNSUPPORTED" } else { "FAIL" }, "front end/build exit {result.code}: {result.stderr}")
-        return KitOutcome{verdict: verdict, run: result}
+        verdict: common.kit_expect_verdict(if unsupported { "UNSUPPORTED" } else { "FAIL" }, "front end/build exit {result.code}: {result.stderr}")
+        return common.Outcome{verdict: verdict, run: result}
     }
-    KitOutcome{verdict: kit_expect_verdict("PASS", ""), run: result}
+    common.Outcome{verdict: common.kit_expect_verdict("PASS", ""), run: result}
 }
 
-kit_golden_default_step: fn(word: String) -> KitStep {
-    KitStep{argv: [word], stdin: "", exit: "0", assertions: []}
+kit_golden_default_step: fn(word: String) -> common.Step {
+    common.Step{argv: [word], stdin: "", exit: "0", assertions: []}
 }
 
 // The harness exits 1 when its summary, the last line, counts a failed or an
@@ -232,25 +203,26 @@ kit_golden_test_exit: fn(stdout: String) -> Int? {
 // alone. The tier's `test_flags` choose the level, a package or workspace
 // entry tests as its directory, and the command runs from the staged project
 // under the sidecar's environment. None when the entry has no `.test.out`.
-kit_golden_test_outcome: fn(context: KitStepCtx, entry: KitEntry, tier: KitTier, source: String, expected: String) -> KitOutcome? {
+kit_golden_test_outcome: fn(context: common.StepCtx, entry: common.Entry, tier: common.Tier, source: String, expected: String) -> common.Outcome? {
     tiered: "{expected}.{tier.name}.test.out"
     path: if kit_golden_exists(tiered) { tiered } else { "{expected}.test.out" }
-    golden: kit_exec_optional(path) ?? return None
-    code: kit_golden_test_exit(golden) ?? return Val(KitOutcome{verdict: kit_expect_verdict("FAIL", "{files.basename(path)} ends in no test summary, so its exit is unknown"), run: kit_exec_failed("no test summary")})
+    golden: common.kit_exec_optional(path) ?? return None
+    code: kit_golden_test_exit(golden) ?? return Val(common.Outcome{verdict: common.kit_expect_verdict("FAIL", "{files.basename(path)} ends in no test summary, so its exit is unknown"), run: common.kit_exec_failed("no test summary")})
     project: files.basename(entry.path) == "run.jet" && (kit_golden_exists(files.join(context.work, "package.jet")) || kit_golden_exists(files.join(context.work, "workspace.jet")))
     ^args: [String]{context.env.jet.copy(), "test"}
     loop flag in tier.test_flags { args.push(flag.copy()) }
     args.push(if project { context.work.copy() } else { files.join(source, entry.path) })
-    result: kit_exec_invoke_with_env(context.env, args, context.work, context.scratch, [U8]{}, kit_steps_environment(context.plan, context.env, context.work, context.scratch, ""))
-    failure: kit_exec_process_failure(result)
+    args = common.kit_steps_with_checked_alloc(args, context.work, context.env)
+    result: common.kit_exec_invoke_with_env(context.env, args, context.work, context.scratch, [U8]{}, common.kit_steps_environment(context.plan, context.env, context.work, context.scratch, ""))
+    failure: common.kit_exec_process_failure(result)
     if failure == {
-        .Val(value) -> return Val(KitOutcome{verdict: value, run: result})
+        .Val(value) -> return Val(common.Outcome{verdict: value, run: result})
         .None -> {}
     }
     if result.code != code {
-        return Val(KitOutcome{verdict: kit_expect_verdict("FAIL", "jet test exit {result.code}; expected {code}: {result.stderr}"), run: result})
+        return Val(common.Outcome{verdict: common.kit_expect_verdict("FAIL", "jet test exit {result.code}; expected {code}: {result.stderr}"), run: result})
     }
-    Val(KitOutcome{verdict: kit_expect_exact(context.id, path, Val(golden), result.stdout, context.bless, false), run: result})
+    Val(common.Outcome{verdict: common.kit_expect_exact(context.id, path, Val(golden), result.stdout, context.bless, false), run: result})
 }
 
 // Stages `entry`'s project from `project` into `work`. A flat entry shares its
@@ -260,10 +232,10 @@ kit_golden_test_outcome: fn(context: KitStepCtx, entry: KitEntry, tier: KitTier,
 // unless the entry, or a sibling it names, names the stem. Every other file
 // and every support directory is staged, so the row writes only what it may
 // read.
-kit_golden_stage: fn(project: String, entry: KitEntry, work: String) {
+kit_golden_stage: fn(project: String, entry: common.Entry, work: String) {
     own: files.basename(entry.path)
     if own == "run.jet" {
-        kit_exec_copy_tree(project, work, true, false)
+        common.kit_exec_copy_tree(project, work, true, false)
         return
     }
     files.create_dir_all(work) !! panic("mkdir {work}: {err:Debug}")
@@ -275,7 +247,7 @@ kit_golden_stage: fn(project: String, entry: KitEntry, work: String) {
         if child.is_dir || child.name == own || child.name == "package.jet" || child.name == "workspace.jet" {
             skip
         }
-        stem: kit_golden_entry_stem(child.name) ?? skip
+        stem: common.kit_golden_entry_stem(child.name) ?? skip
         siblings.push(stem)
         source_indices.push(index)
     }
@@ -295,12 +267,12 @@ kit_golden_stage: fn(project: String, entry: KitEntry, work: String) {
             }
         }
     }
-    own_stem: kit_golden_entry_stem(own) ?? own
+    own_stem: common.kit_golden_entry_stem(own) ?? own
     loop child in listed {
         if !child.is_dir && !child.name.starts_with("{own_stem}.") && kit_golden_unnamed_sibling(child.name, siblings, named) {
             skip
         }
-        kit_exec_copy_entry(child, work, true, false)
+        common.kit_exec_copy_entry(child, work, true, false)
     }
 }
 
@@ -313,28 +285,194 @@ kit_golden_unnamed_sibling: fn(name: String, siblings: [String], named: [Bool]) 
     false
 }
 
-kit_golden_run_entry: fn(entry: KitEntry, tier: KitTier, env: KitEnv, scratch: String, bless: KitBless) -> KitOutcome Err! {
+// The most bytes that the path dependencies of one row may add to its stage:
+// 16 MiB, far above any package a lesson reaches. A path that names a whole
+// tree by accident refuses the row before any step runs.
+KIT_GOLDEN_PATH_DEPS_BYTES: 16777216
+
+// Stages the path dependencies that the staged manifests declare. The stage
+// keeps the repository layout, so a dependency outside the project, such as a
+// bridge package under `Jetpack/`, is copied from the checkout `root` to the
+// same checkout-relative place under `source`. The manifest's relative path
+// then reaches it in the stage as it does in the checkout. Every `package.jet`
+// staged under `project` is read: the project's own, a nested build helper's,
+// and a flat entry's support package's. Then each staged dependency's own
+// manifest is read in turn. A dependency already in the stage, inside the
+// project or inside a dependency copied before it, is not copied again; one
+// that holds a dependency copied before it is copied whole. Returns the reason
+// when the stage can't mirror a dependency, which refuses the row: the path is
+// absolute, it leaves the checkout, it names the project or a directory that
+// holds it, or the copies pass KIT_GOLDEN_PATH_DEPS_BYTES. A dependency whose
+// directory is missing stays unstaged, so the product reports it.
+kit_golden_stage_path_deps: fn(root: String, source: String, project: String) -> String? {
+    ^queue: kit_golden_manifest_dirs(source, project)
+    ^seen: [String]{}
+    ^mirrored: [String]{}
+    ^copied: 0
+    ^at: 0
+    loop at < queue.len() {
+        owner: queue[at].copy()
+        at += 1
+        text: common.kit_exec_optional(files.join(files.join(source, owner), "package.jet")) ?? skip
+        loop written in kit_golden_manifest_path_deps(text) {
+            dependency: "the path dependency `{written}` of `{owner}/package.jet`"
+            if written.starts_with("/") {
+                return Val("{dependency} is absolute, so it leaves the checkout, which the golden stage can't mirror")
+            }
+            target: files.collapse(files.join(owner, written))
+            if target == ".." || target.starts_with("../") {
+                return Val("{dependency} leaves the checkout, which the golden stage can't mirror")
+            }
+            if target == "." || kit_golden_path_within(project, target) {
+                return Val("{dependency} names `{target}`, which holds the staged project, so the golden stage can't mirror it")
+            }
+            if seen.contains(target) { skip }
+            seen.push(target.copy())
+            if !kit_golden_path_within(target, project) && !kit_golden_path_within_any(target, mirrored) {
+                origin: files.join(root, target)
+                if !files.is_dir(origin) { skip }
+                staged: files.join(source, target)
+                common.kit_exec_copy_tree(origin, staged, false, false)
+                mirrored.push(target.copy())
+                copied += common.kit_exec_tree_bytes(staged)
+                if copied > KIT_GOLDEN_PATH_DEPS_BYTES {
+                    return Val("{dependency} brings the path dependencies the golden stage copies to {copied} bytes, past the {KIT_GOLDEN_PATH_DEPS_BYTES} it allows")
+                }
+            }
+            queue.push(target)
+        }
+    }
+    None
+}
+
+// Whether the checkout-relative `path` is `dir` or lies under it.
+kit_golden_path_within: fn(path: String, dir: String) -> Bool {
+    path == dir || path.starts_with("{dir}/")
+}
+
+// Whether the checkout-relative `path` is one of `dirs` or lies under one.
+kit_golden_path_within_any: fn(path: String, dirs: [String]) -> Bool {
+    loop dir in dirs {
+        if kit_golden_path_within(path, dir) { return true }
+    }
+    false
+}
+
+// The checkout-relative directories under the staged `project` (in `source`)
+// that hold a `package.jet`: the project's own and every nested one the stage
+// holds, such as a build helper package beside `run.jet` or a flat entry's
+// support package.
+kit_golden_manifest_dirs: fn(source: String, project: String) -> [String] {
+    ^found: [String]{}
+    ^pending: [String]{project.copy()}
+    ^at: 0
+    loop at < pending.len() {
+        relative: pending[at].copy()
+        at += 1
+        here: files.join(source, relative)
+        if files.exists(files.join(here, "package.jet")) { found.push(relative.copy()) }
+        listed: files.list_dir(here) !! panic("list {here}: {err:Debug}")
+        loop child in listed {
+            if child.is_dir && !child.name.starts_with(".") { pending.push(files.join(relative, child.name)) }
+        }
+    }
+    found
+}
+
+// The path dependencies that the top-level `deps: { }` block of the package
+// manifest `text` declares, as the package model reads them
+// (pkg_parse_dep_value, pkg_parse_dep_record). That is a bare or quoted value,
+// or a dependency record's `path:`, that starts with `./`, `../` or `/`. A
+// version, a `c@` or `lang@"…"` source and a `git:` record name no path, and a
+// `deps:` block nested in another block is not the package's.
+kit_golden_manifest_path_deps: fn(text: String) -> [String] {
+    tokens: common.kit_steps_manifest_path_tokens(text)
+    ^paths: [String]{}
+    ^i: 0
+    loop i < tokens.len() {
+        if tokens[i] == "{{" || tokens[i] == "[" {
+            i = common.kit_steps_manifest_close(tokens, i) + 1
+            skip
+        }
+        if tokens[i] != "deps" || i + 2 >= tokens.len() || tokens[i + 1] != ":" || tokens[i + 2] != "{{" {
+            i += 1
+            skip
+        }
+        close: common.kit_steps_manifest_close(tokens, i + 2)
+        ^j: i + 3
+        loop j < close {
+            if j + 2 >= close || tokens[j + 1] != ":" {
+                j += 1
+                skip
+            }
+            value: tokens[j + 2]
+            if value == "{{" || value == "[" {
+                end: common.kit_steps_manifest_close(tokens, j + 2)
+                if value == "{{" {
+                    if kit_golden_manifest_record_path(tokens, j + 3, end) == .Val(path) { paths.push(path) }
+                }
+                j = end + 1
+                skip
+            }
+            if kit_golden_manifest_path_value(value) == .Val(path) { paths.push(path) }
+            j += 3
+        }
+        i = close + 1
+    }
+    paths
+}
+
+// The `path:` of the dependency record whose fields are `tokens[start..<end]`,
+// read at the record's own level, when it is a path
+// (kit_golden_manifest_path_value).
+kit_golden_manifest_record_path: fn(tokens: [String], start: Int, end: Int) -> String? {
+    ^k: start
+    loop k < end {
+        if tokens[k] == "{{" || tokens[k] == "[" {
+            k = common.kit_steps_manifest_close(tokens, k) + 1
+            skip
+        }
+        if tokens[k] == "path" && k + 2 < end && tokens[k + 1] == ":" { return kit_golden_manifest_path_value(tokens[k + 2]) }
+        k += 1
+    }
+    None
+}
+
+// The path that one manifest value token names, as the package model reads
+// it (pkg_unquote, then pkg_is_bare_path): bare or quoted, it starts with
+// `./`, `../` or `/`. None for any other value.
+kit_golden_manifest_path_value: fn(token: String) -> String? {
+    quoted: token.count_bytes() >= 2 && token.starts_with("\"") && token.ends_with("\"")
+    value: if quoted { token.removeprefix("\"").removesuffix("\"") } else { token.copy() }
+    if value.starts_with("./") || value.starts_with("../") || value.starts_with("/") { return Val(value) }
+    None
+}
+
+kit_golden_run_entry: fn(entry: common.Entry, tier: common.Tier, env: common.Env2, scratch: String, bless: common.Bless) -> common.Outcome Err! {
     expected: files.join(env.root, entry.expected)
-    ^plan: kit_steps_parse(kit_exec_optional("{expected}.case") ?? "")
-    last: kit_exec_failed("case has not run")
+    ^plan: common.kit_steps_parse(common.kit_exec_optional("{expected}.case") ?? "")
+    last: common.kit_exec_failed("case has not run")
     if plan.error != "" {
-        return KitOutcome{verdict: kit_expect_verdict("REFUSED", plan.error), run: last}
+        return common.Outcome{verdict: common.kit_expect_verdict("REFUSED", plan.error), run: last}
     }
     if plan.fixture != "" {
-        return KitOutcome{verdict: kit_expect_verdict("REFUSED", "golden fixture is the staged project; fixture: is case-only"), run: last}
+        return common.Outcome{verdict: common.kit_expect_verdict("REFUSED", "golden fixture is the staged project; fixture: is case-only"), run: last}
     }
     // A row that binds a fixed port runs its program in a network namespace
     // of its own, where the port is always free; a host that can't give it
     // one skips the row. A row whose programs reach one another keeps the
     // host network (kit_golden_own_network).
     if kit_golden_own_network(plan) {
-        if kit_netns_required(env, scratch) == .Val(skipped) {
-            return KitOutcome{verdict: skipped, run: last}
+        if common.kit_netns_required(env) == .Val(skipped) {
+            return common.Outcome{verdict: skipped, run: last}
         }
     }
     source: files.join(scratch, "source")
     work: files.join(source, entry.project)
     kit_golden_stage(files.join(env.root, entry.project), entry, work)
+    if kit_golden_stage_path_deps(env.root, source, entry.project) == .Val(reason) {
+        return common.Outcome{verdict: common.kit_expect_verdict("REFUSED", reason), run: last}
+    }
     implicit: plan.steps.len() == 0
     if implicit {
         if plan.compile_only || !tier.direct { plan.steps.push(kit_golden_default_step("build")) }
@@ -347,9 +485,9 @@ kit_golden_run_entry: fn(entry: KitEntry, tier: KitTier, env: KitEnv, scratch: S
     loop assertion in plan.steps[plan.steps.len() - 1].assertions {
         if assertion.stream == "stdout" || assertion.stream == "stderr" { last_explicit = true }
     }
-    ^context: kit_steps_context(plan, entry.path, env, work, scratch, files.dirname(expected), bless)
-    context.golden = Val(KitGoldenStepCtx{entry: entry.copy(), tier: tier.copy(), source: source.copy(), expected: expected.copy(), last_explicit: last_explicit, implicit: implicit})
-    outcome: kit_steps_execute(context, kit_golden_step_hooks())!
+    ^context: common.kit_steps_context(plan, entry.path, env, work, scratch, files.dirname(expected), bless)
+    context.golden = Val(common.GoldenStepCtx{entry: entry.copy(), tier: tier.copy(), source: source.copy(), expected: expected.copy(), last_explicit: last_explicit, implicit: implicit})
+    outcome: common.steps_execute(context, common.golden_step_hooks())!
     if outcome.verdict.status != "PASS" { return outcome }
     kit_golden_test_outcome(context, entry, tier, source, expected) ?? outcome
 }
@@ -359,8 +497,8 @@ kit_golden_run_entry: fn(entry: KitEntry, tier: KitTier, env: KitEnv, scratch: S
 // (kit_golden_step_invoke): the build comes first when no step before it
 // builds, and the direct tier runs the entry through `jet run`. The spawn
 // is a case action the golden hooks never see, so it can't build itself.
-kit_golden_spawned_built: fn(steps: ^^[KitStep], tier: KitTier, entry: String) -> [KitStep] {
-    ^rebuilt: [KitStep]{}
+kit_golden_spawned_built: fn(steps: ^^[common.Step], tier: common.Tier, entry: String) -> [common.Step] {
+    ^rebuilt: [common.Step]{}
     ^built: false
     loop step in steps.move() {
         ^held: step
@@ -390,7 +528,7 @@ kit_golden_spawned_built: fn(steps: ^^[KitStep], tier: KitTier, entry: String) -
 // steps after it, a poll's probe say, and a namespace is one process's
 // alone, so such a row stays on the host network under the port's lock
 // (kit_steps_execute), as a case run does.
-kit_golden_own_network: fn(plan: KitPlan) -> Bool {
+kit_golden_own_network: fn(plan: common.Plan) -> Bool {
     if plan.host_port == 0 { return false }
     loop step in plan.steps {
         if step.action == "spawn" || step.action == "session" { return false }
@@ -398,7 +536,44 @@ kit_golden_own_network: fn(plan: KitPlan) -> Bool {
     true
 }
 
-kit_golden_step_invoke: fn(step: KitStep, index: Int, context: KitStepCtx, previous: KitStepState) -> KitStepResult {
+common: module {
+// The golden tiers, one per optimize level, the testkit's one table of tier
+// names and their flags: o0 runs the entry (`jet run`), o1 builds it with
+// `-O1` and o2 with `--release`.
+kit_golden_tiers: fn() -> [Tier] {
+    [Tier]{
+        {name: "o0", level: "O0", flags: [], direct: true, test_flags: ["-O0"]},
+        {name: "o1", level: "O1", flags: ["-O1"], direct: false, test_flags: ["-O1"]},
+        {name: "o2", level: "O2", flags: ["--release"], direct: false, test_flags: ["--release"]},
+    }
+}
+
+// The tier named `name`; the first tier for any other name.
+kit_golden_tier: fn(name: String) -> Tier {
+    loop row in kit_golden_tiers() {
+        if row.name == name { return row }
+    }
+    kit_golden_tiers()[0].copy()
+}
+
+// The file `name` without the extension of its entry source (Jet, C or C++:
+// KIT_SOURCE_LANGUAGES), or None for a file of any other extension.
+kit_golden_entry_stem: fn(name: String) -> String? {
+    loop row in source_languages.KIT_SOURCE_LANGUAGES {
+        extension: ".{row.extension}"
+        if name.ends_with(extension) && name.count_bytes() > extension.count_bytes() {
+            return Val(kit_steps_byte_slice(name, 0, name.count_bytes() - extension.count_bytes()))
+        }
+    }
+    None
+}
+
+kit_golden_source_name: fn(entry: Entry) -> String {
+    file: files.basename(entry.path)
+    kit_golden_entry_stem(file) ?? file
+}
+
+kit_golden_step_invoke: fn(step: Step, index: Int, context: StepCtx, previous: StepState) -> StepResult {
     golden: context.golden ?? panic("golden step context required")
     plan: context.plan
     ^state: previous
@@ -406,13 +581,13 @@ kit_golden_step_invoke: fn(step: KitStep, index: Int, context: KitStepCtx, previ
         if plan.compile_only {
             loop row in plan.steps {
                 if row.argv[0] != "build" {
-                    return KitStepResult{state: state, verdict: kit_expect_verdict("REFUSED", "run: none cannot have runtime steps")}
+                    return StepResult{state: state, verdict: kit_expect_verdict("REFUSED", "run: none cannot have runtime steps")}
                 }
             }
         }
         can_create: context.bless.first_tier && (context.bless.all || kit_expect_named(context.bless.ids, context.id))
         if !plan.compile_only && !golden.last_explicit && !can_create && !kit_golden_exists("{golden.expected}.out") && !kit_golden_exists("{golden.expected}.err.out") {
-            return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "missing expected stream: {golden.expected}")}
+            return StepResult{state: state, verdict: kit_expect_verdict("FAIL", "missing expected stream: {golden.expected}")}
         }
     }
     command: step.argv[0]
@@ -425,20 +600,20 @@ kit_golden_step_invoke: fn(step: KitStep, index: Int, context: KitStepCtx, previ
     }
     if command == "build" || (command == "built" && !state.built_once) {
         if command == "build" && step.argv.len() != 1 {
-            return KitStepResult{state: state, verdict: kit_expect_verdict("REFUSED", "build step takes no arguments")}
+            return StepResult{state: state, verdict: kit_expect_verdict("REFUSED", "build step takes no arguments")}
         }
         compiled: kit_golden_build(golden.entry, golden.tier, plan, context.env, golden.source, context.work, context.scratch, step)
-        state.last = compiled.run
+        state.last = compiled.run.copy()
         if compiled.verdict.status != "PASS" {
             // A default case whose expected streams (the stem's or this
             // tier's) spell `.err.out` compares a rejected build like a failing
             // run, and that comparison settles the case.
             expected_failure: compiled.verdict.status == "FAIL" && compiled.run.code != 0 && !plan.compile_only && !golden.last_explicit && kit_golden_exists("{kit_golden_tier_expected(golden.expected, golden.tier.name)}.err.out")
-            if !expected_failure { return KitStepResult{state: state, verdict: compiled.verdict} }
-            ^streams: compiled.run
+            if !expected_failure { return StepResult{state: state.copy(), verdict: compiled.verdict.copy()} }
+            ^streams: compiled.run.copy()
             streams.stderr = streams.stderr.replace("{golden.source}/", "")
             state.settled = true
-            return KitStepResult{state: state, verdict: kit_golden_stream_verdict(context.id, golden.expected, golden.tier.name, streams, context.bless, "", kit_golden_source_name(golden.entry), true)}
+            return StepResult{state: state, verdict: kit_golden_stream_verdict(context.id, golden.expected, golden.tier.name, streams, context.bless, "", kit_golden_source_name(golden.entry), true)}
         }
         state.built = if golden.tier.direct { context.env.jet.copy() } else { kit_steps_artifact(golden.entry.path, golden.source, plan.artifact) }
         // An entry that marks itself for the web (`#Target(Web)`) builds the
@@ -448,11 +623,12 @@ kit_golden_step_invoke: fn(step: KitStep, index: Int, context: KitStepCtx, previ
             if files.exists(web) { state.built = web }
         }
         if !files.exists(state.built) {
-            return KitStepResult{state: state.copy(), verdict: kit_expect_verdict("ERROR", "CLI build artifact missing: {state.built}")}
+            return StepResult{state: state.copy(), verdict: kit_expect_verdict("ERROR", "CLI build artifact missing: {state.built}")}
         }
         state.built_once = true
+        state.built_checked = compiled.run.built_checked
         if command == "build" {
-            return KitStepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
+            return StepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
         }
     }
     ^actual: step
@@ -482,7 +658,7 @@ kit_golden_step_invoke: fn(step: KitStep, index: Int, context: KitStepCtx, previ
     kit_steps_invoke(actual, index, context, state)
 }
 
-kit_golden_step_check: fn(step: KitStep, index: Int, context: KitStepCtx, state: KitStepState) -> KitVerdict {
+kit_golden_step_check: fn(step: Step, index: Int, context: StepCtx, state: StepState) -> Verdict {
     golden: context.golden ?? panic("golden step context required")
     if state.last.stderr.contains("Warning: Jet.BranchArmTable:") {
         return kit_expect_verdict("FAIL", "feature example emitted Jet.BranchArmTable")
@@ -503,7 +679,7 @@ kit_golden_step_check: fn(step: KitStep, index: Int, context: KitStepCtx, state:
             if named.code != 0 {
                 return kit_expect_verdict("FAIL", "jet crash exit {named.code}: {named.stderr}")
             }
-            streams.stderr = named.stdout
+            streams.stderr = named.stdout.copy()
         }
         // The direct tier runs the staged entry by its absolute path; a report
         // that echoes the path compares repo-relative, as the snapshot spells it.
@@ -518,7 +694,7 @@ kit_golden_step_check: fn(step: KitStep, index: Int, context: KitStepCtx, state:
     kit_steps_check(checked, context, state, kit_golden_source_name(golden.entry))
 }
 
-kit_golden_mark_tier_splits: fn(results: ^[KitCaseResult]) {
+kit_golden_mark_tier_splits: fn(results: ^[CaseResult]) {
     loop i in 0..<results.len() {
         loop j in 0..<i {
             if results[i].case != results[j].case { skip }
@@ -534,22 +710,22 @@ kit_golden_mark_tier_splits: fn(results: ^[KitCaseResult]) {
     }
 }
 
-kit_golden_discover_suite: fn(context: KitCtx) -> [KitEntry] {
+kit_golden_discover_suite: fn(context: Ctx) -> [Entry] {
     kit_golden_discover(context.root, context.options.golden_corpora)
 }
 
-kit_golden_run_suite: fn(entry: KitEntry, context: KitCtx) -> [KitOutcome] Err! {
+kit_golden_run_suite: fn(entry: Entry, context: Ctx) -> [Outcome] Err! {
     source: kit_exec_optional(files.join(context.root, "{entry.expected}.case")) ?? ""
     plan: kit_steps_parse(source)
     annotation: kit_cases_known_failure(entry, context.known, source)
     independent: kit_golden_tier_independent(plan)
-    ^results: [KitOutcome]{}
+    ^results: [Outcome]{}
     loop (index, tier_name) in context.options.tiers {
         if independent && index > 0 { skip }
         tier: kit_golden_tier(tier_name)
         scratch: files.join(context.scratch, "{index}")
         files.create_dir_all(scratch) !! {
-            results.push(KitOutcome{verdict: kit_expect_verdict("ERROR", "tier scratch: {err:Debug}"), run: kit_exec_failed("{err:Debug}"), tier: tier_name.copy()})
+            results.push(Outcome{verdict: kit_expect_verdict("ERROR", "tier scratch: {err:Debug}"), run: kit_exec_failed("{err:Debug}"), tier: tier_name.copy()})
             skip
         }
         ^bless: context.bless.copy()
@@ -565,4 +741,5 @@ kit_golden_run_suite: fn(entry: KitEntry, context: KitCtx) -> [KitOutcome] Err! 
         results.push(kit_cases_known_verdict(outcome, annotation))
     }
     results
+}
 }

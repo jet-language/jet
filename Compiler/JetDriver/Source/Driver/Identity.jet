@@ -1,103 +1,239 @@
 use {
     core.build.[BuildGraphNode]
     // Source, module, and package identities remain separate at the driver boundary.
-    jet_sema.[SemaEvalProbeAnswer, SemaOutputIntent]
-    jet_pkg_model.[BuildStamp, ImportBoundary, LockedBuildContribution, PackageEffects, PackageGrant]
-    jet_foundation.[
-        AppAuthorizedDirectory,
-        AppRouteRoot,
-        BuildSettingOverride,
-        ASTTables,
-        EffectModuleSource,
-        EffectScopePaths,
-        JET_BUILD_DEFAULT_PROFILE,
-        DeepChecks,
-        CompilerThreads,
-        compiler_threads_single,
-        CompilerEventRecord,
-        CompilerTraceSink,
-        DSLRegionFact,
-        DSLSemanticTokenFact,
-        Diagnostic,
-        GateLedger,
-        GateEntry,
-        GateSet,
-        PolicyDeclaration,
-        ImportDecl,
-        Interner,
-        Item,
-        JetTargetLayout,
-        AllocatorPolicy,
-        RuntimeLayer,
-        Marker,
-        SourceFile,
-        NameLedger,
-        StructureFact,
-        Program,
-        Span,
-        FnBody,
-        diagnostic_from_registry,
-        diagnostic_registry_row_of,
-        diagnostic_with_source_path,
-        sha256_hex,
-    ]
-    jet_foundation.[ModuleLayer, NameTable, TComptimeValue, SymbolTable, name_column, name_column_get, name_column_set, name_column_table, name_pair_slot, name_table_compilation, name_table_sized, symbol_is_local, symbol_table_key]
-    jet_sema.[
-        SemaCallSiteFact,
-        SemaNameReferenceFact,
-        SemaCheckedMemoryFacts,
-        SemaLayoutProjectionRow,
-        SemaLibraryEffectName,
-        SemaPublicAPIReexport,
-        SemaComptimeItemValue,
-        SemaRootLoopValue,
-        SemaRegistrationHostHooks,
-        SemaRegistrationImportEdge,
-        SemaSourceOrigin,
-        SemaSourceSegment,
-        SemaUnitConversion,
-        SemaUnitSourceMentions,
-        SchemaSnapshots,
-    ]
-    jet_eval.[JetCompilerServicesTypeTable, JetEvalConfig]
-    jet_ir.[IRPoolMark]
+    shared3: jet_sema.shared3
+    shared5: jet_pkg_model.shared5
+    build_options: jet_foundation.build_options
+    module_layers: jet_foundation.module_layers
+    memory_projection: jet_sema.memory_projection
+    compiler_services: jet_eval.compiler_services
+    shared3_mod: jet_ir.shared3
+}
+use {
+    checked_mod: jet_foundation.checked_mod
+    checked_projections: jet_sema.checked_projections
+    compiler_events: jet_foundation.compiler_events
+    declarations_mod: jet_foundation.declarations_mod
+    diagnostic_mod: jet_foundation.diagnostic
+    diagnostics_mod: jet_foundation.diagnostics
+    effect_budget: jet_pkg_model.effect_budget
+    effect_scope: jet_foundation.effect_scope
+    effect_vocabulary: jet_foundation.effect_vocabulary
+    eval: jet_eval.shared
+    foundation: jet_foundation.common
+    gate_ledger: jet_foundation.gate_ledger
+    gates: jet_foundation.gates
+    layout: jet_foundation.layout
+    name_facts: jet_foundation.name_facts
+    names: jet_foundation.names
+    names_mod: jet_foundation.names_mod
+    native_providers: jet_foundation.native_providers
+    outputs: jet_sema.outputs
+    public_api: jet_sema.public_api
+    retention
+    sha256: jet_foundation.sha256
+    shared4_mod: jet_pkg_model.shared4
+    source_documents
+    source_file_mod: jet_foundation.source_file
+    target_facts: jet_foundation.target_facts
+    threads: jet_foundation.threads
+    trace: jet_foundation.trace
+    types: jet_foundation.types
+    user_templates: jet_sema.user_templates
 }
 
-JetDriverAuthorizedSourceFile: struct {
+// An offline script admission binds an import to an already opened root.
+// The selector and full tree hash remain distinct from package manifests.
+ScriptDependency: struct {
+    name: String,
+    selector: String,
+    resolved_version: String,
+    content_hash: String,
+    root_identity: String,
+    span: foundation.Span,
+}
+
+// One more entry of a workspace check: its package's authority root and its
+// entry file, as `entry_root_identity` and `entry_path` name the first.
+CoEntry: struct {
+    root_identity: String,
+    entry_path: String,
+}
+
+// The key text of `fact`'s callee in the bundle's `symbols`; None when the
+// fact names no callee or calls through a local function value.
+doc_callee_key: fn(symbols: types.SymbolTable, fact: shared3.CallSiteFact) -> String? {
+    callee: fact.callee ?? return None
+    if types.symbol_is_local(callee) { return None }
+    Val(types.symbol_table_key(symbols, callee))
+}
+
+// The order of a documented item's kind among items of one qualified name:
+// `jet doc` and the semantic index's documentation graph both sort by it.
+doc_kind_rank: fn(kind: String) -> Int {
+    if kind == {
+        "module" -> 0
+        "marker" | "fact" -> 1
+        "trait" | "tag" | "effect" -> 2
+        "struct" | "enum" | "distinct" | "type_alias" | "unit_family" -> 3
+        "field" | "variant" -> 4
+        "function" -> 5
+        else -> 6
+    }
+}
+
+// A Core row's source text. A host that embeds Core supplies the text
+// (jet_driver_core_text). A host that reads Core from a toolchain tree
+// supplies the file and a reader instead (jet_driver_core_text_file). The
+// text is then read on `source()`, so a compile reads only the rows
+// its imports schedule; `jet run` of hello reads none of the 169 files, not
+// all 9.7 MB.
+CoreText: struct {
+    file: String,
+    reader: shared4.CoreSourceReader?,
+    text: String?,
+}
+
+core_text_clone: fn(source: CoreText) -> CoreText {
+    reader: if source.reader == {
+        .Val(r) -> Val(r.clone_reader())
+        None -> None
+    }
+    text: if source.text == {
+        .Val(t) -> Val("{t}")
+        None -> None
+    }
+    CoreText{file: "{source.file}", reader: reader, text: text}
+}
+
+core_source_clone: fn(row: shared4.CoreSource) -> shared4.CoreSource {
+    shared4.CoreSource{
+        module_name: "{row.module_name}",
+        alias: "{row.alias}",
+        path: "{row.path}",
+        owner: "{row.owner}",
+        owned_members: [loop m in row.owned_members { "{m}" }],
+        runtime: row.runtime,
+        text: core_text_clone(row.text),
+    }
+}
+
+toolchain_tree_clone: fn(tree: shared4.ToolchainTree) -> shared4.ToolchainTree {
+    root: if tree.root == {
+        .Val(r) -> Val("{r}")
+        None -> None
+    }
+    shared4.ToolchainTree{
+        root: root,
+        reader: tree.reader.clone_reader(),
+        roots: tree.roots.copy(),
+        packages: tree.packages.copy(),
+    }
+}
+
+// The host's census of the toolchain's own packages under `root` (the
+// physical directory of each), the package directory of a physical file
+// (the nearest directory above it, below `root`, holding a package.jet), and
+// the tree that holds a physical file (the nearest directory above it
+// holding `Core/` and `Compiler/Prelude/`).
+ToolchainPackageReader: trait {
+    clone_reader: fn(self) -[]> ToolchainPackageReader,
+    packages: fn(self, root: String) -[FS.Read]> [String],
+    package_of: fn(self, root: String, file: String) -[FS.Read]> String?,
+    tree_of: fn(self, file: String) -[FS.Read]> String?,
+}
+
+GatePolicy: struct {
+    package_identity: String,
+    declarations: [foundation.PolicyDeclaration]{[foundation.PolicyDeclaration]{}},
+    unsafe_paths: [String]?{None},
+    expert: Bool?{None},
+}
+
+BuildInputs: trait {
+    clone_inputs: fn(self) -[]> BuildInputs,
+    resolve: fn(self, path: String) -[FS.Read]> shared4.BuildPath shared4.BuildInputError!,
+    entries: fn(self, directory: String) -[FS.Read]> [shared4.BuildEntry] shared4.BuildInputError!,
+    read: fn(self, path: String, limit: Int) -[FS.Read]> [U8] shared4.BuildInputError!,
+    // Open each component relative to one retained root with nofollow; read
+    // the same opened regular file, bounded before and during the read.
+    read_rooted: fn(self, root: String, relative: String, limit: Int) -[FS.Read]> [U8] shared4.BuildInputError!,
+    // The source key of the toolchain tree that holds `directory`, the sha256
+    // naming each file of its Compiler/, Core/ and Jetpack/ folders.
+    source_key: fn(self, directory: String) -[FS.Read]> String shared4.BuildInputError!,
+}
+
+BuildHTTPInputs: trait {
+    clone_http_inputs: fn(self) -[]> BuildHTTPInputs,
+    resolve: fn(self, host: String, port: Int) -[Net, Time.Wait]> [[U8]] shared4.BuildHTTPError!,
+    get: fn(self, url: String, addresses: [[U8]], port: Int, timeout_ms: Int, limit: Int) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> BuildHTTPResponse shared4.BuildHTTPError!,
+}
+
+shared_build_inputs: fn(transport: ^^BuildInputs) -> shared4.SharedBuildInputs {
+    shared4.SharedBuildInputs{transport: transport.move()}
+}
+
+shared_build_http_inputs: fn(transport: ^^BuildHTTPInputs) -> shared4.SharedBuildHTTPInputs {
+    shared4.SharedBuildHTTPInputs{transport: transport.move()}
+}
+
+BuildHTTPResponse: struct {
+    status: Int,
+    headers: [[U8]],
+    body: [U8],
+}
+
+// The non-empty `/`-separated segments of a path.
+path_segments: fn(path: String) -> [String] {
+    ^segments: [String]{}
+    loop segment in path.split("/").to_list() {
+        if segment.len() > 0 { segments.push(segment) }
+    }
+    segments
+}
+
+shared4: module {
+// Retained authorized directory snapshot entry supplied by the host.
+AuthorizedDirectoryEntry: struct {
+    name: String,
+    path: String,
+    is_directory: Bool,
+    // Opt-out prefixes apply only to a Unicode basename, never lossy text.
+    name_is_unicode: Bool,
+}
+
+AuthorizedDirectory: struct {
+    path: String,
+    entries: [AuthorizedDirectoryEntry],
+}
+
+AuthorizedSourceFile: struct {
     path: String,
     relative_path: String,
     identity: String,
     source: String,
 }
 
-JetDriverAuthorizedSourceRoot: struct {
+AuthorizedSourceRoot: struct {
     canonical_path: String,
     identity: String,
     allow_hardlinks: Bool,
-    files: [JetDriverAuthorizedSourceFile],
-    foreign_cache_files: [JetDriverAuthorizedSourceFile],
-    directories: [AppAuthorizedDirectory]{[AppAuthorizedDirectory]{}},
+    files: [AuthorizedSourceFile],
+    directories: [AuthorizedDirectory]{[AuthorizedDirectory]{}},
+    // The content hash the project's lock records for the dependency this
+    // root holds (LockedPackage.content_hash): "" for the entry root and for
+    // a dependency the lock hashes none of.
+    content_hash: String{""},
 }
 
-// An offline script admission binds an import to an already opened root.
-// The selector and full tree hash remain distinct from package manifests.
-JetDriverScriptDependency: struct {
-    name: String,
-    selector: String,
-    resolved_version: String,
-    content_hash: String,
-    root_identity: String,
-    span: Span,
-}
-
-JetDriverAuthorizedSourceSnapshot: struct {
-    roots: [JetDriverAuthorizedSourceRoot],
+AuthorizedSourceSnapshot: struct {
+    roots: [AuthorizedSourceRoot],
     entry_root_identity: String,
     entry_path: String,
-    script_dependencies: [JetDriverScriptDependency]{[JetDriverScriptDependency]{}},
+    script_dependencies: [ScriptDependency]{[ScriptDependency]{}},
     // Enclosing workspace `package.jet` whose `members:` lists the entry root,
     // used to inherit workspace-level `layers:` without duplicating tables.
-    workspace_manifest: JetDriverSourceDocument?{None},
+    workspace_manifest: source_documents.SourceDocument?{None},
     // A workspace check's other entries (`jet check` of a workspace root):
     // each is a root of the one module graph beside the entry above, checked
     // under its own package's policy and reported as its own check
@@ -105,19 +241,12 @@ JetDriverAuthorizedSourceSnapshot: struct {
     // the graph holds once differ from the entry package's
     // (jet_driver_root_shares_graph): then the compile leaves it to the next
     // (JetDriverCompileResult.deferred_entries).
-    co_entries: [JetDriverCoEntry]{[JetDriverCoEntry]{}},
-}
-
-// One more entry of a workspace check: its package's authority root and its
-// entry file, as `entry_root_identity` and `entry_path` name the first.
-JetDriverCoEntry: struct {
-    root_identity: String,
-    entry_path: String,
+    co_entries: [CoEntry]{[CoEntry]{}},
 }
 
 // The machine running the compiler: `active_os` is its OS, `host_arch` its
 // architecture (`#build.host.*`); `target_triple` the triple the build is for.
-JetDriverHostFacts: struct {
+HostFacts: struct {
     target_triple: String?,
     active_os: String?,
     compiler_identity: String?,
@@ -143,7 +272,7 @@ JetDriverHostFacts: struct {
 // authorizer. `Check` is `jet check`: the Program checks, then it stops before
 // lowering. No Core reachability pruning and no C export rows; the entry and
 // the foreign facts are still resolved, so their diagnostics are the same.
-JetDriverCompileMode: enum {
+CompileMode: enum {
     Program,
     Check,
     Test,
@@ -162,71 +291,47 @@ JetDriverCompileMode: enum {
 // `module_name`, `functions`, `name_references`, and `call_facts` are the
 // module's checked rows; the name ledger's `symbols` names the call facts'
 // callee ids.
-JetDriverDocModule: struct {
+DocModule: struct {
     path: String,
     physical_path: String,
     alias: String,
     source: String,
-    items: [Item],
-    block_spans: [Span]{[Span]{}},
-    imports: [ImportDecl]{[ImportDecl]{}},
+    items: [foundation.Item],
+    block_spans: [foundation.Span]{[foundation.Span]{}},
+    imports: [foundation.ImportDecl]{[foundation.ImportDecl]{}},
     // The AST tables `items` index (Nodes.jet).
-    tables: ASTTables{ASTTables{}},
+    tables: foundation.ASTTables{foundation.ASTTables{}},
     // The compilation's NameTable for reading AST Names in `items` and `imports`.
-    ast_names: NameTable{name_table_compilation()},
+    ast_names: names.NameTable{names.name_table_compilation()},
     module_name: String{""},
-    functions: [FnBody]{[FnBody]{}},
-    name_references: [SemaNameReferenceFact]{[SemaNameReferenceFact]{}},
-    call_facts: [SemaCallSiteFact]{[SemaCallSiteFact]{}},
+    functions: [foundation.FnBody]{[foundation.FnBody]{}},
+    name_references: [shared3.NameReferenceFact]{[shared3.NameReferenceFact]{}},
+    call_facts: [shared3.CallSiteFact]{[shared3.CallSiteFact]{}},
     module_identity: String{""},
-    module_id: ModuleID{ModuleID{id: U32{0}}},
+    module_id: names.ModuleID{names.ModuleID{id: U32{0}}},
     target_triple: String{""},
-    target_layout: JetTargetLayout?{None},
-    layout_facts: [SemaLayoutProjectionRow]{[SemaLayoutProjectionRow]{}},
+    target_layout: layout.JetTargetLayout?{None},
+    layout_facts: [checked_projections.LayoutProjectionRow]{[checked_projections.LayoutProjectionRow]{}},
     name_module_index: Int{-1},
-    // The `.routes(from:)` convention roots the loader read for this module.
-    app_route_roots: [AppRouteRoot]{[AppRouteRoot]{}},
     // The `#FX(…)` written at the head of the file, when one is.
-    file_cap: ModuleCap?{None},
+    file_cap: foundation.ModuleCap?{None},
     // The module's re-exports, each with its target's signature
     // (sema_public_api_reexports): the doc and API records list them.
-    reexports: [SemaPublicAPIReexport]{[SemaPublicAPIReexport]{}},
+    reexports: [public_api.Reexport]{[public_api.Reexport]{}},
     // Each parameter whose written type applies a generic alias, by the
     // offset of its name: the alias as written plus its one expansion
     // (sema_type_alias_shown_params), which hover shows.
     alias_shown: [Int:String]{[Int:String]{}},
     // Remapped semantic tokens and body/hole regions from compile-time `DSL.parse`.
-    dsl_tokens: [DSLSemanticTokenFact]{[DSLSemanticTokenFact]{}},
-    dsl_regions: [DSLRegionFact]{[DSLRegionFact]{}},
+    dsl_tokens: [checked_mod.DSLSemanticTokenFact]{[checked_mod.DSLSemanticTokenFact]{}},
+    dsl_regions: [checked_mod.DSLRegionFact]{[checked_mod.DSLRegionFact]{}},
     // The library effect names the module may write, each with its declared
     // access and irreversibility (sema_library_effect_view): `jet run
     // --preview` and `jet inspect rights` classify a package effect by them.
-    library_effects: [SemaLibraryEffectName]{[SemaLibraryEffectName]{}},
+    library_effects: [shared3.EffectName]{[shared3.EffectName]{}},
     // The module globals whose type can hold growable data
     // (jet_driver_retained_globals): `jet audit retention` lists them.
-    retained_globals: [JetDriverRetainedGlobal]{[JetDriverRetainedGlobal]{}},
-}
-
-// The key text of `fact`'s callee in the bundle's `symbols`; None when the
-// fact names no callee or calls through a local function value.
-jet_driver_doc_callee_key: fn(symbols: SymbolTable, fact: SemaCallSiteFact) -> String? {
-    callee: fact.callee ?? return None
-    if symbol_is_local(callee) { return None }
-    Val(symbol_table_key(symbols, callee))
-}
-
-// The order of a documented item's kind among items of one qualified name:
-// `jet doc` and the semantic index's documentation graph both sort by it.
-jet_driver_doc_kind_rank: fn(kind: String) -> Int {
-    if kind == {
-        "module" -> 0
-        "marker" | "fact" -> 1
-        "trait" | "tag" | "effect" -> 2
-        "struct" | "enum" | "distinct" | "type_alias" | "unit_family" -> 3
-        "field" | "variant" -> 4
-        "function" -> 5
-        else -> 6
-    }
+    retained_globals: [retention.RetainedGlobal]{[retention.RetainedGlobal]{}},
 }
 
 // One Core library source module the host embeds (a CORE_SOURCE_OWNED_ROWS
@@ -236,14 +341,14 @@ jet_driver_doc_kind_rank: fn(kind: String) -> Int {
 // functions that crossed the Core cutover. Runtime units retain every function
 // and may import other runtime units; only an exact runtime entry keeps tests.
 // `text` holds the module's source; read it with `source()`.
-JetDriverCoreSource: struct {
+CoreSource: struct {
     module_name: String,
     alias: String,
     path: String,
     owner: String,
     owned_members: [String],
     runtime: Bool,
-    text: JetDriverCoreText,
+    text: CoreText,
 
     try_source: fn(self) -> String? {
         if self.text.text == .Val(text) { return Val("{text}") }
@@ -261,25 +366,13 @@ JetDriverCoreSource: struct {
     source: fn(self) -> String { self.try_source() ?? "" }
 }
 
-// A Core row's source text. A host that embeds Core supplies the text
-// (jet_driver_core_text). A host that reads Core from a toolchain tree
-// supplies the file and a reader instead (jet_driver_core_text_file). The
-// text is then read on `source()`, so a compile reads only the rows
-// its imports schedule; `jet run` of hello reads none of the 169 files, not
-// all 9.7 MB.
-JetDriverCoreText: struct {
-    file: String,
-    reader: JetDriverCoreSourceReader?,
-    text: String?,
-}
-
 // The host's read of one Core file; `None` when it can't be read. A Core
 // file's comptime inputs (`embed_bytes`, `embed_file`) are files beside it,
 // read with `read_bytes`.
-JetDriverCoreSourceReader: trait {
-    clone_reader: fn(self) -[]> JetDriverCoreSourceReader,
+CoreSourceReader: trait {
+    clone_reader: fn(self) -[]> CoreSourceReader,
     read: fn(self, file: String) -[FS.Read]> String?,
-    read_bytes: fn(self, file: String) -[FS.Read]> [U8] JetDriverBuildInputError!,
+    read_bytes: fn(self, file: String) -[FS.Read]> [U8] BuildInputError!,
 }
 
 // The host's `core.interface` (CoreInterface.jet): its `size` bytes from
@@ -287,58 +380,34 @@ JetDriverCoreSourceReader: trait {
 // `read_into` puts them in the first `size` bytes of `into` instead, grown
 // to `size` when it is shorter, false when `read` would give None; `size`
 // is how many bytes it has (0 when none).
-JetDriverCoreInterfaceReader: trait {
+CoreInterfaceReader: trait {
     read: fn(self, at: Int, size: Int) -[Env, FFI, State]> [U8]?,
     read_into: fn(self, at: Int, into: ^[U8], size: Int) -[Env, FFI, State]> Bool,
     size: fn(self) -[Env]> Int,
 }
 
-jet_driver_core_text: fn(text: String) -> JetDriverCoreText {
-    JetDriverCoreText{file: "", reader: None, text: Val("{text}")}
+core_text: fn(text: String) -> CoreText {
+    CoreText{file: "", reader: None, text: Val("{text}")}
 }
 
-jet_driver_core_text_file: fn(file: String, reader: ^^JetDriverCoreSourceReader) -> JetDriverCoreText {
-    JetDriverCoreText{file: "{file}", reader: Val(reader), text: None}
+core_text_file: fn(file: String, reader: ^^CoreSourceReader) -> CoreText {
+    CoreText{file: "{file}", reader: Val(reader), text: None}
 }
 
-jet_driver_core_text_clone: fn(source: JetDriverCoreText) -> JetDriverCoreText {
-    reader: if source.reader == {
-        .Val(r) -> Val(r.clone_reader())
-        None -> None
-    }
-    text: if source.text == {
-        .Val(t) -> Val("{t}")
-        None -> None
-    }
-    JetDriverCoreText{file: "{source.file}", reader: reader, text: text}
-}
-
-jet_driver_core_source_clone: fn(row: JetDriverCoreSource) -> JetDriverCoreSource {
-    JetDriverCoreSource{
-        module_name: "{row.module_name}",
-        alias: "{row.alias}",
-        path: "{row.path}",
-        owner: "{row.owner}",
-        owned_members: [loop m in row.owned_members { "{m}" }],
-        runtime: row.runtime,
-        text: jet_driver_core_text_clone(row.text),
-    }
-}
-
-jet_driver_core_sources_clone: fn(rows: [JetDriverCoreSource]) -> [JetDriverCoreSource] {
-    [loop row in rows { jet_driver_core_source_clone(row) }]
+core_sources_clone: fn(rows: [CoreSource]) -> [CoreSource] {
+    [loop row in rows { core_source_clone(row) }]
 }
 
 // Selected build output is compiler-produced source, never a fabricated
 // authorized disk file. The loader keeps its exact bytes and virtual origin.
-JetDriverGeneratedModule: struct {
+GeneratedModule: struct {
     package_identity: String,
     name: String,
     relative_path: String,
     source: String,
     // A `meta.rewrite_body` module holds a function that replaces one in an
     // authorized file: the loader blanks that function there.
-    replaces: JetDriverReplacedFunction?{None},
+    replaces: ReplacedFunction?{None},
     // A module a `Compiler` value made: the `Meta` effect it was made under
     // and, for a dependency's function, the package the root's consent named
     // ("" when none). Both are inputs of the module's check node.
@@ -349,30 +418,30 @@ JetDriverGeneratedModule: struct {
 // The bytes `start..<end` of the authorized file at `path` (its physical
 // path), a function declaration a generated module replaces. Blanking keeps
 // every other offset in the file, so its other reports stay in place.
-JetDriverReplacedFunction: struct {
+ReplacedFunction: struct {
     path: String,
     start: Int,
     end: Int,
 }
 
-JetDriverCompileRequest: struct {
-    authorized_sources: JetDriverAuthorizedSourceSnapshot,
+CompileRequest: struct {
+    authorized_sources: AuthorizedSourceSnapshot,
     // The compiler-owned canonical effect module, made while the compiler
     // builds (JetFoundation EFFECT_CANONICAL_MODULE); no effects for none.
-    canonical_effects: EffectModuleSource,
-    core_sources: [JetDriverCoreSource],
-    host_facts: JetDriverHostFacts,
-    eval_config: JetEvalConfig,
-    host_hooks: SemaRegistrationHostHooks{SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Exact}},
+    canonical_effects: effect_vocabulary.EffectModuleSource,
+    core_sources: [CoreSource],
+    host_facts: HostFacts,
+    eval_config: eval.Config,
+    host_hooks: shared3.RegistrationHostHooks{shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Exact}},
     // Where a load reads the interface of built-in Core units that the
     // program reaches by use (CoreInterface.jet); `None` parses every Core
     // unit whole.
-    core_interface: JetDriverCoreInterfaceReader?{None},
+    core_interface: CoreInterfaceReader?{None},
     // Captured snapshots override the canonical project schema cache; absence
     // reads that cache once through the same ordinary populated checker.
-    schema_snapshots: SchemaSnapshots?{None},
+    schema_snapshots: shared3.Snapshots?{None},
     // The host's streaming trace (`JET_TRACE_FILE`); `None` traces nothing.
-    trace_sink: CompilerTraceSink?,
+    trace_sink: trace.CompilerTraceSink?,
     // The compile records its public moments (CompilerEvents.jet) in the
     // result's `events`: `jet build --json` and `stages()`. false records
     // none and builds no payload.
@@ -380,8 +449,8 @@ JetDriverCompileRequest: struct {
     // The compiler threads this compile may use (`--threads N`;
     // automatic, memory-aware admission without it). Every thread count gives
     // the same diagnostics and output bytes.
-    compiler_threads: CompilerThreads,
-    mode: JetDriverCompileMode{JetDriverCompileMode.Program},
+    compiler_threads: threads.CompilerThreads,
+    mode: CompileMode{CompileMode.Program},
     // A Test compile where a package without #Tests is no E0601: a code suite
     // of test.jet (`jet test --profile`'s JET_TEST_SUITE child, which runs
     // that suite and no #Test) or a member a test profile runs, whose rows are
@@ -416,7 +485,7 @@ JetDriverCompileRequest: struct {
     // jet_builtins loads for it (Loader.jet `importer_core`), whatever path
     // the root was written to.
     core_entry: Bool{false},
-    // `jet -e CODE`: the entry is the file that holds CODE as the body of
+    // `jet eval CODE`: the entry is the file that holds CODE as the body of
     // `run: fn`, whose last statement's value is shown (JetSema Calls/Direct.jet
     // sema_eval_entry_show).
     eval_entry: Bool{false},
@@ -477,13 +546,13 @@ JetDriverCompileRequest: struct {
     rooted_source: String{""},
     // Selection is separate from compilation/lowering mode: checking validates
     // all links/defaults; running selects one address; testing selects Checks.
-    output_intent: SemaOutputIntent{SemaOutputIntent.Check},
+    output_intent: outputs.OutputIntent{outputs.OutputIntent.Check},
     output_address: String?{None},
-    gate_set: GateSet{GateSet{}},
-    gate_policies: [JetDriverGatePolicy]{[JetDriverGatePolicy]{}},
+    gate_set: gates.GateSet{gates.GateSet{}},
+    gate_policies: [GatePolicy]{[GatePolicy]{}},
     // The organization's audited-gate floor (`JET_ORG_UNSAFE_POLICY`, read by
     // the host): the outermost rung of every loaded file's policy chain.
-    organization_policy: [PolicyDeclaration]{[PolicyDeclaration]{}},
+    organization_policy: [foundation.PolicyDeclaration]{[foundation.PolicyDeclaration]{}},
     // The effects the organization policy's `authority: { deny: [...] }`
     // denies: the root package's modules are held to them as to its own
     // `authority.deny`, and no package row lifts them.
@@ -491,14 +560,19 @@ JetDriverCompileRequest: struct {
     // The organization policy file the denial names ("" when none is set).
     organization_source: String{""},
     // External lock/trust/force-pin writers use the canonical gate row.
-    external_gate_entries: [GateEntry]{[GateEntry]{}},
+    external_gate_entries: [gate_ledger.GateEntry]{[gate_ledger.GateEntry]{}},
     // Explicit callable shared by named jobs, generation and evaluation.
     selected_entry: String?{None},
-    profile: String{JET_BUILD_DEFAULT_PROFILE},
+    profile: String{build_options.JET_BUILD_DEFAULT_PROFILE},
     // A shipped artifact (`jet build`), or the `jet fix` pass that removes
     // what one refuses: sema rejects every remaining `debug` trace (E3405),
     // as a release-profile compile does.
     artifact_build: Bool{false},
+    // A native `jet build` image with debug information: the lowering inputs
+    // carry the expanded companion of each file a marker made code in
+    // (ExpandSource.jet jet_driver_expand_companions), where the image's
+    // line rows place that code.
+    expanded_companions: Bool{false},
     // `dead_code: remove` on the executable route (`jet build`, `jet run`, a
     // script, `jet dev`): the entry package's top-level bodies lower only when
     // its roots reach them (Pipeline.jet jet_driver_entry_root_keys), as a
@@ -512,6 +586,12 @@ JetDriverCompileRequest: struct {
     // Pipeline.jet jet_driver_target_machine_by_name), which the program is
     // checked for in place of the host's; empty for the host.
     target_machine: String{""},
+    // Opt-in incremental cache directory (`--incremental` / `--incremental-dir`
+    // / `JET_INCREMENTAL_DIR`); empty (OFF by default) performs zero cache I/O.
+    incremental_dir: String{""},
+    // Compiler identity token used to namespace incremental cache entries when
+    // `host_facts.compiler_identity` is absent on an unstamped dev binary.
+    incremental_compiler_identity: String{""},
     // Run-time type-info retention mode (`type_info` build option).
     type_info: String{"reachable"},
     // Maximum generic instantiation depth (`polymorph_depth` build option).
@@ -534,58 +614,74 @@ JetDriverCompileRequest: struct {
     // inspect structure` and `jet review`. Every other Doc compile (the build
     // plan, the runtime library, `jet doc` itself) skips the projection.
     capture_gate_ledger: Bool{false},
-    generated_modules: [JetDriverGeneratedModule]{[JetDriverGeneratedModule]{}},
+    generated_modules: [GeneratedModule]{[GeneratedModule]{}},
     // The package-relative sources the build targets being compiled list
     // (`b.add_executable("app", ["main.jet", "helper.jet"])`): in a package
-    // without a manifest each joins the entry's namespace, as the modules its
+    // without a manifest each joins the entry's package, as the modules its
     // `build: fn` generates do (jet_driver_build_source_catalog).
     target_sources: [String]{[String]{}},
     // Raw transports remain distinct from ordinary comptime IO.
-    build_inputs: JetDriverSharedBuildInputs?{None},
-    build_http_inputs: JetDriverSharedBuildHTTPInputs?{None},
+    build_inputs: SharedBuildInputs?{None},
+    build_http_inputs: SharedBuildHTTPInputs?{None},
     // The words after `--` on `jet build`: what the build entry's `b.args()`
     // returns (jet_driver_query_build_plan).
     build_args: [String]{[String]{}},
     // When set, where every Tier-1 comptime input this compile reads (path
     // and SHA-256) is sent, in read order, for the comptime input lock: the
     // host holds the receiver and reads the records once the compile ends.
-    comptime_input_log: Sender<JetDriverComptimeInputRecord>?{None},
+    comptime_input_log: Sender<ComptimeInputRecord>?{None},
     // The `[build.stamp]` of the entry root's `.jet/lock`, read by the host:
     // the provenance `#build.stamp.*` folds. None keeps the default stamp
     // (jet_driver_build_facts).
-    build_stamp: BuildStamp?{None},
+    build_stamp: shared5.BuildStamp?{None},
     // The `[[build.contribution]]` rows of that lock: what
     // `build: fn` contributed to declared settings, which
     // jet_driver_build_settings folds over the defaults and profile values.
-    build_contributions: [LockedBuildContribution]{[LockedBuildContribution]{}},
+    build_contributions: [shared5.LockedBuildContribution]{[shared5.LockedBuildContribution]{}},
     // The `--set name=value` writers, the command-line layer of that fold
     // (BuildFactChain.jet).
-    setting_overrides: [BuildSettingOverride]{[BuildSettingOverride]{}},
+    setting_overrides: [build_options.BuildSettingOverride]{[build_options.BuildSettingOverride]{}},
     // The `build: fn` output this compile builds ("" for none) and the
     // values its `options: {settings: ...}` gives the entry package's
     // settings: the output layer of that fold, over the profile and beneath
     // the build's pins and `--set`.
     output: String{""},
-    output_settings: [BuildSettingOverride]{[BuildSettingOverride]{}},
+    output_settings: [build_options.BuildSettingOverride]{[build_options.BuildSettingOverride]{}},
     // The `--deep-checks` request (BuildOptions.deep_checks): the deep checks
     // this compile keeps. Every scope must keep one, or the compile fails
     // (Pipeline.jet jet_driver_deep_checks). Off for a compile no
     // options input reaches.
-    deep_checks: DeepChecks{DeepChecks{}},
+    deep_checks: build_options.DeepChecks{build_options.DeepChecks{}},
     // The toolchain tree `toolchain:` comptime inputs read, and the reader of
     // which packages may read it (JetDriverToolchainTree). None: every
     // `toolchain:` read refuses (E0945).
-    toolchain_tree: JetDriverToolchainTree?{None},
+    toolchain_tree: ToolchainTree?{None},
     // A debugger's question at a stop (JetDriverEvalAsk): None for none.
-    eval_ask: JetDriverEvalAsk?{None},
+    eval_ask: EvalAsk?{None},
     // A load completed while probing for `build: fn` or `#Perf.Profiled`
     // (BuildQueries.jet jet_driver_entry_build_probe), carried forward into
     // compile or build-plan stages so the sources are parsed once.
-    preloaded: [JetDriverPreloaded]{[JetDriverPreloaded]{}},
+    preloaded: [Preloaded]{[Preloaded]{}},
+    // Opt-in lint names requested on the command line (`--rule <lint_name>`).
+    requested_lints: [String]{[String]{}},
+    // True during `jet fix --rule`: keeps each named lint's own Safe edit in
+    // `advice` instead of wrapping it into E1293 when `policy.lints.deny` also
+    // lists it.
+    preserve_rule_edits: Bool{false},
+    // On-demand settled projection: loads `module_name` and runs
+    // `function_name(round, mode) -> String` once checking settles, placing
+    // its rendered text in `JetDriverCompileResult.projection_output`.
+    settled_projection: SettledProjection?{None},
 }
 
-JetDriverPreloaded: struct {
-    load: JetDriverLoadResult,
+SettledProjection: struct {
+    module_name: String,
+    function_name: String,
+    mode: String,
+}
+
+Preloaded: struct {
+    load: LoadResult,
     use_driven: Bool,
 }
 
@@ -596,7 +692,7 @@ JetDriverPreloaded: struct {
 // EvalProbe.jet) with the expression's type, captures and refusals, which
 // the result carries (JetDriverCompileResult.eval_answers). The compile is
 // the program's own otherwise.
-JetDriverEvalAsk: struct {
+EvalAsk: struct {
     path: String,
     offset: Int,
     text: String,
@@ -614,55 +710,23 @@ JetDriverEvalAsk: struct {
 // compile that reads none never walks the toolchain's manifests. A file
 // reads the tree when the package it is in (its nearest package directory)
 // is one of them.
-JetDriverToolchainTree: struct {
+ToolchainTree: struct {
     root: String?,
-    reader: JetDriverToolchainPackageReader,
-    roots: NameTable{name_table_sized(2)},
-    packages: [JetDriverToolchainPackages]{[JetDriverToolchainPackages]{}},
+    reader: ToolchainPackageReader,
+    roots: names.NameTable{names.name_table_sized(2)},
+    packages: [ToolchainPackages]{[ToolchainPackages]{}},
 }
 
-jet_driver_toolchain_tree_clone: fn(tree: JetDriverToolchainTree) -> JetDriverToolchainTree {
-    root: if tree.root == {
-        .Val(r) -> Val("{r}")
-        None -> None
-    }
-    JetDriverToolchainTree{
-        root: root,
-        reader: tree.reader.clone_reader(),
-        roots: tree.roots.copy(),
-        packages: tree.packages.copy(),
-    }
-}
-
-jet_driver_toolchain_tree_opt_clone: fn(tree: JetDriverToolchainTree?) -> JetDriverToolchainTree? {
+toolchain_tree_opt_clone: fn(tree: ToolchainTree?) -> ToolchainTree? {
     if tree == {
-        .Val(t) -> Val(jet_driver_toolchain_tree_clone(t))
+        .Val(t) -> Val(toolchain_tree_clone(t))
         None -> None
     }
 }
 
 // The package directories of one toolchain tree (JetDriverToolchainTree).
-JetDriverToolchainPackages: struct {
+ToolchainPackages: struct {
     directories: [String],
-}
-
-// The host's census of the toolchain's own packages under `root` (the
-// physical directory of each), the package directory of a physical file
-// (the nearest directory above it, below `root`, holding a package.jet), and
-// the tree that holds a physical file (the nearest directory above it
-// holding `Core/` and `Compiler/Prelude/`).
-JetDriverToolchainPackageReader: trait {
-    clone_reader: fn(self) -[]> JetDriverToolchainPackageReader,
-    packages: fn(self, root: String) -[FS.Read]> [String],
-    package_of: fn(self, root: String, file: String) -[FS.Read]> String?,
-    tree_of: fn(self, file: String) -[FS.Read]> String?,
-}
-
-JetDriverGatePolicy: struct {
-    package_identity: String,
-    declarations: [PolicyDeclaration]{[PolicyDeclaration]{}},
-    unsafe_paths: [String]?{None},
-    expert: Bool?{None},
 }
 
 // The raw build-input transport a host supplies for comptime inputs (`find`,
@@ -673,112 +737,79 @@ JetDriverGatePolicy: struct {
 // and every diagnostic stay in the build adapter; an error is the host's
 // own text for the failed operation.
 #Error
-JetDriverBuildInputError: struct {
+BuildInputError: struct {
     message: String,
-}
-
-JetDriverBuildInputs: trait {
-    clone_inputs: fn(self) -[]> JetDriverBuildInputs,
-    resolve: fn(self, path: String) -[FS.Read]> JetDriverBuildPath JetDriverBuildInputError!,
-    entries: fn(self, directory: String) -[FS.Read]> [JetDriverBuildEntry] JetDriverBuildInputError!,
-    read: fn(self, path: String, limit: Int) -[FS.Read]> [U8] JetDriverBuildInputError!,
-    // Open each component relative to one retained root with nofollow; read
-    // the same opened regular file, bounded before and during the read.
-    read_rooted: fn(self, root: String, relative: String, limit: Int) -[FS.Read]> [U8] JetDriverBuildInputError!,
-    // The source key of the toolchain tree that holds `directory`, the sha256
-    // naming each file of its Compiler/, Core/ and Jetpack/ folders.
-    source_key: fn(self, directory: String) -[FS.Read]> String JetDriverBuildInputError!,
 }
 
 // A single raw HTTP GET. No redirects, status interpretation, digest checks
 // or decoding occur here; Jet owns those rules. Timeout and body bound are
 // supplied by the checked-build consumer, not chosen by a provider.
 #Error
-JetDriverBuildHTTPError: struct {
+BuildHTTPError: struct {
     message: String,
 }
 
-JetDriverBuildHTTPInputs: trait {
-    clone_http_inputs: fn(self) -[]> JetDriverBuildHTTPInputs,
-    resolve: fn(self, host: String, port: Int) -[Net, Time.Wait]> [[U8]] JetDriverBuildHTTPError!,
-    get: fn(self, url: String, addresses: [[U8]], port: Int, timeout_ms: Int, limit: Int) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> JetDriverBuildHTTPResponse JetDriverBuildHTTPError!,
-}
+SharedBuildInputs: struct {
+    transport: BuildInputs,
 
-JetDriverSharedBuildInputs: struct {
-    transport: JetDriverBuildInputs,
-
-    clone: fn(self) -[]> JetDriverSharedBuildInputs {
-        JetDriverSharedBuildInputs{transport: self.transport.clone_inputs()}
+    clone: fn(self) -[]> SharedBuildInputs {
+        SharedBuildInputs{transport: self.transport.clone_inputs()}
     }
 
-    resolve: fn(self, path: String) -[FS.Read]> JetDriverBuildPath JetDriverBuildInputError! {
+    resolve: fn(self, path: String) -[FS.Read]> BuildPath BuildInputError! {
         self.transport.resolve(path)!
     }
 
-    entries: fn(self, directory: String) -[FS.Read]> [JetDriverBuildEntry] JetDriverBuildInputError! {
+    entries: fn(self, directory: String) -[FS.Read]> [BuildEntry] BuildInputError! {
         self.transport.entries(directory)!
     }
 
-    read: fn(self, path: String, limit: Int) -[FS.Read]> [U8] JetDriverBuildInputError! {
+    read: fn(self, path: String, limit: Int) -[FS.Read]> [U8] BuildInputError! {
         self.transport.read(path, limit)!
     }
 
-    read_rooted: fn(self, root: String, relative: String, limit: Int) -[FS.Read]> [U8] JetDriverBuildInputError! {
+    read_rooted: fn(self, root: String, relative: String, limit: Int) -[FS.Read]> [U8] BuildInputError! {
         self.transport.read_rooted(root, relative, limit)!
     }
 
-    source_key: fn(self, directory: String) -[FS.Read]> String JetDriverBuildInputError! {
+    source_key: fn(self, directory: String) -[FS.Read]> String BuildInputError! {
         self.transport.source_key(directory)!
     }
 }
 
-jet_driver_shared_build_inputs: fn(transport: ^^JetDriverBuildInputs) -> JetDriverSharedBuildInputs {
-    JetDriverSharedBuildInputs{transport: transport.move()}
-}
-
-jet_driver_shared_build_inputs_opt_clone: fn(inputs: JetDriverSharedBuildInputs?) -> JetDriverSharedBuildInputs? {
+shared_build_inputs_opt_clone: fn(inputs: SharedBuildInputs?) -> SharedBuildInputs? {
     if inputs == {
         .Val(value) -> Val(value.clone())
         None -> None
     }
 }
 
-JetDriverSharedBuildHTTPInputs: struct {
-    transport: JetDriverBuildHTTPInputs,
+SharedBuildHTTPInputs: struct {
+    transport: BuildHTTPInputs,
 
-    clone: fn(self) -[]> JetDriverSharedBuildHTTPInputs {
-        JetDriverSharedBuildHTTPInputs{transport: self.transport.clone_http_inputs()}
+    clone: fn(self) -[]> SharedBuildHTTPInputs {
+        SharedBuildHTTPInputs{transport: self.transport.clone_http_inputs()}
     }
 
-    resolve: fn(self, host: String, port: Int) -[Net, Time.Wait]> [[U8]] JetDriverBuildHTTPError! {
+    resolve: fn(self, host: String, port: Int) -[Net, Time.Wait]> [[U8]] BuildHTTPError! {
         self.transport.resolve(host, port)!
     }
 
-    get: fn(self, url: String, addresses: [[U8]], port: Int, timeout_ms: Int, limit: Int) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> JetDriverBuildHTTPResponse JetDriverBuildHTTPError! {
+    get: fn(self, url: String, addresses: [[U8]], port: Int, timeout_ms: Int, limit: Int) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> BuildHTTPResponse BuildHTTPError! {
         self.transport.get(url, addresses, port, timeout_ms, limit)!
     }
 }
 
-jet_driver_shared_build_http_inputs: fn(transport: ^^JetDriverBuildHTTPInputs) -> JetDriverSharedBuildHTTPInputs {
-    JetDriverSharedBuildHTTPInputs{transport: transport.move()}
-}
-
-jet_driver_shared_build_http_inputs_opt_clone: fn(inputs: JetDriverSharedBuildHTTPInputs?) -> JetDriverSharedBuildHTTPInputs? {
+shared_build_http_inputs_opt_clone: fn(inputs: SharedBuildHTTPInputs?) -> SharedBuildHTTPInputs? {
     if inputs == {
         .Val(value) -> Val(value.clone())
         None -> None
     }
 }
 
-JetDriverBuildHTTPResponse: struct {
-    status: Int,
-    headers: [[U8]],
-    body: [U8],
-}
-
 // Where an absolute path resolves with every link followed (`exists` false
 // when it names nothing), and what it is there.
-JetDriverBuildPath: struct {
+BuildPath: struct {
     exists: Bool,
     path: String,
     file: Bool,
@@ -786,16 +817,16 @@ JetDriverBuildPath: struct {
 }
 
 // One directory entry, described without following a link.
-JetDriverBuildEntry: struct {
+BuildEntry: struct {
     name: String,
     directory: Bool,
     file: Bool,
 }
 
 // Root component of every embedded library module path.
-JET_DRIVER_CORE_SOURCE_ROOT: "<corelib>"
+CORE_SOURCE_ROOT: "<corelib>"
 
-JetDriverSourceUnit: struct {
+SourceUnit: struct {
     root_index: Int,
     file_index: Int,
     root_identity: String,
@@ -803,81 +834,80 @@ JetDriverSourceUnit: struct {
     module_name: String,
     path: String,
     relative_path: String,
-    source_segments: [SemaSourceSegment],
-    source_origin: SemaSourceOrigin,
-    // A file of a `package.jet` package shares its package's
-    // namespace. Loose files, one-file (inline Package) packages, embedded
-    // Core sources, and synthetic modules have none.
+    source_segments: [shared3.SourceSegment],
+    source_origin: shared3.SourceOrigin,
+    // Participates in package discovery and explicit module extension.
+    // Loose sources and embedded Core do not participate.
     in_namespace: Bool,
     embedded: Bool{false},
     allow_reserved_identifiers: Bool{false},
 }
 
-jet_driver_unit_is_embedded: fn(unit: JetDriverSourceUnit) -> Bool { unit.embedded }
+unit_is_embedded: fn(unit: SourceUnit) -> Bool { unit.embedded }
 
-jet_driver_unit_is_core: fn(unit: JetDriverSourceUnit) -> Bool {
-    jet_driver_unit_is_embedded(unit)
+unit_is_core: fn(unit: SourceUnit) -> Bool {
+    unit_is_embedded(unit)
 }
 
 // One `deps:` entry. A record entry (`tool: { path: ../tool }`) carries the
 // source its short form spells (`../tool`, `^2`, or the git record), so
 // resolution reads every entry alike.
-JetDriverPackageDependency: struct {
+PackageDependency: struct {
     name: String,
     source: String,
     source_path: String,
-    span: Span?,
+    span: foundation.Span?,
     target_root_index: Int,
     script_version: String?{None},
     // The settings a record entry gives the dependency
     // (`settings: { loud: true }`), in written order.
-    settings: [JetDriverDependencySetting]{[JetDriverDependencySetting]{}},
+    settings: [DependencySetting]{[DependencySetting]{}},
 }
 
 // One setting a dependency entry gives: its name, its value as written (a
 // string's decoded text), and the `name: value` span in the manifest.
-JetDriverDependencySetting: struct {
+DependencySetting: struct {
     name: String,
     value: String,
-    span: Span,
+    span: foundation.Span,
 }
 
-JetDriverPackageEntry: struct {
+PackageEntry: struct {
     module_alias: String?,
     function_name: String,
     source_path: String,
-    span: Span?,
+    span: foundation.Span?,
 }
 
 // One declared `settings:` entry of a manifest (`tls: Bool = true`): its
 // type as written, its default's text (a string's decoded text) and the
 // entry's span in the manifest.
-JetDriverPackageSetting: struct {
+PackageSetting: struct {
     name: String,
     ty: String,
     default: String,
-    span: Span,
+    span: foundation.Span,
 }
 
 // One `build: { <profile>: Build{ settings: { key: value } } }` entry: the
 // value the profile gives a declared setting, as text, and the entry's span
 // in the manifest.
-JetDriverProfileSetting: struct {
+ProfileSetting: struct {
     profile: String,
     name: String,
     value: String,
-    span: Span,
+    span: foundation.Span,
 }
 
-JetDriverPackageInfo: struct {
+PackageInfo: struct {
     root_index: Int,
     root_path: String,
     identity: String,
     name: String,
     version: String?,
     edition: String,
-    runtime_ceiling: RuntimeLayer?,
-    allocator_policy: AllocatorPolicy,
+    runtime_ceiling: target_facts.RuntimeLayer?,
+    allocator_policy: target_facts.AllocatorPolicy,
     // The `log:` field: the package's level filter, checked
     // (jet_driver_log_field); "" when it has none.
     log_filter: String{""},
@@ -886,17 +916,17 @@ JetDriverPackageInfo: struct {
     authority_needs: [String],
     // `authority.grants`: per-dependency rights the effect budget adds to
     // `allow` for that dependency's code.
-    authority_grants: [PackageGrant]{[PackageGrant]{}},
+    authority_grants: [shared4_mod.PackageGrant]{[shared4_mod.PackageGrant]{}},
     // The absolute paths `authority_allow`'s `FS.Read("<path>")` and
     // `FS.Replace("<path>")` grants confine the package's runs' reads and writes
     // to, each resolved at load against the directory holding its manifest
     // (Loader/ManifestDependencies.jet jet_driver_package_scope).
-    authority_scope: EffectScopePaths{EffectScopePaths{}},
-    entry: JetDriverPackageEntry?,
+    authority_scope: effect_scope.Paths{effect_scope.Paths{}},
+    entry: PackageEntry?,
     manifest_path: String?,
     // The canonical Package policy reader's declarations; their source is the
     // physical manifest/carrier path, not the module's display path.
-    policy_declarations: [PolicyDeclaration]{[PolicyDeclaration]{}},
+    policy_declarations: [foundation.PolicyDeclaration]{[foundation.PolicyDeclaration]{}},
     policy_unsafe_paths: [String]?{None},
     // `policy.memory`: the package's kernel files; empty for a `package.jet`
     // that names none, None for a single program (no manifest, or an inline
@@ -913,26 +943,30 @@ JetDriverPackageInfo: struct {
     // (jet_driver_mark_toolchain_packages), so it may declare and reach a
     // `priv(toolchain)` module.
     toolchain: Bool{false},
+    // What the native provider registry says of the package at its root's
+    // lock content hash (jet_driver_mark_native_providers); None when no
+    // registry row names it. An admitted one reaches core.mem.native.
+    native_admission: native_providers.NativeProviderAdmission?{None},
     // The Package comes from a leading inline `package: { … }` block (its
     // carrier file is `manifest_path`), not from `package.jet`.
     inline_package: Bool,
     // Manifest inputs compose package facts, never ordinary source bindings.
     configs: [String],
-    dependencies: [JetDriverPackageDependency],
+    dependencies: [PackageDependency],
     // The kinds the manifest's `outputs:` declare. A package
     // that declares a Library and no Executable has no `run: fn` (E0625).
-    outputs: JetDriverPackageOutputs,
+    outputs: PackageOutputs,
     // The declared `settings:` and the values `build:` profiles give them
     // (`#build.settings.*`, jet_driver_build_facts).
-    settings: [JetDriverPackageSetting]{[JetDriverPackageSetting]{}},
-    profile_settings: [JetDriverProfileSetting]{[JetDriverProfileSetting]{}},
+    settings: [PackageSetting]{[PackageSetting]{}},
+    profile_settings: [ProfileSetting]{[ProfileSetting]{}},
     // `boundaries: { deny: [...] }`: denied import edges
     // between this package's modules and any loaded module (Boundaries.jet).
-    boundaries: [ImportBoundary]{[ImportBoundary]{}},
+    boundaries: [shared4_mod.ImportBoundary]{[shared4_mod.ImportBoundary]{}},
     // `layers: [ui, app, domain, storage]` (or grouped entries): ordered module
     // layers, top layer first, governing allowed downward import direction
     // (PackageLayers.jet).
-    layers: [ModuleLayer]{[ModuleLayer]{}},
+    layers: [module_layers.ModuleLayer]{[module_layers.ModuleLayer]{}},
     // `purposes: { camera: "…" }`: the device permissions the package
     // gives a purpose for, by key (pkg_parse_purposes), which a call that
     // needs one is checked against (jet_driver_build_facts).
@@ -945,21 +979,20 @@ JetDriverPackageInfo: struct {
     // The markers `package.jet`'s header writes on the package record, in
     // order, as the Jet parser reads them (spans in `manifest_path`); the
     // package site's rules (sema_marker_package_check).
-    markers: [Marker]{[Marker]{}},
+    markers: [foundation.Marker]{[foundation.Marker]{}},
     // The AST tables of each header marker's own parse, by position in
     // `markers`: the tables its argument nodes index.
-    marker_tables: [ASTTables]{[ASTTables]{}},
+    marker_tables: [foundation.ASTTables]{[foundation.ASTTables]{}},
     // The names each header marker's own parse numbered past the well-known
     // ones, by position in `markers`, until the load joins them into its
     // compilation names (jet_driver_join_package_marker_names).
     marker_names: [[String]]{[[String]]{}},
 }
 
-JetDriverPackageOutputs: struct {
+PackageOutputs: struct {
     library: Bool,
     executable: Bool,
-    // Owner ruling B: each Executable `entry: stem.run` names a member file
-    // whose `run` stays its own, so it never joins the package namespace.
+    // Each executable entry names the member file whose `run` it selects.
     entry_modules: [String],
 }
 
@@ -968,30 +1001,30 @@ JetDriverPackageOutputs: struct {
 // columns. The slot of a (package identity, module name) pair over
 // `modules` binds the unit's row in `module_rows`, or -1 when more than one
 // unit has that module name.
-JetDriverSourceIndex: struct {
-    identities: NameTable,
+SourceIndex: struct {
+    identities: names.NameTable,
     identity_rows: [Int],
-    paths: NameTable,
+    paths: names.NameTable,
     path_rows: [Int],
-    modules: NameTable,
+    modules: names.NameTable,
     module_rows: [Int:Int],
 }
 
-JetDriverSourceIndexResult: struct {
-    index: JetDriverSourceIndex,
-    diagnostics: [Diagnostic],
+SourceIndexResult: struct {
+    index: SourceIndex,
+    diagnostics: [foundation.Diagnostic],
     complete: Bool,
 }
 
-JetDriverSourceFileCollection: struct {
-    files: [SourceFile],
-    diagnostics: [Diagnostic],
+SourceFileCollection: struct {
+    files: [source_file_mod.SourceFile],
+    diagnostics: [foundation.Diagnostic],
     complete: Bool,
 }
 
-JetDriverSourceCatalogResult: struct {
-    packages: [JetDriverPackageInfo],
-    source_units: [JetDriverSourceUnit],
+SourceCatalogResult: struct {
+    packages: [PackageInfo],
+    source_units: [SourceUnit],
     entry_package_identity: String,
     // The package of each `co_entries` row of the snapshot, in its order;
     // "" for one this compile defers (`deferred_entries`).
@@ -999,11 +1032,11 @@ JetDriverSourceCatalogResult: struct {
     // The entry paths of the `co_entries` rows whose package can't share
     // the entry package's graph (jet_driver_root_shares_graph).
     deferred_entries: [String]{[String]{}},
-    diagnostics: [Diagnostic],
+    diagnostics: [foundation.Diagnostic],
     complete: Bool,
 }
 
-JetDriverStage: enum {
+Stage: enum {
     Collect,
     Parse,
     Load,
@@ -1015,34 +1048,28 @@ JetDriverStage: enum {
     Emit,
 }
 
-JetDriverLoadedModule: struct {
+LoadedModule: struct {
     source_unit_index: Int,
     source_identity: String,
     package_identity: String,
-    module_identity: ModuleID,
+    module_identity: names.ModuleID,
     module_name: String,
-    program: Program,
+    program: foundation.Program,
     // The dotted path of the `name: module` declarations that reach this
     // file from its package's root (`cache.store`); "" for a file no such
     // declaration names, which sits at the package root. SourceLocation's
     // `module` starts from it.
     declared_module: String{""},
-    // (jet_driver_bind_package_namespaces): the package
-    // namespace of a member file ("" outside one), the names it contributes
-    // in declaration order, the names it keeps to itself (a named entry's or
-    // a command home's own command function), and the names of other members
-    // its source can reach (jet_driver_namespace_reach).
+    // Package membership and independently selected entries, not name bindings.
     namespace: String{""},
-    namespace_names: [String]{[String]{}},
     namespace_private: [String]{[String]{}},
-    namespace_refs: [String]{[String]{}},
     // A Core module's mentions of the catalog units, read from the Core
     // interface (CoreInterface.jet) in place of scanning its text; None
     // for a module whose text registration scans.
-    units_mentions: SemaUnitSourceMentions?{None},
+    units_mentions: shared3.UnitSourceMentions?{None},
 }
 
-JetDriverCompileTrace: struct {
+CompileTrace: struct {
     stdout: [String],
     stderr: [String],
     // Each comptime item's JetEvalIRResult.debug_trace.
@@ -1051,11 +1078,13 @@ JetDriverCompileTrace: struct {
     exit_code: Int?,
     // The public moments recorded so far (CompilerEvents.jet), under the
     // request's `compiler_events`.
-    events: [CompilerEventRecord]{[CompilerEventRecord]{}},
+    events: [compiler_events.CompilerEventRecord]{[compiler_events.CompilerEventRecord]{}},
     // The element types whose layout comptime items read (each comptime
     // build's IRModule.pool_pins): the program build lays them out as the
     // items saw them (IRChecks.pool_pins).
-    pool_pins: [IRPoolMark]{[IRPoolMark]{}},
+    pool_pins: [shared3_mod.PoolMark]{[shared3_mod.PoolMark]{}},
+    // The rendered String answered by `request.settled_projection`, when set.
+    projection_output: String?{None},
 }
 
 // One root of a workspace check beside the load's own entry: its package,
@@ -1063,66 +1092,66 @@ JetDriverCompileTrace: struct {
 // (JetDriverCoEntry.entry_path), and its member files that declare a
 // top-level `run: fn`, as JetDriverLoadResult.run_member_paths holds the
 // entry package's.
-JetDriverLoadRoot: struct {
+LoadRoot: struct {
     package_identity: String,
-    entry_module_identity: ModuleID,
+    entry_module_identity: names.ModuleID,
     entry_path: String,
     run_member_paths: [String]{[String]{}},
 }
 
-JetDriverLoadResult: struct {
+LoadResult: struct {
     package_identity: String,
-    packages: [JetDriverPackageInfo],
-    source_units: [JetDriverSourceUnit],
+    packages: [PackageInfo],
+    source_units: [SourceUnit],
     entry_source_identity: String,
-    entry_module_identity: ModuleID,
+    entry_module_identity: names.ModuleID,
     // The `meta.rewrite_body` module that replaced the entry file's `run:
     // fn`, which then holds the entry (jet_driver_entry_run_module); None when
     // the entry module keeps its own.
-    entry_run_module: ModuleID?{None},
+    entry_run_module: names.ModuleID?{None},
     // A workspace check's other roots (JetDriverAuthorizedSourceSnapshot.
     // co_entries) this compile checks, in snapshot order: each one's
     // package and entry module.
-    co_roots: [JetDriverLoadRoot]{[JetDriverLoadRoot]{}},
+    co_roots: [LoadRoot]{[LoadRoot]{}},
     // The co_entries this compile leaves to the next (the catalog's
     // `deferred_entries`).
     deferred_entries: [String]{[String]{}},
     // Every module identity the load met (loaded modules and import
     // targets), interned as met: each `module_identity` here and downstream
     // is an id into this table.
-    module_table: ModuleTable,
+    module_table: names.ModuleTable,
     // The compilation's NameTable: every spelling the loaded units interned,
     // merged in deterministic load order (name_table_compilation prefix first).
-    compilation_names: NameTable{name_table_compilation()},
-    modules: [JetDriverLoadedModule],
-    imports: [SemaRegistrationImportEdge],
-    source_files: [SourceFile],
-    generated_source_files: [SourceFile],
-    diagnostics: [Diagnostic],
-    failed_stage: JetDriverStage?,
+    compilation_names: names.NameTable{names.name_table_compilation()},
+    modules: [LoadedModule],
+    imports: [shared3.RegistrationImportEdge],
+    source_files: [source_file_mod.SourceFile],
+    generated_source_files: [source_file_mod.SourceFile],
+    diagnostics: [foundation.Diagnostic],
+    failed_stage: Stage?,
     complete: Bool,
     // The import edges a package's `boundaries` policy decided
     // (Boundaries.jet): one allowed or denied `Structure.ImportEdge` fact per
     // module edge out of a package that writes a rule. Registration takes
     // them in place of the plain resolved edge, and a load the policy stopped
     // still hands them to `jet inspect structure`.
-    boundary_facts: [StructureFact]{[StructureFact]{}},
+    boundary_facts: [name_facts.StructureFact]{[name_facts.StructureFact]{}},
     // A load the compiler itself got wrong (a restored Core function with no
     // body, CoreInterface.jet jet_driver_core_restore_check): the compile
     // reports it as an internal compiler error.
     internal_problem: String?{None},
     // Canonical parser/load facts, available without checking callable bodies;
     // only a source query fills it (SourceQueries `jet_driver_load_with_names`).
-    names: NameLedger?{None},
+    names: names_mod.NameLedger?{None},
     // `JetDriverCompileMode.Doc`: the checked user modules, in load order.
-    doc_modules: [JetDriverDocModule]{[JetDriverDocModule]{}},
-    doc_interner: Interner?{None},
-    doc_name_ledger: NameLedger?{None},
-    doc_gate_ledger: GateLedger?{None},
-    doc_memory_facts: SemaCheckedMemoryFacts?{None},
-    build_program: TComptimeValue?{None},
+    doc_modules: [DocModule]{[DocModule]{}},
+    doc_interner: foundation.Interner?{None},
+    doc_name_ledger: names_mod.NameLedger?{None},
+    doc_gate_ledger: gate_ledger.GateLedger?{None},
+    doc_memory_facts: memory_projection.CheckedMemoryFacts?{None},
+    build_program: foundation.TComptimeValue?{None},
     // The type table `build_program`'s Types name.
-    build_types: JetCompilerServicesTypeTable?{None},
+    build_types: compiler_services.JetCompilerServicesTypeTable?{None},
     // Whether a loaded unit outside Core spells the word `program` or
     // `compiler` outside its comments, strings included (Loader.jet). A body
     // reads the whole-program view only by naming the Build context's
@@ -1136,17 +1165,19 @@ JetDriverLoadResult: struct {
     run_member_paths: [String]{[String]{}},
     // `JetDriverCompileMode.Check`: a checked body holds a `#Todo` goal.
     typed_goals: Bool{false},
+    // Lint names whose own Safe edits stay unwrapped during `jet fix --rule`.
+    preserve_rule_edits: [String]{[String]{}},
 }
 
 // Minimal reset value after moving `load.compilation_names` into Sema's Interner.
-jet_driver_empty_compilation_names: fn() -> NameTable { name_table_sized(4) }
+empty_compilation_names: fn() -> names.NameTable { names.name_table_sized(4) }
 
 // The entry package's written authority policy, for the host's application
 // authority check. `manifest_path` is None for a file with no `package.jet`;
 // `allow`/`deny` are None when the manifest writes no `authority` row.
 // `inline_package` marks a leading `package: { … }` block, whose carrier file is
 // `manifest_path`.
-JetDriverAuthorityPolicy: struct {
+AuthorityPolicy: struct {
     manifest_path: String?,
     inline_package: Bool,
     allow: [String]?,
@@ -1156,7 +1187,7 @@ JetDriverAuthorityPolicy: struct {
     // The absolute paths the package's `FS.Read("<path>")` and
     // `FS.Replace("<path>")` grants confine its runs' reads and writes to
     // (JetDriverPackageInfo.authority_scope).
-    scope: EffectScopePaths{EffectScopePaths{}},
+    scope: effect_scope.Paths{effect_scope.Paths{}},
     // `authority.needs`: the rights a plugin's host imports may use.
     needs: [String]{[String]{}},
 }
@@ -1167,36 +1198,37 @@ JetDriverAuthorityPolicy: struct {
 // root's, each source path displayed from this root's package root
 // (jet_driver_summarize_dependency_reports); `entry_path` and
 // `run_member_paths` as JetDriverLoadRoot holds them.
-JetDriverRootReport: struct {
+RootReport: struct {
     package_identity: String,
     entry_path: String,
     run_member_paths: [String],
-    diagnostics: [Diagnostic],
-    advice: [Diagnostic],
+    diagnostics: [foundation.Diagnostic],
+    advice: [foundation.Diagnostic],
 }
 
-JetDriverCompileResult: struct {
-    diagnostics: [Diagnostic],
+CompileResult: struct {
+    diagnostics: [foundation.Diagnostic],
     // A workspace check's other roots' reports, in co_roots order.
-    co_root_reports: [JetDriverRootReport]{[JetDriverRootReport]{}},
+    co_root_reports: [RootReport]{[RootReport]{}},
     // A workspace check's entries this compile left out, each to be checked
     // by another compile (JetDriverLoadResult.deferred_entries).
     deferred_entries: [String]{[String]{}},
     // The advice the compile found (DiagnosticTier.Report, diagnostic_is_report):
     // `jet lint <file>` lists it, and it never joins `diagnostics`, so no
     // other command prints it or fails on it.
-    advice: [Diagnostic]{[Diagnostic]{}},
-    generated_source_files: [SourceFile],
+    advice: [foundation.Diagnostic]{[foundation.Diagnostic]{}},
+    generated_source_files: [source_file_mod.SourceFile],
     package_identity: String,
     entry_module_identity: String,
     // The effects the checked entry function requires: its own declared
     // effects and those of every function it reaches through call edges.
     entry_effects: [String]{[String]{}},
+    authority_delegations: [declarations_mod.TAuthorityDelegation]{[declarations_mod.TAuthorityDelegation]{}},
     // A build's or a run's inferred effect row of each package the entry
     // reaches (`root` the building package), when the build has a dependency
     // or writes a package effect budget; the project lock records each
     // dependency's (Jetpack pkg_lock_record_effect_rows).
-    package_effects: [PackageEffects]{[PackageEffects]{}},
+    package_effects: [effect_budget.PackageEffects]{[effect_budget.PackageEffects]{}},
     comptime_stdout: String,
     comptime_stderr: String,
     // The `debug` trace lines compile-time code printed while compiling, in
@@ -1205,19 +1237,19 @@ JetDriverCompileResult: struct {
     comptime_debug_trace: String{""},
     soft_stop: Bool,
     exit_code: Int?,
-    failed_stage: JetDriverStage?,
+    failed_stage: Stage?,
     complete: Bool,
     internal_problem: String?,
     // Keep-going (jet_driver_compile_keep_going): every failure the
     // compile recorded, one TSV row each: phase, item, code, message, span.
     keep_going_rows: [String]{[String]{}},
-    authority_policy: JetDriverAuthorityPolicy?{None},
+    authority_policy: AuthorityPolicy?{None},
     // `JetDriverCompileMode.Doc`: the checked user modules, in load order.
-    doc_modules: [JetDriverDocModule]{[JetDriverDocModule]{}},
-    doc_interner: Interner?{None},
-    doc_name_ledger: NameLedger?{None},
-    doc_gate_ledger: GateLedger?{None},
-    doc_memory_facts: SemaCheckedMemoryFacts?{None},
+    doc_modules: [DocModule]{[DocModule]{}},
+    doc_interner: foundation.Interner?{None},
+    doc_name_ledger: names_mod.NameLedger?{None},
+    doc_gate_ledger: gate_ledger.GateLedger?{None},
+    doc_memory_facts: memory_projection.CheckedMemoryFacts?{None},
     // `JetDriverCompileMode.Check`: a checked body holds a `#Todo` goal, so
     // `jet check` prints the goal cards from a Doc projection.
     typed_goals: Bool{false},
@@ -1226,51 +1258,48 @@ JetDriverCompileResult: struct {
     // `sema_name_structure_facts`), so `jet inspect structure` prints them
     // ahead of the failure diagnostics. A complete Doc compile carries the
     // same rows in its modules' NameLedger instead; other modes leave this empty.
-    structure_facts: [StructureFact]{[StructureFact]{}},
+    structure_facts: [name_facts.StructureFact]{[name_facts.StructureFact]{}},
     // `JetDriverCompileMode.Comptime`: every build-time value the comptime
     // stage produced, constants included. Empty in the other modes.
-    comptime_values: [SemaComptimeItemValue]{[SemaComptimeItemValue]{}},
-    build_program: TComptimeValue?{None},
+    comptime_values: [shared3.ComptimeItemValue]{[shared3.ComptimeItemValue]{}},
+    build_program: foundation.TComptimeValue?{None},
     // The type table `build_program`'s Types name, which a fn build reads
     // and appends to.
-    build_types: JetCompilerServicesTypeTable?{None},
+    build_types: compiler_services.JetCompilerServicesTypeTable?{None},
     build_nodes: [BuildGraphNode]?{None},
     // A captured check's typed cost report (capture_cost_report).
     cost_report: TCostReport?{None},
-    // Checked signature facts retain helper identity order. Realization for
-    // check/run/build is a CLI host action, never a compiler process probe.
-    rust_foreign: JetDriverRustForeignFacts{jet_driver_rust_foreign_empty()},
     // The native link facts of the checked foreign declarations (C provider
     // libraries, inline C bodies), read by the host's C link closure.
-    foreign_link: JetDriverForeignLinkFacts{jet_driver_foreign_link_empty()},
+    foreign_link: ForeignLinkFacts{shared4.foreign_link_empty()},
     // The request's trace sink, handed back by the host's compile
     // (JetCLI Request.jet `jet_cli_compile_prepared`) so the host's own
     // phases after it (the native backend route) trace through the same sink.
-    trace_sink: CompilerTraceSink?{None},
+    trace_sink: trace.CompilerTraceSink?{None},
     // The request's compiler threads, handed back by the host's compile
     // (JetCLI Request.jet `jet_cli_compile_prepared`) so the native backend
     // route after it compiles on the same threads.
-    compiler_threads: CompilerThreads{compiler_threads_single()},
+    compiler_threads: threads.CompilerThreads{threads.compiler_threads_single()},
     // The entry package's member files that declare a top-level `run: fn`,
     // from the load's parse (JetDriverLoadResult.run_member_paths).
     run_member_paths: [String]{[String]{}},
     // The entry package's `allocator:` policy (jet_driver_entry_allocator).
-    allocator: AllocatorPolicy{AllocatorPolicy.HostedDefault},
+    allocator: target_facts.AllocatorPolicy{target_facts.AllocatorPolicy.HostedDefault},
     // The entry package's `log:` level filter (jet_driver_entry_log).
     log_filter: String{""},
     // The entry package's `policy.harden` (jet_driver_entry_harden).
     harden: Bool{false},
     // A compile through assembly: the encoded JetCommandSchema record its
-    // artifact carries (JetSema Registration/CliSchema.jet, spec.md:4675).
+    // artifact carries (JetSema Registration/CliSchema.jet, Docs/Spec/Reference/interactive-tools.md "Command schemas and completions").
     command_record: [U8]{[U8]{}},
     // Every comptime input the compile read (`embed_file`, `embed_bytes`,
     // `find`), in read order, when the host logged them (JetCLI Request.jet
     // jet_cli_compile_executable): the `jet build` store key and `jet dev`'s
     // change test cover each, so editing one rebuilds.
-    comptime_inputs: [JetDriverComptimeInputRecord]{[JetDriverComptimeInputRecord]{}},
+    comptime_inputs: [ComptimeInputRecord]{[ComptimeInputRecord]{}},
     // The check's compile state under `hold_check_state`
     // (Pipeline.jet JetDriverHeldState); None otherwise. Nothing reads it.
-    held: JetDriverHeldState?{None},
+    held: HeldState?{None},
     // Whether the compile's Core is the Core this jet was built with: the
     // jet carries its runtime image and no toolchain tree's Core differs
     // (JetCLI Request.jet jet_cli_compile_executable). Only then is its Core
@@ -1282,27 +1311,29 @@ JetDriverCompileResult: struct {
     // SemaRootLoopValue): the values it computed, which the compile's
     // second pass expands the loops over (Pipeline.jet
     // jet_driver_compile_stages). None for every other compile.
-    root_loop_values: [SemaRootLoopValue]?{None},
+    root_loop_values: [user_templates.RootLoopValue]?{None},
     // Under the request's `compiler_events`: the compile's public moments,
     // in their fixed order (CompilerEvents.jet). Empty otherwise.
-    events: [CompilerEventRecord]{[CompilerEventRecord]{}},
+    events: [compiler_events.CompilerEventRecord]{[compiler_events.CompilerEventRecord]{}},
     // A complete compile of a request's eval ask (JetDriverEvalAsk): the
     // check's answers, ordered (sema_eval_probe_answers). Empty otherwise.
-    eval_answers: [SemaEvalProbeAnswer]{[SemaEvalProbeAnswer]{}},
+    eval_answers: [shared3.Answer]{[shared3.Answer]{}},
+    // The rendered String answered by `request.settled_projection`, when set.
+    projection_output: String?{None},
 }
 
 // The `allocator:` policy of the entry package of `load`
 // (jet_driver_parse_program_allocator); the system heap when it has none.
-jet_driver_entry_allocator: fn(load: JetDriverLoadResult) -> AllocatorPolicy {
+entry_allocator: fn(load: LoadResult) -> target_facts.AllocatorPolicy {
     loop package in load.packages {
         if package.identity == load.package_identity { return package.allocator_policy.copy() }
     }
-    AllocatorPolicy.HostedDefault
+    target_facts.AllocatorPolicy.HostedDefault
 }
 
 // The `log:` level filter of the entry package of `load`; "" when it has
 // none.
-jet_driver_entry_log: fn(load: JetDriverLoadResult) -> String {
+entry_log: fn(load: LoadResult) -> String {
     loop package in load.packages {
         if package.identity == load.package_identity { return package.log_filter.copy() }
     }
@@ -1310,7 +1341,7 @@ jet_driver_entry_log: fn(load: JetDriverLoadResult) -> String {
 }
 
 // The `policy.harden` of the entry package of `load`.
-jet_driver_entry_harden: fn(load: JetDriverLoadResult) -> Bool {
+entry_harden: fn(load: LoadResult) -> Bool {
     loop package in load.packages {
         if package.identity == load.package_identity { return package.policy_harden }
     }
@@ -1320,7 +1351,7 @@ jet_driver_entry_harden: fn(load: JetDriverLoadResult) -> Bool {
 // The all-phases diagnostic mode (`--keep-going`, read
 // by the CLI). Its output is never shipped: a failed item is
 // recorded and replaced by a typed trap so every later phase still runs.
-JetDriverKeepGoing: struct {
+KeepGoing: struct {
     // Traps an earlier run asked for after it crashed inside one function,
     // `<phase>:<name>@<position>`: `lower` positions index the lowering
     // list, `emit` positions the optimized program's functions (the
@@ -1328,33 +1359,40 @@ JetDriverKeepGoing: struct {
     skip: [String],
 }
 
-jet_driver_source_identity: fn(package_identity: String, path: String) -> String {
+source_identity2: fn(package_identity: String, path: String) -> String {
     "source:{package_identity.len()}:{package_identity}:{path}"
 }
 
-jet_driver_module_identity: fn(package_identity: String, path: String) -> String {
+module_identity2: fn(package_identity: String, path: String) -> String {
     "module:{package_identity.len()}:{package_identity}:{path}"
 }
 
-jet_driver_source_segments: fn(path: String, source: String) -> [SemaSourceSegment] {
+// A source unit's identity: an embedded Core unit is keyed by its module
+// name, so moving its file changes no key; any other unit by its path.
+unit_source_identity: fn(unit: SourceUnit) -> String {
+    if unit_is_embedded(unit) { return source_identity2(unit.package_identity, unit.module_name) }
+    source_identity2(unit.package_identity, unit.path)
+}
+
+source_segments2: fn(path: String, source: String) -> [shared3.SourceSegment] {
     bytes: source.bytes()
     ^line_starts: [Int]{0}
     loop index in 0..<bytes.len() {
         if bytes[index] == (U8{10}) { line_starts.push(index + 1) }
     }
-    [SemaSourceSegment{generated: Span{start: 0, end: bytes.len()}, source_file: path.copy(), source_start: 0, line_starts: line_starts, origin: SemaSourceOrigin.Snapshot, source_hash: "sha256:{sha256_hex(source)}"}]
+    [shared3.SourceSegment{generated: foundation.Span{start: 0, end: bytes.len()}, source_file: path.copy(), source_start: 0, line_starts: line_starts, origin: shared3.SourceOrigin.Snapshot, source_hash: "sha256:{sha256.hex2(source)}"}]
 }
 
 // A loaded unit's one segment before its parse, `length` source bytes long:
 // `line_starts` stays empty until the parse wave hands over the lexer's
 // newline table (Loader `jet_driver_take_line_starts`), so the catalog
 // never scans a file.
-jet_driver_unparsed_source_segments: fn(path: String, length: Int, origin: SemaSourceOrigin) -> [SemaSourceSegment] {
-    [SemaSourceSegment{generated: Span{start: 0, end: length}, source_file: path.copy(), source_start: 0, line_starts: [Int]{}, origin: origin}]
+unparsed_source_segments: fn(path: String, length: Int, origin: shared3.SourceOrigin) -> [shared3.SourceSegment] {
+    [shared3.SourceSegment{generated: foundation.Span{start: 0, end: length}, source_file: path.copy(), source_start: 0, line_starts: [Int]{}, origin: origin}]
 }
 
-jet_driver_unparsed_source_segments_hashed: fn(path: ^^String, length: Int, origin: ^^SemaSourceOrigin, source_hash: ^^String) -> [SemaSourceSegment] {
-    [SemaSourceSegment{generated: Span{start: 0, end: length}, source_file: path, source_start: 0, line_starts: [Int]{}, origin: origin, source_hash: source_hash}]
+unparsed_source_segments_hashed: fn(path: ^^String, length: Int, origin: ^^shared3.SourceOrigin, source_hash: ^^String) -> [shared3.SourceSegment] {
+    [shared3.SourceSegment{generated: foundation.Span{start: 0, end: length}, source_file: path, source_start: 0, line_starts: [Int]{}, origin: origin, source_hash: source_hash}]
 }
 
 // The path a checked source carries through the compile: its source and
@@ -1363,7 +1401,7 @@ jet_driver_unparsed_source_segments_hashed: fn(path: ^^String, length: Int, orig
 // outside it (a path dependency beside the entry package) relative to the
 // root through `..` segments, so compiler output never depends on where the
 // project is checked out. A relative path is returned unchanged.
-jet_driver_display_path: fn(entry_root: String, path: String) -> String {
+display_path: fn(entry_root: String, path: String) -> String {
     // copy: the display path is a new owned String. With no entry root it equals `path`, a read
     // parameter that the caller keeps (a source-file row), so the result needs its own text.
     if entry_root.len() == 0 { return path.copy() }
@@ -1372,8 +1410,8 @@ jet_driver_display_path: fn(entry_root: String, path: String) -> String {
     if path.starts_with(prefix) { return path.slice(prefix.len(), path.len()) }
     // copy: a path the entry root cannot name relatively stays as the caller's text.
     if !path.starts_with("/") || !entry_root.starts_with("/") { return path.copy() }
-    root_parts: jet_driver_path_segments(entry_root)
-    path_parts: jet_driver_path_segments(path)
+    root_parts: path_segments(entry_root)
+    path_parts: path_segments(path)
     ^common: 0
     loop common < root_parts.len() && common < path_parts.len() && root_parts[common] == path_parts[common] {
         common += 1
@@ -1384,18 +1422,9 @@ jet_driver_display_path: fn(entry_root: String, path: String) -> String {
     parts.join("/")
 }
 
-// The non-empty `/`-separated segments of a path.
-jet_driver_path_segments: fn(path: String) -> [String] {
-    ^segments: [String]{}
-    loop segment in path.split("/").to_list() {
-        if segment.len() > 0 { segments.push(segment) }
-    }
-    segments
-}
-
 // The canonical path a display path names (the inverse of
 // `jet_driver_display_path`); authority checks compare physical paths.
-jet_driver_physical_path: fn(entry_root: String, display: String) -> String {
+physical_path2: fn(entry_root: String, display: String) -> String {
     // copy: the physical path is a new owned String. For an absolute display it equals `display`, a
     // read parameter that the caller keeps, so the result needs its own text.
     if entry_root.len() == 0 || display.starts_with("/") { return display.copy() }
@@ -1405,8 +1434,8 @@ jet_driver_physical_path: fn(entry_root: String, display: String) -> String {
     if !display.starts_with("../") {
         return if entry_root.ends_with("/") { "{entry_root}{display}" } else { "{entry_root}/{display}" }
     }
-    ^parts: jet_driver_path_segments(entry_root)
-    loop segment in jet_driver_path_segments(display) {
+    ^parts: path_segments(entry_root)
+    loop segment in path_segments(display) {
         if segment != ".." { parts.push(segment) } else if parts.len() > 0 { ^_: parts.pop() }
     }
     joined: parts.join("/")
@@ -1414,75 +1443,76 @@ jet_driver_physical_path: fn(entry_root: String, display: String) -> String {
 }
 
 // The canonical path of the snapshot's entry root, or "" when it names none.
-jet_driver_entry_root_path: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> String {
+entry_root_path: fn(snapshot: AuthorizedSourceSnapshot) -> String {
     loop root in snapshot.roots {
         if root.identity == snapshot.entry_root_identity { return root.canonical_path.copy() }
     }
     ""
 }
 
-jet_driver_diagnostic: fn(code: String, span: Span, what: String, why: String, fix: String) -> Diagnostic {
-    diagnostic_from_registry(code, Val(span), what, why, fix)
+diagnostic2: fn(code: String, span: foundation.Span, what: String, why: String, fix: String) -> foundation.Diagnostic {
+    diagnostics_mod.diagnostic_from_registry(code, Val(span), what, why, fix)
 }
 
-jet_driver_diagnostic_without_span: fn(code: String, what: String, why: String, fix: String) -> Diagnostic {
-    diagnostic_from_registry(code, None, what, why, fix)
+diagnostic_without_span: fn(code: String, what: String, why: String, fix: String) -> foundation.Diagnostic {
+    diagnostics_mod.diagnostic_from_registry(code, None, what, why, fix)
 }
 
 // A diagnostic worded entirely by its registry row.
-jet_driver_row_diagnostic: fn(code: String, span: Span?) -> Diagnostic {
+row_diagnostic: fn(code: String, span: foundation.Span?) -> foundation.Diagnostic {
     // Unreachable: the callers (Loader/CoreMembers.jet, Loader/InlinePackages.jet
     // and Loader/PackageRoot.jet) pass only the literal codes E1013, E1360,
     // E1361, E1362 and E1363, each a row of Compiler/Prelude/Diagnostics.jet.
-    row: diagnostic_registry_row_of(code)
-    diagnostic_from_registry(code, span, row.what, row.why, row.fix)
+    row: foundation.diagnostic_registry_row_of(code)
+    diagnostics_mod.diagnostic_from_registry(code, span, row.what, row.why, row.fix)
 }
 
-jet_driver_diagnostic_at_source: fn(code: String, span: Span?, source_path: String, aggregate_source_offset: Int, what: String, why: String, fix: String) -> Diagnostic {
-    diagnostic: diagnostic_from_registry(code, span, what, why, fix)
-    diagnostic_with_source_path(diagnostic, source_path, aggregate_source_offset)
+diagnostic_at_source: fn(code: String, span: foundation.Span?, source_path: String, aggregate_source_offset: Int, what: String, why: String, fix: String) -> foundation.Diagnostic {
+    diagnostic: diagnostics_mod.diagnostic_from_registry(code, span, what, why, fix)
+    diagnostic_mod.with_source_path(diagnostic, source_path, aggregate_source_offset)
 }
 
-jet_driver_build_source_index: fn(source_units: [JetDriverSourceUnit]) -> JetDriverSourceIndexResult {
-    ^index: JetDriverSourceIndex{
-        identities: name_column_table(source_units.len()),
-        identity_rows: name_column(source_units.len()),
-        paths: name_column_table(source_units.len()),
-        path_rows: name_column(source_units.len()),
-        modules: name_column_table(source_units.len()),
+build_source_index: fn(source_units: [SourceUnit]) -> SourceIndexResult {
+    ^index: SourceIndex{
+        identities: names.name_column_table(source_units.len()),
+        identity_rows: names.name_column(source_units.len()),
+        paths: names.name_column_table(source_units.len()),
+        path_rows: names.name_column(source_units.len()),
+        modules: names.name_column_table(source_units.len()),
         module_rows: [Int:Int]{},
     }
-    ^diagnostics: [Diagnostic]{}
+    ^diagnostics: [foundation.Diagnostic]{}
     loop (row, unit) in source_units {
-        identity: jet_driver_source_identity(unit.package_identity, unit.path)
+        identity: unit_source_identity(unit)
         ^valid: true
         if unit.package_identity.len() == 0 {
-            diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a source unit has no package identity", "module identities must be scoped to the package selected by the loader", "resolve the package identity from its authorized manifest"))
+            diagnostics.push(diagnostic_without_span("E0003", "a source unit has no package identity", "module identities must be scoped to the package selected by the loader", "resolve the package identity from its authorized manifest"))
             valid = false
         }
         if unit.module_name.len() == 0 {
-            diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a source unit has no module identity", "every loaded source belongs to one named module", "derive a module name from the checked source path"))
+            diagnostics.push(diagnostic_without_span("E0003", "a source unit has no module identity", "every loaded source belongs to one named module", "derive a module name from the checked source path"))
             valid = false
         }
         if unit.path.len() == 0 || unit.relative_path.len() == 0 {
-            diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a source unit has no canonical path", "source identity and diagnostics require a stable path inside one authority root", "supply the canonical path and root-relative path selected by the native authority adapter"))
+            diagnostics.push(diagnostic_without_span("E0003", "a source unit has no canonical path", "source identity and diagnostics require a stable path inside one authority root", "supply the canonical path and root-relative path selected by the native authority adapter"))
             valid = false
         }
-        if name_column_get(index.identities, index.identity_rows, identity) != None {
-            diagnostics.push(jet_driver_diagnostic_without_span("E0105", "the source unit identity is duplicated", "one package path identifies exactly one source unit", "remove the duplicate source unit"))
+        if names.name_column_get(index.identities, index.identity_rows, identity) != None {
+            diagnostics.push(diagnostic_without_span("E0105", "the source unit identity is duplicated", "one package path identifies exactly one source unit", "remove the duplicate source unit"))
             valid = false
         }
-        if name_column_get(index.paths, index.path_rows, unit.path) != None {
-            diagnostics.push(jet_driver_diagnostic_without_span("E0105", "the canonical source path is duplicated", "one path identifies exactly one checked source record", "keep only one source record for this canonical path"))
+        if names.name_column_get(index.paths, index.path_rows, unit.path) != None {
+            diagnostics.push(diagnostic_without_span("E0105", "the canonical source path is duplicated", "one path identifies exactly one checked source record", "keep only one source record for this canonical path"))
             valid = false
         }
         if valid {
-            name_column_set(^index.identities, ^index.identity_rows, identity, row)
-            name_column_set(^index.paths, ^index.path_rows, unit.path, row)
-            slot: name_pair_slot(^index.modules, unit.package_identity, unit.module_name)
+            names.name_column_set(^index.identities, ^index.identity_rows, identity, row)
+            names.name_column_set(^index.paths, ^index.path_rows, unit.path, row)
+            slot: names.name_pair_slot(^index.modules, unit.package_identity, unit.module_name)
             index.module_rows[slot] = if index.module_rows.get(slot) == None { row } else { -1 }
         }
     }
     complete: diagnostics.len() == 0
-    JetDriverSourceIndexResult{index: index, diagnostics: diagnostics, complete: complete}
+    SourceIndexResult{index: index, diagnostics: diagnostics, complete: complete}
+}
 }

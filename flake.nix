@@ -24,11 +24,6 @@
         };
         jetR = pkgs.rWrapper.override { packages = [ pkgs.rPackages.jsonlite ]; };
 
-        # User FFI helpers opt into this compiler/sysroot explicitly
-        # (JET_RUST_MUSL_TOOLCHAIN). Other `extern rust` bridge builds use
-        # nixpkgs' source-built rustc: its metadata is not interchangeable with
-        # upstream std. Jet itself builds with no Rust. Both inputs pin the same
-        # compiler version; no ambient rustup needed.
         jetHasMuslHelpers = system == "x86_64-linux";
         jetRustToolchain = pkgs.rust-bin.stable.${pkgs.rustc.version}.default.override {
           targets = [
@@ -37,13 +32,6 @@
           ] ++ pkgs.lib.optional jetHasMuslHelpers "x86_64-unknown-linux-musl";
         };
         jetMuslCC = pkgs.pkgsCross.musl64.stdenv.cc;
-        jetMuslLinker = "${jetMuslCC}/bin/x86_64-unknown-linux-musl-cc";
-        jetMuslAR = "${jetMuslCC.bintools}/bin/x86_64-unknown-linux-musl-ar";
-        jetRustHelperHook = pkgs.lib.optionalString jetHasMuslHelpers ''
-          export JET_RUST_MUSL_TOOLCHAIN="${jetRustToolchain}"
-          export JET_RUST_MUSL_LINKER="${jetMuslLinker}"
-          export JET_RUST_MUSL_AR="${jetMuslAR}"
-        '';
 
         # Tools `jet build`/`jet run` shell out to; rustc only builds user `extern rust`.
         jetRuntimePath = pkgs.lib.makeBinPath [
@@ -105,11 +93,6 @@
             # ForeignLink.jet): its find_folder search looks on LIBRARY_PATH. The C
             # compiler's own -L flags come first, so host links keep glibc.
             LIBRARY_PATH = "${pkgs.pkgsStatic.musl}/lib";
-          }
-          // pkgs.lib.optionalAttrs jetHasMuslHelpers {
-            JET_RUST_MUSL_TOOLCHAIN = "${jetRustToolchain}";
-            JET_RUST_MUSL_LINKER = jetMuslLinker;
-            JET_RUST_MUSL_AR = jetMuslAR;
           };
         # pkgs.vitejs calls fetchPnpmDeps without pinning `pnpm`, defaulting
         # to pnpm_11 (fetcherVersion 3), which nixpkgs rejects; pin pnpm_10.
@@ -149,7 +132,6 @@
             set -euo pipefail
             bin="''${${variable}:-}"
             export PATH="${jetRuntimePath}:$PATH"
-            ${jetRustHelperHook}
             ${jetRuntimeLibraryHook}
             # `jet` runs only the engine beside it or the one JETPACK_BIN
             # names, never a `jetpack` on PATH: an admitted $JET runs $JETPACK.

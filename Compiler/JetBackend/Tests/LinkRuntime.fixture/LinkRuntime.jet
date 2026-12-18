@@ -19,11 +19,16 @@
 // `main` after the runtime: they may differ only in the ELF and program
 // headers and at the image's `main` places.
 use {
-    jet_backend.[LINK_BASE, LINK_EHDR_SIZE, LINK_G_FILE, LINK_PHDR_SIZE, LINK_R_64, LINK_RUN_BASE, X64ResidentLinkRequest, link_context, link_executable_image, link_image_view, link_load_inputs, link_s64, link_synth, link_synth_code, link_synth_function, link_synth_object, link_u32, x64_link_executable, x64_link_runtime_image, x64_link_runtime_pack, x64_link_with_runtime_image]
-    jet_foundation.[compiler_threads_single]
+    backend: jet_backend.common
+    threads: jet_foundation.threads
     files: core.files
     process: core.process
     time: core.time
+}
+use {
+    memory_link: jet_backend.memory_link
+    runtime_pack: jet_backend.runtime_pack
+    static_link: jet_backend.static_link
 }
 
 // Whether the first argument is the mode flag `name`.
@@ -57,17 +62,17 @@ lr_status: fn(args: [String]) -> Int {
     read_ms: read_started.elapsed_millis()
     started: time.instant()
     result: if {
-        lr_mode(args, "--pack") -> x64_link_runtime_pack(names, bufs, [String]{})
+        lr_mode(args, "--pack") -> runtime_pack.x64_link_runtime_pack(names, bufs, [String]{})
         lr_mode(args, "--image") -> {
             pack: bufs.pop() ?? return 66
-            x64_link_runtime_image(names[0], pack, compiler_threads_single())
+            runtime_pack.x64_link_runtime_image(names[0], pack, threads.compiler_threads_single())
         }
         lr_mode(args, "--bind") -> {
             program: bufs.pop() ?? return 66
             image: bufs.pop() ?? return 66
-            x64_link_with_runtime_image(names[1], program, image)
+            memory_link.x64_link_with_runtime_image(names[1], program, image)
         }
-        else -> x64_link_executable(names, bufs, LINK_BASE, compiler_threads_single(), true, [String]{})
+        else -> static_link.x64_link_executable(names, bufs, backend.LINK_BASE, threads.compiler_threads_single(), true, [String]{})
     }
     link_ms: started.elapsed_millis()
     if result.errors.len() > 0 {
@@ -100,30 +105,30 @@ lr_image_compare: fn(pack_path: String, image_path: String) -> Int {
         return 66
     }
     ^exports: [String]{}
-    ^p: link_context([[U8]]{pack.copy()}, LINK_RUN_BASE)
-    link_load_inputs(^p, [String]{pack_path})
+    ^p: backend.link_context([[U8]]{pack.copy()}, backend.LINK_RUN_BASE)
+    backend.link_load_inputs(^p, [String]{pack_path})
     loop g in 0..<p.g_name.len() {
-        if p.g_kind[g] == LINK_G_FILE && p.g_alias[g] < 0 && p.g_section[g] >= 0 {
+        if p.g_kind[g] == backend.LINK_G_FILE && p.g_alias[g] < 0 && p.g_section[g] >= 0 {
             exports.push(p.g_name[g].copy())
         }
     }
-    ^stub: link_synth()
-    link_synth_function(^stub, "main")
-    link_synth_code(^stub, [Int]{0xc3})
-    request: X64ResidentLinkRequest?{Val(X64ResidentLinkRequest{runtime_input: 0, callable_exports: exports})}
-    linked: link_executable_image([String]{pack_path, "stub.o"}, [[U8]]{pack.move(), link_synth_object(stub)}, LINK_RUN_BASE, request, compiler_threads_single(), true, None, [String]{})
+    ^stub: backend.link_synth()
+    backend.link_synth_function(^stub, "main")
+    backend.link_synth_code(^stub, [Int]{0xc3})
+    request: static_link.X64ResidentLinkRequest?{Val(static_link.X64ResidentLinkRequest{runtime_input: 0, callable_exports: exports})}
+    linked: static_link.link_executable_image([String]{pack_path, "stub.o"}, [[U8]]{pack.move(), static_link.link_synth_object(stub)}, backend.LINK_RUN_BASE, request, threads.compiler_threads_single(), true, None, [String]{})
     reference: linked.image.bytes
     if linked.image.errors.len() > 0 {
         loop error in linked.image.errors { print("reference link: {error}") }
         return 1
     }
-    ^c: link_context([[U8]]{[U8]{}, image}, LINK_RUN_BASE)
-    view: link_image_view(^c, 1, 0, 0)
+    ^c: backend.link_context([[U8]]{[U8]{}, image}, backend.LINK_RUN_BASE)
+    view: memory_link.link_image_view(^c, 1, 0, 0)
     if c.errors.len() > 0 {
         loop error in c.errors { print("image: {error}") }
         return 1
     }
-    headers: LINK_EHDR_SIZE + LINK_PHDR_SIZE * view.phnum
+    headers: backend.LINK_EHDR_SIZE + backend.LINK_PHDR_SIZE * view.phnum
     ^header_bytes: 0
     ^site_bytes: 0
     ^gap_bytes: 0
@@ -138,9 +143,9 @@ lr_image_compare: fn(pack_path: String, image_path: String) -> Int {
         // has its stub `main` there).
         ^loaded: false
         loop k in 0..<view.phnum {
-            h: view.phoff + LINK_PHDR_SIZE * k
-            offset: link_s64(c.bufs, 1, h + 8)
-            if link_u32(c.bufs, 1, h) == 1 && at >= offset && at < offset + link_s64(c.bufs, 1, h + 32) {
+            h: view.phoff + backend.LINK_PHDR_SIZE * k
+            offset: backend.link_s64(c.bufs, 1, h + 8)
+            if backend.link_u32(c.bufs, 1, h) == 1 && at >= offset && at < offset + backend.link_s64(c.bufs, 1, h + 32) {
                 loaded = true
             }
         }
@@ -151,7 +156,7 @@ lr_image_compare: fn(pack_path: String, image_path: String) -> Int {
         ^site: false
         loop k in 0..<view.sites.len().div_nonneg(3) {
             start: view.sites[3 * k] - view.base
-            width: if view.sites[3 * k + 1] == LINK_R_64 { 8 } else { 4 }
+            width: if view.sites[3 * k + 1] == backend.LINK_R_64 { 8 } else { 4 }
             if at >= start && at < start + width { site = true }
         }
         if site {

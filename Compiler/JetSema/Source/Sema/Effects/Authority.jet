@@ -8,118 +8,155 @@
 // on and run in place (`.run()`, `.run_checked()`, `.plan()` yield plain
 // data), never stored, returned, or passed. Approved Core authority boundary
 // arguments are delegations, not escapes.
-use jet_foundation.[
-    ast_name_is,
-    ast_name_text,
-    NameTable,
-    ASTTables,
-    BodyEffectScopeRegion,
-    CallArg,
-    Diagnostic,
-    ForKind,
-    Func,
-    Item,
-    MARKER_ON,
-    NamedSpan,
-    Span,
-    effect_scope_descriptor,
-    ExprNode,
-    StmtNode,
-    ast_expr_binary,
-    ast_expr_call,
-    ast_expr_call_value,
-    ast_expr_compare_chain,
-    ast_expr_copy,
-    ast_expr_deref,
-    ast_expr_enum_lit,
-    ast_expr_err,
-    ast_expr_field,
-    ast_expr_ident,
-    ast_expr_if,
-    ast_expr_index,
-    ast_expr_kind,
-    ast_expr_lambda,
-    ast_expr_list_lit,
-    ast_expr_map_lit,
-    ast_expr_member_spread,
-    ast_expr_method_call,
-    ast_expr_ok,
-    ast_expr_opt_field,
-    ast_expr_opt_method_call,
-    ast_expr_or_fallback,
-    ast_expr_paren,
-    ast_expr_pattern_test,
-    ast_expr_pipe,
-    ast_expr_place,
-    ast_expr_present,
-    ast_expr_ptr_from_addr,
-    ast_expr_range,
-    ast_expr_raw_of,
-    ast_expr_slice,
-    ast_expr_span,
-    ast_expr_spread,
-    ast_expr_str,
-    ast_expr_struct_lit,
-    ast_expr_tainted,
-    ast_expr_try,
-    ast_expr_tuple_lit,
-    ast_expr_typed_lit,
-    ast_expr_unary,
-    ast_stmt_assign,
-    ast_stmt_assume_det,
-    ast_stmt_authority_scope,
-    ast_stmt_break_label_value,
-    ast_stmt_break_value,
-    ast_stmt_comptime_if,
-    ast_stmt_comptime_switch,
-    ast_stmt_context_block,
-    ast_stmt_counted_loop,
-    ast_stmt_defer,
-    ast_stmt_defer_close,
-    ast_stmt_expr,
-    ast_stmt_for,
-    ast_stmt_impure,
-    ast_stmt_kind,
-    ast_stmt_layout,
-    ast_stmt_live,
-    ast_stmt_loop,
-    ast_stmt_policy,
-    ast_stmt_reactive,
-    ast_stmt_region,
-    ast_stmt_return,
-    ast_stmt_scope_member,
-    ast_stmt_shield,
-    ast_stmt_switch,
-    ast_stmt_switched,
-    ast_stmt_task_group,
-    ast_stmt_transact,
-    ast_stmt_unsafe,
-    ast_stmt_val,
-    ast_stmt_while,
-    ast_stmt_yield,
-    Interner,
-    InternerDelta,
-    interner,
-    ast_view_owned,
-]
+use names_mod: jet_foundation.names
+use {
+    body_mod: jet_foundation.body
+    declarations_mod: jet_foundation.declarations_mod
+    effect_scope: jet_foundation.effect_scope
+    foundation: jet_foundation.common
+    items_mod: jet_foundation.items
+    marker_names: jet_foundation.marker_names
+    overlay: jet_foundation.overlay
+}
 
-sema_authority_bare: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode, handle: String) -> Bool {
-    if ast_expr_kind(tables, expr) == .Ident { return ast_name_text(ast_names, ast_expr_ident(tables, expr).name) == handle }
+bare2: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode, handle: String) -> Bool {
+    if foundation.ast_expr_kind(tables, expr) == .Ident { return names_mod.ast_name_text(ast_names, foundation.ast_expr_ident(tables, expr).name) == handle }
     false
 }
 
-sema_authority_args_escape: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, args: [CallArg], handle: String, skip_boundary: Bool) -> Span? {
-    loop argument in args {
+module_is: fn(graph: shared3.RegistrationGraph, raw: String, expected: String) -> Bool {
+    if shared3.registration_module_index_text(graph, raw) == .Val(target_index) {
+        return graph.modules[target_index].module_name == expected
+    }
+    raw == expected
+}
+
+// Whether `receiver.method(...)` resolves to `core.process.run`, whose
+// `authority: Authority?` parameter is an approved Core boundary consumer that
+// executes synchronously and returns plain receipt data holding no rights.
+is_process_run_method: fn(graph: shared3.RegistrationGraph, module_index: Int, ast_names: names_mod.NameTable, tables: foundation.ASTTables, receiver: foundation.ExprNode, method: names_mod.Name) -> Bool {
+    if !names_mod.ast_name_is(ast_names, method, "run") { return false }
+    if module_index < 0 || module_index >= graph.modules.len() { return false }
+    if foundation.ast_expr_kind(tables, receiver) == .Ident {
+        alias: names_mod.ast_name_text(ast_names, foundation.ast_expr_ident(tables, receiver).name)
+        if shared3.core_registration_import(ast_names, graph.modules[module_index], graph.module_table, alias) == .Val(imported) {
+            return imported.item == None && module_is(graph, imported.module_name, "core.process")
+        }
+        return false
+    }
+    if foundation.ast_expr_kind(tables, receiver) == .Field {
+        field_view: foundation.ast_expr_field(tables, receiver)
+        if !names_mod.ast_name_is(ast_names, field_view.member, "process") { return false }
+        if foundation.ast_expr_kind(tables, field_view.base) != .Ident { return false }
+        alias: names_mod.ast_name_text(ast_names, foundation.ast_expr_ident(tables, field_view.base).name)
+        if alias == "core" { return true }
+        if shared3.core_registration_import(ast_names, graph.modules[module_index], graph.module_table, alias) == .Val(imported) {
+            return imported.item == None && module_is(graph, imported.module_name, "core")
+        }
+        return false
+    }
+    false
+}
+
+is_process_run_call: fn(graph: shared3.RegistrationGraph, module_index: Int, ast_names: names_mod.NameTable, call: foundation.Call) -> Bool {
+    if module_index < 0 || module_index >= graph.modules.len() { return false }
+    if call.args.len() < 2 {
+        ^has_authority_label: false
+        loop argument in call.args {
+            if argument.label == .Val(label) && names_mod.ast_name_is(ast_names, label.name, "authority") {
+                has_authority_label = true
+                break
+            }
+        }
+        if !has_authority_label { return false }
+    }
+    alias: names_mod.ast_name_text(ast_names, call.name)
+    if shared3.core_registration_import(ast_names, graph.modules[module_index], graph.module_table, alias) == .Val(imported) {
+        return (imported.item ?? "") == "run" && module_is(graph, imported.module_name, "core.process")
+    }
+    false
+}
+
+is_boundary_slot: fn(ast_names: names_mod.NameTable, argument: foundation.CallArg, index: Int, boundary_index: Int, boundary_label: String) -> Bool {
+    if boundary_index < 0 { return false }
+    if argument.label == .Val(label) { return names_mod.ast_name_text(ast_names, label.name) == boundary_label }
+    index == boundary_index
+}
+
+// Unwraps grouping parentheses and `Val(...)` optional constructors around an
+// authority argument passed to a Core `Authority?` boundary parameter.
+unwrap_boundary_expr: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode) -> foundation.ExprNode {
+    ^current: expr
+    loop {
+        kind: foundation.ast_expr_kind(tables, current)
+        if kind == .Paren {
+            current = foundation.ast_expr_paren(tables, current).value
+            skip
+        }
+        if kind == .Present {
+            current = foundation.ast_expr_present(tables, current).value
+            skip
+        }
+        if kind == .Call {
+            call: foundation.ast_expr_call(tables, current).call
+            if names_mod.ast_name_is(ast_names, call.name, "Val") && call.args.len() == 1 {
+                current = call.args[0].expr
+                skip
+            }
+        }
+        if kind == .EnumLit {
+            lit: foundation.ast_expr_enum_lit(tables, current)
+            if names_mod.ast_name_is(ast_names, lit.variant, "Val") && lit.args.len() == 1 {
+                if lit.args[0] == {
+                    .Positional(inner) -> { current = inner; skip }
+                    .Named(_, inner) -> { current = inner; skip }
+                }
+            }
+        }
+        break
+    }
+    current
+}
+
+// Checks only the non-receiver arguments inside a `.with(...)`/`.without(...)`
+// chain handed to an approved Core boundary parameter, so the chain itself is
+// accepted while any escaping use inside its arguments is still caught.
+chain_args_escape: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode, handle: String) -> foundation.Span? {
+    if foundation.ast_expr_kind(tables, expr) == .Paren {
+        return chain_args_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, foundation.ast_expr_paren(tables, expr).value, handle)
+    }
+    if foundation.ast_expr_kind(tables, expr) == .MethodCall {
+        view: foundation.ast_expr_method_call(tables, expr)
+        in_receiver: chain_args_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, view.receiver, handle)
+        if in_receiver != None { return in_receiver }
+        loop argument in view.args {
+            found: expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, argument.expr, handle)
+            if found != None { return found }
+        }
+    }
+    None
+}
+
+args_escape: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, args: [foundation.CallArg], handle: String, skip_boundary: Bool, boundary_index: Int, boundary_label: String) -> foundation.Span? {
+    loop (arg_index, argument) in args {
         if skip_boundary && argument.flags.authority_boundary { skip }
-        found: sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, argument.expr, handle)
+        if skip_boundary && is_boundary_slot(ast_names, argument, arg_index, boundary_index, boundary_label) {
+            inner: unwrap_boundary_expr(ast_names, tables, argument.expr)
+            if chain_rooted(ast_names, tables, inner, handle, [String]{}) {
+                in_chain: chain_args_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle)
+                if in_chain != None { return in_chain }
+                skip
+            }
+        }
+        found: expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, argument.expr, handle)
         if found != None { return found }
     }
     None
 }
 
-sema_authority_exprs_escape: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, values: [ExprNode], handle: String) -> Span? {
+exprs_escape: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, values: [foundation.ExprNode], handle: String) -> foundation.Span? {
     loop value in values {
-        found: sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, value, handle)
+        found: expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle)
         if found != None { return found }
     }
     None
@@ -128,265 +165,267 @@ sema_authority_exprs_escape: fn(type_table: Interner, type_delta: ^[InternerDelt
 // The span of the first escaping use of `handle` in `expr`. A chain rooted at
 // the bare handle is an in-place use, but its arguments and index are still
 // value positions.
-sema_authority_expr_escape: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expr: ExprNode, handle: String) -> Span? {
-    if ast_expr_kind(tables, expr) == {
+expr_escape: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode, handle: String) -> foundation.Span? {
+    if foundation.ast_expr_kind(tables, expr) == {
         .Ident -> {
-            ident_view: ast_expr_ident(tables, expr)
+            ident_view: foundation.ast_expr_ident(tables, expr)
             name: ident_view.name
             span: ident_view.span
-            if ast_name_text(ast_names, name) == handle { Val(span) } else { None }
+            if names_mod.ast_name_text(ast_names, name) == handle { Val(span) } else { None }
         }
         .MethodCall -> {
-            method_call_view: ast_expr_method_call(tables, expr)
+            method_call_view: foundation.ast_expr_method_call(tables, expr)
             receiver: method_call_view.receiver
             method: method_call_view.method
             args: method_call_view.args
-            if sema_authority_bare(ast_names, tables, receiver, handle) {
-                return sema_authority_args_escape(type_table, ^type_delta, ast_names, tables, args.copy(), handle, false)
+            if bare2(ast_names, tables, receiver, handle) {
+                return args_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, args.copy(), handle, false, -1, "")
             }
-            found: sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, receiver, handle)
+            found: expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, receiver, handle)
             if found != None { return found }
-            if sema_authority_delegation(ast_names, tables, ast_name_text(ast_names, method), args.copy(), handle, [String]{}) { return None }
-            sema_authority_args_escape(type_table, ^type_delta, ast_names, tables, args.copy(), handle, true)
+            if delegation2(ast_names, tables, names_mod.ast_name_text(ast_names, method), args, handle, [String]{}) { return None }
+            boundary_index: if is_process_run_method(graph, module_index, ast_names, tables, receiver, method) { 1 } else { -1 }
+            args_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, args.copy(), handle, true, boundary_index, if boundary_index >= 0 { "authority" } else { "" })
         }
         .OptMethodCall -> {
-            opt_method_call_view: ast_expr_opt_method_call(tables, expr)
+            opt_method_call_view: foundation.ast_expr_opt_method_call(tables, expr)
             receiver: opt_method_call_view.receiver
             args: opt_method_call_view.args
-            if sema_authority_bare(ast_names, tables, receiver, handle) {
-                return sema_authority_args_escape(type_table, ^type_delta, ast_names, tables, args.copy(), handle, false)
+            if bare2(ast_names, tables, receiver, handle) {
+                return args_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, args.copy(), handle, false, -1, "")
             }
-            found: sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, receiver, handle)
+            found: expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, receiver, handle)
             if found != None { return found }
-            sema_authority_args_escape(type_table, ^type_delta, ast_names, tables, args.copy(), handle, true)
+            args_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, args.copy(), handle, true, -1, "")
         }
         .Field -> {
-            field_view: ast_expr_field(tables, expr)
+            field_view: foundation.ast_expr_field(tables, expr)
             base: field_view.base
-            if sema_authority_bare(ast_names, tables, base, handle) { return None }
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, base, handle)
+            if bare2(ast_names, tables, base, handle) { return None }
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, base, handle)
         }
         .OptField -> {
-            opt_field_view: ast_expr_opt_field(tables, expr)
+            opt_field_view: foundation.ast_expr_opt_field(tables, expr)
             base: opt_field_view.base
-            if sema_authority_bare(ast_names, tables, base, handle) { return None }
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, base, handle)
+            if bare2(ast_names, tables, base, handle) { return None }
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, base, handle)
         }
         .Deref -> {
-            deref_view: ast_expr_deref(tables, expr)
+            deref_view: foundation.ast_expr_deref(tables, expr)
             base: deref_view.value
-            if sema_authority_bare(ast_names, tables, base, handle) { return None }
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, base, handle)
+            if bare2(ast_names, tables, base, handle) { return None }
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, base, handle)
         }
         .Try -> {
-            try_view: ast_expr_try(tables, expr)
+            try_view: foundation.ast_expr_try(tables, expr)
             value: try_view.value
             context: try_view.context
-            if !sema_authority_bare(ast_names, tables, value, handle) {
-                found: sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, value, handle)
+            if !bare2(ast_names, tables, value, handle) {
+                found: expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle)
                 if found != None { return found }
             }
-            if context == .Val(note) { return sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, note, handle) }
+            if context == .Val(note) { return expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, note, handle) }
             None
         }
         .Index -> {
-            index_view: ast_expr_index(tables, expr)
+            index_view: foundation.ast_expr_index(tables, expr)
             base: index_view.base
             index: index_view.index
-            if !sema_authority_bare(ast_names, tables, base, handle) {
-                found: sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, base, handle)
+            if !bare2(ast_names, tables, base, handle) {
+                found: expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, base, handle)
                 if found != None { return found }
             }
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, index, handle)
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, index, handle)
         }
         .Unary -> {
-            unary_view: ast_expr_unary(tables, expr)
+            unary_view: foundation.ast_expr_unary(tables, expr)
             inner: unary_view.operand
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, inner, handle)
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle)
         }
         .RawOf -> {
-            raw_of_view: ast_expr_raw_of(tables, expr)
+            raw_of_view: foundation.ast_expr_raw_of(tables, expr)
             inner: raw_of_view.value
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, inner, handle)
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle)
         }
         .Copy -> {
-            copy_view: ast_expr_copy(tables, expr)
+            copy_view: foundation.ast_expr_copy(tables, expr)
             inner: copy_view.value
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, inner, handle)
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle)
         }
         .Place -> {
-            place_view: ast_expr_place(tables, expr)
+            place_view: foundation.ast_expr_place(tables, expr)
             inner: place_view.value
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, inner, handle)
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle)
         }
         .Tainted -> {
-            tainted_view: ast_expr_tainted(tables, expr)
+            tainted_view: foundation.ast_expr_tainted(tables, expr)
             inner: tainted_view.value
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, inner, handle)
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle)
         }
         .Present -> {
-            present_view: ast_expr_present(tables, expr)
+            present_view: foundation.ast_expr_present(tables, expr)
             inner: present_view.value
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, inner, handle)
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle)
         }
         .Ok -> {
-            ok_view: ast_expr_ok(tables, expr)
+            ok_view: foundation.ast_expr_ok(tables, expr)
             inner: ok_view.value
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, inner, handle)
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle)
         }
         .Err -> {
-            err_view: ast_expr_err(tables, expr)
+            err_view: foundation.ast_expr_err(tables, expr)
             inner: err_view.value
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, inner, handle)
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle)
         }
         .MemberSpread -> {
-            member_spread_view: ast_expr_member_spread(tables, expr)
+            member_spread_view: foundation.ast_expr_member_spread(tables, expr)
             inner: member_spread_view.base
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, inner, handle)
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle)
         }
         .Paren -> {
-            paren_view: ast_expr_paren(tables, expr)
+            paren_view: foundation.ast_expr_paren(tables, expr)
             inner: paren_view.value
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, inner, handle)
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle)
         }
         .Spread -> {
-            spread_view: ast_expr_spread(tables, expr)
+            spread_view: foundation.ast_expr_spread(tables, expr)
             inner: spread_view.value
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, inner, handle)
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle)
         }
         .PatternTest -> {
-            pattern_test_view: ast_expr_pattern_test(tables, expr)
+            pattern_test_view: foundation.ast_expr_pattern_test(tables, expr)
             subject: pattern_test_view.subject
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, subject, handle)
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, subject, handle)
         }
         .PtrFromAddr -> {
-            ptr_from_addr_view: ast_expr_ptr_from_addr(tables, expr)
+            ptr_from_addr_view: foundation.ast_expr_ptr_from_addr(tables, expr)
             addr: ptr_from_addr_view.addr
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, addr, handle)
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, addr, handle)
         }
         // A pipe binds its head to a hidden name, so the head is a value position.
         .Pipe -> {
-            pipe_view: ast_expr_pipe(tables, expr)
+            pipe_view: foundation.ast_expr_pipe(tables, expr)
             head: pipe_view.head
             steps: pipe_view.steps
-            found: sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, head, handle)
+            found: expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, head, handle)
             if found != None { return found }
-            sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, [loop step in steps { step.value }], handle)
+            exprs_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, [loop step in steps { step.value }], handle)
         }
         .Binary -> {
-            binary_view: ast_expr_binary(tables, expr)
+            binary_view: foundation.ast_expr_binary(tables, expr)
             left: binary_view.left
             right: binary_view.right
-            if sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, left, handle) == .Val(found) { Val(found) } else { sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, right, handle) }
+            if expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, left, handle) == .Val(found) { Val(found) } else { expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, right, handle) }
         }
         .CompareChain -> {
-            compare_chain_view: ast_expr_compare_chain(tables, expr)
+            compare_chain_view: foundation.ast_expr_compare_chain(tables, expr)
             operands: compare_chain_view.operands
-            sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, operands.copy(), handle)
+            exprs_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, operands.copy(), handle)
         }
         .Call -> {
-            call_view: ast_expr_call(tables, expr)
+            call_view: foundation.ast_expr_call(tables, expr)
             call: call_view.call
-            sema_authority_args_escape(type_table, ^type_delta, ast_names, tables, call.args, handle, true)
+            boundary_index: if is_process_run_call(graph, module_index, ast_names, call) { 1 } else { -1 }
+            args_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, call.args, handle, true, boundary_index, if boundary_index >= 0 { "authority" } else { "" })
         }
         .CallValue -> {
-            call_value_view: ast_expr_call_value(tables, expr)
+            call_value_view: foundation.ast_expr_call_value(tables, expr)
             callee: call_value_view.callee
             args: call_value_view.args
-            found: sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, callee, handle)
+            found: expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, callee, handle)
             if found != None { return found }
-            sema_authority_args_escape(type_table, ^type_delta, ast_names, tables, args.copy(), handle, true)
+            args_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, args.copy(), handle, true, -1, "")
         }
         .Slice -> {
-            slice_view: ast_expr_slice(tables, expr)
+            slice_view: foundation.ast_expr_slice(tables, expr)
             base: slice_view.base
             start: slice_view.start
             end: slice_view.end
             range: slice_view.range
-            found: sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, base, handle)
+            found: expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, base, handle)
             if found != None { return found }
-            if range == .Val(value) { return sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, value, handle) }
-            sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, [ExprNode]{start, end}, handle)
+            if range == .Val(value) { return expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle) }
+            exprs_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, [foundation.ExprNode]{start, end}, handle)
         }
         .Range -> {
-            range_view: ast_expr_range(tables, expr)
+            range_view: foundation.ast_expr_range(tables, expr)
             start: range_view.start
             end: range_view.end
-            if sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, start, handle) == .Val(found) { Val(found) } else { sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, end, handle) }
+            if expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, start, handle) == .Val(found) { Val(found) } else { expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, end, handle) }
         }
         .ListLit -> {
-            list_lit_view: ast_expr_list_lit(tables, expr)
+            list_lit_view: foundation.ast_expr_list_lit(tables, expr)
             elements: list_lit_view.elements
-            sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, elements.copy(), handle)
+            exprs_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, elements.copy(), handle)
         }
         .TupleLit -> {
-            tuple_lit_view: ast_expr_tuple_lit(tables, expr)
+            tuple_lit_view: foundation.ast_expr_tuple_lit(tables, expr)
             fields: tuple_lit_view.fields
-            sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, ([loop field in fields { field.value }]), handle)
+            exprs_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, ([loop field in fields { field.value }]), handle)
         }
         .MapLit -> {
-            map_lit_view: ast_expr_map_lit(tables, expr)
+            map_lit_view: foundation.ast_expr_map_lit(tables, expr)
             entries: map_lit_view.entries
             loop entry in entries {
-                found: sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, [ExprNode]{entry.key, entry.value}, handle)
+                found: exprs_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, [foundation.ExprNode]{entry.key, entry.value}, handle)
                 if found != None { return found }
             }
             None
         }
         .StructLit -> {
-            struct_lit_view: ast_expr_struct_lit(tables, expr)
+            struct_lit_view: foundation.ast_expr_struct_lit(tables, expr)
             fields: struct_lit_view.fields
-            sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, ([loop field in fields { field.value }]), handle)
+            exprs_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, ([loop field in fields { field.value }]), handle)
         }
         .TypedLit -> {
-            typed_lit_view: ast_expr_typed_lit(tables, expr)
+            typed_lit_view: foundation.ast_expr_typed_lit(tables, expr)
             body: typed_lit_view.body
             if body == {
-                .Fields(fields) -> sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, ([loop field in fields { field.value }]), handle)
-                .Elements(elements) -> sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, elements, handle)
+                .Fields(fields) -> exprs_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, ([loop field in fields { field.value }]), handle)
+                .Elements(elements) -> exprs_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, elements, handle)
                 .Entries(entries) -> {
                     loop entry in entries {
-                        found: sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, [ExprNode]{entry.key, entry.value}, handle)
+                        found: exprs_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, [foundation.ExprNode]{entry.key, entry.value}, handle)
                         if found != None { return found }
                     }
                     None
                 }
-                .Value(value) -> sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, value, handle)
+                .Value(value) -> expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle)
                 .ByteText(_) | .Empty -> None
             }
         }
         .EnumLit -> {
-            enum_lit_view: ast_expr_enum_lit(tables, expr)
+            enum_lit_view: foundation.ast_expr_enum_lit(tables, expr)
             args: enum_lit_view.args
             loop argument in args {
                 value: if argument == {
                     .Positional(positional) -> positional
                     .Named(_, named) -> named
                 }
-                found: sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, value, handle)
+                found: expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle)
                 if found != None { return found }
             }
             None
         }
         .OrFallback -> {
-            or_fallback_view: ast_expr_or_fallback(tables, expr)
+            or_fallback_view: foundation.ast_expr_or_fallback(tables, expr)
             value: or_fallback_view.value
             fallback: or_fallback_view.fallback
-            found: sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, value, handle)
+            found: expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle)
             if found != None { return found }
             if fallback == {
-                .Value(fallback_value) -> sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, fallback_value, handle)
+                .Value(fallback_value) -> expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, fallback_value, handle)
                 .Block(body, fallback_value, _) -> {
-                    in_body: sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body, handle)
+                    in_body: block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body, handle)
                     if in_body != None { return in_body }
                     if fallback_value == .Val(tail) {
-                        return sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, tail, handle)
+                        return expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, tail, handle)
                     }
                     None
                 }
                 .Return(fallback_value, _) -> {
                     if fallback_value == .Val(returned) {
-                        return sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, returned, handle)
+                        return expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, returned, handle)
                     }
                     None
                 }
@@ -394,328 +433,265 @@ sema_authority_expr_escape: fn(type_table: Interner, type_delta: ^[InternerDelta
             }
         }
         .Str -> {
-            str_view: ast_expr_str(tables, expr)
+            str_view: foundation.ast_expr_str(tables, expr)
             parts: str_view.parts
             loop part in parts {
                 if part == .Interp(value, _) {
-                    found: sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, value, handle)
+                    found: expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle)
                     if found != None { return found }
                 }
             }
             None
         }
         .If -> {
-            if_view: ast_expr_if(tables, expr)
+            if_view: foundation.ast_expr_if(tables, expr)
             condition: if_view.cond
             then_body: if_view.then_body
             then_value: if_view.then_value
             else_body: if_view.else_body
             else_value: if_view.else_value
-            found: sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, [ExprNode]{condition, then_value, else_value}, handle)
+            found: exprs_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, [foundation.ExprNode]{condition, then_value, else_value}, handle)
             if found != None { return found }
-            in_then: sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, then_body.copy(), handle)
+            in_then: block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, then_body.copy(), handle)
             if in_then != None { return in_then }
-            sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, else_body.copy(), handle)
+            block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, else_body.copy(), handle)
         }
         // A lambda that captures the handle can outlive the scope, unless a
         // parameter or take-name shadows it.
         .Lambda -> {
-            lambda_view: ast_expr_lambda(tables, expr)
+            lambda_view: foundation.ast_expr_lambda(tables, expr)
             lambda: lambda_view.lambda
             loop parameter in lambda.params {
-                if ast_name_text(ast_names, parameter.name) == handle { return None }
+                if names_mod.ast_name_text(ast_names, parameter.name) == handle { return None }
             }
             loop capture in lambda.take_names {
-                if ast_name_text(ast_names, capture.name) == handle { return None }
+                if names_mod.ast_name_text(ast_names, capture.name) == handle { return None }
             }
-            if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, tables, expr, handle) { Val(lambda.span) } else { None }
+            if shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, tables, expr, handle) { Val(lambda.span) } else { None }
         }
         .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .UnitLit | .Absent | .Todo | .NoElse | .ComptimeName | .TypeValue -> None
     }
 }
 
-sema_authority_block_escape: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, statements: [StmtNode], handle: String) -> Span? {
+block_escape: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, statements: [foundation.StmtNode], handle: String) -> foundation.Span? {
     loop statement in statements {
-        found: sema_authority_stmt_escape(type_table, ^type_delta, ast_names, tables, statement, handle)
+        found: stmt_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, statement, handle)
         if found != None { return found }
     }
     None
 }
 
-sema_authority_switched_erased: fn(name: String) -> Bool { name == "Off" }
-
-sema_authority_for_header_escape: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, kind: ForKind, handle: String) -> Span? {
-    ^step: ExprNode?{None}
+for_header_escape: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, kind: foundation.ForKind, handle: String) -> foundation.Span? {
+    ^step: foundation.ExprNode?{None}
     if kind == {
         .Range(start, end, range_step, _) -> {
-            found: sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, [ExprNode]{start, end}, handle)
+            found: exprs_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, [foundation.ExprNode]{start, end}, handle)
             if found != None { return found }
             step = range_step.copy()
         }
         .In(collection, in_step, _) | .InMut(collection, in_step, _) -> {
-            found: sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, collection, handle)
+            found: expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, collection, handle)
             if found != None { return found }
             step = in_step.copy()
         }
     }
-    if step == .Val(step_value) { return sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, step_value, handle) }
+    if step == .Val(step_value) { return expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, step_value, handle) }
     None
 }
 
-sema_authority_stmt_escape: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, statement: StmtNode, handle: String) -> Span? {
-    if ast_stmt_kind(tables, statement) == {
+stmt_escape: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, statement: foundation.StmtNode, handle: String) -> foundation.Span? {
+    if foundation.ast_stmt_kind(tables, statement) == {
         .Expr -> {
-            expr_view: ast_stmt_expr(tables, statement)
+            expr_view: foundation.ast_stmt_expr(tables, statement)
             value: expr_view.expr
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, value, handle)
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle)
         }
-        .Yield -> {
-            yield_view: ast_stmt_yield(tables, statement)
+        .Emit -> {
+            yield_view: foundation.ast_stmt_emit(tables, statement)
             value: yield_view.value
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, value, handle)
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle)
         }
         .DeferClose -> {
-            defer_close_view: ast_stmt_defer_close(tables, statement)
+            defer_close_view: foundation.ast_stmt_defer_close(tables, statement)
             value: defer_close_view.close
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, value, handle)
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle)
         }
-        .BreakValue -> {
-            break_value_view: ast_stmt_break_value(tables, statement)
-            value: break_value_view.value
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, value, handle)
-        }
-        .BreakLabelValue -> {
-            break_label_value_view: ast_stmt_break_label_value(tables, statement)
-            value: break_label_value_view.value
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, value, handle)
-        }
-        .Val -> {
-            val_view: ast_stmt_val(tables, statement)
-            binding: val_view.binding
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, binding.init, handle)
-        }
-        .Assign -> {
-            assign_view: ast_stmt_assign(tables, statement)
-            value: assign_view.value
-            sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, value, handle)
-        }
-        .Return -> {
-            return_view: ast_stmt_return(tables, statement)
-            value: return_view.value
-            if value == .Val(returned) { return sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, returned, handle) }
+        .Jump -> {
+            jump_view: foundation.ast_stmt_jump(tables, statement)
+            if jump_view.value == .Val(value) { return expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle) }
             None
         }
-        .While -> {
-            while_view: ast_stmt_while(tables, statement)
-            condition: while_view.cond
-            body: while_view.body
-            found: sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, condition, handle)
-            if found != None { return found }
-            sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle)
+        .Val -> {
+            val_view: foundation.ast_stmt_val(tables, statement)
+            binding: val_view.binding
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, binding.init, handle)
         }
-        .For -> {
-            for_view: ast_stmt_for(tables, statement)
-            kind: for_view.kind
-            body: for_view.body
-            header: sema_authority_for_header_escape(type_table, ^type_delta, ast_names, tables, kind, handle)
-            if header != None { return header }
-            sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle)
+        .Assign -> {
+            assign_view: foundation.ast_stmt_assign(tables, statement)
+            value: assign_view.value
+            expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle)
+        }
+        .Return -> {
+            return_view: foundation.ast_stmt_return(tables, statement)
+            value: return_view.value
+            if value == .Val(returned) { return expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, returned, handle) }
+            None
+        }
+        .Loop -> {
+            loop_view: foundation.ast_stmt_loop(tables, statement)
+            body: loop_view.body
+            if loop_view.head == {
+                .Forever -> block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
+                .While(condition) -> {
+                    found: expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, condition, handle)
+                    if found != None { return found }
+                    block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
+                }
+                .For(_, _, _, kind, _) -> {
+                    header: for_header_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, kind, handle)
+                    if header != None { return header }
+                    block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
+                }
+                .Counted(init, condition, step) -> {
+                    found: exprs_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, [foundation.ExprNode]{init.init, condition}, handle)
+                    if found != None { return found }
+                    in_body: block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
+                    if in_body != None { return in_body }
+                    if step == .Val(step_statement) {
+                        return stmt_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, step_statement, handle)
+                    }
+                    None
+                }
+            }
         }
         .Switch -> {
-            switch_view: ast_stmt_switch(tables, statement)
+            switch_view: foundation.ast_stmt_switch(tables, statement)
             subject: switch_view.subject
             arms: switch_view.arms
             else_body: switch_view.else_body
-            found: sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, subject, handle)
+            found: expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, subject, handle)
             if found != None { return found }
             loop arm in arms {
-                in_cond: sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, arm.cond, handle)
+                in_cond: expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, arm.cond, handle)
                 if in_cond != None { return in_cond }
-                in_arm: sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, arm.body, handle)
+                in_arm: block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, arm.body, handle)
                 if in_arm != None { return in_arm }
             }
-            if else_body == .Val(body) { return sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle) }
+            if else_body == .Val(body) { return block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle) }
             None
         }
         .ComptimeSwitch -> {
-            comptime_switch_view: ast_stmt_comptime_switch(tables, statement)
+            comptime_switch_view: foundation.ast_stmt_comptime_switch(tables, statement)
             subject: comptime_switch_view.subject
             arms: comptime_switch_view.arms
             else_body: comptime_switch_view.else_body
-            found: sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, subject, handle)
+            found: expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, subject, handle)
             if found != None { return found }
             loop arm in arms {
-                in_cond: sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, arm.cond, handle)
+                in_cond: expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, arm.cond, handle)
                 if in_cond != None { return in_cond }
-                in_arm: sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, arm.body, handle)
+                in_arm: block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, arm.body, handle)
                 if in_arm != None { return in_arm }
             }
-            if else_body == .Val(body) { return sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle) }
+            if else_body == .Val(body) { return block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle) }
             None
         }
-        .CountedLoop -> {
-            counted_loop_view: ast_stmt_counted_loop(tables, statement)
-            init: counted_loop_view.init
-            condition: counted_loop_view.cond
-            step: counted_loop_view.step
-            body: counted_loop_view.body
-            found: sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, [ExprNode]{init.init, condition}, handle)
-            if found != None { return found }
-            in_body: sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-            if in_body != None { return in_body }
-            if step == .Val(step_statement) {
-                return sema_authority_stmt_escape(type_table, ^type_delta, ast_names, tables, step_statement, handle)
+        .Marked -> {
+            marked_view: foundation.ast_stmt_marked(tables, statement)
+            body: marked_view.body
+            if marked_view.kind == {
+                .Switched(marker) -> {
+                    if shared3.switched_erased(names_mod.ast_name_text(ast_names, marker.name)) { None } else { block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle) }
+                }
+                .ContextBlock(fields) -> {
+                    found: exprs_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, ([loop field in fields { field.value }]), handle)
+                    if found != None { return found }
+                    block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
+                }
+                .Unsafe(_, _) | .Impure(_, _) | .Reactive | .Shield | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Transact(_) | .AssumeDet(_, _) | .Live -> {
+                    block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
+                }
             }
-            None
-        }
-        .Switched -> {
-            switched_view: ast_stmt_switched(tables, statement)
-            marker: switched_view.marker
-            body: switched_view.body
-            if sema_authority_switched_erased(ast_name_text(ast_names, marker.name)) { None } else { sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle) }
-        }
-        .Loop -> {
-            loop_view: ast_stmt_loop(tables, statement)
-            body: loop_view.body
-            sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
-        .Unsafe -> {
-            unsafe_view: ast_stmt_unsafe(tables, statement)
-            body: unsafe_view.body
-            sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
-        .Impure -> {
-            impure_view: ast_stmt_impure(tables, statement)
-            body: impure_view.body
-            sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
-        .Reactive -> {
-            reactive_view: ast_stmt_reactive(tables, statement)
-            body: reactive_view.body
-            sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
-        .Shield -> {
-            shield_view: ast_stmt_shield(tables, statement)
-            body: shield_view.body
-            sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle)
         }
         .Defer -> {
-            defer_view: ast_stmt_defer(tables, statement)
+            defer_view: foundation.ast_stmt_defer(tables, statement)
             body: defer_view.body
-            sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
-        .Region -> {
-            region_view: ast_stmt_region(tables, statement)
-            body: region_view.body
-            sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
-        .Policy -> {
-            policy_view: ast_stmt_policy(tables, statement)
-            body: policy_view.body
-            sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle)
+            block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
         }
         .TaskGroup -> {
-            task_group_view: ast_stmt_task_group(tables, statement)
+            task_group_view: foundation.ast_stmt_task_group(tables, statement)
             body: task_group_view.body
-            sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
-        .Layout -> {
-            layout_view: ast_stmt_layout(tables, statement)
-            body: layout_view.body
-            sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle)
+            block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
         }
         .AuthorityScope -> {
-            authority_scope_view: ast_stmt_authority_scope(tables, statement)
+            authority_scope_view: foundation.ast_stmt_authority_scope(tables, statement)
             body: authority_scope_view.body
-            sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
-        .Transact -> {
-            transact_view: ast_stmt_transact(tables, statement)
-            body: transact_view.body
-            sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
-        .AssumeDet -> {
-            assume_det_view: ast_stmt_assume_det(tables, statement)
-            body: assume_det_view.body
-            sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle)
+            block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
         }
         .ScopeMember -> {
-            scope_member_view: ast_stmt_scope_member(tables, statement)
+            scope_member_view: foundation.ast_stmt_scope_member(tables, statement)
             body: scope_member_view.body
-            sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
-        .Live -> {
-            live_view: ast_stmt_live(tables, statement)
-            body: live_view.body
-            sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle)
+            block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle)
         }
         .ComptimeIf -> {
-            comptime_if_view: ast_stmt_comptime_if(tables, statement)
+            comptime_if_view: foundation.ast_stmt_comptime_if(tables, statement)
             condition: comptime_if_view.cond
             then_body: comptime_if_view.then_body
             else_body: comptime_if_view.else_body
-            found: sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, condition, handle)
+            found: expr_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, condition, handle)
             if found != None { return found }
-            in_then: sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, then_body.copy(), handle)
+            in_then: block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, then_body.copy(), handle)
             if in_then != None { return in_then }
-            if else_body == .Val(body) { return sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle) }
+            if else_body == .Val(body) { return block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle) }
             None
         }
-        .ContextBlock -> {
-            context_block_view: ast_stmt_context_block(tables, statement)
-            fields: context_block_view.fields
-            body: context_block_view.body
-            found: sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, ([loop field in fields { field.value }]), handle)
-            if found != None { return found }
-            sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body.copy(), handle)
-        }
-        .Break | .Continue | .BreakLabel | .ContinueLabel | .ComptimeBlock -> None
+        .ComptimeBlock -> None
     }
 }
 
 // ── Values derived through `.with(…)` / `.without(…)` ─────────────────────
 
-sema_authority_contains: fn(names: [String], name: String) -> Bool {
+contains: fn(names: [String], name: String) -> Bool {
     loop candidate in names {
         if candidate == name { return true }
     }
     false
 }
 
-sema_authority_chain_rooted: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode, handle: String, aliases: [String]) -> Bool {
-    if ast_expr_kind(tables, expr) == {
+chain_rooted: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode, handle: String, aliases: [String]) -> Bool {
+    if foundation.ast_expr_kind(tables, expr) == {
         .Ident -> {
-            ident_view: ast_expr_ident(tables, expr)
+            ident_view: foundation.ast_expr_ident(tables, expr)
             name: ident_view.name
-            ast_name_text(ast_names, name) == handle || sema_authority_contains(aliases, ast_name_text(ast_names, name))
+            names_mod.ast_name_text(ast_names, name) == handle || contains(aliases, names_mod.ast_name_text(ast_names, name))
         }
         .Paren -> {
-            paren_view: ast_expr_paren(tables, expr)
+            paren_view: foundation.ast_expr_paren(tables, expr)
             inner: paren_view.value
-            sema_authority_chain_rooted(ast_names, tables, inner, handle, aliases)
+            chain_rooted(ast_names, tables, inner, handle, aliases)
         }
         .MethodCall -> {
-            method_call_view: ast_expr_method_call(tables, expr)
+            method_call_view: foundation.ast_expr_method_call(tables, expr)
             receiver: method_call_view.receiver
             method: method_call_view.method
-            (ast_name_text(ast_names, method) == "with" || ast_name_text(ast_names, method) == "without") && sema_authority_chain_rooted(ast_names, tables, receiver, handle, aliases)
+            (names_mod.ast_name_text(ast_names, method) == "with" || names_mod.ast_name_text(ast_names, method) == "without") && chain_rooted(ast_names, tables, receiver, handle, aliases)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
 }
 
-sema_authority_narrowing_chain: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode, handle: String, aliases: [String]) -> Bool {
-    if ast_expr_kind(tables, expr) == {
+narrowing_chain: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode, handle: String, aliases: [String]) -> Bool {
+    if foundation.ast_expr_kind(tables, expr) == {
         .Paren -> {
-            paren_view: ast_expr_paren(tables, expr)
+            paren_view: foundation.ast_expr_paren(tables, expr)
             inner: paren_view.value
-            sema_authority_narrowing_chain(ast_names, tables, inner, handle, aliases)
+            narrowing_chain(ast_names, tables, inner, handle, aliases)
         }
         .MethodCall -> {
-            method_call_view: ast_expr_method_call(tables, expr)
+            method_call_view: foundation.ast_expr_method_call(tables, expr)
             receiver: method_call_view.receiver
             method: method_call_view.method
-            (ast_name_is(ast_names, method, "with") || ast_name_is(ast_names, method, "without")) && sema_authority_chain_rooted(ast_names, tables, receiver, handle, aliases)
+            (names_mod.ast_name_is(ast_names, method, "with") || names_mod.ast_name_is(ast_names, method, "without")) && chain_rooted(ast_names, tables, receiver, handle, aliases)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
@@ -723,223 +699,225 @@ sema_authority_narrowing_chain: fn(ast_names: NameTable, tables: ASTTables, expr
 
 // `spec.under(grant)` delegates the grant (or a narrowing of it) to the
 // process specification it returns.
-sema_authority_delegation: fn(ast_names: NameTable, tables: ASTTables, method: String, args: [CallArg], handle: String, aliases: [String]) -> Bool {
-    method == "under" && args.len() == 1 && sema_authority_chain_rooted(ast_names, tables, args[0].expr, handle, aliases)
+delegation2: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, method: String, args: View<foundation.CallArg>, handle: String, aliases: [String]) -> Bool {
+    method == "under" && args.len() == 1 && chain_rooted(ast_names, tables, args[0].expr, handle, aliases)
 }
 
 // Running a process specification (`run`, `run_checked`, `plan`) yields
 // receipt or plan data, which holds no rights.
-sema_authority_spec_runs: fn(method: String) -> Bool {
+spec_runs: fn(method: String) -> Bool {
     method == "run" || method == "run_checked" || method == "plan"
 }
 
 // A process specification carrying the grant: a delegation, or any other
 // call chained on one (`.stdout(…)`, `.spawn()`). It is scoped like the
 // grant itself: used in place, never stored, returned, or passed.
-sema_authority_bound_spec: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode, handle: String, aliases: [String]) -> Bool {
-    if ast_expr_kind(tables, expr) == {
+bound_spec: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode, handle: String, aliases: [String]) -> Bool {
+    if foundation.ast_expr_kind(tables, expr) == {
         .Paren -> {
-            paren_view: ast_expr_paren(tables, expr)
+            paren_view: foundation.ast_expr_paren(tables, expr)
             inner: paren_view.value
-            sema_authority_bound_spec(ast_names, tables, inner, handle, aliases)
+            bound_spec(ast_names, tables, inner, handle, aliases)
         }
         .MethodCall -> {
-            method_call_view: ast_expr_method_call(tables, expr)
+            method_call_view: foundation.ast_expr_method_call(tables, expr)
             receiver: method_call_view.receiver
             method: method_call_view.method
             args: method_call_view.args
-            if sema_authority_delegation(ast_names, tables, ast_name_text(ast_names, method), args.copy(), handle, aliases) { return true }
-            !sema_authority_spec_runs(ast_name_text(ast_names, method)) && sema_authority_bound_receiver(ast_names, tables, receiver, handle, aliases)
+            if delegation2(ast_names, tables, names_mod.ast_name_text(ast_names, method), args, handle, aliases) { return true }
+            !spec_runs(names_mod.ast_name_text(ast_names, method)) && bound_receiver2(ast_names, tables, receiver, handle, aliases)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
 }
 
-sema_authority_bound_receiver: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode, handle: String, aliases: [String]) -> Bool {
-    if ast_expr_kind(tables, expr) == .Ident { return sema_authority_contains(aliases, ast_name_text(ast_names, ast_expr_ident(tables, expr).name)) }
-    sema_authority_bound_spec(ast_names, tables, expr, handle, aliases)
+bound_receiver2: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode, handle: String, aliases: [String]) -> Bool {
+    if foundation.ast_expr_kind(tables, expr) == .Ident { return contains(aliases, names_mod.ast_name_text(ast_names, foundation.ast_expr_ident(tables, expr).name)) }
+    bound_spec(ast_names, tables, expr, handle, aliases)
 }
 
 // A derived Authority value in any value position, below the approved
 // boundary arguments.
-sema_authority_value_escape: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expr: ExprNode, handle: String, aliases: [String]) -> Span? {
-    if ast_expr_kind(tables, expr) == .Ident && sema_authority_contains(aliases, ast_name_text(ast_names, ast_expr_ident(tables, expr).name)) { return Val(ast_expr_ident(tables, expr).span) }
-    if sema_authority_narrowing_chain(ast_names, tables, expr, handle, aliases) || sema_authority_bound_spec(ast_names, tables, expr, handle, aliases) {
-        return Val(ast_expr_span(tables, expr))
+value_escape: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode, handle: String, aliases: [String]) -> foundation.Span? {
+    if foundation.ast_expr_kind(tables, expr) == .Ident && contains(aliases, names_mod.ast_name_text(ast_names, foundation.ast_expr_ident(tables, expr).name)) { return Val(foundation.ast_expr_ident(tables, expr).span) }
+    if narrowing_chain(ast_names, tables, expr, handle, aliases) || bound_spec(ast_names, tables, expr, handle, aliases) {
+        return Val(foundation.ast_expr_span(tables, expr))
     }
-    if ast_expr_kind(tables, expr) == {
+    if foundation.ast_expr_kind(tables, expr) == {
         .Call -> {
-            call_view: ast_expr_call(tables, expr)
+            call_view: foundation.ast_expr_call(tables, expr)
             call: call_view.call
-            sema_authority_value_args_escape(type_table, ^type_delta, ast_names, tables, call.args, handle, aliases)
+            boundary_index: if is_process_run_call(graph, module_index, ast_names, call) { 1 } else { -1 }
+            value_args_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, call.args, handle, aliases, boundary_index, if boundary_index >= 0 { "authority" } else { "" })
         }
         .CallValue -> {
-            call_value_view: ast_expr_call_value(tables, expr)
+            call_value_view: foundation.ast_expr_call_value(tables, expr)
             callee: call_value_view.callee
             args: call_value_view.args
-            found: sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, callee, handle, aliases)
+            found: value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, callee, handle, aliases)
             if found != None { return found }
-            sema_authority_value_args_escape(type_table, ^type_delta, ast_names, tables, args.copy(), handle, aliases)
+            value_args_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, args.copy(), handle, aliases, -1, "")
         }
         .MethodCall -> {
-            method_call_view: ast_expr_method_call(tables, expr)
+            method_call_view: foundation.ast_expr_method_call(tables, expr)
             receiver: method_call_view.receiver
             method: method_call_view.method
             args: method_call_view.args
             // Running a bound specification uses it in place.
-            if !(sema_authority_spec_runs(ast_name_text(ast_names, method)) && sema_authority_bound_receiver(ast_names, tables, receiver, handle, aliases)) {
-                found: sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, receiver, handle, aliases)
+            if !(spec_runs(names_mod.ast_name_text(ast_names, method)) && bound_receiver2(ast_names, tables, receiver, handle, aliases)) {
+                found: value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, receiver, handle, aliases)
                 if found != None { return found }
             }
-            sema_authority_value_args_escape(type_table, ^type_delta, ast_names, tables, args.copy(), handle, aliases)
+            boundary_index: if is_process_run_method(graph, module_index, ast_names, tables, receiver, method) { 1 } else { -1 }
+            value_args_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, args.copy(), handle, aliases, boundary_index, if boundary_index >= 0 { "authority" } else { "" })
         }
         .OptMethodCall -> {
-            opt_method_call_view: ast_expr_opt_method_call(tables, expr)
+            opt_method_call_view: foundation.ast_expr_opt_method_call(tables, expr)
             receiver: opt_method_call_view.receiver
             args: opt_method_call_view.args
-            found: sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, receiver, handle, aliases)
+            found: value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, receiver, handle, aliases)
             if found != None { return found }
-            sema_authority_value_args_escape(type_table, ^type_delta, ast_names, tables, args.copy(), handle, aliases)
+            value_args_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, args.copy(), handle, aliases, -1, "")
         }
         .Field -> {
-            field_view: ast_expr_field(tables, expr)
+            field_view: foundation.ast_expr_field(tables, expr)
             inner: field_view.base
-            sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
+            value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
         }
         .OptField -> {
-            opt_field_view: ast_expr_opt_field(tables, expr)
+            opt_field_view: foundation.ast_expr_opt_field(tables, expr)
             inner: opt_field_view.base
-            sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
+            value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
         }
         .Deref -> {
-            deref_view: ast_expr_deref(tables, expr)
+            deref_view: foundation.ast_expr_deref(tables, expr)
             inner: deref_view.value
-            sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
+            value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
         }
         .Unary -> {
-            unary_view: ast_expr_unary(tables, expr)
+            unary_view: foundation.ast_expr_unary(tables, expr)
             inner: unary_view.operand
-            sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
+            value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
         }
         .RawOf -> {
-            raw_of_view: ast_expr_raw_of(tables, expr)
+            raw_of_view: foundation.ast_expr_raw_of(tables, expr)
             inner: raw_of_view.value
-            sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
+            value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
         }
         .Copy -> {
-            copy_view: ast_expr_copy(tables, expr)
+            copy_view: foundation.ast_expr_copy(tables, expr)
             inner: copy_view.value
-            sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
+            value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
         }
         .Place -> {
-            place_view: ast_expr_place(tables, expr)
+            place_view: foundation.ast_expr_place(tables, expr)
             inner: place_view.value
-            sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
+            value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
         }
         .Tainted -> {
-            tainted_view: ast_expr_tainted(tables, expr)
+            tainted_view: foundation.ast_expr_tainted(tables, expr)
             inner: tainted_view.value
-            sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
+            value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
         }
         .Present -> {
-            present_view: ast_expr_present(tables, expr)
+            present_view: foundation.ast_expr_present(tables, expr)
             inner: present_view.value
-            sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
+            value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
         }
         .Ok -> {
-            ok_view: ast_expr_ok(tables, expr)
+            ok_view: foundation.ast_expr_ok(tables, expr)
             inner: ok_view.value
-            sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
+            value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
         }
         .Err -> {
-            err_view: ast_expr_err(tables, expr)
+            err_view: foundation.ast_expr_err(tables, expr)
             inner: err_view.value
-            sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
+            value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
         }
         .MemberSpread -> {
-            member_spread_view: ast_expr_member_spread(tables, expr)
+            member_spread_view: foundation.ast_expr_member_spread(tables, expr)
             inner: member_spread_view.base
-            sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
+            value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
         }
         .Paren -> {
-            paren_view: ast_expr_paren(tables, expr)
+            paren_view: foundation.ast_expr_paren(tables, expr)
             inner: paren_view.value
-            sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
+            value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
         }
         .Spread -> {
-            spread_view: ast_expr_spread(tables, expr)
+            spread_view: foundation.ast_expr_spread(tables, expr)
             inner: spread_view.value
-            sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
+            value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
         }
         .Try -> {
-            try_view: ast_expr_try(tables, expr)
+            try_view: foundation.ast_expr_try(tables, expr)
             inner: try_view.value
-            sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
+            value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
         }
         .PatternTest -> {
-            pattern_test_view: ast_expr_pattern_test(tables, expr)
+            pattern_test_view: foundation.ast_expr_pattern_test(tables, expr)
             inner: pattern_test_view.subject
-            sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
+            value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
         }
         .Binary -> {
-            binary_view: ast_expr_binary(tables, expr)
+            binary_view: foundation.ast_expr_binary(tables, expr)
             left: binary_view.left
             right: binary_view.right
-            if sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, left, handle, aliases) == .Val(found) { Val(found) } else { sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, right, handle, aliases) }
+            if value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, left, handle, aliases) == .Val(found) { Val(found) } else { value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, right, handle, aliases) }
         }
         .Index -> {
-            index_view: ast_expr_index(tables, expr)
+            index_view: foundation.ast_expr_index(tables, expr)
             base: index_view.base
             index: index_view.index
-            if sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, base, handle, aliases) == .Val(found) { Val(found) } else { sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, index, handle, aliases) }
+            if value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, base, handle, aliases) == .Val(found) { Val(found) } else { value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, index, handle, aliases) }
         }
         .CompareChain -> {
-            compare_chain_view: ast_expr_compare_chain(tables, expr)
+            compare_chain_view: foundation.ast_expr_compare_chain(tables, expr)
             operands: compare_chain_view.operands
-            sema_authority_values_escape(type_table, ^type_delta, ast_names, tables, operands.copy(), handle, aliases)
+            values_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, operands.copy(), handle, aliases)
         }
         .ListLit -> {
-            list_lit_view: ast_expr_list_lit(tables, expr)
+            list_lit_view: foundation.ast_expr_list_lit(tables, expr)
             operands: list_lit_view.elements
-            sema_authority_values_escape(type_table, ^type_delta, ast_names, tables, operands.copy(), handle, aliases)
+            values_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, operands.copy(), handle, aliases)
         }
         .TupleLit -> {
-            tuple_lit_view: ast_expr_tuple_lit(tables, expr)
+            tuple_lit_view: foundation.ast_expr_tuple_lit(tables, expr)
             fields: tuple_lit_view.fields
-            sema_authority_values_escape(type_table, ^type_delta, ast_names, tables, ([loop field in fields { field.value }]), handle, aliases)
+            values_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, ([loop field in fields { field.value }]), handle, aliases)
         }
         .StructLit -> {
-            struct_lit_view: ast_expr_struct_lit(tables, expr)
+            struct_lit_view: foundation.ast_expr_struct_lit(tables, expr)
             fields: struct_lit_view.fields
-            sema_authority_values_escape(type_table, ^type_delta, ast_names, tables, ([loop field in fields { field.value }]), handle, aliases)
+            values_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, ([loop field in fields { field.value }]), handle, aliases)
         }
         .OrFallback -> {
-            or_fallback_view: ast_expr_or_fallback(tables, expr)
+            or_fallback_view: foundation.ast_expr_or_fallback(tables, expr)
             value: or_fallback_view.value
             fallback: or_fallback_view.fallback
-            found: sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, value, handle, aliases)
+            found: value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle, aliases)
             if found != None { return found }
             if fallback == .Value(fallback_value) {
-                return sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, fallback_value, handle, aliases)
+                return value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, fallback_value, handle, aliases)
             }
             None
         }
         .If -> {
-            if_view: ast_expr_if(tables, expr)
+            if_view: foundation.ast_expr_if(tables, expr)
             condition: if_view.cond
             then_value: if_view.then_value
             else_value: if_view.else_value
             if {
-                sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, condition, handle, aliases) == .Val(found) -> Val(found)
-                sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, then_value, handle, aliases) == .Val(found) -> Val(found)
-                else -> sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, else_value, handle, aliases)
+                value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, condition, handle, aliases) == .Val(found) -> Val(found)
+                value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, then_value, handle, aliases) == .Val(found) -> Val(found)
+                else -> value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, else_value, handle, aliases)
             }
         }
         .Lambda -> {
-            lambda_view: ast_expr_lambda(tables, expr)
+            lambda_view: foundation.ast_expr_lambda(tables, expr)
             lambda: lambda_view.lambda
             loop alias in aliases {
-                if sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, tables, expr, alias) { return Val(lambda.span) }
+                if shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, tables, expr, alias) { return Val(lambda.span) }
             }
             None
         }
@@ -947,18 +925,42 @@ sema_authority_value_escape: fn(type_table: Interner, type_delta: ^[InternerDelt
     }
 }
 
-sema_authority_values_escape: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, values: [ExprNode], handle: String, aliases: [String]) -> Span? {
+values_escape: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, values: [foundation.ExprNode], handle: String, aliases: [String]) -> foundation.Span? {
     loop value in values {
-        found: sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, value, handle, aliases)
+        found: value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle, aliases)
         if found != None { return found }
     }
     None
 }
 
-sema_authority_value_args_escape: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, args: [CallArg], handle: String, aliases: [String]) -> Span? {
-    loop argument in args {
+value_chain_args_escape: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode, handle: String, aliases: [String]) -> foundation.Span? {
+    if foundation.ast_expr_kind(tables, expr) == .Paren {
+        return value_chain_args_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, foundation.ast_expr_paren(tables, expr).value, handle, aliases)
+    }
+    if foundation.ast_expr_kind(tables, expr) == .MethodCall {
+        view: foundation.ast_expr_method_call(tables, expr)
+        in_receiver: value_chain_args_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, view.receiver, handle, aliases)
+        if in_receiver != None { return in_receiver }
+        loop argument in view.args {
+            found: value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, argument.expr, handle, aliases)
+            if found != None { return found }
+        }
+    }
+    None
+}
+
+value_args_escape: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, args: [foundation.CallArg], handle: String, aliases: [String], boundary_index: Int, boundary_label: String) -> foundation.Span? {
+    loop (arg_index, argument) in args {
         if argument.flags.authority_boundary { skip }
-        found: sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, argument.expr, handle, aliases)
+        if is_boundary_slot(ast_names, argument, arg_index, boundary_index, boundary_label) {
+            inner: unwrap_boundary_expr(ast_names, tables, argument.expr)
+            if chain_rooted(ast_names, tables, inner, handle, aliases) {
+                in_chain: value_chain_args_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
+                if in_chain != None { return in_chain }
+                skip
+            }
+        }
+        found: value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, argument.expr, handle, aliases)
         if found != None { return found }
     }
     None
@@ -966,358 +968,683 @@ sema_authority_value_args_escape: fn(type_table: Interner, type_delta: ^[Interne
 
 // A discarded expression may use a derived Authority in place; its call
 // arguments are still value positions.
-sema_authority_call_argument_escape: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expr: ExprNode, handle: String, aliases: [String]) -> Span? {
-    if ast_expr_kind(tables, expr) == {
+call_argument_escape: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode, handle: String, aliases: [String]) -> foundation.Span? {
+    if foundation.ast_expr_kind(tables, expr) == {
         .Call -> {
-            call_view: ast_expr_call(tables, expr)
+            call_view: foundation.ast_expr_call(tables, expr)
             call: call_view.call
-            sema_authority_value_args_escape(type_table, ^type_delta, ast_names, tables, call.args, handle, aliases)
+            boundary_index: if is_process_run_call(graph, module_index, ast_names, call) { 1 } else { -1 }
+            value_args_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, call.args, handle, aliases, boundary_index, if boundary_index >= 0 { "authority" } else { "" })
         }
         .CallValue -> {
-            call_value_view: ast_expr_call_value(tables, expr)
+            call_value_view: foundation.ast_expr_call_value(tables, expr)
             callee: call_value_view.callee
             args: call_value_view.args
-            found: sema_authority_call_argument_escape(type_table, ^type_delta, ast_names, tables, callee, handle, aliases)
+            found: call_argument_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, callee, handle, aliases)
             if found != None { return found }
-            sema_authority_value_args_escape(type_table, ^type_delta, ast_names, tables, args.copy(), handle, aliases)
+            value_args_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, args.copy(), handle, aliases, -1, "")
         }
         .MethodCall -> {
-            method_call_view: ast_expr_method_call(tables, expr)
+            method_call_view: foundation.ast_expr_method_call(tables, expr)
             receiver: method_call_view.receiver
+            method: method_call_view.method
             args: method_call_view.args
-            found: sema_authority_call_argument_escape(type_table, ^type_delta, ast_names, tables, receiver, handle, aliases)
-            if found != None { return found }
-            sema_authority_value_args_escape(type_table, ^type_delta, ast_names, tables, args.copy(), handle, aliases)
+            if !(spec_runs(names_mod.ast_name_text(ast_names, method)) && bound_receiver2(ast_names, tables, receiver, handle, aliases)) {
+                found: call_argument_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, receiver, handle, aliases)
+                if found != None { return found }
+            }
+            if delegation2(ast_names, tables, names_mod.ast_name_text(ast_names, method), args, handle, aliases) { return None }
+            boundary_index: if is_process_run_method(graph, module_index, ast_names, tables, receiver, method) { 1 } else { -1 }
+            value_args_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, args.copy(), handle, aliases, boundary_index, if boundary_index >= 0 { "authority" } else { "" })
         }
         .OptMethodCall -> {
-            opt_method_call_view: ast_expr_opt_method_call(tables, expr)
+            opt_method_call_view: foundation.ast_expr_opt_method_call(tables, expr)
             receiver: opt_method_call_view.receiver
             args: opt_method_call_view.args
-            found: sema_authority_call_argument_escape(type_table, ^type_delta, ast_names, tables, receiver, handle, aliases)
+            found: call_argument_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, receiver, handle, aliases)
             if found != None { return found }
-            sema_authority_value_args_escape(type_table, ^type_delta, ast_names, tables, args.copy(), handle, aliases)
+            value_args_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, args.copy(), handle, aliases, -1, "")
         }
         .Paren -> {
-            paren_view: ast_expr_paren(tables, expr)
+            paren_view: foundation.ast_expr_paren(tables, expr)
             inner: paren_view.value
-            sema_authority_call_argument_escape(type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
+            call_argument_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
         }
         .Try -> {
-            try_view: ast_expr_try(tables, expr)
+            try_view: foundation.ast_expr_try(tables, expr)
             inner: try_view.value
-            sema_authority_call_argument_escape(type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
+            call_argument_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, inner, handle, aliases)
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .OrFallback | .If | .TupleLit | .Lambda | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
+        .OrFallback -> {
+            or_fallback_view: foundation.ast_expr_or_fallback(tables, expr)
+            value: or_fallback_view.value
+            fallback: or_fallback_view.fallback
+            found: call_argument_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle, aliases)
+            if found != None { return found }
+            if fallback == {
+                .Value(fallback_value) -> value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, fallback_value, handle, aliases)
+                .Block(body, fallback_value, _) -> {
+                    in_body: derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body, handle, aliases)
+                    if in_body != None { return in_body }
+                    if fallback_value == .Val(tail) {
+                        return value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, tail, handle, aliases)
+                    }
+                    None
+                }
+                .Return(fallback_value, _) -> {
+                    if fallback_value == .Val(returned) {
+                        return value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, returned, handle, aliases)
+                    }
+                    None
+                }
+                .Panic(_, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> None
+            }
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .If | .TupleLit | .Lambda | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
     }
 }
 
 // A loop header binds each item of its collection or range to the loop
 // variable, so every header expression, the step included, is a value
 // position for a derived Authority.
-sema_authority_derived_for_header_escape: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, kind: ForKind, handle: String, aliases: [String]) -> Span? {
-    ^step: ExprNode?{None}
+derived_for_header_escape: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, kind: foundation.ForKind, handle: String, aliases: [String]) -> foundation.Span? {
+    ^step: foundation.ExprNode?{None}
     if kind == {
         .Range(start, end, range_step, _) -> {
-            found: sema_authority_values_escape(type_table, ^type_delta, ast_names, tables, [ExprNode]{start, end}, handle, aliases)
+            found: values_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, [foundation.ExprNode]{start, end}, handle, aliases)
             if found != None { return found }
             step = range_step.copy()
         }
         .In(collection, in_step, _) | .InMut(collection, in_step, _) -> {
-            found: sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, collection, handle, aliases)
+            found: value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, collection, handle, aliases)
             if found != None { return found }
             step = in_step.copy()
         }
     }
-    if step == .Val(step_value) { return sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, step_value, handle, aliases) }
+    if step == .Val(step_value) { return value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, step_value, handle, aliases) }
     None
 }
 
-sema_authority_derived_binding: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, init: ExprNode, name: String, handle: String, aliases: ^[String]) -> Span? {
-    if sema_authority_narrowing_chain(ast_names, tables, init, handle, aliases) || sema_authority_bound_spec(ast_names, tables, init, handle, aliases) {
+derived_binding: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, init: foundation.ExprNode, name: String, handle: String, aliases: ^[String]) -> foundation.Span? {
+    if narrowing_chain(ast_names, tables, init, handle, aliases) || bound_spec(ast_names, tables, init, handle, aliases) {
         if name != "_" { aliases.push(name.copy()) }
         return None
     }
-    sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, init, handle, aliases)
+    value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, init, handle, aliases)
 }
 
-sema_authority_derived_block: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, statements: [StmtNode], handle: String, aliases: [String]) -> Span? {
+derived_block: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, statements: [foundation.StmtNode], handle: String, aliases: [String]) -> foundation.Span? {
     ^scoped: aliases
     loop statement in statements {
-        found: sema_authority_derived_stmt(type_table, ^type_delta, ast_names, tables, statement, handle, ^scoped)
+        found: derived_stmt(graph, module_index, type_table, ^type_delta, ast_names, tables, statement, handle, ^scoped)
         if found != None { return found }
     }
     None
 }
 
-sema_authority_derived_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, statement: StmtNode, handle: String, aliases: ^[String]) -> Span? {
-    if ast_stmt_kind(tables, statement) == {
+derived_stmt: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, statement: foundation.StmtNode, handle: String, aliases: ^[String]) -> foundation.Span? {
+    if foundation.ast_stmt_kind(tables, statement) == {
         .Expr -> {
-            expr_view: ast_stmt_expr(tables, statement)
+            expr_view: foundation.ast_stmt_expr(tables, statement)
             value: expr_view.expr
-            sema_authority_call_argument_escape(type_table, ^type_delta, ast_names, tables, value, handle, aliases)
+            call_argument_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle, aliases)
         }
         .Val -> {
-            val_view: ast_stmt_val(tables, statement)
+            val_view: foundation.ast_stmt_val(tables, statement)
             binding: val_view.binding
-            sema_authority_derived_binding(type_table, ^type_delta, ast_names, tables, binding.init, ast_name_text(ast_names, binding.name), handle, ^aliases)
+            derived_binding(graph, module_index, type_table, ^type_delta, ast_names, tables, binding.init, names_mod.ast_name_text(ast_names, binding.name), handle, ^aliases)
         }
         .Assign -> {
-            assign_view: ast_stmt_assign(tables, statement)
+            assign_view: foundation.ast_stmt_assign(tables, statement)
             value: assign_view.value
-            sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, value, handle, aliases)
+            value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle, aliases)
         }
-        .Yield -> {
-            yield_view: ast_stmt_yield(tables, statement)
+        .Emit -> {
+            yield_view: foundation.ast_stmt_emit(tables, statement)
             value: yield_view.value
-            sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, value, handle, aliases)
+            value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle, aliases)
         }
         .DeferClose -> {
-            defer_close_view: ast_stmt_defer_close(tables, statement)
+            defer_close_view: foundation.ast_stmt_defer_close(tables, statement)
             value: defer_close_view.close
-            sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, value, handle, aliases)
+            value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle, aliases)
         }
-        .BreakValue -> {
-            break_value_view: ast_stmt_break_value(tables, statement)
-            value: break_value_view.value
-            sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, value, handle, aliases)
-        }
-        .BreakLabelValue -> {
-            break_label_value_view: ast_stmt_break_label_value(tables, statement)
-            value: break_label_value_view.value
-            sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, value, handle, aliases)
+        .Jump -> {
+            jump_view: foundation.ast_stmt_jump(tables, statement)
+            if jump_view.value == .Val(value) { return value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, value, handle, aliases) }
+            None
         }
         .Return -> {
-            return_view: ast_stmt_return(tables, statement)
+            return_view: foundation.ast_stmt_return(tables, statement)
             value: return_view.value
             if value == .Val(returned) {
-                return sema_authority_value_escape(type_table, ^type_delta, ast_names, tables, returned, handle, aliases)
+                return value_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, returned, handle, aliases)
             }
             None
         }
-        .While -> {
-            while_view: ast_stmt_while(tables, statement)
-            condition: while_view.cond
-            body: while_view.body
-            found: sema_authority_call_argument_escape(type_table, ^type_delta, ast_names, tables, condition, handle, aliases)
-            if found != None { return found }
-            sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .For -> {
-            for_view: ast_stmt_for(tables, statement)
-            kind: for_view.kind
-            body: for_view.body
-            header: sema_authority_derived_for_header_escape(type_table, ^type_delta, ast_names, tables, kind, handle, aliases)
-            if header != None { return header }
-            sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
+        .Loop -> {
+            loop_view: foundation.ast_stmt_loop(tables, statement)
+            body: loop_view.body
+            if loop_view.head == {
+                .Forever -> derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
+                .While(condition) -> {
+                    found: call_argument_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, condition, handle, aliases)
+                    if found != None { return found }
+                    derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
+                }
+                .For(_, _, _, kind, _) -> {
+                    header: derived_for_header_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, kind, handle, aliases)
+                    if header != None { return header }
+                    derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
+                }
+                .Counted(init, condition, step) -> {
+                    ^scoped: aliases
+                    found: derived_binding(graph, module_index, type_table, ^type_delta, ast_names, tables, init.init, names_mod.ast_name_text(ast_names, init.name), handle, ^scoped)
+                    if found != None { return found }
+                    in_cond: call_argument_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, condition, handle, scoped)
+                    if in_cond != None { return in_cond }
+                    in_body: derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, scoped)
+                    if in_body != None { return in_body }
+                    if step == .Val(step_statement) {
+                        return derived_stmt(graph, module_index, type_table, ^type_delta, ast_names, tables, step_statement, handle, ^scoped)
+                    }
+                    None
+                }
+            }
         }
         .Switch -> {
-            switch_view: ast_stmt_switch(tables, statement)
+            switch_view: foundation.ast_stmt_switch(tables, statement)
             subject: switch_view.subject
             arms: switch_view.arms
             else_body: switch_view.else_body
-            found: sema_authority_call_argument_escape(type_table, ^type_delta, ast_names, tables, subject, handle, aliases)
+            found: call_argument_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, subject, handle, aliases)
             if found != None { return found }
             loop arm in arms {
-                in_cond: sema_authority_call_argument_escape(type_table, ^type_delta, ast_names, tables, arm.cond, handle, aliases)
+                in_cond: call_argument_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, arm.cond, handle, aliases)
                 if in_cond != None { return in_cond }
-                in_arm: sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, arm.body, handle, aliases)
+                in_arm: derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, arm.body, handle, aliases)
                 if in_arm != None { return in_arm }
             }
-            if else_body == .Val(body) { return sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases) }
+            if else_body == .Val(body) { return derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases) }
             None
         }
         .ComptimeSwitch -> {
-            comptime_switch_view: ast_stmt_comptime_switch(tables, statement)
+            comptime_switch_view: foundation.ast_stmt_comptime_switch(tables, statement)
             subject: comptime_switch_view.subject
             arms: comptime_switch_view.arms
             else_body: comptime_switch_view.else_body
-            found: sema_authority_call_argument_escape(type_table, ^type_delta, ast_names, tables, subject, handle, aliases)
+            found: call_argument_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, subject, handle, aliases)
             if found != None { return found }
             loop arm in arms {
-                in_cond: sema_authority_call_argument_escape(type_table, ^type_delta, ast_names, tables, arm.cond, handle, aliases)
+                in_cond: call_argument_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, arm.cond, handle, aliases)
                 if in_cond != None { return in_cond }
-                in_arm: sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, arm.body, handle, aliases)
+                in_arm: derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, arm.body, handle, aliases)
                 if in_arm != None { return in_arm }
             }
-            if else_body == .Val(body) { return sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases) }
+            if else_body == .Val(body) { return derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases) }
             None
         }
-        .CountedLoop -> {
-            counted_loop_view: ast_stmt_counted_loop(tables, statement)
-            init: counted_loop_view.init
-            condition: counted_loop_view.cond
-            step: counted_loop_view.step
-            body: counted_loop_view.body
-            ^scoped: aliases
-            found: sema_authority_derived_binding(type_table, ^type_delta, ast_names, tables, init.init, ast_name_text(ast_names, init.name), handle, ^scoped)
-            if found != None { return found }
-            in_cond: sema_authority_call_argument_escape(type_table, ^type_delta, ast_names, tables, condition, handle, scoped)
-            if in_cond != None { return in_cond }
-            in_body: sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, scoped)
-            if in_body != None { return in_body }
-            if step == .Val(step_statement) {
-                return sema_authority_derived_stmt(type_table, ^type_delta, ast_names, tables, step_statement, handle, ^scoped)
+        .Marked -> {
+            marked_view: foundation.ast_stmt_marked(tables, statement)
+            body: marked_view.body
+            if marked_view.kind == {
+                .Switched(marker) -> {
+                    if shared3.switched_erased(names_mod.ast_name_text(ast_names, marker.name)) { None } else { derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases) }
+                }
+                .ContextBlock(fields) -> {
+                    found: values_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, ([loop field in fields { field.value }]), handle, aliases)
+                    if found != None { return found }
+                    derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
+                }
+                .Unsafe(_, _) | .Impure(_, _) | .Reactive | .Shield | .Region(_, _) | .Policy(_) | .Live | .Transact(_) | .Layout(_, _) | .AssumeDet(_, _) -> {
+                    derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
+                }
             }
-            None
-        }
-        .Switched -> {
-            switched_view: ast_stmt_switched(tables, statement)
-            marker: switched_view.marker
-            body: switched_view.body
-            if sema_authority_switched_erased(ast_name_text(ast_names, marker.name)) { None } else { sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases) }
-        }
-        .Loop -> {
-            loop_view: ast_stmt_loop(tables, statement)
-            body: loop_view.body
-            sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .Unsafe -> {
-            unsafe_view: ast_stmt_unsafe(tables, statement)
-            body: unsafe_view.body
-            sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .Impure -> {
-            impure_view: ast_stmt_impure(tables, statement)
-            body: impure_view.body
-            sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .Reactive -> {
-            reactive_view: ast_stmt_reactive(tables, statement)
-            body: reactive_view.body
-            sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .Shield -> {
-            shield_view: ast_stmt_shield(tables, statement)
-            body: shield_view.body
-            sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
         }
         .Defer -> {
-            defer_view: ast_stmt_defer(tables, statement)
+            defer_view: foundation.ast_stmt_defer(tables, statement)
             body: defer_view.body
-            sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .Region -> {
-            region_view: ast_stmt_region(tables, statement)
-            body: region_view.body
-            sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .Policy -> {
-            policy_view: ast_stmt_policy(tables, statement)
-            body: policy_view.body
-            sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
+            derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
         }
         .AuthorityScope -> {
-            authority_scope_view: ast_stmt_authority_scope(tables, statement)
+            authority_scope_view: foundation.ast_stmt_authority_scope(tables, statement)
             body: authority_scope_view.body
-            sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .Live -> {
-            live_view: ast_stmt_live(tables, statement)
-            body: live_view.body
-            sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .Transact -> {
-            transact_view: ast_stmt_transact(tables, statement)
-            body: transact_view.body
-            sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
+            derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
         }
         .TaskGroup -> {
-            task_group_view: ast_stmt_task_group(tables, statement)
+            task_group_view: foundation.ast_stmt_task_group(tables, statement)
             body: task_group_view.body
-            sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .Layout -> {
-            layout_view: ast_stmt_layout(tables, statement)
-            body: layout_view.body
-            sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .AssumeDet -> {
-            assume_det_view: ast_stmt_assume_det(tables, statement)
-            body: assume_det_view.body
-            sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
+            derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
         }
         .ScopeMember -> {
-            scope_member_view: ast_stmt_scope_member(tables, statement)
+            scope_member_view: foundation.ast_stmt_scope_member(tables, statement)
             body: scope_member_view.body
-            sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
+            derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
         }
         .ComptimeIf -> {
-            comptime_if_view: ast_stmt_comptime_if(tables, statement)
+            comptime_if_view: foundation.ast_stmt_comptime_if(tables, statement)
             condition: comptime_if_view.cond
             then_body: comptime_if_view.then_body
             else_body: comptime_if_view.else_body
-            found: sema_authority_call_argument_escape(type_table, ^type_delta, ast_names, tables, condition, handle, aliases)
+            found: call_argument_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, condition, handle, aliases)
             if found != None { return found }
-            in_then: sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, then_body.copy(), handle, aliases)
+            in_then: derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, then_body.copy(), handle, aliases)
             if in_then != None { return in_then }
-            if else_body == .Val(body) { return sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases) }
+            if else_body == .Val(body) { return derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases) }
             None
         }
-        .ContextBlock -> {
-            context_block_view: ast_stmt_context_block(tables, statement)
-            fields: context_block_view.fields
-            body: context_block_view.body
-            found: sema_authority_values_escape(type_table, ^type_delta, ast_names, tables, ([loop field in fields { field.value }]), handle, aliases)
-            if found != None { return found }
-            sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body.copy(), handle, aliases)
-        }
-        .Break | .Continue | .BreakLabel | .ContinueLabel | .ComptimeBlock -> None
+        .ComptimeBlock -> None
     }
 }
 
-sema_authority_handle_escape: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, body: [StmtNode], handle: String) -> Span? {
-    direct: sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body, handle)
+handle_escape: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, body: [foundation.StmtNode], handle: String) -> foundation.Span? {
+    direct: block_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body, handle)
     if direct != None { return direct }
-    sema_authority_derived_block(type_table, ^type_delta, ast_names, tables, body, handle, [String]{})
+    derived_block(graph, module_index, type_table, ^type_delta, ast_names, tables, body, handle, [String]{})
 }
 
 // The ceiling of one `#FX(…)` head: its valid plain caps. A cap that does not
 // parse or names the deny-only `Panic` root is invalid; its diagnostic is
 // reported elsewhere. A `!` entry is a denial, not a cap.
-sema_authority_region_caps: fn(ast_names: NameTable, caps: [NamedSpan]) -> [String] {
+region_caps2: fn(ast_names: names_mod.NameTable, caps: [foundation.NamedSpan]) -> [String] {
     ^result: [String]{}
     loop cap in caps {
-        text: ast_name_text(ast_names, cap.name)
+        text: names_mod.ast_name_text(ast_names, cap.name)
         if text.starts_with("!") { skip }
-        effect_name: sema_effect_parse_name(text) ?? skip
-        if sema_effect_root(effect_name) == "Panic" { skip }
-        ^_: sema_effect_set_add(^result, effect_name)
+        effect_name: shared3.effect_parse_name(text) ?? skip
+        if shared3.effect_root2(effect_name) == "Panic" { skip }
+        ^_: shared3.effect_set_add(^result, effect_name)
     }
     result
 }
 
-// The effects one `#FX(…)` head denies with its `!` entries.
-sema_authority_region_denials: fn(ast_names: NameTable, caps: [NamedSpan]) -> [String] {
+// The non-memory effects one `#FX(…)` head denies with its `!` entries.
+// Memory denials (`!Mem.Alloc`, `!Mem.Rc`, `!Mem.Alloc(above: N)`) go to
+// `sema_authority_region_memory_denials` so the static memory solver proves
+// them once without a duplicate ambient denial report.
+region_denials: fn(ast_names: names_mod.NameTable, caps: [foundation.NamedSpan]) -> [String] {
     ^result: [String]{}
     loop cap in caps {
-        text: ast_name_text(ast_names, cap.name)
+        text: names_mod.ast_name_text(ast_names, cap.name)
         if !text.starts_with("!") { skip }
-        effect_name: sema_effect_parse_name(text.slice(1, text.len())) ?? skip
-        ^_: sema_effect_set_add(^result, effect_name)
+        effect_name: shared3.effect_parse_name(text.slice(1, text.len())) ?? skip
+        if shared3.effect_memory_fact(effect_name) != None { skip }
+        ^_: shared3.effect_set_add(^result, effect_name)
+    }
+    result
+}
+
+// The memory denials (`!Mem.Alloc`, `!Mem.Rc`, `!Mem.Alloc(above: N)`) one
+// `#FX(…)` head declares, each carrying its entry span for E0921 reports.
+region_memory_denials: fn(ast_names: names_mod.NameTable, caps: [foundation.NamedSpan]) -> [foundation.EffectRowEntry] {
+    ^result: [foundation.EffectRowEntry]{}
+    loop cap in caps {
+        text: names_mod.ast_name_text(ast_names, cap.name)
+        if !text.starts_with("!") { skip }
+        effect_name: shared3.effect_parse_name(text.slice(1, text.len())) ?? skip
+        if shared3.effect_memory_fact(effect_name) == None { skip }
+        result.push(foundation.EffectRowEntry{name: effect_name, span: cap.span})
     }
     result
 }
 
 // Whether a head sets a ceiling: `#FX()` is the empty one, and a head of
 // only `!` entries sets none, so its block may use anything it does not deny.
-sema_authority_region_bounded: fn(ast_names: NameTable, caps: [NamedSpan]) -> Bool {
+region_bounded: fn(ast_names: names_mod.NameTable, caps: [foundation.NamedSpan]) -> Bool {
     if caps.len() == 0 { return true }
     loop cap in caps {
-        if !ast_name_text(ast_names, cap.name).starts_with("!") { return true }
+        if !names_mod.ast_name_text(ast_names, cap.name).starts_with("!") { return true }
     }
     false
 }
 
 // Every entry parses, and no plain entry names the deny-only `Panic` root;
 // `!Panic` is a valid denial.
-sema_authority_region_caps_valid: fn(ast_names: NameTable, caps: [NamedSpan]) -> Bool {
+region_caps_valid: fn(ast_names: names_mod.NameTable, caps: [foundation.NamedSpan]) -> Bool {
     loop cap in caps {
-        text: ast_name_text(ast_names, cap.name)
+        text: names_mod.ast_name_text(ast_names, cap.name)
         denied: text.starts_with("!")
-        effect_name: sema_effect_parse_name(if denied { text.slice(1, text.len()) } else { text }) ?? return false
-        if !denied && sema_effect_root(effect_name) == "Panic" { return false }
+        effect_name: shared3.effect_parse_name(if denied { text.slice(1, text.len()) } else { text }) ?? return false
+        if !denied && shared3.effect_root2(effect_name) == "Panic" { return false }
     }
     true
+}
+
+priv sema_authority_marker_effect_path: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> String? {
+    if foundation.ast_over_expr_kind(tables, own, expr) == {
+        .Ident -> Val(foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, expr).name))
+        .Field -> {
+            field_view: foundation.ast_over_expr_field(tables, own, expr)
+            prefix: sema_authority_marker_effect_path(ast_names, tables, own, field_view.base) ?? return None
+            Val("{prefix}.{foundation.ast_over_name_text(ast_names, own, field_view.member)}")
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
+    }
+}
+
+priv sema_authority_marker_scoped_entry: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, base: String, args: [foundation.CallArg]) -> String? {
+    if args.len() != 1 || args[0].label != None || args[0].spread { return None }
+    if foundation.ast_over_expr_kind(tables, own, args[0].expr) != .Str { return None }
+    str_view: foundation.ast_over_expr_str(tables, own, args[0].expr)
+    ^scope: ""
+    loop part in str_view.parts {
+        if part == {
+            .Lit(text) -> scope = "{scope}{foundation.ast_over_name_text(ast_names, own, text)}"
+            .Interp(_, _) | .Byte(_) -> return None
+        }
+    }
+    if !foundation.argument_valid(scope) { return None }
+    Val(foundation.name2(base, scope))
+}
+
+priv sema_authority_marker_effect_entry: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> String? {
+    if sema_authority_marker_effect_path(ast_names, tables, own, expr) == .Val(path) {
+        name: if path.starts_with("Effect.") { path.slice(7, path.len()) } else { path }
+        if name == "Mem.Stack" { return None }
+        return Val(name)
+    }
+    if foundation.ast_over_expr_kind(tables, own, expr) == .Call {
+        call: foundation.ast_over_expr_call(tables, own, expr).call
+        if call.type_args.len() == 0 {
+            return sema_authority_marker_scoped_entry(ast_names, tables, own, foundation.ast_over_name_text(ast_names, own, call.name), call.args)
+        }
+    }
+    if foundation.ast_over_expr_kind(tables, own, expr) == .MethodCall {
+        method_view: foundation.ast_over_expr_method_call(tables, own, expr)
+        if method_view.owner_type_args.len() == 0 && method_view.type_args.len() == 0 {
+            if sema_authority_marker_effect_path(ast_names, tables, own, method_view.receiver) == .Val(path) {
+                raw: "{path}.{foundation.ast_over_name_text(ast_names, own, method_view.method)}"
+                base: if raw.starts_with("Effect.") { raw.slice(7, raw.len()) } else { raw }
+                return sema_authority_marker_scoped_entry(ast_names, tables, own, base, foundation.ast_view_owned(method_view.args))
+            }
+        }
+    }
+    None
+}
+
+priv sema_authority_marker_cap_entries: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, marker: foundation.Marker) -> [{text: String, span: foundation.Span}]? {
+    ^out: [{text: String, span: foundation.Span}]{}
+    loop arg in marker.args {
+        if arg == .Expr(raw_expr) {
+            denied: foundation.ast_over_expr_kind(tables, own, raw_expr) == .Unary && foundation.ast_over_expr_unary(tables, own, raw_expr).op == foundation.UnOp.Not
+            prefix: if denied { "!" } else { "" }
+            entry_expr: if denied { foundation.ast_over_expr_unary(tables, own, raw_expr).operand } else { raw_expr }
+            name: sema_authority_marker_effect_entry(ast_names, tables, own, entry_expr) ?? return None
+            cap_span: overlay.ast_over_expr_span(tables, own, raw_expr)
+            loop expanded in foundation.expand_bundle("{prefix}{name}") {
+                out.push({text: expanded, span: cap_span})
+            }
+        } else {
+            return None
+        }
+    }
+    Val(out)
+}
+
+priv sema_authority_region_from_marker: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, marker: foundation.Marker, target: foundation.Span) -> shared3.EffectFxRegion? {
+    entries: sema_authority_marker_cap_entries(ast_names, tables, tables, marker) ?? return None
+    ^caps: [String]{}
+    ^denied: [String]{}
+    ^memory_denials: [foundation.EffectRowEntry]{}
+    ^bounded: entries.len() == 0
+    loop entry in entries {
+        if entry.text == "!Mem.Stack" || entry.text.starts_with("!Mem.Stack(") { return None }
+        is_denied: entry.text.starts_with("!")
+        raw_name: if is_denied { entry.text.slice(1, entry.text.len()) } else { entry.text.copy() }
+        effect_name: shared3.effect_parse_name(raw_name) ?? return None
+        if !is_denied && shared3.effect_root2(effect_name) == "Panic" { return None }
+        if is_denied {
+            if shared3.effect_memory_fact(effect_name) != None {
+                memory_denials.push(foundation.EffectRowEntry{name: effect_name, span: entry.span})
+            } else {
+                ^_: shared3.effect_set_add(^denied, effect_name)
+            }
+        } else {
+            bounded = true
+            ^_: shared3.effect_set_add(^caps, effect_name)
+        }
+    }
+    caps_span: if marker.span.end > marker.name_span.end { foundation.Span{start: marker.name_span.end, end: marker.span.end} } else { marker.span }
+    binding_span: if marker.arg_labels.len() > 0 && marker.arg_labels[0] == .Val(label) { Val(label.span) } else { None }
+    Val(shared3.EffectFxRegion{caps: caps, denied: denied, memory_denials: memory_denials, bounded: bounded, caps_span: caps_span, span: target, binding_span: binding_span})
+}
+
+collect_rule_fx_regions: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, rule_facts: [foundation.AppliedRuleApplication], func_span: foundation.Span, regions: ^[shared3.EffectFxRegion]) {
+    loop fact in rule_facts {
+        if fact.site != (Val(items_mod.RuleSite.Block)) { skip }
+        if names_mod.ast_name_text(ast_names, fact.marker.name) != marker_names.MARKER_FX { skip }
+        target: fact.target ?? skip
+        if target.start < func_span.start || target.end > func_span.end { skip }
+        ^already: false
+        loop existing in regions {
+            if existing.span.start == target.start && existing.span.end == target.end {
+                already = true
+                break
+            }
+        }
+        if already { skip }
+        if sema_authority_region_from_marker(ast_names, tables, fact.marker, target) == .Val(region) {
+            regions.push(region)
+        }
+    }
+}
+
+collect_fx_regions: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, statements: [foundation.StmtNode], regions: ^[shared3.EffectFxRegion]) {
+    loop statement in statements {
+        if foundation.ast_stmt_kind(tables, statement) == {
+            .AuthorityScope -> {
+                authority_scope_view: foundation.ast_stmt_authority_scope(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                caps: foundation.ast_view_owned(authority_scope_view.caps)
+                caps_span: authority_scope_view.caps_span
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: foundation.ast_view_owned(authority_scope_view.body)
+                span: authority_scope_view.span
+                if region_caps_valid(ast_names, caps) {
+                    binding_span: if authority_scope_view.binding == .Val(handle) { Val(handle.span) } else { None }
+                    regions.push(shared3.EffectFxRegion{caps: region_caps2(ast_names, caps), denied: region_denials(ast_names, caps), memory_denials: region_memory_denials(ast_names, caps), bounded: region_bounded(ast_names, caps), caps_span: caps_span, span: span, binding_span: binding_span})
+                }
+                collect_fx_regions(ast_names, tables, body, ^regions)
+            }
+            .Marked -> {
+                marked_view: foundation.ast_stmt_marked(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: foundation.ast_view_owned(marked_view.body)
+                span: marked_view.span
+                if marked_view.kind == .Switched(marker) {
+                    if names_mod.ast_name_text(ast_names, marker.name) == marker_names.MARKER_ON && shared3.switch_condition(ast_names, tables, tables, marker) == "Deep" {
+                        regions.push(shared3.EffectFxRegion{caps: [String]{}, caps_span: marker.span, span: span, deep: true})
+                    }
+                    if !shared3.switched_erased(names_mod.ast_name_text(ast_names, marker.name)) {
+                        collect_fx_regions(ast_names, tables, body, ^regions)
+                    }
+                } else {
+                    collect_fx_regions(ast_names, tables, body, ^regions)
+                }
+            }
+            .Loop -> {
+                loop_view: foundation.ast_stmt_loop(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: foundation.ast_view_owned(loop_view.body)
+                collect_fx_regions(ast_names, tables, body, ^regions)
+            }
+            .Defer -> {
+                defer_view: foundation.ast_stmt_defer(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: foundation.ast_view_owned(defer_view.body)
+                collect_fx_regions(ast_names, tables, body, ^regions)
+            }
+            .TaskGroup -> {
+                task_group_view: foundation.ast_stmt_task_group(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: foundation.ast_view_owned(task_group_view.body)
+                collect_fx_regions(ast_names, tables, body, ^regions)
+            }
+            .ScopeMember -> {
+                scope_member_view: foundation.ast_stmt_scope_member(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: foundation.ast_view_owned(scope_member_view.body)
+                collect_fx_regions(ast_names, tables, body, ^regions)
+            }
+            .Switch -> {
+                switch_view: foundation.ast_stmt_switch(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                arms: foundation.ast_view_owned(switch_view.arms)
+                else_body: switch_view.else_body
+                loop arm in arms { collect_fx_regions(ast_names, tables, arm.body, ^regions) }
+                if else_body == .Val(body) { collect_fx_regions(ast_names, tables, body.copy(), ^regions) }
+            }
+            .ComptimeIf -> {
+                comptime_if_view: foundation.ast_stmt_comptime_if(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                then_body: foundation.ast_view_owned(comptime_if_view.then_body)
+                else_body: comptime_if_view.else_body
+                collect_fx_regions(ast_names, tables, then_body, ^regions)
+                if else_body == .Val(body) { collect_fx_regions(ast_names, tables, body.copy(), ^regions) }
+            }
+            .Expr | .Val | .Assign | .Return | .Jump | .ComptimeSwitch | .ComptimeBlock | .Emit | .DeferClose -> {}
+        }
+    }
+}
+
+// `outer` is the cap set of the enclosing `#FX` region, if any.
+check_statements: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, statements: [foundation.StmtNode], outer: [String]?, diagnostics: ^[foundation.Diagnostic]) {
+    loop statement in statements {
+        if foundation.ast_stmt_kind(tables, statement) == {
+            .AuthorityScope -> {
+                authority_scope_view: foundation.ast_stmt_authority_scope(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                caps: foundation.ast_view_owned(authority_scope_view.caps)
+                caps_span: authority_scope_view.caps_span
+                binding: authority_scope_view.binding
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: foundation.ast_view_owned(authority_scope_view.body)
+                loop cap in caps {
+                    effect_name: shared3.effect_parse_name(names_mod.ast_name_text(ast_names, cap.name)) ?? skip
+                    if shared3.effect_root2(effect_name) == "Panic" {
+                        diagnostics.push(shared3.effect_positive_panic(cap.span))
+                    }
+                }
+                region_caps: region_caps2(ast_names, caps)
+                bounded: region_bounded(ast_names, caps)
+                // A nested scope may attenuate the enclosing
+                // grant, but it cannot mint a right the outer scope did not hold.
+                if bounded && outer == .Val(outer_caps) {
+                    widening: shared3.effect_uncovered(region_caps, outer_caps)
+                    if widening.len() > 0 {
+                        diagnostics.push(shared3.effect_scope_diagnostic("FX", widening, outer_caps, caps_span))
+                    }
+                }
+                if binding == .Val(handle) {
+                    escape: handle_escape(graph, module_index, type_table, ^type_delta, ast_names, tables, body, names_mod.ast_name_text(ast_names, handle.name))
+                    if escape == .Val(span) {
+                        diagnostics.push(shared3.error2("E0711", span, "the `Authority` handle `{names_mod.ast_name_text(ast_names, handle.name)}` can't escape its `#FX` block", "`#FX(…)` revokes the `Authority` at the end of its block (RAII); returning, storing, or sharing `{names_mod.ast_name_text(ast_names, handle.name)}` would let revoked rights outlive the scope", "use `{names_mod.ast_name_text(ast_names, handle.name)}` only inside the `#FX` block, or perform the work there"))
+                    }
+                }
+                // A head of only denials keeps the enclosing ceiling.
+                if {
+                    bounded -> check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, Val(region_caps), ^diagnostics)
+                    else -> check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
+                }
+            }
+            .Loop -> {
+                loop_view: foundation.ast_stmt_loop(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: foundation.ast_view_owned(loop_view.body)
+                check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
+            }
+            .Marked -> {
+                marked_view: foundation.ast_stmt_marked(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: foundation.ast_view_owned(marked_view.body)
+                check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
+            }
+            .Defer -> {
+                defer_view: foundation.ast_stmt_defer(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: foundation.ast_view_owned(defer_view.body)
+                check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
+            }
+            .TaskGroup -> {
+                task_group_view: foundation.ast_stmt_task_group(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: foundation.ast_view_owned(task_group_view.body)
+                check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
+            }
+            .ScopeMember -> {
+                scope_member_view: foundation.ast_stmt_scope_member(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: foundation.ast_view_owned(scope_member_view.body)
+                check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
+            }
+            .Switch -> {
+                switch_view: foundation.ast_stmt_switch(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                arms: foundation.ast_view_owned(switch_view.arms)
+                else_body: switch_view.else_body
+                loop arm in arms { check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, arm.body, outer, ^diagnostics) }
+                if else_body == .Val(body) {
+                    check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), outer, ^diagnostics)
+                }
+            }
+            .ComptimeIf -> {
+                comptime_if_view: foundation.ast_stmt_comptime_if(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                then_body: foundation.ast_view_owned(comptime_if_view.then_body)
+                else_body: comptime_if_view.else_body
+                check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, then_body, outer, ^diagnostics)
+                if else_body == .Val(body) {
+                    check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, body.copy(), outer, ^diagnostics)
+                }
+            }
+            .Expr | .Val | .Assign | .Return | .Jump | .ComptimeSwitch | .ComptimeBlock | .Emit | .DeferClose -> {}
+        }
+    }
+}
+
+check_functions: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, functions: [foundation.Func], diagnostics: ^[foundation.Diagnostic]) {
+    loop function in functions { check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, function.body, None, ^diagnostics) }
+}
+
+check_items: fn(graph: shared3.RegistrationGraph, module_index: Int, type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, items: [foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
+    loop item in items {
+        if item == {
+            .Func(function) -> { check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, function.body, None, ^diagnostics) }
+            .Struct(definition) -> {
+                check_functions(graph, module_index, type_table, ^type_delta, ast_names, tables, definition.methods, ^diagnostics)
+                loop implementation in definition.trait_impls {
+                    check_functions(graph, module_index, type_table, ^type_delta, ast_names, tables, implementation.methods, ^diagnostics)
+                }
+            }
+            .Enum(definition) -> {
+                check_functions(graph, module_index, type_table, ^type_delta, ast_names, tables, definition.methods, ^diagnostics)
+                loop implementation in definition.trait_impls {
+                    check_functions(graph, module_index, type_table, ^type_delta, ast_names, tables, implementation.methods, ^diagnostics)
+                }
+            }
+            .Impl(implementation) -> {
+                check_functions(graph, module_index, type_table, ^type_delta, ast_names, tables, implementation.methods, ^diagnostics)
+            }
+            .Test(test) -> { check_statements(graph, module_index, type_table, ^type_delta, ast_names, tables, test.body, None, ^diagnostics) }
+            .Module(code_module) -> {
+                if code_module.body == .Val(body) { check_items(graph, module_index, type_table, ^type_delta, ast_names, tables, body, ^diagnostics) }
+            }
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Comptime(_) -> {}
+        }
+    }
+}
+
+shared3: module {
+switched_erased: fn(name: String) -> Bool { name == marker_names.MARKER_OFF }
+
+marker_named_caps: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, context: ^CheckContext, marker: foundation.Marker) -> [foundation.NamedSpan] {
+    entries: sema_authority_marker_cap_entries(ast_names, tables, own, marker) ?? return [foundation.NamedSpan]{}
+    ^caps: [foundation.NamedSpan]{}
+    loop entry in entries {
+        if entry.text == "!Mem.Stack" || entry.text.starts_with("!Mem.Stack(") { skip }
+        caps.push(foundation.NamedSpan{name: check_intern_name(ast_names, ^context, entry.text), span: entry.span})
+    }
+    caps
 }
 
 // Every `#FX(…)` region of one body with a valid cap list, and every
@@ -1325,9 +1652,15 @@ sema_authority_region_caps_valid: fn(ast_names: NameTable, caps: [NamedSpan]) ->
 // region (the statement with the same span) against its caps (E0712), and a
 // deep check against the effects that need no grant (E0713). A region with an
 // invalid cap is skipped: the cap diagnostic is the real problem to fix.
-sema_authority_fx_regions: fn(ast_names: NameTable, tables: ASTTables, statements: [StmtNode]) -> [SemaEffectFxRegion] {
-    ^regions: [SemaEffectFxRegion]{}
-    sema_authority_collect_fx_regions(ast_names, tables, statements, ^regions)
+fx_regions2: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, statements: [foundation.StmtNode]) -> [EffectFxRegion] {
+    ^regions: [EffectFxRegion]{}
+    collect_fx_regions(ast_names, tables, statements, ^regions)
+    regions
+}
+
+fx_regions_in_program: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, statements: [foundation.StmtNode], rule_facts: [foundation.AppliedRuleApplication], func_span: foundation.Span) -> [EffectFxRegion] {
+    ^regions: fx_regions2(ast_names, tables, statements)
+    collect_rule_fx_regions(ast_names, tables, rule_facts, func_span, ^regions)
     regions
 }
 
@@ -1335,398 +1668,86 @@ sema_authority_fx_regions: fn(ast_names: NameTable, tables: ASTTables, statement
 // FS or Net (FnBody.effect_scope_regions), each keyed by its region's span
 // and named after `function_name`; a region whose caps scope neither has
 // none, and its caps are checked only at compile time.
-sema_authority_scope_regions: fn(ast_names: NameTable, tables: ASTTables, statements: [StmtNode], function_name: String) -> [BodyEffectScopeRegion] {
-    ^frames: [BodyEffectScopeRegion]{}
-    loop region in sema_authority_fx_regions(ast_names, tables, statements) {
+scope_regions: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, statements: [foundation.StmtNode], function_name: String) -> [body_mod.EffectScopeRegion] {
+    scope_regions_in_program(ast_names, tables, statements, [foundation.AppliedRuleApplication]{}, foundation.Span{start: 0, end: 0}, function_name)
+}
+
+scope_regions_in_program: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, statements: [foundation.StmtNode], rule_facts: [foundation.AppliedRuleApplication], func_span: foundation.Span, function_name: String) -> [body_mod.EffectScopeRegion] {
+    ^frames: [body_mod.EffectScopeRegion]{}
+    loop region in fx_regions_in_program(ast_names, tables, statements, rule_facts, func_span) {
         if region.deep || !region.bounded { skip }
-        descriptor: effect_scope_descriptor("#FX block in {function_name}", "", false, Val(region.caps))
+        descriptor: effect_scope.scope_descriptor("#FX block in {function_name}", "", false, Val(region.caps))
         if descriptor != "" {
-            frames.push(BodyEffectScopeRegion{span: region.span, descriptor: descriptor})
+            frames.push(body_mod.EffectScopeRegion{span: region.span.copy(), descriptor: descriptor})
         }
     }
     frames
 }
 
-sema_authority_collect_fx_regions: fn(ast_names: NameTable, tables: ASTTables, statements: [StmtNode], regions: ^[SemaEffectFxRegion]) {
-    loop statement in statements {
-        if ast_stmt_kind(tables, statement) == {
-            .AuthorityScope -> {
-                authority_scope_view: ast_stmt_authority_scope(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                caps: ast_view_owned(authority_scope_view.caps)
-                caps_span: authority_scope_view.caps_span
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(authority_scope_view.body)
-                span: authority_scope_view.span
-                if sema_authority_region_caps_valid(ast_names, caps) {
-                    regions.push(SemaEffectFxRegion{caps: sema_authority_region_caps(ast_names, caps), denied: sema_authority_region_denials(ast_names, caps), bounded: sema_authority_region_bounded(ast_names, caps), caps_span: caps_span, span: span})
+// A checked process.run argument and its named #FX binding, still in the
+// module's aggregate coordinates until the function's facts are published.
+ProcessDelegation: struct {
+    binding: String,
+    scope_span: foundation.Span,
+    span: foundation.Span,
+}
+
+// Only the checked wrappers that preserve the scoped handle can lead back
+// to its declaration. A local with the same spelling is not the binding.
+record_process_delegation: fn(rare: ^EffectNodeRare, tree: foundation.Tree, value: Int) {
+    ^current: value
+    loop {
+        index: body_mod.node_index(tree, current)
+        if {
+            tree.nodes[index].kind == .Local(local) -> {
+                loop region in rare.fx_regions {
+                    binding: region.binding_span ?? skip
+                    if local.span.start != binding.start || local.span.end != binding.end { skip }
+                    rare.process_delegations.push(ProcessDelegation{binding: local.name.copy(), scope_span: region.span, span: tree.nodes[body_mod.node_index(tree, value)].span})
+                    break
                 }
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
+                return
             }
-            .Switched -> {
-                switched_view: ast_stmt_switched(tables, statement)
-                marker: switched_view.marker
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(switched_view.body)
-                span: switched_view.span
-                if ast_name_text(ast_names, marker.name) == MARKER_ON && sema_switch_condition(ast_names, tables, tables, marker) == "Deep" {
-                    regions.push(SemaEffectFxRegion{caps: [String]{}, caps_span: marker.span, span: span, deep: true})
-                }
-                if !sema_authority_switched_erased(ast_name_text(ast_names, marker.name)) {
-                    sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
+            tree.nodes[index].kind == .Present(inner) -> { current = inner }
+            tree.nodes[index].kind == .Move(inner) -> { current = inner }
+            tree.nodes[index].kind == .Borrow(inner, _) -> { current = inner }
+            tree.nodes[index].kind == .StaticCall(owner, _, method, _, args) -> {
+                if owner == .Prelude(_, path, _) && path == "JetAuthority" && (method.name == "with" || method.name == "without") && args.len() == 2 {
+                    current = args[0].value
+                } else {
+                    return
                 }
             }
-            .While -> {
-                while_view: ast_stmt_while(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(while_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .For -> {
-                for_view: ast_stmt_for(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(for_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Loop -> {
-                loop_view: ast_stmt_loop(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(loop_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .CountedLoop -> {
-                counted_loop_view: ast_stmt_counted_loop(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(counted_loop_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Unsafe -> {
-                unsafe_view: ast_stmt_unsafe(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(unsafe_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Impure -> {
-                impure_view: ast_stmt_impure(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(impure_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Reactive -> {
-                reactive_view: ast_stmt_reactive(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(reactive_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Shield -> {
-                shield_view: ast_stmt_shield(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(shield_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Defer -> {
-                defer_view: ast_stmt_defer(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(defer_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Region -> {
-                region_view: ast_stmt_region(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(region_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Policy -> {
-                policy_view: ast_stmt_policy(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(policy_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .TaskGroup -> {
-                task_group_view: ast_stmt_task_group(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(task_group_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Layout -> {
-                layout_view: ast_stmt_layout(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(layout_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .ContextBlock -> {
-                context_block_view: ast_stmt_context_block(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(context_block_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Live -> {
-                live_view: ast_stmt_live(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(live_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .AssumeDet -> {
-                assume_det_view: ast_stmt_assume_det(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(assume_det_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Transact -> {
-                transact_view: ast_stmt_transact(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(transact_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .ScopeMember -> {
-                scope_member_view: ast_stmt_scope_member(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(scope_member_view.body)
-                sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
-            }
-            .Switch -> {
-                switch_view: ast_stmt_switch(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: ast_view_owned(switch_view.arms)
-                else_body: switch_view.else_body
-                loop arm in arms { sema_authority_collect_fx_regions(ast_names, tables, arm.body, ^regions) }
-                if else_body == .Val(body) { sema_authority_collect_fx_regions(ast_names, tables, body.copy(), ^regions) }
-            }
-            .ComptimeIf -> {
-                comptime_if_view: ast_stmt_comptime_if(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                then_body: ast_view_owned(comptime_if_view.then_body)
-                else_body: comptime_if_view.else_body
-                sema_authority_collect_fx_regions(ast_names, tables, then_body, ^regions)
-                if else_body == .Val(body) { sema_authority_collect_fx_regions(ast_names, tables, body.copy(), ^regions) }
-            }
-            .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .ComptimeSwitch | .ComptimeBlock | .Yield | .DeferClose -> {}
+            else -> return
         }
     }
 }
 
-// `outer` is the cap set of the enclosing `#FX` region, if any.
-sema_authority_check_statements: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, statements: [StmtNode], outer: [String]?, diagnostics: ^[Diagnostic]) {
-    loop statement in statements {
-        if ast_stmt_kind(tables, statement) == {
-            .AuthorityScope -> {
-                authority_scope_view: ast_stmt_authority_scope(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                caps: ast_view_owned(authority_scope_view.caps)
-                caps_span: authority_scope_view.caps_span
-                binding: authority_scope_view.binding
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(authority_scope_view.body)
-                loop cap in caps {
-                    effect_name: sema_effect_parse_name(ast_name_text(ast_names, cap.name)) ?? skip
-                    if sema_effect_root(effect_name) == "Panic" {
-                        diagnostics.push(sema_effect_positive_panic(cap.span))
-                    }
-                }
-                region_caps: sema_authority_region_caps(ast_names, caps)
-                bounded: sema_authority_region_bounded(ast_names, caps)
-                // A nested scope may attenuate the enclosing
-                // grant, but it cannot mint a right the outer scope did not hold.
-                if bounded && outer == .Val(outer_caps) {
-                    widening: sema_effect_uncovered(region_caps, outer_caps)
-                    if widening.len() > 0 {
-                        diagnostics.push(sema_effect_scope_diagnostic("FX", widening, outer_caps, caps_span))
-                    }
-                }
-                if binding == .Val(handle) {
-                    escape: sema_authority_handle_escape(type_table, ^type_delta, ast_names, tables, body, ast_name_text(ast_names, handle.name))
-                    if escape == .Val(span) {
-                        diagnostics.push(sema_error("E0711", span, "the `Authority` handle `{ast_name_text(ast_names, handle.name)}` can't escape its `#FX` block", "`#FX(…)` revokes the `Authority` at the end of its block (RAII); returning, storing, or sharing `{ast_name_text(ast_names, handle.name)}` would let revoked rights outlive the scope", "use `{ast_name_text(ast_names, handle.name)}` only inside the `#FX` block, or perform the work there"))
-                    }
-                }
-                // A head of only denials keeps the enclosing ceiling.
-                if {
-                    bounded -> sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, Val(region_caps), ^diagnostics)
-                    else -> sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-                }
-            }
-            .While -> {
-                while_view: ast_stmt_while(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(while_view.body)
-                sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .For -> {
-                for_view: ast_stmt_for(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(for_view.body)
-                sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Loop -> {
-                loop_view: ast_stmt_loop(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(loop_view.body)
-                sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .CountedLoop -> {
-                counted_loop_view: ast_stmt_counted_loop(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(counted_loop_view.body)
-                sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Unsafe -> {
-                unsafe_view: ast_stmt_unsafe(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(unsafe_view.body)
-                sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Impure -> {
-                impure_view: ast_stmt_impure(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(impure_view.body)
-                sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Reactive -> {
-                reactive_view: ast_stmt_reactive(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(reactive_view.body)
-                sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Shield -> {
-                shield_view: ast_stmt_shield(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(shield_view.body)
-                sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Defer -> {
-                defer_view: ast_stmt_defer(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(defer_view.body)
-                sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Switched -> {
-                switched_view: ast_stmt_switched(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(switched_view.body)
-                sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Region -> {
-                region_view: ast_stmt_region(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(region_view.body)
-                sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Policy -> {
-                policy_view: ast_stmt_policy(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(policy_view.body)
-                sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .TaskGroup -> {
-                task_group_view: ast_stmt_task_group(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(task_group_view.body)
-                sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Layout -> {
-                layout_view: ast_stmt_layout(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(layout_view.body)
-                sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .ContextBlock -> {
-                context_block_view: ast_stmt_context_block(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(context_block_view.body)
-                sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Live -> {
-                live_view: ast_stmt_live(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(live_view.body)
-                sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .AssumeDet -> {
-                assume_det_view: ast_stmt_assume_det(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(assume_det_view.body)
-                sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Transact -> {
-                transact_view: ast_stmt_transact(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(transact_view.body)
-                sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .ScopeMember -> {
-                scope_member_view: ast_stmt_scope_member(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: ast_view_owned(scope_member_view.body)
-                sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
-            }
-            .Switch -> {
-                switch_view: ast_stmt_switch(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: ast_view_owned(switch_view.arms)
-                else_body: switch_view.else_body
-                loop arm in arms { sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, arm.body, outer, ^diagnostics) }
-                if else_body == .Val(body) {
-                    sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body.copy(), outer, ^diagnostics)
-                }
-            }
-            .ComptimeIf -> {
-                comptime_if_view: ast_stmt_comptime_if(tables, statement)
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                then_body: ast_view_owned(comptime_if_view.then_body)
-                else_body: comptime_if_view.else_body
-                sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, then_body, outer, ^diagnostics)
-                if else_body == .Val(body) {
-                    sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body.copy(), outer, ^diagnostics)
-                }
-            }
-            .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .ComptimeSwitch | .ComptimeBlock | .Yield | .DeferClose -> {}
+delegations: fn(sites: [ProcessDelegation], source_file: String, segments: [SourceSegment]) -> [declarations_mod.TAuthorityDelegation] {
+    [loop site in sites {
+        location: source_location_at(segments, site.scope_span)
+        shift: if location == .Val(mapped) { mapped.source_start - mapped.aggregate_start } else { 0 }
+        declarations_mod.TAuthorityDelegation{
+            binding: site.binding.copy(), resource: "process", operation: "run",
+            source: if location == .Val(mapped) { mapped.source_path.copy() } else { source_file.copy() },
+            scope_span: foundation.Span{start: site.scope_span.start + shift, end: site.scope_span.end + shift},
+            span: foundation.Span{start: site.span.start + shift, end: site.span.end + shift},
         }
-    }
-}
-
-sema_authority_check_functions: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, functions: [Func], diagnostics: ^[Diagnostic]) {
-    loop function in functions { sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, function.body, None, ^diagnostics) }
-}
-
-sema_authority_check_items: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], diagnostics: ^[Diagnostic]) {
-    loop item in items {
-        if item == {
-            .Func(function) -> { sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, function.body, None, ^diagnostics) }
-            .Struct(definition) -> {
-                sema_authority_check_functions(type_table, ^type_delta, ast_names, tables, definition.methods, ^diagnostics)
-                loop implementation in definition.trait_impls {
-                    sema_authority_check_functions(type_table, ^type_delta, ast_names, tables, implementation.methods, ^diagnostics)
-                }
-            }
-            .Enum(definition) -> {
-                sema_authority_check_functions(type_table, ^type_delta, ast_names, tables, definition.methods, ^diagnostics)
-                loop implementation in definition.trait_impls {
-                    sema_authority_check_functions(type_table, ^type_delta, ast_names, tables, implementation.methods, ^diagnostics)
-                }
-            }
-            .Impl(implementation) -> {
-                sema_authority_check_functions(type_table, ^type_delta, ast_names, tables, implementation.methods, ^diagnostics)
-            }
-            .Test(test) -> { sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, test.body, None, ^diagnostics) }
-            .Module(code_module) -> {
-                if code_module.body == .Val(body) { sema_authority_check_items(type_table, ^type_delta, ast_names, tables, body, ^diagnostics) }
-            }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
-        }
-    }
+    }]
 }
 
 // E0711 over every source module. Returns true when a diagnostic was
 // reported.
-sema_effect_check_authority_handles: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, diagnostics: ^[Diagnostic]) -> Bool {
+effect_check_authority_handles: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, diagnostics: ^[foundation.Diagnostic]) -> Bool {
     ^found: false
     loop source_module_index in 0..<graph.modules.len() {
         start: diagnostics.len()
-        sema_authority_check_items(graph.interner, ^type_delta, graph.interner.names, graph.modules[source_module_index].program.tables, graph.modules[source_module_index].program.items, ^diagnostics)
+        check_items(graph, source_module_index, graph.interner, ^type_delta, graph.interner.names, graph.modules[source_module_index].program.tables, graph.modules[source_module_index].program.items, ^diagnostics)
         if diagnostics.len() > start {
-            sema_attach_diagnostic_source_locations(^diagnostics, start, graph.modules[source_module_index].source_segments)
+            attach_diagnostic_source_locations(^diagnostics, start, graph.modules[source_module_index].source_segments)
             found = true
         }
     }
     found
+}
 }

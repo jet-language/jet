@@ -1,0 +1,23 @@
+Flag: struct {
+    go: Bool,
+}
+
+waiter: fn(flag: Shared<Flag>, changed: Condition, ready: ^^Sender<Int>) -[Time.Wait, State]> Int {
+    guard: flag.guard_edit()
+    ready.send(1) !! panic("ready send")
+    guard.wait(changed, fn(value) { value.go }) !! panic("wait failed")
+    1
+}
+
+run: fn() {
+    flag: Shared{Flag{go: false}}
+    changed: Condition.new()
+    { sender: ready_tx, receiver: ready_rx }: channel<Int>()
+    worker: #Task waiter(flag, changed, ^^ready_tx)
+    _: ready_rx.receive() !! panic("ready recv")
+    held: flag.guard_edit()
+    held.value.go = true
+    changed.notify_all()
+    _: worker.join()
+    print("finished")
+}

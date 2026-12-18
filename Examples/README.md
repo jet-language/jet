@@ -26,7 +26,7 @@ each lesson teaches the safe default first.
 | 13 | [Data](Data/) | JSON and other formats, binary data, dynamic values, databases and analysis. |
 | 14 | [Network](Network/) | HTTP clients and servers, sockets, URLs and browser automation. |
 | 15 | [Crypto](Crypto/) | Hashing, signing, sealed envelopes, keys and authentication. |
-| 16 | [Interop](Interop/) | Calling C and Rust, foreign projections, and programs in other languages. |
+| 16 | [Interop](Interop/) | Calling C libraries, inline C, and C ABI interop. |
 | 17 | [Apps](Apps/) | Interfaces, web apps, games and larger programs. |
 | 18 | [Tooling](Tooling/) | Tests, debugging, the dev loop, builds, performance and developer tools. |
 
@@ -104,12 +104,10 @@ missing. A lesson that binds a fixed TCP port declares `host-port: N`; the
 testkit holds that port's host-wide lock while it runs, so concurrent runs on
 one host take turns instead of failing to bind.
 
-A lesson that reads files by their repository path, such as
-[`Interop/FFI/OpaqueHandles`](Interop/FFI/OpaqueHandles/run.jet) opening its
-gzip sample, declares `repo-cwd: <reason>` once, before any steps, in its
-`.case`. The testkit then runs the built program from the root of its staged
-source copy, which keeps the repository layout, instead of from the project
-directory. The checkout is never written, and `file:` assertions stay relative
+A lesson that reads files by their repository path declares `repo-cwd: <reason>`
+once, before any steps, in its `.case`. The testkit then runs the built program
+from the root of its staged source copy, which keeps the repository layout,
+instead of from the project directory. The checkout is never written, and `file:` assertions stay relative
 to the project. Only goldens take the header; a `Tests/Cases` case refuses it.
 
 Examples that depend on environment or process identity should print checked
@@ -132,7 +130,7 @@ making the long form the only path.
 | Teach first | Keep beside it as expert |
 | --- | --- |
 | `#CLI` typed entry arguments | Raw `process.args()` walks |
-| `para_map` / `#Task(.Group)` | Hand-rolled channels, tasks, and joins |
+| `.para().map` / `#Task(.Group)` | Hand-rolled channels, tasks, and joins |
 | `files.open(...).lines()` streaming | Materializing all file text before processing |
 
 [`Basics/FirstHour.jet`](Basics/FirstHour.jet) and its

@@ -39,7 +39,7 @@ package: {
 // - `to_string` writes a document `parse` reads back to the same tree.
 //   Comments are not kept.
 use {
-    core.encoding.[Dyn, EncodingError, EncodingErrorKind, EncodingFormat, EncodingLimits, __DecodeSource, __Decoding]
+    core.encoding.[Decode, Dyn, Encode, EncodingError, EncodingErrorKind, EncodingFormat, EncodingLimits, __DecodeSource, __Decoding]
     core.grammar.error.[GrammarError, grammar_error_text]
     json: core.encoding.json
     stream: __core_encoding_stream
@@ -131,7 +131,7 @@ decode_interpolated_extended: fn<Target: Decode>(text: String, limits: IniLimits
 /// tree: parse("[a]\nk = 1\n[b]\nlines = one\n    two\n") !! panic("{err}")
 /// (to_string(tree) !! "") == "[a]\nk = 1\n\n[b]\nlines = one\n    two\n" // => true
 /// ```
-to_string: fn<T: Encode>(value: T) -> String EncodingError! { render(value.encode())! }
+#Core.Encoding.EncodeCheck to_string: fn<T: Encode>(value: T) -> String EncodingError! { render(value.encode())! }
 
 priv Interpolation: enum {
     Basic,
@@ -157,7 +157,9 @@ priv IniSection: struct {
 priv read_sections: fn(text: String, limits: EncodingLimits) -> [IniSection] EncodingError! {
     size: text.count_bytes()
     if limits.max_total_bytes == .Val(cap) {
-        if size > cap { return Err(input_limit("the input is {size} bytes; max_total_bytes is {cap}")) }
+        if size > cap {
+            return Err(input_limit("the input is {size} bytes; max_total_bytes is {cap}"))
+        }
     }
     rows: ini_syntax.ini_rows(text) !! return Err(grammar_failure(text, err))
     ^sections: [IniSection]{}
@@ -230,7 +232,9 @@ priv inherit_defaults: fn(sections: ^[IniSection]) {
     loop section in sections {
         if section.name == "DEFAULT" { defaults = section.options.copy() }
     }
-    if defaults.len() == 0 { return }
+    if defaults.len() == 0 {
+        return
+    }
     loop index in 0..<sections.len() {
         if sections[index].name != "DEFAULT" {
             loop option in defaults {
@@ -327,16 +331,28 @@ priv expand_value: fn(sections: [IniSection], index: Int, raw: String, chain: ^[
             skip
         }
         if next != open {
-            return Err(interpolation_failure(if style == .Basic {
-                "`%` must be followed by `%` or `(`; write `%%` for a literal `%`"
-            } else {
-                "`$` must be followed by `$` or `{{`; write `$$` for a literal `$`"
-            }))
+            return Err(
+                interpolation_failure(
+                    if style == .Basic {
+                        "`%` must be followed by `%` or `(`; write `%%` for a literal `%`"
+                    } else {
+                        "`$` must be followed by `$` or `{{`; write `$$` for a literal `$`"
+                    },
+                ),
+            )
         }
         ^end: at + 2
         loop end < bytes.len() && Int{bytes[end]} != close { end += 1 }
         if end >= bytes.len() {
-            return Err(interpolation_failure(if style == .Basic { "a `%(` reference is never closed" } else { "a `${{` reference is never closed" }))
+            return Err(
+                interpolation_failure(
+                    if style == .Basic {
+                        "a `%(` reference is never closed"
+                    } else {
+                        "a `${{` reference is never closed"
+                    },
+                ),
+            )
         }
         ^name_bytes: [U8]{}
         loop spot in (at + 2)..<end { name_bytes.push(bytes[spot]) }
@@ -421,9 +437,13 @@ priv render: fn(tree: Dyn) -> String EncodingError! {
                     .Object(options) -> {
                         loop option in options {
                             path: "/{section.key}/{option.key}"
-                            if key_problem(option.key) == .Val(reason) { return Err(unsupported(path, reason)) }
+                            if key_problem(option.key) == .Val(reason) {
+                                return Err(unsupported(path, reason))
+                            }
                             value: scalar_text(option.value) ?? return Err(unsupported(path, "an INI value is Text, a Bool or a number"))
-                            if value_problem(value) == .Val(reason) { return Err(unsupported(path, reason)) }
+                            if value_problem(value) == .Val(reason) {
+                                return Err(unsupported(path, reason))
+                            }
                             out += option_text(option.key, value)
                         }
                     }
@@ -662,7 +682,7 @@ priv ini_float: fn(text: String) -> Float? {
 }
 
 priv ini_bool: fn(text: String) -> Bool? {
-    if text.lower() == {
+    if text.to_lower() == {
         "1" | "yes" | "true" | "on" -> Val(true)
         "0" | "no" | "false" | "off" -> Val(false)
         else -> None
@@ -705,62 +725,58 @@ priv number_shape: fn(text: String, fraction: Bool) -> Bool {
 priv is_digit: fn(byte: U8) -> Bool { byte >= (U8{48}) && byte <= (U8{57}) }
 
 priv parse_failure: fn(failure: EncodingError) -> [FieldError] {
-    place: if failure.line == .Val(line) { " (line {line}, column {failure.column ?? 1})" } else { "" }
+    place: if failure.line == .Val(line) {
+        " (line {line}, column {failure.column ?? 1})"
+    } else {
+        ""
+    }
     [FieldError]{FieldError{path: "", reason: "invalid INI{place}: {failure.reason}"}}
 }
 
 priv ini_error: fn(kind: EncodingErrorKind, text: String, line: Int, path: String, reason: String) -> EncodingError {
-    {
-        format: EncodingFormat.INI,
-        kind: kind,
-        byte_offset: line_offset(text, line),
-        line: Val(line),
-        column: Val(1),
-        path: path.copy(),
-        reason: reason.copy(),
-        cause: None,
-    }
+    format: EncodingFormat.INI,
+    kind: kind,
+    byte_offset: line_offset(text, line),
+    line: Val(line),
+    column: Val(1),
+    path: path.copy(),
+    reason: reason.copy(),
+    cause: None,
 }
 
 priv input_limit: fn(reason: String) -> EncodingError {
-    {
-        format: EncodingFormat.INI,
-        kind: EncodingErrorKind.Limit,
-        byte_offset: 0,
-        line: None,
-        column: None,
-        path: "",
-        reason: reason.copy(),
-        cause: None,
-    }
+    format: EncodingFormat.INI,
+    kind: EncodingErrorKind.Limit,
+    byte_offset: 0,
+    line: None,
+    column: None,
+    path: "",
+    reason: reason.copy(),
+    cause: None,
 }
 
 priv unsupported: fn(path: String, reason: String) -> EncodingError {
-    {
-        format: EncodingFormat.INI,
-        kind: EncodingErrorKind.Unsupported,
-        byte_offset: 0,
-        line: None,
-        column: None,
-        path: path.copy(),
-        reason: reason.copy(),
-        cause: None,
-    }
+    format: EncodingFormat.INI,
+    kind: EncodingErrorKind.Unsupported,
+    byte_offset: 0,
+    line: None,
+    column: None,
+    path: path.copy(),
+    reason: reason.copy(),
+    cause: None,
 }
 
 // A line the grammar refuses, at the spot it stopped, named by what is wrong
 // with the line.
 priv grammar_failure: fn(text: String, failure: GrammarError) -> EncodingError {
-    {
-        format: EncodingFormat.INI,
-        kind: EncodingErrorKind.Syntax,
-        byte_offset: failure.offset,
-        line: Val(failure.line),
-        column: Val(failure.column),
-        path: "/",
-        reason: line_reason(text, line_offset(text, failure.line), failure),
-        cause: None,
-    }
+    format: EncodingFormat.INI,
+    kind: EncodingErrorKind.Syntax,
+    byte_offset: failure.offset,
+    line: Val(failure.line),
+    column: Val(failure.column),
+    path: "/",
+    reason: line_reason(text, line_offset(text, failure.line), failure),
+    cause: None,
 }
 
 priv line_reason: fn(text: String, start: Int, failure: GrammarError) -> String {
@@ -772,9 +788,14 @@ priv line_reason: fn(text: String, start: Int, failure: GrammarError) -> String 
         end += 1
     }
     first: if start < bytes.len() { Int{bytes[start]} } else { 10 }
-    if first == 91 { return "a section header is `[name]` alone on its line" }
-    if first == 61 || first == 58 { return "an option needs a name before its `=` or `:`" }
-    if !delimited && first != 13 { return "an option needs `=` or `:` between its name and its value" }
+    if first == {
+        91 -> return "a section header is `[name]` alone on its line"
+        61 | 58 -> return "an option needs a name before its `=` or `:`"
+        else -> {}
+    }
+    if !delimited && first != 13 {
+        return "an option needs `=` or `:` between its name and its value"
+    }
     grammar_error_text(failure.expected, failure.found)
 }
 
@@ -900,16 +921,22 @@ priv ini_tree_text: fn(tree: Dyn) -> String { json.to_string(tree) !! panic("{er
 #Test("INI decode reports every value its type refuses, and a parse failure at its line") {
     bad: "[server]\nhost = h\nport = 70000\ndebug = maybe\nratio = inf\nretries = 1_000\n"
     if decode<IniTestConfig>(bad) == {
-        .Ok(_) -> panic("expected INI decode to refuse the values")
-        .Err(failures) -> assert_eq(ini_failure_text(failures), "server.port: expected U16, found out-of-range Int\nserver.debug: expected Bool, found \"maybe\"\nserver.ratio: expected Float, found \"inf\"\nserver.retries: expected Int, found \"1_000\"\n")
+        .Ok(_) -> { panic("expected INI decode to refuse the values") }
+        .Err(failures) -> {
+            assert_eq(ini_failure_text(failures), "server.port: expected U16, found out-of-range Int\nserver.debug: expected Bool, found \"maybe\"\nserver.ratio: expected Float, found \"inf\"\nserver.retries: expected Int, found \"1_000\"\n")
+        }
     }
     if decode<IniTestConfig>("[server]\nhost = h\nport = 99999999999999999999\ndebug = 1\nratio = 1e999\nretries = 2\n") == {
-        .Ok(_) -> panic("expected INI decode to refuse the values")
-        .Err(failures) -> assert_eq(ini_failure_text(failures), "server.port: expected U16, found out-of-range Int\nserver.ratio: expected Float, found \"1e999\"\n")
+        .Ok(_) -> { panic("expected INI decode to refuse the values") }
+        .Err(failures) -> {
+            assert_eq(ini_failure_text(failures), "server.port: expected U16, found out-of-range Int\nserver.ratio: expected Float, found \"1e999\"\n")
+        }
     }
     if decode<IniTestConfig>("[server]\nhost\n") == {
-        .Ok(_) -> panic("expected INI decode to refuse the text")
-        .Err(failures) -> assert_eq(ini_failure_text(failures), ": invalid INI (line 2, column 5): an option needs `=` or `:` between its name and its value\n")
+        .Ok(_) -> { panic("expected INI decode to refuse the text") }
+        .Err(failures) -> {
+            assert_eq(ini_failure_text(failures), ": invalid INI (line 2, column 5): an option needs `=` or `:` between its name and its value\n")
+        }
     }
 }
 
@@ -921,20 +948,26 @@ priv ini_tree_text: fn(tree: Dyn) -> String { json.to_string(tree) !! panic("{er
     assert_eq(ini_tree_text(plain), "{{\"app\":{{\"logs\":\"%(home)s/logs\",\"rate\":\"50%%\",\"nested\":\"%(logs)s/today\",\"home\":\"/srv\"}}}}")
     failing: "[a]\nmissing = %(nope)s\nx = %(y)s\ny = %(x)s\nbare = 5%\nshort = %(z)\nopen = %(z\nz = 1\n"
     if decode_interpolated<Dyn>(failing) == {
-        .Ok(_) -> panic("expected Basic interpolation to fail")
-        .Err(failures) -> assert_eq(ini_failure_text(failures), "a.missing: the reference `%(nope)s` names no option `nope` in section `a`\na.x: interpolation cycle: x -> y -> x\na.y: interpolation cycle: y -> x -> y\na.bare: `%` must be followed by `%` or `(`; write `%%` for a literal `%`\na.short: the reference `%(z)` must end in `)s`\na.open: a `%(` reference is never closed\n")
+        .Ok(_) -> { panic("expected Basic interpolation to fail") }
+        .Err(failures) -> {
+            assert_eq(ini_failure_text(failures), "a.missing: the reference `%(nope)s` names no option `nope` in section `a`\na.x: interpolation cycle: x -> y -> x\na.y: interpolation cycle: y -> x -> y\na.bare: `%` must be followed by `%` or `(`; write `%%` for a literal `%`\na.short: the reference `%(z)` must end in `)s`\na.open: a `%(` reference is never closed\n")
+        }
     }
     ^shallow: IniLimits.safe()
     shallow.max_interpolation_depth = 2
     if decode_interpolated<Dyn>("[a]\nx = %(y)s\ny = %(z)s\nz = %(w)s\nw = 1\n", shallow) == {
-        .Ok(_) -> panic("expected the depth limit to fail")
-        .Err(failures) -> assert_eq(ini_failure_text(failures), "a.x: references nest deeper than max_interpolation_depth 2\n")
+        .Ok(_) -> { panic("expected the depth limit to fail") }
+        .Err(failures) -> {
+            assert_eq(ini_failure_text(failures), "a.x: references nest deeper than max_interpolation_depth 2\n")
+        }
     }
     ^small: IniLimits.safe()
     small.max_interpolated_bytes = 4
     if decode_interpolated<Dyn>("[a]\nx = %(y)s%(y)s\ny = abc\nz = %(y)s\n", small) == {
-        .Ok(_) -> panic("expected the byte limit to fail")
-        .Err(failures) -> assert_eq(ini_failure_text(failures), "a.x: interpolation produces more than max_interpolated_bytes 4\n")
+        .Ok(_) -> { panic("expected the byte limit to fail") }
+        .Err(failures) -> {
+            assert_eq(ini_failure_text(failures), "a.x: interpolation produces more than max_interpolated_bytes 4\n")
+        }
     }
 }
 
@@ -944,8 +977,10 @@ priv ini_tree_text: fn(tree: Dyn) -> String { json.to_string(tree) !! panic("{er
     assert_eq(ini_tree_text(tree), "{{\"db\":{{\"host\":\"db.local\",\"port\":\"5432\",\"root\":\"/srv\"}},\"app\":{{\"url\":\"pg://db.local:5432/main\",\"name\":\"main\",\"cost\":\"$5 or %(kept)s\",\"home\":\"/srv/app\",\"shared\":\"/srv\",\"root\":\"/srv\"}}}}")
     failing: "[a]\nx = ${{b:y}}\nnosec = ${{c:y}}\ncolons = ${{a:b:c}}\nbare = $5\nopen = ${{x\n[b]\ny = ${{a:x}}\n"
     if decode_interpolated_extended<Dyn>(failing) == {
-        .Ok(_) -> panic("expected Extended interpolation to fail")
-        .Err(failures) -> assert_eq(ini_failure_text(failures), "a.x: interpolation cycle: a:x -> b:y -> a:x\na.nosec: the reference `${{c:y}}` names no section `c`\na.colons: the reference `${{a:b:c}}` has more than one `:`\na.bare: `$` must be followed by `$` or `{{`; write `$$` for a literal `$`\na.open: a `${{` reference is never closed\nb.y: interpolation cycle: b:y -> a:x -> b:y\n")
+        .Ok(_) -> { panic("expected Extended interpolation to fail") }
+        .Err(failures) -> {
+            assert_eq(ini_failure_text(failures), "a.x: interpolation cycle: a:x -> b:y -> a:x\na.nosec: the reference `${{c:y}}` names no section `c`\na.colons: the reference `${{a:b:c}}` has more than one `:`\na.bare: `$` must be followed by `$` or `{{`; write `$$` for a literal `$`\na.open: a `${{` reference is never closed\nb.y: interpolation cycle: b:y -> a:x -> b:y\n")
+        }
     }
 }
 
@@ -972,11 +1007,23 @@ priv ini_tree_text: fn(tree: Dyn) -> String { json.to_string(tree) !! panic("{er
     loop case in refused {
         value: json.parse(case.json) !! panic("{err:Debug}")
         if to_string(value) == {
-            .Ok(out) -> panic("expected INI to_string to refuse {case.json}, wrote {out:Debug}")
+            .Ok(out) -> { panic("expected INI to_string to refuse {case.json}, wrote {out:Debug}") }
             .Err(failure) -> {
                 assert_eq(failure.kind, EncodingErrorKind.Unsupported)
                 assert_eq(failure.path, case.path)
             }
         }
     }
+}
+
+#Test("INI parse, interpolation, and rendering preserve non-ASCII UTF-8 text") {
+    text: "[DEFAULT]\nbase = /données\n[café]\ngreeting = Bonjour 日本語\npath = %(base)s/straße\nlines = naïve\n    über\n"
+    tree: parse(text) !! panic("{err:Debug}")
+    written: to_string(tree) !! panic("{err:Debug}")
+    assert_eq(ini_tree_text(parse(written) !! panic("{err:Debug}")), ini_tree_text(tree))
+    basic: decode_interpolated<Dyn>(text) !! panic(ini_failure_text(err))
+    assert_eq(ini_tree_text(basic), "{{\"café\":{{\"greeting\":\"Bonjour 日本語\",\"path\":\"/données/straße\",\"lines\":\"naïve\\nüber\",\"base\":\"/données\"}}}}")
+    ext_text: "[données]\nhôte = café.local\n[app]\nurl = https://${{données:hôte}}/日本語\n"
+    extended: decode_interpolated_extended<Dyn>(ext_text) !! panic(ini_failure_text(err))
+    assert_eq(ini_tree_text(extended), "{{\"données\":{{\"hôte\":\"café.local\"}},\"app\":{{\"url\":\"https://café.local/日本語\"}}}}")
 }

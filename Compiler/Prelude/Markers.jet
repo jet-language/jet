@@ -19,6 +19,8 @@
 //                leave), .Unwinding (cleanup runs as it leaves) or
 //                .Transparent; a rule with a block or statement site must
 //                say, so a new body marker is classified where it is written
+//   groupable    false keeps the rule out of a named group `#[…]`: a gate or
+//                refusal is written at each site it covers (default true)
 //
 // `sites` is the only public legal-site declaration form. Fields are typed
 // use-site arguments; every setting is fixed declaration metadata.
@@ -31,14 +33,14 @@
 //   timing       .Fixed: the value's timing must not depend on it
 //   protects     .Integrity: it guards what may flow into a trusted place
 
-/// `#Policy(key: value, …)` sets lexical policy for a package, module,
-/// function or block: each setting is a registered policy key, and a nested
-/// writing may only tighten what an outer one set.
+/// `#Policy(key, …)` sets lexical policy for a package, module, function or
+/// block: each setting is a registered policy key, written bare, and a
+/// nested writing may only tighten what an outer one set.
 Policy: struct {
     settings: [PolicySetting],
 
     impl Marker {
-        sites: [.Package, .Module, .Function, .Method, .Block],
+        sites: [.Package, .Module, .Function, .Method, .Block, .Statement],
         jumps: .Transparent,
         inherits: true,
         resolution: .Tighten,
@@ -54,33 +56,73 @@ Runtime: struct {
     mode: RuntimeMode,
 
     impl Marker {
-        sites: [.Function, .Method, .Block],
+        sites: [.Function, .Method, .Block, .Statement],
         jumps: .Transparent,
+        inherits: true,
+        resolution: .Tighten,
+        scopes: [.Function, .Block],
     }
 }
 
-/// `#Unsafe("reason") { … }` or `#Unsafe("reason") fn` is the one gate for
+/// `#Raw("reason") { … }` or `#Raw("reason") expr` scrubs the `Raw` duty of
 /// an operation safe Jet refuses (a raw pointer, an unchecked conversion, a
-/// foreign call). The reason is required and recorded; `obligations:` asks
-/// the checker to list the proof duties the body takes on.
-Unsafe: struct {
-    reason: String,
-    obligations: ObligationMode{.None},
+/// foreign call, a call of a `-[Raw]>` function) once, at a safe boundary.
+/// A function that passes the duty on writes `-[Raw]>` in its row instead.
+/// On a function, `#[Raw("reason"), FFI(lang)]` or `#[Import(c), Raw("reason")]`
+/// is the foreign-ABI vouch; a plain function site is refused. The reason is
+/// recorded; a missing or blank one is the `Jet.RawReason` lint.
+Raw: struct {
+    reason: String{none},
 
     impl Marker {
         sites: [.Function, .Method, .Block, .Expression],
         jumps: .Transparent,
+        inherits: true,
+        resolution: .Tighten,
+        scopes: [.Organization, .Package, .Module, .Function, .Block],
+        groupable: false,
     }
 }
 
-/// `#Scrub(Tag)` on a function or method removes exactly the value tag `Tag`
-/// from its result: it is the audited place a tagged value (`#Secret`,
-/// `#PII`, `#Input`) becomes untagged.
+/// `#Raw` is the bootstrap spelling of `#Raw`, kept only until the source
+/// cutover rewrites every use; it means exactly what `#Raw` means.
+Unsafe: struct {
+    reason: String{none},
+
+    impl Marker {
+        sites: [.Function, .Method, .Block, .Expression],
+        jumps: .Transparent,
+        inherits: true,
+        resolution: .Tighten,
+        scopes: [.Organization, .Package, .Module, .Function, .Block],
+        groupable: false,
+    }
+}
+
+/// `#Unchecked(bounds) { … }`, written inside `#Raw("reason")`, drops the
+/// list bounds checks of its own body on O1 and O2; O0 and compile-time runs
+/// keep them. It is the audited `check_removal` gate, so a package or
+/// organization policy that forbids check removal refuses it.
+Unchecked: struct {
+    check: Ident,
+
+    impl Marker {
+        sites: [.Block],
+        jumps: .Transparent,
+    }
+}
+
+/// `#Scrub(Tag, "reason")` on a function or method removes exactly the value
+/// tag `Tag` from its result: it is the audited place a tagged value
+/// (`#Secret`, `#PII`, `#Input`) becomes untagged. A missing or blank reason
+/// is the `Jet.ScrubReason` lint.
 Scrub: struct {
     tag: Ident,
+    reason: String{none},
 
     impl Marker {
         sites: [.Function, .Method],
+        groupable: false,
     }
 }
 
@@ -95,28 +137,28 @@ Memo: struct {
     }
 }
 
-/// A precondition on a function signature, `#Pre(cond, "msg")`. The condition
+/// A precondition on a function signature, `#Requires(cond, "msg")`. The condition
 /// is a pure expression (the `#Pure` checker); it is checked in every build
 /// unless a module's build policy strips it.
-Pre: struct {
+Requires: struct {
     condition: Value,
     message: String,
 
     impl Marker {
-        sites: [.Function, .Method],
+        sites: [.Function, .Method, .Block],
         jumps: .Sealed,
         repeatable: true,
     }
 }
 
-/// A postcondition, `#Post(cond, "msg")`; `result` names the return value
+/// A postcondition, `#Ensures(cond, "msg")`; `result` names the return value
 /// inside `cond`.
-Post: struct {
+Ensures: struct {
     condition: Value,
     message: String,
 
     impl Marker {
-        sites: [.Function, .Method],
+        sites: [.Function, .Method, .Block],
         jumps: .Sealed,
         repeatable: true,
     }
@@ -160,24 +202,13 @@ Recorded: struct {
     }
 }
 
-/// `#Kernel(.parallel) name: fn …` asks for a checked worker-boundary proof
-/// that the function can run as a parallel kernel; the mode is a closed
-/// argument.
-Kernel: struct {
-    mode: KernelMode,
-
-    impl Marker {
-        sites: [.Function],
-    }
-}
-
 /// `#Inline` on a function or method is a soft hint to inline it; sema never
 /// rejects it and the compiler may ignore it. `#Inline(Always)` is a
 /// guarantee, not a hint: every direct call is inlined on every tier (O0,
 /// O1, O2, web and compile-time code), whatever its size, or the program is
 /// refused. Sema refuses a mark that can't keep it: a function that calls
 /// itself or another marked function calling back (E0917), one taken as a
-/// value (E0918), one over the size ceiling (E0919), a `#Scrub` routine
+/// value (E0918), a `#Scrub` routine
 /// (E1016), one that reads `context.trace` (E1017), and one with a foreign
 /// body, `#FFI(c)`, `#FFI(asm)` or `#Import(c)` (E1021).
 Inline: struct {
@@ -219,38 +250,15 @@ Commutative: struct {
 
 /// `#Waive(reflexive, "why")` on an impl: `jet test` skips that law of the
 /// impl's trait for its type and lists it as waived, with the reason
-/// (JetSema TraitLaws.jet).
+/// (JetSema TraitLaws.jet). A missing or blank reason is the
+/// `Jet.WaiveReason` lint.
 Waive: struct {
     law: Ident,
-    reason: String,
+    reason: String{none},
 
     impl Marker {
         sites: [.Impl],
         repeatable: true,
-    }
-}
-
-/// `#Job fn` declares a project job `jet` can run by name: `scope:` sets who
-/// may run it (`.Dev` by default), and the other fields give its packages,
-/// working directory, declared inputs and outputs, skip and cache rule,
-/// limits, ordering after other jobs, parallelism and schedule.
-Job: struct {
-    scope: JobScope{.Dev},
-    packages: Value{[]},
-    cwd: Value{none},
-    inputs: Value{[]},
-    outputs: Value{[]},
-    skip: Value{none},
-    cache: Value{.Uncached},
-    limits: Value{none},
-    after: Value{[]},
-    parallel: Value{none},
-    // The schedule: a positive Duration cadence or a daily
-    // UTC "HH:MM" time.
-    every: Duration | String{none},
-
-    impl Marker {
-        sites: [.Function],
     }
 }
 
@@ -425,7 +433,7 @@ Once: struct {
 /// meaning: a type copies when its parts do, so `#Copy` would add nothing.
 Copy: struct {
     impl Marker {
-        sites: [.Type],
+        sites: [.Type, .FunctionType],
     }
 }
 
@@ -594,6 +602,22 @@ Todo: struct {
     }
 }
 
+/// `#Dir("Assets")` is the folder beside the file, read while the program
+/// builds: a named tuple whose fields are its files (each the path of the
+/// file, from this file's directory) and its subfolders (each a named tuple
+/// of its own). A field is the file's name without its extension, its words
+/// in lower case joined by `_`, so `assets.boss_fight` names
+/// `Assets/BossFight.png` and naming a file the folder doesn't hold fails to
+/// compile. The folder is a build input:
+/// adding, removing or renaming a file in it rebuilds the value.
+Dir: struct {
+    path: String,
+
+    impl Marker {
+        sites: [.Expression],
+    }
+}
+
 /// `#Shield { … }` holds a task cancel that arrives while the task is inside
 /// the block until the block ends, so cleanup inside it runs to completion.
 Shield: struct {
@@ -612,6 +636,10 @@ Impure: struct {
     impl Marker {
         sites: [.Block],
         jumps: .Transparent,
+        inherits: true,
+        resolution: .Tighten,
+        scopes: [.Organization, .Package, .Module, .Function, .Block],
+        groupable: false,
     }
 }
 
@@ -624,8 +652,9 @@ FX: struct {
     grant: [Effect],
 
     impl Marker {
-        sites: [.Block],
+        sites: [.Block, .Module, .Type, .Trait],
         jumps: .Transparent,
+        groupable: false,
     }
 }
 
@@ -663,13 +692,18 @@ Live: struct {
 
 /// `#Nondeterministic("reason") { … }` is the reason-gated escape from the
 /// determinism check: inside it the check is suspended, and the reason
-/// records why the block's result is still reproducible.
+/// records why the block's result is still reproducible. A missing or blank
+/// reason is the `Jet.NondeterministicReason` lint.
 Nondeterministic: struct {
-    reason: String,
+    reason: String{none},
 
     impl Marker {
         sites: [.Block],
         jumps: .Transparent,
+        inherits: true,
+        resolution: .Tighten,
+        scopes: [.Organization, .Package, .Module, .Function, .Block],
+        groupable: false,
     }
 }
 
@@ -717,15 +751,19 @@ Effect: struct {
     }
 }
 
-/// `#Deadline(limit)` bounds the waits of a block or a function body: a
-/// `Duration` from entry or an `Instant`. A nested deadline can only shorten
-/// the one in force; the earliest wins.
+/// `#Deadline(limit)` bounds the waits of a block, a function body or one
+/// expression (`#Deadline(2s) fetch() !! fallback`): a `Duration` from entry
+/// or an `Instant`. A nested deadline can only shorten the one in force; the
+/// earliest wins.
 Deadline: struct {
     limit: Duration | Instant,
 
     impl Marker {
-        sites: [.Block, .Function],
+        sites: [.Block, .Function, .Expression],
         jumps: .Transparent,
+        inherits: true,
+        resolution: .Tighten,
+        scopes: [.Function, .Block],
     }
 }
 
@@ -746,7 +784,7 @@ Frame: struct {
 Reactive: struct {
     impl Marker {
         sites: [.Function, .Method, .Block],
-        jumps: .Transparent,
+        jumps: .Sealed,
     }
 }
 
@@ -785,11 +823,14 @@ On: struct {
 
 /// `#Test("name") { … }` declares a test. `faults:` substitutes test-only
 /// effect failures the harness schedules, and `expected_fail` marks a known
-/// bug the test still reproduces.
+/// bug the test still reproduces. `reruns: N` runs a unit test up to N times,
+/// each time in a different order of its tasks' turns, and reports the order
+/// that fails with its replay seed.
 Test: struct {
     name: String{"function name"},
     faults: [Effect]{[]},
     expected_fail: Bool{false},
+    reruns: Int{1},
 
     impl Marker {
         sites: [.Test],
@@ -803,7 +844,7 @@ Target: struct {
     target: Target,
 
     impl Marker {
-        sites: [.File, .Module, .Function],
+        sites: [.File, .Module, .Function, .Impl],
     }
 }
 
@@ -827,42 +868,11 @@ Root: struct {
     }
 }
 
-/// `#HTML("page.html")` on a web file or block names the companion host page
-/// the web build serves the program in.
-HTML: struct {
-    page: Path,
-
-    impl Marker {
-        sites: [.File, .Block],
-        jumps: .Transparent,
-    }
-}
-
 /// `#NoPrelude` on a file turns off the readable prelude names for that
 /// file, so each Core call is written qualified.
 NoPrelude: struct {
     impl Marker {
         sites: [.File],
-    }
-}
-
-/// `#SQL(Row) { … }` is a typed SQL block: its body is checked against the
-/// database schema, and `row:` names the type each result row decodes to.
-SQL: struct {
-    row: Type{none},
-
-    impl Marker {
-        sites: [.Block],
-        jumps: .Transparent,
-    }
-}
-
-/// `#Bindgen` marks a module the C binding generator wrote
-/// (`.jet/bindings/c/<lib>.jet`); it is legal only there, and a user overlay
-/// uses `#Import c.<lib>: module` instead.
-Bindgen: struct {
-    impl Marker {
-        sites: [.Module],
     }
 }
 
@@ -874,9 +884,10 @@ Allow: struct {
     reason: String{none},
 
     impl Marker {
-        sites: [.Declaration, .Field, .Statement],
+        sites: [.Module, .Function, .Method, .Type, .Impl, .Trait, .Declaration, .Constant, .Field, .Variant, .Statement, .Test],
         jumps: .Transparent,
         repeatable: true,
+        groupable: false,
     }
 }
 
@@ -916,13 +927,69 @@ Defer: struct {
     }
 }
 
+/// `#Task expr` or `#Task { … }` starts a task; `#Task(.Group, limit:, stack:) { … }`
+/// opens a structured task group; `#Task(.All | .Race | .Any) { … }` joins concurrent
+/// branches; `#Task(group: g)` attaches a child to an enclosing group.
+Task: struct {
+    mode: Ident{none},
+    group: Ident{none},
+    limit: Value{none},
+    stack: Value{none},
+
+    impl Marker {
+        sites: [.Expression, .Block],
+        jumps: .Unwinding,
+        groupable: false,
+    }
+}
+
+/// `#Import(c)` declares an imported C function; `#Import c.lib: module { … }`
+/// declares an imported foreign module; `#Import(jet.compiler | jet.build, symbol: "…")`
+/// declares a host service import in Core.
+Import: struct {
+    target: Value{none},
+    symbol: String{none},
+
+    impl Marker {
+        sites: [.Function, .Module],
+        groupable: false,
+    }
+}
+
+/// `#Export(c)` exports a function with the C ABI; `#Export(wasm)` exports
+/// a web module entry point to JavaScript.
+Export: struct {
+    target: Ident{none},
+
+    impl Marker {
+        sites: [.Function],
+        groupable: false,
+    }
+}
+
+/// Runtime only. Bare `#Startup` marks a direct startup entry and schedules
+/// nothing. `#[Export(c), Startup(0)]` schedules an unconditional hook at
+/// order zero. Orders run low to high (0 through 65535).
+/// `#[Export(c), Startup(4, if_linked: [time_host_root])]` runs when the
+/// named module storage is linked. A hook with several guards must tolerate
+/// one call per linked guard.
+Startup: struct {
+    order: Int{none},
+    if_linked: [Ident]{[]},
+
+    impl Marker {
+        sites: [.Function],
+        groupable: false,
+    }
+}
+
 /// The built-in value tags. `#Input` is untrusted input, so it protects the
 /// integrity of what it may flow into: it may not reach a database, a
 /// subprocess or the network until a `#Scrub(Input)` sanitizer removes it.
 #FX(!DB, !Exec, !Net)
 Input: struct {
     impl Marker {
-        sites: [.TypeUse],
+        sites: [.TypeUse, .Expression],
         protects: .Integrity
     }
 }
@@ -932,7 +999,7 @@ Input: struct {
 #FX(!DB, !Exec, !Net)
 PII: struct {
     impl Marker {
-        sites: [.TypeUse]
+        sites: [.TypeUse, .Expression]
     }
 }
 
@@ -942,7 +1009,7 @@ PII: struct {
 #FX(!DB, !Exec, !Net)
 Secret: struct {
     impl Marker {
-        sites: [.TypeUse],
+        sites: [.TypeUse, .Expression],
         timing: .Fixed
     }
 }
@@ -953,6 +1020,6 @@ Secret: struct {
 #FX(!DB, !Exec, !Net, !Log)
 Credential: struct {
     impl Marker {
-        sites: [.TypeUse]
+        sites: [.TypeUse, .Expression]
     }
 }

@@ -1,4 +1,5 @@
 use nodiag_files: core.files
+use repo_root
 
 // Guard: the no-diagnostic census (Tests/ui_nodiag_census.tsv) holds every UI
 // row the port once ledgered because Jet reported nothing for its expected
@@ -84,22 +85,22 @@ nodiag_fixture_exists: fn(row: String) -> Bool {
 // loose row's `.stderr`.
 nodiag_snapshot_path: fn(row: String) -> String {
     if nodiag_files.exists("{row}/run.jet") || nodiag_files.exists("{row}/main.jet") { return "{row}/stderr" }
-    if row.ends_with("/workspace") { return "{dc_slice(row, 0, row.count_bytes() - 10)}.stderr" }
+    if row.ends_with("/workspace") { return "{shared3.dc_slice(row, 0, row.count_bytes() - 10)}.stderr" }
     if row.starts_with("Tests/UILint/") { return "{row}.warn" }
     "{row}.stderr"
 }
 
 // Whether a report opener in `reported` is a registered row for `code`.
-nodiag_carries: fn(registry: [DcRow], reported: [String], code: String) -> Bool {
+nodiag_carries: fn(registry: [shared3.DcRow], reported: [String], code: String) -> Bool {
     loop entry in registry {
-        if entry.code == code && dc_has(reported, entry.name) { return true }
+        if entry.code == code && shared3.dc_has(reported, entry.name) { return true }
     }
     false
 }
 
 // What is wrong with one census row, given whether its fixture exists, the
 // card of the ledger row owning it ("" for none) and its snapshot text.
-nodiag_row_problems: fn(entry: NodiagRow, exists: Bool, card: String, snapshot: String?, registry: [DcRow]) -> [String] {
+nodiag_row_problems: fn(entry: NodiagRow, exists: Bool, card: String, snapshot: String?, registry: [shared3.DcRow]) -> [String] {
     ^problems: [String]{}
     row: entry.row
     if entry.state == "REMOVED" {
@@ -123,7 +124,7 @@ nodiag_row_problems: fn(entry: NodiagRow, exists: Bool, card: String, snapshot: 
         problems.push("{row} has no snapshot at {nodiag_snapshot_path(row)}")
         return problems
     }
-    reported: dc_report_codes(text)
+    reported: shared3.dc_report_codes(text)
     ^carried: entry.codes.len() > 0
     loop code in entry.codes {
         if !nodiag_carries(registry, reported, code) { carried = false }
@@ -143,7 +144,7 @@ nodiag_row_problems: fn(entry: NodiagRow, exists: Bool, card: String, snapshot: 
         } else {
             if entry.now.len() == 0 { problems.push("{row} is RERECORDED without the reports its snapshot holds") }
             loop name in entry.now {
-                if !dc_has(reported, name) { problems.push("{row} is recorded as reporting {name}, but its snapshot does not") }
+                if !shared3.dc_has(reported, name) { problems.push("{row} is recorded as reporting {name}, but its snapshot does not") }
             }
         }
     } else {
@@ -153,11 +154,11 @@ nodiag_row_problems: fn(entry: NodiagRow, exists: Bool, card: String, snapshot: 
 }
 
 #Test("ui_nodiag_census") {
-    guards_enter_root()
-    rows: nodiag_parse(dc_read(NODIAG_CENSUS))
+    repo_root.guards_enter_root()
+    rows: nodiag_parse(shared3.dc_read(NODIAG_CENSUS))
     assert(rows.len() > 100, "the census must be readable")
-    ledger: nodiag_ledger(dc_read(NODIAG_LEDGER))
-    registry: dc_registered_rows()
+    ledger: nodiag_ledger(shared3.dc_read(NODIAG_LEDGER))
+    registry: shared3.dc_registered_rows()
     ^problems: [String]{}
     ^seen: [String]{}
     ^missing: [String]{}
@@ -165,13 +166,13 @@ nodiag_row_problems: fn(entry: NodiagRow, exists: Bool, card: String, snapshot: 
     ^rerecorded: 0
     ^removed: 0
     loop entry in rows {
-        if dc_has(seen, entry.row) { problems.push("{entry.row} appears twice in the census") }
+        if shared3.dc_has(seen, entry.row) { problems.push("{entry.row} appears twice in the census") }
         seen.push(entry.row.copy())
         exists: nodiag_fixture_exists(entry.row)
         card: nodiag_ledger_card(ledger, entry.row)
         path: nodiag_snapshot_path(entry.row)
         ^snapshot: String?{None}
-        if exists && nodiag_files.exists(path) { snapshot = Val(dc_read(path)) }
+        if exists && nodiag_files.exists(path) { snapshot = Val(shared3.dc_read(path)) }
         loop problem in nodiag_row_problems(entry, exists, card, snapshot, registry) { problems.push(problem) }
         if entry.state == "REPORTED" { reported += 1 }
         if entry.state == "RERECORDED" { rerecorded += 1 }
@@ -184,7 +185,7 @@ nodiag_row_problems: fn(entry: NodiagRow, exists: Bool, card: String, snapshot: 
 }
 
 #Test("ui_nodiag_census classifies planted rows") {
-    registry: [DcRow]{DcRow{name: "Jet.UnknownName", code: "E0100"}, DcRow{name: "Jet.UseAfterMove", code: "E0121"}}
+    registry: [shared3.DcRow]{shared3.DcRow{name: "Jet.UnknownName", code: "E0100"}, shared3.DcRow{name: "Jet.UseAfterMove", code: "E0121"}}
     reports: "Error: Jet.UnknownName: There is no `x`\n"
     reported: NodiagRow{row: "R", codes: [String]{"E0100"}, state: "REPORTED", now: [String]{}, reason: "-"}
     assert_eq(nodiag_row_problems(reported, true, "", Val(reports), registry), [String]{})
@@ -200,3 +201,5 @@ nodiag_row_problems: fn(entry: NodiagRow, exists: Bool, card: String, snapshot: 
     assert_eq(nodiag_row_problems(gone, false, "", None, registry).len(), 1)
     assert_eq(nodiag_parse("# header\nTests/UI/a\tE0100,E0121\tRERECORDED\tJet.A Jet.B\twhy\n")[0].now, [String]{"Jet.A", "Jet.B"})
 }
+
+shared3: module {}

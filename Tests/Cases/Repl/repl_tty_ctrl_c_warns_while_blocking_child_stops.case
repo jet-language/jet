@@ -4,12 +4,17 @@ env: NO_COLOR=1
 requires: os-name:linux
 mkdir: project
 env: JET_REPL_HISTORY=off
-step raw: jet repl --project {work}/project --allow Exec
+session repl raw: jet repl --project {work}/project --allow Exec
 pty: true
-limit: time=6
-pty-send: "use process: core.process\r" after 200ms
-pty-send: "#FX(authority: Exec) { process.run([\"sh\", \"-c\", \"trap 'sleep 0.4; exit 130' INT; while :; do :; done\"]) !! panic(\"run failed\") }\r" after 150ms
-pty-send: "\u0003" after 600ms
-pty-send: ":quit\r" after 800ms
-exit: 0
+recv repl until ~ "1 user> " timeout 30s # wait for initial prompt
+send repl raw: "use process: core.process\r"
+recv repl until ~ "2 user> " timeout 30s # wait for import turn to finish
+send repl raw: "#FX(authority: Exec) { process.run([\"sh\", \"-c\", \"trap 'sleep 0.4; exit 130' INT; printf ready > ready.txt; while :; do :; done\"]) !! panic(\"run failed\") }\r"
+await: file project/ready.txt timeout 30s every 20ms
+sleep: 50ms
+send repl raw: "\u0003"
+recv repl until ~ "3 user> " timeout 30s # wait for prompt restored after blocking child stops
 stdout: ~ "Waiting for active external I/O to stop" # Original blocking warning rs1904.
+send repl raw: ":quit\r"
+close repl
+exit: 0

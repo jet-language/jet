@@ -1,0 +1,85 @@
+use plugin: core.plugin
+
+Analyzer: trait {
+    analyze: fn(self, value: Int) -> Int,
+}
+
+BudgetStep: trait {
+    burn: fn(self, n: Int) -> Int,
+    grow: fn(self) -> Int,
+    extend: fn(self) -> Int,
+    ping: fn(self) -> Int,
+}
+
+explain: fn(error: plugin.PluginError) -> String {
+    if error == {
+        .Guest(fault) -> "Guest in {fault.export}: {fault.message}"
+        .Denied(fault) -> "Denied in {fault.export}: {fault.message}"
+        .Budget(limit, fault) -> "Budget({limit}) in {fault.export}: {fault.message}"
+        .Defect(fault) -> "Defect in {fault.export}: {fault.message}"
+    }
+}
+
+pick_path: fn(stem: String) -> String { "{stem}.wasm" }
+
+run: fn() {
+    policy: Authority.from_rights(["FS.Read(\".\")"])
+
+    // Literal-path load stays unchanged.
+    lit: plugin.load("literal.wat", policy)
+    print("literal: {lit.ping() !! -1}")
+
+    // Runtime-path load matching the trait succeeds and ignores extra exports.
+    good_path: pick_path("good")
+    good: plugin.load<Analyzer>(good_path, policy)
+    if good.analyze(41) == {
+        .Ok(answer) -> { print("runtime good: {answer}") }
+        .Err(error) -> print("runtime good failed: {explain(error)}")
+    }
+
+    // Missing trait method is refused at load naming the export and trait.
+    missing_path: pick_path("missing")
+    missing: plugin.load<Analyzer>(missing_path, policy)
+    if missing.analyze(1) == {
+        .Ok(answer) -> { print("runtime missing: returned {answer}") }
+        .Err(error) -> print("runtime missing: {explain(error)}")
+    }
+
+    // Export with mismatched component type is refused at load.
+    wrong_path: pick_path("wrong_type")
+    wrong: plugin.load<Analyzer>(wrong_path, policy)
+    if wrong.analyze(1) == {
+        .Ok(answer) -> { print("runtime wrong: returned {answer}") }
+        .Err(error) -> print("runtime wrong: {explain(error)}")
+    }
+
+    // Policy limits (fuel refill, lifetime memory cap, lifetime table cap) hold
+    // identically to compile-time plugins.
+    budget_path: pick_path("budget")
+    capped: plugin.load<BudgetStep>(budget_path, policy, limits: plugin.Limits{fuel: 4000, memory_bytes: 196_608, table_elements: 4})
+    first_burn: capped.burn(3000) !! -1
+    second_burn: capped.burn(3000) !! -1
+    print("runtime fuel refill: {first_burn + second_burn}")
+    if capped.burn(10_000) == {
+        .Ok(value) -> { print("runtime fuel: returned {value}") }
+        .Err(error) -> print("runtime fuel: {explain(error)}")
+    }
+    print("runtime memory grows once: {capped.grow() !! -1}")
+    if capped.grow() == {
+        .Ok(value) -> { print("runtime memory: returned {value}") }
+        .Err(error) -> print("runtime memory: {explain(error)}")
+    }
+    if capped.extend() == {
+        .Ok(value) -> { print("runtime table: returned {value}") }
+        .Err(error) -> print("runtime table: {explain(error)}")
+    }
+    print("runtime ping after limits: {capped.ping() !! -1}")
+
+    // Missing FS.Read authority is refused at load as Denied.
+    no_read: Authority.from_rights([String]{})
+    denied: plugin.load<Analyzer>(good_path, no_read)
+    if denied.analyze(1) == {
+        .Ok(value) -> { print("runtime denied: returned {value}") }
+        .Err(error) -> print("runtime denied: {explain(error)}")
+    }
+}

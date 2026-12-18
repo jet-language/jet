@@ -1,0 +1,130 @@
+// External `python` foreign bridge package.
+//
+// Declares Python's child effect (`#Effect(parent: FFI) FFI: trait {}`) so
+// callers scope Python effects to `python.FFI("<mod>")` while preserving
+// `FFI -> Unsafe` ancestry. Provides `PyBridge` (`DSL` + `ExpandItems`) with a
+// supervised out-of-process worker default, scrubbing `Raw` once inside the
+// generated bridge while keeping `python.FFI("<mod>")` visible on every public
+// wrapper. Native sidecar archives are declared via `c@` dependencies in
+// `package.jet`.
+use {
+    core.prelude.[ExpandItems, ExpandItemsResult]
+    foreign_bridge.[ForeignBridge]
+}
+use parser
+
+PY_BRIDGE_PACKAGE: "python"
+PY_BRIDGE_VERSION: "0.1.0"
+
+/// Python's child effect of the Prelude `FFI` root (`python.FFI("<mod>")`).
+#Effect(parent: FFI)
+FFI: trait {}
+
+/// Checked failure returned by generated Python bridge wrappers.
+#Error
+Error: enum {
+    CallFailed,
+    WorkerCrashed,
+    Timeout,
+    InvalidResponse,
+
+    impl Display {
+        display: fn(self) -> String { "Python foreign call failed." }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            if self == {
+                .CallFailed -> "python foreign call failed"
+                .WorkerCrashed -> "python supervised worker exited unexpectedly"
+                .Timeout -> "python supervised worker timed out"
+                .InvalidResponse -> "python supervised worker returned an invalid response"
+            }
+        }
+    }
+}
+
+/// Declarative Python foreign bridge expanded via `DSL` + `ExpandItems`.
+PyBridge: struct {
+    plan: parser.PyBridgePlan,
+
+    impl DSL {
+        Hole: String,
+        Slot: DSLSlot,
+        Shape: parser.PyBridgePlan,
+
+        parse: fn(raw: String) -[]> DSLParseResult<parser.PyBridgePlan, DSLSlot> {
+            parser.py_bridge_parse_body(raw)
+        }
+
+        highlight: fn(raw: String) -[]> [DSLToken] {
+            parser.py_bridge_parse_body(raw).tokens
+        }
+
+        build: fn(shape: parser.PyBridgePlan, _holes: [String]) -[]> PyBridge {
+            PyBridge{plan: shape.copy()}
+        }
+    }
+
+    impl ForeignBridge {
+        bridge_scope: fn(self, binding_name: String) -[]> String {
+            if self.plan.module_name != "" { return parser.py_bridge_snake_ident(self.plan.module_name, "ops") }
+            parser.py_bridge_snake_ident(binding_name, "ops")
+        }
+    }
+
+    impl ExpandItems {
+        Data: Unit,
+
+        /// Emits the sidecar `#Import`, private `-[Raw, python.FFI("<mod>")]>`
+        /// raw helpers, and public `-[python.FFI("<mod>")]>` safe wrappers that
+        /// scrub `Raw` once while keeping `python.FFI("<mod>")` visible.
+        expand_items: fn(self, name: String) -[]> ExpandItemsResult {
+            mod_name: self.bridge_scope(name)
+            abi: "jet_py_{mod_name}"
+            reason: if self.plan.mode == parser.PyExecutionMode.SupervisedWorker {
+                "supervised Python worker isolates interpreter state and launders faults into PythonError"
+            } else {
+                "in-process Python bridge marshals checked scalars and launders faults into PythonError"
+            }
+            ^out: [String]{}
+            out.push("#Import c.{abi}: module {{")
+            loop func in self.plan.functions {
+                ^params: [String]{}
+                loop p in func.params { params.push("{p.name}: {p.scalar.jet_type()}") }
+                out.push("    {func.name}: fn({params.join(", ")}) -> {func.result.jet_type()} = \"{abi}_{func.name}\"")
+            }
+            out.push("    take_error: fn() -> Int = \"{abi}_take_error\"")
+            out.push("}}")
+            out.push("")
+            loop func in self.plan.functions {
+                ^params: [String]{}
+                ^args: [String]{}
+                loop p in func.params {
+                    params.push("{p.name}: {p.scalar.jet_type()}")
+                    args.push(p.name.copy())
+                }
+                param_list: params.join(", ")
+                arg_list: args.join(", ")
+                ret_ty: func.result.jet_type()
+                out.push("priv __py_raw_{func.name}: fn({param_list}) -[Raw, python.FFI(\"{mod_name}\")]> {ret_ty} PythonError! {{")
+                out.push("    value: c.{abi}.{func.name}({arg_list})")
+                out.push("    if c.{abi}.take_error() != 0 {{")
+                out.push("        return Err(PythonError.CallFailed)")
+                out.push("    }}")
+                out.push("    Ok(value)")
+                out.push("}}")
+                out.push("")
+                out.push("{func.name}: fn({param_list}) -[python.FFI(\"{mod_name}\")]> {ret_ty} PythonError! {{")
+                out.push("    #Raw(\"{reason}\") {{")
+                out.push("        __py_raw_{func.name}({arg_list})")
+                out.push("    }}")
+                out.push("}}")
+                out.push("")
+            }
+            ExpandItemsResult{source: out.join("\n"), errors: [DSLError]{}}
+        }
+
+        expand_data: fn(self) -[]> Unit {}
+    }
+}

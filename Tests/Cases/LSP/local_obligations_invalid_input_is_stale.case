@@ -1,0 +1,47 @@
+# `jet.reasoning` publishes current local obligations only from a clean
+# check. An edit that fails its check keeps the last clean check's points,
+# labeled stale, never the failed check's recovered state as current; once
+# the text checks clean again the points are current. A document that has
+# never checked clean has no points, and its coverage says its input is
+# invalid.
+session lsp content-length: jet self lsp
+stderr: null
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}"
+recv lsp until $.id = 1
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}"
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/main.jet\",\"languageId\":\"jet\",\"version\":1,\"text\":\"run: fn() {\\n    ^values: [Int]{1, 2}\\n    values.push(3)\\n    print(values.len())\\n}\\n\"}}}"
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.reasoning\",\"arguments\":[\"file://{work}/main.jet\"]}}"
+recv lsp until $.id = 2
+json: stdout doc $.result.local_obligations.freshness = "current"
+json: stdout doc $.result.local_obligations.coverage = "checked"
+json: stdout doc $.result.local_obligations.points[?binding.name="values"][?facts.access.required="write"] #>= 1
+json: stdout doc $.result.local_obligations.points[*].freshness = "current"
+# The edit fails its check: the clean check's points stay, labeled stale.
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/main.jet\",\"version\":2},\"contentChanges\":[{\"text\":\"run: fn() {\\n    ^values: [Int]{1, 2}\\n    values.push(\\\"three\\\")\\n    print(values.len())\\n}\\n\"}]}}"
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.reasoning\",\"arguments\":[\"file://{work}/main.jet\"]}}"
+recv lsp until $.id = 3
+json: stdout doc $.result.local_obligations.freshness = "stale"
+json: stdout doc $.result.local_obligations.coverage = "stale"
+json: stdout doc $.result.local_obligations.reason = "invalid_input_retained_last_clean_check"
+json: stdout doc $.result.local_obligations.points[?binding.name="values"][?facts.access.required="write"] #>= 1
+json: stdout doc $.result.local_obligations.points[*].method = "static_derivation"
+json: stdout doc $.result.local_obligations.points[*].freshness = "stale"
+# The text checks clean again: current points over the new text.
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/main.jet\",\"version\":3},\"contentChanges\":[{\"text\":\"run: fn() {\\n    ^values: [Int]{1, 2}\\n    values.push(4)\\n    print(values.len())\\n}\\n\"}]}}"
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.reasoning\",\"arguments\":[\"file://{work}/main.jet\"]}}"
+recv lsp until $.id = 4
+json: stdout doc $.result.local_obligations.freshness = "current"
+json: stdout doc $.result.local_obligations.coverage = "checked"
+json: stdout doc $.result.local_obligations.points[*].freshness = "current"
+# Never checked clean: no points, coverage invalid.
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/never_clean.jet\",\"languageId\":\"jet\",\"version\":1,\"text\":\"run: fn() {\\n    ^values: [Int]{1, 2}\\n    values.push(\\\"three\\\")\\n}\\n\"}}}"
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.reasoning\",\"arguments\":[\"file://{work}/never_clean.jet\"]}}"
+recv lsp until $.id = 5
+json: stdout doc $.result.local_obligations.freshness = "unavailable"
+json: stdout doc $.result.local_obligations.coverage = "invalid"
+json: stdout doc $.result.local_obligations.reason = "invalid_input_no_clean_check"
+json: stdout doc $.result.local_obligations.points #= 0
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"shutdown\",\"params\":{}}"
+recv lsp until $.id = 99
+close lsp
+exit: 0

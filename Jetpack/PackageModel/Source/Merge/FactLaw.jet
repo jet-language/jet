@@ -4,7 +4,11 @@
 // the whole writer chain for explanation. It lives beside the §6 merge engine
 // because it carries compiler spans and diagnostics, which the compiler-free
 // Foundation area may not reference.
-use jet_foundation.[Diagnostic, Item, PolicyValue, Span, diagnostic_from_registry, effect_vocabulary_view_count]
+use foundation: jet_foundation.common
+use {
+    diagnostics: jet_foundation.diagnostics
+    statements: jet_foundation.statements
+}
 
 // The six lexical source rungs used by every build fact. Package is the
 // outermost source and Item is the nearest source.
@@ -44,7 +48,7 @@ SourceScope: enum {
 // plus `Item`, the nearest rung, which stands for any item a fact sits on.
 // While the compiler builds, SOURCE_SCOPE_COUNT stops the build naming any
 // other case Site lacks.
-SOURCE_SCOPE_COUNT: #run effect_vocabulary_view_count("Merge/FactLaw.jet", embed_file("FactLaw.jet"), "SourceScope", "Prelude.jet", embed_file("toolchain:Core/Prelude/Prelude.jet"), "Site", [String]{"Item"})!
+SOURCE_SCOPE_COUNT: #run foundation.view_count("Merge/FactLaw.jet", embed_file("FactLaw.jet"), "SourceScope", "Prelude.jet", embed_file("toolchain:Core/Prelude/Prelude.jet"), "Site", [String]{"Item"})!
 
 // Contribution layers are ordered from least to most explicit. A later layer
 // may replace an earlier layer; two different values at one deciding layer
@@ -141,7 +145,7 @@ FactValue: enum {
     Text(value: String),
     Enum(variant: String),
     OptionalText(value: String?),
-    Policy(value: PolicyValue),
+    Policy(value: statements.PolicyValue),
 
     display: fn(self) -> String {
         if self == {
@@ -173,7 +177,7 @@ FactValue: enum {
             }
             .Policy(value) -> if value == {
                 .Limit(limit) -> "Policy(Limit({limit:Debug}))"
-                .Enabled | .Forbid | .Default | .GateOnly | .Obligations | .Relaxed | .PerSite | .Track | .Skip | .Allow | .Explicit | .NoEager | .Only -> "Policy({value:Debug})"
+                .Enabled | .Forbid | .Default | .GateOnly | .Allow | .NoEager | .Only -> "Policy({value:Debug})"
             }
         }
     }
@@ -218,39 +222,28 @@ SafetyRelation: enum {
     Incomparable,
 }
 
-pkg_policy_value_display: fn(value: PolicyValue) -> String {
+pkg_policy_value_display: fn(value: statements.PolicyValue) -> String {
     if value == {
         .Enabled -> "true"
         .Limit(limit) -> "{limit}"
         .Forbid -> ".Forbid"
         .Default -> ".Default"
         .GateOnly -> ".GateOnly"
-        .Obligations -> ".Obligations"
-        .Relaxed -> ".Relaxed"
-        .PerSite -> ".PerSite"
-        .Track -> ".Track"
-        .Skip -> ".Skip"
         .Allow -> ".Allow"
-        .Explicit -> ".Explicit"
         .NoEager -> ".NoEager"
         .Only -> ".Only"
     }
 }
 
 // True when moving from `outer` to `inner` loosens a policy gate.
-pkg_policy_gate_widens: fn(outer: PolicyValue, inner: PolicyValue) -> Bool {
-    if inner == PolicyValue.Allow { return outer == PolicyValue.Forbid }
+pkg_policy_gate_widens: fn(outer: statements.PolicyValue, inner: statements.PolicyValue) -> Bool {
     if outer == {
-        .Forbid -> inner != PolicyValue.Forbid
-        .Obligations -> inner != PolicyValue.Obligations && inner != PolicyValue.Track
-        .PerSite -> inner != PolicyValue.Track && inner != PolicyValue.Skip && inner != PolicyValue.PerSite
-        .Default | .GateOnly | .Relaxed -> if inner == {
-            .Track | .Obligations | .Default | .GateOnly | .Relaxed | .Skip -> false
-            .Enabled | .Limit(_) | .Forbid | .PerSite | .Allow | .Explicit | .NoEager | .Only -> true
+        .Forbid -> inner != statements.PolicyValue.Forbid
+        .Default | .GateOnly | .Allow -> if inner == {
+            .Forbid | .Default | .GateOnly | .Allow -> false
+            .Enabled | .Limit(_) | .NoEager | .Only -> true
         }
-        .Track -> inner != PolicyValue.Track
-        .Skip -> inner != PolicyValue.Skip
-        .Enabled | .Limit(_) | .Allow | .Explicit | .NoEager | .Only -> true
+        .Enabled | .Limit(_) | .NoEager | .Only -> true
     }
 }
 
@@ -261,8 +254,8 @@ FactContribution: struct {
     value: FactValue,
     scope: SourceScope,
     layer: ContributionLayer,
-    span: Span{Span{start: 0, end: 0}},
-    target: Span?{None},
+    span: foundation.Span{foundation.Span{start: 0, end: 0}},
+    target: foundation.Span?{None},
     source: String,
     // Human-readable reason retained for explain and lock provenance. The
     // caller supplies this only when the writer is computed rather than a
@@ -274,13 +267,13 @@ FactContribution: struct {
         FactContribution{key: key.copy(), value: value.copy(), scope: scope, layer: layer, source: source.copy()}
     }
 
-    at: fn(^^self, span: Span) -> FactContribution {
+    at: fn(^^self, span: foundation.Span) -> FactContribution {
         ^updated: self
         updated.span = span
         updated
     }
 
-    for_target: fn(^^self, target: Span) -> FactContribution {
+    for_target: fn(^^self, target: foundation.Span) -> FactContribution {
         ^updated: self
         updated.target = Val(target)
         updated
@@ -336,9 +329,9 @@ FactError: enum {
 
     // The same typed conflict reaches the product diagnostic and names both
     // written locations.
-    diagnostic: fn(self) -> Diagnostic? {
+    diagnostic: fn(self) -> foundation.Diagnostic? {
         if self == {
-            .Conflict(key, layer, first, second) -> Val(diagnostic_from_registry("E3521", Val(second.span), "fact `{key}` has conflicting values at the {layer.name()} layer", "`{first.source}` writes {first.value.display()} at {first.span.start}:{first.span.end}; `{second.source}` writes {second.value.display()} at {second.span.start}:{second.span.end}.", "make same-layer writers agree, or move one value to a more explicit contribution layer"))
+            .Conflict(key, layer, first, second) -> Val(diagnostics.diagnostic_from_registry("E3521", Val(second.span), "fact `{key}` has conflicting values at the {layer.name()} layer", "`{first.source}` writes {first.value.display()} at {first.span.start}:{first.span.end}; `{second.source}` writes {second.value.display()} at {second.span.start}:{second.span.end}.", "make same-layer writers agree, or move one value to a more explicit contribution layer"))
             .SafetyWidening(_, _, _) | .SafetyIncomparable(_, _, _) -> None
         }
     }

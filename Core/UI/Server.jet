@@ -1,0 +1,279 @@
+use {
+    sys: core.sys
+    core.ui.[FrameStats, UICursor, UIError, UIEvent, UIIcon, UIRect]
+    wayland: __core_ui_wayland
+    x11: __core_ui_x11
+}
+
+// __core_ui_server — the display server a `ui.open` window speaks to, a
+// private part of core.ui: Wayland when the environment names one
+// ($WAYLAND_DISPLAY), else X ($DISPLAY). Each function hands the window's
+// call to its adapter, so the window, its input and its frames are one
+// implementation over either wire.
+
+Link: enum {
+    Wayland(Shared<wayland.Connection>),
+    X11(Shared<x11.Connection>),
+}
+
+// What the display server says of a new frame.
+FrameStep: struct {
+    events: [UIEvent],
+    width: Int,
+    height: Int,
+    scale: Float,
+    time_ns: Int,
+    delta_ns: Int,
+    failure: UIError?,
+}
+
+// Connects to the environment's display server: Wayland first, then X.
+connect: fn(width: Int, height: Int, title: String) -[Env, Net, Time]> Link UIError! {
+    if wayland.available() { return Ok(Link.Wayland(Shared{wayland.connect(width, height, title)!})) }
+    if x11.available() { return Ok(Link.X11(Shared{x11.connect(width, height, title)!})) }
+    Err(UIError.NoDisplay)
+}
+
+// The window's size in pixels and its scale.
+shape: fn(link: Link) -> {width: Int, height: Int, scale: Float} {
+    if link == {
+        .Wayland(shared) -> {
+            connection: shared.guard_read()
+            {width: connection.value.width(), height: connection.value.height(), scale: connection.value.scale()}
+        }
+        .X11(shared) -> {
+            connection: shared.guard_read()
+            {width: connection.value.width(), height: connection.value.height(), scale: connection.value.scale()}
+        }
+    }
+}
+
+// Waits for the next frame: its events, size, scale and times.
+next_frame: fn(link: Link) -[Env, Net, Time, State.Replace]> FrameStep {
+    if link == {
+        .Wayland(shared) -> {
+            ^connection: shared.guard_edit()
+            events: wayland.next_frame(^connection.value)
+            FrameStep{
+                events: events,
+                width: connection.value.width(),
+                height: connection.value.height(),
+                scale: connection.value.scale(),
+                time_ns: connection.value.time_ns(),
+                delta_ns: connection.value.delta_ns(),
+                failure: connection.value.failure(),
+            }
+        }
+        .X11(shared) -> {
+            ^connection: shared.guard_edit()
+            events: x11.next_frame(^connection.value)
+            FrameStep{
+                events: events,
+                width: connection.value.width(),
+                height: connection.value.height(),
+                scale: connection.value.scale(),
+                time_ns: connection.value.time_ns(),
+                delta_ns: connection.value.delta_ns(),
+                failure: connection.value.failure(),
+            }
+        }
+    }
+}
+
+present: fn(link: Link, pixels: [U8], damage: [UIRect]) -[Env, Net, Time, State.Replace]> UIError! {
+    if link == {
+        .Wayland(shared) -> {
+            ^connection: shared.guard_edit()
+            return wayland.present(^connection.value, pixels, damage)!
+        }
+        .X11(shared) -> {
+            ^connection: shared.guard_edit()
+            return x11.present(^connection.value, pixels, damage)!
+        }
+    }
+}
+
+waker: fn(link: Link) -[Env]> sys.Fd? {
+    if link == {
+        .Wayland(shared) -> {
+            connection: shared.guard_read()
+            connection.value.waker()
+        }
+        .X11(shared) -> {
+            connection: shared.guard_read()
+            connection.value.waker()
+        }
+    }
+}
+
+set_menu_address: fn(link: Link, service: String, path: String) -[Net, Time, State.Replace]> Bool {
+    if link == {
+        .Wayland(shared) -> {
+            ^connection: shared.guard_edit()
+            wayland.set_menu_address(^connection.value, service, path)
+        }
+        .X11(shared) -> {
+            ^connection: shared.guard_edit()
+            x11.set_menu_address(^connection.value, service, path)
+        }
+    }
+}
+
+set_cursor: fn(link: Link, cursor: UICursor) {
+    if link == {
+        .Wayland(shared) -> {
+            ^connection: shared.guard_edit()
+            wayland.set_cursor(^connection.value, cursor)
+        }
+        .X11(shared) -> {
+            ^connection: shared.guard_edit()
+            x11.set_cursor(^connection.value, cursor)
+        }
+    }
+}
+
+set_app_id: fn(link: Link, app_id: String) {
+    if link == {
+        .Wayland(shared) -> {
+            ^connection: shared.guard_edit()
+            wayland.set_app_id(^connection.value, app_id)
+        }
+        .X11(shared) -> {
+            ^connection: shared.guard_edit()
+            x11.set_app_id(^connection.value, app_id)
+        }
+    }
+}
+
+set_icon: fn(link: Link, icon: UIIcon) -[Env, State.Replace]> UIError! {
+    if link == {
+        .Wayland(shared) -> {
+            ^connection: shared.guard_edit()
+            return wayland.set_icon(^connection.value, icon)!
+        }
+        .X11(shared) -> {
+            ^connection: shared.guard_edit()
+            return x11.set_icon(^connection.value, icon)!
+        }
+    }
+}
+
+clipboard_text: fn(link: Link) -[Env, Net, Time, State.Replace]> String UIError! {
+    if link == {
+        .Wayland(shared) -> {
+            ^connection: shared.guard_edit()
+            return wayland.clipboard_text(^connection.value)!
+        }
+        .X11(shared) -> {
+            ^connection: shared.guard_edit()
+            return x11.clipboard_text(^connection.value)!
+        }
+    }
+}
+
+set_clipboard_text: fn(link: Link, content: String) -[Net, Time, State.Replace]> UIError! {
+    if link == {
+        .Wayland(shared) -> {
+            ^connection: shared.guard_edit()
+            return wayland.set_clipboard_text(^connection.value, content)!
+        }
+        .X11(shared) -> {
+            ^connection: shared.guard_edit()
+            return x11.set_clipboard_text(^connection.value, content)!
+        }
+    }
+}
+
+// X has no input-method protocol in its core: a text field types
+// through the keymap alone, and its area goes nowhere.
+set_text_input: fn(link: Link, area: UIRect?) -[Net, Time, State.Replace]> UIError! {
+    if link == {
+        .Wayland(shared) -> {
+            ^connection: shared.guard_edit()
+            return wayland.set_text_input(^connection.value, area)!
+        }
+        .X11(shared) -> {
+            connection: shared.guard_read()
+            if connection.value.failure() == .Val(failure) { return Err(failure) }
+            Ok()
+        }
+    }
+}
+
+is_maximized: fn(link: Link) -> Bool {
+    if link == {
+        .Wayland(shared) -> {
+            connection: shared.guard_read()
+            wayland.is_maximized(connection.value)
+        }
+        .X11(shared) -> {
+            connection: shared.guard_read()
+            x11.is_maximized(connection.value)
+        }
+    }
+}
+
+is_fullscreen: fn(link: Link) -> Bool {
+    if link == {
+        .Wayland(shared) -> {
+            connection: shared.guard_read()
+            wayland.is_fullscreen(connection.value)
+        }
+        .X11(shared) -> {
+            connection: shared.guard_read()
+            x11.is_fullscreen(connection.value)
+        }
+    }
+}
+
+set_maximized: fn(link: Link, maximized: Bool) {
+    if link == {
+        .Wayland(shared) -> {
+            ^connection: shared.guard_edit()
+            wayland.set_maximized(^connection.value, maximized)
+        }
+        .X11(shared) -> {
+            ^connection: shared.guard_edit()
+            x11.set_maximized(^connection.value, maximized)
+        }
+    }
+}
+
+set_fullscreen: fn(link: Link, fullscreen: Bool) {
+    if link == {
+        .Wayland(shared) -> {
+            ^connection: shared.guard_edit()
+            wayland.set_fullscreen(^connection.value, fullscreen)
+        }
+        .X11(shared) -> {
+            ^connection: shared.guard_edit()
+            x11.set_fullscreen(^connection.value, fullscreen)
+        }
+    }
+}
+
+minimize: fn(link: Link) {
+    if link == {
+        .Wayland(shared) -> {
+            ^connection: shared.guard_edit()
+            wayland.minimize(^connection.value)
+        }
+        .X11(shared) -> {
+            ^connection: shared.guard_edit()
+            x11.minimize(^connection.value)
+        }
+    }
+}
+
+frame_stats: fn(link: Link) -> FrameStats {
+    if link == {
+        .Wayland(shared) -> {
+            connection: shared.guard_read()
+            connection.value.frame_stats()
+        }
+        .X11(shared) -> {
+            connection: shared.guard_read()
+            connection.value.frame_stats()
+        }
+    }
+}

@@ -102,9 +102,9 @@ Orders: struct {
     #Server.Post("/login") login: fn(self, req: HTTPRequest) -> HTTPResponse HTTPError! {
         input: req.json<Login>() !! return Ok(battery.invalid_response("invalid login"))
         state: battery.login_state(input.user, input.password) ?? return Ok(battery.status_response(401, "login failed"))
-        self.state.guard_edit().value.session_id = state.session_id
+        self.state.guard_edit().value.session_id = state.session_id.copy()
         response: battery.ok_response("logged in")
-        Ok(response.header("set-cookie", state.cookie))
+        Ok(response.header("set-cookie", http.HeaderValue.parse(state.cookie)!))
     }
 
     #Server.Get("/protected") protected: fn(self, req: HTTPRequest) -> HTTPResponse HTTPError! {
@@ -140,7 +140,7 @@ run: fn() {
     print("login-failure:{battery.login_status("alice", "wrong")}")
 
     login_state: battery.login_state("alice", "argon2id:demo") ?? panic("login failed")
-    state: Shared{RouteState{cache_version: 0, session_id: login_state.session_id}}
+    state: Shared{RouteState{cache_version: 0, session_id: login_state.session_id.copy()}}
     print("protected-ok:{battery.protected_status(login_state.session_id, login_state.cookie)}")
     print("protected-failure:{battery.protected_status("missing", "")}")
 
@@ -150,7 +150,7 @@ run: fn() {
     // assets (`public/`, relative to the project directory the example runs
     // in), and the marked methods of `Orders`, mounted once under `/api`.
     app: app_graph()!.mount("/api", Orders{path: db_path, state: state.copy()})
-    task_handle: task {
+    task_handle: #Task {
         app.serve_once(listener)!
         app.serve_once(listener)!
         app.serve_once(listener)!

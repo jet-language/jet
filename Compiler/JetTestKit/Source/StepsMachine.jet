@@ -29,7 +29,7 @@ kit_steps_machine_control: fn(text: String) -> Bool {
     bytes: text.bytes()
     ^index: 0
     loop index < bytes.len() {
-        scalar: kit_steps_scalar(bytes, index)
+        scalar: common.kit_steps_scalar(bytes, index)
         if scalar.value < 32 || (scalar.value >= 127 && scalar.value <= 159) { return true }
         index = scalar.next
     }
@@ -43,7 +43,7 @@ kit_steps_machine_report: fn(object: Dyn) -> String? {
         _: kit_steps_machine_string(object, key) ?? return Val("report record is missing string `{key}`")
     }
     severity: kit_steps_machine_string(object, "severity") ?? ""
-    if !kit_expect_named(["error", "lint"], severity) {
+    if !common.kit_expect_named(["error", "lint"], severity) {
         return Val("report severity `{severity}` is neither `error` nor `lint`")
     }
     loop key in ["span", "origin"] {
@@ -76,7 +76,7 @@ kit_steps_machine_report: fn(object: Dyn) -> String? {
         .Val(value) -> {
             fields: kit_steps_machine_object(value) ?? return Val("no-fix reason is not an object")
             kind: kit_steps_machine_string(fields, "kind") ?? return Val("no-fix reason is missing string `kind`")
-            if !kit_expect_named(["behavior", "design", "ambiguous"], kind) {
+            if !common.kit_expect_named(["behavior", "design", "ambiguous"], kind) {
                 return Val("unknown no-fix reason kind `{kind}`")
             }
             action: kit_steps_machine_string(fields, "next") ?? return Val("no-fix reason is missing string `next`")
@@ -124,26 +124,30 @@ kit_steps_machine_line: fn(text: String) -> String Err! {
     value: json.parse(text.trim()) !! return Err("machine JSON: {err:Debug}")
     object: kit_steps_machine_object(value) ?? return Err("machine record is not an object")
     schema: kit_steps_machine_string(object, "schema") ?? return Err("machine record is missing `schema`")
-    if schema == "jet.report/v4" {
-        failure: kit_steps_machine_report(object)
-        if failure == {
-            .Val(detail) -> return Err(detail)
-            .None -> {}
+    if schema == {
+        "jet.report/v4" -> {
+            failure: kit_steps_machine_report(object)
+            if failure == {
+                .Val(detail) -> return Err(detail)
+                .None -> {}
+            }
+            return Ok("report")
         }
-        return Ok("report")
-    }
-    if schema == "jet.status/v1" {
-        failure: kit_steps_machine_status(object)
-        if failure == {
-            .Val(detail) -> return Err(detail)
-            .None -> {}
+        "jet.status/v1" -> {
+            failure: kit_steps_machine_status(object)
+            if failure == {
+                .Val(detail) -> return Err(detail)
+                .None -> {}
+            }
+            action: kit_steps_machine_string(object, "action") ?? ""
+            return Ok(if action == "browser.relay" { "browser-relay" } else { "status" })
         }
-        action: kit_steps_machine_string(object, "action") ?? ""
-        return Ok(if action == "browser.relay" { "browser-relay" } else { "status" })
+        else -> {}
     }
     Err("machine record uses `{schema}`; expected `jet.report/v4` or `jet.status/v1`")
 }
 
+common: module {
 kit_steps_machine_output: fn(text: String, expected: [String]) -> String? {
     ^records: [String]{}
     loop (index, line) in kit_steps_rust_lines(text) {
@@ -154,4 +158,5 @@ kit_steps_machine_output: fn(text: String, expected: [String]) -> String? {
     if records.len() == 0 { return Val("machine output contains no records") }
     if records != expected { return Val("machine output record kinds differ") }
     None
+}
 }

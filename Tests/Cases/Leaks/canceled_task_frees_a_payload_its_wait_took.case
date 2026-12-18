@@ -1,0 +1,32 @@
+# A stop still pending once a receive or a select took a value frees the
+# value: the parent sends a text to a task parked on a receive (even rounds)
+# or on a select (odd rounds) and cancels it at once, so the cancel can
+# land after the wait took the text and before the task binds it. However
+# each round goes, the text is freed by the task, by the unwind, or with
+# the channel that still holds it. 300 rounds: the `done` heap snapshot
+# under `jet perf run --lens alloc` holds no block at the sent text (line
+# 27), and the checked heap stops the run at a double free or a use after
+# free. It holds at -O0, -O1 and -O2, and at -O0 also with JET_OPT_VERIFY
+# unset, as a default build runs.
+requires: os-name:linux
+requires: arch:x86_64
+fixture: CanceledTaskFreesAPayloadItsWaitTook.fixture
+env: NO_COLOR=1
+step o0: jet perf run -O0 --lens alloc main.jet --out {work}/o0.jettrace
+exit: 0
+stdout: = "rounds 300\n"
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].name = "done"
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].sites[?line=27] #= 0 # no sent text is live
+step o0-plain: jet perf run -O0 --lens alloc main.jet --out {work}/o0-plain.jettrace
+unset: JET_OPT_VERIFY
+exit: 0
+stdout: = "rounds 300\n"
+json: file o0-plain.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].sites[?line=27] #= 0 # no sent text is live
+step o1: jet perf run -O1 --lens alloc main.jet --out {work}/o1.jettrace
+exit: 0
+stdout: = "rounds 300\n"
+json: file o1.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].sites[?line=27] #= 0 # no sent text is live
+step o2: jet perf run -O2 --lens alloc main.jet --out {work}/o2.jettrace
+exit: 0
+stdout: = "rounds 300\n"
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].sites[?line=27] #= 0 # no sent text is live

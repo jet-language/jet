@@ -6,90 +6,145 @@
 // runtime hooks directly to the selected provider at link time with zero
 // per-call table dispatch.
 use {
-    jet_lexer.[lex_generated, lexed_sweep_names]
-    jet_foundation.[ast_copy_item, ast_merge_late_names, name_table_merge_resolved, name_table_resolve, NameTable, ast_name_text, ASTTables, ExprField, ExprNode, Item, Program, StructDef, ast_expr_kind, ast_expr_str, ast_expr_struct_lit, ast_expr_typed_lit, ast_view_owned]
-    jet_parser.[parse_lexed_with_source, parser_line_starts, parse_generated_source]
-    jet_pkg_model.[PackageParseError, pkg_parse_target_profiles, pkg_record_body, pkg_retired_record_head_spans]
+    terminators: jet_lexer.terminators
+    foundation: jet_foundation.common
+    entry: jet_parser.entry
+    shared4_mod: jet_pkg_model.shared4
+}
+use {
+    lexer: jet_lexer.shared
+    names: jet_foundation.names
+    package_parse: jet_pkg_model.package_parse
+    parser: jet_parser.shared
+    remap: jet_foundation.remap
+    targets_mod: jet_pkg_model.targets
+    test_artifacts: jet_foundation.test_artifacts
+    views: jet_foundation.views
 }
 
 // The target whose profile is the build's machine.
-JET_DRIVER_MACHINE_TARGET: "machine"
+MACHINE_TARGET: "machine"
 
 // One selected `MachineFacts.<field>: "<ProviderType>"` entry on a target profile.
-JetDriverTargetProviderSelection: struct {
+TargetProviderSelection: struct {
     field: String,
     provider: String,
 }
 
-// One table row describing a target service bound at link time from a
-// `MachineFacts` field (for example, `scheduler` -> `core.tasks.Scheduler`).
-JetDriverTargetProviderBinding: struct {
+// One table row describing a target service bound from a `MachineFacts` field:
+// link-time runtime hooks (`effect_name == ""`, e.g. `scheduler` -> `core.tasks.Scheduler`)
+// or a Core `#Effect` provider trait installed on the build's entry context
+// (`effect_name != ""`, e.g. `wall_clock` -> `Time`).
+TargetProviderBinding: struct {
     field: String,
     trait_name: String,
+    effect_name: String{""},
     spellings: [String],
 }
 
-JET_DRIVER_TARGET_PROVIDER_BINDINGS: #run { [JetDriverTargetProviderBinding]{
-    JetDriverTargetProviderBinding{
+TARGET_PROVIDER_BINDINGS: #run { [TargetProviderBinding]{
+    TargetProviderBinding{
         field: "scheduler",
         trait_name: "core.tasks.Scheduler",
+        effect_name: "",
         spellings: [String]{"queued_task", "queued_handle"},
+    },
+    TargetProviderBinding{
+        field: "wall_clock",
+        trait_name: "core.effects.Time",
+        effect_name: "Time",
+        spellings: [String]{},
+    },
+    TargetProviderBinding{
+        field: "monotonic_clock",
+        trait_name: "core.effects.Time",
+        effect_name: "Time",
+        spellings: [String]{},
+    },
+    TargetProviderBinding{
+        field: "files",
+        trait_name: "core.effects.FS",
+        effect_name: "FS",
+        spellings: [String]{},
+    },
+    TargetProviderBinding{
+        field: "entropy",
+        trait_name: "core.effects.Rand",
+        effect_name: "Rand",
+        spellings: [String]{},
+    },
+    TargetProviderBinding{
+        field: "env",
+        trait_name: "core.effects.Env",
+        effect_name: "Env",
+        spellings: [String]{},
+    },
+    TargetProviderBinding{
+        field: "byte_sink",
+        trait_name: "core.effects.IO",
+        effect_name: "IO",
+        spellings: [String]{},
+    },
+    TargetProviderBinding{
+        field: "log",
+        trait_name: "core.effects.Log",
+        effect_name: "Log",
+        spellings: [String]{},
+    },
+    TargetProviderBinding{
+        field: "sockets",
+        trait_name: "core.effects.Net",
+        effect_name: "Net",
+        spellings: [String]{},
+    },
+    TargetProviderBinding{
+        field: "db",
+        trait_name: "core.effects.DB",
+        effect_name: "DB",
+        spellings: [String]{},
+    },
+    TargetProviderBinding{
+        field: "processes",
+        trait_name: "core.effects.Exec",
+        effect_name: "Exec",
+        spellings: [String]{},
     },
 } }
 
-jet_driver_target_provider_binding: fn(field: String) -> JetDriverTargetProviderBinding? {
-    loop row in JET_DRIVER_TARGET_PROVIDER_BINDINGS {
+target_provider_binding: fn(field: String) -> TargetProviderBinding? {
+    loop row in TARGET_PROVIDER_BINDINGS {
         if row.field == field { return Val(row) }
     }
     None
 }
 
-// The `targets:` field's value, read by the canonical Package reader: the
-// profile identity its `machine` target selects, or "" when it has none.
-jet_driver_read_machine_profile: fn(value: String) -> String PackageParseError! {
-    if pkg_retired_record_head_spans(value).len() > 0 {
-        return Err(PackageParseError.RetiredRecordHead)
-    }
-    targets: pkg_parse_target_profiles(pkg_record_body(value, "targets")!)!
-    profile: targets.profile(JET_DRIVER_MACHINE_TARGET) ?? return Ok("")
-    Ok(profile.as_str())
-}
-
-// The machine profile of the package whose root is `root_index`.
-jet_driver_machine_profile: fn(packages: [JetDriverPackageInfo], root_index: Int) -> String {
-    loop package in packages {
-        if package.root_index == root_index { return package.machine_profile.copy() }
-    }
-    ""
-}
-
 // Every valid provider-type string field declared on `profile`'s
 // `impl Machine { facts: MachineFacts{ ... } }`.
-jet_driver_profile_providers: fn(ast_names: NameTable, tables: ASTTables, items: [Item], profile: String) -> [JetDriverTargetProviderSelection] {
-    if profile == "" { return [JetDriverTargetProviderSelection]{} }
+profile_providers: fn(ast_names: names.NameTable, tables: foundation.ASTTables, items: [foundation.Item], profile: String) -> [TargetProviderSelection] {
+    if profile == "" { return [TargetProviderSelection]{} }
     loop item in items {
         if item == .Struct(definition) {
-            if ast_name_text(ast_names, definition.name) == profile { return jet_driver_struct_machine_providers(ast_names, tables, definition) }
+            if names.ast_name_text(ast_names, definition.name) == profile { return struct_machine_providers(ast_names, tables, definition) }
         }
     }
-    [JetDriverTargetProviderSelection]{}
+    [TargetProviderSelection]{}
 }
 
-jet_driver_struct_machine_providers: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef) -> [JetDriverTargetProviderSelection] {
-    ^selections: [JetDriverTargetProviderSelection]{}
+struct_machine_providers: fn(ast_names: names.NameTable, tables: foundation.ASTTables, definition: foundation.StructDef) -> [TargetProviderSelection] {
+    ^selections: [TargetProviderSelection]{}
     loop block in definition.trait_impls {
-        trait_text: ast_name_text(ast_names, block.trait_name)
+        trait_text: names.ast_name_text(ast_names, block.trait_name)
         if trait_text != "Machine" && !trait_text.ends_with(".Machine") { skip }
         loop constant in block.constants {
-            if ast_name_text(ast_names, constant.name) != "facts" { skip }
-            loop field in jet_driver_record_fields(tables, constant.value) {
-                if ast_expr_kind(tables, field.value) == .Str {
+            if names.ast_name_text(ast_names, constant.name) != "facts" { skip }
+            loop field in record_fields(tables, constant.value) {
+                if foundation.ast_expr_kind(tables, field.value) == .Str {
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                    parts: ast_view_owned(ast_expr_str(tables, field.value).parts)
+                    parts: foundation.ast_view_owned(foundation.ast_expr_str(tables, field.value).parts)
                     if parts.len() == 1 && parts[0] == .Lit(text) {
-                        text_str: ast_name_text(ast_names, text)
-                        if jet_driver_provider_type_name(text_str) {
-                            selections.push(JetDriverTargetProviderSelection{field: ast_name_text(ast_names, field.name), provider: text_str})
+                        text_str: names.ast_name_text(ast_names, text)
+                        if provider_type_name(text_str) {
+                            selections.push(TargetProviderSelection{field: names.ast_name_text(ast_names, field.name), provider: text_str})
                         }
                     }
                 }
@@ -102,17 +157,17 @@ jet_driver_struct_machine_providers: fn(ast_names: NameTable, tables: ASTTables,
 
 // The fields a record literal writes: `MachineFacts{…}` parses as a typed
 // literal with a field body; a struct literal carries its fields itself.
-jet_driver_record_fields: fn(tables: ASTTables, value: ExprNode) -> [ExprField] {
+record_fields: fn(tables: foundation.ASTTables, value: foundation.ExprNode) -> [foundation.ExprField] {
     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-    if ast_expr_kind(tables, value) == .StructLit { return ast_view_owned(ast_expr_struct_lit(tables, value).fields) }
-    if ast_expr_kind(tables, value) == .TypedLit {
-        if ast_expr_typed_lit(tables, value).body == .Fields(fields) { return fields }
+    if foundation.ast_expr_kind(tables, value) == .StructLit { return foundation.ast_view_owned(foundation.ast_expr_struct_lit(tables, value).fields) }
+    if foundation.ast_expr_kind(tables, value) == .TypedLit {
+        if foundation.ast_expr_typed_lit(tables, value).body == .Fields(fields) { return fields }
     }
-    [ExprField]{}
+    [foundation.ExprField]{}
 }
 
 // A type as the entry spells it: dotted identifier components.
-jet_driver_provider_type_name: fn(text: String) -> Bool {
+provider_type_name: fn(text: String) -> Bool {
     if text == "" || text.starts_with(".") || text.ends_with(".") || text.contains("..") {
         return false
     }
@@ -125,7 +180,22 @@ jet_driver_provider_type_name: fn(text: String) -> Bool {
     true
 }
 
-jet_driver_target_provider_hooks_source: fn(field: String, provider: String) -> String {
+// Whether `text` names a Jet provider struct type (whose final path segment
+// starts with an ASCII uppercase letter) rather than a lowercase host token
+// such as `"posix"`, `"stdio"`, or `"clock_gettime"`.
+provider_struct_name: fn(text: String) -> Bool {
+    if !provider_type_name(text) { return false }
+    bytes: text.bytes()
+    ^segment_start: 0
+    loop index in 0..<bytes.len() {
+        if Int{bytes[index]} == 46 { segment_start = index + 1 }
+    }
+    if segment_start >= bytes.len() { return false }
+    first: Int{bytes[segment_start]}
+    first >= 65 && first <= 90
+}
+
+target_provider_hooks_source: fn(field: String, provider: String) -> String {
     if field == "scheduler" {
         lines: [String]{
             "use {{",
@@ -134,7 +204,7 @@ jet_driver_target_provider_hooks_source: fn(field: String, provider: String) -> 
             "__JET_SCHEDULER: Shared{{{provider}{{}}}}",
             "#Export(c) jet_rt_scheduler_queue_push: fn(task: I64) {{",
             "    ^__guard: __JET_SCHEDULER.guard_edit()",
-            "    #Unsafe(\"the runtime hands its scheduler each task it submits, once\") {{",
+            "    #Raw(\"the runtime hands its scheduler each task it submits, once\") {{",
             "        __guard.value.push(__jet_scheduler_tasks.queued_task(Int{{task}}))",
             "    }}",
             "}}",
@@ -148,42 +218,251 @@ jet_driver_target_provider_hooks_source: fn(field: String, provider: String) -> 
     ""
 }
 
+// Installs build-selected Core `#Effect` providers around the entry function's
+// body as `#Context(Effect: Provider{}, ...) { ... }`. Returns true when the
+// entry function was wrapped.
+bind_effect_context_providers: fn(ast_names: ^names.NameTable, program: ^foundation.Program, effect_pairs: [String]) -> Bool {
+    if effect_pairs.len() == 0 { return false }
+    ^entry_item: -1
+    loop index in 0..<program.items.len() {
+        if program.items[index] == .Func(func) {
+            name: names.ast_name_text(ast_names, func.name)
+            if name == "run" {
+                entry_item = index
+                break
+            }
+            if name == "main" && entry_item < 0 { entry_item = index }
+        }
+    }
+    if entry_item < 0 { return false }
+    source: "use {{\n    __jet_target_effects: core.effects\n}}\n__jet_target_effect_context_probe: fn() {{\n    #Context({effect_pairs.join(", ")}) {{}}\n}}\n"
+    src_bytes: source.bytes()
+    ^lexed: terminators.lex_generated(src_bytes)
+    ^resolved: names.name_table_resolve(ast_names, lexed.tables.names)
+    names.name_table_merge_resolved(^ast_names, lexed.tables.names, ^resolved)
+    lexer.lexed_sweep_names(^lexed, resolved.remap)
+    parsed: remap.ast_merge_late_names(^ast_names, entry.parse_lexed_with_source(^^lexed, src_bytes, parser.line_starts2(src_bytes)))
+    if parsed.diagnostics.len() > 0 { return false }
+    ^fields: [foundation.ContextField]{}
+    loop item in parsed.program.items {
+        if item == .Func(probe) && probe.body.len() == 1 && foundation.ast_stmt_kind(parsed.program.tables, probe.body[0]) == .Marked {
+            view: foundation.ast_stmt_marked(parsed.program.tables, probe.body[0])
+            if view.kind == .ContextBlock(parsed_fields) {
+                loop field in parsed_fields {
+                    fields.push(views.ast_copy_context_field(parsed.program.tables, parsed.program.tables, field, ^program.tables))
+                }
+            }
+        }
+    }
+    if fields.len() == 0 { return false }
+    loop declaration in parsed.program.imports { program.imports.push(declaration) }
+    loop close in parsed.program.tables.call_closes { program.tables.call_closes.push(close) }
+    loop name in parsed.program.used_import_names { program.used_import_names.push(name) }
+    if program.items[entry_item] == .Func(original) {
+        ^wrapped: original.copy()
+        orig_body: wrapped.body.copy()
+        wrapped.body = [foundation.StmtNode]{views.ast_add_stmt_marked(^program.tables, None, foundation.MarkedKind.ContextBlock{fields: fields.move()}, ^^orig_body, wrapped.span)}
+        program.items[entry_item] = foundation.Item.Func{value: wrapped.move()}
+        return true
+    }
+    false
+}
+
+// Maps one `#Test(faults: [...])` selector to its failing `#Effect` provider
+// (`effect` name and `core.effects` struct name), or None for an unknown root
+// (which sema refuses with E0119).
+test_fault_provider: fn(selector: String) -> {effect: String, provider: String}? {
+    if selector == "FS" || selector.starts_with("FS.") {
+        return Val({effect: "FS", provider: "FaultingFS"})
+    }
+    if selector == "Rand" || selector.starts_with("Rand.") {
+        return Val({effect: "Rand", provider: "FaultingRand"})
+    }
+    if selector == "Net" || selector.starts_with("Net.") {
+        return Val({effect: "Net", provider: "FaultingNet"})
+    }
+    if selector == "IO" || selector.starts_with("IO.") {
+        return Val({effect: "IO", provider: "FaultingIO"})
+    }
+    None
+}
+
+test_fault_pairs: fn(ast_names: names.NameTable, tables: foundation.ASTTables, test: foundation.TestDef, prefix: String, providers: ^[String]) -> [String] {
+    selectors: test_artifacts.checked_test_faults(ast_names, tables, test)
+    if selectors.len() == 0 { return [String]{} }
+    ^seen: [String]{}
+    ^pairs: [String]{}
+    loop selector in selectors {
+        mapped: test_fault_provider(selector) ?? skip
+        if seen.contains(mapped.effect) { skip }
+        pairs.push("{mapped.effect}: {prefix}{mapped.provider}{{}}")
+        seen.push(mapped.effect.move())
+        if !providers.contains(mapped.provider) { providers.push(mapped.provider.move()) }
+    }
+    pairs
+}
+
+parse_test_fault_context: fn(ast_names: ^names.NameTable, program: ^foundation.Program, pairs: [String], add_import: Bool) -> [foundation.ContextField] {
+    header: if add_import { "use {{\n    __jet_fault_effects: core.effects\n}}\n" } else { "" }
+    source: "{header}__jet_fault_effect_context_probe: fn() {{\n    #Context({pairs.join(", ")}) {{}}\n}}\n"
+    src_bytes: source.bytes()
+    ^lexed: terminators.lex_generated(src_bytes)
+    ^resolved: names.name_table_resolve(ast_names, lexed.tables.names)
+    names.name_table_merge_resolved(^ast_names, lexed.tables.names, ^resolved)
+    lexer.lexed_sweep_names(^lexed, resolved.remap)
+    parsed: remap.ast_merge_late_names(^ast_names, entry.parse_lexed_with_source(^^lexed, src_bytes, parser.line_starts2(src_bytes)))
+    if parsed.diagnostics.len() > 0 { return [foundation.ContextField]{} }
+    ^fields: [foundation.ContextField]{}
+    loop item in parsed.program.items {
+        if item == .Func(probe) && probe.body.len() == 1 && foundation.ast_stmt_kind(parsed.program.tables, probe.body[0]) == .Marked {
+            view: foundation.ast_stmt_marked(parsed.program.tables, probe.body[0])
+            if view.kind == .ContextBlock(parsed_fields) {
+                loop field in parsed_fields {
+                    fields.push(views.ast_copy_context_field(parsed.program.tables, parsed.program.tables, field, ^program.tables))
+                }
+            }
+        }
+    }
+    if fields.len() == 0 { return [foundation.ContextField]{} }
+    if add_import {
+        loop declaration in parsed.program.imports { program.imports.push(declaration) }
+        loop name in parsed.program.used_import_names { program.used_import_names.push(name) }
+    }
+    loop close in parsed.program.tables.call_closes { program.tables.call_closes.push(close) }
+    fields
+}
+
+shared4: module {
+// The `targets:` field's value, read by the canonical Package reader: the
+// profile identity its `machine` target selects, or "" when it has none.
+read_machine_profile: fn(value: String) -> String shared4_mod.PackageParseError! {
+    if package_parse.pkg_retired_record_head_spans(value).len() > 0 {
+        return Err(shared4_mod.PackageParseError.RetiredRecordHead)
+    }
+    targets: targets_mod.pkg_parse_target_profiles(shared4_mod.pkg_record_body(value, "targets")!)!
+    profile: targets.profile(MACHINE_TARGET) ?? return Ok("")
+    Ok(profile.as_str())
+}
+
+// The machine profile of the package whose root is `root_index`.
+machine_profile2: fn(packages: [PackageInfo], root_index: Int) -> String {
+    loop package in packages {
+        if package.root_index == root_index { return package.machine_profile.copy() }
+    }
+    ""
+}
+
 // Parse-time step for the entry file: binds every registered target provider
 // selected by its package's machine profile. Returns the bound field names.
-jet_driver_bind_target_providers: fn(ast_names: ^NameTable, program: ^Program, profile: String) -> [String] {
+bind_target_providers: fn(ast_names: ^names.NameTable, program: ^foundation.Program, profile: String) -> [String] {
     ^bound: [String]{}
-    selections: jet_driver_profile_providers(ast_names, program.tables, program.items, profile)
+    ^effect_pairs: [String]{}
+    ^seen_effects: [String]{}
+    ^effect_fields: [String]{}
+    selections: profile_providers(ast_names, program.tables, program.items, profile)
     loop selection in selections {
-        if jet_driver_target_provider_binding(selection.field) == None { skip }
-        source: jet_driver_target_provider_hooks_source(selection.field, selection.provider)
+        binding: target_provider_binding(selection.field) ?? skip
+        if binding.effect_name != "" {
+            if !provider_struct_name(selection.provider) { skip }
+            if seen_effects.contains(binding.effect_name) { skip }
+            seen_effects.push(binding.effect_name.copy())
+            effect_pairs.push("{binding.effect_name}: {selection.provider}{{}}")
+            effect_fields.push(selection.field.copy())
+            skip
+        }
+        source: target_provider_hooks_source(selection.field, selection.provider)
         if source == "" { skip }
         src_bytes: source.bytes()
-        ^lexed: lex_generated(src_bytes)
-        ^resolved: name_table_resolve(ast_names, lexed.tables.names)
-        name_table_merge_resolved(^ast_names, lexed.tables.names, ^resolved)
-        lexed_sweep_names(^lexed, resolved.remap)
-        parsed: ast_merge_late_names(^ast_names, parse_lexed_with_source(^^lexed, src_bytes, parser_line_starts(src_bytes)))
+        ^lexed: terminators.lex_generated(src_bytes)
+        ^resolved: names.name_table_resolve(ast_names, lexed.tables.names)
+        names.name_table_merge_resolved(^ast_names, lexed.tables.names, ^resolved)
+        lexer.lexed_sweep_names(^lexed, resolved.remap)
+        parsed: remap.ast_merge_late_names(^ast_names, entry.parse_lexed_with_source(^^lexed, src_bytes, parser.line_starts2(src_bytes)))
         if parsed.diagnostics.len() > 0 { skip }
         loop declaration in parsed.program.imports { program.imports.push(declaration) }
-        loop item in parsed.program.items { program.items.push(ast_copy_item(parsed.program.tables, parsed.program.tables, item, ^program.tables)) }
+        loop item in parsed.program.items { program.items.push(views.ast_copy_item(parsed.program.tables, parsed.program.tables, item, ^program.tables)) }
         loop close in parsed.program.tables.call_closes { program.tables.call_closes.push(close) }
         loop name in parsed.program.used_import_names { program.used_import_names.push(name) }
-        bound.push(selection.field)
+        bound.push(selection.field.copy())
+    }
+    if bind_effect_context_providers(^ast_names, ^program, effect_pairs) {
+        loop field in effect_fields { bound.push(field.copy()) }
     }
     bound
 }
 
 // The entry's spellings gain the Core functions the bound target hooks call,
 // after a `.`, so the load keeps them.
-jet_driver_target_provider_spell: fn(words: ^JetDriverUnitWords, bound_fields: [String]) {
+target_provider_spell: fn(words: ^UnitWords, bound_fields: [String]) {
     if bound_fields.len() == 0 { return }
     if words.spells.len() == 0 { words.spells.push([Int]{}) }
     last: words.spells.len() - 1
     loop field in bound_fields {
-        binding: jet_driver_target_provider_binding(field) ?? skip
+        binding: target_provider_binding(field) ?? skip
         loop word in binding.spellings {
             words.spells[last].push(words.words.len() * 4 + 1)
             words.words.push(word)
         }
     }
+}
+
+// Parse-time step for `#Test(faults: [...])` items: wraps each matching test's
+// body in `#Context(FS: __jet_fault_effects.FaultingFS{}, ...)` so fault
+// injection routes through failing `#Effect` providers rather than a global
+// runtime fault schedule. Returns the bound provider struct names.
+bind_test_fault_providers: fn(ast_names: ^names.NameTable, program: ^foundation.Program, module_name: String) -> [String] {
+    prefix: if module_name == "core.effects" { "" } else { "__jet_fault_effects." }
+    ^has_fault_test: false
+    loop item in program.items {
+        if item == .Test(test) {
+            ^probe: [String]{}
+            if test_fault_pairs(ast_names, program.tables, test, prefix, ^probe).len() > 0 {
+                has_fault_test = true
+                break
+            }
+        }
+    }
+    if !has_fault_test { return [String]{} }
+    ^providers: [String]{}
+    ^import_added: module_name == "core.effects"
+    old_items: program.items.move()
+    program.items = [foundation.Item]{}
+    ^rebuilt: [foundation.Item]{}
+    loop item in old_items.move() {
+        rebuilt.push(if item == {
+            .Test(original) -> {
+                pairs: test_fault_pairs(ast_names, program.tables, original, prefix, ^providers)
+                fields: if pairs.len() > 0 {
+                    parse_test_fault_context(^ast_names, ^program, pairs, !import_added)
+                } else {
+                    [foundation.ContextField]{}
+                }
+                if fields.len() > 0 {
+                    import_added = true
+                    ^wrapped: original.move()
+                    orig_body: wrapped.body.move()
+                    wrapped.body = [foundation.StmtNode]{views.ast_add_stmt_marked(^program.tables, None, foundation.MarkedKind.ContextBlock{fields: fields.move()}, ^^orig_body, wrapped.span)}
+                    foundation.Item.Test{value: wrapped.move()}
+                } else {
+                    foundation.Item.Test{value: original.move()}
+                }
+            }
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Module(_) | .Comptime(_) -> item.move()
+        })
+    }
+    program.items = rebuilt.move()
+    providers
+}
+
+// The unit's spellings gain the `core.effects` failing provider struct names
+// that `#Test(faults: [...])` wrapped into its `#Context(...)` blocks.
+test_fault_provider_spell: fn(words: ^UnitWords, providers: ^^[String]) {
+    if providers.len() == 0 { return }
+    if words.spells.len() == 0 { words.spells.push([Int]{}) }
+    last: words.spells.len() - 1
+    loop provider in providers.move() {
+        words.spells[last].push(words.words.len() * 4 + 1)
+        words.words.push(provider)
+    }
+}
 }

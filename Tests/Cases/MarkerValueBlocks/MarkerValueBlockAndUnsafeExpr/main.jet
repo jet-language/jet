@@ -1,0 +1,39 @@
+// Value-position Prelude block markers (`#Context`, `#Frame`, `#Deadline`,
+// `#Raw`, `#Unchecked`, `#Shield`, `#Region`, `#Transact`, `#FX`,
+// `#Nondeterministic`, `#Policy`) and `#Raw("reason") expr` at `.Expression`
+// check and lower identically across O0, O1, and O2.
+use core.mem
+
+#ContextKey tag: "default"
+
+run: fn() {
+    ctx_val: #Context(tag: "inner") { context.get(tag) }
+    after_ctx: context.get(tag)
+
+    framed: #Frame("step") { 2 + 3 }
+    deadlined: (#Deadline(5s) { 6 }) !! -1
+
+    ^cell: 42
+    p_block: #Raw("read local cell address in value block") { mem.Ptr<Int>.from_addr(mem.address_of(cell)) }
+    p_expr: #Raw("read local cell address at expression site") mem.Ptr<Int>.from_addr(mem.address_of(cell))
+    val_block: #Raw("deref valid live local pointer") { p_block.* }
+    val_expr: #Raw("deref valid live local pointer") p_expr.*
+
+    xs: [Int]{10, 20, 30}
+    unchecked_val: #Raw("index 1 is in bounds") #Unchecked(bounds) { xs[1] }
+    policy_val: #Policy(checks: .Allow) { xs[2] }
+
+    shielded: #Shield { 7 }
+    regional: #Region(r) { 9 }
+    fx_val: #FX(!Net) { 11 }
+    nondet_val: #Nondeterministic("constant demo value") { 13 }
+
+    counter: Shared{100}
+    tx_val: #Transact {
+        ^g: counter.guard_edit()
+        g.value += 5
+        g.value
+    }
+
+    print("ctx={ctx_val}/{after_ctx} frame={framed} dl={deadlined} unsafe={val_block}/{val_expr} unchk={unchecked_val} pol={policy_val} shield={shielded} region={regional} fx={fx_val} nd={nondet_val} tx={tx_val}")
+}

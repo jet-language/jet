@@ -1,0 +1,645 @@
+// Private Core source part: one DTLS 1.2 association, the private interface
+// core.net.dtls calls. It joins the DTLS record layer, the flight layer and
+// the TLS 1.2 handshake machines; it never touches a socket, a clock or the
+// operating system's random source.
+//
+// Written for Jet from the specifications:
+// - DTLS 1.2: RFC 6347 section 4.2.1 (a server answers a ClientHello
+//   without a valid cookie with a stateless HelloVerifyRequest, and the
+//   client sends its ClientHello again with that cookie), section 4.2.4
+//   (flights: a whole flight is sent, retransmitted on a timer, and resent
+//   when the peer resends its own), section 4.2.6 (the handshake hash
+//   leaves out the first ClientHello and the HelloVerifyRequest), section
+//   4.1 (the record layer) and section 4.1.2.7 (alerts).
+// - TLS 1.2: RFC 5246 section 7.1 (change_cipher_spec switches the read
+//   keys), section 7.2 (a failure sends its fatal alert; close_notify ends
+//   the association) and section 7.3 (the full handshake).
+//
+// The caller passes the time in milliseconds to every call that can send.
+// It writes what `output` gives (one datagram per item), feeds each
+// received datagram to `receive` and runs `advance`, calls `on_timer` once
+// `retransmit_due` has passed, and reads application data one datagram's
+// message at a time with `take_message`. A server first runs `cookie_gate`
+// on a datagram from an unknown peer and only makes an association for an
+// accepted ClientHello. `release` drops an association's secrets.
+use {
+    core
+    __core_crypto_bignum.[RNG]
+    bn: __core_crypto_bignum
+    pkparse: __core_crypto_pkparse
+    x509: __core_crypto_x509
+    x509crt: __core_crypto_x509crt
+    wire: __core_net_tls_wire
+    sched: __core_net_tls_schedule
+    msg: __core_net_tls_messages
+    msg12: __core_net_tls_messages12
+    client12: __core_net_tls_client12
+    server12: __core_net_tls_server12
+    drec: __core_net_tls_dtls_record
+    flight: __core_net_tls_dtls_flight
+}
+
+/// The datagram settings of an association.
+DTLSSettings: struct {
+    /// The largest datagram sent; 0 for `drec.DEFAULT_MTU`.
+    mtu: Int,
+    /// The retransmission timer's first and largest value; 0 for the
+    /// RFC 6347 defaults (1 and 60 seconds).
+    retransmit_min_ms: Int,
+    retransmit_max_ms: Int,
+    /// Whether replayed records are dropped.
+    anti_replay: Bool,
+}
+
+/// The handshake state of one association.
+Machine: enum {
+    // Before the handover: the client until the ServerHello, the server
+    // until the ClientHello.
+    Opening,
+    Client12(client12.Client12),
+    Server12(server12.Server12),
+    // `release` ran: no machine, keys or messages are left.
+    Released,
+}
+
+/// One DTLS association.
+DTLSConnection: struct {
+    rl: drec.DTLSRecordLayer,
+    flights: flight.DTLSFlights,
+    machine: Machine,
+    server: Bool,
+    // The configuration, until the machine takes it over.
+    config: msg.Config?,
+    // Client, before the ServerHello: the ClientHello, as last sent, and
+    // its message_seq.
+    hello: msg.ClientHello,
+    hello_bytes: [U8],
+    hello_seq: Int,
+    started: Bool,
+    // The peer's keys, until its change_cipher_spec.
+    read_keys: msg12.Keys12?,
+    // Received application data, one item per record.
+    received: [[U8]],
+    received_at: Int,
+    // Set once; every later call gives it back.
+    failure: wire.TLSFailure?,
+    peer_closed: Bool,
+    // close_notify sent: nothing more goes out.
+    closing: Bool,
+}
+
+/// What a server does with a datagram from a peer it has no association
+/// with.
+Gate: enum {
+    // An acceptable ClientHello: make an association with `dtls_server`
+    // and feed it this datagram.
+    Accept(flight.HelloProbe),
+    // Send this HelloVerifyRequest datagram back and keep nothing.
+    Reply([U8]),
+    // Not a ClientHello: drop it.
+    Ignore,
+}
+
+/// Checks the cookie of a ClientHello from `client_id` (the peer's
+/// transport address) at `now_ms`. With `require_cookie` off every
+/// well-formed ClientHello is accepted.
+cookie_gate: fn(keeper: flight.CookieKeeper, require_cookie: Bool, client_id: [U8], datagram: [U8], now_ms: Int) -> Gate {
+    probe: flight.probe_client_hello(datagram) ?? return Gate.Ignore
+    if !require_cookie || flight.cookie_valid(keeper, client_id, probe.hello, now_ms) { return Gate.Accept(probe) }
+    cookie: flight.cookie_for(keeper, client_id, probe.hello, now_ms) ?? return Gate.Ignore
+    Gate.Reply(flight.hello_verify_datagram(probe, cookie))
+}
+
+// Whether `name` is an IPv4 or IPv6 literal, which server_name never
+// carries (RFC 6066 section 3).
+ip_literal: fn(name: String) -> Bool {
+    if name == "" { return false }
+    ^dotted: true
+    loop b in name.bytes() {
+        if b == U8{58} { return true }
+        if b != U8{46} && (b < U8{48} || b > U8{57}) { dotted = false }
+    }
+    dotted
+}
+
+/// A client for `config` (which offers TLS 1.2 suites and version
+/// 0x0303); nothing is sent until `start`.
+dtls_client: fn(config: ^^msg.Config, settings: DTLSSettings) -> DTLSConnection {
+    sni: if ip_literal(config.server_name) { "" } else { config.server_name.copy() }
+    ^extensions: [Int]{}
+    if sni != "" { extensions.push(wire.EXT_SERVER_NAME) }
+    extensions.push(wire.EXT_SUPPORTED_GROUPS)
+    extensions.push(wire.EXT_SIGNATURE_ALGORITHMS)
+    ^alpn: [[U8]]{}
+    loop protocol in config.alpn { alpn.push(protocol.bytes()) }
+    if alpn.len() > 0 { extensions.push(wire.EXT_ALPN) }
+    ^hello: msg.client_hello_new()
+    hello.legacy_version = drec.DTLS12_VERSION
+    hello.dtls = true
+    hello.suites = config.suites.copy()
+    hello.extensions = extensions
+    hello.groups = config.groups.copy()
+    hello.schemes = config.schemes.copy()
+    hello.server_name = sni.bytes()
+    hello.alpn = alpn
+    msg12.offer12(^hello)
+    association(^^config, settings, false, hello)
+}
+
+/// A server for `config`, made for the ClientHello `probe` that
+/// `cookie_gate` accepted; feed it that datagram next.
+dtls_server: fn(config: ^^msg.Config, settings: DTLSSettings, probe: flight.HelloProbe) -> DTLSConnection {
+    ^conn: association(^^config, settings, true, msg.client_hello_new())
+    drec.start_write_seq(^conn.rl, probe.record_seq)
+    conn.started = true
+    conn
+}
+
+// An association of `settings` that has sent and received nothing.
+association: fn(config: ^^msg.Config, settings: DTLSSettings, server: Bool, hello: msg.ClientHello) -> DTLSConnection {
+    ^rl: drec.dtls_record_layer(settings.mtu)
+    drec.set_anti_replay(^rl, settings.anti_replay)
+    DTLSConnection{
+        rl: rl,
+        flights: flight.dtls_flights(server, settings.retransmit_min_ms, settings.retransmit_max_ms),
+        machine: .Opening,
+        server: server,
+        config: Val(config),
+        hello: hello.copy(),
+        hello_bytes: [U8]{},
+        hello_seq: 0,
+        started: false,
+        read_keys: None,
+        received: [[U8]]{},
+        received_at: 0,
+        failure: None,
+        peer_closed: false,
+        closing: false,
+    }
+}
+
+/// Ends the association with `failure`: its fatal alert goes out unless
+/// the peer sent it, and later calls give it back.
+fail: fn(conn: ^DTLSConnection, problem: wire.TLSFailure) -> wire.TLSFailure {
+    if conn.failure == .Val(first) { return first.copy() }
+    if !problem.received && !conn.closing { send_fatal(^conn.rl, problem.alert) }
+    conn.failure = Val(problem.copy())
+    problem.copy()
+}
+
+// Queue a fatal alert; when even that cannot be sealed, nothing goes out.
+send_fatal: fn(rl: ^drec.DTLSRecordLayer, alert: Int) {
+    _: drec.send_alert(^rl, wire.ALERT_LEVEL_FATAL, alert) !! return
+}
+
+/// The failure the association ended with, if it did.
+failure: fn(conn: DTLSConnection) -> wire.TLSFailure? {
+    if conn.failure == .Val(first) { return Val(first.copy()) }
+    None
+}
+
+// `n` bytes from the random source.
+random_bytes: fn<R: RNG>(rng: ^R, n: Int) -> [U8] wire.TLSFailure! {
+    ^out: sched.zeros(n)
+    if !rng.fill(^out) { return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "the random source failed")) }
+    Ok(out)
+}
+
+// Send the ClientHello as it now stands, as a flight of its own.
+send_hello: fn(conn: ^DTLSConnection, now_ms: Int) wire.TLSFailure! {
+    conn.hello_bytes = msg.encode_client_hello(conn.hello)
+    conn.hello_seq = flight.queue_message(^conn.flights, drec.write_epoch(conn.rl), conn.hello_bytes)
+    flight.send_flight(^conn.flights, ^conn.rl, now_ms, false)!
+}
+
+/// Client: sends the ClientHello. Server: nothing; `dtls_server` started it.
+start: fn<R: RNG>(conn: ^DTLSConnection, rng: ^R, now_ms: Int) wire.TLSFailure! {
+    if conn.failure == .Val(first) { return Err(first.copy()) }
+    if conn.started { return }
+    conn.started = true
+    conn.hello.random = random_bytes(^rng, 32) !! return Err(fail(^conn, err))
+    _: send_hello(^conn, now_ms) !! return Err(fail(^conn, err))
+}
+
+// The peer's change_cipher_spec: its keys take over.
+peer_ccs: fn(conn: ^DTLSConnection) wire.TLSFailure! {
+    if conn.read_keys.in_place() == {
+        .Val(keys) -> {
+            _: drec.set_read_keys(^conn.rl, keys.suite, keys.key, keys.iv) !! {
+                msg12.wipe_keys12(^keys)
+                return Err(err)
+            }
+            msg12.wipe_keys12(^keys)
+        }
+        // A change_cipher_spec before this end can read the next epoch
+        // came too early; the peer's resend brings it again.
+        None -> return
+    }
+    conn.read_keys = None
+}
+
+// Run the machine's steps: messages and change_cipher_spec join the
+// flight, which goes out at the end, and keys go to the record layer.
+apply: fn(conn: ^DTLSConnection, outs: ^[msg12.Out12], now_ms: Int) wire.TLSFailure! {
+    ^queued: false
+    ^last: false
+    loop i in 0..<outs.len() {
+        if outs[i].in_place() == {
+            .Message(message) -> {
+                _: flight.queue_message(^conn.flights, drec.write_epoch(conn.rl), message)
+                queued = true
+            }
+            .ChangeCipherSpec -> {
+                flight.queue_ccs(^conn.flights, drec.write_epoch(conn.rl))
+                queued = true
+            }
+            .WriteKeys(keys) -> {
+                _: drec.set_write_keys(^conn.rl, keys.suite, keys.key, keys.iv) !! {
+                    msg12.wipe_keys12(^keys)
+                    return Err(err)
+                }
+                msg12.wipe_keys12(^keys)
+            }
+            .ReadKeys(keys) -> {
+                conn.read_keys = Val(msg12.Keys12{suite: keys.suite, key: keys.key.copy(), iv: keys.iv.copy()})
+                msg12.wipe_keys12(^keys)
+            }
+            .Warning(alert) -> drec.send_alert(^conn.rl, wire.ALERT_LEVEL_WARNING, alert)!
+            .Done -> {
+                drec.set_handshake_done(^conn.rl)
+                last = true
+            }
+        }
+    }
+    if queued { flight.send_flight(^conn.flights, ^conn.rl, now_ms, last)! }
+}
+
+// One whole peer message, in order.
+run_message: fn<R: RNG>(conn: ^DTLSConnection, received: flight.Received, rng: ^R, now_ms: Int) wire.TLSFailure! {
+    protected: drec.read_epoch(conn.rl) > 0
+    ^outs: [msg12.Out12]{}
+    ^opening: false
+    if conn.machine.in_place() == {
+        .Client12(client) -> { outs = client12.client12_message(^client, received.message, protected, ^rng)! }
+        .Server12(server) -> { outs = server12.server12_message(^server, received.message, protected, ^rng)! }
+        .Opening -> { opening = true }
+        .Released -> return Err(released())
+    }
+    if opening {
+        if conn.server { outs = server_opening(^conn, received, ^rng)! } else { client_opening(^conn, received, now_ms)! }
+    }
+    apply(^conn, ^outs, now_ms)!
+}
+
+// The configuration, for the machine to take over.
+take_config: fn(conn: ^DTLSConnection) -> msg.Config wire.TLSFailure! {
+    taken: replace(^conn.config, None)
+    config: taken ?? return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "the configuration was already taken"))
+    Ok(config)
+}
+
+// The client before the ServerHello: a HelloVerifyRequest sends the
+// ClientHello again with its cookie; the ServerHello hands over to the
+// TLS 1.2 client, whose handshake hash starts with the ClientHello that
+// got the ServerHello and the ServerHello.
+client_opening: fn(conn: ^DTLSConnection, received: flight.Received, now_ms: Int) wire.TLSFailure! {
+    kind: msg.message_type(received.message)
+    if kind == flight.HS_HELLO_VERIFY_REQUEST {
+        conn.hello.dtls_cookie = flight.decode_hello_verify_request(received.message)!
+        send_hello(^conn, now_ms)!
+        return
+    }
+    if kind != wire.HS_SERVER_HELLO {
+        return Err(wire.failure(wire.ALERT_UNEXPECTED_MESSAGE, "unexpected handshake message of type {kind}"))
+    }
+    ^prefix: flight.dtls_form(conn.hello_bytes, conn.hello_seq)
+    wire.put_bytes(^prefix, flight.dtls_form(received.message, received.message_seq))
+    dtls: msg12.DTLS12{transcript: prefix, send_seq: conn.hello_seq + 1, recv_seq: received.message_seq + 1}
+    handover: msg.Handover{client_hello: conn.hello_bytes.copy(), server_hello: received.message.copy()}
+    config: take_config(^conn)!
+    conn.machine = .Client12(client12.client12_from_handover(^^config, handover, Val(dtls))!)
+}
+
+// The server's ClientHello: it hands over to the TLS 1.2 server, which
+// answers with the message_seq of that ClientHello onwards.
+server_opening: fn<R: RNG>(conn: ^DTLSConnection, received: flight.Received, rng: ^R) -> [msg12.Out12] wire.TLSFailure! {
+    if msg.message_type(received.message) != wire.HS_CLIENT_HELLO {
+        return Err(wire.failure(wire.ALERT_UNEXPECTED_MESSAGE, "the association did not start with a ClientHello"))
+    }
+    dtls: msg12.DTLS12{
+        transcript: flight.dtls_form(received.message, received.message_seq),
+        send_seq: received.message_seq,
+        recv_seq: received.message_seq + 1,
+    }
+    handover: msg.Handover{client_hello: received.message.copy(), server_hello: [U8]{}}
+    config: take_config(^conn)!
+    ^server: server12.server12_from_handover(^^config, handover, Val(dtls))!
+    outs: server12.server12_start(^server, ^rng)!
+    conn.machine = .Server12(server)
+    Ok(outs)
+}
+
+/// A datagram read from the peer.
+receive: fn(conn: ^DTLSConnection, datagram: [U8]) {
+    if datagram.len() > 0 { drec.push_datagram(^conn.rl, datagram) }
+}
+
+/// Runs every record received so far at `now_ms`; the handshake may queue
+/// datagrams. Stops at the peer's close_notify.
+advance: fn<R: RNG>(conn: ^DTLSConnection, rng: ^R, now_ms: Int) wire.TLSFailure! {
+    if conn.failure == .Val(first) { return Err(first.copy()) }
+    if !conn.started {
+        _: start(^conn, ^rng, now_ms) !! return Err(err)
+    }
+    loop {
+        next: drec.next(^conn.rl) !! return Err(fail(^conn, err))
+        unit: next ?? return
+        if unit == {
+            .Handshake(content) -> {
+                _: flight.receive(^conn.flights, ^conn.rl, content) !! return Err(fail(^conn, err))
+            }
+            .ChangeCipherSpec -> {
+                _: peer_ccs(^conn) !! return Err(fail(^conn, err))
+            }
+            .AppData(data) -> conn.received.push(data)
+            .Closed -> {
+                conn.peer_closed = true
+                return
+            }
+        }
+        loop {
+            received: flight.next_message(^conn.flights) ?? break
+            _: run_message(^conn, received, ^rng, now_ms) !! return Err(fail(^conn, err))
+        }
+    }
+}
+
+/// When `on_timer` next has work, in the caller's milliseconds; -1 when
+/// no flight waits for an answer.
+retransmit_due: fn(conn: DTLSConnection) -> Int { flight.retransmit_due(conn.flights) }
+
+/// Retransmits the last flight when its timer has run out at `now_ms`.
+on_timer: fn(conn: ^DTLSConnection, now_ms: Int) wire.TLSFailure! {
+    if conn.failure == .Val(first) { return Err(first.copy()) }
+    _: flight.on_timer(^conn.flights, ^conn.rl, now_ms) !! return Err(fail(^conn, err))
+}
+
+/// The datagrams to write to the peer; taking them empties the queue.
+output: fn(conn: ^DTLSConnection) -> [[U8]] { drec.take_datagrams(^conn.rl) }
+
+/// Whether both Finished messages are through.
+handshake_done: fn(conn: DTLSConnection) -> Bool {
+    if conn.machine == {
+        .Client12(client) -> client12.client12_done(client)
+        .Server12(server) -> server12.server12_done(server)
+        .Opening | .Released -> false
+    }
+}
+
+/// What the handshake agreed on; meaningful once `handshake_done`.
+negotiated: fn(conn: DTLSConnection) -> msg.Negotiated {
+    if conn.machine == {
+        .Client12(client) -> client12.client12_negotiated(client)
+        .Server12(server) -> server12.server12_negotiated(server)
+        .Opening | .Released -> msg.Negotiated{version: 0, suite: 0, alpn: "", server_name: "", peer_chain: [[U8]]{}}
+    }
+}
+
+/// The most application data one record carries inside one datagram.
+max_message: fn(conn: DTLSConnection) -> Int { drec.payload_room(conn.rl, drec.write_epoch(conn.rl)) }
+
+/// Seals one application message for the peer; each record keeps its
+/// datagram boundary, so a message within `max_message` arrives whole.
+send: fn(conn: ^DTLSConnection, data: [U8]) wire.TLSFailure! {
+    if conn.failure == .Val(first) { return Err(first.copy()) }
+    if conn.closing { return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "the association was closed for writing")) }
+    if !handshake_done(conn) { return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "the handshake is not finished")) }
+    _: drec.send_app(^conn.rl, data) !! return Err(fail(^conn, err))
+}
+
+/// The next received application message, or None.
+take_message: fn(conn: ^DTLSConnection) -> [U8]? {
+    if conn.received_at == conn.received.len() {
+        conn.received = [[U8]]{}
+        conn.received_at = 0
+        return None
+    }
+    data: conn.received[conn.received_at].copy()
+    conn.received_at += 1
+    Val(data)
+}
+
+/// Queues close_notify; nothing more is sent.
+close_write: fn(conn: ^DTLSConnection) {
+    if conn.closing { return }
+    if conn.failure == .Val(_) { return }
+    conn.closing = true
+    _: drec.send_alert(^conn.rl, wire.ALERT_LEVEL_WARNING, wire.ALERT_CLOSE_NOTIFY) !! return
+}
+
+/// Whether the peer sent close_notify.
+peer_closed: fn(conn: DTLSConnection) -> Bool { conn.peer_closed }
+
+/// Records dropped as invalid, replayed or unreadable.
+dropped_records: fn(conn: DTLSConnection) -> Int { drec.dropped(conn.rl) }
+
+released: fn() -> wire.TLSFailure { wire.failure(wire.ALERT_INTERNAL_ERROR, "the association was released") }
+
+/// Drops the association's secrets: the handshake machine with its key
+/// schedule, the record keys, and the messages not yet taken, wiped.
+/// Every later call fails.
+release: fn(conn: ^DTLSConnection) {
+    conn.machine = .Released
+    conn.config = None
+    conn.rl = drec.dtls_record_layer(0)
+    if conn.read_keys.in_place() == {
+        .Val(keys) -> msg12.wipe_keys12(^keys)
+        None -> {}
+    }
+    conn.read_keys = None
+    loop i in 0..<conn.received.len() { sched.wipe(^conn.received[i]) }
+    conn.received = [[U8]]{}
+    conn.received_at = 0
+    if conn.failure == .Val(_) { return }
+    conn.failure = Val(released())
+}
+
+/// Whether `release` ran.
+is_released: fn(conn: DTLSConnection) -> Bool {
+    if conn.machine == {
+        .Released -> true
+        .Opening | .Client12(_) | .Server12(_) -> false
+    }
+}
+
+// ---- tests ------------------------------------------------------------------
+
+test_time: fn(year: Int) -> x509.X509Time { x509.X509Time{year: year, mon: 1, day: 1, hour: 0, min: 0, sec: 0} }
+
+test_chain: fn(path: String) -> [x509crt.X509Crt] {
+    ^chain: [x509crt.X509Crt]{}
+    _: x509crt.x509_crt_parse(^chain, core.files.read_bytes(path) !! panic("{err:Debug}")) !! panic("{err:Debug}")
+    chain
+}
+
+TEST_SUITES12: [Int]{wire.SUITE_ECDHE_ECDSA_AES_128_GCM_SHA256, wire.SUITE_ECDHE_ECDSA_CHACHA20_POLY1305_SHA256}
+
+TEST_SCHEMES12: [Int]{wire.SIG_ECDSA_SECP256R1_SHA256, wire.SIG_ECDSA_SECP384R1_SHA384, wire.SIG_RSA_PSS_RSAE_SHA256}
+
+TEST_COOKIE_SECRET: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+
+test_settings: fn(mtu: Int) -> DTLSSettings {
+    DTLSSettings{mtu: mtu, retransmit_min_ms: 0, retransmit_max_ms: 0, anti_replay: true}
+}
+
+test_client: fn(suites: [Int], mtu: Int) -> DTLSConnection {
+    config: msg.Config{
+        role: .Client, versions: [Int]{wire.VERSION_TLS12}, suites: suites.copy(), groups: [Int]{wire.GROUP_X25519, wire.GROUP_SECP256R1},
+        schemes: TEST_SCHEMES12, alpn: [String]{"coap"}, server_name: "localhost", verify: true,
+        roots: test_chain("Tests/Fixtures/TLS/ec-root.ca.cert.pem"), identity: None, verify_time: test_time(2030),
+    }
+    dtls_client(^^config, test_settings(mtu))
+}
+
+// A server for the ClientHello in `datagrams`, which the cookie gate
+// accepts, fed those datagrams.
+test_server: fn<R: RNG>(probe: flight.HelloProbe, datagrams: [[U8]], suites: [Int], mtu: Int, rng: ^R) -> DTLSConnection {
+    key: pkparse.pk_parse_key(core.files.read_bytes("Tests/Fixtures/TLS/ec-root.server.key.pem") !! panic("{err:Debug}"), None, ^rng) !! panic("{err:Debug}")
+    identity: msg.Identity{chain: test_chain("Tests/Fixtures/TLS/ec-root.server.cert.pem"), key: key}
+    config: msg.Config{
+        role: .Server, versions: [Int]{wire.VERSION_TLS12}, suites: suites.copy(), groups: [Int]{wire.GROUP_X25519, wire.GROUP_SECP256R1},
+        schemes: TEST_SCHEMES12, alpn: [String]{"coap"}, server_name: "", verify: false,
+        roots: [x509crt.X509Crt]{}, identity: Val(identity), verify_time: test_time(2030),
+    }
+    ^server: dtls_server(^^config, test_settings(mtu), probe)
+    loop datagram in datagrams { receive(^server, datagram) }
+    server
+}
+
+// The client's ClientHello through the cookie gate: a HelloVerifyRequest
+// first, then the ClientHello with the cookie, which a new server takes.
+open_association: fn<R: RNG>(client: ^DTLSConnection, suites: [Int], mtu: Int, rng: ^R) -> DTLSConnection {
+    keeper: flight.cookie_keeper(wire.unhex(TEST_COOKIE_SECRET), 60)
+    peer: "198.51.100.7:5684".bytes()
+    start(^client, ^rng, 0) !! panic("start: {err.message}")
+    first: output(^client)
+    assert(first.len() == 1)
+    reply: if cookie_gate(keeper, true, peer, first[0], 0) == {
+        .Reply(datagram) -> datagram
+        .Accept(_) | .Ignore -> panic("a ClientHello without a cookie was not sent a HelloVerifyRequest")
+    }
+    receive(^client, reply)
+    advance(^client, ^rng, 10) !! panic("HelloVerifyRequest: {err.message}")
+    second: output(^client)
+    probe: if cookie_gate(keeper, true, peer, second[0], 20) == {
+        .Accept(found) -> found
+        .Reply(_) | .Ignore -> panic("the cookie was refused")
+    }
+    test_server(probe, second, suites, mtu, ^rng)
+}
+
+// Moves datagrams both ways at `now_ms` until neither side has more to say,
+// each batch in reverse order when `reverse` is set; the first failure stops
+// it.
+pump: fn<R: RNG>(client: ^DTLSConnection, server: ^DTLSConnection, rng: ^R, now_ms: Int, reverse: Bool) -> wire.TLSFailure? {
+    loop _ in 0..<16 {
+        if carry(^client, ^server, ^rng, now_ms, reverse) == .Val(err) { return Val(err) }
+        if carry(^server, ^client, ^rng, now_ms, reverse) == .Val(err) { return Val(err) }
+    }
+    None
+}
+
+// What `from` queued, received and run by `to`.
+carry: fn<R: RNG>(from: ^DTLSConnection, to: ^DTLSConnection, rng: ^R, now_ms: Int, reverse: Bool) -> wire.TLSFailure? {
+    datagrams: output(^from)
+    loop i in 0..<datagrams.len() {
+        receive(^to, datagrams[if reverse { datagrams.len() - 1 - i } else { i }].copy())
+    }
+    _: advance(^to, ^rng, now_ms) !! return Val(err)
+    None
+}
+
+#Test("A client answers a HelloVerifyRequest, finishes a DTLS 1.2 handshake and exchanges messages both ways") {
+    ^rng: bn.StepRNG{state: U64{61}}
+    ^client: test_client(TEST_SUITES12, 0)
+    ^server: open_association(^client, TEST_SUITES12, 0, ^rng)
+    if pump(^client, ^server, ^rng, 30, false) == .Val(err) { panic("{err:Debug}") }
+    assert(handshake_done(client))
+    assert(handshake_done(server))
+    agreed: negotiated(client)
+    assert_eq(agreed.version, wire.VERSION_TLS12)
+    assert_eq(agreed.suite, wire.SUITE_ECDHE_ECDSA_AES_128_GCM_SHA256)
+    assert_eq(agreed.alpn, "coap")
+    assert_eq(negotiated(server).server_name, "localhost")
+    assert(retransmit_due(client) == -1)
+    send(^client, "ping".bytes()) !! panic("{err:Debug}")
+    send(^client, "two".bytes()) !! panic("{err:Debug}")
+    _: carry(^client, ^server, ^rng, 40, false)
+    assert_eq(take_message(^server) ?? panic("no ping"), "ping".bytes())
+    assert_eq(take_message(^server) ?? panic("no second message"), "two".bytes())
+    send(^server, "pong".bytes()) !! panic("{err:Debug}")
+    _: carry(^server, ^client, ^rng, 50, false)
+    assert_eq(take_message(^client) ?? panic("no pong"), "pong".bytes())
+    close_write(^client)
+    _: carry(^client, ^server, ^rng, 60, false)
+    assert(peer_closed(server))
+}
+
+#Test("Certificates fragmented to a 256-byte MTU and delivered in reverse order still complete the handshake") {
+    ^rng: bn.StepRNG{state: U64{62}}
+    ^client: test_client([Int]{wire.SUITE_ECDHE_ECDSA_CHACHA20_POLY1305_SHA256}, 256)
+    ^server: open_association(^client, TEST_SUITES12, 256, ^rng)
+    if pump(^client, ^server, ^rng, 30, true) == .Val(err) { panic("{err:Debug}") }
+    assert(handshake_done(client))
+    assert(handshake_done(server))
+    assert_eq(negotiated(client).suite, wire.SUITE_ECDHE_ECDSA_CHACHA20_POLY1305_SHA256)
+    send(^server, "small".bytes()) !! panic("{err:Debug}")
+    datagrams: output(^server)
+    assert(datagrams.len() == 1 && datagrams[0].len() <= 256)
+}
+
+#Test("A lost final flight is recovered: the client's timer resends its flight and the server answers it again") {
+    ^rng: bn.StepRNG{state: U64{63}}
+    ^client: test_client(TEST_SUITES12, 0)
+    ^server: open_association(^client, TEST_SUITES12, 0, ^rng)
+    // The server's first flight, then the client's answer.
+    _: advance(^server, ^rng, 30) !! panic("{err:Debug}")
+    if carry(^server, ^client, ^rng, 40, false) == .Val(err) { panic("{err:Debug}") }
+    if carry(^client, ^server, ^rng, 50, false) == .Val(err) { panic("{err:Debug}") }
+    assert(handshake_done(server))
+    // The server's ChangeCipherSpec and Finished are lost.
+    lost: output(^server)
+    assert(lost.len() > 0)
+    assert(!handshake_done(client))
+    due: retransmit_due(client)
+    assert(due == 40 + flight.RETRANSMIT_MIN_MS)
+    on_timer(^client, due - 1) !! panic("{err:Debug}")
+    assert(output(^client).len() == 0)
+    on_timer(^client, due) !! panic("{err:Debug}")
+    if carry(^client, ^server, ^rng, due, false) == .Val(err) { panic("{err:Debug}") }
+    if carry(^server, ^client, ^rng, due, false) == .Val(err) { panic("{err:Debug}") }
+    assert(handshake_done(client))
+    assert(retransmit_due(client) == -1)
+    send(^client, "after loss".bytes()) !! panic("{err:Debug}")
+    _: carry(^client, ^server, ^rng, due + 10, false)
+    assert_eq(take_message(^server) ?? panic("no message"), "after loss".bytes())
+}
+
+#Test("A cookie made for one peer does not let another in, cookies off let any ClientHello in, and other datagrams are ignored") {
+    keeper: flight.cookie_keeper(wire.unhex(TEST_COOKIE_SECRET), 60)
+    ^rng: bn.StepRNG{state: U64{64}}
+    ^client: test_client(TEST_SUITES12, 0)
+    start(^client, ^rng, 0) !! panic("start: {err.message}")
+    hello: output(^client)[0].copy()
+    // The cookie of one peer does not open the gate for another.
+    reply: if cookie_gate(keeper, true, "a".bytes(), hello, 0) == {
+        .Reply(datagram) -> datagram
+        .Accept(_) | .Ignore -> panic("no HelloVerifyRequest")
+    }
+    receive(^client, reply)
+    advance(^client, ^rng, 10) !! panic("{err:Debug}")
+    second: output(^client)[0].copy()
+    assert(if cookie_gate(keeper, true, "b".bytes(), second, 20) == { .Reply(_) -> true, .Accept(_) | .Ignore -> false })
+    assert(if cookie_gate(keeper, false, "b".bytes(), second, 20) == { .Accept(_) -> true, .Reply(_) | .Ignore -> false })
+    assert(if cookie_gate(keeper, true, "a".bytes(), [U8]{U8{23}, U8{0xFE}, U8{0xFD}}, 20) == { .Ignore -> true, .Accept(_) | .Reply(_) -> false })
+}

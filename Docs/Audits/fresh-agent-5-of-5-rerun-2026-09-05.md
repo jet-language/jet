@@ -478,6 +478,176 @@ Final status line:
 FIXTURE DIGESTS OK
 ```
 
+## Pre-run amendment (2026-12-05)
+
+No r2 participant session has started, so this amendment is still
+preregistration. It leaves the ten participants, the four tasks, their fixture
+bytes, expected outputs and the fixed pass bar unchanged. It adds three
+preregistered records (readability pairs, a ScriptBench Python arm and the
+method accounting) and restates the gates for the self-hosted toolchain.
+
+### Self-hosted gates
+
+The Rust toolchain, `cargo` and `scripts/agent/` no longer exist. Gate 1
+through Gate 3 above are superseded by these commands. Their required
+observables are unchanged.
+
+| Gate | Command | Required observable |
+| --- | --- | --- |
+| 1 release binary | `jet --version` on the release candidate | exit `0` and a version line |
+| 2 adapters | the Gate 2 node command above, run as `jet Tools/Agent/JetEnv.jet node -e '…'` | `ADAPTER CHECK OK: OpenAI+Anthropic` |
+| 3 A01 Scheduler ICE | `jet test Compiler --profile cases --filter MarkerDeclarations/repeated_scheduler_fact_registration_is_stable_and_conflicts_are_diagnostic` | the case passes; no ICE |
+| 3 A04 limits canary | `jet test Compiler --profile cases --filter AgentExecutorCloseout/agent_executor_limits_and_secret_receipts_match_all_tiers` | the case passes; the fresh A04 session rule above is unchanged |
+| 3 A10 malformed T4 rows | `jet test Compiler --profile cases --filter FreshAgentT4/fresh_agent_t4_rejects_malformed_rows_on_all_applicable_tiers` (and its `.aot`, `.dev`, `.o0` siblings) | all four cases pass |
+| 3 schema and records | `node -e 'for (const f of ["manifest.schema.json","fixtures.json","scriptbench-arm.json","ReadabilityPairs/pairs.json"]) JSON.parse(require("fs").readFileSync("Docs/Audits/Raw/2393R2/"+f,"utf8")); console.log("R2 RECORDS JSON OK")'` | `R2 RECORDS JSON OK` |
+| 3 readability pairs | `jet test Compiler --profile cases --filter FreshAgentPairs/readability_pairs_print_their_declared_output` | the case passes: both variants of every pair print the same declared output, and each reference modification prints its declared output |
+
+The A02/A06/A07/A08 T1 and A03 T4 witnesses re-probed r1 participant sources
+against generated Rust (`E0956` is a rustc code). The repository's 2026-11-25
+pruning removed those receipts; their bytes remain at
+`git show 6413383d70d:Docs/Audits/Raw/2393R1/<participant>/<task>/jet.json`.
+Their embedded sources predate the current grammar (`fn run()`, `::`
+bindings), so a check of the restored bytes fails on syntax before it reaches
+the witnessed mechanism, and the generated-Rust mechanism no longer exists.
+Those two witness rows therefore need an owner choice before Gate 3 can pass.
+The choice is either to retire them as inapplicable to the self-hosted
+toolchain, with the T1/T4 tasks still run by every participant on every
+required tier, or to name replacement witnesses. The runner must not translate
+the r1 sources and call the translation the witness.
+
+### Readability pairs
+
+The preregistered pair record is
+[`Raw/2393R2/ReadabilityPairs/pairs.json`](Raw/2393R2/ReadabilityPairs/pairs.json).
+Each pair holds two working Jet variants of one small piece of a real task.
+The variants have the same behavior and differ only in the contrasted form.
+
+| Pair | Contrast | Task context | Variant A (taught form) | Variant B |
+| --- | --- | --- | --- | --- |
+| R1 | early guard versus positive branch | T1 configuration lines | `R1GuardFirst.jet` | `R1PositiveBranch.jet` |
+| R2 | named selection versus manual loop | T3 journal lookup | `R2NamedSelection.jet` | `R2ManualLoop.jet` |
+| R3 | one deep interface versus shallow helper splitting | T2 command dispatch | `R3DeepInterface.jet` | `R3ShallowHelpers.jet` |
+| R4 | necessary why-comments versus redundant how-narration | T4 wire output | `R4WhyComments.jet` | `R4HowNarration.jet` |
+
+Readability is measured in context, by understanding and changing the code,
+not by line counts or other source metrics. Each participant runs one fresh
+session per pair, after both arms and the blind comparison of the pair's
+task-context task. The family, the 600-second limit and the three correction
+passes per variant are the same as in the task arms.
+
+The variant order is `SHA-256("2393-r2:pair:"+participant+":"+pair)`. An even
+first byte shows variant A first. The session labels the variants only `X`
+(shown first) and `Y`. For each variant the participant:
+
+1. answers the declared comprehension question from the source alone;
+2. applies the declared modification request and repairs it until
+   `jet run main.jet` prints the declared modified output;
+3. rates readability from 1 to 5.
+
+After both variants, the participant names the variant to keep maintaining
+and gives one reason.
+
+A reviewer who is blind to the form labels scores the comprehension answers
+against the recorded answers. Each pair records:
+
+- comprehension correctness;
+- modification first-try pass and correction passes;
+- wall time;
+- the ratings;
+- the kept variant.
+
+Variant A is the form Jet's guidance teaches. If variant A loses on any of
+the following, the pair is a guidance finding against its owner:
+
+- modification first-try passes;
+- median correction passes;
+- comprehension correctness;
+- the kept-variant count (6 or more of the 10 participants keep variant B).
+
+The pairs do not enter the criterion 3 pass bar.
+
+### ScriptBench Python arm
+
+The preregistered arm record is
+[`Raw/2393R2/scriptbench-arm.json`](Raw/2393R2/scriptbench-arm.json). It
+covers the 15 ScriptBench tasks in
+[`Tools/Perf/Scriptbench/manifest.json`](../../Tools/Perf/Scriptbench/manifest.json),
+W01Hello through W15Sleep. Each task has a language-neutral contract, its
+input files, argv and servers, and its oracle `expected.out`, pinned by
+SHA-256. The record also pins the Jet and Python reference programs, which no
+session sees.
+
+- **Jet arm:** the only documentation is the output of `jet inspect digest`.
+  The program is `main.jet`, run with `jet run main.jet -- <argv>`.
+- **Python arm:** no documentation beyond the contract. The program is
+  `main.py`, run by the manifest's pinned `python3`.
+- **Sessions:** per task and arm, one fresh OpenAI session and one fresh
+  Anthropic session, for 60 sessions in all. Arms never share a session.
+  The working directory holds the task's inputs, written by
+  `jet Tools/Perf/Scriptbench/Gen.jet DATA`, and no reference program, peer
+  file or `expected.out`.
+- **Limits:** the 600-second limit and three correction passes. A session
+  that never matches the oracle counts as 4 correction passes.
+- **Measures:** a first-try pass is a first submitted program whose stdout
+  equals the oracle byte for byte, with exit `0`. Repair rounds are the
+  correction passes until the stdout does.
+- **Bar (criterion 8):** over the same 30 task-sessions per arm, Jet's
+  first-try pass rate is at least Python's, and Jet's median repair rounds
+  are at most Python's.
+
+### Method accounting
+
+The method-family inventory of the audit-derived skill study (2026-09-11) is
+retained in history at
+`git show 6413383d70d:Docs/Research/audit-derived-skill-proposals-2026-09-11.md`.
+The study counted 20 families. Main's ballot refinement split out three more,
+marked † below, so this table accounts for all 23. Each family has one
+canonical owner. Dated reports and unique rationale stay linked evidence
+under that owner. The inventory's corpus and source limits stand: repeated
+generated rows were not independently inspected.
+
+| # | Method family | Canonical owner |
+| ---: | --- | --- |
+| 1 | External mining and peer-language lessons | `mine-for-jet-v3` |
+| 2 | Diagnostic actionability census | `spec-compliance-audit` (A1) |
+| 3 | Syntax, tier, example/Core and authority censuses | `spec-compliance-audit` (A1) |
+| 4 | Earlier conformance and capability ledgers | `spec-compliance-audit` |
+| 5 | Silent-data, numerical and execution-tier investigations | `spec-compliance-audit` (A1) |
+| 6 | Security, hostile-platform and native-fixture evidence | the security closure procedure (`Docs/Spec/Contributing/security-closure.md`) |
+| 7 | Same-candidate hardening qualification † | `verify`, over the hardening qualification contract |
+| 8 | Foundations, trust and owned foreign-source boundaries | `research` (A4 evidence adequacy) |
+| 9 | Domain-foundations probes and library/Core attribution | `pragmatism-audit` (A2) |
+| 10 | Domain matrix and developer-workload census | `pragmatism-audit` (A2) |
+| 11 | First-principles and whole-language refounding | `first-principles-audit` |
+| 12 | Persona, onboarding and script-to-system journeys | `persona-audit` |
+| 13 | Diagnostic projections and assistive-access evidence † | `spec-compliance-audit` (A1) |
+| 14 | Frozen agent-workload conformance and comparison † | the agent-workload corpus contract (`Tests/AgentWorkloads`) |
+| 15 | Cold-agent and earned-preference experiments | `persona-audit` (A3) |
+| 16 | Practical dogfood, friction and canonical-corpus adoption | `pragmatism-audit` (A2) |
+| 17 | Competitive, compiled-workload, build-time and footprint evidence | `gauntlet` |
+| 18 | Package, environment, native-evaluator and OS research | `research` |
+| 19 | Surface, mission, API-shape and public-code placement studies | `surface-audit` |
+| 20 | Repository hygiene, source history and cleanup evidence | `structure-cleanup` |
+| 21 | Retained technical proposals and decision research | `research` |
+| 22 | Visual acceptance and illustrative UI representations | `persona-audit` |
+| 23 | Commercial research and market framing | `research` |
+
+The four ratified skill branches each run once on their named trial. Each
+trial writes one ordinary dated report under `Docs/Audits/` that records its
+exact scope, the revision, unavailable evidence and the negative-control
+outcome. Scratch goes under `$JET_SCRATCH_ROOT/3037/`. No runner, ledger,
+schema or daemon is added.
+
+| Branch | Trial | Negative control that must flip |
+| --- | --- | --- |
+| A1 `spec-compliance-audit` | the two numeric-map cases across the five named execution paths | a supplied bundle where every path agrees on the same wrong value stays a failure; a missing path stays unmeasured; changed coverage is detected |
+| A2 `pragmatism-audit` | the native-JSON job, with a success case and a wrong-type case | wrong-type JSON is rejected; foreign-binding setup is never the routine default; missing evidence stays unknown |
+| A3 `persona-audit` | one controlled-study pilot of the r2 T1 task | a coached session, or a green check with wrong output, is not a cold semantic success; first attempt, permitted repair, refusal and unavailability stay separate |
+| A4 `research` | the blinded P1/B1/T1/I1 R1-R6 records, with independent expectations and hidden answer labels | the hidden labels do not leak; closeout, ratified-law, fixed-diff, security and competitive verdicts stay with their owners |
+
+A control that fails to flip is recorded, and it reopens the skill text. It
+is not waived.
+
 ## Criterion disposition
 
 | Criterion | r2 state | Evidence and what still requires an actual run |
@@ -485,20 +655,28 @@ FIXTURE DIGESTS OK
 | 1 | **MET for protocol; run gate open** | The control record plus this dated addendum name the agents, four unchanged real tasks, matched inputs, per-task neutrality locks, blinding, scoring, stop rules, fail path, and all three r2 JSON shapes. The schema is landed. The run itself still requires a sealed pre-run manifest. |
 | 2 | **BLOCKED / OPEN** | No r2 compiler or participant session started. Eighty measured arm receipts, matched outputs, METRICS-law samples, and raw per-agent scorecards require a working compiler and fresh agents. |
 | 3 | **BLOCKED / OPEN** | No r2 category score or blind comparison exists. The pass requires every Jet median 5, no Jet raw score below 4, and every blind answer Jet; any other answer fails and must reopen its owner. |
-| 4 | **OPEN, no silent drop** | The control record still lists every F01–F53 and T01–T10/T-PREF testimony row with an owner, evidence, or explicit decline, but its r1 gate retains open/partial obligations. No r2 run occurred to supply new closure evidence. |
+| 4 | **OPEN on T-PREF only** | As of 2026-12-05, the control record's testimony closure table resolves T01–T10 against done owner cards and named current cases. F46 is declined and F47 is gated by `#2327`. T-PREF can be resolved only by the r2 blind comparison. |
 | 5 | **PARTIAL / OPEN** | This dated report and the r2 schema are landed. The r2 score, preference, raw receipts, and residual findings are `not measured`; the control record's r2 ledger section links here and records that state. |
+| 6 | **OPEN, run-gated** | A fresh hostile closeout follows the r2 run. |
+| 7 | **Accounting MET; trials run-gated** | The pre-run amendment gives all 23 method families one canonical owner each, and preregisters the four skill-branch trials with their negative controls. The trials need fresh sessions. |
+| 8 | **Preregistered; run-gated** | `Raw/2393R2/scriptbench-arm.json` fixes the 15 contracts, the oracles, the sessions and the bar. The 60 sessions are not run. |
+| 10 | **MET** | `Raw/2393R2/ReadabilityPairs/pairs.json` predeclares the four paired contrasts with working variants, questions, modifications and expected outputs. |
 
 ## Handoff for the next permitted run
 
-1. Resolve or explicitly record the release-build blocker and verify a local
-   compiler before starting agents.
-2. Recheck every named r1 witness on its original task and tier. Do not edit
-   the task set to make the preflight green.
+1. Run the self-hosted gates in the pre-run amendment on the release
+   candidate, and record the owner's choice for the A02/A06/A07/A08 T1 and
+   A03 T4 witness rows.
+2. Do not edit the task set to make the preflight green.
 3. Confirm five fresh OpenAI and five fresh Anthropic sessions, then seal the
    assignment, fixture, protocol, and toolchain digests.
 4. Run the eight isolated task-arm sessions per participant under the fixed
-   three-pass/600-second stop rules. Preserve every measured or explicit stop
-   receipt and comparison receipt.
-5. Run the existing verifier with the r2 manifest and this report. A fail must
-   preserve the finding and reopen its owning card; only the complete fixed bar
-   can support an earned-preference claim.
+   three-pass/600-second stop rules. Then run the four readability-pair
+   sessions per participant and the 60 ScriptBench arm sessions. Preserve
+   every measured or explicit stop receipt and comparison receipt.
+5. Validate the r2 manifest and receipts against `manifest.schema.json`. The
+   campaign verifier `scripts/agent/dogfood-campaign.mjs` was removed with the
+   Rust toolchain, so the schema validation and the fixed bar are checked
+   directly. A fail must preserve the finding and reopen its owning card. Only
+   the complete fixed bar can support an earned-preference claim.
+6. Run the four skill-branch trials and write their dated reports.

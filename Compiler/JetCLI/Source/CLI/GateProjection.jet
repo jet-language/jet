@@ -1,19 +1,19 @@
 // Shared CLI projections for find/expand/review/gates. Collection belongs to
 // sema; the CLI only selects checked rows and adapts the external writers.
 use {
-    jet_driver.[JetDriverAuthorizedSourceSnapshot, JetDriverCompileResult]
-    jet_foundation.[GateEntry, GateKind, GateLedger, gate_ledger_push]
-    jet_foundation.[Span]
-    jet_pkg_model.[BuildGrant, PackageAuthority, PackageGrant, ServiceTrust, TrustDecision]
-    jetpack_foundation.[UNIFIED_LOCK_FILE]
+    shared4: jet_driver.shared4
+    gate_ledger_mod: jet_foundation.gate_ledger
+    foundation: jet_foundation.common
+    overlay_policy: jet_pkg_model.overlay_policy
+    syntax_registry: jetpack_foundation.syntax_registry
+}
+use {
+    authority_mod: jet_pkg_model.authority
+    shared4_mod: jet_pkg_model.shared4
 }
 
-jet_cli_gate_ledger: fn(compiled: JetDriverCompileResult) -> GateLedger? {
-    compiled.doc_gate_ledger.copy()
-}
-
-jet_cli_gate_entries_at: fn(ledger: GateLedger, source: String, span: Span) -> [GateEntry] {
-    ^rows: [GateEntry]{}
+gate_entries_at: fn(ledger: gate_ledger_mod.GateLedger, source: String, span: foundation.Span) -> [gate_ledger_mod.GateEntry] {
+    ^rows: [gate_ledger_mod.GateEntry]{}
     loop entry in ledger.rows {
         if entry.source != source { skip }
         site: entry.span ?? skip
@@ -24,42 +24,100 @@ jet_cli_gate_entries_at: fn(ledger: GateLedger, source: String, span: Span) -> [
     rows
 }
 
+// `append_authority_entries` over one `authority:` block written at `source`.
+// Its own bound is `authority.allow`/`authority.deny` (#5070), the rest keep
+// their own subjects.
+gate_append_authority: fn(ledger: ^gate_ledger_mod.GateLedger, authority: shared4_mod.PackageAuthority, source: String) {
+    held: "{source} authority"
+    granted: "{source} authority.grants"
+    if authority.allow == .Val(allow) {
+        detail: "required effects: not evaluated; granted effects: {allow.join(",")}; denied effects: none; authority: {held}"
+        gate_ledger_mod.push(^ledger, shared5.gate_external(gate_ledger_mod.GateKind.BuildFlag, "package", source, "authority.allow", detail, [String]{"{source}:authority.allow"}))
+    }
+    if authority.deny == .Val(deny) {
+        detail: "required effects: not evaluated; granted effects: none; denied effects: {deny.join(",")}; authority: {held}"
+        gate_ledger_mod.push(^ledger, shared5.gate_external(gate_ledger_mod.GateKind.BuildFlag, "package", source, "authority.deny", detail, [String]{"{source}:authority.deny"}))
+    }
+    ^grants: authority.grants.copy()
+    grants.sort_by(fn(left: shared4_mod.PackageGrant, right: shared4_mod.PackageGrant) { left.package <=> right.package })
+    loop grant in grants {
+        allowed: if grant.allow == .Val(allow) { allow.join(",") } else { "root budget" }
+        denied: if grant.deny.len() > 0 { grant.deny.join(",") } else { "none" }
+        detail: "required effects: not evaluated; granted effects: {allowed}; denied effects: {denied}; authority: {granted}"
+        gate_ledger_mod.push(^ledger, shared5.gate_external(gate_ledger_mod.GateKind.DependencyGrant, "package", source, grant.package, detail, [String]{"{source}:authority.grants"}))
+    }
+    if authority.trust == .Val(trust) {
+        if trust.default == .Val(decision) {
+            gate_ledger_mod.push(^ledger, shared5.gate_external(gate_ledger_mod.GateKind.TrustGrant, "package", source, "authority.trust.default", "default: {shared5.gate_trust_label(decision)}", [String]{"{source}:authority.trust.default"}))
+        }
+        if trust.ci_prompt == .Val(decision) {
+            gate_ledger_mod.push(^ledger, shared5.gate_external(gate_ledger_mod.GateKind.TrustGrant, "package", source, "authority.trust.ci", "prompt: {shared5.gate_trust_label(decision)}", [String]{"{source}:authority.trust.ci"}))
+        }
+        ^services: trust.services.copy()
+        services.sort_by(fn(left: authority_mod.ServiceTrust, right: authority_mod.ServiceTrust) { left.service <=> right.service })
+        loop service in services {
+            gate_ledger_mod.push(^ledger, shared5.gate_external(gate_ledger_mod.GateKind.TrustGrant, "package", source, "authority.trust.services.{service.service}", shared5.gate_trust_label(service.decision), [String]{"{source}:authority.trust.services"}))
+        }
+        if trust.require == .Val(require) {
+            gate_ledger_mod.push(^ledger, shared5.gate_external(gate_ledger_mod.GateKind.TrustGrant, "package", source, "authority.trust.require", "require: {require.label()}", [String]{"{source}:authority.trust.require"}))
+        }
+    }
+    loop provider in authority.providers {
+        ^detail: "registry: {provider.registry}"
+        if provider.allow.len() > 0 { detail = "{detail}, allow: {provider.allow.join(",")}" }
+        if provider.deny.len() > 0 { detail = "{detail}, deny: {provider.deny.join(",")}" }
+        gate_ledger_mod.push(^ledger, shared5.gate_external(gate_ledger_mod.GateKind.TrustGrant, "package", source, "authority.providers.{provider.provider}", detail, [String]{"{source}:authority.providers"}))
+    }
+}
+
+// `effect_names`: `primary`, else `fallback`, else `none`.
+gate_effect_names: fn(primary: [String], fallback: [String]) -> String {
+    effects: if primary.len() > 0 { primary.copy() } else { fallback.copy() }
+    if effects.len() == 0 { return "none" }
+    effects.join(",")
+}
+
+shared5: module {
+gate_ledger: fn(compiled: shared4.CompileResult) -> gate_ledger_mod.GateLedger? {
+    compiled.doc_gate_ledger.copy()
+}
+
 // `append_package_writers`: the entry package's `authority:` block and
 // `build.allow`, then its lock's authority (else each locked package's effect
 // grants), workspace build grants and forced overrides, as external rows. Rows
 // are pushed in sorted key order.
-jet_cli_gate_append_package_writers: fn(ledger: ^GateLedger, snapshot: JetDriverAuthorizedSourceSnapshot) {
+gate_append_package_writers: fn(ledger: ^gate_ledger_mod.GateLedger, snapshot: shared4.AuthorizedSourceSnapshot) {
     loop root in snapshot.roots {
         if root.identity != snapshot.entry_root_identity { skip }
-        facts: jet_cli_root_package_facts(root) ?? break
-        jet_cli_gate_append_authority(^ledger, facts.authority, facts.origin)
+        facts: root_package_facts(root) ?? break
+        gate_append_authority(^ledger, facts.authority, facts.origin)
         recorded: facts.provenance.get("build_allow") ?? [String]{}
         loop allowed in facts.build_allow {
             ^provenance: recorded.copy()
             if provenance.len() == 0 { provenance.push("{facts.origin}:build.allow") }
-            gate_ledger_push(^ledger, jet_cli_gate_external(GateKind.BuildFlag, "package", facts.origin, "build:{allowed}", "package build authority", provenance))
+            gate_ledger_mod.push(^ledger, gate_external(gate_ledger_mod.GateKind.BuildFlag, "package", facts.origin, "build:{allowed}", "package build authority", provenance))
         }
         break
     }
-    lock: jet_cli_entry_lock(snapshot) ?? return
+    lock: entry_lock2(snapshot) ?? return
     if {
         lock.authority == .Val(authority) -> {
-            jet_cli_gate_append_authority(^ledger, authority, UNIFIED_LOCK_FILE)
+            gate_append_authority(^ledger, authority, syntax_registry.UNIFIED_LOCK_FILE)
         }
         else -> {
             loop package in lock.packages {
                 if package.effect_grants.len() == 0 && package.granted_effects.len() == 0 { skip }
-                authority: package.effect_authority ?? ".jet/lock effect provenance"
-                detail: "required effects: {jet_cli_gate_effect_names(package.required_effects, package.effects)}; granted effects: {jet_cli_gate_effect_names(package.granted_effects, package.effect_grants)}; denied effects: {jet_cli_gate_effect_names(package.denied_effects, [String]{})}; authority: {authority}"
-                gate_ledger_push(^ledger, jet_cli_gate_external(GateKind.DependencyGrant, "package", UNIFIED_LOCK_FILE, package.name, detail, [String]{"{UNIFIED_LOCK_FILE}:dependency.effect-grants"}))
+                authority: package.effect_authority.copy() ?? ".jet/lock effect provenance"
+                detail: "required effects: {gate_effect_names(package.required_effects, package.effects)}; granted effects: {gate_effect_names(package.granted_effects, package.effect_grants)}; denied effects: {gate_effect_names(package.denied_effects, [String]{})}; authority: {authority}"
+                gate_ledger_mod.push(^ledger, gate_external(gate_ledger_mod.GateKind.DependencyGrant, "package", syntax_registry.UNIFIED_LOCK_FILE, package.name, detail, [String]{"{syntax_registry.UNIFIED_LOCK_FILE}:dependency.effect-grants"}))
             }
         }
     }
     ^grants: lock.workspace_overlay_policy.build_grants.copy()
-    grants.sort_by(fn(left: BuildGrant, right: BuildGrant) { left.subject <=> right.subject })
+    grants.sort_by(fn(left: overlay_policy.BuildGrant, right: overlay_policy.BuildGrant) { left.subject <=> right.subject })
     loop grant in grants {
         detail: "required effects: not evaluated; granted effects: {grant.effects.join(",")}; denied effects: none; authority: .jet/lock workspace authority"
-        gate_ledger_push(^ledger, jet_cli_gate_external(GateKind.DependencyGrant, "package", UNIFIED_LOCK_FILE, "build:{grant.subject}", detail, [String]{"{UNIFIED_LOCK_FILE}:workspace.build-grants"}))
+        gate_ledger_mod.push(^ledger, gate_external(gate_ledger_mod.GateKind.DependencyGrant, "package", syntax_registry.UNIFIED_LOCK_FILE, "build:{grant.subject}", detail, [String]{"{syntax_registry.UNIFIED_LOCK_FILE}:workspace.build-grants"}))
     }
     loop overlay in lock.workspace_overlay_policy.overlays {
         loop package in overlay.packages {
@@ -71,68 +129,16 @@ jet_cli_gate_append_package_writers: fn(ledger: ^GateLedger, snapshot: JetDriver
             }
             if package.priority < 100 && fields.len() == 0 { skip }
             detail: if fields.len() == 0 { "workspace override" } else { "workspace override fields: {fields.join(",")}" }
-            gate_ledger_push(^ledger, jet_cli_gate_external(GateKind.ForcePin, "package", UNIFIED_LOCK_FILE, package.package, detail, [String]{"{UNIFIED_LOCK_FILE}:overlay {overlay.name} priority=Force"}))
+            gate_ledger_mod.push(^ledger, gate_external(gate_ledger_mod.GateKind.ForcePin, "package", syntax_registry.UNIFIED_LOCK_FILE, package.package, detail, [String]{"{syntax_registry.UNIFIED_LOCK_FILE}:overlay {overlay.name} priority=Force"}))
         }
     }
 }
 
-// `append_authority_entries` over one `authority:` block written at `source`.
-// Its own bound is `authority.allow`/`authority.deny` (#5070), the rest keep
-// their own subjects.
-jet_cli_gate_append_authority: fn(ledger: ^GateLedger, authority: PackageAuthority, source: String) {
-    held: "{source} authority"
-    granted: "{source} authority.grants"
-    if authority.allow == .Val(allow) {
-        detail: "required effects: not evaluated; granted effects: {allow.join(",")}; denied effects: none; authority: {held}"
-        gate_ledger_push(^ledger, jet_cli_gate_external(GateKind.BuildFlag, "package", source, "authority.allow", detail, [String]{"{source}:authority.allow"}))
-    }
-    if authority.deny == .Val(deny) {
-        detail: "required effects: not evaluated; granted effects: none; denied effects: {deny.join(",")}; authority: {held}"
-        gate_ledger_push(^ledger, jet_cli_gate_external(GateKind.BuildFlag, "package", source, "authority.deny", detail, [String]{"{source}:authority.deny"}))
-    }
-    ^grants: authority.grants.copy()
-    grants.sort_by(fn(left: PackageGrant, right: PackageGrant) { left.package <=> right.package })
-    loop grant in grants {
-        allowed: if grant.allow == .Val(allow) { allow.join(",") } else { "root budget" }
-        denied: if grant.deny.len() > 0 { grant.deny.join(",") } else { "none" }
-        detail: "required effects: not evaluated; granted effects: {allowed}; denied effects: {denied}; authority: {granted}"
-        gate_ledger_push(^ledger, jet_cli_gate_external(GateKind.DependencyGrant, "package", source, grant.package, detail, [String]{"{source}:authority.grants"}))
-    }
-    if authority.trust == .Val(trust) {
-        if trust.default == .Val(decision) {
-            gate_ledger_push(^ledger, jet_cli_gate_external(GateKind.TrustGrant, "package", source, "authority.trust.default", "default: {jet_cli_gate_trust_label(decision)}", [String]{"{source}:authority.trust.default"}))
-        }
-        if trust.ci_prompt == .Val(decision) {
-            gate_ledger_push(^ledger, jet_cli_gate_external(GateKind.TrustGrant, "package", source, "authority.trust.ci", "prompt: {jet_cli_gate_trust_label(decision)}", [String]{"{source}:authority.trust.ci"}))
-        }
-        ^services: trust.services.copy()
-        services.sort_by(fn(left: ServiceTrust, right: ServiceTrust) { left.service <=> right.service })
-        loop service in services {
-            gate_ledger_push(^ledger, jet_cli_gate_external(GateKind.TrustGrant, "package", source, "authority.trust.services.{service.service}", jet_cli_gate_trust_label(service.decision), [String]{"{source}:authority.trust.services"}))
-        }
-        if trust.require == .Val(require) {
-            gate_ledger_push(^ledger, jet_cli_gate_external(GateKind.TrustGrant, "package", source, "authority.trust.require", "require: {require.label()}", [String]{"{source}:authority.trust.require"}))
-        }
-    }
-    loop provider in authority.providers {
-        ^detail: "registry: {provider.registry}"
-        if provider.allow.len() > 0 { detail = "{detail}, allow: {provider.allow.join(",")}" }
-        if provider.deny.len() > 0 { detail = "{detail}, deny: {provider.deny.join(",")}" }
-        gate_ledger_push(^ledger, jet_cli_gate_external(GateKind.TrustGrant, "package", source, "authority.providers.{provider.provider}", detail, [String]{"{source}:authority.providers"}))
-    }
-}
-
-jet_cli_gate_trust_label: fn(decision: TrustDecision) -> String {
+gate_trust_label: fn(decision: shared4_mod.TrustDecision) -> String {
     if decision == {
         .Allow -> "allow"
         .Prompt -> "prompt"
         .Deny -> "deny"
     }
 }
-
-// `effect_names`: `primary`, else `fallback`, else `none`.
-jet_cli_gate_effect_names: fn(primary: [String], fallback: [String]) -> String {
-    effects: if primary.len() > 0 { primary.copy() } else { fallback.copy() }
-    if effects.len() == 0 { return "none" }
-    effects.join(",")
 }

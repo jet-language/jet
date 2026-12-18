@@ -1,0 +1,64 @@
+// Caller-owned output for base64, base32 and hex: `encoded_len` and
+// `decoded_len` give the exact size, `encode_to` and `decode_to` write into
+// the front of a buffer the caller allocated and return the count, a short
+// buffer is a Limit error naming the size it needs, and `decode_to` borrows
+// its input bytes as a view, apart from the owning `encode` and `decode`
+// conversions that return fresh values.
+use {
+    encoding: core.encoding
+    base64: core.encoding.base64
+    base32: core.encoding.base32
+    hex: core.encoding.hex
+}
+
+ascii: fn(bytes: [U8]) -> String { String.from_bytes(bytes) !! panic("not UTF-8") }
+
+outcome: fn(got: Int encoding.BufferError!) -> String {
+    if got == {
+        .Ok(count) -> "wrote {count}"
+        .Err(error) -> if error.kind == .Limit {
+            "Limit needs {error.needed}: {error.reason}"
+        } else {
+            "Syntax: {error.reason}"
+        }
+    }
+}
+
+run: fn() {
+    data: "Jet!".bytes()
+
+    // 1. The exact output size, known before anything is written.
+    print("encoded_len base64={base64.encoded_len(data.len())} base32={base32.encoded_len(data.len())} hex={hex.encoded_len(data.len())}")
+
+    // 2. One caller-owned buffer serves every encoder; each writes its front.
+    ^buffer: [loop _ in 0..<16 { U8{0} }]
+    wrote64: base64.encode_to(data, ^buffer) !! panic("base64: {err:Debug}")
+    print("base64 {wrote64}: {ascii(buffer.slice(0, wrote64))}")
+    wrote32: base32.encode_to(data, ^buffer) !! panic("base32: {err:Debug}")
+    print("base32 {wrote32}: {ascii(buffer.slice(0, wrote32))}")
+    wrote_hex: hex.encode_to(data, ^buffer) !! panic("hex: {err:Debug}")
+    print("hex {wrote_hex}: {ascii(buffer.slice(0, wrote_hex))}")
+
+    // 3. `decode_to` borrows the encoded bytes (a view it reads in place) and
+    //    writes the caller's buffer; `decode` is the owning conversion.
+    encoded: base64.encode(data)
+    view: encoded.bytes()
+    needed: base64.decoded_len(view) ?? panic("decoded_len")
+    ^bytes: [loop _ in 0..<needed { U8{0} }]
+    print("base64 decode_to {outcome(base64.decode_to(view, ^bytes))}: {ascii(bytes)}")
+    owned: base64.decode(encoded) !! panic("decode: {err:Debug}")
+    print("owning decode matches={owned == bytes}")
+    print("base32 decode_to {outcome(base32.decode_to("JJSXIII=".bytes(), ^bytes))}: {ascii(bytes)}")
+    print("hex decode_to {outcome(hex.decode_to("4A657421".bytes(), ^bytes))}: {ascii(bytes)}")
+
+    // 4. A short buffer is a Limit error that names the size it needs.
+    ^small: [U8]{0, 0}
+    print("short base64 encode: {outcome(base64.encode_to(data, ^small))}")
+    print("short base32 decode: {outcome(base32.decode_to("JJSXIII=".bytes(), ^small))}")
+    print("short hex encode: {outcome(hex.encode_to(data, ^small))}")
+
+    // 5. Text the strict decoders refuse is a Syntax error with their reason.
+    print("bad base64: {outcome(base64.decode_to("SmV0IQ=".bytes(), ^bytes))}")
+    print("bad base32: {outcome(base32.decode_to("jjsxiii=".bytes(), ^bytes))}")
+    print("bad hex: {outcome(hex.decode_to("4A6".bytes(), ^bytes))}")
+}

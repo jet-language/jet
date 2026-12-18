@@ -5,13 +5,31 @@ use {
     term: core.term
     time: core.time
 }
+use {
+    cache
+    cache_mod_file: "cache.jet"
+    kv
+    kv_mod_file: "kv.jet"
+    log
+    log_mod_file: "log.jet"
+    pool
+    pool_mod_file: "pool.jet"
+    queue
+    queue_mod_file: "queue.jet"
+}
+
+cache_mod: cache_mod_file
+kv_mod: kv_mod_file
+log_mod: log_mod_file
+pool_mod: pool_mod_file
+queue_mod: queue_mod_file
 
 require: fn(ok: Bool, message: String) {
     if !ok { panic(message) }
 }
 
 crash_writer: fn(path: Path) {
-    require(append_record(path, "event|1|committed"), "crash writer commit")
+    require(log.append_record(path, "event|1|committed"), "crash writer commit")
     fs.append_all(path, "event|2|") !! panic("crash writer partial append")
     fs.fsync(path) !! panic("crash writer partial fsync")
     print("crash_writer_ready")
@@ -20,10 +38,10 @@ crash_writer: fn(path: Path) {
     ^out: term.stdout()
     out.flush() !! panic("crash writer flush")
     time.sleep(30s)
-    append_record(path, "event|3|late").drop("the writer is killed before this append")
+    log.append_record(path, "event|3|late").drop("the writer is killed before this append")
 }
 
-recover_after_sigkill: fn(path: Path) -> Recovery {
+recover_after_sigkill: fn(path: Path) -> log.Recovery {
     child: process.cmd([sys.executable(), "--storage-crash-writer", path.to_string()])
         .stdout(.Stream)
         .stderr(.Capture)
@@ -38,7 +56,7 @@ recover_after_sigkill: fn(path: Path) -> Recovery {
     if !ready { panic("crash writer did not reach partial record") }
     child.kill() !! panic("crash writer SIGKILL")
     _: child.wait() !! panic("crash writer wait")
-    return recover(path)
+    return log.recover(path)
 }
 
 run: fn() Err! {
@@ -60,9 +78,9 @@ run: fn() Err! {
     print("crash_recovery recovered_records={recovery.records.len()} discarded_tail={recovery.discarded_tail}")
 
     log_path: root.join("events.log")
-    require(append_record(log_path, "event|1|opened"), "append first event")
-    require(append_record(log_path, "event|2|closed"), "append second event")
-    records: read_records(log_path)
+    require(log.append_record(log_path, "event|1|opened"), "append first event")
+    require(log.append_record(log_path, "event|2|closed"), "append second event")
+    records: log.read_records(log_path)
     require(records.len() == 2, "append log record count")
     mapped: fs.map(log_path) !! panic("map append log")
     window: mapped.window_len(0, mapped.len()) !! panic("map append window")
@@ -75,47 +93,47 @@ run: fn() Err! {
     print("lock_held=true")
 
     kv_path: root.join("kv.log")
-    require(kv_put(kv_path, "alpha", "one"), "put alpha")
-    require(kv_put(kv_path, "beta", "two"), "put beta")
-    require(kv_put(kv_path, "alpha", "updated"), "update alpha")
-    require(kv_delete(kv_path, "beta"), "delete beta")
-    alpha: kv_get(kv_path, "alpha") ?? "missing"
-    beta: kv_get(kv_path, "beta") ?? "missing"
+    require(kv.put(kv_path, "alpha", "one"), "put alpha")
+    require(kv.put(kv_path, "beta", "two"), "put beta")
+    require(kv.put(kv_path, "alpha", "updated"), "update alpha")
+    require(kv.delete(kv_path, "beta"), "delete beta")
+    alpha: kv.get(kv_path, "alpha") ?? "missing"
+    beta: kv.get(kv_path, "beta") ?? "missing"
     require(alpha == "updated", "kv update was not replayed")
     require(beta == "missing", "kv tombstone was not replayed")
     before: (fs.stat(kv_path) !! panic("kv stat")).size
-    require(kv_compact(kv_path), "kv compaction")
+    require(kv.compact(kv_path), "kv compaction")
     after: (fs.stat(kv_path) !! panic("compact stat")).size
-    replayed: kv_get(kv_path, "alpha") ?? "missing"
+    replayed: kv.get(kv_path, "alpha") ?? "missing"
     require(replayed == "updated", "kv compaction changed value")
     require(after < before, "kv compaction did not shrink log")
     print("kv_alpha={alpha} kv_beta={beta} kv_compacted={after < before} kv_replayed={replayed}")
 
-    leases: pool_demo()!
+    leases: pool.demo()!
     require(leases == [1, 1, 2, 2], "pool exceeded its two-slot bound")
     print("pool_health=true permits={leases.len()} leases={leases}")
 
     queue_path: root.join("queue.log")
     ack_path: root.join("queue.acks")
-    require(queue_publish(queue_path, "m1", "first"), "publish m1")
-    require(queue_publish(queue_path, "m2", "second"), "publish m2")
-    group_a_first: queue_pending(queue_path, ack_path, "workers")
+    require(queue.publish(queue_path, "m1", "first"), "publish m1")
+    require(queue.publish(queue_path, "m2", "second"), "publish m2")
+    group_a_first: queue.pending2(queue_path, ack_path, "workers")
     require(group_a_first.len() == 2, "queue initial delivery")
-    require(queue_ack(ack_path, "workers", group_a_first[0]), "ack m1")
-    group_a_redelivery: queue_pending(queue_path, ack_path, "workers")
-    group_b_first: queue_pending(queue_path, ack_path, "other")
+    require(queue.ack(ack_path, "workers", group_a_first[0]), "ack m1")
+    group_a_redelivery: queue.pending2(queue_path, ack_path, "workers")
+    group_b_first: queue.pending2(queue_path, ack_path, "other")
     require(group_a_redelivery.len() == 1, "queue redelivery")
     require(group_b_first.len() == 2, "queue group isolation")
-    require(queue_ack(ack_path, "workers", group_a_redelivery[0]), "ack m2")
-    drained: queue_pending(queue_path, ack_path, "workers").len() == 0
+    require(queue.ack(ack_path, "workers", group_a_redelivery[0]), "ack m2")
+    drained: queue.pending2(queue_path, ack_path, "workers").len() == 0
     require(drained, "queue did not drain")
     print("queue_first={group_a_first} queue_redelivery={group_a_redelivery} queue_other_group={group_b_first} queue_drained={drained}")
 
     cache_root: root.join("cache")
     payload: "content addressed payload"
-    first_key: cache_store(cache_root, payload)
-    second_key: cache_store(cache_root, payload)
-    loaded: cache_load(cache_root, first_key) ?? "missing"
+    first_key: cache.store(cache_root, payload)
+    second_key: cache.store(cache_root, payload)
+    loaded: cache.load2(cache_root, first_key) ?? "missing"
     require(first_key == second_key, "cache key was not content addressed")
     require(loaded == payload, "cache round trip")
     print("cache_same_key={first_key == second_key} cache_roundtrip={loaded == payload}")

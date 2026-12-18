@@ -2,10 +2,15 @@ use {
     s2_syntax_files_api: core.files
     s2_syntax_parse: core.text.parse
 }
+use {
+    corpus_policy
+    repo_root
+    retirement_ratchet
+}
 
 // In-repo sources, docs, examples, UI fixtures, Core and agent memory never
 // reintroduce retired syntax spellings. The lexer-backed `Dyn` surface check lives in
-// Tests/Guards/DynSurface; lexical and registry oracles stay compiler unit tests.
+// Tests/Guards/CompilerGuards/DynSurface; lexical and registry oracles stay compiler unit tests.
 // Plain helpers make the author check cover assertion bodies.
 s2_syntax_paths: fn(root: String) -> [String] {
     ^out: [String]{}
@@ -69,7 +74,7 @@ s2_syntax_forbidden: fn(line: String, needle: String) -> Bool {
 // the guards' own needle lists, and the foreign producers whose stable digest
 // keys spell the source language's words.
 s2_syntax_data_file: fn(path: String) -> Bool {
-    path == "Compiler/Prelude/Diagnostics.jet" || (path.starts_with("Tests/Cases/SelfhostTerminators/") && path.ends_with("/main.jet")) || path == "Tests/Guards/syntax_reconciliation.jet" || path == "Tests/Guards/ArrowSurface/arrow_surface.jet" || path == "Tests/Guards/CoreDeclarations/core_row_refs.jet" || path.starts_with("Jetpack/Integrations/Source/Foreign/") || path == "Compiler/JetDriver/Source/Driver/RustForeign.jet" || path == "Compiler/JetDriver/Source/Driver/RustForeignSource.jet" || path == "Compiler/JetDriver/Tests/RustForeign.jet"
+    path == "Compiler/Prelude/Diagnostics.jet" || (path.starts_with("Tests/Cases/SelfhostTerminators/") && path.ends_with("/main.jet")) || path == "Tests/Guards/syntax_reconciliation.jet" || path == "Tests/Guards/CompilerGuards/ArrowSurface/arrow_surface.jet" || path == "Tests/Guards/CompilerGuards/CoreDeclarations/core_row_refs.jet" || path.starts_with("Jetpack/Integrations/Source/Foreign/")
 }
 
 // The broad roots scan source and text files; the curated roots scan all.
@@ -82,11 +87,11 @@ s2_syntax_trim_start: fn(text: String) -> String {
     bytes: text.bytes()
     ^index: 0
     loop index < bytes.len() {
-        width: policy_space_width(bytes, index)
+        width: corpus_policy.policy_space_width(bytes, index)
         if width == 0 { break }
         index += width
     }
-    policy_slice_bytes(text, index, bytes.len())
+    corpus_policy.policy_slice_bytes(text, index, bytes.len())
 }
 
 s2_syntax_old_binding: fn(line: String) -> Bool {
@@ -108,7 +113,7 @@ s2_syntax_old_binding: fn(line: String) -> Bool {
 s2_syntax_ui_subject_lines: fn(path: String) -> [Int] {
     ^lines: [Int]{}
     if !path.starts_with("Tests/UI/") || !path.ends_with(".jet") { return lines }
-    stem: policy_slice_bytes(path, 0, path.bytes().len() - 4)
+    stem: corpus_policy.policy_slice_bytes(path, 0, path.bytes().len() - 4)
     snapshot: s2_syntax_files_api.read("{stem}.stderr") !! return lines
     parts: path.split("/").to_list()
     markers: [String]{"--> {path}:", "--> {parts[parts.len() - 1]}:"}
@@ -125,7 +130,7 @@ s2_syntax_ui_subject_lines: fn(path: String) -> [Int] {
         if !error { skip }
         loop marker in markers {
             at: s2_syntax_parse.find_from(line, marker, 0) ?? skip
-            rest: policy_slice_bytes(line, at + marker.bytes().len(), line.bytes().len())
+            rest: corpus_policy.policy_slice_bytes(line, at + marker.bytes().len(), line.bytes().len())
             number: Int.parse(rest.split(":").to_list()[0]) !! skip
             lines.push(number)
         }
@@ -155,7 +160,7 @@ s2_syntax_live_surface_has_no_retired_spellings: fn() {
     loop root in roots {
         loop path in s2_syntax_paths(root) {
             if path.ends_with(".rs") || s2_syntax_skip(path) || s2_syntax_data_file(path) { skip }
-            if !s2_syntax_curated(path) && (!s2_syntax_scanned_text(path) || s6_ratchet_history(path)) {
+            if !s2_syntax_curated(path) && (!s2_syntax_scanned_text(path) || retirement_ratchet.s6_ratchet_history(path)) {
                 skip
             }
             source: s2_syntax_files_api.read(path) !! skip
@@ -177,19 +182,19 @@ s2_syntax_live_surface_has_no_retired_spellings: fn() {
 }
 
 #Test("live_surface_has_no_retired_spellings") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s2_syntax_live_surface_has_no_retired_spellings()
 }
 
 s2_syntax_pipe_family_has_no_stale_flow_reservation: fn() {
     decision: s2_syntax_files_api.read("Docs/Spec/syntax-decisions.md") !! panic("read syntax decisions")
-    normalized: policy_split_whitespace(decision).join(" ")
+    normalized: corpus_policy.policy_split_whitespace(decision).join(" ")
     assert(normalized.contains("D-SHAPE-PIPE1=C — Bars mean alternatives, not general flow"))
     assert(normalized.contains("value-position `|` is bitwise OR"))
 }
 
 #Test("pipe_family_has_no_stale_flow_reservation") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s2_syntax_pipe_family_has_no_stale_flow_reservation()
 }
 
@@ -209,19 +214,19 @@ s2_syntax_active_maturity_docs_use_meta_field_only: fn() {
 }
 
 #Test("active_maturity_docs_use_meta_field_only") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s2_syntax_active_maturity_docs_use_meta_field_only()
 }
 
 s2_syntax_proposal_marker_census_matches_syntax_registry: fn() {
     source: s2_syntax_files_api.read("Docs/Spec/syntax-decisions.md") !! panic("read marker census")
-    normalized: policy_split_whitespace(source).join(" ")
+    normalized: corpus_policy.policy_split_whitespace(source).join(" ")
     required: [String]{"`#` is the sole prefix for attributes, instructions, and properties.", "Prefix `@` is now the compile-time and fact-read mark; infix `@`", "A leading `@Rule` in marker position produces E0063 with the canonical `#Rule` fix."}
     loop needle in required { assert(normalized.contains(needle), "marker census lost {needle}") }
 }
 
 #Test("proposal_marker_census_matches_syntax_registry") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s2_syntax_proposal_marker_census_matches_syntax_registry()
 }
 
@@ -246,7 +251,7 @@ s2_syntax_old_binding_migration_paths_stay_removed: fn() {
 }
 
 #Test("old_binding_migration_paths_stay_removed") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s2_syntax_old_binding_migration_paths_stay_removed()
 }
 
@@ -266,7 +271,9 @@ s2_syntax_foreign_word_facts_have_one_table: fn() {
             source: s2_syntax_files_api.read(path) !! skip
             loop (index, line) in source.lines() {
                 trimmed: s2_syntax_trim_start(line)
-                if trimmed.starts_with("FOREIGN_") && trimmed.contains(": \"") {
+                // Foreign-link bridge type names are metadata, not foreign words.
+                link_type: trimmed.starts_with("FOREIGN_LINK_") && trimmed.contains("_TYPE: \"ForeignLink")
+                if trimmed.starts_with("FOREIGN_") && trimmed.contains(": \"") && !link_type {
                     failures.push("{path}:{index + 1} defines a foreign-word fact outside the syntax registry")
                 }
                 ^quoted: 0
@@ -288,7 +295,7 @@ s2_syntax_foreign_word_facts_have_one_table: fn() {
 }
 
 #Test("foreign_word_facts_have_one_table") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s2_syntax_foreign_word_facts_have_one_table()
 }
 
@@ -331,7 +338,7 @@ s2_syntax_ratified_unshipped_spellings_are_listed_and_triaged: fn() {
 }
 
 #Test("ratified_unshipped_spellings_are_listed_and_triaged") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s2_syntax_ratified_unshipped_spellings_are_listed_and_triaged()
 }
 
@@ -340,7 +347,7 @@ s2_syntax_syntax_status_matrix_covers_unbuilt_notes: fn() {
     // Every ratified-but-unbuilt note must name the card that gates it.
     lines: spec.lines()
     loop (index, line) in lines {
-        lower: s2_syntax_parse.lower(line)
+        lower: line.to_ascii_lower()
         if !lower.contains("unbuilt") && !lower.contains("not yet implemented") { skip }
         if index < 20 || lower.contains("have/have-not ledger") { skip }
         if !lower.contains("ratified") && !lower.contains("not yet implemented") { skip }
@@ -366,7 +373,7 @@ s2_syntax_syntax_status_matrix_covers_unbuilt_notes: fn() {
 }
 
 #Test("syntax_status_matrix_covers_unbuilt_notes") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s2_syntax_syntax_status_matrix_covers_unbuilt_notes()
 }
 
@@ -384,7 +391,7 @@ s2_syntax_environment_reference_is_canonical_and_navigable: fn() {
 }
 
 #Test("environment_reference_is_canonical_and_navigable") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s2_syntax_environment_reference_is_canonical_and_navigable()
 }
 
@@ -398,7 +405,7 @@ s2_syntax_decisions_copy_no_ledger_rows: fn() {
 }
 
 #Test("syntax_decisions_copy_no_ledger_rows") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s2_syntax_decisions_copy_no_ledger_rows()
 }
 
@@ -412,7 +419,7 @@ s2_syntax_marker_plane_matrix_covers_current_marker_families: fn() {
 }
 
 #Test("marker_plane_matrix_covers_current_marker_families") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s2_syntax_marker_plane_matrix_covers_current_marker_families()
 }
 
@@ -426,7 +433,7 @@ s2_syntax_authority_vocabulary_has_one_live_name_and_retired_marker_tombstones: 
 }
 
 #Test("authority_vocabulary_has_one_live_name_and_retired_marker_tombstones") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s2_syntax_authority_vocabulary_has_one_live_name_and_retired_marker_tombstones()
 }
 
@@ -437,7 +444,7 @@ s2_syntax_card_511_census_matches_current_law: fn() {
 }
 
 #Test("card_511_census_matches_current_law") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s2_syntax_card_511_census_matches_current_law()
 }
 
@@ -449,7 +456,7 @@ s2_syntax_module_internal_is_discovery_not_access_control: fn() {
 }
 
 #Test("module_internal_is_discovery_not_access_control") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s2_syntax_module_internal_is_discovery_not_access_control()
 }
 
@@ -460,7 +467,7 @@ s2_syntax_artifact_extensions_are_one_closed_kind_specific_family: fn() {
     loop root in roots {
         loop path in s2_syntax_paths(root) {
             // Dated evidence keeps its words as recorded (retirement_ratchet.jet).
-            if path.ends_with(".rs") || path.ends_with("Tests/Guards/syntax_reconciliation.jet") || guards_dated_evidence(path) {
+            if path.ends_with(".rs") || path.ends_with("Tests/Guards/syntax_reconciliation.jet") || common.guards_dated_evidence(path) {
                 skip
             }
             source: s2_syntax_files_api.read(path) !! skip
@@ -477,6 +484,38 @@ s2_syntax_artifact_extensions_are_one_closed_kind_specific_family: fn() {
 }
 
 #Test("artifact_extensions_are_one_closed_kind_specific_family") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     s2_syntax_artifact_extensions_are_one_closed_kind_specific_family()
 }
+
+// The identifier rule has one source, the generated identifier table
+// (Names/IdentifierChars.jet). The spec's rule is the IDENT_RULE_TEXT the
+// table's generator writes beside the classes, the lexical ledger's row for
+// names reads that text, and the tree-sitter name rules read the classes
+// `jet self devtools grammars` writes from the table. No copy spells name
+// characters by hand.
+s2_syntax_identifier_rule_comes_from_the_one_table: fn() {
+    table: s2_syntax_files_api.read("Compiler/JetFoundation/Source/Names/IdentifierChars.jet") !! panic("read the identifier table")
+    head: "\nIDENT_RULE_TEXT: \""
+    at: s2_syntax_parse.find_from(table, head, 0) ?? panic("the identifier table writes IDENT_RULE_TEXT")
+    from: at + head.bytes().len()
+    end: s2_syntax_parse.find_from(table, "\"\n", from) ?? panic("IDENT_RULE_TEXT is one line")
+    rule: String.from_bytes_lossy(table.bytes()[from..<end])
+    spec: s2_syntax_files_api.read("Docs/Spec/spec.md") !! panic("read the spec")
+    assert(spec.contains("<!-- BEGIN GENERATED IDENTIFIER RULE: jet Tools/Agent/UnicodeTables.jet -->\n- Source is UTF-8. An identifier is {rule}. "), "the spec's identifier rule is the table's IDENT_RULE_TEXT; run jet Tools/Agent/UnicodeTables.jet")
+    ledger: s2_syntax_files_api.read("Compiler/JetFoundation/Data/Syntax/Spellings.jet") !! panic("read the syntax registry")
+    assert(ledger.contains("meaning: identifier_chars.IDENT_RULE_TEXT}},"), "the lexical ledger's row for names reads identifier_chars.IDENT_RULE_TEXT")
+    grammar: s2_syntax_files_api.read("Tools/Editors/TreeSitter/grammar.js") !! panic("read the tree-sitter grammar")
+    assert(grammar.contains("\nconst JET_IDENT_START = \"") && grammar.contains("\nconst JET_IDENT_CONTINUE = \""), "the tree-sitter grammar's generated section holds the name classes; run jet self devtools grammars")
+    assert(grammar.contains("identifier: (_) => ({{ type: \"PATTERN\", value: `[${{JET_IDENT_START}}][${{JET_IDENT_CONTINUE}}]*` }}),"), "the tree-sitter identifier rule reads the generated classes")
+    loop needle in [String]{"XID_", "\\u2070", "\\u2202"} {
+        assert(!grammar.contains(needle), "the tree-sitter grammar spells name characters by hand: {needle}")
+    }
+}
+
+#Test("identifier_rule_comes_from_the_one_table") {
+    repo_root.guards_enter_root()
+    s2_syntax_identifier_rule_comes_from_the_one_table()
+}
+
+common: module {}

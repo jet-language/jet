@@ -2,7 +2,12 @@
 // SemVer/range admission and diagnostic metadata have their canonical owners.
 // SemVer/compiler proof gates #4313/#4403, #4303 borrowed trim ABI, and
 // #4414 String.split iterator next() returning None remain; no alternate parser.
-use jet_foundation.[Diagnostic, diagnostic_from_registry, diagnostic_text_lines]
+use foundation: jet_foundation.common
+use {
+    diagnostics_mod: jet_foundation.diagnostics
+    explain: jet_foundation.explain
+    sem_ver
+}
 
 PublicationResolveMode: enum {
     Conservative,
@@ -26,24 +31,24 @@ publication_resolve_mode_label: fn(mode: PublicationResolveMode) -> String {
 
 PublicationVersionConstraint: struct {
     package: String,
-    req: PublicationVersionReq,
+    req: sem_ver.PublicationVersionReq,
     from: String,
 }
 
 PublicationSolverCandidate: struct {
-    version: PublicationSemVer,
+    version: sem_ver.PublicationSemVer,
     dependencies: [PublicationVersionConstraint],
     // Set-valued fields use unique lists, comparing canonical precedence.
-    rejected: [String:[PublicationSemVer]],
-    preferred: [String:[PublicationVersionReq]],
+    rejected: [String:[sem_ver.PublicationSemVer]],
+    preferred: [String:[sem_ver.PublicationVersionReq]],
     strict: [String],
 }
 
 PublicationSolverState: struct {
     constraints: [String:[PublicationVersionConstraint]],
-    assignments: [String:PublicationSemVer],
-    rejected: [String:[PublicationSemVer]],
-    preferred: [String:[PublicationVersionReq]],
+    assignments: [String:sem_ver.PublicationSemVer],
+    rejected: [String:[sem_ver.PublicationSemVer]],
+    preferred: [String:[sem_ver.PublicationVersionReq]],
     strict: [String],
 }
 
@@ -51,25 +56,25 @@ PublicationSolverState: struct {
 // canonical Diagnostic unchanged.
 #Error
 PublicationDiagnosticError: struct {
-    diagnostic: Diagnostic,
+    diagnostic: foundation.Diagnostic,
 }
 
-publication_satisfies_all: fn(version: PublicationSemVer, constraints: [PublicationVersionConstraint]) -> Bool {
+publication_satisfies_all: fn(version: sem_ver.PublicationSemVer, constraints: [PublicationVersionConstraint]) -> Bool {
     loop constraint in constraints {
-        if !publication_matches(constraint.req, version) { return false }
+        if !sem_ver.publication_matches(constraint.req, version) { return false }
     }
     true
 }
 
 // select_highest_compatible / select_compatible (:45-116). The winner is
 // tracked by index and copied once when returned.
-publication_select_highest_compatible: fn(package: String, constraints: [PublicationVersionConstraint], available: [PublicationSemVer]) -> PublicationSemVer PublicationDiagnosticError! {
+publication_select_highest_compatible: fn(package: String, constraints: [PublicationVersionConstraint], available: [sem_ver.PublicationSemVer]) -> sem_ver.PublicationSemVer PublicationDiagnosticError! {
     ^winner: Int?{None}
     loop index in 0..<available.len() {
         if !publication_satisfies_all(available[index], constraints) { skip }
         if winner == .Val(previous) {
             // Iterator::max chooses the last precedence-equal candidate.
-            if publication_precedence(available[index], available[previous]) == Ordering.Less {
+            if sem_ver.publication_precedence(available[index], available[previous]) == Ordering.Less {
                 skip
             }
         }
@@ -81,7 +86,7 @@ publication_select_highest_compatible: fn(package: String, constraints: [Publica
         reason = "the registry has no candidate in the overlapping range"
         loop i in 0..<constraints.len() {
             loop j in (i + 1)..<constraints.len() {
-                if !publication_intersects(constraints[i].req, constraints[j].req) {
+                if !sem_ver.publication_intersects(constraints[i].req, constraints[j].req) {
                     return Err(PublicationDiagnosticError{diagnostic: publication_proof_diagnostic(package, constraints, "two requirements have no overlapping version")})
                 }
             }
@@ -90,7 +95,7 @@ publication_select_highest_compatible: fn(package: String, constraints: [Publica
     Err(PublicationDiagnosticError{diagnostic: publication_proof_diagnostic(package, constraints, reason)})
 }
 
-publication_select_compatible: fn(package: String, constraints: [PublicationVersionConstraint], available: [PublicationSemVer], mode: PublicationResolveMode) -> PublicationSemVer PublicationDiagnosticError! {
+publication_select_compatible: fn(package: String, constraints: [PublicationVersionConstraint], available: [sem_ver.PublicationSemVer], mode: PublicationResolveMode) -> sem_ver.PublicationSemVer PublicationDiagnosticError! {
     if mode == PublicationResolveMode.Conservative || mode == PublicationResolveMode.Latest {
         return publication_select_highest_compatible(package, constraints, available)!
     }
@@ -99,7 +104,7 @@ publication_select_compatible: fn(package: String, constraints: [PublicationVers
         if !publication_satisfies_all(available[index], constraints) { skip }
         if winner == .Val(previous) {
             // Iterator::min chooses the first precedence-equal candidate.
-            if publication_precedence(available[index], available[previous]) != Ordering.Less {
+            if sem_ver.publication_precedence(available[index], available[previous]) != Ordering.Less {
                 skip
             }
         }
@@ -110,8 +115,8 @@ publication_select_compatible: fn(package: String, constraints: [PublicationVers
 }
 
 // solve_registry (:160-177). Lists for update_scope/direct have set semantics.
-publication_solve_registry: fn(roots: [PublicationVersionConstraint], candidates: [String:[PublicationSolverCandidate]], locked: [String:String], update_scope: [String], mode: PublicationResolveMode, direct: [String]) -> [String:PublicationSemVer] PublicationDiagnosticError! {
-    ^state: PublicationSolverState{constraints: [String:[PublicationVersionConstraint]]{}, assignments: [String:PublicationSemVer]{}, rejected: [String:[PublicationSemVer]]{}, preferred: [String:[PublicationVersionReq]]{}, strict: [String]{}}
+publication_solve_registry: fn(roots: [PublicationVersionConstraint], candidates: [String:[PublicationSolverCandidate]], locked: [String:String], update_scope: [String], mode: PublicationResolveMode, direct: [String]) -> [String:sem_ver.PublicationSemVer] PublicationDiagnosticError! {
+    ^state: PublicationSolverState{constraints: [String:[PublicationVersionConstraint]]{}, assignments: [String:sem_ver.PublicationSemVer]{}, rejected: [String:[sem_ver.PublicationSemVer]]{}, preferred: [String:[sem_ver.PublicationVersionReq]]{}, strict: [String]{}}
     loop root in roots {
         if !state.constraints.has_key(root.package) {
             state.constraints[root.package] = [PublicationVersionConstraint]{}
@@ -121,14 +126,14 @@ publication_solve_registry: fn(roots: [PublicationVersionConstraint], candidates
     publication_solve_registry_state(state, candidates, locked, update_scope, mode, direct)!
 }
 
-publication_candidate_preferred: fn(version: PublicationSemVer, rules: [PublicationVersionReq]) -> Bool {
+publication_candidate_preferred: fn(version: sem_ver.PublicationSemVer, rules: [sem_ver.PublicationVersionReq]) -> Bool {
     loop rule in rules {
-        if publication_matches(rule, version) { return true }
+        if sem_ver.publication_matches(rule, version) { return true }
     }
     false
 }
 
-publication_candidate_order: fn(left: PublicationSolverCandidate, right: PublicationSolverCandidate, preferred: [PublicationVersionReq], locked: String?, preserve_lock: Bool, low_first: Bool) -> Ordering {
+publication_candidate_order: fn(left: PublicationSolverCandidate, right: PublicationSolverCandidate, preferred: [sem_ver.PublicationVersionReq], locked: String?, preserve_lock: Bool, low_first: Bool) -> Ordering {
     lp: publication_candidate_preferred(left.version, preferred)
     rp: publication_candidate_preferred(right.version, preferred)
     if lp != rp { return if lp { Ordering.Less } else { Ordering.Greater } }
@@ -136,18 +141,18 @@ publication_candidate_order: fn(left: PublicationSolverCandidate, right: Publica
     // Render them only for an applicable lock and the final tie-break.
     if preserve_lock {
         if locked == .Val(pin) {
-            ll: pin == publication_semver_display(left.version)
-            rl: pin == publication_semver_display(right.version)
+            ll: pin == sem_ver.publication_semver_display(left.version)
+            rl: pin == sem_ver.publication_semver_display(right.version)
             if ll != rl { return if ll { Ordering.Less } else { Ordering.Greater } }
         }
     }
-    order: if low_first { publication_precedence(left.version, right.version) } else { publication_precedence(right.version, left.version) }
+    order: if low_first { sem_ver.publication_precedence(left.version, right.version) } else { sem_ver.publication_precedence(right.version, left.version) }
     if order != Ordering.Equal { return order }
-    publication_semver_display(left.version) <=> publication_semver_display(right.version)
+    sem_ver.publication_semver_display(left.version) <=> sem_ver.publication_semver_display(right.version)
 }
 
 // solve_registry_state (:179-349): each recursive branch owns its cloned state.
-publication_solve_registry_state: fn(state: PublicationSolverState, candidates: [String:[PublicationSolverCandidate]], locked: [String:String], update_scope: [String], mode: PublicationResolveMode, direct: [String]) -> [String:PublicationSemVer] PublicationDiagnosticError! {
+publication_solve_registry_state: fn(state: PublicationSolverState, candidates: [String:[PublicationSolverCandidate]], locked: [String:String], update_scope: [String], mode: PublicationResolveMode, direct: [String]) -> [String:sem_ver.PublicationSemVer] PublicationDiagnosticError! {
     ^assigned: state.assignments.keys().to_list()
     assigned.sort()
     loop package in assigned {
@@ -168,8 +173,8 @@ publication_solve_registry_state: fn(state: PublicationSolverState, candidates: 
     if unresolved == None { return Ok(state.assignments.copy()) }
     package: unresolved ?? panic("unresolved package was established")
     requirements: state.constraints.get(package) ?? [PublicationVersionConstraint]{}
-    rejected: state.rejected.get(package) ?? [PublicationSemVer]{}
-    preferred: state.preferred.get(package) ?? [PublicationVersionReq]{}
+    rejected: state.rejected.get(package) ?? [sem_ver.PublicationSemVer]{}
+    preferred: state.preferred.get(package) ?? [sem_ver.PublicationVersionReq]{}
     // The typed strict rule (`!strict || requirements match`) rechecks the
     // exact requirement set already admitted below, so it never changes
     // admission; `strict` stays in the carried state only.
@@ -182,7 +187,7 @@ publication_solve_registry_state: fn(state: PublicationSolverState, candidates: 
         if !publication_satisfies_all(live[index].version, requirements) || rejected.contains(live[index].version) {
             skip
         }
-        if exact_lock && lock != None && lock != Val(publication_semver_display(live[index].version)) {
+        if exact_lock && lock != None && lock != Val(sem_ver.publication_semver_display(live[index].version)) {
             skip
         }
         viable.push(index)
@@ -214,7 +219,7 @@ publication_solve_registry_state: fn(state: PublicationSolverState, candidates: 
             branch.constraints[dependency.package].push(dependency.copy())
         }
         loop name in candidate.rejected.keys() {
-            if !branch.rejected.has_key(name) { branch.rejected[name] = [PublicationSemVer]{} }
+            if !branch.rejected.has_key(name) { branch.rejected[name] = [sem_ver.PublicationSemVer]{} }
             loop version in candidate.rejected[name] {
                 if !branch.rejected[name].contains(version) {
                     branch.rejected[name].push(version.copy())
@@ -222,7 +227,7 @@ publication_solve_registry_state: fn(state: PublicationSolverState, candidates: 
             }
         }
         loop name in candidate.preferred.keys() {
-            if !branch.preferred.has_key(name) { branch.preferred[name] = [PublicationVersionReq]{} }
+            if !branch.preferred.has_key(name) { branch.preferred[name] = [sem_ver.PublicationVersionReq]{} }
             loop rule in candidate.preferred[name] { branch.preferred[name].push(rule.copy()) }
         }
         loop name in candidate.strict {
@@ -231,14 +236,14 @@ publication_solve_registry_state: fn(state: PublicationSolverState, candidates: 
         if publication_solve_registry_state(branch, candidates, locked, update_scope, mode, direct) == {
             .Ok(assignments) -> { return Ok(assignments) }
             .Err(error) -> {
-                detail: error.diagnostic.detail ?? error.diagnostic.why
-                branches.push("  tried `{package}` {publication_semver_display(candidate.version)}:\n{publication_indent_proof(detail)}")
+                detail: error.diagnostic.detail.copy() ?? error.diagnostic.why.copy()
+                branches.push("  tried `{package}` {sem_ver.publication_semver_display(candidate.version)}:\n{publication_indent_proof(detail)}")
             }
         }
     }
     ^diagnostic: publication_proof_diagnostic(package, requirements, "every candidate led to an incompatible dependency")
     if branches.len() > 0 {
-        ^detail: diagnostic.detail ?? ""
+        ^detail: diagnostic.detail.copy() ?? ""
         if detail != "" { detail = "{detail}\n" }
         diagnostic.detail = Val("{detail}PubGrub branches:\n{branches.join("\n")}")
     }
@@ -254,7 +259,7 @@ PublicationConflictPair: struct {
 publication_conflicting_pair: fn(requirements: [PublicationVersionConstraint]) -> PublicationConflictPair {
     loop i in 0..<requirements.len() {
         loop j in (i + 1)..<requirements.len() {
-            if !publication_intersects(requirements[i].req, requirements[j].req) {
+            if !sem_ver.publication_intersects(requirements[i].req, requirements[j].req) {
                 return PublicationConflictPair{first: Val(i), second: Val(j)}
             }
         }
@@ -264,7 +269,7 @@ publication_conflicting_pair: fn(requirements: [PublicationVersionConstraint]) -
 
 // proof_diagnostic / proof_diagnostic_refs (:351-403); read parameters already
 // accept both owned constraints and borrowed list views, so no refs-only copy.
-publication_proof_diagnostic: fn(package: String, requirements: [PublicationVersionConstraint], reason: String) -> Diagnostic {
+publication_proof_diagnostic: fn(package: String, requirements: [PublicationVersionConstraint], reason: String) -> foundation.Diagnostic {
     pair: publication_conflicting_pair(requirements)
     ^diagnostic: if pair.first == {
         .Val(index) -> {
@@ -272,16 +277,16 @@ publication_proof_diagnostic: fn(package: String, requirements: [PublicationVers
             if pair.second == {
                 .Val(other) -> {
                     b: requirements[other]
-                    publication_e2602(package, publication_version_req_display(a.req), a.from, publication_version_req_display(b.req), b.from)
+                    publication_e2602(package, sem_ver.publication_version_req_display(a.req), a.from, sem_ver.publication_version_req_display(b.req), b.from)
                 }
-                .None -> publication_e2602(package, publication_version_req_display(a.req), a.from, "(no compatible candidate)", "registry")
+                .None -> publication_e2602(package, sem_ver.publication_version_req_display(a.req), a.from, "(no compatible candidate)", "registry")
             }
         }
         .None -> publication_e2602(package, "*", "root", "(no compatible candidate)", "registry")
     }
     ^detail: "PubGrub proof tree:\n- {package}: {reason}"
     loop constraint in requirements {
-        detail = "{detail}\n  - `{constraint.from}` requires `{publication_version_req_display(constraint.req)}`"
+        detail = "{detail}\n  - `{constraint.from}` requires `{sem_ver.publication_version_req_display(constraint.req)}`"
     }
     if pair.first == .Val(index) {
         a: requirements[index]
@@ -299,12 +304,12 @@ publication_proof_diagnostic: fn(package: String, requirements: [PublicationVers
 publication_indent_proof: fn(detail: String) -> String {
     // Canonical diagnostic_text_lines has str::lines semantics (including CRLF).
     ^lines: [String]{}
-    loop line in diagnostic_text_lines(detail) { lines.push("    {line}") }
+    loop line in explain.diagnostic_text_lines(detail) { lines.push("    {line}") }
     lines.join("\n")
 }
 
-publication_e2602: fn(package: String, req_a: String, from_a: String, req_b: String, from_b: String) -> Diagnostic {
-    diagnostic_from_registry(
+publication_e2602: fn(package: String, req_a: String, from_a: String, req_b: String, from_b: String) -> foundation.Diagnostic {
+    diagnostics_mod.diagnostic_from_registry(
         "E2602",
         None,
         "dependency resolver conflict: `{package}` has incompatible version requirements",
@@ -315,12 +320,12 @@ publication_e2602: fn(package: String, req_a: String, from_a: String, req_b: Str
 
 // Whole-conjunction feasibility delegates every bound/overflow decision to the
 // canonical SemVer range kernel. Only the OR-set graph traversal lives here.
-publication_constraints_have_release: fn(requirements: [PublicationVersionConstraint], index: Int, bounds: PublicationReleaseBounds) -> Bool {
+publication_constraints_have_release: fn(requirements: [PublicationVersionConstraint], index: Int, bounds: sem_ver.PublicationReleaseBounds) -> Bool {
     if index == requirements.len() { return true }
     loop set in requirements[index].req.sets {
         ^branch_bounds: bounds.copy()
-        if !publication_constrain_release_bounds(set, ^branch_bounds) { skip }
-        if publication_precedence(branch_bounds.lower, branch_bounds.upper) == Ordering.Greater {
+        if !sem_ver.publication_constrain_release_bounds(set, ^branch_bounds) { skip }
+        if sem_ver.publication_precedence(branch_bounds.lower, branch_bounds.upper) == Ordering.Greater {
             skip
         }
         if publication_constraints_have_release(requirements, index + 1, branch_bounds) {
@@ -330,21 +335,21 @@ publication_constraints_have_release: fn(requirements: [PublicationVersionConstr
     false
 }
 
-publication_all_constraints_diagnostic: fn(package: String, requirements: [PublicationVersionConstraint], reason: String) -> Diagnostic {
+publication_all_constraints_diagnostic: fn(package: String, requirements: [PublicationVersionConstraint], reason: String) -> foundation.Diagnostic {
     // First constraint versus the conjunction of the rest: existing E2602
     // wording names both groups, hence ALL causes, without a second renderer.
     first: requirements[0]
     ^remaining_ranges: [String]{}
     ^remaining_from: [String]{}
     loop index in 1..<requirements.len() {
-        remaining_ranges.push(publication_version_req_display(requirements[index].req))
+        remaining_ranges.push(sem_ver.publication_version_req_display(requirements[index].req))
         remaining_from.push(requirements[index].from.copy())
     }
     req_b: remaining_ranges.join("` and `")
     from_b: remaining_from.join("` and `")
     ^diagnostic: publication_proof_diagnostic(package, requirements, reason)
-    diagnostic.why = "`{package}` requires `{publication_version_req_display(first.req)}` from `{first.from}`, but `{req_b}` from `{from_b}`; no version satisfies both."
-    detail: diagnostic.detail ?? ""
+    diagnostic.why = "`{package}` requires `{sem_ver.publication_version_req_display(first.req)}` from `{first.from}`, but `{req_b}` from `{from_b}`; no version satisfies both."
+    detail: diagnostic.detail.copy() ?? ""
     causes: if detail.split_once("\nSmallest fixes:") == {
         .Val(parts) -> parts.before
         .None -> detail
@@ -355,7 +360,7 @@ publication_all_constraints_diagnostic: fn(package: String, requirements: [Publi
 
 // check_conflicts (:449-501): an empty whole-set intersection cannot silently
 // pass just because pairs have witnesses.
-publication_check_conflicts: fn(constraints: [PublicationVersionConstraint], available: [String:[PublicationSemVer]]) -> [Diagnostic] {
+publication_check_conflicts: fn(constraints: [PublicationVersionConstraint], available: [String:[sem_ver.PublicationSemVer]]) -> [foundation.Diagnostic] {
     ^grouped: [String:[PublicationVersionConstraint]]{}
     loop constraint in constraints {
         if !grouped.has_key(constraint.package) {
@@ -365,11 +370,11 @@ publication_check_conflicts: fn(constraints: [PublicationVersionConstraint], ava
     }
     ^packages: grouped.keys().to_list()
     packages.sort()
-    ^diagnostics: [Diagnostic]{}
+    ^diagnostics: [foundation.Diagnostic]{}
     loop package in packages {
         requirements: grouped[package]
         if requirements.len() < 2 { skip }
-        versions: available.get(package) ?? [PublicationSemVer]{}
+        versions: available.get(package) ?? [sem_ver.PublicationSemVer]{}
         ^any_ok: false
         loop version in versions {
             if publication_satisfies_all(version, requirements) {
@@ -385,7 +390,7 @@ publication_check_conflicts: fn(constraints: [PublicationVersionConstraint], ava
                     b: requirements[j]
                     ^pair_ok: false
                     loop version in versions {
-                        if publication_matches(a.req, version) && publication_matches(b.req, version) {
+                        if sem_ver.publication_matches(a.req, version) && sem_ver.publication_matches(b.req, version) {
                             pair_ok = true
                             break
                         }
@@ -406,13 +411,13 @@ publication_check_conflicts: fn(constraints: [PublicationVersionConstraint], ava
             before: diagnostics.len()
             loop i in 0..<requirements.len() {
                 loop j in (i + 1)..<requirements.len() {
-                    if !publication_intersects(requirements[i].req, requirements[j].req) {
+                    if !sem_ver.publication_intersects(requirements[i].req, requirements[j].req) {
                         diagnostics.push(publication_proof_diagnostic(package, requirements, "two requirements have no overlapping version"))
                     }
                 }
             }
             if diagnostics.len() == before {
-                bounds: PublicationReleaseBounds{lower: publication_ver(0, 0, 0), upper: publication_ver(PUBLICATION_U64_MAX, PUBLICATION_U64_MAX, PUBLICATION_U64_MAX)}
+                bounds: sem_ver.PublicationReleaseBounds{lower: sem_ver.publication_ver(0, 0, 0), upper: sem_ver.publication_ver(sem_ver.PUBLICATION_U64_MAX, sem_ver.PUBLICATION_U64_MAX, sem_ver.PUBLICATION_U64_MAX)}
                 // No disjoint pair exists here, so the pair reason would be false:
                 // reuse the existing whole-set reason.
                 if !publication_constraints_have_release(requirements, 0, bounds) {

@@ -1,80 +1,51 @@
 // Replay the loader's immutable source closure through the
 // ordinary parser; sema's resolver binds each member in its declaring module.
 use {
-    jet_foundation.[ast_module_is_instance, ast_module_is_code, ast_module_is_template, ASTTables, ast_copy_item, ast_merge_late_names, ast_name_text, name_table_merge_resolved, name_table_resolve, CompilerTraceSink, Diagnostic, ImportDecl, Item, ModuleID, NameTable, SourceFile, Marker, diagnostic_with_source_path, name_column, name_column_get, name_column_set, name_column_set_first, name_column_table, sema_casing_marker_qualifier]
-    jet_lexer.[lexed_sweep_names, lex, lex_generated]
-    jet_parser.[NamedMarkerGroupTokens, named_marker_groups, expand_named_marker_groups_with_uses, parse_lexed_with_source, parser_line_starts]
-    jet_sema.[SemaRegistrationImportEdge, SemaMarkerModuleResolution, SemaMarkerModuleBinding, sema_marker_module_target_in_scope, sema_marker_module_resolve_items, sema_marker_module_declarations, sema_marker_module_declaration_by_span, sema_marker_module_bind_program]
+    items_mod: jet_foundation.items
+    lexer: jet_lexer.shared
+    named_marker_groups_mod: jet_parser.named_marker_groups
+    shared3: jet_sema.shared3
+}
+use {
+    casing: jet_foundation.casing
+    diagnostic_mod: jet_foundation.diagnostic
+    entry: jet_parser.entry
+    foundation: jet_foundation.common
+    marker_modules: jet_sema.marker_modules
+    names: jet_foundation.names
+    parser: jet_parser.shared
+    remap: jet_foundation.remap
+    source_file: jet_foundation.source_file
+    terminators: jet_lexer.terminators
+    trace: jet_foundation.trace
+    views: jet_foundation.views
 }
 
-JetDriverScopedImport: struct {
-    declaration: ImportDecl,
+MarkerGroup: struct {
+    tokens: named_marker_groups_mod.NamedMarkerGroupTokens,
+    declaring_module: names.ModuleID,
     scope: String,
-    exported: Bool,
+    members: [foundation.Marker],
 }
 
-jet_driver_scoped_imports: fn(ast_names: NameTable, imports: [ImportDecl], items: [Item], scope: String, exported: Bool, rows: ^[JetDriverScopedImport]) {
-    loop declaration in imports {
-        rows.push(JetDriverScopedImport{declaration: declaration.copy(), scope: scope.copy(), exported: exported && declaration.is_pub})
-    }
-    loop item in items {
-        if item == .Module(code_module) && ast_module_is_code(code_module) && code_module.body == .Val(body) {
-            mod_name: ast_name_text(ast_names, code_module.name)
-            prefix: if scope == "" { mod_name } else { "{scope}.{mod_name}" }
-            jet_driver_scoped_imports(ast_names, code_module.imports, body, prefix, exported && code_module.is_pub, ^rows)
-        }
-    }
-}
-
-// A file's import aliases by scoped name (`scope.alias`, or `alias` at file
-// scope): a name's id in `names` binds the aliased module's unit row in
-// `rows`.
-JetDriverScopedAliases: struct {
-    names: NameTable{name_column_table()},
-    rows: [Int]{name_column()},
-
-    // Binds `name` to `row`, replacing an earlier binding.
-    bind: fn(^self, name: String, row: Int) { name_column_set(^self.names, ^self.rows, name, row) }
-
-    // Binds `name` to `row` unless it is bound.
-    bind_first: fn(^self, name: String, row: Int) { name_column_set_first(^self.names, ^self.rows, name, row) }
-}
-
-jet_driver_scoped_alias: fn(aliases: JetDriverScopedAliases, name: String, scope: String) -> Int? {
-    ^prefix: scope
-    loop prefix != "" {
-        if name_column_get(aliases.names, aliases.rows, "{prefix}.{name}") == .Val(index) { return Val(index) }
-        parts: prefix.split(".").to_list()
-        prefix = parts.slice(0, parts.len() - 1).join(".")
-    }
-    name_column_get(aliases.names, aliases.rows, name)
-}
-
-JetDriverMarkerGroup: struct {
-    tokens: NamedMarkerGroupTokens,
-    declaring_module: ModuleID,
-    scope: String,
-    members: [Marker],
-}
-
-jet_driver_marker_group_source: fn(source_files: [SourceFile], path: String) -> String? {
+marker_group_source: fn(source_files: [source_file.SourceFile], path: String) -> String? {
     loop file in source_files {
         if file.path == path { return Val(file.source.copy()) }
     }
     None
 }
 
-jet_driver_marker_group_resolve: fn(ast_names: NameTable, modules: [JetDriverLoadedModule], edges: [SemaRegistrationImportEdge], module_identity: ModuleID, name: String, scope: String) -> SemaMarkerModuleResolution {
+marker_group_resolve: fn(ast_names: names.NameTable, modules: [shared4.LoadedModule], edges: [shared3.RegistrationImportEdge], module_identity: names.ModuleID, name: String, scope: String) -> shared3.MarkerModuleResolution {
     ^prefix: scope
     loop {
-        candidate: if prefix == "" { name.copy() } else { "{sema_casing_marker_qualifier(prefix)}.{name}" }
-        target: sema_marker_module_target_in_scope(ast_names, edges, module_identity, candidate, scope)
+        candidate: if prefix == "" { name.copy() } else { "{casing.sema_casing_marker_qualifier(prefix)}.{name}" }
+        target: marker_modules.marker_module_target_in_scope(ast_names, edges, module_identity, candidate, scope)
         if target.status != "found" {
-            return SemaMarkerModuleResolution{status: target.status, declaring_module_identity: target.module_identity, declaration: None}
+            return shared3.MarkerModuleResolution{status: target.status.copy(), declaring_module_identity: target.module_identity.copy(), declaration: None}
         }
         loop module_row in modules {
             if module_row.module_identity != target.module_identity { skip }
-            resolved: sema_marker_module_resolve_items(ast_names, module_row.program.items, target)
+            resolved: shared3.marker_module_resolve_items(ast_names, module_row.program.items, target)
             if resolved.status != "unknown" || target.require_export { return resolved }
             break
         }
@@ -82,47 +53,45 @@ jet_driver_marker_group_resolve: fn(ast_names: NameTable, modules: [JetDriverLoa
         parts: prefix.split(".").to_list()
         prefix = parts.slice(0, parts.len() - 1).join(".")
     }
-    SemaMarkerModuleResolution{status: "unknown", declaring_module_identity: module_identity, declaration: None}
+    shared3.MarkerModuleResolution{status: "unknown", declaring_module_identity: module_identity, declaration: None}
 }
 
 // A group's applied name: the import alias and module path before its last
 // segment take their PascalCase marker spelling.
-jet_driver_marker_group_name: fn(alias: String, name: String) -> String {
+marker_group_name: fn(alias: String, name: String) -> String {
     parts: name.split(".").to_list()
     path: parts.slice(0, parts.len() - 1).join(".")
     qualifier: if alias == "" { path } else if path == "" { alias.copy() } else { "{alias}.{path}" }
     if qualifier == "" { return name.copy() }
-    "{sema_casing_marker_qualifier(qualifier)}.{parts[parts.len() - 1]}"
+    "{casing.sema_casing_marker_qualifier(qualifier)}.{parts[parts.len() - 1]}"
 }
 
-jet_driver_marker_group_item_key: fn(ast_names: NameTable, item: Item) -> String {
+marker_group_item_key: fn(ast_names: names.NameTable, item: foundation.Item) -> String {
     if item == {
         .Func(value) -> "function:{value.name_span.start}:{value.name_span.end}"
         .Struct(value) -> "struct:{value.name_span.start}:{value.name_span.end}"
         .Enum(value) -> "enum:{value.name_span.start}:{value.name_span.end}"
         .Distinct(value) -> "distinct:{value.name_span.start}:{value.name_span.end}"
-        .Impl(value) -> "impl:{value.type_span.start}:{value.type_span.end}:{ast_name_text(ast_names, value.trait_name)}"
+        .Impl(value) -> "impl:{value.type_span.start}:{value.type_span.end}:{names.ast_name_text(ast_names, value.trait_name)}"
         .Module(value) -> {
             if {
-                ast_module_is_template(value) -> "generic-module:{value.name_span.start}:{value.name_span.end}"
-                ast_module_is_instance(value) -> "module-alias:{value.name_span.start}:{value.name_span.end}"
-                ast_module_is_code(value) -> "module:{value.name_span.start}:{value.name_span.end}"
+                items_mod.ast_module_is_template(value) -> "generic-module:{value.name_span.start}:{value.name_span.end}"
+                items_mod.ast_module_is_instance(value) -> "module-alias:{value.name_span.start}:{value.name_span.end}"
+                items_mod.ast_module_is_code(value) -> "module:{value.name_span.start}:{value.name_span.end}"
                 else -> ""
             }
         }
-        .MarkerDecl(value) -> "marker:{value.name_span.start}:{value.name_span.end}"
         .TypeAlias(value) -> "alias:{value.name_span.start}:{value.name_span.end}"
         .UnitFamily(value) -> "unit:{value.family_span.start}:{value.family_span.end}"
         .Trait(value) -> "trait:{value.name_span.start}:{value.name_span.end}"
-        .Tag(value) -> "tag:{value.name_span.start}:{value.name_span.end}"
         .Const(value) -> "const:{value.name_span.start}:{value.name_span.end}"
         .Test(value) -> "test:{value.name_span.start}:{value.name_span.end}"
-        .EffectDecl(_) | .ExternRust(_) | .TemplateLoop(_) | .FactDecl(_) -> ""
+        .Comptime(_) -> ""
     }
 }
 
-jet_driver_marker_group_imports: fn(existing: [ImportDecl], parsed: [ImportDecl]) -> [ImportDecl] {
-    ^rows: [Int:ImportDecl]{}
+marker_group_imports: fn(existing: [foundation.ImportDecl], parsed: [foundation.ImportDecl]) -> [foundation.ImportDecl] {
+    ^rows: [Int:foundation.ImportDecl]{}
     loop declaration in parsed { ^_: rows.add(declaration.span.start, declaration.copy()) }
     ^imports: existing
     loop index in 0..<imports.len() {
@@ -134,26 +103,26 @@ jet_driver_marker_group_imports: fn(existing: [ImportDecl], parsed: [ImportDecl]
     imports
 }
 
-jet_driver_marker_group_replay_item: fn(ast_names: NameTable, existing_tables: ASTTables, dst_tables: ^ASTTables, existing: Item, parsed: Item, from_existing: Bool) -> Item {
-    if !from_existing && existing == .Module(old) && ast_module_is_code(old) && parsed == .Module(value) && ast_module_is_code(value) {
+marker_group_replay_item: fn(ast_names: names.NameTable, existing_tables: foundation.ASTTables, dst_tables: ^foundation.ASTTables, existing: foundation.Item, parsed: foundation.Item, from_existing: Bool) -> foundation.Item {
+    if !from_existing && existing == .Module(old) && items_mod.ast_module_is_code(old) && parsed == .Module(value) && items_mod.ast_module_is_code(value) {
         ^module_value: value.copy()
         module_value.instance_identity = old.instance_identity.copy()
-        module_value.imports = jet_driver_marker_group_imports(old.imports, module_value.imports)
+        module_value.imports = marker_group_imports(old.imports, module_value.imports)
         if old.body == .Val(before) && module_value.body == .Val(after) {
-            module_value.body = Val(jet_driver_marker_group_items(ast_names, existing_tables, ^dst_tables, before, after))
+            module_value.body = Val(marker_group_items(ast_names, existing_tables, ^dst_tables, before, after))
         }
-        return Item.Module{value: module_value}
+        return foundation.Item.Module{value: module_value}
     }
-    if !from_existing && existing == .Module(old) && ast_module_is_template(old) && parsed == .Module(value) && ast_module_is_template(value) {
+    if !from_existing && existing == .Module(old) && items_mod.ast_module_is_template(old) && parsed == .Module(value) && items_mod.ast_module_is_template(value) {
         ^module_value: value.copy()
-        module_value.imports = jet_driver_marker_group_imports(old.imports, module_value.imports)
+        module_value.imports = marker_group_imports(old.imports, module_value.imports)
         if old.body == .Val(before) && module_value.body == .Val(after) {
-            module_value.body = Val(jet_driver_marker_group_items(ast_names, existing_tables, ^dst_tables, before, after))
+            module_value.body = Val(marker_group_items(ast_names, existing_tables, ^dst_tables, before, after))
         }
-        return Item.Module{value: module_value}
+        return foundation.Item.Module{value: module_value}
     }
     if from_existing {
-        return ast_copy_item(existing_tables, existing_tables, existing, ^dst_tables)
+        return views.ast_copy_item(existing_tables, existing_tables, existing, ^dst_tables)
     }
     // copy: `parsed` is a view into the parsed item list of
     // jet_driver_marker_group_items. The rebuilt item list owns its own items.
@@ -164,26 +133,26 @@ jet_driver_marker_group_replay_item: fn(ast_names: NameTable, existing_tables: A
 // replay authored declarations, including visibility changed by file groups.
 // An item key's id in `keys` binds the row of the last parsed item with that
 // key in `rows`.
-jet_driver_marker_group_items: fn(ast_names: NameTable, existing_tables: ASTTables, dst_tables: ^ASTTables, existing: [Item], parsed: [Item]) -> [Item] {
-    ^keys: name_column_table(parsed.len())
-    ^rows: name_column(parsed.len())
+marker_group_items: fn(ast_names: names.NameTable, existing_tables: foundation.ASTTables, dst_tables: ^foundation.ASTTables, existing: [foundation.Item], parsed: [foundation.Item]) -> [foundation.Item] {
+    ^keys: names.name_column_table(parsed.len())
+    ^rows: names.name_column(parsed.len())
     loop (row, item) in parsed {
-        key: jet_driver_marker_group_item_key(ast_names, item)
-        if key != "" { name_column_set(^keys, ^rows, key, row) }
+        key: marker_group_item_key(ast_names, item)
+        if key != "" { names.name_column_set(^keys, ^rows, key, row) }
     }
-    ^items: [Item]{}
+    ^items: [foundation.Item]{}
     loop item in existing {
-        key: jet_driver_marker_group_item_key(ast_names, item)
-        if name_column_get(keys, rows, key) == .Val(row) {
-            items.push(jet_driver_marker_group_replay_item(ast_names, existing_tables, ^dst_tables, item, parsed[row], false))
+        key: marker_group_item_key(ast_names, item)
+        if names.name_column_get(keys, rows, key) == .Val(row) {
+            items.push(marker_group_replay_item(ast_names, existing_tables, ^dst_tables, item, parsed[row], false))
         } else {
-            items.push(jet_driver_marker_group_replay_item(ast_names, existing_tables, ^dst_tables, item, item, true))
+            items.push(marker_group_replay_item(ast_names, existing_tables, ^dst_tables, item, item, true))
         }
     }
     items
 }
 
-jet_driver_marker_group_dependency_order: fn(identity: ModuleID, indices: [U32:Int], edges: [SemaRegistrationImportEdge], visited: ^[Bool], order: ^[Int]) {
+marker_group_dependency_order: fn(identity: names.ModuleID, indices: [U32:Int], edges: [shared3.RegistrationImportEdge], visited: ^[Bool], order: ^[Int]) {
     index: indices.get(identity.id) ?? return
     if visited[index] {
         return
@@ -191,21 +160,65 @@ jet_driver_marker_group_dependency_order: fn(identity: ModuleID, indices: [U32:I
     visited[index] = true
     loop edge in edges {
         if edge.source_module_identity == identity {
-            jet_driver_marker_group_dependency_order(edge.target_module_identity, indices, edges, ^visited, ^order)
+            marker_group_dependency_order(edge.target_module_identity, indices, edges, ^visited, ^order)
         }
     }
     order.push(index)
+}
+
+shared4: module {
+ScopedImport: struct {
+    declaration: foundation.ImportDecl,
+    scope: String,
+    exported: Bool,
+}
+
+scoped_imports2: fn(ast_names: names.NameTable, imports: [foundation.ImportDecl], items: [foundation.Item], scope: String, exported: Bool, rows: ^[ScopedImport]) {
+    loop declaration in imports {
+        rows.push(ScopedImport{declaration: declaration.copy(), scope: scope.copy(), exported: exported && declaration.is_pub})
+    }
+    loop item in items {
+        if item == .Module(code_module) && items_mod.ast_module_is_code(code_module) && code_module.body == .Val(body) {
+            mod_name: names.ast_name_text(ast_names, code_module.name)
+            prefix: if scope == "" { mod_name } else { "{scope}.{mod_name}" }
+            scoped_imports2(ast_names, code_module.imports, body, prefix, exported && code_module.is_pub, ^rows)
+        }
+    }
+}
+
+// A file's import aliases by scoped name (`scope.alias`, or `alias` at file
+// scope): a name's id in `names` binds the aliased module's unit row in
+// `rows`.
+ScopedAliases: struct {
+    names: names.NameTable{names.name_column_table()},
+    rows: [Int]{names.name_column()},
+
+    // Binds `name` to `row`, replacing an earlier binding.
+    bind: fn(^self, name: String, row: Int) { names.name_column_set(^self.names, ^self.rows, name, row) }
+
+    // Binds `name` to `row` unless it is bound.
+    bind_first: fn(^self, name: String, row: Int) { names.name_column_set_first(^self.names, ^self.rows, name, row) }
+}
+
+scoped_alias: fn(aliases: ScopedAliases, name: String, scope: String) -> Int? {
+    ^prefix: scope
+    loop prefix != "" {
+        if names.name_column_get(aliases.names, aliases.rows, "{prefix}.{name}") == .Val(index) { return Val(index) }
+        parts: prefix.split(".").to_list()
+        prefix = parts.slice(0, parts.len() - 1).join(".")
+    }
+    names.name_column_get(aliases.names, aliases.rows, name)
 }
 
 // D10(b) of SPEED-500K: a module that imports marker groups is re-lexed
 // whole, and re-parsed when it applies one. Traced as `load.marker_groups.relex`
 // (items: the bytes lexed) and `load.marker_groups.reparse` (items: the
 // module's items), one span per module.
-jet_driver_expand_imported_marker_groups: fn(compilation_names: ^NameTable, modules: ^[JetDriverLoadedModule], edges: ^[SemaRegistrationImportEdge], units: [JetDriverSourceUnit], source_files: [SourceFile], diagnostics: ^[Diagnostic], trace_sink: CompilerTraceSink?) -> Bool {
-    ^raw: [U32:[JetDriverMarkerGroup]]{}
+expand_imported_marker_groups: fn(compilation_names: ^names.NameTable, modules: ^[LoadedModule], edges: ^[shared3.RegistrationImportEdge], units: [SourceUnit], source_files: [source_file.SourceFile], root_policies: [[foundation.PolicyDeclaration]], core_policy_exemption: Int, diagnostics: ^[foundation.Diagnostic], trace_sink: trace.CompilerTraceSink?) -> Bool {
+    ^raw: [U32:[MarkerGroup]]{}
     loop module_index in 0..<modules.len() {
         // Skip lexing files without group declarations.
-        declarations: sema_marker_module_declarations(compilation_names, modules[module_index].program.items, "", false)
+        declarations: shared3.marker_module_declarations(compilation_names, modules[module_index].program.items, "", false)
         has_groups: loop declaration in declarations {
             if declaration.declaration.group != None {
                 break true
@@ -213,18 +226,18 @@ jet_driver_expand_imported_marker_groups: fn(compilation_names: ^NameTable, modu
         } ?? false
         if !has_groups { skip }
         unit: units[modules[module_index].source_unit_index]
-        source: jet_driver_marker_group_source(source_files, unit.path) ?? return false
-        ^groups: [JetDriverMarkerGroup]{}
+        source: marker_group_source(source_files, unit.path) ?? return false
+        ^groups: [MarkerGroup]{}
         ^used_names: modules[module_index].program.used_import_names.copy()
-        group_source: lex_generated(source.bytes())
-        loop tokens in named_marker_groups(group_source.tokens, group_source.tables) {
-            declaration: sema_marker_module_declaration_by_span(modules[module_index].program.items, tokens.name_span) ?? skip
+        group_source: terminators.lex_generated(source.bytes())
+        loop tokens in named_marker_groups_mod.named_marker_groups(group_source.tokens, group_source.tables) {
+            declaration: shared3.marker_module_declaration_by_span(modules[module_index].program.items, tokens.name_span) ?? skip
             members: declaration.group ?? skip
             parts: tokens.name.split(".").to_list()
             scope: parts.slice(0, parts.len() - 1).join(".")
             loop member in members {
-                member_name: ast_name_text(compilation_names, member.name)
-                target: sema_marker_module_target_in_scope(compilation_names, edges, modules[module_index].module_identity, member_name, scope)
+                member_name: names.ast_name_text(compilation_names, member.name)
+                target: marker_modules.marker_module_target_in_scope(compilation_names, edges, modules[module_index].module_identity, member_name, scope)
                 if target.status != "found" || !target.require_export { skip }
                 loop edge in edges {
                     if edge.source_module_identity != modules[module_index].module_identity || edge.target_module_identity != target.module_identity {
@@ -233,16 +246,16 @@ jet_driver_expand_imported_marker_groups: fn(compilation_names: ^NameTable, modu
                     if edge.source_scope != "" && edge.source_scope != scope && !scope.starts_with("{edge.source_scope}.") {
                         skip
                     }
-                    ^alias: ast_name_text(compilation_names, edge.declaration.alias)
+                    ^alias: names.ast_name_text(compilation_names, edge.declaration.alias)
                     if edge.declaration.kind == .Unqualified(module_alias, _, _, _, _) {
-                        alias = ast_name_text(compilation_names, module_alias)
+                        alias = names.ast_name_text(compilation_names, module_alias)
                     }
-                    if member_name.starts_with("{sema_casing_marker_qualifier(alias)}.") && !used_names.contains(alias) {
+                    if member_name.starts_with("{casing.sema_casing_marker_qualifier(alias)}.") && !used_names.contains(alias) {
                         used_names.push(alias)
                     }
                 }
             }
-            groups.push(JetDriverMarkerGroup{tokens: tokens, declaring_module: modules[module_index].module_identity, scope: scope, members: members.copy()})
+            groups.push(MarkerGroup{tokens: tokens, declaring_module: modules[module_index].module_identity, scope: scope, members: members.copy()})
         }
         if groups.len() > 0 { ^_: raw.add(modules[module_index].module_identity.id, groups) }
         modules[module_index].program.used_import_names = used_names
@@ -256,28 +269,28 @@ jet_driver_expand_imported_marker_groups: fn(compilation_names: ^NameTable, modu
     }
     ^order: [Int]{}
     loop module_row in modules {
-        jet_driver_marker_group_dependency_order(module_row.module_identity, indices, edges, ^visited, ^order)
+        marker_group_dependency_order(module_row.module_identity, indices, edges, ^visited, ^order)
     }
     ^complete: true
     loop module_index in order {
-        ^rows: [JetDriverMarkerGroup]{}
-        own: raw.get(modules[module_index].module_identity.id) ?? [JetDriverMarkerGroup]{}
+        ^rows: [MarkerGroup]{}
+        own: raw.get(modules[module_index].module_identity.id) ?? [MarkerGroup]{}
         loop group in own {
             ^row: group.copy()
-            row.tokens.name = jet_driver_marker_group_name("", group.tokens.name)
+            row.tokens.name = marker_group_name("", group.tokens.name)
             rows.push(row)
         }
         loop edge in edges {
             if edge.source_module_identity != modules[module_index].module_identity { skip }
             target_groups: raw.get(edge.target_module_identity.id) ?? skip
-            ^alias: ast_name_text(compilation_names, edge.declaration.alias)
+            ^alias: names.ast_name_text(compilation_names, edge.declaration.alias)
             if edge.declaration.kind == .Unqualified(module_alias, _, _, _, _) {
-                alias = ast_name_text(compilation_names, module_alias)
+                alias = names.ast_name_text(compilation_names, module_alias)
             }
             if edge.source_scope != "" { alias = "{edge.source_scope}.{alias}" }
             loop group in target_groups {
-                qualified: jet_driver_marker_group_name(alias, group.tokens.name)
-                resolved: jet_driver_marker_group_resolve(compilation_names, modules, edges, modules[module_index].module_identity, qualified, edge.source_scope)
+                qualified: marker_group_name(alias, group.tokens.name)
+                resolved: marker_group_resolve(compilation_names, modules, edges, modules[module_index].module_identity, qualified, edge.source_scope)
                 if resolved.status != "found" { skip }
                 ^row: group
                 row.tokens.name = qualified
@@ -288,64 +301,71 @@ jet_driver_expand_imported_marker_groups: fn(compilation_names: ^NameTable, modu
             }
         }
         if rows.len() == 0 { skip }
-        ^groups: [NamedMarkerGroupTokens]{}
-        loop row in rows { groups.push(row.tokens) }
+        ^groups: [named_marker_groups_mod.NamedMarkerGroupTokens]{}
+        loop row in rows { groups.push(row.tokens.copy()) }
         unit: units[modules[module_index].source_unit_index]
-        original: jet_driver_marker_group_source(source_files, unit.path) ?? return false
+        original: marker_group_source(source_files, unit.path) ?? return false
         // The relex reads the source the ordinary parse read: any inline
         // `package: { … }` carrier masked away.
-        source: jet_driver_mask_inline_package(original, jet_driver_inline_package(original))
+        source: mask_inline_package(original, inline_package(original))
         source_bytes: source.bytes()
         if trace_sink == .Val(sink) {
             sink.begin("load.marker_groups.relex", unit.path, module_index, modules.len())
         }
-        ^lexed: if unit.allow_reserved_identifiers { lex_generated(source_bytes) } else { lex(source_bytes) }
-        expanded: expand_named_marker_groups_with_uses(lexed.tokens, ^lexed.tables, groups)
+        ^lexed: if unit.allow_reserved_identifiers { terminators.lex_generated(source_bytes) } else { terminators.lex(source_bytes) }
+        expanded: named_marker_groups_mod.expand_named_marker_groups_with_uses(lexed.tokens, ^lexed.tables, groups)
         if trace_sink == .Val(sink) { sink.end("load.marker_groups.relex", source_bytes.len()) }
         if expanded.uses.len() == 0 { skip }
-        ^bindings: [SemaMarkerModuleBinding]{}
+        ^bindings: [marker_modules.MarkerModuleBinding]{}
         ^used_names: modules[module_index].program.used_import_names.copy()
         loop application in expanded.uses {
             loop row in rows {
                 if row.tokens.name != application.name { skip }
                 loop member in row.members {
-                    member_name: ast_name_text(compilation_names, member.name)
-                    resolved: jet_driver_marker_group_resolve(compilation_names, modules, edges, row.declaring_module, member_name, row.scope)
+                    member_name: names.ast_name_text(compilation_names, member.name)
+                    resolved: marker_group_resolve(compilation_names, modules, edges, row.declaring_module, member_name, row.scope)
                     if resolved.status == "found" && resolved.declaration == .Val(declaration) {
-                        bindings.push(SemaMarkerModuleBinding{name: member_name, application_span: application.span, module_identity: resolved.declaring_module_identity, declaration_span: declaration.name_span})
+                        bindings.push(marker_modules.MarkerModuleBinding{name: member_name, application_span: application.span.copy(), module_identity: resolved.declaring_module_identity.copy(), declaration_span: declaration.name_span.copy()})
                     }
                 }
                 break
             }
             loop edge in edges {
                 if edge.source_module_identity != modules[module_index].module_identity { skip }
-                ^alias: ast_name_text(compilation_names, edge.declaration.alias)
+                ^alias: names.ast_name_text(compilation_names, edge.declaration.alias)
                 if edge.declaration.kind == .Unqualified(module_alias, _, _, _, _) {
-                    alias = ast_name_text(compilation_names, module_alias)
+                    alias = names.ast_name_text(compilation_names, module_alias)
                 }
                 prefix: if edge.source_scope == "" { alias.copy() } else { "{edge.source_scope}.{alias}" }
-                if application.name.starts_with("{sema_casing_marker_qualifier(prefix)}.") && !used_names.contains(alias) {
+                if application.name.starts_with("{casing.sema_casing_marker_qualifier(prefix)}.") && !used_names.contains(alias) {
                     used_names.push(alias)
                 }
             }
         }
-        lexed.tokens = expanded.tokens
-        ^resolved_names: name_table_resolve(compilation_names, lexed.tables.names)
-        name_table_merge_resolved(^compilation_names, lexed.tables.names, ^resolved_names)
-        lexed_sweep_names(^lexed, resolved_names.remap)
+        lexed.tokens = expanded.tokens.copy()
+        ^resolved_names: names.name_table_resolve(compilation_names, lexed.tables.names)
+        names.name_table_merge_resolved(^compilation_names, lexed.tables.names, ^resolved_names)
+        lexer.lexed_sweep_names(^lexed, resolved_names.remap)
         if trace_sink == .Val(sink) {
             sink.begin("load.marker_groups.reparse", unit.path, module_index, modules.len())
         }
-        parsed: ast_merge_late_names(^compilation_names, parse_lexed_with_source(lexed, source_bytes, parser_line_starts(source_bytes)))
+        ^parsed: remap.ast_merge_late_names(^compilation_names, entry.parse_lexed_with_source(lexed, source_bytes, parser.line_starts2(source_bytes)))
         if trace_sink == .Val(sink) {
             sink.end("load.marker_groups.reparse", parsed.program.items.len())
         }
+        // Replay replaces the parsed program, including its lexical policies.
+        // Resolve the new declarations against the same package ladder and
+        // source as the initial parse, before reconciling their reports.
+        if !unit_is_embedded(unit) && modules[module_index].source_unit_index != core_policy_exemption && !has_errors2(parsed.diagnostics) {
+            package_policy: root_policies[unit_policy_row(root_policies, unit.root_index)]
+            ^_: load_policy(^parsed.program, package_policy, unit.path, ^parsed.diagnostics)
+        }
         // Replay replaces initial local-group reports one-for-one; distinct
         // repeats at the same authored span must remain distinct diagnostics.
-        had_errors: jet_driver_has_errors(parsed.diagnostics)
+        had_errors: has_errors2(parsed.diagnostics)
         ^prior_count: diagnostics.len()
         loop diagnostic in parsed.diagnostics.move() {
-            replayed: diagnostic_with_source_path(diagnostic, unit.path, 0)
+            replayed: diagnostic_mod.with_source_path(diagnostic, unit.path, 0)
             loop index in 0..<prior_count {
                 previous: diagnostics[index]
                 if previous.source_path == replayed.source_path && previous.severity == replayed.severity && previous.code == replayed.code && previous.span == replayed.span && previous.what == replayed.what && previous.why == replayed.why && previous.fix == replayed.fix && previous.edit == replayed.edit {
@@ -360,16 +380,16 @@ jet_driver_expand_imported_marker_groups: fn(compilation_names: ^NameTable, modu
             complete = false
             skip
         }
-        ^program: parsed.program
-        program.items = jet_driver_marker_group_items(compilation_names, modules[module_index].program.tables, ^program.tables, modules[module_index].program.items, program.items)
+        ^program: parsed.program.copy()
+        program.items = marker_group_items(compilation_names, modules[module_index].program.tables, ^program.tables, modules[module_index].program.items, program.items)
         // Every loader-synthesized import and its exact edge remains authoritative.
-        program.imports = jet_driver_marker_group_imports(modules[module_index].program.imports, program.imports)
+        program.imports = marker_group_imports(modules[module_index].program.imports, program.imports)
         loop used in used_names {
             if !program.used_import_names.contains(used) { program.used_import_names.push(used) }
         }
-        ^imports: [JetDriverScopedImport]{}
-        jet_driver_scoped_imports(compilation_names, program.imports, program.items, "", true, ^imports)
-        sema_marker_module_bind_program(compilation_names, ^program, bindings)
+        ^imports: [ScopedImport]{}
+        scoped_imports2(compilation_names, program.imports, program.items, "", true, ^imports)
+        shared3.marker_module_bind_program(compilation_names, ^program, bindings)
         modules[module_index].program = program.move()
         loop index in 0..<edges.len() {
             if edges[index].source_module_identity != modules[module_index].module_identity { skip }
@@ -385,4 +405,5 @@ jet_driver_expand_imported_marker_groups: fn(compilation_names: ^NameTable, modu
         }
     }
     complete
+}
 }

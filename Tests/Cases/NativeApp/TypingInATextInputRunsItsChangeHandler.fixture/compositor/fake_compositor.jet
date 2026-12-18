@@ -302,18 +302,21 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
         if name < 1 || name > GLOBALS.len() || GLOBALS[name - 1] != interface {
             fake_fail(^f, "bound global {name} as {interface}")
         }
-        if interface == "wl_compositor" { f.compositor = id }
-        if interface == "wl_shm" {
-            f.shm = id
-            // wl_shm.format: ARGB8888 and XRGB8888, as every compositor.
-            fake_event(^f, id, 0, fake_words([Int]{FORMAT_ARGB8888}))
-            fake_event(^f, id, 0, fake_words([Int]{FORMAT_XRGB8888}))
-        }
-        if interface == "xdg_wm_base" { f.wm_base = id }
-        if interface == "wl_seat" {
-            f.seat = id
-            // capabilities: a pointer and a keyboard.
-            fake_event(^f, id, 0, fake_words([Int]{3}))
+        if interface == {
+            "wl_compositor" -> f.compositor = id
+            "wl_shm" -> {
+                f.shm = id
+                // wl_shm.format: ARGB8888 and XRGB8888, as every compositor.
+                fake_event(^f, id, 0, fake_words([Int]{FORMAT_ARGB8888}))
+                fake_event(^f, id, 0, fake_words([Int]{FORMAT_XRGB8888}))
+            }
+            "xdg_wm_base" -> f.wm_base = id
+            "wl_seat" -> {
+                f.seat = id
+                // capabilities: a pointer and a keyboard.
+                fake_event(^f, id, 0, fake_words([Int]{3}))
+            }
+            else -> {}
         }
         return
     }
@@ -346,25 +349,31 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
         return
     }
     if f.seat != 0 && object == f.seat {
-        if opcode == 0 { f.pointer = fake_u32(body, 0) }
-        if opcode == 1 { f.keyboard = fake_u32(body, 0) }
+        if opcode == {
+            0 -> f.pointer = fake_u32(body, 0)
+            1 -> f.keyboard = fake_u32(body, 0)
+            else -> {}
+        }
         return
     }
     if object == f.surface {
-        if opcode == 1 { f.attached = fake_u32(body, 0) }
-        if opcode == 3 { f.callbacks.push(fake_u32(body, 0)) }
-        if opcode == 6 {
-            if !f.configured {
-                // The initial commit: the first configure, activated.
-                f.configured = true
-                f.serial += 1
-                toplevel: f.toplevel
-                xdg_surface: f.xdg_surface
-                fake_event(^f, toplevel, 0, fake_words([Int]{200, 200, 4, 4}))
-                fake_event(^f, xdg_surface, 0, fake_words([Int]{f.serial}))
-                return
+        if opcode == {
+            1 -> f.attached = fake_u32(body, 0)
+            3 -> f.callbacks.push(fake_u32(body, 0))
+            6 -> {
+                if !f.configured {
+                    // The initial commit: the first configure, activated.
+                    f.configured = true
+                    f.serial += 1
+                    toplevel: f.toplevel
+                    xdg_surface: f.xdg_surface
+                    fake_event(^f, toplevel, 0, fake_words([Int]{200, 200, 4, 4}))
+                    fake_event(^f, xdg_surface, 0, fake_words([Int]{f.serial}))
+                    return
+                }
+                fake_commit(^f)
             }
-            fake_commit(^f)
+            else -> {}
         }
     }
 }

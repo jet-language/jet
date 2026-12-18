@@ -1,0 +1,110 @@
+// The hand arm of the url_query grammar pair (Tools/Perf/GrammarPair.jet):
+// core.net.url's pre-cutover hand-written `parse_qsl` `&`/`=` query splitter
+// (before Core/Net/URL.jet moved onto `QueryList` in Core/Net/Syntax/URL.jet),
+// run N times over the corpus. Grammar/main.jet reads the same corpus through
+// `QueryList`, and both print the exact same digest.
+use {
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+RawPair: struct {
+    key: String,
+    value: String,
+}
+
+index_of: fn(raw: [U8], target: Int) -> Int {
+    loop i in 0..<raw.len() {
+        if Int{raw[i]} == target { return i }
+    }
+    -1
+}
+
+slice_str: fn(raw: [U8], start: Int, end: Int) -> String {
+    if start >= end { return "" }
+    String.from_bytes(raw.slice(start, end)) !! ""
+}
+
+// copy: pre-cutover Core/Net/URL.jet `parse_qsl` raw pair splitter.
+parse_qsl_raw: fn(query_text: String) -> [RawPair] {
+    ^rows: [RawPair]{}
+    raw: query_text.bytes()
+    if raw.len() == 0 { return rows }
+    ^start: 0
+    if raw[0] == (U8{63}) { start = 1 }
+    ^i: start
+    loop i <= raw.len() {
+        if i == raw.len() || raw[i] == (U8{38}) {
+            piece: raw.slice(start, i)
+            if piece.len() > 0 {
+                eq: index_of(piece, 61)
+                if eq >= 0 {
+                    rows.push(RawPair{key: slice_str(piece, 0, eq), value: slice_str(piece, eq + 1, piece.len())})
+                } else {
+                    rows.push(RawPair{key: slice_str(piece, 0, piece.len()), value: ""})
+                }
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    rows
+}
+
+corpus_lines: fn(raw: String) -> [String] {
+    ^lines: [String]{}
+    loop line in raw.split("\n") {
+        if line != "" { lines.push(line) }
+    }
+    lines
+}
+
+read_all: fn(lines: [String]) -> [[RawPair]] {
+    ^out: [[RawPair]]{}
+    loop line in lines { out.push(parse_qsl_raw(line)) }
+    out
+}
+
+pair_sum: fn(rows: [[RawPair]]) -> Int {
+    ^sum: 0
+    loop row in rows { sum += row.len() }
+    sum
+}
+
+mix: fn(hash: Int, s: String) -> Int {
+    ^h: hash
+    loop b in s.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [[RawPair]]) -> String {
+    ^pairs: 0
+    ^hash: 7
+    loop row in rows {
+        hash = mix(hash, "R:{row.len()}")
+        loop p in row {
+            pairs += 1
+            hash = mix(hash, p.key)
+            hash = mix(hash, p.value)
+        }
+    }
+    "queries {rows.len()} pairs {pairs} hash {hash}"
+}
+
+run: fn(args: Args) {
+    raw: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    lines: corpus_lines(raw)
+    first: read_all(lines)
+    per_pass: pair_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += pair_sum(read_all(lines))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

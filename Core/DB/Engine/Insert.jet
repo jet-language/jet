@@ -6,14 +6,11 @@
 // sqlite3IndexAffinityStr Where's; sqlite3OpenTableAndIndices and
 // sqlite3AutoincrementEnd are Delete's, which DELETE calls too.
 //
-// This build of the engine has no triggers, foreign-key enforcement,
-// upsert, RETURNING or writable virtual tables, and no
-// SQLITE_ENABLE_NULL_TRIM or SQLITE_ENABLE_PREUPDATE_HOOK: the trigger
-// list is always empty, so no replace triggers are coded and no
-// uniqueness recheck follows them; an ON CONFLICT clause is an error; a
-// view or virtual table is read-only, so the VIEW and VUpdate paths are
-// not needed. The transfer optimization (xferOptimization) is not part of
-// this build: INSERT INTO t1 SELECT * FROM t2 runs through the
+// This build of the engine has no upsert, RETURNING or writable virtual
+// tables, and no SQLITE_ENABLE_NULL_TRIM or SQLITE_ENABLE_PREUPDATE_HOOK:
+// an ON CONFLICT clause is an error. An INSERT into a view runs only its
+// INSTEAD OF triggers. The transfer optimization (xferOptimization) is
+// not part of this build: INSERT INTO t1 SELECT * FROM t2 runs through the
 // coroutine like any other INSERT ... SELECT, with the same result.
 // VdbeComment, VdbeCoverage, sqlite3VdbeVerifyAbortable and
 // sqlite3VdbeReleaseRegisters code nothing.
@@ -411,6 +408,26 @@ generate_constraint_checks: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, a_reg_idx: [In
         p.f.i_self_tab = 0
     }
 
+    // A REPLACE that deletes rows fires their DELETE triggers (with
+    // recursive triggers) and foreign key actions, which may put back a
+    // conflicting row: count the deletes in reg_trig_cnt, and when there
+    // were any, run the uniqueness checks again after the last of them.
+    ^trigger: -1
+    ^reg_trig_cnt: 0
+    ^lbl_recheck_ok: 0
+    ^addr_recheck: 0
+    ^n_replace_trig: 0
+    if p.db.flags & (conn.SQLITE_REC_TRIGGERS | conn.SQLITE_FOREIGN_KEYS) != 0 {
+        if p.db.flags & conn.SQLITE_REC_TRIGGERS != 0 { trigger = dl.triggers_exist(^p, a, t, op: tk.TK_DELETE, changes: -1).list }
+        if trigger >= 0 || dl.fk_required(p.db, t, changes: None, chng_rowid: false) != 0 {
+            p.f.n_mem += 1
+            reg_trig_cnt = p.f.n_mem
+            _: cg.op2(^p, opc.OP_INTEGER, 0, reg_trig_cnt)
+            lbl_recheck_ok = cg.v_make_label(^p)
+            addr_recheck = lbl_recheck_ok
+        }
+    }
+
     // The rowid constraint: a changed rowid must not exist already. When it
     // is REPLACE but the other constraints are not, it runs after them.
     ^ipk_top: 0
@@ -431,8 +448,15 @@ generate_constraint_checks: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, a_reg_idx: [In
         }
         _: cg.op3(^p, opc.OP_NOT_EXISTS, i_data_cur, addr_rowid_ok, reg_new_data)
         if on_error == ast.OE_REPLACE {
-            // The new row overwrites the table entry; its index entries go.
-            if p.db.tables[t].index >= 0 {
+            if reg_trig_cnt != 0 {
+                // The old row goes through the whole delete.
+                cg.multi_write(^p)
+                dl.generate_row_delete(^p, ^a, t, trigger, i_data_cur, i_idx_cur, reg_new_data, 1, false, ast.OE_REPLACE, we.ONEPASS_SINGLE, -1)
+                _: cg.op2(^p, opc.OP_ADD_IMM, reg_trig_cnt, 1)
+                n_replace_trig += 1
+            } else if p.db.tables[t].index >= 0 {
+                // The new row overwrites the table entry; its index
+                // entries go.
                 cg.multi_write(^p)
                 dl.generate_row_index_delete(^p, ^a, t, i_data_cur, i_idx_cur, None, -1)
             }
@@ -512,14 +536,16 @@ generate_constraint_checks: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, a_reg_idx: [In
         }
 
         // A REPLACE on the PRIMARY KEY of a WITHOUT ROWID table with no
-        // other index needs no collision check: the insert overwrites.
-        if k == 0 && idx < 0 && cur == pk && on_error == ast.OE_REPLACE {
+        // other index needs no collision check: the insert overwrites,
+        // unless the overwritten row must be deleted for its DELETE
+        // triggers or foreign keys.
+        if k == 0 && idx < 0 && cur == pk && on_error == ast.OE_REPLACE && (p.db.flags & conn.SQLITE_REC_TRIGGERS == 0 || dl.triggers_exist(^p, a, t, op: tk.TK_DELETE, changes: -1).list < 0) && (p.db.flags & conn.SQLITE_FOREIGN_KEYS == 0 || (p.db.tables[t].fkey < 0 && dl.fk_references(p.db, t) < 0)) {
             cg.v_resolve_label(^p, addr_unique_ok)
             skip
         }
 
         n_key_col: p.db.indexes[cur].n_key_col
-        _: cg.op4_int(^p, opc.OP_NO_CONFLICT, i_this_cur, addr_unique_ok, reg_idx, n_key_col)
+        addr_conflict_ck: cg.op4_int(^p, opc.OP_NO_CONFLICT, i_this_cur, addr_unique_ok, reg_idx, n_key_col)
 
         // The key of the conflicting row.
         reg_r: if cur == pk { reg_idx } else { cg.get_temp_range(^p, n_pk_field) }
@@ -564,8 +590,34 @@ generate_constraint_checks: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, a_reg_idx: [In
         if on_error == ast.OE_ROLLBACK || on_error == ast.OE_ABORT || on_error == ast.OE_FAIL {
             cg.unique_constraint(^p, on_error, cur)
         } else if on_error == ast.OE_IGNORE { _: cg.goto(^p, ignore_dest) } else {
+            n_conflict_ck: cg.v_current_addr(p) - addr_conflict_ck
+            if reg_trig_cnt != 0 {
+                cg.multi_write(^p)
+                n_replace_trig += 1
+            }
+            if trigger >= 0 && is_update { _: cg.op1(^p, opc.OP_CURSOR_LOCK, i_data_cur) }
             e_mode: if cur == pk { we.ONEPASS_SINGLE } else { we.ONEPASS_OFF }
-            dl.generate_row_delete(^p, ^a, t, i_data_cur, i_idx_cur, reg_r, n_pk_field, false, e_mode, i_this_cur)
+            dl.generate_row_delete(^p, ^a, t, trigger, i_data_cur, i_idx_cur, reg_r, n_pk_field, false, ast.OE_REPLACE, e_mode, i_this_cur)
+            if trigger >= 0 && is_update { _: cg.op1(^p, opc.OP_CURSOR_UNLOCK, i_data_cur) }
+            if reg_trig_cnt != 0 {
+                // After the delete's triggers, check the new row against
+                // this index again: a copy of the conflict check whose
+                // jumps go to the next recheck.
+                _: cg.op2(^p, opc.OP_ADD_IMM, reg_trig_cnt, 1)
+                addr_bypass: cg.op0(^p, opc.OP_GOTO)
+                cg.v_resolve_label(^p, lbl_recheck_ok)
+                lbl_recheck_ok = cg.v_make_label(^p)
+                if p.db.indexes[cur].part_idx_where >= 0 { _: cg.op2(^p, opc.OP_IS_NULL, reg_idx - 1, lbl_recheck_ok) }
+                loop addr in addr_conflict_ck..<(addr_conflict_ck + n_conflict_ck) {
+                    x: p.f.v.ops[addr].copy()
+                    if x.opcode == opc.OP_IDX_ROWID { skip }
+                    p2: if opc.OP_PROPERTIES[x.opcode] & opc.OPFLG_JUMP != 0 { lbl_recheck_ok } else { x.p2 }
+                    _: cg.op4(^p, x.opcode, x.p1, p2, x.p3, x.p4)
+                    cg.v_change_p5(^p, x.p5)
+                }
+                cg.unique_constraint(^p, ast.OE_ABORT, cur)
+                cg.v_jump_here(^p, addr_bypass)
+            }
             seen_replace = true
         }
         cg.v_resolve_label(^p, addr_unique_ok)
@@ -576,6 +628,21 @@ generate_constraint_checks: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, a_reg_idx: [In
     if ipk_top != 0 {
         _: cg.goto(^p, ipk_top)
         cg.v_jump_here(^p, ipk_bottom)
+    }
+
+    // The recheck after REPLACE deletes: the rowid, then (falling through
+    // from the rowid check, or directly) each index's copied check.
+    if n_replace_trig > 0 {
+        _: cg.op2(^p, opc.OP_IF_NOT, reg_trig_cnt, lbl_recheck_ok)
+        if pk < 0 {
+            if is_update {
+                _: cg.op3(^p, opc.OP_EQ, reg_new_data, addr_recheck, reg_old_data)
+                cg.v_change_p5(^p, conn.CMP_NOTNULL)
+            }
+            _: cg.op3(^p, opc.OP_NOT_EXISTS, i_data_cur, addr_recheck, reg_new_data)
+            cg.rowid_constraint(^p, ast.OE_ABORT, t)
+        } else { _: cg.goto(^p, addr_recheck) }
+        cg.v_resolve_label(^p, lbl_recheck_ok)
     }
 
     // The table record.
@@ -671,13 +738,17 @@ insert_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, select: Int, list: Int, col
     if g.view_get_column_names(^p, ^a, t) != 0 {
         return
     }
-    if dl.is_read_only(p, ^a, t) {
+    trig: dl.triggers_exist(^p, a, t, op: tk.TK_INSERT, changes: -1)
+    trigger: trig.list
+    tmask: trig.mask
+    is_view: p.db.tables[t].tab_type == conn.TABTYP_VIEW
+    if dl.is_read_only(p, ^a, t, trigger) {
         return
     }
 
     cg.get_vdbe(^p)
     if a.ctx.nested == 0 { cg.v_count_changes(^p) }
-    cg.begin_write_operation(^p, ^a, select >= 0, i_db)
+    cg.begin_write_operation(^p, ^a, select >= 0 || trigger >= 0, i_db)
 
     // The AUTOINCREMENT counter, read from sqlite_sequence.
     reg_autoinc: autoinc_begin(^p, ^a, i_db, t)
@@ -753,7 +824,7 @@ insert_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, select: Int, list: Int, col
         cg.v_end_coroutine(^p, reg_yield)
         cg.v_jump_here(^p, addr_top - 1)
         n_column = ast.list_len(a, a.selects[select].elist)
-        if reads_table(p, i_db, t) { use_temp_table = true }
+        if trigger >= 0 || reads_table(p, i_db, t) { use_temp_table = true }
         if use_temp_table {
             src_tab = p.f.n_tab
             p.f.n_tab += 1
@@ -820,22 +891,30 @@ insert_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, select: Int, list: Int, col
         _: cg.op2(^p, opc.OP_INTEGER, 0, reg_row_count)
     }
 
-    // Open the table and its indices; a register for each index record
-    // and, last, the table record.
-    opened: dl.open_table_and_indices(^p, ^a, t, opc.OP_OPEN_WRITE, 0, -1, None)
-    i_data_cur: opened.data_cur
-    i_idx_cur: opened.idx_cur
+    // Open the table and its indices, unless it is a view; a register for
+    // each index record and, last, the table record.
+    ^i_data_cur: 0
+    ^i_idx_cur: 0
     ^a_reg_idx: [Int]{}
-    ^ix: p.db.tables[t].index
-    loop ix >= 0 {
+    if !is_view {
+        opened: dl.open_table_and_indices(^p, ^a, t, opc.OP_OPEN_WRITE, 0, -1, None)
+        i_data_cur = opened.data_cur
+        i_idx_cur = opened.idx_cur
+        ^ix: p.db.tables[t].index
+        loop ix >= 0 {
+            p.f.n_mem += 1
+            a_reg_idx.push(p.f.n_mem)
+            p.f.n_mem += p.db.indexes[ix].n_column
+            ix = p.db.indexes[ix].next
+        }
         p.f.n_mem += 1
         a_reg_idx.push(p.f.n_mem)
-        p.f.n_mem += p.db.indexes[ix].n_column
-        ix = p.db.indexes[ix].next
     }
-    p.f.n_mem += 1
-    a_reg_idx.push(p.f.n_mem)
     if upsert >= 0 {
+        if is_view {
+            ast.error(^a, "cannot UPSERT a view")
+            return
+        }
         ast.error(^a, "ON CONFLICT DO UPDATE (upsert) is not supported in this build")
         return
     }
@@ -873,7 +952,12 @@ insert_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, select: Int, list: Int, col
                 // A VIRTUAL column has no slot in the record.
                 i_reg_store -= 1
                 skip
-            } else if col_flags & conn.COLFLAG_STORED != 0 { skip } else if column < 0 {
+            } else if col_flags & conn.COLFLAG_STORED != 0 {
+                // A STORED column is computed later; a BEFORE trigger sees
+                // it NULL.
+                if tmask & ast.TRIGGER_BEFORE != 0 { _: cg.op1(^p, opc.OP_SOFT_NULL, store) }
+                skip
+            } else if column < 0 {
                 // A hidden column not named gets its default.
                 dflt: cat.column_expr(p.db, a, t, i)
                 ex.expr_code_factorable(^p, ^a, dflt, store)
@@ -909,40 +993,69 @@ insert_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, select: Int, list: Int, col
         }
     }
 
-    // The new rowid: the one given, or OP_NewRowid when it is NULL or
-    // there is none.
+    // The BEFORE and INSTEAD OF triggers see the new row as NEW: its rowid
+    // (-1 while it has none) and then its columns.
     end_of_loop: cg.v_make_label(^p)
-    ^append_flag: false
-    if ipk_column >= 0 {
-        if use_temp_table { _: cg.op3(^p, opc.OP_COLUMN, src_tab, ipk_column, reg_rowid) } else if select < 0 {
-            ipk: ast.list_expr(a, list, ipk_column)
-            if a.exprs[ipk].op == tk.TK_NULL {
-                _: cg.op3(^p, opc.OP_NEW_ROWID, i_data_cur, reg_rowid, reg_autoinc)
-                append_flag = true
-            } else { ex.expr_code(^p, ^a, ipk, reg_rowid) }
-        }
-        if !append_flag {
-            addr1: cg.op1(^p, opc.OP_NOT_NULL, reg_rowid)
-            _: cg.op3(^p, opc.OP_NEW_ROWID, i_data_cur, reg_rowid, reg_autoinc)
+    if tmask & ast.TRIGGER_BEFORE != 0 {
+        reg_cols: cg.get_temp_range(^p, n_col + 1)
+        if ipk_column < 0 { _: cg.op2(^p, opc.OP_INTEGER, -1, reg_cols) } else {
+            if use_temp_table { _: cg.op3(^p, opc.OP_COLUMN, src_tab, ipk_column, reg_cols) } else { ex.expr_code(^p, ^a, ast.list_expr(a, list, ipk_column), reg_cols) }
+            addr1: cg.op1(^p, opc.OP_NOT_NULL, reg_cols)
+            _: cg.op2(^p, opc.OP_INTEGER, -1, reg_cols)
             cg.v_jump_here(^p, addr1)
-            _: cg.op1(^p, opc.OP_MUST_BE_INT, reg_rowid)
+            _: cg.op1(^p, opc.OP_MUST_BE_INT, reg_cols)
         }
-    } else if without_rowid { _: cg.op2(^p, opc.OP_NULL, 0, reg_rowid) } else {
-        _: cg.op3(^p, opc.OP_NEW_ROWID, i_data_cur, reg_rowid, reg_autoinc)
-        append_flag = true
+        _: cg.op3(^p, opc.OP_COPY, reg_rowid + 1, reg_cols + 1, p.db.tables[t].n_nv_col - 1)
+        if tflags & ast.TF_HAS_GENERATED != 0 { compute_generated_columns(^p, ^a, reg_cols + 1, t) }
+        // A view has no affinities: an INSTEAD OF trigger sees the values
+        // as given.
+        if !is_view { table_affinity(^p, t, reg_cols + 1) }
+        dl.code_row_trigger(^p, ^a, trigger, op: tk.TK_INSERT, changes: -1, tr_tm: ast.TRIGGER_BEFORE, t: t, reg: reg_cols - n_col - 1, orconf: on_error, ignore_jump: end_of_loop)
+        cg.release_temp_range(^p, reg_cols, n_col + 1)
     }
-    // autoIncStep: track the largest rowid.
-    if reg_autoinc > 0 { _: cg.op2(^p, opc.OP_MEM_MAX, reg_autoinc, reg_rowid) }
 
-    // The generated columns, which may use the rowid.
-    if tflags & ast.TF_HAS_GENERATED != 0 { compute_generated_columns(^p, ^a, reg_rowid + 1, t) }
+    // A view's row is not written.
+    if !is_view {
+        // The new rowid: the one given, or OP_NewRowid when it is NULL or
+        // there is none.
+        ^append_flag: false
+        if ipk_column >= 0 {
+            if use_temp_table { _: cg.op3(^p, opc.OP_COLUMN, src_tab, ipk_column, reg_rowid) } else if select < 0 {
+                ipk: ast.list_expr(a, list, ipk_column)
+                if a.exprs[ipk].op == tk.TK_NULL {
+                    _: cg.op3(^p, opc.OP_NEW_ROWID, i_data_cur, reg_rowid, reg_autoinc)
+                    append_flag = true
+                } else { ex.expr_code(^p, ^a, ipk, reg_rowid) }
+            }
+            if !append_flag {
+                addr1: cg.op1(^p, opc.OP_NOT_NULL, reg_rowid)
+                _: cg.op3(^p, opc.OP_NEW_ROWID, i_data_cur, reg_rowid, reg_autoinc)
+                cg.v_jump_here(^p, addr1)
+                _: cg.op1(^p, opc.OP_MUST_BE_INT, reg_rowid)
+            }
+        } else if without_rowid { _: cg.op2(^p, opc.OP_NULL, 0, reg_rowid) } else {
+            _: cg.op3(^p, opc.OP_NEW_ROWID, i_data_cur, reg_rowid, reg_autoinc)
+            append_flag = true
+        }
+        // autoIncStep: track the largest rowid.
+        if reg_autoinc > 0 { _: cg.op2(^p, opc.OP_MEM_MAX, reg_autoinc, reg_rowid) }
 
-    // Check the constraints and write the row.
-    is_replace: generate_constraint_checks(^p, ^a, t, a_reg_idx, i_data_cur, i_idx_cur, reg_ins, 0, ipk_column >= 0, on_error, end_of_loop, None)
-    b_use_seek: !is_replace || !aux.has_sub_program(p.f.v)
-    complete_insertion(^p, a, t, i_data_cur, i_idx_cur, reg_ins, a_reg_idx, 0, append_flag, b_use_seek)
+        // The generated columns, which may use the rowid.
+        if tflags & ast.TF_HAS_GENERATED != 0 { compute_generated_columns(^p, ^a, reg_rowid + 1, t) }
+
+        // Check the constraints and write the row.
+        is_replace: generate_constraint_checks(^p, ^a, t, a_reg_idx, i_data_cur, i_idx_cur, reg_ins, 0, ipk_column >= 0, on_error, end_of_loop, None)
+        if p.db.flags & conn.SQLITE_FOREIGN_KEYS != 0 { dl.fk_check(^p, ^a, t, reg_old: 0, reg_new: reg_ins, changes: None, chng_rowid: false) }
+        b_use_seek: !is_replace || !aux.has_sub_program(p.f.v)
+        complete_insertion(^p, a, t, i_data_cur, i_idx_cur, reg_ins, a_reg_idx, 0, append_flag, b_use_seek)
+    }
 
     if reg_row_count != 0 { _: cg.op2(^p, opc.OP_ADD_IMM, reg_row_count, 1) }
+
+    // The AFTER triggers.
+    if trigger >= 0 {
+        dl.code_row_trigger(^p, ^a, trigger, op: tk.TK_INSERT, changes: -1, tr_tm: ast.TRIGGER_AFTER, t: t, reg: reg_data - 2 - n_col, orconf: on_error, ignore_jump: end_of_loop)
+    }
 
     // The bottom of the insertion loop.
     cg.v_resolve_label(^p, end_of_loop)

@@ -2,98 +2,377 @@
 // byte spans, interned spellings, literal facts, nested string token streams,
 // and diagnostics.
 use {
-    jet_foundation.[
-        ASTTables,
-        AppliedRuleApplication,
-        Diagnostic,
-        DiagnosticFixApplicability,
-        ElseArmLayout,
-        ElseArmSpan,
-        ExprNode,
-        Marker,
-        PolicyDeclaration,
-        Span,
-        StmtNode,
-        TextEdit,
-        diagnostic_from_registry,
-        diagnostic_with_edit,
-        diagnostic_with_edit_grade,
-        diagnostic_with_label,
-        Name,
-        name_empty,
-        name_index,
-        name_start,
-    ]
-    jet_lexer.[
-        StringPart,
-        TOKEN_BLOCK_COMMENT,
-        TOKEN_BREAK,
-        TOKEN_CHAR,
-        TOKEN_COLON,
-        TOKEN_COMMA,
-        TOKEN_EOF,
-        TOKEN_FLOAT,
-        TOKEN_GT,
-        TOKEN_HASH,
-        TOKEN_INT,
-        TOKEN_KW_ENUM,
-        TOKEN_KW_FN,
-        TOKEN_KW_IF,
-        TOKEN_KW_IMPL,
-        TOKEN_KW_IN,
-        TOKEN_KW_LOOP,
-        TOKEN_KW_MODULE,
-        TOKEN_KW_PRIV,
-        TOKEN_KW_STRUCT,
-        TOKEN_KW_USE,
-        TOKEN_IDENT,
-        TOKEN_LBRACE,
-        TOKEN_LBRACKET,
-        TOKEN_LINE_COMMENT,
-        TOKEN_LPAREN,
-        TOKEN_LT,
-        TOKEN_NULL,
-        TOKEN_PREP,
-        TOKEN_RAW_STRING,
-        TOKEN_RBRACE,
-        TOKEN_RBRACKET,
-        TOKEN_RETURN,
-        TOKEN_RPAREN,
-        TOKEN_SELF,
-        TOKEN_SEMI,
-        TOKEN_SHR,
-        TOKEN_STRING,
-        TOKEN_UNIFIED_ARROW,
-        TOKEN_UNIT_NUMBER,
-        Token,
-        TokenTables,
-        text_reading_diagnostics,
-        token_decimal,
-        token_decoded,
-        token_find_name,
-        token_integer,
-        token_intern_name,
-        token_interpolations,
-        token_local_name,
-        token_name_text,
-        token_string_part_count,
-        token_string_parts,
-        token_suffix,
-        token_suffix_name,
-        token_is_authored_semicolon,
-        token_synthetic,
-        token_text,
-    ]
+    foundation: jet_foundation.common
+    lexer: jet_lexer.shared
+}
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    diagnostics_mod: jet_foundation.diagnostics
+    items: jet_foundation.items
+    names_mod: jet_foundation.names
+    payload: jet_lexer.payload
+    tokens: jet_lexer.tokens
 }
 
-JetParserState: struct {
-    tokens: [Token],
+WordIds: struct {
+    id_pass: Int{-1},
+    id_not: Int{-1},
+    id_f: Int{-1},
+    id_and: Int{-1},
+    id_or: Int{-1},
+    id_is: Int{-1},
+    id_while: Int{-1},
+    id_for: Int{-1},
+    id_elif: Int{-1},
+    id_import: Int{-1},
+    id_def: Int{-1},
+    id_function: Int{-1},
+    id_val: Int{-1},
+    id_run: Int{-1},
+    id_skip: Int{-1},
+    id_after: Int{-1},
+    id_group: Int{-1},
+}
+
+word_id_of: fn(tables: lexer.TokenTables, text: String) -> Int {
+    if lexer.token_find_name(tables, text) == .Val(id) { names_mod.name_index(id) } else { -1 }
+}
+
+// A top-level unit (item or script statement) starting at byte `start`
+// numbers its nodes from `start << PARSER_NODE_UNIT_BITS`: the ids depend on
+// the unit's place in the file, not on which chunk parsed it. Units start at
+// least one byte apart, so ids stay unique while a unit has fewer than
+// 2&&PARSER_NODE_UNIT_BITS nodes per source byte.
+NODE_UNIT_BITS: 24
+
+// Whether the identifier `token` is a template paste `#{name}`, which the
+// lexer reads as one word. A marker group's replayed member names carry the
+// group's `#` span, so past the `#` byte the word itself decides.
+template_paste: fn(state: shared.State, token: lexer.Token) -> Bool {
+    shared.source_byte(state, token.span.start) == 35 && shared.text2(state, token).starts_with("#{{")
+}
+
+report_paste_outside_template: fn(state: ^shared.State, token: lexer.Token) {
+    paste: shared.text2(state, token)
+    state.diagnostics.push(diagnostics_mod.diagnostic_from_registry("E0003", Val(token.span), "`{paste}` pastes a template binding outside a template", "only a derive or marker template splices a binding's name into the code it generates", "write the name itself, or move this code into a derive or marker template"))
+}
+
+// Whether the identifier `token` is a word the lexer read with a paste glued
+// to its letters (`get_#{field}`, `#{field}_value`, `#{a}#{b}`). Only a word
+// with a `{` byte reads its text.
+glued_paste: fn(state: shared.State, token: lexer.Token) -> Bool {
+    if state.sources.len() == 0 { return false }
+    source: state.sources[0]
+    lo: token.span.start - state.source_offset
+    hi: token.span.end - state.source_offset
+    if lo < 0 || hi > source.len() { return false }
+    ^brace: lo
+    loop brace < hi && source[brace] != (U8{123}) { brace += 1 }
+    if brace == hi { return false }
+    text: shared.text2(state, token)
+    if !text.contains("#{{") { return false }
+    !text.starts_with("#{{") || !text.ends_with("}}") || text.slice(2, text.len()).contains("#{{")
+}
+
+report_glued_paste: fn(state: ^shared.State, token: lexer.Token) {
+    word: shared.text2(state, token)
+    state.diagnostics.push(diagnostics_mod.diagnostic_from_registry("E0003", Val(token.span), "`{word}` glues a paste onto letters", "a paste `#{{…}}` stands for a whole name; it never joins the letters beside it, so `pkg#1.4` and `[Int#4]` keep their meaning", "build the name as a string first, as in `method: \"get_{{field.name}}\"`, then paste `#{{method}}`"))
+}
+
+// A `;` means a line break, so the lexer lands an accepted one
+// as the zero-width terminator a line break leaves, at the `;` itself and
+// marked as authored (token_authored_semicolon); token_is_authored_semicolon
+// tells it from a line break's. Whether `span`, where the parse refuses what
+// it found, is the authored `;` at the cursor:
+authored_semicolon_span: fn(state: ^shared.State, span: foundation.Span) -> Bool {
+    token: shared.current2(^state)
+    tokens.token_is_authored_semicolon(token) && token.span.start == span.start
+}
+
+// Resume after a fatal error found inside the construct that began at token
+// index `start`: put the cursor back where the error was found. An abort from
+// before `start` belongs to an outer loop.
+take_abort: fn(state: ^shared.State, start: Int) -> Bool {
+    if !shared.aborting(^state) || state.abort_position < start { return false }
+    state.abort_mark = 0
+    state.position = state.abort_position
+    state.pending_type_gt = false
+    true
+}
+
+closer_text: fn(kind: Int) -> String {
+    if kind == lexer.TOKEN_LPAREN { return ")" }
+    if kind == lexer.TOKEN_LBRACKET { return "]" }
+    "}}"
+}
+
+// The innermost bracket opened before the cursor and not yet closed.
+innermost_open_delimiter: fn(state: shared.State) -> lexer.Token? {
+    ^depth: 0
+    ^index: state.position - 1
+    loop index >= 0 {
+        token: state.tokens[index]
+        if {
+            shared.is_closer(token.kind) -> depth += 1
+            token.kind == lexer.TOKEN_LPAREN || token.kind == lexer.TOKEN_LBRACKET || token.kind == lexer.TOKEN_LBRACE -> {
+                if depth == 0 { return Val(token) }
+                depth -= 1
+            }
+            else -> {}
+        }
+        index -= 1
+    }
+    None
+}
+
+error_within: fn(state: shared.State, start: Int, end: Int) -> Bool {
+    loop diagnostic in state.diagnostics {
+        if diagnostic.severity == 1 && diagnostic.span == .Val(span) && span.start >= start && span.start < end {
+            return true
+        }
+    }
+    false
+}
+
+// E0083 for the `{` that a `}` left of its line closes too early.
+report_misindented_close: fn(state: ^shared.State, opener: lexer.Token, close: lexer.Token, opener_start: Int, indent: Int) {
+    opener_line: shared.line_number_of(state, opener.span.start)
+    close_line: shared.line_number_of(state, close.span.start)
+    size: shared.source_end_offset(state)
+    ^insert_line: opener_line + 1
+    loop insert_line < close_line {
+        local: insert_line - 1 - state.line_base
+        if local < 0 || local >= state.line_starts.len() { break }
+        start: state.line_starts[local]
+        width: shared.line_indent_width(state, start)
+        blank: start + width >= size || shared.is_space_byte(shared.source_byte(state, start + width))
+        if !blank && width <= indent { break }
+        insert_line += 1
+    }
+    at_local: insert_line - 1 - state.line_base
+    at: if at_local >= 0 && at_local < state.line_starts.len() { state.line_starts[at_local] } else { size }
+    head: line_head_keyword(state, opener_start + indent)
+    named: if head == "" { "`{{`" } else { "the `{head}`" }
+    what: "{named} opened on line {opener_line} is never closed"
+    why: "the `}}` on line {close_line} sits left of {named} on line {opener_line}, so it closes an outer block and leaves {named} without its own `}}`"
+    fix: "add `}}` before line {insert_line}, the first line back at the indentation of {named}"
+    diagnostic: diagnostics_mod.diagnostic_from_registry("E0083", Val(opener.span), what, why, fix)
+    labeled: diagnostic_mod.with_label(diagnostic, close.span, "this `}}` closes an outer block")
+    edit: foundation.TextEdit{span: foundation.Span{start: at, end: at}, new_text: "{shared.source_slice(state, opener_start, opener_start + indent)}}}\n"}
+    state.diagnostics.push(diagnostic_mod.with_edit_grade(labeled, edit, foundation.FixApplicability.Suggested, DiagnosticFixSafety.NeedsReview))
+}
+
+// The keyword that opens a block at `offset` (`if`, `else`, `loop`, `match`),
+// or "" when the line opens with anything else.
+line_head_keyword: fn(state: shared.State, offset: Int) -> String {
+    ^end: offset
+    limit: shared.source_end_offset(state)
+    loop end < limit && is_word_byte(shared.source_byte(state, end)) { end += 1 }
+    word: shared.source_slice(state, offset, end)
+    if word == "if" || word == "else" || word == "loop" || word == "match" { word } else { "" }
+}
+
+is_word_byte: fn(byte: Int) -> Bool {
+    (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || (byte >= 48 && byte <= 57) || byte == 95
+}
+
+// The source between two recorded pieces may hold only the chain's own
+// connectors (`if`, `else`, `->`); anything else, such as a comment, would be
+// dropped by the rebuilt table.
+branch_gap_is_connector: fn(state: shared.State, start: Int, end: Int) -> Bool {
+    ^index: start
+    loop index < end {
+        if shared.is_space_byte(shared.source_byte(state, index)) {
+            index += 1
+            skip
+        }
+        word_start: index
+        loop index < end && !shared.is_space_byte(shared.source_byte(state, index)) { index += 1 }
+        word: shared.source_slice(state, word_start, index)
+        if word != "if" && word != "else" && word != "->" { return false }
+    }
+    true
+}
+
+// Trimmed byte range of one authored piece starting at or after `cursor`, or
+// None when the pieces are out of order, overrun the construct, or are
+// separated by more than connectors. The caller advances `cursor` to
+// `piece.end`.
+take_branch_piece: fn(state: shared.State, piece: foundation.Span, cursor: Int, end: Int) -> foundation.Span? {
+    if piece.start < cursor || piece.end < piece.start || piece.end > end { return None }
+    if !branch_gap_is_connector(state, cursor, piece.start) { return None }
+    ^start: piece.start
+    ^stop: piece.end
+    loop start < stop && shared.is_space_byte(shared.source_byte(state, start)) { start += 1 }
+    loop stop > start && shared.is_space_byte(shared.source_byte(state, stop - 1)) { stop -= 1 }
+    Val(foundation.Span{start: start, end: stop})
+}
+
+// The body piece as an arm writes it: a `bare` body written on one line
+// loses its braces (`{ print(x) }` is `print(x)`); every other keeps them.
+arm_body_piece: fn(state: shared.State, body: foundation.Span, bare: Bool) -> foundation.Span {
+    whole: foundation.Span{start: body.start, end: body.end}
+    if !bare || body.end - body.start < 2 || shared.source_byte(state, body.start) != 123 || shared.source_byte(state, body.end - 1) != 125 {
+        return whole
+    }
+    ^start: body.start + 1
+    ^stop: body.end - 1
+    loop index in start..<stop {
+        if shared.source_byte(state, index) == 10 { return whole }
+    }
+    loop start < stop && shared.is_space_byte(shared.source_byte(state, start)) { start += 1 }
+    loop stop > start && shared.is_space_byte(shared.source_byte(state, stop - 1)) { stop -= 1 }
+    if start == stop { whole } else { foundation.Span{start: start, end: stop} }
+}
+
+// Re-indent every line after the first by one level, so a body moved from
+// statement level into a table arm keeps its relative layout.
+indent_following_lines: fn(state: shared.State, piece: foundation.Span, unit: String) -> String {
+    ^out: ""
+    ^line_start: piece.start
+    ^first: true
+    loop {
+        ^line_end: line_start
+        loop line_end < piece.end && shared.source_byte(state, line_end) != 10 { line_end += 1 }
+        line: shared.source_slice(state, line_start, line_end)
+        if {
+            first -> {
+                out = line
+                first = false
+            }
+            else -> {
+                ^blank: true
+                loop index in line_start..<line_end {
+                    if !shared.is_space_byte(shared.source_byte(state, index)) { blank = false }
+                }
+                out = if blank { "{out}\n" } else { "{out}\n{unit}{line}" }
+            }
+        }
+        if line_end >= piece.end { break }
+        line_start = line_end + 1
+    }
+    out
+}
+
+// Rebuild a classic chain as `if { cond -> body … else -> body }` from its
+// authored text. None whenever the rewrite could lose or change anything:
+// errors inside the chain, text between parts other than `if`/`else`/`->`,
+// or a guard head the table would read as a readiness timeout.
+arm_table_edit: fn(state: shared.State, if_span: foundation.Span, parts: [shared.BranchPart], diag_mark: Int) -> foundation.TextEdit? {
+    start: if_span.start
+    end: if state.position > 0 { state.tokens[state.position - 1].span.end } else { 0 }
+    if start < state.source_offset || start >= end || end > shared.source_end_offset(state) || shared.source_slice(state, start, start + 2) != "if" {
+        return None
+    }
+    if shared.error_since(state, diag_mark) { return None }
+    ^line_start: start
+    loop line_start > state.source_offset && shared.source_byte(state, line_start - 1) != 10 {
+        line_start -= 1
+    }
+    ^indent_end: line_start
+    loop indent_end < start {
+        b: shared.source_byte(state, indent_end)
+        if b != 32 && b != 9 { break }
+        indent_end += 1
+    }
+    indent: shared.source_slice(state, line_start, indent_end)
+    unit: "    "
+    ^arms: ""
+    ^else_line: ""
+    ^else_seen: false
+    ^arm_count: 0
+    ^cursor: start + 2
+    loop part in parts {
+        if else_seen { return None }
+        if !part.is_else {
+            cond: take_branch_piece(state, part.cond, cursor, end) ?? return None
+            cursor = part.cond.end
+            body: take_branch_piece(state, part.body, cursor, end) ?? return None
+            cursor = part.body.end
+            if cond.start == cond.end || body.start == body.end { return None }
+            // A guard head that starts with `after` is a readiness timeout,
+            // not a Boolean test.
+            ^word_end: cond.start
+            loop word_end < cond.end && is_identifier_byte(shared.source_byte(state, word_end)) {
+                word_end += 1
+            }
+            if shared.source_slice(state, cond.start, word_end) == "after" { return None }
+            arms = "{arms}{indent}{unit}{indent_following_lines(state, cond, unit)} -> {indent_following_lines(state, arm_body_piece(state, body, part.bare), unit)}\n"
+            arm_count += 1
+            skip
+        }
+        body: take_branch_piece(state, part.body, cursor, end) ?? return None
+        cursor = part.body.end
+        if body.start == body.end { return None }
+        else_line = "{indent}{unit}else -> {indent_following_lines(state, arm_body_piece(state, body, part.bare), unit)}\n"
+        else_seen = true
+    }
+    if arm_count == 0 || cursor > end { return None }
+    loop index in cursor..<end {
+        if !shared.is_space_byte(shared.source_byte(state, index)) { return None }
+    }
+    Val(foundation.TextEdit{span: foundation.Span{start: start, end: end}, new_text: "if {{\n{arms}{else_line}{indent}}}"})
+}
+
+// ASCII letters, digits and `_`; the readiness `after` check splits on others.
+is_identifier_byte: fn(byte: Int) -> Bool {
+    (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte == 95
+}
+
+sync_top_from: fn(state: ^shared.State, open: Int) {
+    ^depth: open
+    ^started: false
+    loop {
+        kind: shared.current_kind(^state)
+        if kind == lexer.TOKEN_EOF { break }
+        if depth == 0 {
+            if kind == lexer.TOKEN_KW_FN || kind == lexer.TOKEN_KW_STRUCT || kind == lexer.TOKEN_KW_ENUM || kind == lexer.TOKEN_KW_IMPL {
+                break
+            }
+            at_boundary: state.position == 0 || state.tokens[state.position - 1].kind == lexer.TOKEN_SEMI || state.tokens[state.position - 1].kind == lexer.TOKEN_RBRACE
+            if at_boundary {
+                if kind == lexer.TOKEN_PREP { break }
+                if started {
+                    if kind == lexer.TOKEN_KW_USE || kind == lexer.TOKEN_KW_PRIV || kind == lexer.TOKEN_HASH {
+                        break
+                    }
+                    if kind == lexer.TOKEN_IDENT && state.position + 1 < state.tokens.len() {
+                        next_kind: state.tokens[state.position + 1].kind
+                        if next_kind == lexer.TOKEN_COLON || next_kind == lexer.TOKEN_LT { break }
+                    }
+                }
+            }
+        }
+        if kind == lexer.TOKEN_LBRACE { depth += 1 } else if kind == lexer.TOKEN_RBRACE && depth > 0 { depth -= 1 }
+        shared.bump(^state)
+        started = true
+    }
+}
+
+sync_stmt_from: fn(state: ^shared.State, open: Int) {
+    ^depth: open
+    loop {
+        kind: shared.current_kind(^state)
+        if kind == lexer.TOKEN_EOF { break }
+        if kind == lexer.TOKEN_RBRACE {
+            if depth == 0 { break }
+            depth -= 1
+        }
+        if kind == lexer.TOKEN_LBRACE { depth += 1 }
+        shared.bump(^state)
+        if kind == lexer.TOKEN_SEMI && depth == 0 { break }
+    }
+}
+
+shared: module {
+State: struct {
+    tokens: [lexer.Token],
     position: Int,
-    diagnostics: [Diagnostic],
+    diagnostics: [foundation.Diagnostic],
     source_end: Int,
-    block_spans: [Span],
+    block_spans: [foundation.Span],
     pending_type_gt: Bool,
-    pending_type_gt_span: Span,
+    pending_type_gt_span: foundation.Span,
     // Byte offset where the statement being parsed starts; a retired `++`/`--`
     // that spans the whole statement gets a Safe compound-assignment edit.
     statement_start: Int,
@@ -101,11 +380,11 @@ JetParserState: struct {
     // known; E0083 names the opener's line from it.
     line_starts: [Int]{[Int]{}},
     // E0641: the `else` arm of every dispatch table parsed so far.
-    else_arms: [ElseArmSpan]{[ElseArmSpan]{}},
+    else_arms: [items.ElseArmSpan]{[items.ElseArmSpan]{}},
     // Block `#Policy(...) { … }` declarations, joined to the
     // program's policy declarations after the parse.
-    block_policy_declarations: [PolicyDeclaration]{[PolicyDeclaration]{}},
-    statement_rules: [AppliedRuleApplication]{[AppliedRuleApplication]{}},
+    block_policy_declarations: [foundation.PolicyDeclaration]{[foundation.PolicyDeclaration]{}},
+    statement_rules: [foundation.AppliedRuleApplication]{[foundation.AppliedRuleApplication]{}},
     has_scope_member: Bool{false},
     // The source text, when known; L0507 and E0373 build their edits from it.
     // One row, so an interpolation hole can borrow it (parser_lend_hole) the
@@ -135,7 +414,7 @@ JetParserState: struct {
     // The headers of the hole tables (`if n % <> == 0 { … }`) whose arms are
     // being read, innermost last, each grouped over its written span; an arm
     // atom fills the innermost one.
-    dispatch_hole_headers: [ExprNode]{[ExprNode]{}},
+    dispatch_hole_headers: [foundation.ExprNode]{[foundation.ExprNode]{}},
     // Where the last value hole table read starts (-1 = none). A callable
     // body's final `if` whose value reading is one keeps that reading, so a
     // missing `else` is reported as such (parser_parse_tail_if).
@@ -147,7 +426,7 @@ JetParserState: struct {
     collect_slot: Int{0},
     // The entry values the map-head loops read so far left for their typed
     // literal, innermost last.
-    collect_entry_values: [ExprNode]{[ExprNode]{}},
+    collect_entry_values: [foundation.ExprNode]{[foundation.ExprNode]{}},
     // Braced statement lists entered so far. Value blocks read their lines at
     // the enclosing depth.
     block_depth: Int{0},
@@ -157,9 +436,6 @@ JetParserState: struct {
     // That body's callable has a declared result, so an audited region at its
     // tail keeps the value grammar.
     callable_tail_value: Bool{false},
-    // Task-group bodies (`#Task(.Group) { … }`, `#Task(.Group) { … }`) entered
-    // so far. Inside one, a bare `#Task` spawns a child of the group.
-    task_group_depth: Int{0},
     // Derive, marker and declaration-loop template bodies entered so far. A
     // `#loop` inside one is a template loop the derive expansion unrolls.
     derive_template_depth: Int{0},
@@ -175,12 +451,12 @@ JetParserState: struct {
     // The lexed source's names and literal facts, as one row. A nested state
     // (an interpolation, a pattern hole) borrows the row while it parses and
     // hands it back (`parser_lend_tables` / `parser_return_tables`).
-    tables: [TokenTables]{[TokenTables]{}},
+    tables: [lexer.TokenTables]{[lexer.TokenTables]{}},
     // The AST arena the parse writes its nodes into, as one row: a nested
     // state (an interpolation, a pattern hole) borrows the parent's row in
     // place of its own empty one while it parses and hands it back with the
     // token tables, so a whole file's nodes land in one set of columns.
-    ast: [ASTTables]{[ASTTables]{ASTTables{}}},
+    ast: [foundation.ASTTables]{[foundation.ASTTables]{foundation.ASTTables{}}},
     // AST NodeIds (`parser_node_id`): the current top-level unit's first
     // byte, shifted past the unit-local count, plus the next unit-local
     // number. A nested state numbers on from its parent's count.
@@ -189,10 +465,10 @@ JetParserState: struct {
     // The block depth of the function body whose own lines may be
     // `#X: value` markers (-1 = none), and the markers read there so far.
     inbody_marker_depth: Int{-1},
-    inbody_markers: [Marker]{[Marker]{}},
+    inbody_markers: [foundation.Marker]{[foundation.Marker]{}},
     // The markers this file declares, with where each bare name resolves to
     // it (parser_marker_scopes); a written marker there reaches no hook.
-    marker_scopes: [ParserMarkerScope]{[ParserMarkerScope]{}},
+    marker_scopes: [MarkerScope2]{[MarkerScope2]{}},
     // The size names (`U8`) this file binds for itself, bit `row` for
     // FOUNDATION_SIZE_ALIASES[row] (parser_bound_size_rows): there a written
     // one stays a name.
@@ -212,66 +488,38 @@ JetParserState: struct {
     reading_loop_step: Bool{false},
     // Pre-resolved Name IDs (-1 when absent from `tables[0].names`) for hot
     // keyword/habit checks without allocating temporary Strings.
-    words: ParserWordIds{ParserWordIds{}},
+    words: WordIds{WordIds{}},
 }
 
-ParserWordIds: struct {
-    id_pass: Int{-1},
-    id_not: Int{-1},
-    id_f: Int{-1},
-    id_and: Int{-1},
-    id_or: Int{-1},
-    id_is: Int{-1},
-    id_while: Int{-1},
-    id_for: Int{-1},
-    id_elif: Int{-1},
-    id_import: Int{-1},
-    id_def: Int{-1},
-    id_function: Int{-1},
-    id_task: Int{-1},
-    id_val: Int{-1},
-    id_new: Int{-1},
-    id_run: Int{-1},
-    id_skip: Int{-1},
-    id_after: Int{-1},
-    id_group: Int{-1},
-}
-
-parser_word_id_of: fn(tables: TokenTables, text: String) -> Int {
-    if token_find_name(tables, text) == .Val(id) { name_index(id) } else { -1 }
-}
-
-parser_word_ids_for: fn(tables: TokenTables) -> ParserWordIds {
-    ParserWordIds{
-        id_pass: parser_word_id_of(tables, "pass"),
-        id_not: parser_word_id_of(tables, "not"),
-        id_f: parser_word_id_of(tables, "f"),
-        id_and: parser_word_id_of(tables, "and"),
-        id_or: parser_word_id_of(tables, "or"),
-        id_is: parser_word_id_of(tables, "is"),
-        id_while: parser_word_id_of(tables, "while"),
-        id_for: parser_word_id_of(tables, "for"),
-        id_elif: parser_word_id_of(tables, "elif"),
-        id_import: parser_word_id_of(tables, "import"),
-        id_def: parser_word_id_of(tables, "def"),
-        id_function: parser_word_id_of(tables, "function"),
-        id_task: parser_word_id_of(tables, "task"),
-        id_val: parser_word_id_of(tables, "Val"),
-        id_new: parser_word_id_of(tables, "new"),
-        id_run: parser_word_id_of(tables, "#run"),
-        id_skip: parser_word_id_of(tables, "skip"),
-        id_after: parser_word_id_of(tables, "after"),
-        id_group: parser_word_id_of(tables, "group"),
+word_ids_for: fn(tables: lexer.TokenTables) -> WordIds {
+    WordIds{
+        id_pass: word_id_of(tables, "pass"),
+        id_not: word_id_of(tables, "not"),
+        id_f: word_id_of(tables, "f"),
+        id_and: word_id_of(tables, "and"),
+        id_or: word_id_of(tables, "or"),
+        id_is: word_id_of(tables, "is"),
+        id_while: word_id_of(tables, "while"),
+        id_for: word_id_of(tables, "for"),
+        id_elif: word_id_of(tables, "elif"),
+        id_import: word_id_of(tables, "import"),
+        id_def: word_id_of(tables, "def"),
+        id_function: word_id_of(tables, "function"),
+        id_val: word_id_of(tables, "Val"),
+        id_run: word_id_of(tables, "#run"),
+        id_skip: word_id_of(tables, "skip"),
+        id_after: word_id_of(tables, "after"),
+        id_group: word_id_of(tables, "group"),
     }
 }
 
 // First UTF-8 byte of `token.decoded`, or -1 when empty, without allocating.
-parser_decoded_first_byte: fn(state: JetParserState, token: Token) -> Int {
+decoded_first_byte: fn(state: State, token: lexer.Token) -> Int {
     if state.tables.len() == 0 { return -1 }
-    id: name_index(token_local_name(state.tables[0], token.decoded))
+    id: names_mod.name_index(tokens.token_local_name(state.tables[0], token.decoded))
     if id <= 0 { return -1 }
     names: state.tables[0].names
-    start: name_start(names, id)
+    start: names_mod.name_start(names, id)
     if start >= names.ends[id] { return -1 }
     Int{names.bytes[start]}
 }
@@ -280,10 +528,10 @@ parser_decoded_first_byte: fn(state: JetParserState, token: Token) -> Int {
 // or the final `else` body. The L0507 fix rebuilds the chain from these.
 // `bare` marks a braced body holding one statement or value that may stand
 // after `->` without its braces.
-ParserBranchPart: struct {
+BranchPart: struct {
     is_else: Bool,
-    cond: Span,
-    body: Span,
+    cond: foundation.Span,
+    body: foundation.Span,
     bare: Bool,
 }
 
@@ -291,95 +539,95 @@ ParserBranchPart: struct {
 // without its braces once it is known to hold one statement: not when it
 // is empty or opens with a nested `if` or `loop` (a one-line nested control
 // body is ambiguous, E0329), with a `{`, or with a binding.
-parser_branch_body_may_stand_bare: fn(state: ^JetParserState) -> Bool {
-    first: parser_kind_at(^state, 1)
-    if first == TOKEN_KW_IF || first == TOKEN_KW_LOOP || first == TOKEN_LBRACE || first == TOKEN_RBRACE || first == TOKEN_SEMI {
+branch_body_may_stand_bare: fn(state: ^State) -> Bool {
+    first: kind_at(^state, 1)
+    if first == lexer.TOKEN_KW_IF || first == lexer.TOKEN_KW_LOOP || first == lexer.TOKEN_LBRACE || first == lexer.TOKEN_RBRACE || first == lexer.TOKEN_SEMI {
         return false
     }
-    first != TOKEN_IDENT || parser_kind_at(^state, 2) != TOKEN_COLON
+    first != lexer.TOKEN_IDENT || kind_at(^state, 2) != lexer.TOKEN_COLON
 }
 
 ParsedBlock: struct {
-    span: Span,
-    statements: [StmtNode],
-    tail: ExprNode?,
+    span: foundation.Span,
+    statements: [foundation.StmtNode],
+    tail: foundation.ExprNode?,
 }
 
-parser_synthetic_token: fn(kind: Int, span: Span) -> Token { token_synthetic(kind, span) }
+synthetic_token: fn(kind: Int, span: foundation.Span) -> lexer.Token { lexer.token_synthetic(kind, span) }
 
 // A synthetic token spelled `text`, reusing its existing id without interning
 // when already present in the state's names (keywords, pre-interned `#A.B` paths).
-parser_spelled_token: fn(state: ^JetParserState, kind: Int, span: Span, text: String) -> Token {
-    name: token_intern_name(^state.tables[0], text)
-    ^token: token_synthetic(kind, span)
+spelled_token: fn(state: ^State, kind: Int, span: foundation.Span, text: String) -> lexer.Token {
+    name: tokens.token_intern_name(^state.tables[0], text)
+    ^token: lexer.token_synthetic(kind, span)
     token.text = name
     token.decoded = name
     token
 }
 
 // A token's decoded spelling: an identifier's name, a literal's value.
-parser_value: fn(state: JetParserState, token: Token) -> String {
-    token_decoded(state.tables[0], token)
+value2: fn(state: State, token: lexer.Token) -> String {
+    lexer.token_decoded(state.tables[0], token)
 }
 
 // A token's exact source spelling.
-parser_text: fn(state: JetParserState, token: Token) -> String {
-    token_text(state.tables[0], token)
+text2: fn(state: State, token: lexer.Token) -> String {
+    lexer.token_text(state.tables[0], token)
 }
 
 // The decoded spelling of the token `offset` tokens ahead (0 = current).
-parser_value_at: fn(state: ^JetParserState, offset: Int) -> String {
-    token: parser_lookahead(^state, offset)
-    parser_value(state, token)
+value_at: fn(state: ^State, offset: Int) -> String {
+    token: lookahead(^state, offset)
+    value2(state, token)
 }
 
-parser_integer: fn(state: JetParserState, token: Token) -> Int? {
-    token_integer(state.tables[0], token)
+integer: fn(state: State, token: lexer.Token) -> Int? {
+    tokens.token_integer(state.tables[0], token)
 }
 
-parser_decimal: fn(state: JetParserState, token: Token) -> Float? {
-    token_decimal(state.tables[0], token)
+decimal: fn(state: State, token: lexer.Token) -> Float? {
+    tokens.token_decimal(state.tables[0], token)
 }
 
-parser_suffix: fn(state: JetParserState, token: Token) -> String {
-    token_suffix(state.tables[0], token)
+suffix2: fn(state: State, token: lexer.Token) -> String {
+    tokens.token_suffix(state.tables[0], token)
 }
 
-parser_suffix_name: fn(state: JetParserState, token: Token) -> Name {
-    token_suffix_name(state.tables[0], token)
+suffix_name: fn(state: State, token: lexer.Token) -> names_mod.Name {
+    tokens.token_suffix_name(state.tables[0], token)
 }
 
-parser_token_name: fn(_state: JetParserState, token: Token) -> Name {
+token_name: fn(_state: State, token: lexer.Token) -> names_mod.Name {
     token.decoded
 }
 
-parser_name_text: fn(state: JetParserState, name: Name) -> String {
-    token_name_text(state.tables[0], name)
+name_text2: fn(state: State, name: names_mod.Name) -> String {
+    lexer.token_name_text(state.tables[0], name)
 }
 
-parser_name_is: fn(state: JetParserState, name: Name, text: String) -> Bool {
-    found: token_find_name(state.tables[0], text) ?? return false
+name_is: fn(state: State, name: names_mod.Name, text: String) -> Bool {
+    found: lexer.token_find_name(state.tables[0], text) ?? return false
     found == name
 }
 
-parser_intern: fn(state: ^JetParserState, text: String) -> Name {
-    token_intern_name(^state.tables[0], text)
+intern: fn(state: ^State, text: String) -> names_mod.Name {
+    tokens.token_intern_name(^state.tables[0], text)
 }
 
-parser_interpolations: fn(state: JetParserState, token: Token) -> Int {
-    token_interpolations(state.tables[0], token)
+interpolations: fn(state: State, token: lexer.Token) -> Int {
+    tokens.token_interpolations(state.tables[0], token)
 }
 
-parser_string_part_count: fn(state: JetParserState, token: Token) -> Int {
-    token_string_part_count(state.tables[0], token)
+string_part_count: fn(state: State, token: lexer.Token) -> Int {
+    tokens.token_string_part_count(state.tables[0], token)
 }
 
-parser_string_parts: fn(state: JetParserState, token: Token) -> [StringPart] {
-    token_string_parts(state.tables[0], token)
+string_parts: fn(state: State, token: lexer.Token) -> [lexer.StringPart] {
+    tokens.token_string_parts(state.tables[0], token)
 }
 
-parser_part_text: fn(state: JetParserState, part: StringPart) -> String {
-    token_name_text(state.tables[0], part.text)
+part_text: fn(state: State, part: lexer.StringPart) -> String {
+    lexer.token_name_text(state.tables[0], part.text)
 }
 
 // The reading of quoted text `token` takes. The lexer can't tell a typed
@@ -387,7 +635,7 @@ parser_part_text: fn(state: JetParserState, part: StringPart) -> String {
 // so text after `Name{`, `.{` or `[U8]{` comes with both readings. `head` picks
 // the typed head's, which keeps backslashes as written or reads `\xNN` as a
 // byte; only a typed literal's, default's or pattern's body asks for it.
-parser_text_reading: fn(state: JetParserState, token: Token, head: Bool) -> Token {
+text_reading: fn(state: State, token: lexer.Token, head: Bool) -> lexer.Token {
     if !head || token.literal < 0 { return token.copy() }
     row: state.tables[0].literals[token.literal].head
     if row < 0 { return token.copy() }
@@ -399,12 +647,12 @@ parser_text_reading: fn(state: JetParserState, token: Token, head: Bool) -> Toke
 
 // Consumes the current quoted text in the reading `head` picks
 // (parser_text_reading) and reports the diagnostics the lexer kept for it.
-parser_take_text: fn(state: ^JetParserState, head: Bool) -> Token {
-    bumped: parser_bump(^state)
-    token: parser_text_reading(state, bumped, head)
+take_text: fn(state: ^State, head: Bool) -> lexer.Token {
+    bumped: bump(^state)
+    token: text_reading(state, bumped, head)
     if token.literal < 0 { return token }
     row: token.literal
-    loop diagnostic in text_reading_diagnostics(state.tables[0].literals[row].deferred, state.tables[0].literals[row].escapes) {
+    loop diagnostic in payload.text_reading_diagnostics(state.tables[0].literals[row].deferred, state.tables[0].literals[row].escapes) {
         state.diagnostics.push(^^diagnostic)
     }
     token
@@ -412,24 +660,24 @@ parser_take_text: fn(state: ^JetParserState, head: Bool) -> Token {
 
 // Marks the current token as the start of a typed literal's body and returns
 // the mark to restore once the body is read.
-parser_mark_head_body: fn(state: ^JetParserState) -> Int {
+mark_head_body: fn(state: ^State) -> Int {
     saved: state.head_text_at
     state.head_text_at = state.position
     saved
 }
 
-parser_token_text_is_id: fn(token: Token, id: Int) -> Bool {
-    id >= 0 && name_index(token.text) == id
+token_text_is_id: fn(token: lexer.Token, id: Int) -> Bool {
+    id >= 0 && names_mod.name_index(token.text) == id
 }
 
-parser_token_decoded_is_id: fn(token: Token, id: Int) -> Bool {
-    id >= 0 && name_index(token.decoded) == id
+token_decoded_is_id: fn(token: lexer.Token, id: Int) -> Bool {
+    id >= 0 && names_mod.name_index(token.decoded) == id
 }
 
 // A nested state parses with its parent's tables and numbers its nodes on
 // from the parent's count; it must hand both back with
 // `parser_return_tables` before the parent reads a token again.
-parser_lend_tables: fn(state: ^JetParserState, nested: ^JetParserState) {
+lend_tables: fn(state: ^State, nested: ^State) {
     nested.node_base = state.node_base
     nested.next_node = state.next_node
     nested.words = state.words
@@ -440,7 +688,7 @@ parser_lend_tables: fn(state: ^JetParserState, nested: ^JetParserState) {
     nested.ast.push(ast)
 }
 
-parser_return_tables: fn(state: ^JetParserState, nested: ^JetParserState) {
+return_tables: fn(state: ^State, nested: ^State) {
     state.next_node = nested.next_node
     tables: nested.tables.pop() ?? return
     state.tables.push(tables)
@@ -449,21 +697,14 @@ parser_return_tables: fn(state: ^JetParserState, nested: ^JetParserState) {
 }
 
 // The next AST NodeId of the current top-level unit.
-parser_node_id: fn(state: ^JetParserState) -> Int {
+node_id: fn(state: ^State) -> Int {
     id: state.node_base + state.next_node
     state.next_node += 1
     id
 }
 
-// A top-level unit (item or script statement) starting at byte `start`
-// numbers its nodes from `start << PARSER_NODE_UNIT_BITS`: the ids depend on
-// the unit's place in the file, not on which chunk parsed it. Units start at
-// least one byte apart, so ids stay unique while a unit has fewer than
-// 2&&PARSER_NODE_UNIT_BITS nodes per source byte.
-PARSER_NODE_UNIT_BITS: 24
-
-parser_begin_node_unit: fn(state: ^JetParserState, start: Int) {
-    state.node_base = start << PARSER_NODE_UNIT_BITS
+begin_node_unit: fn(state: ^State, start: Int) {
+    state.node_base = start << NODE_UNIT_BITS
     state.next_node = 0
 }
 
@@ -471,234 +712,190 @@ parser_begin_node_unit: fn(state: ^JetParserState, start: Int) {
 // source row moves to the nested state and back instead of the whole source
 // being copied once per hole. Every exit returns both before the parent
 // reads again.
-parser_lend_hole: fn(state: ^JetParserState, nested: ^JetParserState) {
-    parser_lend_tables(^state, ^nested)
+lend_hole: fn(state: ^State, nested: ^State) {
+    lend_tables(^state, ^nested)
     nested.source_offset = state.source_offset
     nested.line_base = state.line_base
     source: state.sources.pop() ?? return
     nested.sources.push(source)
 }
 
-parser_return_hole: fn(state: ^JetParserState, nested: ^JetParserState) {
-    parser_return_tables(^state, ^nested)
+return_hole: fn(state: ^State, nested: ^State) {
+    return_tables(^state, ^nested)
     source: nested.sources.pop() ?? return
     state.sources.push(source)
 }
 
-parser_is_trivia: fn(kind: Int) -> Bool {
-    kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT
+is_trivia: fn(kind: Int) -> Bool {
+    kind == lexer.TOKEN_LINE_COMMENT || kind == lexer.TOKEN_BLOCK_COMMENT
 }
 
-parser_skip_trivia: fn(state: ^JetParserState) {
-    loop state.position >= 0 && state.position < state.tokens.len() && parser_is_trivia(state.tokens[state.position].kind) {
+skip_trivia: fn(state: ^State) {
+    loop state.position >= 0 && state.position < state.tokens.len() && is_trivia(state.tokens[state.position].kind) {
         state.position += 1
     }
 }
 
-parser_current: fn(state: ^JetParserState) -> Token {
+current2: fn(state: ^State) -> lexer.Token {
     if state.pending_type_gt {
-        return parser_synthetic_token(TOKEN_GT, Span{start: state.pending_type_gt_span.start + 1, end: state.pending_type_gt_span.end})
+        return synthetic_token(lexer.TOKEN_GT, foundation.Span{start: state.pending_type_gt_span.start + 1, end: state.pending_type_gt_span.end})
     }
     ^pos: state.position
     len: state.tokens.len()
     if pos < 0 || pos >= len {
-        return parser_synthetic_token(TOKEN_EOF, Span{start: state.source_end, end: state.source_end})
+        return synthetic_token(lexer.TOKEN_EOF, foundation.Span{start: state.source_end, end: state.source_end})
     }
     ^kind: state.tokens[pos].kind
-    if kind != TOKEN_LINE_COMMENT && kind != TOKEN_BLOCK_COMMENT { return state.tokens[pos] }
+    if kind != lexer.TOKEN_LINE_COMMENT && kind != lexer.TOKEN_BLOCK_COMMENT { return state.tokens[pos] }
     loop {
         pos += 1
         if pos >= len {
             state.position = pos
-            return parser_synthetic_token(TOKEN_EOF, Span{start: state.source_end, end: state.source_end})
+            return synthetic_token(lexer.TOKEN_EOF, foundation.Span{start: state.source_end, end: state.source_end})
         }
         kind = state.tokens[pos].kind
-        if kind != TOKEN_LINE_COMMENT && kind != TOKEN_BLOCK_COMMENT {
+        if kind != lexer.TOKEN_LINE_COMMENT && kind != lexer.TOKEN_BLOCK_COMMENT {
             state.position = pos
             return state.tokens[pos]
         }
     }
 }
 
-parser_lookahead_forward: fn(state: JetParserState, start: Int, skip: Int) -> Token {
+lookahead_forward: fn(state: State, start: Int, skip: Int) -> lexer.Token {
     ^remaining: skip
     loop index in start..<state.tokens.len() {
         kind: state.tokens[index].kind
-        if !parser_is_trivia(kind) {
+        if !is_trivia(kind) {
             if remaining == 0 { return state.tokens[index] }
             remaining -= 1
         }
     }
-    parser_synthetic_token(TOKEN_EOF, Span{start: state.source_end, end: state.source_end})
+    synthetic_token(lexer.TOKEN_EOF, foundation.Span{start: state.source_end, end: state.source_end})
 }
 
-parser_lookahead: fn(state: ^JetParserState, offset: Int) -> Token {
+lookahead: fn(state: ^State, offset: Int) -> lexer.Token {
     ^seek_offset: offset
     if state.pending_type_gt {
-        if seek_offset == 0 { return parser_current(^state) }
+        if seek_offset == 0 { return current2(^state) }
         if seek_offset > 0 {
-            return parser_lookahead_forward(state, state.position, seek_offset - 1)
+            return lookahead_forward(state, state.position, seek_offset - 1)
         }
         if seek_offset == -1 {
-            return parser_synthetic_token(TOKEN_GT, Span{start: state.pending_type_gt_span.start, end: state.pending_type_gt_span.start + 1})
+            return synthetic_token(lexer.TOKEN_GT, foundation.Span{start: state.pending_type_gt_span.start, end: state.pending_type_gt_span.start + 1})
         }
         seek_offset += 1
     }
-    parser_skip_trivia(^state)
-    if seek_offset >= 0 { return parser_lookahead_forward(state, state.position, seek_offset) }
+    skip_trivia(^state)
+    if seek_offset >= 0 { return lookahead_forward(state, state.position, seek_offset) }
     ^index: state.position - 1
     ^remaining: -seek_offset
     loop index >= 0 {
         kind: state.tokens[index].kind
-        if !parser_is_trivia(kind) {
+        if !is_trivia(kind) {
             remaining -= 1
             if remaining == 0 { return state.tokens[index] }
         }
         index -= 1
     }
-    parser_synthetic_token(TOKEN_EOF, Span{start: state.source_end, end: state.source_end})
+    synthetic_token(lexer.TOKEN_EOF, foundation.Span{start: state.source_end, end: state.source_end})
 }
 
 // Kind-only reads: the parser asks for the current or a lookahead token's kind
 // far more often than for the token, so these never copy a Token (payload text,
 // decoded text, string parts). Same cursor effects as `parser_current` /
 // `parser_lookahead` (trivia skipped at the cursor) and the same kinds.
-parser_lookahead_kind_forward: fn(state: JetParserState, start: Int, skip: Int) -> Int {
+lookahead_kind_forward: fn(state: State, start: Int, skip: Int) -> Int {
     ^remaining: skip
     loop index in start..<state.tokens.len() {
         kind: state.tokens[index].kind
-        if !parser_is_trivia(kind) {
+        if !is_trivia(kind) {
             if remaining == 0 { return kind }
             remaining -= 1
         }
     }
-    TOKEN_EOF
+    lexer.TOKEN_EOF
 }
 
-parser_current_kind: fn(state: ^JetParserState) -> Int {
+current_kind: fn(state: ^State) -> Int {
     // Keep parser_current's split-token, trivia, and EOF cursor rules.
-    if state.pending_type_gt { return TOKEN_GT }
+    if state.pending_type_gt { return lexer.TOKEN_GT }
     ^pos: state.position
     len: state.tokens.len()
-    if pos < 0 || pos >= len { return TOKEN_EOF }
+    if pos < 0 || pos >= len { return lexer.TOKEN_EOF }
     ^kind: state.tokens[pos].kind
-    if kind != TOKEN_LINE_COMMENT && kind != TOKEN_BLOCK_COMMENT { return kind }
+    if kind != lexer.TOKEN_LINE_COMMENT && kind != lexer.TOKEN_BLOCK_COMMENT { return kind }
     loop {
         pos += 1
         if pos >= len {
             state.position = pos
-            return TOKEN_EOF
+            return lexer.TOKEN_EOF
         }
         kind = state.tokens[pos].kind
-        if kind != TOKEN_LINE_COMMENT && kind != TOKEN_BLOCK_COMMENT {
+        if kind != lexer.TOKEN_LINE_COMMENT && kind != lexer.TOKEN_BLOCK_COMMENT {
             state.position = pos
             return kind
         }
     }
 }
 
-parser_kind_at: fn(state: ^JetParserState, offset: Int) -> Int {
-    if offset == 0 { return parser_current_kind(^state) }
+kind_at: fn(state: ^State, offset: Int) -> Int {
+    if offset == 0 { return current_kind(^state) }
     if offset == 1 && !state.pending_type_gt {
         len: state.tokens.len()
         ^pos: state.position
-        loop pos >= 0 && pos < len && parser_is_trivia(state.tokens[pos].kind) { pos += 1 }
+        loop pos >= 0 && pos < len && is_trivia(state.tokens[pos].kind) { pos += 1 }
         state.position = pos
         ^idx: pos + 1
         loop idx < len {
             kind: state.tokens[idx].kind
-            if kind != TOKEN_LINE_COMMENT && kind != TOKEN_BLOCK_COMMENT { return kind }
+            if kind != lexer.TOKEN_LINE_COMMENT && kind != lexer.TOKEN_BLOCK_COMMENT { return kind }
             idx += 1
         }
-        return TOKEN_EOF
+        return lexer.TOKEN_EOF
     }
     ^seek_offset: offset
     if state.pending_type_gt {
         if seek_offset > 0 {
-            return parser_lookahead_kind_forward(state, state.position, seek_offset - 1)
+            return lookahead_kind_forward(state, state.position, seek_offset - 1)
         }
-        if seek_offset == -1 { return TOKEN_GT }
+        if seek_offset == -1 { return lexer.TOKEN_GT }
         seek_offset += 1
     }
-    parser_skip_trivia(^state)
-    if seek_offset >= 0 { return parser_lookahead_kind_forward(state, state.position, seek_offset) }
+    skip_trivia(^state)
+    if seek_offset >= 0 { return lookahead_kind_forward(state, state.position, seek_offset) }
     ^index: state.position - 1
     ^remaining: -seek_offset
     loop index >= 0 {
         kind: state.tokens[index].kind
-        if !parser_is_trivia(kind) {
+        if !is_trivia(kind) {
             remaining -= 1
             if remaining == 0 { return kind }
         }
         index -= 1
     }
-    TOKEN_EOF
+    lexer.TOKEN_EOF
 }
 
-parser_bump: fn(state: ^JetParserState) -> Token {
+bump: fn(state: ^State) -> lexer.Token {
     if state.pending_type_gt {
-        token: parser_current(^state)
+        token: current2(^state)
         state.pending_type_gt = false
         return token
     }
-    token: parser_current(^state)
-    if token.kind == TOKEN_SEMI && token.span.start < token.span.end {
-        parser_report_explicit_semicolon(^state, token.span, false)
+    token: current2(^state)
+    if token.kind == lexer.TOKEN_SEMI && token.span.start < token.span.end {
+        report_explicit_semicolon(^state, token.span, false)
     }
-    if token.kind == TOKEN_IDENT && state.tables.len() > 0 && state.tables[0].has_paste {
+    if token.kind == lexer.TOKEN_IDENT && state.tables.len() > 0 && state.tables[0].has_paste {
         if {
-            parser_glued_paste(state, token) -> { parser_report_glued_paste(^state, token) }
-            state.derive_template_depth == 0 && parser_template_paste(state, token) -> {
-                parser_report_paste_outside_template(^state, token)
+            glued_paste(state, token) -> { report_glued_paste(^state, token) }
+            state.derive_template_depth == 0 && template_paste(state, token) -> {
+                report_paste_outside_template(^state, token)
             }
         }
     }
-    if token.kind != TOKEN_EOF && state.position < state.tokens.len() { state.position += 1 }
+    if token.kind != lexer.TOKEN_EOF && state.position < state.tokens.len() { state.position += 1 }
     token
-}
-
-// Whether the identifier `token` is a template paste `#{name}`, which the
-// lexer reads as one word. A marker group's replayed member names carry the
-// group's `#` span, so past the `#` byte the word itself decides.
-parser_template_paste: fn(state: JetParserState, token: Token) -> Bool {
-    parser_source_byte(state, token.span.start) == 35 && parser_text(state, token).starts_with("#{{")
-}
-
-parser_report_paste_outside_template: fn(state: ^JetParserState, token: Token) {
-    paste: parser_text(state, token)
-    state.diagnostics.push(diagnostic_from_registry("E0003", Val(token.span), "`{paste}` pastes a template binding outside a template", "only a derive or marker template splices a binding's name into the code it generates", "write the name itself, or move this code into a derive or marker template"))
-}
-
-// Whether the identifier `token` is a word the lexer read with a paste glued
-// to its letters (`get_#{field}`, `#{field}_value`, `#{a}#{b}`). Only a word
-// with a `{` byte reads its text.
-parser_glued_paste: fn(state: JetParserState, token: Token) -> Bool {
-    if state.sources.len() == 0 { return false }
-    source: state.sources[0]
-    lo: token.span.start - state.source_offset
-    hi: token.span.end - state.source_offset
-    if lo < 0 || hi > source.len() { return false }
-    ^brace: lo
-    loop brace < hi && source[brace] != (U8{123}) { brace += 1 }
-    if brace == hi { return false }
-    text: parser_text(state, token)
-    if !text.contains("#{{") { return false }
-    !text.starts_with("#{{") || !text.ends_with("}}") || text.slice(2, text.len()).contains("#{{")
-}
-
-parser_report_glued_paste: fn(state: ^JetParserState, token: Token) {
-    word: parser_text(state, token)
-    state.diagnostics.push(diagnostic_from_registry("E0003", Val(token.span), "`{word}` glues a paste onto letters", "a paste `#{{…}}` stands for a whole name; it never joins the letters beside it, so `pkg#1.4` and `[Int#4]` keep their meaning", "build the name as a string first, as in `method: \"get_{{field.name}}\"`, then paste `#{{method}}`"))
-}
-
-// A `;` means a line break, so the lexer lands an accepted one
-// as the zero-width terminator a line break leaves, at the `;` itself and
-// marked as authored (token_authored_semicolon); token_is_authored_semicolon
-// tells it from a line break's. Whether `span`, where the parse refuses what
-// it found, is the authored `;` at the cursor:
-parser_authored_semicolon_span: fn(state: ^JetParserState, span: Span) -> Bool {
-    token: parser_current(^state)
-    token_is_authored_semicolon(token) && token.span.start == span.start
 }
 
 // E0373: a `;` only separates statements and items, so one that stands
@@ -707,92 +904,92 @@ parser_authored_semicolon_span: fn(state: ^JetParserState, span: Span) -> Bool {
 // once however often the parse reaches it. The suggested edit makes it the
 // comma a member or argument list takes (`comma`, or the `;` directly inside
 // `(` or `[`) and deletes it otherwise.
-parser_report_explicit_semicolon: fn(state: ^JetParserState, at: Span, comma: Bool) {
-    span: Span{start: at.start, end: at.start + 1}
+report_explicit_semicolon: fn(state: ^State, at: foundation.Span, comma: Bool) {
+    span: foundation.Span{start: at.start, end: at.start + 1}
     loop reported in state.diagnostics {
         if reported.code == "E0373" && reported.span == (Val(span)) {
             return
         }
     }
     ^in_list: comma
-    if parser_innermost_open_delimiter(state) == .Val(open) {
-        in_list = in_list || open.kind == TOKEN_LPAREN || open.kind == TOKEN_LBRACKET
+    if innermost_open_delimiter(state) == .Val(open) {
+        in_list = in_list || open.kind == lexer.TOKEN_LPAREN || open.kind == lexer.TOKEN_LBRACKET
     }
-    edit: if in_list { TextEdit{span: span, new_text: ","} } else { parser_deletion_edit(state, span) }
-    diagnostic: diagnostic_from_registry("E0373", Val(span), "A `;` can't stand here: it only separates statements and items", "A `;` means a line break between statements or items; inside a member list, an argument list, a type, a loop header or an interpolation hole it separates nothing.", "Write `,` between members or arguments, or remove the `;`.")
-    state.diagnostics.push(diagnostic_with_edit(diagnostic, edit))
+    edit: if in_list { foundation.TextEdit{span: span, new_text: ","} } else { deletion_edit(state, span) }
+    diagnostic: diagnostics_mod.diagnostic_from_registry("E0373", Val(span), "A `;` can't stand here: it only separates statements and items", "A `;` means a line break between statements or items; inside a member list, an argument list, a type, a loop header or an interpolation hole it separates nothing.", "Write `,` between members or arguments, or remove the `;`.")
+    state.diagnostics.push(diagnostic_mod.with_edit(diagnostic, edit))
 }
 
-parser_type_close_here: fn(state: ^JetParserState) -> Bool {
+type_close_here: fn(state: ^State) -> Bool {
     if state.pending_type_gt { return true }
-    kind: parser_current_kind(^state)
-    kind == TOKEN_GT || kind == TOKEN_SHR
+    kind: current_kind(^state)
+    kind == lexer.TOKEN_GT || kind == lexer.TOKEN_SHR
 }
 
-parser_take_type_close: fn(state: ^JetParserState) -> Span {
-    token: parser_current(^state)
+take_type_close: fn(state: ^State) -> foundation.Span {
+    token: current2(^state)
     if state.pending_type_gt {
         state.pending_type_gt = false
-        return token.span
+        return token.span.copy()
     }
-    if token.kind == TOKEN_SHR {
+    if token.kind == lexer.TOKEN_SHR {
         state.position += 1
         state.pending_type_gt = true
-        state.pending_type_gt_span = token.span
-        return Span{start: token.span.start, end: token.span.start + 1}
+        state.pending_type_gt_span = token.span.copy()
+        return foundation.Span{start: token.span.start, end: token.span.start + 1}
     }
-    if token.kind == TOKEN_GT { return parser_bump(^state).span }
-    token.span
+    if token.kind == lexer.TOKEN_GT { return bump(^state).span }
+    token.span.copy()
 }
 
-parser_cover: fn(left: Span, right: Span) -> Span { Span{start: left.start, end: right.end} }
+cover: fn(left: foundation.Span, right: foundation.Span) -> foundation.Span { foundation.Span{start: left.start, end: right.end} }
 
-parser_add_error_code: fn(state: ^JetParserState, code: String, span: Span, what: String, why: String, fix: String) {
-    if parser_aborting(^state) {
+add_error_code: fn(state: ^State, code: String, span: foundation.Span, what: String, why: String, fix: String) {
+    if aborting(^state) {
         return
     }
-    state.diagnostics.push(diagnostic_from_registry(code, Val(span), what, why, fix))
+    state.diagnostics.push(diagnostics_mod.diagnostic_from_registry(code, Val(span), what, why, fix))
 }
 
 // A coded error with its fix edit.
-parser_add_error_code_edit: fn(state: ^JetParserState, code: String, span: Span, what: String, why: String, fix: String, edit: TextEdit) {
-    if parser_aborting(^state) {
+add_error_code_edit: fn(state: ^State, code: String, span: foundation.Span, what: String, why: String, fix: String, edit: foundation.TextEdit) {
+    if aborting(^state) {
         return
     }
-    state.diagnostics.push(diagnostic_with_edit(diagnostic_from_registry(code, Val(span), what, why, fix), edit))
+    state.diagnostics.push(diagnostic_mod.with_edit(diagnostics_mod.diagnostic_from_registry(code, Val(span), what, why, fix), edit))
 }
 
 // An edit deleting `span` and the horizontal whitespace after it.
-parser_deletion_edit: fn(state: JetParserState, span: Span) -> TextEdit {
+deletion_edit: fn(state: State, span: foundation.Span) -> foundation.TextEdit {
     ^end: span.end
-    limit: parser_source_end_offset(state)
+    limit: source_end_offset(state)
     loop end < limit {
-        b: parser_source_byte(state, end)
+        b: source_byte(state, end)
         if b != 32 && b != 9 { break }
         end += 1
     }
-    TextEdit{span: Span{start: span.start, end: end}, new_text: ""}
+    foundation.TextEdit{span: foundation.Span{start: span.start, end: end}, new_text: ""}
 }
 
 // A fatal error ends the statement or item, so nothing more is reported until
 // the enclosing loop resynchronizes. A generic refusal of an authored `;` is
 // the semicolon's own report, E0373.
-parser_add_fatal_code: fn(state: ^JetParserState, code: String, span: Span, what: String, why: String, fix: String) {
-    if parser_aborting(^state) {
+add_fatal_code: fn(state: ^State, code: String, span: foundation.Span, what: String, why: String, fix: String) {
+    if aborting(^state) {
         return
     }
-    if code == "E0003" && parser_authored_semicolon_span(^state, span) {
-        parser_report_explicit_semicolon(^state, span, false)
-    } else { state.diagnostics.push(diagnostic_from_registry(code, Val(span), what, why, fix)) }
+    if code == "E0003" && authored_semicolon_span(^state, span) {
+        report_explicit_semicolon(^state, span, false)
+    } else { state.diagnostics.push(diagnostics_mod.diagnostic_from_registry(code, Val(span), what, why, fix)) }
     state.abort_mark = state.diagnostics.len()
     state.abort_position = state.position
 }
 
-parser_add_error: fn(state: ^JetParserState, span: Span, what: String, why: String, fix: String) {
-    parser_add_fatal_code(^state, "E0003", span, what, why, fix)
+add_error: fn(state: ^State, span: foundation.Span, what: String, why: String, fix: String) {
+    add_fatal_code(^state, "E0003", span, what, why, fix)
 }
 
-parser_aborting: fn(state: ^JetParserState) -> Bool {
+aborting: fn(state: ^State) -> Bool {
     if state.abort_mark == 0 { return false }
     if state.diagnostics.len() < state.abort_mark {
         state.abort_mark = 0
@@ -801,19 +998,8 @@ parser_aborting: fn(state: ^JetParserState) -> Bool {
     true
 }
 
-// Resume after a fatal error found inside the construct that began at token
-// index `start`: put the cursor back where the error was found. An abort from
-// before `start` belongs to an outer loop.
-parser_take_abort: fn(state: ^JetParserState, start: Int) -> Bool {
-    if !parser_aborting(^state) || state.abort_position < start { return false }
-    state.abort_mark = 0
-    state.position = state.abort_position
-    state.pending_type_gt = false
-    true
-}
-
-parser_recover_aborted_statement: fn(state: ^JetParserState, start: Int) {
-    if !parser_take_abort(^state, start) {
+recover_aborted_statement: fn(state: ^State, start: Int) {
+    if !take_abort(^state, start) {
         return
     }
     // Braces the statement opened before the error, such as a typed literal's
@@ -822,77 +1008,77 @@ parser_recover_aborted_statement: fn(state: ^JetParserState, start: Int) {
     loop index in start..<state.position {
         if index >= state.tokens.len() { break }
         kind: state.tokens[index].kind
-        if kind == TOKEN_LBRACE { open += 1 }
-        if kind == TOKEN_RBRACE && open > 0 { open -= 1 }
+        if kind == lexer.TOKEN_LBRACE { open += 1 }
+        if kind == lexer.TOKEN_RBRACE && open > 0 { open -= 1 }
     }
-    parser_sync_stmt_from(^state, open)
+    sync_stmt_from(^state, open)
 }
 
-parser_recover_aborted_item: fn(state: ^JetParserState, start: Int) {
-    if !parser_take_abort(^state, start) {
+recover_aborted_item: fn(state: ^State, start: Int) {
+    if !take_abort(^state, start) {
         return
     }
     ^open: 0
     loop index in start..<state.position {
         if index >= state.tokens.len() { break }
         kind: state.tokens[index].kind
-        if kind == TOKEN_LBRACE { open += 1 }
-        if kind == TOKEN_RBRACE && open > 0 { open -= 1 }
+        if kind == lexer.TOKEN_LBRACE { open += 1 }
+        if kind == lexer.TOKEN_RBRACE && open > 0 { open -= 1 }
     }
-    parser_sync_top_from(^state, open)
+    sync_top_from(^state, open)
 }
 
-parser_add_error_here: fn(state: ^JetParserState, what: String, why: String, fix: String) {
-    span: parser_current(^state).span
-    parser_add_error(^state, span, what, why, fix)
+add_error_here: fn(state: ^State, what: String, why: String, fix: String) {
+    span: current2(^state).span
+    add_error(^state, span, what, why, fix)
 }
 
 // `describe`: name what the reader sees. The lexer inserts `;` at a line
 // end, and lands an authored `;` as that same terminator.
-parser_describe_token: fn(state: JetParserState, token: Token) -> String {
+describe_token: fn(state: State, token: lexer.Token) -> String {
     kind: token.kind
-    if kind == TOKEN_EOF { return "the end of the file" }
-    if kind == TOKEN_SEMI {
-        return if token_is_authored_semicolon(token) { "`;`" } else { "the end of the line" }
+    if kind == lexer.TOKEN_EOF { return "the end of the file" }
+    if kind == lexer.TOKEN_SEMI {
+        return if tokens.token_is_authored_semicolon(token) { "`;`" } else { "the end of the line" }
     }
-    if kind == TOKEN_IDENT { return "the name `{parser_text(state, token)}`" }
-    if kind == TOKEN_STRING { return "a piece of quoted text" }
-    if kind == TOKEN_RAW_STRING { return "a piece of raw text" }
-    if kind == TOKEN_INT { return "a number" }
-    if kind == TOKEN_FLOAT { return "a decimal number" }
-    if kind == TOKEN_UNIT_NUMBER { return "a number with a unit suffix" }
-    if kind == TOKEN_CHAR { return "a character" }
-    if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT { return "a comment" }
-    keyword: kind == TOKEN_SELF || kind == TOKEN_NULL || kind == TOKEN_BREAK || kind == TOKEN_RETURN || (kind >= TOKEN_KW_FN && kind <= TOKEN_KW_MODULE)
-    if keyword { return "the keyword `{parser_text(state, token)}`" }
-    "`{parser_text(state, token)}`"
+    if kind == lexer.TOKEN_IDENT { return "the name `{text2(state, token)}`" }
+    if kind == lexer.TOKEN_STRING { return "a piece of quoted text" }
+    if kind == lexer.TOKEN_RAW_STRING { return "a piece of raw text" }
+    if kind == lexer.TOKEN_INT { return "a number" }
+    if kind == lexer.TOKEN_FLOAT { return "a decimal number" }
+    if kind == lexer.TOKEN_UNIT_NUMBER { return "a number with a unit suffix" }
+    if kind == lexer.TOKEN_CHAR { return "a character" }
+    if kind == lexer.TOKEN_LINE_COMMENT || kind == lexer.TOKEN_BLOCK_COMMENT { return "a comment" }
+    keyword: kind == lexer.TOKEN_SELF || kind == lexer.TOKEN_NULL || kind == lexer.TOKEN_BREAK || kind == lexer.TOKEN_RETURN || (kind >= lexer.TOKEN_KW_FN && kind <= lexer.TOKEN_KW_MODULE)
+    if keyword { return "the keyword `{text2(state, token)}`" }
+    "`{text2(state, token)}`"
 }
 
 // An authored `;` where a `,` belongs is refused as itself (E0373) and read as
 // that `,`, so the rest of the list still parses.
-parser_semicolon_as_comma: fn(state: ^JetParserState) -> Bool {
-    token: parser_current(^state)
-    if !token_is_authored_semicolon(token) { return false }
-    parser_report_explicit_semicolon(^state, token.span, true)
+semicolon_as_comma: fn(state: ^State) -> Bool {
+    token: current2(^state)
+    if !tokens.token_is_authored_semicolon(token) { return false }
+    report_explicit_semicolon(^state, token.span, true)
     true
 }
 
-parser_expect: fn(state: ^JetParserState, kind: Int, context: String) -> Token {
-    if parser_current_kind(^state) == kind { return parser_bump(^state) }
-    span: parser_current(^state).span
-    if kind == TOKEN_COMMA && parser_semicolon_as_comma(^state) {
-        parser_bump(^state)
-        return parser_synthetic_token(kind, span)
+expect: fn(state: ^State, kind: Int, context: String) -> lexer.Token {
+    if current_kind(^state) == kind { return bump(^state) }
+    span: current2(^state).span
+    if kind == lexer.TOKEN_COMMA && semicolon_as_comma(^state) {
+        bump(^state)
+        return synthetic_token(kind, span)
     }
-    parser_report_expected(^state, context)
-    parser_synthetic_token(kind, span)
+    report_expected(^state, context)
+    synthetic_token(kind, span)
 }
 
 // The generic parse error at the current token, naming what belongs there.
-parser_report_expected: fn(state: ^JetParserState, context: String) {
-    token: parser_current(^state)
-    found: parser_describe_token(state, token)
-    parser_add_error(
+report_expected: fn(state: ^State, context: String) {
+    token: current2(^state)
+    found: describe_token(state, token)
+    add_error(
         ^state,
         token.span,
         "expected {context}, found {found}",
@@ -901,76 +1087,51 @@ parser_report_expected: fn(state: ^JetParserState, context: String) {
     )
 }
 
-parser_expect_name: fn(state: ^JetParserState, context: String) -> Token {
-    if parser_current_kind(^state) == TOKEN_IDENT { return parser_bump(^state) }
-    token: parser_current(^state)
+expect_name: fn(state: ^State, context: String) -> lexer.Token {
+    if current_kind(^state) == lexer.TOKEN_IDENT { return bump(^state) }
+    token: current2(^state)
     // `in` is the source-loop keyword, never a name.
-    if token.kind == TOKEN_KW_IN {
-        parser_add_error(^state, token.span, "`in` is reserved as the source-loop keyword", "the `in` keyword marks the boundary between a loop binding and its source", "choose a different identifier name, or use `in` in a source loop; after `.` it is allowed as a member name")
-        return parser_synthetic_token(TOKEN_IDENT, token.span)
+    if token.kind == lexer.TOKEN_KW_IN {
+        add_error(^state, token.span, "`in` is reserved as the source-loop keyword", "the `in` keyword marks the boundary between a loop binding and its source", "choose a different identifier name, or use `in` in a source loop; after `.` it is allowed as a member name")
+        return synthetic_token(lexer.TOKEN_IDENT, token.span)
     }
-    found: parser_describe_token(state, token)
-    parser_add_error(
+    found: describe_token(state, token)
+    add_error(
         ^state,
         token.span,
         "expected a name {context}, found {found}",
         "names start with a letter or `_`",
         "e.g. `main`, `count`, `_tmp`",
     )
-    parser_synthetic_token(TOKEN_IDENT, token.span)
+    synthetic_token(lexer.TOKEN_IDENT, token.span)
 }
 
 // Callables, arms and lambdas share one arrow, `->`.
-parser_at_unified_arrow: fn(state: ^JetParserState) -> Bool {
-    kind: parser_current_kind(^state)
-    kind == TOKEN_UNIFIED_ARROW
+at_unified_arrow: fn(state: ^State) -> Bool {
+    kind: current_kind(^state)
+    kind == lexer.TOKEN_UNIFIED_ARROW
 }
 
-parser_expect_unified_arrow: fn(state: ^JetParserState, context: String) -> Token {
-    token: parser_current(^state)
-    if !parser_at_unified_arrow(^state) {
-        found: parser_describe_token(state, token)
-        parser_add_error(^state, token.span, "expected `->` {context}, found {found}", "callables, arms, and lambdas use one arrow", "write `->` {context}")
-        return parser_synthetic_token(TOKEN_UNIFIED_ARROW, token.span)
+expect_unified_arrow: fn(state: ^State, context: String) -> lexer.Token {
+    token: current2(^state)
+    if !at_unified_arrow(^state) {
+        found: describe_token(state, token)
+        add_error(^state, token.span, "expected `->` {context}, found {found}", "callables, arms, and lambdas use one arrow", "write `->` {context}")
+        return synthetic_token(lexer.TOKEN_UNIFIED_ARROW, token.span)
     }
-    parser_bump(^state)
+    bump(^state)
     token
 }
 
-parser_is_closer: fn(kind: Int) -> Bool {
-    kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET || kind == TOKEN_RBRACE
+is_closer: fn(kind: Int) -> Bool {
+    kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_RBRACKET || kind == lexer.TOKEN_RBRACE
 }
 
-parser_closer_text: fn(kind: Int) -> String {
-    if kind == TOKEN_LPAREN { return ")" }
-    if kind == TOKEN_LBRACKET { return "]" }
-    "}}"
-}
-
-// The innermost bracket opened before the cursor and not yet closed.
-parser_innermost_open_delimiter: fn(state: JetParserState) -> Token? {
-    ^depth: 0
+previous_end2: fn(state: State) -> Int {
     ^index: state.position - 1
     loop index >= 0 {
         token: state.tokens[index]
-        if {
-            parser_is_closer(token.kind) -> depth += 1
-            token.kind == TOKEN_LPAREN || token.kind == TOKEN_LBRACKET || token.kind == TOKEN_LBRACE -> {
-                if depth == 0 { return Val(token) }
-                depth -= 1
-            }
-            else -> {}
-        }
-        index -= 1
-    }
-    None
-}
-
-parser_previous_end: fn(state: JetParserState) -> Int {
-    ^index: state.position - 1
-    loop index >= 0 {
-        token: state.tokens[index]
-        if !parser_is_trivia(token.kind) && token.span.start != token.span.end {
+        if !is_trivia(token.kind) && token.span.start != token.span.end {
             return token.span.end
         }
         index -= 1
@@ -981,44 +1142,35 @@ parser_previous_end: fn(state: JetParserState) -> Int {
 // E0083 (#3719): a delimited list cut off by the end of a line, a closer of
 // another kind, or the end of the file reports its opener, never a missing
 // separator before an invisible terminator. Returns true when it reported.
-parser_unclosed_delimiter: fn(state: ^JetParserState, construct: String) -> Bool {
-    token: parser_current(^state)
+unclosed_delimiter: fn(state: ^State, construct: String) -> Bool {
+    token: current2(^state)
     // An authored `;` here is refused as itself (E0373), not as a cut.
-    at_line_end: token.kind == TOKEN_SEMI && token.span.start == token.span.end && !token_is_authored_semicolon(token)
-    if !(at_line_end || token.kind == TOKEN_EOF || parser_is_closer(token.kind)) { return false }
+    at_line_end: token.kind == lexer.TOKEN_SEMI && token.span.start == token.span.end && !tokens.token_is_authored_semicolon(token)
+    if !(at_line_end || token.kind == lexer.TOKEN_EOF || is_closer(token.kind)) { return false }
     cutoff: if {
         at_line_end -> "the end of the line"
-        token.kind == TOKEN_EOF -> "the end of the file"
-        else -> "`{parser_text(state, token)}`"
+        token.kind == lexer.TOKEN_EOF -> "the end of the file"
+        else -> "`{text2(state, token)}`"
     }
-    opener: parser_innermost_open_delimiter(state) ?? return false
-    close: parser_closer_text(opener.kind)
-    if parser_text(state, token) == close { return false }
+    opener: innermost_open_delimiter(state) ?? return false
+    close: closer_text(opener.kind)
+    if text2(state, token) == close { return false }
     // An error already reported between the opener and the cutoff (an
     // unclosed text that swallowed the closer) explains the cut on its own.
-    if parser_error_within(state, opener.span.start, token.span.start) { return true }
-    parser_report_unclosed(^state, opener, cutoff, construct)
+    if error_within(state, opener.span.start, token.span.start) { return true }
+    report_unclosed(^state, opener, cutoff, construct)
     true
 }
 
-parser_error_within: fn(state: JetParserState, start: Int, end: Int) -> Bool {
-    loop diagnostic in state.diagnostics {
-        if diagnostic.severity == 1 && diagnostic.span == .Val(span) && span.start >= start && span.start < end {
-            return true
-        }
-    }
-    false
-}
-
-parser_report_unclosed: fn(state: ^JetParserState, opener: Token, cutoff: String, construct: String) {
-    close: parser_closer_text(opener.kind)
-    open: parser_text(state, opener)
-    at: parser_previous_end(state)
-    line: parser_line_number_of(state, opener.span.start)
+report_unclosed: fn(state: ^State, opener: lexer.Token, cutoff: String, construct: String) {
+    close: closer_text(opener.kind)
+    open: text2(state, opener)
+    at: previous_end2(state)
+    line: line_number_of(state, opener.span.start)
     what: if line > 0 { "`{open}` opened on line {line} is never closed" } else { "this `{open}` is never closed" }
-    diagnostic: diagnostic_from_registry("E0083", Val(opener.span), what, "Every `{open}` needs a matching `{close}`, but {cutoff} came first", "Add `{close}` where the {construct} ends")
-    labeled: diagnostic_with_label(diagnostic, Span{start: at, end: at}, "{cutoff} comes before the closing `{close}`")
-    state.diagnostics.push(diagnostic_with_edit_grade(labeled, TextEdit{span: Span{start: at, end: at}, new_text: close}, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview))
+    diagnostic: diagnostics_mod.diagnostic_from_registry("E0083", Val(opener.span), what, "Every `{open}` needs a matching `{close}`, but {cutoff} came first", "Add `{close}` where the {construct} ends")
+    labeled: diagnostic_mod.with_label(diagnostic, foundation.Span{start: at, end: at}, "{cutoff} comes before the closing `{close}`")
+    state.diagnostics.push(diagnostic_mod.with_edit_grade(labeled, foundation.TextEdit{span: foundation.Span{start: at, end: at}, new_text: close}, foundation.FixApplicability.Suggested, DiagnosticFixSafety.NeedsReview))
 }
 
 // A block cut off by the end of the file, read by indentation: the first `}`
@@ -1027,7 +1179,7 @@ parser_report_unclosed: fn(state: ^JetParserState, opener: Token, cutoff: String
 // indentation, so the mismatch names the likely opener, and its `}` belongs
 // before the first line back at the opener's indentation. Reports nothing
 // and returns false when every such `}` sits at its opener's indentation.
-parser_report_unclosed_by_indent: fn(state: ^JetParserState, open: Token) -> Bool {
+report_unclosed_by_indent: fn(state: ^State, open: lexer.Token) -> Bool {
     if state.line_starts.len() == 0 || state.sources.len() == 0 || state.sources[0].len() == 0 {
         return false
     }
@@ -1035,68 +1187,26 @@ parser_report_unclosed_by_indent: fn(state: ^JetParserState, open: Token) -> Boo
     loop index in 0..<state.tokens.len() {
         token: state.tokens[index]
         if token.span.start < open.span.start || token.span.start == token.span.end { skip }
-        if token.kind == TOKEN_LBRACE {
+        if token.kind == lexer.TOKEN_LBRACE {
             openers.push(index)
             skip
         }
-        if token.kind != TOKEN_RBRACE { skip }
+        if token.kind != lexer.TOKEN_RBRACE { skip }
         opener: state.tokens[openers.pop() ?? return false]
-        close_start: parser_line_start_of(state, token.span.start)
+        close_start: line_start_of(state, token.span.start)
         close_column: token.span.start - close_start
-        if parser_line_indent_width(state, close_start) != close_column { skip }
-        opener_start: parser_line_start_of(state, opener.span.start)
-        indent: parser_line_indent_width(state, opener_start)
+        if line_indent_width(state, close_start) != close_column { skip }
+        opener_start: line_start_of(state, opener.span.start)
+        indent: line_indent_width(state, opener_start)
         if close_column >= indent { skip }
-        parser_report_misindented_close(^state, opener, token, opener_start, indent)
+        report_misindented_close(^state, opener, token, opener_start, indent)
         return true
     }
     false
 }
 
-// E0083 for the `{` that a `}` left of its line closes too early.
-parser_report_misindented_close: fn(state: ^JetParserState, opener: Token, close: Token, opener_start: Int, indent: Int) {
-    opener_line: parser_line_number_of(state, opener.span.start)
-    close_line: parser_line_number_of(state, close.span.start)
-    size: parser_source_end_offset(state)
-    ^insert_line: opener_line + 1
-    loop insert_line < close_line {
-        local: insert_line - 1 - state.line_base
-        if local < 0 || local >= state.line_starts.len() { break }
-        start: state.line_starts[local]
-        width: parser_line_indent_width(state, start)
-        blank: start + width >= size || parser_is_space_byte(parser_source_byte(state, start + width))
-        if !blank && width <= indent { break }
-        insert_line += 1
-    }
-    at_local: insert_line - 1 - state.line_base
-    at: if at_local >= 0 && at_local < state.line_starts.len() { state.line_starts[at_local] } else { size }
-    head: parser_line_head_keyword(state, opener_start + indent)
-    named: if head == "" { "`{{`" } else { "the `{head}`" }
-    what: "{named} opened on line {opener_line} is never closed"
-    why: "the `}}` on line {close_line} sits left of {named} on line {opener_line}, so it closes an outer block and leaves {named} without its own `}}`"
-    fix: "add `}}` before line {insert_line}, the first line back at the indentation of {named}"
-    diagnostic: diagnostic_from_registry("E0083", Val(opener.span), what, why, fix)
-    labeled: diagnostic_with_label(diagnostic, close.span, "this `}}` closes an outer block")
-    edit: TextEdit{span: Span{start: at, end: at}, new_text: "{parser_source_slice(state, opener_start, opener_start + indent)}}}\n"}
-    state.diagnostics.push(diagnostic_with_edit_grade(labeled, edit, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview))
-}
-
-// The keyword that opens a block at `offset` (`if`, `else`, `loop`, `match`),
-// or "" when the line opens with anything else.
-parser_line_head_keyword: fn(state: JetParserState, offset: Int) -> String {
-    ^end: offset
-    limit: parser_source_end_offset(state)
-    loop end < limit && parser_is_word_byte(parser_source_byte(state, end)) { end += 1 }
-    word: parser_source_slice(state, offset, end)
-    if word == "if" || word == "else" || word == "loop" || word == "match" { word } else { "" }
-}
-
-parser_is_word_byte: fn(byte: Int) -> Bool {
-    (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || (byte >= 48 && byte <= 57) || byte == 95
-}
-
 // Where the line holding `offset` starts.
-parser_line_start_of: fn(state: JetParserState, offset: Int) -> Int {
+line_start_of: fn(state: State, offset: Int) -> Int {
     if state.line_starts.len() == 0 { return 0 }
     ^low: 0
     ^high: state.line_starts.len()
@@ -1108,7 +1218,7 @@ parser_line_start_of: fn(state: JetParserState, offset: Int) -> Int {
 }
 
 // The 1-based line holding `offset`.
-parser_line_number_of: fn(state: JetParserState, offset: Int) -> Int {
+line_number_of: fn(state: State, offset: Int) -> Int {
     if state.line_starts.len() == 0 { return 0 }
     ^low: 0
     ^high: state.line_starts.len()
@@ -1121,27 +1231,27 @@ parser_line_number_of: fn(state: JetParserState, offset: Int) -> Int {
 }
 
 // The spaces and tabs that start the line beginning at `line_start`.
-parser_line_indent_width: fn(state: JetParserState, line_start: Int) -> Int {
+line_indent_width: fn(state: State, line_start: Int) -> Int {
     ^end: line_start
-    limit: parser_source_end_offset(state)
+    limit: source_end_offset(state)
     loop end < limit {
-        b: parser_source_byte(state, end)
+        b: source_byte(state, end)
         if b != 32 && b != 9 { break }
         end += 1
     }
     end - line_start
 }
 
-parser_skip_semicolons: fn(state: ^JetParserState) {
-    loop parser_current_kind(^state) == TOKEN_SEMI { parser_bump(^state) }
+skip_semicolons: fn(state: ^State) {
+    loop current_kind(^state) == lexer.TOKEN_SEMI { bump(^state) }
 }
 
-parser_skip_synthetic_semicolons: fn(state: ^JetParserState) {
+skip_synthetic_semicolons: fn(state: ^State) {
     loop {
-        if parser_current_kind(^state) != TOKEN_SEMI { break }
-        semi: parser_current(^state)
+        if current_kind(^state) != lexer.TOKEN_SEMI { break }
+        semi: current2(^state)
         if semi.span.start != semi.span.end { break }
-        parser_bump(^state)
+        bump(^state)
     }
 }
 
@@ -1149,7 +1259,7 @@ parser_skip_synthetic_semicolons: fn(state: ^JetParserState) {
 // A retired `->` body (E0450) and a `;` after one (E0448) are refused, but
 // the parse read them whole, so they leave a speculative parse standing:
 // the refusal and its fix stay with the form they name.
-parser_error_since: fn(state: JetParserState, mark: Int) -> Bool {
+error_since: fn(state: State, mark: Int) -> Bool {
     loop index in mark..<state.diagnostics.len() {
         code: state.diagnostics[index].code
         if state.diagnostics[index].severity == 1 && code != "E0450" && code != "E0448" { return true }
@@ -1162,7 +1272,7 @@ parser_error_since: fn(state: JetParserState, mark: Int) -> Bool {
 // holds one stays a record instead of falling back to a DSL body; a retired
 // `->` body (E0450) and a `;` after one (E0448) were read whole, so a typed
 // head's loop that has one keeps its refusal and its fix.
-parser_syntax_error_since: fn(state: JetParserState, mark: Int) -> Bool {
+syntax_error_since: fn(state: State, mark: Int) -> Bool {
     loop index in mark..<state.diagnostics.len() {
         code: state.diagnostics[index].code
         if state.diagnostics[index].severity == 1 && code != "E0391" && code != "E0450" && code != "E0448" { return true }
@@ -1173,11 +1283,11 @@ parser_syntax_error_since: fn(state: JetParserState, mark: Int) -> Bool {
 // True when a line ends between token indexes `start` and `end` (the lexer's
 // zero-width terminator marks every authored line break; an authored `;`
 // means one but is not one).
-parser_authored_line_break: fn(state: JetParserState, start: Int, end: Int) -> Bool {
+authored_line_break: fn(state: State, start: Int, end: Int) -> Bool {
     loop index in start..<end {
         if index >= 0 && index < state.tokens.len() {
             token: state.tokens[index]
-            if token.kind == TOKEN_SEMI && token.span.start == token.span.end && !token_is_authored_semicolon(token) {
+            if token.kind == lexer.TOKEN_SEMI && token.span.start == token.span.end && !tokens.token_is_authored_semicolon(token) {
                 return true
             }
         }
@@ -1188,33 +1298,33 @@ parser_authored_line_break: fn(state: JetParserState, start: Int, end: Int) -> B
 // L0507: a multi-line or chained classic branch prefers one ordered arm
 // table. When the recorded parts cover the whole construct, the arm-table
 // rewrite rides along as a safe fix.
-parser_prefer_arm_table: fn(state: ^JetParserState, span: Span, parts: [ParserBranchPart], diag_mark: Int) {
-    diagnostic: diagnostic_from_registry("L0507", Val(span), "prefer an ordered arm table for this branch", "one ordered arm table is Jet's normal form for multi-line and chained choices", "write `if {{ condition -> body else -> body }}`")
-    edit: parser_arm_table_edit(state, span, parts, diag_mark)
+prefer_arm_table: fn(state: ^State, span: foundation.Span, parts: [BranchPart], diag_mark: Int) {
+    diagnostic: diagnostics_mod.diagnostic_from_registry("L0507", Val(span), "prefer an ordered arm table for this branch", "one ordered arm table is Jet's normal form for multi-line and chained choices", "write `if {{ condition -> body else -> body }}`")
+    edit: arm_table_edit(state, span, parts, diag_mark)
     if edit == .Val(value) {
-        state.diagnostics.push(diagnostic_with_edit(diagnostic, value))
+        state.diagnostics.push(diagnostic_mod.with_edit(diagnostic, value))
         return
     }
     state.diagnostics.push(diagnostic)
 }
 
-parser_is_space_byte: fn(byte: Int) -> Bool {
+is_space_byte: fn(byte: Int) -> Bool {
     byte == 32 || byte == 9 || byte == 10 || byte == 13
 }
 
-parser_source_end_offset: fn(state: JetParserState) -> Int {
+source_end_offset: fn(state: State) -> Int {
     if state.sources.len() == 0 { return 0 }
     state.source_offset + state.sources[0].len()
 }
 
-parser_source_byte: fn(state: JetParserState, offset: Int) -> Int {
+source_byte: fn(state: State, offset: Int) -> Int {
     if state.sources.len() == 0 { return -1 }
     local: offset - state.source_offset
     if local < 0 || local >= state.sources[0].len() { return -1 }
     Int{state.sources[0][local]}
 }
 
-parser_source_slice: fn(state: JetParserState, start: Int, end: Int) -> String {
+source_slice: fn(state: State, start: Int, end: Int) -> String {
     if state.sources.len() == 0 { return "" }
     lo: start - state.source_offset
     hi: end - state.source_offset
@@ -1225,203 +1335,60 @@ parser_source_slice: fn(state: JetParserState, start: Int, end: Int) -> String {
 // E0641: the `else` arm of a dispatch table that opens after `open_end` (just
 // past its `{`), as sema reports and rewrites it. `last_arm_end` ends the arm
 // before the `else`, which starts at `else_start`; the arm ends at `arm_end`.
-parser_else_arm_span: fn(state: JetParserState, table: Span, open_end: Int, last_arm_end: Int, else_start: Int, arm_end: Int) -> ElseArmSpan {
-    arm: Span{start: else_start, end: arm_end}
-    delete: Span{start: last_arm_end, end: arm_end}
-    if parser_source_slice(state, last_arm_end, else_start).contains("\n") {
-        return ElseArmSpan{table: table, arm: arm, delete: delete, one_line: false, layout: None}
+else_arm_span: fn(state: State, table: foundation.Span, open_end: Int, last_arm_end: Int, else_start: Int, arm_end: Int) -> items.ElseArmSpan {
+    arm: foundation.Span{start: else_start, end: arm_end}
+    delete: foundation.Span{start: last_arm_end, end: arm_end}
+    if source_slice(state, last_arm_end, else_start).contains("\n") {
+        return items.ElseArmSpan{table: table, arm: arm, delete: delete, one_line: false, layout: None}
     }
-    limit: parser_source_end_offset(state)
+    limit: source_end_offset(state)
     ^close: arm_end
-    loop close < limit && parser_is_space_byte(parser_source_byte(state, close)) { close += 1 }
-    if close >= limit || parser_source_byte(state, close) != 125 || parser_source_slice(state, open_end, else_start).contains("\n") {
-        return ElseArmSpan{table: table, arm: arm, delete: delete, one_line: true, layout: None}
+    loop close < limit && is_space_byte(source_byte(state, close)) { close += 1 }
+    if close >= limit || source_byte(state, close) != 125 || source_slice(state, open_end, else_start).contains("\n") {
+        return items.ElseArmSpan{table: table, arm: arm, delete: delete, one_line: true, layout: None}
     }
     ^line_start: open_end
-    loop line_start > state.source_offset && parser_source_byte(state, line_start - 1) != 10 {
+    loop line_start > state.source_offset && source_byte(state, line_start - 1) != 10 {
         line_start -= 1
     }
     ^indent_end: line_start
     loop indent_end < limit {
-        b: parser_source_byte(state, indent_end)
+        b: source_byte(state, indent_end)
         if b != 32 && b != 9 { break }
         indent_end += 1
     }
-    layout: ElseArmLayout{
-        span: Span{start: open_end, end: close},
-        head: parser_source_slice(state, open_end, last_arm_end).trim(),
-        tail: parser_source_slice(state, else_start + 4, arm_end),
-        indent: parser_source_slice(state, line_start, indent_end),
+    layout: items.ElseArmLayout{
+        span: foundation.Span{start: open_end, end: close},
+        head: source_slice(state, open_end, last_arm_end).trim(),
+        tail: source_slice(state, else_start + 4, arm_end),
+        indent: source_slice(state, line_start, indent_end),
     }
-    ElseArmSpan{table: table, arm: arm, delete: delete, one_line: true, layout: Val(layout)}
-}
-
-// The source between two recorded pieces may hold only the chain's own
-// connectors (`if`, `else`, `->`); anything else, such as a comment, would be
-// dropped by the rebuilt table.
-parser_branch_gap_is_connector: fn(state: JetParserState, start: Int, end: Int) -> Bool {
-    ^index: start
-    loop index < end {
-        if parser_is_space_byte(parser_source_byte(state, index)) {
-            index += 1
-            skip
-        }
-        word_start: index
-        loop index < end && !parser_is_space_byte(parser_source_byte(state, index)) { index += 1 }
-        word: parser_source_slice(state, word_start, index)
-        if word != "if" && word != "else" && word != "->" { return false }
-    }
-    true
-}
-
-// Trimmed byte range of one authored piece starting at or after `cursor`, or
-// None when the pieces are out of order, overrun the construct, or are
-// separated by more than connectors. The caller advances `cursor` to
-// `piece.end`.
-parser_take_branch_piece: fn(state: JetParserState, piece: Span, cursor: Int, end: Int) -> Span? {
-    if piece.start < cursor || piece.end < piece.start || piece.end > end { return None }
-    if !parser_branch_gap_is_connector(state, cursor, piece.start) { return None }
-    ^start: piece.start
-    ^stop: piece.end
-    loop start < stop && parser_is_space_byte(parser_source_byte(state, start)) { start += 1 }
-    loop stop > start && parser_is_space_byte(parser_source_byte(state, stop - 1)) { stop -= 1 }
-    Val(Span{start: start, end: stop})
-}
-
-// The body piece as an arm writes it: a `bare` body written on one line
-// loses its braces (`{ print(x) }` is `print(x)`); every other keeps them.
-parser_arm_body_piece: fn(state: JetParserState, body: Span, bare: Bool) -> Span {
-    whole: Span{start: body.start, end: body.end}
-    if !bare || body.end - body.start < 2 || parser_source_byte(state, body.start) != 123 || parser_source_byte(state, body.end - 1) != 125 {
-        return whole
-    }
-    ^start: body.start + 1
-    ^stop: body.end - 1
-    loop index in start..<stop {
-        if parser_source_byte(state, index) == 10 { return whole }
-    }
-    loop start < stop && parser_is_space_byte(parser_source_byte(state, start)) { start += 1 }
-    loop stop > start && parser_is_space_byte(parser_source_byte(state, stop - 1)) { stop -= 1 }
-    if start == stop { whole } else { Span{start: start, end: stop} }
-}
-
-// Re-indent every line after the first by one level, so a body moved from
-// statement level into a table arm keeps its relative layout.
-parser_indent_following_lines: fn(state: JetParserState, piece: Span, unit: String) -> String {
-    ^out: ""
-    ^line_start: piece.start
-    ^first: true
-    loop {
-        ^line_end: line_start
-        loop line_end < piece.end && parser_source_byte(state, line_end) != 10 { line_end += 1 }
-        line: parser_source_slice(state, line_start, line_end)
-        if {
-            first -> {
-                out = line
-                first = false
-            }
-            else -> {
-                ^blank: true
-                loop index in line_start..<line_end {
-                    if !parser_is_space_byte(parser_source_byte(state, index)) { blank = false }
-                }
-                out = if blank { "{out}\n" } else { "{out}\n{unit}{line}" }
-            }
-        }
-        if line_end >= piece.end { break }
-        line_start = line_end + 1
-    }
-    out
-}
-
-// Rebuild a classic chain as `if { cond -> body … else -> body }` from its
-// authored text. None whenever the rewrite could lose or change anything:
-// errors inside the chain, text between parts other than `if`/`else`/`->`,
-// or a guard head the table would read as a readiness timeout.
-parser_arm_table_edit: fn(state: JetParserState, if_span: Span, parts: [ParserBranchPart], diag_mark: Int) -> TextEdit? {
-    start: if_span.start
-    end: if state.position > 0 { state.tokens[state.position - 1].span.end } else { 0 }
-    if start < state.source_offset || start >= end || end > parser_source_end_offset(state) || parser_source_slice(state, start, start + 2) != "if" {
-        return None
-    }
-    if parser_error_since(state, diag_mark) { return None }
-    ^line_start: start
-    loop line_start > state.source_offset && parser_source_byte(state, line_start - 1) != 10 {
-        line_start -= 1
-    }
-    ^indent_end: line_start
-    loop indent_end < start {
-        b: parser_source_byte(state, indent_end)
-        if b != 32 && b != 9 { break }
-        indent_end += 1
-    }
-    indent: parser_source_slice(state, line_start, indent_end)
-    unit: "    "
-    ^arms: ""
-    ^else_line: ""
-    ^else_seen: false
-    ^arm_count: 0
-    ^cursor: start + 2
-    loop part in parts {
-        if else_seen { return None }
-        if !part.is_else {
-            cond: parser_take_branch_piece(state, part.cond, cursor, end) ?? return None
-            cursor = part.cond.end
-            body: parser_take_branch_piece(state, part.body, cursor, end) ?? return None
-            cursor = part.body.end
-            if cond.start == cond.end || body.start == body.end { return None }
-            // A guard head that starts with `after` is a readiness timeout,
-            // not a Boolean test.
-            ^word_end: cond.start
-            loop word_end < cond.end && parser_is_identifier_byte(parser_source_byte(state, word_end)) {
-                word_end += 1
-            }
-            if parser_source_slice(state, cond.start, word_end) == "after" { return None }
-            arms = "{arms}{indent}{unit}{parser_indent_following_lines(state, cond, unit)} -> {parser_indent_following_lines(state, parser_arm_body_piece(state, body, part.bare), unit)}\n"
-            arm_count += 1
-            skip
-        }
-        body: parser_take_branch_piece(state, part.body, cursor, end) ?? return None
-        cursor = part.body.end
-        if body.start == body.end { return None }
-        else_line = "{indent}{unit}else -> {parser_indent_following_lines(state, parser_arm_body_piece(state, body, part.bare), unit)}\n"
-        else_seen = true
-    }
-    if arm_count == 0 || cursor > end { return None }
-    loop index in cursor..<end {
-        if !parser_is_space_byte(parser_source_byte(state, index)) { return None }
-    }
-    Val(TextEdit{span: Span{start: start, end: end}, new_text: "if {{\n{arms}{else_line}{indent}}}"})
-}
-
-// ASCII letters, digits and `_`; the readiness `after` check splits on others.
-parser_is_identifier_byte: fn(byte: Int) -> Bool {
-    (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte == 95
+    items.ElseArmSpan{table: table, arm: arm, delete: delete, one_line: true, layout: Val(layout)}
 }
 
 // A keyword token: a written word the lexer reads as a keyword. A marker
 // parameter may be named by any written word.
-parser_is_keyword_token: fn(state: JetParserState, token: Token) -> Bool {
-    text: parser_text(state, token)
-    if token.kind == TOKEN_IDENT || text.len() == 0 { return false }
+is_keyword_token: fn(state: State, token: lexer.Token) -> Bool {
+    text: text2(state, token)
+    if token.kind == lexer.TOKEN_IDENT || text.len() == 0 { return false }
     bytes: text.bytes()
     first: Int{bytes[0]}
     if !((first >= 97 && first <= 122) || (first >= 65 && first <= 90)) { return false }
     loop byte in bytes {
-        if !parser_is_identifier_byte(Int{byte}) { return false }
+        if !is_identifier_byte(Int{byte}) { return false }
     }
     true
 }
 
 // End of the token before the cursor, trivia and line terminators included.
-parser_prev_token_end: fn(state: JetParserState) -> Int {
+prev_token_end: fn(state: State) -> Int {
     if state.position <= 0 || state.position > state.tokens.len() { return 0 }
     state.tokens[state.position - 1].span.end
 }
 
 // Undo a speculative parse: restore the cursor and drop every diagnostic,
 // block span, `else` arm and statement rule it recorded.
-parser_rewind: fn(state: ^JetParserState, position: Int, diagnostics: Int, blocks: Int, else_arms: Int) {
+rewind: fn(state: ^State, position: Int, diagnostics: Int, blocks: Int, else_arms: Int) {
     state.position = position
     loop state.diagnostics.len() > diagnostics { ^_: state.diagnostics.pop() }
     loop state.block_spans.len() > blocks { ^_: state.block_spans.pop() }
@@ -1438,17 +1405,17 @@ parser_rewind: fn(state: ^JetParserState, position: Int, diagnostics: Int, block
     }
 }
 
-parser_recover_statement: fn(state: ^JetParserState) {
+recover_statement: fn(state: ^State) {
     loop {
-        kind: parser_current_kind(^state)
+        kind: current_kind(^state)
         if kind == {
-            TOKEN_EOF -> break
-            TOKEN_RBRACE -> break
-            TOKEN_SEMI -> {
-                parser_bump(^state)
+            lexer.TOKEN_EOF -> break
+            lexer.TOKEN_RBRACE -> break
+            lexer.TOKEN_SEMI -> {
+                bump(^state)
                 break
             }
-            else -> parser_bump(^state)
+            else -> bump(^state)
         }
     }
 }
@@ -1457,56 +1424,12 @@ parser_recover_statement: fn(state: ^JetParserState) {
 // brace depth 0 (`name:`, `priv`, `use`, `impl`, `#`, or a line-start `#run`,
 // `#if`, `#loop`). Tracking braces skips the failed item's own body before
 // stopping on the next item so subsequent items keep their declared names.
-parser_sync_top: fn(state: ^JetParserState) { parser_sync_top_from(^state, 0) }
-
-parser_sync_top_from: fn(state: ^JetParserState, open: Int) {
-    ^depth: open
-    ^started: false
-    loop {
-        kind: parser_current_kind(^state)
-        if kind == TOKEN_EOF { break }
-        if depth == 0 {
-            if kind == TOKEN_KW_FN || kind == TOKEN_KW_STRUCT || kind == TOKEN_KW_ENUM || kind == TOKEN_KW_IMPL {
-                break
-            }
-            at_boundary: state.position == 0 || state.tokens[state.position - 1].kind == TOKEN_SEMI || state.tokens[state.position - 1].kind == TOKEN_RBRACE
-            if at_boundary {
-                if kind == TOKEN_PREP { break }
-                if started {
-                    if kind == TOKEN_KW_USE || kind == TOKEN_KW_PRIV || kind == TOKEN_HASH {
-                        break
-                    }
-                    if kind == TOKEN_IDENT && state.position + 1 < state.tokens.len() {
-                        next_kind: state.tokens[state.position + 1].kind
-                        if next_kind == TOKEN_COLON || next_kind == TOKEN_LT { break }
-                    }
-                }
-            }
-        }
-        if kind == TOKEN_LBRACE { depth += 1 } else if kind == TOKEN_RBRACE && depth > 0 { depth -= 1 }
-        parser_bump(^state)
-        started = true
-    }
-}
+sync_top: fn(state: ^State) { sync_top_from(^state, 0) }
 
 // After a failed statement: skip to just past the next `;` at this brace
 // depth, or stop before the block's closing `}`. `open` counts braces the
 // failed statement opened and left unclosed; their closers belong to it.
-parser_sync_stmt: fn(state: ^JetParserState) { parser_sync_stmt_from(^state, 0) }
+sync_stmt: fn(state: ^State) { sync_stmt_from(^state, 0) }
 
-parser_sync_stmt_from: fn(state: ^JetParserState, open: Int) {
-    ^depth: open
-    loop {
-        kind: parser_current_kind(^state)
-        if kind == TOKEN_EOF { break }
-        if kind == TOKEN_RBRACE {
-            if depth == 0 { break }
-            depth -= 1
-        }
-        if kind == TOKEN_LBRACE { depth += 1 }
-        parser_bump(^state)
-        if kind == TOKEN_SEMI && depth == 0 { break }
-    }
+type_gt_span: fn(state: ^State) -> foundation.Span { take_type_close(^state) }
 }
-
-parser_type_gt_span: fn(state: ^JetParserState) -> Span { parser_take_type_close(^state) }

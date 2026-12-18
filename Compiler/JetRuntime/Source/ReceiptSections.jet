@@ -241,11 +241,8 @@ receipt_section_store: fn(tree: I64, section: I64, type_name: I64, schema: I64, 
 // lstat of a terminated path into the 128-byte StatFacts row: mode@16,
 // size@56. Returns 0 or -errno.
 receipt_section_lstat: fn(name: I64, facts: I64) -> I64 {
-    ^result: I64{0}
-    #Unsafe("the terminated path and the 128-byte stat fact row are live for the syscall") {
-        result = os_stat_facts_i64(I64{6}, name, facts)
-    }
-    result
+    cell: stat_cell()
+    stat_facts(cell, host_sys_lstat(name, cell), facts)
 }
 
 // Fewer than 256 published sections and at most 64 MiB with this payload. A
@@ -253,7 +250,7 @@ receipt_section_lstat: fn(name: I64, facts: I64) -> I64 {
 // dot-named staging files do not count.
 receipt_section_capacity: fn(directory: I64, payload_bytes: I64) -> Bool {
     name: fd_c_path(directory)
-    fd: host_call(I64{2}, name, FILES_O_DIRECTORY_CLOEXEC, I64{0})
+    fd: host_sys_open(name, FILES_O_DIRECTORY_CLOEXEC, I64{0})
     fd_c_path_drop(name, directory)
     if (fd < I64{0}) { return true }
     buffer: jet_rt_alloc(FILES_DIRENT_BYTES, I64{8})
@@ -263,7 +260,7 @@ receipt_section_capacity: fn(directory: I64, payload_bytes: I64) -> Bool {
     // The static stop message, or 0 while every entry is acceptable.
     ^stop: I64{0}
     loop stop == (I64{0}) {
-        listed: host_call(I64{217}, fd, buffer, FILES_DIRENT_BYTES)
+        listed: host_sys_getdents64(fd, buffer, FILES_DIRENT_BYTES)
         if (listed == I64{-4}) { skip }
         if (listed <= I64{0}) { break }
         ^at: I64{0}
@@ -296,7 +293,7 @@ receipt_section_capacity: fn(directory: I64, payload_bytes: I64) -> Bool {
     }
     jet_rt_free(facts, I64{128}, I64{8})
     jet_rt_free(buffer, FILES_DIRENT_BYTES, I64{8})
-    ^_: host_call(I64{3}, fd, I64{0}, I64{0})
+    ^_: host_sys_close(fd)
     if (stop != I64{0}) {
         receipt_section_stop(stop)
         return false
@@ -355,7 +352,7 @@ receipt_section_directory_at: fn(name: I64, length: I64, facts: I64) -> Bool {
                     safe = false
                     break
                 }
-                made: host_call(I64{83}, name, I64{448}, I64{0})
+                made: host_sys_mkdir(name, I64{448})
                 if (made != I64{0} && made != I64{-17}) {
                     safe = false
                     break
@@ -371,7 +368,7 @@ receipt_section_directory_at: fn(name: I64, length: I64, facts: I64) -> Bool {
 receipt_section_write_all: fn(fd: I64, data_value: I64, length: I64) -> Bool {
     ^written: I64{0}
     loop written < length {
-        result: host_call(I64{1}, fd, wrapping(data_value + written), length - written)
+        result: host_sys_write(fd, wrapping(data_value + written), length - written)
         if (result == I64{-4}) { skip }
         if (result <= I64{0}) { return false }
         written += result
@@ -381,18 +378,18 @@ receipt_section_write_all: fn(fd: I64, data_value: I64, length: I64) -> Bool {
 
 // Whether the file at the terminated `name` holds exactly `bytes`.
 receipt_section_same: fn(name: I64, bytes: I64) -> Bool {
-    fd: host_call(I64{2}, name, I64{524288}, I64{0})
+    fd: host_sys_open(name, I64{524288}, I64{0})
     if (fd < I64{0}) { return false }
     length: rt_text_len(bytes)
     buffer: jet_rt_alloc(length + I64{1}, I64{1})
     ^filled: I64{0}
     loop filled <= length {
-        result: host_call(I64{0}, fd, wrapping(buffer + filled), length + I64{1} - filled)
+        result: host_sys_read(fd, wrapping(buffer + filled), length + I64{1} - filled)
         if (result == I64{-4}) { skip }
         if (result <= I64{0}) { break }
         filled += result
     }
-    ^_: host_call(I64{3}, fd, I64{0}, I64{0})
+    ^_: host_sys_close(fd)
     same: filled == length && rt_text_equal_bytes(buffer, rt_text_data(bytes), length)
     jet_rt_free(buffer, length + I64{1}, I64{1})
     same
@@ -402,7 +399,7 @@ receipt_section_same: fn(name: I64, bytes: I64) -> Bool {
 // record name: an existing record must hold the same bytes.
 receipt_section_publish: fn(directory: I64, record_id: I64, record: I64) {
     clock: jet_rt_alloc(I64{16}, I64{8})
-    ^_: host_call(I64{228}, I64{0}, clock, I64{0})
+    ^_: host_sys_clock_gettime(I64{0}, clock)
     nanos: wrapping(rt_text_word(clock) * I64{1000000000} + rt_text_word(wrapping(clock + I64{8})))
     jet_rt_free(clock, I64{16}, I64{8})
     staged_text: jet_rt_string_builder_new()
@@ -418,17 +415,17 @@ receipt_section_publish: fn(directory: I64, record_id: I64, record: I64) {
     staged_name: fd_c_path(staged)
     published_name: fd_c_path(published)
     ^failure: rt_static_text("")
-    fd: host_call(I64{2}, staged_name, RECEIPT_SECTION_STAGE_OPEN, I64{438})
+    fd: host_sys_open(staged_name, RECEIPT_SECTION_STAGE_OPEN, I64{438})
     if (fd < I64{0}) { failure = rt_static_text("could not stage receipt section") } else {
         ^flushed: receipt_section_write_all(fd, rt_text_data(record), rt_text_len(record))
         if flushed {
             ^synced: I64{-4}
-            loop synced == (I64{-4}) { synced = host_call(I64{74}, fd, I64{0}, I64{0}) }
+            loop synced == (I64{-4}) { synced = host_sys_fsync(fd) }
             flushed = synced == I64{0}
         }
-        ^_: host_call(I64{3}, fd, I64{0}, I64{0})
+        ^_: host_sys_close(fd)
         if !flushed { failure = rt_static_text("could not flush receipt section") } else {
-            linked: host_call(I64{86}, staged_name, published_name, I64{0})
+            linked: host_sys_link(staged_name, published_name)
             if (linked == I64{-17}) {
                 if !receipt_section_same(published_name, record) {
                     failure = rt_static_text("receipt section identity collision with different content")
@@ -437,7 +434,7 @@ receipt_section_publish: fn(directory: I64, record_id: I64, record: I64) {
                 failure = rt_static_text("could not publish receipt section")
             }
         }
-        ^_: host_call(I64{87}, staged_name, I64{0}, I64{0})
+        ^_: host_sys_unlink(staged_name)
     }
     fd_c_path_drop(staged_name, staged)
     fd_c_path_drop(published_name, published)

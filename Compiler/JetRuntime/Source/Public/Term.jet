@@ -23,20 +23,13 @@ term: module {
     #Import(c) stdout_line: fn(text: String, flush: Bool) -[IO]> = "jet_term_write_stdout_line"
 
     // The next stdin line without its trailing LF and CR bytes, None at EOF.
-    // `priv`: Core's StdinHandle.read_line calls it after its fault
-    // checkpoint.
+    // `priv`: Core's StdinHandle.read_line calls it after its IO check.
     #Import(c) priv stdin_line: fn() -[IO]> String? IOError! = "jet_stdin_line_raw"
-
-    // Whether the fault schedule fails the stdio operation `operation`.
-    #Import(c) stdio_fault: fn(operation: String) -> Bool = "jet_fault_should_fail"
 
     // Whether stdout, or stderr, is a terminal.
     #Import(c) stdout_terminal: fn() -> Bool = "jet_term_stdout_is_terminal"
 
     #Import(c) stderr_terminal: fn() -> Bool = "jet_term_stderr_is_terminal"
-
-    // Whether the fault schedule fails the terminal operation `operation`.
-    #Import(c) terminal8_fault: fn(operation: String) -[IO]> Bool = "jet_terminal8_fault"
 
     // One stdin line without its terminator: whether input ended first, the
     // line, and the read's failure, if any.
@@ -75,6 +68,13 @@ term: module {
 
     #Import(c) terminal8_mode_leave: fn() -[Time.Wait]> = "jet_term_mode_leave"
 
+    // core.term's ledger (term.execute): 0 the terminal's own mode, 1 raw
+    // mode, 2 raw mode with the signal keys as input; whether it did.
+    #Import(c) terminal8_ledger_mode: fn(mode: Int) -[Time.Wait]> Bool = "jet_term_ledger_mode"
+
+    // Queues the ledger's undo to run when the process exits (Task.jet).
+    #Import(c) priv terminal8_restore_at_exit: fn(handler: fn()) -[IO]> = "jet_sys_atexit_raw"
+
     // The rest of stdin, or stdin up to and through `delimiter`, and the
     // read's failure, if any.
     #Import(c) terminal8_read_all: fn() -[Time.Wait]> {input: String, read_error: String?} = "jet_terminal8_read_all"
@@ -95,4 +95,19 @@ term: module {
     // Whether the standard stream `fd` (0, 1 or 2) is a terminal; any other
     // `fd` is false.
     #Import(c) is_terminal: fn(fd: Int) -[IO]> Bool = "jet_term_is_terminal_raw"
+
+    // The stderr progress output mode for a task opened now (shown, terminal,
+    // and color bits).
+    #Import(c) progress_open_mode: fn() -[IO]> Int = "jet_rt_progress_open_mode"
+
+    // The monotonic clock in nanoseconds for a task's elapsed time.
+    #Import(c) progress_now_ns: fn() -[IO]> Int = "jet_rt_progress_now_ns"
+
+    // Renders and writes one progress frame to stderr; returns true when a
+    // live terminal line was drawn and still needs closing.
+    #Import(c) progress_emit: fn(description: String, format: String, unit: String, count: Int, total: Int, elapsed_ns: Int, mode: Int) -[IO]> Bool = "jet_rt_progress_emit"
+
+    // Closes a live terminal progress line on stderr: clears it in place when
+    // `transient`, else ends it with a newline.
+    #Import(c) progress_close: fn(mode: Int, transient: Bool) -[IO]> = "jet_rt_progress_close"
 }

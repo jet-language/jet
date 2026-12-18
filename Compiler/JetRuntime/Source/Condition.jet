@@ -100,12 +100,15 @@ condition_reacquire: fn(cell: I64, confined: Bool) -> Bool {
     sync_mutex_lock(mutex)
     ^_: sync_add(wrapping(cell + I64{40}), I64{1})
     ^began: I64{0}
+    ^cycle: if (!confined && !scheduler_shielded() && !jet_ctx_deadline_present()) { scheduler_control_current() } else { I64{0} }
+    ^armed: false
     loop {
         if condition_interrupted() {
             ^_: sync_add(wrapping(cell + I64{40}), I64{-1})
             at: perf_samples_lock_release()
             sync_cond_notify_all(wrapping(cell + I64{16}))
             sync_mutex_unlock(mutex)
+            if armed { wait_cycle_leave(cycle) }
             perf_samples_lock_wait(wrapping(cell + I64{16}), began)
             if (at != I64{0}) { perf_samples_wake(wrapping(cell + I64{16}), at, I64{-1}) }
             return false
@@ -114,10 +117,34 @@ condition_reacquire: fn(cell: I64, confined: Bool) -> Bool {
             ^_: sync_add(wrapping(cell + I64{40}), I64{-1})
             sync_store(wrapping(cell + I64{32}), shared_writer(confined))
             sync_mutex_unlock(mutex)
+            if armed { wait_cycle_leave(cycle) }
             perf_samples_lock_wait(wrapping(cell + I64{16}), began)
             return true
         }
+        if (armed && wait_cycle_delivered(cycle)) {
+            ^_: sync_add(wrapping(cell + I64{40}), I64{-1})
+            at: perf_samples_lock_release()
+            sync_cond_notify_all(wrapping(cell + I64{16}))
+            sync_mutex_unlock(mutex)
+            perf_samples_lock_wait(wrapping(cell + I64{16}), began)
+            if (at != I64{0}) { perf_samples_wake(wrapping(cell + I64{16}), at, I64{-1}) }
+            wait_cycle_leave(cycle)
+            wait_cycle_stop(cycle)
+            return false
+        }
         if (began == I64{0}) { began = perf_samples_lock_block() }
+        // Arm under waitLock264 with the cell mutex released (WaitCycle.jet lock order).
+        if (cycle != I64{0} && !armed) {
+            wait_cycle_note(cycle, WAIT_CYCLE_REACQUIRE, cell)
+            sync_mutex_unlock(mutex)
+            armed = wait_cycle_arm(cycle, I64{1})
+            sync_mutex_lock(mutex)
+            if !armed {
+                wait_cycle_note(cycle, I64{0}, I64{0})
+                cycle = I64{0}
+            }
+            skip
+        }
         ^_: sync_cond_wait(wrapping(cell + I64{16}), mutex, sync_deadline(I64{10000000}))
     }
 }

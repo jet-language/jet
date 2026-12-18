@@ -7,35 +7,14 @@ use {
     perf_time: core.time
     perf_text: core.text
     core.encoding.[Dyn]
-    jet_foundation.[JetLiveGameRecord, JetLiveSnapshot, foundation_json_integer, jet_live_bind, jet_live_decode, jet_live_stat_ticks, jet_live_ticks_ns]
+    live_snapshot: jet_foundation.live_snapshot
+}
+use {
+    protocol_json: jet_foundation.protocol_json
+    status_read
 }
 
-JetCLIPerfRuntimeWindow: struct {
-    elapsed_ns: U64,
-    cpu_ns: U64?,
-    exit: Bool,
-}
-
-JetCLIPerfLive: struct {
-    pid: Int,
-    start_id: String,
-    session_id: String,
-    source_id: String,
-    build_id: String,
-    revision: String,
-    world_id: String,
-    tasks: [JetCLIPerfTask],
-    channels: [JetCLIPerfChannel],
-    arena_allocations: U64,
-    arena_bytes: U64,
-    runtime: JetCLIPerfRuntimeWindow,
-    // /proc's clock ticks a second, which `runtime.cpu_ns` was counted in.
-    clock_hz: Int,
-    // The game relay's records this snapshot held, oldest first.
-    games: [JetLiveGameRecord],
-}
-
-JetCLIPerfTask: struct {
+PerfTask: struct {
     id: U64,
     parent: U64,
     state: String,
@@ -43,7 +22,7 @@ JetCLIPerfTask: struct {
     canceled: Bool,
 }
 
-JetCLIPerfChannel: struct {
+PerfChannel: struct {
     id: U64,
     depth: U64,
     capacity: U64?,
@@ -52,16 +31,67 @@ JetCLIPerfChannel: struct {
     closed: Bool,
 }
 
-jet_cli_perf_field: fn(value: Dyn, key: String) -> Dyn JetCLIReadError! {
+// The perf view of the shared, validated snapshot. Live values are validated
+// by the codec but deliberately not retained here.
+perf_live_from: fn(live: ^^live_snapshot.JetLiveSnapshot) -> shared5.PerfLive {
+    tasks: [loop row in live.tasks { PerfTask{id: U64{row.id}, parent: U64{row.parent}, state: row.state.copy(), wait: row.wait.copy(), canceled: row.canceled} }]
+    channels: [loop channel_row in live.channels { PerfChannel{id: U64{channel_row.id}, depth: U64{channel_row.depth}, capacity: if channel_row.capacity == .Val(capacity) { Val(U64{capacity}) } else { None }, send_waiters: U64{channel_row.send_waiters}, recv_waiters: U64{channel_row.recv_waiters}, closed: channel_row.closed} }]
+    cpu_ns: if live.runtime.cpu_ns == .Val(cpu) { Val(U64{cpu}) } else { None }
+    shared5.PerfLive{pid: live.pid, start_id: live.start_id.copy(), session_id: live.session_id.copy(), source_id: live.source_id.copy(), build_id: live.build_id.copy(), revision: live.revision.copy(), world_id: live.world_id.copy(), tasks: tasks, channels: channels, arena_allocations: U64{live.resources.arena_allocations}, arena_bytes: U64{live.resources.arena_bytes}, runtime: shared5.PerfRuntimeWindow{elapsed_ns: U64{live.runtime.elapsed_ns}, cpu_ns: cpu_ns, exit: live.runtime.exit}, clock_hz: live.clock_hz, games: live.game_records.move()}
+}
+
+// The run's CPU from the reap's `spent` ns: less the waited-for children's
+// ticks (cutime and cstime, fields 16 and 17) and the run's starting ticks.
+perf_reaped_cpu: fn(fields: [String], live: live_snapshot.JetLiveSnapshot, spent: Int) -> Int? {
+    if spent < 0 || fields.len() <= 14 { return None }
+    child_user: live_snapshot.jet_live_stat_ticks(fields[13]) ?? return None
+    child_system: live_snapshot.jet_live_stat_ticks(fields[14]) ?? return None
+    if (child_user > U64{18446744073709551615} - child_system) { return None }
+    children: live_snapshot.jet_live_ticks_ns(child_user + child_system, live.clock_hz) ?? return None
+    started: live_snapshot.jet_live_ticks_ns(live.start_ticks, live.clock_hz) ?? return None
+    total: checked(U64{spent}) ?? return None
+    rest: if total < children { U64{0} } else { total - children }
+    Val(Int{if rest < started { (U64{0}) } else { rest - started }})
+}
+
+shared3: module {}
+
+shared5: module {
+PerfRuntimeWindow: struct {
+    elapsed_ns: U64,
+    cpu_ns: U64?,
+    exit: Bool,
+}
+
+PerfLive: struct {
+    pid: Int,
+    start_id: String,
+    session_id: String,
+    source_id: String,
+    build_id: String,
+    revision: String,
+    world_id: String,
+    tasks: [PerfTask],
+    channels: [PerfChannel],
+    arena_allocations: U64,
+    arena_bytes: U64,
+    runtime: PerfRuntimeWindow,
+    // /proc's clock ticks a second, which `runtime.cpu_ns` was counted in.
+    clock_hz: Int,
+    // The game relay's records this snapshot held, oldest first.
+    games: [live_snapshot.JetLiveGameRecord],
+}
+
+perf_field: fn(value: Dyn, key: String) -> Dyn status_read.ReadError! {
     if value == .Object(fields) {
         loop field in fields {
             if field.key == key { return Ok(field.value.copy()) }
         }
     }
-    Err(jet_cli_read_error("observation is missing `{key}`"))
+    Err(status_read.read_error("observation is missing `{key}`"))
 }
 
-jet_cli_perf_optional: fn(value: Dyn, key: String) -> Dyn? {
+perf_optional: fn(value: Dyn, key: String) -> Dyn? {
     if value == .Object(fields) {
         loop field in fields {
             if field.key == key { return Val(field.value.copy()) }
@@ -70,146 +100,137 @@ jet_cli_perf_optional: fn(value: Dyn, key: String) -> Dyn? {
     None
 }
 
-jet_cli_perf_object: fn(value: Dyn, required: [String], optional: [String], label: String) JetCLIReadError! {
+perf_object: fn(value: Dyn, required: [String], optional: [String], label: String) status_read.ReadError! {
     if value == .Object(fields) {
         ^seen: [String:Bool]{}
         loop field in fields {
             if seen.has_key(field.key) || (!required.contains(field.key) && !optional.contains(field.key)) {
-                return Err(jet_cli_read_error("{label} has duplicate or unsafe fields"))
+                return Err(status_read.read_error("{label} has duplicate or unsafe fields"))
             }
             seen[field.key] = true
         }
         loop key in required {
-            if !seen.has_key(key) { return Err(jet_cli_read_error("{label} is missing `{key}`")) }
+            if !seen.has_key(key) { return Err(status_read.read_error("{label} is missing `{key}`")) }
         }
         return
     }
-    Err(jet_cli_read_error("{label} must be an object"))
+    Err(status_read.read_error("{label} must be an object"))
 }
 
-jet_cli_perf_text: fn(value: Dyn) -> String JetCLIReadError! {
+perf_text2: fn(value: Dyn) -> String status_read.ReadError! {
     if value == .Text(text) {
         if perf_text.has_control(text) {
-            return Err(jet_cli_read_error("observation text contains control characters"))
+            return Err(status_read.read_error("observation text contains control characters"))
         }
         return Ok(text.copy())
     }
-    Err(jet_cli_read_error("observation field must be text"))
+    Err(status_read.read_error("observation field must be text"))
 }
 
-jet_cli_perf_uint: fn(value: Dyn) -> U64 JetCLIReadError! {
-    if foundation_json_integer(value) == .Val(number) {
-        return Ok(checked(U64{number}) ?? return Err(jet_cli_read_error("observation integer must be nonnegative")))
+perf_uint: fn(value: Dyn) -> U64 status_read.ReadError! {
+    if protocol_json.json_integer(value) == .Val(number) {
+        return Ok(checked(U64{number}) ?? return Err(status_read.read_error("observation integer must be nonnegative")))
     }
-    Err(jet_cli_read_error("observation field must be an unsigned integer"))
+    Err(status_read.read_error("observation field must be an unsigned integer"))
 }
 
-jet_cli_perf_bool: fn(value: Dyn) -> Bool JetCLIReadError! {
+perf_bool: fn(value: Dyn) -> Bool status_read.ReadError! {
     if value == .Bool(flag) { return Ok(flag) }
-    Err(jet_cli_read_error("observation field must be boolean"))
+    Err(status_read.read_error("observation field must be boolean"))
 }
 
-jet_cli_perf_array: fn(value: Dyn) -> [Dyn] JetCLIReadError! {
+perf_array: fn(value: Dyn) -> [Dyn] status_read.ReadError! {
     if value == .Array(items) {
         if items.len() > 4096 {
-            return Err(jet_cli_read_error("observation exceeds its 4096-item bound"))
+            return Err(status_read.read_error("observation exceeds its 4096-item bound"))
         }
         return Ok(items.copy())
     }
-    Err(jet_cli_read_error("observation field must be an array"))
+    Err(status_read.read_error("observation field must be an array"))
 }
 
 // Handles use Core's no-follow final-link policy and fstat the same descriptor.
 // Every retained byte is bounded even if a malicious producer grows the file.
-jet_cli_perf_read_private: fn(path: String, limit: Int) -[FS.Read, Env, Time.Wait]> [U8] JetCLIReadError! {
-    entry: perf_files.lstat(path) !! return Err(jet_cli_read_error("no live observation is available at `{path}`"))
+perf_read_private: fn(path: String, limit: Int) -[FS.Read, Env, Time.Wait]> [U8] status_read.ReadError! {
+    entry: perf_files.lstat(path) !! return Err(status_read.read_error("no live observation is available at `{path}`"))
     if !entry.is_file || entry.is_symlink {
-        return Err(jet_cli_read_error("observation is not a regular file"))
+        return Err(status_read.read_error("observation is not a regular file"))
     }
-    ^reader: perf_files.open(path, links: .Refuse) !! return Err(jet_cli_read_error("cannot securely open observation `{path}`"))
-    before: reader.stat() !! return Err(jet_cli_read_error("cannot inspect observation `{path}`"))
+    ^reader: perf_files.open(path, links: .Refuse) !! return Err(status_read.read_error("cannot securely open observation `{path}`"))
+    before: reader.stat() !! return Err(status_read.read_error("cannot inspect observation `{path}`"))
     if before.id != entry.id {
-        return Err(jet_cli_read_error("observation changed before its secure open"))
+        return Err(status_read.read_error("observation changed before its secure open"))
     }
     if !before.is_file || before.size > limit {
-        return Err(jet_cli_read_error("observation is not a bounded regular file"))
+        return Err(status_read.read_error("observation is not a bounded regular file"))
     }
     if (before.mode & 0o077) != 0 {
-        return Err(jet_cli_read_error("observation permissions expose runtime state"))
+        return Err(status_read.read_error("observation permissions expose runtime state"))
     }
     if before.owner != Val(perf_sys.getuid()) {
-        return Err(jet_cli_read_error("observation belongs to another user"))
+        return Err(status_read.read_error("observation belongs to another user"))
     }
     ^bytes: [U8]{}
     loop {
-        chunk: reader.read_bytes(jet_cli_table_min(65536, limit + 1 - bytes.len())) !! return Err(jet_cli_read_error("cannot read observation `{path}`"))
+        chunk: reader.read_bytes(shared3.table_min(65536, limit + 1 - bytes.len())) !! return Err(status_read.read_error("cannot read observation `{path}`"))
         if chunk.len() == 0 { break }
         loop byte in chunk { bytes.push(byte) }
         if bytes.len() > limit {
-            return Err(jet_cli_read_error("observation exceeds {limit} bytes"))
+            return Err(status_read.read_error("observation exceeds {limit} bytes"))
         }
     }
-    after: reader.stat() !! return Err(jet_cli_read_error("cannot inspect retained observation"))
+    after: reader.stat() !! return Err(status_read.read_error("cannot inspect retained observation"))
     if after.id != before.id || after.size != bytes.len() {
-        return Err(jet_cli_read_error("observation changed while it was read"))
+        return Err(status_read.read_error("observation changed while it was read"))
     }
     Ok(bytes)
 }
 
-jet_cli_perf_process_stat: fn(pid: Int) -[FS.Read, Time.Wait]> String JetCLIReadError! {
+perf_process_stat: fn(pid: Int) -[FS.Read, Time.Wait]> String status_read.ReadError! {
     if pid <= 0 || pid > 4294967295 {
-        return Err(jet_cli_read_error("process id must be a nonzero u32"))
+        return Err(status_read.read_error("process id must be a nonzero u32"))
     }
-    ^reader: perf_files.open("/proc/{pid}/stat") !! return Err(jet_cli_read_error("cannot verify process {pid} identity"))
-    raw: reader.read_bytes(65537) !! return Err(jet_cli_read_error("cannot read process identity"))
-    if raw.len() > 65536 { return Err(jet_cli_read_error("process identity exceeds its bound")) }
-    Ok(String.from_bytes(raw) !! return Err(jet_cli_read_error("process identity is not UTF-8")))
+    ^reader: perf_files.open("/proc/{pid}/stat") !! return Err(status_read.read_error("cannot verify process {pid} identity"))
+    raw: reader.read_bytes(65537) !! return Err(status_read.read_error("cannot read process identity"))
+    if raw.len() > 65536 { return Err(status_read.read_error("process identity exceeds its bound")) }
+    Ok(String.from_bytes(raw) !! return Err(status_read.read_error("process identity is not UTF-8")))
 }
 
-jet_cli_perf_process_start: fn(pid: Int) -[FS.Read, Time.Wait]> String JetCLIReadError! {
-    text: jet_cli_perf_process_stat(pid)!
+perf_process_start: fn(pid: Int) -[FS.Read, Time.Wait]> String status_read.ReadError! {
+    text: perf_process_stat(pid)!
     // The comm field can contain spaces and ')'; only its LAST ') ' closes it.
     parts: text.split(") ").to_list()
-    if parts.len() < 2 { return Err(jet_cli_read_error("process identity stat is malformed")) }
-    fields: jet_cli_find_words(parts[parts.len() - 1])
-    if fields.len() <= 19 { return Err(jet_cli_read_error("process identity stat is truncated")) }
+    if parts.len() < 2 { return Err(status_read.read_error("process identity stat is malformed")) }
+    fields: words3(parts[parts.len() - 1])
+    if fields.len() <= 19 { return Err(status_read.read_error("process identity stat is truncated")) }
     start: fields[19]
-    if start == "" { return Err(jet_cli_read_error("process identity is empty")) }
+    if start == "" { return Err(status_read.read_error("process identity is empty")) }
     loop byte in start.bytes() {
         if byte < (U8{48}) || byte > (U8{57}) {
-            return Err(jet_cli_read_error("process identity is malformed"))
+            return Err(status_read.read_error("process identity is malformed"))
         }
     }
     Ok(start.copy())
 }
 
-// The perf view of the shared, validated snapshot. Live values are validated
-// by the codec but deliberately not retained here.
-jet_cli_perf_live_from: fn(live: ^^JetLiveSnapshot) -> JetCLIPerfLive {
-    tasks: [loop row in live.tasks { JetCLIPerfTask{id: U64{row.id}, parent: U64{row.parent}, state: row.state.copy(), wait: row.wait.copy(), canceled: row.canceled} }]
-    channels: [loop channel in live.channels { JetCLIPerfChannel{id: U64{channel.id}, depth: U64{channel.depth}, capacity: if channel.capacity == .Val(capacity) { Val(U64{capacity}) } else { None }, send_waiters: U64{channel.send_waiters}, recv_waiters: U64{channel.recv_waiters}, closed: channel.closed} }]
-    cpu_ns: if live.runtime.cpu_ns == .Val(cpu) { Val(U64{cpu}) } else { None }
-    JetCLIPerfLive{pid: live.pid, start_id: live.start_id.copy(), session_id: live.session_id.copy(), source_id: live.source_id.copy(), build_id: live.build_id.copy(), revision: live.revision.copy(), world_id: live.world_id.copy(), tasks: tasks, channels: channels, arena_allocations: U64{live.resources.arena_allocations}, arena_bytes: U64{live.resources.arena_bytes}, runtime: JetCLIPerfRuntimeWindow{elapsed_ns: U64{live.runtime.elapsed_ns}, cpu_ns: cpu_ns, exit: live.runtime.exit}, clock_hz: live.clock_hz, games: live.game_records.move()}
-}
-
-jet_cli_perf_live_read: fn(pid: Int) -[FS.Read, Env, Time]> JetCLIPerfLive JetCLIReadError! {
-    stat: jet_cli_perf_process_stat(pid)!
+perf_live_read: fn(pid: Int) -[FS.Read, Env, Time]> PerfLive status_read.ReadError! {
+    stat: perf_process_stat(pid)!
     path: perf_files.join(perf_sys.temp_dir(), "jet-observe-{pid}.json")
-    bytes: jet_cli_perf_read_private(path, 1048576)!
-    ^live: jet_live_decode(bytes) !! return Err(jet_cli_read_error(err.message))
+    bytes: perf_read_private(path, 1048576)!
+    ^live: live_snapshot.jet_live_decode(bytes) !! return Err(status_read.read_error(err.message))
     if live.pid != pid {
-        return Err(jet_cli_read_error("live snapshot does not belong to process {pid}"))
+        return Err(status_read.read_error("live snapshot does not belong to process {pid}"))
     }
-    jet_live_bind(^live, stat) !! return Err(jet_cli_read_error(err.message))
+    live_snapshot.jet_live_bind(^live, stat) !! return Err(status_read.read_error(err.message))
     // The process must still be the one the snapshot was bound to.
-    if jet_cli_perf_process_start(pid)! != live.start_id {
-        return Err(jet_cli_read_error("live snapshot does not belong to process {pid}"))
+    if perf_process_start(pid)! != live.start_id {
+        return Err(status_read.read_error("live snapshot does not belong to process {pid}"))
     }
     now: perf_time.unix_ns() /% 1000000
     if now > live.captured_ms && now - live.captured_ms > 2000 {
-        return Err(jet_cli_read_error("process {pid} is not publishing a live runtime snapshot"))
+        return Err(status_read.read_error("process {pid} is not publishing a live runtime snapshot"))
     }
-    Ok(jet_cli_perf_live_from(live))
+    Ok(perf_live_from(live))
 }
 
 // A run's final publication, read after its process was reaped: the spawning
@@ -219,32 +240,19 @@ jet_cli_perf_live_read: fn(pid: Int) -[FS.Read, Env, Time]> JetCLIPerfLive JetCL
 // `cpu_ns` is the reap's CPU (wait4's rusage: the process and the children it
 // waited for); less those children's CPU in `stat` and the run's starting
 // ticks, it is the run's CPU.
-jet_cli_perf_live_read_reaped: fn(pid: Int, stat: String, cpu_ns: Int?) -[FS.Read, Env, Time.Wait]> JetCLIPerfLive JetCLIReadError! {
+perf_live_read_reaped: fn(pid: Int, stat: String, cpu_ns: Int?) -[FS.Read, Env, Time.Wait]> PerfLive status_read.ReadError! {
     path: perf_files.join(perf_sys.temp_dir(), "jet-observe-{pid}.json")
-    bytes: jet_cli_perf_read_private(path, 1048576)!
-    ^live: jet_live_decode(bytes) !! return Err(jet_cli_read_error(err.message))
+    bytes: perf_read_private(path, 1048576)!
+    ^live: live_snapshot.jet_live_decode(bytes) !! return Err(status_read.read_error(err.message))
     if live.pid != pid {
-        return Err(jet_cli_read_error("live snapshot does not belong to process {pid}"))
+        return Err(status_read.read_error("live snapshot does not belong to process {pid}"))
     }
     if !live.runtime.exit {
-        return Err(jet_cli_read_error("process {pid} exited before its final runtime snapshot"))
+        return Err(status_read.read_error("process {pid} exited before its final runtime snapshot"))
     }
-    jet_live_bind(^live, stat) !! return Err(jet_cli_read_error(err.message))
+    live_snapshot.jet_live_bind(^live, stat) !! return Err(status_read.read_error(err.message))
     parts: stat.split(") ").to_list()
-    live.runtime.cpu_ns = if cpu_ns == .Val(spent) { jet_cli_perf_reaped_cpu(jet_cli_find_words(parts[parts.len() - 1]), live, spent) } else { None }
-    Ok(jet_cli_perf_live_from(live))
+    live.runtime.cpu_ns = if cpu_ns == .Val(spent) { perf_reaped_cpu(words3(parts[parts.len() - 1]), live, spent) } else { None }
+    Ok(perf_live_from(live))
 }
-
-// The run's CPU from the reap's `spent` ns: less the waited-for children's
-// ticks (cutime and cstime, fields 16 and 17) and the run's starting ticks.
-jet_cli_perf_reaped_cpu: fn(fields: [String], live: JetLiveSnapshot, spent: Int) -> Int? {
-    if spent < 0 || fields.len() <= 14 { return None }
-    child_user: jet_live_stat_ticks(fields[13]) ?? return None
-    child_system: jet_live_stat_ticks(fields[14]) ?? return None
-    if (child_user > U64{18446744073709551615} - child_system) { return None }
-    children: jet_live_ticks_ns(child_user + child_system, live.clock_hz) ?? return None
-    started: jet_live_ticks_ns(live.start_ticks, live.clock_hz) ?? return None
-    total: checked(U64{spent}) ?? return None
-    rest: if total < children { U64{0} } else { total - children }
-    Val(Int{if rest < started { (U64{0}) } else { rest - started }})
 }

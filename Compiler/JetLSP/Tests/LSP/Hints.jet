@@ -4,9 +4,16 @@
 // free calls and impl heads but infers no local types, so local type hints and
 // method receivers are covered by the LSP cases.
 use {
-    jet_driver.[JetDriverSourceDocument, JetDriverToolStageItem]
-    jet_foundation.[DIAGNOSTIC_ERROR, DIAGNOSTIC_LINT, Diagnostic, DiagnosticFixApplicability, Span, TextEdit]
-    jet_lsp.[LSPChecked, LSPChecker, lsp_server]
+    source_documents: jet_driver.source_documents
+    diagnostic: jet_foundation.diagnostic
+    check_mod: jet_lsp.check
+}
+use {
+    fixture
+    foundation: jet_foundation.common
+    imports
+    lsp: jet_lsp.shared
+    tool_stages: jet_driver.tool_stages
 }
 
 LSP_TEST_HINTS_URI: "file:///w/hints.jet"
@@ -72,19 +79,19 @@ run: fn() -> Int {
 `
 
 // Each hint as `line:character label`.
-lsp_test_hints: fn(server: ^LSPServer, uri: String, end_line: Int) -> [String] {
+lsp_test_hints: fn(server: ^lsp.Server, uri: String, end_line: Int) -> [String] {
     range: "\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":{end_line},\"character\":0}}}}"
     ^hints: [String]{}
-    loop row in lsp_test_rows(lsp_test_result(^server, "textDocument/inlayHint", "{{{lsp_test_text_document(uri)},{range}}}")) {
-        position: lsp_test_field(row, "position")
-        hints.push("{lsp_test_int(position, "line")}:{lsp_test_int(position, "character")} {lsp_test_text(row, "label")}")
+    loop row in fixture.lsp_test_rows(fixture.lsp_test_result(^server, "textDocument/inlayHint", "{{{fixture.lsp_test_text_document(uri)},{range}}}")) {
+        position: fixture.lsp_test_field(row, "position")
+        hints.push("{fixture.lsp_test_int(position, "line")}:{fixture.lsp_test_int(position, "character")} {fixture.lsp_test_text(row, "label")}")
     }
     hints
 }
 
 #Test("inlay hints name the parameter each positional argument binds") {
-    ^server: lsp_test_server()
-    lsp_test_open(^server, LSP_TEST_HINTS_URI, LSP_TEST_HINTS)
+    ^server: fixture.lsp_test_server()
+    fixture.lsp_test_open(^server, LSP_TEST_HINTS_URI, LSP_TEST_HINTS)
     // The range runs past the document's last line and stops at its end.
     assert_eq(lsp_test_hints(^server, LSP_TEST_HINTS_URI, 40), [String]{"5:10 value: ", "5:37 value: ", "5:40 low: ", "5:43 high: "})
     // A range over the first line holds none of them.
@@ -92,16 +99,16 @@ lsp_test_hints: fn(server: ^LSPServer, uri: String, end_line: Int) -> [String] {
 }
 
 #Test("inlay hints show a type's methods declared in an impl apart from it") {
-    ^server: lsp_test_server()
-    lsp_test_open(^server, LSP_TEST_BREADCRUMB_URI, LSP_TEST_BREADCRUMB)
+    ^server: fixture.lsp_test_server()
+    fixture.lsp_test_open(^server, LSP_TEST_BREADCRUMB_URI, LSP_TEST_BREADCRUMB)
     assert_eq(lsp_test_hints(^server, LSP_TEST_BREADCRUMB_URI, 9), [String]{"0:6 + size: fn() -> Int"})
 }
 
 #Test("calls show unwritten take hints, omit redundant write hints, and mark written names") {
-    ^server: lsp_test_server()
-    lsp_test_open(^server, LSP_TEST_MARKS_URI, LSP_TEST_MARKS)
+    ^server: fixture.lsp_test_server()
+    fixture.lsp_test_open(^server, LSP_TEST_MARKS_URI, LSP_TEST_MARKS)
     assert_eq(lsp_test_hints(^server, LSP_TEST_MARKS_URI, 15), [String]{"10:9 count: ", "10:17 by: ", "12:9 title: ^^", "13:9 title: "})
-    data: lsp_test_token_data(lsp_test_result(^server, "textDocument/semanticTokens/full", "{{{lsp_test_text_document(LSP_TEST_MARKS_URI)}}}"))
+    data: shared.lsp_test_token_data(fixture.lsp_test_result(^server, "textDocument/semanticTokens/full", "{{{fixture.lsp_test_text_document(LSP_TEST_MARKS_URI)}}}"))
     // Each token on line 10 as `line:character:modifiers`; `modification` is
     // bit 4, landing on `score` past the written `^`.
     ^tokens: [String]{}
@@ -119,8 +126,8 @@ lsp_test_hints: fn(server: ^LSPServer, uri: String, end_line: Int) -> [String] {
 }
 
 #Test("inlay hints no longer emit faint `?` failure marks") {
-    ^server: lsp_test_server()
-    lsp_test_open(^server, LSP_TEST_FAILURES_URI, LSP_TEST_FAILURES)
+    ^server: fixture.lsp_test_server()
+    fixture.lsp_test_open(^server, LSP_TEST_FAILURES_URI, LSP_TEST_FAILURES)
     assert_eq(lsp_test_hints(^server, LSP_TEST_FAILURES_URI, 9), [String]{})
 }
 
@@ -128,39 +135,39 @@ LSPFixAllChecker: struct {
     insert_at: Int,
     delete_at: Int,
 
-    impl LSPChecker {
-        check: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI]> LSPChecked {
-            ^checked: LSPFixtureChecker{}.check(entry, overlays)
-            e0434: Diagnostic{
+    impl check_mod.Checker {
+        check: fn(self, entry: String, overlays: [source_documents.SourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> check_mod.Checked {
+            ^checked: fixture.LSPFixtureChecker{}.check(entry, overlays)
+            e0434: foundation.Diagnostic{
                 code: "E0434",
-                severity: DIAGNOSTIC_ERROR,
+                severity: diagnostic.ERROR,
                 what: "`fail` can fail, so the call is written with `!`",
                 why: "every call that can pass a failure up writes `!`",
                 fix: "write `!` after the call",
-                span: Val(Span{start: self.insert_at - 6, end: self.insert_at}),
-                edit: Val(TextEdit{span: Span{start: self.insert_at, end: self.insert_at}, new_text: "!"}),
-                applicability: Val(DiagnosticFixApplicability.Safe),
+                span: Val(foundation.Span{start: self.insert_at - 6, end: self.insert_at}),
+                edit: Val(foundation.TextEdit{span: foundation.Span{start: self.insert_at, end: self.insert_at}, new_text: "!"}),
+                applicability: Val(foundation.FixApplicability.Safe),
             }
-            l0537: Diagnostic{
+            l0537: foundation.Diagnostic{
                 code: "L0537",
-                severity: DIAGNOSTIC_LINT,
+                severity: foundation.LINT,
                 what: "this `!` is unnecessary because this expression cannot fail",
                 why: "a `!` mark passes a failure up",
                 fix: "remove the unnecessary `!`",
-                span: Val(Span{start: self.delete_at, end: self.delete_at + 1}),
-                edit: Val(TextEdit{span: Span{start: self.delete_at, end: self.delete_at + 1}, new_text: ""}),
-                applicability: Val(DiagnosticFixApplicability.Safe),
+                span: Val(foundation.Span{start: self.delete_at, end: self.delete_at + 1}),
+                edit: Val(foundation.TextEdit{span: foundation.Span{start: self.delete_at, end: self.delete_at + 1}, new_text: ""}),
+                applicability: Val(foundation.FixApplicability.Safe),
             }
-            checked.diagnostics = [Diagnostic]{e0434, l0537}
+            checked.diagnostics = [foundation.Diagnostic]{e0434, l0537}
             checked
         }
 
-        stage: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument], stage: String, bodies: [Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI]> [[JetDriverToolStageItem]] {
-            LSPFixtureChecker{}.stage(entry, overlays, stage, bodies, program)
+        stage: fn(self, entry: String, overlays: ^^[source_documents.SourceDocument], stage: String, bodies: [foundation.Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> [[tool_stages.ToolStageItem]] {
+            fixture.LSPFixtureChecker{}.stage(entry, overlays, stage, bodies, program)
         }
 
-        sources: fn(self, root: String) -[FS]> [JetDriverSourceDocument] {
-            LSPFixtureChecker{}.sources(root)
+        sources: fn(self, root: String) -[FS]> [source_documents.SourceDocument] {
+            fixture.LSPFixtureChecker{}.sources(root)
         }
     }
 }
@@ -169,19 +176,19 @@ LSPFixAllChecker: struct {
     source: "run: fn() {{\n    a: fail()\n    b: ok()!\n}}\n"
     insert_at: (source.find("fail()") ?? panic("fixture writes fail()")) + 6
     delete_at: (source.find("ok()!") ?? panic("fixture writes ok()!")) + 4
-    ^server: lsp_server(LSPFixAllChecker{insert_at: insert_at, delete_at: delete_at})
-    ^_: lsp_test_result(^server, "initialize", "{{}}")
-    lsp_test_open(^server, "file:///w/fixall.jet", source)
+    ^server: lsp.server2(LSPFixAllChecker{insert_at: insert_at, delete_at: delete_at})
+    ^_: fixture.lsp_test_result(^server, "initialize", "{{}}")
+    fixture.lsp_test_open(^server, "file:///w/fixall.jet", source)
     assert_eq(
-        lsp_imports_actions(^server, "file:///w/fixall.jet", 0, "source.fixAll"),
+        imports.lsp_imports_actions(^server, "file:///w/fixall.jet", 0, "source.fixAll"),
         [String]{"Apply safe failure and call marks|source.fixAll|true|1:13-1:13 !;2:11-2:12 "},
     )
 }
 
 #Test("completion in a write parameter slot inserts ^name") {
-    ^server: lsp_test_server()
+    ^server: fixture.lsp_test_server()
     uri: "file:///w/write_slot.jet"
-    lsp_test_open(
+    fixture.lsp_test_open(
         ^server,
         uri,
         `bump: fn(count: ^Int, by: Int) {
@@ -195,10 +202,12 @@ run: fn() {
 }
 `,
     )
-    first: lsp_test_labels(lsp_test_result(^server, "textDocument/completion", lsp_test_at(uri, 6, 12)))
+    first: shared.lsp_test_labels(fixture.lsp_test_result(^server, "textDocument/completion", fixture.lsp_test_at(uri, 6, 12)))
     assert(first.contains("^score=6"), "write slot offers ^name")
-    second: lsp_test_labels(lsp_test_result(^server, "textDocument/completion", lsp_test_at(uri, 6, 17)))
+    second: shared.lsp_test_labels(fixture.lsp_test_result(^server, "textDocument/completion", fixture.lsp_test_at(uri, 6, 17)))
     assert(second.contains("score=6"), "read slot offers plain name")
-    marked: lsp_test_labels(lsp_test_result(^server, "textDocument/completion", lsp_test_at(uri, 7, 13)))
+    marked: shared.lsp_test_labels(fixture.lsp_test_result(^server, "textDocument/completion", fixture.lsp_test_at(uri, 7, 13)))
     assert(marked.contains("score=6"), "already-marked write slot does not double ^")
 }
+
+shared: module {}

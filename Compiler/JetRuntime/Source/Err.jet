@@ -212,6 +212,7 @@ err_details_clone: fn(value: I64) -> I64 {
     err_rows_clone(wrapping(value + ERR_CONTEXT), wrapping(result + ERR_CONTEXT), ERR_CONTEXT_BYTES)
     err_rows_clone(wrapping(value + ERR_CONVERSIONS), wrapping(result + ERR_CONVERSIONS), ERR_CONVERSION_BYTES)
     rt_text_store(wrapping(result + ERR_DETAILS), err_details_clone(rt_text_word(wrapping(value + ERR_DETAILS))))
+    rt_text_store(wrapping(result + ERR_TRANSIENT), rt_text_word(wrapping(value + ERR_TRANSIENT)))
     payload: rt_text_word(wrapping(value + ERR_PAYLOAD))
     err_payload_retain(payload)
     rt_text_store(wrapping(result + ERR_PAYLOAD), payload)
@@ -278,6 +279,9 @@ err_details_clone: fn(value: I64) -> I64 {
     if !err_rows_eq(wrapping(left + ERR_CONTEXT), wrapping(right + ERR_CONTEXT), ERR_CONTEXT_BYTES) || !err_rows_eq(wrapping(left + ERR_CONVERSIONS), wrapping(right + ERR_CONVERSIONS), ERR_CONVERSION_BYTES) {
         return false
     }
+    if rt_text_word(wrapping(left + ERR_TRANSIENT)) != rt_text_word(wrapping(right + ERR_TRANSIENT)) {
+        return false
+    }
     a: rt_text_word(wrapping(left + ERR_DETAILS))
     b: rt_text_word(wrapping(right + ERR_DETAILS))
     if (a == I64{0} || b == I64{0}) { return a == b }
@@ -307,12 +311,16 @@ err_details_clone: fn(value: I64) -> I64 {
 
 // `value` with its `source -> target` step recorded: the first conversion
 // names its typed identity and leaves its payload node, `payload` (0: none),
-// which the call takes; a later conversion's node is released.
-#Export(c) jet_err_apply_conversion: fn(value: I64, source: I64, target: I64, payload: I64) -> I64 {
+// which the call takes; a later conversion's node is released. `transient`
+// (non-zero when the lifted source reported transient) marks ERR_TRANSIENT.
+#Export(c) jet_err_apply_conversion: fn(value: I64, source: I64, target: I64, payload: I64, transient: I64) -> I64 {
     result: jet_rt_handle_clone_jet_err(value)
     if (rt_text_word(wrapping(result + ERR_HAS_IDENTITY)) == I64{0}) {
         rt_text_store(wrapping(result + ERR_HAS_IDENTITY), I64{1})
         jet_rt_string_clone_into(wrapping(result + ERR_IDENTITY), source)
+    }
+    if (transient != I64{0}) {
+        rt_text_store(wrapping(result + ERR_TRANSIENT), I64{1})
     }
     if (rt_text_word(wrapping(result + ERR_PAYLOAD)) == I64{0}) {
         rt_text_store(wrapping(result + ERR_PAYLOAD), payload)
@@ -321,4 +329,17 @@ err_details_clone: fn(value: I64) -> I64 {
     jet_rt_string_clone_into(row, source)
     jet_rt_string_clone_into(wrapping(row + ERR_ROW_SECOND), target)
     result
+}
+
+// Reads ERR_TRANSIENT directly without walking `.cause`.
+#Export(c) jet_err_is_transient: fn(error: I64) -> Bool {
+    error != I64{0} && rt_text_word(wrapping(error + ERR_TRANSIENT)) != I64{0}
+}
+
+// Marks ERR_TRANSIENT in place on a consumed error and returns the same handle.
+#Export(c) jet_err_mark_transient: fn(error: I64) -> I64 {
+    if (error != I64{0}) {
+        rt_text_store(wrapping(error + ERR_TRANSIENT), I64{1})
+    }
+    error
 }

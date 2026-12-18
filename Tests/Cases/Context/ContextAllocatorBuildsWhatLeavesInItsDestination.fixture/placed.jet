@@ -1,0 +1,59 @@
+use core.mem
+
+// An allocator that refuses every request and counts them, so it never holds
+// a block: the block's own allocations ask it, and a value built where it
+// goes never does. A value made in the block and moved out at its end would
+// ask it, and the refusal would stop the program out of memory.
+Refuser: struct {
+    asked: Int,
+
+    impl mem.Allocator {
+        allocate: fn(^self, size: Int, _align: Int) -> mem.Block mem.AllocError! {
+            self.asked += 1
+            Err(mem.AllocError{requested_bytes: size, allocator: "Refuser"})
+        }
+
+        release: fn(^self, _block: ^^mem.Block) {
+            panic("the refuser never hands out a block")
+        }
+
+        resize: fn(^self, _block: ^mem.Block, _new_size: Int) -> Bool { false }
+    }
+}
+
+// Each name is longer than the bytes a String holds in itself, so each
+// joined text needs a buffer.
+names: fn() -> [String] { ["a name longer than any inline text", "and a second one just as long"] }
+
+labeled: fn(refuser: ^Refuser) -> String {
+    #Context(allocator: refuser) {
+        return "labeled: {names().join(" & ")}"
+    }
+}
+
+run: fn() {
+    ^refuser: Refuser{asked: 0}
+    ^refused: false
+    #Context(allocator: refuser) {
+        ^own: [Int]{}
+        refused = own.try_push(1) == .Err(_)
+    }
+    print("the block's own list asks the allocator: {refused}, asked {refuser.asked > 0}")
+
+    before: refuser.asked
+    ^outer: ""
+    #Context(allocator: refuser) {
+        outer = names().join(" + ")
+    }
+    print("written out: {outer}, asked {refuser.asked > before}")
+
+    returned: labeled(^refuser)
+    print("returned: {returned}, asked {refuser.asked > before}")
+
+    broken: loop {
+        #Context(allocator: refuser) {
+            break names().join(" | ")
+        }
+    }
+    print("broken out: {broken}, asked {refuser.asked > before}")
+}

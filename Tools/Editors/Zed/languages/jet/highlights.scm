@@ -43,7 +43,7 @@
 (inline_package "package" @keyword)
 
 ; BEGIN GENERATED JET SYNTAX HIGHLIGHTS
-; keyword.control: after break else if in loop return skip task
+; keyword.control: after break else if in loop return skip
 [
   "break"
   "else"
@@ -53,10 +53,9 @@
   "return"
 ] @keyword.control
 
-; keyword.declaration: Context Impure Reactive Scrub Test Todo Transact Unsafe as distinct enum extern fn impl module priv rust struct trait use
+; keyword.declaration: Context Impure Raw Reactive Scrub Test Todo Transact as distinct enum fn impl module priv struct trait use
 [
   "enum"
-  "extern"
   "fn"
   "impl"
   "module"
@@ -77,7 +76,7 @@
   "true"
 ] @constant.builtin
 
-; type.builtin: () BTreeMap Bits Bool Budget BudgetApplies Bytes Cache Char Complex Complex32 Computed Condition DBValue Decimal Derived Duration Dyn Effect EncodingError Err Event EventPolicy EventScope EventTrace F32 F64 Float HashMap Hook I16 I32 I64 I8 IOError Instant Int Iter Key Measurement MemoStats PriorityQueue Ptr Queue Rank Receiver Sender Set Shared Shared.Weak SharedGuard SharedRevisionError SharedSnapshot Signal Stream String Subscription Task TaskFailure U16 U32 U64 U8 UTF8Error ViewIter WatchEvent WatchHandle WatchSet
+; type.builtin: () BTreeMap Bits Bool Budget BudgetApplies Bytes Cache Char Complex Complex32 Computed Condition DBValue Decimal Derived Duration Dyn Effect EncodingError Err F32 F64 Float HashMap I16 I32 I64 I8 ID IOError Instant Int Iter Key Lineage Measurement MemoStats PriorityQueue Ptr Queue Rank Receiver Sender Set Shared Shared.Weak SharedGuard SharedRevisionError SharedSnapshot Signal Slots Stream String Task TaskFailure U16 U32 U64 U8 UTF8Error ViewIter
 [
   "Bool"
   "Char"
@@ -98,7 +97,7 @@
 ] @type.builtin
 
 ; builtin: assert assert_eq channel input join print
-; marker.rule: ABI Allow Arg As Bindgen CLI CatchAll Check Codable Commutative Comparable Context ContextKey Copy Credential Deadline Debug Defer Deprecated DevPanel Display Doc Effect Equatable Error EveryField FFI FX Frame HTML Impure Inline Input Interrupt Job Kernel Layout Linear Live Local MaxDepth Memo Meta MustUse NoPrelude Nondeterministic Numeric Off On Once Open PII Patchable Persist Policy Post Pre Reactive Receipt Recorded Redact Region Rename Repeatable Root Runtime SQL Scalar Scrub Secret Shared Shield Specified Static StepLimit Target Test Through Todo Track Transact Undo UnitFamily Unsafe Waive
+; marker.rule: ABI Allow Arg As CLI CatchAll Check Codable Commutative Comparable Context ContextKey Copy Credential Deadline Debug Defer Deprecated DevPanel Dir Display Doc Effect Ensures Equatable Error EveryField Export FFI FX Frame HTML Import Impure Inline Input Interrupt Job Kernel Layout Linear Live Local MaxDepth Memo Meta MustUse NoPrelude Nondeterministic Numeric Off On Once Open PII Patchable Persist Policy Raw Reactive Receipt Recorded Redact Region Rename Repeatable Requires Retry Root Runtime SQL Scalar Scrub Secret Shared Shield Specified Startup Static StepLimit Target Task Test Through Todo Track Transact Unchecked Undo UnitFamily Unsafe Waive
 ; take: ^^
 ; sigil: # $ ... : :> <: ^
 ; operator: ! != % %% %%= %= & && &= &~ &~= * *= + += - -= -> .. ..< .[ / /% /%= /= < << <<= <= <=> <> == > >= >> >>= ? ?. ?? | |= |> || ~ ~=
@@ -127,11 +126,11 @@
 
 ; The take mark `^^` in a parameter list, function type, call argument
 ; (`file: ^^GzFile`, `fn(^^Map)`, `archive(^^title)`), and right after a
-; control word (`task ^^job`) is an ownership word, colored apart from the
+; marker (`#Task ^^job`) is an ownership word, colored apart from the
 ; write mark `^`.
 (parameters "^^" @keyword)
 (arguments "^^" @keyword)
-((control_keyword) . "^^" @keyword)
+((attribute) . "^^" @keyword)
 
 ; `{expr}` inside a string is live Jet: the braces are delimiters and the
 ; expression keeps its own colors.

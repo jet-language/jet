@@ -1,0 +1,127 @@
+// `drain`, `extract_if`, and `splice` remove or replace items in place over
+// a scoped exclusive borrow of the list. Visitors receive each removed item
+// by borrow or by move (`^^T`) and return `DrainStep` (`.Continue`, `.Stop`)
+// or `SpliceStep` (`.Continue`, `.Stop`, `.Cancel`), or a `Result` carrying
+// that step.
+#Error
+StepError: enum {
+    StoppedAt(value: Int),
+}
+
+Ticket: struct {
+    name: String,
+
+    impl Close {
+        close: fn(^^self) { print("closed {self.name}") }
+    }
+}
+
+run: fn() {
+    // `drain` removes the chosen range in order and compacts the tail.
+    ^xs: [10, 20, 30, 40]
+    ^drained: [Int]{}
+    xs.drain(1..<3, fn(^drained, item: Int) -> DrainStep {
+        drained.push(item)
+        .Continue
+    })
+    print("drain full: removed={drained} left={xs}")
+
+    // Returning `.Stop` stops visiting; unread items in the range still drop.
+    ^ys: [1, 2, 3, 4]
+    ^seen_stop: [Int]{}
+    ys.drain(1..<3, fn(^seen_stop, item: Int) -> DrainStep {
+        seen_stop.push(item)
+        if item == 2 { .Stop } else { .Continue }
+    })
+    print("drain stop: visited={seen_stop} left={ys}")
+
+    // Fallible `drain` returns the first error after dropping unread range items.
+    ^df: [1, 2, 3, 4]
+    if df.drain(1..<3, fn(item: Int) -> DrainStep StepError! {
+        if item == 2 { return Err(StepError.StoppedAt{value: item}) }
+        Ok(.Continue)
+    }) == {
+        .Ok(_) -> print("drain err: ok")
+        .Err(.StoppedAt(v)) -> print("drain err: {v} left={df}")
+    }
+
+    // `extract_if` extracts matching items and leaves unvisited items on `.Stop`.
+    ^nums: [1, 2, 3, 4, 5, 6]
+    ^evens: [Int]{}
+    nums.extract_if(fn(x: Int) { x % 2 == 0 }, fn(^evens, x: Int) -> DrainStep {
+        evens.push(x)
+        .Continue
+    })
+    print("extract_if full: extracted={evens} left={nums}")
+
+    ^odds_src: [1, 2, 3, 4]
+    ^first_odd: [Int]{}
+    odds_src.extract_if(fn(x: Int) { x % 2 == 1 }, fn(^first_odd, x: Int) -> DrainStep {
+        first_odd.push(x)
+        .Stop
+    })
+    print("extract_if stop: extracted={first_odd} left={odds_src}")
+
+    // Fallible `extract_if` commits prior extractions and keeps unvisited items.
+    ^ef: [2, 1, 4, 3, 6]
+    ^ef_out: [Int]{}
+    if ef.extract_if(fn(x: Int) -> Bool StepError! {
+        if x == 3 { return Err(StepError.StoppedAt{value: x}) }
+        Ok(x % 2 == 1)
+    }, fn(^ef_out, x: Int) -> DrainStep {
+        ef_out.push(x)
+        .Continue
+    }) == {
+        .Ok(_) -> print("extract_if err: ok")
+        .Err(.StoppedAt(v)) -> print("extract_if err: {v} extracted={ef_out} left={ef}")
+    }
+
+    // 2-arg `splice` replaces a range directly (same size, growing, shrinking).
+    ^s1: [1, 2, 3, 4]
+    s1.splice(1..<3, [8, 9])
+    print("splice 2-arg: {s1}")
+
+    ^s2: [1, 2, 3]
+    s2.splice(1..<2, [20, 21, 22])
+    print("splice grow: {s2}")
+
+    ^s3: [1, 2, 3, 4, 5]
+    s3.splice(1..<4, [99])
+    print("splice shrink: {s3}")
+
+    // 3-arg `splice` visits removed items and inserts replacements on finish.
+    ^s4: [1, 2, 3, 4]
+    ^s4_removed: [Int]{}
+    s4.splice(1..<3, [8, 9], fn(^s4_removed, x: Int) -> SpliceStep {
+        s4_removed.push(x)
+        .Continue
+    })
+    print("splice visit: removed={s4_removed} result={s4}")
+
+    // `.Stop` drops unread range items and still commits the replacements.
+    ^s5: [1, 2, 3, 4, 5]
+    ^s5_removed: [Int]{}
+    s5.splice(1..<4, [8, 9], fn(^s5_removed, x: Int) -> SpliceStep {
+        s5_removed.push(x)
+        .Stop
+    })
+    print("splice stop: visited={s5_removed} result={s5}")
+
+    // `.Cancel` drops unread range items, skips replacements, and compacts the tail.
+    ^s6: [1, 2, 3, 4]
+    ^s6_removed: [Int]{}
+    s6.splice(1..<3, [8, 9], fn(^s6_removed, x: Int) -> SpliceStep {
+        s6_removed.push(x)
+        .Cancel
+    })
+    print("splice cancel: visited={s6_removed} result={s6}")
+
+    // Moving `^^Ticket` resources out of a list closes each resource once.
+    ^tickets: [Ticket]{{name: "a"}, {name: "b"}, {name: "c"}, {name: "d"}}
+    ^kept_tickets: [Ticket]{}
+    tickets.drain(1..<3, fn(^kept_tickets, t: ^^Ticket) -> DrainStep {
+        kept_tickets.push(t)
+        .Continue
+    })
+    print("tickets drained: moved={kept_tickets.len()} left={tickets.len()}")
+}

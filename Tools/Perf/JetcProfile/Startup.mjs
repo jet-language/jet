@@ -34,7 +34,9 @@ export function startupInputHash(root) {
   return sha256(JSON.stringify(entries));
 }
 
-export function startupTiming(events, timeText, selectedEntry) {
+// The process wall time is the launcher's recorded process window,
+// finishedUnixMs - startedUnixMs, in whole milliseconds.
+export function startupTiming(events, wallMs, selectedEntry) {
   // Completed-stream schema, time order and scope pairing belong to readTrace.
   // Here select only the one compile and the pinned source-entry parse span.
   const boundaries = (cat, name, ph) => events.filter(event => event.cat === cat && event.name === name && event.ph === ph);
@@ -50,11 +52,9 @@ export function startupTiming(events, timeText, selectedEntry) {
   if ([end, firstParse, parseEnd].some(event => event.pid !== begin.pid || event.tid !== begin.tid) ||
       ![begin.ts, end.ts, firstParse.ts, parseEnd.ts].every(Number.isSafeInteger) ||
       !(begin.ts < firstParse.ts && firstParse.ts <= parseEnd.ts && parseEnd.ts <= end.ts)) throw new Error('invalid compile/selected-entry parse boundaries');
-  const elapsed = /Elapsed \(wall clock\) time \(h:mm:ss or m:ss\):\s*(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)/.exec(timeText);
-  if (!elapsed) throw new Error('missing process wall time');
-  const wallSeconds = Number(elapsed[1] ?? 0) * 3600 + Number(elapsed[2]) * 60 + Number(elapsed[3]);
-  if (!Number.isFinite(wallSeconds) || wallSeconds <= 0) throw new Error('invalid process wall time');
-  return { wall_ns: BigInt(Math.round(wallSeconds * 1e9)), compile_ns: BigInt(end.ts - begin.ts) * 1000n, pre_parse_ns: BigInt(firstParse.ts - begin.ts) * 1000n };
+  if (!Number.isSafeInteger(wallMs)) throw new Error('missing process wall time');
+  if (wallMs <= 0) throw new Error('invalid process wall time');
+  return { wall_ns: BigInt(wallMs) * 1000000n, compile_ns: BigInt(end.ts - begin.ts) * 1000n, pre_parse_ns: BigInt(firstParse.ts - begin.ts) * 1000n };
 }
 
 export function compareStartup(plain, optimized) {
@@ -110,7 +110,7 @@ export function compareStartupDirectory(root) {
       receipt,
       source_sha256: invocation.source_sha256,
       artifact_sha256: sha256(fs.readFileSync(path.join(dir, 'out.rs'))),
-      timing: startupTiming(trace, fs.readFileSync(path.join(dir, 'time.txt'), 'utf8'), pair.entry),
+      timing: startupTiming(trace, invocation.process_finished_unix_ms - invocation.process_started_unix_ms, pair.entry),
     };
   });
   return { ...compareStartup(readArm('plain'), readArm('optimized')), pair, trial_directories: trials };

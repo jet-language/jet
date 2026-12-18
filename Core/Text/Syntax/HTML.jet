@@ -102,14 +102,6 @@ HTMLSyntaxError: struct {
     }
 }
 
-priv html_ascii_lower: fn(text: String) -> String {
-    ^out: [U8]{}
-    loop b in text.bytes() {
-        if b >= 65 && b <= 90 { out.push(b + 32) } else { out.push(b) }
-    }
-    String.from_bytes(out) !! text.copy()
-}
-
 priv html_is_space: fn(b: Int) -> Bool { b == 32 || b == 9 || b == 10 || b == 12 || b == 13 }
 
 priv html_is_blank: fn(text: String) -> Bool {
@@ -131,10 +123,10 @@ priv html_is_void_name: fn(lower: String) -> Bool {
 /// 5. URL: exact `attrTypeMap` URL names, or contains `src`, `uri`, `url`.
 /// 6. Otherwise normal attribute.
 html_classify_attr: fn(raw_name: String) -> Int {
-    ^name: html_ascii_lower(raw_name)
+    ^name: raw_name.to_ascii_lower()
     if name.starts_with("data-") { name = name.slice(5, name.len()) }
     if name.starts_with("xmlns:") { return HTML_ATTR_URL }
-    if name.cut_last(":") == .Val(parts) { name = parts.after }
+    if name.cut_last(":") == .Val(parts) { name = parts.after.copy() }
     if name.starts_with("on") || name == "style" || name == "srcdoc" || name == "srcset" {
         return HTML_ATTR_REFUSED
     }
@@ -157,14 +149,17 @@ html_is_safe_url: fn(text: String) -> Bool {
     bytes: text.bytes()
     ^colon: -1
     loop (i, b) in bytes {
-        if b == 47 { return true }
-        if b == 58 {
-            colon = i
-            break
+        if b == {
+            47 -> return true
+            58 -> {
+                colon = i
+                break
+            }
+            else -> {}
         }
     }
     if colon < 0 { return true }
-    scheme: html_ascii_lower(String.from_bytes(bytes.slice(0, colon)) !! panic("core.text.syntax.html.html_is_safe_url: Core-built text is not UTF-8: {err:Debug}"))
+    scheme: (String.from_bytes(bytes.slice(0, colon)) !! panic("core.text.syntax.html.html_is_safe_url: Core-built text is not UTF-8: {err:Debug}")).to_ascii_lower()
     scheme == "http" || scheme == "https" || scheme == "mailto"
 }
 
@@ -293,14 +288,17 @@ priv html_skip_tag_head: fn(bytes: [U8], pos: ^Int) {
             pos += 1
             skip
         }
-        if b == 34 || b == 39 {
-            quote = b
-            pos += 1
-            skip
-        }
-        if b == 62 {
-            pos += 1
-            return
+        if b == {
+            34 | 39 -> {
+                quote = b
+                pos += 1
+                skip
+            }
+            62 -> {
+                pos += 1
+                return
+            }
+            else -> {}
         }
         pos += 1
     }
@@ -318,7 +316,7 @@ priv html_collect_nodes: fn(nodes: Nodes, parts: [String], bytes: [U8], pos: ^In
                     if html_collect_nodes(body, parts, bytes, ^pos, ^slots) == .Val(err) { return Val(err) }
                     close_offset: pos
                     close_name: close.slice(2, close.len())
-                    if html_ascii_lower(open_name) != html_ascii_lower(close_name) {
+                    if open_name.to_ascii_lower() != close_name.to_ascii_lower() {
                         spot: html_spot_in_parts(parts, close_offset)
                         return Val(HTMLSyntaxError{reason: "expected `</{open_name}>`, found `{close}>`", part: spot.part, offset: spot.offset})
                     }
@@ -402,7 +400,7 @@ priv html_find_tag_mismatch: fn(parts: [String]) -> HTMLSyntaxError? {
                 }
                 top: stack_names.pop() ?? ""
                 _: stack_offsets.pop()
-                if html_ascii_lower(top) != html_ascii_lower(close_name) {
+                if top.to_ascii_lower() != close_name.to_ascii_lower() {
                     spot: html_spot_in_parts(parts, close_start)
                     return Val(HTMLSyntaxError{reason: "expected `</{top}>`, found `</{close_name}>`", part: spot.part, offset: spot.offset})
                 }
@@ -420,14 +418,14 @@ priv html_find_tag_mismatch: fn(parts: [String]) -> HTMLSyntaxError? {
         }
         if j > i + 1 {
             open_name: String.from_bytes(bytes.slice(i + 1, j)) !! panic("core.text.syntax.html.html_find_tag_mismatch: Core-built text is not UTF-8: {err:Debug}")
-            lower: html_ascii_lower(open_name)
+            lower: open_name.to_ascii_lower()
             html_skip_tag_head(bytes, ^i)
             self_close: i >= 2 && (Int{bytes[i - 2]}) == 47 && (Int{bytes[i - 1]}) == 62
             if lower == "script" || lower == "style" {
                 end_tag: "</{lower}>"
                 end_len: end_tag.bytes().len()
                 loop i + end_len <= bytes.len() {
-                    chunk: html_ascii_lower(String.from_bytes(bytes.slice(i, i + end_len)) !! panic("core.text.syntax.html.html_find_tag_mismatch: Core-built text is not UTF-8: {err:Debug}"))
+                    chunk: (String.from_bytes(bytes.slice(i, i + end_len)) !! panic("core.text.syntax.html.html_find_tag_mismatch: Core-built text is not UTF-8: {err:Debug}")).to_ascii_lower()
                     if chunk == end_tag {
                         i += end_len
                         break

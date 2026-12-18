@@ -1,0 +1,28 @@
+# `run: outputs.api` runs the package's own Service Output named `api`:
+# the supervisor builds and starts it as `jet run --output api`, so the
+# service's log holds what that Output's entry wrote, and nothing from the
+# package's `run` entry.
+requires: os-name:linux
+env: JETPACK_ROOT={work}/root
+env: HOME={work}/home
+env: PATH={work}/bin:{env:PATH}
+env: JETPACK_FAKE_SYSTEMD_STATE={work}/state
+env: JETPACK_SERVICE_HEALTH_TIMEOUT_MS=120000
+mkdir: root
+mkdir: home
+mkdir: state
+mkdir: project
+copy: {root}/Tests/Cases/JetpackServices/ServicesUpHealthLogsDownRoundtrip.fixture/bin bin
+chmod: bin/systemd-run 755
+chmod: bin/systemctl 755
+write: project/env.jet output_reference_runs_the_service_output.env.template
+write: project/run.jet output_reference_runs_the_service_output.run.template
+step: jetpack config trust add {work}/project
+step: jetpack services up --no-color
+cwd: project
+exit: 0
+stderr: ~ "service `api` is up" # an output-backed entry is on without `enable:`
+poll served: sh -c 'cat {work}/project/.jet/services/api/stderr.log' until exit: 0 && stdout: ~ "api-started" timeout 120s every 100ms # the Service Output's entry ran
+file: project/.jet/services/api/stderr.log !~ "run-entry" # the package's `run` entry did not
+step: jetpack services down --no-color
+cwd: project

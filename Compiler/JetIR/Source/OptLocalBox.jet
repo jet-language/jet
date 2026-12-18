@@ -38,21 +38,16 @@
 // reachable together. The heap's payload is not zeroed either, so a Load
 // before any Store reads unknown bytes in both forms. Scalar replacement
 // (OptScalar.jet) then puts the storage's fields in registers.
-use jet_foundation.[Type, compiler_threads_single, name_empty, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_INT, TYPE_ID_U8]
-
-// Turns each local box of `f` into frame storage and promotes non-escaping
-// read-only `jet_reader_take` byte slices to zero-copy views; returns how many.
-ir_opt_local_boxes: fn(m: IRModule, f: ^IRFunction) -> Int {
-    if f.asm || f.op.len() == 0 { return 0 }
-    ^made: ir_opt_local_box_allocs(m, ^f)
-    made += ir_opt_local_reader_takes(m, ^f)
-    made
+use foundation: jet_foundation.common
+use {
+    names: jet_foundation.names
+    threads: jet_foundation.threads
 }
 
 // Turns each small non-escaping heap box of `f` into frame storage; returns how many.
-ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int {
-    alloc: ir_interned_name(m, "jet_rt_alloc") ?? -2
-    value: ir_interned_name(m, "jet_rt_alloc_value") ?? -2
+allocs2: fn(m: shared3.Module, f: ^shared3.Function) -> Int {
+    alloc: shared3.interned_name(m, "jet_rt_alloc") ?? -2
+    value: shared3.interned_name(m, "jet_rt_alloc_value") ?? -2
     if alloc == -2 && value == -2 { return 0 }
     ^has_alloc: false
     loop at in 0..<f.op.len() {
@@ -62,10 +57,10 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int {
         }
     }
     if !has_alloc { return 0 }
-    unique: ir_interned_name(m, "jet_rt_block_unique") ?? -2
-    release: ir_interned_name(m, "jet_rt_block_release") ?? -2
-    free: ir_interned_name(m, "jet_rt_free") ?? -2
-    facts: ir_opt_facts(f)
+    unique: shared3.interned_name(m, "jet_rt_block_unique") ?? -2
+    release: shared3.interned_name(m, "jet_rt_block_release") ?? -2
+    free: shared3.interned_name(m, "jet_rt_free") ?? -2
+    facts: shared3.facts3(f)
     count: f.slot_type.len()
     // Each candidate slot's box size (-1: not a local box).
     ^size: [Int]{}
@@ -76,9 +71,9 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int {
         }
         boxed: f.dst[at]
         if facts.defs[boxed] != 1 { skip }
-        bytes: ir_opt_const_at(f, facts, f.args[f.b[at]], at) ?? -1
-        align: ir_opt_const_at(f, facts, f.args[f.b[at] + 1], at) ?? -1
-        if bytes >= 8 && bytes <= IR_FRAME_BOX_BYTES && align == 8 { size[boxed] = bytes }
+        bytes: shared3.const_at(f, facts, f.args[f.b[at]], at) ?? -1
+        align: shared3.const_at(f, facts, f.args[f.b[at] + 1], at) ?? -1
+        if bytes >= 8 && bytes <= shared3.FRAME_BOX_BYTES && align == 8 { size[boxed] = bytes }
     }
     // A join: a slot whose every write Moves in a candidate box right after
     // the box's allocation, the way an inlined call's returns each move their
@@ -94,10 +89,10 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int {
         into.push(-1)
     }
     loop at in 0..<f.op.len() {
-        written: ir_x64_write(f, at)
+        written: shared3.x64_write(f, at)
         if written < 0 || written >= count { skip }
         source: if f.op[at] == .Move { f.a[at] } else { -1 }
-        if written < f.param_count || source < 0 || source >= count || size[source] < 0 || into[source] >= 0 || !ir_opt_local_box_straight(f, facts.def_at[source], at) {
+        if written < f.param_count || source < 0 || source >= count || size[source] < 0 || into[source] >= 0 || !straight2(f, facts.def_at[source], at) {
             join[written] = -1
             skip
         }
@@ -143,7 +138,7 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int {
                 if dead[at] || f.op[at] != .Offset || f.dst[at] < f.param_count || f.a[at] < 0 || base[f.dst[at]] >= 0 || facts.defs[f.dst[at]] != 1 {
                     skip
                 }
-                parent: ir_opt_local_box_of(base, f.a[at])
+                parent: of(base, f.a[at])
                 if size[parent] < 0 { skip }
                 total: shift[f.a[at]] + f.b[at]
                 if f.b[at] >= 0 && total >= 0 && total < size[parent] {
@@ -164,20 +159,20 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int {
         loop at in 0..<f.op.len() {
             op: f.op[at]
             if dead[at] { skip }
-            if op == .Store && f.a[at] >= 0 && f.c[at] >= 0 && m.types[f.slot_type[f.c[at]]].drop != name_empty() {
-                stored_drop[ir_opt_local_box_of(base, f.a[at])] = true
+            if op == .Store && f.a[at] >= 0 && f.c[at] >= 0 && m.types[f.slot_type[f.c[at]]].drop != names.name_empty() {
+                stored_drop[of(base, f.a[at])] = true
             }
             if op == .CopyBytes && f.a[at] >= 0 {
-                stored_drop[ir_opt_local_box_of(base, f.a[at])] = true
+                stored_drop[of(base, f.a[at])] = true
             }
-            ir_x64_reads_into(f, at, ^reads)
+            shared3.x64_reads_into(f, at, ^reads)
             loop slot in reads {
                 if slot < 0 || slot >= count { skip }
-                boxed: ir_opt_local_box_of(base, slot)
+                boxed: of(base, slot)
                 if size[boxed] < 0 { skip }
                 // A box moving into its join: the join's reads are its own.
                 joining: op == .Move && boxed == slot && into[slot] == f.dst[at] && join[f.dst[at]] == 1 && size[f.dst[at]] >= 0
-                if op == .Drop && boxed == slot { dropped[slot] = true } else if !joining && !ir_opt_local_box_read(m, f, facts, at, slot, boxed, shift[slot], size[boxed], base, unique, release, free) {
+                if op == .Drop && boxed == slot { dropped[slot] = true } else if !joining && !read2(m, f, facts, at, slot, boxed, shift[slot], size[boxed], base, unique, release, free) {
                     size[boxed] = -1
                     changed = true
                 }
@@ -214,34 +209,34 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int {
             f.b[at] = 8
             f.c[at] = -1
         } else if op == .CallRuntime && f.c[at] >= 1 && size[f.args[f.b[at]]] >= 0 {
-            if f.a[at] == free || f.dst[at] < 0 { ir_opt_kill(^f, at) } else {
+            if f.a[at] == free || f.dst[at] < 0 { shared3.kill2(^f, at) } else {
                 // The unique test or the release: the only owner.
                 f.op[at] = .Const
                 f.a[at] = 1
                 f.b[at] = -1
                 f.c[at] = -1
             }
-        } else if op == .Drop && f.a[at] >= 0 && size[f.a[at]] >= 0 { ir_opt_kill(^f, at) } else if (op == .Eq || op == .Ne) && ((f.a[at] >= 0 && size[f.a[at]] >= 0) || (f.b[at] >= 0 && size[f.b[at]] >= 0)) {
+        } else if op == .Drop && f.a[at] >= 0 && size[f.a[at]] >= 0 { shared3.kill2(^f, at) } else if (op == .Eq || op == .Ne) && ((f.a[at] >= 0 && size[f.a[at]] >= 0) || (f.b[at] >= 0 && size[f.b[at]] >= 0)) {
             f.op[at] = .Const
             f.a[at] = if op == .Ne { 1 } else { 0 }
             f.b[at] = -1
             f.c[at] = -1
         }
     }
-    ir_opt_compact(^f)
+    shared3.compact(^f)
     made
 }
 
 // The box whose storage `slot` addresses: the box itself, or the box an
 // Offset inside it took (`base`); `slot` when it is neither.
-ir_opt_local_box_of: fn(base: [Int], slot: Int) -> Int {
+of: fn(base: [Int], slot: Int) -> Int {
     if slot >= 0 && slot < base.len() && base[slot] >= 0 { return base[slot] }
     slot
 }
 
 // Whether running instruction `from` of `f` runs `to` (after it): nothing
 // between them opens, ends or leaves a region.
-ir_opt_local_box_straight: fn(f: IRFunction, from: Int, to: Int) -> Bool {
+straight2: fn(f: shared3.Function, from: Int, to: Int) -> Bool {
     if from < 0 || from >= to { return false }
     loop at in (from + 1)..<to {
         op: f.op[at]
@@ -255,7 +250,7 @@ ir_opt_local_box_straight: fn(f: IRFunction, from: Int, to: Int) -> Bool {
 // Whether instruction `at` of `f` reads `read`, the box `boxed` (of `bytes`
 // bytes) or the address `shift` bytes into it, only as a local box may be
 // read (Drops are counted apart).
-ir_opt_local_box_read: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, read: Int, boxed: Int, shift: Int, bytes: Int, base: [Int], unique: Int, release: Int, free: Int) -> Bool {
+read2: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, at: Int, read: Int, boxed: Int, shift: Int, bytes: Int, base: [Int], unique: Int, release: Int, free: Int) -> Bool {
     op: f.op[at]
     if op == .Load {
         width: m.types[f.slot_type[f.dst[at]]].size
@@ -280,7 +275,7 @@ ir_opt_local_box_read: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, 
     }
     if op == .Eq || op == .Ne {
         other: if f.a[at] == boxed { f.b[at] } else { f.a[at] }
-        return other != boxed && (ir_opt_const_at(f, facts, other, at) ?? -1) == 0
+        return other != boxed && (shared3.const_at(f, facts, other, at) ?? -1) == 0
     }
     false
 }
@@ -290,7 +285,7 @@ ir_opt_local_box_read: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, 
 // immutable buffer stays alive: its fast path borrows `handle.data + pos`
 // directly with capacity 0 (frozen read window) so no heap buffer is allocated
 // or freed, while out-of-range/negative/big counts fall back to the runtime.
-IRLocalTake: struct {
+LocalTake: struct {
     take_at: Int,
     cap_store_at: Int,
     handle: Int,
@@ -305,8 +300,8 @@ IRLocalTake: struct {
 
 // Promotes each non-escaping read-only `jet_reader_take` slice of `f` into an
 // inline zero-copy borrow over the Reader's immutable buffer; returns how many.
-ir_opt_local_reader_takes: fn(m: IRModule, f: ^IRFunction) -> Int {
-    reader_take: ir_interned_name(m, "jet_reader_take") ?? return 0
+opt_local_reader_takes: fn(m: shared3.Module, f: ^shared3.Function) -> Int {
+    reader_take: shared3.interned_name(m, "jet_reader_take") ?? return 0
     ^has_take: false
     loop at in 0..<f.op.len() {
         if f.op[at] == .CallRuntime && f.a[at] == reader_take && f.c[at] == 6 && f.dst[at] >= f.param_count {
@@ -323,19 +318,19 @@ ir_opt_local_reader_takes: fn(m: IRModule, f: ^IRFunction) -> Int {
         }
     }
     if bool_row < 0 { return 0 }
-    from_i64: ir_interned_name(m, "jet_int_owned_from_i64") ?? -2
-    release: ir_interned_name(m, "jet_rt_block_release") ?? -2
-    free: ir_interned_name(m, "jet_rt_free") ?? -2
-    handle_drop: ir_interned_name(m, "jet_rt_handle_drop_jet_reader") ?? -2
-    poll_fn: ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -2
-    safe_calls: ir_opt_local_take_safe_calls(m)
-    facts: ir_opt_facts(f)
-    ^takes: [IRLocalTake]{}
+    from_i64: shared3.interned_name(m, "jet_int_owned_from_i64") ?? -2
+    release: shared3.interned_name(m, "jet_rt_block_release") ?? -2
+    free: shared3.interned_name(m, "jet_rt_free") ?? -2
+    handle_drop: shared3.interned_name(m, "jet_rt_handle_drop_jet_reader") ?? -2
+    poll_fn: shared3.keyed_function(m, shared3.STOP_POLL_KEY) ?? -2
+    safe_calls: opt_local_take_safe_calls(m)
+    facts: shared3.facts3(f)
+    ^takes: [LocalTake]{}
     loop at in 0..<f.op.len() {
         if f.op[at] != .CallRuntime || f.a[at] != reader_take || f.c[at] != 6 || f.dst[at] < f.param_count {
             skip
         }
-        if ir_opt_local_take_analyze(m, f, facts, at, from_i64, release, free, handle_drop, poll_fn, safe_calls) == .Val(found) {
+        if opt_local_take_analyze(m, f, facts, at, from_i64, release, free, handle_drop, poll_fn, safe_calls) == .Val(found) {
             takes.push(found)
         }
     }
@@ -357,19 +352,19 @@ ir_opt_local_reader_takes: fn(m: IRModule, f: ^IRFunction) -> Int {
         loop drop_at in item.drops { kill_drop[drop_at] = true }
         loop guard_at in item.cap_guards { zero_guard[guard_at] = true }
     }
-    ^code: IROptCode{op: [IROp]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    ^code: shared3.OptCode{op: [shared3.Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
     loop at in 0..<n {
         line: f.code_line[at]
         if kill_drop[at] { skip }
         if zero_guard[at] {
-            ir_opt_code_put(^code, IROp.Const, f.dst[at], 0, -1, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.Const, f.dst[at], 0, -1, -1, line)
             skip
         }
         if cap_index[at] >= 0 {
             item_row: takes[cap_index[at]].cap_row
-            zero_cap: ir_slot(^f, item_row, IRSlotKind.Temp, -1, line)
-            ir_opt_code_put(^code, IROp.Const, zero_cap, 0, -1, -1, line)
-            ir_opt_code_put(^code, IROp.Store, -1, f.a[at], f.b[at], zero_cap, line)
+            zero_cap: shared3.slot2(^f, item_row, shared3.SlotKind.Temp, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.Const, zero_cap, 0, -1, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.Store, -1, f.a[at], f.b[at], zero_cap, line)
             skip
         }
         if take_index[at] >= 0 {
@@ -380,58 +375,58 @@ ir_opt_local_reader_takes: fn(m: IRModule, f: ^IRFunction) -> Int {
             sel: takes[idx].sel
             word_row: takes[idx].word_row
             is_int: m.types[f.slot_type[count_slot]].kind == .Int
-            ok: ir_slot(^f, bool_row, IRSlotKind.Temp, -1, line)
-            ir_opt_code_put(^code, IROp.Const, ok, 0, -1, -1, line)
+            ok: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.Const, ok, 0, -1, -1, line)
             ^count_w: count_slot
             if is_int {
-                big: ir_slot(^f, bool_row, IRSlotKind.Temp, -1, line)
-                ir_opt_code_put(^code, IROp.IntBig, big, count_slot, IR_INT_INLINE_BITS, -1, line)
-                small: ir_slot(^f, bool_row, IRSlotKind.Temp, -1, line)
-                ir_opt_code_put(^code, IROp.Not, small, big, -1, -1, line)
-                ir_opt_code_put(^code, IROp.If, -1, small, -1, -1, line)
-                count_w = ir_slot(^f, word_row, IRSlotKind.Temp, -1, line)
-                ir_opt_code_put(^code, IROp.Copy, count_w, count_slot, -1, -1, line)
+                big: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, line)
+                shared3.opt_code_put(^code, shared3.Op2.IntBig, big, count_slot, shared3.INT_INLINE_BITS, -1, line)
+                small: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, line)
+                shared3.opt_code_put(^code, shared3.Op2.Not, small, big, -1, -1, line)
+                shared3.opt_code_put(^code, shared3.Op2.If, -1, small, -1, -1, line)
+                count_w = shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
+                shared3.opt_code_put(^code, shared3.Op2.Copy, count_w, count_slot, -1, -1, line)
             }
-            zero_w: ir_slot(^f, word_row, IRSlotKind.Temp, -1, line)
-            ir_opt_code_put(^code, IROp.Const, zero_w, 0, -1, -1, line)
-            nonneg: ir_slot(^f, bool_row, IRSlotKind.Temp, -1, line)
-            ir_opt_code_put(^code, IROp.Ge, nonneg, count_w, zero_w, -1, line)
-            ir_opt_code_put(^code, IROp.If, -1, nonneg, -1, -1, line)
-            length: ir_slot(^f, word_row, IRSlotKind.Temp, -1, line)
-            ir_opt_code_put(^code, IROp.Load, length, handle, 8, -1, line)
-            pos: ir_slot(^f, word_row, IRSlotKind.Temp, -1, line)
-            ir_opt_code_put(^code, IROp.Load, pos, handle, 24, -1, line)
-            left: ir_slot(^f, word_row, IRSlotKind.Temp, -1, line)
-            ir_opt_code_put(^code, IROp.Sub, left, length, pos, IR_OVERFLOW_WRAP, line)
-            ir_opt_code_put(^code, IROp.Le, ok, count_w, left, -1, line)
-            ir_opt_code_put(^code, IROp.End, -1, -1, -1, -1, line)
+            zero_w: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.Const, zero_w, 0, -1, -1, line)
+            nonneg: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.Ge, nonneg, count_w, zero_w, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.If, -1, nonneg, -1, -1, line)
+            length: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.Load, length, handle, 8, -1, line)
+            pos: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.Load, pos, handle, 24, -1, line)
+            left: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.Sub, left, length, pos, shared3.OVERFLOW_WRAP, line)
+            shared3.opt_code_put(^code, shared3.Op2.Le, ok, count_w, left, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.End, -1, -1, -1, -1, line)
             if is_int {
-                ir_opt_code_put(^code, IROp.End, -1, -1, -1, -1, line)
+                shared3.opt_code_put(^code, shared3.Op2.End, -1, -1, -1, -1, line)
             }
-            ir_opt_code_put(^code, IROp.If, -1, ok, -1, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.If, -1, ok, -1, -1, line)
             slice_len: if is_int {
-                copied: ir_slot(^f, word_row, IRSlotKind.Temp, -1, line)
-                ir_opt_code_put(^code, IROp.Copy, copied, count_slot, -1, -1, line)
+                copied: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
+                shared3.opt_code_put(^code, shared3.Op2.Copy, copied, count_slot, -1, -1, line)
                 copied
             } else { count_slot }
-            data: ir_slot(^f, word_row, IRSlotKind.Temp, -1, line)
-            ir_opt_code_put(^code, IROp.Load, data, handle, 0, -1, line)
-            cur_pos: ir_slot(^f, word_row, IRSlotKind.Temp, -1, line)
-            ir_opt_code_put(^code, IROp.Load, cur_pos, handle, 24, -1, line)
-            slice: ir_slot(^f, word_row, IRSlotKind.Temp, -1, line)
-            ir_opt_code_put(^code, IROp.Add, slice, data, cur_pos, IR_OVERFLOW_WRAP, line)
-            ir_opt_code_put(^code, IROp.Store, -1, out, 0, slice, line)
-            ir_opt_code_put(^code, IROp.Store, -1, out, 8, slice_len, line)
-            next_pos: ir_slot(^f, word_row, IRSlotKind.Temp, -1, line)
-            ir_opt_code_put(^code, IROp.Add, next_pos, cur_pos, slice_len, IR_OVERFLOW_WRAP, line)
-            ir_opt_code_put(^code, IROp.Store, -1, handle, 24, next_pos, line)
-            ir_opt_code_put(^code, IROp.Const, sel, 1, -1, -1, line)
-            ir_opt_code_put(^code, IROp.Else, -1, -1, -1, -1, line)
-            ir_opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], line)
-            ir_opt_code_put(^code, IROp.End, -1, -1, -1, -1, line)
+            data: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.Load, data, handle, 0, -1, line)
+            cur_pos: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.Load, cur_pos, handle, 24, -1, line)
+            slice: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.Add, slice, data, cur_pos, shared3.OVERFLOW_WRAP, line)
+            shared3.opt_code_put(^code, shared3.Op2.Store, -1, out, 0, slice, line)
+            shared3.opt_code_put(^code, shared3.Op2.Store, -1, out, 8, slice_len, line)
+            next_pos: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.Add, next_pos, cur_pos, slice_len, shared3.OVERFLOW_WRAP, line)
+            shared3.opt_code_put(^code, shared3.Op2.Store, -1, handle, 24, next_pos, line)
+            shared3.opt_code_put(^code, shared3.Op2.Const, sel, 1, -1, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.Else, -1, -1, -1, -1, line)
+            shared3.opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], line)
+            shared3.opt_code_put(^code, shared3.Op2.End, -1, -1, -1, -1, line)
             skip
         }
-        ir_opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], line)
+        shared3.opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], line)
     }
     f.op = code.op.move()
     f.dst = code.dst.move()
@@ -439,35 +434,35 @@ ir_opt_local_reader_takes: fn(m: IRModule, f: ^IRFunction) -> Int {
     f.b = code.b.move()
     f.c = code.c.move()
     f.code_line = code.line.move()
-    ir_opt_compact(^f)
+    shared3.compact(^f)
     takes.len()
 }
 
-ir_opt_local_take_is_stride_one: fn(f: IRFunction, facts: OptFacts, slot: Int, at: Int, from_i64: Int) -> Bool {
+opt_local_take_is_stride_one: fn(f: shared3.Function, facts: shared3.Facts, slot: Int, at: Int, from_i64: Int) -> Bool {
     if slot < 0 || slot >= f.slot_type.len() { return false }
-    if (ir_opt_const_at(f, facts, slot, at) ?? -1) == 1 { return true }
+    if (shared3.const_at(f, facts, slot, at) ?? -1) == 1 { return true }
     if facts.defs[slot] != 1 { return false }
     def: facts.def_at[slot]
     if def < 0 { return false }
     if f.op[def] == .Copy || f.op[def] == .Move {
-        return ir_opt_local_take_is_stride_one(f, facts, f.a[def], def, from_i64)
+        return opt_local_take_is_stride_one(f, facts, f.a[def], def, from_i64)
     }
     if f.op[def] == .CallRuntime && f.a[def] == from_i64 && f.c[def] == 1 {
-        return (ir_opt_const_at(f, facts, f.args[f.b[def]], def) ?? -1) == 1
+        return (shared3.const_at(f, facts, f.args[f.b[def]], def) ?? -1) == 1
     }
     false
 }
 
-ir_opt_local_take_safe_calls: fn(m: IRModule) -> [Int] {
+opt_local_take_safe_calls: fn(m: shared3.Module) -> [Int] {
     routes: [String]{"jet_rt_reader_take_pattern", "jet_reader_take", "jet_reader_read_u8", "jet_reader_read_i8", "jet_reader_read_u16_le", "jet_reader_read_u16_be", "jet_reader_read_i16_le", "jet_reader_read_i16_be", "jet_reader_read_u32_le", "jet_reader_read_u32_be", "jet_reader_read_i32_le", "jet_reader_read_i32_be", "jet_reader_read_u64_le", "jet_reader_read_u64_be", "jet_reader_read_i64_le", "jet_reader_read_i64_be", "jet_reader_read_f32_le", "jet_reader_read_f32_be", "jet_reader_read_f64_le", "jet_reader_read_f64_be", "jet_reader_at_end", "jet_reader_remaining", "jet_reader_peek", "jet_reader_seek", "jet_reader_skip"}
     ^ids: [Int]{}
     loop route in routes {
-        if ir_interned_name(m, route) == .Val(id) { ids.push(id) }
+        if shared3.interned_name(m, route) == .Val(id) { ids.push(id) }
     }
     ids
 }
 
-ir_opt_local_take_is_safe_call: fn(safe_calls: [Int], name_id: Int) -> Bool {
+opt_local_take_is_safe_call: fn(safe_calls: [Int], name_id: Int) -> Bool {
     loop id in safe_calls {
         if id == name_id { return true }
     }
@@ -478,7 +473,7 @@ ir_opt_local_take_is_safe_call: fn(safe_calls: [Int], name_id: Int) -> Bool {
 // Br whose target is a non-Loop opener ending strictly after `last_data_read`
 // and `outer_loop_end`, without reading any slot of `is_hdr`, `is_data` or
 // `is_ptr`.
-ir_opt_local_take_exits_clean: fn(f: IRFunction, k: Int, last_data_read: Int, outer_loop_end: Int, is_hdr: [Bool], is_data: [Bool], is_ptr: [Bool]) -> Bool {
+opt_local_take_exits_clean: fn(f: shared3.Function, k: Int, last_data_read: Int, outer_loop_end: Int, is_hdr: [Bool], is_data: [Bool], is_ptr: [Bool]) -> Bool {
     ^reads: [Int]{}
     loop j in (k + 1)..<f.op.len() {
         op: f.op[j]
@@ -501,7 +496,7 @@ ir_opt_local_take_exits_clean: fn(f: IRFunction, k: Int, last_data_read: Int, ou
             return target_end > last_data_read && (outer_loop_end < 0 || target_end > outer_loop_end)
         }
         if op == .If || op == .Else || op == .End || op == .Loop || op == .Block || op == .BrIf { return false }
-        ir_x64_reads_into(f, j, ^reads)
+        shared3.x64_reads_into(f, j, ^reads)
         loop s in reads {
             if s >= 0 && s < is_hdr.len() && (is_hdr[s] || is_data[s] || is_ptr[s]) { return false }
         }
@@ -513,7 +508,7 @@ ir_opt_local_take_exits_clean: fn(f: IRFunction, k: Int, last_data_read: Int, ou
 // buffer-release guard (`if cap > 0 { if block_release(data) { free(data, cap, 8) } }`),
 // including any stop-poll exit blocks emitted after the runtime calls when
 // quiet-route proofs are absent.
-ir_opt_local_take_drop_guard: fn(f: IRFunction, if_at: Int, base_off: Int, is_hdr: [Bool], is_data: [Bool], is_cap: [Bool], release: Int, free: Int, poll_fn: Int) -> Bool {
+opt_local_take_drop_guard: fn(f: shared3.Function, if_at: Int, base_off: Int, is_hdr: [Bool], is_data: [Bool], is_cap: [Bool], release: Int, free: Int, poll_fn: Int) -> Bool {
     if if_at < 0 || f.op[if_at] != .If || f.b[if_at] >= 0 || f.c[if_at] <= if_at { return false }
     limit: f.c[if_at]
     ^j: if_at + 1
@@ -552,7 +547,7 @@ ir_opt_local_take_drop_guard: fn(f: IRFunction, if_at: Int, base_off: Int, is_hd
     true
 }
 
-ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_at: Int, from_i64: Int, release: Int, free: Int, handle_drop: Int, poll_fn: Int, safe_calls: [Int]) -> IRLocalTake? {
+opt_local_take_analyze: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, take_at: Int, from_i64: Int, release: Int, free: Int, handle_drop: Int, poll_fn: Int, safe_calls: [Int]) -> LocalTake? {
     slot_count: f.slot_type.len()
     sel: f.dst[take_at]
     if sel < f.param_count || sel >= slot_count || facts.defs[sel] != 1 { return None }
@@ -570,7 +565,7 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
     if count_slot < 0 || count_slot >= slot_count { return None }
     count_ty: m.types[f.slot_type[count_slot]]
     if count_ty.kind != .Int && (count_ty.kind != .Word || count_ty.size != 8 || !count_ty.signed) { return None }
-    if !ir_opt_local_take_is_stride_one(f, facts, stride_slot, take_at, from_i64) { return None }
+    if !opt_local_take_is_stride_one(f, facts, stride_slot, take_at, from_i64) { return None }
     if err_out != out || out < f.param_count || out >= slot_count || facts.defs[out] != 1 { return None }
     out_def: facts.def_at[out]
     if out_def < 0 || f.op[out_def] != .StackAddress || f.a[out_def] < 16 { return None }
@@ -580,7 +575,7 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
     ^reads: [Int]{}
     ^ok_len_at: -1
     loop k in 0..<f.op.len() {
-        ir_x64_reads_into(f, k, ^reads)
+        shared3.x64_reads_into(f, k, ^reads)
         loop s in reads {
             if s == out_len {
                 if k != take_at { return None }
@@ -607,7 +602,7 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
     ^len_store_at: -1
     ^cap_store_at: -1
     loop k in 0..<f.op.len() {
-        ir_x64_reads_into(f, k, ^reads)
+        shared3.x64_reads_into(f, k, ^reads)
         loop s in reads {
             if s != len_val { skip }
             if f.op[k] != .Store || f.c[k] != len_val || f.a[k] < f.param_count || f.a[k] == len_val { return None }
@@ -643,12 +638,12 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
     if ok_data_at <= take_at || f.op[ok_data_at] != .Load || f.a[ok_data_at] != out || f.b[ok_data_at] != 0 { return None }
     loop k in 0..<f.op.len() {
         if k == data_store_at { skip }
-        ir_x64_reads_into(f, k, ^reads)
+        shared3.x64_reads_into(f, k, ^reads)
         loop s in reads {
             if s == data_val { return None }
         }
     }
-    if !ir_opt_local_box_straight(f, hdr_def, len_store_at) || !ir_opt_local_box_straight(f, hdr_def, cap_store_at) || !ir_opt_local_box_straight(f, hdr_def, data_store_at) {
+    if !straight2(f, hdr_def, len_store_at) || !straight2(f, hdr_def, cap_store_at) || !straight2(f, hdr_def, data_store_at) {
         return None
     }
     ^is_hdr: [Bool]{}
@@ -713,7 +708,7 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
     ^last_data_read: take_at
     loop k in 0..<f.op.len() {
         op: f.op[k]
-        ir_x64_reads_into(f, k, ^reads)
+        shared3.x64_reads_into(f, k, ^reads)
         loop s in reads {
             if s < 0 || s >= slot_count { skip }
             if is_hdr[s] {
@@ -770,13 +765,13 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
             if is_cap[s] {
                 if (op == .Move || op == .Copy) && f.a[k] == s && f.dst[k] >= 0 && is_cap[f.dst[k]] { skip }
                 if op == .CallRuntime && f.a[k] == free && f.c[k] == 3 && f.args[f.b[k] + 1] == s { skip }
-                if op == .Gt && f.a[k] == s && (ir_opt_const_at(f, facts, f.b[k], k) ?? -1) == 0 && f.dst[k] >= f.param_count && facts.defs[f.dst[k]] == 1 {
+                if op == .Gt && f.a[k] == s && (shared3.const_at(f, facts, f.b[k], k) ?? -1) == 0 && f.dst[k] >= f.param_count && facts.defs[f.dst[k]] == 1 {
                     cond: f.dst[k]
                     ^cond_if: -1
                     ^cond_ok: true
                     loop j in 0..<f.op.len() {
                         ^creads: [Int]{}
-                        ir_x64_reads_into(f, j, ^creads)
+                        shared3.x64_reads_into(f, j, ^creads)
                         loop cs in creads {
                             if cs != cond { skip }
                             if f.op[j] == .If && f.a[j] == cond && cond_if < 0 {
@@ -784,7 +779,7 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
                             } else { cond_ok = false }
                         }
                     }
-                    if cond_ok && ir_opt_local_take_drop_guard(f, cond_if, base_off, is_hdr, is_data, is_cap, release, free, poll_fn) {
+                    if cond_ok && opt_local_take_drop_guard(f, cond_if, base_off, is_hdr, is_data, is_cap, release, free, poll_fn) {
                         cap_guards.push(k)
                         skip
                     }
@@ -834,13 +829,13 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
     }
     loop k in 0..<f.op.len() {
         op: f.op[k]
-        ir_x64_reads_into(f, k, ^reads)
+        shared3.x64_reads_into(f, k, ^reads)
         loop s in reads {
             if s < 0 || s >= slot_count || !is_handle[s] { skip }
             if (op == .Move || op == .Copy) && f.a[k] == s && f.dst[k] >= 0 && is_handle[f.dst[k]] { skip }
             if op == .Load && f.a[k] == s { skip }
             if op == .Store && f.a[k] == s && f.b[k] == 24 && f.c[k] != s { skip }
-            if op == .CallRuntime && ir_opt_local_take_is_safe_call(safe_calls, f.a[k]) && f.c[k] >= 1 && f.args[f.b[k]] == s {
+            if op == .CallRuntime && opt_local_take_is_safe_call(safe_calls, f.a[k]) && f.c[k] >= 1 && f.args[f.b[k]] == s {
                 ^only_first: true
                 loop arg_i in 1..<f.c[k] {
                     if f.args[f.b[k] + arg_i] == s { only_first = false }
@@ -850,12 +845,12 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
             is_drop: (op == .Drop && f.a[k] == s) || (op == .CallRuntime && f.a[k] == handle_drop && f.c[k] == 1 && f.args[f.b[k]] == s)
             if is_drop {
                 after_reads: k > last_data_read && (outer_loop_end < 0 || k > outer_loop_end)
-                if after_reads || ir_opt_local_take_exits_clean(f, k, last_data_read, outer_loop_end, is_hdr, is_data, is_ptr) { skip }
+                if after_reads || opt_local_take_exits_clean(f, k, last_data_read, outer_loop_end, is_hdr, is_data, is_ptr) { skip }
             }
             return None
         }
     }
-    Val(IRLocalTake{
+    Val(LocalTake{
         take_at: take_at,
         cap_store_at: cap_store_at,
         handle: handle,
@@ -876,86 +871,86 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
 // frame storage and a Load there. With `escape`, the box's own address
 // (with `moved`, the second word's address) is stored, so it outlives the
 // reads.
-ir_opt_local_box_test_module: fn(escape: Bool, moved: Bool) -> IRModule {
-    ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, TYPE_ID_I64)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    res_tid: ir_module_intern_tid(^m, Type.Named{name: "Res"})
-    res: ir_intern_type(^m, "Res", ir_layout(IRTypeKind.Pointer, res_tid, 8, 8, IRClass.Pointer, false, 64, name_empty()))
-    boxed: ir_mark_box(^m, res)
-    alloc: ir_intern_name(^m, "jet_rt_alloc")
-    unique: ir_intern_name(^m, "jet_rt_block_unique")
-    free: ir_intern_name(^m, "jet_rt_free")
-    ^run: ir_function_new(^m, "run", "test:box.jet.run", "", "box.jet", 1)
+test_module2: fn(escape: Bool, moved: Bool) -> shared3.Module {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    res_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "Res"})
+    res: shared3.intern_type(^m, "Res", shared3.layout2(shared3.TypeKind2.Pointer, res_tid, 8, 8, shared3.Class.Pointer, false, 64, names.name_empty()))
+    boxed: shared3.mark_box(^m, res)
+    alloc: shared3.intern_name(^m, "jet_rt_alloc")
+    unique: shared3.intern_name(^m, "jet_rt_block_unique")
+    free: shared3.intern_name(^m, "jet_rt_free")
+    ^run: shared3.function_new(^m, "run", "test:box.jet.run", "", "box.jet", 1)
     run.result = word
-    size: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Const, size, 16, -1, -1, 2)
-    align: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Const, align, 8, -1, -1, 2)
-    box: ir_slot(^run, boxed, IRSlotKind.Temp, -1, 0)
-    sized: ir_args(^run, [Int]{size, align})
-    ^_: ir_emit(^run, IROp.CallRuntime, box, alloc, sized, 2, 2)
-    marked: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Const, marked, 1, -1, -1, 3)
-    ^_: ir_emit(^run, IROp.Store, -1, box, 0, marked, 3)
-    three: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Const, three, 3, -1, -1, 3)
-    ^_: ir_emit(^run, IROp.Store, -1, box, 8, three, 3)
-    zero: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Const, zero, 0, -1, -1, 4)
-    present: ir_slot(^run, flag, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Ne, present, box, zero, -1, 4)
-    ^_: ir_emit(^run, IROp.If, -1, present, -1, -1, 4)
-    ^_: ir_emit(^run, IROp.Else, -1, -1, -1, -1, 4)
-    ^_: ir_emit(^run, IROp.Unreachable, -1, -1, -1, -1, 4)
-    ^_: ir_emit(^run, IROp.End, -1, -1, -1, -1, 4)
-    if escape && !moved { ^_: ir_emit(^run, IROp.Store, -1, box, 8, box, 5) }
-    first: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Load, first, box, 0, -1, 5)
-    second: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
+    size: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, size, 16, -1, -1, 2)
+    align: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, align, 8, -1, -1, 2)
+    box: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 0)
+    sized: shared3.args2(^run, [Int]{size, align})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, box, alloc, sized, 2, 2)
+    marked: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, marked, 1, -1, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, box, 0, marked, 3)
+    three: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, three, 3, -1, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, box, 8, three, 3)
+    zero: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, zero, 0, -1, -1, 4)
+    present: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Ne, present, box, zero, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, present, -1, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Else, -1, -1, -1, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Unreachable, -1, -1, -1, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 4)
+    if escape && !moved { ^_: shared3.emit2(^run, shared3.Op2.Store, -1, box, 8, box, 5) }
+    first: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, first, box, 0, -1, 5)
+    second: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
     if moved {
-        field: ir_slot(^run, res, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^run, IROp.Offset, field, box, 8, -1, 5)
-        frame: ir_slot(^run, res, IRSlotKind.Temp, -1, 0)
-        ^_: ir_emit(^run, IROp.StackAddress, frame, 16, 8, -1, 5)
-        ^_: ir_emit(^run, IROp.CopyBytes, -1, frame, field, 8, 5)
-        if escape { ^_: ir_emit(^run, IROp.Store, -1, frame, 8, field, 5) }
-        ^_: ir_emit(^run, IROp.Load, second, frame, 0, -1, 5)
-    } else { ^_: ir_emit(^run, IROp.Load, second, box, 8, -1, 5) }
-    alone: ir_slot(^run, flag, IRSlotKind.Temp, -1, 0)
-    tested: ir_args(^run, [Int]{box})
-    ^_: ir_emit(^run, IROp.CallRuntime, alone, unique, tested, 1, 6)
-    ^_: ir_emit(^run, IROp.If, -1, alone, -1, -1, 6)
-    bytes: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Const, bytes, 16, -1, -1, 6)
-    eight: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Const, eight, 8, -1, -1, 6)
-    freed: ir_args(^run, [Int]{box, bytes, eight})
-    ^_: ir_emit(^run, IROp.CallRuntime, -1, free, freed, 3, 6)
-    ^_: ir_emit(^run, IROp.Else, -1, -1, -1, -1, 6)
-    ^_: ir_emit(^run, IROp.Drop, -1, box, -1, -1, 6)
-    ^_: ir_emit(^run, IROp.End, -1, -1, -1, -1, 6)
-    sum: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Add, sum, first, second, IR_OVERFLOW_WRAP, 7)
-    ^_: ir_emit(^run, IROp.Return, -1, sum, -1, -1, 7)
-    ir_opt_compact(^run)
+        field: shared3.slot2(^run, res, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^run, shared3.Op2.Offset, field, box, 8, -1, 5)
+        frame: shared3.slot2(^run, res, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^run, shared3.Op2.StackAddress, frame, 16, 8, -1, 5)
+        ^_: shared3.emit2(^run, shared3.Op2.CopyBytes, -1, frame, field, 8, 5)
+        if escape { ^_: shared3.emit2(^run, shared3.Op2.Store, -1, frame, 8, field, 5) }
+        ^_: shared3.emit2(^run, shared3.Op2.Load, second, frame, 0, -1, 5)
+    } else { ^_: shared3.emit2(^run, shared3.Op2.Load, second, box, 8, -1, 5) }
+    alone: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 0)
+    tested: shared3.args2(^run, [Int]{box})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, alone, unique, tested, 1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, alone, -1, -1, 6)
+    bytes: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, bytes, 16, -1, -1, 6)
+    eight: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, eight, 8, -1, -1, 6)
+    freed: shared3.args2(^run, [Int]{box, bytes, eight})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, -1, free, freed, 3, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.Else, -1, -1, -1, -1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.Drop, -1, box, -1, -1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 6)
+    sum: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Add, sum, first, second, shared3.OVERFLOW_WRAP, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.Return, -1, sum, -1, -1, 7)
+    shared3.compact(^run)
     m.entry = 0
-    ir_function_bind_name(^m, run.key, 0)
+    shared3.function_bind_name(^m, run.key, 0)
     m.functions.push(run)
     m
 }
 
 #Test("A small box that never leaves its function lives in its frame, then in registers") {
     loop level in 1..<3 {
-        ^m: ir_opt_local_box_test_module(false, false)
-        ^options: ir_opt_options(level)
-        options.inline = IROptInline.Marked
+        ^m: test_module2(false, false)
+        ^options: shared3.options2(level)
+        options.inline = shared3.Inline.Marked
         options.verify = true
-        report: ir_optimize_module(^m, options, compiler_threads_single())
+        report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
         assert_eq(report.lint.len(), 0)
-        assert_eq(ir_opt_slot_test_calls(m, "jet_rt_alloc"), 0)
-        assert_eq(ir_opt_slot_test_calls(m, "jet_rt_free"), 0)
-        assert_eq(ir_opt_slot_test_calls(m, "jet_rt_block_unique"), 0)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_alloc"), 0)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_free"), 0)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_block_unique"), 0)
         loop at in 0..<m.functions[0].op.len() {
             op: m.functions[0].op[at]
             // Scalar replacement took the storage's two words.
@@ -966,124 +961,124 @@ ir_opt_local_box_test_module: fn(escape: Bool, moved: Bool) -> IRModule {
 
 #Test("A box whose field is copied out by address lives in its frame") {
     loop level in 1..<3 {
-        ^m: ir_opt_local_box_test_module(false, true)
-        ^options: ir_opt_options(level)
-        options.inline = IROptInline.Marked
+        ^m: test_module2(false, true)
+        ^options: shared3.options2(level)
+        options.inline = shared3.Inline.Marked
         options.verify = true
-        report: ir_optimize_module(^m, options, compiler_threads_single())
+        report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
         assert_eq(report.lint.len(), 0)
-        assert_eq(ir_opt_slot_test_calls(m, "jet_rt_alloc"), 0)
-        assert_eq(ir_opt_slot_test_calls(m, "jet_rt_free"), 0)
-        assert_eq(ir_opt_slot_test_calls(m, "jet_rt_block_unique"), 0)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_alloc"), 0)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_free"), 0)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_block_unique"), 0)
     }
 }
 
 #Test("A box whose address or a field's address is stored keeps its heap block") {
     loop round in 0..<2 {
-        ^m: ir_opt_local_box_test_module(true, round == 1)
-        ^options: ir_opt_options(1)
-        options.inline = IROptInline.Marked
+        ^m: test_module2(true, round == 1)
+        ^options: shared3.options2(1)
+        options.inline = shared3.Inline.Marked
         options.verify = true
-        report: ir_optimize_module(^m, options, compiler_threads_single())
+        report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
         assert_eq(report.lint.len(), 0)
-        assert_eq(ir_opt_slot_test_calls(m, "jet_rt_alloc"), 1)
-        assert_eq(ir_opt_slot_test_calls(m, "jet_rt_free"), 1)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_alloc"), 1)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_free"), 1)
     }
 }
 
 // One arm of run(left) below: boxes `tag` twice (jet_rt_alloc(16, 8), two
 // Stores) and moves the box into `joined`, as an inlined call's return
 // moves its Result box into the call's result.
-ir_opt_local_box_join_arm: fn(m: ^IRModule, run: ^IRFunction, joined: Int, tag: Int, line: Int) {
-    word: ir_scalar_type_row(^m, TYPE_ID_I64)
-    alloc: ir_intern_name(^m, "jet_rt_alloc")
-    size: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Const, size, 16, -1, -1, line)
-    align: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Const, align, 8, -1, -1, line)
-    box: ir_slot(^run, run.slot_type[joined], IRSlotKind.Temp, -1, 0)
-    sized: ir_args(^run, [Int]{size, align})
-    ^_: ir_emit(^run, IROp.CallRuntime, box, alloc, sized, 2, line)
-    marked: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Const, marked, tag, -1, -1, line)
-    ^_: ir_emit(^run, IROp.Store, -1, box, 0, marked, line)
-    ^_: ir_emit(^run, IROp.Store, -1, box, 8, marked, line)
-    ^_: ir_emit(^run, IROp.Move, joined, box, -1, -1, line)
+join_arm: fn(m: ^shared3.Module, run: ^shared3.Function, joined: Int, tag: Int, line: Int) {
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    alloc: shared3.intern_name(^m, "jet_rt_alloc")
+    size: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, size, 16, -1, -1, line)
+    align: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, align, 8, -1, -1, line)
+    box: shared3.slot2(^run, run.slot_type[joined], shared3.SlotKind.Temp, -1, 0)
+    sized: shared3.args2(^run, [Int]{size, align})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, box, alloc, sized, 2, line)
+    marked: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, marked, tag, -1, -1, line)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, box, 0, marked, line)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, box, 8, marked, line)
+    ^_: shared3.emit2(^run, shared3.Op2.Move, joined, box, -1, -1, line)
 }
 
 // run(left) boxes 1 or 2 in either arm of an If on `left` and moves the
 // arm's box into one slot (ir_opt_local_box_join_arm); after the If it reads
 // both words through that slot and ends the box (its unique test, free and
 // Drop). With `escape`, the slot's box is stored, so it outlives the reads.
-ir_opt_local_box_join_test_module: fn(escape: Bool) -> IRModule {
-    ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, TYPE_ID_I64)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    res_tid: ir_module_intern_tid(^m, Type.Named{name: "Res"})
-    res: ir_intern_type(^m, "Res", ir_layout(IRTypeKind.Pointer, res_tid, 8, 8, IRClass.Pointer, false, 64, name_empty()))
-    boxed: ir_mark_box(^m, res)
-    unique: ir_intern_name(^m, "jet_rt_block_unique")
-    free: ir_intern_name(^m, "jet_rt_free")
-    ^run: ir_function_new(^m, "run", "test:join.jet.run", "", "join.jet", 1)
+join_test_module: fn(escape: Bool) -> shared3.Module {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    res_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "Res"})
+    res: shared3.intern_type(^m, "Res", shared3.layout2(shared3.TypeKind2.Pointer, res_tid, 8, 8, shared3.Class.Pointer, false, 64, names.name_empty()))
+    boxed: shared3.mark_box(^m, res)
+    unique: shared3.intern_name(^m, "jet_rt_block_unique")
+    free: shared3.intern_name(^m, "jet_rt_free")
+    ^run: shared3.function_new(^m, "run", "test:join.jet.run", "", "join.jet", 1)
     run.result = word
-    left: ir_slot(^run, flag, IRSlotKind.Param, ir_intern_name(^m, "left"), 1)
-    joined: ir_slot(^run, boxed, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.If, -1, left, -1, -1, 2)
-    ir_opt_local_box_join_arm(^m, ^run, joined, 1, 2)
-    ^_: ir_emit(^run, IROp.Else, -1, -1, -1, -1, 3)
-    ir_opt_local_box_join_arm(^m, ^run, joined, 2, 3)
-    ^_: ir_emit(^run, IROp.End, -1, -1, -1, -1, 3)
-    if escape { ^_: ir_emit(^run, IROp.Store, -1, joined, 8, joined, 4) }
-    first: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Load, first, joined, 0, -1, 4)
-    second: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Load, second, joined, 8, -1, 4)
-    alone: ir_slot(^run, flag, IRSlotKind.Temp, -1, 0)
-    tested: ir_args(^run, [Int]{joined})
-    ^_: ir_emit(^run, IROp.CallRuntime, alone, unique, tested, 1, 5)
-    ^_: ir_emit(^run, IROp.If, -1, alone, -1, -1, 5)
-    bytes: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Const, bytes, 16, -1, -1, 5)
-    eight: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Const, eight, 8, -1, -1, 5)
-    freed: ir_args(^run, [Int]{joined, bytes, eight})
-    ^_: ir_emit(^run, IROp.CallRuntime, -1, free, freed, 3, 5)
-    ^_: ir_emit(^run, IROp.Else, -1, -1, -1, -1, 5)
-    ^_: ir_emit(^run, IROp.Drop, -1, joined, -1, -1, 5)
-    ^_: ir_emit(^run, IROp.End, -1, -1, -1, -1, 5)
-    sum: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Add, sum, first, second, IR_OVERFLOW_WRAP, 6)
-    ^_: ir_emit(^run, IROp.Return, -1, sum, -1, -1, 6)
-    ir_opt_compact(^run)
+    left: shared3.slot2(^run, flag, shared3.SlotKind.Param, shared3.intern_name(^m, "left"), 1)
+    joined: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, left, -1, -1, 2)
+    join_arm(^m, ^run, joined, 1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Else, -1, -1, -1, -1, 3)
+    join_arm(^m, ^run, joined, 2, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 3)
+    if escape { ^_: shared3.emit2(^run, shared3.Op2.Store, -1, joined, 8, joined, 4) }
+    first: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, first, joined, 0, -1, 4)
+    second: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, second, joined, 8, -1, 4)
+    alone: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 0)
+    tested: shared3.args2(^run, [Int]{joined})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, alone, unique, tested, 1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, alone, -1, -1, 5)
+    bytes: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, bytes, 16, -1, -1, 5)
+    eight: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, eight, 8, -1, -1, 5)
+    freed: shared3.args2(^run, [Int]{joined, bytes, eight})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, -1, free, freed, 3, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Else, -1, -1, -1, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Drop, -1, joined, -1, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 5)
+    sum: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Add, sum, first, second, shared3.OVERFLOW_WRAP, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.Return, -1, sum, -1, -1, 6)
+    shared3.compact(^run)
     m.entry = 0
-    ir_function_bind_name(^m, run.key, 0)
+    shared3.function_bind_name(^m, run.key, 0)
     m.functions.push(run)
     m
 }
 
 #Test("The boxes an inlined call's returns move into its one result live in the frame") {
     loop level in 1..<3 {
-        ^m: ir_opt_local_box_join_test_module(false)
-        ^options: ir_opt_options(level)
-        options.inline = IROptInline.Marked
+        ^m: join_test_module(false)
+        ^options: shared3.options2(level)
+        options.inline = shared3.Inline.Marked
         options.verify = true
-        report: ir_optimize_module(^m, options, compiler_threads_single())
+        report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
         assert_eq(report.lint.len(), 0)
-        assert_eq(ir_opt_slot_test_calls(m, "jet_rt_alloc"), 0)
-        assert_eq(ir_opt_slot_test_calls(m, "jet_rt_free"), 0)
-        assert_eq(ir_opt_slot_test_calls(m, "jet_rt_block_unique"), 0)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_alloc"), 0)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_free"), 0)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_block_unique"), 0)
     }
 }
 
 #Test("Boxes moved into a result whose box is stored keep their heap blocks") {
-    ^m: ir_opt_local_box_join_test_module(true)
-    ^options: ir_opt_options(1)
-    options.inline = IROptInline.Marked
+    ^m: join_test_module(true)
+    ^options: shared3.options2(1)
+    options.inline = shared3.Inline.Marked
     options.verify = true
-    report: ir_optimize_module(^m, options, compiler_threads_single())
+    report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
     assert_eq(report.lint.len(), 0)
-    assert_eq(ir_opt_slot_test_calls(m, "jet_rt_alloc"), 2)
-    assert_eq(ir_opt_slot_test_calls(m, "jet_rt_free"), 1)
+    assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_alloc"), 2)
+    assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_free"), 1)
 }
 
 // run(r, count) calls jet_reader_take(r, count, 1, out, &out[8], out), builds
@@ -1091,321 +1086,332 @@ ir_opt_local_box_join_test_module: fn(escape: Bool) -> IRModule {
 // through its inlined cap > 0 release/free guard. With `escape`, `data` is
 // stored to a frame slot so it escapes; with `early_drop`, `r` is dropped
 // before reading `data`, so borrowing `r`'s buffer would dangle.
-ir_opt_local_take_test_module: fn(escape: Bool, early_drop: Bool) -> IRModule {
-    ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, TYPE_ID_I64)
-    byte: ir_scalar_type_row(^m, TYPE_ID_U8)
-    exact: ir_scalar_type_row(^m, TYPE_ID_INT)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    ptr_tid: ir_module_intern_tid(^m, Type.Named{name: "ReaderHandle"})
-    reader_drop: ir_name_of(^m, "jet_rt_handle_drop_jet_reader")
-    ptr: ir_intern_type(^m, "ReaderHandle", ir_layout(IRTypeKind.Pointer, ptr_tid, 8, 8, IRClass.Pointer, false, 64, reader_drop))
-    raw_ptr_tid: ir_module_intern_tid(^m, Type.Named{name: "RawBuf"})
-    raw_ptr: ir_intern_type(^m, "RawBuf", ir_layout(IRTypeKind.Pointer, raw_ptr_tid, 8, 8, IRClass.Pointer, false, 64, name_empty()))
-    list_tid: ir_module_intern_tid(^m, Type.List{element: Type.IntN{signed: false, bits: 8}})
-    list_row: ir_intern_type(^m, "[U8]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, name_empty()))
-    reader_take: ir_intern_name(^m, "jet_reader_take")
-    from_i64: ir_intern_name(^m, "jet_int_owned_from_i64")
-    release: ir_intern_name(^m, "jet_rt_block_release")
-    free: ir_intern_name(^m, "jet_rt_free")
-    ^run: ir_function_new(^m, "run", "test:take.jet.run", "", "take.jet", 1)
+opt_local_take_test_module: fn(escape: Bool, early_drop: Bool) -> shared3.Module {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    byte: shared3.scalar_type_row(^m, foundation.TYPE_ID_U8)
+    exact: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    ptr_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "ReaderHandle"})
+    reader_drop: shared3.name_of(^m, "jet_rt_handle_drop_jet_reader")
+    ptr: shared3.intern_type(^m, "ReaderHandle", shared3.layout2(shared3.TypeKind2.Pointer, ptr_tid, 8, 8, shared3.Class.Pointer, false, 64, reader_drop))
+    raw_ptr_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "RawBuf"})
+    raw_ptr: shared3.intern_type(^m, "RawBuf", shared3.layout2(shared3.TypeKind2.Pointer, raw_ptr_tid, 8, 8, shared3.Class.Pointer, false, 64, names.name_empty()))
+    list_tid: shared3.module_intern_tid(^m, foundation.Type.List{element: foundation.Type.IntN{signed: false, bits: 8}})
+    list_row: shared3.intern_type(^m, "[U8]", shared3.layout2(shared3.TypeKind2.Aggregate, list_tid, 24, 8, shared3.Class.Memory, false, 0, names.name_empty()))
+    reader_take: shared3.intern_name(^m, "jet_reader_take")
+    from_i64: shared3.intern_name(^m, "jet_int_owned_from_i64")
+    release: shared3.intern_name(^m, "jet_rt_block_release")
+    free: shared3.intern_name(^m, "jet_rt_free")
+    ^run: shared3.function_new(^m, "run", "test:take.jet.run", "", "take.jet", 1)
     run.result = word
-    handle: ir_slot(^run, ptr, IRSlotKind.Param, ir_intern_name(^m, "r"), 1)
-    count: ir_slot(^run, exact, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
-    one: ir_slot(^run, word, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^run, IROp.Const, one, 1, -1, -1, 2)
-    stride: ir_slot(^run, exact, IRSlotKind.Temp, -1, 2)
-    sargs: ir_args(^run, [Int]{one})
-    ^_: ir_emit(^run, IROp.CallRuntime, stride, from_i64, sargs, 1, 2)
-    out: ir_slot(^run, raw_ptr, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^run, IROp.StackAddress, out, 16, 8, -1, 2)
-    zero: ir_slot(^run, word, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^run, IROp.Const, zero, 0, -1, -1, 2)
-    ^_: ir_emit(^run, IROp.Store, -1, out, 0, zero, 2)
-    ^_: ir_emit(^run, IROp.Store, -1, out, 8, zero, 2)
-    out_len: ir_slot(^run, raw_ptr, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^run, IROp.Offset, out_len, out, 8, -1, 2)
-    sel: ir_slot(^run, word, IRSlotKind.Temp, -1, 3)
-    targs: ir_args(^run, [Int]{handle, count, stride, out, out_len, out})
-    ^_: ir_emit(^run, IROp.CallRuntime, sel, reader_take, targs, 6, 3)
-    ok_cmp: ir_slot(^run, flag, IRSlotKind.Temp, -1, 3)
-    ^_: ir_emit(^run, IROp.Ne, ok_cmp, sel, zero, -1, 3)
-    joined: ir_slot(^run, list_row, IRSlotKind.Temp, -1, 3)
-    ^_: ir_emit(^run, IROp.If, -1, ok_cmp, -1, -1, 3)
-    hdr: ir_slot(^run, list_row, IRSlotKind.Temp, -1, 4)
-    ^_: ir_emit(^run, IROp.StackAddress, hdr, 24, 8, -1, 4)
-    data_in: ir_slot(^run, word, IRSlotKind.Temp, -1, 4)
-    ^_: ir_emit(^run, IROp.Load, data_in, out, 0, -1, 4)
-    len_in: ir_slot(^run, word, IRSlotKind.Temp, -1, 4)
-    ^_: ir_emit(^run, IROp.Load, len_in, out, 8, -1, 4)
-    ^_: ir_emit(^run, IROp.Store, -1, hdr, 0, len_in, 4)
-    ^_: ir_emit(^run, IROp.Store, -1, hdr, 8, len_in, 4)
-    ^_: ir_emit(^run, IROp.Store, -1, hdr, 16, data_in, 4)
-    ^_: ir_emit(^run, IROp.Move, joined, hdr, -1, -1, 4)
-    ^_: ir_emit(^run, IROp.Else, -1, -1, -1, -1, 4)
-    ^_: ir_emit(^run, IROp.Drop, -1, handle, -1, -1, 4)
-    ^_: ir_emit(^run, IROp.Return, -1, zero, -1, -1, 4)
-    ^_: ir_emit(^run, IROp.End, -1, -1, -1, -1, 4)
-    if early_drop { ^_: ir_emit(^run, IROp.Drop, -1, handle, -1, -1, 5) }
-    got_len: ir_slot(^run, word, IRSlotKind.Temp, -1, 5)
-    ^_: ir_emit(^run, IROp.Load, got_len, joined, 0, -1, 5)
-    got_data: ir_slot(^run, word, IRSlotKind.Temp, -1, 5)
-    ^_: ir_emit(^run, IROp.Load, got_data, joined, 16, -1, 5)
+    handle: shared3.slot2(^run, ptr, shared3.SlotKind.Param, shared3.intern_name(^m, "r"), 1)
+    count: shared3.slot2(^run, exact, shared3.SlotKind.Param, shared3.intern_name(^m, "n"), 1)
+    one: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, one, 1, -1, -1, 2)
+    stride: shared3.slot2(^run, exact, shared3.SlotKind.Temp, -1, 2)
+    sargs: shared3.args2(^run, [Int]{one})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, stride, from_i64, sargs, 1, 2)
+    out: shared3.slot2(^run, raw_ptr, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.StackAddress, out, 16, 8, -1, 2)
+    zero: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, zero, 0, -1, -1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, out, 0, zero, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, out, 8, zero, 2)
+    out_len: shared3.slot2(^run, raw_ptr, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Offset, out_len, out, 8, -1, 2)
+    sel: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 3)
+    targs: shared3.args2(^run, [Int]{handle, count, stride, out, out_len, out})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, sel, reader_take, targs, 6, 3)
+    ok_cmp: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Ne, ok_cmp, sel, zero, -1, 3)
+    joined: shared3.slot2(^run, list_row, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, ok_cmp, -1, -1, 3)
+    hdr: shared3.slot2(^run, list_row, shared3.SlotKind.Temp, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.StackAddress, hdr, 24, 8, -1, 4)
+    data_in: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, data_in, out, 0, -1, 4)
+    len_in: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, len_in, out, 8, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, hdr, 0, len_in, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, hdr, 8, len_in, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, hdr, 16, data_in, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Move, joined, hdr, -1, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Else, -1, -1, -1, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Drop, -1, handle, -1, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Return, -1, zero, -1, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 4)
+    if early_drop { ^_: shared3.emit2(^run, shared3.Op2.Drop, -1, handle, -1, -1, 5) }
+    got_len: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, got_len, joined, 0, -1, 5)
+    got_data: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, got_data, joined, 16, -1, 5)
     if escape {
-        sink: ir_slot(^run, raw_ptr, IRSlotKind.Temp, -1, 5)
-        ^_: ir_emit(^run, IROp.StackAddress, sink, 8, 8, -1, 5)
-        ^_: ir_emit(^run, IROp.Store, -1, sink, 0, got_data, 5)
+        sink: shared3.slot2(^run, raw_ptr, shared3.SlotKind.Temp, -1, 5)
+        ^_: shared3.emit2(^run, shared3.Op2.StackAddress, sink, 8, 8, -1, 5)
+        ^_: shared3.emit2(^run, shared3.Op2.Store, -1, sink, 0, got_data, 5)
     }
-    elem_addr: ir_slot(^run, word, IRSlotKind.Temp, -1, 5)
-    ^_: ir_emit(^run, IROp.Add, elem_addr, got_data, zero, IR_OVERFLOW_WRAP, 5)
-    b0: ir_slot(^run, byte, IRSlotKind.Temp, -1, 5)
-    ^_: ir_emit(^run, IROp.Load, b0, elem_addr, 0, -1, 5)
-    b0_w: ir_slot(^run, word, IRSlotKind.Temp, -1, 5)
-    ^_: ir_emit(^run, IROp.Copy, b0_w, b0, -1, -1, 5)
+    elem_addr: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Add, elem_addr, got_data, zero, shared3.OVERFLOW_WRAP, 5)
+    b0: shared3.slot2(^run, byte, shared3.SlotKind.Temp, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, b0, elem_addr, 0, -1, 5)
+    b0_w: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Copy, b0_w, b0, -1, -1, 5)
     // Inlined `#drop<[U8]>` guard.
-    cap: ir_slot(^run, word, IRSlotKind.Temp, -1, 6)
-    ^_: ir_emit(^run, IROp.Load, cap, joined, 8, -1, 6)
-    has_cap: ir_slot(^run, flag, IRSlotKind.Temp, -1, 6)
-    ^_: ir_emit(^run, IROp.Gt, has_cap, cap, zero, -1, 6)
-    ^_: ir_emit(^run, IROp.If, -1, has_cap, -1, -1, 6)
-    drop_data: ir_slot(^run, word, IRSlotKind.Temp, -1, 6)
-    ^_: ir_emit(^run, IROp.Load, drop_data, joined, 16, -1, 6)
-    rel_args: ir_args(^run, [Int]{drop_data})
-    last: ir_slot(^run, flag, IRSlotKind.Temp, -1, 6)
-    ^_: ir_emit(^run, IROp.CallRuntime, last, release, rel_args, 1, 6)
-    ^_: ir_emit(^run, IROp.If, -1, last, -1, -1, 6)
-    eight: ir_slot(^run, word, IRSlotKind.Temp, -1, 6)
-    ^_: ir_emit(^run, IROp.Const, eight, 8, -1, -1, 6)
-    fargs: ir_args(^run, [Int]{drop_data, cap, eight})
-    ^_: ir_emit(^run, IROp.CallRuntime, -1, free, fargs, 3, 6)
-    ^_: ir_emit(^run, IROp.End, -1, -1, -1, -1, 6)
-    ^_: ir_emit(^run, IROp.End, -1, -1, -1, -1, 6)
-    if !early_drop { ^_: ir_emit(^run, IROp.Drop, -1, handle, -1, -1, 7) }
-    ans: ir_slot(^run, word, IRSlotKind.Temp, -1, 7)
-    ^_: ir_emit(^run, IROp.Add, ans, got_len, b0_w, IR_OVERFLOW_WRAP, 7)
-    ^_: ir_emit(^run, IROp.Return, -1, ans, -1, -1, 7)
-    ir_opt_compact(^run)
+    cap: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, cap, joined, 8, -1, 6)
+    has_cap: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.Gt, has_cap, cap, zero, -1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, has_cap, -1, -1, 6)
+    drop_data: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, drop_data, joined, 16, -1, 6)
+    rel_args: shared3.args2(^run, [Int]{drop_data})
+    last: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, last, release, rel_args, 1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, last, -1, -1, 6)
+    eight: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, eight, 8, -1, -1, 6)
+    fargs: shared3.args2(^run, [Int]{drop_data, cap, eight})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, -1, free, fargs, 3, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 6)
+    if !early_drop { ^_: shared3.emit2(^run, shared3.Op2.Drop, -1, handle, -1, -1, 7) }
+    ans: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.Add, ans, got_len, b0_w, shared3.OVERFLOW_WRAP, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.Return, -1, ans, -1, -1, 7)
+    shared3.compact(^run)
     m.entry = 0
-    ir_function_bind_name(^m, run.key, 0)
+    shared3.function_bind_name(^m, run.key, 0)
     m.functions.push(run)
     m
 }
 
 #Test("A non-escaping read-only Reader.take borrows in place and eliminates block_release and free") {
     loop level in 1..<3 {
-        ^m: ir_opt_local_take_test_module(false, false)
-        ^options: ir_opt_options(level)
-        options.inline = IROptInline.Marked
+        ^m: opt_local_take_test_module(false, false)
+        ^options: shared3.options2(level)
+        options.inline = shared3.Inline.Marked
         options.verify = true
-        report: ir_optimize_module(^m, options, compiler_threads_single())
+        report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
         assert_eq(report.lint.len(), 0)
-        assert_eq(ir_opt_slot_test_calls(m, "jet_rt_free"), 0)
-        assert_eq(ir_opt_slot_test_calls(m, "jet_rt_block_release"), 0)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_free"), 0)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_block_release"), 0)
         // Slow fallback remains for out-of-range/negative/big counts, behind inline fast path.
-        assert_eq(ir_opt_slot_test_calls(m, "jet_reader_take"), 1)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_reader_take"), 1)
     }
 }
 
 #Test("An escaping Reader.take keeps its heap buffer and free") {
-    ^m: ir_opt_local_take_test_module(true, false)
-    ^options: ir_opt_options(2)
-    options.inline = IROptInline.Marked
+    ^m: opt_local_take_test_module(true, false)
+    ^options: shared3.options2(2)
+    options.inline = shared3.Inline.Marked
     options.verify = true
-    report: ir_optimize_module(^m, options, compiler_threads_single())
+    report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
     assert_eq(report.lint.len(), 0)
-    assert_eq(ir_opt_slot_test_calls(m, "jet_rt_free"), 1)
-    assert_eq(ir_opt_slot_test_calls(m, "jet_rt_block_release"), 1)
+    assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_free"), 1)
+    assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_block_release"), 1)
 }
 
 #Test("A Reader.take whose Reader drops before the slice is read keeps its heap copy") {
-    ^m: ir_opt_local_take_test_module(false, true)
-    ^options: ir_opt_options(2)
-    options.inline = IROptInline.Marked
+    ^m: opt_local_take_test_module(false, true)
+    ^options: shared3.options2(2)
+    options.inline = shared3.Inline.Marked
     options.verify = true
-    report: ir_optimize_module(^m, options, compiler_threads_single())
+    report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
     assert_eq(report.lint.len(), 0)
-    assert_eq(ir_opt_slot_test_calls(m, "jet_rt_free"), 1)
-    assert_eq(ir_opt_slot_test_calls(m, "jet_rt_block_release"), 1)
+    assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_free"), 1)
+    assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_block_release"), 1)
 }
 
 #Test("A local box read through nested Offsets lives in its frame") {
-    ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, TYPE_ID_I64)
-    res_tid: ir_module_intern_tid(^m, Type.Named{name: "NestedRes"})
-    res: ir_intern_type(^m, "NestedRes", ir_layout(IRTypeKind.Pointer, res_tid, 8, 8, IRClass.Pointer, false, 64, name_empty()))
-    boxed: ir_mark_box(^m, res)
-    alloc: ir_intern_name(^m, "jet_rt_alloc")
-    free: ir_intern_name(^m, "jet_rt_free")
-    ^run: ir_function_new(^m, "run", "test:nested.jet.run", "", "nested.jet", 1)
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    res_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "NestedRes"})
+    res: shared3.intern_type(^m, "NestedRes", shared3.layout2(shared3.TypeKind2.Pointer, res_tid, 8, 8, shared3.Class.Pointer, false, 64, names.name_empty()))
+    boxed: shared3.mark_box(^m, res)
+    alloc: shared3.intern_name(^m, "jet_rt_alloc")
+    free: shared3.intern_name(^m, "jet_rt_free")
+    ^run: shared3.function_new(^m, "run", "test:nested.jet.run", "", "nested.jet", 1)
     run.result = word
-    size: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Const, size, 24, -1, -1, 2)
-    align: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Const, align, 8, -1, -1, 2)
-    box: ir_slot(^run, boxed, IRSlotKind.Temp, -1, 0)
-    sized: ir_args(^run, [Int]{size, align})
-    ^_: ir_emit(^run, IROp.CallRuntime, box, alloc, sized, 2, 2)
-    val7: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Const, val7, 7, -1, -1, 3)
-    inner: ir_slot(^run, res, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Offset, inner, box, 8, -1, 3)
-    leaf: ir_slot(^run, res, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Offset, leaf, inner, 8, -1, 3)
-    ^_: ir_emit(^run, IROp.Store, -1, leaf, 0, val7, 3)
-    loaded: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^run, IROp.Load, loaded, leaf, 0, -1, 4)
-    freed: ir_args(^run, [Int]{box, size, align})
-    ^_: ir_emit(^run, IROp.CallRuntime, -1, free, freed, 3, 5)
-    ^_: ir_emit(^run, IROp.Return, -1, loaded, -1, -1, 6)
-    ir_opt_compact(^run)
+    size: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, size, 24, -1, -1, 2)
+    align: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, align, 8, -1, -1, 2)
+    box: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 0)
+    sized: shared3.args2(^run, [Int]{size, align})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, box, alloc, sized, 2, 2)
+    val7: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, val7, 7, -1, -1, 3)
+    inner: shared3.slot2(^run, res, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Offset, inner, box, 8, -1, 3)
+    leaf: shared3.slot2(^run, res, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Offset, leaf, inner, 8, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, leaf, 0, val7, 3)
+    loaded: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, loaded, leaf, 0, -1, 4)
+    freed: shared3.args2(^run, [Int]{box, size, align})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, -1, free, freed, 3, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Return, -1, loaded, -1, -1, 6)
+    shared3.compact(^run)
     m.entry = 0
-    ir_function_bind_name(^m, run.key, 0)
+    shared3.function_bind_name(^m, run.key, 0)
     m.functions.push(run)
-    ^options: ir_opt_options(2)
-    options.inline = IROptInline.Marked
+    ^options: shared3.options2(2)
+    options.inline = shared3.Inline.Marked
     options.verify = true
-    report: ir_optimize_module(^m, options, compiler_threads_single())
+    report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
     assert_eq(report.lint.len(), 0)
-    assert_eq(ir_opt_slot_test_calls(m, "jet_rt_alloc"), 0)
-    assert_eq(ir_opt_slot_test_calls(m, "jet_rt_free"), 0)
+    assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_alloc"), 0)
+    assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_free"), 0)
 }
 
 // run(r, count, n) loops `n` times calling jet_reader_take(r, count, ...).
 // When `unsafe_br` is false, an early cleanup drops `r` and branches out to
 // the outer return block past the loop; when `unsafe_br` is true, a drop of
 // `r` branches only out of an inner block before reading the taken slice.
-ir_opt_local_take_loop_test_module: fn(unsafe_br: Bool) -> IRModule {
-    ^m: ir_module_new()
-    word: ir_scalar_type_row(^m, TYPE_ID_I64)
-    byte: ir_scalar_type_row(^m, TYPE_ID_U8)
-    exact: ir_scalar_type_row(^m, TYPE_ID_INT)
-    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
-    ptr_tid: ir_module_intern_tid(^m, Type.Named{name: "ReaderHandle"})
-    reader_drop: ir_name_of(^m, "jet_rt_handle_drop_jet_reader")
-    ptr: ir_intern_type(^m, "ReaderHandle", ir_layout(IRTypeKind.Pointer, ptr_tid, 8, 8, IRClass.Pointer, false, 64, reader_drop))
-    raw_ptr_tid: ir_module_intern_tid(^m, Type.Named{name: "RawBuf"})
-    raw_ptr: ir_intern_type(^m, "RawBuf", ir_layout(IRTypeKind.Pointer, raw_ptr_tid, 8, 8, IRClass.Pointer, false, 64, name_empty()))
-    list_tid: ir_module_intern_tid(^m, Type.List{element: Type.IntN{signed: false, bits: 8}})
-    list_row: ir_intern_type(^m, "[U8]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Memory, false, 0, name_empty()))
-    reader_take: ir_intern_name(^m, "jet_reader_take")
-    from_i64: ir_intern_name(^m, "jet_int_owned_from_i64")
-    release: ir_intern_name(^m, "jet_rt_block_release")
-    free: ir_intern_name(^m, "jet_rt_free")
-    ^run: ir_function_new(^m, "run", "test:takeloop.jet.run", "", "takeloop.jet", 1)
+opt_local_take_loop_test_module: fn(unsafe_br: Bool) -> shared3.Module {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    byte: shared3.scalar_type_row(^m, foundation.TYPE_ID_U8)
+    exact: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    ptr_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "ReaderHandle"})
+    reader_drop: shared3.name_of(^m, "jet_rt_handle_drop_jet_reader")
+    ptr: shared3.intern_type(^m, "ReaderHandle", shared3.layout2(shared3.TypeKind2.Pointer, ptr_tid, 8, 8, shared3.Class.Pointer, false, 64, reader_drop))
+    raw_ptr_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "RawBuf"})
+    raw_ptr: shared3.intern_type(^m, "RawBuf", shared3.layout2(shared3.TypeKind2.Pointer, raw_ptr_tid, 8, 8, shared3.Class.Pointer, false, 64, names.name_empty()))
+    list_tid: shared3.module_intern_tid(^m, foundation.Type.List{element: foundation.Type.IntN{signed: false, bits: 8}})
+    list_row: shared3.intern_type(^m, "[U8]", shared3.layout2(shared3.TypeKind2.Aggregate, list_tid, 24, 8, shared3.Class.Memory, false, 0, names.name_empty()))
+    reader_take: shared3.intern_name(^m, "jet_reader_take")
+    from_i64: shared3.intern_name(^m, "jet_int_owned_from_i64")
+    release: shared3.intern_name(^m, "jet_rt_block_release")
+    free: shared3.intern_name(^m, "jet_rt_free")
+    ^run: shared3.function_new(^m, "run", "test:takeloop.jet.run", "", "takeloop.jet", 1)
     run.result = word
-    handle: ir_slot(^run, ptr, IRSlotKind.Param, ir_intern_name(^m, "r"), 1)
-    count: ir_slot(^run, exact, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
-    iters: ir_slot(^run, word, IRSlotKind.Param, ir_intern_name(^m, "k"), 1)
-    zero: ir_slot(^run, word, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^run, IROp.Const, zero, 0, -1, -1, 2)
-    one: ir_slot(^run, word, IRSlotKind.Temp, -1, 2)
-    ^_: ir_emit(^run, IROp.Const, one, 1, -1, -1, 2)
-    idx: ir_slot(^run, word, IRSlotKind.Local, -1, 2)
-    ^_: ir_emit(^run, IROp.Const, idx, 0, -1, -1, 2)
-    acc: ir_slot(^run, word, IRSlotKind.Local, -1, 2)
-    ^_: ir_emit(^run, IROp.Const, acc, 0, -1, -1, 2)
+    handle: shared3.slot2(^run, ptr, shared3.SlotKind.Param, shared3.intern_name(^m, "r"), 1)
+    count: shared3.slot2(^run, exact, shared3.SlotKind.Param, shared3.intern_name(^m, "n"), 1)
+    iters: shared3.slot2(^run, word, shared3.SlotKind.Param, shared3.intern_name(^m, "k"), 1)
+    zero: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, zero, 0, -1, -1, 2)
+    one: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, one, 1, -1, -1, 2)
+    idx: shared3.slot2(^run, word, shared3.SlotKind.Local, -1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, idx, 0, -1, -1, 2)
+    acc: shared3.slot2(^run, word, shared3.SlotKind.Local, -1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, acc, 0, -1, -1, 2)
     // Outer exit block (depth target for clean error exit).
-    ^_: ir_emit(^run, IROp.Block, -1, -1, -1, -1, 3)
-    ^_: ir_emit(^run, IROp.Block, -1, -1, -1, -1, 3)
-    ^_: ir_emit(^run, IROp.Loop, -1, -1, -1, -1, 3)
-    done: ir_slot(^run, flag, IRSlotKind.Temp, -1, 3)
-    ^_: ir_emit(^run, IROp.Ge, done, idx, iters, -1, 3)
-    ^_: ir_emit(^run, IROp.BrIf, -1, done, 1, -1, 3)
-    stride: ir_slot(^run, exact, IRSlotKind.Temp, -1, 4)
-    sargs: ir_args(^run, [Int]{one})
-    ^_: ir_emit(^run, IROp.CallRuntime, stride, from_i64, sargs, 1, 4)
-    out: ir_slot(^run, raw_ptr, IRSlotKind.Temp, -1, 4)
-    ^_: ir_emit(^run, IROp.StackAddress, out, 16, 8, -1, 4)
-    ^_: ir_emit(^run, IROp.Store, -1, out, 0, zero, 4)
-    ^_: ir_emit(^run, IROp.Store, -1, out, 8, zero, 4)
-    out_len: ir_slot(^run, raw_ptr, IRSlotKind.Temp, -1, 4)
-    ^_: ir_emit(^run, IROp.Offset, out_len, out, 8, -1, 4)
-    sel: ir_slot(^run, word, IRSlotKind.Temp, -1, 4)
-    targs: ir_args(^run, [Int]{handle, count, stride, out, out_len, out})
-    ^_: ir_emit(^run, IROp.CallRuntime, sel, reader_take, targs, 6, 4)
-    ok_cmp: ir_slot(^run, flag, IRSlotKind.Temp, -1, 4)
-    ^_: ir_emit(^run, IROp.Ne, ok_cmp, sel, zero, -1, 4)
-    joined: ir_slot(^run, list_row, IRSlotKind.Temp, -1, 4)
-    ^_: ir_emit(^run, IROp.If, -1, ok_cmp, -1, -1, 4)
-    hdr: ir_slot(^run, list_row, IRSlotKind.Temp, -1, 5)
-    ^_: ir_emit(^run, IROp.StackAddress, hdr, 24, 8, -1, 5)
-    data_in: ir_slot(^run, word, IRSlotKind.Temp, -1, 5)
-    ^_: ir_emit(^run, IROp.Load, data_in, out, 0, -1, 5)
-    len_in: ir_slot(^run, word, IRSlotKind.Temp, -1, 5)
-    ^_: ir_emit(^run, IROp.Load, len_in, out, 8, -1, 5)
-    ^_: ir_emit(^run, IROp.Store, -1, hdr, 0, len_in, 5)
-    ^_: ir_emit(^run, IROp.Store, -1, hdr, 8, len_in, 5)
-    ^_: ir_emit(^run, IROp.Store, -1, hdr, 16, data_in, 5)
-    ^_: ir_emit(^run, IROp.Move, joined, hdr, -1, -1, 5)
-    ^_: ir_emit(^run, IROp.Else, -1, -1, -1, -1, 5)
-    ^_: ir_emit(^run, IROp.Drop, -1, handle, -1, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Block, -1, -1, -1, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Block, -1, -1, -1, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Loop, -1, -1, -1, -1, 3)
+    done: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Ge, done, idx, iters, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.BrIf, -1, done, 1, -1, 3)
+    stride: shared3.slot2(^run, exact, shared3.SlotKind.Temp, -1, 4)
+    sargs: shared3.args2(^run, [Int]{one})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, stride, from_i64, sargs, 1, 4)
+    out: shared3.slot2(^run, raw_ptr, shared3.SlotKind.Temp, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.StackAddress, out, 16, 8, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, out, 0, zero, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, out, 8, zero, 4)
+    out_len: shared3.slot2(^run, raw_ptr, shared3.SlotKind.Temp, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Offset, out_len, out, 8, -1, 4)
+    sel: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 4)
+    targs: shared3.args2(^run, [Int]{handle, count, stride, out, out_len, out})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, sel, reader_take, targs, 6, 4)
+    ok_cmp: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Ne, ok_cmp, sel, zero, -1, 4)
+    joined: shared3.slot2(^run, list_row, shared3.SlotKind.Temp, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, ok_cmp, -1, -1, 4)
+    hdr: shared3.slot2(^run, list_row, shared3.SlotKind.Temp, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.StackAddress, hdr, 24, 8, -1, 5)
+    data_in: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, data_in, out, 0, -1, 5)
+    len_in: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, len_in, out, 8, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, hdr, 0, len_in, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, hdr, 8, len_in, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, hdr, 16, data_in, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Move, joined, hdr, -1, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Else, -1, -1, -1, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Drop, -1, handle, -1, -1, 5)
     // depth 3 reaches the outermost Block (outside the loop and past reads).
-    ^_: ir_emit(^run, IROp.Br, -1, 3, -1, -1, 5)
-    ^_: ir_emit(^run, IROp.End, -1, -1, -1, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Br, -1, 3, -1, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 5)
     if unsafe_br {
-        ^_: ir_emit(^run, IROp.Block, -1, -1, -1, -1, 6)
-        ^_: ir_emit(^run, IROp.Drop, -1, handle, -1, -1, 6)
-        ^_: ir_emit(^run, IROp.Br, -1, 0, -1, -1, 6)
-        ^_: ir_emit(^run, IROp.End, -1, -1, -1, -1, 6)
+        ^_: shared3.emit2(^run, shared3.Op2.Block, -1, -1, -1, -1, 6)
+        ^_: shared3.emit2(^run, shared3.Op2.Drop, -1, handle, -1, -1, 6)
+        ^_: shared3.emit2(^run, shared3.Op2.Br, -1, 0, -1, -1, 6)
+        ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 6)
     }
-    got_data: ir_slot(^run, word, IRSlotKind.Temp, -1, 6)
-    ^_: ir_emit(^run, IROp.Load, got_data, joined, 16, -1, 6)
-    b0: ir_slot(^run, byte, IRSlotKind.Temp, -1, 6)
-    ^_: ir_emit(^run, IROp.Load, b0, got_data, 0, -1, 6)
-    b0_w: ir_slot(^run, word, IRSlotKind.Temp, -1, 6)
-    ^_: ir_emit(^run, IROp.Copy, b0_w, b0, -1, -1, 6)
-    ^_: ir_emit(^run, IROp.Add, acc, acc, b0_w, IR_OVERFLOW_WRAP, 6)
-    cap: ir_slot(^run, word, IRSlotKind.Temp, -1, 7)
-    ^_: ir_emit(^run, IROp.Load, cap, joined, 8, -1, 7)
-    has_cap: ir_slot(^run, flag, IRSlotKind.Temp, -1, 7)
-    ^_: ir_emit(^run, IROp.Gt, has_cap, cap, zero, -1, 7)
-    ^_: ir_emit(^run, IROp.If, -1, has_cap, -1, -1, 7)
-    drop_data: ir_slot(^run, word, IRSlotKind.Temp, -1, 7)
-    ^_: ir_emit(^run, IROp.Load, drop_data, joined, 16, -1, 7)
-    rel_args: ir_args(^run, [Int]{drop_data})
-    last: ir_slot(^run, flag, IRSlotKind.Temp, -1, 7)
-    ^_: ir_emit(^run, IROp.CallRuntime, last, release, rel_args, 1, 7)
-    ^_: ir_emit(^run, IROp.If, -1, last, -1, -1, 7)
-    eight: ir_slot(^run, word, IRSlotKind.Temp, -1, 7)
-    ^_: ir_emit(^run, IROp.Const, eight, 8, -1, -1, 7)
-    fargs: ir_args(^run, [Int]{drop_data, cap, eight})
-    ^_: ir_emit(^run, IROp.CallRuntime, -1, free, fargs, 3, 7)
-    ^_: ir_emit(^run, IROp.End, -1, -1, -1, -1, 7)
-    ^_: ir_emit(^run, IROp.End, -1, -1, -1, -1, 7)
-    ^_: ir_emit(^run, IROp.Add, idx, idx, one, IR_OVERFLOW_WRAP, 8)
-    ^_: ir_emit(^run, IROp.Br, -1, 0, -1, -1, 8)
-    ^_: ir_emit(^run, IROp.End, -1, -1, -1, -1, 8)
-    ^_: ir_emit(^run, IROp.End, -1, -1, -1, -1, 8)
-    ^_: ir_emit(^run, IROp.Drop, -1, handle, -1, -1, 9)
-    ^_: ir_emit(^run, IROp.End, -1, -1, -1, -1, 9)
-    ^_: ir_emit(^run, IROp.Return, -1, acc, -1, -1, 10)
-    ir_opt_compact(^run)
+    got_data: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, got_data, joined, 16, -1, 6)
+    b0: shared3.slot2(^run, byte, shared3.SlotKind.Temp, -1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, b0, got_data, 0, -1, 6)
+    b0_w: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.Copy, b0_w, b0, -1, -1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.Add, acc, acc, b0_w, shared3.OVERFLOW_WRAP, 6)
+    cap: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, cap, joined, 8, -1, 7)
+    has_cap: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.Gt, has_cap, cap, zero, -1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, has_cap, -1, -1, 7)
+    drop_data: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, drop_data, joined, 16, -1, 7)
+    rel_args: shared3.args2(^run, [Int]{drop_data})
+    last: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, last, release, rel_args, 1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, last, -1, -1, 7)
+    eight: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, eight, 8, -1, -1, 7)
+    fargs: shared3.args2(^run, [Int]{drop_data, cap, eight})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, -1, free, fargs, 3, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.Add, idx, idx, one, shared3.OVERFLOW_WRAP, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.Br, -1, 0, -1, -1, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.Drop, -1, handle, -1, -1, 9)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 9)
+    ^_: shared3.emit2(^run, shared3.Op2.Return, -1, acc, -1, -1, 10)
+    shared3.compact(^run)
     m.entry = 0
-    ir_function_bind_name(^m, run.key, 0)
+    shared3.function_bind_name(^m, run.key, 0)
     m.functions.push(run)
     m
 }
 
 #Test("A looped Reader.take with clean outer-block exit Br eliminates block_release and free") {
     loop level in 1..<3 {
-        ^m: ir_opt_local_take_loop_test_module(false)
-        ^options: ir_opt_options(level)
-        options.inline = IROptInline.Marked
+        ^m: opt_local_take_loop_test_module(false)
+        ^options: shared3.options2(level)
+        options.inline = shared3.Inline.Marked
         options.verify = true
-        report: ir_optimize_module(^m, options, compiler_threads_single())
+        report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
         assert_eq(report.lint.len(), 0)
-        assert_eq(ir_opt_slot_test_calls(m, "jet_rt_free"), 0)
-        assert_eq(ir_opt_slot_test_calls(m, "jet_rt_block_release"), 0)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_free"), 0)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_block_release"), 0)
     }
 }
 
 #Test("A looped Reader.take whose handle drop branches to an inner block before reads keeps its heap copy") {
-    ^m: ir_opt_local_take_loop_test_module(true)
-    ^options: ir_opt_options(2)
-    options.inline = IROptInline.Marked
+    ^m: opt_local_take_loop_test_module(true)
+    ^options: shared3.options2(2)
+    options.inline = shared3.Inline.Marked
     options.verify = true
-    report: ir_optimize_module(^m, options, compiler_threads_single())
+    report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
     assert_eq(report.lint.len(), 0)
-    assert_eq(ir_opt_slot_test_calls(m, "jet_rt_free"), 1)
-    assert_eq(ir_opt_slot_test_calls(m, "jet_rt_block_release"), 1)
+    assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_free"), 1)
+    assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_block_release"), 1)
+}
+
+shared3: module {
+// Turns each local box of `f` into frame storage and promotes non-escaping
+// read-only `jet_reader_take` byte slices to zero-copy views; returns how many.
+opt_local_boxes: fn(m: Module, f: ^Function) -> Int {
+    if f.asm || f.op.len() == 0 { return 0 }
+    ^made: allocs2(m, ^f)
+    made += opt_local_reader_takes(m, ^f)
+    made
+}
 }

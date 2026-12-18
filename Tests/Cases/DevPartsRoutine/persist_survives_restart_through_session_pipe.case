@@ -1,0 +1,28 @@
+# `jet dev` without `--swap` restarts the program on each change and carries its
+# mutable `#Persist` Int, Float and Bool cells to the next run: an edit keeps
+# every cell whose type holds, a type change starts that cell alone from its new
+# initializer, and a new session starts every cell from its initializer. The
+# program never returns: each edit's stop request has it hand its cells back
+# whole, with the step `count` took after its line was printed.
+fixture: PersistSurvivesRestartThroughSessionPipe.fixture
+env: NO_COLOR=1
+env: JETPACK_ROOT={work}/jetpack
+env: JETPACK_ENV=1
+session app line: jet dev counter.jet
+recv app line until = "v1 count=1 level=1.0 on=true" timeout 30s
+write: counter.jet PersistSurvivesRestartThroughSessionPipe.fixture/v2.template
+# the edit keeps all three values as the stopped run left them
+recv app line until = "v2 count=102 level=2.0 on=false" timeout 30s
+write: counter.jet PersistSurvivesRestartThroughSessionPipe.fixture/v3.template
+# `count` became a Float: it alone starts from its initializer
+recv app line until = "v3 count=11.0 level=4.0 on=true" timeout 30s
+signal app: KILL
+close app
+exit: any # the session is killed after the last run
+write: counter.jet PersistSurvivesRestartThroughSessionPipe.fixture/v2.template
+session again line: jet dev counter.jet
+# a new session carries nothing
+recv again line until = "v2 count=51 level=18.0 on=true" timeout 30s
+signal again: KILL
+close again
+exit: any # the session is killed after its run

@@ -1,0 +1,27 @@
+use {
+    server: core.http.server
+    web: core.web
+}
+
+// A length rule on a list counts its items, so the schema bounds the item
+// count (`minItems`/`maxItems`); on a String it still bounds the text.
+#Check(.tags.len() >= 1 && .tags.len() <= 5, "one to five tags")
+Post: struct {
+    #Check(.len() > 0, "a title is written") title: String,
+    tags: [String],
+}
+
+run: fn() {
+    app: web.app()
+        .post("/posts", fn(request: HTTPRequest) {
+            post: request.json<Post>() !! return Ok(server.response(400, "not a post"))
+            Ok(server.response(201, post.title))
+        })
+    schema: web.openapi(app) !! panic("openapi: {err}")
+    // `.tags.len()`: the list's item count.
+    print(schema.contains("\"minItems\":1") && schema.contains("\"maxItems\":5"))
+    // and never a text length on the list.
+    print(!schema.contains("\"maxLength\":5"))
+    // `.len() > 0` on `title`: the String keeps its text bound.
+    print(schema.contains("\"minLength\":1"))
+}

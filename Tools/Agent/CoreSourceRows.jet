@@ -23,12 +23,10 @@ use {
 
 EFFECTS_PATH: "Compiler/Prelude/Effects.jet"
 
-// Core's service effects: each type, in the form of EFFECTS_PATH, has a
-// `#FX(…)` line above it naming the machine effects of EFFECTS_PATH that a
-// row naming it may use. The Prelude exports them with the machine effects,
-// so the canonical effect source is the texts joined. META_EFFECTS_PATH, in
-// Core's compiler package, holds the metaprogramming effects in the same form.
-CORE_EFFECTS_PATH: "Core/Effects/Effects.jet"
+// Core's unified `#Effect` service traits: machine service roots (Net, FS, IO,
+// Time, Rand, Env, Exec) and Core service roots (DB, Log, Secret) live here.
+// META_EFFECTS_PATH holds the metaprogramming effects in the same form.
+CORE_EFFECTS_PATH: "Core/Effects/Providers.jet"
 
 META_EFFECTS_PATH: "Core/Compiler/Meta.jet"
 
@@ -53,6 +51,7 @@ rows_fail: fn(message: String) -> CoreRowsError {
 EffectRow: struct {
     name: String,
     irreversible: Bool,
+    deny_only: Bool{false},
     kernel: [String]{[String]{}},
 }
 
@@ -164,6 +163,9 @@ arg_text: fn(name: String) -> String {
         "EntryAccumulator" -> "fn(acc, key, value) {{ acc }}"
         "EntryFlatMap" -> "fn(key, value) {{ map }}"
         "EntryMerge" -> "fn(key, old, new) {{ value }}"
+        "Factory" -> "fn() {{ item }}"
+        "DrainVisitor" -> "fn(item) {{ DrainStep }}"
+        "SpliceVisitor" -> "fn(item) {{ SpliceStep }}"
         else -> ""
     }
 }
@@ -305,13 +307,18 @@ replace_operation_section: fn(doc: String, section: String) -> String CoreRowsEr
 // `expert: fn(self) -> Bool { … }`, each body `true`, `false`,
 // `self == .Case` or an `||` of those. A family under a parent case
 // declares that case's children (`Root.Case.Child`) and no name of its own;
-// a struct under a parent root (`FFI` under `Unsafe`) stays its own root.
+// a struct under a parent root (`FFI` under `Raw`) stays its own root.
 // A family is irreversible when any of its cases is. With `machine` (the rows
 // of EFFECTS_PATH), `source` is CORE_EFFECTS_PATH or META_EFFECTS_PATH: each
 // type has a `#FX(…)` line right above it, its entries machine effects, which
 // become the `kernel` of its rows; an empty `#FX()` lists none, so a row
 // naming the type admits no machine effect.
 effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectRow] CoreRowsError! {
+    rows: effect_rows_seeded(source, path, machine, [EffectRow]{})!
+    Ok(rows)
+}
+
+effect_rows_seeded: fn(source: String, path: String, machine: [EffectRow]?, seed_rows: [EffectRow]) -> [EffectRow] CoreRowsError! {
     ^rows: [EffectRow]{}
     lines: source.split("\n").to_list()
     ^type_name: ""
@@ -393,12 +400,17 @@ effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectR
             }
             if line.starts_with("parent: ") && parent == None && family && cases.len() > 0 && body == None && expert_body == None {
                 written: byte_tail(line, "parent: ".len()).removesuffix(",").trim()
-                declared: loop row in rows {
+                declared_here: loop row in rows {
                     if row.name == written {
                         break true
                     }
                 } ?? false
-                if written.split(".").to_list().len() != 2 || !declared {
+                declared_seed: loop row in seed_rows {
+                    if row.name == written {
+                        break true
+                    }
+                } ?? false
+                if written.split(".").to_list().len() != 2 || (!declared_here && !declared_seed) {
                     return Err(rows_fail("{place}: `parent: {written}` names no `Root.Case` effect declared above it"))
                 }
                 parent = Val(written)
@@ -431,49 +443,52 @@ effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectR
         }
         if line.starts_with("action: fn(self) -> String {{ ") && line.ends_with(" }}") { skip }
         if line.starts_with("root_action: fn() -> String {{ ") && line.ends_with(" }}") { skip }
-        if line == "impl Effect {{}}" || line == "impl Effect {{" {
-            if impl_seen {
-                return Err(rows_fail("{place}: `{type_name}` has a second `impl Effect` block"))
-            }
-            impl_seen = true
-            in_impl = line == "impl Effect {{"
-            skip
-        }
-        if line == "}}" {
-            if !impl_seen {
-                return Err(rows_fail("{place}: `{type_name}` has no `impl Effect` block"))
-            }
-            if bundle {
-                type_name = ""
-                bundle = false
+        if line == {
+            "impl Effect {{}}" | "impl Effect {{" -> {
+                if impl_seen {
+                    return Err(rows_fail("{place}: `{type_name}` has a second `impl Effect` block"))
+                }
+                impl_seen = true
+                in_impl = line == "impl Effect {{"
                 skip
             }
-            if family && cases.len() == 0 {
-                return Err(rows_fail("{place}: the effect family `{type_name}` has no cases"))
+            "}}" -> {
+                if !impl_seen {
+                    return Err(rows_fail("{place}: `{type_name}` has no `impl Effect` block"))
+                }
+                if bundle {
+                    type_name = ""
+                    bundle = false
+                    skip
+                }
+                if family && cases.len() == 0 {
+                    return Err(rows_fail("{place}: the effect family `{type_name}` has no cases"))
+                }
+                ^case_rows: [EffectRow]{}
+                ^any: false
+                // A family under a parent case names its cases below that case.
+                prefix: parent ?? type_name
+                loop member in cases {
+                    irreversible: effect_fact(body, cases, Val(member)) ?? return Err(rows_fail("{place}: `{type_name}`'s `irreversible` body is not `true`, `false`, `self == .Case` or an `||` of those"))
+                    if irreversible { any = true }
+                    case_rows.push(EffectRow{name: "{prefix}.{member}", irreversible: irreversible})
+                }
+                ^root: any
+                if !family {
+                    root = effect_fact(body, cases, None) ?? return Err(rows_fail("{place}: `{type_name}`'s `irreversible` body is not `true` or `false`"))
+                }
+                if parent == None {
+                    rows.push(EffectRow{name: type_name, irreversible: root, kernel: kernel.copy()})
+                }
+                loop row in case_rows {
+                    rows.push(EffectRow{name: row.name.copy(), irreversible: row.irreversible, kernel: kernel.copy()})
+                }
+                type_name = ""
+                kernel = [String]{}
+                listed = false
+                skip
             }
-            ^case_rows: [EffectRow]{}
-            ^any: false
-            // A family under a parent case names its cases below that case.
-            prefix: parent ?? type_name
-            loop member in cases {
-                irreversible: effect_fact(body, cases, Val(member)) ?? return Err(rows_fail("{place}: `{type_name}`'s `irreversible` body is not `true`, `false`, `self == .Case` or an `||` of those"))
-                if irreversible { any = true }
-                case_rows.push(EffectRow{name: "{prefix}.{member}", irreversible: irreversible})
-            }
-            ^root: any
-            if !family {
-                root = effect_fact(body, cases, None) ?? return Err(rows_fail("{place}: `{type_name}`'s `irreversible` body is not `true` or `false`"))
-            }
-            if parent == None {
-                rows.push(EffectRow{name: type_name, irreversible: root, kernel: kernel.copy()})
-            }
-            loop row in case_rows {
-                rows.push(EffectRow{name: row.name, irreversible: row.irreversible, kernel: kernel.copy()})
-            }
-            type_name = ""
-            kernel = [String]{}
-            listed = false
-            skip
+            else -> {}
         }
         if !family || fields.len() != 1 || impl_seen {
             return Err(rows_fail("{place}: expected an effect family case name, `impl Effect` or `}}`"))
@@ -542,15 +557,171 @@ effect_names: fn(rows: [EffectRow], leaf: Bool) -> [String] {
     out
 }
 
+// Splits comma-separated `#Effect(...)` arguments while ignoring commas in quotes.
+provider_split_args: fn(text: String) -> [String] {
+    bytes: text.bytes()
+    ^parts: [String]{}
+    ^start: 0
+    ^in_quotes: false
+    ^escaped: false
+    loop idx in 0..<bytes.len() {
+        b: bytes[idx]
+        if escaped {
+            escaped = false
+            skip
+        }
+        if b == (U8{92}) && in_quotes {
+            escaped = true
+            skip
+        }
+        if b == (U8{34}) {
+            in_quotes = !in_quotes
+            skip
+        }
+        if b == (U8{44}) && !in_quotes {
+            piece: byte_slice(text, start, idx).trim().copy()
+            if piece != "" { parts.push(piece) }
+            start = idx + 1
+        }
+    }
+    tail: byte_slice(text, start, bytes.len()).trim().copy()
+    if tail != "" { parts.push(tail) }
+    parts
+}
+
+provider_fx_entries: fn(line: String) -> [String] {
+    inner: line.removeprefix("#FX(").removesuffix(")").trim()
+    if inner == "" { return [String]{} }
+    ^out: [String]{}
+    loop part in inner.split(",") {
+        entry: part.trim().copy()
+        if entry != "" && !out.contains(entry) { out.push(entry) }
+    }
+    out
+}
+
+// As in the compiler, resolve forward references against all provider rows.
+provider_is_core_kernel_entry: fn(root_name: String, entry: String, groups: [ProviderEffectGroup]) -> Bool {
+    if entry == root_name || entry == "State" || entry == "State.Read" || entry == "State.Replace" {
+        return false
+    }
+    if entry.contains(".") {
+        loop group in groups {
+            loop row in group.rows {
+                if row.name == entry { return !row.deny_only }
+            }
+        }
+    }
+    true
+}
+
+ProviderEffectGroup: struct {
+    name: String,
+    has_leaf_kernel: Bool{false},
+    fx: [String],
+    rows: [EffectRow],
+}
+
+provider_effect_rows: fn(source: String, path: String) -> {machine: [EffectRow], core: [EffectRow]} CoreRowsError! {
+    lines: source.split("\n").to_list()
+    ^groups: [ProviderEffectGroup]{}
+    ^pending_fx: [String]?{None}
+    ^pending_effect: String?{None}
+    loop index in 0..<lines.len() {
+        raw: lines[index]
+        line: if raw.find("//") == .Val(comment) { byte_slice(raw, 0, comment).trim().copy() } else { raw.trim().copy() }
+        if line == "" { skip }
+        place: "{path}:{index + 1}"
+        if !raw.starts_with(" ") && !raw.starts_with("\t") && line.starts_with("#FX(") && line.ends_with(")") {
+            pending_fx = Val(provider_fx_entries(line))
+            skip
+        }
+        if !raw.starts_with(" ") && !raw.starts_with("\t") && line.starts_with("#Effect(") && line.ends_with(")") {
+            pending_effect = Val(line.removeprefix("#Effect(").removesuffix(")").trim().copy())
+            skip
+        }
+        if !raw.starts_with(" ") && !raw.starts_with("\t") && pending_effect == .Val(effect_args) && (line.ends_with(": trait {{") || line.ends_with(": trait {{}}")) {
+            trait_name: line.removesuffix(" {{}}").removesuffix(" {{").removesuffix(": trait").trim().copy()
+            ^parent_name: ""
+            ^leaf_name: ""
+            ^irreversible: false
+            ^deny_only: Bool?{None}
+            loop arg in provider_split_args(effect_args) {
+                colon: arg.find(":") ?? return Err(rows_fail("{place}: malformed `#Effect` argument `{arg}`"))
+                key: byte_slice(arg, 0, colon).trim().copy()
+                val: byte_tail(arg, colon + 1).trim().copy()
+                if key == {
+                    "parent" -> parent_name = val
+                    "leaf" -> leaf_name = val.removeprefix("\"").removesuffix("\"").copy()
+                    "irreversible" -> irreversible = val == "true"
+                    "deny_only" -> {
+                        if deny_only != None || (val != "true" && val != "false") {
+                            return Err(rows_fail("{place}: `#Effect` expects a single `deny_only: true` or `deny_only: false`"))
+                        }
+                        deny_only = Val(val == "true")
+                    }
+                    else -> {}
+                }
+            }
+            fx_list: pending_fx ?? [String]{}
+            if leaf_name == "" {
+                groups.push(ProviderEffectGroup{name: trait_name.copy(), fx: fx_list, rows: [EffectRow]{EffectRow{name: trait_name, irreversible: irreversible, deny_only: deny_only ?? false}}})
+            } else {
+                ^group_at: -1
+                loop (gi, existing) in groups {
+                    if existing.name == parent_name {
+                        group_at = gi
+                        break
+                    }
+                }
+                if group_at < 0 { return Err(rows_fail("{place}: leaf `#Effect` trait `{trait_name}` names unknown parent `{parent_name}`")) }
+                if fx_list.len() > 0 {
+                    ^leaf_kernel: [String]{}
+                    loop entry in fx_list {
+                        if entry != parent_name && !entry.starts_with("{parent_name}.") { leaf_kernel.push(entry.copy()) }
+                    }
+                    if leaf_kernel.len() > 0 {
+                        groups[group_at].has_leaf_kernel = true
+                        groups[group_at].fx = leaf_kernel
+                    }
+                }
+                groups[group_at].rows.push(EffectRow{name: "{parent_name}.{leaf_name}", irreversible: irreversible, deny_only: deny_only ?? false})
+            }
+            pending_fx = None
+            pending_effect = None
+            skip
+        }
+        pending_fx = None
+        pending_effect = None
+    }
+    ^machine: [EffectRow]{}
+    ^core: [EffectRow]{}
+    loop group in groups {
+        ^is_core: group.has_leaf_kernel
+        loop entry in group.fx {
+            if is_core { break }
+            is_core = provider_is_core_kernel_entry(group.name, entry, groups)
+        }
+        if is_core {
+            loop row in group.rows {
+                core.push(EffectRow{name: row.name.copy(), irreversible: row.irreversible, deny_only: row.deny_only, kernel: [loop k in group.fx if k != group.name { k.copy() }]})
+            }
+        } else {
+            loop row in group.rows { machine.push(row) }
+        }
+    }
+    Ok({machine: machine, core: core})
+}
+
 // Lang.jet's generated block: the `Effect` enum of `roots`, from
 // LANG_BLOCK_BEGIN through LANG_BLOCK_END.
 render_lang_block: fn(roots: [String]) -> String {
     ^lines: [String]{
         LANG_BLOCK_BEGIN,
         "/// Effect roots that may appear in an `effect_name` row: the machine roots",
-        "/// of {EFFECTS_PATH}, then Core's service effects of",
-        "/// {CORE_EFFECTS_PATH}, then the metaprogramming effects of",
-        "/// {META_EFFECTS_PATH}.",
+        "/// of {CORE_EFFECTS_PATH} and {EFFECTS_PATH}, then Core's",
+        "/// service effects of {CORE_EFFECTS_PATH}, then the metaprogramming",
+        "/// effects of {META_EFFECTS_PATH}.",
         "Effect: enum {{",
     }
     loop name in roots { lines.push("    {name},") }
@@ -580,11 +751,12 @@ read_core_source_views: fn() -[FS]> CoreSourceViews CoreRowsError! {
     core_effects: read_source(CORE_EFFECTS_PATH) !! return Err(err)
     meta_effects: read_source(META_EFFECTS_PATH) !! return Err(err)
     lang: read_source(LANG_PATH) !! return Err(err)
-    machine: effect_rows(effects, EFFECTS_PATH, None) !! return Err(err)
+    providers: provider_effect_rows(core_effects, CORE_EFFECTS_PATH) !! return Err(err)
+    prelude_machine: effect_rows_seeded(effects, EFFECTS_PATH, None, providers.machine) !! return Err(err)
+    ^machine: providers.machine.copy()
+    loop row in prelude_machine { machine.push(row) }
     ^declared: machine.copy()
-    loop row in effect_rows(core_effects, CORE_EFFECTS_PATH, Val(machine)) !! return Err(err) {
-        declared.push(row)
-    }
+    loop row in providers.core { declared.push(row) }
     loop row in effect_rows(meta_effects, META_EFFECTS_PATH, Val(machine)) !! return Err(err) {
         loop seen in declared {
             if seen.name == row.name {
@@ -632,7 +804,7 @@ core_source_rows_main: fn(args: [String]) -[FS]> String CoreRowsError! {
     loop output in views.files {
         files.write(output.path, output.text) !! return Err(rows_fail("cannot write {output.path}: {err:Debug}"))
     }
-    written: [loop output in views.files { output.path }]
+    written: [loop output in views.files { output.path.copy() }]
     Ok("generated {written.join(", ")} ({summary})")
 }
 
@@ -644,6 +816,17 @@ effect_rows_error: fn(source: String, machine: [EffectRow]?) -> String {
         .Ok(_) -> ""
         .Err(error) -> error.message
     }
+}
+
+#Test("the generated root order follows provider leaf policy, even for forward references") {
+    source: "#FX(Client, Timer.Pause)\n#Effect(parent: Client)\nClient: trait {{}}\n#FX(Timer)\n#Effect(parent: Timer)\nTimer: trait {{}}\n#FX(Timer.Pause)\n#Effect(parent: Timer, leaf: \"Pause\", deny_only: true)\nTimerPause: trait {{}}\n"
+    scan: provider_effect_rows(source, "Providers.jet") !! panic(err.message)
+    assert_eq(effect_names(scan.machine, false), [String]{"Client", "Timer"})
+    grantable: provider_effect_rows(source.replace("deny_only: true", "deny_only: false"), "Providers.jet") !! panic(err.message)
+    assert_eq(effect_names(grantable.machine, false), [String]{"Timer"})
+    assert_eq(effect_names(grantable.core, false), [String]{"Client"})
+    assert(provider_effect_rows(source.replace("deny_only: true", "deny_only: yes"), "Providers.jet") == .Err(_))
+    assert(provider_effect_rows(source.replace("deny_only: true", "deny_only: true, deny_only: false"), "Providers.jet") == .Err(_))
 }
 
 #Test("the effect-root views are current and the effect grammar refuses malformed lines") {
@@ -669,7 +852,7 @@ effect_rows_error: fn(source: String, machine: [EffectRow]?) -> String {
     assert(service[0].name == "DB" && service[0].kernel == [String]{"IO", "FS.Replace"})
     assert(service[2].name == "DB.Replace" && service[2].kernel == [String]{"IO", "FS.Replace"})
     assert(effect_rows_error("DB: struct {{\n    impl Effect {{}}\n}}\n", Val(rows)).contains("expected the `#FX()` or `#FX(…)` line"))
-    assert(effect_rows_error("Unsafe: struct {{\n    impl Effect {{}}\n}}\nFFI: struct {{\n    impl Effect {{\n        parent: Unsafe,\n        irreversible: fn(self) -> Bool {{ true }}\n    }}\n}}\n", None) == "")
+    assert(effect_rows_error("Raw: struct {{\n    impl Effect {{}}\n}}\nFFI: struct {{\n    impl Effect {{\n        parent: Raw,\n        irreversible: fn(self) -> Bool {{ true }}\n    }}\n}}\n", None) == "")
     assert(effect_rows_error("FFI: struct {{\n    impl Effect {{\n        parent: FFI,\n    }}\n}}\n", None).contains("names no other struct root"))
     assert(effect_rows_error("#FX(Exec)\nDB: struct {{\n    impl Effect {{}}\n}}\n", Val(rows)).contains("`Exec` is no machine effect"))
     assert(effect_rows_error("#FX(IO, IO)\nDB: struct {{\n    impl Effect {{}}\n}}\n", Val(rows)).contains("`IO` is listed twice"))
@@ -693,4 +876,35 @@ effect_rows_error: fn(source: String, machine: [EffectRow]?) -> String {
     assert(tables.contains("| Visit | eager | r | c | s | f | b |\n") && tables.contains("| `[T]` | `map(fn(item) {{ T }})` | borrows | Visit | empty list | current |\n"))
     assert(render_operation_tables("// BEGIN COLLECTION LAWS\n{law}\n// END COLLECTION LAWS\n// BEGIN COLLECTION OPERATIONS\n{operation.replace("Visit", "Gone")}\n// END COLLECTION OPERATIONS\n") == .Err(_))
     assert(render_operation_tables("// BEGIN COLLECTION LAWS\n// END COLLECTION LAWS\n// BEGIN COLLECTION OPERATIONS\n{operation}\n// END COLLECTION OPERATIONS\n") == .Err(_))
+}
+
+#Test("the collection-operation docs mark each operation current, source-only or proposed") {
+    law: "    {{law: CollectionLaw.Visit, timing: \"eager\", result: \"r\", callbacks: \"c\", stop: \"s\", failure: \"f\", buffering: \"b\"}},"
+    current: "    {{receivers: CollectionReceivers.List, name: \"map\", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Read, args: [CollectionArg]{{CollectionArg.ItemFn}}, result: CollectionResult.Mapped, op: CollectionOp.SeqMap, law: CollectionLaw.Visit, empty: \"empty list\", status: CollectionStatus.Current}},"
+    source_only: current.replace("\"map\"", "\"map_pairs\"").replace("CollectionStatus.Current", "CollectionStatus.SourceOnly")
+    proposed: current.replace("\"map\"", "\"map_last\"").replace("CollectionStatus.Current", "CollectionStatus.Proposed")
+    source: "// BEGIN COLLECTION LAWS\nLAWS: {{\n{law}\n}}\n// END COLLECTION LAWS\n// BEGIN COLLECTION OPERATIONS\nOPS: {{\n{current}\n{source_only}\n{proposed}\n}}\n// END COLLECTION OPERATIONS\n"
+    tables: render_operation_tables(source) !! panic("the operation tables were refused: {err.message}")
+    assert(tables.contains("| `[T]` | `map(fn(item) {{ T }})` | borrows | Visit | empty list | current |\n"))
+    assert(tables.contains("| `[T]` | `map_pairs(fn(item) {{ T }})` | borrows | Visit | empty list | source-only |\n"))
+    assert(tables.contains("| `[T]` | `map_last(fn(item) {{ T }})` | borrows | Visit | empty list | proposed |\n"))
+    // A status outside the three is refused, so no row renders without its marker.
+    assert(render_operation_tables(source.replace("CollectionStatus.Proposed", "CollectionStatus.Shipped")) == .Err(_))
+    // The checked-in reference: every operation row ends in its status cell.
+    doc: files.read(OPERATIONS_DOC_PATH) !! panic("{OPERATIONS_DOC_PATH} did not read")
+    start: doc.find(OPERATIONS_BEGIN) ?? panic("{OPERATIONS_DOC_PATH} has no generated operation section")
+    ^in_operations: false
+    ^rows: 0
+    loop line in byte_tail(doc, start).split("\n") {
+        if line == OPERATIONS_END { break }
+        if line.starts_with("| Receiver | Operation |") {
+            assert(line.ends_with(" | Status |"))
+            in_operations = true
+            skip
+        }
+        if !in_operations || !line.starts_with("| `") { skip }
+        rows += 1
+        assert(line.ends_with(" | current |") || line.ends_with(" | source-only |") || line.ends_with(" | proposed |"))
+    }
+    assert(rows > 0)
 }

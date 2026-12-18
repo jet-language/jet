@@ -1,0 +1,34 @@
+package: {
+    name: "leased_child_reads_pinned_fd"
+    authority: { allow: [Exec, FS, FS.Add, FS.Read, FS.Replace, IO] }
+}
+
+// A lease hands its held file and directory to a child at pinned descriptor
+// slots from 64 up, as Jetpack's CacheLease.keep_open_for does. The child is
+// `env -- cmd`, so the slots also survive the second exec, and the child
+// reads through /proc/self/fd/<slot> what the parent held when it leased
+// them, even after the parent replaced the file at its path.
+use {
+    files: core.files
+    process: core.process
+}
+
+run: fn() {
+    scratch: files.temp_dir("leased-fd")!
+    held: files.join(scratch.path, "held")
+    files.create_dir_all(held)!
+    files.write(files.join(held, "marker.txt"), "leased directory\n")!
+    pinned: files.join(scratch.path, "pinned.txt")
+    files.write(pinned, "leased file\n")!
+    reader: files.open(pinned)!
+    directory: files.open_directory(held)!
+    spec: process.cmd(["env", "--", "sh", "-c", "cat /proc/self/fd/64; cat /proc/self/fd/65/marker.txt"])
+        .keep_open(reader, at: 64)
+        .keep_open(directory, at: 65)
+    files.remove(pinned)!
+    files.write(pinned, "replaced at the path\n")!
+    files.rename(held, files.join(scratch.path, "moved"))!
+    receipt: spec.run()!
+    print(receipt.output.trim())
+    print("exit {receipt.code}")
+}

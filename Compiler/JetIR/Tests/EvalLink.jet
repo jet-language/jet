@@ -4,21 +4,22 @@
 // whose numbers are followed through the wrappers that pass them on, and a
 // composed unit's functions read by the source each stands in.
 use {
-    jet_backend.[X64_ASM_UNKNOWN]
-    jet_ir.[IREvalUnit, IRFunction, IRLibraryExport, IRModule, IROp, IRSlotKind, ir_args, ir_emit, ir_eval_link_receipt, ir_function_new, ir_module_new, ir_slot]
-    jet_sema.[sema_unsafe_unit_map]
+    inline_asm: jet_backend.inline_asm
+    eval_link: jet_ir.eval_link
+    unsafe_obligations: jet_sema.unsafe_obligations
 }
+use shared3: jet_ir.shared3
 
-eval_test_fn: fn(m: ^IRModule, name: String, file: String, params: Int, temps: Int) -> IRFunction {
-    ^f: ir_function_new(^m, name, name, name, "Compiler/JetRuntime/Source/{file}", 1)
-    loop _ in 0..<params { ^_: ir_slot(^f, 0, IRSlotKind.Param, -1, 1) }
-    loop _ in 0..<temps { ^_: ir_slot(^f, 0, IRSlotKind.Temp, -1, 1) }
+eval_test_fn: fn(m: ^shared3.Module, name: String, file: String, params: Int, temps: Int) -> shared3.Function {
+    ^f: shared3.function_new(^m, name, name, name, "Compiler/JetRuntime/Source/{file}", 1)
+    loop _ in 0..<params { ^_: shared3.slot2(^f, 0, shared3.SlotKind.Param, -1, 1) }
+    loop _ in 0..<temps { ^_: shared3.slot2(^f, 0, shared3.SlotKind.Temp, -1, 1) }
     f
 }
 
 // An `#FFI(asm)` leaf whose template makes the syscalls `syscalls` (number
 // and second argument per syscall).
-eval_test_leaf: fn(m: ^IRModule, name: String, syscalls: [Int]) -> IRFunction {
+eval_test_leaf: fn(m: ^shared3.Module, name: String, syscalls: [Int]) -> shared3.Function {
     ^leaf: eval_test_fn(^m, name, "Linux.jet", 2, 0)
     leaf.asm = true
     leaf.asm_code = [U8]{0x0f, 0x05}
@@ -27,28 +28,28 @@ eval_test_leaf: fn(m: ^IRModule, name: String, syscalls: [Int]) -> IRFunction {
     leaf
 }
 
-eval_test_call: fn(f: ^IRFunction, callee: Int, args: [Int]) {
-    start: ir_args(^f, args)
-    ^_: ir_emit(^f, IROp.Call, -1, callee, start, args.len(), 1)
+eval_test_call: fn(f: ^shared3.Function, callee: Int, args: [Int]) {
+    start: shared3.args2(^f, args)
+    ^_: shared3.emit2(^f, shared3.Op2.Call, -1, callee, start, args.len(), 1)
 }
 
 // A function that calls `callee` with the constants `values`.
-eval_test_caller: fn(m: ^IRModule, name: String, file: String, callee: Int, values: [Int]) -> IRFunction {
+eval_test_caller: fn(m: ^shared3.Module, name: String, file: String, callee: Int, values: [Int]) -> shared3.Function {
     ^f: eval_test_fn(^m, name, file, 0, values.len())
-    loop (slot, value) in values { ^_: ir_emit(^f, IROp.Const, slot, value, -1, -1, 1) }
+    loop (slot, value) in values { ^_: shared3.emit2(^f, shared3.Op2.Const, slot, value, -1, -1, 1) }
     eval_test_call(^f, callee, [loop (slot, _) in values { slot }])
     f
 }
 
-eval_test_export: fn(function: Int, symbol: String) -> IRLibraryExport {
-    IRLibraryExport{function: function, symbol: symbol.copy(), init_priority: -1, fini_priority: -1, guards: [Int]{}}
+eval_test_export: fn(function: Int, symbol: String) -> shared3.LibraryExport {
+    shared3.LibraryExport{function: function, symbol: symbol.copy(), init_priority: -1, fini_priority: -1, guards: [Int]{}}
 }
 
 // The library: 0 is os_syscall_i64 (its number and second argument are its
 // operands), 1 a wrapper that passes both on (host_call), 15 the stack4
 // primitive (its number an operand, its second argument the stack).
-eval_test_library: fn() -> IRModule {
-    ^m: ir_module_new()
+eval_test_library: fn() -> shared3.Module {
+    ^m: shared3.module_new()
     m.functions.push(eval_test_leaf(^m, "os_syscall_i64", [Int]{-1, -2}))
     ^wrapper: eval_test_fn(^m, "host_call", "HostProcess.jet", 2, 0)
     eval_test_call(^wrapper, 0, [Int]{0, 1})
@@ -62,18 +63,18 @@ eval_test_library: fn() -> IRModule {
     m.functions.push(eval_test_caller(^m, "mapped", "Trap.jet", 0, [Int]{9, 0}))
     // 6: passes its own parameter on as the number.
     ^passthrough: eval_test_fn(^m, "passthrough", "Sys.jet", 1, 1)
-    ^_: ir_emit(^passthrough, IROp.Const, 1, 0, -1, -1, 1)
+    ^_: shared3.emit2(^passthrough, shared3.Op2.Const, 1, 0, -1, -1, 1)
     eval_test_call(^passthrough, 0, [Int]{0, 1})
     m.functions.push(passthrough)
     // 7: loads the number from a record.
     ^loaded: eval_test_fn(^m, "synccall", "Thread.jet", 1, 1)
-    ^_: ir_emit(^loaded, IROp.Load, 1, 0, 8, -1, 1)
+    ^_: shared3.emit2(^loaded, shared3.Op2.Load, 1, 0, 8, -1, 1)
     eval_test_call(^loaded, 1, [Int]{1, 1})
     m.functions.push(loaded)
     // 8: a Trap.jet word helper the success path calls (9) and the stop
     // report calls (10).
     m.functions.push(eval_test_fn(^m, "trap_word", "Trap.jet", 1, 0))
-    ^list: eval_test_fn(^m, "list_len", "Collections.jet", 1, 0)
+    ^list: eval_test_fn(^m, "list_len", "DataSequences.jet", 1, 0)
     eval_test_call(^list, 8, [Int]{0})
     m.functions.push(list)
     // 10 starts a stop report: it reads a word, writes a header (11, which
@@ -89,17 +90,17 @@ eval_test_library: fn() -> IRModule {
     m.functions.push(clone)
     // 13: the allocator's lock, which waits; 14 allocates through it.
     m.functions.push(eval_test_caller(^m, "alloc_lock", "Alloc.jet", 0, [Int]{202, 128}))
-    ^alloc: eval_test_fn(^m, "alloc_bytes", "Collections.jet", 0, 0)
+    ^alloc: eval_test_fn(^m, "alloc_bytes", "DataSequences.jet", 0, 0)
     eval_test_call(^alloc, 13, [Int]{})
     m.functions.push(alloc)
     // 15: os_syscall_stack4_i64; 16 calls it with rt_sigaction.
-    m.functions.push(eval_test_leaf(^m, "os_syscall_stack4_i64", [Int]{-1, X64_ASM_UNKNOWN}))
+    m.functions.push(eval_test_leaf(^m, "os_syscall_stack4_i64", [Int]{-1, inline_asm.X64_ASM_UNKNOWN}))
     m.functions.push(eval_test_caller(^m, "program_start", "Fault.jet", 15, [Int]{13, 0}))
     m
 }
 
-eval_test_exports: fn() -> [IRLibraryExport] {
-    [IRLibraryExport]{
+eval_test_exports: fn() -> [shared3.LibraryExport] {
+    [shared3.LibraryExport]{
         eval_test_export(2, "jet_fd_created_raw"),
         eval_test_export(3, "jet_rt_wake"),
         eval_test_export(4, "jet_rt_wait"),
@@ -115,7 +116,7 @@ eval_test_exports: fn() -> [IRLibraryExport] {
 }
 
 #Test("the eval receipt follows syscall numbers through wrappers and refuses what no constant fixes") {
-    receipt: ir_eval_link_receipt(eval_test_library(), eval_test_exports(), [IREvalUnit]{})
+    receipt: eval_link.receipt2(eval_test_library(), eval_test_exports(), [eval_link.EvalUnit]{})
     assert(receipt.contains("export\tjet_fd_created_raw\trefused\tsyscall 332\tfd_created > host_call > os_syscall_i64"))
     assert(receipt.contains("export\tjet_rt_wake\tallowed"))
     assert(receipt.contains("export\tjet_rt_wait\trefused\tfutex wait (operation 128)\twait > os_syscall_i64"))
@@ -126,7 +127,7 @@ eval_test_exports: fn() -> [IRLibraryExport] {
 }
 
 #Test("the stop report is stubbed by function: a Trap helper the success path calls is checked itself") {
-    receipt: ir_eval_link_receipt(eval_test_library(), eval_test_exports(), [IREvalUnit]{})
+    receipt: eval_link.receipt2(eval_test_library(), eval_test_exports(), [eval_link.EvalUnit]{})
     assert(receipt.contains("stub\ttrap_stop\tstop-report"))
     assert(receipt.contains("stub\ttrap_header\tstop-report"))
     assert(!receipt.any(fn(row) { row.starts_with("stub\ttrap_word\t") }))
@@ -152,7 +153,7 @@ eval_test_exports: fn() -> [IRLibraryExport] {
     m.functions.push(raise)
     ^exports: eval_test_exports()
     exports.push(eval_test_export(19, "jet_rt_parallel_raise"))
-    receipt: ir_eval_link_receipt(m, exports, [IREvalUnit]{})
+    receipt: eval_link.receipt2(m, exports, [eval_link.EvalUnit]{})
     assert(receipt.contains("stub\ttrap_header\tstop-report"))
     assert(receipt.contains("stub\ttrap_write\tstop-report"))
     assert(receipt.contains("export\tjet_rt_parallel_raise\tallowed"))
@@ -167,7 +168,7 @@ eval_test_exports: fn() -> [IRLibraryExport] {
     ^exports: eval_test_exports()
     exports.push(eval_test_export(17, "jet_rt_shared_wake"))
     exports.push(eval_test_export(18, "jet_rt_stacked_futex"))
-    receipt: ir_eval_link_receipt(m, exports, [IREvalUnit]{})
+    receipt: eval_link.receipt2(m, exports, [eval_link.EvalUnit]{})
     assert(receipt.contains("export\tjet_rt_shared_wake\trefused\tshared futex (operation 1)\tshared_wake > host_call > os_syscall_i64"))
     assert(receipt.contains("export\tjet_rt_stacked_futex\trefused\ta futex operation no constant fixes\tstacked_futex > os_syscall_stack4_i64"))
 }
@@ -185,17 +186,17 @@ eval_test_exports: fn() -> [IRLibraryExport] {
     m.functions.push(add)
     // 20 stops only inside its `if`, then writes (21) after it.
     ^guarded: eval_test_fn(^m, "guarded", "Text.jet", 0, 1)
-    ^_: ir_emit(^guarded, IROp.Const, 0, 1, -1, -1, 1)
-    ^_: ir_emit(^guarded, IROp.If, -1, 0, -1, -1, 1)
+    ^_: shared3.emit2(^guarded, shared3.Op2.Const, 0, 1, -1, -1, 1)
+    ^_: shared3.emit2(^guarded, shared3.Op2.If, -1, 0, -1, -1, 1)
     eval_test_call(^guarded, 10, [Int]{})
-    ^_: ir_emit(^guarded, IROp.End, -1, -1, -1, -1, 1)
+    ^_: shared3.emit2(^guarded, shared3.Op2.End, -1, -1, -1, -1, 1)
     eval_test_call(^guarded, 21, [Int]{})
     m.functions.push(guarded)
     m.functions.push(eval_test_caller(^m, "trap_write", "Trap.jet", 0, [Int]{1, 0}))
     ^exports: eval_test_exports()
     exports.push(eval_test_export(19, "jet_rt_int_add"))
     exports.push(eval_test_export(20, "jet_rt_guarded"))
-    receipt: ir_eval_link_receipt(m, exports, [IREvalUnit]{})
+    receipt: eval_link.receipt2(m, exports, [eval_link.EvalUnit]{})
     assert(receipt.contains("stub\ttrap_footer\tstop-report"))
     assert(receipt.contains("export\tjet_rt_int_add\tallowed"))
     assert(!receipt.any(fn(row) { row.starts_with("stub\ttrap_write\t") }))
@@ -203,11 +204,11 @@ eval_test_exports: fn() -> [IRLibraryExport] {
 }
 
 #Test("a function of a composed unit answers to the unit source it stands in") {
-    ^m: ir_module_new()
+    ^m: shared3.module_new()
     m.functions.push(eval_test_leaf(^m, "os_syscall_i64", [Int]{-1, -2}))
     // The unit holds Trap.jet on lines 3-4, Alloc.jet on 6-7 and Fd.jet on 9.
     text: "\n// [unit source: R/Trap.jet]\na\nb\n// [unit source: R/Alloc.jet]\nc\nd\n// [unit source: R/Fd.jet]\ne\n"
-    unit: sema_unsafe_unit_map("package:11:jet_runtime:", text) ?? panic("the runtime's unit maps its sources")
+    unit: unsafe_obligations.unsafe_unit_map("package:11:jet_runtime:", text) ?? panic("the runtime's unit maps its sources")
     // 1: the report's header, which writes; 2: a stop that writes it.
     ^header: eval_test_caller(^m, "trap_header", "unit.jet", 0, [Int]{1, 0})
     header.line = 3
@@ -229,8 +230,8 @@ eval_test_exports: fn() -> [IRLibraryExport] {
     eval_test_call(^checked, 3, [Int]{})
     eval_test_call(^checked, 2, [Int]{})
     m.functions.push(checked)
-    exports: [IRLibraryExport]{eval_test_export(2, "jet_rt_numeric_stop"), eval_test_export(4, "jet_fd_created_raw"), eval_test_export(5, "jet_rt_checked")}
-    receipt: ir_eval_link_receipt(m, exports, [IREvalUnit]{IREvalUnit{path: "Compiler/JetRuntime/Source/unit.jet", map: unit}})
+    exports: [shared3.LibraryExport]{eval_test_export(2, "jet_rt_numeric_stop"), eval_test_export(4, "jet_fd_created_raw"), eval_test_export(5, "jet_rt_checked")}
+    receipt: eval_link.receipt2(m, exports, [eval_link.EvalUnit]{eval_link.EvalUnit{path: "Compiler/JetRuntime/Source/unit.jet", map: unit}})
     assert(receipt.contains("stub\ttrap_header\tstop-report"))
     assert(receipt.contains("stub\tnumeric_stop\tstop-report"))
     assert(receipt.contains("stub\talloc_bytes\talloc"))
@@ -238,7 +239,7 @@ eval_test_exports: fn() -> [IRLibraryExport] {
     assert(receipt.contains("export\tjet_fd_created_raw\trefused\tsyscall 332\tfd_created > os_syscall_i64"))
     assert(receipt.contains("export\tjet_rt_checked\tallowed"))
     // Read as one file, the unit has no stub, and the allocator's wait counts.
-    whole: ir_eval_link_receipt(m, exports, [IREvalUnit]{})
+    whole: eval_link.receipt2(m, exports, [eval_link.EvalUnit]{})
     assert(!whole.any(fn(row) { row.starts_with("stub\t") }))
     assert(whole.contains("export\tjet_rt_checked\trefused\tfutex wait (operation 128)\tchecked > alloc_bytes > os_syscall_i64"))
 }

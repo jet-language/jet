@@ -1,29 +1,1292 @@
 // The IR builder's value ownership beyond a runtime drop: a copy that owns
 // every buffer of its own, and the close of a Close value, or of a value
 // holding one, when the variable that owns it goes out of scope.
-use jet_foundation.[Span, Type, name_column_set, name_column_value, name_empty, TYPE_ID_BOOL, TYPE_ID_INT, type_is_none]
+use foundation: jet_foundation.common
+use names: jet_foundation.names
 
+// The element type `E` of Core's `core.mem.TableSlots<E>` aggregate, or none.
+table_slots_element: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID) -> foundation.TypeID {
+    if shared3.type_view2(m, p, shared3.untag2(m, p, ty)) == .Apply(name, args) {
+        if (name == "TableSlots" || name.ends_with(".TableSlots")) && args.len() == 1 {
+            return args[0]
+        }
+    }
+    foundation.type_none()
+}
+
+// The header type `H` of Core's `core.mem.RawTableBuf<H, E>` aggregate, or none.
+raw_table_buf_header: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID) -> foundation.TypeID {
+    if shared3.type_view2(m, p, shared3.untag2(m, p, ty)) == .Apply(name, args) {
+        if (name == "RawTableBuf" || name.ends_with(".RawTableBuf")) && args.len() == 2 {
+            return args[0]
+        }
+    }
+    foundation.type_none()
+}
+
+// Borrow the source header until Core returns a complete replica. During
+// in-place fixup `source` is the byte copy at `at`; a shared box can lend
+// its payload directly without publishing a second owner of its buffer.
+priv ir_copy_table_slots: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, at: Int, source: Int, element: foundation.TypeID) {
+    role_row: shared3.core_role_row(p, "TableSlotsCopy") ?? return shared3.fail(^b, foundation.Span{start: 0, end: 0}, "Core TableSlotsCopy role absent from the program")
+    was_fresh: b.fresh[source]
+    b.fresh[source] = false
+    replica: shared3.call_row_typed_values(^m, p, ^b, role_row, [foundation.TypeID]{element}, [Int]{source}, foundation.Span{start: 0, end: 0})
+    b.fresh[source] = was_fresh
+    if shared3.failed2(b) || replica < 0 { return }
+    shared3.close_disarm(^b, replica)
+    b.fresh[replica] = false
+    ^_: shared3.emit2(^b.f, shared3.Op2.CopyBytes, -1, at, replica, shared3.align8(m.types[row].size), b.line)
+}
+
+copy_fixup_body: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, at: Int) {
+    if shared3.text_row2(m, row) {
+        // A String's byte copy names its source's owner: the clone reads all
+        // three words before it writes its own copy's value over them.
+        _: shared3.runtime3(^m, ^b, shared3.TEXT_CLONE, [Int]{at, at}, -1)
+        return
+    }
+    if !foundation.type_is_none(shared3.atomic_scalar(m, p, shared3.row_ty2(m, p, row))) {
+        // Sema keeps Atomic non-Clone; a byte copy the builder makes of a
+        // moved holder publishes its own owner of the exact Int, so the
+        // copy and its source never drop one word twice.
+        int_row: shared3.type_row2(^m, foundation.TYPE_ID_INT) ?? 0
+        value: shared3.runtime3(^m, ^b, "jet_rt_atomic_int_load", [Int]{at}, int_row)
+        b.fresh[value] = false
+        _: shared3.runtime3(^m, ^b, "jet_rt_atomic_int_init", [Int]{at, value}, -1)
+        return
+    }
+    if shared3.lineage_word(m, p, shared3.row_ty2(m, p, row)) {
+        // A copy of a Lineage carrier, inline in any holder, mints its own
+        // value on its first `value()`; the source keeps its own.
+        shared3.lineage_copy_reset(^m, p, ^b, row, at)
+        return
+    }
+    table_elem: table_slots_element(m, p, shared3.row_ty2(m, p, row))
+    if !foundation.type_is_none(table_elem) {
+        return ir_copy_table_slots(^m, p, ^b, row, at, at, table_elem)
+    }
+    if shared3.counted_entry(^m, p, row) == .Val(entry) {
+        // Ordinary collection buffers are uniquely owned (no COW sharing): a
+        // copy allocates its own buffer and copies elements eagerly, leaving
+        // the source buffer untouched. An empty copy clears capacity and data
+        // so it allocates nothing and never aliases a source's spare buffer.
+        length: shared3.load_word(p, ^m, ^b, at, 0)
+        data: shared3.load_word(p, ^m, ^b, at, 16)
+        zero: shared3.word_const(^m, ^b, 0)
+        empty: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, length, zero)
+        // Until publication the header only borrows the source buffer.
+        // A stop drops the initialized prefix through `partial`, never
+        // through this header (ir_drop_glue tests positive capacity).
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, at, 8, zero, b.line)
+        shared3.open_if(^b.f, empty, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, at, 16, zero, b.line)
+        shared3.else2(^b.f, b.line)
+        word_row: shared3.word_row2(^m)
+        stride: shared3.list_stride(m, entry)
+        buffer_row: shared3.alloc_row_of(^m, p, word_row, row)
+        fresh_capacity: shared3.temp2(m, ^b, word_row)
+        replica: shared3.temp2(m, ^b, word_row)
+        width: shared3.word_const(^m, ^b, stride)
+        bytes: shared3.word_op(p, ^m, ^b, shared3.Op2.Mul, length, width)
+        align: shared3.word_const(^m, ^b, 8)
+        alloc_sym: if m.user_values && shared3.move_list(m, p, row) { "jet_rt_alloc_value" } else { "jet_rt_alloc" }
+        copied: shared3.runtime3(^m, ^b, alloc_sym, [Int]{bytes, align}, buffer_row)
+        shared3.emit2(^b.f, shared3.Op2.Copy, replica, copied, -1, -1, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Copy, fresh_capacity, length, -1, -1, b.line)
+        ir_copy_buffer(^m, p, ^b, row, entry, replica, data, bytes, fresh_capacity)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, at, 16, replica, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, at, 8, fresh_capacity, b.line)
+        shared3.end2(^b.f, b.line)
+        return
+    }
+    members: shared3.inline_members(^m, p, row) ?? return
+    ^fixups: [shared3.Member]{}
+    loop member in members {
+        if member.boxed || shared3.copy_needs(^m, p, member.ty) { fixups.push(member) }
+    }
+    guard_mark: b.statement_guards.len()
+    loop (idx, member) in fixups {
+        if member.boxed {
+            shared3.wrapper_copy(p, ^m, ^b, at, member)
+            if idx + 1 < fixups.len() && m.stop_points && !b.stopping {
+                pointer_row: shared3.pointer_row2(^m)
+                wrapper: shared3.temp2(m, ^b, pointer_row)
+                shared3.emit2(^b.f, shared3.Op2.Load, wrapper, at, member.offset, -1, b.line)
+                drop_glue: shared3.wrapper_drop_helper(^m, p, ^b, member.ty)
+                if drop_glue >= 0 { shared3.hold_statement_guard(^b, wrapper, drop_glue, false) }
+            }
+            skip
+        }
+        shared3.copy_fixup_at(^m, p, ^b, member.ty, at, member.offset)
+        if idx + 1 < fixups.len() && m.stop_points && !b.stopping && shared3.glue_drops(m, member.ty) {
+            held_slot: shared3.load_at(m, ^b, at, member.offset, member.ty)
+            if held_slot >= 0 { shared3.hold_statement_guard(^b, held_slot, -1, true) }
+        }
+    }
+    loop b.statement_guards.len() > guard_mark { _: b.statement_guards.pop() }
+}
+
+box_payload: fn(m: ^shared3.Module, row: Int, offset: Int) -> [shared3.Member] {
+    ^members: [shared3.Member]{}
+    if m.types[row].kind != .Unit { members.push(shared3.Member{name: shared3.name_of(^m, "value"), offset: offset, ty: row}) }
+    members
+}
+
+// The end of the last of `members`' bytes, by `m`'s rows (a boxed member, or
+// one without a row, is a word).
+members_end: fn(m: shared3.Module, members: [shared3.Member]) -> Int {
+    ^end: 0
+    loop member in members {
+        size: if member.boxed || member.ty < 0 { 8 } else { m.types[member.ty].size }
+        if member.offset + size > end { end = member.offset + size }
+    }
+    end
+}
+
+// The variants of type row `row` as its layout holds them (ir_box_shapes,
+// ir_option_none_word), added to `m.variants`; none when it is no enum,
+// union, Option or Result, or a payload does not lay out.
+debug_variants_of: fn(m: ^shared3.Module, p: shared3.Program, row: Int) -> shared3.DebugVariants {
+    none: shared3.DebugVariants{selector: shared3.DebugSelector.Word, first: 0, count: 0}
+    ty: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
+    if shared3.type_view2(m, p, ty) == .Option(inner) {
+        payload: shared3.value_type2(^m, p, inner) ?? return none
+        ^members: [shared3.Member]{}
+        if m.types[payload].kind != .Unit {
+            members.push(shared3.Member{name: names.name_empty(), offset: 0, ty: payload})
+        }
+        absent: shared3.DebugVariant{name: shared3.name_of(^m, "None"), selector: shared3.option_none_word(m, row), members: shared3.member_list_add(^m, [shared3.Member]{}), end: 0}
+        end: members_end(m, members)
+        present: shared3.DebugVariant{name: names.name_empty(), selector: -1, members: shared3.member_list_add(^m, members), end: end}
+        // An inline Option's word or a nullable one's pointer is its value;
+        // a boxed one's value lies in its box.
+        inline: shared3.option_inline(m, row) || m.types[row].option_null
+        selector: if inline { shared3.DebugSelector.Word } else { shared3.DebugSelector.Pointer }
+        return debug_variants_add(^m, selector, [shared3.DebugVariant]{absent, present})
+    }
+    if shared3.type_view2(m, p, ty) == .Result(_, _) {
+        if !shared3.box_row2(m, row) { return none }
+        shapes: shared3.box_shapes(^m, p, row) ?? return none
+        ^variants: [shared3.DebugVariant]{}
+        loop shape in shapes.move() {
+            ^members: shape.members.move()
+            loop at in 0..<members.len() { members[at].name = names.name_empty() }
+            name: shared3.name_of(^m, if shape.selector == 1 { "Ok" } else { "Err" })
+            end: members_end(m, members)
+            variants.push(shared3.DebugVariant{name: name, selector: shape.selector, members: shared3.member_list_add(^m, members), end: end})
+        }
+        return debug_variants_add(^m, shared3.DebugSelector.Box, variants)
+    }
+    definition: shared3.enum_def(m, p, row) ?? return none
+    union: shared3.type_view2(m, p, ty) == .Union(_)
+    owner: p.types[definition].name
+    if p.types[definition].kind == .Enum(declared, _) {
+        ^variants: [shared3.DebugVariant]{}
+        if m.types[row].kind == .Word {
+            // A payload-free enum: its word is the variant index.
+            no_members: shared3.member_list_add(^m, [shared3.Member]{})
+            loop (index, variant) in declared {
+                variants.push(shared3.DebugVariant{name: shared3.name_of(^m, "{owner}.{variant.name}"), selector: index, members: no_members, end: 0})
+            }
+            return debug_variants_add(^m, shared3.DebugSelector.Word, variants)
+        }
+        if !shared3.box_row2(m, row) { return none }
+        shapes: shared3.box_shapes(^m, p, row) ?? return none
+        ^index: 0
+        loop shape in shapes.move() {
+            ^members: shape.members.move()
+            // A union's member, or a variant's one unnamed payload, is
+            // positional; shared enum fields always keep their names.
+            shared_count: p.types[definition].enum_fields.len()
+            positional: union || declared[index].payload == .Single(_)
+            if positional {
+                loop at in shared_count..<members.len() { members[at].name = names.name_empty() }
+            }
+            name: if union { names.name_empty() } else { shared3.name_of(^m, "{owner}.{declared[index].name}") }
+            end: members_end(m, members)
+            variants.push(shared3.DebugVariant{name: name, selector: index, members: shared3.member_list_add(^m, members), end: end})
+            index += 1
+        }
+        return debug_variants_add(^m, shared3.DebugSelector.Box, variants)
+    }
+    none
+}
+
+// `variants`, added to `m.variants` as one row's variants read through
+// `selector`.
+debug_variants_add: fn(m: ^shared3.Module, selector: shared3.DebugSelector, variants: [shared3.DebugVariant]) -> shared3.DebugVariants {
+    first: m.variants.len()
+    loop variant in variants { m.variants.push(variant) }
+    shared3.DebugVariants{selector: selector, first: first, count: variants.len()}
+}
+
+// Whether a box shape member is dropped with the box: a recursive edge's
+// wrapper is the box's own; an inline member as any holder's (ir_glue_drops).
+box_member_drops: fn(m: shared3.Module, member: shared3.Member) -> Bool {
+    member.boxed || shared3.glue_drops(m, member.ty)
+}
+
+// The drop of the box at `at` (box row `row`): a null box holds nothing; the
+// last owner drops the active shape's members and frees it. A site keeps
+// only the release inline: a box with members to drop calls its one shared
+// last-owner routine (ir_box_last_helper).
+box_drop_body: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, at: Int) {
+    shapes: shared3.box_shapes(^m, p, row) ?? return shared3.fail(^b, foundation.Span{start: 0, end: 0}, "drop of {shared3.type_name2(m, p, shared3.row_ty2(m, p, row))}")
+    present: shared3.option_is_some(p, ^m, ^b, at)
+    shared3.open_if(^b.f, present, b.line)
+    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    last: shared3.runtime3(^m, ^b, "jet_rt_block_release", [Int]{at}, bool_row)
+    shared3.open_if(^b.f, last, b.line)
+    if {
+        box_shapes_drop(m, shapes) -> {
+            helper: box_last_helper(^m, p, ^b, row, shapes)
+            shared3.last_owner_call(^b, helper, [Int]{at})
+        }
+        else -> box_free(^m, p, ^b, row, at)
+    }
+    shared3.end2(^b.f, b.line)
+    shared3.end2(^b.f, b.line)
+}
+
+// Whether any shape of a box holds a member dropped with it.
+box_shapes_drop: fn(m: shared3.Module, shapes: [shared3.BoxShape]) -> Bool {
+    loop shape in shapes {
+        loop member in shape.members {
+            if box_member_drops(m, member) { return true }
+        }
+    }
+    false
+}
+
+// The routine the last owner of a box of row `row` calls: it drops the
+// active shape's members and frees the box. Built once per row and never
+// inlined (OptInline.jet), so the drop sites share one copy.
+box_last_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, shapes: [shared3.BoxShape]) -> Int {
+    helper_key: shared3.last_key2(m, "box", row)
+    known: shared3.keyed_function(m, helper_key) ?? -1
+    if known >= 0 { return known }
+    id: shared3.reserve_slot(^m, helper_key)
+    ^a: shared3.builder_new(shared3.hashed_function(^m, shared3.LAST_OWNER, helper_key, "jet_ir_last_", "", 0))
+    a.stopping = true
+    at: shared3.new_slot(^a, row, shared3.SlotKind.Param, shared3.intern_name(^m, "value"))
+    loop shape in shapes {
+        ^dropped: false
+        loop member in shape.members {
+            if box_member_drops(m, member) { dropped = true }
+        }
+        if !dropped { skip }
+        opened: shared3.box_shape_open(p, ^m, ^a, at, shape)
+        loop member in shape.members {
+            if !box_member_drops(m, member) { skip }
+            if member.boxed {
+                pointer_row: shared3.pointer_row2(^m)
+                wrapper: shared3.temp2(m, ^a, pointer_row)
+                shared3.emit2(^a.f, shared3.Op2.Load, wrapper, at, member.offset, -1, a.line)
+                if shared3.glue_drops(m, member.ty) {
+                    value: shared3.load_at(m, ^a, wrapper, 0, member.ty)
+                    shared3.emit2(^a.f, shared3.Op2.Drop, -1, value, -1, -1, a.line)
+                }
+                size: m.types[member.ty].size
+                wrapper_bytes: shared3.word_const(^m, ^a, shared3.align8(size))
+                shared3.free2(p, ^m, ^a, wrapper, wrapper_bytes)
+                skip
+            }
+            value: shared3.load_at(m, ^a, at, member.offset, member.ty)
+            shared3.emit2(^a.f, shared3.Op2.Drop, -1, value, -1, -1, a.line)
+        }
+        if opened { shared3.end2(^a.f, a.line) }
+    }
+    box_free(^m, p, ^a, row, at)
+    shared3.last_helper_finish(^m, ^b, a, id, helper_key)
+}
+
+box_free: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, at: Int) {
+    sizes: shared3.box_variant_sizes(^m, p, row)
+    bytes: shared3.box_size_slot(^m, p, ^b, row, at, sizes)
+    shared3.free2(p, ^m, ^b, at, bytes)
+}
+
+// A replica owns its allocation before the byte move can poll, but not
+// the borrowed words it copies. Its completed members get separate guards.
+priv ir_box_copy_bytes: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, shapes: [shared3.BoxShape], replica: Int, boxed: Int, bytes: Int, variable: Bool) -> Bool {
+    ^guarded: false
+    if m.stop_points && !b.stopping {
+        ^needed: variable && shared3.route_can_stop(m, "jet_rt_mem_move")
+        loop shape in shapes {
+            loop member in shape.members {
+                if member.boxed || shared3.copy_needs(^m, p, member.ty) { needed = true }
+            }
+        }
+        if needed {
+            glue: shared3.box_free_helper(^m, p, ^b, row)
+            if glue >= 0 {
+                shared3.hold_statement_guard(^b, replica, glue, false)
+                guarded = true
+            }
+        }
+    }
+    if variable {
+        _: shared3.runtime3(^m, ^b, "jet_rt_mem_move", [Int]{replica, boxed, bytes}, -1)
+    } else {
+        target: shared3.address_at(^m, ^b, replica, 0)
+        source: shared3.address_at(^m, ^b, boxed, 0)
+        shared3.emit2(^b.f, shared3.Op2.CopyBytes, -1, target, source, shared3.box_bytes2(^m, p, row), b.line)
+    }
+    guarded
+}
+
+// The IR function making the box its parameter holds (box row `row`) its
+// caller's own before a write: a null box or a sole owner's comes back as is;
+// a shared one is copied, the copy's members gaining an owner, and the old
+// box loses one.
+box_unique_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int) -> Int {
+    helper_key: "#box.unique<{shared3.row_key2(m, row)}>"
+    known: shared3.keyed_function(m, helper_key) ?? -1
+    if known >= 0 { return known }
+    id: shared3.reserve_slot(^m, helper_key)
+    ^a: shared3.builder_new(shared3.hashed_function(^m, "unique", helper_key, "jet_ir_box_unique_", "", 0))
+    boxed: shared3.new_slot(^a, row, shared3.SlotKind.Param, shared3.intern_name(^m, "boxed"))
+    a.f.result = row
+    shapes: shared3.box_shapes(^m, p, row) ?? [shared3.BoxShape]{}
+    if shapes.len() == 0 {
+        shared3.fail(^a, foundation.Span{start: 0, end: 0}, "unique of {shared3.type_name2(m, p, shared3.row_ty2(m, p, row))}")
+    }
+    null: shared3.null_like(m, ^a, boxed)
+    absent: shared3.bool_op(p, ^m, ^a, shared3.Op2.Eq, boxed, null)
+    shared3.open_if(^a.f, absent, a.line)
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, boxed, -1, -1, a.line)
+    shared3.end2(^a.f, a.line)
+    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    sole: shared3.runtime3(^m, ^a, "jet_rt_block_unique", [Int]{boxed}, bool_row)
+    shared3.open_if(^a.f, sole, a.line)
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, boxed, -1, -1, a.line)
+    shared3.end2(^a.f, a.line)
+    sizes: shared3.box_variant_sizes(^m, p, row)
+    bytes: shared3.box_size_slot(^m, p, ^a, row, boxed, sizes)
+    replica: shared3.box_replica_sized(p, ^m, ^a, bytes, boxed, row)
+    a.fresh[replica] = false
+    replica_guarded: ir_box_copy_bytes(^m, p, ^a, row, shapes, replica, boxed, bytes, sizes.len() > 0)
+    loop shape in shapes {
+        ^fixups: [shared3.Member]{}
+        loop member in shape.members {
+            if member.boxed || shared3.copy_needs(^m, p, member.ty) { fixups.push(member) }
+        }
+        if fixups.len() == 0 { skip }
+        opened: shared3.box_shape_open(p, ^m, ^a, replica, shape)
+        shape_guard_mark: a.statement_guards.len()
+        loop (idx, member) in fixups {
+            if member.boxed {
+                // The copy's recursive edge gets a wrapper of its own.
+                pointer_row: shared3.pointer_row2(^m)
+                old: shared3.temp2(m, ^a, pointer_row)
+                shared3.emit2(^a.f, shared3.Op2.Load, old, replica, member.offset, -1, a.line)
+                width: shared3.align8(m.types[member.ty].size)
+                wrapper: shared3.box_replica(p, ^m, ^a, width, old, pointer_row)
+                shared3.emit2(^a.f, shared3.Op2.CopyBytes, -1, wrapper, old, width, a.line)
+                if shared3.copy_needs(^m, p, member.ty) {
+                    ^wrapper_guarded: false
+                    if m.stop_points {
+                        wrapper_free: shared3.wrapper_free_helper(^m, p, ^a, member.ty)
+                        if wrapper_free >= 0 {
+                            shared3.hold_statement_guard(^a, wrapper, wrapper_free, false)
+                            wrapper_guarded = true
+                        }
+                    }
+                    shared3.copy_fixup_at(^m, p, ^a, member.ty, wrapper, 0)
+                    if wrapper_guarded { _: a.statement_guards.pop() }
+                }
+                shared3.emit2(^a.f, shared3.Op2.Store, -1, replica, member.offset, wrapper, a.line)
+                if idx + 1 < fixups.len() && m.stop_points {
+                    drop_glue: shared3.wrapper_drop_helper(^m, p, ^a, member.ty)
+                    if drop_glue >= 0 { shared3.hold_statement_guard(^a, wrapper, drop_glue, false) }
+                }
+                skip
+            }
+            shared3.copy_fixup_at(^m, p, ^a, member.ty, replica, member.offset)
+            if idx + 1 < fixups.len() && m.stop_points && shared3.glue_drops(m, member.ty) {
+                held_slot: shared3.load_at(m, ^a, replica, member.offset, member.ty)
+                if held_slot >= 0 { shared3.hold_statement_guard(^a, held_slot, -1, true) }
+            }
+        }
+        loop a.statement_guards.len() > shape_guard_mark { _: a.statement_guards.pop() }
+        if opened { shared3.end2(^a.f, a.line) }
+    }
+    if replica_guarded { _: a.statement_guards.pop() }
+    shared3.emit2(^a.f, shared3.Op2.Drop, -1, boxed, -1, -1, a.line)
+    if a.error != "" {
+        shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line)
+        m.functions[id] = a.f.move()
+        shared3.function_bind(^m, helper_key, -1)
+        shared3.fail(^b, a.error_span, a.error)
+        return -1
+    }
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, replica, -1, -1, a.line)
+    m.functions[id] = a.f.move()
+    id
+}
+
+// The IR function deep-copying a box value (Option, Result, enum, union) of
+// box row `row`: a null box returns null; any present box allocates a fresh
+// box, copies its bytes, and recursively copies any boxed or copy-needing
+// members (no COW sharing; source box is left untouched).
+box_copy_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int) -> Int {
+    helper_key: "#clone<box|{shared3.row_key2(m, row)}>"
+    known: shared3.keyed_function(m, helper_key) ?? -1
+    if known >= 0 { return known }
+    id: shared3.reserve_slot(^m, helper_key)
+    ^a: shared3.builder_new(shared3.hashed_function(^m, "clone", helper_key, "jet_ir_box_copy_", "", 0))
+    boxed: shared3.new_slot(^a, row, shared3.SlotKind.Param, shared3.intern_name(^m, "boxed"))
+    a.f.result = row
+    shapes: shared3.box_shapes(^m, p, row) ?? [shared3.BoxShape]{}
+    if shapes.len() == 0 {
+        shared3.fail(^a, foundation.Span{start: 0, end: 0}, "copy of {shared3.type_name2(m, p, shared3.row_ty2(m, p, row))}")
+    }
+    null: shared3.null_like(m, ^a, boxed)
+    absent: shared3.bool_op(p, ^m, ^a, shared3.Op2.Eq, boxed, null)
+    shared3.open_if(^a.f, absent, a.line)
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, boxed, -1, -1, a.line)
+    shared3.end2(^a.f, a.line)
+    sizes: shared3.box_variant_sizes(^m, p, row)
+    bytes: shared3.box_size_slot(^m, p, ^a, row, boxed, sizes)
+    replica: shared3.box_alloc_sized(p, ^m, ^a, bytes, row)
+    a.fresh[replica] = false
+    replica_guarded: ir_box_copy_bytes(^m, p, ^a, row, shapes, replica, boxed, bytes, sizes.len() > 0)
+    loop shape in shapes {
+        ^fixups: [shared3.Member]{}
+        loop member in shape.members {
+            if member.boxed || shared3.copy_needs(^m, p, member.ty) { fixups.push(member) }
+        }
+        if fixups.len() == 0 { skip }
+        opened: shared3.box_shape_open(p, ^m, ^a, replica, shape)
+        shape_guard_mark: a.statement_guards.len()
+        loop (idx, member) in fixups {
+            if member.boxed {
+                shared3.wrapper_copy(p, ^m, ^a, replica, member)
+                if idx + 1 < fixups.len() && m.stop_points {
+                    pointer_row: shared3.pointer_row2(^m)
+                    wrapper: shared3.temp2(m, ^a, pointer_row)
+                    shared3.emit2(^a.f, shared3.Op2.Load, wrapper, replica, member.offset, -1, a.line)
+                    drop_glue: shared3.wrapper_drop_helper(^m, p, ^a, member.ty)
+                    if drop_glue >= 0 { shared3.hold_statement_guard(^a, wrapper, drop_glue, false) }
+                }
+                skip
+            }
+            shared3.copy_fixup_at(^m, p, ^a, member.ty, replica, member.offset)
+            if idx + 1 < fixups.len() && m.stop_points && shared3.glue_drops(m, member.ty) {
+                held_slot: shared3.load_at(m, ^a, replica, member.offset, member.ty)
+                if held_slot >= 0 { shared3.hold_statement_guard(^a, held_slot, -1, true) }
+            }
+        }
+        loop a.statement_guards.len() > shape_guard_mark { _: a.statement_guards.pop() }
+        if opened { shared3.end2(^a.f, a.line) }
+    }
+    if replica_guarded { _: a.statement_guards.pop() }
+    if a.error != "" {
+        shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line)
+        m.functions[id] = a.f.move()
+        shared3.function_bind(^m, helper_key, -1)
+        shared3.fail(^b, a.error_span, a.error)
+        return -1
+    }
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, replica, -1, -1, a.line)
+    m.functions[id] = a.f.move()
+    id
+}
+
+// Frees a trait box of `box_bytes` bytes without dropping its payload: used
+// on a stop edge while a copied trait box's payload is still being fixed up.
+trait_free_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, box_bytes: Int) -> Int {
+    helper_key: "#trait.free<{shared3.row_key2(m, row)}|{box_bytes}>"
+    known: shared3.keyed_function(m, helper_key) ?? -1
+    if known >= 0 { return known }
+    id: shared3.reserve_slot(^m, helper_key)
+    ^a: shared3.builder_new(shared3.hashed_function(^m, "trait.free", helper_key, "jet_ir_trait_free_", "", 0))
+    a.stopping = true
+    at: shared3.new_slot(^a, row, shared3.SlotKind.Param, shared3.intern_name(^m, "value"))
+    a.f.param_moved.push(true)
+    bytes: shared3.word_const(^m, ^a, box_bytes)
+    shared3.free2(p, ^m, ^a, at, bytes)
+    shared3.last_helper_finish(^m, ^b, a, id, helper_key)
+}
+
+// The IR function deep-copying a trait value box of trait row `row`: a null
+// box returns null; any present box dispatches on its concrete type key,
+// allocates a fresh trait box, copies its bytes, and deep-copies its payload.
+trait_copy_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int) -> Int {
+    helper_key: "#clone<trait|{shared3.row_key2(m, row)}>"
+    known: shared3.keyed_function(m, helper_key) ?? -1
+    if known >= 0 { return known }
+    id: shared3.reserve_slot(^m, helper_key)
+    ^a: shared3.builder_new(shared3.hashed_function(^m, "clone", helper_key, "jet_ir_trait_copy_", "", 0))
+    at: shared3.new_slot(^a, row, shared3.SlotKind.Param, shared3.intern_name(^m, "value"))
+    a.f.result = row
+    null: shared3.null_like(m, ^a, at)
+    absent: shared3.bool_op(p, ^m, ^a, shared3.Op2.Eq, at, null)
+    shared3.open_if(^a.f, absent, a.line)
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, at, -1, -1, a.line)
+    shared3.end2(^a.f, a.line)
+    ^owners: [foundation.Type]{}
+    if shared3.type_view2(m, p, shared3.untag2(m, p, shared3.row_ty2(m, p, row))) == .TraitObject(bounds) {
+        if bounds.len() >= 1 {
+            loop each_type in shared3.trait_implementers(p, bounds[0]) {
+                ^matches_all: true
+                loop bi in 1..<bounds.len() {
+                    if !shared3.trait_holds(^m, p, bounds[bi], each_type) {
+                        matches_all = false
+                        break
+                    }
+                }
+                if matches_all { owners.push(shared3.tid_syntax(m, p, each_type)) }
+            }
+        }
+    }
+    key: shared3.load_word(p, ^m, ^a, at, 0)
+    loop concrete in owners {
+        ^payload_row: -1
+        concrete_id: shared3.intern_tid(^m, p, concrete)
+        if !shared3.unit_type(m, p, shared3.intern_tid(^m, p, concrete)) { payload_row = shared3.value_type2(^m, p, concrete_id) ?? skip }
+        payload_key: shared3.trait_key2(m, p, shared3.intern_tid(^m, p, concrete))
+        expected: shared3.word_const(^m, ^a, payload_key)
+        selected: shared3.bool_op(p, ^m, ^a, shared3.Op2.Eq, key, expected)
+        shared3.open_if(^a.f, selected, a.line)
+        box_bytes: shared3.trait_box_bytes(m, payload_row)
+        replica: shared3.box_alloc(p, ^m, ^a, box_bytes, row)
+        a.fresh[replica] = false
+        target: shared3.address_at(^m, ^a, replica, 0)
+        source: shared3.address_at(^m, ^a, at, 0)
+        shared3.emit2(^a.f, shared3.Op2.CopyBytes, -1, target, source, box_bytes, a.line)
+        if payload_row >= 0 && shared3.copy_needs(^m, p, payload_row) {
+            ^replica_guarded: false
+            if m.stop_points {
+                free_glue: trait_free_helper(^m, p, ^a, row, box_bytes)
+                if free_glue >= 0 {
+                    shared3.hold_statement_guard(^a, replica, free_glue, false)
+                    replica_guarded = true
+                }
+            }
+            shared3.copy_fixup_at(^m, p, ^a, payload_row, replica, 8)
+            shared3.move_stored(^m, p, ^a, payload_row, replica, 8)
+            if replica_guarded { _: a.statement_guards.pop() }
+        }
+        shared3.emit2(^a.f, shared3.Op2.Return, -1, replica, -1, -1, a.line)
+        shared3.end2(^a.f, a.line)
+    }
+    if a.error != "" {
+        shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line)
+        m.functions[id] = a.f.move()
+        shared3.function_bind(^m, helper_key, -1)
+        shared3.fail(^b, a.error_span, a.error)
+        return -1
+    }
+    shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line)
+    m.functions[id] = a.f.move()
+    id
+}
+
+// Whether a clone key is lowered by the IR builder itself (`ir_clone`) rather
+// than a single runtime symbol: boxes, trait values, and closures.
+clone_shares2: fn(symbol: String) -> Bool {
+    symbol == shared3.box_share() || symbol == shared3.trait_share() || symbol == shared3.closure_share()
+}
+
+// The drop routine of the type row `row`: an owned buffer drops each element
+// and frees the buffer; a tuple or struct drops each member dropped with it
+// and each recursive edge's wrapper (ir_wrapper_drop); a box drops its active
+// payload and frees it (ir_box_drop_body), as a trait value's does its
+// concrete payload (ir_trait_drop_body).
+drop_glue2: fn(m: ^shared3.Module, p: shared3.Program, row: Int) {
+    key: shared3.drop_key2(m, row)
+    id: shared3.reserve_slot(^m, key)
+    ^a: shared3.builder_new(shared3.hashed_function(^m, "drop", key, "jet_ir_drop_", "", 0))
+    a.stopping = true
+    at: shared3.new_slot(^a, row, shared3.SlotKind.Param, shared3.intern_name(^m, "value"))
+    if shared3.box_row2(m, row) { box_drop_body(^m, p, ^a, row, at) } else if shared3.trait_row(m, row) {
+        shared3.trait_drop_body(^m, p, ^a, row, at)
+    } else if !foundation.type_is_none(shared3.atomic_scalar(m, p, shared3.row_ty2(m, p, row))) {
+        // An Atomic<Int> releases the exact Int its word owns.
+        _: shared3.runtime3(^m, ^a, "jet_rt_atomic_int_drop", [Int]{at}, -1)
+    } else if shared3.counted_entry(^m, p, row) == .Val(entry) {
+        capacity: shared3.load_word(p, ^m, ^a, at, 8)
+        zero: shared3.word_const(^m, ^a, 0)
+        counted: shared3.bool_op(p, ^m, ^a, shared3.Op2.Gt, capacity, zero)
+        shared3.open_if(^a.f, counted, a.line)
+        length: shared3.load_word(p, ^m, ^a, at, 0)
+        data: shared3.load_word(p, ^m, ^a, at, 16)
+        shared3.release_buffer(^m, p, ^a, row, entry, data, length, capacity)
+        shared3.end2(^a.f, a.line)
+    } else if shared3.inline_members(^m, p, row) == .Val(members) {
+        loop member in members {
+            if member.boxed {
+                shared3.wrapper_drop(p, ^m, ^a, at, member)
+                skip
+            }
+            if !shared3.glue_drops(m, member.ty) { skip }
+            value: shared3.load_at(m, ^a, at, member.offset, member.ty)
+            shared3.drop_part(p, ^m, ^a, value)
+        }
+    }
+    if a.error != "" { shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line) }
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
+    m.functions[id] = a.f.move()
+}
+
+// The routine an owned buffer of the header row `row` calls with the buffer,
+// its length and its capacity: it drops each element (row `entry`) and frees
+// the buffer. Built once per row and never inlined (OptInline.jet), so drop
+// sites share one copy.
+buffer_last_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, entry: Int) -> Int {
+    helper_key: shared3.last_key2(m, "buffer", row)
+    known: shared3.keyed_function(m, helper_key) ?? -1
+    if known >= 0 { return known }
+    id: shared3.reserve_slot(^m, helper_key)
+    ^a: shared3.builder_new(shared3.hashed_function(^m, shared3.LAST_OWNER, helper_key, "jet_ir_last_", "", 0))
+    a.stopping = true
+    word_row: shared3.word_row2(^m)
+    data: shared3.new_slot(^a, word_row, shared3.SlotKind.Param, shared3.intern_name(^m, "data"))
+    length: shared3.new_slot(^a, word_row, shared3.SlotKind.Param, shared3.intern_name(^m, "length"))
+    capacity: shared3.new_slot(^a, word_row, shared3.SlotKind.Param, shared3.intern_name(^m, "capacity"))
+    stride: shared3.list_stride(m, entry)
+    index: shared3.word_const(^m, ^a, 0)
+    done: shared3.open2(^a.f, shared3.Op2.Block, a.line)
+    _: shared3.open2(^a.f, shared3.Op2.Loop, a.line)
+    more: shared3.bool_op(p, ^m, ^a, shared3.Op2.Lt, index, length)
+    shared3.exit_unless(m, ^a, more, done)
+    address: shared3.element_address(p, ^m, ^a, data, index, stride)
+    value: shared3.load_at(m, ^a, address, 0, entry)
+    shared3.emit2(^a.f, shared3.Op2.Drop, -1, value, -1, -1, a.line)
+    one: shared3.word_const(^m, ^a, 1)
+    shared3.emit2(^a.f, shared3.Op2.Add, index, index, one, shared3.OVERFLOW_WRAP, a.line)
+    shared3.emit2(^a.f, shared3.Op2.Br, -1, 0, -1, -1, a.line)
+    shared3.end2(^a.f, a.line)
+    shared3.end2(^a.f, a.line)
+    buffer_free(^m, p, ^a, row, entry, data, capacity)
+    shared3.last_helper_finish(^m, ^b, a, id, helper_key)
+}
+
+// Frees the owned buffer `data` of the header row `row` with `capacity`
+// slots of row `entry`.
+buffer_free: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, entry: Int, data: Int, capacity: Int) {
+    stride: shared3.list_stride(m, entry)
+    width: shared3.word_const(^m, ^b, stride)
+    bytes: shared3.word_op(p, ^m, ^b, shared3.Op2.Mul, capacity, width)
+    shared3.free2(p, ^m, ^b, data, bytes)
+}
+
+// The IR function materializing a non-empty frozen header (capacity 0,
+// length > 0) before a write: any heap-owned buffer (capacity > 0), write
+// window (capacity < 0), or empty header (length 0) is already writable in
+// place and returns immediately without touching any refcount.
+unique_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int) -> Int {
+    helper_key: "#unique<{shared3.row_key2(m, row)}>"
+    known: shared3.keyed_function(m, helper_key) ?? -1
+    if known >= 0 { return known }
+    entry: shared3.counted_entry(^m, p, row) ?? return -1
+    id: shared3.reserve_slot(^m, helper_key)
+    ^a: shared3.builder_new(shared3.hashed_function(^m, "unique", helper_key, "jet_ir_unique_", "", 0))
+    header: shared3.new_slot(^a, row, shared3.SlotKind.Param, shared3.intern_name(^m, "header"))
+    length: shared3.load_word(p, ^m, ^a, header, 0)
+    capacity: shared3.load_word(p, ^m, ^a, header, 8)
+    data: shared3.load_word(p, ^m, ^a, header, 16)
+    zero: shared3.word_const(^m, ^a, 0)
+    writable: shared3.bool_op(p, ^m, ^a, shared3.Op2.Ne, capacity, zero)
+    shared3.open_if(^a.f, writable, a.line)
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
+    shared3.end2(^a.f, a.line)
+    empty: shared3.bool_op(p, ^m, ^a, shared3.Op2.Eq, length, zero)
+    shared3.open_if(^a.f, empty, a.line)
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
+    shared3.end2(^a.f, a.line)
+    word_row: shared3.word_row2(^m)
+    stride: shared3.list_stride(m, entry)
+    buffer_row: shared3.alloc_row_of(^m, p, word_row, row)
+    fresh_capacity: shared3.temp2(m, ^a, word_row)
+    shared3.emit2(^a.f, shared3.Op2.Copy, fresh_capacity, length, -1, -1, a.line)
+    ^replica: -1
+    width: shared3.word_const(^m, ^a, stride)
+    bytes: shared3.word_op(p, ^m, ^a, shared3.Op2.Mul, length, width)
+    // A List's copy comes from where its buffer or storage is served
+    // (BuildMove.jet); any other's from the heap.
+    if m.user_values && shared3.move_list(m, p, row) {
+        replica = shared3.runtime3(^m, ^a, "jet_rt_alloc_value_grow", [Int]{bytes, data, header}, buffer_row)
+    } else {
+        align: shared3.word_const(^m, ^a, 8)
+        replica = shared3.runtime3(^m, ^a, "jet_rt_alloc", [Int]{bytes, align}, buffer_row)
+    }
+    ir_copy_buffer(^m, p, ^a, row, entry, replica, data, bytes, fresh_capacity)
+    shared3.emit2(^a.f, shared3.Op2.Store, -1, header, 16, replica, a.line)
+    shared3.emit2(^a.f, shared3.Op2.Store, -1, header, 8, fresh_capacity, a.line)
+    if a.error != "" {
+        shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line)
+        m.functions[id] = a.f.move()
+        shared3.function_bind(^m, helper_key, -1)
+        shared3.fail(^b, a.error_span, a.error)
+        return -1
+    }
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
+    m.functions[id] = a.f.move()
+    id
+}
+
+// The IR function giving the byte copy at its parameter of a value of type
+// row `row` storage of its own (built on first use; -1 when its body cannot
+// be built, which a later use builds again to report the same failure).
+copy_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int) -> Int {
+    helper_key: "#copy<{shared3.row_key2(m, row)}>"
+    known: shared3.keyed_function(m, helper_key) ?? -1
+    if known >= 0 { return known }
+    id: shared3.reserve_slot(^m, helper_key)
+    ^a: shared3.builder_new(shared3.hashed_function(^m, "copy", helper_key, "jet_ir_copy_", "", 0))
+    at: shared3.new_slot(^a, row, shared3.SlotKind.Param, shared3.intern_name(^m, "value"))
+    copy_fixup_body(^m, p, ^a, row, at)
+    if a.error != "" {
+        shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line)
+        m.functions[id] = a.f.move()
+        shared3.function_bind(^m, helper_key, -1)
+        shared3.fail(^b, a.error_span, a.error)
+        return -1
+    }
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
+    m.functions[id] = a.f.move()
+    id
+}
+
+// The closing variable in `root` and the path from its value to a part.
+PlacePath: struct {
+    root: Int,
+    path: [shared3.PartStep],
+}
+
+// The most parts of one variable's value that can move out: the bits of its
+// `armed` word above bit 0 that stay an inline Int.
+CLOSE_PARTS: 61
+
+// Whether a value of type row `row` holds a move-only handle (ir_close_handle)
+// directly: an inline tuple or struct member, a buffer element, an Option's
+// payload, either side of a Result, or an inline member of an enum variant.
+// No holder's drop glue ends a handle (ir_glue_drops), so the holder's
+// variable closes it as one of its parts (ir_close_parts).
+close_holds_handle: fn(m: ^shared3.Module, p: shared3.Program, row: Int) -> Bool {
+    kind: m.types[row].kind
+    ty: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
+    if kind == .Aggregate {
+        if shared3.buffer_element(^m, p, row) == .Val(element) { return shared3.close_handle(m, element) }
+        members: shared3.inline_members(^m, p, row) ?? return false
+        loop member in members {
+            if !member.boxed && shared3.close_handle(m, member.ty) { return true }
+        }
+        return false
+    }
+    if kind != .Pointer { return false }
+    if shared3.type_view2(m, p, ty) == .Option(inner) {
+        inner_row: shared3.value_type2(^m, p, inner) ?? return false
+        return shared3.close_handle(m, inner_row)
+    }
+    if shared3.type_view2(m, p, ty) == .Result(ok, err) {
+        if !shared3.allocator_view_type(m, p, ok) && shared3.value_type2(^m, p, ok) == .Val(ok_row) {
+            if shared3.close_handle(m, ok_row) { return true }
+        }
+        err_row: shared3.value_type2(^m, p, err) ?? return false
+        return shared3.close_handle(m, err_row)
+    }
+    if shared3.type_view2(m, p, ty) == .TraitObject(bounds) {
+        if bounds.len() == 1 {
+            loop concrete in shared3.trait_implementers(p, bounds[0]) {
+                if !shared3.unit_type(m, p, concrete) {
+                    if shared3.value_type2(^m, p, concrete) == .Val(payload_row) {
+                        if shared3.close_handle(m, payload_row) { return true }
+                    }
+                }
+            }
+        }
+        return false
+    }
+    definition: shared3.enum_def(m, p, row) ?? return false
+    if p.types[definition].kind == .Enum(variants, _) {
+        args: shared3.type_args2(m, p, ty)
+        loop index in 0..<variants.len() {
+            members: shared3.variant_members(^m, p, definition, args, index) ?? skip
+            loop member in members {
+                if !member.boxed && shared3.close_handle(m, member.ty) { return true }
+            }
+        }
+    }
+    false
+}
+
+// The type rows a value of type row `row` holds directly: tuple and struct
+// members, buffer elements, an Option's payload, a Result's two sides, every
+// concrete implementer of a trait object, and every enum variant's payload
+// members.
+close_part_rows: fn(m: ^shared3.Module, p: shared3.Program, row: Int) -> [Int] {
+    ^parts: [Int]{}
+    kind: m.types[row].kind
+    ty: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
+    if kind == .Aggregate {
+        if shared3.buffer_element(^m, p, row) == .Val(element) {
+            parts.push(element)
+            return parts
+        }
+        members: shared3.inline_members(^m, p, row) ?? return parts
+        loop member in members { parts.push(member.ty) }
+        return parts
+    }
+    if kind != .Pointer { return parts }
+    if shared3.type_view2(m, p, ty) == .Option(inner) {
+        if shared3.value_type2(^m, p, inner) == .Val(inner_row) { parts.push(inner_row) }
+        return parts
+    }
+    if shared3.type_view2(m, p, ty) == .Result(ok, err) {
+        if !shared3.allocator_view_type(m, p, ok) && shared3.value_type2(^m, p, ok) == .Val(ok_row) {
+            parts.push(ok_row)
+        }
+        if shared3.value_type2(^m, p, err) == .Val(err_row) { parts.push(err_row) }
+        return parts
+    }
+    if shared3.type_view2(m, p, ty) == .TraitObject(bounds) {
+        if bounds.len() == 1 {
+            loop concrete in shared3.trait_implementers(p, bounds[0]) {
+                if !shared3.unit_type(m, p, concrete) {
+                    if shared3.value_type2(^m, p, concrete) == .Val(payload_row) { parts.push(payload_row) }
+                }
+            }
+        }
+        return parts
+    }
+    definition: shared3.enum_def(m, p, row) ?? return parts
+    if p.types[definition].kind == .Enum(variants, _) {
+        args: shared3.type_args2(m, p, ty)
+        loop index in 0..<variants.len() {
+            members: shared3.variant_members(^m, p, definition, args, index) ?? skip
+            loop member in members { parts.push(member.ty) }
+        }
+    }
+    parts
+}
+
+priv ir_observable_close_set: fn(m: ^shared3.Module, row: Int, mark: U8) {
+    if row < 0 { return }
+    loop m.observable_close.len() <= row { m.observable_close.push(U8{0}) }
+    m.observable_close[row] = mark
+}
+
+// Closes each part of the value in `value` (type row `row`) that closes. A
+// part some of `parts` (moved parts whose paths pass this value, at `depth`)
+// lie under closes only what is left of it, by the bits of `armed`.
+close_parts: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, value: Int, parts: [shared3.MovedPart], depth: Int, armed: Int, span: foundation.Span) {
+    kind: m.types[row].kind
+    ty: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
+    if kind == .Aggregate {
+        if shared3.buffer_element(^m, p, row) == .Val(element) {
+            handle: shared3.close_handle(m, element)
+            glue: if handle { -1 } else { shared3.close_glue2(^m, p, ^b, element, false, span) }
+            if !handle && glue < 0 {
+                return
+            }
+            length: shared3.load_word(p, ^m, ^b, value, 0)
+            data: shared3.load_word(p, ^m, ^b, value, 16)
+            stride: shared3.list_stride(m, element)
+            index: shared3.word_const(^m, ^b, 0)
+            done: shared3.open2(^b.f, shared3.Op2.Block, b.line)
+            _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
+            more: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, index, length)
+            shared3.exit_unless(m, ^b, more, done)
+            address: shared3.element_address(p, ^m, ^b, data, index, stride)
+            item: shared3.load_at(m, ^b, address, 0, element)
+            if handle { shared3.emit2(^b.f, shared3.Op2.Drop, -1, item, -1, -1, b.line) } else {
+                shared3.close_call(^b, glue, item)
+            }
+            one: shared3.word_const(^m, ^b, 1)
+            shared3.emit2(^b.f, shared3.Op2.Add, index, index, one, shared3.OVERFLOW_WRAP, b.line)
+            shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
+            shared3.end2(^b.f, b.line)
+            shared3.end2(^b.f, b.line)
+            return
+        }
+        members: shared3.inline_members(^m, p, row) ?? return
+        loop member in members {
+            under: parts_under(parts, depth, shared3.PartStep{selector: -1, offset: member.offset})
+            if !member.boxed && shared3.close_handle(m, member.ty) {
+                close_handle_member(p, ^m, ^b, value, member, under, armed)
+                skip
+            }
+            glue: shared3.close_glue2(^m, p, ^b, member.ty, false, span)
+            if glue < 0 { skip }
+            item: shared3.member_value(^m, ^b, value, member)
+            close_member(^m, p, ^b, glue, member.ty, item, under, depth, armed, span)
+        }
+        return
+    }
+    if kind != .Pointer {
+        return
+    }
+    if shared3.type_view2(m, p, ty) == .Option(inner) {
+        inner_row: shared3.value_type2(^m, p, inner) ?? return
+        handle: shared3.close_handle(m, inner_row)
+        glue: if handle { -1 } else { shared3.close_glue2(^m, p, ^b, inner_row, false, span) }
+        if !handle && glue < 0 {
+            return
+        }
+        under: parts_under(parts, depth, shared3.PartStep{selector: -1, offset: 0})
+        some: shared3.option_is_some(p, ^m, ^b, value)
+        shared3.open_if(^b.f, some, b.line)
+        payload: shared3.load_at(m, ^b, value, 0, inner_row)
+        if handle { close_handle_drop(p, ^m, ^b, payload, under, armed) } else {
+            close_member(^m, p, ^b, glue, inner_row, payload, under, depth, armed, span)
+        }
+        shared3.end2(^b.f, b.line)
+        return
+    }
+    if shared3.type_view2(m, p, ty) == .Result(ok, err) {
+        ok_row: shared3.value_type2(^m, p, ok) ?? return
+        err_row: shared3.value_type2(^m, p, err) ?? return
+        // A view Result's Ok closes with its allocator (ir_view_result).
+        ok_handle: !shared3.allocator_view_type(m, p, ok) && shared3.close_handle(m, ok_row)
+        err_handle: shared3.close_handle(m, err_row)
+        ok_glue: if shared3.allocator_view_type(m, p, ok) || ok_handle { -1 } else { shared3.close_glue2(^m, p, ^b, ok_row, false, span) }
+        err_glue: if err_handle { -1 } else { shared3.close_glue2(^m, p, ^b, err_row, false, span) }
+        if ok_glue < 0 && err_glue < 0 && !ok_handle && !err_handle {
+            return
+        }
+        is_ok: shared3.result_is_ok(p, ^m, ^b, value)
+        shared3.open_if(^b.f, is_ok, b.line)
+        ok_under: parts_under(parts, depth, shared3.PartStep{selector: 1, offset: 8})
+        if ok_handle || ok_glue >= 0 {
+            ok_value: shared3.load_at(m, ^b, value, 8, ok_row)
+            if ok_handle { close_handle_drop(p, ^m, ^b, ok_value, ok_under, armed) } else {
+                close_member(^m, p, ^b, ok_glue, ok_row, ok_value, ok_under, depth, armed, span)
+            }
+        }
+        shared3.else2(^b.f, b.line)
+        err_under: parts_under(parts, depth, shared3.PartStep{selector: 0, offset: 8})
+        if err_handle || err_glue >= 0 {
+            err_value: shared3.load_at(m, ^b, value, 8, err_row)
+            if err_handle { close_handle_drop(p, ^m, ^b, err_value, err_under, armed) } else {
+                close_member(^m, p, ^b, err_glue, err_row, err_value, err_under, depth, armed, span)
+            }
+        }
+        shared3.end2(^b.f, b.line)
+        return
+    }
+    if shared3.type_view2(m, p, ty) == .TraitObject(bounds) {
+        if bounds.len() != 1 { return }
+        owners: [loop each_type in shared3.trait_implementers(p, bounds[0]) { shared3.tid_syntax(m, p, each_type) }]
+        ^closing_rows: [Int]{}
+        ^closing_keys: [Int]{}
+        ^closing_handles: [Bool]{}
+        ^closing_glues: [Int]{}
+        loop concrete in owners {
+            concrete_id: shared3.intern_tid(^m, p, concrete)
+            if shared3.unit_type(m, p, concrete_id) { skip }
+            payload_row: shared3.value_type2(^m, p, concrete_id) ?? skip
+            handle: shared3.close_handle(m, payload_row)
+            glue: if handle { -1 } else { shared3.close_glue2(^m, p, ^b, payload_row, false, span) }
+            if !handle && glue < 0 { skip }
+            closing_rows.push(payload_row)
+            closing_keys.push(shared3.trait_key2(m, p, concrete_id))
+            closing_handles.push(handle)
+            closing_glues.push(glue)
+        }
+        if closing_rows.len() == 0 { return }
+        some: shared3.option_is_some(p, ^m, ^b, value)
+        shared3.open_if(^b.f, some, b.line)
+        key: shared3.load_word(p, ^m, ^b, value, 0)
+        loop at in 0..<closing_rows.len() {
+            expected: shared3.word_const(^m, ^b, closing_keys[at])
+            selected: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, key, expected)
+            shared3.open_if(^b.f, selected, b.line)
+            payload: shared3.load_at(m, ^b, value, 8, closing_rows[at])
+            if closing_handles[at] { shared3.emit2(^b.f, shared3.Op2.Drop, -1, payload, -1, -1, b.line) } else {
+                shared3.close_call(^b, closing_glues[at], payload)
+            }
+            shared3.end2(^b.f, b.line)
+        }
+        shared3.end2(^b.f, b.line)
+        return
+    }
+    definition: shared3.enum_def(m, p, row) ?? return
+    if p.types[definition].kind == .Enum(variants, _) {
+        args: shared3.type_args2(m, p, ty)
+        count: variants.len()
+        discriminant: shared3.enum_tag_of(p, ^m, ^b, value)
+        loop index in 0..<count {
+            members: shared3.variant_members(^m, p, definition, args, index) ?? skip
+            ^glues: [Int]{}
+            ^handles: [Bool]{}
+            ^closing: false
+            loop member in members {
+                handle: !member.boxed && shared3.close_handle(m, member.ty)
+                glue: if handle { -1 } else { shared3.close_glue2(^m, p, ^b, member.ty, false, span) }
+                glues.push(glue)
+                handles.push(handle)
+                if handle || glue >= 0 { closing = true }
+            }
+            if !closing { skip }
+            variant_word: shared3.word_const(^m, ^b, index)
+            selected: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, discriminant, variant_word)
+            shared3.open_if(^b.f, selected, b.line)
+            loop (at, member) in members {
+                if !handles[at] && glues[at] < 0 { skip }
+                item: shared3.member_value(^m, ^b, value, member)
+                under: parts_under(parts, depth, shared3.PartStep{selector: index, offset: member.offset})
+                if handles[at] { close_handle_drop(p, ^m, ^b, item, under, armed) } else {
+                    close_member(^m, p, ^b, glues[at], member.ty, item, under, depth, armed, span)
+                }
+            }
+            shared3.end2(^b.f, b.line)
+        }
+    }
+}
+
+// Closes the part `item` (type row `row`, closed whole by `glue`) of a
+// value at `depth`: only what is left of it when `parts` lie under it.
+close_member: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, glue: Int, row: Int, item: Int, parts: [shared3.MovedPart], depth: Int, armed: Int, span: foundation.Span) {
+    if parts.len() == 0 { return shared3.close_call(^b, glue, item) }
+    close_partial(^m, p, ^b, row, item, armed, parts, depth + 1, false, span)
+}
+
+// Ends the move-only handle `member` of the tuple or struct at `value`
+// (ir_close_handle) unless it moved out: `parts` are its moves, by the bits
+// of `armed`.
+close_handle_member: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, value: Int, member: shared3.Member, parts: [shared3.MovedPart], armed: Int) {
+    item: shared3.member_value(^m, ^b, value, member)
+    close_handle_drop(p, ^m, ^b, item, parts, armed)
+}
+
+// Ends the move-only handle in `item` (a part of a closing value) unless it
+// moved out: `parts` are its moves, by the bits of `armed`.
+close_handle_drop: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, item: Int, parts: [shared3.MovedPart], armed: Int) {
+    ^moved: 0
+    loop part in parts { moved += part_bit(part.bit) }
+    if moved != 0 {
+        mask: shared3.word_const(^m, ^b, moved)
+        taken: shared3.word_op(p, ^m, ^b, shared3.Op2.BitAnd, armed, mask)
+        zero: shared3.word_const(^m, ^b, 0)
+        intact: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, taken, zero)
+        shared3.open_if(^b.f, intact, b.line)
+    }
+    shared3.emit2(^b.f, shared3.Op2.Drop, -1, item, -1, -1, b.line)
+    if moved != 0 { shared3.end2(^b.f, b.line) }
+}
+
+// The parts among `parts` under `step` from a value at `depth`.
+parts_under: fn(parts: [shared3.MovedPart], depth: Int, step: shared3.PartStep) -> [shared3.MovedPart] {
+    ^under: [shared3.MovedPart]{}
+    loop part in parts {
+        if part.path.len() > depth && step_same(part.path[depth], step) {
+            under.push(part.copy())
+        }
+    }
+    under
+}
+
+step_same: fn(a: shared3.PartStep, b: shared3.PartStep) -> Bool {
+    a.selector == b.selector && a.offset == b.offset
+}
+
+// The `armed` bit of a moved part's bit number.
+part_bit: fn(bit: Int) -> Int { 1 << bit }
+
+// Closes what is left of the value in `value` (type row `row`, at `depth` of
+// its variable's value) whose `parts` may have moved out, by the bits of
+// `armed`: nothing when the value itself moved; the whole value (only its
+// members when `members_only`) when no part under it did; else each part in
+// turn.
+close_partial: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, value: Int, armed: Int, parts: [shared3.MovedPart], depth: Int, members_only: Bool, span: foundation.Span) {
+    // The bits are distinct, so their sums are their unions.
+    ^exact: 0
+    ^below: 0
+    loop part in parts {
+        if part.path.len() == depth { exact += part_bit(part.bit) } else {
+            below += part_bit(part.bit)
+        }
+    }
+    zero: shared3.word_const(^m, ^b, 0)
+    if exact != 0 {
+        mask: shared3.word_const(^m, ^b, exact)
+        moved: shared3.word_op(p, ^m, ^b, shared3.Op2.BitAnd, armed, mask)
+        intact: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, moved, zero)
+        shared3.open_if(^b.f, intact, b.line)
+    }
+    glue: shared3.close_glue2(^m, p, ^b, row, members_only, span)
+    if below == 0 {
+        if glue >= 0 { shared3.close_call(^b, glue, value) }
+    } else {
+        mask: shared3.word_const(^m, ^b, below)
+        moved: shared3.word_op(p, ^m, ^b, shared3.Op2.BitAnd, armed, mask)
+        untouched: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, moved, zero)
+        shared3.open_if(^b.f, untouched, b.line)
+        if glue >= 0 { shared3.close_call(^b, glue, value) }
+        shared3.else2(^b.f, b.line)
+        close_parts(^m, p, ^b, row, value, parts, depth, armed, span)
+        shared3.end2(^b.f, b.line)
+    }
+    if exact != 0 { shared3.end2(^b.f, b.line) }
+}
+
+// The IR function closing what is left of a value of type row `row` once
+// some of `parts` moved out of it: (value, armed) with its variable's
+// `armed` word (IRClose), only its members when `members_only`.
+part_close_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, members_only: Bool, parts: [shared3.MovedPart]) -> Int {
+    span: foundation.Span{start: 0, end: 0}
+    ^key: "#close.parts<{shared3.row_key2(m, row)}|{members_only}"
+    loop part in parts {
+        key = "{key}|{part.bit}"
+        loop step in part.path { key = "{key}:{step.selector}/{step.offset}" }
+    }
+    key = "{key}>"
+    known: names.name_column_value(m.close_glue_keys, m.close_glue, key) ?? -3
+    if known == -2 {
+        message: shared3.failed_helper_message(m, key)
+        shared3.fail(^b, span, message)
+        return -1
+    }
+    if known != -3 { return known }
+    id: shared3.reserve_slot(^m, key)
+    names.name_column_set(^m.close_glue_keys, ^m.close_glue, key, id)
+    ^a: shared3.builder_new(shared3.hashed_function(^m, "close", key, "jet_ir_close_", "", 0))
+    value: shared3.new_slot(^a, row, shared3.SlotKind.Param, shared3.intern_name(^m, "value"))
+    armed: shared3.new_slot(^a, shared3.word_row2(^m), shared3.SlotKind.Param, shared3.intern_name(^m, "armed"))
+    close_partial(^m, p, ^a, row, value, armed, parts, 0, members_only, span)
+    if a.error != "" {
+        shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line)
+        m.functions[id] = a.f.move()
+        names.name_column_set(^m.close_glue_keys, ^m.close_glue, key, -2)
+        shared3.helper_failed(^m, key, a.error)
+        shared3.fail(^b, span, a.error)
+        return -1
+    }
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
+    m.functions[id] = a.f.move()
+    id
+}
+
+// `result` is what a builtin that only reads `subject` returns
+// (`make().keys()`, `make_set().has(x)`), and `subject` is a fresh Map or
+// Set that ends with the read: now when the result is a scalar or a value
+// of its own, else as a part read off it (ir_end_read_base).
+end_builtin_receiver: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, subject: Int, result: Int, span: foundation.Span) -> Int {
+    if result >= 0 && !b.fresh[result] && shared3.has_drop2(m, b, result) {
+        return shared3.end_read_base(^m, p, ^b, subject, result, span)
+    }
+    if b.views.get(subject) == None && !shared3.lent2(b, subject) { shared3.release3(m, ^b, subject) }
+    result
+}
+
+// The latest b.places row of `slot`, -1 for none.
+place_index: fn(b: shared3.Builder, slot: Int) -> Int {
+    ^index: b.places.len() - 1
+    loop index >= 0 {
+        if b.places[index].slot == slot { return index }
+        index -= 1
+    }
+    -1
+}
+
+// The closing variable whose value the value in `slot` was read out of, and
+// the path to it (root -1: none).
+place_path: fn(b: shared3.Builder, slot: Int) -> PlacePath {
+    ^steps: [shared3.PartStep]{}
+    ^at: slot
+    loop !shared3.closes2(b, at) {
+        index: place_index(b, at)
+        if index < 0 || steps.len() > b.places.len() {
+            return PlacePath{root: -1, path: [shared3.PartStep]{}}
+        }
+        steps.push(b.places[index].step)
+        at = b.places[index].parent
+    }
+    ^path: [shared3.PartStep]{}
+    ^index: steps.len() - 1
+    loop index >= 0 {
+        path.push(steps[index])
+        index -= 1
+    }
+    PlacePath{root: at, path: path}
+}
+
+path_same: fn(a: [shared3.PartStep], b: [shared3.PartStep]) -> Bool {
+    a.len() == b.len() && path_starts(a, b)
+}
+
+// Whether `path` begins with the steps of `prefix`.
+path_starts: fn(path: [shared3.PartStep], prefix: [shared3.PartStep]) -> Bool {
+    if prefix.len() > path.len() { return false }
+    loop index in 0..<prefix.len() {
+        if !step_same(path[index], prefix[index]) { return false }
+    }
+    true
+}
+
+// The bit of the part at `path` of the closing variable `root`'s value,
+// given one when it is the first move out of that part; -1 past
+// IR_CLOSE_PARTS.
+moved_bit: fn(b: ^shared3.Builder, root: Int, path: [shared3.PartStep]) -> Int {
+    ^count: 0
+    loop part in b.moved {
+        if part.root != root { skip }
+        count += 1
+        if path_same(part.path, path) { return part.bit }
+    }
+    if count >= CLOSE_PARTS {
+        shared3.fail(^b, foundation.Span{start: 0, end: 0}, "more than {CLOSE_PARTS} parts moved out of one closing variable")
+        return -1
+    }
+    b.moved.push(shared3.MovedPart{root: root, path: path.copy(), bit: count + 1})
+    count + 1
+}
+
+// Both a by-value copy and a uniqueness copy start with an empty owned
+// buffer. Publish a longer prefix only after that element's fixup succeeds.
+priv ir_copy_buffer: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, entry: Int, replica: Int, data: Int, bytes: Int, length: Int) {
+    fix: shared3.copy_needs(^m, p, entry)
+    ^partial: -1
+    if m.stop_points && !b.stopping && (fix || shared3.route_can_stop(m, "jet_rt_mem_move")) {
+        partial = shared3.temp2(m, ^b, row)
+        shared3.emit2(^b.f, shared3.Op2.StackAddress, partial, m.types[row].size, 8, -1, b.line)
+        zero: shared3.word_const(^m, ^b, 0)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, partial, 0, zero, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, partial, 8, length, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, partial, 16, replica, b.line)
+        shared3.hold_statement_guard(^b, partial, -1, true)
+    }
+    _: shared3.runtime3(^m, ^b, "jet_rt_mem_move", [Int]{replica, data, bytes}, -1)
+    if fix {
+        index: shared3.count_open(p, ^m, ^b, length)
+        address: shared3.element_address(p, ^m, ^b, replica, index, shared3.list_stride(m, entry))
+        shared3.copy_fixup_at(^m, p, ^b, entry, address, 0)
+        if partial >= 0 {
+            one: shared3.word_const(^m, ^b, 1)
+            completed: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, index, one)
+            shared3.emit2(^b.f, shared3.Op2.Store, -1, partial, 0, completed, b.line)
+        }
+        shared3.count_close(p, ^m, ^b, index)
+    }
+    if partial >= 0 { _: b.statement_guards.pop() }
+}
+
+shared3: module {
 // The element row of a type row whose value is a List-shaped buffer header
-// (a List, a View, a Map's entries), None for any other.
-ir_buffer_element: fn(m: ^IRModule, p: IRProgram, row: Int) -> Int? {
+// (a List or a View), None for any other.
+buffer_element: fn(m: ^Module, p: Program, row: Int) -> Int? {
     if m.types[row].kind != .Aggregate { return None }
-    ty: ir_untag(m, p, ir_row_ty(m, p, row))
-    view_el: ir_view_element(m, p, ty)
-    element: if ir_type_view(m, p, ty) == .List(el) { el } else if !type_is_none(view_el) { view_el } else { ir_map_entry_type(^m, p, ty) }
-    if !type_is_none(element) { return ir_value_type(^m, p, element) }
+    ty: untag2(m, p, row_ty2(m, p, row))
+    view_el: view_element(m, p, ty)
+    element: if type_view2(m, p, ty) == .List(el) { el } else { view_el }
+    if !foundation.type_is_none(element) { return value_type2(^m, p, element) }
     None
 }
 
 // The inline members of a tuple or struct type row, None for any other.
-ir_inline_members: fn(m: ^IRModule, p: IRProgram, row: Int) -> [IRMember]? {
+inline_members: fn(m: ^Module, p: Program, row: Int) -> [Member]? {
     if m.types[row].kind != .Aggregate { return None }
-    ty: ir_untag(m, p, ir_row_ty(m, p, row))
-    if ir_type_view(m, p, ty) == .Tuple(fields) { return ir_tuple_members(^m, p, fields) }
-    if ir_native_carrier(^m, p, ty) { return None }
-    name: ir_nominal_name(m, p, ty) ?? return None
-    definition: ir_type_def(p, name) ?? return None
+    ty: untag2(m, p, row_ty2(m, p, row))
+    if type_view2(m, p, ty) == .Tuple(fields) { return tuple_members2(^m, p, fields) }
+    if native_carrier(^m, p, ty) { return None }
+    name: nominal_name(m, p, ty) ?? return None
+    definition: type_def(p, name) ?? return None
     if p.types[definition].kind == .Struct(_, _) {
-        return ir_struct_members(^m, p, definition, ir_type_args(m, p, ty))
+        return struct_members(^m, p, definition, type_args2(m, p, ty))
     }
     None
 }
@@ -32,198 +1295,237 @@ ir_inline_members: fn(m: ^IRModule, p: IRProgram, row: Int) -> [IRMember]? {
 // with its source: a counted buffer (retained), a value with a runtime
 // clone, or a recursive edge's wrapper box, which is its holder's own. A
 // View windows its owner's buffer and shares it uncounted.
-ir_copy_needs: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
+copy_needs: fn(m: ^Module, p: Program, row: Int) -> Bool {
     if m.types[row].clone.id != U32{0} { return true }
     // An Atomic<Int> word owns its exact Int (ir_atomic_row).
-    if !type_is_none(ir_atomic_scalar(m, p, ir_row_ty(m, p, row))) { return m.types[row].drop.id != U32{0} }
+    if !foundation.type_is_none(atomic_scalar(m, p, row_ty2(m, p, row))) { return m.types[row].drop.id != U32{0} }
+    // A Lineage carrier's copy starts unminted (BuildLineage.jet).
+    if lineage_word(m, p, row_ty2(m, p, row)) { return true }
     if m.types[row].kind != .Aggregate { return false }
-    if ir_counted_entry(^m, p, row) != None { return true }
-    members: ir_inline_members(^m, p, row) ?? return false
+    // Core's `TableSlots<E>` owns a raw heap buffer (`mem.__table_slots_copy`).
+    if !foundation.type_is_none(table_slots_element(m, p, row_ty2(m, p, row))) { return true }
+    if counted_entry(^m, p, row) != None { return true }
+    members: inline_members(^m, p, row) ?? return false
     loop member in members {
-        if member.boxed || ir_copy_needs(^m, p, member.ty) { return true }
+        if member.boxed || copy_needs(^m, p, member.ty) { return true }
     }
     false
 }
 
 // Makes the byte copy at `at` of a value of the aggregate type row `row` an
-// owner of its own: each counted buffer gains an owner (the copy shares it
-// until a write makes it unique) and each value with a runtime clone is
-// cloned. A nested aggregate goes through its row's helper function, so every
-// row's copy is built once however often a type graph reaches it.
-ir_copy_fixup: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, at: Int) {
-    if !ir_copy_needs(^m, p, row) {
+// owner of its own: each buffer and recursive wrapper gets a fresh copy of
+// its own, and each value with a runtime clone is cloned. A nested aggregate
+// goes through its row's helper function, so every row's copy is built once
+// however often a type graph reaches it.
+copy_fixup: fn(m: ^Module, p: Program, b: ^Builder, row: Int, at: Int) {
+    if !copy_needs(^m, p, row) {
         return
     }
-    ir_copy_fixup_body(^m, p, ^b, row, at)
+    if text_row2(m, row) { return copy_fixup_body(^m, p, ^b, row, at) }
+    counted: counted_entry(^m, p, row) != None
+    if counted || !foundation.type_is_none(table_slots_element(m, p, row_ty2(m, p, row))) {
+        helper: copy_helper(^m, p, ^b, row)
+        if helper >= 0 {
+            start: args2(^b.f, [Int]{at})
+            emit2(^b.f, Op2.Call, -1, helper, start, 1, b.line)
+            // A standalone list copy has no enclosing owner yet. Its
+            // capacity stays zero until the helper commits the new buffer.
+            guarded: counted && m.stop_points && !b.stopping && b.fresh[at]
+            if guarded { hold_statement_guard(^b, at, -1, true) }
+            stop_check(^m, ^b)
+            if guarded { _: b.statement_guards.pop() }
+            return
+        }
+    }
+    copy_fixup_body(^m, p, ^b, row, at)
 }
 
-ir_copy_fixup_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, at: Int) {
-    ir_pool_mark_copy(^m, p, row)
-    if ir_text_row(m, row) {
-        // A String's byte copy names its source's owner: the clone reads all
-        // three words before it writes its own copy's value over them.
-        _: ir_runtime(^m, ^b, IR_TEXT_CLONE, [Int]{at, at}, -1)
-        return
-    }
-    if !type_is_none(ir_atomic_scalar(m, p, ir_row_ty(m, p, row))) {
-        // Sema keeps Atomic non-Clone; a byte copy the builder makes of a
-        // moved holder publishes its own owner of the exact Int, so the
-        // copy and its source never drop one word twice.
-        int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
-        value: ir_runtime(^m, ^b, "jet_rt_atomic_int_load", [Int]{at}, int_row)
-        b.fresh[value] = false
-        _: ir_runtime(^m, ^b, "jet_rt_atomic_int_init", [Int]{at, value}, -1)
-        return
-    }
-    if ir_counted_entry(^m, p, row) != None {
-        // A frozen buffer (capacity 0: static, read window, empty) and a write
-        // window (capacity -1) have no owners.
-        capacity: ir_load_word(p, ^m, ^b, at, 8)
-        zero: ir_word_const(^m, ^b, 0)
-        counted: ir_bool_op(p, ^m, ^b, IROp.Gt, capacity, zero)
-        ir_open_if(^b.f, counted, b.line)
-        data: ir_load_word(p, ^m, ^b, at, 16)
-        _: ir_runtime(^m, ^b, "jet_rt_block_retain", [Int]{data}, -1)
-        ir_end(^b.f, b.line)
-        // A frozen List may be a read window a read `[T]` parameter was lent
-        // (a `View<T>` passes as the List header it reads), so its copy takes
-        // a buffer of its own (ir_unique_helper) and never outlives the
-        // storage the window reads. An empty one stays as it is.
-        if ir_move_list(m, p, row) {
-            helper: ir_unique_helper(^m, p, ^b, row)
-            if helper >= 0 {
-                frozen: ir_bool_op(p, ^m, ^b, IROp.Eq, capacity, zero)
-                ir_open_if(^b.f, frozen, b.line)
-                start: ir_args(^b.f, [Int]{at})
-                _: ir_emit(^b.f, IROp.Call, -1, helper, start, 1, b.line)
-                ir_end(^b.f, b.line)
-            }
+// A struct's recursive edge (`member`, boxed) holds its value in a uniquely
+// owned wrapper box: a copy allocates a fresh wrapper box and recursively
+// copies its payload (no COW sharing).
+wrapper_copy: fn(p: Program, m: ^Module, b: ^Builder, at: Int, member: Member) {
+    pointer_row: pointer_row2(^m)
+    wrapper: temp2(m, ^b, pointer_row)
+    emit2(^b.f, Op2.Load, wrapper, at, member.offset, -1, b.line)
+    present: option_is_some(p, ^m, ^b, wrapper)
+    open_if(^b.f, present, b.line)
+    width: align8(m.types[member.ty].size)
+    replica: wrapper_alloc(^m, p, ^b, width, -1, member.ty)
+    emit2(^b.f, Op2.CopyBytes, -1, replica, wrapper, width, b.line)
+    ^guarded: false
+    if copy_needs(^m, p, member.ty) && m.stop_points && !b.stopping {
+        free_glue: wrapper_free_helper(^m, p, ^b, member.ty)
+        if free_glue >= 0 {
+            hold_statement_guard(^b, replica, free_glue, false)
+            guarded = true
         }
-        // A key order's function value gains the copy as an owner.
-        if ir_ordered_header(m, p, row) {
-            order: ir_load_word(p, ^m, ^b, at, 24)
-            keyed: ir_bool_op(p, ^m, ^b, IROp.Ne, order, zero)
-            ir_open_if(^b.f, keyed, b.line)
-            _: ir_runtime(^m, ^b, "jet_rt_native_closure_retain", [Int]{order}, -1)
-            ir_end(^b.f, b.line)
-        }
-        return
     }
-    members: ir_inline_members(^m, p, row) ?? return
-    loop member in members {
-        if member.boxed {
-            ir_wrapper_copy(p, ^m, ^b, at, member)
-            skip
-        }
-        if !ir_copy_needs(^m, p, member.ty) { skip }
-        ir_copy_fixup_at(^m, p, ^b, member.ty, at, member.offset)
-    }
+    copy_fixup_at(^m, p, ^b, member.ty, replica, 0)
+    if guarded { _: b.statement_guards.pop() }
+    emit2(^b.f, Op2.Store, -1, at, member.offset, replica, b.line)
+    end2(^b.f, b.line)
 }
 
-// A struct's recursive edge (`member`, boxed) holds its value in a counted
-// wrapper box: the byte copy at `at` is one more owner of it, and a write
-// first makes it its holder's own (ir_wrapper_unique), as a List's buffer.
-ir_wrapper_copy: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, at: Int, member: IRMember) {
-    pointer_row: ir_pointer_row(^m)
-    wrapper: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.Load, wrapper, at, member.offset, -1, b.line)
-    present: ir_option_is_some(p, ^m, ^b, wrapper)
-    ir_open_if(^b.f, present, b.line)
-    _: ir_runtime(^m, ^b, "jet_rt_block_retain", [Int]{wrapper}, -1)
-    ir_end(^b.f, b.line)
-}
-
-// The wrapper of recursive edge `member` of the aggregate at `base`, its
-// holder's own before a write through it: a sole owner's comes back as is;
-// a shared one (or a static one) is copied, the copy's value gaining an
-// owner, stored back, and the old wrapper loses an owner.
-ir_wrapper_unique: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, member: IRMember) -> Int {
-    pointer_row: ir_pointer_row(^m)
-    holder: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.Load, holder, base, member.offset, -1, b.line)
-    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-    sole: ir_runtime(^m, ^b, "jet_rt_block_unique", [Int]{holder}, bool_row)
-    ir_open_if(^b.f, sole, b.line)
-    ir_else(^b.f, b.line)
-    width: ir_align8(m.types[member.ty].size)
-    replica: ir_box_replica(p, ^m, ^b, width, holder, pointer_row)
-    ir_emit(^b.f, IROp.CopyBytes, -1, replica, holder, width, b.line)
-    ir_emit(^b.f, IROp.Store, -1, base, member.offset, replica, b.line)
-    ir_copy_fixup_at(^m, p, ^b, member.ty, replica, 0)
-    _: ir_runtime(^m, ^b, "jet_rt_block_release", [Int]{holder}, bool_row)
-    ir_emit(^b.f, IROp.Move, holder, replica, -1, -1, b.line)
-    ir_end(^b.f, b.line)
+// The wrapper of recursive edge `member` of the aggregate at `base`, made
+// writable before a write through it: a heap-owned wrapper comes back as is;
+// a read-only static wrapper is copied onto the heap and stored back.
+wrapper_unique: fn(m: ^Module, p: Program, b: ^Builder, base: Int, member: Member) -> Int {
+    pointer_row: pointer_row2(^m)
+    holder: temp2(m, ^b, pointer_row)
+    emit2(^b.f, Op2.Load, holder, base, member.offset, -1, b.line)
+    bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    sole: runtime3(^m, ^b, "jet_rt_block_unique", [Int]{holder}, bool_row)
+    open_if(^b.f, sole, b.line)
+    else2(^b.f, b.line)
+    width: align8(m.types[member.ty].size)
+    replica: box_replica(p, ^m, ^b, width, holder, pointer_row)
+    emit2(^b.f, Op2.CopyBytes, -1, replica, holder, width, b.line)
+    ^guarded: false
+    if copy_needs(^m, p, member.ty) && m.stop_points && !b.stopping {
+        free_glue: wrapper_free_helper(^m, p, ^b, member.ty)
+        if free_glue >= 0 {
+            hold_statement_guard(^b, replica, free_glue, false)
+            guarded = true
+        }
+    }
+    copy_fixup_at(^m, p, ^b, member.ty, replica, 0)
+    if guarded { _: b.statement_guards.pop() }
+    emit2(^b.f, Op2.Store, -1, base, member.offset, replica, b.line)
+    emit2(^b.f, Op2.Move, holder, replica, -1, -1, b.line)
+    end2(^b.f, b.line)
     holder
+}
+
+// Frees a recursive edge's wrapper box holding a value of type row `ty_row`
+// without dropping its payload: used on a stop edge while the wrapper's
+// copied payload is still being fixed up.
+wrapper_free_helper: fn(m: ^Module, p: Program, b: ^Builder, ty_row: Int) -> Int {
+    helper_key: "#wrapper.free<{row_key2(m, ty_row)}>"
+    known: keyed_function(m, helper_key) ?? -1
+    if known >= 0 { return known }
+    id: reserve_slot(^m, helper_key)
+    ^a: builder_new(hashed_function(^m, "wrapper.free", helper_key, "jet_ir_wrapper_free_", "", 0))
+    a.stopping = true
+    pointer_row: pointer_row2(^m)
+    wrapper: new_slot(^a, pointer_row, SlotKind.Param, intern_name(^m, "wrapper"))
+    width: align8(m.types[ty_row].size)
+    bytes: word_const(^m, ^a, width)
+    free2(p, ^m, ^a, wrapper, bytes)
+    last_helper_finish(^m, ^b, a, id, helper_key)
+}
+
+// Releases a recursive edge's wrapper box holding a value of type row
+// `ty_row` (dropping the payload and freeing the box on last owner): used on
+// a stop edge after a wrapper has been fixed up while later members are
+// still being copied.
+wrapper_drop_helper: fn(m: ^Module, p: Program, b: ^Builder, ty_row: Int) -> Int {
+    helper_key: "#wrapper.drop<{row_key2(m, ty_row)}>"
+    known: keyed_function(m, helper_key) ?? -1
+    if known >= 0 { return known }
+    id: reserve_slot(^m, helper_key)
+    ^a: builder_new(hashed_function(^m, "wrapper.drop", helper_key, "jet_ir_wrapper_drop_", "", 0))
+    a.stopping = true
+    pointer_row: pointer_row2(^m)
+    wrapper: new_slot(^a, pointer_row, SlotKind.Param, intern_name(^m, "wrapper"))
+    present: option_is_some(p, ^m, ^a, wrapper)
+    open_if(^a.f, present, a.line)
+    bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    last: runtime3(^m, ^a, "jet_rt_block_release", [Int]{wrapper}, bool_row)
+    open_if(^a.f, last, a.line)
+    if glue_drops(m, ty_row) {
+        value: load_at(m, ^a, wrapper, 0, ty_row)
+        emit2(^a.f, Op2.Drop, -1, value, -1, -1, a.line)
+    }
+    width: align8(m.types[ty_row].size)
+    bytes: word_const(^m, ^a, width)
+    free2(p, ^m, ^a, wrapper, bytes)
+    end2(^a.f, a.line)
+    end2(^a.f, a.line)
+    last_helper_finish(^m, ^b, a, id, helper_key)
 }
 
 // The drop of a struct's recursive edge (`member`, boxed) at `at`: the
 // wrapper loses an owner, and its last owner drops the value and frees it.
 // A static struct's wrapper carries an immortal count word, so it is never
 // freed.
-ir_wrapper_drop: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, at: Int, member: IRMember) {
-    pointer_row: ir_pointer_row(^m)
-    wrapper: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.Load, wrapper, at, member.offset, -1, b.line)
-    present: ir_option_is_some(p, ^m, ^b, wrapper)
-    ir_open_if(^b.f, present, b.line)
-    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-    last: ir_runtime(^m, ^b, "jet_rt_block_release", [Int]{wrapper}, bool_row)
-    ir_open_if(^b.f, last, b.line)
-    if ir_glue_drops(m, member.ty) {
-        value: ir_load_at(m, ^b, wrapper, 0, member.ty)
-        ir_emit(^b.f, IROp.Drop, -1, value, -1, -1, b.line)
+wrapper_drop: fn(p: Program, m: ^Module, b: ^Builder, at: Int, member: Member) {
+    pointer_row: pointer_row2(^m)
+    wrapper: temp2(m, ^b, pointer_row)
+    emit2(^b.f, Op2.Load, wrapper, at, member.offset, -1, b.line)
+    present: option_is_some(p, ^m, ^b, wrapper)
+    open_if(^b.f, present, b.line)
+    bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    last: runtime3(^m, ^b, "jet_rt_block_release", [Int]{wrapper}, bool_row)
+    open_if(^b.f, last, b.line)
+    if glue_drops(m, member.ty) {
+        value: load_at(m, ^b, wrapper, 0, member.ty)
+        emit2(^b.f, Op2.Drop, -1, value, -1, -1, b.line)
     }
-    width: ir_align8(m.types[member.ty].size)
-    bytes: ir_word_const(^m, ^b, width)
-    ir_free(p, ^m, ^b, wrapper, bytes)
-    ir_end(^b.f, b.line)
-    ir_end(^b.f, b.line)
+    width: align8(m.types[member.ty].size)
+    bytes: word_const(^m, ^b, width)
+    free2(p, ^m, ^b, wrapper, bytes)
+    end2(^b.f, b.line)
+    end2(^b.f, b.line)
 }
 
 // ---------------------------------------------------------------------------
-// Counted buffers: a List, Map, Set or PriorityQueue header owns its buffer
-// through the runtime's count word (Refcount.jet). A copy retains the buffer,
-// a write first makes it unique, and the last owner's drop drops the elements
-// and frees it. A buffer of capacity 0 is frozen (a static, a read window, an
+// Counted buffers: a List header owns its buffer through the
+// runtime's count word (Refcount.jet). A copy retains the buffer, a write
+// first makes it unique, and the last owner's drop drops the elements and
+// frees it. A buffer of capacity 0 is frozen (a static, a read window, an
 // empty header) and one of capacity -1 is a write window over an owner's
 // range; neither is counted or freed.
 
 // The element row of a type row whose value is a counted buffer header,
 // None for any other (a View shares its owner's buffer uncounted).
-ir_counted_entry: fn(m: ^IRModule, p: IRProgram, row: Int) -> Int? {
+counted_entry: fn(m: ^Module, p: Program, row: Int) -> Int? {
     if m.types[row].kind != .Aggregate { return None }
-    ty: ir_untag(m, p, ir_row_ty(m, p, row))
-    if ir_type_view(m, p, ty) == .List(element) { return ir_value_type(^m, p, element) }
-    entry: ir_map_entry_type(^m, p, ty)
-    if !type_is_none(entry) { return ir_value_type(^m, p, entry) }
-    set_el: ir_set_element(m, p, ty)
-    if !type_is_none(set_el) && ir_bit_set_def(m, p, ty) == None {
-        return ir_value_type(^m, p, set_el)
-    }
-    element2: ir_priority_queue_element(m, p, ty)
-    if !type_is_none(element2) { return ir_value_type(^m, p, element2) }
+    ty: untag2(m, p, row_ty2(m, p, row))
+    if type_view2(m, p, ty) == .List(element) { return value_type2(^m, p, element) }
     None
 }
 
 // The drop routine key of an aggregate type row: the module function its
 // glue is built as (ir_drop_glues), named by the row's content key.
-ir_drop_key: fn(m: IRModule, row: Int) -> String { "#drop<{ir_row_key(m, row)}>" }
+drop_key2: fn(m: Module, row: Int) -> String { "#drop<{row_key2(m, row)}>" }
 
 // ir_drop_key of `row`, a name of `m`.
-ir_drop_name: fn(m: ^IRModule, row: Int) -> Name {
-    key: ir_drop_key(m, row)
-    ir_name_of(^m, key)
+drop_name: fn(m: ^Module, row: Int) -> names.Name {
+    key: drop_key2(m, row)
+    name_of(^m, key)
 }
 
 // The function name of a row's last-owner routine (ir_box_last_helper,
-// ir_buffer_last_helper): what a drop does once the count reaches zero.
-// Inlining never takes one (OptInline.jet).
-IR_LAST_OWNER: "last"
+// ir_buffer_last_helper, BuildTraits.jet ir_trait_last_helper): what a drop
+// does once the count reaches zero. Inlining never takes one (OptInline.jet).
+LAST_OWNER: "last"
+
+// The key of the last-owner routine of kind `kind` (`box`, `buffer` or
+// `trait`) for type row `row`, named by the row's content key.
+last_key2: fn(m: Module, kind: String, row: Int) -> String { "#{kind}.last<{row_key2(m, row)}>" }
+
+// Per function key (an id of `m.names`), the type row whose drop glue
+// (ir_drop_key) or last-owner routine (ir_last_key) that key names: a
+// debugger names the code by the type it serves (X64Module.jet
+// ir_x64_glue_name).
+glue_rows: fn(m: Module) -> [Int:Int] {
+    ^rows: [Int:Int]{}
+    lasts: interned_name(m, LAST_OWNER) != None
+    loop (row, ty) in m.types {
+        if ty.drop == names.name_empty() { skip }
+        rows[Int{ty.drop.id}] = row
+        if !lasts { skip }
+        loop kind in ([String]{"box", "buffer", "trait"}) {
+            if interned_name(m, last_key2(m, kind, row)) == .Val(id) { rows[id] = row }
+        }
+    }
+    rows
+}
 
 // `row`, a counted buffer header's row, drops through its glue.
-ir_mark_counted: fn(m: ^IRModule, row: Int) -> Int {
+mark_counted: fn(m: ^Module, row: Int) -> Int {
     if m.types[row].drop.id != U32{0} { return row }
-    m.types[row].drop = ir_drop_name(^m, row)
+    m.types[row].drop = drop_name(^m, row)
     row
 }
 
@@ -232,18 +1534,18 @@ ir_mark_counted: fn(m: ^IRModule, row: Int) -> Int {
 // an exact Int). A value that only moves (a file or socket handle) can be
 // read out of its holder by a move the holder does not track, so the
 // holder leaves it to the reader.
-ir_glue_drops: fn(m: IRModule, row: Int) -> Bool {
+glue_drops: fn(m: Module, row: Int) -> Bool {
     if m.types[row].drop.id == U32{0} { return false }
     m.types[row].kind == .Aggregate || m.types[row].clone.id != U32{0}
 }
 
 // `row`, a tuple or struct row, drops through its glue when an inline
 // member is dropped with it or a recursive edge's wrapper is its own.
-ir_mark_members: fn(m: ^IRModule, row: Int, members: [IRMember]) -> Int {
+mark_members: fn(m: ^Module, row: Int, members: [Member]) -> Int {
     if m.types[row].drop.id != U32{0} { return row }
     loop member in members {
-        if member.boxed || ir_glue_drops(m, member.ty) {
-            m.types[row].drop = ir_drop_name(^m, row)
+        if member.boxed || glue_drops(m, member.ty) {
+            m.types[row].drop = drop_name(^m, row)
             return row
         }
     }
@@ -258,83 +1560,66 @@ ir_mark_members: fn(m: ^IRModule, row: Int, members: [IRMember]) -> Int {
 // box.
 
 // The clone key of a box row: a copy retains the box (ir_clone).
-ir_box_share: fn() -> String { "#box.share" }
+box_share: fn() -> String { "#box.share" }
 
 // `row`, a box row, drops through its glue and copies by sharing.
-ir_mark_box: fn(m: ^IRModule, row: Int) -> Int {
+mark_box: fn(m: ^Module, row: Int) -> Int {
     if m.types[row].drop.id == U32{0} {
-        m.types[row].drop = ir_drop_name(^m, row)
-        m.types[row].clone = ir_name_of(^m, ir_box_share())
+        m.types[row].drop = drop_name(^m, row)
+        m.types[row].clone = name_of(^m, box_share())
     }
     row
 }
 
-ir_box_row: fn(m: IRModule, row: Int) -> Bool { ir_name(m, m.types[row].clone) == ir_box_share() }
+box_row2: fn(m: Module, row: Int) -> Bool { name2(m, m.types[row].clone) == box_share() }
 
 // One payload shape of a box: the members it holds while its selector word
 // at byte 0 is `selector` (-1: an Option's payload, held by every box).
-IRBoxShape: struct {
+BoxShape: struct {
     selector: Int,
-    members: [IRMember],
+    members: [Member],
 }
 
 // The payload shapes of the box row `row` (Option: payload at 0; Result:
 // Ok 1 / Err 0 with the payload at 8; enum and union: each variant's
 // members); None when one does not lay out.
-ir_box_shapes: fn(m: ^IRModule, p: IRProgram, row: Int) -> [IRBoxShape]? {
-    ty: ir_untag(m, p, ir_row_ty(m, p, row))
-    ^shapes: [IRBoxShape]{}
-    if ir_type_view(m, p, ty) == .Option(inner) {
-        inner_row: ir_value_type(^m, p, inner) ?? return None
-        shapes.push(IRBoxShape{selector: -1, members: ir_box_payload(^m, inner_row, 0)})
+box_shapes: fn(m: ^Module, p: Program, row: Int) -> [BoxShape]? {
+    ty: untag2(m, p, row_ty2(m, p, row))
+    ^shapes: [BoxShape]{}
+    if type_view2(m, p, ty) == .Option(inner) {
+        inner_row: value_type2(^m, p, inner) ?? return None
+        shapes.push(BoxShape{selector: -1, members: box_payload(^m, inner_row, 0)})
         return Val(shapes)
     }
-    if ir_type_view(m, p, ty) == .Result(ok, err) {
-        ok_row: ir_value_type(^m, p, ok) ?? return None
-        err_row: ir_value_type(^m, p, err) ?? return None
+    if type_view2(m, p, ty) == .Result(ok, err) {
+        ok_row: value_type2(^m, p, ok) ?? return None
+        err_row: value_type2(^m, p, err) ?? return None
         // A view Result's Ok is its allocator's (ir_view_result).
-        ok_members: if ir_allocator_view_type(m, p, ok) { [IRMember]{} } else { ir_box_payload(^m, ok_row, 8) }
-        shapes.push(IRBoxShape{selector: 1, members: ok_members})
-        shapes.push(IRBoxShape{selector: 0, members: ir_box_payload(^m, err_row, 8)})
+        ok_members: if allocator_view_type(m, p, ok) { [Member]{} } else { box_payload(^m, ok_row, 8) }
+        shapes.push(BoxShape{selector: 1, members: ok_members})
+        shapes.push(BoxShape{selector: 0, members: box_payload(^m, err_row, 8)})
         return Val(shapes)
     }
-    definition: ir_enum_def(m, p, row) ?? return None
+    definition: enum_def(m, p, row) ?? return None
     if p.types[definition].kind == .Enum(variants, _) {
-        args: ir_row_args(m, p, row)
+        args: row_args(m, p, row)
         loop index in 0..<variants.len() {
-            members: ir_variant_members(^m, p, definition, args, index) ?? return None
-            shapes.push(IRBoxShape{selector: index, members: members})
+            members: variant_members(^m, p, definition, args, index) ?? return None
+            shapes.push(BoxShape{selector: index, members: members})
         }
     }
     Val(shapes)
-}
-
-ir_box_payload: fn(m: ^IRModule, row: Int, offset: Int) -> [IRMember] {
-    ^members: [IRMember]{}
-    if m.types[row].kind != .Unit { members.push(IRMember{name: ir_name_of(^m, "value"), offset: offset, ty: row}) }
-    members
-}
-
-// The end of the last of `members`' bytes, by `m`'s rows (a boxed member, or
-// one without a row, is a word).
-ir_members_end: fn(m: IRModule, members: [IRMember]) -> Int {
-    ^end: 0
-    loop member in members {
-        size: if member.boxed || member.ty < 0 { 8 } else { m.types[member.ty].size }
-        if member.offset + size > end { end = member.offset + size }
-    }
-    end
 }
 
 // The variants of every enum, union, Option and Result row of `m` not
 // described yet (IRModule.debug_variants), for their DWARF types. A part's
 // build runs it once its functions are built and before their drop glue,
 // so a row it lays out gets its glue too.
-ir_debug_variants: fn(m: ^IRModule, p: IRProgram) {
+debug_variants: fn(m: ^Module, p: Program) {
     ^row: 0
     loop row < m.types.len() {
         if m.debug_variants.get(row) == None {
-            found: ir_debug_variants_of(^m, p, row)
+            found: debug_variants_of(^m, p, row)
             if found.count > 0 {
                 m.debug_variants[row] = m.variant_lists.len()
                 m.variant_lists.push(found)
@@ -344,110 +1629,33 @@ ir_debug_variants: fn(m: ^IRModule, p: IRProgram) {
     }
 }
 
-// The variants of type row `row` as its layout holds them (ir_box_shapes,
-// ir_option_none_word), added to `m.variants`; none when it is no enum,
-// union, Option or Result, or a payload does not lay out.
-ir_debug_variants_of: fn(m: ^IRModule, p: IRProgram, row: Int) -> IRDebugVariants {
-    none: IRDebugVariants{selector: IRDebugSelector.Word, first: 0, count: 0}
-    ty: ir_untag(m, p, ir_row_ty(m, p, row))
-    if ir_type_view(m, p, ty) == .Option(inner) {
-        payload: ir_value_type(^m, p, inner) ?? return none
-        ^members: [IRMember]{}
-        if m.types[payload].kind != .Unit {
-            members.push(IRMember{name: name_empty(), offset: 0, ty: payload})
-        }
-        absent: IRDebugVariant{name: ir_name_of(^m, "None"), selector: ir_option_none_word(m, row), members: ir_member_list_add(^m, [IRMember]{}), end: 0}
-        end: ir_members_end(m, members)
-        present: IRDebugVariant{name: name_empty(), selector: -1, members: ir_member_list_add(^m, members), end: end}
-        // An inline Option's word or a nullable one's pointer is its value;
-        // a boxed one's value lies in its box.
-        inline: ir_option_inline(m, row) || m.types[row].option_null
-        selector: if inline { IRDebugSelector.Word } else { IRDebugSelector.Pointer }
-        return ir_debug_variants_add(^m, selector, [IRDebugVariant]{absent, present})
-    }
-    if ir_type_view(m, p, ty) == .Result(_, _) {
-        if !ir_box_row(m, row) { return none }
-        shapes: ir_box_shapes(^m, p, row) ?? return none
-        ^variants: [IRDebugVariant]{}
-        loop shape in shapes.move() {
-            ^members: shape.members.move()
-            loop at in 0..<members.len() { members[at].name = name_empty() }
-            name: ir_name_of(^m, if shape.selector == 1 { "Ok" } else { "Err" })
-            end: ir_members_end(m, members)
-            variants.push(IRDebugVariant{name: name, selector: shape.selector, members: ir_member_list_add(^m, members), end: end})
-        }
-        return ir_debug_variants_add(^m, IRDebugSelector.Box, variants)
-    }
-    definition: ir_enum_def(m, p, row) ?? return none
-    union: ir_type_view(m, p, ty) == .Union(_)
-    owner: p.types[definition].name
-    if p.types[definition].kind == .Enum(declared, _) {
-        ^variants: [IRDebugVariant]{}
-        if m.types[row].kind == .Word {
-            // A payload-free enum: its word is the variant index.
-            no_members: ir_member_list_add(^m, [IRMember]{})
-            loop (index, variant) in declared {
-                variants.push(IRDebugVariant{name: ir_name_of(^m, "{owner}.{variant.name}"), selector: index, members: no_members, end: 0})
-            }
-            return ir_debug_variants_add(^m, IRDebugSelector.Word, variants)
-        }
-        if !ir_box_row(m, row) { return none }
-        shapes: ir_box_shapes(^m, p, row) ?? return none
-        ^index: 0
-        loop shape in shapes.move() {
-            ^members: shape.members.move()
-            // A union's member, or a variant's one unnamed payload, is
-            // positional; shared enum fields always keep their names.
-            shared_count: p.types[definition].enum_fields.len()
-            positional: union || declared[index].payload == .Single(_)
-            if positional {
-                loop at in shared_count..<members.len() { members[at].name = name_empty() }
-            }
-            name: if union { name_empty() } else { ir_name_of(^m, "{owner}.{declared[index].name}") }
-            end: ir_members_end(m, members)
-            variants.push(IRDebugVariant{name: name, selector: index, members: ir_member_list_add(^m, members), end: end})
-            index += 1
-        }
-        return ir_debug_variants_add(^m, IRDebugSelector.Box, variants)
-    }
-    none
-}
-
-// `variants`, added to `m.variants` as one row's variants read through
-// `selector`.
-ir_debug_variants_add: fn(m: ^IRModule, selector: IRDebugSelector, variants: [IRDebugVariant]) -> IRDebugVariants {
-    first: m.variants.len()
-    loop variant in variants { m.variants.push(variant) }
-    IRDebugVariants{selector: selector, first: first, count: variants.len()}
-}
-
 // The bytes a box of row `row` was allocated with (ir_box_alloc sizes); for
 // an enum whose variants' boxes differ in size (ir_box_variant_sizes), the
 // widest variant's, which ir_box_size_slot narrows to a box's own.
-ir_box_bytes: fn(m: ^IRModule, p: IRProgram, row: Int) -> Int {
-    ty: ir_untag(m, p, ir_row_ty(m, p, row))
-    if ir_type_view(m, p, ty) == .Option(inner) { return ir_align8(ir_type_size(^m, p, inner)) }
-    if ir_type_view(m, p, ty) == .Result(ok, err) {
-        if ir_view_result(m, p, ty) { return ir_view_result_tail(^m, p, ty) + 8 }
-        ok_size: ir_type_size(^m, p, ok)
-        err_size: ir_type_size(^m, p, err)
-        return 8 + ir_align8(if ok_size > err_size { ok_size } else { err_size })
+box_bytes2: fn(m: ^Module, p: Program, row: Int) -> Int {
+    ty: untag2(m, p, row_ty2(m, p, row))
+    if type_view2(m, p, ty) == .Option(inner) { return align8(type_size2(^m, p, inner)) }
+    if type_view2(m, p, ty) == .Result(ok, err) {
+        if view_result(m, p, ty) { return view_result_tail(^m, p, ty) + 8 }
+        ok_size: type_size2(^m, p, ok)
+        err_size: type_size2(^m, p, err)
+        return 8 + align8(if ok_size > err_size { ok_size } else { err_size })
     }
-    definition: ir_enum_def(m, p, row) ?? return 8
-    args: ir_row_args(m, p, row)
-    ir_enum_box_size(^m, p, definition, args) ?? 8
+    definition: enum_def(m, p, row) ?? return 8
+    args: row_args(m, p, row)
+    enum_box_size(^m, p, definition, args) ?? 8
 }
 
 // The box size of each variant of the enum box row `row` when they differ
 // (ir_enum_variant_box_sizes), else none: ir_box_bytes sizes every box.
-ir_box_variant_sizes: fn(m: ^IRModule, p: IRProgram, row: Int) -> [Int] {
-    if ir_type_view(m, p, ir_untag(m, p, ir_row_ty(m, p, row))) == {
+box_variant_sizes: fn(m: ^Module, p: Program, row: Int) -> [Int] {
+    if type_view2(m, p, untag2(m, p, row_ty2(m, p, row))) == {
         .Option(_) | .Result(_, _) -> return [Int]{}
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    definition: ir_enum_def(m, p, row) ?? return [Int]{}
-    args: ir_row_args(m, p, row)
-    ir_enum_variant_box_sizes(^m, p, definition, args)
+    definition: enum_def(m, p, row) ?? return [Int]{}
+    args: row_args(m, p, row)
+    enum_variant_box_sizes(^m, p, definition, args)
 }
 
 // A fresh word slot holding the bytes the present box `boxed` of box row
@@ -455,10 +1663,10 @@ ir_box_variant_sizes: fn(m: ^IRModule, p: IRProgram, row: Int) -> [Int] {
 // boxes differ in size, its variant's from a read-only table of
 // ir_box_variant_sizes indexed by the box's discriminant. `sizes` is that
 // list.
-ir_box_size_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, boxed: Int, sizes: [Int]) -> Int {
+box_size_slot: fn(m: ^Module, p: Program, b: ^Builder, row: Int, boxed: Int, sizes: [Int]) -> Int {
     if sizes.len() == 0 {
-        size: ir_box_bytes(^m, p, row)
-        return ir_word_const(^m, ^b, size)
+        size: box_bytes2(^m, p, row)
+        return word_const(^m, ^b, size)
     }
     ^bytes: [U8]{}
     loop size in sizes {
@@ -468,234 +1676,96 @@ ir_box_size_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, boxed:
             rest = rest >> 8
         }
     }
-    word_row: ir_word_row(^m)
-    table: ir_temp(m, ^b, word_row)
-    ir_emit(^b.f, IROp.DataAddress, table, ir_intern_bytes(^m, bytes), -1, -1, b.line)
-    selector: ir_load_word(p, ^m, ^b, boxed, 0)
-    eight: ir_word_const(^m, ^b, 8)
-    offset: ir_word_op(p, ^m, ^b, IROp.Mul, selector, eight)
-    entry: ir_word_op(p, ^m, ^b, IROp.Add, table, offset)
-    ir_load_word(p, ^m, ^b, entry, 0)
-}
-
-// Whether a box shape member is dropped with the box: a recursive edge's
-// wrapper is the box's own; an inline member as any holder's (ir_glue_drops).
-ir_box_member_drops: fn(m: IRModule, member: IRMember) -> Bool {
-    member.boxed || ir_glue_drops(m, member.ty)
+    word_row: word_row2(^m)
+    table: temp2(m, ^b, word_row)
+    emit2(^b.f, Op2.DataAddress, table, intern_bytes(^m, bytes), -1, -1, b.line)
+    selector: load_word(p, ^m, ^b, boxed, 0)
+    eight: word_const(^m, ^b, 8)
+    offset: word_op(p, ^m, ^b, Op2.Mul, selector, eight)
+    entry: word_op(p, ^m, ^b, Op2.Add, table, offset)
+    load_word(p, ^m, ^b, entry, 0)
 }
 
 // Opens an If on the box `boxed` holding `shape` (its selector word); an
 // Option's single shape needs none (false).
-ir_box_shape_open: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, boxed: Int, shape: IRBoxShape) -> Bool {
+box_shape_open: fn(p: Program, m: ^Module, b: ^Builder, boxed: Int, shape: BoxShape) -> Bool {
     if shape.selector < 0 { return false }
-    stored: ir_load_word(p, ^m, ^b, boxed, 0)
-    selector: ir_word_const(^m, ^b, shape.selector)
-    active: ir_bool_op(p, ^m, ^b, IROp.Eq, stored, selector)
-    ir_open_if(^b.f, active, b.line)
+    stored: load_word(p, ^m, ^b, boxed, 0)
+    selector: word_const(^m, ^b, shape.selector)
+    active: bool_op(p, ^m, ^b, Op2.Eq, stored, selector)
+    open_if(^b.f, active, b.line)
     true
-}
-
-// The drop of the box at `at` (box row `row`): a null box holds nothing; the
-// last owner drops the active shape's members and frees it. A site keeps
-// only the release inline: a box with members to drop calls its one shared
-// last-owner routine (ir_box_last_helper).
-ir_box_drop_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, at: Int) {
-    shapes: ir_box_shapes(^m, p, row) ?? return ir_fail(^b, Span{start: 0, end: 0}, "drop of {ir_type_name(m, p, ir_row_ty(m, p, row))}")
-    present: ir_option_is_some(p, ^m, ^b, at)
-    ir_open_if(^b.f, present, b.line)
-    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-    last: ir_runtime(^m, ^b, "jet_rt_block_release", [Int]{at}, bool_row)
-    ir_open_if(^b.f, last, b.line)
-    if {
-        ir_box_shapes_drop(m, shapes) -> {
-            helper: ir_box_last_helper(^m, p, ^b, row, shapes)
-            ir_last_owner_call(^b, helper, [Int]{at})
-        }
-        else -> ir_box_free(^m, p, ^b, row, at)
-    }
-    ir_end(^b.f, b.line)
-    ir_end(^b.f, b.line)
-}
-
-// Whether any shape of a box holds a member dropped with it.
-ir_box_shapes_drop: fn(m: IRModule, shapes: [IRBoxShape]) -> Bool {
-    loop shape in shapes {
-        loop member in shape.members {
-            if ir_box_member_drops(m, member) { return true }
-        }
-    }
-    false
-}
-
-// The routine the last owner of a box of row `row` calls: it drops the
-// active shape's members and frees the box. Built once per row and never
-// inlined (OptInline.jet), so the drop sites share one copy.
-ir_box_last_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, shapes: [IRBoxShape]) -> Int {
-    helper_key: "#box.last<{ir_row_key(m, row)}>"
-    known: ir_keyed_function(m, helper_key) ?? -1
-    if known >= 0 { return known }
-    id: ir_reserve_slot(^m, helper_key)
-    ^a: ir_builder_new(ir_hashed_function(^m, IR_LAST_OWNER, helper_key, "jet_ir_last_", "", 0))
-    at: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "value"))
-    loop shape in shapes {
-        ^dropped: false
-        loop member in shape.members {
-            if ir_box_member_drops(m, member) { dropped = true }
-        }
-        if !dropped { skip }
-        opened: ir_box_shape_open(p, ^m, ^a, at, shape)
-        loop member in shape.members {
-            if !ir_box_member_drops(m, member) { skip }
-            if member.boxed {
-                pointer_row: ir_pointer_row(^m)
-                wrapper: ir_temp(m, ^a, pointer_row)
-                ir_emit(^a.f, IROp.Load, wrapper, at, member.offset, -1, a.line)
-                if ir_glue_drops(m, member.ty) {
-                    value: ir_load_at(m, ^a, wrapper, 0, member.ty)
-                    ir_emit(^a.f, IROp.Drop, -1, value, -1, -1, a.line)
-                }
-                size: m.types[member.ty].size
-                wrapper_bytes: ir_word_const(^m, ^a, ir_align8(size))
-                ir_free(p, ^m, ^a, wrapper, wrapper_bytes)
-                skip
-            }
-            value: ir_load_at(m, ^a, at, member.offset, member.ty)
-            ir_emit(^a.f, IROp.Drop, -1, value, -1, -1, a.line)
-        }
-        if opened { ir_end(^a.f, a.line) }
-    }
-    ir_box_free(^m, p, ^a, row, at)
-    ir_last_helper_finish(^m, ^b, a, id, helper_key)
-}
-
-ir_box_free: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, at: Int) {
-    sizes: ir_box_variant_sizes(^m, p, row)
-    bytes: ir_box_size_slot(^m, p, ^b, row, at, sizes)
-    ir_free(p, ^m, ^b, at, bytes)
 }
 
 // Stores the last-owner routine `a` built as function `id`; a build that
 // failed reports to the caller's builder `b` and leaves no routine (-1).
-ir_last_helper_finish: fn(m: ^IRModule, b: ^IRBuilder, a: ^^IRBuilder, id: Int, helper_key: String) -> Int {
+last_helper_finish: fn(m: ^Module, b: ^Builder, a: ^^Builder, id: Int, helper_key: String) -> Int {
     ^built: a.move()
     if built.error != "" {
-        ir_emit(^built.f, IROp.Unreachable, -1, -1, -1, -1, built.line)
+        emit2(^built.f, Op2.Unreachable, -1, -1, -1, -1, built.line)
         m.functions[id] = built.f.move()
-        ir_function_bind(^m, helper_key, -1)
-        ir_fail(^b, built.error_span, built.error)
+        function_bind(^m, helper_key, -1)
+        fail(^b, built.error_span, built.error)
         return -1
     }
-    ir_emit(^built.f, IROp.Return, -1, -1, -1, -1, built.line)
+    emit2(^built.f, Op2.Return, -1, -1, -1, -1, built.line)
     m.functions[id] = built.f.move()
     id
 }
 
 // Calls the last-owner routine `helper` with `values`; a routine whose build
 // failed (-1) has already reported to `b`.
-ir_last_owner_call: fn(b: ^IRBuilder, helper: Int, values: [Int]) {
+last_owner_call: fn(b: ^Builder, helper: Int, values: [Int]) {
     if helper < 0 {
         return
     }
-    start: ir_args(^b.f, values)
-    _: ir_emit(^b.f, IROp.Call, -1, helper, start, values.len(), b.line)
+    start: args2(^b.f, values)
+    _: emit2(^b.f, Op2.Call, -1, helper, start, values.len(), b.line)
 }
 
-// The IR function making the box its parameter holds (box row `row`) its
-// caller's own before a write: a null box or a sole owner's comes back as is;
-// a shared one is copied, the copy's members gaining an owner, and the old
-// box loses one.
-ir_box_unique_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) -> Int {
-    helper_key: "#box.unique<{ir_row_key(m, row)}>"
-    known: ir_keyed_function(m, helper_key) ?? -1
+// Frees the box at its parameter of box row `row` without dropping its
+// members: used on a stop edge while a box replica's members are still
+// being fixed up (ir_box_unique_helper).
+box_free_helper: fn(m: ^Module, p: Program, b: ^Builder, row: Int) -> Int {
+    helper_key: "#box.free<{row_key2(m, row)}>"
+    known: keyed_function(m, helper_key) ?? -1
     if known >= 0 { return known }
-    id: ir_reserve_slot(^m, helper_key)
-    ^a: ir_builder_new(ir_hashed_function(^m, "unique", helper_key, "jet_ir_box_unique_", "", 0))
-    boxed: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "boxed"))
-    a.f.result = row
-    shapes: ir_box_shapes(^m, p, row) ?? [IRBoxShape]{}
-    if shapes.len() == 0 {
-        ir_fail(^a, Span{start: 0, end: 0}, "unique of {ir_type_name(m, p, ir_row_ty(m, p, row))}")
-    }
-    null: ir_null_like(m, ^a, boxed)
-    absent: ir_bool_op(p, ^m, ^a, IROp.Eq, boxed, null)
-    ir_open_if(^a.f, absent, a.line)
-    ir_emit(^a.f, IROp.Return, -1, boxed, -1, -1, a.line)
-    ir_end(^a.f, a.line)
-    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-    sole: ir_runtime(^m, ^a, "jet_rt_block_unique", [Int]{boxed}, bool_row)
-    ir_open_if(^a.f, sole, a.line)
-    ir_emit(^a.f, IROp.Return, -1, boxed, -1, -1, a.line)
-    ir_end(^a.f, a.line)
-    sizes: ir_box_variant_sizes(^m, p, row)
-    bytes: ir_box_size_slot(^m, p, ^a, row, boxed, sizes)
-    replica: ir_box_replica_sized(p, ^m, ^a, bytes, boxed, row)
-    a.fresh[replica] = false
-    if sizes.len() == 0 {
-        ir_emit(^a.f, IROp.CopyBytes, -1, replica, boxed, ir_box_bytes(^m, p, row), a.line)
-    } else { _: ir_runtime(^m, ^a, "jet_rt_mem_move", [Int]{replica, boxed, bytes}, -1) }
-    loop shape in shapes {
-        ^copied: false
-        loop member in shape.members {
-            if member.boxed || ir_copy_needs(^m, p, member.ty) { copied = true }
-        }
-        if !copied { skip }
-        opened: ir_box_shape_open(p, ^m, ^a, replica, shape)
-        loop member in shape.members {
-            if member.boxed {
-                // The copy's recursive edge gets a wrapper of its own.
-                pointer_row: ir_pointer_row(^m)
-                old: ir_temp(m, ^a, pointer_row)
-                ir_emit(^a.f, IROp.Load, old, replica, member.offset, -1, a.line)
-                width: ir_align8(m.types[member.ty].size)
-                wrapper: ir_box_replica(p, ^m, ^a, width, old, pointer_row)
-                ir_emit(^a.f, IROp.CopyBytes, -1, wrapper, old, width, a.line)
-                ir_emit(^a.f, IROp.Store, -1, replica, member.offset, wrapper, a.line)
-                ir_copy_fixup_at(^m, p, ^a, member.ty, wrapper, 0)
-                skip
-            }
-            if ir_copy_needs(^m, p, member.ty) {
-                ir_copy_fixup_at(^m, p, ^a, member.ty, replica, member.offset)
-            }
-        }
-        if opened { ir_end(^a.f, a.line) }
-    }
-    ir_emit(^a.f, IROp.Drop, -1, boxed, -1, -1, a.line)
-    if a.error != "" {
-        ir_emit(^a.f, IROp.Unreachable, -1, -1, -1, -1, a.line)
-        m.functions[id] = a.f.move()
-        ir_function_bind(^m, helper_key, -1)
-        ir_fail(^b, a.error_span, a.error)
-        return -1
-    }
-    ir_emit(^a.f, IROp.Return, -1, replica, -1, -1, a.line)
-    m.functions[id] = a.f.move()
-    id
+    id: reserve_slot(^m, helper_key)
+    ^a: builder_new(hashed_function(^m, "box.free", helper_key, "jet_ir_box_free_", "", 0))
+    a.stopping = true
+    at: new_slot(^a, row, SlotKind.Param, intern_name(^m, "value"))
+    a.f.param_moved.push(true)
+    box_free(^m, p, ^a, row, at)
+    last_helper_finish(^m, ^b, a, id, helper_key)
 }
 
 // A zero of `slot`'s type (a null box; IR_OPTION_INT_NONE for an inline
 // Option).
-ir_null_like: fn(m: IRModule, b: ^IRBuilder, slot: Int) -> Int {
-    null: ir_temp_like(m, ^b, slot)
-    ir_option_none(m, ^b, null)
+null_like: fn(m: Module, b: ^Builder, slot: Int) -> Int {
+    null: temp_like(m, ^b, slot)
+    option_none(m, ^b, null)
     null
 }
 
 // Makes the box in `slot` its holder's own before a write through it: the
 // slot then holds the box the unique helper hands back.
-ir_box_make_unique: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int) {
-    if slot < 0 || ir_failed(b) {
+box_make_unique: fn(m: ^Module, p: Program, b: ^Builder, slot: Int) {
+    if slot < 0 || failed2(b) {
         return
     }
     row: b.f.slot_type[slot]
-    if !ir_box_row(m, row) {
+    if !box_row2(m, row) {
         return
     }
-    helper: ir_box_unique_helper(^m, p, ^b, row)
+    helper: box_unique_helper(^m, p, ^b, row)
     if helper < 0 {
         return
     }
-    start: ir_args(^b.f, [Int]{slot})
-    _: ir_emit(^b.f, IROp.Call, slot, helper, start, 1, b.line)
+    start: args2(^b.f, [Int]{slot})
+    unique: temp2(m, ^b, row)
+    _: emit2(^b.f, Op2.Call, unique, helper, start, 1, b.line)
+    stop_check(^m, ^b)
+    _: emit2(^b.f, Op2.Move, slot, unique, -1, -1, b.line)
 }
 
 // The payload at byte `offset` (type row `row`) of the present box `boxed`,
@@ -703,22 +1773,22 @@ ir_box_make_unique: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int) {
 // box's sole owner hands its payload over and frees the box; a shared box
 // keeps its payload, so the value is a copy, and the box loses an owner.
 // -1 for a Unit payload.
-ir_box_take: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, boxed: Int, offset: Int, row: Int) -> Int {
+box_take: fn(m: ^Module, p: Program, b: ^Builder, boxed: Int, offset: Int, row: Int) -> Int {
     b.fresh[boxed] = false
     // An inline Option's payload is its word: the owner hands it over.
-    if ir_option_inline(m, b.f.slot_type[boxed]) {
-        taken: ir_fresh_temp(m, ^b, row)
-        ir_emit(^b.f, IROp.Move, taken, boxed, -1, -1, b.line)
+    if option_inline(m, b.f.slot_type[boxed]) {
+        taken: fresh_temp(m, ^b, row)
+        emit2(^b.f, Op2.Move, taken, boxed, -1, -1, b.line)
         return taken
     }
     kind: m.types[row].kind
     if kind == .Unit {
-        ir_emit(^b.f, IROp.Drop, -1, boxed, -1, -1, b.line)
+        emit2(^b.f, Op2.Drop, -1, boxed, -1, -1, b.line)
         return -1
     }
-    payload: ir_load_at(m, ^b, boxed, offset, row)
-    box_bytes: ir_box_bytes(^m, p, b.f.slot_type[boxed])
-    ir_box_hand_over(^m, p, ^b, boxed, payload, row, box_bytes)
+    payload: load_at(m, ^b, boxed, offset, row)
+    box_bytes: box_bytes2(^m, p, b.f.slot_type[boxed])
+    box_hand_over(^m, p, ^b, boxed, payload, row, box_bytes)
 }
 
 // The payload `payload` (type row `row`, not Unit; an aggregate's address)
@@ -726,386 +1796,186 @@ ir_box_take: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, boxed: Int, offset: I
 // the box's sole owner hands it over and frees the box; a shared box keeps
 // its payload, so the value is a copy, and the box loses an owner. The caller
 // no longer holds the box.
-ir_box_hand_over: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, boxed: Int, payload: Int, row: Int, size: Int) -> Int {
+box_hand_over: fn(m: ^Module, p: Program, b: ^Builder, boxed: Int, payload: Int, row: Int, size: Int) -> Int {
     kind: m.types[row].kind
+    // Until uniqueness is known the payload is only borrowed. In the
+    // unique arm the free consumes the storage, not the transferred value.
+    polling: m.stop_points && !b.stopping
+    guard_box: polling && has_drop2(m, b, boxed)
+    if guard_box { hold_statement_guard(^b, boxed, -1, true) }
+    bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    sole: runtime3(^m, ^b, "jet_rt_block_unique", [Int]{boxed}, bool_row)
+    if guard_box { _: b.statement_guards.pop() }
     ^taken: payload
+    text: text_row2(m, row)
+    table_elem: if kind == .Aggregate { table_slots_element(m, p, row_ty2(m, p, row)) } else { foundation.type_none() }
+    direct: text || !foundation.type_is_none(table_elem)
     if kind == .Aggregate {
-        taken = ir_temp(m, ^b, row)
-        ir_emit(^b.f, IROp.StackAddress, taken, m.types[row].size, 8, -1, b.line)
-        ir_emit(^b.f, IROp.CopyBytes, -1, taken, payload, m.types[row].size, b.line)
+        // Standalone copies need ir_copy_fixup's stop guard just like
+        // the fresh storage produced by ir_copy_value.
+        taken = fresh_temp(m, ^b, row)
+        emit2(^b.f, Op2.StackAddress, taken, m.types[row].size, 8, -1, b.line)
+        if !direct { emit2(^b.f, Op2.CopyBytes, -1, taken, payload, m.types[row].size, b.line) }
     }
-    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-    sole: ir_runtime(^m, ^b, "jet_rt_block_unique", [Int]{boxed}, bool_row)
-    ir_open_if(^b.f, sole, b.line)
-    bytes: ir_word_const(^m, ^b, size)
-    ir_free(p, ^m, ^b, boxed, bytes)
-    ir_else(^b.f, b.line)
-    if kind == .Aggregate { ir_copy_fixup(^m, p, ^b, row, taken) } else if m.types[row].clone.id != U32{0} {
-        copied: ir_clone(p, ^m, ^b, taken, row)
-        ir_emit(^b.f, IROp.Move, taken, copied, -1, -1, b.line)
+    open_if(^b.f, sole, b.line)
+    if direct { emit2(^b.f, Op2.CopyBytes, -1, taken, payload, m.types[row].size, b.line) }
+    bytes: word_const(^m, ^b, size)
+    guard_payload: polling && has_drop2(m, b, taken)
+    if guard_payload { hold_statement_guard(^b, taken, -1, true) }
+    free2(p, ^m, ^b, boxed, bytes)
+    if guard_payload { _: b.statement_guards.pop() }
+    else2(^b.f, b.line)
+    boxed_guarded: guard_box && (kind == .Aggregate || m.types[row].clone.id != U32{0})
+    if boxed_guarded { hold_statement_guard(^b, boxed, -1, true) }
+    if text {
+        // Only a sole owner can transfer the bytes. A shared box still
+        // owns them if cloning stops, so initialize the empty cell directly.
+        _: runtime3(^m, ^b, TEXT_CLONE, [Int]{taken, payload}, -1)
+    } else if !foundation.type_is_none(table_elem) {
+        ir_copy_table_slots(^m, p, ^b, row, taken, payload, table_elem)
+    } else if kind == .Aggregate {
+        copy_fixup(^m, p, ^b, row, taken)
+    } else if m.types[row].clone.id != U32{0} {
+        copied: clone2(p, ^m, ^b, taken, row)
+        emit2(^b.f, Op2.Move, taken, copied, -1, -1, b.line)
         b.fresh[copied] = false
     }
-    ir_emit(^b.f, IROp.Drop, -1, boxed, -1, -1, b.line)
-    ir_end(^b.f, b.line)
+    if boxed_guarded { _: b.statement_guards.pop() }
+    emit2(^b.f, Op2.Drop, -1, boxed, -1, -1, b.line)
+    end2(^b.f, b.line)
     b.fresh[taken] = kind == .Aggregate || m.types[row].drop.id != U32{0}
     taken
 }
 
 // A new owner of the value in `slot` (type row `row`, which has a clone):
-// its runtime clone, or for a box, a trait value or a function value one
-// more owner of the same box (a null box stays null).
-ir_clone: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, slot: Int, row: Int) -> Int {
-    symbol: ir_name(m, m.types[row].clone)
-    if !ir_clone_shares(symbol) { return ir_runtime(^m, ^b, symbol, [Int]{slot}, row) }
-    shared: ir_fresh_temp(m, ^b, row)
-    ir_emit(^b.f, IROp.Move, shared, slot, -1, -1, b.line)
-    present: ir_option_is_some(p, ^m, ^b, slot)
-    ir_open_if(^b.f, present, b.line)
-    _: ir_runtime(^m, ^b, if symbol == ir_closure_share() { "jet_rt_native_closure_retain" } else { "jet_rt_block_retain" }, [Int]{slot}, -1)
-    ir_end(^b.f, b.line)
-    shared
-}
-
-// Whether a clone key copies by sharing: the copy is the same box with one
-// more owner (its IR Copy aliases).
-ir_clone_shares: fn(symbol: String) -> Bool {
-    symbol == ir_box_share() || symbol == ir_trait_share() || symbol == ir_closure_share()
+// its runtime clone, a function value's box copied capture by capture
+// (ir_closure_copy), or for a box or a trait value a deep copy of its box
+// (no COW sharing; a null box stays null).
+clone2: fn(p: Program, m: ^Module, b: ^Builder, slot: Int, row: Int) -> Int {
+    symbol: name2(m, m.types[row].clone)
+    if !clone_shares2(symbol) { return runtime3(^m, ^b, symbol, [Int]{slot}, row) }
+    if symbol == closure_share() { return closure_copy(p, ^m, ^b, slot, row) }
+    helper: if symbol == box_share() { box_copy_helper(^m, p, ^b, row) } else { trait_copy_helper(^m, p, ^b, row) }
+    if helper < 0 { return slot }
+    copied: fresh_temp(m, ^b, row)
+    start: args2(^b.f, [Int]{slot})
+    emit2(^b.f, Op2.Call, copied, helper, start, 1, b.line)
+    stop_check(^m, ^b)
+    copied
 }
 
 // Builds the glue of every aggregate row whose drop names one and that has
 // none yet (rows a glue reaches add theirs in the same pass).
-ir_drop_glues: fn(m: ^IRModule, p: IRProgram) {
+drop_glues: fn(m: ^Module, p: Program) {
     ^row: 0
     loop row < m.types.len() {
         drop: m.types[row].drop
-        if drop.id != U32{0} && ir_named_function(m, drop) == None && ir_name(m, drop) == ir_drop_key(m, row) {
-            ir_drop_glue(^m, p, row)
+        if drop.id != U32{0} && named_function(m, drop) == None && name2(m, drop) == drop_key2(m, row) {
+            drop_glue2(^m, p, row)
         }
         row += 1
     }
 }
 
-// The drop routine of the type row `row`: a counted buffer's last owner drops
-// each element and frees the buffer; a tuple or struct drops each member
-// dropped with it and each recursive edge's wrapper (ir_wrapper_drop); a
-// box's last owner drops its active payload and frees it (ir_box_drop_body),
-// as a trait value's does its concrete payload (ir_trait_drop_body).
-ir_drop_glue: fn(m: ^IRModule, p: IRProgram, row: Int) {
-    key: ir_drop_key(m, row)
-    id: ir_reserve_slot(^m, key)
-    ^a: ir_builder_new(ir_hashed_function(^m, "drop", key, "jet_ir_drop_", "", 0))
-    at: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "value"))
-    if ir_box_row(m, row) { ir_box_drop_body(^m, p, ^a, row, at) } else if ir_trait_row(m, row) {
-        ir_trait_drop_body(^m, p, ^a, row, at)
-    } else if !type_is_none(ir_atomic_scalar(m, p, ir_row_ty(m, p, row))) {
-        // An Atomic<Int> releases the exact Int its word owns.
-        _: ir_runtime(^m, ^a, "jet_rt_atomic_int_drop", [Int]{at}, -1)
-    } else if ir_counted_entry(^m, p, row) == .Val(entry) {
-        capacity: ir_load_word(p, ^m, ^a, at, 8)
-        zero: ir_word_const(^m, ^a, 0)
-        counted: ir_bool_op(p, ^m, ^a, IROp.Gt, capacity, zero)
-        ir_open_if(^a.f, counted, a.line)
-        length: ir_load_word(p, ^m, ^a, at, 0)
-        data: ir_load_word(p, ^m, ^a, at, 16)
-        ir_release_buffer(^m, p, ^a, row, entry, data, length, capacity)
-        ir_end(^a.f, a.line)
-        // The order word's function value loses this owner.
-        if ir_ordered_header(m, p, row) {
-            order: ir_load_word(p, ^m, ^a, at, 24)
-            keyed: ir_bool_op(p, ^m, ^a, IROp.Ne, order, zero)
-            ir_open_if(^a.f, keyed, a.line)
-            ir_closure_unref(p, ^m, ^a, order)
-            ir_end(^a.f, a.line)
-        }
-    } else if ir_inline_members(^m, p, row) == .Val(members) {
-        loop member in members {
-            if member.boxed {
-                ir_wrapper_drop(p, ^m, ^a, at, member)
-                skip
-            }
-            if !ir_glue_drops(m, member.ty) { skip }
-            value: ir_load_at(m, ^a, at, member.offset, member.ty)
-            ir_drop_part(p, ^m, ^a, value)
-        }
-    }
-    if a.error != "" { ir_emit(^a.f, IROp.Unreachable, -1, -1, -1, -1, a.line) }
-    ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
-    m.functions[id] = a.f.move()
-}
-
 // Drops `value`, a member read out of its holder: a handle that moved out
 // (ir_move_member) left a null word, which holds nothing to drop.
-ir_drop_part: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, value: Int) {
-    if !ir_is_handle(m, b.f.slot_type[value]) {
-        ir_emit(^b.f, IROp.Drop, -1, value, -1, -1, b.line)
+drop_part: fn(p: Program, m: ^Module, b: ^Builder, value: Int) {
+    if !is_handle2(m, b.f.slot_type[value]) {
+        emit2(^b.f, Op2.Drop, -1, value, -1, -1, b.line)
         return
     }
-    held: ir_option_is_some(p, ^m, ^b, value)
-    ir_open_if(^b.f, held, b.line)
-    ir_emit(^b.f, IROp.Drop, -1, value, -1, -1, b.line)
-    ir_end(^b.f, b.line)
+    held: option_is_some(p, ^m, ^b, value)
+    open_if(^b.f, held, b.line)
+    emit2(^b.f, Op2.Drop, -1, value, -1, -1, b.line)
+    end2(^b.f, b.line)
 }
 
-// Gives up one owner of the counted buffer `data` of the header row `row`
-// holding `length` elements of row `entry` in `capacity` slots; the last owner
-// drops each element and frees the buffer. A site keeps only the release
-// inline: elements to drop go through the row's one shared last-owner
-// routine (ir_buffer_last_helper).
-ir_release_buffer: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, entry: Int, data: Int, length: Int, capacity: Int) {
-    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-    last: ir_runtime(^m, ^b, "jet_rt_block_release", [Int]{data}, bool_row)
-    ir_open_if(^b.f, last, b.line)
+// Ends the uniquely owned buffer `data` of the header row `row` holding
+// `length` elements of row `entry` in `capacity` slots: drops each element
+// through the row's shared routine (ir_buffer_last_helper) and frees it.
+release_buffer: fn(m: ^Module, p: Program, b: ^Builder, row: Int, entry: Int, data: Int, length: Int, capacity: Int) {
     if {
-        ir_glue_drops(m, entry) -> {
-            helper: ir_buffer_last_helper(^m, p, ^b, row, entry)
-            ir_last_owner_call(^b, helper, [Int]{data, length, capacity})
+        glue_drops(m, entry) -> {
+            helper: buffer_last_helper(^m, p, ^b, row, entry)
+            last_owner_call(^b, helper, [Int]{data, length, capacity})
         }
-        else -> ir_buffer_free(^m, p, ^b, row, entry, data, capacity)
+        else -> buffer_free(^m, p, ^b, row, entry, data, capacity)
     }
-    ir_end(^b.f, b.line)
 }
 
-// The routine the last owner of a counted buffer of the header row `row`
-// calls with the buffer, its length and its capacity: it drops each element
-// (row `entry`) and frees the buffer. Built once per row and never inlined
-// (OptInline.jet), so the release sites share one copy.
-ir_buffer_last_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, entry: Int) -> Int {
-    helper_key: "#buffer.last<{ir_row_key(m, row)}>"
-    known: ir_keyed_function(m, helper_key) ?? -1
-    if known >= 0 { return known }
-    id: ir_reserve_slot(^m, helper_key)
-    ^a: ir_builder_new(ir_hashed_function(^m, IR_LAST_OWNER, helper_key, "jet_ir_last_", "", 0))
-    word_row: ir_word_row(^m)
-    data: ir_new_slot(^a, word_row, IRSlotKind.Param, ir_intern_name(^m, "data"))
-    length: ir_new_slot(^a, word_row, IRSlotKind.Param, ir_intern_name(^m, "length"))
-    capacity: ir_new_slot(^a, word_row, IRSlotKind.Param, ir_intern_name(^m, "capacity"))
-    stride: ir_list_stride(m, entry)
-    index: ir_word_const(^m, ^a, 0)
-    done: ir_open(^a.f, IROp.Block, a.line)
-    _: ir_open(^a.f, IROp.Loop, a.line)
-    more: ir_bool_op(p, ^m, ^a, IROp.Lt, index, length)
-    ir_exit_unless(m, ^a, more, done)
-    address: ir_element_address(p, ^m, ^a, data, index, stride)
-    value: ir_load_at(m, ^a, address, 0, entry)
-    ir_emit(^a.f, IROp.Drop, -1, value, -1, -1, a.line)
-    one: ir_word_const(^m, ^a, 1)
-    ir_emit(^a.f, IROp.Add, index, index, one, IR_OVERFLOW_WRAP, a.line)
-    ir_emit(^a.f, IROp.Br, -1, 0, -1, -1, a.line)
-    ir_end(^a.f, a.line)
-    ir_end(^a.f, a.line)
-    ir_buffer_free(^m, p, ^a, row, entry, data, capacity)
-    ir_last_helper_finish(^m, ^b, a, id, helper_key)
+// Frees the uniquely owned buffer an in-place growth moved its elements out
+// of, without dropping the moved elements.
+release_moved_buffer: fn(p: Program, m: ^Module, b: ^Builder, data: Int, _fresh: Int, capacity: Int, stride: Int) {
+    zero: word_const(^m, ^b, 0)
+    counted: bool_op(p, ^m, ^b, Op2.Gt, capacity, zero)
+    open_if(^b.f, counted, b.line)
+    width: word_const(^m, ^b, stride)
+    bytes: word_op(p, ^m, ^b, Op2.Mul, capacity, width)
+    free2(p, ^m, ^b, data, bytes)
+    end2(^b.f, b.line)
 }
 
-// Frees the counted buffer `data` of the header row `row` with `capacity`
-// slots of row `entry`.
-ir_buffer_free: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, entry: Int, data: Int, capacity: Int) {
-    stride: ir_list_stride(m, entry)
-    bytes: ir_buffer_bytes(^m, p, ^b, row, data, capacity, stride)
-    ir_free(p, ^m, ^b, data, bytes)
-}
+// Ordinary collection buffers are never shared, so no zero-at-free mark needs
+// to be inherited across copies or growths. Kept as a no-op for callers.
+inherit_zero_mark: fn(_p: Program, _m: ^Module, _b: ^Builder, _data: Int, _replica: Int, _stride: Int) {}
 
-// Gives up the buffer an in-place growth moved its elements out of into
-// `fresh`: the last owner frees it without dropping them (they live on in the
-// new one).
-ir_release_moved_buffer: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, data: Int, fresh: Int, capacity: Int, stride: Int) {
-    zero: ir_word_const(^m, ^b, 0)
-    counted: ir_bool_op(p, ^m, ^b, IROp.Gt, capacity, zero)
-    ir_open_if(^b.f, counted, b.line)
-    ir_inherit_zero_mark(p, ^m, ^b, data, fresh, stride)
-    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-    last: ir_runtime(^m, ^b, "jet_rt_block_release", [Int]{data}, bool_row)
-    ir_open_if(^b.f, last, b.line)
-    width: ir_word_const(^m, ^b, stride)
-    bytes: ir_word_op(p, ^m, ^b, IROp.Mul, capacity, width)
-    ir_free(p, ^m, ^b, data, bytes)
-    ir_end(^b.f, b.line)
-    ir_end(^b.f, b.line)
-}
-
-// A byte buffer copied out of counted `data` into fresh `replica` keeps a
-// zero-at-free mark (Refcount.jet). Only byte Lists are ever marked:
-// crypto.wipe and Secret adoption take [U8].
-ir_inherit_zero_mark: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, data: Int, replica: Int, stride: Int) {
-    if stride != 1 {
-        return
-    }
-    _: ir_runtime(^m, ^b, "jet_rt_block_inherit_zero", [Int]{data, replica}, -1)
-}
-
-// Makes the counted buffer of the header at `header` its own before a write;
-// a header of any other type is left as is.
-ir_make_unique: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, header: Int) {
-    if header < 0 || ir_failed(b) {
+// Makes the buffer of the header at `header` mutable before a write
+// (materializing a non-empty frozen static buffer); any owned buffer or write
+// window is already unique and left as is.
+make_unique: fn(m: ^Module, p: Program, b: ^Builder, header: Int) {
+    if header < 0 || failed2(b) {
         return
     }
     row: b.f.slot_type[header]
-    if ir_counted_entry(^m, p, row) == None {
+    if counted_entry(^m, p, row) == None {
         return
     }
-    helper: ir_unique_helper(^m, p, ^b, row)
+    helper: unique_helper(^m, p, ^b, row)
     if helper < 0 {
         return
     }
-    start: ir_args(^b.f, [Int]{header})
-    _: ir_emit(^b.f, IROp.Call, -1, helper, start, 1, b.line)
-}
-
-// The IR function making the counted buffer of its header parameter (type row
-// `row`) unique: a sole owner, an empty frozen header, or a write window over
-// an owner's range (capacity -1, BuildExpr.jet ir_write_window) writes in
-// place; any other buffer is replaced by a copy (capacity kept, or the length
-// when frozen) whose elements gain an owner, and the old buffer loses one.
-ir_unique_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) -> Int {
-    helper_key: "#unique<{ir_row_key(m, row)}>"
-    known: ir_keyed_function(m, helper_key) ?? -1
-    if known >= 0 { return known }
-    entry: ir_counted_entry(^m, p, row) ?? return -1
-    id: ir_reserve_slot(^m, helper_key)
-    ^a: ir_builder_new(ir_hashed_function(^m, "unique", helper_key, "jet_ir_unique_", "", 0))
-    header: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "header"))
-    length: ir_load_word(p, ^m, ^a, header, 0)
-    capacity: ir_load_word(p, ^m, ^a, header, 8)
-    data: ir_load_word(p, ^m, ^a, header, 16)
-    zero: ir_word_const(^m, ^a, 0)
-    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-    window: ir_bool_op(p, ^m, ^a, IROp.Lt, capacity, zero)
-    ir_open_if(^a.f, window, a.line)
-    ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
-    ir_end(^a.f, a.line)
-    counted: ir_bool_op(p, ^m, ^a, IROp.Ne, capacity, zero)
-    ir_open_if(^a.f, counted, a.line)
-    sole: ir_runtime(^m, ^a, "jet_rt_block_unique", [Int]{data}, bool_row)
-    ir_open_if(^a.f, sole, a.line)
-    ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
-    ir_end(^a.f, a.line)
-    ir_else(^a.f, a.line)
-    empty: ir_bool_op(p, ^m, ^a, IROp.Eq, length, zero)
-    ir_open_if(^a.f, empty, a.line)
-    ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
-    ir_end(^a.f, a.line)
-    ir_end(^a.f, a.line)
-    word_row: ir_word_row(^m)
-    stride: ir_list_stride(m, entry)
-    buffer_row: ir_alloc_row_of(^m, p, word_row, row)
-    ^replica: -1
-    if ir_map_row_hashed(^m, p, row) {
-        // A hashed Map's copy takes its index too: a frozen one gets a
-        // fresh index (map.rebuild), a counted one a byte copy of its block.
-        frozen: ir_bool_op(p, ^m, ^a, IROp.Eq, capacity, zero)
-        ir_open_if(^a.f, frozen, a.line)
-        _: ir_map_call(^m, p, ^a, row, "map.rebuild", [Int]{header, length}, -1)
-        ir_else(^a.f, a.line)
-        block: ir_buffer_bytes(^m, p, ^a, row, data, capacity, stride)
-        align: ir_word_const(^m, ^a, 8)
-        copied: ir_runtime(^m, ^a, "jet_rt_alloc", [Int]{block, align}, buffer_row)
-        _: ir_runtime(^m, ^a, "jet_rt_mem_move", [Int]{copied, data, block}, -1)
-        ir_emit(^a.f, IROp.Store, -1, header, 16, copied, a.line)
-        ir_end(^a.f, a.line)
-        replica = ir_load_word(p, ^m, ^a, header, 16)
-    } else {
-        fresh_capacity: ir_temp(m, ^a, word_row)
-        ir_emit(^a.f, IROp.Copy, fresh_capacity, capacity, -1, -1, a.line)
-        frozen: ir_bool_op(p, ^m, ^a, IROp.Eq, capacity, zero)
-        ir_open_if(^a.f, frozen, a.line)
-        ir_emit(^a.f, IROp.Copy, fresh_capacity, length, -1, -1, a.line)
-        ir_end(^a.f, a.line)
-        width: ir_word_const(^m, ^a, stride)
-        bytes: ir_word_op(p, ^m, ^a, IROp.Mul, fresh_capacity, width)
-        // A List's copy comes from where its buffer or storage is served
-        // (BuildMove.jet); any other's from the heap.
-        if m.user_values && ir_move_list(m, p, row) {
-            replica = ir_runtime(^m, ^a, "jet_rt_alloc_value_grow", [Int]{bytes, data, header}, buffer_row)
-        } else {
-            align: ir_word_const(^m, ^a, 8)
-            replica = ir_runtime(^m, ^a, "jet_rt_alloc", [Int]{bytes, align}, buffer_row)
-        }
-        moved: ir_word_op(p, ^m, ^a, IROp.Mul, length, width)
-        _: ir_runtime(^m, ^a, "jet_rt_mem_move", [Int]{replica, data, moved}, -1)
-        ir_emit(^a.f, IROp.Store, -1, header, 16, replica, a.line)
-        ir_emit(^a.f, IROp.Store, -1, header, 8, fresh_capacity, a.line)
-    }
-    if ir_copy_needs(^m, p, entry) {
-        index: ir_word_const(^m, ^a, 0)
-        done: ir_open(^a.f, IROp.Block, a.line)
-        _: ir_open(^a.f, IROp.Loop, a.line)
-        more: ir_bool_op(p, ^m, ^a, IROp.Lt, index, length)
-        ir_exit_unless(m, ^a, more, done)
-        address: ir_element_address(p, ^m, ^a, replica, index, stride)
-        ir_copy_fixup_at(^m, p, ^a, entry, address, 0)
-        one: ir_word_const(^m, ^a, 1)
-        ir_emit(^a.f, IROp.Add, index, index, one, IR_OVERFLOW_WRAP, a.line)
-        ir_emit(^a.f, IROp.Br, -1, 0, -1, -1, a.line)
-        ir_end(^a.f, a.line)
-        ir_end(^a.f, a.line)
-    }
-    ir_open_if(^a.f, counted, a.line)
-    ir_inherit_zero_mark(p, ^m, ^a, data, replica, stride)
-    ir_release_buffer(^m, p, ^a, row, entry, data, length, capacity)
-    ir_end(^a.f, a.line)
-    if a.error != "" {
-        ir_emit(^a.f, IROp.Unreachable, -1, -1, -1, -1, a.line)
-        m.functions[id] = a.f.move()
-        ir_function_bind(^m, helper_key, -1)
-        ir_fail(^b, a.error_span, a.error)
-        return -1
-    }
-    ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
-    m.functions[id] = a.f.move()
-    id
+    young_lend(^m, p, ^b, header)
+    start: args2(^b.f, [Int]{header})
+    _: emit2(^b.f, Op2.Call, -1, helper, start, 1, b.line)
+    stop_check(^m, ^b)
 }
 
 // The value of type row `row` at byte `offset` of `base`: an aggregate gets
 // storage of its own in place through its row's helper, a value with a
 // runtime clone is cloned.
-ir_copy_fixup_at: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, base: Int, offset: Int) {
-    if ir_text_row(m, row) {
-        address: ir_load_at(m, ^b, base, offset, row)
-        ir_copy_fixup_body(^m, p, ^b, row, address)
+copy_fixup_at: fn(m: ^Module, p: Program, b: ^Builder, row: Int, base: Int, offset: Int) {
+    if text_row2(m, row) {
+        address: load_at(m, ^b, base, offset, row)
+        copy_fixup_body(^m, p, ^b, row, address)
+        return
+    }
+    if lineage_word(m, p, row_ty2(m, p, row)) {
+        address: if m.types[row].size > 0 { load_at(m, ^b, base, offset, row) } else { base }
+        lineage_copy_reset(^m, p, ^b, row, address)
         return
     }
     if m.types[row].kind == .Aggregate {
-        if !ir_copy_needs(^m, p, row) {
+        if !copy_needs(^m, p, row) {
             return
         }
-        address: ir_load_at(m, ^b, base, offset, row)
-        helper: ir_copy_helper(^m, p, ^b, row)
+        address: load_at(m, ^b, base, offset, row)
+        helper: copy_helper(^m, p, ^b, row)
         if helper < 0 {
             return
         }
-        start: ir_args(^b.f, [Int]{address})
-        ir_emit(^b.f, IROp.Call, -1, helper, start, 1, b.line)
+        start: args2(^b.f, [Int]{address})
+        emit2(^b.f, Op2.Call, -1, helper, start, 1, b.line)
+        stop_check(^m, ^b)
         return
     }
     if m.types[row].clone.id == U32{0} {
         return
     }
-    value: ir_load_at(m, ^b, base, offset, row)
-    copied: ir_clone(p, ^m, ^b, value, row)
-    _: ir_emit(^b.f, IROp.Store, -1, base, offset, copied, b.line)
-}
-
-// The IR function giving the byte copy at its parameter of a value of type
-// row `row` storage of its own (built on first use; -1 when its body cannot
-// be built, which a later use builds again to report the same failure).
-ir_copy_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) -> Int {
-    helper_key: "#copy<{ir_row_key(m, row)}>"
-    known: ir_keyed_function(m, helper_key) ?? -1
-    if known >= 0 { return known }
-    id: ir_reserve_slot(^m, helper_key)
-    ^a: ir_builder_new(ir_hashed_function(^m, "copy", helper_key, "jet_ir_copy_", "", 0))
-    at: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "value"))
-    ir_copy_fixup_body(^m, p, ^a, row, at)
-    if a.error != "" {
-        ir_emit(^a.f, IROp.Unreachable, -1, -1, -1, -1, a.line)
-        m.functions[id] = a.f.move()
-        ir_function_bind(^m, helper_key, -1)
-        ir_fail(^b, a.error_span, a.error)
-        return -1
-    }
-    ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
-    m.functions[id] = a.f.move()
-    id
+    value: load_at(m, ^b, base, offset, row)
+    copied: clone2(p, ^m, ^b, value, row)
+    if copied < 0 || failed2(b) { return }
+    b.fresh[copied] = false
+    _: emit2(^b.f, Op2.Store, -1, base, offset, copied, b.line)
 }
 
 // A variable whose value closes when its scope ends: `glue` closes the value
@@ -1114,7 +1984,7 @@ ir_copy_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) -> Int {
 // out of the variable clears it. Bit k >= 1 of `armed` is set once the part
 // of the value whose IRMovedPart.bit is k moved out: the scope then closes
 // only the rest (ir_close_partial). `flag`: the Bool type row.
-IRClose: struct {
+Close2: struct {
     slot: Int,
     armed: Int,
     glue: Int,
@@ -1125,57 +1995,47 @@ IRClose: struct {
 // One step from a value to a part it holds: the member at byte `offset` of
 // the enum variant (or Result side: 1 Ok, 0 Err) `selector`; -1 for a
 // struct or tuple member and an Option's payload.
-IRPartStep: struct {
+PartStep: struct {
     selector: Int,
     offset: Int,
 }
 
 // The value in `slot` was read out of the value in `parent` by `step`, and
 // something in it closes (ir_close_note).
-IRPlace: struct {
+Place: struct {
     slot: Int,
     parent: Int,
-    step: IRPartStep,
-}
-
-// The closing variable in `root` and the path from its value to a part.
-IRPlacePath: struct {
-    root: Int,
-    path: [IRPartStep],
+    step: PartStep,
 }
 
 // The part at `path` of the value of the closing variable in `root`: bit
 // `bit` of the variable's `armed` word is set once it moved out.
-IRMovedPart: struct {
+MovedPart: struct {
     root: Int,
-    path: [IRPartStep],
+    path: [PartStep],
     bit: Int,
 }
 
 // The Call at instruction `at` to the partial close of the closing variable
 // in `root`: its callee is built once every part that moves out of the
 // variable is known (ir_resolve_part_closes).
-IRPartClose: struct {
+PartClose: struct {
     at: Int,
     root: Int,
 }
 
-// The most parts of one variable's value that can move out: the bits of its
-// `armed` word above bit 0 that stay an inline Int.
-IR_CLOSE_PARTS: 61
-
 // The selected Close method (a p.functions row) of type row `row`, -1 for none.
-ir_close_method: fn(m: IRModule, p: IRProgram, row: Int) -> Int {
-    ty: ir_row_ty(m, p, row)
-    key: ir_render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, ty)
-    if name_column_value(p.close_methods_keys, p.close_methods, key) == .Val(found) { return found }
-    if !ir_foreign_handle_type(m, p, ty) { return -1 }
-    short: ir_short_name(key)
+close_method: fn(m: Module, p: Program, row: Int) -> Int {
+    ty: row_ty2(m, p, row)
+    key: render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, ty)
+    if names.name_column_value(p.close_methods_keys, p.close_methods, key) == .Val(found) { return found }
+    if !foreign_handle_type(m, p, ty) { return -1 }
+    short: short_name(key)
     if short != key {
-        if name_column_value(p.close_methods_keys, p.close_methods, short) == .Val(found) { return found }
+        if names.name_column_value(p.close_methods_keys, p.close_methods, short) == .Val(found) { return found }
     }
     loop index in 1..<p.close_methods_keys.texts.len() {
-        if index < p.close_methods.len() && p.close_methods[index] >= 0 && ir_short_name(p.close_methods_keys.texts[index]) == short {
+        if index < p.close_methods.len() && p.close_methods[index] >= 0 && short_name(p.close_methods_keys.texts[index]) == short {
             return p.close_methods[index]
         }
     }
@@ -1187,88 +2047,8 @@ ir_close_method: fn(m: IRModule, p: IRProgram, row: Int) -> Int {
 // or struct, a list, an Option, a Result, an enum) does not drop it with its
 // glue (ir_glue_drops): the holder's variable ends it as one of its closing
 // parts instead, where moves out of it are tracked.
-ir_close_handle: fn(m: IRModule, row: Int) -> Bool {
-    m.types[row].kind == .Pointer && m.types[row].drop.id != U32{0} && m.types[row].clone.id == U32{0} && !ir_box_row(m, row)
-}
-
-// Whether a value of type row `row` holds a move-only handle (ir_close_handle)
-// directly: an inline tuple or struct member, a buffer element, an Option's
-// payload, either side of a Result, or an inline member of an enum variant.
-// No holder's drop glue ends a handle (ir_glue_drops), so the holder's
-// variable closes it as one of its parts (ir_close_parts).
-ir_close_holds_handle: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
-    kind: m.types[row].kind
-    ty: ir_untag(m, p, ir_row_ty(m, p, row))
-    if kind == .Aggregate {
-        if ir_buffer_element(^m, p, row) == .Val(element) { return ir_close_handle(m, element) }
-        members: ir_inline_members(^m, p, row) ?? return false
-        loop member in members {
-            if !member.boxed && ir_close_handle(m, member.ty) { return true }
-        }
-        return false
-    }
-    if kind != .Pointer { return false }
-    if ir_type_view(m, p, ty) == .Option(inner) {
-        inner_row: ir_value_type(^m, p, inner) ?? return false
-        return ir_close_handle(m, inner_row)
-    }
-    if ir_type_view(m, p, ty) == .Result(ok, err) {
-        if !ir_allocator_view_type(m, p, ok) && ir_value_type(^m, p, ok) == .Val(ok_row) {
-            if ir_close_handle(m, ok_row) { return true }
-        }
-        err_row: ir_value_type(^m, p, err) ?? return false
-        return ir_close_handle(m, err_row)
-    }
-    definition: ir_enum_def(m, p, row) ?? return false
-    if p.types[definition].kind == .Enum(variants, _) {
-        args: ir_type_args(m, p, ty)
-        loop index in 0..<variants.len() {
-            members: ir_variant_members(^m, p, definition, args, index) ?? skip
-            loop member in members {
-                if !member.boxed && ir_close_handle(m, member.ty) { return true }
-            }
-        }
-    }
-    false
-}
-
-// The type rows a value of type row `row` holds directly: tuple and struct
-// members, buffer elements, an Option's payload, a Result's two sides and
-// every enum variant's payload members.
-ir_close_part_rows: fn(m: ^IRModule, p: IRProgram, row: Int) -> [Int] {
-    ^parts: [Int]{}
-    kind: m.types[row].kind
-    ty: ir_untag(m, p, ir_row_ty(m, p, row))
-    if kind == .Aggregate {
-        if ir_buffer_element(^m, p, row) == .Val(element) {
-            parts.push(element)
-            return parts
-        }
-        members: ir_inline_members(^m, p, row) ?? return parts
-        loop member in members { parts.push(member.ty) }
-        return parts
-    }
-    if kind != .Pointer { return parts }
-    if ir_type_view(m, p, ty) == .Option(inner) {
-        if ir_value_type(^m, p, inner) == .Val(inner_row) { parts.push(inner_row) }
-        return parts
-    }
-    if ir_type_view(m, p, ty) == .Result(ok, err) {
-        if !ir_allocator_view_type(m, p, ok) && ir_value_type(^m, p, ok) == .Val(ok_row) {
-            parts.push(ok_row)
-        }
-        if ir_value_type(^m, p, err) == .Val(err_row) { parts.push(err_row) }
-        return parts
-    }
-    definition: ir_enum_def(m, p, row) ?? return parts
-    if p.types[definition].kind == .Enum(variants, _) {
-        args: ir_type_args(m, p, ty)
-        loop index in 0..<variants.len() {
-            members: ir_variant_members(^m, p, definition, args, index) ?? skip
-            loop member in members { parts.push(member.ty) }
-        }
-    }
-    parts
+close_handle: fn(m: Module, row: Int) -> Bool {
+    m.types[row].kind == .Pointer && m.types[row].drop.id != U32{0} && m.types[row].clone.id == U32{0} && !box_row2(m, row)
 }
 
 // Whether some part of a value of type row `row`, at any depth, has a Close
@@ -1276,26 +2056,83 @@ ir_close_part_rows: fn(m: ^IRModule, p: IRProgram, row: Int) -> [Int] {
 // `row`'s own method does not count. A walk that finds none from a row
 // without a method proves every row it visited free of Close at any depth
 // (m.close_free), and a later walk does not enter a free row again.
-ir_close_parts_reach: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
+close_parts_reach: fn(m: ^Module, p: Program, row: Int) -> Bool {
     if m.close_free.get(row) != None { return false }
-    if ir_close_holds_handle(^m, p, row) { return true }
+    if close_holds_handle(^m, p, row) { return true }
     ^seen: [Int:Bool]{}
     seen[row] = true
     ^visited: [Int]{}
-    ^pending: ir_close_part_rows(^m, p, row)
+    ^pending: close_part_rows(^m, p, row)
     loop pending.len() > 0 {
         part: pending.pop() ?? break
         if seen.get(part) != None { skip }
         seen[part] = true
         if m.close_free.get(part) != None { skip }
-        if ir_close_method(m, p, part) >= 0 || ir_close_holds_handle(^m, p, part) { return true }
+        if close_method(m, p, part) >= 0 || close_holds_handle(^m, p, part) { return true }
         visited.push(part)
-        loop next_row in ir_close_part_rows(^m, p, part) { pending.push(next_row) }
+        loop next_row in close_part_rows(^m, p, part) { pending.push(next_row) }
     }
-    if ir_close_method(m, p, row) < 0 {
+    if close_method(m, p, row) < 0 {
         m.close_free[row] = true
         loop free in visited { m.close_free[free] = true }
     }
+    false
+}
+
+// Whether closing a value of type row `row` runs any user or handle Close
+// beyond Core's memory-kernel table buffers (`TableSlots<E>`, `RawTableBuf<H, E>`),
+// whose own Close only releases heap storage and drops their elements. Used by
+// `ir_place_borrow_type` so read-only place-borrows of `Map`/`Set` and structs
+// holding them alias in place instead of deep-cloning, while still rejecting
+// maps/sets whose keys or values have an observable Close.
+has_observable_close: fn(m: ^Module, p: Program, row: Int) -> Bool {
+    if row >= 0 && row < m.observable_close.len() {
+        cached: m.observable_close[row]
+        if cached == U8{1} { return false }
+        if cached == U8{2} { return true }
+    }
+    if m.close_free.get(row) != None && close_method(m, p, row) < 0 {
+        ir_observable_close_set(^m, row, U8{1})
+        return false
+    }
+    ^seen: [Int:Bool]{}
+    ^visited: [Int]{}
+    ^pending: [Int]{row}
+    loop pending.len() > 0 {
+        cur: pending.pop() ?? break
+        if seen.get(cur) != None { skip }
+        seen[cur] = true
+        if cur >= 0 && cur < m.observable_close.len() {
+            cached: m.observable_close[cur]
+            if cached == U8{2} {
+                ir_observable_close_set(^m, row, U8{2})
+                return true
+            }
+            if cached == U8{1} { skip }
+        }
+        if m.close_free.get(cur) != None && close_method(m, p, cur) < 0 { skip }
+        ty: row_ty2(m, p, cur)
+        table_elem: table_slots_element(m, p, ty)
+        if !foundation.type_is_none(table_elem) {
+            visited.push(cur)
+            if value_type2(^m, p, table_elem) == .Val(elem_row) { pending.push(elem_row) }
+            skip
+        }
+        raw_hdr: raw_table_buf_header(m, p, ty)
+        if !foundation.type_is_none(raw_hdr) {
+            visited.push(cur)
+            if value_type2(^m, p, raw_hdr) == .Val(hdr_row) { pending.push(hdr_row) }
+            skip
+        }
+        if close_method(m, p, cur) >= 0 || close_holds_handle(^m, p, cur) {
+            ir_observable_close_set(^m, row, U8{2})
+            return true
+        }
+        visited.push(cur)
+        loop next_row in close_part_rows(^m, p, cur) { pending.push(next_row) }
+    }
+    ir_observable_close_set(^m, row, U8{1})
+    loop free in visited { ir_observable_close_set(^m, free, U8{1}) }
     false
 }
 
@@ -1303,32 +2140,32 @@ ir_close_parts_reach: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
 // each part that closes, in declaration order), or only its parts when
 // `members_only` (the receiver of the type's own close method); -1 when
 // nothing in the value closes or its glue cannot be built.
-ir_close_glue: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, members_only: Bool, span: Span) -> Int {
-    key: if members_only { "#close.members<{ir_row_key(m, row)}>" } else { "#close<{ir_row_key(m, row)}>" }
-    known: name_column_value(m.close_glue_keys, m.close_glue, key) ?? -3
+close_glue2: fn(m: ^Module, p: Program, b: ^Builder, row: Int, members_only: Bool, span: foundation.Span) -> Int {
+    key: if members_only { "#close.members<{row_key2(m, row)}>" } else { "#close<{row_key2(m, row)}>" }
+    known: names.name_column_value(m.close_glue_keys, m.close_glue, key) ?? -3
     if known == -2 {
-        message: ir_failed_helper_message(m, key)
-        ir_fail(^b, span, message)
+        message: failed_helper_message(m, key)
+        fail(^b, span, message)
         return -1
     }
     if known != -3 { return known }
-    method: if members_only { -1 } else { ir_close_method(m, p, row) }
-    if method < 0 && !ir_close_parts_reach(^m, p, row) {
-        name_column_set(^m.close_glue_keys, ^m.close_glue, key, -1)
+    method: if members_only { -1 } else { close_method(m, p, row) }
+    if method < 0 && !close_parts_reach(^m, p, row) {
+        names.name_column_set(^m.close_glue_keys, ^m.close_glue, key, -1)
         return -1
     }
-    id: ir_reserve_slot(^m, key)
-    name_column_set(^m.close_glue_keys, ^m.close_glue, key, id)
-    ^a: ir_builder_new(ir_hashed_function(^m, "close", key, "jet_ir_close_", "", 0))
-    value: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "value"))
+    id: reserve_slot(^m, key)
+    names.name_column_set(^m.close_glue_keys, ^m.close_glue, key, id)
+    ^a: builder_new(hashed_function(^m, "close", key, "jet_ir_close_", "", 0))
+    value: new_slot(^a, row, SlotKind.Param, intern_name(^m, "value"))
     if method >= 0 {
         method_key: p.functions[method].key
         generic: p.functions[method].generic_params.len() > 0
         // A Close method of a generic type is built for this instance.
-        args: if generic { ir_row_args(m, p, row) } else { ir_owner_args(^m, p, p.functions[method], ir_row_ty(m, p, row)) ?? [TypeID]{} }
-        callee: ir_function_id(^m, p, method_key, args) ?? -1
+        args: if generic { row_args(m, p, row) } else { owner_args2(^m, p, p.functions[method], row_ty2(m, p, row)) ?? [foundation.TypeID]{} }
+        callee: function_id(^m, p, method_key, args) ?? -1
         if callee < 0 {
-            ir_fail(^a, span, "the Close method of {ir_type_name(m, p, ir_row_ty(m, p, row))}")
+            fail(^a, span, "the Close method of {type_name2(m, p, row_ty2(m, p, row))}")
         } else {
             // Close runs inside a cleanup frame so a cancellation or deadline
             // arriving during normal scope exit is deferred until Close finishes
@@ -1336,321 +2173,125 @@ ir_close_glue: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, members_o
             a.stopping = true
             ^saved: -1
             if m.stop_points {
-                word_row: ir_word_row(^m)
-                saved = ir_runtime(^m, ^a, "jet_rt_cleanup_enter", [Int]{}, word_row)
+                word_row: word_row2(^m)
+                saved = runtime3(^m, ^a, "jet_rt_cleanup_enter", [Int]{}, word_row)
             }
-            start: ir_args(^a.f, [Int]{value})
-            ir_emit(^a.f, IROp.Call, -1, callee, start, 1, a.line)
-            if saved >= 0 { _: ir_runtime(^m, ^a, "jet_rt_cleanup_leave", [Int]{saved}, -1) }
+            // Close.close may return a boxed Result carrier (such as Result<Unit, Never>
+            // from an un-inlined Close method); bind its executable return slot and
+            // drop it on normal return so the returned box never leaks.
+            ^returned: call_return(^m, p, a, method, args, span)
+            if unit_type(m, p, returned) {
+                if p.functions[method].failure_carrier == .Result(ok, err) {
+                    ok_ty: callee_fact(^m, p, a, method, args, ok, span)
+                    err_ty: callee_fact(^m, p, a, method, args, err, span)
+                    if !foundation.type_is_none(ok_ty) && !foundation.type_is_none(err_ty) {
+                        returned = type_make2(^m, p, foundation.TypeView.Result{ok: ok_ty, err: err_ty})
+                    }
+                }
+            }
+            ^result_slot: -1
+            if !unit_type(m, p, returned) && !never_type(m, p, returned) {
+                if value_type2(^m, p, returned) == .Val(result_row) {
+                    result_slot = fresh_temp(m, ^a, result_row)
+                }
+            }
+            start: args2(^a.f, [Int]{value})
+            if {
+                result_slot >= 0 && has_drop2(m, a, result_slot) && m.stop_points -> {
+                    done: open2(^a.f, Op2.Block, a.line)
+                    emit2(^a.f, Op2.Call, result_slot, callee, start, 1, a.line)
+                    bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+                    stopped: temp2(m, ^a, bool_row)
+                    poll: stop_poll2(^m, STOP_POLL_KEY)
+                    none: args2(^a.f, [Int]{})
+                    emit2(^a.f, Op2.Call, stopped, poll, none, 0, a.line)
+                    open_if(^a.f, stopped, a.line)
+                    emit2(^a.f, Op2.Br, -1, depth2(a.f, done), -1, -1, a.line)
+                    end2(^a.f, a.line)
+                    release3(m, ^a, result_slot)
+                    end2(^a.f, a.line)
+                }
+                else -> {
+                    emit2(^a.f, Op2.Call, result_slot, callee, start, 1, a.line)
+                    if result_slot >= 0 { release3(m, ^a, result_slot) }
+                }
+            }
+            if saved >= 0 { _: runtime3(^m, ^a, "jet_rt_cleanup_leave", [Int]{saved}, -1) }
             a.stopping = false
         }
-    } else { ir_close_parts(^m, p, ^a, row, value, [IRMovedPart]{}, 0, -1, span) }
+    } else { close_parts(^m, p, ^a, row, value, [MovedPart]{}, 0, -1, span) }
     if a.error != "" {
-        ir_emit(^a.f, IROp.Unreachable, -1, -1, -1, -1, a.line)
+        emit2(^a.f, Op2.Unreachable, -1, -1, -1, -1, a.line)
         m.functions[id] = a.f.move()
-        name_column_set(^m.close_glue_keys, ^m.close_glue, key, -2)
-        ir_helper_failed(^m, key, a.error)
-        ir_fail(^b, span, a.error)
+        names.name_column_set(^m.close_glue_keys, ^m.close_glue, key, -2)
+        helper_failed(^m, key, a.error)
+        fail(^b, span, a.error)
         return -1
     }
-    ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
+    emit2(^a.f, Op2.Return, -1, -1, -1, -1, a.line)
     m.functions[id] = a.f.move()
     id
 }
 
-// Closes each part of the value in `value` (type row `row`) that closes. A
-// part some of `parts` (moved parts whose paths pass this value, at `depth`)
-// lie under closes only what is left of it, by the bits of `armed`.
-ir_close_parts: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, value: Int, parts: [IRMovedPart], depth: Int, armed: Int, span: Span) {
-    kind: m.types[row].kind
-    ty: ir_untag(m, p, ir_row_ty(m, p, row))
-    if kind == .Aggregate {
-        if ir_buffer_element(^m, p, row) == .Val(element) {
-            handle: ir_close_handle(m, element)
-            glue: if handle { -1 } else { ir_close_glue(^m, p, ^b, element, false, span) }
-            if !handle && glue < 0 {
-                return
-            }
-            length: ir_load_word(p, ^m, ^b, value, 0)
-            data: ir_load_word(p, ^m, ^b, value, 16)
-            stride: ir_list_stride(m, element)
-            index: ir_word_const(^m, ^b, 0)
-            done: ir_open(^b.f, IROp.Block, b.line)
-            _: ir_open(^b.f, IROp.Loop, b.line)
-            more: ir_bool_op(p, ^m, ^b, IROp.Lt, index, length)
-            ir_exit_unless(m, ^b, more, done)
-            address: ir_element_address(p, ^m, ^b, data, index, stride)
-            item: ir_load_at(m, ^b, address, 0, element)
-            if handle { ir_emit(^b.f, IROp.Drop, -1, item, -1, -1, b.line) } else {
-                ir_close_call(^b, glue, item)
-            }
-            one: ir_word_const(^m, ^b, 1)
-            ir_emit(^b.f, IROp.Add, index, index, one, IR_OVERFLOW_WRAP, b.line)
-            ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
-            ir_end(^b.f, b.line)
-            ir_end(^b.f, b.line)
-            return
-        }
-        members: ir_inline_members(^m, p, row) ?? return
-        loop member in members {
-            under: ir_parts_under(parts, depth, IRPartStep{selector: -1, offset: member.offset})
-            if !member.boxed && ir_close_handle(m, member.ty) {
-                ir_close_handle_member(p, ^m, ^b, value, member, under, armed)
-                skip
-            }
-            glue: ir_close_glue(^m, p, ^b, member.ty, false, span)
-            if glue < 0 { skip }
-            item: ir_member_value(^m, ^b, value, member)
-            ir_close_member(^m, p, ^b, glue, member.ty, item, under, depth, armed, span)
-        }
-        return
-    }
-    if kind != .Pointer {
-        return
-    }
-    if ir_type_view(m, p, ty) == .Option(inner) {
-        inner_row: ir_value_type(^m, p, inner) ?? return
-        handle: ir_close_handle(m, inner_row)
-        glue: if handle { -1 } else { ir_close_glue(^m, p, ^b, inner_row, false, span) }
-        if !handle && glue < 0 {
-            return
-        }
-        under: ir_parts_under(parts, depth, IRPartStep{selector: -1, offset: 0})
-        some: ir_option_is_some(p, ^m, ^b, value)
-        ir_open_if(^b.f, some, b.line)
-        payload: ir_load_at(m, ^b, value, 0, inner_row)
-        if handle { ir_close_handle_drop(p, ^m, ^b, payload, under, armed) } else {
-            ir_close_member(^m, p, ^b, glue, inner_row, payload, under, depth, armed, span)
-        }
-        ir_end(^b.f, b.line)
-        return
-    }
-    if ir_type_view(m, p, ty) == .Result(ok, err) {
-        ok_row: ir_value_type(^m, p, ok) ?? return
-        err_row: ir_value_type(^m, p, err) ?? return
-        // A view Result's Ok closes with its allocator (ir_view_result).
-        ok_handle: !ir_allocator_view_type(m, p, ok) && ir_close_handle(m, ok_row)
-        err_handle: ir_close_handle(m, err_row)
-        ok_glue: if ir_allocator_view_type(m, p, ok) || ok_handle { -1 } else { ir_close_glue(^m, p, ^b, ok_row, false, span) }
-        err_glue: if err_handle { -1 } else { ir_close_glue(^m, p, ^b, err_row, false, span) }
-        if ok_glue < 0 && err_glue < 0 && !ok_handle && !err_handle {
-            return
-        }
-        is_ok: ir_result_is_ok(p, ^m, ^b, value)
-        ir_open_if(^b.f, is_ok, b.line)
-        ok_under: ir_parts_under(parts, depth, IRPartStep{selector: 1, offset: 8})
-        if ok_handle || ok_glue >= 0 {
-            ok_value: ir_load_at(m, ^b, value, 8, ok_row)
-            if ok_handle { ir_close_handle_drop(p, ^m, ^b, ok_value, ok_under, armed) } else {
-                ir_close_member(^m, p, ^b, ok_glue, ok_row, ok_value, ok_under, depth, armed, span)
-            }
-        }
-        ir_else(^b.f, b.line)
-        err_under: ir_parts_under(parts, depth, IRPartStep{selector: 0, offset: 8})
-        if err_handle || err_glue >= 0 {
-            err_value: ir_load_at(m, ^b, value, 8, err_row)
-            if err_handle { ir_close_handle_drop(p, ^m, ^b, err_value, err_under, armed) } else {
-                ir_close_member(^m, p, ^b, err_glue, err_row, err_value, err_under, depth, armed, span)
-            }
-        }
-        ir_end(^b.f, b.line)
-        return
-    }
-    definition: ir_enum_def(m, p, row) ?? return
-    if p.types[definition].kind == .Enum(variants, _) {
-        args: ir_type_args(m, p, ty)
-        count: variants.len()
-        discriminant: ir_enum_tag_of(p, ^m, ^b, value)
-        loop index in 0..<count {
-            members: ir_variant_members(^m, p, definition, args, index) ?? skip
-            ^glues: [Int]{}
-            ^handles: [Bool]{}
-            ^closing: false
-            loop member in members {
-                handle: !member.boxed && ir_close_handle(m, member.ty)
-                glue: if handle { -1 } else { ir_close_glue(^m, p, ^b, member.ty, false, span) }
-                glues.push(glue)
-                handles.push(handle)
-                if handle || glue >= 0 { closing = true }
-            }
-            if !closing { skip }
-            variant_word: ir_word_const(^m, ^b, index)
-            selected: ir_bool_op(p, ^m, ^b, IROp.Eq, discriminant, variant_word)
-            ir_open_if(^b.f, selected, b.line)
-            loop (at, member) in members {
-                if !handles[at] && glues[at] < 0 { skip }
-                item: ir_member_value(^m, ^b, value, member)
-                under: ir_parts_under(parts, depth, IRPartStep{selector: index, offset: member.offset})
-                if handles[at] { ir_close_handle_drop(p, ^m, ^b, item, under, armed) } else {
-                    ir_close_member(^m, p, ^b, glues[at], member.ty, item, under, depth, armed, span)
-                }
-            }
-            ir_end(^b.f, b.line)
-        }
-    }
-}
-
-// Closes the part `item` (type row `row`, closed whole by `glue`) of a
-// value at `depth`: only what is left of it when `parts` lie under it.
-ir_close_member: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, glue: Int, row: Int, item: Int, parts: [IRMovedPart], depth: Int, armed: Int, span: Span) {
-    if parts.len() == 0 { return ir_close_call(^b, glue, item) }
-    ir_close_partial(^m, p, ^b, row, item, armed, parts, depth + 1, false, span)
-}
-
-// Ends the move-only handle `member` of the tuple or struct at `value`
-// (ir_close_handle) unless it moved out: `parts` are its moves, by the bits
-// of `armed`.
-ir_close_handle_member: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, value: Int, member: IRMember, parts: [IRMovedPart], armed: Int) {
-    item: ir_member_value(^m, ^b, value, member)
-    ir_close_handle_drop(p, ^m, ^b, item, parts, armed)
-}
-
-// Ends the move-only handle in `item` (a part of a closing value) unless it
-// moved out: `parts` are its moves, by the bits of `armed`.
-ir_close_handle_drop: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, item: Int, parts: [IRMovedPart], armed: Int) {
-    ^moved: 0
-    loop part in parts { moved += ir_part_bit(part.bit) }
-    if moved != 0 {
-        mask: ir_word_const(^m, ^b, moved)
-        taken: ir_word_op(p, ^m, ^b, IROp.BitAnd, armed, mask)
-        zero: ir_word_const(^m, ^b, 0)
-        intact: ir_bool_op(p, ^m, ^b, IROp.Eq, taken, zero)
-        ir_open_if(^b.f, intact, b.line)
-    }
-    ir_emit(^b.f, IROp.Drop, -1, item, -1, -1, b.line)
-    if moved != 0 { ir_end(^b.f, b.line) }
-}
-
-// The parts among `parts` under `step` from a value at `depth`.
-ir_parts_under: fn(parts: [IRMovedPart], depth: Int, step: IRPartStep) -> [IRMovedPart] {
-    ^under: [IRMovedPart]{}
-    loop part in parts {
-        if part.path.len() > depth && ir_step_same(part.path[depth], step) {
-            under.push(part.copy())
-        }
-    }
-    under
-}
-
-ir_step_same: fn(a: IRPartStep, b: IRPartStep) -> Bool {
-    a.selector == b.selector && a.offset == b.offset
-}
-
-// The `armed` bit of a moved part's bit number.
-ir_part_bit: fn(bit: Int) -> Int { 1 << bit }
-
-// Closes what is left of the value in `value` (type row `row`, at `depth` of
-// its variable's value) whose `parts` may have moved out, by the bits of
-// `armed`: nothing when the value itself moved; the whole value (only its
-// members when `members_only`) when no part under it did; else each part in
-// turn.
-ir_close_partial: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, value: Int, armed: Int, parts: [IRMovedPart], depth: Int, members_only: Bool, span: Span) {
-    // The bits are distinct, so their sums are their unions.
-    ^exact: 0
-    ^below: 0
-    loop part in parts {
-        if part.path.len() == depth { exact += ir_part_bit(part.bit) } else {
-            below += ir_part_bit(part.bit)
-        }
-    }
-    zero: ir_word_const(^m, ^b, 0)
-    if exact != 0 {
-        mask: ir_word_const(^m, ^b, exact)
-        moved: ir_word_op(p, ^m, ^b, IROp.BitAnd, armed, mask)
-        intact: ir_bool_op(p, ^m, ^b, IROp.Eq, moved, zero)
-        ir_open_if(^b.f, intact, b.line)
-    }
-    glue: ir_close_glue(^m, p, ^b, row, members_only, span)
-    if below == 0 {
-        if glue >= 0 { ir_close_call(^b, glue, value) }
-    } else {
-        mask: ir_word_const(^m, ^b, below)
-        moved: ir_word_op(p, ^m, ^b, IROp.BitAnd, armed, mask)
-        untouched: ir_bool_op(p, ^m, ^b, IROp.Eq, moved, zero)
-        ir_open_if(^b.f, untouched, b.line)
-        if glue >= 0 { ir_close_call(^b, glue, value) }
-        ir_else(^b.f, b.line)
-        ir_close_parts(^m, p, ^b, row, value, parts, depth, armed, span)
-        ir_end(^b.f, b.line)
-    }
-    if exact != 0 { ir_end(^b.f, b.line) }
-}
-
-// The IR function closing what is left of a value of type row `row` once
-// some of `parts` moved out of it: (value, armed) with its variable's
-// `armed` word (IRClose), only its members when `members_only`.
-ir_part_close_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, members_only: Bool, parts: [IRMovedPart]) -> Int {
-    span: Span{start: 0, end: 0}
-    ^key: "#close.parts<{ir_row_key(m, row)}|{members_only}"
-    loop part in parts {
-        key = "{key}|{part.bit}"
-        loop step in part.path { key = "{key}:{step.selector}/{step.offset}" }
-    }
-    key = "{key}>"
-    known: name_column_value(m.close_glue_keys, m.close_glue, key) ?? -3
-    if known == -2 {
-        message: ir_failed_helper_message(m, key)
-        ir_fail(^b, span, message)
-        return -1
-    }
-    if known != -3 { return known }
-    id: ir_reserve_slot(^m, key)
-    name_column_set(^m.close_glue_keys, ^m.close_glue, key, id)
-    ^a: ir_builder_new(ir_hashed_function(^m, "close", key, "jet_ir_close_", "", 0))
-    value: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "value"))
-    armed: ir_new_slot(^a, ir_word_row(^m), IRSlotKind.Param, ir_intern_name(^m, "armed"))
-    ir_close_partial(^m, p, ^a, row, value, armed, parts, 0, members_only, span)
-    if a.error != "" {
-        ir_emit(^a.f, IROp.Unreachable, -1, -1, -1, -1, a.line)
-        m.functions[id] = a.f.move()
-        name_column_set(^m.close_glue_keys, ^m.close_glue, key, -2)
-        ir_helper_failed(^m, key, a.error)
-        ir_fail(^b, span, a.error)
-        return -1
-    }
-    ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
+// The glue a stop edge runs on a Task handle of type row `row` that no join
+// has taken (ir_guard_operand): jet_rt_native_task_settle cancels the child
+// and waits for it to unwind, as a stopped join does, so it never outlives
+// the code that started it; the guard's drop then gives the handle back.
+// One per Task row.
+task_settle_glue: fn(m: ^Module, row: Int) -> Int {
+    key: "#settle<{row_key2(m, row)}>"
+    known: names.name_column_value(m.close_glue_keys, m.close_glue, key) ?? -1
+    if known >= 0 { return known }
+    id: reserve_slot(^m, key)
+    names.name_column_set(^m.close_glue_keys, ^m.close_glue, key, id)
+    ^a: builder_new(hashed_function(^m, "settle", key, "jet_ir_settle_", "", 0))
+    // The edge it runs on delivers no stop of its own.
+    a.stopping = true
+    child: new_slot(^a, row, SlotKind.Param, intern_name(^m, "child"))
+    _: runtime3(^m, ^a, "jet_rt_native_task_settle", [Int]{child}, -1)
+    emit2(^a.f, Op2.Return, -1, -1, -1, -1, a.line)
     m.functions[id] = a.f.move()
     id
 }
 
 // Builds the partial close each IRPartClose calls, now that every part
 // moved out of its variable is known.
-ir_resolve_part_closes: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) {
+resolve_part_closes: fn(m: ^Module, p: Program, b: ^Builder) {
     loop index in 0..<b.part_closes.len() {
         call: b.part_closes[index]
-        close: b.closes[ir_close_index(b, call.root)]
+        close: b.closes[close_index(b, call.root)]
         parts: [loop part in b.moved if part.root == call.root { part.copy() }]
         row: b.f.slot_type[call.root]
-        callee: ir_part_close_helper(^m, p, ^b, row, close.members_only, parts)
+        callee: part_close_helper(^m, p, ^b, row, close.members_only, parts)
         b.f.a[call.at] = callee
     }
 }
 
-ir_close_call: fn(b: ^IRBuilder, glue: Int, value: Int) {
+close_call: fn(b: ^Builder, glue: Int, value: Int) {
     if value < 0 {
         return
     }
-    start: ir_args(^b.f, [Int]{value})
-    _: ir_emit(^b.f, IROp.Call, -1, glue, start, 1, b.line)
+    start: args2(^b.f, [Int]{value})
+    _: emit2(^b.f, Op2.Call, -1, glue, start, 1, b.line)
 }
 
 // Arms the close of the variable in `slot` when its value closes. An
 // allocator view owns nothing: its allocator closes the value at reset or
 // close (ir_allocator_method). Nor does a lent value (ir_lent): its owner
 // closes it.
-ir_close_arm: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, members_only: Bool, span: Span) {
-    if slot < 0 || b.views.get(slot) != None || ir_lent(b, slot) {
+close_arm: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, members_only: Bool, span: foundation.Span) {
+    if slot < 0 || b.views.get(slot) != None || lent2(b, slot) {
         return
     }
     row: b.f.slot_type[slot]
-    glue: ir_close_glue(^m, p, ^b, row, members_only, span)
+    glue: close_glue2(^m, p, ^b, row, members_only, span)
     if glue < 0 {
         return
     }
-    armed: ir_new_slot(^b, ir_word_row(^m), IRSlotKind.Local, -1)
-    ir_emit(^b.f, IROp.Const, armed, 1, -1, -1, b.line)
-    flag: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-    b.closes.push(IRClose{slot: slot, armed: armed, glue: glue, members_only: members_only, flag: flag})
+    armed: new_slot(^b, word_row2(^m), SlotKind.Local, -1)
+    emit2(^b.f, Op2.Const, armed, 1, -1, -1, b.line)
+    flag: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    b.closes.push(Close2{slot: slot, armed: armed, glue: glue, members_only: members_only, flag: flag})
 }
 
 // A fresh temporary in `slot` that a call only read ends here: when its
@@ -1659,20 +2300,20 @@ ir_close_arm: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, members_o
 // leaves it (ir_exit_statement_guards); one made in a branch or loop
 // condition of the statement, or outside any statement, closes now, and
 // its drop follows (ir_release). A lent value (ir_lent) closes nothing.
-ir_close_temporary: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, span: Span) {
-    if slot < 0 || !b.fresh[slot] || b.views.get(slot) != None || ir_lent(b, slot) {
+close_temporary: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, span: foundation.Span) {
+    if slot < 0 || !b.fresh[slot] || b.views.get(slot) != None || lent2(b, slot) {
         return
     }
-    glue: ir_close_glue(^m, p, ^b, b.f.slot_type[slot], false, span)
+    glue: close_glue2(^m, p, ^b, b.f.slot_type[slot], false, span)
     if glue < 0 {
         return
     }
     if b.statement_depth < 0 || b.f.open.len() != b.statement_depth {
-        return ir_close_call(^b, glue, slot)
+        return close_call(^b, glue, slot)
     }
     b.fresh[slot] = false
-    drops: ir_has_drop(m, b, slot)
-    ir_hold_statement_guard(^b, slot, glue, drops)
+    drops: has_drop2(m, b, slot)
+    hold_statement_guard(^b, slot, glue, drops)
 }
 
 // `read` is a part of `base` (a field, a List element or a Map value), and
@@ -1683,36 +2324,24 @@ ir_close_temporary: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, spa
 // else the part is copied out (ir_copy_value) and the temporary ends now. A
 // temporary that closes closes once, before its drop, on either path. A part
 // with a drop and no clone, which a read moves out, is not ended here.
-ir_end_read_base: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, read: Int, span: Span) -> Int {
-    if read < 0 || !b.fresh[base] || b.views.get(base) != None || ir_lent(b, base) {
+end_read_base: fn(m: ^Module, p: Program, b: ^Builder, base: Int, read: Int, span: foundation.Span) -> Int {
+    if read < 0 || !b.fresh[base] || b.views.get(base) != None || lent2(b, base) {
         return read
     }
-    drops: ir_has_drop(m, b, base)
-    glue: ir_close_glue(^m, p, ^b, b.f.slot_type[base], false, span)
-    if ir_failed(b) || (glue < 0 && !drops) { return read }
-    if ir_has_drop(m, b, read) && ir_row_lacks_clone(^m, p, b.f.slot_type[read]) { return read }
+    drops: has_drop2(m, b, base)
+    glue: close_glue2(^m, p, ^b, b.f.slot_type[base], false, span)
+    if failed2(b) || (glue < 0 && !drops) { return read }
+    if has_drop2(m, b, read) && row_lacks_clone(^m, p, b.f.slot_type[read]) { return read }
     if b.statement_depth >= 0 && b.f.open.len() == b.statement_depth {
         b.fresh[base] = false
-        ir_hold_statement_guard(^b, base, glue, drops)
+        hold_statement_guard(^b, base, glue, drops)
         return read
     }
-    copied: ir_copy_value(^m, p, ^b, read, span)
-    if glue >= 0 { ir_close_call(^b, glue, base) }
-    ir_release(m, ^b, base)
+    copied: copy_value(^m, p, ^b, read, span)
+    if glue >= 0 { close_call(^b, glue, base) }
+    release3(m, ^b, base)
     b.fresh[copied] = true
     copied
-}
-
-// `result` is what a builtin that only reads `subject` returns
-// (`make().keys()`, `make_set().has(x)`), and `subject` is a fresh Map or
-// Set that ends with the read: now when the result is a scalar or a value
-// of its own, else as a part read off it (ir_end_read_base).
-ir_end_builtin_receiver: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, result: Int, span: Span) -> Int {
-    if result >= 0 && !b.fresh[result] && ir_has_drop(m, b, result) {
-        return ir_end_read_base(^m, p, ^b, subject, result, span)
-    }
-    if b.views.get(subject) == None && !ir_lent(b, subject) { ir_release(m, ^b, subject) }
-    result
 }
 
 // `list`, the List a loop walks, is a fresh temporary (`loop x in make()`):
@@ -1720,13 +2349,13 @@ ir_end_builtin_receiver: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: 
 // statement being built it is held until the statement ends (ir_stmt) or an
 // early exit leaves it (ir_exit_statement_guards); true when it is not, and
 // the walk drops it after its last step (ir_list_walk).
-ir_end_walked_temporary: fn(m: IRModule, b: ^IRBuilder, list: Int) -> Bool {
-    if list < 0 || !b.fresh[list] || !ir_has_drop(m, b, list) || b.views.get(list) != None || ir_lent(b, list) {
+end_walked_temporary: fn(m: Module, b: ^Builder, list: Int) -> Bool {
+    if list < 0 || !b.fresh[list] || !has_drop2(m, b, list) || b.views.get(list) != None || lent2(b, list) {
         return false
     }
     b.fresh[list] = false
     if b.statement_depth >= 0 && b.f.open.len() == b.statement_depth {
-        ir_hold_statement_guard(^b, list, -1, true)
+        hold_statement_guard(^b, list, -1, true)
         return false
     }
     true
@@ -1736,11 +2365,11 @@ ir_end_walked_temporary: fn(m: IRModule, b: ^IRBuilder, list: Int) -> Bool {
 // or a write parameter's old value a write replaces: when its value closes
 // it closes now, once, before its drop. A lent value or an allocator view
 // closes nothing. False when the build failed.
-ir_close_fresh: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, span: Span) -> Bool {
-    if b.views.get(slot) != None || ir_lent(b, slot) { return true }
-    glue: ir_close_glue(^m, p, ^b, b.f.slot_type[slot], false, span)
-    if ir_failed(b) { return false }
-    if glue >= 0 { ir_close_call(^b, glue, slot) }
+close_fresh: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, span: foundation.Span) -> Bool {
+    if b.views.get(slot) != None || lent2(b, slot) { return true }
+    glue: close_glue2(^m, p, ^b, b.f.slot_type[slot], false, span)
+    if failed2(b) { return false }
+    if glue >= 0 { close_call(^b, glue, slot) }
     true
 }
 
@@ -1749,98 +2378,35 @@ ir_close_fresh: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, span: S
 // the part is a move-only handle the value holds (a member, a payload; not a
 // list element, which moves out only with its list), a move out of `slot`
 // moves the part out of the variable (ir_close_disarm).
-ir_close_note: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, parent: Int, step: IRPartStep) {
+close_note: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, parent: Int, step: PartStep) {
     // A part of a lent value is lent too.
-    if slot >= 0 && ir_lent(b, parent) { b.lent[slot] = true }
+    if slot >= 0 && lent2(b, parent) { b.lent[slot] = true }
     if slot < 0 || parent < 0 || b.closes.len() == 0 {
         return
     }
-    if !ir_closes(b, parent) && ir_place_index(b, parent) < 0 {
+    if !closes2(b, parent) && place_index(b, parent) < 0 {
         return
     }
     row: b.f.slot_type[slot]
     parent_row: b.f.slot_type[parent]
-    held: ir_close_handle(m, row) && ir_buffer_element(^m, p, parent_row) == None && ir_close_holds_handle(^m, p, parent_row)
-    if !held && ir_close_glue(^m, p, ^b, row, false, Span{start: 0, end: 0}) < 0 {
+    held: close_handle(m, row) && buffer_element(^m, p, parent_row) == None && close_holds_handle(^m, p, parent_row)
+    if !held && close_glue2(^m, p, ^b, row, false, foundation.Span{start: 0, end: 0}) < 0 {
         return
     }
-    b.places.push(IRPlace{slot: slot, parent: parent, step: step})
+    b.places.push(Place{slot: slot, parent: parent, step: step})
 }
 
 // Whether the body only borrows the value in `slot` (IRBuilder.lent).
-ir_lent: fn(b: IRBuilder, slot: Int) -> Bool { slot >= 0 && b.lent.get(slot) != None }
+lent2: fn(b: Builder, slot: Int) -> Bool { slot >= 0 && b.lent.get(slot) != None }
 
 // Records `slot` as lent (IRBuilder.lent) when `lent`; returns it.
-ir_note_lent: fn(b: ^IRBuilder, slot: Int, lent: Bool) -> Int {
+note_lent: fn(b: ^Builder, slot: Int, lent: Bool) -> Int {
     if lent && slot >= 0 { b.lent[slot] = true }
     slot
 }
 
-// The latest b.places row of `slot`, -1 for none.
-ir_place_index: fn(b: IRBuilder, slot: Int) -> Int {
-    ^index: b.places.len() - 1
-    loop index >= 0 {
-        if b.places[index].slot == slot { return index }
-        index -= 1
-    }
-    -1
-}
-
-// The closing variable whose value the value in `slot` was read out of, and
-// the path to it (root -1: none).
-ir_place_path: fn(b: IRBuilder, slot: Int) -> IRPlacePath {
-    ^steps: [IRPartStep]{}
-    ^at: slot
-    loop !ir_closes(b, at) {
-        index: ir_place_index(b, at)
-        if index < 0 || steps.len() > b.places.len() {
-            return IRPlacePath{root: -1, path: [IRPartStep]{}}
-        }
-        steps.push(b.places[index].step)
-        at = b.places[index].parent
-    }
-    ^path: [IRPartStep]{}
-    ^index: steps.len() - 1
-    loop index >= 0 {
-        path.push(steps[index])
-        index -= 1
-    }
-    IRPlacePath{root: at, path: path}
-}
-
-ir_path_same: fn(a: [IRPartStep], b: [IRPartStep]) -> Bool {
-    a.len() == b.len() && ir_path_starts(a, b)
-}
-
-// Whether `path` begins with the steps of `prefix`.
-ir_path_starts: fn(path: [IRPartStep], prefix: [IRPartStep]) -> Bool {
-    if prefix.len() > path.len() { return false }
-    loop index in 0..<prefix.len() {
-        if !ir_step_same(path[index], prefix[index]) { return false }
-    }
-    true
-}
-
-// The bit of the part at `path` of the closing variable `root`'s value,
-// given one when it is the first move out of that part; -1 past
-// IR_CLOSE_PARTS.
-ir_moved_bit: fn(b: ^IRBuilder, root: Int, path: [IRPartStep]) -> Int {
-    ^count: 0
-    loop part in b.moved {
-        if part.root != root { skip }
-        count += 1
-        if ir_path_same(part.path, path) { return part.bit }
-    }
-    if count >= IR_CLOSE_PARTS {
-        ir_fail(^b, Span{start: 0, end: 0}, "more than {IR_CLOSE_PARTS} parts moved out of one closing variable")
-        return -1
-    }
-    b.moved.push(IRMovedPart{root: root, path: path.copy(), bit: count + 1})
-    count + 1
-}
-
 // The latest b.closes row of the variable in `slot`, -1 for none.
-ir_close_index: fn(b: IRBuilder, slot: Int) -> Int {
+close_index: fn(b: Builder, slot: Int) -> Int {
     ^index: b.closes.len() - 1
     loop index >= 0 {
         if b.closes[index].slot == slot { return index }
@@ -1853,7 +2419,7 @@ ir_close_index: fn(b: IRBuilder, slot: Int) -> Int {
 // it. A part read out of a closing variable's value (ir_close_note) moves out
 // of that value, so its variable's scope closes only the rest: the part's
 // bit of `armed` is set while the variable is armed.
-ir_close_disarm: fn(b: ^IRBuilder, slot: Int) {
+close_disarm: fn(b: ^Builder, slot: Int) {
     if slot < 0 || b.closes.len() == 0 {
         return
     }
@@ -1861,105 +2427,106 @@ ir_close_disarm: fn(b: ^IRBuilder, slot: Int) {
     loop index in 0..<b.closes.len() {
         close: b.closes[index]
         if close.slot != slot { skip }
-        ir_emit(^b.f, IROp.Const, close.armed, 0, -1, -1, b.line)
+        emit2(^b.f, Op2.Const, close.armed, 0, -1, -1, b.line)
         whole = true
     }
     if whole {
         return
     }
-    place: ir_place_path(b, slot)
+    place: place_path(b, slot)
     if place.root < 0 {
         return
     }
-    bit: ir_moved_bit(^b, place.root, place.path)
+    bit: moved_bit(^b, place.root, place.path)
     if bit < 0 {
         return
     }
-    armed: b.closes[ir_close_index(b, place.root)].armed
+    armed: b.closes[close_index(b, place.root)].armed
     word: b.f.slot_type[armed]
-    one: ir_new_slot(^b, word, IRSlotKind.Temp, -1)
-    ir_emit(^b.f, IROp.Const, one, 1, -1, -1, b.line)
-    live: ir_new_slot(^b, word, IRSlotKind.Temp, -1)
-    ir_emit(^b.f, IROp.BitAnd, live, armed, one, IR_OVERFLOW_WRAP, b.line)
-    mask: ir_new_slot(^b, word, IRSlotKind.Temp, -1)
-    ir_emit(^b.f, IROp.Const, mask, ir_part_bit(bit), -1, -1, b.line)
-    ir_emit(^b.f, IROp.Mul, live, live, mask, IR_OVERFLOW_WRAP, b.line)
-    _: ir_emit(^b.f, IROp.BitOr, armed, armed, live, IR_OVERFLOW_WRAP, b.line)
+    one: new_slot(^b, word, SlotKind.Temp, -1)
+    emit2(^b.f, Op2.Const, one, 1, -1, -1, b.line)
+    live: new_slot(^b, word, SlotKind.Temp, -1)
+    emit2(^b.f, Op2.BitAnd, live, armed, one, OVERFLOW_WRAP, b.line)
+    mask: new_slot(^b, word, SlotKind.Temp, -1)
+    emit2(^b.f, Op2.Const, mask, part_bit(bit), -1, -1, b.line)
+    emit2(^b.f, Op2.Mul, live, live, mask, OVERFLOW_WRAP, b.line)
+    _: emit2(^b.f, Op2.BitOr, armed, armed, live, OVERFLOW_WRAP, b.line)
 }
 
 // Re-arms the variable in `slot` after a new value is stored into it: the
 // new value is whole.
-ir_close_rearm: fn(b: ^IRBuilder, slot: Int) {
+close_rearm: fn(b: ^Builder, slot: Int) {
     if slot < 0 || b.closes.len() == 0 {
         return
     }
     loop index in 0..<b.closes.len() {
         close: b.closes[index]
-        if close.slot == slot { ir_emit(^b.f, IROp.Const, close.armed, 1, -1, -1, b.line) }
+        if close.slot == slot { emit2(^b.f, Op2.Const, close.armed, 1, -1, -1, b.line) }
     }
 }
 
 // The member `member` of the aggregate at `base` is about to be replaced:
 // its old value closes, but for the parts of it that moved out, whose bits
 // the new value clears.
-ir_close_overwritten: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, member: IRMember, span: Span) {
-    glue: ir_close_glue(^m, p, ^b, member.ty, false, span)
+close_overwritten: fn(m: ^Module, p: Program, b: ^Builder, base: Int, member: Member, span: foundation.Span) {
+    glue: close_glue2(^m, p, ^b, member.ty, false, span)
     if glue < 0 {
         return
     }
-    old: ir_member_value(^m, ^b, base, member)
-    place: if b.closes.len() == 0 { IRPlacePath{root: -1, path: [IRPartStep]{}} } else { ir_place_path(b, base) }
+    old: member_value(^m, ^b, base, member)
+    place: if b.closes.len() == 0 { PlacePath{root: -1, path: [PartStep]{}} } else { place_path(b, base) }
     depth: place.path.len()
-    step: IRPartStep{selector: -1, offset: member.offset}
-    ^parts: [IRMovedPart]{}
+    step: PartStep{selector: -1, offset: member.offset}
+    ^parts: [MovedPart]{}
     ^cleared: 0
     loop part in b.moved {
         if place.root < 0 || part.root != place.root || part.path.len() <= depth { skip }
-        if !ir_path_starts(part.path, place.path) || !ir_step_same(part.path[depth], step) { skip }
+        if !path_starts(part.path, place.path) || !step_same(part.path[depth], step) { skip }
         parts.push(part.copy())
-        cleared += ir_part_bit(part.bit)
+        cleared += part_bit(part.bit)
     }
-    if parts.len() == 0 { return ir_close_call(^b, glue, old) }
-    armed: b.closes[ir_close_index(b, place.root)].armed
-    ir_close_partial(^m, p, ^b, member.ty, old, armed, parts, depth + 1, false, span)
-    keep_value: ir_word_const(^m, ^b, -1 - cleared)
-    _: ir_emit(^b.f, IROp.BitAnd, armed, armed, keep_value, IR_OVERFLOW_WRAP, b.line)
+    if parts.len() == 0 { return close_call(^b, glue, old) }
+    armed: b.closes[close_index(b, place.root)].armed
+    close_partial(^m, p, ^b, member.ty, old, armed, parts, depth + 1, false, span)
+    keep_value: word_const(^m, ^b, -1 - cleared)
+    _: emit2(^b.f, Op2.BitAnd, armed, armed, keep_value, OVERFLOW_WRAP, b.line)
 }
 
 // Closes the value of the variable in `slot` now if it still owns it (its
 // scope ends, or a new value replaces it): what is left of it once parts
 // moved out (ir_close_disarm).
-ir_close_now: fn(b: ^IRBuilder, slot: Int) {
+close_now: fn(b: ^Builder, slot: Int) {
     if slot < 0 || b.closes.len() == 0 {
         return
     }
-    at: ir_close_index(b, slot)
+    at: close_index(b, slot)
     if at < 0 {
         return
     }
     close: b.closes[at]
     word: b.f.slot_type[close.armed]
-    zero: ir_new_slot(^b, word, IRSlotKind.Temp, -1)
-    ir_emit(^b.f, IROp.Const, zero, 0, -1, -1, b.line)
-    live: ir_new_slot(^b, close.flag, IRSlotKind.Temp, -1)
-    ir_emit(^b.f, IROp.Ne, live, close.armed, zero, -1, b.line)
-    ir_open_if(^b.f, live, b.line)
+    zero: new_slot(^b, word, SlotKind.Temp, -1)
+    emit2(^b.f, Op2.Const, zero, 0, -1, -1, b.line)
+    live: new_slot(^b, close.flag, SlotKind.Temp, -1)
+    emit2(^b.f, Op2.Ne, live, close.armed, zero, -1, b.line)
+    open_if(^b.f, live, b.line)
     ^moves: false
     loop part in b.moved {
         if part.root == slot { moves = true }
     }
     if moves {
-        start: ir_args(^b.f, [Int]{slot, close.armed})
-        call: ir_emit(^b.f, IROp.Call, -1, -1, start, 2, b.line)
-        b.part_closes.push(IRPartClose{at: call, root: slot})
-    } else { ir_close_call(^b, close.glue, slot) }
-    ir_end(^b.f, b.line)
+        start: args2(^b.f, [Int]{slot, close.armed})
+        call: emit2(^b.f, Op2.Call, -1, -1, start, 2, b.line)
+        b.part_closes.push(PartClose{at: call, root: slot})
+    } else { close_call(^b, close.glue, slot) }
+    end2(^b.f, b.line)
 }
 
 // Whether the variable in `slot` closes its value.
-ir_closes: fn(b: IRBuilder, slot: Int) -> Bool {
+closes2: fn(b: Builder, slot: Int) -> Bool {
     loop close in b.closes {
         if close.slot == slot { return true }
     }
     false
+}
 }

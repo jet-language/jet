@@ -1,12 +1,13 @@
 // Expression and call AST. Recursive expression types and semantic type
 // annotations are shared across compiler phases; `Type` is JetFoundation's.
 
-// Every expression carries its AST NodeId (`id`), the key its facts are
-// filed under. The parser numbers each top-level unit's expressions from the
-// unit's first byte (`parser_node_id`), so ids are unique per file and do not
-// depend on how the parse was chunked. A rewrite that rebuilds a node keeps
-// its id; a node no source spelled carries `AST_NODE_GENERATED`.
-AST_NODE_GENERATED: -1
+use names: "Names.jet"
+
+// The tag a `#Dir` site carries once the loader refused it and reported why
+// (a folder it can't read, a path or field name it refuses): the checker
+// reports nothing more there. No source spells it; `__` names are the
+// compiler's.
+AST_TAG_DIR_REFUSED: "__jet_dir_refused"
 
 
 // A generic type written where a value goes (`show(Box<Int>)`), kept
@@ -14,16 +15,6 @@ AST_NODE_GENERATED: -1
 // not a value (E0636).
 // `head |> step |> step`: each step reads the value of the
 // line above as `<>`, which the parser spells as the step's hidden name.
-
-// One `|> value` step of a pipe. `name` is the hidden binding that holds the
-// value the step receives; every `<>` in `value` is an `Ident` of it, and
-// `reads` counts them as written.
-PipeStep: struct {
-    name: Name,
-    value: ExprNode,
-    reads: Int,
-    span: Span,
-}
 
 // The hidden binding a pipe step's `<>` reads, named by the step's `|>`.
 PIPE_VALUE_PREFIX: "__jet_pipe_"
@@ -36,7 +27,256 @@ pipe_value_is_name: fn(name: String) -> Bool { name.starts_with(PIPE_VALUE_PREFI
 // The receiver name of a static call on a list type, `[T?].name(…)` or
 // `[T#N].filled(value)`. The written type is the call's one owner type
 // argument; no source can spell this name.
-LIST_TYPE_OWNER: NAME_LIST_TYPE_OWNER
+LIST_TYPE_OWNER: names.NAME_LIST_TYPE_OWNER
+
+// A call mark: `grow(^xs)` writes the place, `archive(^^title)` takes it. A
+// marked receiver is a written Expr.Place instead (`^xs.push(4)`).
+CallMark: struct {
+    access: common.PlaceAccess,
+    span: common.Span,
+}
+
+// The flags of an argument no pass has marked. A constant, so every argument
+// built with it borrows one static box instead of allocating its own.
+AST_EMPTY_CALL_ARG_FLAGS: common.CallArgFlags{
+    owned_last_use: false,
+    shared_access_desugar: false,
+    template_items: None,
+    c_callback_symbol: false,
+    c_callback_function_key: None,
+    c_callback_managed: false,
+    c_callback_plan_digest: None,
+    c_callback_identity: None,
+    trusted_html: false,
+    source_index: None,
+    binder_slot: None,
+    binder_label: None,
+    binder_refs: [common.BinderRef]{},
+    binder_site: None,
+    authority_boundary: false,
+}
+
+ast_empty_lambda_meta: fn() -> common.LambdaMeta {
+    common.LambdaMeta{
+        escapes: false,
+        runtime_erased: false,
+        needs_fn_mut: false,
+        mut_captures: [String]{},
+        cloned_captures: [String]{},
+        effect_direct: [String]{},
+        effect_solved: [String]{},
+        effect_call_edges: [String]{},
+        effect_maximal: false,
+        effect_direct_spans: [common.EffectRowEntry]{},
+        frozen_captures: [String]{},
+        materialized_captures: [String]{},
+        moved_captures: [String]{},
+        collecting_loop: false,
+        collect_item_type: None,
+        result_loop: false,
+        requires_exhaustion_route: false,
+        exhaustion_span: None,
+        exhaustion_route_attached: false,
+        loop_result_type: None,
+        loop_label: None,
+        guard_projection: None,
+        return_view_provenance: None,
+        cell_projection_path: None,
+        fallible_propagation: false,
+        fallible_carrier: None,
+        frame_schedule_explanation: None,
+        frame_schedule: None,
+        frame_schedule_derivation: None,
+    }
+}
+
+// The failure suffix of a selector that can fail: `!` passes the failure up
+// (Propagate), `!(note)` adds a context frame (Context) and `!! fallback`
+// recovers with a value (Recover). `mark` spans the whole suffix. The note or
+// the fallback is the part after the selector's computed arguments, and runs
+// only on failure.
+StrSelectorFailure: struct {
+    kind: StrSelectorFailureKind,
+    mark: common.Span,
+}
+
+StrSelectorFailureKind: enum {
+    Propagate,
+    Context,
+    Recover,
+}
+
+// The trait call a style selector is: trait `{selector}Format` and its
+// method, the selector name in snake case (`PadLeft` is `pad_left`).
+StrSelectorStyle: struct {
+    selector: String,
+    trait_name: String,
+    method: String,
+}
+
+str_selector_style: fn(selector: String) -> StrSelectorStyle {
+    StrSelectorStyle{selector: selector.copy(), trait_name: "{selector}Format", method: common.sema_casing_snake_words(selector)}
+}
+
+// How many of the parts after a selector are its own: its computed arguments,
+// then the note of `!(note)` or the fallback of `!! fallback`.
+str_selector_computed: fn(selector: common.StrSelector) -> Int {
+    ^count: 0
+    loop arg in selector.args {
+        if arg == .Computed { count += 1 }
+    }
+    if selector.failure == .Val(failure) && failure.kind != .Propagate { count += 1 }
+    count
+}
+
+// The span of the one expression a lambda body is: an expression body, or a
+// braced body whose only line is that expression (`fn(x) { x.left }`). None
+// otherwise.
+ast_lambda_single_expr_span: fn(tables: common.ASTTables, body: common.LambdaBody) -> common.Span? {
+    if body == .Expr(value) { return Val(common.ast_expr_span(tables, value)) }
+    if body == .Block(statements) && statements.len() == 1 && common.ast_stmt_kind(tables, statements[0]) == .Expr {
+        return Val(common.ast_expr_span(tables, common.ast_stmt_expr(tables, statements[0]).expr))
+    }
+    None
+}
+
+DSLBodySpan: struct {
+    raw: names.Name,
+    raw_span: common.Span,
+    fenced: Bool,
+}
+
+typed_lit_body_dsl: fn(raw: names.Name, raw_span: common.Span, fenced: Bool) -> common.TypedLitBody {
+    common.TypedLitBody.ByteText{parts: [common.ByteTextPart]{common.ByteTextPart.DSL{raw: raw, raw_span: raw_span, fenced: fenced}}}
+}
+
+typed_lit_body_as_dsl: fn(body: common.TypedLitBody) -> DSLBodySpan? {
+    if body == .ByteText(parts) && parts.len() == 1 && parts[0] == .DSL(raw, raw_span, fenced) {
+        return Val(DSLBodySpan{raw: raw, raw_span: raw_span, fenced: fenced})
+    }
+    None
+}
+
+// S71 the ordinary call that `receiver?.method(args)` runs on the
+// present payload, built into `tables`. Syntax walkers reuse their
+// `MethodCall` facts through it.
+expr_optional_method_call_as_call: fn(tables: ^common.ASTTables, receiver: common.ExprNode, method: names.Name, method_span: common.Span, type_args: ^^[common.Type], args: ^^[common.CallArg]) -> common.ExprNode {
+    common.ast_add_expr_method_call(^tables, receiver, method, method_span, [common.Type]{}, type_args, args, common.AST_NODE_GENERATED)
+}
+
+// The index of `m[key, or: start]` is a call of this internal name with the
+// key and the starting value, so no source name can spell it.
+expr_map_slot_or_name: fn() -> names.Name { names.NAME_MAP_SLOT_OR }
+
+// The index `key, or: start` of a map slot that starts at `start` when the
+// key is missing; `label` is the span of the written `or`.
+expr_map_slot_or: fn(tables: ^common.ASTTables, key: common.ExprNode, start: common.ExprNode, label: common.Span, id: Int) -> common.ExprNode {
+    key_span: common.ast_expr_span(tables, key)
+    start_span: common.ast_expr_span(tables, start)
+    span: common.Span{start: key_span.start, end: start_span.end}
+    key_arg: common.CallArg{convention: common.AccessConvention.Read, expr: key, span: key_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+    start_arg: common.CallArg{convention: common.AccessConvention.Read, expr: start, span: start_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: Val(common.CallLabel{name: names.NAME_OR, span: label}), spread: false}
+    common.ast_add_expr_call(^tables, common.Call{name: expr_map_slot_or_name(), name_span: span, type_args: [common.Type]{}, args: [common.CallArg]{key_arg, start_arg}}, id)
+}
+
+// Whether `call` is the index of a map slot with a starting value
+// (expr_map_slot_or): its arguments are the key and the starting value.
+expr_is_map_slot_or: fn(call: common.Call) -> Bool {
+    call.args.len() == 2 && call.name == expr_map_slot_or_name()
+}
+
+// The internal name of a bindingless loop's implicit item (`[loop xs { .field }]`)
+// and a computed table's internal subject placeholder. Neither can be spelled
+// in user source, so user code may declare and read `it` freely.
+INTERNAL_LOOP_ITEM: names.NAME_INTERNAL_LOOP_ITEM
+
+INTERNAL_TABLE_SUBJECT: names.NAME_INTERNAL_TABLE_SUBJECT
+
+// The method a task form's call names.
+task_form_method: fn(form: common.TaskForm) -> names.Name {
+    if form == {
+        .Spawn -> names.NAME_TASK_SPAWN
+        .SpawnInGroup -> names.NAME_TASK_SPAWN_IN_GROUP
+        .All -> names.NAME_TASK_ALL
+        .Race -> names.NAME_TASK_RACE
+        .Any -> names.NAME_TASK_ANY
+    }
+}
+
+// The form as a program writes it: `#Task`, `#Task(group:)`, `#Task(.All)`,
+// `#Task(.Race)` or `#Task(.Any)`.
+task_form_spelling: fn(form: common.TaskForm) -> String {
+    if form == {
+        .Spawn -> "#Task"
+        .SpawnInGroup -> "#Task(group:)"
+        .All -> "#Task(.All)"
+        .Race -> "#Task(.Race)"
+        .Any -> "#Task(.Any)"
+    }
+}
+
+// The branch mode a `#Task` marker names: all, race or any.
+task_form_combinator: fn(mode: String) -> common.TaskForm? {
+    if mode == {
+        "all" -> Val(common.TaskForm.All)
+        "race" -> Val(common.TaskForm.Race)
+        "any" -> Val(common.TaskForm.Any)
+        else -> None
+    }
+}
+
+// The call a task form is written as: the form's method on
+// TASK_FORM_RECEIVER, with its one argument (the spawned lambda or the
+// branches). `head` is the `#Task` marker.
+task_form_call: fn(tables: ^common.ASTTables, form: common.TaskForm, head: common.Span, method_span: common.Span, argument: common.ExprNode, argument_span: common.Span, receiver_id: Int, id: Int) -> common.ExprNode {
+    receiver: common.ast_add_expr_ident(^tables, common.TASK_FORM_RECEIVER, head, receiver_id)
+    argument_arg: common.CallArg{convention: common.AccessConvention.Read, expr: argument, span: argument_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+    common.ast_add_expr_method_call(^tables, receiver, task_form_method(form), method_span, [common.Type]{}, [common.Type]{}, [common.CallArg]{argument_arg}, id)
+}
+
+// `#Task(group: g) body`: the spawned lambda, then the group name as a
+// second argument. The position is the contract, so the argument carries no
+// label.
+task_form_group_call: fn(tables: ^common.ASTTables, head: common.Span, body: common.ExprNode, body_span: common.Span, group: names.Name, group_span: common.Span, receiver_id: Int, group_id: Int, id: Int) -> common.ExprNode {
+    receiver: common.ast_add_expr_ident(^tables, common.TASK_FORM_RECEIVER, head, receiver_id)
+    body_arg: common.CallArg{convention: common.AccessConvention.Read, expr: body, span: body_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+    group_expr: common.ast_add_expr_ident(^tables, group, group_span, group_id)
+    group_arg: common.CallArg{convention: common.AccessConvention.Read, expr: group_expr, span: group_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+    common.ast_add_expr_method_call(^tables, receiver, task_form_method(common.TaskForm.SpawnInGroup), head, [common.Type]{}, [common.Type]{}, [common.CallArg]{body_arg, group_arg}, id)
+}
+
+// The task form a method call of `method` on `receiver` writes, or None for
+// any other call.
+task_form_of: fn(tables: common.ASTTables, own: common.ASTTables, receiver: common.ExprNode, method: names.Name) -> common.TaskForm? {
+    on_receiver: common.ast_over_expr_kind(tables, own, receiver) == .Ident && common.ast_over_expr_ident(tables, own, receiver).name == common.TASK_FORM_RECEIVER
+    if !on_receiver { return None }
+    if {
+        method == names.NAME_TASK_SPAWN -> Val(common.TaskForm.Spawn)
+        method == names.NAME_TASK_SPAWN_IN_GROUP -> Val(common.TaskForm.SpawnInGroup)
+        method == names.NAME_TASK_ALL -> Val(common.TaskForm.All)
+        method == names.NAME_TASK_RACE -> Val(common.TaskForm.Race)
+        method == names.NAME_TASK_ANY -> Val(common.TaskForm.Any)
+        else -> None
+    }
+}
+
+common: module {
+// Every expression carries its AST NodeId (`id`), the key its facts are
+// filed under. The parser numbers each top-level unit's expressions from the
+// unit's first byte (`parser_node_id`), so ids are unique per file and do not
+// depend on how the parse was chunked. A rewrite that rebuilds a node keeps
+// its id; a node no source spelled carries `AST_NODE_GENERATED`.
+AST_NODE_GENERATED: -1
+
+// One `|> value` step of a pipe. `name` is the hidden binding that holds the
+// value the step receives; every `<>` in `value` is an `Ident` of it, and
+// `reads` counts them as written.
+PipeStep: struct {
+    name: names.Name,
+    value: ExprNode,
+    reads: Int,
+    span: Span,
+}
 
 IntegerWidth: struct {
     signed: Bool,
@@ -44,13 +284,13 @@ IntegerWidth: struct {
 }
 
 ExprField: struct {
-    name: Name,
+    name: names.Name,
     name_span: Span,
     value: ExprNode,
 }
 
 ExprMember: struct {
-    name: Name,
+    name: names.Name,
     span: Span,
 }
 
@@ -60,17 +300,17 @@ ExprPair: struct {
 }
 
 TupleField: struct {
-    name: Name,
+    name: names.Name,
     value: ExprNode,
 }
 
 EnumLitArg: enum {
     Positional(value: ExprNode),
-    Named(label: Name, expr: ExprNode),
+    Named(label: names.Name, expr: ExprNode),
 }
 
 Call: struct {
-    name: Name,
+    name: names.Name,
     name_span: Span,
     type_args: [Type],
     args: [CallArg],
@@ -88,15 +328,8 @@ CallArg: struct {
     mark: CallMark?{None},
 }
 
-// A call mark: `grow(^xs)` writes the place, `archive(^^title)` takes it. A
-// marked receiver is a written Expr.Place instead (`^xs.push(4)`).
-CallMark: struct {
-    access: PlaceAccess,
-    span: Span,
-}
-
 CallLabel: struct {
-    name: Name,
+    name: names.Name,
     span: Span,
 }
 
@@ -130,7 +363,7 @@ CallArgFlags: struct {
 }
 
 BinderRef: struct {
-    name: Name,
+    name: names.Name,
     slot: Int,
     ty: Type,
 }
@@ -211,63 +444,9 @@ TryConvert: enum {
 // selector, None for bare `{value}`; each Computed argument of the selector
 // is the value of one of the parts right after it, in order.
 StrPart: enum {
-    Lit(text: Name),
+    Lit(text: names.Name),
     Interp(expr: ExprNode, format: StrSelector?),
     Byte(value: U8),
-}
-
-// The flags of an argument no pass has marked. A constant, so every argument
-// built with it borrows one static box instead of allocating its own.
-AST_EMPTY_CALL_ARG_FLAGS: CallArgFlags{
-    owned_last_use: false,
-    shared_access_desugar: false,
-    template_items: None,
-    c_callback_symbol: false,
-    c_callback_function_key: None,
-    c_callback_managed: false,
-    c_callback_plan_digest: None,
-    c_callback_identity: None,
-    trusted_html: false,
-    source_index: None,
-    binder_slot: None,
-    binder_label: None,
-    binder_refs: [BinderRef]{},
-    binder_site: None,
-    authority_boundary: false,
-}
-
-ast_empty_lambda_meta: fn() -> LambdaMeta {
-    LambdaMeta{
-        escapes: false,
-        runtime_erased: false,
-        needs_fn_mut: false,
-        mut_captures: [String]{},
-        cloned_captures: [String]{},
-        effect_direct: [String]{},
-        effect_solved: [String]{},
-        effect_call_edges: [String]{},
-        effect_maximal: false,
-        effect_direct_spans: [EffectRowEntry]{},
-        frozen_captures: [String]{},
-        materialized_captures: [String]{},
-        moved_captures: [String]{},
-        collecting_loop: false,
-        collect_item_type: None,
-        result_loop: false,
-        requires_exhaustion_route: false,
-        exhaustion_span: None,
-        exhaustion_route_attached: false,
-        loop_result_type: None,
-        loop_label: None,
-        guard_projection: None,
-        return_view_provenance: None,
-        cell_projection_path: None,
-        fallible_propagation: false,
-        fallible_carrier: None,
-        frame_schedule_explanation: None,
-        frame_schedule: None,
-        frame_schedule_derivation: None,
-    }
 }
 
 // A format selector, `{value:Name}` or `{value:Name(args)}`. Its meaning is
@@ -281,27 +460,11 @@ ast_empty_lambda_meta: fn() -> LambdaMeta {
 // just past its name and arguments, where a missing `!` goes. It is a span, so
 // the formatter's tree check sees it move with the text like every position.
 StrSelector: struct {
-    name: Name,
+    name: names.Name,
     span: Span,
     args: [StrSelectorArg],
     end: Span,
     failure: StrSelectorFailure?{None},
-}
-
-// The failure suffix of a selector that can fail: `!` passes the failure up
-// (Propagate), `!(note)` adds a context frame (Context) and `!! fallback`
-// recovers with a value (Recover). `mark` spans the whole suffix. The note or
-// the fallback is the part after the selector's computed arguments, and runs
-// only on failure.
-StrSelectorFailure: struct {
-    kind: StrSelectorFailureKind,
-    mark: Span,
-}
-
-StrSelectorFailureKind: enum {
-    Propagate,
-    Context,
-    Recover,
 }
 
 // A selector argument as written: an Int literal, a quoted text, a word
@@ -309,38 +472,15 @@ StrSelectorFailureKind: enum {
 // value; the parts after the selector's own hold those, in order.
 StrSelectorArg: enum {
     Number(value: Int),
-    Text(value: Name),
-    Word(name: Name),
+    Text(value: names.Name),
+    Word(name: names.Name),
     Computed,
-}
-
-// The trait call a style selector is: trait `{selector}Format` and its
-// method, the selector name in snake case (`PadLeft` is `pad_left`).
-StrSelectorStyle: struct {
-    selector: String,
-    trait_name: String,
-    method: String,
-}
-
-str_selector_style: fn(selector: String) -> StrSelectorStyle {
-    StrSelectorStyle{selector: selector.copy(), trait_name: "{selector}Format", method: sema_casing_snake_words(selector)}
-}
-
-// How many of the parts after a selector are its own: its computed arguments,
-// then the note of `!(note)` or the fallback of `!! fallback`.
-str_selector_computed: fn(selector: StrSelector) -> Int {
-    ^count: 0
-    loop arg in selector.args {
-        if arg == .Computed { count += 1 }
-    }
-    if selector.failure == .Val(failure) && failure.kind != .Propagate { count += 1 }
-    count
 }
 
 // A lambda parameter; `convention` is its written mark (`(buf: ^[Int])`
 // writes, `(job: ^^Job)` takes), Read when it has none.
 LambdaParam: struct {
-    name: Name,
+    name: names.Name,
     name_span: Span,
     ty: Type?,
     ty_span: Span?,
@@ -350,17 +490,6 @@ LambdaParam: struct {
 LambdaBody: enum {
     Expr(value: ExprNode),
     Block(body: [StmtNode]),
-}
-
-// The span of the one expression a lambda body is: an expression body, or a
-// braced body whose only line is that expression (`fn(x) { x.left }`). None
-// otherwise.
-ast_lambda_single_expr_span: fn(tables: ASTTables, body: LambdaBody) -> Span? {
-    if body == .Expr(value) { return Val(ast_expr_span(tables, value)) }
-    if body == .Block(statements) && statements.len() == 1 && ast_stmt_kind(tables, statements[0]) == .Expr {
-        return Val(ast_expr_span(tables, ast_stmt_expr(tables, statements[0]).expr))
-    }
-    None
 }
 
 Lambda: struct {
@@ -379,14 +508,13 @@ Lambda: struct {
 }
 
 NamedSpan: struct {
-    name: Name,
+    name: names.Name,
     span: Span,
 }
 
 LambdaMeta: struct {
     escapes: Bool,
     runtime_erased: Bool,
-    http_route_source: String?{None},
     // Whether the lambda is a bound `^self` method value (`counter.bump`
     // passed as a function) over a name or field path, whose one capture is
     // the receiver's root local: sema refuses the value when its closure would
@@ -443,26 +571,9 @@ TypedLitBody: enum {
 // body (`ByteTextPart.DSL`) carrying its raw text, exact source span, and
 // whether it used a Stage-3 backtick fence.
 ByteTextPart: enum {
-    Lit(text: Name),
+    Lit(text: names.Name),
     Bytes(values: [U8]),
-    DSL(raw: Name, raw_span: Span, fenced: Bool),
-}
-
-DSLBodySpan: struct {
-    raw: Name,
-    raw_span: Span,
-    fenced: Bool,
-}
-
-typed_lit_body_dsl: fn(raw: Name, raw_span: Span, fenced: Bool) -> TypedLitBody {
-    TypedLitBody.ByteText{parts: [ByteTextPart]{ByteTextPart.DSL{raw: raw, raw_span: raw_span, fenced: fenced}}}
-}
-
-typed_lit_body_as_dsl: fn(body: TypedLitBody) -> DSLBodySpan? {
-    if body == .ByteText(parts) && parts.len() == 1 && parts[0] == .DSL(raw, raw_span, fenced) {
-        return Val(DSLBodySpan{raw: raw, raw_span: raw_span, fenced: fenced})
-    }
-    None
+    DSL(raw: names.Name, raw_span: Span, fenced: Bool),
 }
 
 FrameSchedule: struct {
@@ -551,111 +662,21 @@ DerivationRef: struct {
     id: String,
 }
 
-// S71 the ordinary call that `receiver?.method(args)` runs on the
-// present payload, built into `tables`. Syntax walkers reuse their
-// `MethodCall` facts through it.
-expr_optional_method_call_as_call: fn(tables: ^ASTTables, receiver: ExprNode, method: Name, method_span: Span, type_args: ^^[Type], args: ^^[CallArg]) -> ExprNode {
-    ast_add_expr_method_call(^tables, receiver, method, method_span, [Type]{}, type_args, args, AST_NODE_GENERATED)
-}
-
-// The index of `m[key, or: start]` is a call of this internal name with the
-// key and the starting value, so no source name can spell it.
-expr_map_slot_or_name: fn() -> Name { NAME_MAP_SLOT_OR }
-
-// The index `key, or: start` of a map slot that starts at `start` when the
-// key is missing; `label` is the span of the written `or`.
-expr_map_slot_or: fn(tables: ^ASTTables, key: ExprNode, start: ExprNode, label: Span, id: Int) -> ExprNode {
-    key_span: ast_expr_span(tables, key)
-    start_span: ast_expr_span(tables, start)
-    span: Span{start: key_span.start, end: start_span.end}
-    key_arg: CallArg{convention: AccessConvention.Read, expr: key, span: key_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-    start_arg: CallArg{convention: AccessConvention.Read, expr: start, span: start_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: Val(CallLabel{name: NAME_OR, span: label}), spread: false}
-    ast_add_expr_call(^tables, Call{name: expr_map_slot_or_name(), name_span: span, type_args: [Type]{}, args: [CallArg]{key_arg, start_arg}}, id)
-}
-
-// Whether `call` is the index of a map slot with a starting value
-// (expr_map_slot_or): its arguments are the key and the starting value.
-expr_is_map_slot_or: fn(call: Call) -> Bool {
-    call.args.len() == 2 && call.name == expr_map_slot_or_name()
-}
-
-// The task forms: a spawn (`task { … }`, `task ^^name { … }`, `task value`,
-// or a bare `#Task` inside a task group), `task.timeout(duration)` and the
-// `#Task`, `#Task(.Race)` and `#Task(.Any)` branch modes. The language owns
-// them. The parser writes each one as a one-argument method call
-// (task_form_call) on a NUL-led receiver and method no source can spell, and
-// every later reader classifies the call through task_form_of.
+// The task forms: a spawn (`#Task value`, `#Task { … }` or
+// `#Task ^^name { … }`), a spawn into a named live group
+// (`#Task(group: g) …`) and the `#Task(.All)`, `#Task(.Race)` and
+// `#Task(.Any)` branch modes. The language owns them. The parser writes each
+// one as a method call (task_form_call, task_form_group_call) on a NUL-led
+// receiver and method no source can spell, and every later reader classifies
+// the call through task_form_of.
 TaskForm: enum {
     Spawn,
-    Timeout,
+    SpawnInGroup,
     All,
     Race,
     Any,
 }
 
 // The receiver of every task form's call.
-TASK_FORM_RECEIVER: NAME_TASK_FORM_RECEIVER
-
-// The internal name of a bindingless loop's implicit item (`[loop xs { .field }]`)
-// and a computed table's internal subject placeholder. Neither can be spelled
-// in user source, so user code may declare and read `it` freely.
-INTERNAL_LOOP_ITEM: NAME_INTERNAL_LOOP_ITEM
-
-INTERNAL_TABLE_SUBJECT: NAME_INTERNAL_TABLE_SUBJECT
-
-// The method a task form's call names.
-task_form_method: fn(form: TaskForm) -> Name {
-    if form == {
-        .Spawn -> NAME_TASK_SPAWN
-        .Timeout -> NAME_TASK_TIMEOUT
-        .All -> NAME_TASK_ALL
-        .Race -> NAME_TASK_RACE
-        .Any -> NAME_TASK_ANY
-    }
-}
-
-// The form as a program writes it: `task`, `task.timeout`, `#Task`,
-// `#Task(.Race)` or `#Task(.Any)`.
-task_form_spelling: fn(form: TaskForm) -> String {
-    if form == {
-        .Spawn -> "task"
-        .Timeout -> "task.timeout"
-        .All -> "#Task"
-        .Race -> "#Task(.Race)"
-        .Any -> "#Task(.Any)"
-    }
-}
-
-// The branch mode a `#Task` marker names: all, race or any.
-task_form_combinator: fn(mode: String) -> TaskForm? {
-    if mode == {
-        "all" -> Val(TaskForm.All)
-        "race" -> Val(TaskForm.Race)
-        "any" -> Val(TaskForm.Any)
-        else -> None
-    }
-}
-
-// The call a task form is written as: the form's method on
-// TASK_FORM_RECEIVER, with its one argument (the spawned lambda, the
-// duration or the branches). `head` is the `task` word.
-task_form_call: fn(tables: ^ASTTables, form: TaskForm, head: Span, method_span: Span, argument: ExprNode, argument_span: Span, receiver_id: Int, id: Int) -> ExprNode {
-    receiver: ast_add_expr_ident(^tables, TASK_FORM_RECEIVER, head, receiver_id)
-    argument_arg: CallArg{convention: AccessConvention.Read, expr: argument, span: argument_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-    ast_add_expr_method_call(^tables, receiver, task_form_method(form), method_span, [Type]{}, [Type]{}, [CallArg]{argument_arg}, id)
-}
-
-// The task form a method call of `method` on `receiver` writes, or None for
-// any other call.
-task_form_of: fn(tables: ASTTables, own: ASTTables, receiver: ExprNode, method: Name) -> TaskForm? {
-    on_receiver: ast_over_expr_kind(tables, own, receiver) == .Ident && ast_over_expr_ident(tables, own, receiver).name == TASK_FORM_RECEIVER
-    if !on_receiver { return None }
-    if {
-        method == NAME_TASK_SPAWN -> Val(TaskForm.Spawn)
-        method == NAME_TASK_TIMEOUT -> Val(TaskForm.Timeout)
-        method == NAME_TASK_ALL -> Val(TaskForm.All)
-        method == NAME_TASK_RACE -> Val(TaskForm.Race)
-        method == NAME_TASK_ANY -> Val(TaskForm.Any)
-        else -> None
-    }
+TASK_FORM_RECEIVER: names.NAME_TASK_FORM_RECEIVER
 }

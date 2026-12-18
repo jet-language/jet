@@ -31,10 +31,25 @@ GrammarError: struct {
     found: String,
 
     impl Display {
+        /// The fixed caller-facing sentence; the place and the tokens stay in `debug`.
+        ///
+        /// ```jet
+        /// expected: [String]{literal_name("]")}
+        /// error: grammar_error_at("[1, 2", 5, expected, "end of line")
+        /// shown: "{error}"
+        /// shown // => Input did not match expected grammar.
+        /// ```
         display: fn(self) -> String { "Input did not match expected grammar." }
     }
 
     impl Debug {
+        /// The place, what was expected and what was found.
+        ///
+        /// ```jet
+        /// expected: [String]{literal_name("]")}
+        /// error: grammar_error_at("[1, 2", 5, expected, "end of line")
+        /// error.debug() // => grammar error at 1:6 (offset 5): expected "]", found end of line
+        /// ```
         debug: fn(self) -> String {
             "grammar error at {self.line}:{self.column} (offset {self.offset}): {grammar_error_text(self.expected, self.found)}"
         }
@@ -44,12 +59,24 @@ GrammarError: struct {
 /// The text after `line:column: ` in a shown `GrammarError`: `expected "]",
 /// found end of line`, `expected NAME or "*", found ","`, or `unexpected ","`
 /// when nothing in particular was expected.
+///
+/// ```jet
+/// nothing: [String]{}
+/// names: [String]{"NAME", literal_name("*")}
+/// grammar_error_text(nothing, literal_name(",")) // => unexpected ","
+/// grammar_error_text(names, literal_name(",")) // => expected NAME or "*", found ","
+/// ```
 grammar_error_text: fn(expected: [String], found: String) -> String {
     if expected.len() == 0 { return "unexpected {found}" }
     "expected {expected_list(expected)}, found {found}"
 }
 
 /// `a`, `a or b`, `a, b or c`.
+///
+/// ```jet
+/// items: [String]{"a", "b", "c"}
+/// expected_list(items) // => a, b or c
+/// ```
 expected_list: fn(items: [String]) -> String {
     ^out: ""
     loop (index, item) in items {
@@ -62,6 +89,11 @@ expected_list: fn(items: [String]) -> String {
 
 /// How an error shows a literal, or text the parser found: in double
 /// quotes, or single quotes when it holds a double quote.
+///
+/// ```jet
+/// literal_name("]") // => "]"
+/// literal_name("say \"hi\"") // => 'say "hi"'
+/// ```
 literal_name: fn(text: String) -> String {
     if text.contains("\"") { return "'{text}'" }
     "\"{text}\""
@@ -75,6 +107,12 @@ TextPlace: struct {
 
 /// The place of byte `offset` in `text`. A line ends after `\n`; an offset
 /// past the end is the place after the last character.
+///
+/// ```jet
+/// place: text_place("ab\nçd", 6)
+/// place.line // => 2
+/// place.column // => 3
+/// ```
 text_place: fn(text: String, offset: Int) -> TextPlace {
     bytes: text.bytes()
     stop: if offset > bytes.len() { bytes.len() } else { offset }
@@ -97,6 +135,13 @@ text_place: fn(text: String, offset: Int) -> TextPlace {
 }
 
 /// A `GrammarError` at byte `offset` of `text`.
+///
+/// ```jet
+/// expected: [String]{"NAME"}
+/// error: grammar_error_at("a\nb c", 4, expected, literal_name("c"))
+/// error.line // => 2
+/// error.column // => 3
+/// ```
 grammar_error_at: fn(text: String, offset: Int, expected: [String], found: String) -> GrammarError {
     place: text_place(text, offset)
     GrammarError{line: place.line, column: place.column, offset: offset, expected: expected.copy(), found: found.copy()}
@@ -127,10 +172,23 @@ GrammarFault: struct {
     fix: String,
 
     impl Display {
+        /// The fixed caller-facing sentence; the kind, spot, message and fix stay in `debug`.
+        ///
+        /// ```jet
+        /// fault: grammar_fault(.Notation, 4, "missing ;", "end the rule with ;")
+        /// shown: "{fault}"
+        /// shown // => Invalid grammar definition.
+        /// ```
         display: fn(self) -> String { "Invalid grammar definition." }
     }
 
     impl Debug {
+        /// The kind, the spot, the message and, when there is one, the fix.
+        ///
+        /// ```jet
+        /// fault: grammar_fault(.Notation, 4, "missing ;", "end the rule with ;")
+        /// fault.debug().ends_with(": missing ; (fix: end the rule with ;)") // => true
+        /// ```
         debug: fn(self) -> String {
             if self.fix != "" { return "grammar fault [{self.kind:Debug}] at {self.at:Debug}: {self.message} (fix: {self.fix})" }
             "grammar fault [{self.kind:Debug}] at {self.at:Debug}: {self.message}"
@@ -139,6 +197,13 @@ GrammarFault: struct {
 }
 
 /// A fault in the first (only) part of a grammar literal.
+///
+/// ```jet
+/// fault: grammar_fault(.Notation, 4, "missing ;", "end the rule with ;")
+/// fault.at.part // => 0
+/// fault.at.offset // => 4
+/// fault.fix // => end the rule with ;
+/// ```
 grammar_fault: fn(kind: GrammarFaultKind, offset: Int, message: String, fix: String) -> GrammarFault {
     GrammarFault{kind: kind, at: TextSpot{part: 0, offset: offset}, message: message.copy(), fix: fix.copy()}
 }
@@ -150,10 +215,27 @@ GrammarFaults: struct {
     faults: [GrammarFault],
 
     impl Display {
+        /// The fixed caller-facing sentence; the faults stay in `debug`.
+        ///
+        /// ```jet
+        /// late: grammar_fault(.Notation, 9, "late", "")
+        /// early: grammar_fault(.UndefinedRule, 2, "early", "")
+        /// all: grammar_faults([GrammarFault]{late, early})
+        /// shown: "{all}"
+        /// shown // => Invalid grammar definition.
+        /// ```
         display: fn(self) -> String { "Invalid grammar definition." }
     }
 
     impl Debug {
+        /// The number of faults, then each fault's message on a line of its own.
+        ///
+        /// ```jet
+        /// late: grammar_fault(.Notation, 9, "late", "")
+        /// early: grammar_fault(.UndefinedRule, 2, "early", "")
+        /// all: grammar_faults([GrammarFault]{late, early})
+        /// all.debug().starts_with("grammar faults (2): early") // => true
+        /// ```
         debug: fn(self) -> String { "grammar faults ({self.faults.len()}): {grammar_faults_text(self.faults)}" }
     }
 }
@@ -165,6 +247,14 @@ priv grammar_faults_text: fn(faults: [GrammarFault]) -> String {
 }
 
 /// The faults, ordered by the spot they point at.
+///
+/// ```jet
+/// late: grammar_fault(.Notation, 9, "late", "")
+/// early: grammar_fault(.UndefinedRule, 2, "early", "")
+/// all: grammar_faults([GrammarFault]{late, early})
+/// all.faults[0].message // => early
+/// all.faults[1].message // => late
+/// ```
 grammar_faults: fn(faults: [GrammarFault]) -> GrammarFaults {
     ^sorted: faults.copy()
     ^i: 1
@@ -203,6 +293,12 @@ GrammarReport: enum {
     Unprintable(UnprintableFault),
 
     /// The fault this reports.
+    ///
+    /// ```jet
+    /// report: grammar_report(grammar_fault(.LeftRecursive, 0, "rule Expr begins with itself", "move the recursion right"))
+    /// report.fault().message // => rule Expr begins with itself
+    /// grammar_fault_code(report.fault().kind) // => E2719
+    /// ```
     fault: fn(self) -> GrammarFault {
         if self == {
             .Notation(found) -> reported_fault(.Notation, found.at, found.message, found.remedy)
@@ -219,10 +315,23 @@ GrammarReport: enum {
     }
 
     impl Display {
+        /// The fixed caller-facing sentence; the fault stays in `debug`.
+        ///
+        /// ```jet
+        /// report: grammar_report(grammar_fault(.LeftRecursive, 0, "rule Expr begins with itself", "move the recursion right"))
+        /// shown: "{report}"
+        /// shown // => Invalid grammar definition.
+        /// ```
         display: fn(self) -> String { "Invalid grammar definition." }
     }
 
     impl Debug {
+        /// The reported fault's `debug` text.
+        ///
+        /// ```jet
+        /// report: grammar_report(grammar_fault(.LeftRecursive, 0, "rule Expr begins with itself", "move the recursion right"))
+        /// report.debug() == report.fault().debug() // => true
+        /// ```
         debug: fn(self) -> String { self.fault().debug() }
     }
 }
@@ -232,6 +341,11 @@ priv reported_fault: fn(kind: GrammarFaultKind, at: TextSpot, message: String, r
 }
 
 /// The report of `fault`, under its kind's code.
+///
+/// ```jet
+/// report: grammar_report(grammar_fault(.LeftRecursive, 0, "rule Expr begins with itself", "move the recursion right"))
+/// report.fault().fix // => move the recursion right
+/// ```
 grammar_report: fn(fault: GrammarFault) -> GrammarReport {
     at: TextSpot{part: fault.at.part, offset: fault.at.offset}
     message: fault.message.copy()
@@ -252,6 +366,11 @@ grammar_report: fn(fault: GrammarFault) -> GrammarReport {
 
 /// The registered code a fault of `kind` reports under: the `code` of its
 /// kind's fault type below.
+///
+/// ```jet
+/// grammar_fault_code(.Notation) // => E2716
+/// grammar_fault_code(.Ambiguous) // => E2720
+/// ```
 grammar_fault_code: fn(kind: GrammarFaultKind) -> String {
     if kind == {
         .Notation -> "E2716"
@@ -280,10 +399,28 @@ NotationFault: struct {
     impl Diagnostic {
         code: "E2716",
 
+        /// The fault's message.
+        ///
+        /// ```jet
+        /// fault: NotationFault{at: TextSpot{part: 0, offset: 0}, message: "expected ; after rule Name", remedy: "end the rule with ;"}
+        /// fault.what() // => expected ; after rule Name
+        /// ```
         what: fn(self) -> String { "{self.message}" }
 
+        /// Why a grammar with this fault is refused.
+        ///
+        /// ```jet
+        /// fault: NotationFault{at: TextSpot{part: 0, offset: 0}, message: "expected ; after rule Name", remedy: "end the rule with ;"}
+        /// fault.why().starts_with("a grammar literal is rules") // => true
+        /// ```
         why: fn(self) -> String { "a grammar literal is rules in the form `name : alternatives ;`, read like ANTLR 4 notation, and this text breaks that form" }
 
+        /// The fault's remedy.
+        ///
+        /// ```jet
+        /// fault: NotationFault{at: TextSpot{part: 0, offset: 0}, message: "expected ; after rule Name", remedy: "end the rule with ;"}
+        /// fault.fix() // => end the rule with ;
+        /// ```
         fix: fn(self) -> String { "{self.remedy}" }
     }
 }
@@ -297,10 +434,28 @@ UndefinedRuleFault: struct {
     impl Diagnostic {
         code: "E2717",
 
+        /// The fault's message.
+        ///
+        /// ```jet
+        /// fault: UndefinedRuleFault{at: TextSpot{part: 0, offset: 0}, message: "rule Value is not defined", remedy: "define Value or fix its name"}
+        /// fault.what() // => rule Value is not defined
+        /// ```
         what: fn(self) -> String { "{self.message}" }
 
+        /// Why a grammar with this fault is refused.
+        ///
+        /// ```jet
+        /// fault: UndefinedRuleFault{at: TextSpot{part: 0, offset: 0}, message: "rule Value is not defined", remedy: "define Value or fix its name"}
+        /// fault.why().starts_with("each name an alternative uses") // => true
+        /// ```
         why: fn(self) -> String { "each name an alternative uses must be a rule the parser can take, defined in this grammar or in a grammar it imports" }
 
+        /// The fault's remedy.
+        ///
+        /// ```jet
+        /// fault: UndefinedRuleFault{at: TextSpot{part: 0, offset: 0}, message: "rule Value is not defined", remedy: "define Value or fix its name"}
+        /// fault.fix() // => define Value or fix its name
+        /// ```
         fix: fn(self) -> String { "{self.remedy}" }
     }
 }
@@ -314,10 +469,28 @@ StartRuleFault: struct {
     impl Diagnostic {
         code: "E2718",
 
+        /// The fault's message.
+        ///
+        /// ```jet
+        /// fault: StartRuleFault{at: TextSpot{part: 0, offset: 0}, message: "no rule Config to start from", remedy: "name the binding after a rule"}
+        /// fault.what() // => no rule Config to start from
+        /// ```
         what: fn(self) -> String { "{self.message}" }
 
+        /// Why a grammar with this fault is refused.
+        ///
+        /// ```jet
+        /// fault: StartRuleFault{at: TextSpot{part: 0, offset: 0}, message: "no rule Config to start from", remedy: "name the binding after a rule"}
+        /// fault.why().starts_with("the binding's name picks") // => true
+        /// ```
         why: fn(self) -> String { "the binding's name picks the rule a parse starts from: the rule whose name in PascalCase it is" }
 
+        /// The fault's remedy.
+        ///
+        /// ```jet
+        /// fault: StartRuleFault{at: TextSpot{part: 0, offset: 0}, message: "no rule Config to start from", remedy: "name the binding after a rule"}
+        /// fault.fix() // => name the binding after a rule
+        /// ```
         fix: fn(self) -> String { "{self.remedy}" }
     }
 }
@@ -331,10 +504,28 @@ LeftRecursiveFault: struct {
     impl Diagnostic {
         code: "E2719",
 
+        /// The fault's message.
+        ///
+        /// ```jet
+        /// fault: LeftRecursiveFault{at: TextSpot{part: 0, offset: 0}, message: "rule Expr begins with itself", remedy: "move the recursion right"}
+        /// fault.what() // => rule Expr begins with itself
+        /// ```
         what: fn(self) -> String { "{self.message}" }
 
+        /// Why a grammar with this fault is refused.
+        ///
+        /// ```jet
+        /// fault: LeftRecursiveFault{at: TextSpot{part: 0, offset: 0}, message: "rule Expr begins with itself", remedy: "move the recursion right"}
+        /// fault.why().starts_with("a generated parser reads from the left") // => true
+        /// ```
         why: fn(self) -> String { "a generated parser reads from the left, so a rule that can begin with itself would call itself forever; only a rule's own operator alternatives may begin with it" }
 
+        /// The fault's remedy.
+        ///
+        /// ```jet
+        /// fault: LeftRecursiveFault{at: TextSpot{part: 0, offset: 0}, message: "rule Expr begins with itself", remedy: "move the recursion right"}
+        /// fault.fix() // => move the recursion right
+        /// ```
         fix: fn(self) -> String { "{self.remedy}" }
     }
 }
@@ -348,10 +539,28 @@ AmbiguousFault: struct {
     impl Diagnostic {
         code: "E2720",
 
+        /// The fault's message.
+        ///
+        /// ```jet
+        /// fault: AmbiguousFault{at: TextSpot{part: 0, offset: 0}, message: "two ways of Item begin alike", remedy: "tell the ways apart by their first tokens"}
+        /// fault.what() // => two ways of Item begin alike
+        /// ```
         what: fn(self) -> String { "{self.message}" }
 
+        /// Why a grammar with this fault is refused.
+        ///
+        /// ```jet
+        /// fault: AmbiguousFault{at: TextSpot{part: 0, offset: 0}, message: "two ways of Item begin alike", remedy: "tell the ways apart by their first tokens"}
+        /// fault.why().starts_with("a generated parser picks a way") // => true
+        /// ```
         why: fn(self) -> String { "a generated parser picks a way by the next three tokens at most, with no backtracking, so two ways that can begin alike leave it no choice" }
 
+        /// The fault's remedy.
+        ///
+        /// ```jet
+        /// fault: AmbiguousFault{at: TextSpot{part: 0, offset: 0}, message: "two ways of Item begin alike", remedy: "tell the ways apart by their first tokens"}
+        /// fault.fix() // => tell the ways apart by their first tokens
+        /// ```
         fix: fn(self) -> String { "{self.remedy}" }
     }
 }
@@ -365,10 +574,28 @@ TooComplexFault: struct {
     impl Diagnostic {
         code: "E2721",
 
+        /// The fault's message.
+        ///
+        /// ```jet
+        /// fault: TooComplexFault{at: TextSpot{part: 0, offset: 0}, message: "the choice in Body has too many lookaheads", remedy: "split the choice into smaller rules"}
+        /// fault.what() // => the choice in Body has too many lookaheads
+        /// ```
         what: fn(self) -> String { "{self.message}" }
 
+        /// Why a grammar with this fault is refused.
+        ///
+        /// ```jet
+        /// fault: TooComplexFault{at: TextSpot{part: 0, offset: 0}, message: "the choice in Body has too many lookaheads", remedy: "split the choice into smaller rules"}
+        /// fault.why().starts_with("the build searches the tokens") // => true
+        /// ```
         why: fn(self) -> String { "the build searches the tokens that can come next at one decision only up to a fixed number of token sequences, so that checking a grammar stays fast" }
 
+        /// The fault's remedy.
+        ///
+        /// ```jet
+        /// fault: TooComplexFault{at: TextSpot{part: 0, offset: 0}, message: "the choice in Body has too many lookaheads", remedy: "split the choice into smaller rules"}
+        /// fault.fix() // => split the choice into smaller rules
+        /// ```
         fix: fn(self) -> String { "{self.remedy}" }
     }
 }
@@ -382,10 +609,28 @@ EmptyRepeatFault: struct {
     impl Diagnostic {
         code: "E2722",
 
+        /// The fault's message.
+        ///
+        /// ```jet
+        /// fault: EmptyRepeatFault{at: TextSpot{part: 0, offset: 0}, message: "the repeated item can match no text", remedy: "make the item match at least one token"}
+        /// fault.what() // => the repeated item can match no text
+        /// ```
         what: fn(self) -> String { "{self.message}" }
 
+        /// Why a grammar with this fault is refused.
+        ///
+        /// ```jet
+        /// fault: EmptyRepeatFault{at: TextSpot{part: 0, offset: 0}, message: "the repeated item can match no text", remedy: "make the item match at least one token"}
+        /// fault.why().starts_with("a repeat goes on while") // => true
+        /// ```
         why: fn(self) -> String { "a repeat goes on while its item matches, and an item that matches no text matches forever" }
 
+        /// The fault's remedy.
+        ///
+        /// ```jet
+        /// fault: EmptyRepeatFault{at: TextSpot{part: 0, offset: 0}, message: "the repeated item can match no text", remedy: "make the item match at least one token"}
+        /// fault.fix() // => make the item match at least one token
+        /// ```
         fix: fn(self) -> String { "{self.remedy}" }
     }
 }
@@ -399,10 +644,28 @@ TokenClashFault: struct {
     impl Diagnostic {
         code: "E2723",
 
+        /// The fault's message.
+        ///
+        /// ```jet
+        /// fault: TokenClashFault{at: TextSpot{part: 0, offset: 0}, message: "NAME and KEYWORD match the same text", remedy: "make one token more specific"}
+        /// fault.what() // => NAME and KEYWORD match the same text
+        /// ```
         what: fn(self) -> String { "{self.message}" }
 
+        /// Why a grammar with this fault is refused.
+        ///
+        /// ```jet
+        /// fault: TokenClashFault{at: TextSpot{part: 0, offset: 0}, message: "NAME and KEYWORD match the same text", remedy: "make one token more specific"}
+        /// fault.why().starts_with("the lexer reads only the tokens") // => true
+        /// ```
         why: fn(self) -> String { "the lexer reads only the tokens the parser can take next, and where two of them match the same text it cannot tell which one the text is" }
 
+        /// The fault's remedy.
+        ///
+        /// ```jet
+        /// fault: TokenClashFault{at: TextSpot{part: 0, offset: 0}, message: "NAME and KEYWORD match the same text", remedy: "make one token more specific"}
+        /// fault.fix() // => make one token more specific
+        /// ```
         fix: fn(self) -> String { "{self.remedy}" }
     }
 }
@@ -416,10 +679,28 @@ FieldShapeFault: struct {
     impl Diagnostic {
         code: "E2724",
 
+        /// The fault's message.
+        ///
+        /// ```jet
+        /// fault: FieldShapeFault{at: TextSpot{part: 0, offset: 0}, message: "label value has two types", remedy: "give each label one type"}
+        /// fault.what() // => label value has two types
+        /// ```
         what: fn(self) -> String { "{self.message}" }
 
+        /// Why a grammar with this fault is refused.
+        ///
+        /// ```jet
+        /// fault: FieldShapeFault{at: TextSpot{part: 0, offset: 0}, message: "label value has two types", remedy: "give each label one type"}
+        /// fault.why().starts_with("each parser rule becomes a type") // => true
+        /// ```
         why: fn(self) -> String { "each parser rule becomes a type, so its labels and alternatives must give every field one name and one type, and every case its own name" }
 
+        /// The fault's remedy.
+        ///
+        /// ```jet
+        /// fault: FieldShapeFault{at: TextSpot{part: 0, offset: 0}, message: "label value has two types", remedy: "give each label one type"}
+        /// fault.fix() // => give each label one type
+        /// ```
         fix: fn(self) -> String { "{self.remedy}" }
     }
 }
@@ -433,10 +714,28 @@ UnprintableFault: struct {
     impl Diagnostic {
         code: "E2725",
 
+        /// The fault's message.
+        ///
+        /// ```jet
+        /// fault: UnprintableFault{at: TextSpot{part: 0, offset: 0}, message: "print cannot write Gap", remedy: "give Gap a token it can write"}
+        /// fault.what() // => print cannot write Gap
+        /// ```
         what: fn(self) -> String { "{self.message}" }
 
+        /// Why a grammar with this fault is refused.
+        ///
+        /// ```jet
+        /// fault: UnprintableFault{at: TextSpot{part: 0, offset: 0}, message: "print cannot write Gap", remedy: "give Gap a token it can write"}
+        /// fault.why().starts_with("a grammar's `print` writes a value") // => true
+        /// ```
         why: fn(self) -> String { "a grammar's `print` writes a value as text that parses back to the same value, and here no text it could write would" }
 
+        /// The fault's remedy.
+        ///
+        /// ```jet
+        /// fault: UnprintableFault{at: TextSpot{part: 0, offset: 0}, message: "print cannot write Gap", remedy: "give Gap a token it can write"}
+        /// fault.fix() // => give Gap a token it can write
+        /// ```
         fix: fn(self) -> String { "{self.remedy}" }
     }
 }

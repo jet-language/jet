@@ -6,6 +6,7 @@
 // Ann's connection receives a live event, and Ann's next read shows [ann].
 use {
     app
+    reactive: core.reactive
     auth: core.auth
     core.reactive.loadable.[Loadable]
     ws: core.net.ws
@@ -44,8 +45,8 @@ shown: fn(state: Loadable<String, ViewError>) -> String {
 }
 
 // The binding `account`'s task screen makes of task 1's viewers.
-bind: fn(account: String) -> app.Live<String, ViewError> {
-    app.as_caller(auth.AccountID.from_string(account), fn() { app.live(viewers, 1) })
+bind: fn(account: String) -> reactive.Live<String, ViewError> {
+    app.as_caller(auth.AccountID.from_string(account), fn() { reactive.live(viewers, 1) })
 }
 
 // The server side of `account`'s task screen: it binds and reads that
@@ -54,14 +55,14 @@ bind: fn(account: String) -> app.Live<String, ViewError> {
 open_task: fn(req: HTTPRequest, account: String) -> HTTPResponse HTTPError! {
     sock: ws.upgrade(req) !! panic("upgrade")
     mine: bind(account)
-    seen: shown(app.state(mine))
-    app.watch(sock, mine)
+    seen: shown(reactive.state(mine))
+    reactive.watch(sock, mine)
     sock.send_text("sees {seen}") !! panic("sees")
     sock.send_text("ready") !! panic("ready")
     loop {
         message: sock.recv() !! break
         if message.is_close() { break }
-        if message.is_text() { sock.send_text("sees {shown(app.state(mine))}") !! break }
+        if message.is_text() { sock.send_text("sees {shown(reactive.state(mine))}") !! break }
     }
     Ok(server.response(500, "unused"))
 }
@@ -93,7 +94,7 @@ run: fn() {
     mux.get("/tasks/1/ben", fn(req: HTTPRequest) { open_task(req, "ben")! })
     listening: mux.bind("127.0.0.1:0") !! panic("bind")
     addr: listening.local_addr() !! panic("address")
-    serving: task { listening.serve() !! panic("serve") }
+    serving: #Task { listening.serve() !! panic("serve") }
     time.sleep(20ms)
 
     ann_client: ws.connect("ws://{addr}/tasks/1/ann") !! panic("connect ann")

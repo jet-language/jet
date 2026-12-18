@@ -1,0 +1,22 @@
+# The IO runtime witness (Compiler/JetRuntime/Tests/IOWitness.c) links against
+# the runtime object beside the jet under test (`jet-runtime/` next to `jet`)
+# and runs through Compiler/JetRuntime/Tests/UIWitness.jet `io`, as the
+# registry's UIWitness runner does (Tools/Agent/CompilerRegistries.jet). Every
+# IOError, IOContext, IOOperation, and ProcessResourceLimit ownership, equality,
+# option, and render path must free every block it takes exactly once and hold
+# its frozen golden byte-identical.
+requires: os-name:linux
+requires: arch:x86_64
+requires: tool:cc
+requires: tool:as
+copy: {root}/Compiler/JetRuntime/Tests/IOWitness.stdout Compiler/JetRuntime/Tests/IOWitness.stdout
+write: fault-report.S = "    .text\n    .globl jet_rt_fault_report\n    .type jet_rt_fault_report, @function\njet_rt_fault_report:\n    .include \"{root}/Compiler/JetRuntime/Assets/FaultReport/report.S\"\n    .size jet_rt_fault_report, . - jet_rt_fault_report\n    .section .note.GNU-stack,\"\",@progbits\n"
+step: as --64 -o fault-report.o fault-report.S
+exit: 0
+step: cc -std=c11 -Wall -Wextra -Werror {root}/Compiler/JetRuntime/Tests/IOWitness.c {jet}-runtime/jet_runtime_jet.o fault-report.o -lpthread -ldl -lm -o witness
+exit: 0
+step run: jet run -A {root}/Compiler/JetRuntime/Tests/UIWitness.jet io {work}/out {work}/witness
+timeout: 60s
+exit: 0
+stdout: ~ "IOWitness: ownership byte-identical" # UIWitness verifies byte-exact IOWitness golden
+stderr: empty

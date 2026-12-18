@@ -1,0 +1,1489 @@
+use {
+    sys: core.sys
+    net: core.net
+    core.term.[Key]
+    core.ui.[FrameStats, UICursor, UIError, UIEvent, UIIcon, UIPointerButton, UIRect]
+    wayland: __core_ui_wayland
+    xkb: core.ui.xkb
+    rt: jet.runtime.time
+}
+
+// __core_ui_x11 — the X11 wire adapter behind `ui.open`, a private part of
+// core.ui, for a session whose display server is X ($DISPLAY) rather than
+// Wayland.
+//
+// Speaks the core protocol itself over the display's local socket
+// (/tmp/.X11-unix/X<n>): no Xlib, no xcb. One top-level window shows the
+// program's frames; X has no per-window scale, so a unit is a pixel. The
+// window's image lives in a shared-memory mirror in the server's pixel
+// order (B, G, R, X), which `present` converts only the damage into and
+// sends with PutImage, cut under the server's request limit. The same
+// mirror repaints what an Expose uncovers, so a program draws only what
+// changed, as it does on Wayland.
+// X has no frame callbacks: after a present the next frame waits for the
+// server to have taken it (a GetInputFocus round trip) and for the next
+// 60 Hz tick; a frame that presents nothing lets the window sleep until
+// input or a wake (`waker`) arrives.
+// Keys go through core.ui.xkb with a keymap built from the server's own
+// core keyboard and modifier mappings (its layout, levels and groups);
+// each key event's modifier state drives it, as the compositor's
+// modifiers event does on Wayland. Without that keymap the US table
+// stands in. The server repeats held keys itself: a release its press
+// follows at once is a repeat, not a release.
+// The clipboard is the CLIPBOARD selection as UTF8_STRING; window states
+// go through the window manager's _NET_WM_STATE, minimizing through
+// WM_CHANGE_STATE, and the icon is _NET_WM_ICON. X has no input-method
+// protocol in its core, so a text field types through the keymap alone.
+// Connections take no authorization: a server that asks for a cookie
+// refuses the window with its reason.
+// Requests queue in `out` and leave on `flush`; replies, errors and events
+// are parsed from `inbox`.
+
+RECEIVE_MAX: 65536
+
+// How long a reply, the first map or the clipboard's owner may take.
+CALL_WAIT_NS: 5000000000
+
+// The tick frames follow: X tells a client no refresh rate.
+REFRESH_NS: 16666667
+
+// A side is at most this many pixels, as `ui.open` allows.
+SIDE_MAX: 16384
+
+// Frame intervals kept for `frame_stats`.
+INTERVALS_KEPT: 600
+
+// What a wheel notch scrolls, in pixels: the step compositors report.
+SCROLL_STEP: 10.0
+
+// Core request opcodes.
+CREATE_WINDOW: 1
+
+CHANGE_WINDOW_ATTRIBUTES: 2
+
+MAP_WINDOW: 8
+
+INTERN_ATOM: 16
+
+CHANGE_PROPERTY: 18
+
+DELETE_PROPERTY: 19
+
+GET_PROPERTY: 20
+
+SET_SELECTION_OWNER: 22
+
+CONVERT_SELECTION: 24
+
+SEND_EVENT: 25
+
+GET_INPUT_FOCUS: 43
+
+OPEN_FONT: 45
+
+CREATE_PIXMAP: 53
+
+FREE_PIXMAP: 54
+
+CREATE_GC: 55
+
+FREE_GC: 60
+
+POLY_FILL_RECTANGLE: 70
+
+PUT_IMAGE: 72
+
+CREATE_CURSOR: 93
+
+CREATE_GLYPH_CURSOR: 94
+
+FREE_CURSOR: 95
+
+GET_KEYBOARD_MAPPING: 101
+
+GET_MODIFIER_MAPPING: 119
+
+// Predefined atoms.
+ATOM_ATOM: 4
+
+ATOM_CARDINAL: 6
+
+ATOM_STRING: 31
+
+ATOM_WM_NAME: 39
+
+ATOM_WM_CLASS: 67
+
+// Window attributes: background pixel, bit gravity, event mask, cursor.
+CW_BACK_PIXEL: 2
+
+CW_BIT_GRAVITY: 16
+
+CW_EVENT_MASK: 2048
+
+CW_CURSOR: 16384
+
+// KeyPress, KeyRelease, ButtonPress, ButtonRelease, EnterWindow,
+// PointerMotion, Exposure, StructureNotify, FocusChange, PropertyChange.
+EVENT_MASK: 6455391
+
+// SubstructureNotify and SubstructureRedirect: what the window manager
+// listens for on the root window.
+SUBSTRUCTURE_MASK: 1572864
+
+// GC graphics-exposures: off, so PutImage sends no NoExpose.
+GC_GRAPHICS_EXPOSURES: 65536
+
+// The keysym that picks level 3 (AltGr).
+ISO_LEVEL3_SHIFT: 65027
+
+// The XKB name of core modifier `index` (0-7), the order X numbers them.
+modifier_name: fn(index: Int) -> String {
+    if index == {
+        0 -> "Shift"
+        1 -> "Lock"
+        2 -> "Control"
+        else -> "Mod{index - 2}"
+    }
+}
+
+Connection: struct {
+    priv stream: net.UnixStream,
+    priv out: [U8],
+    priv inbox: [U8],
+    // A write to `wake_write` (the program's `waker`) ends a frame's wait.
+    priv wake_read: sys.Fd,
+    priv wake_write: sys.Fd,
+    priv woken: Bool,
+    // Requests sent; each reply and error carries the low 16 bits of its
+    // request's number.
+    priv sequence: Int,
+    priv id_base: Int,
+    priv id_mask: Int,
+    priv next_id: Int,
+    // The longest request the server takes, in bytes.
+    priv max_request: Int,
+    priv min_keycode: Int,
+    priv max_keycode: Int,
+    priv root: Int,
+    priv window: Int,
+    priv gc: Int,
+    priv wm_protocols: Int,
+    priv wm_delete_window: Int,
+    priv wm_change_state: Int,
+    priv net_wm_name: Int,
+    priv net_wm_icon: Int,
+    priv net_wm_state: Int,
+    priv state_maximized_vert: Int,
+    priv state_maximized_horz: Int,
+    priv state_fullscreen: Int,
+    priv utf8_string: Int,
+    priv clipboard: Int,
+    priv targets: Int,
+    priv incr: Int,
+    priv transfer: Int,
+    priv appmenu_service: Int,
+    priv appmenu_path: Int,
+    // The request whose reply `call` waits for (-1: none), and the reply.
+    priv awaited: Int,
+    priv reply: [U8]?,
+    // The round trip after the latest present, not yet answered.
+    priv sync_pending: Bool,
+    priv sync_seq: Int,
+    // The _NET_WM_STATE query not yet answered (-1: none).
+    priv state_seq: Int,
+    // The clipboard text this window holds, and what a paste asked for:
+    // the property its owner answered in (0: none).
+    priv clip_owned: Bool,
+    priv clip_text: String,
+    priv selection_done: Bool,
+    priv selection: Int,
+    // The server time of the latest input, for selection requests.
+    priv input_time: Int,
+    priv keymap: [xkb.Keymap],
+    // A MappingNotify said the keyboard's mapping changed: the next frame
+    // loads it again.
+    priv keymap_stale: Bool,
+    priv events: [UIEvent],
+    priv failure: UIError?,
+    priv width: Int,
+    priv height: Int,
+    // The size the latest ConfigureNotify asked for; 0 x 0 before one.
+    priv pending_width: Int,
+    priv pending_height: Int,
+    // What the window shows, B, G, R, X rows of its current size.
+    priv image: sys.SharedMemory,
+    priv exposed: [UIRect],
+    priv mapped: Bool,
+    priv visible: Bool,
+    priv focused: Bool,
+    priv maximized: Bool,
+    priv fullscreen: Bool,
+    priv cursor: UICursor,
+    priv cursor_font: Int,
+    priv glyph_cursor: Int,
+    priv blank_cursor: Int,
+    // Frame timing: the first frame, the latest one's target, the next
+    // tick, and whether the latest frame presented and followed one.
+    priv first_frame: Bool,
+    priv first_target: Int,
+    priv target_ns: Int,
+    priv next_ns: Int,
+    priv time_ns: Int,
+    priv delta_ns: Int,
+    priv drawn_last: Bool,
+    priv follows: Bool,
+    priv presented: Int,
+    priv missed: Int,
+    priv last_present: Int,
+    priv intervals: [Int],
+    priv interval_at: Int,
+
+    width: fn(self) -> Int { self.width }
+
+    height: fn(self) -> Int { self.height }
+
+    // X has no per-window scale: a unit is a pixel.
+    scale: fn(self) -> Float { 1.0 }
+
+    failure: fn(self) -> UIError? { self.failure.copy() }
+
+    // A descriptor whose write wakes the frames' wait, as Wayland's does.
+    waker: fn(self) -[Env]> sys.Fd? { Val(self.wake_write.duplicate() !! return None) }
+
+    time_ns: fn(self) -> Int { self.time_ns }
+
+    delta_ns: fn(self) -> Int { self.delta_ns }
+
+    // How evenly frames left for the server. X reports no presentation
+    // times or input latency: those counts stay 0.
+    frame_stats: fn(self) -> FrameStats {
+        FrameStats{
+            presented: self.presented,
+            missed: self.missed,
+            discarded: 0,
+            refresh_ns: REFRESH_NS,
+            median_ns: wayland.percentile(self.intervals, 50),
+            p99_ns: wayland.percentile(self.intervals, 99),
+            input_samples: 0,
+            input_median_ns: 0,
+            input_p99_ns: 0,
+            spans: wayland.spans(self.intervals, REFRESH_NS),
+        }
+    }
+}
+
+// True when the environment names an X display.
+available: fn() -[Env]> Bool { sys_get("DISPLAY") != "" }
+
+sys_get: fn(name: String) -[Env]> String { sys.get(name) ?? "" }
+
+// The local socket $DISPLAY names: ":N", "unix:N" (either with a ".S"
+// screen) or an absolute socket path ending in ":N".
+socket_path: fn(display: String) -> String UIError! {
+    parts: display.split(":").to_list()
+    if parts.len() < 2 { return Err(UIError.Connect("DISPLAY {display} names no display number")) }
+    number: parts[parts.len() - 1].split(".").to_list()[0].copy()
+    if !all_digits(number) { return Err(UIError.Connect("DISPLAY {display} names no display number")) }
+    ^host: parts[0].copy()
+    loop index in 1..<(parts.len() - 1) { host = "{host}:{parts[index]}" }
+    if host == "" || host == "unix" { return Ok("/tmp/.X11-unix/X{number}") }
+    if host.starts_with("/") { return Ok("{host}:{number}") }
+    Err(UIError.Connect("DISPLAY {display} names a remote X server; only a local one is spoken to"))
+}
+
+all_digits: fn(text: String) -> Bool {
+    if text == "" { return false }
+    loop b in text.bytes() {
+        if Int{b} < 48 || Int{b} > 57 { return false }
+    }
+    true
+}
+
+// Connects, opens a top-level window titled `title` of `width` x
+// `height` pixels and waits for it to be mapped. A window manager may
+// choose another size; the window is the size it was given.
+connect: fn(width: Int, height: Int, title: String) -[Env, Net, Time]> Connection UIError! {
+    display: sys_get("DISPLAY")
+    if display == "" { return Err(UIError.NoDisplay) }
+    path: socket_path(display)!
+    stream: net.unix_connect(path) !! return Err(UIError.Connect("{path}: {err:Debug}"))
+    ^c: new_connection(^^stream)!
+    setup(^c)!
+    c.wm_protocols = intern(^c, "WM_PROTOCOLS")!
+    c.wm_delete_window = intern(^c, "WM_DELETE_WINDOW")!
+    c.wm_change_state = intern(^c, "WM_CHANGE_STATE")!
+    c.net_wm_name = intern(^c, "_NET_WM_NAME")!
+    c.net_wm_icon = intern(^c, "_NET_WM_ICON")!
+    c.net_wm_state = intern(^c, "_NET_WM_STATE")!
+    c.state_maximized_vert = intern(^c, "_NET_WM_STATE_MAXIMIZED_VERT")!
+    c.state_maximized_horz = intern(^c, "_NET_WM_STATE_MAXIMIZED_HORZ")!
+    c.state_fullscreen = intern(^c, "_NET_WM_STATE_FULLSCREEN")!
+    c.utf8_string = intern(^c, "UTF8_STRING")!
+    c.clipboard = intern(^c, "CLIPBOARD")!
+    c.targets = intern(^c, "TARGETS")!
+    c.incr = intern(^c, "INCR")!
+    c.transfer = intern(^c, "JET_SELECTION")!
+    c.appmenu_service = intern(^c, "_KDE_NET_WM_APPMENU_SERVICE_NAME")!
+    c.appmenu_path = intern(^c, "_KDE_NET_WM_APPMENU_OBJECT_PATH")!
+    load_keymap(^c)!
+    c.window = new_id(^c)
+    ^window: words([Int]{c.window, c.root})
+    put16(^window, 0)
+    put16(^window, 0)
+    put16(^window, width)
+    put16(^window, height)
+    put16(^window, 0)
+    // InputOutput, on the parent's visual, black until the first frame.
+    put16(^window, 1)
+    put32(^window, 0)
+    put32(^window, CW_BACK_PIXEL + CW_BIT_GRAVITY + CW_EVENT_MASK)
+    put32(^window, 0)
+    put32(^window, 1)
+    put32(^window, EVENT_MASK)
+    request(^c, CREATE_WINDOW, 0, window)
+    c.gc = new_id(^c)
+    request(^c, CREATE_GC, 0, words([Int]{c.gc, c.window, GC_GRAPHICS_EXPOSURES, 0}))
+    title_bytes: title.bytes()
+    change_property(^c, c.window, ATOM_WM_NAME, c.utf8_string, 8, title_bytes.copy())
+    change_property(^c, c.window, c.net_wm_name, c.utf8_string, 8, title_bytes)
+    change_property(^c, c.window, c.wm_protocols, ATOM_ATOM, 32, words([Int]{c.wm_delete_window}))
+    set_app_id(^c, wayland.DEFAULT_APP_ID)
+    // The taskbar shows Jet's mark until the program names its own icon.
+    set_icon(^c, wayland.jet_icon()) !! ()
+    allocate(^c, width, height)
+    request(^c, MAP_WINDOW, 0, words([Int]{c.window}))
+    flush(^c)
+    started: rt.clock_mono_ns()
+    loop !c.mapped && c.failure == None && rt.clock_mono_ns() - started < CALL_WAIT_NS {
+        receive(^c, CALL_WAIT_NS - (rt.clock_mono_ns() - started))
+    }
+    if c.failure == .Val(failure) { return Err(failure) }
+    if !c.mapped { return Err(UIError.Protocol("the X server never mapped the window")) }
+    if wants_reshape(c) { allocate(^c, c.pending_width, c.pending_height) }
+    if c.failure == .Val(failure) { return Err(failure) }
+    c.events = [UIEvent]{}
+    Ok(c)
+}
+
+// A connection over `stream` before its handshake.
+new_connection: fn(stream: ^^net.UnixStream) -[Env]> Connection UIError! {
+    ^wake: sys.open_pipe() !! return Err(UIError.Protocol("opening the window's wake pipe failed: {err:Debug}"))
+    wake_write: wake.pop() ?? return Err(UIError.Protocol("opening the window's wake pipe gave no write end"))
+    wake_read: wake.pop() ?? return Err(UIError.Protocol("opening the window's wake pipe gave no read end"))
+    // Replaced by the first `allocate`; a page until then.
+    image: sys.shared_memory(4096) !! return Err(UIError.Protocol("allocating the window's image failed: {err:Debug}"))
+    Ok(Connection{
+        stream: stream,
+        out: [U8]{},
+        inbox: [U8]{},
+        wake_read: wake_read,
+        wake_write: wake_write,
+        woken: false,
+        sequence: 0,
+        id_base: 0,
+        id_mask: 0,
+        next_id: 1,
+        max_request: 16384,
+        min_keycode: 8,
+        max_keycode: 255,
+        root: 0,
+        window: 0,
+        gc: 0,
+        wm_protocols: 0,
+        wm_delete_window: 0,
+        wm_change_state: 0,
+        net_wm_name: 0,
+        net_wm_icon: 0,
+        net_wm_state: 0,
+        state_maximized_vert: 0,
+        state_maximized_horz: 0,
+        state_fullscreen: 0,
+        utf8_string: 0,
+        clipboard: 0,
+        targets: 0,
+        incr: 0,
+        transfer: 0,
+        appmenu_service: 0,
+        appmenu_path: 0,
+        awaited: -1,
+        reply: None,
+        sync_pending: false,
+        sync_seq: -1,
+        state_seq: -1,
+        clip_owned: false,
+        clip_text: "",
+        selection_done: false,
+        selection: 0,
+        input_time: 0,
+        keymap: [xkb.Keymap]{},
+        keymap_stale: false,
+        events: [UIEvent]{},
+        failure: None,
+        width: 0,
+        height: 0,
+        pending_width: 0,
+        pending_height: 0,
+        image: image,
+        exposed: [UIRect]{},
+        mapped: false,
+        visible: true,
+        focused: false,
+        maximized: false,
+        fullscreen: false,
+        cursor: UICursor.Default,
+        cursor_font: 0,
+        glyph_cursor: 0,
+        blank_cursor: 0,
+        first_frame: true,
+        first_target: -1,
+        target_ns: 0,
+        next_ns: 0,
+        time_ns: 0,
+        delta_ns: 0,
+        drawn_last: false,
+        follows: false,
+        presented: 0,
+        missed: 0,
+        last_present: 0,
+        intervals: [Int]{},
+        interval_at: 0,
+    })
+}
+
+// The connection handshake, little-endian and without authorization,
+// then the first screen: its root window and a 24-bit TrueColor visual
+// whose 32-bit pixels are B, G, R, X in memory.
+setup: fn(c: ^Connection) -[Env, Net, Time]> UIError! {
+    c.out = [U8]{U8{108}, U8{0}, U8{11}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}}
+    flush(^c)
+    fill(^c, 8)
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
+    if c.inbox.len() < 8 { return Err(UIError.Protocol("the X server sent no setup reply")) }
+    total: 8 + 4 * u16_at(c.inbox, 6)
+    fill(^c, total)
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
+    if c.inbox.len() < total { return Err(UIError.Protocol("the X server's setup reply is cut short")) }
+    s: c.inbox[0..<total].copy()
+    c.inbox = c.inbox[total..<c.inbox.len()].copy()
+    status: Int{s[0]}
+    if status == 0 {
+        reason: until_nul(s[8..<min_int(8 + Int{s[1]}, total)].copy())
+        return Err(UIError.Connect("the X server refused the connection: {reason}"))
+    }
+    if status != 1 {
+        reason: until_nul(s[8..<total].copy())
+        return Err(UIError.Connect("the X server asks for authorization this client does not offer: {reason}"))
+    }
+    c.id_base = u32_at(s, 12)
+    c.id_mask = u32_at(s, 16)
+    c.max_request = u16_at(s, 26) * 4
+    c.min_keycode = Int{s[34]}
+    c.max_keycode = Int{s[35]}
+    if Int{s[30]} != 0 {
+        return Err(UIError.Unsupported("the X server's images are most significant byte first"))
+    }
+    ^at: 40 + pad4(u16_at(s, 24))
+    ^bits: 0
+    loop _ in 0..<Int{s[29]} {
+        if at + 8 <= total && Int{s[at]} == 24 { bits = Int{s[at + 1]} }
+        at += 8
+    }
+    if bits != 32 {
+        return Err(UIError.Unsupported("the X server's 24-bit images are {bits} bits per pixel, not 32"))
+    }
+    if Int{s[28]} < 1 || at + 40 > total { return Err(UIError.Protocol("the X server's setup names no screen")) }
+    c.root = u32_at(s, at)
+    visual: u32_at(s, at + 32)
+    depth: Int{s[at + 38]}
+    if depth != 24 {
+        return Err(UIError.Unsupported("the X server's root window is {depth} bits deep, not 24"))
+    }
+    ^d: at + 40
+    ^true_color: false
+    loop _ in 0..<Int{s[at + 39]} {
+        if d + 8 > total { break }
+        visuals: u16_at(s, d + 2)
+        loop v in 0..<visuals {
+            o: d + 8 + v * 24
+            if o + 24 <= total && u32_at(s, o) == visual {
+                true_color = Int{s[o + 4]} == 4 && u32_at(s, o + 8) == 16711680 && u32_at(s, o + 12) == 65280 && u32_at(s, o + 16) == 255
+            }
+        }
+        d += 8 + visuals * 24
+    }
+    if !true_color { return Err(UIError.Unsupported("the X server's root visual is not 24-bit TrueColor")) }
+    Ok()
+}
+
+until_nul: fn(bytes: [U8]) -> String {
+    ^end: 0
+    loop end < bytes.len() && Int{bytes[end]} != 0 { end += 1 }
+    String.from_bytes_lossy(bytes[0..<end])
+}
+
+pad4: fn(n: Int) -> Int { (n + 3) /% 4 * 4 }
+
+// Reads until the inbox holds `count` bytes, the server fails, or the
+// wait for it runs out.
+fill: fn(c: ^Connection, count: Int) -[Env, Net, Time]> {
+    started: rt.clock_mono_ns()
+    loop c.inbox.len() < count && c.failure == None {
+        waited: rt.clock_mono_ns() - started
+        if waited >= CALL_WAIT_NS { break }
+        pull(^c, CALL_WAIT_NS - waited)
+    }
+}
+
+intern: fn(c: ^Connection, name: String) -[Env, Net, Time]> Int UIError! {
+    bytes: name.bytes()
+    ^body: [U8]{}
+    put16(^body, bytes.len())
+    put16(^body, 0)
+    loop b in bytes { body.push(b) }
+    request(^c, INTERN_ATOM, 0, body)
+    reply: call(^c, "InternAtom {name}")!
+    Ok(u32_at(reply, 8))
+}
+
+// ---- keys -------------------------------------------------------------
+
+// The server's core keyboard and modifier mappings, compiled as an XKB
+// keymap. One the engine cannot compile leaves the US table in charge.
+load_keymap: fn(c: ^Connection) -[Env, Net, Time]> UIError! {
+    first: c.min_keycode
+    count: c.max_keycode - c.min_keycode + 1
+    request(^c, GET_KEYBOARD_MAPPING, 0, [U8]{U8{first}, U8{count}, U8{0}, U8{0}})
+    mapping: call(^c, "GetKeyboardMapping")!
+    request(^c, GET_MODIFIER_MAPPING, 0, [U8]{})
+    modifiers: call(^c, "GetModifierMapping")!
+    c.keymap = [xkb.Keymap]{}
+    map: xkb.keymap(keymap_source(mapping, modifiers, first, count).bytes()) !! return Ok()
+    c.keymap.push(map)
+    Ok()
+}
+
+// The XKB text-v1 keymap of a GetKeyboardMapping reply (`count` keycodes
+// from `first`) and a GetModifierMapping reply. Each keycode's keysyms
+// are group 1's levels 1 and 2, group 2's, then each group's levels 3
+// and 4; level 3 is the modifier that holds ISO_Level3_Shift.
+keymap_source: fn(mapping: [U8], modifiers: [U8], first: Int, count: Int) -> String {
+    per: Int{mapping[1]}
+    level_three: level_three_modifier(mapping, modifiers, first, per)
+    ^declared: [Bool]{}
+    loop _ in 0..<256 { declared.push(false) }
+    ^codes: [String]{}
+    ^keys: [String]{}
+    loop index in 0..<count {
+        keycode: first + index
+        syms: key_syms(mapping, index, per)
+        one: group_levels(syms, 0)
+        if one.len() == 0 || keycode > 255 { skip }
+        two: group_levels(syms, 2)
+        declared[keycode] = true
+        codes.push("    <K{keycode}> = {keycode};")
+        ^fields: [String]{"type[1]= \"{key_type(one)}\"", "symbols[1]= [ {sym_list(one)} ]"}
+        if two.len() > 0 && two != one {
+            fields.push("type[2]= \"{key_type(two)}\"")
+            fields.push("symbols[2]= [ {sym_list(two)} ]")
+        }
+        joined: fields.join(", ")
+        keys.push("    key <K{keycode}> {{ {joined} }};")
+    }
+    per_modifier: Int{modifiers[1]}
+    loop m in 0..<8 {
+        ^held: [String]{}
+        loop k in 0..<per_modifier {
+            at: 32 + m * per_modifier + k
+            if at >= modifiers.len() { skip }
+            keycode: Int{modifiers[at]}
+            if declared[keycode] { held.push("<K{keycode}>") }
+        }
+        name: modifier_name(m)
+        joined: held.join(", ")
+        if held.len() > 0 { keys.push("    modifier_map {name} {{ {joined} }};") }
+    }
+    ^lines: [String]{"xkb_keymap {{", "xkb_keycodes \"x11\" {{", "    minimum = {first};", "    maximum = {first + count - 1};"}
+    lines.extend(codes)
+    lines.extend([String]{
+        "}};",
+        "xkb_types \"x11\" {{",
+        "    type \"ONE_LEVEL\" {{",
+        "        modifiers= none;",
+        "        level_name[1]= \"Any\";",
+        "    }};",
+        "    type \"TWO_LEVEL\" {{",
+        "        modifiers= Shift;",
+        "        map[Shift]= 2;",
+        "    }};",
+        "    type \"ALPHABETIC\" {{",
+        "        modifiers= Shift+Lock;",
+        "        map[Shift]= 2;",
+        "        map[Lock]= 2;",
+        "    }};",
+        "    type \"FOUR_LEVEL\" {{",
+        "        modifiers= Shift+{level_three};",
+        "        map[Shift]= 2;",
+        "        map[{level_three}]= 3;",
+        "        map[Shift+{level_three}]= 4;",
+        "    }};",
+        "    type \"FOUR_LEVEL_ALPHABETIC\" {{",
+        "        modifiers= Shift+Lock+{level_three};",
+        "        map[Shift]= 2;",
+        "        map[Lock]= 2;",
+        "        map[{level_three}]= 3;",
+        "        map[Shift+{level_three}]= 4;",
+        "        map[Lock+{level_three}]= 4;",
+        "        map[Shift+Lock+{level_three}]= 3;",
+        "    }};",
+        "}};",
+        "xkb_compatibility \"x11\" {{",
+        "    interpret Any+AnyOf(all) {{",
+        "        action= SetMods(modifiers=modMapMods,clearLocks);",
+        "    }};",
+        "}};",
+        "xkb_symbols \"x11\" {{",
+    })
+    lines.extend(keys)
+    lines.push("}};")
+    lines.push("}};")
+    lines.join("\n")
+}
+
+// Keycode `index`'s `per` keysyms in a GetKeyboardMapping reply.
+key_syms: fn(mapping: [U8], index: Int, per: Int) -> [Int] {
+    ^syms: [Int]{}
+    loop level in 0..<per {
+        at: 32 + (index * per + level) * 4
+        syms.push(if at + 4 <= mapping.len() { u32_at(mapping, at) } else { 0 })
+    }
+    syms
+}
+
+// A group's levels from a keycode's core keysyms (`base` 0 for group 1,
+// 2 for group 2), trailing NoSymbols dropped. A lone lowercase letter
+// types its capital with Shift, as the core protocol reads it.
+group_levels: fn(syms: [Int], base: Int) -> [Int] {
+    ^levels: [Int]{}
+    loop at in [Int]{base, base + 1, base + 4, base + 5} { levels.push(if at < syms.len() { syms[at] } else { 0 }) }
+    loop levels.len() > 0 && levels[levels.len() - 1] == 0 { _: levels.pop() }
+    if levels.len() == 1 && lowercase_letter(levels[0]) { levels.push(levels[0] - 32) }
+    levels
+}
+
+lowercase_letter: fn(sym: Int) -> Bool { (sym >= 97 && sym <= 122) || (sym >= 224 && sym <= 254 && sym != 247) }
+
+key_type: fn(levels: [Int]) -> String {
+    alphabetic: levels.len() >= 2 && lowercase_letter(levels[0]) && levels[1] == levels[0] - 32
+    if levels.len() == 1 { return "ONE_LEVEL" }
+    if levels.len() == 2 { return if alphabetic { "ALPHABETIC" } else { "TWO_LEVEL" } }
+    if alphabetic { "FOUR_LEVEL_ALPHABETIC" } else { "FOUR_LEVEL" }
+}
+
+// Keysyms as the keymap's numbers; every keysym but NoSymbol is above 9.
+sym_list: fn(levels: [Int]) -> String {
+    ^names: [String]{}
+    loop sym in levels { names.push(if sym == 0 { "NoSymbol" } else { "{sym}" }) }
+    names.join(", ")
+}
+
+// The modifier a key with ISO_Level3_Shift holds, else Mod5.
+level_three_modifier: fn(mapping: [U8], modifiers: [U8], first: Int, per: Int) -> String {
+    per_modifier: Int{modifiers[1]}
+    loop m in 0..<8 {
+        loop k in 0..<per_modifier {
+            at: 32 + m * per_modifier + k
+            if at >= modifiers.len() { skip }
+            keycode: Int{modifiers[at]}
+            if keycode < first { skip }
+            loop sym in key_syms(mapping, keycode - first, per) {
+                if sym == ISO_LEVEL3_SHIFT { return modifier_name(m) }
+            }
+        }
+    }
+    "Mod5"
+}
+
+// A KeyPress or KeyRelease: the key through the keymap with the event's
+// modifier state, else the US table; a press's text follows its key.
+key_event: fn(c: ^Connection, m: [U8], down: Bool) {
+    c.input_time = u32_at(m, 4)
+    pressed: press(^c, Int{m[1]} - 8, u16_at(m, 28), down)
+    if !down {
+        c.events.push(UIEvent.KeyUp(pressed.key.copy()))
+        return
+    }
+    c.events.push(UIEvent.KeyDown(pressed.key.copy()))
+    if pressed.text != "" { c.events.push(UIEvent.Text(pressed.text.copy())) }
+}
+
+// The key and, on a press, the text of evdev key `code` (an X keycode
+// less 8) under core modifier state `state`: modifier bits 0-7, the
+// group in bits 13-14.
+press: fn(c: ^Connection, code: Int, state: Int, down: Bool) -> {key: Key, text: String} {
+    ^map: c.keymap.pop() ?? {
+        text: if down { wayland.evdev_text(code, state & 255) } else { "" }
+        return {key: wayland.evdev_key(code), text: text}
+    }
+    map.modifiers(state & 255, 0, 0, (state >> 13) & 3)
+    pressed: map.press(code, down)
+    c.keymap.push(map)
+    pressed
+}
+
+// Whether the KeyRelease `m` is the server's key repeat: the same key's
+// press, at the same time, is next in the inbox from `at`.
+repeated: fn(inbox: [U8], at: Int, m: [U8]) -> Bool {
+    if inbox.len() - at < 32 { return false }
+    (Int{inbox[at]} & 127) == 2 && inbox[at + 1] == m[1] && u32_at(inbox, at + 4) == u32_at(m, 4)
+}
+
+// ---- pointer ----------------------------------------------------------
+
+// A ButtonPress or ButtonRelease: buttons 1-3 and the side buttons 8 and
+// 9 (Linux BTN_SIDE and BTN_EXTRA, as Wayland names them), or a wheel
+// notch (4-7), which scrolls on its press.
+button_event: fn(c: ^Connection, m: [U8], down: Bool) {
+    c.input_time = u32_at(m, 4)
+    detail: Int{m[1]}
+    if detail >= 4 && detail <= 7 {
+        if !down {
+            return
+        }
+        step: if detail == 4 || detail == 6 { 0.0 - SCROLL_STEP } else { SCROLL_STEP }
+        if detail <= 5 { c.events.push(UIEvent.Scroll{dx: 0.0, dy: step}) } else {
+            c.events.push(UIEvent.Scroll{dx: step, dy: 0.0})
+        }
+        return
+    }
+    button: if detail == {
+        1 -> UIPointerButton.Left
+        2 -> UIPointerButton.Middle
+        3 -> UIPointerButton.Right
+        8 -> UIPointerButton.Other(275)
+        9 -> UIPointerButton.Other(276)
+        else -> UIPointerButton.Other(detail)
+    }
+    if down { c.events.push(UIEvent.PointerDown(button)) } else { c.events.push(UIEvent.PointerUp(button)) }
+}
+
+// The cursor a UICursor shows: the cursor font's glyph, Hidden a blank
+// one, Default the root window's (None).
+set_cursor: fn(c: ^Connection, cursor: UICursor) {
+    if cursor == c.cursor {
+        return
+    }
+    glyph: cursor_glyph(cursor)
+    hidden: cursor == .Hidden
+    plain: cursor == .Default
+    c.cursor = cursor
+    old: c.glyph_cursor
+    c.glyph_cursor = 0
+    shown: if {
+        plain -> 0
+        hidden -> blank_cursor(^c)
+        else -> glyph_cursor(^c, glyph)
+    }
+    if shown != c.blank_cursor { c.glyph_cursor = shown }
+    request(^c, CHANGE_WINDOW_ATTRIBUTES, 0, words([Int]{c.window, CW_CURSOR, shown}))
+    if old != 0 { request(^c, FREE_CURSOR, 0, words([Int]{old})) }
+}
+
+glyph_cursor: fn(c: ^Connection, glyph: Int) -> Int {
+    if c.cursor_font == 0 {
+        c.cursor_font = new_id(^c)
+        name: "cursor".bytes()
+        ^body: words([Int]{c.cursor_font})
+        put16(^body, name.len())
+        put16(^body, 0)
+        loop b in name { body.push(b) }
+        request(^c, OPEN_FONT, 0, body)
+    }
+    id: new_id(^c)
+    ^body: words([Int]{id, c.cursor_font, c.cursor_font})
+    put16(^body, glyph)
+    put16(^body, glyph + 1)
+    // Black on white.
+    loop _ in 0..<3 { put16(^body, 0) }
+    loop _ in 0..<3 { put16(^body, 65535) }
+    request(^c, CREATE_GLYPH_CURSOR, 0, body)
+    id
+}
+
+// A cursor of one transparent pixel: a 1x1 bitmap cleared to 0 is both
+// its shape and its mask. Made once.
+blank_cursor: fn(c: ^Connection) -> Int {
+    if c.blank_cursor != 0 { return c.blank_cursor }
+    pixmap: new_id(^c)
+    request(^c, CREATE_PIXMAP, 1, words([Int]{pixmap, c.window, 65537}))
+    gc: new_id(^c)
+    // A GC whose foreground (mask 4) is 0.
+    request(^c, CREATE_GC, 0, words([Int]{gc, pixmap, 4, 0}))
+    request(^c, POLY_FILL_RECTANGLE, 0, words([Int]{pixmap, gc, 0, 65537}))
+    c.blank_cursor = new_id(^c)
+    ^body: words([Int]{c.blank_cursor, pixmap, pixmap})
+    loop _ in 0..<8 { put16(^body, 0) }
+    request(^c, CREATE_CURSOR, 0, body)
+    request(^c, FREE_GC, 0, words([Int]{gc}))
+    request(^c, FREE_PIXMAP, 0, words([Int]{pixmap}))
+    c.blank_cursor
+}
+
+// The cursor font's glyph for each shape (X11/cursorfont.h); the mask
+// is the next glyph.
+cursor_glyph: fn(cursor: UICursor) -> Int {
+    if cursor == {
+        .Default | .ContextMenu | .Alias | .Copy | .Hidden -> 68
+        .Help -> 92
+        .Pointer -> 60
+        .Progress | .Wait -> 150
+        .Cell | .ZoomIn | .ZoomOut -> 90
+        .Crosshair -> 34
+        .Text | .VerticalText -> 152
+        .Move | .AllScroll | .Grabbing -> 52
+        .Grab -> 58
+        .NoDrop | .NotAllowed -> 24
+        .ResizeE -> 96
+        .ResizeN -> 138
+        .ResizeNE -> 136
+        .ResizeNW -> 134
+        .ResizeS -> 16
+        .ResizeSE -> 14
+        .ResizeSW -> 12
+        .ResizeW -> 70
+        .ResizeEW | .ResizeColumn -> 108
+        .ResizeNS | .ResizeRow -> 116
+        .ResizeNESW | .ResizeNWSE -> 120
+    }
+}
+
+// ---- frames -----------------------------------------------------------
+
+// Waits for the next frame and returns the input that arrived for it.
+// After a present it starts at the next tick once the server has taken
+// the frame; else when input, a new size or a wake arrives.
+next_frame: fn(c: ^Connection) -[Env, Net, Time]> [UIEvent] {
+    flush(^c)
+    // The frame after a present waits for the server to take it, close
+    // or not: what the window showed last is on the screen.
+    loop c.failure == None && c.sync_pending { receive(^c, -1) }
+    loop c.failure == None && !has_close(c.events) && !c.woken {
+        clock: rt.clock_mono_ns()
+        if c.drawn_last {
+            if clock >= c.next_ns { break }
+            receive(^c, c.next_ns - clock)
+            skip
+        }
+        if c.first_frame || c.events.len() > 0 || wants_reshape(c) { break }
+        receive(^c, -1)
+    }
+    // Input already sent belongs to this frame even when its tick has
+    // passed: take what is waiting without blocking.
+    receive(^c, 0)
+    if c.keymap_stale && c.failure == None {
+        c.keymap_stale = false
+        if load_keymap(^c) == .Err(failure) { fail(^c, failure) }
+    }
+    now: rt.clock_mono_ns()
+    // A frame after a present is for its tick unless more than a refresh
+    // late; any other is for now.
+    c.follows = c.drawn_last && now - c.next_ns < REFRESH_NS
+    c.target_ns = if c.follows { c.next_ns } else { now }
+    if c.first_target < 0 { c.first_target = c.target_ns }
+    previous: c.time_ns
+    c.time_ns = c.target_ns - c.first_target
+    c.delta_ns = c.time_ns - previous
+    c.next_ns = c.target_ns + REFRESH_NS
+    c.drawn_last = false
+    c.first_frame = false
+    c.woken = false
+    if c.failure != None && !has_close(c.events) { c.events.push(UIEvent.Close) }
+    // The size the latest ConfigureNotify asked for applies to this frame.
+    if c.failure == None && !has_close(c.events) && wants_reshape(c) {
+        allocate(^c, c.pending_width, c.pending_height)
+        c.events.push(UIEvent.Resize{width: c.width, height: c.height})
+        if c.failure != None { c.events.push(UIEvent.Close) }
+    }
+    events: c.events.copy()
+    c.events.clear()
+    events
+}
+
+has_close: fn(events: [UIEvent]) -> Bool {
+    loop queued_event in events {
+        if queued_event == .Close { return true }
+    }
+    false
+}
+
+wants_reshape: fn(c: Connection) -> Bool {
+    c.pending_width > 0 && c.pending_height > 0 && (c.pending_width != c.width || c.pending_height != c.height)
+}
+
+// A new image of `width` x `height` pixels, black until drawn.
+allocate: fn(c: ^Connection, width: Int, height: Int) -[Env]> {
+    w: max_int(min_int(width, SIDE_MAX), 1)
+    h: max_int(min_int(height, SIDE_MAX), 1)
+    room: Int(1..1073741824).from_int(w * h * 4) !! {
+        fail(^c, UIError.Size("a {w}x{h} window does not fit 1 GiB"))
+        return
+    }
+    image: sys.shared_memory(room) !! {
+        fail(^c, UIError.Protocol("allocating the window's image failed: {err:Debug}"))
+        return
+    }
+    c.image = image
+    c.width = w
+    c.height = h
+    c.exposed = [UIRect]{}
+}
+
+// Shows `pixels`, RGBA rows of the window's current size, of which only
+// `damage` changed since the previous frame: the damage is converted
+// into the image and sent, then a round trip marks the frame taken.
+present: fn(c: ^Connection, pixels: [U8], damage: [UIRect]) -[Env, Net, Time]> UIError! {
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
+    frame_bytes: c.width * c.height * 4
+    if pixels.len() != frame_bytes {
+        return Err(UIError.Size("present needs {frame_bytes} bytes for {c.width}x{c.height} RGBA, got {pixels.len()}"))
+    }
+    loop rect in damage {
+        left: max_int(rect.x, 0)
+        top: max_int(rect.y, 0)
+        right: min_int(rect.x + rect.width, c.width)
+        bottom: min_int(rect.y + rect.height, c.height)
+        if right <= left || bottom <= top { skip }
+        shown: UIRect{x: left, y: top, width: right - left, height: bottom - top}
+        convert(^c, pixels, shown)!
+        put_rect(^c, shown)
+    }
+    // GetInputFocus: its reply says the server has taken the frame.
+    header(^c, GET_INPUT_FOCUS, 0, 0)
+    c.sync_seq = c.sequence & 65535
+    c.sync_pending = true
+    c.drawn_last = true
+    flush(^c)
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
+    now: rt.clock_mono_ns()
+    if c.follows && c.last_present > 0 {
+        interval: now - c.last_present
+        if interval > REFRESH_NS * 3 /% 2 { c.missed += 1 }
+        if c.intervals.len() < INTERVALS_KEPT { c.intervals.push(interval) } else { c.intervals[c.interval_at] = interval }
+        c.interval_at = (c.interval_at + 1) %% INTERVALS_KEPT
+    }
+    c.presented += 1
+    c.last_present = now
+    Ok()
+}
+
+// Converts `rect` of RGBA `pixels` into the image as B, G, R, X.
+convert: fn(c: ^Connection, pixels: [U8], rect: UIRect) -[Env]> UIError! {
+    outside: UIError.Protocol("writing the frame failed: the {rect.width}x{rect.height} rectangle at {rect.x},{rect.y} lies outside the window")
+    row: Int(4..65536).from_int(c.width * 4) !! return Err(outside)
+    left: Int(0..16384).from_int(rect.x) !! return Err(outside)
+    top: Int(0..16384).from_int(rect.y) !! return Err(outside)
+    across: Int(0..16384).from_int(rect.width) !! return Err(outside)
+    down: Int(0..16384).from_int(rect.height) !! return Err(outside)
+    c.image.write_pixels(0, pixels, row, left, top, across, down, sys.PixelFormat.XRGB8888) !! return Err(UIError.Protocol("writing the frame failed: {err:Debug}"))
+    Ok()
+}
+
+// Sends `rect` of the image with PutImage, cut into requests the server
+// takes, each flushed as it is made.
+put_rect: fn(c: ^Connection, rect: UIRect) -[Env, Net, Time]> {
+    stride: c.width * 4
+    room: c.max_request - 24
+    across: max_int(min_int(rect.width, room /% 4), 1)
+    ^x: rect.x
+    loop x < rect.x + rect.width && c.failure == None {
+        w: min_int(across, rect.x + rect.width - x)
+        rows: max_int(room /% (w * 4), 1)
+        ^y: rect.y
+        loop y < rect.y + rect.height && c.failure == None {
+            h: min_int(rows, rect.y + rect.height - y)
+            header(^c, PUT_IMAGE, 2, 20 + w * h * 4)
+            put32(^c.out, c.window)
+            put32(^c.out, c.gc)
+            put16(^c.out, w)
+            put16(^c.out, h)
+            put16(^c.out, x)
+            put16(^c.out, y)
+            // No left pad, depth 24.
+            c.out.push(U8{0})
+            c.out.push(U8{24})
+            put16(^c.out, 0)
+            if {
+                w == c.width -> image_rows(^c, y * stride, h * stride)
+                else -> {
+                    loop line in y..<(y + h) { image_rows(^c, line * stride + x * 4, w * 4) }
+                }
+            }
+            flush(^c)
+            y += h
+        }
+        x += w
+    }
+}
+
+// Queues `count` bytes of the image from byte `offset`.
+image_rows: fn(c: ^Connection, offset: Int, count: Int) -[Env]> {
+    from: Int(0..1073741824).from_int(offset) !! {
+        fail(^c, UIError.Protocol("reading the window's image failed: offset {offset} is out of range"))
+        return
+    }
+    span: Int(0..1073741824).from_int(count) !! {
+        fail(^c, UIError.Protocol("reading the window's image failed: {count} bytes is out of range"))
+        return
+    }
+    bytes: c.image.read(from, span) !! {
+        fail(^c, UIError.Protocol("reading the window's image failed: {err:Debug}"))
+        return
+    }
+    c.out.extend(bytes)
+}
+
+// Puts back what Expose events uncovered, once a frame has been shown.
+repaint: fn(c: ^Connection) -[Env, Net, Time]> {
+    if c.exposed.len() == 0 {
+        return
+    }
+    exposed: c.exposed.copy()
+    c.exposed = [UIRect]{}
+    if c.presented == 0 {
+        return
+    }
+    loop rect in exposed {
+        right: min_int(rect.x + rect.width, c.width)
+        bottom: min_int(rect.y + rect.height, c.height)
+        if right > rect.x && bottom > rect.y {
+            put_rect(^c, UIRect{x: rect.x, y: rect.y, width: right - rect.x, height: bottom - rect.y})
+        }
+    }
+}
+
+// ---- identity, icon and window states ----------------------------------
+
+// WM_CLASS: the desktop matches it to the application's desktop entry,
+// for its name, icon and grouping.
+set_app_id: fn(c: ^Connection, app_id: String) {
+    ^class: app_id.bytes()
+    class.push(U8{0})
+    ^both: class.copy()
+    loop b in class { both.push(b) }
+    change_property(^c, c.window, ATOM_WM_CLASS, ATOM_STRING, 8, both)
+}
+
+// _NET_WM_ICON: each image as its side twice and its ARGB pixels, as many
+// as fit one request. X has no named icons: the desktop finds a name's
+// icon through WM_CLASS. One with no images unsets it.
+set_icon: fn(c: ^Connection, icon: UIIcon) UIError! {
+    if icon.images.len() == 0 {
+        request(^c, DELETE_PROPERTY, 0, words([Int]{c.window, c.net_wm_icon}))
+        return Ok()
+    }
+    ^data: [U8]{}
+    loop image in icon.images {
+        if data.len() + 8 + image.pixels.len() + 24 > c.max_request || image.pixels.len() != image.side * image.side * 4 { skip }
+        put32(^data, image.side)
+        put32(^data, image.side)
+        ^at: 0
+        loop at < image.pixels.len() {
+            data.push(image.pixels[at + 2])
+            data.push(image.pixels[at + 1])
+            data.push(image.pixels[at])
+            data.push(image.pixels[at + 3])
+            at += 4
+        }
+    }
+    if data.len() == 0 { return Ok() }
+    change_property(^c, c.window, c.net_wm_icon, ATOM_CARDINAL, 32, data)
+    Ok()
+}
+
+// _KDE_NET_WM_APPMENU_SERVICE_NAME and _OBJECT_PATH: KDE Plasma's global
+// menu shows the dbusmenu they name as the window's menu bar.
+set_menu_address: fn(c: ^Connection, service: String, path: String) -[Net, Time]> Bool {
+    change_property(^c, c.window, c.appmenu_service, ATOM_STRING, 8, service.bytes())
+    change_property(^c, c.window, c.appmenu_path, ATOM_STRING, 8, path.bytes())
+    flush(^c)
+    c.failure == None
+}
+
+set_maximized: fn(c: ^Connection, maximized: Bool) {
+    action: if maximized { 1 } else { 0 }
+    client_message(^c, c.net_wm_state, [Int]{action, c.state_maximized_vert, c.state_maximized_horz, 1, 0})
+}
+
+set_fullscreen: fn(c: ^Connection, fullscreen: Bool) {
+    action: if fullscreen { 1 } else { 0 }
+    client_message(^c, c.net_wm_state, [Int]{action, c.state_fullscreen, 0, 1, 0})
+}
+
+// WM_CHANGE_STATE to IconicState (3).
+minimize: fn(c: ^Connection) { client_message(^c, c.wm_change_state, [Int]{3, 0, 0, 0, 0}) }
+
+// The window manager's word, from _NET_WM_STATE.
+is_maximized: fn(c: Connection) -> Bool { c.maximized }
+
+is_fullscreen: fn(c: Connection) -> Bool { c.fullscreen }
+
+// A ClientMessage about the window to the window manager on the root
+// window: `data` is five 32-bit values.
+client_message: fn(c: ^Connection, kind: Int, data: [Int]) {
+    ^body: words([Int]{c.root, SUBSTRUCTURE_MASK})
+    body.push(U8{33})
+    body.push(U8{32})
+    put16(^body, 0)
+    put32(^body, c.window)
+    put32(^body, kind)
+    loop value in data { put32(^body, value) }
+    request(^c, SEND_EVENT, 0, body)
+}
+
+// Asks for _NET_WM_STATE after the window manager changed it.
+query_state: fn(c: ^Connection) {
+    request(^c, GET_PROPERTY, 0, words([Int]{c.window, c.net_wm_state, ATOM_ATOM, 0, 64}))
+    c.state_seq = c.sequence & 65535
+}
+
+read_state: fn(c: ^Connection, m: [U8]) {
+    ^maximized_vert: false
+    ^maximized_horz: false
+    ^fullscreen: false
+    if Int{m[1]} == 32 {
+        loop index in 0..<u32_at(m, 16) {
+            at: 32 + index * 4
+            if at + 4 > m.len() { break }
+            atom: u32_at(m, at)
+            if atom == c.state_maximized_vert { maximized_vert = true }
+            if atom == c.state_maximized_horz { maximized_horz = true }
+            if atom == c.state_fullscreen { fullscreen = true }
+        }
+    }
+    c.maximized = maximized_vert && maximized_horz
+    c.fullscreen = fullscreen
+}
+
+// ---- clipboard ----------------------------------------------------------
+
+// The CLIPBOARD selection's text: this window's own, else its owner's as
+// UTF8_STRING, "" when there is none.
+clipboard_text: fn(c: ^Connection) -[Env, Net, Time]> String UIError! {
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
+    if c.clip_owned { return Ok(c.clip_text.copy()) }
+    c.selection_done = false
+    request(^c, CONVERT_SELECTION, 0, words([Int]{c.window, c.clipboard, c.utf8_string, c.transfer, c.input_time}))
+    flush(^c)
+    started: rt.clock_mono_ns()
+    loop !c.selection_done && c.failure == None {
+        waited: rt.clock_mono_ns() - started
+        if waited >= CALL_WAIT_NS { break }
+        receive(^c, CALL_WAIT_NS - waited)
+    }
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
+    if !c.selection_done { return Err(UIError.Protocol("the clipboard's owner did not answer")) }
+    if c.selection == 0 { return Ok("") }
+    // Read and delete it, up to 64 MiB.
+    request(^c, GET_PROPERTY, 1, words([Int]{c.window, c.transfer, 0, 0, 16777216}))
+    reply: call(^c, "GetProperty")!
+    if u32_at(reply, 8) == c.incr {
+        return Err(UIError.Unsupported("the clipboard's owner sends its text in increments (INCR)"))
+    }
+    if Int{reply[1]} != 8 { return Ok("") }
+    end: min_int(32 + u32_at(reply, 16), reply.len())
+    Ok(String.from_bytes_lossy(reply[32..<end]))
+}
+
+// Takes the CLIPBOARD selection: pasters ask this window for `text`.
+set_clipboard_text: fn(c: ^Connection, text: String) -[Net, Time]> UIError! {
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
+    request(^c, SET_SELECTION_OWNER, 0, words([Int]{c.window, c.clipboard, c.input_time}))
+    c.clip_owned = true
+    c.clip_text = text.copy()
+    flush(^c)
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
+    Ok()
+}
+
+// A paster's SelectionRequest: TARGETS, or the text as UTF8_STRING when
+// it fits one request, written to its property; any other is refused.
+// Either way a SelectionNotify answers it.
+selection_request: fn(c: ^Connection, m: [U8]) {
+    requestor: u32_at(m, 12)
+    selection: u32_at(m, 16)
+    target: u32_at(m, 20)
+    property: if u32_at(m, 24) == 0 { target } else { u32_at(m, 24) }
+    text: c.clip_text.bytes()
+    answered: if {
+        selection != c.clipboard || !c.clip_owned -> 0
+        target == c.targets -> {
+            change_property(^c, requestor, property, ATOM_ATOM, 32, words([Int]{c.targets, c.utf8_string}))
+            property
+        }
+        target == c.utf8_string && text.len() + 24 <= c.max_request -> {
+            change_property(^c, requestor, property, c.utf8_string, 8, text)
+            property
+        }
+        else -> 0
+    }
+    ^body: words([Int]{requestor, 0})
+    body.push(U8{31})
+    body.push(U8{0})
+    put16(^body, 0)
+    put32(^body, u32_at(m, 4))
+    put32(^body, requestor)
+    put32(^body, selection)
+    put32(^body, target)
+    put32(^body, answered)
+    loop body.len() < 40 { body.push(U8{0}) }
+    request(^c, SEND_EVENT, 0, body)
+}
+
+// ---- the wire ---------------------------------------------------------
+
+new_id: fn(c: ^Connection) -> Int {
+    id: c.id_base | (c.next_id & c.id_mask)
+    c.next_id += 1
+    id
+}
+
+put16: fn(out: ^[U8], value: Int) {
+    v: value & 65535
+    out.push(U8{v & 255})
+    out.push(U8{v >> 8})
+}
+
+put32: fn(out: ^[U8], value: Int) {
+    v: value & 4294967295
+    out.push(U8{v & 255})
+    out.push(U8{(v >> 8) & 255})
+    out.push(U8{(v >> 16) & 255})
+    out.push(U8{(v >> 24) & 255})
+}
+
+words: fn(values: [Int]) -> [U8] {
+    ^out: [U8]{}
+    loop value in values { put32(^out, value) }
+    out
+}
+
+// A request: its header, `body`, and padding to 4 bytes.
+request: fn(c: ^Connection, opcode: Int, data: Int, body: [U8]) {
+    header(^c, opcode, data, body.len())
+    loop b in body { c.out.push(b) }
+    loop c.out.len() %% 4 != 0 { c.out.push(U8{0}) }
+}
+
+// A request header; `body_bytes` (a multiple of 4 once padded) follow.
+header: fn(c: ^Connection, opcode: Int, data: Int, body_bytes: Int) {
+    c.out.push(U8{opcode})
+    c.out.push(U8{data & 255})
+    put16(^c.out, (body_bytes + 4 + 3) /% 4)
+    c.sequence += 1
+}
+
+change_property: fn(c: ^Connection, window: Int, property: Int, kind: Int, format: Int, data: [U8]) {
+    ^body: words([Int]{window, property, kind})
+    body.push(U8{format})
+    body.push(U8{0})
+    put16(^body, 0)
+    put32(^body, data.len() /% (format /% 8))
+    loop b in data { body.push(b) }
+    request(^c, CHANGE_PROPERTY, 0, body)
+}
+
+fail: fn(c: ^Connection, failure: UIError) {
+    if c.failure == None { c.failure = Val(failure) }
+}
+
+flush: fn(c: ^Connection) -[Net, Time]> {
+    if c.out.len() == 0 || c.failure != None {
+        return
+    }
+    net.unix_send(^c.stream, c.out, [sys.Fd]{}) !! {
+        fail(^c, UIError.Protocol("sending to the X server failed: {err:Debug}"))
+        return
+    }
+    c.out.clear()
+}
+
+// Sends what is queued and waits for the reply to the request queued
+// last; events meanwhile are handled.
+call: fn(c: ^Connection, what: String) -[Env, Net, Time]> [U8] UIError! {
+    c.awaited = c.sequence & 65535
+    c.reply = None
+    flush(^c)
+    started: rt.clock_mono_ns()
+    loop c.reply == None && c.failure == None {
+        waited: rt.clock_mono_ns() - started
+        if waited >= CALL_WAIT_NS { break }
+        receive(^c, CALL_WAIT_NS - waited)
+    }
+    c.awaited = -1
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
+    answer: c.reply.copy()
+    c.reply = None
+    bytes: answer ?? return Err(UIError.Protocol("the X server did not answer {what}"))
+    Ok(bytes)
+}
+
+// Waits up to `timeout_ns` (negative: until something arrives) for the
+// server, then handles what arrived, puts back what was uncovered and
+// sends what that queued.
+receive: fn(c: ^Connection, timeout_ns: Int) -[Env, Net, Time]> {
+    pull(^c, timeout_ns)
+    dispatch(^c)
+    repaint(^c)
+    flush(^c)
+}
+
+// Waits up to `timeout_ns` and reads what the server sent into the inbox.
+pull: fn(c: ^Connection, timeout_ns: Int) -[Env, Net, Time]> {
+    if c.failure != None {
+        return
+    }
+    ready: net.unix_wait_wake(^c.stream, c.wake_read, timeout_ns) !! {
+        fail(^c, UIError.Protocol("waiting for the X server failed: {err:Debug}"))
+        return
+    }
+    if (ready & 2) != 0 {
+        // Every wake so far is one: the pipe is emptied.
+        _: c.wake_read.read(4096, 0) !! [U8]{}
+        c.woken = true
+    }
+    if (ready & 1) != 0 {
+        message: net.unix_receive(^c.stream, RECEIVE_MAX) !! {
+            fail(^c, UIError.Protocol("reading from the X server failed: {err:Debug}"))
+            return
+        }
+        if message.bytes.len() == 0 {
+            fail(^c, UIError.Protocol("the X server closed the connection"))
+            return
+        }
+        loop b in message.bytes { c.inbox.push(b) }
+    }
+}
+
+u16_at: fn(bytes: [U8], at: Int) -> Int { Int{bytes[at]} + (Int{bytes[at + 1]} << 8) }
+
+i16_at: fn(bytes: [U8], at: Int) -> Int {
+    v: u16_at(bytes, at)
+    if v >= 32768 { return v - 65536 }
+    v
+}
+
+u32_at: fn(bytes: [U8], at: Int) -> Int {
+    Int{bytes[at]} + (Int{bytes[at + 1]} << 8) + (Int{bytes[at + 2]} << 16) + (Int{bytes[at + 3]} << 24)
+}
+
+min_int: fn(a: Int, b: Int) -> Int { if a < b { a } else { b } }
+
+max_int: fn(a: Int, b: Int) -> Int { if a > b { a } else { b } }
+
+// Handles every complete reply, error and event in the inbox. Replies
+// and GenericEvents are 32 bytes plus their length; the rest are 32.
+dispatch: fn(c: ^Connection) {
+    ^at: 0
+    loop c.inbox.len() - at >= 32 && c.failure == None {
+        code: Int{c.inbox[at]} & 127
+        size: if code == 1 || code == 35 { 32 + 4 * u32_at(c.inbox, at + 4) } else { 32 }
+        if c.inbox.len() - at < size { break }
+        message: c.inbox[at..<(at + size)].copy()
+        at += size
+        if code == 3 && repeated(c.inbox, at, message) { skip }
+        handle(^c, code, message)
+    }
+    if at > 0 { c.inbox = c.inbox[at..<c.inbox.len()].copy() }
+}
+
+handle: fn(c: ^Connection, code: Int, m: [U8]) {
+    if code == {
+        0 -> x_error(^c, m)
+        1 -> route_reply(^c, m)
+        2 -> key_event(^c, m, true)
+        3 -> key_event(^c, m, false)
+        4 -> button_event(^c, m, true)
+        5 -> button_event(^c, m, false)
+        // MotionNotify and EnterNotify: the pointer's place in the window.
+        6 | 7 -> c.events.push(UIEvent.PointerMove{x: i16_at(m, 24), y: i16_at(m, 26)})
+        9 -> focus(^c, m, true)
+        10 -> focus(^c, m, false)
+        12 -> wayland.grow_damage(^c.exposed, UIRect{x: u16_at(m, 8), y: u16_at(m, 10), width: u16_at(m, 12), height: u16_at(m, 14)})
+        18 -> {
+            if c.visible {
+                c.visible = false
+                c.events.push(UIEvent.Visible(false))
+            }
+        }
+        19 -> {
+            c.mapped = true
+            if !c.visible {
+                c.visible = true
+                c.events.push(UIEvent.Visible(true))
+            }
+        }
+        22 -> {
+            c.pending_width = u16_at(m, 20)
+            c.pending_height = u16_at(m, 22)
+        }
+        28 -> {
+            if u32_at(m, 8) == c.net_wm_state { query_state(^c) }
+        }
+        29 -> {
+            if u32_at(m, 12) == c.clipboard { c.clip_owned = false }
+        }
+        30 -> selection_request(^c, m)
+        31 -> {
+            if u32_at(m, 12) == c.clipboard {
+                c.selection = u32_at(m, 20)
+                c.selection_done = true
+            }
+        }
+        // WM_DELETE_WINDOW: the window manager's close button.
+        33 -> {
+            if u32_at(m, 8) == c.wm_protocols && u32_at(m, 12) == c.wm_delete_window && !has_close(c.events) {
+                c.events.push(UIEvent.Close)
+            }
+        }
+        // MappingNotify for the modifiers (0) or the keyboard (1).
+        34 -> {
+            if Int{m[4]} <= 1 { c.keymap_stale = true }
+        }
+        else -> {}
+    }
+}
+
+// A FocusIn or FocusOut, but for the pointer's own (NotifyPointer).
+focus: fn(c: ^Connection, m: [U8], focused: Bool) {
+    if Int{m[1]} == 5 || c.focused == focused {
+        return
+    }
+    c.focused = focused
+    c.events.push(UIEvent.Focus(focused))
+}
+
+route_reply: fn(c: ^Connection, m: [U8]) {
+    sequence: u16_at(m, 2)
+    if c.sync_pending && sequence == c.sync_seq {
+        c.sync_pending = false
+        return
+    }
+    if c.state_seq >= 0 && sequence == c.state_seq {
+        c.state_seq = -1
+        read_state(^c, m)
+        return
+    }
+    if sequence == c.awaited { c.reply = Val(m.copy()) }
+}
+
+// An X error fails the window, but for one about another client's window
+// (a paster's property or event that vanished with it).
+x_error: fn(c: ^Connection, m: [U8]) {
+    major: Int{m[10]}
+    value: u32_at(m, 4)
+    if (major == CHANGE_PROPERTY || major == SEND_EVENT) && value != c.window {
+        return
+    }
+    code: Int{m[1]}
+    fail(^c, UIError.Protocol("X error {code} on request {major}.{u16_at(m, 8)}, value {value}"))
+}

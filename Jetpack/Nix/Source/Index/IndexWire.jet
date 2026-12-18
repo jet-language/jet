@@ -5,17 +5,14 @@
 use {
     files: core.files
     json: core.encoding.json
-    jet_foundation.[foundation_json_integer]
-    jet_pkg_model.[
-        pkg_json_array,
-        pkg_json_bool,
-        pkg_json_object,
-        pkg_json_render,
-        pkg_json_text,
-        pkg_json_texts,
-        pkg_text_has_control,
-    ]
-    jetpack_nix_eval.[nixeval_is_ascii_alphanumeric, nixeval_key_ordered, nixeval_sorted]
+    protocol_json: jet_foundation.protocol_json
+    json_tree: jet_pkg_model.json_tree
+    text_mod: jetpack_nix_eval.text
+}
+use {
+    byte_text: jet_pkg_model.byte_text
+    nix_text
+    store_paths
 }
 
 NIX_INDEX_MAX_COMPRESSED_BYTES: 33554432
@@ -62,7 +59,7 @@ NixIndexError: enum {
     message: fn(self) -> String {
         if self == {
             .Invalid(detail) -> "Jet.UntrustedNixpkgsIndex: {detail}"
-            .NotIndexed(attrpath, channel, revision, system, reason) -> "Jet.NixpkgsAttrNotIndexed: `{attrpath.join(".")}` is not covered by {channel}@{revision} for {system}: {reason}"
+            .NotIndexed(attrpath, channel_value, revision, system, reason) -> "Jet.NixpkgsAttrNotIndexed: `{attrpath.join(".")}` is not covered by {channel_value}@{revision} for {system}: {reason}"
             .Offline(detail) -> "Jet.OfflineNeedsNetwork: {detail}"
             .Transport(detail) -> "Jet.UntrustedNixpkgsIndex: {detail}"
         }
@@ -85,7 +82,7 @@ NixIndexRecord: struct {
     outputs: [String:String],
 
     canonical_json: fn(self) -> String {
-        pkg_json_render(NixIndexRecordWire.from_record(self).tree())
+        json_tree.pkg_json_render(NixIndexRecordWire.from_record(self).tree())
     }
 }
 
@@ -112,7 +109,7 @@ NixNativeRecipe: struct {
         )
     }
 
-    canonical_json: fn(self) -> String { pkg_json_render(self.tree()) }
+    canonical_json: fn(self) -> String { json_tree.pkg_json_render(self.tree()) }
 }
 
 // What a resolved record was verified against.
@@ -130,14 +127,14 @@ NixIndexProof: struct {
     jet_signature: String,
 
     canonical_json: fn(self) -> String {
-        pkg_json_render(
+        json_tree.pkg_json_render(
             Dyn.Object(
                 [
                     "schema": Dyn.Int(self.schema),
                     "channel": Dyn.Text(self.channel.copy()),
                     "revision": Dyn.Text(self.revision.copy()),
                     "system": Dyn.Text(self.system.copy()),
-                    "attrpath": pkg_json_texts(self.attrpath),
+                    "attrpath": json_tree.pkg_json_texts(self.attrpath),
                     "manifest_generation": Dyn.Int(self.manifest_generation),
                     "manifest_sha256": Dyn.Text(self.manifest_sha256.copy()),
                     "index_sha256": Dyn.Text(self.index_sha256.copy()),
@@ -199,7 +196,7 @@ NixIndexRecordWire: struct {
 
     from_record: fn(record: NixIndexRecord) -> NixIndexRecordWire {
         ^outputs: [NixIndexOutputWire]{}
-        names: nixeval_sorted(record.outputs.keys().to_list())
+        names: text_mod.nixeval_sorted(record.outputs.keys().to_list())
         loop name in names {
             outputs.push(NixIndexOutputWire{name: name.copy(), store_path: record.outputs[name].copy()})
         }
@@ -209,7 +206,7 @@ NixIndexRecordWire: struct {
     record: fn(self) -> NixIndexRecord {
         ^outputs: [String:String]{}
         loop output in self.outputs { outputs[output.name] = output.store_path.copy() }
-        NixIndexRecord{attrpath: self.attrpath.copy(), version: self.version.copy(), drv_path: self.drv_path.copy(), outputs: nixeval_key_ordered(outputs)}
+        NixIndexRecord{attrpath: self.attrpath.copy(), version: self.version.copy(), drv_path: self.drv_path.copy(), outputs: text_mod.nixeval_key_ordered(outputs)}
     }
 
     tree: fn(self) -> Dyn {
@@ -217,7 +214,7 @@ NixIndexRecordWire: struct {
         loop output in self.outputs { outputs.push(output.tree()) }
         Dyn.Object(
             [
-                "attrpath": pkg_json_texts(self.attrpath),
+                "attrpath": json_tree.pkg_json_texts(self.attrpath),
                 "version": Dyn.Text(self.version.copy()),
                 "drvPath": Dyn.Text(self.drv_path.copy()),
                 "outputs": Dyn.Array(outputs),
@@ -238,7 +235,7 @@ NixIndexCoverageMiss: struct {
     reason: String,
 
     tree: fn(self) -> Dyn {
-        Dyn.Object(["attrpath": pkg_json_texts(self.attrpath), "reason": Dyn.Text(self.reason.copy())])
+        Dyn.Object(["attrpath": json_tree.pkg_json_texts(self.attrpath), "reason": Dyn.Text(self.reason.copy())])
     }
 }
 
@@ -297,7 +294,7 @@ NixIndexDocument: struct {
                 return Err(NixIndexError.Invalid("nix index has duplicate record keys"))
             }
             records[key] = true
-            if record.version == "" || pkg_text_has_control(record.version) {
+            if record.version == "" || byte_text.pkg_text_has_control(record.version) {
                 return Err(NixIndexError.Invalid("nix index record has an empty or invalid version"))
             }
             nix_index_validate_store_path(record.drv_path, true)!
@@ -307,7 +304,7 @@ NixIndexDocument: struct {
             ^output_names: [String]{}
             ^output_paths: [String]{}
             loop output in record.outputs {
-                if output.name == "" || pkg_text_has_control(output.name) || output_names.contains(output.name) {
+                if output.name == "" || byte_text.pkg_text_has_control(output.name) || output_names.contains(output.name) {
                     return Err(NixIndexError.Invalid("nix index record has duplicate output names"))
                 }
                 output_names.push(output.name.copy())
@@ -364,11 +361,11 @@ NixIndexDocument: struct {
         ^record_trees: [Dyn]{}
         loop record in records { record_trees.push(record.tree()) }
         ^indexed_trees: [Dyn]{}
-        loop attrpath in indexed { indexed_trees.push(pkg_json_texts(attrpath)) }
+        loop attrpath in indexed { indexed_trees.push(json_tree.pkg_json_texts(attrpath)) }
         ^miss_trees: [Dyn]{}
         loop miss in misses { miss_trees.push(miss.tree()) }
         Ok(
-            pkg_json_render(
+            json_tree.pkg_json_render(
                 Dyn.Object(
                     [
                         "schema": Dyn.Int(self.schema),
@@ -432,7 +429,7 @@ NixIndexSignature: struct {
     }
 
     canonical_bytes: fn(self) -> [U8] {
-        pkg_json_render(
+        json_tree.pkg_json_render(
             Dyn.Object(
                 [
                     "schema": Dyn.Int(self.schema),
@@ -536,10 +533,10 @@ NixIndexChannelManifest: struct {
             if target.record_count > NIX_INDEX_MAX_RECORDS {
                 return Err(NixIndexError.Invalid("nix index target exceeds record bound"))
             }
-            if !nix_is_lower_hex(target.sha256, 64) {
+            if !nix_text.nix_is_lower_hex(target.sha256, 64) {
                 return Err(NixIndexError.Invalid("nix index target digest is malformed"))
             }
-            if !nix_is_lower_hex(target.signature_sha256, 64) {
+            if !nix_text.nix_is_lower_hex(target.signature_sha256, 64) {
                 return Err(NixIndexError.Invalid("nix index signature digest is malformed"))
             }
             nix_index_validate_url(target.url)!
@@ -554,7 +551,7 @@ NixIndexChannelManifest: struct {
         ^trees: [Dyn]{}
         loop target in targets { trees.push(target.tree()) }
         Ok(
-            pkg_json_render(
+            json_tree.pkg_json_render(
                 Dyn.Object(
                     [
                         "schema": Dyn.Int(self.schema),
@@ -633,10 +630,10 @@ nix_index_parse_native_recipe: fn(value: Dyn) -> NixNativeRecipe NixIndexError! 
         return Err(NixIndexError.Invalid("local unofficial native recipe kind must be `prebuilt`"))
     }
     nix_index_validate_native_recipe_url(recipe.url)!
-    if !nix_is_lower_hex(recipe.sha256, 64) {
+    if !nix_text.nix_is_lower_hex(recipe.sha256, 64) {
         return Err(NixIndexError.Invalid("local unofficial native recipe sha256 is malformed"))
     }
-    if recipe.bin == "" || recipe.bin == "." || recipe.bin == ".." || recipe.bin.contains("/") || recipe.bin.contains("\\") || pkg_text_has_control(recipe.bin) {
+    if recipe.bin == "" || recipe.bin == "." || recipe.bin == ".." || recipe.bin.contains("/") || recipe.bin.contains("\\") || byte_text.pkg_text_has_control(recipe.bin) {
         return Err(NixIndexError.Invalid("local unofficial native recipe bin is malformed"))
     }
     Ok(recipe)
@@ -650,17 +647,17 @@ nix_index_valid_native_token: fn(text: String, label: String) NixIndexError! {
     }
     loop byte in raw {
         code: Int{byte}
-        if !nixeval_is_ascii_alphanumeric(code) && code != 46 && code != 95 && code != 45 {
+        if !text_mod.nixeval_is_ascii_alphanumeric(code) && code != 46 && code != 95 && code != 45 {
             return Err(NixIndexError.Invalid("{label} is malformed"))
         }
     }
 }
 
 nix_index_validate_native_recipe_url: fn(url: String) NixIndexError! {
-    if url.starts_with("file://") && url.removeprefix("file://") != "" && !pkg_text_has_control(url) {
+    if url.starts_with("file://") && url.removeprefix("file://") != "" && !byte_text.pkg_text_has_control(url) {
         return
     }
-    if (url.starts_with("https://") || url.starts_with("http://")) && !pkg_text_has_control(url) && !url.contains(" ") {
+    if (url.starts_with("https://") || url.starts_with("http://")) && !byte_text.pkg_text_has_control(url) && !url.contains(" ") {
         if url.starts_with("http://") {
             authority: url.removeprefix("http://").split("/").to_list()[0].copy()
             if !nix_index_is_loopback_host(authority) {
@@ -677,7 +674,7 @@ nix_index_canonical_native_recipes_bytes: fn(recipes: [NixNativeRecipe]) -> [U8]
     sorted.sort_by(fn(left: NixNativeRecipe, right: NixNativeRecipe) { (left.name <=> right.name).then(left.version <=> right.version) })
     ^trees: [Dyn]{}
     loop recipe in sorted { trees.push(recipe.tree()) }
-    pkg_json_render(Dyn.Object(["schema": Dyn.Int(1), "recipes": Dyn.Array(trees)])).bytes()
+    json_tree.pkg_json_render(Dyn.Object(["schema": Dyn.Int(1), "recipes": Dyn.Array(trees)])).bytes()
 }
 
 nix_index_parse_records: fn(value: Dyn) -> [NixIndexRecordWire] NixIndexError! {
@@ -769,7 +766,7 @@ nix_index_validate_system: fn(system: String) NixIndexError! {
 }
 
 nix_index_validate_revision: fn(revision: String) NixIndexError! {
-    if !nix_is_lower_hex(revision, 40) {
+    if !nix_text.nix_is_lower_hex(revision, 40) {
         return Err(NixIndexError.Invalid("nixpkgs revision must be exactly 40 lowercase hexadecimal characters"))
     }
 }
@@ -787,7 +784,7 @@ nix_index_validate_attrpath: fn(attrpath: [String]) NixIndexError! {
     }
     loop segment in attrpath {
         // NUL is a control character.
-        if segment == "" || pkg_text_has_control(segment) {
+        if segment == "" || byte_text.pkg_text_has_control(segment) {
             return Err(NixIndexError.Invalid("nix index attrpath contains an invalid segment"))
         }
     }
@@ -795,19 +792,19 @@ nix_index_validate_attrpath: fn(attrpath: [String]) NixIndexError! {
 
 nix_index_validate_store_path: fn(path: String, derivation: Bool) NixIndexError! {
     malformed: NixIndexError.Invalid("malformed Nix store path `{path}`")
-    if files.dirname(path) != NIX_DEFAULT_STORE_DIR { return Err(malformed) }
+    if files.dirname(path) != store_paths.NIX_DEFAULT_STORE_DIR { return Err(malformed) }
     parts: files.basename(path).split_once("-") ?? return Err(malformed)
     hash: parts.before.bytes()
-    if hash.len() != 32 || parts.after == "" || parts.after.contains("/") || pkg_text_has_control(parts.after) || (derivation && !parts.after.ends_with(".drv")) {
+    if hash.len() != 32 || parts.after == "" || parts.after.contains("/") || byte_text.pkg_text_has_control(parts.after) || (derivation && !parts.after.ends_with(".drv")) {
         return Err(malformed)
     }
     loop byte in hash {
-        if !nix_is_nix32_byte(byte) { return Err(malformed) }
+        if !store_paths.nix_is_nix32_byte(byte) { return Err(malformed) }
     }
 }
 
 nix_index_validate_url: fn(url: String) NixIndexError! {
-    if (url.starts_with("https://") || url.starts_with("http://")) && !pkg_text_has_control(url) && !url.contains(" ") {
+    if (url.starts_with("https://") || url.starts_with("http://")) && !byte_text.pkg_text_has_control(url) && !url.contains(" ") {
         return
     }
     Err(NixIndexError.Invalid("nix index manifest contains an invalid URL"))
@@ -885,7 +882,7 @@ nix_index_attrpath_order: fn(left: [String], right: [String]) -> Ordering {
 }
 
 nix_index_object: fn(value: Dyn, label: String) -> [String:Dyn] NixIndexError! {
-    map: pkg_json_object(value) ?? return Err(NixIndexError.Invalid("{label} must be an object"))
+    map: json_tree.pkg_json_object(value) ?? return Err(NixIndexError.Invalid("{label} must be an object"))
     Ok(map)
 }
 
@@ -903,7 +900,7 @@ nix_index_reject_unknown: fn(map: [String:Dyn], known: [String]) NixIndexError! 
 }
 
 nix_index_string_value: fn(value: Dyn, label: String) -> String NixIndexError! {
-    text: pkg_json_text(value) ?? return Err(NixIndexError.Invalid("{label} must be a string"))
+    text: json_tree.pkg_json_text(value) ?? return Err(NixIndexError.Invalid("{label} must be a string"))
     Ok(text)
 }
 
@@ -913,7 +910,7 @@ nix_index_string_field: fn(map: [String:Dyn], name: String) -> String NixIndexEr
 
 // A JSON integer in the unsigned 64-bit range.
 nix_index_u64_value: fn(value: Dyn, label: String) -> Int NixIndexError! {
-    number: foundation_json_integer(value) ?? {
+    number: protocol_json.json_integer(value) ?? {
         if value.decode<Float>() == .Ok(_) {
             return Err(NixIndexError.Invalid("{label} must be an unsigned integer"))
         }
@@ -929,12 +926,12 @@ nix_index_u64_field: fn(map: [String:Dyn], name: String) -> Int NixIndexError! {
 }
 
 nix_index_bool_field: fn(map: [String:Dyn], name: String) -> Bool NixIndexError! {
-    flag: pkg_json_bool(nix_index_field(map, name)!) ?? return Err(NixIndexError.Invalid("{name} must be a boolean"))
+    flag: json_tree.pkg_json_bool(nix_index_field(map, name)!) ?? return Err(NixIndexError.Invalid("{name} must be a boolean"))
     Ok(flag)
 }
 
 nix_index_value_array: fn(value: Dyn, label: String) -> [Dyn] NixIndexError! {
-    items: pkg_json_array(value) ?? return Err(NixIndexError.Invalid("{label} must be an array"))
+    items: json_tree.pkg_json_array(value) ?? return Err(NixIndexError.Invalid("{label} must be an array"))
     Ok(items)
 }
 
@@ -944,7 +941,7 @@ nix_index_array_field: fn(map: [String:Dyn], name: String) -> [Dyn] NixIndexErro
 
 // Non-empty text without control characters or `:`.
 nix_index_nonempty_text: fn(text: String, label: String) -> String NixIndexError! {
-    if text == "" || pkg_text_has_control(text) || text.contains(":") {
+    if text == "" || byte_text.pkg_text_has_control(text) || text.contains(":") {
         return Err(NixIndexError.Invalid("{label} is malformed"))
     }
     Ok(text)

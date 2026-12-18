@@ -1,29 +1,123 @@
 // Traps: the trapping body that stands in for a function whose check failed,
 // in either mode, the references it drops or rekeys, and the cause it reports.
-use jet_foundation.[
-    FnBody,
-    AST_NODE_GENERATED,
-    ContractClause,
-    DIAGNOSTIC_ERROR,
-    Diagnostic,
-    Func,
-    Span,
-    StmtNode,
-    SymbolID,
-    SymbolLocalKeys,
-    TFuncKind,
-    ast_add_expr_todo,
-    ast_add_stmt_expr,
-    ast_tables_over,
-    module_text,
-    symbol_is_local,
-    symbol_local_keys_intern,
-    symbol_local_keys_text_at,
-    symbol_table_key,
-    ASTTables,
-    InternerDelta,
-]
+use foundation: jet_foundation.common
+use {
+    diagnostic: jet_foundation.diagnostic
+    names: jet_foundation.names
+    overlay: jet_foundation.overlay
+    types: jet_foundation.types
+    views: jet_foundation.views
+}
 
+// This rule reads a function with no written return type as losing the value
+// of its last line (L0508). A trap's `todo` is a stop, never a value handed
+// to nobody, so the trap's placeholder return position counts as written.
+trap_return_span: fn(func: foundation.Func) -> foundation.Span? {
+    if func.return_type_span == None { Val(func.span) } else { func.return_type_span.copy() }
+}
+
+// Drops the local references from `start` on that body `owner` recorded,
+// every one when `owner` is None (sema_keep_going_trap_references).
+drop_local_references: fn(references: ^[shared3.NameReferenceFact], start: Int, owner: String?) {
+    ^kept: [shared3.NameReferenceFact]{}
+    loop references.len() > start {
+        reference: references.pop() ?? break
+        ^dropped: types.symbol_is_local(reference.symbol.id)
+        if owner == .Val(key) { dropped = dropped && reference.body == key }
+        if !dropped { kept.push(reference) }
+    }
+    kept.reverse()
+    references.extend(^^kept)
+}
+
+// Re-keys the local references from `start` on that body `owner` recorded,
+// minted in `from`, into `into` (sema_keep_going_trap_references). A local
+// `from` does not hold keeps its id.
+rekey_references: fn(references: ^[shared3.NameReferenceFact], start: Int, owner: String, from: foundation.SymbolLocalKeys, into: ^foundation.SymbolLocalKeys) {
+    loop index in start..<references.len() {
+        if !types.symbol_is_local(references[index].symbol.id) || references[index].body != owner { skip }
+        key: types.symbol_local_keys_text_at(from, references[index].symbol.id) ?? skip
+        references[index].symbol.id = foundation.symbol_local_keys_intern(^into, key)
+    }
+}
+
+// A keep-going trap owns its replacement AST. Copy the complete signature and
+// marker metadata, never the body/contracts that the trap immediately discards.
+stub_source: fn(tables: ^foundation.ASTTables, func: foundation.Func) -> foundation.Func {
+    todo: views.ast_add_expr_todo(^tables, func.span, None, foundation.AST_NODE_GENERATED)
+    foundation.Func{
+        span: func.span,
+        is_pub: func.is_pub,
+        is_package_pub: func.is_package_pub,
+        is_comptime: func.is_comptime,
+        name: func.name,
+        name_span: func.name_span,
+        meta: func.meta.copy(),
+        type_params: func.type_params.copy(),
+        head_pattern: func.head_pattern.copy(),
+        params: func.params.copy(),
+        return_type: func.return_type.copy(),
+        return_type_span: trap_return_span(func),
+        return_view_provenance: func.return_view_provenance.copy(),
+        declared_return_view_provenance: func.declared_return_view_provenance.copy(),
+        diverges: func.diverges,
+        is_unsafe: func.is_unsafe,
+        unsafe_reason: func.unsafe_reason,
+        unsafe_span: func.unsafe_span.copy(),
+        is_pure: func.is_pure,
+        scrub_tag: func.scrub_tag,
+        declared_effects: func.declared_effects.copy(),
+        is_reactive: func.is_reactive,
+        reactive_upgrades: func.reactive_upgrades.copy(),
+        is_must_use: func.is_must_use,
+        must_use_span: func.must_use_span.copy(),
+        maturity: func.maturity.copy(),
+        maturity_span: func.maturity_span.copy(),
+        is_inline: func.is_inline,
+        is_inline_always: func.is_inline_always,
+        inline_span: func.inline_span.copy(),
+        web_marker: func.web_marker.copy(),
+        pre: [foundation.ContractClause]{},
+        post: [foundation.ContractClause]{},
+        inline_foreign: func.inline_foreign.copy(),
+        undo: func.undo.copy(),
+        markers: func.markers.copy(),
+        compiler_generated: func.compiler_generated,
+        body: [foundation.StmtNode]{views.ast_add_stmt_expr(^tables, todo)},
+    }
+}
+
+// This owns only the replacement trap AST. Original body/contracts never
+// escape a read window or survive preparation of the writable checker.
+registered_stub_source: fn(tables: ^foundation.ASTTables, declaration: foundation.Func, memory_plan: shared3.Plan, memory_position: Int?) -> foundation.Func {
+    if memory_position == .Val(position) {
+        if memory_plan.functions[position].function == .Val(planned) {
+            return stub_source(^tables, planned)
+        }
+    }
+    stub_source(^tables, declaration)
+}
+
+// Records a runtime stop caught at a sema task join (E3010/E3012/panic) as
+// that item's incomplete result carrying the stop as its compiler fault
+// (AGENTS.md I2), so keep-going replaces it with a typed trap, the rest of
+// the check run continues, and the driver reports the fault as an internal
+// compiler error. A user diagnostic would name no user error.
+stop_result: fn(label: String, function_key: String, reason: String) -> shared3.FunctionResult {
+    shared3.FunctionResult{
+        value: None,
+        complete: false,
+        exact_int_reachable: false,
+        copy_events: [shared3.Event]{},
+        comptime_body_sources: [shared3.ComptimeBodySource]{},
+        generic_crossing_facts: shared3.generic_crossing_facts_empty(function_key),
+        failure: None,
+        incomplete_reasons: [String]{"runtime stop during sema: {reason}"},
+        fault: Val("{label}: runtime stop during sema: {reason}"),
+    }
+}
+
+shared3: module {
 // The typed trap that stands in for a function whose check failed, in
 // either mode (the module stays incomplete, so a compile without keep-going
 // still stops after the check). It is `func` checked again
@@ -36,28 +130,21 @@ use jet_foundation.[
 // pending codec body is (SemaComptimeFunctionSource.tables_own). Before the
 // flip a node reads the same from either tables, so the check reads the
 // module's; the flip's read pass hands this delta to the check.
-sema_keep_going_stub: fn(type_delta: ^[InternerDelta], tables: ASTTables, func: Func, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, host_hooks: SemaHostServices) -> SemaFunctionResult? {
+stub2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, func: foundation.Func, owner_id: foundation.SymbolID, function_kind: foundation.TFuncKind, raw_protocol_return: Bool, environment: ^ScopeEnvironment, program: ProgramTables, scopes: ^ScopeTable, host_hooks: HostServices) -> FunctionResult? {
     ^stub: func
-    stub.pre = [ContractClause]{}
-    stub.post = [ContractClause]{}
-    ^built: ast_tables_over(tables)
-    todo: ast_add_expr_todo(^built, func.span, None, AST_NODE_GENERATED)
-    stub.body = [StmtNode]{ast_add_stmt_expr(^built, todo)}
-    stub.return_type_span = sema_keep_going_trap_return_span(func)
-    ^discarded_diagnostics: [Diagnostic]{}
-    ^discarded_call_facts: [SemaCallSiteFact]{}
-    ^discarded_comptime_requests: [SemaComptimeRequest]{}
-    ^discarded_name_references: [SemaNameReferenceFact]{}
-    checked: sema_function_check(^type_delta, tables, stub, sema_program_symbol_key(program, owner_id), function_kind, raw_protocol_return, ^environment, program, ^scopes, host_hooks, ^discarded_diagnostics, ^discarded_call_facts, ^discarded_comptime_requests, ^discarded_name_references, tables_own: Val(built))
+    stub.pre = [foundation.ContractClause]{}
+    stub.post = [foundation.ContractClause]{}
+    ^built: overlay.ast_tables_over(tables)
+    todo: views.ast_add_expr_todo(^built, func.span, None, foundation.AST_NODE_GENERATED)
+    stub.body = [foundation.StmtNode]{views.ast_add_stmt_expr(^built, todo)}
+    stub.return_type_span = trap_return_span(func)
+    ^discarded_diagnostics: [foundation.Diagnostic]{}
+    ^discarded_call_facts: [CallSiteFact]{}
+    ^discarded_comptime_requests: [ComptimeRequest]{}
+    ^discarded_name_references: [NameReferenceFact]{}
+    checked: function_check(^type_delta, tables, stub, program_symbol_key(program, owner_id), function_kind, raw_protocol_return, ^environment, program, ^scopes, host_hooks, ^discarded_diagnostics, ^discarded_call_facts, ^discarded_comptime_requests, ^discarded_name_references, tables_own: Val(built))
     if !checked.complete || checked.value == None { return None }
     Val(checked)
-}
-
-// This rule reads a function with no written return type as losing the value
-// of its last line (L0508). A trap's `todo` is a stop, never a value handed
-// to nobody, so the trap's placeholder return position counts as written.
-sema_keep_going_trap_return_span: fn(func: Func) -> Span? {
-    if func.return_type_span == None { Val(func.span) } else { func.return_type_span.copy() }
 }
 
 // Appends a keep-going trap with its one census row (#5566, #5662): the
@@ -66,12 +153,12 @@ sema_keep_going_trap_return_span: fn(func: Func) -> Span? {
 // keep-going report, even when the failure was a post-solve recheck whose
 // reports are settled away. A trap that could not be built or recorded is
 // that row's outcome instead.
-sema_keep_going_push_stub: fn(stub: ^^SemaFunctionResult?, label: String, cause: String, functions: ^[FnBody], reasons: ^[String]) {
+push_stub: fn(stub: ^^FunctionResult?, label: String, cause: String, functions: ^[foundation.FnBody], reasons: ^[String]) {
     checked: stub.move() ?? {
         reasons.push("{label}: its keep-going trap did not check (the declared signature fails): {cause}")
         return
     }
-    if !sema_append_function(^functions, checked.value.move()) {
+    if !append_function(^functions, checked.value.move()) {
         reasons.push("{label}: its keep-going trap could not be recorded: {cause}")
         return
     }
@@ -89,167 +176,61 @@ sema_keep_going_push_stub: fn(stub: ^^SemaFunctionResult?, label: String, cause:
 // symbols drops its own local references, and with no trap (or a trap with
 // no body) every local reference from `start` on is dropped: no body holds
 // their keys. Returns `trap`.
-sema_keep_going_trap_references: fn(references: ^[SemaNameReferenceFact], start: Int, failed: SemaFunctionResult, trap: ^^SemaFunctionResult?) -> SemaFunctionResult? {
+trap_references: fn(references: ^[NameReferenceFact], start: Int, failed: FunctionResult, trap: ^^FunctionResult?) -> FunctionResult? {
     ^stubbed: trap.move() ?? {
-        sema_keep_going_drop_local_references(^references, start, None)
+        drop_local_references(^references, start, None)
         return None
     }
     // A trap always has its body (sema_keep_going_stub).
     if stubbed.value == None {
-        sema_keep_going_drop_local_references(^references, start, None)
+        drop_local_references(^references, start, None)
         return Val(stubbed)
     }
     ^body: stubbed.value.move() ?? return None
     if failed.value == .Val(failed_body) {
-        sema_keep_going_rekey_references(^references, start, body.key, failed_body.tree.symbols, ^body.tree.symbols)
+        rekey_references(^references, start, body.key, failed_body.tree.symbols, ^body.tree.symbols)
     } else if failed.failed_locals == .Val(locals) {
-        sema_keep_going_rekey_references(^references, start, body.key, locals, ^body.tree.symbols)
-    } else { sema_keep_going_drop_local_references(^references, start, Val(body.key)) }
+        rekey_references(^references, start, body.key, locals, ^body.tree.symbols)
+    } else { drop_local_references(^references, start, Val(body.key)) }
     stubbed.value = Val(body)
     Val(stubbed)
 }
 
-// Drops the local references from `start` on that body `owner` recorded,
-// every one when `owner` is None (sema_keep_going_trap_references).
-sema_keep_going_drop_local_references: fn(references: ^[SemaNameReferenceFact], start: Int, owner: String?) {
-    ^kept: [SemaNameReferenceFact]{}
-    loop references.len() > start {
-        reference: references.pop() ?? break
-        ^dropped: symbol_is_local(reference.symbol.id)
-        if owner == .Val(key) { dropped = dropped && reference.body == key }
-        if !dropped { kept.push(reference) }
-    }
-    kept.reverse()
-    references.extend(^^kept)
-}
-
-// Re-keys the local references from `start` on that body `owner` recorded,
-// minted in `from`, into `into` (sema_keep_going_trap_references). A local
-// `from` does not hold keeps its id.
-sema_keep_going_rekey_references: fn(references: ^[SemaNameReferenceFact], start: Int, owner: String, from: SymbolLocalKeys, into: ^SymbolLocalKeys) {
-    loop index in start..<references.len() {
-        if !symbol_is_local(references[index].symbol.id) || references[index].body != owner { skip }
-        key: symbol_local_keys_text_at(from, references[index].symbol.id) ?? skip
-        references[index].symbol.id = symbol_local_keys_intern(^into, key)
-    }
-}
-
 // Why a trapped function's check failed: the causes it recorded, else the
 // error reports it made since `start`.
-sema_keep_going_cause: fn(causes: [String], diagnostics: [Diagnostic], start: Int) -> String {
+cause2: fn(causes: [String], diagnostics: [foundation.Diagnostic], start: Int) -> String {
     if causes.len() > 0 { return causes.join("; ") }
-    reported: [loop index in start..<diagnostics.len() if diagnostics[index].severity == DIAGNOSTIC_ERROR { "{diagnostics[index].code} {diagnostics[index].what}" }]
+    reported: [loop index in start..<diagnostics.len() if diagnostics[index].severity == diagnostic.ERROR { "{diagnostics[index].code} {diagnostics[index].what}" }]
     if reported.len() == 0 { "body checking is incomplete" } else { "body checking stopped on {reported.join("; ")}" }
 }
 
-// A keep-going trap owns its replacement AST. Copy the complete signature and
-// marker metadata, never the body/contracts that the trap immediately discards.
-sema_keep_going_stub_source: fn(tables: ^ASTTables, func: Func) -> Func {
-    todo: ast_add_expr_todo(^tables, func.span, None, AST_NODE_GENERATED)
-    Func{
-        span: func.span,
-        is_pub: func.is_pub,
-        is_package_pub: func.is_package_pub,
-        is_comptime: func.is_comptime,
-        name: func.name,
-        name_span: func.name_span,
-        meta: func.meta.copy(),
-        type_params: func.type_params.copy(),
-        head_pattern: func.head_pattern.copy(),
-        params: func.params.copy(),
-        return_type: func.return_type.copy(),
-        return_type_span: sema_keep_going_trap_return_span(func),
-        return_view_provenance: func.return_view_provenance.copy(),
-        declared_return_view_provenance: func.declared_return_view_provenance.copy(),
-        diverges: func.diverges,
-        is_unsafe: func.is_unsafe,
-        unsafe_reason: func.unsafe_reason,
-        unsafe_span: func.unsafe_span.copy(),
-        is_pure: func.is_pure,
-        scrub_tag: func.scrub_tag,
-        declared_effects: func.declared_effects.copy(),
-        is_reactive: func.is_reactive,
-        reactive_upgrades: func.reactive_upgrades.copy(),
-        is_job: func.is_job,
-        job_span: func.job_span.copy(),
-        job_metadata: func.job_metadata.copy(),
-        every: func.every.copy(),
-        is_must_use: func.is_must_use,
-        must_use_span: func.must_use_span.copy(),
-        maturity: func.maturity.copy(),
-        maturity_span: func.maturity_span.copy(),
-        kernel: func.kernel.copy(),
-        is_inline: func.is_inline,
-        is_inline_always: func.is_inline_always,
-        inline_span: func.inline_span.copy(),
-        web_marker: func.web_marker.copy(),
-        pre: [ContractClause]{},
-        post: [ContractClause]{},
-        inline_foreign: func.inline_foreign.copy(),
-        undo: func.undo.copy(),
-        markers: func.markers.copy(),
-        compiler_generated: func.compiler_generated,
-        body: [StmtNode]{ast_add_stmt_expr(^tables, todo)},
-    }
-}
-
-// This owns only the replacement trap AST. Original body/contracts never
-// escape a read window or survive preparation of the writable checker.
-sema_keep_going_registered_stub_source: fn(tables: ^ASTTables, declaration: Func, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?) -> Func {
-    if memory_position == .Val(position) {
-        if memory_plan.functions[position].function == .Val(planned) {
-            return sema_keep_going_stub_source(^tables, planned)
-        }
-    }
-    sema_keep_going_stub_source(^tables, declaration)
-}
-
 // The trap's `todo` is in its own delta, as sema_keep_going_stub's is.
-sema_keep_going_registered_stub: fn(type_delta: ^[InternerDelta], tables: ASTTables, declaration: Func, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, host_hooks: SemaHostServices) -> SemaFunctionResult? {
-    ^built: ast_tables_over(tables)
-    stub: sema_keep_going_registered_stub_source(^built, declaration, memory_plan, memory_position)
-    ^discarded_diagnostics: [Diagnostic]{}
-    ^discarded_call_facts: [SemaCallSiteFact]{}
-    ^discarded_comptime_requests: [SemaComptimeRequest]{}
-    ^discarded_name_references: [SemaNameReferenceFact]{}
-    checked: sema_function_check(^type_delta, tables, stub, sema_program_symbol_key(program, owner_id), function_kind, raw_protocol_return, ^environment, program, ^scopes, host_hooks, ^discarded_diagnostics, ^discarded_call_facts, ^discarded_comptime_requests, ^discarded_name_references, tables_own: Val(built))
+registered_stub: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, declaration: foundation.Func, memory_plan: Plan, memory_position: Int?, owner_id: foundation.SymbolID, function_kind: foundation.TFuncKind, raw_protocol_return: Bool, environment: ^ScopeEnvironment, program: ProgramTables, scopes: ^ScopeTable, host_hooks: HostServices) -> FunctionResult? {
+    ^built: overlay.ast_tables_over(tables)
+    stub: registered_stub_source(^built, declaration, memory_plan, memory_position)
+    ^discarded_diagnostics: [foundation.Diagnostic]{}
+    ^discarded_call_facts: [CallSiteFact]{}
+    ^discarded_comptime_requests: [ComptimeRequest]{}
+    ^discarded_name_references: [NameReferenceFact]{}
+    checked: function_check(^type_delta, tables, stub, program_symbol_key(program, owner_id), function_kind, raw_protocol_return, ^environment, program, ^scopes, host_hooks, ^discarded_diagnostics, ^discarded_call_facts, ^discarded_comptime_requests, ^discarded_name_references, tables_own: Val(built))
     if !checked.complete || checked.value == None { return None }
     Val(checked)
 }
 
-sema_check_registered_method_stub: fn(type_delta: ^[InternerDelta], tables: ASTTables, declaration: Func, memory_plan: SemaFunctionMemoryPlan, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, host_hooks: SemaHostServices) -> SemaFunctionResult? {
+check_registered_method_stub: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, declaration: foundation.Func, memory_plan: Plan, owner_id: foundation.SymbolID, function_kind: foundation.TFuncKind, raw_protocol_return: Bool, environment: ^ScopeEnvironment, program: ProgramTables, scopes: ^ScopeTable, host_hooks: HostServices) -> FunctionResult? {
     // copy: `previous_location` restores scopes.location_function after the stub check overwrites
     // it. Jet has no exchange on a field of the write-borrowed table.
     previous_location: scopes.location_function.copy()
-    sema_function_check_registered_location(program.registration_graph.interner.names, declaration, memory_plan, None, ^scopes)
-    stub: sema_keep_going_registered_stub(^type_delta, tables, declaration, memory_plan, None, owner_id, function_kind, raw_protocol_return, ^environment, program, ^scopes, host_hooks)
+    function_check_registered_location(program.registration_graph.interner.names, declaration, memory_plan, None, ^scopes)
+    stub: registered_stub(^type_delta, tables, declaration, memory_plan, None, owner_id, function_kind, raw_protocol_return, ^environment, program, ^scopes, host_hooks)
     scopes.location_function = previous_location
     stub
-}
-
-// Records a runtime stop caught at a sema task join (E3010/E3012/panic) as
-// that item's incomplete result carrying the stop as its compiler fault
-// (AGENTS.md I2), so keep-going replaces it with a typed trap, the rest of
-// the check run continues, and the driver reports the fault as an internal
-// compiler error. A user diagnostic would name no user error.
-sema_keep_going_stop_result: fn(label: String, function_key: String, reason: String) -> SemaFunctionResult {
-    SemaFunctionResult{
-        value: None,
-        complete: false,
-        exact_int_reachable: false,
-        copy_events: [SemaCopyEvent]{},
-        comptime_body_sources: [SemaComptimeBodySource]{},
-        compute_facts: sema_compute_facts_empty(function_key),
-        failure: None,
-        incomplete_reasons: [String]{"runtime stop during sema: {reason}"},
-        fault: Val("{label}: runtime stop during sema: {reason}"),
-    }
 }
 
 // Builds the failed SemaClaimedBody packet for a job whose sema worker task
 // stopped with a runtime stop (E3010/E3012/panic), so ModuleChecks installs a
 // typed trap for that item while every other item continues checking.
-sema_keep_going_stop_packet: fn(graph: SemaRegistrationGraph, module_index: Int, claim: SemaBodyClaim, reason: String) -> SemaClaimedBody {
+stop_packet: fn(graph: RegistrationGraph, module_index: Int, claim: BodyClaim, reason: String) -> ClaimedBody {
     ^label: "item"
     ^job_index: 0
     ^function_key: ""
@@ -259,8 +240,8 @@ sema_keep_going_stop_packet: fn(graph: SemaRegistrationGraph, module_index: Int,
             job_index = item_index
             if item_index >= 0 && item_index < graph.modules[module_index].program.items.len() {
                 if graph.modules[module_index].program.items[item_index] == .Func(func) {
-                    label = "function `{sema_graph_name_text(graph, func.name)}`"
-                    function_key = sema_check_top_level_key(module_text(graph.module_table, graph.modules[module_index].module_identity), sema_graph_name_text(graph, func.name))
+                    label = "function `{graph_name_text(graph, func.name)}`"
+                    function_key = check_top_level_key(names.module_text(graph.module_table, graph.modules[module_index].module_identity), graph_name_text(graph, func.name))
                 }
             }
         }
@@ -268,26 +249,27 @@ sema_keep_going_stop_packet: fn(graph: SemaRegistrationGraph, module_index: Int,
             job_index = claim.job.ordinal
             method: graph.modules[module_index].nominals[claim.job.owner].methods[claim.job.method_index]
             label = "method `{method.symbol.name}`"
-            function_key = symbol_table_key(graph.symbols, method.symbol.id)
+            function_key = types.symbol_table_key(graph.symbols, method.symbol.id)
         }
         .ImplMethod -> {
             job_index = claim.job.ordinal
             method: graph.modules[module_index].impls[claim.job.owner].methods[claim.job.method_index]
             label = "method `{method.symbol.name}`"
-            function_key = symbol_table_key(graph.symbols, method.symbol.id)
+            function_key = types.symbol_table_key(graph.symbols, method.symbol.id)
         }
     }
-    failed: sema_keep_going_stop_result(label, function_key, reason)
-    body: SemaParallelBody{
+    failed: stop_result(label, function_key, reason)
+    body: ParallelBody{
         job_index: job_index,
         checked: Val(failed.move()),
-        diagnostics: [Diagnostic]{},
-        call_facts: [SemaCallSiteFact]{},
-        comptime_requests: [SemaComptimeRequest]{},
-        name_references: [SemaNameReferenceFact]{},
+        diagnostics: [foundation.Diagnostic]{},
+        call_facts: [CallSiteFact]{},
+        comptime_requests: [ComptimeRequest]{},
+        name_references: [NameReferenceFact]{},
         method_input: None,
         memory_position: None,
         memory_known: false,
     }
-    SemaClaimedBody{body: body.move(), position: claim.position, delta: None}
+    ClaimedBody{body: body.move(), position: claim.position, delta: None}
+}
 }

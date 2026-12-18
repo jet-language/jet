@@ -8,92 +8,28 @@
 //    inside `if !equal` and passes IR lint and x86-64 codegen across O0/O1/O2.
 // 4. Scalar `assert_eq(a, b)` on Int emits NO structural diff.
 use {
-    jet_foundation.[
-        AccessConvention,
-        BinOp,
-        BodyMapEntry,
-        BodyNode,
-        BodyParameter,
-        BodyRequireKind,
-        BodyStrPart,
-        BodyStructFieldValue,
-        BodyTree,
-        DeclTable,
-        FnBody,
-        NameVisibility,
-        NodeKind,
-        SourceFile,
-        SourceFileID,
-        Span,
-        StmtKind,
-        Symbol,
-        SymbolKind,
-        TCLIBinding,
-        TConstantDef,
-        TDeclarationOwnership,
-        TEffectFacts,
-        TEffectSpan,
-        TExprType,
-        TFailureCarrier,
-        TField,
-        TFieldRef,
-        TFuncKind,
-        TGenericParam,
-        TImplDef,
-        TLetTy,
-        TLocal,
-        TPanicLoc,
-        TPanicLocal,
-        TSerdeAttribute,
-        TShapeFieldNames,
-        TShapeFormatName,
-        TTypeDef,
-        TTypeDefKind,
-        TWebParamReconstruction,
-        TYPE_ID_BOOL,
-        TYPE_ID_INT,
-        TYPE_ID_STRING,
-        TYPE_ID_UNIT,
-        Type,
-        TypeID,
-        body_tree_new,
-        compiler_threads_single,
-        decl_table_add,
-        decl_table_index,
-        interner,
-        module_none,
-        symbol_intern,
-        symbol_table,
-        type_intern_syntax,
-        type_none,
-    ]
-    jet_ir.[
-        IRBacktrace,
-        IRBoundsMode,
-        IRBuildResult,
-        IRChecks,
-        IRModule,
-        IROp,
-        ir_build_program,
-        ir_data_row,
-        ir_lint_module,
-        ir_lint_text,
-        ir_name,
-        ir_name_at,
-        ir_opt_options,
-        ir_optimize_module,
-        ir_source_texts,
-        ir_x64_compile_module,
-    ]
-    jet_sema.[SemaCheckedForeignFunction]
+    foundation: jet_foundation.common
+    build_mod: jet_ir.build_mod
+    shared3_mod: jet_sema.shared3
+}
+use {
+    body_mod: jet_foundation.body
+    checked_mod: jet_foundation.checked_mod
+    declarations_mod: jet_foundation.declarations_mod
+    lint: jet_ir.lint
+    names: jet_foundation.names
+    shared3: jet_ir.shared3
+    source_file: jet_foundation.source_file
+    threads: jet_foundation.threads
+    types_mod: jet_foundation.types
 }
 
-priv pa_checks: fn() -> IRChecks {
-    IRChecks{bounds: IRBoundsMode.Fatal, modules: [U32:Bool]{}, backtrace: IRBacktrace.Brief, keep: false}
+priv pa_checks: fn() -> shared3.Checks {
+    shared3.Checks{modules: [U32:Bool]{}, backtrace: build_mod.Backtrace.Brief, keep: false}
 }
 
-priv pa_local: fn(name: String, ty: TypeID, span: Span) -> TLocal {
-    TLocal{
+priv pa_local: fn(name: String, ty: foundation.TypeID, span: foundation.Span) -> foundation.TLocal {
+    foundation.TLocal{
         name: name.copy(),
         symbol_id: None,
         span: span,
@@ -102,7 +38,7 @@ priv pa_local: fn(name: String, ty: TypeID, span: Span) -> TLocal {
         deref: false,
         address_lifetime: None,
         persist_key: None,
-        persist_ty: type_none(),
+        persist_ty: foundation.type_none(),
         mutable: false,
         string_bytes_source: None,
         integer_bounds: None,
@@ -111,32 +47,32 @@ priv pa_local: fn(name: String, ty: TypeID, span: Span) -> TLocal {
     }
 }
 
-priv pa_node: fn(tree: ^BodyTree, kind: NodeKind, tid: TypeID, span: Span) -> Int {
+priv pa_node: fn(tree: ^foundation.Tree, kind: foundation.NodeKind, tid: foundation.TypeID, span: foundation.Span) -> Int {
     id: tree.nodes.len() + 1
-    tree.nodes.push(BodyNode{id: id, kind: kind.copy(), span: span})
-    tree.expr_types.push(TExprType{id: id, ty: tid})
+    tree.nodes.push(body_mod.Node{id: id, kind: kind.copy(), span: span})
+    tree.expr_types.push(foundation.TExprType{id: id, ty: tid})
     id
 }
 
-priv pa_fn_body: fn(name: String, key: String, params: [BodyParameter], body: [Int], tree: ^^BodyTree) -> FnBody {
-    FnBody{
+priv pa_fn_body: fn(name: String, key: String, params: [body_mod.Parameter], body: [Int], tree: ^^foundation.Tree) -> foundation.FnBody {
+    foundation.FnBody{
         name: name.copy(),
         module_name: "demo",
-        module_identity: module_none(),
+        module_identity: names.module_none(),
         key: key.copy(),
         source_file: "demo.jet",
-        source_span: Span{start: 0, end: 1},
-        failure_carrier: TFailureCarrier.Infallible,
-        effects: TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [TEffectSpan]{}},
+        source_span: foundation.Span{start: 0, end: 1},
+        failure_carrier: foundation.TFailureCarrier.Infallible,
+        effects: foundation.TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [declarations_mod.TEffectSpan]{}},
         web_bucket: None,
         web_marker: None,
-        visibility: NameVisibility.Public,
+        visibility: foundation.NameVisibility.Public,
         foreign: None,
         params: params.copy(),
-        web_param_reconstructions: [TWebParamReconstruction]{},
-        ret: type_none(),
+        web_param_reconstructions: [foundation.TWebParamReconstruction]{},
+        ret: foundation.type_none(),
         return_view_provenance: None,
-        generic_params: [TGenericParam]{},
+        generic_params: [foundation.TGenericParam]{},
         is_main: true,
         line: 1,
         synthetic: false,
@@ -153,18 +89,18 @@ priv pa_fn_body: fn(name: String, key: String, params: [BodyParameter], body: [I
         kernel_proof: None,
         uses_stack_sentry: false,
         body: body.copy(),
-        kind: TFuncKind.TopLevel,
+        kind: foundation.TFuncKind.TopLevel,
         tree: tree.move(),
     }
 }
 
-priv pa_field: fn(name: String, ty: TypeID) -> TField {
-    TField{
+priv pa_field: fn(name: String, ty: foundation.TypeID) -> declarations_mod.TField {
+    declarations_mod.TField{
         name: name.copy(),
-        shape_names: TShapeFieldNames{text: name.copy(), formats: [TShapeFormatName]{}, args: name.copy(), env: name.copy(), db: None, layout: None},
+        shape_names: declarations_mod.TShapeFieldNames{text: name.copy(), formats: [declarations_mod.TShapeFormatName]{}, args: name.copy(), env: name.copy(), db: None, layout: None},
         skip: false,
         ty: ty,
-        span: Span{start: 0, end: 1},
+        span: foundation.Span{start: 0, end: 1},
         public: true,
         package_public: true,
         computed: false,
@@ -173,48 +109,48 @@ priv pa_field: fn(name: String, ty: TypeID) -> TField {
     }
 }
 
-priv pa_field_val: fn(name: String, ty: TypeID, value: Int) -> BodyStructFieldValue {
-    BodyStructFieldValue{
-        field: TFieldRef{owner: None, name: name.copy(), ty: ty, boxed: false},
+priv pa_field_val: fn(name: String, ty: foundation.TypeID, value: Int) -> body_mod.StructFieldValue {
+    body_mod.StructFieldValue{
+        field: foundation.TFieldRef{owner: None, name: name.copy(), ty: ty, boxed: false},
         value: value,
         boxed: false,
     }
 }
 
-priv pa_fn_calls_runtime: fn(m: IRModule, fn_id: Int, runtime_name: String) -> Bool {
+priv pa_fn_calls_runtime: fn(m: shared3.Module, fn_id: Int, runtime_name: String) -> Bool {
     f: m.functions[fn_id]
     loop at in 0..<f.op.len() {
-        if f.op[at] == IROp.CallRuntime && ir_name_at(m, f.a[at]) == runtime_name { return true }
+        if f.op[at] == shared3.Op2.CallRuntime && shared3.name_at(m, f.a[at]) == runtime_name { return true }
     }
     false
 }
 
-priv pa_module_calls_runtime: fn(m: IRModule, runtime_name: String) -> Bool {
+priv pa_module_calls_runtime: fn(m: shared3.Module, runtime_name: String) -> Bool {
     loop id in 0..<m.functions.len() {
         if pa_fn_calls_runtime(m, id, runtime_name) { return true }
     }
     false
 }
 
-priv pa_module_has_text: fn(m: IRModule, needle: String) -> Bool {
+priv pa_module_has_text: fn(m: shared3.Module, needle: String) -> Bool {
     wanted: needle.bytes()
     loop row in 0..<m.data_start.len() {
-        if ir_data_row(m, row) == wanted { return true }
+        if shared3.data_row2(m, row) == wanted { return true }
     }
     false
 }
 
 // Verify that `runtime_name` never appears at control depth 0 (the passing path)
 // in `fn_id`, proving formatting/diffing only runs inside the failing `if` branch.
-priv pa_runtime_only_inside_branch: fn(m: IRModule, fn_id: Int, runtime_name: String) -> Bool {
+priv pa_runtime_only_inside_branch: fn(m: shared3.Module, fn_id: Int, runtime_name: String) -> Bool {
     f: m.functions[fn_id]
     ^depth: 0
     ^seen: false
     loop at in 0..<f.op.len() {
         op: f.op[at]
-        if op == IROp.If || op == IROp.Block || op == IROp.Loop { depth += 1 }
-        if op == IROp.End && depth > 0 { depth -= 1 }
-        if op == IROp.CallRuntime && ir_name_at(m, f.a[at]) == runtime_name {
+        if op == shared3.Op2.If || op == shared3.Op2.Block || op == shared3.Op2.Loop { depth += 1 }
+        if op == shared3.Op2.End && depth > 0 { depth -= 1 }
+        if op == shared3.Op2.CallRuntime && shared3.name_at(m, f.a[at]) == runtime_name {
             if depth == 0 { return false }
             seen = true
         }
@@ -223,99 +159,99 @@ priv pa_runtime_only_inside_branch: fn(m: IRModule, fn_id: Int, runtime_name: St
 }
 
 // Build `run: fn()` with `assert(a + 1 < b && c > 0)` (or bare `assert(false)`).
-priv pa_build_assert: fn(compound: Bool) -> IRBuildResult {
-    span: Span{start: 0, end: 1}
+priv pa_build_assert: fn(compound: Bool) -> shared3.Result2 {
+    span: foundation.Span{start: 0, end: 1}
     // Line 1: `run: fn() {` (12 bytes including `\n`)
     // Line 2: `    assert(a + 1 < b && c > 0)`
     source: if compound { "run: fn() {{\n    assert(a + 1 < b && c > 0)\n}}\n" } else { "run: fn() {{\n    assert(false)\n}}\n" }
-    ^symbols: symbol_table()
-    ^decls: DeclTable{}
-    types: interner()
+    ^symbols: types_mod.symbol_table()
+    ^decls: types_mod.DeclTable{}
+    types: foundation.interner()
     entry_key: "function:demo.run"
-    entry_sym: symbol_intern(^symbols, entry_key)
-    ^_: decl_table_add(^decls, Symbol{id: entry_sym, kind: SymbolKind.Function, name: "run", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
-    decl_table_index(^decls)
+    entry_sym: types_mod.symbol_intern(^symbols, entry_key)
+    ^_: types_mod.decl_table_add(^decls, types_mod.Symbol{id: entry_sym, kind: types_mod.SymbolKind.Function, name: "run", module_identity: names.module_none(), owner: None, span: span, ty: None, visibility: 0})
+    types_mod.decl_table_index(^decls)
 
-    ^tree: body_tree_new()
+    ^tree: body_mod.tree_new()
     ^stmts: [Int]{}
     if {
         compound -> {
-            la: pa_local("a", TYPE_ID_INT, span)
-            lb: pa_local("b", TYPE_ID_INT, span)
-            lc: pa_local("c", TYPE_ID_INT, span)
-            n_5: pa_node(^tree, NodeKind.IntLit{value: 5, width: None}, TYPE_ID_INT, span)
-            n_4: pa_node(^tree, NodeKind.IntLit{value: 4, width: None}, TYPE_ID_INT, span)
-            n_2: pa_node(^tree, NodeKind.IntLit{value: 2, width: None}, TYPE_ID_INT, span)
+            la: pa_local("a", foundation.TYPE_ID_INT, span)
+            lb: pa_local("b", foundation.TYPE_ID_INT, span)
+            lc: pa_local("c", foundation.TYPE_ID_INT, span)
+            n_5: pa_node(^tree, foundation.NodeKind.IntLit{value: 5, width: None}, foundation.TYPE_ID_INT, span)
+            n_4: pa_node(^tree, foundation.NodeKind.IntLit{value: 4, width: None}, foundation.TYPE_ID_INT, span)
+            n_2: pa_node(^tree, foundation.NodeKind.IntLit{value: 2, width: None}, foundation.TYPE_ID_INT, span)
             s_a: tree.stmts.len()
-            tree.stmts.push(StmtKind.Let{local: la.copy(), let_ty: TLetTy.Inferred, init: n_5, span: span})
+            tree.stmts.push(foundation.StmtKind.Let{local: la.copy(), let_ty: foundation.TLetTy.Inferred, init: n_5, span: span})
             s_b: tree.stmts.len()
-            tree.stmts.push(StmtKind.Let{local: lb.copy(), let_ty: TLetTy.Inferred, init: n_4, span: span})
+            tree.stmts.push(foundation.StmtKind.Let{local: lb.copy(), let_ty: foundation.TLetTy.Inferred, init: n_4, span: span})
             s_c: tree.stmts.len()
-            tree.stmts.push(StmtKind.Let{local: lc.copy(), let_ty: TLetTy.Inferred, init: n_2, span: span})
+            tree.stmts.push(foundation.StmtKind.Let{local: lc.copy(), let_ty: foundation.TLetTy.Inferred, init: n_2, span: span})
             stmts.push(s_a)
             stmts.push(s_b)
             stmts.push(s_c)
 
             // Exact spans on line 2 (`    assert(a + 1 < b && c > 0)` starting at byte 12):
-            e_a: pa_node(^tree, NodeKind.Local{local: la}, TYPE_ID_INT, Span{start: 23, end: 24})
-            e_1: pa_node(^tree, NodeKind.IntLit{value: 1, width: None}, TYPE_ID_INT, Span{start: 27, end: 28})
-            e_add: pa_node(^tree, NodeKind.Binary{op: BinOp.Add, overflow: false, line: 2, lhs: e_a, rhs: e_1}, TYPE_ID_INT, Span{start: 23, end: 28})
-            e_b: pa_node(^tree, NodeKind.Local{local: lb}, TYPE_ID_INT, Span{start: 31, end: 32})
-            e_lt: pa_node(^tree, NodeKind.Binary{op: BinOp.Lt, overflow: false, line: 2, lhs: e_add, rhs: e_b}, TYPE_ID_BOOL, Span{start: 23, end: 32})
-            e_c: pa_node(^tree, NodeKind.Local{local: lc}, TYPE_ID_INT, Span{start: 36, end: 37})
-            e_0: pa_node(^tree, NodeKind.IntLit{value: 0, width: None}, TYPE_ID_INT, Span{start: 40, end: 41})
-            e_gt: pa_node(^tree, NodeKind.Binary{op: BinOp.Gt, overflow: false, line: 2, lhs: e_c, rhs: e_0}, TYPE_ID_BOOL, Span{start: 36, end: 41})
-            e_and: pa_node(^tree, NodeKind.Binary{op: BinOp.And, overflow: false, line: 2, lhs: e_lt, rhs: e_gt}, TYPE_ID_BOOL, Span{start: 23, end: 41})
-            loc: TPanicLoc{file: "demo.jet", source_line: "", line: 2, column: 5, caret: 6, function: "run", locals: [TPanicLocal]{}}
-            e_req: pa_node(^tree, NodeKind.RequireStop{kind: BodyRequireKind.Require{cond: e_and, msg: None}, location: loc, always_stops: false}, TYPE_ID_UNIT, Span{start: 16, end: 22})
+            e_a: pa_node(^tree, foundation.NodeKind.Local{local: la}, foundation.TYPE_ID_INT, foundation.Span{start: 23, end: 24})
+            e_1: pa_node(^tree, foundation.NodeKind.IntLit{value: 1, width: None}, foundation.TYPE_ID_INT, foundation.Span{start: 27, end: 28})
+            e_add: pa_node(^tree, foundation.NodeKind.Binary{op: foundation.BinOp.Add, overflow: false, line: 2, lhs: e_a, rhs: e_1}, foundation.TYPE_ID_INT, foundation.Span{start: 23, end: 28})
+            e_b: pa_node(^tree, foundation.NodeKind.Local{local: lb}, foundation.TYPE_ID_INT, foundation.Span{start: 31, end: 32})
+            e_lt: pa_node(^tree, foundation.NodeKind.Binary{op: foundation.BinOp.Lt, overflow: false, line: 2, lhs: e_add, rhs: e_b}, foundation.TYPE_ID_BOOL, foundation.Span{start: 23, end: 32})
+            e_c: pa_node(^tree, foundation.NodeKind.Local{local: lc}, foundation.TYPE_ID_INT, foundation.Span{start: 36, end: 37})
+            e_0: pa_node(^tree, foundation.NodeKind.IntLit{value: 0, width: None}, foundation.TYPE_ID_INT, foundation.Span{start: 40, end: 41})
+            e_gt: pa_node(^tree, foundation.NodeKind.Binary{op: foundation.BinOp.Gt, overflow: false, line: 2, lhs: e_c, rhs: e_0}, foundation.TYPE_ID_BOOL, foundation.Span{start: 36, end: 41})
+            e_and: pa_node(^tree, foundation.NodeKind.Binary{op: foundation.BinOp.And, overflow: false, line: 2, lhs: e_lt, rhs: e_gt}, foundation.TYPE_ID_BOOL, foundation.Span{start: 23, end: 41})
+            loc: foundation.TPanicLoc{file: "demo.jet", source_line: "", line: 2, column: 5, caret: 6, function: "run", locals: [checked_mod.TPanicLocal]{}}
+            e_req: pa_node(^tree, foundation.NodeKind.RequireStop{kind: body_mod.RequireKind.Require{cond: e_and, msg: None}, location: loc, always_stops: false}, foundation.TYPE_ID_UNIT, foundation.Span{start: 16, end: 22})
             s_req: tree.stmts.len()
-            tree.stmts.push(StmtKind.ExprStmt{value: e_req, span: Span{start: 16, end: 42}})
+            tree.stmts.push(foundation.StmtKind.ExprStmt{value: e_req, span: foundation.Span{start: 16, end: 42}})
             stmts.push(s_req)
         }
         else -> {
-            e_false: pa_node(^tree, NodeKind.BoolLit{value: false}, TYPE_ID_BOOL, Span{start: 23, end: 28})
-            loc: TPanicLoc{file: "demo.jet", source_line: "", line: 2, column: 5, caret: 6, function: "run", locals: [TPanicLocal]{}}
-            e_req: pa_node(^tree, NodeKind.RequireStop{kind: BodyRequireKind.Require{cond: e_false, msg: None}, location: loc, always_stops: false}, TYPE_ID_UNIT, Span{start: 16, end: 22})
+            e_false: pa_node(^tree, foundation.NodeKind.BoolLit{value: false}, foundation.TYPE_ID_BOOL, foundation.Span{start: 23, end: 28})
+            loc: foundation.TPanicLoc{file: "demo.jet", source_line: "", line: 2, column: 5, caret: 6, function: "run", locals: [checked_mod.TPanicLocal]{}}
+            e_req: pa_node(^tree, foundation.NodeKind.RequireStop{kind: body_mod.RequireKind.Require{cond: e_false, msg: None}, location: loc, always_stops: false}, foundation.TYPE_ID_UNIT, foundation.Span{start: 16, end: 22})
             s_req: tree.stmts.len()
-            tree.stmts.push(StmtKind.ExprStmt{value: e_req, span: Span{start: 16, end: 29}})
+            tree.stmts.push(foundation.StmtKind.ExprStmt{value: e_req, span: foundation.Span{start: 16, end: 29}})
             stmts.push(s_req)
         }
     }
 
-    entry_fn: pa_fn_body("run", entry_key, [BodyParameter]{}, stmts, ^^tree)
-    sources: ir_source_texts([SourceFile{id: SourceFileID{value: U64{0}}, path: "demo.jet", source: source}])
-    ir_build_program([FnBody]{entry_fn}, decls, ^^symbols, ^^types, [TTypeDef]{}, [TImplDef]{}, ^^sources, [TConstantDef]{}, [SemaCheckedForeignFunction]{}, entry_key, pa_checks(), compiler_threads_single(), None)
+    entry_fn: pa_fn_body("run", entry_key, [body_mod.Parameter]{}, stmts, ^^tree)
+    sources: build_mod.source_texts([source_file.SourceFile{id: source_file.ID{value: U64{0}}, path: "demo.jet", source: source}])
+    build_mod.program2([foundation.FnBody]{entry_fn}, decls, ^^symbols, ^^types, [foundation.TTypeDef]{}, [foundation.TImplDef]{}, ^^sources, [foundation.TConstantDef]{}, [shared3_mod.ForeignFunction]{}, entry_key, pa_checks(), threads.compiler_threads_single(), None)
 }
 
 // Build `run: fn()` with `assert_eq` on either a composite `Order` struct
 // (holding Int, String, `[Int]`, `[String:Int]`) or scalar `Int`.
-priv pa_build_assert_eq: fn(composite: Bool) -> IRBuildResult {
-    span: Span{start: 0, end: 1}
-    ^symbols: symbol_table()
-    ^decls: DeclTable{}
-    ^types: interner()
+priv pa_build_assert_eq: fn(composite: Bool) -> shared3.Result2 {
+    span: foundation.Span{start: 0, end: 1}
+    ^symbols: types_mod.symbol_table()
+    ^decls: types_mod.DeclTable{}
+    ^types: foundation.interner()
     entry_key: "function:demo.run"
-    entry_sym: symbol_intern(^symbols, entry_key)
-    ^_: decl_table_add(^decls, Symbol{id: entry_sym, kind: SymbolKind.Function, name: "run", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
-    decl_table_index(^decls)
+    entry_sym: types_mod.symbol_intern(^symbols, entry_key)
+    ^_: types_mod.decl_table_add(^decls, types_mod.Symbol{id: entry_sym, kind: types_mod.SymbolKind.Function, name: "run", module_identity: names.module_none(), owner: None, span: span, ty: None, visibility: 0})
+    types_mod.decl_table_index(^decls)
 
-    int_list_ty: Type.List{element: Type.Int}
-    str_int_map_ty: Type.Map{key: Type.String, key_span: span, value: Type.Int}
-    order_ty: Type.Named{name: "Order"}
-    int_list_tid: type_intern_syntax(^types, int_list_ty)
-    map_tid: type_intern_syntax(^types, str_int_map_ty)
-    order_tid: type_intern_syntax(^types, order_ty)
+    int_list_ty: foundation.Type.List{element: foundation.Type.Int}
+    str_int_map_ty: foundation.Type.Map{key: foundation.Type.String, key_span: span, value: foundation.Type.Int}
+    order_ty: foundation.Type.Named{name: "Order"}
+    int_list_tid: foundation.type_intern_syntax(^types, int_list_ty)
+    map_tid: foundation.type_intern_syntax(^types, str_int_map_ty)
+    order_tid: foundation.type_intern_syntax(^types, order_ty)
 
-    ^type_defs: [TTypeDef]{}
+    ^type_defs: [foundation.TTypeDef]{}
     if composite {
-        type_defs.push(TTypeDef{
-            module_identity: module_none(),
+        type_defs.push(foundation.TTypeDef{
+            module_identity: names.module_none(),
             key: "type:demo.Order",
             name: "Order",
             span: span,
             public: true,
             package_public: true,
-            generic_params: [TGenericParam]{},
+            generic_params: [foundation.TGenericParam]{},
             derives: [String]{},
             auto_derive_default: false,
             auto_display: true,
@@ -326,15 +262,15 @@ priv pa_build_assert_eq: fn(composite: Bool) -> IRBuildResult {
             c_layout_tag: None,
             enum_layout: None,
             layout_alignment: None,
-            serde: [TSerdeAttribute]{},
-            cli_bindings: [TCLIBinding]{},
-            ownership: TDeclarationOwnership.Owned,
+            serde: [declarations_mod.TSerdeAttribute]{},
+            cli_bindings: [declarations_mod.TCLIBinding]{},
+            ownership: declarations_mod.TDeclarationOwnership.Owned,
             boxed_edges: [String]{},
             compiler_builtin: None,
-            kind: TTypeDefKind.Struct{
-                fields: [TField]{
-                    pa_field("id", TYPE_ID_INT),
-                    pa_field("note", TYPE_ID_STRING),
+            kind: declarations_mod.TTypeDefKind.Struct{
+                fields: [declarations_mod.TField]{
+                    pa_field("id", foundation.TYPE_ID_INT),
+                    pa_field("note", foundation.TYPE_ID_STRING),
                     pa_field("items", int_list_tid),
                     pa_field("tags", map_tid),
                 },
@@ -343,70 +279,112 @@ priv pa_build_assert_eq: fn(composite: Bool) -> IRBuildResult {
         })
     }
 
-    ^tree: body_tree_new()
-    loc: TPanicLoc{file: "demo.jet", source_line: "    assert_eq(left, right)", line: 2, column: 5, caret: 9, function: "run", locals: [TPanicLocal]{}}
+    ^tree: body_mod.tree_new()
+    loc: foundation.TPanicLoc{file: "demo.jet", source_line: "    assert_eq(left, right)", line: 2, column: 5, caret: 9, function: "run", locals: [checked_mod.TPanicLocal]{}}
     ^stmts: [Int]{}
     if {
         composite -> {
-            n_id1: pa_node(^tree, NodeKind.IntLit{value: 1, width: None}, TYPE_ID_INT, span)
-            n_id2: pa_node(^tree, NodeKind.IntLit{value: 1, width: None}, TYPE_ID_INT, span)
-            n_s1: pa_node(^tree, NodeKind.StrLit{parts: [BodyStrPart]{BodyStrPart.Literal{text: "alpha\nbeta"}}}, TYPE_ID_STRING, span)
-            n_s2: pa_node(^tree, NodeKind.StrLit{parts: [BodyStrPart]{BodyStrPart.Literal{text: "alpha\ngamma"}}}, TYPE_ID_STRING, span)
-            n_e1: pa_node(^tree, NodeKind.IntLit{value: 10, width: None}, TYPE_ID_INT, span)
-            n_e2: pa_node(^tree, NodeKind.IntLit{value: 20, width: None}, TYPE_ID_INT, span)
-            n_list1: pa_node(^tree, NodeKind.List{values: [Int]{n_e1}, trait_coercion: type_none()}, int_list_tid, span)
-            n_list2: pa_node(^tree, NodeKind.List{values: [Int]{n_e2}, trait_coercion: type_none()}, int_list_tid, span)
-            n_k1: pa_node(^tree, NodeKind.StrLit{parts: [BodyStrPart]{BodyStrPart.Literal{text: "k"}}}, TYPE_ID_STRING, span)
-            n_v1: pa_node(^tree, NodeKind.IntLit{value: 1, width: None}, TYPE_ID_INT, span)
-            n_k2: pa_node(^tree, NodeKind.StrLit{parts: [BodyStrPart]{BodyStrPart.Literal{text: "k"}}}, TYPE_ID_STRING, span)
-            n_v2: pa_node(^tree, NodeKind.IntLit{value: 2, width: None}, TYPE_ID_INT, span)
-            n_map1: pa_node(^tree, NodeKind.Map{entries: [BodyMapEntry]{BodyMapEntry{key: n_k1, value: n_v1}}}, map_tid, span)
-            n_map2: pa_node(^tree, NodeKind.Map{entries: [BodyMapEntry]{BodyMapEntry{key: n_k2, value: n_v2}}}, map_tid, span)
-            n_left: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("id", TYPE_ID_INT, n_id1), pa_field_val("note", TYPE_ID_STRING, n_s1), pa_field_val("items", int_list_tid, n_list1), pa_field_val("tags", map_tid, n_map1)}}, order_tid, span)
-            n_right: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("id", TYPE_ID_INT, n_id2), pa_field_val("note", TYPE_ID_STRING, n_s2), pa_field_val("items", int_list_tid, n_list2), pa_field_val("tags", map_tid, n_map2)}}, order_tid, span)
-            e_eq: pa_node(^tree, NodeKind.RequireStop{kind: BodyRequireKind.RequireEq{left: n_left, right: n_right, hook: None}, location: loc, always_stops: false}, TYPE_ID_UNIT, span)
+            n_id1: pa_node(^tree, foundation.NodeKind.IntLit{value: 1, width: None}, foundation.TYPE_ID_INT, span)
+            n_id2: pa_node(^tree, foundation.NodeKind.IntLit{value: 1, width: None}, foundation.TYPE_ID_INT, span)
+            n_s1: pa_node(^tree, foundation.NodeKind.StrLit{parts: [body_mod.StrPart2]{body_mod.StrPart2.Literal{text: "alpha\nbeta"}}}, foundation.TYPE_ID_STRING, span)
+            n_s2: pa_node(^tree, foundation.NodeKind.StrLit{parts: [body_mod.StrPart2]{body_mod.StrPart2.Literal{text: "alpha\ngamma"}}}, foundation.TYPE_ID_STRING, span)
+            n_e1: pa_node(^tree, foundation.NodeKind.IntLit{value: 10, width: None}, foundation.TYPE_ID_INT, span)
+            n_e2: pa_node(^tree, foundation.NodeKind.IntLit{value: 20, width: None}, foundation.TYPE_ID_INT, span)
+            n_list1: pa_node(^tree, foundation.NodeKind.List{values: [Int]{n_e1}, trait_coercion: foundation.type_none()}, int_list_tid, span)
+            n_list2: pa_node(^tree, foundation.NodeKind.List{values: [Int]{n_e2}, trait_coercion: foundation.type_none()}, int_list_tid, span)
+            n_k1: pa_node(^tree, foundation.NodeKind.StrLit{parts: [body_mod.StrPart2]{body_mod.StrPart2.Literal{text: "k"}}}, foundation.TYPE_ID_STRING, span)
+            n_v1: pa_node(^tree, foundation.NodeKind.IntLit{value: 1, width: None}, foundation.TYPE_ID_INT, span)
+            n_k2: pa_node(^tree, foundation.NodeKind.StrLit{parts: [body_mod.StrPart2]{body_mod.StrPart2.Literal{text: "k"}}}, foundation.TYPE_ID_STRING, span)
+            n_v2: pa_node(^tree, foundation.NodeKind.IntLit{value: 2, width: None}, foundation.TYPE_ID_INT, span)
+            n_map1: pa_node(^tree, foundation.NodeKind.Map{entries: [body_mod.MapEntry]{body_mod.MapEntry{key: n_k1, value: n_v1}}}, map_tid, span)
+            n_map2: pa_node(^tree, foundation.NodeKind.Map{entries: [body_mod.MapEntry]{body_mod.MapEntry{key: n_k2, value: n_v2}}}, map_tid, span)
+            n_left: pa_node(^tree, foundation.NodeKind.StructLit{fields: [body_mod.StructFieldValue]{pa_field_val("id", foundation.TYPE_ID_INT, n_id1), pa_field_val("note", foundation.TYPE_ID_STRING, n_s1), pa_field_val("items", int_list_tid, n_list1), pa_field_val("tags", map_tid, n_map1)}}, order_tid, span)
+            n_right: pa_node(^tree, foundation.NodeKind.StructLit{fields: [body_mod.StructFieldValue]{pa_field_val("id", foundation.TYPE_ID_INT, n_id2), pa_field_val("note", foundation.TYPE_ID_STRING, n_s2), pa_field_val("items", int_list_tid, n_list2), pa_field_val("tags", map_tid, n_map2)}}, order_tid, span)
+            e_eq: pa_node(^tree, foundation.NodeKind.RequireStop{kind: body_mod.RequireKind.RequireEq{left: n_left, right: n_right, hook: None}, location: loc, always_stops: false}, foundation.TYPE_ID_UNIT, span)
             s_eq: tree.stmts.len()
-            tree.stmts.push(StmtKind.ExprStmt{value: e_eq, span: span})
+            tree.stmts.push(foundation.StmtKind.ExprStmt{value: e_eq, span: span})
             stmts.push(s_eq)
         }
         else -> {
-            n_l: pa_node(^tree, NodeKind.IntLit{value: 5, width: None}, TYPE_ID_INT, span)
-            n_r: pa_node(^tree, NodeKind.IntLit{value: 2, width: None}, TYPE_ID_INT, span)
-            e_eq: pa_node(^tree, NodeKind.RequireStop{kind: BodyRequireKind.RequireEq{left: n_l, right: n_r, hook: None}, location: loc, always_stops: false}, TYPE_ID_UNIT, span)
+            n_l: pa_node(^tree, foundation.NodeKind.IntLit{value: 5, width: None}, foundation.TYPE_ID_INT, span)
+            n_r: pa_node(^tree, foundation.NodeKind.IntLit{value: 2, width: None}, foundation.TYPE_ID_INT, span)
+            e_eq: pa_node(^tree, foundation.NodeKind.RequireStop{kind: body_mod.RequireKind.RequireEq{left: n_l, right: n_r, hook: None}, location: loc, always_stops: false}, foundation.TYPE_ID_UNIT, span)
             s_eq: tree.stmts.len()
-            tree.stmts.push(StmtKind.ExprStmt{value: e_eq, span: span})
+            tree.stmts.push(foundation.StmtKind.ExprStmt{value: e_eq, span: span})
             stmts.push(s_eq)
         }
     }
 
-    entry_fn: pa_fn_body("run", entry_key, [BodyParameter]{}, stmts, ^^tree)
-    sources: ir_source_texts([SourceFile{id: SourceFileID{value: U64{0}}, path: "demo.jet", source: "run: fn() {{\n    assert_eq(left, right)\n}}\n"}])
-    ir_build_program([FnBody]{entry_fn}, decls, ^^symbols, ^^types, ^^type_defs, [TImplDef]{}, ^^sources, [TConstantDef]{}, [SemaCheckedForeignFunction]{}, entry_key, pa_checks(), compiler_threads_single(), None)
+    entry_fn: pa_fn_body("run", entry_key, [body_mod.Parameter]{}, stmts, ^^tree)
+    sources: build_mod.source_texts([source_file.SourceFile{id: source_file.ID{value: U64{0}}, path: "demo.jet", source: "run: fn() {{\n    assert_eq(left, right)\n}}\n"}])
+    build_mod.program2([foundation.FnBody]{entry_fn}, decls, ^^symbols, ^^types, ^^type_defs, [foundation.TImplDef]{}, ^^sources, [foundation.TConstantDef]{}, [shared3_mod.ForeignFunction]{}, entry_key, pa_checks(), threads.compiler_threads_single(), None)
 }
 
-priv pa_find_fn: fn(m: IRModule, key: String) -> Int? {
+priv pa_find_fn: fn(m: shared3.Module, key: String) -> Int? {
     loop (idx, f) in m.functions {
-        if ir_name(m, f.key) == key { return Val(idx) }
+        if shared3.name2(m, f.key) == key { return Val(idx) }
     }
     None
+}
+
+#Test("verify_own_keeps_fresh_operands_until_their_last_stop_check") {
+    span: foundation.Span{start: 0, end: 1}
+    ^symbols: types_mod.symbol_table()
+    ^decls: types_mod.DeclTable{}
+    ^types: foundation.interner()
+    entry_key: "function:demo.run"
+    entry_sym: types_mod.symbol_intern(^symbols, entry_key)
+    ^_: types_mod.decl_table_add(^decls, types_mod.Symbol{id: entry_sym, kind: types_mod.SymbolKind.Function, name: "run", module_identity: names.module_none(), owner: None, span: span, ty: None, visibility: 0})
+    types_mod.decl_table_index(^decls)
+    ^tree: body_mod.tree_new()
+    list_ty: foundation.type_intern_syntax(^types, foundation.Type.List{element: foundation.Type.Int})
+    ^xs: pa_local("xs", list_ty, span)
+    xs.mutable = true
+    one: pa_node(^tree, foundation.NodeKind.IntLit{value: 1, width: None}, foundation.TYPE_ID_INT, span)
+    zero: pa_node(^tree, foundation.NodeKind.IntLit{value: 0, width: None}, foundation.TYPE_ID_INT, span)
+    sum: pa_node(^tree, foundation.NodeKind.Binary{op: foundation.BinOp.Add, overflow: false, line: 1, lhs: one, rhs: one}, foundation.TYPE_ID_INT, span)
+    init: pa_node(^tree, foundation.NodeKind.List{values: [Int]{sum}, trait_coercion: foundation.type_none()}, list_ty, span)
+    tree.stmts.push(foundation.StmtKind.Let{local: xs.copy(), let_ty: foundation.TLetTy.Inferred, init: init, span: span})
+    base: pa_node(^tree, foundation.NodeKind.Local{local: xs}, list_ty, span)
+    loc: foundation.TPanicLoc{file: "demo.jet", source_line: "", line: 1, column: 1, caret: 1, function: "run", locals: [checked_mod.TPanicLocal]{}}
+    place: pa_node(^tree, foundation.NodeKind.Index{base: base, index: zero, kind: foundation.TIndexKind.List, access: foundation.AccessConvention.Write, checked_call: None, location: loc}, foundation.TYPE_ID_INT, span)
+    tree.stmts.push(foundation.StmtKind.Assign{place: foundation.Place.Expr{value: place}, op: None, value: sum, line: 1, span: span})
+    push: pa_node(^tree, foundation.NodeKind.BuiltinMethod{receiver: base, operation: foundation.TBuiltinOp.Push, args: [Int]{sum}}, foundation.TYPE_ID_UNIT, span)
+    tree.stmts.push(foundation.StmtKind.ExprStmt{value: push, span: span})
+    narrow: pa_node(^tree, foundation.NodeKind.NumericMethod{receiver: sum, operation: foundation.TNumericOp.CheckedIntToFixed{host_kind: 3, line: 1}}, foundation.TYPE_ID_I64, span)
+    tree.stmts.push(foundation.StmtKind.ExprStmt{value: narrow, span: span})
+    word: pa_node(^tree, foundation.NodeKind.StrLit{parts: [body_mod.StrPart2]{body_mod.StrPart2.Literal{text: "x"}}}, foundation.TYPE_ID_STRING, span)
+    text: pa_node(^tree, foundation.NodeKind.Binary{op: foundation.BinOp.Add, overflow: false, line: 1, lhs: word, rhs: word}, foundation.TYPE_ID_STRING, span)
+    output: pa_node(^tree, foundation.NodeKind.Print{value: text}, foundation.TYPE_ID_UNIT, span)
+    tree.stmts.push(foundation.StmtKind.ExprStmt{value: output, span: span})
+    ^entry_fn: pa_fn_body("run", entry_key, [body_mod.Parameter]{}, [Int]{0, 1, 2, 3, 4}, ^^tree)
+    entry_fn.ret = foundation.type_intern_syntax(^types, foundation.Type.Result{ok: foundation.Type.Named{name: "Unit"}, err: foundation.Type.String})
+    entry_fn.failure_carrier = foundation.TFailureCarrier.Result{success: foundation.TYPE_ID_UNIT, error: foundation.TYPE_ID_STRING}
+    sources: build_mod.source_texts([source_file.SourceFile{id: source_file.ID{value: U64{0}}, path: "demo.jet", source: "run\n"}])
+    built: build_mod.program2([foundation.FnBody]{entry_fn}, decls, ^^symbols, ^^types, [foundation.TTypeDef]{}, [foundation.TImplDef]{}, ^^sources, [foundation.TConstantDef]{}, [shared3_mod.ForeignFunction]{}, entry_key, pa_checks(), threads.compiler_threads_single(), None)
+    assert_eq(built.failures.len(), 0)
+    ^m: built.program.move()
+    assert(m.stop_points, "the regression requires stop edges")
+    findings: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+    assert(findings.len() == 0, "ownership after lowering: {lint.text2(findings)}")
 }
 
 #Test("power_assert_compound_short_circuit_compiles_o0_o1_o2_with_zero_passing_formatting") {
     loop level in ([Int]{0, 1, 2}) {
         built: pa_build_assert(true)
         assert_eq(built.failures.len(), 0)
-        ^m: built.program
+        ^m: built.program.move()
         run_id: pa_find_fn(m, "function:demo.run") ?? panic("expected function:demo.run")
         assert(pa_runtime_only_inside_branch(m, run_id, "jet_rt_assert_diagram_into"), "jet_rt_assert_diagram_into must only run inside the failing branch")
-        pre_lint: ir_lint_module(^m, "pre-opt", compiler_threads_single())
-        assert(pre_lint.len() == 0, "pre-opt lint failed at O{level}: {ir_lint_text(pre_lint)}")
+        pre_lint: shared3.module2(^m, "pre-opt", threads.compiler_threads_single())
+        assert(pre_lint.len() == 0, "pre-opt lint failed at O{level}: {lint.text2(pre_lint)}")
         if level > 0 {
-            ^_: ir_optimize_module(^m, ir_opt_options(level), compiler_threads_single())
-            post_lint: ir_lint_module(^m, "post-opt", compiler_threads_single())
-            assert(post_lint.len() == 0, "post-opt lint failed at O{level}: {ir_lint_text(post_lint)}")
+            ^_: shared3.optimize_module(^m, shared3.options2(level), threads.compiler_threads_single())
+            post_lint: shared3.module2(^m, "post-opt", threads.compiler_threads_single())
+            assert(post_lint.len() == 0, "post-opt lint failed at O{level}: {lint.text2(post_lint)}")
         }
         m.fast_o0 = level == 0
-        compiled: ir_x64_compile_module(m, compiler_threads_single())
+        compiled: shared3.x64_compile_module(m, threads.compiler_threads_single())
         assert(compiled.errors.len() == 0, "x64 compile failed at O{level}: {compiled.errors.join("; ")}")
     }
 }
@@ -426,33 +404,33 @@ priv pa_find_fn: fn(m: IRModule, key: String) -> Int? {
     loop level in ([Int]{0, 1, 2}) {
         built: pa_build_assert_eq(true)
         assert_eq(built.failures.len(), 0)
-        ^m: built.program
+        ^m: built.program.move()
         run_id: pa_find_fn(m, "function:demo.run") ?? panic("expected function:demo.run")
         assert(pa_module_has_text(m, "diff:\n"))
         assert(pa_runtime_only_inside_branch(m, run_id, "jet_rt_assert_diff_text"), "jet_rt_assert_diff_text must only run inside the failing branch")
-        pre_lint: ir_lint_module(^m, "pre-opt", compiler_threads_single())
-        assert(pre_lint.len() == 0, "pre-opt lint failed at O{level}: {ir_lint_text(pre_lint)}")
+        pre_lint: shared3.module2(^m, "pre-opt", threads.compiler_threads_single())
+        assert(pre_lint.len() == 0, "pre-opt lint failed at O{level}: {lint.text2(pre_lint)}")
         if level > 0 {
-            ^_: ir_optimize_module(^m, ir_opt_options(level), compiler_threads_single())
-            post_lint: ir_lint_module(^m, "post-opt", compiler_threads_single())
-            assert(post_lint.len() == 0, "post-opt lint failed at O{level}: {ir_lint_text(post_lint)}")
+            ^_: shared3.optimize_module(^m, shared3.options2(level), threads.compiler_threads_single())
+            post_lint: shared3.module2(^m, "post-opt", threads.compiler_threads_single())
+            assert(post_lint.len() == 0, "post-opt lint failed at O{level}: {lint.text2(post_lint)}")
         }
         m.fast_o0 = level == 0
-        compiled: ir_x64_compile_module(m, compiler_threads_single())
+        compiled: shared3.x64_compile_module(m, threads.compiler_threads_single())
         assert(compiled.errors.len() == 0, "x64 compile failed at O{level}: {compiled.errors.join("; ")}")
     }
 }
 
-priv pa_struct_def: fn(name: String, fields: [TField], methods: [String], boxed_edges: [String]) -> TTypeDef {
-    span: Span{start: 0, end: 1}
-    TTypeDef{
-        module_identity: module_none(),
+priv pa_struct_def: fn(name: String, fields: [declarations_mod.TField], methods: [String], boxed_edges: [String]) -> foundation.TTypeDef {
+    span: foundation.Span{start: 0, end: 1}
+    foundation.TTypeDef{
+        module_identity: names.module_none(),
         key: "type:demo.{name}",
         name: name.copy(),
         span: span,
         public: true,
         package_public: true,
-        generic_params: [TGenericParam]{},
+        generic_params: [foundation.TGenericParam]{},
         derives: [String]{},
         auto_derive_default: false,
         auto_display: true,
@@ -463,227 +441,227 @@ priv pa_struct_def: fn(name: String, fields: [TField], methods: [String], boxed_
         c_layout_tag: None,
         enum_layout: None,
         layout_alignment: None,
-        serde: [TSerdeAttribute]{},
-        cli_bindings: [TCLIBinding]{},
-        ownership: TDeclarationOwnership.Owned,
+        serde: [declarations_mod.TSerdeAttribute]{},
+        cli_bindings: [declarations_mod.TCLIBinding]{},
+        ownership: declarations_mod.TDeclarationOwnership.Owned,
         boxed_edges: boxed_edges.copy(),
         compiler_builtin: None,
-        kind: TTypeDefKind.Struct{fields: fields.copy(), methods: methods.copy()},
+        kind: declarations_mod.TTypeDefKind.Struct{fields: fields.copy(), methods: methods.copy()},
     }
 }
 
-priv pa_module_has_debug_helper: fn(m: IRModule, type_name: String) -> Bool {
+priv pa_module_has_debug_helper: fn(m: shared3.Module, type_name: String) -> Bool {
     suffix: ".{type_name}>"
     loop f in m.functions {
-        key: ir_name(m, f.key)
+        key: shared3.name2(m, f.key)
         if key.starts_with("#render.debug<") && key.ends_with(suffix) { return true }
     }
     false
 }
 
-priv pa_build_deep_assert: fn() -> IRBuildResult {
-    span: Span{start: 0, end: 1}
+priv pa_build_deep_assert: fn() -> shared3.Result2 {
+    span: foundation.Span{start: 0, end: 1}
     source: "run: fn() {{\n    assert(x.f.f.f.f.f.v == 2)\n}}\n"
-    ^symbols: symbol_table()
-    ^decls: DeclTable{}
-    ^types: interner()
+    ^symbols: types_mod.symbol_table()
+    ^decls: types_mod.DeclTable{}
+    ^types: foundation.interner()
     entry_key: "function:demo.run"
-    entry_sym: symbol_intern(^symbols, entry_key)
-    ^_: decl_table_add(^decls, Symbol{id: entry_sym, kind: SymbolKind.Function, name: "run", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
-    decl_table_index(^decls)
+    entry_sym: types_mod.symbol_intern(^symbols, entry_key)
+    ^_: types_mod.decl_table_add(^decls, types_mod.Symbol{id: entry_sym, kind: types_mod.SymbolKind.Function, name: "run", module_identity: names.module_none(), owner: None, span: span, ty: None, visibility: 0})
+    types_mod.decl_table_index(^decls)
 
-    l6_ty: Type.Named{name: "L6"}
-    l5_ty: Type.Named{name: "L5"}
-    l4_ty: Type.Named{name: "L4"}
-    l3_ty: Type.Named{name: "L3"}
-    l2_ty: Type.Named{name: "L2"}
-    l1_ty: Type.Named{name: "L1"}
-    l6_tid: type_intern_syntax(^types, l6_ty)
-    l5_tid: type_intern_syntax(^types, l5_ty)
-    l4_tid: type_intern_syntax(^types, l4_ty)
-    l3_tid: type_intern_syntax(^types, l3_ty)
-    l2_tid: type_intern_syntax(^types, l2_ty)
-    l1_tid: type_intern_syntax(^types, l1_ty)
+    l6_ty: foundation.Type.Named{name: "L6"}
+    l5_ty: foundation.Type.Named{name: "L5"}
+    l4_ty: foundation.Type.Named{name: "L4"}
+    l3_ty: foundation.Type.Named{name: "L3"}
+    l2_ty: foundation.Type.Named{name: "L2"}
+    l1_ty: foundation.Type.Named{name: "L1"}
+    l6_tid: foundation.type_intern_syntax(^types, l6_ty)
+    l5_tid: foundation.type_intern_syntax(^types, l5_ty)
+    l4_tid: foundation.type_intern_syntax(^types, l4_ty)
+    l3_tid: foundation.type_intern_syntax(^types, l3_ty)
+    l2_tid: foundation.type_intern_syntax(^types, l2_ty)
+    l1_tid: foundation.type_intern_syntax(^types, l1_ty)
 
-    type_defs: [TTypeDef]{
-        pa_struct_def("L6", [TField]{pa_field("v", TYPE_ID_INT)}, [String]{}, [String]{}),
-        pa_struct_def("L5", [TField]{pa_field("f", l6_tid)}, [String]{}, [String]{}),
-        pa_struct_def("L4", [TField]{pa_field("f", l5_tid)}, [String]{}, [String]{}),
-        pa_struct_def("L3", [TField]{pa_field("f", l4_tid)}, [String]{}, [String]{}),
-        pa_struct_def("L2", [TField]{pa_field("f", l3_tid)}, [String]{}, [String]{}),
-        pa_struct_def("L1", [TField]{pa_field("f", l2_tid)}, [String]{}, [String]{}),
+    type_defs: [foundation.TTypeDef]{
+        pa_struct_def("L6", [declarations_mod.TField]{pa_field("v", foundation.TYPE_ID_INT)}, [String]{}, [String]{}),
+        pa_struct_def("L5", [declarations_mod.TField]{pa_field("f", l6_tid)}, [String]{}, [String]{}),
+        pa_struct_def("L4", [declarations_mod.TField]{pa_field("f", l5_tid)}, [String]{}, [String]{}),
+        pa_struct_def("L3", [declarations_mod.TField]{pa_field("f", l4_tid)}, [String]{}, [String]{}),
+        pa_struct_def("L2", [declarations_mod.TField]{pa_field("f", l3_tid)}, [String]{}, [String]{}),
+        pa_struct_def("L1", [declarations_mod.TField]{pa_field("f", l2_tid)}, [String]{}, [String]{}),
     }
 
-    ^tree: body_tree_new()
+    ^tree: body_mod.tree_new()
     lx: pa_local("x", l1_tid, span)
-    n1: pa_node(^tree, NodeKind.IntLit{value: 1, width: None}, TYPE_ID_INT, span)
-    s6: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("v", TYPE_ID_INT, n1)}}, l6_tid, span)
-    s5: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("f", l6_tid, s6)}}, l5_tid, span)
-    s4: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("f", l5_tid, s5)}}, l4_tid, span)
-    s3: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("f", l4_tid, s4)}}, l3_tid, span)
-    s2: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("f", l3_tid, s3)}}, l2_tid, span)
-    s1: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("f", l2_tid, s2)}}, l1_tid, span)
+    n1: pa_node(^tree, foundation.NodeKind.IntLit{value: 1, width: None}, foundation.TYPE_ID_INT, span)
+    s6: pa_node(^tree, foundation.NodeKind.StructLit{fields: [body_mod.StructFieldValue]{pa_field_val("v", foundation.TYPE_ID_INT, n1)}}, l6_tid, span)
+    s5: pa_node(^tree, foundation.NodeKind.StructLit{fields: [body_mod.StructFieldValue]{pa_field_val("f", l6_tid, s6)}}, l5_tid, span)
+    s4: pa_node(^tree, foundation.NodeKind.StructLit{fields: [body_mod.StructFieldValue]{pa_field_val("f", l5_tid, s5)}}, l4_tid, span)
+    s3: pa_node(^tree, foundation.NodeKind.StructLit{fields: [body_mod.StructFieldValue]{pa_field_val("f", l4_tid, s4)}}, l3_tid, span)
+    s2: pa_node(^tree, foundation.NodeKind.StructLit{fields: [body_mod.StructFieldValue]{pa_field_val("f", l3_tid, s3)}}, l2_tid, span)
+    s1: pa_node(^tree, foundation.NodeKind.StructLit{fields: [body_mod.StructFieldValue]{pa_field_val("f", l2_tid, s2)}}, l1_tid, span)
     ^stmts: [Int]{}
     stmt_let: tree.stmts.len()
-    tree.stmts.push(StmtKind.Let{local: lx.copy(), let_ty: TLetTy.Inferred, init: s1, span: span})
+    tree.stmts.push(foundation.StmtKind.Let{local: lx.copy(), let_ty: foundation.TLetTy.Inferred, init: s1, span: span})
     stmts.push(stmt_let)
 
     // Line 2 starts at byte 12: `    assert(x.f.f.f.f.f.v == 2)`
-    ex: pa_node(^tree, NodeKind.Local{local: lx}, l1_tid, Span{start: 23, end: 24})
-    ef1: pa_node(^tree, NodeKind.Field{receiver: ex, field: TFieldRef{owner: None, name: "f", ty: l2_tid, boxed: false}}, l2_tid, Span{start: 23, end: 26})
-    ef2: pa_node(^tree, NodeKind.Field{receiver: ef1, field: TFieldRef{owner: None, name: "f", ty: l3_tid, boxed: false}}, l3_tid, Span{start: 23, end: 28})
-    ef3: pa_node(^tree, NodeKind.Field{receiver: ef2, field: TFieldRef{owner: None, name: "f", ty: l4_tid, boxed: false}}, l4_tid, Span{start: 23, end: 30})
-    ef4: pa_node(^tree, NodeKind.Field{receiver: ef3, field: TFieldRef{owner: None, name: "f", ty: l5_tid, boxed: false}}, l5_tid, Span{start: 23, end: 32})
-    ef5: pa_node(^tree, NodeKind.Field{receiver: ef4, field: TFieldRef{owner: None, name: "f", ty: l6_tid, boxed: false}}, l6_tid, Span{start: 23, end: 34})
-    ev: pa_node(^tree, NodeKind.Field{receiver: ef5, field: TFieldRef{owner: None, name: "v", ty: TYPE_ID_INT, boxed: false}}, TYPE_ID_INT, Span{start: 23, end: 36})
-    e2: pa_node(^tree, NodeKind.IntLit{value: 2, width: None}, TYPE_ID_INT, Span{start: 40, end: 41})
-    eeq: pa_node(^tree, NodeKind.Binary{op: BinOp.Eq, overflow: false, line: 2, lhs: ev, rhs: e2}, TYPE_ID_BOOL, Span{start: 23, end: 41})
-    loc: TPanicLoc{file: "demo.jet", source_line: "    assert(x.f.f.f.f.f.v == 2)", line: 2, column: 5, caret: 6, function: "run", locals: [TPanicLocal]{}}
-    ereq: pa_node(^tree, NodeKind.RequireStop{kind: BodyRequireKind.Require{cond: eeq, msg: None}, location: loc, always_stops: false}, TYPE_ID_UNIT, Span{start: 16, end: 22})
+    ex: pa_node(^tree, foundation.NodeKind.Local{local: lx}, l1_tid, foundation.Span{start: 23, end: 24})
+    ef1: pa_node(^tree, foundation.NodeKind.Field{receiver: ex, field: foundation.TFieldRef{owner: None, name: "f", ty: l2_tid, boxed: false}}, l2_tid, foundation.Span{start: 23, end: 26})
+    ef2: pa_node(^tree, foundation.NodeKind.Field{receiver: ef1, field: foundation.TFieldRef{owner: None, name: "f", ty: l3_tid, boxed: false}}, l3_tid, foundation.Span{start: 23, end: 28})
+    ef3: pa_node(^tree, foundation.NodeKind.Field{receiver: ef2, field: foundation.TFieldRef{owner: None, name: "f", ty: l4_tid, boxed: false}}, l4_tid, foundation.Span{start: 23, end: 30})
+    ef4: pa_node(^tree, foundation.NodeKind.Field{receiver: ef3, field: foundation.TFieldRef{owner: None, name: "f", ty: l5_tid, boxed: false}}, l5_tid, foundation.Span{start: 23, end: 32})
+    ef5: pa_node(^tree, foundation.NodeKind.Field{receiver: ef4, field: foundation.TFieldRef{owner: None, name: "f", ty: l6_tid, boxed: false}}, l6_tid, foundation.Span{start: 23, end: 34})
+    ev: pa_node(^tree, foundation.NodeKind.Field{receiver: ef5, field: foundation.TFieldRef{owner: None, name: "v", ty: foundation.TYPE_ID_INT, boxed: false}}, foundation.TYPE_ID_INT, foundation.Span{start: 23, end: 36})
+    e2: pa_node(^tree, foundation.NodeKind.IntLit{value: 2, width: None}, foundation.TYPE_ID_INT, foundation.Span{start: 40, end: 41})
+    eeq: pa_node(^tree, foundation.NodeKind.Binary{op: foundation.BinOp.Eq, overflow: false, line: 2, lhs: ev, rhs: e2}, foundation.TYPE_ID_BOOL, foundation.Span{start: 23, end: 41})
+    loc: foundation.TPanicLoc{file: "demo.jet", source_line: "    assert(x.f.f.f.f.f.v == 2)", line: 2, column: 5, caret: 6, function: "run", locals: [checked_mod.TPanicLocal]{}}
+    ereq: pa_node(^tree, foundation.NodeKind.RequireStop{kind: body_mod.RequireKind.Require{cond: eeq, msg: None}, location: loc, always_stops: false}, foundation.TYPE_ID_UNIT, foundation.Span{start: 16, end: 22})
     stmt_req: tree.stmts.len()
-    tree.stmts.push(StmtKind.ExprStmt{value: ereq, span: Span{start: 16, end: 42}})
+    tree.stmts.push(foundation.StmtKind.ExprStmt{value: ereq, span: foundation.Span{start: 16, end: 42}})
     stmts.push(stmt_req)
 
-    entry_fn: pa_fn_body("run", entry_key, [BodyParameter]{}, stmts, ^^tree)
-    sources: ir_source_texts([SourceFile{id: SourceFileID{value: U64{0}}, path: "demo.jet", source: source}])
-    ir_build_program([FnBody]{entry_fn}, decls, ^^symbols, ^^types, type_defs, [TImplDef]{}, ^^sources, [TConstantDef]{}, [SemaCheckedForeignFunction]{}, entry_key, pa_checks(), compiler_threads_single(), None)
+    entry_fn: pa_fn_body("run", entry_key, [body_mod.Parameter]{}, stmts, ^^tree)
+    sources: build_mod.source_texts([source_file.SourceFile{id: source_file.ID{value: U64{0}}, path: "demo.jet", source: source}])
+    build_mod.program2([foundation.FnBody]{entry_fn}, decls, ^^symbols, ^^types, type_defs, [foundation.TImplDef]{}, ^^sources, [foundation.TConstantDef]{}, [shared3_mod.ForeignFunction]{}, entry_key, pa_checks(), threads.compiler_threads_single(), None)
 }
 
-priv pa_build_recursive_assert: fn() -> IRBuildResult {
-    span: Span{start: 0, end: 1}
+priv pa_build_recursive_assert: fn() -> shared3.Result2 {
+    span: foundation.Span{start: 0, end: 1}
     source: "run: fn() {{\n    assert(n.val == 2)\n}}\n"
-    ^symbols: symbol_table()
-    ^decls: DeclTable{}
-    ^types: interner()
+    ^symbols: types_mod.symbol_table()
+    ^decls: types_mod.DeclTable{}
+    ^types: foundation.interner()
     entry_key: "function:demo.run"
-    entry_sym: symbol_intern(^symbols, entry_key)
-    ^_: decl_table_add(^decls, Symbol{id: entry_sym, kind: SymbolKind.Function, name: "run", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
-    decl_table_index(^decls)
+    entry_sym: types_mod.symbol_intern(^symbols, entry_key)
+    ^_: types_mod.decl_table_add(^decls, types_mod.Symbol{id: entry_sym, kind: types_mod.SymbolKind.Function, name: "run", module_identity: names.module_none(), owner: None, span: span, ty: None, visibility: 0})
+    types_mod.decl_table_index(^decls)
 
-    node_ty: Type.Named{name: "Node"}
-    opt_node_ty: Type.Option{inner: node_ty.copy()}
-    node_tid: type_intern_syntax(^types, node_ty)
-    opt_node_tid: type_intern_syntax(^types, opt_node_ty)
+    node_ty: foundation.Type.Named{name: "Node"}
+    opt_node_ty: foundation.Type.Option{inner: node_ty.copy()}
+    node_tid: foundation.type_intern_syntax(^types, node_ty)
+    opt_node_tid: foundation.type_intern_syntax(^types, opt_node_ty)
 
-    type_defs: [TTypeDef]{
-        pa_struct_def("Node", [TField]{pa_field("val", TYPE_ID_INT), pa_field("next", opt_node_tid)}, [String]{}, [String]{"next"}),
+    type_defs: [foundation.TTypeDef]{
+        pa_struct_def("Node", [declarations_mod.TField]{pa_field("val", foundation.TYPE_ID_INT), pa_field("next", opt_node_tid)}, [String]{}, [String]{"next"}),
     }
 
-    ^tree: body_tree_new()
+    ^tree: body_mod.tree_new()
     ln: pa_local("n", node_tid, span)
-    n1: pa_node(^tree, NodeKind.IntLit{value: 1, width: None}, TYPE_ID_INT, span)
-    n_none: pa_node(^tree, NodeKind.Absent, opt_node_tid, span)
-    sn: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("val", TYPE_ID_INT, n1), BodyStructFieldValue{field: TFieldRef{owner: None, name: "next", ty: opt_node_tid, boxed: true}, value: n_none, boxed: true}}}, node_tid, span)
+    n1: pa_node(^tree, foundation.NodeKind.IntLit{value: 1, width: None}, foundation.TYPE_ID_INT, span)
+    n_none: pa_node(^tree, foundation.NodeKind.Absent, opt_node_tid, span)
+    sn: pa_node(^tree, foundation.NodeKind.StructLit{fields: [body_mod.StructFieldValue]{pa_field_val("val", foundation.TYPE_ID_INT, n1), body_mod.StructFieldValue{field: foundation.TFieldRef{owner: None, name: "next", ty: opt_node_tid, boxed: true}, value: n_none, boxed: true}}}, node_tid, span)
     ^stmts: [Int]{}
     stmt_let: tree.stmts.len()
-    tree.stmts.push(StmtKind.Let{local: ln.copy(), let_ty: TLetTy.Inferred, init: sn, span: span})
+    tree.stmts.push(foundation.StmtKind.Let{local: ln.copy(), let_ty: foundation.TLetTy.Inferred, init: sn, span: span})
     stmts.push(stmt_let)
 
-    en: pa_node(^tree, NodeKind.Local{local: ln}, node_tid, Span{start: 23, end: 24})
-    ev: pa_node(^tree, NodeKind.Field{receiver: en, field: TFieldRef{owner: None, name: "val", ty: TYPE_ID_INT, boxed: false}}, TYPE_ID_INT, Span{start: 23, end: 28})
-    e2: pa_node(^tree, NodeKind.IntLit{value: 2, width: None}, TYPE_ID_INT, Span{start: 32, end: 33})
-    eeq: pa_node(^tree, NodeKind.Binary{op: BinOp.Eq, overflow: false, line: 2, lhs: ev, rhs: e2}, TYPE_ID_BOOL, Span{start: 23, end: 33})
-    loc: TPanicLoc{file: "demo.jet", source_line: "    assert(n.val == 2)", line: 2, column: 5, caret: 6, function: "run", locals: [TPanicLocal]{}}
-    ereq: pa_node(^tree, NodeKind.RequireStop{kind: BodyRequireKind.Require{cond: eeq, msg: None}, location: loc, always_stops: false}, TYPE_ID_UNIT, Span{start: 16, end: 22})
+    en: pa_node(^tree, foundation.NodeKind.Local{local: ln}, node_tid, foundation.Span{start: 23, end: 24})
+    ev: pa_node(^tree, foundation.NodeKind.Field{receiver: en, field: foundation.TFieldRef{owner: None, name: "val", ty: foundation.TYPE_ID_INT, boxed: false}}, foundation.TYPE_ID_INT, foundation.Span{start: 23, end: 28})
+    e2: pa_node(^tree, foundation.NodeKind.IntLit{value: 2, width: None}, foundation.TYPE_ID_INT, foundation.Span{start: 32, end: 33})
+    eeq: pa_node(^tree, foundation.NodeKind.Binary{op: foundation.BinOp.Eq, overflow: false, line: 2, lhs: ev, rhs: e2}, foundation.TYPE_ID_BOOL, foundation.Span{start: 23, end: 33})
+    loc: foundation.TPanicLoc{file: "demo.jet", source_line: "    assert(n.val == 2)", line: 2, column: 5, caret: 6, function: "run", locals: [checked_mod.TPanicLocal]{}}
+    ereq: pa_node(^tree, foundation.NodeKind.RequireStop{kind: body_mod.RequireKind.Require{cond: eeq, msg: None}, location: loc, always_stops: false}, foundation.TYPE_ID_UNIT, foundation.Span{start: 16, end: 22})
     stmt_req: tree.stmts.len()
-    tree.stmts.push(StmtKind.ExprStmt{value: ereq, span: Span{start: 16, end: 34}})
+    tree.stmts.push(foundation.StmtKind.ExprStmt{value: ereq, span: foundation.Span{start: 16, end: 34}})
     stmts.push(stmt_req)
 
-    entry_fn: pa_fn_body("run", entry_key, [BodyParameter]{}, stmts, ^^tree)
-    sources: ir_source_texts([SourceFile{id: SourceFileID{value: U64{0}}, path: "demo.jet", source: source}])
-    ir_build_program([FnBody]{entry_fn}, decls, ^^symbols, ^^types, type_defs, [TImplDef]{}, ^^sources, [TConstantDef]{}, [SemaCheckedForeignFunction]{}, entry_key, pa_checks(), compiler_threads_single(), None)
+    entry_fn: pa_fn_body("run", entry_key, [body_mod.Parameter]{}, stmts, ^^tree)
+    sources: build_mod.source_texts([source_file.SourceFile{id: source_file.ID{value: U64{0}}, path: "demo.jet", source: source}])
+    build_mod.program2([foundation.FnBody]{entry_fn}, decls, ^^symbols, ^^types, type_defs, [foundation.TImplDef]{}, ^^sources, [foundation.TConstantDef]{}, [shared3_mod.ForeignFunction]{}, entry_key, pa_checks(), threads.compiler_threads_single(), None)
 }
 
-priv pa_build_render_hook_assert: fn(with_debug_impl: Bool) -> IRBuildResult {
-    span: Span{start: 0, end: 1}
+priv pa_build_render_hook_assert: fn(with_debug_impl: Bool) -> shared3.Result2 {
+    span: foundation.Span{start: 0, end: 1}
     source: "run: fn() {{\n    assert(b.code == 9)\n}}\n"
-    ^symbols: symbol_table()
-    ^decls: DeclTable{}
-    ^types: interner()
+    ^symbols: types_mod.symbol_table()
+    ^decls: types_mod.DeclTable{}
+    ^types: foundation.interner()
     entry_key: "function:demo.run"
-    entry_sym: symbol_intern(^symbols, entry_key)
-    ^_: decl_table_add(^decls, Symbol{id: entry_sym, kind: SymbolKind.Function, name: "run", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
-    debug_trait_sym: symbol_intern(^symbols, "trait:Debug")
+    entry_sym: types_mod.symbol_intern(^symbols, entry_key)
+    ^_: types_mod.decl_table_add(^decls, types_mod.Symbol{id: entry_sym, kind: types_mod.SymbolKind.Function, name: "run", module_identity: names.module_none(), owner: None, span: span, ty: None, visibility: 0})
+    debug_trait_sym: types_mod.symbol_intern(^symbols, "trait:Debug")
     debug_fn_key: "method:demo.Badge.debug"
     if with_debug_impl {
-        debug_sym: symbol_intern(^symbols, debug_fn_key)
-        ^_: decl_table_add(^decls, Symbol{id: debug_sym, kind: SymbolKind.Function, name: "debug", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
+        debug_sym: types_mod.symbol_intern(^symbols, debug_fn_key)
+        ^_: types_mod.decl_table_add(^decls, types_mod.Symbol{id: debug_sym, kind: types_mod.SymbolKind.Function, name: "debug", module_identity: names.module_none(), owner: None, span: span, ty: None, visibility: 0})
     }
-    decl_table_index(^decls)
+    types_mod.decl_table_index(^decls)
 
-    badge_ty: Type.Named{name: "Badge"}
-    badge_tid: type_intern_syntax(^types, badge_ty)
+    badge_ty: foundation.Type.Named{name: "Badge"}
+    badge_tid: foundation.type_intern_syntax(^types, badge_ty)
     // Include bare "show" and "display" in TTypeDef.methods to verify both
     // custom `impl Debug` dispatch and structural Debug fallback without failing.
-    type_defs: [TTypeDef]{
-        pa_struct_def("Badge", [TField]{pa_field("code", TYPE_ID_INT)}, [String]{"show", "display"}, [String]{}),
+    type_defs: [foundation.TTypeDef]{
+        pa_struct_def("Badge", [declarations_mod.TField]{pa_field("code", foundation.TYPE_ID_INT)}, [String]{"show", "display"}, [String]{}),
     }
 
-    ^fns: [FnBody]{}
+    ^fns: [foundation.FnBody]{}
     if with_debug_impl {
-        ^dt: body_tree_new()
-        ret_str: pa_node(^dt, NodeKind.StrLit{parts: [BodyStrPart]{BodyStrPart.Literal{text: "Badge#custom"}}}, TYPE_ID_STRING, span)
+        ^dt: body_mod.tree_new()
+        ret_str: pa_node(^dt, foundation.NodeKind.StrLit{parts: [body_mod.StrPart2]{body_mod.StrPart2.Literal{text: "Badge#custom"}}}, foundation.TYPE_ID_STRING, span)
         s_ret: dt.stmts.len()
-        dt.stmts.push(StmtKind.Return{value: Val(ret_str), span: span})
-        ^df: pa_fn_body("debug", debug_fn_key, [BodyParameter]{}, [Int]{s_ret}, ^^dt)
+        dt.stmts.push(foundation.StmtKind.Return{value: Val(ret_str), span: span})
+        ^df: pa_fn_body("debug", debug_fn_key, [body_mod.Parameter]{}, [Int]{s_ret}, ^^dt)
         df.is_main = false
-        df.ret = TYPE_ID_STRING
-        df.kind = TFuncKind.TraitMethod{is_unsafe: false, self_convention: Val(AccessConvention.Read), owner_type: badge_tid, trait_name: debug_trait_sym, serde_codec: None}
+        df.ret = foundation.TYPE_ID_STRING
+        df.kind = foundation.TFuncKind.TraitMethod{is_unsafe: false, self_convention: Val(foundation.AccessConvention.Read), owner_type: badge_tid, trait_name: debug_trait_sym, serde_codec: None}
         fns.push(df)
     }
 
-    ^tree: body_tree_new()
+    ^tree: body_mod.tree_new()
     lb: pa_local("b", badge_tid, span)
-    n7: pa_node(^tree, NodeKind.IntLit{value: 7, width: None}, TYPE_ID_INT, span)
-    sb: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("code", TYPE_ID_INT, n7)}}, badge_tid, span)
+    n7: pa_node(^tree, foundation.NodeKind.IntLit{value: 7, width: None}, foundation.TYPE_ID_INT, span)
+    sb: pa_node(^tree, foundation.NodeKind.StructLit{fields: [body_mod.StructFieldValue]{pa_field_val("code", foundation.TYPE_ID_INT, n7)}}, badge_tid, span)
     ^stmts: [Int]{}
     stmt_let: tree.stmts.len()
-    tree.stmts.push(StmtKind.Let{local: lb.copy(), let_ty: TLetTy.Inferred, init: sb, span: span})
+    tree.stmts.push(foundation.StmtKind.Let{local: lb.copy(), let_ty: foundation.TLetTy.Inferred, init: sb, span: span})
     stmts.push(stmt_let)
 
-    eb: pa_node(^tree, NodeKind.Local{local: lb}, badge_tid, Span{start: 23, end: 24})
-    ec: pa_node(^tree, NodeKind.Field{receiver: eb, field: TFieldRef{owner: None, name: "code", ty: TYPE_ID_INT, boxed: false}}, TYPE_ID_INT, Span{start: 23, end: 29})
-    e9: pa_node(^tree, NodeKind.IntLit{value: 9, width: None}, TYPE_ID_INT, Span{start: 33, end: 34})
-    eeq: pa_node(^tree, NodeKind.Binary{op: BinOp.Eq, overflow: false, line: 2, lhs: ec, rhs: e9}, TYPE_ID_BOOL, Span{start: 23, end: 34})
-    loc: TPanicLoc{file: "demo.jet", source_line: "    assert(b.code == 9)", line: 2, column: 5, caret: 6, function: "run", locals: [TPanicLocal]{}}
-    ereq: pa_node(^tree, NodeKind.RequireStop{kind: BodyRequireKind.Require{cond: eeq, msg: None}, location: loc, always_stops: false}, TYPE_ID_UNIT, Span{start: 16, end: 22})
+    eb: pa_node(^tree, foundation.NodeKind.Local{local: lb}, badge_tid, foundation.Span{start: 23, end: 24})
+    ec: pa_node(^tree, foundation.NodeKind.Field{receiver: eb, field: foundation.TFieldRef{owner: None, name: "code", ty: foundation.TYPE_ID_INT, boxed: false}}, foundation.TYPE_ID_INT, foundation.Span{start: 23, end: 29})
+    e9: pa_node(^tree, foundation.NodeKind.IntLit{value: 9, width: None}, foundation.TYPE_ID_INT, foundation.Span{start: 33, end: 34})
+    eeq: pa_node(^tree, foundation.NodeKind.Binary{op: foundation.BinOp.Eq, overflow: false, line: 2, lhs: ec, rhs: e9}, foundation.TYPE_ID_BOOL, foundation.Span{start: 23, end: 34})
+    loc: foundation.TPanicLoc{file: "demo.jet", source_line: "    assert(b.code == 9)", line: 2, column: 5, caret: 6, function: "run", locals: [checked_mod.TPanicLocal]{}}
+    ereq: pa_node(^tree, foundation.NodeKind.RequireStop{kind: body_mod.RequireKind.Require{cond: eeq, msg: None}, location: loc, always_stops: false}, foundation.TYPE_ID_UNIT, foundation.Span{start: 16, end: 22})
     stmt_req: tree.stmts.len()
-    tree.stmts.push(StmtKind.ExprStmt{value: ereq, span: Span{start: 16, end: 35}})
+    tree.stmts.push(foundation.StmtKind.ExprStmt{value: ereq, span: foundation.Span{start: 16, end: 35}})
     stmts.push(stmt_req)
 
-    fns.push(pa_fn_body("run", entry_key, [BodyParameter]{}, stmts, ^^tree))
-    sources: ir_source_texts([SourceFile{id: SourceFileID{value: U64{0}}, path: "demo.jet", source: source}])
-    ir_build_program(fns, decls, ^^symbols, ^^types, type_defs, [TImplDef]{}, ^^sources, [TConstantDef]{}, [SemaCheckedForeignFunction]{}, entry_key, pa_checks(), compiler_threads_single(), None)
+    fns.push(pa_fn_body("run", entry_key, [body_mod.Parameter]{}, stmts, ^^tree))
+    sources: build_mod.source_texts([source_file.SourceFile{id: source_file.ID{value: U64{0}}, path: "demo.jet", source: source}])
+    build_mod.program2(fns, decls, ^^symbols, ^^types, type_defs, [foundation.TImplDef]{}, ^^sources, [foundation.TConstantDef]{}, [shared3_mod.ForeignFunction]{}, entry_key, pa_checks(), threads.compiler_threads_single(), None)
 }
 
 #Test("power_assert_captures_deep_nested_and_recursive_structs") {
     loop level in ([Int]{0, 1, 2}) {
         deep: pa_build_deep_assert()
         assert_eq(deep.failures.len(), 0)
-        ^dm: deep.program
+        ^dm: deep.program.move()
         run_id: pa_find_fn(dm, "function:demo.run") ?? panic("expected demo.run")
         assert(pa_runtime_only_inside_branch(dm, run_id, "jet_rt_assert_diagram_into"), "deep struct assert must emit diagram in failing branch")
         assert(pa_module_has_debug_helper(dm, "L1"), "depth-6 struct L1 must be captured and rendered, not skipped at depth > 4")
-        pre_lint: ir_lint_module(^dm, "pre-opt", compiler_threads_single())
-        assert(pre_lint.len() == 0, "deep pre-opt lint failed at O{level}: {ir_lint_text(pre_lint)}")
+        pre_lint: shared3.module2(^dm, "pre-opt", threads.compiler_threads_single())
+        assert(pre_lint.len() == 0, "deep pre-opt lint failed at O{level}: {lint.text2(pre_lint)}")
         if level > 0 {
-            ^_: ir_optimize_module(^dm, ir_opt_options(level), compiler_threads_single())
-            post_lint: ir_lint_module(^dm, "post-opt", compiler_threads_single())
-            assert(post_lint.len() == 0, "deep post-opt lint failed at O{level}: {ir_lint_text(post_lint)}")
+            ^_: shared3.optimize_module(^dm, shared3.options2(level), threads.compiler_threads_single())
+            post_lint: shared3.module2(^dm, "post-opt", threads.compiler_threads_single())
+            assert(post_lint.len() == 0, "deep post-opt lint failed at O{level}: {lint.text2(post_lint)}")
         }
         dm.fast_o0 = level == 0
-        compiled: ir_x64_compile_module(dm, compiler_threads_single())
+        compiled: shared3.x64_compile_module(dm, threads.compiler_threads_single())
         assert(compiled.errors.len() == 0, "deep x64 compile failed at O{level}: {compiled.errors.join("; ")}")
     }
 
     rec: pa_build_recursive_assert()
     assert_eq(rec.failures.len(), 0)
-    ^rm: rec.program
+    ^rm: rec.program.move()
     rec_run: pa_find_fn(rm, "function:demo.run") ?? panic("expected recursive demo.run")
     assert(pa_runtime_only_inside_branch(rm, rec_run, "jet_rt_assert_diagram_into"), "recursive struct assert must emit diagram")
     assert(pa_module_has_debug_helper(rm, "Node"), "recursive Node struct must be captured via cycle-safe visiting")
-    rec_lint: ir_lint_module(^rm, "pre-opt", compiler_threads_single())
-    assert(rec_lint.len() == 0, "recursive pre-opt lint failed: {ir_lint_text(rec_lint)}")
+    rec_lint: shared3.module2(^rm, "pre-opt", threads.compiler_threads_single())
+    assert(rec_lint.len() == 0, "recursive pre-opt lint failed: {lint.text2(rec_lint)}")
 }
 
 #Test("power_assert_captures_structs_with_custom_render_hooks") {
@@ -691,23 +669,23 @@ priv pa_build_render_hook_assert: fn(with_debug_impl: Bool) -> IRBuildResult {
     //    to structural Debug rendering rather than failing IR lowering or dropping.
     show_only: pa_build_render_hook_assert(false)
     assert_eq(show_only.failures.len(), 0)
-    ^sm: show_only.program
+    ^sm: show_only.program.move()
     s_run: pa_find_fn(sm, "function:demo.run") ?? panic("expected show_only demo.run")
     assert(pa_runtime_only_inside_branch(sm, s_run, "jet_rt_assert_diagram_into"), "show-hook struct must emit diagram")
     assert(pa_module_has_debug_helper(sm, "Badge"), "show-hook struct must render structurally under Debug")
-    s_lint: ir_lint_module(^sm, "pre-opt", compiler_threads_single())
-    assert(s_lint.len() == 0, "show-hook lint failed: {ir_lint_text(s_lint)}")
+    s_lint: shared3.module2(^sm, "pre-opt", threads.compiler_threads_single())
+    assert(s_lint.len() == 0, "show-hook lint failed: {lint.text2(s_lint)}")
 
     // 2. Struct with custom `impl Debug` dispatches directly to its Debug method.
     custom_debug: pa_build_render_hook_assert(true)
     assert_eq(custom_debug.failures.len(), 0)
-    ^cm: custom_debug.program
+    ^cm: custom_debug.program.move()
     c_run: pa_find_fn(cm, "function:demo.run") ?? panic("expected custom_debug demo.run")
     assert(pa_runtime_only_inside_branch(cm, c_run, "jet_rt_assert_diagram_into"), "custom Debug struct must emit diagram")
     assert(pa_module_has_text(cm, "Badge#custom"), "custom Debug hook body must be lowered and reachable")
-    c_lint: ir_lint_module(^cm, "pre-opt", compiler_threads_single())
-    assert(c_lint.len() == 0, "custom Debug lint failed: {ir_lint_text(c_lint)}")
+    c_lint: shared3.module2(^cm, "pre-opt", threads.compiler_threads_single())
+    assert(c_lint.len() == 0, "custom Debug lint failed: {lint.text2(c_lint)}")
     cm.fast_o0 = false
-    c_x64: ir_x64_compile_module(cm, compiler_threads_single())
+    c_x64: shared3.x64_compile_module(cm, threads.compiler_threads_single())
     assert(c_x64.errors.len() == 0, "custom Debug x64 compile failed: {c_x64.errors.join("; ")}")
 }

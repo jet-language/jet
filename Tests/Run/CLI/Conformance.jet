@@ -1,0 +1,130 @@
+// The one Core CLI parser over builder specs: nested commands, inputs every
+// command below a parent inherits, repeated and last-wins values, short
+// aliases and clusters, cardinality, `--`, static completion and the parse
+// refusals. A refusal prints without the usage after it and the help without
+// its usage line, since both name the program argv[0] runs as.
+use args: core.args
+
+// The refusal `spec` gives `words`, or "parsed".
+refusal: fn(spec: ArgsSpec, words: [String]) -> String {
+    ^text: "parsed"
+    if spec.parse(words) == {
+        .Ok(_) -> {}
+        .Err(e) -> {
+            loop part in e.message.split("\n\nUsage: ") {
+                text = part.copy()
+                break
+            }
+        }
+    }
+    text
+}
+
+// The help of `spec` after its usage line.
+body: fn(spec: ArgsSpec) -> String {
+    ^shown: [String]{}
+    ^k: 0
+    loop line in spec.help().split("\n") {
+        if k > 0 { shown.push(line.copy()) }
+        k += 1
+    }
+    shown.join("\n").trim_end()
+}
+
+run: fn() {
+    add: args.spec()
+        .option("name", "remote name", "NAME")
+        .positional("url", "remote URL")
+    remote: args.spec()
+        .flag("prune", "drop stale refs")
+        .subcommand("add", "add a remote", add)
+    tool: args.spec()
+        .version("tool 1.0")
+        .flag_short("verbose", "v", "print extra detail")
+        .option_short("output", "o", "write to FILE", "FILE")
+        .option_int("jobs", "worker count", "N")
+        .option_default("mode", "run mode", "MODE", "fast")
+        .repeat("tag", "classification tag", "TAG")
+        .subcommand("remote", "manage remotes", remote)
+
+    print("== nested")
+    nested: tool.parse(["-v", "remote", "--prune", "add", "--name", "origin", "https://example.org/r.git"]) !! panic("{err}")
+    print(nested.subcommand() ?? "")
+    print(nested.flag("verbose"))
+    print(nested.flag("prune"))
+    print(nested.option("name") ?? "")
+    print(nested.positional(0) ?? "")
+    print(nested.option("mode") ?? "")
+
+    print("== inherited")
+    inherited: tool.parse(["remote", "add", "-v", "--jobs", "2", "--tag", "x", "https://example.org/r.git"]) !! panic("{err}")
+    print(inherited.flag("verbose"))
+    print(inherited.option_int("jobs") ?? 0)
+    print(inherited.options("tag").join(","))
+    versioned: tool.parse(["remote", "--version"]) !! panic("{err}")
+    print(versioned.flag("version"))
+
+    print("== nested refusals")
+    print(refusal(tool, ["remot"]))
+    print(refusal(tool, ["remote", "add"]))
+    print(refusal(tool, ["remote", "add", "--prune=yes", "u"]))
+
+    flat: args.spec()
+        .flag_short("verbose", "v", "print extra detail")
+        .flag_short("quiet", "q", "print less")
+        .option_short("output", "o", "write to FILE", "FILE")
+        .option_int("jobs", "worker count", "N")
+        .option_choice("color", "color policy", "WHEN", "auto,always,never")
+        .option_default("mode", "run mode", "MODE", "fast")
+        .repeat("tag", "classification tag", "TAG")
+        .required_option("name", "user name", "NAME")
+        .positional("src", "source path")
+        .positional("dest", "destination path")
+
+    print("== repeated, aliases, clusters")
+    many: flat.parse(["--tag", "a", "--tag=b", "-vqo", "out.txt", "--mode", "slow", "--mode=safe", "--name", "ada", "in", "out"]) !! panic("{err}")
+    print(many.options("tag").join(","))
+    print(many.option("mode") ?? "")
+    print(many.options("mode").len())
+    print(many.flag("verbose"))
+    print(many.flag("quiet"))
+    print(many.option("output") ?? "")
+    print(many.positional(0) ?? "")
+    print(many.positional(1) ?? "")
+    attached: flat.parse(["-qvofile.txt", "--name", "ada", "in", "out"]) !! panic("{err}")
+    print(attached.option("output") ?? "")
+    print(attached.option("mode") ?? "")
+
+    print("== double dash")
+    dashed: flat.parse(["--name", "ada", "--", "-v", "--tag"]) !! panic("{err}")
+    print(dashed.flag("verbose"))
+    print(dashed.positional(0) ?? "")
+    print(dashed.positional(1) ?? "")
+    print(dashed.options("tag").len())
+
+    print("== cardinality")
+    print(refusal(flat, ["--name", "ada", "in"]))
+    print(refusal(flat, ["--name", "ada"]))
+    print(refusal(flat, ["--name", "ada", "a", "b", "c"]))
+    print(refusal(flat, ["--name", "ada", "a", "b", "c", "d"]))
+    print(refusal(flat, ["in", "out"]))
+    print(refusal(flat, ["--help"]))
+
+    print("== refusals")
+    print(refusal(flat, ["--verbos"]))
+    print(refusal(flat, ["--zzz"]))
+    print(refusal(flat, ["-x"]))
+    print(refusal(flat, ["--verbose=yes"]))
+    print(refusal(flat, ["--name"]))
+    print(refusal(flat, ["-o"]))
+    print(refusal(flat, ["--jobs", "many"]))
+    print(refusal(flat, ["--color", "pink"]))
+    print(refusal(flat, ["--version"]))
+
+    print("== completion")
+    print(tool.completion("bash"))
+    print(flat.completion("zsh"))
+
+    print("== help")
+    print(body(flat))
+}

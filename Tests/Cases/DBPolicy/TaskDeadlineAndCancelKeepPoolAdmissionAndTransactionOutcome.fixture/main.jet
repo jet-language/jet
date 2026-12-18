@@ -39,8 +39,8 @@ wait_lease: fn(pool: DBPool, started: Sender<Int>) -[DB, Time.Wait, State]> Stri
 // The waiter inherits the 40ms deadline in force where it is spawned. The
 // block returns, so the last line is never reached.
 waiter_under_deadline: fn(pool: DBPool, started: Sender<Int>) -> Task<String> Err! {
-    #Deadline(40ms) { return task wait_lease(pool, started)! }
-    task wait_lease(pool, started)!
+    #Deadline(40ms) { return #Task wait_lease(pool, started)! }
+    #Task wait_lease(pool, started)!
 }
 
 try_lease: fn(pool: DBPool) -[DB, Time.Wait, State]> String {
@@ -86,7 +86,7 @@ run: fn() {
     print("next lease: {try_lease(pool)}")
 
     held2: pool.acquire(deadline: 100ms) !! panic("held2")
-    inner: task try_lease(pool)
+    inner: #Task try_lease(pool)
     print("joined: {inner.join() !! "failed"}")
     held2.close() !! panic("release2")
     print("drain: {pool.drain() !! panic("drain")}")
@@ -96,7 +96,7 @@ run: fn() {
     scope: conn.with_policy(policy, "owner")
     _: db.migrate(scope, "t-v1", [SQL{CREATE TABLE t (v INTEGER)}]) !! panic("migrate")
     { sender: s3, receiver: r3 }: channel<Int>(capacity: 1)
-    writer: task slow_tx(scope, s3)!
+    writer: #Task slow_tx(scope, s3)!
     _: r3.receive() !! panic("no writer")
     writer.cancel()
     if writer.join() == {

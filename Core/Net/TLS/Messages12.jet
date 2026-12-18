@@ -1,0 +1,444 @@
+// Private Core source part: the TLS 1.2 handshake messages the TLS 1.3
+// codec does not cover, the TLS 1.2 hello extension bodies, and what the
+// TLS 1.2 machines hand their transport: the actions they ask of it and
+// the transcript they keep.
+//
+// Written for Jet from the specifications:
+// - TLS 1.2: RFC 5246 section 7.4 (handshake messages: HelloRequest,
+//   Certificate, CertificateRequest, ServerHelloDone, ClientKeyExchange),
+//   section 4.7 (digitally-signed elements), section 7.4.1.4.1 (signature
+//   algorithms), section 7.1 (change_cipher_spec switches a direction to
+//   its pending keys) and section 7.4.9 (handshake_messages: every message
+//   so far, as sent).
+// - ECDHE for TLS 1.2: RFC 8422 section 5.1.2 (ec_point_formats), section
+//   5.4 (ServerKeyExchange: ECParameters with a named curve, the ECPoint,
+//   the signature over both randoms and the parameters), section 5.5
+//   (CertificateRequest certificate types) and section 5.7
+//   (ClientKeyExchange).
+// - Renegotiation indication: RFC 5746 section 3.2 (renegotiation_info).
+// - Extended master secret: RFC 7627 section 5.1 (an empty extension).
+// - DTLS 1.2: RFC 6347 section 4.2.2 (message_seq) and section 4.2.6 (the
+//   handshake hash covers each message with its DTLS header, as if
+//   unfragmented).
+//
+// Every decoder takes one whole handshake message, header included, through
+// msg.body (a wrong type is unexpected_message), and refuses a body that
+// ends early or runs over, or a field outside its length bounds, with
+// decode_error.
+use {
+    core
+    sched: __core_net_tls_schedule
+    record: __core_net_tls_record
+    msg: __core_net_tls_messages
+    wire: __core_net_tls_wire
+}
+
+// ---- what a TLS 1.2 machine asks of its transport ---------------------------
+
+/// One direction's TLS 1.2 keys: the suite, its write key and its fixed
+/// IV (4 bytes for AES-GCM, 12 for ChaCha20-Poly1305).
+Keys12: struct {
+    suite: Int,
+    key: [U8],
+    iv: [U8],
+}
+
+/// One step a TLS 1.2 machine asks of the transport, in order.
+Out12: enum {
+    // A whole handshake message with its 4-byte header.
+    Message([U8]),
+    ChangeCipherSpec,
+    // Seal from the next record on; always right after ChangeCipherSpec.
+    WriteKeys(Keys12),
+    // Read under these once the peer's change_cipher_spec arrives.
+    ReadKeys(Keys12),
+    // A warning alert (no_renegotiation).
+    Warning(Int),
+    // Both Finished messages are through.
+    Done,
+}
+
+/// Runs `outs` on a TLS record layer, wiping the key bytes as they go in.
+/// The caller switched `rl` to TLS 1.2 framing (record.set_tls12) at the
+/// handover.
+apply12: fn(rl: ^record.RecordLayer, outs: ^[Out12]) wire.TLSFailure! {
+    loop i in 0..<outs.len() {
+        if outs[i].in_place() == {
+            .Message(message) -> record.send_handshake(^rl, message)!
+            .ChangeCipherSpec -> record.send_ccs(^rl)
+            .WriteKeys(keys) -> {
+                _: record.set_write_keys12(^rl, keys.suite, keys.key, keys.iv) !! {
+                    wipe_keys12(^keys)
+                    return Err(err)
+                }
+                wipe_keys12(^keys)
+            }
+            .ReadKeys(keys) -> {
+                _: record.set_pending_read_keys12(^rl, keys.suite, keys.key, keys.iv) !! {
+                    wipe_keys12(^keys)
+                    return Err(err)
+                }
+                wipe_keys12(^keys)
+            }
+            .Warning(alert) -> record.send_alert(^rl, wire.ALERT_LEVEL_WARNING, alert)!
+            .Done -> record.set_handshake_done(^rl)
+        }
+    }
+}
+
+wipe_keys12: fn(keys: ^Keys12) {
+    sched.wipe(^keys.key)
+    sched.wipe(^keys.iv)
+}
+
+/// Where a DTLS 1.2 handshake stands at the handover: the transcript so
+/// far in DTLS form (the client's: ClientHello and ServerHello after any
+/// HelloVerifyRequest; the server's: that ClientHello), and the next
+/// message_seq each way.
+DTLS12: struct {
+    transcript: [U8],
+    send_seq: Int,
+    recv_seq: Int,
+}
+
+/// handshake_messages: every handshake message so far, with the DTLS
+/// header in DTLS.
+Transcript12: struct {
+    bytes: [U8],
+    dtls: Bool,
+    send_seq: Int,
+    recv_seq: Int,
+}
+
+/// A transcript that starts with `prefix` (TLS: the hellos so far, as
+/// sent), or with the DTLS state handed over.
+transcript12_new: fn(prefix: [U8], dtls: DTLS12?) -> Transcript12 {
+    if dtls == {
+        .Val(d) -> Transcript12{bytes: d.transcript.copy(), dtls: true, send_seq: d.send_seq, recv_seq: d.recv_seq}
+        None -> Transcript12{bytes: prefix.copy(), dtls: false, send_seq: 0, recv_seq: 0}
+    }
+}
+
+/// Adds a whole message we sent (`sent`) or received; in DTLS with the
+/// next message_seq that way, a zero fragment offset and the whole length.
+transcript12_add: fn(t: ^Transcript12, message: [U8], sent: Bool) {
+    if !t.dtls {
+        wire.put_bytes(^t.bytes, message)
+        return
+    }
+    seq: if sent { t.send_seq } else { t.recv_seq }
+    if sent { t.send_seq += 1 } else { t.recv_seq += 1 }
+    wire.put_bytes(^t.bytes, message.slice(0, wire.HS_HEADER_LEN))
+    wire.put_u16(^t.bytes, seq)
+    wire.put_uint(^t.bytes, 0, 3)
+    wire.put_bytes(^t.bytes, message.slice(1, wire.HS_HEADER_LEN))
+    wire.put_bytes(^t.bytes, message.slice(wire.HS_HEADER_LEN, message.len()))
+}
+
+// ---- messages with an empty body --------------------------------------------
+
+/// HelloRequest (RFC 5246 section 7.4.1.1).
+encode_hello_request: fn() -> [U8] { msg.message(wire.HS_HELLO_REQUEST, [U8]{}) }
+
+decode_hello_request: fn(message: [U8]) wire.TLSFailure! {
+    body: msg.body(message, wire.HS_HELLO_REQUEST, "HelloRequest")!
+    if !wire.done(body) { return Err(wire.malformed("HelloRequest")) }
+}
+
+/// ServerHelloDone (RFC 5246 section 7.4.5).
+encode_server_hello_done: fn() -> [U8] { msg.message(wire.HS_SERVER_HELLO_DONE, [U8]{}) }
+
+decode_server_hello_done: fn(message: [U8]) wire.TLSFailure! {
+    body: msg.body(message, wire.HS_SERVER_HELLO_DONE, "ServerHelloDone")!
+    if !wire.done(body) { return Err(wire.malformed("ServerHelloDone")) }
+}
+
+// ---- Certificate (RFC 5246 section 7.4.2) -----------------------------------
+
+/// The certificate_list, leaf first; each ASN.1Cert<1..2^24-1>.
+encode_certificate12: fn(chain: [[U8]]) -> [U8] {
+    ^body: [U8]{}
+    mark: wire.open_vec(^body, 3)
+    loop der in chain { wire.put_vec(^body, der, 3) }
+    wire.close_vec(^body, mark, 3)
+    msg.message(wire.HS_CERTIFICATE, body)
+}
+
+/// The DER certificates of a TLS 1.2 Certificate, leaf first; an empty list
+/// is a client with no certificate to send.
+decode_certificate12: fn(message: [U8]) -> [[U8]] wire.TLSFailure! {
+    ^body: msg.body(message, wire.HS_CERTIFICATE, "Certificate")!
+    ^list: wire.read_vec(message, ^body, 3) ?? return Err(wire.malformed("Certificate"))
+    if !wire.done(body) { return Err(wire.malformed("Certificate")) }
+    ^chain: [[U8]]{}
+    loop !wire.done(list) {
+        der: wire.read_vec_bytes(message, ^list, 3) ?? return Err(wire.malformed("Certificate"))
+        if der.len() == 0 { return Err(wire.malformed("Certificate")) }
+        chain.push(der)
+    }
+    Ok(chain)
+}
+
+// ---- digitally-signed elements (RFC 5246 section 4.7) -----------------------
+
+// A TLS 1.2 digitally-signed element and CertificateVerify (RFC 5246
+// section 7.4.8) have TLS 1.3's CertificateVerify layout: the 16-bit
+// SignatureAndHashAlgorithm (a SignatureScheme code point) and the
+// signature<0..2^16-1>; msg.encode_certificate_verify and
+// msg.decode_certificate_verify serve both versions.
+
+put_signed: fn(out: ^[U8], signed: msg.CertificateVerify) {
+    wire.put_u16(^out, signed.scheme)
+    wire.put_vec(^out, signed.signature, 2)
+}
+
+read_signed: fn(message: [U8], r: ^wire.Reader, what: String) -> msg.CertificateVerify wire.TLSFailure! {
+    scheme: wire.read_u16(message, ^r) ?? return Err(wire.malformed(what))
+    signature: wire.read_vec_bytes(message, ^r, 2) ?? return Err(wire.malformed(what))
+    if signature.len() == 0 { return Err(wire.malformed(what)) }
+    Ok(msg.CertificateVerify{scheme: scheme, signature: signature})
+}
+
+// ---- ServerKeyExchange, ECDHE (RFC 8422 section 5.4) ------------------------
+
+/// ServerECDHParams with a named curve and the server's signature over
+/// them.
+ServerKeyExchange12: struct {
+    group: Int,
+    public: [U8],
+    signed: msg.CertificateVerify,
+}
+
+/// ServerECDHParams: curve_type named_curve, the NamedCurve and the
+/// ECPoint<1..2^8-1>.
+ecdh_params: fn(group: Int, public: [U8]) -> [U8] {
+    ^out: [U8]{}
+    wire.put_u8(^out, wire.EC_CURVE_TYPE_NAMED)
+    wire.put_u16(^out, group)
+    wire.put_vec(^out, public, 1)
+    out
+}
+
+/// What the ServerKeyExchange signature covers: ClientHello.random,
+/// ServerHello.random and the ServerECDHParams.
+server_params_content: fn(client_random: [U8], server_random: [U8], group: Int, public: [U8]) -> [U8] {
+    ^out: client_random.copy()
+    wire.put_bytes(^out, server_random)
+    wire.put_bytes(^out, ecdh_params(group, public))
+    out
+}
+
+encode_server_key_exchange12: fn(ske: ServerKeyExchange12) -> [U8] {
+    ^body: ecdh_params(ske.group, ske.public)
+    put_signed(^body, ske.signed)
+    msg.message(wire.HS_SERVER_KEY_EXCHANGE, body)
+}
+
+/// A curve type other than named_curve is illegal_parameter (this engine
+/// offers only named curves); an empty point is decode_error.
+decode_server_key_exchange12: fn(message: [U8]) -> ServerKeyExchange12 wire.TLSFailure! {
+    what: "ServerKeyExchange"
+    ^body: msg.body(message, wire.HS_SERVER_KEY_EXCHANGE, what)!
+    curve_type: wire.read_u8(message, ^body) ?? return Err(wire.malformed(what))
+    if curve_type != wire.EC_CURVE_TYPE_NAMED { return Err(wire.failure(wire.ALERT_ILLEGAL_PARAMETER, "the server's ECDH parameters do not name a curve")) }
+    group: wire.read_u16(message, ^body) ?? return Err(wire.malformed(what))
+    public: wire.read_vec_bytes(message, ^body, 1) ?? return Err(wire.malformed(what))
+    if public.len() == 0 { return Err(wire.malformed(what)) }
+    signed: read_signed(message, ^body, what)!
+    if !wire.done(body) { return Err(wire.malformed(what)) }
+    Ok(ServerKeyExchange12{group: group, public: public, signed: signed})
+}
+
+// ---- ClientKeyExchange, ECDHE (RFC 8422 section 5.7) ------------------------
+
+/// ClientECDiffieHellmanPublic: the explicit ecdh_Yc<1..2^8-1>.
+encode_client_key_exchange12: fn(public: [U8]) -> [U8] {
+    ^body: [U8]{}
+    wire.put_vec(^body, public, 1)
+    msg.message(wire.HS_CLIENT_KEY_EXCHANGE, body)
+}
+
+decode_client_key_exchange12: fn(message: [U8]) -> [U8] wire.TLSFailure! {
+    ^body: msg.body(message, wire.HS_CLIENT_KEY_EXCHANGE, "ClientKeyExchange")!
+    public: wire.read_vec_bytes(message, ^body, 1) ?? return Err(wire.malformed("ClientKeyExchange"))
+    if public.len() == 0 || !wire.done(body) { return Err(wire.malformed("ClientKeyExchange")) }
+    Ok(public)
+}
+
+// ---- CertificateRequest (RFC 5246 section 7.4.4) ----------------------------
+
+/// The certificate types<1..2^8-1>, signature schemes<2..2^16-2> and
+/// DistinguishedNames<0..2^16-1> (each <1..2^16-1>) a server asks for.
+CertificateRequest12: struct {
+    types: [Int],
+    schemes: [Int],
+    authorities: [[U8]],
+}
+
+encode_certificate_request12: fn(request: CertificateRequest12) -> [U8] {
+    ^body: [U8]{}
+    wire.put_u8(^body, request.types.len())
+    loop t in request.types { wire.put_u8(^body, t) }
+    wire.put_u16(^body, 2 * request.schemes.len())
+    loop s in request.schemes { wire.put_u16(^body, s) }
+    mark: wire.open_vec(^body, 2)
+    loop name in request.authorities { wire.put_vec(^body, name, 2) }
+    wire.close_vec(^body, mark, 2)
+    msg.message(wire.HS_CERTIFICATE_REQUEST, body)
+}
+
+decode_certificate_request12: fn(message: [U8]) -> CertificateRequest12 wire.TLSFailure! {
+    what: "CertificateRequest"
+    ^body: msg.body(message, wire.HS_CERTIFICATE_REQUEST, what)!
+    ^type_list: wire.read_vec(message, ^body, 1) ?? return Err(wire.malformed(what))
+    if wire.done(type_list) { return Err(wire.malformed(what)) }
+    ^types: [Int]{}
+    loop !wire.done(type_list) { types.push(wire.read_u8(message, ^type_list) ?? return Err(wire.malformed(what))) }
+    schemes: wire.read_u16_list(message, ^body, 2) ?? return Err(wire.malformed(what))
+    ^names: wire.read_vec(message, ^body, 2) ?? return Err(wire.malformed(what))
+    ^authorities: [[U8]]{}
+    loop !wire.done(names) {
+        name: wire.read_vec_bytes(message, ^names, 2) ?? return Err(wire.malformed(what))
+        if name.len() == 0 { return Err(wire.malformed(what)) }
+        authorities.push(name)
+    }
+    if !wire.done(body) { return Err(wire.malformed(what)) }
+    Ok(CertificateRequest12{types: types, schemes: schemes, authorities: authorities})
+}
+
+// ---- hello extension bodies -------------------------------------------------
+
+/// renegotiation_info for an initial handshake: an empty
+/// renegotiated_connection<0..255> (RFC 5746 section 3.4, 3.6).
+initial_renegotiation_info: fn() -> [U8] { [U8]{0} }
+
+/// Whether a renegotiation_info body is the initial handshake's; any other
+/// is handshake_failure for the caller (RFC 5746 section 3.4, 3.6).
+renegotiation_info_initial: fn(body: [U8]) -> Bool { body.len() == 1 && body[0] == U8{0} }
+
+/// ec_point_formats offering the uncompressed form alone (RFC 8422 section
+/// 5.1.2).
+ec_point_formats_body: fn() -> [U8] { [U8]{1, U8{wire.EC_POINT_FORMAT_UNCOMPRESSED}} }
+
+/// Whether an ec_point_formats body is well formed and holds the
+/// uncompressed form, which RFC 8422 section 5.1.2 requires; None when
+/// malformed.
+ec_point_formats_uncompressed: fn(body: [U8]) -> Bool? {
+    ^r: wire.reader(body)
+    ^list: wire.read_vec(body, ^r, 1) ?? return None
+    if wire.done(list) || !wire.done(r) { return None }
+    ^found: false
+    loop !wire.done(list) {
+        format: wire.read_u8(body, ^list) ?? return None
+        if format == wire.EC_POINT_FORMAT_UNCOMPRESSED { found = true }
+    }
+    Val(found)
+}
+
+/// extended_master_secret's body is empty (RFC 7627 section 5.1).
+extended_master_secret_valid: fn(body: [U8]) -> Bool { body.len() == 0 }
+
+/// Adds the extensions a ClientHello that also allows TLS 1.2 carries:
+/// ec_point_formats (RFC 8422 section 5.1.2), extended_master_secret (RFC
+/// 7627 section 5.1) and the initial renegotiation_info (RFC 5746 section
+/// 3.4), which this engine's TLS 1.2 handshake requires back.
+offer12: fn(hello: ^msg.ClientHello) {
+    hello.extensions.push(wire.EXT_EC_POINT_FORMATS)
+    hello.others.push(msg.RawExtension{kind: wire.EXT_EC_POINT_FORMATS, body: ec_point_formats_body()})
+    hello.extensions.push(wire.EXT_EXTENDED_MASTER_SECRET)
+    hello.others.push(msg.RawExtension{kind: wire.EXT_EXTENDED_MASTER_SECRET, body: [U8]{}})
+    hello.extensions.push(wire.EXT_RENEGOTIATION_INFO)
+    hello.others.push(msg.RawExtension{kind: wire.EXT_RENEGOTIATION_INFO, body: initial_renegotiation_info()})
+}
+
+// ---- tests ------------------------------------------------------------------
+
+// For the tests: the alert a decoder of message type `kind` refuses
+// `message` with; -1 when it decodes.
+refusal: fn(kind: Int, message: [U8]) -> Int {
+    if kind == wire.HS_SERVER_KEY_EXCHANGE {
+        return if decode_server_key_exchange12(message) == {
+            .Ok(_) -> -1
+            .Err(e) -> e.alert
+        }
+    }
+    if kind == wire.HS_CLIENT_KEY_EXCHANGE {
+        return if decode_client_key_exchange12(message) == {
+            .Ok(_) -> -1
+            .Err(e) -> e.alert
+        }
+    }
+    if kind == wire.HS_CERTIFICATE {
+        return if decode_certificate12(message) == {
+            .Ok(_) -> -1
+            .Err(e) -> e.alert
+        }
+    }
+    if kind == wire.HS_CERTIFICATE_REQUEST {
+        return if decode_certificate_request12(message) == {
+            .Ok(_) -> -1
+            .Err(e) -> e.alert
+        }
+    }
+    if decode_server_hello_done(message) == {
+        .Ok(_) -> -1
+        .Err(e) -> e.alert
+    }
+}
+
+#Test("A TLS 1.2 ECDHE ServerKeyExchange and ClientKeyExchange round-trip in RFC 8422's wire form") {
+    public: wire.unhex("04aabbcc")
+    ske: ServerKeyExchange12{group: wire.GROUP_SECP256R1, public: public.copy(), signed: msg.CertificateVerify{scheme: wire.SIG_ECDSA_SECP256R1_SHA256, signature: wire.unhex("3006020101020101")}}
+    encoded: encode_server_key_exchange12(ske)
+    assert_eq(encoded, wire.unhex("0c0000140300170404aabbcc040300083006020101020101"))
+    back: decode_server_key_exchange12(encoded) !! panic("{err:Debug}")
+    assert_eq(back.group, wire.GROUP_SECP256R1)
+    assert_eq(back.public, public)
+    assert_eq(back.signed.scheme, wire.SIG_ECDSA_SECP256R1_SHA256)
+    assert_eq(back.signed.signature, wire.unhex("3006020101020101"))
+    assert_eq(server_params_content(wire.unhex("01"), wire.unhex("02"), wire.GROUP_X25519, wire.unhex("09")), wire.unhex("010203001d0109"))
+    // An explicit curve (type 1) is refused; a cut message is decode_error.
+    ^explicit: encoded.copy()
+    explicit[4] = U8{1}
+    assert_eq(refusal(wire.HS_SERVER_KEY_EXCHANGE, explicit), wire.ALERT_ILLEGAL_PARAMETER)
+    assert_eq(refusal(wire.HS_SERVER_KEY_EXCHANGE, encoded.slice(0, 10)), wire.ALERT_DECODE_ERROR)
+    cke: encode_client_key_exchange12(public)
+    assert_eq(cke, wire.unhex("100000050404aabbcc"))
+    assert_eq(decode_client_key_exchange12(cke) !! panic("{err:Debug}"), public)
+    assert_eq(refusal(wire.HS_CLIENT_KEY_EXCHANGE, wire.unhex("1000000100")), wire.ALERT_DECODE_ERROR)
+}
+
+#Test("Certificate, CertificateRequest and ServerHelloDone round-trip and refuse bad lengths") {
+    chain: [[U8]]{wire.unhex("3001"), wire.unhex("300203")}
+    cert: encode_certificate12(chain)
+    assert_eq(cert, wire.unhex("0b00000e00000b0000023001000003300203"))
+    assert_eq(decode_certificate12(cert) !! panic("{err:Debug}"), chain)
+    assert_eq((decode_certificate12(encode_certificate12([[U8]]{})) !! panic("{err:Debug}")).len(), 0)
+    // An empty ASN.1Cert is outside its <1..2^24-1> bounds.
+    assert_eq(refusal(wire.HS_CERTIFICATE, wire.unhex("0b000006000003000000")), wire.ALERT_DECODE_ERROR)
+    request: CertificateRequest12{types: [Int]{wire.CERT_TYPE_RSA_SIGN, wire.CERT_TYPE_ECDSA_SIGN}, schemes: [Int]{wire.SIG_ECDSA_SECP256R1_SHA256, wire.SIG_RSA_PSS_RSAE_SHA256}, authorities: [[U8]]{wire.unhex("3000")}}
+    encoded: encode_certificate_request12(request)
+    assert_eq(encoded, wire.unhex("0d00000f020140000404030804000400023000"))
+    back: decode_certificate_request12(encoded) !! panic("{err:Debug}")
+    assert_eq(back.types, request.types)
+    assert_eq(back.schemes, request.schemes)
+    assert_eq(back.authorities, request.authorities)
+    assert_eq(refusal(wire.HS_CERTIFICATE_REQUEST, wire.unhex("0d0000050000000000")), wire.ALERT_DECODE_ERROR)
+    assert_eq(encode_server_hello_done(), wire.unhex("0e000000"))
+    assert_eq(refusal(wire.HS_SERVER_HELLO_DONE, encode_server_hello_done()), -1)
+    assert_eq(refusal(wire.HS_SERVER_HELLO_DONE, wire.unhex("0e00000100")), wire.ALERT_DECODE_ERROR)
+    assert_eq(refusal(wire.HS_SERVER_HELLO_DONE, wire.unhex("0d000000")), wire.ALERT_UNEXPECTED_MESSAGE)
+}
+
+#Test("The TLS 1.2 hello extension bodies accept the initial forms only") {
+    assert(renegotiation_info_initial(initial_renegotiation_info()))
+    assert(!renegotiation_info_initial(wire.unhex("0c000102030405060708090a0b")))
+    assert(!renegotiation_info_initial([U8]{}))
+    assert(ec_point_formats_uncompressed(ec_point_formats_body()) == Val(true))
+    assert(ec_point_formats_uncompressed(wire.unhex("020100")) == Val(true))
+    assert(ec_point_formats_uncompressed(wire.unhex("0101")) == Val(false))
+    assert(ec_point_formats_uncompressed(wire.unhex("00")) == None)
+    assert(ec_point_formats_uncompressed(wire.unhex("0200")) == None)
+    assert(extended_master_secret_valid([U8]{}))
+    assert(!extended_master_secret_valid([U8]{0}))
+}

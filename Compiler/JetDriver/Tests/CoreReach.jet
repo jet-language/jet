@@ -4,95 +4,68 @@
 // module, so every tier sees the same closed program.
 use {
     fs: core.files
-    jet_driver.[
-        JET_DRIVER_MEMBER_ROUTES,
-        JET_DRIVER_ROUTED_MODULES,
-        JET_DRIVER_SOURCE_ROUTES,
-        JetDriverAuthorizedSourceFile,
-        JetDriverAuthorizedSourceRoot,
-        JetDriverAuthorizedSourceSnapshot,
-        JetDriverCompileMode,
-        JetDriverCompileRequest,
-        JetDriverCoreSource,
-        JetDriverLoadResult,
-        JetDriverLoadedModule,
-        JetDriverParseJob,
-        JetDriverParseJobKind,
-        JetDriverScopedImport,
-        jet_driver_blank_bytes,
-        jet_driver_core_route,
-        jet_driver_core_routes,
-        jet_driver_core_text,
-        jet_driver_has_errors,
-        jet_driver_load,
-        jet_driver_parse_one,
-        jet_driver_reach,
-        jet_driver_reach_admit,
-        jet_driver_reach_defer,
-        jet_driver_reach_drain,
-        jet_driver_reach_global,
-        jet_driver_reach_item_name,
-        jet_driver_reach_parse_source,
-        jet_driver_reach_strip,
-        jet_driver_reach_wants,
-        jet_driver_reach_word,
-        jet_driver_scoped_imports,
-    ]
-    jet_cli.[jet_cli_driver_request]
-    jet_foundation.[CORE_SOURCE_OWNED_ROWS, Func, ModuleID, NameTable, compiler_threads_single, name_text]
+    core_reach: jet_driver.core_reach
+    shared5: jet_cli.shared5
+    foundation: jet_foundation.common
+}
+use {
+    names_mod: jet_foundation.names
+    remap: jet_foundation.remap
+    shared4: jet_driver.shared4
+    source_parsing: jet_driver.source_parsing
+    threads_mod: jet_foundation.threads
 }
 
 // A check request for the one user file `source`, with no Core sources yet.
-reach_test_request: fn(source: String) -> JetDriverCompileRequest {
-    snapshot: JetDriverAuthorizedSourceSnapshot{
-        roots: [JetDriverAuthorizedSourceRoot]{
-            JetDriverAuthorizedSourceRoot{
+reach_test_request: fn(source: String) -> shared4.CompileRequest {
+    snapshot: shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{
+            shared4.AuthorizedSourceRoot{
                 canonical_path: "/reach-fixture",
                 identity: "reach-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/reach-fixture/main.jet", relative_path: "main.jet", identity: "reach-file", source: source.copy()}},
-                foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
+                files: [shared4.AuthorizedSourceFile]{shared4.AuthorizedSourceFile{path: "/reach-fixture/main.jet", relative_path: "main.jet", identity: "reach-file", source: source.copy()}},
             },
         },
         entry_root_identity: "reach-root",
         entry_path: "/reach-fixture/main.jet",
     }
-    jet_cli_driver_request(snapshot, [JetDriverCoreSource]{}, Val(1), JetDriverCompileMode.Check)
+    shared5.driver_request(snapshot, [shared4.CoreSource]{}, Val(1), shared4.CompileMode.Check)
 }
 
 // The load of `source` beside the Core module `core.devtools`, whose text is
 // `owner`, and its cataloged part `__core_devtools_table`.
-reach_test_load_owner: fn(source: String, owner: String) -> JetDriverLoadResult Err! {
+reach_test_load_owner: fn(source: String, owner: String) -> shared4.LoadResult Err! {
     ^request: reach_test_request(source)
-    request.core_sources = [JetDriverCoreSource]{
-        {module_name: "core.devtools", alias: "core_devtools", path: "Core/devtools-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text(owner)},
-        {module_name: "__core_devtools_table", alias: "__core_devtools_table", path: "Core/devtools-reach-table.jet", owner: "core.devtools", owned_members: [String]{}, runtime: false, text: jet_driver_core_text("value: fn() -> Int {{ 7 }}\n")},
+    request.core_sources = [shared4.CoreSource]{
+        {module_name: "core.devtools", alias: "core_devtools", path: "Core/devtools-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text(owner)},
+        {module_name: "__core_devtools_table", alias: "__core_devtools_table", path: "Core/devtools-reach-table.jet", owner: "core.devtools", owned_members: [String]{}, runtime: false, text: shared4.core_text("value: fn() -> Int {{ 7 }}\n")},
     }
-    jet_driver_load(request)!
+    shared4.load2(request)!
 }
 
-reach_test_load: fn(source: String) -> JetDriverLoadResult Err! {
+reach_test_load: fn(source: String) -> shared4.LoadResult Err! {
     // `lookup` is the only code that names the table part; a comment naming
     // it reaches nothing.
     owner: "use {{\n    table: __core_devtools_table\n}}\n\nplain: fn() -> Int {{ 1 }}\n\n// lookup reads table.value\nlookup: fn() -> Int {{ table.value() }}\n"
     load: reach_test_load_owner(source, owner)!
-    assert(load.complete && !jet_driver_has_errors(load.diagnostics))
+    assert(load.complete && !shared4.has_errors2(load.diagnostics))
     load
 }
 
-reach_test_has_module: fn(load: JetDriverLoadResult, module_name: String) -> Bool {
+reach_test_has_module: fn(load: shared4.LoadResult, module_name: String) -> Bool {
     loop module_row in load.modules {
         if module_row.module_name == module_name { return true }
     }
     false
 }
 
-reach_test_functions: fn(load: JetDriverLoadResult, module_name: String) -> [String] {
+reach_test_functions: fn(load: shared4.LoadResult, module_name: String) -> [String] {
     ^names: [String]{}
     loop module_row in load.modules {
         if module_row.module_name != module_name { skip }
         loop item in module_row.program.items {
-            if item == .Func(value) { names.push(name_text(load.compilation_names, value.name)) }
+            if item == .Func(value) { names.push(names_mod.name_text(load.compilation_names, value.name)) }
         }
     }
     names
@@ -132,17 +105,17 @@ reach_test_functions: fn(load: JetDriverLoadResult, module_name: String) -> [Str
 // The load of `source` beside `core.devtools`, which uses the runtime unit
 // `core.devtools.runtime.kernel`; the kernel's `lookup` alone reads the
 // runtime unit `core.devtools.runtime.table`.
-reach_test_load_runtime: fn(source: String) -> JetDriverLoadResult Err! {
+reach_test_load_runtime: fn(source: String) -> shared4.LoadResult Err! {
     ^request: reach_test_request(source)
     owner: "use {{\n    kernel: core.devtools.runtime.kernel\n}}\n\nplain: fn() -> Int {{ kernel.plain() }}\n\nlookup: fn() -> Int {{ kernel.lookup() }}\n"
     kernel: "use {{\n    table: core.devtools.runtime.table\n}}\n\nplain: fn() -> Int {{ 1 }}\n\nlookup: fn() -> Int {{ table.value() }}\n"
-    request.core_sources = [JetDriverCoreSource]{
-        {module_name: "core.devtools", alias: "core_devtools", path: "Core/devtools-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text(owner)},
-        {module_name: "core.devtools.runtime.kernel", alias: "__core_devtools_runtime_kernel", path: "Core/Devtools/Runtime/Kernel.jet", owner: "", owned_members: [String]{}, runtime: true, text: jet_driver_core_text(kernel)},
-        {module_name: "core.devtools.runtime.table", alias: "__core_devtools_runtime_table", path: "Core/Devtools/Runtime/Table.jet", owner: "", owned_members: [String]{}, runtime: true, text: jet_driver_core_text("value: fn() -> Int {{ 7 }}\n")},
+    request.core_sources = [shared4.CoreSource]{
+        {module_name: "core.devtools", alias: "core_devtools", path: "Core/devtools-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text(owner)},
+        {module_name: "core.devtools.runtime.kernel", alias: "__core_devtools_runtime_kernel", path: "Core/Devtools/Runtime/Kernel.jet", owner: "", owned_members: [String]{}, runtime: true, text: shared4.core_text(kernel)},
+        {module_name: "core.devtools.runtime.table", alias: "__core_devtools_runtime_table", path: "Core/Devtools/Runtime/Table.jet", owner: "", owned_members: [String]{}, runtime: true, text: shared4.core_text("value: fn() -> Int {{ 7 }}\n")},
     }
-    load: jet_driver_load(request)!
-    assert(load.complete && !jet_driver_has_errors(load.diagnostics))
+    load: shared4.load2(request)!
+    assert(load.complete && !shared4.has_errors2(load.diagnostics))
     load
 }
 
@@ -155,12 +128,12 @@ reach_test_load_runtime: fn(source: String) -> JetDriverLoadResult Err! {
     assert_eq(reach_test_functions(lookup, "core.devtools.runtime.kernel"), [String]{"lookup"})
 }
 
-reach_test_constants: fn(load: JetDriverLoadResult, module_name: String) -> [String] {
+reach_test_constants: fn(load: shared4.LoadResult, module_name: String) -> [String] {
     ^names: [String]{}
     loop module_row in load.modules {
         if module_row.module_name != module_name { skip }
         loop item in module_row.program.items {
-            if item == .Const(value) { names.push(name_text(load.compilation_names, value.name)) }
+            if item == .Const(value) { names.push(names_mod.name_text(load.compilation_names, value.name)) }
         }
     }
     names
@@ -169,7 +142,7 @@ reach_test_constants: fn(load: JetDriverLoadResult, module_name: String) -> [Str
 #Test("an unreached Core constant leaves its module with the declarations that name it") {
     owner: "plain: fn() -> Int {{ 1 }}\n\nLIMIT: 3\n\nlimited: fn() -> Int {{ LIMIT }}\n"
     plain: reach_test_load_owner("use tools: core.devtools\nrun: fn() {{ print(tools.plain()) }}\n", owner)!
-    assert(plain.complete && !jet_driver_has_errors(plain.diagnostics))
+    assert(plain.complete && !shared4.has_errors2(plain.diagnostics))
     assert_eq(reach_test_constants(plain, "core.devtools"), [String]{})
     assert_eq(reach_test_functions(plain, "core.devtools"), [String]{"plain"})
     limited: reach_test_load_owner("use tools: core.devtools\nrun: fn() {{ print(tools.limited()) }}\n", owner)!
@@ -185,17 +158,17 @@ reach_test_constants: fn(load: JetDriverLoadResult, module_name: String) -> [Str
     assert_eq(reach_test_constants(exact, "core.devtools"), [String]{})
 }
 
-// The load of `source` beside `core.devtools`, whose `magnitude` alone calls
-// `.abs` (a core.math receiver demand), and `core.math`.
-reach_test_load_demand: fn(source: String) -> JetDriverLoadResult Err! {
+// The Core owner calls math and cursor adapters from separate functions.
+reach_test_load_demand: fn(source: String) -> shared4.LoadResult Err! {
     ^request: reach_test_request(source)
-    owner: "plain: fn() -> Int {{ 1 }}\n\nmagnitude: fn(x: Int) -> Int {{ x.abs() }}\n"
-    request.core_sources = [JetDriverCoreSource]{
-        {module_name: "core.devtools", alias: "core_devtools", path: "Core/devtools-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text(owner)},
-        {module_name: "core.math", alias: "core_math", path: "Core/math-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text("two: fn() -> Int {{ 2 }}\n")},
+    owner: "plain: fn() -> Int {{ 1 }}\n\nmagnitude: fn(x: Int) -> Int {{ x.abs() }}\n\nprefix: fn(xs: [Int]) -> [Int] {{ xs.take(1).to_list() }}\n\npairs: fn(xs: [Int]) {{ print(zip(xs, xs).to_list()) }}\n"
+    request.core_sources = [shared4.CoreSource]{
+        {module_name: "core.devtools", alias: "core_devtools", path: "Core/devtools-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text(owner)},
+        {module_name: "core.math", alias: "core_math", path: "Core/math-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text("two: fn() -> Int {{ 2 }}\n")},
+        {module_name: "core.collections.iter", alias: "core_collections_iter", path: "Core/iter-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text("cursor: fn() -> Int {{ 2 }}\n")},
     }
-    load: jet_driver_load(request)!
-    assert(load.complete && !jet_driver_has_errors(load.diagnostics))
+    load: shared4.load2(request)!
+    assert(load.complete && !shared4.has_errors2(load.diagnostics))
     load
 }
 
@@ -208,15 +181,43 @@ reach_test_load_demand: fn(source: String) -> JetDriverLoadResult Err! {
     assert_eq(reach_test_functions(magnitude, "core.devtools"), [String]{"magnitude"})
 }
 
+#Test("only reached Core calls demand the cursor module, for both methods and free calls") {
+    plain: reach_test_load_demand("use tools: core.devtools\nrun: fn() {{ print(tools.plain()) }}\n")!
+    assert(!reach_test_has_module(plain, "core.collections.iter"))
+    prefix: reach_test_load_demand("use tools: core.devtools\nrun: fn() {{ print(tools.prefix([1])) }}\n")!
+    assert(reach_test_has_module(prefix, "core.collections.iter"))
+    pairs: reach_test_load_demand("use tools: core.devtools\nrun: fn() {{ tools.pairs([1]) }}\n")!
+    assert(reach_test_has_module(pairs, "core.collections.iter"))
+}
+
+#Test("the runtime loads explicit imports but a handle signature does not load its Core methods") {
+    ^request: reach_test_request("use m: core.math\nrelay: fn(rx: Receiver<Int>) -> Receiver<Int> {{ rx }}\nrun: fn() {{ print(m.plain()) }}\n")
+    request.mode = shared4.CompileMode.Doc
+    request.core_sources = [shared4.CoreSource]{
+        {module_name: "core.math", alias: "core_math", path: "Core/reach-math.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text("plain: fn() -> Int {{ 1 }}\n")},
+        {module_name: "core.tasks", alias: "core_tasks", path: "Core/reach-tasks.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text("plain: fn() -> Int {{ 2 }}\n")},
+    }
+    request.runtime_library = true
+    library: shared4.load2(request)!
+    assert(library.complete && !shared4.has_errors2(library.diagnostics))
+    assert(reach_test_has_module(library, "core.math"))
+    assert(!reach_test_has_module(library, "core.tasks"))
+
+    request.runtime_library = false
+    ordinary: shared4.load2(request)!
+    assert(ordinary.complete && !shared4.has_errors2(ordinary.diagnostics))
+    assert(reach_test_has_module(ordinary, "core.tasks"))
+}
+
 // The load of `source` beside the one Core module `module_name`, whose text
 // is `text` and whose cutover members are `owned`.
-reach_test_load_module: fn(source: String, module_name: String, owned: [String], text: String) -> JetDriverLoadResult Err! {
+reach_test_load_module: fn(source: String, module_name: String, owned: [String], text: String) -> shared4.LoadResult Err! {
     ^request: reach_test_request(source)
-    request.core_sources = [JetDriverCoreSource]{
-        {module_name: module_name.copy(), alias: module_name.replace(".", "_"), path: "Core/reach-module.jet", owner: "", owned_members: owned.copy(), runtime: false, text: jet_driver_core_text(text)},
+    request.core_sources = [shared4.CoreSource]{
+        {module_name: module_name.copy(), alias: module_name.replace(".", "_"), path: "Core/reach-module.jet", owner: "", owned_members: owned.copy(), runtime: false, text: shared4.core_text(text)},
     }
-    load: jet_driver_load(request)!
-    assert(load.complete && !jet_driver_has_errors(load.diagnostics))
+    load: shared4.load2(request)!
+    assert(load.complete && !shared4.has_errors2(load.diagnostics))
     load
 }
 
@@ -264,8 +265,8 @@ reach_test_read: fn(path: String) -> String {
     ^files: [String]{}
     reach_test_sources("Compiler", ^files)
     ^failures: [String]{}
-    loop module_name in JET_DRIVER_ROUTED_MODULES {
-        routes: jet_driver_core_routes(module_name)
+    loop module_name in core_reach.ROUTED_MODULES {
+        routes: shared4.core_routes(module_name)
         loop path in files {
             if !path.contains("/Source/") { skip }
             text: reach_test_read(path)
@@ -280,7 +281,7 @@ reach_test_read: fn(path: String) -> String {
                     if between != "," && between != ",name:" && between != ",member:" { skip }
                     route: parts[index + 2]
                     if !route.starts_with("__") { skip }
-                    if !jet_driver_core_route(routes, route) { failures.push("{path}: {route}") }
+                    if !core_reach.core_route(routes, route) { failures.push("{path}: {route}") }
                 }
             }
         }
@@ -293,7 +294,7 @@ reach_test_read: fn(path: String) -> String {
 
 #Test("a unit's spellings come from its code tokens: a string spells only its interpolations, and comments spell nothing") {
     source: "plain: fn() -> Int {{ other.value() }}\n\n// hidden\nLABEL: \"{{named}} quiet.text 9lives\"\n"
-    parsed: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: source, module_name: "core.devtools", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
+    parsed: source_parsing.parse_one(shared4.ParseJob{kind: source_parsing.ParseJobKind.Core, text: source, module_name: "core.devtools", owned_members: [String]{}, runtime: false, tested: false}, threads_mod.compiler_threads_single())!
     words: parsed.words ?? panic("a Core unit has words")
     // One row per name that reaches a lazy declaration, then the rest, which
     // is empty. A constant is reached by its lowercase spelling too, and
@@ -313,24 +314,24 @@ reach_test_read: fn(path: String) -> String {
 // admitted to a reach alone with its import deferred; then reached code
 // spells `reached`, the load follows the import if reached code wants it,
 // and the reach strips the module.
-reach_test_strip: fn(reached: String) -> JetDriverLoadedModule Err! {
+reach_test_strip: fn(reached: String) -> shared4.LoadedModule Err! {
     owner: "use {{\n    table: __core_devtools_table\n}}\n\nplain: fn() -> Int {{ 1 }}\n\nlookup: fn() -> Int {{ table.value() }}\n"
-    parsed: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: owner, module_name: "core.devtools", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
+    parsed: source_parsing.parse_one(shared4.ParseJob{kind: source_parsing.ParseJobKind.Core, text: owner, module_name: "core.devtools", owned_members: [String]{}, runtime: false, tested: false}, threads_mod.compiler_threads_single())!
     words: parsed.words.move() ?? panic("a Core unit has words")
-    ^reach: jet_driver_reach(true)
-    unit: jet_driver_reach_admit(parsed.parsed.names, ^reach, 0, "core.devtools", words.move(), parsed.parsed.program.imports, false)
-    ^scoped: [JetDriverScopedImport]{}
-    jet_driver_scoped_imports(parsed.parsed.names, parsed.parsed.program.imports, parsed.parsed.program.items, "", true, ^scoped)
-    loop row in scoped { jet_driver_reach_defer(parsed.parsed.names, ^reach, unit, row) }
-    word: jet_driver_reach_word(^reach, reached)
-    jet_driver_reach_global(^reach, word)
-    jet_driver_reach_drain(^reach)
-    assert_eq(jet_driver_reach_wants(reach, 0), reached == "lookup")
+    ^reach: shared4.reach2(true)
+    unit: shared4.reach_admit(parsed.parsed.names, ^reach, 0, "core.devtools", words.move(), parsed.parsed.program.imports, false)
+    ^scoped: [shared4.ScopedImport]{}
+    shared4.scoped_imports2(parsed.parsed.names, parsed.parsed.program.imports, parsed.parsed.program.items, "", true, ^scoped)
+    loop row in scoped { shared4.reach_defer(parsed.parsed.names, ^reach, unit, row) }
+    word: shared4.reach_word(^reach, reached)
+    shared4.reach_global(^reach, word)
+    core_reach.reach_drain(^reach)
+    assert_eq(shared4.reach_wants(reach, 0), reached == "lookup")
     // As the load does (Loader.jet): a wanted import's module loads, and
     // the import is followed.
-    if jet_driver_reach_wants(reach, 0) { reach.edges[0].followed = true }
-    ^modules: [JetDriverLoadedModule]{JetDriverLoadedModule{source_unit_index: 0, source_identity: "reach:core.devtools", package_identity: "core", module_identity: ModuleID{id: 0}, module_name: "core.devtools", program: parsed.parsed.program.move()}}
-    jet_driver_reach_strip(parsed.parsed.names, reach, ^modules)
+    if shared4.reach_wants(reach, 0) { reach.edges[0].followed = true }
+    ^modules: [shared4.LoadedModule]{shared4.LoadedModule{source_unit_index: 0, source_identity: "reach:core.devtools", package_identity: "core", module_identity: names_mod.ModuleID{id: 0}, module_name: "core.devtools", program: parsed.parsed.program.move()}}
+    shared4.reach_strip(parsed.parsed.names, reach, ^modules)
     modules.pop() ?? panic("the reach strips the one module")
 }
 
@@ -347,15 +348,15 @@ reach_test_strip: fn(reached: String) -> JetDriverLoadedModule Err! {
 
 #Test("a Core unit follows its import once a reached marker spells the import's library part") {
     owner: "use {{\n    table: __core_devtools_table\n}}\n\n#Table.Probe marked: fn() -> Int {{ 1 }}\n"
-    parsed: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: owner, module_name: "core.devtools", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
+    parsed: source_parsing.parse_one(shared4.ParseJob{kind: source_parsing.ParseJobKind.Core, text: owner, module_name: "core.devtools", owned_members: [String]{}, runtime: false, tested: false}, threads_mod.compiler_threads_single())!
     words: parsed.words.move() ?? panic("a Core unit has words")
-    ^reach: jet_driver_reach(true)
-    unit: jet_driver_reach_admit(parsed.parsed.names, ^reach, 0, "core.devtools", words.move(), parsed.parsed.program.imports, false)
-    ^scoped: [JetDriverScopedImport]{}
-    jet_driver_scoped_imports(parsed.parsed.names, parsed.parsed.program.imports, parsed.parsed.program.items, "", true, ^scoped)
-    loop row in scoped { jet_driver_reach_defer(parsed.parsed.names, ^reach, unit, row) }
-    jet_driver_reach_drain(^reach)
-    assert(jet_driver_reach_wants(reach, 0), "the marker `#Table.Probe` wants the import `table`")
+    ^reach: shared4.reach2(true)
+    unit: shared4.reach_admit(parsed.parsed.names, ^reach, 0, "core.devtools", words.move(), parsed.parsed.program.imports, false)
+    ^scoped: [shared4.ScopedImport]{}
+    shared4.scoped_imports2(parsed.parsed.names, parsed.parsed.program.imports, parsed.parsed.program.items, "", true, ^scoped)
+    loop row in scoped { shared4.reach_defer(parsed.parsed.names, ^reach, unit, row) }
+    core_reach.reach_drain(^reach)
+    assert(shared4.reach_wants(reach, 0), "the marker `#Table.Probe` wants the import `table`")
 }
 
 // `eprint` is a source route of core.term and `progress` one of its
@@ -368,8 +369,8 @@ reach_test_strip: fn(reached: String) -> JetDriverLoadedModule Err! {
 
 #Test("a lazy routed Core unit parses only the declarations reached code names") {
     text: "plain: fn() -> Int {{ 1 }}\n\n__TABLE: 4\n\nscaled: fn() -> Int {{ __TABLE * 2 }}\n\nunused: fn() -> Int {{ 9 }}\n"
-    parsed: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: text.copy(), module_name: "core.math", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
-    assert(!jet_driver_has_errors(parsed.parsed.diagnostics))
+    parsed: source_parsing.parse_one(shared4.ParseJob{kind: source_parsing.ParseJobKind.Core, text: text.copy(), module_name: "core.math", owned_members: [String]{}, runtime: false, tested: false}, threads_mod.compiler_threads_single())!
+    assert(!shared4.has_errors2(parsed.parsed.diagnostics))
     words: parsed.words ?? panic("a Core unit has words")
     ^held: [String]{}
     loop declaration in words.held { held.push(declaration.name.copy()) }
@@ -377,7 +378,7 @@ reach_test_strip: fn(reached: String) -> JetDriverLoadedModule Err! {
     // Each held declaration's place holds an empty stub until it is reached.
     loop item in parsed.parsed.program.items {
         if item == .Func(value) {
-            assert(value.body.len() == 0 && value.return_type == None, "{name_text(parsed.parsed.names, value.name)} is a stub")
+            assert(value.body.len() == 0 && value.return_type == None, "{names_mod.name_text(parsed.parsed.names, value.name)} is a stub")
         } else { panic("a held unit keeps only stubs here") }
     }
     load: reach_test_load_module("use m: core.math\nrun: fn() {{ print(m.scaled()) }}\n", "core.math", [String]{}, text)!
@@ -387,7 +388,7 @@ reach_test_strip: fn(reached: String) -> JetDriverLoadedModule Err! {
         if module_row.module_name != "core.math" { skip }
         loop item in module_row.program.items {
             if item == .Func(value) {
-                assert(value.body.len() == 1 && value.return_type != None, "{name_text(load.compilation_names, value.name)} parsed whole")
+                assert(value.body.len() == 1 && value.return_type != None, "{names_mod.name_text(load.compilation_names, value.name)} parsed whole")
             }
         }
     }
@@ -397,28 +398,28 @@ reach_test_strip: fn(reached: String) -> JetDriverLoadedModule Err! {
 // `.Policy` variant) rules nothing, so the unit holds as it would without it.
 #Test("a lazy Core unit holds its declarations though a body spells a file rule's name, and holds none under a top-level file rule") {
     spelled: "plain: fn(x: Int) -> Int {{ x.Policy + x.Target }}\n\nunused: fn() -> Int {{ 9 }}\n"
-    parsed: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: spelled.copy(), module_name: "core.math", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
-    assert(!jet_driver_has_errors(parsed.parsed.diagnostics))
+    parsed: source_parsing.parse_one(shared4.ParseJob{kind: source_parsing.ParseJobKind.Core, text: spelled.copy(), module_name: "core.math", owned_members: [String]{}, runtime: false, tested: false}, threads_mod.compiler_threads_single())!
+    assert(!shared4.has_errors2(parsed.parsed.diagnostics))
     words: parsed.words ?? panic("a Core unit has words")
     ^held: [String]{}
     loop declaration in words.held { held.push(declaration.name.copy()) }
     assert_eq(held, [String]{"plain", "unused"})
-    ruled: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: "#Target(Web)\n\n{spelled}", module_name: "core.math", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
+    ruled: source_parsing.parse_one(shared4.ParseJob{kind: source_parsing.ParseJobKind.Core, text: "#Target(Web)\n\n{spelled}", module_name: "core.math", owned_members: [String]{}, runtime: false, tested: false}, threads_mod.compiler_threads_single())!
     ruled_words: ruled.words ?? panic("a Core unit has words")
     assert_eq(ruled_words.held.len(), 0)
 }
 
 #Test("a plain `priv` function is held behind a stub as private as it, and parses whole once reached") {
     text: "plain: fn() -> Int {{ helper() }}\n\npriv helper: fn() -> Int {{ 1 }}\n\npriv unused: fn() -> Int {{ 9 }}\n"
-    parsed: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: text.copy(), module_name: "core.math", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
-    assert(!jet_driver_has_errors(parsed.parsed.diagnostics))
+    parsed: source_parsing.parse_one(shared4.ParseJob{kind: source_parsing.ParseJobKind.Core, text: text.copy(), module_name: "core.math", owned_members: [String]{}, runtime: false, tested: false}, threads_mod.compiler_threads_single())!
+    assert(!shared4.has_errors2(parsed.parsed.diagnostics))
     words: parsed.words ?? panic("a Core unit has words")
     ^held: [String]{}
     loop declaration in words.held { held.push(declaration.name.copy()) }
     assert_eq(held, [String]{"plain", "helper", "unused"})
     loop item in parsed.parsed.program.items {
         if item == .Func(value) {
-            name: name_text(parsed.parsed.names, value.name)
+            name: names_mod.name_text(parsed.parsed.names, value.name)
             assert(value.is_pub == (name == "plain"), "{name}'s visibility")
         }
     }
@@ -427,20 +428,20 @@ reach_test_strip: fn(reached: String) -> JetDriverLoadedModule Err! {
     loop module_row in load.modules {
         if module_row.module_name != "core.math" { skip }
         loop item in module_row.program.items {
-            if item == .Func(value) && name_text(load.compilation_names, value.name) == "helper" {
+            if item == .Func(value) && names_mod.name_text(load.compilation_names, value.name) == "helper" {
                 assert(!value.is_pub && value.body.len() == 1, "helper parsed whole and private")
             }
         }
     }
 }
 
-reach_test_types: fn(load: JetDriverLoadResult, module_name: String) -> [String] {
+reach_test_types: fn(load: shared4.LoadResult, module_name: String) -> [String] {
     ^names: [String]{}
     loop module_row in load.modules {
         if module_row.module_name != module_name { skip }
         loop item in module_row.program.items {
-            if item == .Struct(value) { names.push(name_text(load.compilation_names, value.name)) }
-            if item == .Enum(value) { names.push(name_text(load.compilation_names, value.name)) }
+            if item == .Struct(value) { names.push(names_mod.name_text(load.compilation_names, value.name)) }
+            if item == .Enum(value) { names.push(names_mod.name_text(load.compilation_names, value.name)) }
         }
     }
     names
@@ -448,15 +449,15 @@ reach_test_types: fn(load: JetDriverLoadResult, module_name: String) -> [String]
 
 // The inherent methods of `type_name`, then each trait impl method as
 // `Trait.method`.
-reach_test_methods: fn(load: JetDriverLoadResult, module_name: String, type_name: String) -> [String] {
+reach_test_methods: fn(load: shared4.LoadResult, module_name: String, type_name: String) -> [String] {
     ^names: [String]{}
     loop module_row in load.modules {
         if module_row.module_name != module_name { skip }
         loop item in module_row.program.items {
-            if item == .Struct(value) && name_text(load.compilation_names, value.name) == type_name {
-                loop method in value.methods { names.push(name_text(load.compilation_names, method.name)) }
+            if item == .Struct(value) && names_mod.name_text(load.compilation_names, value.name) == type_name {
+                loop method in value.methods { names.push(names_mod.name_text(load.compilation_names, method.name)) }
                 loop block in value.trait_impls {
-                    loop method in block.methods { names.push("{name_text(load.compilation_names, block.trait_name)}.{name_text(load.compilation_names, method.name)}") }
+                    loop method in block.methods { names.push("{names_mod.name_text(load.compilation_names, block.trait_name)}.{names_mod.name_text(load.compilation_names, method.name)}") }
                 }
             }
         }
@@ -504,14 +505,14 @@ reach_test_methods: fn(load: JetDriverLoadResult, module_name: String, type_name
 
 // The load of `source` beside `core.math`, whose text is `math`, and
 // `core.text`, whose text is `text`.
-reach_test_load_pair: fn(source: String, math: String, text: String) -> JetDriverLoadResult Err! {
+reach_test_load_pair: fn(source: String, math: String, text: String) -> shared4.LoadResult Err! {
     ^request: reach_test_request(source)
-    request.core_sources = [JetDriverCoreSource]{
-        {module_name: "core.math", alias: "core_math", path: "Core/math-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text(math)},
-        {module_name: "core.text", alias: "core_text", path: "Core/text-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text(text)},
+    request.core_sources = [shared4.CoreSource]{
+        {module_name: "core.math", alias: "core_math", path: "Core/math-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text(math)},
+        {module_name: "core.text", alias: "core_text", path: "Core/text-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text(text)},
     }
-    load: jet_driver_load(request)!
-    assert(load.complete && !jet_driver_has_errors(load.diagnostics))
+    load: shared4.load2(request)!
+    assert(load.complete && !shared4.has_errors2(load.diagnostics))
     load
 }
 
@@ -578,12 +579,12 @@ reach_test_load_pair: fn(source: String, math: String, text: String) -> JetDrive
 // Counts the methods of `methods` (their names in `names`) whose names the
 // compiler spells as a literal, and adds to `missing` each one
 // JET_DRIVER_MEMBER_ROUTES lacks.
-reach_test_spelled_methods: fn(names: NameTable, methods: [Func], literals: [String:Bool], found: ^[String], missing: ^[String]) {
+reach_test_spelled_methods: fn(names: names_mod.NameTable, methods: [foundation.Func], literals: [String:Bool], found: ^[String], missing: ^[String]) {
     loop method in methods {
-        name: name_text(names, method.name)
+        name: names_mod.name_text(names, method.name)
         if name.starts_with("__") || literals.get(name) == None { skip }
         if !found.contains(name) { found.push(name.copy()) }
-        if !JET_DRIVER_MEMBER_ROUTES.contains(name) && !missing.contains(name) {
+        if !core_reach.MEMBER_ROUTES.contains(name) && !missing.contains(name) {
             missing.push(name)
         }
     }
@@ -608,11 +609,11 @@ reach_test_spelled_methods: fn(names: NameTable, methods: [Func], literals: [Str
     }
     ^found: [String]{}
     ^missing: [String]{}
-    loop module_name in JET_DRIVER_ROUTED_MODULES {
-        loop row in CORE_SOURCE_OWNED_ROWS {
+    loop module_name in core_reach.ROUTED_MODULES {
+        loop row in foundation.ROWS {
             if row.module_name != module_name || row.owner != "" { skip }
             text: reach_test_read(row.path)
-            parsed: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: text, module_name: module_name.copy(), owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
+            parsed: source_parsing.parse_one(shared4.ParseJob{kind: source_parsing.ParseJobKind.Core, text: text, module_name: module_name.copy(), owned_members: [String]{}, runtime: false, tested: false}, threads_mod.compiler_threads_single())!
             loop item in parsed.parsed.program.items {
                 if item == .Struct(value) {
                     reach_test_spelled_methods(parsed.parsed.names, value.methods, literals, ^found, ^missing)
@@ -625,7 +626,7 @@ reach_test_spelled_methods: fn(names: NameTable, methods: [Func], literals: [Str
     }
     assert_eq(missing, [String]{})
     ^stale: [String]{}
-    loop name in JET_DRIVER_MEMBER_ROUTES {
+    loop name in core_reach.MEMBER_ROUTES {
         if !found.contains(name) { stale.push(name) }
     }
     assert_eq(stale, [String]{})
@@ -661,10 +662,10 @@ reach_test_spelled_pairs: fn(files: [String]) -> [String] {
 // role reaches that call though neither the program nor the compiler spells
 // it, so it is a source route as a call by a literal name is. `names` holds
 // the spellings of `value`'s markers.
-reach_test_role_self_call: fn(names: NameTable, value: Func, text: String, pair: String) -> Bool {
+reach_test_role_self_call: fn(names: names_mod.NameTable, value: foundation.Func, text: String, pair: String) -> Bool {
     ^role: false
     loop marker in value.markers {
-        marker_name: name_text(names, marker.name)
+        marker_name: names_mod.name_text(names, marker.name)
         role = role || marker_name == "Role" || marker_name.ends_with(".Role")
     }
     role && (text.contains("{pair}(") || text.contains("{pair}<"))
@@ -680,23 +681,23 @@ reach_test_role_self_call: fn(names: NameTable, value: Func, text: String, pair:
     pairs: reach_test_spelled_pairs(files)
     ^found: [String]{}
     ^missing: [String]{}
-    loop row in CORE_SOURCE_OWNED_ROWS {
-        if JET_DRIVER_ROUTED_MODULES.contains(row.module_name) { skip }
+    loop row in foundation.ROWS {
+        if core_reach.ROUTED_MODULES.contains(row.module_name) { skip }
         prefix: "{row.module_name}."
         text: reach_test_read(row.path)
         ^spelled: text.contains(prefix)
         loop pair in pairs { spelled = spelled || pair.starts_with(prefix) }
         if !spelled { skip }
-        parsed: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: text.copy(), module_name: row.module_name, owned_members: row.owned_members, runtime: row.runtime, tested: false}, compiler_threads_single())!
+        parsed: source_parsing.parse_one(shared4.ParseJob{kind: source_parsing.ParseJobKind.Core, text: text.copy(), module_name: row.module_name.copy(), owned_members: row.owned_members.copy(), runtime: row.runtime, tested: false}, threads_mod.compiler_threads_single())!
         loop item in parsed.parsed.program.items {
             if item == .Func(value) {
-                name: name_text(parsed.parsed.names, value.name)
+                name: names_mod.name_text(parsed.parsed.names, value.name)
                 pair: "{prefix}{name}"
                 reached: pairs.contains(pair) || reach_test_role_self_call(parsed.parsed.names, value, text, pair)
                 if name.starts_with("__") || !reached {
                     skip
                 }
-                if JET_DRIVER_SOURCE_ROUTES.contains(pair) {
+                if core_reach.SOURCE_ROUTES.contains(pair) {
                     if !found.contains(pair) { found.push(pair) }
                 } else if !missing.contains(pair) { missing.push(pair) }
             }
@@ -704,7 +705,7 @@ reach_test_role_self_call: fn(names: NameTable, value: Func, text: String, pair:
     }
     assert_eq(missing, [String]{})
     ^stale: [String]{}
-    loop route in JET_DRIVER_SOURCE_ROUTES {
+    loop route in core_reach.SOURCE_ROUTES {
         if !found.contains(route) { stale.push(route) }
     }
     assert_eq(stale, [String]{})
@@ -714,7 +715,7 @@ reach_test_role_self_call: fn(names: NameTable, value: Func, text: String, pair:
 // its own; the declaration below it is not held, and keeps its marker.
 #Test("a function marked on the line above it keeps its marker in a Core module that isn't routed") {
     text: "#Scrub(Secret)\nshape: fn(ctx: #Secret Int) -> Int {{ ctx }}\n\n#Runtime(.NoEager)\nwrapped: fn(x: Int) -> Int {{ x * 2 }}\n\nplain: fn() -> Int {{ 1 }}\n"
-    parsed: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: text.copy(), module_name: "core.devtools", owned_members: [String]{}, runtime: false, tested: false}, compiler_threads_single())!
+    parsed: source_parsing.parse_one(shared4.ParseJob{kind: source_parsing.ParseJobKind.Core, text: text.copy(), module_name: "core.devtools", owned_members: [String]{}, runtime: false, tested: false}, threads_mod.compiler_threads_single())!
     words: parsed.words ?? panic("a Core unit has words")
     held: [loop declaration in words.held { declaration.name.copy() }]
     assert_eq(held, [String]{"plain"})
@@ -723,7 +724,7 @@ reach_test_role_self_call: fn(names: NameTable, value: Func, text: String, pair:
     loop module_row in load.modules {
         if module_row.module_name != "core.devtools" { skip }
         loop item in module_row.program.items {
-            if item == .Func(value) { marked.push("{name_text(load.compilation_names, value.name)} {value.markers.len()}") }
+            if item == .Func(value) { marked.push("{names_mod.name_text(load.compilation_names, value.name)} {value.markers.len()}") }
         }
     }
     assert_eq(marked, [String]{"shape 1", "wrapped 1", "plain 0"})
@@ -734,25 +735,25 @@ reach_test_role_self_call: fn(names: NameTable, value: Func, text: String, pair:
 // decide its parse: it must parse as it does in its whole unit.
 #Test("each held declaration of every built-in Core unit parses alone as it parses in its whole unit") {
     ^differ: [String]{}
-    loop row in CORE_SOURCE_OWNED_ROWS {
+    loop row in foundation.ROWS {
         text: reach_test_read(row.path)
-        lazy: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: text.copy(), module_name: row.module_name, owned_members: row.owned_members, runtime: row.runtime, tested: false}, compiler_threads_single())!
+        lazy: source_parsing.parse_one(shared4.ParseJob{kind: source_parsing.ParseJobKind.Core, text: text.copy(), module_name: row.module_name.copy(), owned_members: row.owned_members.copy(), runtime: row.runtime, tested: false}, threads_mod.compiler_threads_single())!
         words: lazy.words ?? skip
         if words.held.len() == 0 { skip }
-        whole: jet_driver_parse_one(JetDriverParseJob{kind: JetDriverParseJobKind.Core, text: text.copy(), module_name: row.module_name, owned_members: row.owned_members, runtime: row.runtime, tested: true}, compiler_threads_single())!
+        whole: source_parsing.parse_one(shared4.ParseJob{kind: source_parsing.ParseJobKind.Core, text: text.copy(), module_name: row.module_name.copy(), owned_members: row.owned_members.copy(), runtime: row.runtime, tested: true}, threads_mod.compiler_threads_single())!
         ^parsed: [String:String]{}
         loop item in whole.parsed.program.items {
-            name: jet_driver_reach_item_name(whole.parsed.names, item)
+            name: shared4.reach_item_name(whole.parsed.names, item)
             if parsed.get(name) == None { parsed[name] = "{item:Debug}" }
         }
         ^source: text.bytes()
         ^cursor: 0
         loop declaration in words.held {
-            jet_driver_blank_bytes(^source, cursor, declaration.span.start)
+            shared4.blank_bytes(^source, cursor, declaration.span.start)
             cursor = declaration.span.end
         }
-        jet_driver_blank_bytes(^source, cursor, source.len())
-        alone: jet_driver_reach_parse_source(source, None, compiler_threads_single())!.parsed
+        shared4.blank_bytes(^source, cursor, source.len())
+        alone: shared4.reach_parse_source(source, None, threads_mod.compiler_threads_single())!.parsed
         loop (index, item) in alone.program.items {
             name: if index < words.held.len() { words.held[index].name.copy() } else { "?" }
             if parsed.get(name) != Val("{item:Debug}") { differ.push("{row.path}: {name}") }
@@ -762,4 +763,89 @@ reach_test_role_self_call: fn(names: NameTable, value: Func, text: String, pair:
         }
     }
     assert_eq(differ, [String]{})
+}
+
+#Test("Core reach misses never index past the table or the last provisional spelling") {
+    ^table: names_mod.name_table_compilation()
+    merged: names_mod.name_intern(^table, "merged_ident")
+    end: table.texts.len()
+    view: shared4.ReachNameView{late_base: end + 1, late_names: [String]{"shape.Shape"}}
+    assert_eq(core_reach.reach_name_text(table, view, merged), "merged_ident")
+    assert_eq(core_reach.reach_name_text(table, view, names_mod.Name{id: U32{end}}), "")
+    assert_eq(core_reach.reach_name_text(table, shared4.ReachNameView{}, names_mod.Name{id: U32{end + 2}}), "")
+    assert_eq(core_reach.reach_name_text(table, view, names_mod.Name{id: U32{end + 1}}), "shape.Shape")
+    assert_eq(core_reach.reach_name_text(table, view, names_mod.Name{id: U32{end + 2}}), "")
+    assert_eq(core_reach.reach_name_text(table, shared4.ReachNameView{late_names: [String]{"other"}}, names_mod.name_empty()), "")
+}
+
+// Force both finish paths independently of how the stream schedules a tiny
+// input. A previous unit already introduced the qualified trait spelling,
+// but the parser only sees this unit's lexer table.
+reach_test_finish_rows: fn(worker: Bool) -> shared4.UnitWords Err! {
+    text: "use {{\n    shape: core.text\n}}\n\nplain: fn() -> Int {{ 1 }}\n\nPI_VAL: 3\n\n#Builtin.Role(.SinF32) narrow_sin: fn(x: Float) -> Float {{ x }}\n\nVecPair: struct {{\n    x: Float,\n\n    scale: fn(self, k: Float) -> Float {{ self.x * k }}\n\n    impl Encode {{\n        encode: fn(self) -> Int {{ 0 }}\n    }}\n\n    impl shape.Shape {{\n        area: fn(self) -> Float {{ self.x }}\n    }}\n}}\n"
+    ^names: names_mod.name_table_compilation()
+    _: names_mod.name_intern(^names, "prior_unit")
+    _: names_mod.name_intern(^names, "shape.Shape")
+    threads: threads_mod.compiler_threads_single()
+    job: shared4.ParseJob{kind: source_parsing.ParseJobKind.Core, text: text, module_name: "core.math", owned_members: [String]{"narrow_sin"}}
+    ^lexed: source_parsing.lex_unit(^^job, threads, names, do_resolve: !worker)!
+    shared4.merge_lexed(^names, ^lexed, store_prelude: worker)
+    ^done: if worker {
+        shared4.finish_lexed(^^lexed, threads)!
+    } else {
+        shared4.finish_lexed_with_names(^^lexed, threads, names, true)!
+    }
+    assert(!shared4.has_errors2(done.parsed.diagnostics))
+    assert(done.parsed.late_names.contains("shape.Shape"))
+    _: names_mod.name_intern(^names, "intervening_unit")
+    done.parsed = remap.ast_merge_late_names_with_items(^names, done.parsed.move(), ^done.dropped)
+    ^traits: [String]{}
+    loop item in done.parsed.program.items {
+        if item == .Struct(value) {
+            loop block in value.trait_impls { traits.push(names_mod.name_text(names, block.trait_name)) }
+        }
+    }
+    assert_eq(traits, [String]{"Encode", "shape.Shape"})
+    done.words.move() ?? panic("a Core unit has words")
+}
+
+#Test("Core reach agrees on swept, well-known and synthesized names before the final merge on lead and worker") {
+    lead_words: reach_test_finish_rows(false)!
+    worker_words: reach_test_finish_rows(true)!
+    assert(lead_words.names.contains("sin"))
+    assert(lead_words.names.contains("pi_val"))
+    assert(lead_words.names.contains("VecPair"))
+    assert(lead_words.members.contains("scale"))
+    assert(lead_words.traits.contains("Encode"))
+    assert(lead_words.traits.contains("shape.Shape"))
+    assert_eq(worker_words.names, lead_words.names)
+    assert_eq(worker_words.members, lead_words.members)
+    assert_eq(worker_words.traits, lead_words.traits)
+    assert_eq(worker_words.items, lead_words.items)
+    assert_eq(worker_words.spells, lead_words.spells)
+}
+
+#Test("Core reach checks the same Prelude declarations with shared names or a worker snapshot") {
+    text: "Err: struct {{ message: String }}\n\nhelper: fn(x: Int) -> Int {{ x + 1 }}\n"
+    ^lead_names: names_mod.name_table_compilation()
+    ^_: names_mod.name_intern(^lead_names, "prior_prelude_seed")
+    ^worker_names: lead_names.copy()
+
+    ^lead_lexed: source_parsing.lex_unit(shared4.ParseJob{kind: source_parsing.ParseJobKind.Prelude, text: text.copy()}, threads_mod.compiler_threads_single(), lead_names, do_resolve: true)!
+    shared4.merge_lexed(^lead_names, ^lead_lexed, store_prelude: false)
+    ^lead_done: shared4.finish_lexed_with_names(^^lead_lexed, threads_mod.compiler_threads_single(), lead_names, true)!
+    lead_done.parsed = remap.ast_merge_late_names_with_items(^lead_names, lead_done.parsed.move(), ^lead_done.dropped)
+
+    ^worker_lexed: source_parsing.lex_unit(shared4.ParseJob{kind: source_parsing.ParseJobKind.Prelude, text: text.copy()}, threads_mod.compiler_threads_single(), worker_names, do_resolve: true)!
+    shared4.merge_lexed(^worker_names, ^worker_lexed, store_prelude: true)
+    ^worker_done: shared4.finish_lexed(^^worker_lexed, threads_mod.compiler_threads_single())!
+    worker_done.parsed = remap.ast_merge_late_names_with_items(^worker_names, worker_done.parsed.move(), ^worker_done.dropped)
+
+    assert_eq(lead_done.parsed.diagnostics.len(), 0)
+    assert_eq(worker_done.parsed.diagnostics.len(), 0)
+    lead_items: [loop item in lead_done.parsed.program.items { shared4.reach_item_name(lead_names, item) }]
+    worker_items: [loop item in worker_done.parsed.program.items { shared4.reach_item_name(worker_names, item) }]
+    assert_eq(lead_items, [String]{"helper"})
+    assert_eq(worker_items, lead_items)
+    assert_eq(worker_names.texts, lead_names.texts)
 }

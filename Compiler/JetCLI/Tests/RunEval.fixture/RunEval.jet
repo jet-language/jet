@@ -1,11 +1,11 @@
-// `jet -e CODE` runs CODE as the body of `run: fn` (Compiler/JetCLI/Source/CLI/Front.jet,
+// `jet eval CODE` runs CODE as the body of `run: fn` (Compiler/JetCLI/Source/CLI/Front.jet,
 // EntryFile.jet jet_cli_eval_file). The code prints and exits 0; a rerun of
 // the same code runs the same entry file; a `;` separates
 // statements; the value of a last statement that is an expression is shown
 // (one line per item of a List or an Iter, nothing for a unit value or a
 // statement); code that names an undefined binding is refused with E0107
-// before anything runs. `jet run -e CODE` runs it the same way; a `-e` after
-// a run's program is refused with E2104, and `jet dev -e` too. Runs
+// before anything runs. `-e` is no flag: `jet -e`, `jet run -e`, a `-e` after
+// a run's program and `jet dev -e` each get the unknown-flag error. Runs
 // with its own XDG cache.
 // Usage: jet run Compiler/JetCLI/Tests/RunEval.fixture/RunEval.jet -- <jet> <scratch>
 // Run from the repository root: it is the toolchain root the runs use.
@@ -34,9 +34,20 @@ jet_run: fn(jet: String, repo: String, work: String, cache: String, args: [Strin
     Ran{code: receipt.code, signal: receipt.signal ?? 0, output: receipt.output.move(), errors: receipt.errors.move()}
 }
 
-// One finished `jet -e CODE`.
+// One finished `jet eval CODE`.
 eval: fn(jet: String, repo: String, work: String, cache: String, code: String) -> Ran {
-    jet_run(jet, repo, work, cache, [String]{"-e", code.copy()})
+    jet_run(jet, repo, work, cache, [String]{"eval", code.copy()})
+}
+
+// `jet <args>` is refused as a flag no row has, and runs nothing.
+unknown_flag: fn(jet: String, repo: String, work: String, cache: String, args: [String]) {
+    refused: jet_run(jet, repo, work, cache, args)
+    if refused.code == 0 || refused.output != "" {
+        fail("jet {args.join(" ")}: code={refused.code} stdout {refused.output.debug()}, expected a refusal")
+    }
+    if !refused.errors.contains("Jet.UnknownFlag") || !refused.errors.contains("`-e`") {
+        fail("jet {args.join(" ")}: stderr names no unknown flag `-e`:\n{refused.errors}")
+    }
 }
 
 // Every entry name of `directory`, sorted.
@@ -48,7 +59,7 @@ names_in: fn(directory: String) -> [String] {
     names
 }
 
-// The entry files `-e` wrote.
+// The entry files `jet eval` wrote.
 cached: fn(cache: String) -> String {
     sources: names_in("{cache}/jet/scripts/eval")
     "{sources.len()} entry file(s)"
@@ -100,11 +111,6 @@ run: fn() {
         fail("typo: stderr names no Jet.UnknownName:\n{typo.errors}")
     }
 
-    via_run: jet_run(jet, repo, work, cache, [String]{"run", "-e", "print(1 + 2)"})
-    if via_run.code != 0 || via_run.signal != 0 || via_run.output != "3\n" {
-        fail("jet run -e: code={via_run.code} signal={via_run.signal} stdout {via_run.output.debug()}\n{via_run.errors}")
-    }
-
     // The value of the last statement is shown, as `node -p` shows it.
     shows: [[String]]{
         [String]{"1 + 2", "3\n"},
@@ -125,19 +131,9 @@ run: fn() {
     }
 
     files.write("{work}/hello.jet", "run: fn() {{\n    print(1)\n}}\n") !! fail("cannot write hello.jet: {err:Debug}")
-    late: jet_run(jet, repo, work, cache, [String]{"run", "hello.jet", "-e", "print(2)"})
-    if late.code == 0 || late.output != "" {
-        fail("jet run hello.jet -e: code={late.code} stdout {late.output.debug()}, expected a refusal")
-    }
-    if !late.errors.contains("Jet.InvalidCommandInput") {
-        fail("jet run hello.jet -e: stderr names no Jet.InvalidCommandInput:\n{late.errors}")
-    }
-    dev: jet_run(jet, repo, work, cache, [String]{"dev", "-e", "print(2)"})
-    if dev.code == 0 || dev.output != "" {
-        fail("jet dev -e: code={dev.code} stdout {dev.output.debug()}, expected a refusal")
-    }
-    if !dev.errors.contains("Jet.InvalidCommandInput") {
-        fail("jet dev -e: stderr names no Jet.InvalidCommandInput:\n{dev.errors}")
-    }
-    term.print("run-eval: `jet -e` and `jet run -e` print, separate statements with `;`, rerun their entry file, refuse an undefined name before running and refuse a `-e` after the program or with `jet dev`: ok")
+    unknown_flag(jet, repo, work, cache, [String]{"-e", "print(2)"})
+    unknown_flag(jet, repo, work, cache, [String]{"run", "-e", "print(2)"})
+    unknown_flag(jet, repo, work, cache, [String]{"run", "hello.jet", "-e", "print(2)"})
+    unknown_flag(jet, repo, work, cache, [String]{"dev", "-e", "print(2)"})
+    term.print("run-eval: `jet eval` prints, separates statements with `;`, reruns its entry file and refuses an undefined name before running; `-e` is an unknown flag alone, after `run`, after the program and with `jet dev`: ok")
 }

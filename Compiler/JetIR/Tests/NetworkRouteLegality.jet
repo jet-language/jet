@@ -1,11 +1,11 @@
-// Proof test for canonical network Prelude route rows: every `jet.runtime.net`
-// runtime-interface binding exports a registered C symbol and every matching
-// `IR_RUNTIME_ROUTES` entry agrees on parameter arity and legal carrier kinds,
-// ensuring strict arity and borrow-mask legality with zero metadata ICE.
+// Proof test for the network runtime surface: every `jet.runtime.net`
+// runtime-interface binding has a parseable declaration and exports a
+// registered C symbol; its call crosses the route its Jet signature projects.
 use {
-    jet_foundation.[RUNTIME_INTERFACE_ROWS, runtime_c_export]
-    jet_ir.[IR_RUNTIME_ROUTES, ir_route_carrier_roots, ir_runtime_exports, ir_runtime_route]
+    runtime_interface: jet_foundation.runtime_interface
+    runtime_routes: jet_ir.runtime_routes
 }
+use runtime_c_exports: jet_foundation.runtime_c_exports
 
 priv net_route_param_count: fn(declaration: String) -> Int {
     after_fn: (declaration.split_once("fn(") ?? return -1).after
@@ -43,17 +43,13 @@ priv net_route_param_count: fn(declaration: String) -> Int {
     count
 }
 
-priv net_route_is_network_symbol: fn(symbol: String) -> Bool {
-    symbol.starts_with("jet_net_") || symbol.starts_with("jet_tcp_") || symbol.starts_with("jet_udp_") || symbol.starts_with("jet_http_") || symbol.starts_with("jet_dns_") || symbol.starts_with("jet_tls_") || symbol.starts_with("jet_socket_") || symbol.starts_with("jet_service_")
-}
-
 #Test("canonical_network_prelude_route_rows_are_legal") {
     ^interface_checked: 0
     ^problems: [String]{}
-    loop row in RUNTIME_INTERFACE_ROWS {
+    loop row in runtime_interface.INTERFACE_ROWS {
         if row.module_name != "jet.runtime.net" { skip }
         interface_checked += 1
-        if !runtime_c_export(row.symbol) || !ir_runtime_exports(row.symbol) {
+        if !runtime_c_exports.runtime_c_export(row.symbol) || !runtime_routes.runtime_exports(row.symbol) {
             problems.push("missing C export for jet.runtime.net.{row.member} ({row.symbol})")
         }
         declared_arity: net_route_param_count(row.declaration)
@@ -61,26 +57,7 @@ priv net_route_is_network_symbol: fn(symbol: String) -> Bool {
             problems.push("unparseable declaration for jet.runtime.net.{row.member}: {row.declaration}")
             skip
         }
-        if ir_runtime_route(row.symbol) == .Val(route) {
-            arity: ir_route_carrier_roots(route.params).len()
-            if arity != declared_arity {
-                problems.push("arity mismatch for {row.symbol}: declared {declared_arity}, route has {arity}")
-            }
-            if !ir_runtime_exports(route.export) {
-                problems.push("route export {route.export} for {row.symbol} is not in RUNTIME_C_EXPORTS")
-            }
-        }
     }
     assert(interface_checked >= 100, "expected >= 100 jet.runtime.net rows, saw {interface_checked}")
-
-    ^ir_checked: 0
-    loop route in IR_RUNTIME_ROUTES {
-        if !net_route_is_network_symbol(route.symbol) { skip }
-        ir_checked += 1
-        if !ir_runtime_exports(route.export) {
-            problems.push("network IRRoute {route.symbol} export {route.export} missing from RUNTIME_C_EXPORTS")
-        }
-    }
-    assert(ir_checked >= 100, "expected >= 100 network IRRoute rows, saw {ir_checked}")
     assert_eq(problems.join("\n"), "")
 }

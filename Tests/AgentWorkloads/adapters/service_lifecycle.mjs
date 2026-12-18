@@ -48,7 +48,7 @@ try {
       const child = readFileSync(childFile, "utf8").trim();
       if (existsSync(`/proc/${child}/stat`) && !readFileSync(`/proc/${child}/stat`, "utf8").split(") ", 2)[1].startsWith("Z ")) throw new Error("failed service retained descendant");
     }
-    if (!existsSync(`${project}/.jet/services/timeout/supervisor.error`)) throw new Error("failed service lost supervisor receipt");
+    if (!existsSync(`${project}/.jet/services/timeout/supervisor.log`)) throw new Error("failed service lost supervisor receipt");
     console.log("service=failed\nerror=E1261\nlimit=bounded\ndescendants=contained\nreceipt=startup-failed");
   } else {
     if (run(["services", "up", "fixture", "--trust", "--no-color"]).status !== 0) throw new Error("service up failed");

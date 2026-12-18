@@ -15,7 +15,7 @@ use {
     core.files.[FileReader]
     sys: core.sys
     core.data.[DataError, DataErrorKind, DataLimits, DataLoader, DataStatus, DataStream]
-    core.encoding.[EncodingError]
+    core.encoding.[Decode, EncodingError]
     csv_codec: core.encoding.csv
     core.encoding.csv.[CSVReader]
     encoding_stream: __core_encoding_stream
@@ -163,8 +163,7 @@ priv data_from_encoding: fn(operation: String, row: Int?, cause: EncodingError) 
 /// ```
 json_reader: fn<T: Decode>(reader: ^^FileReader, limits: DataLimits) -[FS, IO, State.Replace]> DataStream<T> DataError! {
     core.data.data_limits_check(limits) !! return Err(err)
-    ^parser: encoding_stream.json_reader<FileReader>(reader, limits.encoding, false) !! return Err(data_from_encoding("json_reader", None, err))
-    parser.typed_numbers = true
+    parser: encoding_stream.json_reader<FileReader>(reader, limits.encoding, false) !! return Err(data_from_encoding("json_reader", None, err))
     state: Shared{JSONRowSource{parser: parser.move(), array_started: false, array_done: false, row: 0}}
     Ok(core.data.__stream_from<T>(fn() { json_reader_next<T>(state)! }, limits))
 }
@@ -271,11 +270,12 @@ priv bridge_provider: fn(provider: String) -> String? {
     if name.ends_with(".*") {
         name = String.from_bytes(name.bytes()[0..<name.bytes().len() - 2]) !! panic("core.files.data.bridge_provider: Core-built text is not UTF-8: {err:Debug}")
     }
-    name = core.data.upper(name)
-    if name == "PY" || name == "PYTHON" { return Val("py.*") }
-    if name == "R" { return Val("r.*") }
-    if name == "GPU" || name == "CUDA" || name == "METAL" || name == "VULKAN" || name == "WEBGPU" {
-        return Val("gpu.*")
+    name = name.to_ascii_upper()
+    if name == {
+        "PY" | "PYTHON" -> return Val("py.*")
+        "R" -> return Val("r.*")
+        "GPU" | "CUDA" | "METAL" | "VULKAN" | "WEBGPU" -> return Val("gpu.*")
+        else -> {}
     }
     None
 }
@@ -287,11 +287,10 @@ priv bridge_status: fn(step: String) -[FS, Env]> DataStatus {
             if enabled == "1" { path = "available" }
         }
     }
-    if step == "py.*" {
-        return DataStatus{step: step.copy(), path: path, clone_value: "owned-copy", ownership: "python-sidecar", trust: "untrusted-foreign", fallback: "none", replacement: "core.data native lists/query/stats"}
-    }
-    if step == "r.*" {
-        return DataStatus{step: step.copy(), path: path, clone_value: "owned-copy", ownership: "r-sidecar", trust: "untrusted-foreign", fallback: "none", replacement: "core.data Query<T> typed round-trip"}
+    if step == {
+        "py.*" -> return DataStatus{step: step.copy(), path: path, clone_value: "owned-copy", ownership: "python-sidecar", trust: "untrusted-foreign", fallback: "none", replacement: "core.data native lists/query/stats"}
+        "r.*" -> return DataStatus{step: step.copy(), path: path, clone_value: "owned-copy", ownership: "r-sidecar", trust: "untrusted-foreign", fallback: "none", replacement: "core.data Query<T> typed round-trip"}
+        else -> {}
     }
     DataStatus{step: step.copy(), path: path, clone_value: "device-transfer", ownership: "device-buffer", trust: "untrusted-accelerator", fallback: "none", replacement: "core.data / Tensor native CPU path"}
 }
@@ -326,10 +325,7 @@ priv bridge_tool_on_path: fn(tool: String) -[FS, Env]> Bool {
             }
         }
         loop b in tool.bytes() { directory.push(b) }
-        ^is_file: false
-        #Unsafe("native path bytes originate from the host environment and are split at ASCII boundaries") {
-            is_file = data_rt.host_path_is_file(directory) !! false
-        }
+        is_file: data_rt.host_path_is_file(directory) !! false
         if is_file { return true }
         if at_end { break }
         directory = [U8]{}

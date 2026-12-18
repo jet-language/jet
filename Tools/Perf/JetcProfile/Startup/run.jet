@@ -6,8 +6,9 @@
 // PAIR_DIRECTORY holds pair.json (schema, source_sha256, entry, machine,
 // build_profile), inputs/ (the regular-file snapshot that source_sha256
 // hashes) and plain/ and optimized/ with the same trial-N directories. Each
-// trial holds rc, invocation.json, receipt (the canonical key=value receipt),
-// trace.json (the completed compile trace), out.rs and time.txt (GNU time -v).
+// trial holds rc, invocation.json (its recorded process window gives the
+// wall time), receipt (the canonical key=value receipt), trace.json (the
+// completed compile trace) and out.rs.
 // The receipt is also printed; the exit is 1 unless every median wins.
 //
 //   jet Tools/Perf/JetcProfile/Startup PAIR_DIRECTORY NEW_RECEIPT_FILE
@@ -22,9 +23,8 @@ package: {
 use {
     crypto: core.crypto
     files: core.files
-    jet_perf_kit.[MeasureError, completed_from, is_text, js_round, js_string, js_trim, json_quote, json_stringify, measure_error, number_from_text, read_failure, read_trace, safe_integer, safe_number, same, text_of, truthy]
+    jet_perf_kit.[MeasureError, completed_from, is_text, js_string, js_trim, json_quote, json_stringify, measure_error, number_from_text, read_failure, read_trace, safe_integer, safe_number, same, text_of, truthy]
     json: core.encoding.json
-    math: core.math
     process: core.process
     stats: core.math.stats
     term: core.term
@@ -34,17 +34,11 @@ SCHEMA: "jet.native-host-shape-pair.v1"
 
 USAGE: "usage: startup.mjs PAIR_DIRECTORY NEW_RECEIPT_FILE"
 
-ELAPSED: Regex{Elapsed \(wall clock\) time \(h:mm:ss or m:ss\):\s*(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)}
-
 HEX64: Regex{[0-9a-f]{64}}
 
 TRIAL: Regex{trial-[0-9]+}
 
 METRICS: [String]{"wall_ns", "compile_ns", "pre_parse_ns"}
-
-ZERO: Float{0.0}
-
-BILLION: Float{1000000000.0}
 
 // The canonical receipt as startupReceipt reads it: a count is the integer
 // Number(text) holds when it is a safe integer, else none.
@@ -159,8 +153,9 @@ boundaries: fn(events: [Dyn], cat: String, name: String, ph: String) -> [Dyn] {
 }
 
 // startupTiming: the one compile span and the pinned entry's parse span of
-// one thread, and GNU time's wall clock.
-startup_timing: fn(events: [Dyn], time_text: String, entry: String) -> Timing MeasureError! {
+// one thread, and the process wall time, `wall_ms` (the launcher's recorded
+// process window).
+startup_timing: fn(events: [Dyn], wall_ms: Int, entry: String) -> Timing MeasureError! {
     begins: boundaries(events, "compile", "compile", "B")
     ends: boundaries(events, "compile", "compile", "E")
     parse_begins: boundaries(events, "parse", entry, "B")
@@ -174,14 +169,12 @@ startup_timing: fn(events: [Dyn], time_text: String, entry: String) -> Timing Me
     if ([Dyn]{ends[0].copy(), parse_begins[0].copy(), parse_ends[0].copy()}).any(fn(event) { !same(event.get("pid"), begin.get("pid")) || !same(event.get("tid"), begin.get("tid")) }) || ts.len() != 4 || !(ts[0] < ts[2] && ts[2] <= ts[3] && ts[3] <= ts[1]) {
         return Err(measure_error("invalid compile/selected-entry parse boundaries"))
     }
-    clock: ELAPSED.match(time_text) ?? return Err(measure_error("missing process wall time"))
-    seconds: Float.from_int((clock.group_int(1) ?? 0) * 3600 + (clock.group_int(2) ?? 0) * 60) + (clock.group_float(3) ?? math.NAN)
-    if !math.is_finite(seconds) || !(seconds > ZERO) {
+    if wall_ms <= 0 {
         return Err(measure_error("invalid process wall time"))
     }
     Ok(
         Timing{
-            wall_ns: checked(Int{js_round(seconds * BILLION)}) ?? 0,
+            wall_ns: wall_ms * 1000000,
             compile_ns: (ts[1] - ts[0]) * 1000,
             pre_parse_ns: (ts[2] - ts[0]) * 1000,
         },
@@ -288,6 +281,7 @@ read_trial: fn(dir: String, pair: Dyn, input_root: String, entry: String) -[Env,
         return Err(measure_error("startup trace differs from the recorded completed process"))
     }
     completed: completed_from(Val(0), invocation.get("process_pid"), invocation.get("process_started_unix_ms"), invocation.get("process_finished_unix_ms"))
+    wall_ms: completed.finished_unix_ms - completed.started_unix_ms
     events: read_trace(trace_file, Val(completed))!
     artifact_file: files.join(dir, "out.rs")
     artifact: files.read_bytes(artifact_file) !! return Err(read_failure(artifact_file, err))
@@ -296,7 +290,7 @@ read_trial: fn(dir: String, pair: Dyn, input_root: String, entry: String) -[Env,
             receipt: receipt,
             source_sha256: text_of(invocation.get("source_sha256")) ?? "",
             artifact_sha256: crypto.sha256(artifact).hex(),
-            timing: startup_timing(events, read_text(files.join(dir, "time.txt"))!, entry)!,
+            timing: startup_timing(events, wall_ms, entry)!,
         },
     )
 }

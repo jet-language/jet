@@ -1,0 +1,58 @@
+use {
+    body: jet_foundation.body
+    shared3: jet_ir.shared3
+}
+use {
+    foundation: jet_foundation.common
+    threads: jet_foundation.threads
+}
+
+#Test("a fresh List.last and its String fallback unwind only completed owners") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:stop.last", "", "last.jet", 1))
+    span: foundation.Span{start: 0, end: 0}
+    list_ty: shared3.type_make2(^m, p, foundation.TypeView.List{element: foundation.TYPE_ID_STRING})
+    option_ty: shared3.type_make2(^m, p, foundation.TypeView.Option{inner: foundation.TYPE_ID_STRING})
+    // Before folding, the length test emits both the hit and miss paths.
+    list: shared3.node2(^m, p, ^b, list_ty, foundation.NodeKind.ListLit{values: [Int]{}}, span)
+    last: shared3.node2(^m, p, ^b, option_ty, foundation.NodeKind.BuiltinMethod{receiver: list, operation: foundation.TBuiltinOp.Last, args: [Int]{}}, span)
+    text: shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body.StrPart2]{body.StrPart2.Literal{text: "fallthrough"}}}, span)
+    route: shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.OrFallback{value: last, fallback: body.OrFallback2.Value{value: text}, ambient_err: None}, span)
+    value: shared3.expr2(^m, p, ^b, route)
+    assert_eq(b.error, "")
+    shared3.release3(m, ^b, value)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+
+    ^clones: 0
+    ^boxes: 0
+    loop at in 0..<b.f.op.len() {
+        if b.f.op[at] != .CallRuntime { skip }
+        name: shared3.name_at(m, b.f.a[at])
+        if name != "jet_rt_string_clone_into" && name != "jet_rt_alloc_value" { skip }
+        assert(b.f.op[at + 1] == .Call && shared3.name2(m, m.functions[b.f.a[at + 1]].key) == shared3.STOP_POLL_KEY)
+        assert(b.f.op[at + 2] == .If)
+        ^drops: 0
+        loop edge in at + 3..<b.f.c[at + 2] {
+            if b.f.op[edge] == .Drop { drops += 1 }
+        }
+        if name == "jet_rt_alloc_value" {
+            // The receiver and the copied item, not the unreturned box.
+            assert_eq(drops, 2)
+            boxes += 1
+        } else {
+            start: b.f.b[at]
+            assert(b.f.args[start] != b.f.args[start + 1])
+            // Element, shared payload, literal: drop List, box, nothing.
+            assert_eq(drops, if clones < 2 { 1 } else { 0 })
+            clones += 1
+        }
+    }
+    assert_eq(boxes, 1)
+    assert_eq(clones, 3)
+    m.functions.push(b.f.move())
+    findings: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+    assert_eq(findings.len(), 0)
+}

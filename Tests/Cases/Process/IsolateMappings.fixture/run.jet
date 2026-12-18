@@ -1,0 +1,77 @@
+use {
+    files: core.files
+    process: core.process
+    os: core.sys
+}
+
+// The first value of a /proc status row (`Uid:`, `Gid:`).
+status_field: fn(status: String, name: String) -> String {
+    loop line in status.lines() {
+        if line.starts_with(name) {
+            return line.partition(":").tail.trim().partition("\t").head
+        }
+    }
+    ""
+}
+
+why: fn(error: IOError) -> String {
+    if error == {
+        .InvalidInput(context) -> "InvalidInput: {context.cause ?? ""}"
+        .NotFound(context) -> "NotFound: {(context.cause ?? "").partition(" (").head}"
+        .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> "another error"
+    }
+}
+
+refuse: fn(label: String, spec: process.ProcessSpec) {
+    if process.run_spec(spec) == {
+        .Ok(_) -> print("{label}: refused: no")
+        .Err(error) -> print("{label}: refused: {why(error)}")
+    }
+}
+
+run: fn() IOError! {
+    exe: os.executable()
+    mode: process.args().get(0) ?? ""
+    if mode == "ids" {
+        status: files.read("/proc/self/status")!
+        print("{status_field(status, "Uid:")} {status_field(status, "Gid:")}")
+        process.exit(0)
+    }
+    if mode == "read" {
+        print(files.read(process.args().get(1) ?? "")!)
+        process.exit(0)
+    }
+    files.create_dir_all("src")!
+    files.create_dir_all("dst")!
+    files.write("src/hello.txt", "hello from src")!
+    files.write("note.txt", "the target's own text")!
+
+    // `.Caller` maps this process's uid and gid to themselves; `.Root` to 0.
+    caller: process.run_spec(process.cmd([exe.copy(), "ids"]).isolate(ids: .Caller).stdout(.Capture))!
+    ids_here: "{os.getuid()} {os.getgid()}"
+    print("caller: the same uid and gid inside: {ids_here == caller.output.trim()}")
+    print("caller: the receipt names it: {caller.limits.contains("isolate=caller")}")
+    root: process.run_spec(process.cmd([exe.copy(), "ids"]).isolate(ids: .Root).stdout(.Capture))!
+    print("root: uid and gid 0 inside: {root.output.trim() == "0 0"}")
+
+    // A bind is made in the child's mount namespace before it execs.
+    bound: process.run_spec(process.cmd([exe.copy(), "read", "dst/hello.txt"]).isolate(ids: .Caller).bind("src", "dst").stdout(.Capture))!
+    print("bind: the child sees the source at the target: {bound.output.trim() == "hello from src"}")
+    print("bind: the receipt names it: {bound.limits.contains("bind=src:dst")}")
+    print("bind: this process does not see it: {!files.exists("dst/hello.txt")}")
+
+    // The working directory is entered after the binds.
+    inside: process.run_spec(process.cmd(["cat", "hello.txt"]).isolate(ids: .Caller).bind("src", "dst").cwd("dst").stdout(.Capture))!
+    print("bind then cwd: the child starts in the bound tree: {inside.output.trim() == "hello from src"}")
+
+    // A file onto a file; binds apply in order, so a later one can land
+    // inside an earlier one.
+    file: process.run_spec(process.cmd(["cat", "note.txt"]).isolate().bind("src/hello.txt", "note.txt").stdout(.Capture))!
+    print("exec'd program: a file onto a file: {file.output.trim() == "hello from src"}")
+    layered: process.run_spec(process.cmd(["cat", "dst/hello.txt"]).isolate().bind("src", "dst").bind("note.txt", "dst/hello.txt").stdout(.Capture))!
+    print("binds apply in order: {layered.output.trim() == "the target's own text"}")
+    print("this process keeps its own files: {(files.read("note.txt")!).trim() == "the target's own text" && (files.read("src/hello.txt")!).trim() == "hello from src"}")
+
+    refuse("missing source", process.cmd(["true"]).isolate().bind("missing", "dst"))
+    refuse("no isolate", process.cmd(["true"]).bind("src", "dst"))
+}

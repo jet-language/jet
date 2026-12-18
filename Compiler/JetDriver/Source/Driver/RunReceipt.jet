@@ -7,22 +7,27 @@
 // CLI's receipt store and `core.compiler.receipt(path)`
 // (ComptimeCompiler.jet) both read receipts through it.
 use {
-    jet_foundation.[CanonicalJSON, CanonicalJSONField, canonical_json_parse, canonical_json_object, name_find, name_intern, name_table, sha256_hex]
+    canonical_json: jet_foundation.canonical_json
     receipt_text: core.text
     receipt_crypto: core.crypto
+}
+use {
+    canonical_json_read: jet_foundation.canonical_json_read
+    names_mod: jet_foundation.names
+    sha256: jet_foundation.sha256
 }
 
 // Why receipt bytes are not a valid receipt, or a receipt can't be written.
 #Error
-JetDriverRunReceiptError: struct {
+Error2: struct {
     message: String,
 }
 
-jet_driver_run_receipt_error: fn(message: String) -> JetDriverRunReceiptError {
-    JetDriverRunReceiptError{message: message.copy()}
+error2: fn(message: String) -> Error2 {
+    Error2{message: message.copy()}
 }
 
-JetDriverRunReceiptInput: struct {
+Input: struct {
     path: String,
     digest: String,
 }
@@ -30,13 +35,13 @@ JetDriverRunReceiptInput: struct {
 // What an act is and what it ran over: the act's name, the locked closure
 // (the digest naming the act's identity and its inputs) and every input by
 // content address. The same act over the same inputs has the same closure.
-JetDriverRunReceiptClaim: struct {
+Claim: struct {
     act: String,
     closure: String,
-    inputs: [JetDriverRunReceiptInput],
+    inputs: [Input],
 }
 
-JetDriverRunReceiptSection: struct {
+Section: struct {
     name: String,
     type_name: String,
     schema_digest: String,
@@ -44,54 +49,54 @@ JetDriverRunReceiptSection: struct {
     bytes: [U8],
 }
 
-JetDriverRecordLink: struct {
+RecordLink: struct {
     kind: String,
     artifact_id: String,
 }
 
 // Who observed the act: the witness name (`local`, `ci` or an explicit
 // `JET_RECEIPT_WITNESS`) and the identity of the tool that ran it.
-JetDriverRunReceiptWitness: struct {
+Witness: struct {
     name: String,
     tool: String,
 }
 
 // What the act observed: its exit status, its redacted output and the typed
 // sections its producers attached.
-JetDriverRunReceiptOutcome: struct {
+Outcome: struct {
     status: Int,
     stdout: [U8],
     stderr: [U8],
-    sections: [JetDriverRunReceiptSection],
+    sections: [Section],
 }
 
-JetDriverRunReceipt: struct {
-    claim: JetDriverRunReceiptClaim,
-    witness: JetDriverRunReceiptWitness,
-    outcome: JetDriverRunReceiptOutcome,
-    consumed: [JetDriverRecordLink],
-    produced: [JetDriverRecordLink],
+RunReceipt: struct {
+    claim: Claim,
+    witness: Witness,
+    outcome: Outcome,
+    consumed: [RecordLink],
+    produced: [RecordLink],
     digest: String,
 }
 
 // The wire markers include their final NUL, which is not a Jet string escape.
-JET_DRIVER_RUN_RECEIPT_MAGIC: "jet-receipt-v3"
+MAGIC2: "jet-receipt-v3"
 
-JET_DRIVER_RUN_RECEIPT_SECTION_MAGIC: "jet-receipt-sections-v1"
+SECTION_MAGIC: "jet-receipt-sections-v1"
 
-JET_DRIVER_RUN_RECEIPT_LINK_MAGIC: "jet-receipt-links-v1"
+LINK_MAGIC: "jet-receipt-links-v1"
 
-JET_DRIVER_RUN_RECEIPT_MAX_FIELD: 67108864
+MAX_FIELD: 67108864
 
-JET_DRIVER_RUN_RECEIPT_MAX_BYTES: 138412032
+MAX_BYTES: 138412032
 
-jet_driver_run_receipt_section_marker: fn(name: String) -> [U8] {
+section_marker: fn(name: String) -> [U8] {
     ^bytes: name.bytes()
     bytes.push(U8{0})
     bytes
 }
 
-jet_driver_run_receipt_is_digest: fn(value: String) -> Bool {
+is_digest: fn(value: String) -> Bool {
     if value.bytes().len() != 64 { return false }
     loop byte in value.bytes() {
         code: Int{byte}
@@ -102,85 +107,85 @@ jet_driver_run_receipt_is_digest: fn(value: String) -> Bool {
 
 // A witness names its observer and tool in printable text: both are
 // nonempty, bounded and free of control characters.
-jet_driver_run_receipt_witness_validate: fn(witness: JetDriverRunReceiptWitness) JetDriverRunReceiptError! {
+witness_validate: fn(witness: Witness) Error2! {
     if witness.name == "" || witness.name.bytes().len() > 128 || receipt_text.has_control(witness.name) {
-        return Err(jet_driver_run_receipt_error("receipt witness name is empty, too long (maximum 128 bytes), or contains control characters"))
+        return Err(error2("receipt witness name is empty, too long (maximum 128 bytes), or contains control characters"))
     }
     if witness.tool == "" || witness.tool.bytes().len() > 512 || receipt_text.has_control(witness.tool) {
-        return Err(jet_driver_run_receipt_error("receipt witness tool is empty, too long (maximum 512 bytes), or contains control characters"))
+        return Err(error2("receipt witness tool is empty, too long (maximum 512 bytes), or contains control characters"))
     }
 }
 
-jet_driver_run_receipt_section_new: fn(name: String, type_name: String, bytes: [U8]) -> JetDriverRunReceiptSection JetDriverRunReceiptError! {
-    section: JetDriverRunReceiptSection{name: name.copy(), type_name: type_name.copy(), schema_digest: sha256_hex(type_name), payload_digest: receipt_crypto.sha256(bytes).hex(), bytes: bytes.copy()}
-    jet_driver_run_receipt_section_validate(section)!
+section_new: fn(name: String, type_name: String, bytes: [U8]) -> Section Error2! {
+    section: Section{name: name.copy(), type_name: type_name.copy(), schema_digest: sha256.hex2(type_name), payload_digest: receipt_crypto.sha256(bytes).hex(), bytes: bytes.copy()}
+    section_validate(section)!
     Ok(section)
 }
 
-jet_driver_run_receipt_section_name_validate: fn(name: String) JetDriverRunReceiptError! {
-    if name == "" { return Err(jet_driver_run_receipt_error("receipt section name is empty")) }
+section_name_validate: fn(name: String) Error2! {
+    if name == "" { return Err(error2("receipt section name is empty")) }
     if name.bytes().len() > 128 {
-        return Err(jet_driver_run_receipt_error("receipt section name is too long (maximum 128 bytes)"))
+        return Err(error2("receipt section name is too long (maximum 128 bytes)"))
     }
     if receipt_text.has_control(name) || name.contains("/") || name.contains("\\") {
-        return Err(jet_driver_run_receipt_error("receipt section name `{name}` is invalid"))
+        return Err(error2("receipt section name `{name}` is invalid"))
     }
 }
 
-jet_driver_run_receipt_section_validate: fn(section: JetDriverRunReceiptSection) JetDriverRunReceiptError! {
-    jet_driver_run_receipt_section_name_validate(section.name)!
+section_validate: fn(section: Section) Error2! {
+    section_name_validate(section.name)!
     if section.type_name == "" {
-        return Err(jet_driver_run_receipt_error("receipt section type name is empty"))
+        return Err(error2("receipt section type name is empty"))
     }
     if section.type_name.bytes().len() > 256 {
-        return Err(jet_driver_run_receipt_error("receipt section type name is too long (maximum 256 bytes)"))
+        return Err(error2("receipt section type name is too long (maximum 256 bytes)"))
     }
     if receipt_text.has_control(section.type_name) {
-        return Err(jet_driver_run_receipt_error("receipt section type name is invalid"))
+        return Err(error2("receipt section type name is invalid"))
     }
-    if !jet_driver_run_receipt_is_digest(section.schema_digest) {
-        return Err(jet_driver_run_receipt_error("receipt section schema digest is malformed"))
+    if !is_digest(section.schema_digest) {
+        return Err(error2("receipt section schema digest is malformed"))
     }
-    if !jet_driver_run_receipt_is_digest(section.payload_digest) {
-        return Err(jet_driver_run_receipt_error("receipt section payload digest is malformed"))
+    if !is_digest(section.payload_digest) {
+        return Err(error2("receipt section payload digest is malformed"))
     }
-    if section.bytes.len() > JET_DRIVER_RUN_RECEIPT_MAX_FIELD {
-        return Err(jet_driver_run_receipt_error("receipt section `{section.name}` is too large (maximum 67108864 bytes)"))
+    if section.bytes.len() > MAX_FIELD {
+        return Err(error2("receipt section `{section.name}` is too large (maximum 67108864 bytes)"))
     }
     if section.payload_digest != receipt_crypto.sha256(section.bytes).hex() {
-        return Err(jet_driver_run_receipt_error("receipt section `{section.name}` payload digest does not match its bytes"))
+        return Err(error2("receipt section `{section.name}` payload digest does not match its bytes"))
     }
-    value: canonical_json_parse(section.bytes) !! return Err(jet_driver_run_receipt_error("receipt section `{section.name}` has an invalid schema: canonical JSON is invalid: {err.message}"))
+    value: canonical_json_read.canonical_json_parse(section.bytes) !! return Err(error2("receipt section `{section.name}` has an invalid schema: canonical JSON is invalid: {err.message}"))
     if value == .Object(_) {
         return
     }
-    Err(jet_driver_run_receipt_error("receipt section `{section.name}` has an invalid schema: typed section value must be a canonical JSON object"))
+    Err(error2("receipt section `{section.name}` has an invalid schema: typed section value must be a canonical JSON object"))
 }
 
-jet_driver_run_receipt_normalized_sections: fn(sections: [JetDriverRunReceiptSection]) -> [JetDriverRunReceiptSection] JetDriverRunReceiptError! {
+normalized_sections: fn(sections: [Section]) -> [Section] Error2! {
     if sections.len() > 256 {
-        return Err(jet_driver_run_receipt_error("receipt has too many sections (maximum 256)"))
+        return Err(error2("receipt has too many sections (maximum 256)"))
     }
     ^total: 0
     ^normalized: sections
     loop section in normalized {
-        jet_driver_run_receipt_section_validate(section)!
+        section_validate(section)!
         total += section.bytes.len()
     }
-    if total > JET_DRIVER_RUN_RECEIPT_MAX_FIELD {
-        return Err(jet_driver_run_receipt_error("receipt sections are too large (maximum 67108864 bytes)"))
+    if total > MAX_FIELD {
+        return Err(error2("receipt sections are too large (maximum 67108864 bytes)"))
     }
     normalized = [loop fresh_item in normalized { fresh_item }]
-    normalized.sort_by(fn(left: JetDriverRunReceiptSection, right: JetDriverRunReceiptSection) { left.name <=> right.name })
+    normalized.sort_by(fn(left: Section, right: Section) { left.name <=> right.name })
     loop index in 1..<normalized.len() {
         if normalized[index - 1].name == normalized[index].name {
-            return Err(jet_driver_run_receipt_error("receipt section `{normalized[index].name}` is duplicated"))
+            return Err(error2("receipt section `{normalized[index].name}` is duplicated"))
         }
     }
     Ok(normalized)
 }
 
-jet_driver_record_kind_rank: fn(kind: String) -> Int JetDriverRunReceiptError! {
+record_kind_rank: fn(kind: String) -> Int Error2! {
     if kind == {
         "receipt" -> Ok(0)
         "replay" -> Ok(1)
@@ -188,55 +193,56 @@ jet_driver_record_kind_rank: fn(kind: String) -> Int JetDriverRunReceiptError! {
         "evidence" -> Ok(3)
         "comparison" -> Ok(4)
         "trust" -> Ok(5)
-        else -> Err(jet_driver_run_receipt_error("unknown record kind `{kind}`"))
+        "code" -> Ok(6)
+        else -> Err(error2("unknown record kind `{kind}`"))
     }
 }
 
-jet_driver_record_link_validate: fn(link: JetDriverRecordLink) JetDriverRunReceiptError! {
-    _: jet_driver_record_kind_rank(link.kind)!
+record_link_validate: fn(link: RecordLink) Error2! {
+    _: record_kind_rank(link.kind)!
     if link.artifact_id == "" || link.artifact_id.bytes().len() > 512 || receipt_text.has_control(link.artifact_id) {
-        return Err(jet_driver_run_receipt_error("record link artifact_id is empty, too large, or contains control characters"))
+        return Err(error2("record link artifact_id is empty, too large, or contains control characters"))
     }
     if link.artifact_id == "." || link.artifact_id == ".." || link.artifact_id.contains("/") || link.artifact_id.contains("\\") {
-        return Err(jet_driver_run_receipt_error("record link artifact_id contains an unsafe path component"))
+        return Err(error2("record link artifact_id contains an unsafe path component"))
     }
 }
 
-jet_driver_run_receipt_link_order: fn(left: JetDriverRecordLink, right: JetDriverRecordLink) -> Ordering {
+link_order: fn(left: RecordLink, right: RecordLink) -> Ordering {
     // Links are validated before they are ordered (jet_driver_record_link_validate),
     // so every kind ranks; an unknown one would sort after every known kind.
-    left_rank: jet_driver_record_kind_rank(left.kind) !! 6
-    right_rank: jet_driver_record_kind_rank(right.kind) !! 6
+    left_rank: record_kind_rank(left.kind) !! 7
+    right_rank: record_kind_rank(right.kind) !! 7
     if left_rank != right_rank { return left_rank <=> right_rank }
     left.artifact_id <=> right.artifact_id
 }
 
-jet_driver_run_receipt_normalized_links: fn(links: [JetDriverRecordLink], label: String) -> [JetDriverRecordLink] JetDriverRunReceiptError! {
+normalized_links: fn(links: [RecordLink], label: String) -> [RecordLink] Error2! {
     if links.len() > 100000 {
-        return Err(jet_driver_run_receipt_error("receipt has too many {label} links (maximum 100000)"))
+        return Err(error2("receipt has too many {label} links (maximum 100000)"))
     }
     ^normalized: links
     loop link in normalized {
-        jet_driver_record_link_validate(link) !! return Err(jet_driver_run_receipt_error("receipt {label} link is invalid: {err.message}"))
+        record_link_validate(link) !! return Err(error2("receipt {label} link is invalid: {err.message}"))
     }
     normalized = [loop fresh_item in normalized { fresh_item }]
-    normalized.sort_by(jet_driver_run_receipt_link_order)
+    normalized.sort_by(link_order)
     loop index in 1..<normalized.len() {
         left: normalized[index - 1]
         right: normalized[index]
         if left.kind == right.kind && left.artifact_id == right.artifact_id {
-            return Err(jet_driver_run_receipt_error("receipt {label} links contain a duplicate"))
+            return Err(error2("receipt {label} links contain a duplicate"))
         }
     }
     Ok(normalized)
 }
 
-jet_driver_run_receipt_frame: fn(out: ^[U8], bytes: [U8]) {
-    jet_driver_run_receipt_uint(^out, bytes.len(), 8)
+frame2: fn(out: ^[U8], bytes: [U8]) {
+    uint(^out, bytes.len(), 8)
     loop byte in bytes { out.push(byte) }
 }
 
-jet_driver_run_receipt_uint: fn(out: ^[U8], number: Int, width: Int) {
+uint: fn(out: ^[U8], number: Int, width: Int) {
     ^value: number
     ^digits: [U8]{}
     loop _ in 0..<width {
@@ -249,238 +255,238 @@ jet_driver_run_receipt_uint: fn(out: ^[U8], number: Int, width: Int) {
     loop index in 0..<width { out.push(digits[width - index - 1]) }
 }
 
-JetDriverRunReceiptCursor: struct {
+Cursor2: struct {
     bytes: [U8],
     at: Int,
     prefix: String,
     maximum: Int,
 }
 
-jet_driver_run_receipt_take: fn(cursor: ^JetDriverRunReceiptCursor) -> [U8] JetDriverRunReceiptError! {
+take: fn(cursor: ^Cursor2) -> [U8] Error2! {
     if cursor.at > cursor.bytes.len() - 8 {
-        return Err(jet_driver_run_receipt_error("{cursor.prefix} frame length is truncated"))
+        return Err(error2("{cursor.prefix} frame length is truncated"))
     }
     ^length: 0
     loop _ in 0..<8 {
         byte: Int{cursor.bytes[cursor.at]}
         if length > (cursor.maximum - byte) /% 256 {
-            return Err(jet_driver_run_receipt_error("{cursor.prefix} frame is too large"))
+            return Err(error2("{cursor.prefix} frame is too large"))
         }
         length = length * 256 + byte
         cursor.at += 1
     }
     if length > cursor.bytes.len() - cursor.at {
-        return Err(jet_driver_run_receipt_error("{cursor.prefix} frame is truncated"))
+        return Err(error2("{cursor.prefix} frame is truncated"))
     }
     bytes: cursor.bytes.slice(cursor.at, cursor.at + length)
     cursor.at += length
     Ok(bytes)
 }
 
-jet_driver_run_receipt_take_text: fn(cursor: ^JetDriverRunReceiptCursor, label: String) -> String JetDriverRunReceiptError! {
-    bytes: jet_driver_run_receipt_take(^cursor)!
-    Ok(String.from_bytes(bytes) !! return Err(jet_driver_run_receipt_error("{cursor.prefix} {label} is not UTF-8")))
+take_text: fn(cursor: ^Cursor2, label: String) -> String Error2! {
+    bytes: take(^cursor)!
+    Ok(String.from_bytes(bytes) !! return Err(error2("{cursor.prefix} {label} is not UTF-8")))
 }
 
-jet_driver_run_receipt_number: fn(bytes: [U8], width: Int, label: String, maximum: Int, too_large: String) -> Int JetDriverRunReceiptError! {
+number2: fn(bytes: [U8], width: Int, label: String, maximum: Int, too_large: String) -> Int Error2! {
     if bytes.len() != width {
-        return Err(jet_driver_run_receipt_error("receipt {label} is malformed"))
+        return Err(error2("receipt {label} is malformed"))
     }
     ^value: 0
     loop byte in bytes {
         digit: Int{byte}
         if value > (maximum - digit) /% 256 || digit > maximum {
-            return Err(jet_driver_run_receipt_error(too_large))
+            return Err(error2(too_large))
         }
         value = value * 256 + digit
     }
     Ok(value)
 }
 
-jet_driver_run_receipt_decode_links: fn(cursor: ^JetDriverRunReceiptCursor, label: String) -> [JetDriverRecordLink] JetDriverRunReceiptError! {
-    count: jet_driver_run_receipt_number(jet_driver_run_receipt_take(^cursor)!, 8, "{label} link count", 100000, "receipt has too many {label} links (maximum 100000)")!
-    ^links: [JetDriverRecordLink]{}
+decode_links: fn(cursor: ^Cursor2, label: String) -> [RecordLink] Error2! {
+    count: number2(take(^cursor)!, 8, "{label} link count", 100000, "receipt has too many {label} links (maximum 100000)")!
+    ^links: [RecordLink]{}
     loop _ in 0..<count {
-        kind: jet_driver_run_receipt_take_text(^cursor, "{label} link kind")!
-        _: jet_driver_record_kind_rank(kind) !! return Err(jet_driver_run_receipt_error("receipt {label} link kind is invalid: {err.message}"))
-        artifact_id: jet_driver_run_receipt_take_text(^cursor, "{label} link artifact_id")!
-        link: JetDriverRecordLink{kind: kind, artifact_id: artifact_id}
-        jet_driver_record_link_validate(link) !! return Err(jet_driver_run_receipt_error("receipt {label} link is invalid: {err.message}"))
+        kind: take_text(^cursor, "{label} link kind")!
+        _: record_kind_rank(kind) !! return Err(error2("receipt {label} link kind is invalid: {err.message}"))
+        artifact_id: take_text(^cursor, "{label} link artifact_id")!
+        link: RecordLink{kind: kind, artifact_id: artifact_id}
+        record_link_validate(link) !! return Err(error2("receipt {label} link is invalid: {err.message}"))
         links.push(link)
     }
-    jet_driver_run_receipt_normalized_links(links, label)!
+    normalized_links(links, label)!
 }
 
-jet_driver_run_receipt_decode: fn(bytes: [U8]) -> JetDriverRunReceipt JetDriverRunReceiptError! {
-    if bytes.len() > JET_DRIVER_RUN_RECEIPT_MAX_BYTES {
-        return Err(jet_driver_run_receipt_error("receipt is too large"))
+decode: fn(bytes: [U8]) -> RunReceipt Error2! {
+    if bytes.len() > MAX_BYTES {
+        return Err(error2("receipt is too large"))
     }
-    magic: jet_driver_run_receipt_section_marker(JET_DRIVER_RUN_RECEIPT_MAGIC)
+    magic: section_marker(MAGIC2)
     if bytes.len() < magic.len() || bytes.slice(0, magic.len()) != magic {
-        return Err(jet_driver_run_receipt_error("receipt magic is invalid"))
+        return Err(error2("receipt magic is invalid"))
     }
-    ^cursor: JetDriverRunReceiptCursor{bytes: bytes.copy(), at: magic.len(), prefix: "receipt", maximum: JET_DRIVER_RUN_RECEIPT_MAX_FIELD}
-    act: jet_driver_run_receipt_take_text(^cursor, "act")!
-    closure: jet_driver_run_receipt_take_text(^cursor, "closure")!
-    count: jet_driver_run_receipt_number(jet_driver_run_receipt_take(^cursor)!, 8, "input count", 100000, "receipt has too many inputs")!
-    ^inputs: [JetDriverRunReceiptInput]{}
+    ^cursor: Cursor2{bytes: bytes.copy(), at: magic.len(), prefix: "receipt", maximum: MAX_FIELD}
+    act: take_text(^cursor, "act")!
+    closure: take_text(^cursor, "closure")!
+    count: number2(take(^cursor)!, 8, "input count", 100000, "receipt has too many inputs")!
+    ^inputs: [Input]{}
     loop _ in 0..<count {
-        path: jet_driver_run_receipt_take_text(^cursor, "input path")!
-        digest: jet_driver_run_receipt_take_text(^cursor, "input digest")!
-        if !jet_driver_run_receipt_is_digest(digest) {
-            return Err(jet_driver_run_receipt_error("receipt input digest is malformed"))
+        path: take_text(^cursor, "input path")!
+        digest: take_text(^cursor, "input digest")!
+        if !is_digest(digest) {
+            return Err(error2("receipt input digest is malformed"))
         }
-        inputs.push(JetDriverRunReceiptInput{path: path, digest: digest})
+        inputs.push(Input{path: path, digest: digest})
     }
-    witness_name: jet_driver_run_receipt_take_text(^cursor, "witness name")!
-    witness_tool: jet_driver_run_receipt_take_text(^cursor, "witness tool")!
-    witness: JetDriverRunReceiptWitness{name: witness_name, tool: witness_tool}
-    jet_driver_run_receipt_witness_validate(witness)!
-    raw_status: jet_driver_run_receipt_take(^cursor)!
-    unsigned_status: jet_driver_run_receipt_number(raw_status, 4, "status", 4294967295, "receipt status is malformed")!
+    witness_name: take_text(^cursor, "witness name")!
+    witness_tool: take_text(^cursor, "witness tool")!
+    witness: Witness{name: witness_name, tool: witness_tool}
+    witness_validate(witness)!
+    raw_status: take(^cursor)!
+    unsigned_status: number2(raw_status, 4, "status", 4294967295, "receipt status is malformed")!
     status: if unsigned_status >= 2147483648 { unsigned_status - 4294967296 } else { unsigned_status }
-    stdout: jet_driver_run_receipt_take(^cursor)!
-    stderr: jet_driver_run_receipt_take(^cursor)!
-    ^extension: jet_driver_run_receipt_take(^cursor)!
-    ^sections: [JetDriverRunReceiptSection]{}
-    ^consumed: [JetDriverRecordLink]{}
-    ^produced: [JetDriverRecordLink]{}
-    if extension == jet_driver_run_receipt_section_marker(JET_DRIVER_RUN_RECEIPT_SECTION_MAGIC) {
-        section_count: jet_driver_run_receipt_number(jet_driver_run_receipt_take(^cursor)!, 8, "section count", 256, "receipt has too many sections (maximum 256)")!
+    stdout: take(^cursor)!
+    stderr: take(^cursor)!
+    ^extension: take(^cursor)!
+    ^sections: [Section]{}
+    ^consumed: [RecordLink]{}
+    ^produced: [RecordLink]{}
+    if extension == section_marker(SECTION_MAGIC) {
+        section_count: number2(take(^cursor)!, 8, "section count", 256, "receipt has too many sections (maximum 256)")!
         loop _ in 0..<section_count {
-            name: jet_driver_run_receipt_take_text(^cursor, "section name")!
-            type_name: jet_driver_run_receipt_take_text(^cursor, "section type name")!
-            value: jet_driver_run_receipt_take(^cursor)!
-            section: jet_driver_run_receipt_section_new(name, type_name, value) !! return Err(jet_driver_run_receipt_error("receipt section schema is invalid: {err.message}"))
+            name: take_text(^cursor, "section name")!
+            type_name: take_text(^cursor, "section type name")!
+            value: take(^cursor)!
+            section: section_new(name, type_name, value) !! return Err(error2("receipt section schema is invalid: {err.message}"))
             sections.push(section)
         }
-        sections = jet_driver_run_receipt_normalized_sections(sections)!
-        extension = jet_driver_run_receipt_take(^cursor)!
+        sections = normalized_sections(sections)!
+        extension = take(^cursor)!
     }
-    if extension == jet_driver_run_receipt_section_marker(JET_DRIVER_RUN_RECEIPT_LINK_MAGIC) {
-        version: jet_driver_run_receipt_take(^cursor)!
+    if extension == section_marker(LINK_MAGIC) {
+        version: take(^cursor)!
         if version.len() != 8 {
-            return Err(jet_driver_run_receipt_error("receipt links version is malformed"))
+            return Err(error2("receipt links version is malformed"))
         }
         ^version_number: U64{0}
         loop byte in version { version_number = (version_number << 8) | U64{byte} }
         if version_number != 1 {
-            return Err(jet_driver_run_receipt_error("unsupported receipt links version {version_number}"))
+            return Err(error2("unsupported receipt links version {version_number}"))
         }
-        consumed = jet_driver_run_receipt_decode_links(^cursor, "consumed")!
-        produced = jet_driver_run_receipt_decode_links(^cursor, "produced")!
-        extension = jet_driver_run_receipt_take(^cursor)!
+        consumed = decode_links(^cursor, "consumed")!
+        produced = decode_links(^cursor, "produced")!
+        extension = take(^cursor)!
     }
-    digest: String.from_bytes(extension) !! return Err(jet_driver_run_receipt_error("receipt digest is not UTF-8"))
-    if cursor.at != bytes.len() || !jet_driver_run_receipt_is_digest(closure) || !jet_driver_run_receipt_is_digest(digest) {
-        return Err(jet_driver_run_receipt_error("receipt has trailing bytes or malformed digest"))
+    digest: String.from_bytes(extension) !! return Err(error2("receipt digest is not UTF-8"))
+    if cursor.at != bytes.len() || !is_digest(closure) || !is_digest(digest) {
+        return Err(error2("receipt has trailing bytes or malformed digest"))
     }
-    receipt: JetDriverRunReceipt{
-        claim: JetDriverRunReceiptClaim{act: act, closure: closure, inputs: inputs},
+    receipt: RunReceipt{
+        claim: Claim{act: act, closure: closure, inputs: inputs},
         witness: witness,
-        outcome: JetDriverRunReceiptOutcome{status: status, stdout: stdout, stderr: stderr, sections: sections},
+        outcome: Outcome{status: status, stdout: stdout, stderr: stderr, sections: sections},
         consumed: consumed,
         produced: produced,
         digest: digest.copy(),
     }
-    if digest != jet_driver_run_receipt_digest(receipt) {
-        return Err(jet_driver_run_receipt_error("receipt digest does not authenticate its body"))
+    if digest != digest2(receipt) {
+        return Err(error2("receipt digest does not authenticate its body"))
     }
     Ok(receipt)
 }
 
-jet_driver_run_receipt_encode_links: fn(out: ^[U8], links: [JetDriverRecordLink]) {
+encode_links: fn(out: ^[U8], links: [RecordLink]) {
     ^count: [U8]{}
-    jet_driver_run_receipt_uint(^count, links.len(), 8)
-    jet_driver_run_receipt_frame(^out, count)
+    uint(^count, links.len(), 8)
+    frame2(^out, count)
     ^sorted: links
     sorted = [loop fresh_item in sorted { fresh_item }]
-    sorted.sort_by(jet_driver_run_receipt_link_order)
+    sorted.sort_by(link_order)
     loop link in sorted {
-        jet_driver_run_receipt_frame(^out, link.kind.bytes())
-        jet_driver_run_receipt_frame(^out, link.artifact_id.bytes())
+        frame2(^out, link.kind.bytes())
+        frame2(^out, link.artifact_id.bytes())
     }
 }
 
-jet_driver_run_receipt_body: fn(receipt: JetDriverRunReceipt) -> [U8] {
-    ^out: jet_driver_run_receipt_section_marker(JET_DRIVER_RUN_RECEIPT_MAGIC)
-    jet_driver_run_receipt_frame(^out, receipt.claim.act.bytes())
-    jet_driver_run_receipt_frame(^out, receipt.claim.closure.bytes())
+body2: fn(receipt: RunReceipt) -> [U8] {
+    ^out: section_marker(MAGIC2)
+    frame2(^out, receipt.claim.act.bytes())
+    frame2(^out, receipt.claim.closure.bytes())
     ^count: [U8]{}
-    jet_driver_run_receipt_uint(^count, receipt.claim.inputs.len(), 8)
-    jet_driver_run_receipt_frame(^out, count)
+    uint(^count, receipt.claim.inputs.len(), 8)
+    frame2(^out, count)
     loop input in receipt.claim.inputs {
-        jet_driver_run_receipt_frame(^out, input.path.bytes())
-        jet_driver_run_receipt_frame(^out, input.digest.bytes())
+        frame2(^out, input.path.bytes())
+        frame2(^out, input.digest.bytes())
     }
-    jet_driver_run_receipt_frame(^out, receipt.witness.name.bytes())
-    jet_driver_run_receipt_frame(^out, receipt.witness.tool.bytes())
+    frame2(^out, receipt.witness.name.bytes())
+    frame2(^out, receipt.witness.tool.bytes())
     ^raw_status: [U8]{}
     unsigned_status: if receipt.outcome.status < 0 { receipt.outcome.status + 4294967296 } else { receipt.outcome.status }
-    jet_driver_run_receipt_uint(^raw_status, unsigned_status, 4)
-    jet_driver_run_receipt_frame(^out, raw_status)
-    jet_driver_run_receipt_frame(^out, receipt.outcome.stdout)
-    jet_driver_run_receipt_frame(^out, receipt.outcome.stderr)
+    uint(^raw_status, unsigned_status, 4)
+    frame2(^out, raw_status)
+    frame2(^out, receipt.outcome.stdout)
+    frame2(^out, receipt.outcome.stderr)
     if receipt.outcome.sections.len() > 0 {
         ^sections: receipt.outcome.sections.copy()
         sections = [loop fresh_item in sections { fresh_item }]
-        sections.sort_by(fn(left: JetDriverRunReceiptSection, right: JetDriverRunReceiptSection) { left.name <=> right.name })
-        jet_driver_run_receipt_frame(^out, jet_driver_run_receipt_section_marker(JET_DRIVER_RUN_RECEIPT_SECTION_MAGIC))
+        sections.sort_by(fn(left: Section, right: Section) { left.name <=> right.name })
+        frame2(^out, section_marker(SECTION_MAGIC))
         ^section_count: [U8]{}
-        jet_driver_run_receipt_uint(^section_count, sections.len(), 8)
-        jet_driver_run_receipt_frame(^out, section_count)
+        uint(^section_count, sections.len(), 8)
+        frame2(^out, section_count)
         loop section in sections {
-            jet_driver_run_receipt_frame(^out, section.name.bytes())
-            jet_driver_run_receipt_frame(^out, section.type_name.bytes())
-            jet_driver_run_receipt_frame(^out, section.bytes)
+            frame2(^out, section.name.bytes())
+            frame2(^out, section.type_name.bytes())
+            frame2(^out, section.bytes)
         }
     }
     if receipt.consumed.len() > 0 || receipt.produced.len() > 0 {
-        jet_driver_run_receipt_frame(^out, jet_driver_run_receipt_section_marker(JET_DRIVER_RUN_RECEIPT_LINK_MAGIC))
+        frame2(^out, section_marker(LINK_MAGIC))
         ^version: [U8]{}
-        jet_driver_run_receipt_uint(^version, 1, 8)
-        jet_driver_run_receipt_frame(^out, version)
-        jet_driver_run_receipt_encode_links(^out, receipt.consumed)
-        jet_driver_run_receipt_encode_links(^out, receipt.produced)
+        uint(^version, 1, 8)
+        frame2(^out, version)
+        encode_links(^out, receipt.consumed)
+        encode_links(^out, receipt.produced)
     }
     out
 }
 
-jet_driver_run_receipt_digest: fn(receipt: JetDriverRunReceipt) -> String {
-    receipt_crypto.sha256(jet_driver_run_receipt_body(receipt)).hex()
+digest2: fn(receipt: RunReceipt) -> String {
+    receipt_crypto.sha256(body2(receipt)).hex()
 }
 
-jet_driver_run_receipt_encode: fn(receipt: JetDriverRunReceipt) -> [U8] JetDriverRunReceiptError! {
-    jet_driver_run_receipt_witness_validate(receipt.witness)!
-    _: jet_driver_run_receipt_normalized_sections(receipt.outcome.sections)!
-    _: jet_driver_run_receipt_normalized_links(receipt.consumed, "consumed")!
-    _: jet_driver_run_receipt_normalized_links(receipt.produced, "produced")!
-    ^out: jet_driver_run_receipt_body(receipt)
-    jet_driver_run_receipt_frame(^out, receipt.digest.bytes())
-    if out.len() > JET_DRIVER_RUN_RECEIPT_MAX_BYTES {
-        return Err(jet_driver_run_receipt_error("receipt is too large (maximum 138412032 bytes)"))
+encode: fn(receipt: RunReceipt) -> [U8] Error2! {
+    witness_validate(receipt.witness)!
+    _: normalized_sections(receipt.outcome.sections)!
+    _: normalized_links(receipt.consumed, "consumed")!
+    _: normalized_links(receipt.produced, "produced")!
+    ^out: body2(receipt)
+    frame2(^out, receipt.digest.bytes())
+    if out.len() > MAX_BYTES {
+        return Err(error2("receipt is too large (maximum 138412032 bytes)"))
     }
     Ok(out)
 }
 
-jet_driver_run_receipt_query_sections: fn(sections: [JetDriverRunReceiptSection], names: [String]?) -> CanonicalJSON JetDriverRunReceiptError! {
-    normalized: jet_driver_run_receipt_normalized_sections(sections)!
+query_sections: fn(sections: [Section], names: [String]?) -> canonical_json.CanonicalJSON Error2! {
+    normalized: normalized_sections(sections)!
     // Section names are never empty, so the table's id 0 never answers.
-    ^requested: name_table()
+    ^requested: names_mod.name_table()
     if names == .Val(selected) {
         loop name in selected {
-            jet_driver_run_receipt_section_name_validate(name)!
-            if name_find(requested, name) != None {
-                return Err(jet_driver_run_receipt_error("receipt section `{name}` is duplicated in query"))
+            section_name_validate(name)!
+            if names_mod.name_find(requested, name) != None {
+                return Err(error2("receipt section `{name}` is duplicated in query"))
             }
-            ^_: name_intern(^requested, name)
+            ^_: names_mod.name_intern(^requested, name)
         }
     }
-    ^fields: [CanonicalJSONField]{}
+    ^fields: [canonical_json.JSONField]{}
     loop section in normalized {
-        if names != None && name_find(requested, section.name) == None { skip }
-        value: canonical_json_parse(section.bytes) !! return Err(jet_driver_run_receipt_error("canonical JSON is invalid: {err.message}"))
-        fields.push(CanonicalJSONField{key: section.name, value: value})
+        if names != None && names_mod.name_find(requested, section.name) == None { skip }
+        value: canonical_json_read.canonical_json_parse(section.bytes) !! return Err(error2("canonical JSON is invalid: {err.message}"))
+        fields.push(canonical_json.JSONField{key: section.name.copy(), value: value})
     }
-    canonical_json_object(fields) !! return Err(jet_driver_run_receipt_error(err.message))
+    canonical_json.json_object(fields) !! return Err(error2(err.message))
 }

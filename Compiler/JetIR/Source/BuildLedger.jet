@@ -1,0 +1,91 @@
+// The IR side of the runtime's endpoint ledgers (JetRuntime Channel.jet),
+// which count each task's live Sender and Receiver handles so a receive or
+// full-send whose every peer holder is parked reports a deadlock: a handle a
+// task body owns is handed to the task, and a value that may hold one and
+// leaves the running task any other way stops the ledgers following that
+// task's handles.
+use runtime_handles: jet_foundation.runtime_handles
+use foundation: jet_foundation.common
+
+// How deep ir_carries_ledgered looks into a type before it answers yes.
+LEDGER_DEPTH: 16
+
+// Whether a value of type row `row` may hold a ledgered endpoint (Sender or
+// Receiver), which the runtime's ledgers cannot follow when the value reaches
+// another task: the handle itself, a member, element or payload that may, a
+// function value or a trait value (either may capture one) and any other
+// owned handle but a String or a Task. A Task's result leaves a finished
+// task, whose ledger rows no armed wait can name, so it is followed by none.
+carries_ledgered: fn(m: ^shared3.Module, p: shared3.Program, row: Int, depth: Int) -> Bool {
+    if depth > LEDGER_DEPTH { return true }
+    ty: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
+    if !foundation.type_is_none(shared3.family_element(m, p, ty, runtime_handles.IR_LEDGERED_FAMILY)) || !foundation.type_is_none(shared3.family_element(m, p, ty, runtime_handles.IR_LEDGERED_RECEIVER_FAMILY)) { return true }
+    if shared3.name2(m, m.types[row].clone) == shared3.closure_share() || shared3.trait_row(m, row) { return true }
+    kind: m.types[row].kind
+    if shared3.text_row2(m, row) { return false }
+    if kind == .Aggregate {
+        if shared3.buffer_element(^m, p, row) == .Val(element) {
+            return carries_ledgered(^m, p, element, depth + 1)
+        }
+        members: shared3.inline_members(^m, p, row) ?? return true
+        loop member in members {
+            if carries_ledgered(^m, p, member.ty, depth + 1) { return true }
+        }
+        return false
+    }
+    if kind != .Pointer || m.types[row].drop.id == U32{0} || shared3.type_view2(m, p, ty) == .String { return false }
+    if !foundation.type_is_none(shared3.task_element(m, p, ty)) { return false }
+    if shared3.type_view2(m, p, ty) == .Option(inner) { return shared3.type_carries_ledgered(^m, p, inner, depth + 1) }
+    if shared3.type_view2(m, p, ty) == .Shared(inner) { return shared3.type_carries_ledgered(^m, p, inner, depth + 1) }
+    if shared3.type_view2(m, p, ty) == .Result(ok, err) {
+        return shared3.type_carries_ledgered(^m, p, ok, depth + 1) || shared3.type_carries_ledgered(^m, p, err, depth + 1)
+    }
+    definition: shared3.enum_def(m, p, row) ?? return true
+    if p.types[definition].kind == .Enum(variants, _) {
+        args: shared3.type_args2(m, p, ty)
+        loop index in 0..<variants.len() {
+            members: shared3.variant_members(^m, p, definition, args, index) ?? return true
+            loop member in members {
+                if carries_ledgered(^m, p, member.ty, depth + 1) { return true }
+            }
+        }
+        return false
+    }
+    true
+}
+
+shared3: module {
+type_carries_ledgered: fn(m: ^Module, p: Program, ty: foundation.TypeID, depth: Int) -> Bool {
+    row: value_type2(^m, p, ty) ?? return true
+    carries_ledgered(^m, p, row, depth)
+}
+
+// The ledgered handles (Senders and Receivers) among a new closure box's
+// captures: one a task body owns is handed to the task, whose body takes it
+// as it starts (ir_build_lambda). Any other capture that may hold one, of a
+// task body or of a lambda that escapes, leaves the running task's endpoints
+// unfollowed.
+hand_ledgered: fn(m: ^Module, p: Program, b: ^Builder, boxed: Int, captures: [CaptureSlot]) {
+    ^leaks: false
+    loop capture in captures {
+        if ledgered_owned(m, p, capture, runtime_handles.IR_LEDGERED_FAMILY) {
+            pointer_row: pointer_row2(^m)
+            handle: temp2(m, ^b, pointer_row)
+            emit2(^b.f, Op2.Load, handle, boxed, capture.offset, -1, b.line)
+            _: runtime3(^m, ^b, runtime_handles.IR_LEDGER_PASS, [Int]{handle}, -1)
+        } else if ledgered_owned(m, p, capture, runtime_handles.IR_LEDGERED_RECEIVER_FAMILY) {
+            pointer_row: pointer_row2(^m)
+            handle: temp2(m, ^b, pointer_row)
+            emit2(^b.f, Op2.Load, handle, boxed, capture.offset, -1, b.line)
+            _: runtime3(^m, ^b, runtime_handles.IR_LEDGER_RECEIVER_PASS, [Int]{handle}, -1)
+        } else if !leaks && carries_ledgered(^m, p, capture.row, 0) { leaks = true }
+    }
+    if leaks { _: runtime3(^m, ^b, runtime_handles.IR_LEDGER_LEAK, [Int]{}, -1) }
+}
+
+// Whether `capture` is a ledgered handle of `family` (`"Sender"` or
+// `"Receiver"`) a task body owns.
+ledgered_owned: fn(m: Module, p: Program, capture: CaptureSlot, family: String) -> Bool {
+    capture.body_owned && !foundation.type_is_none(family_element(m, p, row_ty2(m, p, capture.row), family))
+}
+}

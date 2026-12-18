@@ -4,16 +4,23 @@ fixture: ReplTTYCtrlCReachesChildGroupAndRestoresInput.fixture
 env: NO_COLOR=1
 requires: os-name:linux
 mkdir: project
-step raw: jet repl --project {work}/project --allow Exec
+session repl raw: jet repl --project {work}/project --allow Exec
 pty: true
-limit: time=8
-pty-send: "use process: core.process\r" after 200ms
-pty-send: "#FX(authority: Exec) { process.run([\"sh\", \"-c\", \"trap 'printf done > child-exited.txt; exit 130' INT; printf $$ > child.pid; while :; do :; done\"]) !! panic(\"run failed\") }\r" after 200ms
-pty-send: "\u0003" after 800ms
-pty-send: "40 + 2\r" after 500ms
-pty-send: ":quit\r" after 300ms
-exit: 0
+recv repl until ~ "1 user> " timeout 30s # wait for initial prompt
+send repl raw: "use process: core.process\r"
+recv repl until ~ "2 user> " timeout 30s # wait for import turn to finish
+send repl raw: "#FX(authority: Exec) { process.run([\"sh\", \"-c\", \"trap 'printf done > child-exited.txt; exit 130' INT; printf $$ > child.pid; while :; do :; done\"]) !! panic(\"run failed\") }\r"
+await: file project/child.pid timeout 30s every 20ms
+sleep: 50ms
+send repl raw: "\u0003"
+await: file project/child-exited.txt timeout 30s every 20ms
+recv repl until ~ "3 user> " timeout 30s # wait for prompt restored after interrupt
+send repl raw: "40 + 2\r"
+recv repl until ~ "4 user> " timeout 30s # wait for resumed turn prompt
 stdout: ~ "42 : Int" # Original resumed input rs1727.
+send repl raw: ":quit\r"
+close repl
+exit: 0
 file: project/child-exited.txt = ReplTTYCtrlCReachesChildGroupAndRestoresInput.fixture/done.out
 capture: child_pid = text file.trim project/child.pid
 step: kill -0 {cap:child_pid}

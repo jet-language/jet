@@ -31,6 +31,24 @@ Every published record carries `method: "static_derivation"` and
   clean-checked snapshot or `"unavailable"`, never recovered partial checker state
   presented as fresh.
 
+## Report coverage
+
+A report's `freshness` and `coverage` say what its `points` stand for:
+
+| `freshness` | `coverage` | `reason` | Meaning |
+|---|---|---|---|
+| `current` | `checked` | — | Clean check of the current text. `points: []` here means the checker captured no local statement edge, not that no obligation exists. |
+| `current` | `truncated` | — | Clean check, but a function reached the per-function point limit (256); its points carry `limits.truncated: true` and later edges are missing. |
+| `stale` | `stale` | `source_edited_since_last_clean_check` | The buffer changed after the last clean check; the points are that check's. |
+| `stale` | `stale` | `invalid_input_retained_last_clean_check` | The current text fails its check; the points are the last clean check's. |
+| `unavailable` | `invalid` | `invalid_input_no_clean_check` | The current text fails its check and no clean check came before it; no points. |
+| `unavailable` | `unavailable` | `unchecked`, `outline`, `clean_check_required` | No checked bodies back this index; no points. |
+
+`jet inspect semindex` publishes only a clean check: input that fails its
+check exits with its diagnostics and no `semindex` member. Within a point, a
+plane whose `coverage` is `unsupported` or `unavailable` is not established by
+the checker there; it is not an empty fact.
+
 ## Finite 12-plane availability matrix
 
 Every local-obligation plane belongs to one finite status category:

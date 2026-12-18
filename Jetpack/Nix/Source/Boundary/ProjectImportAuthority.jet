@@ -5,6 +5,10 @@
 // redirect a read outside the project. The pure policy (path components,
 // regular-file and size admission) lives in ImportAuthority.jet.
 use files: core.files
+use {
+    import_authority
+    nix_error
+}
 
 NIX_IMPORT_READ_CHUNK: 65536
 
@@ -12,20 +16,20 @@ NixProjectImportAuthority: struct {
     priv root: Directory,
 
     // Hold `root`; its final component must be a real directory, not a link.
-    open: fn(root: String) -[FS]> NixProjectImportAuthority NixError! {
-        directory: files.open_directory(root) !! return Err(NixError.ImportIO("{err:Debug}"))
-        info: directory.stat() !! return Err(NixError.ImportIO("{err:Debug}"))
+    open: fn(root: String) -[FS]> NixProjectImportAuthority nix_error.NixError! {
+        directory: files.open_directory(root) !! return Err(nix_error.NixError.ImportIO("{err:Debug}"))
+        info: directory.stat() !! return Err(nix_error.NixError.ImportIO("{err:Debug}"))
         if !info.is_dir {
-            return Err(NixError.ImportIO("project import authority is not a directory"))
+            return Err(nix_error.NixError.ImportIO("project import authority is not a directory"))
         }
         Ok(NixProjectImportAuthority{root: directory})
     }
 
     // The UTF-8 text of one project-relative regular file, at most the
     // evaluator limit. A link anywhere on the path is refused.
-    read: fn(self, relative: String) -[FS]> String NixError! {
-        components: nix_import_path_components(relative)!
-        if components.len() == 0 { return Err(NixError.ImportIO("import path is empty")) }
+    read: fn(self, relative: String) -[FS]> String nix_error.NixError! {
+        components: import_authority.nix_import_path_components(relative)!
+        if components.len() == 0 { return Err(nix_error.NixError.ImportIO("import path is empty")) }
         name: components[components.len() - 1]
         if components.len() == 1 { return nix_import_read_file(self.root, name)! }
         ^directory: nix_import_open_directory(self.root, components[0])!
@@ -37,23 +41,23 @@ NixProjectImportAuthority: struct {
 }
 
 // The admitted UTF-8 text of the regular file `name` inside `parent`.
-nix_import_read_file: fn(parent: Directory, name: String) -[FS]> String NixError! {
+nix_import_read_file: fn(parent: Directory, name: String) -[FS]> String nix_error.NixError! {
     ^file: nix_import_open_file(parent, name)!
-    info: file.stat() !! return Err(NixError.ImportIO("{err:Debug}"))
-    NixImportMetadata{regular_file: info.is_file && !info.is_symlink, length: info.size}.admit()!
+    info: file.stat() !! return Err(nix_error.NixError.ImportIO("{err:Debug}"))
+    import_authority.NixImportMetadata{regular_file: info.is_file && !info.is_symlink, length: info.size}.admit()!
     ^bytes: [U8]{}
-    loop bytes.len() <= NIX_IMPORT_MAX_BYTES {
-        chunk: file.read_bytes(NIX_IMPORT_READ_CHUNK) !! return Err(NixError.ImportIO("{err:Debug}"))
+    loop bytes.len() <= import_authority.NIX_IMPORT_MAX_BYTES {
+        chunk: file.read_bytes(NIX_IMPORT_READ_CHUNK) !! return Err(nix_error.NixError.ImportIO("{err:Debug}"))
         if chunk.len() == 0 { break }
         loop byte in chunk { bytes.push(byte) }
     }
-    text: String.from_bytes(bytes) !! return Err(NixError.ImportIO("stream did not contain valid UTF-8"))
-    nix_import_admit_source(text)!
+    text: String.from_bytes(bytes) !! return Err(nix_error.NixError.ImportIO("stream did not contain valid UTF-8"))
+    import_authority.nix_import_admit_source(text)!
 }
 
 // One intermediate component, opened relative to `parent` without following
 // a link.
-nix_import_open_directory: fn(parent: Directory, name: String) -[FS]> Directory NixError! {
+nix_import_open_directory: fn(parent: Directory, name: String) -[FS]> Directory nix_error.NixError! {
     if parent.open_directory(name) == {
         .Ok(child) -> Ok(child)
         .Err(error) -> Err(nix_import_open_error(parent, name, error))
@@ -61,7 +65,7 @@ nix_import_open_directory: fn(parent: Directory, name: String) -[FS]> Directory 
 }
 
 // The final component, opened relative to `parent` without following a link.
-nix_import_open_file: fn(parent: Directory, name: String) -[FS]> FileReader NixError! {
+nix_import_open_file: fn(parent: Directory, name: String) -[FS]> FileReader nix_error.NixError! {
     if parent.open(name) == {
         .Ok(file) -> Ok(file)
         .Err(error) -> Err(nix_import_open_error(parent, name, error))
@@ -70,12 +74,12 @@ nix_import_open_file: fn(parent: Directory, name: String) -[FS]> FileReader NixE
 
 // A refused open: a link at `name` is the authority's symlink refusal; any
 // other failure keeps its I/O text.
-nix_import_open_error: fn(parent: Directory, name: String, error: IOError) -[FS]> NixError {
+nix_import_open_error: fn(parent: Directory, name: String, error: IOError) -[FS]> nix_error.NixError {
     if parent.entry_stat(name) == {
         .Ok(info) -> {
-            if info.is_symlink { return NixError.ImportSymlink }
+            if info.is_symlink { return nix_error.NixError.ImportSymlink }
         }
         .Err(_) -> {}
     }
-    NixError.ImportIO("{error}")
+    nix_error.NixError.ImportIO("{error}")
 }

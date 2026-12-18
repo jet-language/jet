@@ -1,5 +1,5 @@
-// The file/stdin line policy, shared process state and encoding
-// next/error/EOF policy are fixed. Lower supplies Jet callbacks to those
+// The file/stdin line policy, shared process state and a value's own
+// Iterator next/EOF policy are fixed. Lower supplies Jet callbacks to those
 // source methods, never a box or an FD72 projection. Borrowed
 // adapter32: payload0, next8, release16, clone24. Copied before return.
 // next(payload, output) returns 0 EOF, 1 moved value, -1 stopped (out unwritten).
@@ -56,7 +56,54 @@ iter_line_source: fn(adapter: I64, by_value: I64, meta: I64) -> I64 {
     iter_source_node(source, by_value, meta, true)
 }
 
-#Export(c) jet_rt_native_iter_encoding_reader: fn(source: I64, by_value: I64, meta: I64) -> I64 {
-    // Checked lowering admits only an owned reader.
-    iter_source_node(source, by_value, meta, false)
+// A value with its own Iterator `next` (BodyHandleOp.IteratorIter): the
+// adapter's payload is the heap box that holds the value, which checked
+// lowering always moves in, so the source owns it and release@16 drops and
+// frees it. Modes 2 and 3 are owned Core cursors with an unbounded or
+// bounded extent. Their adapter72 appends the borrowed upstream, three
+// exact Int arguments and a pointer to the boxed cursor's position word.
+#Export(c) jet_rt_native_iter_iterator_source: fn(source: I64, by_value: I64, meta: I64) -> I64 {
+    node: iter_source_node(source, by_value, meta, false)
+    if (by_value < I64{2}) { return node }
+    offset: jet_int_owned_to_i64(trap_word(wrapping(source + I64{40})))
+    stride: jet_int_owned_to_i64(trap_word(wrapping(source + I64{48})))
+    limit: jet_int_owned_to_i64(trap_word(wrapping(source + I64{56})))
+    if (jet_rt_session_propagate() == I64{0}) {
+        if (offset < I64{0} || (by_value == I64{3} && limit < I64{0})) {
+            iter_argument_stop(I64{0})
+        } else if (stride <= I64{0}) {
+            iter_argument_stop(I64{1})
+        }
+    }
+    if (jet_rt_session_propagate() != I64{0}) {
+        iter_discard_stopped_source(node)
+        return I64{0}
+    }
+    trap_store(wrapping(node + I64{32}), limit)
+    trap_store(wrapping(node + I64{120}), trap_word(wrapping(source + I64{32})))
+    trap_store(wrapping(node + I64{128}), offset)
+    trap_store(wrapping(node + I64{136}), stride)
+    // The cursor owns its position. Keep its address in the node's index
+    // word instead of maintaining a second counter alongside the cursor.
+    trap_store(wrapping(node + I64{40}), trap_word(wrapping(source + I64{64})))
+    node
+}
+
+// Only the progress observer needs this projection. No lookahead: the
+// source length is already the unread suffix, not its initial length.
+iter_source_length: fn(node: I64) -> I64 {
+    upstream: trap_word(wrapping(node + I64{120}))
+    if (upstream == I64{0}) { return I64{-1} }
+    limit: trap_word(wrapping(node + I64{32}))
+    emitted: trap_word(trap_word(wrapping(node + I64{40})))
+    if (limit == emitted) { return I64{0} }
+    iter_extent_remaining(iter_exact_length(upstream), trap_word(wrapping(node + I64{128})), trap_word(wrapping(node + I64{136})), limit, emitted)
+}
+
+iter_extent_remaining: fn(length: I64, offset: I64, stride: I64, limit: I64, emitted: I64) -> I64 {
+    if (length < I64{0}) { return I64{-1} }
+    gap: if (emitted == I64{0}) { offset } else { stride - I64{1} }
+    if (length <= gap) { return I64{0} }
+    rest: (length - gap - I64{1}) /% stride + I64{1}
+    if (limit >= I64{0} && limit - emitted < rest) { limit - emitted } else { rest }
 }

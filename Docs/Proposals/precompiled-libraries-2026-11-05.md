@@ -274,7 +274,7 @@ The pack is one record in the record format. Its sections:
    signature carries its parameters with their access marks (`&`, `^`,
    views and zones), result and failure types, effect row, comptime
    callability and unsafe audit facts.
-4. **Contracts**: `#Pre` and `#Post` clauses as checked expressions, with
+4. **Contracts**: `#Requires` and `#Ensures` clauses as checked expressions, with
    their proof status.
 5. **Compile-time values**: every Core constant already evaluated, and the
    binary assets (Unicode names, collation) as raw bytes.
@@ -411,8 +411,8 @@ the same example must print the same output at O0, O1, O2 and web.
 
 **`jet prove` claims and contracts.** Contracts are stored as checked
 expressions with their proof status. The prover uses a Core function's
-`#Post` as an assumption at a user call site, and checks the user's
-argument against its `#Pre`. Core's own contracts are proved or tested when
+`#Ensures` as an assumption at a user call site, and checks the user's
+argument against its `#Requires`. Core's own contracts are proved or tested when
 the pack is built, so a user proof never reopens them.
 
 **Diagnostics registry and policy keys.** The pack build checks all of Core

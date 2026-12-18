@@ -1,30 +1,50 @@
 // Declaration facts the checker records for effects, types, traits, impls and
 // constants. They hold no checked-tree nodes.
 
+use {
+    build_time
+    marker_names
+    names: "../AST/Names.jet"
+}
+
 TEffectSpan: struct {
     name: String,
-    span: Span,
-    // A state write (TEffectFacts.module_writes) through a cell the body
+    span: common.Span,
+    // A state write (TEffectModuleState.writes) through a cell the body
     // holds, `name` being the parameter or local, rather than a module
     // binding written by name.
     held: Bool{false},
     // Whether the module state is a `^name: ...` / `#Persist ^name: ...`
     // storage binding (as opposed to a thread-safe `Shared` holder).
     storage: Bool{false},
-    // Whether this storage write sits inside an `#Unsafe` gate (`unsafe_depth > 0`):
-    // a global whose every write sits inside `#Unsafe` is a raw word.
+    // Whether this storage write holds the `Raw` duty (`unsafe_depth > 0`: a
+    // `#Raw` scrub or a `-[Raw]>` function): a global whose every write holds
+    // it is a raw word.
     in_unsafe: Bool{false},
     // Whether the touched module storage global's type cannot cross a task or
     // parallel worker boundary (e.g. holds a `Cell`).
     non_sendable: Bool{false},
 }
 
+// Direct touches in a checked body, before solving the call graph. Keep
+// writes before reads: the checked-body codec stores the lists in this order.
+TEffectModuleState: struct {
+    // `State.Replace`: a changeable module binding, a module `Shared` or
+    // `Cell`, or a cell held in a parameter or local (`held`).
+    writes: [TEffectSpan]{[TEffectSpan]{}},
+    // `State.Read`: a module `^name: ...` binding (including `#Persist`)
+    // or a module-level `Shared`/`Cell` holder.
+    reads: [TEffectSpan]{[TEffectSpan]{}},
+}
+
 // A `#ContextKey` value a `#Memo` function can read (`context.get(key)`):
 // the key constant (its declaration key), the value's type, and whether
-// that type has equality, which keying the memo store on the value needs.
+// the memo key can compare the value, which keying the memo store on it
+// needs: by the type's equality, or by identity for a function value or a
+// trait value (JetSema ContextKeys.jet sema_context_key_comparable).
 TEffectContextKey: struct {
     key: String,
-    ty: TypeID,
+    ty: common.TypeID,
     equatable: Bool,
 }
 
@@ -34,87 +54,26 @@ TEffectContextKey: struct {
 TEffectLibraryFact: struct {
     written: String,
     token: String,
-    access: EffectAccess,
+    access: common.EffectAccess,
     irreversible: Bool,
 }
 
-TEffectFacts: struct {
-    direct: [String],
-    solved: [String],
-    call_edges: [String],
-    maximal: Bool,
-    direct_spans: [TEffectSpan],
-    // Where this function's own body made its row maximal (a call with no
-    // known body), when it did.
-    maximal_span: Span?{None},
-    // The functions this body takes as values (a named function read, a
-    // trait-object dispatch's implementations), which it may call later through
-    // the value. They are not calls, so they never widen this row; the
-    // application's effect list follows them as well as `call_edges`.
-    value_edges: [String]{[String]{}},
-    // The state this body writes (`name` and the write's span): a module
-    // changeable binding, a module `Shared` holder or `Cell`, or a cell held in a
-    // parameter or local (`held`). It is no effect, but a pure function may
-    // not reach one.
-    module_writes: [TEffectSpan]{[TEffectSpan]{}},
-    // The changeable module state this body reads (`name` and the read's span):
-    // a module `^name: ...` binding (including `#Persist`) or a module-level
-    // `Shared`/`Cell` holder. It is no effect, so `solved` never shows it, but
-    // a pure (`-[]>`) or `#Memo` function may not reach one.
-    module_reads: [TEffectSpan]{[TEffectSpan]{}},
-    // The first module state name this function writes directly or transitively
-    // through calls or function values, stamped by the effect solve so held
-    // debugger/eval checks read it directly without walking the call graph.
-    solved_module_write: String?{None},
-    // For a `#Memo` function, the task context fields it can read
-    // (`context.<field>`) and the context keys (`context.get(key)`),
-    // JetSema sema_effect_context_reach, in key order: its memo key holds
-    // each one beside the arguments (JetIR BuildMemo.jet). Reading the
-    // context is no effect, so `solved` never shows it.
-    context: [String]{[String]{}},
-    context_keys: [TEffectContextKey]{[TEffectContextKey]{}},
-    // Canonical pass-through parameter positions (fn param index, trait param
-    // index + method name, struct param index + field path) for lock records.
-    pass_through_positions: [String]{[String]{}},
-    // The library effects this function reaches through its own row or its
-    // calls, which `solved` shows only as their kernel effects: the rights
-    // preview and comptime reflection classify the function by them.
-    library: [TEffectLibraryFact]{[TEffectLibraryFact]{}},
-    // The function's touch set: the module variables (`^name: ...` and
-    // `#Persist ^name: ...` storage bindings) it reads or writes, itself or
-    // through any function it calls or takes as a value, sorted. It is a
-    // deny-only fact: no signature writes it, and it is what an outliving
-    // task, a C callback or an `#Export(c)` function may not reach (JetSema
-    // sema_effect_check_storage_concurrency walks the same edges). A raw word
-    // (a variable every write of which sits inside `#Unsafe`) is left out,
-    // as those checks leave it out.
-    touches: [String]{[String]{}},
-}
-
-TForeignProvenance: struct {
-    language: String,
-    abi: String,
-    symbol: String,
-    span: Span,
-}
-
-TGenericParam: struct {
-    name: String,
-    bounds: [SymbolID],
-    // A `<N: Int>` number parameter: an instance binds it to a
-    // Type.Measure length, and a body reads `N` as that Int.
-    number: Bool{false},
-    // A parameter whose written bound names no trait: the declaration
-    // reports it once, and a method call on the parameter reports nothing
-    // more.
-    poisoned: Bool{false},
+// A checked transfer of a named #FX handle to a Core boundary. Both the
+// binding's region and the argument have byte offsets in `source`.
+TAuthorityDelegation: struct {
+    binding: String,
+    resource: String,
+    operation: String,
+    source: String,
+    scope_span: common.Span,
+    span: common.Span,
 }
 
 TDeclarationFacts: struct {
-    type_defs: [TTypeDef],
-    traits: [TTraitDef],
-    impls: [TImplDef],
-    constants: [TConstantDef],
+    type_defs: [common.TTypeDef],
+    traits: [common.TTraitDef],
+    impls: [common.TImplDef],
+    constants: [common.TConstantDef],
     core_builtin_owners: [TCoreBuiltinOwner],
 }
 
@@ -126,8 +85,8 @@ TDeclarationOwnership: enum {
 }
 
 TCoreBuiltinOwner: struct {
-    symbol: SymbolID,
-    module_identity: ModuleID,
+    symbol: common.SymbolID,
+    module_identity: names.ModuleID,
     name: String,
     ownership: TDeclarationOwnership,
 }
@@ -152,8 +111,8 @@ TShapeFormatName: struct {
 RENAME_PARAMETERS: #run rename_parameters_read()
 
 rename_parameters_read: fn() -> [String] {
-    rule: registration_marker_rule(MARKER_RENAME) ?? build_time_refused("the Prelude declares no `#Rename`")
-    [loop parameter in rule.signature.params { parameter.name }]
+    rule: common.registration_marker_rule(marker_names.MARKER_RENAME) ?? build_time.time_refused("the Prelude declares no `#Rename`")
+    [loop parameter in rule.signature.params { parameter.name.copy() }]
 }
 
 TShapeFieldNames: struct {
@@ -190,22 +149,6 @@ TPredicateOrigin: enum {
     Post,
 }
 
-// One published rule: a rule every value of a struct satisfies wherever it
-// exists (a `#Check` rule, or the bounds an `Int(lo..hi)` field's type
-// declares), or a function's `#Pre` or `#Post` clause over its parameters
-// and `result`. `site` is the field the rule is written on (`""` on the
-// type or the function), `path` the field a failure is reported against
-// (`""` is the value itself), and `source` the rule's canonical spelling
-// read from `site` (JetSema PredicateSource.jet), which core.predicate's
-// `PredicateInfo.of` lifts (JetSema Refinement.jet sema_predicate_info).
-TPredicateRule: struct {
-    origin: TPredicateOrigin,
-    site: String,
-    path: String,
-    message: String,
-    source: String,
-}
-
 TSerdeAttributeKind: enum {
     RenameAll,
     Tag,
@@ -216,20 +159,20 @@ TSerdeAttributeKind: enum {
 TSerdeAttribute: struct {
     kind: TSerdeAttributeKind,
     value: String?,
-    span: Span,
+    span: common.Span,
 }
 
 TFunctionRef: struct {
     key: String,
-    module_identity: ModuleID,
+    module_identity: names.ModuleID,
     name: String,
-    span: Span,
-    visibility: NameVisibility,
+    span: common.Span,
+    visibility: common.NameVisibility,
 }
 
 TCLIBinding: struct {
     name: String,
-    span: Span,
+    span: common.Span,
     function_key: String,
     markers: [String],
 }
@@ -238,8 +181,8 @@ TField: struct {
     name: String,
     shape_names: TShapeFieldNames,
     skip: Bool,
-    ty: TypeID,
-    span: Span,
+    ty: common.TypeID,
+    span: common.Span,
     public: Bool,
     package_public: Bool,
     computed: Bool,
@@ -251,14 +194,14 @@ TField: struct {
 // closed-list mirror ledger): edit `CasePayload`, then copy it here.
 TVariantPayload: enum {
     Unit,
-    Single(value: TypeID),
+    Single(value: common.TypeID),
     Named(fields: [TField]),
 }
 
 TVariant: struct {
     name: String,
     wire_name: String,
-    span: Span,
+    span: common.Span,
     payload: TVariantPayload,
     discriminant: Int?,
 }
@@ -266,8 +209,8 @@ TVariant: struct {
 TTypeDefKind: enum {
     Struct(fields: [TField], methods: [String]),
     Enum(variants: [TVariant], methods: [String]),
-    Distinct(base: TypeID, range: TIntegerRange?),
-    Alias(target: TypeID),
+    Distinct(base: common.TypeID, range: TIntegerRange?),
+    Alias(target: common.TypeID),
     UnitFamily(members: [String], base: String?),
 }
 
@@ -276,68 +219,23 @@ TCompilerBuiltin: enum {
     DefaultErr,
 }
 
-TTypeDef: struct {
-    module_identity: ModuleID,
-    key: String,
-    name: String,
-    span: Span,
-    public: Bool,
-    package_public: Bool,
-    generic_params: [TGenericParam],
-    derives: [String],
-    auto_derive_default: Bool,
-    auto_display: Bool,
-    published_schema: Bool,
-    linear: Bool,
-    must_use: Bool,
-    layout: StructLayout?,
-    c_layout_tag: CEnumTag?,
-    enum_layout: LayoutFacts?,
-    layout_alignment: TLayoutAlignmentFact?,
-    serde: [TSerdeAttribute],
-    cli_bindings: [TCLIBinding],
-    ownership: TDeclarationOwnership,
-    boxed_edges: [String],
-    compiler_builtin: TCompilerBuiltin?,
-    // A `#Specified` enum: every case states its number, and a Set of it
-    // stored as bits crosses with each case as its own value.
-    specified: Bool{false},
-    // The name a value of the type prints by when it is not `name`: a type
-    // lifted from an inline module or a generic-module instance is declared
-    // under a generated name (`M3GeoPoint`) and prints by its source leaf
-    // name (`Point`). "" when the type prints by `name`.
-    shown: String{""},
-    // The spelling a `Type` value names the type by: its module's name,
-    // then its own (`shop.Box`), as Sema's reflection qualifies it. "" for
-    // a type that keeps its bare name (one the compiler's own prelude
-    // declares).
-    path: String{""},
-    // Shared fields declared before cases on an enum, laid out from byte 8
-    // ahead of every variant's own payload fields.
-    enum_fields: [TField]{[TField]{}},
-    // A struct's published rules, `#Check` rules first, then one per
-    // `Int(lo..hi)` field, in declaration order.
-    predicates: [TPredicateRule]{[TPredicateRule]{}},
-    kind: TTypeDefKind,
-}
-
 TAssociatedTypeDecl: struct {
     name: String,
-    span: Span,
+    span: common.Span,
 }
 
 TAssociatedTypeValue: struct {
     name: String,
-    ty: TypeID,
-    span: Span,
+    ty: common.TypeID,
+    span: common.Span,
 }
 
 TDeclarationParam: struct {
     index: Int,
     name: String,
-    span: Span,
-    ty: TypeID,
-    access: AccessConvention,
+    span: common.Span,
+    ty: common.TypeID,
+    access: common.AccessConvention,
     ownership: TDeclarationOwnership,
     public_label: String,
     variadic: Bool,
@@ -347,27 +245,17 @@ TDeclarationParam: struct {
 TTraitMethod: struct {
     key: String,
     name: String,
-    span: Span,
-    self_access: AccessConvention?,
+    span: common.Span,
+    self_access: common.AccessConvention?,
     params: [TDeclarationParam],
-    declared_return: TypeID,
-    return_type: TypeID,
-    failure: TFailureCarrier,
+    declared_return: common.TypeID,
+    return_type: common.TypeID,
+    failure: common.TFailureCarrier,
     is_pure: Bool,
     declared_effects: [TEffectSpan]?,
-    return_view_provenance: ViewProvenanceMap?,
-    declared_return_view_provenance: ViewProvenanceMap?,
+    return_view_provenance: common.ViewProvenanceMap?,
+    declared_return_view_provenance: common.ViewProvenanceMap?,
     default_function_key: String?,
-}
-
-TTraitDef: struct {
-    module_identity: ModuleID,
-    key: String,
-    name: String,
-    span: Span,
-    visibility: NameVisibility,
-    associated_types: [TAssociatedTypeDecl],
-    methods: [TTraitMethod],
 }
 
 // The OSes a build runs on: the one list `#Target(OS.*)`, a `#build.target.os`
@@ -407,7 +295,7 @@ target_os_gates: fn() -> String {
 }
 
 // The `os` build option value and the impl gate spelling: `macos`.
-target_os_key: fn(os: TTargetOS) -> String { target_os_name(os).lower() }
+target_os_key: fn(os: TTargetOS) -> String { target_os_name(os).to_lower() }
 
 // Whether a host triple can name `os`: Linux, macOS and Windows are native;
 // a web, Wasm or freestanding build names its OS through its target.
@@ -440,8 +328,158 @@ TOperatorMarker: enum {
     Commutative,
 }
 
+TTraitConstantValue: struct {
+    name: String,
+    ty: common.TypeID,
+    value: common.TComptimeValue,
+    span: common.Span,
+}
+
+common: module {
+TEffectFacts: struct {
+    direct: [String],
+    solved: [String],
+    call_edges: [String],
+    maximal: Bool,
+    direct_spans: [TEffectSpan],
+    authority_delegations: [TAuthorityDelegation]{[TAuthorityDelegation]{}},
+    // Where this function's own body made its row maximal (a call with no
+    // known body), when it did.
+    maximal_span: Span?{None},
+    // The functions this body takes as values (a named function read, a
+    // trait-object dispatch's implementations), which it may call later through
+    // the value. They are not calls, so they never widen this row; the
+    // application's effect list follows them as well as `call_edges`.
+    value_edges: [String]{[String]{}},
+    module_state: TEffectModuleState{TEffectModuleState{}},
+    // For a `#Memo` function, the task context fields it can read
+    // (`context.<field>`) and the context keys (`context.get(key)`),
+    // JetSema sema_effect_context_reach, in key order: its memo key holds
+    // each one beside the arguments (JetIR BuildMemo.jet). Reading the
+    // context is no effect, so `solved` never shows it.
+    context: [String]{[String]{}},
+    context_keys: [TEffectContextKey]{[TEffectContextKey]{}},
+    // Canonical pass-through parameter positions (fn param index, trait param
+    // index + method name, struct param index + field path) for lock records.
+    pass_through_positions: [String]{[String]{}},
+    // The library effects this function reaches through its own row or its
+    // calls, which `solved` shows only as their kernel effects: the rights
+    // preview and comptime reflection classify the function by them.
+    library: [TEffectLibraryFact]{[TEffectLibraryFact]{}},
+    // The function's touch set: the module variables (`^name: ...` and
+    // `#Persist ^name: ...` storage bindings) it reads or writes, itself or
+    // through any function it calls or takes as a value, sorted. It is a
+    // deny-only fact: no signature writes it, and it is what an outliving
+    // task, a C callback or an `#Export(c)` function may not reach (JetSema
+    // sema_effect_check_storage_concurrency walks the same edges). A raw word
+    // (a variable every write of which holds the `Raw` duty) is left out,
+    // as those checks leave it out.
+    touches: [String]{[String]{}},
+    // True when the function, or something it calls, runs code a value picks
+    // at run time (an erased call) whose row admits module state without
+    // naming each variable: `touches` is then a lower bound, and the checks
+    // that read it fail closed (JetSema sema_effect_solve_touches_unknown).
+    touches_unknown: Bool{false},
+    // As `touches_unknown`, for an erased call whose row admits writes of
+    // module state it does not name (`State`, `State.Replace`).
+    touches_unknown_write: Bool{false},
+}
+
+TForeignProvenance: struct {
+    language: String,
+    abi: String,
+    symbol: String,
+    span: Span,
+}
+
+TGenericParam: struct {
+    name: String,
+    bounds: [SymbolID],
+    // A `<N: Int>` number parameter: an instance binds it to a
+    // Type.Measure length, and a body reads `N` as that Int.
+    number: Bool{false},
+    // A parameter whose written bound names no trait: the declaration
+    // reports it once, and a method call on the parameter reports nothing
+    // more.
+    poisoned: Bool{false},
+    // Associated-type equality and projected-bound constraints carried on this
+    // parameter (`S.Error == Never`, `A.Item == B.Item`, `S.Item: Add`).
+    constraints: [String]{[String]{}},
+}
+
+// One published rule: a rule every value of a struct satisfies wherever it
+// exists (a `#Check` rule, or the bounds an `Int(lo..hi)` field's type
+// declares), or a function's `#Requires` or `#Ensures` clause over its parameters
+// and `result`. `site` is the field the rule is written on (`""` on the
+// type or the function), `path` the field a failure is reported against
+// (`""` is the value itself), and `source` the rule's canonical spelling
+// read from `site` (JetSema PredicateSource.jet), which core.predicate's
+// `PredicateInfo.of` lifts (JetSema Refinement.jet sema_predicate_info).
+TPredicateRule: struct {
+    origin: TPredicateOrigin,
+    site: String,
+    path: String,
+    message: String,
+    source: String,
+}
+
+TTypeDef: struct {
+    module_identity: names.ModuleID,
+    key: String,
+    name: String,
+    span: Span,
+    public: Bool,
+    package_public: Bool,
+    generic_params: [TGenericParam],
+    derives: [String],
+    auto_derive_default: Bool,
+    auto_display: Bool,
+    published_schema: Bool,
+    linear: Bool,
+    must_use: Bool,
+    layout: StructLayout?,
+    c_layout_tag: CEnumTag?,
+    enum_layout: Facts2?,
+    layout_alignment: TLayoutAlignmentFact?,
+    serde: [TSerdeAttribute],
+    cli_bindings: [TCLIBinding],
+    ownership: TDeclarationOwnership,
+    boxed_edges: [String],
+    compiler_builtin: TCompilerBuiltin?,
+    // A `#Specified` enum: every case states its number, and a Set of it
+    // stored as bits crosses with each case as its own value.
+    specified: Bool{false},
+    // The name a value of the type prints by when it is not `name`: a type
+    // lifted from an inline module or a generic-module instance is declared
+    // under a generated name (`M3GeoPoint`) and prints by its source leaf
+    // name (`Point`). "" when the type prints by `name`.
+    shown: String{""},
+    // The spelling a `Type` value names the type by: its module's name,
+    // then its own (`shop.Box`), as Sema's reflection qualifies it. "" for
+    // a type that keeps its bare name (one the compiler's own prelude
+    // declares).
+    path: String{""},
+    // Shared fields declared before cases on an enum, laid out from byte 8
+    // ahead of every variant's own payload fields.
+    enum_fields: [TField]{[TField]{}},
+    // A struct's published rules, `#Check` rules first, then one per
+    // `Int(lo..hi)` field, in declaration order.
+    predicates: [TPredicateRule]{[TPredicateRule]{}},
+    kind: TTypeDefKind,
+}
+
+TTraitDef: struct {
+    module_identity: names.ModuleID,
+    key: String,
+    name: String,
+    span: Span,
+    visibility: NameVisibility,
+    associated_types: [TAssociatedTypeDecl],
+    methods: [TTraitMethod],
+}
+
 TImplDef: struct {
-    module_identity: ModuleID,
+    module_identity: names.ModuleID,
     key: String,
     span: Span,
     self_type: TypeID,
@@ -460,15 +498,8 @@ TImplDef: struct {
     target_os: TTargetOS?,
 }
 
-TTraitConstantValue: struct {
-    name: String,
-    ty: TypeID,
-    value: TComptimeValue,
-    span: Span,
-}
-
 TConstantDef: struct {
-    module_identity: ModuleID,
+    module_identity: names.ModuleID,
     key: String,
     name: String,
     // The key a `ConstRef` names the row by beside `key`: its constant
@@ -489,4 +520,9 @@ TConstantDef: struct {
     // the key of the item function that returns its value, which each read
     // calls (`value` is then no value); "" for any other row.
     item_function: String{""},
+    // A mutable `#Persist ^name` cell (Int, Float or Bool): a `jet dev` build
+    // carries its value from one run of the program to the next (JetIR
+    // Build.jet ir_dev_state_cells).
+    persist: Bool{false},
+}
 }

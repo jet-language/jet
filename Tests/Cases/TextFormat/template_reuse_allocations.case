@@ -1,0 +1,22 @@
+# Reusing a parsed Template renders across 100 iterations without re-running
+# template compilation, with allocations measured under the alloc lens and
+# identical output on O0, O1, and O2.
+requires: os-name:linux
+requires: arch:x86_64
+fixture: TemplateReuseAllocations.fixture
+env: NO_COLOR=1
+step alloc: jet perf run --lens alloc main.jet --out {work}/alloc.jettrace
+exit: 0
+stdout: = "nodes=14 bytes=6700\n"
+json: file alloc.jettrace doc $.content.receipt_sections[?name="allocations"][0].value.overhead_status = "measured" # allocations are measured under the alloc lens
+json: file alloc.jettrace doc $.content.receipt_sections[?name="allocations"][0].value.sites[?allocations>=100] #>= 1 # per-render allocations are recorded
+json: file alloc.jettrace doc $.content.receipt_sections[?name="allocations"][0].value.sites[?symbol="compile"][?allocations>=100] #= 0 # template compile is amortized once, never per render
+step o0: jet run -O0 main.jet
+exit: 0
+stdout: = "nodes=14 bytes=6700\n"
+step o1: jet run -O1 main.jet
+exit: 0
+stdout: = "nodes=14 bytes=6700\n"
+step o2: jet run -O2 main.jet
+exit: 0
+stdout: = "nodes=14 bytes=6700\n"

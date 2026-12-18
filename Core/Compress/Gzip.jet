@@ -17,6 +17,13 @@ GzipFileError: enum {
     Checksum,
 
     impl Display {
+        /// The caller-facing sentence for each case.
+        ///
+        /// ```jet
+        /// error: GzipFileError.Checksum
+        /// shown: "{error}"
+        /// shown // => Gzip integrity check failed.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .Read -> "Failed to read gzip file."
@@ -29,6 +36,12 @@ GzipFileError: enum {
     }
 
     impl Debug {
+        /// The case, in a log's terms.
+        ///
+        /// ```jet
+        /// error: GzipFileError.Checksum
+        /// error.debug() // => gzip CRC32/ISIZE checksum mismatch
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .Read -> "gzip file read failed"
@@ -45,9 +58,24 @@ priv C_OUTPUT_MAX: 67108864
 
 priv C_READ_CHUNK: 65536
 
-/// Encode one RFC 1952 member. Input above the 64 MiB codec budget is
-/// `GzipFileError.Unsupported`, never an empty buffer.
-compress: fn(data: [U8]) -> [U8] GzipFileError! {
+/// Encode one RFC 1952 member of `data`, or of a text's UTF-8 bytes. Input
+/// above the 64 MiB codec budget is `GzipFileError.Unsupported`, never an
+/// empty buffer.
+///
+/// ```jet
+/// packed: compress("hello".bytes()) !! panic("compress failed")
+/// is_gzip(packed) // => true
+/// isize(packed) // => 5
+/// decompress_text(compress("hello") !! panic("compress failed")) !! panic("bad gzip") // => hello
+/// ```
+compress: fn(data: String | [U8]) -> [U8] GzipFileError! {
+    if data == {
+        .M__U8_(bytes) -> compress_bytes(bytes)!
+        .String(text) -> compress_bytes(text.bytes())!
+    }
+}
+
+priv compress_bytes: fn(data: [U8]) -> [U8] GzipFileError! {
     if data.len() > C_OUTPUT_MAX { return Err(GzipFileError.Unsupported) }
     ^out: [U8]{}
     out.push(U8{31})
@@ -71,6 +99,12 @@ compress: fn(data: [U8]) -> [U8] GzipFileError! {
 /// Decode one or more concatenated RFC 1952 gzip members. Malformed headers,
 /// deflate payloads, truncated trailers, and per-member CRC-32 or ISIZE
 /// mismatches return a typed `GzipFileError`; valid empty members return `Ok([])`.
+///
+/// ```jet
+/// packed: compress("hello") !! panic("compress failed")
+/// body: decompress(packed) !! panic("bad gzip")
+/// body.len() // => 5
+/// ```
 decompress: fn(data: [U8]) -> [U8] GzipFileError! {
     if data.len() < 18 { return Err(GzipFileError.Malformed) }
     ^out: [U8]{}
@@ -169,6 +203,15 @@ GzipDecoder: struct {
     priv total_produced: Int,
     priv output_limit: Int,
 
+    /// Appends compressed `bytes`, in chunks of any size.
+    ///
+    /// ```jet
+    /// packed: compress("hello") !! panic("compress failed")
+    /// ^dec: decoder()
+    /// dec.feed(packed)
+    /// out: dec.read_bytes(64) !! panic("bad gzip")
+    /// out.len() // => 5
+    /// ```
     feed: fn(^self, bytes: [U8]) {
         if self.consumed > 0 {
             self.input = self.input[self.consumed..<self.input.len()].copy()
@@ -177,6 +220,17 @@ GzipDecoder: struct {
         loop byte in bytes { self.input.push(byte) }
     }
 
+    /// At most `limit` decoded bytes; empty when more input is needed or every fed member is done.
+    ///
+    /// ```jet
+    /// packed: compress("hello") !! panic("compress failed")
+    /// ^dec: decoder()
+    /// dec.feed(packed)
+    /// out: dec.read_bytes(64) !! panic("bad gzip")
+    /// rest: dec.read_bytes(64) !! panic("bad gzip")
+    /// out.len() // => 5
+    /// rest.len() // => 0
+    /// ```
     read_bytes: fn(^self, limit: Int) -> [U8] GzipFileError! {
         if limit <= 0 { return Ok([U8]{}) }
         loop self.inflate.ready >= self.inflate.window.len() {
@@ -186,6 +240,16 @@ GzipDecoder: struct {
         Ok(self.inflate.take_ready(limit))
     }
 
+    /// Checks that the input ended on a whole member; a truncated or empty stream is `GzipFileError.Malformed`.
+    ///
+    /// ```jet
+    /// packed: compress("hello") !! panic("compress failed")
+    /// ^dec: decoder()
+    /// dec.feed(packed)
+    /// out: dec.read_bytes(64) !! panic("bad gzip")
+    /// dec.finish() !! panic("truncated gzip")
+    /// out.len() // => 5
+    /// ```
     finish: fn(self) GzipFileError! {
         if self.phase != 0 || self.consumed < self.input.len() || self.members == 0 {
             return Err(GzipFileError.Malformed)
@@ -309,6 +373,13 @@ priv bounded_decoder: fn(limit: Int) -> GzipDecoder {
 }
 
 /// A fresh incremental RFC 1952 gzip decoder.
+///
+/// ```jet
+/// ^dec: decoder()
+/// dec.feed(compress("hi") !! panic("compress failed"))
+/// out: dec.read_bytes(16) !! panic("bad gzip")
+/// out.len() // => 2
+/// ```
 decoder: fn() -> GzipDecoder {
     bounded_decoder(-1)
 }
@@ -329,6 +400,16 @@ GzipReader: struct<R: Reader> {
     priv ended: Bool,
 
     impl Reader {
+        /// At most `limit` decoded bytes, reading more of the input as needed; empty at its end.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("gzip-reader")
+        /// core.files.write_bytes("{dir}/a.gz", compress("hello") !! panic("{err}")) !! panic("{err}")
+        /// file: core.files.open("{dir}/a.gz") !! panic("{err}")
+        /// ^source: reader(file)
+        /// out: source.read_bytes(64) !! panic("{err}")
+        /// out.len() // => 5
+        /// ```
         read_bytes: fn(^self, limit: Int) -> [U8] IOError! {
             if limit <= 0 { return Ok([U8]{}) }
             loop {
@@ -342,6 +423,18 @@ GzipReader: struct<R: Reader> {
             }
         }
 
+        /// Appends at most `limit` decoded bytes to `buffer`, returning how many.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("gzip-reader")
+        /// core.files.write_bytes("{dir}/a.gz", compress("hello") !! panic("{err}")) !! panic("{err}")
+        /// file: core.files.open("{dir}/a.gz") !! panic("{err}")
+        /// ^source: reader(file)
+        /// ^buffer: [U8]{}
+        /// n: source.read_into(^buffer, 64) !! panic("{err}")
+        /// n // => 5
+        /// buffer.len() // => 5
+        /// ```
         read_into: fn(^self, buffer: ^[U8], limit: Int) -> Int IOError! {
             part: self.read_bytes(limit)!
             loop byte in part { buffer.push(byte) }
@@ -351,14 +444,35 @@ GzipReader: struct<R: Reader> {
 }
 
 /// Decode RFC 1952 gzip members from any `Reader` as it is read.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("gzip-reader")
+/// core.files.write_bytes("{dir}/a.gz", compress("hello") !! panic("{err}")) !! panic("{err}")
+/// file: core.files.open("{dir}/a.gz") !! panic("{err}")
+/// ^source: reader(file)
+/// out: source.read_bytes(64) !! panic("{err}")
+/// out.len() // => 5
+/// ```
 reader: fn<R: Reader>(input: ^^R) -> GzipReader<R> {
     GzipReader<R>{input: input.move(), decoder: decoder(), ended: false}
 }
 
+/// True when `data` starts with the gzip magic bytes.
+///
+/// ```jet
+/// is_gzip(magic()) // => true
+/// is_gzip("hello".bytes()) // => false
+/// ```
 is_gzip: fn(data: [U8]) -> Bool {
     data.len() >= 3 && data[0] == (U8{31}) && data[1] == (U8{139}) && data[2] == (U8{8})
 }
 
+/// The ISIZE trailer of the last member: the decoded size modulo 2^32; 0 for data too short to hold one.
+///
+/// ```jet
+/// packed: compress("hello") !! panic("compress failed")
+/// isize(packed) // => 5
+/// ```
 isize: fn(data: [U8]) -> Int {
     if data.len() < 8 { return 0 }
     ^n: 0
@@ -371,38 +485,79 @@ isize: fn(data: [U8]) -> Int {
     n
 }
 
+/// The three bytes every gzip member starts with.
+///
+/// ```jet
+/// magic().len() // => 3
+/// magic()[1] // => 139
+/// ```
 magic: fn() -> [U8] { [U8]{(U8{31}), (U8{139}), (U8{8})} }
 
+/// The CRC-32 of `data`, as gzip trailers store it.
+///
+/// ```jet
+/// crc("hello".bytes()) // => 907060870
+/// ```
 crc: fn(data: [U8]) -> Int { zlib.crc32(data) }
 
-compress_text: fn(text: String) -> [U8] GzipFileError! { compress(text.bytes())! }
-
+/// `decompress`, as UTF-8 text; decoded bytes that are not UTF-8 are `GzipFileError.Malformed`.
+///
+/// ```jet
+/// packed: compress("hello") !! panic("compress failed")
+/// decompress_text(packed) !! panic("bad gzip") // => hello
+/// ```
 decompress_text: fn(data: [U8]) -> String GzipFileError! {
     body: decompress(data)!
     String.from_bytes(body) !! return Err(GzipFileError.Malformed)
 }
 
+/// `isize`, read without decoding.
+///
+/// ```jet
+/// packed: compress("hello") !! panic("compress failed")
+/// peek_isize(packed) // => 5
+/// ```
 peek_isize: fn(data: [U8]) -> Int { isize(data) }
 
 priv host_read_bytes: fn(path: String) -[FS]> [U8] GzipFileError! {
     core.files.read_bytes(path) !! return Err(GzipFileError.Read)
 }
 
-priv host_write_bytes: fn(path: String, data: [U8]) -> Bool GzipFileError! {
+priv host_write_bytes: fn(path: String, data: [U8]) GzipFileError! {
     core.files.write_bytes(path, data) !! return Err(GzipFileError.Write)
-    Ok(true)
+    Ok()
 }
 
-compress_file: fn(src: String, dst: String) -> Bool GzipFileError! {
+/// Compresses file `src` into file `dst`.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("gzip-compress-file")
+/// core.files.write_bytes("{dir}/a.txt", "hello".bytes()) !! panic("{err}")
+/// compress_file("{dir}/a.txt", "{dir}/a.txt.gz") !! panic("{err}")
+/// packed: core.files.read_bytes("{dir}/a.txt.gz") !! panic("{err}")
+/// decompress_text(packed) !! panic("bad gzip") // => hello
+/// ```
+compress_file: fn(src: String, dst: String) GzipFileError! {
     data: host_read_bytes(src)!
-    encoded: compress(data)!
+    encoded: compress_bytes(data)!
     host_write_bytes(dst, encoded)!
+    Ok()
 }
 
-decompress_file: fn(src: String, dst: String) -> Bool GzipFileError! {
+/// Decompresses gzip file `src` into file `dst`.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("gzip-decompress-file")
+/// core.files.write_bytes("{dir}/a.gz", compress("hello") !! panic("{err}")) !! panic("{err}")
+/// decompress_file("{dir}/a.gz", "{dir}/a.txt") !! panic("{err}")
+/// body: core.files.read_bytes("{dir}/a.txt") !! panic("{err}")
+/// body.len() // => 5
+/// ```
+decompress_file: fn(src: String, dst: String) GzipFileError! {
     data: host_read_bytes(src)!
     body: decompress(data)!
     host_write_bytes(dst, body)!
+    Ok()
 }
 
 priv slice_u8: fn(data: [U8], start: Int, end: Int) -> [U8] {

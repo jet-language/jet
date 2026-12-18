@@ -5,6 +5,10 @@ use {
     error_report_json: core.encoding.json
     core.encoding.[EncodingError, EncodingErrorKind, EncodingLimits]
 }
+use {
+    json
+    protocol_json
+}
 
 // The strict reader's container depth: the 65th nested container is refused.
 JET_ERROR_REPORT_JSON_DEPTH: 64
@@ -47,12 +51,12 @@ JetErrorDetails: struct {
     source_span: JetErrorSpan?{None},
 
     to_json: fn(self) -> String {
-        fields: [loop field in self.fields { "{foundation_json_quote(field.name)}:{field.value}" }]
+        fields: [loop field in self.fields { "{json.quote2(field.name)}:{field.value}" }]
         span: if self.source_span == {
             .Val(value) -> "{{\"start\":{value.start},\"end\":{value.end}}}"
             .None -> "null"
         }
-        "{{\"variant\":{foundation_json_quote(self.variant)},\"fields\":{{{fields.join(",")}}},\"source_span\":{span}}}"
+        "{{\"variant\":{json.quote2(self.variant)},\"fields\":{{{fields.join(",")}}},\"source_span\":{span}}}"
     }
 }
 
@@ -78,7 +82,7 @@ JetErrorReport: struct {
 
     to_json: fn(self) -> String {
         code: if self.code == {
-            .Val(value) -> foundation_json_quote(value)
+            .Val(value) -> json.quote2(value)
             .None -> "null"
         }
         ^causes: [String]{}
@@ -88,14 +92,14 @@ JetErrorReport: struct {
             causes.len() == 1 -> causes[0].copy()
             else -> "[{causes.join(",")}]"
         }
-        ^fields: [String]{"\"schema\":\"jet.err/v1\"", "\"message\":{foundation_json_quote(self.message)}", "\"code\":{code}", "\"cause\":{cause}"}
+        ^fields: [String]{"\"schema\":\"jet.err/v1\"", "\"message\":{json.quote2(self.message)}", "\"code\":{code}", "\"cause\":{cause}"}
         if self.typed_identity == .Val(identity) {
-            fields.push("\"typed_identity\":{foundation_json_quote(identity)}")
+            fields.push("\"typed_identity\":{json.quote2(identity)}")
         }
         if self.context_frames.len() > 0 {
             ^frames: [String]{}
             loop frame in self.context_frames {
-                frames.push("{{\"text\":{foundation_json_quote(frame.text)},\"file\":{foundation_json_quote(frame.file)},\"line\":{frame.line}}}")
+                frames.push("{{\"text\":{json.quote2(frame.text)},\"file\":{json.quote2(frame.file)},\"line\":{frame.line}}}")
             }
             fields.push("\"context_frames\":[{frames.join(",")}]")
         }
@@ -106,7 +110,7 @@ JetErrorReport: struct {
             fields.push("\"source_journey\":[{frames.join(",")}]")
         }
         if self.conversion_history.len() > 0 {
-            conversions: [loop conversion in self.conversion_history { "{{\"source\":{foundation_json_quote(conversion.source)},\"target\":{foundation_json_quote(conversion.target)}}}" }]
+            conversions: [loop conversion in self.conversion_history { "{{\"source\":{json.quote2(conversion.source)},\"target\":{json.quote2(conversion.target)}}}" }]
             fields.push("\"conversion_history\":[{conversions.join(",")}]")
         }
         if self.details == .Val(details) { fields.push("\"details\":{details.to_json()}") }
@@ -147,7 +151,7 @@ jet_error_report_json_reason: fn(error: EncodingError) -> String {
 }
 
 jet_error_journey_json: fn(frame: JetErrorJourneyFrame) -> String {
-    "{{\"fn_name\":{foundation_json_quote(frame.fn_name)},\"file\":{foundation_json_quote(frame.file)},\"line\":{frame.line},\"column\":{frame.column},\"note\":{foundation_json_quote(frame.note)},\"hops\":{frame.hops}}}"
+    "{{\"fn_name\":{json.quote2(frame.fn_name)},\"file\":{json.quote2(frame.file)},\"line\":{frame.line},\"column\":{frame.column},\"note\":{json.quote2(frame.note)},\"hops\":{frame.hops}}}"
 }
 
 jet_error_json_object: fn(value: Dyn, name: String) -> [{key: String, value: Dyn}] JetErrorReportError! {
@@ -191,7 +195,7 @@ jet_error_json_optional_array: fn(fields: [{key: String, value: Dyn}], name: Str
 }
 
 jet_error_json_u32: fn(value: Dyn, name: String) -> Int JetErrorReportError! {
-    number: foundation_json_integer(value) ?? return Err(jet_error_report_error("error report {name} is not an integer"))
+    number: protocol_json.json_integer(value) ?? return Err(jet_error_report_error("error report {name} is not an integer"))
     // A JSON Int is 64-bit; wider tokens are not an integer.
     if number < -9223372036854775808 || number > 9223372036854775807 {
         return Err(jet_error_report_error("error report {name} is not an integer"))
@@ -219,7 +223,7 @@ jet_error_conversion_from_json: fn(value: Dyn) -> JetErrorConversion JetErrorRep
 
 jet_error_details_from_json: fn(value: Dyn) -> JetErrorDetails JetErrorReportError! {
     fields: jet_error_json_object(value, "details")!
-    field_values: [loop entry in jet_error_json_object(jet_error_json_field(fields, "fields")!, "detail fields")! { JetErrorField{name: entry.key, value: jet_error_json_encode_value(entry.value)} }]
+    field_values: [loop entry in jet_error_json_object(jet_error_json_field(fields, "fields")!, "detail fields")! { JetErrorField{name: entry.key.copy(), value: jet_error_json_encode_value(entry.value)} }]
     span_value: jet_error_json_field(fields, "source_span")!
     source_span: if span_value == {
         .Null -> None
@@ -276,25 +280,25 @@ jet_error_json_encode_value: fn(value: Dyn) -> String {
         .Null -> "null"
         .Bool(flag) -> if flag { "true" } else { "false" }
         .Int(number) -> "{number}"
-        .Float(number) -> foundation_float_display(number)
-        .Text(text) -> foundation_json_quote(text)
+        .Float(number) -> json.float_display(number)
+        .Text(text) -> json.quote2(text)
         .Number(lexeme) -> {
             if !lexeme.contains(".") && !lexeme.contains("e") && !lexeme.contains("E") {
                 return lexeme.copy()
             }
             number: Float.parse(lexeme) !! return lexeme.copy()
-            foundation_float_display(number)
+            json.float_display(number)
         }
         // Bytes encode as their base64 text, a DateTime as its RFC 3339 text.
-        .Bytes(_) -> foundation_json_quote(value.to_text() ?? "")
-        .DateTime(_) -> foundation_json_quote(value.to_text() ?? "")
+        .Bytes(_) -> json.quote2(value.to_text() ?? "")
+        .DateTime(_) -> json.quote2(value.to_text() ?? "")
         .Array(values) -> {
             ^encoded: [String]{}
             loop child in values { encoded.push(jet_error_json_encode_value(child)) }
             "[{encoded.join(",")}]"
         }
         .Object(fields) -> {
-            encoded: [loop entry in fields { "{foundation_json_quote(entry.key)}:{jet_error_json_encode_value(entry.value)}" }]
+            encoded: [loop entry in fields { "{json.quote2(entry.key)}:{jet_error_json_encode_value(entry.value)}" }]
             "{{{encoded.join(",")}}}"
         }
     }

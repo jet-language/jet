@@ -1,12 +1,19 @@
-Error: Jet.UseAfterMove: `counter` was consumed by a task that captures it, so it can't be used here
-  --> Tests/UI/ConcurrencyBoundaries/task_takes_a_writing_function_value_its_owner_calls_again.jet:22:11
+Error: Jet.ReturnTypeMismatch: This needs fn(Int) -> Int, but the value is #!Copy fn(Int) -> Int
+  --> Tests/UI/ConcurrencyBoundaries/task_takes_a_writing_function_value_its_owner_calls_again.jet:13:5
     |
- 22 |     print(counter(2))
-    |           ^^^^^^^
-  --> Tests/UI/ConcurrencyBoundaries/task_takes_a_writing_function_value_its_owner_calls_again.jet:21:18
+ 13 |     fn(^seen, value: Int) {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^
+ Why: A `#!Copy` function value cannot be copied, so it cannot fill a plain `fn(...)` type that promises copying
+ Fix: Mark the expected function type `#!Copy fn(...)` or `#Once fn(...)`, or pass a function whose captures all copy
+More: jet-lang.dev/e/Jet.ReturnTypeMismatch
+
+Error: Jet.ValueNotSendable: This task calls `counter`, whose code may reach changeable module state
+  --> Tests/UI/ConcurrencyBoundaries/task_takes_a_writing_function_value_its_owner_calls_again.jet:21:13
     |
- 21 |     worker: task counter(1)
-    |                  ^^^^^^^^^^ `counter` moved to a task that captures it here
- Why: After a value moves somewhere else, its old name no longer gives access to it
- Fix: Stop using `counter` after the move, or spawn the task in a `#Task(.Group)`, whose child borrows `counter` until the join: a function value has no copy to give.
-More: jet-lang.dev/e/Jet.UseAfterMove
+ 21 |     worker: #Task counter(1)
+    |             ^^^^^
+ Why: A task started outside a lexical `#Task(.Group)` may outlive its starter, and `counter` runs whatever code its value holds (counter), which may touch changeable module state
+ Fix: Bound `counter` with an effect row or `#FX` cap without `State` (such as `-[]>`), spawn the task inside a `#Task(.Group)`, or keep shared state in `Shared{…}`
+ Denial: task
+ Call chain: counter
+More: jet-lang.dev/e/Jet.ValueNotSendable

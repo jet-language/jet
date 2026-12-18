@@ -37,7 +37,7 @@ Run a lesson from the repository root, for example `jet run Examples/Tooling/<Le
 
 ## DevLoop
 
-- [AppLive](DevLoop/AppLive.jet) — Live bindings: `app.live` binds a database query to one argument list, `app.state` reads the binding's current Loadable snapshot, `app.invalidate` re-runs…
+- [AppLive](DevLoop/AppLive.jet) — Live bindings: `reactive.live` binds a database query to one argument list, `reactive.state` reads the binding's current Loadable snapshot, `reactive.invalidate` re-runs…
 - [BenchOverride](DevLoop/BenchOverride.jet) — Measurement is selected by `jet test --measure`; the command override remains the ordinary `test: fn` path.
 - [DevContext](DevLoop/DevContext/) — `jet run` runs this; `jet dev` reruns it on every change, configured by dev.jet.
 - [JobEnv](DevLoop/JobEnv.jet) — A job sets an environment variable on each command it launches with `ProcessSpec.env`, not on its own process.
@@ -62,6 +62,7 @@ Run a lesson from the repository root, for example `jet run Examples/Tooling/<Le
 - [Doctests](Testing/Doctests.jet) — doctests.
 - [ExpectedFail](Testing/ExpectedFail.jet) — A marked test runs, stays green while failing, and turns red when the known bug is fixed but the marker remains.
 - [PropertyTests](Testing/PropertyTests.jet) — property tests.
+- [TaskOrders](Testing/TaskOrders.jet) — `#Test("…", reruns: N)` runs a test with tasks in up to N task orders and fails on the first order that fails.
 - [TestCompare](Testing/TestCompare/) — Equal finite samples are an honest matched result, not a universal proof.
 - [TestHistory](Testing/TestHistory/) — One ordinary public strategy owns resource-aware generation, rebuilding, validity, bounds, and weighted distributions.
 - [TestingFakeData](Testing/TestingFakeData.jet)

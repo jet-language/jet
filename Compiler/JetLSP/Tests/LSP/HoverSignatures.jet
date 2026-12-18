@@ -1,9 +1,19 @@
 // Hover shows one signature in Jet syntax, the failure a callable gives its
 // callers written after the return as Jet writes it.
 use {
-    jet_foundation.[NameAlias, NameDeclaration, NameFacts, NameModule, NameVisibility, Span, interner, name_ledger_from_facts]
-    jet_lsp.[lsp_member, lsp_server]
-    jet_semindex.[SemAnchor, SemEffectProjection, SemRef, semindex_build, semindex_build_symbols]
+    name_facts: jet_foundation.name_facts
+    lsp: jet_lsp.shared
+    types: jet_semindex.types
+}
+use {
+    build_mod: jet_semindex.build_mod
+    check_mod: jet_lsp.check
+    fixture
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names_mod
+    source_documents: jet_driver.source_documents
+    symbols: jet_semindex.symbols
+    tool_stages: jet_driver.tool_stages
 }
 
 LSP_TEST_SIGNATURES_URI: "file:///w/signatures.jet"
@@ -34,34 +44,34 @@ run: fn(meter: Meter) -> Int {
     "{head}{copy_method}()\n    parse(\"1\") + meter.scale(2)\n}}\n"
 }
 
-lsp_test_hover_at: fn(server: ^LSPServer, uri: String, line: Int, character: Int) -> String {
-    lsp_test_text(lsp_test_field(lsp_test_result(^server, "textDocument/hover", lsp_test_at(uri, line, character)), "contents"), "value")
+lsp_test_hover_at: fn(server: ^lsp.Server, uri: String, line: Int, character: Int) -> String {
+    fixture.lsp_test_text(fixture.lsp_test_field(fixture.lsp_test_result(^server, "textDocument/hover", fixture.lsp_test_at(uri, line, character)), "contents"), "value")
 }
 
 // A checker that attaches a NameLedger containing both the user's module and
 // unimported public Core declarations sharing leaf names (`parse`, `Meter`),
 // plus a sibling module in the same package namespace (`Span.jet`).
 LSPHoverLedgerChecker: struct {
-    impl LSPChecker {
-        check: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI]> LSPChecked {
-            ^checked: LSPFixtureChecker{}.check(entry, overlays)
-            ^modules: [NameModule]{}
-            ^declarations: [NameDeclaration]{}
+    impl check_mod.Checker {
+        check: fn(self, entry: String, overlays: [source_documents.SourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> check_mod.Checked {
+            ^checked: fixture.LSPFixtureChecker{}.check(entry, overlays)
+            ^modules: [name_facts.NameModule]{}
+            ^declarations: [name_facts.NameDeclaration]{}
             loop (position, doc_module) in checked.modules {
-                modules.push(NameModule{alias: "{doc_module.alias}", path: "{doc_module.path}", package: "app", namespace: Val("app")})
+                modules.push(name_facts.NameModule{alias: "{doc_module.alias}", path: "{doc_module.path}", package: "app", namespace: Val("app")})
                 checked.modules[position].name_module_index = position
             }
             core_index: modules.len()
-            modules.push(NameModule{alias: "core.units", path: "core/units.jet", package: "core", namespace: None})
-            declarations.push(NameDeclaration{module_index: 0, name: "parse", path: "signatures.parse", kind: "fn", span: Span{start: 0, end: 1}, visibility: NameVisibility.Public})
-            declarations.push(NameDeclaration{module_index: 0, name: "Meter", path: "signatures.Meter", kind: "struct", span: Span{start: 0, end: 1}, visibility: NameVisibility.Public})
-            declarations.push(NameDeclaration{module_index: core_index, name: "parse", path: "core.units.parse", kind: "fn", span: Span{start: 0, end: 1}, visibility: NameVisibility.Public})
-            declarations.push(NameDeclaration{module_index: core_index, name: "Meter", path: "core.units.Meter", kind: "struct", span: Span{start: 0, end: 1}, visibility: NameVisibility.Public})
-            ledger: name_ledger_from_facts(NameFacts{modules: modules, declarations: declarations, aliases: [NameAlias]{}, references: [], structure_facts: []})
+            modules.push(name_facts.NameModule{alias: "core.units", path: "core/units.jet", package: "core", namespace: None})
+            declarations.push(name_facts.NameDeclaration{module_index: 0, name: "parse", path: "signatures.parse", kind: "fn", span: foundation.Span{start: 0, end: 1}, visibility: foundation.NameVisibility.Public})
+            declarations.push(name_facts.NameDeclaration{module_index: 0, name: "Meter", path: "signatures.Meter", kind: "struct", span: foundation.Span{start: 0, end: 1}, visibility: foundation.NameVisibility.Public})
+            declarations.push(name_facts.NameDeclaration{module_index: core_index, name: "parse", path: "core.units.parse", kind: "fn", span: foundation.Span{start: 0, end: 1}, visibility: foundation.NameVisibility.Public})
+            declarations.push(name_facts.NameDeclaration{module_index: core_index, name: "Meter", path: "core.units.Meter", kind: "struct", span: foundation.Span{start: 0, end: 1}, visibility: foundation.NameVisibility.Public})
+            ledger: names_mod.name_ledger_from_facts(name_facts.NameFacts{modules: modules, declarations: declarations, aliases: [name_facts.NameAlias]{}, references: [], structure_facts: []})
             checked.name_ledger = Val(ledger)
-            ^index: semindex_build(checked.modules, interner(), SemEffectProjection{required: [String]{}, granted: [String]{}, denied: [String]{}, authority: ""}, name_ledger: checked.name_ledger)
+            ^index: build_mod.build2(checked.modules, foundation.interner(), types.SemEffectProjection{required: [String]{}, granted: [String]{}, denied: [String]{}, authority: ""}, name_ledger: checked.name_ledger)
             // Add param references for `meter` in the two dotted receiver calls.
-            ^meter_span: Span{start: 0, end: 0}
+            ^meter_span: foundation.Span{start: 0, end: 0}
             loop definition in index.definitions {
                 if definition.def.name == "meter" {
                     meter_span = definition.def.def_span
@@ -75,28 +85,28 @@ LSPHoverLedgerChecker: struct {
                     rest: String.from_bytes(text.bytes().slice(search_from, text.bytes().len())) !! break
                     rel: rest.find("meter.") ?? break
                     start: search_from + rel
-                    index.references.push(SemRef{name: "meter", span: Span{start: start, end: start + 5}, module_path: "{checked.modules[0].path}", scope_identity: None, target: Val(SemAnchor{module_path: "{checked.modules[0].path}", kind: "param", def_span: meter_span, semantic_identity: None}), fact: None})
+                    index.references.push(types.SemRef{name: "meter", span: foundation.Span{start: start, end: start + 5}, module_path: "{checked.modules[0].path}", scope_identity: None, target: Val(types.SemAnchor{module_path: "{checked.modules[0].path}", kind: "param", def_span: meter_span, semantic_identity: None}), fact: None})
                     search_from = start + 6
                 }
             }
-            checked.symbols = semindex_build_symbols(index, checked.modules)
+            checked.symbols = symbols.build_symbols(index, checked.modules)
             checked.index = Val(index)
             checked
         }
 
-        stage: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument], stage: String, bodies: [Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI]> [[JetDriverToolStageItem]] {
-            LSPFixtureChecker{}.stage(entry, overlays, stage, bodies, program)
+        stage: fn(self, entry: String, overlays: ^^[source_documents.SourceDocument], stage: String, bodies: [foundation.Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> [[tool_stages.ToolStageItem]] {
+            fixture.LSPFixtureChecker{}.stage(entry, overlays, stage, bodies, program)
         }
 
-        sources: fn(self, root: String) -[FS]> [JetDriverSourceDocument] {
-            LSPFixtureChecker{}.sources(root)
+        sources: fn(self, root: String) -[FS]> [source_documents.SourceDocument] {
+            fixture.LSPFixtureChecker{}.sources(root)
         }
     }
 }
 
 #Test("hover shows one signature in Jet syntax, its failure written after the return") {
-    ^server: lsp_test_server()
-    lsp_test_open(^server, LSP_TEST_SIGNATURES_URI, lsp_test_signatures_source())
+    ^server: fixture.lsp_test_server()
+    fixture.lsp_test_open(^server, LSP_TEST_SIGNATURES_URI, lsp_test_signatures_source())
     assert_eq(lsp_test_hover_at(^server, LSP_TEST_SIGNATURES_URI, 20, 5), "```jet\nparse: fn(text: String) -> Int Bad!\n```")
     // The implicit default `Err!` is not written.
     assert_eq(lsp_test_hover_at(^server, LSP_TEST_SIGNATURES_URI, 18, 1), "```jet\nrun: fn(meter: Meter) -> Int\n```")
@@ -104,19 +114,19 @@ LSPHoverLedgerChecker: struct {
 }
 
 #Test("hover keeps local signatures unqualified against unimported Core names and resolves copy and method calls") {
-    ^server: lsp_server(LSPHoverLedgerChecker{})
-    lsp_test_open(^server, LSP_TEST_SIGNATURES_URI, lsp_test_signatures_source())
+    ^server: lsp.server2(LSPHoverLedgerChecker{})
+    fixture.lsp_test_open(^server, LSP_TEST_SIGNATURES_URI, lsp_test_signatures_source())
     assert_eq(lsp_test_hover_at(^server, LSP_TEST_SIGNATURES_URI, 20, 5), "```jet\nparse: fn(text: String) -> Int Bad!\n```")
     assert_eq(lsp_test_hover_at(^server, LSP_TEST_SIGNATURES_URI, 20, 24), "```jet\nMeter.scale(by: Int) -> Int\n```")
-    copy_hover: lsp_test_result(^server, "textDocument/hover", lsp_test_at(LSP_TEST_SIGNATURES_URI, 19, 19))
+    copy_hover: fixture.lsp_test_result(^server, "textDocument/hover", fixture.lsp_test_at(LSP_TEST_SIGNATURES_URI, 19, 19))
     copy_method: "copy"
-    assert(lsp_test_text(lsp_test_field(copy_hover, "contents"), "value").contains("```jet\nMeter.{copy_method}() -> Meter\n```"), "copy hover shows receiver-typed signature")
-    assert(lsp_member(copy_hover, "range") != None, "copy hover carries the token range")
+    assert(fixture.lsp_test_text(fixture.lsp_test_field(copy_hover, "contents"), "value").contains("```jet\nMeter.{copy_method}() -> Meter\n```"), "copy hover shows receiver-typed signature")
+    assert(lsp.member2(copy_hover, "range") != None, "copy hover carries the token range")
 }
 
 #Test("hover resolves type annotations declared in same-namespace sibling modules") {
-    ^server: lsp_server(LSPHoverLedgerChecker{})
-    lsp_test_open(
+    ^server: lsp.server2(LSPHoverLedgerChecker{})
+    fixture.lsp_test_open(
         ^server,
         "file:///w/span.jet",
         `Span: struct {
@@ -125,7 +135,7 @@ LSPHoverLedgerChecker: struct {
 }
 `,
     )
-    lsp_test_open(
+    fixture.lsp_test_open(
         ^server,
         "file:///w/probe.jet",
         `probe_width: fn(span: Span) -> Int {

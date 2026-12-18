@@ -1,13 +1,13 @@
 // The effect vocabulary, derived while the compiler builds from the toolchain
 // tree's own effect sources: Compiler/Prelude/Effects.jet
-// (the machine effects), then Core/Effects/Effects.jet (Core's service
+// (the non-service machine effects), Core/Effects/Providers.jet (all service
 // effects), then Core/Compiler/Meta.jet (the metaprogramming effects). Each
 // declares `Name: struct {` or `Name: enum {` types that implement `Effect`;
 // an enum is a family, each case a `Root.Case` leaf. A family whose
 // `impl Effect` names a `parent: Root.Case` declared above it holds that
 // case's children instead, `Root.Case.Child`, and declares no name of its
 // own. A struct whose `impl Effect` names a `parent: Root` struct declared in
-// the same source is a kind of that root (`FFI` under `Unsafe`): the parent
+// the same source is a kind of that root (`FFI` under `Raw`): the parent
 // covers it, while it keeps its own facts and stays its own root. A family is
 // irreversible when any of its cases is. An `expert` fact
 // marks the effects only the main package holds, and only by naming them
@@ -25,25 +25,12 @@
 // effect_vocabulary_enum_cases.
 
 use textparse: core.text.parse
-
-EffectVocabularyRow: struct {
-    name: String,
-    irreversible: Bool,
-    // Empty for a machine effect; for a Core effect, the machine effects
-    // the `#FX(…)` above its declaration lists.
-    kernel: [String],
-    // Never held by default nor through a parent: only a package that names
-    // it, or an expert effect above it, holds it.
-    expert: Bool{false},
-    // What this effect does to kept data: Reads, Adds, or Replaces.
-    access: EffectAccess{EffectAccess.Reads},
-    // Plain-English action phrase for notices and authority prompts.
-    action: String{""},
-    // The root a struct root is a kind of (`Unsafe` for `FFI`), else "".
-    parent: String{""},
+use {
+    build_time
+    syntax_registry
 }
 
-effect_access_rank: fn(access: EffectAccess) -> Int {
+effect_access_rank: fn(access: common.EffectAccess) -> Int {
     if access == {
         .Reads -> 0
         .Adds -> 1
@@ -52,11 +39,11 @@ effect_access_rank: fn(access: EffectAccess) -> Int {
 }
 
 // The stronger of two access classes: Replaces > Adds > Reads.
-effect_access_max: fn(left: EffectAccess, right: EffectAccess) -> EffectAccess {
+effect_access_max: fn(left: common.EffectAccess, right: common.EffectAccess) -> common.EffectAccess {
     if effect_access_rank(right) > effect_access_rank(left) { right } else { left }
 }
 
-effect_access_name: fn(access: EffectAccess) -> String {
+effect_access_name: fn(access: common.EffectAccess) -> String {
     if access == {
         .Reads -> "Reads"
         .Adds -> "Adds"
@@ -64,158 +51,137 @@ effect_access_name: fn(access: EffectAccess) -> String {
     }
 }
 
-effect_access_parse: fn(text: String) -> EffectAccess? {
+effect_access_parse: fn(text: String) -> common.EffectAccess? {
     cleaned: text.trim()
     if cleaned.copy() == {
-        ".Reads" | "EffectAccess.Reads" -> Val(EffectAccess.Reads)
-        ".Adds" | "EffectAccess.Adds" -> Val(EffectAccess.Adds)
-        ".Replaces" | "EffectAccess.Replaces" -> Val(EffectAccess.Replaces)
+        ".Reads" | "EffectAccess.Reads" -> Val(common.EffectAccess.Reads)
+        ".Adds" | "EffectAccess.Adds" -> Val(common.EffectAccess.Adds)
+        ".Replaces" | "EffectAccess.Replaces" -> Val(common.EffectAccess.Replaces)
         else -> None
     }
 }
 
 // The declared access class of built-in effect `name` (root or leaf), or
 // Reads when not in the vocabulary.
-effect_vocabulary_access: fn(name: String) -> EffectAccess {
-    loop row in EFFECT_VOCABULARY_ROWS {
-        if row.name == name { return row.access }
+vocabulary_access: fn(name: String) -> common.EffectAccess {
+    loop row in common.VOCABULARY_ROWS {
+        if row.name == name { return row.access.copy() }
     }
-    EffectAccess.Reads
+    common.EffectAccess.Reads
 }
 
-// The declared plain-English action phrase of built-in effect `name`
-// (root or leaf), or "" when not declared.
-effect_vocabulary_action: fn(name: String) -> String {
-    loop row in EFFECT_VOCABULARY_ROWS {
-        if row.name == name { return row.action }
-    }
-    ""
-}
-
-// Whether any root is a kind of another (`FFI` under `Unsafe`).
-EFFECT_VOCABULARY_HAS_KINDS: #run { [loop row in EFFECT_VOCABULARY_ROWS if row.parent != "" { true }].len() > 0 }
-
-// The root that root `name` is a kind of (`Unsafe` for `FFI`), or None.
-effect_vocabulary_parent: fn(name: String) -> String? {
-    loop ancestor in effect_vocabulary_root_ancestors(name) { return Val(ancestor) }
+// The root that root `name` is a kind of (`Raw` for `FFI`), or None.
+vocabulary_parent: fn(name: String) -> String? {
+    loop ancestor in common.root_ancestors(name) { return Val(ancestor) }
     None
 }
 
-// The roots root `name` (or a leaf or instance of it, `FFI.x` or
-// `FFI("x")`) is a kind of, nearest first: empty for a root with no
-// `parent:`. The scan refuses a cycle, so the walk ends.
-effect_vocabulary_root_ancestors: fn(name: String) -> [String] {
-    ^out: [String]{}
-    ^at: -1
-    loop (index, row) in EFFECT_VOCABULARY_ROWS {
-        if row.parent != "" && (row.name == name || name.starts_with("{row.name}.") || name.starts_with("{row.name}(")) {
-            at = index
-            break
-        }
-    }
-    loop {
-        if at < 0 || EFFECT_VOCABULARY_ROWS[at].parent == "" { break }
-        if out.contains(EFFECT_VOCABULARY_ROWS[at].parent) || EFFECT_VOCABULARY_ROWS[at].parent == name { break }
-        out.push(EFFECT_VOCABULARY_ROWS[at].parent.copy())
-        at = effect_vocabulary_row_at(EFFECT_VOCABULARY_ROWS, EFFECT_VOCABULARY_ROWS[at].parent)
-    }
-    out
-}
-
-// Every declared root and leaf, in source order.
-EFFECT_VOCABULARY_ROWS: #run effect_vocabulary_rows(embed_file("toolchain:Compiler/Prelude/Effects.jet"), embed_file("toolchain:Core/Effects/Effects.jet"), embed_file("toolchain:Core/Compiler/Meta.jet"))!
-
-// The declared roots, in source order.
-EFFECT_VOCABULARY_ROOTS: #run effect_vocabulary_names(EFFECT_VOCABULARY_ROWS, false)
-
 // The declared leaves (`Root.Member`), in source order.
-EFFECT_VOCABULARY_LEAVES: #run effect_vocabulary_names(EFFECT_VOCABULARY_ROWS, true)
+LEAVES: #run common.vocabulary_names(common.VOCABULARY_ROWS, true)
 
-// The roots Compiler/Prelude/Effects.jet declares (the machine roots), in
-// source order.
-EFFECT_VOCABULARY_MACHINE_ROOTS: #run effect_vocabulary_names(effect_vocabulary_source_rows(embed_file("toolchain:Compiler/Prelude/Effects.jet"), EFFECT_VOCABULARY_MACHINE_PATH, None)!, false)
+// The machine roots (service traits from Core/Effects/Providers.jet plus
+// non-service machine roots from Compiler/Prelude/Effects.jet), in source order.
+MACHINE_ROOTS: #run common.vocabulary_names(vocabulary_machine_rows(embed_file("toolchain:Core/Effects/Providers.jet"), embed_file("toolchain:Compiler/Prelude/Effects.jet"))!, false)
 
-// A Core `#Effect` provider trait and the service root it provides (`Clock`
-// provides `Time`). Read while the compiler builds from
-// Core/Effects/Providers.jet: each `#Effect(parent: Root, …)` line followed,
-// past any other marker lines, by a `Name: trait {` line. The authority readers
-// take the trait's name as its root (authority_provider_right), so a name
-// a row may write can be granted and denied too.
-EffectProviderRow: struct {
-    name: String,
-    root: String,
-}
+// The service effect roots declared in Core/Effects/Providers.jet, in source order.
+SERVICE_ROOTS: #run provider_roots(embed_file("toolchain:Core/Effects/Providers.jet"))
 
-EFFECT_PROVIDER_PATH: "Core/Effects/Providers.jet"
-
-// Every Core provider trait that names the root it provides, in source order.
-EFFECT_PROVIDER_ROWS: #run effect_vocabulary_provider_rows(embed_file("toolchain:Core/Effects/Providers.jet"), EFFECT_VOCABULARY_ROOTS)
-
-// The provider rows of `source`: a `parent:` that is no root of `roots`, or
-// a provider named like a root, stops the build.
-effect_vocabulary_provider_rows: fn(source: String, roots: [String]) -> [EffectProviderRow] {
-    head: "#Effect(parent: "
-    tail: ": trait {{"
-    ^rows: [EffectProviderRow]{}
-    ^pending: ""
-    loop line in source.split("\n") {
-        if line.starts_with(head) {
-            parts: line.removeprefix(head).split(",").to_list()
-            pending = parts[0].removesuffix(")").trim()
-            if !roots.contains(pending) {
-                build_time_refused("{EFFECT_PROVIDER_PATH}: `parent: {pending}` names no effect root")
-            }
-            skip
-        }
-        if pending == "" { skip }
-        if line.starts_with("#") { skip }
-        if line.ends_with(tail) && !line.starts_with(" ") {
-            name: line.removesuffix(tail)
-            if roots.contains(name) {
-                build_time_refused("{EFFECT_PROVIDER_PATH}: the provider trait `{name}` is named like an effect root")
-            }
-            rows.push(EffectProviderRow{name: name, root: pending})
-        }
-        pending = ""
-    }
-    rows
+provider_roots: fn(source: String) -> [String] {
+    scan: providers_scan(source, PROVIDERS_PATH, 0)
+    ^all: scan.machine_rows.move()
+    all.extend(scan.core_rows.move())
+    common.vocabulary_names(all, false)
 }
 
 // The canonical effect module, made while the compiler builds so a compile
 // registers it without parsing it: the three files in order, each without
 // its trailing blank lines, one blank line between them.
-EFFECT_CANONICAL_MODULE: #run effect_vocabulary_canonical_module(embed_file("toolchain:Compiler/Prelude/Effects.jet"), embed_file("toolchain:Core/Effects/Effects.jet"), embed_file("toolchain:Core/Compiler/Meta.jet"))!
+EFFECT_CANONICAL_MODULE: #run canonical_module(embed_file("toolchain:Core/Effects/Providers.jet"), embed_file("toolchain:Compiler/Prelude/Effects.jet"), embed_file("toolchain:Core/Compiler/Meta.jet"))!
 
-EFFECT_VOCABULARY_MACHINE_PATH: "Compiler/Prelude/Effects.jet"
+PROVIDERS_PATH: "Core/Effects/Providers.jet"
 
 // The bundles Compiler/Prelude/Effects.jet declares, in source order: each a
 // name for its member effects (EffectVocabularyBundle).
-EFFECT_VOCABULARY_BUNDLES: #run effect_vocabulary_source_scan(embed_file("toolchain:Compiler/Prelude/Effects.jet"), EFFECT_VOCABULARY_MACHINE_PATH, None, 0).bundles
-
-// The members of the bundle named `name`, or None when `name` is no bundle.
-effect_vocabulary_bundle_members: fn(name: String) -> [String]? {
-    loop bundle in EFFECT_VOCABULARY_BUNDLES {
-        if bundle.name == name { return Val(bundle.members.copy()) }
-    }
-    None
-}
+BUNDLES: #run source_scan_with_seed(embed_file("toolchain:Compiler/Prelude/Effects.jet"), common.MACHINE_PATH, None, 0, providers_scan(embed_file("toolchain:Core/Effects/Providers.jet"), PROVIDERS_PATH, 0).machine_rows).bundles
 
 #Test("a bundle names its members and is no effect; Ambient expands to Mem.Alloc and Panic") {
-    scan: effect_vocabulary_source_scan("Net: struct {{\n    impl Effect {{}}\n}}\nFS: enum {{\n    Read,\n\n    impl Effect {{}}\n}}\nBoth: struct {{\n    impl Effect {{\n        members: [Net, FS.Read],\n    }}\n}}\n", "the effect source", None, 0)
+    scan: source_scan("Net: struct {{\n    impl Effect {{}}\n}}\nFS: enum {{\n    Read,\n\n    impl Effect {{}}\n}}\nBoth: struct {{\n    impl Effect {{\n        members: [Net, FS.Read],\n    }}\n}}\n", "the effect source", None, 0)
     assert_eq([loop row in scan.rows { row.name.copy() }], [String]{"Net", "FS", "FS.Read"})
     assert_eq(scan.decls.len(), 3)
     assert_eq(scan.bundles.len(), 1)
     assert_eq(scan.bundles[0].name, "Both")
     assert_eq(scan.bundles[0].members, [String]{"Net", "FS.Read"})
-    assert_eq(effect_vocabulary_bundle_members("Ambient") ?? [String]{}, [String]{"Mem.Alloc", "Panic"})
-    assert(effect_vocabulary_bundle_members("Mem") == None)
-    assert(!EFFECT_VOCABULARY_ROOTS.contains("Ambient"))
-    assert(authority_is_deny_only("Ambient") && authority_is_deny_only("Mem.Rc") && authority_is_deny_only("Panic") && authority_is_deny_only("Time.Wait") && authority_is_deny_only("Unsafe"))
-    assert(!authority_is_deny_only("IO") && !authority_is_deny_only("Time"))
-    assert_eq(authority_expand_bundle("!Ambient"), [String]{"!Mem.Alloc", "!Panic"})
-    assert_eq(authority_expand_bundle("Ambient"), [String]{})
-    assert_eq(authority_expand_bundle("!Net"), [String]{"!Net"})
-    assert_eq(authority_expand_bundle("IO"), [String]{"IO"})
+    assert_eq(common.bundle_members("Ambient") ?? [String]{}, [String]{"Mem.Alloc", "Panic"})
+    assert(common.bundle_members("Mem") == None)
+    assert(!common.ROOTS.contains("Ambient"))
+    assert(common.is_deny_only("Ambient") && common.is_deny_only("Mem.Rc") && common.is_deny_only("Panic") && common.is_deny_only("Time.Wait") && common.is_deny_only("Raw"))
+    assert(!common.is_deny_only("IO") && !common.is_deny_only("Time"))
+    assert_eq(common.expand_bundle("!Ambient"), [String]{"!Mem.Alloc", "!Panic"})
+    assert_eq(common.expand_bundle("Ambient"), [String]{})
+    assert_eq(common.expand_bundle("!Net"), [String]{"!Net"})
+    assert_eq(common.expand_bundle("IO"), [String]{"IO"})
+}
+
+#Test("FS.Read.Include is a confined read leaf under FS.Read and Meta.Include is absent") {
+    assert(LEAVES.contains("FS.Read.Include"))
+    assert(!common.ROOTS.contains("FSInclude"))
+    assert(!LEAVES.contains("Meta.Include"))
+    assert_eq(vocabulary_access("FS.Read.Include"), common.EffectAccess.Reads)
+    assert(common.scope_covers("FS", "FS.Read.Include"))
+    assert(common.scope_covers("FS.Read", "FS.Read.Include"))
+    assert(!common.scope_covers("FS.Read.Include", "FS.Read"))
+}
+
+#Test("unified Providers.jet effect traits populate all service roots, leaves, facts, and Core kernels") {
+    assert(MACHINE_ROOTS.contains("Net"))
+    assert(MACHINE_ROOTS.contains("FS"))
+    assert(MACHINE_ROOTS.contains("IO"))
+    assert(MACHINE_ROOTS.contains("Time"))
+    assert(MACHINE_ROOTS.contains("Rand"))
+    assert(MACHINE_ROOTS.contains("Env"))
+    assert(MACHINE_ROOTS.contains("Exec"))
+    assert(!MACHINE_ROOTS.contains("DB"))
+    assert(!MACHINE_ROOTS.contains("Log"))
+    assert(!MACHINE_ROOTS.contains("Secret"))
+    assert(common.ROOTS.contains("DB"))
+    assert(common.ROOTS.contains("Log"))
+    assert(common.ROOTS.contains("Secret"))
+    assert(LEAVES.contains("FS.Read"))
+    assert(LEAVES.contains("FS.Add"))
+    assert(LEAVES.contains("FS.Replace"))
+    assert(LEAVES.contains("DB.Read"))
+    assert(LEAVES.contains("DB.Schema"))
+    assert_eq(vocabulary_access("FS.Read"), common.EffectAccess.Reads)
+    assert_eq(vocabulary_access("FS.Add"), common.EffectAccess.Adds)
+    assert_eq(vocabulary_access("FS.Replace"), common.EffectAccess.Replaces)
+    assert_eq(vocabulary_access("Env"), common.EffectAccess.Replaces)
+    assert_eq(common.vocabulary_action("Time"), "reads the clock")
+    assert_eq(common.vocabulary_action("Time.Wait"), "waits")
+    assert(common.denies_any([String]{"Time.Wait"}, "Time.Wait"))
+    assert(!common.denies_any([String]{"Time.Wait"}, "Time"))
+    db_at: row_at(common.VOCABULARY_ROWS, "DB")
+    assert(db_at >= 0)
+    assert_eq(common.VOCABULARY_ROWS[db_at].kernel, [String]{"Net", "FS"})
+    log_at: row_at(common.VOCABULARY_ROWS, "Log")
+    assert(log_at >= 0)
+    assert_eq(common.VOCABULARY_ROWS[log_at].kernel, [String]{"IO", "FS", "Net", "State.Replace"})
+    secret_at: row_at(common.VOCABULARY_ROWS, "Secret")
+    assert(secret_at >= 0)
+    assert_eq(common.VOCABULARY_ROWS[secret_at].kernel, [String]{"Env", "FS", "Net"})
+}
+
+#Test("a forward deny-only leaf does not turn its caller into a Core service") {
+    source: "#FX(Client, Timer.Pause, State.Replace)\n#Effect(parent: Client)\nClient: trait {{}}\n#FX(Timer)\n#Effect(parent: Timer)\nTimer: trait {{}}\n#FX(Timer.Pause)\n#Effect(parent: Timer, leaf: \"Pause\", deny_only: true)\nTimerPause: trait {{}}\n"
+    scan: providers_scan(source, "Providers.jet", 0)
+    assert_eq(common.vocabulary_names(scan.machine_rows, false), [String]{"Client", "Timer"})
+    assert(!scan.machine_rows[1].deny_only && scan.machine_rows[2].deny_only)
+    grantable: providers_scan(source.replace("deny_only: true", "deny_only: false"), "Providers.jet", 0)
+    assert_eq(common.vocabulary_names(grantable.core_rows, false), [String]{"Client"})
+    assert_eq(grantable.core_rows[0].kernel, [String]{"Timer.Pause", "State.Replace"})
+    mixed: providers_scan("{source}#FX(Store, Timer.Pause, Timer)\n#Effect(parent: Store)\nStore: trait {{}}\n#FX(Store.Flush)\n#Effect(parent: Store, leaf: \"Flush\", deny_only: true)\nStoreFlush: trait {{}}\n", "Providers.jet", 0)
+    assert_eq(common.vocabulary_names(mixed.core_rows, true), [String]{"Store.Flush"})
+    assert(!mixed.core_rows[0].deny_only && mixed.core_rows[1].deny_only)
+    assert_eq(mixed.core_rows[1].kernel, [String]{"Timer.Pause", "Timer"})
 }
 
 // An effect module's text, the byte where each of its lines starts, and the
@@ -224,30 +190,35 @@ effect_vocabulary_bundle_members: fn(name: String) -> [String]? {
 EffectModuleSource: struct {
     source: String,
     line_starts: [Int],
-    decls: [EffectDecl],
+    decls: [common.EffectEntry],
 }
 
-effect_vocabulary_canonical_module: fn(machine_source: String, core_source: String, meta_source: String) -> EffectModuleSource {
+canonical_module: fn(providers_source: String, machine_source: String, meta_source: String) -> EffectModuleSource {
+    providers_text: providers_source.trim_end()
     machine_text: machine_source.trim_end()
-    core_text_value: core_source.trim_end()
-    machine: effect_vocabulary_source_scan(machine_source, EFFECT_VOCABULARY_MACHINE_PATH, None, 0)
-    core_base: machine_text.bytes().len() + 2
-    core: effect_vocabulary_source_scan(core_source, "Core/Effects/Effects.jet", Val(machine.rows), core_base)
-    meta: effect_vocabulary_source_scan(meta_source, "Core/Compiler/Meta.jet", Val(machine.rows), core_base + core_text_value.bytes().len() + 2)
-    ^decls: [EffectDecl]{}
+    providers: providers_scan(providers_source, PROVIDERS_PATH, 0)
+    machine_base: providers_text.bytes().len() + 2
+    machine: source_scan_with_seed(machine_source, common.MACHINE_PATH, None, machine_base, providers.machine_rows)
+    ^all_machine: providers.machine_rows.move()
+    all_machine.extend(machine.rows.move())
+    effect_vocabulary_verify_core_kernels(providers.core_rows, all_machine, PROVIDERS_PATH)
+    meta_base: machine_base + machine_text.bytes().len() + 2
+    meta: source_scan(meta_source, "Core/Compiler/Meta.jet", Val(all_machine), meta_base)
+    ^decls: [common.EffectEntry]{}
+    loop declaration in providers.machine_decls { decls.push(declaration) }
     loop declaration in machine.decls { decls.push(declaration) }
-    loop declaration in core.decls { decls.push(declaration) }
+    loop declaration in providers.core_decls { decls.push(declaration) }
     loop declaration in meta.decls { decls.push(declaration) }
-    effect_vocabulary_module_source("{machine_text}\n\n{core_text_value}\n\n{meta_source.trim_end()}\n", decls)
+    module_source("{providers_text}\n\n{machine_text}\n\n{meta_source.trim_end()}\n", decls)
 }
 
 // The effect module of one source written as Compiler/Prelude/Effects.jet
 // is, with no `#FX` lines.
-effect_vocabulary_module: fn(source: String) -> EffectModuleSource {
-    effect_vocabulary_module_source(source, effect_vocabulary_source_scan(source, "the effect source", None, 0).decls)
+vocabulary_module: fn(source: String) -> EffectModuleSource {
+    module_source(source, source_scan(source, "the effect source", None, 0).decls)
 }
 
-effect_vocabulary_module_source: fn(source: String, decls: [EffectDecl]) -> EffectModuleSource {
+module_source: fn(source: String, decls: [common.EffectEntry]) -> EffectModuleSource {
     ^line_starts: [Int]{0}
     loop (index, byte) in source.bytes() {
         if byte == (U8{10}) { line_starts.push(index + 1) }
@@ -255,18 +226,47 @@ effect_vocabulary_module_source: fn(source: String, decls: [EffectDecl]) -> Effe
     EffectModuleSource{source: source.copy(), line_starts: line_starts, decls: decls.copy()}
 }
 
-// The rows of the three sources, in order.
-effect_vocabulary_rows: fn(machine_source: String, core_source: String, meta_source: String) -> [EffectVocabularyRow] {
-    machine: effect_vocabulary_source_rows(machine_source, EFFECT_VOCABULARY_MACHINE_PATH, None)
-    core_rows: effect_vocabulary_source_rows(core_source, "Core/Effects/Effects.jet", Val(machine))
-    ^meta_rows: effect_vocabulary_source_rows(meta_source, "Core/Compiler/Meta.jet", Val(machine))
+// The machine rows declared across Core/Effects/Providers.jet (service traits)
+// and Compiler/Prelude/Effects.jet (non-service machine effects), in order.
+vocabulary_machine_rows: fn(providers_source: String, machine_source: String) -> [common.VocabularyRow] {
+    providers: providers_scan(providers_source, PROVIDERS_PATH, 0)
+    prelude: source_scan_with_seed(machine_source, common.MACHINE_PATH, None, 0, providers.machine_rows)
+    ^rows: providers.machine_rows.move()
+    loop row in prelude.rows {
+        if row_at(rows, row.name) >= 0 {
+            build_time.time_refused("{common.MACHINE_PATH}: duplicate effect {row.name}")
+        }
+        rows.push(row)
+    }
+    rows
+}
+
+// The rows of the three sources, in order: machine service traits, non-service
+// machine effects, Core service traits, and Meta effects.
+vocabulary_rows: fn(providers_source: String, machine_source: String, meta_source: String) -> [common.VocabularyRow] {
+    providers: providers_scan(providers_source, PROVIDERS_PATH, 0)
+    prelude: source_scan_with_seed(machine_source, common.MACHINE_PATH, None, 0, providers.machine_rows)
+    ^machine: providers.machine_rows.move()
+    loop row in prelude.rows {
+        if row_at(machine, row.name) >= 0 {
+            build_time.time_refused("{common.MACHINE_PATH}: duplicate effect {row.name}")
+        }
+        machine.push(row)
+    }
+    effect_vocabulary_verify_core_kernels(providers.core_rows, machine, PROVIDERS_PATH)
+    ^meta_rows: source_rows(meta_source, "Core/Compiler/Meta.jet", Val(machine))
     ^rows: machine
-    rows.extend(core_rows)
+    loop row in providers.core_rows {
+        if row_at(rows, row.name) >= 0 {
+            build_time.time_refused("{PROVIDERS_PATH}: duplicate effect {row.name}")
+        }
+        rows.push(row)
+    }
     loop meta_rows.len() > 0 {
         row: meta_rows.remove(0, .Slot) ?? break
         loop seen in rows {
             if seen.name == row.name {
-                build_time_refused("Core/Compiler/Meta.jet: duplicate effect {row.name}")
+                build_time.time_refused("Core/Compiler/Meta.jet: duplicate effect {row.name}")
             }
         }
         rows.push(row)
@@ -274,28 +274,23 @@ effect_vocabulary_rows: fn(machine_source: String, core_source: String, meta_sou
     rows
 }
 
-// The effect names that are leaves (`Root.Member`) or, with `leaf` false, roots.
-effect_vocabulary_names: fn(rows: [EffectVocabularyRow], leaf: Bool) -> [String] {
-    [loop row in rows if row.name.contains(".") == leaf { row.name.copy() }]
-}
-
 // The cases of `<type_name>: enum { … }` in `text`: the words of a one-line
 // declaration, or those of a block's lines up to its first blank line (where
 // the enum's methods start) or its closing brace. None when `text` declares
 // no such enum.
-effect_vocabulary_enum_cases: fn(text: String, type_name_value: String) -> [String]? {
+enum_cases: fn(text: String, type_name_value: String) -> [String]? {
     head: "{type_name_value}: enum {{"
     ^cases: [String]{}
     ^inside: false
     loop line in text.split("\n") {
         if inside {
             if line == "}}" || line.trim() == "" { return Val(cases) }
-            loop word in effect_vocabulary_words(line) { cases.push(word) }
+            loop word in vocabulary_words(line) { cases.push(word) }
             skip
         }
         if !line.starts_with(head) { skip }
         if line.ends_with("}}") && line != head {
-            return Val(effect_vocabulary_words(line.removeprefix(head).removesuffix("}}")))
+            return Val(vocabulary_words(line.removeprefix(head).removesuffix("}}")))
         }
         if line != head { return None }
         inside = true
@@ -304,7 +299,7 @@ effect_vocabulary_enum_cases: fn(text: String, type_name_value: String) -> [Stri
 }
 
 // The names of `found` that `known` does not hold, in `found`'s order.
-effect_vocabulary_strays: fn(found: [String], known: [String]) -> [String] {
+vocabulary_strays: fn(found: [String], known: [String]) -> [String] {
     [loop name in found if !known.contains(name) { name.copy() }]
 }
 
@@ -312,7 +307,7 @@ effect_vocabulary_strays: fn(found: [String], known: [String]) -> [String] {
 // line, with or without a payload: each line's name up to its payload's `(`
 // or `{` or its comma, up to the first blank line or the closing brace.
 // None when `text` declares no such enum.
-effect_vocabulary_enum_case_heads: fn(text: String, type_name_value: String) -> [String]? {
+enum_case_heads: fn(text: String, type_name_value: String) -> [String]? {
     head: "{type_name_value}: enum {{"
     ^cases: [String]{}
     ^inside: false
@@ -320,8 +315,8 @@ effect_vocabulary_enum_case_heads: fn(text: String, type_name_value: String) -> 
         if inside {
             if line == "}}" || line.trim() == "" { return Val(cases) }
             trimmed: line.trim()
-            if trimmed.starts_with(COMMENT_PREFIX) { skip }
-            loop word in effect_vocabulary_words(trimmed.replace("(", " ").replace("{{", " ")) {
+            if trimmed.starts_with(syntax_registry.COMMENT_PREFIX) { skip }
+            loop word in vocabulary_words(trimmed.replace("(", " ").replace("{{", " ")) {
                 cases.push(word)
                 break
             }
@@ -332,71 +327,9 @@ effect_vocabulary_enum_case_heads: fn(text: String, type_name_value: String) -> 
     if inside { Val(cases) } else { None }
 }
 
-// The number of names in `view`, the list `view_name` in the file
-// `view_file`, once each name `outside` does not hold is one of
-// `vocabulary`, the list `vocabulary_name`; else the build stops naming the
-// strays. A view so checked picks from its vocabulary instead of being a
-// second home of the same names.
-effect_vocabulary_list_view_count: fn(view_file: String, view: [String], view_name: String, vocabulary: [String], vocabulary_name: String, outside: [String]) -> Int {
-    strays: effect_vocabulary_strays(effect_vocabulary_strays(view, vocabulary), outside)
-    if strays.len() > 0 {
-        build_time_refused("{view_file}: {view_name} names {strays.join(", ")}, which {vocabulary_name} does not hold")
-    }
-    view.len()
-}
-
-// effect_vocabulary_list_view_count over the cases of the view enum
-// `view_name` in `view`, the text of the file `view_file`.
-effect_vocabulary_enum_view_count: fn(view_file: String, view: String, view_name: String, vocabulary: [String], vocabulary_name: String, outside: [String]) -> Int {
-    cases: effect_vocabulary_enum_case_heads(view, view_name) ?? build_time_refused("{view_file} declares no `{view_name}: enum {{ … }}`")
-    effect_vocabulary_list_view_count(view_file, cases, view_name, vocabulary, vocabulary_name, outside)
-}
-
-// effect_vocabulary_enum_view_count against the cases of the enum
-// `vocabulary_name` in `vocabulary`, the text of the file `vocabulary_file`.
-effect_vocabulary_view_count: fn(view_file: String, view: String, view_name: String, vocabulary_file: String, vocabulary: String, vocabulary_name: String, outside: [String]) -> Int {
-    known: effect_vocabulary_enum_case_heads(vocabulary, vocabulary_name) ?? build_time_refused("{vocabulary_file} declares no `{vocabulary_name}: enum {{ … }}`")
-    effect_vocabulary_enum_view_count(view_file, view, view_name, known, "`{vocabulary_name}` in {vocabulary_file}", outside)
-}
-
-// The cases of the enum `name` in `text`, the text of the file `file`; else
-// the build stops. A list view compares its list with these cases.
-effect_vocabulary_enum_names: fn(file: String, text: String, name: String) -> [String] {
-    effect_vocabulary_enum_case_heads(text, name) ?? build_time_refused("{file} declares no `{name}: enum {{ … }}`")
-}
-
-// `names` in lower case: the spelling of a view written in lower case
-// against an enum's cases.
-effect_vocabulary_lowered: fn(names: [String]) -> [String] {
-    [loop name in names { name.lower() }]
-}
-
-// The string literals of the list `<name>: [String]{ … }` in `text`, the
-// text of the file `file`, from its head line to the line its closing brace
-// ends; else the build stops. A list view reads this way a list in a package
-// its own package cannot import.
-effect_vocabulary_list_strings: fn(file: String, text: String, name: String) -> [String] {
-    head: "{name}: [String]{{"
-    ^out: [String]{}
-    ^inside: false
-    loop line in text.split("\n") {
-        if !inside {
-            if !line.starts_with(head) { skip }
-            inside = true
-        }
-        ^quoted: false
-        loop piece in line.split("\"") {
-            if quoted { out.push(piece) }
-            quoted = !quoted
-        }
-        if line.ends_with("}}") { return out }
-    }
-    build_time_refused("{file} declares no `{name}: [String]{{ … }}`")
-}
-
 // The words of `text`, split at whitespace and at the commas that end enum
 // cases.
-effect_vocabulary_words: fn(text: String) -> [String] {
+vocabulary_words: fn(text: String) -> [String] {
     ^out: [String]{}
     loop word in text.split(" ") {
         loop part in word.split("\t") {
@@ -411,37 +344,253 @@ effect_vocabulary_words: fn(text: String) -> [String] {
 
 // The rows one source declares. With `machine` (the rows of
 // Compiler/Prelude/Effects.jet) each type needs its `#FX` line.
-effect_vocabulary_source_rows: fn(source: String, path: String, machine: [EffectVocabularyRow]?) -> [EffectVocabularyRow] {
-    effect_vocabulary_source_scan(source, path, machine, 0).rows
+source_rows: fn(source: String, path: String, machine: [common.VocabularyRow]?) -> [common.VocabularyRow] {
+    source_scan(source, path, machine, 0).rows
 }
 
 // What one source declares: its rows, and its effect declarations as the
 // parser builds them (parser_finish_effect_type), each type's name and then
 // each case of a family as `Root.Case`, in source order. A declaration's
 // span is its name's, in a text that holds `source` from byte `base`.
-EffectVocabularyScan: struct {
-    rows: [EffectVocabularyRow],
-    decls: [EffectDecl],
-    bundles: [EffectVocabularyBundle],
+VocabularyScan: struct {
+    rows: [common.VocabularyRow],
+    decls: [common.EffectEntry],
+    bundles: [Bundle],
 }
 
 // A bundle: a name that stands for its member effects wherever a row, a cap
 // or a policy names it (`Ambient` for `Mem.Alloc` and `Panic`). It is no
 // effect of its own: it has no row, no declaration and no facts.
-EffectVocabularyBundle: struct {
+Bundle: struct {
     name: String,
     members: [String],
 }
 
-effect_vocabulary_source_scan: fn(source: String, path: String, machine: [EffectVocabularyRow]?, base: Int) -> EffectVocabularyScan {
-    ^rows: [EffectVocabularyRow]{}
-    ^decls: [EffectDecl]{}
+ProvidersScan: struct {
+    machine_rows: [common.VocabularyRow],
+    machine_decls: [common.EffectEntry],
+    core_rows: [common.VocabularyRow],
+    core_decls: [common.EffectEntry],
+}
+
+priv EffectVocabularyProviderGroup: struct {
+    name: String,
+    has_leaf_kernel: Bool{false},
+    fx: [String],
+    rows: [common.VocabularyRow],
+    decls: [common.EffectEntry],
+}
+
+// Splits a comma-separated `#Effect(...)` argument list while ignoring commas
+// inside double-quoted strings.
+priv effect_vocabulary_split_args: fn(text: String) -> [String] {
+    bytes: text.bytes()
+    ^parts: [String]{}
+    ^start: 0
+    ^in_quotes: false
+    ^escaped: false
+    loop idx in 0..<bytes.len() {
+        b: bytes[idx]
+        if escaped {
+            escaped = false
+            skip
+        }
+        if b == (U8{92}) && in_quotes {
+            escaped = true
+            skip
+        }
+        if b == (U8{34}) {
+            in_quotes = !in_quotes
+            skip
+        }
+        if b == (U8{44}) && !in_quotes {
+            piece: common.byte_text(bytes, start, idx).trim()
+            if piece != "" { parts.push(piece) }
+            start = idx + 1
+        }
+    }
+    tail: common.byte_text(bytes, start, bytes.len()).trim()
+    if tail != "" { parts.push(tail) }
+    parts
+}
+
+// Parses the comma-separated entries inside `#FX(...)`.
+priv effect_vocabulary_fx_entries: fn(line: String) -> [String] {
+    inner: line.removeprefix("#FX(").removesuffix(")").trim()
+    if inner == "" { return [String]{} }
+    ^out: [String]{}
+    loop part in inner.split(",") {
+        entry: "{part.trim()}"
+        if entry != "" && !out.contains(entry) { out.push(entry) }
+    }
+    out
+}
+
+// Classify only after collecting all traits: a root can use a deny-only
+// leaf declared later. Unknown entries still have to pass kernel validation.
+priv effect_vocabulary_is_core_kernel_entry: fn(root_name: String, entry: String, groups: [EffectVocabularyProviderGroup]) -> Bool {
+    if entry == root_name || entry == "State" || entry == "State.Read" || entry == "State.Replace" {
+        return false
+    }
+    if entry.contains(".") {
+        loop group in groups {
+            loop row in group.rows {
+                if row.name == entry { return !row.deny_only }
+            }
+        }
+    }
+    true
+}
+
+// Scans unified `#Effect(...)` traits and leaf sub-traits from
+// Core/Effects/Providers.jet, separating machine service roots (Net, FS, IO,
+// Time, Rand, Env, Exec) from Core service roots (DB, Log, Secret) and
+// attaching each Core service's machine-effect kernel.
+providers_scan: fn(source: String, path: String, base: Int) -> ProvidersScan {
+    lines: source.split("\n").to_list()
+    ^groups: [EffectVocabularyProviderGroup]{}
+    ^pending_fx: [String]?{None}
+    ^pending_effect: String?{None}
+    ^offset: base
+    loop index in 0..<lines.len() {
+        raw: lines[index]
+        start: offset + raw.bytes().len() - raw.trim_start().bytes().len()
+        offset += raw.bytes().len() + 1
+        line: if textparse.find(raw, syntax_registry.COMMENT_PREFIX) == .Val(comment) { common.byte_text(raw.bytes(), 0, comment).trim() } else { raw.trim() }
+        if line == "" { skip }
+        place: "{path}:{index + 1}"
+        if !raw.starts_with(" ") && !raw.starts_with("\t") && line.starts_with("#FX(") && line.ends_with(")") {
+            pending_fx = Val(effect_vocabulary_fx_entries(line))
+            skip
+        }
+        if !raw.starts_with(" ") && !raw.starts_with("\t") && line.starts_with("#Effect(") && line.ends_with(")") {
+            pending_effect = Val(line.removeprefix("#Effect(").removesuffix(")").trim())
+            skip
+        }
+        if !raw.starts_with(" ") && !raw.starts_with("\t") && pending_effect == .Val(effect_args) {
+            fields: vocabulary_words(line)
+            if fields.len() >= 3 && fields[0].ends_with(":") && fields[1] == "trait" && (fields[2] == "{{" || fields[2] == "{{}}") {
+                trait_name: fields[0].removesuffix(":")
+                trait_span: common.Span{start: start, end: start + trait_name.bytes().len()}
+                ^parent_name: ""
+                ^leaf_name: ""
+                ^access: common.EffectAccess.Reads
+                ^irreversible: false
+                ^expert: false
+                ^deny_only: Bool?{None}
+                ^action: ""
+                loop arg in effect_vocabulary_split_args(effect_args) {
+                    colon: textparse.find(arg, ":") ?? build_time.time_refused("{place}: malformed `#Effect` argument `{arg}`")
+                    key: common.byte_text(arg.bytes(), 0, colon).trim()
+                    val: common.byte_text(arg.bytes(), colon + 1, arg.bytes().len()).trim()
+                    if key == {
+                        "parent" -> parent_name = val
+                        "leaf" -> leaf_name = unquote(val) ?? build_time.time_refused("{place}: `#Effect` `leaf:` must be a quoted string")
+                        "access" -> access = effect_access_parse(val) ?? build_time.time_refused("{place}: `#Effect` `access:` `{val}` is not `.Reads`, `.Adds`, or `.Replaces`")
+                        "irreversible" -> irreversible = val == "true"
+                        "expert" -> expert = val == "true"
+                        "deny_only" -> {
+                            if deny_only != None || (val != "true" && val != "false") {
+                                build_time.time_refused("{place}: `#Effect` expects a single `deny_only: true` or `deny_only: false`")
+                            }
+                            deny_only = Val(val == "true")
+                        }
+                        "action" -> action = unquote(val) ?? build_time.time_refused("{place}: `#Effect` `action:` must be a quoted string")
+                        else -> {}
+                    }
+                }
+                fx_list: pending_fx ?? [String]{}
+                if leaf_name == "" {
+                    loop existing in groups {
+                        if existing.name == trait_name { build_time.time_refused("{place}: duplicate effect {trait_name}") }
+                    }
+                    row: common.VocabularyRow{name: "{trait_name}", irreversible: irreversible, kernel: [String]{}, expert: expert, deny_only: deny_only ?? false, access: access, action: action, parent: ""}
+                    decl: common.EffectEntry{name: "{trait_name}", name_span: trait_span, irreversible: irreversible, span: trait_span, access: access}
+                    groups.push(EffectVocabularyProviderGroup{name: trait_name, fx: fx_list, rows: [common.VocabularyRow]{row}, decls: [common.EffectEntry]{decl}})
+                } else {
+                    if parent_name == "" { build_time.time_refused("{place}: leaf `#Effect` trait `{trait_name}` must name `parent:`") }
+                    ^group_at: -1
+                    loop (gi, existing) in groups {
+                        if existing.name == parent_name {
+                            group_at = gi
+                            break
+                        }
+                    }
+                    if group_at < 0 { build_time.time_refused("{place}: leaf `#Effect` trait `{trait_name}` names unknown parent `{parent_name}`") }
+                    full: "{parent_name}.{leaf_name}"
+                    loop seen_row in groups[group_at].rows {
+                        if seen_row.name == full { build_time.time_refused("{place}: duplicate effect {full}") }
+                    }
+                    if fx_list.len() > 0 {
+                        ^leaf_kernel: [String]{}
+                        loop entry in fx_list {
+                            if entry != parent_name && !entry.starts_with("{parent_name}.") { leaf_kernel.push(entry) }
+                        }
+                        if leaf_kernel.len() > 0 {
+                            groups[group_at].has_leaf_kernel = true
+                            groups[group_at].fx = leaf_kernel
+                        }
+                    }
+                    groups[group_at].rows.push(common.VocabularyRow{name: "{full}", irreversible: irreversible, kernel: [String]{}, expert: expert, deny_only: deny_only ?? false, access: access, action: action, parent: ""})
+                    groups[group_at].decls.push(common.EffectEntry{name: full, name_span: trait_span, irreversible: irreversible, span: trait_span, access: access})
+                }
+                pending_fx = None
+                pending_effect = None
+                skip
+            }
+        }
+        pending_fx = None
+        pending_effect = None
+    }
+    ^machine_rows: [common.VocabularyRow]{}
+    ^machine_decls: [common.EffectEntry]{}
+    ^core_rows: [common.VocabularyRow]{}
+    ^core_decls: [common.EffectEntry]{}
+    loop group in groups {
+        ^is_core: group.has_leaf_kernel
+        loop entry in group.fx {
+            if is_core { break }
+            is_core = effect_vocabulary_is_core_kernel_entry(group.name, entry, groups)
+        }
+        if is_core {
+            loop row in group.rows {
+                core_rows.push(common.VocabularyRow{name: "{row.name}", irreversible: row.irreversible, kernel: [loop k in group.fx if k != group.name { "{k}" }], expert: row.expert, deny_only: row.deny_only, access: row.access, action: "{row.action}", parent: "{row.parent}"})
+            }
+            loop decl in group.decls { core_decls.push(decl) }
+        } else {
+            loop row in group.rows { machine_rows.push(row) }
+            loop decl in group.decls { machine_decls.push(decl) }
+        }
+    }
+    ProvidersScan{machine_rows: machine_rows, machine_decls: machine_decls, core_rows: core_rows, core_decls: core_decls}
+}
+
+priv effect_vocabulary_verify_core_kernels: fn(core_rows: [common.VocabularyRow], machine: [common.VocabularyRow], path: String) {
+    loop row in core_rows {
+        if row.kernel.len() == 0 {
+            build_time.time_refused("{path}: Core service effect `{row.name}` declares no machine-effect kernel")
+        }
+        loop entry in row.kernel {
+            if row_at(machine, entry) < 0 {
+                build_time.time_refused("{path}: `{entry}` in `{row.name}`'s `#FX(...)` kernel is no machine effect")
+            }
+        }
+    }
+}
+
+source_scan: fn(source: String, path: String, machine: [common.VocabularyRow]?, base: Int) -> VocabularyScan {
+    source_scan_with_seed(source, path, machine, base, [common.VocabularyRow]{})
+}
+
+source_scan_with_seed: fn(source: String, path: String, machine: [common.VocabularyRow]?, base: Int, seed_rows: [common.VocabularyRow]) -> VocabularyScan {
+    ^rows: [common.VocabularyRow]{}
+    ^decls: [common.EffectEntry]{}
     lines: source.split("\n").to_list()
     ^type_name_value: ""
-    ^type_span: Span{start: 0, end: 0}
+    ^type_span: common.Span{start: 0, end: 0}
     ^family: false
     ^cases: [String]{}
-    ^case_spans: [Span]{}
+    ^case_spans: [common.Span]{}
     ^body: String?{None}
     ^expert_body: String?{None}
     ^access_body: String?{None}
@@ -450,7 +599,7 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
     ^parent: String?{None}
     ^root_parent: String?{None}
     ^members: [String]?{None}
-    ^bundles: [EffectVocabularyBundle]{}
+    ^bundles: [Bundle]{}
     // Each struct root with a `parent:`, by the place its row takes in
     // `rows`, and the line naming the parent, checked once the whole source
     // is read.
@@ -475,9 +624,9 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
         // The byte where the line's first word starts.
         start: offset + raw.bytes().len() - raw.trim_start().bytes().len()
         offset += raw.bytes().len() + 1
-        line: if textparse.find(raw, COMMENT_PREFIX) == .Val(comment) { foundation_byte_text(raw.bytes(), 0, comment).trim() } else { raw.trim() }
+        line: if textparse.find(raw, syntax_registry.COMMENT_PREFIX) == .Val(comment) { common.byte_text(raw.bytes(), 0, comment).trim() } else { raw.trim() }
         if line == "" { skip }
-        fields: effect_vocabulary_words(line)
+        fields: vocabulary_words(line)
         place: "{path}:{index + 1}"
         if type_name_value == "" {
             if machine == .Val(known) {
@@ -487,36 +636,36 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
                     skip
                 }
                 if line.starts_with("#FX(") && line.ends_with(")") && line != "#FX()" && !listed {
-                    kernel = effect_vocabulary_kernel(line, known, place)
+                    kernel = vocabulary_kernel(line, known, place)
                     listed = true
                     skip
                 }
                 if !listed {
-                    build_time_refused("{place}: expected the `#FX()` or `#FX(…)` line above a Core effect")
+                    build_time.time_refused("{place}: expected the `#FX()` or `#FX(…)` line above a Core effect")
                 }
             }
             if fields.len() != 3 || !fields[0].ends_with(":") || (fields[1] != "struct" && fields[1] != "enum") || fields[2] != "{{" {
-                build_time_refused("{place}: expected `Name: struct {{` or `Name: enum {{`")
+                build_time.time_refused("{place}: expected `Name: struct {{` or `Name: enum {{`")
             }
             name: fields[0].removesuffix(":")
             loop seen in rows {
-                if seen.name == name { build_time_refused("{place}: duplicate effect {name}") }
+                if seen.name == name { build_time.time_refused("{place}: duplicate effect {name}") }
             }
             loop seen in bundles {
-                if seen.name == name { build_time_refused("{place}: `{name}` is already a bundle") }
+                if seen.name == name { build_time.time_refused("{place}: `{name}` is already a bundle") }
             }
             if machine == .Val(known) {
                 loop seen in known {
                     if seen.name == name {
-                        build_time_refused("{place}: `{name}` is already a machine effect of {EFFECT_VOCABULARY_MACHINE_PATH}")
+                        build_time.time_refused("{place}: `{name}` is already a machine effect of {common.MACHINE_PATH}")
                     }
                 }
             }
-            type_span = Span{start: start, end: start + name.bytes().len()}
+            type_span = common.Span{start: start, end: start + name.bytes().len()}
             type_name_value = name
             family = fields[1] == "enum"
             cases = [String]{}
-            case_spans = [Span]{}
+            case_spans = [common.Span]{}
             body = None
             expert_body = None
             access_body = None
@@ -550,11 +699,11 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
             }
             if line.starts_with(parent_head) && parent == None && family && cases.len() > 0 && body == None && expert_body == None && access_body == None {
                 written: line.removeprefix(parent_head).removesuffix(",").trim()
-                if written.split(".").to_list().len() != 2 || effect_vocabulary_row_at(rows, written) < 0 {
-                    build_time_refused("{place}: `parent: {written}` names no `Root.Case` effect declared above it")
+                if written.split(".").to_list().len() != 2 || (row_at(rows, written) < 0 && row_at(seed_rows, written) < 0) {
+                    build_time.time_refused("{place}: `parent: {written}` names no `Root.Case` effect declared above it")
                 }
-                if effect_vocabulary_row_at(rows, "{written}.{cases[0]}") >= 0 {
-                    build_time_refused("{place}: `{written}` already has cases")
+                if row_at(rows, "{written}.{cases[0]}") >= 0 || row_at(seed_rows, "{written}.{cases[0]}") >= 0 {
+                    build_time.time_refused("{place}: `{written}` already has cases")
                 }
                 parent = Val(written)
                 skip
@@ -564,25 +713,25 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
             if line.starts_with(members_head) && members == None && !family && machine == None && body == None && expert_body == None && access_body == None && root_parent == None {
                 written: line.removeprefix(members_head).removesuffix(",").trim()
                 if !written.starts_with("[") || !written.ends_with("]") {
-                    build_time_refused("{place}: expected `members: [Effect, Effect]`")
+                    build_time.time_refused("{place}: expected `members: [Effect, Effect]`")
                 }
                 ^names: [String]{}
                 loop part in written.removeprefix("[").removesuffix("]").split(",") {
-                    member: part.trim()
-                    if effect_vocabulary_row_at(rows, member.copy()) < 0 {
-                        build_time_refused("{place}: the bundle member `{member}` is no effect declared above it")
+                    member: "{part.trim()}"
+                    if row_at(rows, member) < 0 && row_at(seed_rows, member) < 0 {
+                        build_time.time_refused("{place}: the bundle member `{member}` is no effect declared above it")
                     }
-                    if names.contains(member) { build_time_refused("{place}: the bundle member `{member}` is listed twice") }
-                    names.push(member.copy())
+                    if names.contains(member) { build_time.time_refused("{place}: the bundle member `{member}` is listed twice") }
+                    names.push(member)
                 }
-                if names.len() < 2 { build_time_refused("{place}: a bundle names at least two effects") }
+                if names.len() < 2 { build_time.time_refused("{place}: a bundle names at least two effects") }
                 members = Val(names)
                 skip
             }
             if line.starts_with(parent_head) && root_parent == None && !family && body == None && expert_body == None && access_body == None {
                 written: line.removeprefix(parent_head).removesuffix(",").trim()
                 if written.contains(".") || written == type_name_value || written == "" {
-                    build_time_refused("{place}: `parent: {written}` names no other struct root")
+                    build_time.time_refused("{place}: `parent: {written}` names no other struct root")
                 }
                 root_parent = Val(written)
                 root_parents.push({at: rows.len(), place: place})
@@ -602,7 +751,7 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
                 skip
             }
             if members != None || body != None || !line.starts_with(impl_head) || !line.ends_with(" }}") {
-                build_time_refused("{place}: expected `parent: Root.Case` (a family), `parent: Root` (a struct), `members: [Effect, Effect]` (a bundle, alone), `irreversible: fn(self) -> Bool {{ … }}`, `expert: fn(self) -> Bool {{ … }}`, or `access: fn(self) -> EffectAccess {{ … }}` in `impl Effect`")
+                build_time.time_refused("{place}: expected `parent: Root.Case` (a family), `parent: Root` (a struct), `members: [Effect, Effect]` (a bundle, alone), `irreversible: fn(self) -> Bool {{ … }}`, `expert: fn(self) -> Bool {{ … }}`, or `access: fn(self) -> EffectAccess {{ … }}` in `impl Effect`")
             }
             body = Val(line.removeprefix(impl_head).removesuffix(" }}").trim())
             skip
@@ -613,122 +762,130 @@ effect_vocabulary_source_scan: fn(source: String, path: String, machine: [Effect
         }
         if line.starts_with(root_action_head) && line.ends_with(" }}") && root_action_text == None {
             quoted: line.removeprefix(root_action_head).removesuffix(" }}").trim()
-            parsed: effect_vocabulary_unquote(quoted) ?? build_time_refused("{place}: `root_action` must return a double-quoted string literal")
+            parsed: unquote(quoted) ?? build_time.time_refused("{place}: `root_action` must return a double-quoted string literal")
             root_action_text = Val(parsed)
             skip
         }
-        if line == "impl Effect {{}}" || line == "impl Effect {{" {
-            if impl_seen {
-                build_time_refused("{place}: `{type_name_value}` has a second `impl Effect` block")
-            }
-            impl_seen = true
-            in_impl = line == "impl Effect {{"
-            skip
-        }
-        if line == "}}" {
-            if !impl_seen { build_time_refused("{place}: `{type_name_value}` has no `impl Effect` block") }
-            if members == .Val(listed_members) {
-                if body != None || expert_body != None || access_body != None || action_body != None || root_action_text != None {
-                    build_time_refused("{place}: the bundle `{type_name_value}` declares only its members")
+        if line == {
+            "impl Effect {{}}" | "impl Effect {{" -> {
+                if impl_seen {
+                    build_time.time_refused("{place}: `{type_name_value}` has a second `impl Effect` block")
                 }
-                bundles.push(EffectVocabularyBundle{name: type_name_value.copy(), members: listed_members.copy()})
-                type_name_value = ""
+                impl_seen = true
+                in_impl = line == "impl Effect {{"
                 skip
             }
-            if family && cases.len() == 0 {
-                build_time_refused("{place}: the effect family `{type_name_value}` has no cases")
+            "}}" -> {
+                if !impl_seen { build_time.time_refused("{place}: `{type_name_value}` has no `impl Effect` block") }
+                if members == .Val(listed_members) {
+                    if body != None || expert_body != None || access_body != None || action_body != None || root_action_text != None {
+                        build_time.time_refused("{place}: the bundle `{type_name_value}` declares only its members")
+                    }
+                    bundles.push(Bundle{name: type_name_value.copy(), members: listed_members.copy()})
+                    type_name_value = ""
+                    skip
+                }
+                if family && cases.len() == 0 {
+                    build_time.time_refused("{place}: the effect family `{type_name_value}` has no cases")
+                }
+                ^parent_access: common.EffectAccess.Reads
+                if parent == .Val(parent_name) {
+                    parent_index: row_at(rows, parent_name)
+                    if parent_index >= 0 {
+                        parent_access = rows[parent_index].access
+                    } else {
+                        seed_index: row_at(seed_rows, parent_name)
+                        if seed_index >= 0 { parent_access = seed_rows[seed_index].access }
+                    }
+                }
+                ^case_facts: [{irreversible: Bool, expert: Bool, access: common.EffectAccess, action: String}]{}
+                ^any: false
+                ^root_access: common.EffectAccess.Reads
+                loop member in cases {
+                    irreversible: vocabulary_fact(body, cases, Val(member)) ?? build_time.time_refused("{place}: `{type_name_value}`'s `irreversible` body is not `true`, `false`, `self == .Case` or an `||` of those")
+                    expert: vocabulary_fact(expert_body, cases, Val(member)) ?? build_time.time_refused("{place}: `{type_name_value}`'s `expert` body is not `true`, `false`, `self == .Case` or an `||` of those")
+                    access: if access_body == None && parent != None { parent_access } else { (access_fact(access_body, cases, Val(member)) ?? build_time.time_refused("{place}: `{type_name_value}`'s `access` body is not `.Reads`, `.Adds`, `.Replaces`, or an `if self == .Case {{ … }}` chain")) }
+                    action: action_fact(action_body, cases, Val(member)) ?? build_time.time_refused("{place}: `{type_name_value}`'s `action` body is not a string literal or `if self == .Case {{ \"…\" }} else {{ \"…\" }}`")
+                    if irreversible { any = true }
+                    root_access = effect_access_max(root_access, access)
+                    case_facts.push({irreversible: irreversible, expert: expert, access: access, action: action})
+                }
+                ^root: any
+                ^root_expert: false
+                fallback_action: if case_facts.len() > 0 { case_facts[0].action.copy() } else { "" }
+                ^root_action: root_action_text ?? fallback_action
+                if !family {
+                    root = vocabulary_fact(body, cases, None) ?? build_time.time_refused("{place}: `{type_name_value}`'s `irreversible` body is not `true` or `false`")
+                    root_expert = vocabulary_fact(expert_body, cases, None) ?? build_time.time_refused("{place}: `{type_name_value}`'s `expert` body is not `true` or `false`")
+                    root_access = access_fact(access_body, cases, None) ?? build_time.time_refused("{place}: `{type_name_value}`'s `access` body is not `.Reads`, `.Adds`, or `.Replaces`")
+                    root_action = root_action_text ?? (action_fact(action_body, cases, None) ?? build_time.time_refused("{place}: `{type_name_value}`'s `action` body is not a string literal"))
+                }
+                // A family under a parent case names its cases below that case.
+                prefix: parent ?? type_name_value
+                // Every row of the type takes the type's machine effects; the
+                // last row takes the list itself.
+                first_row: rows.len()
+                if parent == None {
+                    decls.push(common.EffectEntry{name: "{type_name_value}", name_span: type_span, irreversible: root, span: type_span, access: root_access})
+                    rows.push(common.VocabularyRow{name: type_name_value.copy(), irreversible: root, kernel: [String]{}, expert: root_expert, access: root_access, action: root_action, parent: root_parent ?? ""})
+                }
+                loop (at, member) in cases {
+                    full: "{prefix}.{member}"
+                    decls.push(common.EffectEntry{name: "{full}", name_span: case_spans[at], irreversible: case_facts[at].irreversible, span: case_spans[at], access: case_facts[at].access})
+                    rows.push(common.VocabularyRow{name: full, irreversible: case_facts[at].irreversible, kernel: [String]{}, expert: case_facts[at].expert, access: case_facts[at].access, action: case_facts[at].action.copy()})
+                }
+                if rows.len() > first_row {
+                    loop at in first_row..<rows.len() - 1 { rows[at].kernel = kernel.copy() }
+                    rows[rows.len() - 1].kernel = kernel
+                }
+                type_name_value = ""
+                kernel = [String]{}
+                listed = false
+                skip
             }
-            ^parent_access: EffectAccess.Reads
-            if parent == .Val(parent_name) {
-                parent_index: effect_vocabulary_row_at(rows, parent_name)
-                if parent_index >= 0 { parent_access = rows[parent_index].access }
-            }
-            ^case_facts: [{irreversible: Bool, expert: Bool, access: EffectAccess, action: String}]{}
-            ^any: false
-            ^root_access: EffectAccess.Reads
-            loop member in cases {
-                irreversible: effect_vocabulary_fact(body, cases, Val(member)) ?? build_time_refused("{place}: `{type_name_value}`'s `irreversible` body is not `true`, `false`, `self == .Case` or an `||` of those")
-                expert: effect_vocabulary_fact(expert_body, cases, Val(member)) ?? build_time_refused("{place}: `{type_name_value}`'s `expert` body is not `true`, `false`, `self == .Case` or an `||` of those")
-                access: if access_body == None && parent != None { parent_access } else { (effect_vocabulary_access_fact(access_body, cases, Val(member)) ?? build_time_refused("{place}: `{type_name_value}`'s `access` body is not `.Reads`, `.Adds`, `.Replaces`, or an `if self == .Case {{ … }}` chain")) }
-                action: effect_vocabulary_action_fact(action_body, cases, Val(member)) ?? build_time_refused("{place}: `{type_name_value}`'s `action` body is not a string literal or `if self == .Case {{ \"…\" }} else {{ \"…\" }}`")
-                if irreversible { any = true }
-                root_access = effect_access_max(root_access, access)
-                case_facts.push({irreversible: irreversible, expert: expert, access: access, action: action})
-            }
-            ^root: any
-            ^root_expert: false
-            fallback_action: if case_facts.len() > 0 { case_facts[0].action.copy() } else { "" }
-            ^root_action: root_action_text ?? fallback_action
-            if !family {
-                root = effect_vocabulary_fact(body, cases, None) ?? build_time_refused("{place}: `{type_name_value}`'s `irreversible` body is not `true` or `false`")
-                root_expert = effect_vocabulary_fact(expert_body, cases, None) ?? build_time_refused("{place}: `{type_name_value}`'s `expert` body is not `true` or `false`")
-                root_access = effect_vocabulary_access_fact(access_body, cases, None) ?? build_time_refused("{place}: `{type_name_value}`'s `access` body is not `.Reads`, `.Adds`, or `.Replaces`")
-                root_action = root_action_text ?? (effect_vocabulary_action_fact(action_body, cases, None) ?? build_time_refused("{place}: `{type_name_value}`'s `action` body is not a string literal"))
-            }
-            // A family under a parent case names its cases below that case.
-            prefix: parent ?? type_name_value
-            // Every row of the type takes the type's machine effects; the
-            // last row takes the list itself.
-            first_row: rows.len()
-            if parent == None {
-                decls.push(EffectDecl{name: "{type_name_value}", name_span: type_span, irreversible: root, span: type_span, access: root_access})
-                rows.push(EffectVocabularyRow{name: type_name_value.copy(), irreversible: root, kernel: [String]{}, expert: root_expert, access: root_access, action: root_action, parent: root_parent ?? ""})
-            }
-            loop (at, member) in cases {
-                full: "{prefix}.{member}"
-                decls.push(EffectDecl{name: "{full}", name_span: case_spans[at], irreversible: case_facts[at].irreversible, span: case_spans[at], access: case_facts[at].access})
-                rows.push(EffectVocabularyRow{name: full, irreversible: case_facts[at].irreversible, kernel: [String]{}, expert: case_facts[at].expert, access: case_facts[at].access, action: case_facts[at].action.copy()})
-            }
-            if rows.len() > first_row {
-                loop at in first_row..<rows.len() - 1 { rows[at].kernel = kernel.copy() }
-                rows[rows.len() - 1].kernel = kernel
-            }
-            type_name_value = ""
-            kernel = [String]{}
-            listed = false
-            skip
+            else -> {}
         }
         if !family || fields.len() != 1 || impl_seen {
-            build_time_refused("{place}: expected an effect family case name, `impl Effect` or `}}`")
+            build_time.time_refused("{place}: expected an effect family case name, `impl Effect` or `}}`")
         }
         // A case ends at its comma.
         member: line.removesuffix(",")
         if cases.contains(member) {
-            build_time_refused("{place}: duplicate effect {type_name_value}.{member}")
+            build_time.time_refused("{place}: duplicate effect {type_name_value}.{member}")
         }
-        case_spans.push(Span{start: start, end: start + member.bytes().len()})
+        case_spans.push(common.Span{start: start, end: start + member.bytes().len()})
         cases.push(member)
     }
-    if type_name_value != "" { build_time_refused("{path}: `{type_name_value}` is not closed") }
-    if rows.len() == 0 { build_time_refused("{path} declares no effects") }
+    if type_name_value != "" { build_time.time_refused("{path}: `{type_name_value}` is not closed") }
+    if rows.len() == 0 { build_time.time_refused("{path} declares no effects") }
     // A struct root's parent is another struct root of this source, and
     // following the parents never comes back.
     loop named in root_parents {
-        at: effect_vocabulary_row_at(rows, rows[named.at].parent)
+        at: row_at(rows, rows[named.at].parent)
         if at < 0 || rows[at].name.contains(".") {
-            build_time_refused("{named.place}: `parent: {rows[named.at].parent}` names no struct root of {path}")
+            build_time.time_refused("{named.place}: `parent: {rows[named.at].parent}` names no struct root of {path}")
         }
         loop seen in rows {
             if seen.name.starts_with("{rows[named.at].parent}.") {
-                build_time_refused("{named.place}: `parent: {rows[named.at].parent}` names a family; a struct root's parent is a struct root")
+                build_time.time_refused("{named.place}: `parent: {rows[named.at].parent}` names a family; a struct root's parent is a struct root")
             }
         }
         ^current: at
         ^steps: 0
         loop {
-            if current == named.at { build_time_refused("{named.place}: the parents of `{rows[named.at].name}` form a cycle") }
+            if current == named.at { build_time.time_refused("{named.place}: the parents of `{rows[named.at].name}` form a cycle") }
             steps += 1
             if steps > rows.len() || rows[current].parent == "" { break }
-            current = effect_vocabulary_row_at(rows, rows[current].parent)
+            current = row_at(rows, rows[current].parent)
             if current < 0 { break }
         }
     }
-    EffectVocabularyScan{rows: rows, decls: decls, bundles: bundles}
+    VocabularyScan{rows: rows, decls: decls, bundles: bundles}
 }
 
 // The machine effects of a `#FX(…)` line above a Core effect: each entry a
 // root or leaf of `machine`, listed once.
-effect_vocabulary_kernel: fn(line: String, machine: [EffectVocabularyRow], place: String) -> [String] {
+vocabulary_kernel: fn(line: String, machine: [common.VocabularyRow], place: String) -> [String] {
     ^kernel: [String]{}
     loop part in line.removeprefix("#FX(").removesuffix(")").split(",") {
         entry: part.trim()
@@ -737,17 +894,17 @@ effect_vocabulary_kernel: fn(line: String, machine: [EffectVocabularyRow], place
             if row.name == entry.copy() { known = true }
         }
         if !known {
-            build_time_refused("{place}: `{entry}` is no machine effect of {EFFECT_VOCABULARY_MACHINE_PATH}")
+            build_time.time_refused("{place}: `{entry}` is no machine effect of {common.MACHINE_PATH}")
         }
-        if kernel.contains(entry) { build_time_refused("{place}: `{entry}` is listed twice") }
+        if kernel.contains(entry) { build_time.time_refused("{place}: `{entry}` is listed twice") }
         kernel.push(entry.copy())
     }
-    if kernel.len() == 0 { build_time_refused("{place}: the `#FX(…)` line lists no machine effect") }
+    if kernel.len() == 0 { build_time.time_refused("{place}: the `#FX(…)` line lists no machine effect") }
     kernel
 }
 
 // The position of the row named `name` in `rows`, or -1.
-effect_vocabulary_row_at: fn(rows: [EffectVocabularyRow], name: String) -> Int {
+row_at: fn(rows: [common.VocabularyRow], name: String) -> Int {
     loop (at, row) in rows {
         if row.name == name { return at }
     }
@@ -756,7 +913,7 @@ effect_vocabulary_row_at: fn(rows: [EffectVocabularyRow], name: String) -> Int {
 
 // An `irreversible` body's value for one case (None for a struct), or None
 // when the body is not the effect fact form. No body is `false`.
-effect_vocabulary_fact: fn(body: String?, cases: [String], member: String?) -> Bool? {
+vocabulary_fact: fn(body: String?, cases: [String], member: String?) -> Bool? {
     written: body.copy() ?? return Val(false)
     ^holds: false
     loop part in written.split("||") {
@@ -779,37 +936,37 @@ effect_vocabulary_fact: fn(body: String?, cases: [String], member: String?) -> B
 // body is not `.Reads`, `.Adds`, `.Replaces`, an `if self == .Case { … }`
 // chain, or an `if { self == .Case -> …; else -> … }` arm table. No body
 // defaults to `Reads`.
-effect_vocabulary_access_fact: fn(body: String?, cases: [String], member: String?) -> EffectAccess? {
-    written: body.copy() ?? return Val(EffectAccess.Reads)
+access_fact: fn(body: String?, cases: [String], member: String?) -> common.EffectAccess? {
+    written: body.copy() ?? return Val(common.EffectAccess.Reads)
     if effect_access_parse(written) == .Val(direct) { return Val(direct) }
     if member == None { return None }
     if written.starts_with("if {{") && written.ends_with("}}") {
         inner: written.removeprefix("if {{").removesuffix("}}").trim()
-        ^matched: EffectAccess?{None}
-        ^fallback: EffectAccess?{None}
+        ^matched: common.EffectAccess?{None}
+        ^fallback: common.EffectAccess?{None}
         loop raw_arm in inner.split("\n") {
             arm: raw_arm.trim()
             if arm.copy() == "" { skip }
             arrow_at: textparse.find(arm.copy(), " -> ") ?? return None
-            cond_text: foundation_byte_text(arm.bytes(), 0, arrow_at).trim()
-            val_text: foundation_byte_text(arm.bytes(), arrow_at + 4, arm.bytes().len()).trim()
+            cond_text: common.byte_text(arm.bytes(), 0, arrow_at).trim()
+            val_text: common.byte_text(arm.bytes(), arrow_at + 4, arm.bytes().len()).trim()
             parsed: effect_access_parse(val_text) ?? return None
             if cond_text == "else" {
                 fallback = Val(parsed)
                 skip
             }
-            cond: effect_vocabulary_fact(Val(cond_text), cases, member) ?? return None
+            cond: vocabulary_fact(Val(cond_text), cases, member) ?? return None
             if matched == None && cond { matched = Val(parsed) }
         }
         if matched == .Val(found) { return Val(found) }
         return fallback
     }
-    arms: effect_vocabulary_chain(written) ?? return None
-    ^matched: EffectAccess?{None}
+    arms: vocabulary_chain(written) ?? return None
+    ^matched: common.EffectAccess?{None}
     loop arm in arms {
         value: effect_access_parse(arm.value) ?? return None
         if arm.cond == .Val(cond_text) {
-            cond: effect_vocabulary_fact(Val(cond_text), cases, member) ?? return None
+            cond: vocabulary_fact(Val(cond_text), cases, member) ?? return None
             if matched == None && cond { matched = Val(value) }
         } else if matched == None {
             matched = Val(value)
@@ -820,57 +977,194 @@ effect_vocabulary_access_fact: fn(body: String?, cases: [String], member: String
 
 // One branch of an `if self == .Case { … } else { … }` chain written as a
 // body: its condition's text (None for the final `else`) and its value's.
-EffectVocabularyChainArm: struct {
+ChainArm: struct {
     cond: String?,
     value: String,
 }
 
 // The branches of the `if c { v } else if c { v } else { v }` chain a body
 // is written as, or None when it is no such chain with a final `else`.
-effect_vocabulary_chain: fn(written: String) -> [EffectVocabularyChainArm]? {
+vocabulary_chain: fn(written: String) -> [ChainArm]? {
     if !written.starts_with("if ") { return None }
-    ^arms: [EffectVocabularyChainArm]{}
+    ^arms: [ChainArm]{}
     ^rest: written.removeprefix("if ")
     loop {
         open: textparse.find(rest, " {{") ?? return None
-        tail: foundation_byte_text(rest.bytes(), open + 2, rest.bytes().len())
+        tail: common.byte_text(rest.bytes(), open + 2, rest.bytes().len())
         close: textparse.find(tail, "}}") ?? return None
-        arms.push(EffectVocabularyChainArm{cond: Val(foundation_byte_text(rest.bytes(), 0, open).trim()), value: foundation_byte_text(tail.bytes(), 0, close).trim()})
-        after: foundation_byte_text(tail.bytes(), close + 1, tail.bytes().len()).trim()
+        arms.push(ChainArm{cond: Val(common.byte_text(rest.bytes(), 0, open).trim()), value: common.byte_text(tail.bytes(), 0, close).trim()})
+        after: common.byte_text(tail.bytes(), close + 1, tail.bytes().len()).trim()
         if after.starts_with("else if ") {
             rest = after.removeprefix("else if ")
             skip
         }
         if !after.starts_with("else {{") || !after.ends_with("}}") { return None }
-        arms.push(EffectVocabularyChainArm{cond: None, value: after.removeprefix("else {{").removesuffix("}}").trim()})
+        arms.push(ChainArm{cond: None, value: after.removeprefix("else {{").removesuffix("}}").trim()})
         return Val(arms)
     }
 }
 
-effect_vocabulary_unquote: fn(text: String) -> String? {
+unquote: fn(text: String) -> String? {
     cleaned: text.trim()
     bytes: cleaned.bytes()
     if bytes.len() < 2 || bytes[0] != (U8{34}) || bytes[bytes.len() - 1] != (U8{34}) { return None }
-    Val(foundation_byte_text(bytes, 1, bytes.len() - 1))
+    Val(common.byte_text(bytes, 1, bytes.len() - 1))
 }
 
 // An `action` body's string value for one case (None for a struct), or None
 // when the body is not a quoted string literal or an
 // `if self == .Case { "…" } else { "…" }` chain. No body defaults to `""`.
-effect_vocabulary_action_fact: fn(body: String?, cases: [String], member: String?) -> String? {
+action_fact: fn(body: String?, cases: [String], member: String?) -> String? {
     written: body.copy() ?? return Val("")
-    if effect_vocabulary_unquote(written) == .Val(direct) { return Val(direct) }
+    if unquote(written) == .Val(direct) { return Val(direct) }
     if member == None { return None }
-    arms: effect_vocabulary_chain(written) ?? return None
+    arms: vocabulary_chain(written) ?? return None
     ^matched: String?{None}
     loop arm in arms {
-        value: effect_vocabulary_unquote(arm.value) ?? return None
+        value: unquote(arm.value) ?? return None
         if arm.cond == .Val(cond_text) {
-            cond: effect_vocabulary_fact(Val(cond_text), cases, member) ?? return None
+            cond: vocabulary_fact(Val(cond_text), cases, member) ?? return None
             if matched == None && cond { matched = Val(value) }
         } else if matched == None {
             matched = Val(value)
         }
     }
     matched
+}
+
+common: module {
+VocabularyRow: struct {
+    name: String,
+    irreversible: Bool,
+    // Empty for a machine effect; for a Core effect, the machine effects
+    // the `#FX(…)` above its declaration lists.
+    kernel: [String],
+    // Never held by default nor through a parent: only a package that names
+    // it, or an expert effect above it, holds it.
+    expert: Bool{false},
+    // A service right that may be denied but never needs a grant.
+    deny_only: Bool{false},
+    // What this effect does to kept data: Reads, Adds, or Replaces.
+    access: EffectAccess{EffectAccess.Reads},
+    // Plain-English action phrase for notices and authority prompts.
+    action: String{""},
+    // The root a struct root is a kind of (`Raw` for `FFI`), else "".
+    parent: String{""},
+}
+
+// The declared plain-English action phrase of built-in effect `name`
+// (root or leaf), or "" when not declared.
+vocabulary_action: fn(name: String) -> String {
+    loop row in VOCABULARY_ROWS {
+        if row.name == name { return row.action.copy() }
+    }
+    ""
+}
+
+// Whether any root is a kind of another (`FFI` under `Raw`).
+HAS_KINDS: #run { [loop row in VOCABULARY_ROWS if row.parent != "" { true }].len() > 0 }
+
+// The roots root `name` (or a leaf or instance of it, `FFI.x` or
+// `FFI("x")`) is a kind of, nearest first: empty for a root with no
+// `parent:`. The scan refuses a cycle, so the walk ends.
+root_ancestors: fn(name: String) -> [String] {
+    ^out: [String]{}
+    ^at: -1
+    loop (index, row) in VOCABULARY_ROWS {
+        if row.parent != "" && (row.name == name || name.starts_with("{row.name}.") || name.starts_with("{row.name}(")) {
+            at = index
+            break
+        }
+    }
+    loop {
+        if at < 0 || VOCABULARY_ROWS[at].parent == "" { break }
+        if out.contains(VOCABULARY_ROWS[at].parent) || VOCABULARY_ROWS[at].parent == name { break }
+        out.push(VOCABULARY_ROWS[at].parent.copy())
+        at = row_at(VOCABULARY_ROWS, VOCABULARY_ROWS[at].parent)
+    }
+    out
+}
+
+// Every declared root and leaf, in source order.
+VOCABULARY_ROWS: #run vocabulary_rows(embed_file("toolchain:Core/Effects/Providers.jet"), embed_file("toolchain:Compiler/Prelude/Effects.jet"), embed_file("toolchain:Core/Compiler/Meta.jet"))!
+
+// The declared roots, in source order.
+ROOTS: #run vocabulary_names(VOCABULARY_ROWS, false)
+
+MACHINE_PATH: "Compiler/Prelude/Effects.jet"
+
+// The members of the bundle named `name`, or None when `name` is no bundle.
+bundle_members: fn(name: String) -> [String]? {
+    loop bundle in BUNDLES {
+        if bundle.name == name { return Val(bundle.members.copy()) }
+    }
+    None
+}
+
+// The effect names that are leaves (`Root.Member`) or, with `leaf` false, roots.
+vocabulary_names: fn(rows: [VocabularyRow], leaf: Bool) -> [String] {
+    [loop row in rows if row.name.contains(".") == leaf { row.name.copy() }]
+}
+
+// The number of names in `view`, the list `view_name` in the file
+// `view_file`, once each name `outside` does not hold is one of
+// `vocabulary`, the list `vocabulary_name`; else the build stops naming the
+// strays. A view so checked picks from its vocabulary instead of being a
+// second home of the same names.
+list_view_count: fn(view_file: String, view: [String], view_name: String, vocabulary: [String], vocabulary_name: String, outside: [String]) -> Int {
+    strays: vocabulary_strays(vocabulary_strays(view, vocabulary), outside)
+    if strays.len() > 0 {
+        build_time.time_refused("{view_file}: {view_name} names {strays.join(", ")}, which {vocabulary_name} does not hold")
+    }
+    view.len()
+}
+
+// effect_vocabulary_list_view_count over the cases of the view enum
+// `view_name` in `view`, the text of the file `view_file`.
+enum_view_count: fn(view_file: String, view: String, view_name: String, vocabulary: [String], vocabulary_name: String, outside: [String]) -> Int {
+    cases: enum_case_heads(view, view_name) ?? build_time.time_refused("{view_file} declares no `{view_name}: enum {{ … }}`")
+    list_view_count(view_file, cases, view_name, vocabulary, vocabulary_name, outside)
+}
+
+// effect_vocabulary_enum_view_count against the cases of the enum
+// `vocabulary_name` in `vocabulary`, the text of the file `vocabulary_file`.
+view_count: fn(view_file: String, view: String, view_name: String, vocabulary_file: String, vocabulary: String, vocabulary_name: String, outside: [String]) -> Int {
+    known: enum_case_heads(vocabulary, vocabulary_name) ?? build_time.time_refused("{vocabulary_file} declares no `{vocabulary_name}: enum {{ … }}`")
+    enum_view_count(view_file, view, view_name, known, "`{vocabulary_name}` in {vocabulary_file}", outside)
+}
+
+// The cases of the enum `name` in `text`, the text of the file `file`; else
+// the build stops. A list view compares its list with these cases.
+enum_names: fn(file: String, text: String, name: String) -> [String] {
+    enum_case_heads(text, name) ?? build_time.time_refused("{file} declares no `{name}: enum {{ … }}`")
+}
+
+// `names` in lower case: the spelling of a view written in lower case
+// against an enum's cases.
+lowered: fn(names: [String]) -> [String] {
+    [loop name in names { name.to_lower() }]
+}
+
+// The string literals of the list `<name>: [String]{ … }` in `text`, the
+// text of the file `file`, from its head line to the line its closing brace
+// ends; else the build stops. A list view reads this way a list in a package
+// its own package cannot import.
+list_strings: fn(file: String, text: String, name: String) -> [String] {
+    head: "{name}: [String]{{"
+    ^out: [String]{}
+    ^inside: false
+    loop line in text.split("\n") {
+        if !inside {
+            if !line.starts_with(head) { skip }
+            inside = true
+        }
+        ^quoted: false
+        loop piece in line.split("\"") {
+            if quoted { out.push(piece) }
+            quoted = !quoted
+        }
+        if line.ends_with("}}") { return out }
+    }
+    build_time.time_refused("{file} declares no `{name}: [String]{{ … }}`")
+}
 }

@@ -6,8 +6,8 @@
 // present40, milliseconds48.
 ^time_host_root: I64{0}
 
-// runtime-init: 4 when time_host_root
-#Export(c) jet_rt_time_host_init: fn() {
+#[Export(c), Startup(4, if_linked: [time_host_root])]
+priv jet_rt_time_host_init: fn() {
     if (time_host_root != I64{0}) {
         return
     }
@@ -16,7 +16,7 @@
     // Registry creation is a startup fact; do not sample the host epoch until
     // the first host-monotonic call (provider setup must not move that origin).
     sync_store(wrapping(root + I64{24}), jet_rt_tls_key_new(I64{0}))
-    #Unsafe("runtime-init runs before any other thread exists") { time_host_root = root }
+    time_host_root = root
 }
 
 // The process epoch time_host_monotonic_sample_at takes on the time root
@@ -160,29 +160,13 @@ time_optional_i64: fn(present: Bool, output: I64) -> I64 {
     I64{1}
 }
 
-// A World's clocks answer Int? words: owned exact-Int carriers (the wall
-// clock saturates at I64 max, beyond the inline range).
-#Export(c) jet_time_raw_world_wall_ms: fn(output: I64) -> I64 {
-    world: world_current()
-    if (world == I64{0}) { return I64{0} }
-    sync_store(output, jet_int_owned_from_i64(world_now(world)))
-    I64{1}
-}
-
-#Export(c) jet_time_raw_world_monotonic_ns: fn(output: I64) -> I64 {
-    world: world_current()
-    if (world == I64{0}) { return I64{0} }
-    sync_store(output, jet_int_owned_from_i64(jet_rt_world_monotonic_ns(world)))
-    I64{1}
-}
-
 #Export(c) jet_time_raw_controlled_monotonic_ns: fn(output: I64) -> I64 {
     time_optional_i64(controlled_monotonic_ns(output), output)
 }
 
 #Export(c) jet_time_raw_wall_override_ms: fn(output: I64) -> I64 {
     replay_name: scheduler_msg_replay()
-    replay: rt_env_get(replay_name)
+    replay: rt_handoff_get(replay_name)
     jet_rt_string_drop(replay_name)
     scratch: wrapping(thread_base() + I64{248})
     ^parsed: deadline_parse_i64(replay, scratch)
@@ -199,10 +183,25 @@ time_optional_i64: fn(present: Bool, output: I64) -> I64 {
     I64{1}
 }
 
-// Consult task-local `#Context(env:)` first, then fall back to startup bytes
+// Consult the active deterministic World's isolated environment first; outside
+// a World, consult task-local `#Context(env:)` and fall back to startup bytes
 // (`rt_env_get_lossy`) so invalid UTF-8 TZDIR values remain observable when no
 // context override is active.
 #Export(c) jet_time_raw_zone_env: fn(name: I64, output: I64) -> I64 {
+    world: world_current()
+    if (world != I64{0}) {
+        root: world_environment(world)
+        shared_acquire(root, false)
+        entry: logical_environment_find(root, rt_text_data(name), rt_text_len(name))
+        ^value: I64{0}
+        if (entry != I64{0}) {
+            value = rt_text_lossy(rt_text_word(wrapping(entry + I64{24})), rt_text_word(wrapping(entry + I64{32})))
+        }
+        shared_release(root, false)
+        if (value == I64{0}) { return I64{0} }
+        rt_text_settle(output, value)
+        return I64{1}
+    }
     hit: context_env_lookup(rt_text_data(name), rt_text_len(name))
     if (hit == CONTEXT_ENV_UNSET) { return I64{0} }
     if (hit != I64{0}) {
@@ -228,7 +227,7 @@ time_optional_i64: fn(present: Bool, output: I64) -> I64 {
     rt_text_bytes_copy(name, source, length)
     // `name` owns its trailing NUL byte.
     rt_text_put(wrapping(name + length), I64{0})
-    fd: host_call(I64{2}, name, I64{524288}, I64{0})
+    fd: host_sys_open(name, I64{524288}, I64{0})
     jet_rt_free(name, length + I64{1}, I64{1})
     if (fd < I64{0}) { return I64{0} }
     ^capacity: I64{8192}
@@ -244,7 +243,7 @@ time_optional_i64: fn(present: Bool, output: I64) -> I64 {
             bytes = next_bytes
             capacity = grown
         }
-        count: host_call(I64{0}, fd, wrapping(bytes + used), capacity - used)
+        count: host_sys_read(fd, wrapping(bytes + used), capacity - used)
         if (count == I64{-4}) { skip }
         if (count < I64{0}) {
             failed = true
@@ -253,7 +252,7 @@ time_optional_i64: fn(present: Bool, output: I64) -> I64 {
         if (count == I64{0}) { break }
         used += count
     }
-    ^_: host_call(I64{3}, fd, I64{0}, I64{0})
+    ^_: host_sys_close(fd)
     if failed {
         jet_rt_free(bytes, capacity, I64{8})
         return I64{0}

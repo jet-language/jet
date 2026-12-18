@@ -1,12 +1,1332 @@
 // The IR builder's Shared<T> (Transaction.jet): an owned runtime cell handle
 // over the value's native slot; a guard is an owned runtime permit whose
 // payload is the cell's slot itself. The local `Cell<T>` is the same native
-// cell, confined: its handle, accesses and guards call the runtime's
-// jet_rt_native_cell_* entries (JetRuntime Shared.jet), chosen here by its
-// type, which take no lock. Element descriptors and helpers are
+// cell, confined: its single-shot accesses lower inline with plain non-atomic
+// exclusivity checks and direct payload loads/stores, trapping on re-entry
+// conflict, while guards and fallback paths call jet_rt_native_cell_*
+// (JetRuntime Shared.jet). Element descriptors and helpers are
 // BuildRuntimeMeta.jet's.
-use jet_foundation.[Span, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, TypeView, type_is_none, TypeIDTupleField, TYPE_ID_I64]
+use foundation: jet_foundation.common
+use {
+    body_mod: jet_foundation.body
+    names: jet_foundation.names
+    runtime_handles: jet_foundation.runtime_handles
+    type_views: jet_foundation.type_views
+    types: jet_foundation.types
+}
 
+// Shared Cell104 field offsets (JetRuntime/Source/Shared.jet).
+// Local `Cell<T>` shares the 104-byte `Cell104` header layout with `Shared<T>`
+// so unified `SharedGuard<T>` (`shared_guard_payload` at +64), `Condition.wait`
+// (`condition_reacquire` on +8/+16/+24/+32/+40/+64), `LeakWitness.jet` cycle
+// checks (`size == 104`, +56/+64/+88), and DWARF debug metadata
+// (`IR_X64_SHARED_PAYLOAD == 64`) all observe one layout.
+SHARED_CELL_OFF_REFS: 0
+
+SHARED_CELL_OFF_READERS: 24
+
+SHARED_CELL_OFF_WRITER: 32
+
+SHARED_CELL_OFF_PAYLOAD: 64
+
+// The innermost active `#Transact` Stm slot in `b.transactions`, or -1 outside.
+shared_active_stm: fn(b: shared3.Builder) -> Int {
+    ^idx: b.transactions.len() - 1
+    loop idx >= 0 {
+        if b.transactions[idx].stm >= 0 { return b.transactions[idx].stm }
+        idx -= 1
+    }
+    -1
+}
+
+// Emits a void runtime call without an immediate stop check so callers can
+// close reactive brackets (`edit_leave`/`untracked_leave`) before unwinding.
+shared_call_raw: fn(m: ^shared3.Module, b: ^shared3.Builder, symbol: String, args: [Int]) -> Bool {
+    start: shared3.args2(^b.f, args)
+    shared3.emit2(^b.f, shared3.Op2.CallRuntime, -1, shared3.intern_name(^m, symbol), start, args.len(), b.line)
+    shared3.route_can_stop(m, symbol)
+}
+
+CellInlinePlan: struct {
+    eligible: Bool,
+    may_call: Bool,
+}
+
+// Whether dropping a value of `row` could run code or drop another `Cell`
+// handle (requiring an inline owner pin across an in-place edit).
+cell_row_may_drop_cell: fn(m: ^shared3.Module, p: shared3.Program, row: Int, depth: Int) -> Bool {
+    if depth > 8 { return true }
+    ty: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
+    if shared3.type_is_confined_shared(m, p, ty) { return true }
+    if shared3.name2(m, m.types[row].clone) == shared3.closure_share() || shared3.trait_row(m, row) { return true }
+    kind: m.types[row].kind
+    if shared3.text_row2(m, row) { return false }
+    if kind == .Aggregate {
+        if shared3.buffer_element(^m, p, row) == .Val(element) {
+            return cell_row_may_drop_cell(^m, p, element, depth + 1)
+        }
+        members: shared3.inline_members(^m, p, row) ?? return true
+        loop member in members {
+            if cell_row_may_drop_cell(^m, p, member.ty, depth + 1) { return true }
+        }
+        return false
+    }
+    if kind != .Pointer || m.types[row].drop.id == U32{0} || shared3.type_view2(m, p, ty) == .String { return false }
+    if shared3.type_view2(m, p, ty) == .Option(inner) {
+        inner_row: shared3.value_type2(^m, p, inner) ?? return true
+        return cell_row_may_drop_cell(^m, p, inner_row, depth + 1)
+    }
+    if shared3.type_view2(m, p, ty) == .Shared(_) { return true }
+    if shared3.type_view2(m, p, ty) == .Result(ok, err) {
+        ok_row: shared3.value_type2(^m, p, ok) ?? return true
+        err_row: shared3.value_type2(^m, p, err) ?? return true
+        return cell_row_may_drop_cell(^m, p, ok_row, depth + 1) || cell_row_may_drop_cell(^m, p, err_row, depth + 1)
+    }
+    definition: shared3.enum_def(m, p, row) ?? return true
+    if p.types[definition].kind == .Enum(variants, _) {
+        args: shared3.type_args2(m, p, ty)
+        loop index in 0..<variants.len() {
+            members: shared3.variant_members(^m, p, definition, args, index) ?? return true
+            loop member in members {
+                if cell_row_may_drop_cell(^m, p, member.ty, depth + 1) { return true }
+            }
+        }
+        return false
+    }
+    true
+}
+
+CellMovedCapture: struct {
+    name: String,
+    slot: Int,
+    symbol: foundation.SymbolID,
+}
+
+// Walks expressions inside a confined Cell callback to determine whether it
+// can be lowered inline without closure boxing or C-ABI `coll_call3`, whether
+// it may execute calls that require an inline owner pin, and whether it
+// contains explicit moves.
+priv ir_cell_inline_scan_exprs: fn(tree: foundation.Tree, work: ^[Int], may_call: ^Bool, has_move: ^Bool) -> Bool {
+    loop work.len() > 0 {
+        id: work.pop() ?? break
+        if id == -1 || id <= shared3.FIRST_NODE_ID { skip }
+        idx: body_mod.node_index(tree, id)
+        if idx < 0 || idx >= tree.nodes.len() { return false }
+        node: tree.nodes[idx]
+        if node.kind == {
+            .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .InlineBlock(_) | .Never(_, _) | .RequireStop(_, _, _) -> return false
+            .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .OptMethodCall(_, _, _, _) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .HostCall(_) | .ClosureMethod(_, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .Drop(_) | .Close(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .DecodeUnder(_, _) | .Print(_) | .AllocNew(_, _) -> {
+                may_call = true
+            }
+            .Move(_) -> {
+                has_move = true
+            }
+            .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .FnValue(_) | .TypeTest(_, _) | .TypePath(_) -> {}
+        }
+        body_mod.each_expr_child(tree, node, fn(^work, child: Int) { work.push(child) })
+    }
+    true
+}
+
+cell_inline_check: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, executable: foundation.Lambda2, inner_row: Int, edit: Bool, span: foundation.Span) -> CellInlinePlan {
+    if b.row == None { return CellInlinePlan{eligible: false, may_call: false} }
+    if executable.source_params.len() != 1 || executable.param_types.len() != 1 {
+        return CellInlinePlan{eligible: false, may_call: false}
+    }
+    if executable.failure_carrier != .Infallible || executable.uses_stack_sentry {
+        return CellInlinePlan{eligible: false, may_call: false}
+    }
+    if executable.capture_facts.escapes || executable.materialized_captures.len() > 0 {
+        return CellInlinePlan{eligible: false, may_call: false}
+    }
+    if m.types[inner_row].kind == .Unit {
+        return CellInlinePlan{eligible: false, may_call: false}
+    }
+    ^work: [Int]{}
+    ^may_call: false
+    ^has_move: false
+    if executable.executable == {
+        .Expr(expr_id) -> { work.push(expr_id) }
+        .Block(stmts) -> {
+            loop stmt_id in stmts {
+                stmt: shared3.body_stmt2(p, b, stmt_id)
+                if stmt == {
+                    .Assign(_, _, _, _, _) | .Let(_, _, _, _) | .ExprStmt(_, _) -> {
+                        body_mod.each_stmt_child(shared3.builder_body(p, b.row)[0].tree, stmt, fn(^work, child: Int) { work.push(child) })
+                    }
+                    .Contract(_) | .ContractScope(_, _, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> return CellInlinePlan{eligible: false, may_call: false}
+                }
+            }
+        }
+    }
+    if !ir_cell_inline_scan_exprs(shared3.builder_body(p, b.row)[0].tree, ^work, ^may_call, ^has_move) {
+        return CellInlinePlan{eligible: false, may_call: false}
+    }
+    param_name: executable.source_params[0]
+    loop capture in executable.captures {
+        if capture.source != capture.local.name || capture.source == param_name {
+            return CellInlinePlan{eligible: false, may_call: false}
+        }
+        binding: shared3.lookup_local(b, capture.local) ?? {
+            cap_ty: shared3.fact2(^m, p, ^b, capture.ty, span)
+            if shared3.failed2(b) || !shared3.unit_type(m, p, cap_ty) {
+                return CellInlinePlan{eligible: false, may_call: false}
+            }
+            skip
+        }
+        moved: executable.capture_facts.moved.contains(capture.source) || executable.capture_facts.moved.contains(capture.local.name)
+        is_mut: executable.capture_facts.mutable.contains(capture.source) || executable.capture_facts.mutable.contains(capture.local.name)
+        if moved {
+            if is_mut || binding.write || binding.live >= 0 || binding.carrier >= 0 {
+                return CellInlinePlan{eligible: false, may_call: false}
+            }
+            if binding.indirect >= 0 && binding.owned {
+                return CellInlinePlan{eligible: false, may_call: false}
+            }
+            closes: binding.indirect < 0 && shared3.closes2(b, binding.slot)
+            if closes && !binding.owned && shared3.has_drop2(m, b, binding.slot) {
+                return CellInlinePlan{eligible: false, may_call: false}
+            }
+            if (binding.owned || closes) && !may_call {
+                cap_row: b.f.slot_type[binding.slot]
+                if {
+                    shared3.close_glue2(^m, p, ^b, cap_row, false, span) >= 0 -> may_call = true
+                    !shared3.failed2(b) && cell_row_may_drop_cell(^m, p, cap_row, 0) -> may_call = true
+                    else -> {}
+                }
+            }
+            skip
+        }
+        if has_move && (binding.write || binding.carrier >= 0 || (binding.indirect >= 0 && binding.owned)) {
+            return CellInlinePlan{eligible: false, may_call: false}
+        }
+        if is_mut {
+            if binding.live >= 0 {
+                return CellInlinePlan{eligible: false, may_call: false}
+            }
+            if !binding.owned && binding.indirect < 0 && !binding.write && shared3.has_drop2(m, b, binding.slot) {
+                return CellInlinePlan{eligible: false, may_call: false}
+            }
+            if !may_call {
+                cap_row: if binding.indirect >= 0 { binding.indirect } else { b.f.slot_type[binding.slot] }
+                if {
+                    shared3.close_glue2(^m, p, ^b, cap_row, false, span) >= 0 -> may_call = true
+                    !shared3.failed2(b) && cell_row_may_drop_cell(^m, p, cap_row, 0) -> may_call = true
+                    else -> {}
+                }
+            }
+        }
+    }
+    if edit && !may_call {
+        if shared3.close_glue2(^m, p, ^b, inner_row, false, span) >= 0 {
+            may_call = true
+        } else if !shared3.failed2(b) && cell_row_may_drop_cell(^m, p, inner_row, 0) {
+            may_call = true
+        }
+    }
+    CellInlinePlan{eligible: !shared3.failed2(b), may_call: may_call}
+}
+
+// Deterministic cold re-entry trap for confined `Cell` borrow conflicts.
+cell_reentry_trap: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, editable: Bool) {
+    text: if editable {
+        "Cell already borrowed: cannot take edit access while an active borrow is held"
+    } else {
+        "Cell already mutably borrowed: cannot take read access while an active edit borrow is held"
+    }
+    message: shared3.static_text(p, ^m, ^b, text)
+    _: shared3.runtime3(^m, ^b, "jet_rt_panic_message", message, -1)
+    _: shared3.emit2(^b.f, shared3.Op2.Unreachable, -1, -1, -1, -1, b.line)
+}
+
+// Inline non-atomic owner retain for a confined `Cell` (`cell + IR_SHARED_CELL_OFF_REFS`);
+// only dead/overflow counts fall back to `jet_rt_native_cell_clone`.
+cell_inline_retain: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, shared: Int) {
+    word_row: shared3.word_row2(^m)
+    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    refs: shared3.load_at(m, ^b, shared, SHARED_CELL_OFF_REFS, word_row)
+    mask: shared3.word_const(^m, ^b, 4294967295)
+    count: shared3.temp2(m, ^b, word_row)
+    shared3.emit2(^b.f, shared3.Op2.BitAnd, count, refs, mask, -1, b.line)
+    zero: shared3.word_const(^m, ^b, 0)
+    max_refs: shared3.word_const(^m, ^b, 2147483647)
+    in_range: shared3.new_slot(^b, bool_row, shared3.SlotKind.Local, -1)
+    shared3.emit2(^b.f, shared3.Op2.Const, in_range, 0, -1, -1, b.line)
+    above_zero: shared3.bool_op(p, ^m, ^b, shared3.Op2.Gt, count, zero)
+    shared3.open_if(^b.f, above_zero, b.line)
+    below_max: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, count, max_refs)
+    shared3.emit2(^b.f, shared3.Op2.Copy, in_range, below_max, -1, -1, b.line)
+    shared3.end2(^b.f, b.line)
+    shared3.open_if(^b.f, in_range, b.line)
+    one: shared3.word_const(^m, ^b, 1)
+    next: shared3.temp2(m, ^b, word_row)
+    shared3.emit2(^b.f, shared3.Op2.Add, next, refs, one, shared3.OVERFLOW_WRAP, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, shared, SHARED_CELL_OFF_REFS, next, b.line)
+    shared3.else2(^b.f, b.line)
+    _: shared3.runtime3(^m, ^b, "jet_rt_native_cell_clone", [Int]{shared}, word_row)
+    shared3.end2(^b.f, b.line)
+}
+
+// Inline non-atomic owner release for a confined `Cell` (`cell + IR_SHARED_CELL_OFF_REFS`);
+// only final retirement falls back to `jet_rt_native_cell_drop`.
+cell_inline_release: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, shared: Int) {
+    word_row: shared3.word_row2(^m)
+    refs: shared3.load_at(m, ^b, shared, SHARED_CELL_OFF_REFS, word_row)
+    mask: shared3.word_const(^m, ^b, 4294967295)
+    count: shared3.temp2(m, ^b, word_row)
+    shared3.emit2(^b.f, shared3.Op2.BitAnd, count, refs, mask, -1, b.line)
+    one: shared3.word_const(^m, ^b, 1)
+    more: shared3.bool_op(p, ^m, ^b, shared3.Op2.Gt, count, one)
+    shared3.open_if(^b.f, more, b.line)
+    prev: shared3.temp2(m, ^b, word_row)
+    shared3.emit2(^b.f, shared3.Op2.Sub, prev, refs, one, shared3.OVERFLOW_WRAP, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, shared, SHARED_CELL_OFF_REFS, prev, b.line)
+    shared3.else2(^b.f, b.line)
+    _: shared3.runtime3(^m, ^b, "jet_rt_native_cell_drop", [Int]{shared}, -1)
+    shared3.end2(^b.f, b.line)
+}
+
+// Plain non-atomic exclusivity check on a confined `Cell`: traps immediately
+// when a conflicting borrow is already held.
+cell_check_free_inline: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, shared: Int, editable: Bool, drop_shared_on_trap: Bool) {
+    word_row: shared3.word_row2(^m)
+    zero: shared3.word_const(^m, ^b, 0)
+    writer: shared3.load_at(m, ^b, shared, SHARED_CELL_OFF_WRITER, word_row)
+    ^busy: -1
+    if editable {
+        readers: shared3.load_at(m, ^b, shared, SHARED_CELL_OFF_READERS, word_row)
+        held: shared3.temp2(m, ^b, word_row)
+        shared3.emit2(^b.f, shared3.Op2.BitOr, held, writer, readers, -1, b.line)
+        busy = shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, held, zero)
+    } else {
+        busy = shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, writer, zero)
+    }
+    shared3.open_if(^b.f, busy, b.line)
+    if drop_shared_on_trap {
+        shared3.emit2(^b.f, shared3.Op2.Drop, -1, shared, -1, -1, b.line)
+    }
+    cell_reentry_trap(p, ^m, ^b, editable)
+    shared3.end2(^b.f, b.line)
+}
+
+// Plain non-atomic permit acquire on a confined `Cell` after
+// `ir_cell_check_free_inline` confirmed no conflicting borrow is held.
+cell_permit_set_inline: fn(m: ^shared3.Module, b: ^shared3.Builder, shared: Int, editable: Bool) {
+    word_row: shared3.word_row2(^m)
+    one: shared3.word_const(^m, ^b, 1)
+    if editable {
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, shared, SHARED_CELL_OFF_WRITER, one, b.line)
+        return
+    }
+    readers: shared3.load_at(m, ^b, shared, SHARED_CELL_OFF_READERS, word_row)
+    next_readers: shared3.temp2(m, ^b, word_row)
+    shared3.emit2(^b.f, shared3.Op2.Add, next_readers, readers, one, shared3.OVERFLOW_WRAP, b.line)
+    _: shared3.emit2(^b.f, shared3.Op2.Store, -1, shared, SHARED_CELL_OFF_READERS, next_readers, b.line)
+}
+
+// Plain non-atomic permit release on a confined `Cell`.
+cell_permit_clear_inline: fn(m: ^shared3.Module, b: ^shared3.Builder, shared: Int, editable: Bool) {
+    word_row: shared3.word_row2(^m)
+    if editable {
+        zero: shared3.word_const(^m, ^b, 0)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, shared, SHARED_CELL_OFF_WRITER, zero, b.line)
+        return
+    }
+    one: shared3.word_const(^m, ^b, 1)
+    readers: shared3.load_at(m, ^b, shared, SHARED_CELL_OFF_READERS, word_row)
+    prev_readers: shared3.temp2(m, ^b, word_row)
+    shared3.emit2(^b.f, shared3.Op2.Sub, prev_readers, readers, one, shared3.OVERFLOW_WRAP, b.line)
+    _: shared3.emit2(^b.f, shared3.Op2.Store, -1, shared, SHARED_CELL_OFF_READERS, prev_readers, b.line)
+}
+
+// Inline confined `Cell` read/edit fast path: plain non-atomic exclusivity
+// check + direct payload access without closure boxing or `coll_call3`.
+cell_access_inline: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, result_ty: foundation.TypeID, shared: Int, inner_row: Int, executable: foundation.Lambda2, edit: Bool, tracked: Bool, info: SharedAccessInfo, suppress_track: Bool, release_shared: Bool, pin_owner: Bool, span: foundation.Span) -> Int {
+    unit: shared3.unit_type(m, p, result_ty) || shared3.never_type(m, p, result_ty)
+    row: if unit { -1 } else { shared3.value_type2(^m, p, result_ty) ?? return shared3.type_fail(m, p, ^b, span, result_ty) }
+    inline: row >= 0 && m.types[row].kind == .Aggregate
+    drop_on_trap: release_shared && b.fresh[shared]
+
+    cell_check_free_inline(p, ^m, ^b, shared, edit, drop_on_trap)
+    if tracked {
+        if edit {
+            _: shared3.runtime3(^m, ^b, "jet_reactive_edit_enter", [Int]{shared}, -1)
+        } else if !suppress_track && !info.uses_slots {
+            slot_word: shared3.word_const(^m, ^b, -1)
+            key_word: if !foundation.type_is_none(shared3.lineage_slots_inner(m, p, result_ty)) { 0 } else { info.field_key }
+            field_word: shared3.word_const(^m, ^b, key_word)
+            _: shared3.runtime3(^m, ^b, "jet_reactive_track_key", [Int]{shared, slot_word, field_word}, -1)
+        }
+    }
+    if pin_owner { cell_inline_retain(p, ^m, ^b, shared) }
+    cell_permit_set_inline(^m, ^b, shared, edit)
+
+    pointer_row: shared3.pointer_row2(^m)
+    word_row: shared3.word_row2(^m)
+    payload: shared3.load_at(m, ^b, shared, SHARED_CELL_OFF_PAYLOAD, pointer_row)
+
+    ^result: -1
+    if !unit {
+        if inline {
+            result = shared3.fresh_temp(m, ^b, row)
+            shared3.emit2(^b.f, shared3.Op2.StackAddress, result, shared3.align8(m.types[row].size), 8, -1, b.line)
+        } else {
+            result = shared3.new_slot(^b, row, shared3.SlotKind.Local, -1)
+        }
+    }
+
+    ^moved_captures: [CellMovedCapture]{}
+    loop capture in executable.captures {
+        if !executable.capture_facts.moved.contains(capture.source) && !executable.capture_facts.moved.contains(capture.local.name) {
+            skip
+        }
+        binding: shared3.lookup_local(b, capture.local) ?? skip
+        if binding.indirect >= 0 { skip }
+        if !binding.owned && !shared3.closes2(b, binding.slot) { skip }
+        captured: shared3.read_binding(m, ^b, binding)
+        if captured < 0 || shared3.kind_of(m, b, captured) == .Unit { skip }
+        held: shared3.new_slot(^b, b.f.slot_type[captured], shared3.SlotKind.Local, shared3.intern_name(^m, capture.local.name))
+        moving: b.moving
+        b.moving = captured
+        shared3.store2(^m, p, ^b, held, captured)
+        b.moving = moving
+        cap_symbol: if capture.local.symbol_id == .Val(sym) { sym } else { foundation.symbol_none() }
+        moved_captures.push(CellMovedCapture{name: capture.local.name.copy(), slot: held, symbol: cap_symbol})
+    }
+
+    stop_wrap: m.stop_points && !b.stopping
+    ^done: -1
+    ^did_stop: -1
+    ^body_op_start: 0
+    if stop_wrap {
+        did_stop = shared3.new_slot(^b, word_row, shared3.SlotKind.Local, -1)
+        shared3.emit2(^b.f, shared3.Op2.Const, did_stop, 1, -1, -1, b.line)
+        done = shared3.open2(^b.f, shared3.Op2.Block, b.line)
+        b.defer_stops.push(shared3.DeferStopFrame{exit: done, mark: b.bindings.len(), scopes: b.scopes.len(), tx: b.transactions.len()})
+        body_op_start = b.f.op.len()
+    }
+
+    guards_mark: b.statement_guards.len()
+    shared3.scope_open(^b)
+    // Popped from the last capture down, so reversed first to bind in
+    // capture order; each popped capture's name moves into its binding.
+    moved_captures.reverse()
+    loop {
+        moved_cap: moved_captures.pop() ?? break
+        cap_slot: moved_cap.slot
+        cap_symbol: moved_cap.symbol
+        b.bindings.push(shared3.Binding{name: moved_cap.name.move(), slot: cap_slot, owned: shared3.has_drop2(m, b, cap_slot), symbol: cap_symbol})
+        shared3.close_arm(^m, p, ^b, cap_slot, false, span)
+    }
+    param_name: executable.source_params[0].copy()
+    param_symbol: if executable.source_param_symbols.len() > 0 { executable.source_param_symbols[0] } else { foundation.symbol_none() }
+    param_write: if executable.host_param_conventions == .Val(convs) { convs.len() > 0 && convs[0] == .Write } else { false }
+    if param_write && m.types[inner_row].kind != .Aggregate {
+        b.bindings.push(shared3.Binding{name: param_name, slot: payload, indirect: inner_row, write: true, symbol: param_symbol})
+    } else {
+        view: shared3.load_at(m, ^b, payload, 0, inner_row)
+        b.bindings.push(shared3.Binding{name: param_name, slot: view, owned: false, write: param_write, symbol: param_symbol})
+    }
+
+    if executable.executable == {
+        .Expr(expr_id) -> {
+            if unit {
+                value: shared3.expr2(^m, p, ^b, expr_id)
+                if value >= 0 { shared3.release3(m, ^b, value) }
+            } else {
+                raw: shared3.value_as(^m, p, ^b, expr_id, row, span)
+                if !shared3.failed2(b) && raw >= 0 {
+                    if inline { shared3.store_at(^m, p, ^b, result, 0, raw) } else { shared3.store2(^m, p, ^b, result, raw) }
+                }
+            }
+        }
+        .Block(stmts) -> {
+            if unit || stmts.len() == 0 {
+                shared3.stmts2(^m, p, ^b, stmts)
+            } else {
+                loop index in 0..<(stmts.len() - 1) {
+                    if shared3.failed2(b) { break }
+                    shared3.stmt2(^m, p, ^b, stmts[index])
+                }
+                tail_stmt: shared3.body_stmt2(p, b, stmts[stmts.len() - 1])
+                if tail_stmt == .ExprStmt(tail, _) {
+                    raw: shared3.value_as(^m, p, ^b, tail, row, span)
+                    if !shared3.failed2(b) && raw >= 0 {
+                        if inline { shared3.store_at(^m, p, ^b, result, 0, raw) } else { shared3.store2(^m, p, ^b, result, raw) }
+                    }
+                } else {
+                    shared3.stmt2(^m, p, ^b, stmts[stmts.len() - 1])
+                }
+            }
+        }
+    }
+
+    shared3.release_statement_guards(m, ^b, guards_mark)
+    shared3.scope_close(^m, ^b)
+
+    ^body_has_stop: false
+    if stop_wrap {
+        shared3.emit2(^b.f, shared3.Op2.Const, did_stop, 0, -1, -1, b.line)
+        loop k in body_op_start..<b.f.op.len() {
+            if b.f.op[k] == .Br {
+                body_has_stop = true
+                break
+            }
+        }
+        _: b.defer_stops.pop()
+        shared3.end2(^b.f, b.line)
+    }
+
+    cell_permit_clear_inline(^m, ^b, shared, edit)
+    if pin_owner { cell_inline_release(p, ^m, ^b, shared) }
+
+    if tracked && edit {
+        zero: shared3.word_const(^m, ^b, 0)
+        if !info.uses_slots {
+            slot_word: shared3.word_const(^m, ^b, -1)
+            field_word: shared3.word_const(^m, ^b, info.field_key)
+            if body_has_stop {
+                ok_exit: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, did_stop, zero)
+                shared3.open_if(^b.f, ok_exit, b.line)
+                _: shared3.runtime3(^m, ^b, "jet_reactive_notify_key", [Int]{shared, slot_word, field_word}, -1)
+                shared3.end2(^b.f, b.line)
+            } else {
+                _: shared3.runtime3(^m, ^b, "jet_reactive_notify_key", [Int]{shared, slot_word, field_word}, -1)
+            }
+        }
+        _: shared3.runtime3(^m, ^b, "jet_reactive_edit_leave", [Int]{zero}, -1)
+    }
+
+    if body_has_stop {
+        zero: shared3.word_const(^m, ^b, 0)
+        stopped: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, did_stop, zero)
+        shared3.open_if(^b.f, stopped, b.line)
+        if drop_on_trap {
+            shared3.emit2(^b.f, shared3.Op2.Drop, -1, shared, -1, -1, b.line)
+        }
+        if b.defer_stops.len() > 0 {
+            shared3.defer_stop_handle(^m, ^b)
+        } else {
+            shared3.stop_catches(^m, ^b)
+            shared3.stop_return(^m, ^b)
+        }
+        shared3.end2(^b.f, b.line)
+    }
+
+    if release_shared { shared3.release3(m, ^b, shared) }
+    if !unit && !inline { b.fresh[result] = true }
+    result
+}
+
+shared_read_on: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, result_ty: foundation.TypeID, shared: Int, receiver_ty: foundation.TypeID, args: [Int], access: String, runtime: String, suppress_track: Bool, release_shared: Bool, span: foundation.Span) -> Int {
+    if args.len() != 1 { return shared3.fail_slot(^b, span, "{access} with {args.len()} arguments") }
+    closure_ty: shared3.ty2(^m, p, b, args[0])
+    arity: if shared3.type_view2(m, p, shared3.untag2(m, p, closure_ty)) == .Fn(params, _, _, _, _, _) { params.len() } else { -1 }
+    if arity != 1 { return shared3.fail_slot(^b, span, "{access} callback {shared3.type_name2(m, p, closure_ty)}") }
+    cell_inner: shared3.local_cell_inner(m, p, receiver_ty)
+    inner: if shared3.type_view2(m, p, shared3.untag2(m, p, receiver_ty)) == .Shared(v) { v } else { cell_inner }
+    tracked: !foundation.type_is_none(inner) && shared3.reactive_type_tracked(m, p, inner)
+    edit: access == "shared.edit" || access == "cell.edit"
+    if (access == "cell.read" || access == "cell.edit") && !foundation.type_is_none(cell_inner) {
+        info: if tracked { shared_access_info(m, p, b, args[0], edit) } else { SharedAccessInfo{uses_slots: false, field_key: 0} }
+        if !tracked || !info.uses_slots {
+            if shared3.body_node2(p, b, args[0]).kind == .Lambda(executable) {
+                inner_row: shared3.value_type2(^m, p, cell_inner) ?? -1
+                if inner_row >= 0 {
+                    plan: cell_inline_check(^m, p, ^b, executable, inner_row, edit, span)
+                    if shared3.failed2(b) {
+                        if release_shared { shared3.release3(m, ^b, shared) }
+                        return -1
+                    }
+                    if plan.eligible {
+                        return cell_access_inline(^m, p, ^b, result_ty, shared, inner_row, executable, edit, tracked, info, suppress_track, release_shared, plan.may_call, span)
+                    }
+                }
+            }
+        }
+    }
+    unit: shared3.unit_type(m, p, result_ty) || shared3.never_type(m, p, result_ty)
+    // Sema checks the callback against the read's result but erases that
+    // result from a Shared callback's type (SharedAccess.jet
+    // sema_shared_access_host_callback_type); lazy.callback stores into `out`
+    // only for a callback type with a result, so the helper takes it back.
+    write_metadata: shared3.host_write_metadata(^m, p, b, args[0])
+    ^callback_ty: closure_ty
+    if shared3.type_view2(m, p, shared3.untag2(m, p, closure_ty)) == .Fn(fn_params, fn_ret, effect_bound, param_contract, call_metadata, return_view_provenance) {
+        callback_ty = shared3.type_make2(^m, p, foundation.TypeView.Fn{params: fn_params, ret: if unit { fn_ret } else { result_ty }, effect_bound: effect_bound, param_contract: param_contract, call_metadata: if write_metadata != None { write_metadata } else { call_metadata }, return_view_provenance: return_view_provenance})
+    }
+    row: if unit { -1 } else { shared3.value_type2(^m, p, result_ty) ?? return shared3.type_fail(m, p, ^b, span, result_ty) }
+    closure: shared3.expr2(^m, p, ^b, args[0])
+    if shared3.failed2(b) || closure < 0 {
+        if release_shared { shared3.release3(m, ^b, shared) }
+        return -1
+    }
+    id: shared3.lazy_helper(^m, p, ^b, if write_metadata != None { "callback_write" } else { "callback" }, callback_ty, span)
+    if id < 0 {
+        if release_shared { shared3.release3(m, ^b, shared) }
+        return -1
+    }
+    invoke: shared3.lazy_address(^m, ^b, id)
+    inline: row >= 0 && m.types[row].kind == .Aggregate
+    ^result: -1
+    ^out: -1
+    if inline {
+        result = shared3.fresh_temp(m, ^b, row)
+        shared3.emit2(^b.f, shared3.Op2.StackAddress, result, shared3.align8(m.types[row].size), 8, -1, b.line)
+        out = result
+    } else { out = shared3.out_slot(p, ^m, ^b, 1) }
+    stm_slot: if access == "shared.read" || access == "shared.edit" { shared_active_stm(b) } else { -1 }
+    // Inside an active transaction the call goes to the transaction entry;
+    // `runtime` stays borrowed (it is read again below), so each call site
+    // picks the name itself through ir_shared_read_call.
+    txn_sym: if edit { "jet_rt_native_shared_edit_txn" } else { "jet_rt_native_shared_read_txn" }
+    call_args: if stm_slot >= 0 {
+        [Int]{shared, stm_slot, closure, invoke, out}
+    } else {
+        [Int]{shared, closure, invoke, out}
+    }
+    if tracked {
+        info: shared_access_info(m, p, b, args[0], edit)
+        if edit {
+            _: shared3.runtime3(^m, ^b, "jet_reactive_edit_enter", [Int]{shared}, -1)
+            can_stop: if stm_slot >= 0 { shared_call_raw(^m, ^b, txn_sym, call_args) } else { shared_call_raw(^m, ^b, runtime, call_args) }
+            if !info.uses_slots {
+                slot_word: shared3.word_const(^m, ^b, -1)
+                field_word: shared3.word_const(^m, ^b, info.field_key)
+                _: shared3.runtime3(^m, ^b, "jet_reactive_notify_key", [Int]{shared, slot_word, field_word}, -1)
+            }
+            cell_arg: if access == "cell.edit" { shared3.word_const(^m, ^b, 0) } else { shared }
+            _: shared3.runtime3(^m, ^b, "jet_reactive_edit_leave", [Int]{cell_arg}, -1)
+            if can_stop { shared3.stop_check(^m, ^b) }
+        } else {
+            if !suppress_track && !info.uses_slots {
+                slot_word: shared3.word_const(^m, ^b, -1)
+                // A standalone read copying a whole `Slots<T>` out of a cell
+                // (e.g. `helper(town.people, id)`) depends on any slot change
+                // on that cell, so subscribe with wildcard field 0.
+                key_word: if !foundation.type_is_none(shared3.lineage_slots_inner(m, p, result_ty)) { 0 } else { info.field_key }
+                field_word: shared3.word_const(^m, ^b, key_word)
+                _: shared3.runtime3(^m, ^b, "jet_reactive_track_key", [Int]{shared, slot_word, field_word}, -1)
+            }
+            if stm_slot >= 0 && info.uses_slots {
+                // Route through `jet_rt_native_shared_read` so the active cell
+                // is pushed before delegating to `_read_txn`.
+                _: shared3.runtime3(^m, ^b, runtime, [Int]{shared, closure, invoke, out}, -1)
+            } else {
+                shared_read_call(^m, ^b, stm_slot, txn_sym, runtime, call_args)
+            }
+        }
+    } else {
+        shared_read_call(^m, ^b, stm_slot, txn_sym, runtime, call_args)
+    }
+    if row >= 0 && !inline {
+        result = shared3.load_at(m, ^b, out, 0, row)
+        b.fresh[result] = true
+    }
+    if release_shared { shared3.release3(m, ^b, shared) }
+    shared3.release3(m, ^b, closure)
+    result
+}
+
+// A Shared read/edit's runtime call: the transaction entry `txn` inside an
+// active transaction (`stm_slot >= 0`), else `runtime`; both names stay
+// borrowed.
+shared_read_call: fn(m: ^shared3.Module, b: ^shared3.Builder, stm_slot: Int, txn: String, runtime: String, args: [Int]) {
+    if stm_slot >= 0 {
+        _: shared3.runtime3(^m, ^b, txn, args, -1)
+    } else {
+        _: shared3.runtime3(^m, ^b, runtime, args, -1)
+    }
+}
+
+SharedAccessInfo: struct {
+    uses_slots: Bool,
+    field_key: Int,
+}
+
+SharedFieldScan: struct {
+    key: Int,
+    wildcard: Bool,
+}
+
+shared_field_scan_note: fn(scan: ^SharedFieldScan, key: Int) {
+    if scan.wildcard { return }
+    if key == 0 {
+        scan.wildcard = true
+        scan.key = 0
+        return
+    }
+    if scan.key == 0 {
+        scan.key = key
+    } else if scan.key != key {
+        scan.wildcard = true
+        scan.key = 0
+    }
+}
+
+// Whether `expr` refers directly to the callback parameter `param` after
+// unwrapping place/borrow/move/copy wrappers (`^p`, `*p`, `p.copy()`, etc.).
+shared_is_param_root: fn(p: shared3.Program, b: shared3.Builder, expr: Int, param: String) -> Bool {
+    if param == "" || expr == -1 { return false }
+    node: shared3.body_node2(p, b, expr)
+    if node.kind == .Local(local) { return local.name == param }
+    if node.kind == .Borrow(inner, _) { return shared_is_param_root(p, b, inner, param) }
+    if node.kind == .Deref(inner) { return shared_is_param_root(p, b, inner, param) }
+    if node.kind == .Move(inner) { return shared_is_param_root(p, b, inner, param) }
+    if node.kind == .Clone(inner, _) { return shared_is_param_root(p, b, inner, param) }
+    if node.kind == .ExplicitCopy(inner) { return shared_is_param_root(p, b, inner, param) }
+    if node.kind == .MaterializeView(inner) { return shared_is_param_root(p, b, inner, param) }
+    false
+}
+
+shared_root_field_key: fn(p: shared3.Program, b: shared3.Builder, expr: Int, param: String) -> Int {
+    if param == "" || expr == -1 { return 0 }
+    node: shared3.body_node2(p, b, expr)
+    if node.kind == .Field(base, field) {
+        if shared_is_param_root(p, b, base, param) {
+            return reactive_field_key(field.name)
+        }
+        return shared_root_field_key(p, b, base, param)
+    }
+    if node.kind == .OptField(base, member, _) {
+        if shared_is_param_root(p, b, base, param) {
+            return reactive_field_key(member)
+        }
+        return shared_root_field_key(p, b, base, param)
+    }
+    if node.kind == .Borrow(base, _) { return shared_root_field_key(p, b, base, param) }
+    if node.kind == .Deref(base) { return shared_root_field_key(p, b, base, param) }
+    if node.kind == .Move(base) { return shared_root_field_key(p, b, base, param) }
+    if node.kind == .Clone(base, _) { return shared_root_field_key(p, b, base, param) }
+    if node.kind == .ExplicitCopy(base) { return shared_root_field_key(p, b, base, param) }
+    if node.kind == .MaterializeView(base) { return shared_root_field_key(p, b, base, param) }
+    if node.kind == .Index(base, _, _, _, _, _) { return shared_root_field_key(p, b, base, param) }
+    if node.kind == .Slice(base, _, _, _, _) { return shared_root_field_key(p, b, base, param) }
+    if node.kind == .PoolSlot(base, _, _, _, _, _) { return shared_root_field_key(p, b, base, param) }
+    if node.kind == .MethodCall(base, _, _, _) { return shared_root_field_key(p, b, base, param) }
+    if node.kind == .BuiltinMethod(base, _, _) { return shared_root_field_key(p, b, base, param) }
+    if node.kind == .HostCall(call) {
+        if call == .TupleIndex(base, _) { return shared_root_field_key(p, b, base, param) }
+        if call == .Method(base, _, _) { return shared_root_field_key(p, b, base, param) }
+    }
+    0
+}
+
+// Scans an expression tree for every reference to `param` and records the top-level
+// field hash(es) accessed through `param`; whole-param references mark wildcard.
+shared_scan_expr_fields: fn(p: shared3.Program, b: shared3.Builder, tree: foundation.Tree, root: Int, param: String, scan: ^SharedFieldScan) {
+    if root == -1 || scan.wildcard { return }
+    ^work: [Int]{root}
+    loop work.len() > 0 && !scan.wildcard {
+        id: work.pop() ?? break
+        if id == -1 { skip }
+        node: shared3.body_node2(p, b, id)
+        if node.kind == .Field(base, field) {
+            if shared_is_param_root(p, b, base, param) {
+                shared_field_scan_note(^scan, reactive_field_key(field.name))
+                skip
+            }
+            work.push(base)
+            skip
+        }
+        if node.kind == .OptField(base, member, _) {
+            if shared_is_param_root(p, b, base, param) {
+                shared_field_scan_note(^scan, reactive_field_key(member))
+                skip
+            }
+            work.push(base)
+            skip
+        }
+        if node.kind == .Local(local) {
+            if local.name == param { shared_field_scan_note(^scan, 0) }
+            skip
+        }
+        body_mod.each_expr_child(tree, node, fn(^work, child: Int) { work.push(child) })
+    }
+}
+
+shared_scan_block_fields: fn(p: shared3.Program, b: shared3.Builder, tree: foundation.Tree, body: [Int], param: String, is_edit: Bool) -> Int {
+    ^scan: SharedFieldScan{key: 0, wildcard: false}
+    loop stmt_id in body {
+        if scan.wildcard { break }
+        stmt: shared3.body_stmt2(p, b, stmt_id)
+        if stmt == .Assign(place, _, value, _, _) {
+            if place == .Expr(target) {
+                target_key: shared_root_field_key(p, b, target, param)
+                if target_key != 0 {
+                    shared_field_scan_note(^scan, target_key)
+                } else {
+                    shared_scan_expr_fields(p, b, tree, target, param, ^scan)
+                    if !is_edit { shared_scan_expr_fields(p, b, tree, value, param, ^scan) }
+                }
+            } else if place == .Local(local) {
+                if local.name == param {
+                    shared_field_scan_note(^scan, 0)
+                } else {
+                    shared_scan_expr_fields(p, b, tree, value, param, ^scan)
+                }
+            }
+        } else if stmt == .Let(_, _, init, _) {
+            shared_scan_expr_fields(p, b, tree, init, param, ^scan)
+        } else if stmt == .ExprStmt(expr, _) {
+            if is_edit {
+                direct: shared_root_field_key(p, b, expr, param)
+                if direct != 0 {
+                    shared_field_scan_note(^scan, direct)
+                } else {
+                    shared_scan_expr_fields(p, b, tree, expr, param, ^scan)
+                }
+            } else {
+                shared_scan_expr_fields(p, b, tree, expr, param, ^scan)
+            }
+        } else if stmt == .Return(val, _) {
+            if val == .Val(expr) {
+                if is_edit {
+                    direct: shared_root_field_key(p, b, expr, param)
+                    if direct != 0 {
+                        shared_field_scan_note(^scan, direct)
+                    } else {
+                        shared_scan_expr_fields(p, b, tree, expr, param, ^scan)
+                    }
+                } else {
+                    shared_scan_expr_fields(p, b, tree, expr, param, ^scan)
+                }
+            }
+        } else {
+            ^children: [Int]{}
+            body_mod.each_stmt_child(tree, stmt, fn(^children, child: Int) { children.push(child) })
+            loop child in children {
+                shared_scan_expr_fields(p, b, tree, child, param, ^scan)
+            }
+        }
+    }
+    if scan.wildcard { 0 } else { scan.key }
+}
+
+shared_expr_uses_slots: fn(p: shared3.Program, tree: foundation.Tree, work: ^[Int]) -> Bool {
+    loop work.len() > 0 {
+        id: work.pop() ?? break
+        if id == -1 || id <= shared3.FIRST_NODE_ID { skip }
+        idx: body_mod.node_index(tree, id)
+        if idx < 0 || idx >= tree.nodes.len() { skip }
+        node: tree.nodes[idx]
+        if node.kind == .PoolSlot(_, _, _, _, _, _) { return true }
+        if node.kind == .Index(base, _, kind, _, _, _) && kind == .Get {
+            if !foundation.type_is_none(shared3.slots_element_in(p.interner, body_mod.type(p.interner, tree, base))) { return true }
+        }
+        if node.kind == .HandleMethod(recv, op, _) && op == .ReactiveEffectMethod {
+            if !foundation.type_is_none(shared3.slots_element_in(p.interner, body_mod.type(p.interner, tree, recv))) { return true }
+        }
+        if node.kind == .HostCall(call) {
+            if call == .Method(recv, method, _) {
+                if (method == "get" || method == "has" || method == "ids" || method == "len" || method == "add" || method == "remove") && !foundation.type_is_none(shared3.slots_element_in(p.interner, body_mod.type(p.interner, tree, recv))) {
+                    return true
+                }
+            }
+        }
+        body_mod.each_expr_child(tree, node, fn(^work, child: Int) { work.push(child) })
+    }
+    false
+}
+
+shared_access_info: fn(_m: shared3.Module, p: shared3.Program, b: shared3.Builder, callback_node: Int, is_edit: Bool) -> SharedAccessInfo {
+    node: shared3.body_node2(p, b, callback_node)
+    if node.kind == .Lambda(executable) {
+        if b.row != None {
+            ^work: [Int]{}
+            slots_reactive_collect_lambda(shared3.builder_body(p, b.row)[0].tree, executable, ^work)
+            if shared_expr_uses_slots(p, shared3.builder_body(p, b.row)[0].tree, ^work) {
+                return SharedAccessInfo{uses_slots: true, field_key: 0}
+            }
+        }
+        if executable.source_params.len() != 1 { return SharedAccessInfo{uses_slots: false, field_key: 0} }
+        param: executable.source_params[0]
+        field_key: if executable.executable == {
+            .Expr(value) -> {
+                if !is_edit && b.row != None {
+                    ^scan: SharedFieldScan{key: 0, wildcard: false}
+                    shared_scan_expr_fields(p, b, shared3.builder_body(p, b.row)[0].tree, value, param, ^scan)
+                    if scan.wildcard { 0 } else { scan.key }
+                } else {
+                    direct: shared_root_field_key(p, b, value, param)
+                    if direct != 0 {
+                        direct
+                    } else if b.row != None {
+                        ^scan: SharedFieldScan{key: 0, wildcard: false}
+                        shared_scan_expr_fields(p, b, shared3.builder_body(p, b.row)[0].tree, value, param, ^scan)
+                        if scan.wildcard { 0 } else { scan.key }
+                    } else {
+                        0
+                    }
+                }
+            }
+            .Block(body) -> {
+                if b.row != None {
+                    shared_scan_block_fields(p, b, shared3.builder_body(p, b.row)[0].tree, body, param, is_edit)
+                } else if body.len() == 1 {
+                    stmt: shared3.body_stmt2(p, b, body[0])
+                    if stmt == .Assign(place, _, _, _, _) {
+                        if place == .Expr(target) { shared_root_field_key(p, b, target, param) } else { 0 }
+                    } else if stmt == .ExprStmt(expr, _) {
+                        shared_root_field_key(p, b, expr, param)
+                    } else if stmt == .Return(val, _) {
+                        if val == .Val(expr) { shared_root_field_key(p, b, expr, param) } else { 0 }
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                }
+            }
+        }
+        return SharedAccessInfo{uses_slots: false, field_key: field_key}
+    }
+    SharedAccessInfo{uses_slots: false, field_key: 0}
+}
+
+// Inline confined `cell.peek()`: plain non-atomic exclusivity check + direct
+// payload copy without calling `jet_reactive_shared_peek`.
+cell_peek_inline: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, shared: Int, span: foundation.Span) -> Int {
+    drop_on_trap: b.fresh[shared]
+    cell_check_free_inline(p, ^m, ^b, shared, false, drop_on_trap)
+    if shared3.unit_type(m, p, ty) {
+        shared3.release3(m, ^b, shared)
+        return -1
+    }
+    row: shared3.value_type2(^m, p, ty) ?? return shared3.type_fail(m, p, ^b, span, ty)
+    inline: m.types[row].kind == .Aggregate
+    cell_permit_set_inline(^m, ^b, shared, false)
+    pointer_row: shared3.pointer_row2(^m)
+    word_row: shared3.word_row2(^m)
+    payload: shared3.load_at(m, ^b, shared, 64, pointer_row)
+    ^result: -1
+    if inline {
+        result = shared3.fresh_temp(m, ^b, row)
+        shared3.emit2(^b.f, shared3.Op2.StackAddress, result, shared3.align8(m.types[row].size), 8, -1, b.line)
+    } else {
+        result = shared3.new_slot(^b, row, shared3.SlotKind.Local, -1)
+    }
+    stop_wrap: m.stop_points && !b.stopping
+    ^done: -1
+    ^did_stop: -1
+    ^body_op_start: 0
+    if stop_wrap {
+        did_stop = shared3.new_slot(^b, word_row, shared3.SlotKind.Local, -1)
+        shared3.emit2(^b.f, shared3.Op2.Const, did_stop, 1, -1, -1, b.line)
+        done = shared3.open2(^b.f, shared3.Op2.Block, b.line)
+        b.defer_stops.push(shared3.DeferStopFrame{exit: done, mark: b.bindings.len(), scopes: b.scopes.len(), tx: b.transactions.len()})
+        body_op_start = b.f.op.len()
+    }
+    view: shared3.load_at(m, ^b, payload, 0, row)
+    if view >= 0 {
+        if inline {
+            shared3.store_at(^m, p, ^b, result, 0, view)
+        } else {
+            copied: shared3.copy_value(^m, p, ^b, view, span)
+            if !shared3.failed2(b) && copied >= 0 { shared3.store2(^m, p, ^b, result, copied) }
+        }
+    }
+    ^body_has_stop: false
+    if stop_wrap {
+        shared3.emit2(^b.f, shared3.Op2.Const, did_stop, 0, -1, -1, b.line)
+        loop k in body_op_start..<b.f.op.len() {
+            if b.f.op[k] == .Br {
+                body_has_stop = true
+                break
+            }
+        }
+        _: b.defer_stops.pop()
+        shared3.end2(^b.f, b.line)
+    }
+    cell_permit_clear_inline(^m, ^b, shared, false)
+    if body_has_stop {
+        zero: shared3.word_const(^m, ^b, 0)
+        stopped: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, did_stop, zero)
+        shared3.open_if(^b.f, stopped, b.line)
+        if drop_on_trap {
+            shared3.emit2(^b.f, shared3.Op2.Drop, -1, shared, -1, -1, b.line)
+        }
+        if b.defer_stops.len() > 0 {
+            shared3.defer_stop_handle(^m, ^b)
+        } else {
+            shared3.stop_catches(^m, ^b)
+            shared3.stop_return(^m, ^b)
+        }
+        shared3.end2(^b.f, b.line)
+    }
+    shared3.release3(m, ^b, shared)
+    if !inline { b.fresh[result] = true }
+    result
+}
+
+// `shared.peek()` / `cell.peek()`: an untracked copy of the cell's value.
+shared_peek: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, receiver: Int, confined: Bool, span: foundation.Span) -> Int {
+    shared: shared3.expr2(^m, p, ^b, receiver)
+    if shared3.failed2(b) || shared < 0 { return -1 }
+    if confined {
+        return cell_peek_inline(^m, p, ^b, ty, shared, span)
+    }
+    confined_arg: shared3.word_const(^m, ^b, 0)
+    if shared3.unit_type(m, p, ty) {
+        zero: shared3.word_const(^m, ^b, 0)
+        _: shared3.runtime3(^m, ^b, "jet_reactive_shared_peek", [Int]{shared, confined_arg, zero}, -1)
+        shared3.release3(m, ^b, shared)
+        return -1
+    }
+    row: shared3.value_type2(^m, p, ty) ?? return shared3.type_fail(m, p, ^b, span, ty)
+    stride: shared3.align8(shared3.list_stride(m, row))
+    bytes: if stride < 8 { 8 } else { stride }
+    ^result: -1
+    if m.types[row].kind == .Aggregate {
+        storage: shared3.fresh_temp(m, ^b, row)
+        shared3.emit2(^b.f, shared3.Op2.StackAddress, storage, bytes, 8, -1, b.line)
+        _: shared3.runtime3(^m, ^b, "jet_reactive_shared_peek", [Int]{shared, confined_arg, storage}, -1)
+        result = storage
+    } else {
+        out: shared3.out_slot(p, ^m, ^b, bytes.div_nonneg(8))
+        _: shared3.runtime3(^m, ^b, "jet_reactive_shared_peek", [Int]{shared, confined_arg, out}, -1)
+        result = shared3.load_at(m, ^b, out, 0, row)
+        b.fresh[result] = true
+    }
+    shared3.release3(m, ^b, shared)
+    result
+}
+
+// `shared.untracked(fn(v) { ... })` / `cell.untracked(fn(v) { ... })`: runs the
+// read callback with reactive tracking paused so neither the cell nor any
+// `Slots` store read inside the callback subscribes the active observer.
+shared_untracked: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, result_ty: foundation.TypeID, receiver: Int, callback: Int, confined: Bool, span: foundation.Span) -> Int {
+    closure_ty: shared3.ty2(^m, p, b, callback)
+    arity: if shared3.type_view2(m, p, shared3.untag2(m, p, closure_ty)) == .Fn(params, _, _, _, _, _) { params.len() } else { -1 }
+    if arity != 1 { return shared3.fail_slot(^b, span, "untracked callback {shared3.type_name2(m, p, closure_ty)}") }
+    unit: shared3.unit_type(m, p, result_ty) || shared3.never_type(m, p, result_ty)
+    ^callback_ty: closure_ty
+    if shared3.type_view2(m, p, shared3.untag2(m, p, closure_ty)) == .Fn(fn_params, fn_ret, effect_bound, param_contract, call_metadata, return_view_provenance) {
+        callback_ty = shared3.type_make2(^m, p, foundation.TypeView.Fn{params: fn_params, ret: if unit { fn_ret } else { foundation.TypeID{id: result_ty.id} }, effect_bound: effect_bound, param_contract: param_contract, call_metadata: call_metadata, return_view_provenance: return_view_provenance})
+    }
+    row: if unit { -1 } else { shared3.value_type2(^m, p, result_ty) ?? return shared3.type_fail(m, p, ^b, span, result_ty) }
+    shared: shared3.expr2(^m, p, ^b, receiver)
+    if shared3.failed2(b) || shared < 0 { return -1 }
+    closure: shared3.expr2(^m, p, ^b, callback)
+    if shared3.failed2(b) || closure < 0 { return -1 }
+    id: shared3.lazy_helper(^m, p, ^b, "callback", callback_ty, span)
+    if id < 0 { return -1 }
+    invoke: shared3.lazy_address(^m, ^b, id)
+    inline: row >= 0 && m.types[row].kind == .Aggregate
+    ^result: -1
+    ^out: -1
+    if inline {
+        result = shared3.fresh_temp(m, ^b, row)
+        shared3.emit2(^b.f, shared3.Op2.StackAddress, result, shared3.align8(m.types[row].size), 8, -1, b.line)
+        out = result
+    } else { out = shared3.out_slot(p, ^m, ^b, 1) }
+    runtime: if confined { "jet_rt_native_cell_read" } else { "jet_rt_native_shared_read" }
+    _: shared3.runtime3(^m, ^b, "jet_reactive_untracked_enter", [Int]{}, -1)
+    can_stop: shared_call_raw(^m, ^b, runtime, [Int]{shared, closure, invoke, out})
+    _: shared3.runtime3(^m, ^b, "jet_reactive_untracked_leave", [Int]{}, -1)
+    if can_stop { shared3.stop_check(^m, ^b) }
+    if row >= 0 && !inline {
+        result = shared3.load_at(m, ^b, out, 0, row)
+        b.fresh[result] = true
+    }
+    shared3.release3(m, ^b, shared)
+    shared3.release3(m, ^b, closure)
+    result
+}
+
+// ---------------------------------------------------------------------------
+// Reactive tracked-type analysis and fine-grained field keys.
+//
+// Only `Shared<T>` / `Cell<T>` inner types and `Slots<T>` element types read
+// inside a reactive scope (or a function reachable from one) emit reactive
+// track/notify calls. Programs without reactive scopes and types never read in
+// a reactive scope pay zero notification code.
+
+slots_unwrap_expr: fn(p: shared3.Program, b: shared3.Builder, expr: Int) -> Int {
+    if expr == -1 { return -1 }
+    node: shared3.body_node2(p, b, expr)
+    if node.kind == .Borrow(inner, _) { return slots_unwrap_expr(p, b, inner) }
+    if node.kind == .Move(inner) { return slots_unwrap_expr(p, b, inner) }
+    if node.kind == .Clone(inner, _) { return slots_unwrap_expr(p, b, inner) }
+    if node.kind == .ExplicitCopy(inner) { return slots_unwrap_expr(p, b, inner) }
+    if node.kind == .MaterializeView(inner) { return slots_unwrap_expr(p, b, inner) }
+    expr
+}
+
+reactive_field_key: fn(name: String) -> Int {
+    ^hash: 2166136261
+    loop byte in name.bytes() {
+        hash = ((hash * 31) + Int{byte}) & 72057594037927935
+    }
+    hash | 1
+}
+
+slots_reactive_shared_inner_in: fn(table: foundation.Interner, ty: foundation.TypeID) -> foundation.TypeID {
+    if type_views.type_view(table, shared3.interner_untag(table, ty)) == {
+        .Shared(inner) -> inner
+        .Apply(name, args) -> if (type_views.type_name_is_confined_shared(name) || name == "Shared.Weak" || name == "SharedGuard") && args.len() == 1 { args[0] } else { foundation.type_none() }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> foundation.type_none()
+    }
+}
+
+slots_reactive_note_type: fn(p: shared3.Program, generics: names.NameTable, ty: foundation.TypeID, facts: ^shared3.PoolFacts) {
+    if foundation.type_is_none(ty) { return }
+    if shared3.lineage_open(p, generics, ty) {
+        facts.reactive_open = true
+        return
+    }
+    _: names.name_intern(^facts.reactive_types, shared3.trait_identity_in(p, ty))
+}
+
+slots_reactive_collect_lambda: fn(tree: foundation.Tree, executable: foundation.Lambda2, work: ^[Int]) {
+    if executable.executable == {
+        .Expr(value) -> work.push(value)
+        .Block(body) -> {
+            loop stmt_id in body {
+                body_mod.each_stmt_child(tree, body_mod.stmt2(tree, stmt_id), fn(^work, child: Int) { work.push(child) })
+            }
+        }
+    }
+}
+
+slots_reactive_walk_exprs: fn(p: shared3.Program, generics: names.NameTable, tree: foundation.Tree, work: ^[Int], facts: ^shared3.PoolFacts, pending_fns: ^[Int]) {
+    loop work.len() > 0 {
+        id: work.pop() ?? break
+        idx: body_mod.node_index(tree, id)
+        if idx < 0 || idx >= tree.nodes.len() { skip }
+        node: tree.nodes[idx]
+        if node.kind == .HandleMethod(receiver, op, _) && op == .ReactiveEffectMethod {
+            recv_ty: body_mod.type(p.interner, tree, receiver)
+            is_effect: if type_views.type_view(p.interner, shared3.interner_untag(p.interner, recv_ty)) == .Named(name) {
+                name == "Effect" || name.ends_with(".Effect")
+            } else { false }
+            if !is_effect { skip }
+        }
+        if node.kind == .PoolSlot(pool, _, _, _, _, _) {
+            el: shared3.slots_element_in(p.interner, body_mod.type(p.interner, tree, pool))
+            slots_reactive_note_type(p, generics, el, ^facts)
+        } else if node.kind == .Index(base, _, kind, _, _, _) && kind == .Get {
+            el: shared3.slots_element_in(p.interner, body_mod.type(p.interner, tree, base))
+            slots_reactive_note_type(p, generics, el, ^facts)
+        } else if node.kind == .SharedGuardValue(guard) {
+            inner: slots_reactive_shared_inner_in(p.interner, body_mod.type(p.interner, tree, guard))
+            slots_reactive_note_type(p, generics, inner, ^facts)
+        } else if node.kind == .HostCall(call) {
+            if call == .Method(receiver, method, _) {
+                recv_ty: body_mod.type(p.interner, tree, receiver)
+                if method == {
+                    "get" | "has" | "ids" | "len" -> {
+                        el: shared3.slots_element_in(p.interner, recv_ty)
+                        slots_reactive_note_type(p, generics, el, ^facts)
+                    }
+                    "shared.read" | "shared.read_txn" | "cell.read" | "guard_read" | "try_guard_read" | "capture" | "upgrade" -> {
+                        inner: slots_reactive_shared_inner_in(p.interner, recv_ty)
+                        slots_reactive_note_type(p, generics, inner, ^facts)
+                    }
+                    else -> {}
+                }
+            }
+        } else if node.kind == .Call(callee, _, _) {
+            row: shared3.decl_row(p, callee)
+            if row >= 0 && !p.functions[row].key.starts_with("<corelib>/core.reactive.") { pending_fns.push(row) }
+        } else if node.kind == .MethodCall(receiver, method, _, _) {
+            recv_ty: body_mod.type(p.interner, tree, receiver)
+            if type_views.type_view(p.interner, shared3.interner_untag(p.interner, recv_ty)) == .TraitObject(_) {
+                facts.reactive_open = true
+            } else if method.symbol.id != U32{0} {
+                if shared3.function_row2(p, types.symbol_key(p.symbols, tree.symbols, method.symbol)) == .Val(row) {
+                    if !p.functions[row].key.starts_with("<corelib>/core.reactive.") { pending_fns.push(row) }
+                }
+            }
+        } else if node.kind == .StaticCall(_, _, method, _, _) {
+            if method.symbol.id != U32{0} {
+                if shared3.function_row2(p, types.symbol_key(p.symbols, tree.symbols, method.symbol)) == .Val(row) {
+                    if !p.functions[row].key.starts_with("<corelib>/core.reactive.") { pending_fns.push(row) }
+                }
+            }
+        } else if node.kind == .IndirectCall(_, _, _, _) {
+            facts.reactive_open = true
+        }
+        body_mod.each_expr_child(tree, node, fn(^work, child: Int) { work.push(child) })
+    }
+}
+
+slots_reactive_call_root: fn(p: shared3.Program, callee: foundation.DeclID) -> Bool {
+    row: shared3.decl_row(p, callee)
+    if row < 0 { return false }
+    key: p.functions[row].key
+    key == "<corelib>/core.reactive.derived" || key == "<corelib>/core.reactive.computed" || key == "<corelib>/core.reactive.autorun"
+}
+
+slots_reactive_has_roots: fn(p: shared3.Program) -> Bool {
+    loop function in p.functions {
+        if function.key.starts_with("<corelib>/core.reactive.") { skip }
+        loop stmt in function.tree.stmts {
+            if stmt == .Reactive(_, _) { return true }
+        }
+        loop node in function.tree.nodes {
+            if node.kind == .CoreClosureCall(kind) {
+                if kind == .ReactiveDerived(_) || kind == .ReactiveEffect(_) || kind == .UIReactiveRender(_) {
+                    return true
+                }
+            } else if node.kind == .Call(callee, _, _) {
+                if slots_reactive_call_root(p, callee) { return true }
+            }
+        }
+    }
+    false
+}
+
+slots_wraps_node: fn(p: shared3.Program, b: shared3.Builder, expr: Int, target: Int) -> Bool {
+    if expr == target { return true }
+    if expr == -1 { return false }
+    node: shared3.body_node2(p, b, expr)
+    if node.kind == .Borrow(inner, _) { return slots_wraps_node(p, b, inner, target) }
+    if node.kind == .Deref(inner) { return slots_wraps_node(p, b, inner, target) }
+    if node.kind == .Move(inner) { return slots_wraps_node(p, b, inner, target) }
+    if node.kind == .Clone(inner, _) { return slots_wraps_node(p, b, inner, target) }
+    if node.kind == .ExplicitCopy(inner) { return slots_wraps_node(p, b, inner, target) }
+    if node.kind == .MaterializeView(inner) { return slots_wraps_node(p, b, inner, target) }
+    if node.kind == .OrFallback(inner, _, _) { return slots_wraps_node(p, b, inner, target) }
+    if node.kind == .Try(inner, _, _) { return slots_wraps_node(p, b, inner, target) }
+    if node.kind == .TryWithContext(inner, _, _, _, _, _) { return slots_wraps_node(p, b, inner, target) }
+    if node.kind == .HostCall(call) {
+        if call == .OptionProbe(inner, kind) && kind == .Unwrap {
+            return slots_wraps_node(p, b, inner, target)
+        }
+    }
+    false
+}
+
+slots_same_local: fn(a: foundation.TLocal, b: foundation.TLocal) -> Bool {
+    if a.symbol_id == .Val(sa) && b.symbol_id == .Val(sb) {
+        return sa.id == sb.id
+    }
+    a.name == b.name
+}
+
+slots_local_leaf: fn(p: shared3.Program, b: shared3.Builder, expr: Int, target: foundation.TLocal) -> Int {
+    if expr == -1 { return -1 }
+    node: shared3.body_node2(p, b, expr)
+    if node.kind == .Local(local) {
+        return if slots_same_local(local, target) { node.id } else { -1 }
+    }
+    if node.kind == .Borrow(inner, _) { return slots_local_leaf(p, b, inner, target) }
+    if node.kind == .Deref(inner) { return slots_local_leaf(p, b, inner, target) }
+    if node.kind == .Move(inner) { return slots_local_leaf(p, b, inner, target) }
+    if node.kind == .Clone(inner, _) { return slots_local_leaf(p, b, inner, target) }
+    if node.kind == .ExplicitCopy(inner) { return slots_local_leaf(p, b, inner, target) }
+    if node.kind == .MaterializeView(inner) { return slots_local_leaf(p, b, inner, target) }
+    -1
+}
+
+slots_lambda_captures_local: fn(lam: foundation.Lambda2, target: foundation.TLocal) -> Bool {
+    loop cap in lam.captures {
+        if slots_same_local(cap.local, target) || cap.source == target.name {
+            return true
+        }
+    }
+    false
+}
+
+slots_push_unique: fn(items: ^[Int], value: Int) {
+    loop existing in items {
+        if existing == value { return }
+    }
+    items.push(value)
+}
+
+// Field keys read from an immutable local bound to a `Slots.get(id)` /
+// `Slots[id]` lookup (e.g. `person: town.people.get(who) ?? return "nobody"`
+// followed by `person.parent`). Returns `[0]` (wildcard) whenever the local
+// escapes whole, is mutated, is captured by a closure, or reads no field.
+slots_local_field_keys: fn(p: shared3.Program, b: shared3.Builder, local: foundation.TLocal) -> [Int] {
+    if local.mutable || b.row == None { return [Int]{0} }
+    ^keys: [Int]{}
+    ^consumed: [Int]{}
+    loop node in shared3.builder_body(p, b.row)[0].tree.nodes {
+        if node.kind == .Field(base, field) {
+            leaf: slots_local_leaf(p, b, base, local)
+            if leaf != -1 {
+                slots_push_unique(^keys, reactive_field_key(field.name))
+                consumed.push(leaf)
+            }
+        } else if node.kind == .OptField(base, member, _) {
+            leaf: slots_local_leaf(p, b, base, local)
+            if leaf != -1 {
+                slots_push_unique(^keys, reactive_field_key(member))
+                consumed.push(leaf)
+            }
+        } else if node.kind == .RawAddressOf(place) {
+            if place == .Local(l) && slots_same_local(l, local) {
+                return [Int]{0}
+            }
+        } else if node.kind == .Lambda(lam) {
+            if slots_lambda_captures_local(lam, local) { return [Int]{0} }
+        } else if node.kind == .CoreClosureCall(kind) {
+            captured: if kind == {
+                .Spawn(_, _, _, lam) | .UIClickSlot(lam) | .UIDropSlot(lam) | .ReactiveDerived(lam) | .ReactiveEffect(lam) | .UIReactiveRender(lam) -> slots_lambda_captures_local(lam, local)
+            }
+            if captured { return [Int]{0} }
+        } else if node.kind == .SharedGuardWait(_, _, lam) {
+            if slots_lambda_captures_local(lam, local) { return [Int]{0} }
+        } else if node.kind == .FnValue(kind) {
+            if kind == .NamedFn(_, lam_opt) {
+                if lam_opt == .Val(lam) && slots_lambda_captures_local(lam, local) {
+                    return [Int]{0}
+                }
+            }
+        }
+    }
+    loop stmt in shared3.builder_body(p, b.row)[0].tree.stmts {
+        if stmt == .Assign(place, _, _, _, _) {
+            if place == .Local(l) && slots_same_local(l, local) {
+                return [Int]{0}
+            }
+        } else if stmt == .Reactive(lam, _) {
+            if slots_lambda_captures_local(lam, local) { return [Int]{0} }
+        }
+    }
+    loop node in shared3.builder_body(p, b.row)[0].tree.nodes {
+        if node.kind == .Local(l) && slots_same_local(l, local) {
+            ^found: false
+            loop used_id in consumed {
+                if used_id == node.id {
+                    found = true
+                    break
+                }
+            }
+            if !found { return [Int]{0} }
+        }
+    }
+    if keys.len() == 0 { return [Int]{0} }
+    keys
+}
+
+// The address of an owned copy of `value` the runtime takes over.
+reactive_moved_slot: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, value: Int, span: foundation.Span) -> Int {
+    owned: if b.fresh[value] { value } else { shared3.copy_value(^m, p, ^b, value, span) }
+    if shared3.failed2(b) { return -1 }
+    b.fresh[owned] = false
+    shared3.lazy_value_slot(^m, ^b, owned)
+}
+
+// The body closure of `executable` handed to the runtime: (env, invoke,
+// release), where invoke is the lazy helper `role` builds for the closure
+// (lazy.callback for a body the runtime runs as it is).
+reactive_body: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, executable: foundation.Lambda2, role: String, span: foundation.Span) -> [Int] {
+    closure_ty: shared3.lambda_function_type(^m, p, executable)
+    env: shared3.lambda2(^m, p, ^b, closure_ty, executable, span)
+    if shared3.failed2(b) || env < 0 { return [Int]{} }
+    invoke_id: shared3.lazy_helper(^m, p, ^b, role, closure_ty, span)
+    if invoke_id < 0 { return [Int]{} }
+    invoke: shared3.lazy_address(^m, ^b, invoke_id)
+    handed: shared3.closure_handover(^m, p, ^b, env, span)
+    if handed.held < 0 { return [Int]{} }
+    [Int]{handed.held, invoke, handed.release}
+}
+
+shared3: module {
 // `Shared.new(value)` (and a local `Cell.new(value)`, the same native cell,
 // which only the Cell entries reach): the cell
 // takes over an owned copy of the value from its native slot, with the
@@ -14,112 +1334,113 @@ use jet_foundation.[Span, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, TypeView, type_is_n
 // descriptor's drop role, or lazy.retire when the value closes (a Close of
 // the value or of a part), so the cell closes its value exactly once, when
 // it retires.
-ir_shared_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, inputs: [Int], shared_ty: TypeID, span: Span) -> Int {
-    cell_inner: ir_local_cell_inner(m, p, shared_ty)
-    inner: if ir_type_view(m, p, ir_untag(m, p, shared_ty)) == .Shared(value) { value } else if !type_is_none(cell_inner) { cell_inner } else {
-        return ir_fail_slot(^b, span, "Shared.new producing {ir_type_name(m, p, shared_ty)}")
+shared_new: fn(m: ^Module, p: Program, b: ^Builder, inputs: [Int], shared_ty: foundation.TypeID, span: foundation.Span) -> Int {
+    cell_inner: local_cell_inner(m, p, shared_ty)
+    inner: if type_view2(m, p, untag2(m, p, shared_ty)) == .Shared(value) { value } else if !foundation.type_is_none(cell_inner) { cell_inner } else {
+        return fail_slot(^b, span, "Shared.new producing {type_name2(m, p, shared_ty)}")
     }
     if inputs.len() != 1 || inputs[0] < 0 {
-        return ir_fail_slot(^b, span, "Shared.new with {inputs.len()} arguments")
+        return fail_slot(^b, span, "Shared.new with {inputs.len()} arguments")
     }
-    row: ir_value_type(^m, p, shared_ty) ?? return ir_type_fail(m, p, ^b, span, shared_ty)
+    row: value_type2(^m, p, shared_ty) ?? return type_fail(m, p, ^b, span, shared_ty)
     value: inputs[0]
-    owned: ir_own(^m, p, ^b, value)
-    if ir_failed(b) { return -1 }
-    if owned == value { ir_close_disarm(^b, value) }
+    owned: own3(^m, p, ^b, value)
+    if failed2(b) { return -1 }
+    if owned == value { close_disarm(^b, value) }
     b.fresh[owned] = false
     // The cell is the heap's: the value moves there (BuildMove.jet).
-    ir_move_heap(^m, p, ^b, owned)
-    slot: ir_lazy_value_slot(^m, ^b, owned)
-    meta: ir_lazy_meta(^m, p, ^b, inner, span)
+    move_heap(^m, p, ^b, owned)
+    slot: lazy_value_slot(^m, ^b, owned)
+    meta: lazy_meta(^m, p, ^b, inner, span)
     if meta < 0 { return -1 }
-    pointer_row: ir_pointer_row(^m)
-    inner_row: ir_value_type(^m, p, inner) ?? return ir_type_fail(m, p, ^b, span, inner)
-    glue: ir_close_glue(^m, p, ^b, inner_row, false, span)
-    if ir_failed(b) { return -1 }
+    pointer_row: pointer_row2(^m)
+    inner_row: value_type2(^m, p, inner) ?? return type_fail(m, p, ^b, span, inner)
+    glue: close_glue2(^m, p, ^b, inner_row, false, span)
+    if failed2(b) { return -1 }
     ^drop: -1
     if glue >= 0 {
-        retire: ir_lazy_helper(^m, p, ^b, "retire", inner, span)
+        retire: lazy_helper(^m, p, ^b, "retire", inner, span)
         if retire < 0 { return -1 }
-        drop = ir_lazy_address(^m, ^b, retire)
+        drop = lazy_address(^m, ^b, retire)
     } else {
-        drop = ir_temp(m, ^b, pointer_row)
-        ir_emit(^b.f, IROp.Load, drop, meta, 16, -1, b.line)
+        drop = temp2(m, ^b, pointer_row)
+        emit2(^b.f, Op2.Load, drop, meta, 16, -1, b.line)
     }
-    // Any task the cell reaches may take a Sender out of it, past the
-    // runtime's sender ledger (Channel.jet jet_rt_native_sender_escape).
-    if type_is_none(cell_inner) && ir_type_carries_sender(^m, p, inner, 0) {
-        _: ir_runtime(^m, ^b, "jet_rt_native_sender_escape", [Int]{}, -1)
+    // Any task the cell reaches may take a Sender or Receiver out of it, past
+    // the runtime's endpoint ledgers (Channel.jet jet_rt_native_sender_escape).
+    if foundation.type_is_none(cell_inner) && type_carries_ledgered(^m, p, inner, 0) {
+        _: runtime3(^m, ^b, runtime_handles.IR_LEDGER_ESCAPE, [Int]{}, -1)
     }
-    ir_runtime(^m, ^b, "jet_rt_native_shared_new", [Int]{slot, meta, drop}, row)
+    runtime3(^m, ^b, "jet_rt_native_shared_new", [Int]{slot, meta, drop}, row)
 }
 
 // `shared.guard_read()` / `shared.guard_edit()`: the runtime takes the lock
 // and hands back the permit; the guard's checked read/edit provenance must
 // match the method. `confined`: a local Cell's, whose permit is the Cell
 // entry's (jet_rt_native_cell_guard_read).
-ir_shared_guard: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, editable: Bool, confined: Bool, span: Span) -> Int {
-    if ir_shared_guard_editable(m, p, ty) != Val((editable)) {
-        return ir_fail_slot(^b, span, "Shared guard acquisition without its checked read/edit provenance")
+shared_guard: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, receiver: Int, editable: Bool, confined: Bool, span: foundation.Span) -> Int {
+    if shared_guard_editable(m, p, ty) != Val((editable)) {
+        return fail_slot(^b, span, "Shared guard acquisition without its checked read/edit provenance")
     }
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    shared: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || shared < 0 { return -1 }
+    row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
+    shared: expr2(^m, p, ^b, receiver)
+    if failed2(b) || shared < 0 { return -1 }
+    if !editable {
+        inner: shared_guard_inner(m, p, ty)
+        if !foundation.type_is_none(inner) && reactive_type_tracked(m, p, inner) {
+            slot_word: word_const(^m, ^b, -1)
+            wild: word_const(^m, ^b, 0)
+            _: runtime3(^m, ^b, "jet_reactive_track_key", [Int]{shared, slot_word, wild}, -1)
+        }
+    }
     name: if {
         confined && editable -> "jet_rt_native_cell_guard_edit"
         confined -> "jet_rt_native_cell_guard_read"
         editable -> "jet_rt_native_shared_guard_edit"
         else -> "jet_rt_native_shared_guard_read"
     }
-    guard: ir_runtime(^m, ^b, name, [Int]{shared}, row)
-    ir_release(m, ^b, shared)
+    guard: runtime3(^m, ^b, name, [Int]{shared}, row)
+    release3(m, ^b, shared)
     guard
 }
 
-// `shared.try_guard_read()` / `try_guard_edit()` and `guard_read_within(limit)`
-// / `guard_edit_within(limit)`: the guard when the runtime takes the permit
-// within `limit` (no argument: only if it is free now), else None. The
-// guard's checked read/edit provenance must match the method. `confined`: a
-// local Cell's try_guard (jet_rt_native_cell_try_guard), which has no limit.
-ir_shared_guard_within: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, editable: Bool, confined: Bool, args: [Int], span: Span) -> Int {
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    guard_ty: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Option(inner) { inner } else {
-        return ir_fail_slot(^b, span, "Shared guard attempt producing {ir_type_name(m, p, ty)}")
+// `shared.try_guard_read()` / `try_guard_edit()`: the guard when the runtime
+// takes the permit, free now, else None; it never waits. The guard's checked
+// read/edit provenance must match the method. `confined`: a local Cell's
+// try_guard (jet_rt_native_cell_try_guard).
+shared_try_guard: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, receiver: Int, editable: Bool, confined: Bool, span: foundation.Span) -> Int {
+    row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
+    guard_ty: if type_view2(m, p, untag2(m, p, ty)) == .Option(inner) { inner } else {
+        return fail_slot(^b, span, "Shared guard attempt producing {type_name2(m, p, ty)}")
     }
-    if ir_shared_guard_editable(m, p, guard_ty) != Val((editable)) {
-        return ir_fail_slot(^b, span, "Shared guard attempt without its checked read/edit provenance")
+    if shared_guard_editable(m, p, guard_ty) != Val((editable)) {
+        return fail_slot(^b, span, "Shared guard attempt without its checked read/edit provenance")
     }
-    guard_row: ir_value_type(^m, p, guard_ty) ?? return ir_type_fail(m, p, ^b, span, guard_ty)
-    shared: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || shared < 0 { return -1 }
-    ^wait: -1
-    if args.len() == 1 {
-        limit: ir_expr(^m, p, ^b, args[0])
-        if ir_failed(b) || limit < 0 { return -1 }
-        int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
-        ns: ir_runtime(^m, ^b, "jet_rt_record_get_duration_ns", [Int]{limit}, int_row)
-        word_row: ir_word_row(^m)
-        wait = ir_runtime(^m, ^b, "jet_int_owned_to_i64", [Int]{ns}, word_row)
-        ir_release(m, ^b, ns)
-        ir_release(m, ^b, limit)
+    guard_row: value_type2(^m, p, guard_ty) ?? return type_fail(m, p, ^b, span, guard_ty)
+    shared: expr2(^m, p, ^b, receiver)
+    if failed2(b) || shared < 0 { return -1 }
+    out: out_slot(p, ^m, ^b, 1)
+    bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    mode: word_const(^m, ^b, if editable { 1 } else { 0 })
+    name: if confined { "jet_rt_native_cell_try_guard" } else { "jet_rt_native_shared_try_guard" }
+    taken: runtime3(^m, ^b, name, [Int]{shared, mode, out}, bool_row)
+    result: temp2(m, ^b, row)
+    option_none(m, ^b, result)
+    open_if(^b.f, taken, b.line)
+    if !editable {
+        inner: shared_guard_inner(m, p, guard_ty)
+        if !foundation.type_is_none(inner) && reactive_type_tracked(m, p, inner) {
+            slot_word: word_const(^m, ^b, -1)
+            wild: word_const(^m, ^b, 0)
+            _: runtime3(^m, ^b, "jet_reactive_track_key", [Int]{shared, slot_word, wild}, -1)
+        }
     }
-    if args.len() != 1 && !confined { wait = ir_word_const(^m, ^b, 0) }
-    out: ir_out_slot(p, ^m, ^b, 1)
-    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-    mode: ir_word_const(^m, ^b, if editable { 1 } else { 0 })
-    taken: if {
-        confined -> ir_runtime(^m, ^b, "jet_rt_native_cell_try_guard", [Int]{shared, mode, out}, bool_row)
-        else -> ir_runtime(^m, ^b, "jet_rt_native_shared_guard_within", [Int]{shared, mode, wait, out}, bool_row)
-    }
-    result: ir_temp(m, ^b, row)
-    ir_option_none(m, ^b, result)
-    ir_open_if(^b.f, taken, b.line)
-    guard: ir_load_at(m, ^b, out, 0, guard_row)
+    guard: load_at(m, ^b, out, 0, guard_row)
     b.fresh[guard] = true
-    made: ir_option_make(^m, p, ^b, row, guard, m.types[guard_row].size)
-    ir_option_set(m, ^b, result, made)
-    ir_end(^b.f, b.line)
-    ir_release(m, ^b, shared)
+    made: option_make(^m, p, ^b, row, guard, m.types[guard_row].size)
+    option_set(m, ^b, result, made)
+    end2(^b.f, b.line)
+    release3(m, ^b, shared)
     b.fresh[result] = true
     result
 }
@@ -129,36 +1450,36 @@ ir_shared_guard_within: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID
 // try_replace's identity check never meets a reused address, but it is no
 // strong owner and keeps no value alive), the committed revision it saw, and
 // the captured value.
-ir_shared_snapshot_carrier: fn(m: ^IRModule, p: IRProgram, inner: TypeID, captured: TypeID) -> TypeID {
-    owner_ty: ir_type_make(^m, p, TypeView.Apply{name: "Shared.Weak", args: [TypeID]{inner}})
-    ir_type_make(^m, p, TypeView.Tuple{
-        fields: [TypeIDTupleField]{
-            TypeIDTupleField{name: "owner", ty: owner_ty},
-            TypeIDTupleField{name: "revision", ty: TYPE_ID_I64},
-            TypeIDTupleField{name: "value", ty: captured},
+shared_snapshot_carrier: fn(m: ^Module, p: Program, inner: foundation.TypeID, captured: foundation.TypeID) -> foundation.TypeID {
+    owner_ty: type_make2(^m, p, foundation.TypeView.Apply{name: "Shared.Weak", args: [foundation.TypeID]{inner}})
+    type_make2(^m, p, foundation.TypeView.Tuple{
+        fields: [foundation.TypeIDTupleField]{
+            foundation.TypeIDTupleField{name: "owner", ty: owner_ty},
+            foundation.TypeIDTupleField{name: "revision", ty: foundation.TYPE_ID_I64},
+            foundation.TypeIDTupleField{name: "value", ty: captured},
         },
     })
 }
 
 // The `T` and captured `U` of a `SharedSnapshot<T, U>`.
-ir_shared_snapshot_args: fn(m: IRModule, p: IRProgram, ty: TypeID) -> [TypeID]? {
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
-        if name == "SharedSnapshot" && args.len() == 2 { return Val(args.copy()) }
+shared_snapshot_args: fn(m: Module, p: Program, ty: foundation.TypeID) -> {inner: foundation.TypeID, captured: foundation.TypeID}? {
+    if type_view2(m, p, untag2(m, p, ty)) == .Apply(name, args) {
+        if name == "SharedSnapshot" && args.len() == 2 { return Val({inner: args[0], captured: args[1]}) }
     }
     None
 }
 
 // `snapshot.value()`: an owned copy of the value a `SharedSnapshot<T, U>`
 // captured; the snapshot keeps its own.
-ir_shared_snapshot_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, span: Span) -> Int {
-    snapshot_ty: ir_ty(^m, p, b, receiver)
-    row: ir_value_type(^m, p, snapshot_ty) ?? return ir_type_fail(m, p, ^b, span, snapshot_ty)
-    member: ir_member_of_row(^m, p, row, "value") ?? return ir_type_fail(m, p, ^b, span, snapshot_ty)
-    snapshot: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || snapshot < 0 { return -1 }
-    view: ir_member_read(^m, ^b, snapshot, member)
-    value: ir_copy_value(^m, p, ^b, view, span)
-    ir_release(m, ^b, snapshot)
+shared_snapshot_value: fn(m: ^Module, p: Program, b: ^Builder, receiver: Int, span: foundation.Span) -> Int {
+    snapshot_ty: ty2(^m, p, b, receiver)
+    row: value_type2(^m, p, snapshot_ty) ?? return type_fail(m, p, ^b, span, snapshot_ty)
+    member: member_of_row(^m, p, row, "value") ?? return type_fail(m, p, ^b, span, snapshot_ty)
+    snapshot: expr2(^m, p, ^b, receiver)
+    if failed2(b) || snapshot < 0 { return -1 }
+    view: member_read(^m, ^b, snapshot, member)
+    value: copy_value(^m, p, ^b, view, span)
+    release3(m, ^b, snapshot)
     b.fresh[value] = true
     value
 }
@@ -166,51 +1487,56 @@ ir_shared_snapshot_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver
 // `shared.capture()` / `shared.capture(value -> projection)`: under one read
 // permit, an owned copy of the value (or the projection's result) paired
 // with the committed revision it was read at.
-ir_shared_capture: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, args: [Int], span: Span) -> Int {
-    snapshot_args: ir_shared_snapshot_args(m, p, ty) ?? return ir_fail_slot(^b, span, "Shared capture producing {ir_type_name(m, p, ty)}")
-    captured_ty: snapshot_args[1].copy()
-    receiver_ty: ir_ty(^m, p, b, receiver)
-    inner: if ir_type_view(m, p, ir_untag(m, p, receiver_ty)) == .Shared(value) { value } else {
-        return ir_fail_slot(^b, span, "Shared capture of {ir_type_name(m, p, receiver_ty)}")
+shared_capture: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, receiver: Int, args: [Int], span: foundation.Span) -> Int {
+    snapshot_args: shared_snapshot_args(m, p, ty) ?? return fail_slot(^b, span, "Shared capture producing {type_name2(m, p, ty)}")
+    captured_ty: snapshot_args.captured
+    receiver_ty: ty2(^m, p, b, receiver)
+    inner: if type_view2(m, p, untag2(m, p, receiver_ty)) == .Shared(value) { value } else {
+        return fail_slot(^b, span, "Shared capture of {type_name2(m, p, receiver_ty)}")
     }
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    inner_row: ir_value_type(^m, p, inner) ?? return ir_type_fail(m, p, ^b, span, inner)
-    captured_row: ir_value_type(^m, p, captured_ty) ?? return ir_type_fail(m, p, ^b, span, captured_ty)
-    owner: ir_member_of_row(^m, p, row, "owner") ?? return ir_type_fail(m, p, ^b, span, ty)
-    revision_member: ir_member_of_row(^m, p, row, "revision") ?? return ir_type_fail(m, p, ^b, span, ty)
-    value_member: ir_member_of_row(^m, p, row, "value") ?? return ir_type_fail(m, p, ^b, span, ty)
-    shared: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || shared < 0 { return -1 }
+    row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
+    inner_row: value_type2(^m, p, inner) ?? return type_fail(m, p, ^b, span, inner)
+    captured_row: value_type2(^m, p, captured_ty) ?? return type_fail(m, p, ^b, span, captured_ty)
+    owner: member_of_row(^m, p, row, "owner") ?? return type_fail(m, p, ^b, span, ty)
+    revision_member: member_of_row(^m, p, row, "revision") ?? return type_fail(m, p, ^b, span, ty)
+    value_member: member_of_row(^m, p, row, "value") ?? return type_fail(m, p, ^b, span, ty)
+    shared: expr2(^m, p, ^b, receiver)
+    if failed2(b) || shared < 0 { return -1 }
+    if reactive_type_tracked(m, p, inner) {
+        slot_word: word_const(^m, ^b, -1)
+        wild: word_const(^m, ^b, 0)
+        _: runtime3(^m, ^b, "jet_reactive_track_key", [Int]{shared, slot_word, wild}, -1)
+    }
     ^closure: -1
     if args.len() == 1 {
-        closure = ir_expr(^m, p, ^b, args[0])
-        if ir_failed(b) || closure < 0 { return -1 }
+        closure = expr2(^m, p, ^b, args[0])
+        if failed2(b) || closure < 0 { return -1 }
     }
-    pointer_row: ir_pointer_row(^m)
-    word_row: ir_word_row(^m)
-    permit: ir_runtime(^m, ^b, "jet_rt_native_shared_guard_read", [Int]{shared}, pointer_row)
-    payload: ir_runtime(^m, ^b, "jet_rt_native_shared_read_guard_deref", [Int]{permit}, pointer_row)
-    revision: ir_runtime(^m, ^b, "jet_rt_native_shared_guard_revision", [Int]{permit}, word_row)
-    view: ir_load_at(m, ^b, payload, 0, inner_row)
+    pointer_row: pointer_row2(^m)
+    word_row: word_row2(^m)
+    permit: runtime3(^m, ^b, "jet_rt_native_shared_guard_read", [Int]{shared}, pointer_row)
+    payload: runtime3(^m, ^b, "jet_rt_native_shared_read_guard_deref", [Int]{permit}, pointer_row)
+    revision: runtime3(^m, ^b, "jet_rt_native_shared_guard_revision", [Int]{permit}, word_row)
+    view: load_at(m, ^b, payload, 0, inner_row)
     ^value: -1
     if closure >= 0 {
-        closure_ty: ir_ty(^m, p, b, args[0])
-        value = ir_call_callback(^m, p, ^b, closure, closure_ty, [Int]{view}, captured_row, span)
-        if ir_failed(b) { return -1 }
-        value = ir_own(^m, p, ^b, value)
-    } else if view >= 0 { value = ir_copy_value(^m, p, ^b, view, span) }
-    _: ir_runtime(^m, ^b, "jet_rt_native_shared_read_guard_drop", [Int]{permit}, -1)
-    snapshot: ir_fresh_temp(m, ^b, row)
-    ir_emit(^b.f, IROp.StackAddress, snapshot, m.types[row].size, 8, -1, b.line)
-    handle: ir_runtime(^m, ^b, "jet_rt_native_shared_downgrade", [Int]{shared}, owner.ty)
-    ir_store_at(^m, p, ^b, snapshot, owner.offset, handle)
-    ir_emit(^b.f, IROp.Store, -1, snapshot, revision_member.offset, revision, b.line)
+        closure_ty: ty2(^m, p, b, args[0])
+        value = call_callback(^m, p, ^b, closure, closure_ty, [Int]{view}, captured_row, span)
+        if failed2(b) { return -1 }
+        value = own3(^m, p, ^b, value)
+    } else if view >= 0 { value = copy_value(^m, p, ^b, view, span) }
+    _: runtime3(^m, ^b, "jet_rt_native_shared_read_guard_drop", [Int]{permit}, -1)
+    snapshot: fresh_temp(m, ^b, row)
+    emit2(^b.f, Op2.StackAddress, snapshot, m.types[row].size, 8, -1, b.line)
+    handle: runtime3(^m, ^b, "jet_rt_native_shared_downgrade", [Int]{shared}, owner.ty)
+    store_at(^m, p, ^b, snapshot, owner.offset, handle)
+    emit2(^b.f, Op2.Store, -1, snapshot, revision_member.offset, revision, b.line)
     if value >= 0 {
         b.fresh[value] = true
-        ir_store_at(^m, p, ^b, snapshot, value_member.offset, value)
+        store_at(^m, p, ^b, snapshot, value_member.offset, value)
     }
-    if closure >= 0 { ir_release(m, ^b, closure) }
-    ir_release(m, ^b, shared)
+    if closure >= 0 { release3(m, ^b, closure) }
+    release3(m, ^b, shared)
     snapshot
 }
 
@@ -219,107 +1545,81 @@ ir_shared_capture: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, rec
 // revision (jet_rt_native_shared_try_replace); a rejected value is dropped
 // here. The snapshot is consumed either way. Exhausted revisions stop in the
 // runtime, so the result is always `Ok`.
-ir_shared_try_replace: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, args: [Int], span: Span) -> Int {
+shared_try_replace: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, receiver: Int, args: [Int], span: foundation.Span) -> Int {
     if args.len() != 2 {
-        return ir_fail_slot(^b, span, "Shared try_replace with {args.len()} arguments")
+        return fail_slot(^b, span, "Shared try_replace with {args.len()} arguments")
     }
-    receiver_ty: ir_ty(^m, p, b, receiver)
-    inner: if ir_type_view(m, p, ir_untag(m, p, receiver_ty)) == .Shared(value) { value } else {
-        return ir_fail_slot(^b, span, "Shared try_replace on {ir_type_name(m, p, receiver_ty)}")
+    receiver_ty: ty2(^m, p, b, receiver)
+    inner: if type_view2(m, p, untag2(m, p, receiver_ty)) == .Shared(value) { value } else {
+        return fail_slot(^b, span, "Shared try_replace on {type_name2(m, p, receiver_ty)}")
     }
-    inner_row: ir_value_type(^m, p, inner) ?? return ir_type_fail(m, p, ^b, span, inner)
-    snapshot_ty: ir_ty(^m, p, b, args[0])
-    snapshot_row: ir_value_type(^m, p, snapshot_ty) ?? return ir_type_fail(m, p, ^b, span, snapshot_ty)
-    owner: ir_member_of_row(^m, p, snapshot_row, "owner") ?? return ir_type_fail(m, p, ^b, span, snapshot_ty)
-    revision_member: ir_member_of_row(^m, p, snapshot_row, "revision") ?? return ir_type_fail(m, p, ^b, span, snapshot_ty)
-    shared: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || shared < 0 { return -1 }
-    taken: ir_expr(^m, p, ^b, args[0])
-    if ir_failed(b) || taken < 0 { return -1 }
-    snapshot: ir_own(^m, p, ^b, taken)
-    value: ir_value_as(^m, p, ^b, args[1], inner_row, span)
-    if ir_failed(b) { return -1 }
-    owned: ir_own(^m, p, ^b, value)
-    slot: ir_lazy_value_slot(^m, ^b, owned)
-    pointer_row: ir_pointer_row(^m)
-    word_row: ir_word_row(^m)
-    cell: ir_load_at(m, ^b, snapshot, owner.offset, pointer_row)
-    revision: ir_load_at(m, ^b, snapshot, revision_member.offset, word_row)
-    published: ir_runtime(^m, ^b, "jet_rt_native_shared_try_replace", [Int]{shared, cell, revision, slot}, word_row)
-    zero: ir_word_const(^m, ^b, 0)
-    if owned >= 0 && ir_has_drop(m, b, owned) {
-        rejected: ir_bool_op(p, ^m, ^b, IROp.Eq, published, zero)
-        ir_open_if(^b.f, rejected, b.line)
-        ir_emit(^b.f, IROp.Drop, -1, owned, -1, -1, b.line)
-        ir_end(^b.f, b.line)
+    inner_row: value_type2(^m, p, inner) ?? return type_fail(m, p, ^b, span, inner)
+    snapshot_ty: ty2(^m, p, b, args[0])
+    snapshot_row: value_type2(^m, p, snapshot_ty) ?? return type_fail(m, p, ^b, span, snapshot_ty)
+    owner: member_of_row(^m, p, snapshot_row, "owner") ?? return type_fail(m, p, ^b, span, snapshot_ty)
+    revision_member: member_of_row(^m, p, snapshot_row, "revision") ?? return type_fail(m, p, ^b, span, snapshot_ty)
+    shared: expr2(^m, p, ^b, receiver)
+    if failed2(b) || shared < 0 { return -1 }
+    taken: expr2(^m, p, ^b, args[0])
+    if failed2(b) || taken < 0 { return -1 }
+    snapshot: own3(^m, p, ^b, taken)
+    value: value_as(^m, p, ^b, args[1], inner_row, span)
+    if failed2(b) { return -1 }
+    owned: own3(^m, p, ^b, value)
+    slot: lazy_value_slot(^m, ^b, owned)
+    pointer_row: pointer_row2(^m)
+    word_row: word_row2(^m)
+    cell: load_at(m, ^b, snapshot, owner.offset, pointer_row)
+    revision: load_at(m, ^b, snapshot, revision_member.offset, word_row)
+    published: runtime3(^m, ^b, "jet_rt_native_shared_try_replace", [Int]{shared, cell, revision, slot}, word_row)
+    zero: word_const(^m, ^b, 0)
+    if owned >= 0 && has_drop2(m, b, owned) {
+        rejected: bool_op(p, ^m, ^b, Op2.Eq, published, zero)
+        open_if(^b.f, rejected, b.line)
+        emit2(^b.f, Op2.Drop, -1, owned, -1, -1, b.line)
+        end2(^b.f, b.line)
     }
     if owned >= 0 { b.fresh[owned] = false }
-    accepted: ir_bool_op(p, ^m, ^b, IROp.Ne, published, zero)
-    ir_release(m, ^b, snapshot)
-    ir_release(m, ^b, shared)
-    ir_result_box(^m, p, ^b, ty, true, accepted)
+    accepted: bool_op(p, ^m, ^b, Op2.Ne, published, zero)
+    if reactive_type_tracked(m, p, inner) {
+        open_if(^b.f, accepted, b.line)
+        slot_word: word_const(^m, ^b, -1)
+        wild: word_const(^m, ^b, 0)
+        _: runtime3(^m, ^b, "jet_reactive_notify_key", [Int]{shared, slot_word, wild}, -1)
+        end2(^b.f, b.line)
+    }
+    release3(m, ^b, snapshot)
+    release3(m, ^b, shared)
+    result_box2(^m, p, ^b, ty, true, accepted)
 }
 
 // `shared.field` (the SharedAccess.jet desugar to `shared.read` with a
-// one-parameter callback; a write through the cell desugars to `shared.edit`): the runtime takes the read lock and runs the
-// closure through lazy.callback over the cell's slot; the callback writes its
-// owned result into `out`, an inline result straight into its own frame
-// storage. A local Cell's `cell.read`/`cell.edit` runs the same over its
-// confined cell.
-ir_shared_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, receiver: Int, args: [Int], access: String, runtime: String, span: Span) -> Int {
-    if args.len() != 1 { return ir_fail_slot(^b, span, "{access} with {args.len()} arguments") }
-    closure_ty: ir_ty(^m, p, b, args[0])
-    arity: if ir_type_view(m, p, ir_untag(m, p, closure_ty)) == .Fn(params, _, _, _, _, _) { params.len() } else { -1 }
-    if arity != 1 { return ir_fail_slot(^b, span, "{access} callback {ir_type_name(m, p, closure_ty)}") }
-    unit: ir_unit_type(m, p, result_ty) || ir_never_type(m, p, result_ty)
-    // Sema checks the callback against the read's result but erases that
-    // result from a Shared callback's type (SharedAccess.jet
-    // sema_shared_access_host_callback_type); lazy.callback stores into `out`
-    // only for a callback type with a result, so the helper takes it back.
-    write_metadata: ir_host_write_metadata(^m, p, b, args[0])
-    ^callback_ty: closure_ty
-    if ir_type_view(m, p, ir_untag(m, p, closure_ty)) == .Fn(fn_params, fn_ret, effect_bound, param_contract, call_metadata, return_view_provenance) {
-        callback_ty = ir_type_make(^m, p, TypeView.Fn{params: fn_params, ret: if unit { fn_ret } else { result_ty.copy() }, effect_bound: effect_bound, param_contract: param_contract, call_metadata: if write_metadata != None { write_metadata } else { call_metadata }, return_view_provenance: return_view_provenance})
-    }
-    row: if unit { -1 } else { ir_value_type(^m, p, result_ty) ?? return ir_type_fail(m, p, ^b, span, result_ty) }
-    shared: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || shared < 0 { return -1 }
-    closure: ir_expr(^m, p, ^b, args[0])
-    if ir_failed(b) || closure < 0 { return -1 }
-    id: ir_lazy_helper(^m, p, ^b, if write_metadata != None { "callback_write" } else { "callback" }, callback_ty, span)
-    if id < 0 { return -1 }
-    invoke: ir_lazy_address(^m, ^b, id)
-    inline: row >= 0 && m.types[row].kind == .Aggregate
-    ^result: -1
-    ^out: -1
-    if inline {
-        result = ir_fresh_temp(m, ^b, row)
-        ir_emit(^b.f, IROp.StackAddress, result, ir_align8(m.types[row].size), 8, -1, b.line)
-        out = result
-    } else { out = ir_out_slot(p, ^m, ^b, 1) }
-    _: ir_runtime(^m, ^b, runtime, [Int]{shared, closure, invoke, out}, -1)
-    if row >= 0 && !inline {
-        result = ir_load_at(m, ^b, out, 0, row)
-        b.fresh[result] = true
-    }
-    ir_release(m, ^b, shared)
-    ir_release(m, ^b, closure)
-    result
+// one-parameter callback; a write through the cell desugars to `shared.edit`):
+// for `Shared<T>`, the runtime takes the read lock and runs the closure
+// through lazy.callback over the cell's slot; the callback writes its owned
+// result into `out`, an inline result straight into its own frame storage.
+// For a local `Cell<T>`, eligible accesses lower inline without locking,
+// closure boxing, or `coll_call3`.
+shared_read: fn(m: ^Module, p: Program, b: ^Builder, result_ty: foundation.TypeID, receiver: Int, args: [Int], access: String, runtime: String, span: foundation.Span) -> Int {
+    shared: expr2(^m, p, ^b, receiver)
+    if failed2(b) || shared < 0 { return -1 }
+    receiver_ty: ty2(^m, p, b, receiver)
+    shared_read_on(^m, p, ^b, result_ty, shared, receiver_ty, args, access, runtime, false, true, span)
 }
 
 // `a.same(b)` over two `Shared<T>` handles: one cell exactly when the handles
 // are equal.
-ir_shared_same: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, other: Int, span: Span) -> Int {
-    other_ty: ir_ty(^m, p, b, other)
-    other_shared: if ir_type_view(m, p, ir_untag(m, p, other_ty)) == .Shared(_) { true } else { false }
-    if !other_shared { return ir_fail_slot(^b, span, "Shared.same with {ir_type_name(m, p, other_ty)}") }
-    left: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || left < 0 { return -1 }
-    right: ir_expr(^m, p, ^b, other)
-    if ir_failed(b) || right < 0 { return -1 }
-    same: ir_bool_op(p, ^m, ^b, IROp.Eq, left, right)
-    ir_release(m, ^b, left)
-    ir_release(m, ^b, right)
+shared_same: fn(m: ^Module, p: Program, b: ^Builder, receiver: Int, other: Int, span: foundation.Span) -> Int {
+    other_ty: ty2(^m, p, b, other)
+    other_shared: if type_view2(m, p, untag2(m, p, other_ty)) == .Shared(_) { true } else { false }
+    if !other_shared { return fail_slot(^b, span, "Shared.same with {type_name2(m, p, other_ty)}") }
+    left: expr2(^m, p, ^b, receiver)
+    if failed2(b) || left < 0 { return -1 }
+    right: expr2(^m, p, ^b, other)
+    if failed2(b) || right < 0 { return -1 }
+    same: bool_op(p, ^m, ^b, Op2.Eq, left, right)
+    release3(m, ^b, left)
+    release3(m, ^b, right)
     same
 }
 
@@ -327,75 +1627,352 @@ ir_shared_same: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, oth
 // jet_rt_native_shared_downgrade takes one weak count and hands back the
 // cell as the `Shared.Weak<T>`; jet_rt_shared_owner_strong_count answers
 // the live strong owners as a native word, made an exact Int.
-ir_shared_owner_word: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, method: String, span: Span) -> Int {
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    shared: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || shared < 0 { return -1 }
+shared_owner_word: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, receiver: Int, method: String, span: foundation.Span) -> Int {
+    row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
+    shared: expr2(^m, p, ^b, receiver)
+    if failed2(b) || shared < 0 { return -1 }
     ^result: -1
     if method == "downgrade" {
-        result = ir_runtime(^m, ^b, "jet_rt_native_shared_downgrade", [Int]{shared}, row)
+        result = runtime3(^m, ^b, "jet_rt_native_shared_downgrade", [Int]{shared}, row)
     } else {
-        word_row: ir_word_row(^m)
-        count: ir_runtime(^m, ^b, "jet_rt_shared_owner_strong_count", [Int]{shared}, word_row)
-        result = ir_runtime(^m, ^b, "jet_int_owned_from_i64", [Int]{count}, row)
+        word_row: word_row2(^m)
+        count: runtime3(^m, ^b, "jet_rt_shared_owner_strong_count", [Int]{shared}, word_row)
+        result = runtime3(^m, ^b, "jet_int_owned_from_i64", [Int]{count}, row)
     }
-    ir_release(m, ^b, shared)
+    release3(m, ^b, shared)
     result
 }
 
 // `weak.upgrade()`: a new strong owner of the cell while a strong owner
 // lives (jet_rt_native_shared_weak_upgrade writes it to `out` and answers
 // true), else None.
-ir_shared_upgrade: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, span: Span) -> Int {
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    shared_ty: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Option(inner) { inner } else {
-        return ir_fail_slot(^b, span, "Shared.Weak.upgrade producing {ir_type_name(m, p, ty)}")
+shared_upgrade: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, receiver: Int, span: foundation.Span) -> Int {
+    row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
+    shared_ty: if type_view2(m, p, untag2(m, p, ty)) == .Option(inner) { inner } else {
+        return fail_slot(^b, span, "Shared.Weak.upgrade producing {type_name2(m, p, ty)}")
     }
-    shared_row: ir_value_type(^m, p, shared_ty) ?? return ir_type_fail(m, p, ^b, span, shared_ty)
-    weak: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || weak < 0 { return -1 }
-    out: ir_out_slot(p, ^m, ^b, 1)
-    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-    live: ir_runtime(^m, ^b, "jet_rt_native_shared_weak_upgrade", [Int]{weak, out}, bool_row)
-    result: ir_temp(m, ^b, row)
-    ir_option_none(m, ^b, result)
-    ir_open_if(^b.f, live, b.line)
-    shared: ir_load_at(m, ^b, out, 0, shared_row)
+    shared_row: value_type2(^m, p, shared_ty) ?? return type_fail(m, p, ^b, span, shared_ty)
+    weak: expr2(^m, p, ^b, receiver)
+    if failed2(b) || weak < 0 { return -1 }
+    out: out_slot(p, ^m, ^b, 1)
+    bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    live: runtime3(^m, ^b, "jet_rt_native_shared_weak_upgrade", [Int]{weak, out}, bool_row)
+    result: temp2(m, ^b, row)
+    option_none(m, ^b, result)
+    open_if(^b.f, live, b.line)
+    shared: load_at(m, ^b, out, 0, shared_row)
     b.fresh[shared] = true
     size: m.types[shared_row].size
-    made: ir_option_make(^m, p, ^b, row, shared, size)
-    ir_option_set(m, ^b, result, made)
-    ir_end(^b.f, b.line)
-    ir_release(m, ^b, weak)
+    made: option_make(^m, p, ^b, row, shared, size)
+    option_set(m, ^b, result, made)
+    end2(^b.f, b.line)
+    release3(m, ^b, weak)
     b.fresh[result] = true
     result
 }
 
 // `guard.value`: the permit's payload is the cell's slot, read in place (an
 // aggregate is its address); the guard keeps owning it.
-ir_shared_guard_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, guard: Int, span: Span) -> Int {
-    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    payload: ir_shared_guard_payload(^m, p, ^b, guard, span)
+shared_guard_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, guard: Int, span: foundation.Span) -> Int {
+    row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
+    payload: shared_guard_payload(^m, p, ^b, guard, span)
     if payload < 0 { return -1 }
-    ir_load_at(m, ^b, payload, 0, row)
+    load_at(m, ^b, payload, 0, row)
 }
 
 // The address of the cell's slot a guard lends, whichever permit it holds:
 // a spelled `SharedGuard<T>` parameter, result or field reads and edits its
 // slot as the guard acquired from guard_read/guard_edit does. -1 with `b`
 // failed on an error.
-ir_shared_guard_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guard: Int, span: Span) -> Int {
-    if type_is_none(ir_shared_guard_inner(m, p, ir_ty(^m, p, b, guard))) {
-        return ir_fail_slot(^b, span, "Shared guard dereference of a value that is not a SharedGuard")
+shared_guard_payload: fn(m: ^Module, p: Program, b: ^Builder, guard: Int, span: foundation.Span) -> Int {
+    if foundation.type_is_none(shared_guard_inner(m, p, ty2(^m, p, b, guard))) {
+        return fail_slot(^b, span, "Shared guard dereference of a value that is not a SharedGuard")
     }
-    held: ir_expr(^m, p, ^b, guard)
-    if ir_failed(b) || held < 0 { return -1 }
-    pointer_row: ir_pointer_row(^m)
-    payload: ir_runtime(^m, ^b, "jet_rt_native_shared_guard_payload", [Int]{held}, pointer_row)
+    held: expr2(^m, p, ^b, guard)
+    if failed2(b) || held < 0 { return -1 }
+    pointer_row: pointer_row2(^m)
+    payload: runtime3(^m, ^b, "jet_rt_native_shared_guard_payload", [Int]{held}, pointer_row)
     if b.fresh[held] {
         b.fresh[held] = false
-        ir_hold_statement_guard(^b, held, -1, true)
+        hold_statement_guard(^b, held, -1, true)
     }
     b.fresh[payload] = false
     payload
+}
+
+// Evaluated `Slots<T>` receiver paired with its stable reactive key handle.
+// When `receiver` is a desugared `shared.read`/`cell.read` of a `Slots` field
+// (e.g. `town.people`), `key` is the stable `Shared<T>`/`Cell<T>` handle rather
+// than the ephemeral stack copy returned by `shared.read`.
+SlotsSource: struct {
+    pool: Int,
+    key: Int,
+    release_key: Bool,
+}
+
+slots_eval_source: fn(m: ^Module, p: Program, b: ^Builder, receiver: Int, span: foundation.Span) -> SlotsSource {
+    unwrapped: slots_unwrap_expr(p, b, receiver)
+    if unwrapped != -1 {
+        node: body_node2(p, b, unwrapped)
+        if node.kind == .HostCall(call) {
+            if call == .Method(shared_recv, method, args) && (method == "shared.read" || method == "cell.read") && args.len() == 1 {
+                shared_ty: ty2(^m, p, b, shared_recv)
+                is_shared: type_view2(m, p, untag2(m, p, shared_ty)) == .Shared(_)
+                is_cell: !is_shared && type_is_confined_shared(m, p, shared_ty)
+                if is_shared || is_cell {
+                    shared_val: expr2(^m, p, ^b, shared_recv)
+                    if failed2(b) || shared_val < 0 {
+                        return SlotsSource{pool: -1, key: -1, release_key: false}
+                    }
+                    runtime: if is_cell { "jet_rt_native_cell_read" } else { "jet_rt_native_shared_read" }
+                    pool_ty: ty2(^m, p, b, unwrapped)
+                    pool_val: shared_read_on(^m, p, ^b, pool_ty, shared_val, shared_ty, args, method, runtime, true, false, span)
+                    if failed2(b) || pool_val < 0 {
+                        release3(m, ^b, shared_val)
+                        return SlotsSource{pool: -1, key: -1, release_key: false}
+                    }
+                    return SlotsSource{pool: pool_val, key: shared_val, release_key: true}
+                }
+            }
+        }
+    }
+    pool: expr2(^m, p, ^b, receiver)
+    SlotsSource{pool: pool, key: pool, release_key: false}
+}
+
+slots_reactive_facts: fn(p: Program, generics: names.NameTable, facts: ^PoolFacts) {
+    if !slots_reactive_has_roots(p) { return }
+    facts.has_reactive = true
+    ^visited: [loop _ in 0..<p.functions.len() { false }]
+    ^pending_fns: [Int]{}
+    loop fn_idx in 0..<p.functions.len() {
+        if p.functions[fn_idx].key.starts_with("<corelib>/core.reactive.") { skip }
+        ^work: [Int]{}
+        loop stmt in p.functions[fn_idx].tree.stmts {
+            if stmt == .Reactive(executable, _) {
+                slots_reactive_collect_lambda(p.functions[fn_idx].tree, executable, ^work)
+            }
+        }
+        loop node in p.functions[fn_idx].tree.nodes {
+            if node.kind == .CoreClosureCall(kind) {
+                if kind == {
+                    .ReactiveDerived(executable) | .ReactiveEffect(executable) | .UIReactiveRender(executable) -> {
+                        slots_reactive_collect_lambda(p.functions[fn_idx].tree, executable, ^work)
+                    }
+                    .Spawn(_, _, _, _) | .UIClickSlot(_) | .UIDropSlot(_) -> {}
+                }
+            } else if node.kind == .Call(callee, _, args) {
+                if slots_reactive_call_root(p, callee) {
+                    loop arg in args {
+                        arg_node: p.functions[fn_idx].tree.nodes[arg.value]
+                        if arg_node.kind == .Lambda(executable) {
+                            slots_reactive_collect_lambda(p.functions[fn_idx].tree, executable, ^work)
+                        } else {
+                            work.push(arg.value)
+                        }
+                    }
+                }
+            }
+        }
+        if work.len() > 0 {
+            slots_reactive_walk_exprs(p, generics, p.functions[fn_idx].tree, ^work, ^facts, ^pending_fns)
+        }
+    }
+    loop pending_fns.len() > 0 {
+        fn_row: pending_fns.pop() ?? break
+        if fn_row < 0 || fn_row >= visited.len() || visited[fn_row] { skip }
+        visited[fn_row] = true
+        ^work: [Int]{}
+        loop stmt in p.functions[fn_row].tree.stmts {
+            body_mod.each_stmt_child(p.functions[fn_row].tree, stmt, fn(^work, child: Int) { work.push(child) })
+        }
+        if work.len() > 0 {
+            slots_reactive_walk_exprs(p, generics, p.functions[fn_row].tree, ^work, ^facts, ^pending_fns)
+        }
+    }
+}
+
+// Whether `ty` (a `Shared<T>`/`Cell<T>` inner type or `Slots<T>` element type)
+// is read in any reactive scope of program `p`. Non-tracked types emit zero
+// reactive tracking or notification instructions.
+reactive_type_tracked: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool {
+    identity: trait_identity(m, p, ty)
+    if identity.starts_with("<corelib>/core.reactive.") { return false }
+    if p.pools.known {
+        if !p.pools.has_reactive { return false }
+        if p.pools.reactive_open { return true }
+        return names.name_find(p.pools.reactive_types, identity) != None
+    }
+    if !slots_reactive_has_roots(p) { return false }
+    ^tmp: lineage_facts_none()
+    slots_reactive_facts(p, lineage_generic_names(p), ^tmp)
+    if tmp.reactive_open { return true }
+    names.name_find(tmp.reactive_types, identity) != None
+}
+
+slots_slot_node_id: fn(p: Program, b: Builder, pool_node: Int, id_node: Int) -> Int {
+    if b.row != None {
+        loop node in builder_body(p, b.row)[0].tree.nodes {
+            if node.kind == .PoolSlot(pool, id, _, _, _, _) && pool == pool_node && id == id_node {
+                return node.id
+            }
+        }
+    }
+    loop node in b.made.nodes {
+        if node.kind == .PoolSlot(pool, id, _, _, _, _) && pool == pool_node && id == id_node {
+            return node.id
+        }
+    }
+    -1
+}
+
+slots_get_node_id: fn(p: Program, b: Builder, pool_node: Int, id_node: Int) -> Int {
+    if b.row != None {
+        loop node in builder_body(p, b.row)[0].tree.nodes {
+            if node.kind == .HostCall(call) {
+                if call == .Method(receiver, method, args) && method == "get" && receiver == pool_node && args.len() == 1 && args[0] == id_node {
+                    return node.id
+                }
+            }
+        }
+    }
+    loop node in b.made.nodes {
+        if node.kind == .HostCall(call) {
+            if call == .Method(receiver, method, args) && method == "get" && receiver == pool_node && args.len() == 1 && args[0] == id_node {
+                return node.id
+            }
+        }
+    }
+    -1
+}
+
+slots_parent_field_key: fn(p: Program, b: Builder, child_node: Int) -> Int {
+    if child_node == -1 { return 0 }
+    child: body_node2(p, b, child_node)
+    if child.kind == .PoolSlot(_, _, _, field, _, _) {
+        if field == .Val(name) { return reactive_field_key(name) }
+    }
+    if b.row != None {
+        loop node in builder_body(p, b.row)[0].tree.nodes {
+            if node.kind == .Field(base, field) && slots_wraps_node(p, b, base, child_node) {
+                return reactive_field_key(field.name)
+            }
+            if node.kind == .OptField(base, member, _) && slots_wraps_node(p, b, base, child_node) {
+                return reactive_field_key(member)
+            }
+        }
+    }
+    loop node in b.made.nodes {
+        if node.kind == .Field(base, field) && slots_wraps_node(p, b, base, child_node) {
+            return reactive_field_key(field.name)
+        }
+        if node.kind == .OptField(base, member, _) && slots_wraps_node(p, b, base, child_node) {
+            return reactive_field_key(member)
+        }
+    }
+    0
+}
+
+slots_parent_field_keys: fn(p: Program, b: Builder, child_node: Int) -> [Int] {
+    if child_node == -1 { return [Int]{0} }
+    direct: slots_parent_field_key(p, b, child_node)
+    if direct != 0 { return [Int]{direct} }
+    if b.row != None {
+        loop stmt in builder_body(p, b.row)[0].tree.stmts {
+            if stmt == .Let(local, _, init, _) && slots_wraps_node(p, b, init, child_node) {
+                return slots_local_field_keys(p, b, local)
+            }
+        }
+    }
+    [Int]{0}
+}
+
+// ---------------------------------------------------------------------------
+// Retained reactive observer-root (`#Reactive` / `ui.reactive_render`),
+// UI handler slot (`ir_ui_slot` / `ir_ui_drop_body`), and `Shared`/`Cell`/
+// `Slots` `.peek`/`.untracked` lowering.
+
+// `#Reactive { body }` and `ui.reactive_render(body)`: an effect the thread
+// retains, re-run whenever a watched source its last run read changes.
+reactive_rooted: fn(m: ^Module, p: Program, b: ^Builder, executable: foundation.Lambda2, span: foundation.Span) -> Int {
+    body: reactive_body(^m, p, ^b, executable, "callback", span)
+    if body.len() != 3 { return -1 }
+    _: runtime3(^m, ^b, "jet_reactive_effect_rooted", body, -1)
+    return -1
+}
+
+// `ui.button(label, shortcut:, accessible_label:, () -> { on_click })` and
+// `ui.text_input(state, ime, on_drop: (item) -> { … }, on_change: (text) ->
+// { … })`: the runtime registry `export` names keeps the handler with the
+// invoke helper `role` builds; its slot Int names the button's click, the
+// input's drop, or its change (a click slot whose handler takes the text).
+ui_slot: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, executable: foundation.Lambda2, export: String, role: String, span: foundation.Span) -> Int {
+    body: reactive_body(^m, p, ^b, executable, role, span)
+    if body.len() != 3 { return -1 }
+    row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
+    slot: runtime3(^m, ^b, export, body, row)
+    b.fresh[slot] = true
+    slot
+}
+
+// lazy.ui_drop(env, kind, text) -> 0: runs the drop handler closure `env`
+// on the item a web host's drop carries (jet_ui_web_drop), a Text (kind 0)
+// or URI (kind 1) item over `text`, which it takes over. The item ends after
+// the call.
+ui_drop_body: fn(m: ^Module, p: Program, a: ^Builder, ty: foundation.TypeID, span: foundation.Span) {
+    pointer_row: pointer_row2(^m)
+    word_row: word_row2(^m)
+    a.f.result = word_row
+    env: new_slot(^a, pointer_row, SlotKind.Param, intern_name(^m, "env"))
+    kind: new_slot(^a, word_row, SlotKind.Param, intern_name(^m, "kind"))
+    text: new_slot(^a, string_row2(^m), SlotKind.Param, intern_name(^m, "text"))
+    params: if type_view2(m, p, untag2(m, p, ty)) == .Fn(fn_params, _, _, _, _, _) { fn_params } else { [foundation.TypeID]{} }
+    if params.len() != 1 { return fail(^a, span, "drop handler of {type_name2(m, p, ty)}") }
+    item_ty: params[0]
+    item_row: value_type2(^m, p, item_ty) ?? return fail(^a, span, "type {type_name2(m, p, item_ty)}")
+    row: lazy_definition(m, p, item_ty) ?? return fail(^a, span, "drop item {type_name2(m, p, item_ty)}")
+    text_index: variant_index2(p, row, "Text") ?? return fail(^a, span, "drop item {type_name2(m, p, item_ty)} without Text")
+    uri_index: variant_index2(p, row, "URI") ?? return fail(^a, span, "drop item {type_name2(m, p, item_ty)} without URI")
+    args: row_args(m, p, item_row)
+    text_members: variant_members(^m, p, row, args, text_index) ?? return fail(^a, span, "payload of Text")
+    uri_members: variant_members(^m, p, row, args, uri_index) ?? return fail(^a, span, "payload of URI")
+    if m.types[item_row].kind != .Pointer || text_members.len() != 1 || uri_members.len() != 1 || text_members[0].offset != uri_members[0].offset {
+        return fail(^a, span, "drop item layout of {type_name2(m, p, item_ty)}")
+    }
+    text_size: enum_variant_box_size(^m, p, row, args, text_index) ?? return fail(^a, span, "layout of {type_name2(m, p, item_ty)}")
+    uri_size: enum_variant_box_size(^m, p, row, args, uri_index) ?? return fail(^a, span, "layout of {type_name2(m, p, item_ty)}")
+    item: box_alloc(p, ^m, ^a, if text_size > uri_size { text_size } else { uri_size }, item_row)
+    first: word_const(^m, ^a, text_index)
+    step: word_const(^m, ^a, uri_index - text_index)
+    shift: word_op(p, ^m, ^a, Op2.Mul, kind, step)
+    discriminant: word_op(p, ^m, ^a, Op2.Add, first, shift)
+    emit2(^a.f, Op2.Store, -1, item, 0, discriminant, a.line)
+    member_store(^m, p, ^a, item, text_members[0], text)
+    _: call_closure(^m, p, ^a, env, [Int]{item}, -1)
+    emit2(^a.f, Op2.Drop, -1, item, -1, -1, a.line)
+    done: word_const(^m, ^a, 0)
+    _: emit2(^a.f, Op2.Return, -1, done, -1, -1, a.line)
+}
+
+// `Shared`/`Cell` `peek`/`untracked` and `Slots` `peek` handle methods; None
+// leaves any other operation to the caller.
+shared_reactive_method: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, receiver: Int, operation: foundation.HandleOp, args: [Int], span: foundation.Span) -> Int? {
+    if operation != .ReactiveEffectMethod { return None }
+    receiver_ty: ty2(^m, p, b, receiver)
+    shared_handle: type_view2(m, p, untag2(m, p, receiver_ty)) == .Shared(_)
+    cell_handle: !shared_handle && type_is_confined_shared(m, p, receiver_ty)
+    if shared_handle || cell_handle {
+        if args.len() == 0 {
+            return Val(shared_peek(^m, p, ^b, ty, receiver, cell_handle, span))
+        }
+        if args.len() == 1 {
+            return Val(shared_untracked(^m, p, ^b, ty, receiver, args[0], cell_handle, span))
+        }
+        return Val(fail_slot(^b, span, "untracked access with {args.len()} arguments"))
+    }
+    if !foundation.type_is_none(lineage_slots_inner(m, p, receiver_ty)) && args.len() == 1 {
+        return Val(slots_peek(^m, p, ^b, receiver, args[0], span))
+    }
+    None
+}
 }

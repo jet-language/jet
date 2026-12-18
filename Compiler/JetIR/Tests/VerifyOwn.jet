@@ -1,0 +1,1146 @@
+// Unit tests and negative controls for the IR ownership and drop-once verifier
+// (`Source/VerifyOwn.jet`). Verifies that clean safe-Jet IR shapes pass with
+// zero findings (including conditional moves with live flags, call stop polls,
+// consuming parameters, and `#Raw` sentry gates) and that every planted
+// leak, overwrite, double-drop, use-after-move, and branch-skew shape is
+// caught with its exact rule.
+use {
+    shared3: jet_ir.shared3
+    foundation: jet_foundation.common
+}
+use {
+    body_mod: jet_foundation.body
+    build_expr: jet_ir.build_expr
+    checked_mod: jet_foundation.checked_mod
+    declarations_mod: jet_foundation.declarations_mod
+    names: jet_foundation.names
+    opt: jet_ir.opt
+    threads_mod: jet_foundation.threads
+    verify_own: jet_ir.verify_own
+}
+
+priv VOTypes: struct {
+    bool: Int,
+    word: Int,
+    int: Int,
+    handle: Int,
+    box: Int,
+    list: Int,
+    string: Int,
+    make_handle: Int,
+    make_box: Int,
+    make_list: Int,
+    read_handle: Int,
+    consume_handle: Int,
+    stop_poll: Int,
+}
+
+priv vo_module: fn() -> {m: shared3.Module, t: VOTypes} {
+    ^m: shared3.module_new()
+    handle_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "OwnedHandle"})
+    box_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "OwnedBox"})
+    list_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "OwnedList"})
+    int_drop: shared3.name_of(^m, "jet_rt_int_drop")
+    handle_drop: shared3.name_of(^m, "jet_test_handle_drop")
+    box_drop: shared3.name_of(^m, "jet_test_box_drop")
+    list_drop: shared3.name_of(^m, "jet_test_list_drop")
+    str_drop: shared3.name_of(^m, "jet_rt_string_drop")
+    str_clone: shared3.name_of(^m, "jet_rt_string_clone_into")
+
+    t_bool: shared3.intern_type(^m, "Bool", shared3.Type2{ty: foundation.TYPE_ID_BOOL, kind: shared3.TypeKind2.Bool, size: 1, align: 1, class: shared3.Class.Integer, signed: false, bits: 8, drop: names.name_empty()})
+    t_word: shared3.intern_type(^m, "U64", shared3.Type2{ty: foundation.TYPE_ID_U64, kind: shared3.TypeKind2.Word, size: 8, align: 8, class: shared3.Class.Integer, signed: false, bits: 64, drop: names.name_empty()})
+    t_int: shared3.intern_type(^m, "Int", shared3.Type2{ty: foundation.TYPE_ID_INT, kind: shared3.TypeKind2.Int, size: 8, align: 8, class: shared3.Class.Integer, signed: true, bits: 64, drop: int_drop})
+    t_handle: shared3.intern_type(^m, "OwnedHandle", shared3.Type2{ty: handle_tid, kind: shared3.TypeKind2.Pointer, size: 8, align: 8, class: shared3.Class.Pointer, signed: false, bits: 64, drop: handle_drop})
+    t_box: shared3.intern_type(^m, "OwnedBox", shared3.Type2{ty: box_tid, kind: shared3.TypeKind2.Aggregate, size: 16, align: 8, class: shared3.Class.Pointer, signed: false, bits: 64, drop: box_drop})
+    t_list: shared3.intern_type(^m, "OwnedList", shared3.Type2{ty: list_tid, kind: shared3.TypeKind2.Aggregate, size: 24, align: 8, class: shared3.Class.Pointer, signed: false, bits: 64, drop: list_drop})
+    t_string: shared3.intern_type(^m, "String", shared3.Type2{ty: foundation.TYPE_ID_STRING, kind: shared3.TypeKind2.Aggregate, size: 24, align: 8, class: shared3.Class.Pointer, signed: false, bits: 64, drop: str_drop, clone: str_clone})
+
+    // Helper stub: make_handle() -> OwnedHandle
+    ^f_make_handle: shared3.function_new(^m, "make_handle", "test:vo.make_handle", "", "vo.jet", 1)
+    f_make_handle.result = t_handle
+    f_make_handle.asm = true
+    id_make_handle: vo_add(^m, f_make_handle)
+
+    // Helper stub: make_box() -> OwnedBox
+    ^f_make_box: shared3.function_new(^m, "make_box", "test:vo.make_box", "", "vo.jet", 2)
+    f_make_box.result = t_box
+    f_make_box.asm = true
+    id_make_box: vo_add(^m, f_make_box)
+
+    // Helper stub: make_list() -> OwnedList
+    ^f_make_list: shared3.function_new(^m, "make_list", "test:vo.make_list", "", "vo.jet", 3)
+    f_make_list.result = t_list
+    f_make_list.asm = true
+    id_make_list: vo_add(^m, f_make_list)
+
+    // Helper: read_handle(h: OwnedHandle) -> U64 (borrows h)
+    ^f_read: shared3.function_new(^m, "read_handle", "test:vo.read_handle", "", "vo.jet", 4)
+    f_read.param_count = 1
+    f_read.result = t_word
+    ^_: shared3.slot2(^f_read, t_handle, shared3.SlotKind.Param, shared3.intern_name(^m, "h"), 4)
+    out_w: shared3.slot2(^f_read, t_word, shared3.SlotKind.Temp, -1, 4)
+    ^_: shared3.emit2(^f_read, shared3.Op2.Const, out_w, 7, -1, -1, 4)
+    ^_: shared3.emit2(^f_read, shared3.Op2.Return, -1, out_w, -1, -1, 4)
+    id_read: vo_add(^m, f_read)
+
+    // Helper: consume_handle(h: ^^OwnedHandle) (drops h on exit)
+    ^f_consume: shared3.function_new(^m, "consume_handle", "test:vo.consume_handle", "", "vo.jet", 5)
+    f_consume.param_count = 1
+    f_consume.result = -1
+    p_h: shared3.slot2(^f_consume, t_handle, shared3.SlotKind.Param, shared3.intern_name(^m, "h"), 5)
+    ^_: shared3.emit2(^f_consume, shared3.Op2.Drop, -1, p_h, -1, -1, 5)
+    ^_: shared3.emit2(^f_consume, shared3.Op2.Return, -1, -1, -1, -1, 5)
+    id_consume: vo_add(^m, f_consume)
+
+    // Stop poll stub: jet_ir_stop_poll#asm() -> Bool
+    ^f_poll: shared3.function_new(^m, "stop_poll", shared3.STOP_POLL_KEY, "", "vo.jet", 6)
+    f_poll.result = t_bool
+    f_poll.asm = true
+    id_poll: vo_add(^m, f_poll)
+
+    {
+        m: m,
+        t: VOTypes{
+            bool: t_bool,
+            word: t_word,
+            int: t_int,
+            handle: t_handle,
+            box: t_box,
+            list: t_list,
+            string: t_string,
+            make_handle: id_make_handle,
+            make_box: id_make_box,
+            make_list: id_make_list,
+            read_handle: id_read,
+            consume_handle: id_consume,
+            stop_poll: id_poll,
+        },
+    }
+}
+
+priv vo_add: fn(m: ^shared3.Module, f: shared3.Function) -> Int {
+    row: m.functions.len()
+    shared3.function_bind_name(^m, f.key, row)
+    m.functions.push(f.copy())
+    row
+}
+
+priv vo_fn: fn(m: ^shared3.Module, name: String) -> shared3.Function {
+    shared3.function_new(^m, name, "test:vo.{name}", "", "vo.jet", 10)
+}
+
+priv vo_has_rule: fn(findings: [shared3.Finding], rule: String) -> Bool {
+    loop f in findings {
+        if f.rule == rule { return true }
+    }
+    false
+}
+
+#Test("verify_own_accepts_clean_move_reassign_and_drops") {
+    { m: ^m, t: t }: vo_module()
+    ^f: vo_fn(^m, "clean_move_reassign")
+    a: shared3.slot2(^f, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "a"), 11)
+    b: shared3.slot2(^f, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "b"), 12)
+    ^_: shared3.emit2(^f, shared3.Op2.Call, a, t.make_handle, 0, 0, 11)
+    ^_: shared3.emit2(^f, shared3.Op2.Move, b, a, -1, -1, 12)
+    // Reassigning `a` after move is valid because `a` is dead.
+    ^_: shared3.emit2(^f, shared3.Op2.Call, a, t.make_handle, 0, 0, 13)
+    ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, b, -1, -1, 14)
+    ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, a, -1, -1, 15)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 16)
+    ^_: vo_add(^m, f)
+    findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert_eq(findings.len(), 0)
+}
+
+#Test("verify_own_catches_reassign_after_move_missing_drop") {
+    // Negative control: after `a` is moved to `b` and reassigned, lowering
+    // forgets to re-arm `a`'s scope-exit drop.
+    { m: ^m, t: t }: vo_module()
+    ^f: vo_fn(^m, "leak_reassign_after_move")
+    a: shared3.slot2(^f, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "a"), 21)
+    b: shared3.slot2(^f, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "b"), 22)
+    ^_: shared3.emit2(^f, shared3.Op2.Call, a, t.make_handle, 0, 0, 21)
+    ^_: shared3.emit2(^f, shared3.Op2.Move, b, a, -1, -1, 22)
+    ^_: shared3.emit2(^f, shared3.Op2.Call, a, t.make_handle, 0, 0, 23)
+    ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, b, -1, -1, 24)
+    // Missing: Drop a
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 25)
+    ^_: vo_add(^m, f)
+    findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert(findings.len() > 0)
+    assert(vo_has_rule(findings, verify_own.LEAK))
+    // Both native O0's direct start and the full optimizer must return
+    // the error to the driver's ICE census before touching the body.
+    threads: threads_mod.compiler_threads_single()
+    start: opt.module_start(^m, shared3.options2(0), threads)
+    assert(vo_has_rule(start.lint, verify_own.LEAK))
+    loop level in 0..<3 {
+        report: shared3.optimize_module(^m, shared3.options2(level), threads)
+        assert(vo_has_rule(report.lint, verify_own.LEAK))
+    }
+}
+
+#Test("verify_own_catches_overwrite_of_live_local") {
+    // Negative control: reassigning a live owned local without dropping the
+    // previous value first.
+    { m: ^m, t: t }: vo_module()
+    ^f: vo_fn(^m, "leak_overwrite_live")
+    a: shared3.slot2(^f, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "a"), 31)
+    ^_: shared3.emit2(^f, shared3.Op2.Call, a, t.make_handle, 0, 0, 31)
+    ^_: shared3.emit2(^f, shared3.Op2.Call, a, t.make_handle, 0, 0, 32)
+    ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, a, -1, -1, 33)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 34)
+    ^_: vo_add(^m, f)
+    findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert(findings.len() > 0)
+    assert(vo_has_rule(findings, verify_own.OVERWRITE))
+}
+
+#Test("verify_own_catches_field_read_off_fresh_call_result") {
+    // Negative control: reading a scalar field off a fresh owned aggregate call
+    // result and returning the field without dropping the temporary aggregate.
+    { m: ^m, t: t }: vo_module()
+    ^f: vo_fn(^m, "leak_field_off_call")
+    f.result = t.word
+    tmp: shared3.slot2(^f, t.box, shared3.SlotKind.Temp, -1, 41)
+    field: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 42)
+    ^_: shared3.emit2(^f, shared3.Op2.Call, tmp, t.make_box, 0, 0, 41)
+    ^_: shared3.emit2(^f, shared3.Op2.Load, field, tmp, 8, -1, 42)
+    // Missing: Drop tmp
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, field, -1, -1, 43)
+    ^_: vo_add(^m, f)
+    findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert(findings.len() > 0)
+    assert(vo_has_rule(findings, verify_own.LEAK))
+}
+
+#Test("verify_own_catches_loop_over_fresh_list_without_drop") {
+    // Negative control: iterating over a fresh List temporary without dropping
+    // the temporary after the loop finishes.
+    { m: ^m, t: t }: vo_module()
+    ^f: vo_fn(^m, "leak_loop_fresh_list")
+    f.result = t.word
+    tmp: shared3.slot2(^f, t.list, shared3.SlotKind.Temp, -1, 51)
+    len_w: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 52)
+    idx: shared3.slot2(^f, t.word, shared3.SlotKind.Local, shared3.intern_name(^m, "i"), 53)
+    done: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 54)
+    one: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 55)
+    ^_: shared3.emit2(^f, shared3.Op2.Call, tmp, t.make_list, 0, 0, 51)
+    ^_: shared3.emit2(^f, shared3.Op2.Load, len_w, tmp, 0, -1, 52)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, idx, 0, -1, -1, 53)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, one, 1, -1, -1, 53)
+    shared3.open2(^f, shared3.Op2.Block, 54)
+    shared3.open2(^f, shared3.Op2.Loop, 54)
+    ^_: shared3.emit2(^f, shared3.Op2.Ge, done, idx, len_w, -1, 54)
+    ^_: shared3.emit2(^f, shared3.Op2.BrIf, -1, done, 1, -1, 54)
+    ^_: shared3.emit2(^f, shared3.Op2.Add, idx, idx, one, 1, 55)
+    ^_: shared3.emit2(^f, shared3.Op2.Br, -1, 0, -1, -1, 56)
+    shared3.end2(^f, 56)
+    shared3.end2(^f, 56)
+    // Missing: Drop tmp
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, idx, -1, -1, 57)
+    ^_: vo_add(^m, f)
+    findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert(findings.len() > 0)
+    assert(vo_has_rule(findings, verify_own.LEAK))
+}
+
+#Test("verify_own_catches_double_drop_and_use_after_move") {
+    { m: ^m, t: t }: vo_module()
+    // Double drop
+    ^f1: vo_fn(^m, "bad_double_drop")
+    a: shared3.slot2(^f1, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "a"), 61)
+    ^_: shared3.emit2(^f1, shared3.Op2.Call, a, t.make_handle, 0, 0, 61)
+    ^_: shared3.emit2(^f1, shared3.Op2.Drop, -1, a, -1, -1, 62)
+    ^_: shared3.emit2(^f1, shared3.Op2.Drop, -1, a, -1, -1, 63)
+    ^_: shared3.emit2(^f1, shared3.Op2.Return, -1, -1, -1, -1, 64)
+    ^_: vo_add(^m, f1)
+
+    // Use after move
+    ^f2: vo_fn(^m, "bad_use_after_move")
+    x: shared3.slot2(^f2, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "x"), 71)
+    y: shared3.slot2(^f2, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "y"), 72)
+    w: shared3.slot2(^f2, t.word, shared3.SlotKind.Temp, -1, 73)
+    ^_: shared3.emit2(^f2, shared3.Op2.Call, x, t.make_handle, 0, 0, 71)
+    ^_: shared3.emit2(^f2, shared3.Op2.Move, y, x, -1, -1, 72)
+    args_start: shared3.args2(^f2, [Int]{x})
+    ^_: shared3.emit2(^f2, shared3.Op2.Call, w, t.read_handle, args_start, 1, 73)
+    ^_: shared3.emit2(^f2, shared3.Op2.Drop, -1, y, -1, -1, 74)
+    ^_: shared3.emit2(^f2, shared3.Op2.Return, -1, -1, -1, -1, 75)
+    ^_: vo_add(^m, f2)
+
+    findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert(vo_has_rule(findings, verify_own.DOUBLE_DROP))
+    assert(vo_has_rule(findings, verify_own.USE_AFTER_MOVE))
+}
+
+#Test("verify_own_accepts_live_flag_conditional_move_and_catches_skew") {
+    { m: ^m, t: t }: vo_module()
+    // Valid conditional move guarded by a live flag.
+    ^f_ok: vo_fn(^m, "ok_conditional_move")
+    cond: shared3.slot2(^f_ok, t.bool, shared3.SlotKind.Param, shared3.intern_name(^m, "cond"), 80)
+    a: shared3.slot2(^f_ok, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "a"), 81)
+    b: shared3.slot2(^f_ok, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "b"), 82)
+    flag: shared3.slot2(^f_ok, t.bool, shared3.SlotKind.Local, shared3.intern_name(^m, "live"), 81)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Call, a, t.make_handle, 0, 0, 81)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Const, flag, 1, -1, -1, 81)
+    shared3.open_if(^f_ok, cond, 82)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Move, b, a, -1, -1, 83)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Const, flag, 0, -1, -1, 83)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Drop, -1, b, -1, -1, 84)
+    shared3.end2(^f_ok, 85)
+    shared3.open_if(^f_ok, flag, 86)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Drop, -1, a, -1, -1, 86)
+    shared3.end2(^f_ok, 87)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Return, -1, -1, -1, -1, 88)
+    ^_: vo_add(^m, f_ok)
+
+    findings_ok: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert_eq(if findings_ok.len() == 0 { "" } else { "{findings_ok[0].rule}: {findings_ok[0].message}" }, "")
+
+    // Broken conditional move: unconditional Drop after partial-branch move.
+    ^f_bad: vo_fn(^m, "bad_conditional_move")
+    cond2: shared3.slot2(^f_bad, t.bool, shared3.SlotKind.Param, shared3.intern_name(^m, "cond"), 90)
+    a2: shared3.slot2(^f_bad, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "a"), 91)
+    b2: shared3.slot2(^f_bad, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "b"), 92)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Call, a2, t.make_handle, 0, 0, 91)
+    shared3.open_if(^f_bad, cond2, 92)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Move, b2, a2, -1, -1, 93)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Drop, -1, b2, -1, -1, 94)
+    shared3.end2(^f_bad, 95)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Drop, -1, a2, -1, -1, 96)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Return, -1, -1, -1, -1, 97)
+    ^_: vo_add(^m, f_bad)
+
+    findings_bad: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert(vo_has_rule(findings_bad, verify_own.BRANCH_SKEW))
+}
+
+#Test("verify_own_task_spawn_takes_the_box_and_owes_the_handle_even_on_stop") {
+    loop symbol in ([String]{"jet_rt_native_task_spawn", "jet_rt_native_group_spawn", "jet_rt_native_group_spawn_joined"}) {
+        { m: ^m, t: t }: vo_module()
+        ^f: vo_fn(^m, "spawn_handoff")
+        word: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 100)
+        env: shared3.slot2(^f, t.handle, shared3.SlotKind.Temp, -1, 100)
+        child: shared3.slot2(^f, t.handle, shared3.SlotKind.Temp, -1, 101)
+        poll: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 101)
+        ^_: shared3.emit2(^f, shared3.Op2.Const, word, 0, -1, -1, 100)
+        ^_: shared3.emit2(^f, shared3.Op2.Call, env, t.make_handle, 0, 0, 100)
+        grouped: symbol != "jet_rt_native_task_spawn"
+        args: if grouped { [Int]{word, word, word, env, word, word, word} } else { [Int]{word, word, env, word, word, word} }
+        start: shared3.args2(^f, args)
+        ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, child, shared3.intern_name(^m, symbol), start, args.len(), 101)
+        ^_: shared3.emit2(^f, shared3.Op2.Call, poll, t.stop_poll, 0, 0, 101)
+        shared3.open_if(^f, poll, 101)
+        drop_at: f.op.len()
+        ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, child, -1, -1, 101)
+        ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 101)
+        shared3.end2(^f, 101)
+        // Controls borrow. Only join or detach consumes the handle.
+        control: shared3.args2(^f, [Int]{child})
+        ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, -1, shared3.intern_name(^m, "jet_rt_native_task_resume"), control, 1, 102)
+        if grouped {
+            join: shared3.args2(^f, [Int]{child, word, word})
+            ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, -1, shared3.intern_name(^m, "jet_rt_native_task_join"), join, 3, 103)
+        } else {
+            ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, -1, shared3.intern_name(^m, "jet_rt_native_task_detach"), control, 1, 103)
+        }
+        ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 104)
+        id: vo_add(^m, f)
+        clean: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        assert_eq(clean.len(), 0)
+        m.functions[id].op[drop_at] = shared3.Op2.Nop
+        broken: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        assert_eq(broken.len(), 1)
+        assert(vo_has_rule(broken, verify_own.LEAK))
+    }
+}
+
+#Test("verify_own_handles_stop_polls_consuming_params_and_unsafe_scopes") {
+    { m: ^m, t: t }: vo_module()
+    // Stop-poll edge after second call: prior value `a` must be dropped on stop
+    // branch, while `b` (the stopped call's dst) is excused.
+    ^f_stop_ok: vo_fn(^m, "stop_poll_ok")
+    a: shared3.slot2(^f_stop_ok, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "a"), 101)
+    b: shared3.slot2(^f_stop_ok, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "b"), 102)
+    p: shared3.slot2(^f_stop_ok, t.bool, shared3.SlotKind.Temp, -1, 102)
+    ^_: shared3.emit2(^f_stop_ok, shared3.Op2.Call, a, t.make_handle, 0, 0, 101)
+    ^_: shared3.emit2(^f_stop_ok, shared3.Op2.Call, b, t.make_handle, 0, 0, 102)
+    ^_: shared3.emit2(^f_stop_ok, shared3.Op2.Call, p, t.stop_poll, 0, 0, 102)
+    shared3.open_if(^f_stop_ok, p, 102)
+    ^_: shared3.emit2(^f_stop_ok, shared3.Op2.Drop, -1, a, -1, -1, 102)
+    ^_: shared3.emit2(^f_stop_ok, shared3.Op2.Return, -1, -1, -1, -1, 102)
+    shared3.end2(^f_stop_ok, 102)
+    // Pass `b` to consuming helper (transfers ownership) and drop `a`.
+    cargs: shared3.args2(^f_stop_ok, [Int]{b})
+    ^_: shared3.emit2(^f_stop_ok, shared3.Op2.Call, -1, t.consume_handle, cargs, 1, 103)
+    ^_: shared3.emit2(^f_stop_ok, shared3.Op2.Drop, -1, a, -1, -1, 104)
+    ^_: shared3.emit2(^f_stop_ok, shared3.Op2.Return, -1, -1, -1, -1, 105)
+    ^_: vo_add(^m, f_stop_ok)
+
+    // `#Raw` sentry scope exempts intentional unsafe ownership manipulation.
+    enter_sym: shared3.intern_name(^m, "jet_rt_sentry_scope_enter")
+    leave_sym: shared3.intern_name(^m, "jet_rt_sentry_scope_leave")
+    ^f_unsafe: vo_fn(^m, "unsafe_scope_exempt")
+    u: shared3.slot2(^f_unsafe, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "u"), 111)
+    ^_: shared3.emit2(^f_unsafe, shared3.Op2.CallRuntime, -1, enter_sym, 0, 0, 110)
+    ^_: shared3.emit2(^f_unsafe, shared3.Op2.Call, u, t.make_handle, 0, 0, 111)
+    ^_: shared3.emit2(^f_unsafe, shared3.Op2.CallRuntime, -1, leave_sym, 0, 0, 112)
+    ^_: shared3.emit2(^f_unsafe, shared3.Op2.Return, -1, -1, -1, -1, 113)
+    ^_: vo_add(^m, f_unsafe)
+
+    findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert_eq(findings.len(), 0)
+}
+
+#Test("verify_own_join_immortal_and_live_accepts_drop_and_catches_leak") {
+    // V1: `join(IMMORTAL, LIVE) -> LIVE` accepts unconditional `Drop` (const-
+    // initialized Int mutated on one branch) and still catches `own.leak` when `Drop` is omitted.
+    { m: ^m, t: t }: vo_module()
+    clone_sym: shared3.intern_name(^m, "jet_rt_int_clone")
+
+    ^f_ok: vo_fn(^m, "immortal_live_ok")
+    cond: shared3.slot2(^f_ok, t.bool, shared3.SlotKind.Param, shared3.intern_name(^m, "cond"), 120)
+    s: shared3.slot2(^f_ok, t.int, shared3.SlotKind.Local, shared3.intern_name(^m, "rhs_variant_index"), 121)
+    tmp: shared3.slot2(^f_ok, t.int, shared3.SlotKind.Temp, -1, 121)
+    owned: shared3.slot2(^f_ok, t.int, shared3.SlotKind.Temp, -1, 122)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Const, tmp, 0, -1, -1, 121)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Move, s, tmp, -1, -1, 121)
+    shared3.open_if(^f_ok, cond, 122)
+    cargs: shared3.args2(^f_ok, [Int]{s})
+    ^_: shared3.emit2(^f_ok, shared3.Op2.CallRuntime, owned, clone_sym, cargs, 1, 122)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Drop, -1, s, -1, -1, 122)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Move, s, owned, -1, -1, 122)
+    shared3.end2(^f_ok, 123)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Drop, -1, s, -1, -1, 124)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Return, -1, -1, -1, -1, 125)
+    ^_: vo_add(^m, f_ok)
+
+    findings_ok: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert_eq(findings_ok.len(), 0)
+
+    ^f_bad: vo_fn(^m, "immortal_live_leak")
+    cond2: shared3.slot2(^f_bad, t.bool, shared3.SlotKind.Param, shared3.intern_name(^m, "cond"), 130)
+    s2: shared3.slot2(^f_bad, t.int, shared3.SlotKind.Local, shared3.intern_name(^m, "rhs_variant_index"), 131)
+    tmp2: shared3.slot2(^f_bad, t.int, shared3.SlotKind.Temp, -1, 131)
+    owned2: shared3.slot2(^f_bad, t.int, shared3.SlotKind.Temp, -1, 132)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Const, tmp2, 0, -1, -1, 131)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Move, s2, tmp2, -1, -1, 131)
+    shared3.open_if(^f_bad, cond2, 132)
+    cargs2: shared3.args2(^f_bad, [Int]{s2})
+    ^_: shared3.emit2(^f_bad, shared3.Op2.CallRuntime, owned2, clone_sym, cargs2, 1, 132)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Drop, -1, s2, -1, -1, 132)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Move, s2, owned2, -1, -1, 132)
+    shared3.end2(^f_bad, 133)
+    // Missing: Drop s2
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Return, -1, -1, -1, -1, 134)
+    ^_: vo_add(^m, f_bad)
+
+    findings_bad: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert(vo_has_rule(findings_bad, verify_own.LEAK))
+}
+
+#Test("verify_own_post_call_cleanup_preserves_stop_poll_and_catches_prior_leak") {
+    // V5: Post-call `Load`/`Drop`/`jet_rt_free` between `Call dst` and `stop_poll`
+    // excuses `dst` while still catching a leaked prior slot on the stop branch.
+    { m: ^m, t: t }: vo_module()
+    t_ptr: shared3.intern_type(^m, "Ptr", shared3.Type2{ty: foundation.TYPE_ID_POINTER, kind: shared3.TypeKind2.Pointer, size: 8, align: 8, class: shared3.Class.Pointer, signed: false, bits: 64, drop: names.name_empty()})
+    free_sym: shared3.intern_name(^m, "jet_rt_free")
+
+    ^f_ok: vo_fn(^m, "post_call_cleanup_ok")
+    a: shared3.slot2(^f_ok, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "a"), 140)
+    arg: shared3.slot2(^f_ok, t.handle, shared3.SlotKind.Temp, -1, 141)
+    lend: shared3.slot2(^f_ok, t.handle, shared3.SlotKind.Temp, -1, 141)
+    cell: shared3.slot2(^f_ok, t_ptr, shared3.SlotKind.Temp, -1, 141)
+    wb: shared3.slot2(^f_ok, t.word, shared3.SlotKind.Temp, -1, 142)
+    bytes: shared3.slot2(^f_ok, t.word, shared3.SlotKind.Temp, -1, 142)
+    align: shared3.slot2(^f_ok, t.word, shared3.SlotKind.Temp, -1, 142)
+    b: shared3.slot2(^f_ok, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "b"), 142)
+    poll: shared3.slot2(^f_ok, t.bool, shared3.SlotKind.Temp, -1, 142)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Call, a, t.make_handle, 0, 0, 140)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Call, arg, t.make_handle, 0, 0, 141)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Call, lend, t.make_handle, 0, 0, 141)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.StackAddress, cell, 8, 8, -1, 141)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Call, b, t.make_handle, 0, 0, 142)
+    // Intervening post-call cleanup ops before stop_poll:
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Load, wb, cell, 0, -1, 142)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Drop, -1, arg, -1, -1, 142)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Const, bytes, 16, -1, -1, 142)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Const, align, 8, -1, -1, 142)
+    fargs: shared3.args2(^f_ok, [Int]{lend, bytes, align})
+    ^_: shared3.emit2(^f_ok, shared3.Op2.CallRuntime, -1, free_sym, fargs, 3, 142)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Call, poll, t.stop_poll, 0, 0, 142)
+    shared3.open_if(^f_ok, poll, 142)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Drop, -1, a, -1, -1, 142)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Return, -1, -1, -1, -1, 142)
+    shared3.end2(^f_ok, 142)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Drop, -1, b, -1, -1, 143)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Drop, -1, a, -1, -1, 144)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Return, -1, -1, -1, -1, 145)
+    ^_: vo_add(^m, f_ok)
+
+    findings_ok: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert_eq(findings_ok.len(), 0)
+
+    // Negative control: prior slot `a` leaked on stop branch is still caught.
+    ^f_bad: vo_fn(^m, "post_call_cleanup_prior_leak")
+    a2: shared3.slot2(^f_bad, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "a"), 150)
+    b2: shared3.slot2(^f_bad, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "b"), 151)
+    poll2: shared3.slot2(^f_bad, t.bool, shared3.SlotKind.Temp, -1, 151)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Call, a2, t.make_handle, 0, 0, 150)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Call, b2, t.make_handle, 0, 0, 151)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Call, poll2, t.stop_poll, 0, 0, 151)
+    shared3.open_if(^f_bad, poll2, 151)
+    // Missing: Drop a2
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Return, -1, -1, -1, -1, 151)
+    shared3.end2(^f_bad, 151)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Drop, -1, b2, -1, -1, 152)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Drop, -1, a2, -1, -1, 153)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Return, -1, -1, -1, -1, 154)
+    ^_: vo_add(^m, f_bad)
+
+    findings_bad: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert(vo_has_rule(findings_bad, verify_own.LEAK))
+}
+
+#Test("verify_own_stack_address_offset_copy_bytes_initializes_root") {
+    // V3: `StackAddress` + `Offset` + `CopyBytes` transitions root aggregate
+    // from UNINIT to LIVE (accepts `Drop`, catches missing `Drop`).
+    { m: ^m, t: t }: vo_module()
+
+    ^f_ok: vo_fn(^m, "offset_init_ok")
+    storage: shared3.slot2(^f_ok, t.box, shared3.SlotKind.Local, shared3.intern_name(^m, "s"), 160)
+    field_addr: shared3.slot2(^f_ok, t.box, shared3.SlotKind.Temp, -1, 160)
+    val: shared3.slot2(^f_ok, t.box, shared3.SlotKind.Temp, -1, 160)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.StackAddress, storage, 16, 8, -1, 160)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Call, val, t.make_box, 0, 0, 160)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Offset, field_addr, storage, 0, -1, 160)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.CopyBytes, -1, field_addr, val, 16, 160)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Drop, -1, storage, -1, -1, 161)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Return, -1, -1, -1, -1, 162)
+    ^_: vo_add(^m, f_ok)
+
+    findings_ok: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert_eq(findings_ok.len(), 0)
+
+    ^f_bad: vo_fn(^m, "offset_init_leak")
+    storage2: shared3.slot2(^f_bad, t.box, shared3.SlotKind.Local, shared3.intern_name(^m, "s"), 170)
+    field_addr2: shared3.slot2(^f_bad, t.box, shared3.SlotKind.Temp, -1, 170)
+    val2: shared3.slot2(^f_bad, t.box, shared3.SlotKind.Temp, -1, 170)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.StackAddress, storage2, 16, 8, -1, 170)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Call, val2, t.make_box, 0, 0, 170)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Offset, field_addr2, storage2, 0, -1, 170)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.CopyBytes, -1, field_addr2, val2, 16, 170)
+    // Missing: Drop storage2
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Return, -1, -1, -1, -1, 171)
+    ^_: vo_add(^m, f_bad)
+
+    findings_bad: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert(vo_has_rule(findings_bad, verify_own.LEAK))
+}
+
+#Test("verify_own_copy_bytes_inline_struct_fixup_preserves_source") {
+    // V4: `CopyBytes` followed by inline struct member fixup preserves `src`,
+    // whereas `CopyBytes` without fixup consumes `src` and catches `own.double_drop`.
+    { m: ^m, t: t }: vo_module()
+    str_clone_sym: shared3.intern_name(^m, "jet_rt_string_clone_into")
+
+    ^f_ok: vo_fn(^m, "inline_fixup_ok")
+    src: shared3.slot2(^f_ok, t.box, shared3.SlotKind.Local, shared3.intern_name(^m, "src"), 180)
+    dst: shared3.slot2(^f_ok, t.box, shared3.SlotKind.Local, shared3.intern_name(^m, "dst"), 181)
+    member_addr: shared3.slot2(^f_ok, t.string, shared3.SlotKind.Temp, -1, 181)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Call, src, t.make_box, 0, 0, 180)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.StackAddress, dst, 16, 8, -1, 181)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.CopyBytes, -1, dst, src, 16, 181)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Offset, member_addr, dst, 0, -1, 181)
+    rargs: shared3.args2(^f_ok, [Int]{member_addr, member_addr})
+    ^_: shared3.emit2(^f_ok, shared3.Op2.CallRuntime, -1, str_clone_sym, rargs, 2, 181)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Drop, -1, dst, -1, -1, 182)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Drop, -1, src, -1, -1, 183)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Return, -1, -1, -1, -1, 184)
+    ^_: vo_add(^m, f_ok)
+
+    findings_ok: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert_eq(findings_ok.len(), 0)
+
+    ^f_bad: vo_fn(^m, "missing_fixup_double_drop")
+    src2: shared3.slot2(^f_bad, t.box, shared3.SlotKind.Local, shared3.intern_name(^m, "src"), 190)
+    dst2: shared3.slot2(^f_bad, t.box, shared3.SlotKind.Local, shared3.intern_name(^m, "dst"), 191)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Call, src2, t.make_box, 0, 0, 190)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.StackAddress, dst2, 16, 8, -1, 191)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.CopyBytes, -1, dst2, src2, 16, 191)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Drop, -1, dst2, -1, -1, 192)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Drop, -1, src2, -1, -1, 193)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Return, -1, -1, -1, -1, 194)
+    ^_: vo_add(^m, f_bad)
+
+    findings_bad: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert(vo_has_rule(findings_bad, verify_own.DOUBLE_DROP))
+}
+
+#Test("verify_own_box_hand_over_free_vs_clone_has_zero_skew") {
+    // V8: `ir_box_hand_over` (`Load` + `jet_rt_free` on unique vs `clone` + `Drop`
+    // on shared) promotes `payload` to `LIVE` on both branches with zero skew.
+    { m: ^m, t: t }: vo_module()
+    unique_sym: shared3.intern_name(^m, "jet_rt_block_unique")
+    free_sym: shared3.intern_name(^m, "jet_rt_free")
+    clone_sym: shared3.intern_name(^m, "jet_rt_int_clone")
+
+    ^f: vo_fn(^m, "box_hand_over_ok")
+    boxed: shared3.slot2(^f, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "boxed"), 200)
+    payload: shared3.slot2(^f, t.int, shared3.SlotKind.Local, shared3.intern_name(^m, "payload"), 201)
+    sole: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 202)
+    bytes: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 203)
+    align: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 203)
+    copied: shared3.slot2(^f, t.int, shared3.SlotKind.Temp, -1, 204)
+    ^_: shared3.emit2(^f, shared3.Op2.Call, boxed, t.make_handle, 0, 0, 200)
+    ^_: shared3.emit2(^f, shared3.Op2.Load, payload, boxed, 0, -1, 201)
+    uargs: shared3.args2(^f, [Int]{boxed})
+    ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, sole, unique_sym, uargs, 1, 202)
+    shared3.open_if(^f, sole, 202)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, bytes, 8, -1, -1, 203)
+    ^_: shared3.emit2(^f, shared3.Op2.Const, align, 8, -1, -1, 203)
+    fargs: shared3.args2(^f, [Int]{boxed, bytes, align})
+    ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, -1, free_sym, fargs, 3, 203)
+    shared3.else2(^f, 204)
+    cargs: shared3.args2(^f, [Int]{payload})
+    ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, copied, clone_sym, cargs, 1, 204)
+    ^_: shared3.emit2(^f, shared3.Op2.Move, payload, copied, -1, -1, 204)
+    ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, boxed, -1, -1, 205)
+    shared3.end2(^f, 206)
+    ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, payload, -1, -1, 207)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 208)
+    ^_: vo_add(^m, f)
+
+    findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert_eq(findings.len(), 0)
+}
+
+#Test("verify_own_memo_entry_free_only_transfers_undropped_loads") {
+    // test.reset drops the key and value before freeing the entry. A
+    // missing value drop must still leak, and a second one must be caught.
+    loop drops in 0..<3 {
+        { m: ^m, t: t }: vo_module()
+        free_sym: shared3.intern_name(^m, "jet_rt_free")
+        ^f: vo_fn(^m, "drain_entry")
+        f.param_count = 1
+        entry: shared3.slot2(^f, t.word, shared3.SlotKind.Param, shared3.intern_name(^m, "entry"), 1)
+        key: shared3.slot2(^f, t.int, shared3.SlotKind.Temp, -1, 1)
+        value: shared3.slot2(^f, t.int, shared3.SlotKind.Temp, -1, 1)
+        bytes: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+        align: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+        ^_: shared3.emit2(^f, shared3.Op2.Const, bytes, 16, -1, -1, 1)
+        ^_: shared3.emit2(^f, shared3.Op2.Const, align, 8, -1, -1, 1)
+        ^_: shared3.emit2(^f, shared3.Op2.Load, key, entry, 0, -1, 2)
+        ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, key, -1, -1, 2)
+        ^_: shared3.emit2(^f, shared3.Op2.Load, value, entry, 8, -1, 3)
+        loop _ in 0..<drops {
+            ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, value, -1, -1, 3)
+        }
+        args: shared3.args2(^f, [Int]{entry, bytes, align})
+        ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, -1, free_sym, args, 3, 4)
+        ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 5)
+        ^_: vo_add(^m, f)
+
+        findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        if drops == 0 {
+            assert(vo_has_rule(findings, verify_own.LEAK))
+        } else if drops == 1 {
+            assert_eq(findings.len(), 0)
+        } else {
+            assert(vo_has_rule(findings, verify_own.DOUBLE_DROP))
+        }
+    }
+}
+
+#Test("verify_own_loop_join_edge_word_guards_multi_break") {
+    // V13: `ir_loop_join` `edge == k` multi-break guard accepts guarded `Drop`
+    // and still catches unguarded `own.branch_skew`.
+    { m: ^m, t: t }: vo_module()
+
+    ^f_ok: vo_fn(^m, "loop_edge_ok")
+    c1: shared3.slot2(^f_ok, t.bool, shared3.SlotKind.Param, shared3.intern_name(^m, "c1"), 210)
+    c2: shared3.slot2(^f_ok, t.bool, shared3.SlotKind.Param, shared3.intern_name(^m, "c2"), 210)
+    a: shared3.slot2(^f_ok, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "a"), 211)
+    edge: shared3.slot2(^f_ok, t.word, shared3.SlotKind.Temp, -1, 211)
+    live: shared3.slot2(^f_ok, t.bool, shared3.SlotKind.Temp, -1, 215)
+    k1: shared3.slot2(^f_ok, t.word, shared3.SlotKind.Temp, -1, 215)
+    t1: shared3.slot2(^f_ok, t.bool, shared3.SlotKind.Temp, -1, 215)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Call, a, t.make_handle, 0, 0, 211)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Const, edge, 0, -1, -1, 211)
+    ^_: shared3.open2(^f_ok, shared3.Op2.Block, 212)
+    ^_: shared3.open2(^f_ok, shared3.Op2.Loop, 212)
+    shared3.open_if(^f_ok, c1, 213)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Drop, -1, a, -1, -1, 213)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Const, edge, 1, -1, -1, 213)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Br, -1, 2, -1, -1, 213)
+    shared3.end2(^f_ok, 213)
+    shared3.open_if(^f_ok, c2, 214)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Const, edge, 2, -1, -1, 214)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Br, -1, 2, -1, -1, 214)
+    shared3.end2(^f_ok, 214)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Br, -1, 1, -1, -1, 214)
+    shared3.end2(^f_ok, 214)
+    shared3.end2(^f_ok, 214)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Const, live, 1, -1, -1, 215)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Const, k1, 1, -1, -1, 215)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Eq, t1, edge, k1, -1, 215)
+    shared3.open_if(^f_ok, t1, 215)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Const, live, 0, -1, -1, 215)
+    shared3.end2(^f_ok, 215)
+    shared3.open_if(^f_ok, live, 216)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Drop, -1, a, -1, -1, 216)
+    shared3.end2(^f_ok, 216)
+    ^_: shared3.emit2(^f_ok, shared3.Op2.Return, -1, -1, -1, -1, 217)
+    ^_: vo_add(^m, f_ok)
+
+    findings_ok: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert_eq(findings_ok.len(), 0)
+
+    ^f_bad: vo_fn(^m, "loop_edge_skew")
+    c1b: shared3.slot2(^f_bad, t.bool, shared3.SlotKind.Param, shared3.intern_name(^m, "c1"), 220)
+    c2b: shared3.slot2(^f_bad, t.bool, shared3.SlotKind.Param, shared3.intern_name(^m, "c2"), 220)
+    a2: shared3.slot2(^f_bad, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "a"), 221)
+    edge2: shared3.slot2(^f_bad, t.word, shared3.SlotKind.Temp, -1, 221)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Call, a2, t.make_handle, 0, 0, 221)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Const, edge2, 0, -1, -1, 221)
+    ^_: shared3.open2(^f_bad, shared3.Op2.Block, 222)
+    ^_: shared3.open2(^f_bad, shared3.Op2.Loop, 222)
+    shared3.open_if(^f_bad, c1b, 223)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Drop, -1, a2, -1, -1, 223)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Const, edge2, 1, -1, -1, 223)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Br, -1, 2, -1, -1, 223)
+    shared3.end2(^f_bad, 223)
+    shared3.open_if(^f_bad, c2b, 224)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Const, edge2, 2, -1, -1, 224)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Br, -1, 2, -1, -1, 224)
+    shared3.end2(^f_bad, 224)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Br, -1, 1, -1, -1, 224)
+    shared3.end2(^f_bad, 224)
+    shared3.end2(^f_bad, 224)
+    // Unguarded drop after multi-break loop must fire own.branch_skew.
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Drop, -1, a2, -1, -1, 225)
+    ^_: shared3.emit2(^f_bad, shared3.Op2.Return, -1, -1, -1, -1, 226)
+    ^_: vo_add(^m, f_bad)
+
+    findings_bad: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert(vo_has_rule(findings_bad, verify_own.BRANCH_SKEW))
+}
+
+#Test("verify_own_frame_into_borrowed_vs_init_into_live_and_stop_poll") {
+    // V7 + V5: `*_frame_into` yields BORROWED (0 leaks), while `*_into` yields
+    // LIVE (excused on stop poll, catches missing Drop on continuing path).
+    { m: ^m, t: t }: vo_module()
+    frame_sym: shared3.intern_name(^m, "jet_rt_text_trim_frame_into")
+    concat_sym: shared3.intern_name(^m, "jet_rt_string_concat_into")
+    hello_key: shared3.intern_text(^m, "hello")
+
+    ^f_view: vo_fn(^m, "frame_into_view_ok")
+    src: shared3.slot2(^f_view, t.string, shared3.SlotKind.Temp, -1, 230)
+    view: shared3.slot2(^f_view, t.string, shared3.SlotKind.Temp, -1, 231)
+    ^_: shared3.emit2(^f_view, shared3.Op2.ConstText, src, hello_key, -1, -1, 230)
+    ^_: shared3.emit2(^f_view, shared3.Op2.StackAddress, view, 24, 8, -1, 231)
+    vargs: shared3.args2(^f_view, [Int]{view, src})
+    ^_: shared3.emit2(^f_view, shared3.Op2.CallRuntime, -1, frame_sym, vargs, 2, 231)
+    ^_: shared3.emit2(^f_view, shared3.Op2.Return, -1, -1, -1, -1, 232)
+    ^_: vo_add(^m, f_view)
+
+    ^f_into_ok: vo_fn(^m, "init_into_stop_ok")
+    src2: shared3.slot2(^f_into_ok, t.string, shared3.SlotKind.Temp, -1, 240)
+    out: shared3.slot2(^f_into_ok, t.string, shared3.SlotKind.Temp, -1, 241)
+    poll: shared3.slot2(^f_into_ok, t.bool, shared3.SlotKind.Temp, -1, 241)
+    ^_: shared3.emit2(^f_into_ok, shared3.Op2.ConstText, src2, hello_key, -1, -1, 240)
+    ^_: shared3.emit2(^f_into_ok, shared3.Op2.StackAddress, out, 24, 8, -1, 241)
+    cargs: shared3.args2(^f_into_ok, [Int]{out, src2, src2})
+    ^_: shared3.emit2(^f_into_ok, shared3.Op2.CallRuntime, -1, concat_sym, cargs, 3, 241)
+    ^_: shared3.emit2(^f_into_ok, shared3.Op2.Call, poll, t.stop_poll, 0, 0, 241)
+    shared3.open_if(^f_into_ok, poll, 241)
+    ^_: shared3.emit2(^f_into_ok, shared3.Op2.Return, -1, -1, -1, -1, 241)
+    shared3.end2(^f_into_ok, 241)
+    ^_: shared3.emit2(^f_into_ok, shared3.Op2.Drop, -1, out, -1, -1, 242)
+    ^_: shared3.emit2(^f_into_ok, shared3.Op2.Return, -1, -1, -1, -1, 243)
+    ^_: vo_add(^m, f_into_ok)
+
+    findings_ok: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert_eq(findings_ok.len(), 0)
+
+    ^f_into_leak: vo_fn(^m, "init_into_leak")
+    src3: shared3.slot2(^f_into_leak, t.string, shared3.SlotKind.Temp, -1, 250)
+    out2: shared3.slot2(^f_into_leak, t.string, shared3.SlotKind.Temp, -1, 251)
+    ^_: shared3.emit2(^f_into_leak, shared3.Op2.ConstText, src3, hello_key, -1, -1, 250)
+    ^_: shared3.emit2(^f_into_leak, shared3.Op2.StackAddress, out2, 24, 8, -1, 251)
+    cargs2: shared3.args2(^f_into_leak, [Int]{out2, src3, src3})
+    ^_: shared3.emit2(^f_into_leak, shared3.Op2.CallRuntime, -1, concat_sym, cargs2, 3, 251)
+    // Missing: Drop out2
+    ^_: shared3.emit2(^f_into_leak, shared3.Op2.Return, -1, -1, -1, -1, 252)
+    ^_: vo_add(^m, f_into_leak)
+
+    findings_bad: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+    assert(vo_has_rule(findings_bad, verify_own.LEAK))
+}
+
+#Test("inline options own the clones of two borrowed integers through buffer allocation") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "options", "test:options", "", "options.jet", 1))
+    span: foundation.Span{start: 0, end: 0}
+    int_row: shared3.type_row2(^m, foundation.TYPE_ID_INT) ?? panic("missing Int row")
+    option: shared3.type_make2(^m, p, foundation.TypeView.Option{inner: foundation.TYPE_ID_INT})
+    list: shared3.type_make2(^m, p, foundation.TypeView.List{element: option})
+    ^items: [Int]{}
+    loop name in [String]{"line", "column"} {
+        local: checked_mod.user_local(name, span, foundation.TYPE_ID_INT)
+        param: shared3.new_slot(^b, int_row, shared3.SlotKind.Param, shared3.intern_name(^m, name))
+        shared3.bind_alias(^b, local, param)
+        read: shared3.node2(^m, p, ^b, foundation.TYPE_ID_INT, foundation.NodeKind.Local{local: local}, span)
+        items.push(shared3.node2(^m, p, ^b, option, foundation.NodeKind.Present{value: read}, span))
+    }
+    literal: shared3.node2(^m, p, ^b, list, foundation.NodeKind.ListLit{values: items}, span)
+    value: shared3.expr2(^m, p, ^b, literal)
+    assert_eq(b.error, "")
+    shared3.release3(m, ^b, value)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    ^checked: false
+    loop at in 0..<b.f.op.len() {
+        if b.f.op[at] != .CallRuntime || shared3.name_at(m, b.f.a[at]) != "jet_rt_alloc_value" { skip }
+        assert(b.f.op[at + 2] == .If)
+        ^drops: 0
+        loop edge in at + 3..<b.f.c[at + 2] {
+            if b.f.op[edge] != .Drop { skip }
+            assert(m.types[b.f.slot_type[b.f.a[edge]]].option_word)
+            drops += 1
+        }
+        assert_eq(drops, 2)
+        checked = true
+    }
+    assert(checked)
+    m.functions.push(b.f.move())
+    assert_eq(shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single()).len(), 0)
+}
+
+#Test("slice bounds keep the computed end alive through conversion of the start") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "bounds", "test:bounds", "", "bounds.jet", 1))
+    span: foundation.Span{start: 0, end: 0}
+    // Both bounds require owned Int construction, not inline constants.
+    start: shared3.node2(^m, p, ^b, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 9223372036854775806, width: None}, span)
+    end: shared3.node2(^m, p, ^b, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 9223372036854775807, width: None}, span)
+    bounds: build_expr.slice_bounds(^m, p, ^b, start, end, None, false, span)
+    assert_eq(b.error, "")
+    assert_eq(bounds.len(), 3)
+    assert_eq(b.statement_guards.len(), 0)
+    ^converted: 0
+    loop at in 0..<b.f.op.len() {
+        if b.f.op[at] != .CallRuntime || shared3.name_at(m, b.f.a[at]) != "jet_int_owned_to_i64" { skip }
+        assert(b.f.op[at + 2] == .If)
+        ^drops: 0
+        loop edge in at + 3..<b.f.c[at + 2] {
+            if b.f.op[edge] == .Drop { drops += 1 }
+        }
+        assert_eq(drops, 2 - converted)
+        converted += 1
+    }
+    assert_eq(converted, 2)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    m.functions.push(b.f.move())
+    assert_eq(shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single()).len(), 0)
+}
+
+#Test("taking a boxed list guards the shared copy and the unique transfer separately") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "take", "test:take", "", "take.jet", 1))
+    span: foundation.Span{start: 0, end: 0}
+    list: shared3.type_make2(^m, p, foundation.TypeView.List{element: foundation.TYPE_ID_STRING})
+    option: shared3.type_make2(^m, p, foundation.TypeView.Option{inner: list})
+    row: shared3.value_type2(^m, p, list) ?? panic("missing List row")
+    empty: shared3.node2(^m, p, ^b, list, foundation.NodeKind.ListLit{values: [Int]{}}, span)
+    present: shared3.node2(^m, p, ^b, option, foundation.NodeKind.Present{value: empty}, span)
+    boxed: shared3.expr2(^m, p, ^b, present)
+    assert_eq(b.error, "")
+    value: shared3.box_take(^m, p, ^b, boxed, 0, row)
+    assert_eq(b.error, "")
+    shared3.release3(m, ^b, value)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    m.functions.push(b.f.move())
+    assert_eq(shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single()).len(), 0)
+}
+
+#Test("a stopped closure construction drops completed captures but never a partial box") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "capture", "test:capture", "", "capture.jet", 1))
+    span: foundation.Span{start: 0, end: 0}
+    row: shared3.value_type2(^m, p, foundation.TYPE_ID_STRING) ?? panic("missing String row")
+    ^captures: [foundation.TCapture]{}
+    loop name in [String]{"key", "value"} {
+        local: checked_mod.user_local(name, span, foundation.TYPE_ID_STRING)
+        param: shared3.new_slot(^b, row, shared3.SlotKind.Param, shared3.intern_name(^m, name))
+        shared3.bind_alias(^b, local, param)
+        captures.push(foundation.TCapture{source: name, local: local, ty: foundation.TYPE_ID_STRING})
+    }
+    signature: shared3.type_make2(^m, p, foundation.TypeView.Fn{params: [foundation.TypeID]{}, ret: foundation.TYPE_ID_BOOL, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    body: shared3.node2(^m, p, ^b, foundation.TYPE_ID_BOOL, foundation.NodeKind.BoolLit{value: true}, span)
+    lambda: foundation.Lambda2{
+        executable: body_mod.LambdaBody2.Expr{value: body},
+        source_span: span,
+        frame_schedule: None,
+        frame_schedule_derivation: None,
+        capture_facts: foundation.TCaptureFacts{escapes: false, needs_fn_mut: false, mutable: [String]{}, cloned: [String]{"key", "value"}, frozen: [String]{}, materialized: [String]{}, moved: [String]{}, lent: [Int]{}},
+        failure_carrier: foundation.TFailureCarrier.Infallible,
+        effects: foundation.TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [declarations_mod.TEffectSpan]{}},
+        host_param_conventions: None,
+        source_params: [String]{},
+        source_param_symbols: [foundation.SymbolID]{},
+        param_types: [foundation.TypeID]{},
+        ret: foundation.TYPE_ID_BOOL,
+        is_move: false,
+        boxed: true,
+        rc: false,
+        captures: captures,
+        materialized_captures: [String]{},
+        frozen_captures: [String]{},
+        uses_stack_sentry: false,
+    }
+    boxed: shared3.lambda_box(^m, p, ^b, signature, lambda, false, span)
+    assert_eq(b.error, "")
+    assert_eq(b.statement_guards.len(), 0)
+    ^clones: 0
+    ^boxes: 0
+    loop at in 0..<b.f.op.len() {
+        if b.f.op[at] != .CallRuntime { skip }
+        symbol: shared3.name_at(m, b.f.a[at])
+        if symbol != "jet_rt_string_clone_into" && symbol != "jet_rt_alloc" { skip }
+        assert(b.f.op[at + 2] == .If)
+        ^drops: 0
+        loop edge in at + 3..<b.f.c[at + 2] {
+            if b.f.op[edge] != .Drop { skip }
+            assert_eq(b.f.slot_type[b.f.a[edge]], row)
+            drops += 1
+        }
+        assert_eq(drops, clones)
+        if symbol == "jet_rt_alloc" {
+            assert_eq(clones, 2)
+            boxes += 1
+        } else { clones += 1 }
+    }
+    assert_eq(boxes, 1)
+    shared3.release3(m, ^b, boxed)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    m.functions.push(b.f.move())
+    assert_eq(shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single()).len(), 0)
+}
+
+#Test("verify_own_disarmed_close_is_unreachable_but_rearmed_and_unknown_are_checked") {
+    loop mode in 0..<5 {
+        { m: ^m, t: t }: vo_module()
+        ^f: vo_fn(^m, "forward")
+        h: shared3.slot2(^f, t.handle, shared3.SlotKind.Param, -1, 1)
+        armed: shared3.slot2(^f, t.word, shared3.SlotKind.Param, -1, 1)
+        cell: shared3.slot2(^f, t.word, shared3.SlotKind.Param, -1, 1)
+        f.param_moved.push(true)
+        f.param_moved.push(false)
+        f.param_moved.push(false)
+        zero: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+        live: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+        args: shared3.args2(^f, [Int]{h})
+        if mode != 2 { _: shared3.emit2(^f, shared3.Op2.Const, armed, 0, -1, -1, 1) }
+        if mode != 3 { _: shared3.emit2(^f, shared3.Op2.Call, -1, t.consume_handle, args, 1, 2) }
+        if mode == 1 { _: shared3.emit2(^f, shared3.Op2.Const, armed, 1, -1, -1, 3) }
+        if mode == 4 { _: shared3.emit2(^f, shared3.Op2.Load, armed, cell, 0, -1, 3) }
+        _: shared3.emit2(^f, shared3.Op2.Const, zero, 0, -1, -1, 4)
+        _: shared3.emit2(^f, shared3.Op2.Ne, live, armed, zero, -1, 4)
+        shared3.open_if(^f, live, 5)
+        _: shared3.emit2(^f, shared3.Op2.Call, -1, t.consume_handle, args, 1, 5)
+        shared3.end2(^f, 5)
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 6)
+        _: vo_add(^m, f)
+        findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        if mode == 0 {
+            assert_eq(findings.len(), 0)
+        } else if mode == 3 {
+            assert(vo_has_rule(findings, verify_own.LEAK))
+        } else {
+            assert(vo_has_rule(findings, verify_own.USE_AFTER_MOVE))
+        }
+    }
+}
+
+#Test("verify_own_box_writeback_lends_only_the_address_in_the_original_cell") {
+    loop mode in 0..<8 {
+        { m: ^m, t: t }: vo_module()
+        m.types[t.handle].clone = shared3.name_of(^m, shared3.box_share())
+        ^helper: shared3.function_new(^m, "unique", "#box.unique<OwnedHandle>", "", "vo.jet", 1)
+        helper.result = t.handle
+        p: shared3.slot2(^helper, t.handle, shared3.SlotKind.Param, -1, 1)
+        _: shared3.emit2(^helper, shared3.Op2.Return, -1, p, -1, -1, 1)
+        unique: vo_add(^m, helper)
+        ^f: vo_fn(^m, "window")
+        cell: shared3.slot2(^f, t.word, shared3.SlotKind.Param, -1, 1)
+        box: shared3.slot2(^f, t.handle, shared3.SlotKind.Temp, -1, 1)
+        result: shared3.slot2(^f, t.handle, shared3.SlotKind.Temp, -1, 1)
+        stopped: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+        tag: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+        field: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+        _: shared3.emit2(^f, shared3.Op2.Load, box, cell, 0, -1, 1)
+        args: shared3.args2(^f, [Int]{box})
+        _: shared3.emit2(^f, shared3.Op2.Call, result, unique, args, 1, 2)
+        if mode != 6 {
+            _: shared3.emit2(^f, shared3.Op2.Call, stopped, t.stop_poll, 0, 0, 2)
+            shared3.open_if(^f, stopped, 2)
+            _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 2)
+            shared3.end2(^f, 2)
+        }
+        _: shared3.emit2(^f, shared3.Op2.Move, box, result, -1, -1, 3)
+        if mode != 4 {
+            _: shared3.emit2(^f, shared3.Op2.Store, -1, cell, if mode == 1 { 8 } else { 0 }, box, 4)
+        }
+        if mode == 5 { _: shared3.emit2(^f, shared3.Op2.Store, -1, cell, 0, cell, 4) }
+        if mode == 7 {
+            size: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+            _: shared3.emit2(^f, shared3.Op2.Const, size, 8, -1, -1, 4)
+            release: shared3.args2(^f, [Int]{cell, size, size})
+            _: shared3.emit2(^f, shared3.Op2.CallRuntime, -1, shared3.intern_name(^m, "jet_rt_free"), release, 3, 4)
+        }
+        _: shared3.emit2(^f, shared3.Op2.Load, tag, box, 0, -1, 5)
+        _: shared3.emit2(^f, shared3.Op2.Offset, field, box, 8, -1, 5)
+        _: shared3.emit2(^f, shared3.Op2.Store, -1, box, 0, tag, 5)
+        if mode == 2 { _: shared3.emit2(^f, shared3.Op2.Drop, -1, box, -1, -1, 6) }
+        if mode == 3 { _: shared3.emit2(^f, shared3.Op2.Call, -1, t.consume_handle, args, 1, 6) }
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 7)
+        _: vo_add(^m, f)
+        findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        if mode == 0 || mode == 6 {
+            assert_eq(findings.len(), 0)
+        } else if mode == 2 {
+            assert(vo_has_rule(findings, verify_own.DOUBLE_DROP))
+        } else if mode == 4 {
+            assert(vo_has_rule(findings, verify_own.LEAK))
+        } else {
+            assert(vo_has_rule(findings, verify_own.USE_AFTER_MOVE))
+        }
+    }
+}
+
+#Test("verify_own_full_header_reset_after_drop_rejoins_a_live_list") {
+    loop mode in 0..<4 {
+        { m: ^m, t: t }: vo_module()
+        ^f: vo_fn(^m, "clear_list")
+        cond: shared3.slot2(^f, t.bool, shared3.SlotKind.Param, -1, 1)
+        header: shared3.slot2(^f, t.list, shared3.SlotKind.Local, -1, 1)
+        zero: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+        _: shared3.emit2(^f, shared3.Op2.Call, header, t.make_list, 0, 0, 1)
+        _: shared3.emit2(^f, shared3.Op2.Const, zero, 0, -1, -1, 2)
+        shared3.open_if(^f, cond, 3)
+        _: shared3.emit2(^f, shared3.Op2.Drop, -1, header, -1, -1, 3)
+        _: shared3.emit2(^f, shared3.Op2.Store, -1, header, 0, zero, 4)
+        _: shared3.emit2(^f, shared3.Op2.Store, -1, header, 8, zero, 4)
+        if mode != 1 { _: shared3.emit2(^f, shared3.Op2.Store, -1, header, 16, zero, 4) }
+        shared3.end2(^f, 5)
+        if mode != 2 { _: shared3.emit2(^f, shared3.Op2.Drop, -1, header, -1, -1, 6) }
+        if mode == 3 { _: shared3.emit2(^f, shared3.Op2.Drop, -1, header, -1, -1, 7) }
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 8)
+        _: vo_add(^m, f)
+        findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        if mode == 0 {
+            assert_eq(findings.len(), 0)
+        } else if mode == 1 {
+            assert(vo_has_rule(findings, verify_own.USE_AFTER_MOVE))
+            assert(vo_has_rule(findings, verify_own.BRANCH_SKEW))
+        } else if mode == 2 {
+            assert(vo_has_rule(findings, verify_own.LEAK))
+        } else {
+            assert(vo_has_rule(findings, verify_own.DOUBLE_DROP))
+        }
+    }
+}
+
+#Test("verify_own_retired_buffer_header_must_be_fully_reinitialized") {
+    loop mode in 0..<3 {
+        { m: ^m, t: t }: vo_module()
+        free: shared3.intern_name(^m, "jet_rt_free")
+        key: "#drop<OwnedList>"
+        m.types[t.list].drop = shared3.name_of(^m, key)
+        ^glue: shared3.function_new(^m, "drop_list", key, "", "vo.jet", 1)
+        param: shared3.slot2(^glue, t.list, shared3.SlotKind.Param, -1, 1)
+        buffer: shared3.slot2(^glue, t.word, shared3.SlotKind.Temp, -1, 1)
+        width: shared3.slot2(^glue, t.word, shared3.SlotKind.Temp, -1, 1)
+        _: shared3.emit2(^glue, shared3.Op2.Const, width, 8, -1, -1, 1)
+        _: shared3.emit2(^glue, shared3.Op2.Load, buffer, param, 16, -1, 1)
+        release: shared3.args2(^glue, [Int]{buffer, width, width})
+        _: shared3.emit2(^glue, shared3.Op2.CallRuntime, -1, free, release, 3, 1)
+        _: shared3.emit2(^glue, shared3.Op2.Return, -1, -1, -1, -1, 1)
+        _: vo_add(^m, glue)
+
+        ^f: vo_fn(^m, "retire")
+        header: shared3.slot2(^f, t.list, shared3.SlotKind.Temp, -1, 1)
+        zero: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+        data: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+        _: shared3.emit2(^f, shared3.Op2.Call, header, t.make_list, 0, 0, 1)
+        _: shared3.emit2(^f, shared3.Op2.Const, zero, 0, -1, -1, 2)
+        size: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+        _: shared3.emit2(^f, shared3.Op2.Const, size, 8, -1, -1, 2)
+        _: shared3.emit2(^f, shared3.Op2.Load, data, header, 16, -1, 3)
+        args: shared3.args2(^f, [Int]{data, size, size})
+        _: shared3.emit2(^f, shared3.Op2.CallRuntime, -1, free, args, 3, 3)
+        if mode == 2 {
+            stopped: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+            _: shared3.emit2(^f, shared3.Op2.Call, stopped, t.stop_poll, 0, 0, 3)
+            shared3.open_if(^f, stopped, 3)
+            _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 3)
+            shared3.end2(^f, 3)
+        }
+        _: shared3.emit2(^f, shared3.Op2.Store, -1, header, 0, zero, 4)
+        _: shared3.emit2(^f, shared3.Op2.Store, -1, header, 8, zero, 4)
+        _: shared3.emit2(^f, shared3.Op2.Store, -1, header, 16, if mode == 1 { data } else { zero }, 4)
+        _: shared3.emit2(^f, shared3.Op2.Drop, -1, header, -1, -1, 5)
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 6)
+        _: vo_add(^m, f)
+        findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        if mode == 1 {
+            assert(vo_has_rule(findings, verify_own.USE_AFTER_MOVE))
+        } else {
+            assert_eq(findings.len(), 0)
+        }
+    }
+}
+
+#Test("verify_own_fresh_box_payload_initialization_is_not_pointer_replacement") {
+    loop mode in 0..<5 {
+        { m: ^m, t: t }: vo_module()
+        if mode != 4 { m.types[t.handle].clone = shared3.name_of(^m, shared3.box_share()) }
+        ^f: vo_fn(^m, "box_text")
+        source: shared3.slot2(^f, t.word, shared3.SlotKind.Param, -1, 1)
+        bytes: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+        align: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
+        box: shared3.slot2(^f, t.handle, shared3.SlotKind.Temp, -1, 1)
+        _: shared3.emit2(^f, shared3.Op2.Const, bytes, 24, -1, -1, 1)
+        _: shared3.emit2(^f, shared3.Op2.Const, align, 8, -1, -1, 1)
+        args: shared3.args2(^f, [Int]{bytes, align})
+        _: shared3.emit2(^f, shared3.Op2.CallRuntime, box, shared3.intern_name(^m, "jet_rt_alloc"), args, 2, 2)
+        if mode == 3 { _: shared3.emit2(^f, shared3.Op2.Store, -1, box, 0, bytes, 2) }
+        _: shared3.emit2(^f, shared3.Op2.CopyBytes, -1, box, source, 24, 3)
+        if mode == 1 { _: shared3.emit2(^f, shared3.Op2.CopyBytes, -1, box, source, 24, 4) }
+        if mode != 2 { _: shared3.emit2(^f, shared3.Op2.Drop, -1, box, -1, -1, 5) }
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 6)
+        _: vo_add(^m, f)
+        findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        if mode == 0 {
+            assert_eq(findings.len(), 0)
+        } else if mode == 2 {
+            assert(vo_has_rule(findings, verify_own.LEAK))
+        } else {
+            assert(vo_has_rule(findings, verify_own.OVERWRITE))
+        }
+    }
+}

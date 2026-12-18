@@ -1,0 +1,40 @@
+// The engine's date and time functions answer as SQLite does, and a call
+// of a function the engine does not have fails with its "no such function"
+// error. Each expected line is SQLite's own answer to the same SELECT.
+use db: core.db
+
+run: fn() {
+    c: db.open("dates.db")
+    row: (c.query_one(SQL{SELECT
+        date('2024-02-29', '+1 year') AS a,
+        datetime('2024-01-31', '+1 month') AS b,
+        date('2023-02-31') AS c,
+        time('13:45:30.1234', 'subsec') AS d,
+        datetime(1700000000, 'unixepoch') AS e,
+        datetime(1700000000.5, 'unixepoch', 'subsec') AS f,
+        datetime('2024-06-01 10:00+05:30') AS g,
+        date('2024-03-15', 'start of month', '+1 month', '-1 day') AS h,
+        date('2024-03-15', 'weekday 0') AS i,
+        datetime('2024-03-15 10:00', '+0001-02-03 04:05') AS j,
+        datetime('2024-03-15 10:00', '-01:30') AS k,
+        date('-0044-03-15', '+10 days') AS l,
+        CAST(julianday('2024-02-29 18:00') AS TEXT) AS m,
+        CAST(unixepoch('2024-02-29 18:00') AS TEXT) AS n,
+        CAST(unixepoch('1970-01-01 00:00:01.25', 'subsec') AS TEXT) AS o,
+        strftime('%Y-%m-%d %H:%M:%f %j %W %w %u %s %p %I %e %k %l %F %R %T %S %%', '2024-02-29 13:45:30.25') AS p,
+        strftime('%J', '2024-02-29 18:00') AS q,
+        coalesce(strftime('%Q', '2024-02-29'), 'NULL') AS r,
+        timediff('2024-03-15 12:00', '2023-01-31 06:30:15.5') AS s,
+        timediff('2023-01-31', '2024-03-15') AS t,
+        coalesce(date('bogus'), 'NULL') AS u,
+        coalesce(datetime('9999-12-31', '+1 day'), 'NULL') AS v,
+        datetime('2024-03-15 10:00:00', '+1.5 days', 'start of day', '+90 minutes') AS w,
+        CAST(julianday('now') > 2460000 AS TEXT) AS x,
+        CAST(length(current_date) = 10 AND length(current_time) = 8 AND length(current_timestamp) = 19 AS TEXT) AS y,
+        date(2460370.5) AS z}) !! panic("dates: {err:Debug}")) ?? panic("the SELECT reads one row")
+    loop name in [String]{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z"} {
+        print("{name}: {db.row_text(row, name) !! "?"}")
+    }
+    if c.query(SQL{SELECT nosuch(1) AS v}) == .Err(failure) { print("nosuch: {failure.message()}") } else { print("nosuch: ran") }
+    _: c.close()
+}

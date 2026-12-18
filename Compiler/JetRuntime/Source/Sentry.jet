@@ -32,7 +32,39 @@
 // hand their addresses out again.
 SENTRY_RUNTIME_EXIT_CODE: EXIT_RUNTIME_PANIC
 
-SENTRY_ROOT_BYTES: I64{208}
+// Process208..272: appended live-heap Treap index and lock-free revoke epoch:
+// revokeEpoch208 liveRoot216 liveFree224 liveOverlap232 indexedData240
+// indexedLen248 prng256 liveCount264. SentryTests resets 40..168 directly;
+// sentry_index_sync detects that reset from heapList len/data and clears
+// the index while bumping revokeEpoch.
+SENTRY_ROOT_BYTES: I64{272}
+
+SENTRY_REVOKE_EPOCH: I64{208}
+
+SENTRY_LIVE_ROOT: I64{216}
+
+SENTRY_LIVE_FREE: I64{224}
+
+SENTRY_LIVE_OVERLAP: I64{232}
+
+SENTRY_INDEXED_HEAP_DATA: I64{240}
+
+SENTRY_INDEXED_HEAP_LEN: I64{248}
+
+SENTRY_PRNG_STATE: I64{256}
+
+SENTRY_LIVE_COUNT: I64{264}
+
+// Live Treap node (48 bytes, fits in 64-byte slab class):
+// [begin 0][limit 8][heap_row_at 16][left 24][right 32][prio 40].
+SENTRY_NODE_BYTES: I64{48}
+
+// Per-thread/fiber 4-slot lock-free MRU live-range cache in unused TCB slots
+// @864..@967 (before STACK_TCB_LIMIT @1024): 4 rows of [epoch 0][begin 8]
+// [limit 16], then round-robin victim cursor at @960.
+SENTRY_TCB_CACHE: I64{864}
+
+SENTRY_TCB_CACHE_NEXT: I64{960}
 
 // The events an actor row keeps (a power of two), and the row's words.
 SENTRY_SYNC_KEPT: I64{16}
@@ -43,8 +75,10 @@ SENTRY_ACTOR_WORDS: I64{20}
 SENTRY_PARK_SLOTS: I64{256}
 
 // Raw access modes: a read checks that its bytes were written, a write
-// marks them written, a release ends the storage, and a copy source moves
-// bytes whether or not they were written.
+// marks them written, a release ends the storage, a copy source moves
+// bytes whether or not they were written, and a read-write foreign edge
+// checks that bytes were written while also enforcing exclusive-lend and
+// write-race checks.
 SENTRY_MODE_READ: I64{0}
 
 SENTRY_MODE_WRITE: I64{1}
@@ -53,21 +87,320 @@ SENTRY_MODE_RELEASE: I64{2}
 
 SENTRY_MODE_COPY: I64{3}
 
+SENTRY_MODE_READ_WRITE: I64{4}
+
 ^sentry_root: I64{0}
 
 // Nonzero under the hardened profile; read without the lock by every
 // synchronization hook, so a build without it pays one load and branch.
 ^sentry_watch: I64{0}
 
-// runtime-init: 4 when sentry_root
-#Export(c) jet_rt_sentry_init: fn() {
+#[Export(c), Startup(4, if_linked: [sentry_root])]
+priv jet_rt_sentry_init: fn() {
     if (sentry_root != I64{0}) {
         return
     }
+    alloc_check_own_enter()
     root: jet_rt_alloc(SENTRY_ROOT_BYTES, I64{8})
-    #Unsafe("runtime-init runs before any other thread exists") { sentry_root = root }
+    alloc_check_own_leave()
+    #Raw("runtime-init runs before any other thread exists") { sentry_root = root }
     thread_zero(sentry_root, SENTRY_ROOT_BYTES)
     sync_store(wrapping(sentry_root + I64{24}), I64{1})
+    sync_store(wrapping(sentry_root + SENTRY_REVOKE_EPOCH), I64{1})
+    sync_store(wrapping(sentry_root + SENTRY_PRNG_STATE), I64{-7046029254386353131})
+}
+
+// Publishes a new revocation epoch with a full atomic barrier so no thread's
+// lock-free TCB cache can validate a range after it was quarantined, unmapped,
+// or expired. Runs under sentry_root mutex.
+priv sentry_bump_epoch: fn() {
+    ^_: sync_add(wrapping(sentry_root + SENTRY_REVOKE_EPOCH), I64{1})
+}
+
+priv sentry_next_prio: fn() -> I64 {
+    ^x: sync_load(wrapping(sentry_root + SENTRY_PRNG_STATE))
+    if (x == I64{0}) { x = I64{-7046029254386353131} }
+    x = x ~ (x << I64{13})
+    x = x ~ ((x >> I64{7}) & I64{144115188075855871})
+    x = x ~ (x << I64{17})
+    sync_store(wrapping(sentry_root + SENTRY_PRNG_STATE), x)
+    x
+}
+
+priv sentry_node_alloc: fn(begin: I64, limit: I64, row_at: I64) -> I64 {
+    free_head: wrapping(sentry_root + SENTRY_LIVE_FREE)
+    ^node: sync_load(free_head)
+    if (node != I64{0}) {
+        sync_store(free_head, sync_load(node))
+    } else {
+        alloc_check_own_enter()
+        node = jet_rt_alloc_try(SENTRY_NODE_BYTES, I64{8})
+        alloc_check_own_leave()
+        if (node == I64{0}) { return I64{0} }
+    }
+    sync_store(node, begin)
+    sync_store(wrapping(node + I64{8}), limit)
+    sync_store(wrapping(node + I64{16}), row_at)
+    sync_store(wrapping(node + I64{24}), I64{0})
+    sync_store(wrapping(node + I64{32}), I64{0})
+    sync_store(wrapping(node + I64{40}), sentry_next_prio())
+    node
+}
+
+priv sentry_node_recycle: fn(node: I64) {
+    if (node == I64{0}) { return }
+    free_head: wrapping(sentry_root + SENTRY_LIVE_FREE)
+    sync_store(node, sync_load(free_head))
+    sync_store(free_head, node)
+}
+
+priv sentry_treap_recycle_all: fn(node: I64) {
+    if (node == I64{0}) { return }
+    left: sync_load(wrapping(node + I64{24}))
+    right: sync_load(wrapping(node + I64{32}))
+    sentry_treap_recycle_all(left)
+    sentry_treap_recycle_all(right)
+    sentry_node_recycle(node)
+}
+
+priv sentry_live_clear: fn() {
+    root: sync_load(wrapping(sentry_root + SENTRY_LIVE_ROOT))
+    if (root != I64{0}) {
+        sentry_treap_recycle_all(root)
+        sync_store(wrapping(sentry_root + SENTRY_LIVE_ROOT), I64{0})
+    }
+    sync_store(wrapping(sentry_root + SENTRY_LIVE_OVERLAP), I64{0})
+    sync_store(wrapping(sentry_root + SENTRY_LIVE_COUNT), I64{0})
+    sync_store(wrapping(sentry_root + SENTRY_INDEXED_HEAP_DATA), I64{0})
+    sync_store(wrapping(sentry_root + SENTRY_INDEXED_HEAP_LEN), I64{0})
+}
+
+// Detects external heapList resets (SentryTests sentry_test_reset).
+// Runs under sentry_root mutex.
+priv sentry_index_sync: fn() {
+    heap: wrapping(sentry_root + I64{40})
+    h_len: sync_load(heap)
+    h_data: sync_load(wrapping(heap + I64{16}))
+    idx_len: sync_load(wrapping(sentry_root + SENTRY_INDEXED_HEAP_LEN))
+    idx_data: sync_load(wrapping(sentry_root + SENTRY_INDEXED_HEAP_DATA))
+    if (h_len < idx_len || (h_len == I64{0} && idx_len != I64{0}) || (idx_len != I64{0} && h_len == idx_len && h_data != idx_data)) {
+        sentry_live_clear()
+        sentry_bump_epoch()
+    }
+}
+
+priv sentry_index_record_heap: fn() {
+    heap: wrapping(sentry_root + I64{40})
+    sync_store(wrapping(sentry_root + SENTRY_INDEXED_HEAP_LEN), sync_load(heap))
+    sync_store(wrapping(sentry_root + SENTRY_INDEXED_HEAP_DATA), sync_load(wrapping(heap + I64{16})))
+}
+
+// Merges two treaps where every begin in `a` is unsigned-before every begin in `b`.
+priv sentry_treap_merge: fn(a: I64, b: I64) -> I64 {
+    if (a == I64{0}) { return b }
+    if (b == I64{0}) { return a }
+    if (sync_load(wrapping(a + I64{40})) > sync_load(wrapping(b + I64{40}))) {
+        sync_store(wrapping(a + I64{32}), sentry_treap_merge(sync_load(wrapping(a + I64{32})), b))
+        return a
+    }
+    sync_store(wrapping(b + I64{24}), sentry_treap_merge(a, sync_load(wrapping(b + I64{24}))))
+    b
+}
+
+// Inserts `node` (whose begin is strictly disjoint from all nodes in `root`)
+// into `root`, returning the new root.
+priv sentry_treap_insert: fn(root: I64, node: I64) -> I64 {
+    if (root == I64{0}) { return node }
+    if (sync_load(wrapping(node + I64{40})) > sync_load(wrapping(root + I64{40}))) {
+        // Split `root` at `node.begin` into left (< begin) and right (>= begin).
+        key: sync_load(node)
+        ^left_root: I64{0}
+        ^right_root: I64{0}
+        ^left_tail: I64{0}
+        ^right_tail: I64{0}
+        ^cur: root
+        loop cur != I64{0} {
+            if world_unsigned_before(sync_load(cur), key) {
+                next: sync_load(wrapping(cur + I64{32}))
+                sync_store(wrapping(cur + I64{32}), I64{0})
+                if (left_tail == I64{0}) { left_root = cur } else { sync_store(wrapping(left_tail + I64{32}), cur) }
+                left_tail = cur
+                cur = next
+            } else {
+                next: sync_load(wrapping(cur + I64{24}))
+                sync_store(wrapping(cur + I64{24}), I64{0})
+                if (right_tail == I64{0}) { right_root = cur } else { sync_store(wrapping(right_tail + I64{24}), cur) }
+                right_tail = cur
+                cur = next
+            }
+        }
+        sync_store(wrapping(node + I64{24}), left_root)
+        sync_store(wrapping(node + I64{32}), right_root)
+        return node
+    }
+    if world_unsigned_before(sync_load(node), sync_load(root)) {
+        sync_store(wrapping(root + I64{24}), sentry_treap_insert(sync_load(wrapping(root + I64{24})), node))
+    } else {
+        sync_store(wrapping(root + I64{32}), sentry_treap_insert(sync_load(wrapping(root + I64{32})), node))
+    }
+    root
+}
+
+// Inserts live heap range [begin, limit) at `row_at` into the disjoint live
+// Treap; flips SENTRY_LIVE_OVERLAP to 1 if it overlaps an existing live range
+// or if node allocation fails. Runs under sentry_root mutex.
+priv sentry_live_insert: fn(begin: I64, limit: I64, row_at: I64) {
+    if (sync_load(wrapping(sentry_root + SENTRY_LIVE_OVERLAP)) != I64{0}) {
+        return
+    }
+    // Find predecessor (largest node.begin <= begin) and successor (smallest node.begin > begin).
+    ^cur: sync_load(wrapping(sentry_root + SENTRY_LIVE_ROOT))
+    ^pred: I64{0}
+    ^succ: I64{0}
+    loop cur != I64{0} {
+        cb: sync_load(cur)
+        if !world_unsigned_before(begin, cb) {
+            pred = cur
+            cur = sync_load(wrapping(cur + I64{32}))
+        } else {
+            succ = cur
+            cur = sync_load(wrapping(cur + I64{24}))
+        }
+    }
+    if (pred != I64{0} && (sync_load(pred) == begin || world_unsigned_before(begin, sync_load(wrapping(pred + I64{8}))))) {
+        sync_store(wrapping(sentry_root + SENTRY_LIVE_OVERLAP), I64{1})
+        return
+    }
+    if (succ != I64{0} && world_unsigned_before(sync_load(succ), limit)) {
+        sync_store(wrapping(sentry_root + SENTRY_LIVE_OVERLAP), I64{1})
+        return
+    }
+    node: sentry_node_alloc(begin, limit, row_at)
+    if (node == I64{0}) {
+        sync_store(wrapping(sentry_root + SENTRY_LIVE_OVERLAP), I64{1})
+        return
+    }
+    new_root: sentry_treap_insert(sync_load(wrapping(sentry_root + SENTRY_LIVE_ROOT)), node)
+    sync_store(wrapping(sentry_root + SENTRY_LIVE_ROOT), new_root)
+    sync_store(wrapping(sentry_root + SENTRY_LIVE_COUNT), wrapping(sync_load(wrapping(sentry_root + SENTRY_LIVE_COUNT)) + I64{1}))
+}
+
+// Iterative O(log N) lookup: returns the live Treap node covering [start, end)
+// (when !overflow and SENTRY_LIVE_OVERLAP == 0), or 0. Runs under mutex.
+priv sentry_live_covers: fn(start: I64, end: I64) -> I64 {
+    ^node: sync_load(wrapping(sentry_root + SENTRY_LIVE_ROOT))
+    ^best: I64{0}
+    loop node != I64{0} {
+        if !world_unsigned_before(start, sync_load(node)) {
+            best = node
+            node = sync_load(wrapping(node + I64{32}))
+        } else {
+            node = sync_load(wrapping(node + I64{24}))
+        }
+    }
+    if (best != I64{0} && !world_unsigned_before(sync_load(wrapping(best + I64{8})), end)) {
+        return best
+    }
+    I64{0}
+}
+
+// O(log N) removal of exact `start` from the live Treap; returns its
+// heap_row_at word offset, or -1 if not present. Runs under mutex.
+priv sentry_live_remove: fn(start: I64) -> I64 {
+    ^parent: I64{0}
+    ^is_right: false
+    ^cur: sync_load(wrapping(sentry_root + SENTRY_LIVE_ROOT))
+    loop cur != I64{0} {
+        cb: sync_load(cur)
+        if (cb == start) {
+            row_at: sync_load(wrapping(cur + I64{16}))
+            merged: sentry_treap_merge(sync_load(wrapping(cur + I64{24})), sync_load(wrapping(cur + I64{32})))
+            if (parent == I64{0}) {
+                sync_store(wrapping(sentry_root + SENTRY_LIVE_ROOT), merged)
+            } else if is_right {
+                sync_store(wrapping(parent + I64{32}), merged)
+            } else {
+                sync_store(wrapping(parent + I64{24}), merged)
+            }
+            sentry_node_recycle(cur)
+            sync_store(wrapping(sentry_root + SENTRY_LIVE_COUNT), wrapping(sync_load(wrapping(sentry_root + SENTRY_LIVE_COUNT)) - I64{1}))
+            return row_at
+        }
+        parent = cur
+        if world_unsigned_before(start, cb) {
+            is_right = false
+            cur = sync_load(wrapping(cur + I64{24}))
+        } else {
+            is_right = true
+            cur = sync_load(wrapping(cur + I64{32}))
+        }
+    }
+    I64{-1}
+}
+
+// Rebuilds the live Treap from heapList after bulk mutations (unmap /
+// quarantine_owner). Runs under sentry_root mutex.
+priv sentry_live_rebuild: fn() {
+    sentry_live_clear()
+    heap: wrapping(sentry_root + I64{40})
+    data_value: sync_load(wrapping(heap + I64{16}))
+    ^at: I64{0}
+    loop at < sync_load(heap) {
+        row: wrapping(data_value + at * I64{8})
+        if (sync_load(wrapping(row + I64{16})) != I64{0}) {
+            begin: sync_load(row)
+            limit: sentry_range_end(begin, sync_load(wrapping(row + I64{8})))
+            sentry_live_insert(begin, limit, at)
+        }
+        at += I64{5}
+    }
+    sentry_index_record_heap()
+}
+
+// Checks this thread/fiber's 4-slot lock-free TCB cache for a live range
+// stamped with `epoch` covering [start, end).
+priv sentry_tcb_cache_hit: fn(base: I64, epoch: I64, start: I64, end: I64) -> Bool {
+    s0: wrapping(base + SENTRY_TCB_CACHE)
+    if (sync_load(s0) == epoch && !world_unsigned_before(start, sync_load(wrapping(s0 + I64{8}))) && !world_unsigned_before(sync_load(wrapping(s0 + I64{16})), end)) {
+        return true
+    }
+    s1: wrapping(base + wrapping(SENTRY_TCB_CACHE + I64{24}))
+    if (sync_load(s1) == epoch && !world_unsigned_before(start, sync_load(wrapping(s1 + I64{8}))) && !world_unsigned_before(sync_load(wrapping(s1 + I64{16})), end)) {
+        return true
+    }
+    s2: wrapping(base + wrapping(SENTRY_TCB_CACHE + I64{48}))
+    if (sync_load(s2) == epoch && !world_unsigned_before(start, sync_load(wrapping(s2 + I64{8}))) && !world_unsigned_before(sync_load(wrapping(s2 + I64{16})), end)) {
+        return true
+    }
+    s3: wrapping(base + wrapping(SENTRY_TCB_CACHE + I64{72}))
+    sync_load(s3) == epoch && !world_unsigned_before(start, sync_load(wrapping(s3 + I64{8}))) && !world_unsigned_before(sync_load(wrapping(s3 + I64{16})), end)
+}
+
+priv sentry_tcb_cache_put: fn(base: I64, epoch: I64, begin: I64, limit: I64) {
+    next_cell: wrapping(base + SENTRY_TCB_CACHE_NEXT)
+    idx: sync_load(next_cell) & I64{3}
+    sync_store(next_cell, wrapping(idx + I64{1}) & I64{3})
+    slot: wrapping(base + wrapping(SENTRY_TCB_CACHE + wrapping(idx * I64{24})))
+    sync_store(slot, epoch)
+    sync_store(wrapping(slot + I64{8}), begin)
+    sync_store(wrapping(slot + I64{16}), limit)
+}
+
+// The leak witness (Alloc.jet alloc_check_witness_walk) hides sentry_root
+// while scanning writable segments so sentry's bookkeeping tables do not
+// keep leaked user allocations reachable.
+sentry_witness_hide: fn() -> I64 {
+    saved: sentry_root
+    #Raw("the leak witness runs once every task has ended and puts sentry_root back right after the segment scan") {
+        sentry_root = I64{0}
+    }
+    saved
+}
+
+sentry_witness_restore: fn(saved: I64) {
+    #Raw("restores sentry_root taken by sentry_witness_hide") {
+        sentry_root = saved
+    }
 }
 
 sentry_available: fn() -> Bool {
@@ -76,7 +409,7 @@ sentry_available: fn() -> Bool {
 
 #Export(c) jet_rt_sentry_set_hardened: fn(enabled: I64) {
     ^_: sync_swap(wrapping(sentry_root + I64{8}), enabled)
-    #Unsafe("the entry sets it before the program starts any task; every later access only reads it") { sentry_watch = enabled }
+    #Raw("the entry sets it before the program starts any task; every later access only reads it") { sentry_watch = enabled }
 }
 
 // A synchronization event the running task takes part in (a spawn, a task's
@@ -124,6 +457,7 @@ sentry_actor_row: fn(actor: I64) -> I64 {
     found: sentry_actor_find(actor)
     if (found != I64{0}) { return found }
     table: wrapping(sentry_root + I64{168})
+    alloc_check_own_enter()
     scheduler_words_push(table, actor)
     scheduler_words_push(table, sync_load(wrapping(sentry_root + I64{160})))
     ^at: I64{2}
@@ -131,6 +465,7 @@ sentry_actor_row: fn(actor: I64) -> I64 {
         scheduler_words_push(table, I64{0})
         at += I64{1}
     }
+    alloc_check_own_leave()
     wrapping(sync_load(wrapping(table + I64{16})) + wrapping(sync_load(table) - SENTRY_ACTOR_WORDS) * I64{8})
 }
 
@@ -217,7 +552,9 @@ sentry_sequence: fn() -> I64 {
 sentry_stack: fn() -> I64 {
     ^stack: sync_load(wrapping(thread_base() + I64{184}))
     if (stack == I64{0}) {
+        alloc_check_own_enter()
         stack = jet_rt_alloc(I64{24}, I64{8})
+        alloc_check_own_leave()
         thread_zero(stack, I64{24})
         sync_store(wrapping(thread_base() + I64{184}), stack)
     }
@@ -226,6 +563,7 @@ sentry_stack: fn() -> I64 {
 
 #Export(c) jet_rt_sentry_frame_enter: fn() -> I64 {
     if !sentry_available() { return I64{0} }
+    alloc_check_own_enter()
     frame: jet_rt_alloc(I64{32}, I64{8})
     thread_zero(frame, I64{32})
     sync_mutex_lock(sentry_root)
@@ -234,6 +572,7 @@ sentry_stack: fn() -> I64 {
     scheduler_words_push(wrapping(sentry_root + I64{88}), frame)
     sync_mutex_unlock(sentry_root)
     scheduler_words_push(sentry_stack(), frame)
+    alloc_check_own_leave()
     frame
 }
 
@@ -266,9 +605,11 @@ sentry_expire: fn(start: I64, length: I64, sequence: I64) {
         }
         at += I64{3}
     }
+    alloc_check_own_enter()
     scheduler_words_push(header, start)
     scheduler_words_push(header, length)
     scheduler_words_push(header, sequence)
+    alloc_check_own_leave()
 }
 
 #Export(c) jet_rt_sentry_frame_leave: fn(frame: I64) {
@@ -312,6 +653,7 @@ sentry_expire: fn(start: I64, length: I64, sequence: I64) {
         at += I64{1}
     }
     sentry_lends_end(sync_load(frame), I64{0}, I64{0})
+    sentry_bump_epoch()
     sync_mutex_unlock(sentry_root)
     capacity: sync_load(wrapping(header + I64{8}))
     if (capacity != I64{0}) { jet_rt_free(rows, capacity * I64{8}, I64{8}) }
@@ -350,20 +692,26 @@ sentry_register: fn(owner: I64, frame: I64, start: I64, bytes: I64) {
     }
     length: if (bytes == I64{0}) { I64{1} } else { bytes }
     sync_mutex_lock(sentry_root)
+    sentry_index_sync()
     sequence: sentry_sequence()
     if (frame == I64{0}) {
         heap: wrapping(sentry_root + I64{40})
+        row_at: sync_load(heap)
+        alloc_check_own_enter()
         scheduler_words_push(heap, start)
         scheduler_words_push(heap, length)
         scheduler_words_push(heap, I64{1})
         scheduler_words_push(heap, owner)
         scheduler_words_push(heap, sequence)
+        alloc_check_own_leave()
+        sentry_live_insert(start, sentry_range_end(start, length), row_at)
+        sentry_index_record_heap()
     } else {
         header: wrapping(frame + I64{8})
-        data: sync_load(wrapping(header + I64{16}))
+        buf_data: sync_load(wrapping(header + I64{16}))
         ^at: I64{0}
         loop at < sync_load(header) {
-            row: wrapping(data + at * I64{8})
+            row: wrapping(buf_data + at * I64{8})
             if (sync_load(row) == start && sync_load(wrapping(row + I64{8})) == length) {
                 sync_store(wrapping(row + I64{16}), sequence)
                 sync_mutex_unlock(sentry_root)
@@ -371,9 +719,11 @@ sentry_register: fn(owner: I64, frame: I64, start: I64, bytes: I64) {
             }
             at += I64{3}
         }
+        alloc_check_own_enter()
         scheduler_words_push(header, start)
         scheduler_words_push(header, length)
         scheduler_words_push(header, sequence)
+        alloc_check_own_leave()
     }
     sync_mutex_unlock(sentry_root)
 }
@@ -393,17 +743,21 @@ sentry_register: fn(owner: I64, frame: I64, start: I64, bytes: I64) {
     }
     granules: wrapping(bytes + I64{7}) >> I64{3}
     size: granules * I64{40}
+    alloc_check_own_enter()
     shadow: jet_rt_alloc_try(size, I64{8})
+    alloc_check_own_leave()
     if (shadow == I64{0}) {
         return
     }
     thread_zero(shadow, size)
     sync_mutex_lock(sentry_root)
     rows: wrapping(sentry_root + I64{112})
+    alloc_check_own_enter()
     scheduler_words_push(rows, start)
     scheduler_words_push(rows, bytes)
     scheduler_words_push(rows, shadow)
     scheduler_words_push(rows, size)
+    alloc_check_own_leave()
     sync_mutex_unlock(sentry_root)
 }
 
@@ -496,15 +850,22 @@ sentry_shadow_mark: fn(row: I64, start: I64, end: I64) {
         return
     }
     sync_mutex_lock(sentry_root)
+    sentry_index_sync()
     header: wrapping(sentry_root + I64{40})
     data_value: sync_load(wrapping(header + I64{16}))
+    ^changed: false
     ^at: I64{0}
     loop at < sync_load(header) {
         row: wrapping(data_value + at * I64{8})
-        if (sync_load(wrapping(row + I64{24})) == owner) {
+        if (sync_load(wrapping(row + I64{24})) == owner && sync_load(wrapping(row + I64{16})) != I64{0}) {
             sync_store(wrapping(row + I64{16}), I64{0})
+            changed = true
         }
         at += I64{5}
+    }
+    if changed {
+        sentry_live_rebuild()
+        sentry_bump_epoch()
     }
     sync_mutex_unlock(sentry_root)
 }
@@ -515,17 +876,29 @@ sentry_shadow_mark: fn(row: I64, start: I64, end: I64) {
     }
     sentry_shadow_drop(start, sentry_range_end(start, I64{1}))
     sync_mutex_lock(sentry_root)
+    sentry_index_sync()
     heap: wrapping(sentry_root + I64{40})
     data_value: sync_load(wrapping(heap + I64{16}))
     ^poisoned: false
-    ^at: I64{0}
-    loop at < sync_load(heap) {
-        row: data_value + at * I64{8}
-        if (sync_load(row) == start && sync_load(wrapping(row + I64{16})) != I64{0}) {
-            sync_store(wrapping(row + I64{16}), I64{0})
-            poisoned = true
+    if (sync_load(wrapping(sentry_root + SENTRY_LIVE_OVERLAP)) == I64{0}) {
+        row_at: sentry_live_remove(start)
+        if (row_at >= I64{0}) {
+            row: wrapping(data_value + row_at * I64{8})
+            if (sync_load(row) == start && sync_load(wrapping(row + I64{16})) != I64{0}) {
+                sync_store(wrapping(row + I64{16}), I64{0})
+                poisoned = true
+            }
         }
-        at += I64{5}
+    } else {
+        ^at: I64{0}
+        loop at < sync_load(heap) {
+            row: data_value + at * I64{8}
+            if (sync_load(row) == start && sync_load(wrapping(row + I64{16})) != I64{0}) {
+                sync_store(wrapping(row + I64{16}), I64{0})
+                poisoned = true
+            }
+            at += I64{5}
+        }
     }
     live: wrapping(sentry_root + I64{88})
     frames: sync_load(wrapping(live + I64{16}))
@@ -533,7 +906,7 @@ sentry_shadow_mark: fn(row: I64, start: I64, end: I64) {
     loop index < sync_load(live) {
         header: wrapping(sync_load(wrapping(frames + index * I64{8})) + I64{8})
         rows: sync_load(wrapping(header + I64{16}))
-        at = I64{0}
+        ^at: I64{0}
         loop at < sync_load(header) {
             row: rows + at * I64{8}
             if (sync_load(row) == start) {
@@ -545,7 +918,8 @@ sentry_shadow_mark: fn(row: I64, start: I64, end: I64) {
         index += I64{1}
     }
     if poisoned {
-        at = I64{0}
+        sentry_bump_epoch()
+        ^at: I64{0}
         loop at < bytes {
             trap_put(wrapping(start + at), I64{221})
             at += I64{1}
@@ -570,7 +944,9 @@ sentry_shadow_mark: fn(row: I64, start: I64, end: I64) {
     }
     ^ring: sync_load(wrapping(sentry_root + I64{192}))
     if (ring == I64{0}) {
+        alloc_check_own_enter()
         made: jet_rt_alloc_try(SENTRY_PARK_SLOTS * I64{24}, I64{8})
+        alloc_check_own_leave()
         if (made != I64{0}) { thread_zero(made, SENTRY_PARK_SLOTS * I64{24}) }
         sync_mutex_lock(sentry_root)
         ring = sync_load(wrapping(sentry_root + I64{192}))
@@ -618,7 +994,9 @@ sentry_shadow_mark: fn(row: I64, start: I64, end: I64) {
     end: sentry_range_end(start, bytes)
     sentry_shadow_drop(start, end)
     sync_mutex_lock(sentry_root)
+    sentry_index_sync()
     heap: wrapping(sentry_root + I64{40})
+    ^changed: false
     ^at: I64{0}
     loop at < sync_load(heap) {
         row: wrapping(sync_load(wrapping(heap + I64{16})) + at * I64{8})
@@ -629,6 +1007,7 @@ sentry_shadow_mark: fn(row: I64, start: I64, end: I64) {
             at += I64{5}
             skip
         }
+        changed = true
         head: world_unsigned_before(begin, start)
         tail: world_unsigned_before(end, limit)
         if !head && !tail {
@@ -640,17 +1019,23 @@ sentry_shadow_mark: fn(row: I64, start: I64, end: I64) {
             if tail {
                 owner: sync_load(wrapping(row + I64{24}))
                 sequence: sync_load(wrapping(row + I64{32}))
+                alloc_check_own_enter()
                 scheduler_words_push(heap, end)
                 scheduler_words_push(heap, wrapping(limit - end))
                 scheduler_words_push(heap, I64{1})
                 scheduler_words_push(heap, owner)
                 scheduler_words_push(heap, sequence)
+                alloc_check_own_leave()
             }
         } else {
             sync_store(row, end)
             sync_store(wrapping(row + I64{8}), wrapping(limit - end))
         }
         at += I64{5}
+    }
+    if changed {
+        sentry_live_rebuild()
+        sentry_bump_epoch()
     }
     sync_mutex_unlock(sentry_root)
 }
@@ -672,17 +1057,67 @@ sentry_range_end: fn(start: I64, length: I64) -> I64 {
 }
 
 sentry_classify: fn(start: I64, bytes: I64, alignment: I64, strict: I64) -> I64 {
-    if (sync_load(wrapping(thread_base() + I64{128})) == I64{0}) { return I64{0} }
+    base: thread_base()
+    if (sync_load(wrapping(base + I64{128})) == I64{0}) { return I64{0} }
     length: if (bytes == I64{0}) { I64{1} } else { bytes }
     align: if (alignment == I64{0}) { I64{1} } else { alignment }
     end: wrapping(start + length)
     overflow: world_unsigned_before(end, start)
+    // Lock-free O(1) fast path: if this thread's 4-slot MRU cache holds a live
+    // range stamped with the current revoke epoch covering [start, end), the
+    // access is live without taking sentry_root's mutex.
+    if !overflow {
+        epoch: sync_load(wrapping(sentry_root + SENTRY_REVOKE_EPOCH))
+        if (epoch != I64{0} && (sync_load(wrapping(sentry_root + I64{40})) != I64{0} || sync_load(wrapping(sentry_root + I64{88})) != I64{0})) {
+            if sentry_tcb_cache_hit(base, epoch, start, end) {
+                return if (sentry_remainder(start, align) != I64{0}) { I64{3} } else { I64{0} }
+            }
+        }
+    }
     ^live: false
     ^starts_live: false
     ^expired: I64{0}
     ^newest: I64{0}
     ^live_newest: I64{0}
     sync_mutex_lock(sentry_root)
+    sentry_index_sync()
+    // O(log N) live-heap fast path (when live heap ranges are pairwise disjoint).
+    if (!overflow && sync_load(wrapping(sentry_root + SENTRY_LIVE_OVERLAP)) == I64{0}) {
+        hit: sentry_live_covers(start, end)
+        if (hit != I64{0}) {
+            hit_begin: sync_load(hit)
+            hit_limit: sync_load(wrapping(hit + I64{8}))
+            epoch: sync_load(wrapping(sentry_root + SENTRY_REVOKE_EPOCH))
+            sync_mutex_unlock(sentry_root)
+            sentry_tcb_cache_put(base, epoch, hit_begin, hit_limit)
+            return if (sentry_remainder(start, align) != I64{0}) { I64{3} } else { I64{0} }
+        }
+        // Check live stack frames before falling back to fault classification.
+        frames_fast: wrapping(sentry_root + I64{88})
+        frame_count: sync_load(frames_fast)
+        if (frame_count != I64{0}) {
+            entries_fast: sync_load(wrapping(frames_fast + I64{16}))
+            ^fidx: I64{0}
+            loop fidx < frame_count {
+                rows_fast: wrapping(sync_load(wrapping(entries_fast + fidx * I64{8})) + I64{8})
+                data_fast: sync_load(wrapping(rows_fast + I64{16}))
+                ^fat: I64{0}
+                loop fat < sync_load(rows_fast) {
+                    frow: wrapping(data_fast + fat * I64{8})
+                    fbegin: sync_load(frow)
+                    flimit: sentry_range_end(fbegin, sync_load(wrapping(frow + I64{8})))
+                    if (!world_unsigned_before(start, fbegin) && !world_unsigned_before(flimit, end)) {
+                        epoch: sync_load(wrapping(sentry_root + SENTRY_REVOKE_EPOCH))
+                        sync_mutex_unlock(sentry_root)
+                        sentry_tcb_cache_put(base, epoch, fbegin, flimit)
+                        return if (sentry_remainder(start, align) != I64{0}) { I64{3} } else { I64{0} }
+                    }
+                    fat += I64{3}
+                }
+                fidx += I64{1}
+            }
+        }
+    }
     header: wrapping(sentry_root + I64{40})
     data_value: sync_load(wrapping(header + I64{16}))
     ^at: I64{0}
@@ -814,11 +1249,13 @@ sentry_checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
     actor: sentry_actor()
     sync_mutex_lock(sentry_root)
     lends: wrapping(sentry_root + I64{136})
+    alloc_check_own_enter()
     scheduler_words_push(lends, start)
     scheduler_words_push(lends, sentry_range_end(start, if (bytes == I64{0}) { I64{1} } else { bytes }))
     scheduler_words_push(lends, actor)
     scheduler_words_push(lends, id)
     scheduler_words_push(lends, depth)
+    alloc_check_own_leave()
     sync_mutex_unlock(sentry_root)
     start
 }
@@ -838,13 +1275,15 @@ sentry_checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
 }
 
 // A raw pointer handed to the foreign function `operation` of the foreign
-// component `component`, which may read and write `bytes` bytes through it.
+// component `component`, which accesses `bytes` bytes through it in `mode`
+// (SENTRY_MODE_WRITE for an output buffer C initializes, or
+// SENTRY_MODE_READ_WRITE when C may read as well as write).
 // The check is not strict, since the pointer may name storage the
 // component owns; storage the sentry knows must be live, unlent and not
-// raced, and the component's writes leave its bytes written.
-#Export(c) jet_rt_sentry_foreign: fn(start: I64, bytes: I64, alignment: I64, operation: I64, operation_len: I64, component: I64, component_len: I64, site: I64, site_file: I64, site_file_len: I64) -> I64 {
+// raced, and a read-write edge requires its bytes written before C runs.
+#Export(c) jet_rt_sentry_foreign: fn(start: I64, bytes: I64, alignment: I64, operation: I64, operation_len: I64, component: I64, component_len: I64, site: I64, site_file: I64, site_file_len: I64, mode: I64) -> I64 {
     if (start == I64{0} || bytes <= I64{0} || sync_load(wrapping(thread_base() + I64{128})) == I64{0}) { return start }
-    fault: sentry_guard(start, bytes, alignment, I64{0}, SENTRY_MODE_WRITE)
+    fault: sentry_guard(start, bytes, alignment, I64{0}, mode)
     if (fault != I64{0}) {
         fenced: sync_load(wrapping(sentry_root + I64{8})) != I64{0}
         sentry_stop(fault, start, alignment, rt_text_copy(component, component_len), fenced, rt_text_copy(operation, operation_len), site, site_file, site_file_len)
@@ -894,7 +1333,7 @@ sentry_watch_access: fn(start: I64, bytes: I64, mode: I64) -> I64 {
 // sentry_watch_access by task `actor`.
 sentry_watch_as: fn(start: I64, bytes: I64, mode: I64, actor: I64) -> I64 {
     end: sentry_range_end(start, if (bytes == I64{0}) { I64{1} } else { bytes })
-    writes: mode == SENTRY_MODE_WRITE || mode == SENTRY_MODE_RELEASE
+    writes: mode == SENTRY_MODE_WRITE || mode == SENTRY_MODE_RELEASE || mode == SENTRY_MODE_READ_WRITE
     ^fault: I64{0}
     sync_mutex_lock(sentry_root)
     if writes { fault = sentry_lent(start, end) }
@@ -966,15 +1405,15 @@ sentry_shadow_access: fn(row: I64, start: I64, end: I64, actor: I64, at_event: I
     upto: sentry_shadow_upto(row, start, end)
     if (upto <= from) { return I64{0} }
     shadow: sync_load(wrapping(row + I64{16}))
-    if (mode == SENTRY_MODE_READ) {
+    if (mode == SENTRY_MODE_READ || mode == SENTRY_MODE_READ_WRITE) {
         ^at: from
         loop at < upto {
             if (trap_byte(wrapping(shadow + at)) == I64{0}) { return I64{8} }
             at += I64{1}
         }
     }
-    if (mode == SENTRY_MODE_WRITE) { sentry_shadow_mark(row, start, end) }
-    writes: mode == SENTRY_MODE_WRITE || mode == SENTRY_MODE_RELEASE
+    if (mode == SENTRY_MODE_WRITE || mode == SENTRY_MODE_READ_WRITE) { sentry_shadow_mark(row, start, end) }
+    writes: mode == SENTRY_MODE_WRITE || mode == SENTRY_MODE_RELEASE || mode == SENTRY_MODE_READ_WRITE
     states: wrapping(shadow + (wrapping(sync_load(wrapping(row + I64{8})) + I64{7}) >> I64{3}) * I64{8})
     ^granule: from >> I64{3}
     end_granule: (upto - I64{1}) >> I64{3}

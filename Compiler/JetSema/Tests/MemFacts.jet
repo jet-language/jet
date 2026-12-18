@@ -4,35 +4,34 @@
 // `arena_bounded_open_multiplicity`.
 use {
     files: core.files
-    jet_cli.[jet_cli_builtin_core_rows, jet_cli_driver_request]
-    jet_driver.[
-        JetDriverAuthorizedSourceFile,
-        JetDriverAuthorizedSourceRoot,
-        JetDriverAuthorizedSourceSnapshot,
-        JetDriverCompileMode,
-        jet_driver_compile,
-        jet_driver_present_diagnostics,
-        jet_driver_runtime_interface_sources,
-    ]
-    jet_foundation.[Diagnostic, SourceFile, diagnostic_render_all]
+    shared5: jet_cli.shared5
+    shared4: jet_driver.shared4
+    foundation: jet_foundation.common
+}
+use {
+    pipeline: jet_driver.pipeline
+    render: jet_foundation.render
+    runtime_interface: jet_driver.runtime_interface
+    source_file: jet_foundation.source_file
+    verbs: jet_driver.verbs
 }
 
-priv mem_facts_snapshot: fn(relative_path: String, source: String) -> JetDriverAuthorizedSourceSnapshot {
-    JetDriverAuthorizedSourceSnapshot{
-        roots: [JetDriverAuthorizedSourceRoot]{
-            JetDriverAuthorizedSourceRoot{
+priv mem_facts_snapshot: fn(relative_path: String, source: String) -> shared4.AuthorizedSourceSnapshot {
+    shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{
+            shared4.AuthorizedSourceRoot{
                 canonical_path: "/mem-facts",
                 identity: "mem-facts-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{
-                    JetDriverAuthorizedSourceFile{
+                files: [shared4.AuthorizedSourceFile]{
+                    shared4.AuthorizedSourceFile{
                         path: "/mem-facts/{relative_path}",
                         relative_path: relative_path.copy(),
                         identity: "mem-facts-file",
                         source: source.copy(),
                     },
                 },
-                foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
+                foreign_cache_files: [shared4.AuthorizedSourceFile]{},
             },
         },
         entry_root_identity: "mem-facts-root",
@@ -40,23 +39,23 @@ priv mem_facts_snapshot: fn(relative_path: String, source: String) -> JetDriverA
     }
 }
 
-priv mem_facts_check: fn(relative_path: String, source: String) -> [Diagnostic] Err! {
-    ^core_rows: jet_cli_builtin_core_rows()
-    core_rows.extend(jet_driver_runtime_interface_sources())
-    request: jet_cli_driver_request(mem_facts_snapshot(relative_path, source), core_rows, Val(1), JetDriverCompileMode.Program)
-    result: jet_driver_compile(request)!
+priv mem_facts_check: fn(relative_path: String, source: String) -> [foundation.Diagnostic] Err! {
+    ^core_rows: shared5.builtin_core_rows()
+    core_rows.extend(runtime_interface.sources2())
+    request: shared5.driver_request(mem_facts_snapshot(relative_path, source), core_rows, Val(1), shared4.CompileMode.Program)
+    result: pipeline.compile2(request)!
     assert(result.internal_problem == None, "unexpected internal problem: {result.internal_problem:Debug}")
-    jet_driver_present_diagnostics(result.diagnostics, mem_facts_snapshot(relative_path, source), [SourceFile]{})
+    verbs.present_diagnostics(result.diagnostics, mem_facts_snapshot(relative_path, source), [source_file.SourceFile]{})
 }
 
 priv mem_facts_render_ui: fn(relative_path: String, source: String) -> String Err! {
     diagnostics: mem_facts_check(relative_path, source)!
-    ^errors: [Diagnostic]{}
+    ^errors: [foundation.Diagnostic]{}
     loop diagnostic in diagnostics {
         if diagnostic.severity == 1 { errors.push(diagnostic) }
     }
     if errors.len() == 0 { return "(no errors)\n" }
-    rendered: diagnostic_render_all(relative_path, source, errors, false)
+    rendered: render.diagnostic_render_all(relative_path, source, errors, false)
     ^kept: [String]{}
     loop line in rendered.split("\n") {
         if line.starts_with("Run `jet explain ") || line.ends_with(" problem found") || line.ends_with(" problems found") {
@@ -69,6 +68,20 @@ priv mem_facts_render_ui: fn(relative_path: String, source: String) -> String Er
 
 priv mem_facts_repo_root: fn() -> String {
     if !files.exists("Tests/UI/arena_bounded_transitive_overflow.jet") && files.exists("../../../Tests/UI/arena_bounded_transitive_overflow.jet") { "../../.." } else { "." }
+}
+
+// Loading the Prelude's atomic carrier must not make the rest of core.mem
+// ambient. Check unused parameters too: no later method call can hide a
+// missing discovery check. User declarations and type parameters still win.
+#Test("memory discovery distinguishes loaded Core from imported and locally bound types") {
+    bare: "probe: fn(_a: Atomic<Int>, _p: Pin<Int>, _b: Block) {{}}\nrun: fn() {{}}\n"
+    diagnostics: mem_facts_check("Bare.jet", bare)!
+    errors: [loop item in diagnostics if item.severity == 1 { "{item.code}: {item.what}" }]
+    assert_eq(errors, [String]{"E3102: `Pin` is part of the low-level tier", "E3102: `Block` is part of the low-level tier"})
+    imported: "use memory: core.mem\nprobe: fn(_p: memory.Pin<Int>, _b: memory.Block) {{}}\nrun: fn() {{}}\n"
+    shadowed: "Block: struct {{}}\nprobe: fn<Pin>(_p: Pin, _b: Block) {{}}\nrun: fn() {{}}\n"
+    assert_eq(mem_facts_render_ui("Imported.jet", imported)!, "(no errors)\n")
+    assert_eq(mem_facts_render_ui("Shadowed.jet", shadowed)!, "(no errors)\n")
 }
 
 #Test("mem_facts_arena_bounded_transitive_overflow_matches_ui_snapshot") {

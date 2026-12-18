@@ -1,0 +1,103 @@
+// The `Raw` duty, scrubber regions (`#Raw("…") { … }`), foreign-ABI vouches
+// (`#[Raw("…"), FFI(lang)]` / `#[Import(c), Raw("…")]`), and shared blank-reason
+// checks for escape hatches.
+use foundation: jet_foundation.common
+use {
+    marker_names: jet_foundation.marker_names
+    names: jet_foundation.names
+}
+
+// Whether `func` is a foreign-ABI declaration (`#FFI(…)` or `#Import(…)`),
+// the only function site where `#Raw("…")` is legal as a foreign-ABI vouch.
+raw_func_is_foreign: fn(ast_names: names.NameTable, func: foundation.Func) -> Bool {
+    if func.inline_foreign != None { return true }
+    loop marker in func.markers {
+        name: names.ast_name_text(ast_names, marker.name)
+        if name == marker_names.MARKER_FFI || name == "Import" { return true }
+    }
+    false
+}
+
+shared3: module {
+// Whether an authored escape-hatch reason is absent or whitespace-only.
+escape_reason_blank: fn(text: String?) -> Bool {
+    (text ?? "").trim().len() == 0
+}
+
+// Whether a function's or callable's written effect row names positive `Raw`.
+// Never true from inference or from a denial (`!Raw`).
+raw_row_written: fn(declared_effects: [foundation.EffectRowEntry]?) -> Bool {
+    if declared_effects == .Val(entries) {
+        loop entry in entries {
+            if entry.name == foundation.RAW_ROOT { return true }
+        }
+    }
+    false
+}
+
+// Whether `func` carries the `Raw` duty: either a written `-[Raw]>` row or a
+// function-site raw/bootstrap marker.
+raw_func_has_duty: fn(func: foundation.Func) -> Bool {
+    func.is_unsafe || raw_row_written(func.declared_effects)
+}
+
+// Check the reason on a `#Raw` region or foreign-ABI vouch. Missing or blank
+// reasons emit `L3104` (`.Tidy`: warns on run/dev/test, fails check/build) and
+// always return `true` so lowering continues.
+raw_check_region_reason: fn(reason: String?, has_reason_expr: Bool, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> Bool {
+    if reason == None && has_reason_expr { return true }
+    if !escape_reason_blank(reason) { return true }
+    diagnostics.push(lint2("L3104", span, "This `#Raw` has no reason.", "Every scrub of the `Raw` duty records, in one line, why the code it vouches for cannot break memory safety.", "Add the reason: `#Raw(\"the index is checked above\") {{ … }}`."))
+    true
+}
+
+// Validate `#Raw` / bootstrap `#Unsafe` on a function declaration.
+// `#Raw` is refused on any non-foreign function with `E3115`; on a foreign
+// function (`#FFI` / `#Import`) it is the foreign-ABI vouch and checks its
+// reason via `L3104`. Bootstrap `#Unsafe` on a function stays accepted for
+// Stage-1 only (removed by the cutover).
+raw_check_function_site: fn(ast_names: names.NameTable, tables: foundation.ASTTables, func: foundation.Func, diagnostics: ^[foundation.Diagnostic]) -> Bool {
+    if !func.is_unsafe { return true }
+    ^has_raw_marker: false
+    ^has_unsafe_marker: false
+    ^reason: String?{None}
+    ^has_reason_expr: false
+    ^raw_span: func.unsafe_span ?? func.name_span
+    loop marker in func.markers {
+        name: names.ast_name_text(ast_names, marker.name)
+        if name == marker_names.MARKER_RAW {
+            has_raw_marker = true
+            raw_span = marker.span
+            parsed: marked_unsafe_reason(ast_names, tables, tables, marker)
+            reason = parsed.reason.copy()
+            has_reason_expr = parsed.has_reason_expr
+        } else if name == marker_names.MARKER_UNSAFE {
+            has_unsafe_marker = true
+            if !has_raw_marker {
+                raw_span = marker.span
+                parsed: marked_unsafe_reason(ast_names, tables, tables, marker)
+                reason = parsed.reason.copy()
+                has_reason_expr = parsed.has_reason_expr
+            }
+        }
+    }
+    if has_raw_marker && !raw_func_is_foreign(ast_names, func) {
+        fn_name: names.ast_name_text(ast_names, func.name)
+        diagnostics.push(error2("E3115", raw_span, "`#Raw` is written on `{fn_name}`, which is not a foreign function.", "On a function, `#Raw` is only the foreign-ABI vouch; any other function either passes the `Raw` duty on in its row or scrubs it once inside its body.", "Write `-[Raw]>` on `{fn_name}` so each caller vouches, or wrap the raw part of its body in `#Raw(\"why this is safe\") {{ … }}`."))
+        return false
+    }
+    if has_raw_marker || has_unsafe_marker {
+        return raw_check_region_reason(reason, has_reason_expr, raw_span, ^diagnostics)
+    }
+    true
+}
+
+// Require the caller of a `-[Raw]>` (or bootstrap `#Raw`) function to
+// either scrub the duty in `#Raw("…") { … }` or carry `-[Raw]>` in its own
+// written row (E3103).
+raw_require_call: fn(callee: String, callee_has_raw: Bool, audited: Bool, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> Bool {
+    if !callee_has_raw || audited { return true }
+    diagnostics.push(error2("E3103", span, "`{callee}` carries the `Raw` duty.", "Its contract can't be checked by the compiler, so the caller must vouch for it once or pass the duty on.", "Call it inside `#Raw(\"why this is safe\") {{ … }}`, or write `-[Raw]>` on the caller so its own callers vouch."))
+    false
+}
+}

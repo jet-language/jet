@@ -13,80 +13,164 @@
 // site's owner outlives any `#Context(allocator:)` block, so its candidate is
 // built in the program heap, its destination's allocator (jet_rt_move_enter
 // of 0 and jet_rt_move_leave).
-use jet_foundation.[DeclID, SharedLifetime, Span, TConstantDef, Type, name_column_set, name_column_value, TypeID, TypeView, type_is_none]
+use foundation: jet_foundation.common
+use {
+    body: jet_foundation.body
+    core_heads
+    names: jet_foundation.names
+    type_views: jet_foundation.type_views
+}
 
-IR_SHARED_SITE_BYTES: 8
+SHARED_SITE_BYTES: 8
 
-ir_shared_site: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, initializer: DeclID, lifetime: SharedLifetime, span: Span) -> Int {
-    row: ir_decl_row(p, initializer)
-    if row < 0 {
-        return ir_fail_slot(^b, span, "Shared site initializer outside the checked program (declaration row {initializer.row.index()})")
-    }
-    shared_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    site: ir_shared_site_word(^m, ^b, p.functions[row].key)
-    word_row: ir_word_row(^m)
-    zero: ir_word_const(^m, ^b, 0)
-    if lifetime == .Process || lifetime == .World {
-        current: ir_load_at(m, ^b, site, 0, word_row)
-        empty: ir_bool_op(p, ^m, ^b, IROp.Eq, current, zero)
-        ir_open_if(^b.f, empty, b.line)
-        held: ir_runtime(^m, ^b, "jet_rt_move_enter", [Int]{zero}, word_row)
-        candidate: ir_call_row_values(^m, p, ^b, row, [Int]{}, span)
-        if ir_failed(b) { return -1 }
-        _: ir_runtime(^m, ^b, "jet_rt_move_leave", [Int]{held}, -1)
-        world: ir_word_const(^m, ^b, if lifetime == .World { 1 } else { 0 })
-        _: ir_runtime(^m, ^b, "jet_rt_shared_site_publish", [Int]{site, candidate, world}, word_row)
-        b.fresh[candidate] = false
-        ir_end(^b.f, b.line)
-        owner: ir_load_at(m, ^b, site, 0, shared_row)
-        return ir_clone(p, ^m, ^b, owner, shared_row)
-    }
-    scope: ir_word_const(^m, ^b, if lifetime == .Attempt { 1 } else { 0 })
-    key: ir_runtime(^m, ^b, "jet_rt_tls_shared_key", [Int]{site, scope}, word_row)
-    current: ir_runtime(^m, ^b, "jet_rt_tls_get", [Int]{key}, word_row)
-    empty: ir_bool_op(p, ^m, ^b, IROp.Eq, current, zero)
-    ir_open_if(^b.f, empty, b.line)
-    held: ir_runtime(^m, ^b, "jet_rt_move_enter", [Int]{zero}, word_row)
-    candidate: ir_call_row_values(^m, p, ^b, row, [Int]{}, span)
-    if ir_failed(b) { return -1 }
-    _: ir_runtime(^m, ^b, "jet_rt_move_leave", [Int]{held}, -1)
-    _: ir_runtime(^m, ^b, "jet_rt_tls_set", [Int]{key, candidate}, -1)
+// Opens the first reader's branch of Process cell site `site`, taken while
+// the site is empty, which builds the cell's value in the program heap: the
+// value outlives any `#Context(allocator:)` block. Gives the heap mark
+// ir_process_cell_read restores.
+process_cell_open: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, site: Int) -> Int {
+    word_row: shared3.word_row2(^m)
+    zero: shared3.word_const(^m, ^b, 0)
+    current: shared3.load_at(m, ^b, site, 0, word_row)
+    empty: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, current, zero)
+    shared3.open_if(^b.f, empty, b.line)
+    shared3.runtime3(^m, ^b, "jet_rt_move_enter", [Int]{zero}, word_row)
+}
+
+// Closes the branch ir_process_cell_open opened (`held` its heap mark) by
+// publishing `value`, of type `inner` and row `row`, in a new cell, the
+// first reader's cell standing, and borrows the published cell's value in
+// place. The published cell is never edited, so its value is read without
+// a permit.
+process_cell_read: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, site: Int, held: Int, value: Int, inner: foundation.TypeID, row: Int, world_reset: Bool, span: foundation.Span) -> Int {
+    shared_id: shared3.type_make2(^m, p, foundation.TypeView.Shared{inner: inner})
+    candidate: shared3.shared_new(^m, p, ^b, [Int]{value}, shared_id, span)
+    if shared3.failed2(b) { return -1 }
+    _: shared3.runtime3(^m, ^b, "jet_rt_move_leave", [Int]{held}, -1)
+    word_row: shared3.word_row2(^m)
+    pointer_row: shared3.pointer_row2(^m)
+    lifetime: shared3.word_const(^m, ^b, if world_reset { 1 } else { 0 })
+    _: shared3.runtime3(^m, ^b, "jet_rt_shared_site_publish", [Int]{site, candidate, lifetime}, word_row)
     b.fresh[candidate] = false
-    ir_end(^b.f, b.line)
+    shared3.end2(^b.f, b.line)
+    owner: shared3.load_at(m, ^b, site, 0, pointer_row)
+    payload: shared3.runtime3(^m, ^b, "jet_rt_native_shared_guard_payload", [Int]{owner}, pointer_row)
+    b.fresh[payload] = false
+    shared3.load_at(m, ^b, payload, 0, row)
+}
+
+EVENTS_CORE_PREFIX: "<corelib>/core.events."
+
+// The `core.events` leaf `name` names, or None for any other type (a
+// program's own declaration of the same leaf included).
+event_core_leaf: fn(p: shared3.Program, name: String) -[]> String? {
+    if name.starts_with(EVENTS_CORE_PREFIX) { return Val(shared3.short_name(name)) }
+    if shared3.type_def(p, name) == .Val(row) {
+        key: p.types[row].key
+        if !key.starts_with(EVENTS_CORE_PREFIX) { return None }
+        return Val(shared3.short_name(key))
+    }
+    if name.contains(".") || name.contains(":") || name.starts_with("<") { return None }
+    Val("{name}")
+}
+
+// The function row in `p` carrying the declared point role `role`
+// (`EventPoint`, `HookPoint`, `DecisionPoint`), or None if absent.
+point_role_row: fn(p: shared3.Program, role: String) -[]> Int? {
+    loop row in p.core_roles {
+        if p.functions[row].role == role { return Val(row) }
+    }
+    None
+}
+
+// A quiet point's run(payload, fallback): the payload is evaluated and
+// dropped, as the hook would after a run no handler hears, and the result is
+// the owned fallback.
+quiet_hook_run: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, args: [Int], span: foundation.Span) -[]> Int {
+    payload: shared3.expr2(^m, p, ^b, args[0])
+    if shared3.failed2(b) { return -1 }
+    fallback: shared3.expr2(^m, p, ^b, args[1])
+    if shared3.failed2(b) { return -1 }
+    shared3.release3(m, ^b, payload)
+    if shared3.unit_type(m, p, ty) { return -1 }
+    if fallback < 0 { return -1 }
+    if shared3.body_node2(p, b, args[1]).kind == .IntLit(_, _) { b.fresh[fallback] = true }
+    owned: if b.fresh[fallback] { fallback } else { shared3.copy_value(^m, p, ^b, fallback, span) }
+    if shared3.failed2(b) { return -1 }
+    b.fresh[owned] = true
+    owned
+}
+
+shared3: module {
+shared_site: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, initializer: foundation.DeclID, lifetime: foundation.SharedLifetime, span: foundation.Span) -> Int {
+    row: decl_row(p, initializer)
+    if row < 0 {
+        return fail_slot(^b, span, "Shared site initializer outside the checked program (declaration row {initializer.row.index()})")
+    }
+    shared_row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
+    site: shared_site_word(^m, ^b, p.functions[row].key)
+    word_row: word_row2(^m)
+    zero: word_const(^m, ^b, 0)
+    if lifetime == .Process || lifetime == .World {
+        current: load_at(m, ^b, site, 0, word_row)
+        empty: bool_op(p, ^m, ^b, Op2.Eq, current, zero)
+        open_if(^b.f, empty, b.line)
+        held: runtime3(^m, ^b, "jet_rt_move_enter", [Int]{zero}, word_row)
+        candidate: call_row_values(^m, p, ^b, row, [Int]{}, span)
+        if failed2(b) { return -1 }
+        _: runtime3(^m, ^b, "jet_rt_move_leave", [Int]{held}, -1)
+        world: word_const(^m, ^b, if lifetime == .World { 1 } else { 0 })
+        _: runtime3(^m, ^b, "jet_rt_shared_site_publish", [Int]{site, candidate, world}, word_row)
+        b.fresh[candidate] = false
+        end2(^b.f, b.line)
+        owner: load_at(m, ^b, site, 0, shared_row)
+        return clone2(p, ^m, ^b, owner, shared_row)
+    }
+    scope: word_const(^m, ^b, if lifetime == .Attempt { 1 } else { 0 })
+    key: runtime3(^m, ^b, "jet_rt_tls_shared_key", [Int]{site, scope}, word_row)
+    current: runtime3(^m, ^b, "jet_rt_tls_get", [Int]{key}, word_row)
+    empty: bool_op(p, ^m, ^b, Op2.Eq, current, zero)
+    open_if(^b.f, empty, b.line)
+    held: runtime3(^m, ^b, "jet_rt_move_enter", [Int]{zero}, word_row)
+    candidate: call_row_values(^m, p, ^b, row, [Int]{}, span)
+    if failed2(b) { return -1 }
+    _: runtime3(^m, ^b, "jet_rt_move_leave", [Int]{held}, -1)
+    _: runtime3(^m, ^b, "jet_rt_tls_set", [Int]{key, candidate}, -1)
+    b.fresh[candidate] = false
+    end2(^b.f, b.line)
     // The thread's slot keeps owning the value; the read borrows it.
-    owner: ir_runtime(^m, ^b, "jet_rt_tls_get", [Int]{key}, shared_row)
+    owner: runtime3(^m, ^b, "jet_rt_tls_get", [Int]{key}, shared_row)
     b.fresh[owner] = false
-    ir_clone(p, ^m, ^b, owner, shared_row)
+    clone2(p, ^m, ^b, owner, shared_row)
 }
 
 // A read of module `Shared{X}` holder `definition` (TConstantDef.shared_holder),
 // a Process site keyed by the constant: a reader that finds the site empty
 // puts a copy of the payload the build folded into a new cell and publishes
 // it; every read returns an owning clone of the published cell.
-ir_shared_holder_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, definition: TConstantDef, span: Span) -> Int {
-    inner: if ir_type_view(m, p, ir_untag(m, p, definition.ty)) == .Shared(value) { value } else {
-        return ir_fail_slot(^b, span, "shared holder {definition.name} of {ir_type_name(m, p, definition.ty)}")
+shared_holder_read: fn(m: ^Module, p: Program, b: ^Builder, definition: foundation.TConstantDef, span: foundation.Span) -> Int {
+    inner: if type_view2(m, p, untag2(m, p, definition.ty)) == .Shared(value) { value } else {
+        return fail_slot(^b, span, "shared holder {definition.name} of {type_name2(m, p, definition.ty)}")
     }
-    shared_row: ir_value_type(^m, p, definition.ty) ?? return ir_type_fail(m, p, ^b, span, definition.ty)
-    site: ir_shared_site_word(^m, ^b, "holder:{definition.key}")
-    word_row: ir_word_row(^m)
-    zero: ir_word_const(^m, ^b, 0)
-    current: ir_load_at(m, ^b, site, 0, word_row)
-    empty: ir_bool_op(p, ^m, ^b, IROp.Eq, current, zero)
-    ir_open_if(^b.f, empty, b.line)
-    held: ir_runtime(^m, ^b, "jet_rt_move_enter", [Int]{zero}, word_row)
-    static_payload: ir_static_read(^m, p, ^b, inner, "{definition.key}#payload", definition.value)
-    payload: if static_payload >= 0 { static_payload } else { ir_comptime(^m, p, ^b, inner, definition.value, span) }
-    if ir_failed(b) { return -1 }
-    candidate: ir_shared_new(^m, p, ^b, [Int]{payload}, definition.ty, span)
-    if ir_failed(b) { return -1 }
-    _: ir_runtime(^m, ^b, "jet_rt_move_leave", [Int]{held}, -1)
-    lifetime: ir_word_const(^m, ^b, if m.test_reset { 1 } else { 0 })
-    _: ir_runtime(^m, ^b, "jet_rt_shared_site_publish", [Int]{site, candidate, lifetime}, word_row)
+    shared_row: value_type2(^m, p, definition.ty) ?? return type_fail(m, p, ^b, span, definition.ty)
+    site: shared_site_word(^m, ^b, "holder:{definition.key}")
+    word_row: word_row2(^m)
+    zero: word_const(^m, ^b, 0)
+    current: load_at(m, ^b, site, 0, word_row)
+    empty: bool_op(p, ^m, ^b, Op2.Eq, current, zero)
+    open_if(^b.f, empty, b.line)
+    held: runtime3(^m, ^b, "jet_rt_move_enter", [Int]{zero}, word_row)
+    static_payload: static_read(^m, p, ^b, inner, "{definition.key}#payload", definition.value)
+    payload: if static_payload >= 0 { static_payload } else { comptime(^m, p, ^b, inner, definition.value, span) }
+    if failed2(b) { return -1 }
+    candidate: shared_new(^m, p, ^b, [Int]{payload}, definition.ty, span)
+    if failed2(b) { return -1 }
+    _: runtime3(^m, ^b, "jet_rt_move_leave", [Int]{held}, -1)
+    lifetime: word_const(^m, ^b, if m.test_reset { 1 } else { 0 })
+    _: runtime3(^m, ^b, "jet_rt_shared_site_publish", [Int]{site, candidate, lifetime}, word_row)
     b.fresh[candidate] = false
-    ir_end(^b.f, b.line)
-    owner: ir_load_at(m, ^b, site, 0, shared_row)
-    ir_clone(p, ^m, ^b, owner, shared_row)
+    end2(^b.f, b.line)
+    owner: load_at(m, ^b, site, 0, shared_row)
+    clone2(p, ^m, ^b, owner, shared_row)
 }
 
 // A read of a constant its compile-time program computes by calling item
@@ -99,21 +183,21 @@ ir_shared_holder_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, definition:
 // is read without a permit. A value no cell keeps (Unit, a value with no
 // clone glue, a pointer Option, or one holding a compiler value, which the
 // call's host holds only for that call) is computed by each read.
-ir_computed_constant_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, item_key: String, item: Int, span: Span) -> Int {
+computed_constant_read: fn(m: ^Module, p: Program, b: ^Builder, item_key: String, item: Int, span: foundation.Span) -> Int {
     inner: p.functions[item].ret
-    if type_is_none(inner) { return ir_call_row_values(^m, p, ^b, item, [Int]{}, span) }
-    if ir_unit_type(m, p, inner) || ir_never_type(m, p, inner) || ir_host_value_held(m, p, inner) || !ir_lazy_type_can_clone(^m, p, inner) {
-        return ir_call_row_values(^m, p, ^b, item, [Int]{}, span)
+    if foundation.type_is_none(inner) { return call_row_values(^m, p, ^b, item, [Int]{}, span) }
+    if unit_type(m, p, inner) || never_type(m, p, inner) || host_value_held(m, p, inner) || !lazy_type_can_clone(^m, p, inner) {
+        return call_row_values(^m, p, ^b, item, [Int]{}, span)
     }
-    row: ir_value_type(^m, p, inner) ?? return ir_type_fail(m, p, ^b, span, inner)
+    row: value_type2(^m, p, inner) ?? return type_fail(m, p, ^b, span, inner)
     if m.types[row].kind == .Unit || m.types[row].option_null {
-        return ir_call_row_values(^m, p, ^b, item, [Int]{}, span)
+        return call_row_values(^m, p, ^b, item, [Int]{}, span)
     }
-    site: ir_shared_site_word(^m, ^b, "computed:{item_key}")
-    held: ir_process_cell_open(p, ^m, ^b, site)
-    value: ir_call_row_values(^m, p, ^b, item, [Int]{}, span)
-    if ir_failed(b) { return -1 }
-    ir_process_cell_read(^m, p, ^b, site, held, value, inner, row, false, span)
+    site: shared_site_word(^m, ^b, "computed:{item_key}")
+    held: process_cell_open(p, ^m, ^b, site)
+    value: call_row_values(^m, p, ^b, item, [Int]{}, span)
+    if failed2(b) { return -1 }
+    process_cell_read(^m, p, ^b, site, held, value, inner, row, false, span)
 }
 
 // A read of declared point `definition` (`clicked: event.point<Int>()`, an
@@ -123,71 +207,114 @@ ir_computed_constant_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, item_ke
 // every read borrows that carrier in place, so every reader shares its
 // listeners. In a test build the cell resets between tests so listeners do
 // not leak from one test to the next.
-ir_point_holder_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, definition: TConstantDef, span: Span) -[]> Int {
-    row: ir_value_type(^m, p, definition.ty) ?? return ir_type_fail(m, p, ^b, span, definition.ty)
-    site: ir_shared_site_word(^m, ^b, "point:{definition.key}")
-    held: ir_process_cell_open(p, ^m, ^b, site)
-    point: ir_point_new(^m, p, ^b, definition, span)
-    if ir_failed(b) { return -1 }
-    ir_process_cell_read(^m, p, ^b, site, held, point, definition.ty, row, m.test_reset, span)
-}
-
-// Opens the first reader's branch of Process cell site `site`, taken while
-// the site is empty, which builds the cell's value in the program heap: the
-// value outlives any `#Context(allocator:)` block. Gives the heap mark
-// ir_process_cell_read restores.
-ir_process_cell_open: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, site: Int) -> Int {
-    word_row: ir_word_row(^m)
-    zero: ir_word_const(^m, ^b, 0)
-    current: ir_load_at(m, ^b, site, 0, word_row)
-    empty: ir_bool_op(p, ^m, ^b, IROp.Eq, current, zero)
-    ir_open_if(^b.f, empty, b.line)
-    ir_runtime(^m, ^b, "jet_rt_move_enter", [Int]{zero}, word_row)
-}
-
-// Closes the branch ir_process_cell_open opened (`held` its heap mark) by
-// publishing `value`, of type `inner` and row `row`, in a new cell, the
-// first reader's cell standing, and borrows the published cell's value in
-// place. The published cell is never edited, so its value is read without
-// a permit.
-ir_process_cell_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, site: Int, held: Int, value: Int, inner: TypeID, row: Int, world_reset: Bool, span: Span) -> Int {
-    shared_id: ir_type_make(^m, p, TypeView.Shared{inner: inner})
-    candidate: ir_shared_new(^m, p, ^b, [Int]{value}, shared_id, span)
-    if ir_failed(b) { return -1 }
-    _: ir_runtime(^m, ^b, "jet_rt_move_leave", [Int]{held}, -1)
-    word_row: ir_word_row(^m)
-    pointer_row: ir_pointer_row(^m)
-    lifetime: ir_word_const(^m, ^b, if world_reset { 1 } else { 0 })
-    _: ir_runtime(^m, ^b, "jet_rt_shared_site_publish", [Int]{site, candidate, lifetime}, word_row)
-    b.fresh[candidate] = false
-    ir_end(^b.f, b.line)
-    owner: ir_load_at(m, ^b, site, 0, pointer_row)
-    payload: ir_runtime(^m, ^b, "jet_rt_native_shared_guard_payload", [Int]{owner}, pointer_row)
-    b.fresh[payload] = false
-    ir_load_at(m, ^b, payload, 0, row)
+point_holder_read: fn(m: ^Module, p: Program, b: ^Builder, definition: foundation.TConstantDef, span: foundation.Span) -[]> Int {
+    row: value_type2(^m, p, definition.ty) ?? return type_fail(m, p, ^b, span, definition.ty)
+    site: shared_site_word(^m, ^b, "point:{definition.key}")
+    held: process_cell_open(p, ^m, ^b, site)
+    point: point_new(^m, p, ^b, definition, span)
+    if failed2(b) { return -1 }
+    process_cell_read(^m, p, ^b, site, held, point, definition.ty, row, m.test_reset, span)
 }
 
 // The static data row index of the site word keyed `key`.
-ir_shared_site_object: fn(m: ^IRModule, key: String) -> Int {
+shared_site_object: fn(m: ^Module, key: String) -> Int {
     object_key: "shared-site:{key}"
-    ^object: name_column_value(m.constant_rows_keys, m.constant_rows, object_key) ?? -1
+    ^object: names.name_column_value(m.constant_rows_keys, m.constant_rows, object_key) ?? -1
     if object < 0 {
         ^word: [U8]{}
-        loop _ in 0..<IR_SHARED_SITE_BYTES { word.push(U8{0}) }
-        object = ir_data_add(^m, word)
+        loop _ in 0..<SHARED_SITE_BYTES { word.push(U8{0}) }
+        object = data_add(^m, word)
         // No address words; the entry marks a word-aligned static object.
-        ir_data_object(^m, object, [IRDataReloc]{})
-        name_column_set(^m.constant_rows_keys, ^m.constant_rows, object_key, object)
+        data_object(^m, object, [DataReloc]{})
+        names.name_column_set(^m.constant_rows_keys, ^m.constant_rows, object_key, object)
     }
     object
 }
 
 // The slot holding the address of the site word of the initializer keyed
 // `key`.
-ir_shared_site_word: fn(m: ^IRModule, b: ^IRBuilder, key: String) -> Int {
-    object: ir_shared_site_object(^m, key)
-    pointer_row: ir_pointer_row(^m)
-    address: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.DataAddress, address, object, -1, -1, b.line)
+shared_site_word: fn(m: ^Module, b: ^Builder, key: String) -> Int {
+    object: shared_site_object(^m, key)
+    pointer_row: pointer_row2(^m)
+    address: temp2(m, ^b, pointer_row)
+    emit2(^b.f, Op2.DataAddress, address, object, -1, -1, b.line)
     address
+}
+
+// ---- Declared event points and quiet-point fast path -----------------------
+
+// Whether `ty` is a declared point's carrier: core.events's Event<T>,
+// Hook<T, R> or DecisionHook<T, E>, not a declared type of the same name.
+point_type: fn(p: Program, ty: foundation.TypeID) -[]> Bool {
+    if type_views.type_view(p.interner, interner_untag(p.interner, ty)) == .Apply(name, args) {
+        leaf: event_core_leaf(p, name) ?? return false
+        if leaf == "Event" { return args.len() == 1 }
+        return (leaf == "Hook" || leaf == "DecisionHook") && args.len() == 2
+    }
+    false
+}
+
+// The carrier of declared point `definition` as its pure-Jet constructor in
+// `core.events` makes it: a synchronous Event, a Hook over the landed fallback,
+// or a DecisionHook under the landed policy (ir_point_holder_read,
+// ir_storage_start_helper).
+point_new: fn(m: ^Module, p: Program, b: ^Builder, definition: foundation.TConstantDef, span: foundation.Span) -> Int {
+    if type_view2(m, p, untag2(m, p, definition.ty)) == .Apply(name, args) {
+        leaf: event_core_leaf(p, name) ?? ""
+        if leaf == {
+            "Event" -> {
+                row: point_role_row(p, "EventPoint") ?? return fail_slot(^b, span, "core.events.point outside the checked program")
+                return call_row_typed_values(^m, p, ^b, row, args, [Int]{}, span)
+            }
+            "Hook" -> {
+                row: point_role_row(p, "HookPoint") ?? return fail_slot(^b, span, "core.events.hook_point outside the checked program")
+                fallback: if unit_type(m, p, args[1]) {
+                    unit_row: value_type2(^m, p, args[1]) ?? return type_fail(m, p, ^b, span, args[1])
+                    temp2(m, ^b, unit_row)
+                } else { comptime(^m, p, ^b, args[1], definition.value, span) }
+                if failed2(b) || fallback < 0 { return -1 }
+                return call_row_typed_values(^m, p, ^b, row, args, [Int]{fallback}, span)
+            }
+            "DecisionHook" -> {
+                row: point_role_row(p, "DecisionPoint") ?? return fail_slot(^b, span, "core.events.decision_point outside the checked program")
+                named_id: type_make2(^m, p, foundation.TypeView.Named{name: core_heads.CORE_HOOK_POLICY})
+                policy: comptime(^m, p, ^b, named_id, definition.value, span)
+                if failed2(b) || policy < 0 { return -1 }
+                return call_row_typed_values(^m, p, ^b, row, args, [Int]{policy}, span)
+            }
+            else -> {}
+        }
+    }
+    fail_slot(^b, span, "point of {type_name2(m, p, definition.ty)}")
+}
+
+// Whether node `receiver` reads a declared point no handler can reach
+// (IRProgram.quiet_points).
+quiet_point_read: fn(p: Program, b: Builder, receiver: Int) -[]> Bool {
+    if p.quiet_points.len() == 0 { return false }
+    if body_node2(p, b, receiver).kind == .ConstRef(symbol) {
+        row: constant_row(p, body_symbol_key(p, b, symbol)) ?? return false
+        return p.quiet_points.get(row) != None
+    }
+    false
+}
+
+// A quiet point's `run`: a Hook point returns its owned fallback and a
+// DecisionHook point returns `HookOutcome.Continue(payload)` with no cell,
+// no carrier, and no call.
+quiet_point_run: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, receiver: Int, args: [foundation.CallArg2], span: foundation.Span) -> Int? {
+    rec_ty: ty2(^m, p, b, receiver)
+    if type_view2(m, p, untag2(m, p, rec_ty)) == .Apply(name, rec_args) {
+        leaf: event_core_leaf(p, name) ?? return None
+        if leaf == "Hook" && rec_args.len() == 2 && args.len() == 2 {
+            return Val(quiet_hook_run(^m, p, ^b, ty, [Int]{args[0].value, args[1].value}, span))
+        }
+        if leaf == "DecisionHook" && rec_args.len() == 2 && args.len() == 1 {
+            outcome_name: nominal_name(m, p, untag2(m, p, ty)) ?? "HookOutcome"
+            outcome_ty: type_make2(^m, p, foundation.TypeView.Apply{name: "{outcome_name}", args: rec_args})
+            return Val(enum_value(^m, p, ^b, outcome_ty, outcome_name, "Continue", body.EnumPayload.Positional{args: [body.EnumArg]{body.EnumArg{value: args[0].value}}}, span))
+        }
+    }
+    None
+}
 }

@@ -1,0 +1,152 @@
+// The hand arm of the ini grammar pair (Tools/Perf/GrammarPair.jet): a
+// hand-written INI line scanner reading physical lines into `IniRow` values
+// N times over the pair's corpus. Grammar/main.jet reads the same corpus
+// through the `Config` Grammar literal of Core/Encoding/Syntax/Ini.jet, and
+// both print the same digest.
+use {
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+IniRow: enum {
+    Section(name: String),
+    Entry(key: String, value: String),
+    Continued(text: String),
+    Comment,
+    Blank,
+}
+
+is_blank: fn(b: U8) -> Bool { b == (U8{32}) || b == (U8{9}) }
+
+slice_bytes: fn(bytes: [U8], start: Int, end: Int) -> String {
+    if start >= end { return "" }
+    String.from_bytes(bytes[start..<end]) !! panic("ini hand: slice is not UTF-8: {err:Debug}")
+}
+
+trim_end_index: fn(bytes: [U8], start: Int, end: Int) -> Int {
+    ^at: end
+    loop at > start && is_blank(bytes[at - 1]) { at -= 1 }
+    at
+}
+
+parse_ini_line: fn(bytes: [U8], line_start: Int, line_end: Int) -> IniRow Err! {
+    if line_start >= line_end { return Ok(IniRow.Blank) }
+    first: bytes[line_start]
+    if is_blank(first) {
+        ^at: line_start
+        loop at < line_end && is_blank(bytes[at]) { at += 1 }
+        if at >= line_end { return Ok(IniRow.Blank) }
+        ch: bytes[at]
+        if ch == (U8{35}) || ch == (U8{59}) { return Ok(IniRow.Comment) }
+        stop: trim_end_index(bytes, at, line_end)
+        return Ok(IniRow.Continued{text: slice_bytes(bytes, at, stop)})
+    }
+    if first == (U8{35}) || first == (U8{59}) {
+        return Ok(IniRow.Comment)
+    }
+    if first == (U8{91}) {
+        ^close: -1
+        ^at: line_start + 1
+        loop at < line_end {
+            if bytes[at] == (U8{93}) {
+                close = at
+                break
+            }
+            at += 1
+        }
+        if close <= line_start + 1 { return Err("invalid section header") }
+        ^trail: close + 1
+        loop trail < line_end {
+            if !is_blank(bytes[trail]) { return Err("trailing characters after section header") }
+            trail += 1
+        }
+        return Ok(IniRow.Section{name: slice_bytes(bytes, line_start + 1, close)})
+    }
+    if first == (U8{61}) || first == (U8{58}) {
+        return Err("empty option key")
+    }
+    ^sep: -1
+    ^at: line_start
+    loop at < line_end {
+        b: bytes[at]
+        if b == (U8{61}) || b == (U8{58}) {
+            sep = at
+            break
+        }
+        at += 1
+    }
+    if sep < 0 { return Err("missing option delimiter") }
+    key_end: trim_end_index(bytes, line_start, sep)
+    ^val_start: sep + 1
+    loop val_start < line_end && is_blank(bytes[val_start]) { val_start += 1 }
+    val_end: trim_end_index(bytes, val_start, line_end)
+    Ok(IniRow.Entry{key: slice_bytes(bytes, line_start, key_end), value: slice_bytes(bytes, val_start, val_end)})
+}
+
+ini_rows_hand: fn(text: String) -> [IniRow] Err! {
+    bytes: text.bytes()
+    ^rows: [IniRow]{}
+    ^start: 0
+    ^at: 0
+    loop at < bytes.len() {
+        if bytes[at] == (U8{10}) {
+            end: if at > start && bytes[at - 1] == (U8{13}) { at - 1 } else { at }
+            rows.push(parse_ini_line(bytes, start, end)!)
+            start = at + 1
+        }
+        at += 1
+    }
+    end: if bytes.len() > start && bytes[bytes.len() - 1] == (U8{13}) { bytes.len() - 1 } else { bytes.len() }
+    rows.push(parse_ini_line(bytes, start, end)!)
+    Ok(rows)
+}
+
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [IniRow]) -> String {
+    ^sections: 0
+    ^entries: 0
+    ^continued: 0
+    ^hash: 7
+    loop row in rows {
+        if row == {
+            .Section(name) -> {
+                sections += 1
+                hash = mix(hash, "S:{name}")
+            }
+            .Entry(key, value) -> {
+                entries += 1
+                hash = mix(hash, "E:{key}={value}")
+            }
+            .Continued(text) -> {
+                continued += 1
+                hash = mix(hash, "C:{text}")
+            }
+            .Comment -> { hash = mix(hash, "#") }
+            .Blank -> { hash = mix(hash, "") }
+        }
+    }
+    "rows {rows.len()} sections {sections} entries {entries} continued {continued} hash {hash}"
+}
+
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    first: ini_rows_hand(text) !! panic("ini hand: {err:Debug}")
+    per_pass: first.len()
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        rows: ini_rows_hand(text) !! panic("ini hand: {err:Debug}")
+        count += rows.len()
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

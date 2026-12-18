@@ -34,6 +34,13 @@ Network: struct {
     prefix: Int,
 }
 
+/// An address from its four octets; an octet outside 0..=255 is `IOError.InvalidInput`.
+///
+/// ```jet
+/// addr: ipv4(192, 168, 1, 42) !! panic("bad address")
+/// ipv4_to_string(addr) // => 192.168.1.42
+/// ipv4(256, 0, 0, 1) == .Err(_) // => true
+/// ```
 ipv4: fn(a: Int, b: Int, c: Int, d: Int) -> IPv4 IOError! {
     if a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255 {
         return Err(net_err("octet out of range"))
@@ -41,15 +48,41 @@ ipv4: fn(a: Int, b: Int, c: Int, d: Int) -> IPv4 IOError! {
     Ok(IPv4{a: a, b: b, c: c, d: d})
 }
 
+/// An address from dotted-quad text; a leading zero, a missing octet or trailing text is `IOError.InvalidInput`.
+///
+/// ```jet
+/// addr: parse_ipv4("10.0.0.7") !! panic("bad address")
+/// ipv4_to_string(addr) // => 10.0.0.7
+/// parse_ipv4("01.2.3.4") == .Err(_) // => true
+/// ```
 parse_ipv4: fn(text: String) -> IPv4 IOError! {
     parsed: ip_syntax.ip_parse_v4(text) ?? return Err(net_err("bad IPv4 address"))
     ipv4(parsed.a, parsed.b, parsed.c, parsed.d)!
 }
 
+/// The dotted-quad text.
+///
+/// ```jet
+/// addr: ipv4(10, 0, 0, 1) !! panic("bad address")
+/// ipv4_to_string(addr) // => 10.0.0.1
+/// ```
 ipv4_to_string: fn(addr: IPv4) -> String { "{addr.a}.{addr.b}.{addr.c}.{addr.d}" }
 
+/// The address as one 32-bit number, first octet highest.
+///
+/// ```jet
+/// addr: parse_ipv4("192.168.1.1") !! panic("bad address")
+/// ipv4_int(addr) // => 3232235777
+/// ```
 ipv4_int: fn(addr: IPv4) -> Int { ((addr.a * 256 + addr.b) * 256 + addr.c) * 256 + addr.d }
 
+/// The address of a 32-bit number; a number outside 0..=4294967295 is `IOError.InvalidInput`.
+///
+/// ```jet
+/// addr: ipv4_from_int(3232235777) !! panic("bad address")
+/// ipv4_to_string(addr) // => 192.168.1.1
+/// ipv4_from_int(-1) == .Err(_) // => true
+/// ```
 ipv4_from_int: fn(n: Int) -> IPv4 IOError! {
     if n < 0 || n > 4294967295 { return Err(net_err("IPv4 integer out of range")) }
     d: n %% 256
@@ -59,6 +92,14 @@ ipv4_from_int: fn(n: Int) -> IPv4 IOError! {
     ipv4(a, b, c, d)!
 }
 
+/// Whether the address is in 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16.
+///
+/// ```jet
+/// yes: parse_ipv4("172.16.5.4") !! panic("bad address")
+/// no: parse_ipv4("8.8.8.8") !! panic("bad address")
+/// is_private(yes) // => true
+/// is_private(no) // => false
+/// ```
 is_private: fn(addr: IPv4) -> Bool {
     if addr.a == 10 { return true }
     if addr.a == 192 && addr.b == 168 { return true }
@@ -66,18 +107,66 @@ is_private: fn(addr: IPv4) -> Bool {
     false
 }
 
+/// Whether the address is in 127.0.0.0/8.
+///
+/// ```jet
+/// yes: parse_ipv4("127.0.0.1") !! panic("bad address")
+/// no: parse_ipv4("8.8.8.8") !! panic("bad address")
+/// is_loopback(yes) // => true
+/// is_loopback(no) // => false
+/// ```
 is_loopback: fn(addr: IPv4) -> Bool { addr.a == 127 }
 
+/// Whether the address is in 169.254.0.0/16.
+///
+/// ```jet
+/// yes: parse_ipv4("169.254.1.1") !! panic("bad address")
+/// no: parse_ipv4("8.8.8.8") !! panic("bad address")
+/// is_link_local(yes) // => true
+/// is_link_local(no) // => false
+/// ```
 is_link_local: fn(addr: IPv4) -> Bool { addr.a == 169 && addr.b == 254 }
 
+/// Whether the address is in 224.0.0.0/4.
+///
+/// ```jet
+/// yes: parse_ipv4("224.0.0.251") !! panic("bad address")
+/// no: parse_ipv4("8.8.8.8") !! panic("bad address")
+/// is_multicast(yes) // => true
+/// is_multicast(no) // => false
+/// ```
 is_multicast: fn(addr: IPv4) -> Bool { addr.a >= 224 && addr.a <= 239 }
 
+/// Whether the address is in 240.0.0.0/4.
+///
+/// ```jet
+/// yes: parse_ipv4("240.0.0.1") !! panic("bad address")
+/// no: parse_ipv4("8.8.8.8") !! panic("bad address")
+/// is_reserved(yes) // => true
+/// is_reserved(no) // => false
+/// ```
 is_reserved: fn(addr: IPv4) -> Bool { addr.a >= 240 }
 
+/// Whether the address is 0.0.0.0.
+///
+/// ```jet
+/// yes: parse_ipv4("0.0.0.0") !! panic("bad address")
+/// no: parse_ipv4("8.8.8.8") !! panic("bad address")
+/// is_unspecified(yes) // => true
+/// is_unspecified(no) // => false
+/// ```
 is_unspecified: fn(addr: IPv4) -> Bool {
     addr.a == 0 && addr.b == 0 && addr.c == 0 && addr.d == 0
 }
 
+/// Whether the IANA special-purpose registry lists the address as globally reachable.
+///
+/// ```jet
+/// yes: parse_ipv4("8.8.8.8") !! panic("bad address")
+/// no: parse_ipv4("192.0.2.1") !! panic("bad address")
+/// is_global(yes) // => true
+/// is_global(no) // => false
+/// ```
 is_global: fn(addr: IPv4) -> Bool {
     if is_private(addr) || is_loopback(addr) || is_link_local(addr) || is_multicast(addr) || is_reserved(addr) || is_unspecified(addr) {
         return false
@@ -100,9 +189,16 @@ is_global: fn(addr: IPv4) -> Bool {
     true
 }
 
-// Safe to fetch, which is stricter than reachable: also refuses carrier-grade
-// NAT, 192.0.0.0/24 whole, benchmarking, documentation and every address from
-// 224.0.0.0 up, then requires is_global.
+/// Safe to fetch, which is stricter than reachable: also refuses carrier-grade
+/// NAT, 192.0.0.0/24 whole, benchmarking, documentation and every address from
+/// 224.0.0.0 up, then requires is_global.
+///
+/// ```jet
+/// yes: parse_ipv4("8.8.8.8") !! panic("bad address")
+/// no: parse_ipv4("100.64.0.1") !! panic("bad address")
+/// is_public_destination(yes) // => true
+/// is_public_destination(no) // => false
+/// ```
 is_public_destination: fn(addr: IPv4) -> Bool {
     if addr.a == 0 || addr.a == 10 || addr.a == 127 || addr.a >= 224 { return false }
     if addr.a == 100 && addr.b >= 64 && addr.b <= 127 { return false }
@@ -116,6 +212,13 @@ is_public_destination: fn(addr: IPv4) -> Bool {
     is_global(addr)
 }
 
+/// A network from CIDR text, with the host bits cleared; text that is not `a.b.c.d/prefix` is `IOError.InvalidInput`.
+///
+/// ```jet
+/// lan: network("10.20.30.40/24") !! panic("bad address")
+/// with_prefixlen(lan) // => 10.20.30.0/24
+/// network("10.0.0.1/33") == .Err(_) // => true
+/// ```
 network: fn(cidr: String) -> Network IOError! {
     parsed: ip_syntax.ip_parse_v4_network(cidr) ?? return Err(net_err("bad CIDR network"))
     addr: ipv4(parsed.a, parsed.b, parsed.c, parsed.d) !! return Err(net_err("bad IPv4 address"))
@@ -123,12 +226,27 @@ network: fn(cidr: String) -> Network IOError! {
     Ok(Network{addr: masked, prefix: parsed.prefix})
 }
 
+/// Whether `addr` is inside the network.
+///
+/// ```jet
+/// lan: network("10.20.30.0/24") !! panic("bad address")
+/// inside: parse_ipv4("10.20.30.99") !! panic("bad address")
+/// outside: parse_ipv4("10.20.31.1") !! panic("bad address")
+/// network_contains(lan, inside) // => true
+/// network_contains(lan, outside) // => false
+/// ```
 network_contains: fn(net: Network, addr: IPv4) -> Bool {
     if net.prefix < 0 || net.prefix > 32 { return false }
     mask: prefix_mask(net.prefix)
     ((ipv4_int(addr)) & mask) == ((ipv4_int(net.addr)) & mask)
 }
 
+/// The network's last address, every host bit set.
+///
+/// ```jet
+/// lan: network("10.20.30.0/24") !! panic("bad address")
+/// ipv4_to_string(network_broadcast(lan)) // => 10.20.30.255
+/// ```
 network_broadcast: fn(net: Network) -> IPv4 {
     if net.prefix < 0 || net.prefix > 32 { return net.addr }
     mask: prefix_mask(net.prefix)
@@ -136,16 +254,41 @@ network_broadcast: fn(net: Network) -> IPv4 {
     ipv4_from_int(bcast) !! net.addr
 }
 
+/// The usable host count: every address but the network and broadcast ones; 0 for a /31 or /32.
+///
+/// ```jet
+/// lan: network("10.20.30.0/24") !! panic("bad address")
+/// link: network("10.0.0.0/31") !! panic("bad address")
+/// network_hosts(lan) // => 254
+/// network_hosts(link) // => 0
+/// ```
 network_hosts: fn(net: Network) -> Int {
     if net.prefix < 0 || net.prefix > 32 || net.prefix >= 31 { return 0 }
     int_pow2(32 - net.prefix) - 2
 }
 
+/// An IPv6 address from full or `::`-compressed text, whose last two groups
+/// may be written as a dotted IPv4 address (`::ffff:192.0.2.1`); anything else
+/// is `IOError.InvalidInput`.
+///
+/// ```jet
+/// addr: parse_ipv6("2001:db8::1") !! panic("bad address")
+/// ipv6_to_string(addr) // => 2001:0db8:0000:0000:0000:0000:0000:0001
+/// mapped: parse_ipv6("::ffff:192.0.2.1") !! panic("bad address")
+/// ipv6_to_string(mapped) // => 0000:0000:0000:0000:0000:ffff:c000:0201
+/// parse_ipv6("2001::db8::1") == .Err(_) // => true
+/// ```
 parse_ipv6: fn(text: String) -> IPv6 IOError! {
     words: ip_syntax.ip_parse_v6(text) ?? return Err(net_err("bad IPv6 address"))
     Ok(IPv6{words: words})
 }
 
+/// The full form: eight groups of four hex digits; `ipv6_compressed` gives the short one.
+///
+/// ```jet
+/// addr: parse_ipv6("fe80::1") !! panic("bad address")
+/// ipv6_to_string(addr) // => fe80:0000:0000:0000:0000:0000:0000:0001
+/// ```
 ipv6_to_string: fn(addr: IPv6) -> String {
     ^s: ""
     ^i: 0
@@ -157,6 +300,14 @@ ipv6_to_string: fn(addr: IPv6) -> String {
     s
 }
 
+/// Whether the address is `::1`.
+///
+/// ```jet
+/// yes: parse_ipv6("::1") !! panic("bad address")
+/// no: parse_ipv6("::2") !! panic("bad address")
+/// ipv6_is_loopback(yes) // => true
+/// ipv6_is_loopback(no) // => false
+/// ```
 ipv6_is_loopback: fn(addr: IPv6) -> Bool {
     if addr.words.len() != 8 { return false }
     ^i: 0
@@ -167,6 +318,14 @@ ipv6_is_loopback: fn(addr: IPv6) -> Bool {
     addr.words[7] == 1
 }
 
+/// Whether the address is `::`.
+///
+/// ```jet
+/// yes: parse_ipv6("::") !! panic("bad address")
+/// no: parse_ipv6("::1") !! panic("bad address")
+/// ipv6_is_unspecified(yes) // => true
+/// ipv6_is_unspecified(no) // => false
+/// ```
 ipv6_is_unspecified: fn(addr: IPv6) -> Bool {
     if addr.words.len() != 8 { return false }
     loop w in addr.words {
@@ -175,6 +334,14 @@ ipv6_is_unspecified: fn(addr: IPv6) -> Bool {
     true
 }
 
+/// Whether the address is in fe80::/10.
+///
+/// ```jet
+/// yes: parse_ipv6("fe80::1") !! panic("bad address")
+/// no: parse_ipv6("2001:db8::1") !! panic("bad address")
+/// ipv6_is_link_local(yes) // => true
+/// ipv6_is_link_local(no) // => false
+/// ```
 ipv6_is_link_local: fn(addr: IPv6) -> Bool {
     addr.words.len() == 8 && addr.words[0] & 65472 == 65152
 }
@@ -236,53 +403,141 @@ IPv4Interface: struct {
     network: Network,
 }
 
+/// The four octets as bytes, first octet first.
+///
+/// ```jet
+/// addr: parse_ipv4("192.168.1.42") !! panic("bad address")
+/// bytes: packed_ipv4(addr)
+/// bytes.len() // => 4
+/// bytes[0] // => 192
+/// ```
 packed_ipv4: fn(addr: IPv4) -> [U8] {
     [U8]{(U8{addr.a}), (U8{addr.b}), (U8{addr.c}), (U8{addr.d})}
 }
 
+/// The address of four packed bytes; any other length is `IOError.InvalidInput`.
+///
+/// ```jet
+/// bytes: [U8]{10, 0, 0, 1}
+/// addr: from_packed_ipv4(bytes) !! panic("bad address")
+/// ipv4_to_string(addr) // => 10.0.0.1
+/// ```
 from_packed_ipv4: fn(bytes: [U8]) -> IPv4 IOError! {
     if bytes.len() != 4 { return Err(net_err("IPv4 packed needs 4 bytes")) }
     ipv4(Int{bytes[0]}, Int{bytes[1]}, Int{bytes[2]}, Int{bytes[3]})!
 }
 
+/// The name a reverse DNS lookup asks for.
+///
+/// ```jet
+/// addr: parse_ipv4("192.168.1.42") !! panic("bad address")
+/// reverse_pointer(addr) // => 42.1.168.192.in-addr.arpa
+/// ```
 reverse_pointer: fn(addr: IPv4) -> String {
     "{addr.d}.{addr.c}.{addr.b}.{addr.a}.in-addr.arpa"
 }
 
+/// The network as `address/prefix`.
+///
+/// ```jet
+/// lan: network("10.20.30.0/24") !! panic("bad address")
+/// with_prefixlen(lan) // => 10.20.30.0/24
+/// ```
 with_prefixlen: fn(net: Network) -> String {
     return "{ipv4_to_string(net.addr)}/{net.prefix}"
 }
 
+/// The network as `address/netmask`.
+///
+/// ```jet
+/// lan: network("10.20.30.0/24") !! panic("bad address")
+/// with_netmask(lan) // => 10.20.30.0/255.255.255.0
+/// ```
 with_netmask: fn(net: Network) -> String {
     mask: ipv4_from_int(prefix_mask(net.prefix)) !! net.addr
     return "{ipv4_to_string(net.addr)}/{ipv4_to_string(mask)}"
 }
 
+/// The network as `address/hostmask`.
+///
+/// ```jet
+/// lan: network("10.20.30.0/24") !! panic("bad address")
+/// with_hostmask(lan) // => 10.20.30.0/0.0.0.255
+/// ```
 with_hostmask: fn(net: Network) -> String {
     host: ipv4_from_int(4294967295 - prefix_mask(net.prefix)) !! net.addr
     return "{ipv4_to_string(net.addr)}/{ipv4_to_string(host)}"
 }
 
+/// Every address in the network, network and broadcast included.
+///
+/// ```jet
+/// lan: network("10.20.30.0/24") !! panic("bad address")
+/// num_addresses(lan) // => 256
+/// ```
 num_addresses: fn(net: Network) -> Int {
     if net.prefix < 0 || net.prefix > 32 { return 0 }
     int_pow2(32 - net.prefix)
 }
 
+/// The network address.
+///
+/// ```jet
+/// lan: network("10.20.30.0/24") !! panic("bad address")
+/// ipv4_to_string(network_first(lan)) // => 10.20.30.0
+/// ```
 network_first: fn(net: Network) -> IPv4 { net.addr }
 
+/// The broadcast address.
+///
+/// ```jet
+/// lan: network("10.20.30.0/24") !! panic("bad address")
+/// ipv4_to_string(network_last(lan)) // => 10.20.30.255
+/// ```
 network_last: fn(net: Network) -> IPv4 { network_broadcast(net) }
 
+/// Whether the two networks share an address.
+///
+/// ```jet
+/// wide: network("10.0.0.0/8") !! panic("bad address")
+/// inner: network("10.20.0.0/16") !! panic("bad address")
+/// home: network("192.168.0.0/16") !! panic("bad address")
+/// network_overlaps(wide, inner) // => true
+/// network_overlaps(wide, home) // => false
+/// ```
 network_overlaps: fn(a: Network, b: Network) -> Bool {
     network_contains(a, b.addr) || network_contains(b, a.addr)
 }
 
+/// Whether `inner` lies wholly inside `outer`.
+///
+/// ```jet
+/// wide: network("10.0.0.0/8") !! panic("bad address")
+/// inner: network("10.20.0.0/16") !! panic("bad address")
+/// subnet_of(inner, wide) // => true
+/// subnet_of(wide, inner) // => false
+/// ```
 subnet_of: fn(inner: Network, outer: Network) -> Bool {
     if inner.prefix < outer.prefix { return false }
     network_contains(outer, inner.addr)
 }
 
+/// Whether `outer` wholly holds `inner`.
+///
+/// ```jet
+/// wide: network("10.0.0.0/8") !! panic("bad address")
+/// inner: network("10.20.0.0/16") !! panic("bad address")
+/// supernet_of(wide, inner) // => true
+/// supernet_of(inner, wide) // => false
+/// ```
 supernet_of: fn(outer: Network, inner: Network) -> Bool { subnet_of(inner, outer) }
 
+/// The network one prefix bit shorter; a /0 stays /0.
+///
+/// ```jet
+/// lan: network("10.20.31.0/24") !! panic("bad address")
+/// with_prefixlen(supernet(lan)) // => 10.20.30.0/23
+/// ```
 supernet: fn(net: Network) -> Network {
     ^p: net.prefix - 1
     if p < 0 { p = 0 }
@@ -290,6 +545,14 @@ supernet: fn(net: Network) -> Network {
     {addr: masked, prefix: p}
 }
 
+/// The network split into `/new_prefix` pieces, in order; empty unless `new_prefix` is longer than the network's and at most 32.
+///
+/// ```jet
+/// lan: network("10.20.30.0/24") !! panic("bad address")
+/// parts: subnets(lan, 26)
+/// parts.len() // => 4
+/// with_prefixlen(parts[1]) // => 10.20.30.64/26
+/// ```
 subnets: fn(net: Network, new_prefix: Int) -> [Network] {
     ^out: [Network]{}
     if net.prefix < 0 || net.prefix > 32 || new_prefix <= net.prefix || new_prefix > 32 {
@@ -307,6 +570,14 @@ subnets: fn(net: Network, new_prefix: Int) -> [Network] {
     out
 }
 
+/// The usable host addresses, in order; a /31 gives both addresses and a /32 its one.
+///
+/// ```jet
+/// link: network("10.0.0.0/30") !! panic("bad address")
+/// all: hosts(link)
+/// all.len() // => 2
+/// ipv4_to_string(all[0]) // => 10.0.0.1
+/// ```
 hosts: fn(net: Network) -> [IPv4] {
     ^out: [IPv4]{}
     if net.prefix < 0 || net.prefix > 32 { return out }
@@ -325,6 +596,13 @@ hosts: fn(net: Network) -> [IPv4] {
     out
 }
 
+/// A host address with its network, from `address/prefix` text.
+///
+/// ```jet
+/// port: interface("10.20.30.40/24") !! panic("bad address")
+/// ipv4_to_string(port.addr) // => 10.20.30.40
+/// with_prefixlen(port.network) // => 10.20.30.0/24
+/// ```
 interface: fn(text: String) -> IPv4Interface IOError! {
     network_value: network(text) !! return Err(net_err("invalid interface network"))
     ^slash: -1
@@ -341,12 +619,36 @@ interface: fn(text: String) -> IPv4Interface IOError! {
     Ok(IPv4Interface{addr: addr, network: network_value})
 }
 
+/// Whether the address is in the carrier-grade NAT range 100.64.0.0/10.
+///
+/// ```jet
+/// yes: parse_ipv4("100.64.0.1") !! panic("bad address")
+/// no: parse_ipv4("100.128.0.1") !! panic("bad address")
+/// is_carrier_grade_nat(yes) // => true
+/// is_carrier_grade_nat(no) // => false
+/// ```
 is_carrier_grade_nat: fn(addr: IPv4) -> Bool {
     addr.a == 100 && addr.b >= 64 && addr.b <= 127
 }
 
+/// Whether the address is in the benchmarking range 198.18.0.0/15.
+///
+/// ```jet
+/// yes: parse_ipv4("198.19.0.1") !! panic("bad address")
+/// no: parse_ipv4("198.20.0.1") !! panic("bad address")
+/// is_benchmarking(yes) // => true
+/// is_benchmarking(no) // => false
+/// ```
 is_benchmarking: fn(addr: IPv4) -> Bool { addr.a == 198 && (addr.b == 18 || addr.b == 19) }
 
+/// Whether the address is in TEST-NET-1, -2 or -3, the documentation ranges.
+///
+/// ```jet
+/// yes: parse_ipv4("203.0.113.5") !! panic("bad address")
+/// no: parse_ipv4("203.0.114.5") !! panic("bad address")
+/// is_documentation(yes) // => true
+/// is_documentation(no) // => false
+/// ```
 is_documentation: fn(addr: IPv4) -> Bool {
     if addr.a == 192 && addr.b == 0 && addr.c == 2 { return true }
     if addr.a == 198 && addr.b == 51 && addr.c == 100 { return true }
@@ -354,22 +656,53 @@ is_documentation: fn(addr: IPv4) -> Bool {
     false
 }
 
+/// Whether the address is in the shared address space 100.64.0.0/10; the same as `is_carrier_grade_nat`.
+///
+/// ```jet
+/// yes: parse_ipv4("100.100.0.1") !! panic("bad address")
+/// no: parse_ipv4("10.0.0.1") !! panic("bad address")
+/// is_shared(yes) // => true
+/// is_shared(no) // => false
+/// ```
 is_shared: fn(addr: IPv4) -> Bool { is_carrier_grade_nat(addr) }
 
+/// Whether the address is in ff00::/8.
+///
+/// ```jet
+/// yes: parse_ipv6("ff02::1") !! panic("bad address")
+/// no: parse_ipv6("fe80::1") !! panic("bad address")
+/// ipv6_is_multicast(yes) // => true
+/// ipv6_is_multicast(no) // => false
+/// ```
 ipv6_is_multicast: fn(addr: IPv6) -> Bool {
     addr.words.len() == 8 && addr.words[0] & 65280 == 65280
 }
 
+/// Whether the address is unique-local, in fc00::/7.
+///
+/// ```jet
+/// yes: parse_ipv6("fd00::1") !! panic("bad address")
+/// no: parse_ipv6("2001:db8::1") !! panic("bad address")
+/// ipv6_is_private(yes) // => true
+/// ipv6_is_private(no) // => false
+/// ```
 ipv6_is_private: fn(addr: IPv6) -> Bool {
     // Unique-local addresses are fc00::/7.
     addr.words.len() == 8 && (addr.words[0]) & 65024 == 64512
 }
 
-// IANA IPv6 Special-Purpose Address Registry, updated 2025-10-09: reject
-// Globally Reachable=False rows, with more-specific True exceptions. Rows
-// marked N/A (6to4 2002::/16) stay global; Teredo 2001::/32 sits inside the
-// False 2001::/23 parent. Multicast, link-local and unique-local are never
-// global.
+/// IANA IPv6 Special-Purpose Address Registry, updated 2025-10-09: reject
+/// Globally Reachable=False rows, with more-specific True exceptions. Rows
+/// marked N/A (6to4 2002::/16) stay global; Teredo 2001::/32 sits inside the
+/// False 2001::/23 parent. Multicast, link-local and unique-local are never
+/// global.
+///
+/// ```jet
+/// yes: parse_ipv6("2606:4700::1111") !! panic("bad address")
+/// no: parse_ipv6("2001:db8::1") !! panic("bad address")
+/// ipv6_is_global(yes) // => true
+/// ipv6_is_global(no) // => false
+/// ```
 ipv6_is_global: fn(addr: IPv6) -> Bool {
     if addr.words.len() != 8 { return false }
     if ipv6_is_loopback(addr) || ipv6_is_unspecified(addr) || ipv6_is_link_local(addr) || ipv6_is_multicast(addr) || ipv6_is_private(addr) {
@@ -398,10 +731,19 @@ ipv6_is_global: fn(addr: IPv6) -> Bool {
     true
 }
 
-// Safe to fetch, which is stricter than reachable: an IPv4-mapped address
-// takes the IPv4 rule; anything else must sit in global unicast 2000::/3
-// (refusing every NAT64 prefix), must not be 6to4 2002::/16 or Teredo
-// 2001::/32, and must be global.
+/// Safe to fetch, which is stricter than reachable: an IPv4-mapped address
+/// takes the IPv4 rule; anything else must sit in global unicast 2000::/3
+/// (refusing every NAT64 prefix), must not be 6to4 2002::/16 or Teredo
+/// 2001::/32, and must be global.
+///
+/// ```jet
+/// yes: parse_ipv6("2606:4700::1111") !! panic("bad address")
+/// mapped: parse_ipv6("::ffff:a00:1") !! panic("bad address")
+/// six_to_four: parse_ipv6("2002::1") !! panic("bad address")
+/// ipv6_is_public_destination(yes) // => true
+/// ipv6_is_public_destination(mapped) // => false
+/// ipv6_is_public_destination(six_to_four) // => false
+/// ```
 ipv6_is_public_destination: fn(addr: IPv6) -> Bool {
     if addr.words.len() != 8 { return false }
     w: addr.words
@@ -413,6 +755,14 @@ ipv6_is_public_destination: fn(addr: IPv6) -> Bool {
     ipv6_is_global(addr)
 }
 
+/// The sixteen bytes, each group high byte first.
+///
+/// ```jet
+/// addr: parse_ipv6("::1") !! panic("bad address")
+/// bytes: ipv6_packed(addr)
+/// bytes.len() // => 16
+/// bytes[15] // => 1
+/// ```
 ipv6_packed: fn(addr: IPv6) -> [U8] {
     if addr.words.len() != 8 { return [U8]{} }
     ^out: [U8]{}
@@ -423,6 +773,12 @@ ipv6_packed: fn(addr: IPv6) -> [U8] {
     out
 }
 
+/// The short form: leading zeros dropped and the longest run of two or more zero groups written `::`.
+///
+/// ```jet
+/// addr: parse_ipv6("2001:0db8:0000:0000:0000:0000:0000:0001") !! panic("bad address")
+/// ipv6_compressed(addr) // => 2001:db8::1
+/// ```
 ipv6_compressed: fn(addr: IPv6) -> String {
     if addr.words.len() != 8 { return ipv6_to_string(addr) }
     ^best_i: -1
@@ -456,6 +812,15 @@ ipv6_compressed: fn(addr: IPv6) -> String {
     s
 }
 
+/// -1, 0 or 1 as `a` sorts before, with or after `b`.
+///
+/// ```jet
+/// low: parse_ipv4("10.0.0.1") !! panic("bad address")
+/// high: parse_ipv4("10.0.0.2") !! panic("bad address")
+/// compare_ipv4(low, high) // => -1
+/// compare_ipv4(high, low) // => 1
+/// compare_ipv4(low, low) // => 0
+/// ```
 compare_ipv4: fn(a: IPv4, b: IPv4) -> Int {
     na: ipv4_int(a)
     nb: ipv4_int(b)
@@ -464,6 +829,15 @@ compare_ipv4: fn(a: IPv4, b: IPv4) -> Int {
     0
 }
 
+/// Whether the two addresses are the same.
+///
+/// ```jet
+/// one: parse_ipv4("10.0.0.1") !! panic("bad address")
+/// same: ipv4(10, 0, 0, 1) !! panic("bad address")
+/// other: parse_ipv4("10.0.0.2") !! panic("bad address")
+/// ipv4_equals(one, same) // => true
+/// ipv4_equals(one, other) // => false
+/// ```
 ipv4_equals: fn(a: IPv4, b: IPv4) -> Bool { ipv4_int(a) == ipv4_int(b) }
 
 priv hex_trim: fn(n: Int) -> String {
@@ -522,7 +896,9 @@ priv ends_colon_str: fn(text: String) -> Bool {
     assert_eq(ipv6_to_string(doc), "2001:0db8:0000:0000:0000:0000:0000:0001")
     full: parse_ipv6("2001:0db8:0000:0000:0000:ff00:0042:8329") !! panic("valid full ipv6")
     assert_eq(ipv6_to_string(full), "2001:0db8:0000:0000:0000:ff00:0042:8329")
-    for_bad_v6: [String]{"", ":", ":::", "2001::db8::1", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7:8::", "12345::1", "zzzz::1", ":1", "1:"}
+    mixed: parse_ipv6("1:2:3:4:5:6:192.0.2.1") !! panic("valid dotted tail")
+    assert_eq(ipv6_to_string(mixed), "0001:0002:0003:0004:0005:0006:c000:0201")
+    for_bad_v6: [String]{"", ":", ":::", "2001::db8::1", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7:8::", "12345::1", "zzzz::1", ":1", "1:", "::ffff:01.2.3.4", "::1.2.3.4:5", "1.2.3.4::", "::ffff:1.2.3", "1:2:3:4:5:6:7:1.2.3.4"}
     loop bad in for_bad_v6 {
         if parse_ipv6(bad) == .Ok(_) { panic("expected parse_ipv6 to reject `{bad}`") }
     }

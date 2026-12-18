@@ -1,9 +1,10 @@
 // The hand arm of the csv grammar pair (Tools/Perf/GrammarPair.jet): Core's
-// hand-written CSV parser (`core.encoding.csv.parse`) run N times over the
-// corpus. Grammar/main.jet reads the same corpus through a `Grammar` literal
-// into the same table shape and prints the same digest.
+// pre-cutover hand-written CSV byte scanner (`core.encoding.csv`
+// `parse_rows_with` before comma-delimited sheets moved onto
+// `Core/Encoding/Syntax/CSV.jet`), run N times over the corpus.
+// Grammar/main.jet reads the same corpus through a `Grammar` literal into the
+// same table shape and prints the same digest.
 use {
-    csv: core.encoding.csv
     files: core.files
 }
 
@@ -13,44 +14,136 @@ Args: struct {
     n: Int,
 }
 
+field_text: fn(bytes: [U8]) -> String {
+    String.from_bytes(bytes) !! panic("field_text: a CSV field was cut inside a UTF-8 scalar")
+}
+
+kept_record: fn(fields: [String], record: Int, header: Bool, skip_blank: Bool) -> Bool {
+    if header && record == 0 { return false }
+    if !skip_blank { return true }
+    loop field in fields {
+        if field.len() > 0 { return true }
+    }
+    false
+}
+
+// copy: Core/Encoding/CSV.jet `parse_rows_with` hand-written RFC 4180 byte
+// scanner (comma delimiter, `header: false`, `skip_blank: true`).
+read_rows: fn(text: String) -> [[String]] {
+    raw: text.bytes()
+    first: U8{44}
+    ^records: [[String]]{}
+    ^fields: [String]{}
+    ^field: [U8]{}
+    ^start: 0
+    ^record: 0
+    ^i: 0
+    ^quoted: false
+    ^closed: false
+    loop i < raw.len() {
+        b: raw[i]
+        n: Int{b}
+        if quoted {
+            if n == 34 {
+                if i + 1 < raw.len() && raw[i + 1] == (U8{34}) {
+                    field.push(U8{34})
+                    i += 2
+                    skip
+                }
+                quoted = false
+                closed = true
+                i += 1
+                skip
+            }
+            field.push(b)
+            i += 1
+            skip
+        }
+        if n == 13 && (i + 1 >= raw.len() || raw[i + 1] != (U8{10})) {
+            panic("bare CR is not a record ending")
+        }
+        if closed {
+            if b == first {
+                fields.push(field_text(field))
+                field = [U8]{}
+                closed = false
+                i += 1
+                start = i
+                skip
+            }
+            if n != 10 && n != 13 {
+                panic("only quote, comma, CRLF, LF, or EOF may follow a closing quote")
+            }
+            fields.push(field_text(field))
+            field = [U8]{}
+            closed = false
+        } else if n == 34 {
+            if i != start { panic("quote inside an unquoted field") }
+            quoted = true
+            i += 1
+            skip
+        } else if b == first {
+            fields.push(field_text(raw.slice(start, i)))
+            i += 1
+            start = i
+            skip
+        } else if n == 10 || n == 13 {
+            fields.push(field_text(raw.slice(start, i)))
+        } else {
+            i += 1
+            loop i < raw.len() {
+                c: raw[i]
+                if c == (U8{34}) || c == first || c == (U8{10}) || c == (U8{13}) { break }
+                i += 1
+            }
+            skip
+        }
+        if kept_record(fields, record, false, true) {
+            records.push(fields)
+        }
+        fields = [String]{}
+        record += 1
+        if n == 13 { i += 1 }
+        i += 1
+        start = i
+    }
+    if quoted { panic("quoted field ended before its closing quote") }
+    if closed || i > start || fields.len() > 0 {
+        if closed { fields.push(field_text(field)) } else {
+            fields.push(field_text(raw.slice(start, i)))
+        }
+        if kept_record(fields, record, false, true) {
+            records.push(fields)
+        }
+    }
+    records
+}
+
 mix: fn(hash: Int, text: String) -> Int {
     ^h: hash
     loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
     (h * 31 + 256) %% 4294967296
 }
 
-row_count: fn(doc: Dyn) -> Int {
-    if doc == .Array(rows) { return rows.len() }
-    0
-}
-
-digest: fn(doc: Dyn) -> String {
+digest: fn(rows: [[String]]) -> String {
     ^cells: 0
     ^hash: 7
-    if doc == .Array(rows) {
-        loop row in rows {
-            if row == .Array(cols) {
-                loop col in cols {
-                    cells += 1
-                    text: if col == .Text(s) { s } else { "" }
-                    hash = mix(hash, text)
-                }
-            }
+    loop cols in rows {
+        loop col in cols {
+            cells += 1
+            hash = mix(hash, col)
         }
-        return "rows {rows.len()} cells {cells} hash {hash}"
     }
-    "rows 0 cells 0 hash 7"
+    "rows {rows.len()} cells {cells} hash {hash}"
 }
 
 run: fn(args: Args) {
     text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
-    first: csv.parse(text) !! panic("csv parse failed: {err:Debug}")
-    first_rows: row_count(first)
-    ^total: first_rows
+    first: read_rows(text)
+    ^total: first.len()
     loop _ in 1..<args.n {
-        doc: csv.parse(text) !! panic("csv parse failed: {err:Debug}")
-        total += row_count(doc)
+        total += read_rows(text).len()
     }
-    if total != first_rows * args.n { panic("csv row count changed") }
+    if total != first.len() * args.n { panic("csv row count changed") }
     print(digest(first))
 }

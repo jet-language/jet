@@ -1,0 +1,191 @@
+// External `c` foreign bridge package.
+//
+// Declares the C child effect (`#Effect(parent: FFI) FFI: trait {}`) so calls
+// through C bindings bind `c.FFI("<lib>")` while preserving `FFI -> Unsafe`
+// ancestry. Provides the `CHeader` `DSL` + `ExpandItems` declaration whose
+// `expand_items` emits checked `#Layout(c)` records, `#Import c.<lib>` extern
+// declarations, typed `-[c.FFI("<lib>")]>` wrappers, and E3208 diagnostics
+// when nothing binds. Native archives and system libraries are declared via
+// `c@` dependencies in `package.jet`.
+use {
+    core.prelude.[ExpandItems, ExpandItemsResult]
+    foreign_bridge.[ForeignBridge]
+}
+use parser
+
+PACKAGE: "c"
+VERSION: "0.1.0"
+
+/// C's child effect of the Prelude `FFI` root (`c.FFI("<lib>")`).
+#Effect(parent: FFI)
+FFI: trait {}
+
+/// Declarative C header bridge expanded via `DSL` + `ExpandItems`.
+Header: struct {
+    plan: parser.HeaderPlan,
+
+    impl DSL {
+        Hole: String,
+        Slot: DSLSlot,
+        Shape: parser.HeaderPlan,
+
+        parse: fn(raw: String) -[]> DSLParseResult<parser.HeaderPlan, DSLSlot> {
+            parser.header_parse_body(raw)
+        }
+
+        highlight: fn(raw: String) -[]> [DSLToken] {
+            parser.header_parse_body(raw).tokens
+        }
+
+        build: fn(shape: parser.HeaderPlan, _holes: [String]) -[]> Header {
+            Header{plan: shape.copy()}
+        }
+    }
+
+    impl ForeignBridge {
+        bridge_scope: fn(self, binding_name: String) -[]> String {
+            parser.bridge_snake_ident(c_header_resolved_library(self.plan, binding_name), "library")
+        }
+    }
+
+    impl ExpandItems {
+        Data: Unit,
+
+        /// Emits `#Layout(c)` records, `#Import c.<lib>: module`, and typed
+        /// `-[c.FFI("<lib>")]>` wrappers, or E3208 when zero prototypes bind.
+        expand_items: fn(self, name: String) -[]> ExpandItemsResult {
+            if self.plan.bound.len() == 0 {
+                lib: c_header_resolved_library(self.plan, name)
+                ^reasons: [String]{}
+                loop entry in self.plan.skipped {
+                    reasons.push("skipped `{entry.name}`: {entry.reason}")
+                }
+                detail: if reasons.len() == 0 {
+                    "no C function prototypes found for `{lib}`"
+                } else {
+                    "no bindable C function prototypes found for `{lib}`; {reasons.join("; ")}"
+                }
+                err: DSLError{
+                    span: DSLSpan{start: 0, end: 0},
+                    message: "Could not generate bindings from `{lib}`.",
+                    why: detail,
+                    fix: "Fix the C header declarations, or hand-write `#Import c.{lib}: module`.",
+                    code: "E3208",
+                }
+                return ExpandItemsResult{source: "", errors: [DSLError]{err}}
+            }
+            ^out: [String]{}
+            loop record in self.plan.records {
+                out.push("#Layout(c)")
+                out.push("{record.jet_name}: struct {{")
+                loop field in record.fields {
+                    out.push("    {field.name}: {field.ty},")
+                }
+                out.push("}}")
+                out.push("")
+            }
+            loop handle in self.plan.handles {
+                out.push("{handle.jet_name}: struct {{")
+                out.push("    raw: Int,")
+                out.push("}}")
+                out.push("")
+            }
+            module_lib: self.bridge_scope(name)
+            out.push("#Import c.{module_lib}: module {{")
+            loop func in self.plan.bound {
+                ^params: [String]{}
+                // A `const T *` record parameter crosses by address (`^T`); C only reads it.
+                loop p in func.params {
+                    if p.lend != "" { params.push("{p.name}: ^{p.ty}") } else { params.push("{p.name}: {p.ty}") }
+                }
+                if func.return_type == "" {
+                    out.push("    {func.jet_name}: fn({params.join(", ")}) = \"{func.c_symbol}\"")
+                } else {
+                    out.push("    {func.jet_name}: fn({params.join(", ")}) -> {func.return_type} = \"{func.c_symbol}\"")
+                }
+            }
+            out.push("}}")
+            out.push("")
+            loop func in self.plan.bound {
+                ^params: [String]{}
+                ^checks: [String]{}
+                ^counts: [String]{}
+                ^lends: [String]{}
+                ^args: [String]{}
+                loop p in func.params {
+                    counted: c_bridge_counted_by(func, p.name)
+                    if counted.len() > 0 {
+                        // C reads this length as the element count of each
+                        // list it pairs with, so the wrapper takes no count
+                        // and passes the first list's own length in the C
+                        // width, which stops on a length the width can't
+                        // hold. Lists sharing a count must agree on it.
+                        first: counted[0].copy()
+                        loop other in counted {
+                            if other == first { skip }
+                            checks.push("    if {other}.len() != {first}.len() {{ panic(\"`{other}` and `{first}` must have the same length: C reads `{p.name}` elements of each\") }}")
+                        }
+                        counts.push("    {p.name}: {p.ty}{{{first}.len()}}")
+                        args.push(p.name.copy())
+                        skip
+                    }
+                    params.push("{p.name}: {p.ty}")
+                    if p.lend != "" {
+                        // The wrapper keeps the value signature and lends C
+                        // the address of its own copy, so C never reads the
+                        // record's bytes as an address.
+                        lends.push("    ^{p.lend}: {p.name}.copy()")
+                        args.push("^{p.lend}")
+                    } else if p.ty.starts_with("^^") {
+                        args.push("^^{p.name}")
+                    } else if p.ty.starts_with("^") {
+                        args.push("^{p.name}")
+                    } else {
+                        args.push(p.name.copy())
+                    }
+                }
+                if func.return_type == "" {
+                    out.push("{func.jet_name}: fn({params.join(", ")}) -[c.FFI(\"{module_lib}\")]> {{")
+                } else {
+                    out.push("{func.jet_name}: fn({params.join(", ")}) -[c.FFI(\"{module_lib}\")]> {func.return_type} {{")
+                }
+                loop line in checks { out.push(line.copy()) }
+                loop line in counts { out.push(line.copy()) }
+                loop line in lends { out.push(line.copy()) }
+                out.push("    c.{module_lib}.{func.jet_name}({args.join(", ")})")
+                out.push("}}")
+                out.push("")
+            }
+            loop handle in self.plan.handles {
+                close_name: parser.bridge_snake_ident(handle.close_fn, "close")
+                out.push("impl {handle.jet_name}.Close {{")
+                out.push("    close: fn(^^self) Never! {{")
+                out.push("        #Raw(\"generated C handle close invokes the declared consuming destructor\") {{")
+                out.push("            c.{module_lib}.{close_name}(^^self)")
+                out.push("        }}")
+                out.push("        Ok()")
+                out.push("    }}")
+                out.push("}}")
+                out.push("")
+            }
+            ExpandItemsResult{source: out.join("\n"), errors: [DSLError]{}}
+        }
+
+        expand_data: fn(self) -[]> Unit {}
+    }
+}
+
+priv c_header_resolved_library: fn(plan: parser.HeaderPlan, binding_name: String) -[]> String {
+    if plan.library != "" { return plan.library.copy() }
+    parser.bridge_snake_ident(binding_name, "c_lib")
+}
+
+// The list parameters of `func` whose element count C reads from its length
+// parameter `count`, in order; none when `count` counts no list.
+priv c_bridge_counted_by: fn(func: parser.BoundFunction, count: String) -[]> [String] {
+    ^lists: [String]{}
+    loop p in func.params {
+        if p.count == count { lists.push(p.name.copy()) }
+    }
+    lists
+}

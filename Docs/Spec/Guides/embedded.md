@@ -58,7 +58,11 @@ A no-OS profile has no host filesystem, process, or network fallback. A call
 that needs a service the machine lacks is refused where it is written, at
 `jet check --target <machine>` and again at `jet build`, before any image is
 made. A `core.files.read` call checked for `board.sensor_v1` is refused at the
-call with E3301: "`files.read` is not available on a no-OS target." The cases
+call with E3301: "`files.read` is not available on a no-OS target." A
+`mem.volatile_read` or `mem.volatile_write` through a pointer made from a
+literal address (`mem.Ptr<T>.from_addr(0x40000100)`) is held to the machine's
+MMIO facts at the same point: an address outside every declared MMIO region,
+or an access with no `#Raw` reason, is E3313. The cases
 in [`Tests/Cases/TargetMachines`](../../../Tests/Cases/TargetMachines/)
 exercise machine selection, these refusals, MMIO regions, fixed allocators and
 the board scheduler.
@@ -81,6 +85,29 @@ When diagnosing a target, inspect in this order:
 This order distinguishes a source or capability error from a runner that is
 simply unavailable on the development host.
 
+## Flashing a board
+
+`jet flash` programs a firmware ELF onto a board through a programmer that the
+board's target machine declares: an emulator such as QEMU, `probe-rs`, or
+OpenOCD. `--adapter` picks one of them.
+
+```sh
+jet flash --target board.virt_aarch64 --image path/to/firmware.elf
+```
+
+Before running any programmer, `jet flash` prints where each section of the
+image goes and how much of each flash and RAM region the image uses. An image
+that needs more than a region holds is refused with E3316. If no declared
+programmer is on PATH, or `probe-rs` sees no attached probe, the command fails
+with E3315 and lists each programmer it looked for. Every programming attempt,
+whether it succeeds or fails, writes a receipt under `.jet/flash/receipts`.
+The receipt is named by its own sha256 and records the image's sha256 and
+size, the programmer and each command it ran, and the programmer's exit
+status. A programmer that fails is reported with E3317.
+
+This `jet` does not build board images yet, so `--image` is required, and
+`jet flash --watch` is not available.
+
 ## Native Library embedding
 
 The `Library` backend is the boundary for embedding Jet code in a host
@@ -91,7 +118,8 @@ explicitly supported string/handle forms. Rich Jet values must cross through a
 serialized or host-owned representation rather than an accidental Rust or
 Jet layout.
 
-A loadable package can expose a C entry point with the current function syntax:
+A file exposes a C entry point by marking the function `#Export(c)`. Save this
+as `pulse.jet`:
 
 ```jet
 #Export(c)
@@ -100,23 +128,47 @@ on_tick: fn(dt: Int) -> Int {
 }
 ```
 
+`jet build --lib pulse.jet` writes two files to `.jet/build`: the static
+archive `libpulse.a`, which holds the exports and the Jet runtime they call,
+and the generated header `pulse.h`, which declares each export with C linkage
+(`int64_t on_tick(int64_t p0);`). The library is named after the package's
+`Library` output `name:`, else the file's stem. A C host includes the header
+and links the archive; it writes no declaration of its own:
+
+```c
+#include "pulse.h"
+#include <stdio.h>
+
+int main(void) {
+    printf("%lld\n", (long long)on_tick(41));
+    return 0;
+}
+```
+
+Build and run the host with the pinned C toolchain; it prints `42`:
+
+```sh
+jet cc -std=c11 -I .jet/build host.c .jet/build/libpulse.a -o host -ldl -lpthread -lm
+./host
+```
+
 The host owns initialization, calls, and shutdown. It must not call an exported
 function after unloading its library or while an owned buffer/handle is still
 in use. The generated header and library set are the ABI record; the source
 signature alone is not a license to reinterpret an opaque value.
 
-For a package-level loadable artifact, the canonical Jet-side loader is:
+A Jet program loads the same export surface at run time as a sandbox Component
+through `core.plugin`, with an explicit grant:
 
 ```jet
-use library: core.mod
+use plugin: core.plugin
 
-loaded: library.load(
-    ".jet/build/loadable.jetlib",
-    grant: { read: [".jet/build"] },
-)
+policy: Authority.from_rights(["FS.Read(\"repo\")"])
+library: plugin.load("build/library.wasm", policy)
+tick: library.on_tick(41) ?? panic("on_tick failed")
 ```
 
-The grant is explicit. A loadable package does not acquire arbitrary filesystem
+The grant is explicit. A loaded library does not acquire arbitrary filesystem
 or process access merely because the host has loaded it. The guarantees a host
 relies on (initialization, threads, re-entry, signals, panics and repeated
 loads) are the embedding contract in

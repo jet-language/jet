@@ -73,6 +73,12 @@ ini: module
 
 bson: module
 
+msgpack: module
+
+beve: module
+
+plist: module
+
 /// Handle-free streaming events. Number is public; writers reject it as Unsupported.
 DataEvent: enum {
     Null,
@@ -101,6 +107,9 @@ EncodingFormat: enum {
     ETF,
     INI,
     BSON,
+    MSGPACK,
+    BEVE,
+    PLIST,
 
     /// The format's name as written in error text.
     ///
@@ -120,6 +129,9 @@ EncodingFormat: enum {
             .ETF -> "ETF"
             .INI -> "INI"
             .BSON -> "BSON"
+            .MSGPACK -> "MSGPACK"
+            .BEVE -> "BEVE"
+            .PLIST -> "PLIST"
         }
     }
 }
@@ -398,6 +410,74 @@ HexError: struct {
     assert(!HexError.new("odd digit count").transient())
 }
 
+/// What a caller-owned buffer call reports (`encode_to` and `decode_to` in
+/// `core.encoding.base64`, `core.encoding.base32` and `core.encoding.hex`):
+/// `.Limit` when `dst` is shorter than the output, with `needed` the exact
+/// size the output takes, or `.Syntax` when the input is not valid text for
+/// the codec, with the codec's reason and `needed` 0. A failed call leaves
+/// `dst` holding unspecified bytes.
+///
+/// ```jet
+/// short: BufferError.limit(8, 3)
+/// short.kind == .Limit && short.needed == 8 // => true
+/// "{short}" // => Output buffer too small.
+/// "{short:Debug}" // => dst holds 3 bytes; the output needs 8
+/// "{BufferError.syntax("odd digit count")}" // => Invalid encoded syntax.
+/// ```
+#Error
+BufferError: struct {
+    kind: EncodingErrorKind,
+    needed: Int,
+    reason: String,
+
+    impl Display {
+        /// One fixed sentence per kind.
+        ///
+        /// ```jet
+        /// BufferError.limit(4, 0).display() // => Output buffer too small.
+        /// ```
+        display: fn(self) -> String {
+            if self.kind == .Limit { "Output buffer too small." } else { "Invalid encoded syntax." }
+        }
+    }
+
+    impl Debug {
+        /// The reason.
+        ///
+        /// ```jet
+        /// BufferError.syntax("bad digit").debug() // => bad digit
+        /// ```
+        debug: fn(self) -> String { self.reason.copy() }
+    }
+
+    /// The `.Limit` error of a `dst` holding `available` bytes where the
+    /// output takes `needed`.
+    ///
+    /// ```jet
+    /// BufferError.limit(6, 2).reason // => dst holds 2 bytes; the output needs 6
+    /// ```
+    limit: fn(needed: Int, available: Int) -> BufferError {
+        BufferError{kind: .Limit, needed: needed, reason: "dst holds {available} bytes; the output needs {needed}"}
+    }
+
+    /// The `.Syntax` error of input the codec refuses, for `reason`.
+    ///
+    /// ```jet
+    /// BufferError.syntax("odd").kind == .Syntax // => true
+    /// ```
+    syntax: fn(reason: String) -> BufferError {
+        BufferError{kind: .Syntax, needed: 0, reason: reason.copy()}
+    }
+
+    // The same input fails the same way, and a short buffer stays short.
+    impl Transient {
+        /// ```jet
+        /// BufferError.limit(1, 0).transient() // => false
+        /// ```
+        transient: fn(self) -[]> Bool { false }
+    }
+}
+
 /// Convert one nibble to lowercase ASCII. Callers must pass `0..15`.
 ///
 /// ```jet
@@ -591,7 +671,7 @@ impl Dyn.Encode {
     if tree == {
         .Bytes(bytes) -> Ok(bytes.copy())
         .Text(text) -> {
-            bytes: base64.decode(text) !! return Err([FieldError]{FieldError{path: "", reason: err.reason}})
+            bytes: base64.decode(text) !! return Err([FieldError]{FieldError{path: "", reason: err.reason.copy()}})
             Ok(bytes)
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .DateTime(_) | .Array(_) | .Object(_) -> __decode_list<U8>(tree)
@@ -937,6 +1017,82 @@ priv __dyn_kind: fn(tree: Dyn) -> String {
 /// wrap32(-1) // => 4294967295
 /// ```
 wrap32: fn(n: Int) -> Int { n & 4294967295 }
+
+priv EncodeNotSerializable: struct {
+    shown: String,
+    lacking: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E2411",
+
+        what: fn(self) -> String {
+            "{self.shown} can't be serialized"
+        }
+
+        why: fn(self) -> String {
+            if self.lacking == self.shown { return "{self.shown} has no wire form" }
+            "{self.lacking} has no wire form, so {self.shown} has none"
+        }
+
+        fix: fn(self) -> String {
+            "{self.fix_text}"
+        }
+    }
+}
+
+priv encode_lacking_inner: fn(ty: Type) -> Type {
+    if ty.kind == .List || ty.kind == .Option || ty.kind == .Shared || ty.kind == .FixedList {
+        if ty.generic_bindings.len() > 0 && !ty.generic_bindings[0].type.traits.contains("Encode") {
+            return encode_lacking_inner(ty.generic_bindings[0].type)
+        }
+    }
+    if ty.kind == .Map && ty.generic_bindings.len() >= 2 && ty.generic_bindings[0].type.name == "String" {
+        if !ty.generic_bindings[1].type.traits.contains("Encode") {
+            return encode_lacking_inner(ty.generic_bindings[1].type)
+        }
+    }
+    if ty.kind == .Union || ty.generic_bindings.len() > 0 {
+        loop binding in ty.generic_bindings {
+            if !binding.type.traits.contains("Encode") {
+                return encode_lacking_inner(binding.type)
+            }
+        }
+    }
+    ty.copy()
+}
+
+/// Call-site check for `to_string` and JSON response helpers: verifies the
+/// encoded argument implements `Encode` and emits `E2411` naming the lacking
+/// type when it does not.
+EncodeCheck: struct {
+    arg: Int{0},
+
+    impl Marker {
+        sites: [.Function],
+
+        check: fn(self, call: CompilerCall) {
+            if call.args.len() <= self.arg { return None }
+            ty: call.args[self.arg].type
+            if ty.traits.contains("Encode") || ty.name == "Dyn" || ty.name.ends_with(".Dyn") { return None }
+            shown: "`{ty.name}`"
+            leaf: encode_lacking_inner(ty)
+            if leaf.kind == .Builtin && leaf.identity == leaf.name && leaf.name != "Void" && leaf.name != "Never" && leaf.name != "Unit" { return None }
+            leaf_shown: "`{leaf.name}`"
+            fix_text: if leaf.kind == .Distinct && leaf.generic_bindings.len() > 0 {
+                base: leaf.generic_bindings[0].type
+                if base.traits.contains("Encode") {
+                    "mark {leaf_shown} `#Codable` in place of any `#!Codable` so it is encoded as its base type, or remove it from the encoded value"
+                } else {
+                    "{leaf_shown} codes as its base type `{base.name}`, which has no wire form: give `{base.name}` one, or remove {leaf_shown} from the encoded value"
+                }
+            } else {
+                "add `#Codable` or `#Codable(only: .Encode)` to {leaf_shown}, or remove it from the encoded value"
+            }
+            reject(EncodeNotSerializable{shown: shown, lacking: leaf_shown, fix_text: fix_text}, at: call.args[self.arg])
+        }
+    }
+}
 
 #Test("every Dyn variant has one decode kind in Core and in the runtime scalar decodes") {
     stamp: Dyn.DateTime(time.zoned(time.from_unix_seconds(0), time.utc()))

@@ -9,8 +9,6 @@ extern void *jet_rt_alloc(int64_t, int64_t);
 extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
 extern int64_t *jet_rt_handle_clone_jet_hook_policy(int64_t *);
 extern void jet_rt_handle_drop_jet_hook_policy(int64_t *);
-extern int64_t *jet_rt_handle_clone_jet_event_policy(int64_t *);
-extern void jet_rt_handle_drop_jet_event_policy(int64_t *);
 typedef int64_t *(*Clone)(int64_t *);
 typedef void (*Drop)(int64_t *);
 static struct { void *pointer; unsigned frees; } watched[3];
@@ -37,7 +35,7 @@ static void policy_cases(Clone clone, Drop drop) {
     for (unsigned repeat = 0; repeat < 16; ++repeat) {
         count = 0;
         int64_t *owner = jet_rt_alloc(8, 8);
-        *owner = 0; // Only admitted ordinal in either policy.
+        *owner = 0; // Only admitted ordinal in HookPolicy.
         int64_t *first = clone(owner);
         int64_t *second = clone(first);
         assert(owner != first && first != second && owner != second);
@@ -61,7 +59,6 @@ int main(void) {
     assert(jet_rt_alloc_check_observe(0, (int64_t)(uintptr_t)observe_free) == 1);
     jet_rt_alloc_init();
     policy_cases(jet_rt_handle_clone_jet_hook_policy, jet_rt_handle_drop_jet_hook_policy);
-    policy_cases(jet_rt_handle_clone_jet_event_policy, jet_rt_handle_drop_jet_event_policy);
     assert(intercepted != 0);
     puts("EventPolicy/HookPolicy ownership OK");
     return 0;

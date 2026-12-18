@@ -1,0 +1,63 @@
+// Every diagnostic of a file shares the file's one presented text: presenting
+// and reporting thousands of diagnostics over one large file holds its bytes
+// once, so the resident set grows by about one file, never by one file per
+// diagnostic (SHARE_COUNT copies of SHARE_ROWS rows would be over 200 MB).
+use {
+    share_files: core.files
+    shared4: jet_driver.shared4
+    diagnostic: jet_foundation.diagnostic
+}
+use {
+    foundation: jet_foundation.common
+    source_file: jet_foundation.source_file
+    verbs: jet_driver.verbs
+}
+
+SHARE_ROOT: "/jet-present-origin-share/not-on-disk"
+
+SHARE_ROWS: 8000
+
+SHARE_COUNT: 2000
+
+// Growth allowed while every presented diagnostic is alive: the file's text
+// and index, the diagnostics, and the rendered report fit well inside it.
+SHARE_LIMIT_KB: 64 * 1024
+
+share_status_kb: fn(field: String) -> Int {
+    status: share_files.read("/proc/self/status") !! panic("read /proc/self/status")
+    loop line in status.split("\n") {
+        if !line.starts_with(field) { skip }
+        loop part in line.slice(field.len(), line.len()).trim().split(" ") {
+            if part.len() > 0 { return Int.parse(part.copy()) !! panic("{field} field") }
+        }
+    }
+    panic("no {field} line")
+}
+
+#Test("presented diagnostics share their file's text") {
+    ^text: ""
+    loop row in 0..<SHARE_ROWS { text += "row_{row}: {row}\n" }
+    main_file: shared4.AuthorizedSourceFile{path: "{SHARE_ROOT}/main.jet", relative_path: "main.jet", identity: "share-root", source: text.copy()}
+    snapshot: shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{shared4.AuthorizedSourceRoot{canonical_path: SHARE_ROOT, identity: "share-root", allow_hardlinks: false, files: [shared4.AuthorizedSourceFile]{main_file}}},
+        entry_root_identity: "share-root",
+        entry_path: "{SHARE_ROOT}/main.jet",
+    }
+    ^raw: [foundation.Diagnostic]{}
+    loop index in 0..<SHARE_COUNT {
+        start: (index * 61) % (text.len() - 8)
+        raw.push(foundation.Diagnostic{severity: diagnostic.ERROR, code: "E0107", span: Val(foundation.Span{start: start, end: start + 4}), source_path: Val("main.jet"), source_offset: Val(0), source_start: Val(0), what: "unknown name", why: "why", fix: "fix"})
+    }
+
+    before: share_status_kb("VmRSS:")
+    presented: verbs.present_diagnostics(raw, snapshot, [source_file.SourceFile]{})
+    report: verbs.report_problems("main.jet", "", presented, false, true)
+    after: share_status_kb("VmRSS:")
+
+    assert_eq(presented.len(), SHARE_COUNT)
+    first: presented[0].origin ?? panic("a located diagnostic lost its origin")
+    last: presented[SHARE_COUNT - 1].origin ?? panic("a located diagnostic lost its origin")
+    assert(first.revision == last.revision && first.text.bytes.len() == text.len(), "one file's diagnostics name one text")
+    assert(report.contains("main.jet:"), "the report renders from the shared text")
+    assert(after - before < SHARE_LIMIT_KB, "presenting {SHARE_COUNT} diagnostics over one {text.len()}-byte file grew the resident set by {after - before} KB")
+}

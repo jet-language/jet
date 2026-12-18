@@ -1,6 +1,7 @@
 // Native Nix derivation build claims. The builds need the native sandbox; each
 // claim works in its own scratch roots and removes them.
 use {
+    process: core.process
     files: core.files
     sys: core.sys
 }
@@ -23,10 +24,9 @@ provider_test_nix_source: fn(label: String) -[FS]> String {
     files.tmpdir("jet-native-nix-builder-source-{label}-") !! panic("scratch source")
 }
 
-// The builds run in the native sandbox, bubblewrap on Linux: false once the
-// claim reports SKIP-HOST for an absent `bwrap`, so the claim ends there.
-provider_test_require_sandbox: fn() -[FS, Env]> Bool {
-    !sys.is_linux() || kit_require_tool("bwrap") != None
+provider_test_require_sandbox: fn() -[FS, Env, Exec]> Bool {
+    if sys.is_linux() && !process.sandbox_status().available { panic("native sandbox unavailable") }
+    true
 }
 
 provider_test_fixed_evaluation: fn() -> NixNativeDerivation {
@@ -78,20 +78,20 @@ provider_test_native_entry: fn(verification: StoreVerification, roots: HangarRoo
     roots: provider_test_nix_roots("receipt-route")
     source: provider_test_nix_source("receipt-route")
     native: provider_test_native_entry(verification, roots, source, evaluation)
-    ^substituted_envelope: native.envelope
+    ^substituted_envelope: native.envelope.copy()
     substituted_envelope.provenance = "{native.reference} via nix"
     substituted: Realized{
-        name: native.name,
-        version: native.version,
-        reference: native.reference,
-        out: native.out,
-        bin: native.bin,
-        rlib: native.rlib,
+        name: native.name.copy(),
+        version: native.version.copy(),
+        reference: native.reference.copy(),
+        out: native.out.copy(),
+        bin: native.bin.copy(),
+        rlib: native.rlib.copy(),
         envelope: substituted_envelope,
-        cache_identity: native.cache_identity,
+        cache_identity: native.cache_identity.copy(),
         source_state: SourceState.Substituted,
-        named_outputs: [String:String]{"out": native.out},
-        references: native.references,
+        named_outputs: [String:String]{"out": native.out.copy()},
+        references: native.references.copy(),
         producer: ProducerRecord.decode(native.producer_record) !! panic("producer record"),
     }
     substituted_entry: store_record_realized_mode(verification, roots, substituted) !! panic("substituted record")

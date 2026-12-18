@@ -1,5 +1,7 @@
 use {
     core.data.[
+        JetDataPlot,
+        JetDataPlotBackend,
         JetDataPlotMark,
         JetDataPlotValue,
         JetDataPlotField,
@@ -9,18 +11,27 @@ use {
         JetDataPlotPlan,
         JetDataPlotRender,
     ]
-    math: core.math
+    data: core.data
 }
 
 // core.data.plot — text and SVG charts from labeled series.
 //
 // A plan is a mark plus aligned `labels` / `values`. Rendering never talks to
 // a GPU: `svg` / `bar_svg` / `line_svg` emit XML, `text` / `bar_text` /
-// `line_text` emit a fixed-width sparkline. `inspect_json` is a compact
-// schema fact for tests.
+// `line_text` emit a fixed-width sparkline. Every projection draws through
+// core.data's one renderer, so a plan draws the same bytes here and there: a
+// signed zero draws as 0.0, and a non-finite value stops the draw.
+// `inspect_json` is a compact schema fact for tests.
 
 /// Build a chart plan. Values shorter than labels are explicit zero-valued
 /// observations; excess values are not silently rendered without an x label.
+///
+/// ```jet
+/// plan: plot(JetDataPlotMark.Bar, [String]{"a", "b"}, [Float]{1.5})
+/// plan.values.len() // => 2
+/// plan.values[1] == 0.0 // => true
+/// plan.layout.height // => 64
+/// ```
 plot: fn(mark: JetDataPlotMark, labels: [String], values: [Float]) -> JetDataPlotPlan {
     ^xs: [String]{}
     loop label in labels { xs.push(label.copy()) }
@@ -41,32 +52,51 @@ plot: fn(mark: JetDataPlotMark, labels: [String], values: [Float]) -> JetDataPlo
     }
 }
 
-bar_text: fn(labels: [String], values: [Int]) -> String {
-    ^ys: [Float]{}
-    loop v in values { ys.push(Float{v}) }
-    render_bar_text(labels, align_values(labels, ys))
-}
+/// A fixed-width text bar chart of `values` over `labels`.
+///
+/// ```jet
+/// chart: bar_text([String]{"mon", "tue"}, [Int]{3, 5})
+/// chart != "" // => true
+/// ```
+bar_text: fn(labels: [String], values: [Int]) -> String { text(plot(JetDataPlotMark.Bar, labels, floats(values))) }
 
-bar_svg: fn(labels: [String], values: [Int]) -> String {
-    ^ys: [Float]{}
-    loop v in values { ys.push(Float{v}) }
-    render_bar_svg(labels, align_values(labels, ys))
-}
+/// An SVG bar chart of `values` over `labels`.
+///
+/// ```jet
+/// bar_svg([String]{"mon", "tue"}, [Int]{3, 5}).contains("<svg") // => true
+/// ```
+bar_svg: fn(labels: [String], values: [Int]) -> String { svg(plot(JetDataPlotMark.Bar, labels, floats(values))) }
 
-line_text: fn(labels: [String], values: [Int]) -> String {
-    ^ys: [Float]{}
-    loop v in values { ys.push(Float{v}) }
-    render_line_text(labels, align_values(labels, ys))
-}
+/// A fixed-width text line chart of `values` over `labels`.
+///
+/// ```jet
+/// chart: line_text([String]{"mon", "tue", "wed"}, [Int]{3, 5, 4})
+/// chart != "" // => true
+/// ```
+line_text: fn(labels: [String], values: [Int]) -> String { text(plot(JetDataPlotMark.Line, labels, floats(values))) }
 
-line_svg: fn(labels: [String], values: [Int]) -> String {
-    ^ys: [Float]{}
-    loop v in values { ys.push(Float{v}) }
-    render_line_svg(labels, align_values(labels, ys))
-}
+/// An SVG line chart of `values` over `labels`.
+///
+/// ```jet
+/// line_svg([String]{"mon", "tue", "wed"}, [Int]{3, 5, 4}).contains("<svg") // => true
+/// ```
+line_svg: fn(labels: [String], values: [Int]) -> String { svg(plot(JetDataPlotMark.Line, labels, floats(values))) }
 
+/// The text bar chart, for a quick look at a series.
+///
+/// ```jet
+/// labels: [String]{"mon", "tue"}
+/// counts: [Int]{3, 5}
+/// inspect(labels, counts) == bar_text(labels, counts) // => true
+/// ```
 inspect: fn(labels: [String], values: [Int]) -> String { bar_text(labels, values) }
 
+/// The plan's mark, point count and size as compact JSON.
+///
+/// ```jet
+/// plan: plot(JetDataPlotMark.Bar, [String]{"a", "b"}, [Float]{1.0, 2.0})
+/// inspect_json(plan) // => {"mark":"bar","n":2,"width":320,"height":64}
+/// ```
 inspect_json: fn(plan: JetDataPlotPlan) -> String {
     ^mark: "bar"
     if plan.mark == JetDataPlotMark.Line { mark = "line" }
@@ -74,190 +104,44 @@ inspect_json: fn(plan: JetDataPlotPlan) -> String {
     "{{\"mark\":\"{mark}\",\"n\":{plan.labels.len()},\"width\":{plan.layout.width},\"height\":{plan.layout.height}}}"
 }
 
+/// The plan drawn for a browser: an SVG body.
+///
+/// ```jet
+/// plan: plot(JetDataPlotMark.Line, [String]{"a", "b"}, [Float]{1.0, 2.0})
+/// render(plan).body.contains("<svg") // => true
+/// ```
 render: fn(plan: JetDataPlotPlan) -> JetDataPlotRender {
-    normalized: normalize_plan(plan)
-    if normalized.mark == JetDataPlotMark.Line {
-        return {format: .SVG, body: render_line_svg(normalized.labels, normalized.values)}
-    }
-    if normalized.mark == JetDataPlotMark.Point {
-        return {format: .SVG, body: render_point_svg(normalized.labels, normalized.values)}
-    }
-    {format: .SVG, body: render_bar_svg(normalized.labels, normalized.values)}
+    data.render<String>(chart(plan), JetDataPlotBackend.Browser) !! panic("{err:Debug}")
 }
 
+/// The plan drawn as SVG.
+///
+/// ```jet
+/// plan: plot(JetDataPlotMark.Line, [String]{"a", "b"}, [Float]{1.0, 2.0})
+/// svg(plan) == render(plan).body // => true
+/// ```
 svg: fn(plan: JetDataPlotPlan) -> String { render(plan).body }
 
-text: fn(plan: JetDataPlotPlan) -> String {
-    normalized: normalize_plan(plan)
-    if normalized.mark == JetDataPlotMark.Line {
-        return render_line_text(normalized.labels, normalized.values)
-    }
-    if normalized.mark == JetDataPlotMark.Point {
-        return render_point_text(normalized.labels, normalized.values)
-    }
-    render_bar_text(normalized.labels, normalized.values)
-}
+/// The plan drawn as a fixed-width text chart.
+///
+/// ```jet
+/// plan: plot(JetDataPlotMark.Bar, [String]{"a", "b"}, [Float]{1.0, 2.0})
+/// text(plan) == bar_text([String]{"a", "b"}, [Int]{1, 2}) // => true
+/// ```
+text: fn(plan: JetDataPlotPlan) -> String { data.text<String>(chart(plan)) !! panic("{err:Debug}") }
 
+/// `text(plan)`.
+///
+/// ```jet
+/// plan: plot(JetDataPlotMark.Bar, [String]{"a", "b"}, [Float]{1.0, 2.0})
+/// show(plan) == text(plan) // => true
+/// ```
 show: fn(plan: JetDataPlotPlan) -> String { text(plan) }
 
-priv normalize_plan: fn(plan: JetDataPlotPlan) -> JetDataPlotPlan {
-    ^ys: [Float]{}
-    loop i in 0..<plan.labels.len() {
-        if i < plan.values.len() { ys.push(plan.values[i]) } else { ys.push(Float{0.0}) }
-    }
-    ^h: plan.layout.height
-    if plan.mark == JetDataPlotMark.Line || plan.mark == JetDataPlotMark.Point { h = 120 }
-    if h < 16 { h = 16 }
-    JetDataPlotPlan{
-        mark: plan.mark,
-        labels: plan.labels.copy(),
-        values: ys,
-        layout: JetDataPlotLayout{width: 320, height: h},
-        encoding: plan.encoding.copy(),
-        schema: plan.schema.copy(),
-    }
-}
+priv chart: fn(plan: JetDataPlotPlan) -> JetDataPlot<String> { JetDataPlot<String>{rows: plan.labels.copy(), plan: plan.copy()} }
 
-priv align_values: fn(labels: [String], values: [Float]) -> [Float] {
+priv floats: fn(values: [Int]) -> [Float] {
     ^out: [Float]{}
-    loop i in 0..<labels.len() {
-        if i < values.len() { out.push(values[i]) } else { out.push(Float{0.0}) }
-    }
-    out
-}
-
-priv render_bar_text: fn(labels: [String], values: [Float]) -> String {
-    bounds: value_bounds(values)
-    minimum: bounds.min
-    maximum: bounds.max
-    baseline: scale_between(Float{0.0}, minimum, maximum, 20)
-    ^out: ""
-    loop i in 0..<labels.len() {
-        v: values[i]
-        ^bar: ""
-        if v >= (Float{0.0}) {
-            ^width: 0
-            if maximum > (Float{0.0}) {
-                width = scale_between(v, Float{0.0}, maximum, 20 - baseline)
-            }
-            loop _ in 0..<baseline { bar = "{bar} " }
-            loop _ in 0..<width { bar = "{bar}#" }
-        } else {
-            ^width: 0
-            if minimum < (Float{0.0}) { width = scale_between(v, minimum, Float{0.0}, baseline) }
-            loop _ in 0..<width { bar = "{bar}<" }
-        }
-        out = "{out}{labels[i]} | {bar} {v}\n"
-    }
-    out
-}
-
-priv render_bar_svg: fn(labels: [String], values: [Float]) -> String {
-    bounds: value_bounds(values)
-    minimum: bounds.min
-    maximum: bounds.max
-    baseline: if maximum > minimum { scale_between(Float{0.0}, minimum, maximum, 200) } else { 100 }
-    w: 320
-    h: 24 * labels.len() + 16
-    ^out: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\">"
-    loop i in 0..<labels.len() {
-        v: values[i]
-        y: 8 + i * 24
-        ^x: 80 + baseline
-        ^bw: 0
-        if v >= (Float{0.0}) {
-            if maximum > (Float{0.0}) { bw = scale_between(v, Float{0.0}, maximum, 200 - baseline) }
-        } else {
-            if minimum < (Float{0.0}) { bw = scale_between(v, minimum, Float{0.0}, baseline) }
-            x -= bw
-        }
-        out = "{out}<text x=\"4\" y=\"{y + 12}\" font-size=\"12\">{xml_escape(labels[i])}</text>"
-        out = "{out}<rect x=\"{x}\" y=\"{y}\" width=\"{bw}\" height=\"16\" fill=\"#4a90d9\"/>"
-    }
-    "{out}<line x1=\"{80 + baseline}\" y1=\"0\" x2=\"{80 + baseline}\" y2=\"{h}\" stroke=\"#777\" stroke-width=\"1\"/></svg>"
-}
-
-priv render_line_text: fn(labels: [String], values: [Float]) -> String {
-    ^out: ""
-    loop i in 0..<labels.len() { out = "{out}{labels[i]}={values[i]}\n" }
-    out
-}
-
-priv render_point_text: fn(labels: [String], values: [Float]) -> String {
-    ^out: ""
-    loop i in 0..<labels.len() { out = "{out}{labels[i]}: {values[i]}\n" }
-    out
-}
-
-priv render_line_svg: fn(labels: [String], values: [Float]) -> String {
-    n: labels.len()
-    w: 320
-    h: 120
-    bounds: value_bounds(values)
-    ^out: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\"><polyline fill=\"none\" stroke=\"#4a90d9\" points=\""
-    loop i in 0..<n {
-        ^x: 8
-        if n > 1 { x = i * (w - 16) /% (n - 1) + 8 }
-        y: h - 8 - scale_between(values[i], bounds.min, bounds.max, h - 16)
-        if i > 0 { out = "{out} " }
-        out = "{out}{x},{y}"
-    }
-    "{out}\"/></svg>"
-}
-
-priv render_point_svg: fn(labels: [String], values: [Float]) -> String {
-    n: labels.len()
-    w: 320
-    h: 120
-    bounds: value_bounds(values)
-    ^out: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\">"
-    loop i in 0..<n {
-        ^x: 8
-        if n > 1 { x = i * (w - 16) /% (n - 1) + 8 }
-        y: h - 8 - scale_between(values[i], bounds.min, bounds.max, h - 16)
-        out = "{out}<circle cx=\"{x}\" cy=\"{y}\" r=\"3\" fill=\"#4a90d9\"/>"
-        out = "{out}<text x=\"{x}\" y=\"{h - 1}\" font-size=\"10\">{xml_escape(labels[i])}</text>"
-    }
-    "{out}</svg>"
-}
-
-priv value_bounds: fn(values: [Float]) -> {min: Float, max: Float} {
-    ^minimum: Float{0.0}
-    ^maximum: Float{0.0}
-    loop value in values {
-        if value < minimum { minimum = value }
-        if value > maximum { maximum = value }
-    }
-    if minimum == maximum {
-        minimum -= (Float{1.0})
-        maximum += (Float{1.0})
-    }
-    {min: minimum, max: maximum}
-}
-
-priv scale_between: fn(value: Float, minimum: Float, maximum: Float, extent: Int) -> Int {
-    if extent <= 0 || maximum <= minimum { return 0 }
-    ratio: (value - minimum) / (maximum - minimum)
-    if ratio <= (Float{0.0}) { return 0 }
-    if ratio >= (Float{1.0}) { return extent }
-    checked(Int{math.trunc(ratio * (Float{extent}))}) ?? panic("plot coordinate must be finite")
-}
-
-priv xml_escape: fn(raw_text: String) -> String {
-    ^out: ""
-    ^chunk: [U8]{}
-    loop b in raw_text.bytes() {
-        ^entity: ""
-        if b == (U8{38}) { entity = "&amp;" } else if b == (U8{60}) { entity = "&lt;" } else if b == (U8{62}) {
-            entity = "&gt;"
-        } else if b == (U8{34}) { entity = "&quot;" } else if b == (U8{39}) { entity = "&apos;" }
-        if entity.len() > 0 {
-            chunk_text: String.from_bytes(chunk) !! panic("plot XML label encoding failed")
-            out = "{out}{chunk_text}{entity}"
-            chunk = [U8]{}
-        } else { chunk.push(b) }
-    }
-    tail: String.from_bytes(chunk) !! panic("plot XML label encoding failed")
-    out = "{out}{tail}"
+    loop v in values { out.push(Float{v}) }
     out
 }

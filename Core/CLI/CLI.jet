@@ -144,8 +144,13 @@ priv put_schema_input: fn(out: ^[U8], input: CLISchemaInput) {
     }
 }
 
-// Encodes `spec` into the headerless v8 CLI schema payload prefix (everything
-// before the job count that the compiler appends when sealing the record).
+/// Encodes `spec` into the headerless v8 CLI schema payload prefix (everything
+/// before the job count that the compiler appends when sealing the record).
+///
+/// ```jet
+/// spec: CLISchemaSpec{entry_type: "Args", description: None, standard: true, version: None, inputs: [CLISchemaInput]{}, commands: [CLISchemaCommand]{}}
+/// encode_schema_payload(spec).len() > 0 // => true
+/// ```
 encode_schema_payload: fn(spec: CLISchemaSpec) -> [U8] {
     ^out: [U8]{}
     put_schema_string(^out, spec.entry_type)
@@ -433,6 +438,13 @@ CLI: struct {
                 if cli_tm.name == "Doc" && cli_tm.args.len() > 0 {
                     cli_type_doc = Val(cli_tm.args[0].value)
                 }
+            }
+            // A `Validate` type (every `#Check` type) is validated after each
+            // body below builds or writes it: those bodies skip the `#Check`
+            // proof, so they run the rules themselves (spec.md, `#Check`).
+            ^cli_validates: false
+            loop cli_tr in target.traits {
+                if cli_tr.name == "Validate" { cli_validates = true }
             }
 
             // Collect reserved flag and short names.
@@ -1627,10 +1639,28 @@ CLI: struct {
                                     }
                                 }
                             }
-                            Ok(cli_out)
                         } else {
-                            Ok(#{cli_type_name}{...#{cli_ctor_fields}})
+                            cli_out: #{cli_type_name}{...#{cli_ctor_fields}}
                         }
+                        #if cli_validates {
+                            // The pattern takes the Result whole, so the
+                            // failure is reported here, never propagated.
+                            if cli_out.validate() == .Err(cli_invalid) {
+                                loop cli_bad in cli_invalid.fields {
+                                    ^cli_bad_at: "arguments"
+                                    #loop (cli_vi, cli_vf) in cli_valid_fields {
+                                        #run {
+                                            cli_vname: cli_vf.name
+                                            cli_vflag: "`--{cli_field_flags[cli_vi]}`"
+                                        }
+                                        if cli_bad.path == #{cli_vname} { cli_bad_at = #{cli_vflag} }
+                                    }
+                                    term.eprint("{cli_bad_at}: {cli_bad.reason}")
+                                }
+                                process.exit(2)
+                            }
+                        }
+                        Ok(cli_out)
                     }
                 }
 
@@ -1715,6 +1745,22 @@ CLI: struct {
                                 }
                             } else {
                                 cli_recv: #{cli_type_name}{...#{cli_ctor_fields}}
+                            }
+                            #if cli_validates {
+                                if cli_recv.validate() == .Err(cli_invalid) {
+                                    loop cli_bad in cli_invalid.fields {
+                                        ^cli_bad_at: "arguments"
+                                        #loop (cli_vi, cli_vf) in cli_valid_fields {
+                                            #run {
+                                                cli_vname: cli_vf.name
+                                                cli_vflag: "`--{cli_field_flags[cli_vi]}`"
+                                            }
+                                            if cli_bad.path == #{cli_vname} { cli_bad_at = #{cli_vflag} }
+                                        }
+                                        term.eprint("{cli_bad_at}: {cli_bad.reason}")
+                                    }
+                                    process.exit(2)
+                                }
                             }
                             cli_cmd_val: args.cli_command_name(cli_parsed_val)
                             #loop cli_cm in cli_cmd_methods {
@@ -1940,10 +1986,13 @@ CLI: struct {
                                     }
                                 }
                             }
-                            Ok(cli_out)
                         } else {
-                            Ok(#{cli_type_name}{...#{cli_ctor_fields}})
+                            cli_out: #{cli_type_name}{...#{cli_ctor_fields}}
                         }
+                        #if cli_validates {
+                            if cli_out.validate() == .Err(cli_invalid) { return Err(cli_invalid.fields.copy()) }
+                        }
+                        Ok(cli_out)
                     }
                 }
 
@@ -1983,6 +2032,9 @@ CLI: struct {
                                 if args.cli_explicit(cli_parsed_val, #{cli_mflag}) {
                                     cli_merged.#{cli_mfield} = parsed.#{cli_mfield}.copy()
                                 }
+                            }
+                            #if cli_validates {
+                                if cli_merged.validate() == .Err(cli_merged_invalid) { return Err(cli_merged_invalid.fields.copy()) }
                             }
                             Ok(cli_merged)
                         }

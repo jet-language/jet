@@ -1,0 +1,105 @@
+// core.math.random keeps every draw on an explicit seeded state. A permutation
+// reorders a list already held, a sample keeps a bounded subset of a list, and
+// a reservoir keeps a bounded subset of input that may never end; no shuffle
+// takes a stream, so endless input is never collected for a full permutation.
+use {
+    random: core.math.random
+    reservoir: core.data.sketch.reservoir
+}
+
+// Input with no end: the next natural number on every pull.
+naturals: fn() -> Stream<Int> {
+    ^n: 0
+    loop {
+        emit(n)
+        n += 1
+    }
+}
+
+run: fn() {
+    // Replay: the same seed gives the same draws.
+    ^first: random.rng(42)
+    ^second: random.rng(42)
+    ^left: [Int]{}
+    ^right: [Int]{}
+    loop _ in 0..<5 {
+        left.push(first.int(1, 100))
+        right.push(second.int(1, 100))
+    }
+    replayed: left == right
+    print("replay: {replayed}")
+
+    // Splits: a child depends only on the parent seed and its keys, never on
+    // the parent's earlier draws, and sibling keys give independent streams.
+    root: random.rng(7)
+    ^drawn: random.rng(7)
+    skipped: drawn.int(1, 100)
+    print("parent draw in range: {skipped >= 1 && skipped <= 100}")
+    ^child: root.split("a")
+    ^child_after_draws: drawn.split("a")
+    ^sibling: root.split("b")
+    ^child_draws: [Int]{}
+    ^after_draws: [Int]{}
+    ^sibling_draws: [Int]{}
+    loop _ in 0..<8 {
+        child_draws.push(child.int(0, 1000000))
+        after_draws.push(child_after_draws.int(0, 1000000))
+        sibling_draws.push(sibling.int(0, 1000000))
+    }
+    split_replayed: child_draws == after_draws
+    siblings_differ: child_draws != sibling_draws
+    print("split ignores parent draws: {split_replayed}")
+    print("sibling splits differ: {siblings_differ}")
+
+    // Bounded sample of a held list: distinct positions, at most the list.
+    pool: [Int]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+    ^sampler: random.rng(11)
+    ^sampler_twin: random.rng(11)
+    picked: sampler.sample(pool, 3)
+    picked_twin: sampler_twin.sample(pool, 3)
+    ^ordered: picked.copy()
+    ordered.sort()
+    ^distinct: true
+    loop at in 1..<ordered.len() {
+        if ordered[at] == ordered[at - 1] { distinct = false }
+    }
+    ^inside: true
+    loop value in picked {
+        if value < 1 || value > 10 { inside = false }
+    }
+    sample_replayed: picked == picked_twin
+    print("sample size: {picked.len()}")
+    print("sample distinct and inside: {distinct && inside}")
+    print("sample replay: {sample_replayed}")
+    print("oversized sample: {sampler.sample(pool, 20).len()}")
+
+    // Full permutation of a held list: the same items, replayable order.
+    ^deck: [Int]{1, 2, 3, 4, 5, 6, 7, 8}
+    ^deck_twin: deck.copy()
+    ^dealer: random.rng(5)
+    ^dealer_twin: random.rng(5)
+    dealer.shuffle(^deck)
+    dealer_twin.shuffle(^deck_twin)
+    ^restored: deck.copy()
+    restored.sort()
+    same_items: restored == [Int]{1, 2, 3, 4, 5, 6, 7, 8}
+    shuffle_replayed: deck == deck_twin
+    print("shuffle keeps items: {same_items}")
+    print("shuffle replay: {shuffle_replayed}")
+
+    // Reservoir over endless input: memory stays at the capacity, the
+    // consumer decides when to stop, and the same input replays.
+    ^kept: reservoir.new(3)
+    ^kept_twin: reservoir.new(3)
+    ^seen: 0
+    loop n in naturals() {
+        kept.add("{n}")
+        kept_twin.add("{n}")
+        seen += 1
+        if seen == 1000 { break }
+    }
+    held: kept.sample()
+    reservoir_replayed: held == kept_twin.sample()
+    print("reservoir kept {held.len()} of {seen}")
+    print("reservoir replay: {reservoir_replayed}")
+}

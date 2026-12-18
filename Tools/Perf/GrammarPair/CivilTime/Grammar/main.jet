@@ -1,0 +1,194 @@
+// The grammar arm of the civil_time grammar pair (Tools/Perf/GrammarPair.jet):
+// core.time's `CivilDate`, `IsoWeekDate`, and `CivilTime` grammars from
+// Core/Time/Time.jet, run N times over the corpus. Hand/main.jet runs the
+// pre-cutover byte splitters, and both print the exact same digest.
+use {
+    core.grammar.[Grammar]
+    files: core.files
+    time: core.time
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+CivilItem: struct {
+    kind: String,
+    text: String,
+}
+
+CivilRead: struct {
+    a: Int,
+    b: Int,
+    c: Int,
+    d: Int,
+}
+
+// copy: Core/Time/Time.jet `CivilDate`, `IsoWeekDate`, and `CivilTime`.
+CivilDate: Grammar{
+        civil_date : sign=('+' | '-')? y=NUM '-' m=NUM '-' d=NUM EOF ;
+        NUM        : [0-9]+ ;
+}
+
+IsoWeekDate: Grammar{
+        iso_week_date : sign=('+' | '-')? y+=DIGIT+ '-W' w1=DIGIT w2=DIGIT '-' d=DIGIT EOF ;
+        DIGIT         : [0-9] ;
+}
+
+CivilTime: Grammar{
+        civil_time     : h_sign=('+' | '-')? h=NUM ':' m_sign=('+' | '-')? m=NUM ':' s_sign=('+' | '-')? s=NUM frac=civil_fraction? EOF ;
+        civil_fraction : '.' digits=NUM? ;
+        NUM            : [0-9]+ ;
+}
+
+civil_slice: fn(raw: [U8], start: Int, end: Int) -> String {
+    if start >= end { return "" }
+    String.from_bytes(raw.slice(start, end)) !! ""
+}
+
+civil_split: fn(value: String, sep: String) -> {head: String, tail: String}? {
+    raw: value.bytes()
+    sb: sep.bytes()
+    if sb.len() == 0 || sb.len() > raw.len() { return None }
+    ^i: 0
+    limit: raw.len() - sb.len()
+    loop i <= limit {
+        ^ok: true
+        loop j in 0..<sb.len() {
+            if raw[i + j] != sb[j] {
+                ok = false
+                break
+            }
+        }
+        if ok {
+            return Val({head: civil_slice(raw, 0, i), tail: civil_slice(raw, i + sb.len(), raw.len())})
+        }
+        i += 1
+    }
+    None
+}
+
+civil_integer: fn(text: String) -> Int? {
+    raw: text.bytes()
+    if raw.len() == 0 { return None }
+    ^i: 0
+    if raw[0] == (U8{43}) || raw[0] == (U8{45}) {
+        if raw.len() == 1 { return None }
+        i = 1
+    }
+    loop i < raw.len() {
+        if raw[i] < (U8{48}) || raw[i] > (U8{57}) { return None }
+        i += 1
+    }
+    Int.parse(text) !! return None
+}
+
+gram_parse_date: fn(value: String) -> CivilRead? {
+    parsed: CivilDate.parse(value) !! return None
+    sign: parsed.sign.copy() ?? ""
+    year: civil_integer("{sign}{parsed.y}") ?? return None
+    month: civil_integer(parsed.m) ?? return None
+    day: civil_integer(parsed.d) ?? return None
+    if month < 1 || month > 12 || day < 1 || day > time.days_in_month(year, month) { return None }
+    Val(CivilRead{a: year, b: month, c: day, d: 0})
+}
+
+gram_parse_iso_week: fn(value: String) -> CivilRead? {
+    parsed: IsoWeekDate.parse(value) !! return None
+    ^year_text: parsed.sign.copy() ?? ""
+    loop digit in parsed.y { year_text = "{year_text}{digit}" }
+    year: civil_integer(year_text) ?? return None
+    week: civil_integer("{parsed.w1}{parsed.w2}") ?? return None
+    iso_weekday: civil_integer(parsed.d) ?? return None
+    date: time.from_iso_week(year, week, iso_weekday) !! return None
+    Val(CivilRead{a: date.year(), b: date.month(), c: date.day(), d: 0})
+}
+
+gram_parse_time: fn(value: String) -> CivilRead? {
+    parsed: CivilTime.parse(value) !! return None
+    h_sign: parsed.h_sign.copy() ?? ""
+    m_sign: parsed.m_sign.copy() ?? ""
+    s_sign: parsed.s_sign.copy() ?? ""
+    hour: civil_integer("{h_sign}{parsed.h}") ?? return None
+    minute: civil_integer("{m_sign}{parsed.m}") ?? return None
+    sec_text: "{s_sign}{parsed.s}"
+    ^nanos: 0
+    if parsed.frac == .Val(frac) {
+        frac_digits: frac.digits.copy() ?? ""
+        if frac_digits.len() == 0 || frac_digits.bytes().len() > 9 { return None }
+        ^fraction: frac_digits.copy()
+        loop fraction.bytes().len() < 9 { fraction = "{fraction}0" }
+        nanos = Int.parse(fraction) !! return None
+    }
+    second: civil_integer(sec_text) ?? return None
+    if hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 { return None }
+    Val(CivilRead{a: hour, b: minute, c: second, d: nanos})
+}
+
+read_item: fn(item: CivilItem) -> CivilRead? {
+    if item.kind == {
+        "D" -> gram_parse_date(item.text)
+        "W" -> gram_parse_iso_week(item.text)
+        "T" -> gram_parse_time(item.text)
+        else -> None
+    }
+}
+
+corpus_items: fn(text: String) -> [CivilItem] {
+    ^items: [CivilItem]{}
+    loop line in text.split("\n") {
+        if line == "" { skip }
+        parts: civil_split(line, "|") ?? skip
+        items.push(CivilItem{kind: parts.head.copy(), text: parts.tail.copy()})
+    }
+    items
+}
+
+read_all: fn(items: [CivilItem]) -> [CivilRead?] {
+    ^out: [CivilRead?]{}
+    loop item in items { out.push(read_item(item)) }
+    out
+}
+
+read_sum: fn(rows: [CivilRead?]) -> Int {
+    ^sum: 0
+    loop row in rows {
+        if row == .Val(v) { sum += 1 + v.a + v.b * 3 + v.c * 7 + v.d %% 1000 }
+    }
+    sum
+}
+
+mix: fn(hash: Int, s: String) -> Int {
+    ^h: hash
+    loop b in s.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [CivilRead?]) -> String {
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        v: row.copy() ?? {
+            refused += 1
+            hash = mix(hash, "refused")
+            skip
+        }
+        hash = mix(hash, "{v.a}:{v.b}:{v.c}:{v.d}")
+    }
+    "items {rows.len()} refused {refused} hash {hash}"
+}
+
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    items: corpus_items(text)
+    first: read_all(items)
+    per_pass: read_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += read_sum(read_all(items))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

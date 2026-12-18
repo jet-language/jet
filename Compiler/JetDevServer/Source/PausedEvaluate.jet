@@ -3,15 +3,20 @@
 // checked results, then this boundary checks identity, authority and budgets.
 use {
     paused_json: core.encoding.json
-    jet_foundation.[effect_vocabulary_view_count, foundation_json_escape, foundation_json_integer, sha256_hex]
-    jet_debug.[DebugAggregateKind, DebugValue]
+    foundation: jet_foundation.common
+    snapshot: jet_debug.snapshot
+}
+use {
+    json_mod: jet_foundation.json
+    protocol_json: jet_foundation.protocol_json
+    sha256_mod: jet_foundation.sha256
 }
 
-PAUSED_EVALUATE_PROTOCOL: "jet.devtools.v1"
+EVALUATE_PROTOCOL: "jet.devtools.v1"
 
 // Version 2 spells the canceled session state, rejection reason and request
 // flag `canceled`.
-PAUSED_EVALUATE_SCHEMA_VERSION: 2
+SCHEMA_VERSION: 2
 
 INSPECT_AUTHORITY: "devtools.inspect"
 
@@ -35,10 +40,10 @@ MAX_EVALUATION_STEPS: 1000000
 
 // A paused-boundary contract violation, in words the client is shown.
 #Error
-PausedEvaluateError: struct { message: String }
+EvaluateError: struct { message: String }
 
-paused_error: fn(message: String) -> PausedEvaluateError {
-    PausedEvaluateError{message: message.copy()}
+paused_error: fn(message: String) -> EvaluateError {
+    EvaluateError{message: message.copy()}
 }
 
 SessionState: enum {
@@ -86,7 +91,7 @@ Publication: enum {
 }
 
 // The protocol name of an aggregate's shape.
-paused_aggregate_name: fn(kind: DebugAggregateKind) -> String {
+paused_aggregate_name: fn(kind: snapshot.AggregateKind) -> String {
     if kind == {
         .Record -> "record"
         .List -> "list"
@@ -97,7 +102,7 @@ paused_aggregate_name: fn(kind: DebugAggregateKind) -> String {
     }
 }
 
-paused_value_validate: fn(value: DebugValue) PausedEvaluateError! {
+paused_value_validate: fn(value: snapshot.Value) EvaluateError! {
     if value == {
         .Text(text) -> { valid_text(text, "typed text", MAX_VALUE_BYTES)! }
         .Bytes(_, sha256) -> {
@@ -110,20 +115,20 @@ paused_value_validate: fn(value: DebugValue) PausedEvaluateError! {
     Ok()
 }
 
-paused_value_json: fn(value: DebugValue) -> String {
+paused_value_json: fn(value: snapshot.Value) -> String {
     if value == {
         .Unit -> "{{\"kind\":\"unit\"}}"
         .Bool(flag) -> "{{\"kind\":\"bool\",\"value\":{flag}}}"
         .Int(number) -> "{{\"kind\":\"int\",\"value\":{number}}}"
         .FloatBits(bits) -> "{{\"kind\":\"float_bits\",\"bits\":{bits}}}"
-        .Text(text) -> "{{\"kind\":\"text\",\"value\":\"{foundation_json_escape(text)}\"}}"
-        .Bytes(length, sha256) -> "{{\"kind\":\"bytes\",\"length\":{length},\"sha256\":\"{foundation_json_escape(sha256)}\"}}"
+        .Text(text) -> "{{\"kind\":\"text\",\"value\":\"{json_mod.escape2(text)}\"}}"
+        .Bytes(length, sha256) -> "{{\"kind\":\"bytes\",\"length\":{length},\"sha256\":\"{json_mod.escape2(sha256)}\"}}"
         .Aggregate(kind, length) -> "{{\"kind\":\"{paused_aggregate_name(kind)}\",\"length\":{length}}}"
     }
 }
 
 // The bytes a value's payload counts against the evaluation budget.
-paused_value_bytes: fn(value: DebugValue) -> Int {
+paused_value_bytes: fn(value: snapshot.Value) -> Int {
     if value == {
         .Unit -> 1
         .Bool(_) -> 1
@@ -133,7 +138,7 @@ paused_value_bytes: fn(value: DebugValue) -> Int {
     }
 }
 
-paused_value_is_aggregate: fn(value: DebugValue) -> Bool {
+paused_value_is_aggregate: fn(value: snapshot.Value) -> Bool {
     if value == {
         .Aggregate(_, _) -> true
         .Unit | .Bool(_) | .Int(_) | .FloatBits(_) | .Text(_) | .Bytes(_, _) -> false
@@ -146,13 +151,13 @@ SourceLocation: struct {
     start: Int,
     end: Int,
 
-    new: fn(source_id: String, source_revision: String, start: Int, end: Int) -> SourceLocation PausedEvaluateError! {
+    new: fn(source_id: String, source_revision: String, start: Int, end: Int) -> SourceLocation EvaluateError! {
         location: SourceLocation{source_id: source_id.copy(), source_revision: source_revision.copy(), start: start, end: end}
         location.validate()!
         Ok(location)
     }
 
-    validate: fn(self) PausedEvaluateError! {
+    validate: fn(self) EvaluateError! {
         valid_id(self.source_id, "source id")!
         valid_id(self.source_revision, "source revision")!
         if self.start < 0 || self.end < self.start {
@@ -162,7 +167,7 @@ SourceLocation: struct {
     }
 
     json: fn(self) -> String {
-        "{{\"source_id\":\"{foundation_json_escape(self.source_id)}\",\"source_revision\":\"{foundation_json_escape(self.source_revision)}\",\"start\":{self.start},\"end\":{self.end}}}"
+        "{{\"source_id\":\"{json_mod.escape2(self.source_id)}\",\"source_revision\":\"{json_mod.escape2(self.source_revision)}\",\"start\":{self.start},\"end\":{self.end}}}"
     }
 }
 
@@ -173,13 +178,13 @@ SessionIdentity: struct {
     pause_id: String,
     frame_id: String,
 
-    new: fn(session_id: String, source_id: String, source_revision: String, pause_id: String, frame_id: String) -> SessionIdentity PausedEvaluateError! {
+    new: fn(session_id: String, source_id: String, source_revision: String, pause_id: String, frame_id: String) -> SessionIdentity EvaluateError! {
         identity: SessionIdentity{session_id: session_id.copy(), source_id: source_id.copy(), source_revision: source_revision.copy(), pause_id: pause_id.copy(), frame_id: frame_id.copy()}
         identity.validate()!
         Ok(identity)
     }
 
-    validate: fn(self) PausedEvaluateError! {
+    validate: fn(self) EvaluateError! {
         valid_id(self.session_id, "session id")!
         valid_id(self.source_id, "source id")!
         valid_id(self.source_revision, "source revision")!
@@ -193,7 +198,7 @@ SessionIdentity: struct {
     }
 
     json: fn(self) -> String {
-        "{{\"session_id\":\"{foundation_json_escape(self.session_id)}\",\"source_id\":\"{foundation_json_escape(self.source_id)}\",\"source_revision\":\"{foundation_json_escape(self.source_revision)}\",\"pause_id\":\"{foundation_json_escape(self.pause_id)}\",\"frame_id\":\"{foundation_json_escape(self.frame_id)}\"}}"
+        "{{\"session_id\":\"{json_mod.escape2(self.session_id)}\",\"source_id\":\"{json_mod.escape2(self.source_id)}\",\"source_revision\":\"{json_mod.escape2(self.source_revision)}\",\"pause_id\":\"{json_mod.escape2(self.pause_id)}\",\"frame_id\":\"{json_mod.escape2(self.frame_id)}\"}}"
     }
 }
 
@@ -202,14 +207,14 @@ AuthorityRequirement: struct {
     capability: String,
     scope_id: String,
 
-    new: fn(capability: String, scope_id: String) -> AuthorityRequirement PausedEvaluateError! {
+    new: fn(capability: String, scope_id: String) -> AuthorityRequirement EvaluateError! {
         requirement: AuthorityRequirement{capability: capability.copy(), scope_id: scope_id.copy()}
         requirement.validate()!
         Ok(requirement)
     }
 
-    validate: fn(self) PausedEvaluateError! {
-        valid_id(self.capability, "authority capability")!
+    validate: fn(self) EvaluateError! {
+        valid_id(self.capability, "authority right")!
         valid_id(self.scope_id, "authority scope")!
         Ok()
     }
@@ -217,7 +222,7 @@ AuthorityRequirement: struct {
     key: fn(self) -> String { "{self.capability}@{self.scope_id}" }
 
     json: fn(self) -> String {
-        "{{\"capability\":\"{foundation_json_escape(self.capability)}\",\"scope_id\":\"{foundation_json_escape(self.scope_id)}\"}}"
+        "{{\"capability\":\"{json_mod.escape2(self.capability)}\",\"scope_id\":\"{json_mod.escape2(self.scope_id)}\"}}"
     }
 }
 
@@ -226,9 +231,9 @@ AuthorityGrant: struct {
     capability: String,
     scope_id: String,
 
-    new: fn(capability: String, scope_id: String) -> AuthorityGrant PausedEvaluateError! {
+    new: fn(capability: String, scope_id: String) -> AuthorityGrant EvaluateError! {
         grant: AuthorityGrant{capability: capability.copy(), scope_id: scope_id.copy()}
-        valid_id(grant.capability, "authority capability")!
+        valid_id(grant.capability, "authority right")!
         valid_id(grant.scope_id, "authority scope")!
         Ok(grant)
     }
@@ -264,9 +269,9 @@ AuthoritySet: struct {
         false
     }
 
-    validate: fn(self) PausedEvaluateError! {
+    validate: fn(self) EvaluateError! {
         loop grant in self.grants {
-            valid_id(grant.capability, "authority capability")!
+            valid_id(grant.capability, "authority right")!
             valid_id(grant.scope_id, "authority scope")!
         }
         Ok()
@@ -297,13 +302,13 @@ EvaluationBudget: struct {
     max_bytes: Int,
     max_steps: Int,
 
-    new: fn(max_depth: Int, max_nodes: Int, max_bytes: Int, max_steps: Int) -> EvaluationBudget PausedEvaluateError! {
+    new: fn(max_depth: Int, max_nodes: Int, max_bytes: Int, max_steps: Int) -> EvaluationBudget EvaluateError! {
         budget: EvaluationBudget{max_depth: max_depth, max_nodes: max_nodes, max_bytes: max_bytes, max_steps: max_steps}
         budget.validate()!
         Ok(budget)
     }
 
-    validate: fn(self) PausedEvaluateError! {
+    validate: fn(self) EvaluateError! {
         if self.max_depth <= 0 || self.max_depth > MAX_VALUE_DEPTH || self.max_nodes <= 0 || self.max_nodes > MAX_VALUE_NODES || self.max_bytes <= 0 || self.max_bytes > MAX_VALUE_BYTES || self.max_steps <= 0 || self.max_steps > MAX_EVALUATION_STEPS {
             return Err(paused_error("paused evaluation budget is outside its bounded range"))
         }
@@ -344,7 +349,7 @@ Cancellation: struct {
     requested: Bool,
     reason: String?,
 
-    validate: fn(self) PausedEvaluateError! {
+    validate: fn(self) EvaluateError! {
         if self.reason == .Val(reason) { valid_text(reason, "cancellation reason", 256)! }
         if !self.requested && self.reason != None {
             return Err(paused_error("a non-requested cancellation cannot carry a reason"))
@@ -355,7 +360,7 @@ Cancellation: struct {
 
 cancellation_none: fn() -> Cancellation { Cancellation{requested: false, reason: None} }
 
-cancellation_requested: fn(reason: String) -> Cancellation PausedEvaluateError! {
+cancellation_requested: fn(reason: String) -> Cancellation EvaluateError! {
     valid_text(reason, "cancellation reason", 256)!
     Ok(Cancellation{requested: true, reason: Val(reason.copy())})
 }
@@ -366,17 +371,17 @@ ValueProjection: struct {
     type_name: String,
     source: SourceLocation,
     publication: Publication,
-    value: DebugValue?,
+    value: snapshot.Value?,
     children: [ValueProjection],
     truncated: Bool,
 
-    validate: fn(self) PausedEvaluateError! {
+    validate: fn(self) EvaluateError! {
         ^ids: [String:Bool]{}
         ^nodes: 0
         validate_projection(self, None, 1, ^ids, ^nodes)!
     }
 
-    validate_for_session: fn(self, identity: SessionIdentity) PausedEvaluateError! {
+    validate_for_session: fn(self, identity: SessionIdentity) EvaluateError! {
         ^ids: [String:Bool]{}
         ^nodes: 0
         validate_projection(self, Val(identity), 1, ^ids, ^nodes)!
@@ -402,15 +407,15 @@ ValueProjection: struct {
         loop child in self.children {
             if child.json() == .Val(text) { children.push(text) }
         }
-        Val("{{\"id\":\"{foundation_json_escape(self.id)}\",\"name\":\"{foundation_json_escape(self.name)}\",\"type\":\"{foundation_json_escape(self.type_name)}\",\"source\":{self.source.json()},\"publication\":\"{self.publication.as_str()}\"{value},\"children\":{array_json(children)},\"truncated\":{self.truncated}}}")
+        Val("{{\"id\":\"{json_mod.escape2(self.id)}\",\"name\":\"{json_mod.escape2(self.name)}\",\"type\":\"{json_mod.escape2(self.type_name)}\",\"source\":{self.source.json()},\"publication\":\"{self.publication.as_str()}\"{value},\"children\":{array_json(children)},\"truncated\":{self.truncated}}}")
     }
 }
 
-value_projection: fn(id: String, name: String, type_name: String, source: SourceLocation, publication: Publication, value: DebugValue?) -> ValueProjection {
+value_projection: fn(id: String, name: String, type_name: String, source: SourceLocation, publication: Publication, value: snapshot.Value?) -> ValueProjection {
     ValueProjection{id: id.copy(), name: name.copy(), type_name: type_name.copy(), source: source.copy(), publication: publication, value: value.copy(), children: [ValueProjection]{}, truncated: false}
 }
 
-value_projection_published: fn(id: String, name: String, type_name: String, source: SourceLocation, value: DebugValue) -> ValueProjection {
+value_projection_published: fn(id: String, name: String, type_name: String, source: SourceLocation, value: snapshot.Value) -> ValueProjection {
     value_projection(id, name, type_name, source, Publication.Published, Val(value))
 }
 
@@ -422,7 +427,7 @@ value_projection_absent: fn(id: String, name: String, type_name: String, source:
     value_projection(id, name, type_name, source, Publication.Absent, None)
 }
 
-validate_projection: fn(value: ValueProjection, identity: SessionIdentity?, depth: Int, ids: ^[String:Bool], nodes: ^Int) PausedEvaluateError! {
+validate_projection: fn(value: ValueProjection, identity: SessionIdentity?, depth: Int, ids: ^[String:Bool], nodes: ^Int) EvaluateError! {
     if depth > MAX_VALUE_DEPTH {
         return Err(paused_error("paused value exceeds the maximum projection depth"))
     }
@@ -479,13 +484,13 @@ LexicalScope: struct {
     source: SourceLocation,
     bindings: [ValueProjection],
 
-    new: fn(id: String, name: String, parent_id: String?, source: SourceLocation, bindings: [ValueProjection]) -> LexicalScope PausedEvaluateError! {
+    new: fn(id: String, name: String, parent_id: String?, source: SourceLocation, bindings: [ValueProjection]) -> LexicalScope EvaluateError! {
         scope: LexicalScope{id: id.copy(), name: name.copy(), parent_id: parent_id.copy(), source: source.copy(), bindings: bindings.copy()}
         scope.validate(None)!
         Ok(scope)
     }
 
-    validate: fn(self, identity: SessionIdentity?) PausedEvaluateError! {
+    validate: fn(self, identity: SessionIdentity?) EvaluateError! {
         valid_id(self.id, "scope id")!
         valid_text(self.name, "scope name", 256)!
         if self.parent_id == .Val(parent) { valid_id(parent, "parent scope id")! }
@@ -515,10 +520,10 @@ ScopeProjection: struct {
             if binding.json() == .Val(text) { bindings.push(text) }
         }
         parent_id: if self.parent_id == {
-            .Val(id) -> "\"{foundation_json_escape(id)}\""
+            .Val(id) -> "\"{json_mod.escape2(id)}\""
             .None -> "null"
         }
-        "{{\"id\":\"{foundation_json_escape(self.id)}\",\"name\":\"{foundation_json_escape(self.name)}\",\"parent_id\":{parent_id},\"source\":{self.source.json()},\"bindings\":{array_json(bindings)}}}"
+        "{{\"id\":\"{json_mod.escape2(self.id)}\",\"name\":\"{json_mod.escape2(self.name)}\",\"parent_id\":{parent_id},\"source\":{self.source.json()},\"bindings\":{array_json(bindings)}}}"
     }
 }
 
@@ -541,7 +546,7 @@ ScopeProjectionResult: struct {
 
 // The visible bindings of `scope` (only `selected_value` when given), ordered
 // by name then id, each projected under `budget`.
-project_scope: fn(scope: LexicalScope, identity: SessionIdentity, budget: EvaluationBudget, selected_value: String?) -> ScopeProjectionResult PausedEvaluateError! {
+project_scope: fn(scope: LexicalScope, identity: SessionIdentity, budget: EvaluationBudget, selected_value: String?) -> ScopeProjectionResult EvaluateError! {
     ^stats: projection_stats_zero()
     // The indexes in `scope.bindings` of the visible bindings.
     ^order: [Int]{}
@@ -577,7 +582,7 @@ PausedSession: struct {
     budget: EvaluationBudget,
     cancellation: Cancellation,
 
-    cancel: fn(^self, reason: String) PausedEvaluateError! {
+    cancel: fn(^self, reason: String) EvaluateError! {
         self.cancellation = cancellation_requested(reason)!
         self.state = .Canceled
         Ok()
@@ -591,7 +596,7 @@ PausedSession: struct {
     }
 }
 
-paused_session: fn(identity: SessionIdentity, state: SessionState, scopes: [LexicalScope], authority: AuthoritySet, budget: EvaluationBudget) -> PausedSession PausedEvaluateError! {
+paused_session: fn(identity: SessionIdentity, state: SessionState, scopes: [LexicalScope], authority: AuthoritySet, budget: EvaluationBudget) -> PausedSession EvaluateError! {
     identity.validate()!
     budget.validate()!
     authority.validate()!
@@ -625,7 +630,7 @@ InspectRequest: struct {
     authority: [AuthorityRequirement],
     cancellation: Cancellation,
 
-    validate_shape: fn(self) PausedEvaluateError! {
+    validate_shape: fn(self) EvaluateError! {
         valid_id(self.request_id, "request id")!
         self.identity.validate()!
         valid_id(self.scope_id, "scope id")!
@@ -638,10 +643,10 @@ InspectRequest: struct {
 
     json: fn(self) -> String {
         value_id: if self.value_id == {
-            .Val(id) -> "\"{foundation_json_escape(id)}\""
+            .Val(id) -> "\"{json_mod.escape2(id)}\""
             .None -> "null"
         }
-        "{{\"protocol\":\"{PAUSED_EVALUATE_PROTOCOL}\",\"schema_version\":{PAUSED_EVALUATE_SCHEMA_VERSION},\"kind\":\"paused.inspect\",\"request_id\":\"{foundation_json_escape(self.request_id)}\",\"identity\":{self.identity.json()},\"scope_id\":\"{foundation_json_escape(self.scope_id)}\",\"value_id\":{value_id},\"budget\":{self.budget.json()},\"authority\":{requirements_json(self.authority)},\"canceled\":{self.cancellation.requested}}}"
+        "{{\"protocol\":\"{EVALUATE_PROTOCOL}\",\"schema_version\":{SCHEMA_VERSION},\"kind\":\"paused.inspect\",\"request_id\":\"{json_mod.escape2(self.request_id)}\",\"identity\":{self.identity.json()},\"scope_id\":\"{json_mod.escape2(self.scope_id)}\",\"value_id\":{value_id},\"budget\":{self.budget.json()},\"authority\":{requirements_json(self.authority)},\"canceled\":{self.cancellation.requested}}}"
     }
 }
 
@@ -656,7 +661,7 @@ EvaluateRequest: struct {
     budget: EvaluationBudget,
     cancellation: Cancellation,
 
-    validate_shape: fn(self) PausedEvaluateError! {
+    validate_shape: fn(self) EvaluateError! {
         valid_id(self.request_id, "request id")!
         self.identity.validate()!
         valid_id(self.scope_id, "scope id")!
@@ -673,8 +678,8 @@ EvaluateRequest: struct {
 
     json: fn(self) -> String {
         ^effects: [String]{}
-        loop effect_ref in self.effects { effects.push("\"{foundation_json_escape(effect_ref)}\"") }
-        "{{\"protocol\":\"{PAUSED_EVALUATE_PROTOCOL}\",\"schema_version\":{PAUSED_EVALUATE_SCHEMA_VERSION},\"kind\":\"paused.evaluate\",\"request_id\":\"{foundation_json_escape(self.request_id)}\",\"identity\":{self.identity.json()},\"scope_id\":\"{foundation_json_escape(self.scope_id)}\",\"expression\":\"{foundation_json_escape(self.expression)}\",\"mode\":\"{self.mode.as_str()}\",\"effects\":{array_json(effects)},\"authority\":{requirements_json(self.authority)},\"budget\":{self.budget.json()},\"canceled\":{self.cancellation.requested}}}"
+        loop effect_ref in self.effects { effects.push("\"{json_mod.escape2(effect_ref)}\"") }
+        "{{\"protocol\":\"{EVALUATE_PROTOCOL}\",\"schema_version\":{SCHEMA_VERSION},\"kind\":\"paused.evaluate\",\"request_id\":\"{json_mod.escape2(self.request_id)}\",\"identity\":{self.identity.json()},\"scope_id\":\"{json_mod.escape2(self.scope_id)}\",\"expression\":\"{json_mod.escape2(self.expression)}\",\"mode\":\"{self.mode.as_str()}\",\"effects\":{array_json(effects)},\"authority\":{requirements_json(self.authority)},\"budget\":{self.budget.json()},\"canceled\":{self.cancellation.requested}}}"
     }
 }
 
@@ -686,7 +691,7 @@ EvaluatorStatus: enum {
 
 // EvaluatorStatus picks from Core's JobQueueState: a paused evaluation ends
 // the way a job does.
-EVALUATOR_STATUS_COUNT: #run effect_vocabulary_view_count("PausedEvaluate.jet", embed_file("PausedEvaluate.jet"), "EvaluatorStatus", "Core/Jobs/Jobs.jet", embed_file("toolchain:Core/Jobs/Jobs.jet"), "JobQueueState", [String]{})
+EVALUATOR_STATUS_COUNT: #run foundation.view_count("PausedEvaluate.jet", embed_file("PausedEvaluate.jet"), "EvaluatorStatus", "Core/Jobs/Jobs.jet", embed_file("toolchain:Core/Jobs/Jobs.jet"), "JobQueueState", [String]{})
 
 ObservationFact: struct {
     event_id: String,
@@ -698,7 +703,7 @@ ObservationFact: struct {
     target_id: String,
     effect_ref: String,
 
-    validate_shape: fn(self) PausedEvaluateError! {
+    validate_shape: fn(self) EvaluateError! {
         valid_id(self.event_id, "observation id")!
         valid_id(self.kind, "observation kind")!
         valid_id(self.session_id, "observation session id")!
@@ -721,7 +726,7 @@ ObservationFact: struct {
     }
 
     json: fn(self) -> String {
-        "{{\"event_id\":\"{foundation_json_escape(self.event_id)}\",\"kind\":\"{foundation_json_escape(self.kind)}\",\"session_id\":\"{foundation_json_escape(self.session_id)}\",\"source_id\":\"{foundation_json_escape(self.source_id)}\",\"source_revision\":\"{foundation_json_escape(self.source_revision)}\",\"scope_id\":\"{foundation_json_escape(self.scope_id)}\",\"target_id\":\"{foundation_json_escape(self.target_id)}\",\"effect\":\"{foundation_json_escape(self.effect_ref)}\"}}"
+        "{{\"event_id\":\"{json_mod.escape2(self.event_id)}\",\"kind\":\"{json_mod.escape2(self.kind)}\",\"session_id\":\"{json_mod.escape2(self.session_id)}\",\"source_id\":\"{json_mod.escape2(self.source_id)}\",\"source_revision\":\"{json_mod.escape2(self.source_revision)}\",\"scope_id\":\"{json_mod.escape2(self.scope_id)}\",\"target_id\":\"{json_mod.escape2(self.target_id)}\",\"effect\":\"{json_mod.escape2(self.effect_ref)}\"}}"
     }
 }
 
@@ -824,10 +829,10 @@ AuditReceipt: struct {
             .None -> "null"
         }
         observation_id: if self.observation_id == {
-            .Val(id) -> "\"{foundation_json_escape(id)}\""
+            .Val(id) -> "\"{json_mod.escape2(id)}\""
             .None -> "null"
         }
-        "{{\"receipt_id\":\"{foundation_json_escape(self.receipt_id)}\",\"operation\":\"{foundation_json_escape(self.operation)}\",\"request_id\":\"{foundation_json_escape(self.request_id)}\",\"outcome\":\"{self.outcome.as_str()}\",\"reason\":{reason},\"identity\":{self.identity.json()},\"scope_id\":\"{foundation_json_escape(self.scope_id)}\",\"authority\":{requirements_json(self.authority)},\"usage\":{self.usage.json()},\"truncated\":{self.truncated},\"published_values\":{self.published_values},\"redacted_values\":{self.redacted_values},\"observation_id\":{observation_id}}}"
+        "{{\"receipt_id\":\"{json_mod.escape2(self.receipt_id)}\",\"operation\":\"{json_mod.escape2(self.operation)}\",\"request_id\":\"{json_mod.escape2(self.request_id)}\",\"outcome\":\"{self.outcome.as_str()}\",\"reason\":{reason},\"identity\":{self.identity.json()},\"scope_id\":\"{json_mod.escape2(self.scope_id)}\",\"authority\":{requirements_json(self.authority)},\"usage\":{self.usage.json()},\"truncated\":{self.truncated},\"published_values\":{self.published_values},\"redacted_values\":{self.redacted_values},\"observation_id\":{observation_id}}}"
     }
 }
 
@@ -843,7 +848,7 @@ audit_receipt: fn(operation: String, request_id: String, identity: SessionIdenti
     }
     observation_text: observation_id.copy() ?? ""
     canonical: "paused-audit-v2|{operation}|{request_id}|{identity.session_id}|{identity.source_id}|{identity.source_revision}|{identity.pause_id}|{identity.frame_id}|{scope_id}|{outcome.as_str()}|{reason_text}|{keys.join(",")}|{usage.depth}|{usage.nodes}|{usage.bytes}|{usage.steps}|{truncated}|{published_values}|{redacted_values}|{observation_text}"
-    digest: sha256_hex(canonical)
+    digest: sha256_mod.hex2(canonical)
     AuditReceipt{
         receipt_id: "paused-audit-{digest.slice(0, 24)}",
         operation: operation.copy(),
@@ -868,7 +873,7 @@ RequestError: struct {
     audit: AuditReceipt,
 
     json: fn(self) -> String {
-        "{{\"protocol\":\"{PAUSED_EVALUATE_PROTOCOL}\",\"schema_version\":{PAUSED_EVALUATE_SCHEMA_VERSION},\"ok\":false,\"error\":\"{self.reason.as_str()}\",\"audit\":{self.audit.json()}}}"
+        "{{\"protocol\":\"{EVALUATE_PROTOCOL}\",\"schema_version\":{SCHEMA_VERSION},\"ok\":false,\"error\":\"{self.reason.as_str()}\",\"audit\":{self.audit.json()}}}"
     }
 }
 
@@ -881,10 +886,10 @@ InspectResponse: struct {
 
     json: fn(self) -> String {
         selected_value_id: if self.selected_value_id == {
-            .Val(id) -> "\"{foundation_json_escape(id)}\""
+            .Val(id) -> "\"{json_mod.escape2(id)}\""
             .None -> "null"
         }
-        "{{\"protocol\":\"{PAUSED_EVALUATE_PROTOCOL}\",\"schema_version\":{PAUSED_EVALUATE_SCHEMA_VERSION},\"ok\":true,\"kind\":\"paused.inspect\",\"identity\":{self.identity.json()},\"scope\":{self.scope.json()},\"selected_value_id\":{selected_value_id},\"truncated\":{self.truncated},\"audit\":{self.audit.json()}}}"
+        "{{\"protocol\":\"{EVALUATE_PROTOCOL}\",\"schema_version\":{SCHEMA_VERSION},\"ok\":true,\"kind\":\"paused.inspect\",\"identity\":{self.identity.json()},\"scope\":{self.scope.json()},\"selected_value_id\":{selected_value_id},\"truncated\":{self.truncated},\"audit\":{self.audit.json()}}}"
     }
 }
 
@@ -908,7 +913,7 @@ EvaluateResponse: struct {
             .Val(fact) -> fact.json()
             .None -> "null"
         }
-        "{{\"protocol\":\"{PAUSED_EVALUATE_PROTOCOL}\",\"schema_version\":{PAUSED_EVALUATE_SCHEMA_VERSION},\"ok\":true,\"kind\":\"paused.evaluate\",\"identity\":{self.identity.json()},\"scope_id\":\"{foundation_json_escape(self.scope_id)}\",\"expression_hash\":\"{foundation_json_escape(self.expression_hash)}\",\"mode\":\"{self.mode.as_str()}\",\"value\":{value},\"changed\":{self.changed},\"observation\":{observation},\"truncated\":{self.truncated},\"audit\":{self.audit.json()}}}"
+        "{{\"protocol\":\"{EVALUATE_PROTOCOL}\",\"schema_version\":{SCHEMA_VERSION},\"ok\":true,\"kind\":\"paused.evaluate\",\"identity\":{self.identity.json()},\"scope_id\":\"{json_mod.escape2(self.scope_id)}\",\"expression_hash\":\"{json_mod.escape2(self.expression_hash)}\",\"mode\":\"{self.mode.as_str()}\",\"value\":{value},\"changed\":{self.changed},\"observation\":{observation},\"truncated\":{self.truncated},\"audit\":{self.audit.json()}}}"
     }
 }
 
@@ -935,7 +940,7 @@ inspect: fn(session: PausedSession, request: InspectRequest) -> InspectResponse 
     projected: project_scope(scope, session.identity, request.budget, request.value_id) !! return Err(reject("paused.inspect", request.request_id, request.identity, request.scope_id, authority, .InvalidEvaluatorResult, zero))
     stats: projected.stats
     audit: audit_receipt("paused.inspect", request.request_id, request.identity, request.scope_id, authority, .Accepted, None, stats.usage, stats.truncated, stats.published, stats.redacted, None)
-    Ok(InspectResponse{identity: request.identity.copy(), scope: projected.scope, selected_value_id: request.value_id.copy(), truncated: stats.truncated, audit: audit})
+    Ok(InspectResponse{identity: request.identity.copy(), scope: projected.scope.copy(), selected_value_id: request.value_id.copy(), truncated: stats.truncated, audit: audit})
 }
 
 evaluate: fn(session: PausedSession, request: EvaluateRequest, result: EvaluatorResult) -> EvaluateResponse RequestError! {
@@ -999,7 +1004,7 @@ evaluate: fn(session: PausedSession, request: EvaluateRequest, result: Evaluator
         EvaluateResponse{
             identity: request.identity.copy(),
             scope_id: request.scope_id.copy(),
-            expression_hash: "sha256-{sha256_hex(request.expression)}",
+            expression_hash: "sha256-{sha256_mod.hex2(request.expression)}",
             mode: request.mode,
             value: value,
             changed: result.changed,
@@ -1021,7 +1026,7 @@ evaluator_error_valid: fn(error: String?) -> Bool {
 }
 
 #Error
-PausedEvaluateHostError: enum {
+EvaluateHostError: enum {
     SessionUnavailable,
     EvaluatorUnavailable,
     InvalidRequest(detail: String),
@@ -1029,9 +1034,9 @@ PausedEvaluateHostError: enum {
 
     json: fn(self) -> String {
         if self == {
-            .SessionUnavailable -> "{{\"protocol\":\"{PAUSED_EVALUATE_PROTOCOL}\",\"schema_version\":{PAUSED_EVALUATE_SCHEMA_VERSION},\"ok\":false,\"error\":\"session_unavailable\"}}"
-            .EvaluatorUnavailable -> "{{\"protocol\":\"{PAUSED_EVALUATE_PROTOCOL}\",\"schema_version\":{PAUSED_EVALUATE_SCHEMA_VERSION},\"ok\":false,\"error\":\"evaluator_unavailable\"}}"
-            .InvalidRequest(detail) -> "{{\"protocol\":\"{PAUSED_EVALUATE_PROTOCOL}\",\"schema_version\":{PAUSED_EVALUATE_SCHEMA_VERSION},\"ok\":false,\"error\":\"invalid_request\",\"detail\":\"{foundation_json_escape(detail)}\"}}"
+            .SessionUnavailable -> "{{\"protocol\":\"{EVALUATE_PROTOCOL}\",\"schema_version\":{SCHEMA_VERSION},\"ok\":false,\"error\":\"session_unavailable\"}}"
+            .EvaluatorUnavailable -> "{{\"protocol\":\"{EVALUATE_PROTOCOL}\",\"schema_version\":{SCHEMA_VERSION},\"ok\":false,\"error\":\"evaluator_unavailable\"}}"
+            .InvalidRequest(detail) -> "{{\"protocol\":\"{EVALUATE_PROTOCOL}\",\"schema_version\":{SCHEMA_VERSION},\"ok\":false,\"error\":\"invalid_request\",\"detail\":\"{json_mod.escape2(detail)}\"}}"
             .Rejected(rejection) -> rejection.json()
         }
     }
@@ -1047,7 +1052,7 @@ PausedEvaluateHostError: enum {
 }
 
 // One wrapper per devtools connection: facts are injected, never evaluated here.
-PausedEvaluateHost: struct {
+Host: struct {
     session: PausedSession?,
     evaluator_result: EvaluatorResult?,
 
@@ -1058,10 +1063,10 @@ PausedEvaluateHost: struct {
         self.evaluator_result = None
     }
 
-    cancel_session: fn(^self, reason: String) PausedEvaluateHostError! {
-        ^session: self.session.copy() ?? return Err(PausedEvaluateHostError.SessionUnavailable)
+    cancel_session: fn(^self, reason: String) EvaluateHostError! {
+        ^session: self.session.copy() ?? return Err(EvaluateHostError.SessionUnavailable)
         if session.cancel(reason) == .Err(failure) {
-            return Err(PausedEvaluateHostError.InvalidRequest{detail: failure.message})
+            return Err(EvaluateHostError.InvalidRequest{detail: failure.message.copy()})
         }
         self.session = Val(session)
         Ok()
@@ -1080,29 +1085,29 @@ PausedEvaluateHost: struct {
 
     clear_evaluator_result: fn(^self) { self.evaluator_result = None }
 
-    handle_inspect: fn(self, raw: String) -> String PausedEvaluateHostError! {
+    handle_inspect: fn(self, raw: String) -> String EvaluateHostError! {
         response: self.inspect_request(raw)!
         Ok(response.json())
     }
 
-    inspect_request: fn(self, raw: String) -> InspectResponse PausedEvaluateHostError! {
-        session: self.session ?? return Err(PausedEvaluateHostError.SessionUnavailable)
-        request: parse_inspect_request(raw) !! return Err(PausedEvaluateHostError.InvalidRequest{detail: err.message})
-        Ok(inspect(session, request) !! return Err(PausedEvaluateHostError.Rejected{rejection: err}))
+    inspect_request: fn(self, raw: String) -> InspectResponse EvaluateHostError! {
+        session: self.session ?? return Err(EvaluateHostError.SessionUnavailable)
+        request: parse_inspect_request(raw) !! return Err(EvaluateHostError.InvalidRequest{detail: err.message.copy()})
+        Ok(inspect(session, request) !! return Err(EvaluateHostError.Rejected{rejection: err}))
     }
 
-    handle_evaluate: fn(^self, raw: String) -> String PausedEvaluateHostError! {
+    handle_evaluate: fn(^self, raw: String) -> String EvaluateHostError! {
         response: self.evaluate_request(raw)!
         Ok(response.json())
     }
 
     // The injected evaluator result is consumed by the request it answers.
-    evaluate_request: fn(^self, raw: String) -> EvaluateResponse PausedEvaluateHostError! {
-        session: self.session ?? return Err(PausedEvaluateHostError.SessionUnavailable)
-        request: parse_evaluate_request(raw) !! return Err(PausedEvaluateHostError.InvalidRequest{detail: err.message})
-        result: self.evaluator_result ?? return Err(PausedEvaluateHostError.EvaluatorUnavailable)
+    evaluate_request: fn(^self, raw: String) -> EvaluateResponse EvaluateHostError! {
+        session: self.session ?? return Err(EvaluateHostError.SessionUnavailable)
+        request: parse_evaluate_request(raw) !! return Err(EvaluateHostError.InvalidRequest{detail: err.message.copy()})
+        result: self.evaluator_result ?? return Err(EvaluateHostError.EvaluatorUnavailable)
         self.evaluator_result = None
-        Ok(evaluate(session, request, result) !! return Err(PausedEvaluateHostError.Rejected{rejection: err}))
+        Ok(evaluate(session, request, result) !! return Err(EvaluateHostError.Rejected{rejection: err}))
     }
 }
 
@@ -1257,14 +1262,14 @@ paused_is_hex: fn(value: String) -> Bool {
     true
 }
 
-valid_id: fn(value: String, label: String) PausedEvaluateError! {
+valid_id: fn(value: String, label: String) EvaluateError! {
     if value == "" || value.len() > 256 || paused_has_control(value) {
         return Err(paused_error("{label} is empty, too long, or contains control text"))
     }
     Ok()
 }
 
-valid_text: fn(value: String, label: String, max_bytes: Int) PausedEvaluateError! {
+valid_text: fn(value: String, label: String, max_bytes: Int) EvaluateError! {
     if value.len() > max_bytes || paused_has_control(value) {
         return Err(paused_error("{label} exceeds its bounded text contract"))
     }
@@ -1280,7 +1285,7 @@ requirements_json: fn(requirements: [AuthorityRequirement]) -> String {
 }
 
 // A paused request's top-level JSON object, at most MAX_REQUEST_BYTES.
-request_object: fn(raw: String) -> [String:Dyn] PausedEvaluateError! {
+request_object: fn(raw: String) -> [String:Dyn] EvaluateError! {
     if raw.len() > MAX_REQUEST_BYTES {
         return Err(paused_error("paused request is not valid bounded JSON"))
     }
@@ -1299,7 +1304,7 @@ dyn_object: fn(value: Dyn) -> [String:Dyn]? {
     }
 }
 
-paused_required_string: fn(fields: [String:Dyn], key: String) -> String PausedEvaluateError! {
+paused_required_string: fn(fields: [String:Dyn], key: String) -> String EvaluateError! {
     value: fields.get(key) ?? return Err(paused_error("paused request requires string `{key}`"))
     if value == {
         .Text(text) -> {
@@ -1310,7 +1315,7 @@ paused_required_string: fn(fields: [String:Dyn], key: String) -> String PausedEv
     }
 }
 
-optional_string: fn(fields: [String:Dyn], key: String) -> String? PausedEvaluateError! {
+optional_string: fn(fields: [String:Dyn], key: String) -> String? EvaluateError! {
     value: fields.get(key) ?? return Ok(None)
     if value == {
         .Null -> Ok(None)
@@ -1322,16 +1327,16 @@ optional_string: fn(fields: [String:Dyn], key: String) -> String? PausedEvaluate
     }
 }
 
-required_count: fn(fields: [String:Dyn], key: String) -> Int PausedEvaluateError! {
+required_count: fn(fields: [String:Dyn], key: String) -> Int EvaluateError! {
     value: fields.get(key) ?? return Err(paused_error("paused request requires non-negative integer `{key}`"))
-    number: foundation_json_integer(value) ?? return Err(paused_error("paused request requires non-negative integer `{key}`"))
+    number: protocol_json.json_integer(value) ?? return Err(paused_error("paused request requires non-negative integer `{key}`"))
     if number < 0 {
         return Err(paused_error("paused request requires non-negative integer `{key}`"))
     }
     Ok(number)
 }
 
-optional_bool: fn(fields: [String:Dyn], key: String) -> Bool PausedEvaluateError! {
+optional_bool: fn(fields: [String:Dyn], key: String) -> Bool EvaluateError! {
     value: fields.get(key) ?? return Ok(false)
     if value == {
         .Bool(flag) -> Ok(flag)
@@ -1340,7 +1345,7 @@ optional_bool: fn(fields: [String:Dyn], key: String) -> Bool PausedEvaluateError
 }
 
 // `identity` as a nested object, or the identity fields inline at the top level.
-parse_identity: fn(fields: [String:Dyn]) -> SessionIdentity PausedEvaluateError! {
+parse_identity: fn(fields: [String:Dyn]) -> SessionIdentity EvaluateError! {
     ^identity: fields
     if fields.get("identity") == .Val(nested) {
         identity = dyn_object(nested) ?? return Err(paused_error("paused request `identity` must be an object"))
@@ -1354,7 +1359,7 @@ parse_identity: fn(fields: [String:Dyn]) -> SessionIdentity PausedEvaluateError!
     )!
 }
 
-parse_budget: fn(fields: [String:Dyn]) -> EvaluationBudget PausedEvaluateError! {
+parse_budget: fn(fields: [String:Dyn]) -> EvaluationBudget EvaluateError! {
     value: fields.get("budget") ?? return Ok(DEFAULT_EVALUATION_BUDGET)
     budget: dyn_object(value) ?? return Ok(DEFAULT_EVALUATION_BUDGET)
     EvaluationBudget.new(
@@ -1365,7 +1370,7 @@ parse_budget: fn(fields: [String:Dyn]) -> EvaluationBudget PausedEvaluateError! 
     )!
 }
 
-parse_authority: fn(fields: [String:Dyn]) -> [AuthorityRequirement] PausedEvaluateError! {
+parse_authority: fn(fields: [String:Dyn]) -> [AuthorityRequirement] EvaluateError! {
     value: fields.get("authority") ?? return Ok([AuthorityRequirement]{})
     if value == {
         .Array(values) -> {
@@ -1380,13 +1385,13 @@ parse_authority: fn(fields: [String:Dyn]) -> [AuthorityRequirement] PausedEvalua
     }
 }
 
-validate_header: fn(fields: [String:Dyn], kind: String) PausedEvaluateError! {
-    if paused_required_string(fields, "protocol")! != PAUSED_EVALUATE_PROTOCOL {
+validate_header: fn(fields: [String:Dyn], kind: String) EvaluateError! {
+    if paused_required_string(fields, "protocol")! != EVALUATE_PROTOCOL {
         return Err(paused_error("paused request protocol does not match jet.devtools.v1"))
     }
     schema_value: fields.get("schema_version") ?? return Err(paused_error("paused request schema_version is missing or invalid"))
-    schema: foundation_json_integer(schema_value) ?? return Err(paused_error("paused request schema_version is missing or invalid"))
-    if schema != PAUSED_EVALUATE_SCHEMA_VERSION {
+    schema: protocol_json.json_integer(schema_value) ?? return Err(paused_error("paused request schema_version is missing or invalid"))
+    if schema != SCHEMA_VERSION {
         return Err(paused_error("paused request schema_version is unsupported"))
     }
     if paused_required_string(fields, "kind")! != kind {
@@ -1395,12 +1400,12 @@ validate_header: fn(fields: [String:Dyn], kind: String) PausedEvaluateError! {
     Ok()
 }
 
-request_cancellation: fn(fields: [String:Dyn]) -> Cancellation PausedEvaluateError! {
+request_cancellation: fn(fields: [String:Dyn]) -> Cancellation EvaluateError! {
     if optional_bool(fields, "canceled")! { return cancellation_requested("request canceled")! }
     Ok(cancellation_none())
 }
 
-parse_inspect_request: fn(raw: String) -> InspectRequest PausedEvaluateError! {
+parse_inspect_request: fn(raw: String) -> InspectRequest EvaluateError! {
     fields: request_object(raw)!
     validate_header(fields, "paused.inspect")!
     request: InspectRequest{
@@ -1416,7 +1421,7 @@ parse_inspect_request: fn(raw: String) -> InspectRequest PausedEvaluateError! {
     Ok(request)
 }
 
-parse_evaluate_request: fn(raw: String) -> EvaluateRequest PausedEvaluateError! {
+parse_evaluate_request: fn(raw: String) -> EvaluateRequest EvaluateError! {
     fields: request_object(raw)!
     validate_header(fields, "paused.evaluate")!
     mode: if paused_required_string(fields, "mode")! == {

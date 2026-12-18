@@ -1,0 +1,27 @@
+# A watched directory with one entry more than the 4096-entry watch bound
+# ends supervision before the service is ever reported up: the supervisor
+# stops the service and records the bound it hit.
+requires: os-name:linux
+env: JETPACK_ROOT={work}/root
+env: HOME={work}/home
+env: PATH={work}/bin:{env:PATH}
+env: JETPACK_FAKE_SYSTEMD_STATE={work}/state
+env: JETPACK_SERVICE_HEALTH_TIMEOUT_MS=30000
+mkdir: root
+mkdir: home
+mkdir: state
+mkdir: project
+copy: {root}/Tests/Cases/JetpackServices/ServicesUpHealthLogsDownRoundtrip.fixture/bin bin
+chmod: bin/systemd-run 755
+chmod: bin/systemctl 755
+write: project/env.jet bounded_watch_tree_past_its_entry_limit_is_refused.env.template
+write: project/run.jet bounded_watch_tree_past_its_entry_limit_is_refused.run.template
+step: sh -c 'mkdir -p {work}/project/src; i=0; while [ $i -le 4096 ]; do : > {work}/project/src/f$i; i=$((i+1)); done'
+step: jetpack config trust add {work}/project
+step: jetpack services up --no-color
+cwd: project
+exit: nonzero
+stderr: ~ "exceeds the bounded limit of 4096 entries" # the watch bound ended supervision
+file: project/.jet/services/api/supervisor.error ~ "exceeds the bounded limit of 4096 entries"
+file: project/.jet/services/api/pid absent # the service was stopped
+file: project/.jet/services/api/lifecycle ~ "phase=failed"

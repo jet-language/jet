@@ -38,6 +38,8 @@ CLIFlags: struct {
     adapt: Bool,
     // Emit machine-readable output where the command has a structured form.
     json: Bool,
+    // Suppress non-error status output.
+    quiet: Bool,
     // U27: open a shell in preserved failed build scratch.
     shell_on_fail: Bool,
     // `jet trust grant <selector> --scope repo|user`.
@@ -101,6 +103,7 @@ CLIFlags: struct {
             environment: None,
             adapt: false,
             json: false,
+            quiet: false,
             shell_on_fail: false,
             trust_scope: None,
             assume_yes: false,
@@ -182,19 +185,29 @@ cli_parse_args_for: fn(verb: String, args: [String]) -> CLIParsed {
                 flags.color = ColorChoice.parse(cli_flag_argument(args, index) ?? "")
             }
             arg == "--offline" -> flags.offline = true
+            arg == "--no-offline" -> flags.offline = false
             arg == "--online" -> flags.online = true
+            arg == "--no-online" -> flags.online = false
             arg == CLI_FLAG_YES_SHORT || arg == CLI_FLAG_YES_LONG -> flags.assume_yes = true
+            arg == "--no-yes" -> flags.assume_yes = false
             verb == "update" && arg == UPDATE_FLAG_DEPS -> flags.update_deps = true
+            verb == "update" && arg == "--no-deps" -> flags.update_deps = false
             verb == "update" && arg == UPDATE_FLAG_TOOLS -> flags.update_tools = true
+            verb == "update" && arg == "--no-tools" -> flags.update_tools = false
             lock_verb && arg == LOCK_DIFF_FLAG_AGAINST -> {
                 index += 1
                 flags.lock_against = Val(cli_flag_argument(args, index) ?? "")
             }
             arg == TRUST_BYPASS_FLAG -> flags.trust = true
+            arg == "--no-trust" -> flags.trust = false
             arg == ENV_FLAG_FLAKE -> flags.flake = true
+            arg == "--no-flake" -> flags.flake = false
             arg == ENV_FLAG_PURE -> flags.pure = true
+            arg == "--no-pure" -> flags.pure = false
             arg == ENV_FLAG_PREP -> flags.prep = true
+            arg == "--no-prep" -> flags.prep = false
             arg == ENV_FLAG_EXPLAIN -> flags.explain_plan = true
+            arg == "--no-explain" -> flags.explain_plan = false
             arg == ENV_FLAG_PRESET -> {
                 index += 1
                 if cli_flag_argument(args, index) == .Val(name) { flags.preset = Val(name) }
@@ -204,15 +217,27 @@ cli_parse_args_for: fn(verb: String, args: [String]) -> CLIParsed {
                 if cli_flag_argument(args, index) == .Val(name) { flags.environment = Val(name) }
             }
             arg == "--all" -> flags.hangar_all = true
+            arg == "--no-all" -> flags.hangar_all = false
             arg == "--repair" -> flags.hangar_repair = true
+            arg == "--no-repair" -> flags.hangar_repair = false
             arg == "--read-only" -> flags.read_only = true
+            arg == "--no-read-only" -> flags.read_only = false
             arg == SECRETS_FLAG_FORCE -> flags.force = true
+            arg == "--no-force" -> flags.force = false
             arg == "--adapt" -> flags.adapt = true
+            arg == "--no-adapt" -> flags.adapt = false
             (verb == TRANSITION_SPLIT_VERB || verb == TRANSITION_FOLD_VERB) && arg == TRANSITION_FLAG_CHECK -> {
                 flags.transition_check = true
             }
+            (verb == TRANSITION_SPLIT_VERB || verb == TRANSITION_FOLD_VERB) && arg == "--no-check" -> {
+                flags.transition_check = false
+            }
             arg == "--json" -> flags.json = true
+            arg == "--no-json" -> flags.json = false
+            arg == "--quiet" -> flags.quiet = true
+            arg == "--no-quiet" -> flags.quiet = false
             arg == BUILD_FLAG_SHELL_ON_FAIL -> flags.shell_on_fail = true
+            arg == "--no-shell-on-fail" -> flags.shell_on_fail = false
             arg == TRUST_FLAG_SCOPE -> {
                 scope: cli_flag_argument(args, index + 1) ?? ""
                 if scope != "" && !scope.starts_with("-") {
@@ -224,6 +249,7 @@ cli_parse_args_for: fn(verb: String, args: [String]) -> CLIParsed {
                 index += 1
                 if cli_flag_argument(args, index) == .Val(reference) { flags.push = Val(reference) }
             }
+            arg == "--no-push" -> flags.push = None
             arg == HANGAR_FLAG_NAME -> {
                 index += 1
                 if cli_flag_argument(args, index) == .Val(name) { flags.name = Val(name) }
@@ -232,10 +258,12 @@ cli_parse_args_for: fn(verb: String, args: [String]) -> CLIParsed {
                 index += 1
                 if cli_flag_argument(args, index) == .Val(dir) { flags.fixtures = Val(dir) }
             }
+            arg == "--no-fixtures" -> flags.fixtures = None
             arg == "--local-nix-catalog" -> {
                 index += 1
                 if cli_flag_argument(args, index) == .Val(dir) { flags.local_nix_catalog = Val(dir) }
             }
+            arg == "--no-local-nix-catalog" -> flags.local_nix_catalog = None
             arg == ENV_FLAG_PACKAGE -> {
                 // U16 enter: `-p <pkg>...` greedily consumes bare tokens.
                 index += 1
@@ -285,8 +313,12 @@ cli_parse_args_for: fn(verb: String, args: [String]) -> CLIParsed {
             }
             arg == "--no-deps" -> flags.archive_no_deps = true
             arg == "--allow-unsigned" -> flags.archive_allow_unsigned = true
+            arg == "--no-allow-unsigned" -> flags.archive_allow_unsigned = false
             arg == "--unsigned" -> flags.archive_unsigned = true
+            arg == "--no-unsigned" -> flags.archive_unsigned = false
             arg == "--write" -> flags.cache_write = true
+            arg == "--no-write" -> flags.cache_write = false
+            verb == "override" && arg == "--no-allow-unfree" -> {}
             arg == "--role" -> {
                 index += 1
                 if cli_flag_argument(args, index) == .Val(role) { flags.cache_role = Val(role) }
@@ -315,9 +347,9 @@ cli_before_argument_separator: fn(args: [String]) -> [String] {
     out
 }
 
-// The flags every verb takes: color, machine output, the network policy,
-// captured fixtures, and the confirmation bypass.
-CLI_COMMON_FLAGS: #run { [String]{"--color <when>", "--no-color", "--json", "--offline", "--fixtures <dir>", CLI_FLAG_YES_SHORT, CLI_FLAG_YES_LONG} }
+// The flags every verb takes: color, machine output, quietness, the network
+// policy, captured fixtures, and the confirmation bypass.
+CLI_COMMON_FLAGS: #run { [String]{"--color <when>", "--no-color", "--json", "--quiet", "--offline", "--fixtures <dir>", CLI_FLAG_YES_SHORT, CLI_FLAG_YES_LONG} }
 
 // The flags of every verb that realizes packages.
 CLI_REALIZE_FLAGS: #run { [String]{TRUST_BYPASS_FLAG, "--local-nix-catalog <dir>", BUILD_FLAG_SHELL_ON_FAIL} }
@@ -365,6 +397,29 @@ cli_flag_spelling_head: fn(spelling: String) -> String {
     spelling.copy()
 }
 
+// The `--no-<name>` off-form of a flag spelling when it takes one: every
+// boolean `--` switch and the nullable value flags `--fixtures`,
+// `--local-nix-catalog`, and `--push`.
+cli_flag_off_form: fn(spelling: String) -> String? {
+    head: cli_flag_spelling_head(spelling)
+    if !head.starts_with("--") || head.starts_with("--no-") { return None }
+    takes_value: spelling.contains(" <")
+    if !takes_value || head == "--fixtures" || head == "--local-nix-catalog" || head == IMAGE_FLAG_PUSH {
+        return Val("--no-{head.slice(2..<head.len())}")
+    }
+    None
+}
+
+// Whether `arg` is a single-value flag in `legal` (consumes the next word).
+cli_flag_takes_next_value: fn(legal: [String], arg: String) -> Bool {
+    loop spelling in legal {
+        if cli_flag_spelling_head(spelling) == arg {
+            return spelling.contains(" <") && !spelling.ends_with("...")
+        }
+    }
+    false
+}
+
 // The first flag before the argument separator that `verb` does not take, or
 // None. A value-taking flag's value is never read as a flag, as the parser
 // consumes it; only `--scope` leaves a following flag in place.
@@ -380,9 +435,16 @@ cli_unknown_flag: fn(verb: String, args: [String]) -> String? {
         ^matched: false
         loop spelling in legal {
             head: cli_flag_spelling_head(spelling)
-            matched = arg == head
-            takes_value = matched && spelling.contains(" <") && !spelling.ends_with("...")
-            if matched { break }
+            if arg == head {
+                matched = true
+                takes_value = spelling.contains(" <") && !spelling.ends_with("...")
+                break
+            }
+            if cli_flag_off_form(spelling) == .Val(off) && arg == off {
+                matched = true
+                takes_value = false
+                break
+            }
         }
         if !matched { return Val(arg.copy()) }
         scope_without_value: arg == TRUST_FLAG_SCOPE && (args.get(index) ?? "-").starts_with("-")

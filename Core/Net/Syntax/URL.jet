@@ -116,14 +116,12 @@ priv url_has_colon: fn(text: String) -> Bool {
     text.bytes().contains(U8{58})
 }
 
-priv url_ascii_lower: fn(text: String) -> String {
-    raw: text.bytes()
-    ^out: [U8]{}
-    loop b in raw {
-        v: Int{b}
-        if v >= 65 && v <= 90 { out.push(U8{v + 32}) } else { out.push(b) }
+priv url_has_ascii_whitespace: fn(text: String) -> Bool {
+    loop byte in text.bytes() {
+        b: Int{byte}
+        if b == 32 || b == 9 || b == 10 || b == 13 { return true }
     }
-    String.from_bytes(out) !! text.copy()
+    false
 }
 
 priv url_scheme_default_port: fn(scheme: String) -> Int {
@@ -318,7 +316,7 @@ priv url_collect_frag: fn(frag_opt: FragPart?, out: ^[URLPartToken], holes: ^Int
 }
 
 priv url_lower_address: fn(parsed: Address, normalize: Bool) -> URLParsed URLSyntaxError! {
-    scheme: url_ascii_lower(parsed.scheme)
+    scheme: parsed.scheme.to_ascii_lower()
     ^has_authority: false
     ^has_userinfo: false
     ^has_password: false
@@ -437,7 +435,7 @@ priv url_lower_address: fn(parsed: Address, normalize: Bool) -> URLParsed URLSyn
                     if hostport[0].ipv6 {
                         ip_text: hostport[0].text
                         ip_bytes: ip_text.bytes()
-                        host_str: url_ascii_lower(if normalize { url_slice_str(ip_bytes, 1, ip_bytes.len() - 1) } else { ip_text })
+                        host_str: (if normalize { url_slice_str(ip_bytes, 1, ip_bytes.len() - 1) } else { ip_text }).to_ascii_lower()
                         if hostport.len() == 1 {
                             host_parts.push(URLPartToken{text: host_str, hole: false})
                         } else {
@@ -456,12 +454,12 @@ priv url_lower_address: fn(parsed: Address, normalize: Bool) -> URLParsed URLSyn
                                 port_explicit = true
                                 host_parts.push(URLPartToken{text: host_str, hole: false})
                             } else if !normalize {
-                                host_parts.push(URLPartToken{text: url_ascii_lower(ip_text), hole: false})
+                                host_parts.push(URLPartToken{text: ip_text.to_ascii_lower(), hole: false})
                                 loop k in 1..<hostport.len() {
                                     if hostport[k].hole {
                                         host_parts.push(URLPartToken{text: "", hole: true})
                                     } else {
-                                        url_push_literal(^host_parts, url_ascii_lower(hostport[k].text))
+                                        url_push_literal(^host_parts, hostport[k].text.to_ascii_lower())
                                     }
                                 }
                             } else {
@@ -498,12 +496,12 @@ priv url_lower_address: fn(parsed: Address, normalize: Bool) -> URLParsed URLSyn
                                 if hostport[k].hole {
                                     host_parts.push(URLPartToken{text: "", hole: true})
                                 } else {
-                                    url_push_literal(^host_parts, url_ascii_lower(hostport[k].text))
+                                    url_push_literal(^host_parts, hostport[k].text.to_ascii_lower())
                                 }
                             }
                             c_bytes: hostport[colon_idx].text.bytes()
                             if colon_byte > 0 {
-                                url_push_literal(^host_parts, url_ascii_lower(url_slice_str(c_bytes, 0, colon_byte)))
+                                url_push_literal(^host_parts, url_slice_str(c_bytes, 0, colon_byte).to_ascii_lower())
                             }
                             if host_parts.len() == 0 {
                                 return Err(url_syntax_err("the text is not a valid URL (Syntax)"))
@@ -519,13 +517,18 @@ priv url_lower_address: fn(parsed: Address, normalize: Bool) -> URLParsed URLSyn
                                 if piece.hole {
                                     host_parts.push(URLPartToken{text: "", hole: true})
                                 } else {
-                                    url_push_literal(^host_parts, url_ascii_lower(piece.text))
+                                    url_push_literal(^host_parts, piece.text.to_ascii_lower())
                                 }
                             }
                         }
                     }
                     if host_parts.len() == 0 {
                         return Err(url_syntax_err("the text is not a valid URL (Syntax)"))
+                    }
+                    loop part in host_parts {
+                        if !part.hole && url_has_ascii_whitespace(part.text) {
+                            return Err(url_syntax_err("the text is not a valid URL (Syntax)"))
+                        }
                     }
                     if hier_path_opt == .Val(hp) {
                         url_push_literal(^path_parts, "/")
@@ -660,4 +663,114 @@ url_check_parts: fn(trimmed_parts: [String]) -> [Int] URLSyntaxError! {
         }
     }
     Ok(slots)
+}
+
+URLQueryRawPair: struct {
+    key: String,
+    value: String,
+}
+
+priv QueryList: Grammar{
+        query_list    : '?' first=qsl_slot? rest+=qsl_more* EOF     # Prefixed
+                      | first=qsl_bare_slot rest+=qsl_more* EOF     # Bare
+                      | rest+=qsl_more+ EOF                         # LeadAmp
+                      | EOF                                         # Empty
+                      ;
+        qsl_more      : '&' slot=qsl_slot? ;
+        qsl_slot      : first=QTEXT tail+=qsl_k_tail* val=qsl_val?  # TextKey
+                      | tail+=qsl_k_tail+ val=qsl_val?              # QKey
+                      | '=' lead=QTEXT? tail+=qsl_v_tail*           # EmptyKey
+                      ;
+        qsl_bare_slot : first=QTEXT tail+=qsl_k_tail* val=qsl_val?  # TextKey
+                      | '=' lead=QTEXT? tail+=qsl_v_tail*           # EmptyKey
+                      ;
+        qsl_k_tail    : '?' text=QTEXT? ;
+        qsl_val       : '=' lead=QTEXT? tail+=qsl_v_tail* ;
+        qsl_v_tail    : '?' text=QTEXT? # Q
+                      | '=' text=QTEXT? # Eq
+                      ;
+        QTEXT         : [^&=?]+ ;
+}
+
+priv qsl_join_ktail: fn(lead: String, tail: [QslKTail]) -> String {
+    ^out: lead.copy()
+    loop item in tail {
+        out = "{out}?"
+        if item.text == .Val(t) { out = "{out}{t}" }
+    }
+    out
+}
+
+priv qsl_join_val: fn(lead_opt: String?, tail: [QslVTail]) -> String {
+    ^out: lead_opt.copy() ?? ""
+    loop item in tail {
+        if item == {
+            .Q(t_opt) -> {
+                out = "{out}?"
+                if t_opt == .Val(t) { out = "{out}{t}" }
+            }
+            .Eq(t_opt) -> {
+                out = "{out}="
+                if t_opt == .Val(t) { out = "{out}{t}" }
+            }
+        }
+    }
+    out
+}
+
+priv qsl_push_slot: fn(slot: QslSlot, out: ^[URLQueryRawPair]) {
+    if slot == {
+        .TextKey(first, tail, val_opt) -> {
+            val: if val_opt == .Val(v) { qsl_join_val(v.lead, v.tail) } else { "" }
+            out.push(URLQueryRawPair{key: qsl_join_ktail(first, tail), value: val})
+        }
+        .QKey(tail, val_opt) -> {
+            val: if val_opt == .Val(v) { qsl_join_val(v.lead, v.tail) } else { "" }
+            out.push(URLQueryRawPair{key: qsl_join_ktail("", tail), value: val})
+        }
+        .EmptyKey(lead_opt, tail) -> {
+            out.push(URLQueryRawPair{key: "", value: qsl_join_val(lead_opt, tail)})
+        }
+    }
+}
+
+priv qsl_push_bare: fn(slot: QslBareSlot, out: ^[URLQueryRawPair]) {
+    if slot == {
+        .TextKey(first, tail, val_opt) -> {
+            val: if val_opt == .Val(v) { qsl_join_val(v.lead, v.tail) } else { "" }
+            out.push(URLQueryRawPair{key: qsl_join_ktail(first, tail), value: val})
+        }
+        .EmptyKey(lead_opt, tail) -> {
+            out.push(URLQueryRawPair{key: "", value: qsl_join_val(lead_opt, tail)})
+        }
+    }
+}
+
+/// Parses raw form-encoded query text (skipping one optional leading `?` and
+/// empty `&`-separated segments) into undecoded `(key, value)` pairs via the
+/// `QueryList` grammar.
+url_parse_qsl_raw: fn(query_text: String) -> [URLQueryRawPair] {
+    parsed: QueryList.parse(query_text) !! return [URLQueryRawPair]{}
+    ^out: [URLQueryRawPair]{}
+    if parsed == {
+        .Prefixed(first_opt, rest) -> {
+            if first_opt == .Val(slot) { qsl_push_slot(slot, ^out) }
+            loop m in rest {
+                if m.slot == .Val(slot) { qsl_push_slot(slot, ^out) }
+            }
+        }
+        .Bare(first, rest) -> {
+            qsl_push_bare(first, ^out)
+            loop m in rest {
+                if m.slot == .Val(slot) { qsl_push_slot(slot, ^out) }
+            }
+        }
+        .LeadAmp(rest) -> {
+            loop m in rest {
+                if m.slot == .Val(slot) { qsl_push_slot(slot, ^out) }
+            }
+        }
+        .Empty -> {}
+    }
+    out
 }

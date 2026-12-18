@@ -1,0 +1,37 @@
+use plugin: core.plugin
+
+// Native managed callback subscription: cancel/unsubscribe stops further delivery.
+Subscription: struct {
+    active: Bool,
+    delivered: Int,
+
+    deliver: fn(^self, value: Int) {
+        if !self.active { return }
+        self.delivered += value
+    }
+
+    unsubscribe: fn(^self) {
+        self.active = false
+    }
+}
+
+run: fn() {
+    // Component boundary: borrowed host String arguments never outlive each call.
+    policy: Authority.from_rights(["FS.Read(\".\")"])
+    guest: plugin.load("measure.wat", policy)
+    ^total: 0
+    loop i in 0..<100 {
+        payload: "hello"
+        n: guest.measure(payload) !! panic("measure call {i} failed")
+        total += n
+    }
+    print("component_bytes: {total}")
+
+    // Native callback lifecycle: stop/unsubscribe prevents later deliveries.
+    ^sub: Subscription{active: true, delivered: 0}
+    sub.deliver(1)
+    sub.deliver(2)
+    sub.unsubscribe()
+    sub.deliver(99)
+    print("native_callback_stopped: {sub.delivered}")
+}

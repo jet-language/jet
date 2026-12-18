@@ -25,115 +25,67 @@
 // by a `:` name read nowhere else) whose every captured local or parameter is
 // built in place. A function held in a field of a struct the place holds is
 // not seen through: the struct's type decides, as for any other value.
-use jet_foundation.[
-    AccessConvention,
-    ASTTables,
-    CallArg,
-    Diagnostic,
-    EnumLitArg,
-    ExprNode,
-    Interner,
-    InternerDelta,
-    LValue,
-    Lambda,
-    ModuleID,
-    NAME_COPY,
-    NAME_KW_NONE,
-    NAME_NEW,
-    NAME_SHARED,
-    NAME_VAL,
-    NameTable,
-    Span,
-    SymbolID,
-    SymbolKind,
-    Type,
-    TypeID,
-    TypeView,
-    ast_over_expr_call,
-    ast_over_expr_copy,
-    ast_over_expr_enum_lit,
-    ast_over_expr_field,
-    ast_over_expr_ident,
-    ast_over_expr_index,
-    ast_over_expr_kind,
-    ast_over_expr_lambda,
-    ast_over_expr_list_lit,
-    ast_over_expr_method_call,
-    ast_over_expr_paren,
-    ast_over_expr_place,
-    ast_over_expr_present,
-    ast_over_expr_source_span,
-    ast_over_expr_span,
-    ast_over_expr_struct_lit,
-    ast_over_expr_tuple_lit,
-    ast_over_expr_typed_lit,
-    ast_over_name_text,
-    ast_visit_expr,
-    interner,
-    module_is_core,
-    type_is_none,
-    type_name,
-    type_none,
-    type_view,
-    types_intern_syntax,
-    types_make,
-    types_syntax,
-    types_view,
-    ast_view_owned,
-]
+use foundation: jet_foundation.common
+use {
+    names: jet_foundation.names
+    overlay: jet_foundation.overlay
+    type_views: jet_foundation.type_views
+    types: jet_foundation.types
+    walk_mod: jet_foundation.walk
+}
 
 // Loops and callbacks run a body again after a name in an outer scope was
 // stored; a cell bound outside one of these is not new on the next run.
-sema_shared_cycle_repeating_frame: fn(owner: String) -> Bool {
+shared_cycle_repeating_frame: fn(owner: String) -> Bool {
     owner.starts_with("lambda@") || owner.starts_with("loop@") || owner.starts_with("for@") || owner.starts_with("for.in@") || owner.starts_with("counted@") || owner.starts_with("while@")
 }
 
 // True when the current scope reaches `frame` through scopes that each run
 // once per run of `frame`.
-sema_shared_cycle_frame_runs_once: fn(scopes: SemaScopeTable, frame: Int) -> Bool {
+shared_cycle_frame_runs_once: fn(scopes: shared3.ScopeTable, frame: Int) -> Bool {
     ^cursor: scopes.current
     loop cursor >= 0 {
         if cursor == frame { return true }
-        if sema_shared_cycle_repeating_frame(scopes.frames[cursor].owner) { return false }
+        if shared_cycle_repeating_frame(scopes.frames[cursor].owner) { return false }
         cursor = scopes.frames[cursor].parent
     }
     false
 }
 
 // The registered symbol of the cell type `owner_ty`.
-sema_shared_cycle_owner_key: fn(type_delta: ^[InternerDelta], owner_ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> SymbolID? {
+shared_cycle_owner_key: fn(type_delta: ^[foundation.InternerDelta], owner_ty: foundation.TypeID, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> foundation.SymbolID? {
     graph: program.registration_graph
-    row: sema_type_resolve_nominal_row(^type_delta, graph, owner_ty, environment.module_identity) ?? return None
+    row: shared3.type_resolve_nominal_row(^type_delta, graph, owner_ty, environment.module_identity) ?? return None
     Val(graph.modules[row.module_index].nominals[row.row].symbol.id)
 }
 
 // True when a value of type `ty` can hold a strong `Shared` path to a cell of
 // the type registered as `owner`.
-sema_shared_cycle_reaches: fn(type_delta: ^[InternerDelta], owner: SymbolID, ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
-    if sema_shared_cycle_holds_function(program.registration_graph.interner, type_delta, ty) { return true }
+shared_cycle_reaches: fn(type_delta: ^[foundation.InternerDelta], owner: foundation.SymbolID, ty: foundation.TypeID, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> Bool {
+    if shared_cycle_holds_function(program.registration_graph.interner, type_delta, ty) { return true }
     graph: program.registration_graph
     ^memo: [U32:Bool]{}
-    ^walk: SemaSharedWitnessWalk{stack: [U32]{}, clear: [U32:Bool]{}, met_path: false}
-    sema_checked_shared_witness(^type_delta, graph, owner, environment.module_identity, ty, ^memo, ^walk) != None
+    ^walk: shared3.SharedWitnessWalk{stack: [U32]{}, clear: [U32:Bool]{}, met_path: false}
+    shared3.shared_witness(^type_delta, graph, owner, environment.module_identity, ty, ^memo, ^walk) != None
 }
 
 // True when `ty` is a function type, or an option, list, map, result, tuple or
 // union that holds one: a value that may capture any cell.
-sema_shared_cycle_holds_function: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
+shared_cycle_holds_function: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    if foundation.types_view(type_table, type_delta, ty) == {
         .Fn(_, _, _, _, _, _) -> true
-        .Option(inner) | .List(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) -> sema_shared_cycle_holds_function(type_table, type_delta, inner)
-        .Map(_, _, element) -> sema_shared_cycle_holds_function(type_table, type_delta, element)
-        .Result(first, second) -> sema_shared_cycle_holds_function(type_table, type_delta, first) || sema_shared_cycle_holds_function(type_table, type_delta, second)
+        .Option(inner) | .List(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) -> shared_cycle_holds_function(type_table, type_delta, inner)
+        .Map(_, _, element) -> shared_cycle_holds_function(type_table, type_delta, element)
+        .Result(first, second) -> shared_cycle_holds_function(type_table, type_delta, first) || shared_cycle_holds_function(type_table, type_delta, second)
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_shared_cycle_holds_function(type_table, type_delta, field.ty) { return true }
+                if shared_cycle_holds_function(type_table, type_delta, field.ty) { return true }
             }
             false
         }
         .Union(members) -> {
             loop member in members {
-                if sema_shared_cycle_holds_function(type_table, type_delta, member) { return true }
+                if shared_cycle_holds_function(type_table, type_delta, member) { return true }
             }
             false
         }
@@ -143,85 +95,85 @@ sema_shared_cycle_holds_function: fn(type_table: Interner, type_delta: [Interner
 
 // The cell a write into `place` lands in and the written place's type: the
 // innermost Shared cell handle or editing guard's `.value` on the place's path.
-sema_shared_cycle_place: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, place: ExprNode, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable) -> {owner: TypeID, place: TypeID}? {
-    if ast_over_expr_kind(tables, own, place) == {
+shared_cycle_place: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, place: foundation.ExprNode, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: ^shared3.ScopeTable) -> {owner: foundation.TypeID, place: foundation.TypeID}? {
+    if foundation.ast_over_expr_kind(tables, own, place) == {
         .Paren -> {
-            paren_view: ast_over_expr_paren(tables, own, place)
+            paren_view: foundation.ast_over_expr_paren(tables, own, place)
             inner: paren_view.value
-            return sema_shared_cycle_place(^type_delta, tables, own, inner, environment, program, ^scopes)
+            return shared_cycle_place(^type_delta, tables, own, inner, environment, program, ^scopes)
         }
         .Field -> {
-            field_view: ast_over_expr_field(tables, own, place)
+            field_view: foundation.ast_over_expr_field(tables, own, place)
             base: field_view.base
             member: field_view.member
-            return sema_shared_cycle_field_place(^type_delta, tables, own, base, ast_over_name_text(program.registration_graph.interner.names, own, member), environment, program, ^scopes)
+            return shared_cycle_field_place(^type_delta, tables, own, base, foundation.ast_over_name_text(program.registration_graph.interner.names, own, member), environment, program, ^scopes)
         }
         .Index -> {
-            index_view: ast_over_expr_index(tables, own, place)
+            index_view: foundation.ast_over_expr_index(tables, own, place)
             base: index_view.base
-            return sema_shared_cycle_element_place(^type_delta, tables, own, base, environment, program, ^scopes)
+            return shared_cycle_element_place(^type_delta, tables, own, base, environment, program, ^scopes)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> return None
     }
 }
 
-sema_shared_cycle_field_place: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, base: ExprNode, member: String, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable) -> {owner: TypeID, place: TypeID}? {
-    base_ty: sema_shared_access_place_type(^type_delta, tables, own, base, environment, program, ^scopes)
-    if !type_is_none(base_ty) {
+shared_cycle_field_place: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, base: foundation.ExprNode, member: String, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: ^shared3.ScopeTable) -> {owner: foundation.TypeID, place: foundation.TypeID}? {
+    base_ty: shared3.place_type(^type_delta, tables, own, base, environment, program, ^scopes)
+    if !foundation.type_is_none(base_ty) {
         known: base_ty
-        if types_view(program.registration_graph.interner, type_delta, known) == .Shared(inner) {
-            field: sema_shared_access_field_type(^type_delta, inner, member, environment, program, ^scopes)
-            if type_is_none(field) { return None }
+        if foundation.types_view(program.registration_graph.interner, type_delta, known) == .Shared(inner) {
+            field: shared3.field_type3(^type_delta, inner, member, environment, program, ^scopes)
+            if foundation.type_is_none(field) { return None }
             return Val({owner: inner, place: field})
         }
         if member == "value" {
-            if sema_expression_shared_guard_value(program.registration_graph.interner, type_delta, known) == .Val(guard) {
-                if guard.editable { return Val({owner: guard.value_type, place: guard.value_type}) }
+            if shared3.expression_shared_guard_value(program.registration_graph.interner, type_delta, known) == .Val(guard) {
+                if guard.editable { return Val({owner: guard.value_type.copy(), place: guard.value_type.copy()}) }
             }
         }
     }
-    outer: sema_shared_cycle_place(^type_delta, tables, own, base, environment, program, ^scopes) ?? return None
-    field: sema_shared_access_field_type(^type_delta, outer.place, member, environment, program, ^scopes)
-    if type_is_none(field) { return None }
-    Val({owner: outer.owner, place: field})
+    outer: shared_cycle_place(^type_delta, tables, own, base, environment, program, ^scopes) ?? return None
+    field: shared3.field_type3(^type_delta, outer.place, member, environment, program, ^scopes)
+    if foundation.type_is_none(field) { return None }
+    Val({owner: outer.owner.copy(), place: field})
 }
 
-sema_shared_cycle_element_place: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, base: ExprNode, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable) -> {owner: TypeID, place: TypeID}? {
-    outer: sema_shared_cycle_place(^type_delta, tables, own, base, environment, program, ^scopes) ?? return None
-    if types_view(program.registration_graph.interner, type_delta, outer.place) == {
-        .List(element) | .FixedList(element, _) | .Map(_, _, element) -> Val({owner: outer.owner, place: element})
+shared_cycle_element_place: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, base: foundation.ExprNode, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: ^shared3.ScopeTable) -> {owner: foundation.TypeID, place: foundation.TypeID}? {
+    outer: shared_cycle_place(^type_delta, tables, own, base, environment, program, ^scopes) ?? return None
+    if foundation.types_view(program.registration_graph.interner, type_delta, outer.place) == {
+        .List(element) | .FixedList(element, _) | .Map(_, _, element) -> Val({owner: outer.owner.copy(), place: element})
         .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
 
-sema_shared_cycle_option_inner: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
-    if !type_is_none(ty) {
-        known: TypeID{id: ty.id}
-        if types_view(type_table, type_delta, known) == .Option(inner) { return inner }
+shared_cycle_option_inner: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
+    if !foundation.type_is_none(ty) {
+        known: foundation.TypeID{id: ty.id}
+        if foundation.types_view(type_table, type_delta, known) == .Option(inner) { return inner }
     }
-    type_none()
+    foundation.type_none()
 }
 
-sema_shared_cycle_shared_inner: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
-    if !type_is_none(ty) {
-        known: TypeID{id: ty.id}
-        if types_view(type_table, type_delta, known) == .Shared(inner) { return inner }
+shared_cycle_shared_inner: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
+    if !foundation.type_is_none(ty) {
+        known: foundation.TypeID{id: ty.id}
+        if foundation.types_view(type_table, type_delta, known) == .Shared(inner) { return inner }
     }
-    type_none()
+    foundation.type_none()
 }
 
-sema_shared_cycle_element: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
-    if !type_is_none(ty) {
-        known: TypeID{id: ty.id}
-        if types_view(type_table, type_delta, known) == {
+shared_cycle_element: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
+    if !foundation.type_is_none(ty) {
+        known: foundation.TypeID{id: ty.id}
+        if foundation.types_view(type_table, type_delta, known) == {
             .List(element) | .FixedList(element, _) | .Map(_, _, element) -> return element
             .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
         }
     }
-    type_none()
+    foundation.type_none()
 }
 
-sema_shared_cycle_enum_arg: fn(argument: EnumLitArg) -> ExprNode {
+shared_cycle_enum_arg: fn(argument: foundation.EnumLitArg) -> foundation.ExprNode {
     if argument == {
         .Positional(value) -> value
         .Named(_, value) -> value
@@ -231,7 +183,7 @@ sema_shared_cycle_enum_arg: fn(argument: EnumLitArg) -> ExprNode {
 // True when every recorded reference of binding `id` lies inside one of the
 // `allowed` spans: the arguments of the write being checked and the
 // initializers of the new cells that took the binding.
-sema_shared_cycle_unread: fn(state: SemaOwnershipState, id: SymbolID, allowed: [Span]) -> Bool {
+shared_cycle_unread: fn(state: shared3.OwnershipState, id: foundation.SymbolID, allowed: [foundation.Span]) -> Bool {
     loop reference in state.references {
         if reference.def_id != id { skip }
         ^inside: false
@@ -249,93 +201,93 @@ sema_shared_cycle_unread: fn(state: SemaOwnershipState, id: SymbolID, allowed: [
 // True when `value` builds only new storage relative to `owner`: see the file
 // comment. `ty` is the type the value is stored as, when known; `allowed`
 // holds the spans a fresh name's references may lie in (sema_shared_cycle_unread).
-sema_shared_cycle_fresh: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, value: ExprNode, ty: TypeID, owner: SymbolID, allowed: ^[Span], environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, state: SemaOwnershipState) -> Bool {
-    if !type_is_none(ty) && !sema_shared_cycle_reaches(^type_delta, owner, ty, environment, program) {
-        known: TypeID{id: ty.id}
+shared_cycle_fresh: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode, ty: foundation.TypeID, owner: foundation.SymbolID, allowed: ^[foundation.Span], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: ^shared3.ScopeTable, state: shared3.OwnershipState) -> Bool {
+    if !foundation.type_is_none(ty) && !shared_cycle_reaches(^type_delta, owner, ty, environment, program) {
+        known: foundation.TypeID{id: ty.id}
         return true
     }
-    if ast_over_expr_kind(tables, own, value) == {
+    if foundation.ast_over_expr_kind(tables, own, value) == {
         .Paren -> {
-            paren_view: ast_over_expr_paren(tables, own, value)
+            paren_view: foundation.ast_over_expr_paren(tables, own, value)
             inner: paren_view.value
-            return sema_shared_cycle_fresh(^type_delta, tables, own, inner, ty, owner, ^allowed, environment, program, ^scopes, state)
+            return shared_cycle_fresh(^type_delta, tables, own, inner, ty, owner, ^allowed, environment, program, ^scopes, state)
         }
         // A copy (`x.copy()`, or a generated copy) shares every `Shared`
         // handle its source holds, so it reaches exactly the cells its source
         // reaches.
         .Copy -> {
-            copy_view: ast_over_expr_copy(tables, own, value)
+            copy_view: foundation.ast_over_expr_copy(tables, own, value)
             inner: copy_view.value
-            return sema_shared_cycle_fresh(^type_delta, tables, own, inner, ty, owner, ^allowed, environment, program, ^scopes, state)
+            return shared_cycle_fresh(^type_delta, tables, own, inner, ty, owner, ^allowed, environment, program, ^scopes, state)
         }
         .Int | .Float | .Bool | .Str | .Char | .Unit | .UnitLit | .Absent -> return true
         .Lambda -> {
-            lambda_view: ast_over_expr_lambda(tables, own, value)
+            lambda_view: foundation.ast_over_expr_lambda(tables, own, value)
             lambda: lambda_view.lambda
-            return sema_shared_cycle_lambda_fresh(^type_delta, tables, own, value, lambda, owner, ^allowed, environment, program, ^scopes, state)
+            return shared_cycle_lambda_fresh(^type_delta, tables, own, value, lambda, owner, ^allowed, environment, program, ^scopes, state)
         }
         .Present -> {
-            present_view: ast_over_expr_present(tables, own, value)
+            present_view: foundation.ast_over_expr_present(tables, own, value)
             inner: present_view.value
-            return sema_shared_cycle_fresh(^type_delta, tables, own, inner, sema_shared_cycle_option_inner(program.registration_graph.interner, type_delta, ty), owner, ^allowed, environment, program, ^scopes, state)
+            return shared_cycle_fresh(^type_delta, tables, own, inner, shared_cycle_option_inner(program.registration_graph.interner, type_delta, ty), owner, ^allowed, environment, program, ^scopes, state)
         }
         .Call -> {
-            call_view: ast_over_expr_call(tables, own, value)
+            call_view: foundation.ast_over_expr_call(tables, own, value)
             call: call_view.call
-            if call.name == NAME_VAL && call.args.len() == 1 {
-                return sema_shared_cycle_fresh(^type_delta, tables, own, call.args[0].expr, sema_shared_cycle_option_inner(program.registration_graph.interner, type_delta, ty), owner, ^allowed, environment, program, ^scopes, state)
+            if call.name == names.NAME_VAL && call.args.len() == 1 {
+                return shared_cycle_fresh(^type_delta, tables, own, call.args[0].expr, shared_cycle_option_inner(program.registration_graph.interner, type_delta, ty), owner, ^allowed, environment, program, ^scopes, state)
             }
             if sema_shared_cycle_call_fresh(^type_delta, tables, own, value, owner, environment, program, ^scopes) { return true }
         }
         .EnumLit -> {
-            enum_lit_view: ast_over_expr_enum_lit(tables, own, value)
+            enum_lit_view: foundation.ast_over_expr_enum_lit(tables, own, value)
             variant: enum_lit_view.variant
             args: enum_lit_view.args
             if args.len() == 0 { return true }
-            if variant == NAME_VAL && args.len() == 1 {
-                return sema_shared_cycle_fresh(^type_delta, tables, own, sema_shared_cycle_enum_arg(args[0]), sema_shared_cycle_option_inner(program.registration_graph.interner, type_delta, ty), owner, ^allowed, environment, program, ^scopes, state)
+            if variant == names.NAME_VAL && args.len() == 1 {
+                return shared_cycle_fresh(^type_delta, tables, own, shared_cycle_enum_arg(args[0]), shared_cycle_option_inner(program.registration_graph.interner, type_delta, ty), owner, ^allowed, environment, program, ^scopes, state)
             }
         }
         .MethodCall -> {
-            method_call_view: ast_over_expr_method_call(tables, own, value)
+            method_call_view: foundation.ast_over_expr_method_call(tables, own, value)
             receiver: method_call_view.receiver
             method: method_call_view.method
             args: method_call_view.args
-            if method == NAME_COPY && args.len() == 0 {
-                return sema_shared_cycle_fresh(^type_delta, tables, own, receiver, ty, owner, ^allowed, environment, program, ^scopes, state)
+            if method == names.NAME_COPY && args.len() == 0 {
+                return shared_cycle_fresh(^type_delta, tables, own, receiver, ty, owner, ^allowed, environment, program, ^scopes, state)
             }
-            if sema_shared_cell_operand(tables, own, value) == .Val(operand) {
-                return sema_shared_cycle_fresh(^type_delta, tables, own, operand, sema_shared_cycle_shared_inner(program.registration_graph.interner, type_delta, ty), owner, ^allowed, environment, program, ^scopes, state)
+            if shared3.shared_cell_operand(tables, own, value) == .Val(operand) {
+                return shared_cycle_fresh(^type_delta, tables, own, operand, shared_cycle_shared_inner(program.registration_graph.interner, type_delta, ty), owner, ^allowed, environment, program, ^scopes, state)
             }
         }
         .StructLit -> {
-            struct_lit_view: ast_over_expr_struct_lit(tables, own, value)
-            type_name: struct_lit_view.type_name
+            struct_lit_view: foundation.ast_over_expr_struct_lit(tables, own, value)
+            lit_type_name: struct_lit_view.type_name
             type_args: struct_lit_view.type_args
             fields: struct_lit_view.fields
-            struct_ty: if type_args.len() == 0 { types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: ast_over_name_text(program.registration_graph.interner.names, own, type_name)}) } else {
-                type_arg_ids: [loop arg in type_args { types_intern_syntax(program.registration_graph.interner, ^type_delta, arg) }]
-                types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: ast_over_name_text(program.registration_graph.interner.names, own, type_name), args: type_arg_ids})
+            struct_ty: if type_args.len() == 0 { foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: foundation.ast_over_name_text(program.registration_graph.interner.names, own, lit_type_name)}) } else {
+                type_arg_ids: [loop arg in type_args { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, arg) }]
+                foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Apply{name: foundation.ast_over_name_text(program.registration_graph.interner.names, own, lit_type_name), args: type_arg_ids})
             }
             loop field in fields {
-                field_ty: sema_shared_access_field_type(^type_delta, struct_ty, ast_over_name_text(program.registration_graph.interner.names, own, field.name), environment, program, ^scopes)
-                if !sema_shared_cycle_fresh(^type_delta, tables, own, field.value, field_ty, owner, ^allowed, environment, program, ^scopes, state) {
+                field_ty: shared3.field_type3(^type_delta, struct_ty, foundation.ast_over_name_text(program.registration_graph.interner.names, own, field.name), environment, program, ^scopes)
+                if !shared_cycle_fresh(^type_delta, tables, own, field.value, field_ty, owner, ^allowed, environment, program, ^scopes, state) {
                     return false
                 }
             }
             return true
         }
         .TypedLit -> {
-            typed_lit_view: ast_over_expr_typed_lit(tables, own, value)
+            typed_lit_view: foundation.ast_over_expr_typed_lit(tables, own, value)
             head: typed_lit_view.head
             body: typed_lit_view.body
-            target: if head == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { ty }
+            target: if head == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { ty }
             if body == {
                 .Empty | .ByteText(_) -> return true
-                .Value(inner) -> return sema_shared_cycle_fresh(^type_delta, tables, own, inner, target, owner, ^allowed, environment, program, ^scopes, state)
+                .Value(inner) -> return shared_cycle_fresh(^type_delta, tables, own, inner, target, owner, ^allowed, environment, program, ^scopes, state)
                 .Elements(elements) -> {
                     loop element in elements {
-                        if !sema_shared_cycle_fresh(^type_delta, tables, own, element, sema_shared_cycle_element(program.registration_graph.interner, type_delta, target), owner, ^allowed, environment, program, ^scopes, state) {
+                        if !shared_cycle_fresh(^type_delta, tables, own, element, shared_cycle_element(program.registration_graph.interner, type_delta, target), owner, ^allowed, environment, program, ^scopes, state) {
                             return false
                         }
                     }
@@ -343,18 +295,18 @@ sema_shared_cycle_fresh: fn(type_delta: ^[InternerDelta], tables: ASTTables, own
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        if !sema_shared_cycle_fresh(^type_delta, tables, own, entry.key, type_none(), owner, ^allowed, environment, program, ^scopes, state) || !sema_shared_cycle_fresh(^type_delta, tables, own, entry.value, sema_shared_cycle_element(program.registration_graph.interner, type_delta, target), owner, ^allowed, environment, program, ^scopes, state) {
+                        if !shared_cycle_fresh(^type_delta, tables, own, entry.key, foundation.type_none(), owner, ^allowed, environment, program, ^scopes, state) || !shared_cycle_fresh(^type_delta, tables, own, entry.value, shared_cycle_element(program.registration_graph.interner, type_delta, target), owner, ^allowed, environment, program, ^scopes, state) {
                             return false
                         }
                     }
                     return true
                 }
                 .Fields(fields) -> {
-                    if type_is_none(target) { return false }
+                    if foundation.type_is_none(target) { return false }
             struct_ty: target
                     loop field in fields {
-                        field_ty: sema_shared_access_field_type(^type_delta, struct_ty, ast_over_name_text(program.registration_graph.interner.names, own, field.name), environment, program, ^scopes)
-                        if !sema_shared_cycle_fresh(^type_delta, tables, own, field.value, field_ty, owner, ^allowed, environment, program, ^scopes, state) {
+                        field_ty: shared3.field_type3(^type_delta, struct_ty, foundation.ast_over_name_text(program.registration_graph.interner.names, own, field.name), environment, program, ^scopes)
+                        if !shared_cycle_fresh(^type_delta, tables, own, field.value, field_ty, owner, ^allowed, environment, program, ^scopes, state) {
                             return false
                         }
                     }
@@ -363,72 +315,72 @@ sema_shared_cycle_fresh: fn(type_delta: ^[InternerDelta], tables: ASTTables, own
             }
         }
         .ListLit -> {
-            list_lit_view: ast_over_expr_list_lit(tables, own, value)
+            list_lit_view: foundation.ast_over_expr_list_lit(tables, own, value)
             elements: list_lit_view.elements
             loop element in elements {
-                if !sema_shared_cycle_fresh(^type_delta, tables, own, element, sema_shared_cycle_element(program.registration_graph.interner, type_delta, ty), owner, ^allowed, environment, program, ^scopes, state) {
+                if !shared_cycle_fresh(^type_delta, tables, own, element, shared_cycle_element(program.registration_graph.interner, type_delta, ty), owner, ^allowed, environment, program, ^scopes, state) {
                     return false
                 }
             }
             return true
         }
         .TupleLit -> {
-            tuple_lit_view: ast_over_expr_tuple_lit(tables, own, value)
+            tuple_lit_view: foundation.ast_over_expr_tuple_lit(tables, own, value)
             fields: tuple_lit_view.fields
             loop field in fields {
-                if !sema_shared_cycle_fresh(^type_delta, tables, own, field.value, type_none(), owner, ^allowed, environment, program, ^scopes, state) {
+                if !shared_cycle_fresh(^type_delta, tables, own, field.value, foundation.type_none(), owner, ^allowed, environment, program, ^scopes, state) {
                     return false
                 }
             }
             return true
         }
         .Ident -> {
-            ident_view: ast_over_expr_ident(tables, own, value)
+            ident_view: foundation.ast_over_expr_ident(tables, own, value)
             name: ident_view.name
-            if name == NAME_KW_NONE && sema_scope_resolve_index(scopes, ast_over_name_text(program.registration_graph.interner.names, own, name)) == None { return true }
+            if name == names.NAME_KW_NONE && shared3.scope_resolve_index(scopes, foundation.ast_over_name_text(program.registration_graph.interner.names, own, name)) == None { return true }
             // A named function captures nothing.
-            if sema_scope_resolve(scopes, ast_over_name_text(program.registration_graph.interner.names, own, name)) == .Val(symbol) && symbol.kind == SymbolKind.Function {
+            if shared3.scope_resolve(scopes, foundation.ast_over_name_text(program.registration_graph.interner.names, own, name)) == .Val(symbol) && symbol.kind == types.SymbolKind.Function {
                 return true
             }
-            if sema_shared_cycle_fresh_name(^type_delta, tables, own, ast_over_name_text(program.registration_graph.interner.names, own, name), owner, ^allowed, environment, program, ^scopes, state) {
+            if shared_cycle_fresh_name(^type_delta, tables, own, foundation.ast_over_name_text(program.registration_graph.interner.names, own, name), owner, ^allowed, environment, program, ^scopes, state) {
                 return true
             }
         }
         .StrMatchLit | .BinMatchLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Unary | .Binary | .CompareChain | .Deref | .RawOf | .Place | .Field | .OptField | .OptMethodCall | .Tainted | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
     }
     // Operators build scalars, text and ranges, never handles to cells.
-    by_operator: if ast_over_expr_kind(tables, own, value) == {
+    by_operator: if foundation.ast_over_expr_kind(tables, own, value) == {
         .Unary | .Binary | .CompareChain | .Range -> true
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Ident | .Call | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
-    probed: sema_shared_access_place_type(^type_delta, tables, own, value, environment, program, ^scopes)
-    if type_is_none(probed) { return by_operator }
-    !sema_shared_cycle_reaches(^type_delta, owner, probed, environment, program)
+    probed: shared3.place_type(^type_delta, tables, own, value, environment, program, ^scopes)
+    if foundation.type_is_none(probed) { return by_operator }
+    !shared_cycle_reaches(^type_delta, owner, probed, environment, program)
 }
 
 // A `:` name bound to a new cell in this run of its scope, read nowhere but
 // in `allowed`: its cell holds exactly what its initializer built.
-sema_shared_cycle_fresh_name: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, name: String, owner: SymbolID, allowed: ^[Span], environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, state: SemaOwnershipState) -> Bool {
-    row: sema_scope_resolve_index(scopes, name) ?? return false
+shared_cycle_fresh_name: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, name: String, owner: foundation.SymbolID, allowed: ^[foundation.Span], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: ^shared3.ScopeTable, state: shared3.OwnershipState) -> Bool {
+    row: shared3.scope_resolve_index(scopes, name) ?? return false
     // copy: checking the initializer below may edit the scope table that holds it.
     init: (scopes.bindings[row].fresh_cell ?? return false).copy()
-    if !sema_shared_cycle_frame_runs_once(scopes, scopes.bindings[row].frame) { return false }
-    if !sema_shared_cycle_unread(state, scopes.bindings[row].symbol.id, allowed) { return false }
-    allowed.push(ast_over_expr_source_span(tables, own, init))
-    fresh: sema_shared_cycle_fresh(^type_delta, tables, own, init, type_none(), owner, ^allowed, environment, program, ^scopes, state)
+    if !shared_cycle_frame_runs_once(scopes, scopes.bindings[row].frame) { return false }
+    if !shared_cycle_unread(state, scopes.bindings[row].symbol.id, allowed) { return false }
+    allowed.push(overlay.ast_over_expr_source_span(tables, own, init))
+    fresh: shared_cycle_fresh(^type_delta, tables, own, init, foundation.type_none(), owner, ^allowed, environment, program, ^scopes, state)
     ^_: allowed.pop()
     fresh
 }
 
 // A call of a named function that can only return new cells relative to
 // `owner`: see the file comment.
-priv sema_shared_cycle_call_fresh: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, value: ExprNode, owner: SymbolID, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable) -> Bool {
+priv sema_shared_cycle_call_fresh: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode, owner: foundation.SymbolID, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: ^shared3.ScopeTable) -> Bool {
     graph: program.registration_graph
-    call_view: ast_over_expr_call(tables, own, value)
+    call_view: foundation.ast_over_expr_call(tables, own, value)
     call: call_view.call
-    symbol: sema_scope_resolve(scopes, ast_over_name_text(graph.interner.names, own, call.name)) ?? return false
-    if symbol.kind != SymbolKind.Function { return false }
-    module_row: sema_type_module_row(graph, symbol.module_identity)
+    symbol: shared3.scope_resolve(scopes, foundation.ast_over_name_text(graph.interner.names, own, call.name)) ?? return false
+    if symbol.kind != types.SymbolKind.Function { return false }
+    module_row: shared3.type_module_row(graph, symbol.module_identity)
     if module_row < 0 { return false }
     ^found: -1
     loop (index, function) in graph.modules[module_row].functions {
@@ -448,9 +400,9 @@ priv sema_shared_cycle_call_fresh: fn(type_delta: ^[InternerDelta], tables: ASTT
     // own type shows what the call is given.
     loop argument in call.args {
         if argument.spread { return false }
-        probed: sema_shared_access_place_type(^type_delta, tables, own, argument.expr, environment, program, ^scopes)
-        if type_is_none(probed) {
-            if ast_over_expr_kind(tables, own, argument.expr) == {
+        probed: shared3.place_type(^type_delta, tables, own, argument.expr, environment, program, ^scopes)
+        if foundation.type_is_none(probed) {
+            if foundation.ast_over_expr_kind(tables, own, argument.expr) == {
                 .Int | .Float | .Bool | .Str | .Char | .Unit -> skip
                 .StrMatchLit | .BinMatchLit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return false
             }
@@ -472,34 +424,34 @@ priv sema_shared_cycle_call_fresh: fn(type_delta: ^[InternerDelta], tables: ASTT
 // (`emit: fn(^self, item: T)`) passes a value to the handler, and anything the
 // handler links into it is a write into an existing cell, checked where the
 // handler makes it.
-priv sema_shared_cycle_ambient: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, owner: SymbolID, seen: ^[U32:Bool]) -> Bool {
+priv sema_shared_cycle_ambient: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, owner: foundation.SymbolID, seen: ^[U32:Bool]) -> Bool {
     loop module_row in graph.modules {
-        core: module_is_core(module_row.module_identity)
+        core: names.module_is_core(module_row.module_identity)
         loop constant in module_row.constants {
-            if type_is_none(constant.ty) {
+            if foundation.type_is_none(constant.ty) {
                 if !core { return true }
                 skip
             }
             if sema_shared_cycle_may_lead(^type_delta, graph, owner, module_row.module_identity, constant.ty, ^seen) { return true }
         }
         loop nominal in module_row.nominals {
-            if nominal.kind != SemaRegistrationNominalKind.Trait { skip }
+            if nominal.kind != shared3.RegistrationNominalKind.Trait { skip }
             if nominal.source == .SourceAST(item) {
                 if item == .Trait(definition) {
-                    if sema_effect_trait_marker(graph.interner.names, definition) == None { skip }
+                    if shared3.effect_trait_marker(graph.interner.names, definition) == None { skip }
                     loop method in definition.methods {
                         ^generic: [String]{}
-                        loop param in definition.type_params { generic.push(sema_graph_name_text(graph, param.name)) }
-                        loop param in method.type_params { generic.push(sema_graph_name_text(graph, param.name)) }
+                        loop param in definition.type_params { generic.push(shared3.graph_name_text(graph, param.name)) }
+                        loop param in method.type_params { generic.push(shared3.graph_name_text(graph, param.name)) }
                         loop parameter in method.params {
-                            parameter_ty: types_intern_syntax(graph.interner, ^type_delta, parameter.ty)
+                            parameter_ty: foundation.types_intern_syntax(graph.interner, ^type_delta, parameter.ty)
                             if sema_shared_cycle_may_lead(^type_delta, graph, owner, module_row.module_identity, parameter_ty, ^seen) { return true }
                             ^alone: false
-                            if parameter.convention != AccessConvention.Write && types_view(graph.interner, type_delta, parameter_ty) == .Named(name) { alone = generic.contains(name) }
+                            if parameter.convention != foundation.AccessConvention.Write && foundation.types_view(graph.interner, type_delta, parameter_ty) == .Named(name) { alone = generic.contains(name) }
                             if !alone && sema_shared_cycle_names_generic(graph.interner, type_delta, parameter_ty, generic) { return true }
                         }
                         if method.return_type == .Val(returned) {
-                            returned_ty: types_intern_syntax(graph.interner, ^type_delta, returned)
+                            returned_ty: foundation.types_intern_syntax(graph.interner, ^type_delta, returned)
                             if sema_shared_cycle_may_lead(^type_delta, graph, owner, module_row.module_identity, returned_ty, ^seen) { return true }
                             if sema_shared_cycle_names_generic(graph.interner, type_delta, returned_ty, generic) { return true }
                         }
@@ -512,9 +464,9 @@ priv sema_shared_cycle_ambient: fn(type_delta: ^[InternerDelta], graph: SemaRegi
 }
 
 // True when `ty` names one of the type parameters in `generic`.
-priv sema_shared_cycle_names_generic: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, generic: [String]) -> Bool {
-    if generic.len() == 0 || type_is_none(ty) { return false }
-    if types_view(type_table, type_delta, ty) == {
+priv sema_shared_cycle_names_generic: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, generic: [String]) -> Bool {
+    if generic.len() == 0 || foundation.type_is_none(ty) { return false }
+    if foundation.types_view(type_table, type_delta, ty) == {
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) | .TraitObject(_) | .Never -> false
         .Named(name) -> generic.contains(name)
         .Shared(inner) | .Option(inner) | .List(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) -> sema_shared_cycle_names_generic(type_table, type_delta, inner, generic)
@@ -553,9 +505,9 @@ priv sema_shared_cycle_names_generic: fn(type_table: Interner, type_delta: [Inte
 // field or case payload of a type that can. `seen` holds the nominals already
 // walked by this query: a walk that met one again returns false, since the
 // first walk of it answers for every path through it.
-priv sema_shared_cycle_may_lead: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, owner: SymbolID, caller: ModuleID, ty: TypeID, seen: ^[U32:Bool]) -> Bool {
-    if type_is_none(ty) { return false }
-    if types_view(graph.interner, type_delta, ty) == {
+priv sema_shared_cycle_may_lead: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, owner: foundation.SymbolID, caller: names.ModuleID, ty: foundation.TypeID, seen: ^[U32:Bool]) -> Bool {
+    if foundation.type_is_none(ty) { return false }
+    if foundation.types_view(graph.interner, type_delta, ty) == {
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> false
         .TraitObject(_) -> true
         .Shared(inner) -> sema_shared_cycle_names_owner(^type_delta, graph, owner, caller, inner) || sema_shared_cycle_may_lead(^type_delta, graph, owner, caller, inner, ^seen)
@@ -591,8 +543,8 @@ priv sema_shared_cycle_may_lead: fn(type_delta: ^[InternerDelta], graph: SemaReg
 }
 
 // True when `ty` names the nominal registered as `owner`.
-priv sema_shared_cycle_names_owner: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, owner: SymbolID, caller: ModuleID, ty: TypeID) -> Bool {
-    row: sema_type_resolve_nominal_row(^type_delta, graph, ty, caller) ?? return false
+priv sema_shared_cycle_names_owner: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, owner: foundation.SymbolID, caller: names.ModuleID, ty: foundation.TypeID) -> Bool {
+    row: shared3.type_resolve_nominal_row(^type_delta, graph, ty, caller) ?? return false
     graph.modules[row.module_index].nominals[row.row].symbol.id.id == owner.id
 }
 
@@ -601,8 +553,8 @@ priv sema_shared_cycle_names_owner: fn(type_delta: ^[InternerDelta], graph: Sema
 // type can hold any value; a type with no declaration here (a builtin or
 // foreign handle, or a type parameter, whose argument the caller walks)
 // holds none of the program's cells.
-priv sema_shared_cycle_nominal_may_lead: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, owner: SymbolID, caller: ModuleID, ty: TypeID, seen: ^[U32:Bool]) -> Bool {
-    row: sema_type_resolve_nominal_row(^type_delta, graph, ty, caller) ?? return false
+priv sema_shared_cycle_nominal_may_lead: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, owner: foundation.SymbolID, caller: names.ModuleID, ty: foundation.TypeID, seen: ^[U32:Bool]) -> Bool {
+    row: shared3.type_resolve_nominal_row(^type_delta, graph, ty, caller) ?? return false
     key: graph.modules[row.module_index].nominals[row.row].symbol.id.id
     if seen.has_key(key) { return false }
     seen[key] = true
@@ -614,7 +566,7 @@ priv sema_shared_cycle_nominal_may_lead: fn(type_delta: ^[InternerDelta], graph:
             .Struct(definition) -> {
                 loop field in definition.fields {
                     if field.computed != None { skip }
-                    field_ty: types_intern_syntax(graph.interner, ^type_delta, field.ty)
+                    field_ty: foundation.types_intern_syntax(graph.interner, ^type_delta, field.ty)
                     if sema_shared_cycle_may_lead(^type_delta, graph, owner, module_identity, field_ty, ^seen) { return true }
                 }
                 return false
@@ -622,19 +574,19 @@ priv sema_shared_cycle_nominal_may_lead: fn(type_delta: ^[InternerDelta], graph:
             .Enum(definition) -> {
                 loop field in definition.fields {
                     if field.computed != None { skip }
-                    field_ty: types_intern_syntax(graph.interner, ^type_delta, field.ty)
+                    field_ty: foundation.types_intern_syntax(graph.interner, ^type_delta, field.ty)
                     if sema_shared_cycle_may_lead(^type_delta, graph, owner, module_identity, field_ty, ^seen) { return true }
                 }
                 loop variant in definition.variants {
                     if variant.payload == {
                         .Unit -> {}
                         .Single(payload, _) -> {
-                            payload_ty: types_intern_syntax(graph.interner, ^type_delta, payload)
+                            payload_ty: foundation.types_intern_syntax(graph.interner, ^type_delta, payload)
                             if sema_shared_cycle_may_lead(^type_delta, graph, owner, module_identity, payload_ty, ^seen) { return true }
                         }
                         .Named(fields) -> {
                             loop field in fields {
-                                field_ty: types_intern_syntax(graph.interner, ^type_delta, field.ty)
+                                field_ty: foundation.types_intern_syntax(graph.interner, ^type_delta, field.ty)
                                 if sema_shared_cycle_may_lead(^type_delta, graph, owner, module_identity, field_ty, ^seen) { return true }
                             }
                         }
@@ -643,16 +595,16 @@ priv sema_shared_cycle_nominal_may_lead: fn(type_delta: ^[InternerDelta], graph:
                 return false
             }
             .Distinct(definition) -> {
-                base_ty: types_intern_syntax(graph.interner, ^type_delta, definition.base)
+                base_ty: foundation.types_intern_syntax(graph.interner, ^type_delta, definition.base)
                 return sema_shared_cycle_may_lead(^type_delta, graph, owner, module_identity, base_ty, ^seen)
             }
             .TypeAlias(definition) -> {
                 if definition.choices.len() > 0 { return true }
-                target_ty: types_intern_syntax(graph.interner, ^type_delta, definition.target)
+                target_ty: foundation.types_intern_syntax(graph.interner, ^type_delta, definition.target)
                 return sema_shared_cycle_may_lead(^type_delta, graph, owner, module_identity, target_ty, ^seen)
             }
             .Trait(_) -> return true
-            .Func(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> return false
+            .Func(_) | .UnitFamily(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> return false
         }
     }
     graph.modules[row.module_index].nominals[row.row].source == .CompilerBuiltinTrait(_)
@@ -661,18 +613,20 @@ priv sema_shared_cycle_nominal_may_lead: fn(type_delta: ^[InternerDelta], graph:
 // A lambda holds what it captures: it is new storage relative to `owner` when
 // every local or parameter of an enclosing scope it names is (a name its own
 // parameters or bindings shadow counts too, which only errs toward E0221).
-sema_shared_cycle_lambda_fresh: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, value: ExprNode, lambda: Lambda, owner: SymbolID, allowed: ^[Span], environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, state: SemaOwnershipState) -> Bool {
+shared_cycle_lambda_fresh: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode, lambda: foundation.Lambda, owner: foundation.SymbolID, allowed: ^[foundation.Span], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: ^shared3.ScopeTable, state: shared3.OwnershipState) -> Bool {
     parameters: ([loop parameter in lambda.params { parameter.name }])
-    ^named: [ExprNode]{}
-    ast_visit_expr(tables, own, value, fn(^named, expression: ExprNode) { sema_shared_cycle_note_ident(tables, own, ^named, expression) })
+    ^named: [foundation.ExprNode]{}
+    ^visit_exprs_666: [foundation.ExprNode]{}
+    walk_mod.ast_visit_expr(tables, own, value, fn(^visit_exprs_666, expression: foundation.ExprNode) { visit_exprs_666.push(expression) })
+    loop expression in visit_exprs_666 { shared3.shared_cycle_note_ident(tables, own, ^named, expression) }
     loop expression in named {
-        if ast_over_expr_kind(tables, own, expression) == .Ident {
-            ident_view: ast_over_expr_ident(tables, own, expression)
+        if foundation.ast_over_expr_kind(tables, own, expression) == .Ident {
+            ident_view: foundation.ast_over_expr_ident(tables, own, expression)
             name: ident_view.name
             if parameters.contains(name) { skip }
-            symbol: sema_scope_resolve(scopes, ast_over_name_text(program.registration_graph.interner.names, own, name)) ?? skip
-            if symbol.kind != SymbolKind.Local && symbol.kind != SymbolKind.Parameter { skip }
-            if !sema_shared_cycle_fresh(^type_delta, tables, own, expression, type_none(), owner, ^allowed, environment, program, ^scopes, state) {
+            symbol: shared3.scope_resolve(scopes, foundation.ast_over_name_text(program.registration_graph.interner.names, own, name)) ?? skip
+            if symbol.kind != types.SymbolKind.Local && symbol.kind != types.SymbolKind.Parameter { skip }
+            if !shared_cycle_fresh(^type_delta, tables, own, expression, foundation.type_none(), owner, ^allowed, environment, program, ^scopes, state) {
                 return false
             }
         }
@@ -680,96 +634,108 @@ sema_shared_cycle_lambda_fresh: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     true
 }
 
-sema_shared_cycle_note_ident: fn(tables: ASTTables, own: ASTTables, named: ^[ExprNode], expression: ExprNode) {
-    if ast_over_expr_kind(tables, own, expression) == .Ident { named.push(expression) }
+shared_cycle_check_stored: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, found: {owner: foundation.TypeID, place: foundation.TypeID}?, span: foundation.Span, value: foundation.ExprNode, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: ^shared3.ScopeTable, state: shared3.OwnershipState, diagnostics: ^[foundation.Diagnostic]) {
+    cell: found.copy() ?? return
+    owner: shared_cycle_owner_key(^type_delta, cell.owner, environment, program) ?? return
+    if !shared_cycle_reaches(^type_delta, owner, cell.place, environment, program) {
+        return
+    }
+    ^allowed: [foundation.Span]{overlay.ast_over_expr_source_span(tables, own, value)}
+    if shared_cycle_fresh(^type_delta, tables, own, value, cell.place, owner, ^allowed, environment, program, ^scopes, state) {
+        return
+    }
+    diagnostics.push(shared_cycle_diagnostic(program.registration_graph.interner, type_delta, span, cell.owner, cell.place))
+}
+
+// `only_bound` checks only the arguments a statement binds ahead of the edit
+// (sema_shared_access_binds_first).
+priv sema_shared_cycle_check_call_filtered: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, place: foundation.ExprNode, args: [foundation.CallArg], only_bound: Bool, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) {
+    ^first_index: -1
+    ^last_index: -1
+    loop (index, argument) in args {
+        if only_bound && !shared3.binds_first(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, argument.expr, check.scopes) { skip }
+        if first_index < 0 { first_index = index }
+        last_index = index
+    }
+    if first_index < 0 { return }
+    found: shared_cycle_place(^type_delta, tables, check.tables_own, place, environment, program, ^check.scopes) ?? return
+    owner: shared_cycle_owner_key(^type_delta, found.owner, environment, program) ?? return
+    if !shared_cycle_reaches(^type_delta, owner, found.place, environment, program) {
+        return
+    }
+    stores_functions: shared_cycle_holds_function(program.registration_graph.interner, type_delta, found.place)
+    // A method-call argument (`kid.copy()`) is spanned at its method name, so
+    // the allowed extent starts at its receiver.
+    ^allowed: [foundation.Span]{foundation.Span{start: overlay.ast_over_expr_source_span(tables, check.tables_own, args[first_index].expr).start, end: overlay.ast_over_expr_span(tables, check.tables_own, args[last_index].expr).end}}
+    loop argument in args {
+        if only_bound && !shared3.binds_first(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, argument.expr, check.scopes) { skip }
+        if foundation.ast_over_expr_kind(tables, check.tables_own, argument.expr) == .Ident && shared3.name_text2(program, check.context, foundation.ast_over_expr_ident(tables, check.tables_own, argument.expr).name).starts_with(shared3.SHARED_HOISTED_RHS) { skip }
+        // A place that holds no function value cannot store one: a function
+        // argument (`kids.sort_by(fn(kid) { … })`) is a callback the call runs.
+        if !stores_functions && shared_cycle_function_argument(^type_delta, tables, argument.expr, program, environment, ^check) { skip }
+        if !shared_cycle_fresh(^type_delta, tables, check.tables_own, argument.expr, foundation.type_none(), owner, ^allowed, environment, program, ^check.scopes, check.state) {
+            check.diagnostics.push(shared_cycle_diagnostic(program.registration_graph.interner, type_delta, foundation.Span{start: shared3.place_start(tables, check.tables_own, place), end: overlay.ast_over_expr_span(tables, check.tables_own, place).end}, found.owner, found.place))
+            return
+        }
+    }
+}
+
+shared_cycle_function_argument: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, argument: foundation.ExprNode, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> Bool {
+    if foundation.ast_over_expr_kind(tables, check.tables_own, argument) == .Lambda { return true }
+    probed: shared3.place_type(^type_delta, tables, check.tables_own, argument, environment, program, ^check.scopes)
+    if foundation.type_is_none(probed) { return false }
+    shared_cycle_holds_function(program.registration_graph.interner, type_delta, probed)
+}
+
+// `place_ty` is the type of the place written; a place that holds function
+// values gets the closure form of the reason and the repair.
+shared_cycle_diagnostic: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], span: foundation.Span, owner_ty: foundation.TypeID, place_ty: foundation.TypeID) -> foundation.Diagnostic {
+    name: foundation.type_name(foundation.types_syntax(type_table, type_delta, owner_ty))
+    what: "this write can close a strong `Shared` cycle through `{name}`"
+    if shared_cycle_holds_function(type_table, type_delta, place_ty) {
+        return shared3.error2("E0221", span, what, "a function value keeps alive everything it captures, and the stored one may capture a strong handle that reaches this `{name}` cell; reference counting never frees a strong cycle", "capture a weak handle instead (`back: cell.downgrade()`, then `back.upgrade()` inside the function), or store a named function or a lambda that captures only new cells")
+    }
+    shared3.error2("E0221", span, what, "the stored value may already reach this `{name}` cell through strong `Shared` handles, and reference counting never frees a strong cycle", "store a `Shared.Weak<{name}>` back-edge (`.downgrade()`) or an id, or build the stored value here from new cells (`Shared{{{name}{{…}}}}`)")
+}
+
+shared3: module {
+shared_cycle_note_ident: fn(tables: foundation.ASTTables, own: foundation.ASTTables, named: ^[foundation.ExprNode], expression: foundation.ExprNode) {
+    if foundation.ast_over_expr_kind(tables, own, expression) == .Ident { named.push(expression) }
 }
 
 // E0221 for storing `value` into `target`, when the place lies in a shared
 // cell and can hold a strong edge back to that cell's type. Runs after the
 // assignment is checked, so every reference it makes is recorded.
-sema_shared_cycle_check_write: fn(type_delta: ^[InternerDelta], tables: ASTTables, target: LValue, value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+shared_cycle_check_write: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, target: foundation.LValue, value: foundation.ExprNode, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) {
     if target == {
         .Local(_, _) -> {}
         .Field(base, field, field_span) -> {
-            field_place: sema_shared_cycle_field_place(^type_delta, tables, check.tables_own, base, sema_name_text(program, check.context, field), environment, program, ^check.scopes)
-            sema_shared_cycle_check_stored(^type_delta, tables, check.tables_own, field_place, Span{start: sema_shared_access_place_start(tables, check.tables_own, base), end: field_span.end}, value, environment, program, ^check.scopes, check.state, ^check.diagnostics)
+            field_place: shared_cycle_field_place(^type_delta, tables, check.tables_own, base, name_text2(program, check.context, field), environment, program, ^check.scopes)
+            shared_cycle_check_stored(^type_delta, tables, check.tables_own, field_place, foundation.Span{start: place_start(tables, check.tables_own, base), end: field_span.end}, value, environment, program, ^check.scopes, check.state, ^check.diagnostics)
         }
         .Index(base, _, index_span, _) -> {
-            element_place: sema_shared_cycle_element_place(^type_delta, tables, check.tables_own, base, environment, program, ^check.scopes)
-            sema_shared_cycle_check_stored(^type_delta, tables, check.tables_own, element_place, Span{start: sema_shared_access_place_start(tables, check.tables_own, base), end: index_span.end}, value, environment, program, ^check.scopes, check.state, ^check.diagnostics)
+            element_place: shared_cycle_element_place(^type_delta, tables, check.tables_own, base, environment, program, ^check.scopes)
+            shared_cycle_check_stored(^type_delta, tables, check.tables_own, element_place, foundation.Span{start: place_start(tables, check.tables_own, base), end: index_span.end}, value, environment, program, ^check.scopes, check.state, ^check.diagnostics)
         }
     }
-}
-
-sema_shared_cycle_check_stored: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, found: {owner: TypeID, place: TypeID}?, span: Span, value: ExprNode, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, state: SemaOwnershipState, diagnostics: ^[Diagnostic]) {
-    cell: found.copy() ?? return
-    owner: sema_shared_cycle_owner_key(^type_delta, cell.owner, environment, program) ?? return
-    if !sema_shared_cycle_reaches(^type_delta, owner, cell.place, environment, program) {
-        return
-    }
-    ^allowed: [Span]{ast_over_expr_source_span(tables, own, value)}
-    if sema_shared_cycle_fresh(^type_delta, tables, own, value, cell.place, owner, ^allowed, environment, program, ^scopes, state) {
-        return
-    }
-    diagnostics.push(sema_shared_cycle_diagnostic(program.registration_graph.interner, type_delta, span, cell.owner, cell.place))
 }
 
 // E0221 for a writing call on `place` (`cell.kids.push(kid)`): every argument
 // it stores must be built in place. Runs after the call is checked. Arguments
 // a statement bound ahead of the edit (SEMA_SHARED_HOISTED_RHS) were checked
 // there.
-sema_shared_cycle_check_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, place: ExprNode, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+shared_cycle_check_call: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, place: foundation.ExprNode, args: [foundation.CallArg], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) {
     sema_shared_cycle_check_call_filtered(^type_delta, tables, place, args, false, program, environment, ^check)
-}
-
-// `only_bound` checks only the arguments a statement binds ahead of the edit
-// (sema_shared_access_binds_first).
-priv sema_shared_cycle_check_call_filtered: fn(type_delta: ^[InternerDelta], tables: ASTTables, place: ExprNode, args: [CallArg], only_bound: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    ^first_index: -1
-    ^last_index: -1
-    loop (index, argument) in args {
-        if only_bound && !sema_shared_access_binds_first(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, argument.expr, check.scopes) { skip }
-        if first_index < 0 { first_index = index }
-        last_index = index
-    }
-    if first_index < 0 { return }
-    found: sema_shared_cycle_place(^type_delta, tables, check.tables_own, place, environment, program, ^check.scopes) ?? return
-    owner: sema_shared_cycle_owner_key(^type_delta, found.owner, environment, program) ?? return
-    if !sema_shared_cycle_reaches(^type_delta, owner, found.place, environment, program) {
-        return
-    }
-    stores_functions: sema_shared_cycle_holds_function(program.registration_graph.interner, type_delta, found.place)
-    // A method-call argument (`kid.copy()`) is spanned at its method name, so
-    // the allowed extent starts at its receiver.
-    ^allowed: [Span]{Span{start: ast_over_expr_source_span(tables, check.tables_own, args[first_index].expr).start, end: ast_over_expr_span(tables, check.tables_own, args[last_index].expr).end}}
-    loop argument in args {
-        if only_bound && !sema_shared_access_binds_first(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, argument.expr, check.scopes) { skip }
-        if ast_over_expr_kind(tables, check.tables_own, argument.expr) == .Ident && sema_name_text(program, check.context, ast_over_expr_ident(tables, check.tables_own, argument.expr).name).starts_with(SEMA_SHARED_HOISTED_RHS) { skip }
-        // A place that holds no function value cannot store one: a function
-        // argument (`kids.sort_by(fn(kid) { … })`) is a callback the call runs.
-        if !stores_functions && sema_shared_cycle_function_argument(^type_delta, tables, argument.expr, program, environment, ^check) { skip }
-        if !sema_shared_cycle_fresh(^type_delta, tables, check.tables_own, argument.expr, type_none(), owner, ^allowed, environment, program, ^check.scopes, check.state) {
-            check.diagnostics.push(sema_shared_cycle_diagnostic(program.registration_graph.interner, type_delta, Span{start: sema_shared_access_place_start(tables, check.tables_own, place), end: ast_over_expr_span(tables, check.tables_own, place).end}, found.owner, found.place))
-            return
-        }
-    }
-}
-
-sema_shared_cycle_function_argument: fn(type_delta: ^[InternerDelta], tables: ASTTables, argument: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    if ast_over_expr_kind(tables, check.tables_own, argument) == .Lambda { return true }
-    probed: sema_shared_access_place_type(^type_delta, tables, check.tables_own, argument, environment, program, ^check.scopes)
-    if type_is_none(probed) { return false }
-    sema_shared_cycle_holds_function(program.registration_graph.interner, type_delta, probed)
 }
 
 // E0221 for the arguments a writing call statement binds ahead of its edit
 // (sema_shared_access_place_call_bound).
-sema_shared_cycle_check_hoisted_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    if ast_over_expr_kind(tables, check.tables_own, expr) == .MethodCall {
-        receiver: ast_over_expr_method_call(tables, check.tables_own, expr).receiver
-        args: ast_view_owned(ast_over_expr_method_call(tables, check.tables_own, expr).args)
-        if ast_over_expr_kind(tables, check.tables_own, receiver) == .Place {
-            place_view: ast_over_expr_place(tables, check.tables_own, receiver)
+shared_cycle_check_hoisted_call: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, expr: foundation.ExprNode, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) {
+    if foundation.ast_over_expr_kind(tables, check.tables_own, expr) == .MethodCall {
+        receiver: foundation.ast_over_expr_method_call(tables, check.tables_own, expr).receiver
+        args: foundation.ast_view_owned(foundation.ast_over_expr_method_call(tables, check.tables_own, expr).args)
+        if foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == .Place {
+            place_view: foundation.ast_over_expr_place(tables, check.tables_own, receiver)
             value: place_view.value
             sema_shared_cycle_check_call_filtered(^type_delta, tables, value, args, true, program, environment, ^check)
         } else {
@@ -780,69 +746,59 @@ sema_shared_cycle_check_hoisted_call: fn(type_delta: ^[InternerDelta], tables: A
 
 // E0221 for replacing a whole cell's value (`cell.try_replace(snapshot, value)`),
 // after the replacement is checked.
-sema_shared_cycle_check_replace: fn(type_delta: ^[InternerDelta], tables: ASTTables, inner: TypeID, value: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    owner: sema_shared_cycle_owner_key(^type_delta, inner, environment, program) ?? return
-    if !sema_shared_cycle_reaches(^type_delta, owner, inner, environment, program) {
+shared_cycle_check_replace: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, inner: foundation.TypeID, value: foundation.ExprNode, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) {
+    owner: shared_cycle_owner_key(^type_delta, inner, environment, program) ?? return
+    if !shared_cycle_reaches(^type_delta, owner, inner, environment, program) {
         return
     }
-    ^allowed: [Span]{ast_over_expr_source_span(tables, check.tables_own, value)}
-    if sema_shared_cycle_fresh(^type_delta, tables, check.tables_own, value, inner, owner, ^allowed, environment, program, ^check.scopes, check.state) {
+    ^allowed: [foundation.Span]{overlay.ast_over_expr_source_span(tables, check.tables_own, value)}
+    if shared_cycle_fresh(^type_delta, tables, check.tables_own, value, inner, owner, ^allowed, environment, program, ^check.scopes, check.state) {
         return
     }
-    check.diagnostics.push(sema_shared_cycle_diagnostic(program.registration_graph.interner, type_delta, span, inner, inner))
-}
-
-// `place_ty` is the type of the place written; a place that holds function
-// values gets the closure form of the reason and the repair.
-sema_shared_cycle_diagnostic: fn(type_table: Interner, type_delta: [InternerDelta], span: Span, owner_ty: TypeID, place_ty: TypeID) -> Diagnostic {
-    name: type_name(types_syntax(type_table, type_delta, owner_ty))
-    what: "this write can close a strong `Shared` cycle through `{name}`"
-    if sema_shared_cycle_holds_function(type_table, type_delta, place_ty) {
-        return sema_error("E0221", span, what, "a function value keeps alive everything it captures, and the stored one may capture a strong handle that reaches this `{name}` cell; reference counting never frees a strong cycle", "capture a weak handle instead (`back: cell.downgrade()`, then `back.upgrade()` inside the function), or store a named function or a lambda that captures only new cells")
-    }
-    sema_error("E0221", span, what, "the stored value may already reach this `{name}` cell through strong `Shared` handles, and reference counting never frees a strong cycle", "store a `Shared.Weak<{name}>` back-edge (`.downgrade()`) or an id, or build the stored value here from new cells (`Shared{{{name}{{…}}}}`)")
+    check.diagnostics.push(shared_cycle_diagnostic(program.registration_graph.interner, type_delta, span, inner, inner))
 }
 
 // The initializer a `:` binding keeps for the checks above: one that builds a
 // new `Shared` cell (sema_shared_cycle_cell_init), a lambda, or a call
 // (sema_shared_cycle_call_fresh decides at the write).
-sema_shared_cycle_kept_init: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, init: ExprNode) -> Bool {
-    if ast_over_expr_kind(tables, own, init) == .Lambda || ast_over_expr_kind(tables, own, init) == .Call { return true }
-    sema_shared_cycle_cell_init(ast_names, tables, own, init)
+shared_cycle_kept_init: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, init: foundation.ExprNode) -> Bool {
+    if foundation.ast_over_expr_kind(tables, own, init) == .Lambda || foundation.ast_over_expr_kind(tables, own, init) == .Call { return true }
+    shared_cycle_cell_init(ast_names, tables, own, init)
 }
 
 // An initializer that builds a new `Shared` cell (`Shared{T{…}}`, optionally
 // wrapped in `Val`).
-sema_shared_cycle_cell_init: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, init: ExprNode) -> Bool {
-    if ast_over_expr_kind(tables, own, init) == {
+shared_cycle_cell_init: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, init: foundation.ExprNode) -> Bool {
+    if foundation.ast_over_expr_kind(tables, own, init) == {
         .Paren -> {
-            paren_view: ast_over_expr_paren(tables, own, init)
+            paren_view: foundation.ast_over_expr_paren(tables, own, init)
             inner: paren_view.value
-            sema_shared_cycle_cell_init(ast_names, tables, own, inner)
+            shared_cycle_cell_init(ast_names, tables, own, inner)
         }
         .Present -> {
-            present_view: ast_over_expr_present(tables, own, init)
+            present_view: foundation.ast_over_expr_present(tables, own, init)
             inner: present_view.value
-            sema_shared_cycle_cell_init(ast_names, tables, own, inner)
+            shared_cycle_cell_init(ast_names, tables, own, inner)
         }
         .Call -> {
-            call_view: ast_over_expr_call(tables, own, init)
+            call_view: foundation.ast_over_expr_call(tables, own, init)
             call: call_view.call
-            call.name == NAME_VAL && call.args.len() == 1 && sema_shared_cycle_cell_init(ast_names, tables, own, call.args[0].expr)
+            call.name == names.NAME_VAL && call.args.len() == 1 && shared_cycle_cell_init(ast_names, tables, own, call.args[0].expr)
         }
-        .MethodCall -> sema_shared_cell_operand(tables, own, init) != None
+        .MethodCall -> shared_cell_operand(tables, own, init) != None
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
 }
 
-// The operand of a braced `Shared{…}` cell: the parser's `Shared.new` call
-// over its one moved operand (parser_shared_cell). None for any other value.
-sema_shared_cell_operand: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> ExprNode? {
-    if ast_over_expr_kind(tables, own, value) != .MethodCall { return None }
-    method_call_view: ast_over_expr_method_call(tables, own, value)
+// The operand of a braced `Shared{…}` cell: the parser's `Shared` cell call
+// over its one moved operand (`shared_operand` flag, parser_shared_cell).
+shared_cell_operand: fn(tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode) -> foundation.ExprNode? {
+    if foundation.ast_over_expr_kind(tables, own, value) != .MethodCall { return None }
+    method_call_view: foundation.ast_over_expr_method_call(tables, own, value)
     receiver: method_call_view.receiver
     args: method_call_view.args
-    if method_call_view.method != NAME_NEW || args.len() != 1 || !args[0].flags.shared_operand { return None }
-    if ast_over_expr_kind(tables, own, receiver) != .Ident || ast_over_expr_ident(tables, own, receiver).name != NAME_SHARED { return None }
+    if args.len() != 1 || !args[0].flags.shared_operand { return None }
+    if foundation.ast_over_expr_kind(tables, own, receiver) != .Ident || foundation.ast_over_expr_ident(tables, own, receiver).name != names.NAME_SHARED { return None }
     Val(args[0].expr)
+}
 }

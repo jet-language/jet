@@ -1,0 +1,29 @@
+use {
+    env: core.sys
+    services: core.service
+}
+
+echo: fn(message: String) -> String { message.copy() }
+
+// Sends one durable order into the store JET_SERVICE_AUTH_STORE names, then
+// shows whether the receipt carries the tree's authority. A second run reads
+// the same store back; a refusal prints its detail.
+run: fn() {
+    store: env.get("JET_SERVICE_AUTH_STORE") ?? panic("store")
+    retention: Duration.seconds(86400) !! panic("retention")
+    runtime: services.runtime(store, retention: retention)
+    ^tree: services.tree("keyed-orders")
+    endpoint: tree.worker("orders", echo, capacity: 2) !! panic("worker")
+    tree.start() !! panic("start")
+    if runtime.send(endpoint, "order", key: "order-1") == {
+        .Err(error) -> print("refused: {error:Debug}")
+        .Ok(sent) -> {
+            receipt: (sent.copy()).receipt() !! panic("receipt")
+            shown: receipt.show()
+            is_receipt: shown.contains("DeliveryReceipt(")
+            names_authority: shown.contains("authority=")
+            print("accepted:{is_receipt}:{names_authority}")
+        }
+    }
+    tree.stop() !! panic("stop")
+}

@@ -1,80 +1,57 @@
 // End-to-end compiler verification for `Sender<T>.try_send(value: ^^T) -> ()
 // SendRefused<T>!`: loader prelude demand, pure (no `Time.Wait`) effect check,
 // move ownership (`E0121`), sendability crossing (`E1102`), `Err` conversion,
-// `BodyCodec` round-trip, IR lowering to `jet_rt_native_sender_try_send`,
-// IR lint, and x64 compilation across O0, O1, and O2 on the full
+// IR lowering to `jet_rt_native_sender_try_send_into`, IR lint, and x64
+// compilation across O0, O1, and O2 on the full
 // `TrySendBackgroundQueue.fixture/main.jet` program.
 use {
     sts_files: core.files
-    jet_cli.[jet_cli_driver_request]
-    jet_driver.[
-        JetDriverAuthorizedSourceFile,
-        JetDriverAuthorizedSourceRoot,
-        JetDriverAuthorizedSourceSnapshot,
-        JetDriverCompileMode,
-        JetDriverCoreSource,
-        jet_driver_checked_declarations,
-        jet_driver_compile,
-        jet_driver_core_text,
-        jet_driver_has_errors,
-        jet_driver_lowering_inputs,
-        jet_driver_runtime_interface_sources,
-    ]
-    jet_codec.[BodyCodecIn, body_codec_get_bodyhandleop, body_codec_out, body_codec_put_bodyhandleop]
-    jet_foundation.[
-        BodyHandleOp,
-        CORE_SOURCE_OWNED_ROWS,
-        DeclID,
-        ModuleID,
-        SymbolID,
-        compiler_threads_single,
-    ]
-    jet_ir.[
-        ir_build_program,
-        ir_checks_stock,
-        ir_interned_name,
-        ir_lint_module,
-        ir_lint_text,
-        ir_opt_options,
-        ir_optimize_module,
-        ir_x64_compile_module,
-    ]
+    shared5: jet_cli.shared5
+    shared4: jet_driver.shared4
+    foundation: jet_foundation.common
+    build_mod: jet_ir.build_mod
+}
+use {
+    lint: jet_ir.lint
+    pipeline: jet_driver.pipeline
+    runtime_interface: jet_driver.runtime_interface
+    shared3: jet_ir.shared3
+    threads: jet_foundation.threads
 }
 
-priv sts_core_rows: fn() -> [JetDriverCoreSource] {
-    ^rows: [JetDriverCoreSource]{}
-    loop row in CORE_SOURCE_OWNED_ROWS {
+priv sts_core_rows: fn() -> [shared4.CoreSource] {
+    ^rows: [shared4.CoreSource]{}
+    loop row in foundation.ROWS {
         text: sts_files.read(row.path) !! panic("cannot read {row.path}: {err:Debug}")
-        rows.push(JetDriverCoreSource{
-            module_name: row.module_name,
-            alias: row.alias,
-            path: row.path,
-            owner: row.owner,
-            owned_members: row.owned_members,
+        rows.push(shared4.CoreSource{
+            module_name: row.module_name.copy(),
+            alias: row.alias.copy(),
+            path: row.path.copy(),
+            owner: row.owner.copy(),
+            owned_members: row.owned_members.copy(),
             runtime: row.runtime,
-            text: jet_driver_core_text(text),
+            text: shared4.core_text(text),
         })
     }
-    rows.extend(jet_driver_runtime_interface_sources())
+    rows.extend(runtime_interface.sources2())
     rows
 }
 
-priv sts_snapshot: fn(source: String) -> JetDriverAuthorizedSourceSnapshot {
-    JetDriverAuthorizedSourceSnapshot{
-        roots: [JetDriverAuthorizedSourceRoot]{
-            JetDriverAuthorizedSourceRoot{
+priv sts_snapshot: fn(source: String) -> shared4.AuthorizedSourceSnapshot {
+    shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{
+            shared4.AuthorizedSourceRoot{
                 canonical_path: "/sender-try-send",
                 identity: "sender-try-send-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{
-                    JetDriverAuthorizedSourceFile{
+                files: [shared4.AuthorizedSourceFile]{
+                    shared4.AuthorizedSourceFile{
                         path: "/sender-try-send/main.jet",
                         relative_path: "main.jet",
                         identity: "sender-try-send-file",
                         source: source.copy(),
                     },
                 },
-                foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
             },
         },
         entry_root_identity: "sender-try-send-root",
@@ -83,8 +60,8 @@ priv sts_snapshot: fn(source: String) -> JetDriverAuthorizedSourceSnapshot {
 }
 
 priv sts_error_codes: fn(source: String) -> [String] Err! {
-    request: jet_cli_driver_request(sts_snapshot(source), sts_core_rows(), Val(1), JetDriverCompileMode.Check)
-    result: jet_driver_compile(request)!
+    request: shared5.driver_request(sts_snapshot(source), sts_core_rows(), Val(1), shared4.CompileMode.Check)
+    result: pipeline.compile2(request)!
     ^codes: [String]{}
     loop diagnostic in result.diagnostics {
         if diagnostic.severity == 1 { codes.push("{diagnostic.code}: {diagnostic.what}") }
@@ -92,47 +69,38 @@ priv sts_error_codes: fn(source: String) -> [String] Err! {
     codes
 }
 
-#Test("SenderTrySend round-trips through BodyCodec") {
-    ^out: body_codec_out()
-    body_codec_put_bodyhandleop(^out, BodyHandleOp.SenderTrySend)
-    ^input: BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: [SymbolID]{}, decls: [DeclID]{}, modules: [ModuleID]{}}
-    decoded: body_codec_get_bodyhandleop(out.bytes, ^input)
-    assert(!input.failed, "BodyCodec decode failed for SenderTrySend")
-    assert(decoded == .SenderTrySend, "expected BodyHandleOp.SenderTrySend after BodyCodec round-trip")
-}
-
 #Test("Sender.try_send checks, lowers, lints, and compiles x64 across O0/O1/O2") {
     loop level in ([Int]{0, 1, 2}) {
         fixture_source: sts_files.read("Tests/Cases/Concurrency/TrySendBackgroundQueue.fixture/main.jet") !! panic("cannot read TrySendBackgroundQueue fixture: {err:Debug}")
-        request: jet_cli_driver_request(sts_snapshot(fixture_source), sts_core_rows(), Val(1), JetDriverCompileMode.Program)
-        front: jet_driver_lowering_inputs(request, None)!
+        request: shared5.driver_request(sts_snapshot(fixture_source), sts_core_rows(), Val(1), shared4.CompileMode.Program)
+        front: pipeline.lowering_inputs(request, None)!
         ^errors: [String]{}
         loop diagnostic in front.compile.diagnostics {
             if diagnostic.severity == 1 { errors.push("{diagnostic.code}: {diagnostic.what}") }
         }
-        assert(!jet_driver_has_errors(front.compile.diagnostics), "O{level} sema errors: {errors.join("; ")}")
+        assert(!shared4.has_errors2(front.compile.diagnostics), "O{level} sema errors: {errors.join("; ")}")
         assert(front.compile.internal_problem == None, "O{level} internal problem")
-        ^checked: front.inputs ?? panic("O{level} expected lowering inputs")
-        declarations: jet_driver_checked_declarations(^checked)
-        ^built: ir_build_program(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), checked.entry_key ?? "", ir_checks_stock(), compiler_threads_single(), None)
+        ^checked: front.inputs.copy() ?? panic("O{level} expected lowering inputs")
+        declarations: shared4.checked_declarations(^checked)
+        ^built: build_mod.program2(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), checked.entry_key ?? "", build_mod.checks_stock(), threads.compiler_threads_single(), None)
         ^failures: [String]{}
         loop failure in built.failures { failures.push("{failure.name}: {failure.message}") }
         assert(failures.len() == 0, "O{level} IR lowering failures: {failures.join("; ")}")
 
-        has_try_send_rt: ir_interned_name(built.program, "jet_rt_native_sender_try_send") != None
-        assert(has_try_send_rt, "O{level} IR module must reference jet_rt_native_sender_try_send")
+        has_try_send_rt: shared3.interned_name(built.program, "jet_rt_native_sender_try_send_into") != None
+        assert(has_try_send_rt, "O{level} IR module must reference jet_rt_native_sender_try_send_into")
 
-        pre_findings: ir_lint_module(^built.program, "pre-opt", compiler_threads_single())
-        assert(pre_findings.len() == 0, "O{level} pre-opt IR lint findings:\n{ir_lint_text(pre_findings)}")
+        pre_findings: shared3.module2(^built.program, "pre-opt", threads.compiler_threads_single())
+        assert(pre_findings.len() == 0, "O{level} pre-opt IR lint findings:\n{lint.text2(pre_findings)}")
 
         if level > 0 {
-            ^_: ir_optimize_module(^built.program, ir_opt_options(level), compiler_threads_single())
-            post_findings: ir_lint_module(^built.program, "post-opt", compiler_threads_single())
-            assert(post_findings.len() == 0, "O{level} post-opt IR lint findings:\n{ir_lint_text(post_findings)}")
+            ^_: shared3.optimize_module(^built.program, shared3.options2(level), threads.compiler_threads_single())
+            post_findings: shared3.module2(^built.program, "post-opt", threads.compiler_threads_single())
+            assert(post_findings.len() == 0, "O{level} post-opt IR lint findings:\n{lint.text2(post_findings)}")
         }
 
         built.program.fast_o0 = level == 0
-        compiled: ir_x64_compile_module(built.program, compiler_threads_single())
+        compiled: shared3.x64_compile_module(built.program.copy(), threads.compiler_threads_single())
         assert(compiled.errors.len() == 0, "O{level} x64 compile errors: {compiled.errors.join("; ")}")
     }
 }

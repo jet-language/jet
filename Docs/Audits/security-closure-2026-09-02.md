@@ -269,6 +269,17 @@ No scan artifacts or publish directory were created.
 ~~~
 <!-- /security-receipt -->
 
+## Authority-boundary review findings
+
+The 2026-09-01 review of #1387 found four authority-boundary defects in the Rust-era tree. Each row below names where that boundary lives in the Jet tree now and what holds it.
+
+| finding | current home | state | proof |
+| --- | --- | --- | --- |
+| Effect-fact snapshot TOCTOU and fail-open reload | `Compiler/JetCLI/Source/CLI/Authority.jet:150-154` takes the program's required effects from the same checked `JetDriverCompileResult` before execution or build, eliminating any second read of effect facts. Locked reloads of dependency effect rows and Core pins (`Jetpack/PackageModel/Source/Policy/EffectBudget.jet:581` and `Compiler/JetCLI/Source/CLI/InspectBuild.jet:1105`) call `pkg_lock_load_strict_reported`, refusing unreadable or unparseable `.jet/lock` files (E1205/E1214) instead of failing open as empty. | fixed | `Tests/Cases/Authority/locked_build_refuses_a_lock_it_cannot_read.case` (`jet test Compiler --profile cases --filter Authority/locked_build_refuses_a_lock_it_cannot_read`) |
+| Path-following source, manifest and lock authority writes | Lock writes publish no-follow under root via `foundation_write_file_nofollow_at_root` (`Jetpack/PackageModel/Source/Lock/Record.jet:122`). Manifest writes revalidate and publish no-follow (`Jetpack/CLI/Source/Hosts/PackageDependencyHost.jet:296-308`). Source writes commit beneath a held `JetCLIRootedDirectory` (`Compiler/JetCLI/Source/CLI/SourceTransaction.jet:1-2,89-104`). Scoped file access enforces the canonical no-follow `FileScope` policy (`Core/Files/Files.jet:472-546`). | fixed | `Tests/Cases/Authority/file_scope_policy_o0_o1_o2_comptime.case`, `Tests/Cases/AuthorityManifest/authority_receipt_rejects_symlinked_ancestor_without_redirecting_write.case`, `Tests/Cases/Codemod/batch_rejects_symlink_and_parent_escape_roots.case`, `Jetpack/Foundation/Tests/TreeHashPublication.jet` |
+| A grant persisted before its receipt commit | `Jetpack/Trust/Source/Gate/TrustGate.jet` propagates failures to publish persistent grants through `trust_report_gate_failure`. The grant is itself a trust-store record: `trust_store_add_line` in `TrustStore.jet` holds the lock through atomic replacement. A run's delegation receipt is a separate record: `Compiler/JetCLI/Source/CLI/Host.jet` refuses launch with E2105 if `jet_cli_record_delegations` fails. These are not one transaction; the launch refusal does not roll back a previously saved grant. | separate commits; no cross-store atomicity established | `Jetpack/Trust/Tests/TrustGate.jet`, `Tests/Cases/AuthorityManifest/authority_receipt_append_preserves_committed_records.case` |
+| A split-authority or lost-update receipt append | `Compiler/JetCLI/Source/CLI/Authority.jet`, `jet_cli_record_delegations`, opens `.jet/receipts` beneath one no-follow `JetCLIRootedDirectory`. The writer holds its lock across the bounded read, incomplete-tail check and replacement of `authority.jsonl` on that same handle. | serialized under one directory handle | `Tests/Cases/AuthorityManifest/authority_receipt_rejects_symlinked_ancestor_without_redirecting_write.case`, `Tests/Cases/AuthorityManifest/authority_receipt_append_preserves_committed_records.case` |
+
 ## Closure decision
 
 The candidate reconciliation is complete and machine-validatable. Card #1387 remains open for criterion 3 and the external portion of criterion 4 until the exact fresh-scan gate above passes at the integration revision.

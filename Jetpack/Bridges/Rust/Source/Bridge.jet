@@ -1,0 +1,136 @@
+// External `rust` foreign bridge package.
+//
+// Declares Rust's child effect (`#Effect(parent: FFI) FFI: trait {}`) so calls
+// through Rust bindings bind `rust.FFI("<crate>")` while preserving
+// `FFI -> Unsafe` ancestry. Provides `RustBridge` (`DSL` + `ExpandItems`)
+// emitting `#Import c.<crate>: module` plain C-ABI trampolines, typed
+// `-[rust.FFI("<crate>")]>` wrappers, and infallible `Close.close(^^self)` /
+// consuming `finish(^^self)` handle impls. Native static archives are built
+// via an ordinary Jet build program (`Exec`, `FS`, `Env`) and declared with
+// `c@"<dir>"` in `package.jet`.
+use {
+    core.prelude.[ExpandItems, ExpandItemsResult]
+    foreign_bridge.[ForeignBridge]
+}
+use parser
+
+PACKAGE: "rust"
+VERSION: "0.1.0"
+
+/// Rust's child effect of the Prelude `FFI` root (`rust.FFI("<crate>")`).
+#Effect(parent: FFI)
+FFI: trait {}
+
+/// Declarative Rust foreign bridge expanded via `DSL` + `ExpandItems`.
+Bridge: struct {
+    plan: parser.BridgePlan,
+
+    impl DSL {
+        Hole: String,
+        Slot: DSLSlot,
+        Shape: parser.BridgePlan,
+
+        parse: fn(raw: String) -[]> DSLParseResult<parser.BridgePlan, DSLSlot> {
+            parser.bridge_parse_body(raw)
+        }
+
+        highlight: fn(raw: String) -[]> [DSLToken] {
+            parser.bridge_parse_body(raw).tokens
+        }
+
+        build: fn(shape: parser.BridgePlan, _holes: [String]) -[]> Bridge {
+            Bridge{plan: shape.copy()}
+        }
+    }
+
+    impl ForeignBridge {
+        bridge_scope: fn(self, binding_name: String) -[]> String {
+            if self.plan.crate_name != "" { return parser.bridge_snake_ident(self.plan.crate_name, "rust_crate") }
+            parser.bridge_snake_ident(binding_name, "rust_crate")
+        }
+    }
+
+    impl ExpandItems {
+        Data: Unit,
+
+        /// Emits `#Import c.<crate>: module` C-ABI trampolines, handle structs
+        /// with infallible `Close.close(^^self)` and consuming `finish(^^self)`,
+        /// and typed `-[rust.FFI("<crate>")]>` wrappers.
+        expand_items: fn(self, name: String) -[]> ExpandItemsResult {
+            crate_name: self.bridge_scope(name)
+            if crate_name != "std" && self.plan.crate_path == "" && self.plan.crate_version == "" {
+                err: parser.bridge_missing_version_error(crate_name, DSLSpan{start: 0, end: 0})
+                return ExpandItemsResult{source: "", errors: [DSLError]{err}}
+            }
+            ^out: [String]{}
+            loop handle in self.plan.handles {
+                out.push("{handle.name}: struct {{")
+                out.push("    raw: Int,")
+                if handle.finish_fn != "" {
+                    out.push("    finish: fn(^^self) -[rust.FFI(\"{crate_name}\")]> {handle.finish_return} {{")
+                    out.push("        #Raw(\"generated Rust handle finish consumes the owned handle once\") {{")
+                    out.push("            c.{crate_name}.{handle.finish_fn}(^^self)")
+                    out.push("        }}")
+                    out.push("    }}")
+                }
+                out.push("}}")
+                out.push("")
+            }
+            out.push("#Import c.{crate_name}: module {{")
+            loop func in self.plan.functions {
+                ^params: [String]{}
+                loop p in func.params { params.push("{p.name}: {p.access.sigil()}{p.ty}") }
+                c_sym: rust_bridge_c_symbol(func.rust_path)
+                if func.return_type == "" || func.return_type == "Unit" {
+                    out.push("    {func.name}: fn({params.join(", ")}) = \"{c_sym}\"")
+                } else {
+                    out.push("    {func.name}: fn({params.join(", ")}) -> {func.return_type} = \"{c_sym}\"")
+                }
+            }
+            out.push("}}")
+            out.push("")
+            loop func in self.plan.functions {
+                ^params: [String]{}
+                ^args: [String]{}
+                loop p in func.params {
+                    sigil: p.access.sigil()
+                    params.push("{p.name}: {sigil}{p.ty}")
+                    args.push("{sigil}{p.name}")
+                }
+                row: if func.is_unsafe {
+                    "-[Raw, rust.FFI(\"{crate_name}\")]>"
+                } else {
+                    "-[rust.FFI(\"{crate_name}\")]>"
+                }
+                if func.return_type == "" || func.return_type == "Unit" {
+                    out.push("{func.name}: fn({params.join(", ")}) {row} {{")
+                    out.push("    c.{crate_name}.{func.name}({args.join(", ")})")
+                    out.push("}}")
+                } else {
+                    out.push("{func.name}: fn({params.join(", ")}) {row} {func.return_type} {{")
+                    out.push("    c.{crate_name}.{func.name}({args.join(", ")})")
+                    out.push("}}")
+                }
+                out.push("")
+            }
+            loop handle in self.plan.handles {
+                out.push("impl {handle.name}.Close {{")
+                out.push("    close: fn(^^self) Never! {{")
+                out.push("        #Raw(\"generated Rust handle close invokes the declared consuming destructor\") {{")
+                out.push("            c.{crate_name}.{handle.close_fn}(^^self)")
+                out.push("        }}")
+                out.push("        Ok()")
+                out.push("    }}")
+                out.push("}}")
+                out.push("")
+            }
+            ExpandItemsResult{source: out.join("\n"), errors: [DSLError]{}}
+        }
+
+        expand_data: fn(self) -[]> Unit {}
+    }
+}
+
+priv rust_bridge_c_symbol: fn(rust_path: String) -[]> String {
+    rust_path.replace("::", "_")
+}

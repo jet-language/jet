@@ -1,0 +1,125 @@
+// Runtime OS leaf fault-injection fragment: exercises integer-keyed
+// `OS_LEAF_INJECT_*` scheduling for EINTR, EAGAIN, ENOMEM, EMSGSIZE,
+// MSG_CTRUNC, declared `.Fallback` unavailable errnos, and `.Floor`
+// classification.
+
+leaf_fault_require: fn(ok: Bool) {
+    if !ok { jet_rt_unreachable(I64{0}, I64{0}) }
+}
+
+// Include uncounted rows at the scheduler boundary. Never issue an actual
+// clone, exit, signal or credential change to test an injection. Sweep the
+// whole Linux error interval, not just today's unavailable-errno lists.
+leaf_fault_injection_matrix: fn() {
+    ^id: I64{1}
+    loop id <= I64{OS_LEAF_INJECT_LANDLOCK_RESTRICT_SELF} {
+        ^errno: I64{1}
+        loop errno <= I64{4095} {
+            jet_rt_leaf_fault_arm(id, errno, I64{1}, I64{0})
+            leaf_fault_require(leaf_check_before(I64{0}) == I64{0})
+            injected: leaf_check_before(id)
+            leaf_fault_require(injected == I64{0} - errno)
+            leaf_fault_require(jet_rt_leaf_fault_fact(I64{0}) == I64{1})
+            leaf_fault_require(jet_rt_leaf_fault_fact(I64{1}) == I64{1})
+            if (errno != I64{OS_ERRNO_ENOSYS} || !leaf_is_floor_row(id)) {
+                leaf_fault_require(leaf_check_floor(id, injected) == injected)
+            }
+            leaf_fault_require(leaf_check_before(id) == I64{0})
+            errno += I64{1}
+        }
+        id += I64{1}
+    }
+    jet_rt_leaf_fault_clear()
+}
+
+leaf_fault_injection_tests: fn() {
+    leaf_fault_injection_matrix()
+    buf: jet_rt_alloc(I64{64}, I64{8})
+    thread_zero(buf, I64{64})
+
+    // 1. EINTR on read (1st call faults, 2nd proceeds).
+    jet_rt_leaf_fault_arm(I64{OS_LEAF_INJECT_READ}, I64{OS_ERRNO_EINTR}, I64{1}, I64{0})
+    r_eintr: host_sys_read(I64{-1}, buf, I64{8})
+    leaf_fault_require(r_eintr == I64{0} - I64{OS_ERRNO_EINTR})
+    leaf_fault_require(jet_rt_leaf_fault_fact(I64{0}) == I64{1})
+    leaf_fault_require(jet_rt_leaf_fault_fact(I64{1}) == I64{1})
+    leaf_fault_require(host_sys_read(I64{-1}, buf, I64{8}) == I64{-9})
+    jet_rt_leaf_fault_clear()
+
+    // 2. EAGAIN on write.
+    jet_rt_leaf_fault_arm(I64{OS_LEAF_INJECT_WRITE}, I64{OS_ERRNO_EAGAIN}, I64{1}, I64{0})
+    r_eagain: host_sys_write(I64{-1}, buf, I64{8})
+    leaf_fault_require(r_eagain == I64{0} - I64{OS_ERRNO_EAGAIN})
+    jet_rt_leaf_fault_clear()
+
+    // 3. ENOMEM (12) on open.
+    jet_rt_leaf_fault_arm(I64{OS_LEAF_INJECT_OPEN}, I64{12}, I64{1}, I64{0})
+    r_enomem: host_sys_open(buf, I64{0}, I64{0})
+    leaf_fault_require(r_enomem == I64{-12})
+    jet_rt_leaf_fault_clear()
+
+    // 4. EMSGSIZE (90) on sendmsg.
+    jet_rt_leaf_fault_arm(I64{OS_LEAF_INJECT_SENDMSG}, I64{90}, I64{1}, I64{0})
+    r_emsgsize: host_sys_sendmsg(I64{-1}, buf, I64{0})
+    leaf_fault_require(r_emsgsize == I64{-90})
+    jet_rt_leaf_fault_clear()
+
+    // 5. Receive a real datagram. A before-hook returning 1 is not a
+    // successful receive; MSG_CTRUNC must reach the caller's msghdr.
+    leaf_fault_require(host_sys_socketpair(I64{1}, I64{524290}, I64{0}, buf) == I64{0})
+    ends: sync_load(buf)
+    writer: ends & I64{4294967295}
+    reader: ends >> I64{32}
+    sync_store(buf, I64{0})
+    vector: jet_rt_alloc(I64{24}, I64{8})
+    sync_store(vector, wrapping(vector + I64{16}))
+    sync_store(wrapping(vector + I64{8}), I64{1})
+    sync_store(wrapping(vector + I64{16}), I64{42})
+    sync_store(wrapping(buf + I64{16}), vector)
+    sync_store(wrapping(buf + I64{24}), I64{1})
+    // One SCM_RIGHTS fd would fit if the fault did not remove capacity.
+    control: jet_rt_alloc(I64{24}, I64{8})
+    sync_store(control, I64{20})
+    sync_store(wrapping(control + I64{8}), I64{4294967297})
+    sync_store(wrapping(control + I64{16}), writer)
+    sync_store(wrapping(buf + I64{32}), control)
+    sync_store(wrapping(buf + I64{40}), I64{24})
+    leaf_fault_require(host_sys_sendmsg(writer, buf, I64{0}) == I64{1})
+    sync_store(wrapping(vector + I64{16}), I64{0})
+    jet_rt_leaf_fault_arm(I64{OS_LEAF_INJECT_RECVMSG}, I64{0}, I64{1}, LEAF_FAULT_FLAG_MSG_CTRUNC)
+    leaf_fault_require(host_sys_recvmsg(reader, buf, I64{64}) == I64{1})
+    leaf_fault_require((sync_load(wrapping(buf + I64{48})) & I64{8}) != I64{0})
+    leaf_fault_require(sync_load(wrapping(vector + I64{16})) == I64{42})
+    leaf_fault_require(jet_rt_leaf_fault_fact(I64{1}) == I64{1})
+    jet_rt_leaf_fault_clear()
+    leaf_fault_require(sync_load(wrapping(buf + I64{40})) == I64{0})
+    jet_rt_free(control, I64{24}, I64{8})
+    jet_rt_free(vector, I64{24}, I64{8})
+    leaf_fault_require(host_sys_close(writer) == I64{0})
+    leaf_fault_require(host_sys_close(reader) == I64{0})
+    thread_zero(buf, I64{64})
+
+    // Only the second matching call fails; no descriptors may be created.
+    jet_rt_leaf_fault_arm(I64{OS_LEAF_INJECT_PIPE2}, I64{12}, I64{2}, I64{0})
+    leaf_fault_require(host_sys_pipe2(buf, I64{-1}) == I64{-22})
+    leaf_fault_require(host_sys_pipe2(buf, I64{0}) == I64{-12})
+    leaf_fault_require(host_sys_pipe2(buf, I64{-1}) == I64{-22})
+    leaf_fault_require(jet_rt_leaf_fault_fact(I64{0}) == I64{3})
+    jet_rt_leaf_fault_clear()
+
+    // 6. Declared `.Fallback` unavailable errno injection (faccessat2 -> ENOSYS,
+    //    must NOT stop with R0814 because faccessat2 is a .Fallback row).
+    leaf_fault_require(!leaf_is_floor_row(I64{OS_LEAF_INJECT_FACCESSAT2}))
+    leaf_fault_require(!leaf_is_floor_row(I64{OS_LEAF_INJECT_STATX}))
+    leaf_fault_require(!leaf_is_floor_row(I64{OS_LEAF_INJECT_OPENAT2}))
+    leaf_fault_require(!leaf_is_floor_row(I64{OS_LEAF_INJECT_COPY_FILE_RANGE}))
+    leaf_fault_require(!leaf_is_floor_row(I64{OS_LEAF_INJECT_SYNCFS}))
+    leaf_fault_require(leaf_is_floor_row(I64{OS_LEAF_INJECT_READ}))
+    leaf_fault_require(leaf_is_floor_row(I64{OS_LEAF_INJECT_OPENAT}))
+    jet_rt_leaf_fault_arm(I64{OS_LEAF_INJECT_FACCESSAT2}, I64{OS_UNAVAILABLE_FACCESSAT2_ENOSYS}, I64{1}, I64{0})
+    r_fb: host_sys_faccessat2(I64{-100}, buf, I64{4}, I64{512})
+    leaf_fault_require(r_fb == I64{0} - I64{OS_UNAVAILABLE_FACCESSAT2_ENOSYS})
+    jet_rt_leaf_fault_clear()
+
+    jet_rt_free(buf, I64{64}, I64{8})
+}

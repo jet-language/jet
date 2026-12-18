@@ -14,7 +14,10 @@ use {
     core: core
     provider: core.http.client
     http_url: core.net.url
+    http_tls: core.net.tls
+    net_rt: jet.runtime.net
     json_codec: core.encoding.json
+    core.encoding.[Decode, Encode]
     core.files.[FileReader, FileWriter]
     routes: core.http.server
     core.http.server.[HTTPMux]
@@ -43,8 +46,7 @@ client: module
 
 server: module
 
-// The operation a target cannot run (HTTPError.UnsupportedTarget); the
-// runtime's HTTP provider reports it by position.
+// The operation a target cannot run (HTTPError.UnsupportedTarget).
 HTTPOperation: enum {
     ClientConnect,
     ServerBind,
@@ -74,8 +76,19 @@ HTTPError: enum {
     ResourceUnavailable(resource: String),
     Internal(incident_id: String),
     UnsupportedTarget(operation: HTTPOperation),
+    // The body was read whole but is not the target's JSON: one FieldError
+    // at path "" for text that is not JSON, else one per field that did not
+    // decode, as the JSON decoder named them.
+    Decode(errors: [FieldError]),
 
     impl Display {
+        /// The error as a client may be shown it, without internal detail.
+        ///
+        /// ```jet
+        /// shown: fn(e: HTTPError) -> String { e.display() }
+        /// shown(HTTPError.InvalidMethod) // => Invalid HTTP method.
+        /// shown(HTTPError.Connect{address: "127.0.0.1:1"}) // => Internal Server Error.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .InvalidMethod -> "Invalid HTTP method."
@@ -83,7 +96,7 @@ HTTPError: enum {
                 .InvalidHeader -> "Invalid HTTP header."
                 .InvalidStatus -> "Invalid HTTP status."
                 .BodyConsumed -> "Request body was already consumed."
-                .InvalidFraming -> "Bad Request."
+                .InvalidFraming | .Decode(_) -> "Bad Request."
                 .UnsupportedEncoding -> "Unsupported Media Type."
                 .Canceled -> "Request canceled."
                 .BodyTooLarge(_) -> "Payload Too Large."
@@ -95,6 +108,12 @@ HTTPError: enum {
     }
 
     impl Debug {
+        /// The error with its detail, for logs.
+        ///
+        /// ```jet
+        /// traced: fn(e: HTTPError) -> String { e.debug() }
+        /// traced(HTTPError.Resolve{host: "example.test"}) // => HTTP DNS resolution failed for `example.test`
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .InvalidMethod -> "invalid HTTP method"
@@ -103,6 +122,7 @@ HTTPError: enum {
                 .InvalidStatus -> "invalid HTTP status"
                 .BodyConsumed -> "HTTP body already consumed"
                 .InvalidFraming -> "invalid HTTP framing"
+                .Decode(errors) -> "HTTP body did not decode: {decode_failures(errors)}"
                 .UnsupportedEncoding -> "unsupported HTTP content encoding"
                 .Canceled -> "HTTP request canceled"
                 .BodyTooLarge(limit) -> "HTTP body exceeded limit of {limit} bytes"
@@ -122,28 +142,48 @@ HTTPError: enum {
         }
     }
 
-    // Only an expired wait may clear. `Connect` wraps any NetError, a
-    // refused port and a deterministic address error alike, and
-    // `ResourceUnavailable` and `IO` carry free text, so neither can say
-    // the failure may clear. A cancellation is never transient.
+    // Timeouts and temporary server/rate-limit unavailability may clear.
+    // `Connect` wraps any NetError, a refused port and a deterministic address
+    // error alike, and `IO` carries free text, so neither can say the failure
+    // may clear. A cancellation is never transient.
     impl Transient {
+        /// Whether trying again may succeed: timeouts and temporary unavailability.
+        ///
+        /// ```jet
+        /// may_clear: fn(e: HTTPError) -> Bool { e.transient() }
+        /// may_clear(HTTPError.Timeout{phase: "read"}) // => true
+        /// may_clear(HTTPError.ResourceUnavailable{resource: "status 503"}) // => true
+        /// may_clear(HTTPError.Canceled) // => false
+        /// ```
         transient: fn(self) -[]> Bool {
             if self == {
-                .Timeout(_) -> true
-                .InvalidMethod | .InvalidURL | .InvalidHeader | .InvalidStatus | .BodyConsumed | .InvalidFraming | .UnsupportedEncoding | .Canceled | .BodyTooLarge(_) | .Resolve(_) | .Connect(_) | .TLS(_) | .Proxy(_) | .Redirect(_) | .Protocol(_) | .IO(_) | .Policy(_) | .ResourceUnavailable(_) | .Internal(_) | .UnsupportedTarget(_) -> false
+                .Timeout(_) | .ResourceUnavailable(_) -> true
+                .InvalidMethod | .InvalidURL | .InvalidHeader | .InvalidStatus | .BodyConsumed | .InvalidFraming | .Decode(_) | .UnsupportedEncoding | .Canceled | .BodyTooLarge(_) | .Resolve(_) | .Connect(_) | .TLS(_) | .Proxy(_) | .Redirect(_) | .Protocol(_) | .IO(_) | .Policy(_) | .Internal(_) | .UnsupportedTarget(_) -> false
             }
         }
     }
 }
 
-#Test("HTTPError is transient only when timed out") {
+// Each failure as FieldError displays it, joined by "; ".
+priv decode_failures: fn(errors: [FieldError]) -> String {
+    ^out: ""
+    loop error in errors {
+        if out != "" { out += "; " }
+        out += "{error}"
+    }
+    out
+}
+
+#Test("HTTPError is transient only for timeouts and temporary unavailability") {
     assert(HTTPError.Timeout{phase: "read"}.transient())
+    assert(HTTPError.ResourceUnavailable{resource: "status 503"}.transient())
     assert(!HTTPError.InvalidMethod.transient())
     assert(!HTTPError.InvalidURL.transient())
     assert(!HTTPError.InvalidHeader.transient())
     assert(!HTTPError.InvalidStatus.transient())
     assert(!HTTPError.BodyConsumed.transient())
     assert(!HTTPError.InvalidFraming.transient())
+    assert(!HTTPError.Decode{errors: [FieldError]{FieldError{path: "", reason: "not JSON"}}}.transient())
     assert(!HTTPError.UnsupportedEncoding.transient())
     assert(!HTTPError.Canceled.transient())
     assert(!HTTPError.BodyTooLarge{limit: 4}.transient())
@@ -155,7 +195,6 @@ HTTPError: enum {
     assert(!HTTPError.Protocol{version: "HTTP/1.1"}.transient())
     assert(!HTTPError.IO{operation: "write"}.transient())
     assert(!HTTPError.Policy{reason: "denied"}.transient())
-    assert(!HTTPError.ResourceUnavailable{resource: "pool"}.transient())
     assert(!HTTPError.Internal{incident_id: "i1"}.transient())
     assert(!HTTPError.UnsupportedTarget{operation: .ClientConnect}.transient())
 }
@@ -176,6 +215,12 @@ Method: enum {
     /// any other RFC 9110 token is `Custom`. Methods are case-sensitive, so
     /// `get` is a custom method. An empty token or a non-token byte is
     /// InvalidMethod.
+    ///
+    /// ```jet
+    /// method_text(Method.custom("PURGE") !! Method.Get) // => PURGE
+    /// Method.custom("GET") == .Ok(.Get) // => true
+    /// Method.custom("BAD METHOD") == .Err(.InvalidMethod) // => true
+    /// ```
     custom: fn(token: String) -> Method HTTPError! {
         if !valid_method(token) { return Err(.InvalidMethod) }
         parsed: method_parse(token)
@@ -184,6 +229,12 @@ Method: enum {
     }
 
     impl Display {
+        /// The method's token as sent on the wire.
+        ///
+        /// ```jet
+        /// m: Method.custom("PURGE") !! Method.Get
+        /// m.display() // => PURGE
+        /// ```
         display: fn(self) -> String { method_text(self) }
     }
 }
@@ -194,13 +245,33 @@ Version: enum {
     HTTP2,
     HTTP3,
 
+    /// HTTP/1.0.
+    ///
+    /// ```jet
+    /// Version.http_1_0().display() // => HTTP/1.0
+    /// ```
     http_1_0: fn() -> Version { Version.HTTP10 }
 
+    /// HTTP/1.1.
+    ///
+    /// ```jet
+    /// Version.http_1_1().display() // => HTTP/1.1
+    /// ```
     http_1_1: fn() -> Version { Version.HTTP11 }
 
+    /// HTTP/2.
+    ///
+    /// ```jet
+    /// Version.http_2().display() // => HTTP/2
+    /// ```
     http_2: fn() -> Version { Version.HTTP2 }
 
     impl Display {
+        /// The version as written in a start line.
+        ///
+        /// ```jet
+        /// Version.http_1_1().display() // => HTTP/1.1
+        /// ```
         display: fn(self) -> String { version_text(self) }
     }
 }
@@ -211,12 +282,23 @@ Status: struct {
 
     /// The status `code` with its reason phrase; a code outside 100..=599 is
     /// InvalidStatus.
+    ///
+    /// ```jet
+    /// (Status.new(404) !! status(500)).reason // => Not Found
+    /// Status.new(99) == .Err(.InvalidStatus) // => true
+    /// ```
     new: fn(code: Int) -> Status HTTPError! {
         if code < 100 || code > 599 { return Err(.InvalidStatus) }
         Ok(status(code))
     }
 
     impl Display {
+        /// The three-digit code.
+        ///
+        /// ```jet
+        /// s: Status.new(201) !! status(500)
+        /// s.display() // => 201
+        /// ```
         display: fn(self) -> String { "{self.code}" }
     }
 }
@@ -230,38 +312,129 @@ Headers: struct {
     fields: [Header],
 
     /// No header fields (`headers()`).
+    ///
+    /// ```jet
+    /// Headers.new().fields.len() // => 0
+    /// ```
     new: fn() -> Headers { headers() }
 }
 
-/// A checked field name: one RFC 9110 token (`HeaderName.new`).
+/// A checked field name: one RFC 9110 token. A written name
+/// (`"Content-Type"`) is checked while compiling; text built while running
+/// converts with `HeaderName.parse`.
 HeaderName: struct {
     __text: String,
 
     /// `name` as a field name; a name that is not one token is InvalidHeader.
-    new: fn(name: String) -> HeaderName HTTPError! {
+    ///
+    /// ```jet
+    /// name: HeaderName.parse("X-Trace") !! panic("{err}")
+    /// name.display() // => X-Trace
+    /// HeaderName.parse("X Trace") == .Err(.InvalidHeader) // => true
+    /// ```
+    parse: fn(name: String) -> HeaderName HTTPError! {
         if !valid_header_name(name) { return Err(.InvalidHeader) }
         Ok(HeaderName{__text: name.copy()})
     }
 
+    impl Literal.Text {
+        // A written name that is not one token stops the build, naming the
+        // first byte outside the token set.
+        #run from_literal: fn(value: String) -> HeaderName {
+            if header_name_fault(value) == .Val(fault) { panic(fault) }
+            HeaderName{__text: value.copy()}
+        }
+    }
+
     impl Display {
+        /// The name as given.
+        ///
+        /// ```jet
+        /// name: HeaderName.parse("Accept") !! panic("{err}")
+        /// name.display() // => Accept
+        /// ```
         display: fn(self) -> String { self.__text.copy() }
     }
 }
 
-/// A checked field value: HTAB, space, visible ASCII and obs-text bytes
-/// (`HeaderValue.new`).
+/// A checked field value: HTAB, space, visible ASCII and obs-text bytes. A
+/// written value is checked while compiling; text built while running
+/// converts with `HeaderValue.parse`.
 HeaderValue: struct {
     __text: String,
 
     /// `value` as a field value; a control byte other than HTAB is
     /// InvalidHeader.
-    new: fn(value: String) -> HeaderValue HTTPError! {
+    ///
+    /// ```jet
+    /// value: HeaderValue.parse("text/plain;\tq=1") !! panic("{err}")
+    /// value.display() == "text/plain;\tq=1" // => true
+    /// HeaderValue.parse("line\nbreak") == .Err(.InvalidHeader) // => true
+    /// ```
+    parse: fn(value: String) -> HeaderValue HTTPError! {
         if !client_header_value(value) { return Err(.InvalidHeader) }
         Ok(HeaderValue{__text: value.copy()})
     }
 
+    /// `n` in decimal, which is always a field value.
+    ///
+    /// ```jet
+    /// HeaderValue.number(42).display() // => 42
+    /// ```
+    number: fn(n: Int) -> HeaderValue { HeaderValue{__text: "{n}"} }
+
+    impl Literal.Text {
+        // A written value holding a control byte stops the build, naming it.
+        #run from_literal: fn(value: String) -> HeaderValue {
+            if header_value_fault(value) == .Val(fault) { panic(fault) }
+            HeaderValue{__text: value.copy()}
+        }
+    }
+
     impl Display {
+        /// The value as given.
+        ///
+        /// ```jet
+        /// value: HeaderValue.parse("no-cache") !! panic("{err}")
+        /// value.display() // => no-cache
+        /// ```
         display: fn(self) -> String { self.__text.copy() }
+    }
+}
+
+// Why a written field name is not one token, naming the first byte outside
+// the token set and its 1-based position.
+priv header_name_fault: fn(name: String) -> String? {
+    raw: name.bytes()
+    if raw.len() == 0 { return Val("a header name can't be empty: write one token such as `Content-Type`") }
+    loop index in 0..<raw.len() {
+        n: Int{raw[index]}
+        if token_char(n) { skip }
+        shown: if n > 32 && n < 127 { "`{slice_str(name, index, index + 1)}`" } else { header_byte_label(n) }
+        return Val("header name `{name}` has {shown} at byte {index + 1}, but a name is one RFC 9110 token (letters, digits and !#$%&'*+-.^_`|~): remove it or write `-` in its place, or convert text built while running with `HeaderName.parse`")
+    }
+    None
+}
+
+// Why a written field value is not one, naming its first control byte and
+// that byte's 1-based position.
+priv header_value_fault: fn(value: String) -> String? {
+    raw: value.bytes()
+    loop index in 0..<raw.len() {
+        n: Int{raw[index]}
+        if n == 9 || (n >= 32 && n != 127) { skip }
+        return Val("header value has {header_byte_label(n)} at byte {index + 1}, but a value holds tab, space, visible ASCII and obs-text bytes only: remove it, or convert text built while running with `HeaderValue.parse`")
+    }
+    None
+}
+
+priv header_byte_label: fn(n: Int) -> String {
+    if n == {
+        32 -> "a space"
+        10 -> "a line feed"
+        13 -> "a carriage return"
+        0 -> "a NUL byte"
+        else -> if n < 32 || n == 127 { "control byte {n}" } else { "non-ASCII byte {n}" }
     }
 }
 
@@ -271,56 +444,134 @@ priv HTTPBodyCell: struct {
     taken: Bool,
 }
 
-// What a Body holds: its bytes, or for a client response still on its
-// connection, the connection it reads from. The module is private, so user
-// code can neither name the carrier nor build a Body around one (E0605);
-// Bodies come from requests, responses and the `body_*` constructors.
+// What a Body holds: its bytes; for a client response still on its
+// connection, the connection it reads from; or for a body made from a file
+// reader, the feed that reads it as the body is taken (core.http.client's
+// BodyFeed). `cap` bounds every streaming read of it, `resource` names it
+// in a Reader's IOError, and `cursor` is where reads through Reader are.
+// The module is private, so user code can neither name the carrier nor
+// build a Body around one (E0605); Bodies come from requests, responses and
+// the `body_*` constructors.
 priv body_carrier: module {
     BodyStream: struct {
         held: [U8],
         live: Shared<provider.LiveBody>?,
         cell: Shared<HTTPBodyCell>?{None},
         failure: HTTPError?{None},
+        feed: Shared<provider.BodyFeed>?{None},
+        cap: Int{C_BODY_CAP},
+        resource: String{""},
+        cursor: HTTPBodyCursor?{None},
     }
 }
 
 /// A message body. User code gets one from a request or response, or from
-/// the `body_*` constructors; its contents are private to core.http.
+/// the `body_*` constructors; its contents are private to core.http. It is
+/// read once, under its cap (`HTTPResponse.body(limit:)`, 64 MiB unless
+/// given): `chunks`, `copy_to` and reads through `Reader` fail with
+/// BodyTooLarge past the cap, and a declared length above it fails before
+/// any byte. `bytes`, `text` and `json` collect into memory under their own
+/// `limit` (at most 1 GiB).
 Body: struct {
     priv stream: body_carrier.BodyStream,
 
     /// The body's bytes when there are at most `limit` (0..=1 GiB) of them.
+    ///
+    /// ```jet
+    /// b: body_text("hi")
+    /// (b.bytes(16) !! [U8]{}).len() // => 2
+    /// b.bytes(1) == .Err(.BodyTooLarge(_)) // => true
+    /// ```
     bytes: fn(self, limit: Int) -[Net, State]> [U8] HTTPError! { body_bytes_within(self, limit)! }
 
     /// The body as UTF-8 text when it has at most `limit` bytes.
+    ///
+    /// ```jet
+    /// body_text("héllo").text(64) !! "" // => héllo
+    /// body_bytes([U8]{255}).text(64) == .Err(.UnsupportedEncoding) // => true
+    /// ```
     text: fn(self, limit: Int) -[Net, State]> String HTTPError! { body_text_within(self, limit)! }
 
     /// The body decoded from JSON when it has at most `limit` bytes; a body
-    /// that is not the target's JSON is InvalidFraming.
+    /// that is not the target's JSON is Decode with the decoder's failures.
+    ///
+    /// ```jet
+    /// (body_text("[1, 2]").json<[Int]>(64) !! [Int]{}).len() // => 2
+    /// body_text("nope").json<[Int]>(64) == .Err(.Decode(_)) // => true
+    /// ```
     json: fn<Target: Decode>(self, limit: Int) -[Net, State]> Target HTTPError! {
         text: body_text_within(self, limit) !! return Err(err)
-        json_codec.decode<Target>(text) !! return Err(.InvalidFraming)
+        json_codec.decode<Target>(text) !! return Err(.Decode{errors: err})
     }
 
-    /// Write the body to `writer` when it has at most `limit` bytes; the
+    /// Write the body to `writer` piece by piece under the body's cap; the
     /// count written.
-    copy_to: fn(self, writer: ^^FileWriter, limit: Int) -[Net, Time.Wait, State]> Int HTTPError! {
-        raw: body_bytes_within(self, limit) !! return Err(err)
+    ///
+    /// ```jet
+    /// root: core.testing.temp_dir("http-copy-to")
+    /// writer: core.files.create("{root}/body.txt") !! panic("{err}")
+    /// written: body_text("saved").copy_to(^^writer) !! panic("{err}")
+    /// written // => 5
+    /// core.files.read("{root}/body.txt") !! "" // => saved
+    /// ```
+    copy_to: fn(self, writer: ^^FileWriter) -[Net, Time.Wait, State]> Int HTTPError! {
         ^out: writer.move()
-        out.write_bytes(raw) !! return Err(.IO{operation: "copy body"})
+        ^written: 0
+        loop piece in self.chunks(C_BODY_CHUNK_BYTES) {
+            bytes: piece !! return Err(err)
+            out.write_bytes(bytes) !! return Err(.IO{operation: "copy body"})
+            written += bytes.len()
+        }
         out.flush() !! return Err(.IO{operation: "copy body"})
-        Ok(raw.len())
+        Ok(written)
     }
 
-    /// The body in pieces of at most `max_chunk` (1..=1 GiB) bytes.
+    /// The body in pieces of at most `max_chunk` (1..=1 GiB) bytes, under
+    /// the body's cap.
+    ///
+    /// ```jet
+    /// ^sizes: [Int]{}
+    /// loop piece in body_text("abcde").chunks(2) { sizes.push((piece !! [U8]{}).len()) }
+    /// sizes.len() // => 3
+    /// sizes[2] // => 1
+    /// ```
     chunks: fn(self, max_chunk: Int{C_BODY_CHUNK_BYTES}) -[Net, State.Replace]> HTTPBodyChunks {
         if max_chunk < 1 || max_chunk > C_MAX_CONSUME_BYTES {
-            return HTTPBodyChunks{__bytes: [U8]{}, __max: 1, __error: Val(HTTPError.BodyTooLarge{limit: 0})}
+            return HTTPBodyChunks{__cursor: body_failed_cursor(HTTPError.BodyTooLarge{limit: 0})}
         }
-        if take_body(self.stream.cell, self.stream.failure) == .Err(error) {
-            return HTTPBodyChunks{__bytes: [U8]{}, __max: max_chunk, __error: Val(error)}
+        HTTPBodyChunks{__cursor: body_cursor(self, max_chunk)}
+    }
+
+    /// Reads the body as a byte source under its cap; the first read takes
+    /// the body. Past the cap a read is InvalidInput, and any other failure
+    /// of the body is the IOError nearest to it.
+    impl Reader {
+        /// At most `limit` bytes of the body; empty at its end.
+        ///
+        /// ```jet
+        /// ^body: body_text("hello")
+        /// (String.from_bytes(body.read_bytes(3) !! [U8]{}) !! "") // => hel
+        /// (String.from_bytes(body.read_bytes(8) !! [U8]{}) !! "") // => lo
+        /// (body.read_bytes(8) !! [U8]{1}).len() // => 0
+        /// ```
+        read_bytes: fn(^self, limit: Int) -[Net, State]> [U8] IOError! {
+            ^out: [U8]{}
+            _: body_read(^self, ^out, limit)!
+            Ok(out)
         }
-        HTTPBodyChunks{__bytes: self.stream.held.copy(), __max: max_chunk, __live: self.stream.live.copy()}
+
+        /// Appends at most `limit` bytes of the body to `buffer`; the count,
+        /// 0 at its end.
+        ///
+        /// ```jet
+        /// ^body: body_text("hello")
+        /// ^buffer: "> ".bytes()
+        /// body.read_into(^buffer, 8) !! 0 // => 5
+        /// (String.from_bytes(buffer) !! "") // => > hello
+        /// ```
+        read_into: fn(^self, buffer: ^[U8], limit: Int) -[Net, State]> Int IOError! {
+            body_read(^self, ^buffer, limit)!
+        }
     }
 }
 
@@ -328,10 +579,15 @@ priv C_MAX_CONSUME_BYTES: 1073741824
 
 priv C_BODY_CHUNK_BYTES: 65536
 
+// The cap of a body read without `limit:` (64 MiB).
+priv C_BODY_CAP: 67108864
+
 // A connection's byte stream behind one shape over plain TCP and TLS: what
 // the server reads a TLS request through, and what a protocol a request
 // upgrades to (core.net.ws) takes the connection over with. Every copy shares
-// the connection and the staged bytes; each operation takes its own deadline.
+// the connection and the staged bytes; each operation runs under its own
+// `#Deadline`. No wait holds the connection, so a write on one task goes on
+// while another task reads.
 priv HTTPStream: struct {
     transport: HTTPTransport,
     // What `read_into` appended and the reader has not taken yet; it keeps
@@ -341,18 +597,21 @@ priv HTTPStream: struct {
     // Appends up to `limit` bytes to `staged`: the count, 0 at the end of
     // the stream.
     read_into: fn(self, limit: Int, deadline: Duration) -[Net, Time.Wait, State.Replace]> Int IOError! {
-        if self.transport == {
-            .Plain(socket) -> {
-                plain: socket.guard_read()
-                ^guard: self.staged.guard_edit()
-                plain.value.read_into(^guard.value, limit, deadline: deadline) !! return Err(stream_io_error(.Read, err))
-            }
-            .Secure(session) -> {
-                secure: session.guard_read()
-                ^guard: self.staged.guard_edit()
-                secure.value.read_into(^guard.value, limit, deadline: deadline)!
+        ^guard: self.staged.guard_edit()
+        ^count: 0
+        #Deadline(deadline) {
+            if self.transport == {
+                .Plain(socket) -> {
+                    plain: socket.guard_read()
+                    count = net_rt.tcp_read_into(plain.value, ^guard.value, limit) !! return Err(stream_io_error(.Read, err))
+                }
+                .Secure(session) -> {
+                    secure: session.guard_read()
+                    count = http_tls.read_state_into(secure.value.state, ^guard.value, limit)!
+                }
             }
         }
+        Ok(count)
     }
 
     // Waits until `read_into` would not wait on the socket while it holds
@@ -369,16 +628,19 @@ priv HTTPStream: struct {
 
     // Sends every byte within the deadline.
     write_all: fn(self, bytes: [U8], deadline: Duration) -[Net, Time.Wait, State.Replace]> IOError! {
-        if self.transport == {
-            .Plain(socket) -> {
-                plain: socket.guard_read()
-                plain.value.write_bytes(bytes, deadline: deadline) !! return Err(stream_io_error(.Write, err))
-            }
-            .Secure(session) -> {
-                secure: session.guard_read()
-                secure.value.write_bytes(bytes, deadline: deadline)!
+        #Deadline(deadline) {
+            if self.transport == {
+                .Plain(socket) -> {
+                    plain: socket.guard_read()
+                    net_rt.tcp_write_all_bytes(plain.value, bytes) !! return Err(stream_io_error(.Write, err))
+                }
+                .Secure(session) -> {
+                    secure: session.guard_read()
+                    http_tls.write_state(secure.value.state, bytes)!
+                }
             }
         }
+        Ok()
     }
 
     // Ends the stream: TLS sends close_notify, and the socket shuts both ways.
@@ -386,14 +648,14 @@ priv HTTPStream: struct {
         if self.transport == {
             .Plain(socket) -> {
                 plain: socket.guard_read()
-                if plain.value.shutdown(.Both) == {
+                if net_rt.tcp_shutdown(plain.value, .Both) == {
                     .Ok(_) -> {}
                     .Err(_) -> {}
                 }
             }
             .Secure(session) -> {
                 secure: session.guard_read()
-                if secure.value.finish() == {
+                if http_tls.finish_state(secure.value.state) == {
                     .Ok(_) -> {}
                     .Err(_) -> {}
                 }
@@ -458,14 +720,14 @@ HTTPRequest: struct {
     __body_set: Bool{false},
     __params: [Header]{[]},
     __route_template: String?{None},
-    __timeout_ms: Int?{None},
-    __connect_timeout_ms: Int?{None},
-    __read_timeout_ms: Int?{None},
-    __total_timeout_ms: Int?{None},
-    __dns_timeout_ms: Int?{None},
-    __tls_timeout_ms: Int?{None},
-    __write_timeout_ms: Int?{None},
-    __first_byte_timeout_ms: Int?{None},
+    __timeout: Duration?{None},
+    __connect_timeout: Duration?{None},
+    __read_timeout: Duration?{None},
+    __total_timeout: Duration?{None},
+    __dns_timeout: Duration?{None},
+    __tls_timeout: Duration?{None},
+    __write_timeout: Duration?{None},
+    __first_byte_timeout: Duration?{None},
     __redirects: Int?{None},
     __proxy: String?{None},
     __cookies: [Header]{[]},
@@ -484,27 +746,65 @@ HTTPRequest: struct {
     // the request's own body is then empty. None on any other request.
     __spooled: String?{None},
 
+    /// The method token as received or set.
+    ///
+    /// ```jet
+    /// parse("POST /notes HTTP/1.1\nHost: localhost").method() // => POST
+    /// ```
     method: fn(self) -> String { self.method.copy() }
 
+    /// The request target: the path and any query.
+    ///
+    /// ```jet
+    /// parse("GET /items?id=7 HTTP/1.1\nHost: localhost").path() // => /items?id=7
+    /// ```
     path: fn(self) -> String { self.path.copy() }
 
-    body: fn(self) -> Body { self.body.copy() }
+    /// The body, sharing the request's one read, under a cap of `limit`
+    /// bytes (64 MiB unless given) for its streaming reads.
+    ///
+    /// ```jet
+    /// req: parse("POST /notes HTTP/1.1\nHost: localhost\nContent-Length: 2\n\nhi")
+    /// body_as_text(req.body()) !! "" // => hi
+    /// ```
+    body: fn(self, limit: Int{C_BODY_CAP}) -> Body { body_capped(self.body, limit) }
 
     /// The body as text, at most `limit` bytes; the first read takes the body.
+    ///
+    /// ```jet
+    /// req: parse("POST /notes HTTP/1.1\nHost: localhost\nContent-Length: 2\n\nhi")
+    /// req.text() !! "" // => hi
+    /// ```
     text: fn(self, limit: Int{C_MAX_BODY_BYTES}) -> String HTTPError! {
         _: take_body(self.__cell, None) !! return Err(err)
         body_text_of(body_held_within(self.body, limit) !! return Err(err))!
     }
 
     /// The body decoded from JSON (1 MiB bound); the first read takes the body.
+    ///
+    /// ```jet
+    /// req: parse("POST /sum HTTP/1.1\nHost: localhost\nContent-Length: 6\n\n[1, 2]")
+    /// (req.json<[Int]>() !! [Int]{}).len() // => 2
+    /// ```
     #Recorded json: fn<Target: Decode>(self) -> Target HTTPError! {
         _: take_body(self.__cell, None) !! return Err(err)
         text: body_text_of(body_held_within(self.body, C_MAX_BODY_BYTES) !! return Err(err)) !! return Err(err)
-        json_codec.decode<Target>(text) !! return Err(.InvalidFraming)
+        json_codec.decode<Target>(text) !! return Err(.Decode{errors: err})
     }
 
+    /// The trailer fields that followed the body; none on a parsed request.
+    ///
+    /// ```jet
+    /// (parse("GET / HTTP/1.1\nHost: localhost").trailers() !! headers()).fields.len() // => 0
+    /// ```
     trailers: fn(self) -[Net]> Headers HTTPError! { Ok(self.__trailers.copy() ?? headers()) }
 
+    /// The text the matched route bound to path field `name`; None outside a
+    /// route.
+    ///
+    /// ```jet
+    /// parse("GET /users/7 HTTP/1.1\nHost: localhost").param("id") == None // => true
+    /// ```
     param: fn(self, name: String) -[Net]> String? {
         loop pair in self.__params {
             if pair.name == name { return Val(pair.value.copy()) }
@@ -533,22 +833,29 @@ HTTPRequest: struct {
         make_response(400, payload, fields)
     }
 
+    /// The first field called `name`, in any letter case.
+    ///
+    /// ```jet
+    /// req: parse("GET / HTTP/1.1\nHost: localhost\nAccept: text/html")
+    /// req.header("accept") ?? "" // => text/html
+    /// req.header("x-missing") == None // => true
+    /// ```
     header: fn(self, name: String) -> String? { headers_get(self.headers, name) }
 
-    // `header(name, value)`: an invalid name or value fails the send.
-    __with_header: fn(self, name: String, value: String) -[Net]> HTTPRequest {
+    // `header(name, value)` appends one checked field.
+    __with_header: fn(self, name: HeaderName, value: HeaderValue) -[Net]> HTTPRequest {
         ^out: self.copy()
-        if !client_header_name(name) || !client_header_value(value) {
-            out.__header_error = Val(HTTPError.InvalidHeader)
-            return out
-        }
-        out.headers.fields.push(Header{name: name.copy(), value: value.copy()})
+        out.headers.fields.push(Header{name: name.__text.copy(), value: value.__text.copy()})
         out
     }
 
-    // `body(text)`.
-    __with_body: fn(self, text: String) -[Net]> HTTPRequest {
-        self.__with_body_value(body_text(text))
+    // `body(text)` or `body(body)`: text as UTF-8, or a Body as it is (one
+    // made from a file reader is sent as the reader gives it).
+    __with_body: fn(self, body: String | Body) -[Net]> HTTPRequest {
+        if body == {
+            .String(text) -> self.__with_body_value(body_text(text))
+            .Body(value) -> self.__with_body_value(value)
+        }
     }
 
     // `with_body(request, body)`: any body, bytes kept as bytes.
@@ -577,88 +884,183 @@ HTTPRequest: struct {
         out
     }
 
-    timeout: fn(self, ms: Int) -[Net]> HTTPRequest {
+    /// The request with every phase that has no limit of its own bounded by
+    /// `limit`; a negative limit fails the send with Timeout before it
+    /// connects.
+    ///
+    /// ```jet
+    /// req: parse("GET / HTTP/1.1\nHost: localhost")
+    /// req.timeout(5s).path() // => /
+    /// req.timeout(Duration{ns: -1}).send() == .Err(.Timeout(_)) // => true
+    /// ```
+    timeout: fn(self, limit: Duration) -[Net]> HTTPRequest {
         ^out: self.copy()
-        out.__timeout_ms = Val(ms)
+        out.__timeout = Val(limit)
         out
     }
 
-    connect_timeout: fn(self, ms: Int) -[Net]> HTTPRequest {
+    /// The request with connecting bounded by `limit`.
+    ///
+    /// ```jet
+    /// parse("GET / HTTP/1.1\nHost: localhost").connect_timeout(2s).path() // => /
+    /// ```
+    connect_timeout: fn(self, limit: Duration) -[Net]> HTTPRequest {
         ^out: self.copy()
-        out.__connect_timeout_ms = Val(ms)
+        out.__connect_timeout = Val(limit)
         out
     }
 
-    read_timeout: fn(self, ms: Int) -[Net]> HTTPRequest {
+    /// The request with reading the response bounded by `limit`.
+    ///
+    /// ```jet
+    /// parse("GET / HTTP/1.1\nHost: localhost").read_timeout(2s).path() // => /
+    /// ```
+    read_timeout: fn(self, limit: Duration) -[Net]> HTTPRequest {
         ^out: self.copy()
-        out.__read_timeout_ms = Val(ms)
+        out.__read_timeout = Val(limit)
         out
     }
 
-    total_timeout: fn(self, ms: Int) -[Net]> HTTPRequest {
+    /// The request with the whole send bounded by `limit`; a negative limit
+    /// fails the send with Timeout before it connects.
+    ///
+    /// ```jet
+    /// req: parse("GET / HTTP/1.1\nHost: localhost")
+    /// req.total_timeout(10s).path() // => /
+    /// req.total_timeout(Duration{ns: -1}).send() == .Err(.Timeout(_)) // => true
+    /// ```
+    total_timeout: fn(self, limit: Duration) -[Net]> HTTPRequest {
         ^out: self.copy()
-        out.__total_timeout_ms = Val(ms)
+        out.__total_timeout = Val(limit)
         out
     }
 
-    dns_timeout: fn(self, ms: Int) -[Net]> HTTPRequest {
+    /// The request with name resolution bounded by `limit`.
+    ///
+    /// ```jet
+    /// parse("GET / HTTP/1.1\nHost: localhost").dns_timeout(1s).path() // => /
+    /// ```
+    dns_timeout: fn(self, limit: Duration) -[Net]> HTTPRequest {
         ^out: self.copy()
-        out.__dns_timeout_ms = Val(ms)
+        out.__dns_timeout = Val(limit)
         out
     }
 
-    tls_timeout: fn(self, ms: Int) -[Net]> HTTPRequest {
+    /// The request with the TLS handshake bounded by `limit`.
+    ///
+    /// ```jet
+    /// parse("GET / HTTP/1.1\nHost: localhost").tls_timeout(1s).path() // => /
+    /// ```
+    tls_timeout: fn(self, limit: Duration) -[Net]> HTTPRequest {
         ^out: self.copy()
-        out.__tls_timeout_ms = Val(ms)
+        out.__tls_timeout = Val(limit)
         out
     }
 
-    write_timeout: fn(self, ms: Int) -[Net]> HTTPRequest {
+    /// The request with writing it bounded by `limit`.
+    ///
+    /// ```jet
+    /// parse("GET / HTTP/1.1\nHost: localhost").write_timeout(1s).path() // => /
+    /// ```
+    write_timeout: fn(self, limit: Duration) -[Net]> HTTPRequest {
         ^out: self.copy()
-        out.__write_timeout_ms = Val(ms)
+        out.__write_timeout = Val(limit)
         out
     }
 
-    first_byte_timeout: fn(self, ms: Int) -[Net]> HTTPRequest {
+    /// The request with the wait for the response's first byte bounded by
+    /// `limit`.
+    ///
+    /// ```jet
+    /// parse("GET / HTTP/1.1\nHost: localhost").first_byte_timeout(1s).path() // => /
+    /// ```
+    first_byte_timeout: fn(self, limit: Duration) -[Net]> HTTPRequest {
         ^out: self.copy()
-        out.__first_byte_timeout_ms = Val(ms)
+        out.__first_byte_timeout = Val(limit)
         out
     }
 
+    /// The request following at most `limit` redirects; a negative limit
+    /// fails the send.
+    ///
+    /// ```jet
+    /// req: parse("GET / HTTP/1.1\nHost: localhost")
+    /// req.redirects(0).path() // => /
+    /// req.redirects(-1).send() == .Err(.Redirect(_)) // => true
+    /// ```
     redirects: fn(self, limit: Int) -[Net]> HTTPRequest {
         ^out: self.copy()
         out.__redirects = Val(limit)
         out
     }
 
+    /// The request sent through the proxy at `url`, over the client's own.
+    ///
+    /// ```jet
+    /// parse("GET / HTTP/1.1\nHost: localhost").proxy("http://proxy.localhost:8080").path() // => /
+    /// ```
     proxy: fn(self, url: String) -[Net]> HTTPRequest {
         ^out: self.copy()
         out.__proxy = Val(url)
         out
     }
 
+    /// The request with one more cookie `name=value` sent in its Cookie field.
+    ///
+    /// ```jet
+    /// parse("GET / HTTP/1.1\nHost: localhost").cookie("theme", "dark").method() // => GET
+    /// ```
     cookie: fn(self, name: String, value: String) -[Net]> HTTPRequest {
         ^out: self.copy()
         out.__cookies.push(Header{name: name.copy(), value: value.copy()})
         out
     }
 
+    /// The request with one more form field, sent as an urlencoded body when
+    /// it has no other body.
+    ///
+    /// ```jet
+    /// parse("GET / HTTP/1.1\nHost: localhost").form("q", "jet").path() // => /
+    /// ```
     form: fn(self, name: String, value: String) -[Net]> HTTPRequest {
         ^out: self.copy()
         out.__form.push(Header{name: name.copy(), value: value.copy()})
         out
     }
 
+    /// The request with one more multipart/form-data text field, sent when it
+    /// has no other body.
+    ///
+    /// ```jet
+    /// parse("GET / HTTP/1.1\nHost: localhost").multipart_text("name", "ada").path() // => /
+    /// ```
     multipart_text: fn(self, name: String, value: String) -[Net]> HTTPRequest {
         ^out: self.copy()
         out.__multipart.push(Header{name: name.copy(), value: value.copy()})
         out
     }
 
+    /// Send the request and read the response head.
+    ///
+    /// ```jet
+    /// parse("GET / HTTP/1.1\nHost: localhost").timeout(Duration{ns: -1}).send() == .Err(.Timeout(_)) // => true
+    /// ```
     send: fn(self) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! { provider.__send(self)! }
 
+    /// The body's length in bytes.
+    ///
+    /// ```jet
+    /// parse("POST /notes HTTP/1.1\nHost: localhost\nContent-Length: 2\n\nhi").body_len() // => 2
+    /// ```
     body_len: fn(self) -> Int { body_len(self.body) }
 
+    /// Whether the body has at most `limit` bytes.
+    ///
+    /// ```jet
+    /// req: parse("POST /notes HTTP/1.1\nHost: localhost\nContent-Length: 2\n\nhi")
+    /// req.under_limit(2) // => true
+    /// req.under_limit(1) // => false
+    /// ```
     under_limit: fn(self, limit: Int) -> Bool { body_len(self.body) <= limit }
 }
 
@@ -681,11 +1083,32 @@ HTTPResponse: struct {
     __protocol: String{""},
     __remote: String{""},
 
+    /// The status code.
+    ///
+    /// ```jet
+    /// response_ok(body_empty()).status() // => 200
+    /// ```
     status: fn(self) -> Int { self.status }
 
-    body: fn(self) -> Body { self.body.copy() }
+    /// The body, sharing the response's one read, under a cap of `limit`
+    /// bytes (64 MiB unless given): `chunks`, `copy_to` and reads through
+    /// `Reader` fail with BodyTooLarge past it, and a Content-Length above
+    /// it fails before any byte.
+    ///
+    /// ```jet
+    /// body_len(response_ok(body_text("hi")).body()) // => 2
+    /// big: response_ok(body_text("hello")).body(limit: 4)
+    /// ^refused: false
+    /// loop piece in big.chunks(2) { refused = piece == .Err(.BodyTooLarge(_)) }
+    /// refused // => true
+    /// ```
+    body: fn(self, limit: Int{C_BODY_CAP}) -> Body { body_capped(self.body, limit) }
 
     /// The body as text, at most `limit` bytes; the first read takes the body.
+    ///
+    /// ```jet
+    /// response_ok(body_text("done")).text() !! "" // => done
+    /// ```
     text: fn(self, limit: Int{C_MAX_BODY_BYTES}) -[Net, State]> String HTTPError! {
         if self.body.stream.cell == None {
             _: take_body(self.__cell, self.__body_error) !! return Err(err)
@@ -695,6 +1118,10 @@ HTTPResponse: struct {
 
     /// The body decoded from JSON, at most `limit` bytes; the first read
     /// takes the body.
+    ///
+    /// ```jet
+    /// (response_ok(body_text("[1, 2]")).json<[Int]>() !! [Int]{}).len() // => 2
+    /// ```
     json: fn<Target: Decode>(self, limit: Int{C_MAX_BODY_BYTES}) -[Net, State]> Target HTTPError! {
         if self.body.stream.cell == None {
             _: take_body(self.__cell, self.__body_error) !! return Err(err)
@@ -702,16 +1129,29 @@ HTTPResponse: struct {
         self.body.json<Target>(limit)!
     }
 
+    /// The first field called `name`, in any letter case.
+    ///
+    /// ```jet
+    /// resp: parse_response("http://localhost/", "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nhi".bytes()) !! panic("{err}")
+    /// resp.header("content-type") ?? "" // => text/plain
+    /// ```
     header: fn(self, name: String) -> String? { headers_get(self.headers, name) }
 
-    // `header(name, value)` appends one field; an invalid one is dropped.
-    __with_header: fn(self, name: String, value: String) -> HTTPResponse {
+    // `header(name, value)` appends one checked field.
+    __with_header: fn(self, name: HeaderName, value: HeaderValue) -> HTTPResponse {
         ^out: self.copy()
-        if !client_header_name(name) || !client_header_value(value) { return out }
-        out.headers.fields.push(Header{name: name.copy(), value: value.copy()})
+        out.headers.fields.push(Header{name: name.__text.copy(), value: value.__text.copy()})
         out
     }
 
+    /// The response with the trailer fields `fields`; a field that is not a
+    /// valid name and value is InvalidHeader.
+    ///
+    /// ```jet
+    /// resp: response_ok(body_empty())
+    /// (resp.trailers(headers_set(headers(), "x-sum", "1")) !! panic("{err}")).status // => 200
+    /// resp.trailers(Headers{fields: [Header]{Header{name: "bad name", value: "1"}}}) == .Err(.InvalidHeader) // => true
+    /// ```
     trailers: fn(self, fields: ^^Headers) -[Net]> HTTPResponse HTTPError! {
         loop field in fields.fields {
             if !client_header_name(field.name) || !client_header_value(field.value) {
@@ -723,42 +1163,201 @@ HTTPResponse: struct {
         Ok(out)
     }
 
+    /// The value of each Set-Cookie field, in order.
+    ///
+    /// ```jet
+    /// resp: parse_response("http://localhost/", "HTTP/1.1 204 No Content\r\nSet-Cookie: id=7\r\n\r\n".bytes()) !! panic("{err}")
+    /// resp.cookies()[0] // => id=7
+    /// ```
     cookies: fn(self) -> [String] { headers_all(self.headers, "set-cookie") }
 
+    /// The URLs of the redirects followed to reach this response, in order.
+    ///
+    /// ```jet
+    /// response_ok(body_empty()).redirect_history().len() // => 0
+    /// ```
     redirect_history: fn(self) -> [String] { self.__redirect_history.copy() }
 
+    /// The client's phase timings for this response; empty for a response the
+    /// program made.
+    ///
+    /// ```jet
+    /// response_ok(body_empty()).timings().len() // => 0
+    /// ```
     timings: fn(self) -> [Int] { self.__timings.copy() }
 
+    /// Whether the client sent the request over a connection it already had.
+    ///
+    /// ```jet
+    /// response_ok(body_empty()).reused_connection() // => false
+    /// ```
     reused_connection: fn(self) -> Bool { self.__reused }
 
+    /// The Content-Encoding the response arrived with before decoding; None
+    /// when it had none.
+    ///
+    /// ```jet
+    /// response_ok(body_empty()).raw_content_encoding() == None // => true
+    /// ```
     raw_content_encoding: fn(self) -> String? { self.__raw_encoding.copy() }
 
     /// The HTTP version the response came over (`HTTP/1.1`, `HTTP/2`); ""
     /// for a response the program made.
+    ///
+    /// ```jet
+    /// response_ok(body_empty()).protocol() == "" // => true
+    /// ```
     protocol: fn(self) -> String { self.__protocol.copy() }
 
     /// The address the response came from, through any proxy (the proxy's
     /// then); "" for a response the program made.
+    ///
+    /// ```jet
+    /// response_ok(body_empty()).remote_address() == "" // => true
+    /// ```
     remote_address: fn(self) -> String { self.__remote.copy() }
+
+    /// The `Retry-After` delay when the response carries a valid non-negative
+    /// delta-seconds header (RFC 9110); `None` when absent, malformed, or
+    /// overflowing `Duration`.
+    ///
+    /// ```jet
+    /// resp: parse_response("http://localhost/", "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\nContent-Length: 0\r\n\r\n".bytes()) !! panic("{err}")
+    /// resp.retry_after() == Val(5s) // => true
+    /// response_ok(body_empty()).retry_after() == None // => true
+    /// ```
+    retry_after: fn(self) -> Duration? {
+        raw: headers_get(self.headers, "retry-after") ?? return None
+        parse_retry_after_delta_seconds(raw)
+    }
+
+    /// Returns this response when its status is `100..=399`, or converts an
+    /// error status into a typed `HTTPError`. Statuses `408`, `429`, and `5xx`
+    /// map to transient `HTTPError` variants (`Timeout` for `408`/`504`,
+    /// `ResourceUnavailable` for `429` and other `5xx`); other `4xx` statuses
+    /// map to non-transient `HTTPError.Policy`, and out-of-range codes map to
+    /// non-transient `HTTPError.InvalidStatus`.
+    ///
+    /// ```jet
+    /// ok: response_ok(body_empty()).error_for_status() !! panic("{err}")
+    /// ok.status() // => 200
+    /// ^busy_transient: false
+    /// _: HTTPResponse{status: 503, body: body_empty(), headers: headers()}.error_for_status() !! { busy_transient = err.transient(); response_ok(body_empty()) }
+    /// busy_transient // => true
+    /// ^missing_transient: true
+    /// _: HTTPResponse{status: 404, body: body_empty(), headers: headers()}.error_for_status() !! { missing_transient = err.transient(); response_ok(body_empty()) }
+    /// missing_transient // => false
+    /// ```
+    error_for_status: fn(self) -> HTTPResponse HTTPError! {
+        code: self.status
+        if code < 100 || code > 599 { return Err(.InvalidStatus) }
+        if code < 400 { return Ok(self.copy()) }
+        if code == 408 || code == 504 { return Err(.Timeout{phase: "status {code}"}) }
+        if code == 429 || code >= 500 { return Err(.ResourceUnavailable{resource: "status {code}"}) }
+        Err(.Policy{reason: "status {code}"})
+    }
+}
+
+// RFC 9110 Retry-After delta-seconds: 1*DIGIT with optional surrounding OWS,
+// bounded so `seconds * 1_000_000_000` fits in `Int` without overflow.
+priv parse_retry_after_delta_seconds: fn(raw: String) -> Duration? {
+    trimmed: raw.trim()
+    bytes: trimmed.bytes()
+    if bytes.len() == 0 { return None }
+    ^seconds: 0
+    max_seconds: 9223372036
+    loop byte in bytes {
+        digit: Int{byte} - 48
+        if digit < 0 || digit > 9 { return None }
+        if seconds > (max_seconds - digit) /% 10 { return None }
+        seconds = seconds * 10 + digit
+    }
+    Val(Duration{ns: seconds * 1000000000})
+}
+
+#Test("HTTPResponse.error_for_status classifies 2xx/3xx as Ok, 408/429/5xx as transient, and other 4xx as non-transient") {
+    ok200: response_ok(body_empty()).error_for_status() !! panic("expected Ok for 200")
+    assert_eq(ok200.status(), 200)
+    ok204: HTTPResponse{status: 204, body: body_empty(), headers: headers()}.error_for_status() !! panic("expected Ok for 204")
+    assert_eq(ok204.status(), 204)
+    ok302: HTTPResponse{status: 302, body: body_empty(), headers: headers()}.error_for_status() !! panic("expected Ok for 302")
+    assert_eq(ok302.status(), 302)
+
+    loop code in [Int]{408, 429, 500, 502, 503, 504} {
+        ^failed: false
+        ^is_transient: false
+        _: HTTPResponse{status: code, body: body_empty(), headers: headers()}.error_for_status() !! {
+            failed = true
+            is_transient = err.transient()
+            response_ok(body_empty())
+        }
+        assert(failed)
+        assert(is_transient)
+    }
+
+    loop code in [Int]{400, 401, 403, 404, 422} {
+        ^failed: false
+        ^is_transient: true
+        _: HTTPResponse{status: code, body: body_empty(), headers: headers()}.error_for_status() !! {
+            failed = true
+            is_transient = err.transient()
+            response_ok(body_empty())
+        }
+        assert(failed)
+        assert(!is_transient)
+    }
+
+    ^invalid_ok: false
+    _: HTTPResponse{status: 99, body: body_empty(), headers: headers()}.error_for_status() !! {
+        invalid_ok = err == .InvalidStatus && !err.transient()
+        response_ok(body_empty())
+    }
+    assert(invalid_ok)
+}
+
+#Test("HTTPResponse.retry_after parses valid delta-seconds and rejects malformed or overflowing values") {
+    r0: parse_response("http://localhost/", "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 0\r\nContent-Length: 0\r\n\r\n".bytes()) !! panic("{err}")
+    assert(r0.retry_after() == Val(0s))
+
+    r1: parse_response("http://localhost/", "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 120\r\nContent-Length: 0\r\n\r\n".bytes()) !! panic("{err}")
+    assert(r1.retry_after() == Val(120s))
+
+    bad_neg: parse_response("http://localhost/", "HTTP/1.1 503 Service Unavailable\r\nRetry-After: -5\r\nContent-Length: 0\r\n\r\n".bytes()) !! panic("{err}")
+    assert(bad_neg.retry_after() == None)
+
+    bad_text: parse_response("http://localhost/", "HTTP/1.1 503 Service Unavailable\r\nRetry-After: soon\r\nContent-Length: 0\r\n\r\n".bytes()) !! panic("{err}")
+    assert(bad_text.retry_after() == None)
+
+    bad_overflow: parse_response("http://localhost/", "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 99999999999999999999\r\nContent-Length: 0\r\n\r\n".bytes()) !! panic("{err}")
+    assert(bad_overflow.retry_after() == None)
+
+    assert(response_ok(body_empty()).retry_after() == None)
 }
 
 /// A body read in bounded pieces: `loop chunk in body.chunks(n)` yields each
-/// piece of at most `n` bytes as `[U8] HTTPError!`.
+/// piece of at most `n` bytes as `[U8] HTTPError!`, and BodyTooLarge in
+/// place of a piece that would run past the body's cap.
 HTTPBodyChunks: struct {
-    __bytes: [U8],
-    __max: Int,
-    __error: HTTPError?{None},
-    __live: Shared<provider.LiveBody>?{None},
+    __cursor: HTTPBodyCursor,
 
     impl Iterable {
         Iter: HTTPBodyCursor,
 
-        iter: fn(^^self) -> HTTPBodyCursor {
-            HTTPBodyCursor{bytes: self.__bytes, max: self.__max, at: 0, error: self.__error, done: false, live: self.__live}
-        }
+        /// A cursor over the pieces.
+        ///
+        /// ```jet
+        /// ^cursor: body_text("abc").chunks(2).iter()
+        /// first: cursor.next() ?? Err(HTTPError.Canceled)
+        /// (first !! [U8]{}).len() // => 2
+        /// ```
+        iter: fn(^^self) -> HTTPBodyCursor { self.__cursor.copy() }
     }
 }
 
+// Where a body's streaming reads are: the held bytes (`at` of them taken),
+// the connection (`at` bytes in) or the feed they come from, the most one
+// piece takes (`max`), and the bytes handed out (`delivered`) against the
+// body's `cap`.
 priv HTTPBodyCursor: struct {
     bytes: [U8],
     max: Int,
@@ -766,6 +1365,9 @@ priv HTTPBodyCursor: struct {
     error: HTTPError?,
     done: Bool,
     live: Shared<provider.LiveBody>?,
+    feed: Shared<provider.BodyFeed>?,
+    cap: Int,
+    delivered: Int,
 
     impl Iterator {
         Item: [U8] HTTPError!,
@@ -776,33 +1378,106 @@ priv HTTPBodyCursor: struct {
                 self.done = true
                 return Val(Err(error.copy()))
             }
-            if self.live == .Val(cell) {
-                ^piece: [U8]{}
-                if provider.live_next(cell, self.at, self.max, ^piece) == {
-                    .Ok(count) -> {
-                        if count == 0 {
-                            self.done = true
-                            return None
-                        }
-                        self.at += count
-                        return Val(Ok(piece))
-                    }
-                    .Err(error) -> {
+            // One byte past what the cap leaves tells a body that ends at
+            // the cap from one that runs past it.
+            room: self.cap - self.delivered
+            want: if self.max <= room { self.max } else { room + 1 }
+            ^piece: [U8]{}
+            if cursor_take(^self, want, ^piece) == {
+                .Ok(count) -> {
+                    if count == 0 {
                         self.done = true
-                        return Val(Err(error))
+                        return None
                     }
+                    if count > room {
+                        self.done = true
+                        over: HTTPError.BodyTooLarge{limit: self.cap}
+                        if self.live == .Val(cell) { provider.live_abandon(cell, over.copy()) }
+                        if self.feed == .Val(cell) { provider.feed_close(cell) }
+                        return Val(Err(over))
+                    }
+                    self.at += count
+                    self.delivered += count
+                    Val(Ok(piece))
+                }
+                .Err(error) -> {
+                    self.done = true
+                    Val(Err(error))
                 }
             }
-            if self.at >= self.bytes.len() {
-                self.done = true
-                return None
-            }
-            end: if self.bytes.len() - self.at > self.max { self.at + self.max } else { self.bytes.len() }
-            piece: slice_b(self.bytes, self.at, end)
-            self.at = end
-            Val(Ok(piece))
         }
     }
+}
+
+// Appends at most `want` of the cursor's next bytes to `piece`: the count,
+// 0 once the body has ended.
+priv cursor_take: fn(cursor: ^HTTPBodyCursor, want: Int, piece: ^[U8]) -[Net, State]> Int HTTPError! {
+    if cursor.feed == .Val(cell) { return provider.feed_take(cell, want, ^piece)! }
+    if cursor.live == .Val(cell) { return provider.live_next(cell, cursor.at, want, ^piece)! }
+    end: if cursor.bytes.len() - cursor.at > want { cursor.at + want } else { cursor.bytes.len() }
+    piece.extend(slice_b(cursor.bytes, cursor.at, end))
+    Ok(end - cursor.at)
+}
+
+priv body_failed_cursor: fn(error: HTTPError) -> HTTPBodyCursor {
+    HTTPBodyCursor{bytes: [U8]{}, max: 1, at: 0, error: Val(error.copy()), done: false, live: None, feed: None, cap: 0, delivered: 0}
+}
+
+// The cursor a body's streaming reads go through, taking the body. A cap
+// below 0, or held bytes or a declared length past the cap, is BodyTooLarge
+// before any byte.
+priv body_cursor: fn(body: Body, max: Int) -[State.Replace]> HTTPBodyCursor {
+    _: take_body(body.stream.cell, body.stream.failure) !! return body_failed_cursor(err)
+    ^declared: body.stream.held.len()
+    if body.stream.feed == .Val(cell) {
+        _: provider.feed_claim(cell) !! return body_failed_cursor(err)
+        declared = provider.feed_length(cell)
+    }
+    if body.stream.live == .Val(cell) { declared = provider.live_declared(cell) }
+    if body.stream.cap < 0 || declared > body.stream.cap {
+        if body.stream.feed == .Val(cell) { provider.feed_close(cell) }
+        return body_failed_cursor(HTTPError.BodyTooLarge{limit: body.stream.cap})
+    }
+    HTTPBodyCursor{bytes: body.stream.held.copy(), max: max, at: 0, error: None, done: false, live: body.stream.live.copy(), feed: body.stream.feed.copy(), cap: body.stream.cap, delivered: 0}
+}
+
+// A read through Body's Reader: at most `limit` bytes appended to `out`,
+// the count, 0 at the body's end. The first read takes the body.
+priv body_read: fn(body: ^Body, out: ^[U8], limit: Int) -[Net, State]> Int IOError! {
+    if limit < 1 {
+        return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: body_resource(body.stream.resource), os_code: None, cause: Val("a read takes at least one byte")}))
+    }
+    ^cursor: replace(^body.stream.cursor, None) ?? body_cursor(body.copy(), limit)
+    cursor.max = limit
+    got: cursor.next()
+    body.stream.cursor = Val(cursor)
+    if got == {
+        .None -> Ok(0)
+        .Val(.Ok(piece)) -> {
+            count: piece.len()
+            out.extend(piece)
+            Ok(count)
+        }
+        .Val(.Err(error)) -> Err(body_io_error(error, body.stream.resource))
+    }
+}
+
+priv body_resource: fn(resource: String) -> String? {
+    if resource == "" { None } else { Val(resource.copy()) }
+}
+
+// The IOError a Reader gives for a body's failure: past the cap is
+// InvalidInput, a timeout TimedOut, a canceled body Canceled, framing the
+// peer broke Protocol, and anything else Other.
+priv body_io_error: fn(error: HTTPError, resource: String) -> IOError {
+    context: IOContext{operation: .Read, resource: body_resource(resource), os_code: None, cause: Val("{error}")}
+    if error == .BodyTooLarge(limit) {
+        return IOError.InvalidInput(IOContext{operation: .Read, resource: body_resource(resource), os_code: None, cause: Val("HTTP body exceeds {limit}-byte limit")})
+    }
+    if error == .Timeout(_) { return IOError.TimedOut(context) }
+    if error == .Canceled { return IOError.Canceled(context) }
+    if error == .InvalidFraming { return IOError.Protocol(context) }
+    IOError.Other(context)
 }
 
 priv body_bytes_within: fn(body: Body, limit: Int) -[Net, State]> [U8] HTTPError! {
@@ -813,13 +1488,19 @@ priv body_bytes_within: fn(body: Body, limit: Int) -[Net, State]> [U8] HTTPError
         if raw.len() > limit { return Err(.BodyTooLarge{limit: limit}) }
         return Ok(raw)
     }
+    if body.stream.feed == .Val(cell) {
+        if limit < 0 || limit > C_MAX_CONSUME_BYTES { return Err(.BodyTooLarge{limit: limit}) }
+        _: provider.feed_claim(cell) !! return Err(err)
+        return provider.feed_all(cell, limit)!
+    }
     body_held_within(body, limit)!
 }
 
-// The bytes a body holds, when there are at most `limit`; a request's body
-// is always held.
+// The bytes a body holds, when there are at most `limit`. A body made from
+// a file reader holds none: it is read only through Body's own reads.
 priv body_held_within: fn(body: Body, limit: Int) -> [U8] HTTPError! {
     if limit < 0 || limit > C_MAX_CONSUME_BYTES { return Err(.BodyTooLarge{limit: limit}) }
+    if body.stream.feed != None { return Err(.Policy{reason: "a body made from a file reader is read with Body.bytes, Body.text, Body.json, Body.copy_to or Body.chunks"}) }
     if body.stream.held.len() > limit { return Err(.BodyTooLarge{limit: limit}) }
     Ok(body.stream.held.copy())
 }
@@ -836,6 +1517,13 @@ priv body_attach: fn(body: Body, cell: Shared<HTTPBodyCell>, failure: HTTPError?
     ^out: body.copy()
     out.stream.cell = Val(cell)
     out.stream.failure = failure.copy()
+    out
+}
+
+// `body` with its streaming reads held to `limit` bytes.
+priv body_capped: fn(body: Body, limit: Int) -> Body {
+    ^out: body.copy()
+    out.stream.cap = limit
     out
 }
 
@@ -935,11 +1623,13 @@ priv text_response: fn(status_code: Int, text: String) -> HTTPResponse {
     make_response(status_code, payload, fields)
 }
 
-priv client_response: fn(status_code: Int, body: Body, fields: Headers, redirect_history: [String], timings: [Int], reused: Bool, raw_encoding: String?, body_error: HTTPError?, protocol: String, remote: String) -> HTTPResponse {
+priv client_response: fn(status_code: Int, body: Body, fields: Headers, redirect_history: [String], timings: [Int], reused: Bool, raw_encoding: String?, body_error: HTTPError?, protocol: String, remote: String, url: String) -> HTTPResponse {
     cell: Shared{HTTPBodyCell{taken: false}}
+    ^attached: body_attach(body, cell, body_error)
+    attached.stream.resource = url.copy()
     HTTPResponse{
         status: status_code,
-        body: body_attach(body, cell, body_error),
+        body: attached,
         headers: fields.copy(),
         __redirect_history: redirect_history.copy(),
         __timings: timings.copy(),
@@ -978,7 +1668,12 @@ priv route_text: fn(request: HTTPRequest, name: String) -> String? {
     query_get(fields, name)
 }
 
-// RFC 9110 field-name token bytes.
+/// Whether `name` is an RFC 9110 field-name token.
+///
+/// ```jet
+/// client_header_name("X-Trace") // => true
+/// client_header_name("") // => false
+/// ```
 client_header_name: fn(name: String) -> Bool {
     raw: name.bytes()
     if raw.len() == 0 { return false }
@@ -992,7 +1687,13 @@ client_header_name: fn(name: String) -> Bool {
     true
 }
 
-// Field-value bytes: HTAB, visible ASCII, space and obs-text.
+/// Whether `value` holds only field-value bytes: HTAB, visible ASCII, space
+/// and obs-text.
+///
+/// ```jet
+/// client_header_value("a\tb") // => true
+/// client_header_value("a\nb") // => false
+/// ```
 client_header_value: fn(value: String) -> Bool {
     loop byte in value.bytes() {
         n: Int{byte}
@@ -1001,12 +1702,12 @@ client_header_value: fn(value: String) -> Bool {
     true
 }
 
-// Set one field without the public setter's trimming or validation.
+// Set one Core-built field without the public setter's trimming.
 priv headers_set_raw: fn(h: Headers, name: String, value: String) -> Headers {
-    want: ascii_lower(name)
+    want: name.to_ascii_lower()
     ^fields: [Header]{}
     loop f in h.fields {
-        if ascii_lower(f.name) != want { fields.push(f.copy()) }
+        if f.name.to_ascii_lower() != want { fields.push(f.copy()) }
     }
     fields.push(Header{name: name.copy(), value: value.copy()})
     Headers{fields: fields}
@@ -1038,13 +1739,39 @@ HTTPRouter: struct {
     // `web.openapi` are the table's; the handler has the one handler type
     // the route table's own handlers have (core.http.server HTTPHandler).
     // `at` is the registering call's place, handed on to the table.
-    __route_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!, __schemas: String, contract: String{#run routes.__route_handler_contract(handler.reflect(), __schemas)}, at: SourceLocation{#caller}) -[Net, FS.Read, State]> {
+    #__SendableCallback(crossing: "http")
+    __route_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!, contract: String{#run routes.__route_handler_contract(handler.reflect())}, _contract_check: CompilerRejection?{#run routes.__route_handler_contract_check(handler.reflect(), true)}, at: SourceLocation{#caller}) -[Net, FS.Read, State]> {
         state: self.__state
         index: router_handler_count(self.__state)
         routes.route_add(self.__mux, method, pattern, routes.__handler(fn(request: HTTPRequest) { router_call(state, index, request)! }), contract, at)
         ^guard: self.__state.guard_edit()
         guard.value.handlers.push(HTTPRouterHandler{call: handler.move()})
     }
+}
+
+priv __SendableCallback: struct {
+    crossing: String{""},
+
+    impl Marker {
+        sites: [.Function, .Method],
+    }
+}
+
+priv __RoutePathCheck: struct {
+    path: String,
+}
+
+priv __RouteVerbCheck: struct {
+    get: fn(self, _p: String, _h: fn(HTTPRequest) -> HTTPResponse HTTPError!) {}
+    head: fn(self, _p: String, _h: fn(HTTPRequest) -> HTTPResponse HTTPError!) {}
+    post: fn(self, _p: String, _h: fn(HTTPRequest) -> HTTPResponse HTTPError!) {}
+    put: fn(self, _p: String, _h: fn(HTTPRequest) -> HTTPResponse HTTPError!) {}
+    patch: fn(self, _p: String, _h: fn(HTTPRequest) -> HTTPResponse HTTPError!) {}
+    delete: fn(self, _p: String, _h: fn(HTTPRequest) -> HTTPResponse HTTPError!) {}
+    options: fn(self, _p: String, _h: fn(HTTPRequest) -> HTTPResponse HTTPError!) {}
+    trace: fn(self, _p: String, _h: fn(HTTPRequest) -> HTTPResponse HTTPError!) {}
+    connect: fn(self, _p: String, _h: fn(HTTPRequest) -> HTTPResponse HTTPError!) {}
+    custom: fn(self, _m: String, _p: String, _h: fn(HTTPRequest) -> HTTPResponse HTTPError!) {}
 }
 
 /// The rule of a route table checked while building: each method call on a
@@ -1074,11 +1801,26 @@ StaticRoutes: struct {
         }
 
         check: fn(self, call: CompilerCall, first: CompilerCall?) {
+            if !self.runtime_methods && call.name.text == "mount" {
+                if http_static_routes_check_mount(call) == .Val(finding) {
+                    if finding == {
+                        .Arity(diag) -> reject(diag)
+                        .Mount(diag, at_arg) -> {
+                            if at_arg == .Val(arg) { reject(diag, at: arg) } else { reject(diag) }
+                        }
+                        .CustomMethod(diag) -> reject(diag)
+                    }
+                }
+                return None
+            }
             custom: call.name.text == "custom"
             at: if custom { 1 } else { 0 }
             standard: if method_parse(call.name.text) == .Custom(_) { false } else { true }
-            served: call.name.text == "route" || call.name.text == "page" || call.name.text == "layout" || call.name.text == "websocket"
+            served: call.name.text == "route" || call.name.text == "page" || call.name.text == "layout" || call.name.text == "websocket" || call.name.text == "__convention_route"
             registers: custom || standard || served
+            if (custom || standard) && call.args.len() != at + 2 {
+                reject(RouteVerbArity{method: call.name.text.copy(), expected: at + 2, got: call.args.len()})
+            }
             if registers && call.args.len() > at && call.args[at].type.name == "String" && call.args[at].written == .Val(parts) && route_written_has_hole(parts) {
                 reject(RouteInterpolated{pattern: route_written_pattern(parts)}, at: call.args[at])
             }
@@ -1110,6 +1852,7 @@ StaticRoutes: struct {
                     params: handler.signature.params
                     ^request_count: 0
                     ^typed_names: [String]{}
+                    ^typed_params: [ParamInfo]{}
                     ^untyped: false
                     loop param in params {
                         if route_param_is_request(param) {
@@ -1122,6 +1865,7 @@ StaticRoutes: struct {
                             }
                         } else {
                             typed_names.push(param.name.copy())
+                            typed_params.push(param.copy())
                         }
                     }
                     if untyped {
@@ -1136,7 +1880,13 @@ StaticRoutes: struct {
                                 }
                             }
                         }
-                        if pattern != "" {
+                        if pattern == "" {
+                            loop param in typed_params {
+                                if !param.type.traits.contains("Decode") {
+                                    reject(RouteDynamicParamNotDecodable{name: param.name.copy(), ty: param.type.name.copy()}, at: call.args[at + 1])
+                                }
+                            }
+                        } else {
                             fields: route_pattern_fields(pattern)
                             loop field in fields {
                                 ^matches: 0
@@ -1154,17 +1904,214 @@ StaticRoutes: struct {
                                     }
                                 }
                             }
+                            loop field in fields {
+                                loop param in typed_params {
+                                    if param.name == field && !param.type.traits.contains("Decode") {
+                                        reject(RoutePathParamNotDecodable{pattern: pattern.copy(), field: field.copy(), ty: param.type.name.copy()}, at: call.args[at])
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
             if first == .Val(earlier) && static_route(call) == .Val(route) {
-                if earlier.source == .Val(file) && call.source == None && static_route(earlier) == .Val(page) {
-                    reject(RouteClash{method: page.method, pattern: page.pattern, source: file.copy()}, at: earlier.name, also: call.name, label: "the other registration, by `builder`")
+                earlier_source: static_route_source(earlier)
+                call_source: static_route_source(call)
+                if earlier_source == .Val(file) && call_source == None && static_route(earlier) == .Val(page) {
+                    reject(RouteClash{method: page.method.copy(), pattern: page.pattern.copy(), source: file.copy()}, at: earlier.name, also: call.name, label: "the other registration, by `builder`")
                 }
-                label: if route_chained(call, earlier) { "the other registration, by `{earlier.source ?? "builder"}`" } else { "first registered here" }
-                reject(RouteClash{method: route.method, pattern: route.pattern, source: call.source.copy() ?? ""}, at: call.name, also: earlier.name, label: label)
+                label: if route_chained(call, earlier) { "the other registration, by `{earlier_source ?? "builder"}`" } else { "first registered here" }
+                reject(RouteClash{method: route.method.copy(), pattern: route.pattern.copy(), source: call_source ?? ""}, at: call.name, also: earlier.name, label: label)
             }
+        }
+
+        lower: fn(self, call: CompilerCall) -> Code? {
+            if !self.runtime_methods && call.name.text == "mount" {
+                return http_static_routes_lower_mount(call)
+            }
+            http_static_routes_lower_verb(self.runtime_methods, call)
+        }
+    }
+}
+
+priv http_static_routes_lower_verb: fn(runtime_methods: Bool, call: CompilerCall) -> Code? {
+    verb_name: call.name.text
+    custom: verb_name == "custom"
+    standard: if method_parse(verb_name) == .Custom(_) { false } else { true }
+    if !custom && !standard { return None }
+    at: if custom { 1 } else { 0 }
+    if call.args.len() != at + 2 { return None }
+    recv: call.receiver ?? return None
+    recv_expr: recv.expr ?? return None
+    path_arg: call.args[at]
+    path_expr: path_arg.expr ?? return None
+    path_type: path_arg.type.name
+    if path_type != "String" && path_type != "Path" {
+        return Val(#code {
+            _: __RoutePathCheck{path: #{path_expr}}
+            #{recv_expr}
+        })
+    }
+    path_code: if path_type == "Path" {
+        #code { (#{path_expr}).to_string() }
+    } else {
+        #code { #{path_expr} }
+    }
+    handler_arg: call.args[at + 1]
+    handler_expr: handler_arg.expr ?? return None
+    handler: handler_arg.function.copy() ?? return None
+    params: handler.signature.params
+    ^request_count: 0
+    ^typed_count: 0
+    loop param in params {
+        if route_param_is_request(param) || (param.type.name == "_" && runtime_methods && params.len() == 1) {
+            request_count += 1
+        } else {
+            typed_count += 1
+        }
+    }
+    if request_count > 1 {
+        if custom {
+            return Val(#code {
+                _check: __RouteVerbCheck{}
+                _check.custom("", "", #{handler_expr})
+                #{recv_expr}
+            })
+        }
+        return Val(#code {
+            _check: __RouteVerbCheck{}
+            _check.#{verb_name}("", #{handler_expr})
+            #{recv_expr}
+        })
+    }
+    dynamic: static_route_text(call, at) == None
+    if !runtime_methods && dynamic { return None }
+    ^runtime_method: false
+    verb_code: if custom {
+        if static_route_text(call, 0) == .Val(token) {
+            #code { #{token} }
+        } else {
+            if !runtime_methods { return None }
+            runtime_method = true
+            meth_expr: call.args[0].expr ?? return None
+            #code { #{meth_expr} }
+        }
+    } else {
+        wire: verb_name.to_upper()
+        #code { #{wire} }
+    }
+    handler_code: if typed_count == 0 && request_count == 1 {
+        #code { #{handler_expr} }
+    } else {
+        ^decodes: [Code]{}
+        ^call_args: [Code]{}
+        loop (index, param) in params {
+            if route_param_is_request(param) || (param.type.name == "_" && runtime_methods && params.len() == 1) {
+                call_args.push(#code { __jet_http_request })
+                skip
+            }
+            pname: param.name.copy()
+            ty_name: param.type.name.copy()
+            local: "__jet_route_input_{index}"
+            decodes.push(#code {
+                #{local}: __jet_http_request.__route_input<#{ty_name}>(#{pname}) ?? return Ok(__jet_http_request.__route_rejected())
+            })
+            call_args.push(#code { __ident(#{local}) })
+        }
+        call_code: if call_args.len() == 0 {
+            #code { (#{handler_expr})()! }
+        } else {
+            #code { (#{handler_expr})(#{call_args})! }
+        }
+        if decodes.len() == 0 {
+            #code {
+                fn(__jet_http_request: HTTPRequest) {
+                    #{call_code}
+                }
+            }
+        } else {
+            ^dec_block: decodes[0].copy()
+            loop idx in 1..<decodes.len() {
+                next_dec: decodes[idx]
+                dec_block = #code {
+                    #{dec_block}
+                    #{next_dec}
+                }
+            }
+            #code {
+                fn(__jet_http_request: HTTPRequest) {
+                    #{dec_block}
+                    #{call_code}
+                }
+            }
+        }
+    }
+    target: if {
+        !runtime_methods -> "__route_checked"
+        runtime_method -> "__http_route_custom_checked"
+        dynamic -> "__http_route_dynamic_checked"
+        !custom && (verb_name == "get" || verb_name == "head") -> "__http_route_read_checked"
+        else -> "__http_route_checked"
+    }
+    Val(#code {
+        (#{recv_expr}).#{target}(#{verb_code}, #{path_code}, #{handler_code})
+    })
+}
+
+priv RouteVerbArity: struct {
+    method: String,
+    expected: Int,
+    got: Int,
+
+    impl Diagnostic {
+        code: "E0104",
+
+        what: fn(self) -> String { "`{self.method}` expects {self.expected} arguments, got {self.got}" }
+
+        why: fn(self) -> String { "every call must pass the number of arguments the route verb takes" }
+
+        fix: fn(self) -> String { "pass {self.expected} arguments to `{self.method}`" }
+    }
+}
+
+priv RouteDynamicParamNotDecodable: struct {
+    name: String,
+    ty: String,
+
+    impl Diagnostic {
+        code: "E2805",
+
+        what: fn(self) -> String { "dynamic HTTP route input `{self.name}` cannot decode text into handler type `{self.ty}`" }
+
+        why: fn(self) -> String {
+            "path placeholders bind by name; GET/HEAD remainder is query data and non-GET inputs need an explicit body model"
+        }
+
+        fix: fn(self) -> String {
+            "rename the handler input, add the matching path placeholder, or decode a body with `req.json<T>()`"
+        }
+    }
+}
+
+priv RoutePathParamNotDecodable: struct {
+    pattern: String,
+    field: String,
+    ty: String,
+
+    impl Diagnostic {
+        code: "E2805",
+
+        what: fn(self) -> String {
+            "HTTP route `{self.pattern}` path field `{self.field}` cannot decode text into handler type `{self.ty}`"
+        }
+
+        why: fn(self) -> String {
+            "path parameters decode through the same checked `Decode` implementation as request decoding"
+        }
+
+        fix: fn(self) -> String {
+            "give `{self.ty}` a `Decode` implementation, or use a decodable parameter type"
         }
     }
 }
@@ -1368,8 +2315,8 @@ priv static_route: fn(call: CompilerCall) -> StaticRoute? {
     }
     verbs: [String]{"get", "head", "post", "put", "patch", "delete", "options", "trace", "connect"}
     method: if {
-        verbs.contains(name) -> name.upper()
-        name == "route" || name == "page" || name == "layout" || name == "websocket" -> "GET"
+        verbs.contains(name) -> name.to_upper()
+        name == "route" || name == "page" || name == "layout" || name == "websocket" || name == "__convention_route" -> "GET"
         else -> {
             return None
         }
@@ -1383,11 +2330,19 @@ priv static_route_text: fn(call: CompilerCall, at: Int) -> String? {
     None
 }
 
+// The convention provenance of `call`, either from a stand-in source or from
+// the second argument of a lowered `__convention_route(path, provenance)`.
+priv static_route_source: fn(call: CompilerCall) -> String? {
+    if call.source == .Val(source) { return Val(source.copy()) }
+    if call.name.text == "__convention_route" { return static_route_text(call, 1) }
+    None
+}
+
 // Whether `call` registers on the chain `earlier` registered on: its
 // receiver holds the earlier call, or both stand for the convention files of
 // one `.routes(from:)`.
 priv route_chained: fn(call: CompilerCall, earlier: CompilerCall) -> Bool {
-    if call.source != None && earlier.source != None && call.name.span.start == earlier.name.span.start && call.name.span.file == earlier.name.span.file {
+    if static_route_source(call) != None && static_route_source(earlier) != None && call.name.span.start == earlier.name.span.start && call.name.span.file == earlier.name.span.file {
         return true
     }
     receiver: call.receiver ?? return false
@@ -1456,6 +2411,13 @@ priv router_call: fn(state: Shared<HTTPRouterState>, index: Int, request: HTTPRe
     guard.value.handlers[index].call(request)!
 }
 
+/// An empty route table.
+///
+/// ```jet
+/// table: router()
+/// answer: dispatch(table, parse("GET /hello/ada HTTP/1.1\nHost: localhost")) !! panic("{err}")
+/// answer.status() // => 404
+/// ```
 router: fn() -> HTTPRouter {
     HTTPRouter{__mux: routes.mux_new(), __state: Shared{HTTPRouterState{handlers: [HTTPRouterHandler]{}}}}
 }
@@ -1463,9 +2425,14 @@ router: fn() -> HTTPRouter {
 // The router's route table, for `web.openapi(router)`.
 priv router_mux: fn(http_router: HTTPRouter) -> HTTPMux { http_router.__mux.copy() }
 
-// A request message, leniently: lines may end in `\n` or `\r\n`, a message
-// without a blank line is all head lines, and an unparseable message is
-// `GET /`.
+/// A request message, leniently: lines may end in `\n` or `\r\n`, a message
+/// without a blank line is all head lines, and an unparseable message is
+/// `GET /`.
+///
+/// ```jet
+/// parse("GET /items HTTP/1.1\nHost: localhost").path() // => /items
+/// parse("nonsense").method() // => GET
+/// ```
 parse: fn(raw: String) -> HTTPRequest {
     ^bytes: raw.bytes()
     if find_double_crlf(bytes) < 0 {
@@ -1476,16 +2443,29 @@ parse: fn(raw: String) -> HTTPRequest {
     parse_request(bytes) !! __request("GET", "/")
 }
 
-// A request routed as a mux routes it, with no middleware or request id; a
-// handler's error is the dispatch error.
+/// A request routed as a mux routes it, with no middleware or request id; a
+/// handler's error is the dispatch error.
+///
+/// ```jet
+/// table: router()
+/// answer: dispatch(table, parse("GET / HTTP/1.1\nHost: localhost")) !! panic("{err}")
+/// answer.status() // => 404
+/// ```
 dispatch: fn(http_router: HTTPRouter, request: HTTPRequest) -> HTTPResponse HTTPError! {
     pick: routes.mux_pick(http_router.__mux, request)
     if pick.answer == .Val(answer) { return Ok(answer) }
     router_call(http_router.__state, pick.index, pick.request)!
 }
 
+/// The method `token` names, in any letter case; an unknown token is
+/// `Custom`.
+///
+/// ```jet
+/// method_text(method_parse("delete")) // => DELETE
+/// method_text(method_parse("PURGE")) // => PURGE
+/// ```
 method_parse: fn(token: String) -> Method {
-    u: ascii_upper(token)
+    u: token.to_ascii_upper()
     if u == {
         "GET" -> Method.Get
         "HEAD" -> Method.Head
@@ -1500,6 +2480,11 @@ method_parse: fn(token: String) -> Method {
     }
 }
 
+/// The method's token.
+///
+/// ```jet
+/// method_text(Method.Patch) // => PATCH
+/// ```
 method_text: fn(method: Method) -> String {
     if method == {
         Method.Get -> "GET"
@@ -1516,6 +2501,11 @@ method_text: fn(method: Method) -> String {
     }
 }
 
+/// The version as written in a start line.
+///
+/// ```jet
+/// version_text(Version.HTTP2) // => HTTP/2
+/// ```
 version_text: fn(v: Version) -> String {
     if v == {
         Version.HTTP10 -> "HTTP/1.0"
@@ -1526,6 +2516,12 @@ version_text: fn(v: Version) -> String {
     }
 }
 
+/// The version `token` names; an unknown token is HTTP/1.1.
+///
+/// ```jet
+/// version_text(version_parse("HTTP/1.0")) // => HTTP/1.0
+/// version_text(version_parse("HTTP/9")) // => HTTP/1.1
+/// ```
 version_parse: fn(token: String) -> Version {
     if token == {
         "HTTP/1.0" -> Version.HTTP10
@@ -1566,195 +2562,533 @@ priv __MethodTokenError: struct {
     }
     standard: method_parse(token)
     if standard != Method.Custom(token.copy()) && method_text(standard) == token {
-        return Err(__MethodTokenError{method: token.copy(), reason: "`{token}` is a standard method, which registers with its own verb `{token.lower()}`"})
+        return Err(__MethodTokenError{method: token.copy(), reason: "`{token}` is a standard method, which registers with its own verb `{token.to_lower()}`"})
     }
     Ok()
 }
 
+/// The status `code` with its registered reason phrase.
+///
+/// ```jet
+/// status(404).reason // => Not Found
+/// ```
 status: fn(code: Int) -> Status { Status{code: code, reason: reason_phrase(code)} }
 
+/// 200 OK.
+///
+/// ```jet
+/// status_ok().code // => 200
+/// ```
 status_ok: fn() -> Status { status(200) }
 
+/// 201 Created.
+///
+/// ```jet
+/// status_created().code // => 201
+/// ```
 status_created: fn() -> Status { status(201) }
 
+/// 204 No Content.
+///
+/// ```jet
+/// status_no_content().code // => 204
+/// ```
 status_no_content: fn() -> Status { status(204) }
 
+/// 301 Moved Permanently.
+///
+/// ```jet
+/// status_moved().code // => 301
+/// ```
 status_moved: fn() -> Status { status(301) }
 
+/// 302 Found.
+///
+/// ```jet
+/// status_found().code // => 302
+/// ```
 status_found: fn() -> Status { status(302) }
 
+/// 400 Bad Request.
+///
+/// ```jet
+/// status_bad_request().code // => 400
+/// ```
 status_bad_request: fn() -> Status { status(400) }
 
+/// 401 Unauthorized.
+///
+/// ```jet
+/// status_unauthorized().code // => 401
+/// ```
 status_unauthorized: fn() -> Status { status(401) }
 
+/// 403 Forbidden.
+///
+/// ```jet
+/// status_forbidden().code // => 403
+/// ```
 status_forbidden: fn() -> Status { status(403) }
 
+/// 404 Not Found.
+///
+/// ```jet
+/// status_not_found().reason // => Not Found
+/// ```
 status_not_found: fn() -> Status { status(404) }
 
+/// 408 Request Timeout.
+///
+/// ```jet
+/// status_timeout().code // => 408
+/// ```
 status_timeout: fn() -> Status { status(408) }
 
+/// 500 Internal Server Error.
+///
+/// ```jet
+/// status_server_error().code // => 500
+/// ```
 status_server_error: fn() -> Status { status(500) }
 
+/// 100 Continue.
+///
+/// ```jet
+/// status_continue().code // => 100
+/// ```
 status_continue: fn() -> Status { status(100) }
 
+/// 101 Switching Protocols.
+///
+/// ```jet
+/// status_switching().code // => 101
+/// ```
 status_switching: fn() -> Status { status(101) }
 
+/// 202 Accepted.
+///
+/// ```jet
+/// status_accepted().code // => 202
+/// ```
 status_accepted: fn() -> Status { status(202) }
 
+/// 203 Non-Authoritative Information.
+///
+/// ```jet
+/// status_non_authoritative().code // => 203
+/// ```
 status_non_authoritative: fn() -> Status { status(203) }
 
+/// 205 Reset Content.
+///
+/// ```jet
+/// status_reset_content().code // => 205
+/// ```
 status_reset_content: fn() -> Status { status(205) }
 
+/// 206 Partial Content.
+///
+/// ```jet
+/// status_partial().code // => 206
+/// ```
 status_partial: fn() -> Status { status(206) }
 
+/// 207 Multi-Status.
+///
+/// ```jet
+/// status_multi_status().code // => 207
+/// ```
 status_multi_status: fn() -> Status { status(207) }
 
+/// 208 Already Reported.
+///
+/// ```jet
+/// status_already_reported().code // => 208
+/// ```
 status_already_reported: fn() -> Status { status(208) }
 
+/// 303 See Other.
+///
+/// ```jet
+/// status_see_other().code // => 303
+/// ```
 status_see_other: fn() -> Status { status(303) }
 
+/// 304 Not Modified.
+///
+/// ```jet
+/// status_not_modified().code // => 304
+/// ```
 status_not_modified: fn() -> Status { status(304) }
 
+/// 307 Temporary Redirect.
+///
+/// ```jet
+/// status_temporary().code // => 307
+/// ```
 status_temporary: fn() -> Status { status(307) }
 
+/// 308 Permanent Redirect.
+///
+/// ```jet
+/// status_permanent().code // => 308
+/// ```
 status_permanent: fn() -> Status { status(308) }
 
+/// 402 Payment Required.
+///
+/// ```jet
+/// status_payment_required().code // => 402
+/// ```
 status_payment_required: fn() -> Status { status(402) }
 
+/// 405 Method Not Allowed.
+///
+/// ```jet
+/// status_method_not_allowed().code // => 405
+/// ```
 status_method_not_allowed: fn() -> Status { status(405) }
 
+/// 406 Not Acceptable.
+///
+/// ```jet
+/// status_not_acceptable().code // => 406
+/// ```
 status_not_acceptable: fn() -> Status { status(406) }
 
+/// 409 Conflict.
+///
+/// ```jet
+/// status_conflict().code // => 409
+/// ```
 status_conflict: fn() -> Status { status(409) }
 
+/// 410 Gone.
+///
+/// ```jet
+/// status_gone().code // => 410
+/// ```
 status_gone: fn() -> Status { status(410) }
 
+/// 411 Length Required.
+///
+/// ```jet
+/// status_length_required().code // => 411
+/// ```
 status_length_required: fn() -> Status { status(411) }
 
+/// 412 Precondition Failed.
+///
+/// ```jet
+/// status_precondition_failed().code // => 412
+/// ```
 status_precondition_failed: fn() -> Status { status(412) }
 
+/// 413 Content Too Large.
+///
+/// ```jet
+/// status_payload_too_large().code // => 413
+/// ```
 status_payload_too_large: fn() -> Status { status(413) }
 
+/// 414 URI Too Long.
+///
+/// ```jet
+/// status_uri_too_long().code // => 414
+/// ```
 status_uri_too_long: fn() -> Status { status(414) }
 
+/// 415 Unsupported Media Type.
+///
+/// ```jet
+/// status_unsupported_media().code // => 415
+/// ```
 status_unsupported_media: fn() -> Status { status(415) }
 
+/// 416 Range Not Satisfiable.
+///
+/// ```jet
+/// status_range_unsat().code // => 416
+/// ```
 status_range_unsat: fn() -> Status { status(416) }
 
+/// 417 Expectation Failed.
+///
+/// ```jet
+/// status_expectation_failed().code // => 417
+/// ```
 status_expectation_failed: fn() -> Status { status(417) }
 
+/// 418 I'm a teapot.
+///
+/// ```jet
+/// status_teapot().reason // => I'm a teapot
+/// ```
 status_teapot: fn() -> Status { status(418) }
 
+/// 422 Unprocessable Content.
+///
+/// ```jet
+/// status_unprocessable().code // => 422
+/// ```
 status_unprocessable: fn() -> Status { status(422) }
 
+/// 423 Locked.
+///
+/// ```jet
+/// status_locked().code // => 423
+/// ```
 status_locked: fn() -> Status { status(423) }
 
+/// 424 Failed Dependency.
+///
+/// ```jet
+/// status_failed_dependency().code // => 424
+/// ```
 status_failed_dependency: fn() -> Status { status(424) }
 
+/// 425 Too Early.
+///
+/// ```jet
+/// status_too_early().code // => 425
+/// ```
 status_too_early: fn() -> Status { status(425) }
 
+/// 426 Upgrade Required.
+///
+/// ```jet
+/// status_upgrade_required().code // => 426
+/// ```
 status_upgrade_required: fn() -> Status { status(426) }
 
+/// 428 Precondition Required.
+///
+/// ```jet
+/// status_precondition_required().code // => 428
+/// ```
 status_precondition_required: fn() -> Status { status(428) }
 
+/// 429 Too Many Requests.
+///
+/// ```jet
+/// status_too_many().code // => 429
+/// ```
 status_too_many: fn() -> Status { status(429) }
 
+/// 451 Unavailable For Legal Reasons.
+///
+/// ```jet
+/// status_legal().code // => 451
+/// ```
 status_legal: fn() -> Status { status(451) }
 
+/// 501 Not Implemented.
+///
+/// ```jet
+/// status_not_implemented().code // => 501
+/// ```
 status_not_implemented: fn() -> Status { status(501) }
 
+/// 502 Bad Gateway.
+///
+/// ```jet
+/// status_bad_gateway().code // => 502
+/// ```
 status_bad_gateway: fn() -> Status { status(502) }
 
+/// 503 Service Unavailable.
+///
+/// ```jet
+/// status_unavailable().code // => 503
+/// ```
 status_unavailable: fn() -> Status { status(503) }
 
+/// 504 Gateway Timeout.
+///
+/// ```jet
+/// status_gateway_timeout().code // => 504
+/// ```
 status_gateway_timeout: fn() -> Status { status(504) }
 
+/// 505 HTTP Version Not Supported.
+///
+/// ```jet
+/// status_http_version().code // => 505
+/// ```
 status_http_version: fn() -> Status { status(505) }
 
+/// Whether `s` is 1xx.
+///
+/// ```jet
+/// is_informational(status_continue()) // => true
+/// ```
 is_informational: fn(s: Status) -> Bool { s.code >= 100 && s.code < 200 }
 
+/// Whether `s` is 2xx.
+///
+/// ```jet
+/// is_success(status_created()) // => true
+/// is_success(status_not_found()) // => false
+/// ```
 is_success: fn(s: Status) -> Bool { s.code >= 200 && s.code < 300 }
 
+/// Whether `s` is 3xx.
+///
+/// ```jet
+/// is_redirect(status_see_other()) // => true
+/// ```
 is_redirect: fn(s: Status) -> Bool { s.code >= 300 && s.code < 400 }
 
+/// Whether `s` is 4xx.
+///
+/// ```jet
+/// is_client_error(status_not_found()) // => true
+/// ```
 is_client_error: fn(s: Status) -> Bool { s.code >= 400 && s.code < 500 }
 
+/// Whether `s` is 5xx.
+///
+/// ```jet
+/// is_server_error(status_bad_gateway()) // => true
+/// ```
 is_server_error: fn(s: Status) -> Bool { s.code >= 500 && s.code < 600 }
 
+/// No header fields.
+///
+/// ```jet
+/// headers().fields.len() // => 0
+/// ```
 headers: fn() -> Headers { Headers{fields: [Header]{}} }
 
+/// The first field called `name`, in any letter case.
+///
+/// ```jet
+/// h: headers_set(headers(), "Content-Type", "text/plain")
+/// headers_get(h, "content-type") ?? "" // => text/plain
+/// headers_get(h, "accept") == None // => true
+/// ```
 headers_get: fn(h: Headers, name: String) -> String? {
-    want: ascii_lower(name)
+    want: name.to_ascii_lower()
     loop f in h.fields {
-        if ascii_lower(f.name) == want { return Val(f.value.copy()) }
+        if f.name.to_ascii_lower() == want { return Val(f.value.copy()) }
     }
     None
 }
 
+/// Every field called `name`, in any letter case, in order.
+///
+/// ```jet
+/// h: headers_append(headers_append(headers(), "Accept", "text/html"), "Accept", "text/plain")
+/// headers_all(h, "accept").join(", ") // => text/html, text/plain
+/// ```
 headers_all: fn(h: Headers, name: String) -> [String] {
-    want: ascii_lower(name)
+    want: name.to_ascii_lower()
     ^out: [String]{}
     loop f in h.fields {
-        if ascii_lower(f.name) == want { out.push(f.value.copy()) }
+        if f.name.to_ascii_lower() == want { out.push(f.value.copy()) }
     }
     out
 }
 
-headers_set: fn(h: Headers, name: String, value: String) -> Headers {
-    if !valid_header_name(name) || has_ctl(value.bytes()) { return h.copy() }
-    want: ascii_lower(name)
+/// The fields with every one called `name` replaced by one `name: value`
+/// where the first stood, the value trimmed.
+///
+/// ```jet
+/// h: headers_append(headers_append(headers(), "X", "1"), "X", "2")
+/// headers_encode(headers_set(h, "x", " 3 ")).join("|") // => x: 3
+/// ```
+headers_set: fn(h: Headers, name: HeaderName, value: HeaderValue) -> Headers {
+    want: name.__text.to_ascii_lower()
     ^fields: [Header]{}
     ^replaced: false
     loop f in h.fields {
-        if ascii_lower(f.name) == want {
+        if f.name.to_ascii_lower() == want {
             if !replaced {
-                fields.push(Header{name: name.copy(), value: trim(value)})
+                fields.push(Header{name: name.__text.copy(), value: trim(value.__text)})
                 replaced = true
             }
         } else { fields.push(f.copy()) }
     }
-    if !replaced { fields.push(Header{name: name.copy(), value: trim(value)}) }
+    if !replaced { fields.push(Header{name: name.__text.copy(), value: trim(value.__text)}) }
     Headers{fields: fields}
 }
 
-headers_append: fn(h: Headers, name: String, value: String) -> Headers {
-    if !valid_header_name(name) || has_ctl(value.bytes()) { return h.copy() }
+/// The fields with `name: value` added last, the value trimmed.
+///
+/// ```jet
+/// h: headers_append(headers_set(headers(), "Accept", "text/html"), "Accept", "text/plain")
+/// headers_encode(h).join("|") // => Accept: text/html|Accept: text/plain
+/// ```
+headers_append: fn(h: Headers, name: HeaderName, value: HeaderValue) -> Headers {
     ^fields: [Header]{}
     loop f in h.fields { fields.push(f.copy()) }
-    fields.push(Header{name: name.copy(), value: trim(value)})
+    fields.push(Header{name: name.__text.copy(), value: trim(value.__text)})
     Headers{fields: fields}
 }
 
+/// The fields without any called `name`, in any letter case.
+///
+/// ```jet
+/// headers_remove(headers_set(headers(), "X-Debug", "1"), "x-debug").fields.len() // => 0
+/// ```
 headers_remove: fn(h: Headers, name: String) -> Headers {
-    want: ascii_lower(name)
+    want: name.to_ascii_lower()
     ^fields: [Header]{}
     loop f in h.fields {
-        if ascii_lower(f.name) != want { fields.push(f.copy()) }
+        if f.name.to_ascii_lower() != want { fields.push(f.copy()) }
     }
     Headers{fields: fields}
 }
 
+/// Each field as one `name: value` line.
+///
+/// ```jet
+/// headers_encode(headers_set(headers(), "Host", "localhost"))[0] // => Host: localhost
+/// ```
 headers_encode: fn(h: Headers) -> [String] {
     ^out: [String]{}
     loop f in h.fields { out.push("{f.name}: {f.value}") }
     out
 }
 
+/// The `name: value` lines as fields, values trimmed; a line that is not one
+/// is skipped, and lines past the head's limits give no fields.
+///
+/// ```jet
+/// h: headers_parse([String]{"Host: localhost", "bad line", "X:  b "})
+/// h.fields.len() // => 2
+/// headers_get(h, "x") ?? "" // => b
+/// ```
 headers_parse: fn(lines: [String]) -> Headers {
     ^h: headers()
     if !headers_lines_bounded(lines) { return h }
     loop line in lines {
         if head_syntax.parse_field_line(line) == .Val(field) {
-            h.fields.push(Header{name: field.name, value: field.value})
+            h.fields.push(Header{name: field.name.copy(), value: field.value.copy()})
         }
     }
     h
 }
 
+/// A body with no bytes.
+///
+/// ```jet
+/// body_len(body_empty()) // => 0
+/// ```
 body_empty: fn() -> Body { body_bytes([U8]{}) }
 
+/// A body of `text`'s UTF-8 bytes.
+///
+/// ```jet
+/// body_len(body_text("héllo")) // => 6
+/// ```
 body_text: fn(text: String) -> Body { body_bytes(text.bytes()) }
 
+/// A body of `bytes`.
+///
+/// ```jet
+/// body_as_text(body_bytes([U8]{104, 105})) !! "" // => hi
+/// ```
 body_bytes: fn(bytes: [U8]) -> Body {
     Body{stream: body_carrier.BodyStream{held: bytes.copy(), live: None}}
 }
@@ -1767,9 +3101,17 @@ priv body_live: fn(live: ^^provider.LiveBody) -> Body {
 /// `text` typed as `media_type`. A Body holds only its payload; a message
 /// names the media type in its own Content-Type field, so the body keeps the
 /// text.
+///
+/// ```jet
+/// body_as_text(body_typed_text("<p>hi</p>", "text/html")) !! "" // => <p>hi</p>
+/// ```
 body_typed_text: fn(text: String, _media_type: String) -> Body { body_text(text) }
 
 /// application/x-www-form-urlencoded fields, in map order.
+///
+/// ```jet
+/// body_as_text(body_form([String:String]{"q": "jet lang"})) !! "" // => q=jet+lang
+/// ```
 body_form: fn(fields: [String:String]) -> Body {
     ^pairs: [QueryPair]{}
     loop (name, value) in fields { pairs.push(QueryPair{key: name.copy(), value: value.copy()}) }
@@ -1777,45 +3119,91 @@ body_form: fn(fields: [String:String]) -> Body {
 }
 
 /// Compact JSON text; a value with no JSON form (a NaN Float) stops the call.
+///
+/// ```jet
+/// body_as_text(body_json([Int]{1, 2})) !! "" // => [1,2]
+/// ```
 body_json: fn<T: Encode>(value: T) -> Body {
     text: json_codec.to_string(value) !! panic("http.body_json: the value has no JSON form")
     body_text(text)
 }
 
 /// The reader's bytes to end of file, at most 1 GiB (BodyTooLarge past it).
+/// The body is read once, as it is taken: a client sends it as the reader
+/// gives it, and Body's reads take it piece by piece. A read that fails is
+/// IO.
+///
+/// ```jet
+/// root: core.testing.temp_dir("http-body-reader")
+/// core.files.write("{root}/note.txt", "saved") !! panic("{err}")
+/// reader: core.files.open("{root}/note.txt") !! panic("{err}")
+/// loaded: body_reader(^^reader) !! panic("{err}")
+/// loaded.text(64) !! "" // => saved
+/// ```
 body_reader: fn(reader: ^^FileReader) -[FS.Read, Time.Wait]> Body HTTPError! {
-    ^source: reader.move()
-    body_read(^source, -1)!
+    Ok(body_fed(provider.feed_open(reader, -1)))
 }
 
-/// Exactly `length` (at most 1 GiB) of the reader's bytes. A negative length,
-/// or a reader that ends short, is InvalidFraming.
+/// Exactly `length` (at most 1 GiB) of the reader's bytes, read as
+/// body_reader's are. A negative length, or a reader that ends short, is
+/// InvalidFraming.
+///
+/// ```jet
+/// root: core.testing.temp_dir("http-body-reader-sized")
+/// core.files.write("{root}/note.txt", "saved") !! panic("{err}")
+/// reader: core.files.open("{root}/note.txt") !! panic("{err}")
+/// loaded: body_reader_sized(^^reader, 3) !! panic("{err}")
+/// loaded.text(64) !! "" // => sav
+/// short: core.files.open("{root}/note.txt") !! panic("{err}")
+/// cut: body_reader_sized(^^short, 9) !! panic("{err}")
+/// cut.text(64) == .Err(.InvalidFraming) // => true
+/// ```
 body_reader_sized: fn(reader: ^^FileReader, length: Int) -[FS.Read, Time.Wait]> Body HTTPError! {
-    ^source: reader.move()
     if length < 0 { return Err(.InvalidFraming) }
     if length > C_MAX_CONSUME_BYTES { return Err(.BodyTooLarge{limit: C_MAX_CONSUME_BYTES}) }
-    body_read(^source, length)!
+    Ok(body_fed(provider.feed_open(reader, length)))
 }
 
-// Up to `want` bytes of `source` (to end of file when `want` is -1).
-priv body_read: fn(source: ^FileReader, want: Int) -[FS.Read, Time.Wait]> Body HTTPError! {
-    cap: if want >= 0 { want } else { C_MAX_CONSUME_BYTES + 1 }
-    ^out: [U8]{}
-    loop out.len() < cap {
-        room: cap - out.len()
-        piece: source.read_bytes(if room > C_BODY_CHUNK_BYTES { C_BODY_CHUNK_BYTES } else { room }) !! return Err(.IO{operation: "read body"})
-        if piece.len() == 0 { break }
-        out.extend(piece)
-    }
-    if want >= 0 && out.len() != want { return Err(.InvalidFraming) }
-    if out.len() > C_MAX_CONSUME_BYTES { return Err(.BodyTooLarge{limit: C_MAX_CONSUME_BYTES}) }
-    Ok(body_bytes(out))
+priv body_fed: fn(feed: provider.BodyFeed) -> Body {
+    Body{stream: body_carrier.BodyStream{held: [U8]{}, live: None, feed: Val(Shared{feed})}}
 }
+
+// The sending end of a body its maker sends the bytes of as they arrive
+// (`body_sent`): the server's request body, read as the handler takes it.
+priv HTTPBodySender: struct {
+    pieces: Sender<provider.FeedPiece>,
+}
+
+priv HTTPBodySent: struct {
+    body: Body,
+    sender: HTTPBodySender,
+}
+
+// A body of `length` bytes, which arrive as `body_send` sends them.
+priv body_sent: fn(length: Int) -> HTTPBodySent {
+    sent: provider.feed_sent(length)
+    HTTPBodySent{body: body_fed(sent.feed), sender: HTTPBodySender{pieces: sent.pieces.copy()}}
+}
+
+// Sends the body's next bytes: false once nobody takes more.
+priv body_send: fn(sender: HTTPBodySender, bytes: ^^[U8]) -[Time.Wait]> Bool { provider.feed_send(sender.pieces, bytes) }
+
+// Ends the body with the failure its reader gets.
+priv body_send_failure: fn(sender: HTTPBodySender, error: HTTPError) -[Time.Wait]> { provider.feed_fail(sender.pieces, error) }
+
+// The feed of a body made from a file reader; None for any other body.
+priv body_feed: fn(body: Body) -> Shared<provider.BodyFeed>? { body.stream.feed.copy() }
 
 /// multipart/form-data text fields in map order, delimited by the first
 /// `jet-http-boundary-%016x` no field contains. The body's first line is `--`
 /// and that boundary; the message names it in its Content-Type field
 /// (`multipart/form-data; boundary=...`).
+///
+/// ```jet
+/// text: body_as_text(body_multipart([String:String]{"name": "ada"})) !! ""
+/// text.starts_with("--jet-http-boundary-") // => true
+/// text.contains("name=\"name\"") // => true
+/// ```
 body_multipart: fn(fields: [String:String]) -> Body {
     ^pairs: [Header]{}
     loop (name, value) in fields { pairs.push(Header{name: name.copy(), value: value.copy()}) }
@@ -1823,26 +3211,50 @@ body_multipart: fn(fields: [String:String]) -> Body {
 }
 
 /// The body as UTF-8 text; bytes that are not UTF-8 are UnsupportedEncoding.
+///
+/// ```jet
+/// body_as_text(body_text("hi")) !! "" // => hi
+/// body_as_text(body_bytes([U8]{255})) == .Err(.UnsupportedEncoding) // => true
+/// ```
 body_as_text: fn(body: Body) -> String HTTPError! { body_text_of(body_as_bytes(body))! }
 
-// The bytes a body holds; for a body still on its connection, the bytes
-// read from it so far.
+/// The bytes a body holds; for a body still on its connection, the bytes
+/// read from it so far; none for a body made from a file reader.
+///
+/// ```jet
+/// body_as_bytes(body_text("hi")).len() // => 2
+/// ```
 body_as_bytes: fn(body: Body) -> [U8] {
     if body.stream.live == .Val(cell) { return provider.live_seen(cell) }
     body.stream.held.copy()
 }
 
+/// The body's length in bytes.
+///
+/// ```jet
+/// body_len(body_text("hello")) // => 5
+/// ```
 body_len: fn(body: Body) -> Int { body_as_bytes(body).len() }
 
-// All of a body's bytes, reading a body still on its connection to its end.
+// All of a body's bytes, reading a body still on its connection, or made
+// from a file reader, to its end.
 priv body_all: fn(body: Body) -[Net, State]> [U8] HTTPError! {
     if body.stream.live == .Val(cell) { return provider.live_kept(cell, C_MAX_CONSUME_BYTES)! }
+    if body.stream.feed == .Val(cell) {
+        _: provider.feed_claim(cell) !! return Err(err)
+        return provider.feed_all(cell, C_MAX_CONSUME_BYTES)!
+    }
     Ok(body.stream.held.copy())
 }
 
-// The one reason-phrase table: the server's status lines, its own error
-// pages and its read-error replies all take their reason text from here. A
-// code the table does not register has an empty reason (RFC 9112 4).
+/// The one reason-phrase table: the server's status lines, its own error
+/// pages and its read-error replies all take their reason text from here. A
+/// code the table does not register has an empty reason (RFC 9112 4).
+///
+/// ```jet
+/// reason_phrase(404) // => Not Found
+/// reason_phrase(299) == "" // => true
+/// ```
 reason_phrase: fn(code: Int) -> String {
     if code == {
         100 -> return "Continue"
@@ -1911,24 +3323,11 @@ reason_phrase: fn(code: Int) -> String {
     }
 }
 
-priv ascii_upper: fn(text: String) -> String {
-    ^out: [U8]{}
-    loop b in text.bytes() {
-        n: Int{b}
-        if n >= 97 && n <= 122 { out.push(U8{n - 32}) } else { out.push(b) }
-    }
-    String.from_bytes(out) !! text.copy()
-}
-
-ascii_lower: fn(text: String) -> String {
-    ^out: [U8]{}
-    loop b in text.bytes() {
-        n: Int{b}
-        if n >= 65 && n <= 90 { out.push(U8{n + 32}) } else { out.push(b) }
-    }
-    String.from_bytes(out) !! text.copy()
-}
-
+/// `text` without leading and trailing spaces, tabs, CRs and LFs.
+///
+/// ```jet
+/// trim("  hi\t") == "hi" // => true
+/// ```
 trim: fn(text: String) -> String {
     raw: text.bytes()
     ^start: 0
@@ -1945,17 +3344,35 @@ trim: fn(text: String) -> String {
     String.from_bytes(slice_b(raw, start, end)) !! panic("core.http.http.trim: Core-built text is not UTF-8: {err:Debug}")
 }
 
+/// Send a GET to `url`; a URL that is not absolute http or https is
+/// InvalidURL.
+///
+/// ```jet
+/// get("not a url") == .Err(.InvalidURL) // => true
+/// ```
 get: fn(url: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     if !valid_url(url) { return Err(.InvalidURL) }
     provider.get(url)!
 }
 
+/// Send a POST of `body` to `url`; a URL that is not absolute http or https
+/// is InvalidURL.
+///
+/// ```jet
+/// post("not a url", "hi") == .Err(.InvalidURL) // => true
+/// ```
 post: fn(url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     if !valid_url(url) { return Err(.InvalidURL) }
     if body.bytes().len() > C_MAX_BODY_BYTES { return Err(.BodyTooLarge{limit: C_MAX_BODY_BYTES}) }
     provider.post(url, body)!
 }
 
+/// Send a PUT of `body` to `url`; a URL that is not absolute http or https
+/// is InvalidURL.
+///
+/// ```jet
+/// put("not a url", "hi") == .Err(.InvalidURL) // => true
+/// ```
 put: fn(url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     if !valid_url(url) { return Err(.InvalidURL) }
     if body.bytes().len() > C_MAX_BODY_BYTES { return Err(.BodyTooLarge{limit: C_MAX_BODY_BYTES}) }
@@ -1963,6 +3380,12 @@ put: fn(url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]>
     send_request(req.__with_body(body))!
 }
 
+/// Send a PATCH of `body` to `url`; a URL that is not absolute http or https
+/// is InvalidURL.
+///
+/// ```jet
+/// patch("not a url", "hi") == .Err(.InvalidURL) // => true
+/// ```
 patch: fn(url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     if !valid_url(url) { return Err(.InvalidURL) }
     if body.bytes().len() > C_MAX_BODY_BYTES { return Err(.BodyTooLarge{limit: C_MAX_BODY_BYTES}) }
@@ -1970,18 +3393,37 @@ patch: fn(url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State
     send_request(req.__with_body(body))!
 }
 
+/// Send a DELETE to `url`; a URL that is not absolute http or https is
+/// InvalidURL.
+///
+/// ```jet
+/// delete("not a url") == .Err(.InvalidURL) // => true
+/// ```
 delete: fn(url: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     if !valid_url(url) { return Err(.InvalidURL) }
     req: core.http.client.request("DELETE", url)
     send_request(req)!
 }
 
+/// Send a HEAD to `url`; a URL that is not absolute http or https is
+/// InvalidURL.
+///
+/// ```jet
+/// head("not a url") == .Err(.InvalidURL) // => true
+/// ```
 head: fn(url: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     if !valid_url(url) { return Err(.InvalidURL) }
     req: core.http.client.request("HEAD", url)
     send_request(req)!
 }
 
+/// Send `method` to `url` with `body` and the `name: value` lines
+/// `header_lines`; each part is checked before anything is sent.
+///
+/// ```jet
+/// exchange("BAD METHOD", "http://localhost/", "", [String]{}) == .Err(.InvalidMethod) // => true
+/// exchange("POST", "http://localhost/", "", [String]{"bad line"}) == .Err(.InvalidHeader) // => true
+/// ```
 exchange: fn(method: String, url: String, body: String, header_lines: [String]) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     if !valid_method_token(method) { return Err(.InvalidMethod) }
     if !valid_url(url) { return Err(.InvalidURL) }
@@ -1993,8 +3435,22 @@ exchange: fn(method: String, url: String, body: String, header_lines: [String]) 
     send_request(request_with(method_parse(method), url, parsed, body_text(body)))!
 }
 
+/// Send `req` through the client.
+///
+/// ```jet
+/// send_request(parse("GET / HTTP/1.1\nHost: localhost").timeout(Duration{ns: -1})) == .Err(.Timeout(_)) // => true
+/// ```
 send_request: fn(req: HTTPRequest) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! { provider.send(req)! }
 
+/// The HTTP/1.x response message `raw`, strictly: CRLF line ends, a valid
+/// status line, fields and a body its framing agrees with.
+///
+/// ```jet
+/// resp: parse_response("http://localhost/", "HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\nok".bytes()) !! panic("{err}")
+/// resp.status() // => 201
+/// resp.text() !! "" // => ok
+/// parse_response("http://localhost/", "HTTP/1.1 20 OK\r\n\r\n".bytes()) == .Err(.InvalidStatus) // => true
+/// ```
 parse_response: fn(url: String, raw: [U8]) -> HTTPResponse HTTPError! {
     split: find_double_crlf(raw)
     if split < 0 { return Err(.InvalidFraming) }
@@ -2025,12 +3481,19 @@ parse_response: fn(url: String, raw: [U8]) -> HTTPResponse HTTPError! {
     }
     decoded_body: String.from_bytes(body_raw) !! return Err(.UnsupportedEncoding)
     ^parsed_response: text_response(parsed_status.code, decoded_body)
-    loop field in h.fields {
-        parsed_response = parsed_response.__with_header(field.name, field.value)
-    }
+    // The head parser checked every field.
+    loop field in h.fields { parsed_response.headers.fields.push(field.copy()) }
     Ok(parsed_response)
 }
 
+/// The HTTP/1.x request message `raw`, strictly: CRLF line ends, a valid
+/// request line, one Host on HTTP/1.1 and a body its framing agrees with.
+///
+/// ```jet
+/// req: parse_request("GET /a?b=1 HTTP/1.1\r\nHost: localhost\r\n\r\n".bytes()) !! panic("{err}")
+/// req.path() // => /a?b=1
+/// parse_request("GET  / HTTP/1.1\r\nHost: localhost\r\n\r\n".bytes()) == .Err(.InvalidMethod) // => true
+/// ```
 parse_request: fn(raw: [U8]) -> HTTPRequest HTTPError! {
     split: find_double_crlf(raw)
     if split < 0 { return Err(.InvalidFraming) }
@@ -2111,6 +3574,12 @@ priv head_headers: fn(parsed_head: head_syntax.ParsedHead) -> Headers {
     h
 }
 
+/// The offset just past the first CRLF CRLF in `raw`, or -1.
+///
+/// ```jet
+/// find_double_crlf("GET / HTTP/1.1\r\n\r\nbody".bytes()) // => 18
+/// find_double_crlf("no break".bytes()) // => -1
+/// ```
 find_double_crlf: fn(raw: [U8]) -> Int {
     if raw.len() < 4 { return -1 }
     ^i: 0
@@ -2128,6 +3597,13 @@ priv header_text_end: fn(raw: [U8], split: Int) -> Int {
     split - 2
 }
 
+/// Whether every CR and LF in the first `end` bytes of `raw` is part of a
+/// CRLF pair.
+///
+/// ```jet
+/// strict_crlf("a\r\nb".bytes(), 4) // => true
+/// strict_crlf("a\nb".bytes(), 3) // => false
+/// ```
 strict_crlf: fn(raw: [U8], end: Int) -> Bool {
     ^i: 0
     loop i < end {
@@ -2161,8 +3637,20 @@ QueryPair: struct {
     value: String,
 }
 
+/// No query fields.
+///
+/// ```jet
+/// query().pairs.len() // => 0
+/// ```
 query: fn() -> Query { Query{pairs: [QueryPair]{}} }
 
+/// The first value of field `key`.
+///
+/// ```jet
+/// q: query_decode("a=1&b=2")
+/// query_get(q, "b") ?? "" // => 2
+/// query_get(q, "c") == None // => true
+/// ```
 query_get: fn(q: Query, key: String) -> String? {
     loop p in q.pairs {
         if p.key == key { return Val(p.value.copy()) }
@@ -2170,6 +3658,11 @@ query_get: fn(q: Query, key: String) -> String? {
     None
 }
 
+/// Every value of field `key`, in order.
+///
+/// ```jet
+/// query_all(query_decode("tag=x&tag=y"), "tag").join(",") // => x,y
+/// ```
 query_all: fn(q: Query, key: String) -> [String] {
     ^out: [String]{}
     loop p in q.pairs {
@@ -2178,6 +3671,12 @@ query_all: fn(q: Query, key: String) -> [String] {
     out
 }
 
+/// The fields with every one called `key` replaced by one `key=value` where
+/// the first stood.
+///
+/// ```jet
+/// query_encode(query_set(query_decode("a=1&a=2&b=3"), "a", "9")) // => a=9&b=3
+/// ```
 query_set: fn(q: Query, key: String, value: String) -> Query {
     ^pairs: [QueryPair]{}
     ^replaced: false
@@ -2193,6 +3692,12 @@ query_set: fn(q: Query, key: String, value: String) -> Query {
     Query{pairs: pairs}
 }
 
+/// The fields as `key=value` pairs joined by `&`, each percent-encoded with
+/// a space as `+`; past 1 MiB the text is empty.
+///
+/// ```jet
+/// query_encode(query_set(query_set(query(), "name", "Ada L"), "x", "a/b")) // => name=Ada+L&x=a%2Fb
+/// ```
 query_encode: fn(q: Query) -> String {
     ^s: ""
     ^first: true
@@ -2231,6 +3736,12 @@ FormDecodeError: enum {
     TooLarge,
 
     impl Display {
+        /// The refusal as a client may be shown it.
+        ///
+        /// ```jet
+        /// shown: fn(e: FormDecodeError) -> String { e.display() }
+        /// shown(FormDecodeError.Escape) // => Invalid form encoding.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .Escape -> "Invalid form encoding."
@@ -2241,6 +3752,12 @@ FormDecodeError: enum {
     }
 
     impl Debug {
+        /// The refusal with its cause, for logs.
+        ///
+        /// ```jet
+        /// traced: fn(e: FormDecodeError) -> String { e.debug() }
+        /// traced(FormDecodeError.UTF8) // => form decode failed: decoded bytes are not valid UTF-8
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .Escape -> "form decode failed: invalid percent-escape sequence"
@@ -2252,6 +3769,12 @@ FormDecodeError: enum {
 
     // The same input never decodes on a second try.
     impl Transient {
+        /// Never: the same input never decodes on a second try.
+        ///
+        /// ```jet
+        /// may_clear: fn(e: FormDecodeError) -> Bool { e.transient() }
+        /// may_clear(FormDecodeError.TooLarge) // => false
+        /// ```
         transient: fn(self) -[]> Bool { false }
     }
 }
@@ -2335,13 +3858,19 @@ priv utf8_replacing: fn(bytes: [U8]) -> String {
         if lead >= 194 && lead <= 223 { width = 2 }
         if lead >= 224 && lead <= 239 {
             width = 3
-            if lead == 224 { low = 160 }
-            if lead == 237 { high = 159 }
+            if lead == {
+                224 -> low = 160
+                237 -> high = 159
+                else -> {}
+            }
         }
         if lead >= 240 && lead <= 244 {
             width = 4
-            if lead == 240 { low = 144 }
-            if lead == 244 { high = 143 }
+            if lead == {
+                240 -> low = 144
+                244 -> high = 143
+                else -> {}
+            }
         }
         ^good: 1
         loop good < width && at + good < bytes.len() {
@@ -2362,28 +3891,65 @@ priv utf8_replacing: fn(bytes: [U8]) -> String {
     String.from_bytes(out) !! panic("core.http.http.utf8_replacing: Core-built text is not UTF-8: {err:Debug}")
 }
 
-// One form value, tolerant: never fails.
+/// One form value, tolerant: never fails.
+///
+/// ```jet
+/// form_component_decode("a+b%41%QZ") // => a bA%QZ
+/// ```
 form_component_decode: fn(text: String) -> String {
     raw: text.bytes()
     form_scan(raw, 0, raw.len(), FormPolicy.Tolerant) !! panic("core.http.form_component_decode: tolerant form decoding failed: {err:Debug}")
 }
 
-// One form value, strict: Escape or UTF8 instead of replacing.
+/// One form value, strict: Escape or UTF8 instead of replacing.
+///
+/// ```jet
+/// form_component_decode_strict("x%20y") !! "" // => x y
+/// form_component_decode_strict("%QZ") == .Err(.Escape) // => true
+/// ```
 form_component_decode_strict: fn(text: String) -> String FormDecodeError! {
     raw: text.bytes()
     form_scan(raw, 0, raw.len(), FormPolicy.Strict)!
 }
 
+/// The fields of a query, tolerantly: one leading `?` is stripped, `+` is a
+/// space and a broken escape stays as written.
+///
+/// ```jet
+/// query_get(query_decode("?q=jet+lang"), "q") ?? "" // => jet lang
+/// ```
 query_decode: fn(text: String) -> Query { form_split(text, FormPolicy.Tolerant) !! query() }
 
+/// The fields of a query, strictly: a broken escape is Escape and bytes that
+/// are not UTF-8 are UTF8.
+///
+/// ```jet
+/// query_decode_strict("q=%FF") == .Err(.UTF8) // => true
+/// query_get(query_decode_strict("q=%41") !! query(), "q") ?? "" // => A
+/// ```
 query_decode_strict: fn(text: String) -> Query FormDecodeError! {
     form_split(text, FormPolicy.Strict)!
 }
 
+/// The fields as application/x-www-form-urlencoded text.
+///
+/// ```jet
+/// form_encode(query_set(query(), "msg", "hi there")) // => msg=hi+there
+/// ```
 form_encode: fn(q: Query) -> String { query_encode(q) }
 
+/// The fields of application/x-www-form-urlencoded text, tolerantly.
+///
+/// ```jet
+/// query_get(form_decode("name=Ada&lang=jet"), "lang") ?? "" // => jet
+/// ```
 form_decode: fn(text: String) -> Query { query_decode(text) }
 
+/// The fields of application/x-www-form-urlencoded text, strictly.
+///
+/// ```jet
+/// form_decode_strict("a=%4") == .Err(.Escape) // => true
+/// ```
 form_decode_strict: fn(text: String) -> Query FormDecodeError! { query_decode_strict(text)! }
 
 #Test("form components decode once, tolerant by WHATWG replacement or strict by refusal") {
@@ -2439,6 +4005,40 @@ form_decode_strict: fn(text: String) -> Query FormDecodeError! { query_decode_st
     sent: request_with(Method.Post, "http://example/", headers(), body_bytes([U8]{255, 0}))
     assert_eq(body_as_bytes(sent.body), [U8]{255, 0})
     assert_eq(body_as_bytes(response_ok(body_bytes([U8]{255, 0})).body), [U8]{255, 0})
+}
+
+#Test("a body made from a file reader is read once as it is taken, whole or in pieces, and a reader that ends short fails the read") {
+    dir: core.files.mkdtemp("jet-http-body") !! panic("temp dir: {err:Debug}")
+    path: "{dir}/body"
+    core.files.write(path, "hello, reader") !! panic("write: {err:Debug}")
+    whole: body_reader(core.files.open(path) !! panic("open: {err:Debug}")) !! panic("reader: {err:Debug}")
+    assert_eq(whole.text(1024) !! panic("text: {err:Debug}"), "hello, reader")
+    assert(whole.bytes(1024) == .Err(.BodyConsumed))
+    piecewise: body_reader_sized(core.files.open(path) !! panic("open: {err:Debug}"), 5) !! panic("reader: {err:Debug}")
+    ^pieces: [String]{}
+    loop chunk in piecewise.chunks(2) {
+        pieces.push(String.from_bytes(chunk !! panic("chunk: {err:Debug}")) !! panic("the piece is not UTF-8"))
+    }
+    assert_eq(pieces, [String]{"he", "ll", "o"})
+    ^again: 0
+    loop chunk in piecewise.chunks(2) {
+        assert(chunk == .Err(.BodyConsumed))
+        again += 1
+    }
+    assert_eq(again, 1)
+    copied: body_reader(core.files.open(path) !! panic("open: {err:Debug}")) !! panic("reader: {err:Debug}")
+    out: core.files.create("{dir}/copy") !! panic("create: {err:Debug}")
+    assert_eq(copied.copy_to(out) !! panic("copy: {err:Debug}"), 13)
+    assert_eq(core.files.read("{dir}/copy") !! panic("read: {err:Debug}"), "hello, reader")
+    large: body_reader(core.files.open(path) !! panic("open: {err:Debug}")) !! panic("reader: {err:Debug}")
+    assert(large.bytes(4) == .Err(.BodyTooLarge(_)))
+    short: body_reader_sized(core.files.open(path) !! panic("open: {err:Debug}"), 64) !! panic("reader: {err:Debug}")
+    assert(short.bytes(1024) == .Err(.InvalidFraming))
+    assert(body_reader_sized(core.files.open(path) !! panic("open: {err:Debug}"), -1) == .Err(.InvalidFraming))
+    // A request's own reads take held bodies only.
+    sent: request_with(Method.Post, "http://example/", headers(), body_reader(core.files.open(path) !! panic("open: {err:Debug}")) !! panic("reader: {err:Debug}"))
+    assert(sent.text() == .Err(.Policy(_)))
+    core.files.remove_all(dir) !! ()
 }
 
 #Test("HTTP heads read through their grammars into words and fields, and a malformed head fails on its start line or a field line") {
@@ -2502,10 +4102,22 @@ form_decode_strict: fn(text: String) -> Query FormDecodeError! { query_decode_st
     assert(!headers_lines_valid([String]{"Host a"}))
 }
 
+/// A cookie `name=value` with path `/`, SameSite Lax and no other
+/// attributes.
+///
+/// ```jet
+/// cookie("id", "7").path // => /
+/// ```
 cookie: fn(name: String, value: String) -> Cookie {
     Cookie{name: name.copy(), value: value.copy(), domain: "", path: "/", secure: false, http_only: false, same_site: "Lax", max_age: -1}
 }
 
+/// The cookie as a Set-Cookie value; "" when a part is not valid there.
+///
+/// ```jet
+/// cookie_encode(cookie("id", "7")) // => id=7; Path=/; SameSite=Lax
+/// cookie_encode(cookie("bad name", "7")) == "" // => true
+/// ```
 cookie_encode: fn(c: Cookie) -> String {
     if !valid_cookie_token(c.name) || !valid_cookie_value(c.value) { return "" }
     ^s: "{c.name}={c.value}"
@@ -2527,6 +4139,14 @@ cookie_encode: fn(c: Cookie) -> String {
     s
 }
 
+/// The cookies of a Cookie or Set-Cookie value; attributes after the first
+/// pair and invalid pairs are skipped.
+///
+/// ```jet
+/// jar: cookies_parse("id=7; theme=dark")
+/// jar.len() // => 2
+/// jar[1].value // => dark
+/// ```
 cookies_parse: fn(header: String) -> [Cookie] {
     ^out: [Cookie]{}
     raw: header.bytes()
@@ -2541,7 +4161,7 @@ cookies_parse: fn(header: String) -> [Cookie] {
             if eq > 0 {
                 n: trim(slice_str(piece, 0, eq))
                 v: trim(slice_str(piece, eq + 1, piece.bytes().len()))
-                lower: ascii_lower(n)
+                lower: n.to_ascii_lower()
                 if first || (lower != "domain" && lower != "path" && lower != "max-age" && lower != "expires" && lower != "secure" && lower != "httponly" && lower != "samesite") {
                     if valid_cookie_token(n) && valid_cookie_value(v) { out.push(cookie(n, v)) }
                 }
@@ -2554,21 +4174,44 @@ cookies_parse: fn(header: String) -> [Cookie] {
     out
 }
 
+/// The Authorization value for HTTP Basic credentials.
+///
+/// ```jet
+/// basic_auth("ada", "pw") // => Basic YWRhOnB3
+/// ```
 basic_auth: fn(user: String, password: String) -> String {
     credentials: "{user}:{password}"
     "Basic {base64_encode(credentials.bytes())}"
 }
 
+/// The Authorization value for a bearer token.
+///
+/// ```jet
+/// bearer_auth("t0k") // => Bearer t0k
+/// ```
 bearer_auth: fn(token: String) -> String { "Bearer {token}" }
 
-with_header: fn(req: HTTPRequest, name: String, value: String) -> HTTPRequest {
-    if !valid_header_name(name) || has_ctl(value.bytes()) { return req.copy() }
-    req.__with_header(name, value)
-}
+/// The request with field `name: value` added.
+///
+/// ```jet
+/// req: parse("GET / HTTP/1.1\nHost: localhost")
+/// with_header(req, "X-Trace", "abc").header("x-trace") ?? "" // => abc
+/// ```
+with_header: fn(req: HTTPRequest, name: HeaderName, value: HeaderValue) -> HTTPRequest { req.__with_header(name, value) }
 
-// The body as given: a byte body stays bytes.
+/// The request with `body`; a byte body stays bytes.
+///
+/// ```jet
+/// with_body(parse("POST / HTTP/1.1\nHost: localhost"), body_text("hi")).text() !! "" // => hi
+/// ```
 with_body: fn(req: HTTPRequest, body: Body) -> HTTPRequest { req.__with_body_value(body) }
 
+/// `url` with the encoded fields of `q` added to its query, before any
+/// fragment.
+///
+/// ```jet
+/// with_query("http://localhost/search#top", query_set(query(), "q", "jet")) // => http://localhost/search?q=jet#top
+/// ```
 with_query: fn(url: String, q: Query) -> String {
     enc: query_encode(q)
     if enc.bytes().len() == 0 { return url.copy() }
@@ -2579,6 +4222,12 @@ with_query: fn(url: String, q: Query) -> String {
     "{base}{sep}{enc}{suffix}"
 }
 
+/// The class of `s`: informational, success, redirect, client_error,
+/// server_error or unknown.
+///
+/// ```jet
+/// status_class(status_not_found()) // => client_error
+/// ```
 status_class: fn(s: Status) -> String {
     if is_informational(s) { return "informational" }
     if is_success(s) { return "success" }
@@ -2588,27 +4237,67 @@ status_class: fn(s: Status) -> String {
     "unknown"
 }
 
+/// A client request of `method` to `url` with fields `h` and `body`.
+///
+/// ```jet
+/// req: request_with(Method.Post, "http://localhost/items", headers(), body_text("hi"))
+/// req.method() // => POST
+/// req.path() // => /items
+/// ```
 request_with: fn(method: Method, url: String, h: Headers, body: Body) -> HTTPRequest {
     ^req: core.http.client.request(method_text(method), url)
-    loop f in h.fields { req = req.__with_header(f.name, f.value) }
+    // Each field converts here; one that is not a field fails the send with
+    // InvalidHeader.
+    loop f in h.fields {
+        if valid_header_name(f.name) && client_header_value(f.value) {
+            req.headers.fields.push(f.copy())
+        } else { req.__header_error = Val(HTTPError.InvalidHeader) }
+    }
     with_body(req, body)
 }
 
+/// A 200 response with `body` and no fields.
+///
+/// ```jet
+/// response_ok(body_text("done")).status() // => 200
+/// ```
 response_ok: fn(body: Body) -> HTTPResponse {
     fields: headers()
     make_response(200, body.copy(), fields)
 }
 
+/// One Content-Type field for UTF-8 JSON.
+///
+/// ```jet
+/// headers_get(response_json_headers(), "content-type") ?? "" // => application/json; charset=utf-8
+/// ```
 response_json_headers: fn() -> Headers {
     headers_set(headers(), "content-type", "application/json; charset=utf-8")
 }
 
+/// One Content-Type field for UTF-8 plain text.
+///
+/// ```jet
+/// headers_get(response_text_headers(), "content-type") ?? "" // => text/plain; charset=utf-8
+/// ```
 response_text_headers: fn() -> Headers {
     headers_set(headers(), "content-type", "text/plain; charset=utf-8")
 }
 
+/// Whether a field is called `name`, in any letter case.
+///
+/// ```jet
+/// has_header(response_text_headers(), "Content-Type") // => true
+/// ```
 has_header: fn(h: Headers, name: String) -> Bool { headers_get(h, name) != None }
 
+/// The Content-Length the fields agree on, or -1 when none or they
+/// disagree.
+///
+/// ```jet
+/// content_length(headers_set(headers(), "Content-Length", "42")) // => 42
+/// content_length(headers()) // => -1
+/// ```
 content_length: fn(h: Headers) -> Int {
     values: headers_all(h, "content-length")
     if values.len() == 0 { return -1 }
@@ -2679,6 +4368,12 @@ priv response_forbids_content_length: fn(code: Int) -> Bool {
 
 priv valid_method_token: fn(method: String) -> Bool { valid_method(method) }
 
+/// Whether `method` is an RFC 9110 method token.
+///
+/// ```jet
+/// valid_method("PURGE") // => true
+/// valid_method("GE T") // => false
+/// ```
 valid_method: fn(method: String) -> Bool {
     raw: method.bytes()
     if raw.len() == 0 { return false }
@@ -2688,6 +4383,12 @@ valid_method: fn(method: String) -> Bool {
     true
 }
 
+/// Whether `target` is an origin-form request target or `*`.
+///
+/// ```jet
+/// valid_target("/items?id=1") // => true
+/// valid_target("items") // => false
+/// ```
 valid_target: fn(target: String) -> Bool {
     raw: target.bytes()
     if raw.len() == 0 { return false }
@@ -2738,7 +4439,7 @@ priv has_ambiguous_framing: fn(h: Headers) -> Bool {
 priv has_unsupported_encoding: fn(h: Headers) -> Bool {
     if has_header(h, "transfer-encoding") { return true }
     loop value in headers_all(h, "content-encoding") {
-        encoding: ascii_lower(trim(value))
+        encoding: trim(value).to_ascii_lower()
         if encoding != "identity" { return true }
     }
     false
@@ -2771,6 +4472,12 @@ priv headers_lines_valid: fn(lines: [String]) -> Bool {
     true
 }
 
+/// Whether `name` is an RFC 9110 field-name token.
+///
+/// ```jet
+/// valid_header_name("X-Trace") // => true
+/// valid_header_name("X Trace") // => false
+/// ```
 valid_header_name: fn(name: String) -> Bool {
     raw: name.bytes()
     if raw.len() == 0 { return false }
@@ -2780,6 +4487,12 @@ valid_header_name: fn(name: String) -> Bool {
     true
 }
 
+/// Whether `bytes` hold a control byte other than HTAB.
+///
+/// ```jet
+/// has_ctl("a\tb".bytes()) // => false
+/// has_ctl("a\nb".bytes()) // => true
+/// ```
 has_ctl: fn(bytes: [U8]) -> Bool {
     loop b in bytes {
         n: Int{b}
@@ -2817,6 +4530,13 @@ priv valid_cookie_attribute: fn(value: String) -> Bool {
     true
 }
 
+/// The decimal digits `text` as a number; None for an empty text, any other
+/// byte or more than ten digits.
+///
+/// ```jet
+/// parse_decimal("042") ?? -1 // => 42
+/// parse_decimal("4x") == None // => true
+/// ```
 parse_decimal: fn(text: String) -> Int? {
     raw: text.bytes()
     if raw.len() == 0 || raw.len() > 10 { return None }
@@ -2835,9 +4555,11 @@ priv percent_encode: fn(text: String) -> String {
         n: Int{b}
         unreserved: (n >= 48 && n <= 57) || (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || n == 45 || n == 46 || n == 95 || n == 126
         if unreserved { out.push(b) } else if n == 32 { out.push(U8{43}) } else {
+            hi: n /% 16
+            lo: n %% 16
             out.push(U8{37})
-            out.push(hex_digit(n /% 16))
-            out.push(hex_digit(n %% 16))
+            out.push(if hi < 10 { U8{48 + hi} } else { U8{55 + hi} })
+            out.push(if lo < 10 { U8{48 + lo} } else { U8{55 + lo} })
         }
     }
     String.from_bytes(out) !! text.copy()
@@ -2865,11 +4587,12 @@ priv base64_encode: fn(bytes: [U8]) -> String {
     String.from_bytes(out) !! panic("core.http.http.base64_encode: Core-built text is not UTF-8: {err:Debug}")
 }
 
-priv hex_digit: fn(n: Int) -> U8 {
-    if n < 10 { return U8{48 + n} }
-    U8{65 + n - 10}
-}
-
+/// The value of one hexadecimal digit byte, or -1.
+///
+/// ```jet
+/// from_hex(U8{102}) // => 15
+/// from_hex(U8{103}) // => -1
+/// ```
 from_hex: fn(b: U8) -> Int {
     n: Int{b}
     if n >= 48 && n <= 57 { return n - 48 }
@@ -2878,6 +4601,11 @@ from_hex: fn(b: U8) -> Int {
     return -1
 }
 
+/// The first index of byte `code` in `text`, or -1.
+///
+/// ```jet
+/// index_byte("a=b".bytes(), 61) // => 1
+/// ```
 index_byte: fn(text: [U8], code: Int) -> Int {
     loop i in 0..<text.len() {
         if (Int{text[i]}) == code { return i }
@@ -2885,6 +4613,12 @@ index_byte: fn(text: [U8], code: Int) -> Int {
     -1
 }
 
+/// The first byte index of byte `code` in `text`, or -1.
+///
+/// ```jet
+/// index_byte_str("a=b", 61) // => 1
+/// index_byte_str("ab", 61) // => -1
+/// ```
 index_byte_str: fn(text: String, code: Int) -> Int { index_byte(text.bytes(), code) }
 
 priv last_index: fn(raw: [U8], code: Int) -> Int {
@@ -2924,3 +4658,280 @@ priv slice_str: fn(text: String, start: Int, end: Int) -> String {
 }
 
 priv slice_b: fn(raw: [U8], start: Int, end: Int) -> [U8] { raw.slice(start, end) }
+
+// ---- Call-site lowering for HTTPRouter.mount([prefix,] service) ----
+
+priv HTTPMountRecord: struct {
+    #Recorded
+    mount: fn<S>(self, _service: S) {}
+}
+
+priv HTTPMountArityError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E0104",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv HTTPMountError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E2805",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv HTTPMountCustomMethodError: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E2808",
+        what: fn(self) -> String { self.what_text.copy() }
+        why: fn(self) -> String { self.why_text.copy() }
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv http_mount_prefix_trim: fn(text: String) -> String {
+    ^end: text.len()
+    loop end > 0 && text.slice(end - 1, end) == "/" { end -= 1 }
+    text.slice(0, end)
+}
+
+priv http_mount_unquote: fn(raw: String) -> String? {
+    trimmed: raw.trim()
+    if trimmed.len() >= 2 && trimmed.starts_with("\"") && trimmed.ends_with("\"") {
+        return Val(trimmed.slice(1, trimmed.len() - 1))
+    }
+    None
+}
+
+priv http_mount_verb: fn(marker: MarkerInfo) -> String? {
+    leaf: if marker.name.cut_last(".") == .Val(p) { p.after.to_lower() } else { marker.name.to_lower() }
+    is_verb: leaf == "get" || leaf == "post" || leaf == "put" || leaf == "patch" || leaf == "delete" || leaf == "head" || leaf == "options" || leaf == "custom"
+    if !is_verb { return None }
+    if marker.identity != "" && !marker.identity.starts_with("core.http.server.") { return None }
+    Val(leaf)
+}
+
+priv http_mount_is_ws: fn(marker: MarkerInfo) -> Bool {
+    leaf: if marker.name.cut_last(".") == .Val(p) { p.after } else { marker.name.copy() }
+    if leaf != "WebSocket" { return false }
+    marker.identity == "" || marker.identity == "core.http.server.WebSocket"
+}
+
+priv http_mount_forwarding_lambda: fn(method: MethodInfo) -> Code {
+    mname: method.name.copy()
+    if method.signature.params.len() <= 1 {
+        return #code { fn() { __svc.#{mname}() } }
+    }
+    ^param_parts: [String]{}
+    ^arg_refs: [Code]{}
+    loop idx in 1..<method.signature.params.len() {
+        p: method.signature.params[idx]
+        param_parts.push("{p.name}: {p.type.name}")
+        pname: p.name.copy()
+        arg_refs.push(#code { __ident(#{pname}) })
+    }
+    params_text: param_parts.join(", ")
+    #code { fn(#{params_text}) { __svc.#{mname}(#{arg_refs}) } }
+}
+
+priv HTTPStaticMountFinding: enum {
+    Arity(HTTPMountArityError),
+    Mount(diag: HTTPMountError, at: CompilerArg?),
+    CustomMethod(HTTPMountCustomMethodError),
+}
+
+priv http_static_routes_check_mount: fn(call: CompilerCall) -> HTTPStaticMountFinding? {
+    if call.args.len() != 1 && call.args.len() != 2 {
+        return Val(.Arity(HTTPMountArityError{
+            what_text: "`mount` expects 1 or 2 arguments, got {call.args.len()}",
+            why_text: "`mount(service)` or `mount(prefix, service)` registers routes from one struct value",
+            fix_text: "pass a struct value, optionally preceded by a static String prefix",
+        }))
+    }
+    ^prefix: ""
+    if call.args.len() == 2 {
+        prefix_opt: if call.args[0].value == .Val(.Text(text)) { Val(text.copy()) } else { None }
+        raw_prefix: prefix_opt ?? {
+            return Val(.Mount{
+                diag: HTTPMountError{
+                    what_text: "app.mount prefix must be a static String",
+                    why_text: "a mounted struct's routes are fully checked while building, prefix included",
+                    fix_text: "use a literal or compile-time String constant",
+                },
+                at: Val(call.args[0].copy()),
+            })
+        }
+        prefix = http_mount_prefix_trim(raw_prefix)
+    }
+    svc_arg: call.args[call.args.len() - 1]
+    info: svc_arg.type.type_info() ?? {
+        return Val(.Mount{
+            diag: HTTPMountError{
+                what_text: "app.mount needs an ordinary struct, not `{svc_arg.type.name}`",
+                why_text: "only the explicitly mounted struct's tagged methods contribute routes",
+                fix_text: "pass a struct value with #Server.Get or another core.http.server verb marker",
+            },
+            at: Val(svc_arg.copy()),
+        })
+    }
+    if svc_arg.type.kind != .Struct {
+        return Val(.Mount{
+            diag: HTTPMountError{
+                what_text: "app.mount needs an ordinary struct, not `{svc_arg.type.name}`",
+                why_text: "only the explicitly mounted struct's tagged methods contribute routes",
+                fix_text: "pass a struct value with #Server.Get or another core.http.server verb marker",
+            },
+            at: Val(svc_arg.copy()),
+        })
+    }
+    loop method in info.methods {
+        loop marker in method.markers {
+            if http_mount_verb(marker) == .Val(verb) {
+                if method.signature.params.len() == 0 || method.signature.params[0].name != "self" || method.signature.params[0].access != .Read || method.type_params.len() != 0 {
+                    return Val(.Mount{
+                        diag: HTTPMountError{
+                            what_text: "HTTP route method `{method.name}` needs read-only self and a concrete signature",
+                            why_text: "mounted handlers retain shared state and are called on request workers",
+                            fix_text: "write `{method.name}: fn(self, ...)` without method type parameters; use Shared<T> for mutable shared state",
+                        },
+                        at: None,
+                    })
+                }
+                ^margs: [MarkerArgInfo]{}
+                loop marg in marker.args {
+                    if marg.name == "side_adds" { skip }
+                    margs.push(marg.copy())
+                }
+                is_custom: verb == "custom"
+                wanted_margs: if is_custom { 2 } else { 1 }
+                if margs.len() != wanted_margs { skip }
+                if is_custom && http_mount_unquote(margs[0].value_text) == None {
+                    return Val(.CustomMethod(HTTPMountCustomMethodError{
+                        what_text: "`#Server.Custom` route method must be a static String",
+                        why_text: "a marked route is fully checked while building; only `app.custom` takes a run-time method, checked when it registers",
+                        fix_text: "use a literal or compile-time String constant, or register the route with `app.custom`",
+                    }))
+                }
+                if prefix != "" && http_mount_unquote(margs[wanted_margs - 1].value_text) == None {
+                    return Val(.Mount{
+                        diag: HTTPMountError{
+                            what_text: "a route marker under a mount prefix needs a static path",
+                            why_text: "the mounted route's address is the prefix and the marker's path, checked while building",
+                            fix_text: "use a literal or compile-time String constant",
+                        },
+                        at: None,
+                    })
+                }
+            } else if http_mount_is_ws(marker) {
+                if method.signature.params.len() != 3 || method.signature.params[0].name != "self" || method.signature.params[0].access != .Read || method.type_params.len() != 0 {
+                    return Val(.Mount{
+                        diag: HTTPMountError{
+                            what_text: "WebSocket route method `{method.name}` needs read-only self, a request and a socket, and a concrete signature",
+                            why_text: "mounted WebSocket handlers retain shared state and run on connection workers",
+                            fix_text: "write `{method.name}: fn(self, request: HTTPRequest, socket: WsConn)` without method type parameters",
+                        },
+                        at: None,
+                    })
+                }
+                if marker.args.len() == 1 && http_mount_unquote(marker.args[0].value_text) == None {
+                    return Val(.Mount{
+                        diag: HTTPMountError{
+                            what_text: "a `#Server.WebSocket` route path must be a static String",
+                            why_text: "a marked WebSocket route is checked while building",
+                            fix_text: "use a literal or compile-time String constant",
+                        },
+                        at: None,
+                    })
+                }
+            }
+        }
+    }
+    None
+}
+
+priv http_static_routes_lower_mount: fn(call: CompilerCall) -> Code? {
+    if call.args.len() != 1 && call.args.len() != 2 { return None }
+    recv: call.receiver ?? return None
+    recv_expr: recv.expr ?? return None
+    ^prefix: ""
+    if call.args.len() == 2 {
+        raw_prefix: if call.args[0].value == .Val(.Text(text)) { text.copy() } else { return None }
+        prefix = http_mount_prefix_trim(raw_prefix)
+    }
+    svc_arg: call.args[call.args.len() - 1]
+    svc_expr: svc_arg.expr ?? return None
+    if svc_arg.type.kind != .Struct { return None }
+    info: svc_arg.type.type_info() ?? return None
+    ^body: #code {
+        __mux: #{recv_expr}
+        __svc: #{svc_expr}
+        HTTPMountRecord{}.mount(__svc)
+    }
+    loop method in info.methods {
+        loop marker in method.markers {
+            if http_mount_verb(marker) == .Val(verb) {
+                ^margs: [MarkerArgInfo]{}
+                loop marg in marker.args {
+                    if marg.name == "side_adds" { skip }
+                    margs.push(marg.copy())
+                }
+                is_custom: verb == "custom"
+                wanted_margs: if is_custom { 2 } else { 1 }
+                if margs.len() != wanted_margs { skip }
+                handler_code: http_mount_forwarding_lambda(method)
+                path_raw: margs[wanted_margs - 1].value_text.trim()
+                path_code: if prefix != "" {
+                    unq: http_mount_unquote(path_raw) ?? skip
+                    joined: "{prefix}{unq}"
+                    #code { #{joined} }
+                } else {
+                    #code { __ident(#{path_raw}) }
+                }
+                if is_custom {
+                    meth_raw: margs[0].value_text.trim()
+                    meth_code: #code { __ident(#{meth_raw}) }
+                    body = #code {
+                        #{body}
+                        _: __mux.custom(#{meth_code}, #{path_code}, #{handler_code})
+                    }
+                } else {
+                    body = #code {
+                        #{body}
+                        _: __mux.#{verb}(#{path_code}, #{handler_code})
+                    }
+                }
+            } else if http_mount_is_ws(marker) {
+                if marker.args.len() == 1 {
+                    if http_mount_unquote(marker.args[0].value_text) == .Val(ws_path) {
+                        joined: "{prefix}{ws_path}"
+                        handler_code: http_mount_forwarding_lambda(method)
+                        body = #code {
+                            #{body}
+                            _: __mux.websocket(#{joined}, #{handler_code})
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Val(#code {
+        #{body}
+        __mux
+    })
+}

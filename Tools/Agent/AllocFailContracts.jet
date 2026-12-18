@@ -171,10 +171,13 @@ group_end: fn(bytes: [U8], at: Int) -> Int {
     ^end: at
     loop end < bytes.len() {
         code: byte(bytes, end)
-        if code == 40 || code == 91 || code == 123 { depth += 1 }
-        if code == 41 || code == 93 || code == 125 {
-            depth -= 1
-            if depth == 0 { return end + 1 }
+        if code == {
+            40 | 91 | 123 -> depth += 1
+            41 | 93 | 125 -> {
+                depth -= 1
+                if depth == 0 { return end + 1 }
+            }
+            else -> {}
         }
         end += 1
     }
@@ -187,10 +190,13 @@ group_start: fn(bytes: [U8], at: Int) -> Int {
     ^start: at
     loop start >= 0 {
         code: byte(bytes, start)
-        if code == 41 || code == 93 || code == 125 { depth += 1 }
-        if code == 40 || code == 91 || code == 123 {
-            depth -= 1
-            if depth == 0 { return start }
+        if code == {
+            41 | 93 | 125 -> depth += 1
+            40 | 91 | 123 -> {
+                depth -= 1
+                if depth == 0 { return start }
+            }
+            else -> {}
         }
         start -= 1
     }
@@ -252,46 +258,52 @@ code_only: fn(text: String) -> [U8] {
                 blank(^out, start, at)
                 skip
             }
-            if code == 96 {
-                start: at
-                ^fence: 0
-                loop byte(out, at + fence) == 96 { fence += 1 }
-                at += fence
-                loop at < count {
-                    if byte(out, at) != 96 {
-                        at += 1
-                        skip
+            if code == {
+                96 -> {
+                    start: at
+                    ^fence: 0
+                    loop byte(out, at + fence) == 96 { fence += 1 }
+                    at += fence
+                    loop at < count {
+                        if byte(out, at) != 96 {
+                            at += 1
+                            skip
+                        }
+                        ^run: 0
+                        loop byte(out, at + run) == 96 { run += 1 }
+                        at += run
+                        if run == fence { break }
                     }
-                    ^run: 0
-                    loop byte(out, at + run) == 96 { run += 1 }
-                    at += run
-                    if run == fence { break }
+                    blank(^out, start, at)
+                    out[start] = U8{34}
+                    if at - 1 > start && at - 1 < count { out[at - 1] = U8{34} }
+                    skip
                 }
-                blank(^out, start, at)
-                out[start] = U8{34}
-                if at - 1 > start && at - 1 < count { out[at - 1] = U8{34} }
-                skip
-            }
-            if code == 34 {
-                mode = if byte(out, at + 1) == 34 && byte(out, at + 2) == 34 { 2 } else { 1 }
-                at += if mode == 2 { 3 } else { 1 }
-                skip
+                34 -> {
+                    mode = if byte(out, at + 1) == 34 && byte(out, at + 2) == 34 { 2 } else { 1 }
+                    at += if mode == 2 { 3 } else { 1 }
+                    skip
+                }
+                else -> {}
             }
             if code == 39 && byte(out, at + 2) == 39 {
                 blank(^out, at, at + 3)
                 at += 3
                 skip
             }
-            if code == 123 { depth += 1 }
-            if code == 125 {
-                if returns.len() > 0 && depth == depths[depths.len() - 1] {
-                    mode = returns.pop() ?? 0
-                    depth = depths.pop() ?? 0
-                    out[at] = U8{32}
-                    at += 1
-                    skip
+            if code == {
+                123 -> depth += 1
+                125 -> {
+                    if returns.len() > 0 && depth == depths[depths.len() - 1] {
+                        mode = returns.pop() ?? 0
+                        depth = depths.pop() ?? 0
+                        out[at] = U8{32}
+                        at += 1
+                        skip
+                    }
+                    depth -= 1
                 }
-                depth -= 1
+                else -> {}
             }
             at += 1
             skip

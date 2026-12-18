@@ -1,0 +1,57 @@
+// Deliberately no import: free and method calls must reach the Core cursors.
+weighted: fn() -> Int {
+    ^total: 0
+    loop row in zip(z: [2, 4], y: [3, 5].lazy(), x: [1, 6]) {
+        total += row.z * 100 + row.y * 10 + row.x
+    }
+    total
+}
+
+WEIGHTED: #run weighted()
+
+fills: fn() -> {last: Int, word: String, first: Int, middle: Int} {
+    print("fills once")
+    {last: 40, word: "missing", first: 10, middle: 30}
+}
+
+priv guarded_column: fn() -> Iter<Int> {
+    [2, 3].lazy().map(fn(n: Int) -> Int {
+        if n == 3 { panic("pulled a later column after the first ended") }
+        n
+    })
+}
+
+priv one_pair: fn(rows: ^^Iter<{a: Int, b: Int}>) {
+    ^cursor: rows
+    pair: cursor.next() ?? panic("missing zip row")
+    if pair.a != 1 || pair.b != 2 { panic("wrong zip row") }
+    if cursor.next() != None || cursor.next() != None { panic("zip did not stay exhausted") }
+}
+
+run: fn() {
+    print(WEIGHTED)
+    print(weighted())
+    // Method input labels do not rename the row or the per-column fills.
+    one_pair([1].zip(right: [2].lazy()))
+    one_pair(zip([1], [2, 3]).take(1))
+    one_pair([1].lazy().zip_short(right: guarded_column()))
+    one_pair(zip_short([1], guarded_column()))
+    one_pair([1].zip_pad(right: [Int]{}, fills: {b: 2, a: 0}))
+    one_pair(zip_pad(a: [Int]{}, b: [2].lazy(), fills: {b: 0, a: 1}))
+    // The unequal second pull must not happen when the consumer stops early.
+    loop row in [1, 2].zip([3], [4, 5]).take(1) {
+        print("{row.a},{row.b},{row.c}")
+    }
+    loop row in zip_short(z: [8, 9], x: [7], y: [6, 5]) {
+        print("{row.z},{row.x},{row.y}")
+    }
+    // The whole nested prefix disappears before the last column ends.
+    rows: zip_pad(first: [1], word: ["jet"], middle: [3, 4], last: [5, 6, 7], fills: fills())
+    print("before pull")
+    loop row in rows {
+        print("{row.first},{row.word},{row.middle},{row.last}")
+    }
+    loop row in zip_pad([U8]{255}, [2, 3], [Int]{}, fill: 0) {
+        print("{row.a},{row.b},{row.c}")
+    }
+}

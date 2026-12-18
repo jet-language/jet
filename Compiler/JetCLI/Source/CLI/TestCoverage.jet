@@ -8,15 +8,22 @@
 use {
     cli_files: core.files
     jet_environment_names.[ENV_JET_COV_OUT]
-    jet_foundation.[Interner, type_syntax, FnBody, TTestFact, Type, name_find, name_intern, name_table_sized, type_name, type_unqualified_nominals]
-    jet_ir.[IRCoverage, ir_coverage, ir_coverage_put]
+    foundation: jet_foundation.common
+    shared3: jet_ir.shared3
+}
+use {
+    build_tests: jet_ir.build_tests
+    names: jet_foundation.names
+    status
+    test_artifacts: jet_foundation.test_artifacts
+    types: jet_foundation.types
 }
 
-JET_CLI_COVERAGE_ENV: ENV_JET_COV_OUT
+COVERAGE_ENV: ENV_JET_COV_OUT
 
 // A coverable function: its checked key, its report name (`Type.method` for
 // a method) and the line its declaration starts on.
-JetCLICoverageFunction: struct {
+CoverageFunction: struct {
     key: String,
     name: String,
     line: Int,
@@ -25,45 +32,45 @@ JetCLICoverageFunction: struct {
 // The functions of `file` the report measures, by line: its own functions
 // and methods, none synthetic, none a #Test or an output check
 // (`harnessed`, checked keys), and not `run`.
-jet_cli_coverage_functions: fn(interner: Interner, file: String, functions: [FnBody], tests: [TTestFact], harnessed: [String]) -> [JetCLICoverageFunction] {
-    ^excluded: name_table_sized(functions.len())
-    loop test in tests { ^_: name_intern(^excluded, test.function.key) }
-    loop key in harnessed { ^_: name_intern(^excluded, key) }
-    ^out: [JetCLICoverageFunction]{}
+coverage_functions: fn(interner: foundation.Interner, file: String, functions: [foundation.FnBody], tests: [test_artifacts.TTestFact], harnessed: [String]) -> [CoverageFunction] {
+    ^excluded: names.name_table_sized(functions.len())
+    loop test in tests { ^_: names.name_intern(^excluded, test.function.key) }
+    loop key in harnessed { ^_: names.name_intern(^excluded, key) }
+    ^out: [CoverageFunction]{}
     loop function in functions {
-        if function.synthetic || function.source_file != file || function.name == "run" || name_find(excluded, function.key) != None {
+        if function.synthetic || function.source_file != file || function.name == "run" || names.name_find(excluded, function.key) != None {
             skip
         }
         name: if function.kind == {
             .TopLevel -> function.name.copy()
-            .Method(_, owner) -> "{jet_cli_coverage_owner(type_syntax(interner, owner))}.{function.name}"
-            .TraitMethod(_, _, owner, _, _) -> "{jet_cli_coverage_owner(type_syntax(interner, owner))}.{function.name}"
+            .Method(_, owner) -> "{coverage_owner(foundation.type_syntax(interner, owner))}.{function.name}"
+            .TraitMethod(_, _, owner, _, _) -> "{coverage_owner(foundation.type_syntax(interner, owner))}.{function.name}"
         }
         // A generic function's instances share its key.
-        ^_: name_intern(^excluded, function.key)
-        out.push(JetCLICoverageFunction{key: function.key.copy(), name: name, line: function.line})
+        ^_: names.name_intern(^excluded, function.key)
+        out.push(CoverageFunction{key: function.key.copy(), name: name, line: function.line})
     }
-    out.sort_by(fn(left: JetCLICoverageFunction, right: JetCLICoverageFunction) { (left.line <=> right.line).then(left.name <=> right.name) })
+    out.sort_by(fn(left: CoverageFunction, right: CoverageFunction) { (left.line <=> right.line).then(left.name <=> right.name) })
     out
 }
 
 // A method owner's short name: no module path, no type arguments.
-jet_cli_coverage_owner: fn(owner: Type) -> String {
-    bare: type_name(type_unqualified_nominals(owner)).split("[").to_list()[0].copy()
+coverage_owner: fn(owner: foundation.Type) -> String {
+    bare: foundation.type_name(types.type_unqualified_nominals(owner)).split("[").to_list()[0].copy()
     parts: bare.split(".").to_list()
     parts[parts.len() - 1].copy()
 }
 
 // The probes the harness builds: each coverable function's line by key.
-jet_cli_coverage_probes: fn(functions: [JetCLICoverageFunction]) -> IRCoverage {
-    ^probes: ir_coverage()
-    loop function in functions { ir_coverage_put(^probes, function.key, function.line) }
+coverage_probes: fn(functions: [CoverageFunction]) -> shared3.Coverage {
+    ^probes: shared3.coverage2()
+    loop function in functions { build_tests.coverage_put(^probes, function.key, function.line) }
     probes
 }
 
 // The lines the run's processes entered, read from `path`, which is then
 // removed.
-jet_cli_coverage_hits: fn(path: String) -[FS]> [Int:Bool] {
+coverage_hits: fn(path: String) -[FS]> [Int:Bool] {
     ^hits: [Int:Bool]{}
     text: cli_files.read(path) !! ""
     cli_files.remove(path).drop("the hit file is one run's; a leftover is harmless")
@@ -78,7 +85,7 @@ jet_cli_coverage_hits: fn(path: String) -[FS]> [Int:Bool] {
 
 // The text report: each function HIT or MISS, then the share covered,
 // rounded half to even.
-jet_cli_coverage_text: fn(file: String, functions: [JetCLICoverageFunction], hits: [Int:Bool]) -> String {
+coverage_text: fn(file: String, functions: [CoverageFunction], hits: [Int:Bool]) -> String {
     if functions.len() == 0 { return "\nCoverage: no functions to measure\n" }
     ^out: "\nCoverage for {file}\n"
     ^covered: 0
@@ -97,19 +104,19 @@ jet_cli_coverage_text: fn(file: String, functions: [JetCLICoverageFunction], hit
 }
 
 // The `--json` status line: `"coverage":{"file","functions":[{name,line,covered}]}`.
-jet_cli_coverage_status: fn(file: String, functions: [JetCLICoverageFunction], hits: [Int:Bool]) -> String {
-    rows: [loop function in functions { jet_cli_status_object(
-        [JetCLIStatusField]{
-            jet_cli_status_field("name", jet_cli_status_text(function.name)),
-            jet_cli_status_field("line", jet_cli_status_int(function.line)),
-            jet_cli_status_field("covered", jet_cli_status_bool(hits.get(function.line) != None)),
+coverage_status: fn(file: String, functions: [CoverageFunction], hits: [Int:Bool]) -> String {
+    rows: [loop function in functions { status.object3(
+        [status.Field2]{
+            status.field4("name", status.text10(function.name)),
+            status.field4("line", status.int2(function.line)),
+            status.field4("covered", status.bool4(hits.get(function.line) != None)),
         },
     ) }]
-    payload: jet_cli_status_object(
-        [JetCLIStatusField]{
-            jet_cli_status_field("file", jet_cli_status_text(file)),
-            jet_cli_status_field("functions", jet_cli_status_array(rows)),
+    payload: status.object3(
+        [status.Field2]{
+            status.field4("file", status.text10(file)),
+            status.field4("functions", status.array3(rows)),
         },
     )
-    "{jet_cli_status_render("coverage", true, [JetCLIStatusField]{jet_cli_status_field("coverage", payload)})}\n"
+    "{status.render10("coverage", true, [status.Field2]{status.field4("coverage", payload)})}\n"
 }

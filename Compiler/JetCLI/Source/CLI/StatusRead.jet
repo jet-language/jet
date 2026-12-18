@@ -5,46 +5,50 @@ use {
     status_math: core.math
     status_text: core.text
     core.encoding.[Dyn]
-    jet_foundation.[foundation_float_display, foundation_json_integer]
-    jet_driver.[JetDriverRunReceiptError]
+    json: jet_foundation.json
+    run_receipt: jet_driver.run_receipt
+}
+use {
+    protocol_json: jet_foundation.protocol_json
+    status_mod: status
 }
 
 // The `String` refusals from the status readers (StatusValue.parse and the
 // ledgers and manifests read through it).
 #Error
-JetCLIReadError: struct {
+ReadError: struct {
     message: String,
 
     // The run-receipt reader's refusals, at the CLI's read boundary.
-    impl From(JetDriverRunReceiptError) {
-        from: fn(error: JetDriverRunReceiptError) -> JetCLIReadError {
-            jet_cli_read_error(error.message)
+    impl From(run_receipt.Error2) {
+        from: fn(error: run_receipt.Error2) -> ReadError {
+            read_error(error.message)
         }
     }
 }
 
-jet_cli_read_error: fn(message: String) -> JetCLIReadError {
-    JetCLIReadError{message: message.copy()}
+read_error: fn(message: String) -> ReadError {
+    ReadError{message: message.copy()}
 }
 
 // A command line its command can't run, with the code that names why: E2101
 // for a subcommand the command doesn't have, E2102 for a flag no command
 // has, and E2104 for missing, malformed or conflicting input.
 #Error
-JetCLIUsageError: struct {
+UsageError: struct {
     code: String,
     message: String,
 }
 
-jet_cli_usage_error: fn(code: String, message: String) -> JetCLIUsageError {
-    JetCLIUsageError{code: code.copy(), message: message.copy()}
+usage_error2: fn(code: String, message: String) -> UsageError {
+    UsageError{code: code.copy(), message: message.copy()}
 }
 
 // A JSON text as a status tree (Jetpack Foundation `report_status_value_parse`).
-jet_cli_status_tree_parse: fn(text: String) -> Dyn JetCLIReadError! {
+status_tree_parse: fn(text: String) -> Dyn ReadError! {
     if cli_json.parse(text) == {
         .Ok(tree) -> Ok(tree)
-        .Err(error) -> Err(jet_cli_read_error(error.reason))
+        .Err(error) -> Err(read_error(error.reason))
     }
 }
 
@@ -52,65 +56,65 @@ jet_cli_status_tree_parse: fn(text: String) -> Dyn JetCLIReadError! {
 // when it parses as one, an integer spelling past Int stays exact, and a
 // fraction or exponent is an f64 rendered in its Display form (`1.2300e+4` is
 // `12300`); Bytes are their base64 text and a DateTime its RFC 3339 text.
-jet_cli_status_from_tree: fn(tree: Dyn) -> JetCLIStatusValue JetCLIReadError! {
+status_from_tree: fn(tree: Dyn) -> status_mod.Value2 ReadError! {
     value: if tree == {
-        .Null -> JetCLIStatusValue.Null
-        .Bool(value) -> jet_cli_status_bool(value)
-        .Int(value) -> jet_cli_status_int(value)
+        .Null -> status_mod.Value2.Null
+        .Bool(value) -> status_mod.bool4(value)
+        .Int(value) -> status_mod.int2(value)
         .Float(value) -> {
             if !status_math.is_finite(value) {
-                return Err(jet_cli_read_error("status fields cannot contain non-finite numbers"))
+                return Err(read_error("status fields cannot contain non-finite numbers"))
             }
-            JetCLIStatusValue.Float{text: foundation_float_display(value)}
+            status_mod.Value2.Float{text: json.float_display(value)}
         }
         .Number(lexeme) -> {
-            if foundation_json_integer(tree) == .Val(number) {
-                return Ok(jet_cli_status_int(number))
+            if protocol_json.json_integer(tree) == .Val(number) {
+                return Ok(status_mod.int2(number))
             }
             ^float_spelled: false
             loop byte in lexeme.bytes() {
                 if byte == (U8{46}) || byte == (U8{101}) || byte == (U8{69}) { float_spelled = true }
             }
             // copy: `lexeme` is a payload view of read parameter `tree`; the status value owns its text.
-            if !float_spelled { return Ok(JetCLIStatusValue.Float{text: lexeme.copy()}) }
-            number: Float.parse(lexeme) !! return Err(jet_cli_read_error("status number `{lexeme}` is not a JSON number"))
+            if !float_spelled { return Ok(status_mod.Value2.Float{text: lexeme.copy()}) }
+            number: Float.parse(lexeme) !! return Err(read_error("status number `{lexeme}` is not a JSON number"))
             if !status_math.is_finite(number) {
-                return Err(jet_cli_read_error("status fields cannot contain non-finite numbers"))
+                return Err(read_error("status fields cannot contain non-finite numbers"))
             }
-            JetCLIStatusValue.Float{text: foundation_float_display(number)}
+            status_mod.Value2.Float{text: json.float_display(number)}
         }
-        .Text(value) -> jet_cli_status_text(value)
-        .Bytes(_) | .DateTime(_) -> jet_cli_status_text(tree.to_text() ?? panic("Bytes and DateTime always have a text form"))
+        .Text(value) -> status_mod.text10(value)
+        .Bytes(_) | .DateTime(_) -> status_mod.text10(tree.to_text() ?? panic("Bytes and DateTime always have a text form"))
         .Array(values) -> {
-            ^items: [JetCLIStatusValue]{}
-            loop value in values { items.push(jet_cli_status_from_tree(value)!) }
-            jet_cli_status_array(items)
+            ^items: [status_mod.Value2]{}
+            loop value in values { items.push(status_from_tree(value)!) }
+            status_mod.array3(items)
         }
         .Object(values) -> {
-            ^fields: [JetCLIStatusField]{}
+            ^fields: [status_mod.Field2]{}
             ^names: [String:Bool]{}
             loop entry in values {
                 if entry.key == "" || status_text.has_control(entry.key) {
-                    return Err(jet_cli_read_error("status field names must be non-empty and contain no control characters"))
+                    return Err(read_error("status field names must be non-empty and contain no control characters"))
                 }
                 if names.get(entry.key) != None {
-                    return Err(jet_cli_read_error("duplicate status field `{entry.key}`"))
+                    return Err(read_error("duplicate status field `{entry.key}`"))
                 }
                 names[entry.key] = true
-                fields.push(jet_cli_status_field(entry.key, jet_cli_status_from_tree(entry.value)!))
+                fields.push(status_mod.field4(entry.key, status_from_tree(entry.value)!))
             }
-            jet_cli_status_object(fields)
+            status_mod.object3(fields)
         }
     }
     Ok(value)
 }
 
 // StatusValue.parse always goes through the canonical Core JSON reader.
-jet_cli_status_value_parse: fn(text: String) -> JetCLIStatusValue JetCLIReadError! {
-    jet_cli_status_from_tree(jet_cli_status_tree_parse(text)!)!
+status_value_parse: fn(text: String) -> status_mod.Value2 ReadError! {
+    status_from_tree(status_tree_parse(text)!)!
 }
 
-jet_cli_status_get: fn(value: JetCLIStatusValue, name: String) -> JetCLIStatusValue? {
+status_get: fn(value: status_mod.Value2, name: String) -> status_mod.Value2? {
     if value == .Object(fields) {
         loop field in fields {
             if field.name == name { return Val(field.value.copy()) }
@@ -119,28 +123,28 @@ jet_cli_status_get: fn(value: JetCLIStatusValue, name: String) -> JetCLIStatusVa
     None
 }
 
-jet_cli_status_string: fn(value: JetCLIStatusValue?) -> String? {
+status_string: fn(value: status_mod.Value2?) -> String? {
     if value == .Val(status) {
         if status == .Text(text) { return Val(text.copy()) }
     }
     None
 }
 
-jet_cli_status_integer: fn(value: JetCLIStatusValue?) -> Int? {
+status_integer: fn(value: status_mod.Value2?) -> Int? {
     if value == .Val(status) {
         if status == .Integer(number) { return Val(number) }
     }
     None
 }
 
-jet_cli_status_boolean: fn(value: JetCLIStatusValue?) -> Bool? {
+status_boolean: fn(value: status_mod.Value2?) -> Bool? {
     if value == .Val(status) {
         if status == .Bool(flag) { return Val(flag) }
     }
     None
 }
 
-jet_cli_status_list: fn(value: JetCLIStatusValue?) -> [JetCLIStatusValue]? {
+status_list: fn(value: status_mod.Value2?) -> [status_mod.Value2]? {
     if value == .Val(status) {
         // copy: `items` is a payload of read parameter `value`, which keeps the original; the returned Option owns this one
         if status == .Array(items) { return Val(items.copy()) }
@@ -148,12 +152,12 @@ jet_cli_status_list: fn(value: JetCLIStatusValue?) -> [JetCLIStatusValue]? {
     None
 }
 
-jet_cli_status_is_object: fn(value: JetCLIStatusValue?) -> Bool {
+status_is_object: fn(value: status_mod.Value2?) -> Bool {
     if value == .Val(.Object(_)) { return true }
     false
 }
 
-jet_cli_status_nested: fn(value: JetCLIStatusValue, field: String, name: String) -> JetCLIStatusValue? {
-    child: jet_cli_status_get(value, field) ?? return None
-    jet_cli_status_get(child, name)
+status_nested: fn(value: status_mod.Value2, field: String, name: String) -> status_mod.Value2? {
+    child: status_get(value, field) ?? return None
+    status_get(child, name)
 }

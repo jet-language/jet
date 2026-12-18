@@ -7,68 +7,59 @@ use {
     textparse: core.text.parse
     cli_files: core.files
     codemod_hex: core.encoding.hex
-    jet_driver.[
-        JetDriverSourceDocument,
-        JetDriverCompileMode,
-        JetDriverDocModule,
-        JetDriverKeepGoing,
-        JetDriverVerbOutput,
-        jet_driver_apply_edits,
-        jet_driver_compile_keep_going,
-        jet_driver_present_diagnostics,
-        JET_DRIVER_EXIT_OK,
-        JET_DRIVER_EXIT_USER_ERROR,
-    ]
-    jet_foundation.[Diagnostic, Span, TextEdit, diagnostic_render_all, foundation_byte_text, foundation_json_quote, interner]
-    jet_lexer.[lex, lex_generated, TOKEN_IDENT]
-    jet_parser.[parse_generated_source]
-    jet_semindex.[
-        SemAnchor,
-        SemDef,
-        SemDefinitionFact,
-        SemIndex,
-        SemKind,
-        SemNode,
-        semindex_build,
-        semindex_definition_kind,
-        semindex_renamed_identity,
-    ]
+    source_documents: jet_driver.source_documents
+    foundation: jet_foundation.common
+    terminators: jet_lexer.terminators
+    entry_mod: jet_parser.entry
+    types: jet_semindex.types
+}
+use {
+    build_mod: jet_semindex.build_mod
+    fix_engine: jet_driver.fix_engine
+    json_mod: jet_foundation.json
+    lexer: jet_lexer.shared
+    pipeline: jet_driver.pipeline
+    render: jet_foundation.render
+    shared4: jet_driver.shared4
+    status
+    status_read
+    verbs: jet_driver.verbs
 }
 
 // One invocation's output so far: stdout lines, the stderr warning printed
 // before a refusal, and compiler output to emit verbatim instead of a report.
-JetCLICodemodRun: struct {
+Run: struct {
     out: [String],
     warning: String,
-    verbatim: JetDriverVerbOutput?,
+    verbatim: verbs.VerbOutput?,
     failure: String?,
 }
 
 // A JSON object being consumed field by field.
-JetCLICodemodObject: struct {
-    fields: [JetCLIStatusField],
+Object: struct {
+    fields: [status.Field2],
     taken: [Bool],
 }
 
-JetCLICodemodV1: struct {
+V1: struct {
     name: String,
     entry: String,
     from: String,
     to: String,
 }
 
-JetCLICodemodRoot: struct {
+Root: struct {
     path: String,
     fixture: Bool,
 }
 
-JetCLICodemodAtom: enum {
+Atom: enum {
     Literal(value: String),
     Capture(name: String, variadic: Bool),
 }
 
 // A `symbol_rename` rule or an `ast_rewrite` rule.
-JetCLICodemodRule: struct {
+Rule: struct {
     id: String,
     kind: String,
     name: String,
@@ -76,165 +67,142 @@ JetCLICodemodRule: struct {
     defined_in: String?,
     to: String,
     node: String,
-    pattern: [JetCLICodemodAtom],
-    replacement: [JetCLICodemodAtom],
+    pattern: [Atom],
+    replacement: [Atom],
     matches: Int,
     allow_zero: Bool,
 }
 
-JetCLICodemodSnapshot: struct {
+Snapshot: struct {
     destination: String,
     input: String,
 }
 
-JetCLICodemodBatch: struct {
+Batch: struct {
     name: String,
     project: String,
-    roots: [JetCLICodemodRoot],
-    rules: [JetCLICodemodRule],
-    snapshots: [JetCLICodemodSnapshot],
+    roots: [Root],
+    rules: [Rule],
+    snapshots: [Snapshot],
 }
 
-JetCLICodemodUnit: struct {
+Unit2: struct {
     entry: String,
     fixture: Bool,
 }
 
 // The editable files in path order with their read and staged bytes.
-JetCLICodemodFiles: struct {
+Files: struct {
     paths: [String],
     before: [[U8]],
     staged: [[U8]],
 }
 
-JetCLICodemodPlan: struct {
-    files: JetCLICodemodFiles,
+Plan: struct {
+    files: Files,
     count_ids: [String],
     counts: [Int],
     validations: [String],
     inputs: [String:String],
-    semantic_ops: [JetCLISemOp],
+    semantic_ops: [shared5.SemOp],
 }
 
 // One unit's index; `physical` maps each module path to its real file.
-JetCLICodemodIndexed: struct {
-    index: SemIndex,
+Indexed: struct {
+    index: types.SemIndex,
     physical: [String:String],
 }
 
-JetCLICodemodEdits: struct {
+Edits: struct {
     paths: [String],
-    edits: [[TextEdit]],
+    edits: [[foundation.TextEdit]],
 }
 
-JetCLICodemodTemplateToken: struct {
+TemplateToken: struct {
     text: String,
 }
 
-JetCLICodemodTypedSlot: struct {
+TypedSlot: struct {
     name: String,
     kind: String,
     children: [Int],
 }
 
 // A typed tree as an arena: children are indexes into the forest.
-JetCLICodemodTypedTree: struct {
+TypedTree: struct {
     class: String,
     shape: String,
-    span: Span,
+    span: foundation.Span,
     signature: [String],
-    slots: [JetCLICodemodTypedSlot],
+    slots: [TypedSlot],
 }
 
-JetCLICodemodForest: struct {
-    trees: [JetCLICodemodTypedTree],
+Forest: struct {
+    trees: [TypedTree],
 }
 
 // A pattern tree as an arena: a capture has no slots.
-JetCLICodemodPatternNode: struct {
+PatternNode2: struct {
     capture: String?,
     variadic: Bool,
     class: String,
     shape: String,
     signature: [String],
-    slots: [JetCLICodemodPatternSlot],
+    slots: [PatternSlot],
 }
 
-JetCLICodemodPatternSlot: struct {
+PatternSlot: struct {
     name: String,
     kind: String,
     children: [Int],
 }
 
-JetCLICodemodPattern: struct {
-    nodes: [JetCLICodemodPatternNode],
+Pattern: struct {
+    nodes: [PatternNode2],
     root: Int,
 }
 
-JetCLICodemodCaptured: struct {
+Captured: struct {
     name: String,
     text: String,
     key: String,
 }
 
-JetCLICodemodFound: struct {
+Found: struct {
     start: Int,
     end: Int,
-    captures: [JetCLICodemodCaptured],
+    captures: [Captured],
 }
 
-JetCLICodemodReplayRow: struct {
+ReplayRow: struct {
     path: String,
     before_hash: String,
     after_hash: String,
     before_bytes: String?,
-    inverse_edits: [JetCLIStatusValue],
+    inverse_edits: [status.Value2],
 }
 
-// The `jet inspect codemod` host: `plan` (dry run), `apply`, or `undo`.
-jet_cli_codemod_host: fn(action: String, path: String, yes: Bool, color: Bool, json: Bool) -> JetDriverVerbOutput Err! {
-    ^run: JetCLICodemodRun{out: [String]{}, warning: "", verbatim: None, failure: None}
-    absolute: jet_cli_inspect_absolutize(path)
-    if {
-        action == "undo" -> {
-            _: jet_cli_codemod_undo(absolute, ^run) !! jet_cli_codemod_failed(^run, err)
-        }
-        else -> {
-            _: jet_cli_codemod_run_object(absolute, action == "apply", yes, ^run) !! jet_cli_codemod_failed(^run, err)
-        }
-    }
-    stdout: run.out.join("")
-    if run.failure == .Val(message) {
-        if run.verbatim == .Val(output) {
-            return JetDriverVerbOutput{stdout: "{stdout}{output.stdout}", stderr: "{run.warning}{output.stderr}", exit_code: output.exit_code}
-        }
-        report: jet_cli_execute(jet_cli_inspect_b_error("E2105", message, color, json, JET_DRIVER_EXIT_USER_ERROR))!
-        return JetDriverVerbOutput{stdout: "{stdout}{report.stdout}", stderr: "{run.warning}{report.stderr}", exit_code: report.exit_code}
-    }
-    JetDriverVerbOutput{stdout: stdout, stderr: run.warning, exit_code: JET_DRIVER_EXIT_OK}
-}
-
-jet_cli_codemod_failed: fn(run: ^JetCLICodemodRun, failure: JetCLIReadError) -> Bool {
+failed2: fn(run: ^Run, failure: status_read.ReadError) -> Bool {
     run.failure = Val(failure.message.copy())
     false
 }
 
-jet_cli_codemod_print: fn(run: ^JetCLICodemodRun, line: String) { run.out.push("{line}\n") }
+print2: fn(run: ^Run, line: String) { run.out.push("{line}\n") }
 
-jet_cli_codemod_error: fn(message: String) -> JetCLIReadError { jet_cli_read_error(message) }
+error3: fn(message: String) -> status_read.ReadError { status_read.read_error(message) }
 
 // ---- restricted codemod JSON ----
 
-jet_cli_codemod_object: fn(value: JetCLIStatusValue, message: String) -> JetCLICodemodObject JetCLIReadError! {
+object2: fn(value: status.Value2, message: String) -> Object status_read.ReadError! {
     if value == .Object(fields) {
         taken: [loop _index in 0..<fields.len() { false }]
-        return Ok(JetCLICodemodObject{fields: fields.copy(), taken: taken})
+        return Ok(Object{fields: fields.copy(), taken: taken})
     }
-    Err(jet_cli_codemod_error(message))
+    Err(error3(message))
 }
 
 // Remove `key` (the last duplicate wins).
-jet_cli_codemod_take: fn(object: ^JetCLICodemodObject, key: String) -> JetCLIStatusValue? {
+take2: fn(object: ^Object, key: String) -> status.Value2? {
     ^found: -1
     loop index in 0..<object.fields.len() {
         if object.fields[index].name == key && !object.taken[index] {
@@ -246,7 +214,7 @@ jet_cli_codemod_take: fn(object: ^JetCLICodemodObject, key: String) -> JetCLISta
     Val(object.fields[found].value.copy())
 }
 
-jet_cli_codemod_reject_unknown: fn(object: JetCLICodemodObject, what: String) JetCLIReadError! {
+reject_unknown: fn(object: Object, what: String) status_read.ReadError! {
     ^names: [String]{}
     loop index in 0..<object.fields.len() {
         if !object.taken[index] && !names.contains(object.fields[index].name) {
@@ -257,81 +225,81 @@ jet_cli_codemod_reject_unknown: fn(object: JetCLICodemodObject, what: String) Je
         return
     }
     names.sort()
-    Err(jet_cli_codemod_error("unknown field(s) in {what}: {names.join(", ")}"))
+    Err(error3("unknown field(s) in {what}: {names.join(", ")}"))
 }
 
-jet_cli_codemod_take_string_opt: fn(object: ^JetCLICodemodObject, key: String) -> String? JetCLIReadError! {
-    value: jet_cli_codemod_take(^object, key) ?? return Ok(None)
+take_string_opt: fn(object: ^Object, key: String) -> String? status_read.ReadError! {
+    value: take2(^object, key) ?? return Ok(None)
     if value.move() == .Text(text) { return Ok(Val(text.move())) }
-    Err(jet_cli_codemod_error("`{key}` must be text"))
+    Err(error3("`{key}` must be text"))
 }
 
-jet_cli_codemod_take_string: fn(object: ^JetCLICodemodObject, key: String) -> String JetCLIReadError! {
-    text: jet_cli_codemod_take_string_opt(^object, key)!
-    Ok(text ?? return Err(jet_cli_codemod_error("codemod object missing `{key}`")))
+take_string: fn(object: ^Object, key: String) -> String status_read.ReadError! {
+    text: take_string_opt(^object, key)!
+    Ok(text ?? return Err(error3("codemod object missing `{key}`")))
 }
 
-jet_cli_codemod_number: fn(value: JetCLIStatusValue, key: String) -> Int JetCLIReadError! {
+number2: fn(value: status.Value2, key: String) -> Int status_read.ReadError! {
     if value == .Integer(number) {
         if number >= 0 { return Ok(number) }
     }
-    Err(jet_cli_codemod_error("`{key}` must be a non-negative integer"))
+    Err(error3("`{key}` must be a non-negative integer"))
 }
 
-jet_cli_codemod_take_number_opt: fn(object: ^JetCLICodemodObject, key: String) -> Int? JetCLIReadError! {
-    value: jet_cli_codemod_take(^object, key) ?? return Ok(None)
-    Ok(Val(jet_cli_codemod_number(value, key)!))
+take_number_opt: fn(object: ^Object, key: String) -> Int? status_read.ReadError! {
+    value: take2(^object, key) ?? return Ok(None)
+    Ok(Val(number2(value, key)!))
 }
 
-jet_cli_codemod_take_number: fn(object: ^JetCLICodemodObject, key: String) -> Int JetCLIReadError! {
-    number: jet_cli_codemod_take_number_opt(^object, key)!
-    Ok(number ?? return Err(jet_cli_codemod_error("codemod object missing `{key}`")))
+take_number: fn(object: ^Object, key: String) -> Int status_read.ReadError! {
+    number: take_number_opt(^object, key)!
+    Ok(number ?? return Err(error3("codemod object missing `{key}`")))
 }
 
 // Read without consuming the field.
-jet_cli_codemod_number_default: fn(value: JetCLIStatusValue, key: String, default: Int) -> Int JetCLIReadError! {
+number_default: fn(value: status.Value2, key: String, default: Int) -> Int status_read.ReadError! {
     if value == .Object(fields) {
         ^found: -1
         loop (index, field) in fields {
             if field.name == key { found = index }
         }
-        if found >= 0 { return Ok(jet_cli_codemod_number(fields[found].value, key)!) }
+        if found >= 0 { return Ok(number2(fields[found].value, key)!) }
     }
     Ok(default)
 }
 
-jet_cli_codemod_take_bool: fn(object: ^JetCLICodemodObject, key: String, default: Bool) -> Bool JetCLIReadError! {
-    value: jet_cli_codemod_take(^object, key) ?? return Ok(default)
+take_bool: fn(object: ^Object, key: String, default: Bool) -> Bool status_read.ReadError! {
+    value: take2(^object, key) ?? return Ok(default)
     if value == .Bool(flag) { return Ok(flag) }
-    Err(jet_cli_codemod_error("`{key}` must be true or false"))
+    Err(error3("`{key}` must be true or false"))
 }
 
-jet_cli_codemod_take_array_opt: fn(object: ^JetCLICodemodObject, key: String) -> [JetCLIStatusValue]? JetCLIReadError! {
-    value: jet_cli_codemod_take(^object, key) ?? return Ok(None)
+take_array_opt: fn(object: ^Object, key: String) -> [status.Value2]? status_read.ReadError! {
+    value: take2(^object, key) ?? return Ok(None)
     if value.move() == .Array(values) { return Ok(Val(values.move())) }
-    Err(jet_cli_codemod_error("`{key}` must be an array"))
+    Err(error3("`{key}` must be an array"))
 }
 
-jet_cli_codemod_take_array: fn(object: ^JetCLICodemodObject, key: String) -> [JetCLIStatusValue] JetCLIReadError! {
-    values: jet_cli_codemod_take_array_opt(^object, key)!
-    Ok(values ?? return Err(jet_cli_codemod_error("codemod object missing `{key}`")))
+take_array: fn(object: ^Object, key: String) -> [status.Value2] status_read.ReadError! {
+    values: take_array_opt(^object, key)!
+    Ok(values ?? return Err(error3("codemod object missing `{key}`")))
 }
 
-jet_cli_codemod_take_object_opt: fn(object: ^JetCLICodemodObject, key: String) -> JetCLICodemodObject? JetCLIReadError! {
-    value: jet_cli_codemod_take(^object, key) ?? return Ok(None)
-    if value == .Object(_) { return Ok(Val(jet_cli_codemod_object(value, "expected JSON object")!)) }
-    Err(jet_cli_codemod_error("`{key}` must be an object"))
+take_object_opt: fn(object: ^Object, key: String) -> Object? status_read.ReadError! {
+    value: take2(^object, key) ?? return Ok(None)
+    if value == .Object(_) { return Ok(Val(object2(value, "expected JSON object")!)) }
+    Err(error3("`{key}` must be an object"))
 }
 
-jet_cli_codemod_take_object: fn(object: ^JetCLICodemodObject, key: String) -> JetCLICodemodObject JetCLIReadError! {
-    found: jet_cli_codemod_take_object_opt(^object, key)!
-    Ok(found ?? return Err(jet_cli_codemod_error("codemod object missing `{key}`")))
+take_object: fn(object: ^Object, key: String) -> Object status_read.ReadError! {
+    found: take_object_opt(^object, key)!
+    Ok(found ?? return Err(error3("codemod object missing `{key}`")))
 }
 
 // ---- paths ----
 
 // The components of a relative path: `.` drops except in front.
-jet_cli_codemod_components: fn(raw: String) -> [String] {
+components2: fn(raw: String) -> [String] {
     ^parts: [String]{}
     ^index: 0
     loop part in raw.split("/") {
@@ -344,224 +312,224 @@ jet_cli_codemod_components: fn(raw: String) -> [String] {
     parts
 }
 
-jet_cli_codemod_resolve_against: fn(parent: String?, raw: String) -> String {
+resolve_against: fn(parent: String?, raw: String) -> String {
     if raw.starts_with("/") { return raw.copy() }
     base: parent.copy() ?? return raw.copy()
-    jet_cli_rooted_join(base, raw)
+    shared5.rooted_join(base, raw)
 }
 
-jet_cli_codemod_beneath: fn(project: String, path: String) -> Bool {
-    path == project || path.starts_with(jet_cli_rooted_join(project, ""))
+beneath: fn(project: String, path: String) -> Bool {
+    path == project || path.starts_with(shared5.rooted_join(project, ""))
 }
 
-jet_cli_codemod_project_rel: fn(project: String, path: String) -> String {
-    prefix: jet_cli_rooted_join(project, "")
+project_rel: fn(project: String, path: String) -> String {
+    prefix: shared5.rooted_join(project, "")
     if path.starts_with(prefix) { return path.slice(prefix.len(), path.len()) }
     if path == project { return "" }
     path.copy()
 }
 
-jet_cli_codemod_canonicalish: fn(path: String) -[FS, Env]> String {
+canonicalish: fn(path: String) -[FS, Env]> String {
     cli_files.realpath(path) !! path.copy()
 }
 
-jet_cli_codemod_extension: fn(path: String) -> String? {
-    name: jet_cli_file_name(path)
+extension2: fn(path: String) -> String? {
+    name: shared5.file_name2(path)
     bytes: name.bytes()
     ^at: bytes.len() - 1
     loop at > 0 {
-        if bytes[at] == 46 { return Val(foundation_byte_text(bytes, at + 1, bytes.len())) }
+        if bytes[at] == 46 { return Val(foundation.byte_text(bytes, at + 1, bytes.len())) }
         at -= 1
     }
     None
 }
 
-jet_cli_codemod_with_extension: fn(path: String, extension: String) -> String {
-    current: jet_cli_codemod_extension(path) ?? return "{path}.{extension}"
+with_extension: fn(path: String, extension: String) -> String {
+    current: extension2(path) ?? return "{path}.{extension}"
     "{path.slice(0, path.len() - current.len())}{extension}"
 }
 
-jet_cli_codemod_reject_parent_or_absolute: fn(raw: String, label: String) JetCLIReadError! {
+reject_parent_or_absolute: fn(raw: String, label: String) status_read.ReadError! {
     if raw.starts_with("/") {
-        return Err(jet_cli_codemod_error("{label} `{raw}` must be a relative path without `..`"))
+        return Err(error3("{label} `{raw}` must be a relative path without `..`"))
     }
-    loop part in jet_cli_codemod_components(raw) {
+    loop part in components2(raw) {
         if part == ".." || part == "." {
-            return Err(jet_cli_codemod_error("{label} `{raw}` must be a relative path without `..`"))
+            return Err(error3("{label} `{raw}` must be a relative path without `..`"))
         }
     }
 }
 
-jet_cli_codemod_secure_components: fn(project: String, raw: String) -[FS]> String JetCLIReadError! {
+secure_components: fn(project: String, raw: String) -[FS]> String status_read.ReadError! {
     ^path: project
-    loop part in jet_cli_codemod_components(raw) {
+    loop part in components2(raw) {
         if part == ".." || part == "." {
-            return Err(jet_cli_codemod_error("path `{raw}` contains a forbidden component"))
+            return Err(error3("path `{raw}` contains a forbidden component"))
         }
-        path = jet_cli_rooted_join(path, part)
+        path = shared5.rooted_join(path, part)
         if cli_files.exists(path) && cli_files.is_symlink(path) {
-            return Err(jet_cli_codemod_error("path `{raw}` traverses a symlink"))
+            return Err(error3("path `{raw}` traverses a symlink"))
         }
     }
     Ok(path)
 }
 
-jet_cli_codemod_secure_existing: fn(project: String, raw: String, allow_dir: Bool) -[FS, Env]> String JetCLIReadError! {
-    jet_cli_codemod_reject_parent_or_absolute(raw, "root path")!
-    path: jet_cli_codemod_secure_components(project, raw)!
-    canonical: cli_files.realpath(path) !! return Err(jet_cli_codemod_error("could not canonicalize `{raw}`: {jet_cli_io_error_text(err)}"))
-    if !jet_cli_codemod_beneath(project, canonical) {
-        return Err(jet_cli_codemod_error("path `{raw}` escapes project"))
+secure_existing: fn(project: String, raw: String, allow_dir: Bool) -[FS, Env]> String status_read.ReadError! {
+    reject_parent_or_absolute(raw, "root path")!
+    path: secure_components(project, raw)!
+    canonical: cli_files.realpath(path) !! return Err(error3("could not canonicalize `{raw}`: {shared5.io_error_text(err)}"))
+    if !beneath(project, canonical) {
+        return Err(error3("path `{raw}` escapes project"))
     }
-    info: cli_files.stat(canonical) !! return Err(jet_cli_codemod_error("could not canonicalize `{raw}`: {jet_cli_io_error_text(err)}"))
+    info: cli_files.stat(canonical) !! return Err(error3("could not canonicalize `{raw}`: {shared5.io_error_text(err)}"))
     if !(info.is_file || (allow_dir && info.is_dir)) {
-        return Err(jet_cli_codemod_error("root `{raw}` must be a regular .jet file or directory"))
+        return Err(error3("root `{raw}` must be a regular .jet file or directory"))
     }
-    if info.is_file && jet_cli_codemod_extension(canonical) != Val("jet") {
-        return Err(jet_cli_codemod_error("file root `{raw}` must end in .jet"))
+    if info.is_file && extension2(canonical) != Val("jet") {
+        return Err(error3("file root `{raw}` must end in .jet"))
     }
     Ok(canonical)
 }
 
-jet_cli_codemod_secure_destination: fn(project: String, raw: String) -[FS]> String JetCLIReadError! {
-    jet_cli_codemod_reject_parent_or_absolute(raw, "snapshot destination")!
+secure_destination: fn(project: String, raw: String) -[FS]> String status_read.ReadError! {
+    reject_parent_or_absolute(raw, "snapshot destination")!
     if !raw.starts_with("Tests/UI/") || !raw.ends_with(".jet") {
-        return Err(jet_cli_codemod_error("snapshot_after keys must name Tests/UI/*.jet fixtures"))
+        return Err(error3("snapshot_after keys must name Tests/UI/*.jet fixtures"))
     }
-    Ok(jet_cli_codemod_with_extension(jet_cli_codemod_secure_components(project, raw)!, "stderr"))
+    Ok(with_extension(secure_components(project, raw)!, "stderr"))
 }
 
-jet_cli_codemod_secure_existing_project_file: fn(project: String, raw: String) -[FS, Env]> String JetCLIReadError! {
-    jet_cli_codemod_reject_parent_or_absolute(raw, "snapshot input")!
-    path: jet_cli_codemod_secure_components(project, raw)!
-    canonical: cli_files.realpath(path) !! return Err(jet_cli_codemod_error("could not canonicalize snapshot input `{raw}`: {jet_cli_io_error_text(err)}"))
-    if !jet_cli_codemod_beneath(project, canonical) || !cli_files.is_file(canonical) {
-        return Err(jet_cli_codemod_error("snapshot_after input must be a regular project file"))
+secure_existing_project_file: fn(project: String, raw: String) -[FS, Env]> String status_read.ReadError! {
+    reject_parent_or_absolute(raw, "snapshot input")!
+    path: secure_components(project, raw)!
+    canonical: cli_files.realpath(path) !! return Err(error3("could not canonicalize snapshot input `{raw}`: {shared5.io_error_text(err)}"))
+    if !beneath(project, canonical) || !cli_files.is_file(canonical) {
+        return Err(error3("snapshot_after input must be a regular project file"))
     }
     Ok(canonical)
 }
 
 // ---- destination checks ----
 
-jet_cli_codemod_canonical_project: fn(project: String) -[FS, Env]> String JetCLIReadError! {
-    info: cli_files.stat(project) !! return Err(jet_cli_codemod_error(jet_cli_io_error_text(err)))
+canonical_project2: fn(project: String) -[FS, Env]> String status_read.ReadError! {
+    info: cli_files.stat(project) !! return Err(error3(shared5.io_error_text(err)))
     if info.is_symlink || !info.is_dir {
-        return Err(jet_cli_codemod_error("codemod project is not a real directory"))
+        return Err(error3("codemod project is not a real directory"))
     }
-    Ok(cli_files.realpath(project) !! return Err(jet_cli_codemod_error(jet_cli_io_error_text(err))))
+    Ok(cli_files.realpath(project) !! return Err(error3(shared5.io_error_text(err))))
 }
 
-jet_cli_codemod_open_project: fn(project: String) -[FS, Env]> String JetCLIReadError! {
-    canonical: jet_cli_codemod_canonical_project(project) !! return Err(jet_cli_codemod_error("could not open codemod project `{project}`: {err.message}"))
+open_project: fn(project: String) -[FS, Env]> String status_read.ReadError! {
+    canonical: canonical_project2(project) !! return Err(error3("could not open codemod project `{project}`: {err.message}"))
     Ok(canonical)
 }
 
 // Destination validation (`any_path`), with `must_exist`: the error is the
 // bare reason the caller wraps.
-jet_cli_codemod_validate_destination: fn(project: String, path: String, any_path: Bool) -[FS, Env]> String JetCLIReadError! {
-    prefix: jet_cli_rooted_join(project, "")
+validate_destination: fn(project: String, path: String, any_path: Bool) -[FS, Env]> String status_read.ReadError! {
+    prefix: shared5.rooted_join(project, "")
     if !path.starts_with(prefix) && path != project {
-        return Err(jet_cli_codemod_error("destination escapes project"))
+        return Err(error3("destination escapes project"))
     }
     relative: if path == project { "" } else { path.slice(prefix.len(), path.len()) }
-    parts: jet_cli_codemod_components(relative)
+    parts: components2(relative)
     loop part in parts {
         if part == ".." || part == "." {
-            return Err(jet_cli_codemod_error("non-normal destination path"))
+            return Err(error3("non-normal destination path"))
         }
     }
-    if parts.len() == 0 { return Err(jet_cli_codemod_error("non-normal destination path")) }
+    if parts.len() == 0 { return Err(error3("non-normal destination path")) }
     // Any file of the project may be a destination; a codemod edits only
     // Jet sources and the paired Tests/UI `.stderr` snapshots.
     if !any_path {
         under_ui: parts.len() >= 2 && parts[0] == "Tests" && parts[1] == "UI"
-        extension: jet_cli_codemod_extension(path)
+        extension: extension2(path)
         if extension != Val("jet") && !(under_ui && extension == Val("stderr")) {
-            return Err(jet_cli_codemod_error("destination must be a .jet source or paired Tests/UI .stderr snapshot"))
+            return Err(error3("destination must be a .jet source or paired Tests/UI .stderr snapshot"))
         }
     }
     ^current: project
     loop index in 0..<(parts.len() - 1) {
-        current = jet_cli_rooted_join(current, parts[index])
-        info: cli_files.stat(current) !! return Err(jet_cli_codemod_error(jet_cli_io_error_text(err)))
+        current = shared5.rooted_join(current, parts[index])
+        info: cli_files.stat(current) !! return Err(error3(shared5.io_error_text(err)))
         if info.is_symlink || !info.is_dir {
-            return Err(jet_cli_codemod_error("destination parent contains a link or non-directory"))
+            return Err(error3("destination parent contains a link or non-directory"))
         }
     }
-    info: cli_files.stat(path) !! return Err(jet_cli_codemod_error(jet_cli_io_error_text(err)))
+    info: cli_files.stat(path) !! return Err(error3(shared5.io_error_text(err)))
     if info.is_symlink || !info.is_file {
-        return Err(jet_cli_codemod_error("destination is not a regular non-link file"))
+        return Err(error3("destination is not a regular non-link file"))
     }
-    canonical: cli_files.realpath(path) !! return Err(jet_cli_codemod_error(jet_cli_io_error_text(err)))
+    canonical: cli_files.realpath(path) !! return Err(error3(shared5.io_error_text(err)))
     if canonical != path {
-        return Err(jet_cli_codemod_error("destination aliases a different canonical path"))
+        return Err(error3("destination aliases a different canonical path"))
     }
     Ok(canonical)
 }
 
 // The followed file, which must have exactly one link.
-jet_cli_codemod_path_identity: fn(path: String) -[FS]> cli_files.FileID JetCLIReadError! {
-    info: cli_files.stat(path, Val(cli_files.LinkPolicy.Follow)) !! return Err(jet_cli_codemod_error(jet_cli_io_error_text(err)))
+path_identity: fn(path: String) -[FS]> cli_files.FileID status_read.ReadError! {
+    info: cli_files.stat(path, Val(cli_files.LinkPolicy.Follow)) !! return Err(error3(shared5.io_error_text(err)))
     if !info.is_file || info.links != 1 {
-        return Err(jet_cli_codemod_error("file is not regular or has multiple hard links"))
+        return Err(error3("file is not regular or has multiple hard links"))
     }
-    Ok(info.id)
+    Ok(info.id.copy())
 }
 
-jet_cli_codemod_has_identity: fn(identities: [cli_files.FileID], id: cli_files.FileID) -> Bool {
+has_identity: fn(identities: [cli_files.FileID], id: cli_files.FileID) -> Bool {
     loop known in identities {
         if known.device == id.device && known.inode == id.inode { return true }
     }
     false
 }
 
-jet_cli_codemod_validate_destinations: fn(project: String, paths: [String], any_path: Bool) -[FS, Env]> JetCLIReadError! {
-    canonical_project: jet_cli_codemod_open_project(project)!
+validate_destinations: fn(project: String, paths: [String], any_path: Bool) -[FS, Env]> status_read.ReadError! {
+    canonical_project: open_project(project)!
     ^names: [String]{}
     ^identities: [cli_files.FileID]{}
     loop path in paths {
-        canonical: jet_cli_codemod_validate_destination(canonical_project, path, any_path) !! return Err(jet_cli_codemod_error("unsafe codemod destination `{path}`: {err.message}"))
+        canonical: validate_destination(canonical_project, path, any_path) !! return Err(error3("unsafe codemod destination `{path}`: {err.message}"))
         if names.contains(canonical) {
-            return Err(jet_cli_codemod_error("duplicate codemod destination `{path}`"))
+            return Err(error3("duplicate codemod destination `{path}`"))
         }
         names.push(canonical.copy())
-        identity: jet_cli_codemod_path_identity(canonical) !! return Err(jet_cli_codemod_error("could not inspect `{canonical}`: {err.message}"))
-        if jet_cli_codemod_has_identity(identities, identity) {
-            return Err(jet_cli_codemod_error("codemod destinations alias the same file at `{path}`"))
+        identity: path_identity(canonical) !! return Err(error3("could not inspect `{canonical}`: {err.message}"))
+        if has_identity(identities, identity) {
+            return Err(error3("codemod destinations alias the same file at `{path}`"))
         }
         identities.push(identity)
     }
 }
 
-jet_cli_codemod_validate_replay_aliases: fn(project: String, log: String, paths: [String], any_path: Bool) -[FS, Env]> JetCLIReadError! {
-    canonical_project: jet_cli_codemod_open_project(project)!
+validate_replay_aliases: fn(project: String, log: String, paths: [String], any_path: Bool) -[FS, Env]> status_read.ReadError! {
+    canonical_project: open_project(project)!
     ^identities: [cli_files.FileID]{}
-    log_id: jet_cli_codemod_path_identity(log) !! return Err(jet_cli_codemod_error("could not inspect replay log: {err.message}"))
+    log_id: path_identity(log) !! return Err(error3("could not inspect replay log: {err.message}"))
     identities.push(log_id)
     loop path in paths {
-        canonical: jet_cli_codemod_validate_destination(canonical_project, path, any_path) !! return Err(jet_cli_codemod_error("unsafe replay destination `{path}`: {err.message}"))
-        identity: jet_cli_codemod_path_identity(canonical) !! return Err(jet_cli_codemod_error("could not inspect replay destination: {err.message}"))
-        if jet_cli_codemod_has_identity(identities, identity) {
-            return Err(jet_cli_codemod_error("replay log and destinations contain a file-ID alias"))
+        canonical: validate_destination(canonical_project, path, any_path) !! return Err(error3("unsafe replay destination `{path}`: {err.message}"))
+        identity: path_identity(canonical) !! return Err(error3("could not inspect replay destination: {err.message}"))
+        if has_identity(identities, identity) {
+            return Err(error3("replay log and destinations contain a file-ID alias"))
         }
         identities.push(identity)
     }
 }
 
 // Re-checked, then read.
-jet_cli_codemod_read_destination: fn(project: String, path: String) -[FS, Env]> [U8] JetCLIReadError! {
-    canonical_project: jet_cli_codemod_canonical_project(project)!
-    canonical: jet_cli_codemod_validate_destination(canonical_project, path, false)!
-    Ok(cli_files.read_bytes(canonical) !! return Err(jet_cli_codemod_error(jet_cli_io_error_text(err))))
+read_destination: fn(project: String, path: String) -[FS, Env]> [U8] status_read.ReadError! {
+    canonical_project: canonical_project2(project)!
+    canonical: validate_destination(canonical_project, path, false)!
+    Ok(cli_files.read_bytes(canonical) !! return Err(error3(shared5.io_error_text(err))))
 }
 
 // ---- templates ----
 
-jet_cli_codemod_word: fn(text: String) -> Bool {
+word2: fn(text: String) -> Bool {
     text == "_" || text.is_alphabetic() || text.is_numeric()
 }
 
-jet_cli_codemod_validate_ident: fn(name: String) JetCLIReadError! {
+validate_ident: fn(name: String) status_read.ReadError! {
     ^first: true
     ^valid: true
     loop character in name.chars() {
@@ -570,27 +538,27 @@ jet_cli_codemod_validate_ident: fn(name: String) JetCLIReadError! {
             first -> {
                 if text != "_" && !text.is_alphabetic() { valid = false }
             }
-            !jet_cli_codemod_word(text) -> { valid = false }
+            !word2(text) -> { valid = false }
         }
         first = false
     }
-    if first || !valid { return Err(jet_cli_codemod_error("`{name}` is not a Jet identifier")) }
+    if first || !valid { return Err(error3("`{name}` is not a Jet identifier")) }
 }
 
-jet_cli_codemod_ascii_alpha: fn(byte: Int) -> Bool {
+ascii_alpha: fn(byte: Int) -> Bool {
     (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
 }
 
-jet_cli_codemod_ascii_digit: fn(byte: Int) -> Bool { byte >= 48 && byte <= 57 }
+ascii_digit: fn(byte: Int) -> Bool { byte >= 48 && byte <= 57 }
 
-jet_cli_codemod_pair: fn(bytes: [U8], at: Int, first: Int, second: Int) -> Bool {
+pair2: fn(bytes: [U8], at: Int, first: Int, second: Int) -> Bool {
     at + 1 < bytes.len() && Int{bytes[at]} == first && Int{bytes[at + 1]} == second
 }
 
 // A capture-aware byte scanner, not Jet lexing.
-jet_cli_codemod_lex_template: fn(source: String) -> [JetCLICodemodTemplateToken] JetCLIReadError! {
+lex_template: fn(source: String) -> [TemplateToken] status_read.ReadError! {
     bytes: source.bytes()
-    ^tokens: [JetCLICodemodTemplateToken]{}
+    ^tokens: [TemplateToken]{}
     ^at: 0
     loop at < bytes.len() {
         byte: Int{bytes[at]}
@@ -598,21 +566,21 @@ jet_cli_codemod_lex_template: fn(source: String) -> [JetCLICodemodTemplateToken]
             at += 1
             skip
         }
-        if jet_cli_codemod_pair(bytes, at, 47, 47) {
+        if pair2(bytes, at, 47, 47) {
             loop at < bytes.len() && (Int{bytes[at]}) != 10 { at += 1 }
             skip
         }
-        if jet_cli_codemod_pair(bytes, at, 47, 42) {
+        if pair2(bytes, at, 47, 42) {
             start: at
             at += 2
             ^depth: 1
             loop at < bytes.len() && depth > 0 {
                 if {
-                    jet_cli_codemod_pair(bytes, at, 47, 42) -> {
+                    pair2(bytes, at, 47, 42) -> {
                         depth += 1
                         at += 2
                     }
-                    jet_cli_codemod_pair(bytes, at, 42, 47) -> {
+                    pair2(bytes, at, 42, 47) -> {
                         depth -= 1
                         at += 2
                     }
@@ -620,7 +588,7 @@ jet_cli_codemod_lex_template: fn(source: String) -> [JetCLICodemodTemplateToken]
                 }
             }
             if depth > 0 {
-                return Err(jet_cli_codemod_error("unterminated comment at byte {start}"))
+                return Err(error3("unterminated comment at byte {start}"))
             }
             skip
         }
@@ -630,9 +598,9 @@ jet_cli_codemod_lex_template: fn(source: String) -> [JetCLICodemodTemplateToken]
                 at += 1
                 loop at < bytes.len() {
                     current: Int{bytes[at]}
-                    if {
-                        current == 92 -> at += 2
-                        current == 34 -> {
+                    if current == {
+                        92 -> at += 2
+                        34 -> {
                             at += 1
                             break
                         }
@@ -641,28 +609,28 @@ jet_cli_codemod_lex_template: fn(source: String) -> [JetCLICodemodTemplateToken]
                 }
                 if at > bytes.len() { at = bytes.len() }
             }
-            jet_cli_codemod_ascii_alpha(byte) || byte == 95 || byte >= 128 -> {
+            ascii_alpha(byte) || byte == 95 || byte >= 128 -> {
                 at += 1
                 loop at < bytes.len() {
                     current: Int{bytes[at]}
-                    if !jet_cli_codemod_ascii_alpha(current) && !jet_cli_codemod_ascii_digit(current) && current != 95 && current < 128 {
+                    if !ascii_alpha(current) && !ascii_digit(current) && current != 95 && current < 128 {
                         break
                     }
                     at += 1
                 }
             }
-            jet_cli_codemod_ascii_digit(byte) -> {
+            ascii_digit(byte) -> {
                 at += 1
                 loop at < bytes.len() {
                     current: Int{bytes[at]}
-                    if !jet_cli_codemod_ascii_alpha(current) && !jet_cli_codemod_ascii_digit(current) && current != 95 && current != 46 {
+                    if !ascii_alpha(current) && !ascii_digit(current) && current != 95 && current != 46 {
                         break
                     }
                     at += 1
                 }
             }
             else -> {
-                two: if at + 1 < bytes.len() { foundation_byte_text(bytes, at, at + 2) } else { "" }
+                two: if at + 1 < bytes.len() { foundation.byte_text(bytes, at, at + 2) } else { "" }
                 if {
                     two == "->" || two == "=>" || two == "==" || two == "!=" || two == "<=" || two == ">=" || two == "?." || two == "??" || two == ".." -> {
                         at += 2
@@ -671,36 +639,36 @@ jet_cli_codemod_lex_template: fn(source: String) -> [JetCLICodemodTemplateToken]
                 }
             }
         }
-        tokens.push(JetCLICodemodTemplateToken{text: foundation_byte_text(bytes, start, at)})
+        tokens.push(TemplateToken{text: foundation.byte_text(bytes, start, at)})
     }
     Ok(tokens)
 }
 
-jet_cli_codemod_parse_template: fn(source: String) -> [JetCLICodemodAtom] JetCLIReadError! {
-    raw: jet_cli_codemod_lex_template(source)!
-    ^atoms: [JetCLICodemodAtom]{}
+parse_template: fn(source: String) -> [Atom] status_read.ReadError! {
+    raw: lex_template(source)!
+    ^atoms: [Atom]{}
     ^at: 0
     loop at < raw.len() {
         if {
             raw[at].text == "$" -> {
-                if at + 1 >= raw.len() { return Err(jet_cli_codemod_error("capture needs a name")) }
+                if at + 1 >= raw.len() { return Err(error3("capture needs a name")) }
                 name: raw[at + 1].text
-                jet_cli_codemod_validate_ident(name)!
+                validate_ident(name)!
                 variadic: at + 3 < raw.len() && raw[at + 2].text == ".." && raw[at + 3].text == "."
-                atoms.push(JetCLICodemodAtom.Capture{name: name.copy(), variadic: variadic})
+                atoms.push(Atom.Capture{name: name.copy(), variadic: variadic})
                 at += if variadic { 4 } else { 2 }
             }
             else -> {
-                atoms.push(JetCLICodemodAtom.Literal{value: raw[at].text.copy()})
+                atoms.push(Atom.Literal{value: raw[at].text.copy()})
                 at += 1
             }
         }
     }
-    if atoms.len() == 0 { return Err(jet_cli_codemod_error("AST template cannot be empty")) }
+    if atoms.len() == 0 { return Err(error3("AST template cannot be empty")) }
     Ok(atoms)
 }
 
-jet_cli_codemod_capture_names: fn(atoms: [JetCLICodemodAtom]) -> [String] {
+capture_names: fn(atoms: [Atom]) -> [String] {
     ^names: [String]{}
     loop atom in atoms {
         if atom == .Capture(name, _) {
@@ -710,13 +678,13 @@ jet_cli_codemod_capture_names: fn(atoms: [JetCLICodemodAtom]) -> [String] {
     names
 }
 
-jet_cli_codemod_validate_templates: fn(id: String, pattern: [JetCLICodemodAtom], replacement: [JetCLICodemodAtom]) JetCLIReadError! {
-    ^declared: jet_cli_codemod_capture_names(pattern)
+validate_templates: fn(id: String, pattern: [Atom], replacement: [Atom]) status_read.ReadError! {
+    ^declared: capture_names(pattern)
     ^used: [String]{}
     loop atom in replacement {
         if atom == .Capture(name, _) {
             if !declared.contains(name) {
-                return Err(jet_cli_codemod_error("rule `{id}` replacement uses undeclared capture `${name}`"))
+                return Err(error3("rule `{id}` replacement uses undeclared capture `${name}`"))
             }
             used.push(name.copy())
         }
@@ -724,12 +692,12 @@ jet_cli_codemod_validate_templates: fn(id: String, pattern: [JetCLICodemodAtom],
     declared.sort()
     loop name in declared {
         if !used.contains(name) {
-            return Err(jet_cli_codemod_error("rule `{id}` capture `${name}` is unused"))
+            return Err(error3("rule `{id}` capture `${name}` is unused"))
         }
     }
 }
 
-jet_cli_codemod_template_text: fn(atoms: [JetCLICodemodAtom]) -> String {
+template_text: fn(atoms: [Atom]) -> String {
     ^parts: [String]{}
     loop atom in atoms {
         if atom == {
@@ -740,19 +708,19 @@ jet_cli_codemod_template_text: fn(atoms: [JetCLICodemodAtom]) -> String {
     parts.join(" ")
 }
 
-jet_cli_codemod_capture_text: fn(captures: [JetCLICodemodCaptured], name: String) -> String {
+capture_text: fn(captures: [Captured], name: String) -> String {
     loop capture in captures {
         if capture.name == name { return capture.text.copy() }
     }
     ""
 }
 
-jet_cli_codemod_first_char: fn(text: String) -> String {
+first_char: fn(text: String) -> String {
     loop character in text.chars() { return "{character}" }
     ""
 }
 
-jet_cli_codemod_last_char: fn(text: String) -> String {
+last_char: fn(text: String) -> String {
     ^last: ""
     loop character in text.chars() { last = "{character}" }
     last
@@ -760,17 +728,17 @@ jet_cli_codemod_last_char: fn(text: String) -> String {
 
 // A space joins two word characters, and follows a `,` or `:` literal that is
 // not last.
-jet_cli_codemod_render: fn(atoms: [JetCLICodemodAtom], captures: [JetCLICodemodCaptured]) -> String {
+render3: fn(atoms: [Atom], captures: [Captured]) -> String {
     ^out: ""
     loop index in 0..<atoms.len() {
         atom: atoms[index]
         part: if atom == {
             .Literal(value) -> value.copy()
-            .Capture(name, _) -> jet_cli_codemod_capture_text(captures, name)
+            .Capture(name, _) -> capture_text(captures, name)
         }
-        previous: jet_cli_codemod_last_char(out)
-        first: jet_cli_codemod_first_char(part)
-        if previous != "" && first != "" && jet_cli_codemod_word(previous) && jet_cli_codemod_word(first) {
+        previous: last_char(out)
+        first: first_char(part)
+        if previous != "" && first != "" && word2(previous) && word2(first) {
             out = "{out} "
         }
         out = "{out}{part}"
@@ -783,8 +751,8 @@ jet_cli_codemod_render: fn(atoms: [JetCLICodemodAtom], captures: [JetCLICodemodC
     out
 }
 
-jet_cli_codemod_sentinels: fn(atoms: [JetCLICodemodAtom], typed: Bool) -> [JetCLICodemodCaptured] {
-    ^captures: [JetCLICodemodCaptured]{}
+sentinels: fn(atoms: [Atom], typed: Bool) -> [Captured] {
+    ^captures: [Captured]{}
     loop atom in atoms {
         if atom == .Capture(name, variadic) {
             text: if {
@@ -792,59 +760,59 @@ jet_cli_codemod_sentinels: fn(atoms: [JetCLICodemodAtom], typed: Bool) -> [JetCL
                 variadic -> "__codemod_a, __codemod_b"
                 else -> "__codemod_value"
             }
-            captures.push(JetCLICodemodCaptured{name: name.copy(), text: text, key: ""})
+            captures.push(Captured{name: name.copy(), text: text, key: ""})
         }
     }
     captures
 }
 
-jet_cli_codemod_validate_typed_template: fn(id: String, node: String, atoms: [JetCLICodemodAtom], side: String) JetCLIReadError! {
-    source: jet_cli_codemod_render(atoms, jet_cli_codemod_sentinels(atoms, true))
+validate_typed_template: fn(id: String, node: String, atoms: [Atom], side: String) status_read.ReadError! {
+    source: render3(atoms, sentinels(atoms, true))
     wrapped: if node == {
         "expr" -> "run: fn() {{ print({source}) }}\n"
         "stmt" -> "run: fn() {{ {source} }}\n"
         "item" -> "{source}\n"
         else -> "__codemod: fn() -> {source} {{}}\nrun: fn() {{}}\n"
     }
-    lexed: lex_generated(wrapped.bytes())
-    parsed: parse_generated_source(wrapped.bytes())
+    lexed: terminators.lex_generated(wrapped.bytes())
+    parsed: entry_mod.parse_generated_source(wrapped.bytes())
     if lexed.diagnostics.len() > 0 || parsed.diagnostics.len() > 0 {
-        return Err(jet_cli_codemod_error("rule `{id}` {side} is not a valid Jet {node} template"))
+        return Err(error3("rule `{id}` {side} is not a valid Jet {node} template"))
     }
 }
 
-jet_cli_codemod_normalized: fn(source: String) -> [String] JetCLIReadError! {
+normalized2: fn(source: String) -> [String] status_read.ReadError! {
     bytes: source.bytes()
-    lexed: lex_generated(bytes)
+    lexed: terminators.lex_generated(bytes)
     if lexed.diagnostics.len() > 0 {
-        return Err(jet_cli_codemod_error("compiler-owned fragment no longer lexes while matching an AST template"))
+        return Err(error3("compiler-owned fragment no longer lexes while matching an AST template"))
     }
     ^out: [String]{}
     loop token in lexed.tokens {
         if token.span.start >= token.span.end || token.span.end > bytes.len() { skip }
-        out.push(foundation_byte_text(bytes, token.span.start, token.span.end))
+        out.push(foundation.byte_text(bytes, token.span.start, token.span.end))
     }
     Ok(out)
 }
 
 // One non-empty identifier token, no diagnostics.
-jet_cli_codemod_is_identifier_literal: fn(text: String) -> Bool {
-    lexed: lex(text.bytes())
+is_identifier_literal: fn(text: String) -> Bool {
+    lexed: terminators.lex(text.bytes())
     if lexed.diagnostics.len() > 0 { return false }
     ^meaningful: 0
     loop token in lexed.tokens {
         if token.span.start == token.span.end { skip }
-        if token.kind != TOKEN_IDENT { return false }
+        if token.kind != lexer.TOKEN_IDENT { return false }
         meaningful += 1
     }
     meaningful == 1
 }
 
-jet_cli_codemod_is_builtin: fn(name: String) -> Bool {
+is_builtin: fn(name: String) -> Bool {
     name == "print" || name == "Some" || name == "None" || name == "Ok" || name == "Err" || name == "Int" || name == "Float" || name == "Bool" || name == "String"
 }
 
-jet_cli_codemod_next_is_colon: fn(atoms: [JetCLICodemodAtom], index: Int) -> Bool {
+next_is_colon: fn(atoms: [Atom], index: Int) -> Bool {
     if index + 1 >= atoms.len() { return false }
     if atoms[index + 1] == .Literal(value) { return value == ":" }
     false
@@ -853,7 +821,7 @@ jet_cli_codemod_next_is_colon: fn(atoms: [JetCLICodemodAtom], index: Int) -> Boo
 // ---- typed trees ----
 
 // The typed tree over every node of one module, built once as an arena.
-jet_cli_codemod_forest: fn(nodes: [SemNode], source: String) -> JetCLICodemodForest JetCLIReadError! {
+forest2: fn(nodes: [types.SemNode], source: String) -> Forest status_read.ReadError! {
     ^positions: [Int:Int]{}
     loop index in 0..<nodes.len() { positions[nodes[index].id] = index }
     ^direct: [loop _index in 0..<nodes.len() { [Int]{} }]
@@ -863,12 +831,12 @@ jet_cli_codemod_forest: fn(nodes: [SemNode], source: String) -> JetCLICodemodFor
         }
     }
     bytes: source.bytes()
-    ^trees: [JetCLICodemodTypedTree]{}
+    ^trees: [TypedTree]{}
     loop (index, child_list) in direct.move() {
         node: nodes[index]
         ^children: child_list
         children.sort_by(fn(left: Int, right: Int) { (nodes[left].slot <=> nodes[right].slot).then(nodes[left].ordinal <=> nodes[right].ordinal) })
-        ^slots: [JetCLICodemodTypedSlot]{}
+        ^slots: [TypedSlot]{}
         loop child in children {
             row: nodes[child]
             last: slots.len() - 1
@@ -877,7 +845,7 @@ jet_cli_codemod_forest: fn(nodes: [SemNode], source: String) -> JetCLICodemodFor
                     slots[last].children.push(child)
                 }
                 else -> {
-                    slots.push(JetCLICodemodTypedSlot{name: row.slot.copy(), kind: row.slot_kind.copy(), children: [Int]{child}})
+                    slots.push(TypedSlot{name: row.slot.copy(), kind: row.slot_kind.copy(), children: [Int]{child}})
                 }
             }
         }
@@ -895,44 +863,44 @@ jet_cli_codemod_forest: fn(nodes: [SemNode], source: String) -> JetCLICodemodFor
             loop at in cursor..<node.span.end { scalar.push(bytes[at]) }
         }
         ^signature: [String]{}
-        loop token in jet_cli_codemod_normalized(String.from_bytes(scalar) !! panic("jet_cli_codemod_forest: whole characters of UTF-8 text are UTF-8"))! {
+        loop token in normalized2(String.from_bytes(scalar) !! panic("jet_cli_codemod_forest: whole characters of UTF-8 text are UTF-8"))! {
             if token != "," { signature.push(token) }
         }
-        trees.push(JetCLICodemodTypedTree{class: node.class.copy(), shape: node.shape.copy(), span: node.span, signature: signature, slots: slots})
+        trees.push(TypedTree{class: node.class.copy(), shape: node.shape.copy(), span: node.span, signature: signature, slots: slots})
     }
-    Ok(JetCLICodemodForest{trees: trees})
+    Ok(Forest{trees: trees})
 }
 
 // A node whose trimmed text is a capture sentinel becomes that capture.
-jet_cli_codemod_pattern_node: fn(forest: JetCLICodemodForest, index: Int, source: String, captures: [JetCLICodemodCaptured], variadic: [String], pattern: ^[JetCLICodemodPatternNode]) -> Int {
+pattern_node: fn(forest: Forest, index: Int, source: String, captures: [Captured], variadic: [String], pattern: ^[PatternNode2]) -> Int {
     tree: forest.trees[index]
-    text: foundation_byte_text(source.bytes(), tree.span.start, tree.span.end).trim()
+    text: foundation.byte_text(source.bytes(), tree.span.start, tree.span.end).trim()
     loop capture in captures {
         if capture.text == text {
-            pattern.push(JetCLICodemodPatternNode{capture: Val(capture.name.copy()), variadic: variadic.contains(capture.name), class: tree.class.copy(), shape: "", signature: [String]{}, slots: [JetCLICodemodPatternSlot]{}})
+            pattern.push(PatternNode2{capture: Val(capture.name.copy()), variadic: variadic.contains(capture.name), class: tree.class.copy(), shape: "", signature: [String]{}, slots: [PatternSlot]{}})
             return pattern.len() - 1
         }
     }
-    ^slots: [JetCLICodemodPatternSlot]{}
+    ^slots: [PatternSlot]{}
     loop slot in tree.slots {
-        children: [loop child in slot.children { jet_cli_codemod_pattern_node(forest, child, source, captures, variadic, ^pattern) }]
-        slots.push(JetCLICodemodPatternSlot{name: slot.name.copy(), kind: slot.kind.copy(), children: children})
+        children: [loop child in slot.children { pattern_node(forest, child, source, captures, variadic, ^pattern) }]
+        slots.push(PatternSlot{name: slot.name.copy(), kind: slot.kind.copy(), children: children})
     }
-    pattern.push(JetCLICodemodPatternNode{capture: None, variadic: false, class: tree.class.copy(), shape: tree.shape.copy(), signature: tree.signature.copy(), slots: slots})
+    pattern.push(PatternNode2{capture: None, variadic: false, class: tree.class.copy(), shape: tree.shape.copy(), signature: tree.signature.copy(), slots: slots})
     pattern.len() - 1
 }
 
 // The compiler's own parse and structural walk of the template with each
 // capture replaced by a sentinel identifier.
-jet_cli_codemod_parse_pattern: fn(atoms: [JetCLICodemodAtom], class: String) -> JetCLICodemodPattern JetCLIReadError! {
-    captures: jet_cli_codemod_sentinels(atoms, false)
+parse_pattern: fn(atoms: [Atom], class: String) -> Pattern status_read.ReadError! {
+    captures: sentinels(atoms, false)
     ^variadic: [String]{}
     loop atom in atoms {
         if atom == .Capture(name, many) {
             if many { variadic.push(name.copy()) }
         }
     }
-    fragment: jet_cli_codemod_render(atoms, captures)
+    fragment: render3(atoms, captures)
     wrapped: if class == {
         "expr" -> "__codemod: fn() {{ print({fragment}) }}\n"
         "stmt" -> "__codemod: fn() {{ {fragment} }}\n"
@@ -946,17 +914,17 @@ jet_cli_codemod_parse_pattern: fn(atoms: [JetCLICodemodAtom], class: String) -> 
     }
     start: textparse.find(wrapped, fragment) ?? fallback
     end: start + fragment.bytes().len()
-    lexed: lex_generated(wrapped.bytes())
+    lexed: terminators.lex_generated(wrapped.bytes())
     if lexed.diagnostics.len() > 0 {
-        return Err(jet_cli_codemod_error("AST pattern failed compiler lexing after capture substitution"))
+        return Err(error3("AST pattern failed compiler lexing after capture substitution"))
     }
-    parsed: parse_generated_source(wrapped.bytes())
+    parsed: entry_mod.parse_generated_source(wrapped.bytes())
     if parsed.diagnostics.len() > 0 {
-        return Err(jet_cli_codemod_error("AST pattern produced parser teaching diagnostics"))
+        return Err(error3("AST pattern produced parser teaching diagnostics"))
     }
-    pattern_module: JetDriverDocModule{path: "<codemod-pattern>", physical_path: "<codemod-pattern>", alias: "pattern", source: wrapped.copy(), items: parsed.program.items.move(), block_spans: parsed.program.block_spans.move(), imports: parsed.program.imports.move(), tables: parsed.program.tables.move(), ast_names: parsed.names.move()}
+    pattern_module: shared4.DocModule{path: "<codemod-pattern>", physical_path: "<codemod-pattern>", alias: "pattern", source: wrapped.copy(), items: parsed.program.items.move(), block_spans: parsed.program.block_spans.move(), imports: parsed.program.imports.move(), tables: parsed.program.tables.move(), ast_names: parsed.names.move()}
     // A pattern is parsed, never checked: it has no checked bodies to type.
-    index: semindex_build([JetDriverDocModule]{pattern_module}, interner(), jet_cli_effect_projection(jet_cli_policy_authority([String]{}, None)))
+    index: build_mod.build2([shared4.DocModule]{pattern_module}, foundation.interner(), shared5.effect_projection(shared5.policy_authority([String]{}, None)))
     ^root: -1
     ^width: -1
     loop position in 0..<index.nodes.len() {
@@ -969,44 +937,44 @@ jet_cli_codemod_parse_pattern: fn(atoms: [JetCLICodemodAtom], class: String) -> 
         }
     }
     if root < 0 {
-        return Err(jet_cli_codemod_error("compiler did not produce a typed {class} pattern node"))
+        return Err(error3("compiler did not produce a typed {class} pattern node"))
     }
-    forest: jet_cli_codemod_forest(index.nodes, wrapped)!
-    ^pattern: [JetCLICodemodPatternNode]{}
-    top: jet_cli_codemod_pattern_node(forest, root, wrapped, captures, variadic, ^pattern)
-    Ok(JetCLICodemodPattern{nodes: pattern, root: top})
+    forest: forest2(index.nodes, wrapped)!
+    ^pattern: [PatternNode2]{}
+    top: pattern_node(forest, root, wrapped, captures, variadic, ^pattern)
+    Ok(Pattern{nodes: pattern, root: top})
 }
 
 // A structural identity for repeated-capture comparison.
-jet_cli_codemod_tree_key: fn(forest: JetCLICodemodForest, index: Int) -> String {
+tree_key: fn(forest: Forest, index: Int) -> String {
     tree: forest.trees[index]
-    signature: [loop token in tree.signature { foundation_json_quote(token) }]
+    signature: [loop token in tree.signature { json_mod.quote2(token) }]
     ^slots: [String]{}
     loop slot in tree.slots {
-        children: [loop child in slot.children { jet_cli_codemod_tree_key(forest, child) }]
+        children: [loop child in slot.children { tree_key(forest, child) }]
         slots.push("{slot.name}:{slot.kind}=[{children.join(",")}]")
     }
     "{tree.class}:{tree.shape}:[{signature.join(", ")}]:[{slots.join(";")}]"
 }
 
-jet_cli_codemod_bind: fn(name: String, text: ^^String, key: ^^String, captures: ^[JetCLICodemodCaptured]) -> Bool {
+bind3: fn(name: String, text: ^^String, key: ^^String, captures: ^[Captured]) -> Bool {
     loop capture in captures {
         if capture.name == name { return capture.key == key }
     }
-    captures.push(JetCLICodemodCaptured{name: name.copy(), text: text.move(), key: key.move()})
+    captures.push(Captured{name: name.copy(), text: text.move(), key: key.move()})
     true
 }
 
-jet_cli_codemod_rollback: fn(captures: ^[JetCLICodemodCaptured], checkpoint: Int) {
+rollback2: fn(captures: ^[Captured], checkpoint: Int) {
     loop captures.len() > checkpoint { _: captures.pop() }
 }
 
-jet_cli_codemod_match_tree: fn(pattern: JetCLICodemodPattern, at: Int, forest: JetCLICodemodForest, index: Int, source: String, captures: ^[JetCLICodemodCaptured]) -> Bool {
+match_tree: fn(pattern: Pattern, at: Int, forest: Forest, index: Int, source: String, captures: ^[Captured]) -> Bool {
     node: pattern.nodes[at]
     candidate: forest.trees[index]
     if node.capture == .Val(name) {
         if node.variadic || node.class != candidate.class { return false }
-        return jet_cli_codemod_bind(name, foundation_byte_text(source.bytes(), candidate.span.start, candidate.span.end), jet_cli_codemod_tree_key(forest, index), ^captures)
+        return bind3(name, foundation.byte_text(source.bytes(), candidate.span.start, candidate.span.end), tree_key(forest, index), ^captures)
     }
     if node.class != candidate.class || node.shape != candidate.shape || node.signature != candidate.signature || node.slots.len() != candidate.slots.len() {
         return false
@@ -1015,7 +983,7 @@ jet_cli_codemod_match_tree: fn(pattern: JetCLICodemodPattern, at: Int, forest: J
         wanted: node.slots[position]
         actual: candidate.slots[position]
         if wanted.name != actual.name || wanted.kind != actual.kind { return false }
-        if !jet_cli_codemod_match_children(pattern, wanted.children, 0, forest, actual.children, 0, wanted.kind, source, ^captures) {
+        if !match_children(pattern, wanted.children, 0, forest, actual.children, 0, wanted.kind, source, ^captures) {
             return false
         }
     }
@@ -1024,7 +992,7 @@ jet_cli_codemod_match_tree: fn(pattern: JetCLICodemodPattern, at: Int, forest: J
 
 // A variadic capture matches a run of same-class children of a list slot,
 // longest first, with backtracking.
-jet_cli_codemod_match_children: fn(pattern: JetCLICodemodPattern, wanted: [Int], pi: Int, forest: JetCLICodemodForest, candidates: [Int], ci: Int, kind: String, source: String, captures: ^[JetCLICodemodCaptured]) -> Bool {
+match_children: fn(pattern: Pattern, wanted: [Int], pi: Int, forest: Forest, candidates: [Int], ci: Int, kind: String, source: String, captures: ^[Captured]) -> Bool {
     if pi == wanted.len() { return ci == candidates.len() }
     node: pattern.nodes[wanted[pi]]
     if node.capture == .Val(name) {
@@ -1036,13 +1004,13 @@ jet_cli_codemod_match_children: fn(pattern: JetCLICodemodPattern, wanted: [Int],
             }
             ^end: limit
             loop end >= ci {
-                text: if end == ci { "" } else { foundation_byte_text(source.bytes(), forest.trees[candidates[ci]].span.start, forest.trees[candidates[end - 1]].span.end) }
-                keys: [loop position in ci..<end { jet_cli_codemod_tree_key(forest, candidates[position]) }]
+                text: if end == ci { "" } else { foundation.byte_text(source.bytes(), forest.trees[candidates[ci]].span.start, forest.trees[candidates[end - 1]].span.end) }
+                keys: [loop position in ci..<end { tree_key(forest, candidates[position]) }]
                 checkpoint: captures.len()
-                if jet_cli_codemod_bind(name, ^^text, keys.join("|"), ^captures) && jet_cli_codemod_match_children(pattern, wanted, pi + 1, forest, candidates, end, kind, source, ^captures) {
+                if bind3(name, ^^text, keys.join("|"), ^captures) && match_children(pattern, wanted, pi + 1, forest, candidates, end, kind, source, ^captures) {
                     return true
                 }
-                jet_cli_codemod_rollback(^captures, checkpoint)
+                rollback2(^captures, checkpoint)
                 end -= 1
             }
             return false
@@ -1050,15 +1018,15 @@ jet_cli_codemod_match_children: fn(pattern: JetCLICodemodPattern, wanted: [Int],
     }
     if ci >= candidates.len() { return false }
     checkpoint: captures.len()
-    if jet_cli_codemod_match_tree(pattern, wanted[pi], forest, candidates[ci], source, ^captures) && jet_cli_codemod_match_children(pattern, wanted, pi + 1, forest, candidates, ci + 1, kind, source, ^captures) {
+    if match_tree(pattern, wanted[pi], forest, candidates[ci], source, ^captures) && match_children(pattern, wanted, pi + 1, forest, candidates, ci + 1, kind, source, ^captures) {
         return true
     }
-    jet_cli_codemod_rollback(^captures, checkpoint)
+    rollback2(^captures, checkpoint)
     false
 }
 
 // The index's module path for the real file `path`.
-jet_cli_codemod_module_for: fn(indexed: JetCLICodemodIndexed, path: String) -> String? {
+module_for: fn(indexed: Indexed, path: String) -> String? {
     loop module_path in indexed.physical.keys() {
         if indexed.physical.get(module_path) == .Val(physical) {
             if physical == path { return Val(module_path) }
@@ -1067,28 +1035,28 @@ jet_cli_codemod_module_for: fn(indexed: JetCLICodemodIndexed, path: String) -> S
     None
 }
 
-jet_cli_codemod_physical: fn(indexed: JetCLICodemodIndexed, module_path: String) -[FS, Env]> String {
-    indexed.physical.get(module_path) ?? jet_cli_codemod_canonicalish(module_path)
+physical2: fn(indexed: Indexed, module_path: String) -[FS, Env]> String {
+    indexed.physical.get(module_path) ?? canonicalish(module_path)
 }
 
-jet_cli_codemod_find_matches: fn(atoms: [JetCLICodemodAtom], source: String, class: String, indexed: JetCLICodemodIndexed, path: String) -> [JetCLICodemodFound] JetCLIReadError! {
-    pattern: jet_cli_codemod_parse_pattern(atoms, class)!
-    module_path: jet_cli_codemod_module_for(indexed, path) ?? return Ok([JetCLICodemodFound]{})
+find_matches: fn(atoms: [Atom], source: String, class: String, indexed: Indexed, path: String) -> [Found] status_read.ReadError! {
+    pattern: parse_pattern(atoms, class)!
+    module_path: module_for(indexed, path) ?? return Ok([Found]{})
     // Nodes the compiler synthesized past the file's bytes (generated
     // declarations) have no editable source text.
     limit: source.bytes().len()
-    ^nodes: [SemNode]{}
+    ^nodes: [types.SemNode]{}
     loop node in indexed.index.nodes {
         if node.module_path == module_path && node.span.end <= limit { nodes.push(node.copy()) }
     }
-    forest: jet_cli_codemod_forest(nodes, source)!
-    ^out: [JetCLICodemodFound]{}
+    forest: forest2(nodes, source)!
+    ^out: [Found]{}
     loop at in 0..<forest.trees.len() {
         tree: forest.trees[at]
         if tree.class != class { skip }
-        ^captures: [JetCLICodemodCaptured]{}
-        if jet_cli_codemod_match_tree(pattern, pattern.root, forest, at, source, ^captures) {
-            out.push(JetCLICodemodFound{start: tree.span.start, end: tree.span.end, captures: captures})
+        ^captures: [Captured]{}
+        if match_tree(pattern, pattern.root, forest, at, source, ^captures) {
+            out.push(Found{start: tree.span.start, end: tree.span.end, captures: captures})
         }
     }
     Ok(out)
@@ -1096,11 +1064,11 @@ jet_cli_codemod_find_matches: fn(atoms: [JetCLICodemodAtom], source: String, cla
 
 // Every user identifier literal of the template resolves to something inside
 // the match.
-jet_cli_codemod_semantic_candidate: fn(atoms: [JetCLICodemodAtom], found: JetCLICodemodFound, indexed: JetCLICodemodIndexed, path: String) -> Bool {
-    module_path: jet_cli_codemod_module_for(indexed, path) ?? return false
+semantic_candidate: fn(atoms: [Atom], found: Found, indexed: Indexed, path: String) -> Bool {
+    module_path: module_for(indexed, path) ?? return false
     loop index in 0..<atoms.len() {
         if atoms[index] == .Literal(name) {
-            if !jet_cli_codemod_is_identifier_literal(name) || jet_cli_codemod_is_builtin(name) || jet_cli_codemod_next_is_colon(atoms, index) {
+            if !is_identifier_literal(name) || is_builtin(name) || next_is_colon(atoms, index) {
                 skip
             }
             ^resolved: false
@@ -1121,13 +1089,13 @@ jet_cli_codemod_semantic_candidate: fn(atoms: [JetCLICodemodAtom], found: JetCLI
     true
 }
 
-jet_cli_codemod_validate_bindings: fn(id: String, pattern: [JetCLICodemodAtom], replacement: [JetCLICodemodAtom], indexed: JetCLICodemodIndexed, unit: String) JetCLIReadError! {
-    captures: jet_cli_codemod_capture_names(pattern)
+validate_bindings: fn(id: String, pattern: [Atom], replacement: [Atom], indexed: Indexed, unit: String) status_read.ReadError! {
+    captures: capture_names(pattern)
     loop side in 0..<2 {
         atoms: if side == 0 { pattern.copy() } else { replacement.copy() }
         loop index in 0..<atoms.len() {
             if atoms[index] == .Literal(name) {
-                if !jet_cli_codemod_is_identifier_literal(name) || captures.contains(name) || jet_cli_codemod_next_is_colon(atoms, index) {
+                if !is_identifier_literal(name) || captures.contains(name) || next_is_colon(atoms, index) {
                     skip
                 }
                 ^defs: 0
@@ -1135,10 +1103,10 @@ jet_cli_codemod_validate_bindings: fn(id: String, pattern: [JetCLICodemodAtom], 
                     if definition.def.name == name { defs += 1 }
                 }
                 if defs > 1 {
-                    return Err(jet_cli_codemod_error("rule `{id}` identifier `{name}` is ambiguous in unit `{unit}`"))
+                    return Err(error3("rule `{id}` identifier `{name}` is ambiguous in unit `{unit}`"))
                 }
-                if side == 1 && defs == 0 && !jet_cli_codemod_is_builtin(name) {
-                    return Err(jet_cli_codemod_error("rule `{id}` replacement identifier `{name}` does not resolve in unit `{unit}`"))
+                if side == 1 && defs == 0 && !is_builtin(name) {
+                    return Err(error3("rule `{id}` replacement identifier `{name}` does not resolve in unit `{unit}`"))
                 }
             }
         }
@@ -1147,20 +1115,20 @@ jet_cli_codemod_validate_bindings: fn(id: String, pattern: [JetCLICodemodAtom], 
 
 // ---- files and inputs ----
 
-jet_cli_codemod_file_index: fn(files: JetCLICodemodFiles, path: String) -> Int {
+file_index: fn(files: Files, path: String) -> Int {
     loop index in 0..<files.paths.len() {
         if files.paths[index] == path { return index }
     }
     -1
 }
 
-jet_cli_codemod_add_file: fn(files: ^JetCLICodemodFiles, path: String, bytes: [U8]) {
-    if jet_cli_codemod_file_index(files, path) >= 0 {
+add_file: fn(files: ^Files, path: String, bytes: [U8]) {
+    if file_index(files, path) >= 0 {
         return
     }
     ^at: files.paths.len()
     loop position in 0..<files.paths.len() {
-        if jet_cli_import_path_order(path, files.paths[position]) == Ordering.Less {
+        if shared5.import_path_order(path, files.paths[position]) == Ordering.Less {
             at = position
             break
         }
@@ -1171,15 +1139,15 @@ jet_cli_codemod_add_file: fn(files: ^JetCLICodemodFiles, path: String, bytes: [U
 }
 
 // The first read of a path pins its hash.
-jet_cli_codemod_read_fingerprint: fn(path: String, inputs: ^[String:String]) -[FS]> [U8] JetCLIReadError! {
-    bytes: cli_files.read_bytes(path) !! return Err(jet_cli_codemod_error("could not read `{path}`: {jet_cli_io_error_text(err)}"))
-    if !inputs.has_key(path) { inputs[path] = jet_cli_source_hash(bytes) }
+read_fingerprint: fn(path: String, inputs: ^[String:String]) -[FS]> [U8] status_read.ReadError! {
+    bytes: cli_files.read_bytes(path) !! return Err(error3("could not read `{path}`: {shared5.io_error_text(err)}"))
+    if !inputs.has_key(path) { inputs[path] = shared5.source_hash3(bytes) }
     Ok(bytes)
 }
 
-jet_cli_codemod_verify_inputs: fn(inputs: [String:String]) -[FS]> JetCLIReadError! {
+verify_inputs: fn(inputs: [String:String]) -[FS]> status_read.ReadError! {
     ^paths: inputs.keys().to_list()
-    paths.sort_by(fn(left: String, right: String) { jet_cli_import_path_order(left, right) })
+    paths.sort_by(fn(left: String, right: String) { shared5.import_path_order(left, right) })
     ^drift: [String]{}
     loop path in paths.move() {
         expected: inputs.get(path) ?? skip
@@ -1187,36 +1155,36 @@ jet_cli_codemod_verify_inputs: fn(inputs: [String:String]) -[FS]> JetCLIReadErro
             drift.push(path)
             skip
         }
-        if jet_cli_source_hash(now) != expected { drift.push(path) }
+        if shared5.source_hash3(now) != expected { drift.push(path) }
     }
     if drift.len() > 0 {
-        return Err(jet_cli_codemod_error("Codemod inputs drifted; no files written:\n  {drift.join("\n  ")}"))
+        return Err(error3("Codemod inputs drifted; no files written:\n  {drift.join("\n  ")}"))
     }
 }
 
 // The staged `.jet` files under the unit's source root, as compile overlays.
-jet_cli_codemod_overlays: fn(entry: String, files: JetCLICodemodFiles) -[FS]> [JetDriverSourceDocument] JetCLIReadError! {
-    root: jet_cli_source_root(entry)
-    prefix: jet_cli_rooted_join(root, "")
-    ^overlays: [JetDriverSourceDocument]{}
+overlays2: fn(entry: String, files: Files) -[FS]> [source_documents.SourceDocument] status_read.ReadError! {
+    root: shared5.source_root2(entry)
+    prefix: shared5.rooted_join(root, "")
+    ^overlays: [source_documents.SourceDocument]{}
     loop index in 0..<files.paths.len() {
         path: files.paths[index]
         if !path.ends_with(".jet") { skip }
-        source: String.from_bytes(files.staged[index]) !! return Err(jet_cli_codemod_error("Jet source is not UTF-8"))
+        source: String.from_bytes(files.staged[index]) !! return Err(error3("Jet source is not UTF-8"))
         if path != entry {
-            if !path.starts_with(prefix) || jet_cli_outside_walk(root, path.slice(prefix.len(), path.len())) {
+            if !path.starts_with(prefix) || shared5.outside_walk(root, path.slice(prefix.len(), path.len())) {
                 skip
             }
         }
-        overlays.push(JetDriverSourceDocument{path: path.copy(), source: source})
+        overlays.push(source_documents.SourceDocument{path: path.copy(), source: source})
     }
     Ok(overlays)
 }
 
 // The compiler's own refusal, written verbatim.
-jet_cli_codemod_refuse: fn(run: ^JetCLICodemodRun, output: ^^JetDriverVerbOutput) -> JetCLIReadError {
+refuse2: fn(run: ^Run, output: ^^verbs.VerbOutput) -> status_read.ReadError {
     run.verbatim = Val(output.move())
-    jet_cli_codemod_error("codemod unit was refused")
+    error3("codemod unit was refused")
 }
 
 // The unit's index over the staged overlays; every module input outside the
@@ -1224,121 +1192,121 @@ jet_cli_codemod_refuse: fn(run: ^JetCLICodemodRun, output: ^^JetDriverVerbOutput
 // reported errors (a `fixture` root is one): the compile runs every phase past
 // a failure (the driver's keep-going collector), and the diagnostics are the
 // validation step's business, not the index's.
-jet_cli_codemod_index_unit: fn(entry: String, files: JetCLICodemodFiles, inputs: ^[String:String], run: ^JetCLICodemodRun) -> JetCLICodemodIndexed JetCLIReadError! {
-    prepared: jet_cli_prepare_overlays(entry, entry, jet_cli_codemod_overlays(entry, files)!, false, None, JetDriverCompileMode.Doc)
+index_unit: fn(entry: String, files: Files, inputs: ^[String:String], run: ^Run) -> Indexed status_read.ReadError! {
+    prepared: shared5.prepare_overlays(entry, entry, overlays2(entry, files)!, false, None, shared4.CompileMode.Doc)
     if prepared.move() == {
-        .Refused(output) -> Err(jet_cli_codemod_refuse(^run, ^^output))
+        .Refused(output) -> Err(refuse2(^run, ^^output))
         .Prepared(request, snapshot) -> {
             selected: request
-            result: jet_driver_compile_keep_going(selected, JetDriverKeepGoing{skip: [String]{}}) !! return Err(jet_cli_codemod_error("could not index `{entry}`: {err:Debug}"))
+            result: pipeline.compile_keep_going(selected, shared4.KeepGoing{skip: [String]{}}) !! return Err(error3("could not index `{entry}`: {err:Debug}"))
             if result.doc_modules.len() == 0 {
-                errors: jet_cli_errors(jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files))
+                errors: shared5.errors2(verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files))
                 if result.internal_problem == .Val(problem) {
-                    return Err(jet_cli_codemod_refuse(^run, jet_cli_ice(problem)))
+                    return Err(refuse2(^run, shared5.ice2(problem)))
                 }
                 source: cli_files.read(entry) !! ""
-                stderr: "{diagnostic_render_all(entry, source, errors, false)}\n"
-                return Err(jet_cli_codemod_refuse(^run, JetDriverVerbOutput{stdout: "", stderr: stderr, exit_code: JET_DRIVER_EXIT_USER_ERROR}))
+                stderr: "{render.diagnostic_render_all(entry, source, errors, false)}\n"
+                return Err(refuse2(^run, verbs.VerbOutput{stdout: "", stderr: stderr, exit_code: verbs.EXIT_USER_ERROR2}))
             }
             ^physical: [String:String]{}
             loop doc_module in result.doc_modules {
-                real: jet_cli_codemod_canonicalish(doc_module.physical_path)
-                if jet_cli_codemod_file_index(files, real) < 0 && cli_files.exists(real) {
-                    _: jet_cli_codemod_read_fingerprint(real, ^inputs)!
+                real: canonicalish(doc_module.physical_path)
+                if file_index(files, real) < 0 && cli_files.exists(real) {
+                    _: read_fingerprint(real, ^inputs)!
                 }
                 physical[doc_module.path] = real.move()
             }
-            Ok(JetCLICodemodIndexed{index: jet_cli_checked_semindex(result), physical: physical})
+            Ok(Indexed{index: shared5.checked_semindex(result), physical: physical})
         }
     }
 }
 
 // ---- version 2 batches ----
 
-jet_cli_codemod_parse_batch: fn(value: JetCLIStatusValue, object_path: String) -[FS, Env]> JetCLICodemodBatch JetCLIReadError! {
-    ^object: jet_cli_codemod_object(value, "expected JSON object")!
-    if jet_cli_codemod_take_number(^object, "version")! != 2 {
-        return Err(jet_cli_codemod_error("batch codemod requires `version: 2`"))
+parse_batch: fn(value: status.Value2, object_path: String) -[FS, Env]> Batch status_read.ReadError! {
+    ^object: object2(value, "expected JSON object")!
+    if take_number(^object, "version")! != 2 {
+        return Err(error3("batch codemod requires `version: 2`"))
     }
-    name: jet_cli_codemod_take_string(^object, "name")!
-    if name.trim() == "" { return Err(jet_cli_codemod_error("codemod name cannot be empty")) }
-    project_raw: jet_cli_codemod_take_string(^object, "project")!
+    name: take_string(^object, "name")!
+    if name.trim() == "" { return Err(error3("codemod name cannot be empty")) }
+    project_raw: take_string(^object, "project")!
     if project_raw.starts_with("/") {
-        return Err(jet_cli_codemod_error("project must be resolved relative to the codemod object"))
+        return Err(error3("project must be resolved relative to the codemod object"))
     }
-    resolved: jet_cli_codemod_resolve_against(jet_cli_parent(object_path), project_raw)
-    project: cli_files.realpath(resolved) !! return Err(jet_cli_codemod_error("could not canonicalize project: {jet_cli_io_error_text(err)}"))
+    resolved: resolve_against(shared5.parent2(object_path), project_raw)
+    project: cli_files.realpath(resolved) !! return Err(error3("could not canonicalize project: {shared5.io_error_text(err)}"))
     if !cli_files.is_dir(project) {
-        return Err(jet_cli_codemod_error("codemod project must be a directory"))
+        return Err(error3("codemod project must be a directory"))
     }
-    root_values: jet_cli_codemod_take_array(^object, "roots")!
+    root_values: take_array(^object, "roots")!
     if root_values.len() == 0 {
-        return Err(jet_cli_codemod_error("batch codemod needs at least one root"))
+        return Err(error3("batch codemod needs at least one root"))
     }
-    ^roots: [JetCLICodemodRoot]{}
+    ^roots: [Root]{}
     loop root_value in root_values {
-        ^root: jet_cli_codemod_object(root_value, "root must be an object")!
-        raw: jet_cli_codemod_take_string(^root, "path")!
-        path: jet_cli_codemod_secure_existing(project, raw, true)!
-        validate: jet_cli_codemod_take_string(^root, "validate")!
+        ^root: object2(root_value, "root must be an object")!
+        raw: take_string(^root, "path")!
+        path: secure_existing(project, raw, true)!
+        validate: take_string(^root, "validate")!
         if validate != "clean" && validate != "fixture" {
-            return Err(jet_cli_codemod_error("unknown root validation `{validate}`"))
+            return Err(error3("unknown root validation `{validate}`"))
         }
-        jet_cli_codemod_reject_unknown(root, "root")!
-        roots.push(JetCLICodemodRoot{path: path, fixture: validate == "fixture"})
+        reject_unknown(root, "root")!
+        roots.push(Root{path: path, fixture: validate == "fixture"})
     }
-    values: jet_cli_codemod_take_array(^object, "rules")!
+    values: take_array(^object, "rules")!
     if values.len() == 0 {
-        return Err(jet_cli_codemod_error("batch codemod needs at least one rule"))
+        return Err(error3("batch codemod needs at least one rule"))
     }
     ^ids: [String]{}
-    ^rules: [JetCLICodemodRule]{}
+    ^rules: [Rule]{}
     loop rule_value in values {
-        ^rule: jet_cli_codemod_object(rule_value, "rule must be an object")!
-        id: jet_cli_codemod_take_string(^rule, "id")!
-        if ids.contains(id) { return Err(jet_cli_codemod_error("duplicate rule id `{id}`")) }
+        ^rule: object2(rule_value, "rule must be an object")!
+        id: take_string(^rule, "id")!
+        if ids.contains(id) { return Err(error3("duplicate rule id `{id}`")) }
         ids.push(id.copy())
-        kind: jet_cli_codemod_take_string(^rule, "kind")!
-        matches: jet_cli_codemod_take_number(^rule, "matches")!
-        allow_zero: jet_cli_codemod_take_bool(^rule, "allow_zero", false)!
+        kind: take_string(^rule, "kind")!
+        matches: take_number(^rule, "matches")!
+        allow_zero: take_bool(^rule, "allow_zero", false)!
         if matches == 0 && !allow_zero {
-            return Err(jet_cli_codemod_error("rule `{id}` declares zero matches without `allow_zero: true`"))
+            return Err(error3("rule `{id}` declares zero matches without `allow_zero: true`"))
         }
-        if {
-            kind == "symbol_rename" -> {
-                ^from: jet_cli_codemod_take_object(^rule, "from")!
-                symbol: jet_cli_codemod_take_string(^from, "name")!
-                symbol_kind: jet_cli_codemod_take_string(^from, "symbol_kind")!
-                defined_raw: jet_cli_codemod_take_string_opt(^from, "defined_in")!
+        if kind == {
+            "symbol_rename" -> {
+                ^from: take_object(^rule, "from")!
+                symbol: take_string(^from, "name")!
+                symbol_kind: take_string(^from, "symbol_kind")!
+                defined_raw: take_string_opt(^from, "defined_in")!
                 ^defined_in: String?{None}
                 if defined_raw == .Val(raw) {
-                    defined_in = Val(jet_cli_codemod_secure_existing(project, raw, false)!)
+                    defined_in = Val(secure_existing(project, raw, false)!)
                 }
-                jet_cli_codemod_reject_unknown(from, "symbol selector")!
-                to: jet_cli_codemod_take_string(^rule, "to")!
-                jet_cli_codemod_validate_ident(symbol)!
-                jet_cli_codemod_validate_ident(to)!
-                jet_cli_codemod_reject_unknown(rule, "symbol_rename rule")!
-                rules.push(JetCLICodemodRule{id: id.move(), kind: kind.move(), name: symbol.move(), symbol_kind: symbol_kind.move(), defined_in: defined_in, to: to.move(), node: "", pattern: [JetCLICodemodAtom]{}, replacement: [JetCLICodemodAtom]{}, matches: matches, allow_zero: allow_zero})
+                reject_unknown(from, "symbol selector")!
+                to: take_string(^rule, "to")!
+                validate_ident(symbol)!
+                validate_ident(to)!
+                reject_unknown(rule, "symbol_rename rule")!
+                rules.push(Rule{id: id.move(), kind: kind.move(), name: symbol.move(), symbol_kind: symbol_kind.move(), defined_in: defined_in, to: to.move(), node: "", pattern: [Atom]{}, replacement: [Atom]{}, matches: matches, allow_zero: allow_zero})
             }
-            kind == "ast_rewrite" -> {
-                node: jet_cli_codemod_take_string(^rule, "node")!
+            "ast_rewrite" -> {
+                node: take_string(^rule, "node")!
                 if node != "expr" && node != "stmt" && node != "item" && node != "type" {
-                    return Err(jet_cli_codemod_error("rule `{id}` has unknown node class `{node}`"))
+                    return Err(error3("rule `{id}` has unknown node class `{node}`"))
                 }
-                pattern: jet_cli_codemod_parse_template(jet_cli_codemod_take_string(^rule, "match")!)!
-                replacement: jet_cli_codemod_parse_template(jet_cli_codemod_take_string(^rule, "replace")!)!
-                jet_cli_codemod_validate_templates(id, pattern, replacement)!
-                jet_cli_codemod_validate_typed_template(id, node, pattern, "match")!
-                jet_cli_codemod_validate_typed_template(id, node, replacement, "replace")!
-                jet_cli_codemod_reject_unknown(rule, "ast_rewrite rule")!
-                rules.push(JetCLICodemodRule{id: id.move(), kind: kind.move(), name: "", symbol_kind: "", defined_in: None, to: "", node: node.move(), pattern: pattern.move(), replacement: replacement.move(), matches: matches, allow_zero: allow_zero})
+                pattern: parse_template(take_string(^rule, "match")!)!
+                replacement: parse_template(take_string(^rule, "replace")!)!
+                validate_templates(id, pattern, replacement)!
+                validate_typed_template(id, node, pattern, "match")!
+                validate_typed_template(id, node, replacement, "replace")!
+                reject_unknown(rule, "ast_rewrite rule")!
+                rules.push(Rule{id: id.move(), kind: kind.move(), name: "", symbol_kind: "", defined_in: None, to: "", node: node.move(), pattern: pattern.move(), replacement: replacement.move(), matches: matches, allow_zero: allow_zero})
             }
-            else -> { return Err(jet_cli_codemod_error("unknown codemod rule kind `{kind}`")) }
+            else -> { return Err(error3("unknown codemod rule kind `{kind}`")) }
         }
     }
-    ^snapshots: [JetCLICodemodSnapshot]{}
-    snapshot_map: jet_cli_codemod_take_object_opt(^object, "snapshot_after")!
+    ^snapshots: [Snapshot]{}
+    snapshot_map: take_object_opt(^object, "snapshot_after")!
     if snapshot_map == .Val(map) {
         ^keys: [String]{}
         loop field in map.fields {
@@ -1351,77 +1319,77 @@ jet_cli_codemod_parse_batch: fn(value: JetCLIStatusValue, object_path: String) -
                 if field.name == raw { input_index = index }
             }
             if input_index < 0 {
-                return Err(jet_cli_codemod_error("snapshot_after values must be paths"))
+                return Err(error3("snapshot_after values must be paths"))
             }
             input: if {
-                map.fields[input_index].value == .Text(text) -> jet_cli_codemod_secure_existing_project_file(project, text)!
+                map.fields[input_index].value == .Text(text) -> secure_existing_project_file(project, text)!
                 else -> {
-                    return Err(jet_cli_codemod_error("snapshot_after values must be paths"))
+                    return Err(error3("snapshot_after values must be paths"))
                 }
             }
-            destination: jet_cli_codemod_secure_destination(project, raw)!
+            destination: secure_destination(project, raw)!
             if destination == input {
-                return Err(jet_cli_codemod_error("snapshot_after input may not alias its destination"))
+                return Err(error3("snapshot_after input may not alias its destination"))
             }
             loop known in snapshots {
                 if known.destination == destination {
-                    return Err(jet_cli_codemod_error("duplicate snapshot_after destination"))
+                    return Err(error3("duplicate snapshot_after destination"))
                 }
             }
-            snapshots.push(JetCLICodemodSnapshot{destination: destination, input: input})
+            snapshots.push(Snapshot{destination: destination, input: input})
         }
     }
-    jet_cli_codemod_reject_unknown(object, "batch codemod")!
-    Ok(JetCLICodemodBatch{name: name.move(), project: project, roots: roots, rules: rules, snapshots: snapshots})
+    reject_unknown(object, "batch codemod")!
+    Ok(Batch{name: name.move(), project: project, roots: roots, rules: rules, snapshots: snapshots})
 }
 
-jet_cli_codemod_insert_unit: fn(units: ^[JetCLICodemodUnit], path: String, fixture: Bool) JetCLIReadError! {
+insert_unit: fn(units: ^[Unit2], path: String, fixture: Bool) status_read.ReadError! {
     loop unit in units {
         if unit.entry == path {
             if unit.fixture != fixture {
-                return Err(jet_cli_codemod_error("root `{path}` has conflicting validation modes"))
+                return Err(error3("root `{path}` has conflicting validation modes"))
             }
             return
         }
     }
-    units.push(JetCLICodemodUnit{entry: path.copy(), fixture: fixture})
+    units.push(Unit2{entry: path.copy(), fixture: fixture})
 }
 
 // Sorted, no links, every `.jet` file a unit.
-jet_cli_codemod_walk: fn(directory: String, fixture: Bool, units: ^[JetCLICodemodUnit]) -[FS, Env]> JetCLIReadError! {
-    listed: cli_files.list_dir(directory) !! return Err(jet_cli_codemod_error("could not read root `{directory}`: {jet_cli_io_error_text(err)}"))
-    ^paths: [loop entry in listed { jet_cli_rooted_join(directory, entry.name) }]
-    paths.sort_by(fn(left: String, right: String) { jet_cli_import_path_order(left, right) })
+walk: fn(directory: String, fixture: Bool, units: ^[Unit2]) -[FS, Env]> status_read.ReadError! {
+    listed: cli_files.list_dir(directory) !! return Err(error3("could not read root `{directory}`: {shared5.io_error_text(err)}"))
+    ^paths: [loop entry in listed { shared5.rooted_join(directory, entry.name) }]
+    paths.sort_by(fn(left: String, right: String) { shared5.import_path_order(left, right) })
     loop path in paths {
-        info: cli_files.stat(path) !! return Err(jet_cli_codemod_error("could not inspect `{path}`: {jet_cli_io_error_text(err)}"))
+        info: cli_files.stat(path) !! return Err(error3("could not inspect `{path}`: {shared5.io_error_text(err)}"))
         if info.is_symlink {
-            return Err(jet_cli_codemod_error("symlink inside codemod root is not allowed: `{path}`"))
+            return Err(error3("symlink inside codemod root is not allowed: `{path}`"))
         }
         if {
-            info.is_dir -> jet_cli_codemod_walk(path, fixture, ^units)!
-            info.is_file && jet_cli_codemod_extension(path) == Val("jet") -> {
-                jet_cli_codemod_insert_unit(^units, jet_cli_codemod_canonicalish(path), fixture)!
+            info.is_dir -> walk(path, fixture, ^units)!
+            info.is_file && extension2(path) == Val("jet") -> {
+                insert_unit(^units, canonicalish(path), fixture)!
             }
         }
     }
 }
 
 // The codemod units, in path order.
-jet_cli_codemod_discover_units: fn(batch: JetCLICodemodBatch) -[FS, Env]> [JetCLICodemodUnit] JetCLIReadError! {
-    ^units: [JetCLICodemodUnit]{}
+discover_units: fn(batch: Batch) -[FS, Env]> [Unit2] status_read.ReadError! {
+    ^units: [Unit2]{}
     loop root in batch.roots {
         if {
             cli_files.is_file(root.path) -> {
-                jet_cli_codemod_insert_unit(^units, root.path, root.fixture)!
+                insert_unit(^units, root.path, root.fixture)!
             }
-            else -> { jet_cli_codemod_walk(root.path, root.fixture, ^units)! }
+            else -> { walk(root.path, root.fixture, ^units)! }
         }
     }
-    units.sort_by(fn(left: JetCLICodemodUnit, right: JetCLICodemodUnit) { jet_cli_import_path_order(left.entry, right.entry) })
+    units.sort_by(fn(left: Unit2, right: Unit2) { shared5.import_path_order(left.entry, right.entry) })
     Ok(units)
 }
 
-jet_cli_codemod_push_edit: fn(edits: ^JetCLICodemodEdits, path: String, edit: ^^TextEdit) {
+push_edit: fn(edits: ^Edits, path: String, edit: ^^foundation.TextEdit) {
     loop index in 0..<edits.paths.len() {
         if edits.paths[index] == path {
             edits.edits[index].push(^^edit)
@@ -1429,19 +1397,19 @@ jet_cli_codemod_push_edit: fn(edits: ^JetCLICodemodEdits, path: String, edit: ^^
         }
     }
     edits.paths.push(path.copy())
-    edits.edits.push([TextEdit]{edit.move()})
+    edits.edits.push([foundation.TextEdit]{edit.move()})
 }
 
-jet_cli_codemod_dedup_apply: fn(id: String, edits: JetCLICodemodEdits, files: ^JetCLICodemodFiles) -> Int JetCLIReadError! {
+dedup_apply: fn(id: String, edits: Edits, files: ^Files) -> Int status_read.ReadError! {
     ^order: [loop index in 0..<edits.paths.len() { index }]
     order_paths: edits.paths.copy()
-    order.sort_by(fn(left: Int, right: Int) { jet_cli_import_path_order(order_paths[left], order_paths[right]) })
+    order.sort_by(fn(left: Int, right: Int) { shared5.import_path_order(order_paths[left], order_paths[right]) })
     ^count: 0
     loop slot in order {
         path: edits.paths[slot]
         ^sorted: edits.edits[slot].copy()
-        sorted.sort_by(fn(left: TextEdit, right: TextEdit) { (left.span.start <=> right.span.start).then(left.span.end <=> right.span.end) })
-        ^unique: [TextEdit]{}
+        sorted.sort_by(fn(left: foundation.TextEdit, right: foundation.TextEdit) { (left.span.start <=> right.span.start).then(left.span.end <=> right.span.end) })
+        ^unique: [foundation.TextEdit]{}
         loop edit in sorted.move() {
             if unique.len() > 0 {
                 last: unique[unique.len() - 1]
@@ -1453,32 +1421,32 @@ jet_cli_codemod_dedup_apply: fn(id: String, edits: JetCLICodemodEdits, files: ^J
         }
         loop index in 1..<unique.len() {
             if unique[index - 1].span.end > unique[index].span.start {
-                return Err(jet_cli_codemod_error("rule `{id}` has overlapping edits in `{path}`"))
+                return Err(error3("rule `{id}` has overlapping edits in `{path}`"))
             }
         }
-        at: jet_cli_codemod_file_index(files, path)
+        at: file_index(files, path)
         if at < 0 {
-            return Err(jet_cli_codemod_error("rule `{id}` selects read-only import `{path}`"))
+            return Err(error3("rule `{id}` selects read-only import `{path}`"))
         }
-        source: String.from_bytes(files.staged[at]) !! return Err(jet_cli_codemod_error("Jet source is not UTF-8"))
-        after: jet_driver_apply_edits(source, unique) !! return Err(jet_cli_codemod_error("rule `{id}` has overlapping edits in `{path}`"))
+        source: String.from_bytes(files.staged[at]) !! return Err(error3("Jet source is not UTF-8"))
+        after: fix_engine.apply_edits(source, unique) !! return Err(error3("rule `{id}` has overlapping edits in `{path}`"))
         files.staged[at] = after.bytes()
         count += unique.len()
     }
     Ok(count)
 }
 
-jet_cli_codemod_kind_matches: fn(kind: SemKind, want: String) -> Bool {
-    name: semindex_definition_kind(kind)
+kind_matches: fn(kind: types.SemKind, want: String) -> Bool {
+    name: build_mod.definition_kind(kind)
     name != "variant" && name == want
 }
 
-jet_cli_codemod_anchor: fn(def: SemDef) -> SemAnchor {
-    name: semindex_definition_kind(def.kind)
-    SemAnchor{module_path: def.module_path.copy(), kind: if name == "variant" { "enum_variant" } else { name }, def_span: def.def_span, semantic_identity: Val(def.identity.copy())}
+anchor2: fn(def: types.SemDef) -> types.SemAnchor {
+    name: build_mod.definition_kind(def.kind)
+    types.SemAnchor{module_path: def.module_path.copy(), kind: if name == "variant" { "enum_variant" } else { name }, def_span: def.def_span, semantic_identity: Val(def.identity.copy())}
 }
 
-jet_cli_codemod_anchor_selected: fn(selected: [SemAnchor], candidate: SemAnchor) -> Bool {
+anchor_selected: fn(selected: [types.SemAnchor], candidate: types.SemAnchor) -> Bool {
     loop anchor in selected {
         if anchor.semantic_identity == .Val(left) {
             if candidate.semantic_identity == .Val(right) {
@@ -1493,13 +1461,13 @@ jet_cli_codemod_anchor_selected: fn(selected: [SemAnchor], candidate: SemAnchor)
     false
 }
 
-jet_cli_codemod_same_anchor: fn(left: SemAnchor, right: SemAnchor) -> Bool {
+same_anchor: fn(left: types.SemAnchor, right: types.SemAnchor) -> Bool {
     left.module_path == right.module_path && left.kind == right.kind && left.def_span.start == right.def_span.start && left.def_span.end == right.def_span.end && left.semantic_identity == right.semantic_identity
 }
 
 // The innermost fact whose text holds the definition, so a method's is its own,
 // not its type's.
-jet_cli_codemod_definition_fact: fn(index: SemIndex, def: SemDef) -> SemDefinitionFact? {
+definition_fact: fn(index: types.SemIndex, def: types.SemDef) -> types.SemDefinitionFact? {
     ^found: Int?{None}
     loop (at, fact) in index.definition_facts {
         if fact.module_path != def.module_path || fact.span.start > def.def_span.start || def.def_span.end > fact.span.end {
@@ -1514,93 +1482,93 @@ jet_cli_codemod_definition_fact: fn(index: SemIndex, def: SemDef) -> SemDefiniti
     Val(index.definition_facts[at].copy())
 }
 
-jet_cli_codemod_target: fn(fact: SemDefinitionFact, to: String) -> JetCLISemOpTarget {
-    JetCLISemOpTarget{stable_id: fact.stable_id.copy(), before: fact.human_identity.copy(), after: semindex_renamed_identity(fact, to), kind: fact.kind.copy(), module_path: fact.module_path.copy()}
+target2: fn(fact: types.SemDefinitionFact, to: String) -> shared5.SemOpTarget {
+    shared5.SemOpTarget{stable_id: fact.stable_id.copy(), before: fact.human_identity.copy(), after: types.renamed_identity(fact, to), kind: fact.kind.copy(), module_path: fact.module_path.copy()}
 }
 
 // Apply a `symbol_rename` rule.
-jet_cli_codemod_apply_rename: fn(rule: JetCLICodemodRule, units: [JetCLICodemodUnit], plan: ^JetCLICodemodPlan, run: ^JetCLICodemodRun) -> Int JetCLIReadError! {
-    ^anchors: [SemAnchor]{}
-    ^targets: [JetCLISemOpTarget]{}
+apply_rename: fn(rule: Rule, units: [Unit2], plan: ^Plan, run: ^Run) -> Int status_read.ReadError! {
+    ^anchors: [types.SemAnchor]{}
+    ^targets: [shared5.SemOpTarget]{}
     loop unit in units {
-        indexed: jet_cli_codemod_index_unit(unit.entry, plan.files, ^plan.inputs, ^run)!
+        indexed: index_unit(unit.entry, plan.files, ^plan.inputs, ^run)!
         loop definition in indexed.index.definitions {
             if definition.def.name == rule.to {
-                return Err(jet_cli_codemod_error("rule `{rule.id}` rename destination `{rule.to}` already resolves in unit `{unit.entry}`"))
+                return Err(error3("rule `{rule.id}` rename destination `{rule.to}` already resolves in unit `{unit.entry}`"))
             }
         }
         loop definition in indexed.index.definitions {
             def: definition.def
-            if def.name != rule.name || !jet_cli_codemod_kind_matches(def.kind, rule.symbol_kind) {
+            if def.name != rule.name || !kind_matches(def.kind, rule.symbol_kind) {
                 skip
             }
             if rule.defined_in == .Val(selected) {
-                if jet_cli_codemod_physical(indexed, def.module_path) != jet_cli_codemod_canonicalish(selected) {
+                if physical2(indexed, def.module_path) != canonicalish(selected) {
                     skip
                 }
             }
-            anchor: jet_cli_codemod_anchor(def)
+            anchor: anchor2(def)
             ^known: false
             loop existing in anchors {
-                if jet_cli_codemod_same_anchor(existing, anchor) { known = true }
+                if same_anchor(existing, anchor) { known = true }
             }
             if known { skip }
             anchors.push(^^anchor)
-            if jet_cli_codemod_definition_fact(indexed.index, def) == .Val(fact) {
-                targets.push(jet_cli_codemod_target(fact, rule.to))
+            if definition_fact(indexed.index, def) == .Val(fact) {
+                targets.push(target2(fact, rule.to))
             }
         }
     }
     if anchors.len() == 0 { return Ok(0) }
-    ^edits: JetCLICodemodEdits{paths: [String]{}, edits: [[TextEdit]]{}}
+    ^edits: Edits{paths: [String]{}, edits: [[foundation.TextEdit]]{}}
     loop unit in units {
-        indexed: jet_cli_codemod_index_unit(unit.entry, plan.files, ^plan.inputs, ^run)!
+        indexed: index_unit(unit.entry, plan.files, ^plan.inputs, ^run)!
         loop definition in indexed.index.definitions {
             def: definition.def
-            if def.name != rule.name || !jet_cli_codemod_kind_matches(def.kind, rule.symbol_kind) {
+            if def.name != rule.name || !kind_matches(def.kind, rule.symbol_kind) {
                 skip
             }
-            if !jet_cli_codemod_anchor_selected(anchors, jet_cli_codemod_anchor(def)) { skip }
-            jet_cli_codemod_push_edit(^edits, jet_cli_codemod_physical(indexed, def.module_path), TextEdit{span: def.def_span, new_text: rule.to.copy()})
+            if !anchor_selected(anchors, anchor2(def)) { skip }
+            push_edit(^edits, physical2(indexed, def.module_path), foundation.TextEdit{span: def.def_span, new_text: rule.to.copy()})
         }
         loop reference in indexed.index.references {
             if reference.name != rule.name { skip }
             target: reference.target ?? skip
-            if !jet_cli_codemod_anchor_selected(anchors, target) { skip }
-            path: jet_cli_codemod_physical(indexed, reference.module_path)
-            if jet_cli_codemod_file_index(plan.files, path) >= 0 {
-                jet_cli_codemod_push_edit(^edits, path, TextEdit{span: reference.span, new_text: rule.to.copy()})
+            if !anchor_selected(anchors, target) { skip }
+            path: physical2(indexed, reference.module_path)
+            if file_index(plan.files, path) >= 0 {
+                push_edit(^edits, path, foundation.TextEdit{span: reference.span.copy(), new_text: rule.to.copy()})
             }
         }
     }
-    count: jet_cli_codemod_dedup_apply(rule.id, edits, ^plan.files)!
+    count: dedup_apply(rule.id, edits, ^plan.files)!
     if count > 0 {
-        plan.semantic_ops.push(JetCLISemOp{kind: "rename", rule_id: Val(rule.id.copy()), from: Val(rule.name.copy()), to: Val(rule.to.copy()), node: None, match_template: None, replace_template: None, targets: targets, files: [JetCLISemOpFile]{}})
+        plan.semantic_ops.push(shared5.SemOp{kind: "rename", rule_id: Val(rule.id.copy()), from: Val(rule.name.copy()), to: Val(rule.to.copy()), node: None, match_template: None, replace_template: None, targets: targets, files: [shared5.SemOpFile]{}})
     }
     Ok(count)
 }
 
 // Apply an `ast_rewrite` rule.
-jet_cli_codemod_apply_ast: fn(rule: JetCLICodemodRule, units: [JetCLICodemodUnit], plan: ^JetCLICodemodPlan, run: ^JetCLICodemodRun) -> Int JetCLIReadError! {
-    ^edits: JetCLICodemodEdits{paths: [String]{}, edits: [[TextEdit]]{}}
+apply_ast: fn(rule: Rule, units: [Unit2], plan: ^Plan, run: ^Run) -> Int status_read.ReadError! {
+    ^edits: Edits{paths: [String]{}, edits: [[foundation.TextEdit]]{}}
     loop unit in units {
-        indexed: jet_cli_codemod_index_unit(unit.entry, plan.files, ^plan.inputs, ^run)!
-        jet_cli_codemod_validate_bindings(rule.id, rule.pattern, rule.replacement, indexed, unit.entry)!
-        at: jet_cli_codemod_file_index(plan.files, unit.entry)
-        source: String.from_bytes(plan.files.staged[at]) !! return Err(jet_cli_codemod_error("`{unit.entry}` is not UTF-8"))
-        loop found in jet_cli_codemod_find_matches(rule.pattern, source, rule.node, indexed, unit.entry)! {
-            if !jet_cli_codemod_semantic_candidate(rule.pattern, found, indexed, unit.entry) { skip }
-            jet_cli_codemod_push_edit(^edits, unit.entry, TextEdit{span: Span{start: found.start, end: found.end}, new_text: jet_cli_codemod_render(rule.replacement, found.captures)})
+        indexed: index_unit(unit.entry, plan.files, ^plan.inputs, ^run)!
+        validate_bindings(rule.id, rule.pattern, rule.replacement, indexed, unit.entry)!
+        at: file_index(plan.files, unit.entry)
+        source: String.from_bytes(plan.files.staged[at]) !! return Err(error3("`{unit.entry}` is not UTF-8"))
+        loop found in find_matches(rule.pattern, source, rule.node, indexed, unit.entry)! {
+            if !semantic_candidate(rule.pattern, found, indexed, unit.entry) { skip }
+            push_edit(^edits, unit.entry, foundation.TextEdit{span: foundation.Span{start: found.start, end: found.end}, new_text: render3(rule.replacement, found.captures)})
         }
     }
-    count: jet_cli_codemod_dedup_apply(rule.id, edits, ^plan.files)!
+    count: dedup_apply(rule.id, edits, ^plan.files)!
     if count > 0 {
-        plan.semantic_ops.push(JetCLISemOp{kind: "ast_rewrite", rule_id: Val(rule.id.copy()), from: None, to: None, node: Val(rule.node.copy()), match_template: Val(jet_cli_codemod_template_text(rule.pattern)), replace_template: Val(jet_cli_codemod_template_text(rule.replacement)), targets: [JetCLISemOpTarget]{}, files: [JetCLISemOpFile]{}})
+        plan.semantic_ops.push(shared5.SemOp{kind: "ast_rewrite", rule_id: Val(rule.id.copy()), from: None, to: None, node: Val(rule.node.copy()), match_template: Val(template_text(rule.pattern)), replace_template: Val(template_text(rule.replacement)), targets: [shared5.SemOpTarget]{}, files: [shared5.SemOpFile]{}})
     }
     Ok(count)
 }
 
-jet_cli_codemod_first_difference: fn(left: [U8], right: [U8]) -> Int {
+first_difference: fn(left: [U8], right: [U8]) -> Int {
     shorter: if left.len() < right.len() { left.len() } else { right.len() }
     loop index in 0..<shorter {
         if left[index] != right[index] { return index }
@@ -1609,94 +1577,94 @@ jet_cli_codemod_first_difference: fn(left: [U8], right: [U8]) -> Int {
 }
 
 // Each unit checked over the staged overlays.
-jet_cli_codemod_validate_units: fn(batch: JetCLICodemodBatch, units: [JetCLICodemodUnit], plan: ^JetCLICodemodPlan, run: ^JetCLICodemodRun) JetCLIReadError! {
+validate_units: fn(batch: Batch, units: [Unit2], plan: ^Plan, run: ^Run) status_read.ReadError! {
     loop unit in units {
-        overlays: jet_cli_codemod_overlays(unit.entry, plan.files)!
-        compiled: jet_cli_compile_overlays(unit.entry, unit.entry, overlays, false, None, JetDriverCompileMode.Check, None) !! return Err(jet_cli_codemod_error("could not check `{unit.entry}`: {err:Debug}"))
-        ^errors: [Diagnostic]{}
+        overlays: overlays2(unit.entry, plan.files)!
+        compiled: shared5.compile_overlays(unit.entry, unit.entry, overlays, false, None, shared4.CompileMode.Check, None) !! return Err(error3("could not check `{unit.entry}`: {err:Debug}"))
+        ^errors: [foundation.Diagnostic]{}
         if compiled.move() == {
-            .Refused(output) -> return Err(jet_cli_codemod_refuse(^run, ^^output))
+            .Refused(output) -> return Err(refuse2(^run, ^^output))
             .Compiled(result, snapshot) -> {
                 if result.internal_problem == .Val(problem) {
-                    return Err(jet_cli_codemod_refuse(^run, jet_cli_ice(problem)))
+                    return Err(refuse2(^run, shared5.ice2(problem)))
                 }
-                errors = jet_cli_errors(jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files))
+                errors = shared5.errors2(verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files))
             }
         }
-        relative: jet_cli_codemod_project_rel(batch.project, unit.entry)
+        relative: project_rel(batch.project, unit.entry)
         if {
             !unit.fixture -> {
                 if errors.len() > 0 {
-                    return Err(jet_cli_codemod_error("clean root `{unit.entry}` has {errors.len()} diagnostic(s) after rewrite"))
+                    return Err(error3("clean root `{unit.entry}` has {errors.len()} diagnostic(s) after rewrite"))
                 }
                 plan.validations.push("{relative} clean")
             }
             else -> {
                 if errors.len() == 0 {
-                    return Err(jet_cli_codemod_error("fixture `{unit.entry}` no longer produces a diagnostic"))
+                    return Err(error3("fixture `{unit.entry}` no longer produces a diagnostic"))
                 }
-                at: jet_cli_codemod_file_index(plan.files, unit.entry)
-                source: String.from_bytes(plan.files.staged[at]) !! return Err(jet_cli_codemod_error("`{unit.entry}` is not UTF-8"))
-                bytes: diagnostic_render_all(unit.entry, source, errors, false).bytes()
-                stderr: jet_cli_codemod_with_extension(unit.entry, "stderr")
-                stderr_at: jet_cli_codemod_file_index(plan.files, stderr)
+                at: file_index(plan.files, unit.entry)
+                source: String.from_bytes(plan.files.staged[at]) !! return Err(error3("`{unit.entry}` is not UTF-8"))
+                bytes: render.diagnostic_render_all(unit.entry, source, errors, false).bytes()
+                stderr: with_extension(unit.entry, "stderr")
+                stderr_at: file_index(plan.files, stderr)
                 ^declared: String?{None}
                 loop snapshot in batch.snapshots {
                     if snapshot.destination == stderr { declared = Val(snapshot.input.copy()) }
                 }
                 if {
                     declared == .Val(input) -> {
-                        expected: cli_files.read_bytes(input) !! return Err(jet_cli_codemod_error("could not read snapshot input: {jet_cli_io_error_text(err)}"))
+                        expected: cli_files.read_bytes(input) !! return Err(error3("could not read snapshot input: {shared5.io_error_text(err)}"))
                         if bytes != expected {
-                            at_byte: jet_cli_codemod_first_difference(bytes, expected)
-                            return Err(jet_cli_codemod_error("generated diagnostics for `{unit.entry}` do not equal snapshot_after `{input}` (generated {bytes.len()} bytes {jet_cli_source_hash(bytes)}, expected {expected.len()} bytes {jet_cli_source_hash(expected)}, first difference byte {at_byte})"))
+                            at_byte: first_difference(bytes, expected)
+                            return Err(error3("generated diagnostics for `{unit.entry}` do not equal snapshot_after `{input}` (generated {bytes.len()} bytes {shared5.source_hash3(bytes)}, expected {expected.len()} bytes {shared5.source_hash3(expected)}, first difference byte {at_byte})"))
                         }
                         plan.files.staged[stderr_at] = expected
                     }
                     plan.files.before[stderr_at] != bytes -> {
-                        return Err(jet_cli_codemod_error("generated diagnostics for `{unit.entry}` differ from paired snapshot; declare snapshot_after"))
+                        return Err(error3("generated diagnostics for `{unit.entry}` differ from paired snapshot; declare snapshot_after"))
                     }
                 }
                 plan.validations.push("{relative} fixture snapshot exact")
             }
         }
-        _: jet_cli_codemod_read_fingerprint(unit.entry, ^plan.inputs)!
+        _: read_fingerprint(unit.entry, ^plan.inputs)!
     }
 }
 
-jet_cli_codemod_plan_batch: fn(batch: JetCLICodemodBatch, run: ^JetCLICodemodRun) -> JetCLICodemodPlan JetCLIReadError! {
-    units: jet_cli_codemod_discover_units(batch)!
-    ^plan: JetCLICodemodPlan{files: JetCLICodemodFiles{paths: [String]{}, before: [[U8]]{}, staged: [[U8]]{}}, count_ids: [String]{}, counts: [Int]{}, validations: [String]{}, inputs: [String:String]{}, semantic_ops: [JetCLISemOp]{}}
+plan_batch: fn(batch: Batch, run: ^Run) -> Plan status_read.ReadError! {
+    units: discover_units(batch)!
+    ^plan: Plan{files: Files{paths: [String]{}, before: [[U8]]{}, staged: [[U8]]{}}, count_ids: [String]{}, counts: [Int]{}, validations: [String]{}, inputs: [String:String]{}, semantic_ops: [shared5.SemOp]{}}
     loop unit in units {
-        bytes: jet_cli_codemod_read_fingerprint(unit.entry, ^plan.inputs)!
-        jet_cli_codemod_add_file(^plan.files, unit.entry, bytes)
+        bytes: read_fingerprint(unit.entry, ^plan.inputs)!
+        add_file(^plan.files, unit.entry, bytes)
         if unit.fixture {
-            stderr: jet_cli_codemod_with_extension(unit.entry, "stderr")
-            stderr_bytes: jet_cli_codemod_read_fingerprint(stderr, ^plan.inputs)!
-            jet_cli_codemod_add_file(^plan.files, stderr, stderr_bytes)
+            stderr: with_extension(unit.entry, "stderr")
+            stderr_bytes: read_fingerprint(stderr, ^plan.inputs)!
+            add_file(^plan.files, stderr, stderr_bytes)
         }
     }
     loop snapshot in batch.snapshots {
-        _: jet_cli_codemod_read_fingerprint(snapshot.input, ^plan.inputs)!
+        _: read_fingerprint(snapshot.input, ^plan.inputs)!
     }
     loop rule in batch.rules {
-        count: if rule.kind == "symbol_rename" { jet_cli_codemod_apply_rename(rule, units, ^plan, ^run)! } else { jet_cli_codemod_apply_ast(rule, units, ^plan, ^run)! }
+        count: if rule.kind == "symbol_rename" { apply_rename(rule, units, ^plan, ^run)! } else { apply_ast(rule, units, ^plan, ^run)! }
         if count != rule.matches {
-            return Err(jet_cli_codemod_error("rule `{rule.id}` matched {count}, expected {rule.matches}; no files written"))
+            return Err(error3("rule `{rule.id}` matched {count}, expected {rule.matches}; no files written"))
         }
         if count == 0 && !rule.allow_zero {
-            return Err(jet_cli_codemod_error("rule `{rule.id}` matched zero nodes; no files written"))
+            return Err(error3("rule `{rule.id}` matched zero nodes; no files written"))
         }
         plan.count_ids.push(rule.id.copy())
         plan.counts.push(count)
     }
-    jet_cli_codemod_validate_units(batch, units, ^plan, ^run)!
-    jet_cli_codemod_verify_inputs(plan.inputs)!
+    validate_units(batch, units, ^plan, ^run)!
+    verify_inputs(plan.inputs)!
     Ok(plan)
 }
 
 // `\n` separated, a final `\r` dropped, no empty tail.
-jet_cli_codemod_lines: fn(bytes: [U8]) -> [String] {
+lines2: fn(bytes: [U8]) -> [String] {
     // A file's bytes need not be UTF-8; the diff shows them with U+FFFD.
     text: String.from_bytes_lossy(bytes)
     ^lines: [String]{}
@@ -1712,47 +1680,47 @@ jet_cli_codemod_lines: fn(bytes: [U8]) -> [String] {
     lines
 }
 
-jet_cli_codemod_print_diff: fn(run: ^JetCLICodemodRun, before: [U8], after: [U8]) {
-    old: jet_cli_codemod_lines(before)
-    new: jet_cli_codemod_lines(after)
-    jet_cli_codemod_print(^run, "@@ -1,{old.len()} +1,{new.len()} @@")
-    loop line in old { jet_cli_codemod_print(^run, "-{line}") }
+print_diff: fn(run: ^Run, before: [U8], after: [U8]) {
+    old: lines2(before)
+    new: lines2(after)
+    print2(^run, "@@ -1,{old.len()} +1,{new.len()} @@")
+    loop line in old { print2(^run, "-{line}") }
     if before.len() > 0 && before[before.len() - 1] != 10 {
-        jet_cli_codemod_print(^run, "\\ No newline at end of file")
+        print2(^run, "\\ No newline at end of file")
     }
-    loop line in new { jet_cli_codemod_print(^run, "+{line}") }
+    loop line in new { print2(^run, "+{line}") }
     if after.len() > 0 && after[after.len() - 1] != 10 {
-        jet_cli_codemod_print(^run, "\\ No newline at end of file")
+        print2(^run, "\\ No newline at end of file")
     }
 }
 
-jet_cli_codemod_print_batch: fn(batch: JetCLICodemodBatch, plan: JetCLICodemodPlan, run: ^JetCLICodemodRun) -[FS, Env]> JetCLIReadError! {
+print_batch: fn(batch: Batch, plan: Plan, run: ^Run) -[FS, Env]> status_read.ReadError! {
     ^changed: 0
     loop index in 0..<plan.files.paths.len() {
         if plan.files.before[index] != plan.files.staged[index] { changed += 1 }
     }
     ^edits: 0
     loop count in plan.counts { edits += count }
-    units: jet_cli_codemod_discover_units(batch)!
-    jet_cli_codemod_print(^run, "Codemod `{batch.name}` dry run\n  Units: {units.len()}  Rules: {batch.rules.len()}  Files: {changed}  Edits: {edits}")
+    units: discover_units(batch)!
+    print2(^run, "Codemod `{batch.name}` dry run\n  Units: {units.len()}  Rules: {batch.rules.len()}  Files: {changed}  Edits: {edits}")
     loop index in 0..<plan.count_ids.len() {
-        jet_cli_codemod_print(^run, "  {plan.count_ids[index]}: {plan.counts[index]} matches")
+        print2(^run, "  {plan.count_ids[index]}: {plan.counts[index]} matches")
     }
-    loop validation in plan.validations { jet_cli_codemod_print(^run, "  validation: {validation}") }
+    loop validation in plan.validations { print2(^run, "  validation: {validation}") }
     loop index in 0..<plan.files.paths.len() {
         if plan.files.before[index] == plan.files.staged[index] { skip }
-        relative: jet_cli_codemod_project_rel(batch.project, plan.files.paths[index])
-        jet_cli_codemod_print(^run, "--- {relative}\n+++ {relative}")
-        jet_cli_codemod_print_diff(^run, plan.files.before[index], plan.files.staged[index])
+        relative: project_rel(batch.project, plan.files.paths[index])
+        print2(^run, "--- {relative}\n+++ {relative}")
+        print_diff(^run, plan.files.before[index], plan.files.staged[index])
     }
 }
 
-jet_cli_codemod_file_rows: fn(changes: [JetCLISourceChange], inverse: Bool) -> [String] {
+file_rows: fn(changes: [shared5.SourceChange], inverse: Bool) -> [String] {
     ^rows: [String]{}
     loop change in changes {
-        path: foundation_json_quote(change.path)
-        before_hash: jet_cli_source_hash(change.before)
-        after_hash: jet_cli_source_hash(change.after)
+        path: json_mod.quote2(change.path)
+        before_hash: shared5.source_hash3(change.before)
+        after_hash: shared5.source_hash3(change.after)
         before_bytes: codemod_hex.encode(change.before)
         after_bytes: codemod_hex.encode(change.after)
         tail: if inverse { ",\"inverse_edits\":[]" } else { "" }
@@ -1761,146 +1729,146 @@ jet_cli_codemod_file_rows: fn(changes: [JetCLISourceChange], inverse: Bool) -> [
     rows
 }
 
-jet_cli_codemod_v2_log: fn(batch: JetCLICodemodBatch, changes: [JetCLISourceChange], operations: [JetCLISemOp]) -> [U8] {
-    rows: jet_cli_codemod_file_rows(changes, false)
-    ops: [loop operation in operations { jet_cli_fix_operation_json(operation, changes) }]
-    name: foundation_json_quote(batch.name)
-    project: foundation_json_quote(batch.project)
+v2_log: fn(batch: Batch, changes: [shared5.SourceChange], operations: [shared5.SemOp]) -> [U8] {
+    rows: file_rows(changes, false)
+    ops: [loop operation in operations { shared5.fix_operation_json(operation, changes) }]
+    name: json_mod.quote2(batch.name)
+    project: json_mod.quote2(batch.project)
     "{{\n  \"schema\": 2,\n  \"name\": {name},\n  \"project\": {project},\n  \"semantic_ops\": [\n    {ops.join(",\n    ")}\n  ],\n  \"files\": [\n    {rows.join(",\n    ")}\n  ]\n}}\n".bytes()
 }
 
 // The plan runs under the project's codemod lock.
-jet_cli_codemod_run_v2: fn(batch: JetCLICodemodBatch, apply: Bool, yes: Bool, run: ^JetCLICodemodRun) JetCLIReadError! {
-    project: JetCLIRootedDirectory.open(batch.project, [String]{}, false)!
+run_v2: fn(batch: Batch, apply: Bool, yes: Bool, run: ^Run) status_read.ReadError! {
+    project: shared5.RootedDirectory.open(batch.project, [String]{}, false)!
     journal: project.descendant([String]{".jet", "codemods"}, true)!
     lock: journal.transaction_lock()!
-    jet_cli_transaction_recover(project, journal)!
-    plan: jet_cli_codemod_plan_batch(batch, ^run)!
-    jet_cli_codemod_verify_inputs(plan.inputs)!
-    jet_cli_codemod_print_batch(batch, plan, ^run)!
+    shared5.transaction_recover(project, journal)!
+    plan: plan_batch(batch, ^run)!
+    verify_inputs(plan.inputs)!
+    print_batch(batch, plan, ^run)!
     if !apply {
-        jet_cli_codemod_print(^run, "ready: no files written")
+        print2(^run, "ready: no files written")
         return
     }
     if !yes {
         run.warning = "Warning: an editor that does not honor the codemod lock can still race the final rename\n Fix: review the dry run, then repeat with `--yes`\n"
-        return Err(jet_cli_codemod_error("apply requires `--yes`"))
+        return Err(error3("apply requires `--yes`"))
     }
-    ^changes: [JetCLISourceChange]{}
+    ^changes: [shared5.SourceChange]{}
     loop index in 0..<plan.files.paths.len() {
         if plan.files.before[index] == plan.files.staged[index] { skip }
-        changes.push(JetCLISourceChange{path: plan.files.paths[index].copy(), before: plan.files.before[index].copy(), after: plan.files.staged[index].copy()})
+        changes.push(shared5.SourceChange{path: plan.files.paths[index].copy(), before: plan.files.before[index].copy(), after: plan.files.staged[index].copy()})
     }
-    log_name: "{jet_cli_fix_name(batch.name)}.log.json"
-    log_path: jet_cli_transaction_commit_locked(project, journal, changes, log_name, jet_cli_codemod_v2_log(batch, changes, plan.semantic_ops))!
-    jet_cli_codemod_print(^run, "Codemod `{batch.name}` applied\n  Files: {changes.len()}\n  Log: {log_path}")
+    log_name: "{shared5.fix_name(batch.name)}.log.json"
+    log_path: shared5.transaction_commit_locked(project, journal, changes, log_name, v2_log(batch, changes, plan.semantic_ops))!
+    print2(^run, "Codemod `{batch.name}` applied\n  Files: {changes.len()}\n  Log: {log_path}")
 }
 
 // ---- version 1 ----
 
-jet_cli_codemod_parse_v1: fn(value: JetCLIStatusValue, path: String) -> JetCLICodemodV1 JetCLIReadError! {
-    ^object: jet_cli_codemod_object(value, "expected JSON object")!
-    _: jet_cli_codemod_take_number_opt(^object, "version")!
-    name: if jet_cli_codemod_take_string_opt(^object, "name") == { .Val(name) -> name, .None -> "Codemod", .Err(_) -> "Codemod" }
-    entry: jet_cli_codemod_resolve_against(jet_cli_parent(path), jet_cli_codemod_take_string(^object, "entry")!)
-    operation: jet_cli_codemod_take_string(^object, "operation")!
+parse_v1: fn(value: status.Value2, path: String) -> V1 status_read.ReadError! {
+    ^object: object2(value, "expected JSON object")!
+    _: take_number_opt(^object, "version")!
+    name: if take_string_opt(^object, "name") == { .Val(name) -> name, .None -> "Codemod", .Err(_) -> "Codemod" }
+    entry: resolve_against(shared5.parent2(path), take_string(^object, "entry")!)
+    operation: take_string(^object, "operation")!
     if operation != "rename" {
-        return Err(jet_cli_codemod_error("version 1 supports only `rename`"))
+        return Err(error3("version 1 supports only `rename`"))
     }
-    from: jet_cli_codemod_take_string(^object, "from")!
-    to: jet_cli_codemod_take_string(^object, "to")!
-    jet_cli_codemod_reject_unknown(object, "version 1 codemod")!
-    jet_cli_codemod_validate_ident(from)!
-    jet_cli_codemod_validate_ident(to)!
-    Ok(JetCLICodemodV1{name: name.move(), entry: entry, from: from.move(), to: to.move()})
+    from: take_string(^object, "from")!
+    to: take_string(^object, "to")!
+    reject_unknown(object, "version 1 codemod")!
+    validate_ident(from)!
+    validate_ident(to)!
+    Ok(V1{name: name.move(), entry: entry, from: from.move(), to: to.move()})
 }
 
 // The directory holding the entry's `Examples/` or `Tests/UI/` tree; outside
 // those, the entry's package root, else the entry's own directory.
-jet_cli_codemod_managed_project: fn(entry: String) -[FS, Env]> String JetCLIReadError! {
-    canonical: cli_files.realpath(entry) !! return Err(jet_cli_codemod_error("could not canonicalize codemod entry: {jet_cli_io_error_text(err)}"))
-    parent: jet_cli_parent(canonical) ?? return Err(jet_cli_codemod_error("codemod entry `{canonical}` has no directory"))
+managed_project: fn(entry: String) -[FS, Env]> String status_read.ReadError! {
+    canonical: cli_files.realpath(entry) !! return Err(error3("could not canonicalize codemod entry: {shared5.io_error_text(err)}"))
+    parent: shared5.parent2(canonical) ?? return Err(error3("codemod entry `{canonical}` has no directory"))
     ^ancestor: Val(parent)
     loop {
         directory: ancestor ?? break
-        relative: jet_cli_codemod_components(jet_cli_codemod_project_rel(directory, canonical))
+        relative: components2(project_rel(directory, canonical))
         if relative.len() > 0 && relative[0] == "Examples" { return Ok(directory) }
         if relative.len() > 1 && relative[0] == "Tests" && relative[1] == "UI" {
             return Ok(directory)
         }
-        ancestor = jet_cli_parent(directory)
+        ancestor = shared5.parent2(directory)
     }
-    Ok(jet_cli_manifest_root(parent) ?? parent)
+    Ok(shared5.manifest_root(parent) ?? parent)
 }
 
 // The unit's index, every `from` definition and reference.
-jet_cli_codemod_run_v1: fn(codemod: JetCLICodemodV1, apply: Bool, run: ^JetCLICodemodRun) JetCLIReadError! {
+run_v1: fn(codemod: V1, apply: Bool, run: ^Run) status_read.ReadError! {
     ^inputs: [String:String]{}
-    files: JetCLICodemodFiles{paths: [String]{}, before: [[U8]]{}, staged: [[U8]]{}}
-    indexed: jet_cli_codemod_index_unit(codemod.entry, files, ^inputs, ^run)!
-    ^targets: [JetCLISemOpTarget]{}
-    ^edits: JetCLICodemodEdits{paths: [String]{}, edits: [[TextEdit]]{}}
+    files: Files{paths: [String]{}, before: [[U8]]{}, staged: [[U8]]{}}
+    indexed: index_unit(codemod.entry, files, ^inputs, ^run)!
+    ^targets: [shared5.SemOpTarget]{}
+    ^edits: Edits{paths: [String]{}, edits: [[foundation.TextEdit]]{}}
     loop definition in indexed.index.definitions {
         def: definition.def
         if def.name != codemod.from { skip }
-        if jet_cli_codemod_definition_fact(indexed.index, def) == .Val(fact) {
-            targets.push(jet_cli_codemod_target(fact, codemod.to))
+        if definition_fact(indexed.index, def) == .Val(fact) {
+            targets.push(target2(fact, codemod.to))
         }
-        jet_cli_codemod_push_edit(^edits, jet_cli_codemod_physical(indexed, def.module_path), TextEdit{span: def.def_span, new_text: codemod.to.copy()})
+        push_edit(^edits, physical2(indexed, def.module_path), foundation.TextEdit{span: def.def_span, new_text: codemod.to.copy()})
     }
     loop reference in indexed.index.references {
         if reference.name != codemod.from { skip }
-        jet_cli_codemod_push_edit(^edits, jet_cli_codemod_physical(indexed, reference.module_path), TextEdit{span: reference.span, new_text: codemod.to.copy()})
+        push_edit(^edits, physical2(indexed, reference.module_path), foundation.TextEdit{span: reference.span.copy(), new_text: codemod.to.copy()})
     }
     if edits.paths.len() == 0 {
-        return Err(jet_cli_codemod_error("codemod `{codemod.name}` found no `{codemod.from}` symbols"))
+        return Err(error3("codemod `{codemod.name}` found no `{codemod.from}` symbols"))
     }
     ^order: [loop index in 0..<edits.paths.len() { index }]
     order_paths: edits.paths.copy()
-    order.sort_by(fn(left: Int, right: Int) { jet_cli_import_path_order(order_paths[left], order_paths[right]) })
-    ^changes: [JetCLISourceChange]{}
+    order.sort_by(fn(left: Int, right: Int) { shared5.import_path_order(order_paths[left], order_paths[right]) })
+    ^changes: [shared5.SourceChange]{}
     loop slot in order {
         path: edits.paths[slot]
-        before: cli_files.read_bytes(path) !! return Err(jet_cli_codemod_error("could not read `{path}`: {jet_cli_io_error_text(err)}"))
-        source: String.from_bytes(before) !! return Err(jet_cli_codemod_error("version 1 rename edits overlap"))
-        after: jet_driver_apply_edits(source, edits.edits[slot]) !! return Err(jet_cli_codemod_error("version 1 rename edits overlap"))
-        changes.push(JetCLISourceChange{path: path.copy(), before: before, after: after.bytes()})
+        before: cli_files.read_bytes(path) !! return Err(error3("could not read `{path}`: {shared5.io_error_text(err)}"))
+        source: String.from_bytes(before) !! return Err(error3("version 1 rename edits overlap"))
+        after: fix_engine.apply_edits(source, edits.edits[slot]) !! return Err(error3("version 1 rename edits overlap"))
+        changes.push(shared5.SourceChange{path: path.copy(), before: before, after: after.bytes()})
     }
     mode: if apply { "applied" } else { "dry run" }
-    jet_cli_codemod_print(^run, "Codemod `{codemod.name}` {mode}\n  Rename: {codemod.from} -> {codemod.to}\n  Files: {changes.len()}")
+    print2(^run, "Codemod `{codemod.name}` {mode}\n  Rename: {codemod.from} -> {codemod.to}\n  Files: {changes.len()}")
     if !apply {
         return
     }
-    project_path: jet_cli_codemod_managed_project(codemod.entry)!
+    project_path: managed_project(codemod.entry)!
     paths: [loop change in changes { change.path.copy() }]
-    jet_cli_codemod_validate_destinations(project_path, paths, false)!
-    operation: JetCLISemOp{kind: "rename", rule_id: None, from: Val(codemod.from.copy()), to: Val(codemod.to.copy()), node: None, match_template: None, replace_template: None, targets: targets, files: [JetCLISemOpFile]{}}
-    name_json: foundation_json_quote(codemod.name)
-    to_json: foundation_json_quote(codemod.to)
-    from_json: foundation_json_quote(codemod.from)
-    log: "{{\"name\":{name_json},\"inverse_from\":{to_json},\"inverse_to\":{from_json},\"semantic_ops\":[{jet_cli_fix_operation_json(operation, changes)}],\"files\":[{jet_cli_codemod_file_rows(changes, true).join(",")}]}}\n"
-    project: JetCLIRootedDirectory.open(project_path, [String]{}, false)!
+    validate_destinations(project_path, paths, false)!
+    operation: shared5.SemOp{kind: "rename", rule_id: None, from: Val(codemod.from.copy()), to: Val(codemod.to.copy()), node: None, match_template: None, replace_template: None, targets: targets, files: [shared5.SemOpFile]{}}
+    name_json: json_mod.quote2(codemod.name)
+    to_json: json_mod.quote2(codemod.to)
+    from_json: json_mod.quote2(codemod.from)
+    log: "{{\"name\":{name_json},\"inverse_from\":{to_json},\"inverse_to\":{from_json},\"semantic_ops\":[{shared5.fix_operation_json(operation, changes)}],\"files\":[{file_rows(changes, true).join(",")}]}}\n"
+    project: shared5.RootedDirectory.open(project_path, [String]{}, false)!
     journal: project.descendant([String]{".jet", "codemods"}, true)!
     lock: journal.transaction_lock()!
-    jet_cli_transaction_recover(project, journal)!
-    log_path: jet_cli_transaction_commit_locked(project, journal, changes, "{jet_cli_fix_name(codemod.name)}.log.json", log.bytes())!
-    jet_cli_codemod_print(^run, "  log: {log_path}")
+    shared5.transaction_recover(project, journal)!
+    log_path: shared5.transaction_commit_locked(project, journal, changes, "{shared5.fix_name(codemod.name)}.log.json", log.bytes())!
+    print2(^run, "  log: {log_path}")
 }
 
-jet_cli_codemod_run_object: fn(path: String, apply: Bool, yes: Bool, run: ^JetCLICodemodRun) -> Bool JetCLIReadError! {
-    text: cli_files.read(path) !! return Err(jet_cli_codemod_error("could not read codemod `{path}`: {jet_cli_io_error_text(err)}"))
-    value: jet_cli_status_value_parse(text) !! return Err(jet_cli_codemod_error("invalid codemod JSON: {err.message}"))
+run_object: fn(path: String, apply: Bool, yes: Bool, run: ^Run) -> Bool status_read.ReadError! {
+    text: cli_files.read(path) !! return Err(error3("could not read codemod `{path}`: {shared5.io_error_text(err)}"))
+    value: status_read.status_value_parse(text) !! return Err(error3("invalid codemod JSON: {err.message}"))
     if value == .Object(_) {
 
-    } else { return Err(jet_cli_codemod_error("codemod object must be a JSON object")) }
-    version: jet_cli_codemod_number_default(value, "version", 1)!
-    if {
-        version == 1 -> jet_cli_codemod_run_v1(jet_cli_codemod_parse_v1(value, path)!, apply, ^run)!
-        version == 2 -> {
-            jet_cli_codemod_run_v2(jet_cli_codemod_parse_batch(value, path)!, apply, yes, ^run)!
+    } else { return Err(error3("codemod object must be a JSON object")) }
+    version: number_default(value, "version", 1)!
+    if version == {
+        1 -> run_v1(parse_v1(value, path)!, apply, ^run)!
+        2 -> {
+            run_v2(parse_batch(value, path)!, apply, yes, ^run)!
         }
         else -> {
-            return Err(jet_cli_codemod_error("unsupported codemod version {version}; expected 1 or 2"))
+            return Err(error3("unsupported codemod version {version}; expected 1 or 2"))
         }
     }
     Ok(true)
@@ -1908,162 +1876,187 @@ jet_cli_codemod_run_object: fn(path: String, apply: Bool, yes: Bool, run: ^JetCL
 
 // ---- undo ----
 
-jet_cli_codemod_replay_project: fn(path: String) -[FS, Env]> String JetCLIReadError! {
-    codemods: jet_cli_parent(path) ?? return Err(jet_cli_codemod_error("replay log has no parent"))
-    dot_jet: jet_cli_parent(codemods)
-    if jet_cli_file_name(codemods) != "codemods" || dot_jet == None || jet_cli_file_name(dot_jet ?? "") != ".jet" {
-        return Err(jet_cli_codemod_error("replay log must be directly beneath <project>/.jet/codemods"))
+replay_project: fn(path: String) -[FS, Env]> String status_read.ReadError! {
+    codemods: shared5.parent2(path) ?? return Err(error3("replay log has no parent"))
+    dot_jet: shared5.parent2(codemods)
+    if shared5.file_name2(codemods) != "codemods" || dot_jet == None || shared5.file_name2(dot_jet ?? "") != ".jet" {
+        return Err(error3("replay log must be directly beneath <project>/.jet/codemods"))
     }
-    project: jet_cli_parent(dot_jet ?? "") ?? return Err(jet_cli_codemod_error("replay log has no project parent"))
-    Ok(cli_files.realpath(project) !! return Err(jet_cli_codemod_error("could not canonicalize replay project: {jet_cli_io_error_text(err)}")))
+    project: shared5.parent2(dot_jet ?? "") ?? return Err(error3("replay log has no project parent"))
+    Ok(cli_files.realpath(project) !! return Err(error3("could not canonicalize replay project: {shared5.io_error_text(err)}")))
 }
 
 // read_replay_log: the reason only; the caller wraps it.
-jet_cli_codemod_read_replay_log: fn(project: String, path: String) -[FS, Env]> String JetCLIReadError! {
-    canonical: jet_cli_codemod_canonical_project(project)!
-    dot_jet: jet_cli_rooted_join(canonical, ".jet")
-    info: cli_files.stat(dot_jet) !! return Err(jet_cli_codemod_error(jet_cli_io_error_text(err)))
+read_replay_log: fn(project: String, path: String) -[FS, Env]> String status_read.ReadError! {
+    canonical: canonical_project2(project)!
+    dot_jet: shared5.rooted_join(canonical, ".jet")
+    info: cli_files.stat(dot_jet) !! return Err(error3(shared5.io_error_text(err)))
     if info.is_symlink || !info.is_dir {
-        return Err(jet_cli_codemod_error(".jet is not a real directory"))
+        return Err(error3(".jet is not a real directory"))
     }
-    codemods: jet_cli_rooted_join(dot_jet, "codemods")
-    codemods_info: cli_files.stat(codemods) !! return Err(jet_cli_codemod_error(jet_cli_io_error_text(err)))
+    codemods: shared5.rooted_join(dot_jet, "codemods")
+    codemods_info: cli_files.stat(codemods) !! return Err(error3(shared5.io_error_text(err)))
     if codemods_info.is_symlink || !codemods_info.is_dir {
-        return Err(jet_cli_codemod_error("codemods is not a real directory"))
+        return Err(error3("codemods is not a real directory"))
     }
-    if jet_cli_parent(path) != Val(codemods) {
-        return Err(jet_cli_codemod_error("replay log is not directly beneath the opened project codemod directory"))
+    if shared5.parent2(path) != Val(codemods) {
+        return Err(error3("replay log is not directly beneath the opened project codemod directory"))
     }
-    log_info: cli_files.stat(path) !! return Err(jet_cli_codemod_error(jet_cli_io_error_text(err)))
+    log_info: cli_files.stat(path) !! return Err(error3(shared5.io_error_text(err)))
     if log_info.is_symlink || !log_info.is_file {
-        return Err(jet_cli_codemod_error("replay log is not a regular non-link file"))
+        return Err(error3("replay log is not a regular non-link file"))
     }
-    bytes: cli_files.read_bytes(path) !! return Err(jet_cli_codemod_error(jet_cli_io_error_text(err)))
-    Ok(String.from_bytes(bytes) !! return Err(jet_cli_codemod_error("replay log is not UTF-8")))
+    bytes: cli_files.read_bytes(path) !! return Err(error3(shared5.io_error_text(err)))
+    Ok(String.from_bytes(bytes) !! return Err(error3("replay log is not UTF-8")))
 }
 
-jet_cli_codemod_lock_and_recover: fn(project_path: String) -[FS, Env, Time]> JetCLIReadError! {
-    project: JetCLIRootedDirectory.open(project_path, [String]{}, false)!
+lock_and_recover: fn(project_path: String) -[FS, Env, Time]> status_read.ReadError! {
+    project: shared5.RootedDirectory.open(project_path, [String]{}, false)!
     journal: project.descendant([String]{".jet", "codemods"}, true)!
     lock: journal.transaction_lock()!
-    jet_cli_transaction_recover(project, journal)!
+    shared5.transaction_recover(project, journal)!
 }
 
-jet_cli_codemod_unhex: fn(text: String) -> [U8] JetCLIReadError! {
-    Ok(codemod_hex.decode(text) !! return Err(jet_cli_codemod_error("invalid byte encoding in replay log")))
+unhex: fn(text: String) -> [U8] status_read.ReadError! {
+    Ok(codemod_hex.decode(text) !! return Err(error3("invalid byte encoding in replay log")))
 }
 
-jet_cli_codemod_undo: fn(path: String, run: ^JetCLICodemodRun) -[FS, Env, Exec, Time]> Bool JetCLIReadError! {
-    project: jet_cli_codemod_replay_project(path)!
-    if !cli_files.exists(path) { jet_cli_codemod_lock_and_recover(project)! }
-    text: jet_cli_codemod_read_replay_log(project, path) !! return Err(jet_cli_codemod_error("could not read codemod log `{path}`: {err.message}"))
-    value: jet_cli_status_value_parse(text) !! return Err(jet_cli_codemod_error("invalid codemod log: {err.message}"))
+undo: fn(path: String, run: ^Run) -[FS, Env, Exec, Time]> Bool status_read.ReadError! {
+    project: replay_project(path)!
+    if !cli_files.exists(path) { lock_and_recover(project)! }
+    text: read_replay_log(project, path) !! return Err(error3("could not read codemod log `{path}`: {err.message}"))
+    value: status_read.status_value_parse(text) !! return Err(error3("invalid codemod log: {err.message}"))
     if value == .Object(_) {
 
-    } else { return Err(jet_cli_codemod_error("codemod log must be an object")) }
+    } else { return Err(error3("codemod log must be an object")) }
     if {
-        jet_cli_codemod_number_default(value, "schema", 1)! == 2 -> {
-            jet_cli_codemod_undo_v2(value, path, project, ^run)!
+        number_default(value, "schema", 1)! == 2 -> {
+            undo_v2(value, path, project, ^run)!
         }
-        else -> { jet_cli_codemod_undo_v1(value, path, project, ^run)! }
+        else -> { undo_v1(value, path, project, ^run)! }
     }
     Ok(true)
 }
 
 // The codemod-side checks, then the held source undo.
-jet_cli_codemod_undo_v2: fn(value: JetCLIStatusValue, path: String, project: String, run: ^JetCLICodemodRun) -[FS, Env, Exec, Time]> JetCLIReadError! {
-    ^object: jet_cli_codemod_object(value, "expected JSON object")!
-    if jet_cli_codemod_take_number(^object, "schema")! != 2 {
-        return Err(jet_cli_codemod_error("unsupported codemod log schema"))
+undo_v2: fn(value: status.Value2, path: String, project: String, run: ^Run) -[FS, Env, Exec, Time]> status_read.ReadError! {
+    ^object: object2(value, "expected JSON object")!
+    if take_number(^object, "schema")! != 2 {
+        return Err(error3("unsupported codemod log schema"))
     }
-    operation: if jet_cli_codemod_take_string_opt(^object, "operation") == { .Val(operation) -> operation, .None -> "codemod", .Err(_) -> "codemod" }
+    operation: if take_string_opt(^object, "operation") == { .Val(operation) -> operation, .None -> "codemod", .Err(_) -> "codemod" }
     if operation != "codemod" && operation != "fix" {
-        return Err(jet_cli_codemod_error("unsupported replay log operation `{operation}`"))
+        return Err(error3("unsupported replay log operation `{operation}`"))
     }
-    _: jet_cli_codemod_take_string(^object, "name")!
-    declared: jet_cli_codemod_take_string(^object, "project")!
-    _: jet_cli_codemod_take_array_opt(^object, "semantic_ops")!
-    rows: jet_cli_codemod_take_array(^object, "files")!
+    _: take_string(^object, "name")!
+    declared: take_string(^object, "project")!
+    _: take_array_opt(^object, "semantic_ops")!
+    rows: take_array(^object, "files")!
     // `jet fix` lists the fixes it left out (jet_cli_fix_log); undo needs none.
-    _: jet_cli_codemod_take_array_opt(^object, "skipped")!
-    jet_cli_codemod_reject_unknown(object, "schema 2 replay log")!
-    canonical: cli_files.realpath(declared) !! return Err(jet_cli_codemod_error("could not canonicalize replay project: {jet_cli_io_error_text(err)}"))
+    _: take_array_opt(^object, "skipped")!
+    reject_unknown(object, "schema 2 replay log")!
+    canonical: cli_files.realpath(declared) !! return Err(error3("could not canonicalize replay project: {shared5.io_error_text(err)}"))
     if canonical != project {
-        return Err(jet_cli_codemod_error("replay log project does not match its .jet/codemods location"))
+        return Err(error3("replay log project does not match its .jet/codemods location"))
     }
     ^paths: [String]{}
     loop row_value in rows {
-        ^row: jet_cli_codemod_object(row_value, "replay log file must be object")!
-        file: jet_cli_codemod_take_string(^row, "path")!
-        before_hash: jet_cli_codemod_take_string(^row, "before_hash")!
-        after_hash: jet_cli_codemod_take_string(^row, "after_hash")!
-        before: jet_cli_codemod_unhex(jet_cli_codemod_take_string(^row, "before_bytes")!)!
-        after: jet_cli_codemod_unhex(jet_cli_codemod_take_string(^row, "after_bytes")!)!
-        jet_cli_codemod_reject_unknown(row, "replay log file")!
-        if jet_cli_source_hash(before) != before_hash || jet_cli_source_hash(after) != after_hash {
-            return Err(jet_cli_codemod_error("replay log byte hash mismatch for `{file}`"))
+        ^row: object2(row_value, "replay log file must be object")!
+        file: take_string(^row, "path")!
+        before_hash: take_string(^row, "before_hash")!
+        after_hash: take_string(^row, "after_hash")!
+        before: unhex(take_string(^row, "before_bytes")!)!
+        after: unhex(take_string(^row, "after_bytes")!)!
+        reject_unknown(row, "replay log file")!
+        if shared5.source_hash3(before) != before_hash || shared5.source_hash3(after) != after_hash {
+            return Err(error3("replay log byte hash mismatch for `{file}`"))
         }
         paths.push(^^file)
     }
     any_path: operation == "fix"
-    jet_cli_codemod_validate_destinations(project, paths, any_path)!
-    jet_cli_codemod_validate_replay_aliases(project, path, paths, any_path)!
-    jet_cli_codemod_print(^run, jet_cli_undo_source_changes(project, jet_cli_file_name(path))!.trim_end())
+    validate_destinations(project, paths, any_path)!
+    validate_replay_aliases(project, path, paths, any_path)!
+    print2(^run, shared5.undo_source_changes(project, shared5.file_name2(path))!.trim_end())
 }
 
 // A legacy log restores `before_bytes` or replays its inverse edits over the
 // checkpointed bytes.
-jet_cli_codemod_undo_v1: fn(value: JetCLIStatusValue, path: String, project_path: String, run: ^JetCLICodemodRun) -[FS, Env, Exec, Time]> JetCLIReadError! {
-    ^object: jet_cli_codemod_object(value, "expected JSON object")!
-    name: if jet_cli_codemod_take_string_opt(^object, "name") == { .Val(name) -> name, .None -> "UndoCodemod", .Err(_) -> "UndoCodemod" }
-    files: jet_cli_codemod_take_array(^object, "files")!
-    ^decoded: [JetCLICodemodReplayRow]{}
+undo_v1: fn(value: status.Value2, path: String, project_path: String, run: ^Run) -[FS, Env, Exec, Time]> status_read.ReadError! {
+    ^object: object2(value, "expected JSON object")!
+    name: if take_string_opt(^object, "name") == { .Val(name) -> name, .None -> "UndoCodemod", .Err(_) -> "UndoCodemod" }
+    files: take_array(^object, "files")!
+    ^decoded: [ReplayRow]{}
     loop file_value in files {
-        ^row: jet_cli_codemod_object(file_value, "expected JSON object")!
-        file: jet_cli_codemod_take_string(^row, "path")!
-        before_hash: jet_cli_codemod_take_string(^row, "before_hash")!
-        after_hash: jet_cli_codemod_take_string(^row, "after_hash")!
-        before_bytes: jet_cli_codemod_take_string_opt(^row, "before_bytes")!
-        ^inverse: [JetCLIStatusValue]{}
-        if before_bytes == None { inverse = jet_cli_codemod_take_array(^row, "inverse_edits")! } else {
-            _: jet_cli_codemod_take_array_opt(^row, "inverse_edits")!
+        ^row: object2(file_value, "expected JSON object")!
+        file: take_string(^row, "path")!
+        before_hash: take_string(^row, "before_hash")!
+        after_hash: take_string(^row, "after_hash")!
+        before_bytes: take_string_opt(^row, "before_bytes")!
+        ^inverse: [status.Value2]{}
+        if before_bytes == None { inverse = take_array(^row, "inverse_edits")! } else {
+            _: take_array_opt(^row, "inverse_edits")!
         }
-        decoded.push(JetCLICodemodReplayRow{path: file.move(), before_hash: before_hash.move(), after_hash: after_hash.move(), before_bytes: before_bytes.move(), inverse_edits: inverse})
+        decoded.push(ReplayRow{path: file.move(), before_hash: before_hash.move(), after_hash: after_hash.move(), before_bytes: before_bytes.move(), inverse_edits: inverse})
     }
     paths: [loop row in decoded { row.path.copy() }]
-    jet_cli_codemod_validate_destinations(project_path, paths, false)!
-    jet_cli_codemod_validate_replay_aliases(project_path, path, paths, false)!
-    project: JetCLIRootedDirectory.open(project_path, [String]{}, false)!
+    validate_destinations(project_path, paths, false)!
+    validate_replay_aliases(project_path, path, paths, false)!
+    project: shared5.RootedDirectory.open(project_path, [String]{}, false)!
     journal: project.descendant([String]{".jet", "codemods"}, true)!
     lock: journal.transaction_lock()!
-    jet_cli_transaction_recover(project, journal)!
-    ^changes: [JetCLISourceChange]{}
+    shared5.transaction_recover(project, journal)!
+    ^changes: [shared5.SourceChange]{}
     loop row in decoded.move() {
-        current: jet_cli_codemod_read_destination(project_path, row.path) !! return Err(jet_cli_codemod_error("could not read `{row.path}`: {err.message}"))
-        if jet_cli_source_hash(current) != row.after_hash {
-            return Err(jet_cli_codemod_error("checkpoint mismatch for `{row.path}`; refusing undo"))
+        current: read_destination(project_path, row.path) !! return Err(error3("could not read `{row.path}`: {err.message}"))
+        if shared5.source_hash3(current) != row.after_hash {
+            return Err(error3("checkpoint mismatch for `{row.path}`; refusing undo"))
         }
         ^before: [U8]{}
-        if row.before_bytes == .Val(hex) { before = jet_cli_codemod_unhex(hex)! } else {
-            ^edits: [TextEdit]{}
+        if row.before_bytes == .Val(hex) { before = unhex(hex)! } else {
+            ^edits: [foundation.TextEdit]{}
             loop edit_value in row.inverse_edits {
-                ^edit: jet_cli_codemod_object(edit_value, "legacy inverse edit must be an object")!
-                start: jet_cli_codemod_take_number(^edit, "start")!
-                end: jet_cli_codemod_take_number(^edit, "end")!
-                new_text: jet_cli_codemod_take_string(^edit, "new_text")!
-                edits.push(TextEdit{span: Span{start: start, end: end}, new_text: new_text.move()})
+                ^edit: object2(edit_value, "legacy inverse edit must be an object")!
+                start: take_number(^edit, "start")!
+                end: take_number(^edit, "end")!
+                new_text: take_string(^edit, "new_text")!
+                edits.push(foundation.TextEdit{span: foundation.Span{start: start, end: end}, new_text: new_text.move()})
             }
-            source: String.from_bytes(current) !! return Err(jet_cli_codemod_error("legacy codemod file is not UTF-8"))
-            restored: jet_driver_apply_edits(source, edits) !! return Err(jet_cli_codemod_error("legacy codemod inverse edits overlap"))
+            source: String.from_bytes(current) !! return Err(error3("legacy codemod file is not UTF-8"))
+            restored: fix_engine.apply_edits(source, edits) !! return Err(error3("legacy codemod inverse edits overlap"))
             before = restored.bytes()
         }
-        if jet_cli_source_hash(before) != row.before_hash {
-            return Err(jet_cli_codemod_error("undo result mismatch for `{row.path}`; refusing undo"))
+        if shared5.source_hash3(before) != row.before_hash {
+            return Err(error3("undo result mismatch for `{row.path}`; refusing undo"))
         }
-        changes.push(JetCLISourceChange{path: row.path.move(), before: current.move(), after: before})
+        changes.push(shared5.SourceChange{path: row.path.move(), before: current.move(), after: before})
     }
-    undo_name: jet_cli_codemod_with_extension(jet_cli_file_name(path), "undo.log.json")
-    marker: "{{\"schema\":2,\"name\":{foundation_json_quote("{name}-undo")},\"files\":[]}}\n"
-    _: jet_cli_transaction_commit_locked(project, journal, changes, undo_name, marker.bytes())!
-    jet_cli_codemod_print(^run, "Codemod undo `{name}` applied")
+    undo_name: with_extension(shared5.file_name2(path), "undo.log.json")
+    marker: "{{\"schema\":2,\"name\":{json_mod.quote2("{name}-undo")},\"files\":[]}}\n"
+    _: shared5.transaction_commit_locked(project, journal, changes, undo_name, marker.bytes())!
+    print2(^run, "Codemod undo `{name}` applied")
+}
+
+shared5: module {
+// The `jet inspect codemod` host: `plan` (dry run), `apply`, or `undo`.
+host4: fn(action: String, path: String, yes: Bool, color: Bool, json: Bool) -> verbs.VerbOutput Err! {
+    ^run: Run{out: [String]{}, warning: "", verbatim: None, failure: None}
+    absolute: inspect_absolutize(path)
+    if {
+        action == "undo" -> {
+            _: undo(absolute, ^run) !! failed2(^run, err)
+        }
+        else -> {
+            _: run_object(absolute, action == "apply", yes, ^run) !! failed2(^run, err)
+        }
+    }
+    stdout: run.out.join("")
+    if run.failure == .Val(message) {
+        if run.verbatim == .Val(output) {
+            return verbs.VerbOutput{stdout: "{stdout}{output.stdout}", stderr: "{run.warning}{output.stderr}", exit_code: output.exit_code}
+        }
+        report: execute(error8("E2105", message, color, json, verbs.EXIT_USER_ERROR2))!
+        return verbs.VerbOutput{stdout: "{stdout}{report.stdout}", stderr: "{run.warning}{report.stderr}", exit_code: report.exit_code}
+    }
+    verbs.VerbOutput{stdout: stdout, stderr: run.warning.copy(), exit_code: verbs.EXIT_OK2}
+}
 }

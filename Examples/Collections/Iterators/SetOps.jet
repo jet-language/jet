@@ -1,0 +1,137 @@
+// Keyed set operations over one-shot sources. The first item pulled with a
+// key is its representative; output comes from the left source in its pull
+// order unless the operation says otherwise. The traces show which side is
+// consumed when: union reads left, then right, lazily; intersection and
+// difference drain the right (membership) side on the first demand.
+use iter: core.collections.iter
+
+Row: struct {
+    id: String,
+    note: String,
+}
+
+traced: fn(side: String, rows: [Row]) -> Iter<Row> {
+    rows.lazy().map(fn(row: Row) {
+        print("  pull {side} {row.id}{row.note}")
+        row
+    })
+}
+
+by_id: fn(row: Row) -> String { row.id.copy() }
+
+show: fn(label: String, rows: ^^Stream<Row>) {
+    print("{label}:")
+    ^out: [String]{}
+    loop row in rows {
+        print("  emit {row.id}{row.note}")
+        out.push("{row.id}{row.note}")
+    }
+    print("  = {out.join(" ")}")
+}
+
+traced_checked: fn(side: String, rows: [Row Err!]) -> Iter<Row Err!> {
+    rows.lazy().filter(fn(row: Row Err!) -> Bool {
+        if row == {
+            .Ok(ok) -> print("  pull {side} {ok.id}{ok.note}")
+            .Err(fault) -> print("  pull {side} Err({fault.message})")
+        }
+        true
+    })
+}
+
+by_checked_id: fn(row: Row Err!) -> String {
+    if row == {
+        .Ok(ok) -> "ok:{ok.id}"
+        .Err(fault) -> "err:{fault.message}"
+    }
+}
+
+checked_intersection: fn(left: ^^Iter<Row>, right: ^^Iter<Row Err!>) -> [String] Err! {
+    valid_right: right.try_collect()!
+    ^out: [String]{}
+    loop row in iter.intersection_by(left, valid_right.lazy(), by_id) { out.push("{row.id}{row.note}") }
+    Ok(out)
+}
+
+checked_difference: fn(left: ^^Iter<Row>, right: ^^Iter<Row Err!>) -> [String] Err! {
+    valid_right: right.try_collect()!
+    ^out: [String]{}
+    loop row in iter.difference_by(left, valid_right.lazy(), by_id) { out.push("{row.id}{row.note}") }
+    Ok(out)
+}
+
+run: fn() {
+    // Left a b a, right b c (notes mark which copy each item is).
+    left: [Row]{{id: "a", note: "1"}, {id: "b", note: "1"}, {id: "a", note: "2"}}
+    right: [Row]{{id: "b", note: "R"}, {id: "c", note: "R"}}
+
+    // a1 b1 from left (a2 is a later a), then cR, the one right key left lacked.
+    show("union", iter.union_by(traced("L", left), traced("R", right), by_id))
+    // Right is drained before left is pulled; b1 is left's representative.
+    show("intersection", iter.intersection_by(traced("L", left), traced("R", right), by_id))
+    // a1 only: b is in right, a2 repeats a.
+    show("difference", iter.difference_by(traced("L", left), traced("R", right), by_id))
+
+    // The keys stand alone: plain values key by themselves.
+    ^words: [String]{}
+    loop word in iter.union_by(["x", "y", "x"].lazy(), ["y", "z"].lazy(), fn(w: String) { w.copy() }) { words.push(word) }
+    print("union of values: {words.join(" ")}")
+
+    // An unbounded left side is fine for intersection: right is finite and
+    // drained once, then left is pulled one item per demand.
+    ^counter: 0
+    evens: [0].lazy().cycle(Int.MAX).map(fn(^counter, _: Int) {
+        counter += 1
+        counter * 2
+    })
+    ^hits: [Int]{}
+    loop n in iter.take(iter.intersection_by(evens, [4, 5, 6, 8].lazy(), fn(n: Int) { n }), 3) { hits.push(n) }
+    print("unbounded left: {hits} after {counter} left pulls")
+
+    // Early stop on union_by: stopping during left never pulls right at all.
+    print("union early stop:")
+    ^early: [String]{}
+    bad_right: [Row Err!]{Ok(Row{id: "b", note: "R"}), Err("right boom"), Ok(Row{id: "d", note: "R"})}
+    loop item in iter.take(iter.union_by(traced_checked("L", [Ok(Row{id: "a", note: "1"}), Ok(Row{id: "b", note: "1"})]), traced_checked("R", bad_right), by_checked_id), 1) {
+        row: item !! break
+        early.push("{row.id}{row.note}")
+    }
+    print("  = {early.join(" ")}")
+
+    // Second-source error on union_by: left finishes first, then right is
+    // pulled lazily and its error surfaces on its turn without pulling later
+    // right items.
+    print("union second-source error:")
+    loop item in iter.union_by(traced_checked("L", [Ok(Row{id: "a", note: "1"})]), traced_checked("R", bad_right), by_checked_id) {
+        row: item !! {
+            print("  stop: {err.message}")
+            break
+        }
+        print("  emit {row.id}{row.note}")
+    }
+
+    // Second-source error on intersection_by and difference_by: right is the
+    // membership side and its items are never emitted, so validating right
+    // with `try_collect` surfaces the error before left is pulled at all.
+    print("intersection second-source error:")
+    if checked_intersection(traced("L", left), traced_checked("R", bad_right)) == {
+        .Ok(got) -> print("  = {got.join(" ")}")
+        .Err(fault) -> print("  stop: {fault.message}")
+    }
+    print("difference second-source error:")
+    if checked_difference(traced("L", left), traced_checked("R", bad_right)) == {
+        .Ok(got) -> print("  = {got.join(" ")}")
+        .Err(fault) -> print("  stop: {fault.message}")
+    }
+
+    // Provenance: emitted items are owned values independent of the retained
+    // key set, so mutating an emitted item's key field never disturbs later
+    // deduplication.
+    ^provenance: [String]{}
+    loop row in iter.union_by([Row]{{id: "a", note: "L1"}, {id: "a", note: "L2"}}.lazy(), [Row]{{id: "a", note: "R1"}, {id: "b", note: "R2"}}.lazy(), by_id) {
+        ^owned: row
+        owned.id = "mutated"
+        provenance.push("{owned.id}:{owned.note}")
+    }
+    print("provenance: {provenance.join(" ")}")
+}

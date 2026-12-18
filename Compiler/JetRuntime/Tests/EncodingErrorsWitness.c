@@ -66,22 +66,15 @@ static void observe_free(void *pointer, int64_t bytes, int64_t align) {
         assert(++watched[i].frees==1);
     }
 }
-// A block watched again before it is freed is another owner of the same
-// refcounted text: it stays one entry that must be freed exactly once.
+// Every value owns its own text, so no block is watched twice.
 static void watch(void *pointer,int64_t bytes,int64_t align) {
     assert(pointer && watched_count<80);
-    for(size_t i=0;i<watched_count;++i) if(watched[i].pointer==pointer) { assert(!watched[i].frees && watched[i].bytes==bytes && watched[i].align==align); return; }
+    for(size_t i=0;i<watched_count;++i) assert(watched[i].pointer!=pointer);
     watched[watched_count].pointer=pointer;
     watched[watched_count].bytes=bytes;
     watched[watched_count++].align=align;
 }
 static void watch_text(const JetString *t) { jet_string_watch_blocks(t,watch); }
-// An owned heap text is [count][data,len,cap,cache]; the owner count is the
-// word before. Every owned text here is past the compact sizes.
-static int64_t owners(const JetString *t) {
-    assert(jet_string_is_owned(t) && !(t->w2&JET_STRING_COMPACT));
-    return *(int64_t *)(uintptr_t)(jet_string_owner(t)-8)&INT64_C(0x3fffffffffffffff);
-}
 static void watch_cause(Cause *c) { watch(c,sizeof(Cause),8); watch_text(&c->kind); watch_text(&c->message); }
 static void watch_error(Error *e) { watch(e,sizeof(Error),8); watch_text(&e->path); watch_text(&e->reason); if(e->cause) watch_cause(e->cause); }
 static JetString owned(const void *s,size_t n) { JetString t; jet_rt_string_from_static_into(&t,s,(int64_t)n); return t; }
@@ -95,12 +88,12 @@ static void rendered(Error *e,const char *golden) {
     assert(apart(&a,&b) && apart(&b,&c) && apart(&a,&c));
     jet_rt_string_drop(&a); jet_rt_string_drop(&b); jet_rt_string_drop(&c);
 }
-// A field cloned from `source` holds its bytes: inline when they fit, else
-// sharing the source's owner.
+// A field cloned from `source` holds its bytes: inline when they fit, else a
+// copy in an owner of its own.
 static void cloned(const JetString *field,const JetString *source) {
     int64_t n=jet_string_len(source);
     assert(jet_string_len(field)==n && memcmp(jet_string_data(field),jet_string_data(source),(size_t)n)==0);
-    if(jet_string_is_owned(source)) assert(jet_string_owner(field)==jet_string_owner(source) && owners(source)==2);
+    if(jet_string_is_owned(source)) assert(jet_string_is_owned(field) && jet_string_owner(field)!=jet_string_owner(source));
     else assert(jet_string_is_inline(field));
 }
 static Cause *cause(const char *kind,const int64_t *code,const char *message) {
@@ -117,19 +110,18 @@ static Error *error(int64_t format,int64_t kind,int64_t offset,const int64_t *li
     jet_rt_string_drop(&a); jet_rt_string_drop(&b);
     return e;
 }
-// An owned copy of t whose first byte differs: a clone shares t's bytes, so
-// a differing field is a different text, never a write through a shared one.
+// An owned copy of t whose first byte differs, to stand in for a field.
 static JetString flipped(const JetString *t) {
     char bytes[64]; int64_t n=jet_string_len(t); assert(n>0 && n<=64);
     memcpy(bytes,jet_string_data(t),(size_t)n); bytes[0]^=1;
     return owned(bytes,(size_t)n);
 }
 static void enum_truth(void) {
-    for(int64_t i=0;i<10;++i) {
+    for(int64_t i=0;i<13;++i) {
         Enum *a=jet_rt_alloc(8,8); a->tag=i;
         Enum *b=jet_rt_handle_clone_encoding_format(a);
         assert(a!=b && b->tag==i && jet_rt_handle_eq_encoding_format(a,b));
-        b->tag=(i+1)%10; assert(!jet_rt_handle_eq_encoding_format(a,b));
+        b->tag=(i+1)%13; assert(!jet_rt_handle_eq_encoding_format(a,b));
         jet_rt_handle_drop_encoding_format(a); jet_rt_handle_drop_encoding_format(b);
     }
     for(int64_t i=0;i<6;++i) {
@@ -167,10 +159,10 @@ static void equality(Error *a) {
     jet_rt_int_drop(zero);
 }
 static void labels(void) {
-    static const char *formats[]={"JSON","JSONL","CSV","TOML","YAML","XML","CBOR","ETF","INI","BSON"};
+    static const char *formats[]={"JSON","JSONL","CSV","TOML","YAML","XML","CBOR","ETF","INI","BSON","MSGPACK","BEVE","PLIST"};
     static const char *kinds[]={"Syntax","Truncated","Unsupported","Limit","IO","State"};
     int64_t zero=jet_int_owned_from_i64(0);
-    for(int64_t f=0;f<10;++f) for(int64_t k=0;k<6;++k) {
+    for(int64_t f=0;f<13;++f) for(int64_t k=0;k<6;++k) {
         Error *e=error(f,k,zero,NULL,NULL,"","why",NULL); char golden[160];
         int n=snprintf(golden,sizeof golden,"%s %s at byte 0: why",formats[f],kinds[k]); assert(n>0 && (size_t)n<sizeof golden);
         assert(jet_rt_record_get_encoding_error_format(e)==f && jet_rt_record_get_encoding_error_kind(e)==k);
@@ -183,7 +175,7 @@ static void labels(void) {
     Error *e=error(6,5,zero,NULL,&zero,"","column only",NULL);
     rendered(e,"CBOR State at byte 0, column 0: column only"); jet_rt_handle_drop_encoding_error(e); jet_rt_int_drop(zero);
 }
-// Past the compact sizes, so the records share it by owner count.
+// Past the compact sizes, so each copy is a heap text of its own.
 static const char long_message[]="hidden cause beyond the inline and compact sizes";
 int main(int argc,char **argv) {
     assert(jet_rt_alloc_check_observe(0, (int64_t)(uintptr_t)observe_free) == 1);
@@ -191,7 +183,7 @@ int main(int argc,char **argv) {
     if(argc==2) {
         int64_t n=jet_int_owned_from_i64(INT64_MAX);
         JetString empty=jet_string_static("");
-        if(strcmp(argv[1],"format-range")==0) (void)jet_rt_record_new_encoding_error(10,0,n,NULL,NULL,&empty,&empty,NULL);
+        if(strcmp(argv[1],"format-range")==0) (void)jet_rt_record_new_encoding_error(13,0,n,NULL,NULL,&empty,&empty,NULL);
         else if(strcmp(argv[1],"kind-range")==0) (void)jet_rt_record_new_encoding_error(0,-1,n,NULL,NULL,&empty,&empty,NULL);
         else if(strcmp(argv[1],"native-overflow")==0) {
             int64_t one=jet_int_owned_from_i64(1), wide=jet_int_add(n,one);
@@ -209,15 +201,16 @@ int main(int argc,char **argv) {
     equality(a);
     Error *b=jet_rt_handle_clone_encoding_error(a);
     // Records are reallocated; short texts are inline in each, and the long
-    // cause message is shared by owner count.
+    // cause message is copied into an owner of its own.
     assert(a!=b && a->cause!=b->cause && jet_string_is_inline(&b->path) && jet_string_is_inline(&b->reason) && jet_string_is_inline(&b->cause->kind));
-    assert(jet_string_owner(&a->cause->message)==jet_string_owner(&b->cause->message) && owners(&a->cause->message)==2);
+    assert(jet_string_is_owned(&b->cause->message) && jet_string_owner(&a->cause->message)!=jet_string_owner(&b->cause->message));
     Cause *g=NULL; assert(jet_rt_record_get_encoding_error_cause(a,&g)==1 && g!=a->cause && jet_rt_handle_eq_encoding_cause(g,a->cause));
     JetString path=jet_rt_record_get_encoding_error_path(a), reason=jet_rt_record_get_encoding_error_reason(a);
     JetString kind=jet_rt_record_get_encoding_cause_kind(g), message=jet_rt_record_get_encoding_cause_message(g);
-    // Short fields read inline; the long message's read is one more owner.
+    // Short fields read inline; the long message's read is a copy of its own.
     assert(jet_string_is_inline(&path) && jet_string_is_inline(&reason) && jet_string_is_inline(&kind));
-    assert(jet_string_owner(&message)==jet_string_owner(&g->message) && jet_string_owner(&g->message)==jet_string_owner(&a->cause->message) && owners(&message)==4);
+    const JetString *messages[]={&message,&g->message,&a->cause->message,&b->cause->message};
+    for(size_t i=0;i<4;++i) for(size_t j=i+1;j<4;++j) assert(jet_string_owner(messages[i])!=jet_string_owner(messages[j]));
     int64_t offset=jet_rt_record_get_encoding_error_byte_offset(a), offset2=jet_rt_record_get_encoding_error_byte_offset(a), line=0,column=0,code=0;
     assert(offset!=offset2 && jet_int_owned_to_i64(offset)==INT64_MIN && jet_int_owned_to_i64(offset2)==INT64_MIN);
     assert(jet_rt_record_get_encoding_error_line(a,&line)==1 && jet_int_owned_to_i64(line)==0);
@@ -225,7 +218,7 @@ int main(int argc,char **argv) {
     assert(jet_rt_record_get_encoding_cause_os_code(g,&code)==1 && jet_int_owned_to_i64(code)==INT64_MIN);
     jet_rt_int_drop(offset); jet_rt_int_drop(offset2); jet_rt_int_drop(line); jet_rt_int_drop(column); jet_rt_int_drop(code);
     // No subsequent allocations until watched owners are destroyed: addresses cannot be recycled.
-    watch_error(a); watch_error(b); watch_cause(g);
+    watch_error(a); watch_error(b); watch_cause(g); watch_text(&message);
     jet_rt_handle_drop_encoding_error(a);
     value_is(&b->path,"$.name"); value_is(&b->cause->message,long_message);
     value_is(&path,"$.name"); value_is(&reason,"bad UTF-8"); value_is(&kind,"IO"); value_is(&message,long_message);

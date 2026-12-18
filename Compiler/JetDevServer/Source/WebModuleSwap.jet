@@ -1,17 +1,19 @@
 // Backend-neutral typed web module swap facts and transaction state.
 // Sema owns compatibility and retention; this adapter never re-derives either.
 
-WebModuleSwapIdentity: struct {
+use vocabulary.[WebModuleSwapOperation, WebModuleSwapPhase, WebModuleSwapReasonCode, WebModuleSwapReceiptStatus, WebStateKind]
+
+SwapIdentity: struct {
     module_ref: String,
     page: String,
 
-    new: fn(module_ref: String, page: String) -> WebModuleSwapIdentity {
-        WebModuleSwapIdentity{module_ref: module_ref.copy(), page: page.copy()}
+    new: fn(module_ref: String, page: String) -> SwapIdentity {
+        SwapIdentity{module_ref: module_ref.copy(), page: page.copy()}
     }
 
     is_valid: fn(self) -> Bool { self.module_ref.len() > 0 && self.page.len() > 0 }
 
-    matches: fn(self, other: WebModuleSwapIdentity) -> Bool {
+    matches: fn(self, other: SwapIdentity) -> Bool {
         self.module_ref == other.module_ref && self.page == other.page
     }
 }
@@ -149,7 +151,7 @@ WebIslandFact: struct {
     }
 }
 
-WebModuleSwapStateFact: enum {
+StateFact: enum {
     Signal(WebSignalFact),
     Store(WebStoreFact),
     QueryCache(WebQueryCacheFact),
@@ -214,74 +216,74 @@ WebModuleSwapStateFact: enum {
         }
     }
 
-    with_value: fn(self, value: WebStateValue) -> WebModuleSwapStateFact {
+    with_value: fn(self, value: WebStateValue) -> StateFact {
         if self == {
-            .Signal(fact) -> WebModuleSwapStateFact.Signal(WebSignalFact{key: fact.key.copy(), type_fingerprint: fact.type_fingerprint.copy(), value: value.copy()})
-            .Store(fact) -> WebModuleSwapStateFact.Store(WebStoreFact{key: fact.key.copy(), type_fingerprint: fact.type_fingerprint.copy(), value: value.copy()})
-            .QueryCache(fact) -> WebModuleSwapStateFact.QueryCache(WebQueryCacheFact{key: fact.key.copy(), type_fingerprint: fact.type_fingerprint.copy(), value: value.copy()})
-            .FormDraft(fact) -> WebModuleSwapStateFact.FormDraft(WebFormDraftFact{key: fact.key.copy(), type_fingerprint: fact.type_fingerprint.copy(), value: value.copy()})
-            .Scroll(fact) -> WebModuleSwapStateFact.Scroll(WebScrollFact{key: fact.key.copy(), type_fingerprint: fact.type_fingerprint.copy(), value: value.copy()})
-            .Focus(fact) -> WebModuleSwapStateFact.Focus(WebFocusFact{key: fact.key.copy(), type_fingerprint: fact.type_fingerprint.copy(), value: value.copy()})
-            .Island(fact) -> WebModuleSwapStateFact.Island(WebIslandFact{key: fact.key.copy(), identity: fact.identity.copy(), type_fingerprint: fact.type_fingerprint.copy(), value: value.copy()})
+            .Signal(fact) -> StateFact.Signal(WebSignalFact{key: fact.key.copy(), type_fingerprint: fact.type_fingerprint.copy(), value: value.copy()})
+            .Store(fact) -> StateFact.Store(WebStoreFact{key: fact.key.copy(), type_fingerprint: fact.type_fingerprint.copy(), value: value.copy()})
+            .QueryCache(fact) -> StateFact.QueryCache(WebQueryCacheFact{key: fact.key.copy(), type_fingerprint: fact.type_fingerprint.copy(), value: value.copy()})
+            .FormDraft(fact) -> StateFact.FormDraft(WebFormDraftFact{key: fact.key.copy(), type_fingerprint: fact.type_fingerprint.copy(), value: value.copy()})
+            .Scroll(fact) -> StateFact.Scroll(WebScrollFact{key: fact.key.copy(), type_fingerprint: fact.type_fingerprint.copy(), value: value.copy()})
+            .Focus(fact) -> StateFact.Focus(WebFocusFact{key: fact.key.copy(), type_fingerprint: fact.type_fingerprint.copy(), value: value.copy()})
+            .Island(fact) -> StateFact.Island(WebIslandFact{key: fact.key.copy(), identity: fact.identity.copy(), type_fingerprint: fact.type_fingerprint.copy(), value: value.copy()})
         }
     }
 
-    same_slot: fn(self, other: WebModuleSwapStateFact) -> Bool {
+    same_slot: fn(self, other: StateFact) -> Bool {
         self.kind() == other.kind() && self.key() == other.key()
     }
 }
 
-WebModuleSwapSnapshot: struct {
-    identity: WebModuleSwapIdentity,
+Snapshot: struct {
+    identity: SwapIdentity,
     source_revision: String,
     build_revision: String,
     page: WebPageFact,
     modules: [WebModuleFact],
-    state: [WebModuleSwapStateFact],
+    state: [StateFact],
 
-    new: fn(identity: WebModuleSwapIdentity, source_revision: String, build_revision: String, page: WebPageFact, modules: [WebModuleFact], state: [WebModuleSwapStateFact]) -> WebModuleSwapSnapshot WebModuleSwapError! {
-        ^snapshot: WebModuleSwapSnapshot{identity: identity.copy(), source_revision: source_revision.copy(), build_revision: build_revision.copy(), page: page.copy(), modules: modules.copy(), state: state.copy()}
+    new: fn(identity: SwapIdentity, source_revision: String, build_revision: String, page: WebPageFact, modules: [WebModuleFact], state: [StateFact]) -> Snapshot ModuleSwapError! {
+        ^snapshot: Snapshot{identity: identity.copy(), source_revision: source_revision.copy(), build_revision: build_revision.copy(), page: page.copy(), modules: modules.copy(), state: state.copy()}
         snapshot.normalize()!
         snapshot
     }
 
     // Sorts modules by identity and state by (kind, key), then rejects empty or duplicate facts.
-    normalize: fn(^self) WebModuleSwapError! {
+    normalize: fn(^self) ModuleSwapError! {
         if !self.identity.is_valid() {
-            return Err(WebModuleSwapError.InvalidSnapshot{detail: "module and page identity must be non-empty"})
+            return Err(ModuleSwapError.InvalidSnapshot{detail: "module and page identity must be non-empty"})
         }
         if self.source_revision.len() == 0 || self.build_revision.len() == 0 {
-            return Err(WebModuleSwapError.InvalidSnapshot{detail: "source and build revisions must be non-empty"})
+            return Err(ModuleSwapError.InvalidSnapshot{detail: "source and build revisions must be non-empty"})
         }
         if self.page.identity.len() == 0 {
-            return Err(WebModuleSwapError.InvalidSnapshot{detail: "page identity must be non-empty"})
+            return Err(ModuleSwapError.InvalidSnapshot{detail: "page identity must be non-empty"})
         }
         if self.page.identity != self.identity.page {
-            return Err(WebModuleSwapError.InvalidSnapshot{detail: "page fact identity does not match swap identity"})
+            return Err(ModuleSwapError.InvalidSnapshot{detail: "page fact identity does not match swap identity"})
         }
         self.modules.sort_by(fn(left, right) { left.identity <=> right.identity })
         loop item in self.modules {
             if item.identity.len() == 0 || item.interface_fingerprint.len() == 0 || item.body_fingerprint.len() == 0 {
-                return Err(WebModuleSwapError.InvalidSnapshot{detail: "module identity and fingerprints must be non-empty"})
+                return Err(ModuleSwapError.InvalidSnapshot{detail: "module identity and fingerprints must be non-empty"})
             }
         }
         loop index in 1..<self.modules.len() {
             if self.modules[index - 1].identity == self.modules[index].identity {
-                return Err(WebModuleSwapError.InvalidSnapshot{detail: "module identities must be unique"})
+                return Err(ModuleSwapError.InvalidSnapshot{detail: "module identities must be unique"})
             }
         }
         web_swap_sort_state(^self.state)
         loop fact in self.state {
             if fact.key().len() == 0 || fact.type_fingerprint().len() == 0 {
-                return Err(WebModuleSwapError.InvalidSnapshot{detail: "state keys and type fingerprints must be non-empty"})
+                return Err(ModuleSwapError.InvalidSnapshot{detail: "state keys and type fingerprints must be non-empty"})
             }
             if fact.kind() == WebStateKind.Island && fact.identity().len() == 0 {
-                return Err(WebModuleSwapError.InvalidSnapshot{detail: "island identities must be non-empty"})
+                return Err(ModuleSwapError.InvalidSnapshot{detail: "island identities must be non-empty"})
             }
         }
         loop index in 1..<self.state.len() {
             if self.state[index - 1].same_slot(self.state[index]) {
-                return Err(WebModuleSwapError.InvalidSnapshot{detail: "state keys must be unique within a state family"})
+                return Err(ModuleSwapError.InvalidSnapshot{detail: "state keys must be unique within a state family"})
             }
         }
     }
@@ -293,7 +295,7 @@ WebModuleSwapSnapshot: struct {
         None
     }
 
-    state_fact: fn(self, kind: WebStateKind, key: String) -> WebModuleSwapStateFact? {
+    state_fact: fn(self, kind: WebStateKind, key: String) -> StateFact? {
         loop fact in self.state {
             if fact.kind() == kind && fact.key() == key { return Val(fact.copy()) }
         }
@@ -336,7 +338,7 @@ impl WebModuleSwapReasonCode.Display {
     display: fn(self) -> String { self.as_str() }
 }
 
-WebModuleSwapCompatibility: enum {
+Compatibility: enum {
     Compatible,
     Incompatible(reason_codes: [WebModuleSwapReasonCode]),
 
@@ -355,37 +357,37 @@ WebModuleSwapCompatibility: enum {
     }
 }
 
-WebModuleSwapResetFact: struct {
-    state: WebModuleSwapStateFact,
+ResetFact: struct {
+    state: StateFact,
     prior_identity: String?,
     prior_type_fingerprint: String?,
     reason: WebModuleSwapReasonCode,
 }
 
-WebModuleSwapPlan: struct {
-    base: WebModuleSwapSnapshot,
-    candidate: WebModuleSwapSnapshot,
-    compatibility: WebModuleSwapCompatibility,
+SwapPlan: struct {
+    base: Snapshot,
+    candidate: Snapshot,
+    compatibility: Compatibility,
     changed_modules: [String],
-    preserved: [WebModuleSwapStateFact],
-    reset: [WebModuleSwapResetFact],
+    preserved: [StateFact],
+    reset: [ResetFact],
     reason_codes: [WebModuleSwapReasonCode],
 
     // A plan reads Sema's checked hot-swap decision, which this compiler
     // does not produce yet, so the swap refuses once both snapshots check.
-    from_hot_swap_decision: fn(base: WebModuleSwapSnapshot, candidate: WebModuleSwapSnapshot) -> WebModuleSwapPlan WebModuleSwapError! {
+    from_hot_swap_decision: fn(base: Snapshot, candidate: Snapshot) -> SwapPlan ModuleSwapError! {
         ^checked_base: base
         ^checked_candidate: candidate
         checked_base.normalize()!
         checked_candidate.normalize()!
-        Err(WebModuleSwapError.Unavailable{feature: "checked hot-swap decision"})
+        Err(ModuleSwapError.Unavailable{feature: "checked hot-swap decision"})
     }
 
     is_compatible: fn(self) -> Bool { self.compatibility.is_compatible() }
 
     changed_module_set: fn(self) -> [String] { self.changed_modules.copy() }
 
-    applied_snapshot: fn(self) -> WebModuleSwapSnapshot {
+    applied_snapshot: fn(self) -> Snapshot {
         ^snapshot: self.candidate.copy()
         ^preserved: self.preserved.copy()
         preserved.reverse()
@@ -444,24 +446,24 @@ impl WebModuleSwapReceiptStatus {
     }
 }
 
-WebModuleSwapReceipt: struct {
+ModuleSwapReceipt: struct {
     operation: WebModuleSwapOperation,
     status: WebModuleSwapReceiptStatus,
     phase: WebModuleSwapPhase,
-    identity: WebModuleSwapIdentity,
-    candidate_identity: WebModuleSwapIdentity,
+    identity: SwapIdentity,
+    candidate_identity: SwapIdentity,
     source_revision: String,
     build_revision: String,
     changed_modules: [String],
     reason_codes: [WebModuleSwapReasonCode],
-    preserved: [WebModuleSwapStateFact],
-    reset: [WebModuleSwapResetFact],
+    preserved: [StateFact],
+    reset: [ResetFact],
     committed_page: WebPageFact,
     active_page: WebPageFact,
 
     changed_module_set: fn(self) -> [String] { self.changed_modules.copy() }
 
-    preserved_facts: fn(self) -> [WebModuleSwapStateFact] { self.preserved.copy() }
+    preserved_facts: fn(self) -> [StateFact] { self.preserved.copy() }
 
     audit: fn(self) -> String {
         changed: self.changed_modules.join(",")
@@ -478,9 +480,9 @@ WebModuleSwapReceipt: struct {
 }
 
 #Error
-WebModuleSwapError: enum {
+ModuleSwapError: enum {
     InvalidSnapshot(detail: String),
-    IdentityMismatch(expected: WebModuleSwapIdentity, found: WebModuleSwapIdentity),
+    IdentityMismatch(expected: SwapIdentity, found: SwapIdentity),
     StalePlan(expected_source_revision: String, found_source_revision: String, expected_build_revision: String, found_build_revision: String),
     Incompatible(reason_codes: [WebModuleSwapReasonCode]),
     InvalidTransition(operation: WebModuleSwapOperation, phase: WebModuleSwapPhase),
@@ -506,64 +508,64 @@ WebModuleSwapError: enum {
     }
 }
 
-WebModuleSwapState: struct {
-    committed_snapshot: WebModuleSwapSnapshot,
-    pending_plan: WebModuleSwapPlan?,
-    active_snapshot: WebModuleSwapSnapshot,
+SwapState: struct {
+    committed_snapshot: Snapshot,
+    pending_plan: SwapPlan?,
+    active_snapshot: Snapshot,
     current_phase: WebModuleSwapPhase,
 
-    new: fn(snapshot: WebModuleSwapSnapshot) -> WebModuleSwapState WebModuleSwapError! {
+    new: fn(snapshot: Snapshot) -> SwapState ModuleSwapError! {
         ^checked: snapshot
         checked.normalize()!
-        WebModuleSwapState{committed_snapshot: checked.copy(), pending_plan: None, active_snapshot: checked, current_phase: WebModuleSwapPhase.Committed}
+        SwapState{committed_snapshot: checked.copy(), pending_plan: None, active_snapshot: checked, current_phase: WebModuleSwapPhase.Committed}
     }
 
-    committed: fn(self) -> WebModuleSwapSnapshot { self.committed_snapshot.copy() }
+    committed: fn(self) -> Snapshot { self.committed_snapshot.copy() }
 
-    active: fn(self) -> WebModuleSwapSnapshot { self.active_snapshot.copy() }
+    active: fn(self) -> Snapshot { self.active_snapshot.copy() }
 
-    pending: fn(self) -> WebModuleSwapPlan? { self.pending_plan.copy() }
+    pending: fn(self) -> SwapPlan? { self.pending_plan.copy() }
 
     phase: fn(self) -> WebModuleSwapPhase { self.current_phase }
 
-    pause: fn(^self, plan: WebModuleSwapPlan) -> WebModuleSwapReceipt WebModuleSwapError! {
+    pause: fn(^self, plan: SwapPlan) -> ModuleSwapReceipt ModuleSwapError! {
         if self.current_phase != WebModuleSwapPhase.Committed || self.pending_plan != None {
-            return Err(WebModuleSwapError.InvalidTransition{operation: WebModuleSwapOperation.Pause, phase: self.current_phase})
+            return Err(ModuleSwapError.InvalidTransition{operation: WebModuleSwapOperation.Pause, phase: self.current_phase})
         }
         self.validate_base(plan)!
         if !plan.base.identity.matches(plan.candidate.identity) {
-            return Err(WebModuleSwapError.IdentityMismatch{expected: plan.base.identity.copy(), found: plan.candidate.identity.copy()})
+            return Err(ModuleSwapError.IdentityMismatch{expected: plan.base.identity.copy(), found: plan.candidate.identity.copy()})
         }
         if !plan.is_compatible() {
-            return Err(WebModuleSwapError.Incompatible{reason_codes: plan.compatibility.reason_codes()})
+            return Err(ModuleSwapError.Incompatible{reason_codes: plan.compatibility.reason_codes()})
         }
         self.pending_plan = Val(plan)
         self.current_phase = WebModuleSwapPhase.Paused
         self.receipt_for_plan(plan, WebModuleSwapOperation.Pause, WebModuleSwapReceiptStatus.Paused)
     }
 
-    apply: fn(^self) -> WebModuleSwapReceipt WebModuleSwapError! {
+    apply: fn(^self) -> ModuleSwapReceipt ModuleSwapError! {
         if self.current_phase != WebModuleSwapPhase.Paused {
-            return Err(WebModuleSwapError.InvalidTransition{operation: WebModuleSwapOperation.Apply, phase: self.current_phase})
+            return Err(ModuleSwapError.InvalidTransition{operation: WebModuleSwapOperation.Apply, phase: self.current_phase})
         }
-        plan: self.pending_plan ?? return Err(WebModuleSwapError.NoPendingPlan)
+        plan: self.pending_plan ?? return Err(ModuleSwapError.NoPendingPlan)
         self.validate_base(plan)!
         if !plan.is_compatible() {
-            return Err(WebModuleSwapError.Incompatible{reason_codes: plan.compatibility.reason_codes()})
+            return Err(ModuleSwapError.Incompatible{reason_codes: plan.compatibility.reason_codes()})
         }
         self.active_snapshot = plan.applied_snapshot()
         self.current_phase = WebModuleSwapPhase.Applied
         self.receipt_for_plan(plan, WebModuleSwapOperation.Apply, WebModuleSwapReceiptStatus.Applied)
     }
 
-    commit: fn(^self) -> WebModuleSwapReceipt WebModuleSwapError! {
+    commit: fn(^self) -> ModuleSwapReceipt ModuleSwapError! {
         if self.current_phase != WebModuleSwapPhase.Applied {
-            return Err(WebModuleSwapError.InvalidTransition{operation: WebModuleSwapOperation.Commit, phase: self.current_phase})
+            return Err(ModuleSwapError.InvalidTransition{operation: WebModuleSwapOperation.Commit, phase: self.current_phase})
         }
-        plan: self.pending_plan ?? return Err(WebModuleSwapError.NoAppliedPlan)
+        plan: self.pending_plan ?? return Err(ModuleSwapError.NoAppliedPlan)
         self.validate_base(plan)!
         if !self.active_snapshot.identity.matches(plan.candidate.identity) {
-            return Err(WebModuleSwapError.IdentityMismatch{expected: plan.candidate.identity.copy(), found: self.active_snapshot.identity.copy()})
+            return Err(ModuleSwapError.IdentityMismatch{expected: plan.candidate.identity.copy(), found: self.active_snapshot.identity.copy()})
         }
         self.pending_plan = None
         self.committed_snapshot = self.active_snapshot.copy()
@@ -572,7 +574,7 @@ WebModuleSwapState: struct {
     }
 
     // Rollback always restores the last committed page; with no pending plan it reports nothing to roll back.
-    rollback: fn(^self) -> WebModuleSwapReceipt {
+    rollback: fn(^self) -> ModuleSwapReceipt {
         prior: self.pending_plan
         self.pending_plan = None
         self.active_snapshot = self.committed_snapshot.copy()
@@ -580,7 +582,7 @@ WebModuleSwapState: struct {
         if prior == .Val(plan) {
             return self.receipt_for_plan(plan, WebModuleSwapOperation.Rollback, WebModuleSwapReceiptStatus.RolledBack)
         }
-        WebModuleSwapReceipt{
+        ModuleSwapReceipt{
             operation: WebModuleSwapOperation.Rollback,
             status: WebModuleSwapReceiptStatus.RolledBack,
             phase: self.current_phase,
@@ -590,15 +592,15 @@ WebModuleSwapState: struct {
             build_revision: self.committed_snapshot.build_revision.copy(),
             changed_modules: [String]{},
             reason_codes: [WebModuleSwapReasonCode]{WebModuleSwapReasonCode.NothingToRollback},
-            preserved: [WebModuleSwapStateFact]{},
-            reset: [WebModuleSwapResetFact]{},
+            preserved: [StateFact]{},
+            reset: [ResetFact]{},
             committed_page: self.committed_snapshot.page.copy(),
             active_page: self.active_snapshot.page.copy(),
         }
     }
 
     // Compatible plans pause, apply and commit as one transaction; any failure rolls back.
-    apply_decision: fn(^self, plan: WebModuleSwapPlan) -> WebModuleSwapReceipt WebModuleSwapError! {
+    apply_decision: fn(^self, plan: SwapPlan) -> ModuleSwapReceipt ModuleSwapError! {
         if !plan.is_compatible() { return self.restart(plan)! }
         self.pause(plan)!
         _: self.apply() !! {
@@ -612,16 +614,16 @@ WebModuleSwapState: struct {
         receipt
     }
 
-    restart: fn(^self, plan: WebModuleSwapPlan) -> WebModuleSwapReceipt WebModuleSwapError! {
+    restart: fn(^self, plan: SwapPlan) -> ModuleSwapReceipt ModuleSwapError! {
         if self.current_phase != WebModuleSwapPhase.Committed || self.pending_plan != None {
-            return Err(WebModuleSwapError.InvalidTransition{operation: WebModuleSwapOperation.Restart, phase: self.current_phase})
+            return Err(ModuleSwapError.InvalidTransition{operation: WebModuleSwapOperation.Restart, phase: self.current_phase})
         }
         self.validate_base(plan)!
         if !plan.base.identity.matches(plan.candidate.identity) {
-            return Err(WebModuleSwapError.IdentityMismatch{expected: plan.base.identity.copy(), found: plan.candidate.identity.copy()})
+            return Err(ModuleSwapError.IdentityMismatch{expected: plan.base.identity.copy(), found: plan.candidate.identity.copy()})
         }
         if plan.is_compatible() {
-            return Err(WebModuleSwapError.Incompatible{reason_codes: [WebModuleSwapReasonCode]{WebModuleSwapReasonCode.SemanticIncompatible}})
+            return Err(ModuleSwapError.Incompatible{reason_codes: [WebModuleSwapReasonCode]{WebModuleSwapReasonCode.SemanticIncompatible}})
         }
         self.active_snapshot = plan.candidate.copy()
         self.committed_snapshot = plan.candidate.copy()
@@ -629,17 +631,17 @@ WebModuleSwapState: struct {
         self.receipt_for_plan(plan, WebModuleSwapOperation.Restart, WebModuleSwapReceiptStatus.Restarted)
     }
 
-    validate_base: fn(self, plan: WebModuleSwapPlan) WebModuleSwapError! {
+    validate_base: fn(self, plan: SwapPlan) ModuleSwapError! {
         if !self.committed_snapshot.identity.matches(plan.base.identity) {
-            return Err(WebModuleSwapError.IdentityMismatch{expected: self.committed_snapshot.identity.copy(), found: plan.base.identity.copy()})
+            return Err(ModuleSwapError.IdentityMismatch{expected: self.committed_snapshot.identity.copy(), found: plan.base.identity.copy()})
         }
         if self.committed_snapshot.source_revision != plan.base.source_revision || self.committed_snapshot.build_revision != plan.base.build_revision {
-            return Err(WebModuleSwapError.StalePlan{expected_source_revision: plan.base.source_revision.copy(), found_source_revision: self.committed_snapshot.source_revision.copy(), expected_build_revision: plan.base.build_revision.copy(), found_build_revision: self.committed_snapshot.build_revision.copy()})
+            return Err(ModuleSwapError.StalePlan{expected_source_revision: plan.base.source_revision.copy(), found_source_revision: self.committed_snapshot.source_revision.copy(), expected_build_revision: plan.base.build_revision.copy(), found_build_revision: self.committed_snapshot.build_revision.copy()})
         }
     }
 
-    receipt_for_plan: fn(self, plan: WebModuleSwapPlan, operation: WebModuleSwapOperation, status: WebModuleSwapReceiptStatus) -> WebModuleSwapReceipt {
-        WebModuleSwapReceipt{
+    receipt_for_plan: fn(self, plan: SwapPlan, operation: WebModuleSwapOperation, status: WebModuleSwapReceiptStatus) -> ModuleSwapReceipt {
+        ModuleSwapReceipt{
             operation,
             status,
             phase: self.current_phase,
@@ -657,7 +659,7 @@ WebModuleSwapState: struct {
     }
 }
 
-web_swap_sort_state: fn(facts: ^[WebModuleSwapStateFact]) {
+web_swap_sort_state: fn(facts: ^[StateFact]) {
     facts.sort_by(fn(left, right) { (left.kind().rank() <=> right.kind().rank()).then(left.key() <=> right.key()) })
 }
 

@@ -1,0 +1,48 @@
+use {
+    core.encoding.json
+    core.predicate
+}
+
+#Check(.serial >= 9007199254740992 && .serial <= 9007199254740995 && .serial != 9007199254740994, "issued serial")
+Ticket: struct {
+    serial: Int(9007199254740993..9007199254740996),
+}
+
+#[Requires(value >= 9007199254740993 && value <= 9007199254740995 && value != 9007199254740994, "issued serial"), Ensures(result == value && result != 9007199254740994, "unchanged and not reserved")]
+issued: fn(value: Int) -> Int { value }
+
+issue_ticket: fn(ticket: Ticket) -> Int { issued(ticket.serial) }
+
+// Solver controls only: shifting by two exchanges one valid endpoint
+// for the other and takes the remaining endpoint outside the interval.
+previous_ticket: fn(ticket: Ticket) -> Int { issued(ticket.serial - 2) }
+next_ticket: fn(ticket: Ticket) -> Int { issued(ticket.serial + 2) }
+
+read_ticket: fn(n: Int) {
+    if json.decode<Ticket>("{{\"serial\":{n}}}") == {
+        .Ok(ticket) -> print("accepted {issue_ticket(ticket)}")
+        .Err(_) -> print("rejected {n}")
+    }
+}
+
+run: fn() {
+    rules: Ticket.reflect().predicates()
+    loop rule in rules {
+        facts: predicate.linear_facts(rule.expr)
+        print("facts {facts[0].constant}..{facts[1].constant}")
+    }
+    domain: predicate.int_domain(rules, "serial", Int.MIN, Int.MAX)
+    print("domain {domain.low}..{domain.high}")
+    schema: predicate.json_schema_field(rules, "serial")
+    reversed: [predicate.PredicateInfo]{rules[1].copy(), rules[0].copy()}
+    other: predicate.json_schema_field(reversed, "serial")
+    lower: "\"minimum\":{domain.low},"
+    upper: "\"maximum\":{domain.high},"
+    exclusion: ".serial != 9007199254740994"
+    print("schema matches: {schema.contains(lower) && schema.contains(upper) && schema.contains(exclusion) && other.contains(lower) && other.contains(upper) && other.contains(exclusion)}")
+    read_ticket(9007199254740992)
+    read_ticket(9007199254740993)
+    read_ticket(9007199254740994)
+    read_ticket(9007199254740995)
+    read_ticket(9007199254740996)
+}

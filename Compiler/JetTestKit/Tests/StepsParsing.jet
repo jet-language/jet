@@ -2,24 +2,29 @@ use {
     files: core.files
     sys: core.sys
 }
-
-kit_test_steps_bless: fn() -> KitBless {
-    KitBless{ids: [], all: false, reason: "", allow_shrink: [], first_tier: true}
+use {
+    kit
+    steps
+    steps_evaluate
 }
 
-kit_test_steps_env: fn() -> KitEnv {
+kit_test_steps_bless: fn() -> common.Bless {
+    common.Bless{ids: [], all: false, reason: "", allow_shrink: [], first_tier: true}
+}
+
+kit_test_steps_env: fn() -> common.Env2 {
     root: sys.current_dir() !! panic("step checkout root: {err:Debug}")
-    KitEnv{root: root, scratch: kit_scratch_root() ?? panic("no scratch: set JET_SCRATCH_ROOT or HOME"), jet: "", jetpack: "", timeout: 5s, memory_limit: 0}
+    common.Env2{root: root, scratch: kit.scratch_root() ?? panic("no scratch: set JET_SCRATCH_ROOT or HOME"), jet: "", jetpack: "", timeout: 5s, memory_limit: 0}
 }
 
 #Test("step argv quoting preserves whitespace, escapes and empty arguments") {
-    argv: kit_steps_words("printf '%s' \"two words\" '' escaped\\ space") ?? panic("words")
+    argv: common.kit_steps_words("printf '%s' \"two words\" '' escaped\\ space") ?? panic("words")
     assert_eq(argv, ["printf", "%s", "two words", "", "escaped space"])
-    assert_eq(kit_steps_words("printf 'unclosed"), None)
+    assert_eq(common.kit_steps_words("printf 'unclosed"), None)
 }
 
 #Test("step parser covers fixture env streams files input exit normalizers") {
-    plan: kit_steps_parse("requires: tool:printf\nfixture: tree\nenv: NAME={{work}}\nnormalize: argv0\nstep: jet check \"two words.jet\"\nstdin: answers.stdin\nexit: nonzero\nstdout: = result.out\nstderr: !~ forbidden # original predicate\nfile: result.txt exists\nfile: state.txt ~ ready # asynchronous state text\n")
+    plan: common.kit_steps_parse("requires: tool:printf\nfixture: tree\nenv: NAME={{work}}\nnormalize: argv0\nstep: jet check \"two words.jet\"\nstdin: answers.stdin\nexit: nonzero\nstdout: = result.out\nstderr: !~ forbidden # original predicate\nfile: result.txt exists\nfile: state.txt ~ ready # asynchronous state text\n")
     assert_eq(plan.error, "")
     assert_eq(plan.fixture, "tree")
     assert_eq(plan.environment, ["NAME={{work}}"])
@@ -31,11 +36,11 @@ kit_test_steps_env: fn() -> KitEnv {
     assert_eq(plan.steps[0].stdin, "answers.stdin")
     assert_eq(plan.steps[0].exit, "nonzero")
     assert_eq(plan.steps[0].assertions.len(), 4)
-    assert(kit_expect_named(plan.normalize, "argv0"))
-    assert(kit_steps_parse("stdout: = result.out\n").error != "")
-    assert(kit_steps_parse("step: jet check x.jet\nstdout: ~ timing\n").error != "")
-    assert(kit_steps_parse("run: none\nref-audit: bridge # vetted bridge\n").error != "")
-    assert_eq(kit_steps_parse("artifact: custom-executable\n").artifact, "custom-executable")
+    assert(common.kit_expect_named(plan.normalize, "argv0"))
+    assert(common.kit_steps_parse("stdout: = result.out\n").error != "")
+    assert(common.kit_steps_parse("step: jet check x.jet\nstdout: ~ timing\n").error != "")
+    assert(common.kit_steps_parse("run: none\nref-audit: bridge # vetted bridge\n").error != "")
+    assert_eq(common.kit_steps_parse("artifact: custom-executable\n").artifact, "custom-executable")
 }
 
 #Test("one-of compares exact alternatives and refuses blessing before writes") {
@@ -44,24 +49,24 @@ kit_test_steps_env: fn() -> KitEnv {
     accepted: "vulkan:accepted\nwebgpu:rejected\n"
     rejected: "vulkan:rejected\nwebgpu:rejected\n"
     alternatives: "accepted.out rejected.out"
-    assert_eq(kit_steps_one_of("case", directory, alternatives, accepted, kit_test_steps_bless()).status, "PASS")
-    assert_eq(kit_steps_one_of("case", directory, alternatives, rejected, kit_test_steps_bless()).status, "PASS")
-    assert_eq(kit_steps_one_of("case", directory, alternatives, "vulkan:other\nwebgpu:rejected\n", kit_test_steps_bless()).status, "FAIL")
-    bless: KitBless{ids: ["case"], all: false, reason: "", allow_shrink: [], first_tier: true}
-    assert_eq(kit_steps_one_of("case", directory, alternatives, accepted, bless).status, "REFUSED")
-    plan: kit_steps_parse("step: built\nstdout: one-of accepted.out rejected.out # host-dependent device\n")
+    assert_eq(common.kit_steps_one_of("case", directory, alternatives, accepted, kit_test_steps_bless()).status, "PASS")
+    assert_eq(common.kit_steps_one_of("case", directory, alternatives, rejected, kit_test_steps_bless()).status, "PASS")
+    assert_eq(common.kit_steps_one_of("case", directory, alternatives, "vulkan:other\nwebgpu:rejected\n", kit_test_steps_bless()).status, "FAIL")
+    bless: common.Bless{ids: ["case"], all: false, reason: "", allow_shrink: [], first_tier: true}
+    assert_eq(common.kit_steps_one_of("case", directory, alternatives, accepted, bless).status, "REFUSED")
+    plan: common.kit_steps_parse("step: built\nstdout: one-of accepted.out rejected.out # host-dependent device\n")
     assert_eq(plan.error, "")
-    refusal: kit_steps_bless_plan(plan, "case", bless) ?? panic("one-of bless must refuse")
+    refusal: common.kit_steps_bless_plan(plan, "case", bless) ?? panic("one-of bless must refuse")
     assert(refusal.detail.contains("edit by hand"))
 }
 
 #Test("missing host skips before a declarative capability refusal") {
     env: kit_test_steps_env()
-    missing: kit_steps_parse("requires: os:!{sys.family()}\nrefused: missing Windows COM host\n")
-    skipped: kit_steps_execute(kit_steps_context(missing, "case", env, env.root, env.scratch, env.root, kit_test_steps_bless()), kit_steps_hooks())!
+    missing: common.kit_steps_parse("requires: os:!{sys.family()}\nrefused: missing Windows COM host\n")
+    skipped: common.steps_execute(common.kit_steps_context(missing, "case", env, env.root, env.scratch, env.root, kit_test_steps_bless()), common.steps_hooks())!
     assert_eq(skipped.verdict.status, "SKIP-HOST")
-    present: kit_steps_parse("requires: os:{sys.family()}\nrefused: missing Windows COM host\n")
-    refused: kit_steps_execute(kit_steps_context(present, "case", env, env.root, env.scratch, env.root, kit_test_steps_bless()), kit_steps_hooks())!
+    present: common.kit_steps_parse("requires: os:{sys.family()}\nrefused: missing Windows COM host\n")
+    refused: common.steps_execute(common.kit_steps_context(present, "case", env, env.root, env.scratch, env.root, kit_test_steps_bless()), common.steps_hooks())!
     assert_eq(refused.verdict.status, "REFUSED")
     assert(refused.verdict.detail.contains("COM"))
 }
@@ -69,136 +74,136 @@ kit_test_steps_env: fn() -> KitEnv {
 #Test("conditional capability refusals remain inside their inline and nested block guards") {
     env: kit_test_steps_env()
     loop source in
-        ["when os {sys.family()}: refused: selected-capability\n", "when os {sys.family()}\nwhen os-name {kit_steps_host_name()}\nrefused: selected-capability\nend when\nend when\n"] {
-        plan: kit_steps_parse_case(source)
+        ["when os {sys.family()}: refused: selected-capability\n", "when os {sys.family()}\nwhen os-name {common.kit_steps_host_name()}\nrefused: selected-capability\nend when\nend when\n"] {
+        plan: common.kit_steps_parse_case(source)
         assert_eq(plan.error, "")
         assert_eq(plan.refused, "")
-        result: kit_steps_execute(kit_steps_context(plan, "case", env, env.root, env.scratch, env.root, kit_test_steps_bless()), kit_steps_hooks())!
+        result: common.steps_execute(common.kit_steps_context(plan, "case", env, env.root, env.scratch, env.root, kit_test_steps_bless()), common.steps_hooks())!
         assert_eq(result.verdict.status, "REFUSED")
         assert_eq(result.verdict.detail, "selected-capability")
     }
     loop source in
-        ["when os !{sys.family()}: refused: unselected-capability\n", "when os {sys.family()}\nwhen os-name !{kit_steps_host_name()}\nrefused: unselected-capability\nend when\nend when\n"] {
-        plan: kit_steps_parse_case(source)
+        ["when os !{sys.family()}: refused: unselected-capability\n", "when os {sys.family()}\nwhen os-name !{common.kit_steps_host_name()}\nrefused: unselected-capability\nend when\nend when\n"] {
+        plan: common.kit_steps_parse_case(source)
         assert_eq(plan.error, "")
-        result: kit_steps_execute(kit_steps_context(plan, "case", env, env.root, env.scratch, env.root, kit_test_steps_bless()), kit_steps_hooks())!
+        result: common.steps_execute(common.kit_steps_context(plan, "case", env, env.root, env.scratch, env.root, kit_test_steps_bless()), common.steps_hooks())!
         assert_eq(result.verdict.status, "PASS")
     }
     loop source in
         ["refused:\n", "when os {sys.family()}: refused:\n", "when made-up host: refused: bad\n", "when os {sys.family()}\nrefused: bad\n"] {
-        assert(kit_steps_parse_case(source).error != "")
+        assert(common.kit_steps_parse_case(source).error != "")
     }
 }
 
 #Test("step stream assertions enforce exit and exact bytes") {
     env: kit_test_steps_env()
-    run: KitRun{stdout: "two words", stderr: "", code: 0, signal: None, timed_out: false, error: ""}
-    plan: kit_steps_parse("step: printf '%s' 'two words'\nstdout: = message.out\nstderr: empty\n")
+    run: common.Run{stdout: "two words", stderr: "", code: 0, signal: None, timed_out: false, error: ""}
+    plan: common.kit_steps_parse("step: printf '%s' 'two words'\nstdout: = message.out\nstderr: empty\n")
     directory: files.join(env.root, "Compiler/JetTestKit/Tests/Fixtures/Steps")
-    context: kit_steps_context(plan, "case", env, env.root, env.scratch, directory, kit_test_steps_bless())
-    assert_eq(kit_steps_check(plan.steps[0], context, KitStepState{last: run, built: "", built_once: false}, "").status, "PASS")
-    bad: KitRun{stdout: "two words", stderr: "", code: 3, signal: None, timed_out: false, error: ""}
-    assert_eq(kit_steps_check(plan.steps[0], context, KitStepState{last: bad, built: "", built_once: false}, "").status, "FAIL")
+    context: common.kit_steps_context(plan, "case", env, env.root, env.scratch, directory, kit_test_steps_bless())
+    assert_eq(common.kit_steps_check(plan.steps[0], context, common.StepState{last: run, built: "", built_once: false}, "").status, "PASS")
+    bad: common.Run{stdout: "two words", stderr: "", code: 3, signal: None, timed_out: false, error: ""}
+    assert_eq(common.kit_steps_check(plan.steps[0], context, common.StepState{last: bad, built: "", built_once: false}, "").status, "FAIL")
 }
 
 #Test("a failed step's streams name the step, even when both are empty") {
     env: kit_test_steps_env()
-    plan: kit_steps_parse("step run: ./fragment isolated\nexit: 0\n")
-    context: kit_steps_context(plan, "case", env, env.root, env.scratch, env.root, kit_test_steps_bless())
-    silent: KitRun{stdout: "", stderr: "", code: 1, signal: None, timed_out: false, error: ""}
-    quiet: kit_steps_check(plan.steps[0], context, KitStepState{last: silent, built: "", built_once: false}, "")
+    plan: common.kit_steps_parse("step run: ./fragment isolated\nexit: 0\n")
+    context: common.kit_steps_context(plan, "case", env, env.root, env.scratch, env.root, kit_test_steps_bless())
+    silent: common.Run{stdout: "", stderr: "", code: 1, signal: None, timed_out: false, error: ""}
+    quiet: common.kit_steps_check(plan.steps[0], context, common.StepState{last: silent, built: "", built_once: false}, "")
     assert_eq(quiet.status, "FAIL")
     assert_eq(quiet.detail, "exit 1; expected 0")
     assert_eq(quiet.diff, "--- streams/case: step run: `./fragment isolated` exit 1\n(stdout and stderr empty)\n")
     ^lines: [String]{}
     loop at in 0..<30 { lines.push("line {at}") }
-    loud: KitRun{stdout: "", stderr: lines.join("\n"), code: 1, signal: None, timed_out: false, error: ""}
-    told: kit_steps_check(plan.steps[0], context, KitStepState{last: loud, built: "", built_once: false}, "")
+    loud: common.Run{stdout: "", stderr: lines.join("\n"), code: 1, signal: None, timed_out: false, error: ""}
+    told: common.kit_steps_check(plan.steps[0], context, common.StepState{last: loud, built: "", built_once: false}, "")
     assert_eq(told.detail, "exit 1; expected 0")
     assert(told.diff.starts_with("--- streams/case: step run: `./fragment isolated` exit 1\nstderr| (6 earlier lines and 0 phase counter lines not shown)\nstderr| line 6\n"))
     assert(told.diff.ends_with("stderr| line 29\n"))
 }
 
 #Test("build artifacts use the nearest package root or standalone entry directory") {
-    root: kit_test_core_scratch("artifacts")
-    kit_exec_write(files.join(root, "pkg/package.jet"), "name: \"artifact-fixture\"\n")
-    kit_exec_write(files.join(root, "pkg/nested/deep/package.jet"), "name: \"nested-fixture\"\n")
-    assert_eq(kit_steps_artifact("plain/hello.jet", root, ""), files.join(root, "plain/.jet/build/hello"))
-    assert_eq(kit_steps_artifact("plain/a.b.jet", root, ""), files.join(root, "plain/.jet/build/a.b"))
-    assert_eq(kit_steps_artifact("pkg/nested/hello.jet", root, ""), files.join(root, "pkg/.jet/build/hello"))
-    assert_eq(kit_steps_artifact("pkg/nested/deep/run.jet", root, ""), files.join(root, "pkg/nested/deep/.jet/build/run"))
-    assert_eq(kit_steps_artifact("pkg/nested/hello.jet", root, "custom"), files.join(root, "pkg/.jet/build/custom"))
+    root: shared3.kit_test_core_scratch("artifacts")
+    common.kit_exec_write(files.join(root, "pkg/package.jet"), "name: \"artifact-fixture\"\n")
+    common.kit_exec_write(files.join(root, "pkg/nested/deep/package.jet"), "name: \"nested-fixture\"\n")
+    assert_eq(common.kit_steps_artifact("plain/hello.jet", root, ""), files.join(root, "plain/.jet/build/hello"))
+    assert_eq(common.kit_steps_artifact("plain/a.b.jet", root, ""), files.join(root, "plain/.jet/build/a.b"))
+    assert_eq(common.kit_steps_artifact("pkg/nested/hello.jet", root, ""), files.join(root, "pkg/.jet/build/hello"))
+    assert_eq(common.kit_steps_artifact("pkg/nested/deep/run.jet", root, ""), files.join(root, "pkg/nested/deep/.jet/build/run"))
+    assert_eq(common.kit_steps_artifact("pkg/nested/hello.jet", root, "custom"), files.join(root, "pkg/.jet/build/custom"))
     files.remove_all(root) !! panic("remove artifact scratch")
 }
 
 #Test("a package build entry names its artifact for its default executable") {
-    root: kit_test_core_scratch("build-entry")
-    kit_exec_write(files.join(root, "chosen/package.jet"), "name: \"chosen\"\n")
-    kit_exec_write(files.join(root, "chosen/run.jet"), "run: fn() {{}}\n")
-    kit_exec_write(files.join(root, "chosen/tools/build.jet"), "build: fn(b: Build) {{\n    helper: b.add_executable(\"helper\", [\"run.jet\"], [])\n    app: b.add_executable(\n    \"app\",\n    [\"run.jet\"],\n    [],\n    )\n    b.default(app)\n}}\n")
-    kit_exec_write(files.join(root, "single/package.jet"), "name: \"single\"\n")
-    kit_exec_write(files.join(root, "single/run.jet"), "build: fn(builder: Build) {{\n    builder.add_executable(\"tool\", [\"run.jet\"], [])\n}}\n\nrun: fn() {{}}\n")
-    kit_exec_write(files.join(root, "generated/package.jet"), "name: \"generated\"\n")
-    kit_exec_write(files.join(root, "generated/run.jet"), "build: fn(b: Build) {{\n    b.generate(\"facts\") {{\n        facts: fn() -> String {{ \"\" }}\n    }}\n}}\n\nrun: fn() {{}}\n")
-    assert_eq(kit_steps_artifact("chosen/run.jet", root, ""), files.join(root, "chosen/.jet/build/app"))
-    assert_eq(kit_steps_artifact("single/run.jet", root, ""), files.join(root, "single/.jet/build/tool"))
-    assert_eq(kit_steps_artifact("generated/run.jet", root, ""), files.join(root, "generated/.jet/build/run"))
+    root: shared3.kit_test_core_scratch("build-entry")
+    common.kit_exec_write(files.join(root, "chosen/package.jet"), "name: \"chosen\"\n")
+    common.kit_exec_write(files.join(root, "chosen/run.jet"), "run: fn() {{}}\n")
+    common.kit_exec_write(files.join(root, "chosen/tools/build.jet"), "build: fn(b: Build) {{\n    helper: b.add_executable(\"helper\", [\"run.jet\"], [])\n    app: b.add_executable(\n    \"app\",\n    [\"run.jet\"],\n    [],\n    )\n    b.default(app)\n}}\n")
+    common.kit_exec_write(files.join(root, "single/package.jet"), "name: \"single\"\n")
+    common.kit_exec_write(files.join(root, "single/run.jet"), "build: fn(builder: Build) {{\n    builder.add_executable(\"tool\", [\"run.jet\"], [])\n}}\n\nrun: fn() {{}}\n")
+    common.kit_exec_write(files.join(root, "generated/package.jet"), "name: \"generated\"\n")
+    common.kit_exec_write(files.join(root, "generated/run.jet"), "build: fn(b: Build) {{\n    b.generate(\"facts\") {{\n        facts: fn() -> String {{ \"\" }}\n    }}\n}}\n\nrun: fn() {{}}\n")
+    assert_eq(common.kit_steps_artifact("chosen/run.jet", root, ""), files.join(root, "chosen/.jet/build/app"))
+    assert_eq(common.kit_steps_artifact("single/run.jet", root, ""), files.join(root, "single/.jet/build/tool"))
+    assert_eq(common.kit_steps_artifact("generated/run.jet", root, ""), files.join(root, "generated/.jet/build/run"))
     files.remove_all(root) !! panic("remove build entry scratch")
 }
 
 #Test("a bare package build names its artifact for the run output's entry file") {
-    root: kit_test_core_scratch("manifest-entry")
-    kit_exec_write(files.join(root, "selected/package.jet"), "name: \"selected\"\noutputs: {{\n    tool: .Executable{{ entry: helper.go }},\n    release: .Executable{{\n        entry: main.launch, // the run output\n    }},\n}}\ndefaults: {{\n    run: release,\n}}\n")
-    kit_exec_write(files.join(root, "single/package.jet"), "name: \"single\"\noutputs: {{ app: Executable{{ entry: cli.run }} }}\n")
-    kit_exec_write(files.join(root, "none/package.jet"), "name: \"none\"\nversion: \"0.1.0\"\n")
-    assert_eq(kit_steps_manifest_entry_stem(files.join(root, "selected")), Val("main"))
-    assert_eq(kit_steps_manifest_entry_stem(files.join(root, "single")), Val("cli"))
-    assert_eq(kit_steps_manifest_entry_stem(files.join(root, "none")), None)
-    kit_exec_write(files.join(root, "peer/package.jet"), "name: \"peer\"\n")
-    assert_eq(kit_steps_build_entry(kit_steps_parse("step: jet build\n").steps[0], root), "")
-    assert_eq(kit_steps_build_entry(kit_steps_parse("step: jet build --profile release app.jet\n").steps[0], root), "app.jet")
-    assert_eq(kit_steps_build_entry(kit_steps_parse("step: jet build --trace-file trace.json main.jet\n").steps[0], root), "main.jet")
-    assert_eq(kit_steps_build_entry(kit_steps_parse("step: jet build --lock-policy frozen main.jet\n").steps[0], root), "main.jet")
-    assert_eq(kit_steps_build_entry(kit_steps_parse("step: jet build --color never peer -- app.jet\n").steps[0], root), "peer")
-    assert_eq(kit_steps_build_entry(kit_steps_parse("step: jet build -p peer --write-generated on\n").steps[0], root), "")
+    root: shared3.kit_test_core_scratch("manifest-entry")
+    common.kit_exec_write(files.join(root, "selected/package.jet"), "name: \"selected\"\noutputs: {{\n    tool: .Executable{{ entry: helper.go }},\n    release: .Executable{{\n        entry: main.launch, // the run output\n    }},\n}}\ndefaults: {{\n    run: release,\n}}\n")
+    common.kit_exec_write(files.join(root, "single/package.jet"), "name: \"single\"\noutputs: {{ app: Executable{{ entry: cli.run }} }}\n")
+    common.kit_exec_write(files.join(root, "none/package.jet"), "name: \"none\"\nversion: \"0.1.0\"\n")
+    assert_eq(steps.kit_steps_manifest_entry_stem(files.join(root, "selected")), Val("main"))
+    assert_eq(steps.kit_steps_manifest_entry_stem(files.join(root, "single")), Val("cli"))
+    assert_eq(steps.kit_steps_manifest_entry_stem(files.join(root, "none")), None)
+    common.kit_exec_write(files.join(root, "peer/package.jet"), "name: \"peer\"\n")
+    assert_eq(steps.kit_steps_build_entry(common.kit_steps_parse("step: jet build\n").steps[0], root), "")
+    assert_eq(steps.kit_steps_build_entry(common.kit_steps_parse("step: jet build --profile release app.jet\n").steps[0], root), "app.jet")
+    assert_eq(steps.kit_steps_build_entry(common.kit_steps_parse("step: jet build --trace-file trace.json main.jet\n").steps[0], root), "main.jet")
+    assert_eq(steps.kit_steps_build_entry(common.kit_steps_parse("step: jet build --lock-policy frozen main.jet\n").steps[0], root), "main.jet")
+    assert_eq(steps.kit_steps_build_entry(common.kit_steps_parse("step: jet build --color never peer -- app.jet\n").steps[0], root), "peer")
+    assert_eq(steps.kit_steps_build_entry(common.kit_steps_parse("step: jet build -p peer --write-generated on\n").steps[0], root), "")
     files.remove_all(root) !! panic("remove manifest scratch")
 }
 
 #Test("a web build's artifact is app.js") {
-    assert(kit_steps_web_build(kit_steps_parse("step: jet build --target web main.jet\n").steps[0]))
-    assert(!kit_steps_web_build(kit_steps_parse("step: jet build main.jet\n").steps[0]))
-    assert(!kit_steps_web_build(kit_steps_parse("step: jet build --target linux main.jet\n").steps[0]))
+    assert(steps.kit_steps_web_build(common.kit_steps_parse("step: jet build --target web main.jet\n").steps[0]))
+    assert(!steps.kit_steps_web_build(common.kit_steps_parse("step: jet build main.jet\n").steps[0]))
+    assert(!steps.kit_steps_web_build(common.kit_steps_parse("step: jet build --target linux main.jet\n").steps[0]))
 }
 
 #Test("a build help request expects no artifact") {
-    assert(kit_steps_help_request(kit_steps_parse("step: jet build --help\n").steps[0]))
-    assert(kit_steps_help_request(kit_steps_parse("step: jet build -h\n").steps[0]))
-    assert(!kit_steps_help_request(kit_steps_parse("step: jet build main.jet\n").steps[0]))
-    assert(!kit_steps_help_request(kit_steps_parse("step: jet build main.jet -- --help\n").steps[0]))
+    assert(steps.kit_steps_help_request(common.kit_steps_parse("step: jet build --help\n").steps[0]))
+    assert(steps.kit_steps_help_request(common.kit_steps_parse("step: jet build -h\n").steps[0]))
+    assert(!steps.kit_steps_help_request(common.kit_steps_parse("step: jet build main.jet\n").steps[0]))
+    assert(!steps.kit_steps_help_request(common.kit_steps_parse("step: jet build main.jet -- --help\n").steps[0]))
 }
 
 #Test("default step hooks resolve built after an explicit successful CLI build") {
-    root: kit_test_core_scratch("steps-built")
-    kit_exec_write(files.join(root, "hello.jet"), "run: fn() {{ print(\"hello\") }}\n")
-    kit_exec_write(files.join(root, "expected.out"), "hello\n")
-    env: kit_test_golden_env(root)
-    plan: kit_steps_parse("step: jet build hello.jet\nstep: built\nstdout: = expected.out\n")
-    outcome: kit_steps_execute(kit_steps_context(plan, "case", env, root, root, root, kit_test_steps_bless()), kit_steps_hooks())!
+    root: shared3.kit_test_core_scratch("steps-built")
+    common.kit_exec_write(files.join(root, "hello.jet"), "run: fn() {{ print(\"hello\") }}\n")
+    common.kit_exec_write(files.join(root, "expected.out"), "hello\n")
+    env: shared3.kit_test_golden_env(root)
+    plan: common.kit_steps_parse("step: jet build hello.jet\nstep: built\nstdout: = expected.out\n")
+    outcome: common.steps_execute(common.kit_steps_context(plan, "case", env, root, root, root, kit_test_steps_bless()), common.steps_hooks())!
     assert_eq(outcome.verdict.status, "PASS")
     assert_eq(outcome.run.stdout, "hello\n")
-    missing: kit_steps_parse_case("step: built\n")
-    refused: kit_steps_execute(kit_steps_context(missing, "case", env, root, root, root, kit_test_steps_bless()), kit_steps_hooks())!
+    missing: common.kit_steps_parse_case("step: built\n")
+    refused: common.steps_execute(common.kit_steps_context(missing, "case", env, root, root, root, kit_test_steps_bless()), common.steps_hooks())!
     assert_eq(refused.verdict.status, "REFUSED")
     files.remove_all(root) !! panic("remove steps-built scratch")
 }
 
 #Test("step cwd and environment overlay apply after case values and unset last") {
-    root: kit_test_core_scratch("step-env")
-    kit_exec_write(files.join(root, "nested/marker"), "")
-    kit_exec_write(files.join(root, "expected.out"), "{{work}}/nested|step|unset")
-    env: kit_test_golden_env(root)
-    plan: kit_steps_parse("env: TESTKIT_ORDER=case\nstep: sh -c 'printf \"%s|%s|%s\" \"$PWD\" \"$TESTKIT_ORDER\" \"${{JET_OPT_VERIFY-unset}}\"'\ncwd: nested\nenv: TESTKIT_ORDER=step\nunset: JET_OPT_VERIFY\nstdout: = expected.out\n")
-    outcome: kit_steps_execute(kit_steps_context(plan, "case", env, root, root, root, kit_test_steps_bless()), kit_steps_hooks())!
+    root: shared3.kit_test_core_scratch("step-env")
+    common.kit_exec_write(files.join(root, "nested/marker"), "")
+    common.kit_exec_write(files.join(root, "expected.out"), "{{work}}/nested|step|unset")
+    env: shared3.kit_test_golden_env(root)
+    plan: common.kit_steps_parse("env: TESTKIT_ORDER=case\nstep: sh -c 'printf \"%s|%s|%s\" \"$PWD\" \"$TESTKIT_ORDER\" \"${{JET_OPT_VERIFY-unset}}\"'\ncwd: nested\nenv: TESTKIT_ORDER=step\nunset: JET_OPT_VERIFY\nstdout: = expected.out\n")
+    outcome: common.steps_execute(common.kit_steps_context(plan, "case", env, root, root, root, kit_test_steps_bless()), common.steps_hooks())!
     assert_eq(outcome.verdict.status, "PASS")
     assert_eq(outcome.run.stdout, "{root}/nested|step|unset")
     files.remove_all(root) !! panic("remove step-env scratch")
@@ -206,63 +211,63 @@ kit_test_steps_env: fn() -> KitEnv {
 
 #Test("case parser preserves UTF-8 byte spans through quoted tokens JSON paths and reasons") {
     source: "env: LABEL=\"é·→—😀\"\nstep first: printf '%s' 'é·→—😀'\nstdout: ~ \"é·→—😀\" # diagnostics · → — 😀\nstdout.filter(~ \"😀\").trim: = \"é·→—😀\" # original predicate\njson: stdout doc $[\"é·😀\"] = \"→—\" # Unicode object member\n"
-    plan: kit_steps_parse_case(source)
+    plan: common.kit_steps_parse_case(source)
     assert_eq(plan.error, "")
     assert_eq(plan.environment, ["LABEL=é·→—😀"])
     assert_eq(plan.steps[0].argv, ["printf", "%s", "é·→—😀"])
     assert_eq(plan.steps[0].assertions[0].value, "é·→—😀")
     assert_eq(plan.steps[0].assertions[1].transform, "filter(~ \"😀\").trim")
     assert_eq(plan.steps[0].assertions[2].json_path, "$[\"é·😀\"]")
-    assert(kit_steps_parse_case("step: printf x\nstdout: ~ \"é·😀\"\n").error != "")
+    assert(common.kit_steps_parse_case("step: printf x\nstdout: ~ \"é·😀\"\n").error != "")
 }
 
 #Test("setup actions do not end the case environment header but process assertions end modifier adjacency") {
-    plan: kit_steps_parse_case("mkdir: cache\nenv: SHARED=value\nnormalize: replace \"token\" \"shared\"\nstep: printf value\nenv: LOCAL=step\nexit: 0\nstep: printf value\n")
+    plan: common.kit_steps_parse_case("mkdir: cache\nenv: SHARED=value\nnormalize: replace \"token\" \"shared\"\nstep: printf value\nenv: LOCAL=step\nexit: 0\nstep: printf value\n")
     assert_eq(plan.error, "")
     assert_eq(plan.environment, ["SHARED=value"])
     assert_eq(plan.replacements.len(), 1)
     assert_eq(plan.steps[0].environment.len(), 0)
     assert_eq(plan.steps[1].environment.len(), 1)
     assert_eq(plan.steps[2].environment.len(), 0)
-    assert(kit_steps_parse_case("step: printf value\nexit: 0\nenv: LOCAL=late\n").error.contains("modifier not adjacent"))
-    assert(kit_steps_parse_case("step: printf value\nmkdir: cache\nenv: LOCAL=late\n").error.contains("modifier not adjacent"))
+    assert(common.kit_steps_parse_case("step: printf value\nexit: 0\nenv: LOCAL=late\n").error.contains("modifier not adjacent"))
+    assert(common.kit_steps_parse_case("step: printf value\nmkdir: cache\nenv: LOCAL=late\n").error.contains("modifier not adjacent"))
 }
 
 #Test("exit relations and membership preserve explicit status assertions and validate earlier labels") {
-    plan: kit_steps_parse_case("step prior: printf value\nexit: 7\nstep current: printf value\nexit: == prior\nexit: in [7, 8] # original status alternatives\n")
+    plan: common.kit_steps_parse_case("step prior: printf value\nexit: 7\nstep current: printf value\nexit: == prior\nexit: in [7, 8] # original status alternatives\n")
     assert_eq(plan.error, "")
     assert_eq(plan.steps[1].exit, "any")
     assert_eq(plan.steps[1].assertions.len(), 2)
-    pinned: kit_steps_parse_case("step prior: printf value\nstep current: printf value\nexit: 0\nexit: == prior\n")
+    pinned: common.kit_steps_parse_case("step prior: printf value\nstep current: printf value\nexit: 0\nexit: == prior\n")
     assert_eq(pinned.error, "")
     assert_eq(pinned.steps[1].exit, "0")
     loop source in
         ["step current: printf value\nexit: == current\n", "step: printf value\nexit: == later\nstep later: printf value\n", "step: printf value\nexit: in [] # original predicate\n", "step: printf value\nexit: in [0, nope] # original predicate\n", "step: printf value\nexit: in [0, 1]\n"] {
-        assert(kit_steps_parse_case(source).error != "")
+        assert(common.kit_steps_parse_case(source).error != "")
     }
-    assert(kit_steps_parse_case("write: {{tmp}}/subject_{{pid:app}} = \"bytes\"\n").error == "")
-    assert(kit_steps_parse_case("write: {{root}}/subject = \"bytes\"\n").error.contains("escapes"))
+    assert(common.kit_steps_parse_case("write: {{tmp}}/subject_{{pid:app}} = \"bytes\"\n").error == "")
+    assert(common.kit_steps_parse_case("write: {{root}}/subject = \"bytes\"\n").error.contains("escapes"))
 }
 
 #Test("exit relation checks exact optional status and membership failures") {
-    run: KitRun{stdout: "", stderr: "", code: 7, signal: None, timed_out: false, error: ""}
-    ^state: KitStepState{last: run, built: "", built_once: false, history: [KitCapturedStep{label: "prior", stdout: "", stderr: "", elapsed_ns: 0, code: Val(7)}]}
-    relation: KitAssertion{stream: "exit", path: "", mode: "==", value: "prior"}
-    assert_eq(kit_steps_exit_test(relation, state).status, "PASS")
+    run: common.Run{stdout: "", stderr: "", code: 7, signal: None, timed_out: false, error: ""}
+    ^state: common.StepState{last: run, built: "", built_once: false, history: [common.CapturedStep{label: "prior", stdout: "", stderr: "", elapsed_ns: 0, code: Val(7)}]}
+    relation: common.Assertion{stream: "exit", path: "", mode: "==", value: "prior"}
+    assert_eq(steps_evaluate.kit_steps_exit_test(relation, state).status, "PASS")
     state.last.code = 8
-    assert_eq(kit_steps_exit_test(relation, state).status, "FAIL")
-    membership: KitAssertion{stream: "exit", path: "", mode: "in", value: "", alternatives: ["7", "8"]}
-    assert_eq(kit_steps_exit_test(membership, state).status, "PASS")
+    assert_eq(steps_evaluate.kit_steps_exit_test(relation, state).status, "FAIL")
+    membership: common.Assertion{stream: "exit", path: "", mode: "in", value: "", alternatives: ["7", "8"]}
+    assert_eq(steps_evaluate.kit_steps_exit_test(membership, state).status, "PASS")
     state.last.code = 9
-    assert_eq(kit_steps_exit_test(membership, state).status, "FAIL")
+    assert_eq(steps_evaluate.kit_steps_exit_test(membership, state).status, "FAIL")
     state.last.signal = Val(15)
     state.history[0].code = None
-    assert_eq(kit_steps_exit_test(relation, state).status, "PASS")
-    assert_eq(kit_steps_exit_test(membership, state).status, "FAIL")
+    assert_eq(steps_evaluate.kit_steps_exit_test(relation, state).status, "PASS")
+    assert_eq(steps_evaluate.kit_steps_exit_test(membership, state).status, "FAIL")
 }
 
 #Test("bounded polls preserve each exact exit predicate and require reasons for partial stream predicates") {
-    plan: kit_steps_parse_case("poll ready: printf 'ready && complete' until exit: 0 && stdout: ~ \"ready && complete\" && exit: 7 timeout 1s every 1ms # readiness substring\n")
+    plan: common.kit_steps_parse_case("poll ready: printf 'ready && complete' until exit: 0 && stdout: ~ \"ready && complete\" && exit: 7 timeout 1s every 1ms # readiness substring\n")
     assert_eq(plan.error, "")
     assert_eq(plan.steps[0].exit, "any")
     assert_eq(plan.steps[0].assertions.len(), 3)
@@ -271,22 +276,26 @@ kit_test_steps_env: fn() -> KitEnv {
     assert_eq(plan.steps[0].assertions[0].alternatives, ["0"])
     assert_eq(plan.steps[0].assertions[1].value, "ready && complete")
     assert_eq(plan.steps[0].assertions[2].alternatives, ["7"])
-    default_status: kit_steps_parse_case("poll ready: printf ready until stdout: = \"ready\" timeout 1s every 1ms\n")
+    default_status: common.kit_steps_parse_case("poll ready: printf ready until stdout: = \"ready\" timeout 1s every 1ms\n")
     assert_eq(default_status.error, "")
     assert_eq(default_status.steps[0].exit, "0")
     loop source in
         ["poll ready: printf ready until exit: any timeout 1s every 1ms", "poll ready: printf ready until exit: nope timeout 1s every 1ms", "poll ready: printf ready until exit: 0 && stdout: ~ \"ready\" timeout 1s every 1ms", "poll ready: printf ready until exit: 0 && timeout 1s every 1ms"] {
-        assert(kit_steps_parse_case("{source}\n").error != "")
+        assert(common.kit_steps_parse_case("{source}\n").error != "")
     }
 }
 
 #Test("a stream match on a bare diagnostic code is refused, a name or a JSON code field is not") {
     loop source in
         ["step: jet check x.jet\nstderr: ~ E1220 # the report\n", "step: jet check x.jet\nstderr: !~ \"L0104\" # no lint\n", "step: jet check x.jet\nstdout+stderr: !~ W0001 # no warning\n", "step: jet check x.jet\nstderr: ~any E0749 Jet.ProhibitedEffectReached # either\n"] {
-        assert(kit_steps_parse_case(source).error.contains("bare diagnostic code"))
+        assert(common.kit_steps_parse_case(source).error.contains("bare diagnostic code"))
     }
     loop source in
         ["step: jet check x.jet\nstderr: ~ \"Jet.DependencyAuthorityExceeded\" # the report\n", "step: jet check x.jet --json\nstdout: !~ \"\\\"code\\\":\\\"L0104\\\"\" # no lint\n", "step: jet check x.jet\nstderr: ~ E12200 # not a code\n", "step: jet check x.jet\nfile: out.tsv ~ E1220 # a written row\n"] {
-        assert_eq(kit_steps_parse_case(source).error, "")
+        assert_eq(common.kit_steps_parse_case(source).error, "")
     }
 }
+
+common: module {}
+
+shared3: module {}

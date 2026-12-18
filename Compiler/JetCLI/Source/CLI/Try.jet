@@ -1,79 +1,64 @@
 // Speculate on one invocation's documents with a fresh check; keep enters the
 // existing held SourceTransaction writer only after a verdict.
 use {
-    jet_driver.[
-        JetDriverCompilerQueries,
-        JetDriverCompilerCheckResult,
-        JetDriverCompileMode,
-        jet_driver_compiler_queries_new,
-        jet_driver_compiler_queries_set_document,
-        jet_driver_compiler_queries_documents,
-        jet_driver_compiler_queries_check_disk,
-        jet_driver_compiler_queries_check_text,
-        jet_driver_apply_edits,
-        JET_DRIVER_EXIT_OK,
-        JET_DRIVER_EXIT_USER_ERROR,
-        JetDriverVerbOutput,
-        jet_driver_inline_package,
-        jet_driver_mask_inline_package,
-        jet_driver_present_diagnostics,
-        JetDriverIceRow,
-        jet_driver_ice_record,
-    ]
-    jet_foundation.[
-        Diagnostic,
-        Span,
-        TextEdit,
-        sha256_bytes,
-        sha256_hex_bytes,
-        diagnostic_render_all,
-    ]
-    jet_eval.[JetCompilerServicesParseFacts, JetCompilerServicesSourceInput, JetCompilerServicesSourcePreparation, jet_eval_compiler_services_parse]
+    compiler_queries: jet_driver.compiler_queries
+    foundation: jet_foundation.common
+    compiler_services: jet_eval.compiler_services
     cli_files: core.files
-    jet_semindex.[SemIndex, semindex_renamed_identity]
+    types: jet_semindex.types
+}
+use {
+    fix_engine: jet_driver.fix_engine
+    lsp_fixes
+    render: jet_foundation.render
+    sha256: jet_foundation.sha256
+    shared4: jet_driver.shared4
+    status
+    status_read
+    verbs: jet_driver.verbs
 }
 
-JetCLITryObject: struct {
-    fields: [JetCLIStatusField],
+Object2: struct {
+    fields: [status.Field2],
     consumed: [Bool],
 }
 
-JetCLITryEdit: struct {
+Edit: struct {
     path: String,
-    edit: TextEdit,
+    edit: foundation.TextEdit,
 }
 
-JetCLITryAction: enum {
+Action2: enum {
     Rename(from: String, to: String),
-    Edits(edits: [JetCLITryEdit]),
+    Edits(edits: [Edit]),
 }
 
-JetCLITryPlan: struct {
+Plan5: struct {
     name: String,
     entry: String,
-    action: JetCLITryAction,
+    action: Action2,
 }
 
-JetCLITryVerdict: struct {
-    diagnostics: [Diagnostic],
+Verdict2: struct {
+    diagnostics: [foundation.Diagnostic],
 }
 
-JetCLITryFileEdits: struct {
+FileEdits: struct {
     path: String,
-    edits: [TextEdit],
+    edits: [foundation.TextEdit],
 }
 
-JetCLITryChecked: struct {
-    checked: JetDriverCompilerCheckResult,
-    index: SemIndex?,
+Checked2: struct {
+    checked: compiler_queries.CompilerCheckResult,
+    index: types.SemIndex?,
     sources: [String:String],
     entry_source: String,
 }
 
 #Error
-JetCLITryError: enum {
-    Read(error: JetCLIReadError),
-    Output(output: JetDriverVerbOutput),
+Error6: enum {
+    Read(error: status_read.ReadError),
+    Output(output: verbs.VerbOutput),
 
     message: fn(self) -> String {
         if self == {
@@ -82,31 +67,31 @@ JetCLITryError: enum {
         }
     }
 
-    impl From(JetCLIReadError) {
-        from: fn(source: ^^JetCLIReadError) -> JetCLITryError { JetCLITryError.Read{error: source} }
+    impl From(status_read.ReadError) {
+        from: fn(source: ^^status_read.ReadError) -> Error6 { Error6.Read{error: source} }
     }
 }
 
-jet_cli_try_error_output: fn(error: JetCLITryError) -> JetDriverVerbOutput {
+error_output: fn(error: Error6) -> verbs.VerbOutput {
     if error == {
-        .Read(problem) -> jet_cli_try_fail(problem.message)
+        .Read(problem) -> fail6(problem.message)
         // copy: `output` is a payload of read parameter `error`, which keeps the original; the returned value owns this one
         .Output(output) -> output.copy()
     }
 }
 
-jet_cli_try_fail: fn(message: String) -> JetDriverVerbOutput {
-    jet_cli_report_output("", "E2105", message, jet_cli_why("E2105"), "correct the named problem, then run the command again", false, JET_DRIVER_EXIT_USER_ERROR)
+fail6: fn(message: String) -> verbs.VerbOutput {
+    shared5.report_output("", "E2105", message, shared5.why3("E2105"), "correct the named problem, then run the command again", false, verbs.EXIT_USER_ERROR2)
 }
 
-jet_cli_try_object: fn(value: JetCLIStatusValue, message: String) -> JetCLITryObject JetCLIReadError! {
+object4: fn(value: status.Value2, message: String) -> Object2 status_read.ReadError! {
     if value == .Object(fields) {
-        return Ok(JetCLITryObject{fields: fields.copy(), consumed: [loop _ in fields { false }]})
+        return Ok(Object2{fields: fields.copy(), consumed: [loop _ in fields { false }]})
     }
-    Err(jet_cli_read_error(message))
+    Err(status_read.read_error(message))
 }
 
-jet_cli_try_take: fn(object: ^JetCLITryObject, name: String) -> JetCLIStatusValue? {
+take3: fn(object: ^Object2, name: String) -> status.Value2? {
     loop (index, field) in object.fields {
         if !object.consumed[index] && field.name == name {
             object.consumed[index] = true
@@ -116,24 +101,24 @@ jet_cli_try_take: fn(object: ^JetCLITryObject, name: String) -> JetCLIStatusValu
     None
 }
 
-jet_cli_try_text: fn(object: ^JetCLITryObject, name: String) -> String? JetCLIReadError! {
-    value: jet_cli_try_take(^object, name) ?? return Ok(None)
+text11: fn(object: ^Object2, name: String) -> String? status_read.ReadError! {
+    value: take3(^object, name) ?? return Ok(None)
     if value == .Text(text) { return Ok(Val(text)) }
-    Err(jet_cli_read_error("`{name}` must be text"))
+    Err(status_read.read_error("`{name}` must be text"))
 }
 
-jet_cli_try_required_text: fn(object: ^JetCLITryObject, name: String) -> String JetCLIReadError! {
-    text: if jet_cli_try_text(^object, name) == { .Val(text) -> text, .None -> return Err(jet_cli_read_error("try plan is missing `{name}`")), .Err(_) -> return Err(jet_cli_read_error("try plan is missing `{name}`")) }
+required_text: fn(object: ^Object2, name: String) -> String status_read.ReadError! {
+    text: if text11(^object, name) == { .Val(text) -> text, .None -> return Err(status_read.read_error("try plan is missing `{name}`")), .Err(_) -> return Err(status_read.read_error("try plan is missing `{name}`")) }
     Ok(text)
 }
 
-jet_cli_try_number: fn(object: ^JetCLITryObject, name: String) -> Int JetCLIReadError! {
-    value: jet_cli_try_take(^object, name) ?? return Err(jet_cli_read_error("try edit is missing `{name}`"))
+number3: fn(object: ^Object2, name: String) -> Int status_read.ReadError! {
+    value: take3(^object, name) ?? return Err(status_read.read_error("try edit is missing `{name}`"))
     if value == .Integer(number) && number >= 0 { return Ok(number) }
-    Err(jet_cli_read_error("`{name}` must be a non-negative integer"))
+    Err(status_read.read_error("`{name}` must be a non-negative integer"))
 }
 
-jet_cli_try_unknown: fn(object: JetCLITryObject, context: String) JetCLIReadError! {
+unknown2: fn(object: Object2, context: String) status_read.ReadError! {
     ^names: [String]{}
     loop (index, field) in object.fields {
         if !object.consumed[index] { names.push(field.name.copy()) }
@@ -142,355 +127,357 @@ jet_cli_try_unknown: fn(object: JetCLITryObject, context: String) JetCLIReadErro
         return
     }
     names.sort()
-    Err(jet_cli_read_error("unknown field(s) in try {context}: {names.join(", ")}"))
+    Err(status_read.read_error("unknown field(s) in try {context}: {names.join(", ")}"))
 }
 
-jet_cli_try_identifier: fn(name: String) JetCLIReadError! {
+identifier: fn(name: String) status_read.ReadError! {
     ^first: true
     loop character in name.chars() {
         text: "{character}"
         if !(text == "_" || text.is_alphabetic() || (!first && text.is_numeric())) {
-            return Err(jet_cli_read_error("`{name}` is not a Jet identifier"))
+            return Err(status_read.read_error("`{name}` is not a Jet identifier"))
         }
         first = false
     }
-    if first { return Err(jet_cli_read_error("`{name}` is not a Jet identifier")) }
+    if first { return Err(status_read.read_error("`{name}` is not a Jet identifier")) }
 }
 
-jet_cli_try_absolute: fn(raw: String) -> String JetCLIReadError! {
+absolute4: fn(raw: String) -> String status_read.ReadError! {
     if raw.starts_with("/") { return Ok(raw) }
-    cwd: cli_files.cwd() !! return Err(jet_cli_read_error("could not resolve current directory: {jet_cli_io_error_text(err)}"))
+    cwd: cli_files.cwd() !! return Err(status_read.read_error("could not resolve current directory: {shared5.io_error_text(err)}"))
     Ok("{cwd}/{raw}")
 }
 
-jet_cli_try_resolve: fn(plan_path: String, raw: String) -> String {
+resolve3: fn(plan_path: String, raw: String) -> String {
     // copy: `raw` stays with the caller (`raw` is a read parameter: no move out of it, E0201) and
     // the new value owns its own.
     if raw.starts_with("/") { return raw.copy() }
-    "{jet_cli_parent(plan_path) ?? "."}/{raw}"
+    "{shared5.parent2(plan_path) ?? "."}/{raw}"
 }
 
-jet_cli_try_edits: fn(object: ^JetCLITryObject, plan_path: String) -> [JetCLITryEdit] JetCLIReadError! {
-    value: jet_cli_try_take(^object, "edits") ?? return Err(jet_cli_read_error("try plan is missing `edits`"))
-    items: jet_cli_status_list(Val(value)) ?? return Err(jet_cli_read_error("`edits` must be an array"))
-    if items.len() == 0 { return Err(jet_cli_read_error("try plan needs at least one edit")) }
-    ^edits: [JetCLITryEdit]{}
+edits2: fn(object: ^Object2, plan_path: String) -> [Edit] status_read.ReadError! {
+    value: take3(^object, "edits") ?? return Err(status_read.read_error("try plan is missing `edits`"))
+    items: status_read.status_list(Val(value)) ?? return Err(status_read.read_error("`edits` must be an array"))
+    if items.len() == 0 { return Err(status_read.read_error("try plan needs at least one edit")) }
+    ^edits: [Edit]{}
     loop item in items {
-        ^row: jet_cli_try_object(item, "each try edit must be an object")!
-        path: jet_cli_try_resolve(plan_path, jet_cli_try_required_text(^row, "path")!)
-        start: jet_cli_try_number(^row, "start")!
-        end: jet_cli_try_number(^row, "end")!
+        ^row: object4(item, "each try edit must be an object")!
+        path: resolve3(plan_path, required_text(^row, "path")!)
+        start: number3(^row, "start")!
+        end: number3(^row, "end")!
         if end < start {
-            return Err(jet_cli_read_error("try edit `end` must not be before `start`"))
+            return Err(status_read.read_error("try edit `end` must not be before `start`"))
         }
-        replacement: jet_cli_try_required_text(^row, "new_text")!
-        jet_cli_try_unknown(row, "edit")!
-        edits.push(JetCLITryEdit{path: path, edit: TextEdit{span: Span{start: start, end: end}, new_text: replacement}})
+        replacement: required_text(^row, "new_text")!
+        unknown2(row, "edit")!
+        edits.push(Edit{path: path, edit: foundation.TextEdit{span: foundation.Span{start: start, end: end}, new_text: replacement}})
     }
     Ok(edits)
 }
 
-jet_cli_try_named_action: fn(object: ^JetCLITryObject, operation: String, path: String) -> JetCLITryAction JetCLIReadError! {
+named_action: fn(object: ^Object2, operation: String, path: String) -> Action2 status_read.ReadError! {
     if operation == {
         "rename" -> {
-            from: jet_cli_try_required_text(^object, "from")!
-            to: jet_cli_try_required_text(^object, "to")!
-            jet_cli_try_identifier(from)!
-            jet_cli_try_identifier(to)!
-            return Ok(JetCLITryAction.Rename{from: from, to: to})
+            from: required_text(^object, "from")!
+            to: required_text(^object, "to")!
+            identifier(from)!
+            identifier(to)!
+            return Ok(Action2.Rename{from: from, to: to})
         }
         "text_edit" -> {
-            return Ok(JetCLITryAction.Edits{edits: jet_cli_try_edits(^object, path)!})
+            return Ok(Action2.Edits{edits: edits2(^object, path)!})
         }
         else -> {
-            return Err(jet_cli_read_error("try plan operation `{operation}` is not supported"))
+            return Err(status_read.read_error("try plan operation `{operation}` is not supported"))
         }
     }
 }
 
-jet_cli_try_edits_action: fn(object: ^JetCLITryObject, path: String) -> JetCLITryAction JetCLIReadError! {
-    Ok(JetCLITryAction.Edits{edits: jet_cli_try_edits(^object, path)!})
+edits_action: fn(object: ^Object2, path: String) -> Action2 status_read.ReadError! {
+    Ok(Action2.Edits{edits: edits2(^object, path)!})
 }
 
-jet_cli_try_read_plan: fn(path: String) -> JetCLITryPlan JetCLIReadError! {
-    bytes: cli_files.read_bytes(path) !! return Err(jet_cli_read_error("could not read try plan `{path}`: {jet_cli_io_error_text(err)}"))
-    source: String.from_bytes(bytes) !! return Err(jet_cli_read_error("could not read try plan `{path}`: stream did not contain valid UTF-8"))
-    value: jet_cli_status_value_parse(source) !! return Err(jet_cli_read_error("invalid try plan JSON: {err.message}"))
-    ^object: jet_cli_try_object(value, "try plan must be a JSON object")!
-    if jet_cli_try_take(^object, "version") == .Val(version) {
-        if version != jet_cli_status_int(1) {
-            return Err(jet_cli_read_error("unsupported try plan version; expected version 1"))
+read_plan: fn(path: String) -> Plan5 status_read.ReadError! {
+    bytes: cli_files.read_bytes(path) !! return Err(status_read.read_error("could not read try plan `{path}`: {shared5.io_error_text(err)}"))
+    source: String.from_bytes(bytes) !! return Err(status_read.read_error("could not read try plan `{path}`: stream did not contain valid UTF-8"))
+    value: status_read.status_value_parse(source) !! return Err(status_read.read_error("invalid try plan JSON: {err.message}"))
+    ^object: object4(value, "try plan must be a JSON object")!
+    if take3(^object, "version") == .Val(version) {
+        if version != status.int2(1) {
+            return Err(status_read.read_error("unsupported try plan version; expected version 1"))
         }
     }
-    name: if jet_cli_try_text(^object, "name") == { .Val(name) -> name, .None -> "Try", .Err(_) -> "Try" }
-    entry: jet_cli_try_resolve(path, jet_cli_try_required_text(^object, "entry")!)
-    operation: jet_cli_try_text(^object, "operation")!
+    name: if text11(^object, "name") == { .Val(name) -> name, .None -> "Try", .Err(_) -> "Try" }
+    entry: resolve3(path, required_text(^object, "entry")!)
+    operation: text11(^object, "operation")!
     action: if {
-        operation == .Val(selected) -> jet_cli_try_named_action(^object, selected, path)!
+        operation == .Val(selected) -> named_action(^object, selected, path)!
         else -> {
-            if jet_cli_status_get(value, "edits") == None {
-                return Err(jet_cli_read_error("try plan needs `operation: \"rename\"` or `edits`"))
+            if status_read.status_get(value, "edits") == None {
+                return Err(status_read.read_error("try plan needs `operation: \"rename\"` or `edits`"))
             }
-            jet_cli_try_edits_action(^object, path)!
+            edits_action(^object, path)!
         }
     }
-    jet_cli_try_unknown(object, "plan")!
-    Ok(JetCLITryPlan{name: name, entry: entry, action: action})
+    unknown2(object, "plan")!
+    Ok(Plan5{name: name, entry: entry, action: action})
 }
 
-jet_cli_try_canonical: fn(path: String) -> String { cli_files.realpath(path) !! path.copy() }
+canonical3: fn(path: String) -> String { cli_files.realpath(path) !! path.copy() }
 
-jet_cli_try_group_edit: fn(groups: ^[JetCLITryFileEdits], positions: ^[String:Int], path: String, edit: TextEdit) {
+group_edit: fn(groups: ^[FileEdits], positions: ^[String:Int], path: String, edit: foundation.TextEdit) {
     if positions.get(path) == .Val(index) { groups[index].edits.push(edit.copy()) } else {
         positions[path] = groups.len()
-        groups.push(JetCLITryFileEdits{path: path.copy(), edits: [TextEdit]{edit}})
+        groups.push(FileEdits{path: path.copy(), edits: [foundation.TextEdit]{edit}})
     }
 }
 
-jet_cli_try_stage_files: fn(groups: [JetCLITryFileEdits], sources: ^[String:String], checked_rename: Bool) -> [JetCLISourceChange] JetCLITryError! {
+stage_files: fn(groups: [FileEdits], sources: ^[String:String], checked_rename: Bool) -> [shared5.SourceChange] Error6! {
     ^order: [Int]{}
     loop index in 0..<groups.len() { order.push(index) }
     order.sort_by(fn(a, b) { groups[a].path <=> groups[b].path })
-    ^changes: [JetCLISourceChange]{}
+    ^changes: [shared5.SourceChange]{}
     loop index in order {
         group: groups[index]
         before: if sources.get(group.path) == {
             .Val(source) -> source.bytes()
             .None -> {
                 if checked_rename {
-                    return Err(jet_cli_try_ice("rename-index", "the retained rename index lost its original source ownership"))
+                    return Err(ice3("rename-index", "the retained rename index lost its original source ownership"))
                 }
-                cli_files.read_bytes(group.path) !! return Err(JetCLITryError.Read{error: jet_cli_read_error("could not read `{group.path}`: {jet_cli_io_error_text(err)}")})
+                cli_files.read_bytes(group.path) !! return Err(Error6.Read{error: status_read.read_error("could not read `{group.path}`: {shared5.io_error_text(err)}")})
             }
         }
-        source: String.from_bytes(before) !! return Err(JetCLITryError.Read{error: jet_cli_read_error("try target `{group.path}` is not UTF-8")})
-        after: jet_driver_apply_edits(source, group.edits) !! return Err(JetCLITryError.Read{error: jet_cli_read_error("try edits overlap or fall outside `{group.path}`")})
+        source: String.from_bytes(before) !! return Err(Error6.Read{error: status_read.read_error("try target `{group.path}` is not UTF-8")})
+        after: fix_engine.apply_edits(source, group.edits) !! return Err(Error6.Read{error: status_read.read_error("try edits overlap or fall outside `{group.path}`")})
         if source == after {
-            return Err(JetCLITryError.Read{error: jet_cli_read_error("try edit leaves `{group.path}` unchanged")})
+            return Err(Error6.Read{error: status_read.read_error("try edit leaves `{group.path}` unchanged")})
         }
-        changes.push(JetCLISourceChange{path: group.path.copy(), before: before, after: after.bytes()})
+        changes.push(shared5.SourceChange{path: group.path.copy(), before: before, after: after.bytes()})
     }
     Ok(changes)
 }
 
-jet_cli_try_index: fn(entry: String, baseline: ^JetCLITryChecked) -> SemIndex JetCLITryError! {
+index5: fn(entry: String, baseline: ^Checked2) -> types.SemIndex Error6! {
     if baseline.index == .Val(index) { return Ok(index.copy()) }
-    if jet_cli_errors(baseline.checked.diagnostics).len() > 0 {
-        return Err(JetCLITryError.Output{output: JetDriverVerbOutput{stdout: "", stderr: diagnostic_render_all(entry, baseline.entry_source, baseline.checked.diagnostics, false), exit_code: JET_DRIVER_EXIT_USER_ERROR}})
+    if shared5.errors2(baseline.checked.diagnostics).len() > 0 {
+        return Err(Error6.Output{output: verbs.VerbOutput{stdout: "", stderr: render.diagnostic_render_all(entry, baseline.entry_source, baseline.checked.diagnostics, false), exit_code: verbs.EXIT_USER_ERROR2}})
     }
-    Err(jet_cli_try_ice("checked-index", "the baseline compiler query did not retain a complete checked index"))
+    Err(ice3("checked-index", "the baseline compiler query did not retain a complete checked index"))
 }
 
 // A `jet try` internal failure: one census row of pass `cli.try` naming the
 // broken rule, reported with exit 101 (jet_cli_ice_report).
-jet_cli_try_ice: fn(rule: String, message: String) -> JetCLITryError {
-    ^census: [JetDriverIceRow]{}
-    jet_driver_ice_record(^census, "-", "cli.try", rule, message)
-    JetCLITryError.Output{output: jet_cli_ice_report("`jet try` failed", census)}
+ice3: fn(rule: String, message: String) -> Error6 {
+    ^census: [shared4.Row]{}
+    shared4.record2(^census, "-", "cli.try", rule, message)
+    Error6.Output{output: shared5.ice_report("`jet try` failed", census)}
 }
 
-jet_cli_try_stage: fn(plan: JetCLITryPlan, baseline: ^JetCLITryChecked) -> [JetCLISourceChange] JetCLITryError! {
-    ^groups: [JetCLITryFileEdits]{}
+stage3: fn(plan: Plan5, baseline: ^Checked2) -> [shared5.SourceChange] Error6! {
+    ^groups: [FileEdits]{}
     ^positions: [String:Int]{}
     ^checked_rename: false
     if plan.action == {
         .Edits(edits) -> {
             loop row in edits {
-                jet_cli_try_group_edit(^groups, ^positions, jet_cli_try_canonical(row.path), row.edit)
+                group_edit(^groups, ^positions, canonical3(row.path), row.edit)
             }
         }
         .Rename(from, to) -> {
             checked_rename = true
-            index: jet_cli_try_index(plan.entry, ^baseline)!
+            index: index5(plan.entry, ^baseline)!
             loop definition in index.definitions {
                 if definition.def.name == from {
-                    jet_cli_try_group_edit(^groups, ^positions, jet_cli_try_module_file(baseline, definition.def.module_path), TextEdit{span: definition.def.def_span, new_text: to.copy()})
+                    group_edit(^groups, ^positions, module_file(baseline, definition.def.module_path), foundation.TextEdit{span: definition.def.def_span.copy(), new_text: to.copy()})
                 }
             }
             loop reference in index.references {
                 if reference.name == from {
-                    jet_cli_try_group_edit(^groups, ^positions, jet_cli_try_module_file(baseline, reference.module_path), TextEdit{span: reference.span, new_text: to.copy()})
+                    group_edit(^groups, ^positions, module_file(baseline, reference.module_path), foundation.TextEdit{span: reference.span.copy(), new_text: to.copy()})
                 }
             }
             if groups.len() == 0 {
-                return Err(JetCLITryError.Read{error: jet_cli_read_error("try plan found no `{from}` symbols")})
+                return Err(Error6.Read{error: status_read.read_error("try plan found no `{from}` symbols")})
             }
         }
     }
-    jet_cli_try_stage_files(groups, ^baseline.sources, checked_rename)!
+    stage_files(groups, ^baseline.sources, checked_rename)!
 }
 
 // The canonical file of a checked index module path. The index names a module
 // by its display path; the retained projection's doc module carries the
 // physical file it was loaded from, as `jet codemod` maps it.
-jet_cli_try_module_file: fn(baseline: JetCLITryChecked, module_path: String) -> String {
+module_file: fn(baseline: Checked2, module_path: String) -> String {
     if baseline.checked.product == .RetainedCheckedProjection(projection) {
         loop doc_module in projection.compile.doc_modules {
             if doc_module.path == module_path {
-                return jet_cli_try_canonical(doc_module.physical_path)
+                return canonical3(doc_module.physical_path)
             }
         }
     }
-    jet_cli_try_canonical(module_path)
+    canonical3(module_path)
 }
 
-jet_cli_try_semantic_ops: fn(plan: JetCLITryPlan, baseline: ^JetCLITryChecked) -> [JetCLISemOp] JetCLITryError! {
+semantic_ops2: fn(plan: Plan5, baseline: ^Checked2) -> [shared5.SemOp] Error6! {
     if plan.action == .Rename(from, to) {
-        index: jet_cli_try_index(plan.entry, ^baseline)!
-        ^targets: [JetCLISemOpTarget]{}
+        index: index5(plan.entry, ^baseline)!
+        ^targets: [shared5.SemOpTarget]{}
         loop fact in index.definition_facts {
             if fact.name == from {
-                targets.push(JetCLISemOpTarget{stable_id: fact.stable_id, before: fact.human_identity, after: semindex_renamed_identity(fact, to), kind: fact.kind, module_path: jet_cli_try_module_file(baseline, fact.module_path)})
+                targets.push(shared5.SemOpTarget{stable_id: fact.stable_id.copy(), before: fact.human_identity.copy(), after: types.renamed_identity(fact, to), kind: fact.kind.copy(), module_path: module_file(baseline, fact.module_path)})
             }
         }
-        return Ok([JetCLISemOp]{JetCLISemOp{kind: "rename", rule_id: Val(plan.name.copy()), from: Val(from.copy()), to: Val(to.copy()), node: None, match_template: None, replace_template: None, targets: targets, files: [JetCLISemOpFile]{}}})
+        return Ok([shared5.SemOp]{shared5.SemOp{kind: "rename", rule_id: Val(plan.name.copy()), from: Val(from.copy()), to: Val(to.copy()), node: None, match_template: None, replace_template: None, targets: targets, files: [shared5.SemOpFile]{}}})
     }
-    Ok([JetCLISemOp]{})
+    Ok([shared5.SemOp]{})
 }
 
-jet_cli_try_parse: fn(source: String) -> JetCompilerServicesParseFacts JetCLIReadError! {
-    carrier: jet_driver_inline_package(source)
-    masked: jet_driver_mask_inline_package(source, carrier)
-    preparation: if carrier.error == .Val(error) { JetCompilerServicesSourcePreparation.Rejected{diagnostic: error} } else { JetCompilerServicesSourcePreparation.Masked{source: masked} }
-    Ok(jet_eval_compiler_services_parse(JetCompilerServicesSourceInput{source: source.copy(), preparation: Val(preparation)}) ?? return Err(jet_cli_read_error("the compiler source query could not parse its source input")))
+parse10: fn(source: String) -> compiler_services.JetCompilerServicesParseFacts status_read.ReadError! {
+    carrier: shared4.inline_package(source)
+    masked: shared4.mask_inline_package(source, carrier)
+    preparation: if carrier.error == .Val(error) { compiler_services.JetCompilerServicesSourcePreparation.Rejected{diagnostic: error} } else { compiler_services.JetCompilerServicesSourcePreparation.Masked{source: masked} }
+    Ok(compiler_services.parse(compiler_services.JetCompilerServicesSourceInput{source: source.copy(), preparation: Val(preparation)}) ?? return Err(status_read.read_error("the compiler source query could not parse its source input")))
 }
 
-jet_cli_try_check: fn(queries: ^JetDriverCompilerQueries, entry: String, disk: Bool) -> JetCLITryChecked JetCLITryError! {
-    overlays: jet_driver_compiler_queries_documents(queries)
+check6: fn(queries: ^compiler_queries.CompilerQueries, entry: String, disk: Bool) -> Checked2 Error6! {
+    overlays: compiler_queries.documents2(queries)
     // The retained checked projection `try` reads is a Program-mode product.
-    if jet_cli_prepare_overlays(entry, entry, overlays, false, None, JetDriverCompileMode.Program) == {
+    if shared5.prepare_overlays(entry, entry, overlays, false, None, shared4.CompileMode.Program) == {
         .Refused(output) -> {
-            return Err(JetCLITryError.Output{output: output})
+            return Err(Error6.Output{output: output})
         }
         .Prepared(request, snapshot) -> {
             ^source: String?{None}
             loop root in snapshot.roots {
                 loop file in root.files {
-                    if file.path == snapshot.entry_path { source = Val(file.source) }
+                    if file.path == snapshot.entry_path { source = Val(file.source.copy()) }
                 }
             }
-            text: source ?? return Err(JetCLITryError.Read{error: jet_cli_read_error("try entry has no actual prepared source")})
-            parsed: jet_cli_try_parse(text)!
+            text: source ?? return Err(Error6.Read{error: status_read.read_error("try entry has no actual prepared source")})
+            parsed: parse10(text)!
             ^sources: [String:String]{}
             if disk {
                 loop root in snapshot.roots {
                     loop file in root.files {
-                        sources[jet_cli_try_canonical(file.path)] = file.source
+                        sources[canonical3(file.path)] = file.source.copy()
                     }
                 }
             }
             ^checked: if {
                 disk -> {
-                    jet_driver_compiler_queries_check_disk(^queries, parsed, request) !! return Err(JetCLITryError.Output{output: jet_cli_try_fail("{err:Debug}")})
+                    compiler_queries.check_disk(^queries, parsed, request) !! return Err(Error6.Output{output: fail6("{err:Debug}")})
                 }
                 else -> {
-                    jet_driver_compiler_queries_check_text(^queries, parsed, request) !! return Err(JetCLITryError.Output{output: jet_cli_try_fail("{err:Debug}")})
+                    compiler_queries.check_text(^queries, parsed, request) !! return Err(Error6.Output{output: fail6("{err:Debug}")})
                 }
             }
             if checked.internal_problem == .Val(problem) {
-                return Err(jet_cli_try_ice("query", problem))
+                return Err(ice3("query", problem))
             }
-            checked.diagnostics = jet_driver_present_diagnostics(checked.diagnostics, snapshot, checked.generated_source_files)
-            ^index: SemIndex?{None}
+            checked.diagnostics = verbs.present_diagnostics(checked.diagnostics, snapshot, checked.generated_source_files)
+            ^index: types.SemIndex?{None}
             if disk && checked.complete {
                 if checked.product == {
                     .RetainedCheckedProjection(projection) -> {
-                        index = Val(jet_cli_checked_semindex(projection.compile))
+                        index = Val(shared5.checked_semindex(projection.compile))
                     }
                     .CheckedCompilerValue(_) -> {
-                        return Err(jet_cli_try_ice("product", "the invocation query returned an unrequested compiler value"))
+                        return Err(ice3("product", "the invocation query returned an unrequested compiler value"))
                     }
                     .Failed -> {
-                        return Err(jet_cli_try_ice("product", "the invocation query completed without its requested checked product"))
+                        return Err(ice3("product", "the invocation query completed without its requested checked product"))
                     }
                 }
             }
-            return Ok(JetCLITryChecked{checked: checked, index: index, sources: sources, entry_source: text})
+            return Ok(Checked2{checked: checked, index: index, sources: sources, entry_source: text})
         }
     }
 }
 
-jet_cli_try_verdict: fn(queries: ^JetDriverCompilerQueries, entry: String, changes: [JetCLISourceChange], entry_source: String) -> JetCLITryVerdict JetCLITryError! {
+verdict3: fn(queries: ^compiler_queries.CompilerQueries, entry: String, changes: [shared5.SourceChange], entry_source: String) -> Verdict2 Error6! {
     loop change in changes {
-        text: String.from_bytes(change.after) !! return Err(JetCLITryError.Read{error: jet_cli_read_error("try overlay contains non-UTF-8 source")})
-        jet_driver_compiler_queries_set_document(^queries, change.path, text)
+        text: String.from_bytes(change.after) !! return Err(Error6.Read{error: status_read.read_error("try overlay contains non-UTF-8 source")})
+        compiler_queries.set_document(^queries, change.path, text)
     }
-    jet_driver_compiler_queries_set_document(^queries, jet_cli_try_canonical(entry), entry_source)
-    checked: jet_cli_try_check(^queries, entry, false)!
-    Ok(JetCLITryVerdict{diagnostics: checked.checked.diagnostics})
+    compiler_queries.set_document(^queries, canonical3(entry), entry_source)
+    checked: check6(^queries, entry, false)!
+    Ok(Verdict2{diagnostics: checked.checked.diagnostics.copy()})
 }
 
-jet_cli_try_receipt: fn(name: String, changes: [JetCLISourceChange]) -> String {
+receipt3: fn(name: String, changes: [shared5.SourceChange]) -> String {
     ^bytes: name.bytes()
     loop change in changes {
         bytes.extend(change.path.bytes())
         bytes.extend(change.before.copy())
         bytes.extend(change.after.copy())
     }
-    "try-{sha256_hex_bytes(sha256_bytes(bytes)).slice(0..<12)}"
+    "try-{sha256.hex_bytes(sha256.bytes2(bytes)).slice(0..<12)}"
 }
 
-jet_cli_try_output: fn(plan: JetCLITryPlan, verdict: JetCLITryVerdict, receipt: String, retain: Bool, json: Bool, entry_source: String) -> JetDriverVerbOutput {
-    failed: jet_cli_errors(verdict.diagnostics).len() > 0
+output8: fn(plan: Plan5, verdict: Verdict2, receipt: String, retain: Bool, json: Bool, entry_source: String) -> verbs.VerbOutput {
+    failed: shared5.errors2(verdict.diagnostics).len() > 0
     if failed {
         if json {
-            fields: [JetCLIStatusField]{jet_cli_status_field("name", jet_cli_status_text(plan.name)), jet_cli_status_field("kept", jet_cli_status_bool(false)), jet_cli_status_field("verdict", jet_cli_status_text("failed")), jet_cli_status_field("receipt_id", jet_cli_status_text(receipt))}
-            reports: jet_cli_reports_json(jet_cli_report_base(plan.entry), plan.entry, entry_source, verdict.diagnostics)
-            return JetDriverVerbOutput{stdout: "{jet_cli_status_render_with_reports("try", false, reports, fields)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_USER_ERROR}
+            fields: [status.Field2]{status.field4("name", status.text10(plan.name)), status.field4("kept", status.bool4(false)), status.field4("verdict", status.text10("failed")), status.field4("receipt_id", status.text10(receipt))}
+            reports: shared5.reports_json(shared5.base2(plan.entry), plan.entry, entry_source, verdict.diagnostics)
+            return verbs.VerbOutput{stdout: "{status.render_with_reports("try", false, reports, fields)}\n", stderr: "", exit_code: verbs.EXIT_USER_ERROR2}
         }
-        return JetDriverVerbOutput{stdout: "", stderr: "Try `{plan.name}`: verdict failed; rolled back\n{diagnostic_render_all(plan.entry, entry_source, verdict.diagnostics, false)}", exit_code: JET_DRIVER_EXIT_USER_ERROR}
+        return verbs.VerbOutput{stdout: "", stderr: "Try `{plan.name}`: verdict failed; rolled back\n{render.diagnostic_render_all(plan.entry, entry_source, verdict.diagnostics, false)}", exit_code: verbs.EXIT_USER_ERROR2}
     }
     if json {
-        fields: [JetCLIStatusField]{jet_cli_status_field("name", jet_cli_status_text(plan.name)), jet_cli_status_field("kept", jet_cli_status_bool(retain)), jet_cli_status_field("receipt_id", jet_cli_status_text(receipt))}
-        return JetDriverVerbOutput{stdout: "{jet_cli_status_render("try", true, fields)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+        fields: [status.Field2]{status.field4("name", status.text10(plan.name)), status.field4("kept", status.bool4(retain)), status.field4("receipt_id", status.text10(receipt))}
+        return verbs.VerbOutput{stdout: "{status.render10("try", true, fields)}\n", stderr: "", exit_code: verbs.EXIT_OK2}
     }
     kept: if retain { "  Kept: working tree now contains the staged bytes\n" } else { "  Rolled back (default): working tree is byte-identical\n" }
-    JetDriverVerbOutput{stdout: "Try `{plan.name}`: verdict clean\n  Receipt: {receipt}\n{kept}", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    verbs.VerbOutput{stdout: "Try `{plan.name}`: verdict clean\n  Receipt: {receipt}\n{kept}", stderr: "", exit_code: verbs.EXIT_OK2}
 }
 
-jet_cli_try_run: fn(raw: String, retain: Bool, json: Bool) -> JetDriverVerbOutput {
-    path: jet_cli_try_absolute(raw) !! return jet_cli_try_fail(err.message)
-    plan: jet_cli_try_read_plan(path) !! return jet_cli_try_fail(err.message)
-    ^queries: jet_driver_compiler_queries_new()
-    ^baseline: jet_cli_try_check(^queries, plan.entry, true) !! return jet_cli_try_error_output(err)
-    changes: jet_cli_try_stage(plan, ^baseline) !! return jet_cli_try_error_output(err)
-    if changes.len() == 0 { return jet_cli_try_fail("try plan produced no edit") }
+shared5: module {
+run15: fn(raw: String, retain: Bool, json: Bool) -> verbs.VerbOutput {
+    path: absolute4(raw) !! return fail6(err.message)
+    plan: read_plan(path) !! return fail6(err.message)
+    ^queries: compiler_queries.new()
+    ^baseline: check6(^queries, plan.entry, true) !! return error_output(err)
+    changes: stage3(plan, ^baseline) !! return error_output(err)
+    if changes.len() == 0 { return fail6("try plan produced no edit") }
     ^entry_source: String?{None}
-    entry: jet_cli_try_canonical(plan.entry)
+    entry: canonical3(plan.entry)
     loop change in changes {
         if change.path == entry {
-            entry_source = Val(String.from_bytes(change.after) !! return jet_cli_try_fail("try overlay contains non-UTF-8 source"))
+            entry_source = Val(String.from_bytes(change.after) !! return fail6("try overlay contains non-UTF-8 source"))
         }
     }
-    source: entry_source ?? baseline.entry_source
-    ^operations: jet_cli_try_semantic_ops(plan, ^baseline) !! return jet_cli_try_error_output(err)
+    source: entry_source ?? baseline.entry_source.copy()
+    ^operations: semantic_ops2(plan, ^baseline) !! return error_output(err)
     // A text-edit plan journals each staged file's textual rewrite, as `jet fix`
     // does, so the kept bytes carry their semantic operation.
     if plan.action == .Edits(_) {
         loop change in changes {
-            operations.extend(jet_cli_fix_rewrite(change.before, change.after))
+            operations.extend(fix_rewrite(change.before, change.after))
         }
     }
-    verdict: jet_cli_try_verdict(^queries, plan.entry, changes, source) !! return jet_cli_try_error_output(err)
-    receipt: jet_cli_try_receipt(plan.name, changes)
-    if jet_cli_errors(verdict.diagnostics).len() > 0 {
-        return jet_cli_try_output(plan, verdict, receipt, false, json, source)
+    verdict: verdict3(^queries, plan.entry, changes, source) !! return error_output(err)
+    receipt: receipt3(plan.name, changes)
+    if errors2(verdict.diagnostics).len() > 0 {
+        return output8(plan, verdict, receipt, false, json, source)
     }
     if retain {
         // Revalidate ALL originals before the first publication, as CmdTry does.
         loop change in changes {
-            current: cli_files.read_bytes(change.path) !! return jet_cli_try_fail("could not re-read `{change.path}`: {jet_cli_io_error_text(err)}")
+            current: cli_files.read_bytes(change.path) !! return fail6("could not re-read `{change.path}`: {io_error_text(err)}")
             if current != change.before {
-                return jet_cli_try_fail("try target `{change.path}` changed while it was being checked; no files written")
+                return fail6("try target `{change.path}` changed while it was being checked; no files written")
             }
         }
         // One held transaction at the plan's project root (the directory of
         // the try plan): every staged file lands together, journaled under
         // that root's `.jet/codemods` with the receipt as its log name.
-        plan_path: cli_files.realpath(path) !! return jet_cli_try_fail("could not canonicalize try plan `{path}`: {jet_cli_io_error_text(err)}")
-        root: jet_cli_parent(plan_path) ?? return jet_cli_try_fail("try plan has no parent directory")
+        plan_path: cli_files.realpath(path) !! return fail6("could not canonicalize try plan `{path}`: {io_error_text(err)}")
+        root: parent2(plan_path) ?? return fail6("try plan has no parent directory")
         log_name: "{receipt}.log.json"
-        _: jet_cli_commit_source_changes(root, changes, log_name, jet_cli_fix_log(root, receipt, changes, operations, [JetCLIFixSkip]{})) !! return jet_cli_try_fail(err.message)
+        _: commit_source_changes(root, changes, log_name, fix_log(root, receipt, changes, operations, [lsp_fixes.FixSkip]{})) !! return fail6(err.message)
     }
-    jet_cli_try_output(plan, verdict, receipt, retain, json, source)
+    output8(plan, verdict, receipt, retain, json, source)
+}
 }

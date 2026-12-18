@@ -2,7 +2,7 @@
 // failures are isolated, all chunks run, and the lowest failing chunk start
 // wins. Each worker is a scheduler job (scheduler_run_job) that runs on a
 // pool fiber, so a worker whose item waits parks and frees its carrier: the
-// carriers bound how many items run at once, and a para_map's `limit` bounds
+// carriers bound how many items run at once, and a `.para(limit: n)` bounds
 // how many are in flight.
 // Worker144: job0 (PARALLEL_JOB) len8 chunks16 workers24 index32 env40
 // invoke48 stop56 start64 join72 (the walk's count of unfinished workers)
@@ -13,7 +13,7 @@ PARALLEL_JOB: I64{-1}
 
 PARALLEL_WORKER_BYTES: I64{144}
 
-// BuildParallel's PARA_EVERY_WORKER: a para_map without `limit`, more
+// BuildParallel's PARA_EVERY_WORKER: a `.para()` without `limit`, more
 // workers than any host has, so it gets the available ones.
 PARALLEL_EVERY_WORKER: U64{1073741824}
 
@@ -25,12 +25,13 @@ parallel_limit: fn(limit: I64, cap: I64) -> I64 {
 }
 
 // Items per chunk: the items spread over `limited` workers, at most 64. A
-// para_map, para_filter or para_partition passes its `limit` or more
-// workers than the host has, so a short list of costly items still reaches
-// every worker. para_fold passes a negative limit and keeps exactly 64: its
-// per-chunk seeds and merge tree are built on 64-item chunks.
-parallel_chunk_size: fn(length: I64, limit: I64, limited: I64) -> I64 {
-    if int_negative(limit) { return I64{64} }
+// `.para()` map, filter or partition passes its `limit` or more workers than
+// the host has, so a short list of costly items still reaches every worker.
+// A fold keeps exactly 64 (`fixed`): its per-chunk seeds and merge tree are
+// built on 64-item chunks whatever its worker count; a negative limit reads
+// as every worker on 64-item chunks too.
+parallel_chunk_size: fn(length: I64, limit: I64, limited: I64, fixed: Bool) -> I64 {
+    if fixed || int_negative(limit) { return I64{64} }
     size: (length + limited - I64{1}) / limited
     if size < (I64{64}) { size } else { I64{64} }
 }
@@ -112,8 +113,12 @@ parallel_raise: fn(record: I64) {
     }
 }
 
-#Export(c) jet_rt_native_para_walk: fn(length: I64, limit: I64, env: I64, invoke: I64) {
-    if (length < I64{0}) { jet_rt_unreachable(I64{0}, I64{0}) }
+// `length` is the item count, or `-1 - n` for `n` items cut into exactly
+// 64-item chunks (a fold's merge tree); in both forms `limit` alone bounds
+// the workers, so a fold's grouping is the same at every worker count.
+#Export(c) jet_rt_native_para_walk: fn(walk_length: I64, limit: I64, env: I64, invoke: I64) {
+    fixed: walk_length < I64{0}
+    length: if fixed { I64{-1} - walk_length } else { walk_length }
     if (length == I64{0}) {
         return
     }
@@ -126,7 +131,7 @@ parallel_raise: fn(record: I64) {
     // available parallelism: it alone bounds the items in flight.
     every: int_negative(limit) || !int_fits(limit, PARALLEL_EVERY_WORKER - U64{1})
     limited: if (serving || every) { parallel_limit(limit, cap) } else { parallel_limit(limit, length) }
-    size: parallel_chunk_size(length, limit, limited)
+    size: parallel_chunk_size(length, limit, limited, fixed)
     chunks: length / size + (if (length % size == I64{0}) { I64{0} } else { I64{1} })
     count: if limited < chunks { limited } else { chunks }
     // Each worker owns its descriptor and its control save slot until it

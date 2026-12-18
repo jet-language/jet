@@ -2,16 +2,30 @@
 // Publication uses the canonical held codemod transaction.
 use {
     cli_files: core.files
-    jet_driver.[JetDriverBuildQueryScope, JetDriverCompileMode, JetDriverSourceDocument, JetDriverStage, JetDriverVerbOutput, jet_driver_entry_package_has_build, jet_driver_present_diagnostics, jet_driver_query_build_plan, jet_driver_report_problems, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR]
-    jet_foundation.[Diagnostic, DiagnosticFixApplicability, SourceFile, Span, TextEdit, DIAGNOSTIC_ERROR, diagnostic_headline]
-    jet_lexer.[Token, TOKEN_BLOCK_COMMENT, TOKEN_LINE_COMMENT]
-    jet_parser.[jet_format_unified_diff, parser_marker_placement_edits]
-    jet_semindex.[SemDefinitionFact]
+    build_queries: jet_driver.build_queries
+    foundation: jet_foundation.common
+    lexer: jet_lexer.shared
+    parser: jet_parser.shared
+    types: jet_semindex.types
+}
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    entry: jet_parser.entry
+    formatter: jet_parser.formatter
+    in_body_markers: jet_parser.in_body_markers
+    lsp_fixes
+    sha256: jet_foundation.sha256
+    shared4: jet_driver.shared4
+    source_documents: jet_driver.source_documents
+    source_file: jet_foundation.source_file
+    status_mod: status
+    value_tail: jet_parser.value_tail
+    verbs: jet_driver.verbs
 }
 
 // Rendered parse failure captured when a `jet fix` check stops at Parse, so
 // an unparseable target reports its parse error instead of `no changes made`.
-JetCLIFixParseError: struct {
+FixParseError: struct {
     report: String,
     reports: [String],
 }
@@ -21,27 +35,27 @@ JetCLIFixParseError: struct {
 // errors, a subset of `fixes` (jet_cli_fix_round). `definitions`: the
 // compile's definition facts when the query asked for them
 // (jet_cli_fix_result_facts), which the fix receipt's renames start from.
-JetCLIFixQuery: enum {
-    Fixes(fixes: [JetCLIFix], errors: [String], repairs: [JetCLIFix], definitions: [SemDefinitionFact]?, parse_error: JetCLIFixParseError?),
-    Refused(output: JetDriverVerbOutput),
+FixQuery: enum {
+    Fixes(fixes: [lsp_fixes.Fix], errors: [String], repairs: [lsp_fixes.Fix], definitions: [types.SemDefinitionFact]?, parse_error: FixParseError?),
+    Refused(output: verbs.VerbOutput),
 }
 
 // The fixes one `jet fix` round applies: the error repairs alone while the
 // file has any, so the other fixes are read again from the repaired file (an
 // unused-binding fix read beside an unknown name may rename the binding the
 // name's repair points at). `held` when fixes wait for the next round.
-JetCLIFixRound: struct {
-    fixes: [JetCLIFix],
+FixRound: struct {
+    fixes: [lsp_fixes.Fix],
     held: Bool,
 }
 
-jet_cli_fix_round: fn(fixes: [JetCLIFix], repairs: [JetCLIFix], all: Bool) -> JetCLIFixRound {
-    usable: if all { fixes.copy() } else { jet_cli_safe_fixes(fixes) }
-    usable_repairs: if all { repairs.copy() } else { jet_cli_safe_fixes(repairs) }
+fix_round: fn(fixes: [lsp_fixes.Fix], repairs: [lsp_fixes.Fix], all: Bool) -> FixRound {
+    usable: if all { fixes.copy() } else { lsp_fixes.safe_fixes(fixes) }
+    usable_repairs: if all { repairs.copy() } else { lsp_fixes.safe_fixes(repairs) }
     if usable_repairs.len() == 0 || usable_repairs.len() == usable.len() {
-        return JetCLIFixRound{fixes: usable, held: false}
+        return FixRound{fixes: usable, held: false}
     }
-    JetCLIFixRound{fixes: usable_repairs, held: true}
+    FixRound{fixes: usable_repairs, held: true}
 }
 
 // The Doc compile of `file` with its bytes replaced by `source`, and each
@@ -51,31 +65,35 @@ jet_cli_fix_round: fn(fixes: [JetCLIFix], repairs: [JetCLIFix], all: Bool) -> Je
 // (JetDriverCompileRequest.doc_core_on_demand). A file the fixes leave
 // unchanged is read from disk. It is checked as a shipped artifact is, so
 // each `debug` trace a build would refuse (E3405) brings its unwrap edit.
-jet_cli_fix_compile: fn(file: String, source: String, files: [JetCLIFixFile], texts: [String?]) -> JetCLICompiled Err! {
-    ^overlays: [JetDriverSourceDocument]{JetDriverSourceDocument{path: file.copy(), source: source.copy()}}
+fix_compile: fn(file: String, source: String, files: [lsp_fixes.FixFile], texts: [String?], rules: [String]{[String]{}}) -> shared5.Compiled Err! {
+    ^overlays: [source_documents.SourceDocument]{source_documents.SourceDocument{path: file.copy(), source: source.copy()}}
     loop (row, other) in files {
         if {
             row < texts.len() && texts[row] != None -> {
-                if texts[row] == .Val(text) { overlays.push(jet_cli_fix_overlay(other.path, text)) }
+                if texts[row] == .Val(text) { overlays.push(fix_overlay(other.path, text)) }
             }
-            other.source == .Val(text) -> { overlays.push(jet_cli_fix_overlay(other.path, text)) }
+            other.source == .Val(text) -> { overlays.push(fix_overlay(other.path, text)) }
         }
     }
-    if jet_cli_prepare_overlays(file, file, overlays, false, None, JetDriverCompileMode.Doc) == {
-        .Refused(output) -> JetCLICompiled.Refused{output: output.move()}
+    if shared5.prepare_overlays(file, file, overlays, false, None, shared4.CompileMode.Doc) == {
+        .Refused(output) -> shared5.Compiled.Refused{output: output.move()}
         .Prepared(request, snapshot) -> {
             ^demanded: request.move()
             demanded.doc_core_on_demand = true
             demanded.artifact_build = true
-            jet_cli_compile_prepared(JetCLIPrepared.Prepared{request: demanded.move(), snapshot: snapshot.move()}, None)!
+            if rules.len() > 0 {
+                demanded.requested_lints = rules.copy()
+                demanded.preserve_rule_edits = true
+            }
+            shared5.compile_prepared(shared5.Prepared.Prepared{request: demanded.move(), snapshot: snapshot.move()}, None)!
         }
     }
 }
 
 // copy: a compile's overlay owns its file's path and text, while the file
 // table keeps both for the rounds after it.
-jet_cli_fix_overlay: fn(path: String, text: String) -> JetDriverSourceDocument {
-    JetDriverSourceDocument{path: path.copy(), source: text.copy()}
+fix_overlay: fn(path: String, text: String) -> source_documents.SourceDocument {
+    source_documents.SourceDocument{path: path.copy(), source: text.copy()}
 }
 
 // The fixes of `file` with `source` as its text and the file table `files`
@@ -89,45 +107,47 @@ jet_cli_fix_overlay: fn(path: String, text: String) -> JetDriverSourceDocument {
 // compile's definition facts too. `repairs` repair only the errors
 // `fresh_against`, the errors before the fixes, does not hold
 // (jet_cli_fix_new_errors); every error's when it is empty.
-jet_cli_fix_collect: fn(file: String, source: String, files: [JetCLIFixFile], texts: [String?], all: Bool, scope: String, facts: Bool{false}, fresh_against: [String]{[String]{}}, color: Bool{false}, parse_json: Bool{false}) -> JetCLIFixQuery Err! {
-    ^diagnostics: [Diagnostic]{}
-    ^swept: [Diagnostic]{}
+fix_collect: fn(file: String, source: String, files: [lsp_fixes.FixFile], texts: [String?], all: Bool, scope: String, facts: Bool{false}, fresh_against: [String]{[String]{}}, color: Bool{false}, parse_json: Bool{false}, rules: [String]{[String]{}}) -> FixQuery Err! {
+    ^diagnostics: [foundation.Diagnostic]{}
+    ^swept: [foundation.Diagnostic]{}
     ^errors: [String]{}
-    ^definitions: [SemDefinitionFact]?{None}
+    ^definitions: [types.SemDefinitionFact]?{None}
     ^parse_failed: false
     // A generic syntax error (E0001-E0003) leaves no tree to trust, so the
     // file then offers no fixes. A parse that stops only at coded errors
     // still offers their own edits (`#Copy` to `#!Copy`), each checked like
     // any other fix (jet_cli_fix_checked).
     ^unparseable: false
-    ^parse_other: [Diagnostic]{}
-    canonical: jet_cli_overlay_path(file)
-    if jet_cli_fix_compile(file, source, files, texts)! == {
-        .Refused(output) -> return JetCLIFixQuery.Refused{output: output}
+    ^parse_other: [foundation.Diagnostic]{}
+    canonical: shared5.overlay_path(file)
+    // The fixed text's digest, which an origin of this text holds as its revision.
+    revision: sha256.hex2(source)
+    if fix_compile(file, source, files, texts, rules: rules)! == {
+        .Refused(output) -> return FixQuery.Refused{output: output}
         .Compiled(result, snapshot) -> {
             if result.internal_problem == .Val(problem) {
-                return JetCLIFixQuery.Refused{output: jet_cli_ice(problem)}
+                return FixQuery.Refused{output: shared5.ice2(problem)}
             }
-            parse_failed = result.failed_stage == Val(JetDriverStage.Parse)
-            if facts { definitions = jet_cli_fix_result_facts(result) }
+            parse_failed = result.failed_stage == Val(shared4.Stage.Parse)
+            if facts { definitions = shared5.fix_result_facts(result) }
             // The advice (JetDriverCompileResult.advice) carries fixes too.
-            ^found: jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
-            loop diagnostic in jet_driver_present_diagnostics(result.advice, snapshot, result.generated_source_files) {
+            ^found: verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
+            loop diagnostic in verbs.present_diagnostics(result.advice, snapshot, result.generated_source_files) {
                 found.push(diagnostic)
             }
             loop diagnostic in found {
-                if diagnostic.severity == DIAGNOSTIC_ERROR && (diagnostic.code == "E0001" || diagnostic.code == "E0002" || diagnostic.code == "E0003") {
+                if diagnostic.severity == diagnostic_mod.ERROR && (diagnostic.code == "E0001" || diagnostic.code == "E0002" || diagnostic.code == "E0003") {
                     unparseable = true
                     break
                 }
             }
             parse_failed = parse_failed || unparseable
             loop diagnostic in found.move() {
-                if jet_cli_fix_elsewhere(diagnostic, canonical, source) {
-                    in_scope: jet_cli_fix_swept(scope, diagnostic, result.generated_source_files)
+                if fix_elsewhere(diagnostic, canonical, revision) {
+                    in_scope: fix_swept(scope, diagnostic, result.generated_source_files)
                     if {
-                        !in_scope && diagnostic.severity == DIAGNOSTIC_ERROR -> {
-                            errors.push(jet_cli_fix_error(diagnostic, canonical))
+                        !in_scope && diagnostic.severity == diagnostic_mod.ERROR -> {
+                            errors.push(fix_error(diagnostic, canonical))
                             if parse_failed { parse_other.push(diagnostic) }
                         }
                         in_scope -> {
@@ -140,42 +160,113 @@ jet_cli_fix_collect: fn(file: String, source: String, files: [JetCLIFixFile], te
             }
         }
     }
-    loop finding in jet_cli_fix_build_findings(file, source)! {
+    loop finding in fix_build_findings(file, source)! {
         if finding.origin == None { skip }
         if finding.origin == .Val(origin) {
-            if origin.path != canonical || origin.source != source { skip }
+            if origin.path != canonical || origin.revision != revision { skip }
         }
         diagnostics.push(finding)
     }
     diagnostics.extend(^^swept)
-    ^failed: [Diagnostic]{}
+    ^failed: [foundation.Diagnostic]{}
     loop diagnostic in diagnostics {
-        if diagnostic.severity == DIAGNOSTIC_ERROR {
-            errors.push(jet_cli_fix_error(diagnostic, canonical))
+        if diagnostic.severity == diagnostic_mod.ERROR {
+            errors.push(fix_error(diagnostic, canonical))
             failed.push(diagnostic)
         }
     }
-    ^parse_error: JetCLIFixParseError?{None}
+    ^parse_error: FixParseError?{None}
     if parse_failed {
         if {
             failed.len() > 0 -> {
-                parse_error = Val(JetCLIFixParseError{report: jet_driver_report_problems(file, source, failed, color, false), reports: if parse_json { jet_cli_reports_json(jet_cli_report_base(file), file, source, failed) } else { [String]{} }})
+                parse_error = Val(FixParseError{report: verbs.report_problems(file, source, failed, color, false), reports: if parse_json { shared5.reports_json(shared5.base2(file), file, source, failed) } else { [String]{} }})
             }
             parse_other.len() > 0 -> {
-                parse_error = Val(JetCLIFixParseError{report: jet_driver_report_problems(file, source, parse_other, color, false), reports: if parse_json { jet_cli_reports_json(jet_cli_report_base(file), file, source, parse_other) } else { [String]{} }})
+                parse_error = Val(FixParseError{report: verbs.report_problems(file, source, parse_other, color, false), reports: if parse_json { shared5.reports_json(shared5.base2(file), file, source, parse_other) } else { [String]{} }})
             }
         }
     }
     offset: errors.len() - failed.len()
-    repairs: if unparseable { [JetCLIFix]{} } else { jet_cli_fixes_from_diagnostics(jet_cli_fix_fresh(^^failed, jet_cli_fix_new_errors(errors, fresh_against), offset)) }
-    fixes: if unparseable { [JetCLIFix]{} } else { jet_cli_fixes_from_diagnostics(^^diagnostics) }
-    JetCLIFixQuery.Fixes{fixes: if all { fixes } else { jet_cli_safe_fixes(fixes) }, errors: errors.move(), repairs: if all { repairs } else { jet_cli_safe_fixes(repairs) }, definitions: definitions.move(), parse_error: parse_error.move()}
+    repairs: if unparseable { [lsp_fixes.Fix]{} } else { lsp_fixes.fixes_from_diagnostics(fix_fresh(^^failed, fix_new_errors(errors, fresh_against), offset)) }
+    ^fixes: if unparseable { [lsp_fixes.Fix]{} } else { lsp_fixes.fixes_from_diagnostics(^^diagnostics) }
+    if !unparseable && !parse_failed && rules.len() == 0 {
+        loop tail_fix in jet_cli_fix_final_return_fixes(source) {
+            fixes.push(tail_fix)
+        }
+    }
+    FixQuery.Fixes{fixes: if all { fixes } else { lsp_fixes.safe_fixes(fixes) }, errors: errors.move(), repairs: if all { repairs } else { lsp_fixes.safe_fixes(repairs) }, definitions: definitions.move(), parse_error: parse_error.move()}
+}
+
+// Redundant final `return value` cleanup on value-returning callable bodies
+// (ValueTail.jet): silent, behavior-preserving edits that preserve early
+// returns and converge on a second pass.
+priv jet_cli_fix_final_return_fixes: fn(source: String) -> [lsp_fixes.Fix] {
+    raw: source.bytes()
+    parsed: entry.parse_generated_source(raw)
+    if parsed.diagnostics.len() > 0 { return [lsp_fixes.Fix]{} }
+    ^fixes: [lsp_fixes.Fix]{}
+    jet_cli_fix_final_return_items(parsed.program.tables, raw, parsed.program.items, ^fixes)
+    fixes
+}
+
+priv jet_cli_fix_final_return_items: fn(tables: foundation.ASTTables, raw: [U8], items: [foundation.Item], fixes: ^[lsp_fixes.Fix]) {
+    loop item in items {
+        if item == {
+            .Func(function) -> { jet_cli_fix_final_return_func(tables, raw, function, ^fixes) }
+            .Struct(definition) -> {
+                loop function in definition.methods {
+                    jet_cli_fix_final_return_func(tables, raw, function, ^fixes)
+                }
+                loop conformance in definition.trait_impls {
+                    loop function in conformance.methods {
+                        jet_cli_fix_final_return_func(tables, raw, function, ^fixes)
+                    }
+                }
+            }
+            .Enum(definition) -> {
+                loop function in definition.methods {
+                    jet_cli_fix_final_return_func(tables, raw, function, ^fixes)
+                }
+                loop conformance in definition.trait_impls {
+                    loop function in conformance.methods {
+                        jet_cli_fix_final_return_func(tables, raw, function, ^fixes)
+                    }
+                }
+            }
+            .Impl(definition) -> {
+                loop function in definition.methods {
+                    jet_cli_fix_final_return_func(tables, raw, function, ^fixes)
+                }
+            }
+            .Module(decl) -> {
+                if decl.body == .Val(body) { jet_cli_fix_final_return_items(tables, raw, body, ^fixes) }
+            }
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
+        }
+    }
+}
+
+priv jet_cli_fix_final_return_func: fn(tables: foundation.ASTTables, raw: [U8], function: foundation.Func, fixes: ^[lsp_fixes.Fix]) {
+    if !parser.return_type_has_value(function.return_type) { return }
+    ^tails: [parser.ValueTail]{}
+    parser.value_tails(tables, function.body, parser.TailReach.SpelledTables, raw, ^tails)
+    ^taken: -1
+    loop tail in tails {
+        if tail.kind == {
+            .ElseArm -> { taken = tail.keyword }
+            .FinalReturn -> {
+                if tail.keyword != taken {
+                    fixes.push(lsp_fixes.Fix{title: "Drop redundant final `return`", edit: value_tail.final_return_edit(tail.keyword, tail.value), applicability: foundation.FixApplicability.Safe, safety: DiagnosticFixSafety.BehaviorPreserving})
+                }
+            }
+        }
+    }
 }
 
 // The diagnostics of `failed` whose errors are new: by `fresh`, which marks
 // each error of the query's list, the errors of `failed` starting at `offset`.
-jet_cli_fix_fresh: fn(failed: ^^[Diagnostic], fresh: [Bool], offset: Int) -> [Diagnostic] {
-    ^kept: [Diagnostic]{}
+fix_fresh: fn(failed: ^^[foundation.Diagnostic], fresh: [Bool], offset: Int) -> [foundation.Diagnostic] {
+    ^kept: [foundation.Diagnostic]{}
     ^at: offset
     loop diagnostic in failed.move() {
         if fresh[at] { kept.push(^^diagnostic) }
@@ -184,15 +275,11 @@ jet_cli_fix_fresh: fn(failed: ^^[Diagnostic], fresh: [Bool], offset: Int) -> [Di
     kept
 }
 
-jet_cli_fix_meaningful: fn(token: Token) -> Bool {
-    token.span.start != token.span.end && token.kind != TOKEN_LINE_COMMENT && token.kind != TOKEN_BLOCK_COMMENT
-}
-
 // Whether `diagnostic` reports in a file other than `canonical`, the fixed
-// file, or in an older text of it than `source`.
-jet_cli_fix_elsewhere: fn(diagnostic: Diagnostic, canonical: String, source: String) -> Bool {
+// file, or in an older text of it than the one whose digest is `revision`.
+fix_elsewhere: fn(diagnostic: foundation.Diagnostic, canonical: String, revision: String) -> Bool {
     if diagnostic.origin == .Val(origin) {
-        return origin.path != canonical || origin.source != source
+        return origin.path != canonical || origin.revision != revision
     }
     false
 }
@@ -200,7 +287,7 @@ jet_cli_fix_elsewhere: fn(diagnostic: Diagnostic, canonical: String, source: Str
 // Whether a directory's `jet fix` sweeps the file `diagnostic` reports in: a
 // source file under `scope`, the package's folder ("" for none), and not
 // one a build step generated (`generated`).
-jet_cli_fix_swept: fn(scope: String, diagnostic: Diagnostic, generated: [SourceFile]) -> Bool {
+fix_swept: fn(scope: String, diagnostic: foundation.Diagnostic, generated: [source_file.SourceFile]) -> Bool {
     if scope == "" { return false }
     if diagnostic.origin == .Val(origin) {
         if !origin.path.starts_with("{scope}/") { return false }
@@ -214,8 +301,8 @@ jet_cli_fix_swept: fn(scope: String, diagnostic: Diagnostic, generated: [SourceF
 
 // An error as jet_cli_fix_checked compares them, `CODE: what`, after the
 // path of its file when that is not `canonical`, the fixed file.
-jet_cli_fix_error: fn(diagnostic: Diagnostic, canonical: String) -> String {
-    headline: diagnostic_headline(diagnostic.code, diagnostic.what)
+fix_error: fn(diagnostic: foundation.Diagnostic, canonical: String) -> String {
+    headline: foundation.diagnostic_headline(diagnostic.code, diagnostic.what)
     if diagnostic.origin == .Val(origin) {
         if origin.path != canonical { return "{origin.path}: {headline}" }
     }
@@ -226,17 +313,17 @@ jet_cli_fix_error: fn(diagnostic: Diagnostic, canonical: String) -> String {
 // package's `build: fn` runs with `file` reading `source`, presented in
 // their files; none when the package has no build or it fails. A finding's
 // `syntax.rewrite` fix is its edit.
-jet_cli_fix_build_findings: fn(file: String, source: String) -> [Diagnostic] Err! {
-    if jet_cli_prepare_overlays(file, file, [JetDriverSourceDocument]{JetDriverSourceDocument{path: file.copy(), source: source.copy()}}, false, None, JetDriverCompileMode.Doc) == {
-        .Refused(_) -> [Diagnostic]{}
+fix_build_findings: fn(file: String, source: String) -> [foundation.Diagnostic] Err! {
+    if shared5.prepare_overlays(file, file, [source_documents.SourceDocument]{source_documents.SourceDocument{path: file.copy(), source: source.copy()}}, false, None, shared4.CompileMode.Doc) == {
+        .Refused(_) -> [foundation.Diagnostic]{}
         .Prepared(request, _) -> {
             owned: request.move()
-            if !jet_driver_entry_package_has_build(owned)! { return [Diagnostic]{} }
-            ^scope: JetDriverBuildQueryScope{next_session_id: 1}
-            response: jet_driver_query_build_plan(owned, ^scope)!
+            if !build_queries.entry_package_has_build(owned)! { return [foundation.Diagnostic]{} }
+            ^scope: build_queries.BuildQueryScope{next_session_id: 1}
+            response: build_queries.query_build_plan(owned, ^scope)!
             query: response.query.move()
-            if !query.complete || query.internal_problem != None { return [Diagnostic]{} }
-            jet_driver_present_diagnostics(query.tidy, response.request.authorized_sources, query.generated_source_files)
+            if !query.complete || query.internal_problem != None { return [foundation.Diagnostic]{} }
+            verbs.present_diagnostics(query.tidy, response.request.authorized_sources, query.generated_source_files)
         }
     }
 }
@@ -244,8 +331,8 @@ jet_cli_fix_build_findings: fn(file: String, source: String) -> [Diagnostic] Err
 // The errors of `file` with `source` as its text and the file table `files`
 // with `texts`, and of the package folder `scope` sweeps
 // (jet_cli_fix_collect); a file the compiler refuses is one error.
-jet_cli_fix_errors: fn(file: String, source: String, files: [JetCLIFixFile], texts: [String?], scope: String) -> [String] Err! {
-    if jet_cli_fix_collect(file, source, files, texts, false, scope)! == {
+fix_errors: fn(file: String, source: String, files: [lsp_fixes.FixFile], texts: [String?], scope: String, rules: [String]{[String]{}}) -> [String] Err! {
+    if fix_collect(file, source, files, texts, false, scope, rules: rules)! == {
         .Fixes(_, errors, _, _, _) -> errors
         .Refused(_) -> [String]{"the compiler refused the edited file"}
     }
@@ -253,7 +340,7 @@ jet_cli_fix_errors: fn(file: String, source: String, files: [JetCLIFixFile], tex
 
 // Whether `applied` changes the fixed file from `source` or a file of the
 // table `files` from its text with the fixes so far.
-jet_cli_fix_changes: fn(applied: JetCLIFixApply, source: String, files: [JetCLIFixFile]) -> Bool {
+fix_changes: fn(applied: lsp_fixes.FixApply, source: String, files: [lsp_fixes.FixFile]) -> Bool {
     if applied.source != source { return true }
     loop (row, text) in applied.texts {
         if text == .Val(edited) {
@@ -272,7 +359,7 @@ jet_cli_fix_changes: fn(applied: JetCLIFixApply, source: String, files: [JetCLIF
 
 // Whether `a` and `b`, two applications of fixes to the same files, leave
 // any file different.
-jet_cli_fix_differs: fn(a: JetCLIFixApply, b: JetCLIFixApply) -> Bool {
+fix_differs: fn(a: lsp_fixes.FixApply, b: lsp_fixes.FixApply) -> Bool {
     if a.source != b.source { return true }
     count: if a.texts.len() > b.texts.len() { a.texts.len() } else { b.texts.len() }
     loop row in 0..<count {
@@ -291,7 +378,7 @@ jet_cli_fix_differs: fn(a: JetCLIFixApply, b: JetCLIFixApply) -> Bool {
 
 // Whether the fixes so far change any file of the table `files` from its
 // text before `jet fix`.
-jet_cli_fix_touched: fn(files: [JetCLIFixFile]) -> Bool {
+fix_touched: fn(files: [lsp_fixes.FixFile]) -> Bool {
     loop file in files {
         if file.source == .Val(edited) {
             if file.before == .Val(original) {
@@ -307,58 +394,58 @@ jet_cli_fix_touched: fn(files: [JetCLIFixFile]) -> Bool {
 // fixes that edit it are refused, jet_cli_fix_apply_non_overlapping), and
 // gives each edit its row: the file its TextEdit.path names, else the fix's
 // home (JetCLIFix.home); `canonical`, the fixed file, is row -1.
-jet_cli_fix_resolve: fn(files: ^[JetCLIFixFile], canonical: String, fixes: ^^[JetCLIFix]) -> [JetCLIFix] {
-    ^resolved: [JetCLIFix]{}
+fix_resolve: fn(files: ^[lsp_fixes.FixFile], canonical: String, fixes: ^^[lsp_fixes.Fix]) -> [lsp_fixes.Fix] {
+    ^resolved: [lsp_fixes.Fix]{}
     loop fix in fixes.move() {
         ^home: -1
-        if fix.home.move() == .Val(path) { home = jet_cli_fix_row(^files, canonical, ^^path) }
-        first: jet_cli_fix_place(^files, canonical, home, fix.edit.move())
-        ^edits: [TextEdit]{}
+        if fix.home.move() == .Val(path) { home = fix_row(^files, canonical, ^^path) }
+        first: fix_place(^files, canonical, home, fix.edit.move())
+        ^edits: [foundation.TextEdit]{}
         ^rows: [Int]{}
         loop other in fix.edits.move() {
-            placed: jet_cli_fix_place(^files, canonical, home, ^^other)
+            placed: fix_place(^files, canonical, home, ^^other)
             rows.push(placed.row)
             edits.push(placed.edit.move())
         }
-        resolved.push(JetCLIFix{title: fix.title.move(), edit: first.edit.move(), applicability: fix.applicability, safety: fix.safety, edits: edits.move(), file: first.row, files: rows.move()})
+        resolved.push(lsp_fixes.Fix{title: fix.title.move(), edit: first.edit.move(), applicability: fix.applicability.copy(), safety: fix.safety.copy(), edits: edits.move(), file: first.row, files: rows.move()})
     }
     resolved
 }
 
 // An edit without its path, and the row of the file it changes.
-JetCLIFixPlaced: struct {
-    edit: TextEdit,
+FixPlaced: struct {
+    edit: foundation.TextEdit,
     row: Int,
 }
 
 // `edit` without its path, at the row of the file the path names, else at
 // `home`.
-jet_cli_fix_place: fn(files: ^[JetCLIFixFile], canonical: String, home: Int, edit: ^^TextEdit) -> JetCLIFixPlaced {
-    stripped: TextEdit{span: edit.span, new_text: edit.new_text.move()}
-    named: edit.path.move() ?? return JetCLIFixPlaced{edit: stripped.move(), row: home}
-    JetCLIFixPlaced{edit: stripped.move(), row: jet_cli_fix_row(^files, canonical, ^^named)}
+fix_place: fn(files: ^[lsp_fixes.FixFile], canonical: String, home: Int, edit: ^^foundation.TextEdit) -> FixPlaced {
+    stripped: foundation.TextEdit{span: edit.span.copy(), new_text: edit.new_text.move()}
+    named: edit.path.move() ?? return FixPlaced{edit: stripped.move(), row: home}
+    FixPlaced{edit: stripped.move(), row: fix_row(^files, canonical, ^^named)}
 }
 
 // The row of the file at `path` in the file table `files`, read the first
 // time; -1 for `canonical`, the fixed file.
-jet_cli_fix_row: fn(files: ^[JetCLIFixFile], canonical: String, path: ^^String) -> Int {
+fix_row: fn(files: ^[lsp_fixes.FixFile], canonical: String, path: ^^String) -> Int {
     if path == canonical { return -1 }
     loop (row, other) in files {
         if other.path == path { return row }
     }
-    text: jet_cli_fix_read(path)
-    files.push(JetCLIFixFile{path: path.move(), before: text, source: None})
+    text: fix_read(path)
+    files.push(lsp_fixes.FixFile{path: path.move(), before: text, source: None})
     files.len() - 1
 }
 
-jet_cli_fix_read: fn(path: String) -> String? {
+fix_read: fn(path: String) -> String? {
     text: cli_files.read(path) !! return None
     Val(text.move())
 }
 
 // Sets each file of the table `files` that `texts` (by row) gives a text to
 // that text.
-jet_cli_fix_settle: fn(files: ^[JetCLIFixFile], texts: ^^[String?]) {
+fix_settle: fn(files: ^[lsp_fixes.FixFile], texts: ^^[String?]) {
     ^row: 0
     loop text in texts.move() {
         if text != None { files[row].source = text }
@@ -381,39 +468,39 @@ jet_cli_fix_settle: fn(files: ^[JetCLIFixFile], texts: ^^[String?]) {
 // differ from the ones the other fixes were read from, so each fix rolled
 // back after it waits for the next round (`deferred`). A fix none of whose
 // edits can apply goes to `refused`.
-jet_cli_fix_checked: fn(file: String, source: String, files: [JetCLIFixFile], fixes: [JetCLIFix], baseline: [String], rejected: ^[JetCLIFixSkip], refused: ^[JetCLIFixSkip], scope: String) -> JetCLIFixApply Err! {
-    whole: jet_cli_fix_apply_non_overlapping(source, files, fixes, jet_cli_fix_all(fixes))
-    loop refusal in whole.refused { jet_cli_fix_skip(^refused, fixes[refusal.fix], refusal.reason) }
-    if !jet_cli_fix_changes(whole, source, files) || jet_cli_fix_added(jet_cli_fix_errors(file, whole.source, files, whole.texts, scope)!, baseline) == None {
+fix_checked: fn(file: String, source: String, files: [lsp_fixes.FixFile], fixes: [lsp_fixes.Fix], baseline: [String], rejected: ^[lsp_fixes.FixSkip], refused: ^[lsp_fixes.FixSkip], scope: String, rules: [String]{[String]{}}) -> lsp_fixes.FixApply Err! {
+    whole: lsp_fixes.fix_apply_non_overlapping(source, files, fixes, lsp_fixes.fix_all(fixes))
+    loop refusal in whole.refused { fix_skip(^refused, fixes[refusal.fix], refusal.reason) }
+    if !fix_changes(whole, source, files) || fix_added(fix_errors(file, whole.source, files, whole.texts, scope, rules: rules)!, baseline) == None {
         return whole
     }
-    ^trial: JetCLIFixTrial{file: file.copy(), source: source.copy(), scope: scope.copy(), kept: [Int]{}, result: JetCLIFixApply{source: source.copy(), applied: 0, deferred: whole.deferred}}
-    groups: jet_cli_fix_groups(fixes)
+    ^trial: FixTrial{file: file.copy(), source: source.copy(), scope: scope.copy(), rules: rules.copy(), kept: [Int]{}, result: lsp_fixes.FixApply{source: source.copy(), applied: 0, deferred: whole.deferred}}
+    groups: fix_groups(fixes)
     loop group in groups {
         // The whole set is the one group's, and it adds errors.
-        if groups.len() == 1 { jet_cli_fix_halves(^trial, files, fixes, baseline, group)! } else {
-            jet_cli_fix_bisect(^trial, files, fixes, baseline, group)!
+        if groups.len() == 1 { fix_halves(^trial, files, fixes, baseline, group)! } else {
+            fix_bisect(^trial, files, fixes, baseline, group)!
         }
     }
     ^chained: false
     failures: trial.failed.move()
-    trial.failed = [JetCLIFixRefusal]{}
+    trial.failed = [lsp_fixes.FixRefusal]{}
     loop failure in failures {
         if chained {
             trial.result.deferred += 1
             skip
         }
-        if jet_cli_fix_chain(^trial, files, fixes, baseline, failure.fix)! {
+        if fix_chain(^trial, files, fixes, baseline, failure.fix)! {
             chained = true
             skip
         }
-        jet_cli_fix_skip(^rejected, fixes[failure.fix], failure.reason)
+        fix_skip(^rejected, fixes[failure.fix], failure.reason)
     }
     trial.result.move()
 }
 
 // The rounds of repairs jet_cli_fix_chain applies after a fix at most.
-JET_CLI_FIX_CHAIN_ROUNDS: 4
+FIX_CHAIN_ROUNDS: 4
 
 // Tries fix `index`, which adds errors on top of the fixes `trial` kept,
 // again with the repairs of the errors it adds: the safe fixes those new
@@ -425,40 +512,40 @@ JET_CLI_FIX_CHAIN_ROUNDS: 4
 // error in that text means the fix itself is wrong. Kept into `trial` when
 // the files then report no error `baseline` does not (jet_cli_fix_added)
 // and differ from the ones `trial` kept; else the whole chain is rolled back.
-jet_cli_fix_chain: fn(trial: ^JetCLIFixTrial, files: [JetCLIFixFile], fixes: [JetCLIFix], baseline: [String], index: Int) -> Bool Err! {
+fix_chain: fn(trial: ^FixTrial, files: [lsp_fixes.FixFile], fixes: [lsp_fixes.Fix], baseline: [String], index: Int) -> Bool Err! {
     ^chosen: [Int]{}
     loop earlier in trial.kept { chosen.push(earlier) }
     chosen.push(index)
-    first: jet_cli_fix_apply_non_overlapping(trial.source, files, fixes, chosen)
+    first: lsp_fixes.fix_apply_non_overlapping(trial.source, files, fixes, chosen)
     if !first.fixes.contains(index) { return false }
-    canonical: jet_cli_overlay_path(trial.file)
+    canonical: shared5.overlay_path(trial.file)
     ^source: first.source.move()
     ^applied: first.applied
-    ^written: jet_cli_fix_written(fixes, first.fixes, index)
+    ^written: fix_written(fixes, first.fixes, index)
     ^round: 0
-    loop round <= JET_CLI_FIX_CHAIN_ROUNDS {
-        if jet_cli_fix_collect(trial.file, source, files, first.texts, false, trial.scope, fresh_against: baseline)! == {
+    loop round <= FIX_CHAIN_ROUNDS {
+        if fix_collect(trial.file, source, files, first.texts, false, trial.scope, fresh_against: baseline, rules: trial.rules)! == {
             .Refused(_) -> return false
             .Fixes(_, errors, repairs, _, _) -> {
-                if jet_cli_fix_added(errors, baseline) == None {
-                    chain: JetCLIFixApply{source: source.move(), applied: applied, deferred: trial.result.deferred, texts: first.texts.move(), fixes: first.fixes.move()}
-                    if !jet_cli_fix_differs(chain, trial.result) { return false }
+                if fix_added(errors, baseline) == None {
+                    chain: lsp_fixes.FixApply{source: source.move(), applied: applied, deferred: trial.result.deferred, texts: first.texts.move(), fixes: first.fixes.move()}
+                    if !fix_differs(chain, trial.result) { return false }
                     trial.kept.push(index)
                     trial.result = chain.move()
                     return true
                 }
-                if round == JET_CLI_FIX_CHAIN_ROUNDS { return false }
+                if round == FIX_CHAIN_ROUNDS { return false }
                 ^usable: [Int]{}
                 loop (at, repair) in repairs {
-                    if jet_cli_fix_in_file(repair, canonical) && !jet_cli_fix_rewrites(repairs, at, written) {
+                    if fix_in_file(repair, canonical) && !fix_rewrites(repairs, at, written) {
                         usable.push(at)
                     }
                 }
-                step: jet_cli_fix_apply_non_overlapping(source, files, repairs, usable)
+                step: lsp_fixes.fix_apply_non_overlapping(source, files, repairs, usable)
                 if step.applied == 0 || step.source == source { return false }
                 source = step.source.move()
                 applied += step.applied
-                written = jet_cli_fix_moved(repairs, step.fixes, written)
+                written = fix_moved(repairs, step.fixes, written)
             }
         }
         round += 1
@@ -468,7 +555,7 @@ jet_cli_fix_chain: fn(trial: ^JetCLIFixTrial, files: [JetCLIFixFile], fixes: [Je
 
 // Whether every edit of `fix` changes the fixed file, `canonical`: its
 // diagnostic's file and each edit's path, where they name one, are it.
-jet_cli_fix_in_file: fn(fix: JetCLIFix, canonical: String) -> Bool {
+fix_in_file: fn(fix: lsp_fixes.Fix, canonical: String) -> Bool {
     if fix.home == .Val(home) {
         if home != canonical { return false }
     }
@@ -485,54 +572,54 @@ jet_cli_fix_in_file: fn(fix: JetCLIFix, canonical: String) -> Bool {
 
 // The spans of the fixed file that the edits of fix `index` wrote, in its
 // text with the fixes at `applied`, which hold `index`, applied.
-jet_cli_fix_written: fn(fixes: [JetCLIFix], applied: [Int], index: Int) -> [Span] {
-    ^written: [Span]{}
+fix_written: fn(fixes: [lsp_fixes.Fix], applied: [Int], index: Int) -> [foundation.Span] {
+    ^written: [foundation.Span]{}
     loop part in -1..<fixes[index].edits.len() {
-        edit: JetCLIFixEditRef{fix: index, at: part}
-        if jet_cli_fix_edit_row(fixes, edit) != -1 { skip }
-        span: jet_cli_fix_edit_span(fixes, edit)
-        start: span.start + jet_cli_fix_shift(fixes, applied, span.start)
-        written.push(Span{start: start, end: start + jet_cli_fix_edit_length(fixes, edit)})
+        edit: lsp_fixes.FixEditRef{fix: index, at: part}
+        if lsp_fixes.fix_edit_row(fixes, edit) != -1 { skip }
+        span: lsp_fixes.fix_edit_span(fixes, edit)
+        start: span.start + fix_shift(fixes, applied, span.start)
+        written.push(foundation.Span{start: start, end: start + fix_edit_length(fixes, edit)})
     }
     written
 }
 
 // The spans `written` after the fixes at `applied`, none of which edits
 // inside them, apply to the fixed file.
-jet_cli_fix_moved: fn(fixes: [JetCLIFix], applied: [Int], written: [Span]) -> [Span] {
-    ^moved: [Span]{}
+fix_moved: fn(fixes: [lsp_fixes.Fix], applied: [Int], written: [foundation.Span]) -> [foundation.Span] {
+    ^moved: [foundation.Span]{}
     loop span in written {
-        shift: jet_cli_fix_shift(fixes, applied, span.start)
-        moved.push(Span{start: span.start + shift, end: span.end + shift})
+        shift: fix_shift(fixes, applied, span.start)
+        moved.push(foundation.Span{start: span.start + shift, end: span.end + shift})
     }
     moved
 }
 
 // How far the edits of the fixes at `applied` that change the fixed file
 // and end before `at` (an insertion at `at` aside) move the text at `at`.
-jet_cli_fix_shift: fn(fixes: [JetCLIFix], applied: [Int], at: Int) -> Int {
+fix_shift: fn(fixes: [lsp_fixes.Fix], applied: [Int], at: Int) -> Int {
     ^shift: 0
     loop index in applied {
         loop part in -1..<fixes[index].edits.len() {
-            edit: JetCLIFixEditRef{fix: index, at: part}
-            span: jet_cli_fix_edit_span(fixes, edit)
-            if jet_cli_fix_edit_row(fixes, edit) != -1 || span.start >= at || span.end > at { skip }
-            shift += jet_cli_fix_edit_length(fixes, edit) - (span.end - span.start)
+            edit: lsp_fixes.FixEditRef{fix: index, at: part}
+            span: lsp_fixes.fix_edit_span(fixes, edit)
+            if lsp_fixes.fix_edit_row(fixes, edit) != -1 || span.start >= at || span.end > at { skip }
+            shift += fix_edit_length(fixes, edit) - (span.end - span.start)
         }
     }
     shift
 }
 
 // The length of the text `edit` writes.
-jet_cli_fix_edit_length: fn(fixes: [JetCLIFix], edit: JetCLIFixEditRef) -> Int {
+fix_edit_length: fn(fixes: [lsp_fixes.Fix], edit: lsp_fixes.FixEditRef) -> Int {
     if edit.at < 0 { return fixes[edit.fix].edit.new_text.len() }
     fixes[edit.fix].edits[edit.at].new_text.len()
 }
 
 // Whether an edit of fix `index` changes text of the spans `written`.
-jet_cli_fix_rewrites: fn(fixes: [JetCLIFix], index: Int, written: [Span]) -> Bool {
+fix_rewrites: fn(fixes: [lsp_fixes.Fix], index: Int, written: [foundation.Span]) -> Bool {
     loop part in -1..<fixes[index].edits.len() {
-        span: jet_cli_fix_edit_span(fixes, JetCLIFixEditRef{fix: index, at: part})
+        span: lsp_fixes.fix_edit_span(fixes, lsp_fixes.FixEditRef{fix: index, at: part})
         loop text in written {
             if span.start < text.end && text.start < span.end { return true }
         }
@@ -545,13 +632,14 @@ jet_cli_fix_rewrites: fn(fixes: [JetCLIFix], index: Int, written: [Span]) -> Boo
 // the fixes kept so far (`kept`) and the files with them applied
 // (`result`, its `deferred` the whole set's), and each fix that adds an
 // error alone with the first error it adds (`failed`).
-JetCLIFixTrial: struct {
+FixTrial: struct {
     file: String,
     source: String,
     scope: String,
+    rules: [String]{[String]{}},
     kept: [Int],
-    result: JetCLIFixApply,
-    failed: [JetCLIFixRefusal]{[JetCLIFixRefusal]{}},
+    result: lsp_fixes.FixApply,
+    failed: [lsp_fixes.FixRefusal]{[lsp_fixes.FixRefusal]{}},
 }
 
 // Tries the fixes at `part` together on top of the ones `trial` kept: kept
@@ -559,25 +647,25 @@ JetCLIFixTrial: struct {
 // else, when `part` is one fix, recorded in `trial.failed` with the first
 // error it adds, or tried again by halves (jet_cli_fix_halves). A set that
 // changes nothing more is left out.
-jet_cli_fix_bisect: fn(trial: ^JetCLIFixTrial, files: [JetCLIFixFile], fixes: [JetCLIFix], baseline: [String], part: [Int]) Err! {
+fix_bisect: fn(trial: ^FixTrial, files: [lsp_fixes.FixFile], fixes: [lsp_fixes.Fix], baseline: [String], part: [Int]) Err! {
     ^chosen: [Int]{}
     loop earlier in trial.kept { chosen.push(earlier) }
     loop index in part { chosen.push(index) }
-    applied: jet_cli_fix_apply_non_overlapping(trial.source, files, fixes, chosen)
-    if !jet_cli_fix_differs(applied, trial.result) {
+    applied: lsp_fixes.fix_apply_non_overlapping(trial.source, files, fixes, chosen)
+    if !fix_differs(applied, trial.result) {
         return
     }
-    errors: jet_cli_fix_errors(trial.file, applied.source, files, applied.texts, trial.scope)!
-    added: jet_cli_fix_added(errors, baseline) ?? {
+    errors: fix_errors(trial.file, applied.source, files, applied.texts, trial.scope, rules: trial.rules)!
+    added: fix_added(errors, baseline) ?? {
         loop index in part { trial.kept.push(index) }
-        trial.result = JetCLIFixApply{source: applied.source, applied: applied.applied, deferred: trial.result.deferred, texts: applied.texts, fixes: applied.fixes}
+        trial.result = lsp_fixes.FixApply{source: applied.source.copy(), applied: applied.applied, deferred: trial.result.deferred, texts: applied.texts.copy(), fixes: applied.fixes.copy()}
         return
     }
     if part.len() > 1 {
-        jet_cli_fix_halves(^trial, files, fixes, baseline, part)!
+        fix_halves(^trial, files, fixes, baseline, part)!
         return
     }
-    trial.failed.push(JetCLIFixRefusal{fix: part[0], reason: "the edited file no longer checks: {errors[added]}"})
+    trial.failed.push(lsp_fixes.FixRefusal{fix: part[0], reason: "the edited file no longer checks: {errors[added]}"})
 }
 
 // The index in `errors` of the first error `baseline` does not hold, each
@@ -585,8 +673,8 @@ jet_cli_fix_bisect: fn(trial: ^JetCLIFixTrial, files: [JetCLIFixFile], fixes: [J
 // `[path: ]CODE: what` (jet_cli_fix_error), which names what each refers
 // to; spans are left out because the fixes move them. None when every error
 // was there before.
-jet_cli_fix_added: fn(errors: [String], baseline: [String]) -> Int? {
-    loop (index, fresh) in jet_cli_fix_new_errors(errors, baseline) {
+fix_added: fn(errors: [String], baseline: [String]) -> Int? {
+    loop (index, fresh) in fix_new_errors(errors, baseline) {
         if fresh { return Val(index) }
     }
     None
@@ -594,7 +682,7 @@ jet_cli_fix_added: fn(errors: [String], baseline: [String]) -> Int? {
 
 // Whether each of `errors` is one `baseline` does not hold, each baseline
 // error matching one error at most, in order (jet_cli_fix_added).
-jet_cli_fix_new_errors: fn(errors: [String], baseline: [String]) -> [Bool] {
+fix_new_errors: fn(errors: [String], baseline: [String]) -> [Bool] {
     ^used: [Bool]{}
     loop _ in 0..<baseline.len() { used.push(false) }
     ^fresh: [Bool]{}
@@ -614,19 +702,19 @@ jet_cli_fix_new_errors: fn(errors: [String], baseline: [String]) -> [Bool] {
 // The fixes at `part`, which add errors together on top of the ones `trial`
 // kept, tried as two halves in order (jet_cli_fix_bisect); one fix is tried
 // again alone, for the error it adds.
-jet_cli_fix_halves: fn(trial: ^JetCLIFixTrial, files: [JetCLIFixFile], fixes: [JetCLIFix], baseline: [String], part: [Int]) Err! {
+fix_halves: fn(trial: ^FixTrial, files: [lsp_fixes.FixFile], fixes: [lsp_fixes.Fix], baseline: [String], part: [Int]) Err! {
     if part.len() == 1 {
-        jet_cli_fix_bisect(^trial, files, fixes, baseline, part)!
+        fix_bisect(^trial, files, fixes, baseline, part)!
         return
     }
     half: part.len() /% 2
-    jet_cli_fix_bisect(^trial, files, fixes, baseline, part.slice(0, half))!
-    jet_cli_fix_bisect(^trial, files, fixes, baseline, part.slice(half, part.len()))!
+    fix_bisect(^trial, files, fixes, baseline, part.slice(0, half))!
+    fix_bisect(^trial, files, fixes, baseline, part.slice(half, part.len()))!
 }
 
 // The indices of `fixes` by the file their first edit changes (its row),
 // each file's in order, the files in the order of their first fix.
-jet_cli_fix_groups: fn(fixes: [JetCLIFix]) -> [[Int]] {
+fix_groups: fn(fixes: [lsp_fixes.Fix]) -> [[Int]] {
     ^groups: [[Int]]{}
     ^slots: [Int:Int]{}
     loop (index, fix) in fixes {
@@ -641,37 +729,131 @@ jet_cli_fix_groups: fn(fixes: [JetCLIFix]) -> [[Int]] {
 }
 
 // Records `fix` as skipped, once per edit.
-jet_cli_fix_skip: fn(skips: ^[JetCLIFixSkip], fix: JetCLIFix, reason: String) {
+fix_skip: fn(skips: ^[lsp_fixes.FixSkip], fix: lsp_fixes.Fix, reason: String) {
     loop skip in skips {
         if skip.file == fix.file && skip.edit.span.start == fix.edit.span.start && skip.edit.span.end == fix.edit.span.end && skip.edit.new_text == fix.edit.new_text {
             return
         }
     }
-    skips.push(JetCLIFixSkip{title: fix.title.copy(), edit: fix.edit.copy(), reason: reason.copy(), file: fix.file})
+    skips.push(lsp_fixes.FixSkip{title: fix.title.copy(), edit: fix.edit.copy(), reason: reason.copy(), file: fix.file})
 }
 
 // `jet fix --markers inside|above`: write every declaration's whole marker
 // set in one place. Nested declarations overlap their parent's edit, so the
 // moves apply in rounds.
-jet_cli_fix_markers: fn(before: String, inside: Bool) -> JetCLIFixApply {
+fix_markers2: fn(before: String, inside: Bool) -> lsp_fixes.FixApply {
     ^source: before
     ^count: 0
     ^round: 0
     loop round < 16 {
-        fixes: [loop edit in parser_marker_placement_edits(source.bytes(), inside) { JetCLIFix{title: "move the markers", edit: edit, applicability: DiagnosticFixApplicability.Safe, safety: DiagnosticFixSafety.BehaviorPreserving} }]
+        fixes: [loop edit in in_body_markers.marker_placement_edits(source.bytes(), inside) { lsp_fixes.Fix{title: "move the markers", edit: edit, applicability: foundation.FixApplicability.Safe, safety: DiagnosticFixSafety.BehaviorPreserving} }]
         if fixes.len() == 0 { break }
-        applied: jet_cli_fix_apply_non_overlapping(source, [JetCLIFixFile]{}, fixes, jet_cli_fix_all(fixes))
+        applied: lsp_fixes.fix_apply_non_overlapping(source, [lsp_fixes.FixFile]{}, fixes, lsp_fixes.fix_all(fixes))
         if applied.source == source { break }
-        source = applied.source
+        source = applied.source.copy()
         count += applied.applied
         round += 1
     }
-    JetCLIFixApply{source: source, applied: count, deferred: 0}
+    lsp_fixes.FixApply{source: source, applied: count, deferred: 0}
+}
+
+// The file `jet fix <target>` fixes: `target`, or a folder's package entry
+// (None when it has none; the front end reported that already).
+fix_entry: fn(target: String) -> String? {
+    if !cli_files.is_dir(target) { return Val("{target}") }
+    if shared5.resolve_source_path("fix", target, false, [String]{}) == {
+        .File(path, _, _) -> Val(path)
+        .Refused(_) -> None
+    }
+}
+
+// Counts each fix of `fixes` at `applied` in `tally` by the file its first
+// edit changes: at its row + 1, 0 for the fixed file.
+fix_tally: fn(tally: ^[Int], fixes: [lsp_fixes.Fix], applied: [Int]) {
+    loop index in applied {
+        slot: fixes[index].file + 1
+        loop tally.len() <= slot { tally.push(0) }
+        tally[slot] = tally[slot] + 1
+    }
+}
+
+// The file at `row` of the file table `files` (-1: `canonical`, the fixed
+// `file`) as `jet fix <target>` names it. For one file, `target` itself, and
+// another file beside `file` when it sits in `file`'s folder or under it,
+// else whole; for a folder, whose canonical path is `scope`, each file as
+// under `target`.
+fix_named: fn(target: String, scope: String, file: String, canonical: String, files: [lsp_fixes.FixFile], row: Int) -[FS, Env]> String {
+    if row < 0 && scope == "" { return "{target}" }
+    path: if row < 0 { canonical.copy() } else { files[row].path.copy() }
+    folder: if scope == "" { (shared5.parent2(canonical) ?? "") } else { "{scope}" }
+    if folder == "" || !path.starts_with("{folder}/") { return "{path}" }
+    rest: path.slice(folder.len() + 1, path.len())
+    written: if scope == "" { (shared5.parent2(file) ?? "") } else { fix_trimmed(target) }
+    if written == "" || written == "." { return rest }
+    "{written}/{rest}"
+}
+
+// `folder` without a trailing `/`.
+fix_trimmed: fn(folder: String) -> String {
+    if folder.len() > 1 && folder.ends_with("/") { return folder.slice(0, folder.len() - 1) }
+    "{folder}"
+}
+
+// `jet fix --json`: one jet.status/v1 line naming the edits applied (or, on
+// a dry run, that would be) and each edit left out with its reason. A
+// needs-review suggestion such as a script's authority grant stays out until
+// `jet fix --all` or a hand edit decides it; a rolled-back fix names the
+// error it adds. `log` is the replay log of a written file.
+fix_status: fn(file: String, dry_run: Bool, count: Int, skips: [lsp_fixes.FixSkip], log: String?) -> String {
+    skipped: [loop skip in skips { status_mod.object3(
+        [status_mod.Field2]{
+            status_mod.field4("title", status_mod.text10(skip.title)),
+            status_mod.field4("reason", status_mod.text10(skip.reason)),
+            status_mod.field4("span", status_mod.object3([status_mod.Field2]{status_mod.field4("start", status_mod.int2(skip.edit.span.start)), status_mod.field4("end", status_mod.int2(skip.edit.span.end))})),
+            status_mod.field4("new_text", status_mod.text10(skip.edit.new_text)),
+        },
+    ) }]
+    fix: status_mod.object3(
+        [status_mod.Field2]{
+            status_mod.field4("file", status_mod.text10(file)),
+            status_mod.field4("dry_run", status_mod.bool4(dry_run)),
+            status_mod.field4("applied", status_mod.int2(count)),
+            status_mod.field4("skipped", status_mod.array3(skipped)),
+            status_mod.field4("log", status_mod.optional_text(log)),
+        },
+    )
+    "{status_mod.render10("fix", true, [status_mod.Field2]{status_mod.field4("fix", fix)})}\n"
+}
+
+fix_status_failed: fn(file: String, dry_run: Bool, count: Int, skips: [lsp_fixes.FixSkip], reports: [String]) -> String {
+    skipped: [loop skip in skips { status_mod.object3(
+        [status_mod.Field2]{
+            status_mod.field4("title", status_mod.text10(skip.title)),
+            status_mod.field4("reason", status_mod.text10(skip.reason)),
+            status_mod.field4("span", status_mod.object3([status_mod.Field2]{status_mod.field4("start", status_mod.int2(skip.edit.span.start)), status_mod.field4("end", status_mod.int2(skip.edit.span.end))})),
+            status_mod.field4("new_text", status_mod.text10(skip.edit.new_text)),
+        },
+    ) }]
+    fix: status_mod.object3(
+        [status_mod.Field2]{
+            status_mod.field4("file", status_mod.text10(file)),
+            status_mod.field4("dry_run", status_mod.bool4(dry_run)),
+            status_mod.field4("applied", status_mod.int2(count)),
+            status_mod.field4("skipped", status_mod.array3(skipped)),
+            status_mod.field4("log", status_mod.optional_text(None)),
+        },
+    )
+    "{status_mod.render_with_reports("fix", false, reports, [status_mod.Field2]{status_mod.field4("fix", fix)})}\n"
+}
+
+shared5: module {
+fix_meaningful: fn(token: lexer.Token) -> Bool {
+    token.span.start != token.span.end && token.kind != lexer.TOKEN_LINE_COMMENT && token.kind != lexer.TOKEN_BLOCK_COMMENT
 }
 
 // What `jet fix` writes besides `--markers`: the checker's suggestions, the
 // `--style` moves, or each inferred failure contract (`--pin-failures`).
-JetCLIFixMode: enum {
+FixMode: enum {
     Suggestions,
     Style,
     PinFailures,
@@ -680,17 +862,17 @@ JetCLIFixMode: enum {
 // `jet fix <target>`: a file, or a package's folder. A folder fixes its
 // package entry and sweeps each source file under it from the same check
 // (jet_cli_fix_collect `scope`), and names each file it fixes.
-jet_cli_fix_run: fn(target: String, dry_run: Bool, all: Bool, markers: String, mode: JetCLIFixMode, color: Bool, quiet: Bool, json: Bool) -> JetDriverVerbOutput Err! {
-    file: jet_cli_fix_entry(target) ?? return jet_cli_report_output("", "E2105", "can't find the package entry of `{target}`", jet_cli_why("E2105"), "correct the named problem, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
-    scope: if cli_files.is_dir(target) { jet_cli_overlay_path(target) } else { "" }
-    before: cli_files.read(file) !! return jet_cli_report_output("", "E2105", "can't find the file `{file}`", jet_cli_why("E2105"), "correct the named problem, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
-    ^all_fixes: [JetCLIFix]{}
-    ^all_repairs: [JetCLIFix]{}
+fix_run: fn(target: String, dry_run: Bool, all: Bool, markers: String, mode: FixMode, color: Bool, quiet: Bool, json: Bool, rules: [String]{[String]{}}) -> verbs.VerbOutput Err! {
+    file: fix_entry(target) ?? return report_output("", "E2105", "can't find the package entry of `{target}`", why3("E2105"), "correct the named problem, then run the command again", color, verbs.EXIT_USER_ERROR2)
+    scope: if cli_files.is_dir(target) { overlay_path(target) } else { "" }
+    before: cli_files.read(file) !! return report_output("", "E2105", "can't find the file `{file}`", why3("E2105"), "correct the named problem, then run the command again", color, verbs.EXIT_USER_ERROR2)
+    ^all_fixes: [lsp_fixes.Fix]{}
+    ^all_repairs: [lsp_fixes.Fix]{}
     ^baseline: [String]{}
     // The definition facts the write's rename receipt starts from.
-    ^before_facts: [SemDefinitionFact]?{None}
-    ^parse_error: JetCLIFixParseError?{None}
-    if jet_cli_fix_collect(file, before, [JetCLIFixFile]{}, [String?]{}, true, scope, facts: !dry_run, color: color, parse_json: json)! == {
+    ^before_facts: [types.SemDefinitionFact]?{None}
+    ^parse_error: FixParseError?{None}
+    if fix_collect(file, before, [lsp_fixes.FixFile]{}, [String?]{}, true, scope, facts: !dry_run, color: color, parse_json: json, rules: rules)! == {
         .Fixes(found, errors, repairs, definitions, parsed) -> {
             all_fixes = found
             baseline = errors
@@ -702,85 +884,85 @@ jet_cli_fix_run: fn(target: String, dry_run: Bool, all: Bool, markers: String, m
     }
     // `--markers`, `--style` and `--pin-failures` apply their own edits, not
     // the suggestions; a style move left for a hand edit is counted as skipped.
-    suggestions: markers == "" && mode == JetCLIFixMode.Suggestions
-    ^skipped: if suggestions { all_fixes.len() - jet_cli_safe_fixes(all_fixes).len() } else { 0 }
-    ^skips: [JetCLIFixSkip]{}
+    suggestions: markers == "" && mode == FixMode.Suggestions
+    ^skipped: if !all && suggestions { all_fixes.len() - lsp_fixes.safe_fixes(all_fixes).len() } else { 0 }
+    ^skips: [lsp_fixes.FixSkip]{}
     if !all && suggestions {
         loop fix in all_fixes {
-            if jet_cli_safe_fixes([JetCLIFix]{fix.copy()}).len() == 0 {
-                jet_cli_fix_skip(^skips, fix, "needs review: `jet fix --all` applies it")
+            if lsp_fixes.safe_fixes([lsp_fixes.Fix]{fix.copy()}).len() == 0 {
+                fix_skip(^skips, fix, "needs review: `jet fix --all` applies it")
             }
         }
     }
-    ^rejected: [JetCLIFixSkip]{}
-    ^refused: [JetCLIFixSkip]{}
-    ^applied: JetCLIFixApply{source: before.copy(), applied: 0, deferred: 0}
+    ^rejected: [lsp_fixes.FixSkip]{}
+    ^refused: [lsp_fixes.FixSkip]{}
+    ^applied: lsp_fixes.FixApply{source: before.copy(), applied: 0, deferred: 0}
     ^count: 0
-    ^files: [JetCLIFixFile]{}
-    canonical: jet_cli_overlay_path(file)
+    ^files: [lsp_fixes.FixFile]{}
+    canonical: overlay_path(file)
     // The fixes applied in each file, by row of `files` + 1 (0: `file`).
     ^tally: [Int]{}
     if {
         markers != "" -> {
             // The moved file must check no worse than the input.
-            applied = jet_cli_fix_markers(before, markers == "inside")
+            applied = fix_markers2(before, markers == "inside")
             count = applied.applied
-            if applied.source != before && jet_cli_fix_added(jet_cli_fix_errors(file, applied.source, files, [String?]{}, scope)!, baseline) != None {
-                return jet_cli_report_output("", "E2105", "moving the markers {markers} would make `{file}` fail to check", jet_cli_why("E2105"), "fix the file's errors first, then run `jet fix --markers {markers}` again", color, JET_DRIVER_EXIT_USER_ERROR)
+            if applied.source != before && fix_added(fix_errors(file, applied.source, files, [String?]{}, scope)!, baseline) != None {
+                return report_output("", "E2105", "moving the markers {markers} would make `{file}` fail to check", why3("E2105"), "fix the file's errors first, then run `jet fix --markers {markers}` again", color, verbs.EXIT_USER_ERROR2)
             }
         }
-        mode == JetCLIFixMode.Style -> {
+        mode == FixMode.Style -> {
             // The moved file must check no worse than the input.
-            applied = jet_cli_fix_style(before)
+            applied = fix_style(before)
             count = applied.applied
             skipped = applied.deferred
-            if applied.source != before && jet_cli_fix_added(jet_cli_fix_errors(file, applied.source, files, [String?]{}, scope)!, baseline) != None {
-                return jet_cli_report_output("", "E2105", "moving the impls into their types would make `{file}` fail to check", jet_cli_why("E2105"), "fix the file's errors first, then run `jet fix --style` again", color, JET_DRIVER_EXIT_USER_ERROR)
+            if applied.source != before && fix_added(fix_errors(file, applied.source, files, [String?]{}, scope)!, baseline) != None {
+                return report_output("", "E2105", "moving the impls into their types would make `{file}` fail to check", why3("E2105"), "fix the file's errors first, then run `jet fix --style` again", color, verbs.EXIT_USER_ERROR2)
             }
         }
-        mode == JetCLIFixMode.PinFailures -> {
+        mode == FixMode.PinFailures -> {
             // The pinned file must check no worse than the input.
-            if jet_cli_fix_pin_failures(file, before, color)! == {
+            if fix_pin_failures(file, before, color)! == {
                 .Refused(output) -> return output
                 .Pinned(pinned) -> {
                     if pinned == .Val(value) { applied = value }
                 }
             }
             count = applied.applied
-            if applied.source != before && jet_cli_fix_added(jet_cli_fix_errors(file, applied.source, files, [String?]{}, scope)!, baseline) != None {
-                return jet_cli_report_output("", "E2105", "pinning the failure contracts would make `{file}` fail to check", jet_cli_why("E2105"), "write the contracts that fail by hand, then run `jet fix --pin-failures` again", color, JET_DRIVER_EXIT_USER_ERROR)
+            if applied.source != before && fix_added(fix_errors(file, applied.source, files, [String?]{}, scope)!, baseline) != None {
+                return report_output("", "E2105", "pinning the failure contracts would make `{file}` fail to check", why3("E2105"), "write the contracts that fail by hand, then run `jet fix --pin-failures` again", color, verbs.EXIT_USER_ERROR2)
             }
         }
         else -> {
-            first: jet_cli_fix_round(all_fixes, all_repairs, all)
+            first: fix_round(all_fixes, all_repairs, all)
             ^held: first.held
-            fixes: jet_cli_fix_resolve(^files, canonical, first.fixes.move())
-            applied = jet_cli_fix_checked(file, before, files, fixes, baseline, ^rejected, ^refused, scope)!
+            fixes: fix_resolve(^files, canonical, first.fixes.move())
+            applied = fix_checked(file, before, files, fixes, baseline, ^rejected, ^refused, scope, rules: rules)!
             count = applied.applied
-            jet_cli_fix_tally(^tally, fixes, applied.fixes)
+            fix_tally(^tally, fixes, applied.fixes)
             // Repairs that change nothing release the held fixes next round.
-            ^stalled: held && !jet_cli_fix_changes(applied, before, files)
-            jet_cli_fix_settle(^files, applied.texts.move())
+            ^stalled: held && !fix_changes(applied, before, files)
+            fix_settle(^files, applied.texts.move())
             ^round: 1
             loop round < 16 && (applied.deferred > 0 || held) {
-                next: if jet_cli_fix_collect(file, applied.source, files, [String?]{}, all, scope)! == {
-                    .Fixes(found, _, repairs, _, _) -> jet_cli_fix_round(found, if stalled { [JetCLIFix]{} } else { repairs }, true)
+                next: if fix_collect(file, applied.source, files, [String?]{}, all, scope, rules: rules)! == {
+                    .Fixes(found, _, repairs, _, _) -> fix_round(found, if stalled { [lsp_fixes.Fix]{} } else { repairs }, true)
                     .Refused(output) -> {
                         return output
                     }
                 }
                 held = next.held
-                more: jet_cli_fix_resolve(^files, canonical, next.fixes.move())
-                next_applied: jet_cli_fix_checked(file, applied.source, files, more, baseline, ^rejected, ^refused, scope)!
+                more: fix_resolve(^files, canonical, next.fixes.move())
+                next_applied: fix_checked(file, applied.source, files, more, baseline, ^rejected, ^refused, scope, rules: rules)!
                 if {
-                    !jet_cli_fix_changes(next_applied, applied.source, files) -> {
+                    !fix_changes(next_applied, applied.source, files) -> {
                         if !held { break }
                         stalled = true
                     }
                     else -> {
                         count += next_applied.applied
-                        jet_cli_fix_tally(^tally, more, next_applied.fixes)
-                        jet_cli_fix_settle(^files, next_applied.texts.move())
+                        fix_tally(^tally, more, next_applied.fixes)
+                        fix_settle(^files, next_applied.texts.move())
                         applied.source = next_applied.source.move()
                         applied.deferred = next_applied.deferred
                     }
@@ -795,25 +977,25 @@ jet_cli_fix_run: fn(target: String, dry_run: Bool, all: Bool, markers: String, m
     // refused whole, with why, each named by the file it edits.
     ^rolled: ""
     loop skip in rejected {
-        rolled = "{rolled}{jet_cli_fix_named(target, scope, file, canonical, files, skip.file)}: rolled back the fix at {skip.edit.span.start}..{skip.edit.span.end} -> `{skip.edit.new_text}`: {skip.reason}\n"
+        rolled = "{rolled}{fix_named(target, scope, file, canonical, files, skip.file)}: rolled back the fix at {skip.edit.span.start}..{skip.edit.span.end} -> `{skip.edit.new_text}`: {skip.reason}\n"
     }
     loop skip in refused {
-        rolled = "{rolled}{jet_cli_fix_named(target, scope, file, canonical, files, skip.file)}: refused the fix at {skip.edit.span.start}..{skip.edit.span.end} -> `{skip.edit.new_text}`: {skip.reason}\n"
+        rolled = "{rolled}{fix_named(target, scope, file, canonical, files, skip.file)}: refused the fix at {skip.edit.span.start}..{skip.edit.span.end} -> `{skip.edit.new_text}`: {skip.reason}\n"
     }
     ^status: ""
-    if applied.source == before && !jet_cli_fix_touched(files) {
-        if parse_error == .Val(parsed) {
+    if applied.source == before && !fix_touched(files) {
+        if skipped == 0 && parse_error == .Val(parsed) {
             if json {
-                return JetDriverVerbOutput{stdout: jet_cli_fix_status_failed(target, dry_run, 0, skips, parsed.reports), stderr: "", exit_code: JET_DRIVER_EXIT_USER_ERROR}
+                return verbs.VerbOutput{stdout: fix_status_failed(target, dry_run, 0, skips, parsed.reports), stderr: "", exit_code: verbs.EXIT_USER_ERROR2}
             }
-            return JetDriverVerbOutput{stdout: "", stderr: "{rolled}{parsed.report}", exit_code: JET_DRIVER_EXIT_USER_ERROR}
+            return verbs.VerbOutput{stdout: "", stderr: "{rolled}{parsed.report}", exit_code: verbs.EXIT_USER_ERROR2}
         }
         if json {
-            return JetDriverVerbOutput{stdout: jet_cli_fix_status(target, dry_run, 0, skips, None), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+            return verbs.VerbOutput{stdout: fix_status(target, dry_run, 0, skips, None), stderr: "", exit_code: verbs.EXIT_OK2}
         }
         detail: if skipped == 0 { "" } else { " ({skipped} suggestion{if skipped == 1 { "" } else { "s" }} need review)" }
         status = "{rolled}{target}: no changes made{detail}\n"
-        return JetDriverVerbOutput{stdout: "", stderr: if quiet { "" } else { status }, exit_code: JET_DRIVER_EXIT_OK}
+        return verbs.VerbOutput{stdout: "", stderr: if quiet { "" } else { status }, exit_code: verbs.EXIT_OK2}
     }
     verb: if dry_run { "would apply" } else { "applied" }
     // A folder's line per file it fixes, then its total.
@@ -823,7 +1005,7 @@ jet_cli_fix_run: fn(target: String, dry_run: Bool, all: Bool, markers: String, m
         loop (slot, applied_here) in tally {
             if applied_here == 0 { skip }
             fixed += 1
-            rolled = "{rolled}{jet_cli_fix_named(target, scope, file, canonical, files, slot - 1)}: {verb} {applied_here} fix{if applied_here == 1 { "" } else { "es" }}\n"
+            rolled = "{rolled}{fix_named(target, scope, file, canonical, files, slot - 1)}: {verb} {applied_here} fix{if applied_here == 1 { "" } else { "es" }}\n"
         }
         total = "{total} in {fixed} file{if fixed == 1 { "" } else { "s" }}"
     }
@@ -831,14 +1013,14 @@ jet_cli_fix_run: fn(target: String, dry_run: Bool, all: Bool, markers: String, m
     if {
         dry_run -> {
             if json {
-                return JetDriverVerbOutput{stdout: jet_cli_fix_status(target, dry_run, count, skips, None), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+                return verbs.VerbOutput{stdout: fix_status(target, dry_run, count, skips, None), stderr: "", exit_code: verbs.EXIT_OK2}
             }
-            diff = jet_format_unified_diff(jet_cli_fix_named(target, scope, file, canonical, files, -1), before, applied.source)
+            diff = formatter.jet_format_unified_diff(fix_named(target, scope, file, canonical, files, -1), before, applied.source)
             loop (row, changed) in files {
                 if changed.source == .Val(edited) {
                     if changed.before == .Val(original) {
                         if edited != original {
-                            diff = "{diff}{jet_format_unified_diff(jet_cli_fix_named(target, scope, file, canonical, files, row), original, edited)}"
+                            diff = "{diff}{formatter.jet_format_unified_diff(fix_named(target, scope, file, canonical, files, row), original, edited)}"
                         }
                     }
                 }
@@ -851,27 +1033,27 @@ jet_cli_fix_run: fn(target: String, dry_run: Bool, all: Bool, markers: String, m
         else -> {
             // The receipt's renames: the first check's definition facts against
             // one check of the fixed files.
-            ^renames: [JetCLISemOp]{}
+            ^renames: [SemOp]{}
             if before_facts == .Val(old_facts) {
-                if jet_cli_fix_compile(file, applied.source, files, [String?]{})! == .Compiled(result, _) {
-                    if jet_cli_fix_result_facts(result) == .Val(new_facts) {
-                        renames = jet_cli_semantic_rename_ops(old_facts, new_facts)
+                if fix_compile(file, applied.source, files, [String?]{})! == .Compiled(result, _) {
+                    if fix_result_facts(result) == .Val(new_facts) {
+                        renames = semantic_rename_ops(old_facts, new_facts)
                     }
                 }
             }
-            ^others: [JetCLISourceChange]{}
+            ^others: [SourceChange]{}
             loop changed in files.move() {
                 if changed.source == .Val(edited) {
                     if changed.before == .Val(original) {
                         if edited != original {
-                            others.push(JetCLISourceChange{path: changed.path.move(), before: original.bytes(), after: edited.bytes()})
+                            others.push(SourceChange{path: changed.path.move(), before: original.bytes(), after: edited.bytes()})
                         }
                     }
                 }
             }
-            log: jet_cli_commit_fix(file, before.bytes(), applied.source.bytes(), ^^renames, skips, ^^others) !! return jet_cli_report_output("", "E2105", err.message, jet_cli_why("E2105"), "correct the named problem, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
+            log: commit_fix(file, before.bytes(), applied.source.bytes(), ^^renames, skips, ^^others) !! return report_output("", "E2105", err.message, why3("E2105"), "correct the named problem, then run the command again", color, verbs.EXIT_USER_ERROR2)
             if json {
-                return JetDriverVerbOutput{stdout: jet_cli_fix_status(target, dry_run, count, skips, Val(log)), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+                return verbs.VerbOutput{stdout: fix_status(target, dry_run, count, skips, Val(log)), stderr: "", exit_code: verbs.EXIT_OK2}
             }
             status = "{rolled}{total}\n"
             if skipped > 0 {
@@ -880,94 +1062,6 @@ jet_cli_fix_run: fn(target: String, dry_run: Bool, all: Bool, markers: String, m
             status = "{status}  Log: {log}\n"
         }
     }
-    JetDriverVerbOutput{stdout: diff, stderr: if quiet { "" } else { status }, exit_code: JET_DRIVER_EXIT_OK}
+    verbs.VerbOutput{stdout: diff, stderr: if quiet { "" } else { status }, exit_code: verbs.EXIT_OK2}
 }
-
-// The file `jet fix <target>` fixes: `target`, or a folder's package entry
-// (None when it has none; the front end reported that already).
-jet_cli_fix_entry: fn(target: String) -> String? {
-    if !cli_files.is_dir(target) { return Val("{target}") }
-    if jet_cli_resolve_source_path("fix", target, false, [String]{}) == {
-        .File(path, _, _) -> Val(path)
-        .Refused(_) -> None
-    }
-}
-
-// Counts each fix of `fixes` at `applied` in `tally` by the file its first
-// edit changes: at its row + 1, 0 for the fixed file.
-jet_cli_fix_tally: fn(tally: ^[Int], fixes: [JetCLIFix], applied: [Int]) {
-    loop index in applied {
-        slot: fixes[index].file + 1
-        loop tally.len() <= slot { tally.push(0) }
-        tally[slot] = tally[slot] + 1
-    }
-}
-
-// The file at `row` of the file table `files` (-1: `canonical`, the fixed
-// `file`) as `jet fix <target>` names it. For one file, `target` itself, and
-// another file beside `file` when it sits in `file`'s folder or under it,
-// else whole; for a folder, whose canonical path is `scope`, each file as
-// under `target`.
-jet_cli_fix_named: fn(target: String, scope: String, file: String, canonical: String, files: [JetCLIFixFile], row: Int) -[FS, Env]> String {
-    if row < 0 && scope == "" { return "{target}" }
-    path: if row < 0 { canonical.copy() } else { files[row].path.copy() }
-    folder: if scope == "" { (jet_cli_parent(canonical) ?? "") } else { "{scope}" }
-    if folder == "" || !path.starts_with("{folder}/") { return "{path}" }
-    rest: path.slice(folder.len() + 1, path.len())
-    written: if scope == "" { (jet_cli_parent(file) ?? "") } else { jet_cli_fix_trimmed(target) }
-    if written == "" || written == "." { return rest }
-    "{written}/{rest}"
-}
-
-// `folder` without a trailing `/`.
-jet_cli_fix_trimmed: fn(folder: String) -> String {
-    if folder.len() > 1 && folder.ends_with("/") { return folder.slice(0, folder.len() - 1) }
-    "{folder}"
-}
-
-// `jet fix --json`: one jet.status/v1 line naming the edits applied (or, on
-// a dry run, that would be) and each edit left out with its reason. A
-// needs-review suggestion such as a script's authority grant stays out until
-// `jet fix --all` or a hand edit decides it; a rolled-back fix names the
-// error it adds. `log` is the replay log of a written file.
-jet_cli_fix_status: fn(file: String, dry_run: Bool, count: Int, skips: [JetCLIFixSkip], log: String?) -> String {
-    skipped: [loop skip in skips { jet_cli_status_object(
-        [JetCLIStatusField]{
-            jet_cli_status_field("title", jet_cli_status_text(skip.title)),
-            jet_cli_status_field("reason", jet_cli_status_text(skip.reason)),
-            jet_cli_status_field("span", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("start", jet_cli_status_int(skip.edit.span.start)), jet_cli_status_field("end", jet_cli_status_int(skip.edit.span.end))})),
-            jet_cli_status_field("new_text", jet_cli_status_text(skip.edit.new_text)),
-        },
-    ) }]
-    fix: jet_cli_status_object(
-        [JetCLIStatusField]{
-            jet_cli_status_field("file", jet_cli_status_text(file)),
-            jet_cli_status_field("dry_run", jet_cli_status_bool(dry_run)),
-            jet_cli_status_field("applied", jet_cli_status_int(count)),
-            jet_cli_status_field("skipped", jet_cli_status_array(skipped)),
-            jet_cli_status_field("log", jet_cli_status_optional_text(log)),
-        },
-    )
-    "{jet_cli_status_render("fix", true, [JetCLIStatusField]{jet_cli_status_field("fix", fix)})}\n"
-}
-
-jet_cli_fix_status_failed: fn(file: String, dry_run: Bool, count: Int, skips: [JetCLIFixSkip], reports: [String]) -> String {
-    skipped: [loop skip in skips { jet_cli_status_object(
-        [JetCLIStatusField]{
-            jet_cli_status_field("title", jet_cli_status_text(skip.title)),
-            jet_cli_status_field("reason", jet_cli_status_text(skip.reason)),
-            jet_cli_status_field("span", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("start", jet_cli_status_int(skip.edit.span.start)), jet_cli_status_field("end", jet_cli_status_int(skip.edit.span.end))})),
-            jet_cli_status_field("new_text", jet_cli_status_text(skip.edit.new_text)),
-        },
-    ) }]
-    fix: jet_cli_status_object(
-        [JetCLIStatusField]{
-            jet_cli_status_field("file", jet_cli_status_text(file)),
-            jet_cli_status_field("dry_run", jet_cli_status_bool(dry_run)),
-            jet_cli_status_field("applied", jet_cli_status_int(count)),
-            jet_cli_status_field("skipped", jet_cli_status_array(skipped)),
-            jet_cli_status_field("log", jet_cli_status_optional_text(None)),
-        },
-    )
-    "{jet_cli_status_render_with_reports("fix", false, reports, [JetCLIStatusField]{jet_cli_status_field("fix", fix)})}\n"
 }

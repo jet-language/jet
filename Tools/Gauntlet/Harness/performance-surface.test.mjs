@@ -256,7 +256,7 @@ test("rejects a preflight-contaminated measurement even when point ratio wins", 
   assert.ok(validatePerformanceSurfaceReceipt(receipt).findings.some((finding) => finding.kind === "unavailable"));
 });
 
-for (const id of ["list_fill_vs_index_loop", "list_fill_repeat_vs_index_loop", "json_selected_vs_dto"]) {
+for (const id of ["list_fill_vs_index_loop", "list_fill_repeat_vs_index_loop", "json_selected_vs_dto", "list_retain_vs_filter"]) {
   test(`a ${id} receipt holds to its own manifest row`, () => {
     const spec = manifestPair(id);
     const pair = pairDefinition(spec);

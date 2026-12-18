@@ -1,33 +1,44 @@
-use jet_devserver.[core_import_insert_point, core_imports, ident_prefix, imported_core_prefix]
+use {
+    edit_test_files: core.files
+    edit_test_process: core.process
+    edit_test_sys: core.sys
+    source_model: jet_canvas.source_model
+    shared5: jet_cli.shared5
+    shared4: jet_devserver.shared4
+}
+use {
+    edit_actions: jet_devserver.edit_actions
+    schema_api: jet_devserver.schema_api
+}
 
 #Test("canvas_core_imports_preserve_module_alias_and_ignore_comments") {
-    imports: core_imports("// use fake: core.fake\nuse output: core.term // alias\nuse core.math\nrun: fn() {{}}\n")
+    imports: shared4.core_imports("// use fake: core.fake\nuse output: core.term // alias\nuse core.math\nrun: fn() {{}}\n")
     assert(imports.len() == 2)
     assert(imports[0].module_ref == "core.term")
     assert(imports[0].alias == "output")
     assert(imports[1].module_ref == "core.math")
     assert(imports[1].alias == "math")
-    assert(ident_prefix("output.trailing") == "output")
+    assert(edit_actions.ident_prefix("output.trailing") == "output")
 }
 
 #Test("canvas_core_prefix_selects_longest_existing_import") {
     src: "use base: core\nuse fs: core.files\nuse paths: core.files.path\n"
-    assert((imported_core_prefix(src, "core.files.path") ?? "") == "paths")
-    assert((imported_core_prefix(src, "core.files.path.join") ?? "") == "paths.join")
-    assert((imported_core_prefix(src, "core.files.read") ?? "") == "fs.read")
-    assert(imported_core_prefix(src, "other") == None)
+    assert((edit_actions.imported_core_prefix(src, "core.files.path") ?? "") == "paths")
+    assert((edit_actions.imported_core_prefix(src, "core.files.path.join") ?? "") == "paths.join")
+    assert((edit_actions.imported_core_prefix(src, "core.files.read") ?? "") == "fs.read")
+    assert(edit_actions.imported_core_prefix(src, "other") == None)
 }
 
 #Test("canvas_core_import_insertion_preserves_header_and_use_block") {
     header: "// heading\n\n"
     imports: "use math: core.math\nuse term: core.term\n"
-    after_block: core_import_insert_point("{header}{imports}\nrun: fn() {{}}\n")
+    after_block: edit_actions.core_import_insert_point("{header}{imports}\nrun: fn() {{}}\n")
     assert(after_block.offset == header.len() + imports.len())
     assert(after_block.joins_use_block)
-    after_header: core_import_insert_point("{header}run: fn() {{}}\n")
+    after_header: edit_actions.core_import_insert_point("{header}run: fn() {{}}\n")
     assert(after_header.offset == header.len())
     assert(!after_header.joins_use_block)
-    at_start: core_import_insert_point("run: fn() {{}}\nuse term: core.term\n")
+    at_start: edit_actions.core_import_insert_point("run: fn() {{}}\nuse term: core.term\n")
     assert(at_start.offset == 0)
     assert(!at_start.joins_use_block)
 }
@@ -36,7 +47,7 @@ use jet_devserver.[core_import_insert_point, core_imports, ident_prefix, importe
 // new import goes after the block's closing brace.
 #Test("canvas_core_imports_read_alias_rows_and_use_blocks") {
     src: "use {{\n    output: core.term // alias\n    core.math\n    // core.fake\n}}\nuse paths: core.files.path\nrun: fn() {{}}\n"
-    imports: core_imports(src)
+    imports: shared4.core_imports(src)
     assert(imports.len() == 3)
     assert(imports[0].module_ref == "core.term")
     assert(imports[0].alias == "output")
@@ -44,9 +55,58 @@ use jet_devserver.[core_import_insert_point, core_imports, ident_prefix, importe
     assert(imports[1].alias == "math")
     assert(imports[2].module_ref == "core.files.path")
     assert(imports[2].alias == "paths")
-    assert((imported_core_prefix(src, "core.files.path.join") ?? "") == "paths.join")
+    assert((edit_actions.imported_core_prefix(src, "core.files.path.join") ?? "") == "paths.join")
     block: "use {{\n    m: core.math\n    term: core.term\n}}\n"
-    insert: core_import_insert_point("{block}\nrun: fn() {{}}\n")
+    insert: edit_actions.core_import_insert_point("{block}\nrun: fn() {{}}\n")
     assert(insert.offset == block.len())
     assert(insert.joins_use_block)
+}
+
+#Test("apply_transaction_json_preserves_edit_protocol_and_validates_top_level_json") {
+    assert_eq(shared4.EDIT_SCHEMA_VERSION, 1)
+    root: edit_test_files.join(edit_test_sys.temp_dir(), "jet-canvas-edit-tx-{edit_test_process.current_pid()}")
+    edit_test_files.remove_all(root).drop("a stale test root may be absent")
+    edit_test_files.create_dir_all(root) !! panic("create {root}")
+    entry: edit_test_files.join(root, "main.jet")
+    src: "run: fn() {{}}\n"
+    edit_test_files.write(entry, src) !! panic("write {entry}")
+    rev: source_model.source_revision(src)
+
+    noop: schema_api.apply_transaction_json(shared5.JetCLILSPChecker{}, entry, "{{\"schema_version\":1,\"op\":\"noop\",\"revision\":\"{rev}\"}}") !! panic("noop must succeed: {err:Debug}")
+    assert(noop.contains("\"action\":\"canvas.edit\""), "expected canvas.edit action: {noop}")
+    assert(noop.contains("\"ok\":true"), "expected ok:true: {noop}")
+    assert(noop.contains("\"protocol\":\"jet.canvas.edit\""), "expected jet.canvas.edit protocol: {noop}")
+    assert(noop.contains("\"schema_version\":1"), "expected schema_version 1: {noop}")
+    assert(noop.contains("\"changed\":false"), "expected changed:false: {noop}")
+
+    ^bad_json: ""
+    if schema_api.apply_transaction_json(shared5.JetCLILSPChecker{}, entry, "{{not json") == .Err(failure) {
+        bad_json = failure.message.copy()
+    }
+    assert(bad_json.contains("\"kind\":\"bad_request\""), "invalid JSON must be refused as bad_request: {bad_json}")
+
+    ^conflict: ""
+    if schema_api.apply_transaction_json(shared5.JetCLILSPChecker{}, entry, "{{\"schema_version\":1,\"op\":\"noop\",\"revision\":\"stale\"}}") == .Err(failure) {
+        conflict = failure.message.copy()
+    }
+    assert(conflict.contains("\"kind\":\"conflict\""), "stale revision must conflict: {conflict}")
+    assert(conflict.contains("\"current_revision\":\"{rev}\""), "conflict must name current revision: {conflict}")
+
+    ^bad_schema: ""
+    if schema_api.apply_transaction_json(shared5.JetCLILSPChecker{}, entry, "{{\"schema_version\":2,\"op\":\"noop\",\"revision\":\"{rev}\"}}") == .Err(failure) {
+        bad_schema = failure.message.copy()
+    }
+    assert(bad_schema.contains("\"kind\":\"schema\""), "schema_version 2 must be refused: {bad_schema}")
+
+    ^unknown_op: ""
+    if schema_api.apply_transaction_json(shared5.JetCLILSPChecker{}, entry, "{{\"schema_version\":1,\"op\":\"unknown_op\",\"revision\":\"{rev}\"}}") == .Err(failure) {
+        unknown_op = failure.message.copy()
+    }
+    assert(unknown_op.contains("\"kind\":\"unsupported\""), "unknown op must be refused: {unknown_op}")
+
+    // A nested `"source_id"` inside a string value must not trigger source_id routing.
+    nested_ok: schema_api.apply_transaction_json(shared5.JetCLILSPChecker{}, entry, "{{\"schema_version\":1,\"op\":\"noop\",\"revision\":\"{rev}\",\"note\":\"\\\"source_id\\\":\\\"missing.jet\\\"\"}}") !! panic("nested source_id must not trigger not_found: {err:Debug}")
+    assert(nested_ok.contains("\"changed\":false"), "expected noop success: {nested_ok}")
+
+    edit_test_files.remove_all(root).drop("test root cleanup")
 }

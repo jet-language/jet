@@ -32,7 +32,7 @@ platform cache miss is E1251. Under `--offline` or CI, an unlocked channel is
 E1250. `jet self toolchain` reports the selected pin and lock facts, while
 `jet self update` updates a signed toolchain installation. `jet init` writes a
 pin for the running channel when creating a package. This compiler pin is
-separate from the native build toolchain used to compile an `extern rust`
+separate from the native build toolchain used to compile a `#Import rust`
 bridge crate.
 
 Source references may carry `#latest`, `#main`, or a major-series selector such
@@ -212,14 +212,12 @@ A `--locked` build refuses a Core other than the locked one with E1365.
 `jet inspect structure --core` names the Core package (`Package: core 0.0.1
 (<bundle>, <digest>)`; `core.package` in `--json`).
 
-## Sandboxed WASM packages
+## Sandbox packages
 
-A sandbox is an isolated `wasm32` Component Model module. A native host loads
+A sandbox package compiles to an isolated `wasm32` Component Model module. A native host loads
 and calls it across the Component boundary; the sandbox does not require a
-`#Unsafe` gate. This application-sandbox world is distinct from PATH helpers
-and from the compiler-extension world. The compiler does not build sandbox
-Components: `jet build` has no sandbox target, and a host loads a Component
-that was built ahead of time.
+`#Raw` gate. This application-sandbox world is distinct from PATH helpers
+and from the compiler-extension world.
 
 ```jet
 // package.jet
@@ -235,7 +233,7 @@ scale: fn(a: Float, b: Float) -> Float {
 ```
 
 A sandbox's WIT world lists the entry file's top-level functions. A host uses a
-typed plugin handle:
+typed plugin handle and releases it explicitly with `close(handle)` (or on scope exit):
 
 ```jet ignore
 use plugin: core.plugin
@@ -245,6 +243,7 @@ run: fn() {
     mathkit: plugin.load("mathkit.wasm", policy)
     area: mathkit.scale(6.0, 7.0) !! panic("scale failed")
     print("scale(6, 7) = {area}")
+    close(mathkit)
 }
 ```
 
@@ -259,9 +258,9 @@ tuple `{part0: Int, part1: Int}`, the member `partN` holding the field at
 position N. A
 sandbox export must return a value; fixed widths, maps, tuple parameters,
 unions, handles, and generic applications do not cross the Component boundary.
-The `packages/sandbox_mathkit` golden exercises `Bool` results and UTF-8 text
-round trips, including a non-ASCII name; every named export the host uses comes
-from the guest Component it loads.
+The `Examples/Modules/Packages/SandboxMathKit` golden exercises `Bool` results, UTF-8 text
+round trips including a non-ASCII name, `close(mathkit)`, reload, and close after failure;
+every named export the host uses comes from the guest Component it loads.
 
 The path is a literal. The compiler reads a relative path under the package
 root, takes the guest's interface from that Component on every compile, and
@@ -278,7 +277,7 @@ on every tier. The loading package is the entry package whose root the
 artifact path is read under; a package with no `needs` loads only import-free
 components. Unknown, wrong-shape, or missing imports fail closed before guest
 code runs too. A guest with no declared imports has an explicit empty
-capability set, never an ambient fallback. The host runs only `FS.Read`
+authority set, never an ambient fallback. The host runs only `FS.Read`
 imports (`read`, which returns a file's Text): an import whose right the
 authority admits but the host has no adapter for, such as a `connect` that
 would resolve a name, fails the load as `Guest` with export `load` before
@@ -287,7 +286,7 @@ the same typed decision at the call edge and retain resource scope: a `read`
 opens only below a granted `FS.Read` root, never follows a symlink, does not
 wait on a named pipe or device, and reads only a regular file. Failure is a
 clean `Err`, not a host crash. Guest-local `Mem` effects support Component text
-ABI values but do not grant host capabilities.
+ABI values but do not grant host authority.
 The narrowed authority crosses the host boundary as its wire text (the sorted
 rights, one per line). The compiler inserts that conversion once at the
 `plugin.load` call; no source, Core source included, may name it (E0510).
@@ -297,7 +296,11 @@ The `PluginFault` retains the export, message, and bounded guest frames, each a
 `PluginFrame { function, component, offset }`; a propagated failure retains the
 host call line through the ordinary failure journey. Loading a
 malformed Component does not stop the host: its first call reports `Guest` with
-export `load` and no frames.
+export `load` and no frames. A failure in the host itself, such as a linear
+memory it cannot reserve, reports `Defect`, through the first call with export
+`load` when the load fails. `"{error}"` is the cause's caller-safe sentence and
+`"{error:Debug}"` carries the fault. No cause is transient: retrying the same
+call does not clear it.
 
 Every call runs under budgets, and running past one fails as
 `Budget(limit, fault)`. The optional `limits:` label of `plugin.load` sets
@@ -351,7 +354,7 @@ Because foreign C callers may enter from any thread without Jet's structured
 task ownership, an `#Export(c)` function (**E3219**) or foreign C callback
 lambda (**E3203**) cannot directly or transitively read or write an ordinary
 mutable module global. Share cross-thread state across the C boundary through a
-`Shared{…}` holder, or use a raw word whose every write sits inside `#Unsafe`.
+`Shared{…}` holder, or use a raw word whose every write sits inside `#Raw`.
 
 An executable is a native artifact too: it exports its `#Export(c)` functions
 as `jet build --lib` does. Every native artifact links the program entry and the Jet
@@ -362,11 +365,11 @@ run queue) may take a runtime symbol.
 
 `jet build --lib` emits a linkable native static or shared library and a C
 header. It needs no Component runtime, but the native artifact is trusted code:
-the C host owns its ABI and capabilities. Text results are released with the
+the C host owns its ABI and authority. Text results are released with the
 generated `jet_text_free` function.
 
 A sandbox host supplies a Component runtime; the guest has no ambient Jet
-authority, and future host capabilities must be explicit WIT imports. The
+authority, and future host rights must be explicit WIT imports. The
 native and Component artifacts therefore offer different trust and runtime
 guarantees.
 
@@ -384,11 +387,15 @@ the build path.
 
 Build code registers typed values. Targets include
 `b.add_executable`, `b.add_library`, `b.add_test`, `b.add_asset_bundle`,
-`b.add_doc`, `b.add_install`, `b.add_package`, and `b.add_publish`. Each returns
+`b.add_doc`, `b.add_install`, `b.add_package`, and `b.add_publish`. Each takes
+a name and its sources; the steps it waits on, the targets it links, its
+probes, toolchain and signing identity may be left out, and each left out is
+empty (`b.add_executable("app", ["main.jet"])`). Each returns
 a `BuildTarget`. `b.plan()` or `b.plan(default)` hands one
 canonical graph to scheduling, caching, execution, queries, and LSP.
-`b.toolchain(name, target_triple)` records target identity. `b.probe` supports
-`find_program`, `find_folder`, `pkg_config`, and `header` probes.
+`b.toolchain(name, target_triple)` records target identity. `b.probe(name,
+kind, value)` takes a `BuildProbeKind` of `core.build`: `.FindProgram`,
+`.FindFolder`, `.PkgConfig`, `.Header` or `.CompileCheck`.
 `b.args()` returns the words after `--` on the command line as a `[String]`
 (`jet build -- release-notes` gives `["release-notes"]`; no `--` gives
 `[]`), so a build entry can choose its default target or options from them.
@@ -431,7 +438,9 @@ dependency's function is rewritten only after the root writes
 fails the build (E3514). The consent names the dependency the build loads at
 its locked version, and the rewrite changes only this build's copy of it.
 
-`b.run(name, tool, caps)` declares one step and returns its `BuildStepHandle`.
+`b.run(name, tool, effects)` declares one step and returns its
+`BuildStepHandle`; its effects are cases of `core.compiler.lang`'s `Effect`
+(`[.Exec, .FS]`), so a misspelt effect fails where it is written.
 The tool is a `BuildFile`. `b.found(probe)` is the program a `find_program`
 probe finds, and a step's `.output(path)` is a file that step makes, so one
 step can build the tool the next one runs. `b.host(target)` is the executable
@@ -473,7 +482,8 @@ package's file without reaching outside its own folder. Example:
 A step is also a plain value. `build.action(name, run:, inputs:, outputs:,
 allow:)` of `core.build` makes a `BuildAction`: the command `run` runs, the
 files it reads and the files it makes, and the effects it may use, as cases
-of `core.compiler.lang`'s `Effect` (`allow: [.Exec]`). Making one runs
+of `core.compiler.lang`'s `Effect` (`allow: [.Exec]`). Every option after the
+name is written by its label, and one left out is empty. Making one runs
 nothing; a function returns one for Jet to run, as a link or post-link hook
 does (`link` and `post_link` in Output places, link inputs and targets).
 `b.action(step)` declares the step a `BuildAction` describes and returns its
@@ -481,8 +491,10 @@ does (`link` and `post_link` in Output places, link inputs and targets).
 program is found as a `find_program` probe of the same name finds it, its
 other words are the step's arguments, each input is a file it reads and
 each output one it makes, and `allow` are its effects. A link or post-link
-hook's action is declared the same way. Example:
-[`Tests/Cases/BuildEntry/build_action_declares_a_step.case`](../../../Tests/Cases/BuildEntry/build_action_declares_a_step.case).
+hook's action is declared the same way. Examples:
+[`Tests/Cases/BuildEntry/build_action_declares_a_step.case`](../../../Tests/Cases/BuildEntry/build_action_declares_a_step.case)
+and
+[`Tests/Cases/Build/action_labelled_options.case`](../../../Tests/Cases/Build/action_labelled_options.case).
 
 A step can also read a whole folder. `b.folder(path)` is the folder at `path`
 in the build's package (`.` is the package itself), `.folder(path)` on
@@ -500,7 +512,7 @@ Example:
 [`Tests/Cases/BuildEntry/run_steps_read_a_folder.case`](../../../Tests/Cases/BuildEntry/run_steps_read_a_folder.case).
 
 A `find_folder` probe finds a folder on the machine:
-`b.probe("musl", "find_folder", "libc.a")` looks for the file `libc.a` in
+`b.probe("musl", .FindFolder, "libc.a")` looks for the file `libc.a` in
 each absolute LIBRARY_PATH entry, then `/usr/local/lib`, `/usr/lib`, `/lib`,
 `/usr/lib/musl/lib` and `/usr/local/musl/lib`, and chooses the first folder
 where it fits. Any file fits, except that a `libc.a` fits only when it is
@@ -579,10 +591,10 @@ a generator built and run in one build, whose output another target compiles:
 [`Tests/Cases/BuildEntry/run_steps_run_a_host_tool.case`](../../../Tests/Cases/BuildEntry/run_steps_run_a_host_tool.case).
 
 A target's sources are package-relative paths, and the first is its entry.
-Every source a target lists is part of it: the others share the entry's
-namespace, as the modules `b.generate` produces do, so
-`b.add_executable("app", ["main.jet", "helper.jet"], [])` lets `main.jet` call
-what `helper.jet` declares by name. Before any action runs or the lock is
+Listing a source makes it part of the target, not part of the entry's scope.
+For `b.add_executable("app", ["main.jet", "helper.jet"], [])`, `main.jet`
+can write `use helper` and call `helper.answer()`. Generated files from
+`b.generate` are modules too. Before any action runs or the lock is
 written, `jet build` refuses a selected target that lists a source which is
 neither a file, a generated module, nor an output a build action declares
 (E2105). An action's output is the action's to produce: the target compiles
@@ -591,9 +603,9 @@ it after the graph runs.
 ```jet
 build: fn(b: Build) -[Exec, FS]> Err! {
     #Impure("run declared toolchain probe and step") {
-        shell: b.probe("shell", "find_program", "sh")!
+        shell: b.probe("shell", .FindProgram, "sh")!
         native: b.toolchain("native", "x86_64-linux")!
-        stamp: b.run("stamp", b.found(shell), ["Exec", "FS"])!
+        stamp: b.run("stamp", b.found(shell), [.Exec, .FS])!
         stamp.arg("-c")
         stamp.arg("cp assets/version.txt build/version.txt")
         stamp.reads("assets/version.txt")
@@ -942,3 +954,234 @@ drift is E3512 and action outputs roll back. `jet inspect graph`, `jet inspect
 query build`, and `jet inspect explain-build` expose the same typed graph and
 cache provenance without running actions. LSP checking uses the same root
 signature and static graph facts.
+
+## Composable environments, overlays, and vaults
+
+These Jetpack deployment, adapter, overlay, service, and vault mechanics
+build on the `module` contribution syntax in
+[the language specification](../spec.md#composable-configuration-modules).
+
+### Images and package adapters
+
+An `image.<name>:` contribution describes a Jetpack OCI image. `from: env.<name>`
+projects a typed environment into the image. Image records may carry `services`,
+`target`, `user`, `entrypoint`, `health`, `expose`, `env_vars`, `files`, and
+`base`. `files` explicitly layers project-relative non-secret paths; managed
+environment files and dotenv inputs are omitted.
+
+An environment package list may contain `Pkg.adapt(name:, source:, deps:,
+recipe:)`. Dependencies are realized first, and only their verified executable
+members are available to a `Recipe.build` `.exec` step. `Recipe.copy()`,
+`Recipe.prebuilt(bin:, as:)`, and finite `Recipe.build` steps (`.fetch`,
+`.exec`, `.install`, and `.install_tree`) produce ordinary hangar packages
+through the same store and lock path as other packages. `jetpack add <ref>
+--adapt` writes a draft adapter and does not execute upstream code.
+
+Direct providers verify their source and closure before projection. For example,
+the LuaRocks reference has the exact `<name>@luarocks#version=<version>` shape;
+source SHA-256 values, dependency closure, and the qualified reference are
+recorded in `.jet/lock`. Mutable refs, unsupported native-build metadata,
+cycles, unsafe archive paths, source drift, and cache tampering fail closed.
+Offline reuse verifies sealed Hangar output without contacting the repository.
+Every provider whose metadata Jetpack federates is also a `@source` word. A
+direct root without a native realization path, such as `@maven` or
+`@homebrew`, fails closed instead of falling through to Nix.
+
+Core and adapted packages can be realized without an installed Nix executable.
+A reference without a pinned compatibility output reports **E1272**; foreign
+flake projection uses the bounded native evaluator and reports **E1256** for
+unsupported expressions. Package search and information commands read local
+`.jet/discovery/index.jsonl`, provider fixtures, and Hangar metadata only;
+they do not fetch. `jet env info [--env <name>] [--preset <name>] [--json]` is a
+read-only report of one selected environment plan: package references, typed
+service facts, jobs and checks, variables with source labels, managed files,
+and integrations. It does not realize, start, or apply anything.
+`jet env fetch-toolchain` downloads this jet's C toolchain pack into the Hangar
+ahead of the first `jet cc`, so later C builds work offline
+([`Reference/cc-driver.md`](cc-driver.md)).
+
+The selected environment facts are also available through the existing LSP
+resource bridge as `jet://environment` via `resources/list` and
+`resources/read`; the bridge remains read-only and does not enter the lifecycle.
+
+### Workspace overlays
+
+`workspace.jet` may carry reviewed overlay policy inside `workspace: module`.
+An `overlay <name> { ... }` records provider and channel swaps, package-local
+source/version/flag/patch changes, and `allowUnfree` decisions. For example,
+`Provider.nixpkgs(channel: "plasma-beta")` selects a provider channel and
+`package("foo").patches += [patch("patches/foo.patch")]` records a deterministic
+source patch. Workspace-wide unfree review uses `policy.allowUnfree`.
+`jetpack override draft <ref> --patch <file>` writes source policy only; it
+does not create hidden state. Patch application is deterministic unified-diff
+application. `jetpack explain package-overlay:<overlay>:<package>` reports the
+provider, channel, policy fingerprint, and update command from that source
+policy.
+
+### Explanations, provenance, and offline operation
+
+Recipe failures retain per-step logs and scratch in Hangar-managed storage.
+`jet logs <pkg>` and `--shell-on-fail` identify the failure surface.
+`jet explain <ref>` reports store identity, provider facts, dependency and
+closure edges, liveness roots, and rebuild checks. The causal forms
+`jet explain why-depends|what-depends|closure|why-live|rebuild <ref>` select
+one view, and `jet explain <ref> --json` emits the stable `jet.report/v4`
+projection. `jet inspect provenance` reads the one lock-backed provenance
+record for each dependency and shows integrity, transparency, publisher, and
+build-attestation facts; present evidence is labeled `verified` or `recorded`.
+
+Mutation output plans before applying. `-y` and `--yes` are equivalent; a
+non-interactive mutation without either prints the plan and makes no change.
+The plan rows use `+`, `-`, and `~` in colored and plain output.
+One-shot Jetpack commands are user-owned and coordinate with file locks; they
+do not require a resident daemon, a root-owned Hangar, or a privileged helper.
+Linux recipe execution uses the Bubblewrap boundary and refuses an executable
+action with **L0205** when that backend is unavailable; requiring the backend
+through configuration reports **E1275** before launch.
+
+`jet trust list`, `jet trust explain [<grant>]`, `jet trust grant <grant>
+[--scope user|repo]`, and `jet trust revoke <grant>` operate on package, build,
+environment, service, image, and fleet authority grants. Trust decisions
+are `allow`, `prompt`, or `deny`; provenance requirements are `none`, `logged`,
+or `attested`. The grant store accepts the existing `hash:` and `pattern:`
+records. A `package.jet` authority policy may set `authority.trust`
+defaults and per-profile, service, provider, and `require` decisions. An absent
+`require` means `none`; unknown authority fields are manifest errors.
+Lock-backed provenance reports integrity, transparency, publisher, and
+build-attestation facts; present evidence is labeled `verified` or `recorded`,
+and integrity failures remain **E1204**. Lints warn by default, while
+`package.jet` policy can deny named lints and produce **E1293**; a tidy error
+(an unused local, an unreachable arm) never stops `jet run`, `jet dev` or
+`jet test`, and fails `jet check` and `jet build`. An unused import (L0103),
+an unused private function (L0104) and the other cleanup, style and cost lints
+(../diagnostics.md) are warnings that `jet fix` prunes where a Safe edit
+exists and that `--deny-warnings` refuses; a `--release` build keeps them
+advisory. Host policy can narrow but not widen that rule.
+
+Once a package is realized, realize-class operations can reuse it with
+`--offline`. Network-class operations reject `--offline`; a missing local
+object reports **E1276** rather than fetching.
+
+### Services, secrets, and vault keys
+
+An environment may declare project-local development services:
+
+```jet
+services: {
+    database: { enable: true },
+}
+```
+
+They are managed with `jetpack services up`, `down`, `health`, `logs`, and
+`wait`. They are project-local processes, not system services.
+
+A `secrets` map contains secret metadata or a read-time composition. The
+compiler checks declaration types, duplicate names, environment labels,
+policy/generator shapes, placeholders, input names, and composition cycles. A
+known profile checks allowed environments; a dynamic profile defers that check
+to activation. A missing required entry reports **E1263** with its name and
+environment. Compositions resolve on each `core.crypto.vault.get` read and
+derive the result in memory. Plans, diagnostics, logs, fixtures, snapshots,
+and audit events contain names and sorted input names, never secret values.
+
+`core.crypto.vault` persists `SigningKey` and `X25519SecretKey` behind immutable
+`KeyRef<T>` handles. Reads, preparation, authorization, and commits require
+`Secret`. Mutation is a compare-and-swap sequence: prepare a five-minute,
+move-only `MutationPlan<T>`, authorize its exact native preview into a one-use
+`VaultWrite<T>`, then consume the write and plan in order. Rotation creates a
+new generation and retires the previous active generation; an exact retired
+reference still loads, while a revoked reference fails before key bytes are
+copied.
+
+String secrets and typed keys share the age-encrypted `.jet/secrets.age`
+artifact but use separate namespaces. Its authenticated plaintext is the
+bounded `JVLT` version-2 format. The canonical `JVKW` version-1 envelope is the
+portable backup format: recipient mode wraps an independent backup key for
+1–16 sorted X25519 recipients, while passphrase mode uses fixed Argon2id
+parameters. Both modes authenticate source repository, name, generation, record
+hash, and concrete key type. Import decrypts into a short-lived
+`WrappedImportPlan<T>` and then reuses native authorization and compare-and-swap
+commit; same-origin imports are idempotent and revoked origins cannot reactivate.
+Secret-dependent open failures collapse to `KeyWrapError.OpenFailed`. Raw
+32-byte import is available only in an audited `#Raw` region. Headless
+mutation requires `jet trust grant vault.write:<repository_uuid>`; source,
+workspace, environment, DAP, and stdin are not write authority.
+
+
+## Inline package context
+
+A single-entry `.jet` file may carry package context in one leading `package`
+block:
+
+```jet
+package: {
+    name: "inline-demo"
+    version: "0.1.0"
+}
+
+helper: fn() -> String {
+    "same package"
+}
+
+run: fn() {
+    print(helper())
+}
+```
+
+The block is structural context, not a second Package grammar. The loader
+extracts its body bytes and spans and passes the body to the same
+`PackageFacts` parser used for `package.jet`. The ordinary parser, formatter,
+and LSP mask only those bytes, preserving offsets; they do not reimplement
+Package fields. `priv(package) module` keeps package-scoped privacy.
+
+Only one inline block may appear, and it must precede every other top-level
+declaration. A byte-zero `#!/...` launch header may precede it. An
+unbalanced block is E1362, a non-leading block is E1360, and a duplicate is
+E1361. A balanced block's field errors are the diagnostics `package.jet`
+reports for the same body (an `authority:` field error is E1221 at the
+carrier file), never a generic wrapper. Coexistence with a project
+`package.jet` is E1363. The file otherwise
+has normal single-file package context and does not create a synthetic
+manifest.
+
+## Inline script dependencies
+
+A manifest-less `.jet` script may begin with an inline dependency:
+
+```jet ignore
+// stats.jet
+use textkit#1.4
+
+run: fn() {
+    print(textkit.wrap(input.join("\n"), width: 72))
+}
+```
+
+`pkg#version` is the `#` directive-plane selector. The selector is dotted
+numeric text such as `1.4` or `1.4.2`, not an operator range, and applies only
+to a single-segment package name. `core.files#1.0` is not a package dependency.
+
+`jet run stats.jet` collects inline references from the entry file and resolves
+them into the module search from a matching copy under
+`.jet/inline-deps/<name>/<version>/` or the documented fixture override, and
+last from the toolchain's first-party battery of that name
+(`Jetpack/Provider/Batteries/<name>`), when its package.jet declares a
+version the selector matches, as a version dependency in package.jet resolves.
+A loose file therefore uses a battery with `use web#0.1.0`. On
+its first run, a reference to a package no local copy knows is fetched through
+the configured package registry on the same path as `jet fetch --lock`: the
+artifact is verified, ingested into the Hangar, copied to
+`.jet/inline-deps/<name>/<version>/` and locked in `stats.jet.lock`, with no
+`jet add` step. Later runs resolve from that copy offline. A local package
+stays authoritative: when it has no matching version, the registry is not
+asked. Resolution never executes dependency code. A reference that still
+doesn't resolve, or one `jet check` or `jet build` meets without a local copy,
+is E1253.
+
+An exact `major.minor.patch` selector is pinned. A looser selector such as
+`1.4` is accepted but emits L0203 until
+`jet fetch --lock stats.jet` writes `stats.jet.lock`. The sidecar records the
+script content hash, resolved versions, and content hashes; editing the script
+makes the lock stale. `jet init stats.jet` lifts inline references into the
+manifest's `deps` block without discarding their declarations.
+

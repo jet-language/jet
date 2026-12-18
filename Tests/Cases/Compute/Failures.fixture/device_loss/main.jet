@@ -1,0 +1,43 @@
+use compute: core.compute
+
+// A device that is lost mid-launch reports ComputeError.Device, and one
+// that answers other than the CPU oracle is refused the same way: neither
+// result reaches the caller.
+Lost: struct {
+    impl compute.Accelerator {
+        name: fn(self) -> String { "Lost" }
+
+        kind: fn(self) -> String { "test" }
+
+        caps: fn(self) -> [String] { [String]{compute.KERNEL_IR, "add"} }
+
+        launch: fn(self, _kernel: String, _buffers: [[Float]], _shapes: [[Int]]) -[GPU]> [Float] compute.ComputeError! {
+            Err(compute.ComputeError.Device)
+        }
+    }
+}
+
+Drifting: struct {
+    impl compute.Accelerator {
+        name: fn(self) -> String { "Drifting" }
+
+        kind: fn(self) -> String { "test" }
+
+        caps: fn(self) -> [String] { [String]{compute.KERNEL_IR, "add"} }
+
+        launch: fn(self, _kernel: String, buffers: [[Float]], _shapes: [[Int]]) -[GPU]> [Float] compute.ComputeError! {
+            Ok([loop (index, x) in buffers[0] { x + buffers[1][index] + 1.0 }])
+        }
+    }
+}
+
+run: fn() {
+    a: compute.from_list([1.0, 2.0]) !! panic("a")
+    b: compute.from_list([3.0, 4.0]) !! panic("b")
+    lost: compute.launch(Lost{}, "add", [a.copy(), b.copy()]) !! {
+        print("lost:{err == .Device} {err:Debug}")
+        drifted: compute.launch(Drifting{}, "add", [a, b]) !! return print("drifting:{err == .Device} {err:Debug}")
+        return print("fabricated:{compute.to_list(drifted)}")
+    }
+    print("fabricated:{compute.to_list(lost)}")
+}

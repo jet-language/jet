@@ -1,0 +1,42 @@
+// `#Policy` scopes form one outer-to-inner tightening ladder: a policy set on
+// a function can be tightened on a block inside it and tightened on a single
+// statement (a one-statement block scope), while statements outside those
+// inner scopes keep the function's outer policy.
+
+#Policy(checks: .Allow)
+score_window: fn(xs: [Int], pick: Int, base: U8) -> Int {
+    // Function scope (`checks: .Allow`): unproved index keeps its bounds check.
+    picked: xs[pick]
+    print("function scope picked: {picked}")
+
+    // Block scope tightens to `checks: .Forbid`: every bounds check inside
+    // the loop is proved away by `0..<xs.len()`.
+    ^window_sum: 0
+    #Policy(checks: .Forbid) {
+        loop i in 0..<xs.len() {
+            window_sum += xs[i]
+        }
+        // Single statement inside the block further tightens with `explicit_units`.
+        #Policy(explicit_units) window_sum += 1
+    }
+    print("block scope sum: {window_sum}")
+
+    // Statement scope tightens one statement directly inside the `.Allow`
+    // function to `checks: .Forbid`: the statement is a one-statement block
+    // scope, and code after it returns to the function's `.Allow` scope.
+    ^bumped: base
+    if base < U8{200} {
+        #Policy(checks: .Forbid) bumped = base + U8{5}
+    }
+    print("statement scope bumped: {bumped}")
+
+    // Back in function scope (`checks: .Allow`) after the tightened statement.
+    tail: xs[pick]
+    picked + window_sum + Int{bumped} + tail
+}
+
+run: fn() {
+    values: [Int]{10, 20, 30}
+    total: score_window(values, 1, U8{40})
+    print("total: {total}")
+}

@@ -16,11 +16,11 @@
 //   step, not the placeholder;
 // - a row offers a structured edit or a typed no-fix reason, exactly one.
 // The laws over the codes (a code's letter, the safety ranges) are the guard
-// Tests/Guards/DiagnosticRegistry/code_laws.jet's.
+// Tests/Guards/CompilerGuards/DiagnosticRegistry/code_laws.jet's.
+
+use build_time
 
 DIAGNOSTIC_SOURCE_PATH: "Compiler/Prelude/Diagnostics.jet"
-
-DIAGNOSTIC_ROWS: #run diagnostic_source_rows(embed_file("toolchain:Compiler/Prelude/Diagnostics.jet"))
 
 // One `name: value` constant or one text literal as written, and its line.
 DiagnosticSourceEntry: struct {
@@ -42,7 +42,7 @@ DiagnosticSourceType: struct {
 // line, and its safety class (`Soundness`, `Opinion`, or "" when it states
 // none), reason and expert path as a reader sees them.
 DiagnosticSourceRow: struct {
-    row: DiagnosticRegistryRow,
+    row: common.DiagnosticRegistryRow,
     line: Int,
     safety_class: String,
     safety_reason: String,
@@ -62,12 +62,12 @@ DiagnosticSourceValue: struct {
 }
 
 // The rows of `source`; a broken rule stops the build naming each one.
-diagnostic_source_rows: fn(source: String) -> [DiagnosticRegistryRow] {
+diagnostic_source_rows: fn(source: String) -> [common.DiagnosticRegistryRow] {
     read: diagnostic_source_read(source)
     if read.problems.len() > 0 {
-        build_time_refused("{read.problems.len()} diagnostic source problem(s):\n{read.problems.join("\n")}")
+        build_time.time_refused("{read.problems.len()} diagnostic source problem(s):\n{read.problems.join("\n")}")
     }
-    [loop found in read.rows { found.row }]
+    [loop found in read.rows { found.row.copy() }]
 }
 
 // Every row of `source`, the text of Compiler/Prelude/Diagnostics.jet, and
@@ -86,7 +86,7 @@ diagnostic_source_read: fn(source: String) -> DiagnosticSourceRead {
             problems.push("{DIAGNOSTIC_SOURCE_PATH}:{written.line}: {written.name}: code `{found.row.code}` is used twice")
             skip
         }
-        codes.push(found.row.code)
+        codes.push(found.row.code.copy())
         rows.push(found)
     }
     DiagnosticSourceRead{rows: rows, problems: problems}
@@ -245,11 +245,14 @@ diagnostic_source_literal_body: fn(text: String) -> String? {
     ^index: 1
     loop index < bytes.len() - 1 {
         byte: Int{bytes[index]}
-        if byte == 92 {
-            index += 2
-            skip
+        if byte == {
+            92 -> {
+                index += 2
+                skip
+            }
+            34 -> return None
+            else -> {}
         }
-        if byte == 34 { return None }
         index += 1
     }
     if index != bytes.len() - 1 { return None }
@@ -268,11 +271,11 @@ diagnostic_source_value: fn(body: String, fields: [String]?) -> DiagnosticSource
         byte: Int{bytes[index]}
         next: if index + 1 < bytes.len() { Int{bytes[index + 1]} } else { -1 }
         if byte == 92 {
-            if {
-                next == 34 || next == 92 -> out.push(bytes[index + 1])
-                next == 110 -> out.push(U8{10})
-                next == 116 -> out.push(U8{9})
-                next == 114 -> out.push(U8{13})
+            if next == {
+                34 | 92 -> out.push(bytes[index + 1])
+                110 -> out.push(U8{10})
+                116 -> out.push(U8{9})
+                114 -> out.push(U8{13})
                 else -> return DiagnosticSourceValue{value: "", problem: "a backslash escape other than `\\\"`, `\\\\`, `\\n`, `\\t` or `\\r`"}
             }
             index += 2
@@ -359,6 +362,7 @@ diagnostic_source_tier: fn(name: String) -> DiagnosticTier? {
         "Error" -> Val(DiagnosticTier.Error)
         "Tidy" -> Val(DiagnosticTier.Tidy)
         "Report" -> Val(DiagnosticTier.Report)
+        "OptIn" -> Val(DiagnosticTier.OptIn)
         else -> None
     }
 }
@@ -394,15 +398,15 @@ diagnostic_source_no_fix_kind: fn(name: String) -> DiagnosticNoFix? {
 }
 
 // A fix with no payload, by its case.
-diagnostic_source_plain_fix: fn(name: String) -> DiagnosticRegistryFix? {
+diagnostic_source_plain_fix: fn(name: String) -> common.DiagnosticRegistryFix? {
     if name == {
-        "SourceEdit" -> Val(DiagnosticRegistryFix.SourceEdit)
-        "SuggestedSourceEdit" -> Val(DiagnosticRegistryFix.SuggestedSourceEdit)
-        "CryptoMisuse" -> Val(DiagnosticRegistryFix.CryptoMisuse)
-        "GeneratedMarkerGroup" -> Val(DiagnosticRegistryFix.GeneratedMarkerGroup)
-        "GeneratedMissingArms" -> Val(DiagnosticRegistryFix.GeneratedMissingArms)
-        "GeneratedScriptRun" -> Val(DiagnosticRegistryFix.GeneratedScriptRun)
-        "GeneratedRedundantTailReturn" -> Val(DiagnosticRegistryFix.GeneratedRedundantTailReturn)
+        "SourceEdit" -> Val(common.DiagnosticRegistryFix.SourceEdit)
+        "SuggestedSourceEdit" -> Val(common.DiagnosticRegistryFix.SuggestedSourceEdit)
+        "CryptoMisuse" -> Val(common.DiagnosticRegistryFix.CryptoMisuse)
+        "GeneratedMarkerGroup" -> Val(common.DiagnosticRegistryFix.GeneratedMarkerGroup)
+        "GeneratedMissingArms" -> Val(common.DiagnosticRegistryFix.GeneratedMissingArms)
+        "GeneratedScriptRun" -> Val(common.DiagnosticRegistryFix.GeneratedScriptRun)
+        "GeneratedRedundantTailReturn" -> Val(common.DiagnosticRegistryFix.GeneratedRedundantTailReturn)
         else -> None
     }
 }
@@ -413,7 +417,7 @@ diagnostic_source_string: fn(written: DiagnosticSourceType, name: String, fallba
     found: diagnostic_source_entry(written.constants, name) ?? return Val(fallback)
     if diagnostic_source_literal_body(found.value) == .Val(body) {
         value: diagnostic_source_value(body, None)
-        if value.problem == "" { return Val(value.value) }
+        if value.problem == "" { return Val(value.value.copy()) }
         problems.push("{at}: `{name}` holds {value.problem}")
         return None
     }
@@ -458,7 +462,7 @@ diagnostic_source_fix_payload: fn(value: String, head: String, names: [String]) 
         body: String.from_bytes(bytes.slice(1, end)) !! return None
         decoded: diagnostic_source_value(body, None)
         if decoded.problem != "" { return None }
-        out.push(decoded.value)
+        out.push(decoded.value.copy())
         rest = String.from_bytes(bytes.slice(end + 1, bytes.len())) !! return None
         if index + 1 < names.len() {
             if !rest.starts_with(", ") { return None }
@@ -487,7 +491,7 @@ diagnostic_source_row: fn(written: DiagnosticSourceType, problems: ^[String]) ->
             problems.push("{DIAGNOSTIC_SOURCE_PATH}:{found.line}: {written.name}.{part}: {value.problem}")
             return None
         }
-        texts.push(value.value)
+        texts.push(value.value.copy())
     }
     ^rubric: [String]{}
     if diagnostic_source_placeholder_why(texts[1]) { rubric.push("{code} why is empty or a placeholder") }
@@ -506,9 +510,10 @@ diagnostic_source_row: fn(written: DiagnosticSourceType, problems: ^[String]) ->
     }
     // A tidy error is a lint about untidy code that still runs, so it keeps
     // its `.Lint` severity and its lint name; a `.Report` row is a lint whose
-    // advice only `jet lint <file>` lists.
+    // advice only `jet lint <file>` lists; an `.OptIn` row runs only when
+    // `--rule` or `policy.lints.deny` names its `lint_name`.
     tier_name: diagnostic_source_case_of(written, "tier", "Error", at, ^problems) ?? return None
-    tier: diagnostic_source_tier(tier_name) ?? return diagnostic_source_refused(^problems, "{at}: a compiler diagnostic's tier is `.Error`, `.Tidy` or `.Report`, not `.{tier_name}`")
+    tier: diagnostic_source_tier(tier_name) ?? return diagnostic_source_refused(^problems, "{at}: a compiler diagnostic's tier is `.Error`, `.Tidy`, `.Report` or `.OptIn`, not `.{tier_name}`")
     if tier_name != "Error" && severity != "Lint" {
         problems.push("{at}: only a `.Lint` diagnostic is on the `.{tier_name}` tier")
     }
@@ -525,7 +530,7 @@ diagnostic_source_row: fn(written: DiagnosticSourceType, problems: ^[String]) ->
                     parts = [String]{}
                     break
                 }
-                parts.push(part.lower())
+                parts.push(part.to_lower())
             }
         }
         if parts.len() == 0 {
@@ -534,7 +539,7 @@ diagnostic_source_row: fn(written: DiagnosticSourceType, problems: ^[String]) ->
         }
         stage = parts.join("/")
     }
-    if !diagnostic_stage_is_registered(stage) {
+    if !common.diagnostic_stage_is_registered(stage) {
         problems.push("{at}: the stage `{stage}` is not in DIAGNOSTIC_STAGES")
     }
     written_meaning: diagnostic_source_entry(written.constants, "meaning") != None
@@ -560,15 +565,15 @@ diagnostic_source_row: fn(written: DiagnosticSourceType, problems: ^[String]) ->
     }
     detail_text: (diagnostic_source_entry(written.constants, "detail") ?? DiagnosticSourceEntry{name: "detail", value: "false", line: 0}).value
     if detail_text != "true" && detail_text != "false" { problems.push("{at}: `detail` is `true` or `false`") }
-    ^structured: DiagnosticRegistryFix?{None}
+    ^structured: common.DiagnosticRegistryFix?{None}
     ^edit: false
     if diagnostic_source_entry(written.constants, "structured_fix") == .Val(fix) {
-        replace: diagnostic_source_fix_payload(fix.value, ".Replace", [String]{"from", "to"})
+        replace_pair: diagnostic_source_fix_payload(fix.value, ".Replace", [String]{"from", "to"})
         remove: diagnostic_source_fix_payload(fix.value, ".Remove", [String]{"text"})
         case_name: diagnostic_source_case(fix.value)
         if {
-            replace == .Val(pair) -> structured = Val(DiagnosticRegistryFix.Replace{from: pair[0].copy(), to: pair[1].copy()})
-            remove == .Val(one) -> structured = Val(DiagnosticRegistryFix.Remove{text: one[0].copy()})
+            replace_pair == .Val(pair) -> structured = Val(common.DiagnosticRegistryFix.Replace{from: pair[0].copy(), to: pair[1].copy()})
+            remove == .Val(one) -> structured = Val(common.DiagnosticRegistryFix.Remove{text: one[0].copy()})
             case_name == "Replace" -> return diagnostic_source_refused(^problems, "{at}: a `.Replace` fix is written `.Replace{{from: \"…\", to: \"…\"}}`")
             case_name == "Remove" -> return diagnostic_source_refused(^problems, "{at}: a `.Remove` fix is written `.Remove{{text: \"…\"}}`")
             else -> {
@@ -580,11 +585,11 @@ diagnostic_source_row: fn(written: DiagnosticSourceType, problems: ^[String]) ->
         edit = fix.value != ".CryptoMisuse"
     }
     written_no_fix: (diagnostic_source_entry(written.constants, "no_fix") ?? DiagnosticSourceEntry{name: "no_fix", value: ".Design", line: 0}).value
-    ^no_fix: DiagnosticNoFixReason?{None}
+    ^no_fix: common.NoFixReason?{None}
     if written_no_fix == "None" && has_next { problems.push("{at}: `fix_next` needs a `no_fix` reason") }
     if written_no_fix != "None" {
         kind: diagnostic_source_no_fix_kind(diagnostic_source_case(written_no_fix)) ?? return diagnostic_source_refused(^problems, "{at}: `no_fix` is `.Design`, `.Behavior`, `.Ambiguous` or `None`, not `{written_no_fix}`")
-        no_fix = Val(DiagnosticNoFixReason{kind: kind, next: if has_next { Val(next) } else { None }})
+        no_fix = Val(common.NoFixReason{kind: kind, next: if has_next { Val(next) } else { None }})
     }
     if edit && no_fix != None {
         problems.push("{at}: a row has a `structured_fix` or a `no_fix` reason, not both; write `no_fix: None` beside the fix")
@@ -623,7 +628,7 @@ diagnostic_source_row: fn(written: DiagnosticSourceType, problems: ^[String]) ->
     }
     if problems.len() > before { return None }
     lint_name: if has_lint { Val(lint) } else { String?{None} }
-    row: DiagnosticRegistryRow{
+    row: common.DiagnosticRegistryRow{
         code: code,
         name: "Jet.{written.name}",
         lint_name: lint_name,
@@ -656,7 +661,7 @@ diagnostic_source_problem_text: fn(source: String) -> String {
 }
 
 // The one row `source` gives; a problem fails the test.
-diagnostic_source_sample_row: fn(source: String) -> DiagnosticRegistryRow {
+diagnostic_source_sample_row: fn(source: String) -> common.DiagnosticRegistryRow {
     read: diagnostic_source_read(source)
     assert(read.problems.len() == 0 && read.rows.len() == 1, "the sample did not read: {read.problems.join("\n")}")
     read.rows[0].row.copy()
@@ -686,7 +691,7 @@ diagnostic_source_sample_row: fn(source: String) -> DiagnosticRegistryRow {
     assert(diagnostic_source_problem_text("").contains("declares no diagnostic type"))
 }
 
-#Test("a row's tier is `.Error`, or `.Tidy` or `.Report` for a lint") {
+#Test("a row's tier is `.Error`, or `.Tidy`, `.Report` or `.OptIn` for a lint") {
     row: DIAGNOSTIC_SOURCE_SAMPLE
     code: DIAGNOSTIC_SOURCE_SAMPLE_CODE
     assert(diagnostic_source_sample_row(row).tier == DiagnosticTier.Error)
@@ -695,9 +700,12 @@ diagnostic_source_sample_row: fn(source: String) -> DiagnosticRegistryRow {
     assert_eq(tidy.lint_name ?? "", "bad_path")
     report: diagnostic_source_sample_row(row.replace(code, "{code}        severity: .Lint,\n        tier: .Report,\n        lint_name: \"bad_path\",\n"))
     assert(report.tier == DiagnosticTier.Report)
+    opt_in: diagnostic_source_sample_row(row.replace(code, "{code}        severity: .Lint,\n        tier: .OptIn,\n        lint_name: \"bad_path\",\n"))
+    assert(opt_in.tier == DiagnosticTier.OptIn && opt_in.severity == 2)
     assert(diagnostic_source_problem_text(row.replace(code, "{code}        tier: .Tidy,\n")).contains("only a `.Lint` diagnostic is on the `.Tidy` tier"))
     assert(diagnostic_source_problem_text(row.replace(code, "{code}        tier: .Report,\n")).contains("only a `.Lint` diagnostic is on the `.Report` tier"))
-    assert(diagnostic_source_problem_text(row.replace(code, "{code}        tier: .Advice,\n")).contains("tier is `.Error`, `.Tidy` or `.Report`"))
+    assert(diagnostic_source_problem_text(row.replace(code, "{code}        tier: .OptIn,\n")).contains("only a `.Lint` diagnostic is on the `.OptIn` tier"))
+    assert(diagnostic_source_problem_text(row.replace(code, "{code}        tier: .Advice,\n")).contains("tier is `.Error`, `.Tidy`, `.Report` or `.OptIn`"))
 }
 
 #Test("a placeholder Why or a decision ID in a row's text is refused, naming every code") {
@@ -781,7 +789,7 @@ diagnostic_source_sample_row: fn(source: String) -> DiagnosticRegistryRow {
     opinion: "{code}        safety_class: .Opinion,\n        safety_reason: \"it would run safely\",\n"
     assert_eq(diagnostic_source_problem_text(row.replace(code, opinion)), "")
     assert(diagnostic_source_problem_text(row.replace(code, "{code}        safety_class: .Opinion,\n")).contains("come together"))
-    assert(diagnostic_source_problem_text(row.replace(code, "{opinion}        expert_path: \"an `#Unsafe` block\",\n")).contains("only one, states its `expert_path`"))
+    assert(diagnostic_source_problem_text(row.replace(code, "{opinion}        expert_path: \"an `#Raw` block\",\n")).contains("only one, states its `expert_path`"))
     sound: "{code}        safety_class: .Soundness,\n        safety_reason: \"a | b\",\n"
     assert(diagnostic_source_problem_text(row.replace(code, sound)).contains("only one, states its `expert_path`"))
     assert(diagnostic_source_problem_text(row.replace(code, "{code}        safety_class: .Maybe,\n        safety_reason: \"x\",\n")).contains("`.Soundness` or `.Opinion`"))
@@ -792,4 +800,8 @@ diagnostic_source_sample_row: fn(source: String) -> DiagnosticRegistryRow {
     assert_eq(read.rows[0].safety_reason, "a | b")
     assert_eq(read.rows[0].expert_path, "none: nothing reaches it")
     assert_eq(read.rows[0].line, 1)
+}
+
+common: module {
+DIAGNOSTIC_ROWS: #run diagnostic_source_rows(embed_file("toolchain:Compiler/Prelude/Diagnostics.jet"))
 }

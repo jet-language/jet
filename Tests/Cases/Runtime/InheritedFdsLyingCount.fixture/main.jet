@@ -1,0 +1,26 @@
+use {
+    files: core.files
+    net: core.net
+}
+
+run: fn() Err! {
+    dir: files.mkdtemp("lying-listen-")!
+    path: "{dir}/owned.txt"
+    files.write(path, "owned-fd-alive: ok\n")!
+    ^reader: files.open(path)!
+    // LISTEN_FDS=32 lied about fds 3..34, which now overlap `reader`.
+    // Calling inherited_listeners() must refuse the invalid snapshot without
+    // closing `reader`.
+    rejected: if net.inherited_listeners() == {
+        .Ok(_) -> false
+        .Err(_) -> true
+    }
+    if !rejected {
+        print("expected lying LISTEN_FDS to fail")
+        return Ok()
+    }
+    content: reader.read_line()! ?? ""
+    files.remove_all(dir) !! ()
+    print(content.trim())
+    Ok()
+}

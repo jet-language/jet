@@ -6,18 +6,14 @@ use {
     text_files: core.files
     text_sys: core.sys
     text_process: core.process
-    jet_driver.[
-        JetDriverAuthorizedSourceFile,
-        JetDriverAuthorizedSourceRoot,
-        JetDriverAuthorizedSourceSnapshot,
-        JetDriverCompileMode,
-        jet_driver_compile,
-        jet_driver_has_errors,
-        jet_driver_runtime_interface_sources,
-    ]
-    jet_cli.[jet_cli_builtin_core_rows, jet_cli_driver_request]
-    jet_foundation.[CompilerTraceSink]
-    jet_pkg_model.[JET_VERSION]
+    shared4: jet_driver.shared4
+    shared5: jet_cli.shared5
+    trace_mod: jet_foundation.trace
+    shared4_mod: jet_pkg_model.shared4
+}
+use {
+    pipeline: jet_driver.pipeline
+    runtime_interface: jet_driver.runtime_interface
 }
 
 // A trace sink that appends each counter to `path`, one line each; a
@@ -26,7 +22,7 @@ CoreTextTrace: struct {
     path: String,
     timed: Bool,
 
-    impl CompilerTraceSink {
+    impl trace_mod.CompilerTraceSink {
         begin: fn(self, name: String, detail: String, index: Int, total: Int) -[FS, Time]> {}
 
         begin_item: fn(self, name: String, file: String, item: String) -[FS, Time]> {}
@@ -45,37 +41,36 @@ CoreTextTrace: struct {
     }
 }
 
-core_text_sink: fn(trace: ^^CoreTextTrace) -> CompilerTraceSink { trace.move() }
+core_text_sink: fn(trace: ^^CoreTextTrace) -> trace_mod.CompilerTraceSink { trace.move() }
 
 // The counters named `prefix`… that a Check compile of `source` traces, one
 // `name = value` line each, under a per-function trace when `timed`.
 core_text_counters: fn(source: String, timed: Bool, prefix: String) -> [String] Err! {
     path: text_files.join(text_sys.temp_dir(), "jet-core-text-{text_process.current_pid()}.trace")
     text_files.write(path, "") !! panic("cannot start the trace: {err:Debug}")
-    snapshot: JetDriverAuthorizedSourceSnapshot{
-        roots: [JetDriverAuthorizedSourceRoot]{
-            JetDriverAuthorizedSourceRoot{
+    snapshot: shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{
+            shared4.AuthorizedSourceRoot{
                 canonical_path: "/core-text",
                 identity: "core-text-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/core-text/main.jet", relative_path: "main.jet", identity: "core-text-file", source: source.copy()}},
-                foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
+                files: [shared4.AuthorizedSourceFile]{shared4.AuthorizedSourceFile{path: "/core-text/main.jet", relative_path: "main.jet", identity: "core-text-file", source: source.copy()}},
             },
         },
         entry_root_identity: "core-text-root",
         entry_path: "/core-text/main.jet",
     }
-    ^core_rows: jet_cli_builtin_core_rows()
-    core_rows.extend(jet_driver_runtime_interface_sources())
-    ^request: jet_cli_driver_request(snapshot, core_rows, Val(1), JetDriverCompileMode.Check)
+    ^core_rows: shared5.builtin_core_rows()
+    core_rows.extend(runtime_interface.sources2())
+    ^request: shared5.driver_request(snapshot, core_rows, Val(1), shared4.CompileMode.Check)
     request.trace_sink = Val(core_text_sink(CoreTextTrace{path: path.copy(), timed: timed}))
-    request.host_facts.compiler_identity = Val("jet@{JET_VERSION}#core-text")
-    result: jet_driver_compile(request)!
+    request.host_facts.compiler_identity = Val("jet@{shared4_mod.JET_VERSION}#core-text")
+    result: pipeline.compile2(request)!
     trace: text_files.read(path) !! panic("cannot read the trace: {err:Debug}")
     text_files.remove(path) !! panic("cannot remove the trace: {err:Debug}")
     ^problems: [String]{}
     loop diagnostic in result.diagnostics { problems.push("{diagnostic.code} {diagnostic.what}") }
-    assert(result.complete && result.internal_problem == None && !jet_driver_has_errors(result.diagnostics), "the program did not compile: {result.internal_problem:Debug} {problems:Debug}")
+    assert(result.complete && result.internal_problem == None && !shared4.has_errors2(result.diagnostics), "the program did not compile: {result.internal_problem:Debug} {problems:Debug}")
     ^lines: [String]{}
     loop line in trace.split("\n") {
         if line.starts_with(prefix) { lines.push(line) }

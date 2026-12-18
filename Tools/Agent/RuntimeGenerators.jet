@@ -26,13 +26,19 @@ package: {
     deps: {
         // The lexer decides which `Type{...}` bodies are DSL text (code_only).
         jet_lexer: ../../Compiler/JetLexer,
+        jet_parser: ../../Compiler/JetParser,
         // The diagnostic registry rows; also the lexer's own dependency.
         jet_foundation: ../../Compiler/JetFoundation,
     }
 }
 
 use {
-    jet_foundation.[DiagnosticRegistryRow, diagnostic_registry_rows]
+    jet_foundation.[
+        DiagnosticRegistryRow, diagnostic_registry_rows, DIAGNOSTIC_ERROR,
+        Marker, ParseResult, NAME_C, NAME_EXPORT, ast_expr_ident, ast_expr_int,
+        ast_expr_kind, ast_name_text, marker_is_startup, startup_arguments,
+    ]
+    jet_parser.[ParserMarkerScope, parser_generated_marker_source, parser_marker_scopes_shadow]
     jet_lexer.[TOKEN_DSL_BODY, lex]
     crypto: core.crypto
     json: core.encoding.json
@@ -82,17 +88,16 @@ runtime_generators_main: fn(args: [String]) -[Exec, FS, IO]> String GeneratorErr
     ^check: false
     ^defects_only: false
     loop arg in args {
-        if {
-            arg == "--check" -> check = true
-            arg == "--defects-only" -> defects_only = true
+        if arg == {
+            "--check" -> check = true
+            "--defects-only" -> defects_only = true
             else -> return Err(generator_fail(USAGE))
         }
     }
     registry: diagnostic_registry_rows()
-    routes: files.read(ROUTES_PATH) !! return Err(generator_fail("cannot read {ROUTES_PATH}: {err:Debug}"))
     debug_source: files.read(DEBUG_PATH) !! return Err(generator_fail("cannot read {DEBUG_PATH}: {err:Debug}"))
     ^problems: [String]{}
-    if render_trap_messages(registry, routes, debug_source) == {
+    if render_trap_messages(registry, debug_source) == {
         .Ok(trap) -> {
             source_current: output_current(TRAP_TARGET_PATH, trap.source) !! return Err(err)
             defects_current: output_current(TRAP_DEFECT_TARGET_PATH, trap.defects) !! return Err(err)
@@ -105,10 +110,10 @@ runtime_generators_main: fn(args: [String]) -[Exec, FS, IO]> String GeneratorErr
                         write_output(TRAP_DEFECT_TARGET_PATH, trap.defects) !! return Err(err)
                     }
                 }
-                .Err(error) -> problems.push(error.message)
+                .Err(error) -> problems.push(error.message.copy())
             }
         }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if defects_only {
         if problems.len() > 0 { return Err(generator_fail(problems.join("\n"))) }
@@ -117,57 +122,57 @@ runtime_generators_main: fn(args: [String]) -[Exec, FS, IO]> String GeneratorErr
     ^outputs: [GeneratedFile]{}
     if render_scheduler_messages(registry) == {
         .Ok(text) -> { outputs.push(GeneratedFile{path: SCHEDULER_TARGET_PATH, text: text}) }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if render_test_messages(registry) == {
         .Ok(text) -> { outputs.push(GeneratedFile{path: TEST_TARGET_PATH, text: text}) }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if render_observe_messages() == {
         .Ok(text) -> { outputs.push(GeneratedFile{path: OBSERVE_TARGET_PATH, text: text}) }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if render_services_messages(registry) == {
         .Ok(text) -> { outputs.push(GeneratedFile{path: SERVICES_TARGET_PATH, text: text}) }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if render_lifecycle_list() == {
         .Ok(text) -> { outputs.push(GeneratedFile{path: LIFECYCLE_TARGET_PATH, text: text}) }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if read_needed_text() == {
         .Ok(needed) -> {
             loop file in needed { outputs.push(file) }
         }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if read_c_exports() == {
         .Ok(text) -> { outputs.push(GeneratedFile{path: C_EXPORTS_TARGET_PATH, text: text}) }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if read_host_errors() == {
         .Ok(text) -> { outputs.push(GeneratedFile{path: HOST_ERRORS_TARGET_PATH, text: text}) }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if read_host_carriers() == {
         .Ok(text) -> { outputs.push(GeneratedFile{path: HOST_CARRIERS_TARGET_PATH, text: text}) }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if read_dyn_kinds() == {
         .Ok(generated) -> {
             loop file in generated { outputs.push(file) }
         }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if read_exit_codes() == {
         .Ok(generated) -> {
             loop file in generated { outputs.push(file) }
         }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if read_process_grants() == {
         .Ok(text) -> { outputs.push(GeneratedFile{path: PROCESS_GRANTS_RUNTIME_PATH, text: text}) }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     loop output in outputs {
         current: output_current(output.path, output.text) !! return Err(err)
@@ -180,7 +185,7 @@ runtime_generators_main: fn(args: [String]) -[Exec, FS, IO]> String GeneratorErr
         .Ok(found) -> {
             loop problem in found { problems.push(problem) }
         }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if problems.len() > 0 { return Err(generator_fail(problems.join("\n"))) }
     if check { return Ok("runtime generated tables are current") }
@@ -329,21 +334,22 @@ quoted_literal: fn(text: String) -> QuotedLiteral? {
     ^index: 1
     loop index < bytes.len() {
         code: Int{bytes[index]}
-        if code == 34 {
-            return Val(QuotedLiteral{value: String.from_bytes_lossy(out), spelling_len: index + 1})
-        }
-        if code == 92 {
-            if index + 1 >= bytes.len() { return None }
-            escaped: Int{bytes[index + 1]}
-            if {
-                escaped == 34 || escaped == 92 -> out.push(bytes[index + 1])
-                escaped == 110 -> out.push(U8{10})
-                escaped == 116 -> out.push(U8{9})
-                escaped == 114 -> out.push(U8{13})
-                else -> return None
+        if code == {
+            34 -> return Val(QuotedLiteral{value: String.from_bytes_lossy(out), spelling_len: index + 1})
+            92 -> {
+                if index + 1 >= bytes.len() { return None }
+                escaped: Int{bytes[index + 1]}
+                if escaped == {
+                    34 | 92 -> out.push(bytes[index + 1])
+                    110 -> out.push(U8{10})
+                    116 -> out.push(U8{9})
+                    114 -> out.push(U8{13})
+                    else -> return None
+                }
+                index += 2
+                skip
             }
-            index += 2
-            skip
+            else -> {}
         }
         out.push(bytes[index])
         index += 1
@@ -372,6 +378,7 @@ registry_label: fn(registry: [DiagnosticRegistryRow], code: String) -> String Ge
         .Error -> Ok("Error")
         .Tidy -> Err(generator_fail("runtime row {code} is a Tidy row; a runtime fault reports an error"))
         .Report -> Err(generator_fail("runtime row {code} is a Report row; a runtime fault reports an error"))
+        .OptIn -> Err(generator_fail("runtime row {code} is an OptIn row; a runtime fault reports an error"))
     }
 }
 
@@ -465,7 +472,7 @@ builder_writes: fn(target: String, text: String) -> String GeneratorError! {
 scheduler_literals: fn(deadline_head: String, deadline_tail: String) -> [MessageLiteral] {
     [MessageLiteral]{
         MessageLiteral{name: "threads", text: "JET_SCHEDULER_THREADS"},
-        MessageLiteral{name: "replay", text: "JET_PROVE_REPLAY_TIME_MS"},
+        MessageLiteral{name: "replay", text: "prove.replay_time_ms"},
         MessageLiteral{name: "epoch", text: "LEX_TEST_EPOCH"},
         MessageLiteral{name: "pause", text: "task pause"},
         MessageLiteral{name: "join", text: "task join"},
@@ -523,11 +530,11 @@ observe_literals: fn() -> [MessageLiteral] {
         MessageLiteral{name: "stage_tail", text: ".tmp"},
         MessageLiteral{name: "root_label", text: "root"},
         MessageLiteral{name: "env_observe", text: "JET_OBSERVE"},
-        MessageLiteral{name: "env_session", text: "JET_DEVTOOLS_RELAY_SESSION_ID"},
-        MessageLiteral{name: "env_source", text: "JET_DEVTOOLS_RELAY_SOURCE_ID"},
-        MessageLiteral{name: "env_build", text: "JET_DEVTOOLS_RELAY_BUILD_ID"},
-        MessageLiteral{name: "env_revision", text: "JET_DEVTOOLS_RELAY_REVISION"},
-        MessageLiteral{name: "env_world", text: "JET_DEVTOOLS_RELAY_WORLD_ID"},
+        MessageLiteral{name: "env_session", text: "relay.session_id"},
+        MessageLiteral{name: "env_source", text: "relay.source_id"},
+        MessageLiteral{name: "env_build", text: "relay.build_id"},
+        MessageLiteral{name: "env_revision", text: "relay.revision"},
+        MessageLiteral{name: "env_world", text: "relay.world_id"},
         MessageLiteral{name: "env_tmpdir", text: "TMPDIR"},
         MessageLiteral{name: "default_tmpdir", text: "/tmp"},
     }
@@ -615,7 +622,7 @@ code_word: fn(code: String) -> Int {
 // name, for every runtime row and every coded stop. Any other code is pushed
 // as it was recorded.
 test_scope_name_appender: fn(registry: [DiagnosticRegistryRow]) -> String GeneratorError! {
-    coded: [loop stop in coded_stop_rows() { stop.code }]
+    coded: [loop stop in coded_stop_rows() { stop.code.copy() }]
     ^source: ""
     ^branches: ""
     loop row in registry {
@@ -628,8 +635,8 @@ test_scope_name_appender: fn(registry: [DiagnosticRegistryRow]) -> String Genera
         }
         name: row.name
         body: builder_writes("builder", name) !! return Err(err)
-        source = "{source}{fmt_block("", "test_scope_name_{code.lower()}: fn(builder: I64)", body)}\n"
-        branches = "{branches}        (word == I64{{{code_word(code)}}}) -> test_scope_name_{code.lower()}(builder)\n"
+        source = "{source}{fmt_block("", "test_scope_name_{code.to_lower()}: fn(builder: I64)", body)}\n"
+        branches = "{branches}        (word == I64{{{code_word(code)}}}) -> test_scope_name_{code.to_lower()}(builder)\n"
     }
     Ok("{source}test_scope_push_name: fn(builder: I64, code: I64) {{\n    word: test_scope_code_word(code)\n    if {{\n{branches}        else -> jet_rt_string_builder_push(builder, code)\n    }}\n}}\n\n")
 }
@@ -646,9 +653,9 @@ render_test_messages: fn(registry: [DiagnosticRegistryRow]) -> String GeneratorE
     }
     loop literal in test_key_literals() {
         bytes: literal.text.bytes()
-        source = "{source}test_key_{literal.name}: fn() -> I64 {{\n    text: test_text_new(I64{{{bytes.len()}}})\n    data: trap_word(text)\n"
+        source = "{source}test_key_{literal.name}: fn() -> I64 {{\n    text: test_text_new(I64{{{bytes.len()}}})\n    payload_addr: trap_word(text)\n"
         loop index in 0..<bytes.len() {
-            source = "{source}    trap_put(wrapping(data + I64{{{index}}}), I64{{{Int{bytes[index]}}}})\n"
+            source = "{source}    trap_put(wrapping(payload_addr + I64{{{index}}}), I64{{{Int{bytes[index]}}}})\n"
         }
         source = "{source}    text\n}}\n\n"
     }
@@ -659,9 +666,9 @@ render_test_messages: fn(registry: [DiagnosticRegistryRow]) -> String GeneratorE
     names: test_scope_name_appender(registry) !! return Err(err)
     source = "{source}{names}"
     ordinary: TEST_ORDINARY_FAILURE.bytes()
-    source = "{source}test_scope_ordinary: fn(text: I64) -> Bool {{\n    if (text == I64{{0}}) {{ return false }}\n    if (rt_text_len(text) != I64{{{ordinary.len()}}}) {{ return false }}\n    data: rt_text_data(text)\n"
+    source = "{source}test_scope_ordinary: fn(text: I64) -> Bool {{\n    if (text == I64{{0}}) {{ return false }}\n    if (rt_text_len(text) != I64{{{ordinary.len()}}}) {{ return false }}\n    payload_addr: rt_text_data(text)\n"
     loop index in 0..<ordinary.len() {
-        source = "{source}    if (trap_byte(wrapping(data + I64{{{index}}})) != I64{{{Int{ordinary[index]}}}}) {{ return false }}\n"
+        source = "{source}    if (trap_byte(wrapping(payload_addr + I64{{{index}}})) != I64{{{Int{ordinary[index]}}}}) {{ return false }}\n"
     }
     Ok("{source}    true\n}}\n")
 }
@@ -692,7 +699,7 @@ services_literals: fn(names: [String]) -> [MessageLiteral] {
         MessageLiteral{name: "colon", text: ":"},
         MessageLiteral{name: "lf", text: "\n"},
         MessageLiteral{name: "sentry_location", text: "  --> "},
-        MessageLiteral{name: "sentry_gate", text: ", in #Unsafe gate "},
+        MessageLiteral{name: "sentry_gate", text: ", in #Raw gate "},
         MessageLiteral{name: "sentry_read", text: "read"},
         MessageLiteral{name: "sentry_valid_ptr", text: "valid_ptr"},
         MessageLiteral{name: "sentry_why", text: " Why: "},
@@ -733,7 +740,7 @@ services_literals: fn(names: [String]) -> [MessageLiteral] {
         MessageLiteral{name: "ledger_start", text: ",\"span_start\":"},
         MessageLiteral{name: "ledger_end", text: ",\"span_end\":"},
         MessageLiteral{name: "ledger_scope", text: ",\"byte_spans\":false,\"scope\":"},
-        MessageLiteral{name: "ledger_provenance", text: ",\"provenance\":\"source #Unsafe gate\",\"detail\":"},
+        MessageLiteral{name: "ledger_provenance", text: ",\"provenance\":\"source #Raw gate\",\"detail\":"},
         MessageLiteral{name: "ledger_repairs", text: ",\"expected\":null,\"repairs\":"},
         MessageLiteral{name: "ledger_repairs1", text: "[\"derive the pointer from live storage inside this gate\",\"remove the raw access\"]}}\n"},
         MessageLiteral{name: "ledger_repairs2", text: "[\"move the raw access before the storage is released\",\"replace the raw pointer with an owned value\"]}}\n"},
@@ -749,14 +756,14 @@ render_services_messages: fn(registry: [DiagnosticRegistryRow]) -> String Genera
     sentries: ["R0801", "R0802", "R0803", "R0804", "R0805", "R0806", "R0807"]
     ^rows: [DiagnosticRegistryRow]{}
     loop code in sentries { rows.push(registry_row(registry, code) !! return Err(err)) }
-    ^literals: services_literals([loop row in rows { row.name }])
+    ^literals: services_literals([loop row in rows { row.name.copy() }])
     loop row in rows {
         // A fault's first line is its heading: the row's label and name, then
         // its What.
         label: registry_label(registry, row.code) !! return Err(err)
-        literals.push(MessageLiteral{name: "sentry_{row.code.lower()}_what", text: "{label}: {row.name}: {row.what}"})
-        literals.push(MessageLiteral{name: "sentry_{row.code.lower()}_why", text: row.why})
-        literals.push(MessageLiteral{name: "sentry_{row.code.lower()}_fix", text: row.fix})
+        literals.push(MessageLiteral{name: "sentry_{row.code.to_lower()}_what", text: "{label}: {row.name}: {row.what}"})
+        literals.push(MessageLiteral{name: "sentry_{row.code.to_lower()}_why", text: row.why.copy()})
+        literals.push(MessageLiteral{name: "sentry_{row.code.to_lower()}_fix", text: row.fix.copy()})
     }
     ^source: "// Generated by Tools/Agent/RuntimeGenerators.jet; owned E4 literals.\n{COMMITTED_NOTE}\n"
     loop literal in literals {
@@ -773,31 +780,7 @@ TRAP_TARGET_PATH: "Compiler/JetRuntime/Source/TrapMessages.jet"
 
 TRAP_DEFECT_TARGET_PATH: "Compiler/JetRuntime/Source/TrapDefectMessages.jet"
 
-ROUTES_PATH: "Compiler/JetIR/Source/RouteCarriers.jet"
-
 DEBUG_PATH: "Compiler/JetFoundation/Source/Text/RustDebug.jet"
-
-// The native TLS refusal is defined once, in the IR route table that reports it at
-// compile time; the runtime's stop and String-error leaves use this projection.
-native_tls_refusal: fn(routes: String) -> String GeneratorError! {
-    marker: "\nir_tls_transport_message: fn() -> String {{\n    "
-    at: routes.find(marker) ?? return Err(generator_fail("missing RouteCarriers.jet ir_tls_transport_message literal"))
-    rest: byte_slice(routes, at + byte_len(marker), byte_len(routes))
-    literal: quoted_literal(rest) ?? return Err(generator_fail("missing RouteCarriers.jet ir_tls_transport_message literal"))
-    if !String.from_bytes_lossy(rest.bytes()[literal.spelling_len..<rest.bytes().len()]).starts_with("\n}}") {
-        return Err(generator_fail("missing RouteCarriers.jet ir_tls_transport_message literal"))
-    }
-    if literal.value == "" {
-        return Err(generator_fail("native TLS refusal must be printable ASCII for word projection"))
-    }
-    loop byte in literal.value.bytes() {
-        code: Int{byte}
-        if code < 32 || code > 126 {
-            return Err(generator_fail("native TLS refusal must be printable ASCII for word projection"))
-        }
-    }
-    Ok(literal.value)
-}
 
 // One writing function for `text`; ordinary stack-word rows also get the
 // matching `trap_build_*` appender into an owned text builder. An ordinary
@@ -882,6 +865,10 @@ TrapOutputs: struct {
 // E2416 is the stop of an app's settings that did not decode (Core/Web);
 // E3006 is the stop of a wait cycle that holds the main task (WaitCycle.jet);
 // E3012 is the stop of a `#MaxDepth(n)` call past n (Depth.jet).
+// An R code is a runtime fault the runtime raises itself, with no caller to
+// render its `what`: the generator writes that as `trap_what_<code>_text`.
+// R0815 is the start-up check's stop of a process with a second thread
+// (Thread.jet thread_sole_process_refused).
 coded_stop_rows: fn() -> [CodedStop] {
     [CodedStop]{
         CodedStop{code: "E0712", exit: "EXIT_RUNTIME_PANIC"},
@@ -892,10 +879,18 @@ coded_stop_rows: fn() -> [CodedStop] {
         CodedStop{code: "E2809", exit: "EXIT_RUNTIME_PANIC"},
         CodedStop{code: "E3006", exit: "EXIT_RUNTIME_PANIC"},
         CodedStop{code: "E3012", exit: "EXIT_RUNTIME_PANIC"},
+        CodedStop{code: "R0808", exit: "EXIT_RUNTIME_PANIC"},
+        CodedStop{code: "R0809", exit: "EXIT_RUNTIME_PANIC"},
+        CodedStop{code: "R0810", exit: "EXIT_RUNTIME_PANIC"},
+        CodedStop{code: "R0811", exit: "EXIT_RUNTIME_PANIC"},
+        CodedStop{code: "R0812", exit: "EXIT_RUNTIME_PANIC"},
+        CodedStop{code: "R0813", exit: "EXIT_RUNTIME_PANIC"},
+        CodedStop{code: "R0814", exit: "EXIT_RUNTIME_PANIC"},
+        CodedStop{code: "R0815", exit: "EXIT_RUNTIME_PANIC"},
     }
 }
 
-render_trap_messages: fn(registry: [DiagnosticRegistryRow], routes: String, debug_source: String) -> TrapOutputs GeneratorError! {
+render_trap_messages: fn(registry: [DiagnosticRegistryRow], debug_source: String) -> TrapOutputs GeneratorError! {
     ^source: "// Generated by Tools/Agent/RuntimeGenerators.jet; do not hand-edit.\n{COMMITTED_NOTE}\n// Process-static texts and little-endian UTF-8 word constants. No heap String,\n// allocation, mutable global, or numeric runtime is reached while writing these rows.\n\n"
     loop code in ["E3001", "E3010", "E3011", "E0128"] {
         row: registry_row(registry, code) !! return Err(err)
@@ -903,10 +898,10 @@ render_trap_messages: fn(registry: [DiagnosticRegistryRow], routes: String, debu
         why: row.why
         fix: row.fix
         source = "{source}// {code} Why: {why}\n// Fix: {fix}\n"
-        footer: emit("trap_footer_{code.lower()}", " Why: {why}\n Fix: {fix}\nMore: jet-lang.dev/e/{name}\n", "trap_write_word") !! return Err(err)
+        footer: emit("trap_footer_{code.to_lower()}", " Why: {why}\n Fix: {fix}\nMore: jet-lang.dev/e/{name}\n", "trap_write_word") !! return Err(err)
         source = "{source}{footer}\n"
     }
-    // A failed `#Pre`/`#Post` clause (Trap.jet trap_contract_stop): the row's
+    // A failed `#Requires`/`#Ensures` clause (Trap.jet trap_contract_stop): the row's
     // Why quotes the stop's own message at `{msg}`, so it is written in two
     // pieces around that message.
     contract: registry_row(registry, "E3005") !! return Err(err)
@@ -934,7 +929,6 @@ render_trap_messages: fn(registry: [DiagnosticRegistryRow], routes: String, debu
     layout_what: if !e3001_what.contains("{{msg}}") { e3001_what.copy() } else { "{before_hole(e3001_what)}invalid box layout{after_hole(e3001_what)}" }
     layout: emit("trap_invalid_layout_head", "Stop: {e3001_name}: {layout_what}\n  --> <core.prelude>:0\n", "trap_write_word") !! return Err(err)
     source = "{source}{layout}"
-    tls: native_tls_refusal(routes) !! return Err(err)
     // A host stop whose code has no active runtime row is a Jet defect, not a
     // diagnostic: no row speaks for it, so it prints one `internal error:`
     // line with no Why, Fix or More. The code word sits between these two literals.
@@ -951,7 +945,7 @@ render_trap_messages: fn(registry: [DiagnosticRegistryRow], routes: String, debu
     ^exits: ""
     loop (index, stop) in coded_stops {
         code: stop.code
-        if byte_len(code) != 5 || !code.starts_with("E") {
+        if byte_len(code) != 5 || !(code.starts_with("E") || code.starts_with("R")) {
             return Err(generator_fail("{code} is not a five-byte diagnostic code"))
         }
         row: registry_row(registry, code) !! return Err(err)
@@ -959,21 +953,30 @@ render_trap_messages: fn(registry: [DiagnosticRegistryRow], routes: String, debu
         why: row.why
         fix: row.fix
         source = "{source}\n// {code} Why: {why}\n// Fix: {fix}\n"
-        head: emit("trap_head_{code.lower()}", "Stop: {name}: ", "trap_write_word") !! return Err(err)
-        footer: emit("trap_footer_{code.lower()}", " Why: {why}\n Fix: {fix}\nMore: jet-lang.dev/e/{name}\n", "trap_write_word") !! return Err(err)
+        head: emit("trap_head_{code.to_lower()}", "Stop: {name}: ", "trap_write_word") !! return Err(err)
+        footer: emit("trap_footer_{code.to_lower()}", " Why: {why}\n Fix: {fix}\nMore: jet-lang.dev/e/{name}\n", "trap_write_word") !! return Err(err)
         source = "{source}{head}\n{footer}"
+        if code.starts_with("R") {
+            what: row.what
+            if what.contains("{{msg}}") {
+                return Err(generator_fail("{code}.what must not quote {{msg}}: the runtime raises it with no message"))
+            }
+            literal: static_text(what) !! return Err(err)
+            what_text: fmt_block("", "trap_what_{code.to_lower()}_text: fn() -> I64", "    {literal}\n")
+            source = "{source}\n{what_text}"
+        }
         word: code_word(code)
         registered.push("code == I64{{{word}}}")
         if index != coded_stops.len() - 1 {
-            branches = "{branches}        (code == I64{{{word}}}) -> trap_footer_{code.lower()}()\n"
-            heads = "{heads}        (code == I64{{{word}}}) -> trap_head_{code.lower()}()\n"
+            branches = "{branches}        (code == I64{{{word}}}) -> trap_footer_{code.to_lower()}()\n"
+            heads = "{heads}        (code == I64{{{word}}}) -> trap_head_{code.to_lower()}()\n"
         }
         if stop.exit != "EXIT_RUNTIME_PANIC" {
             exit: fmt_block("    ", "if (code == I64{{{word}}})", "        return {stop.exit}\n")
             exits = "{exits}{exit}"
         }
     }
-    last_coded: coded_stops[coded_stops.len() - 1].code.lower()
+    last_coded: coded_stops[coded_stops.len() - 1].code.to_lower()
     source = "{source}\ntrap_coded_registered: fn(code: I64) -> Bool {{\n    {registered.join(" || ")}\n}}\n"
     source = "{source}\ntrap_coded_head: fn(code: I64) {{\n    if {{\n{heads}        else -> trap_head_{last_coded}()\n    }}\n}}\n"
     source = "{source}\ntrap_coded_footer: fn(code: I64) {{\n    if {{\n{branches}        else -> trap_footer_{last_coded}()\n    }}\n}}\n"
@@ -990,6 +993,7 @@ render_trap_messages: fn(registry: [DiagnosticRegistryRow], routes: String, debu
         MessageLiteral{name: "sequence_step", text: "step_by requires a positive step"},
         MessageLiteral{name: "sequence_chunks", text: "chunks requires a positive size"},
         MessageLiteral{name: "sequence_windows", text: "windows requires a positive size"},
+        MessageLiteral{name: "sequence_cycle", text: "cycle() needs a source it can run again"},
         MessageLiteral{name: "cursor_step", text: "iterator loop stride must be positive"},
         MessageLiteral{name: "cursor_exhausted", text: "iterator loop value requested after exhaustion"},
         MessageLiteral{name: "location", text: "  --> "},
@@ -1014,11 +1018,6 @@ render_trap_messages: fn(registry: [DiagnosticRegistryRow], routes: String, debu
         // (JetRuntime trap_list_bounds_reason); the E3010 row keeps its Why/Fix.
         MessageLiteral{name: "list_count_hint", text: "; positions stop one below the count, and xs.last() reads the last item"},
         MessageLiteral{name: "list_negative_hint", text: "; positions count up from 0, and xs.get(i) gives None outside the list"},
-        // `bounds: report` (JetRuntime jet_rt_report_list_bounds): the failed
-        // check's line, then its file and line; the program goes on.
-        MessageLiteral{name: "report_list_head", text: "bounds report: the list has "},
-        MessageLiteral{name: "report_list_at", text: " doesn't exist ("},
-        MessageLiteral{name: "report_list_end", text: ")\n"},
         MessageLiteral{name: "unreachable", text: "internal error: entered unreachable code: "},
         MessageLiteral{name: "locals", text: "locals: "},
         MessageLiteral{name: "todo", text: "#Todo at "},
@@ -1034,7 +1033,6 @@ render_trap_messages: fn(registry: [DiagnosticRegistryRow], routes: String, debu
         MessageLiteral{name: "exclusive", text: "exclusive"},
         MessageLiteral{name: "inclusive", text: "inclusive"},
         MessageLiteral{name: "range_end", text: ")`\n"},
-        MessageLiteral{name: "native_tls", text: tls},
         MessageLiteral{name: "inactive_row_head", text: "internal error: runtime stop `"},
         MessageLiteral{name: "inactive_row_tail", text: "` has no active runtime row, so Jet cannot report it; please report this as a Jet defect"},
     }
@@ -1116,9 +1114,8 @@ plan_error: fn(check: Bool, defects_only: Bool, source_current: Bool, defects_cu
 
 #Test("the private defect rows are the ordinary unreachable prefix and newline words") {
     registry: diagnostic_registry_rows()
-    routes: files.read(ROUTES_PATH) !! panic("the lowering routes did not read")
     debug_source: files.read(DEBUG_PATH) !! panic("the Debug table did not read")
-    outputs: render_trap_messages(registry, routes, debug_source) !! panic("the trap messages did not render: {err.message}")
+    outputs: render_trap_messages(registry, debug_source) !! panic("the trap messages did not render: {err.message}")
     prefix: emitted_words(outputs.defects, "trap_defect_unreachable_head", "trap_write_word_raw")
     newline: emitted_words(outputs.defects, "trap_defect_newline", "trap_write_word_raw")
     // The ordinary unreachable prefix is one static text; its defect row is
@@ -1151,16 +1148,14 @@ plan_error: fn(check: Bool, defects_only: Bool, source_current: Bool, defects_cu
 }
 
 // Compiler/JetRuntime/lifecycle.list orders the constructor/destructor hooks
-// the runtime sources mark with a `// runtime-init: N [when guard,...]` or
-// `// runtime-fini: N [when guard,...]` line directly above an `#Export(c)`
-// function. The export set itself is exactly the sources' #Export(c)
+// the runtime sources mark with Startup or a `// runtime-fini: N [when
+// guard,...]` line directly above a C export. The export set itself is
+// exactly the sources' #Export(c)
 // functions; these rows only order hooks and name their guards.
 
 LIFECYCLE_TARGET_PATH: "Compiler/JetRuntime/lifecycle.list"
 
 RUNTIME_SOURCES_PATH: "Compiler/JetRuntime/sources.list"
-
-EXPORT_MARK: "#Export(c)"
 
 MAX_LIFECYCLE_PRIORITY: 65535
 
@@ -1173,6 +1168,8 @@ RuntimeSource: struct {
 RuntimeExport: struct {
     name: String,
     lifecycle: String,
+    arity: Int,
+    answer: String,
 }
 
 ParsedExports: struct {
@@ -1208,10 +1205,8 @@ skip_spaces: fn(bytes: [U8], at: Int) -> Int {
     end
 }
 
-// The name, the text up to the body's `{` and the offset after that `{` of the
-// `#Export(c) name: fn` declaration starting at byte `start`, or None when
-// the line is not one (a `}` before the body's `{` also means it is not a
-// declaration head).
+// The parser identifies the export. Read its ABI from the masked source
+// starting at the declared name, independent of marker layout.
 ExportHead: struct {
     name: String,
     signature: String,
@@ -1219,13 +1214,7 @@ ExportHead: struct {
 }
 
 export_head: fn(source: String, bytes: [U8], start: Int) -> ExportHead? {
-    ^at: start + byte_len(EXPORT_MARK)
-    spaced: skip_spaces(bytes, at)
-    if spaced == at { return None }
-    at = spaced
-    if bytes_at(bytes, at, "pub") && is_space_byte(code_at(bytes, at + 3)) {
-        at = skip_spaces(bytes, at + 3)
-    }
+    ^at: start
     if at >= bytes.len() || !is_name_start_byte(Int{bytes[at]}) { return None }
     name_start: at
     loop at < bytes.len() && is_name_byte(Int{bytes[at]}) { at += 1 }
@@ -1237,30 +1226,26 @@ export_head: fn(source: String, bytes: [U8], start: Int) -> ExportHead? {
     signature_start: at
     loop at < bytes.len() {
         code: Int{bytes[at]}
-        if code == 123 {
-            return Val(ExportHead{name: name, signature: byte_slice(source, signature_start, at), body: at + 1})
+        if code == {
+            123 -> return Val(ExportHead{name: name, signature: byte_slice(source, signature_start, at), body: at + 1})
+            125 -> return None
+            else -> {}
         }
-        if code == 125 { return None }
         at += 1
     }
     None
 }
 
-// The hook a `// runtime-init: N [when guard,...]` / `// runtime-fini: N
-// [when guard,...]` line names; None for any other line. `guards` is the
-// comma-separated module storage list, or empty.
+// Only exit hooks use a comment, immediately above the C export.
 LifecycleHook: struct {
     kind: String,
     priority: Int,
     guards: String,
 }
 
-lifecycle_hook: fn(line: String) -> LifecycleHook? {
-    ^kind: ""
-    if line.starts_with("// runtime-init: ") { kind = "init" } else if line.starts_with("// runtime-fini: ") {
-        kind = "fini"
-    } else { return None }
-    fields: byte_tail(line, byte_len("// runtime-init: ")).split(" ").to_list()
+exit_hook: fn(line: String) -> LifecycleHook? {
+    if !line.starts_with("// runtime-fini: ") { return None }
+    fields: byte_tail(line, byte_len("// runtime-fini: ")).split(" ").to_list()
     if fields.len() != 1 && (fields.len() != 3 || fields[1] != "when") { return None }
     digits: fields[0]
     if digits == "" { return None }
@@ -1280,7 +1265,7 @@ lifecycle_hook: fn(line: String) -> LifecycleHook? {
         }
     }
     if Int.parse(digits) == {
-        .Ok(priority) -> return Val(LifecycleHook{kind: kind, priority: priority, guards: guards})
+        .Ok(priority) -> return Val(LifecycleHook{kind: "fini", priority: priority, guards: guards})
         .Err(_) -> { return None }
     }
 }
@@ -1358,7 +1343,7 @@ has_mask: fn(code: [U8], from: Int, to: Int, name: String, mask: Int) -> Bool {
 // The reviewed-mask problems of export `head` in `source`: each listed I64
 // parameter must be masked in the export's body (comments and literals are not
 // evidence).
-masked_parameter_problems: fn(source: String, head: ExportHead, path: String) -> [String] {
+masked_parameter_problems: fn(source: String, head: ExportHead, parameters: [String], path: String) -> [String] {
     ^problems: [String]{}
     ^rows: [MaskedParameter]{}
     loop row in masked_word_parameters() {
@@ -1377,7 +1362,6 @@ masked_parameter_problems: fn(source: String, head: ExportHead, path: String) ->
         problems.push("{path}: unterminated masked export {head.name}")
         return problems
     }
-    parameters: signature_parameters(head.signature.trim())
     loop row in rows {
         if row.index >= parameters.len() { skip }
         name: i64_parameter_name(parameters[row.index])
@@ -1389,46 +1373,90 @@ masked_parameter_problems: fn(source: String, head: ExportHead, path: String) ->
     problems
 }
 
-// Every `#Export(c)` function that starts a line of `source`, with the hook
-// marked on the line above it.
+// The inventory is generated from source, before linking. Never silently
+// turn an order the inventory cannot evaluate into an unscheduled entry.
+lifecycle_hook: fn(parsed: ParseResult, marker: Marker, path: String, problems: ^[String]) -> LifecycleHook? {
+    tables: parsed.program.tables
+    args: startup_arguments(parsed.names, tables, tables, marker) ?? {
+        problems.push("{path}: invalid #Startup arguments")
+        return None
+    }
+    index: args.order_index ?? return None
+    if marker.args[index] == .Expr(expression) && ast_expr_kind(tables, expression) == .Int {
+        priority: ast_expr_int(tables, expression).value
+        guards: [loop name in args.guards { ast_name_text(parsed.names, name) }]
+        return Val(LifecycleHook{kind: "init", priority: priority, guards: guards.join(",")})
+    }
+    problems.push("{path}: cannot resolve #Startup order in the runtime source inventory")
+    None
+}
+
 runtime_exports: fn(source: String, path: String) -> ParsedExports {
     bytes: source.bytes()
     ^exports: [RuntimeExport]{}
     ^problems: [String]{}
-    ^previous_line: -1
-    ^line_start: 0
-    loop line_start <= bytes.len() {
-        ^line_end: line_start
-        loop line_end < bytes.len() && (Int{bytes[line_end]}) != 10 { line_end += 1 }
-        if bytes_at(bytes, line_start, EXPORT_MARK) {
-            if export_head(source, bytes, line_start) == {
-                .Val(head) -> {
-                    ^lifecycle: ""
-                    if previous_line >= 0 {
-                        if lifecycle_hook(byte_slice(source, previous_line, line_start - 1)) == {
-                            .Val(hook) -> {
-                                if hook.priority > MAX_LIFECYCLE_PRIORITY {
-                                    problems.push("{path}: lifecycle priority exceeds {MAX_LIFECYCLE_PRIORITY}")
-                                }
-                                lifecycle = if hook.guards == "" { "{hook.kind} {hook.priority}" } else { "{hook.kind} {hook.priority} {hook.guards}" }
-                            }
-                            .None -> {}
-                        }
-                    }
-                    signature: head.signature.trim()
-                    if !signature.starts_with("(") || !signature.contains(")") {
-                        problems.push("unparsed runtime #Export(c) {head.name} signature in {path}")
-                    }
-                    loop problem in masked_parameter_problems(source, head, path) {
-                        problems.push(problem)
-                    }
-                    exports.push(RuntimeExport{name: head.name, lifecycle: lifecycle})
+    code: code_only(source) !! return ParsedExports{exports: exports, problems: [String]{"{path}: {err.message}"}}
+    masked: code.bytes()
+    ^scopes: [ParserMarkerScope]{}
+    parsed: parser_generated_marker_source(bytes, ^scopes)
+    loop diagnostic in parsed.diagnostics {
+        if diagnostic.severity == DIAGNOSTIC_ERROR { problems.push("{path}: cannot parse runtime source ({diagnostic.code})") }
+    }
+    tables: parsed.program.tables
+    loop item in parsed.program.items {
+        if item == .Func(func) {
+            ^exported: false
+            ^startup: false
+            ^hook: LifecycleHook?{None}
+            ^first: func.name_span.start
+            loop marker in func.markers {
+                if marker.span.start < first { first = marker.span.start }
+                if marker.negated || marker.declaration_module != None || parser_marker_scopes_shadow(scopes, ast_name_text(parsed.names, marker.name), marker.span.start) { skip }
+                if marker.name == NAME_EXPORT && marker.args.len() == 1 && marker.args[0] == .Expr(target) {
+                    exported = ast_expr_kind(tables, target) == .Ident && ast_expr_ident(tables, target).name == NAME_C
                 }
-                .None -> {}
+                if marker_is_startup(marker) {
+                    if startup { problems.push("{path}: duplicate #Startup") }
+                    startup = true
+                    hook = lifecycle_hook(parsed, marker, path, ^problems)
+                }
             }
+            if !exported {
+                if hook != None { problems.push("{path}: scheduled #Startup needs #Export(c)") }
+                skip
+            }
+            head: export_head(code, masked, func.name_span.start) ?? {
+                problems.push("unparsed runtime #Export(c) {ast_name_text(parsed.names, func.name)} signature in {path}")
+                skip
+            }
+            if first > 0 && code_at(bytes, first - 1) == 10 {
+                ^previous: first - 1
+                loop previous > 0 && code_at(bytes, previous - 1) != 10 { previous -= 1 }
+                if exit_hook(byte_slice(source, previous, first - 1)) == .Val(exit) {
+                    if startup { problems.push("{path}: exit hook cannot be a startup entry") }
+                    hook = Val(exit)
+                }
+            }
+            ^lifecycle: ""
+            if hook == .Val(row) {
+                if row.priority < 0 || row.priority > MAX_LIFECYCLE_PRIORITY { problems.push("{path}: lifecycle priority must be in 0..{MAX_LIFECYCLE_PRIORITY}") }
+                lifecycle = if row.guards == "" { "{row.kind} {row.priority}" } else { "{row.kind} {row.priority} {row.guards}" }
+            }
+            signature: head.signature.trim()
+            tail: (field_after(signature, ")") ?? "").trim()
+            if !signature.starts_with("(") || !signature.contains(")") || (tail != "" && !tail.starts_with("->")) {
+                problems.push("unparsed runtime #Export(c) {head.name} signature in {path}")
+            }
+            parameters: signature_parameters(signature)
+            answer: if tail == "" { "Unit" } else { tail.remove_prefix("->").trim() }
+            if head.name.ends_with("_into") && answer == "Unit" && (parameters.len() == 0 || i64_parameter_name(parameters[0]) == "") {
+                problems.push("{path}: {head.name} needs a leading I64 output address")
+            }
+            loop problem in masked_parameter_problems(source, head, parameters, path) {
+                problems.push(problem)
+            }
+            exports.push(RuntimeExport{name: head.name.copy(), lifecycle: lifecycle, arity: parameters.len(), answer: answer.copy()})
         }
-        previous_line = line_start
-        line_start = line_end + 1
     }
     ParsedExports{exports: exports, problems: problems}
 }
@@ -1455,7 +1483,7 @@ placed_exports: fn(sources: [RuntimeSource]) -> [PlacedExport] GeneratorError! {
                 skip
             }
             names.push(export.name.copy())  // copy: the row keeps the name too
-            placed.push(PlacedExport{name: export.name, path: source.path.copy(), lifecycle: export.lifecycle})  // copy: one row per export of the source
+            placed.push(PlacedExport{name: export.name.copy(), path: source.path.copy(), lifecycle: export.lifecycle.copy()})  // copy: one row per export of the source
         }
     }
     if names.len() == 0 { problems.push("empty runtime #Export(c) declarations") }
@@ -1477,7 +1505,7 @@ lifecycle_list: fn(sources: [RuntimeSource]) -> String GeneratorError! {
         "# Lower init priorities run first (.init_array); fini rows run at exit (.fini_array).",
         "# A guarded hook runs exactly when the program links one of its guard module storages.",
         "# Rows only order hooks; the export set is exactly the sources' #Export(c) functions.",
-        "# Generated by Tools/Agent/RuntimeGenerators.jet from `// runtime-init|fini: N [when guard,...]` comments.",
+        "# Generated by Tools/Agent/RuntimeGenerators.jet from Startup markers and runtime-fini comments.",
     }
     loop row in rows { lines.push(row) }
     Ok("{lines.join("\n")}\n")
@@ -1491,7 +1519,7 @@ read_runtime_sources: fn() -[FS]> [RuntimeSource] GeneratorError! {
     listed: files.list_dir(RUNTIME_SOURCE_DIRECTORY) !! return Err(generator_fail("cannot list {RUNTIME_SOURCE_DIRECTORY}: {err:Debug}"))
     ^names: [String]{}
     loop entry in listed {
-        if entry.name.ends_with(".jet") { names.push(entry.name) }
+        if entry.name.ends_with(".jet") { names.push(entry.name.copy()) }
     }
     ^sources: [RuntimeSource]{}
     ^problems: unlisted_runtime_sources(listing, names)
@@ -1531,21 +1559,22 @@ render_lifecycle_list: fn() -[FS]> String GeneratorError! {
     lifecycle_list(sources)!
 }
 
-#Test("lifecycle rows come from the hook line directly above an export") {
-    source: "// runtime-init: 04\n#Export(c) b_start: fn() {{\n}}\n// runtime-fini: 2 when a_root,a_key\n#Export(c)\na_stop: fn(handle: I64) -> Unit {{\n}}\n#Export(c) plain: fn(x: I64) -> I64 {{ x }}\n// runtime-init: 1\n\n#Export(c) spaced: fn() {{}}\n#Export(c) closed: fn }} {{\n"
+#Test("lifecycle rows use stacked startup markers and keep the separate exit hook") {
+    source: "#[Export(c), Startup(4, if_linked: [a_root, a_key])]\nb_start: fn() {{\n}}\n// runtime-fini: 2 when a_root,a_key\n#Export(c)\na_stop: fn(handle: I64) -> Unit {{\n}}\n#Export(c) plain: fn(x: I64) -> I64 {{ x }}\n#[Startup, Export(c)] direct: fn() {{}}\n#[Export(c), Startup(0)] zero: fn() {{}}\n"
     parsed: runtime_exports(source, "Fixture.jet")
     assert_eq(parsed.problems.len(), 0)
-    assert_eq(parsed.exports.len(), 4)
-    assert_eq(parsed.exports[0].lifecycle, "init 4")
+    assert_eq(parsed.exports.len(), 5)
+    assert_eq(parsed.exports[0].lifecycle, "init 4 a_root,a_key")
     assert_eq(parsed.exports[1].name, "a_stop")
     assert_eq(parsed.exports[1].lifecycle, "fini 2 a_root,a_key")
     assert_eq(parsed.exports[3].lifecycle, "")
-    assert(lifecycle_hook("// runtime-init: 3 when 9bad") == None)
-    assert(lifecycle_hook("// runtime-init: 3 when a,,b") == None)
-    assert(lifecycle_hook("// runtime-init: 3 a_root") == None)
+    assert_eq(parsed.exports[4].lifecycle, "init 0")
+    assert(exit_hook("// runtime-fini: 3 when 9bad") == None)
+    assert(exit_hook("// runtime-fini: 3 when a,,b") == None)
+    assert(exit_hook("// runtime-fini: 3 a_root") == None)
     if lifecycle_list([RuntimeSource]{RuntimeSource{path: "Fixture.jet", text: source}}) == {
         .Ok(text) -> {
-            expected: "# Runtime object lifecycle hooks: <#Export(c) symbol> init|fini <priority 0..65535> [<guard storage>,...].\n# Lower init priorities run first (.init_array); fini rows run at exit (.fini_array).\n# A guarded hook runs exactly when the program links one of its guard module storages.\n# Rows only order hooks; the export set is exactly the sources' #Export(c) functions.\n# Generated by Tools/Agent/RuntimeGenerators.jet from `// runtime-init|fini: N [when guard,...]` comments.\na_stop fini 2 a_root,a_key\nb_start init 4\n"
+            expected: "# Runtime object lifecycle hooks: <#Export(c) symbol> init|fini <priority 0..65535> [<guard storage>,...].\n# Lower init priorities run first (.init_array); fini rows run at exit (.fini_array).\n# A guarded hook runs exactly when the program links one of its guard module storages.\n# Rows only order hooks; the export set is exactly the sources' #Export(c) functions.\n# Generated by Tools/Agent/RuntimeGenerators.jet from Startup markers and runtime-fini comments.\na_stop fini 2 a_root,a_key\nb_start init 4 a_root,a_key\nzero init 0\n"
             assert_eq(text, expected)
         }
         .Err(error) -> assert_eq(error.message, "")
@@ -1562,7 +1591,8 @@ render_lifecycle_list: fn() -[FS]> String GeneratorError! {
     unmasked: "#Export(c) jet_rt_record_new_jet_resolve_error: fn(kind: I64, flag: I64) -> I64 {{\n    // flag & I64{{255}}\n    flag\n}}\n"
     assert_eq(runtime_exports(unmasked, "M.jet").problems.join("|"), "M.jet: jet_rt_record_new_jet_resolve_error parameter 1 requires the reviewed low-8-bit mask")
     open: "#Export(c) jet_net_raw_resolve_ordered: fn(host: I64, port: I64) -> I64 {{\n    port & I64{{65535}}\n"
-    assert_eq(runtime_exports(open, "M.jet").problems.join("|"), "M.jet: unterminated masked export jet_net_raw_resolve_ordered")
+    head: export_head(open, open.bytes(), byte_len("#Export(c) ")) ?? panic("missing export")
+    assert_eq(masked_parameter_problems(open, head, signature_parameters(head.signature), "M.jet").join("|"), "M.jet: unterminated masked export jet_net_raw_resolve_ordered")
 }
 
 // The quoted names after each `marker` in `text`.
@@ -1650,12 +1680,28 @@ quoted_after: fn(text: String, marker: String) -> [String] {
     assert_eq(found.join("|"), "Compiler/JetRuntime/Source/Orphan.jet is not in Compiler/JetRuntime/sources.list; list it or delete it|Compiler/JetRuntime/Source/Z.jet is not in Compiler/JetRuntime/sources.list; list it or delete it")
 }
 
+#Test("a startup guard is a distinct identifier and needs an order") {
+    loop written in [String]{"if_linked: [root]", "0, if_linked: [root, root]", "0, if_linked: [1]", "value"} {
+        source: "#[Export(c), Startup({written})] hook: fn() {{}}\n"
+        parsed: runtime_exports(source, "Fixture.jet")
+        assert(parsed.problems.len() > 0)
+    }
+}
+
+#Test("a file marker shadows the Prelude even before its declaration") {
+    source: "#[Export(c), Startup(1)] hook: fn() {{}}\nStartup: struct {{\n    order: Int,\n    impl Marker {{ sites: [.Function] }}\n}}\n"
+    parsed: runtime_exports(source, "Fixture.jet")
+    assert_eq(parsed.problems.len(), 0)
+    assert_eq(parsed.exports.len(), 1)
+    assert_eq(parsed.exports[0].lifecycle, "")
+}
+
 #Test("lifecycle rows report every bad export at once") {
-    source: "// runtime-init: 70000\n#Export(c) big: fn() {{}}\n#Export(c) bare: fn {{}}\n#Export(c) big: fn() {{}}\n"
+    source: "#[Export(c), Startup(70000)] big: fn() {{}}\n#Export(c) bare_into: fn() {{}}\n#Export(c) big: fn() {{}}\n"
     if lifecycle_list([RuntimeSource]{RuntimeSource{path: "F.jet", text: source}}) == {
         .Ok(_) -> { assert(false) }
         .Err(error) -> {
-            expected: "F.jet: lifecycle priority exceeds 65535\nunparsed runtime #Export(c) bare signature in F.jet\nduplicate runtime #Export(c) big"
+            expected: "F.jet: lifecycle priority must be in 0..65535\nF.jet: bare_into needs a leading I64 output address\nduplicate runtime #Export(c) big"
             assert_eq(error.message, expected)
         }
     }
@@ -1955,9 +2001,9 @@ mask_scan: fn(source: [U8], code: ^[U8], start: Int, interpolation: Bool) -> Int
             ^closed: false
             loop at < length && !closed {
                 if (Int{source[at]}) != 96 { at += 1 } else {
-                    run: at
+                    run_start: at
                     loop at < length && (Int{source[at]}) == 96 { at += 1 }
-                    closed = at - run == opening
+                    closed = at - run_start == opening
                 }
             }
             if !closed { return Err(generator_fail("unclosed runtime source raw literal")) }
@@ -2035,31 +2081,38 @@ group_end: fn(code: [U8], from: Int, limit: Int, open: Int, close: Int) -> Int {
     at
 }
 
-// Every #Export(c) symbol of `sources`, sorted: the runtime's C export
-// table. Every unreadable source and repeated export is reported at once.
-runtime_c_export_names: fn(sources: [RuntimeSource]) -> [String] GeneratorError! {
+// Keep each C signature with its symbol through sorting so the literal ABI
+// table and the export name index cannot disagree about a row number.
+runtime_c_exports: fn(sources: [RuntimeSource]) -> [RuntimeExport] GeneratorError! {
     ^problems: [String]{}
-    ^names: [String]{}
+    ^exports: [RuntimeExport]{}
     loop source in sources {
-        if code_only(source.text) == {
-            .Ok(text) -> {
-                parsed: runtime_exports(text, source.path)
-                loop problem in parsed.problems { problems.push(problem) }
-                loop export in parsed.exports {
-                    if names.contains(export.name) {
-                        problems.push("duplicate runtime #Export(c) {export.name}")
-                    } else { names.push(export.name) }
+        parsed: runtime_exports(source.text, source.path)
+        loop problem in parsed.problems { problems.push(problem) }
+        loop export in parsed.exports.move() {
+            if export.answer == {
+                "Unit" | "Bool" | "I64" -> {}
+                "Float" | "U32" | "U64" -> {
+                    if export.name.ends_with("_into") {
+                        problems.push("{source.path}: unsupported _into result {export.answer} for {export.name}")
+                    }
                 }
+                else -> problems.push("{source.path}: unsupported C result {export.answer} for {export.name}")
             }
-            .Err(error) -> problems.push("{source.path}: {error.message}")
+            exports.push(export)
+        }
+    }
+    exports.sort_by(fn(left: RuntimeExport, right: RuntimeExport) { left.name <=> right.name })
+    loop (index, export) in exports {
+        if index > 0 && exports[index - 1].name == export.name {
+            problems.push("duplicate runtime #Export(c) {export.name}")
         }
     }
     if problems.len() > 0 { return Err(generator_fail(problems.join("\n"))) }
-    names.sort()
-    Ok(names)
+    Ok(exports)
 }
 
-render_c_exports: fn(exports: [String]) -> String {
+render_c_exports: fn(exports: [RuntimeExport]) -> String {
     ^lines: [String]{
         "// Generated by Tools/Agent/RuntimeGenerators.jet; do not edit.",
         COMMITTED_NOTE,
@@ -2067,7 +2120,18 @@ render_c_exports: fn(exports: [String]) -> String {
         "// The symbols land as literal data: no compile-time execution host is needed.",
         "RUNTIME_C_EXPORTS: #run {{ [String]{{",
     }
-    loop symbol in exports { lines.push("    \"{symbol}\",") }
+    loop export in exports { lines.push("    \"{export.name}\",") }
+    lines.push("}} }}")
+    lines.push("")
+    lines.push("RuntimeCResult: enum {{ Unit, Bool, I64, Float, U32, U64 }}")
+    lines.push("")
+    lines.push("RuntimeCExportABI: struct {{ arity: Int, answer: RuntimeCResult }}")
+    lines.push("")
+    lines.push("// C parameter counts and direct results, indexed by RUNTIME_C_EXPORTS.")
+    lines.push("RUNTIME_C_EXPORT_ABIS: #run {{ [RuntimeCExportABI]{{")
+    loop export in exports {
+        lines.push("    RuntimeCExportABI{{arity: {export.arity}, answer: RuntimeCResult.{export.answer}}},")
+    }
     tail: [String]{"}} }}", "", "runtime_c_export: fn(symbol: String) -> Bool {{", "    loop candidate in RUNTIME_C_EXPORTS {{", "        if candidate == symbol {{ return true }}", "    }}", "    false", "}}"}
     loop line in tail { lines.push(line) }
     "{lines.join("\n")}\n"
@@ -2077,7 +2141,7 @@ read_c_exports: fn() -[FS]> String GeneratorError! {
     ^names: [String]{}
     listed: files.list_dir(RUNTIME_SOURCE_DIRECTORY) !! return Err(generator_fail("cannot list {RUNTIME_SOURCE_DIRECTORY}: {err:Debug}"))
     loop entry in listed {
-        if entry.name.ends_with(".jet") { names.push(entry.name) }
+        if entry.name.ends_with(".jet") { names.push(entry.name.copy()) }
     }
     names.sort()
     ^sources: [RuntimeSource]{}
@@ -2085,15 +2149,35 @@ read_c_exports: fn() -[FS]> String GeneratorError! {
         text: files.read("{RUNTIME_SOURCE_DIRECTORY}/{name}") !! return Err(generator_fail("cannot read {RUNTIME_SOURCE_DIRECTORY}/{name}: {err:Debug}"))
         sources.push(RuntimeSource{path: name, text: text})
     }
-    exports: runtime_c_export_names(sources) !! return Err(err)
+    exports: runtime_c_exports(sources) !! return Err(err)
     Ok(render_c_exports(exports))
 }
 
-#Test("the C export table is every #Export(c) symbol, sorted, as literal data") {
-    source: "#Export(c) stopped: fn() {{ helper() }}\n// #Export(c) commented: fn() {{}}\nnote: \"#Export(c) quoted: fn() {{}}\"\n#Export(c)\nplain: fn() {{}}"
-    exports: runtime_c_export_names([RuntimeSource]{RuntimeSource{path: "Fixture.jet", text: source}}) !! panic("the export table failed: {err.message}")
-    expected: "// Generated by Tools/Agent/RuntimeGenerators.jet; do not edit.\n{COMMITTED_NOTE}\n// Every #Export(c) function of JetRuntime/Source/*.jet: the runtime's C export table.\n// The symbols land as literal data: no compile-time execution host is needed.\nRUNTIME_C_EXPORTS: #run {{ [String]{{\n    \"plain\",\n    \"stopped\",\n}} }}\n\nruntime_c_export: fn(symbol: String) -> Bool {{\n    loop candidate in RUNTIME_C_EXPORTS {{\n        if candidate == symbol {{ return true }}\n    }}\n    false\n}}\n"
+#Test("the C export table is every #Export(c) symbol and its ABI, sorted, as literal data") {
+    source: "#[Export(c), Startup(65535)] stopped: fn() {{ helper() }}\n// #Export(c) commented: fn() {{}}\nnote: \"#Export(c) quoted: fn() {{}}\"\n#Export(c)\nplain: fn(x: I64) -> I64 {{ x }}"
+    exports: runtime_c_exports([RuntimeSource]{RuntimeSource{path: "Fixture.jet", text: source}}) !! panic("the export table failed: {err.message}")
+    expected: "// Generated by Tools/Agent/RuntimeGenerators.jet; do not edit.\n{COMMITTED_NOTE}\n// Every #Export(c) function of JetRuntime/Source/*.jet: the runtime's C export table.\n// The symbols land as literal data: no compile-time execution host is needed.\nRUNTIME_C_EXPORTS: #run {{ [String]{{\n    \"plain\",\n    \"stopped\",\n}} }}\n\nRuntimeCResult: enum {{ Unit, Bool, I64, Float, U32, U64 }}\n\nRuntimeCExportABI: struct {{ arity: Int, answer: RuntimeCResult }}\n\n// C parameter counts and direct results, indexed by RUNTIME_C_EXPORTS.\nRUNTIME_C_EXPORT_ABIS: #run {{ [RuntimeCExportABI]{{\n    RuntimeCExportABI{{arity: 1, answer: RuntimeCResult.I64}},\n    RuntimeCExportABI{{arity: 0, answer: RuntimeCResult.Unit}},\n}} }}\n\nruntime_c_export: fn(symbol: String) -> Bool {{\n    loop candidate in RUNTIME_C_EXPORTS {{\n        if candidate == symbol {{ return true }}\n    }}\n    false\n}}\n"
     assert_eq(render_c_exports(exports), expected)
+}
+
+#Test("C export signatures stay paired with sorted symbols across comments and line breaks") {
+    source: "#Export(c)\nplain_into: fn(out: I64) -> Unit {{}}\n#Export(c) flag_into: fn(\n    out: I64, /* , */\n    value: I64,\n) -> Bool {{ true }}\n#Export(c) read_into: fn(channel: I64, out: I64, count: I64)\n    -> I64 {{ count }}"
+    exports: runtime_c_exports([RuntimeSource]{RuntimeSource{path: "Fixture.jet", text: source}}) !! panic("the export table failed: {err.message}")
+    assert_eq([loop row in exports { row.name.copy() }], [String]{"flag_into", "plain_into", "read_into"})
+    assert_eq([loop row in exports { row.arity }], [Int]{2, 1, 3})
+    assert_eq([loop row in exports { row.answer.copy() }], [String]{"Bool", "Unit", "I64"})
+}
+
+#Test("an _into writer needs an address and an unknown answer cannot default to a word") {
+    source: "#Export(c) empty_into: fn() {{}}\n#Export(c) narrow_into: fn(out: U8) -> Unit {{}}\n#Export(c) bad_into: fn(out: I64) -> Float {{ 0.0 }}"
+    if runtime_c_exports([RuntimeSource]{RuntimeSource{path: "Bad.jet", text: source}}) == {
+        .Ok(_) -> { assert(false) }
+        .Err(error) -> {
+            assert(error.message.contains("empty_into needs a leading I64 output address"))
+            assert(error.message.contains("narrow_into needs a leading I64 output address"))
+            assert(error.message.contains("unsupported _into result Float for bad_into"))
+        }
+    }
 }
 
 #Test("an unreadable runtime source or a repeated export fails the whole table") {
@@ -2102,7 +2186,7 @@ read_c_exports: fn() -[FS]> String GeneratorError! {
         RuntimeSource{path: "One.jet", text: "#Export(c) twice: fn() {{}}"},
         RuntimeSource{path: "Two.jet", text: "#Export(c) twice: fn() {{}}"},
     }
-    if runtime_c_export_names(sources) == {
+    if runtime_c_exports(sources) == {
         .Ok(_) -> { assert(false) }
         .Err(error) -> {
             assert(error.message.contains("Broken.jet: unclosed runtime source comment"))
@@ -2215,8 +2299,8 @@ errno_messages: fn(table: String, definitions: [ErrnoDefinition]) -> [ErrnoMessa
         literal: quoted_literal(literal_text) ?? return Err(generator_fail("unsupported strerror literal: {line}"))
         if !byte_tail(literal_text, literal.spelling_len).starts_with(")") { skip }
         if errno_number(definitions, name) == {
-            .Ok(number) -> { messages.push(ErrnoMessage{number: number, text: literal.value}) }
-            .Err(error) -> problems.push(error.message)
+            .Ok(number) -> { messages.push(ErrnoMessage{number: number, text: literal.value.copy()}) }
+            .Err(error) -> problems.push(error.message.copy())
         }
     }
     if problems.len() > 0 { return Err(generator_fail(problems.join("\n"))) }
@@ -2486,7 +2570,7 @@ render_host_carriers: fn(rows: String, cases: String) -> String GeneratorError! 
     loop at in 0..<names.len() {
         if enum_variants(rows, cases, names[at]) == {
             .Ok(values) -> { tables.push(HostCarrierTable{prefix: prefixes[at].copy(), values: values}) }
-            .Err(error) -> problems.push(error.message)
+            .Err(error) -> problems.push(error.message.copy())
         }
     }
     if problems.len() > 0 { return Err(generator_fail(problems.join("\n"))) }
@@ -2656,7 +2740,7 @@ dyn_kind_rows: fn(source: String) -> [DynKind] GeneratorError! {
                 return Err(generator_fail("__dyn_kind word for {variant} is not plain printable ASCII"))
             }
         }
-        rows.push(DynKind{variant: variant, word: literal.value})
+        rows.push(DynKind{variant: variant, word: literal.value.copy()})
     }
     if rows.len() == 0 {
         return Err(generator_fail("{DYN_KIND_SOURCE_PATH}: the __dyn_kind table has no arms"))
@@ -2666,17 +2750,17 @@ dyn_kind_rows: fn(source: String) -> [DynKind] GeneratorError! {
 
 // The runtime tree tag constant of Dyn variant `variant`.
 dyn_kind_runtime_tag: fn(variant: String) -> String? {
-    if {
-        variant == "Null" -> Val("DYN_NULL")
-        variant == "Bool" -> Val("DYN_BOOL")
-        variant == "Int" -> Val("DYN_INT")
-        variant == "Float" -> Val("DYN_FLOAT")
-        variant == "Number" -> Val("DYN_NUMBER")
-        variant == "Text" -> Val("DYN_TEXT")
-        variant == "Bytes" -> Val("DYN_BYTE_LIST")
-        variant == "DateTime" -> Val("DYN_DATETIME")
-        variant == "Array" -> Val("DYN_ARRAY")
-        variant == "Object" -> Val("DYN_OBJECT")
+    if variant == {
+        "Null" -> Val("DYN_NULL")
+        "Bool" -> Val("DYN_BOOL")
+        "Int" -> Val("DYN_INT")
+        "Float" -> Val("DYN_FLOAT")
+        "Number" -> Val("DYN_NUMBER")
+        "Text" -> Val("DYN_TEXT")
+        "Bytes" -> Val("DYN_BYTE_LIST")
+        "DateTime" -> Val("DYN_DATETIME")
+        "Array" -> Val("DYN_ARRAY")
+        "Object" -> Val("DYN_OBJECT")
         else -> None
     }
 }
@@ -2842,7 +2926,7 @@ render_fault_reports: fn() -[Exec, FS]> String GeneratorError! {
     ^problems: [String]{}
     loop report in fault_report_sources() {
         object: files.join(scratch, "report.o")
-        assembled: process.cmd([String]{"as", "--64", "-o", object.copy(), report.path}).run() !! {
+        assembled: process.cmd([String]{"as", "--64", "-o", object.copy(), report.path.copy()}).run() !! {
             problems.push("{report.path}: `as` cannot start: {err:Debug}")
             skip
         }
@@ -2856,7 +2940,7 @@ render_fault_reports: fn() -[Exec, FS]> String GeneratorError! {
         }
         if fault_report_text(report.path, bytes) == {
             .Ok(text) -> { source = "{source}{render_fault_report_table(report, text)}" }
-            .Err(error) -> problems.push(error.message)
+            .Err(error) -> problems.push(error.message.copy())
         }
     }
     files.remove_all(scratch) !! ()
@@ -3001,7 +3085,7 @@ read_exit_codes: fn() -[FS]> [GeneratedFile] GeneratorError! {
 // by its words, the runs of letters and digits, so `trap_exit`, `rt.exit` and
 // `exit_code` name one while `decode_error` and `unicode` name none.
 names_exit: fn(text: String, code: Bool) -> Bool {
-    lower: text.lower()
+    lower: text.to_lower()
     bytes: lower.bytes()
     ^start: 0
     loop at in 0..<(bytes.len() + 1) {

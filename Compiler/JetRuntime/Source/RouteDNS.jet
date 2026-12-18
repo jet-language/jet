@@ -617,11 +617,11 @@ dns_query: fn(server: I64, name: I64, qtype: I64, milliseconds: I64, packet_out:
     request: jet_rt_string_builder_new()
     ^txid: I64{0}
     if (failure == I64{0}) {
-        random: jet_rt_alloc(I64{8}, I64{8})
-        if (rt_crypto_entropy_fill(random, I64{2}) != I64{0}) {
+        rand_buf: jet_rt_alloc(I64{8}, I64{8})
+        if (rt_crypto_entropy_fill(rand_buf, I64{2}) != I64{0}) {
             failure = rt_static_text("DNS transaction ID needs operating-system cryptographic randomness")
         } else {
-            txid = (rt_text_byte(random) << I64{8}) | rt_text_byte(wrapping(random + I64{1}))
+            txid = (rt_text_byte(rand_buf) << I64{8}) | rt_text_byte(wrapping(rand_buf + I64{1}))
             header: jet_rt_alloc(I64{16}, I64{8})
             thread_zero(header, I64{16})
             rt_text_put(header, txid >> I64{8})
@@ -631,7 +631,7 @@ dns_query: fn(server: I64, name: I64, qtype: I64, milliseconds: I64, packet_out:
             rt_text_append(request, header, I64{12})
             jet_rt_free(header, I64{16}, I64{8})
         }
-        jet_rt_free(random, I64{8}, I64{8})
+        jet_rt_free(rand_buf, I64{8}, I64{8})
     }
     if (failure != I64{0}) {
         jet_rt_string_drop(request)
@@ -1491,6 +1491,16 @@ dns_text_contains: fn(text: I64, needle: I64) -> Bool {
     rt_text_find(text, needle, I64{0}, false) >= I64{0}
 }
 
+dns_text_ends_with: fn(text: I64, suffix: I64) -> Bool {
+    tlen: rt_text_len(text)
+    slen: rt_text_len(suffix)
+    tlen >= slen && rt_text_equal_bytes(wrapping(rt_text_data(text) + (tlen - slen)), rt_text_data(suffix), slen)
+}
+
+dns_is_temporary_message: fn(message: I64) -> Bool {
+    dns_text_ends_with(message, rt_static_text(": RCODE 2")) || dns_text_ends_with(message, rt_static_text(": Try again")) || dns_text_contains(message, rt_static_text("SERVFAIL")) || dns_text_contains(message, rt_static_text("Temporary failure")) || dns_text_contains(message, rt_static_text("temporary failure"))
+}
+
 // detail("dns", None, Some(name), message, None); takes the `message` handle
 // the lookup left in its failure word.
 dns_net_detail_take: fn(name: I64, message: I64) -> I64 {
@@ -1523,8 +1533,13 @@ dns_net_result: fn(status: I64, name: I64, error: I64) -> I64 {
         trap_store(error, net_error_new(NET_ERROR_TIMEOUT, dns_net_detail_take(name, message)))
         return I64{0}
     }
+    temporary: dns_is_temporary_message(message)
     cell: rt_text_cell(message)
-    failure: jet_rt_record_new_jet_net_dns_error_failure(cell)
+    failure: if temporary {
+        jet_rt_record_new_jet_net_dns_error_temporary(cell)
+    } else {
+        jet_rt_record_new_jet_net_dns_error_failure(cell)
+    }
     rt_text_cell_free(cell)
     trap_store(error, net_error_new(NET_ERROR_DNS, failure))
     I64{0}

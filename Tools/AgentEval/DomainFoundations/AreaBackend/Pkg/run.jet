@@ -3,6 +3,7 @@ use {
     auth: core.auth
     db: core.db
     files: core.files
+    http: core.http
     http_client: core.http.client
     http_server: core.http.server
     log: core.log
@@ -114,7 +115,7 @@ load_test: fn(address: String) {
     ^workers: [Task<()>]{}
     loop _user in 1..1000 {
         tx: sender.copy()
-        workers.push(task {
+        workers.push(#Task {
             load_user(address, tx) ?? panic("load worker failed")
         })
     }
@@ -169,7 +170,7 @@ run: fn() (HTTPError | IOError | NetError | TaskFailure | DBError)! {
     mux.post("/orders", fn(req: HTTPRequest) { create_order(req, session_id, metrics, queue_endpoint) })
     server: mux.bind("127.0.0.1:0") !! panic("bind")
     address: server.local_addr() !! panic("address")
-    serving: task { server.serve() }
+    serving: #Task { server.serve() }
     time.sleep(20ms)
 
     openapi_path: scratch_root.join("openapi.json").to_string()
@@ -181,10 +182,11 @@ run: fn() (HTTPError | IOError | NetError | TaskFailure | DBError)! {
 
     health_response: http_client.get("http://{address}/health") !! panic("health request")
     print("health:{health_response.status()}")
-    denied_request: http_client.request("POST", "http://{address}/orders").header("x-session", session_id).header("x-role", "reader").json(OrderRequest{item: "book"})
+    session_header: http.HeaderValue.parse(session_id) ?? panic("session header")
+    denied_request: http_client.request("POST", "http://{address}/orders").header("x-session", session_header).header("x-role", "reader").json(OrderRequest{item: "book"})
     denied_response: denied_request.send() ?? panic("denied request")
     print("denied:{denied_response.status()}")
-    order_request: http_client.request("POST", "http://{address}/orders").header("x-session", session_id).header("x-role", "writer").json(OrderRequest{item: "book"})
+    order_request: http_client.request("POST", "http://{address}/orders").header("x-session", session_header).header("x-role", "writer").json(OrderRequest{item: "book"})
     order_response: order_request.send() ?? panic("order request")
     print("order:{order_response.status()}")
     order_body: order_response.json<OrderResponse>() ?? panic("order decode")
@@ -202,7 +204,7 @@ run: fn() (HTTPError | IOError | NetError | TaskFailure | DBError)! {
     serve_result !! panic("server serve")
     tree.stop() !! panic("service stop")
     log.close(span)
-    log.info_fields("backend.summary", [log.counter("requests", metrics.guard_read().value.requests), log.counter("errors", metrics.guard_read().value.errors)])
+    log.info_fields("backend.summary", [log.LogField]{log.counter("requests", metrics.guard_read().value.requests), log.counter("errors", metrics.guard_read().value.errors)})
     log.flush()
     scoped.close()
 }

@@ -278,11 +278,10 @@ width_ok: fn(text: String, expected: Int, skip_header: Bool) -[IO]> Bool {
 }
 
 authority_for: fn(id: String) -> String {
-    if id == "service-json-http" {
-        return "argv=input-root;cwd=scratch;host=ambient;network=loopback-only;external-write=disabled"
-    }
-    if id == "cross-platform-notes" {
-        return "build-input=input-root;cwd=scratch;host=ambient;network=disabled;external-write=disabled"
+    if id == {
+        "service-json-http" -> return "argv=input-root;cwd=scratch;host=ambient;network=loopback-only;external-write=disabled"
+        "cross-platform-notes" -> return "build-input=input-root;cwd=scratch;host=ambient;network=disabled;external-write=disabled"
+        else -> {}
     }
     "argv=input-root;cwd=scratch;host=ambient;network=disabled;external-write=disabled"
 }
@@ -347,7 +346,7 @@ metric_is_loss: fn(contract: Contract, metric: String, jet_value: String, peer_v
 }
 
 reviewer_is_independent: fn(raw: String) -> Bool {
-    reviewer: raw.lower()
+    reviewer: raw.to_lower()
     if reviewer == "" || full(".*\\s.*", reviewer) { return false }
     if reviewer.contains("compiled-workload-gate") || reviewer.contains("compiled-workload-runner") || reviewer.contains("synthetic") {
         return false
@@ -1405,10 +1404,10 @@ check_report: fn(contract: Contract, given: String, candidate: String, board: St
         return Err(problem("report peer launcher identity is invalid"))
     }
     if identity_platform == "windows" {
-        if !launcher_path.lower().ends_with(".exe") {
+        if !launcher_path.to_lower().ends_with(".exe") {
             return Err(problem("Windows peer launcher identity is not executable"))
         }
-    } else if launcher_path.lower().ends_with(".exe") {
+    } else if launcher_path.to_lower().ends_with(".exe") {
         return Err(problem("non-Windows peer launcher identity is a Windows executable"))
     }
     if at(identity_seen, "peer_launcher_version") != PEER_LAUNCHER_CONTRACT {
@@ -3190,16 +3189,12 @@ write_synthetic_report: fn(state: SelfCheck) -[Env, Exec, FS, IO, Time, Time.Wai
 }
 
 not_run: fn(scope: String, availability: String, reason: String, rationale: String) -> String {
-    if scope == "excluded" {
-        return "not-run:excluded;availability={availability};reason={reason};rationale={rationale}"
+    if scope == {
+        "excluded" -> "not-run:excluded;availability={availability};reason={reason};rationale={rationale}"
+        "out-of-scope" -> "not-run:platform-scope=linux;availability={availability};reason={reason}"
+        "peer-native-only" | "peer-target-not-declared" -> "not-run:reason={scope}"
+        else -> "not-run:reason={reason}"
     }
-    if scope == "out-of-scope" {
-        return "not-run:platform-scope=linux;availability={availability};reason={reason}"
-    }
-    if scope == "peer-native-only" || scope == "peer-target-not-declared" {
-        return "not-run:reason={scope}"
-    }
-    "not-run:reason={reason}"
 }
 
 // awk `split(part, pair, "=")` then `pair[2]`: the text between the first and second `=`.
@@ -3634,8 +3629,11 @@ node_path: fn(state: Producer) -> String Problem! {
 }
 
 version_args: fn(language: String) -> [String] {
-    if language == "rust" { return [String]{"-Vv"} }
-    if language == "go" || language == "zig" { return [String]{"version"} }
+    if language == {
+        "rust" -> return [String]{"-Vv"}
+        "go" | "zig" -> return [String]{"version"}
+        else -> {}
+    }
     [String]{"--version"}
 }
 
@@ -3690,7 +3688,7 @@ run_measured: fn(state: Producer, command: String, args: [String], cwd: String, 
     first: tree_rss(platform, pid)
     stop: channel<Int>()
     receiver: stop.receiver
-    sampler: task { peak_rss_until_stopped(platform, pid, receiver) }
+    sampler: #Task { peak_rss_until_stopped(platform, pid, receiver) }
     receipt: child.wait() !! {
         stop_sampler(stop.sender).drop("a sampler that ended reads no stop")
         ^_: sampler.join() !! 0
@@ -3724,14 +3722,17 @@ peak_rss_until_stopped: fn(platform: String, pid: Int, stop: Receiver<Int>) -[En
 }
 
 tree_rss: fn(platform: String, root: Int) -[Env, Exec, FS, Time, Time.Wait]> Int {
-    if platform == "linux" { return rss_of_tree(root, linux_processes()) }
-    if platform == "macos" { return rss_of_tree(root, ps_processes()) }
-    if platform == "windows" {
-        loop shell in ([String]{"pwsh", "powershell"}) {
-            listed: powershell_processes(shell) ?? skip
-            value: rss_of_tree(root, listed)
-            if value > 0 { return value }
+    if platform == {
+        "linux" -> return rss_of_tree(root, linux_processes())
+        "macos" -> return rss_of_tree(root, ps_processes())
+        "windows" -> {
+            loop shell in ([String]{"pwsh", "powershell"}) {
+                listed: powershell_processes(shell) ?? skip
+                value: rss_of_tree(root, listed)
+                if value > 0 { return value }
+            }
         }
+        else -> {}
     }
     0
 }
@@ -3825,7 +3826,7 @@ checked: fn(result: Measured, expected: String, label: String) -[FS]> Problem! {
 // --- the peer isolation launcher
 
 launcher_kind: fn(launcher: String) -[Env, FS]> Problem! {
-    lower: launcher.lower()
+    lower: launcher.to_lower()
     if sys.family() == "windows" {
         if !lower.ends_with(".exe") {
             return Err(problem("Windows peer isolation launcher must be an executable: {launcher}"))
@@ -3928,7 +3929,7 @@ peer_measured: fn(state: Producer, task: [String:String], command: String, args:
 }
 
 command_family: fn(command: String) -> String {
-    base: files.basename(command).lower().removesuffix(".exe")
+    base: files.basename(command).to_lower().removesuffix(".exe")
     if base == "c++" || base == "clang++" || base == "g++" || base.ends_with("-g++") { return "cxx" }
     base.copy()
 }
@@ -4047,14 +4048,15 @@ stage_path: fn(source: String, destination: String) -[Env, FS]> Problem! {
 }
 
 source_candidates: fn(language: String) -> [String] {
-    if language == "jet" { return [String]{"main.jet", "src/main.jet", "index.jet"} }
-    if language == "rust" { return [String]{"main.rs", "src/main.rs"} }
-    if language == "go" { return [String]{"main.go", "cmd/main/main.go"} }
-    if language == "cxx" {
-        return [String]{"main.cpp", "main.cc", "main.cxx", "src/main.cpp", "src/main.cc"}
+    if language == {
+        "jet" -> return [String]{"main.jet", "src/main.jet", "index.jet"}
+        "rust" -> return [String]{"main.rs", "src/main.rs"}
+        "go" -> return [String]{"main.go", "cmd/main/main.go"}
+        "cxx" -> return [String]{"main.cpp", "main.cc", "main.cxx", "src/main.cpp", "src/main.cc"}
+        "zig" -> return [String]{"main.zig", "src/main.zig"}
+        "domain" -> return [String]{"index.mjs", "main.mjs", "index.js", "main.js"}
+        else -> {}
     }
-    if language == "zig" { return [String]{"main.zig", "src/main.zig"} }
-    if language == "domain" { return [String]{"index.mjs", "main.mjs", "index.js", "main.js"} }
     [String]{}
 }
 
@@ -4191,12 +4193,13 @@ source_effort: fn(source: String) -[FS]> Int Problem! {
 }
 
 unsafe_pattern: fn(language: String) -> String {
-    if language == "go" { return "\\bunsafe\\b|\\b(?:syscall|cgo)\\b" }
-    if language == "cxx" {
-        return "\\b(?:reinterpret_cast|malloc|free|new|delete)\\b|->|\\b(?:const\\s+)?(?:auto|char|unsigned\\s+char|void|int|long|float|double)\\s+\\*+\\s*[A-Za-z_][A-Za-z0-9_]*"
+    if language == {
+        "go" -> return "\\bunsafe\\b|\\b(?:syscall|cgo)\\b"
+        "cxx" -> return "\\b(?:reinterpret_cast|malloc|free|new|delete)\\b|->|\\b(?:const\\s+)?(?:auto|char|unsigned\\s+char|void|int|long|float|double)\\s+\\*+\\s*[A-Za-z_][A-Za-z0-9_]*"
+        "zig" -> return "@(?:ptrCast|intFromPtr|ptrFromInt|embedFile)\\b|\\[\\*c?\\]"
+        "domain" -> return "\\b(?:eval|Function|child_process)\\b"
+        else -> {}
     }
-    if language == "zig" { return "@(?:ptrCast|intFromPtr|ptrFromInt|embedFile)\\b|\\[\\*c?\\]" }
-    if language == "domain" { return "\\b(?:eval|Function|child_process)\\b" }
     "\\bunsafe\\b"
 }
 
@@ -4329,7 +4332,7 @@ target_artifact_proof: fn(artifact: String, target: String) -[FS]> String Proble
 unavailable_target: fn(result: Measured, target: String) -> Bool {
     output: failure_text(result)
     if target == "" || !output.contains(target) { return false }
-    lower: output.lower()
+    lower: output.to_lower()
     output.contains("Jet.UnknownTarget") || lower.contains("not available") || lower.contains("not installed") || lower.contains("cannot find")
 }
 
@@ -4358,7 +4361,7 @@ jet_build: fn(state: Producer, task: [String:String], project: String, source: S
     ^args: [String]{"build", "--profile", "release"}
     if target != "" { args.extend([String]{"--target", target.copy()}) }
     args.push(files.relative(staged.entry, project))
-    ^env: [EnvVar]{env_var("JET_FFI_CACHE_DIR", "{project}/.jet-ffi-cache"), env_var("CARGO_NET_OFFLINE", "true")}
+    ^env: [EnvVar]{env_var("CARGO_NET_OFFLINE", "true")}
     if target == "aarch64-unknown-linux-gnu" {
         linker: process.env_nonempty("RUSTC_LINKER_CROSS") ?? "aarch64-linux-gnu-gcc"
         env.push(env_var("RUSTC_LINKER", linker))
@@ -5251,8 +5254,11 @@ measure_task: fn(state: Producer, rows: ^Rows, task: [String:String], adapter: [
     language: at(peer, "language")
     command: at(state.toolchain_command, language)
     ^executable: command.copy()
-    if language == "rust" { executable = process.env_nonempty("RUSTC") ?? command }
-    if language == "domain" { executable = node_path(state) !! return Err(err) }
+    if language == {
+        "rust" -> executable = process.env_nonempty("RUSTC") ?? command
+        "domain" -> executable = node_path(state) !! return Err(err)
+        else -> {}
+    }
     peer_tool: toolchain_identity(state.toolchain_prefix, language, executable, version_args(language)) !! return Err(err)
     remember_tool(^rows, peer_tool.copy())
     rows.toolchain_by_key["{task_id}\tjet"] = jet_tool.version.copy()

@@ -1,0 +1,100 @@
+// `min_by` and `max_by` take a key or a binary `Ordering` comparator, the
+// same two callable shapes `sort_by` takes. Equal comparisons keep the last
+// item for both. A key runs once per item; a comparator runs once per item
+// after the first, as `compare(item, best)`, in source order.
+Person: struct {
+    name: String,
+    age: Int,
+}
+
+Item: struct {
+    name: String,
+    score: Float,
+}
+
+// A move-only record, for `min_max_by`.
+#!Copy
+Token: struct {
+    name: String,
+    rank: Int,
+}
+
+by_age: fn(left: Person, right: Person) -> Ordering { left.age <=> right.age }
+
+roster: fn() -> [Person] {
+    [Person]{
+        Person{name: "Ada", age: 36},
+        Person{name: "Bo", age: 41},
+        Person{name: "Cy", age: 29},
+        Person{name: "Di", age: 41},
+        Person{name: "Ed", age: 29},
+    }
+}
+
+run: fn() {
+    people: roster()
+
+    // Key and comparator forms choose the same item; ties keep the last.
+    print("key max: {people.max_by(fn(person: Person) { person.age })?.name ?? "none"}")
+    print("comparator max: {people.max_by(fn(left: Person, right: Person) { left.age <=> right.age })?.name ?? "none"}")
+    print("key min: {people.min_by(fn(person: Person) { person.age })?.name ?? "none"}")
+    print("comparator min: {people.min_by(fn(left: Person, right: Person) { left.age <=> right.age })?.name ?? "none"}")
+    print("named comparator max: {people.max_by(by_age)?.name ?? "none"}")
+    print("reversed comparator max: {people.max_by(fn(left: Person, right: Person) { right.age <=> left.age })?.name ?? "none"}")
+
+    // Every comparison Equal: both extrema keep the last item.
+    print("all equal max: {people.max_by(fn(left: Person, right: Person) { Ordering.Equal })?.name ?? "none"}")
+    print("all equal min: {people.min_by(fn(left: Person, right: Person) { Ordering.Equal })?.name ?? "none"}")
+
+    // Callback counts: n key calls, n - 1 comparator calls, each comparator
+    // call seeing (item, best so far).
+    ^keys: 0
+    _: people.max_by(fn(^keys, person: Person) { keys += 1; person.age })
+    print("key calls: {keys}")
+    ^trace: [String]{}
+    chosen: people.max_by(fn(^trace, item: Person, best: Person) {
+        trace.push("{item.name}/{best.name}")
+        item.age <=> best.age
+    })
+    print("comparator calls: {trace.len()} {trace}")
+    print("chosen: {chosen?.name ?? "none"}")
+
+    // An Iter is consumed as it is pulled, with the same calls and ties.
+    ^pulled: [String]{}
+    youngest: roster().lazy().min_by(fn(^pulled, item: Person, best: Person) {
+        pulled.push("{item.name}/{best.name}")
+        item.age <=> best.age
+    })
+    print("iter min: {youngest?.name ?? "none"} {pulled}")
+    print("iter named max: {roster().lazy().max_by(by_age)?.name ?? "none"}")
+
+    // Empty and single-item sources call no comparator.
+    ^none_calls: 0
+    empty: [Person]{}
+    absent: empty.max_by(fn(^none_calls, item: Person, best: Person) { none_calls += 1; by_age(item, best) })
+    print("empty: {absent?.name ?? "none"} calls {none_calls}")
+    single: [Person]{Person{name: "Solo", age: 50}}
+    only: single.min_by(fn(^none_calls, item: Person, best: Person) { none_calls += 1; by_age(item, best) })
+    print("single: {only?.name ?? "none"} calls {none_calls}")
+
+    // A comparator is read as the scan states, even when it is no order:
+    // always Greater replaces the max every time and the min never.
+    print("always greater max: {people.max_by(fn(left: Person, right: Person) { Ordering.Greater })?.name ?? "none"}")
+    print("always greater min: {people.min_by(fn(left: Person, right: Person) { Ordering.Greater })?.name ?? "none"}")
+
+    // Floats under `<=>` order by IEEE 754 totalOrder, as a Float key does.
+    items: [Item]{
+        Item{name: "two", score: 2.0},
+        Item{name: "nan", score: Float.NAN},
+        Item{name: "minus_nan", score: -Float.NAN},
+        Item{name: "minus_zero", score: -0.0},
+        Item{name: "zero", score: 0.0},
+    }
+    print("float key: {items.min_by(fn(item: Item) { item.score })?.name ?? "none"} {items.max_by(fn(item: Item) { item.score })?.name ?? "none"}")
+    print("float comparator: {items.min_by(fn(left: Item, right: Item) { left.score <=> right.score })?.name ?? "none"} {items.max_by(fn(left: Item, right: Item) { left.score <=> right.score })?.name ?? "none"}")
+
+    // `min_max_by` keys a move-only record and keeps the last item on ties.
+    tokens: [Token]{Token{name: "a", rank: 2}, Token{name: "b", rank: 1}, Token{name: "c", rank: 2}, Token{name: "d", rank: 1}}
+    ends: tokens.min_max_by(fn(token: Token) { token.rank })
+    print("min_max_by: {ends?.min?.name ?? "none"} {ends?.max?.name ?? "none"}")
+}

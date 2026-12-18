@@ -8,20 +8,17 @@ use {
     files: core.files
     sys: core.sys
     process: core.process
-    jet_pkg_model.[
-        LockFile,
-        pkg_json_render,
-        pkg_lock_parse,
-        pkg_lock_path,
-        pkg_lock_write,
-        pkg_sha256_hex,
-    ]
-    jetpack_foundation.[REF_SOURCE_JETPACK, REF_SOURCE_NIXPKGS]
-    jetpack_nix_eval.[
-        nixeval_is_ascii_alphanumeric,
-        nixeval_is_ascii_digit,
-        nixeval_is_required_system,
-    ]
+    shared5: jet_pkg_model.shared5
+    syntax_registry: jetpack_foundation.syntax_registry
+    text_mod: jetpack_nix_eval.text
+}
+use {
+    digest_mod: jet_pkg_model.digest
+    hangar_roots: jet_pkg_model.hangar_roots
+    jetpack_nix_eval_mod: jetpack_nix_eval.shared
+    json_tree: jet_pkg_model.json_tree
+    nix_error
+    nix_text
 }
 
 NIX_FALLBACK_PROVENANCE_SCHEMA: "jetpack-nix-fallback-v1"
@@ -45,7 +42,7 @@ NixFallbackIdentity: struct {
     // Inspect one explicit executable and bind it to the exact project lock.
     // `source_name` is the lock's declared source name, never a live channel
     // lookup. The executable is invoked only for `--version` here.
-    from_project: fn(project: String, source_name: String, executable: String, system: String, attr: [String]) -[FS, Env, Exec, Time.Wait]> NixFallbackIdentity NixError! {
+    from_project: fn(project: String, source_name: String, executable: String, system: String, attr: [String]) -[FS, Env, Exec, Time.Wait]> NixFallbackIdentity nix_error.NixError! {
         binding: nix_fallback_project_binding(project, source_name)!
         inspected: nix_fallback_inspect_executable(executable)!
         NixFallbackIdentity.from_observed(inspected.path, inspected.sha256, inspected.version, binding.revision, system, attr, binding.lock_sha256)!
@@ -53,12 +50,12 @@ NixFallbackIdentity: struct {
 
     // Construct an identity from already observed executable facts; every
     // field is still validated, and the executable bytes are re-hashed.
-    from_observed: fn(executable: String, executable_sha256: String, version: String, nixpkgs_revision: String, system: String, attr: [String], lock_sha256: String) -[FS, Env]> NixFallbackIdentity NixError! {
+    from_observed: fn(executable: String, executable_sha256: String, version: String, nixpkgs_revision: String, system: String, attr: [String], lock_sha256: String) -[FS, Env]> NixFallbackIdentity nix_error.NixError! {
         path: nix_fallback_canonical_executable(executable)!
         nix_fallback_validate_sha256(executable_sha256, "Nix executable")!
-        bytes: files.read_bytes(path) !! return Err(NixError.Fallback("could not read Nix executable `{path}`: {err:Debug}"))
-        if executable_sha256 != pkg_sha256_hex(bytes) {
-            return Err(NixError.Fallback("Nix executable bytes differ from the bound executable identity"))
+        bytes: files.read_bytes(path) !! return Err(nix_error.NixError.Fallback("could not read Nix executable `{path}`: {err:Debug}"))
+        if executable_sha256 != digest_mod.pkg_sha256_hex(bytes) {
+            return Err(nix_error.NixError.Fallback("Nix executable bytes differ from the bound executable identity"))
         }
         nix_fallback_validate_version(version)!
         nix_fallback_validate_revision(nixpkgs_revision)!
@@ -69,27 +66,27 @@ NixFallbackIdentity: struct {
     }
 
     // The canonical project-lock digest bound by `source_name`.
-    project_lock_sha256: fn(project: String, source_name: String) -[FS]> String NixError! {
+    project_lock_sha256: fn(project: String, source_name: String) -[FS]> String nix_error.NixError! {
         binding: nix_fallback_project_binding(project, source_name)!
-        Ok(binding.lock_sha256)
+        Ok(binding.lock_sha256.copy())
     }
 
     // Decode and revalidate the exact identity persisted in a lock or receipt.
-    from_provenance: fn(value: String) -[FS, Env]> NixFallbackIdentity NixError! {
-        tree: json.parse(value) !! return Err(NixError.Fallback("invalid Nix fallback provenance: {err:Debug}"))
+    from_provenance: fn(value: String) -[FS, Env]> NixFallbackIdentity nix_error.NixError! {
+        tree: json.parse(value) !! return Err(nix_error.NixError.Fallback("invalid Nix fallback provenance: {err:Debug}"))
         ^fields: [String:Dyn]{}
         if tree == {
             .Object(entries) -> {
-                loop pair in entries { fields[pair.key] = pair.value }
+                loop pair in entries { fields[pair.key] = pair.value.copy() }
             }
-            .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> return Err(NixError.Fallback("Nix fallback provenance must be a JSON object"))
+            .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> return Err(nix_error.NixError.Fallback("Nix fallback provenance must be a JSON object"))
         }
         if fields.len() != NIX_FALLBACK_PROVENANCE_FIELDS.len() || !nix_fallback_has_every_field(fields) {
-            return Err(NixError.Fallback("Nix fallback provenance has an unknown or missing identity field"))
+            return Err(nix_error.NixError.Fallback("Nix fallback provenance has an unknown or missing identity field"))
         }
         schema: nix_fallback_provenance_text(fields, "schema")!
         if schema != NIX_FALLBACK_PROVENANCE_SCHEMA {
-            return Err(NixError.Fallback("unsupported Nix fallback provenance schema"))
+            return Err(nix_error.NixError.Fallback("unsupported Nix fallback provenance schema"))
         }
         executable: nix_fallback_provenance_text(fields, "executable")!
         executable_sha256: nix_fallback_provenance_text(fields, "executable_sha256")!
@@ -112,18 +109,18 @@ NixFallbackIdentity: struct {
     // Check the complete request immediately before the local Nix call, so a
     // caller cannot bind an identity and then substitute an ambient source,
     // system, attr or changed lock.
-    validate_request: fn(self, nixpkgs_input: String, system: String, attr: [String], lock_sha256: String) NixError! {
+    validate_request: fn(self, nixpkgs_input: String, system: String, attr: [String], lock_sha256: String) nix_error.NixError! {
         if nixpkgs_input != self.locked_nixpkgs_input() {
-            return Err(NixError.Fallback("local Nix fallback requires the exact locked nixpkgs revision"))
+            return Err(nix_error.NixError.Fallback("local Nix fallback requires the exact locked nixpkgs revision"))
         }
         if system != self.system {
-            return Err(NixError.Fallback("local Nix fallback system differs from its bound identity"))
+            return Err(nix_error.NixError.Fallback("local Nix fallback system differs from its bound identity"))
         }
         if attr != self.attr {
-            return Err(NixError.Fallback("local Nix fallback attr differs from its bound identity"))
+            return Err(nix_error.NixError.Fallback("local Nix fallback attr differs from its bound identity"))
         }
         if lock_sha256 != self.lock_sha256 {
-            return Err(NixError.Fallback("project lock changed before local Nix fallback evaluation"))
+            return Err(nix_error.NixError.Fallback("project lock changed before local Nix fallback evaluation"))
         }
     }
 
@@ -131,7 +128,7 @@ NixFallbackIdentity: struct {
     provenance: fn(self) -> String {
         ^attrs: [Dyn]{}
         loop segment in self.attr { attrs.push(Dyn.Text(segment)) }
-        pkg_json_render(
+        json_tree.pkg_json_render(
             Dyn.Object(
                 [
                     "schema": Dyn.Text(NIX_FALLBACK_PROVENANCE_SCHEMA),
@@ -149,23 +146,23 @@ NixFallbackIdentity: struct {
 
     // Re-hash and re-read the recorded executable before a later Jetpack-only
     // run. A changed binary or version cannot reuse the import.
-    verify_executable: fn(self) -[FS, Env, Exec, Time.Wait]> NixError! {
+    verify_executable: fn(self) -[FS, Env, Exec, Time.Wait]> nix_error.NixError! {
         inspected: nix_fallback_inspect_executable(self.executable)!
         if inspected.path != self.executable || inspected.sha256 != self.executable_sha256 || inspected.version != self.version {
-            return Err(NixError.Fallback("recorded Nix executable identity no longer matches the installed executable"))
+            return Err(nix_error.NixError.Fallback("recorded Nix executable identity no longer matches the installed executable"))
         }
     }
 }
 
-nix_fallback_inspect_executable: fn(executable: String) -[FS, Env, Exec, Time.Wait]> {path: String, sha256: String, version: String} NixError! {
+nix_fallback_inspect_executable: fn(executable: String) -[FS, Env, Exec, Time.Wait]> {path: String, sha256: String, version: String} nix_error.NixError! {
     path: nix_fallback_canonical_executable(executable)!
-    bytes: files.read_bytes(path) !! return Err(NixError.Fallback("could not read Nix executable `{path}`: {err:Debug}"))
-    digest: pkg_sha256_hex(bytes)
-    receipt: process.cmd([String]{path.copy(), "--version"}).env_clear().stdout(.Capture).stderr(.Capture).run() !! return Err(NixError.Fallback("could not inspect Nix executable `{path}`: {err:Debug}"))
+    bytes: files.read_bytes(path) !! return Err(nix_error.NixError.Fallback("could not read Nix executable `{path}`: {err:Debug}"))
+    digest: digest_mod.pkg_sha256_hex(bytes)
+    receipt: process.cmd([String]{path.copy(), "--version"}).env_clear().stdout(.Capture).stderr(.Capture).run() !! return Err(nix_error.NixError.Fallback("could not inspect Nix executable `{path}`: {err:Debug}"))
     if !receipt.success {
-        return Err(NixError.Fallback("Nix executable `{path}` rejected `--version`"))
+        return Err(nix_error.NixError.Fallback("Nix executable `{path}` rejected `--version`"))
     }
-    version: nix_fallback_reported_version(receipt.output) ?? return Err(NixError.Fallback("Nix `--version` output has no exact Nix version"))
+    version: nix_fallback_reported_version(receipt.output) ?? return Err(nix_error.NixError.Fallback("Nix `--version` output has no exact Nix version"))
     nix_fallback_validate_version(version)!
     Ok({path: path, sha256: digest, version: version})
 }
@@ -181,49 +178,49 @@ nix_fallback_reported_version: fn(text: String) -> String? {
     None
 }
 
-nix_fallback_canonical_executable: fn(executable: String) -[FS, Env]> String NixError! {
-    if executable == "" { return Err(NixError.Fallback("Nix executable path is empty")) }
-    path: files.canonicalize(executable) !! return Err(NixError.Fallback("could not resolve Nix executable `{executable}`: {err:Debug}"))
-    info: files.stat(path) !! return Err(NixError.Fallback("could not stat Nix executable `{path}`: {err:Debug}"))
+nix_fallback_canonical_executable: fn(executable: String) -[FS, Env]> String nix_error.NixError! {
+    if executable == "" { return Err(nix_error.NixError.Fallback("Nix executable path is empty")) }
+    path: files.canonicalize(executable) !! return Err(nix_error.NixError.Fallback("could not resolve Nix executable `{executable}`: {err:Debug}"))
+    info: files.stat(path) !! return Err(nix_error.NixError.Fallback("could not stat Nix executable `{path}`: {err:Debug}"))
     if !info.is_file {
-        return Err(NixError.Fallback("Nix executable `{path}` is not a regular file"))
+        return Err(nix_error.NixError.Fallback("Nix executable `{path}` is not a regular file"))
     }
     if sys.family() != "windows" && (info.mode) & 0o111 == 0 {
-        return Err(NixError.Fallback("Nix executable `{path}` is not executable"))
+        return Err(nix_error.NixError.Fallback("Nix executable `{path}` is not executable"))
     }
     Ok(path)
 }
 
 // The canonical lock digest (package receipts cleared) and the exact nixpkgs
 // revision of the source channel `source_name` (or `nixpkgs` for `jetpack`).
-nix_fallback_project_binding: fn(project: String, source_name: String) -[FS]> {lock_sha256: String, revision: String} NixError! {
-    lock_path: pkg_lock_path(project)
-    info: files.stat(lock_path) !! return Err(NixError.Fallback("could not inspect project lock `{lock_path}`: {err:Debug}"))
+nix_fallback_project_binding: fn(project: String, source_name: String) -[FS]> {lock_sha256: String, revision: String} nix_error.NixError! {
+    lock_path: hangar_roots.pkg_lock_path(project)
+    info: files.stat(lock_path) !! return Err(nix_error.NixError.Fallback("could not inspect project lock `{lock_path}`: {err:Debug}"))
     if info.is_symlink || !info.is_file {
-        return Err(NixError.Fallback("project lock `{lock_path}` is not a regular file"))
+        return Err(nix_error.NixError.Fallback("project lock `{lock_path}` is not a regular file"))
     }
-    raw: files.read(lock_path) !! return Err(NixError.Fallback("could not read project lock `{lock_path}`: {err:Debug}"))
-    ^lock: pkg_lock_parse(raw) !! return Err(NixError.Fallback("could not parse project lock: {err.message()}"))
-    exact: nix_fallback_locked_exact(lock, source_name) ?? return Err(NixError.Fallback("project lock has no exact source channel `{source_name}`"))
+    raw: files.read(lock_path) !! return Err(nix_error.NixError.Fallback("could not read project lock `{lock_path}`: {err:Debug}"))
+    ^lock: shared5.pkg_lock_parse(raw) !! return Err(nix_error.NixError.Fallback("could not parse project lock: {err.message()}"))
+    exact: nix_fallback_locked_exact(lock, source_name) ?? return Err(nix_error.NixError.Fallback("project lock has no exact source channel `{source_name}`"))
     revision: nix_fallback_revision_from_locked_input(exact)!
     loop index in 0..<lock.packages.len() { lock.packages[index].receipt = None }
-    digest: pkg_sha256_hex(pkg_lock_write(lock).bytes())
+    digest: digest_mod.pkg_sha256_hex(shared5.pkg_lock_write(lock).bytes())
     nix_fallback_validate_sha256(digest, "project lock")!
     Ok({lock_sha256: digest, revision: revision})
 }
 
-nix_fallback_locked_exact: fn(lock: LockFile, source_name: String) -> String? {
+nix_fallback_locked_exact: fn(lock: shared5.LockFile, source_name: String) -> String? {
     loop channel_value in lock.source_channels {
-        if channel_value.name == source_name || (source_name == REF_SOURCE_JETPACK && channel_value.name == REF_SOURCE_NIXPKGS) {
+        if channel_value.name == source_name || (source_name == syntax_registry.REF_SOURCE_JETPACK && channel_value.name == syntax_registry.REF_SOURCE_NIXPKGS) {
             return Val(channel_value.exact.copy())
         }
     }
     None
 }
 
-nix_fallback_revision_from_locked_input: fn(input: String) -> String NixError! {
+nix_fallback_revision_from_locked_input: fn(input: String) -> String nix_error.NixError! {
     if !input.starts_with(NIX_LOCKED_NIXPKGS_PREFIX) {
-        return Err(NixError.Fallback("local Nix fallback rejects ambient or unpinned nixpkgs input"))
+        return Err(nix_error.NixError.Fallback("local Nix fallback rejects ambient or unpinned nixpkgs input"))
     }
     revision: input.removeprefix(NIX_LOCKED_NIXPKGS_PREFIX)
     nix_fallback_validate_revision(revision)!
@@ -237,69 +234,69 @@ nix_fallback_has_every_field: fn(fields: [String:Dyn]) -> Bool {
     true
 }
 
-nix_fallback_provenance_text: fn(fields: [String:Dyn], name: String) -> String NixError! {
-    value: fields.get(name) ?? return Err(NixError.Fallback("Nix fallback provenance is missing `{name}`"))
+nix_fallback_provenance_text: fn(fields: [String:Dyn], name: String) -> String nix_error.NixError! {
+    value: fields.get(name) ?? return Err(nix_error.NixError.Fallback("Nix fallback provenance is missing `{name}`"))
     nix_fallback_tree_text(value)!
 }
 
-nix_fallback_tree_text: fn(value: Dyn) -> String NixError! {
+nix_fallback_tree_text: fn(value: Dyn) -> String nix_error.NixError! {
     if value == {
         .Text(text) -> Ok(text)
-        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> Err(NixError.Fallback("expected a Dyn string"))
+        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> Err(nix_error.NixError.Fallback("expected a Dyn string"))
     }
 }
 
-nix_fallback_provenance_attr: fn(fields: [String:Dyn]) -> [String] NixError! {
-    value: fields.get("attr") ?? return Err(NixError.Fallback("Nix fallback provenance is missing `attr`"))
+nix_fallback_provenance_attr: fn(fields: [String:Dyn]) -> [String] nix_error.NixError! {
+    value: fields.get("attr") ?? return Err(nix_error.NixError.Fallback("Nix fallback provenance is missing `attr`"))
     ^items: [Dyn]{}
     if value == {
         .Array(values) -> items = values
-        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> return Err(NixError.Fallback("expected a Dyn array"))
+        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> return Err(nix_error.NixError.Fallback("expected a Dyn array"))
     }
     ^attr: [String]{}
     loop item in items { attr.push(nix_fallback_tree_text(item)!) }
     Ok(attr)
 }
 
-nix_fallback_validate_version: fn(version: String) NixError! {
+nix_fallback_validate_version: fn(version: String) nix_error.NixError! {
     raw: version.bytes()
-    if raw.len() == 0 || !nixeval_is_ascii_digit(Int{raw[0]}) {
-        return Err(NixError.Fallback("Nix version is not exact"))
+    if raw.len() == 0 || !text_mod.nixeval_is_ascii_digit(Int{raw[0]}) {
+        return Err(nix_error.NixError.Fallback("Nix version is not exact"))
     }
     loop byte in raw {
         code: Int{byte}
         // `.` `-` `+` `_`; a non-ASCII scalar is never alphanumeric ASCII.
-        if !nixeval_is_ascii_alphanumeric(code) && code != 46 && code != 45 && code != 43 && code != 95 {
-            return Err(NixError.Fallback("Nix version is not exact"))
+        if !text_mod.nixeval_is_ascii_alphanumeric(code) && code != 46 && code != 45 && code != 43 && code != 95 {
+            return Err(nix_error.NixError.Fallback("Nix version is not exact"))
         }
     }
 }
 
-nix_fallback_validate_revision: fn(revision: String) NixError! {
-    if !nix_is_lower_hex(revision, 40) {
-        return Err(NixError.Fallback("nixpkgs revision must be exactly 40 lowercase hexadecimal characters"))
+nix_fallback_validate_revision: fn(revision: String) nix_error.NixError! {
+    if !nix_text.nix_is_lower_hex(revision, 40) {
+        return Err(nix_error.NixError.Fallback("nixpkgs revision must be exactly 40 lowercase hexadecimal characters"))
     }
 }
 
-nix_fallback_validate_system: fn(system: String) NixError! {
-    if !nixeval_is_required_system(system) {
-        return Err(NixError.Fallback("unsupported Nix fallback system `{system}`"))
+nix_fallback_validate_system: fn(system: String) nix_error.NixError! {
+    if !jetpack_nix_eval_mod.nixeval_is_required_system(system) {
+        return Err(nix_error.NixError.Fallback("unsupported Nix fallback system `{system}`"))
     }
 }
 
-nix_fallback_validate_attr: fn(attr: [String]) NixError! {
+nix_fallback_validate_attr: fn(attr: [String]) nix_error.NixError! {
     if attr.len() == 0 {
-        return Err(NixError.Fallback("Nix fallback attr must be a non-empty exact attribute path"))
+        return Err(nix_error.NixError.Fallback("Nix fallback attr must be a non-empty exact attribute path"))
     }
     loop segment in attr {
-        if segment == "" || nix_text_has_control_or_space(segment) || segment.contains("#") {
-            return Err(NixError.Fallback("Nix fallback attr must be a non-empty exact attribute path"))
+        if segment == "" || nix_text.has_control_or_space(segment) || segment.contains("#") {
+            return Err(nix_error.NixError.Fallback("Nix fallback attr must be a non-empty exact attribute path"))
         }
     }
 }
 
-nix_fallback_validate_sha256: fn(value: String, label: String) NixError! {
-    if !nix_is_lower_hex(value, 64) {
-        return Err(NixError.Fallback("{label} identity must be a 64-character lowercase SHA-256 digest"))
+nix_fallback_validate_sha256: fn(value: String, label: String) nix_error.NixError! {
+    if !nix_text.nix_is_lower_hex(value, 64) {
+        return Err(nix_error.NixError.Fallback("{label} identity must be a 64-character lowercase SHA-256 digest"))
     }
 }

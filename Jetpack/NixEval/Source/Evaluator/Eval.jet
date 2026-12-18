@@ -4,12 +4,74 @@
 // outlives the evaluation, and no table entry is ever released early, so
 // scopes cannot expire while a value still refers to them.
 
+use text_mod: text
+
 // Recursive thunk forcing stays below host stack limits; the public
 // expression budget remains 256 and is what the error reports.
 NIXEVAL_MAX_THUNK_FORCE_DEPTH: 128
 
 NIXEVAL_MAX_OVERLAYS: 64
 
+// A package's dotted identity inside a package set; cross-target sets keep
+// the package after a `:` so the target stays separable.
+nixeval_package_path: fn(prefix: String, field: String) -> String {
+    if {
+        prefix == "" -> field.copy()
+        text_mod.nixeval_has_prefix(prefix, "cross:") -> "{prefix}:{field}"
+        else -> "{prefix}.{field}"
+    }
+}
+
+// The boolean an `if` condition must evaluate to.
+nixeval_condition: fn(value: shared.NixEvalValue) -> Bool shared.NixEvalError! {
+    if value == {
+        .Bool(flag) -> return Ok(flag)
+        .Null | .Integer(_) | .Str(_) | .Contextual(_, _) | .Path(_) | .Package(_) | .Packages(_) | .CrossPackages(_) | .BuiltinsNamespace | .LibraryNamespace | .List(_) | .AttrSet(_) | .Derivation(_, _) | .Function(_, _) | .Native(_) -> {}
+    }
+    Err(shared.NixEvalError.TypeMismatch{expected: "boolean", actual: value.type_name()})
+}
+
+// Resolve a relative path literal inside the project root.
+nixeval_resolve_path_literal: fn(raw: String, base: String) -> String shared.NixEvalError! {
+    if raw.bytes().len() > shared.NIXEVAL_MAX_PATH_BYTES {
+        return Err(shared.NixEvalError.ResourceLimit("foreign flake path exceeds {shared.NIXEVAL_MAX_PATH_BYTES} bytes"))
+    }
+    if text_mod.nixeval_has_prefix(raw, "/") {
+        return Err(shared.NixEvalError.Unsupported("absolute paths require explicit project-root authority"))
+    }
+    if text_mod.nixeval_contains_byte(raw, 92) || text_mod.nixeval_contains_byte(raw, 0) {
+        return Err(shared.NixEvalError.Unsupported("path values must use bounded relative UTF-8 paths"))
+    }
+    if text_mod.nixeval_contains_byte(raw, 58) {
+        return Err(shared.NixEvalError.Unsupported("URI paths require explicit fetch authority"))
+    }
+    ^components: [String]{}
+    loop component in base.split("/") {
+        if component != "" { components.push(component) }
+    }
+    loop component in raw.split("/") {
+        if component == {
+            "" | "." -> {}
+            ".." -> {
+                if components.len() == 0 {
+                    return Err(shared.NixEvalError.Unsupported("path escapes the flake project-root authority"))
+                }
+                ^_: components.pop()
+            }
+            else -> components.push(component)
+        }
+    }
+    if components.len() == 0 {
+        return Err(shared.NixEvalError.Invalid("path value names the flake root directory"))
+    }
+    path: components.join("/")
+    if path.bytes().len() > shared.NIXEVAL_MAX_PATH_BYTES {
+        return Err(shared.NixEvalError.ResourceLimit("foreign flake path exceeds {shared.NIXEVAL_MAX_PATH_BYTES} bytes"))
+    }
+    Ok(path)
+}
+
+shared: module {
 NixEvaluator: struct {
     system: String,
     authority: NixEvalAuthority?,
@@ -42,7 +104,7 @@ NixEvaluator: struct {
     devshell: fn(^self, source: String, output: String) -> NixEvalDevShell NixEvalError! {
         if self.devshell_steps(source, output) == {
             .Ok(shell) -> Ok(shell)
-            .Err(error) -> Err(nixeval_public_error(error))
+            .Err(error) -> Err(shared.nixeval_public_error(error))
         }
     }
 
@@ -111,7 +173,7 @@ NixEvaluator: struct {
         }
         self.thunks[thunk] = NixEvalThunk.Evaluating
         if self.force_depth >= NIXEVAL_MAX_THUNK_FORCE_DEPTH {
-            error: NixEvalError.ResourceLimit("foreign flake evaluation exceeded {NIXEVAL_EXPRESSION_LIMIT} expression steps")
+            error: NixEvalError.ResourceLimit("foreign flake evaluation exceeded {shared.NIXEVAL_EXPRESSION_LIMIT} expression steps")
             self.thunks[thunk] = NixEvalThunk.Failed(error.message())
             return Err(error)
         }
@@ -156,12 +218,12 @@ NixEvaluator: struct {
     evaluate_expr: fn(^self, expression: Int, frame: Int, depth: Int) -> NixEvalValue NixEvalError! {
         cell: self.frames[frame].fuel.copy()
         spent: self.fuel[cell].copy()
-        if spent >= NIXEVAL_EXPRESSION_LIMIT {
-            return Err(NixEvalError.ResourceLimit("foreign flake evaluation exceeded {NIXEVAL_EXPRESSION_LIMIT} expression steps"))
+        if spent >= shared.NIXEVAL_EXPRESSION_LIMIT {
+            return Err(NixEvalError.ResourceLimit("foreign flake evaluation exceeded {shared.NIXEVAL_EXPRESSION_LIMIT} expression steps"))
         }
         self.fuel[cell] = spent + 1
-        if depth > NIXEVAL_EXPRESSION_LIMIT {
-            return Err(NixEvalError.ResourceLimit("foreign flake evaluation exceeded {NIXEVAL_EXPRESSION_LIMIT} nested expressions"))
+        if depth > shared.NIXEVAL_EXPRESSION_LIMIT {
+            return Err(NixEvalError.ResourceLimit("foreign flake evaluation exceeded {shared.NIXEVAL_EXPRESSION_LIMIT} nested expressions"))
         }
         node: self.exprs[expression].copy()
         if node == {
@@ -255,12 +317,12 @@ NixEvaluator: struct {
                     evaluated.stringify()!
                 }
             }
-            if value.len() + text.value.bytes().len() > NIXEVAL_STRING_BYTES {
-                return Err(NixEvalError.ResourceLimit("foreign flake string exceeds {NIXEVAL_STRING_BYTES} bytes"))
+            if value.len() + text.value.bytes().len() > shared.NIXEVAL_STRING_BYTES {
+                return Err(NixEvalError.ResourceLimit("foreign flake string exceeds {shared.NIXEVAL_STRING_BYTES} bytes"))
             }
-            nixeval_push_text(^value, text.value)
+            text_mod.nixeval_push_text(^value, text.value)
             loop context in text.contexts {
-                if !nixeval_contains_text(contexts, context) { contexts.push(context) }
+                if !text_mod.nixeval_contains_text(contexts, context) { contexts.push(context) }
             }
         }
         Ok(NixEvalText{value: String.from_bytes(value) !! panic("evaluate_string_context: joining UTF-8 strings keeps UTF-8 valid"), contexts: contexts}.into_value())
@@ -296,7 +358,7 @@ NixEvaluator: struct {
                     if self.attr_field(arguments, field.name) == {
                         .Val(binding) -> { self.frames[frame].bindings[field.name] = binding }
                         .None -> {
-                            fallback: field.default ?? return Err(NixEvalError.Missing(field.name))
+                            fallback: field.default ?? return Err(NixEvalError.Missing(field.name.copy()))
                             fallback_thunk: self.expression_thunk(fallback, frame)
                             self.frames[frame].bindings[field.name] = fallback_thunk
                         }
@@ -411,8 +473,8 @@ NixEvaluator: struct {
         ^nested: [String:Int]{}
         loop entry in fields {
             key: entry.key.bytes()
-            if nixeval_matches_at(key, prefix, 0) {
-                nested[nixeval_slice(key, prefix.len(), key.len())] = entry.value
+            if text_mod.nixeval_matches_at(key, prefix, 0) {
+                nested[text_mod.nixeval_slice(key, prefix.len(), key.len())] = entry.value
             }
         }
         if nested.len() == 0 { return None }
@@ -460,7 +522,7 @@ NixEvaluator: struct {
             return Err(NixEvalError.Unsupported("cross-system packages require an explicit target and provider authority"))
         }
         target: self.ask(NixEvalRequest.CrossTarget(field.copy()))!
-        if !nixeval_is_required_system(target) {
+        if !shared.nixeval_is_required_system(target) {
             return Err(NixEvalError.Unsupported("cross target authority returned unsupported system {target}"))
         }
         scoped: if prefix == "" { "cross:{target}" } else { "cross:{target}:{prefix}" }
@@ -492,11 +554,11 @@ NixEvaluator: struct {
         if self.authority == None {
             return Err(NixEvalError.Unsupported("import requires explicit project-root authority"))
         }
-        if self.imports >= NIXEVAL_IMPORT_LIMIT {
-            return Err(NixEvalError.ResourceLimit("foreign flake imports exceed {NIXEVAL_IMPORT_LIMIT} files"))
+        if self.imports >= shared.NIXEVAL_IMPORT_LIMIT {
+            return Err(NixEvalError.ResourceLimit("foreign flake imports exceed {shared.NIXEVAL_IMPORT_LIMIT} files"))
         }
         active_path: if self.active_flakes.len() == 0 { path.copy() } else { "{self.active_flakes[self.active_flakes.len() - 1]}:{path}" }
-        if nixeval_contains_text(self.active_imports, active_path) { return Err(NixEvalError.Cycle) }
+        if text_mod.nixeval_contains_text(self.active_imports, active_path) { return Err(NixEvalError.Cycle) }
         self.imports += 1
         self.active_imports.push(active_path)
         if self.import_source(path) == {
@@ -513,26 +575,26 @@ NixEvaluator: struct {
 
     import_source: fn(^self, path: String) -> NixEvalValue NixEvalError! {
         source: self.ask(NixEvalRequest.Import{path: path.copy(), flake: self.active_flake()})!
-        if source.bytes().len() > NIXEVAL_STRING_BYTES {
-            return Err(NixEvalError.ResourceLimit("imported `{path}` exceeds {NIXEVAL_STRING_BYTES} bytes"))
+        if source.bytes().len() > shared.NIXEVAL_STRING_BYTES {
+            return Err(NixEvalError.ResourceLimit("imported `{path}` exceeds {shared.NIXEVAL_STRING_BYTES} bytes"))
         }
         bytes: path.bytes()
-        slash: nixeval_last_byte(bytes, 47)
-        parent: if slash < 0 { "" } else { nixeval_slice(bytes, 0, slash) }
+        slash: text_mod.nixeval_last_byte(bytes, 47)
+        parent: if slash < 0 { "" } else { text_mod.nixeval_slice(bytes, 0, slash) }
         self.evaluate_source(source, parent)!
     }
 
     apply_external_flake: fn(^self, argument: NixEvalValue) -> NixEvalValue NixEvalError! {
         reference: argument.plain_string()!
-        if reference == "" || reference.bytes().len() > NIXEVAL_MAX_PATH_BYTES || nixeval_contains_byte(reference, 0) || nixeval_contains_byte(reference, 10) {
+        if reference == "" || reference.bytes().len() > shared.NIXEVAL_MAX_PATH_BYTES || text_mod.nixeval_contains_byte(reference, 0) || text_mod.nixeval_contains_byte(reference, 10) {
             return Err(NixEvalError.Invalid("external flake reference is invalid"))
         }
         if self.authority == None {
             return Err(NixEvalError.Unsupported("external flakes require explicit provider authority"))
         }
-        if nixeval_contains_text(self.active_flakes, reference) { return Err(NixEvalError.Cycle) }
-        if self.imports >= NIXEVAL_IMPORT_LIMIT {
-            return Err(NixEvalError.ResourceLimit("external flake sources exceed {NIXEVAL_IMPORT_LIMIT} files"))
+        if text_mod.nixeval_contains_text(self.active_flakes, reference) { return Err(NixEvalError.Cycle) }
+        if self.imports >= shared.NIXEVAL_IMPORT_LIMIT {
+            return Err(NixEvalError.ResourceLimit("external flake sources exceed {shared.NIXEVAL_IMPORT_LIMIT} files"))
         }
         self.imports += 1
         self.active_flakes.push(reference.copy())
@@ -550,8 +612,8 @@ NixEvaluator: struct {
 
     external_flake_source: fn(^self, reference: String) -> NixEvalValue NixEvalError! {
         source: self.ask(NixEvalRequest.ExternalFlake(reference.copy()))!
-        if source.bytes().len() > NIXEVAL_STRING_BYTES {
-            return Err(NixEvalError.ResourceLimit("external flake {reference} exceeds {NIXEVAL_STRING_BYTES} bytes"))
+        if source.bytes().len() > shared.NIXEVAL_STRING_BYTES {
+            return Err(NixEvalError.ResourceLimit("external flake {reference} exceeds {shared.NIXEVAL_STRING_BYTES} bytes"))
         }
         root: self.evaluate_source(source, "")!
         self.project_external_flake(root)!
@@ -638,11 +700,11 @@ NixEvaluator: struct {
     merge: fn(^self, left: NixEvalValue, right: NixEvalValue) -> NixEvalValue NixEvalError! {
         if left == {
             .Packages(set) -> {
-                fields: nixeval_attribute_set(right, "package overlay attribute set")!
+                fields: shared.nixeval_attribute_set(right, "package overlay attribute set")!
                 return Ok(self.merge_packages(set, fields))
             }
             .AttrSet(fields) -> {
-                additions: nixeval_attribute_set(right, "attribute set")!
+                additions: shared.nixeval_attribute_set(right, "attribute set")!
                 ^merged: fields.copy()
                 loop entry in additions { merged[entry.key] = entry.value }
                 return Ok(NixEvalValue.AttrSet(merged))
@@ -660,62 +722,4 @@ NixEvaluator: struct {
         NixEvalValue.Packages(set.copy())
     }
 }
-
-// A package's dotted identity inside a package set; cross-target sets keep
-// the package after a `:` so the target stays separable.
-nixeval_package_path: fn(prefix: String, field: String) -> String {
-    if {
-        prefix == "" -> field.copy()
-        nixeval_has_prefix(prefix, "cross:") -> "{prefix}:{field}"
-        else -> "{prefix}.{field}"
-    }
-}
-
-// The boolean an `if` condition must evaluate to.
-nixeval_condition: fn(value: NixEvalValue) -> Bool NixEvalError! {
-    if value == {
-        .Bool(flag) -> return Ok(flag)
-        .Null | .Integer(_) | .Str(_) | .Contextual(_, _) | .Path(_) | .Package(_) | .Packages(_) | .CrossPackages(_) | .BuiltinsNamespace | .LibraryNamespace | .List(_) | .AttrSet(_) | .Derivation(_, _) | .Function(_, _) | .Native(_) -> {}
-    }
-    Err(NixEvalError.TypeMismatch{expected: "boolean", actual: value.type_name()})
-}
-
-// Resolve a relative path literal inside the project root.
-nixeval_resolve_path_literal: fn(raw: String, base: String) -> String NixEvalError! {
-    if raw.bytes().len() > NIXEVAL_MAX_PATH_BYTES {
-        return Err(NixEvalError.ResourceLimit("foreign flake path exceeds {NIXEVAL_MAX_PATH_BYTES} bytes"))
-    }
-    if nixeval_has_prefix(raw, "/") {
-        return Err(NixEvalError.Unsupported("absolute paths require explicit project-root authority"))
-    }
-    if nixeval_contains_byte(raw, 92) || nixeval_contains_byte(raw, 0) {
-        return Err(NixEvalError.Unsupported("path values must use bounded relative UTF-8 paths"))
-    }
-    if nixeval_contains_byte(raw, 58) {
-        return Err(NixEvalError.Unsupported("URI paths require explicit fetch authority"))
-    }
-    ^components: [String]{}
-    loop component in base.split("/") {
-        if component != "" { components.push(component) }
-    }
-    loop component in raw.split("/") {
-        if component == {
-            "" | "." -> {}
-            ".." -> {
-                if components.len() == 0 {
-                    return Err(NixEvalError.Unsupported("path escapes the flake project-root authority"))
-                }
-                ^_: components.pop()
-            }
-            else -> components.push(component)
-        }
-    }
-    if components.len() == 0 {
-        return Err(NixEvalError.Invalid("path value names the flake root directory"))
-    }
-    path: components.join("/")
-    if path.bytes().len() > NIXEVAL_MAX_PATH_BYTES {
-        return Err(NixEvalError.ResourceLimit("foreign flake path exceeds {NIXEVAL_MAX_PATH_BYTES} bytes"))
-    }
-    Ok(path)
 }

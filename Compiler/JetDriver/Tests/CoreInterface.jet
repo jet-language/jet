@@ -5,52 +5,35 @@ use {
     fs: core.files
     interface_process: core.process
     interface_sys: core.sys
-    jet_cli.[jet_cli_driver_request]
-    jet_driver.[
-        JET_DRIVER_CORE_INTERFACE_BYTES_PER_THREAD,
-        JET_DRIVER_CORE_READY_BYTES_PER_THREAD,
-        JetDriverAuthorizedSourceFile,
-        JetDriverAuthorizedSourceRoot,
-        JetDriverAuthorizedSourceSnapshot,
-        JetDriverCompileMode,
-        JetDriverCompileRequest,
-        JetDriverCoreFragment,
-        JetDriverCoreInterfaceEntry,
-        JetDriverCoreInterfaceReader,
-        JetDriverCoreInterfaceUnit,
-        JetDriverCoreSource,
-        JetDriverLoadResult,
-        jet_driver_core_heads_bytes,
-        jet_driver_core_heads_program,
-        jet_driver_core_interface_bytes,
-        jet_driver_core_interface_entries,
-        jet_driver_core_interface_put_mentions,
-        jet_driver_core_interface_text_hash,
-        jet_driver_core_interface_unit,
-        jet_driver_core_interface_unit_bytes,
-        jet_driver_core_interface_units,
-        jet_driver_core_text,
-        jet_driver_load,
-        jet_driver_runtime_interface_sources,
-    ]
-    jet_codec.[body_codec_out]
-    jet_foundation.[CORE_SOURCE_OWNED_ROWS, CompilerThreads, CompilerTraceSink, Func, Item, NameTable, Program, Span, compiler_threads_single, name_intern, name_table]
-    jet_sema.[SEMA_UNITS_CATALOG, sema_units_catalog_names, sema_units_source_mentions]
+    shared5: jet_cli.shared5
+    core_interface: jet_driver.core_interface
+    body_codec_rows: jet_codec.body_codec_rows
+    foundation: jet_foundation.common
+    prelude_rows: jet_sema.prelude_rows
+}
+use {
+    names_mod: jet_foundation.names
+    prelude: jet_sema.prelude
+    runtime_interface: jet_driver.runtime_interface
+    shared3: jet_sema.shared3
+    shared4: jet_driver.shared4
+    threads_mod: jet_foundation.threads
+    trace_mod: jet_foundation.trace
 }
 
 INTERFACE_FIXTURE: "Sized: trait {{\n    size: fn(self) -> Int {{ 1 }}\n}}\n\nShape: struct {{\n    width: Int,\n    area: fn(self) -> Int {{ self.width * 2 }}\n    impl Sized {{\n        size: fn(self) -> Int {{ self.width }}\n    }}\n}}\n\ntwice: fn(value: Int) -> Int {{\n    value * 2\n}}\n\nnothing: fn() {{}}\n\nLIMIT: 3\n"
 
 // The fixture as the one Core unit `core.devtools`.
-interface_test_fixture_rows: fn() -> [JetDriverCoreSource] {
-    [JetDriverCoreSource]{
-        {module_name: "core.devtools", alias: "core_devtools", path: "Core/interface-fixture.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text(INTERFACE_FIXTURE)},
+interface_test_fixture_rows: fn() -> [shared4.CoreSource] {
+    [shared4.CoreSource]{
+        {module_name: "core.devtools", alias: "core_devtools", path: "Core/interface-fixture.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text(INTERFACE_FIXTURE)},
     }
 }
 
 // The interface rows of each Core unit of `rows`
 // (jet_driver_core_interface_units), each made.
-interface_test_units: fn(rows: ^^[JetDriverCoreSource], threads: CompilerThreads) -> [JetDriverCoreInterfaceUnit] Err! {
-    made: jet_driver_core_interface_units(^^rows, threads)!
+interface_test_units: fn(rows: ^^[shared4.CoreSource], threads: threads_mod.CompilerThreads) -> [shared4.Unit2] Err! {
+    made: core_interface.units2(^^rows, threads)!
     if made.problem == .Val(problem) { panic("the Core interface rows were not made: {problem}") }
     made.units.move()
 }
@@ -63,24 +46,24 @@ interface_test_slice: fn(text: String, start: Int, end: Int) -> String {
 // The program `bytes` (a unit's heads or one of its ready parses) hold,
 // each name they index read from `strings`, the unit's spellings, interned
 // into `table`; None when they don't read back as one whole program.
-interface_test_program: fn(bytes: [U8], strings: [String], table: ^NameTable) -> Program? {
-    names: [loop spelling in strings { name_intern(^table, spelling) }]
-    jet_driver_core_heads_program(bytes, names, strings.copy()).program
+interface_test_program: fn(bytes: [U8], strings: [String], table: ^names_mod.NameTable) -> foundation.Program? {
+    names: [loop spelling in strings { names_mod.name_intern(^table, spelling) }]
+    shared4.core_heads_program(bytes, names, strings.copy()).program
 }
 
 // Each unit of `units` encoded, decoded through the directory and encoded
 // again, block for block; each body span a `{`..`}` of its text; and each
 // ready parse one program, read from where its block says it sits.
-interface_test_round_trip: fn(units: [JetDriverCoreInterfaceUnit], texts: [String]) {
-    bytes: jet_driver_core_interface_bytes(units)
-    entries: jet_driver_core_interface_entries(bytes) ?? panic("the interface has no directory")
+interface_test_round_trip: fn(units: [shared4.Unit2], texts: [String]) {
+    bytes: core_interface.bytes2(units)
+    entries: core_interface.entries2(bytes) ?? panic("the interface has no directory")
     assert_eq(entries.len(), units.len())
     loop (index, unit) in units {
         assert_eq(entries[index].module_name, unit.module_name)
-        read: jet_driver_core_interface_unit(bytes, entries[index]) ?? panic("{unit.module_name}: its block does not decode")
-        assert(jet_driver_core_interface_unit_bytes(read) == jet_driver_core_interface_unit_bytes(unit))
+        read: core_interface.unit2(bytes, entries[index]) ?? panic("{unit.module_name}: its block does not decode")
+        assert(core_interface.unit_bytes(read) == core_interface.unit_bytes(unit))
         assert_eq(read.module_name, unit.module_name)
-        assert(read.text_hash == jet_driver_core_interface_text_hash(texts[index]))
+        assert(read.text_hash == core_interface.text_hash2(texts[index]))
         source: texts[index].bytes()
         assert_eq(read.text_bytes, source.len())
         assert_eq(read.words.words, unit.words.words)
@@ -89,12 +72,12 @@ interface_test_round_trip: fn(units: [JetDriverCoreInterfaceUnit], texts: [Strin
         assert_eq(read.holds, unit.holds)
         if read.heads.len() > 0 {
             // The heads read back as one program, which writes the same bytes.
-            ^table: name_table()
+            ^table: names_mod.name_table()
             program: interface_test_program(read.heads, read.strings, ^table) ?? panic("{unit.module_name}: its heads do not read back")
-            ^out: body_codec_out()
+            ^out: body_codec_rows.body_codec_out()
             out.indexed = true
             out.names = table.move()
-            assert(jet_driver_core_heads_bytes(^out, program) == read.heads)
+            assert(core_interface.core_heads_bytes(^out, program) == read.heads)
         }
         interface_test_fragments_read(bytes, unit.module_name, read.fragments_at, read.regions, read.strings)
         interface_test_fragments_read(bytes, unit.module_name, read.fragments_at, read.held_parses, read.strings)
@@ -114,11 +97,11 @@ interface_test_round_trip: fn(units: [JetDriverCoreInterfaceUnit], texts: [Strin
 
 // Each ready parse of `fragments`, from byte `at` of the interface file
 // `bytes`, reads back as one program through the unit's `strings`.
-interface_test_fragments_read: fn(bytes: [U8], path: String, at: Int, fragments: [JetDriverCoreFragment], strings: [String]) {
+interface_test_fragments_read: fn(bytes: [U8], path: String, at: Int, fragments: [core_interface.CoreFragment], strings: [String]) {
     loop fragment in fragments {
         if fragment.size == 0 { skip }
         from: at + fragment.at
-        ^table: name_table()
+        ^table: names_mod.name_table()
         if interface_test_program(bytes[from..<from + fragment.size], strings, ^table) == None {
             panic("{path}: the ready parse at {from} does not read back")
         }
@@ -126,7 +109,7 @@ interface_test_fragments_read: fn(bytes: [U8], path: String, at: Int, fragments:
 }
 
 #Test("a Core unit's interface keeps its held declarations and the body of each function with statements") {
-    units: interface_test_units(interface_test_fixture_rows(), compiler_threads_single())!
+    units: interface_test_units(interface_test_fixture_rows(), threads_mod.compiler_threads_single())!
     assert_eq(units.len(), 1)
     unit: units[0]
     bodies: [loop body in unit.bodies { interface_test_slice(INTERFACE_FIXTURE, body.start, body.end) }]
@@ -139,26 +122,26 @@ interface_test_fragments_read: fn(bytes: [U8], path: String, at: Int, fragments:
     // Its heads parse cleanly, holding those three declarations back.
     assert(unit.heads.len() > 0)
     assert(unit.holds)
-    ^table: name_table()
+    ^table: names_mod.name_table()
     heads: interface_test_program(unit.heads, unit.strings, ^table) ?? panic("the fixture's heads do not read back")
     assert_eq(heads.items.len(), 5)
     interface_test_round_trip(units, [String]{INTERFACE_FIXTURE})
 }
 
 #Test("every built-in Core unit's interface reads back as written") {
-    ^rows: [JetDriverCoreSource]{}
+    ^rows: [shared4.CoreSource]{}
     ^texts: [String]{}
-    loop row in CORE_SOURCE_OWNED_ROWS {
+    loop row in foundation.ROWS {
         text: fs.read(row.path) !! panic("cannot read {row.path}: {err:Debug}")
-        rows.push(JetDriverCoreSource{module_name: row.module_name, alias: row.alias, path: row.path, owner: row.owner, owned_members: row.owned_members, runtime: row.runtime, text: jet_driver_core_text(text)})
+        rows.push(shared4.CoreSource{module_name: row.module_name.copy(), alias: row.alias.copy(), path: row.path.copy(), owner: row.owner.copy(), owned_members: row.owned_members.copy(), runtime: row.runtime, text: shared4.core_text(text)})
         texts.push(rows[rows.len() - 1].source())
     }
-    units: interface_test_units(^^rows, compiler_threads_single())!
+    units: interface_test_units(^^rows, threads_mod.compiler_threads_single())!
     ^bodies: 0
     ^headless: [String]{}
     loop unit in units {
         bodies += unit.bodies.len()
-        if unit.heads.len() == 0 { headless.push(unit.path) }
+        if unit.heads.len() == 0 { headless.push(unit.path.copy()) }
     }
     assert(bodies > 5000)
     // Every unit's heads parse cleanly and hold what its whole parse holds,
@@ -168,26 +151,26 @@ interface_test_fragments_read: fn(bytes: [U8], path: String, at: Int, fragments:
 }
 
 #Test("a cut or foreign interface file reads as none") {
-    bytes: jet_driver_core_interface_bytes(interface_test_units(interface_test_fixture_rows(), compiler_threads_single())!)
-    entries: jet_driver_core_interface_entries(bytes) ?? panic("the interface has no directory")
-    assert(jet_driver_core_interface_entries(bytes[0..<8]) == None)
-    assert(jet_driver_core_interface_entries([U8]{U8{0}, U8{0}, U8{0}, U8{0}}) == None)
+    bytes: core_interface.bytes2(interface_test_units(interface_test_fixture_rows(), threads_mod.compiler_threads_single())!)
+    entries: core_interface.entries2(bytes) ?? panic("the interface has no directory")
+    assert(core_interface.entries2(bytes[0..<8]) == None)
+    assert(core_interface.entries2([U8]{U8{0}, U8{0}, U8{0}, U8{0}}) == None)
     // The header alone reads: a load reads it, then only the blocks it parses.
-    assert(jet_driver_core_interface_entries(bytes[0..<entries[0].at]) != None)
-    assert(jet_driver_core_interface_entries(bytes[0..<entries[0].at - 1]) == None)
-    cut: JetDriverCoreInterfaceEntry{module_name: entries[0].module_name.copy(), at: entries[0].at, size: entries[0].size - 1}
-    assert(jet_driver_core_interface_unit(bytes, cut) == None)
+    assert(core_interface.entries2(bytes[0..<entries[0].at]) != None)
+    assert(core_interface.entries2(bytes[0..<entries[0].at - 1]) == None)
+    cut: core_interface.Entry{module_name: entries[0].module_name.copy(), at: entries[0].at, size: entries[0].size - 1}
+    assert(core_interface.unit2(bytes, cut) == None)
 }
 
 // Every built-in Core unit, read from the tree, with the jet.runtime
 // interface units that ride with Core.
-interface_test_core_rows: fn() -> [JetDriverCoreSource] {
-    ^rows: [JetDriverCoreSource]{}
-    loop row in CORE_SOURCE_OWNED_ROWS {
+interface_test_core_rows: fn() -> [shared4.CoreSource] {
+    ^rows: [shared4.CoreSource]{}
+    loop row in foundation.ROWS {
         text: fs.read(row.path) !! panic("cannot read {row.path}: {err:Debug}")
-        rows.push(JetDriverCoreSource{module_name: row.module_name, alias: row.alias, path: row.path, owner: row.owner, owned_members: row.owned_members, runtime: row.runtime, text: jet_driver_core_text(text)})
+        rows.push(shared4.CoreSource{module_name: row.module_name.copy(), alias: row.alias.copy(), path: row.path.copy(), owner: row.owner.copy(), owned_members: row.owned_members.copy(), runtime: row.runtime, text: shared4.core_text(text)})
     }
-    rows.extend(jet_driver_runtime_interface_sources())
+    rows.extend(runtime_interface.sources2())
     rows
 }
 
@@ -195,7 +178,7 @@ interface_test_core_rows: fn() -> [JetDriverCoreSource] {
 InterfaceTestReader: struct {
     bytes: [U8],
 
-    impl JetDriverCoreInterfaceReader {
+    impl shared4.CoreInterfaceReader {
         read: fn(self, at: Int, size: Int) -[Env, FFI]> [U8]? {
             if at < 0 || size < 0 || at + size > self.bytes.len() { return None }
             Val(self.bytes[at..<at + size])
@@ -217,7 +200,7 @@ InterfaceTestReader: struct {
 InterfaceTestTrace: struct {
     path: String,
 
-    impl CompilerTraceSink {
+    impl trace_mod.CompilerTraceSink {
         begin: fn(self, name: String, detail: String, index: Int, total: Int) -[FS, Time]> {}
 
         begin_item: fn(self, name: String, file: String, item: String) -[FS, Time]> {}
@@ -236,26 +219,25 @@ InterfaceTestTrace: struct {
     }
 }
 
-interface_test_sink: fn(trace: ^^InterfaceTestTrace) -> CompilerTraceSink { trace.move() }
+interface_test_sink: fn(trace: ^^InterfaceTestTrace) -> trace_mod.CompilerTraceSink { trace.move() }
 
 // The check request of the one user file `source` over Core `rows`, on at
 // most `threads` compiler threads, reading the interface file `interface`
 // when it has one, its counters going to `path`.
-interface_test_request: fn(source: String, rows: ^^[JetDriverCoreSource], interface: [U8], threads: Int, path: String) -> JetDriverCompileRequest {
-    snapshot: JetDriverAuthorizedSourceSnapshot{
-        roots: [JetDriverAuthorizedSourceRoot]{
-            JetDriverAuthorizedSourceRoot{
+interface_test_request: fn(source: String, rows: ^^[shared4.CoreSource], interface: [U8], threads: Int, path: String) -> shared4.CompileRequest {
+    snapshot: shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{
+            shared4.AuthorizedSourceRoot{
                 canonical_path: "/interface-fixture",
                 identity: "interface-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/interface-fixture/main.jet", relative_path: "main.jet", identity: "interface-file", source: source.copy()}},
-                foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
+                files: [shared4.AuthorizedSourceFile]{shared4.AuthorizedSourceFile{path: "/interface-fixture/main.jet", relative_path: "main.jet", identity: "interface-file", source: source.copy()}},
             },
         },
         entry_root_identity: "interface-root",
         entry_path: "/interface-fixture/main.jet",
     }
-    ^request: jet_cli_driver_request(snapshot, [JetDriverCoreSource]{}, Val(threads), JetDriverCompileMode.Check)
+    ^request: shared5.driver_request(snapshot, [shared4.CoreSource]{}, Val(threads), shared4.CompileMode.Check)
     request.core_sources = rows
     request.core_interface = if interface.len() > 0 { Val(InterfaceTestReader{bytes: interface.copy()}) } else { None }
     request.trace_sink = Val(interface_test_sink(InterfaceTestTrace{path: path.copy()}))
@@ -264,14 +246,14 @@ interface_test_request: fn(source: String, rows: ^^[JetDriverCoreSource], interf
 
 // A load and the counters it traced.
 InterfaceTestLoad: struct {
-    load: JetDriverLoadResult,
+    load: shared4.LoadResult,
     counters: [String:Int],
 }
 
 // The load of `source` over Core `rows` on four compiler threads, reading
 // `interface` (none when empty), and the counters it traced
 // (interface_test_load_on).
-interface_test_load: fn(source: String, rows: ^^[JetDriverCoreSource], interface: [U8]) -> InterfaceTestLoad Err! {
+interface_test_load: fn(source: String, rows: ^^[shared4.CoreSource], interface: [U8]) -> InterfaceTestLoad Err! {
     interface_test_load_on(source, rows, interface, 4)!
 }
 
@@ -279,10 +261,10 @@ interface_test_load: fn(source: String, rows: ^^[JetDriverCoreSource], interface
 // threads, reading `interface` (none when empty), and the counters it
 // traced, `name = value` each, a counter traced more than once (a delta)
 // summed.
-interface_test_load_on: fn(source: String, rows: ^^[JetDriverCoreSource], interface: [U8], threads: Int) -> InterfaceTestLoad Err! {
+interface_test_load_on: fn(source: String, rows: ^^[shared4.CoreSource], interface: [U8], threads: Int) -> InterfaceTestLoad Err! {
     path: fs.join(interface_sys.temp_dir(), "jet-core-interface-{interface_process.current_pid()}.trace")
     fs.write(path, "") !! panic("cannot start the trace: {err:Debug}")
-    load: jet_driver_load(interface_test_request(source, rows, interface, threads, path))!
+    load: shared4.load2(interface_test_request(source, rows, interface, threads, path))!
     trace: fs.read(path) !! panic("cannot read the trace: {err:Debug}")
     ^counters: [String:Int]{}
     loop line in trace.split("\n") {
@@ -296,10 +278,10 @@ interface_test_load_on: fn(source: String, rows: ^^[JetDriverCoreSource], interf
 }
 
 // The end of each function and trait method of `items` with a body.
-interface_test_body_ends: fn(items: [Item]) -> [Int:Bool] {
+interface_test_body_ends: fn(items: [foundation.Item]) -> [Int:Bool] {
     ^ends: [Int:Bool]{}
     loop item in items {
-        ^methods: [Func]{}
+        ^methods: [foundation.Func]{}
         if item == .Func(value) && value.body.len() > 0 { ends[value.span.end] = true }
         if item == .Struct(value) {
             methods.extend(value.methods.copy())
@@ -326,18 +308,18 @@ interface_test_body_ends: fn(items: [Item]) -> [Int:Bool] {
 
 // The interiors of the bodies `bodies` a program without the bodies ending
 // in `ends` no longer holds: reach stripped them.
-interface_test_stripped: fn(bodies: [Span], ends: [Int:Bool]) -> [Span] {
-    ^stripped: [Span]{}
+interface_test_stripped: fn(bodies: [foundation.Span], ends: [Int:Bool]) -> [foundation.Span] {
+    ^stripped: [foundation.Span]{}
     loop body in bodies {
         if ends.get(body.end) == None {
-            stripped.push(Span{start: body.start + 1, end: body.end - 1})
+            stripped.push(foundation.Span{start: body.start + 1, end: body.end - 1})
         }
     }
     stripped
 }
 
 // Whether `start..end` lies inside one of the `stripped` interiors.
-interface_test_inside: fn(start: Int, end: Int, stripped: [Span]) -> Bool {
+interface_test_inside: fn(start: Int, end: Int, stripped: [foundation.Span]) -> Bool {
     loop span in stripped {
         if span.start <= start && end <= span.end { return true }
     }
@@ -346,7 +328,7 @@ interface_test_inside: fn(start: Int, end: Int, stripped: [Span]) -> Bool {
 
 // A program's side tables, each row as written, but for the rows of code
 // inside the `stripped` interiors.
-interface_test_tables: fn(program: Program, stripped: [Span]) -> [String] {
+interface_test_tables: fn(program: foundation.Program, stripped: [foundation.Span]) -> [String] {
     ^rows: [String]{}
     loop span in program.block_spans {
         if !interface_test_inside(span.start, span.end, stripped) { rows.push("block {span:Debug}") }
@@ -396,7 +378,7 @@ interface_test_tables: fn(program: Program, stripped: [Span]) -> [String] {
 // side tables, but for the rows of the bodies reach stripped (`units` holds
 // each Core module's bodies), which only the eager load parsed. Each name a
 // lazy module spells outside its imports the eager one spells too.
-interface_test_differ: fn(eager: JetDriverLoadResult, lazy: JetDriverLoadResult, units: [JetDriverCoreInterfaceUnit]) -> [String] {
+interface_test_differ: fn(eager: shared4.LoadResult, lazy: shared4.LoadResult, units: [shared4.Unit2]) -> [String] {
     ^differ: [String]{}
     if eager.complete != lazy.complete { differ.push("complete {eager.complete} {lazy.complete}") }
     eager_diagnostics: [loop diagnostic in eager.diagnostics { "{diagnostic.code} {diagnostic.what}" }]
@@ -408,7 +390,7 @@ interface_test_differ: fn(eager: JetDriverLoadResult, lazy: JetDriverLoadResult,
         differ.push("modules {eager.modules.len()} {lazy.modules.len()}")
         return differ
     }
-    ^bodies: [String:[Span]]{}
+    ^bodies: [String:[foundation.Span]]{}
     loop unit in units { bodies[unit.module_name] = unit.bodies.copy() }
     loop (index, module_row) in eager.modules {
         other: lazy.modules[index]
@@ -420,7 +402,7 @@ interface_test_differ: fn(eager: JetDriverLoadResult, lazy: JetDriverLoadResult,
         if "{module_row.program.items:Debug}" != "{other.program.items:Debug}" {
             differ.push("{name}: items")
         }
-        stripped: interface_test_stripped(bodies.get(name) ?? [Span]{}, interface_test_body_ends(other.program.items))
+        stripped: interface_test_stripped(bodies.get(name) ?? [foundation.Span]{}, interface_test_body_ends(other.program.items))
         eager_tables: interface_test_tables(module_row.program, stripped)
         lazy_tables: interface_test_tables(other.program, stripped)
         if eager_tables != lazy_tables {
@@ -440,9 +422,9 @@ interface_test_differ: fn(eager: JetDriverLoadResult, lazy: JetDriverLoadResult,
 // is the one the whole parse gives.
 #Test("a load that reads the Core interface gives the program and spans of one that parses Core whole") {
     source: "use {{\n    files: core.files\n    sys: core.sys\n    process: core.process\n}}\n\nrun: fn() {{\n    path: files.join(sys.temp_dir(), \"probe-{{process.current_pid()}}\")\n    text: files.read(path) !! \"none\"\n    print(\"{{text.len()}} {{path}} {{[Int]{{3, 1, 2}}.sorted()}}\")\n}}\n"
-    units: interface_test_units(interface_test_core_rows(), compiler_threads_single())!
+    units: interface_test_units(interface_test_core_rows(), threads_mod.compiler_threads_single())!
     eager: interface_test_load(source, interface_test_core_rows(), [U8]{})!
-    lazy: interface_test_load(source, interface_test_core_rows(), jet_driver_core_interface_bytes(units))!
+    lazy: interface_test_load(source, interface_test_core_rows(), core_interface.bytes2(units))!
     assert(eager.load.complete)
     assert_eq(interface_test_differ(eager.load, lazy.load, units), [String]{})
     assert_eq(eager.counters.get("counters.load.core_lazy_modules"), Val(0))
@@ -470,7 +452,7 @@ interface_test_differ: fn(eager: JetDriverLoadResult, lazy: JetDriverLoadResult,
     loop module_row in eager.load.modules {
         assert(module_row.units_mentions == None, module_row.module_name)
     }
-    catalog: sema_units_catalog_names(SEMA_UNITS_CATALOG)
+    catalog: prelude.units_catalog_names(prelude_rows.UNITS_CATALOG)
     ^carried: 0
     loop module_row in lazy.load.modules {
         if module_row.units_mentions == None { skip }
@@ -478,9 +460,9 @@ interface_test_differ: fn(eager: JetDriverLoadResult, lazy: JetDriverLoadResult,
         loop file in lazy.load.source_files {
             if file.path != path { skip }
             ^scanned: [U8]{}
-            jet_driver_core_interface_put_mentions(^scanned, Val(sema_units_source_mentions(file.source, catalog)))
+            core_interface.put_mentions(^scanned, Val(shared3.units_source_mentions(file.source, catalog)))
             ^held: [U8]{}
-            jet_driver_core_interface_put_mentions(^held, module_row.units_mentions)
+            core_interface.put_mentions(^held, module_row.units_mentions)
             assert(held == scanned, path)
             carried += 1
         }
@@ -493,17 +475,17 @@ interface_test_differ: fn(eager: JetDriverLoadResult, lazy: JetDriverLoadResult,
 // counters are those of a load that decodes them in turn on one thread.
 #Test("a load that decodes the Core interface's ready parses on several threads gives the program of one that decodes them on one") {
     source: "use {{\n    files: core.files\n    sys: core.sys\n    process: core.process\n}}\n\nrun: fn() {{\n    path: files.join(sys.temp_dir(), \"probe-{{process.current_pid()}}\")\n    text: files.read(path) !! \"none\"\n    print(\"{{text.len()}} {{path}} {{[Int]{{3, 1, 2}}.sorted()}}\")\n}}\n"
-    units: interface_test_units(interface_test_core_rows(), compiler_threads_single())!
-    interface: jet_driver_core_interface_bytes(units)
+    units: interface_test_units(interface_test_core_rows(), threads_mod.compiler_threads_single())!
+    interface: core_interface.bytes2(units)
     one: interface_test_load_on(source, interface_test_core_rows(), interface, 1)!
     many: interface_test_load_on(source, interface_test_core_rows(), interface, 8)!
     assert(one.load.complete)
     assert(one.load.internal_problem == None)
     // Enough ready parses for the decode to admit more than one thread.
-    assert((many.counters.get("counters.load.core_fragment_bytes") ?? 0) >= 2 * JET_DRIVER_CORE_READY_BYTES_PER_THREAD)
+    assert((many.counters.get("counters.load.core_fragment_bytes") ?? 0) >= 2 * core_interface.CORE_READY_BYTES_PER_THREAD)
     assert_eq(interface_test_differ(one.load, many.load, units), [String]{})
     loop (index, module_row) in one.load.modules {
-        assert(interface_test_tables(module_row.program, [Span]{}) == interface_test_tables(many.load.modules[index].program, [Span]{}), module_row.module_name)
+        assert(interface_test_tables(module_row.program, [foundation.Span]{}) == interface_test_tables(many.load.modules[index].program, [foundation.Span]{}), module_row.module_name)
     }
     counted: [String]{"counters.load.core_fragments", "counters.load.core_fragment_bytes", "counters.load.core_held_parsed", "counters.load.core_bodies_restored"}
     loop name in counted { assert_eq(one.counters.get(name), many.counters.get(name)) }
@@ -514,9 +496,9 @@ interface_test_differ: fn(eager: JetDriverLoadResult, lazy: JetDriverLoadResult,
     ^text_bytes: 0
     loop row in rows { text_bytes += row.source().bytes().len() }
     // Enough Core text for the interface to admit more than one thread.
-    assert(text_bytes >= 2 * JET_DRIVER_CORE_INTERFACE_BYTES_PER_THREAD)
-    one: jet_driver_core_interface_bytes(interface_test_units(interface_test_core_rows(), compiler_threads_single())!)
-    many: jet_driver_core_interface_bytes(interface_test_units(rows, CompilerThreads{cap: Val(8), cores: 8, memory_available: None})!)
+    assert(text_bytes >= 2 * core_interface.BYTES_PER_THREAD)
+    one: core_interface.bytes2(interface_test_units(interface_test_core_rows(), threads_mod.compiler_threads_single())!)
+    many: core_interface.bytes2(interface_test_units(rows, threads_mod.CompilerThreads{cap: Val(8), cores: 8, memory_available: None})!)
     assert(one == many)
 }
 
@@ -525,10 +507,10 @@ interface_test_differ: fn(eager: JetDriverLoadResult, lazy: JetDriverLoadResult,
 // declaration, never parsing the text again.
 #Test("a Core unit whose ready parses are cut off stops the load as an internal problem") {
     source: "use d: core.devtools\nrun: fn() {{ print(d.twice(d.Shape{{width: 2}}.area())) }}\n"
-    ^units: interface_test_units(interface_test_fixture_rows(), compiler_threads_single())!
+    ^units: interface_test_units(interface_test_fixture_rows(), threads_mod.compiler_threads_single())!
     assert(units[0].fragments.len() > 0)
     units[0].fragments = [U8]{}
-    cut: interface_test_load(source, interface_test_fixture_rows(), jet_driver_core_interface_bytes(units))!
+    cut: interface_test_load(source, interface_test_fixture_rows(), core_interface.bytes2(units))!
     problem: cut.load.internal_problem ?? panic("the load with no ready parses has no internal problem")
     assert(problem.contains("core.devtools"), problem)
     assert(problem.contains("the Core interface holds no readable parse"), problem)
@@ -537,10 +519,10 @@ interface_test_differ: fn(eager: JetDriverLoadResult, lazy: JetDriverLoadResult,
 // An interface written for other text parses the unit whole.
 #Test("a Core unit whose text isn't the one its interface rows hash parses whole") {
     source: "use d: core.devtools\nrun: fn() {{ print(d.twice(d.Shape{{width: 2}}.area())) }}\n"
-    units: interface_test_units(interface_test_fixture_rows(), compiler_threads_single())!
-    interface: jet_driver_core_interface_bytes(units)
-    rows: [JetDriverCoreSource]{
-        {module_name: "core.devtools", alias: "core_devtools", path: "Core/interface-fixture.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text(INTERFACE_FIXTURE.replace("value * 2", "value * 3"))},
+    units: interface_test_units(interface_test_fixture_rows(), threads_mod.compiler_threads_single())!
+    interface: core_interface.bytes2(units)
+    rows: [shared4.CoreSource]{
+        {module_name: "core.devtools", alias: "core_devtools", path: "Core/interface-fixture.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text(INTERFACE_FIXTURE.replace("value * 2", "value * 3"))},
     }
     stale: interface_test_load(source, rows, interface)!
     assert(stale.load.complete)
@@ -557,9 +539,9 @@ interface_test_differ: fn(eager: JetDriverLoadResult, lazy: JetDriverLoadResult,
 // its text, still lazily.
 #Test("a Core unit whose interface heads don't read back parses its heads from its text") {
     source: "use d: core.devtools\nrun: fn() {{ print(d.twice(d.Shape{{width: 2}}.area())) }}\n"
-    ^units: interface_test_units(interface_test_fixture_rows(), compiler_threads_single())!
+    ^units: interface_test_units(interface_test_fixture_rows(), threads_mod.compiler_threads_single())!
     units[0].heads = units[0].heads[0..<units[0].heads.len() - 1]
-    cut: interface_test_load(source, interface_test_fixture_rows(), jet_driver_core_interface_bytes(units))!
+    cut: interface_test_load(source, interface_test_fixture_rows(), core_interface.bytes2(units))!
     assert(cut.load.complete)
     assert_eq(cut.counters.get("counters.load.core_lazy_modules"), Val(1))
     assert_eq(cut.counters.get("counters.parse.core_heads_decoded"), Val(0))
@@ -571,10 +553,10 @@ interface_test_differ: fn(eager: JetDriverLoadResult, lazy: JetDriverLoadResult,
 // then a function, a type with a method and a second function. The unit
 // holds a declaration either way, so the ready parses of its kept bodies
 // come from a parse that holds too.
-interface_test_marked_rows: fn() -> [JetDriverCoreSource] {
+interface_test_marked_rows: fn() -> [shared4.CoreSource] {
     text: "#Linear Token: struct {{\n    id: Int,\n}}\n\ntwice: fn(value: Int) -> Int {{\n    value * 2\n}}\n\nShape: struct {{\n    width: Int,\n    area: fn(self) -> Int {{ self.width * 2 }}\n}}\n\nplain: fn() -> Int {{ 1 }}\n"
-    [JetDriverCoreSource]{
-        {module_name: "core.devtools", alias: "core_devtools", path: "Core/interface-marked.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text(text)},
+    [shared4.CoreSource]{
+        {module_name: "core.devtools", alias: "core_devtools", path: "Core/interface-marked.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text(text)},
     }
 }
 
@@ -584,12 +566,12 @@ interface_test_marked_rows: fn() -> [JetDriverCoreSource] {
 // that parses Core whole.
 #Test("a function below a declaration whose marker shares its line parses whole in a load that reads the Core interface") {
     source: "use d: core.devtools\nrun: fn() {{ print(d.twice(d.Shape{{width: 2}}.area())) }}\n"
-    units: interface_test_units(interface_test_marked_rows(), compiler_threads_single())!
-    lazy: interface_test_load(source, interface_test_marked_rows(), jet_driver_core_interface_bytes(units))!
+    units: interface_test_units(interface_test_marked_rows(), threads_mod.compiler_threads_single())!
+    lazy: interface_test_load(source, interface_test_marked_rows(), core_interface.bytes2(units))!
     assert_eq(lazy.counters.get("counters.load.core_lazy_modules"), Val(1))
     assert((lazy.counters.get("counters.load.core_bodies_restored") ?? 0) > 0)
     eager: interface_test_load(source, interface_test_marked_rows(), [U8]{})!
     assert_eq(interface_test_differ(eager.load, lazy.load, units), [String]{})
-    held: [loop declaration in units[0].words.held { declaration.name }]
+    held: [loop declaration in units[0].words.held { declaration.name.copy() }]
     assert_eq(held, [String]{"twice", "plain"})
 }

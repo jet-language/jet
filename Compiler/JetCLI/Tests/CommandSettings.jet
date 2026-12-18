@@ -6,62 +6,55 @@ use {
     setting_files: core.files
     census_testing: core.testing
     core.encoding.[Dyn]
-    jet_cli.[
-        JetCLICommandSetting,
-        JetCLICommandSettingLayer,
-        jet_cli_command_settings_output,
-        jet_cli_command_settings_words,
-        jet_cli_flag_spec,
-        jet_cli_setting_command_flags,
-        jet_cli_setting_command_path,
-        jet_cli_setting_commands,
-        jet_cli_setting_flag_name,
-        jet_cli_setting_keys,
-        jet_cli_setting_typed,
-    ]
-    jet_foundation.[Diagnostic, JET_CLI_COMMANDS, JET_CLI_FLAGS, JetCLIFlagValue, jet_cli_flag_typed_reason]
+    shared5: jet_cli.shared5
+    foundation: jet_foundation.common
+}
+use {
+    cli_commands: jet_foundation.cli_commands
+    command_settings: jet_cli.command_settings
+    shared4: jet_foundation.shared4
 }
 
-command_setting_on: fn(key: String, on: Bool, line: Int) -> JetCLICommandSetting {
-    JetCLICommandSetting{key: key.copy(), value: Dyn.Bool(on), line: line}
+command_setting_on: fn(key: String, on: Bool, line: Int) -> shared5.CommandSetting {
+    shared5.CommandSetting{key: key.copy(), value: Dyn.Bool(on), line: line}
 }
 
-command_setting_text: fn(key: String, text: String, line: Int) -> JetCLICommandSetting {
-    JetCLICommandSetting{key: key.copy(), value: Dyn.Text(text.copy()), line: line}  // copy: the caller keeps its text.
+command_setting_text: fn(key: String, text: String, line: Int) -> shared5.CommandSetting {
+    shared5.CommandSetting{key: key.copy(), value: Dyn.Text(text.copy()), line: line}  // copy: the caller keeps its text.
 }
 
-command_setting_items: fn(key: String, items: [String], line: Int) -> JetCLICommandSetting {
+command_setting_items: fn(key: String, items: [String], line: Int) -> shared5.CommandSetting {
     ^values: [Dyn]{}
     loop item in items { values.push(Dyn.Text(item.copy())) }  // copy: the caller keeps its items.
-    JetCLICommandSetting{key: key.copy(), value: Dyn.Array(values), line: line}
+    shared5.CommandSetting{key: key.copy(), value: Dyn.Array(values), line: line}
 }
 
-command_setting_layer: fn(source: String, settings: [JetCLICommandSetting]) -> JetCLICommandSettingLayer {
-    JetCLICommandSettingLayer{source: source.copy(), settings: settings.copy()}
+command_setting_layer: fn(source: String, settings: [shared5.CommandSetting]) -> shared5.CommandSettingLayer {
+    shared5.CommandSettingLayer{source: source.copy(), settings: settings.copy()}
 }
 
 // The words the layers add to `word`'s command line; a refusal fails the test.
-command_setting_words: fn(word: String, written: [String], layers: [JetCLICommandSettingLayer]) -> [String] {
-    if jet_cli_command_settings_words(word, written, layers) == {
+command_setting_words: fn(word: String, written: [String], layers: [shared5.CommandSettingLayer]) -> [String] {
+    if shared5.words2(word, written, layers) == {
         .Words(words) -> words
         .Refused(reports) -> panic("the layers were refused with {reports.len()} reports: {reports[0].what}")
     }
 }
 
 // The reports the layers are refused with; words fail the test.
-command_setting_refused: fn(word: String, layers: [JetCLICommandSettingLayer]) -> [Diagnostic] {
-    if jet_cli_command_settings_words(word, [String]{}, layers) == {
+command_setting_refused: fn(word: String, layers: [shared5.CommandSettingLayer]) -> [foundation.Diagnostic] {
+    if shared5.words2(word, [String]{}, layers) == {
         .Words(words) -> panic("the layers were not refused: {words.join(" ")}")
         .Refused(reports) -> reports
     }
 }
 
 #Test("a setting key is the command's dispatch form and the flag without its dashes") {
-    assert_eq(jet_cli_setting_flag_name("--no-sign"), "no_sign")
-    assert_eq(jet_cli_setting_flag_name("-p"), "p")
-    assert_eq(jet_cli_setting_command_path("publish"), "registry.publish")
-    assert_eq(jet_cli_setting_command_path("fmt"), "fmt")
-    keys: jet_cli_setting_keys(jet_cli_setting_commands())
+    assert_eq(shared5.setting_flag_name("--no-sign"), "no_sign")
+    assert_eq(shared5.setting_flag_name("-p"), "p")
+    assert_eq(shared5.setting_command_path("publish"), "registry.publish")
+    assert_eq(shared5.setting_command_path("fmt"), "fmt")
+    keys: command_settings.setting_keys(command_settings.setting_commands())
     assert(keys.contains("fmt.check"))
     assert(keys.contains("registry.publish.sign") && !keys.contains("registry.publish.no_sign"))
     assert(keys.contains("test.serial"))
@@ -77,75 +70,75 @@ command_setting_refused: fn(word: String, layers: [JetCLICommandSettingLayer]) -
     on: [String]{}
     layer: command_setting_layer(
         "settings",
-        [JetCLICommandSetting]{
+        [shared5.CommandSetting]{
             command_setting_text("run.p", "server", 1),
             command_setting_items("run.deny", [String]{"Net", "FS"}, 2),
             command_setting_text("run.color", "never", 3),
         },
     )
-    assert_eq(command_setting_words("run", on, [JetCLICommandSettingLayer]{layer.copy()}), [String]{"-p", "server", "--deny", "Net", "--deny", "FS", "--color", "never"})
-    assert_eq(command_setting_words("fmt", on, [JetCLICommandSettingLayer]{command_setting_layer("settings", [JetCLICommandSetting]{command_setting_on("fmt.check", true, 1)})}), [String]{"--check"})
+    assert_eq(command_setting_words("run", on, [shared5.CommandSettingLayer]{layer.copy()}), [String]{"-p", "server", "--deny", "Net", "--deny", "FS", "--color", "never"})
+    assert_eq(command_setting_words("fmt", on, [shared5.CommandSettingLayer]{command_setting_layer("settings", [shared5.CommandSetting]{command_setting_on("fmt.check", true, 1)})}), [String]{"--check"})
     // A saved false turns the flag off, over a lower layer's true.
-    assert_eq(command_setting_words("fmt", on, [JetCLICommandSettingLayer]{command_setting_layer("settings", [JetCLICommandSetting]{command_setting_on("fmt.check", false, 1)})}), [String]{"--no-check"})
-    assert_eq(command_setting_words("fmt", on, [JetCLICommandSettingLayer]{command_setting_layer("user", [JetCLICommandSetting]{command_setting_on("fmt.check", true, 1)}), command_setting_layer("package", [JetCLICommandSetting]{command_setting_on("fmt.check", false, 1)})}), [String]{"--no-check"})
-    assert_eq(command_setting_words("test", on, [JetCLICommandSettingLayer]{command_setting_layer("settings", [JetCLICommandSetting]{command_setting_on("test.serial", false, 1)})}), [String]{"--no-serial"})
-    assert_eq(command_setting_words("publish", on, [JetCLICommandSettingLayer]{command_setting_layer("settings", [JetCLICommandSetting]{command_setting_on("registry.publish.sign", false, 1)})}), [String]{"--no-sign"})
+    assert_eq(command_setting_words("fmt", on, [shared5.CommandSettingLayer]{command_setting_layer("settings", [shared5.CommandSetting]{command_setting_on("fmt.check", false, 1)})}), [String]{"--no-check"})
+    assert_eq(command_setting_words("fmt", on, [shared5.CommandSettingLayer]{command_setting_layer("user", [shared5.CommandSetting]{command_setting_on("fmt.check", true, 1)}), command_setting_layer("package", [shared5.CommandSetting]{command_setting_on("fmt.check", false, 1)})}), [String]{"--no-check"})
+    assert_eq(command_setting_words("test", on, [shared5.CommandSettingLayer]{command_setting_layer("settings", [shared5.CommandSetting]{command_setting_on("test.serial", false, 1)})}), [String]{"--no-serial"})
+    assert_eq(command_setting_words("publish", on, [shared5.CommandSettingLayer]{command_setting_layer("settings", [shared5.CommandSetting]{command_setting_on("registry.publish.sign", false, 1)})}), [String]{"--no-sign"})
     // A typed off form hides the saved on form.
-    assert_eq(command_setting_words("fmt", [String]{"--no-check"}, [JetCLICommandSettingLayer]{command_setting_layer("settings", [JetCLICommandSetting]{command_setting_on("fmt.check", true, 1)})}), [String]{})
+    assert_eq(command_setting_words("fmt", [String]{"--no-check"}, [shared5.CommandSettingLayer]{command_setting_layer("settings", [shared5.CommandSetting]{command_setting_on("fmt.check", true, 1)})}), [String]{})
     // Another command's settings add nothing to this one.
-    assert_eq(command_setting_words("fmt", on, [JetCLICommandSettingLayer]{layer}), [String]{})
+    assert_eq(command_setting_words("fmt", on, [shared5.CommandSettingLayer]{layer}), [String]{})
 }
 
 #Test("a later layer and a typed flag win, and a list is replaced, never merged") {
     user: command_setting_layer(
         "user",
-        [JetCLICommandSetting]{
+        [shared5.CommandSetting]{
             command_setting_text("run.color", "never", 1),
             command_setting_items("run.deny", [String]{"Net"}, 2),
         },
     )
     package: command_setting_layer(
         "package",
-        [JetCLICommandSetting]{
+        [shared5.CommandSetting]{
             command_setting_text("run.color", "always", 7),
             command_setting_items("run.deny", [String]{"FS"}, 8),
         },
     )
-    assert_eq(command_setting_words("run", [String]{}, [JetCLICommandSettingLayer]{user.copy(), package.copy()}), [String]{"--color", "always", "--deny", "FS"})
-    assert_eq(command_setting_words("run", [String]{"--color", "auto", "--deny", "Exec"}, [JetCLICommandSettingLayer]{user, package.copy()}), [String]{})
+    assert_eq(command_setting_words("run", [String]{}, [shared5.CommandSettingLayer]{user.copy(), package.copy()}), [String]{"--color", "always", "--deny", "FS"})
+    assert_eq(command_setting_words("run", [String]{"--color", "auto", "--deny", "Exec"}, [shared5.CommandSettingLayer]{user, package.copy()}), [String]{})
     // A word after `--` is the program's, not a flag.
-    assert_eq(command_setting_words("run", [String]{"x.jet", "--", "--color", "auto"}, [JetCLICommandSettingLayer]{package}), [String]{"--color", "always", "--deny", "FS"})
-    allow_all: jet_cli_flag_spec("--allow-all") ?? panic("--allow-all is registered")
-    assert(jet_cli_setting_typed(allow_all, [String]{"-A"}))
-    assert(!jet_cli_setting_typed(allow_all, [String]{"--", "-A"}))
+    assert_eq(command_setting_words("run", [String]{"x.jet", "--", "--color", "auto"}, [shared5.CommandSettingLayer]{package}), [String]{"--color", "always", "--deny", "FS"})
+    allow_all: shared5.flag_spec("--allow-all") ?? panic("--allow-all is registered")
+    assert(command_settings.setting_typed(allow_all, [String]{"-A"}))
+    assert(!command_settings.setting_typed(allow_all, [String]{"--", "-A"}))
 }
 
 #Test("every problem of every layer is reported at once, and a refused layer adds nothing") {
     user: command_setting_layer(
         "user",
-        [JetCLICommandSetting]{
+        [shared5.CommandSetting]{
             command_setting_on("fmt.chek", true, 1),
             command_setting_items("run.allow", [String]{"Net"}, 2),
-            JetCLICommandSetting{key: "run.color", value: Dyn.Int(3), line: 3},
-            JetCLICommandSetting{key: "run.deny", value: Dyn.Array([Dyn]{Dyn.Text("Net"), Dyn.Bool(true)}), line: 4},
+            shared5.CommandSetting{key: "run.color", value: Dyn.Int(3), line: 3},
+            shared5.CommandSetting{key: "run.deny", value: Dyn.Array([Dyn]{Dyn.Text("Net"), Dyn.Bool(true)}), line: 4},
         },
     )
     package: command_setting_layer(
         "package",
-        [JetCLICommandSetting]{
+        [shared5.CommandSetting]{
             command_setting_text("fmt.check", "yes", 3),
             command_setting_on("test.update_snapshots", true, 4),
-            command_setting_text("run.e", "print(1)", 5),
+            command_setting_text("run.sha256", "abc", 5),
             command_setting_text("run.color", "always", 6),
         },
     )
-    reports: command_setting_refused("run", [JetCLICommandSettingLayer]{user, package})
+    reports: command_setting_refused("run", [shared5.CommandSettingLayer]{user, package})
     assert_eq(reports[0].fix, "Write `fmt.check`, or remove `fmt.chek`.")
     assert_eq(reports[1].why, "A settings file applies a flag to every run, but `--allow` is typed each time: permissions are given on the command line each run.")
     assert_eq(reports[2].what, "`run.color` in `user` line 3 is not true or false, a string or a list, but `--color` takes one value, as a string.")
     assert_eq(reports[3].what, "`run.deny` in `user` line 4 is a list with an item that isn't a string, but `--deny` takes a list of strings, one per flag.")
     assert_eq(reports[4].what, "`fmt.check` in `package` line 3 is a string, but `--check` takes true or false.")
-    assert_eq(reports[6].why, "A settings file applies a flag to every run, but `-e` is typed each time: it names what one run works on.")
+    assert_eq(reports[6].why, "A settings file applies a flag to every run, but `--sha256` is typed each time: it names what one run works on.")
     ^codes: [String]{}
     loop report in reports { codes.push(report.code.copy()) }  // copy: the report keeps its code.
     assert_eq(codes, [String]{"E2104", "E2117", "E2104", "E2104", "E2104", "E2117", "E2117"})
@@ -154,14 +147,14 @@ command_setting_refused: fn(word: String, layers: [JetCLICommandSettingLayer]) -
 #Test("a key whose flag moved names the key that replaced it") {
     moved: command_setting_layer(
         "user",
-        [JetCLICommandSetting]{
+        [shared5.CommandSetting]{
             command_setting_on("registry.publish.no_sign", true, 1),
             command_setting_on("run.no_color", true, 2),
             command_setting_text("build.trace", "out.json", 3),
             command_setting_text("fmt.check", "off", 4),
         },
     )
-    reports: command_setting_refused("run", [JetCLICommandSettingLayer]{moved})
+    reports: command_setting_refused("run", [shared5.CommandSettingLayer]{moved})
     assert_eq(reports[0].fix, "Write `registry.publish.sign` as false in place of `registry.publish.no_sign`.")
     assert_eq(reports[1].fix, "Write `run.color` as \"never\" in place of `run.no_color`.")
     assert_eq(reports[2].fix, "Write `build.trace_file` as \"out.json\" in place of `build.trace`.")
@@ -181,18 +174,18 @@ command_setting_names_flag: fn(key: String, names: [String]) -> Bool {
 #Test("no flag that gives permissions is a setting") {
     permissions: [String]{"--allow", "--allow-all", "--gate", "--token", "--allow-unofficial", "--trust-key"}
     loop long in permissions {
-        spec: jet_cli_flag_spec(long) ?? panic("{long} is registered")
+        spec: shared5.flag_spec(long) ?? panic("{long} is registered")
         assert_eq(spec.typed, "authority")
     }
     ^names: [String]{}
-    loop spec in JET_CLI_FLAGS {
-        if spec.typed == "authority" { names.push(jet_cli_setting_flag_name(spec.long)) }
+    loop spec in shared4.JET_CLI_FLAGS {
+        if spec.typed == "authority" { names.push(shared5.setting_flag_name(spec.long)) }
     }
     ^refused: 0
-    loop key in jet_cli_setting_keys(jet_cli_setting_commands()) {
+    loop key in command_settings.setting_keys(command_settings.setting_commands()) {
         if !command_setting_names_flag(key, names) { skip }
-        layer: command_setting_layer("user", [JetCLICommandSetting]{command_setting_on(key, true, 1)})
-        reports: command_setting_refused("run", [JetCLICommandSettingLayer]{layer})
+        layer: command_setting_layer("user", [shared5.CommandSetting]{command_setting_on(key, true, 1)})
+        reports: command_setting_refused("run", [shared5.CommandSettingLayer]{layer})
         assert_eq(reports.len(), 1)
         assert_eq(reports[0].code, "E2117")
         assert(reports[0].why.ends_with("permissions are given on the command line each run."))
@@ -204,8 +197,8 @@ command_setting_names_flag: fn(key: String, names: [String]) -> Bool {
 // The refusal renders as the CLI snapshot Tests/CLI/command_setting_e2117.txt records it.
 #Test("a remembered destructive flag is refused as its CLI snapshot records") {
     expected: setting_files.read("Tests/CLI/command_setting_e2117.txt") !! panic("read Tests/CLI/command_setting_e2117.txt: {err:Debug}")
-    layer: command_setting_layer("package", [JetCLICommandSetting]{command_setting_on("test.update_snapshots", true, 4)})
-    output: jet_cli_command_settings_output(command_setting_refused("test", [JetCLICommandSettingLayer]{layer}), false)
+    layer: command_setting_layer("package", [shared5.CommandSetting]{command_setting_on("test.update_snapshots", true, 4)})
+    output: shared5.output3(command_setting_refused("test", [shared5.CommandSettingLayer]{layer}), false)
     assert_eq(output.stderr, expected)
 }
 
@@ -213,13 +206,13 @@ command_setting_names_flag: fn(key: String, names: [String]) -> Bool {
 // a short form keeps the defaults (it has no key of its own), and a flag
 // typed each time names a reason row.
 #Test("every flag row says how its setting is written") {
-    loop spec in JET_CLI_FLAGS {
+    loop spec in shared4.JET_CLI_FLAGS {
         if spec.help.starts_with("Short form of ") {
-            assert(spec.value == JetCLIFlagValue.Switch && spec.typed == "")
+            assert(spec.value == shared4.JetCLIFlagValue.Switch && spec.typed == "")
             skip
         }
         assert(!spec.help.contains("{spec.long}="), "the help of {spec.long} writes its value as the next word")
-        if spec.typed != "" && jet_cli_flag_typed_reason(spec.typed) == None {
+        if spec.typed != "" && cli_commands.jet_cli_flag_typed_reason(spec.typed) == None {
             panic("`{spec.long}` names no typed reason `{spec.typed}`")
         }
     }
@@ -230,13 +223,13 @@ command_setting_names_flag: fn(key: String, names: [String]) -> Bool {
 // key, or `none` and why the flag is typed each run. A command that takes no
 // built flag has one `-` row. A short form shares its long flag's row.
 // `jet test -u` rewrites the file.
-command_settings_census: fn() -> String {
+settings_census: fn() -> String {
     ^lines: [String]{"COMMAND\tFLAG\tSETTING"}
-    loop command in jet_cli_setting_commands() {
-        flags: jet_cli_setting_command_flags(command)
+    loop command in command_settings.setting_commands() {
+        flags: command_settings.setting_command_flags(command)
         if flags.is_empty() { lines.push("{command.path}\t-\tnone: it takes no built flag") }
         loop spec in flags {
-            setting: if jet_cli_flag_typed_reason(spec.typed) == .Val(typed) { "none: {typed.reason}" } else { "{command.path}.{jet_cli_setting_flag_name(spec.long)}" }
+            setting: if cli_commands.jet_cli_flag_typed_reason(spec.typed) == .Val(typed) { "none: {typed.reason}" } else { "{command.path}.{shared5.setting_flag_name(spec.long)}" }
             lines.push("{command.path}\t{spec.long}\t{setting}")
         }
     }
@@ -245,9 +238,9 @@ command_settings_census: fn() -> String {
 
 #Test("the settings census lists every command family and every flag with its setting or why it has none") {
     ^families: [String]{}
-    loop command in jet_cli_setting_commands() { families.push(command.path.copy()) }  // copy: the census keeps its row.
-    loop command in JET_CLI_COMMANDS {
-        assert(families.contains(jet_cli_setting_command_path(command.name)), "the census leaves out the `{command.name}` family")
+    loop command in command_settings.setting_commands() { families.push(command.path.copy()) }  // copy: the census keeps its row.
+    loop command in cli_commands.JET_CLI_COMMANDS {
+        assert(families.contains(shared5.setting_command_path(command.name)), "the census leaves out the `{command.name}` family")
     }
-    assert(census_testing.golden("Tests/CLI/command_settings_census.tsv", command_settings_census()))
+    assert(census_testing.golden("Tests/CLI/command_settings_census.tsv", settings_census()))
 }

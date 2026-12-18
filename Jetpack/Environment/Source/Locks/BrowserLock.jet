@@ -2,17 +2,22 @@
 // Exact browser binaries are recorded in `.jet/lock` `[[browser]]` blocks so
 // automation resolves a project-pinned install, never a host PATH scrape.
 use {
-    jetpack_foundation.[BROWSER_ENGINES, UNIFIED_LOCK_FILE]
-    jet_pkg_model.[LockEnvelope, LockedBrowser, pkg_host_key, pkg_lock_load, pkg_lock_record_browser, pkg_sha256_hex]
+    syntax_registry: jetpack_foundation.syntax_registry
+    shared5: jet_pkg_model.shared5
     files: core.files
     process: core.process
+}
+use {
+    digest: jet_pkg_model.digest
+    platform: jet_pkg_model.platform
+    record: jet_pkg_model.record
 }
 
 // The WebDriver BiDi client profiles a locked browser may declare.
 BROWSER_PROTOCOLS: [String]{"bidi-2025.5", "bidi-2024.11"}
 
 #Error
-BrowserLockError: enum {
+Error: enum {
     UnknownEngine(String),
     MissingBinary(String),
     MissingLock(String),
@@ -23,9 +28,9 @@ BrowserLockError: enum {
 
     message: fn(self) -> String {
         if self == {
-            .UnknownEngine(engine) -> "browser engine `{engine}` is not supported (use {BROWSER_ENGINES.join(", ")})"
+            .UnknownEngine(engine) -> "browser engine `{engine}` is not supported (use {syntax_registry.BROWSER_ENGINES.join(", ")})"
             .MissingBinary(path) -> "browser binary `{path}` was not found"
-            .MissingLock(engine) -> "no locked browser for `{engine}` in {UNIFIED_LOCK_FILE}"
+            .MissingLock(engine) -> "no locked browser for `{engine}` in {syntax_registry.UNIFIED_LOCK_FILE}"
             .HashMismatch(engine, expected, actual) -> "locked browser `{engine}` hash drifted (expected {expected}, found {actual})"
             .SizeMismatch(engine, expected, actual) -> "locked browser `{engine}` size drifted (expected {expected}, found {actual})"
             .IO(text) -> text
@@ -35,54 +40,54 @@ BrowserLockError: enum {
 }
 
 // The canonical engine spelling (ASCII case-insensitive).
-env_browser_normalize_engine: fn(raw: String) -> String BrowserLockError! {
+env_browser_normalize_engine: fn(raw: String) -> String Error! {
     lower: raw.to_lower()
-    if !BROWSER_ENGINES.contains(lower) { return Err(BrowserLockError.UnknownEngine(raw.copy())) }
+    if !syntax_registry.BROWSER_ENGINES.contains(lower) { return Err(Error.UnknownEngine(raw.copy())) }
     Ok(lower)
 }
 
-env_browser_validate_protocol: fn(protocol: String) BrowserLockError! {
+env_browser_validate_protocol: fn(protocol: String) Error! {
     if !BROWSER_PROTOCOLS.contains(protocol) {
-        return Err(BrowserLockError.InvalidProtocol(protocol.copy()))
+        return Err(Error.InvalidProtocol(protocol.copy()))
     }
 }
 
 // `sha256-<hex>` and the byte size of the file at `path`.
-env_browser_hash_file: fn(path: String) -[FS]> {digest: String, size: Int} BrowserLockError! {
-    bytes: files.read_bytes(path) !! return Err(BrowserLockError.IO("could not read {path}: {err:Debug}"))
-    Ok({digest: "sha256-{pkg_sha256_hex(bytes)}", size: bytes.len()})
+env_browser_hash_file: fn(path: String) -[FS]> {digest: String, size: Int} Error! {
+    bytes: files.read_bytes(path) !! return Err(Error.IO("could not read {path}: {err:Debug}"))
+    Ok({digest: "sha256-{digest.pkg_sha256_hex(bytes)}", size: bytes.len()})
 }
 
 // Lock a local browser binary into the project lock (a deterministic pin).
 // `driver` is the WebDriver driver the engine launches through, "" for none.
-env_browser_lock_binary: fn(project_root: String, engine_input: String, binary: String, version: String, protocol: String, driver: String, provenance: String) -[IO, FS, Env, Exec, Time, Time.Wait]> LockedBrowser BrowserLockError! {
+env_browser_lock_binary: fn(project_root: String, engine_input: String, binary: String, version: String, protocol: String, driver: String, provenance: String) -[IO, FS, Env, Exec, Time, Time.Wait]> shared5.LockedBrowser Error! {
     engine: env_browser_normalize_engine(engine_input)!
     env_browser_validate_protocol(protocol)!
-    if !files.is_file(binary) { return Err(BrowserLockError.MissingBinary(binary.copy())) }
-    absolute: files.canonicalize(binary) !! return Err(BrowserLockError.IO("could not resolve {binary}: {err:Debug}"))
+    if !files.is_file(binary) { return Err(Error.MissingBinary(binary.copy())) }
+    absolute: files.canonicalize(binary) !! return Err(Error.IO("could not resolve {binary}: {err:Debug}"))
     hashed: env_browser_hash_file(absolute)!
-    ^locked: LockedBrowser{
+    ^locked: shared5.LockedBrowser{
         engine: engine,
         version: version.copy(),
         binary: absolute,
         protocol: protocol.copy(),
         size: hashed.size,
-        envelope: LockEnvelope{output_hash: hashed.digest, platform: pkg_host_key(), signature: "", provenance: provenance.copy(), catalog_tier: "", catalog_trust: ""},
+        envelope: shared5.LockEnvelope{output_hash: hashed.digest.copy(), platform: platform.pkg_host_key(), signature: "", provenance: provenance.copy(), catalog_tier: "", catalog_trust: ""},
     }
     if driver != "" {
-        if !files.is_file(driver) { return Err(BrowserLockError.MissingBinary(driver.copy())) }
-        locked.driver = files.canonicalize(driver) !! return Err(BrowserLockError.IO("could not resolve {driver}: {err:Debug}"))
-        info: files.stat(locked.driver) !! return Err(BrowserLockError.IO("could not stat {locked.driver}: {err:Debug}"))
+        if !files.is_file(driver) { return Err(Error.MissingBinary(driver.copy())) }
+        locked.driver = files.canonicalize(driver) !! return Err(Error.IO("could not resolve {driver}: {err:Debug}"))
+        info: files.stat(locked.driver) !! return Err(Error.IO("could not stat {locked.driver}: {err:Debug}"))
         locked.driver_size = info.size
     }
-    pkg_lock_record_browser(project_root, locked)
+    record.pkg_lock_record_browser(project_root, locked)
     Ok(locked)
 }
 
 // Resolve a locked browser and re-verify it: hash and size must still match.
-env_browser_resolve: fn(project_root: String, engine_input: String) -[FS]> LockedBrowser BrowserLockError! {
+env_browser_resolve: fn(project_root: String, engine_input: String) -[FS]> shared5.LockedBrowser Error! {
     engine: env_browser_normalize_engine(engine_input)!
-    lock: pkg_lock_load(project_root) ?? return Err(BrowserLockError.MissingLock(engine))
+    lock: shared5.pkg_lock_load(project_root) ?? return Err(Error.MissingLock(engine))
     browsers: lock.browsers
     loop entry in browsers {
         if entry.engine == engine {
@@ -90,32 +95,32 @@ env_browser_resolve: fn(project_root: String, engine_input: String) -[FS]> Locke
             return Ok(entry.copy())
         }
     }
-    Err(BrowserLockError.MissingLock(engine))
+    Err(Error.MissingLock(engine))
 }
 
-env_browser_list: fn(project_root: String) -[FS]> [LockedBrowser] {
-    lock: pkg_lock_load(project_root) ?? return [LockedBrowser]{}
-    lock.browsers
+env_browser_list: fn(project_root: String) -[FS]> [shared5.LockedBrowser] {
+    lock: shared5.pkg_lock_load(project_root) ?? return [shared5.LockedBrowser]{}
+    lock.browsers.copy()
 }
 
-env_browser_verify: fn(locked: LockedBrowser) -[FS]> BrowserLockError! {
+env_browser_verify: fn(locked: shared5.LockedBrowser) -[FS]> Error! {
     path: locked.binary
-    if !files.is_file(path) { return Err(BrowserLockError.MissingBinary(path.copy())) }
-    info: files.stat(path) !! return Err(BrowserLockError.IO("could not stat {path}: {err:Debug}"))
+    if !files.is_file(path) { return Err(Error.MissingBinary(path.copy())) }
+    info: files.stat(path) !! return Err(Error.IO("could not stat {path}: {err:Debug}"))
     if info.size != locked.size {
-        return Err(BrowserLockError.SizeMismatch{engine: locked.engine.copy(), expected: locked.size, actual: info.size})
+        return Err(Error.SizeMismatch{engine: locked.engine.copy(), expected: locked.size, actual: info.size})
     }
     hashed: env_browser_hash_file(path)!
     if hashed.digest != locked.envelope.output_hash {
-        return Err(BrowserLockError.HashMismatch{engine: locked.engine.copy(), expected: locked.envelope.output_hash.copy(), actual: hashed.digest})
+        return Err(Error.HashMismatch{engine: locked.engine.copy(), expected: locked.envelope.output_hash.copy(), actual: hashed.digest.copy()})
     }
     if locked.driver != "" {
         if !files.is_file(locked.driver) {
-            return Err(BrowserLockError.MissingBinary(locked.driver.copy()))
+            return Err(Error.MissingBinary(locked.driver.copy()))
         }
-        driver: files.stat(locked.driver) !! return Err(BrowserLockError.IO("could not stat {locked.driver}: {err:Debug}"))
+        driver: files.stat(locked.driver) !! return Err(Error.IO("could not stat {locked.driver}: {err:Debug}"))
         if driver.size != locked.driver_size {
-            return Err(BrowserLockError.SizeMismatch{engine: locked.engine.copy(), expected: locked.driver_size, actual: driver.size})
+            return Err(Error.SizeMismatch{engine: locked.engine.copy(), expected: locked.driver_size, actual: driver.size})
         }
     }
 }
@@ -131,7 +136,7 @@ env_browser_binary_candidates: fn(engine: String) -> [String] {
 }
 
 // The engine binary under a realized package output (usually `…/bin`).
-env_browser_find_engine_binary: fn(output: String, engine_input: String) -[FS]> String BrowserLockError! {
+env_browser_find_engine_binary: fn(output: String, engine_input: String) -[FS]> String Error! {
     engine: env_browser_normalize_engine(engine_input)!
     nested: files.join(output, "bin")
     bin_dir: if files.is_dir(nested) { nested } else { output.copy() }
@@ -140,22 +145,22 @@ env_browser_find_engine_binary: fn(output: String, engine_input: String) -[FS]> 
         candidate: files.join(bin_dir, name)
         if files.is_file(candidate) { return Ok(candidate) }
     }
-    Err(BrowserLockError.MissingBinary(files.join(bin_dir, engine)))
+    Err(Error.MissingBinary(files.join(bin_dir, engine)))
 }
 
 // The WebDriver driver an engine launches through, as a Nix package of the
 // same source as the engine (`chromedriver@<source>` beside `chromium@<source>`);
 // "" when the engine serves BiDi itself.
-env_browser_driver_package: fn(engine_input: String) -> String BrowserLockError! {
+env_browser_driver_package: fn(engine_input: String) -> String Error! {
     engine: env_browser_normalize_engine(engine_input)!
     if engine == "chromium" { "chromedriver" } else { "" }
 }
 
 // The driver executable under a realized driver package output.
-env_browser_find_driver: fn(output: String, name: String) -[FS]> String BrowserLockError! {
+env_browser_find_driver: fn(output: String, name: String) -[FS]> String Error! {
     nested: files.join(output, "bin")
     candidate: files.join(if files.is_dir(nested) { nested } else { output }, name)
-    if !files.is_file(candidate) { return Err(BrowserLockError.MissingBinary(candidate)) }
+    if !files.is_file(candidate) { return Err(Error.MissingBinary(candidate)) }
     Ok(candidate)
 }
 

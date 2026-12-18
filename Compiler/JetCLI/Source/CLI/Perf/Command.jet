@@ -4,116 +4,96 @@
 // Session.jet.
 use {
     cli_files: core.files
-    jet_driver.[JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USAGE, JET_DRIVER_EXIT_USER_ERROR, JetDriverRunReceiptSection, jet_driver_run_receipt_section_new]
-    jet_foundation.[
-        CanonicalJSON,
-        CanonicalJSONField,
-        JET_CLI_COMMANDS,
-        JetTraceError,
-        TRACE_COUNTERS,
-        TRACE_SCHEMA,
-        TRACE_VERSION,
-        artifact_extension,
-        canonical_json_bytes,
-        diagnostic_theme_paint,
-        jettrace_array,
-        jettrace_error,
-        jettrace_object_view,
-        trace_counter_key,
-        trace_counter_name,
-        trace_id,
-        trace_receipt_section_from_json,
-        verify_jettrace,
-    ]
+    verbs: jet_driver.verbs
+    canonical_json: jet_foundation.canonical_json
+}
+use {
+    carriers: jet_foundation.carriers
+    jet_foundation.cli_commands.[JET_CLI_COMMANDS]
+    receipt_sections
+    render: jet_foundation.render
+    run_receipt: jet_driver.run_receipt
+    shared5_mod: jet_foundation.shared5
+    status_mod: status
+    status_read
+    trace_mod: jet_foundation.jet_trace
+    validate: jet_foundation.validate
 }
 
-// The fix line for a `jet perf` flag or value it refuses.
-JET_CLI_PERF_FIX: "correct the named flag, or run `jet help` to see the flags"
+// One flag a `jet perf` action takes, as the action's `--help` lists it:
+// the flag with the shape of its value, and what it does.
+PerfFlagHelp: struct {
+    action: String,
+    flag: String,
+    help: String,
+}
 
-// `jet perf <action> …`: `argv` starts at `perf`. The front door answers the
-// group's help and refuses an unknown or unbuilt action before this runs.
-jet_cli_perf: fn(argv: [String], color: Bool) -[FS, Env, Exec, IO, Time, FFI, State.Replace]> JetDriverVerbOutput {
-    action: argv[1]
-    ^rest: [String]{}
-    ^help: false
-    ^quiet: false
-    ^passthrough: false
-    ^color_value: false
-    // The front door already read the output flags; words after `--` are the
-    // program's, never perf's.
-    loop word in jet_cli_tail(argv, 2) {
-        if !passthrough {
-            if color_value {
-                color_value = false
-                skip
-            }
-            if word == "--" { passthrough = true }
-            if jet_cli_is_help_flag(word) { help = true }
-            if word == "--quiet" {
-                quiet = true
-                skip
-            }
-            if word == "--color" {
-                color_value = true
-                skip
-            }
-        }
-        rest.push(word)
-    }
-    if help && jet_cli_nested_command("perf", action) == .Val(found) {
-        spec: JET_CLI_COMMANDS[found.group].actions[found.action]
-        return JetDriverVerbOutput{stdout: "jet perf {spec.name} — {spec.summary}\nUsage: {spec.usage}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    }
+// Every flag each `jet perf` action's parser takes, in the order its
+// `--help` lists them: jet_cli_perf_session_args for run and test,
+// jet_cli_perf_attach, jet_cli_perf_view, jet_cli_perf_compare and
+// jet_cli_perf_export. A flag a parser gains is a row here.
+PERF_FLAG_HELP: [PerfFlagHelp]{
+    {action: "run", flag: "--lens <lens,...>", help: "What to sample: cpu (the default), memory, alloc and topdown, or causal alone"},
+    {action: "run", flag: "--out <path>", help: "Write the trace to this path"},
+    {action: "run", flag: "--capture <field,...>", help: "Keep these privacy fields in the trace"},
+    {action: "run", flag: "--quiet", help: "Print no `Trace:` line"},
+    {action: "test", flag: "--out <path>", help: "Write the trace to this path"},
+    {action: "test", flag: "--capture <field,...>", help: "Keep these privacy fields in the trace"},
+    {action: "test", flag: "--quiet", help: "Print no `Trace:` line"},
+    {action: "attach", flag: "--for <window>", help: "Sample the process from outside this long, as 2s, at most 10 minutes"},
+    {action: "attach", flag: "--zones <window>", help: "Record the program's zones this long, as 500ms"},
+    {action: "attach", flag: "--follow", help: "Print each zone row as it arrives, until Ctrl-C or the program ends"},
+    {action: "attach", flag: "--lens <lens,...>", help: "alloc: a heap snapshot of the running program; counts or syscalls: count or trace the command after `--`"},
+    {action: "attach", flag: "--source <file.jet>", help: "The source the samples are attributed to"},
+    {action: "attach", flag: "--out <path>", help: "Write the trace to this path"},
+    {action: "attach", flag: "--capture <field,...>", help: "Keep these privacy fields in the trace"},
+    {action: "attach", flag: "--quiet", help: "Print no summary or `Trace:` line"},
+    {action: "view", flag: "--json", help: "The view as JSON"},
+    {action: "view", flag: "--html", help: "The view as one self-contained HTML page"},
+    {action: "view", flag: "--frames jet|all", help: "Jet frames only (the default), or every frame the trace kept"},
+    {action: "view", flag: "--retained-by <type>", help: "What retains the live blocks of this type in each heap snapshot"},
+    {action: "view", flag: "--instructions", help: "The instructions the samples landed in, in the hottest function"},
+    {action: "view", flag: "--instructions-in <name|file:line>", help: "The instructions of the function so named, Jet or native, or of one source line"},
+    {action: "compare", flag: "--heap <base>..<head>", help: "Set two heap snapshots by name against each other"},
+    {action: "compare", flag: "--baseline <name>", help: "Judge the head against this pinned baseline"},
+    {action: "compare", flag: "--override-identity", help: "Compare traces of different machines or mixed toolchains within a side"},
+    {action: "compare", flag: "--json", help: "The comparison as JSON"},
+    {action: "export", flag: "--json", help: "The whole trace in the status envelope (the default)"},
+    {action: "export", flag: "--pprof", help: "A gzip pprof profile.proto, beside the trace unless `--out` names a path"},
+    {action: "export", flag: "--otel", help: "OTLP/JSON spans and per-line totals"},
+    {action: "export", flag: "--chrome", help: "Chrome Trace Event JSON"},
+    {action: "export", flag: "--emit-profile-map", help: "The profile map JSON"},
+    {action: "export", flag: "--stacks", help: "Folded stacks, one a line"},
+    {action: "export", flag: "--out <path>", help: "Write the export to this path"},
+}
+
+// The forms of `jet perf <action>`, one a line.
+perf_action_usage: fn(action: String) -> [String] {
+    extension: validate.artifact_extension()
     if action == {
-        "run" | "test" -> jet_cli_perf_session(action, rest, quiet, color)
-        "attach" -> jet_cli_perf_attach(rest, quiet, color)
-        "view" -> jet_cli_perf_view(rest, color)
-        "compare" -> jet_cli_perf_compare(rest, color)
-        "export" -> jet_cli_perf_export(rest, color)
-        else -> jet_cli_perf_report("E2101", "unknown `jet perf` action `{action}`", "run `jet perf --help` to see its actions", color)
+        "run" -> [String]{"jet perf run <file.jet|executable> [flags] [-- <args>]"}
+        "test" -> [String]{"jet perf test [<test args>] [flags]"}
+        "attach" -> [String]{"jet perf attach [<pid>] [flags]", "jet perf attach --lens counts|syscalls -- <command>"}
+        "view" -> [String]{"jet perf view <path{extension}|path.pb.gz|path.json> [flags]"}
+        "compare" -> [String]{"jet perf compare <base> <head> [flags]", "jet perf compare <path{extension}> --heap <base>..<head>"}
+        "export" -> [String]{"jet perf export <path{extension}> [flags]"}
+        else -> [String]{}
     }
 }
 
-// `perf_error_with_fix`: one E2104 usage report, for input `jet perf` can't
-// run with.
-jet_cli_perf_error: fn(what: String, fix: String, color: Bool) -> JetDriverVerbOutput {
-    jet_cli_perf_report("E2104", what, fix, color)
-}
-
-// One `jet perf` usage report under `code`: E2101 for an action it doesn't
-// have, E2102 for a flag it doesn't have. A `--json` run prints it as the
-// failed `cli` status line (jet_cli_report_output).
-jet_cli_perf_report: fn(code: String, what: String, fix: String, color: Bool) -> JetDriverVerbOutput {
-    jet_cli_report_output("", code, what, jet_cli_why(code), fix, color, JET_DRIVER_EXIT_USAGE)
-}
-
-// A file, process or capture step `jet perf` could not finish, or a trace it
-// wrote and could not verify: one E2105 report (Jet.DriverOperationFailed),
-// naming the problem.
-jet_cli_perf_failed: fn(what: String, color: Bool) -> JetDriverVerbOutput {
-    jet_cli_report_output("", "E2105", what, jet_cli_why("E2105"), "correct the named problem, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
-}
-
-// `render_perf_json`: the status envelope with the projection as its `perf`
-// field. Canonical JSON escapes exactly what a status string escapes, so the
-// canonical bytes are the field's JSON text.
-jet_cli_perf_json: fn(action: String, value: CanonicalJSON) -> String {
-    bytes: canonical_json_bytes(value)
-    text: String.from_bytes(bytes.slice(0, bytes.len() - 1)) !! panic("jet_cli_perf_json: a cut at an ASCII byte of UTF-8 text is UTF-8")
-    "{jet_cli_status_render(action, true, [JetCLIStatusField]{jet_cli_status_field("perf", JetCLIStatusValue.Float{text: text})})}\n"
-}
-
-// `read_verified`: a `.jettrace` path, read and verified.
-jet_cli_perf_read: fn(path: String) -[FS]> CanonicalJSON JetTraceError! {
-    extension: artifact_extension()
-    if !path.ends_with(extension) {
-        return Err(jettrace_error("trace path must end with {extension}"))
+// `jet perf <action> --help`: the action's summary, its forms and every
+// flag it takes (JET_CLI_PERF_FLAG_HELP).
+perf_action_help: fn(action: String, summary: String) -> String {
+    ^out: "jet perf {action} — {summary}\n"
+    loop (index, form) in perf_action_usage(action) {
+        lead: if index == 0 { "Usage: " } else { "       " }
+        out = "{out}{lead}{form}\n"
     }
-    bytes: cli_files.read_bytes(path) !! return Err(jettrace_error("cannot read {path}: {jet_cli_io_error_text(err)}"))
-    // The report names the file: a verification failure alone does not say
-    // which trace it rejected.
-    trace: verify_jettrace(bytes) !! return Err(jettrace_error("`{path}` is not a valid trace: {err.message}"))
-    Ok(trace)
+    out = "{out}\nFlags:\n"
+    loop row in PERF_FLAG_HELP {
+        if row.action == action { out = "{out}{shared5.help_row(row.flag, 28, row.help)}" }
+    }
+    out
 }
 
 // `view`: text, `--json` or `--html`, with `--frames jet|all`, of a
@@ -125,8 +105,8 @@ jet_cli_perf_read: fn(path: String) -[FS]> CanonicalJSON JetTraceError! {
 // `--instructions` the code its samples landed in, in the hottest function or
 // `--instructions-in NAME|FILE:LINE` (Instructions.jet
 // jet_cli_perf_instructions_view).
-jet_cli_perf_view: fn(args: [String], color: Bool) -[FS, Env, Exec, Time]> JetDriverVerbOutput {
-    extension: artifact_extension()
+perf_view: fn(args: [String], color: Bool) -[FS, Env, Exec, Time]> verbs.VerbOutput {
+    extension: validate.artifact_extension()
     usage: "run `jet perf view <path{extension}|path.pb.gz|path.json> [--json|--html] [--frames jet|all]`, `jet perf view <path{extension}> --retained-by <type>`, or `jet perf view <path{extension}> [--instructions | --instructions-in NAME|FILE:LINE] [--json|--html]`"
     ^path: String?{None}
     ^mode: "text"
@@ -141,195 +121,209 @@ jet_cli_perf_view: fn(args: [String], color: Bool) -[FS, Env, Exec, Time]> JetDr
             skip = false
             skip
         }
-        if arg == "--retained-by" {
-            if index + 1 >= args.len() {
-                return jet_cli_perf_error("`--retained-by` needs a type", usage, color)
-            }
-            retained_at = index + 1
-            skip = true
-            skip
-        }
-        if arg == "--instructions" || arg == "--instructions-in" {
-            if instructions != None {
-                return jet_cli_perf_error("`--instructions` and `--instructions-in` set one setting two ways", "keep one of `--instructions` and `--instructions-in`", color)
-            }
-            if arg == "--instructions" {
-                instructions = Val("")
+        if arg == {
+            "--retained-by" -> {
+                if index + 1 >= args.len() {
+                    return shared5.perf_error("`--retained-by` needs a type", usage, color)
+                }
+                retained_at = index + 1
+                skip = true
                 skip
             }
-            if index + 1 >= args.len() {
-                return jet_cli_perf_error("`--instructions-in` needs a function NAME or a FILE:LINE", usage, color)
+            "--instructions" | "--instructions-in" -> {
+                if instructions != None {
+                    return shared5.perf_error("`--instructions` and `--instructions-in` set one setting two ways", "keep one of `--instructions` and `--instructions-in`", color)
+                }
+                if arg == "--instructions" {
+                    instructions = Val("")
+                    skip
+                }
+                if index + 1 >= args.len() {
+                    return shared5.perf_error("`--instructions-in` needs a function NAME or a FILE:LINE", usage, color)
+                }
+                instructions = Val(args[index + 1].copy())  // copy: the argument list keeps its word.
+                skip = true
+                skip
             }
-            instructions = Val(args[index + 1].copy())  // copy: the argument list keeps its word.
-            skip = true
-            skip
-        }
-        if arg == "--json" {
-            mode = "json"
-            skip
-        }
-        if arg == "--html" {
-            mode = "html"
-            skip
-        }
-        if arg == "--frames" {
-            if index + 1 >= args.len() {
-                return jet_cli_perf_error("`--frames` needs `jet` or `all`", JET_CLI_PERF_FIX, color)
+            "--no-instructions" -> {
+                instructions = None
+                skip
             }
-            if args[index + 1] != "jet" && args[index + 1] != "all" {
-                return jet_cli_perf_error("`--frames` accepts only `jet` or `all`", JET_CLI_PERF_FIX, color)
+            "--json" -> {
+                mode = "json"
+                skip
             }
-            frames = if args[index + 1] == "all" { "all" } else { "jet" }
-            skip = true
-            skip
+            "--no-json" -> {
+                if mode == "json" { mode = "text" }
+                skip
+            }
+            "--html" -> {
+                mode = "html"
+                skip
+            }
+            "--no-html" -> {
+                if mode == "html" { mode = "text" }
+                skip
+            }
+            "--frames" -> {
+                if index + 1 >= args.len() {
+                    return shared5.perf_error("`--frames` needs `jet` or `all`", shared5.PERF_FIX, color)
+                }
+                if args[index + 1] != "jet" && args[index + 1] != "all" {
+                    return shared5.perf_error("`--frames` accepts only `jet` or `all`", shared5.PERF_FIX, color)
+                }
+                frames = if args[index + 1] == "all" { "all" } else { "jet" }
+                skip = true
+                skip
+            }
+            else -> {}
         }
         if arg.starts_with("-") {
-            return jet_cli_perf_report("E2102", "unknown `jet perf view` flag `{arg}`", usage, color)
+            return shared5.perf_report("E2102", "unknown `jet perf view` flag `{arg}`", usage, color)
         }
         if path != None {
-            return jet_cli_perf_error("`jet perf view` takes one trace path", JET_CLI_PERF_FIX, color)
+            return shared5.perf_error("`jet perf view` takes one trace path", shared5.PERF_FIX, color)
         }
         // copy: the argument list keeps its word; the trace path owns its own.
         path = Val(arg.copy())
     }
-    shown: path ?? return jet_cli_perf_error("`jet perf view` needs a {extension} path", JET_CLI_PERF_FIX, color)
+    shown: path ?? return shared5.perf_error("`jet perf view` needs a {extension} path", shared5.PERF_FIX, color)
     if instructions != None && (retained_at >= 0 || frames != "jet") {
-        return jet_cli_perf_error("`--instructions` lists code, without `--retained-by` or `--frames`", usage, color)
+        return shared5.perf_error("`--instructions` lists code, without `--retained-by` or `--frames`", usage, color)
     }
     if !shown.ends_with(extension) {
         if retained_at >= 0 {
-            return jet_cli_perf_error("`--retained-by` reads the heap snapshots of a {extension} trace only", usage, color)
+            return shared5.perf_error("`--retained-by` reads the heap snapshots of a {extension} trace only", usage, color)
         }
         if instructions != None {
-            return jet_cli_perf_no_instructions("`{shown}` keeps no instruction samples", "A pprof or OTLP export carries no code; only the {extension} trace it came from keeps it.", "view the {extension} trace it was exported from with `--instructions`", color)
+            return shared5.perf_no_instructions("`{shown}` keeps no instruction samples", "A pprof or OTLP export carries no code; only the {extension} trace it came from keeps it.", "view the {extension} trace it was exported from with `--instructions`", color)
         }
         if mode == "json" {
-            return jet_cli_perf_error("`--json` views a {extension} trace only", "view a pprof or OTLP export as text or with `--html`", color)
+            return shared5.perf_error("`--json` views a {extension} trace only", "view a pprof or OTLP export as text or with `--html`", color)
         }
-        imported: jet_cli_perf_import(shown) !! return jet_cli_perf_error(err.message, JET_CLI_PERF_FIX, color)
-        flame: jet_cli_perf_flame_profile(jet_cli_perf_total_rows(imported.totals), imported.interval_us)
-        table: jet_cli_perf_line_table(imported.totals, jet_cli_perf_line_costs_none())
+        imported: shared5.perf_import(shown) !! return shared5.perf_error(err.message, shared5.PERF_FIX, color)
+        flame: perf_flame_profile(perf_total_rows(imported.totals), imported.interval_us)
+        table: shared5.perf_line_table(imported.totals, shared5.perf_line_costs_none())
         if mode == "html" {
-            return JetDriverVerbOutput{stdout: jet_cli_perf_view_html(shown, frames, flame, imported.timeline, table), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+            return verbs.VerbOutput{stdout: perf_view_html(shown, frames, flame, imported.timeline, table), stderr: "", exit_code: verbs.EXIT_OK2}
         }
-        ^out: "{diagnostic_theme_paint(color, "1", "export")} {imported.format} {shown}\n"
+        ^out: "{render.diagnostic_theme_paint(color, "1", "export")} {imported.format} {shown}\n"
         loop note in imported.notes { out = "{out}{note}\n" }
-        return JetDriverVerbOutput{stdout: "{out}{jet_cli_perf_view_sections(flame, imported.timeline, table, color)}", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+        return verbs.VerbOutput{stdout: "{out}{perf_view_sections(flame, imported.timeline, table, color)}", stderr: "", exit_code: verbs.EXIT_OK2}
     }
-    trace: jet_cli_perf_read(shown) !! return jet_cli_perf_error(err.message, JET_CLI_PERF_FIX, color)
+    trace: shared5.perf_read(shown) !! return shared5.perf_error(err.message, shared5.PERF_FIX, color)
     if instructions.move() == .Val(wanted) {
-        return jet_cli_perf_instructions_view(trace, shown, wanted, mode, color)
+        return shared5.perf_instructions_view(trace, shown, wanted, mode, color)
     }
     if retained_at >= 0 {
         if mode != "text" || frames != "jet" {
-            return jet_cli_perf_error("`--retained-by` shows text only, without `--json`, `--html` or `--frames`", usage, color)
+            return shared5.perf_error("`--retained-by` shows text only, without `--json`, `--html` or `--frames`", usage, color)
         }
         wanted: args[retained_at]
-        if wanted == "" { return jet_cli_perf_error("`--retained-by` needs a type", usage, color) }
-        snapshots: jet_cli_perf_heap_snapshots(trace)
-        lines: jet_cli_perf_heap_retention_lines(snapshots, wanted)
+        if wanted == "" { return shared5.perf_error("`--retained-by` needs a type", usage, color) }
+        snapshots: perf_heap_snapshots(trace)
+        lines: perf_heap_retention_lines(snapshots, wanted)
         if lines.len() == 0 {
-            kept: jet_cli_perf_heap_types(snapshots)
-            return jet_cli_perf_error("no heap snapshot of `{shown}` keeps a live `{wanted}`{kept}", usage, color)
+            kept: perf_heap_types(snapshots)
+            return shared5.perf_error("no heap snapshot of `{shown}` keeps a live `{wanted}`{kept}", usage, color)
         }
         ^out: ""
         loop line in lines { out = "{out}{line}\n" }
-        return JetDriverVerbOutput{stdout: out, stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+        return verbs.VerbOutput{stdout: out, stderr: "", exit_code: verbs.EXIT_OK2}
     }
-    flame: jet_cli_perf_flame(trace)
-    timeline: jet_cli_perf_timeline(trace)
-    totals: jet_cli_perf_line_totals(trace)
+    flame: perf_flame(trace)
+    timeline: perf_timeline(trace)
+    totals: shared5.perf_line_totals(trace)
     // The JSON view carries the trace itself, never the per-line table. An
     // outside sampling's sources are where its functions are declared, not
     // a program whose cost facts `jet explain --cost` gives.
-    explained: mode != "json" && totals.rows.len() > 0 && jet_cli_perf_outside_section(trace) == None
-    costs: if explained { jet_cli_perf_line_costs(trace) } else { jet_cli_perf_line_costs_none() }
-    table: jet_cli_perf_line_table(totals, costs)
-    hot_functions: jet_cli_perf_line_hot_functions(totals)
-    callers: jet_cli_perf_callers_lines(trace, hot_functions)
-    if mode == "html" {
-        return JetDriverVerbOutput{stdout: jet_cli_perf_view_html(trace_id(trace) !! "unknown", frames, flame, timeline, table), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    explained: mode != "json" && totals.rows.len() > 0 && shared5.perf_outside_section(trace) == None
+    costs: if explained { shared5.perf_line_costs(trace) } else { shared5.perf_line_costs_none() }
+    table: shared5.perf_line_table(totals, costs)
+    hot_functions: perf_line_hot_functions(totals)
+    callers: shared5.perf_callers_lines(trace, hot_functions)
+    if mode == {
+        "html" -> return verbs.VerbOutput{stdout: perf_view_html(validate.trace_id(trace) !! "unknown", frames, flame, timeline, table), stderr: "", exit_code: verbs.EXIT_OK2}
+        "text" -> return verbs.VerbOutput{stdout: perf_view_text(trace, frames, flame, timeline, table, callers, costs.notes, color), stderr: "", exit_code: verbs.EXIT_OK2}
+        else -> {}
     }
-    if mode == "text" {
-        return JetDriverVerbOutput{stdout: jet_cli_perf_view_text(trace, frames, flame, timeline, table, callers, costs.notes, color), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    }
-    view: CanonicalJSON.Object(
-        [CanonicalJSONField]{
-            {key: "callers", value: jet_cli_perf_strings(callers)},
-            {key: "flamegraph", value: jet_cli_perf_strings(flame)},
-            {key: "frames", value: CanonicalJSON.String(frames)},
-            {key: "kind", value: CanonicalJSON.String("jet.trace.view")},
-            {key: "schema", value: CanonicalJSON.String(TRACE_SCHEMA)},
-            {key: "timeline", value: jet_cli_perf_strings(timeline)},
+    view: canonical_json.CanonicalJSON.Object(
+        [canonical_json.JSONField]{
+            {key: "callers", value: perf_strings(callers)},
+            {key: "flamegraph", value: perf_strings(flame)},
+            {key: "frames", value: canonical_json.CanonicalJSON.String(frames)},
+            {key: "kind", value: canonical_json.CanonicalJSON.String("jet.trace.view")},
+            {key: "schema", value: canonical_json.CanonicalJSON.String(trace_mod.TRACE_SCHEMA)},
+            {key: "timeline", value: perf_strings(timeline)},
             {key: "trace", value: trace},
-            {key: "version", value: CanonicalJSON.Integer("{TRACE_VERSION}")},
+            {key: "version", value: canonical_json.CanonicalJSON.Integer("{trace_mod.TRACE_VERSION}")},
         },
     )
-    JetDriverVerbOutput{stdout: jet_cli_perf_json("perf.view", view), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    verbs.VerbOutput{stdout: shared5.perf_json2("perf.view", view), stderr: "", exit_code: verbs.EXIT_OK2}
 }
 
-jet_cli_perf_strings: fn(lines: [String]) -> CanonicalJSON {
+perf_strings: fn(lines: [String]) -> canonical_json.CanonicalJSON {
     // copy: the rendered lines also feed the text and HTML views; the array owns its own.
-    CanonicalJSON.Array([loop line in lines { CanonicalJSON.String(line.copy()) }])
+    canonical_json.CanonicalJSON.Array([loop line in lines { canonical_json.CanonicalJSON.String(line.copy()) }])
 }
 
 // `render_view_text`, with `notes` on the sources whose lines have no cost
 // facts (LineCosts.jet) before the sections and the heap snapshots the
 // alloc lens kept (jet_cli_perf_heap_lines) after them.
-jet_cli_perf_view_text: fn(trace: CanonicalJSON, frames: String, flame: [String], timeline: [String], table: [String], callers: [String], notes: [String], color: Bool) -> String {
-    ^out: "{diagnostic_theme_paint(color, "1", "schema")} {TRACE_SCHEMA} v{TRACE_VERSION}\n"
-    out = "{out}{diagnostic_theme_paint(color, "1", "trace")} {trace_id(trace) !! "unknown"}\n"
-    out = "{out}{diagnostic_theme_paint(color, "1", "command")} {jet_cli_perf_content_text(trace, "command") ?? "unknown"}\n"
-    out = "{out}{diagnostic_theme_paint(color, "1", "frames")} {frames}\n"
-    if jet_cli_perf_first_sample(trace) == .Val(sample) {
+perf_view_text: fn(trace: canonical_json.CanonicalJSON, frames: String, flame: [String], timeline: [String], table: [String], callers: [String], notes: [String], color: Bool) -> String {
+    ^out: "{render.diagnostic_theme_paint(color, "1", "schema")} {trace_mod.TRACE_SCHEMA} v{trace_mod.TRACE_VERSION}\n"
+    out = "{out}{render.diagnostic_theme_paint(color, "1", "trace")} {validate.trace_id(trace) !! "unknown"}\n"
+    out = "{out}{render.diagnostic_theme_paint(color, "1", "command")} {perf_content_text(trace, "command") ?? "unknown"}\n"
+    out = "{out}{render.diagnostic_theme_paint(color, "1", "frames")} {frames}\n"
+    if perf_first_sample(trace) == .Val(sample) {
         out = "{out}Sample {sample.domain} {sample.ns}ns · {sample.symbol}\n"
     }
     summaries: [String?]{
-        jet_cli_perf_profile_summary(trace),
-        jet_cli_perf_allocation_summary(trace),
-        jet_cli_perf_browser_line(trace),
-        jet_cli_perf_task_summary(trace),
-        jet_cli_perf_lock_summary(trace),
-        jet_cli_perf_io_summary(trace),
-        jet_cli_perf_native_summary(trace),
-        jet_cli_perf_span_summary(trace),
-        jet_cli_perf_log_span_summary(trace),
-        jet_cli_perf_wait_summary(trace),
-        jet_cli_perf_instructions_summary(trace),
+        perf_profile_summary(trace),
+        perf_allocation_summary(trace),
+        perf_browser_line(trace),
+        perf_task_summary(trace),
+        perf_lock_summary(trace),
+        perf_io_summary(trace),
+        perf_native_summary(trace),
+        perf_span_summary(trace),
+        perf_log_span_summary(trace),
+        perf_wait_summary(trace),
+        shared5.perf_instructions_summary(trace),
     }
     loop summary in summaries {
         if summary == .Val(line) { out = "{out}{line}\n" }
     }
-    loop line in jet_cli_perf_counts_lines(trace) { out = "{out}{line}\n" }
-    loop line in jet_cli_perf_counter_lines(trace) { out = "{out}{line}\n" }
-    loop line in jet_cli_perf_zone_lines(trace) { out = "{out}{line}\n" }
-    loop line in jet_cli_perf_task_phase_lines(trace) { out = "{out}{line}\n" }
-    loop line in jet_cli_perf_memory_lines(trace) { out = "{out}{line}\n" }
-    loop line in jet_cli_perf_topdown_lines(trace) { out = "{out}{line}\n" }
-    loop line in jet_cli_perf_off_cpu_lines(trace) { out = "{out}{line}\n" }
-    loop line in jet_cli_perf_thread_lines(trace) { out = "{out}{line}\n" }
-    loop line in jet_cli_perf_function_lines(trace) { out = "{out}{line}\n" }
+    loop line in shared5.perf_counts_lines(trace) { out = "{out}{line}\n" }
+    loop line in perf_counter_lines(trace) { out = "{out}{line}\n" }
+    loop line in perf_zone_lines(trace) { out = "{out}{line}\n" }
+    loop line in perf_task_phase_lines(trace) { out = "{out}{line}\n" }
+    loop line in perf_memory_lines(trace) { out = "{out}{line}\n" }
+    loop line in shared5.perf_topdown_lines(trace) { out = "{out}{line}\n" }
+    loop line in perf_off_cpu_lines(trace) { out = "{out}{line}\n" }
+    loop line in perf_thread_lines(trace) { out = "{out}{line}\n" }
+    loop line in shared5.perf_function_lines(trace) { out = "{out}{line}\n" }
     if callers.len() > 0 {
-        out = "{out}{diagnostic_theme_paint(color, "1", "callers")}\n"
+        out = "{out}{render.diagnostic_theme_paint(color, "1", "callers")}\n"
         loop line in callers { out = "{out}{line}\n" }
     }
-    loop line in jet_cli_perf_syscall_lines(trace) { out = "{out}{line}\n" }
-    loop line in jet_cli_perf_game_lines(trace) { out = "{out}{line}\n" }
-    loop line in jet_cli_perf_receipt_lines(trace) { out = "{out}{line}\n" }
+    loop line in perf_syscall_lines(trace) { out = "{out}{line}\n" }
+    loop line in perf_game_lines(trace) { out = "{out}{line}\n" }
+    loop line in perf_receipt_lines(trace) { out = "{out}{line}\n" }
     if frames == "all" {
-        out = "{out}generated-frames: none retained in .jettrace (hidden unless captured under --frames all)\n"
+        loop line in shared5.perf_native_frame_lines(trace) { out = "{out}{line}\n" }
     }
     loop note in notes { out = "{out}{note}\n" }
-    out = "{out}{jet_cli_perf_view_sections(flame, timeline, table, color)}"
-    ^heap: jet_cli_perf_allocation_lines(trace)
-    loop line in jet_cli_perf_heap_lines(trace) { heap.push(line) }
+    out = "{out}{perf_view_sections(flame, timeline, table, color)}"
+    ^heap: perf_allocation_lines(trace)
+    loop line in perf_heap_lines(trace) { heap.push(line) }
     if heap.len() > 0 {
-        out = "{out}{diagnostic_theme_paint(color, "1", "heap")}\n"
+        out = "{out}{render.diagnostic_theme_paint(color, "1", "heap")}\n"
         loop line in heap { out = "{out}{line}\n" }
     }
-    causal: jet_cli_perf_causal_lines(trace)
+    causal: perf_causal_lines(trace)
     if causal.len() > 0 {
-        out = "{out}{diagnostic_theme_paint(color, "1", "causal")}\n"
+        out = "{out}{render.diagnostic_theme_paint(color, "1", "causal")}\n"
         loop line in causal { out = "{out}{line}\n" }
     }
     out
@@ -339,43 +333,43 @@ jet_cli_perf_view_text: fn(trace: CanonicalJSON, frames: String, flame: [String]
 // lines ranked by how much sooner its passes would come were the line 30%
 // faster, each with its 90% interval, then the lines it could not rank and
 // why; or why the run was refused. A flag on the gains comes first.
-jet_cli_perf_causal_lines: fn(trace: CanonicalJSON) -> [String] {
-    items: jet_cli_perf_rows(trace, "receipt_sections") !! return [String]{}
+perf_causal_lines: fn(trace: canonical_json.CanonicalJSON) -> [String] {
+    items: shared5.perf_rows(trace, "receipt_sections") !! return [String]{}
     ^lines: [String]{}
     loop item in items {
-        section: trace_receipt_section_from_json(item) !! skip
+        section: carriers.trace_receipt_section_from_json(item) !! skip
         if section.name != "causal" { skip }
-        if jet_cli_perf_member_text(section.value, "refused") == .Val(reason) {
+        if shared5.perf_member_text(section.value, "refused") == .Val(reason) {
             lines.push("  refused: {reason}")
             skip
         }
-        if jet_cli_perf_member_text(section.value, "clock_flag") == .Val(flag) {
+        if shared5.perf_member_text(section.value, "clock_flag") == .Val(flag) {
             lines.push("  flagged: {flag}")
         }
-        path: jet_cli_perf_member_text(section.value, "path") ?? ""
-        speedup: jet_cli_perf_member_number(section.value, "speedup_percent") ?? 30
-        fields: jettrace_object_view(section.value, "receipt causal") !! skip
-        at: jet_cli_perf_key(fields, "points") ?? skip
-        points: jettrace_array(fields[at].value, "receipt causal.points") !! skip
+        path: shared5.perf_member_text(section.value, "path") ?? ""
+        speedup: shared5.perf_member_number(section.value, "speedup_percent") ?? 30
+        fields: validate.jettrace_object_view(section.value, "receipt causal") !! skip
+        at: shared5.perf_key(fields, "points") ?? skip
+        points: shared5_mod.jettrace_array(fields[at].value, "receipt causal.points") !! skip
         loop point in points {
-            name: jet_cli_perf_member_text(point, "name") ?? "point"
+            name: shared5.perf_member_text(point, "name") ?? "point"
             lines.push("  `{name}`: if this line were {speedup}% faster, each pass would come sooner by")
-            members: jettrace_object_view(point, "receipt causal point") !! skip
-            if jet_cli_perf_key(members, "lines") == .Val(ranked_at) {
-                if jettrace_array(members[ranked_at].value, "receipt causal point.lines") == .Ok(ranked) {
+            members: validate.jettrace_object_view(point, "receipt causal point") !! skip
+            if shared5.perf_key(members, "lines") == .Val(ranked_at) {
+                if shared5_mod.jettrace_array(members[ranked_at].value, "receipt causal point.lines") == .Ok(ranked) {
                     loop row in ranked {
-                        gain: jet_cli_perf_member_number(row, "gain_tenths") ?? 0
-                        low: jet_cli_perf_member_number(row, "low_tenths") ?? 0
-                        high: jet_cli_perf_member_number(row, "high_tenths") ?? 0
+                        gain: shared5.perf_member_number(row, "gain_tenths") ?? 0
+                        low: shared5.perf_member_number(row, "low_tenths") ?? 0
+                        high: shared5.perf_member_number(row, "high_tenths") ?? 0
                         sign: if gain >= 0 { "+" } else { "" }
-                        lines.push("    {path}:{jet_cli_perf_member_number(row, "line") ?? 0} {jet_cli_perf_member_text(row, "function") ?? ""}  {sign}{jet_cli_perf_causal_percent(gain)} ({jet_cli_perf_causal_percent(low)} to {jet_cli_perf_causal_percent(high)})")
+                        lines.push("    {path}:{shared5.perf_member_number(row, "line") ?? 0} {shared5.perf_member_text(row, "function") ?? ""}  {sign}{shared5.perf_causal_percent(gain)} ({shared5.perf_causal_percent(low)} to {shared5.perf_causal_percent(high)})")
                     }
                 }
             }
-            if jet_cli_perf_key(members, "unranked") == .Val(unranked_at) {
-                if jettrace_array(members[unranked_at].value, "receipt causal point.unranked") == .Ok(unranked) {
+            if shared5.perf_key(members, "unranked") == .Val(unranked_at) {
+                if shared5_mod.jettrace_array(members[unranked_at].value, "receipt causal point.unranked") == .Ok(unranked) {
                     loop row in unranked {
-                        lines.push("    {path}:{jet_cli_perf_member_number(row, "line") ?? 0} {jet_cli_perf_member_text(row, "function") ?? ""}  not ranked: {jet_cli_perf_member_text(row, "reason") ?? ""}")
+                        lines.push("    {path}:{shared5.perf_member_number(row, "line") ?? 0} {shared5.perf_member_text(row, "function") ?? ""}  not ranked: {shared5.perf_member_text(row, "reason") ?? ""}")
                     }
                 }
             }
@@ -386,18 +380,18 @@ jet_cli_perf_causal_lines: fn(trace: CanonicalJSON) -> [String] {
 
 // The flame graph, the timeline and the per-line table, each under its
 // heading when it has a line.
-jet_cli_perf_view_sections: fn(flame: [String], timeline: [String], table: [String], color: Bool) -> String {
+perf_view_sections: fn(flame: [String], timeline: [String], table: [String], color: Bool) -> String {
     ^out: ""
     if flame.len() > 0 {
-        out = "{out}{diagnostic_theme_paint(color, "1", "flamegraph")}\n"
+        out = "{out}{render.diagnostic_theme_paint(color, "1", "flamegraph")}\n"
         loop line in flame { out = "{out}{line}\n" }
     }
     if timeline.len() > 0 {
-        out = "{out}{diagnostic_theme_paint(color, "1", "timeline")}\n"
+        out = "{out}{render.diagnostic_theme_paint(color, "1", "timeline")}\n"
         loop line in timeline { out = "{out}{line}\n" }
     }
     if table.len() > 0 {
-        out = "{out}{diagnostic_theme_paint(color, "1", "per-line")}\n"
+        out = "{out}{render.diagnostic_theme_paint(color, "1", "per-line")}\n"
         loop line in table { out = "{out}{line}\n" }
     }
     out
@@ -405,10 +399,10 @@ jet_cli_perf_view_sections: fn(flame: [String], timeline: [String], table: [Stri
 
 // `view_html`: one self-contained page, which a browser opens with no other
 // file or program.
-jet_cli_perf_view_html: fn(id: String, frames: String, flame: [String], timeline: [String], table: [String]) -> String {
-    flame_items: [loop line in flame { "<li>{jet_cli_perf_html_escape(line)}</li>" }]
-    timeline_items: [loop line in timeline { "<li>{jet_cli_perf_html_escape(line)}</li>" }]
-    table_items: [loop line in table { "<li>{jet_cli_perf_html_escape(line)}</li>" }]
+perf_view_html: fn(id: String, frames: String, flame: [String], timeline: [String], table: [String]) -> String {
+    flame_items: [loop line in flame { "<li>{shared5.perf_html_escape(line)}</li>" }]
+    timeline_items: [loop line in timeline { "<li>{shared5.perf_html_escape(line)}</li>" }]
+    table_items: [loop line in table { "<li>{shared5.perf_html_escape(line)}</li>" }]
     lines: [String]{
         "<!doctype html>",
         "<html lang=\"en\"><head><meta charset=\"utf-8\"><title>jettrace {id}</title>",
@@ -419,7 +413,7 @@ jet_cli_perf_view_html: fn(id: String, frames: String, flame: [String], timeline
         "section{{margin:1rem 0}}",
         "</style></head><body>",
         "<h1>jettrace {id}</h1>",
-        "<p>schema {TRACE_SCHEMA} v{TRACE_VERSION} · frames={frames}</p>",
+        "<p>schema {trace_mod.TRACE_SCHEMA} v{trace_mod.TRACE_VERSION} · frames={frames}</p>",
         "<section><h2>flamegraph</h2><ul id=\"flame\">{flame_items.join("")}</ul></section>",
         "<section><h2>timeline</h2><ul id=\"timeline\">{timeline_items.join("")}</ul></section>",
         "<section><h2>per-line</h2><ul id=\"lines\">{table_items.join("")}</ul></section>",
@@ -439,11 +433,8 @@ jet_cli_perf_view_html: fn(id: String, frames: String, flame: [String], timeline
     "{lines.join("\n")}\n"
 }
 
-jet_cli_perf_html_escape: fn(text: String) -> String {
-    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
-}
-
-// `compare`: two sides of one toolchain and machine, each a verified trace
+// `compare`: two sides on one machine (each side of one toolchain; base and
+// head may come from different toolchains), each a verified trace
 // or a folder of them (jet_cli_perf_side), and each side's captures of one
 // source. Wall, CPU and allocation deltas set the sides' means; receipt
 // and heap deltas their first captures; the function and line tables
@@ -453,8 +444,8 @@ jet_cli_perf_html_escape: fn(text: String) -> String {
 // `<head>` (jet_cli_perf_heap_pick), one trace's two when it names one
 // trace; without it two traces that both kept snapshots set their last
 // ones, the `exit` ones of a run.
-jet_cli_perf_compare: fn(args: [String], color: Bool) -[FS, Env]> JetDriverVerbOutput {
-    extension: artifact_extension()
+perf_compare: fn(args: [String], color: Bool) -[FS, Env]> verbs.VerbOutput {
+    extension: validate.artifact_extension()
     usage: "run `jet perf compare <base> <head> [--baseline <name>] [--override-identity] [--heap <base>..<head>] [--json]`, each side a {extension} or a folder of them, or `jet perf compare run{extension} --heap <base>..<head>`"
     ^paths: [String]{}
     ^override_identity: false
@@ -467,86 +458,102 @@ jet_cli_perf_compare: fn(args: [String], color: Bool) -[FS, Env]> JetDriverVerbO
             skip = false
             skip
         }
-        if arg == "--override-identity" {
-            override_identity = true
-            skip
-        }
-        if arg == "--json" {
-            json = true
-            skip
-        }
-        if arg == "--baseline" || arg == "--heap" {
-            if index + 1 >= args.len() {
-                needs: if arg == "--heap" { "two heap snapshots, `<base>..<head>`" } else { "a pinned baseline name" }
-                return jet_cli_perf_error("`{arg}` needs {needs}", JET_CLI_PERF_FIX, color)
+        if arg == {
+            "--override-identity" -> {
+                override_identity = true
+                skip
             }
-            // copy: the argument list keeps its word; the flag's value owns its own.
-            value: args[index + 1].copy()
-            if arg == "--heap" { heap = Val(value) } else { baseline = Val(value) }
-            skip = true
-            skip
+            "--no-override-identity" -> {
+                override_identity = false
+                skip
+            }
+            "--json" -> {
+                json = true
+                skip
+            }
+            "--no-json" -> {
+                json = false
+                skip
+            }
+            "--baseline" | "--heap" -> {
+                if index + 1 >= args.len() {
+                    needs: if arg == "--heap" { "two heap snapshots, `<base>..<head>`" } else { "a pinned baseline name" }
+                    return shared5.perf_error("`{arg}` needs {needs}", shared5.PERF_FIX, color)
+                }
+                // copy: the argument list keeps its word; the flag's value owns its own.
+                value: args[index + 1].copy()
+                if arg == "--heap" { heap = Val(value) } else { baseline = Val(value) }
+                skip = true
+                skip
+            }
+            else -> {}
         }
         if arg.starts_with("-") {
-            return jet_cli_perf_report("E2102", "unknown `jet perf compare` flag `{arg}`", usage, color)
+            return shared5.perf_report("E2102", "unknown `jet perf compare` flag `{arg}`", usage, color)
         }
         // copy: the argument list keeps its word; the path list owns its own.
         paths.push(arg.copy())
     }
     if paths.len() != 2 && (paths.len() != 1 || heap == None) {
-        return jet_cli_perf_error("`jet perf compare` needs two sides, each a {extension} or a folder of them, or one {extension} and `--heap`", usage, color)
+        return shared5.perf_error("`jet perf compare` needs two sides, each a {extension} or a folder of them, or one {extension} and `--heap`", usage, color)
     }
     ^marks: [String]{}
     if heap == .Val(range) {
         marks = range.split("..").to_list()
         if marks.len() != 2 || marks[0] == "" || marks[1] == "" {
-            return jet_cli_perf_error("`--heap` needs two heap snapshots, `<base>..<head>`, not `{range}`", usage, color)
+            return shared5.perf_error("`--heap` needs two heap snapshots, `<base>..<head>`, not `{range}`", usage, color)
         }
     }
-    base_side: jet_cli_perf_side(paths[0]) !! return jet_cli_perf_error("base: {err.message}", JET_CLI_PERF_FIX, color)
-    head_side: jet_cli_perf_side(paths[paths.len() - 1]) !! return jet_cli_perf_error("head: {err.message}", JET_CLI_PERF_FIX, color)
+    base_side: shared5.perf_side(paths[0]) !! return shared5.perf_error("base: {err.message}", shared5.PERF_FIX, color)
+    head_side: shared5.perf_side(paths[paths.len() - 1]) !! return shared5.perf_error("head: {err.message}", shared5.PERF_FIX, color)
     // Receipt and heap deltas set the sides' first captures.
     base: base_side.traces[0]
     head: head_side.traces[0]
-    odd_tool: jet_cli_perf_identity_odd(base_side, head_side, "toolchain", "digest")
-    odd_hardware: jet_cli_perf_identity_odd(base_side, head_side, "hardware", "fingerprint")
-    mismatch: odd_tool != None || odd_hardware != None
+    odd_base_tool: perf_side_identity_odd(base_side, "toolchain", "digest")
+    odd_head_tool: perf_side_identity_odd(head_side, "toolchain", "digest")
+    odd_hardware: shared5.perf_identity_odd(base_side, head_side, "hardware", "fingerprint")
+    mismatch: odd_base_tool != None || odd_head_tool != None || odd_hardware != None
     if mismatch && !override_identity {
-        part: if odd_tool != None { "toolchain" } else { "hardware" }
-        why: if odd_tool != None { "compare requires matching toolchain digests" } else { "compare requires matching hardware fingerprints" }
-        ^odd: odd_hardware ?? ""
-        if odd_tool == .Val(path) { odd = "{path}" }
-        return jet_cli_report_output("", "E2104", "{part} identity mismatch between traces: {odd} against {base_side.paths[0]}", why, "recapture every trace on the same machine/toolchain, or pass `--override-identity`", color, JET_DRIVER_EXIT_USER_ERROR)
+        if odd_base_tool == .Val(path) {
+            return shared5.report_output("", "E2104", "toolchain identity mismatch within base captures: {path} against {base_side.paths[0]}", "every capture on one side must share a toolchain digest", "capture each side with one toolchain, or pass `--override-identity`", color, verbs.EXIT_USER_ERROR2)
+        }
+        if odd_head_tool == .Val(path) {
+            return shared5.report_output("", "E2104", "toolchain identity mismatch within head captures: {path} against {head_side.paths[0]}", "every capture on one side must share a toolchain digest", "capture each side with one toolchain, or pass `--override-identity`", color, verbs.EXIT_USER_ERROR2)
+        }
+        odd: odd_hardware ?? ""
+        return shared5.report_output("", "E2104", "hardware identity mismatch between traces: {odd} against {base_side.paths[0]}", "compare requires matching hardware fingerprints", "recapture every trace on the same machine, or pass `--override-identity`", color, verbs.EXIT_USER_ERROR2)
     }
-    if jet_cli_perf_side_mixed(base_side, head_side) == .Val(mixed) {
-        return jet_cli_report_output("", "E2104", mixed, "a side's captures set one source's samples against the other side's", "capture each side from one version of the source, each version into its own folder", color, JET_DRIVER_EXIT_USER_ERROR)
+    different_toolchains: !shared5.perf_same(shared5.perf_identity(base, "toolchain", "digest"), shared5.perf_identity(head, "toolchain", "digest"))
+    if shared5.perf_side_mixed(base_side, head_side) == .Val(mixed) {
+        return shared5.report_output("", "E2104", mixed, "a side's captures set one source's samples against the other side's", "capture each side from one version of the source, each version into its own folder", color, verbs.EXIT_USER_ERROR2)
     }
     if baseline == .Val(name) {
-        if jet_cli_perf_baseline_refusal(name) == .Val(message) {
-            return jet_cli_report_output("", "E2104", message, "`--baseline` selects a pinned baseline name", "create the baseline with `jet budget update --baseline {name}`, or omit `--baseline`", color, JET_DRIVER_EXIT_USER_ERROR)
+        if perf_baseline_refusal(name) == .Val(message) {
+            return shared5.report_output("", "E2104", message, "`--baseline` selects a pinned baseline name", "create the baseline with `jet budget update --baseline {name}`, or omit `--baseline`", color, verbs.EXIT_USER_ERROR2)
         }
     }
-    base_wall: jet_cli_perf_side_mean(base_side, "wall")
-    head_wall: jet_cli_perf_side_mean(head_side, "wall")
+    base_wall: shared5.perf_side_mean(base_side, "wall")
+    head_wall: shared5.perf_side_mean(head_side, "wall")
     ^deltas: [String]{}
     if base_wall == .Val(before) && head_wall == .Val(after) {
         deltas.push("wall {before}->{after} ns")
     }
-    if jet_cli_perf_side_mean(base_side, "cpu") == .Val(before) && jet_cli_perf_side_mean(head_side, "cpu") == .Val(after) {
+    if shared5.perf_side_mean(base_side, "cpu") == .Val(before) && shared5.perf_side_mean(head_side, "cpu") == .Val(after) {
         deltas.push("cpu {before}->{after} ns")
     }
-    if jet_cli_perf_side_mean(base_side, "alloc") == .Val(before) && jet_cli_perf_side_mean(head_side, "alloc") == .Val(after) {
+    if shared5.perf_side_mean(base_side, "alloc") == .Val(before) && shared5.perf_side_mean(head_side, "alloc") == .Val(after) {
         deltas.push("alloc {before}->{after} B")
     }
-    receipt_deltas: jet_cli_perf_receipt_deltas(base, head) !! return jet_cli_perf_error("receipt sections: {err.message}", JET_CLI_PERF_FIX, color)
-    base_heaps: jet_cli_perf_heap_snapshots(base)
-    head_heaps: jet_cli_perf_heap_snapshots(head)
+    receipt_deltas: perf_receipt_deltas(base, head) !! return shared5.perf_error("receipt sections: {err.message}", shared5.PERF_FIX, color)
+    base_heaps: perf_heap_snapshots(base)
+    head_heaps: perf_heap_snapshots(head)
     ^before: base_heaps.len() - 1
     ^after: head_heaps.len() - 1
     if marks.len() == 2 {
-        before = jet_cli_perf_heap_pick(base_heaps, marks[0]) ?? return jet_cli_perf_error("the base trace kept no heap snapshot `{marks[0]}`{jet_cli_perf_heap_kept(base_heaps)}", usage, color)
-        after = jet_cli_perf_heap_pick(head_heaps, marks[1]) ?? return jet_cli_perf_error("the head trace kept no heap snapshot `{marks[1]}`{jet_cli_perf_heap_kept(head_heaps)}", usage, color)
+        before = perf_heap_pick(base_heaps, marks[0]) ?? return shared5.perf_error("the base trace kept no heap snapshot `{marks[0]}`{perf_heap_kept(base_heaps)}", usage, color)
+        after = perf_heap_pick(head_heaps, marks[1]) ?? return shared5.perf_error("the head trace kept no heap snapshot `{marks[1]}`{perf_heap_kept(head_heaps)}", usage, color)
     }
-    heap_lines: if before >= 0 && after >= 0 { jet_cli_perf_heap_delta(base_heaps[before], head_heaps[after]) } else { [String]{} }
+    heap_lines: if before >= 0 && after >= 0 { perf_heap_delta(base_heaps[before], head_heaps[after]) } else { [String]{} }
     // #241 budgets: wall AbsoluteFrom/RelativeTo against the pinned base side.
     ^budget: "budgets: no comparable wall samples for #241 RelativeTo evaluation"
     if base_wall == .Val(base_ns) && head_wall == .Val(head_ns) && base_ns > 0 {
@@ -555,58 +562,87 @@ jet_cli_perf_compare: fn(args: [String], color: Bool) -[FS, Env]> JetDriverVerbO
         budget = "budgets: wall RelativeTo({named}) regression={regression * 10000 /% base_ns}bp · base={base_ns}ns head={head_ns}ns"
     }
     // One trace's heap snapshots set against each other compare no samples.
-    ^samples: JetCLIPerfCompared?{None}
-    if paths.len() == 2 { samples = Val(jet_cli_perf_compare_samples(base_side, head_side)) }
+    ^samples: shared5.PerfCompared?{None}
+    if paths.len() == 2 { samples = Val(shared5.perf_compare_samples(base_side, head_side)) }
     if json {
-        ^functions: CanonicalJSON.Array([CanonicalJSON]{})
-        ^lines: CanonicalJSON.Array([CanonicalJSON]{})
-        ^verdict: CanonicalJSON.Array([CanonicalJSON]{})
+        ^functions: canonical_json.CanonicalJSON.Array([canonical_json.CanonicalJSON]{})
+        ^lines: canonical_json.CanonicalJSON.Array([canonical_json.CanonicalJSON]{})
+        ^verdict: canonical_json.CanonicalJSON.Array([canonical_json.CanonicalJSON]{})
         if samples == .Val(compared) {
-            functions = jet_cli_perf_compare_json(compared.functions, compared.function_order)
-            lines = jet_cli_perf_compare_json(compared.lines, compared.line_order)
-            verdict = jet_cli_perf_strings(compared.verdict)
+            functions = shared5.perf_compare_json(compared.functions, compared.function_order)
+            lines = shared5.perf_compare_json(compared.lines, compared.line_order)
+            verdict = perf_strings(compared.verdict)
         }
-        value: CanonicalJSON.Object(
-            [CanonicalJSONField]{
-                {key: "base", value: jet_cli_perf_strings(base_side.paths)},
-                {key: "budget", value: CanonicalJSON.String("{budget}")},
-                {key: "deltas", value: jet_cli_perf_strings(deltas)},
+        value: canonical_json.CanonicalJSON.Object(
+            [canonical_json.JSONField]{
+                {key: "base", value: perf_strings(base_side.paths)},
+                {key: "budget", value: canonical_json.CanonicalJSON.String("{budget}")},
+                {key: "deltas", value: perf_strings(deltas)},
                 {key: "functions", value: functions},
-                {key: "head", value: jet_cli_perf_strings(head_side.paths)},
-                {key: "heap", value: jet_cli_perf_strings(heap_lines)},
-                {key: "identity_override", value: CanonicalJSON.Bool(mismatch && override_identity)},
-                {key: "kind", value: CanonicalJSON.String("jet.perf.compare")},
+                {key: "head", value: perf_strings(head_side.paths)},
+                {key: "heap", value: perf_strings(heap_lines)},
+                {key: "identity_override", value: canonical_json.CanonicalJSON.Bool(mismatch && override_identity)},
+                {key: "kind", value: canonical_json.CanonicalJSON.String("jet.perf.compare")},
                 {key: "lines", value: lines},
-                {key: "receipt_deltas", value: jet_cli_perf_strings(receipt_deltas)},
+                {key: "receipt_deltas", value: perf_strings(receipt_deltas)},
+                {
+                    key: "toolchains",
+                    value: canonical_json.CanonicalJSON.Object(
+                        [canonical_json.JSONField]{
+                            {key: "base", value: canonical_json.CanonicalJSON.String(perf_toolchain_label(base))},
+                            {key: "different", value: canonical_json.CanonicalJSON.Bool(different_toolchains)},
+                            {key: "head", value: canonical_json.CanonicalJSON.String(perf_toolchain_label(head))},
+                        },
+                    ),
+                },
                 {key: "verdict", value: verdict},
             },
         )
-        return JetDriverVerbOutput{stdout: jet_cli_perf_json("perf.compare", value), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+        return verbs.VerbOutput{stdout: shared5.perf_json2("perf.compare", value), stderr: "", exit_code: verbs.EXIT_OK2}
     }
     override_note: if mismatch && override_identity { " · identity override" } else { "" }
     baseline_note: if baseline == .Val(name) { " · baseline {name}" } else { "" }
-    ^out: "Compare OK · schema {TRACE_SCHEMA} v{TRACE_VERSION} · base {jet_cli_perf_side_label(base_side)} · head {jet_cli_perf_side_label(head_side)}{override_note}{baseline_note}\n"
+    ^out: "Compare OK · schema {trace_mod.TRACE_SCHEMA} v{trace_mod.TRACE_VERSION} · base {shared5.perf_side_label(base_side)} · head {shared5.perf_side_label(head_side)}{override_note}{baseline_note}\n"
     out = "{out}Captures: base {base_side.paths.join(", ")} · head {head_side.paths.join(", ")}\n"
+    if different_toolchains {
+        out = "{out}Toolchains: base {perf_toolchain_label(base)} -> head {perf_toolchain_label(head)}\n"
+    }
     if deltas.len() > 0 { out = "{out}Deltas: {deltas.join(" · ")}\n" }
     if receipt_deltas.len() > 0 { out = "{out}Receipt deltas: {receipt_deltas.join(" · ")}\n" }
     loop line in heap_lines { out = "{out}{line}\n" }
     out = "{out}{budget}\n"
     if samples == .Val(compared) {
-        loop line in jet_cli_perf_compare_text(compared) { out = "{out}{line}\n" }
+        loop line in shared5.perf_compare_text(compared) { out = "{out}{line}\n" }
     }
-    JetDriverVerbOutput{stdout: out, stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    verbs.VerbOutput{stdout: out, stderr: "", exit_code: verbs.EXIT_OK2}
 }
 
-jet_cli_perf_same: fn(left: String?, right: String?) -> Bool {
-    if left == .Val(text) {
-        if right == .Val(other) { return text == other }
-        return false
+// The first capture of `side` whose `object`.`key` identity differs from
+// the side's first capture; None when every capture on that side agrees.
+perf_side_identity_odd: fn(side: shared5.PerfSide, object: String, key: String) -> String? {
+    want: shared5.perf_identity(side.traces[0], object, key)
+    loop (at, trace) in side.traces {
+        if !shared5.perf_same(shared5.perf_identity(trace, object, key), want) {
+            return Val("{side.paths[at]}")
+        }
     }
-    right == None
+    None
+}
+
+// A concise toolchain label for a compare header: its Jet version,
+// compiler build id when distinct, and the first 12 characters of its
+// toolchain digest.
+perf_toolchain_label: fn(trace: canonical_json.CanonicalJSON) -> String {
+    version: shared5.perf_identity(trace, "toolchain", "jet_version") ?? "unknown"
+    build: shared5.perf_identity(trace, "toolchain", "compiler_build_id") ?? ""
+    digest: shared5.perf_identity(trace, "toolchain", "digest") ?? "unknown"
+    short: if digest.len() > 12 { "{digest.slice(0..<12)}" } else { "{digest}" }
+    if build != "" && build != version { return "{version} ({build}, {short})" }
+    "{version} ({short})"
 }
 
 // `require_pinned_baseline`: why `name` can't select a pinned baseline, if it can't.
-jet_cli_perf_baseline_refusal: fn(name: String) -[FS, Env]> String? {
+perf_baseline_refusal: fn(name: String) -[FS, Env]> String? {
     ^pinned: name != "" && !name.contains(".") && !name.contains("\\") && !name.starts_with("/")
     loop part in name.split("/") {
         if part == "" || part == "." || part == ".." { pinned = false }
@@ -618,34 +654,34 @@ jet_cli_perf_baseline_refusal: fn(name: String) -[FS, Env]> String? {
         }
     }
     if !pinned { return Val("baseline name `{name}` is not a pinned BaselineName") }
-    path: "{jet_cli_selected_root_or_cwd()}/.jet/perf/baselines/names/{name}.json"
+    path: "{shared5.selected_root_or_cwd()}/.jet/perf/baselines/names/{name}.json"
     if !cli_files.is_file(path) { return Val("pinned baseline `{name}` is missing at {path}") }
     None
 }
 
 // `compare_receipt_sections`: the field changes between the traces' recorded
 // receipt sections.
-jet_cli_perf_receipt_deltas: fn(base: CanonicalJSON, head: CanonicalJSON) -> [String] JetCLIReadError! {
-    before: jet_cli_perf_receipt_sections(base)!
-    after: jet_cli_perf_receipt_sections(head)!
-    diffs: jet_cli_receipt_diff_sections(before, after)!
-    Ok([loop diff in diffs { jet_cli_receipt_field_diff_render(diff) }])
+perf_receipt_deltas: fn(base: canonical_json.CanonicalJSON, head: canonical_json.CanonicalJSON) -> [String] status_read.ReadError! {
+    before: perf_receipt_sections(base)!
+    after: perf_receipt_sections(head)!
+    diffs: receipt_sections.receipt_diff_sections(before, after)!
+    Ok([loop diff in diffs { receipt_sections.receipt_field_diff_render(diff) }])
 }
 
 // `receipt_sections_for_compare`, but the heap snapshots, whose change
 // jet_cli_perf_heap_delta shows.
-jet_cli_perf_receipt_sections: fn(trace: CanonicalJSON) -> [JetDriverRunReceiptSection] JetCLIReadError! {
-    items: jet_cli_perf_rows(trace, "receipt_sections") !! return Err(jet_cli_read_error("trace content.receipt_sections is missing or not an array"))
-    ^sections: [JetDriverRunReceiptSection]{}
+perf_receipt_sections: fn(trace: canonical_json.CanonicalJSON) -> [run_receipt.Section] status_read.ReadError! {
+    items: shared5.perf_rows(trace, "receipt_sections") !! return Err(status_read.read_error("trace content.receipt_sections is missing or not an array"))
+    ^sections: [run_receipt.Section]{}
     loop index in 0..<items.len() {
         // The heap snapshots compare by their own deltas; a build's code
         // differs with its build, not its run. Each is skipped by its name,
         // before its value is copied out.
-        fields: jettrace_object_view(items[index], "receipt section") !! return Err(jet_cli_read_error("content.receipt_sections[{index}]: {err.message}"))
-        name: jet_cli_perf_field_text(fields, "name") ?? ""
+        fields: validate.jettrace_object_view(items[index], "receipt section") !! return Err(status_read.read_error("content.receipt_sections[{index}]: {err.message}"))
+        name: shared5.perf_field_text(fields, "name") ?? ""
         if name == "heap" || name == "instructions" { skip }
-        section: trace_receipt_section_from_json(items[index]) !! return Err(jet_cli_read_error("content.receipt_sections[{index}]: {err.message}"))
-        recorded: jet_driver_run_receipt_section_new(section.name, section.type_name, canonical_json_bytes(section.value)) !! return Err(jet_cli_read_error("content.receipt_sections[{index}]: {err.message}"))
+        section: carriers.trace_receipt_section_from_json(items[index]) !! return Err(status_read.read_error("content.receipt_sections[{index}]: {err.message}"))
+        recorded: run_receipt.section_new(section.name, section.type_name, canonical_json.json_bytes(section.value)) !! return Err(status_read.read_error("content.receipt_sections[{index}]: {err.message}"))
         sections.push(recorded)
     }
     Ok(sections)
@@ -664,15 +700,15 @@ jet_cli_perf_receipt_sections: fn(trace: CanonicalJSON) -> [JetDriverRunReceiptS
 // table (jet_cli_perf_line_table), jet_cli_perf_instructions_summary and
 // jet_cli_perf_counts_lines show, and the causal lens's tasks' timings, a
 // row per task, which only the trace keeps.
-jet_cli_perf_receipt_lines: fn(trace: CanonicalJSON) -> [String] {
-    items: jet_cli_perf_rows(trace, "receipt_sections") !! return [String]{}
+perf_receipt_lines: fn(trace: canonical_json.CanonicalJSON) -> [String] {
+    items: shared5.perf_rows(trace, "receipt_sections") !! return [String]{}
     ^lines: [String]{}
     // The sections their own lines show, or none does.
     shown: [String]{"allocations", "heap", "causal", "causal_tasks", "topdown", "zones", "tasks", "threads", "functions", "syscalls", "helpers", "instructions", "counts"}
     loop item in items {
-        section: trace_receipt_section_from_json(item) !! skip
+        section: carriers.trace_receipt_section_from_json(item) !! skip
         if shown.contains(section.name) { skip }
-        bytes: canonical_json_bytes(section.value)
+        bytes: canonical_json.json_bytes(section.value)
         text: String.from_bytes(bytes.slice(0, bytes.len() - 1)) !! skip
         lines.push("receipt {section.name} {text}")
     }
@@ -685,7 +721,7 @@ jet_cli_perf_receipt_lines: fn(trace: CanonicalJSON) -> [String] {
 // root that retains them, the most bytes first, `  <path>  <n> blocks  <n>
 // bytes`: `…` for the blocks along its other paths, and the blocks no root
 // reached last. Empty when no snapshot keeps one.
-jet_cli_perf_heap_retention_lines: fn(snapshots: [JetCLIPerfHeapSnapshot], wanted: String) -> [String] {
+perf_heap_retention_lines: fn(snapshots: [PerfHeapSnapshot], wanted: String) -> [String] {
     ^lines: [String]{}
     loop snapshot in snapshots {
         ^named: ""
@@ -708,7 +744,7 @@ jet_cli_perf_heap_retention_lines: fn(snapshots: [JetCLIPerfHeapSnapshot], wante
 }
 
 // `; they keep <types>`, the types `--retained-by` can name in `snapshots`.
-jet_cli_perf_heap_types: fn(snapshots: [JetCLIPerfHeapSnapshot]) -> String {
+perf_heap_types: fn(snapshots: [PerfHeapSnapshot]) -> String {
     if snapshots.len() == 0 {
         return "; it kept no heap snapshot, as only `jet perf run --lens alloc` keeps them"
     }
@@ -730,22 +766,22 @@ jet_cli_perf_heap_types: fn(snapshots: [JetCLIPerfHeapSnapshot]) -> String {
 // with what counting them cost, then by the type and place that allocated
 // them, the most bytes first, as jet_cli_perf_heap_lines shows a snapshot's
 // blocks.
-jet_cli_perf_allocation_lines: fn(trace: CanonicalJSON) -> [String] {
-    items: jet_cli_perf_rows(trace, "receipt_sections") !! return [String]{}
+perf_allocation_lines: fn(trace: canonical_json.CanonicalJSON) -> [String] {
+    items: shared5.perf_rows(trace, "receipt_sections") !! return [String]{}
     ^lines: [String]{}
     loop item in items {
-        section: trace_receipt_section_from_json(item) !! skip
+        section: carriers.trace_receipt_section_from_json(item) !! skip
         if section.name != "allocations" { skip }
-        path: jet_cli_perf_member_text(section.value, "path") ?? ""
-        cost: jet_cli_perf_member_text(section.value, "overhead_reason") ?? ""
-        lines.push("allocated  {jet_cli_perf_member_number(section.value, "allocations") ?? 0} allocations  {jet_cli_perf_member_number(section.value, "bytes") ?? 0} bytes: {cost}")
-        fields: jettrace_object_view(section.value, "receipt allocations") !! skip
-        at: jet_cli_perf_key(fields, "sites") ?? skip
-        sites: jettrace_array(fields[at].value, "receipt allocations.sites") !! skip
+        path: shared5.perf_member_text(section.value, "path") ?? ""
+        cost: shared5.perf_member_text(section.value, "overhead_reason") ?? ""
+        lines.push("allocated  {shared5.perf_member_number(section.value, "allocations") ?? 0} allocations  {shared5.perf_member_number(section.value, "bytes") ?? 0} bytes: {cost}")
+        fields: validate.jettrace_object_view(section.value, "receipt allocations") !! skip
+        at: shared5.perf_key(fields, "sites") ?? skip
+        sites: shared5_mod.jettrace_array(fields[at].value, "receipt allocations.sites") !! skip
         loop site in sites {
-            where: if jet_cli_perf_member_integer(site, "line") == .Val(line) { "{path}:{line} {jet_cli_perf_member_text(site, "function") ?? ""}" } else { "elsewhere" }
-            held: if jet_cli_perf_member_text(site, "type") == .Val(type_name) { "{type_name}  {where}" } else { where }
-            lines.push("  {held}  {jet_cli_perf_member_number(site, "allocations") ?? 0} allocations  {jet_cli_perf_member_number(site, "bytes") ?? 0} bytes")
+            where: if shared5.perf_member_integer(site, "line") == .Val(line) { "{path}:{line} {shared5.perf_member_text(site, "function") ?? ""}" } else { "elsewhere" }
+            held: if shared5.perf_member_text(site, "type") == .Val(type_name) { "{type_name}  {where}" } else { where }
+            lines.push("  {held}  {shared5.perf_member_number(site, "allocations") ?? 0} allocations  {shared5.perf_member_number(site, "bytes") ?? 0} bytes")
         }
     }
     lines
@@ -754,9 +790,9 @@ jet_cli_perf_allocation_lines: fn(trace: CanonicalJSON) -> [String] {
 // The heap snapshots the alloc lens kept (jet_cli_perf_heap_snapshots),
 // each `live at <name>` with its live blocks and their bytes, then its
 // blocks by the type and place that allocated them, the most bytes first.
-jet_cli_perf_heap_lines: fn(trace: CanonicalJSON) -> [String] {
+perf_heap_lines: fn(trace: canonical_json.CanonicalJSON) -> [String] {
     ^lines: [String]{}
-    loop snapshot in jet_cli_perf_heap_snapshots(trace) {
+    loop snapshot in perf_heap_snapshots(trace) {
         lines.push("live at {snapshot.name}  {snapshot.blocks} blocks  {snapshot.bytes} bytes")
         loop place in snapshot.places {
             lines.push("  {place.place}  {place.blocks} blocks  {place.bytes} bytes")
@@ -770,18 +806,18 @@ jet_cli_perf_heap_lines: fn(trace: CanonicalJSON) -> [String] {
 // the trace kept more than once, its live blocks and their bytes, the same
 // by the place that allocated them, the most bytes first, and by what
 // retains them (`retained`, `place` the type, then the path).
-JetCLIPerfHeapSnapshot: struct {
+PerfHeapSnapshot: struct {
     name: String,
     blocks: Int,
     bytes: Int,
-    places: [JetCLIPerfHeapPlace],
-    retained: [JetCLIPerfHeapRetention],
+    places: [PerfHeapPlace],
+    retained: [PerfHeapRetention],
 }
 
 // The live blocks of `type_name` a heap snapshot keeps along one retention
 // path from a root, and their bytes; an empty `path` for the blocks no root
 // reached.
-JetCLIPerfHeapRetention: struct {
+PerfHeapRetention: struct {
     type_name: String,
     path: String,
     blocks: Int,
@@ -793,39 +829,39 @@ JetCLIPerfHeapRetention: struct {
 // line of the run's source allocated, after `<type>  ` when a typed
 // allocating call allocated them (a `--checked-alloc` image's); in a
 // jet_cli_perf_heap_delta, their change.
-JetCLIPerfHeapPlace: struct {
+PerfHeapPlace: struct {
     place: String,
     blocks: Int,
     bytes: Int,
 }
 
 // The heap snapshots of the trace, in the order the run took them.
-jet_cli_perf_heap_snapshots: fn(trace: CanonicalJSON) -> [JetCLIPerfHeapSnapshot] {
-    items: jet_cli_perf_rows(trace, "receipt_sections") !! return [JetCLIPerfHeapSnapshot]{}
-    ^snapshots: [JetCLIPerfHeapSnapshot]{}
+perf_heap_snapshots: fn(trace: canonical_json.CanonicalJSON) -> [PerfHeapSnapshot] {
+    items: shared5.perf_rows(trace, "receipt_sections") !! return [PerfHeapSnapshot]{}
+    ^snapshots: [PerfHeapSnapshot]{}
     loop item in items {
-        section: trace_receipt_section_from_json(item) !! skip
+        section: carriers.trace_receipt_section_from_json(item) !! skip
         if section.name != "heap" { skip }
-        path: jet_cli_perf_member_text(section.value, "path") ?? ""
-        fields: jettrace_object_view(section.value, "receipt heap") !! skip
-        at: jet_cli_perf_key(fields, "snapshots") ?? skip
-        values: jettrace_array(fields[at].value, "receipt heap.snapshots") !! skip
-        names: [loop value in values { jet_cli_perf_member_text(value, "name") ?? "heap" }]
+        path: shared5.perf_member_text(section.value, "path") ?? ""
+        fields: validate.jettrace_object_view(section.value, "receipt heap") !! skip
+        at: shared5.perf_key(fields, "snapshots") ?? skip
+        values: shared5_mod.jettrace_array(fields[at].value, "receipt heap.snapshots") !! skip
+        names: [loop value in values { shared5.perf_member_text(value, "name") ?? "heap" }]
         loop (index, value) in values {
-            members: jettrace_object_view(value, "receipt heap snapshot") !! skip
-            place: jet_cli_perf_key(members, "sites") ?? skip
-            sites: jettrace_array(members[place].value, "receipt heap snapshot.sites") !! skip
-            ^places: [JetCLIPerfHeapPlace]{}
+            members: validate.jettrace_object_view(value, "receipt heap snapshot") !! skip
+            place: shared5.perf_key(members, "sites") ?? skip
+            sites: shared5_mod.jettrace_array(members[place].value, "receipt heap snapshot.sites") !! skip
+            ^places: [PerfHeapPlace]{}
             loop site in sites {
-                where: if jet_cli_perf_member_integer(site, "line") == .Val(line) { "{path}:{line} {jet_cli_perf_member_text(site, "function") ?? ""}" } else { "elsewhere" }
-                held: if jet_cli_perf_member_text(site, "type") == .Val(type_name) { "{type_name}  {where}" } else { where }
-                places.push(JetCLIPerfHeapPlace{place: held, blocks: jet_cli_perf_member_number(site, "blocks") ?? 0, bytes: jet_cli_perf_member_number(site, "bytes") ?? 0})
+                where: if shared5.perf_member_integer(site, "line") == .Val(line) { "{path}:{line} {shared5.perf_member_text(site, "function") ?? ""}" } else { "elsewhere" }
+                held: if shared5.perf_member_text(site, "type") == .Val(type_name) { "{type_name}  {where}" } else { where }
+                places.push(PerfHeapPlace{place: held, blocks: shared5.perf_member_number(site, "blocks") ?? 0, bytes: shared5.perf_member_number(site, "bytes") ?? 0})
             }
-            ^retained: [JetCLIPerfHeapRetention]{}
-            if jet_cli_perf_key(members, "retained") == .Val(slot) {
-                if jettrace_array(members[slot].value, "receipt heap snapshot.retained") == .Ok(entries) {
+            ^retained: [PerfHeapRetention]{}
+            if shared5.perf_key(members, "retained") == .Val(slot) {
+                if shared5_mod.jettrace_array(members[slot].value, "receipt heap snapshot.retained") == .Ok(entries) {
                     loop entry in entries {
-                        retained.push(JetCLIPerfHeapRetention{type_name: jet_cli_perf_member_text(entry, "type") ?? skip, path: jet_cli_perf_member_text(entry, "path") ?? "", blocks: jet_cli_perf_member_number(entry, "blocks") ?? 0, bytes: jet_cli_perf_member_number(entry, "bytes") ?? 0})
+                        retained.push(PerfHeapRetention{type_name: shared5.perf_member_text(entry, "type") ?? skip, path: shared5.perf_member_text(entry, "path") ?? "", blocks: shared5.perf_member_number(entry, "blocks") ?? 0, bytes: shared5.perf_member_number(entry, "bytes") ?? 0})
                     }
                 }
             }
@@ -838,7 +874,7 @@ jet_cli_perf_heap_snapshots: fn(trace: CanonicalJSON) -> [JetCLIPerfHeapSnapshot
                 }
             }
             label: if total > 1 { "{names[index]}#{kth}" } else { "{names[index]}" }
-            snapshots.push(JetCLIPerfHeapSnapshot{name: label, blocks: jet_cli_perf_member_number(value, "blocks") ?? 0, bytes: jet_cli_perf_member_number(value, "bytes") ?? 0, places: places, retained: retained})
+            snapshots.push(PerfHeapSnapshot{name: label, blocks: shared5.perf_member_number(value, "blocks") ?? 0, bytes: shared5.perf_member_number(value, "bytes") ?? 0, places: places, retained: retained})
         }
     }
     snapshots
@@ -846,7 +882,7 @@ jet_cli_perf_heap_snapshots: fn(trace: CanonicalJSON) -> [JetCLIPerfHeapSnapshot
 
 // The index of the snapshot `wanted` names: its name, `<name>#<k>` for the
 // k-th of a name kept more than once, or that name alone for its last.
-jet_cli_perf_heap_pick: fn(snapshots: [JetCLIPerfHeapSnapshot], wanted: String) -> Int? {
+perf_heap_pick: fn(snapshots: [PerfHeapSnapshot], wanted: String) -> Int? {
     ^found: Int?{None}
     loop (index, snapshot) in snapshots {
         if snapshot.name == wanted { return Val(index) }
@@ -858,7 +894,7 @@ jet_cli_perf_heap_pick: fn(snapshots: [JetCLIPerfHeapSnapshot], wanted: String) 
 }
 
 // `; it kept <names>`, the snapshots a `--heap` name can pick.
-jet_cli_perf_heap_kept: fn(snapshots: [JetCLIPerfHeapSnapshot]) -> String {
+perf_heap_kept: fn(snapshots: [PerfHeapSnapshot]) -> String {
     if snapshots.len() == 0 {
         return "; it kept none, as only `jet perf run --lens alloc` keeps them"
     }
@@ -869,8 +905,8 @@ jet_cli_perf_heap_kept: fn(snapshots: [JetCLIPerfHeapSnapshot]) -> String {
 // `Heap <base> -> <head>` with the live blocks and bytes of each snapshot,
 // then each place whose live blocks or bytes changed, signed, the most
 // bytes gained first: `  <place>  +<n> blocks  +<n> bytes`.
-jet_cli_perf_heap_delta: fn(base: JetCLIPerfHeapSnapshot, head: JetCLIPerfHeapSnapshot) -> [String] {
-    ^deltas: [JetCLIPerfHeapPlace]{}
+perf_heap_delta: fn(base: PerfHeapSnapshot, head: PerfHeapSnapshot) -> [String] {
+    ^deltas: [PerfHeapPlace]{}
     loop after in head.places {
         ^blocks: after.blocks
         ^bytes: after.bytes
@@ -881,7 +917,7 @@ jet_cli_perf_heap_delta: fn(base: JetCLIPerfHeapSnapshot, head: JetCLIPerfHeapSn
             }
         }
         if blocks != 0 || bytes != 0 {
-            deltas.push(JetCLIPerfHeapPlace{place: "{after.place}", blocks: blocks, bytes: bytes})
+            deltas.push(PerfHeapPlace{place: "{after.place}", blocks: blocks, bytes: bytes})
         }
     }
     loop before in base.places {
@@ -890,34 +926,34 @@ jet_cli_perf_heap_delta: fn(base: JetCLIPerfHeapSnapshot, head: JetCLIPerfHeapSn
             if after.place == before.place { kept = true }
         }
         if !kept {
-            deltas.push(JetCLIPerfHeapPlace{place: "{before.place}", blocks: 0 - before.blocks, bytes: 0 - before.bytes})
+            deltas.push(PerfHeapPlace{place: "{before.place}", blocks: 0 - before.blocks, bytes: 0 - before.bytes})
         }
     }
-    deltas.sort_by(fn(left: JetCLIPerfHeapPlace, right: JetCLIPerfHeapPlace) { (right.bytes <=> left.bytes).then(right.blocks <=> left.blocks).then(left.place <=> right.place) })
+    deltas.sort_by(fn(left: PerfHeapPlace, right: PerfHeapPlace) { (right.bytes <=> left.bytes).then(right.blocks <=> left.blocks).then(left.place <=> right.place) })
     ^lines: [String]{"Heap {base.name} -> {head.name}: blocks {base.blocks}->{head.blocks} · bytes {base.bytes}->{head.bytes}"}
     loop place in deltas {
-        lines.push("  {place.place}  {jet_cli_perf_signed(place.blocks)} blocks  {jet_cli_perf_signed(place.bytes)} bytes")
+        lines.push("  {place.place}  {perf_signed(place.blocks)} blocks  {perf_signed(place.bytes)} bytes")
     }
     lines
 }
 
 // `value` with its sign: `+3`, `0`, `-3`.
-jet_cli_perf_signed: fn(value: Int) -> String {
+perf_signed: fn(value: Int) -> String {
     if value > 0 { return "+{value}" }
     "{value}"
 }
 
 // `counter <name> captured period=<events>` or `counter <name> unavailable
 // errno=<errno>` for each counter of a profile the memory lens took.
-jet_cli_perf_counter_lines: fn(trace: CanonicalJSON) -> [String] {
-    profile: jet_cli_perf_profile(trace) !! return [String]{}
-    at: jet_cli_perf_key(profile, "counters") ?? return [String]{}
-    items: jettrace_array(profile[at].value, "content.profile.counters") !! return [String]{}
+perf_counter_lines: fn(trace: canonical_json.CanonicalJSON) -> [String] {
+    profile: perf_profile(trace) !! return [String]{}
+    at: shared5.perf_key(profile, "counters") ?? return [String]{}
+    items: shared5_mod.jettrace_array(profile[at].value, "content.profile.counters") !! return [String]{}
     ^lines: [String]{}
     loop item in items {
-        name: jet_cli_perf_member_text(item, "name") ?? skip
-        status: jet_cli_perf_member_text(item, "status") ?? skip
-        detail: if jet_cli_perf_member_integer(item, "period") == .Val(period) { "period={period}" } else { "errno={jet_cli_perf_member_integer(item, "errno") ?? "unknown"}" }
+        name: shared5.perf_member_text(item, "name") ?? skip
+        status: shared5.perf_member_text(item, "status") ?? skip
+        detail: if shared5.perf_member_integer(item, "period") == .Val(period) { "period={period}" } else { "errno={shared5.perf_member_integer(item, "errno") ?? "unknown"}" }
         lines.push("counter {name} {status} {detail}")
     }
     lines
@@ -926,7 +962,7 @@ jet_cli_perf_counter_lines: fn(trace: CanonicalJSON) -> [String] {
 // One source line of a profile the memory lens took: its function, and its
 // sampled count of each of TRACE_COUNTERS (None for a counter the profile
 // did not capture).
-JetCLIPerfMemoryLine: struct {
+PerfMemoryLine: struct {
     path: String,
     line: Int,
     function: String,
@@ -940,211 +976,105 @@ JetCLIPerfMemoryLine: struct {
 // and `page_faults` the points that fell to the page cache or disk. The
 // lines with the most RAM loads come first, then the most L1D misses; at
 // most 16 lines.
-jet_cli_perf_memory_lines: fn(trace: CanonicalJSON) -> [String] {
-    profile: jet_cli_perf_profile(trace) !! return [String]{}
-    counters_at: jet_cli_perf_key(profile, "counters") ?? return [String]{}
-    counters: jettrace_array(profile[counters_at].value, "content.profile.counters") !! return [String]{}
+perf_memory_lines: fn(trace: canonical_json.CanonicalJSON) -> [String] {
+    profile: perf_profile(trace) !! return [String]{}
+    counters_at: shared5.perf_key(profile, "counters") ?? return [String]{}
+    counters: shared5_mod.jettrace_array(profile[counters_at].value, "content.profile.counters") !! return [String]{}
     if counters.len() == 0 { return [String]{} }
-    rows: jet_cli_perf_profile_rows(trace) !! return [String]{}
-    ^found: [JetCLIPerfMemoryLine]{}
+    rows: perf_profile_rows(trace) !! return [String]{}
+    ^found: [PerfMemoryLine]{}
     loop row in rows {
-        line: jet_cli_perf_row_line(row) ?? skip
-        fields: jettrace_object_view(row, "jettrace row") !! skip
-        at: jet_cli_perf_key(fields, "symbol") ?? skip
-        symbol: jettrace_object_view(fields[at].value, "symbol") !! skip
-        events: [loop counter in TRACE_COUNTERS { jet_cli_perf_member_number(row, trace_counter_key(counter)) }]
+        line: perf_row_line(row) ?? skip
+        fields: validate.jettrace_object_view(row, "jettrace row") !! skip
+        at: shared5.perf_key(fields, "symbol") ?? skip
+        symbol: validate.jettrace_object_view(fields[at].value, "symbol") !! skip
+        events: [loop counter in shared5_mod.TRACE_COUNTERS { shared5.perf_member_number(row, shared5_mod.trace_counter_key(counter)) }]
         ^counted: false
         loop count in events {
             if (count ?? 0) > 0 { counted = true }
         }
         if !counted { skip }
-        found.push(JetCLIPerfMemoryLine{path: jet_cli_perf_field_text(symbol, "path") ?? skip, line: line, function: jet_cli_perf_field_text(symbol, "name") ?? skip, events: events})
+        found.push(PerfMemoryLine{path: shared5.perf_field_text(symbol, "path") ?? skip, line: line, function: shared5.perf_field_text(symbol, "name") ?? skip, events: events})
     }
     // `events` is in TRACE_COUNTERS order: [1] is llc_misses, [0] l1d_misses.
-    found.sort_by(fn(left: JetCLIPerfMemoryLine, right: JetCLIPerfMemoryLine) { ((right.events[1] ?? 0) <=> (left.events[1] ?? 0)).then((right.events[0] ?? 0) <=> (left.events[0] ?? 0)).then(left.path <=> right.path).then(left.line <=> right.line) })
+    found.sort_by(fn(left: PerfMemoryLine, right: PerfMemoryLine) { ((right.events[1] ?? 0) <=> (left.events[1] ?? 0)).then((right.events[0] ?? 0) <=> (left.events[0] ?? 0)).then(left.path <=> right.path).then(left.line <=> right.line) })
     ^lines: [String]{"memory by line: l1d_misses left L1D, llc_misses were served from RAM, page_faults fell to the page cache or disk"}
     shown: if found.len() > 16 { 16 } else { found.len() }
     loop index in 0..<shown {
         item: found[index]
         ^counts: ""
-        loop (at, counter) in TRACE_COUNTERS {
+        loop (at, counter) in shared5_mod.TRACE_COUNTERS {
             count: if item.events[at] == .Val(value) { "{value}" } else { "unavailable" }
-            counts = "{counts} {trace_counter_name(counter)}={count}"
+            counts = "{counts} {shared5_mod.trace_counter_name(counter)}={count}"
         }
         lines.push("  {item.path}:{item.line} {item.function}{counts}")
     }
     lines
 }
 
-// `sample_duration`: the first `domain` sample's duration.
-jet_cli_perf_sample_duration: fn(trace: CanonicalJSON, domain: String) -> Int? {
-    items: jet_cli_perf_rows(trace, "samples") !! return None
-    loop item in items {
-        if (jet_cli_perf_member_text(item, "domain") ?? "") != domain { skip }
-        digits: jet_cli_perf_member_integer(item, "duration_ns") ?? skip
-        number: Int.parse(digits) !! return None
-        return Val(number)
-    }
-    None
-}
-
-// `allocation_bytes`: the first allocation row's bytes.
-jet_cli_perf_allocation_bytes: fn(trace: CanonicalJSON) -> Int? {
-    items: jet_cli_perf_rows(trace, "allocations") !! return None
-    if items.len() == 0 { return None }
-    digits: jet_cli_perf_member_integer(items[0], "bytes") ?? return None
-    number: Int.parse(digits) !! return None
-    Val(number)
-}
-
-// ---------------------------------------------------------------------------
-// Reading a verified trace: views into it, never copies of its rows.
-
-// The index of `key` among an object's fields.
-jet_cli_perf_key: fn(fields: View<CanonicalJSONField>, key: String) -> Int? {
-    loop index in 0..<fields.len() {
-        if fields[index].key == key { return Val(index) }
-    }
-    None
-}
-
-// `content_object`.
-jet_cli_perf_content: fn(trace: CanonicalJSON) -> View<CanonicalJSONField> JetTraceError! from trace {
-    top: jettrace_object_view(trace, "jettrace")!
-    at: jet_cli_perf_key(top, "content") ?? return Err(jettrace_error("jettrace has no content"))
-    jettrace_object_view(top[at].value, "content")!
-}
-
-// `content_array`.
-jet_cli_perf_rows: fn(trace: CanonicalJSON, key: String) -> View<CanonicalJSON> JetTraceError! from trace {
-    content: jet_cli_perf_content(trace)!
-    at: jet_cli_perf_key(content, key) ?? return Err(jettrace_error("content has no {key}"))
-    jettrace_array(content[at].value, "content.{key}")!
-}
-
 // `content.profile`.
-jet_cli_perf_profile: fn(trace: CanonicalJSON) -> View<CanonicalJSONField> JetTraceError! from trace {
-    content: jet_cli_perf_content(trace)!
-    at: jet_cli_perf_key(content, "profile") ?? return Err(jettrace_error("content has no profile"))
-    jettrace_object_view(content[at].value, "content.profile")!
+perf_profile: fn(trace: canonical_json.CanonicalJSON) -> View<canonical_json.JSONField> shared5_mod.TraceError! from trace {
+    content: shared5.perf_content(trace)!
+    at: shared5.perf_key(content, "profile") ?? return Err(shared5_mod.jettrace_error("content has no profile"))
+    validate.jettrace_object_view(content[at].value, "content.profile")!
 }
 
 // `content.profile.rows`.
-jet_cli_perf_profile_rows: fn(trace: CanonicalJSON) -> View<CanonicalJSON> JetTraceError! from trace {
-    profile: jet_cli_perf_profile(trace)!
-    at: jet_cli_perf_key(profile, "rows") ?? return Err(jettrace_error("content.profile has no rows"))
-    jettrace_array(profile[at].value, "content.profile.rows")!
-}
-
-// The text field `key` of `fields`.
-jet_cli_perf_field_text: fn(fields: View<CanonicalJSONField>, key: String) -> String? {
-    at: jet_cli_perf_key(fields, key) ?? return None
-    // copy: the text stays in the trace; the caller's line owns its own.
-    if fields[at].value == .String(text) { return Val(text.copy()) }
-    None
-}
-
-// The integer field `key` of `fields`, as its canonical digits.
-jet_cli_perf_field_integer: fn(fields: View<CanonicalJSONField>, key: String) -> String? {
-    at: jet_cli_perf_key(fields, key) ?? return None
-    // copy: the digits stay in the trace; the caller's line owns its own.
-    if fields[at].value == .Integer(digits) { return Val(digits.copy()) }
-    None
-}
-
-// The text member `key` of the object `value`.
-jet_cli_perf_member_text: fn(value: CanonicalJSON, key: String) -> String? {
-    fields: jettrace_object_view(value, "jettrace row") !! return None
-    jet_cli_perf_field_text(fields, key)
-}
-
-// The integer member `key` of the object `value`, as its canonical digits.
-jet_cli_perf_member_integer: fn(value: CanonicalJSON, key: String) -> String? {
-    fields: jettrace_object_view(value, "jettrace row") !! return None
-    jet_cli_perf_field_integer(fields, key)
-}
-
-// The integer member `key` of the object `value`, as a number.
-jet_cli_perf_member_number: fn(value: CanonicalJSON, key: String) -> Int? {
-    digits: jet_cli_perf_member_integer(value, key) ?? return None
-    number: Int.parse(digits) !! return None
-    Val(number)
-}
-
-// `symbol_label` of the object `value`'s `symbol` member: `path#name`.
-jet_cli_perf_member_symbol: fn(value: CanonicalJSON) -> String? {
-    fields: jettrace_object_view(value, "jettrace row") !! return None
-    at: jet_cli_perf_key(fields, "symbol") ?? return None
-    jet_cli_perf_symbol(fields[at].value)
-}
-
-// `symbol_label`.
-jet_cli_perf_symbol: fn(value: CanonicalJSON) -> String? {
-    fields: jettrace_object_view(value, "symbol") !! return None
-    path: jet_cli_perf_field_text(fields, "path") ?? return None
-    name: jet_cli_perf_field_text(fields, "name") ?? return None
-    Val("{path}#{name}")
+perf_profile_rows: fn(trace: canonical_json.CanonicalJSON) -> View<canonical_json.CanonicalJSON> shared5_mod.TraceError! from trace {
+    profile: perf_profile(trace)!
+    at: shared5.perf_key(profile, "rows") ?? return Err(shared5_mod.jettrace_error("content.profile has no rows"))
+    shared5_mod.jettrace_array(profile[at].value, "content.profile.rows")!
 }
 
 // The text `content.<key>`.
-jet_cli_perf_content_text: fn(trace: CanonicalJSON, key: String) -> String? {
-    content: jet_cli_perf_content(trace) !! return None
-    jet_cli_perf_field_text(content, key)
+perf_content_text: fn(trace: canonical_json.CanonicalJSON, key: String) -> String? {
+    content: shared5.perf_content(trace) !! return None
+    shared5.perf_field_text(content, key)
 }
 
-// `toolchain_digest` / `hardware_fingerprint`: the text `content.<object>.<key>`.
-jet_cli_perf_identity: fn(trace: CanonicalJSON, object: String, key: String) -> String? {
-    content: jet_cli_perf_content(trace) !! return None
-    at: jet_cli_perf_key(content, object) ?? return None
-    jet_cli_perf_member_text(content[at].value, key)
-}
-
-// ---------------------------------------------------------------------------
-// Summaries (`first_sample` … `span_summary`).
-
-JetCLIPerfSample: struct {
+PerfSample: struct {
     domain: String,
     ns: String,
     symbol: String,
 }
 
-JetCLIPerfBrowserSummary: struct {
+PerfBrowserSummary: struct {
     count: Int,
     symbol: String,
 }
 
-jet_cli_perf_first_sample: fn(trace: CanonicalJSON) -> JetCLIPerfSample? {
-    items: jet_cli_perf_rows(trace, "samples") !! return None
+perf_first_sample: fn(trace: canonical_json.CanonicalJSON) -> PerfSample? {
+    items: shared5.perf_rows(trace, "samples") !! return None
     if items.len() == 0 { return None }
-    domain: jet_cli_perf_member_text(items[0], "domain") ?? return None
-    ns: jet_cli_perf_member_integer(items[0], "duration_ns") ?? return None
-    symbol: jet_cli_perf_member_symbol(items[0]) ?? return None
-    Val(JetCLIPerfSample{domain: domain, ns: ns, symbol: symbol})
+    domain: shared5.perf_member_text(items[0], "domain") ?? return None
+    ns: shared5.perf_member_integer(items[0], "duration_ns") ?? return None
+    symbol: shared5.perf_member_symbol(items[0]) ?? return None
+    Val(PerfSample{domain: domain, ns: ns, symbol: symbol})
 }
 
 // `profile method=… status=… coverage=… rows=… clocks=… overhead=… window=… run_wall=… run_cpu=…`,
 // with a measured overhead's two parts after `overhead=`
 // (jet_cli_perf_overhead_parts), and `run_cpu_resolution=…` where an
 // attach's window counted its CPU in ticks (its `window` receipt section).
-jet_cli_perf_profile_summary: fn(trace: CanonicalJSON) -> String? {
-    profile: jet_cli_perf_profile(trace) !! return None
-    status: jet_cli_perf_field_text(profile, "status") ?? return None
-    coverage: jet_cli_perf_field_text(profile, "coverage") ?? return None
-    method: jet_cli_perf_field_text(profile, "method") ?? return None
-    overhead: jet_cli_perf_field_text(profile, "overhead_status") ?? return None
-    rows: jet_cli_perf_profile_rows(trace) !! return None
+perf_profile_summary: fn(trace: canonical_json.CanonicalJSON) -> String? {
+    profile: perf_profile(trace) !! return None
+    status: shared5.perf_field_text(profile, "status") ?? return None
+    coverage: shared5.perf_field_text(profile, "coverage") ?? return None
+    method: shared5.perf_field_text(profile, "method") ?? return None
+    overhead: shared5.perf_field_text(profile, "overhead_status") ?? return None
+    rows: perf_profile_rows(trace) !! return None
     ^clocks: [String]{}
     loop row in rows {
-        if jet_cli_perf_member_text(row, "clock") == .Val(clock) {
+        if shared5.perf_member_text(row, "clock") == .Val(clock) {
             if !clocks.contains(clock) { clocks.push(clock) }
         }
     }
     clocks.sort_by(fn(left: String, right: String) { left <=> right })
     clock_list: if clocks.len() == 0 { "none" } else { clocks.join(",") }
-    window: jet_cli_perf_field_text(profile, "window_status") ?? return None
-    run_wall: if jet_cli_perf_field_integer(profile, "window_wall_ns") == .Val(ns) { "{ns}ns" } else { "unavailable" }
-    run_cpu: if jet_cli_perf_field_integer(profile, "window_cpu_ns") == .Val(ns) { "{ns}ns" } else { "unavailable" }
-    Val("profile method={method} status={status} coverage={coverage} rows={rows.len()} clocks={clock_list} overhead={overhead}{jet_cli_perf_overhead_parts(profile)} window={window} run_wall={run_wall} run_cpu={run_cpu}{jet_cli_perf_cpu_resolution(trace)}")
+    window: shared5.perf_field_text(profile, "window_status") ?? return None
+    run_wall: if shared5.perf_field_integer(profile, "window_wall_ns") == .Val(ns) { "{ns}ns" } else { "unavailable" }
+    run_cpu: if shared5.perf_field_integer(profile, "window_cpu_ns") == .Val(ns) { "{ns}ns" } else { "unavailable" }
+    Val("profile method={method} status={status} coverage={coverage} rows={rows.len()} clocks={clock_list} overhead={overhead}{perf_overhead_parts(profile)} window={window} run_wall={run_wall} run_cpu={run_cpu}{perf_cpu_resolution(trace)}")
 }
 
 // ` runtime=0.54% kernel=1.42%`: a measured overhead's two parts, what the
@@ -1152,17 +1082,17 @@ jet_cli_perf_profile_summary: fn(trace: CanonicalJSON) -> String? {
 // samples, each a share of the run window's CPU time; in nanoseconds where
 // the profile has no window CPU time; empty where the overhead was not
 // measured.
-jet_cli_perf_overhead_parts: fn(profile: View<CanonicalJSONField>) -> String {
-    runtime: jet_cli_perf_overhead_part(profile, "overhead_runtime_ns") ?? return ""
-    kernel: jet_cli_perf_overhead_part(profile, "overhead_kernel_ns") ?? return ""
-    cpu: jet_cli_perf_overhead_part(profile, "window_cpu_ns") ?? U64{0}
+perf_overhead_parts: fn(profile: View<canonical_json.JSONField>) -> String {
+    runtime: perf_overhead_part(profile, "overhead_runtime_ns") ?? return ""
+    kernel: perf_overhead_part(profile, "overhead_kernel_ns") ?? return ""
+    cpu: perf_overhead_part(profile, "window_cpu_ns") ?? U64{0}
     if cpu == (U64{0}) { return " runtime={runtime}ns kernel={kernel}ns" }
-    " runtime={jet_cli_perf_hundredths(runtime, cpu)} kernel={jet_cli_perf_hundredths(kernel, cpu)}"
+    " runtime={shared5.perf_hundredths(runtime, cpu)} kernel={shared5.perf_hundredths(kernel, cpu)}"
 }
 
 // The profile's nanoseconds under `key`, None when it has none.
-jet_cli_perf_overhead_part: fn(profile: View<CanonicalJSONField>, key: String) -> U64? {
-    digits: jet_cli_perf_field_integer(profile, key) ?? return None
+perf_overhead_part: fn(profile: View<canonical_json.JSONField>, key: String) -> U64? {
+    digits: shared5.perf_field_integer(profile, key) ?? return None
     // Bound before it is returned: the seed compiler checks a returned
     // `checked(…)` in a `T?` slot as its payload.
     narrowed: checked(U64{Int.parse(digits) !! return None})
@@ -1171,12 +1101,12 @@ jet_cli_perf_overhead_part: fn(profile: View<CanonicalJSONField>, key: String) -
 
 // ` run_cpu_resolution=10ms`, say, where the trace's `window` receipt
 // section counted the run's CPU in steps above a nanosecond; else empty.
-jet_cli_perf_cpu_resolution: fn(trace: CanonicalJSON) -> String {
-    items: jet_cli_perf_rows(trace, "receipt_sections") !! return ""
+perf_cpu_resolution: fn(trace: canonical_json.CanonicalJSON) -> String {
+    items: shared5.perf_rows(trace, "receipt_sections") !! return ""
     loop item in items {
-        section: trace_receipt_section_from_json(item) !! skip
+        section: carriers.trace_receipt_section_from_json(item) !! skip
         if section.name != "window" { skip }
-        digits: jet_cli_perf_member_integer(section.value, "cpu_resolution_ns") ?? return ""
+        digits: shared5.perf_member_integer(section.value, "cpu_resolution_ns") ?? return ""
         step: Int.parse(digits) !! return ""
         if step <= 1 { return "" }
         if step % 1000000 == 0 { return " run_cpu_resolution={step /% 1000000}ms" }
@@ -1186,24 +1116,24 @@ jet_cli_perf_cpu_resolution: fn(trace: CanonicalJSON) -> String {
     ""
 }
 
-jet_cli_perf_allocation_summary: fn(trace: CanonicalJSON) -> String? {
-    items: jet_cli_perf_rows(trace, "allocations") !! return None
+perf_allocation_summary: fn(trace: canonical_json.CanonicalJSON) -> String? {
+    items: shared5.perf_rows(trace, "allocations") !! return None
     if items.len() == 0 { return None }
-    count: jet_cli_perf_member_integer(items[0], "count") ?? return None
-    bytes: jet_cli_perf_member_integer(items[0], "bytes") ?? return None
-    symbol: jet_cli_perf_member_symbol(items[0]) ?? return None
+    count: shared5.perf_member_integer(items[0], "count") ?? return None
+    bytes: shared5.perf_member_integer(items[0], "bytes") ?? return None
+    symbol: shared5.perf_member_symbol(items[0]) ?? return None
     Val("alloc count={count} bytes={bytes} · {symbol}")
 }
 
-jet_cli_perf_browser_summary: fn(trace: CanonicalJSON) -> JetCLIPerfBrowserSummary? {
-    items: jet_cli_perf_rows(trace, "browser") !! return None
+perf_browser_summary: fn(trace: canonical_json.CanonicalJSON) -> PerfBrowserSummary? {
+    items: shared5.perf_rows(trace, "browser") !! return None
     if items.len() == 0 { return None }
-    symbol: jet_cli_perf_member_symbol(items[0]) ?? return None
-    Val(JetCLIPerfBrowserSummary{count: items.len(), symbol: symbol})
+    symbol: shared5.perf_member_symbol(items[0]) ?? return None
+    Val(PerfBrowserSummary{count: items.len(), symbol: symbol})
 }
 
-jet_cli_perf_browser_line: fn(trace: CanonicalJSON) -> String? {
-    browser: jet_cli_perf_browser_summary(trace) ?? return None
+perf_browser_line: fn(trace: canonical_json.CanonicalJSON) -> String? {
+    browser: perf_browser_summary(trace) ?? return None
     Val("browser count={browser.count} · {browser.symbol}")
 }
 
@@ -1212,31 +1142,31 @@ jet_cli_perf_browser_line: fn(trace: CanonicalJSON) -> String? {
 // and children are of every task of the run, then its rows and coverage:
 // `tasks count=5001 children=5000 rows=4096 coverage=complete · …`, each
 // task past the rows a spawned one.
-jet_cli_perf_task_summary: fn(trace: CanonicalJSON) -> String? {
-    items: jet_cli_perf_rows(trace, "tasks") !! return None
+perf_task_summary: fn(trace: canonical_json.CanonicalJSON) -> String? {
+    items: shared5.perf_rows(trace, "tasks") !! return None
     if items.len() == 0 { return None }
     ^children: 0
     ^symbol: String?{None}
     loop item in items {
-        if jet_cli_perf_member_integer(item, "parent") == .Val(parent) {
+        if shared5.perf_member_integer(item, "parent") == .Val(parent) {
             if parent != "0" { children += 1 }
         }
-        if symbol == None { symbol = jet_cli_perf_member_symbol(item) }
+        if symbol == None { symbol = shared5.perf_member_symbol(item) }
     }
-    if jet_cli_perf_tasks_receipt(trace) == .Val(section) {
-        count: jet_cli_perf_member_number(section, "count") ?? items.len()
-        coverage: jet_cli_perf_member_text(section, "coverage") ?? "partial"
+    if perf_tasks_receipt(trace) == .Val(section) {
+        count: shared5.perf_member_number(section, "count") ?? items.len()
+        coverage: shared5.perf_member_text(section, "coverage") ?? "partial"
         return Val("tasks count={count} children={children + count - items.len()} rows={items.len()} coverage={coverage} · {symbol ?? "?"}")
     }
     Val("tasks count={items.len()} children={children} · {symbol ?? "?"}")
 }
 
 // The value of the trace's `tasks` receipt section; None without one.
-jet_cli_perf_tasks_receipt: fn(trace: CanonicalJSON) -> CanonicalJSON? {
-    items: jet_cli_perf_rows(trace, "receipt_sections") !! return None
+perf_tasks_receipt: fn(trace: canonical_json.CanonicalJSON) -> canonical_json.CanonicalJSON? {
+    items: shared5.perf_rows(trace, "receipt_sections") !! return None
     loop item in items {
-        section: trace_receipt_section_from_json(item) !! skip
-        if section.name == "tasks" { return Val(section.value) }
+        section: carriers.trace_receipt_section_from_json(item) !! skip
+        if section.name == "tasks" { return Val(section.value.copy()) }
     }
     None
 }
@@ -1249,101 +1179,104 @@ jet_cli_perf_tasks_receipt: fn(trace: CanonicalJSON) -> CanonicalJSON? {
 // cpu_us=… samples=…` holds the samples of tasks the run did not record.
 // `cpu_us` is the CPU time the samples stand for at the trace's interval
 // (jet_cli_perf_cpu_us).
-jet_cli_perf_task_phase_lines: fn(trace: CanonicalJSON) -> [String] {
+perf_task_phase_lines: fn(trace: canonical_json.CanonicalJSON) -> [String] {
     ^lines: [String]{}
-    section: jet_cli_perf_tasks_receipt(trace) ?? return lines
-    interval: jet_cli_perf_sample_us(trace)
-    fields: jettrace_object_view(section, "receipt tasks") !! return lines
-    at: jet_cli_perf_key(fields, "phases") ?? return lines
-    phases: jettrace_array(fields[at].value, "receipt tasks.phases") !! return lines
+    section: perf_tasks_receipt(trace) ?? return lines
+    interval: shared5.perf_sample_us(trace)
+    fields: validate.jettrace_object_view(section, "receipt tasks") !! return lines
+    at: shared5.perf_key(fields, "phases") ?? return lines
+    phases: shared5_mod.jettrace_array(fields[at].value, "receipt tasks.phases") !! return lines
     loop phase in phases {
-        name: jet_cli_perf_member_text(phase, "name") ?? "(none)"
-        tasks: jet_cli_perf_member_number(phase, "tasks") ?? 0
-        samples: jet_cli_perf_member_number(phase, "samples") ?? 0
-        folded: jet_cli_perf_member_number(phase, "folded") ?? 0
-        folded_samples: jet_cli_perf_member_number(phase, "folded_samples") ?? 0
-        past: if folded > 0 { " · folded tasks={folded}{jet_cli_perf_cpu_us(interval, folded_samples)} samples={folded_samples}" } else { "" }
-        lines.push("task phase {name} tasks={tasks}{jet_cli_perf_cpu_us(interval, samples)} samples={samples}{past}")
+        name: shared5.perf_member_text(phase, "name") ?? "(none)"
+        tasks: shared5.perf_member_number(phase, "tasks") ?? 0
+        samples: shared5.perf_member_number(phase, "samples") ?? 0
+        folded: shared5.perf_member_number(phase, "folded") ?? 0
+        folded_samples: shared5.perf_member_number(phase, "folded_samples") ?? 0
+        past: if folded > 0 { " · folded tasks={folded}{perf_cpu_us(interval, folded_samples)} samples={folded_samples}" } else { "" }
+        lines.push("task phase {name} tasks={tasks}{perf_cpu_us(interval, samples)} samples={samples}{past}")
     }
-    unattributed: jet_cli_perf_member_number(section, "unattributed_samples") ?? 0
+    unattributed: shared5.perf_member_number(section, "unattributed_samples") ?? 0
     if unattributed > 0 {
-        lines.push("task phase unattributed{jet_cli_perf_cpu_us(interval, unattributed)} samples={unattributed}")
+        lines.push("task phase unattributed{perf_cpu_us(interval, unattributed)} samples={unattributed}")
     }
     lines
 }
 
-jet_cli_perf_lock_summary: fn(trace: CanonicalJSON) -> String? {
-    items: jet_cli_perf_rows(trace, "locks") !! return None
+perf_lock_summary: fn(trace: canonical_json.CanonicalJSON) -> String? {
+    items: shared5.perf_rows(trace, "locks") !! return None
     if items.len() == 0 { return None }
     ^waiters: 0
     ^symbol: String?{None}
     loop item in items {
-        if jet_cli_perf_member_integer(item, "send_waiters") != None {
-            waiters += jet_cli_perf_member_number(item, "send_waiters") ?? 0
+        if shared5.perf_member_integer(item, "send_waiters") != None {
+            waiters += shared5.perf_member_number(item, "send_waiters") ?? 0
         }
-        if jet_cli_perf_member_integer(item, "recv_waiters") != None {
-            waiters += jet_cli_perf_member_number(item, "recv_waiters") ?? 0
+        if shared5.perf_member_integer(item, "recv_waiters") != None {
+            waiters += shared5.perf_member_number(item, "recv_waiters") ?? 0
         }
-        if symbol == None { symbol = jet_cli_perf_member_symbol(item) }
+        if symbol == None { symbol = shared5.perf_member_symbol(item) }
     }
     Val("locks count={items.len()} waiters={waiters} · {symbol ?? "?"}")
 }
 
 // The file and network transfers (`io` rows): how many, the bytes read and
 // written, how many the OS refused, and the first's symbol.
-jet_cli_perf_io_summary: fn(trace: CanonicalJSON) -> String? {
-    items: jet_cli_perf_rows(trace, "io") !! return None
+perf_io_summary: fn(trace: canonical_json.CanonicalJSON) -> String? {
+    items: shared5.perf_rows(trace, "io") !! return None
     if items.len() == 0 { return None }
     ^read: 0
     ^written: 0
     ^failed: 0
     loop item in items {
-        bytes: jet_cli_perf_member_number(item, "bytes") ?? 0
+        bytes: shared5.perf_member_number(item, "bytes") ?? 0
         if {
-            (jet_cli_perf_member_text(item, "operation") ?? "") == "write" -> written += bytes
+            (shared5.perf_member_text(item, "operation") ?? "") == "write" -> written += bytes
             else -> read += bytes
         }
-        if jet_cli_perf_member_integer(item, "error") != None { failed += 1 }
+        if shared5.perf_member_integer(item, "error") != None { failed += 1 }
     }
-    Val("io count={items.len()} read_bytes={read} write_bytes={written} errors={failed} · {jet_cli_perf_member_symbol(items[0]) ?? "?"}")
+    Val("io count={items.len()} read_bytes={read} write_bytes={written} errors={failed} · {shared5.perf_member_symbol(items[0]) ?? "?"}")
 }
 
-jet_cli_perf_native_summary: fn(trace: CanonicalJSON) -> String? {
-    items: jet_cli_perf_rows(trace, "native") !! return None
+perf_native_summary: fn(trace: canonical_json.CanonicalJSON) -> String? {
+    items: shared5.perf_rows(trace, "native") !! return None
     if items.len() == 0 { return None }
     first: items[0]
-    status: jet_cli_perf_member_text(first, "status") ?? return None
-    target: jet_cli_perf_member_text(first, "target") ?? return None
-    symbol: jet_cli_perf_member_symbol(first) ?? "?"
-    if status == "captured" {
-        duration: jet_cli_perf_member_integer(first, "duration_ns") ?? return None
-        observed: jet_cli_perf_member_integer(first, "observed_at_ns") ?? return None
-        task: jet_cli_perf_member_integer(first, "task_id") ?? return None
-        return Val("native process_cpu={duration}ns observed_at={observed}ns target={target} task={task} · {symbol}")
-    }
-    if status == "unavailable" {
-        reason: jet_cli_perf_member_text(first, "reason") ?? return None
-        return Val("native unavailable target={target} reason={reason} · {symbol}")
+    status: shared5.perf_member_text(first, "status") ?? return None
+    target: shared5.perf_member_text(first, "target") ?? return None
+    symbol: shared5.perf_member_symbol(first) ?? "?"
+    if status == {
+        "captured" -> {
+            duration: shared5.perf_member_integer(first, "duration_ns") ?? return None
+            observed: shared5.perf_member_integer(first, "observed_at_ns") ?? return None
+            task: shared5.perf_member_integer(first, "task_id") ?? return None
+            return Val("native process_cpu={duration}ns observed_at={observed}ns target={target} task={task} · {symbol}")
+        }
+        "unavailable" -> {
+            reason: shared5.perf_member_text(first, "reason") ?? return None
+            return Val("native unavailable target={target} reason={reason} · {symbol}")
+        }
+        else -> {}
     }
     None
 }
 
 // The task spans (`task_observed` rows): their state, or how many, how many
 // have a parent, and the window they cover.
-jet_cli_perf_span_summary: fn(trace: CanonicalJSON) -> String? {
-    items: jet_cli_perf_rows(trace, "spans") !! return None
+perf_span_summary: fn(trace: canonical_json.CanonicalJSON) -> String? {
+    items: shared5.perf_rows(trace, "spans") !! return None
     ^first: -1
     loop (index, item) in items {
-        if (jet_cli_perf_member_text(item, "kind") ?? "") == "task_observed" {
+        if (shared5.perf_member_text(item, "kind") ?? "") == "task_observed" {
             first = index
             break
         }
     }
     if first < 0 { return None }
-    status: jet_cli_perf_member_text(items[first], "status") ?? return None
-    symbol: jet_cli_perf_member_symbol(items[first]) ?? "?"
+    status: shared5.perf_member_text(items[first], "status") ?? return None
+    symbol: shared5.perf_member_symbol(items[first]) ?? "?"
     if status == "unavailable" {
-        reason: jet_cli_perf_member_text(items[first], "reason") ?? return None
+        reason: shared5.perf_member_text(items[first], "reason") ?? return None
         return Val("spans unavailable reason={reason} · {symbol}")
     }
     if status != "captured" { return None }
@@ -1352,12 +1285,12 @@ jet_cli_perf_span_summary: fn(trace: CanonicalJSON) -> String? {
     ^end: 0
     ^children: 0
     loop item in items {
-        if (jet_cli_perf_member_text(item, "kind") ?? "") != "task_observed" { skip }
-        item_start: jet_cli_perf_member_number(item, "start_ns") ?? return None
-        item_end: jet_cli_perf_member_number(item, "end_ns") ?? return None
+        if (shared5.perf_member_text(item, "kind") ?? "") != "task_observed" { skip }
+        item_start: shared5.perf_member_number(item, "start_ns") ?? return None
+        item_end: shared5.perf_member_number(item, "end_ns") ?? return None
         if count == 0 || item_start < start { start = item_start }
         if item_end > end { end = item_end }
-        if !jet_cli_perf_member_is_null(item, "parent_task_id") { children += 1 }
+        if !perf_member_is_null(item, "parent_task_id") { children += 1 }
         count += 1
     }
     Val("spans count={count} children={children} window={start}..{end}ns · {symbol}")
@@ -1365,19 +1298,19 @@ jet_cli_perf_span_summary: fn(trace: CanonicalJSON) -> String? {
 
 // The closed core.log spans (`log_span` rows): how many, the window they
 // cover, and the first to close.
-jet_cli_perf_log_span_summary: fn(trace: CanonicalJSON) -> String? {
-    items: jet_cli_perf_rows(trace, "spans") !! return None
+perf_log_span_summary: fn(trace: canonical_json.CanonicalJSON) -> String? {
+    items: shared5.perf_rows(trace, "spans") !! return None
     ^count: 0
     ^start: 0
     ^end: 0
     ^symbol: "?"
     loop item in items {
-        if (jet_cli_perf_member_text(item, "kind") ?? "") != "log_span" { skip }
-        item_start: jet_cli_perf_member_number(item, "start_ns") ?? return None
-        item_end: jet_cli_perf_member_number(item, "end_ns") ?? return None
+        if (shared5.perf_member_text(item, "kind") ?? "") != "log_span" { skip }
+        item_start: shared5.perf_member_number(item, "start_ns") ?? return None
+        item_end: shared5.perf_member_number(item, "end_ns") ?? return None
         if count == 0 {
             start = item_start
-            symbol = jet_cli_perf_member_symbol(item) ?? "?"
+            symbol = shared5.perf_member_symbol(item) ?? "?"
         }
         if item_start < start { start = item_start }
         if item_end > end { end = item_end }
@@ -1398,35 +1331,35 @@ jet_cli_perf_log_span_summary: fn(trace: CanonicalJSON) -> String? {
 // and longest interval; and each plot with how many values and its last.
 // The section counts every one the spans file kept, the spans past the
 // trace's row limit too.
-jet_cli_perf_zone_lines: fn(trace: CanonicalJSON) -> [String] {
+perf_zone_lines: fn(trace: canonical_json.CanonicalJSON) -> [String] {
     ^lines: [String]{}
-    items: jet_cli_perf_rows(trace, "receipt_sections") !! return lines
+    items: shared5.perf_rows(trace, "receipt_sections") !! return lines
     loop item in items {
-        section: trace_receipt_section_from_json(item) !! skip
+        section: carriers.trace_receipt_section_from_json(item) !! skip
         if section.name != "zones" { skip }
-        fields: jettrace_object_view(section.value, "receipt zones") !! skip
-        source: jet_cli_perf_field_text(fields, "source") ?? ""
-        if jet_cli_perf_member_text(section.value, "refused") == .Val(reason) {
+        fields: validate.jettrace_object_view(section.value, "receipt zones") !! skip
+        source: shared5.perf_field_text(fields, "source") ?? ""
+        if shared5.perf_member_text(section.value, "refused") == .Val(reason) {
             lines.push("zones off: {reason}")
         }
-        if jet_cli_perf_member_text(section.value, "cut") == .Val(reason) {
-            lines.push("spans cut: {reason}{jet_cli_perf_dropped_label(section.value)}")
+        if shared5.perf_member_text(section.value, "cut") == .Val(reason) {
+            lines.push("spans cut: {reason}{perf_dropped_label(section.value)}")
         }
-        if jet_cli_perf_key(fields, "zones") == .Val(zones_at) {
-            if jettrace_array(fields[zones_at].value, "receipt zones.zones") == .Ok(zones) {
+        if shared5.perf_key(fields, "zones") == .Val(zones_at) {
+            if shared5_mod.jettrace_array(fields[zones_at].value, "receipt zones.zones") == .Ok(zones) {
                 loop zone in zones {
-                    name: jet_cli_perf_member_text(zone, "name") ?? ""
-                    count: jet_cli_perf_member_number(zone, "count") ?? 0
-                    samples: jet_cli_perf_member_number(zone, "samples") ?? 0
-                    total: jet_cli_perf_member_number(zone, "total_ns") ?? 0
-                    longest: jet_cli_perf_member_number(zone, "longest_ns") ?? 0
+                    name: shared5.perf_member_text(zone, "name") ?? ""
+                    count: shared5.perf_member_number(zone, "count") ?? 0
+                    samples: shared5.perf_member_number(zone, "samples") ?? 0
+                    total: shared5.perf_member_number(zone, "total_ns") ?? 0
+                    longest: shared5.perf_member_number(zone, "longest_ns") ?? 0
                     ^hot: ""
-                    zone_fields: jettrace_object_view(zone, "receipt zones.zones") !! skip
-                    if jet_cli_perf_key(zone_fields, "lines") == .Val(lines_at) {
-                        if jettrace_array(zone_fields[lines_at].value, "receipt zones.zones.lines") == .Ok(held) {
+                    zone_fields: validate.jettrace_object_view(zone, "receipt zones.zones") !! skip
+                    if shared5.perf_key(zone_fields, "lines") == .Val(lines_at) {
+                        if shared5_mod.jettrace_array(zone_fields[lines_at].value, "receipt zones.zones.lines") == .Ok(held) {
                             loop row in held {
-                                line: jet_cli_perf_member_number(row, "line") ?? skip
-                                hot = "{hot} · {source}:{line} {jet_cli_perf_member_number(row, "samples") ?? 0}"
+                                line: shared5.perf_member_number(row, "line") ?? skip
+                                hot = "{hot} · {source}:{line} {shared5.perf_member_number(row, "samples") ?? 0}"
                             }
                         }
                     }
@@ -1434,22 +1367,22 @@ jet_cli_perf_zone_lines: fn(trace: CanonicalJSON) -> [String] {
                 }
             }
         }
-        if jet_cli_perf_key(fields, "frames") == .Val(frames_at) {
+        if shared5.perf_key(fields, "frames") == .Val(frames_at) {
             frames: fields[frames_at].value
-            count: jet_cli_perf_member_number(frames, "count") ?? 0
+            count: shared5.perf_member_number(frames, "count") ?? 0
             if count > 1 {
-                mean: jet_cli_perf_member_number(frames, "mean_ns") ?? 0
-                widest: jet_cli_perf_member_number(frames, "longest_ns") ?? 0
+                mean: shared5.perf_member_number(frames, "mean_ns") ?? 0
+                widest: shared5.perf_member_number(frames, "longest_ns") ?? 0
                 lines.push("frames count={count} mean={mean}ns longest={widest}ns")
             }
             if count == 1 { lines.push("frames count=1") }
         }
-        if jet_cli_perf_key(fields, "plots") == .Val(plots_at) {
-            if jettrace_array(fields[plots_at].value, "receipt zones.plots") == .Ok(plots) {
+        if shared5.perf_key(fields, "plots") == .Val(plots_at) {
+            if shared5_mod.jettrace_array(fields[plots_at].value, "receipt zones.plots") == .Ok(plots) {
                 loop plot in plots {
-                    name: jet_cli_perf_member_text(plot, "name") ?? ""
-                    count: jet_cli_perf_member_number(plot, "count") ?? 0
-                    last: jet_cli_perf_member_text(plot, "last") ?? ""
+                    name: shared5.perf_member_text(plot, "name") ?? ""
+                    count: shared5.perf_member_number(plot, "count") ?? 0
+                    last: shared5.perf_member_text(plot, "last") ?? ""
                     lines.push("plot {name} count={count} last={last}")
                 }
             }
@@ -1462,14 +1395,14 @@ jet_cli_perf_zone_lines: fn(trace: CanonicalJSON) -> [String] {
 // `dropped` member of the zones section `section`
 // (jet_cli_perf_zones_section): `: 1534080 zones, 2 frame marks`, each
 // kind that lost any; empty when it lost none or the run gave no counts.
-jet_cli_perf_dropped_label: fn(section: CanonicalJSON) -> String {
-    fields: jettrace_object_view(section, "receipt zones") !! return ""
-    at: jet_cli_perf_key(fields, "dropped") ?? return ""
+perf_dropped_label: fn(section: canonical_json.CanonicalJSON) -> String {
+    fields: validate.jettrace_object_view(section, "receipt zones") !! return ""
+    at: shared5.perf_key(fields, "dropped") ?? return ""
     keys: [String]{"zones", "log_spans", "frames", "plots"}
     nouns: [String]{"zones", "log spans", "frame marks", "plotted values"}
     ^label: ""
     loop index in 0..<keys.len() {
-        count: jet_cli_perf_member_number(fields[at].value, keys[index]) ?? 0
+        count: shared5.perf_member_number(fields[at].value, keys[index]) ?? 0
         if count == 0 { skip }
         glue: if label == "" { ": " } else { ", " }
         label = "{label}{glue}{count} {nouns[index]}"
@@ -1477,130 +1410,45 @@ jet_cli_perf_dropped_label: fn(section: CanonicalJSON) -> String {
     label
 }
 
-// One zone name's closed zones (jet_cli_perf_zones_section): with the
-// CPU-time samples their tasks took inside them, and those samples by the
-// line of the checked source they were on.
-JetCLIPerfZoneTotal: struct {
-    name: String,
-    count: Int,
-    total: Int,
-    longest: Int,
-    samples: Int,
-    lines: [Int:Int],
-}
-
-// One plot's values (jet_cli_perf_zones_section): how many, and its last.
-JetCLIPerfPlotTotal: struct {
-    name: String,
-    count: Int,
-    last: String,
-}
-
 // The tasks' waits (`task_wait` rows): how many, and the longest
 // (jet_cli_perf_wait_text).
-jet_cli_perf_wait_summary: fn(trace: CanonicalJSON) -> String? {
-    items: jet_cli_perf_rows(trace, "spans") !! return None
+perf_wait_summary: fn(trace: canonical_json.CanonicalJSON) -> String? {
+    items: shared5.perf_rows(trace, "spans") !! return None
     ^count: 0
     ^longest: -1
     ^text: ""
     loop item in items {
-        if (jet_cli_perf_member_text(item, "kind") ?? "") != "task_wait" { skip }
+        if (shared5.perf_member_text(item, "kind") ?? "") != "task_wait" { skip }
         count += 1
-        start: jet_cli_perf_member_number(item, "start_ns") ?? skip
-        end: jet_cli_perf_member_number(item, "end_ns") ?? skip
+        start: shared5.perf_member_number(item, "start_ns") ?? skip
+        end: shared5.perf_member_number(item, "end_ns") ?? skip
         if end - start <= longest { skip }
         longest = end - start
-        text = jet_cli_perf_wait_text(item)
+        text = shared5.perf_wait_text(item)
     }
     if count == 0 { return None }
     if longest < 0 { return Val("waits count={count}") }
     Val("waits count={count} · longest {longest}ns: {text}")
 }
 
-// A wait row `item` in words: its task, its name and line, what it waited
-// for and what ended it: `task 1 in task join at main.jet:5 for task 2
-// spawned at main.jet:4, woken by task 2 at main.jet:11`. A channel's wait
-// waits for `channel 3`, a socket's `on socket 127.0.0.1:4000 with peer
-// 127.0.0.1:51000` (as either address is known); a wake outside every task
-// is `the runtime`'s, a socket's peer outside the program is `its peer`,
-// and a wait no wake ended ended at `its timeout`.
-jet_cli_perf_wait_text: fn(item: CanonicalJSON) -> String {
-    path: jet_cli_perf_member_symbol_text(item, "path") ?? "?"
-    ^text: "task {jet_cli_perf_member_integer(item, "task_id") ?? "?"} in {jet_cli_perf_member_symbol_text(item, "name") ?? "wait"}"
-    stack: jet_cli_perf_row_stack(item, "wait_stack")
-    if stack.len() > 0 { text = "{text} at {path}:{stack[0].line}" }
-    if jet_cli_perf_member_integer(item, "awaited_task_id") == .Val(awaited) {
-        text = "{text} for task {awaited}"
-        if jet_cli_perf_member_integer(item, "spawn_line") == .Val(line) {
-            text = "{text} spawned at {path}:{line}"
-        }
-    }
-    if jet_cli_perf_member_integer(item, "channel_id") == .Val(channel) {
-        text = "{text} for channel {channel}"
-    }
-    if jet_cli_perf_member_text(item, "local_address") == .Val(local) {
-        text = "{text} on socket {local}"
-    }
-    if jet_cli_perf_member_text(item, "peer_address") == .Val(peer) {
-        text = "{text} with peer {peer}"
-    }
-    waker: jet_cli_perf_member_text(item, "waker") ?? ""
-    if waker == "runtime" { return "{text}, woken by the runtime" }
-    if waker == "peer" { return "{text}, woken by its peer" }
-    if waker != "task" { return "{text}, woken by its timeout" }
-    text = "{text}, woken by task {jet_cli_perf_member_integer(item, "waker_task_id") ?? "?"}"
-    if jet_cli_perf_member_integer(item, "waker_line") == .Val(line) {
-        text = "{text} at {path}:{line}"
-    }
-    text
-}
-
-// An I/O row `item` in words: its task, what it moved to or from what, and
-// its line: `task 1 wrote 5 bytes to file notes.txt at main.jet:6`, `task 2
-// read 4 bytes from peer 127.0.0.1:4000 at main.jet:14`; a refused one
-// `task 1 read from file gone.txt at main.jet:9 failed: errno 2`.
-jet_cli_perf_io_text: fn(item: CanonicalJSON) -> String {
-    path: jet_cli_perf_member_symbol_text(item, "path") ?? "?"
-    who: if jet_cli_perf_member_integer(item, "task_id") == .Val(task) { "task {task} " } else { "" }
-    writing: (jet_cli_perf_member_text(item, "operation") ?? "") == "write"
-    place: if (jet_cli_perf_member_text(item, "kind") ?? "") == "network" { "peer" } else { "file" }
-    target: "{place} {jet_cli_perf_member_text(item, "target") ?? "?"}"
-    stack: jet_cli_perf_row_stack(item, "stack")
-    at: if stack.len() > 0 { " at {path}:{stack[0].line}" } else { "" }
-    if jet_cli_perf_member_integer(item, "error") == .Val(error) {
-        return if writing { "{who}wrote to {target}{at} failed: errno {error}" } else { "{who}read from {target}{at} failed: errno {error}" }
-    }
-    bytes: jet_cli_perf_member_integer(item, "bytes") ?? "?"
-    if writing { "{who}wrote {bytes} bytes to {target}{at}" } else { "{who}read {bytes} bytes from {target}{at}" }
-}
-
 // A frame of a row's stack (`wait_stack`, an I/O row's `stack`): its
 // function and line.
-JetCLIPerfStackFrame: struct {
+PerfStackFrame: struct {
     name: String,
     line: String,
 }
 
 // The frames of row `item`'s stack `key`, innermost first.
-jet_cli_perf_row_stack: fn(item: CanonicalJSON, key: String) -> [JetCLIPerfStackFrame] {
-    fields: jettrace_object_view(item, "jettrace row") !! return [JetCLIPerfStackFrame]{}
-    at: jet_cli_perf_key(fields, key) ?? return [JetCLIPerfStackFrame]{}
-    frames: jettrace_array(fields[at].value, key) !! return [JetCLIPerfStackFrame]{}
-    [loop frame in frames { JetCLIPerfStackFrame{name: jet_cli_perf_member_text(frame, "name") ?? "?", line: jet_cli_perf_member_integer(frame, "line") ?? "?"} }]
-}
-
-// A wait row `item`'s stack in words, outermost frame first: `run
-// main.jet:5 > nap main.jet:10`; empty for none.
-jet_cli_perf_wait_stack_text: fn(item: CanonicalJSON) -> String {
-    path: jet_cli_perf_member_symbol_text(item, "path") ?? "?"
-    frames: jet_cli_perf_row_stack(item, "wait_stack")
-    parts: [loop index in 0..<frames.len() { "{frames[frames.len() - 1 - index].name} {path}:{frames[frames.len() - 1 - index].line}" }]
-    parts.join(" > ")
+perf_row_stack: fn(item: canonical_json.CanonicalJSON, key: String) -> [PerfStackFrame] {
+    fields: validate.jettrace_object_view(item, "jettrace row") !! return [PerfStackFrame]{}
+    at: shared5.perf_key(fields, key) ?? return [PerfStackFrame]{}
+    frames: shared5_mod.jettrace_array(fields[at].value, key) !! return [PerfStackFrame]{}
+    [loop frame in frames { PerfStackFrame{name: shared5.perf_member_text(frame, "name") ?? "?", line: shared5.perf_member_integer(frame, "line") ?? "?"} }]
 }
 
 // One stack's off-CPU time: its text, the time its waits took and how many
 // there were.
-JetCLIPerfOffCPU: struct {
+PerfOffCPU: struct {
     stack: String,
     ns: Int,
     waits: Int,
@@ -1610,27 +1458,27 @@ JetCLIPerfOffCPU: struct {
 // their stack, outermost frame first, and the wait it blocked in: `run
 // main.jet:5 > pause main.jet:12 > nap main.jet:10 > time sleep`. The
 // longest first; at most 16 stacks.
-jet_cli_perf_off_cpu_lines: fn(trace: CanonicalJSON) -> [String] {
-    items: jet_cli_perf_rows(trace, "spans") !! return [String]{}
-    ^found: [JetCLIPerfOffCPU]{}
+perf_off_cpu_lines: fn(trace: canonical_json.CanonicalJSON) -> [String] {
+    items: shared5.perf_rows(trace, "spans") !! return [String]{}
+    ^found: [PerfOffCPU]{}
     ^places: [String:Int]{}
     loop item in items {
-        if (jet_cli_perf_member_text(item, "kind") ?? "") != "task_wait" { skip }
-        start: jet_cli_perf_member_number(item, "start_ns") ?? skip
-        end: jet_cli_perf_member_number(item, "end_ns") ?? skip
-        held: jet_cli_perf_wait_stack_text(item)
-        name: jet_cli_perf_member_symbol_text(item, "name") ?? "wait"
+        if (shared5.perf_member_text(item, "kind") ?? "") != "task_wait" { skip }
+        start: shared5.perf_member_number(item, "start_ns") ?? skip
+        end: shared5.perf_member_number(item, "end_ns") ?? skip
+        held: shared5.perf_wait_stack_text(item)
+        name: perf_member_symbol_text(item, "name") ?? "wait"
         stack: if held.len() == 0 { name } else { "{held} > {name}" }
         if !places.has_key(stack) {
             places[stack] = found.len()
             // copy: the map keys the stack; its row owns its own.
-            found.push(JetCLIPerfOffCPU{stack: stack.copy(), ns: 0, waits: 0})
+            found.push(PerfOffCPU{stack: stack.copy(), ns: 0, waits: 0})
         }
         found[places[stack]].ns += end - start
         found[places[stack]].waits += 1
     }
     if found.len() == 0 { return [String]{} }
-    found.sort_by(fn(left: JetCLIPerfOffCPU, right: JetCLIPerfOffCPU) { (right.ns <=> left.ns).then(left.stack <=> right.stack) })
+    found.sort_by(fn(left: PerfOffCPU, right: PerfOffCPU) { (right.ns <=> left.ns).then(left.stack <=> right.stack) })
     ^lines: [String]{"off-cpu by stack: the time tasks spent waiting, by the stack each wait blocked on, the longest first"}
     shown: if found.len() > 16 { 16 } else { found.len() }
     loop index in 0..<shown {
@@ -1648,25 +1496,25 @@ jet_cli_perf_off_cpu_lines: fn(trace: CanonicalJSON) -> [String] {
 // main.jet:4 run` (jet_cli_perf_sites_text). The main thread's stack is
 // its limit, `stack=unlimited` with none; ` running at exit` marks a thread
 // the exit found running, its times measured then.
-jet_cli_perf_thread_lines: fn(trace: CanonicalJSON) -> [String] {
+perf_thread_lines: fn(trace: canonical_json.CanonicalJSON) -> [String] {
     ^lines: [String]{}
-    items: jet_cli_perf_rows(trace, "receipt_sections") !! return lines
+    items: shared5.perf_rows(trace, "receipt_sections") !! return lines
     loop item in items {
-        section: trace_receipt_section_from_json(item) !! skip
+        section: carriers.trace_receipt_section_from_json(item) !! skip
         if section.name != "threads" { skip }
-        fields: jettrace_object_view(section.value, "receipt threads") !! skip
-        at: jet_cli_perf_key(fields, "threads") ?? skip
-        rows: jettrace_array(fields[at].value, "receipt threads.threads") !! skip
-        claimed: jet_cli_perf_field_integer(fields, "claimed") ?? "0"
+        fields: validate.jettrace_object_view(section.value, "receipt threads") !! skip
+        at: shared5.perf_key(fields, "threads") ?? skip
+        rows: shared5_mod.jettrace_array(fields[at].value, "receipt threads.threads") !! skip
+        claimed: shared5.perf_field_integer(fields, "claimed") ?? "0"
         lines.push("threads count={rows.len()} claimed={claimed}")
         loop row in rows {
-            tid: jet_cli_perf_member_integer(row, "tid") ?? "?"
-            name: jet_cli_perf_member_text(row, "name") ?? "?"
-            stack: jet_cli_perf_member_integer(row, "stack_bytes") ?? "unlimited"
-            cpu: jet_cli_perf_member_integer(row, "cpu_ns") ?? "0"
-            off: jet_cli_perf_member_integer(row, "off_cpu_ns") ?? "0"
-            state: if (jet_cli_perf_member_text(row, "state") ?? "") == "running" { " running at exit" } else { "" }
-            spawn: if jet_cli_perf_sites_text(row, "spawned_at") == .Val(text) { " · spawned at {text}" } else { "" }
+            tid: shared5.perf_member_integer(row, "tid") ?? "?"
+            name: shared5.perf_member_text(row, "name") ?? "?"
+            stack: shared5.perf_member_integer(row, "stack_bytes") ?? "unlimited"
+            cpu: shared5.perf_member_integer(row, "cpu_ns") ?? "0"
+            off: shared5.perf_member_integer(row, "off_cpu_ns") ?? "0"
+            state: if (shared5.perf_member_text(row, "state") ?? "") == "running" { " running at exit" } else { "" }
+            spawn: if perf_sites_text(row, "spawned_at") == .Val(text) { " · spawned at {text}" } else { "" }
             lines.push("  thread {tid} {name} stack={stack} cpu_ns={cpu} off_cpu_ns={off}{state}{spawn}")
         }
     }
@@ -1675,7 +1523,7 @@ jet_cli_perf_thread_lines: fn(trace: CanonicalJSON) -> [String] {
 
 // The host calls of one name from one calling site, summed
 // (jet_cli_perf_syscall_lines).
-JetCLIPerfSyscallSum: struct {
+PerfSyscallSum: struct {
     name: String,
     caller: String,
     count: Int,
@@ -1690,27 +1538,27 @@ JetCLIPerfSyscallSum: struct {
 // run` (jet_cli_perf_sites_text). A call that never returned,
 // as a successful execve, counts with no time. A traced command's section,
 // which has a `status`, shows each call (jet_cli_perf_traced_lines).
-jet_cli_perf_syscall_lines: fn(trace: CanonicalJSON) -> [String] {
+perf_syscall_lines: fn(trace: canonical_json.CanonicalJSON) -> [String] {
     ^lines: [String]{}
-    items: jet_cli_perf_rows(trace, "receipt_sections") !! return lines
+    items: shared5.perf_rows(trace, "receipt_sections") !! return lines
     loop item in items {
-        section: trace_receipt_section_from_json(item) !! skip
+        section: carriers.trace_receipt_section_from_json(item) !! skip
         if section.name != "syscalls" { skip }
-        fields: jettrace_object_view(section.value, "receipt syscalls") !! skip
-        if jet_cli_perf_key(fields, "status") != None {
-            loop line in jet_cli_perf_traced_lines(section.value) { lines.push(line) }
+        fields: validate.jettrace_object_view(section.value, "receipt syscalls") !! skip
+        if shared5.perf_key(fields, "status") != None {
+            loop line in shared5.perf_traced_lines(section.value) { lines.push(line) }
             skip
         }
-        at: jet_cli_perf_key(fields, "syscalls") ?? skip
-        rows: jettrace_array(fields[at].value, "receipt syscalls.syscalls") !! skip
-        ^found: [JetCLIPerfSyscallSum]{}
+        at: shared5.perf_key(fields, "syscalls") ?? skip
+        rows: shared5_mod.jettrace_array(fields[at].value, "receipt syscalls.syscalls") !! skip
+        ^found: [PerfSyscallSum]{}
         ^calls: 0
         ^time: 0
         loop row in rows {
-            count: jet_cli_perf_member_number(row, "count") ?? skip
-            ns: jet_cli_perf_member_number(row, "time_ns") ?? 0
-            name: jet_cli_perf_member_text(row, "name") ?? "?"
-            caller: jet_cli_perf_sites_text(row, "stack") ?? "unknown"
+            count: shared5.perf_member_number(row, "count") ?? skip
+            ns: shared5.perf_member_number(row, "time_ns") ?? 0
+            name: shared5.perf_member_text(row, "name") ?? "?"
+            caller: perf_sites_text(row, "stack") ?? "unknown"
             calls += count
             time += ns
             ^place: -1
@@ -1722,15 +1570,15 @@ jet_cli_perf_syscall_lines: fn(trace: CanonicalJSON) -> [String] {
             }
             if place < 0 {
                 place = found.len()
-                found.push(JetCLIPerfSyscallSum{name: name, caller: caller, count: 0, ns: 0})
+                found.push(PerfSyscallSum{name: name, caller: caller, count: 0, ns: 0})
             }
             found[place].count += count
             found[place].ns += ns
         }
-        lost: jet_cli_perf_field_integer(fields, "lost") ?? "0"
+        lost: shared5.perf_field_integer(fields, "lost") ?? "0"
         dropped: if lost == "0" { "" } else { " lost={lost}" }
         lines.push("syscalls calls={calls} time_ns={time}{dropped}")
-        found.sort_by(fn(left: JetCLIPerfSyscallSum, right: JetCLIPerfSyscallSum) { (right.ns <=> left.ns).then(left.name <=> right.name).then(left.caller <=> right.caller) })
+        found.sort_by(fn(left: PerfSyscallSum, right: PerfSyscallSum) { (right.ns <=> left.ns).then(left.name <=> right.name).then(left.caller <=> right.caller) })
         shown: if found.len() > 32 { 32 } else { found.len() }
         loop index in 0..<shown {
             row: found[index]
@@ -1746,18 +1594,18 @@ jet_cli_perf_syscall_lines: fn(trace: CanonicalJSON) -> [String] {
 // `<file>:<line> <function>`, for an inlined function's line from another
 // file `<function> line <line>`, and for the runtime's own code, which has
 // no line, its symbol alone. None with no sites.
-jet_cli_perf_sites_text: fn(row: CanonicalJSON, key: String) -> String? {
-    fields: jettrace_object_view(row, "receipt row") !! return None
-    at: jet_cli_perf_key(fields, key) ?? return None
-    sites: jettrace_array(fields[at].value, "receipt row.{key}") !! return None
+perf_sites_text: fn(row: canonical_json.CanonicalJSON, key: String) -> String? {
+    fields: validate.jettrace_object_view(row, "receipt row") !! return None
+    at: shared5.perf_key(fields, key) ?? return None
+    sites: shared5_mod.jettrace_array(fields[at].value, "receipt row.{key}") !! return None
     if sites.len() == 0 { return None }
-    ^text: jet_cli_perf_call_site_text(sites[0])
+    ^text: perf_call_site_text(sites[0])
     loop index in 0..<sites.len() {
-        site: jettrace_object_view(sites[index], "receipt site") !! skip
-        own_at: jet_cli_perf_key(site, "own") ?? skip
+        site: validate.jettrace_object_view(sites[index], "receipt site") !! skip
+        own_at: shared5.perf_key(site, "own") ?? skip
         if site[own_at].value == .Bool(own) {
             if own {
-                if index > 0 { text = "{text} from {jet_cli_perf_call_site_text(sites[index])}" }
+                if index > 0 { text = "{text} from {perf_call_site_text(sites[index])}" }
                 break
             }
         }
@@ -1766,32 +1614,27 @@ jet_cli_perf_sites_text: fn(row: CanonicalJSON, key: String) -> String? {
 }
 
 // One site of jet_cli_perf_sites_text, its file by its last component.
-jet_cli_perf_call_site_text: fn(site: CanonicalJSON) -> String {
-    name: jet_cli_perf_member_text(site, "function") ?? "?"
-    line: jet_cli_perf_member_integer(site, "line") ?? "?"
+perf_call_site_text: fn(site: canonical_json.CanonicalJSON) -> String {
+    name: shared5.perf_member_text(site, "function") ?? "?"
+    line: shared5.perf_member_integer(site, "line") ?? "?"
     if line == "0" { return name }
-    file: jet_cli_perf_member_text(site, "file") ?? return "{name} line {line}"
+    file: shared5.perf_member_text(site, "file") ?? return "{name} line {line}"
     "{cli_files.basename(file)}:{line} {name}"
 }
 
 // The text `key` of a row `item`'s symbol: its `path` or `name`.
-jet_cli_perf_member_symbol_text: fn(item: CanonicalJSON, key: String) -> String? {
-    fields: jettrace_object_view(item, "jettrace row") !! return None
-    at: jet_cli_perf_key(fields, "symbol") ?? return None
-    symbol: jettrace_object_view(fields[at].value, "symbol") !! return None
-    jet_cli_perf_field_text(symbol, key)
+perf_member_symbol_text: fn(item: canonical_json.CanonicalJSON, key: String) -> String? {
+    fields: validate.jettrace_object_view(item, "jettrace row") !! return None
+    at: shared5.perf_key(fields, "symbol") ?? return None
+    symbol: validate.jettrace_object_view(fields[at].value, "symbol") !! return None
+    shared5.perf_field_text(symbol, key)
 }
 
 // Whether the object `value` has `key` set to null.
-jet_cli_perf_member_is_null: fn(value: CanonicalJSON, key: String) -> Bool {
-    fields: jettrace_object_view(value, "jettrace row") !! return false
-    at: jet_cli_perf_key(fields, key) ?? return false
+perf_member_is_null: fn(value: canonical_json.CanonicalJSON, key: String) -> Bool {
+    fields: validate.jettrace_object_view(value, "jettrace row") !! return false
+    at: shared5.perf_key(fields, key) ?? return false
     fields[at].value == .Null
-}
-
-// Whether the trace holds any typed evidence a summary reads.
-jet_cli_perf_has_evidence: fn(trace: CanonicalJSON) -> Bool {
-    jet_cli_perf_first_sample(trace) != None || jet_cli_perf_profile_summary(trace) != None || jet_cli_perf_allocation_summary(trace) != None || jet_cli_perf_browser_summary(trace) != None || jet_cli_perf_task_summary(trace) != None || jet_cli_perf_lock_summary(trace) != None || jet_cli_perf_io_summary(trace) != None || jet_cli_perf_native_summary(trace) != None || jet_cli_perf_span_summary(trace) != None || jet_cli_perf_log_span_summary(trace) != None || jet_cli_perf_wait_summary(trace) != None || jet_cli_perf_game_lines(trace).len() > 0
 }
 
 // A core.game run's frames and draw events: `game frames=… draw_events=…
@@ -1799,27 +1642,27 @@ jet_cli_perf_has_evidence: fn(trace: CanonicalJSON) -> Bool {
 // responsible function), then each callback function's draw events, the
 // most time first, at most 8: `game draw <name> <file>:<line> count=…
 // ns=…`.
-jet_cli_perf_game_lines: fn(trace: CanonicalJSON) -> [String] {
-    frames: jet_cli_perf_rows(trace, "game_frames") !! return [String]{}
+perf_game_lines: fn(trace: canonical_json.CanonicalJSON) -> [String] {
+    frames: shared5.perf_rows(trace, "game_frames") !! return [String]{}
     if frames.len() == 0 { return [String]{} }
     ^cpu: 0
     ^slowest: 0
     ^responsible: "none"
     ^scene: ""
     loop frame in frames {
-        ns: jet_cli_perf_member_number(frame, "cpu_ns") ?? skip
+        ns: shared5.perf_member_number(frame, "cpu_ns") ?? skip
         cpu += ns
-        if scene == "" { scene = jet_cli_perf_member_text(frame, "scene") ?? "" }
+        if scene == "" { scene = shared5.perf_member_text(frame, "scene") ?? "" }
         if ns < slowest { skip }
         slowest = ns
-        responsible = jet_cli_perf_game_function_label(frame, "responsible_function") ?? "none"
+        responsible = perf_game_function_label(frame, "responsible_function") ?? "none"
     }
-    draws: jet_cli_perf_rows(trace, "game_draw_events") !! return [String]{}
+    draws: shared5.perf_rows(trace, "game_draw_events") !! return [String]{}
     ^counts: [String:Int]{}
     ^totals: [String:Int]{}
     loop draw in draws {
-        label: jet_cli_perf_game_function_label(draw, "function") ?? skip
-        ns: jet_cli_perf_member_number(draw, "duration_ns") ?? 0
+        label: perf_game_function_label(draw, "function") ?? skip
+        ns: shared5.perf_member_number(draw, "duration_ns") ?? 0
         counts[label] = (counts.get(label) ?? 0) + 1
         totals[label] = (totals.get(label) ?? 0) + ns
     }
@@ -1833,49 +1676,39 @@ jet_cli_perf_game_lines: fn(trace: CanonicalJSON) -> [String] {
 }
 
 // `<name> <file>:<line>` of the function member `key` of a game row.
-jet_cli_perf_game_function_label: fn(row: CanonicalJSON, key: String) -> String? {
-    fields: jettrace_object_view(row, "jettrace row") !! return None
-    at: jet_cli_perf_key(fields, key) ?? return None
+perf_game_function_label: fn(row: canonical_json.CanonicalJSON, key: String) -> String? {
+    fields: validate.jettrace_object_view(row, "jettrace row") !! return None
+    at: shared5.perf_key(fields, key) ?? return None
     function: fields[at].value
-    name: jet_cli_perf_member_text(function, "name") ?? return None
-    source: jettrace_object_view(function, "jettrace function") !! return None
-    span: jet_cli_perf_key(source, "source") ?? return None
-    file: jet_cli_perf_member_text(source[span].value, "file") ?? return None
-    line: jet_cli_perf_member_integer(source[span].value, "start_line") ?? return None
+    name: shared5.perf_member_text(function, "name") ?? return None
+    source: validate.jettrace_object_view(function, "jettrace function") !! return None
+    span: shared5.perf_key(source, "source") ?? return None
+    file: shared5.perf_member_text(source[span].value, "file") ?? return None
+    line: shared5.perf_member_integer(source[span].value, "start_line") ?? return None
     Val("{name} {file}:{line}")
-}
-
-// A bar of `count` marks, 1 to 40 wide.
-jet_cli_perf_bar: fn(count: Int) -> String {
-    width: if {
-        count > 40 -> 40
-        count < 1 -> 1
-        else -> count
-    }
-    "#".repeat(width)
 }
 
 // `ascii_flame`: a run's first sample and profile rows, an outside
 // attach's call tree (jet_cli_perf_outside_flame) and a browser's samples.
-jet_cli_perf_flame: fn(trace: CanonicalJSON) -> [String] {
+perf_flame: fn(trace: canonical_json.CanonicalJSON) -> [String] {
     ^rows: [String]{}
-    if jet_cli_perf_first_sample(trace) == .Val(sample) {
-        rows.push("{sample.symbol} {sample.domain} {jet_cli_perf_bar(Int.parse(sample.ns) !! 1)}")
+    if perf_first_sample(trace) == .Val(sample) {
+        rows.push("{sample.symbol} {sample.domain} {shared5.perf_bar(Int.parse(sample.ns) !! 1)}")
     }
-    if jet_cli_perf_profile_rows(trace) == .Ok(items) {
-        ^profile: [JetCLIPerfProfileRow]{}
+    if perf_profile_rows(trace) == .Ok(items) {
+        ^profile: [PerfProfileRow]{}
         loop item in items {
-            if jet_cli_perf_profile_row(item) == .Val(row) { profile.push(row) }
+            if perf_profile_row(item) == .Val(row) { profile.push(row) }
         }
-        loop line in jet_cli_perf_flame_profile(profile, jet_cli_perf_sample_us(trace)) {
+        loop line in perf_flame_profile(profile, shared5.perf_sample_us(trace)) {
             rows.push(line)
         }
     }
-    if jet_cli_perf_outside_section(trace) == .Val(section) {
-        loop line in jet_cli_perf_outside_flame(section) { rows.push(line) }
+    if shared5.perf_outside_section(trace) == .Val(section) {
+        loop line in shared5.perf_outside_flame(section) { rows.push(line) }
     }
-    if jet_cli_perf_browser_summary(trace) == .Val(browser) {
-        rows.push("{browser.symbol} browser {jet_cli_perf_bar(browser.count)}")
+    if perf_browser_summary(trace) == .Val(browser) {
+        rows.push("{browser.symbol} browser {shared5.perf_bar(browser.count)}")
     }
     rows
 }
@@ -1884,7 +1717,7 @@ jet_cli_perf_flame: fn(trace: CanonicalJSON) -> [String] {
 // its clock and samples, and, for a row that is one source line, the line,
 // its inclusive samples, its allocations and its counters' events when it
 // has them (`events`, ` l1d_misses=…` for each).
-JetCLIPerfProfileRow: struct {
+PerfProfileRow: struct {
     symbol: String,
     clock: String,
     weight: Int,
@@ -1894,24 +1727,24 @@ JetCLIPerfProfileRow: struct {
     events: String,
 }
 
-jet_cli_perf_profile_row: fn(item: CanonicalJSON) -> JetCLIPerfProfileRow? {
-    symbol: jet_cli_perf_member_symbol(item) ?? return None
-    clock: jet_cli_perf_member_text(item, "clock") ?? return None
-    weight: jet_cli_perf_member_number(item, "sample_weight") ?? return None
+perf_profile_row: fn(item: canonical_json.CanonicalJSON) -> PerfProfileRow? {
+    symbol: shared5.perf_member_symbol(item) ?? return None
+    clock: shared5.perf_member_text(item, "clock") ?? return None
+    weight: shared5.perf_member_number(item, "sample_weight") ?? return None
     ^events: ""
-    loop counter in TRACE_COUNTERS {
-        if jet_cli_perf_member_number(item, trace_counter_key(counter)) == .Val(count) {
-            events = "{events} {trace_counter_name(counter)}={count}"
+    loop counter in shared5_mod.TRACE_COUNTERS {
+        if shared5.perf_member_number(item, shared5_mod.trace_counter_key(counter)) == .Val(count) {
+            events = "{events} {shared5_mod.trace_counter_name(counter)}={count}"
         }
     }
-    Val(JetCLIPerfProfileRow{symbol: symbol, clock: clock, weight: weight, line: jet_cli_perf_row_line(item), inclusive: jet_cli_perf_member_number(item, "inclusive_count"), allocations: jet_cli_perf_member_number(item, "allocation_count"), events: events})
+    Val(PerfProfileRow{symbol: symbol, clock: clock, weight: weight, line: perf_row_line(item), inclusive: shared5.perf_member_number(item, "inclusive_count"), allocations: shared5.perf_member_number(item, "allocation_count"), events: events})
 }
 
 // One function's profile rows on one clock: their samples, and those of
 // each row that is one source line, with its inclusive samples, its
 // allocations and its counters' events when the row has them (`events`,
 // ` l1d_misses=…` for each).
-JetCLIPerfFlameFunction: struct {
+PerfFlameFunction: struct {
     symbol: String,
     clock: String,
     weight: Int,
@@ -1923,8 +1756,8 @@ JetCLIPerfFlameFunction: struct {
 // its inclusive samples, its allocations and its counters' events when the
 // row has them. At most 8 functions and 3 lines each. A CPU-time sample
 // stands for `interval_us` of CPU time.
-jet_cli_perf_flame_profile: fn(rows: ^^[JetCLIPerfProfileRow], interval_us: Int?) -> [String] {
-    ^functions: [JetCLIPerfFlameFunction]{}
+perf_flame_profile: fn(rows: ^^[PerfProfileRow], interval_us: Int?) -> [String] {
+    ^functions: [PerfFlameFunction]{}
     loop row in rows.move() {
         ^found: -1
         loop (index, function) in functions {
@@ -1935,14 +1768,14 @@ jet_cli_perf_flame_profile: fn(rows: ^^[JetCLIPerfProfileRow], interval_us: Int?
         }
         if found < 0 {
             found = functions.len()
-            functions.push(JetCLIPerfFlameFunction{symbol: row.symbol, clock: row.clock, weight: 0, lines: [{line: Int, weight: Int, inclusive: Int?, allocations: Int?, events: String}]{}})
+            functions.push(PerfFlameFunction{symbol: row.symbol.copy(), clock: row.clock.copy(), weight: 0, lines: [{line: Int, weight: Int, inclusive: Int?, allocations: Int?, events: String}]{}})
         }
         functions[found].weight += row.weight
         if row.line == .Val(line) {
-            functions[found].lines.push({line: line, weight: row.weight, inclusive: row.inclusive, allocations: row.allocations, events: row.events})
+            functions[found].lines.push({line: line, weight: row.weight, inclusive: row.inclusive.copy(), allocations: row.allocations.copy(), events: row.events.copy()})
         }
     }
-    functions.sort_by(fn(left: JetCLIPerfFlameFunction, right: JetCLIPerfFlameFunction) { right.weight <=> left.weight })
+    functions.sort_by(fn(left: PerfFlameFunction, right: PerfFlameFunction) { right.weight <=> left.weight })
     ^out: [String]{}
     limit: if functions.len() > 8 { 8 } else { functions.len() }
     loop index in 0..<limit {
@@ -1953,14 +1786,14 @@ jet_cli_perf_flame_profile: fn(rows: ^^[JetCLIPerfProfileRow], interval_us: Int?
         weight: functions[index].weight
         share: if total > 0 { weight * 100 /% total } else { 0 }
         cpu: if functions[index].clock == "cpu" { interval_us.copy() } else { Int?{None} }
-        out.push("{functions[index].symbol} profile:{functions[index].clock} samples={weight}{jet_cli_perf_cpu_us(cpu, weight)} share={share}%")
+        out.push("{functions[index].symbol} profile:{functions[index].clock} samples={weight}{perf_cpu_us(cpu, weight)} share={share}%")
         functions[index].lines.sort_by(fn(left: {line: Int, weight: Int, inclusive: Int?, allocations: Int?, events: String}, right: {line: Int, weight: Int, inclusive: Int?, allocations: Int?, events: String}) { (right.weight <=> left.weight).then((right.inclusive ?? 0) <=> (left.inclusive ?? 0)).then((right.allocations ?? 0) <=> (left.allocations ?? 0)).then(left.line <=> right.line) })
         shown: if functions[index].lines.len() > 3 { 3 } else { functions[index].lines.len() }
         loop at in 0..<shown {
             row: functions[index].lines[at]
             inclusive: if row.inclusive == .Val(count) { " inclusive={count}" } else { "" }
             allocations: if row.allocations == .Val(count) { " allocations={count}" } else { "" }
-            out.push("  line {row.line} samples={row.weight}{jet_cli_perf_cpu_us(cpu, row.weight)}{inclusive}{allocations}{row.events}")
+            out.push("  line {row.line} samples={row.weight}{perf_cpu_us(cpu, row.weight)}{inclusive}{allocations}{row.events}")
         }
     }
     // The CPU-time samples by their rows' packages: the program's parts, as
@@ -1970,7 +1803,7 @@ jet_cli_perf_flame_profile: fn(rows: ^^[JetCLIPerfProfileRow], interval_us: Int?
     loop function in functions {
         if function.clock != "cpu" { skip }
         total += function.weight
-        dir: jet_cli_perf_symbol_package(function.symbol)
+        dir: shared5.perf_symbol_package(function.symbol)
         found: loop (index, part) in parts {
             if part.dir == dir {
                 break index
@@ -1980,8 +1813,480 @@ jet_cli_perf_flame_profile: fn(rows: ^^[JetCLIPerfProfileRow], interval_us: Int?
             parts.push({dir: dir, weight: function.weight})
         }
     }
-    loop line in jet_cli_perf_package_lines(parts, total, interval_us) { out.push(line) }
+    loop line in shared5.perf_package_lines(parts, total, interval_us) { out.push(line) }
     out
+}
+
+// ` cpu_us=…`, the CPU time `samples` CPU-time samples stand for, one per
+// `interval_us` microseconds; "" off the CPU clock or where the trace says
+// no interval (None), or for no samples.
+perf_cpu_us: fn(interval_us: Int?, samples: Int) -> String {
+    if interval_us == .Val(each) && samples > 0 { " cpu_us={samples * each}" } else { "" }
+}
+
+// The line of a profile row whose source is one line.
+perf_row_line: fn(row: canonical_json.CanonicalJSON) -> Int? {
+    fields: validate.jettrace_object_view(row, "jettrace row") !! return None
+    at: shared5.perf_key(fields, "source") ?? return None
+    start: shared5.perf_member_number(fields[at].value, "start_line") ?? return None
+    end: shared5.perf_member_number(fields[at].value, "end_line") ?? return None
+    if start != end { return None }
+    Val(start)
+}
+
+// Distinct hot function names in the per-line table's order (up to
+// JET_CLI_PERF_LINE_ROWS).
+perf_line_hot_functions: fn(totals: shared5.PerfLineTotals) -> [String] {
+    ^names: [String]{}
+    ^seen: [String:Bool]{}
+    loop row in totals.rows {
+        if row.samples <= 0 { skip }
+        name: totals.names[row.function]
+        if name == "" || seen.has_key(name) { skip }
+        seen[name] = true
+        names.push("{name}")
+        if names.len() >= shared5.PERF_LINE_ROWS { break }
+    }
+    names
+}
+
+// The rows of the trace's `helpers` receipt section
+// (jet_cli_perf_helpers_section); empty without one.
+perf_line_helpers: fn(trace: canonical_json.CanonicalJSON) -> [shared5.PerfLineHelper] {
+    ^helpers: [shared5.PerfLineHelper]{}
+    items: shared5.perf_rows(trace, "receipt_sections") !! return helpers
+    loop item in items {
+        section: carriers.trace_receipt_section_from_json(item) !! skip
+        if section.name != "helpers" { skip }
+        fields: validate.jettrace_object_view(section.value, "receipt helpers") !! skip
+        at: shared5.perf_key(fields, "helpers") ?? skip
+        rows: shared5_mod.jettrace_array(fields[at].value, "receipt helpers.helpers") !! skip
+        loop row in rows {
+            path: shared5.perf_member_text(row, "path") ?? skip
+            line: shared5.perf_member_number(row, "line") ?? skip
+            function: shared5.perf_member_text(row, "function") ?? skip
+            helper: shared5.perf_member_text(row, "helper") ?? skip
+            samples: shared5.perf_member_number(row, "samples") ?? skip
+            helpers.push(shared5.PerfLineHelper{path: path, line: line, function: function, helper: helper, samples: samples})
+        }
+    }
+    helpers
+}
+
+// Whether the line of row `left`, with `left_samples`, comes before that of
+// row `right` in the per-line table.
+perf_line_before: fn(totals: shared5.PerfLineTotals, left: Int, left_samples: Int, right: Int, right_samples: Int) -> Bool {
+    if left_samples != right_samples { return left_samples > right_samples }
+    a: totals.rows[left]
+    b: totals.rows[right]
+    if totals.names[a.path] != totals.names[b.path] {
+        return totals.names[a.path] < totals.names[b.path]
+    }
+    if a.line != b.line { return a.line < b.line }
+    totals.names[a.function] < totals.names[b.function]
+}
+
+// Per-line totals as the flame graph's `cpu` rows.
+perf_total_rows: fn(totals: shared5.PerfLineTotals) -> [PerfProfileRow] {
+    [loop row in totals.rows { PerfProfileRow{symbol: "{totals.names[row.path]}#{totals.names[row.function]}", clock: "cpu", weight: row.samples, line: Val(row.line), inclusive: None, allocations: None, events: ""} }]
+}
+
+// `ascii_timeline`. A zone row that holds CPU-time samples
+// (jet_cli_perf_zone_samples) shows them, up to 8 such rows besides the
+// other spans.
+perf_timeline: fn(trace: canonical_json.CanonicalJSON) -> [String] {
+    ^rows: [String]{}
+    if shared5.perf_rows(trace, "browser") == .Ok(items) {
+        limit: if items.len() > 8 { 8 } else { items.len() }
+        loop index in 0..<limit {
+            start: shared5.perf_member_integer(items[index], "start_ns") ?? skip
+            duration: shared5.perf_member_integer(items[index], "duration_ns") ?? skip
+            rows.push("[{start}+{duration}] {shared5.perf_member_symbol(items[index]) ?? "browser"}")
+        }
+    }
+    if shared5.perf_rows(trace, "spans") == .Ok(items) {
+        // Up to 8 task and log spans, up to 8 zones that hold samples and
+        // up to 8 tasks' waits, all on the one clock of every span.
+        sampled: perf_zone_samples(trace)
+        ^spans: 0
+        ^zones: 0
+        ^waits: 0
+        loop item in items {
+            if (shared5.perf_member_text(item, "status") ?? "") != "captured" { skip }
+            start: shared5.perf_member_integer(item, "start_ns") ?? skip
+            end: shared5.perf_member_integer(item, "end_ns") ?? skip
+            if (shared5.perf_member_text(item, "kind") ?? "") == "task_wait" {
+                if waits >= 8 { skip }
+                waits += 1
+                rows.push("[{start}..{end}] {shared5.perf_wait_text(item)}")
+                skip
+            }
+            row: "[{start}..{end}] {shared5.perf_member_symbol(item) ?? "span"}"
+            if sampled.get(row) == .Val(held) {
+                if zones >= 8 { skip }
+                zones += 1
+                rows.push("{row}{held}")
+                skip
+            }
+            if spans >= 8 { skip }
+            spans += 1
+            rows.push(row)
+        }
+    }
+    if shared5.perf_rows(trace, "io") == .Ok(items) {
+        // Up to 8 file and network transfers, on the same clock.
+        limit: if items.len() > 8 { 8 } else { items.len() }
+        loop index in 0..<limit {
+            start: shared5.perf_member_integer(items[index], "start_ns") ?? skip
+            end: shared5.perf_member_integer(items[index], "end_ns") ?? skip
+            rows.push("[{start}..{end}] {shared5.perf_io_text(items[index])}")
+        }
+    }
+    rows
+}
+
+// The zone rows of the trace's `zones` receipt section that hold CPU-time
+// samples (jet_cli_perf_zones_section), each by its timeline row, `[start..end]
+// path#name`: how many samples, and the line of the source most were on.
+perf_zone_samples: fn(trace: canonical_json.CanonicalJSON) -> [String:String] {
+    ^sampled: [String:String]{}
+    items: shared5.perf_rows(trace, "receipt_sections") !! return sampled
+    loop item in items {
+        section: carriers.trace_receipt_section_from_json(item) !! skip
+        if section.name != "zones" { skip }
+        fields: validate.jettrace_object_view(section.value, "receipt zones") !! skip
+        source: shared5.perf_field_text(fields, "source") ?? ""
+        at: shared5.perf_key(fields, "sampled") ?? skip
+        rows: shared5_mod.jettrace_array(fields[at].value, "receipt zones.sampled") !! skip
+        loop row in rows {
+            name: shared5.perf_member_text(row, "name") ?? skip
+            start: shared5.perf_member_integer(row, "start_ns") ?? skip
+            end: shared5.perf_member_integer(row, "end_ns") ?? skip
+            samples: shared5.perf_member_number(row, "samples") ?? skip
+            line: shared5.perf_member_number(row, "line") ?? 0
+            noun: if samples == 1 { "sample" } else { "samples" }
+            sampled["[{start}..{end}] {source}#{name}"] = if line > 0 { " · {samples} {noun} · {source}:{line}" } else { " · {samples} {noun}" }
+        }
+    }
+    sampled
+}
+
+shared5: module {
+// The fix line for a `jet perf` flag or value it refuses.
+PERF_FIX: "correct the named flag, or run `jet help --all` to see the flags"
+
+// `jet perf <action> …`: `argv` starts at `perf`. The front door answers the
+// group's help and refuses an unknown or unbuilt action before this runs.
+perf2: fn(argv: [String], color: Bool) -[FS, Env, Exec, IO, Time, FFI, State.Replace]> verbs.VerbOutput {
+    action: argv[1]
+    ^rest: [String]{}
+    ^help: false
+    ^quiet: false
+    ^passthrough: false
+    ^color_value: false
+    // The front door already read the output flags; words after `--` are the
+    // program's, never perf's.
+    loop word in tail2(argv, 2) {
+        if !passthrough {
+            if color_value {
+                color_value = false
+                skip
+            }
+            if word == "--" { passthrough = true }
+            if is_help_flag(word) { help = true }
+            if word == {
+                "--quiet" -> {
+                    quiet = true
+                    skip
+                }
+                "--no-quiet" -> {
+                    quiet = false
+                    skip
+                }
+                "--color" -> {
+                    color_value = true
+                    skip
+                }
+                else -> {}
+            }
+        }
+        rest.push(word)
+    }
+    if help && nested_command("perf", action) == .Val(found) {
+        spec: JET_CLI_COMMANDS[found.group].actions[found.action]
+        return verbs.VerbOutput{stdout: perf_action_help(spec.name, spec.summary), stderr: "", exit_code: verbs.EXIT_OK2}
+    }
+    if action == {
+        "run" | "test" -> perf_session(action, rest, quiet, color)
+        "attach" -> perf_attach(rest, quiet, color)
+        "view" -> perf_view(rest, color)
+        "compare" -> perf_compare(rest, color)
+        "export" -> perf_export(rest, color)
+        else -> perf_report("E2101", "unknown `jet perf` action `{action}`", "run `jet perf --help` to see its actions", color)
+    }
+}
+
+// `perf_error_with_fix`: one E2104 usage report, for input `jet perf` can't
+// run with.
+perf_error: fn(what: String, fix: String, color: Bool) -> verbs.VerbOutput {
+    perf_report("E2104", what, fix, color)
+}
+
+// One `jet perf` usage report under `code`: E2101 for an action it doesn't
+// have, E2102 for a flag it doesn't have. A `--json` run prints it as the
+// failed `cli` status line (jet_cli_report_output).
+perf_report: fn(code: String, what: String, fix: String, color: Bool) -> verbs.VerbOutput {
+    report_output("", code, what, why3(code), fix, color, verbs.EXIT_USAGE2)
+}
+
+// A file, process or capture step `jet perf` could not finish, or a trace it
+// wrote and could not verify: one E2105 report (Jet.DriverOperationFailed),
+// naming the problem.
+perf_failed: fn(what: String, color: Bool) -> verbs.VerbOutput {
+    report_output("", "E2105", what, why3("E2105"), "correct the named problem, then run the command again", color, verbs.EXIT_USER_ERROR2)
+}
+
+// `render_perf_json`: the status envelope with the projection as its `perf`
+// field. Canonical JSON escapes exactly what a status string escapes, so the
+// canonical bytes are the field's JSON text.
+perf_json2: fn(action: String, value: canonical_json.CanonicalJSON) -> String {
+    bytes: canonical_json.json_bytes(value)
+    text: String.from_bytes(bytes.slice(0, bytes.len() - 1)) !! panic("jet_cli_perf_json: a cut at an ASCII byte of UTF-8 text is UTF-8")
+    "{status_mod.render10(action, true, [status_mod.Field2]{status_mod.field4("perf", status_mod.Value2.Float{text: text})})}\n"
+}
+
+// `read_verified`: a `.jettrace` path, read and verified.
+perf_read: fn(path: String) -[FS]> canonical_json.CanonicalJSON shared5_mod.TraceError! {
+    extension: validate.artifact_extension()
+    if !path.ends_with(extension) {
+        return Err(shared5_mod.jettrace_error("trace path must end with {extension}"))
+    }
+    bytes: cli_files.read_bytes(path) !! return Err(shared5_mod.jettrace_error("cannot read {path}: {io_error_text(err)}"))
+    // The report names the file: a verification failure alone does not say
+    // which trace it rejected.
+    trace: trace_mod.verify_jettrace(bytes) !! return Err(shared5_mod.jettrace_error("`{path}` is not a valid trace: {err.message}"))
+    Ok(trace)
+}
+
+perf_html_escape: fn(text: String) -> String {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+perf_same: fn(left: String?, right: String?) -> Bool {
+    if left == .Val(text) {
+        if right == .Val(other) { return text == other }
+        return false
+    }
+    right == None
+}
+
+// `sample_duration`: the first `domain` sample's duration.
+perf_sample_duration: fn(trace: canonical_json.CanonicalJSON, domain: String) -> Int? {
+    items: perf_rows(trace, "samples") !! return None
+    loop item in items {
+        if (perf_member_text(item, "domain") ?? "") != domain { skip }
+        digits: perf_member_integer(item, "duration_ns") ?? skip
+        number: Int.parse(digits) !! return None
+        return Val(number)
+    }
+    None
+}
+
+// `allocation_bytes`: the first allocation row's bytes.
+perf_allocation_bytes: fn(trace: canonical_json.CanonicalJSON) -> Int? {
+    items: perf_rows(trace, "allocations") !! return None
+    if items.len() == 0 { return None }
+    digits: perf_member_integer(items[0], "bytes") ?? return None
+    number: Int.parse(digits) !! return None
+    Val(number)
+}
+
+// ---------------------------------------------------------------------------
+// Reading a verified trace: views into it, never copies of its rows.
+
+// The index of `key` among an object's fields.
+perf_key: fn(fields: View<canonical_json.JSONField>, key: String) -> Int? {
+    loop index in 0..<fields.len() {
+        if fields[index].key == key { return Val(index) }
+    }
+    None
+}
+
+// `content_object`.
+perf_content: fn(trace: canonical_json.CanonicalJSON) -> View<canonical_json.JSONField> shared5_mod.TraceError! from trace {
+    top: validate.jettrace_object_view(trace, "jettrace")!
+    at: perf_key(top, "content") ?? return Err(shared5_mod.jettrace_error("jettrace has no content"))
+    validate.jettrace_object_view(top[at].value, "content")!
+}
+
+// `content_array`.
+perf_rows: fn(trace: canonical_json.CanonicalJSON, key: String) -> View<canonical_json.CanonicalJSON> shared5_mod.TraceError! from trace {
+    content: perf_content(trace)!
+    at: perf_key(content, key) ?? return Err(shared5_mod.jettrace_error("content has no {key}"))
+    shared5_mod.jettrace_array(content[at].value, "content.{key}")!
+}
+
+// The text field `key` of `fields`.
+perf_field_text: fn(fields: View<canonical_json.JSONField>, key: String) -> String? {
+    at: perf_key(fields, key) ?? return None
+    // copy: the text stays in the trace; the caller's line owns its own.
+    if fields[at].value == .String(text) { return Val(text.copy()) }
+    None
+}
+
+// The integer field `key` of `fields`, as its canonical digits.
+perf_field_integer: fn(fields: View<canonical_json.JSONField>, key: String) -> String? {
+    at: perf_key(fields, key) ?? return None
+    // copy: the digits stay in the trace; the caller's line owns its own.
+    if fields[at].value == .Integer(digits) { return Val(digits.copy()) }
+    None
+}
+
+// The text member `key` of the object `value`.
+perf_member_text: fn(value: canonical_json.CanonicalJSON, key: String) -> String? {
+    fields: validate.jettrace_object_view(value, "jettrace row") !! return None
+    perf_field_text(fields, key)
+}
+
+// The integer member `key` of the object `value`, as its canonical digits.
+perf_member_integer: fn(value: canonical_json.CanonicalJSON, key: String) -> String? {
+    fields: validate.jettrace_object_view(value, "jettrace row") !! return None
+    perf_field_integer(fields, key)
+}
+
+// The integer member `key` of the object `value`, as a number.
+perf_member_number: fn(value: canonical_json.CanonicalJSON, key: String) -> Int? {
+    digits: perf_member_integer(value, key) ?? return None
+    number: Int.parse(digits) !! return None
+    Val(number)
+}
+
+// `symbol_label` of the object `value`'s `symbol` member: `path#name`.
+perf_member_symbol: fn(value: canonical_json.CanonicalJSON) -> String? {
+    fields: validate.jettrace_object_view(value, "jettrace row") !! return None
+    at: perf_key(fields, "symbol") ?? return None
+    perf_symbol(fields[at].value)
+}
+
+// `symbol_label`.
+perf_symbol: fn(value: canonical_json.CanonicalJSON) -> String? {
+    fields: validate.jettrace_object_view(value, "symbol") !! return None
+    path: perf_field_text(fields, "path") ?? return None
+    name: perf_field_text(fields, "name") ?? return None
+    Val("{path}#{name}")
+}
+
+// `toolchain_digest` / `hardware_fingerprint`: the text `content.<object>.<key>`.
+perf_identity: fn(trace: canonical_json.CanonicalJSON, object: String, key: String) -> String? {
+    content: perf_content(trace) !! return None
+    at: perf_key(content, object) ?? return None
+    perf_member_text(content[at].value, key)
+}
+
+// ---------------------------------------------------------------------------
+// Summaries (`first_sample` … `span_summary`).
+
+// One zone name's closed zones (jet_cli_perf_zones_section): with the
+// CPU-time samples their tasks took inside them, and those samples by the
+// line of the checked source they were on.
+PerfZoneTotal: struct {
+    name: String,
+    count: Int,
+    total: Int,
+    longest: Int,
+    samples: Int,
+    lines: [Int:Int],
+}
+
+// One plot's values (jet_cli_perf_zones_section): how many, and its last.
+PerfPlotTotal: struct {
+    name: String,
+    count: Int,
+    last: String,
+}
+
+// A wait row `item` in words: its task, its name and line, what it waited
+// for and what ended it: `task 1 in task join at main.jet:5 for task 2
+// spawned at main.jet:4, woken by task 2 at main.jet:11`. A channel's wait
+// waits for `channel 3`, a socket's `on socket 127.0.0.1:4000 with peer
+// 127.0.0.1:51000` (as either address is known); a wake outside every task
+// is `the runtime`'s, a socket's peer outside the program is `its peer`,
+// and a wait no wake ended ended at `its timeout`.
+perf_wait_text: fn(item: canonical_json.CanonicalJSON) -> String {
+    path: perf_member_symbol_text(item, "path") ?? "?"
+    ^text: "task {perf_member_integer(item, "task_id") ?? "?"} in {perf_member_symbol_text(item, "name") ?? "wait"}"
+    stack: perf_row_stack(item, "wait_stack")
+    if stack.len() > 0 { text = "{text} at {path}:{stack[0].line}" }
+    if perf_member_integer(item, "awaited_task_id") == .Val(awaited) {
+        text = "{text} for task {awaited}"
+        if perf_member_integer(item, "spawn_line") == .Val(line) {
+            text = "{text} spawned at {path}:{line}"
+        }
+    }
+    if perf_member_integer(item, "channel_id") == .Val(chan) {
+        text = "{text} for channel {chan}"
+    }
+    if perf_member_text(item, "local_address") == .Val(local) {
+        text = "{text} on socket {local}"
+    }
+    if perf_member_text(item, "peer_address") == .Val(peer) {
+        text = "{text} with peer {peer}"
+    }
+    waker: perf_member_text(item, "waker") ?? ""
+    if waker == {
+        "runtime" -> return "{text}, woken by the runtime"
+        "peer" -> return "{text}, woken by its peer"
+        else -> {}
+    }
+    if waker != "task" { return "{text}, woken by its timeout" }
+    text = "{text}, woken by task {perf_member_integer(item, "waker_task_id") ?? "?"}"
+    if perf_member_integer(item, "waker_line") == .Val(line) {
+        text = "{text} at {path}:{line}"
+    }
+    text
+}
+
+// An I/O row `item` in words: its task, what it moved to or from what, and
+// its line: `task 1 wrote 5 bytes to file notes.txt at main.jet:6`, `task 2
+// read 4 bytes from peer 127.0.0.1:4000 at main.jet:14`; a refused one
+// `task 1 read from file gone.txt at main.jet:9 failed: errno 2`.
+perf_io_text: fn(item: canonical_json.CanonicalJSON) -> String {
+    path: perf_member_symbol_text(item, "path") ?? "?"
+    who: if perf_member_integer(item, "task_id") == .Val(task) { "task {task} " } else { "" }
+    writing: (perf_member_text(item, "operation") ?? "") == "write"
+    place: if (perf_member_text(item, "kind") ?? "") == "network" { "peer" } else { "file" }
+    target: "{place} {perf_member_text(item, "target") ?? "?"}"
+    stack: perf_row_stack(item, "stack")
+    at: if stack.len() > 0 { " at {path}:{stack[0].line}" } else { "" }
+    if perf_member_integer(item, "error") == .Val(error) {
+        return if writing { "{who}wrote to {target}{at} failed: errno {error}" } else { "{who}read from {target}{at} failed: errno {error}" }
+    }
+    bytes: perf_member_integer(item, "bytes") ?? "?"
+    if writing { "{who}wrote {bytes} bytes to {target}{at}" } else { "{who}read {bytes} bytes from {target}{at}" }
+}
+
+// A wait row `item`'s stack in words, outermost frame first: `run
+// main.jet:5 > nap main.jet:10`; empty for none.
+perf_wait_stack_text: fn(item: canonical_json.CanonicalJSON) -> String {
+    path: perf_member_symbol_text(item, "path") ?? "?"
+    frames: perf_row_stack(item, "wait_stack")
+    parts: [loop index in 0..<frames.len() { "{frames[frames.len() - 1 - index].name} {path}:{frames[frames.len() - 1 - index].line}" }]
+    parts.join(" > ")
+}
+
+// Whether the trace holds any typed evidence a summary reads.
+perf_has_evidence: fn(trace: canonical_json.CanonicalJSON) -> Bool {
+    perf_first_sample(trace) != None || perf_profile_summary(trace) != None || perf_allocation_summary(trace) != None || perf_browser_summary(trace) != None || perf_task_summary(trace) != None || perf_lock_summary(trace) != None || perf_io_summary(trace) != None || perf_native_summary(trace) != None || perf_span_summary(trace) != None || perf_log_span_summary(trace) != None || perf_wait_summary(trace) != None || perf_game_lines(trace).len() > 0
+}
+
+// A bar of `count` marks, 1 to 40 wide.
+perf_bar: fn(count: Int) -> String {
+    width: if {
+        count > 40 -> 40
+        count < 1 -> 1
+        else -> count
+    }
+    "#".repeat(width)
 }
 
 // `heading`, `cpu by package` unless the caller names another, and a line
@@ -1993,7 +2298,7 @@ jet_cli_perf_flame_profile: fn(rows: ^^[JetCLIPerfProfileRow], interval_us: Int?
 // view` profiles print it: a run's rows (jet_cli_perf_flame_profile) and an
 // outside attach's `functions` section (Outside.jet
 // jet_cli_perf_outside_lines), which prints its phases the same way.
-jet_cli_perf_package_lines: fn(parts: [{dir: String, weight: Int}], total: Int, interval_us: Int?, heading: String{"cpu by package"}) -> [String] {
+perf_package_lines: fn(parts: [{dir: String, weight: Int}], total: Int, interval_us: Int?, heading: String{"cpu by package"}) -> [String] {
     ^out: [String]{}
     if parts.len() < 2 || total <= 0 { return out }
     ^order: parts
@@ -2001,29 +2306,22 @@ jet_cli_perf_package_lines: fn(parts: [{dir: String, weight: Int}], total: Int, 
     out.push("{heading}")
     listed: if order.len() > 12 { 12 } else { order.len() }
     loop part in order[0..<listed] {
-        name: if part.dir == "" { "(none)" } else { part.dir }
-        out.push("  {name} samples={part.weight}{jet_cli_perf_cpu_us(interval_us, part.weight)} share={part.weight * 100 /% total}%")
+        name: if part.dir == "" { "(none)" } else { part.dir.copy() }
+        out.push("  {name} samples={part.weight}{perf_cpu_us(interval_us, part.weight)} share={part.weight * 100 /% total}%")
     }
     out
-}
-
-// ` cpu_us=…`, the CPU time `samples` CPU-time samples stand for, one per
-// `interval_us` microseconds; "" off the CPU clock or where the trace says
-// no interval (None), or for no samples.
-jet_cli_perf_cpu_us: fn(interval_us: Int?, samples: Int) -> String {
-    if interval_us == .Val(each) && samples > 0 { " cpu_us={samples * each}" } else { "" }
 }
 
 // The CPU time each of the trace's CPU-time samples stands for, in
 // microseconds, as its `perf` receipt says (`capture.sampling.interval_us`;
 // Session.jet jet_cli_perf_session_receipt); None when it says none.
-jet_cli_perf_sample_us: fn(trace: CanonicalJSON) -> Int? {
-    perf: jet_cli_perf_section_fields(trace, "perf") ?? return None
-    capture_at: jet_cli_perf_key(perf, "capture") ?? return None
-    capture: jettrace_object_view(perf[capture_at].value, "perf.capture") !! return None
-    sampling_at: jet_cli_perf_key(capture, "sampling") ?? return None
-    sampling: jettrace_object_view(capture[sampling_at].value, "perf.capture.sampling") !! return None
-    digits: jet_cli_perf_field_integer(sampling, "interval_us") ?? return None
+perf_sample_us: fn(trace: canonical_json.CanonicalJSON) -> Int? {
+    perf: perf_section_fields(trace, "perf") ?? return None
+    capture_at: perf_key(perf, "capture") ?? return None
+    capture: validate.jettrace_object_view(perf[capture_at].value, "perf.capture") !! return None
+    sampling_at: perf_key(capture, "sampling") ?? return None
+    sampling: validate.jettrace_object_view(capture[sampling_at].value, "perf.capture.sampling") !! return None
+    digits: perf_field_integer(sampling, "interval_us") ?? return None
     each: Int.parse(digits) !! return None
     Val(each)
 }
@@ -2031,22 +2329,12 @@ jet_cli_perf_sample_us: fn(trace: CanonicalJSON) -> Int? {
 // The package of the source a `path#name` symbol names: the directory that
 // holds its `Source/` directory, else the source's own directory, "." for
 // a path with none.
-jet_cli_perf_symbol_package: fn(symbol: String) -> String {
+perf_symbol_package: fn(symbol: String) -> String {
     path: symbol.partition("#").head
     sources: path.partition("/Source/")
-    if sources.sep != "" && sources.head != "" { return sources.head }
+    if sources.sep != "" && sources.head != "" { return sources.head.copy() }
     slash: path.rpartition("/")
-    if slash.sep == "" { "." } else { slash.head }
-}
-
-// The line of a profile row whose source is one line.
-jet_cli_perf_row_line: fn(row: CanonicalJSON) -> Int? {
-    fields: jettrace_object_view(row, "jettrace row") !! return None
-    at: jet_cli_perf_key(fields, "source") ?? return None
-    start: jet_cli_perf_member_number(fields[at].value, "start_line") ?? return None
-    end: jet_cli_perf_member_number(fields[at].value, "end_line") ?? return None
-    if start != end { return None }
-    Val(start)
+    if slash.sep == "" { "." } else { slash.head.copy() }
 }
 
 // Per-line sample totals: each row one function's CPU-time samples at one
@@ -2056,15 +2344,15 @@ jet_cli_perf_row_line: fn(row: CanonicalJSON) -> Int? {
 // (PeerExport.jet jet_cli_perf_import). `helpers` are a trace's samples of
 // those that landed in a compiler-emitted helper the line called, from its
 // `helpers` receipt section (jet_cli_perf_helpers_section).
-JetCLIPerfLineTotals: struct {
+PerfLineTotals: struct {
     names: [String],
-    rows: [JetCLIPerfLineTotal],
-    helpers: [JetCLIPerfLineHelper]{[JetCLIPerfLineHelper]{}},
-    callees: [JetCLIPerfFunctionEdge]{[JetCLIPerfFunctionEdge]{}},
+    rows: [PerfLineTotal],
+    helpers: [PerfLineHelper]{[PerfLineHelper]{}},
+    callees: [PerfFunctionEdge]{[PerfFunctionEdge]{}},
     callee_total: Int{0},
 }
 
-JetCLIPerfLineTotal: struct {
+PerfLineTotal: struct {
     path: Int,
     line: Int,
     function: Int,
@@ -2072,71 +2360,32 @@ JetCLIPerfLineTotal: struct {
 }
 
 // The most lines the per-line table shows.
-JET_CLI_PERF_LINE_ROWS: 24
+PERF_LINE_ROWS: 24
 
 // The trace's `cpu` profile rows as per-line totals: each row's own samples
 // at its first line, in the rows' order, which the pprof and OTLP exports
 // carry as they are.
-jet_cli_perf_line_totals: fn(trace: CanonicalJSON) -> JetCLIPerfLineTotals {
-    ^totals: JetCLIPerfLineTotals{names: [String]{""}, rows: [JetCLIPerfLineTotal]{}}
-    rows: jet_cli_perf_profile_rows(trace) !! return totals
+perf_line_totals: fn(trace: canonical_json.CanonicalJSON) -> PerfLineTotals {
+    ^totals: PerfLineTotals{names: [String]{""}, rows: [PerfLineTotal]{}}
+    rows: perf_profile_rows(trace) !! return totals
     loop row in rows {
-        if (jet_cli_perf_member_text(row, "clock") ?? "") != "cpu" { skip }
-        samples: jet_cli_perf_member_number(row, "sample_count") ?? skip
-        fields: jettrace_object_view(row, "jettrace row") !! skip
-        symbol_at: jet_cli_perf_key(fields, "symbol") ?? skip
-        symbol: jettrace_object_view(fields[symbol_at].value, "symbol") !! skip
-        source_at: jet_cli_perf_key(fields, "source") ?? skip
-        line: jet_cli_perf_member_number(fields[source_at].value, "start_line") ?? skip
-        path: jet_cli_perf_field_text(symbol, "path") ?? skip
-        name: jet_cli_perf_field_text(symbol, "name") ?? skip
-        path_at: jet_cli_perf_pprof_string(^totals.names, path)
-        name_at: jet_cli_perf_pprof_string(^totals.names, name)
-        totals.rows.push(JetCLIPerfLineTotal{path: path_at, line: line, function: name_at, samples: samples})
+        if (perf_member_text(row, "clock") ?? "") != "cpu" { skip }
+        samples: perf_member_number(row, "sample_count") ?? skip
+        fields: validate.jettrace_object_view(row, "jettrace row") !! skip
+        symbol_at: perf_key(fields, "symbol") ?? skip
+        symbol: validate.jettrace_object_view(fields[symbol_at].value, "symbol") !! skip
+        source_at: perf_key(fields, "source") ?? skip
+        line: perf_member_number(fields[source_at].value, "start_line") ?? skip
+        path: perf_field_text(symbol, "path") ?? skip
+        name: perf_field_text(symbol, "name") ?? skip
+        path_at: perf_pprof_string(^totals.names, path)
+        name_at: perf_pprof_string(^totals.names, name)
+        totals.rows.push(PerfLineTotal{path: path_at, line: line, function: name_at, samples: samples})
     }
-    totals.helpers = jet_cli_perf_line_helpers(trace)
-    totals.callees = jet_cli_perf_stack_callees(trace)
-    totals.callee_total = jet_cli_perf_outside_samples(trace)
+    totals.helpers = perf_line_helpers(trace)
+    totals.callees = perf_stack_callees(trace)
+    totals.callee_total = perf_outside_samples(trace)
     totals
-}
-
-// Distinct hot function names in the per-line table's order (up to
-// JET_CLI_PERF_LINE_ROWS).
-jet_cli_perf_line_hot_functions: fn(totals: JetCLIPerfLineTotals) -> [String] {
-    ^names: [String]{}
-    ^seen: [String:Bool]{}
-    loop row in totals.rows {
-        if row.samples <= 0 { skip }
-        name: totals.names[row.function]
-        if name == "" || seen.has_key(name) { skip }
-        seen[name] = true
-        names.push("{name}")
-        if names.len() >= JET_CLI_PERF_LINE_ROWS { break }
-    }
-    names
-}
-
-// The rows of the trace's `helpers` receipt section
-// (jet_cli_perf_helpers_section); empty without one.
-jet_cli_perf_line_helpers: fn(trace: CanonicalJSON) -> [JetCLIPerfLineHelper] {
-    ^helpers: [JetCLIPerfLineHelper]{}
-    items: jet_cli_perf_rows(trace, "receipt_sections") !! return helpers
-    loop item in items {
-        section: trace_receipt_section_from_json(item) !! skip
-        if section.name != "helpers" { skip }
-        fields: jettrace_object_view(section.value, "receipt helpers") !! skip
-        at: jet_cli_perf_key(fields, "helpers") ?? skip
-        rows: jettrace_array(fields[at].value, "receipt helpers.helpers") !! skip
-        loop row in rows {
-            path: jet_cli_perf_member_text(row, "path") ?? skip
-            line: jet_cli_perf_member_number(row, "line") ?? skip
-            function: jet_cli_perf_member_text(row, "function") ?? skip
-            helper: jet_cli_perf_member_text(row, "helper") ?? skip
-            samples: jet_cli_perf_member_number(row, "samples") ?? skip
-            helpers.push(JetCLIPerfLineHelper{path: path, line: line, function: function, helper: helper, samples: samples})
-        }
-    }
-    helpers
 }
 
 // The per-line table: each function's samples at each source line, the
@@ -2148,7 +2397,7 @@ jet_cli_perf_line_helpers: fn(trace: CanonicalJSON) -> [JetCLIPerfLineHelper] {
 // exact Int spill ×2 — semantic remainder (loop depth 1, repeats every loop
 // turn) · stop poll samples=203 share=16%`), followed by measured callee
 // sub-rows when call-tree stacks are present. Empty when no line has a sample.
-jet_cli_perf_line_table: fn(totals: JetCLIPerfLineTotals, costs: JetCLIPerfLineCosts) -> [String] {
+perf_line_table: fn(totals: PerfLineTotals, costs: PerfLineCosts) -> [String] {
     // Each distinct line's first row, and the samples of all of its rows.
     ^firsts: [Int]{}
     ^sums: [Int]{}
@@ -2173,26 +2422,26 @@ jet_cli_perf_line_table: fn(totals: JetCLIPerfLineTotals, costs: JetCLIPerfLineC
     loop place in 0..<firsts.len() {
         if sums[place] <= 0 { skip }
         ^spot: order.len()
-        loop spot > 0 && jet_cli_perf_line_before(totals, firsts[place], sums[place], firsts[order[spot - 1]], sums[order[spot - 1]]) {
+        loop spot > 0 && perf_line_before(totals, firsts[place], sums[place], firsts[order[spot - 1]], sums[order[spot - 1]]) {
             spot -= 1
         }
         order.insert(spot, place)
     }
     ^total: 0
     loop place in order { total += sums[place] }
-    callee_starts: jet_cli_perf_edge_starts(totals.callees)
+    callee_starts: perf_edge_starts(totals.callees)
     callee_denom: if totals.callee_total > 0 { totals.callee_total } else { total }
     ^shown_fn_callees: [String:Bool]{}
     ^lines: [String]{}
     loop (at, place) in order {
-        if at == JET_CLI_PERF_LINE_ROWS {
+        if at == PERF_LINE_ROWS {
             lines.push("  ({order.len() - at} more lines)")
             break
         }
         row: totals.rows[firsts[place]]
         share: sums[place] * 100 /% total
         fn_name: totals.names[row.function]
-        facts: jet_cli_perf_line_cost_text(costs, totals.names[row.path], row.line, totals.helpers, fn_name)
+        facts: perf_line_cost_text(costs, totals.names[row.path], row.line, totals.helpers, fn_name)
         ^helpers: ""
         loop held in totals.helpers {
             if held.line != row.line || held.path != totals.names[row.path] || held.function != fn_name {
@@ -2208,7 +2457,7 @@ jet_cli_perf_line_table: fn(totals: JetCLIPerfLineTotals, costs: JetCLIPerfLineC
                 ^shown_callees: 0
                 loop idx < totals.callees.len() && totals.callees[idx].owner == fn_name {
                     edge: totals.callees[idx]
-                    label: jet_cli_perf_display_symbol(edge.target)
+                    label: perf_display_symbol(edge.target)
                     lines.push("    -> {label} samples={edge.samples} share={edge.samples * 100 /% callee_denom}%")
                     shown_callees += 1
                     if shown_callees >= 4 { break }
@@ -2219,101 +2468,4 @@ jet_cli_perf_line_table: fn(totals: JetCLIPerfLineTotals, costs: JetCLIPerfLineC
     }
     lines
 }
-
-// Whether the line of row `left`, with `left_samples`, comes before that of
-// row `right` in the per-line table.
-jet_cli_perf_line_before: fn(totals: JetCLIPerfLineTotals, left: Int, left_samples: Int, right: Int, right_samples: Int) -> Bool {
-    if left_samples != right_samples { return left_samples > right_samples }
-    a: totals.rows[left]
-    b: totals.rows[right]
-    if totals.names[a.path] != totals.names[b.path] {
-        return totals.names[a.path] < totals.names[b.path]
-    }
-    if a.line != b.line { return a.line < b.line }
-    totals.names[a.function] < totals.names[b.function]
-}
-
-// Per-line totals as the flame graph's `cpu` rows.
-jet_cli_perf_total_rows: fn(totals: JetCLIPerfLineTotals) -> [JetCLIPerfProfileRow] {
-    [loop row in totals.rows { JetCLIPerfProfileRow{symbol: "{totals.names[row.path]}#{totals.names[row.function]}", clock: "cpu", weight: row.samples, line: Val(row.line), inclusive: None, allocations: None, events: ""} }]
-}
-
-// `ascii_timeline`. A zone row that holds CPU-time samples
-// (jet_cli_perf_zone_samples) shows them, up to 8 such rows besides the
-// other spans.
-jet_cli_perf_timeline: fn(trace: CanonicalJSON) -> [String] {
-    ^rows: [String]{}
-    if jet_cli_perf_rows(trace, "browser") == .Ok(items) {
-        limit: if items.len() > 8 { 8 } else { items.len() }
-        loop index in 0..<limit {
-            start: jet_cli_perf_member_integer(items[index], "start_ns") ?? skip
-            duration: jet_cli_perf_member_integer(items[index], "duration_ns") ?? skip
-            rows.push("[{start}+{duration}] {jet_cli_perf_member_symbol(items[index]) ?? "browser"}")
-        }
-    }
-    if jet_cli_perf_rows(trace, "spans") == .Ok(items) {
-        // Up to 8 task and log spans, up to 8 zones that hold samples and
-        // up to 8 tasks' waits, all on the one clock of every span.
-        sampled: jet_cli_perf_zone_samples(trace)
-        ^spans: 0
-        ^zones: 0
-        ^waits: 0
-        loop item in items {
-            if (jet_cli_perf_member_text(item, "status") ?? "") != "captured" { skip }
-            start: jet_cli_perf_member_integer(item, "start_ns") ?? skip
-            end: jet_cli_perf_member_integer(item, "end_ns") ?? skip
-            if (jet_cli_perf_member_text(item, "kind") ?? "") == "task_wait" {
-                if waits >= 8 { skip }
-                waits += 1
-                rows.push("[{start}..{end}] {jet_cli_perf_wait_text(item)}")
-                skip
-            }
-            row: "[{start}..{end}] {jet_cli_perf_member_symbol(item) ?? "span"}"
-            if sampled.get(row) == .Val(held) {
-                if zones >= 8 { skip }
-                zones += 1
-                rows.push("{row}{held}")
-                skip
-            }
-            if spans >= 8 { skip }
-            spans += 1
-            rows.push(row)
-        }
-    }
-    if jet_cli_perf_rows(trace, "io") == .Ok(items) {
-        // Up to 8 file and network transfers, on the same clock.
-        limit: if items.len() > 8 { 8 } else { items.len() }
-        loop index in 0..<limit {
-            start: jet_cli_perf_member_integer(items[index], "start_ns") ?? skip
-            end: jet_cli_perf_member_integer(items[index], "end_ns") ?? skip
-            rows.push("[{start}..{end}] {jet_cli_perf_io_text(items[index])}")
-        }
-    }
-    rows
-}
-
-// The zone rows of the trace's `zones` receipt section that hold CPU-time
-// samples (jet_cli_perf_zones_section), each by its timeline row, `[start..end]
-// path#name`: how many samples, and the line of the source most were on.
-jet_cli_perf_zone_samples: fn(trace: CanonicalJSON) -> [String:String] {
-    ^sampled: [String:String]{}
-    items: jet_cli_perf_rows(trace, "receipt_sections") !! return sampled
-    loop item in items {
-        section: trace_receipt_section_from_json(item) !! skip
-        if section.name != "zones" { skip }
-        fields: jettrace_object_view(section.value, "receipt zones") !! skip
-        source: jet_cli_perf_field_text(fields, "source") ?? ""
-        at: jet_cli_perf_key(fields, "sampled") ?? skip
-        rows: jettrace_array(fields[at].value, "receipt zones.sampled") !! skip
-        loop row in rows {
-            name: jet_cli_perf_member_text(row, "name") ?? skip
-            start: jet_cli_perf_member_integer(row, "start_ns") ?? skip
-            end: jet_cli_perf_member_integer(row, "end_ns") ?? skip
-            samples: jet_cli_perf_member_number(row, "samples") ?? skip
-            line: jet_cli_perf_member_number(row, "line") ?? 0
-            noun: if samples == 1 { "sample" } else { "samples" }
-            sampled["[{start}..{end}] {source}#{name}"] = if line > 0 { " · {samples} {noun} · {source}:{line}" } else { " · {samples} {noun}" }
-        }
-    }
-    sampled
 }

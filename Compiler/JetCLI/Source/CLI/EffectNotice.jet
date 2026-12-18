@@ -11,90 +11,59 @@
 // (RemoteRun.jet) asks before it starts instead, and only for effects it was
 // not granted before.
 use {
-    jet_driver.[JetDriverVerbOutput]
+    verbs: jet_driver.verbs
     notice_crypto: core.crypto
     notice_files: core.files
     notice_sys: core.sys
     notice_term: core.term
 }
+use status
 
 // Names the store's records; a new layout is a new name.
-JET_CLI_EFFECT_RECORD: "jet.effects/v1"
-
-// Name the unacknowledged effects of `authority` for a run of `file`, as
-// `json` asks, unless the store shows this entry already named exactly them.
-// The paths the command line designates (Designate.jet) are named beside
-// them as granted by argument. A remote run (`invocation.remote`,
-// RemoteRun.jet) asks its first-run question instead, about the effects its
-// own `allow` row would hide; the output is the stop when the answer is not
-// yes.
-jet_cli_effect_notice: fn(file: String, source: String, authority: JetCLIAuthority, invocation: JetCLIInvocationAuthority?, color: Bool, json: Bool, designations: [JetCLIDesignation]) -> JetDriverVerbOutput? {
-    if invocation == .Val(rows) {
-        if rows.remote == .Val(origin) {
-            return jet_cli_remote_run_consent(origin, file, source, jet_cli_remote_run_unacknowledged(authority, rows), color, json)
-        }
-    }
-    rights: jet_cli_unacknowledged(authority)
-    if json {
-        if rights.len() > 0 { notice_term.eprint(jet_cli_run_effects_json(authority, rights)) }
-        return None
-    }
-    if jet_cli_effect_store_seen(file, rights) { return None }
-    if rights.len() > 0 { notice_term.eprint(jet_cli_effect_notice_line(file, rights, designations)) }
-    None
-}
+EFFECT_RECORD: "jet.effects/v1"
 
 // `note: tool.jet reads files and uses the network (-A hides this)`, and
 // with designated paths `note: wc.jet reads files; reading `notes.txt` is
-// granted by argument (-A hides this)`. Code given on standard input (`jet run -`) or
-// the command line (`jet -e`) has no file name of its own.
-jet_cli_effect_notice_line: fn(file: String, rights: [String], designations: [JetCLIDesignation]) -> String {
+// granted by argument (-A hides this)`. Code given on standard input (`jet run -`),
+// the command line (`jet eval`) or as a notebook's cells (`jet run nb.jetnb`)
+// has no file name of its own.
+line2: fn(file: String, rights: [String], designations: [shared5.Designation]) -> String {
     program: if {
-        jet_cli_stdin_entry(file) -> "the program on standard input"
-        jet_cli_entry_of_kind(file, "eval") -> "this code"
+        shared5.stdin_entry(file) -> "the program on standard input"
+        shared5.entry_of_kind(file, "eval") -> "this code"
+        shared5.entry_of_kind(file, "notebook") -> "this notebook"
         else -> file.copy()
     }
-    granted: if designations.len() == 0 { "" } else { "; {jet_cli_designated_words(designations)} is granted by argument" }
-    "note: {program} {jet_cli_effect_words(rights)}{granted} (-A hides this)"
+    granted: if designations.len() == 0 { "" } else { "; {shared5.designated_words(designations)} is granted by argument" }
+    "note: {program} {shared5.effect_words(rights)}{granted} (-A hides this)"
 }
 
 // The `run.effects` status: `effects` are the rights the notice names.
-jet_cli_run_effects_json: fn(authority: JetCLIAuthority, rights: [String]) -> String {
-    jet_cli_status_render(
+run_effects_json: fn(authority: shared5.Authority2, rights: [String]) -> String {
+    status.render10(
         "run.effects",
         true,
         [
-            jet_cli_status_field("effects", jet_cli_status_texts(rights)),
-            jet_cli_status_field("required_effects", jet_cli_status_texts(authority.required)),
-            jet_cli_status_field("authority", jet_cli_status_text(authority.authority)),
+            status.field4("effects", status.texts2(rights)),
+            status.field4("required_effects", status.texts2(authority.required)),
+            status.field4("authority", status.text10(authority.authority)),
         ],
     )
-}
-
-// `<state>/jet/<name>`: a directory of Jet's per-user records under
-// `$XDG_STATE_HOME` (else `~/.local/state`), or None when there is no user
-// state directory.
-jet_cli_state_dir: fn(name: String) -> String? {
-    if notice_sys.get("XDG_STATE_HOME") == .Val(state) {
-        if state.starts_with("/") { return Val("{state}/jet/{name}") }
-    }
-    home: notice_sys.home_dir() ?? return None
-    Val("{home}/.local/state/jet/{name}")
 }
 
 // Whether the store already names exactly `rights` for the entry `file`. When
 // it doesn't, the store now does, so the next run with the same set is
 // silent; an empty set removes the record, so the next nonempty one is named.
 // False when the store can't be read or written, so the run names the set.
-jet_cli_effect_store_seen: fn(file: String, rights: [String]) -> Bool {
-    directory: jet_cli_state_dir("effects") ?? return false
+effect_store_seen: fn(file: String, rights: [String]) -> Bool {
+    directory: shared5.state_dir("effects") ?? return false
     canonical: notice_files.realpath(file) !! file.copy()
     path: "{directory}/{notice_crypto.sha256(canonical.bytes()).hex()}"
     if rights.len() == 0 {
         notice_files.remove(path).drop("a missing record names no set")
         return true
     }
-    record: "{JET_CLI_EFFECT_RECORD}\n{canonical}\n{rights.join(",")}\n"
+    record: "{EFFECT_RECORD}\n{canonical}\n{rights.join(",")}\n"
     if notice_files.read(path) == .Ok(kept) {
         if kept == record { return true }
     }
@@ -108,4 +77,40 @@ jet_cli_effect_store_seen: fn(file: String, rights: [String]) -> Bool {
         return false
     }
     false
+}
+
+shared5: module {
+// Name the unacknowledged effects of `authority` for a run of `file`, as
+// `json` asks, unless the store shows this entry already named exactly them.
+// The paths the command line designates (Designate.jet) are named beside
+// them as granted by argument. A remote run (`invocation.remote`,
+// RemoteRun.jet) asks its first-run question instead, about the effects its
+// own `allow` row would hide; the output is the stop when the answer is not
+// yes.
+effect_notice: fn(file: String, source: String, authority: Authority2, invocation: InvocationAuthority?, color: Bool, json: Bool, designations: [Designation]) -> verbs.VerbOutput? {
+    if invocation == .Val(rows) {
+        if rows.remote == .Val(origin) {
+            return consent(origin, file, source, unacknowledged(authority, rows), color, json)
+        }
+    }
+    rights: unacknowledged2(authority)
+    if json {
+        if rights.len() > 0 { notice_term.eprint(run_effects_json(authority, rights)) }
+        return None
+    }
+    if effect_store_seen(file, rights) { return None }
+    if rights.len() > 0 { notice_term.eprint(line2(file, rights, designations)) }
+    None
+}
+
+// `<state>/jet/<name>`: a directory of Jet's per-user records under
+// `$XDG_STATE_HOME` (else `~/.local/state`), or None when there is no user
+// state directory.
+state_dir: fn(name: String) -> String? {
+    if notice_sys.get("XDG_STATE_HOME") == .Val(state) {
+        if state.starts_with("/") { return Val("{state}/jet/{name}") }
+    }
+    home: notice_sys.home_dir() ?? return None
+    Val("{home}/.local/state/jet/{name}")
+}
 }

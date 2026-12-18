@@ -1,0 +1,196 @@
+// The hand arm of the net_ip grammar pair (Tools/Perf/GrammarPair.jet): the
+// hand-written IPv4 and IPv6 reader core.net had before it read addresses
+// through core.net.ip, run N times over the pair's corpus. Each corpus line
+// is one address text; a text without a colon is IPv4. The reader splits at
+// dots and colons, finds the one `::` and reads a dotted IPv4 last piece.
+// Grammar/main.jet reads the same lines through the V4Address and V6Address
+// grammars of Core/Net/Syntax/IP.jet, and both print the same digest.
+use {
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// copy: core.net (Core/Net/Net.jet) `contains_byte`, `slice`, `slice_bytes`,
+// `parse_ipv4_bytes`, `parse_ip_bytes` and `net_hex_digit`, before the
+// core.net.ip cutover.
+contains_byte: fn(text: String, needle: Int) -> Bool {
+    loop b in text.bytes() {
+        if (Int{b}) == needle { return true }
+    }
+    false
+}
+
+slice: fn(raw: [U8], start: Int, end: Int) -> String {
+    String.from_bytes(slice_bytes(raw, start, end)) !! panic("slice: Core-built text is not UTF-8: {err:Debug}")
+}
+
+slice_bytes: fn(raw: [U8], start: Int, end: Int) -> [U8] {
+    ^out: [U8]{}
+    limit: if end < raw.len() { end } else { raw.len() }
+    if start < 0 || start >= limit { return out }
+    loop i in start..<limit { out.push(raw[i]) }
+    out
+}
+
+// Decimal IPv4 syntax is deliberately stricter than a general integer parser:
+// no sign, whitespace, leading zeroes, or abbreviated dotted forms.
+parse_ipv4_bytes: fn(text: String) -> [U8]? {
+    raw: text.bytes()
+    ^bytes: [U8]{}
+    ^start: 0
+    loop i in 0..<(raw.len() + 1) {
+        if i < raw.len() && raw[i] != (U8{46}) { skip }
+        if i == start || i - start > 3 { return None }
+        if i - start > 1 && raw[start] == (U8{48}) { return None }
+        ^value: 0
+        loop j in start..<i {
+            digit: Int{raw[j]} - 48
+            if digit < 0 || digit > 9 { return None }
+            value = value * 10 + digit
+        }
+        if value > 255 { return None }
+        bytes.push(U8{value})
+        start = i + 1
+    }
+    if bytes.len() != 4 { return None }
+    Val(bytes)
+}
+
+parse_ip_bytes: fn(text: String) -> [U8]? {
+    if !contains_byte(text, 58) { return parse_ipv4_bytes(text) }
+    raw: text.bytes()
+    ^words: [Int]{}
+    ^compression: -1
+    ^start: 0
+    ^position: 0
+    if raw[0] == (U8{58}) {
+        if raw.len() < 2 || raw[1] != (U8{58}) { return None }
+        compression = 0
+        position = 2
+        start = 2
+    }
+    loop position <= raw.len() {
+        if position < raw.len() && raw[position] != (U8{58}) {
+            position += 1
+            skip
+        }
+        if position == start {
+            if position == raw.len() && compression >= 0 { break }
+            return None
+        }
+        piece: slice(raw, start, position)
+        if contains_byte(piece, 46) {
+            if position != raw.len() { return None }
+            dotted: parse_ipv4_bytes(piece) ?? return None
+            words.push(Int{dotted[0]} * 256 + Int{dotted[1]})
+            words.push(Int{dotted[2]} * 256 + Int{dotted[3]})
+        } else {
+            if position - start > 4 { return None }
+            ^value: 0
+            loop j in start..<position {
+                digit: net_hex_digit(raw[j])
+                if digit < 0 { return None }
+                value = value * 16 + digit
+            }
+            words.push(value)
+        }
+        if words.len() > 8 { return None }
+        if position == raw.len() { break }
+        position += 1
+        if position < raw.len() && raw[position] == (U8{58}) {
+            if compression >= 0 { return None }
+            compression = words.len()
+            position += 1
+        } else if position == raw.len() { return None }
+        start = position
+    }
+    if compression < 0 && words.len() != 8 { return None }
+    if compression >= 0 && words.len() >= 8 { return None }
+    ^bytes: [U8]{}
+    loop i in 0..<(words.len() + 1) {
+        if i == compression {
+            loop _ in 0..<(8 - words.len()) {
+                bytes.push(U8{0})
+                bytes.push(U8{0})
+            }
+        }
+        if i < words.len() {
+            bytes.push(U8{words[i] /% 256})
+            bytes.push(U8{words[i] %% 256})
+        }
+    }
+    Val(bytes)
+}
+
+net_hex_digit: fn(byte: U8) -> Int {
+    value: Int{byte}
+    if value >= 48 && value <= 57 { return value - 48 }
+    if value >= 65 && value <= 70 { return value - 55 }
+    if value >= 97 && value <= 102 { return value - 87 }
+    return -1
+}
+
+// One corpus line read: the address's octets in decimal, dot-separated, or
+// None when refused.
+read_line: fn(line: String) -> String? {
+    bytes: parse_ip_bytes(line) ?? return None
+    ^shown: [String]{}
+    loop b in bytes { shown.push("{Int{b}}") }
+    Val(shown.join("."))
+}
+
+corpus_lines: fn(text: String) -> [String] {
+    ^lines: [String]{}
+    loop line in text.split("\n") {
+        if line != "" { lines.push(line) }
+    }
+    lines
+}
+
+read_all: fn(lines: [String]) -> [String?] {
+    ^out: [String?]{}
+    loop line in lines { out.push(read_line(line)) }
+    out
+}
+
+// The addresses read: each pass counts them, so none is dead work.
+read_in: fn(rows: [String?]) -> Int {
+    ^count: 0
+    loop row in rows {
+        if row != None { count += 1 }
+    }
+    count
+}
+
+// A polynomial hash of one text's bytes, folded into `hash`, with a
+// separator so that adjacent texts cannot trade bytes.
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [String?]) -> String {
+    ^hash: 7
+    loop row in rows { hash = mix(hash, row ?? "refused") }
+    "addresses {rows.len()} read {read_in(rows)} hash {hash}"
+}
+
+// The digest is taken once, so the timed work is the reading.
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    lines: corpus_lines(text)
+    first: read_all(lines)
+    per_pass: read_in(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += read_in(read_all(lines))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

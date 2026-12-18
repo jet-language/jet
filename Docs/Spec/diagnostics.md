@@ -45,7 +45,7 @@ The `L` prefix marks a lint: every new row with `severity: .Lint` takes an `L`
 code, and no new row of any other severity does. A code registered before
 this law keeps its letter even where the two disagree, because codes are never
 renumbered: the lints `E2818`, `E2930`, `E2931`, `E2934` and `JT0101`
-(D-REPORT-SEV1). The guard `Tests/Guards/DiagnosticRegistry/code_laws.jet`
+(D-REPORT-SEV1). The guard `Tests/Guards/CompilerGuards/DiagnosticRegistry/code_laws.jet`
 enforces the law: it refuses a row whose letter disagrees with its severity
 unless the code is in its frozen `DIAGNOSTIC_LETTER_LAW_EXCEPTIONS` list, and
 it refuses an entry there that no longer names a disagreeing row, so the list
@@ -129,19 +129,22 @@ stands alone; a member of a `.[…]` list naming several members is renamed
 private function (one it cannot remove whole is renamed `_name`). `jet fmt`
 only lays out source and prunes nothing. Every correctness and safety
 diagnostic stays an error on every verb and profile. The `.Tidy` tier holds
-only the lints that can hide a bug: an unused local (L0101), a name that
-silently wins over another (L0538, the prelude alias L0510, the fallback's
-`err` L0511), an arm an earlier arm already covers (L0301), recursion with no
-way out (L0305), a Float seeded with infinity that only ever holds Ints
-(L0306), a look-alike name (L0307), a thrown-away value (L0508), a
-divisor that is always zero (L0532), a changeable name only the `if` right
-after it sets (L0540) and a local changed after a lambda that outlives it
-copied it (L0541). Cleanup,
+the lints that can hide a bug and the style-only rules with an exact automatic
+fix: an unused local (L0101), a name that silently wins over another (L0538,
+the prelude alias L0510, the fallback's `err` L0511), an arm an earlier arm
+already covers (L0301), recursion with no way out (L0305), a Float seeded with
+infinity that only ever holds Ints (L0306), a look-alike name (L0307), a
+thrown-away value (L0508), a divisor that is always zero (L0532), a changeable
+name only the `if` right after it sets (L0540), a local changed after a lambda
+that outlives it copied it (L0541), unparenthesized mixed `&&` and `||`
+(L0082), a word-cased lexicon acronym in a type name (L0358) and a `^` local
+that nothing writes (L0544). Cleanup,
 style and cost lints are warnings like L0103 and L0104: a struct field no
 code reads (L0106), an enum case no code builds (L0107), an arm for a failure
 type that can no longer arrive (L0304), a query run once per row (L0308), a
 struct that only groups static functions (L0309), a `!` on a site that
-cannot fail (L0537) and a hidden copy a loop repeats (L2511). `jet check`
+cannot fail (L0537), a list rebuilt by `filter` into its own name that
+`retain` keeps in place (L0542) and a hidden copy a loop repeats (L2511). `jet check`
 reports them and succeeds, `jet build` succeeds, `--deny-warnings` refuses them, a
 `--release` build keeps them advisory, and `jet fix` applies the Safe edit of
 each one that has one (L0304 deletes the arm, L0537 removes the mark).
@@ -168,8 +171,10 @@ controls.
 While a module's check is incomplete no member is judged, since a body that
 failed to check records no uses. A library's
 public members are exempt; an application's members and a library's private
-ones are judged. The public-API lints L2401 (positional `Bool`, a `.Report`
-that only `jet lint` lists) and L2421
+ones are judged. The public-API lints L2402 (a wrapper over a private
+worker) and L2403 (a long positional list), the `api`
+group that `jet lint --api` lists, are `.Report` lints that only `jet lint`
+lists; they and L2421
 (inferred `Never`) judge only a library's public API: an entry file (a
 written `run: fn` or top-level statements) and a dedicated test file (`#Test`
 items in a test-named file) are exempt. `#Allow(Jet.Name, "why")` silences one lint, tidy error or
@@ -192,7 +197,7 @@ diagnostic's detail. No other source file under `Compiler/`, `Core/` or
 run, so their texts are generated from the rows by
 `Tools/Agent/RuntimeGenerators.jet`. The stack-overflow report in the
 runtime's assembly stays hand-written, because its handler runs on an exhausted
-stack. `Tests/Guards/DiagnosticRegistry` fails on a hand-built report, on a
+stack. `Tests/Guards/CompilerGuards/DiagnosticRegistry` fails on a hand-built report, on a
 generated or assembly copy whose heading, Why or Fix differs from its row, on
 a generated heading or link that names no diagnostic, and on a code a spec page
 cites that names no row.
@@ -437,10 +442,21 @@ members exceed is a different rule (E0749 and its siblings), never E0785.
 ## Explain and website output
 
 `jet explain Jet.Name` and `jet explain <CODE>` resolve the same registry rows offline through
-[`Explain.jet`](../../Compiler/JetCLI/Source/CLI/Explain.jet). The website is another
+[`Explain.jet`](../../Compiler/JetCLI/Source/CLI/Explain.jet), and stay concise. The website is another
 projection of that data: [`Docs/Site/generate.jet`](../Site/generate.jet) writes
-the error index and renders each code page from registry rows and snapshots.
-Neither CLI help nor a website page is an alternate diagnostic catalog.
+the error index and one guide page per registered row. A guide page is
+derived, never authored: What, Why and Fix come from the row; Causes give the
+row's moment and stages and the distinct reports its UI snapshots show; Pitfalls
+come from the row's tier, lint policy, fix or `no_fix` reason, `jet fmt`
+behavior, safety class and expert path, plus the notes its reports add; the
+exercised example is the first UI snapshot that names the row, with the source
+that prints it, or an honest N/A; and the status line comes from
+`Tests/diagnostics_uncovered.tsv` (a `dead` row is no longer emitted). An internal
+error has no row and so no page. Neither CLI help nor a website page is an
+alternate diagnostic catalog. `jet test Tests/Guards --filter
+diagnostic_guide_pages` runs the generator and checks that every row has
+exactly one guide page with every section, that each code page only sends a
+reader on, and that every link resolves inside the site.
 
 `jet explain <token>` answers a sigil or operator from the syntax dictionary
 ([`SyntaxDictionaryData.jet`](../../Compiler/JetCLI/Source/CLI/SyntaxDictionaryData.jet)) in
@@ -461,7 +477,7 @@ constant and owning decision appear only with `--verbose`.
    It must point at the actionable source span, preserve structured fields, and
    contain no raw backend error.
 4. Run `jet test Tests/Guards --filter census` and
-   `jet test Tests/Guards/DiagnosticRegistry`. The census
+   `jet test Tests/Guards/CompilerGuards`. The census
    (`Tests/Guards/diagnostic_census.jet`) fails on a row nothing emits, an
    emitted row no rendered output shows, a compiler diagnostic with no ui
    snapshot, and an emitted code with no row, unless
@@ -472,7 +488,7 @@ constant and owning decision appear only with `--verbose`.
    shows with every source line that emits it, or as `dead`; refresh it with
    `jet Tools/Agent/DiagnosticEmitters.jet --write`, and `--check` it.
    The row itself has no copy to regenerate: the build refuses a row
-   with neither a structured edit nor a `no_fix` reason. The explain page
+   with neither a structured edit nor a `no_fix` reason. The guide page
    `Docs/Site/Dist/e/<Jet.Name>/index.html`, and under
    `Docs/Site/Dist/e/<code>/index.html` a page that sends an older link to it,
    are written by `jet generate.jet` in `Docs/Site`; never edit them by hand.
@@ -611,7 +627,7 @@ live sibling's checked carrier type, not the enclosing function's return type.
 FileReader and FileWriter streams are neither Clone nor Debug, even
 when their opaque checked type has no generic arguments. Enclosing records
 must not gain those structural derives from an empty argument list. Checked
-source value hooks, such as Clock's semantic fork and Debug, remain available.
+source value hooks, such as Debug, remain available.
 Retained native config and Encode helpers use the canonical Dyn carrier.
 
 Source-hook capability queries snapshot only the type identity, key and span

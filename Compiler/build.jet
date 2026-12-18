@@ -16,7 +16,12 @@
 // identity: its bytes name the compiler, and no C compiler runs. It also
 // fails when the jet.runtime interface jet embeds (JetFoundation
 // Registry/RuntimeInterface.jet) disagrees with the one the runtime source
-// renders. The same step checks
+// renders, and when the committed O0 stencil set,
+// JetIR/Source/X64StencilData.jet, is not the one jet-bare's encoder renders
+// (JetBackend X64/Stencils.jet), which jet-bare checks on a task beside the
+// runtime build. Both trees are RUNTIME_TREES, so an edit to the file or the
+// encoder reruns the step; Toolchain/X64Stencils/Main.jet --write
+// regenerates the file. The same step checks
 // Core and the Prelude once, with jet-bare, and builds the Core library
 // below from that check (JetCLI CoreLibrary.jet). The `core-embed` step then
 // writes `jet`, the same executable with each runtime file and jet's own
@@ -85,8 +90,15 @@ KEYWORD_SOURCES: [String]{"JetLexer/Data/Lexer/Keywords.jet", "JetLexer/Source/L
 
 build: fn(b: Build) -[Exec, FS]> Err! {
     rebuild_core: b.args().contains("--rebuild-core")
+    ^incremental_runtime: String?{None}
+    loop arg in b.args() {
+        if arg.starts_with("--incremental-runtime=") {
+            cache_dir: arg.removeprefix("--incremental-runtime=")
+            if cache_dir != "" { incremental_runtime = Val(cache_dir) }
+        }
+    }
     #Impure("run the source generators, the runtime pack step and the Core embed step") {
-        keywords: b.run("lexer-keywords", b.jet(), ["Exec", "FS"])!
+        keywords: b.run("lexer-keywords", b.jet(), [.Exec, .FS])!
         keywords.arg("run")
         keywords.arg("--allow")
         keywords.arg("FS")
@@ -96,7 +108,7 @@ build: fn(b: Build) -[Exec, FS]> Err! {
         keywords.file(b.folder("JetFoundation/Data/Syntax"), flag: "--syntax=")
         loop source in KEYWORD_SOURCES { keywords.reads(source) }
         keywords.writes("JetLexer/Source/Lexer/KeywordSpans.jet", kept: true)
-        compiler_values: b.run("compiler-value-methods", b.jet(), ["Exec", "FS"])!
+        compiler_values: b.run("compiler-value-methods", b.jet(), [.Exec, .FS])!
         compiler_values.arg("run")
         compiler_values.arg("--allow")
         compiler_values.arg("FS")
@@ -105,7 +117,7 @@ build: fn(b: Build) -[Exec, FS]> Err! {
         compiler_values.arg("--write")
         compiler_values.reads("JetFoundation/Source/Registry/CoreRecordRows.jet")
         compiler_values.writes("JetEval/Source/CompilerValueMethods.jet", kept: true)
-        environment: b.run("environment-names", b.jet(), ["Exec", "FS"])!
+        environment: b.run("environment-names", b.jet(), [.Exec, .FS])!
         environment.arg("run")
         environment.arg("--allow")
         environment.arg("FS")
@@ -115,14 +127,9 @@ build: fn(b: Build) -[Exec, FS]> Err! {
         environment.reads("JetFoundation/Source/Registry/EnvironmentVariables.jet")
         environment.reads("JetFoundation/Source/Registry/CLIControls.jet")
         environment.writes("JetEnvironmentNames/Source/EnvironmentNames.jet", kept: true)
-        stencils_bin: b.add_executable("x64-stencils-gen", ["Toolchain/X64Stencils/Main.jet"], [environment])!
-        stencils: b.run("x64-stencils", b.host(stencils_bin), ["FS"])!
-        stencils.arg("--check")
-        stencils.reads("JetIR/Source/X64StencilData.jet")
-        stencils.output("JetCLI/.jet/build/x64-stencils.stamp", flag: "--stamp=").drop("the build reads the declared file, not this handle")
-        bare: b.add_executable("jet-bare", ["JetCLI/run.jet"], [keywords, stencils, compiler_values, environment])!
+        bare: b.add_executable("jet-bare", ["JetCLI/run.jet"], [keywords, compiler_values, environment])!
         pack: b.add_executable("runtime-pack", ["Toolchain/RuntimePack.jet"], [])!
-        runtime: b.run("runtime", b.host(pack), ["Exec", "FS"])!
+        runtime: b.run("runtime", b.host(pack), [.Exec, .FS])!
         runtime.arg("pack")
         runtime.file(b.host(bare), flag: "--jet=")
         loop tree in RUNTIME_TREES { runtime.file(b.folder(tree), flag: "--tree=") }
@@ -133,12 +140,13 @@ build: fn(b: Build) -[Exec, FS]> Err! {
         runtime.arg("--out={RUNTIME_DIR}")
         runtime.arg("--source-key={b.source_key()}")
         if !rebuild_core { runtime.file(b.jet(), flag: "--core-from=") }
+        if incremental_runtime == .Val(cache_dir) { runtime.arg("--incremental={cache_dir}") }
         loop file in RUNTIME_FILES { runtime.writes("{RUNTIME_DIR}/{file}") }
         runtime.output("{RUNTIME_DIR}/IDENTITY", flag: "--identity=").drop("the build reads the declared file, not this handle")
         // Lowering the runtime, and with --rebuild-core checking every Core
         // body and building the Core library.
         runtime.timeout(30min)
-        embed: b.run("core-embed", b.host(bare), ["Exec", "FS"])!
+        embed: b.run("core-embed", b.host(bare), [.Exec, .FS])!
         embed.arg("self")
         embed.arg("devtools")
         embed.arg("embed")

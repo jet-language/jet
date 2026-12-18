@@ -1,0 +1,96 @@
+# `jet Tools/Agent/Land.jet census` of a submission that changes the
+# compiler's machine output and migrates the machine-door golden with it.
+# The guards run on the snapshot's own build, once it has made jet and its
+# runtime pack, so the guard sees the new output and its row passes. With no
+# build, a failed build, or a build that made no runtime pack, the guards run
+# on the seed. The seed still prints the old output, so the census lists the
+# guard's failure, and the guards line names the jet and why.
+# The stand-in compiler's `report` prints the report.txt beside it; its build
+# copies itself and the snapshot's Compiler/JetCLI/Source/report.txt into the
+# build folder, and its `test` runs Tests/Guards/machine_doors.sh, which
+# compares `$JET report` with the committed golden.
+requires: os-name:linux
+requires: tool:bash
+requires: tool:git
+requires: tool:systemd-run
+requires: tool:taskset
+requires: tool:prlimit
+requires: tool:ionice
+mkdir: repo/Compiler/JetCLI/Source
+mkdir: repo/Tests/Fixtures/MachineDoors
+mkdir: repo/Tests/Guards
+mkdir: repo/Tools/Agent
+mkdir: seed
+mkdir: scratch
+mkdir: state
+write: repo/Compiler/JetCLI/package.jet = "name: \"jet_cli\"\nversion: \"0.1.0\"\n"
+write: repo/Compiler/JetCLI/Source/Main.jet = "run: fn() {}\n"
+write: repo/Compiler/JetCLI/Source/report.txt = "jet.report/v3\n"
+write: repo/Tests/Fixtures/MachineDoors/report.out = "jet.report/v3\n"
+write: repo/Tests/Guards/machine_doors.sh = "#!/usr/bin/env bash\n# The machine-door guard: the report the compiler under test ($JET) prints\n# is the committed golden.\necho \"guard jet: $JET\"\nif [ \"$(\"$JET\" report)\" = \"$(cat Tests/Fixtures/MachineDoors/report.out)\" ]; then\n  echo '1 passed, 0 failed'\n  exit 0\nfi\necho 'Tests/Guards/machine_doors_unchanged.jet: FAIL'\necho '0 passed, 1 failed'\nexit 1\n"
+write: repo/Tools/Agent/JetEnv.jet = "#!/usr/bin/env bash\nexit 0\n"
+write: repo/Tools/Agent/CompilerPackages.jet = "// stand-in\n"
+write: repo/Tools/Agent/RuntimeGenerators.jet = "// stand-in\n"
+write: seed/IDENTITY = "jet@a0.0.46#seed\n"
+write: seed/report.txt = "jet.report/v3\n"
+write: seed/jet = "#!/usr/bin/env bash\n# The stand-in compiler: the seed, and (its build copies it) the snapshot's jet.\nset -eo pipefail\nhere=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\ncase \"$*\" in\n  *CompilerPackages.jet*identity*)\n    printf 'jet@a0.0.46#fixture\\n'\n    ;;\n  *CompilerPackages.jet*packages*)\n    printf 'jet_cli\\tCompiler/JetCLI\\n'\n    ;;\n  *JetEnv.jet*\" build -O1 \"*)\n    if [ -n \"$FAKE_BUILD_FAILS\" ]; then\n      echo 'error: the build failed' >&2\n      exit 1\n    fi\n    b=Compiler/JetCLI/.jet/build\n    mkdir -p \"$b\" Compiler/.jet/build\n    printf '\\173\"kept\":[]\\175\\n' > Compiler/.jet/build/receipt.json\n    cp \"$0\" \"$b/jet\"\n    cp Compiler/JetCLI/Source/report.txt \"$b/report.txt\"\n    if [ -z \"$FAKE_NO_PACK\" ]; then\n      mkdir -p \"$b/jet-runtime\"\n      printf 'native-v1\\n' > \"$b/jet-runtime/native.key\"\n    fi\n    ;;\n  *JetEnv.jet*\" test \"*)\n    exec bash Tests/Guards/machine_doors.sh\n    ;;\n  report)\n    cat \"$here/report.txt\"\n    ;;\n  *--phase-counters*)\n    printf 'JET_PHASE_COUNTERS \\173\"phase\":\"core\",\"bodies_loaded\":1,\"bodies_from_text\":0\\175\\n' >&2\n    ;;\nesac\n"
+write: setup.sh = "#!/usr/bin/env bash\nset -euo pipefail\nchmod +x seed/jet repo/Tests/Guards/machine_doors.sh\ngit -C repo init --quiet\ngit -C repo config user.email test@jet.test\ngit -C repo config user.name Jet\ngit -C repo config commit.gpgsign false\ngit -C repo add .\ngit -C repo commit --quiet -m base\n# The submission: the compiler's report moves to v4, and the golden with it.\nprintf 'jet.report/v4\\n' > repo/Compiler/JetCLI/Source/report.txt\nprintf 'jet.report/v4\\n' > repo/Tests/Fixtures/MachineDoors/report.out\n"
+step: bash setup.sh
+exit: 0
+step: jet {root}/Tools/Agent/Land.jet census Compiler/JetCLI/Source/report.txt Tests/Fixtures/MachineDoors/report.out
+env: JET_DEV_WORKTREE={work}/repo
+env: JET_SEED={work}/seed
+env: JET_SCRATCH_ROOT={work}/scratch
+env: JET_STATE_ROOT={work}/state
+env: CENSUS_SELFCHECK=0
+env: GIT_CONFIG_GLOBAL=/dev/null
+env: GIT_CONFIG_NOSYSTEM=1
+timeout: 180s
+exit: 0
+stdout: ~ "runtime rc=0 native.key native-v1" # the snapshot's build made jet and its runtime pack
+stdout: ~ "guards rc=0 shards=" # the migrated golden passes its guards row
+stdout: ~ "/scratch/discovery/r14/snap/Compiler/JetCLI/.jet/build/jet (the snapshot's build)" # the guards ran on the snapshot's jet
+stdout: !~ "FAIL Tests/Guards/machine_doors_unchanged.jet" # the snapshot's jet prints the new report
+stdout: ~ "census rc=0" # every pass of the census is clean
+file: scratch/discovery/r14/census/guards.1.out ~ "/scratch/discovery/r14/snap/Compiler/JetCLI/.jet/build/jet" # the shard's guard started on the snapshot's jet as $JET
+step: jet {root}/Tools/Agent/Land.jet census Compiler/JetCLI/Source/report.txt Tests/Fixtures/MachineDoors/report.out
+env: JET_DEV_WORKTREE={work}/repo
+env: JET_SEED={work}/seed
+env: JET_SCRATCH_ROOT={work}/scratch
+env: JET_STATE_ROOT={work}/state
+env: CENSUS_SELFCHECK=0
+env: CENSUS_BUILD=0
+env: GIT_CONFIG_GLOBAL=/dev/null
+env: GIT_CONFIG_NOSYSTEM=1
+timeout: 180s
+exit: 1
+stdout: ~ "guards rc=1 shards=" # with no build the guards judge the seed's output
+stdout: ~ "/seed/jet (the seed: CENSUS_BUILD=0 skips the build)" # the guards line names the seed and why
+stdout: ~ "FAIL Tests/Guards/machine_doors_unchanged.jet" # the census still lists every guard failure
+step: jet {root}/Tools/Agent/Land.jet census Compiler/JetCLI/Source/report.txt Tests/Fixtures/MachineDoors/report.out
+env: JET_DEV_WORKTREE={work}/repo
+env: JET_SEED={work}/seed
+env: JET_SCRATCH_ROOT={work}/scratch
+env: JET_STATE_ROOT={work}/state
+env: CENSUS_SELFCHECK=0
+env: FAKE_BUILD_FAILS=1
+env: GIT_CONFIG_GLOBAL=/dev/null
+env: GIT_CONFIG_NOSYSTEM=1
+timeout: 180s
+exit: 1
+stdout: ~ "/seed/jet (the seed: the snapshot's build failed)" # a failed build leaves the guards on the seed
+stdout: ~ "FAIL Tests/Guards/machine_doors_unchanged.jet" # the seed prints the old report
+step: jet {root}/Tools/Agent/Land.jet census Compiler/JetCLI/Source/report.txt Tests/Fixtures/MachineDoors/report.out
+env: JET_DEV_WORKTREE={work}/repo
+env: JET_SEED={work}/seed
+env: JET_SCRATCH_ROOT={work}/scratch
+env: JET_STATE_ROOT={work}/state
+env: CENSUS_SELFCHECK=0
+env: FAKE_NO_PACK=1
+env: GIT_CONFIG_GLOBAL=/dev/null
+env: GIT_CONFIG_NOSYSTEM=1
+timeout: 180s
+exit: 1
+stdout: ~ "the build made no runtime pack beside" # the runtime-pack row fails
+stdout: ~ "/seed/jet (the seed: the snapshot's build made no runtime pack)" # and the guards stay on the seed
+stdout: ~ "FAIL Tests/Guards/machine_doors_unchanged.jet" # the seed prints the old report

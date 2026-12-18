@@ -147,7 +147,7 @@ recipe_update_parse_http_url: fn(raw: String) -> ToolchainHTTPOrigin RecipeError
         return Err(RecipeError.Update("toolchain URL has an invalid authority or path"))
     }
     parsed: recipe_update_parse_http_authority(authority, default_port)!
-    Ok(ToolchainHTTPOrigin{scheme: scheme.copy(), host: parsed.host, port: parsed.port})
+    Ok(ToolchainHTTPOrigin{scheme: scheme.copy(), host: parsed.host.copy(), port: parsed.port})
 }
 
 ToolchainHostPort: struct {
@@ -184,7 +184,7 @@ recipe_update_parse_http_authority: fn(authority: String, default_port: Int) -> 
             if parts.before.contains(":") {
                 return Err(RecipeError.Update("toolchain URL must bracket an IPv6 address"))
             }
-            host = parts.before
+            host = parts.before.copy()
             port = recipe_update_parse_http_port(parts.after)!
         }
         .None -> {}
@@ -241,11 +241,11 @@ recipe_update_fetch_bytes: fn(endpoint: ToolchainEndpoint, relative: String, lim
     recipe_update_validate_relative_path(relative)!
     if endpoint == {
         .File(root) -> recipe_update_read_local_path(root, relative, limit, label)
-        .HTTP(http) -> {
+        .HTTP(http_endpoint) -> {
             if (sys.get(ENV_JETPACK_DENY_NETWORK) ?? "") != "" {
                 return Err(RecipeError.Update("network disabled by JETPACK_DENY_NETWORK while trying to {label}"))
             }
-            if recipe_update_fetch_http(http, http.url(relative), limit) == {
+            if recipe_update_fetch_http(http_endpoint, http_endpoint.url(relative), limit) == {
                 .Ok(bytes) -> Ok(bytes)
                 .Err(detail) -> Err(RecipeError.Update("could not fetch {label}: {detail.message()}"))
             }
@@ -259,7 +259,7 @@ recipe_update_fetch_http: fn(http_value: ToolchainHTTPEndpoint, url: String, lim
     ^current: url
     ^hops: 0
     loop {
-        request: http_client.request("GET", current).total_timeout(TOOLCHAIN_FETCH_TIMEOUT_SECONDS * 1000).redirects(0)
+        request: http_client.request("GET", current).total_timeout(TOOLCHAIN_FETCH_TIMEOUT_SECONDS * 1s).redirects(0)
         response: http_client.send(request) !! return Err(RecipeError.Other("{current}: {err:Debug}"))
         status: response.status()
         if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
@@ -316,7 +316,7 @@ recipe_update_fetch_http: fn(http_value: ToolchainHTTPEndpoint, url: String, lim
 recipe_update_endpoint_url: fn(endpoint: ToolchainEndpoint, relative: String) -> String {
     if endpoint == {
         .File(root) -> "file://{files.join(root, relative)}"
-        .HTTP(http) -> http.url(relative)
+        .HTTP(http_endpoint) -> http_endpoint.url(relative)
     }
 }
 
@@ -482,5 +482,5 @@ recipe_update_read_public_key: fn(path: String) -[FS, Env]> ToolchainTrustedKey 
         return Err(RecipeError.Update("toolchain public key must be 32 bytes"))
     }
     verify_key: crypto.VerifyKey.from_bytes(decoded) !! return Err(RecipeError.Update("toolchain public key is invalid Ed25519"))
-    Ok(ToolchainTrustedKey{key_id: key.key_id, key: verify_key})
+    Ok(ToolchainTrustedKey{key_id: key.key_id.copy(), key: verify_key})
 }

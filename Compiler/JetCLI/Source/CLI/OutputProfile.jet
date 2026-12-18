@@ -1,70 +1,71 @@
 // Compiler-private port. Text facts are owned, valid UTF-8 octets supplied by
 // the caller, not a String view or a terminal/environment probe. The process
-// boundary owns their real projection. Width is the canonical x64 usize domain
-// (U64).
+// boundary owns their real projection (Front.jet jet_cli_output_settle).
+// Width is the canonical x64 usize domain (U64).
 use {
-    jet_foundation.[foundation_read_bytes_scalar_at]
-    jetpack_foundation.[ColorChoice]
+    read: jet_foundation.read
+    terminal: jetpack_foundation.terminal
 }
 
-JetCLIOutputFacts: struct {
+OutputFacts: struct {
     tty: Bool,
     term: [U8]?,
     no_color: Bool,
     force_color: Bool,
-    requested_color: ColorChoice,
+    requested_color: terminal.ColorChoice,
     json: Bool,
     width: U64?,
     unicode: Bool,
 }
 
-JetCLIOutputChannel: enum {
+OutputChannel: enum {
     HumanStdout,
     HumanStderr,
     MachineStdout,
     Hidden,
 }
 
-// Only the shared-output tests build these kinds: no CLI writer routes
-// through jet_cli_output_channel yet.
-JetCLIOutputKind: enum {
+// A status line goes through jet_cli_output_channel (Host.jet
+// jet_cli_status_line); the other kinds are built only by the shared-output
+// tests until their writers route through it.
+OutputKind2: enum {
     _Renderable,
-    _Status,
+    Status,
     _Log,
     _Progress,
     _Machine,
 }
 
 #Error
-JetCLIOutputProfileError: enum {
+Error4: enum {
     InvalidColorRequest(value: [U8]),
     InvalidTerm(value: [U8]),
     InvalidWidth(value: U64),
 }
 
-// `_ansi_enabled` and `_progress_enabled` are read only by the shared-output
-// tests until a CLI writer takes its capabilities from this profile.
-JetCLIOutputProfile: struct {
+// `_progress_enabled` is read only by the shared-output tests until a CLI
+// progress writer takes its capability from this profile.
+OutputProfile: struct {
     width: U64,
-    _ansi_enabled: Bool,
+    ansi_enabled: Bool,
     unicode_enabled: Bool,
     _progress_enabled: Bool,
     human_enabled: Bool,
     machine_enabled: Bool,
 }
 
-JET_CLI_COLOR_AUTO_BYTES: [U8]{97, 117, 116, 111}
+COLOR_AUTO_BYTES: [U8]{97, 117, 116, 111}
 
-JET_CLI_COLOR_ALWAYS_BYTES: [U8]{97, 108, 119, 97, 121, 115}
+COLOR_ALWAYS_BYTES: [U8]{97, 108, 119, 97, 121, 115}
 
-JET_CLI_COLOR_NEVER_BYTES: [U8]{110, 101, 118, 101, 114}
+COLOR_NEVER_BYTES: [U8]{110, 101, 118, 101, 114}
 
-JET_CLI_TERM_DUMB_BYTES: [U8]{100, 117, 109, 98}
+TERM_DUMB_BYTES: [U8]{100, 117, 109, 98}
 
-jet_cli_color_request: fn(value: [U8]) -> ColorChoice JetCLIOutputProfileError! {
-    if value == JET_CLI_COLOR_AUTO_BYTES { return Ok(.Auto) }
-    if value == JET_CLI_COLOR_ALWAYS_BYTES { return Ok(.Always) }
-    if value == JET_CLI_COLOR_NEVER_BYTES { return Ok(.Never) }
+color_request2: fn(value: [U8]) -> terminal.ColorChoice Error4! {
+    if value == COLOR_AUTO_BYTES { return Ok(.Auto) }
+    if value == COLOR_ALWAYS_BYTES { return Ok(.Always) }
+    if value == COLOR_NEVER_BYTES { return Ok(.Never) }
     // copy: `value` stays with the caller (`value` is a read parameter: no move out of it, E0201)
     // and the field `value` owns its own.
     Err(.InvalidColorRequest{value: value.copy()})
@@ -72,10 +73,10 @@ jet_cli_color_request: fn(value: [U8]) -> ColorChoice JetCLIOutputProfileError! 
 
 // A Cc control, not the diagnostic terminal-escape policy: U+2028 and U+2029
 // are not controls here. No scalar String/list is created.
-jet_cli_output_term_control: fn(term: [U8]) -> Bool {
+output_term_control: fn(term: [U8]) -> Bool {
     ^index: 0
     loop index < term.len() {
-        scalar: foundation_read_bytes_scalar_at(term, index)
+        scalar: read.bytes_scalar_at(term, index)
         code: scalar.codepoint
         if code < 32 || (code >= 127 && code <= 159) { return true }
         index = scalar.next_byte
@@ -83,32 +84,34 @@ jet_cli_output_term_control: fn(term: [U8]) -> Bool {
     false
 }
 
-jet_cli_output_profile: fn(facts: JetCLIOutputFacts) -> JetCLIOutputProfile JetCLIOutputProfileError! {
+output_profile: fn(facts: OutputFacts) -> OutputProfile Error4! {
     ^dumb: false
     if facts.term == .Val(term) {
         // copy: `term` is a payload view of `facts.term` (owner: `facts`, a read parameter: no move
         // out of it, E0201); the error value owns its own text.
-        if term.len() == 0 || jet_cli_output_term_control(term) {
+        if term.len() == 0 || output_term_control(term) {
             return Err(.InvalidTerm{value: term.copy()})
         }
-        dumb = term == JET_CLI_TERM_DUMB_BYTES
+        dumb = term == TERM_DUMB_BYTES
     }
     width: facts.width.copy() ?? U64{80}
     if width == (U64{0}) { return Err(.InvalidWidth{value: width}) }
     human: !facts.json
+    // `auto` is plain for NO_COLOR, ANSI for FORCE_COLOR, else ANSI on a
+    // terminal that is not `TERM=dumb`; an explicit request wins over all.
     ansi: if facts.requested_color == {
         .Always -> true
         .Never -> false
         .Auto -> if {
             facts.no_color -> false
             facts.force_color -> true
-            else -> facts.tty
+            else -> facts.tty && !dumb
         }
     }
     Ok(
-        JetCLIOutputProfile{
+        OutputProfile{
             width: width,
-            _ansi_enabled: human && ansi,
+            ansi_enabled: human && ansi,
             unicode_enabled: human && facts.tty && facts.unicode && !dumb,
             _progress_enabled: human && facts.tty && !dumb,
             human_enabled: human,
@@ -117,7 +120,7 @@ jet_cli_output_profile: fn(facts: JetCLIOutputFacts) -> JetCLIOutputProfile JetC
     )
 }
 
-jet_cli_output_channel: fn(profile: JetCLIOutputProfile, kind: JetCLIOutputKind) -> JetCLIOutputChannel {
+output_channel: fn(profile: OutputProfile, kind: OutputKind2) -> OutputChannel {
     if profile.machine_enabled {
         if kind == ._Machine { return .MachineStdout }
         return .Hidden

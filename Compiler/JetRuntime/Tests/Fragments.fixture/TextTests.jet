@@ -244,14 +244,11 @@ text_test_routes: fn() {
     text_test_require(rt_text_byte(rt_text_data(lower)) == I64{97} && jet_rt_string_eq(upper, unicode))
     text_test_require(rt_text_equal_bytes(rt_text_data(lower) + I64{1}, rt_text_data(unicode) + I64{1}, I64{6}))
     sliced: text_test_cell()
-    jet_string_slice_builtin_into(sliced, unicode, jet_int_owned_from_i64(I64{1}), jet_int_owned_from_i64(I64{3}))
-    located: text_test_cell()
-    jet_string_slice_into(located, unicode, jet_int_owned_from_i64(I64{1}), jet_int_owned_from_i64(I64{3}), empty, jet_int_owned_from_i64(I64{0}))
+    jet_string_slice_into(sliced, unicode, jet_int_owned_from_i64(I64{1}), jet_int_owned_from_i64(I64{3}), empty, jet_int_owned_from_i64(I64{0}))
     exhausted: text_test_cell()
-    jet_string_slice_builtin_into(exhausted, unicode, jet_int_owned_from_i64(I64{3}), jet_int_owned_from_i64(I64{3}))
-    text_test_require(jet_rt_string_eq(sliced, changed) && jet_rt_string_eq(located, sliced) && jet_string_is_empty(exhausted))
+    jet_string_slice_into(exhausted, unicode, jet_int_owned_from_i64(I64{3}), jet_int_owned_from_i64(I64{3}), empty, jet_int_owned_from_i64(I64{0}))
+    text_test_require(jet_rt_string_eq(sliced, changed) && jet_string_is_empty(exhausted))
     text_test_cell_free(exhausted)
-    text_test_cell_free(located)
     text_test_cell_free(sliced)
     text_test_cell_free(upper)
     text_test_cell_free(lower)
@@ -269,10 +266,6 @@ text_test_routes: fn() {
     rt_text_cell_free(unicode_value)
     jet_rt_string_drop(unicode)
     jet_rt_string_drop(empty)
-}
-
-text_test_range: fn(start: I64, end: I64, exclusive: Bool) -> I64 {
-    jet_rt_record_new_jet_range(jet_int_owned_from_i64(start), jet_int_owned_from_i64(end), if exclusive { U8{1} } else { U8{0} })
 }
 
 // The runtime's C strlen and memchr (RawWords.jet) and the C-string pack's
@@ -321,9 +314,13 @@ text_test_c_scans: fn() {
 }
 
 // byte_slice cuts and view clones over a root longer than RT_TEXT_INLINE:
-// a long cut on scalar boundaries is an owned copy of its bytes, a long
-// view's clone an owned copy too, a short view inline, and a cut inside a
-// scalar decodes its broken bytes in place as U+FFFD.
+// a long cut on character boundaries is an owned copy of its bytes, a long
+// view's clone an owned copy too, a short cut and a short view inline, and
+// the frame form a view of the root's own bytes. The cut classifier
+// (rt_text_byte_cut_end) refuses a backwards range, a bound outside the text
+// and a bound inside a character; the stop each refusal raises ends the
+// process here, so Tests/Cases/DefinedBehavior/string_byte_slice_range.case
+// pins it on every tier.
 text_test_byte_slice: fn() {
     // "é" then 80 "a": 82 bytes.
     root: jet_rt_string_builder_new()
@@ -334,28 +331,37 @@ text_test_byte_slice: fn() {
         at += I64{1}
     }
     data: rt_text_data(root)
-    whole: text_test_range(I64{0}, I64{81}, false)
     same: text_test_cell()
-    jet_string_byte_slice_into(same, root, whole)
+    text_test_require(jet_rt_text_byte_slice_owned_into(same, root, I64{0}, I64{81}, U8{0}, I64{1}, I64{0}, I64{0}) == I64{1})
     text_test_require(rt_text_tag_owned(rt_text_tag(same)) && rt_text_owner(rt_text_tag(same)) != root)
     text_test_require(rt_text_data(same) != data && rt_text_len(same) == I64{82} && rt_text_decode(rt_text_data(same)) == I64{233})
-    long: text_test_range(I64{2}, I64{82}, true)
     cut: text_test_cell()
-    jet_string_byte_slice_into(cut, root, long)
+    text_test_require(jet_rt_text_byte_slice_owned_into(cut, root, I64{2}, I64{82}, U8{1}, I64{1}, I64{0}, I64{0}) == I64{1})
     text_test_require(rt_text_tag_owned(rt_text_tag(cut)) && rt_text_owner(rt_text_tag(cut)) != root)
     text_test_require(rt_text_data(cut) != data + I64{2} && rt_text_len(cut) == I64{80} && rt_text_byte(rt_text_data(cut)) == I64{97})
-    // Byte 1 is the second byte of "é": U+FFFD, then "aaa".
-    broken: text_test_range(I64{1}, I64{4}, false)
-    lossy: text_test_cell()
-    jet_string_byte_slice_into(lossy, root, broken)
-    text_test_require(rt_text_len(lossy) == I64{6} && rt_text_decode(rt_text_data(lossy)) == I64{65533} && rt_text_byte(rt_text_data(lossy) + I64{3}) == I64{97})
-    reversed: text_test_range(I64{9}, I64{3}, false)
-    clamped: text_test_range(I64{-5}, I64{1}, false)
-    none: text_test_cell()
-    jet_string_byte_slice_into(none, root, reversed)
+    // "é" whole is bytes 0..<2; an empty cut at the text's end is "".
     first: text_test_cell()
-    jet_string_byte_slice_into(first, root, clamped)
+    text_test_require(jet_rt_text_byte_slice_owned_into(first, root, I64{0}, I64{2}, U8{1}, I64{1}, I64{0}, I64{0}) == I64{1})
+    none: text_test_cell()
+    text_test_require(jet_rt_text_byte_slice_owned_into(none, root, I64{82}, I64{82}, U8{1}, I64{1}, I64{0}, I64{0}) == I64{1})
     text_test_require(jet_string_is_empty(none) && rt_text_len(first) == I64{2} && rt_text_decode(rt_text_data(first)) == I64{233})
+    // The frame form reads the root's own bytes: a view, no copy.
+    frame: text_test_cell()
+    text_test_require(jet_rt_text_byte_slice_frame_into(frame, root, I64{2}, I64{82}, U8{1}, I64{1}, I64{0}, I64{0}) == I64{1})
+    text_test_require(!rt_text_tag_owned(rt_text_tag(frame)) && rt_text_data(frame) == data + I64{2} && rt_text_len(frame) == I64{80})
+    // The classifier: the end offset of a cut it takes, -1 for a backwards
+    // range or a bound outside the text, -2 for a bound inside a character.
+    text_test_require(rt_text_byte_cut_end(data, I64{82}, I64{0}, I64{82}, U8{1}) == I64{82})
+    text_test_require(rt_text_byte_cut_end(data, I64{82}, I64{2}, I64{81}, U8{0}) == I64{82})
+    text_test_require(rt_text_byte_cut_end(data, I64{82}, I64{82}, I64{82}, U8{1}) == I64{82})
+    text_test_require(rt_text_byte_cut_end(data, I64{82}, I64{1}, I64{4}, U8{1}) == I64{-2})
+    text_test_require(rt_text_byte_cut_end(data, I64{82}, I64{0}, I64{1}, U8{1}) == I64{-2})
+    text_test_require(rt_text_byte_cut_end(data, I64{82}, I64{0}, I64{0}, U8{0}) == I64{-2})
+    text_test_require(rt_text_byte_cut_end(data, I64{82}, I64{9}, I64{3}, U8{1}) == I64{-1})
+    text_test_require(rt_text_byte_cut_end(data, I64{82}, I64{-5}, I64{1}, U8{1}) == I64{-1})
+    text_test_require(rt_text_byte_cut_end(data, I64{82}, I64{0}, I64{83}, U8{1}) == I64{-1})
+    text_test_require(rt_text_byte_cut_end(data, I64{82}, I64{0}, I64{82}, U8{0}) == I64{-1})
+    text_test_require(rt_text_byte_cut_end(data, I64{82}, I64{0}, I64{9223372036854775807}, U8{0}) == I64{-1})
     // A view of the cut names the cut's owner; its clone copies the bytes.
     cell: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
     jet_rt_text_trim_frame_into(cell, cut)
@@ -370,6 +376,7 @@ text_test_byte_slice: fn() {
     // A view's drop frees nothing; the clone keeps its own bytes.
     jet_rt_string_drop(cell)
     jet_rt_string_drop(short_cell)
+    text_test_cell_free(frame)
     text_test_cell_free(same)
     jet_rt_string_drop(root)
     text_test_cell_free(cut)
@@ -380,12 +387,6 @@ text_test_byte_slice: fn() {
     jet_rt_free(short_cell, RT_TEXT_VALUE_BYTES, I64{8})
     text_test_cell_free(first)
     text_test_cell_free(none)
-    text_test_cell_free(lossy)
-    jet_rt_handle_drop_jet_range(clamped)
-    jet_rt_handle_drop_jet_range(reversed)
-    jet_rt_handle_drop_jet_range(broken)
-    jet_rt_handle_drop_jet_range(long)
-    jet_rt_handle_drop_jet_range(whole)
 }
 
 // `count` copies of the ASCII byte `byte`, a fresh heap text.
@@ -779,7 +780,7 @@ text_test_rank_slice: fn(value: I64, start: I64, end: I64, exclusive: U8) -> Boo
     expect: text_test_cell()
     got: text_test_cell()
     rt_text_slice_into(expect, value, first, past)
-    ran: rt_text_slice_range(value, start, end, exclusive, I64{0}, I64{0}, I64{0}, true, got) == I64{1}
+    ran: rt_text_slice_range(value, start, end, exclusive, I64{0}, I64{0}, I64{0}, got) == I64{1}
     same: ran && jet_rt_string_eq(got, expect)
     text_test_cell_free(got)
     text_test_cell_free(expect)
@@ -854,6 +855,59 @@ text_test_push_byte: fn() {
     text_test_cell_free(cell)
 }
 
+// The byte length that "héllo" (6 bytes, held inline) keeps after
+// `truncate_bytes(count)`: a cut keeps a prefix, so its length names it.
+text_test_hello_truncated: fn(count: I64) -> I64 {
+    builder: jet_rt_string_builder_new()
+    rt_text_push_scalar(builder, I64{104})
+    rt_text_push_scalar(builder, I64{233})
+    rt_text_push_scalar(builder, I64{108})
+    rt_text_push_scalar(builder, I64{108})
+    rt_text_push_scalar(builder, I64{111})
+    cell: text_test_cell()
+    rt_text_settle(cell, builder)
+    text_test_require(jet_rt_string_truncate_bytes_into(cell, cell, count, I64{0}, I64{0}, I64{0}))
+    len: rt_text_len(cell)
+    text_test_cell_free(cell)
+    len
+}
+
+// `s.truncate_bytes(n)` keeps at most `n` bytes, cut back to the last
+// character boundary: a long owner is cut in its own buffer, a count at or
+// past the length keeps the text whole, and one at or below 0 empties it. It
+// never stops for its count.
+text_test_truncate_bytes: fn() {
+    // "a" then 15 "é": 31 bytes, an owned heap text.
+    builder: jet_rt_string_builder_new()
+    rt_text_push_scalar(builder, I64{97})
+    ^at: I64{0}
+    loop at < (I64{15}) {
+        rt_text_push_scalar(builder, I64{233})
+        at += I64{1}
+    }
+    cell: text_test_cell()
+    rt_text_settle(cell, builder)
+    data: rt_text_data(cell)
+    text_test_require(rt_text_tag_owned(rt_text_tag(cell)) && rt_text_len(cell) == I64{31})
+    text_test_require(jet_rt_string_truncate_bytes_into(cell, cell, I64{40}, I64{0}, I64{0}, I64{0}))
+    text_test_require(rt_text_len(cell) == I64{31} && rt_text_data(cell) == data)
+    // Byte 30 is inside the last "é": the cut backs off to byte 29.
+    text_test_require(jet_rt_string_truncate_bytes_into(cell, cell, I64{30}, I64{0}, I64{0}, I64{0}))
+    text_test_require(rt_text_len(cell) == I64{29} && rt_text_data(cell) == data && jet_char_len(cell) == I64{15})
+    // Byte 2 is inside the first "é": "a" stays.
+    text_test_require(jet_rt_string_truncate_bytes_into(cell, cell, I64{2}, I64{0}, I64{0}, I64{0}))
+    text_test_require(rt_text_len(cell) == I64{1} && rt_text_byte(rt_text_data(cell)) == I64{97})
+    text_test_require(jet_rt_string_truncate_bytes_into(cell, cell, I64{-3}, I64{0}, I64{0}, I64{0}))
+    text_test_require(rt_text_len(cell) == I64{0})
+    text_test_cell_free(cell)
+    // "héllo": 2 is "h", 3 is "hé", 0 and -1 are "", 99 keeps it whole.
+    text_test_require(text_test_hello_truncated(I64{2}) == I64{1})
+    text_test_require(text_test_hello_truncated(I64{3}) == I64{3})
+    text_test_require(text_test_hello_truncated(I64{0}) == I64{0})
+    text_test_require(text_test_hello_truncated(I64{-1}) == I64{0})
+    text_test_require(text_test_hello_truncated(I64{99}) == I64{6})
+}
+
 text_tests: fn() {
     jet_rt_alloc_init()
     text_test_concat()
@@ -868,6 +922,7 @@ text_tests: fn() {
     text_test_c_ready()
     text_test_compact()
     text_test_push_byte()
+    text_test_truncate_bytes()
     empty: jet_rt_string_builder_new()
     text_test_require(rt_text_inline(empty, rt_text_data(empty)) && rt_text_word(empty + I64{16}) == RT_TEXT_INLINE)
     text_test_require(jet_string_is_empty(empty) && jet_char_len(empty) == I64{0})

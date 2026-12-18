@@ -16,11 +16,8 @@
 // module that takes no function's address (the value comes from outside the
 // program). The runtime's own frames (the Runtime targets) are not counted;
 // each bound names the runtime symbols it reaches.
-use jet_backend.[
-    X64_RELOC_FUNCTION,
-    X64_RELOC_RUNTIME,
-    x64_reloc_symbol,
-]
+use emission: jet_backend.emission
+use x64_module
 
 IRX64StackBound: struct {
     // The entry's function row.
@@ -65,11 +62,11 @@ IRX64StackWalk: struct {
 
 // Stack byte counts stop at 2^56, far above any stack a target grants, so a
 // large `#MaxDepth(n)` cannot overflow the sum.
-IR_X64_STACK_CEILING: 72057594037927936
+CEILING: 72057594037927936
 
 // The entry rows: the module's entry, then the roots its build kept
 // (IRModule.kept), its `#Export(c)` functions among them.
-ir_x64_stack_entries: fn(compiled: IRX64Result) -> [Int] {
+entries3: fn(compiled: x64_module.IRX64Result) -> [Int] {
     ^rows: [Int]{}
     count: compiled.functions.len()
     entry: compiled.program.entry
@@ -85,7 +82,7 @@ ir_x64_stack_entries: fn(compiled: IRX64Result) -> [Int] {
 // through a function value and the module takes some function's address;
 // then the extra node's own callees, the functions whose address the module
 // takes, each once.
-ir_x64_stack_edges: fn(compiled: IRX64Result) -> [[Int]] {
+edges3: fn(compiled: x64_module.IRX64Result) -> [[Int]] {
     count: compiled.functions.len()
     ^taken: [Int]{}
     ^seen: ([loop _ in 0..<count { false }])
@@ -103,7 +100,7 @@ ir_x64_stack_edges: fn(compiled: IRX64Result) -> [[Int]] {
     loop row in 0..<count {
         ^callees: [Int]{}
         loop reloc in compiled.functions[row].relocs {
-            if reloc.kind == X64_RELOC_FUNCTION && reloc.target >= 0 && reloc.target < count { callees.push(reloc.target) }
+            if reloc.kind == emission.X64_RELOC_FUNCTION && reloc.target >= 0 && reloc.target < count { callees.push(reloc.target) }
         }
         if compiled.debug[row].dynamic && taken.len() > 0 { callees.push(count) }
         edges.push(^^callees)
@@ -113,9 +110,9 @@ ir_x64_stack_edges: fn(compiled: IRX64Result) -> [[Int]] {
 }
 
 // The worst-case stack bound of every entry (ir_x64_stack_entries).
-ir_x64_stack_bounds: fn(compiled: IRX64Result) -> [IRX64StackBound] {
+bounds2: fn(compiled: x64_module.IRX64Result) -> [IRX64StackBound] {
     count: compiled.functions.len()
-    edges: ir_x64_stack_edges(compiled)
+    edges: edges3(compiled)
     ^walk: IRX64StackWalk{state: [Int]{}, deep: [Int]{}, next: [Int]{}, open: [String]{}, order: [Int]{}, low: [Int]{}, pending: [Int]{}, visited: 0, part: [Int]{}, segment: [Int]{}}
     loop _ in 0..<edges.len() {
         walk.state.push(0)
@@ -128,27 +125,27 @@ ir_x64_stack_bounds: fn(compiled: IRX64Result) -> [IRX64StackBound] {
         walk.segment.push(-2)
     }
     ^bounds: [IRX64StackBound]{}
-    loop entry in ir_x64_stack_entries(compiled) {
-        if walk.state[entry] == 0 { ir_x64_stack_visit(^walk, compiled, edges, entry) }
+    loop entry in entries3(compiled) {
+        if walk.state[entry] == 0 { visit2(^walk, compiled, edges, entry) }
         // A generated entry function is no Jet function: the chain names the
         // entry it runs in its place, once, though the entry's body was
         // inlined into it.
-        wrapped: ir_entry_wrapped_key(ir_name(compiled.program, compiled.program.functions[entry].key)) ?? ""
-        name: ir_x64_stack_entry_name(compiled.program, entry, wrapped)
+        wrapped: shared3.entry_wrapped_key(shared3.name2(compiled.program, compiled.program.functions[entry].key)) ?? ""
+        name: entry_name(compiled.program, entry, wrapped)
         ^path: [String]{name.copy()}
         ^seen: [Int:Bool]{}
         seen[entry] = true
         ^row: walk.next[entry]
         loop row >= 0 {
             again: seen.get(row) != None
-            if row < count && (again || ir_name(compiled.program, compiled.program.functions[row].key) != wrapped) {
-                path.push(ir_name(compiled.program, compiled.program.functions[row].name))
+            if row < count && (again || shared3.name2(compiled.program, compiled.program.functions[row].key) != wrapped) {
+                path.push(shared3.name2(compiled.program, compiled.program.functions[row].name))
             }
             if again { break }
             seen[row] = true
             row = walk.next[row]
         }
-        bounds.push(IRX64StackBound{entry: entry, name: name, bytes: walk.deep[entry], path: path.move(), open: walk.open[entry].copy(), runtime: ir_x64_stack_runtime(compiled, edges, entry)})
+        bounds.push(IRX64StackBound{entry: entry, name: name, bytes: walk.deep[entry], path: path.move(), open: walk.open[entry].copy(), runtime: runtime4(compiled, edges, entry)})
     }
     bounds
 }
@@ -156,23 +153,23 @@ ir_x64_stack_bounds: fn(compiled: IRX64Result) -> [IRX64StackBound] {
 // The Jet function name of entry row `row`; `wrapped` is the key of the
 // entry a generated entry function runs ("" for none): that entry's name,
 // or its key's last segment when the module binds no row to it.
-ir_x64_stack_entry_name: fn(m: IRModule, row: Int, wrapped: String) -> String {
-    if wrapped == "" { return ir_name(m, m.functions[row].name) }
-    at: ir_keyed_function(m, wrapped) ?? -1
-    if at >= 0 && at < m.functions.len() { return ir_name(m, m.functions[at].name) }
+entry_name: fn(m: shared3.Module, row: Int, wrapped: String) -> String {
+    if wrapped == "" { return shared3.name2(m, m.functions[row].name) }
+    at: shared3.keyed_function(m, wrapped) ?? -1
+    if at >= 0 && at < m.functions.len() { return shared3.name2(m, m.functions[at].name) }
     segments: wrapped.split(".").to_list()
     segments[segments.len() - 1].copy()
 }
 
 // The bytes of row `row`'s own frame: none for the node of the calls
 // through function values.
-ir_x64_stack_own: fn(compiled: IRX64Result, row: Int) -> Int {
+own4: fn(compiled: x64_module.IRX64Result, row: Int) -> Int {
     if row < compiled.debug.len() { compiled.debug[row].stack } else { 0 }
 }
 
 // Row `row`'s `#MaxDepth(n)`: 0 for the node of the calls through function
 // values, which is no function.
-ir_x64_stack_marks: fn(compiled: IRX64Result, row: Int) -> Int {
+marks2: fn(compiled: x64_module.IRX64Result, row: Int) -> Int {
     if row < compiled.program.functions.len() { compiled.program.functions[row].max_depth } else { 0 }
 }
 
@@ -180,7 +177,7 @@ ir_x64_stack_marks: fn(compiled: IRX64Result, row: Int) -> Int {
 // visited (Tarjan's strongly connected components). A row that calls
 // through a function value in a module that takes no function's address
 // is open.
-ir_x64_stack_visit: fn(walk: ^IRX64StackWalk, compiled: IRX64Result, edges: [[Int]], row: Int) {
+visit2: fn(walk: ^IRX64StackWalk, compiled: x64_module.IRX64Result, edges: [[Int]], row: Int) {
     walk.order[row] = walk.visited
     walk.low[row] = walk.visited
     walk.visited += 1
@@ -189,19 +186,19 @@ ir_x64_stack_visit: fn(walk: ^IRX64StackWalk, compiled: IRX64Result, edges: [[In
     if row < compiled.debug.len() && compiled.debug[row].dynamic && edges[compiled.debug.len()].len() == 0 { walk.open[row] = "dynamic" } else {
         loop callee in edges[row] {
             if walk.state[callee] == 0 {
-                ir_x64_stack_visit(^walk, compiled, edges, callee)
+                visit2(^walk, compiled, edges, callee)
                 if walk.low[callee] < walk.low[row] { walk.low[row] = walk.low[callee] }
             } else if walk.state[callee] == 1 && walk.order[callee] < walk.low[row] {
                 walk.low[row] = walk.order[callee]
             }
         }
     }
-    if walk.low[row] == walk.order[row] { ir_x64_stack_settle(^walk, compiled, edges, row) }
+    if walk.low[row] == walk.order[row] { settle2(^walk, compiled, edges, row) }
 }
 
 // Settles the part `root` was visited first in: every row visited after it
 // that is still pending.
-ir_x64_stack_settle: fn(walk: ^IRX64StackWalk, compiled: IRX64Result, edges: [[Int]], root: Int) {
+settle2: fn(walk: ^IRX64StackWalk, compiled: x64_module.IRX64Result, edges: [[Int]], root: Int) {
     ^members: [Int]{}
     loop {
         member: walk.pending.pop() ?? {
@@ -253,15 +250,15 @@ ir_x64_stack_settle: fn(walk: ^IRX64StackWalk, compiled: IRX64Result, edges: [[I
         }
     }
     if !cyclic {
-        walk.deep[root] = ir_x64_stack_own(compiled, root) + outside
+        walk.deep[root] = own4(compiled, root) + outside
         return
     }
     ^depths: 0
     ^widest: 0
     loop member in members {
-        depths = ir_x64_stack_saturate(depths + ir_x64_stack_marks(compiled, member))
+        depths = saturate(depths + marks2(compiled, member))
         if walk.segment[member] == -2 {
-            closed: ir_x64_stack_segment(^walk, compiled, edges, root, member)
+            closed: segment2(^walk, compiled, edges, root, member)
             if closed >= 0 {
                 // A cycle with no marked function: the chain runs into it
                 // and around it back to `closed`.
@@ -276,8 +273,8 @@ ir_x64_stack_settle: fn(walk: ^IRX64StackWalk, compiled: IRX64Result, edges: [[I
         if walk.segment[member] > widest { widest = walk.segment[member] }
     }
     loop member in members {
-        runs: if ir_x64_stack_marks(compiled, member) > 0 { depths } else { depths + 1 }
-        walk.deep[member] = ir_x64_stack_saturate(ir_x64_stack_times(runs, widest) + outside)
+        runs: if marks2(compiled, member) > 0 { depths } else { depths + 1 }
+        walk.deep[member] = saturate(times(runs, widest) + outside)
     }
 }
 
@@ -286,7 +283,7 @@ ir_x64_stack_settle: fn(walk: ^IRX64StackWalk, compiled: IRX64Result, edges: [[I
 // unmarked functions closes, or -1. The chain's next step replaces the row's
 // deepest outside callee in walk.next, and a call into a marked function of
 // the part stands in when the row has neither.
-ir_x64_stack_segment: fn(walk: ^IRX64StackWalk, compiled: IRX64Result, edges: [[Int]], root: Int, row: Int) -> Int {
+segment2: fn(walk: ^IRX64StackWalk, compiled: x64_module.IRX64Result, edges: [[Int]], root: Int, row: Int) -> Int {
     walk.segment[row] = -3
     outside: walk.next[row]
     ^deepest: 0
@@ -294,7 +291,7 @@ ir_x64_stack_segment: fn(walk: ^IRX64StackWalk, compiled: IRX64Result, edges: [[
     ^marked: -1
     loop callee in edges[row] {
         if walk.part[callee] != root { skip }
-        if ir_x64_stack_marks(compiled, callee) > 0 {
+        if marks2(compiled, callee) > 0 {
             if marked < 0 { marked = callee }
             skip
         }
@@ -304,7 +301,7 @@ ir_x64_stack_segment: fn(walk: ^IRX64StackWalk, compiled: IRX64Result, edges: [[
         }
         if walk.segment[callee] == -2 {
             walk.next[row] = callee
-            closed: ir_x64_stack_segment(^walk, compiled, edges, root, callee)
+            closed: segment2(^walk, compiled, edges, root, callee)
             if closed >= 0 { return closed }
         }
         if walk.segment[callee] > deepest {
@@ -313,22 +310,22 @@ ir_x64_stack_segment: fn(walk: ^IRX64StackWalk, compiled: IRX64Result, edges: [[
         }
     }
     walk.next[row] = if step >= 0 { step } else if outside >= 0 { outside } else { marked }
-    walk.segment[row] = ir_x64_stack_own(compiled, row) + deepest
+    walk.segment[row] = own4(compiled, row) + deepest
     return -1
 }
 
-ir_x64_stack_saturate: fn(bytes: Int) -> Int {
-    if bytes > IR_X64_STACK_CEILING { return IR_X64_STACK_CEILING }
+saturate: fn(bytes: Int) -> Int {
+    if bytes > CEILING { return CEILING }
     bytes
 }
 
-ir_x64_stack_times: fn(count: Int, bytes: Int) -> Int {
-    if bytes > 0 && count > IR_X64_STACK_CEILING /% bytes { return IR_X64_STACK_CEILING }
+times: fn(count: Int, bytes: Int) -> Int {
+    if bytes > 0 && count > CEILING /% bytes { return CEILING }
     count * bytes
 }
 
 // The runtime symbols the rows `entry` reaches call, sorted.
-ir_x64_stack_runtime: fn(compiled: IRX64Result, edges: [[Int]], entry: Int) -> [String] {
+runtime4: fn(compiled: x64_module.IRX64Result, edges: [[Int]], entry: Int) -> [String] {
     ^reached: [Int:Bool]{}
     ^pending: [Int]{entry}
     ^names: [String]{}
@@ -345,8 +342,8 @@ ir_x64_stack_runtime: fn(compiled: IRX64Result, edges: [[Int]], entry: Int) -> [
         }
         if row >= compiled.functions.len() { skip }
         loop reloc in compiled.functions[row].relocs {
-            if reloc.kind == X64_RELOC_RUNTIME {
-                symbol: x64_reloc_symbol(reloc, compiled.tables.runtime_symbols)
+            if reloc.kind == emission.X64_RELOC_RUNTIME {
+                symbol: emission.x64_reloc_symbol(reloc, compiled.tables.runtime_symbols)
                 if !names.contains(symbol) { names.push(symbol.copy()) }
             }
         }
@@ -354,3 +351,5 @@ ir_x64_stack_runtime: fn(compiled: IRX64Result, edges: [[Int]], entry: Int) -> [
     names.sort()
     names
 }
+
+shared3: module {}

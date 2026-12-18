@@ -1,23 +1,24 @@
 // The Crew service: the one server every Crewboard app calls. Its marked
 // methods are endpoints; an app reaches them through an `app.Remote<Crew>`.
 use app
+use model
 
 Crew: struct {
-    projects: [Project],
+    projects: [model.Project],
     // Every copy of a Crew holds the same tasks, so a task an import adds
     // is there for the next call.
-    tasks: Shared<[Task]>,
+    tasks: Shared<[model.Task]>,
 
     // The caller's projects, each with its count of tasks not done. A
     // server refuses a call with no account before it runs; a Remote in the
     // server's own process reaches here, so the method says so itself.
-    #App.SignedIn my_projects: fn(self) -> [ProjectCard] TaskError! {
-        account: app.maybe_caller() ?? return Err(TaskError.SignedOut)
+    #App.SignedIn my_projects: fn(self) -> [model.ProjectCard] model.TaskError! {
+        account: app.maybe_caller() ?? return Err(model.TaskError.SignedOut)
         who: "{account}"
-        ^cards: [ProjectCard]{}
+        ^cards: [model.ProjectCard]{}
         loop project in self.projects {
             if project.members.contains(who) {
-                cards.push(ProjectCard{id: project.id.copy(), name: project.name.copy(), open_tasks: self.open_tasks(project.id)})
+                cards.push(model.ProjectCard{id: project.id.copy(), name: project.name.copy(), open_tasks: self.open_tasks(project.id)})
             }
         }
         Ok(cards)
@@ -27,19 +28,19 @@ Crew: struct {
     // many. Every task is added or none is: none when the caller isn't
     // one of the project's members, a task has no title, or the batch has
     // more than 500 tasks.
-    #App.SignedIn import_tasks: fn(self, project: String, batch: TaskBatch) -> Int TaskError! {
-        account: app.maybe_caller() ?? return Err(TaskError.SignedOut)
-        if !self.member_of(project, "{account}") { return Err(TaskError.NotAllowed) }
+    #App.SignedIn import_tasks: fn(self, project: String, batch: model.TaskBatch) -> Int model.TaskError! {
+        account: app.maybe_caller() ?? return Err(model.TaskError.SignedOut)
+        if !self.member_of(project, "{account}") { return Err(model.TaskError.NotAllowed) }
         if batch.tasks.len() > C_IMPORT_MOST {
-            return Err(TaskError.Invalid("an import adds at most {C_IMPORT_MOST} tasks, not {batch.tasks.len()}"))
+            return Err(model.TaskError.Invalid("an import adds at most {C_IMPORT_MOST} tasks, not {batch.tasks.len()}"))
         }
         loop draft in batch.tasks {
-            if draft.title.trim() == "" { return Err(TaskError.Invalid("every task needs a title")) }
+            if draft.title.trim() == "" { return Err(model.TaskError.Invalid("every task needs a title")) }
         }
         ^held: self.tasks.guard_edit()
         loop draft in batch.tasks {
             id: "t{held.value.len() + 1}"
-            held.value.push(Task{id: id, project: project.copy(), title: draft.title.copy(), notes: draft.notes.copy(), status: Status.Todo})
+            held.value.push(model.Task{id: id, project: project.copy(), title: draft.title.copy(), notes: draft.notes.copy(), status: model.Status.Todo})
         }
         Ok(batch.tasks.len())
     }
@@ -48,7 +49,7 @@ Crew: struct {
     open_tasks: fn(self, project: String) -> Int {
         ^open: 0
         loop task in self.tasks.guard_read().value {
-            if task.project == project && task.status != Status.Done { open += 1 }
+            if task.project == project && task.status != model.Status.Done { open += 1 }
         }
         open
     }
@@ -68,15 +69,15 @@ C_IMPORT_MOST: 500
 // The crew a new server starts with: two projects, Ann in both.
 demo_crew: fn() -> Crew {
     Crew{
-        projects: [Project]{
-            Project{id: "p1", name: "Gate repair", members: [String]{"ann", "ben"}},
-            Project{id: "p2", name: "Spring fair", members: [String]{"ann"}},
+        projects: [model.Project]{
+            model.Project{id: "p1", name: "Gate repair", members: [String]{"ann", "ben"}},
+            model.Project{id: "p2", name: "Spring fair", members: [String]{"ann"}},
         },
-        tasks: Shared{[Task]{
-            Task{id: "t1", project: "p1", title: "Order hinges", notes: "", status: Status.Done},
-            Task{id: "t2", project: "p1", title: "Fix the gate", notes: "", status: Status.Doing},
-            Task{id: "t3", project: "p1", title: "Paint the gate", notes: "", status: Status.Todo},
-            Task{id: "t4", project: "p2", title: "Book the hall", notes: "", status: Status.Todo},
+        tasks: Shared{[model.Task]{
+            model.Task{id: "t1", project: "p1", title: "Order hinges", notes: "", status: model.Status.Done},
+            model.Task{id: "t2", project: "p1", title: "Fix the gate", notes: "", status: model.Status.Doing},
+            model.Task{id: "t3", project: "p1", title: "Paint the gate", notes: "", status: model.Status.Todo},
+            model.Task{id: "t4", project: "p2", title: "Book the hall", notes: "", status: model.Status.Todo},
         }},
     }
 }

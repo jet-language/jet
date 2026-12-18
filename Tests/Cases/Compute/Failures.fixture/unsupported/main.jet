@@ -1,0 +1,47 @@
+use compute: core.compute
+
+// A kernel the provider does not list, a name the kernel IR lacks, and a
+// provider without the kernel IR are ComputeError.Unsupported: no operation
+// falls back to another device.
+Adder: struct {
+    impl compute.Accelerator {
+        name: fn(self) -> String { "Adder" }
+
+        kind: fn(self) -> String { "test" }
+
+        caps: fn(self) -> [String] { [String]{compute.KERNEL_IR, "add"} }
+
+        launch: fn(self, _kernel: String, buffers: [[Float]], _shapes: [[Int]]) -[GPU]> [Float] compute.ComputeError! {
+            Ok([loop (index, x) in buffers[0] { x + buffers[1][index] }])
+        }
+    }
+}
+
+Opaque: struct {
+    impl compute.Accelerator {
+        name: fn(self) -> String { "Opaque" }
+
+        kind: fn(self) -> String { "test" }
+
+        caps: fn(self) -> [String] { [String]{"add"} }
+
+        launch: fn(self, _kernel: String, buffers: [[Float]], _shapes: [[Int]]) -[GPU]> [Float] compute.ComputeError! {
+            Ok(buffers[0].copy())
+        }
+    }
+}
+
+run: fn() {
+    a: compute.from_list([1.0, 2.0]) !! panic("a")
+    b: compute.from_list([3.0, 4.0]) !! panic("b")
+    product: compute.launch(Adder{}, "mul", [a.copy(), b.copy()]) !! {
+        print("unlisted:{err == .Unsupported} {err:Debug}")
+        convolved: compute.launch(Adder{}, "conv2d", [a]) !! {
+            print("unknown:{err == .Unsupported} {err:Debug}")
+            device: compute.accelerator(Opaque{}) !! return print("no-ir:{err == .Unsupported} {err:Debug}")
+            return print("fabricated:{device}")
+        }
+        return print("fabricated:{compute.to_list(convolved)}")
+    }
+    print("fabricated:{compute.to_list(product)}")
+}

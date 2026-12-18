@@ -88,15 +88,18 @@ foundation_netrc_parse: fn(text: String) -> FoundationNetrc FoundationNetrcError
                 entries.push(foundation_netrc_close(entry))
             }
             open = None
-            if keyword == "macdef" {
-                macros.push(foundation_netrc_macro(^lexer, token.line)!)
-                skip
-            }
-            if keyword == "default" {
-                if has_default { return Err(FoundationNetrcError{line: token.line, reason: "a second `default` entry"}) }
-                has_default = true
-                open = Val(FoundationNetrcOpenEntry{machine: None, login: None, password: None, account: None, line: token.line})
-                skip
+            if keyword == {
+                "macdef" -> {
+                    macros.push(foundation_netrc_macro(^lexer, token.line)!)
+                    skip
+                }
+                "default" -> {
+                    if has_default { return Err(FoundationNetrcError{line: token.line, reason: "a second `default` entry"}) }
+                    has_default = true
+                    open = Val(FoundationNetrcOpenEntry{machine: None, login: None, password: None, account: None, line: token.line})
+                    skip
+                }
+                else -> {}
             }
             if has_default { return Err(FoundationNetrcError{line: token.line, reason: "a `machine` entry after the `default` entry"}) }
             name: foundation_netrc_next(^lexer)! ?? return Err(FoundationNetrcError{line: token.line, reason: "`machine` has no name"})
@@ -106,7 +109,7 @@ foundation_netrc_parse: fn(text: String) -> FoundationNetrc FoundationNetrcError
                     if existing.lower() == name.text.lower() { return Err(FoundationNetrcError{line: name.line, reason: "a second entry for one `machine`"}) }
                 }
             }
-            open = Val(FoundationNetrcOpenEntry{machine: Val(name.text), login: None, password: None, account: None, line: token.line})
+            open = Val(FoundationNetrcOpenEntry{machine: Val(name.text.copy()), login: None, password: None, account: None, line: token.line})
             skip
         }
         ^entry: open ?? return Err(FoundationNetrcError{line: token.line, reason: "a token outside any `machine`, `default` or `macdef`"})
@@ -121,9 +124,9 @@ foundation_netrc_parse: fn(text: String) -> FoundationNetrc FoundationNetrcError
         }
         if repeated { return Err(FoundationNetrcError{line: token.line, reason: "`{keyword}` appears twice in one entry"}) }
         if keyword == {
-            "login" -> { entry.login = Val(value.text) }
-            "password" -> { entry.password = Val(value.text) }
-            else -> { entry.account = Val(value.text) }
+            "login" -> { entry.login = Val(value.text.copy()) }
+            "password" -> { entry.password = Val(value.text.copy()) }
+            else -> { entry.account = Val(value.text.copy()) }
         }
         open = Val(entry)
     }
@@ -184,15 +187,18 @@ foundation_netrc_next: fn(lexer: ^FoundationNetrcLexer) -> FoundationNetrcToken?
         if !quoted && foundation_netrc_is_separator(character) { break }
         lexer.index += 1
         if quoted && character == '"' { break }
-        if character == '\\' {
-            if lexer.index >= lexer.chars.len() { return Err(FoundationNetrcError{line: lexer.line, reason: "a `\\` escapes nothing at the end of the text"}) }
-            escaped: lexer.chars[lexer.index]
-            lexer.index += 1
-            if escaped == '\n' { lexer.line += 1 }
-            parts.push("{escaped}")
-            skip
+        if character == {
+            '\\' -> {
+                if lexer.index >= lexer.chars.len() { return Err(FoundationNetrcError{line: lexer.line, reason: "a `\\` escapes nothing at the end of the text"}) }
+                escaped: lexer.chars[lexer.index]
+                lexer.index += 1
+                if escaped == '\n' { lexer.line += 1 }
+                parts.push("{escaped}")
+                skip
+            }
+            '\n' -> lexer.line += 1
+            else -> {}
         }
-        if character == '\n' { lexer.line += 1 }
         parts.push("{character}")
     }
     Ok(Val(FoundationNetrcToken{text: parts.join(""), quoted: quoted, line: line}))
@@ -230,7 +236,7 @@ foundation_netrc_macro: fn(lexer: ^FoundationNetrcLexer, line: Int) -> Foundatio
         if body == "" {
             lexer.index += 1
             lexer.line += 1
-            return Ok(FoundationNetrcMacro{name: name.text, lines: lines})
+            return Ok(FoundationNetrcMacro{name: name.text.copy(), lines: lines.copy()})
         }
         lines.push(body)
     }

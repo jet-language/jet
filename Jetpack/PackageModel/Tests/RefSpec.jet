@@ -1,62 +1,49 @@
 use {
-    jet_pkg_model.[
-        ChannelPolicy,
-        ChannelRef,
-        NamedSourceDecl,
-        ProviderKind,
-        ProviderRef,
-        RefError,
-        RefSource,
-        RefSpec,
-        SourceTable,
-        WorkspaceIndex,
-        WorkspaceMember,
-        pkg_canonical_locked_ref,
-        pkg_with_default_source,
-    ]
-    jetpack_foundation.[REF_PROVIDER_AT]
+    ref_spec: jet_pkg_model.ref_spec
+    syntax_registry: jetpack_foundation.syntax_registry
 }
+use shared3: jet_pkg_model.shared3
 
-pkg_test_ref_error: fn(raw: String) -> RefError {
-    if RefSpec.classify(raw) == {
+pkg_test_ref_error: fn(raw: String) -> ref_spec.RefError {
+    if ref_spec.RefSpec.classify(raw) == {
         .Ok(_) -> panic("expected a ref error for {raw}")
         .Err(error) -> error
     }
 }
 
-pkg_test_provider_ref_error: fn(raw: String) -> RefError {
-    if ProviderRef.classify(raw) == {
+pkg_test_provider_ref_error: fn(raw: String) -> ref_spec.RefError {
+    if ref_spec.ProviderRef.classify(raw) == {
         .Ok(_) -> panic("expected a provider ref error for {raw}")
         .Err(error) -> error
     }
 }
 
-pkg_test_workspace_error: fn(raw: String, index: WorkspaceIndex) -> RefError {
-    if RefSpec.classify_with_workspace(raw, SourceTable.empty(), index) == {
+pkg_test_workspace_error: fn(raw: String, index: ref_spec.WorkspaceIndex) -> ref_spec.RefError {
+    if ref_spec.RefSpec.classify_with_workspace(raw, ref_spec.SourceTable.empty(), index) == {
         .Ok(_) -> panic("expected a workspace ref error for {raw}")
         .Err(error) -> error
     }
 }
 
-pkg_test_classify: fn(raw: String) -> RefSpec {
-    RefSpec.classify(raw) !! panic("{raw} should classify")
+pkg_test_classify: fn(raw: String) -> ref_spec.RefSpec {
+    ref_spec.RefSpec.classify(raw) !! panic("{raw} should classify")
 }
 
-pkg_test_classify_in: fn(raw: String, table: SourceTable) -> RefSpec {
-    RefSpec.classify_in(raw, table) !! panic("{raw} should classify against the table")
+pkg_test_classify_in: fn(raw: String, table: ref_spec.SourceTable) -> ref_spec.RefSpec {
+    ref_spec.RefSpec.classify_in(raw, table) !! panic("{raw} should classify against the table")
 }
 
-pkg_test_classify_workspace: fn(raw: String, table: SourceTable, index: WorkspaceIndex) -> RefSpec {
-    RefSpec.classify_with_workspace(raw, table, index) !! panic("{raw} should classify in the workspace")
+pkg_test_classify_workspace: fn(raw: String, table: ref_spec.SourceTable, index: ref_spec.WorkspaceIndex) -> ref_spec.RefSpec {
+    ref_spec.RefSpec.classify_with_workspace(raw, table, index) !! panic("{raw} should classify in the workspace")
 }
 
-pkg_test_provider_ref: fn(raw: String) -> ProviderRef {
-    ProviderRef.classify(raw) !! panic("{raw} should classify as a provider ref")
+pkg_test_provider_ref: fn(raw: String) -> ref_spec.ProviderRef {
+    ref_spec.ProviderRef.classify(raw) !! panic("{raw} should classify as a provider ref")
 }
 
-pkg_test_ws_index: fn() -> WorkspaceIndex {
-    WorkspaceIndex.from_members(
-        [WorkspaceMember]{
+pkg_test_ws_index: fn() -> ref_spec.WorkspaceIndex {
+    ref_spec.WorkspaceIndex.from_members(
+        [ref_spec.WorkspaceMember]{
             {name: "logging", path: "./infra/logging"},
             {name: "ranker", path: "packages/ranker"},
         },
@@ -66,17 +53,17 @@ pkg_test_ws_index: fn() -> WorkspaceIndex {
 #Test("nixpkgs is not a public source") {
     refs: [String]{"ripgrep@nixpkgs", "ripgrep@nixpkgs#auto", "ripgrep@nixpkgs#version=15.2.0"}
     loop raw in refs {
-        assert_eq(pkg_test_ref_error(raw), RefError.Malformed(raw.copy()))
+        assert_eq(pkg_test_ref_error(raw), ref_spec.RefError.Malformed(raw.copy()))
         assert_eq(pkg_test_ref_error(raw).code(), Val("E1358"))
     }
 }
 
 #Test("classifies jetpack and canonicalizes bare package refs") {
     explicit: pkg_test_classify("ripgrep@jetpack")
-    assert_eq(explicit.source, RefSource.Jetpack)
-    assert_eq(pkg_with_default_source("ripgrep"), "ripgrep@jetpack")
-    assert_eq(pkg_canonical_locked_ref(pkg_with_default_source("ripgrep")), pkg_canonical_locked_ref("ripgrep@jetpack"))
-    assert_eq(pkg_canonical_locked_ref("ripgrep@nixpkgs"), "ripgrep@jetpack")
+    assert_eq(explicit.source, shared3.RefSource.Jetpack)
+    assert_eq(ref_spec.pkg_default_source_ref("ripgrep"), "ripgrep@jetpack")
+    assert_eq(ref_spec.pkg_canonical_locked_ref(ref_spec.pkg_default_source_ref("ripgrep")), ref_spec.pkg_canonical_locked_ref("ripgrep@jetpack"))
+    assert_eq(ref_spec.pkg_canonical_locked_ref("ripgrep@nixpkgs"), "ripgrep@jetpack")
 }
 
 #Test("bare and explicit jetpack refs classify identically") {
@@ -85,61 +72,61 @@ pkg_test_ws_index: fn() -> WorkspaceIndex {
 
 #Test("classifies github repo") {
     spec: pkg_test_classify("owner/my-fastfetch-jet-config@github")
-    assert_eq(spec.source, RefSource.Github)
+    assert_eq(spec.source, shared3.RefSource.Github)
     assert_eq(spec.package, "owner/my-fastfetch-jet-config")
     assert_eq(spec.short_name(), "my-fastfetch-jet-config")
 }
 
 #Test("classifies local path") {
     spec: pkg_test_classify("./my-env")
-    assert_eq(spec.source, RefSource.Path)
+    assert_eq(spec.source, shared3.RefSource.Path)
     assert_eq(spec.package, "./my-env")
 }
 
 #Test("classifies direct cran root with exact version") {
     spec: pkg_test_classify("jsonlite@cran#version=1.9.0")
-    assert_eq(spec.source, RefSource.Cran)
+    assert_eq(spec.source, shared3.RefSource.Cran)
     assert_eq(spec.package, "jsonlite#version=1.9.0")
 }
 
 #Test("classifies direct luarocks root with exact version") {
     spec: pkg_test_classify("luasocket@luarocks#version=3.1.0-1")
-    assert_eq(spec.source, RefSource.LuaRocks)
+    assert_eq(spec.source, shared3.RefSource.LuaRocks)
     assert_eq(spec.package, "luasocket#version=3.1.0-1")
-    assert_eq(ProviderKind.parse("luarocks"), ProviderKind.LuaRocks)
+    assert_eq(shared3.ProviderKind.parse("luarocks"), shared3.ProviderKind.LuaRocks)
 }
 
 #Test("classifies direct scripting registry roots") {
-    cases: [{raw: String, source: RefSource, provider: ProviderKind}]{
-        {raw: "rack@ruby#version=3.2.0", source: RefSource.RubyGems, provider: ProviderKind.RubyGems},
-        {raw: "JSON-MaybeXS@perl#version=1.004008", source: RefSource.Cpan, provider: ProviderKind.Cpan},
-        {raw: "monolog/monolog@php#version=3.9.0", source: RefSource.Packagist, provider: ProviderKind.Packagist},
+    cases: [{raw: String, source: shared3.RefSource, provider: shared3.ProviderKind}]{
+        {raw: "rack@ruby#version=3.2.0", source: shared3.RefSource.RubyGems, provider: shared3.ProviderKind.RubyGems},
+        {raw: "JSON-MaybeXS@perl#version=1.004008", source: shared3.RefSource.Cpan, provider: shared3.ProviderKind.Cpan},
+        {raw: "monolog/monolog@php#version=3.9.0", source: shared3.RefSource.Packagist, provider: shared3.ProviderKind.Packagist},
     }
     loop case in cases {
         spec: pkg_test_classify(case.raw)
         assert_eq(spec.source, case.source)
-        assert_eq(ProviderKind.parse(spec.source.label()), case.provider)
+        assert_eq(shared3.ProviderKind.parse(spec.source.label()), case.provider)
     }
 }
 
 #Test("classifies direct jet registry npm and cargo roots") {
-    cases: [{raw: String, source: RefSource, provider: ProviderKind}]{
-        {raw: "hello@jet-registry#version=1.0.0", source: RefSource.JetRegistry, provider: ProviderKind.JetRegistry},
-        {raw: "left-pad@npm#version=1.3.0", source: RefSource.Npm, provider: ProviderKind.Npm},
-        {raw: "serde@cargo#version=1.0.200", source: RefSource.Cargo, provider: ProviderKind.Cargo},
+    cases: [{raw: String, source: shared3.RefSource, provider: shared3.ProviderKind}]{
+        {raw: "hello@jet-registry#version=1.0.0", source: shared3.RefSource.JetRegistry, provider: shared3.ProviderKind.JetRegistry},
+        {raw: "left-pad@npm#version=1.3.0", source: shared3.RefSource.Npm, provider: shared3.ProviderKind.Npm},
+        {raw: "serde@cargo#version=1.0.200", source: shared3.RefSource.Cargo, provider: shared3.ProviderKind.Cargo},
     }
     loop case in cases {
         spec: pkg_test_classify(case.raw)
         assert_eq(spec.source, case.source)
-        assert_eq(ProviderKind.parse(spec.source.label()), case.provider)
+        assert_eq(shared3.ProviderKind.parse(spec.source.label()), case.provider)
     }
 }
 
 #Test("classifies native release source") {
     spec: pkg_test_classify("omp@releases")
-    assert_eq(spec.source, RefSource.Releases)
+    assert_eq(spec.source, shared3.RefSource.Releases)
     assert_eq(spec.package, "omp")
-    assert_eq(ProviderKind.parse("jetpackage"), ProviderKind.JetPackage)
+    assert_eq(shared3.ProviderKind.parse("jetpackage"), shared3.ProviderKind.JetPackage)
 }
 
 #Test("short name discards version selector") {
@@ -148,18 +135,18 @@ pkg_test_ws_index: fn() -> WorkspaceIndex {
 
 #Test("bare package defaults to jetpack") {
     spec: pkg_test_classify("fastfetch")
-    assert_eq(spec.source, RefSource.Jetpack)
+    assert_eq(spec.source, shared3.RefSource.Jetpack)
     assert_eq(spec.package, "fastfetch")
 }
 
 #Test("rejects empty halves") {
-    assert_eq(pkg_test_ref_error("@nixpkgs"), RefError.EmptyHalf("@nixpkgs"))
-    assert_eq(pkg_test_ref_error("fastfetch@"), RefError.EmptyHalf("fastfetch@"))
+    assert_eq(pkg_test_ref_error("@nixpkgs"), ref_spec.RefError.EmptyHalf("@nixpkgs"))
+    assert_eq(pkg_test_ref_error("fastfetch@"), ref_spec.RefError.EmptyHalf("fastfetch@"))
 }
 
 #Test("bare package selector uses jetpack") {
     spec: pkg_test_classify("fastfetch#latest")
-    assert_eq(spec.source, RefSource.Jetpack)
+    assert_eq(spec.source, shared3.RefSource.Jetpack)
     assert_eq(spec.package, "fastfetch#latest")
 }
 
@@ -174,39 +161,39 @@ pkg_test_ws_index: fn() -> WorkspaceIndex {
 
 #Test("provider first and path word refs are malformed") {
     refs: [String]{"github@owner/repo", "path@../helpers", "../helpers@path"}
-    loop raw in refs { assert_eq(pkg_test_ref_error(raw), RefError.Malformed(raw)) }
+    loop raw in refs { assert_eq(pkg_test_ref_error(raw), ref_spec.RefError.Malformed(raw)) }
 }
 
 #Test("package ref keeps version after source") {
-    table: SourceTable.from_decls([NamedSourceDecl]{NamedSourceDecl{name: "vendor", upstream: "acme/helpers@github", via: ProviderKind.Core}})
+    table: ref_spec.SourceTable.from_decls([ref_spec.NamedSourceDecl]{ref_spec.NamedSourceDecl{name: "vendor", upstream: "acme/helpers@github", via: shared3.ProviderKind.Core}})
     spec: pkg_test_classify_in("textkit@vendor#1.2.0", table)
     assert_eq(spec.package, "textkit#1.2.0")
-    assert_eq(spec.source, RefSource.Named("vendor"))
+    assert_eq(spec.source, shared3.RefSource.Named("vendor"))
 }
 
 #Test("provider ref marks channel selectors") {
-    assert_eq(pkg_test_provider_ref("openai/codex@github#latest").channel, Val(ChannelRef.Latest))
-    assert_eq(pkg_test_provider_ref("openai/codex@github#main").channel, Val(ChannelRef.Main))
-    assert_eq(pkg_test_provider_ref("openai/codex@github#v0.x").channel, Val(ChannelRef.SemverMask("v0.x")))
+    assert_eq(pkg_test_provider_ref("openai/codex@github#latest").channel, Val(ref_spec.ChannelRef.Latest))
+    assert_eq(pkg_test_provider_ref("openai/codex@github#main").channel, Val(ref_spec.ChannelRef.Main))
+    assert_eq(pkg_test_provider_ref("openai/codex@github#v0.x").channel, Val(ref_spec.ChannelRef.SemverMask("v0.x")))
     assert(pkg_test_provider_ref("openai/codex@github#v0.50.1").channel == None)
 }
 
 #Test("classifies declared named source") {
-    table: SourceTable.from_decls([NamedSourceDecl]{NamedSourceDecl{name: "stable", upstream: "github:NixOS/nixpkgs/nixos-24.05", via: ProviderKind.Nix}})
+    table: ref_spec.SourceTable.from_decls([ref_spec.NamedSourceDecl]{ref_spec.NamedSourceDecl{name: "stable", upstream: "github:NixOS/nixpkgs/nixos-24.05", via: shared3.ProviderKind.Nix}})
     spec: pkg_test_classify_in("ripgrep@stable", table)
-    assert_eq(spec.source, RefSource.Named("stable"))
+    assert_eq(spec.source, shared3.RefSource.Named("stable"))
     assert_eq(spec.package, "ripgrep")
     assert_eq(spec.source.label(), "stable")
 }
 
 #Test("named source unknown lists declared") {
-    table: SourceTable.from_decls(
-        [NamedSourceDecl]{
-            {name: "stable", upstream: "u1", via: ProviderKind.Nix},
-            {name: "unstable", upstream: "u2", via: ProviderKind.Core},
+    table: ref_spec.SourceTable.from_decls(
+        [ref_spec.NamedSourceDecl]{
+            {name: "stable", upstream: "u1", via: shared3.ProviderKind.Nix},
+            {name: "unstable", upstream: "u2", via: shared3.ProviderKind.Core},
         },
     )
-    if RefSpec.classify_in("neovim@beta", table) == {
+    if ref_spec.RefSpec.classify_in("neovim@beta", table) == {
         .Ok(_) -> { panic("expected UnknownSource") }
         .Err(error) -> {
             if error == {
@@ -222,23 +209,23 @@ pkg_test_ws_index: fn() -> WorkspaceIndex {
 }
 
 #Test("builtins resolve without declaration") {
-    assert_eq(pkg_test_classify_in("fd@jetpack", SourceTable.empty()).source, RefSource.Jetpack)
-    assert_eq(pkg_test_classify_in("owner/fd@github", SourceTable.empty()).source, RefSource.Github)
-    assert(!RefSource.is_builtin("stable"))
+    assert_eq(pkg_test_classify_in("fd@jetpack", ref_spec.SourceTable.empty()).source, shared3.RefSource.Jetpack)
+    assert_eq(pkg_test_classify_in("owner/fd@github", ref_spec.SourceTable.empty()).source, shared3.RefSource.Github)
+    assert(!shared3.RefSource.is_builtin("stable"))
 }
 
 #Test("bare form resolves unique member") {
-    spec: pkg_test_classify_workspace("logging", SourceTable.empty(), pkg_test_ws_index())
-    assert_eq(spec.source, RefSource.Path)
+    spec: pkg_test_classify_workspace("logging", ref_spec.SourceTable.empty(), pkg_test_ws_index())
+    assert_eq(spec.source, shared3.RefSource.Path)
     assert_eq(spec.package, "infra/logging")
 }
 
 #Test("path form resolves member") {
     // Path form matches the normalized relative path (`./` trimmed).
-    spec: pkg_test_classify_workspace("infra/logging", SourceTable.empty(), pkg_test_ws_index())
-    assert_eq(spec.source, RefSource.Path)
+    spec: pkg_test_classify_workspace("infra/logging", ref_spec.SourceTable.empty(), pkg_test_ws_index())
+    assert_eq(spec.source, shared3.RefSource.Path)
     assert_eq(spec.package, "infra/logging")
-    other: pkg_test_classify_workspace("packages/ranker", SourceTable.empty(), pkg_test_ws_index())
+    other: pkg_test_classify_workspace("packages/ranker", ref_spec.SourceTable.empty(), pkg_test_ws_index())
     assert_eq(other.package, "packages/ranker")
 }
 
@@ -263,8 +250,8 @@ pkg_test_ws_index: fn() -> WorkspaceIndex {
 }
 
 #Test("ambiguous bare member is E1230 and lists candidates") {
-    index: WorkspaceIndex.from_members(
-        [WorkspaceMember]{
+    index: ref_spec.WorkspaceIndex.from_members(
+        [ref_spec.WorkspaceMember]{
             {name: "logging", path: "infra/logging"},
             {name: "logging", path: "apps/logging"},
         },
@@ -285,74 +272,74 @@ pkg_test_ws_index: fn() -> WorkspaceIndex {
 
 #Test("source form wins over index") {
     // An explicit `package@source` is never shadowed by the index.
-    table: SourceTable.from_decls([NamedSourceDecl]{NamedSourceDecl{name: "nixpkgs", upstream: "u", via: ProviderKind.Nix}})
+    table: ref_spec.SourceTable.from_decls([ref_spec.NamedSourceDecl]{ref_spec.NamedSourceDecl{name: "nixpkgs", upstream: "u", via: shared3.ProviderKind.Nix}})
     spec: pkg_test_classify_workspace("logging@jetpack", table, pkg_test_ws_index())
-    assert_eq(spec.source, RefSource.Jetpack)
+    assert_eq(spec.source, shared3.RefSource.Jetpack)
     assert_eq(spec.package, "logging")
 }
 
 #Test("empty index uses jetpack for bare package") {
-    spec: pkg_test_classify_workspace("logging", SourceTable.empty(), WorkspaceIndex.empty())
-    assert_eq(spec.source, RefSource.Jetpack)
+    spec: pkg_test_classify_workspace("logging", ref_spec.SourceTable.empty(), ref_spec.WorkspaceIndex.empty())
+    assert_eq(spec.source, shared3.RefSource.Jetpack)
     assert_eq(spec.package, "logging")
 }
 
 #Test("provider ref github with rev") {
     parsed: pkg_test_provider_ref("NixOS/nixpkgs/nixos-24.05@github")
-    assert_eq(parsed.provider, RefSource.Github)
+    assert_eq(parsed.provider, shared3.RefSource.Github)
     assert_eq(parsed.target, "NixOS/nixpkgs/nixos-24.05")
 }
 
 #Test("provider ref local path") {
     parsed: pkg_test_provider_ref("../helpers")
-    assert_eq(parsed.provider, RefSource.Path)
+    assert_eq(parsed.provider, shared3.RefSource.Path)
     assert_eq(parsed.target, "../helpers")
 }
 
 #Test("provider ref rejects the nixpkgs source word") {
-    assert_eq(pkg_test_provider_ref_error("nixpkgs-unstable@nixpkgs"), RefError.Malformed("nixpkgs-unstable@nixpkgs"))
+    assert_eq(pkg_test_provider_ref_error("nixpkgs-unstable@nixpkgs"), ref_spec.RefError.Malformed("nixpkgs-unstable@nixpkgs"))
 }
 
 #Test("channel policies are checked and keep channel intent") {
     pinned: pkg_test_provider_ref("rustc@jetpack")
-    assert_eq(pinned.policy, ChannelPolicy.Pinned)
+    assert_eq(pinned.policy, ref_spec.ChannelPolicy.Pinned)
     assert(pinned.channel == None)
 
     manual: pkg_test_provider_ref("jq@jetpack#latest")
-    assert_eq(manual.policy, ChannelPolicy.Manual)
+    assert_eq(manual.policy, ref_spec.ChannelPolicy.Manual)
     assert_eq(manual.target, "jq")
-    assert_eq(manual.channel, Val(ChannelRef.Latest))
+    assert_eq(manual.channel, Val(ref_spec.ChannelRef.Latest))
 
     automatic: pkg_test_provider_ref("omp@jetpack#auto")
-    assert_eq(automatic.policy, ChannelPolicy.Automatic)
+    assert_eq(automatic.policy, ref_spec.ChannelPolicy.Automatic)
     assert_eq(automatic.target, "omp")
-    assert_eq(automatic.channel, Val(ChannelRef.Latest))
+    assert_eq(automatic.channel, Val(ref_spec.ChannelRef.Latest))
 
-    retired: "omp#auto{REF_PROVIDER_AT}jetpack"
-    assert_eq(pkg_test_provider_ref_error(retired), RefError.Malformed(retired))
+    retired: "omp#auto{syntax_registry.REF_PROVIDER_AT}jetpack"
+    assert_eq(pkg_test_provider_ref_error(retired), ref_spec.RefError.Malformed(retired))
 }
 
 #Test("retired selector forms do not fall back to canonical parsers") {
     refs: [String]{"#auto omp@releases", "omp#v18.0.4@releases"}
     loop raw in refs {
-        assert_eq(pkg_test_ref_error(raw), RefError.Malformed(raw.copy()))
-        assert_eq(pkg_test_provider_ref_error(raw), RefError.Malformed(raw))
+        assert_eq(pkg_test_ref_error(raw), ref_spec.RefError.Malformed(raw.copy()))
+        assert_eq(pkg_test_provider_ref_error(raw), ref_spec.RefError.Malformed(raw))
     }
 }
 
 #Test("provider ref splits on last at") {
     parsed: pkg_test_provider_ref("owner@host/repo@github")
-    assert_eq(parsed.provider, RefSource.Github)
+    assert_eq(parsed.provider, shared3.RefSource.Github)
     assert_eq(parsed.target, "owner@host/repo")
 }
 
 #Test("provider ref rejects missing at") {
-    assert_eq(pkg_test_provider_ref_error("github/NixOS/nixpkgs"), RefError.MissingSeparator("github/NixOS/nixpkgs"))
+    assert_eq(pkg_test_provider_ref_error("github/NixOS/nixpkgs"), ref_spec.RefError.MissingSeparator("github/NixOS/nixpkgs"))
 }
 
 #Test("provider ref rejects empty halves") {
-    assert_eq(pkg_test_provider_ref_error("@github"), RefError.EmptyHalf("@github"))
-    assert_eq(pkg_test_provider_ref_error("owner/repo@"), RefError.EmptyHalf("owner/repo@"))
+    assert_eq(pkg_test_provider_ref_error("@github"), ref_spec.RefError.EmptyHalf("@github"))
+    assert_eq(pkg_test_provider_ref_error("owner/repo@"), ref_spec.RefError.EmptyHalf("owner/repo@"))
 }
 
 #Test("provider ref rejects unknown provider") {
@@ -365,6 +352,6 @@ pkg_test_ws_index: fn() -> WorkspaceIndex {
 }
 
 #Test("provider ref rejects provider first and path word") {
-    assert_eq(pkg_test_provider_ref_error("github@owner/repo"), RefError.Malformed("github@owner/repo"))
-    assert_eq(pkg_test_provider_ref_error("../helpers@path"), RefError.Malformed("../helpers@path"))
+    assert_eq(pkg_test_provider_ref_error("github@owner/repo"), ref_spec.RefError.Malformed("github@owner/repo"))
+    assert_eq(pkg_test_provider_ref_error("../helpers@path"), ref_spec.RefError.Malformed("../helpers@path"))
 }

@@ -1,706 +1,1199 @@
-// The IR builder's parallel List methods: para_map, para_filter,
-// para_partition and para_fold. The runtime's joined range scheduler
-// (jet_rt_native_para_walk) calls a helper over ranges of at most 64 items,
-// spread over the available workers (or a para_map's `limit: n`), except
-// para_fold, whose ranges are exactly its 64-item chunks; the
-// helper reads its inputs through a frame env the caller lends until every
-// worker has joined, and writes disjoint output slots.
-use jet_foundation.[Span, Type, TClosureOp, TypeTupleField, type_carrier_identity, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, TypeView, type_is_none, TypeIDTupleField]
+// The IR builder's parallel List adapters: `xs.para(limit?)` followed by
+// `.map(f)`, `.filter(p)`, `.partition(p)` or `.fold(seed, step, merge)`,
+// and the fused lazy plane `xs.lazy().para(limit?)` whose `.map`/`.filter`
+// stages end in `.to_list()` or `.fold(seed, step, merge)`. The runtime's
+// joined range scheduler (jet_rt_native_para_walk) calls a helper over
+// ranges of at most 64 items, spread over the available workers (or the
+// `limit: n` workers), except a fold, whose ranges are exactly its 64-item
+// chunks at every worker count; the helper reads its inputs through a frame
+// env the caller lends until every worker has joined, and writes disjoint
+// output slots.
+use foundation: jet_foundation.common
 
 // A callback's parameter types and the value its call hands over: a
 // `T Never!` callback (a named function's value) hands over its `T`
-// (ir_call_callback).
-IRParaSignature: struct {
-    params: [TypeID],
-    result: TypeID,
+// (ir_call_callback), and a void callback hands over `Unit`.
+ParaSignature: struct {
+    params: [foundation.TypeID],
+    result: foundation.TypeID,
 }
 
-ir_para_signature: fn(m: IRModule, p: IRProgram, ty: TypeID) -> IRParaSignature? {
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Fn(params, _, _, _, _, _) {
-        result: ir_callback_result(m, p, ty)
-        if type_is_none(result) { return None }
-        return Val(IRParaSignature{params: params.copy(), result: result.move()})
+para_signature: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID) -> ParaSignature? {
+    if shared3.type_view2(m, p, shared3.untag2(m, p, ty)) == .Fn(params, _, _, _, _, _) {
+        raw: shared3.callback_result(m, p, ty)
+        result: if foundation.type_is_none(raw) { foundation.TYPE_ID_UNIT } else { raw }
+        return Val(ParaSignature{params: params.copy(), result: result.move()})
     }
     None
 }
 
+// Loads an accumulator of row `row` at `base + offset`, or makes a fresh Unit
+// temp when `row` is Unit so indirect callback calls still pass a Unit slot.
+para_acc_load: fn(m: shared3.Module, b: ^shared3.Builder, base: Int, offset: Int, row: Int) -> Int {
+    if m.types[row].kind == .Unit { return shared3.temp2(m, ^b, row) }
+    shared3.load_at(m, ^b, base, offset, row)
+}
+
 // The id of parallel helper `role` for `ty`, built on first use; -1 with `b`
 // failed when its body cannot be built.
-ir_para_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, role: String, ty: TypeID, span: Span) -> Int {
-    key: "para.{role}<{type_carrier_identity(ir_tid_syntax(m, p, ty))}>"
-    if ir_keyed_function(m, key) == .Val(known) {
-        if known < 0 { return ir_fail_slot(^b, span, "para.{role} of {ir_type_name(m, p, ty)}") }
+para_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, role: String, ty: foundation.TypeID, span: foundation.Span) -> Int {
+    key: "para.{role}<{foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty))}>"
+    if shared3.keyed_function(m, key) == .Val(known) {
+        if known < 0 { return shared3.fail_slot(^b, span, "para.{role} of {shared3.type_name2(m, p, ty)}") }
         return known
     }
-    id: ir_reserve_slot(^m, key)
-    ^a: ir_builder_new(ir_hashed_function(^m, "para.{role}", key, "jet_ir_para_{role}_", "", 0))
-    if role == "map" { ir_para_map_body(^m, p, ^a, ty, span) } else {
-        ir_para_fold_body(^m, p, ^a, ty, span)
+    id: shared3.reserve_slot(^m, key)
+    ^a: shared3.builder_new(shared3.hashed_function(^m, "para.{role}", key, "jet_ir_para_{role}_", "", 0))
+    if role == "map" { para_map_body(^m, p, ^a, ty, span) } else if role == "fused" {
+        para_fused_body(^m, p, ^a, ty, span)
+    } else {
+        para_fold_body(^m, p, ^a, ty, span)
     }
-    failed: ir_failed(a)
+    failed: shared3.failed2(a)
     message: a.error.copy()
     m.functions[id] = a.f.move()
     if failed {
-        ir_function_bind(^m, key, -1)
-        return ir_fail_slot(^b, span, message)
+        shared3.function_bind(^m, key, -1)
+        return shared3.fail_slot(^b, span, message)
     }
     id
 }
 
-// The limit an unlimited para_map, para_filter or para_partition passes: more
-// workers than any host has, which the runtime (Parallel.jet
-// PARALLEL_EVERY_WORKER) reads as one worker per carrier.
+// The limit a `.para()` without `limit:` passes: more workers than any host
+// has, which the runtime (Parallel.jet PARALLEL_EVERY_WORKER) reads as one
+// worker per carrier.
 PARA_EVERY_WORKER: 1073741824
+
+// The walk length that asks jet_rt_native_para_walk to cut `length` items
+// into exactly 64-item chunks, whatever its worker limit: -1 - length.
+para_fixed_length: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, length: Int) -> Int {
+    minus_one: shared3.word_const(^m, ^b, -1)
+    shared3.word_op(p, ^m, ^b, shared3.Op2.Sub, minus_one, length)
+}
+
+// The worker limit a fold's walk passes: its `.para(limit: n)` operand, or
+// every worker (`limit` -1).
+para_walk_limit: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, limit: Int) -> Int {
+    if limit >= 0 { return limit }
+    int_row: shared3.type_row2(^m, foundation.TYPE_ID_INT) ?? 0
+    shared3.int_constant(p, ^m, ^b, int_row, PARA_EVERY_WORKER)
+}
 
 // Opens a loop over the native words begin..<end; ir_walk_close advances
 // and closes it.
-ir_para_range_open: fn(p: IRProgram, m: ^IRModule, a: ^IRBuilder, begin: Int, end: Int) -> Int {
-    word_row: ir_word_row(^m)
-    index: ir_temp(m, ^a, word_row)
-    ir_emit(^a.f, IROp.Copy, index, begin, -1, -1, a.line)
-    exit: ir_open(^a.f, IROp.Block, a.line)
-    _: ir_open(^a.f, IROp.Loop, a.line)
-    more: ir_bool_op(p, ^m, ^a, IROp.Lt, index, end)
-    ir_exit_unless(m, ^a, more, exit)
+para_range_open: fn(p: shared3.Program, m: ^shared3.Module, a: ^shared3.Builder, begin: Int, end: Int) -> Int {
+    word_row: shared3.word_row2(^m)
+    index: shared3.temp2(m, ^a, word_row)
+    shared3.emit2(^a.f, shared3.Op2.Copy, index, begin, -1, -1, a.line)
+    exit: shared3.open2(^a.f, shared3.Op2.Block, a.line)
+    _: shared3.open2(^a.f, shared3.Op2.Loop, a.line)
+    more: shared3.bool_op(p, ^m, ^a, shared3.Op2.Lt, index, end)
+    shared3.exit_unless(m, ^a, more, exit)
     index
 }
 
 // para.map(env, begin, end): env lends the closure at 0, the input buffer at
 // 8 and the output buffer at 16. Each item in the range is lent to the
 // closure and its result moves into the item's own output slot.
-ir_para_map_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, ty: TypeID, span: Span) {
-    signature: ir_para_signature(m, p, ty) ?? return ir_fail(^a, span, "parallel callback through {ir_type_name(m, p, ty)}")
+para_map_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, ty: foundation.TypeID, span: foundation.Span) {
+    signature: para_signature(m, p, ty) ?? return shared3.fail(^a, span, "parallel callback through {shared3.type_name2(m, p, ty)}")
     if signature.params.len() != 1 {
-        return ir_fail(^a, span, "parallel callback through {ir_type_name(m, p, ty)}")
+        return shared3.fail(^a, span, "parallel callback through {shared3.type_name2(m, p, ty)}")
     }
-    in_row: ir_value_type(^m, p, signature.params[0]) ?? return ir_fail(^a, span, "type {ir_type_name(m, p, signature.params[0])}")
-    out_row: ir_value_type(^m, p, signature.result) ?? return ir_fail(^a, span, "type {ir_type_name(m, p, signature.result)}")
+    in_row: shared3.value_type2(^m, p, signature.params[0]) ?? return shared3.fail(^a, span, "type {shared3.type_name2(m, p, signature.params[0])}")
+    out_row: shared3.value_type2(^m, p, signature.result) ?? return shared3.fail(^a, span, "type {shared3.type_name2(m, p, signature.result)}")
     if m.types[in_row].kind == .Unit || m.types[out_row].kind == .Unit {
-        return ir_fail(^a, span, "parallel callback over Unit")
+        return shared3.fail(^a, span, "parallel callback over Unit")
     }
-    pointer_row: ir_pointer_row(^m)
-    word_row: ir_word_row(^m)
-    env: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "env"))
-    begin: ir_new_slot(^a, word_row, IRSlotKind.Param, ir_intern_name(^m, "begin"))
-    end: ir_new_slot(^a, word_row, IRSlotKind.Param, ir_intern_name(^m, "end"))
-    closure: ir_load_word(p, ^m, ^a, env, 0)
-    input: ir_load_word(p, ^m, ^a, env, 8)
-    output: ir_load_word(p, ^m, ^a, env, 16)
-    in_stride: ir_list_stride(m, in_row)
-    out_stride: ir_list_stride(m, out_row)
-    index: ir_para_range_open(p, ^m, ^a, begin, end)
-    source: ir_element_address(p, ^m, ^a, input, index, in_stride)
-    target: ir_element_address(p, ^m, ^a, output, index, out_stride)
-    item: ir_load_at(m, ^a, source, 0, in_row)
-    value: ir_call_callback(^m, p, ^a, closure, ty, [Int]{item}, out_row, span)
+    pointer_row: shared3.pointer_row2(^m)
+    word_row: shared3.word_row2(^m)
+    env: shared3.new_slot(^a, pointer_row, shared3.SlotKind.Param, shared3.intern_name(^m, "env"))
+    begin: shared3.new_slot(^a, word_row, shared3.SlotKind.Param, shared3.intern_name(^m, "begin"))
+    end: shared3.new_slot(^a, word_row, shared3.SlotKind.Param, shared3.intern_name(^m, "end"))
+    closure: shared3.load_word(p, ^m, ^a, env, 0)
+    input: shared3.load_word(p, ^m, ^a, env, 8)
+    output: shared3.load_word(p, ^m, ^a, env, 16)
+    in_stride: shared3.list_stride(m, in_row)
+    out_stride: shared3.list_stride(m, out_row)
+    index: para_range_open(p, ^m, ^a, begin, end)
+    source: shared3.element_address(p, ^m, ^a, input, index, in_stride)
+    target: shared3.element_address(p, ^m, ^a, output, index, out_stride)
+    item: shared3.load_at(m, ^a, source, 0, in_row)
+    value: shared3.call_callback(^m, p, ^a, closure, ty, [Int]{item}, out_row, span)
     // A narrower scalar (a Bool) leaves its slot's padding deterministic.
     if m.types[out_row].kind != .Aggregate && m.types[out_row].size < out_stride {
-        zero: ir_word_const(^m, ^a, 0)
-        ir_emit(^a.f, IROp.Store, -1, target, 0, zero, a.line)
+        zero: shared3.word_const(^m, ^a, 0)
+        shared3.emit2(^a.f, shared3.Op2.Store, -1, target, 0, zero, a.line)
     }
-    ir_store_at(^m, p, ^a, target, 0, value)
-    ir_walk_close(p, ^m, ^a, IRWalk{index: index, item: item})
-    _: ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
+    shared3.store_at(^m, p, ^a, target, 0, value)
+    shared3.walk_close(p, ^m, ^a, shared3.Walk{index: index, item: item})
+    _: shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
 }
 
 // para.fold(env, begin, end): env lends the seed closure at 0, the step
 // closure at 8, the input buffer at 16 and the accumulator buffer at 24. The
 // range is one 64-item chunk: its accumulator starts from a fresh seed and
 // steps over the chunk's items in source order into slot begin / 64.
-ir_para_fold_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, ty: TypeID, span: Span) {
-    fields: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Tuple(rows) { rows } else {
-        return ir_fail(^a, span, "parallel fold through {ir_type_name(m, p, ty)}")
+para_fold_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, ty: foundation.TypeID, span: foundation.Span) {
+    fields: if shared3.type_view2(m, p, shared3.untag2(m, p, ty)) == .Tuple(rows) { rows } else {
+        return shared3.fail(^a, span, "parallel fold through {shared3.type_name2(m, p, ty)}")
     }
-    if fields.len() == 3 { return ir_para_fold_try_body(^m, p, ^a, fields, span) }
-    if fields.len() != 2 { return ir_fail(^a, span, "parallel fold through {ir_type_name(m, p, ty)}") }
-    seed_signature: ir_para_signature(m, p, fields[0].ty) ?? return ir_fail(^a, span, "parallel fold seed {ir_type_name(m, p, fields[0].ty)}")
-    step_signature: ir_para_signature(m, p, fields[1].ty) ?? return ir_fail(^a, span, "parallel fold step {ir_type_name(m, p, fields[1].ty)}")
+    if fields.len() == 3 { return para_fold_try_body(^m, p, ^a, fields, span) }
+    if fields.len() != 2 { return shared3.fail(^a, span, "parallel fold through {shared3.type_name2(m, p, ty)}") }
+    seed_signature: para_signature(m, p, fields[0].ty) ?? return shared3.fail(^a, span, "parallel fold seed {shared3.type_name2(m, p, fields[0].ty)}")
+    step_signature: para_signature(m, p, fields[1].ty) ?? return shared3.fail(^a, span, "parallel fold step {shared3.type_name2(m, p, fields[1].ty)}")
     if step_signature.params.len() != 2 {
-        return ir_fail(^a, span, "parallel fold step {ir_type_name(m, p, fields[1].ty)}")
+        return shared3.fail(^a, span, "parallel fold step {shared3.type_name2(m, p, fields[1].ty)}")
     }
-    acc_row: ir_value_type(^m, p, seed_signature.result) ?? return ir_fail(^a, span, "type {ir_type_name(m, p, seed_signature.result)}")
-    elem_row: ir_value_type(^m, p, step_signature.params[1]) ?? return ir_fail(^a, span, "type {ir_type_name(m, p, step_signature.params[1])}")
-    if m.types[acc_row].kind == .Unit || m.types[elem_row].kind == .Unit {
-        return ir_fail(^a, span, "parallel fold over Unit")
+    acc_row: shared3.value_type2(^m, p, seed_signature.result) ?? return shared3.fail(^a, span, "type {shared3.type_name2(m, p, seed_signature.result)}")
+    elem_row: shared3.value_type2(^m, p, step_signature.params[1]) ?? return shared3.fail(^a, span, "type {shared3.type_name2(m, p, step_signature.params[1])}")
+    if m.types[elem_row].kind == .Unit {
+        return shared3.fail(^a, span, "parallel fold over Unit items")
     }
-    pointer_row: ir_pointer_row(^m)
-    word_row: ir_word_row(^m)
-    env: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "env"))
-    begin: ir_new_slot(^a, word_row, IRSlotKind.Param, ir_intern_name(^m, "begin"))
-    end: ir_new_slot(^a, word_row, IRSlotKind.Param, ir_intern_name(^m, "end"))
-    seed: ir_load_word(p, ^m, ^a, env, 0)
-    step: ir_load_word(p, ^m, ^a, env, 8)
-    input: ir_load_word(p, ^m, ^a, env, 16)
-    accumulators: ir_load_word(p, ^m, ^a, env, 24)
-    six: ir_word_const(^m, ^a, 6)
-    chunk: ir_word_op(p, ^m, ^a, IROp.Shr, begin, six)
-    acc_stride: ir_list_stride(m, acc_row)
-    elem_stride: ir_list_stride(m, elem_row)
-    target: ir_element_address(p, ^m, ^a, accumulators, chunk, acc_stride)
-    first: ir_call_callback(^m, p, ^a, seed, fields[0].ty, [Int]{}, acc_row, span)
-    ir_store_at(^m, p, ^a, target, 0, first)
-    index: ir_para_range_open(p, ^m, ^a, begin, end)
-    source: ir_element_address(p, ^m, ^a, input, index, elem_stride)
-    item: ir_load_at(m, ^a, source, 0, elem_row)
-    current: ir_load_at(m, ^a, target, 0, acc_row)
-    next_value: ir_call_callback(^m, p, ^a, step, fields[1].ty, [Int]{current, item}, acc_row, span)
-    // The step's value replaces the accumulator's, whose old value ends.
-    if ir_has_drop(m, a, current) { ir_emit(^a.f, IROp.Drop, -1, current, -1, -1, a.line) }
-    ir_store_at(^m, p, ^a, target, 0, next_value)
-    ir_walk_close(p, ^m, ^a, IRWalk{index: index, item: item})
-    _: ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
+    unit_acc: m.types[acc_row].kind == .Unit
+    acc_close: if unit_acc { -1 } else { shared3.close_glue2(^m, p, ^a, acc_row, false, span) }
+    if shared3.failed2(a) { return }
+    pointer_row: shared3.pointer_row2(^m)
+    word_row: shared3.word_row2(^m)
+    env: shared3.new_slot(^a, pointer_row, shared3.SlotKind.Param, shared3.intern_name(^m, "env"))
+    begin: shared3.new_slot(^a, word_row, shared3.SlotKind.Param, shared3.intern_name(^m, "begin"))
+    end: shared3.new_slot(^a, word_row, shared3.SlotKind.Param, shared3.intern_name(^m, "end"))
+    seed: shared3.load_word(p, ^m, ^a, env, 0)
+    step: shared3.load_word(p, ^m, ^a, env, 8)
+    input: shared3.load_word(p, ^m, ^a, env, 16)
+    elem_stride: shared3.list_stride(m, elem_row)
+    ^target: -1
+    if !unit_acc {
+        accumulators: shared3.load_word(p, ^m, ^a, env, 24)
+        six: shared3.word_const(^m, ^a, 6)
+        chunk: shared3.word_op(p, ^m, ^a, shared3.Op2.Shr, begin, six)
+        acc_stride: shared3.list_stride(m, acc_row)
+        target = shared3.element_address(p, ^m, ^a, accumulators, chunk, acc_stride)
+    }
+    first: shared3.call_callback(^m, p, ^a, seed, fields[0].ty, [Int]{}, acc_row, span)
+    if !unit_acc { shared3.store_at(^m, p, ^a, target, 0, first) }
+    index: para_range_open(p, ^m, ^a, begin, end)
+    source: shared3.element_address(p, ^m, ^a, input, index, elem_stride)
+    item: shared3.load_at(m, ^a, source, 0, elem_row)
+    current: para_acc_load(m, ^a, target, 0, acc_row)
+    next_value: shared3.call_callback(^m, p, ^a, step, fields[1].ty, [Int]{current, item}, acc_row, span)
+    if !unit_acc {
+        // The step's value replaces the accumulator's, whose old value ends.
+        if acc_close >= 0 { shared3.close_call(^a, acc_close, current) }
+        if shared3.has_drop2(m, a, current) { shared3.emit2(^a.f, shared3.Op2.Drop, -1, current, -1, -1, a.line) }
+        shared3.store_at(^m, p, ^a, target, 0, next_value)
+    }
+    shared3.walk_close(p, ^m, ^a, shared3.Walk{index: index, item: item})
+    _: shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
 }
 
 // The Result box of the fold's checked type `ty` (row `box_row`) that
 // calling `callback` (type `callback_ty`) with `args` makes: a fallible
 // callback's own box, or a total callback's value (row `acc_row`) as Ok.
-ir_para_fold_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, callback: Int, callback_ty: TypeID, args: [Int], ty: TypeID, box_row: Int, acc_row: Int, span: Span) -> Int {
-    ret: ir_closure_result(m, p, callback_ty)
-    if type_is_none(ret) { return ir_fail_slot(^b, span, "parallel fold callback {ir_type_name(m, p, callback_ty)}") }
-    if ir_type_view(m, p, ir_untag(m, p, ret)) == .Result(_, err) {
-        if !ir_never_type(m, p, err) { return ir_call_closure(^m, p, ^b, callback, args, box_row) }
+para_fold_call: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, callback: Int, callback_ty: foundation.TypeID, args: [Int], ty: foundation.TypeID, box_row: Int, acc_row: Int, span: foundation.Span) -> Int {
+    if !(shared3.type_view2(m, p, shared3.untag2(m, p, callback_ty)) == .Fn(_, _, _, _, _, _)) {
+        return shared3.fail_slot(^b, span, "parallel fold callback {shared3.type_name2(m, p, callback_ty)}")
     }
-    value: ir_call_callback(^m, p, ^b, callback, callback_ty, args, acc_row, span)
-    ir_result_box(^m, p, ^b, ty, true, value)
+    ret: shared3.closure_result(m, p, callback_ty)
+    if !foundation.type_is_none(ret) {
+        if shared3.type_view2(m, p, shared3.untag2(m, p, ret)) == .Result(_, err) {
+            if !shared3.never_type(m, p, err) { return shared3.call_closure(^m, p, ^b, callback, args, box_row) }
+        }
+    }
+    value: shared3.call_callback(^m, p, ^b, callback, callback_ty, args, acc_row, span)
+    shared3.result_box2(^m, p, ^b, ty, true, value)
 }
 
 // para.fold of a fallible fold (`fields`: the seed, the step and the call's
 // checked Result type): as para.fold, but chunk slot begin / 64 holds the
 // chunk's Result box. The chunk stops stepping at its first failure, whose
 // box stays in the slot.
-ir_para_fold_try_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, fields: [TypeIDTupleField], span: Span) {
+para_fold_try_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, fields: [foundation.TypeIDTupleField], span: foundation.Span) {
     ty: fields[2].ty
-    acc_ty: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(ok, _) { ok } else {
-        return ir_fail(^a, span, "parallel fold to {ir_type_name(m, p, ty)}")
+    acc_ty: if shared3.type_view2(m, p, shared3.untag2(m, p, ty)) == .Result(ok, _) { ok } else {
+        return shared3.fail(^a, span, "parallel fold to {shared3.type_name2(m, p, ty)}")
     }
-    step_signature: ir_para_signature(m, p, fields[1].ty) ?? return ir_fail(^a, span, "parallel fold step {ir_type_name(m, p, fields[1].ty)}")
+    step_signature: para_signature(m, p, fields[1].ty) ?? return shared3.fail(^a, span, "parallel fold step {shared3.type_name2(m, p, fields[1].ty)}")
     if step_signature.params.len() != 2 {
-        return ir_fail(^a, span, "parallel fold step {ir_type_name(m, p, fields[1].ty)}")
+        return shared3.fail(^a, span, "parallel fold step {shared3.type_name2(m, p, fields[1].ty)}")
     }
-    box_row: ir_value_type(^m, p, ty) ?? return ir_fail(^a, span, "type {ir_type_name(m, p, ty)}")
-    acc_row: ir_value_type(^m, p, acc_ty) ?? return ir_fail(^a, span, "type {ir_type_name(m, p, acc_ty)}")
-    elem_row: ir_value_type(^m, p, step_signature.params[1]) ?? return ir_fail(^a, span, "type {ir_type_name(m, p, step_signature.params[1])}")
-    if m.types[acc_row].kind == .Unit || m.types[elem_row].kind == .Unit {
-        return ir_fail(^a, span, "parallel fold over Unit")
+    box_row: shared3.value_type2(^m, p, ty) ?? return shared3.fail(^a, span, "type {shared3.type_name2(m, p, ty)}")
+    acc_row: shared3.value_type2(^m, p, acc_ty) ?? return shared3.fail(^a, span, "type {shared3.type_name2(m, p, acc_ty)}")
+    elem_row: shared3.value_type2(^m, p, step_signature.params[1]) ?? return shared3.fail(^a, span, "type {shared3.type_name2(m, p, step_signature.params[1])}")
+    if m.types[elem_row].kind == .Unit {
+        return shared3.fail(^a, span, "parallel fold over Unit items")
     }
-    pointer_row: ir_pointer_row(^m)
-    word_row: ir_word_row(^m)
-    env: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "env"))
-    begin: ir_new_slot(^a, word_row, IRSlotKind.Param, ir_intern_name(^m, "begin"))
-    end: ir_new_slot(^a, word_row, IRSlotKind.Param, ir_intern_name(^m, "end"))
-    seed: ir_load_word(p, ^m, ^a, env, 0)
-    step: ir_load_word(p, ^m, ^a, env, 8)
-    input: ir_load_word(p, ^m, ^a, env, 16)
-    boxes: ir_load_word(p, ^m, ^a, env, 24)
-    six: ir_word_const(^m, ^a, 6)
-    chunk: ir_word_op(p, ^m, ^a, IROp.Shr, begin, six)
-    elem_stride: ir_list_stride(m, elem_row)
-    box_stride: ir_list_stride(m, box_row)
-    target: ir_element_address(p, ^m, ^a, boxes, chunk, box_stride)
-    first: ir_para_fold_call(^m, p, ^a, seed, fields[0].ty, [Int]{}, ty, box_row, acc_row, span)
-    ir_store_at(^m, p, ^a, target, 0, first)
-    zero: ir_word_const(^m, ^a, 0)
-    index: ir_para_range_open(p, ^m, ^a, begin, end)
-    current: ir_load_at(m, ^a, target, 0, box_row)
-    selector: ir_load_word(p, ^m, ^a, current, 0)
-    stepping: ir_bool_op(p, ^m, ^a, IROp.Ne, selector, zero)
-    ir_open_if(^a.f, stepping, a.line)
-    source: ir_element_address(p, ^m, ^a, input, index, elem_stride)
-    item: ir_load_at(m, ^a, source, 0, elem_row)
-    held: ir_load_at(m, ^a, current, 8, acc_row)
-    next_value: ir_para_fold_call(^m, p, ^a, step, fields[1].ty, [Int]{held, item}, ty, box_row, acc_row, span)
+    box_close: shared3.close_glue2(^m, p, ^a, box_row, false, span)
+    if shared3.failed2(a) { return }
+    pointer_row: shared3.pointer_row2(^m)
+    word_row: shared3.word_row2(^m)
+    env: shared3.new_slot(^a, pointer_row, shared3.SlotKind.Param, shared3.intern_name(^m, "env"))
+    begin: shared3.new_slot(^a, word_row, shared3.SlotKind.Param, shared3.intern_name(^m, "begin"))
+    end: shared3.new_slot(^a, word_row, shared3.SlotKind.Param, shared3.intern_name(^m, "end"))
+    seed: shared3.load_word(p, ^m, ^a, env, 0)
+    step: shared3.load_word(p, ^m, ^a, env, 8)
+    input: shared3.load_word(p, ^m, ^a, env, 16)
+    boxes: shared3.load_word(p, ^m, ^a, env, 24)
+    six: shared3.word_const(^m, ^a, 6)
+    chunk: shared3.word_op(p, ^m, ^a, shared3.Op2.Shr, begin, six)
+    elem_stride: shared3.list_stride(m, elem_row)
+    box_stride: shared3.list_stride(m, box_row)
+    target: shared3.element_address(p, ^m, ^a, boxes, chunk, box_stride)
+    first: para_fold_call(^m, p, ^a, seed, fields[0].ty, [Int]{}, ty, box_row, acc_row, span)
+    shared3.store_at(^m, p, ^a, target, 0, first)
+    zero: shared3.word_const(^m, ^a, 0)
+    index: para_range_open(p, ^m, ^a, begin, end)
+    current: shared3.load_at(m, ^a, target, 0, box_row)
+    selector: shared3.load_word(p, ^m, ^a, current, 0)
+    stepping: shared3.bool_op(p, ^m, ^a, shared3.Op2.Ne, selector, zero)
+    shared3.open_if(^a.f, stepping, a.line)
+    source: shared3.element_address(p, ^m, ^a, input, index, elem_stride)
+    item: shared3.load_at(m, ^a, source, 0, elem_row)
+    held: para_acc_load(m, ^a, current, 8, acc_row)
+    next_value: para_fold_call(^m, p, ^a, step, fields[1].ty, [Int]{held, item}, ty, box_row, acc_row, span)
     // The step's box replaces the accumulator's, whose old box ends.
-    ir_emit(^a.f, IROp.Drop, -1, current, -1, -1, a.line)
-    ir_store_at(^m, p, ^a, target, 0, next_value)
-    ir_end(^a.f, a.line)
-    ir_walk_close(p, ^m, ^a, IRWalk{index: index, item: -1})
-    _: ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
+    if box_close >= 0 { shared3.close_call(^a, box_close, current) }
+    shared3.emit2(^a.f, shared3.Op2.Drop, -1, current, -1, -1, a.line)
+    shared3.store_at(^m, p, ^a, target, 0, next_value)
+    shared3.end2(^a.f, a.line)
+    shared3.walk_close(p, ^m, ^a, shared3.Walk{index: index, item: -1})
+    _: shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
 }
 
 // Moves `value` of type row `row` into `result`'s own storage.
-ir_para_move_into: fn(m: IRModule, b: ^IRBuilder, result: Int, value: Int, row: Int) {
+para_move_into: fn(m: shared3.Module, b: ^shared3.Builder, result: Int, value: Int, row: Int) {
     if m.types[row].kind == .Aggregate {
-        ir_emit(^b.f, IROp.CopyBytes, -1, result, value, m.types[row].size, b.line)
+        shared3.emit2(^b.f, shared3.Op2.CopyBytes, -1, result, value, m.types[row].size, b.line)
     } else {
-        op: if m.types[row].drop.id != U32{0} { IROp.Move } else { IROp.Copy }
-        ir_emit(^b.f, op, result, value, -1, -1, b.line)
+        op: if m.types[row].drop.id != U32{0} { shared3.Op2.Move } else { shared3.Op2.Copy }
+        shared3.emit2(^b.f, op, result, value, -1, -1, b.line)
     }
     b.fresh[value] = false
 }
 
-// Zeroes the List header at `list`.
-ir_para_list_clear: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, list: Int) {
-    zero: ir_word_const(^m, ^b, 0)
-    loop offset in ([Int]{0, 8, 16}) { ir_emit(^b.f, IROp.Store, -1, list, offset, zero, b.line) }
-}
-
-// `xs.para_map(f[, limit])`, `xs.para_filter(f)`, `xs.para_partition(f)` and
-// `xs.para_fold(seed, step, merge)` over the List at `list`. `operands` are
-// the built arguments in order; `args` the checked ones, whose callback type
-// (I3, as the sequential methods read it) gives the helper's signature.
-ir_closure_parallel: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, list: Int, element: Int, operation: TClosureOp, operands: [Int], args: [Int], span: Span) -> Int {
-    if m.types[element].kind == .Unit {
-        return ir_fail_slot(^b, span, "closure method {ir_closure_op_name(operation)} over Unit items")
-    }
-    length: ir_load_word(p, ^m, ^b, list, 0)
-    data: ir_load_word(p, ^m, ^b, list, 16)
-    if operation == .ParaFold { return ir_para_fold(^m, p, ^b, ty, length, data, operands, span) }
-    word_row: ir_word_row(^m)
-    pointer_row: ir_pointer_row(^m)
-    int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
-    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-    result_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    callback: operands[0]
-    callback_ty: ir_ty(^m, p, b, args[0])
-    signature: ir_para_signature(m, p, callback_ty) ?? return ir_fail_slot(^b, span, "closure method {ir_closure_op_name(operation)} through {ir_type_name(m, p, callback_ty)}")
-    out_row: ir_value_type(^m, p, signature.result) ?? return ir_type_fail(m, p, ^b, span, signature.result)
-    id: ir_para_helper(^m, p, ^b, "map", callback_ty, span)
-    if id < 0 { return -1 }
-    invoke: ir_lazy_address(^m, ^b, id)
-    // One output slot per item: the mapped values, or a Bool per item.
-    out_stride: ir_list_stride(m, out_row)
-    width: ir_word_const(^m, ^b, out_stride)
-    bytes: ir_word_op(p, ^m, ^b, IROp.Mul, length, width)
-    align: ir_word_const(^m, ^b, 8)
-    zero: ir_word_const(^m, ^b, 0)
-    output: ir_temp(m, ^b, word_row)
-    ir_emit(^b.f, IROp.Const, output, 0, -1, -1, b.line)
-    some: ir_bool_op(p, ^m, ^b, IROp.Gt, length, zero)
-    ir_open_if(^b.f, some, b.line)
-    output_row: ir_list_alloc_row(^m, p, out_row)
-    allocated: ir_runtime(^m, ^b, "jet_rt_alloc", [Int]{bytes, align}, output_row)
-    ir_emit(^b.f, IROp.Copy, output, allocated, -1, -1, b.line)
-    ir_end(^b.f, b.line)
-    env: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.StackAddress, env, 24, 8, -1, b.line)
-    ir_emit(^b.f, IROp.Store, -1, env, 0, callback, b.line)
-    ir_emit(^b.f, IROp.Store, -1, env, 8, data, b.line)
-    ir_emit(^b.f, IROp.Store, -1, env, 16, output, b.line)
-    // Without `limit:` the call spreads its items over every available
-    // worker; only para_fold passes a negative limit (its 64-item chunks).
-    limited: operation == .ParaMap && operands.len() == 2
-    limit: if limited { operands[1] } else { ir_int_constant(p, ^m, ^b, int_row, PARA_EVERY_WORKER) }
-    _: ir_runtime(^m, ^b, "jet_rt_native_para_walk", [Int]{length, limit, env, invoke}, -1)
-    if limited { ir_release(m, ^b, limit) }
-    if operation == .ParaMap {
-        if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(list_ty, _) {
-            return ir_para_map_settle(^m, p, ^b, ty, list_ty, signature.result, output, length, bytes, span)
-        }
-        mapped_row: ir_list_element_of(^m, p, result_row) ?? return ir_type_fail(m, p, ^b, span, ty)
-        if mapped_row != out_row {
-            return ir_fail_slot(^b, span, "para_map to {ir_type_name(m, p, ty)} through {ir_type_name(m, p, callback_ty)}")
-        }
-        result: ir_list_empty(^m, p, ^b, result_row)
-        ir_emit(^b.f, IROp.Store, -1, result, 0, length, b.line)
-        ir_emit(^b.f, IROp.Store, -1, result, 8, length, b.line)
-        ir_emit(^b.f, IROp.Store, -1, result, 16, output, b.line)
-        return result
-    }
-    // A fallible predicate's call is the Result of the selection.
-    fallible: ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(_, _)
-    ^selection_ty: ty.copy()
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(ok, _) { selection_ty = ok.copy() }
-    if !fallible && out_row != bool_row {
-        return ir_fail_slot(^b, span, "closure method {ir_closure_op_name(operation)} through {ir_type_name(m, p, callback_ty)}")
-    }
-    selection_row: ir_value_type(^m, p, selection_ty) ?? return ir_type_fail(m, p, ^b, span, selection_ty)
-    partition: operation == .ParaPartition
-    ^result: -1
-    ^true_list: -1
-    ^false_list: -1
-    if partition {
-        fields: if ir_type_view(m, p, ir_untag(m, p, selection_ty)) == .Tuple(tuple_fields) { tuple_fields } else {
-            return ir_type_fail(m, p, ^b, span, selection_ty)
-        }
-        members: ir_tuple_members(^m, p, fields) ?? return ir_type_fail(m, p, ^b, span, selection_ty)
-        ^false_offset: -1
-        ^true_offset: -1
-        loop member in members {
-            member_name: ir_name(m, member.name)
-            if member_name == "false_" { false_offset = member.offset }
-            if member_name == "true_" { true_offset = member.offset }
-        }
-        if false_offset < 0 || true_offset < 0 { return ir_type_fail(m, p, ^b, span, selection_ty) }
-        result = ir_fresh_temp(m, ^b, selection_row)
-        ir_emit(^b.f, IROp.StackAddress, result, m.types[selection_row].size, m.types[selection_row].align, -1, b.line)
-        false_list = ir_address_at(^m, ^b, result, false_offset)
-        true_list = ir_address_at(^m, ^b, result, true_offset)
-        ir_para_list_clear(p, ^m, ^b, false_list)
-        ir_para_list_clear(p, ^m, ^b, true_list)
-    } else {
-        result = ir_list_empty(^m, p, ^b, selection_row)
-        true_list = result
-    }
-    if fallible {
-        return ir_para_select_settle(^m, p, ^b, ty, signature.result, IRParaSelection{value: result, kept: true_list, dropped: false_list}, list, element, output, length, bytes, span)
-    }
-    // Each item goes, in source order, to the List its Bool picked.
-    walk: ir_walk_open(p, ^m, ^b, list, element)
-    flag_at: ir_element_address(p, ^m, ^b, output, walk.index, out_stride)
-    keep_value: ir_load_at(m, ^b, flag_at, 0, bool_row)
-    ir_open_if(^b.f, keep_value, b.line)
-    ir_list_push(^m, p, ^b, true_list, element, walk.item)
-    if partition {
-        ir_else(^b.f, b.line)
-        ir_list_push(^m, p, ^b, false_list, element, walk.item)
-    }
-    ir_end(^b.f, b.line)
-    ir_walk_close(p, ^m, ^b, walk)
-    ir_open_if(^b.f, some, b.line)
-    _: ir_runtime(^m, ^b, "jet_rt_free", [Int]{output, bytes, align}, -1)
-    ir_end(^b.f, b.line)
-    result
-}
-
-// The selection a para_filter / para_partition builds: `value` (the List, or
+// The selection a `.para().filter` / `.para().partition` builds: `value` (the List, or
 // the partition tuple), the List `kept` takes the items whose predicate held,
 // and for a partition the List `dropped` takes the rest (-1 for a filter).
-IRParaSelection: struct {
+ParaSelection: struct {
     value: Int,
     kept: Int,
     dropped: Int,
 }
 
-// A fallible `xs.para_filter(f)` / `xs.para_partition(f)` (checked type `ty`,
+// A fallible `xs.para().filter(f)` / `xs.para().partition(f)` (checked type `ty`,
 // the Result of the selection): slot i of `output` (`length` slots, `bytes`
 // bytes) holds item i's predicate Result box (`item_ty`). In source order an
 // Ok(true) item goes to `kept` and, for a partition, an Ok(false) item to
 // `dropped`; the lowest-index Err becomes the call's Err and the selection
 // is dropped, so no partial result escapes. Every box and the slot buffer
 // are freed.
-ir_para_select_settle: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, item_ty: TypeID, selection: IRParaSelection, list: Int, element: Int, output: Int, length: Int, bytes: Int, span: Span) -> Int {
-    ^err_ty: TYPE_ID_INT
-    if ir_type_view(m, p, ir_untag(m, p, item_ty)) == .Result(ok, err) {
-        if ir_untag(m, p, ok) != TYPE_ID_BOOL {
-            return ir_fail_slot(^b, span, "parallel selection to {ir_type_name(m, p, ty)} through a callback making {ir_type_name(m, p, item_ty)}")
+para_select_settle: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, item_ty: foundation.TypeID, selection: ParaSelection, list: Int, element: Int, output: Int, length: Int, bytes: Int, span: foundation.Span) -> Int {
+    ^err_ty: foundation.TYPE_ID_INT
+    if shared3.type_view2(m, p, shared3.untag2(m, p, item_ty)) == .Result(ok, err) {
+        if shared3.untag2(m, p, ok) != foundation.TYPE_ID_BOOL {
+            return shared3.fail_slot(^b, span, "parallel selection to {shared3.type_name2(m, p, ty)} through a callback making {shared3.type_name2(m, p, item_ty)}")
         }
         err_ty = err
     } else {
-        return ir_fail_slot(^b, span, "parallel selection to {ir_type_name(m, p, ty)} through a callback making {ir_type_name(m, p, item_ty)}")
+        return shared3.fail_slot(^b, span, "parallel selection to {shared3.type_name2(m, p, ty)} through a callback making {shared3.type_name2(m, p, item_ty)}")
     }
-    result_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    item_row: ir_value_type(^m, p, item_ty) ?? return ir_type_fail(m, p, ^b, span, item_ty)
-    err_row: ir_value_type(^m, p, err_ty) ?? return ir_type_fail(m, p, ^b, span, err_ty)
-    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-    result: ir_fresh_temp(m, ^b, result_row)
-    ir_emit(^b.f, IROp.Const, result, 0, -1, -1, b.line)
-    shell_bytes: ir_result_box_bytes(^m, p, item_ty)
-    shell: ir_word_const(^m, ^b, shell_bytes)
-    zero: ir_word_const(^m, ^b, 0)
-    stride: ir_list_stride(m, item_row)
-    walk: ir_walk_open(p, ^m, ^b, list, element)
-    at: ir_element_address(p, ^m, ^b, output, walk.index, stride)
-    called: ir_load_at(m, ^b, at, 0, item_row)
-    selector: ir_load_word(p, ^m, ^b, called, 0)
-    failed: ir_bool_op(p, ^m, ^b, IROp.Eq, selector, zero)
-    pending: ir_is_null(p, ^m, ^b, result)
-    ir_open_if(^b.f, failed, b.line)
-    error: ir_load_at(m, ^b, called, 8, err_row)
-    ir_open_if(^b.f, pending, b.line)
+    result_row: shared3.value_type2(^m, p, ty) ?? return shared3.type_fail(m, p, ^b, span, ty)
+    item_row: shared3.value_type2(^m, p, item_ty) ?? return shared3.type_fail(m, p, ^b, span, item_ty)
+    err_row: shared3.value_type2(^m, p, err_ty) ?? return shared3.type_fail(m, p, ^b, span, err_ty)
+    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    result: shared3.fresh_temp(m, ^b, result_row)
+    shared3.emit2(^b.f, shared3.Op2.Const, result, 0, -1, -1, b.line)
+    shell_bytes: shared3.result_box_bytes(^m, p, item_ty)
+    shell: shared3.word_const(^m, ^b, shell_bytes)
+    zero: shared3.word_const(^m, ^b, 0)
+    stride: shared3.list_stride(m, item_row)
+    walk: shared3.walk_open(p, ^m, ^b, list, element)
+    at: shared3.element_address(p, ^m, ^b, output, walk.index, stride)
+    called: shared3.load_at(m, ^b, at, 0, item_row)
+    selector: shared3.load_word(p, ^m, ^b, called, 0)
+    failed: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, selector, zero)
+    pending: shared3.is_null(p, ^m, ^b, result)
+    shared3.open_if(^b.f, failed, b.line)
+    error: shared3.load_at(m, ^b, called, 8, err_row)
+    shared3.open_if(^b.f, pending, b.line)
     if error >= 0 { b.fresh[error] = true }
-    failure: ir_result_box(^m, p, ^b, ty, false, error)
-    ir_emit(^b.f, IROp.Copy, result, failure, -1, -1, b.line)
-    ir_else(^b.f, b.line)
-    if error >= 0 && ir_has_drop(m, b, error) { ir_emit(^b.f, IROp.Drop, -1, error, -1, -1, b.line) }
-    ir_end(^b.f, b.line)
-    ir_else(^b.f, b.line)
-    ir_open_if(^b.f, pending, b.line)
-    keep_value: ir_load_at(m, ^b, called, 8, bool_row)
-    ir_open_if(^b.f, keep_value, b.line)
-    ir_list_push(^m, p, ^b, selection.kept, element, walk.item)
+    failure: shared3.result_box2(^m, p, ^b, ty, false, error)
+    shared3.emit2(^b.f, shared3.Op2.Copy, result, failure, -1, -1, b.line)
+    shared3.else2(^b.f, b.line)
+    if error >= 0 && shared3.has_drop2(m, b, error) { shared3.emit2(^b.f, shared3.Op2.Drop, -1, error, -1, -1, b.line) }
+    shared3.end2(^b.f, b.line)
+    shared3.else2(^b.f, b.line)
+    shared3.open_if(^b.f, pending, b.line)
+    keep_value: shared3.load_at(m, ^b, called, 8, bool_row)
+    shared3.open_if(^b.f, keep_value, b.line)
+    shared3.list_push(^m, p, ^b, selection.kept, element, walk.item)
     if selection.dropped >= 0 {
-        ir_else(^b.f, b.line)
-        ir_list_push(^m, p, ^b, selection.dropped, element, walk.item)
+        shared3.else2(^b.f, b.line)
+        shared3.list_push(^m, p, ^b, selection.dropped, element, walk.item)
     }
-    ir_end(^b.f, b.line)
-    ir_end(^b.f, b.line)
-    ir_end(^b.f, b.line)
-    ir_free(p, ^m, ^b, called, shell)
-    ir_walk_close(p, ^m, ^b, walk)
-    some: ir_bool_op(p, ^m, ^b, IROp.Gt, length, zero)
-    ir_open_if(^b.f, some, b.line)
-    ir_free(p, ^m, ^b, output, bytes)
-    ir_end(^b.f, b.line)
-    clean: ir_is_null(p, ^m, ^b, result)
-    ir_open_if(^b.f, clean, b.line)
-    success: ir_result_box(^m, p, ^b, ty, true, selection.value)
-    ir_emit(^b.f, IROp.Copy, result, success, -1, -1, b.line)
-    ir_else(^b.f, b.line)
-    if ir_has_drop(m, b, selection.value) {
-        ir_emit(^b.f, IROp.Drop, -1, selection.value, -1, -1, b.line)
+    shared3.end2(^b.f, b.line)
+    shared3.end2(^b.f, b.line)
+    shared3.end2(^b.f, b.line)
+    shared3.free2(p, ^m, ^b, called, shell)
+    shared3.walk_close(p, ^m, ^b, walk)
+    some: shared3.bool_op(p, ^m, ^b, shared3.Op2.Gt, length, zero)
+    shared3.open_if(^b.f, some, b.line)
+    shared3.free2(p, ^m, ^b, output, bytes)
+    shared3.end2(^b.f, b.line)
+    clean: shared3.is_null(p, ^m, ^b, result)
+    shared3.open_if(^b.f, clean, b.line)
+    success: shared3.result_box2(^m, p, ^b, ty, true, selection.value)
+    shared3.emit2(^b.f, shared3.Op2.Copy, result, success, -1, -1, b.line)
+    shared3.else2(^b.f, b.line)
+    if shared3.has_drop2(m, b, selection.value) {
+        shared3.emit2(^b.f, shared3.Op2.Drop, -1, selection.value, -1, -1, b.line)
     }
-    ir_end(^b.f, b.line)
+    shared3.end2(^b.f, b.line)
     result
 }
 
-// A fallible `xs.para_map(f)` (checked type `ty`, the Result of `list_ty`):
+// A fallible `xs.para().map(f)` (checked type `ty`, the Result of `list_ty`):
 // slot i of `output` (`length` slots, `bytes` bytes) holds item i's callback
 // Result box (`item_ty`). In source order each Ok payload moves into the
 // mapped List; the lowest-index Err becomes the call's Err and drops the List
 // built so far, and every later payload ends, so no partial result escapes.
 // Every box and the slot buffer are freed.
-ir_para_map_settle: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, list_ty: TypeID, item_ty: TypeID, output: Int, length: Int, bytes: Int, span: Span) -> Int {
-    ^ok_ty: TYPE_ID_INT
-    ^err_ty: TYPE_ID_INT
-    if ir_type_view(m, p, ir_untag(m, p, item_ty)) == .Result(ok, err) {
+para_map_settle: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, list_ty: foundation.TypeID, item_ty: foundation.TypeID, output: Int, length: Int, bytes: Int, span: foundation.Span) -> Int {
+    ^ok_ty: foundation.TYPE_ID_INT
+    ^err_ty: foundation.TYPE_ID_INT
+    if shared3.type_view2(m, p, shared3.untag2(m, p, item_ty)) == .Result(ok, err) {
         ok_ty = ok
         err_ty = err
     } else {
-        return ir_fail_slot(^b, span, "para_map to {ir_type_name(m, p, ty)} through a callback making {ir_type_name(m, p, item_ty)}")
+        return shared3.fail_slot(^b, span, "`.para().map` to {shared3.type_name2(m, p, ty)} through a callback making {shared3.type_name2(m, p, item_ty)}")
     }
-    result_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    list_row: ir_value_type(^m, p, list_ty) ?? return ir_type_fail(m, p, ^b, span, list_ty)
-    item_row: ir_value_type(^m, p, item_ty) ?? return ir_type_fail(m, p, ^b, span, item_ty)
-    ok_row: ir_value_type(^m, p, ok_ty) ?? return ir_type_fail(m, p, ^b, span, ok_ty)
-    err_row: ir_value_type(^m, p, err_ty) ?? return ir_type_fail(m, p, ^b, span, err_ty)
+    result_row: shared3.value_type2(^m, p, ty) ?? return shared3.type_fail(m, p, ^b, span, ty)
+    list_row: shared3.value_type2(^m, p, list_ty) ?? return shared3.type_fail(m, p, ^b, span, list_ty)
+    item_row: shared3.value_type2(^m, p, item_ty) ?? return shared3.type_fail(m, p, ^b, span, item_ty)
+    ok_row: shared3.value_type2(^m, p, ok_ty) ?? return shared3.type_fail(m, p, ^b, span, ok_ty)
+    err_row: shared3.value_type2(^m, p, err_ty) ?? return shared3.type_fail(m, p, ^b, span, err_ty)
     if m.types[ok_row].kind == .Unit {
-        return ir_fail_slot(^b, span, "para_map to {ir_type_name(m, p, ty)} over Unit results")
+        return shared3.fail_slot(^b, span, "`.para().map` to {shared3.type_name2(m, p, ty)} over Unit results")
     }
-    mapped: ir_list_empty(^m, p, ^b, list_row)
-    produced: ir_list_element(^m, p, b, mapped) ?? return ir_type_fail(m, p, ^b, span, list_ty)
+    mapped: shared3.list_empty(^m, p, ^b, list_row)
+    produced: shared3.list_element2(^m, p, b, mapped) ?? return shared3.type_fail(m, p, ^b, span, list_ty)
     if produced != ok_row {
-        return ir_fail_slot(^b, span, "para_map to {ir_type_name(m, p, ty)} through a callback making {ir_type_name(m, p, item_ty)}")
+        return shared3.fail_slot(^b, span, "`.para().map` to {shared3.type_name2(m, p, ty)} through a callback making {shared3.type_name2(m, p, item_ty)}")
     }
-    result: ir_fresh_temp(m, ^b, result_row)
-    ir_emit(^b.f, IROp.Const, result, 0, -1, -1, b.line)
-    shell_bytes: ir_result_box_bytes(^m, p, item_ty)
-    shell: ir_word_const(^m, ^b, shell_bytes)
-    zero: ir_word_const(^m, ^b, 0)
-    stride: ir_list_stride(m, item_row)
-    index: ir_para_range_open(p, ^m, ^b, zero, length)
-    at: ir_element_address(p, ^m, ^b, output, index, stride)
-    called: ir_load_at(m, ^b, at, 0, item_row)
-    selector: ir_load_word(p, ^m, ^b, called, 0)
-    failed: ir_bool_op(p, ^m, ^b, IROp.Eq, selector, zero)
-    pending: ir_is_null(p, ^m, ^b, result)
-    ir_open_if(^b.f, failed, b.line)
-    error: ir_load_at(m, ^b, called, 8, err_row)
-    ir_open_if(^b.f, pending, b.line)
+    result: shared3.fresh_temp(m, ^b, result_row)
+    shared3.emit2(^b.f, shared3.Op2.Const, result, 0, -1, -1, b.line)
+    shell_bytes: shared3.result_box_bytes(^m, p, item_ty)
+    shell: shared3.word_const(^m, ^b, shell_bytes)
+    zero: shared3.word_const(^m, ^b, 0)
+    stride: shared3.list_stride(m, item_row)
+    index: para_range_open(p, ^m, ^b, zero, length)
+    at: shared3.element_address(p, ^m, ^b, output, index, stride)
+    called: shared3.load_at(m, ^b, at, 0, item_row)
+    selector: shared3.load_word(p, ^m, ^b, called, 0)
+    failed: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, selector, zero)
+    pending: shared3.is_null(p, ^m, ^b, result)
+    shared3.open_if(^b.f, failed, b.line)
+    error: shared3.load_at(m, ^b, called, 8, err_row)
+    shared3.open_if(^b.f, pending, b.line)
     if error >= 0 { b.fresh[error] = true }
-    failure: ir_result_box(^m, p, ^b, ty, false, error)
-    ir_emit(^b.f, IROp.Copy, result, failure, -1, -1, b.line)
-    if ir_has_drop(m, b, mapped) { ir_emit(^b.f, IROp.Drop, -1, mapped, -1, -1, b.line) }
-    ir_else(^b.f, b.line)
-    if error >= 0 && ir_has_drop(m, b, error) { ir_emit(^b.f, IROp.Drop, -1, error, -1, -1, b.line) }
-    ir_end(^b.f, b.line)
-    ir_else(^b.f, b.line)
-    value: ir_load_at(m, ^b, called, 8, ok_row)
-    ir_open_if(^b.f, pending, b.line)
+    failure: shared3.result_box2(^m, p, ^b, ty, false, error)
+    shared3.emit2(^b.f, shared3.Op2.Copy, result, failure, -1, -1, b.line)
+    if shared3.has_drop2(m, b, mapped) { shared3.emit2(^b.f, shared3.Op2.Drop, -1, mapped, -1, -1, b.line) }
+    shared3.else2(^b.f, b.line)
+    if error >= 0 && shared3.has_drop2(m, b, error) { shared3.emit2(^b.f, shared3.Op2.Drop, -1, error, -1, -1, b.line) }
+    shared3.end2(^b.f, b.line)
+    shared3.else2(^b.f, b.line)
+    value: shared3.load_at(m, ^b, called, 8, ok_row)
+    shared3.open_if(^b.f, pending, b.line)
     b.fresh[value] = true
-    ir_list_push(^m, p, ^b, mapped, ok_row, value)
-    ir_else(^b.f, b.line)
-    if ir_has_drop(m, b, value) { ir_emit(^b.f, IROp.Drop, -1, value, -1, -1, b.line) }
-    ir_end(^b.f, b.line)
-    ir_end(^b.f, b.line)
-    ir_free(p, ^m, ^b, called, shell)
-    ir_walk_close(p, ^m, ^b, IRWalk{index: index, item: called})
-    some: ir_bool_op(p, ^m, ^b, IROp.Gt, length, zero)
-    ir_open_if(^b.f, some, b.line)
-    ir_free(p, ^m, ^b, output, bytes)
-    ir_end(^b.f, b.line)
-    clean: ir_is_null(p, ^m, ^b, result)
-    ir_open_if(^b.f, clean, b.line)
-    success: ir_result_box(^m, p, ^b, ty, true, mapped)
-    ir_emit(^b.f, IROp.Copy, result, success, -1, -1, b.line)
-    ir_end(^b.f, b.line)
+    shared3.list_push(^m, p, ^b, mapped, ok_row, value)
+    shared3.else2(^b.f, b.line)
+    if shared3.has_drop2(m, b, value) { shared3.emit2(^b.f, shared3.Op2.Drop, -1, value, -1, -1, b.line) }
+    shared3.end2(^b.f, b.line)
+    shared3.end2(^b.f, b.line)
+    shared3.free2(p, ^m, ^b, called, shell)
+    shared3.walk_close(p, ^m, ^b, shared3.Walk{index: index, item: called})
+    some: shared3.bool_op(p, ^m, ^b, shared3.Op2.Gt, length, zero)
+    shared3.open_if(^b.f, some, b.line)
+    shared3.free2(p, ^m, ^b, output, bytes)
+    shared3.end2(^b.f, b.line)
+    clean: shared3.is_null(p, ^m, ^b, result)
+    shared3.open_if(^b.f, clean, b.line)
+    success: shared3.result_box2(^m, p, ^b, ty, true, mapped)
+    shared3.emit2(^b.f, shared3.Op2.Copy, result, success, -1, -1, b.line)
+    shared3.end2(^b.f, b.line)
     result
 }
 
-// A fallible `xs.para_fold(seed, step, merge)` (checked type `ty`, the Result
-// of `acc_ty`): every value is carried in a Result box of `ty`. Each chunk
-// stops at its first failure (para.fold of a fallible fold); adjacent chunk
-// boxes then merge up the same fixed tree, where a failed left box wins over
-// its right one and a failed right box over a successful left, so the
-// lowest-index failure becomes the call's Err and no accumulator escapes.
-ir_para_fold_try: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, acc_ty: TypeID, length: Int, data: Int, operands: [Int], span: Span) -> Int {
-    word_row: ir_word_row(^m)
-    pointer_row: ir_pointer_row(^m)
-    int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
-    box_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    acc_row: ir_value_type(^m, p, acc_ty) ?? return ir_type_fail(m, p, ^b, span, acc_ty)
-    if m.types[acc_row].kind == .Unit { return ir_fail_slot(^b, span, "para_fold to Unit") }
+// A fallible `xs.para(limit?).fold(seed, step, merge)` (checked type `ty`,
+// the Result of `acc_ty`): every value is carried in a Result box of `ty`.
+// Each chunk stops at its first failure (para.fold of a fallible fold);
+// adjacent chunk boxes then merge up the same fixed tree, where a failed left
+// box wins over its right one and a failed right box over a successful left,
+// so the lowest-index failure becomes the call's Err and no accumulator
+// escapes.
+para_fold_try: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, acc_ty: foundation.TypeID, length: Int, data: Int, operands: [Int], limit: Int, span: foundation.Span) -> Int {
+    word_row: shared3.word_row2(^m)
+    pointer_row: shared3.pointer_row2(^m)
+    box_row: shared3.value_type2(^m, p, ty) ?? return shared3.type_fail(m, p, ^b, span, ty)
+    acc_row: shared3.value_type2(^m, p, acc_ty) ?? return shared3.type_fail(m, p, ^b, span, acc_ty)
+    box_close: shared3.close_glue2(^m, p, ^b, box_row, false, span)
+    if shared3.failed2(b) { return -1 }
     seed: operands[0]
     step: operands[1]
     merge: operands[2]
-    seed_ty: ir_row_ty(m, p, b.f.slot_type[seed])
-    step_ty: ir_row_ty(m, p, b.f.slot_type[step])
-    merge_ty: ir_row_ty(m, p, b.f.slot_type[merge])
-    fields: [TypeIDTupleField]{TypeIDTupleField{name: "seed", ty: seed_ty.copy()}, TypeIDTupleField{name: "step", ty: step_ty}, TypeIDTupleField{name: "result", ty: ty.copy()}}
-    tuple_ty: ir_type_make(^m, p, TypeView.Tuple{fields: fields})
-    id: ir_para_helper(^m, p, ^b, "fold", tuple_ty, span)
+    seed_ty: shared3.row_ty2(m, p, b.f.slot_type[seed])
+    step_ty: shared3.row_ty2(m, p, b.f.slot_type[step])
+    merge_ty: shared3.row_ty2(m, p, b.f.slot_type[merge])
+    fields: [foundation.TypeIDTupleField]{foundation.TypeIDTupleField{name: "seed", ty: seed_ty.copy()}, foundation.TypeIDTupleField{name: "step", ty: step_ty}, foundation.TypeIDTupleField{name: "result", ty: ty.copy()}}
+    tuple_ty: shared3.type_make2(^m, p, foundation.TypeView.Tuple{fields: fields})
+    id: para_helper(^m, p, ^b, "fold", tuple_ty, span)
     if id < 0 { return -1 }
-    chunk_fold: ir_lazy_address(^m, ^b, id)
-    stride: ir_list_stride(m, box_row)
-    result: ir_fresh_temp(m, ^b, box_row)
-    zero: ir_word_const(^m, ^b, 0)
-    empty: ir_bool_op(p, ^m, ^b, IROp.Eq, length, zero)
-    ir_open_if(^b.f, empty, b.line)
-    seeded: ir_para_fold_call(^m, p, ^b, seed, seed_ty, [Int]{}, ty, box_row, acc_row, span)
-    ir_para_move_into(m, ^b, result, seeded, box_row)
-    ir_else(^b.f, b.line)
-    sixty_three: ir_word_const(^m, ^b, 63)
-    six: ir_word_const(^m, ^b, 6)
-    rounded: ir_word_op(p, ^m, ^b, IROp.Add, length, sixty_three)
-    chunks: ir_word_op(p, ^m, ^b, IROp.Shr, rounded, six)
-    width: ir_word_const(^m, ^b, stride)
-    bytes: ir_word_op(p, ^m, ^b, IROp.Mul, chunks, width)
-    align: ir_word_const(^m, ^b, 8)
-    boxes: ir_runtime(^m, ^b, "jet_rt_alloc", [Int]{bytes, align}, word_row)
-    env: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.StackAddress, env, 32, 8, -1, b.line)
-    ir_emit(^b.f, IROp.Store, -1, env, 0, seed, b.line)
-    ir_emit(^b.f, IROp.Store, -1, env, 8, step, b.line)
-    ir_emit(^b.f, IROp.Store, -1, env, 16, data, b.line)
-    ir_emit(^b.f, IROp.Store, -1, env, 24, boxes, b.line)
-    unlimited: ir_int_constant(p, ^m, ^b, int_row, -1)
-    _: ir_runtime(^m, ^b, "jet_rt_native_para_walk", [Int]{length, unlimited, env, chunk_fold}, -1)
+    chunk_fold: shared3.lazy_address(^m, ^b, id)
+    stride: shared3.list_stride(m, box_row)
+    result: shared3.fresh_temp(m, ^b, box_row)
+    zero: shared3.word_const(^m, ^b, 0)
+    empty: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, length, zero)
+    shared3.open_if(^b.f, empty, b.line)
+    seeded: para_fold_call(^m, p, ^b, seed, seed_ty, [Int]{}, ty, box_row, acc_row, span)
+    para_move_into(m, ^b, result, seeded, box_row)
+    shared3.else2(^b.f, b.line)
+    sixty_three: shared3.word_const(^m, ^b, 63)
+    six: shared3.word_const(^m, ^b, 6)
+    rounded: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, length, sixty_three)
+    chunks: shared3.word_op(p, ^m, ^b, shared3.Op2.Shr, rounded, six)
+    width: shared3.word_const(^m, ^b, stride)
+    bytes: shared3.word_op(p, ^m, ^b, shared3.Op2.Mul, chunks, width)
+    align: shared3.word_const(^m, ^b, 8)
+    boxes: shared3.runtime3(^m, ^b, "jet_rt_alloc", [Int]{bytes, align}, word_row)
+    env: shared3.temp2(m, ^b, pointer_row)
+    shared3.emit2(^b.f, shared3.Op2.StackAddress, env, 32, 8, -1, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, env, 0, seed, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, env, 8, step, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, env, 16, data, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, env, 24, boxes, b.line)
+    fixed: para_fixed_length(p, ^m, ^b, length)
+    walk_limit: para_walk_limit(p, ^m, ^b, limit)
+    _: shared3.runtime3(^m, ^b, "jet_rt_native_para_walk", [Int]{fixed, walk_limit, env, chunk_fold}, -1)
     // gap 1 merges chunk pairs (0,1), (2,3), ...; gap 2 merges (0,2), ...
-    gap: ir_temp(m, ^b, word_row)
-    ir_emit(^b.f, IROp.Const, gap, 1, -1, -1, b.line)
-    levels: ir_open(^b.f, IROp.Block, b.line)
-    _: ir_open(^b.f, IROp.Loop, b.line)
-    more_levels: ir_bool_op(p, ^m, ^b, IROp.Lt, gap, chunks)
-    ir_exit_unless(m, ^b, more_levels, levels)
-    pair_step: ir_word_op(p, ^m, ^b, IROp.Add, gap, gap)
-    left_at: ir_temp(m, ^b, word_row)
-    ir_emit(^b.f, IROp.Const, left_at, 0, -1, -1, b.line)
-    pairs: ir_open(^b.f, IROp.Block, b.line)
-    _: ir_open(^b.f, IROp.Loop, b.line)
-    right_at: ir_word_op(p, ^m, ^b, IROp.Add, left_at, gap)
-    more_pairs: ir_bool_op(p, ^m, ^b, IROp.Lt, right_at, chunks)
-    ir_exit_unless(m, ^b, more_pairs, pairs)
-    left_address: ir_element_address(p, ^m, ^b, boxes, left_at, stride)
-    right_address: ir_element_address(p, ^m, ^b, boxes, right_at, stride)
-    left: ir_load_at(m, ^b, left_address, 0, box_row)
-    right: ir_load_at(m, ^b, right_address, 0, box_row)
-    left_selector: ir_load_word(p, ^m, ^b, left, 0)
-    right_selector: ir_load_word(p, ^m, ^b, right, 0)
-    left_ok: ir_bool_op(p, ^m, ^b, IROp.Ne, left_selector, zero)
-    right_ok: ir_bool_op(p, ^m, ^b, IROp.Ne, right_selector, zero)
-    ir_open_if(^b.f, left_ok, b.line)
-    ir_open_if(^b.f, right_ok, b.line)
-    left_value: ir_load_at(m, ^b, left, 8, acc_row)
-    right_value: ir_load_at(m, ^b, right, 8, acc_row)
-    merged: ir_para_fold_call(^m, p, ^b, merge, merge_ty, [Int]{left_value, right_value}, ty, box_row, acc_row, span)
-    ir_emit(^b.f, IROp.Drop, -1, left, -1, -1, b.line)
-    ir_emit(^b.f, IROp.Drop, -1, right, -1, -1, b.line)
-    ir_store_at(^m, p, ^b, left_address, 0, merged)
-    ir_else(^b.f, b.line)
+    gap: shared3.temp2(m, ^b, word_row)
+    shared3.emit2(^b.f, shared3.Op2.Const, gap, 1, -1, -1, b.line)
+    levels: shared3.open2(^b.f, shared3.Op2.Block, b.line)
+    _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
+    more_levels: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, gap, chunks)
+    shared3.exit_unless(m, ^b, more_levels, levels)
+    pair_step: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, gap, gap)
+    left_at: shared3.temp2(m, ^b, word_row)
+    shared3.emit2(^b.f, shared3.Op2.Const, left_at, 0, -1, -1, b.line)
+    pairs: shared3.open2(^b.f, shared3.Op2.Block, b.line)
+    _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
+    right_at: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, left_at, gap)
+    more_pairs: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, right_at, chunks)
+    shared3.exit_unless(m, ^b, more_pairs, pairs)
+    left_address: shared3.element_address(p, ^m, ^b, boxes, left_at, stride)
+    right_address: shared3.element_address(p, ^m, ^b, boxes, right_at, stride)
+    left: shared3.load_at(m, ^b, left_address, 0, box_row)
+    right: shared3.load_at(m, ^b, right_address, 0, box_row)
+    left_selector: shared3.load_word(p, ^m, ^b, left, 0)
+    right_selector: shared3.load_word(p, ^m, ^b, right, 0)
+    left_ok: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, left_selector, zero)
+    right_ok: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, right_selector, zero)
+    shared3.open_if(^b.f, left_ok, b.line)
+    shared3.open_if(^b.f, right_ok, b.line)
+    left_value: para_acc_load(m, ^b, left, 8, acc_row)
+    right_value: para_acc_load(m, ^b, right, 8, acc_row)
+    merged: para_fold_call(^m, p, ^b, merge, merge_ty, [Int]{left_value, right_value}, ty, box_row, acc_row, span)
+    if box_close >= 0 {
+        shared3.close_call(^b, box_close, left)
+        shared3.close_call(^b, box_close, right)
+    }
+    shared3.emit2(^b.f, shared3.Op2.Drop, -1, left, -1, -1, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Drop, -1, right, -1, -1, b.line)
+    shared3.store_at(^m, p, ^b, left_address, 0, merged)
+    shared3.else2(^b.f, b.line)
     // The right chunk's failure is the lowest: it takes the left slot.
-    ir_emit(^b.f, IROp.Drop, -1, left, -1, -1, b.line)
-    ir_emit(^b.f, IROp.Store, -1, left_address, 0, right, b.line)
-    ir_end(^b.f, b.line)
-    ir_else(^b.f, b.line)
-    ir_emit(^b.f, IROp.Drop, -1, right, -1, -1, b.line)
-    ir_end(^b.f, b.line)
-    ir_emit(^b.f, IROp.Add, left_at, left_at, pair_step, IR_OVERFLOW_WRAP, b.line)
-    ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
-    ir_end(^b.f, b.line)
-    ir_end(^b.f, b.line)
-    ir_emit(^b.f, IROp.Copy, gap, pair_step, -1, -1, b.line)
-    ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
-    ir_end(^b.f, b.line)
-    ir_end(^b.f, b.line)
+    if box_close >= 0 { shared3.close_call(^b, box_close, left) }
+    shared3.emit2(^b.f, shared3.Op2.Drop, -1, left, -1, -1, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, left_address, 0, right, b.line)
+    shared3.end2(^b.f, b.line)
+    shared3.else2(^b.f, b.line)
+    if box_close >= 0 { shared3.close_call(^b, box_close, right) }
+    shared3.emit2(^b.f, shared3.Op2.Drop, -1, right, -1, -1, b.line)
+    shared3.end2(^b.f, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Add, left_at, left_at, pair_step, shared3.OVERFLOW_WRAP, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
+    shared3.end2(^b.f, b.line)
+    shared3.end2(^b.f, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Copy, gap, pair_step, -1, -1, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
+    shared3.end2(^b.f, b.line)
+    shared3.end2(^b.f, b.line)
     // The folded box moves out of slot 0; the buffer is freed without
     // dropping it.
-    folded: ir_load_at(m, ^b, boxes, 0, box_row)
-    ir_para_move_into(m, ^b, result, folded, box_row)
-    _: ir_runtime(^m, ^b, "jet_rt_free", [Int]{boxes, bytes, align}, -1)
-    ir_end(^b.f, b.line)
+    folded: shared3.load_at(m, ^b, boxes, 0, box_row)
+    para_move_into(m, ^b, result, folded, box_row)
+    _: shared3.runtime3(^m, ^b, "jet_rt_free", [Int]{boxes, bytes, align}, -1)
+    shared3.end2(^b.f, b.line)
     result
 }
 
-// `xs.para_fold(seed, step, merge)`: each 64-item chunk folds from its own
-// seed in source order (para.fold), then adjacent chunk results merge up a
-// fixed tree, [[c0|c1]|[c2|c3]]; the grouping is part of the contract. An
-// empty List folds to one seed.
-ir_para_fold: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, length: Int, data: Int, operands: [Int], span: Span) -> Int {
+// `xs.para(limit?).fold(seed, step, merge)`: each 64-item chunk folds from
+// its own seed in source order (para.fold), then adjacent chunk results merge
+// up a fixed tree, [[c0|c1]|[c2|c3]]; the grouping is part of the contract
+// and does not depend on `limit` (the walk's worker cap, -1 for every
+// worker). An empty List folds to one seed.
+para_fold: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, length: Int, data: Int, operands: [Int], limit: Int, span: foundation.Span) -> Int {
     if operands.len() != 3 {
-        return ir_fail_slot(^b, span, "para_fold without seed, step and merge callbacks")
+        return shared3.fail_slot(^b, span, "`.para().fold` without seed, step and merge callbacks")
     }
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(acc_ty, _) {
-        return ir_para_fold_try(^m, p, ^b, ty, acc_ty, length, data, operands, span)
+    if shared3.type_view2(m, p, shared3.untag2(m, p, ty)) == .Result(acc_ty, _) {
+        return para_fold_try(^m, p, ^b, ty, acc_ty, length, data, operands, limit, span)
     }
-    word_row: ir_word_row(^m)
-    pointer_row: ir_pointer_row(^m)
-    int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
-    result_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    if m.types[result_row].kind == .Unit { return ir_fail_slot(^b, span, "para_fold to Unit") }
+    word_row: shared3.word_row2(^m)
+    pointer_row: shared3.pointer_row2(^m)
+    result_row: shared3.value_type2(^m, p, ty) ?? return shared3.type_fail(m, p, ^b, span, ty)
+    unit_acc: m.types[result_row].kind == .Unit
+    acc_close: if unit_acc { -1 } else { shared3.close_glue2(^m, p, ^b, result_row, false, span) }
+    if shared3.failed2(b) { return -1 }
     seed: operands[0]
     step: operands[1]
     merge: operands[2]
-    fields: [TypeIDTupleField]{TypeIDTupleField{name: "seed", ty: ir_row_ty(m, p, b.f.slot_type[seed])}, TypeIDTupleField{name: "step", ty: ir_row_ty(m, p, b.f.slot_type[step])}}
-    tuple_ty: ir_type_make(^m, p, TypeView.Tuple{fields: fields})
-    id: ir_para_helper(^m, p, ^b, "fold", tuple_ty, span)
+    fields: [foundation.TypeIDTupleField]{foundation.TypeIDTupleField{name: "seed", ty: shared3.row_ty2(m, p, b.f.slot_type[seed])}, foundation.TypeIDTupleField{name: "step", ty: shared3.row_ty2(m, p, b.f.slot_type[step])}}
+    tuple_ty: shared3.type_make2(^m, p, foundation.TypeView.Tuple{fields: fields})
+    id: para_helper(^m, p, ^b, "fold", tuple_ty, span)
     if id < 0 { return -1 }
-    chunk_fold: ir_lazy_address(^m, ^b, id)
-    stride: ir_list_stride(m, result_row)
-    result: ir_fresh_temp(m, ^b, result_row)
-    if m.types[result_row].kind == .Aggregate {
-        ir_emit(^b.f, IROp.StackAddress, result, m.types[result_row].size, m.types[result_row].align, -1, b.line)
+    chunk_fold: shared3.lazy_address(^m, ^b, id)
+    stride: if unit_acc { 0 } else { shared3.list_stride(m, result_row) }
+    result: if unit_acc { -1 } else { shared3.fresh_temp(m, ^b, result_row) }
+    if !unit_acc && m.types[result_row].kind == .Aggregate {
+        shared3.emit2(^b.f, shared3.Op2.StackAddress, result, m.types[result_row].size, m.types[result_row].align, -1, b.line)
     }
-    zero: ir_word_const(^m, ^b, 0)
-    empty: ir_bool_op(p, ^m, ^b, IROp.Eq, length, zero)
-    ir_open_if(^b.f, empty, b.line)
-    seed_ty: ir_row_ty(m, p, b.f.slot_type[seed])
-    seeded: ir_call_callback(^m, p, ^b, seed, seed_ty, [Int]{}, result_row, span)
-    ir_para_move_into(m, ^b, result, seeded, result_row)
-    ir_else(^b.f, b.line)
-    sixty_three: ir_word_const(^m, ^b, 63)
-    six: ir_word_const(^m, ^b, 6)
-    rounded: ir_word_op(p, ^m, ^b, IROp.Add, length, sixty_three)
-    chunks: ir_word_op(p, ^m, ^b, IROp.Shr, rounded, six)
-    width: ir_word_const(^m, ^b, stride)
-    bytes: ir_word_op(p, ^m, ^b, IROp.Mul, chunks, width)
-    align: ir_word_const(^m, ^b, 8)
-    accumulators: ir_runtime(^m, ^b, "jet_rt_alloc", [Int]{bytes, align}, word_row)
-    env: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.StackAddress, env, 32, 8, -1, b.line)
-    ir_emit(^b.f, IROp.Store, -1, env, 0, seed, b.line)
-    ir_emit(^b.f, IROp.Store, -1, env, 8, step, b.line)
-    ir_emit(^b.f, IROp.Store, -1, env, 16, data, b.line)
-    ir_emit(^b.f, IROp.Store, -1, env, 24, accumulators, b.line)
-    unlimited: ir_int_constant(p, ^m, ^b, int_row, -1)
-    _: ir_runtime(^m, ^b, "jet_rt_native_para_walk", [Int]{length, unlimited, env, chunk_fold}, -1)
+    zero: shared3.word_const(^m, ^b, 0)
+    empty: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, length, zero)
+    shared3.open_if(^b.f, empty, b.line)
+    seed_ty: shared3.row_ty2(m, p, b.f.slot_type[seed])
+    seeded: shared3.call_callback(^m, p, ^b, seed, seed_ty, [Int]{}, result_row, span)
+    if !unit_acc { para_move_into(m, ^b, result, seeded, result_row) }
+    shared3.else2(^b.f, b.line)
+    sixty_three: shared3.word_const(^m, ^b, 63)
+    six: shared3.word_const(^m, ^b, 6)
+    rounded: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, length, sixty_three)
+    chunks: shared3.word_op(p, ^m, ^b, shared3.Op2.Shr, rounded, six)
+    ^bytes: -1
+    ^align: -1
+    ^accumulators: zero
+    if !unit_acc {
+        width: shared3.word_const(^m, ^b, stride)
+        bytes = shared3.word_op(p, ^m, ^b, shared3.Op2.Mul, chunks, width)
+        align = shared3.word_const(^m, ^b, 8)
+        accumulators = shared3.runtime3(^m, ^b, "jet_rt_alloc", [Int]{bytes, align}, word_row)
+    }
+    env: shared3.temp2(m, ^b, pointer_row)
+    shared3.emit2(^b.f, shared3.Op2.StackAddress, env, 32, 8, -1, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, env, 0, seed, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, env, 8, step, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, env, 16, data, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, env, 24, accumulators, b.line)
+    fixed: para_fixed_length(p, ^m, ^b, length)
+    walk_limit: para_walk_limit(p, ^m, ^b, limit)
+    _: shared3.runtime3(^m, ^b, "jet_rt_native_para_walk", [Int]{fixed, walk_limit, env, chunk_fold}, -1)
     // gap 1 merges chunk pairs (0,1), (2,3), ...; gap 2 merges (0,2), ...
-    gap: ir_temp(m, ^b, word_row)
-    ir_emit(^b.f, IROp.Const, gap, 1, -1, -1, b.line)
-    levels: ir_open(^b.f, IROp.Block, b.line)
-    _: ir_open(^b.f, IROp.Loop, b.line)
-    more_levels: ir_bool_op(p, ^m, ^b, IROp.Lt, gap, chunks)
-    ir_exit_unless(m, ^b, more_levels, levels)
-    pair_step: ir_word_op(p, ^m, ^b, IROp.Add, gap, gap)
-    left_at: ir_temp(m, ^b, word_row)
-    ir_emit(^b.f, IROp.Const, left_at, 0, -1, -1, b.line)
-    pairs: ir_open(^b.f, IROp.Block, b.line)
-    _: ir_open(^b.f, IROp.Loop, b.line)
-    right_at: ir_word_op(p, ^m, ^b, IROp.Add, left_at, gap)
-    more_pairs: ir_bool_op(p, ^m, ^b, IROp.Lt, right_at, chunks)
-    ir_exit_unless(m, ^b, more_pairs, pairs)
-    left_address: ir_element_address(p, ^m, ^b, accumulators, left_at, stride)
-    right_address: ir_element_address(p, ^m, ^b, accumulators, right_at, stride)
-    left: ir_load_at(m, ^b, left_address, 0, result_row)
-    right: ir_load_at(m, ^b, right_address, 0, result_row)
-    merge_ty: ir_row_ty(m, p, b.f.slot_type[merge])
-    merged: ir_call_callback(^m, p, ^b, merge, merge_ty, [Int]{left, right}, result_row, span)
-    if ir_has_drop(m, b, left) {
-        ir_emit(^b.f, IROp.Drop, -1, left, -1, -1, b.line)
-        ir_emit(^b.f, IROp.Drop, -1, right, -1, -1, b.line)
+    gap: shared3.temp2(m, ^b, word_row)
+    shared3.emit2(^b.f, shared3.Op2.Const, gap, 1, -1, -1, b.line)
+    levels: shared3.open2(^b.f, shared3.Op2.Block, b.line)
+    _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
+    more_levels: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, gap, chunks)
+    shared3.exit_unless(m, ^b, more_levels, levels)
+    pair_step: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, gap, gap)
+    left_at: shared3.temp2(m, ^b, word_row)
+    shared3.emit2(^b.f, shared3.Op2.Const, left_at, 0, -1, -1, b.line)
+    pairs: shared3.open2(^b.f, shared3.Op2.Block, b.line)
+    _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
+    right_at: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, left_at, gap)
+    more_pairs: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, right_at, chunks)
+    shared3.exit_unless(m, ^b, more_pairs, pairs)
+    ^left_address: -1
+    ^right_address: -1
+    if !unit_acc {
+        left_address = shared3.element_address(p, ^m, ^b, accumulators, left_at, stride)
+        right_address = shared3.element_address(p, ^m, ^b, accumulators, right_at, stride)
     }
-    ir_store_at(^m, p, ^b, left_address, 0, merged)
-    ir_emit(^b.f, IROp.Add, left_at, left_at, pair_step, IR_OVERFLOW_WRAP, b.line)
-    ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
-    ir_end(^b.f, b.line)
-    ir_end(^b.f, b.line)
-    ir_emit(^b.f, IROp.Copy, gap, pair_step, -1, -1, b.line)
-    ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
-    ir_end(^b.f, b.line)
-    ir_end(^b.f, b.line)
-    // The folded value moves out of slot 0; the buffer is freed without
-    // dropping it.
-    folded: ir_load_at(m, ^b, accumulators, 0, result_row)
-    ir_para_move_into(m, ^b, result, folded, result_row)
-    _: ir_runtime(^m, ^b, "jet_rt_free", [Int]{accumulators, bytes, align}, -1)
-    ir_end(^b.f, b.line)
+    left: para_acc_load(m, ^b, left_address, 0, result_row)
+    right: para_acc_load(m, ^b, right_address, 0, result_row)
+    merge_ty: shared3.row_ty2(m, p, b.f.slot_type[merge])
+    merged: shared3.call_callback(^m, p, ^b, merge, merge_ty, [Int]{left, right}, result_row, span)
+    if !unit_acc {
+        if acc_close >= 0 {
+            shared3.close_call(^b, acc_close, left)
+            shared3.close_call(^b, acc_close, right)
+        }
+        if shared3.has_drop2(m, b, left) {
+            shared3.emit2(^b.f, shared3.Op2.Drop, -1, left, -1, -1, b.line)
+            shared3.emit2(^b.f, shared3.Op2.Drop, -1, right, -1, -1, b.line)
+        }
+        shared3.store_at(^m, p, ^b, left_address, 0, merged)
+    }
+    shared3.emit2(^b.f, shared3.Op2.Add, left_at, left_at, pair_step, shared3.OVERFLOW_WRAP, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
+    shared3.end2(^b.f, b.line)
+    shared3.end2(^b.f, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Copy, gap, pair_step, -1, -1, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
+    shared3.end2(^b.f, b.line)
+    shared3.end2(^b.f, b.line)
+    if !unit_acc {
+        // The folded value moves out of slot 0; the buffer is freed without
+        // dropping it.
+        folded: shared3.load_at(m, ^b, accumulators, 0, result_row)
+        para_move_into(m, ^b, result, folded, result_row)
+        _: shared3.runtime3(^m, ^b, "jet_rt_free", [Int]{accumulators, bytes, align}, -1)
+    }
+    shared3.end2(^b.f, b.line)
     result
+}
+
+// One `.map(f)` or `.filter(p)` stage of a fused `xs.lazy().para()` chain,
+// read from its closure type `ty`: the row its call hands over (a Result box
+// `shell` bytes long when the stage can fail) and the row of the value it
+// makes (a filter's Bool).
+ParaStep: struct {
+    filter: Bool,
+    ty: foundation.TypeID,
+    call_row: Int,
+    ok_row: Int,
+    fallible: Bool,
+    shell: Int,
+}
+
+// A fused chain over items of row `in_row`: its stages in source order, the
+// row and type of the value a surviving item ends as, whether a stage maps
+// or filters, and the row of the one Err a stage can leave with (-1 when
+// every stage is total).
+ParaPlan: struct {
+    steps: [ParaStep],
+    in_row: Int,
+    out_row: Int,
+    out_ty: foundation.TypeID,
+    mapped: Bool,
+    filtered: Bool,
+    err_row: Int,
+}
+
+// The slots one item's fused pass writes: its native index, its flag word,
+// and the survivors' value and Err buffers.
+ParaItem: struct {
+    index: Int,
+    flag: Int,
+    values: Int,
+    errors: Int,
+}
+
+// The survivors of a fused chain in source order, and the call's Result box
+// (null while no item failed; -1 when every stage is total).
+ParaFused: struct {
+    survivors: Int,
+    failure: Int,
+}
+
+// The plan of the fused chain keyed by `fields`: the item type, then one
+// `map{k}` or `filter{k}` closure type per stage in source order. None when
+// a stage does not take the value the stage before it makes, a filter does
+// not answer Bool, a value is Unit, or two stages fail with different Errs.
+para_fused_plan: fn(m: ^shared3.Module, p: shared3.Program, fields: [foundation.TypeIDTupleField]) -> ParaPlan? {
+    if fields.len() == 0 { return None }
+    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    in_row: shared3.value_type2(^m, p, fields[0].ty) ?? return None
+    if m.types[in_row].kind == .Unit { return None }
+    ^steps: [ParaStep]{}
+    ^row: in_row
+    ^out_ty: fields[0].ty.copy()
+    ^mapped: false
+    ^filtered: false
+    ^err_row: -1
+    loop at in 1..<fields.len() {
+        field: fields[at]
+        filter: field.name.starts_with("filter")
+        signature: para_signature(m, p, field.ty) ?? return None
+        if signature.params.len() != 1 { return None }
+        param_row: shared3.value_type2(^m, p, signature.params[0]) ?? return None
+        if param_row != row { return None }
+        call_row: shared3.value_type2(^m, p, signature.result) ?? return None
+        ^ok_ty: signature.result.copy()
+        ^fallible: false
+        ^shell: 0
+        if shared3.type_view2(m, p, shared3.untag2(m, p, signature.result)) == .Result(ok, err) {
+            stage_err: shared3.value_type2(^m, p, err) ?? return None
+            if err_row >= 0 && stage_err != err_row { return None }
+            err_row = stage_err
+            ok_ty = ok.copy()
+            fallible = true
+            shell = shared3.result_box_bytes(^m, p, signature.result)
+        }
+        ok_row: shared3.value_type2(^m, p, ok_ty) ?? return None
+        if m.types[ok_row].kind == .Unit { return None }
+        if filter {
+            if ok_row != bool_row { return None }
+            filtered = true
+        } else {
+            row = ok_row
+            out_ty = ok_ty.copy()
+            mapped = true
+        }
+        steps.push(ParaStep{filter: filter, ty: field.ty.copy(), call_row: call_row, ok_row: ok_row, fallible: fallible, shell: shell})
+    }
+    Val(ParaPlan{steps: steps, in_row: in_row, out_row: row, out_ty: out_ty, mapped: mapped, filtered: filtered, err_row: err_row})
+}
+
+// para.fused(env, begin, end): env lends the input buffer at 0, one flag
+// word per item at 8, the survivors' value slots at 16 and the Err slots at
+// 24, then stage k's closure at 32 + 8k. Each item runs every stage in
+// source order in one pass: the item is lent to the first stage, and a map's
+// value is lent to the next stage and then ends. The item's flag reads 1
+// when it survives (its last mapped value moved into its value slot), 0 when
+// a filter drops it, and 2 when a stage fails (its Err moved into its Err
+// slot); no stage runs on an item after its failure.
+para_fused_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, ty: foundation.TypeID, span: foundation.Span) {
+    fields: if shared3.type_view2(m, p, shared3.untag2(m, p, ty)) == .Tuple(rows) { rows.copy() } else {
+        return shared3.fail(^a, span, "parallel chain through {shared3.type_name2(m, p, ty)}")
+    }
+    plan: para_fused_plan(^m, p, fields) ?? return shared3.fail(^a, span, "parallel chain through {shared3.type_name2(m, p, ty)}")
+    pointer_row: shared3.pointer_row2(^m)
+    word_row: shared3.word_row2(^m)
+    env: shared3.new_slot(^a, pointer_row, shared3.SlotKind.Param, shared3.intern_name(^m, "env"))
+    begin: shared3.new_slot(^a, word_row, shared3.SlotKind.Param, shared3.intern_name(^m, "begin"))
+    end: shared3.new_slot(^a, word_row, shared3.SlotKind.Param, shared3.intern_name(^m, "end"))
+    input: shared3.load_word(p, ^m, ^a, env, 0)
+    flags: shared3.load_word(p, ^m, ^a, env, 8)
+    values: shared3.load_word(p, ^m, ^a, env, 16)
+    errors: shared3.load_word(p, ^m, ^a, env, 24)
+    ^closures: [Int]{}
+    loop at in 0..<plan.steps.len() { closures.push(shared3.load_word(p, ^m, ^a, env, 32 + 8 * at)) }
+    in_stride: shared3.list_stride(m, plan.in_row)
+    index: para_range_open(p, ^m, ^a, begin, end)
+    source: shared3.element_address(p, ^m, ^a, input, index, in_stride)
+    item: shared3.load_at(m, ^a, source, 0, plan.in_row)
+    flag: shared3.element_address(p, ^m, ^a, flags, index, 8)
+    zero: shared3.word_const(^m, ^a, 0)
+    shared3.emit2(^a.f, shared3.Op2.Store, -1, flag, 0, zero, a.line)
+    slots: ParaItem{index: index, flag: flag, values: values, errors: errors}
+    para_fused_stage(^m, p, ^a, plan, closures, slots, 0, item, false, span)
+    shared3.walk_close(p, ^m, ^a, shared3.Walk{index: index, item: item})
+    _: shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
+}
+
+// Runs stage `at` of `plan` on `current` (owned when an earlier map made it,
+// else the lent item), then every later stage inside the branch that keeps
+// the item; past the last stage the item survives.
+para_fused_stage: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, plan: ParaPlan, closures: [Int], slots: ParaItem, at: Int, current: Int, owned: Bool, span: foundation.Span) {
+    if at == plan.steps.len() {
+        one: shared3.word_const(^m, ^a, 1)
+        shared3.emit2(^a.f, shared3.Op2.Store, -1, slots.flag, 0, one, a.line)
+        if owned {
+            stride: shared3.list_stride(m, plan.out_row)
+            target: shared3.element_address(p, ^m, ^a, slots.values, slots.index, stride)
+            // A narrower scalar (a Bool) leaves its slot's padding deterministic.
+            if m.types[plan.out_row].kind != .Aggregate && m.types[plan.out_row].size < stride {
+                zero: shared3.word_const(^m, ^a, 0)
+                shared3.emit2(^a.f, shared3.Op2.Store, -1, target, 0, zero, a.line)
+            }
+            shared3.store_at(^m, p, ^a, target, 0, current)
+        }
+        return
+    }
+    step: plan.steps[at]
+    called: shared3.call_callback(^m, p, ^a, closures[at], step.ty, [Int]{current}, step.call_row, span)
+    ^value: called
+    if step.fallible {
+        zero: shared3.word_const(^m, ^a, 0)
+        shell: shared3.word_const(^m, ^a, step.shell)
+        selector: shared3.load_word(p, ^m, ^a, called, 0)
+        failed: shared3.bool_op(p, ^m, ^a, shared3.Op2.Eq, selector, zero)
+        shared3.open_if(^a.f, failed, a.line)
+        error: shared3.load_at(m, ^a, called, 8, plan.err_row)
+        if error >= 0 {
+            a.fresh[error] = true
+            stride: shared3.list_stride(m, plan.err_row)
+            slot: shared3.element_address(p, ^m, ^a, slots.errors, slots.index, stride)
+            shared3.store_at(^m, p, ^a, slot, 0, error)
+        }
+        two: shared3.word_const(^m, ^a, 2)
+        shared3.emit2(^a.f, shared3.Op2.Store, -1, slots.flag, 0, two, a.line)
+        shared3.free2(p, ^m, ^a, called, shell)
+        para_fused_end(m, ^a, current, owned)
+        shared3.else2(^a.f, a.line)
+        // The Ok payload moves out of the box before its shell is freed.
+        held: shared3.fresh_temp(m, ^a, step.ok_row)
+        if m.types[step.ok_row].kind == .Aggregate {
+            shared3.emit2(^a.f, shared3.Op2.StackAddress, held, m.types[step.ok_row].size, m.types[step.ok_row].align, -1, a.line)
+        }
+        payload: shared3.load_at(m, ^a, called, 8, step.ok_row)
+        para_move_into(m, ^a, held, payload, step.ok_row)
+        shared3.free2(p, ^m, ^a, called, shell)
+        value = held
+    }
+    if step.filter {
+        shared3.open_if(^a.f, value, a.line)
+        para_fused_stage(^m, p, ^a, plan, closures, slots, at + 1, current, owned, span)
+        shared3.else2(^a.f, a.line)
+        para_fused_end(m, ^a, current, owned)
+        shared3.end2(^a.f, a.line)
+    } else {
+        para_fused_end(m, ^a, current, owned)
+        para_fused_stage(^m, p, ^a, plan, closures, slots, at + 1, value, true, span)
+    }
+    if step.fallible { shared3.end2(^a.f, a.line) }
+}
+
+// Ends an earlier map's value once the pass no longer needs it.
+para_fused_end: fn(m: shared3.Module, a: ^shared3.Builder, current: Int, owned: Bool) {
+    if owned && current >= 0 && shared3.has_drop2(m, a, current) {
+        shared3.emit2(^a.f, shared3.Op2.Drop, -1, current, -1, -1, a.line)
+    }
+}
+
+// A zeroed word that holds a `bytes`-long allocation of row `row` when
+// `some` holds.
+para_buffer: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, some: Int, bytes: Int, row: Int) -> Int {
+    word_row: shared3.word_row2(^m)
+    buffer: shared3.temp2(m, ^b, word_row)
+    shared3.emit2(^b.f, shared3.Op2.Const, buffer, 0, -1, -1, b.line)
+    shared3.open_if(^b.f, some, b.line)
+    align: shared3.word_const(^m, ^b, 8)
+    allocated: shared3.runtime3(^m, ^b, "jet_rt_alloc", [Int]{bytes, align}, row)
+    shared3.emit2(^b.f, shared3.Op2.Copy, buffer, allocated, -1, -1, b.line)
+    shared3.end2(^b.f, b.line)
+    buffer
+}
+
+// `length` slots of `stride` bytes, as a native word.
+para_bytes: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, length: Int, stride: Int) -> Int {
+    width: shared3.word_const(^m, ^b, stride)
+    shared3.word_op(p, ^m, ^b, shared3.Op2.Mul, length, width)
+}
+
+// Runs `plan`'s stages (closures `closures`, helper key `tuple_ty`) over the
+// `length` items at `data` of the List at `list` (row `element`) in one
+// para.fused walk, then compacts the survivors into a new List (`list_row`)
+// in source order. The lowest-index failing item's Err, whichever stage made
+// it, becomes the failure box of `ty`; every value made after it ends.
+para_fused_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, plan: ParaPlan, tuple_ty: foundation.TypeID, closures: [Int], list: Int, element: Int, length: Int, data: Int, limit: Int, list_row: Int, span: foundation.Span) -> ParaFused {
+    survivors: shared3.list_empty(^m, p, ^b, list_row)
+    if plan.steps.len() == 0 {
+        // No stage: the chain is a copy of its source.
+        copied: shared3.walk_open(p, ^m, ^b, list, element)
+        shared3.list_push(^m, p, ^b, survivors, element, copied.item)
+        shared3.walk_close(p, ^m, ^b, copied)
+        return ParaFused{survivors: survivors, failure: -1}
+    }
+    id: para_helper(^m, p, ^b, "fused", tuple_ty, span)
+    if id < 0 { return ParaFused{survivors: survivors, failure: -1} }
+    invoke: shared3.lazy_address(^m, ^b, id)
+    word_row: shared3.word_row2(^m)
+    pointer_row: shared3.pointer_row2(^m)
+    zero: shared3.word_const(^m, ^b, 0)
+    some: shared3.bool_op(p, ^m, ^b, shared3.Op2.Gt, length, zero)
+    flag_bytes: para_bytes(p, ^m, ^b, length, 8)
+    flags: para_buffer(p, ^m, ^b, some, flag_bytes, word_row)
+    value_stride: if plan.mapped { shared3.list_stride(m, plan.out_row) } else { 0 }
+    value_bytes: para_bytes(p, ^m, ^b, length, value_stride)
+    values: if plan.mapped {
+        alloc_row: shared3.list_alloc_row(^m, p, plan.out_row)
+        para_buffer(p, ^m, ^b, some, value_bytes, alloc_row)
+    } else {
+        zero
+    }
+    error_stride: if plan.err_row >= 0 { shared3.list_stride(m, plan.err_row) } else { 0 }
+    error_bytes: para_bytes(p, ^m, ^b, length, error_stride)
+    errors: if plan.err_row >= 0 { para_buffer(p, ^m, ^b, some, error_bytes, word_row) } else { zero }
+    env: shared3.temp2(m, ^b, pointer_row)
+    shared3.emit2(^b.f, shared3.Op2.StackAddress, env, 32 + 8 * closures.len(), 8, -1, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, env, 0, data, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, env, 8, flags, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, env, 16, values, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, env, 24, errors, b.line)
+    loop (at, closure) in closures { shared3.emit2(^b.f, shared3.Op2.Store, -1, env, 32 + 8 * at, closure, b.line) }
+    _: shared3.runtime3(^m, ^b, "jet_rt_native_para_walk", [Int]{length, limit, env, invoke}, -1)
+    ^failure: -1
+    if plan.err_row >= 0 {
+        box_row: shared3.value_type2(^m, p, ty) ?? return ParaFused{survivors: survivors, failure: shared3.type_fail(m, p, ^b, span, ty)}
+        failure = shared3.fresh_temp(m, ^b, box_row)
+        shared3.emit2(^b.f, shared3.Op2.Const, failure, 0, -1, -1, b.line)
+    }
+    if plan.mapped && !plan.filtered && failure < 0 {
+        // Every item survives as its mapped value: the value slots are the
+        // List, which adopts their buffer.
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, survivors, 0, length, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, survivors, 8, length, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, survivors, 16, values, b.line)
+        shared3.open_if(^b.f, some, b.line)
+        shared3.free2(p, ^m, ^b, flags, flag_bytes)
+        shared3.end2(^b.f, b.line)
+        return ParaFused{survivors: survivors, failure: failure}
+    }
+    walk: shared3.walk_open(p, ^m, ^b, list, element)
+    flag_at: shared3.element_address(p, ^m, ^b, flags, walk.index, 8)
+    flag: shared3.load_word(p, ^m, ^b, flag_at, 0)
+    ^pending: -1
+    if failure >= 0 {
+        two: shared3.word_const(^m, ^b, 2)
+        failed: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, flag, two)
+        pending = shared3.is_null(p, ^m, ^b, failure)
+        shared3.open_if(^b.f, failed, b.line)
+        error_at: shared3.element_address(p, ^m, ^b, errors, walk.index, error_stride)
+        error: shared3.load_at(m, ^b, error_at, 0, plan.err_row)
+        shared3.open_if(^b.f, pending, b.line)
+        if error >= 0 { b.fresh[error] = true }
+        boxed: shared3.result_box2(^m, p, ^b, ty, false, error)
+        shared3.emit2(^b.f, shared3.Op2.Copy, failure, boxed, -1, -1, b.line)
+        shared3.else2(^b.f, b.line)
+        if error >= 0 && shared3.has_drop2(m, b, error) { shared3.emit2(^b.f, shared3.Op2.Drop, -1, error, -1, -1, b.line) }
+        shared3.end2(^b.f, b.line)
+        shared3.else2(^b.f, b.line)
+    }
+    one: shared3.word_const(^m, ^b, 1)
+    kept: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, flag, one)
+    shared3.open_if(^b.f, kept, b.line)
+    if plan.mapped {
+        // A mapped survivor moves out of its value slot, or ends once an
+        // earlier item has failed.
+        value_at: shared3.element_address(p, ^m, ^b, values, walk.index, value_stride)
+        value: shared3.load_at(m, ^b, value_at, 0, plan.out_row)
+        if pending >= 0 { shared3.open_if(^b.f, pending, b.line) }
+        b.fresh[value] = true
+        shared3.list_push(^m, p, ^b, survivors, plan.out_row, value)
+        if pending >= 0 {
+            shared3.else2(^b.f, b.line)
+            if shared3.has_drop2(m, b, value) { shared3.emit2(^b.f, shared3.Op2.Drop, -1, value, -1, -1, b.line) }
+            shared3.end2(^b.f, b.line)
+        }
+    } else {
+        // A filtered-only survivor is a copy of its source item.
+        if pending >= 0 { shared3.open_if(^b.f, pending, b.line) }
+        shared3.list_push(^m, p, ^b, survivors, element, walk.item)
+        if pending >= 0 { shared3.end2(^b.f, b.line) }
+    }
+    shared3.end2(^b.f, b.line)
+    if failure >= 0 { shared3.end2(^b.f, b.line) }
+    shared3.walk_close(p, ^m, ^b, walk)
+    shared3.open_if(^b.f, some, b.line)
+    shared3.free2(p, ^m, ^b, flags, flag_bytes)
+    if plan.mapped { shared3.free2(p, ^m, ^b, values, value_bytes) }
+    if plan.err_row >= 0 { shared3.free2(p, ^m, ^b, errors, error_bytes) }
+    shared3.end2(^b.f, b.line)
+    ParaFused{survivors: survivors, failure: failure}
+}
+
+// The fused `xs.lazy().para(limit?)` chains over the List at `list`:
+// `.to_list()` (`fold` false; operands[0] the limit, then each stage's kind,
+// 0 map or 1 filter, and closure) and `.fold(seed, step, merge)` (`fold`
+// true; operands[0..3] the fold's callbacks, operands[3] the limit, then the
+// stages). One para.fused pass per chunk runs every stage on each item
+// (ir_para_fused_walk). A fold then folds the survivors exactly as
+// `.para().fold` folds a List: 64-item chunks merged up the same fixed tree
+// at every worker count; a stage's failure wins over the fold's, since its
+// items come first.
+para_fused: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, list: Int, element: Int, length: Int, data: Int, operands: [Int], args: [Int], fold: Bool, span: foundation.Span) -> Int {
+    first: if fold { 4 } else { 1 }
+    if operands.len() < first || (operands.len() - first) % 2 != 0 || args.len() != operands.len() {
+        return shared3.fail_slot(^b, span, "parallel chain without its limit and stages")
+    }
+    limit: operands[first - 1]
+    ^fields: [foundation.TypeIDTupleField]{foundation.TypeIDTupleField{name: "item", ty: shared3.row_ty2(m, p, element)}}
+    ^closures: [Int]{}
+    ^at: first
+    loop at < operands.len() {
+        kind: shared3.body_node_int_lit(p, b, args[at]) ?? return shared3.fail_slot(^b, span, "parallel chain stage without a kind")
+        if kind != 0 && kind != 1 { return shared3.fail_slot(^b, span, "parallel chain stage of kind {kind}") }
+        stage: if kind == 1 { "filter" } else { "map" }
+        fields.push(foundation.TypeIDTupleField{name: "{stage}{closures.len()}", ty: shared3.ty2(^m, p, b, args[at + 1])})
+        closures.push(operands[at + 1])
+        at += 2
+    }
+    tuple_ty: shared3.type_make2(^m, p, foundation.TypeView.Tuple{fields: fields.copy()})
+    plan: para_fused_plan(^m, p, fields) ?? return shared3.fail_slot(^b, span, "parallel chain through {shared3.type_name2(m, p, tuple_ty)}")
+    if plan.in_row != element {
+        return shared3.fail_slot(^b, span, "parallel chain through {shared3.type_name2(m, p, tuple_ty)}")
+    }
+    if plan.err_row >= 0 && !(shared3.type_view2(m, p, shared3.untag2(m, p, ty)) == .Result(_, _)) {
+        return shared3.fail_slot(^b, span, "parallel chain to {shared3.type_name2(m, p, ty)} through a failing stage")
+    }
+    survivors_ty: shared3.type_make2(^m, p, foundation.TypeView.List{element: plan.out_ty.copy()})
+    list_row: shared3.value_type2(^m, p, survivors_ty) ?? return shared3.type_fail(m, p, ^b, span, survivors_ty)
+    fused: para_fused_walk(^m, p, ^b, ty, plan, tuple_ty, closures, list, element, length, data, limit, list_row, span)
+    if shared3.failed2(b) { return -1 }
+    ^result: fused.survivors
+    if !fold {
+        if fused.failure >= 0 {
+            clean: shared3.is_null(p, ^m, ^b, fused.failure)
+            shared3.open_if(^b.f, clean, b.line)
+            success: shared3.result_box2(^m, p, ^b, ty, true, fused.survivors)
+            shared3.emit2(^b.f, shared3.Op2.Copy, fused.failure, success, -1, -1, b.line)
+            shared3.else2(^b.f, b.line)
+            if shared3.has_drop2(m, b, fused.survivors) { shared3.emit2(^b.f, shared3.Op2.Drop, -1, fused.survivors, -1, -1, b.line) }
+            shared3.end2(^b.f, b.line)
+            result = fused.failure
+        }
+    } else {
+        callbacks: [Int]{operands[0], operands[1], operands[2]}
+        kept: shared3.load_word(p, ^m, ^b, fused.survivors, 0)
+        kept_data: shared3.load_word(p, ^m, ^b, fused.survivors, 16)
+        if fused.failure < 0 {
+            result = para_fold(^m, p, ^b, ty, kept, kept_data, callbacks, limit, span)
+        } else {
+            box_row: shared3.value_type2(^m, p, ty) ?? return shared3.type_fail(m, p, ^b, span, ty)
+            clean: shared3.is_null(p, ^m, ^b, fused.failure)
+            shared3.open_if(^b.f, clean, b.line)
+            folded: para_fold(^m, p, ^b, ty, kept, kept_data, callbacks, limit, span)
+            if folded >= 0 { para_move_into(m, ^b, fused.failure, folded, box_row) }
+            shared3.end2(^b.f, b.line)
+            result = fused.failure
+        }
+        // The fold only lent the survivors.
+        if shared3.has_drop2(m, b, fused.survivors) { shared3.emit2(^b.f, shared3.Op2.Drop, -1, fused.survivors, -1, -1, b.line) }
+    }
+    shared3.release3(m, ^b, limit)
+    result
+}
+
+shared3: module {
+// Zeroes the List header at `list`.
+para_list_clear: fn(p: Program, m: ^Module, b: ^Builder, list: Int) {
+    zero: word_const(^m, ^b, 0)
+    loop offset in ([Int]{0, 8, 16}) { emit2(^b.f, Op2.Store, -1, list, offset, zero, b.line) }
+}
+
+// `xs.para(limit?)` adapters over the List at `list`: `.map(f)`,
+// `.filter(p)` and `.partition(p)` (operands: the callback, then the limit
+// when written) and `.fold(seed, step, merge)` (the three callbacks, then the
+// limit), and the fused `xs.lazy().para(limit?)` chains (ir_para_fused):
+// `.to_list()` as a ParaMap whose first argument is the Int limit, `.fold`
+// as a ParaFold with stages after its limit. `operands` are the built
+// arguments in order; `args` the checked ones, whose callback type (I3, as
+// the sequential methods read it) gives the helper's signature.
+closure_parallel: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, list: Int, element: Int, operation: foundation.TClosureOp, operands: [Int], args: [Int], span: foundation.Span) -> Int {
+    if m.types[element].kind == .Unit {
+        return fail_slot(^b, span, "closure method {closure_op_name(operation)} over Unit items")
+    }
+    length: load_word(p, ^m, ^b, list, 0)
+    data: load_word(p, ^m, ^b, list, 16)
+    if operation == .ParaFold {
+        if operands.len() > 4 { return para_fused(^m, p, ^b, ty, list, element, length, data, operands, args, true, span) }
+        if operands.len() < 3 { return fail_slot(^b, span, "parallel fold without seed, step and merge callbacks") }
+        fold_limit: if operands.len() == 4 { operands[3] } else { -1 }
+        folded: para_fold(^m, p, ^b, ty, length, data, [Int]{operands[0], operands[1], operands[2]}, fold_limit, span)
+        if fold_limit >= 0 { release3(m, ^b, fold_limit) }
+        return folded
+    }
+    if operation == .ParaMap && args.len() > 0 && untag2(m, p, ty2(^m, p, b, args[0])) == foundation.TYPE_ID_INT {
+        return para_fused(^m, p, ^b, ty, list, element, length, data, operands, args, false, span)
+    }
+    word_row: word_row2(^m)
+    pointer_row: pointer_row2(^m)
+    int_row: type_row2(^m, foundation.TYPE_ID_INT) ?? 0
+    bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    result_row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
+    callback: operands[0]
+    callback_ty: ty2(^m, p, b, args[0])
+    signature: para_signature(m, p, callback_ty) ?? return fail_slot(^b, span, "closure method {closure_op_name(operation)} through {type_name2(m, p, callback_ty)}")
+    out_row: value_type2(^m, p, signature.result) ?? return type_fail(m, p, ^b, span, signature.result)
+    id: para_helper(^m, p, ^b, "map", callback_ty, span)
+    if id < 0 { return -1 }
+    invoke: lazy_address(^m, ^b, id)
+    // One output slot per item: the mapped values, or a Bool per item.
+    out_stride: list_stride(m, out_row)
+    width: word_const(^m, ^b, out_stride)
+    bytes: word_op(p, ^m, ^b, Op2.Mul, length, width)
+    align: word_const(^m, ^b, 8)
+    zero: word_const(^m, ^b, 0)
+    output: temp2(m, ^b, word_row)
+    emit2(^b.f, Op2.Const, output, 0, -1, -1, b.line)
+    some: bool_op(p, ^m, ^b, Op2.Gt, length, zero)
+    open_if(^b.f, some, b.line)
+    output_row: list_alloc_row(^m, p, out_row)
+    allocated: runtime3(^m, ^b, "jet_rt_alloc", [Int]{bytes, align}, output_row)
+    emit2(^b.f, Op2.Copy, output, allocated, -1, -1, b.line)
+    end2(^b.f, b.line)
+    env: temp2(m, ^b, pointer_row)
+    emit2(^b.f, Op2.StackAddress, env, 24, 8, -1, b.line)
+    emit2(^b.f, Op2.Store, -1, env, 0, callback, b.line)
+    emit2(^b.f, Op2.Store, -1, env, 8, data, b.line)
+    emit2(^b.f, Op2.Store, -1, env, 16, output, b.line)
+    // Without `limit:` the call spreads its items over every available
+    // worker; only a fold cuts exactly 64-item chunks (ir_para_fixed_length).
+    limited: operands.len() == 2
+    limit: if limited { operands[1] } else { int_constant(p, ^m, ^b, int_row, PARA_EVERY_WORKER) }
+    _: runtime3(^m, ^b, "jet_rt_native_para_walk", [Int]{length, limit, env, invoke}, -1)
+    if limited { release3(m, ^b, limit) }
+    if operation == .ParaMap {
+        if type_view2(m, p, untag2(m, p, ty)) == .Result(list_ty, _) {
+            return para_map_settle(^m, p, ^b, ty, list_ty, signature.result, output, length, bytes, span)
+        }
+        mapped_row: list_element_of(^m, p, result_row) ?? return type_fail(m, p, ^b, span, ty)
+        if mapped_row != out_row {
+            return fail_slot(^b, span, "`.para().map` to {type_name2(m, p, ty)} through {type_name2(m, p, callback_ty)}")
+        }
+        result: list_empty(^m, p, ^b, result_row)
+        emit2(^b.f, Op2.Store, -1, result, 0, length, b.line)
+        emit2(^b.f, Op2.Store, -1, result, 8, length, b.line)
+        emit2(^b.f, Op2.Store, -1, result, 16, output, b.line)
+        return result
+    }
+    // A fallible predicate's call is the Result of the selection.
+    fallible: type_view2(m, p, untag2(m, p, ty)) == .Result(_, _)
+    ^selection_ty: ty.copy()
+    if type_view2(m, p, untag2(m, p, ty)) == .Result(ok, _) { selection_ty = ok.copy() }
+    if !fallible && out_row != bool_row {
+        return fail_slot(^b, span, "closure method {closure_op_name(operation)} through {type_name2(m, p, callback_ty)}")
+    }
+    selection_row: value_type2(^m, p, selection_ty) ?? return type_fail(m, p, ^b, span, selection_ty)
+    partition: operation == .ParaPartition
+    ^result: -1
+    ^true_list: -1
+    ^false_list: -1
+    if partition {
+        fields: if type_view2(m, p, untag2(m, p, selection_ty)) == .Tuple(tuple_fields) { tuple_fields } else {
+            return type_fail(m, p, ^b, span, selection_ty)
+        }
+        members: tuple_members2(^m, p, fields) ?? return type_fail(m, p, ^b, span, selection_ty)
+        ^false_offset: -1
+        ^true_offset: -1
+        loop member in members {
+            member_name: name2(m, member.name)
+            if member_name == {
+                "false_" -> false_offset = member.offset
+                "true_" -> true_offset = member.offset
+                else -> {}
+            }
+        }
+        if false_offset < 0 || true_offset < 0 { return type_fail(m, p, ^b, span, selection_ty) }
+        result = fresh_temp(m, ^b, selection_row)
+        emit2(^b.f, Op2.StackAddress, result, m.types[selection_row].size, m.types[selection_row].align, -1, b.line)
+        false_list = address_at(^m, ^b, result, false_offset)
+        true_list = address_at(^m, ^b, result, true_offset)
+        para_list_clear(p, ^m, ^b, false_list)
+        para_list_clear(p, ^m, ^b, true_list)
+    } else {
+        result = list_empty(^m, p, ^b, selection_row)
+        true_list = result
+    }
+    if fallible {
+        return para_select_settle(^m, p, ^b, ty, signature.result, ParaSelection{value: result, kept: true_list, dropped: false_list}, list, element, output, length, bytes, span)
+    }
+    // Each item goes, in source order, to the List its Bool picked.
+    walk: walk_open(p, ^m, ^b, list, element)
+    flag_at: element_address(p, ^m, ^b, output, walk.index, out_stride)
+    keep_value: load_at(m, ^b, flag_at, 0, bool_row)
+    open_if(^b.f, keep_value, b.line)
+    list_push(^m, p, ^b, true_list, element, walk.item)
+    if partition {
+        else2(^b.f, b.line)
+        list_push(^m, p, ^b, false_list, element, walk.item)
+    }
+    end2(^b.f, b.line)
+    walk_close(p, ^m, ^b, walk)
+    open_if(^b.f, some, b.line)
+    _: runtime3(^m, ^b, "jet_rt_free", [Int]{output, bytes, align}, -1)
+    end2(^b.f, b.line)
+    result
+}
 }

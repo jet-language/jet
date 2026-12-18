@@ -6,26 +6,25 @@
 // `\xHH` escapes), and a `run` that reads one element of it.
 //
 //   JET=PATH jet Tools/Perf/UnicodeLiteral/Run.jet [--work DIR]
-//       [--memory SIZE] [--bytes N] [--receipt FILE] [--time PATH]
+//       [--memory SIZE] [--bytes N] [--receipt FILE]
 //
 // It writes the program to <work>/program/main.jet (--bytes elements,
 // default 1487610; the bytes are a fixed pseudo-random stream, so every run
 // compiles the same text) and runs
 //
-//   systemd-run --user --scope -p MemoryMax=SIZE -p MemorySwapMax=0
-//       <time> -v -o <work>/time.txt
-//       env XDG_CACHE_HOME=<work>/cache
-//       jet check --trace-file <work>/trace.jsonl main.jet
+//   jet check --trace-file <work>/trace.jsonl main.jet
 //
-// in <work>/program, with --memory 8G by default and <time> the GNU time:
-// --time PATH when given, else `time` found on PATH (NixOS has no
-// /usr/bin/time). The empty cache keeps any compile cache
-// from serving it. The receipt (<work>/receipt.txt, and --receipt FILE when
-// given) holds the program's size, the jet and its IDENTITY, GNU time's
-// report as it wrote it, and per top-level phase of the compile's opening
-// lane its wall seconds and the process's resident and peak resident memory
-// at the phase's end (the trace's `rss_kb` and `peak_rss_kb`), then the
-// verdict line `unicode literal: PASS` or `FAIL` with the peak.
+// in <work>/program with XDG_CACHE_HOME=<work>/cache, in a memory scope of
+// its own (ProcessSpec.memory_scope) capped at --memory (8G by default, or
+// 512M) with no swap. The check is the spec's own child, so the process
+// receipt's usage is the check's:
+// its peak resident memory and its user and system CPU time. The empty cache
+// keeps any compile cache from serving it. The receipt (<work>/receipt.txt,
+// and --receipt FILE when given) holds the program's size, the jet and its
+// IDENTITY, the check's usage, and per top-level phase of the compile's
+// opening lane its wall seconds and the process's resident and peak resident
+// memory at the phase's end (the trace's `rss_kb` and `peak_rss_kb`), then
+// the verdict line `unicode literal: PASS` or `FAIL` with the peak.
 //
 // Exit: 0 the check succeeded inside the memory cap; 1 it failed, was
 // killed or wrote no trace; 64 usage.
@@ -49,7 +48,6 @@ Options: struct {
     memory: String,
     bytes: Int,
     receipt: String,
-    time: String,
 }
 
 TraceArgs: struct {
@@ -82,28 +80,34 @@ PhaseMemory: struct {
 
 usage: fn(message: String) -> Never {
     term.eprint("Run.jet: {message}")
-    term.eprint("usage: JET=PATH jet Tools/Perf/UnicodeLiteral/Run.jet [--work DIR] [--memory SIZE] [--bytes N] [--receipt FILE] [--time PATH]")
+    term.eprint("usage: JET=PATH jet Tools/Perf/UnicodeLiteral/Run.jet [--work DIR] [--memory SIZE] [--bytes N] [--receipt FILE]")
     process.exit(64)
 }
 
 parse_options: fn(args: [String]) -> Options {
-    ^options: Options{work: "", memory: "8G", bytes: ORIGINAL_BYTES, receipt: "", time: ""}
+    ^options: Options{work: "", memory: "8G", bytes: ORIGINAL_BYTES, receipt: ""}
     ^index: 0
     loop index < args.len() {
         flag: args[index]
         if index + 1 >= args.len() { usage("{flag} takes a value") }
         value: args[index + 1]
-        if {
-            flag == "--work" -> options.work = value.copy()
-            flag == "--memory" -> options.memory = value.copy()
-            flag == "--bytes" -> options.bytes = Int.parse(value) !! usage("--bytes takes a count")
-            flag == "--receipt" -> options.receipt = value.copy()
-            flag == "--time" -> options.time = value.copy()
+        if flag == {
+            "--work" -> options.work = value.copy()
+            "--memory" -> options.memory = value.copy()
+            "--bytes" -> options.bytes = Int.parse(value) !! usage("--bytes takes a count")
+            "--receipt" -> options.receipt = value.copy()
             else -> usage("unknown flag {flag}")
         }
         index += 2
     }
     options
+}
+
+// A --memory size (`8G`, `512M`) in bytes, or None when it is not one.
+size_bytes: fn(text: String) -> Int? {
+    if text.ends_with("G") { return Val((Int.parse(text.removesuffix("G")) !! return None) * GIB) }
+    if text.ends_with("M") { return Val((Int.parse(text.removesuffix("M")) !! return None) * 1048576) }
+    None
 }
 
 // The program: `count` bytes of a fixed pseudo-random stream as one `[U8]`
@@ -145,16 +149,6 @@ trace_phases: fn(text: String) -> [PhaseMemory] {
     phases
 }
 
-// The value of a `time -v` report line `KEY: VALUE`; "" when it has none.
-time_value: fn(report: String, key: String) -> String {
-    prefix: "{key}: "
-    loop raw in report.split("\n") {
-        line: raw.trim()
-        if line.starts_with(prefix) { return line.copy().remove_prefix(prefix) }  // copy: the value outlives the report's lines
-    }
-    ""
-}
-
 phase_table: fn(phases: [PhaseMemory]) -> [String] {
     ^rows: [String]{"{"phase".pad_end(28, " ")} {"wall s".pad_start(9, " ")} {"rss MiB".pad_start(9, " ")} {"peak MiB".pad_start(9, " ")}"}
     loop phase in phases {
@@ -188,40 +182,36 @@ run: fn() -> Never {
     main: files.join(program, "main.jet")
     files.write(main, source) !! usage("cannot write {main}: {err:Debug}")
     trace_file: files.join(work, "trace.jsonl")
-    time_file: files.join(work, "time.txt")
     identity: identity_of(jet)
-    gnu_time: if options.time != "" { options.time } else { process.which("time") ?? usage("no `time` on PATH; pass --time PATH to GNU time") }
-    ^argv: [String]{"systemd-run", "--user", "--scope", "--quiet", "-p", "MemoryMax={options.memory}", "-p", "MemorySwapMax=0", gnu_time, "-v", "-o", time_file.copy(), "env", "XDG_CACHE_HOME={cache}"}
-    if identity != "" { argv.push("JET_COMPILER_IDENTITY={identity}") }
-    argv.extend([String]{jet.copy(), "check", "--trace-file", trace_file.copy(), "main.jet"})
-    receipt: process.cmd(argv).cwd(program).output_limit(GIB).run() !! usage("cannot run systemd-run: {err:Debug}")
+    cap: size_bytes(options.memory) ?? usage("--memory takes a size such as 8G or 512M")
+    ^spec: process.cmd([String]{jet.copy(), "check", "--trace-file", trace_file.copy(), "main.jet"}).cwd(program).env("XDG_CACHE_HOME", cache).memory_scope(cap).output_limit(GIB)
+    if identity != "" { spec = spec.env("JET_COMPILER_IDENTITY", identity) }
+    receipt: spec.run() !! usage("cannot run {jet}: {err:Debug}")
     files.write(files.join(work, "out"), receipt.output) !! ()
     files.write(files.join(work, "err"), receipt.errors) !! ()
-    report: files.read(time_file) !! ""
     phases: trace_phases(files.read(trace_file) !! "")
     ^peak: 0
     loop phase in phases {
         if phase.peak_rss_kb > peak { peak = phase.peak_rss_kb }
     }
-    time_peak: Int.parse(time_value(report, "Maximum resident set size (kbytes)")) !! 0  // no GNU time report gives no peak, and its missing exit status fails `passed`
-    status: time_value(report, "Exit status")
-    passed: receipt.code == 0 && status == "0" && phases.len() > 0
+    check_peak: receipt.peak_memory_bytes ?? 0
+    user: Float.from_int(receipt.user_cpu_ns ?? 0) / 1e9
+    system: Float.from_int(receipt.system_cpu_ns ?? 0) / 1e9
+    passed: receipt.success && phases.len() > 0
     shown_identity: if identity == "" { "none" } else { identity }
     ^lines: [String]{
         "program: <work>/program/main.jet ({source.len()} bytes, a {options.bytes}-element [U8] literal)",
         "jet: $JET (identity {shown_identity})",
         "memory cap: MemoryMax={options.memory}, no swap",
-        "",
-        "GNU time -v:",
-        report.trim_end(),
+        "check usage (its process receipt): peak {check_peak /% 1048576} MiB, user {user:Fixed(2)} s, system {system:Fixed(2)} s",
         "",
         "phases (--trace-file <work>/trace.jsonl):",
     }
     lines.extend(phase_table(phases))
     lines.push("")
     verdict: if passed { "PASS" } else { "FAIL" }
-    shown_status: if status == "" { "-" } else { status }
-    lines.push("unicode literal: {verdict}: exit {receipt.code}, time -v exit status {shown_status}, peak {time_peak /% 1024} MiB (time -v), {peak /% 1024} MiB (trace)")
+    shown_signal: if receipt.signal == .Val(number) { ", signal {number}" } else { "" }
+    lines.push("unicode literal: {verdict}: exit {receipt.code}{shown_signal}, peak {check_peak /% 1048576} MiB (receipt), {peak /% 1024} MiB (trace)")
     if !passed && receipt.errors.trim() != "" {
         lines.push("stderr: {receipt.errors.trim().partition("\n").head}")
     }
@@ -265,11 +255,4 @@ run: fn() -> Never {
     assert_eq(phases[1].kind, "sema.bodies")
     assert_eq(phases[1].rss_kb, 2048)
     assert_eq(phase_table(phases)[2], "{"sema.bodies".pad_end(28, " ")} {"4.00".pad_start(9, " ")} {"2".pad_start(9, " ")} {"4".pad_start(9, " ")}")
-}
-
-#Test("a time -v line's value reads by key") {
-    report: "\tCommand being timed: \"jet check main.jet\"\n\tMaximum resident set size (kbytes): 2048\n\tExit status: 0\n"
-    assert_eq(time_value(report, "Maximum resident set size (kbytes)"), "2048")
-    assert_eq(time_value(report, "Exit status"), "0")
-    assert_eq(time_value(report, "Elapsed (wall clock) time (h:mm:ss or m:ss)"), "")
 }

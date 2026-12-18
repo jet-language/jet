@@ -5,7 +5,13 @@
 // view's panels and the editor adapter read them through the same calls.
 use {
     native_panels_math: core.math
-    jet_backend.[X64DebugEncoding, X64_REGISTER_NAMES, X64_TRACE_EFLAGS, X64_TRACE_FLAG_BITS, X64_TRACE_FLAG_NAMES, X64_TRACE_FP_MXCSR, X64_TRACE_FP_XMM, X64_TRACE_FS_BASE, X64_TRACE_GS_BASE, X64_TRACE_RIP, X64_TRACE_SHOWN, X64_TRACE_SHOWN_ALL, X64_TRACE_VECTORS, x64_hex, x64_trace_fp_registers, x64_trace_read]
+    emission: jet_backend.emission
+}
+use {
+    decoder: jet_backend.decoder
+    jet_backend.encoder.[X64_REGISTER_NAMES]
+    jet_backend.loader.[X64_TRACE_FLAG_NAMES]
+    loader: jet_backend.loader
 }
 
 // One row of `registers`: the register's name, whether the frame holds its
@@ -29,8 +35,8 @@ NativeRegisterRow: struct {
 // whether it is the stopped thread's innermost frame, the one whose vector
 // registers the kernel holds.
 NativePanelFrame: struct {
-    frame: NativeUnwound,
-    caller: NativeUnwound?,
+    frame: shared.Unwound,
+    caller: shared.Unwound?,
     lookup: Int,
     site: Int,
     innermost: Bool,
@@ -95,17 +101,17 @@ native_memory_type_size: fn(name: String) -[]> Int {
 
 // The frame `registers` and `memory` read: the selected one; None when the
 // stop has no frame.
-native_panel_frame: fn(session: ^NativeSession) -> NativePanelFrame? NativeDebugError! {
+native_panel_frame: fn(session: ^shared.Session) -> NativePanelFrame? shared.Error! {
     frames: session.unwind() !! return Err(err)
     if frames.len() == 0 { return Ok(None) }
-    levels: native_levels(session.image, frames)
+    levels: shared.levels2(session.image, frames)
     level: if session.selected < levels.len() { levels[session.selected] } else { levels[0] }
     Ok(Val(native_panel_level(^session, frames, level.frame, level.site)))
 }
 
 // The machine frame `index` of the stop's task, as the editor adapter's
 // `[raw]` frames list them; None past its outermost.
-native_panel_machine: fn(session: ^NativeSession, index: Int) -> NativePanelFrame? NativeDebugError! {
+native_panel_machine: fn(session: ^shared.Session, index: Int) -> NativePanelFrame? shared.Error! {
     frames: session.unwind() !! return Err(err)
     if index < 0 || index >= frames.len() { return Ok(None) }
     Ok(Val(native_panel_level(^session, frames, index, -1)))
@@ -113,9 +119,9 @@ native_panel_machine: fn(session: ^NativeSession, index: Int) -> NativePanelFram
 
 // The machine frame `index` among `frames`, at the inlined run `site` (-1:
 // its function's own code).
-native_panel_level: fn(session: ^NativeSession, frames: [NativeUnwound], index: Int, site: Int) -> NativePanelFrame {
-    caller: if site < 0 && index + 1 < frames.len() { NativeUnwound?{Val(frames[index + 1].copy())} } else { None }
-    NativePanelFrame{frame: frames[index].copy(), caller: caller, lookup: native_lookup(index, frames[index].pc), site: site, innermost: index == 0 && session.focus == None && session.dump == None}
+native_panel_level: fn(session: ^shared.Session, frames: [shared.Unwound], index: Int, site: Int) -> NativePanelFrame {
+    caller: if site < 0 && index + 1 < frames.len() { shared.Unwound?{Val(frames[index + 1].copy())} } else { None }
+    NativePanelFrame{frame: frames[index].copy(), caller: caller, lookup: shared.lookup2(index, frames[index].pc), site: site, innermost: index == 0 && session.focus == None && session.dump == None}
 }
 
 // A frame a place in `memory` is found in, with its function's name, and
@@ -128,29 +134,29 @@ NativePanelJet: struct {
 
 // The frame a place in `memory` is found in: the selected one when it runs
 // Jet code, else the nearest outward that does; None when no frame does.
-native_panel_jet_frame: fn(session: ^NativeSession) -> NativePanelJet? NativeDebugError! {
+native_panel_jet_frame: fn(session: ^shared.Session) -> NativePanelJet? shared.Error! {
     frames: session.unwind() !! return Err(err)
-    levels: native_levels(session.image, frames)
+    levels: shared.levels2(session.image, frames)
     from: if session.selected < levels.len() { session.selected } else { 0 }
     loop index in from..<levels.len() {
         at: native_panel_level(^session, frames, levels[index].frame, levels[index].site)
-        function: native_function_at(session.image, at.lookup) ?? skip
-        return Ok(Val(NativePanelJet{at: at, function: function.name, moved: index != from}))
+        function: shared.native_function_at(session.image, at.lookup) ?? skip
+        return Ok(Val(NativePanelJet{at: at, function: function.name.copy(), moved: index != from}))
     }
     Ok(None)
 }
 
 // The memory a stop's places are read from: a dump's, else the program's.
-native_panel_memory: fn(session: NativeSession) -> NativeMemory {
+native_panel_memory: fn(session: shared.Session) -> shared.Memory {
     if session.dump == .Val(dumped) { return dumped.memory.copy() }
-    NativeMemory{trace: Val(session.trace.copy()), blocks: [NativeBlock]{}}
+    shared.Memory{trace: Val(session.trace.copy()), blocks: [shared.Block]{}}
 }
 
 // The selected frame's registers: rax to r15, rip and rflags, and with
 // `all` the vector registers, mxcsr, fs_base and gs_base. A register the
 // frame does not hold is not `known`; the vector registers and mxcsr are
 // known only in the stopped thread's innermost frame of a live program.
-native_registers: fn(session: ^NativeSession, all: Bool{false}) -> [NativeRegisterRow] NativeDebugError! {
+native_registers: fn(session: ^shared.Session, all: Bool{false}) -> [NativeRegisterRow] shared.Error! {
     ^at: NativePanelFrame?{None}
     if native_panel_frame(^session) == {
         .Ok(found) -> { at = found }
@@ -162,40 +168,40 @@ native_registers: fn(session: ^NativeSession, all: Bool{false}) -> [NativeRegist
 
 // The registers of `frame` (native_registers), which the Canvas Debug view
 // reads with the frame it keys their changes by.
-native_registers_at: fn(session: ^NativeSession, frame: NativePanelFrame, all: Bool{false}) -> [NativeRegisterRow] {
+native_registers_at: fn(session: ^shared.Session, frame: NativePanelFrame, all: Bool{false}) -> [NativeRegisterRow] {
     ^rows: [NativeRegisterRow]{}
     held: native_register_locals(session.image, frame)
     spans: native_memory_spans(session, frame)
-    loop index in X64_TRACE_SHOWN {
+    loop index in loader.X64_TRACE_SHOWN {
         known: frame.frame.known[index]
         value: if known { frame.frame.registers[index] } else { 0 }
         ^label: held.get(index) ?? ""
         if known && label == "" {
             label = if {
-                index == X64_TRACE_RIP -> native_panel_code(^session, value)
-                index == X64_TRACE_EFLAGS -> native_panel_flags(value)
+                index == loader.X64_TRACE_RIP -> native_panel_code(^session, value)
+                index == loader.X64_TRACE_EFLAGS -> native_panel_flags(value)
                 else -> native_memory_points(spans, value)
             }
         }
         rows.push(NativeRegisterRow{name: native_panel_register_name(index), known: known, value: value, label: label})
     }
     if !all { return rows }
-    block: if frame.innermost { x64_trace_fp_registers(session.trace) } else { None }
-    loop k in 0..<X64_TRACE_VECTORS {
+    block: if frame.innermost { loader.x64_trace_fp_registers(session.trace) } else { None }
+    loop k in 0..<loader.X64_TRACE_VECTORS {
         name: "xmm{k}"
         if block == {
             .Val(bytes) -> {
-                at_k: X64_TRACE_FP_XMM + 16 * k
-                low: native_number(bytes, at_k, 8, X64DebugEncoding.Signed)
-                high: native_number(bytes, at_k + 8, 8, X64DebugEncoding.Signed)
+                at_k: loader.X64_TRACE_FP_XMM + 16 * k
+                low: shared.number2(bytes, at_k, 8, emission.X64DebugEncoding.Signed)
+                high: shared.number2(bytes, at_k + 8, 8, emission.X64DebugEncoding.Signed)
                 rows.push(NativeRegisterRow{name: name, known: true, value: low, wide: high, vector: true, label: held.get(NATIVE_PANEL_VECTOR + k) ?? ""})
             }
             None -> rows.push(NativeRegisterRow{name: name, known: false, value: 0, vector: true})
         }
     }
-    mxcsr: if block == .Val(bytes) { Int?{Val(native_number(bytes, X64_TRACE_FP_MXCSR, 4, X64DebugEncoding.Unsigned))} } else { None }
+    mxcsr: if block == .Val(bytes) { Int?{Val(shared.number2(bytes, loader.X64_TRACE_FP_MXCSR, 4, emission.X64DebugEncoding.Unsigned))} } else { None }
     rows.push(NativeRegisterRow{name: "mxcsr", known: mxcsr != None, value: mxcsr ?? 0})
-    loop index in X64_TRACE_SHOWN_ALL {
+    loop index in loader.X64_TRACE_SHOWN_ALL {
         known: frame.frame.known[index]
         rows.push(NativeRegisterRow{name: native_panel_register_name(index), known: known, value: if known { frame.frame.registers[index] } else { 0 }})
     }
@@ -209,21 +215,21 @@ NATIVE_PANEL_VECTOR: 1000
 // The locals of `at`'s inlined run the location lists put in a register at
 // its pc, by the register's index in the kernel's register block (a vector
 // register's by NATIVE_PANEL_VECTOR plus its number), names joined by ", ".
-native_register_locals: fn(image: NativeImage, at: NativePanelFrame) -> [Int:String] {
+native_register_locals: fn(image: shared.NativeImage, at: NativePanelFrame) -> [Int:String] {
     ^held: [Int:String]{}
-    function: native_function_at(image, at.lookup) ?? return held
+    function: shared.native_function_at(image, at.lookup) ?? return held
     loop variable in function.variables {
         if variable.site != at.site || variable.list < 0 { skip }
-        located: native_variable_covering(image, variable, at.lookup) ?? skip
-        dwarf: native_location_register(image.loclists, located.from, located.to)
+        located: shared.variable_covering(image, variable, at.lookup) ?? skip
+        dwarf: shared.location_register(image.loclists, located.from, located.to)
         index: if {
             dwarf < 0 -> -1
-            dwarf < NATIVE_DEBUG_DWARF_REGISTERS.len() -> NATIVE_DEBUG_DWARF_REGISTERS[dwarf]
+            dwarf < shared.DWARF_REGISTERS.len() -> shared.DWARF_REGISTERS[dwarf]
             dwarf >= NATIVE_PANEL_DWARF_XMM0 && dwarf < NATIVE_PANEL_DWARF_XMM0 + 16 -> NATIVE_PANEL_VECTOR + dwarf - NATIVE_PANEL_DWARF_XMM0
             else -> -1
         }
         if index < 0 { skip }
-        held[index] = if held.get(index) == .Val(names) { "{names}, {variable.name}" } else { variable.name }
+        held[index] = if held.get(index) == .Val(names) { "{names}, {variable.name}" } else { variable.name.copy() }
     }
     held
 }
@@ -232,8 +238,8 @@ native_register_locals: fn(image: NativeImage, at: NativePanelFrame) -> [Int:Str
 NATIVE_PANEL_DWARF_XMM0: 17
 
 // The code at `pc`, as `fib+14`; "" for an address no code is known at.
-native_panel_code: fn(session: ^NativeSession, pc: Int) -> String {
-    rows: native_listing_window(^session, pc, 0, 1)
+native_panel_code: fn(session: ^shared.Session, pc: Int) -> String {
+    rows: shared.listing_window(^session, pc, 0, 1)
     if rows.len() == 0 || !rows[0].valid { return "" }
     rows[0].symbol.copy()
 }
@@ -241,7 +247,7 @@ native_panel_code: fn(session: ^NativeSession, pc: Int) -> String {
 // The flags set in `value`, by name in bit order.
 native_panel_flags: fn(value: Int) -[]> String {
     ^set: [String]{}
-    loop (k, bit) in X64_TRACE_FLAG_BITS {
+    loop (k, bit) in loader.X64_TRACE_FLAG_BITS {
         if (value >> bit) & 1 == 1 { set.push(X64_TRACE_FLAG_NAMES[k].copy()) }
     }
     set.join(" ")
@@ -263,59 +269,59 @@ native_memory_points: fn(spans: [NativeMemorySpan], value: Int) -[]> String {
 }
 
 // The bytes the frame's locals own (NativeMemorySpan), in their order.
-native_memory_spans: fn(session: NativeSession, at: NativePanelFrame) -> [NativeMemorySpan] {
+native_memory_spans: fn(session: shared.Session, at: NativePanelFrame) -> [NativeMemorySpan] {
     ^spans: [NativeMemorySpan]{}
-    function: native_function_at(session.image, at.lookup) ?? return spans
+    function: shared.native_function_at(session.image, at.lookup) ?? return spans
     memory: native_panel_memory(session)
     loop variable in function.variables {
         if variable.site != at.site || variable.list < 0 { skip }
-        path: NativeWatchPath{root: variable.name, fields: [String]{}, index: -1, refusal: ""}
-        found: native_watch_place(session.image, memory, at.frame, at.lookup, at.site, path)
+        path: shared.WatchPath{root: variable.name.copy(), fields: [String]{}, index: -1, refusal: ""}
+        found: shared.watch_place(session.image, memory, at.frame, at.lookup, at.site, path)
         if found.refusal != "" { skip }
         own: native_memory_own(session.image, memory, at.frame, found) ?? skip
-        size: native_type_size(session.image, own.ty)
+        size: shared.type_size(session.image, own.ty)
         if size <= 0 { skip }
         secret: native_panel_secret(session.image, variable.ty)
-        spans.push(NativeMemorySpan{address: own.address, size: size, name: variable.name, secret: secret})
+        spans.push(NativeMemorySpan{address: own.address, size: size, name: variable.name.copy(), secret: secret})
         list: native_memory_list(session.image, memory, own) ?? skip
         if list.length > 0 && list.stride > 0 {
-            spans.push(NativeMemorySpan{address: list.data, size: list.length * list.stride, name: variable.name, stride: list.stride, secret: secret})
+            spans.push(NativeMemorySpan{address: list.data, size: list.length * list.stride, name: variable.name.copy(), stride: list.stride, secret: secret})
         }
     }
     spans
 }
 
 // Whether type `ty` is #Secret's, whose bytes a dump redacts.
-native_panel_secret: fn(image: NativeImage, ty: Int) -> Bool {
-    native_dump_secret(native_type_name(image, ty))
+native_panel_secret: fn(image: shared.NativeImage, ty: Int) -> Bool {
+    shared.dump_secret(shared.type_name2(image, ty))
 }
 
 // The bytes a place native_watch_place found shows as its own: through the
 // pointer an aggregate's local holds to its header, else the place's own;
 // None for a value held in a register, which has no address, or a pointer
 // that can't be read.
-native_memory_own: fn(image: NativeImage, memory: NativeMemory, frame: NativeUnwound, found: NativeWatchPlace) -> {address: Int, ty: Int}? {
+native_memory_own: fn(image: shared.NativeImage, memory: shared.Memory, frame: shared.Unwound, found: shared.WatchPlace) -> {address: Int, ty: Int}? {
     held: if found.register >= 0 { Int?{Val(frame.registers[found.register])} } else { None }
-    passed: native_watch_through(image, memory, found.ty, found.address, held) ?? return None
+    passed: shared.watch_through(image, memory, found.ty, found.address, held) ?? return None
     if passed.held != None { return None }
     Val({address: passed.address, ty: passed.ty})
 }
 
 // The List whose header `own` names: its length, capacity, buffer and the
 // size of one item; None for no List, or a header that can't be read.
-native_memory_list: fn(image: NativeImage, memory: NativeMemory, own: {address: Int, ty: Int}) -> {length: Int, cap: Int, data: Int, stride: Int, element: Int}? {
-    list: native_watch_list(image, own.ty)
+native_memory_list: fn(image: shared.NativeImage, memory: shared.Memory, own: {address: Int, ty: Int}) -> {length: Int, cap: Int, data: Int, stride: Int, element: Int}? {
+    list: shared.watch_list(image, own.ty)
     if list.element < 0 { return None }
-    header: native_debug_bytes(memory, own.address, list.size) ?? return None
-    cap: if list.cap >= 0 { native_number(header, list.cap, 8, X64DebugEncoding.Signed) } else { -1 }
-    Val({length: native_number(header, list.length, 8, X64DebugEncoding.Signed), cap: cap, data: native_number(header, list.data, 8, X64DebugEncoding.Signed), stride: native_type_size(image, list.element), element: list.element})
+    header: shared.bytes2(memory, own.address, list.size) ?? return None
+    cap: if list.cap >= 0 { shared.number2(header, list.cap, 8, emission.X64DebugEncoding.Signed) } else { -1 }
+    Val({length: shared.number2(header, list.length, 8, emission.X64DebugEncoding.Signed), cap: cap, data: shared.number2(header, list.data, 8, emission.X64DebugEncoding.Signed), stride: shared.type_size(image, list.element), element: list.element})
 }
 
 // `count` bytes of the program from `address`, as NativeMemoryView has
 // them. A live program's are read a mapping at a time; a byte past a
 // mapping's end is tried again at the next page. The bytes under the
 // debugger's trap bytes, placed jumps and zone probes are the program's own.
-native_memory_view: fn(session: NativeSession, at: NativePanelFrame?, address: Int, count: Int) -> NativeMemoryView {
+native_memory_view: fn(session: shared.Session, at: NativePanelFrame?, address: Int, count: Int) -> NativeMemoryView {
     ^bytes: [loop _ in 0..<count { U8{0} }]
     ^mapped: [loop _ in 0..<count { false }]
     if session.dump == {
@@ -334,14 +340,14 @@ native_memory_view: fn(session: NativeSession, at: NativePanelFrame?, address: I
         None -> {
             ^done: 0
             loop done < count {
-                got: if address + done > 0 { x64_trace_read(session.trace, address + done, count - done) ?? [U8]{} } else { [U8]{} }
+                got: if address + done > 0 { loader.x64_trace_read(session.trace, address + done, count - done) ?? [U8]{} } else { [U8]{} }
                 loop (k, byte) in got {
                     bytes[done + k] = byte
                     mapped[done + k] = true
                 }
                 done += got.len()
                 if got.len() == 0 {
-                    page: (address + done).div_nonneg(NATIVE_FIX_PAGE) * NATIVE_FIX_PAGE + NATIVE_FIX_PAGE
+                    page: (address + done).div_nonneg(shared.PAGE) * shared.PAGE + shared.PAGE
                     done = if page - address > count { count } else { page - address }
                 }
             }
@@ -354,7 +360,7 @@ native_memory_view: fn(session: NativeSession, at: NativePanelFrame?, address: I
             native_memory_mark(^debugger, address, placed.low, placed.high - placed.low)
         }
         if session.eval_room != 0 {
-            native_memory_mark(^debugger, address, session.eval_room, NATIVE_EVAL_ROOM_SIZE + session.eval_code)
+            native_memory_mark(^debugger, address, session.eval_room, shared.ROOM_SIZE + session.eval_code)
         }
     }
     owned: if at == .Val(frame) { native_memory_spans(session, frame) } else { [NativeMemorySpan]{} }
@@ -378,23 +384,11 @@ native_memory_mark: fn(marks: ^[Bool], address: Int, from: Int, size: Int) {
     loop byte_at in low..<high { marks[byte_at - address] = true }
 }
 
-// `registers [--all]` at the console: one row a register (native_registers).
-native_registers_answer: fn(session: ^NativeSession, operand: String) -> NativeAnswer NativeDebugError! {
-    if operand != "" && operand != "--all" {
-        return Ok(NativeAnswer{text: "`registers` takes `--all` or nothing, as `registers --all`\n", refused: true})
-    }
-    rows: native_registers(^session, all: operand == "--all") !! return Err(err)
-    if rows.len() == 0 { return Ok(NativeAnswer{text: "No frame to read registers in\n"}) }
-    ^text: ""
-    loop row in rows { text = "{text}{native_register_text(row)}\n" }
-    Ok(NativeAnswer{text: text})
-}
-
 // One row of `registers`: the name, the value in hex, a small value in
 // decimal too, and its label; `not saved` for a register the frame
 // doesn't hold.
 native_register_text: fn(row: NativeRegisterRow) -[]> String {
-    name: native_listing_pad(row.name, 7)
+    name: shared.listing_pad(row.name, 7)
     if !row.known { return "{name}not saved" }
     if row.vector {
         low: "{native_panels_math.from_bits(row.value)}"
@@ -405,7 +399,7 @@ native_register_text: fn(row: NativeRegisterRow) -[]> String {
     decimal: native_register_decimal(row)
     hex: "{name}0x{native_panel_hex(row.value)}"
     if row.label == "" { return if decimal == "" { hex } else { "{hex}  {decimal}" } }
-    "{hex}  {native_listing_pad(decimal, 12)}{row.label}"
+    "{hex}  {shared.listing_pad(decimal, 12)}{row.label}"
 }
 
 // A register's value in decimal when it is small: "" for a large one and
@@ -442,44 +436,6 @@ NativeMemoryAsk: struct {
 
 native_memory_refused: fn(refusal: String) -[]> NativeMemoryAsk {
     NativeMemoryAsk{place: "", count: -1, type_name: "", size: 0, refusal: refusal.copy()}
-}
-
-// The operand of `memory`: WHERE, then COUNT, then `as TYPE`. WHERE may
-// hold spaces inside an index (`xs[i + 1]`).
-native_memory_ask: fn(operand: String) -> NativeMemoryAsk {
-    ^words: [String]{}
-    loop part in operand.split(" ") {
-        if part != "" { words.push("{part}") }
-    }
-    ^type_name: "U8"
-    typed: words.len() >= 2 && words[words.len() - 2] == "as"
-    if typed {
-        type_name = words[words.len() - 1].copy()
-        ^_: words.pop()
-        ^_: words.pop()
-    }
-    size: native_memory_type_size(type_name)
-    if size == 0 {
-        return native_memory_refused("`{type_name}` is not a number type; memory reads as {NATIVE_MEMORY_TYPES}")
-    }
-    if words.len() == 0 { return native_memory_refused(NATIVE_MEMORY_SHAPE) }
-    ^place: words[0].copy()
-    ^next_word: 1
-    loop place.contains("[") && !place.contains("]") && next_word < words.len() {
-        place = "{place} {words[next_word]}"
-        next_word += 1
-    }
-    ^count: -1
-    if next_word < words.len() {
-        // Text that is no number reads as 0 and gets the refusal below.
-        count = Int.parse(words[next_word]) !! 0
-        if count <= 0 {
-            return native_memory_refused("`{words[next_word]}` is no count: COUNT is a positive number of values, as `memory {place} 16`")
-        }
-        next_word += 1
-    }
-    if next_word < words.len() { return native_memory_refused(NATIVE_MEMORY_SHAPE) }
-    NativeMemoryAsk{place: place, count: count, type_name: type_name, size: size, typed: typed}
 }
 
 // WHERE split into its base and the `+N` or `-N` of bytes at its end (0:
@@ -542,7 +498,7 @@ native_memory_answered: fn(text: String, refused: Bool{true}) -[]> NativeMemoryA
 
 // Where `place` (WHERE, its offset split off) starts in the stopped
 // program. `path` is the place a local's WHERE names (native_memory_name).
-native_memory_aim: fn(session: ^NativeSession, place: String, path: NativeWatchPath) -> NativeMemoryAim NativeDebugError! {
+native_memory_aim: fn(session: ^shared.Session, place: String, path: shared.WatchPath) -> NativeMemoryAim shared.Error! {
     split: native_memory_offset(place)
     base: split.base
     ^selected: NativePanelFrame?{None}
@@ -558,7 +514,7 @@ native_memory_aim: fn(session: ^NativeSession, place: String, path: NativeWatchP
             return Ok(native_memory_answered("`{base}` is not saved in this frame; `registers` shows what it holds\n"))
         }
         value: frame.frame.registers[index]
-        heading: if split.offset == 0 { "{base} = {x64_hex(value)}" } else { "{place}, {base} = {x64_hex(value)}" }
+        heading: if split.offset == 0 { "{base} = {decoder.x64_hex(value)}" } else { "{place}, {base} = {decoder.x64_hex(value)}" }
         return Ok(NativeMemoryAim{address: value + split.offset, heading: heading, limit: -1, at: selected})
     }
     if native_memory_address(base) == .Val(address) {
@@ -580,34 +536,16 @@ native_memory_name: fn(ask: NativeMemoryAsk) -> String {
     base
 }
 
-// The place WHERE of `ask` names (native_memory_name): in a live program
-// as a watch's (NativeSession.watch_path), in a dump as a dump's
-// (native_memory_dump_path). A WHERE that names no local names no place.
-native_memory_path: fn(session: ^NativeSession, ask: NativeMemoryAsk) -> NativeWatchPath {
-    if session.dump != None { return native_memory_dump_path(ask) }
-    name: native_memory_name(ask)
-    if name == "" { return native_watch_path_refusal("") }
-    session.watch_path(name)
-}
-
-// The place WHERE of `ask` names in a dump, which evaluates nothing
-// (native_dump_watch_path).
-native_memory_dump_path: fn(ask: NativeMemoryAsk) -> NativeWatchPath {
-    name: native_memory_name(ask)
-    if name == "" { return native_watch_path_refusal("") }
-    native_dump_watch_path(name)
-}
-
 // The registers `memory` reads by name, as the refusal of another names
 // them.
 NATIVE_PANEL_REGISTER_NAMES: "$rax, $rbx, $rcx, $rdx, $rsi, $rdi, $rbp, $rsp, $r8 to $r15, $rip, $rflags, $fs_base and $gs_base"
 
 // The index in the kernel's register block of the register `name`.
 native_panel_register: fn(name: String) -[]> Int? {
-    loop index in X64_TRACE_SHOWN {
+    loop index in loader.X64_TRACE_SHOWN {
         if native_panel_register_name(index) == name { return Val(index) }
     }
-    loop index in X64_TRACE_SHOWN_ALL {
+    loop index in loader.X64_TRACE_SHOWN_ALL {
         if native_panel_register_name(index) == name { return Val(index) }
     }
     None
@@ -615,17 +553,17 @@ native_panel_register: fn(name: String) -[]> Int? {
 
 // The section `name` of the program's image, `offset` bytes in: refused
 // when the image has none of that name, or two, or doesn't load it.
-native_memory_section: fn(session: ^NativeSession, name: String, offset: Int, at: NativePanelFrame?) -> NativeMemoryAim NativeDebugError! {
-    elf: native_image_bytes(native_image_of(session)) !! return Err(err)
-    ^named: [NativeImageSection]{}
-    loop section in native_image_sections(elf) {
+native_memory_section: fn(session: ^shared.Session, name: String, offset: Int, at: NativePanelFrame?) -> NativeMemoryAim shared.Error! {
+    elf: shared.native_image_bytes(shared.native_image_of(session)) !! return Err(err)
+    ^named: [shared.NativeImageSection]{}
+    loop section in shared.native_image_sections(elf) {
         if section.name == name { named.push(section) }
     }
     if named.len() == 0 {
         return Ok(native_memory_answered("No section `{name}`; `sections` lists them\n"))
     }
     if named.len() > 1 {
-        addresses: [loop section in named { x64_hex(section.address) }]
+        addresses: [loop section in named { decoder.x64_hex(section.address) }]
         many: if named.len() == 2 { "Two" } else { "{named.len()}" }
         listed: "{addresses[0..<addresses.len() - 1].join(", ")} and {addresses[addresses.len() - 1]}"
         return Ok(native_memory_answered("{many} sections are named `{name}`, at {listed}; give memory an address\n"))
@@ -644,7 +582,7 @@ native_memory_section: fn(session: ^NativeSession, name: String, offset: Int, at
 // finds it), in the selected frame or, when that runs no Jet code, the
 // nearest frame outward that does. A local held in a register has no
 // address; a local the image can't show answers as `locals` shows it.
-native_memory_place: fn(session: ^NativeSession, place: String, path: NativeWatchPath) -> NativeMemoryAim NativeDebugError! {
+native_memory_place: fn(session: ^shared.Session, place: String, path: shared.WatchPath) -> NativeMemoryAim shared.Error! {
     ^found_frame: NativePanelJet?{None}
     if native_panel_jet_frame(^session) == {
         .Ok(found) -> { found_frame = found }
@@ -657,11 +595,11 @@ native_memory_place: fn(session: ^NativeSession, place: String, path: NativeWatc
     }
     memory: native_panel_memory(session)
     at: jet.at
-    found: native_watch_place(session.image, memory, at.frame, at.lookup, at.site, path)
+    found: shared.watch_place(session.image, memory, at.frame, at.lookup, at.site, path)
     if found.refusal != "" {
         if path.fields.len() == 0 && path.index < 0 {
-            loop local in native_frame_locals(session.image, memory, at.frame, at.lookup, at.site, at.caller) {
-                if local.name == path.root && (local.value == NATIVE_DEBUG_UNAVAILABLE || local.value == NATIVE_DEBUG_NOT_KEPT) {
+            loop local in shared.frame_locals(session.image, memory, at.frame, at.lookup, at.site, at.caller) {
+                if local.name == path.root && (local.value == shared.UNAVAILABLE || local.value == shared.NOT_KEPT) {
                     return Ok(native_memory_answered("{local.name} = {local.value}\n", refused: false))
                 }
             }
@@ -674,14 +612,14 @@ native_memory_place: fn(session: ^NativeSession, place: String, path: NativeWatc
         }
         register: native_panel_register_name(found.register)
         value: at.frame.registers[found.register]
-        return Ok(native_memory_answered("`{split.base}` is held in {register}, {x64_hex(value)}, so it has no address; `memory ${register}` reads where that value points\n", refused: false))
+        return Ok(native_memory_answered("`{split.base}` is held in {register}, {decoder.x64_hex(value)}, so it has no address; `memory ${register}` reads where that value points\n", refused: false))
     }
     where: if jet.moved { ", in {jet.function}, the nearest Jet frame" } else { "" }
-    size: native_type_size(session.image, own.ty)
-    ^shown: "{native_type_name(session.image, own.ty)}, {size} bytes"
+    size: shared.type_size(session.image, own.ty)
+    ^shown: "{shared.type_name2(session.image, own.ty)}, {size} bytes"
     if native_memory_list(session.image, memory, own) == .Val(list) {
         capacity: if list.cap >= 0 { " cap={list.cap}" } else { "" }
-        shown = "len={list.length}{capacity} buffer={x64_hex(list.data)}"
+        shown = "len={list.length}{capacity} buffer={decoder.x64_hex(list.data)}"
     }
     Ok(NativeMemoryAim{address: own.address + split.offset, heading: "{place}: {shown}{where}", limit: -1, at: Val(at.copy())})
 }
@@ -689,7 +627,7 @@ native_memory_place: fn(session: ^NativeSession, place: String, path: NativeWatc
 // A watch's refusal of a place, as `memory` says it: its own shape in
 // place of a watch's, and starting with a capital.
 native_memory_refusal: fn(refusal: String) -[]> String {
-    text: if refusal.contains(NATIVE_WATCH_SHAPE) { refusal.replace(NATIVE_WATCH_SHAPE, NATIVE_MEMORY_SHAPE) } else { "{refusal}" }
+    text: if refusal.contains(shared.WATCH_SHAPE) { refusal.replace(shared.WATCH_SHAPE, NATIVE_MEMORY_SHAPE) } else { "{refusal}" }
     if text == "" { return text }
     "{text.slice(0..<1).to_upper()}{text.slice(1..<text.len())}"
 }
@@ -698,16 +636,16 @@ native_memory_refusal: fn(refusal: String) -[]> String {
 // general-purpose register's is the encoder's, found by its DWARF number as
 // the listing's (native_listing_text) is.
 native_panel_register_name: fn(index: Int) -[]> String {
-    loop (dwarf, slot) in NATIVE_DEBUG_DWARF_REGISTERS {
-        if slot == index && dwarf < NATIVE_PLACE_REGS.len() {
-            return X64_REGISTER_NAMES[NATIVE_PLACE_REGS[dwarf]].copy()
+    loop (dwarf, slot) in shared.DWARF_REGISTERS {
+        if slot == index && dwarf < shared.REGS.len() {
+            return X64_REGISTER_NAMES[shared.REGS[dwarf]].copy()
         }
     }
     if {
-        index == X64_TRACE_RIP -> "rip"
-        index == X64_TRACE_EFLAGS -> "rflags"
-        index == X64_TRACE_FS_BASE -> "fs_base"
-        index == X64_TRACE_GS_BASE -> "gs_base"
+        index == loader.X64_TRACE_RIP -> "rip"
+        index == loader.X64_TRACE_EFLAGS -> "rflags"
+        index == loader.X64_TRACE_FS_BASE -> "fs_base"
+        index == loader.X64_TRACE_GS_BASE -> "gs_base"
         else -> "register {index}"
     }
 }
@@ -726,7 +664,7 @@ NativeMemoryRead: struct {
 // Read what `ask` asks (native_memory_answer): COUNT values, or
 // NATIVE_MEMORY_DEFAULT bytes' worth, stopping at a section's end and at
 // NATIVE_MEMORY_SHOWN bytes.
-native_memory_read: fn(session: ^NativeSession, ask: NativeMemoryAsk, path: NativeWatchPath) -> NativeMemoryRead NativeDebugError! {
+native_memory_read: fn(session: ^shared.Session, ask: NativeMemoryAsk, path: shared.WatchPath) -> NativeMemoryRead shared.Error! {
     if ask.refusal != "" {
         return Ok(NativeMemoryRead{aim: native_memory_answered("{native_memory_refusal(ask.refusal)}\n"), view: None, after: ""})
     }
@@ -738,12 +676,12 @@ native_memory_read: fn(session: ^NativeSession, ask: NativeMemoryAsk, path: Nati
     if aim.limit >= 0 && values * ask.size > aim.limit {
         values = aim.limit.div_nonneg(ask.size)
         if ask.count > 0 {
-            after = "the section ends at {x64_hex(aim.address + aim.limit)}: {values} of {asked} values shown\n"
+            after = "the section ends at {decoder.x64_hex(aim.address + aim.limit)}: {values} of {asked} values shown\n"
         }
     }
     if values * ask.size > NATIVE_MEMORY_SHOWN {
         values = NATIVE_MEMORY_SHOWN.div_nonneg(ask.size)
-        after = "cut at {x64_hex(aim.address + values * ask.size)}: {values * ask.size} of {asked * ask.size} bytes shown; memory shows at most {NATIVE_MEMORY_SHOWN} at once\n"
+        after = "cut at {decoder.x64_hex(aim.address + values * ask.size)}: {values * ask.size} of {asked * ask.size} bytes shown; memory shows at most {NATIVE_MEMORY_SHOWN} at once\n"
     }
     if values == 0 {
         return Ok(NativeMemoryRead{aim: aim, view: None, after: "the section ends before one {ask.type_name}\n"})
@@ -751,31 +689,12 @@ native_memory_read: fn(session: ^NativeSession, ask: NativeMemoryAsk, path: Nati
     Ok(NativeMemoryRead{aim: aim.copy(), view: Val(native_memory_view(session, aim.at, aim.address, values * ask.size)), after: after})
 }
 
-// `memory WHERE [COUNT] [as TYPE]` at the console: a heading naming what
-// WHERE is, then rows of 16 bytes (hex, then text) or, `as` a number type,
-// rows of NATIVE_MEMORY_ROW_VALUES values. `??` is a byte no mapping
-// holds, `##` one a dump redacted; the debugger's own bytes show as
-// `[debugger]`. Each row names the locals and List items that start in it.
-// An answer stops at a section's end, and at NATIVE_MEMORY_SHOWN bytes,
-// and says where.
-native_memory_answer: fn(session: ^NativeSession, ask: NativeMemoryAsk, path: NativeWatchPath) -> NativeAnswer NativeDebugError! {
-    read: native_memory_read(^session, ask, path) !! return Err(err)
-    if read.aim.answer != "" {
-        return Ok(NativeAnswer{text: read.aim.answer, refused: read.aim.refused})
-    }
-    heading: "{x64_hex(read.aim.address)}  {read.aim.heading}\n"
-    view: read.view ?? return Ok(NativeAnswer{text: "{heading}{read.after}"})
-    rows: if ask.typed { native_memory_value_rows(session, view, ask.type_name, ask.size) } else { native_memory_byte_rows(^session, view) }
-    redacted: if session.dump != None { "the dump was written redacted: ## marks a #Secret local's bytes, and its zeroed copies read 00\n" } else { "" }
-    Ok(NativeAnswer{text: "{heading}{rows}{read.after}{redacted}"})
-}
-
 // The offsets in `view` of the aligned 8-byte words whose value is the
 // address of a mapped byte of the program, which the Memory panel offers
 // to follow. A word with a byte that is unmapped, redacted or the
 // debugger's own is none, and so is one pointing into the debugger's own
 // bytes. Each page a word points into is looked up once.
-native_memory_pointers: fn(session: NativeSession, view: NativeMemoryView) -> [Int] {
+native_memory_pointers: fn(session: shared.Session, view: NativeMemoryView) -> [Int] {
     ^found: [Int]{}
     memory: native_panel_memory(session)
     ^pages: [Int:Bool]{}
@@ -788,10 +707,10 @@ native_memory_pointers: fn(session: NativeSession, view: NativeMemoryView) -> [I
             if !view.mapped[k] || view.secret[k] || view.debugger[k] { whole = false }
         }
         if !whole { skip }
-        value: native_number(view.bytes, offset, 8, X64DebugEncoding.Signed)
-        if value < NATIVE_FIX_PAGE || native_memory_debugger(session, value) { skip }
-        page: value.div_nonneg(NATIVE_FIX_PAGE)
-        if pages.get(page) == None { pages[page] = native_debug_bytes(memory, value, 1) != None }
+        value: shared.number2(view.bytes, offset, 8, emission.X64DebugEncoding.Signed)
+        if value < shared.PAGE || native_memory_debugger(session, value) { skip }
+        page: value.div_nonneg(shared.PAGE)
+        if pages.get(page) == None { pages[page] = shared.bytes2(memory, value, 1) != None }
         if pages.get(page) ?? false { found.push(offset) }
     }
     found
@@ -799,19 +718,19 @@ native_memory_pointers: fn(session: NativeSession, view: NativeMemoryView) -> [I
 
 // Whether `address` is one of the debugger's own bytes in a live program:
 // a placed condition's, or the evaluation room's.
-native_memory_debugger: fn(session: NativeSession, address: Int) -> Bool {
+native_memory_debugger: fn(session: shared.Session, address: Int) -> Bool {
     if session.dump != None { return false }
     loop placed in session.placed {
         if address >= placed.low && address < placed.high { return true }
     }
-    session.eval_room != 0 && address >= session.eval_room && address < session.eval_room + NATIVE_EVAL_ROOM_SIZE + session.eval_code
+    session.eval_room != 0 && address >= session.eval_room && address < session.eval_room + shared.ROOM_SIZE + session.eval_code
 }
 
 // The bytes of `view` in rows of NATIVE_MEMORY_ROW_BYTES, as `sections
 // --bytes` shows a section's: the address, the bytes in hex, then as text.
 // A run of the debugger's own bytes is one `[debugger]` row, and a row no
 // mapping holds says so.
-native_memory_byte_rows: fn(session: ^NativeSession, view: NativeMemoryView) -> String {
+native_memory_byte_rows: fn(session: ^shared.Session, view: NativeMemoryView) -> String {
     ^text: ""
     count: view.bytes.len()
     ^start: 0
@@ -820,7 +739,7 @@ native_memory_byte_rows: fn(session: ^NativeSession, view: NativeMemoryView) -> 
         if view.debugger[start] {
             ^stop: start
             loop stop < count && view.debugger[stop] { stop += 1 }
-            text = "{text}{x64_hex(address)}  {NATIVE_LISTING_DEBUGGER}, {stop - start} bytes\n"
+            text = "{text}{decoder.x64_hex(address)}  {shared.DEBUGGER}, {stop - start} bytes\n"
             start = stop
             skip
         }
@@ -849,8 +768,8 @@ native_memory_byte_rows: fn(session: ^NativeSession, view: NativeMemoryView) -> 
             }
         }
         labels: native_memory_row_labels(session, view, address, view.address + end)
-        body: if mapped { "{native_listing_pad(hex.join(" "), 49)}{String.from_bytes(shown) !! panic("native_memory_byte_rows: printable ASCII is UTF-8")}" } else { "{hex.join(" ")}  (not mapped)" }
-        text = if labels == "" { "{text}{x64_hex(address)}  {body}\n" } else { "{text}{x64_hex(address)}  {body}  {labels}\n" }
+        body: if mapped { "{shared.listing_pad(hex.join(" "), 49)}{String.from_bytes(shown) !! panic("native_memory_byte_rows: printable ASCII is UTF-8")}" } else { "{hex.join(" ")}  (not mapped)" }
+        text = if labels == "" { "{text}{decoder.x64_hex(address)}  {body}\n" } else { "{text}{decoder.x64_hex(address)}  {body}  {labels}\n" }
         start = end
     }
     text
@@ -860,7 +779,7 @@ native_memory_byte_rows: fn(session: ^NativeSession, view: NativeMemoryView) -> 
 // NATIVE_MEMORY_ROW_VALUES. A value with an unmapped byte shows as `??`,
 // one a dump redacted as `##`, one in the debugger's own bytes as
 // `[debugger]`.
-native_memory_value_rows: fn(session: NativeSession, view: NativeMemoryView, type_name: String, size: Int) -> String {
+native_memory_value_rows: fn(session: shared.Session, view: NativeMemoryView, type_name: String, size: Int) -> String {
     ^text: ""
     values: view.bytes.len().div_nonneg(size)
     ^row: 0
@@ -869,7 +788,7 @@ native_memory_value_rows: fn(session: NativeSession, view: NativeMemoryView, typ
         shown: [loop value in row..<end { native_memory_shown(view, value * size, type_name, size) }]
         address: view.address + row * size
         labels: native_memory_row_labels(session, view, address, view.address + end * size)
-        body: "{x64_hex(address)}  {shown.join("  ")}"
+        body: "{decoder.x64_hex(address)}  {shown.join("  ")}"
         text = if labels == "" { "{text}{body}\n" } else { "{text}{body}  {labels}\n" }
         row = end
     }
@@ -889,7 +808,7 @@ native_memory_shown: fn(view: NativeMemoryView, at: Int, type_name: String, size
         if view.debugger[k] { debugger = true }
     }
     if {
-        debugger -> NATIVE_LISTING_DEBUGGER
+        debugger -> shared.DEBUGGER
         secret -> "##"
         unmapped -> "??"
         else -> native_memory_value(view.bytes, at, type_name, size)
@@ -899,11 +818,11 @@ native_memory_shown: fn(view: NativeMemoryView, at: Int, type_name: String, size
 // The value of type `type_name` (`size` bytes) at `at` of `bytes`.
 native_memory_value: fn(bytes: [U8], at: Int, type_name: String, size: Int) -> String {
     if type_name == {
-        "Float" -> "{native_panels_math.from_bits(native_number(bytes, at, 8, X64DebugEncoding.Signed))}"
-        "F32" -> "{native_panels_math.f32_from_bits(U32{native_number(bytes, at, 4, X64DebugEncoding.Unsigned)})}"
-        "U64" -> native_memory_unsigned(native_number(bytes, at, 8, X64DebugEncoding.Signed))
-        "U8" | "U16" | "U32" -> "{native_number(bytes, at, size, X64DebugEncoding.Unsigned)}"
-        else -> "{native_number(bytes, at, size, X64DebugEncoding.Signed)}"
+        "Float" -> "{native_panels_math.from_bits(shared.number2(bytes, at, 8, emission.X64DebugEncoding.Signed))}"
+        "F32" -> "{native_panels_math.f32_from_bits(U32{shared.number2(bytes, at, 4, emission.X64DebugEncoding.Unsigned)})}"
+        "U64" -> native_memory_unsigned(shared.number2(bytes, at, 8, emission.X64DebugEncoding.Signed))
+        "U8" | "U16" | "U32" -> "{shared.number2(bytes, at, size, emission.X64DebugEncoding.Unsigned)}"
+        else -> "{shared.number2(bytes, at, size, emission.X64DebugEncoding.Signed)}"
     }
 }
 
@@ -918,7 +837,7 @@ native_memory_unsigned: fn(word: Int) -[]> String {
 // What starts in the bytes [low, high) of the program: the frame's locals
 // and List items whose bytes do (`items[2..4]` for a run of items), and a
 // fix's jump.
-native_memory_row_labels: fn(session: NativeSession, view: NativeMemoryView, low: Int, high: Int) -> String {
+native_memory_row_labels: fn(session: shared.Session, view: NativeMemoryView, low: Int, high: Int) -> String {
     ^labels: [String]{}
     loop span in view.spans {
         if span.stride == 0 {
@@ -939,7 +858,7 @@ native_memory_row_labels: fn(session: NativeSession, view: NativeMemoryView, low
     }
     loop fixed in session.fixed {
         if fixed.was >= low && fixed.was < high {
-            labels.push("fix's jump to {x64_hex(fixed.address)}")
+            labels.push("fix's jump to {decoder.x64_hex(fixed.address)}")
         }
     }
     labels.join(", ")
@@ -953,19 +872,26 @@ native_gdb_word: fn(command: String) -[]> String? {
     trimmed: command.trim()
     word: trimmed.before(" ")
     operand: if trimmed.contains(" ") { trimmed.after(" ").trim() } else { "" }
-    if word.copy() == "info" {
-        return if operand == {
-            "registers" | "reg" | "r" -> Val("registers")
-            "all-registers" -> Val("registers --all")
-            "breakpoints" | "break" | "b" | "watchpoints" -> Val("breaks")
-            "threads" -> Val("tasks")
-            "locals" | "args" -> Val("locals")
-            "frame" -> Val("frame")
-            "sharedlibrary" | "files" -> Val("segments")
-            else -> None
+    if word == {
+        "info" -> {
+            return if operand == {
+                "registers" | "reg" | "r" -> Val("registers")
+                "all-registers" -> Val("registers --all")
+                "breakpoints" | "break" | "b" | "watchpoints" -> Val("breaks")
+                "threads" -> Val("tasks")
+                "locals" | "args" -> Val("locals")
+                "frame" -> Val("frame")
+                "sharedlibrary" | "files" -> Val("segments")
+                else -> None
+            }
         }
+        // gdb's bare `thread` shows the thread it stopped in: `tasks` marks it.
+        "thread" -> {
+            if operand == "" { return Val("tasks") }
+        }
+        "dprintf" -> return Val("log FILE:LINE \"TEXT {{EXPR}}\"")
+        else -> {}
     }
-    if word.copy() == "dprintf" { return Val("log FILE:LINE \"TEXT {{EXPR}}\"") }
     if word.copy() == "x" || word.starts_with("x/") {
         if operand == "" { return Val("memory WHERE [COUNT] [as TYPE]") }
         format: if word.starts_with("x/") { word.copy().slice(2, word.len()) } else { "" }
@@ -985,8 +911,11 @@ native_gdb_word: fn(command: String) -[]> String? {
                 else -> { letter = text }
             }
         }
-        if letter == "i" { return Val("disassemble") }
-        if letter == "s" { return Val("print or memory {operand}") }
+        if letter == {
+            "i" -> return Val("disassemble")
+            "s" -> return Val("print or memory {operand}")
+            else -> {}
+        }
         size: if {
             unit == "b" || letter == "c" -> 1
             unit == "h" -> 2
@@ -1010,30 +939,24 @@ native_gdb_word: fn(command: String) -[]> String? {
     None
 }
 
-// The console's answer to the gdb command `command`, refused: its Jet word.
-native_gdb_answer: fn(command: String) -[]> String? {
-    jet: native_gdb_word(command) ?? return None
-    Val("`{command.trim()}` is gdb's; Jet's word is `{jet}`\n")
-}
-
 #Test("memory reads WHERE, then COUNT, then `as TYPE`") {
-    plain: native_memory_ask("items 24")
+    plain: shared.native_memory_ask("items 24")
     assert_eq(plain.place, "items")
     assert_eq(plain.count, 24)
     assert_eq(plain.size, 1)
-    typed: native_memory_ask("$r12 3 as Int")
+    typed: shared.native_memory_ask("$r12 3 as Int")
     assert_eq(typed.place, "$r12")
     assert_eq(typed.count, 3)
     assert_eq(typed.type_name, "Int")
     assert_eq(typed.size, 8)
-    spaced: native_memory_ask("xs[i + 1] as F32")
+    spaced: shared.native_memory_ask("xs[i + 1] as F32")
     assert_eq(spaced.place, "xs[i + 1]")
     assert_eq(spaced.count, -1)
     assert_eq(spaced.size, 4)
-    assert_eq(native_memory_ask("items 0").refusal, "`0` is no count: COUNT is a positive number of values, as `memory items 16`")
-    assert_eq(native_memory_ask("items as Text").refusal, "`Text` is not a number type; memory reads as {NATIVE_MEMORY_TYPES}")
-    assert_eq(native_memory_ask("").refusal, NATIVE_MEMORY_SHAPE)
-    assert_eq(native_memory_ask("items 2 3").refusal, NATIVE_MEMORY_SHAPE)
+    assert_eq(shared.native_memory_ask("items 0").refusal, "`0` is no count: COUNT is a positive number of values, as `memory items 16`")
+    assert_eq(shared.native_memory_ask("items as Text").refusal, "`Text` is not a number type; memory reads as {NATIVE_MEMORY_TYPES}")
+    assert_eq(shared.native_memory_ask("").refusal, NATIVE_MEMORY_SHAPE)
+    assert_eq(shared.native_memory_ask("items 2 3").refusal, NATIVE_MEMORY_SHAPE)
 }
 
 #Test("a WHERE ends in an offset of bytes, which an index's sign is not") {
@@ -1082,6 +1005,7 @@ native_gdb_answer: fn(command: String) -[]> String? {
     assert_eq(native_gdb_word("info all-registers"), String?{Val("registers --all")})
     assert_eq(native_gdb_word("info breakpoints"), String?{Val("breaks")})
     assert_eq(native_gdb_word("info threads"), String?{Val("tasks")})
+    assert_eq(native_gdb_word("thread"), String?{Val("tasks")})
     assert_eq(native_gdb_word("x/16xb $rsp"), String?{Val("memory $rsp 16")})
     assert_eq(native_gdb_word("x/3dg $r12"), String?{Val("memory $r12 3 as Int")})
     assert_eq(native_gdb_word("x/2fg $rsp"), String?{Val("memory $rsp 2 as Float")})
@@ -1089,5 +1013,100 @@ native_gdb_answer: fn(command: String) -[]> String? {
     assert_eq(native_gdb_word("x/4i $rip"), String?{Val("disassemble")})
     assert_eq(native_gdb_word("dprintf main.jet:4,\"%d\\n\",x"), String?{Val("log FILE:LINE \"TEXT {{EXPR}}\"")})
     assert_eq(native_gdb_word("frobnicate"), String?{None})
-    assert_eq(native_gdb_answer("info registers"), String?{Val("`info registers` is gdb's; Jet's word is `registers`\n")})
+    assert_eq(shared.native_gdb_answer("info registers"), String?{Val("`info registers` is gdb's; Jet's word is `registers`\n")})
+}
+
+shared: module {
+// `registers [--all]` at the console: one row a register (native_registers).
+native_registers_answer: fn(session: ^Session, operand: String) -> NativeAnswer Error! {
+    if operand != "" && operand != "--all" {
+        return Ok(NativeAnswer{text: "`registers` takes `--all` or nothing, as `registers --all`\n", refused: true})
+    }
+    rows: native_registers(^session, all: operand == "--all") !! return Err(err)
+    if rows.len() == 0 { return Ok(NativeAnswer{text: "No frame to read registers in\n"}) }
+    ^text: ""
+    loop row in rows { text = "{text}{native_register_text(row)}\n" }
+    Ok(NativeAnswer{text: text})
+}
+
+// The operand of `memory`: WHERE, then COUNT, then `as TYPE`. WHERE may
+// hold spaces inside an index (`xs[i + 1]`).
+native_memory_ask: fn(operand: String) -> NativeMemoryAsk {
+    ^words: [String]{}
+    loop part in operand.split(" ") {
+        if part != "" { words.push("{part}") }
+    }
+    ^type_name: "U8"
+    typed: words.len() >= 2 && words[words.len() - 2] == "as"
+    if typed {
+        type_name = words[words.len() - 1].copy()
+        ^_: words.pop()
+        ^_: words.pop()
+    }
+    size: native_memory_type_size(type_name)
+    if size == 0 {
+        return native_memory_refused("`{type_name}` is not a number type; memory reads as {NATIVE_MEMORY_TYPES}")
+    }
+    if words.len() == 0 { return native_memory_refused(NATIVE_MEMORY_SHAPE) }
+    ^place: words[0].copy()
+    ^next_word: 1
+    loop place.contains("[") && !place.contains("]") && next_word < words.len() {
+        place = "{place} {words[next_word]}"
+        next_word += 1
+    }
+    ^count: -1
+    if next_word < words.len() {
+        // Text that is no number reads as 0 and gets the refusal below.
+        count = Int.parse(words[next_word]) !! 0
+        if count <= 0 {
+            return native_memory_refused("`{words[next_word]}` is no count: COUNT is a positive number of values, as `memory {place} 16`")
+        }
+        next_word += 1
+    }
+    if next_word < words.len() { return native_memory_refused(NATIVE_MEMORY_SHAPE) }
+    NativeMemoryAsk{place: place, count: count, type_name: type_name, size: size, typed: typed}
+}
+
+// The place WHERE of `ask` names (native_memory_name): in a live program
+// as a watch's (NativeSession.watch_path), in a dump as a dump's
+// (native_memory_dump_path). A WHERE that names no local names no place.
+native_memory_path: fn(session: ^Session, ask: NativeMemoryAsk) -> WatchPath {
+    if session.dump != None { return native_memory_dump_path(ask) }
+    name: native_memory_name(ask)
+    if name == "" { return watch_path_refusal("") }
+    session.watch_path(name)
+}
+
+// The place WHERE of `ask` names in a dump, which evaluates nothing
+// (native_dump_watch_path).
+native_memory_dump_path: fn(ask: NativeMemoryAsk) -> WatchPath {
+    name: native_memory_name(ask)
+    if name == "" { return watch_path_refusal("") }
+    dump_watch_path(name)
+}
+
+// `memory WHERE [COUNT] [as TYPE]` at the console: a heading naming what
+// WHERE is, then rows of 16 bytes (hex, then text) or, `as` a number type,
+// rows of NATIVE_MEMORY_ROW_VALUES values. `??` is a byte no mapping
+// holds, `##` one a dump redacted; the debugger's own bytes show as
+// `[debugger]`. Each row names the locals and List items that start in it.
+// An answer stops at a section's end, and at NATIVE_MEMORY_SHOWN bytes,
+// and says where.
+native_memory_answer: fn(session: ^Session, ask: NativeMemoryAsk, path: WatchPath) -> NativeAnswer Error! {
+    read: native_memory_read(^session, ask, path) !! return Err(err)
+    if read.aim.answer != "" {
+        return Ok(NativeAnswer{text: read.aim.answer.copy(), refused: read.aim.refused})
+    }
+    heading: "{decoder.x64_hex(read.aim.address)}  {read.aim.heading}\n"
+    view: read.view ?? return Ok(NativeAnswer{text: "{heading}{read.after}"})
+    rows: if ask.typed { native_memory_value_rows(session, view, ask.type_name, ask.size) } else { native_memory_byte_rows(^session, view) }
+    redacted: if session.dump != None { "the dump was written redacted: ## marks a #Secret local's bytes, and its zeroed copies read 00\n" } else { "" }
+    Ok(NativeAnswer{text: "{heading}{rows}{read.after}{redacted}"})
+}
+
+// The console's answer to the gdb command `command`, refused: its Jet word.
+native_gdb_answer: fn(command: String) -[]> String? {
+    jet: native_gdb_word(command) ?? return None
+    Val("`{command.trim()}` is gdb's; Jet's word is `{jet}`\n")
+}
 }

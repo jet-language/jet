@@ -3,21 +3,16 @@
 // loader and checker over the tree's Core. A queued function that is no
 // `#Job` is refused by the rule those methods are heard by.
 use {
-    jet_driver.[
-        JetDriverAuthorizedSourceFile,
-        JetDriverAuthorizedSourceRoot,
-        JetDriverAuthorizedSourceSnapshot,
-        JetDriverCompileMode,
-        JetDriverLoweringInputsResult,
-        jet_driver_has_errors,
-        jet_driver_lowering_inputs,
-        jet_driver_runtime_interface_sources,
-    ]
-    jet_cli.[jet_cli_builtin_core_rows, jet_cli_driver_request]
-    jet_sema.[SchemaSnapshots]
+    shared4: jet_driver.shared4
+    shared5: jet_cli.shared5
+    shared3: jet_sema.shared3
+}
+use {
+    pipeline: jet_driver.pipeline
+    runtime_interface: jet_driver.runtime_interface
 }
 
-JOB_QUEUE_ROLES_SOURCE: `package: {
+QUEUE_ROLES_SOURCE: `package: {
     name: "job_queue_roles"
     authority: { allow: [DB, Env, FS, IO, Rand, Time] }
 }
@@ -37,40 +32,39 @@ run: fn() {
 }
 `
 
-job_queue_roles_front: fn(source: String) -> JetDriverLoweringInputsResult Err! {
-    snapshot: JetDriverAuthorizedSourceSnapshot{
-        roots: [JetDriverAuthorizedSourceRoot]{
-            JetDriverAuthorizedSourceRoot{
+queue_roles_front: fn(source: String) -> pipeline.LoweringInputsResult Err! {
+    snapshot: shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{
+            shared4.AuthorizedSourceRoot{
                 canonical_path: "/job-queue-roles",
                 identity: "job-queue-roles-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/job-queue-roles/main.jet", relative_path: "main.jet", identity: "job-queue-roles-file", source: source.copy()}},
-                foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
+                files: [shared4.AuthorizedSourceFile]{shared4.AuthorizedSourceFile{path: "/job-queue-roles/main.jet", relative_path: "main.jet", identity: "job-queue-roles-file", source: source.copy()}},
             },
         },
         entry_root_identity: "job-queue-roles-root",
         entry_path: "/job-queue-roles/main.jet",
     }
-    ^core_rows: jet_cli_builtin_core_rows()
-    core_rows.extend(jet_driver_runtime_interface_sources())
-    ^request: jet_cli_driver_request(snapshot, core_rows, Val(1), JetDriverCompileMode.Program)
-    request.schema_snapshots = Val(SchemaSnapshots{})
-    jet_driver_lowering_inputs(request, None)!
+    ^core_rows: shared5.builtin_core_rows()
+    core_rows.extend(runtime_interface.sources2())
+    ^request: shared5.driver_request(snapshot, core_rows, Val(1), shared4.CompileMode.Program)
+    request.schema_snapshots = Val(shared3.Snapshots{})
+    pipeline.lowering_inputs(request, None)!
 }
 
-job_queue_roles_findings: fn(front: JetDriverLoweringInputsResult) -> [String] {
+queue_roles_findings: fn(front: pipeline.LoweringInputsResult) -> [String] {
     [loop diagnostic in front.compile.diagnostics { "{diagnostic.code} {diagnostic.what}" }]
 }
 
 #Test("enqueue and delay run their Core role functions") {
-    front: job_queue_roles_front(JOB_QUEUE_ROLES_SOURCE)!
-    assert(front.compile.complete && front.compile.internal_problem == None && !jet_driver_has_errors(front.compile.diagnostics), "{front.compile.internal_problem:Debug} {job_queue_roles_findings(front)}")
+    front: queue_roles_front(QUEUE_ROLES_SOURCE)!
+    assert(front.compile.complete && front.compile.internal_problem == None && !shared4.has_errors2(front.compile.diagnostics), "{front.compile.internal_problem:Debug} {queue_roles_findings(front)}")
     assert(front.inputs != None, "the checked program reaches lowering")
 }
 
 #Test("a queued function that is no job keeps its queue checker finding") {
-    source: JOB_QUEUE_ROLES_SOURCE.replace("queue.delay(process,", "queue.delay(plain,")
-    front: job_queue_roles_front(source)!
-    findings: job_queue_roles_findings(front)
+    source: QUEUE_ROLES_SOURCE.replace("queue.delay(process,", "queue.delay(plain,")
+    front: queue_roles_front(source)!
+    findings: queue_roles_findings(front)
     assert(findings.any(fn(row) { row.starts_with("E0112 `JobQueue.delay` expects a checked `#Job` function") }), "{findings}")
 }

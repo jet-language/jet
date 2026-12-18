@@ -7,8 +7,12 @@
 // Values are rendered as compact JSON by core.encoding.json (`to_string`),
 // which keeps object insertion order like the reference renderer.
 use {
-    jet_pkg_model.[pkg_json_render, pkg_sha256_hex]
-    jetpack_nix_eval.[nixeval_key_ordered]
+    json_tree: jet_pkg_model.json_tree
+    text: jetpack_nix_eval.text
+}
+use {
+    digest: jet_pkg_model.digest
+    nix_error
 }
 
 NIX_FALLBACK_IMPORT_SCHEMA: "jetpack.nix-fallback.v1"
@@ -59,14 +63,14 @@ NixFallbackProjection: enum {
     }
 
     // The one field of `keys` that holds this projection.
-    select: fn(self, keys: [String]) -> String NixError! {
+    select: fn(self, keys: [String]) -> String nix_error.NixError! {
         ^found: ""
         loop field in self.fields() {
             if !keys.contains(field) { skip }
-            if found != "" { return Err(NixError.FallbackFieldConflict(self.label())) }
+            if found != "" { return Err(nix_error.NixError.FallbackFieldConflict(self.label())) }
             found = field
         }
-        if found == "" { return Err(NixError.FallbackFieldMissing(self.label())) }
+        if found == "" { return Err(nix_error.NixError.FallbackFieldMissing(self.label())) }
         Ok(found)
     }
 }
@@ -121,8 +125,8 @@ NixFallbackCanonical: struct {
         ^facts: [String:String]{}
         facts["nix.fallback.schema"] = NIX_FALLBACK_IMPORT_SCHEMA
         facts["nix.fallback.document"] = self.document.copy()
-        facts["nix.fallback.document.sha256"] = pkg_sha256_hex(self.document.bytes())
-        facts["nix.fallback.proof.sha256"] = pkg_sha256_hex(self.proof.bytes())
+        facts["nix.fallback.document.sha256"] = digest.pkg_sha256_hex(self.document.bytes())
+        facts["nix.fallback.proof.sha256"] = digest.pkg_sha256_hex(self.proof.bytes())
         facts["nix.fallback.graph"] = self.graph.copy()
         facts["nix.fallback.selected_outputs"] = self.selected_outputs.copy()
         facts["nix.fallback.outputs"] = self.selected_outputs.copy()
@@ -139,7 +143,7 @@ NixFallbackCanonical: struct {
             .Val(lock) -> { facts["nix.fallback.lock"] = lock.copy() }
             .None -> {}
         }
-        NixImportedState{facts: nixeval_key_ordered(facts)}
+        NixImportedState{facts: text.nixeval_key_ordered(facts)}
     }
 }
 
@@ -150,7 +154,7 @@ NixImportedState: struct {
 
 // Import a rich fallback record. None means the record is the old pinned
 // `nix build --json` shape with no fallback projections to retain.
-nix_fallback_import_record: fn(record: Dyn) -> NixImportedState? NixError! {
+nix_fallback_import_record: fn(record: Dyn) -> NixImportedState? nix_error.NixError! {
     root: nix_fallback_object(record)!
     import: nix_fallback_import_object(root)!
     if !nix_fallback_detect(root.keys().to_list(), import.keys().to_list()) { return Ok(None) }
@@ -162,9 +166,9 @@ nix_fallback_import_record: fn(record: Dyn) -> NixImportedState? NixError! {
     losses: nix_fallback_render(import, .Losses)!
     proof: nix_fallback_render(import, .Proof)!
     // Every projection is a subtree of the record, so one check covers all.
-    if !nix_fallback_is_finite(record) { return Err(NixError.FallbackNonFinite) }
+    if !nix_fallback_is_finite(record) { return Err(nix_error.NixError.FallbackNonFinite) }
     canonical: NixFallbackCanonical{
-        document: pkg_json_render(record),
+        document: json_tree.pkg_json_render(record),
         graph: graph,
         selected_outputs: selected_outputs,
         dependencies: dependencies,
@@ -178,7 +182,7 @@ nix_fallback_import_record: fn(record: Dyn) -> NixImportedState? NixError! {
     Ok(Val(canonical.imported()))
 }
 
-nix_fallback_object: fn(value: Dyn) -> [String:Dyn] NixError! {
+nix_fallback_object: fn(value: Dyn) -> [String:Dyn] nix_error.NixError! {
     if value == {
         // The object's ordered pairs, indexed by name.
         .Object(entries) -> {
@@ -186,13 +190,13 @@ nix_fallback_object: fn(value: Dyn) -> [String:Dyn] NixError! {
             loop pair in entries { members[pair.key] = pair.value.copy() }
             Ok(members)
         }
-        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> Err(NixError.FallbackNotObject)
+        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> Err(nix_error.NixError.FallbackNotObject)
     }
 }
 
 // The import object: the `jetpackImport` or `jetpack` field of the root, or
 // the root itself.
-nix_fallback_import_object: fn(root: [String:Dyn]) -> [String:Dyn] NixError! {
+nix_fallback_import_object: fn(root: [String:Dyn]) -> [String:Dyn] nix_error.NixError! {
     if nix_fallback_import_field(root.keys().to_list()) == {
         .Val(field) -> return nix_fallback_object(root[field])!
         .None -> {}
@@ -201,14 +205,14 @@ nix_fallback_import_object: fn(root: [String:Dyn]) -> [String:Dyn] NixError! {
 }
 
 // The compact JSON of `projection`'s one field of `object`.
-nix_fallback_render: fn(object: [String:Dyn], projection: NixFallbackProjection) -> String NixError! {
+nix_fallback_render: fn(object: [String:Dyn], projection: NixFallbackProjection) -> String nix_error.NixError! {
     field: projection.select(object.keys().to_list())!
-    Ok(pkg_json_render(object[field]))
+    Ok(json_tree.pkg_json_render(object[field]))
 }
 
 nix_fallback_optional: fn(object: [String:Dyn], field: String) -> String? {
     value: object.get(field) ?? return None
-    Val(pkg_json_render(value))
+    Val(json_tree.pkg_json_render(value))
 }
 
 // Whether every number in `value` is finite (JSON has no NaN or infinity).

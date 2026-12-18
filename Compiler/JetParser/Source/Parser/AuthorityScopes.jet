@@ -4,126 +4,62 @@
 // are spelled as an effect row spells them: dotted paths, optionally with one
 // scope string, and `!` before a denial (`#FX(!FS) { … }`); sema validates
 // them against the effect vocabulary.
-use jet_foundation.[
-    CallArg,
-    Marker,
-    NamedSpan,
-    Span,
-    authority_expand_bundle,
-    effect_scope_argument_valid,
-    effect_scope_name,
-    ASTTables,
-    ExprNode,
-    StmtNode,
-    UnOp,
-    ast_expr_call,
-    ast_expr_field,
-    ast_expr_ident,
-    ast_expr_kind,
-    ast_expr_method_call,
-    ast_expr_span,
-    ast_expr_str,
-    ast_expr_unary,
-    ast_add_stmt_authority_scope,
-    ast_view_owned,
-]
+use foundation: jet_foundation.common
+use views: jet_foundation.views
 
-parser_authority_effect_path: fn(state: JetParserState, tables: ASTTables, expr: ExprNode) -> String? {
-    if ast_expr_kind(tables, expr) == {
+authority_effect_path: fn(state: shared.State, tables: foundation.ASTTables, expr: foundation.ExprNode) -> String? {
+    if foundation.ast_expr_kind(tables, expr) == {
         .Ident -> {
-            ident_view: ast_expr_ident(tables, expr)
-            Val(parser_name_text(state, ident_view.name))
+            ident_view: foundation.ast_expr_ident(tables, expr)
+            Val(shared.name_text2(state, ident_view.name))
         }
         .Field -> {
-            field_view: ast_expr_field(tables, expr)
+            field_view: foundation.ast_expr_field(tables, expr)
             base: field_view.base
             member: field_view.member
-            prefix: parser_authority_effect_path(state, tables, base) ?? return None
-            Val("{prefix}.{parser_name_text(state, member)}")
+            prefix: authority_effect_path(state, tables, base) ?? return None
+            Val("{prefix}.{shared.name_text2(state, member)}")
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
-// One `#FX(…)` entry, spelled as an effect row spells it
-// (parser_expect_effect_path_name) and without an `Effect.` prefix: an
-// effect path, a path with one plain string scope (`FS.Read("data/")`,
-// `Net("api.example.com")`) or, under the `!` prefix, a bounded memory
-// denial `Mem.Alloc(above: N)` or `Mem.Stack(above: N)`. A malformed entry is
-// reported here and gives None.
-parser_authority_effect_entry: fn(state: ^JetParserState, marker: Marker, expr: ExprNode, prefix: String) -> String? {
-    if parser_authority_effect_path(state, state.ast[0], expr) == .Val(path) {
-        name: parser_authority_effect_unprefixed(path)
-        if name == "Mem.Stack" {
-            parser_add_error_code(^state, "E0119", ast_expr_span(state.ast[0], expr), "`Mem.Stack` needs a byte ceiling", "a stack denial bounds the bytes every call path may take; it has no unbounded form", "write `Mem.Stack(above: 65536)`")
-            return None
-        }
-        return Val(name)
-    }
-    if ast_expr_kind(state.ast[0], expr) == .Call {
-        call_view: ast_expr_call(state.ast[0], expr)
-        call: call_view.call
-        // A one-word call (`Net("api.example.com")`) has no `Effect.` prefix.
-        if call.type_args.len() == 0 {
-            return parser_authority_scoped_entry(^state, parser_name_text(state, call.name), call.args, ast_expr_span(state.ast[0], expr), prefix)
-        }
-    }
-    if ast_expr_kind(state.ast[0], expr) == .MethodCall {
-        method_call_view: ast_expr_method_call(state.ast[0], expr)
-        receiver: method_call_view.receiver
-        method: method_call_view.method
-        method_span: method_call_view.method_span
-        empty_type_args: method_call_view.owner_type_args.len() == 0 && method_call_view.type_args.len() == 0
-        args: ast_view_owned(method_call_view.args)
-        if empty_type_args {
-            // A method call's own span is its method name; the entry is
-            // reported over its whole written path (`Mem.Alloc`).
-            if parser_authority_effect_path(state, state.ast[0], receiver) == .Val(path) {
-                start: parser_authority_path_span(state.ast[0], receiver).start
-                return parser_authority_scoped_entry(^state, parser_authority_effect_unprefixed("{path}.{parser_name_text(state, method)}"), args, Span{start: start, end: method_span.end}, prefix)
-            }
-        }
-    }
-    parser_marker_shape_error(^state, marker)
-    None
-}
-
 // The entry `base(args)`: `base` with one plain string scope, or a bounded
 // memory denial when `base` is `Mem.Alloc` or `Mem.Stack`. A bad scope is
 // reported at its argument, as the row parser reports it.
-parser_authority_scoped_entry: fn(state: ^JetParserState, base: String, args: [CallArg], span: Span, prefix: String) -> String? {
-    if parser_memory_bounded(base) {
-        return parser_authority_memory_denial(^state, base, args, span, prefix)
+authority_scoped_entry: fn(state: ^shared.State, base: String, args: [foundation.CallArg], span: foundation.Span, prefix: String) -> String? {
+    if shared.memory_bounded2(base) {
+        return authority_memory_denial(^state, base, args, span, prefix)
     }
     ^scope: ""
     ^plain: false
     ^scope_span: span
-    if args.len() == 1 { scope_span = ast_expr_span(state.ast[0], args[0].expr) }
+    if args.len() == 1 { scope_span = foundation.ast_expr_span(state.ast[0], args[0].expr) }
     if args.len() == 1 && args[0].label == None && !args[0].spread {
-        if ast_expr_kind(state.ast[0], args[0].expr) == .Str {
-            str_view: ast_expr_str(state.ast[0], args[0].expr)
+        if foundation.ast_expr_kind(state.ast[0], args[0].expr) == .Str {
+            str_view: foundation.ast_expr_str(state.ast[0], args[0].expr)
             parts: str_view.parts
             plain = true
             loop part in parts {
                 if part == {
-                    .Lit(text) -> scope = "{scope}{parser_name_text(state, text)}"
+                    .Lit(text) -> scope = "{scope}{shared.name_text2(state, text)}"
                     .Interp(_, _) | .Byte(_) -> plain = false
                 }
             }
         }
     }
     if !plain {
-        parser_add_error_code(^state, "E0119", scope_span, "`{base}(…)` takes one plain string scope", "an effect argument names a folder, a host or a device as fixed text", "write `{base}(\"templates/\")`")
+        shared.add_error_code(^state, "E0119", scope_span, "`{base}(…)` takes one plain string scope", "an effect argument names a folder, a host or a device as fixed text", "write `{base}(\"templates/\")`")
         return None
     }
-    if !effect_scope_argument_valid(scope) {
-        parser_add_error_code(^state, "E0119", scope_span, "`{base}(…)` needs a non-empty scope without quotes or backslashes", "a scope is a folder, a host or a device name", "write `{base}(\"templates/\")`")
+    if !foundation.argument_valid(scope) {
+        shared.add_error_code(^state, "E0119", scope_span, "`{base}(…)` needs a non-empty scope without quotes or backslashes", "a scope is a folder, a host or a device name", "write `{base}(\"templates/\")`")
         return None
     }
-    Val(effect_scope_name(base, scope))
+    Val(foundation.name2(base, scope))
 }
 
-parser_authority_effect_unprefixed: fn(path: ^^String) -> String {
+authority_effect_unprefixed: fn(path: ^^String) -> String {
     if path.starts_with("Effect.") { return path.slice(7, path.len()) }
     path
 }
@@ -131,20 +67,20 @@ parser_authority_effect_unprefixed: fn(path: ^^String) -> String {
 // `Mem.Alloc(above: N)` or `Mem.Stack(above: N)`, a bounded memory denial, as
 // the row parser reads it: one `above:` argument, a positive integer byte
 // ceiling, and only under the `!` prefix.
-parser_authority_memory_denial: fn(state: ^JetParserState, base: String, args: [CallArg], span: Span, prefix: String) -> String? {
-    labeled: if args.len() == 1 && !args[0].spread && args[0].label == .Val(label) { parser_name_is(state, label.name, "above") } else { false }
+authority_memory_denial: fn(state: ^shared.State, base: String, args: [foundation.CallArg], span: foundation.Span, prefix: String) -> String? {
+    labeled: if args.len() == 1 && !args[0].spread && args[0].label == .Val(label) { shared.name_is(state, label.name, "above") } else { false }
     if !labeled {
-        parser_add_error_code(^state, "E0119", span, "`{base}(…)` takes one argument, `above: Bytes`", "the bounded memory denial has one closed argument: `above: Bytes`", "write `{base}(above: 65536)`")
+        shared.add_error_code(^state, "E0119", span, "`{base}(…)` takes one argument, `above: Bytes`", "the bounded memory denial has one closed argument: `above: Bytes`", "write `{base}(above: 65536)`")
         return None
     }
-    bytes: parser_int_literal(state.ast[0], args[0].expr) ?? 0
+    bytes: shared.int_literal(state.ast[0], args[0].expr) ?? 0
     if bytes <= 0 {
-        parser_add_error_code(^state, "E0119", span, "`{base}(above: …)` needs a positive integer byte ceiling", "the bounded denial is checked at compile time and accepts a positive byte count", "write a positive byte count, such as `{base}(above: 65536)`")
+        shared.add_error_code(^state, "E0119", span, "`{base}(above: …)` needs a positive integer byte ceiling", "the bounded denial is checked at compile time and accepts a positive byte count", "write a positive byte count, such as `{base}(above: 65536)`")
         return None
     }
     name: "{base}(above: {bytes})"
     if prefix != "!" {
-        parser_add_error_code(^state, "E0119", span, "`{name}` is only valid as a memory denial", "the `above: Bytes` argument parameterizes a prohibition, not a positive effect bound", "write `!{name}`")
+        shared.add_error_code(^state, "E0119", span, "`{name}` is only valid as a memory denial", "the `above: Bytes` argument parameterizes a prohibition, not a positive effect bound", "write `!{name}`")
         return None
     }
     Val(name)
@@ -153,41 +89,87 @@ parser_authority_memory_denial: fn(state: ^JetParserState, base: String, args: [
 // The whole written path `Log.Audit`; a field's own span is its member. A
 // bound authority (`#FX(authority: Log.Audit)`) is reported over this path,
 // a bare capability over its leaf.
-parser_authority_path_span: fn(tables: ASTTables, expr: ExprNode) -> Span {
-    if ast_expr_kind(tables, expr) == .Field {
-        field_view: ast_expr_field(tables, expr)
+authority_path_span: fn(tables: foundation.ASTTables, expr: foundation.ExprNode) -> foundation.Span {
+    if foundation.ast_expr_kind(tables, expr) == .Field {
+        field_view: foundation.ast_expr_field(tables, expr)
         base: field_view.base
         span: field_view.span
-        return Span{start: parser_authority_path_span(tables, base).start, end: span.end}
+        return foundation.Span{start: authority_path_span(tables, base).start, end: span.end}
     }
-    ast_expr_span(tables, expr)
+    foundation.ast_expr_span(tables, expr)
+}
+
+shared: module {
+// One `#FX(…)` entry, spelled as an effect row spells it
+// (parser_expect_effect_path_name) and without an `Effect.` prefix: an
+// effect path, a path with one plain string scope (`FS.Read("data/")`,
+// `Net("api.example.com")`) or, under the `!` prefix, a bounded memory
+// denial `Mem.Alloc(above: N)` or `Mem.Stack(above: N)`. A malformed entry is
+// reported here and gives None.
+authority_effect_entry: fn(state: ^State, marker: foundation.Marker, expr: foundation.ExprNode, prefix: String) -> String? {
+    if authority_effect_path(state, state.ast[0], expr) == .Val(path) {
+        name: authority_effect_unprefixed(path)
+        if name == "Mem.Stack" {
+            add_error_code(^state, "E0119", foundation.ast_expr_span(state.ast[0], expr), "`Mem.Stack` needs a byte ceiling", "a stack denial bounds the bytes every call path may take; it has no unbounded form", "write `Mem.Stack(above: 65536)`")
+            return None
+        }
+        return Val(name)
+    }
+    if foundation.ast_expr_kind(state.ast[0], expr) == .Call {
+        call_view: foundation.ast_expr_call(state.ast[0], expr)
+        call: call_view.call
+        // A one-word call (`Net("api.example.com")`) has no `Effect.` prefix.
+        if call.type_args.len() == 0 {
+            return authority_scoped_entry(^state, name_text2(state, call.name), call.args, foundation.ast_expr_span(state.ast[0], expr), prefix)
+        }
+    }
+    if foundation.ast_expr_kind(state.ast[0], expr) == .MethodCall {
+        method_call_view: foundation.ast_expr_method_call(state.ast[0], expr)
+        receiver: method_call_view.receiver
+        method: method_call_view.method
+        method_span: method_call_view.method_span
+        empty_type_args: method_call_view.owner_type_args.len() == 0 && method_call_view.type_args.len() == 0
+        args: foundation.ast_view_owned(method_call_view.args)
+        if empty_type_args {
+            // A method call's own span is its method name; the entry is
+            // reported over its whole written path (`Mem.Alloc`).
+            if authority_effect_path(state, state.ast[0], receiver) == .Val(path) {
+                start: authority_path_span(state.ast[0], receiver).start
+                return authority_scoped_entry(^state, authority_effect_unprefixed("{path}.{name_text2(state, method)}"), args, foundation.Span{start: start, end: method_span.end}, prefix)
+            }
+        }
+    }
+    marker_shape_error(^state, marker)
+    None
 }
 
 // A bundle (`Ambient`) in the head stands for its members, each over its span.
 // A `!` entry is a denial: the block and every callee it reaches must not use
-// that effect. Memory is proven per function from its signature row, not per
-// block, so a memory denial is written on a function's row instead.
-parser_authority_scope_stmt: fn(state: ^JetParserState, marker: Marker, args: [CallArg], body: [StmtNode], span: Span) -> StmtNode? {
-    ^caps: [NamedSpan]{}
+// that effect. `!Mem.Alloc`, `!Mem.Rc` and `!Mem.Alloc(above: N)` are proved
+// for one execution of the block by the static memory solver; stack frames
+// belong to functions, so `!Mem.Stack` stays on function rows.
+authority_scope_stmt: fn(state: ^State, marker: foundation.Marker, args: [foundation.CallArg], body: [foundation.StmtNode], span: foundation.Span) -> foundation.StmtNode? {
+    ^caps: [foundation.NamedSpan]{}
     loop argument in args {
-        denied: ast_expr_kind(state.ast[0], argument.expr) == .Unary && ast_expr_unary(state.ast[0], argument.expr).op == UnOp.Not
+        denied: foundation.ast_expr_kind(state.ast[0], argument.expr) == .Unary && foundation.ast_expr_unary(state.ast[0], argument.expr).op == foundation.UnOp.Not
         prefix: if denied { "!" } else { "" }
-        entry: if denied { ast_expr_unary(state.ast[0], argument.expr).operand } else { argument.expr }
-        name: parser_authority_effect_entry(^state, marker, entry, prefix) ?? return None
-        cap_span: if argument.label == None { ast_expr_span(state.ast[0], argument.expr) } else { parser_authority_path_span(state.ast[0], argument.expr) }
-        loop expanded in authority_expand_bundle("{prefix}{name}") {
-            if expanded.starts_with("!Mem.") {
-                parser_add_error_code(^state, "E0119", cap_span, "a `#FX` block can't deny `{expanded.slice(1, expanded.len())}`", "memory use is proven per function from its signature row, not per block", "write `-[{expanded}]>` on a function that does this work, and call it from the block")
+        entry: if denied { foundation.ast_expr_unary(state.ast[0], argument.expr).operand } else { argument.expr }
+        name: authority_effect_entry(^state, marker, entry, prefix) ?? return None
+        cap_span: if argument.label == None { foundation.ast_expr_span(state.ast[0], argument.expr) } else { authority_path_span(state.ast[0], argument.expr) }
+        loop expanded in foundation.expand_bundle("{prefix}{name}") {
+            if expanded == "!Mem.Stack" || expanded.starts_with("!Mem.Stack(") {
+                add_error_code(^state, "E0119", cap_span, "a `#FX` block can't deny `{expanded.slice(1, expanded.len())}`", "stack frames belong to enclosing functions, not to individual blocks", "write `-[{expanded}]>` on a function that does this work, and call it from the block")
                 return None
             }
-            caps.push(NamedSpan{name: parser_intern(^state, expanded), span: cap_span})
+            caps.push(foundation.NamedSpan{name: intern(^state, expanded), span: cap_span})
         }
     }
-    ^binding: NamedSpan?{None}
-    ^caps_span: Span{start: marker.name_span.end, end: marker.span.end}
+    ^binding: foundation.NamedSpan?{None}
+    ^caps_span: foundation.Span{start: marker.name_span.end, end: marker.span.end}
     if args.len() > 0 && args[0].label == .Val(label) {
-        binding = Val(NamedSpan{name: label.name, span: label.span})
-        if caps.len() > 0 { caps_span = Span{start: caps[0].span.start, end: marker.span.end} }
+        binding = Val(foundation.NamedSpan{name: label.name, span: label.span})
+        if caps.len() > 0 { caps_span = foundation.Span{start: caps[0].span.start, end: marker.span.end} }
     }
-    Val(ast_add_stmt_authority_scope(^state.ast[0], caps, caps_span, binding, [loop stmt in body { StmtNode{id: stmt.id} }], span))
+    Val(views.ast_add_stmt_authority_scope(^state.ast[0], caps, caps_span, binding, [loop stmt in body { foundation.StmtNode{id: stmt.id} }], span))
+}
 }

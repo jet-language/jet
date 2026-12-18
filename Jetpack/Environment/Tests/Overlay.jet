@@ -1,9 +1,16 @@
 // Overlay claims: semantic lock records, confined patch application,
 // staging/rollback and override drafting.
 use {
-    jet_pkg_model.[pkg_parse_workspace_policy]
+    overlay_parse: jet_pkg_model.overlay_parse
     files: core.files
     sys: core.sys
+}
+use {
+    lock_record: jetpack_trust.lock_record
+    overlay_lock_records
+    overlay_patch
+    overlay_patch.[env_apply_overlay_patches, env_overlay_commit_staged]
+    overlay_policy: jet_pkg_model.overlay_policy
 }
 
 env_overlay_test_root: fn(label: String) -[FS]> String {
@@ -11,10 +18,10 @@ env_overlay_test_root: fn(label: String) -[FS]> String {
 }
 
 // Stage one patch against a held source root and commit it.
-env_overlay_test_apply: fn(source_root: String, patch_text: String) -[FS, Env, Rand]> [PatchApplication] OverlayError! {
-    source: OverlayAuthority.open(source_root, "source root")!
-    ^stage: OverlayStage.new()
-    applications: env_overlay_apply_unified_patch_staged(source, patch_text, ^stage)!
+env_overlay_test_apply: fn(source_root: String, patch_text: String) -[FS, Env, Rand]> [overlay_policy.PatchApplication] overlay_policy.OverlayError! {
+    source: overlay_patch.OverlayAuthority.open(source_root, "source root")!
+    ^stage: overlay_patch.OverlayStage.new()
+    applications: overlay_patch.env_overlay_apply_unified_patch_staged(source, patch_text, ^stage)!
     env_overlay_commit_staged(source, stage, fn(path: String) -[FS]> {})!
     Ok(applications)
 }
@@ -23,9 +30,9 @@ env_overlay_test_apply: fn(source_root: String, patch_text: String) -[FS, Env, R
     root: env_overlay_test_root("one-owner")
     env_overlay_test_write(files.join(root, "root.txt"), "one\n")
     env_overlay_test_write(files.join(root, "child/file.txt"), "two\n")
-    authority: OverlayAuthority.open(root, "source root") !! panic("hold root")
-    ^stage: OverlayStage.new()
-    env_overlay_apply_unified_patch_staged(authority, "--- a/root.txt\n+++ b/root.txt\n@@ -1 +1 @@\n-one\n+ONE\n--- a/child/file.txt\n+++ b/child/file.txt\n@@ -1 +1 @@\n-two\n+TWO\n", ^stage) !! panic("stage")
+    authority: overlay_patch.OverlayAuthority.open(root, "source root") !! panic("hold root")
+    ^stage: overlay_patch.OverlayStage.new()
+    overlay_patch.env_overlay_apply_unified_patch_staged(authority, "--- a/root.txt\n+++ b/root.txt\n@@ -1 +1 @@\n-one\n+ONE\n--- a/child/file.txt\n+++ b/child/file.txt\n@@ -1 +1 @@\n-two\n+TWO\n", ^stage) !! panic("stage")
     assert(stage.entries["root.txt"].parent.handle == None)
     assert(stage.entries["child/file.txt"].parent.handle == .Val(_))
     env_overlay_commit_staged(authority, stage, fn(path: String) -[FS]> {}) !! panic("commit")
@@ -35,7 +42,7 @@ env_overlay_test_apply: fn(source_root: String, patch_text: String) -[FS, Env, R
     files.remove_all(root).drop("test cleanup")
 }
 
-env_overlay_test_error: fn(result: [PatchApplication] OverlayError!) -> String {
+env_overlay_test_error: fn(result: [overlay_policy.PatchApplication] overlay_policy.OverlayError!) -> String {
     if result == {
         .Ok(_) -> panic("the patch must fail")
         .Err(error) -> error.message()
@@ -50,11 +57,11 @@ env_overlay_test_write: fn(path: String, text: String) -[FS]> {
 }
 
 #Test("overlay semantic records capture the policy reason") {
-    policy: pkg_parse_workspace_policy("workspace: module {{\n    overlay beta {{\n        provider: Provider.nixpkgs(channel: \"unstable\")\n        package(\"foo\").version: \"1.2.3\"\n    }}\n}}") !! panic("parse the overlay policy")
-    records: env_overlay_semantic_records(policy, "app", "x86_64-linux") !! panic("records")
+    policy: overlay_parse.pkg_parse_workspace_policy("workspace: module {{\n    overlay beta {{\n        provider: Provider.nixpkgs(channel: \"unstable\")\n        package(\"foo\").version: \"1.2.3\"\n    }}\n}}") !! panic("parse the overlay policy")
+    records: overlay_lock_records.env_overlay_semantic_records(policy, "app", "x86_64-linux") !! panic("records")
     assert_eq(records.len(), 1)
     record: records[0]
-    assert(record.identity.kind == LockRecordKind.PackageOverlay)
+    assert(record.identity.kind == lock_record.Kind.PackageOverlay)
     assert_eq(record.identity.key, "beta:foo")
     assert_eq(record.rationales[0].provider, "nixpkgs")
     assert_eq(record.rationales[0].channel_input, "unstable")
@@ -150,7 +157,7 @@ env_overlay_test_write: fn(path: String, text: String) -[FS]> {
     files.create_dir_all(files.join(workspace, "patches")) !! panic("patches dir")
     files.hard_link(files.join(outside, "change.patch"), files.join(workspace, "patches/change.patch")) !! panic("hard link")
     env_overlay_test_write(files.join(source, "file.txt"), "one\n")
-    ^package: PackageOverride.new("pkg")
+    ^package: overlay_policy.PackageOverride.new("pkg")
     package.patches = [String]{"patches/change.patch"}
     if env_apply_overlay_patches(workspace, source, package) == {
         .Ok(_) -> { panic("a hard-linked patch must be refused") }
@@ -191,7 +198,7 @@ env_overlay_test_write: fn(path: String, text: String) -[FS]> {
     env_overlay_test_write(files.join(outside, "sentinel"), "keep")
     env_overlay_test_write(files.join(workspace, "patches/change.patch"), patch)
     env_overlay_test_write(files.join(source, "file.txt"), "one\n")
-    workspace_authority: OverlayAuthority.open(workspace, "workspace root") !! panic("hold the workspace")
+    workspace_authority: overlay_patch.OverlayAuthority.open(workspace, "workspace root") !! panic("hold the workspace")
     patch_parent: workspace_authority.resolver.checked_directory("patches") !! panic("hold patches")
     ^patch_file: workspace_authority.resolver.directory_handle(patch_parent).open("change.patch") !! panic("open the patch")
     files.rename(files.join(workspace, "patches"), moved) !! panic("move patches")
@@ -220,9 +227,9 @@ env_overlay_test_write: fn(path: String, text: String) -[FS]> {
     outside: files.join(root, "outside")
     env_overlay_test_write(files.join(outside, "sentinel"), "keep\n")
     env_overlay_test_write(files.join(source, "tree/file.txt"), "one\n")
-    authority: OverlayAuthority.open(source, "source root") !! panic("hold the source")
-    ^stage: OverlayStage.new()
-    env_overlay_apply_unified_patch_staged(authority, "--- a/tree/file.txt\n+++ b/tree/file.txt\n@@ -1 +1 @@\n-one\n+ONE\n", ^stage) !! panic("stage")
+    authority: overlay_patch.OverlayAuthority.open(source, "source root") !! panic("hold the source")
+    ^stage: overlay_patch.OverlayStage.new()
+    overlay_patch.env_overlay_apply_unified_patch_staged(authority, "--- a/tree/file.txt\n+++ b/tree/file.txt\n@@ -1 +1 @@\n-one\n+ONE\n", ^stage) !! panic("stage")
     files.remove(files.join(source, "tree/file.txt")) !! panic("remove target")
     files.symlink(files.join(outside, "sentinel"), files.join(source, "tree/file.txt")) !! panic("plant the symlink")
     if env_overlay_commit_staged(authority, stage, fn(path: String) -[FS]> {}) == {
@@ -244,9 +251,9 @@ env_overlay_test_write: fn(path: String, text: String) -[FS]> {
     moved: files.join(root, "moved-target")
     env_overlay_test_write(files.join(outside, "sentinel"), "keep")
     env_overlay_test_write(files.join(source, "tree/file.txt"), "one\n")
-    authority: OverlayAuthority.open(source, "source root") !! panic("hold the source")
-    ^stage: OverlayStage.new()
-    env_overlay_apply_unified_patch_staged(authority, "--- a/tree/file.txt\n+++ b/tree/file.txt\n@@ -1 +1 @@\n-one\n+ONE\n", ^stage) !! panic("stage")
+    authority: overlay_patch.OverlayAuthority.open(source, "source root") !! panic("hold the source")
+    ^stage: overlay_patch.OverlayStage.new()
+    overlay_patch.env_overlay_apply_unified_patch_staged(authority, "--- a/tree/file.txt\n+++ b/tree/file.txt\n@@ -1 +1 @@\n-one\n+ONE\n", ^stage) !! panic("stage")
     files.rename(files.join(source, "tree"), moved) !! panic("move tree")
     files.symlink(outside, files.join(source, "tree")) !! panic("plant the symlink")
     env_overlay_commit_staged(authority, stage, fn(path: String) -[FS]> {}) !! panic("commit through the held parent")
@@ -267,9 +274,9 @@ env_overlay_test_write: fn(path: String, text: String) -[FS]> {
     env_overlay_test_write(files.join(outside, "sentinel"), "keep")
     env_overlay_test_write(files.join(source, "tree/one.txt"), "one\n")
     env_overlay_test_write(files.join(source, "tree/two.txt"), "two\n")
-    authority: OverlayAuthority.open(source, "source root") !! panic("hold the source")
-    ^stage: OverlayStage.new()
-    env_overlay_apply_unified_patch_staged(authority, "--- a/tree/one.txt\n+++ b/tree/one.txt\n@@ -1 +1 @@\n-one\n+ONE\n--- a/tree/two.txt\n+++ b/tree/two.txt\n@@ -1 +1 @@\n-two\n+TWO\n", ^stage) !! panic("stage")
+    authority: overlay_patch.OverlayAuthority.open(source, "source root") !! panic("hold the source")
+    ^stage: overlay_patch.OverlayStage.new()
+    overlay_patch.env_overlay_apply_unified_patch_staged(authority, "--- a/tree/one.txt\n+++ b/tree/one.txt\n@@ -1 +1 @@\n-one\n+ONE\n--- a/tree/two.txt\n+++ b/tree/two.txt\n@@ -1 +1 @@\n-two\n+TWO\n", ^stage) !! panic("stage")
     files.rename(files.join(source, "tree"), moved) !! panic("move tree")
     files.symlink(outside, files.join(source, "tree")) !! panic("plant the symlink")
     stage.entries["tree/two.txt"].name = "."
@@ -318,7 +325,7 @@ env_overlay_test_write: fn(path: String, text: String) -[FS]> {
 }
 
 #Test("overlay draft writes workspace source") {
-    src: env_draft_overlay_source(None, "plasma_beta", "kdePackages.plasma-desktop", Val("patches/focus.patch"), Val("nixpkgs"), Val("plasma-beta"), true)
+    src: overlay_lock_records.env_draft_overlay_source(None, "plasma_beta", "kdePackages.plasma-desktop", Val("patches/focus.patch"), Val("nixpkgs"), Val("plasma-beta"), true)
     assert(src.contains("workspace: module"))
     assert(src.contains("overlay plasma_beta"))
     assert(src.contains("Provider.nixpkgs(channel: \"plasma-beta\")"))

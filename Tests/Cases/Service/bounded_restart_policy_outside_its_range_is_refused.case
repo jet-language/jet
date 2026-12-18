@@ -1,0 +1,29 @@
+# A restart budget or backoff past its bound (100 restarts, 60 s of
+# backoff) is refused before any process starts.
+requires: os-name:linux
+env: JETPACK_ROOT={work}/root
+env: HOME={work}/home
+env: PATH={work}/bin:{env:PATH}
+env: JETPACK_FAKE_SYSTEMD_STATE={work}/state
+env: JETPACK_SERVICE_HEALTH_TIMEOUT_MS=30000
+mkdir: root
+mkdir: home
+mkdir: state
+mkdir: project
+copy: {root}/Tests/Cases/JetpackServices/ServicesUpHealthLogsDownRoundtrip.fixture/bin bin
+chmod: bin/systemd-run 755
+chmod: bin/systemctl 755
+write: project/run.jet bounded_restart_policy_outside_its_range_is_refused.run.template
+step: jetpack config trust add {work}/project
+write: project/env.jet bounded_restart_policy_outside_its_range_is_refused.max.template
+step max: jetpack services up --no-color
+cwd: project
+exit: nonzero
+stderr: ~ "restart max 101 is outside the bounded range 0..100" # one restart past the budget bound
+file: project/.jet/services/api/pid absent # nothing started
+write: project/env.jet bounded_restart_policy_outside_its_range_is_refused.backoff.template
+step backoff: jetpack services up --no-color
+cwd: project
+exit: nonzero
+stderr: ~ "restart backoff 60001ms is outside the bounded range 0..60000ms" # one millisecond past the backoff bound
+file: project/.jet/services/api/pid absent # nothing started

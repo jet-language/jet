@@ -21,6 +21,7 @@ Run a lesson from the repository root, for example `jet run Examples/Data/<Lesso
 - [EncodingStreamTypes](EncodingStreamTypes.jet) — Shared encoding values reachable from Jet.
 - [HandCodec](HandCodec.jet) — Hand-written and derived codecs share one public protocol.
 - [Migrations](Migrations/) — #Codable(published) structs + `Migration` bindings.
+- [PlotSVG](PlotSVG.jet) — One plot plan, two projections: the text and the SVG of a chart both draw from the same plan, through core.data's one renderer.
 - [SerdeGeneric](SerdeGeneric.jet) — generic #Codable.
 - [ShapeProjection](ShapeProjection.jet) — One shape fact feeds every projection.
 - [TableMigration](TableMigration.jet) — A typed table upgrades across a change to its row type through the type's one `Migration`.
@@ -79,6 +80,7 @@ Run a lesson from the repository root, for example `jet run Examples/Data/<Lesso
 - [EncodingEETF](Formats/EncodingEETF.jet) — Standalone Erlang External Term Format (version 131): the one-way JSON view and the typed codec.
 - [EncodingXMLProjection](Formats/EncodingXMLProjection.jet) — Typed decode + focused tree helpers.
 - [EncodingXMLStream](Formats/EncodingXMLStream.jet)
+- [HTMLParse](Formats/HTMLParse.jet) — core.text.html parser: WHATWG HTML document parsing into Dyn with browser error recovery, foreign SVG/MathML namespaces, separate template fragments, inert scripts, and bounded resource limits.
 - [INIProfile](Formats/INIProfile.jet) — core.encoding.ini profile: a service configuration as a Dyn tree, a Codable struct and INI text again.
 - [TOML](Formats/TOML.jet) — core.encoding.toml — full TOML 1.0: `[table]` headers, arrays, typed scalars.
 - [XMLProfile](Formats/XMLProfile.jet) — core.encoding.xml profile: well-formed XML 1.0 data parsing.

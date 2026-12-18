@@ -12,25 +12,40 @@ package: {
 use {
     builtin: jet_builtins
     core: core
+    mem: core.mem
     time: core.time
     rt: jet.runtime.time
     tasks_rt: jet.runtime.tasks
-    core.prelude.[Transient]
+    core.prelude.[Closed, SendError, SendRefused, Transient]
 }
 
-// Timer creation and scheduler identity are host cells. Scheduler channels
-// and task groups use language primitives; TaskState transitions are pure Jet.
+// Timer creation, channel primitives and scheduler identity cross the
+// `jet.runtime.tasks` host cells; TaskState transitions are pure Jet.
 // Sleeping uses core.time.sleep. A function that waits, or reads the
 // monotonic clock for a timer's deadline, names the waiting leaf `Time.Wait`.
-// The compiler builds a call of `after` as the runtime timer's, handed T's
-// descriptor (Build.jet IR_CORE_INTRINSICS); the body only names that
-// operation, and the monotonic clock read the timer makes for its deadline,
-// so a call reaches the `Time.Wait` its row declares.
-#Builtin.Role(.InlineTimerAfter) after: fn<T>(delay: time.Duration, value: T) -[Time.Wait]> Receiver<T> {
-    _: rt.clock_mono_ns()
-    core.tasks.after(delay, value)
+/// Returns a timer receiver that delivers `value` after `delay`.
+///
+/// ```jet
+/// rx: after(1ms, 7)
+/// recv(rx) // => 7
+/// ```
+#Builtin.Role(.InlineTimerAfter) after: fn<T>(delay: time.Duration, value: ^^T) -[Time.Wait]> Receiver<T> {
+    ^slot: #Raw("the slot is this call's frame storage and never leaves this call") { mem.frame_slot_over<T>(mem.__frame_slot<T>()) }
+    slot.put(^^value)
+    if mem.__type_ledgered<T>() { tasks_rt.sender_leak() }
+    #Raw("the next call hands the slot to `after_value`, which takes its value on every path") { slot.handed() }
+    raw: tasks_rt.after_value(delay.ns, slot.at(), mem.__type_meta<T>())
+    #Raw("after_value returned a live owned Receiver handle") { mem.__handle_from_raw<Receiver<T>>(raw) }
 }
 
+/// Returns a periodic timer receiver that ticks every `period`.
+///
+/// ```jet
+/// rx: interval(1ms)
+/// tick: recv(rx)
+/// _: cancel(rx)
+/// tick != None // => true
+/// ```
 interval: fn(period: time.Duration) -[Time.Wait]> Receiver<Int> {
     tasks_rt.interval(interval_milliseconds(period))
 }
@@ -41,17 +56,22 @@ priv interval_milliseconds: fn(period: time.Duration) -> Int {
     milliseconds
 }
 
-// The runtime channel's two endpoints, unbounded or holding `capacity`
-// values; a capacity below 1 stops the program. The language's
-// `channel<T>()` and `channel<T>(capacity)` are calls of these, which the
-// compiler builds as the runtime channel's, handed T's descriptor (Build.jet
-// IR_CORE_INTRINSICS); a body only names that operation.
+// The runtime channel's two endpoints, unbounded or holding `buffer_size`
+// values. The language's `channel<T>()` and `channel<T>(capacity)` dispatch
+// through these roles. A capacity below 1 panics cleanly.
 #Builtin.Role(.InlineChannelNew) priv channel_pair: fn<T>() -> {sender: Sender<T>, receiver: Receiver<T>} {
-    channel_pair<T>()
+    raw: tasks_rt.channel_open(false, 0)
+    #Raw("channel_open retained one handle for each endpoint and transfers ownership to the returned pair") {
+        {sender: mem.__handle_from_raw<Sender<T>>(raw), receiver: mem.__handle_from_raw<Receiver<T>>(raw)}
+    }
 }
 
 #Builtin.Role(.InlineChannelBounded) priv bounded_pair: fn<T>(buffer_size: Int) -> {sender: Sender<T>, receiver: Receiver<T>} {
-    bounded_pair<T>(buffer_size)
+    if buffer_size < 1 { panic("channel capacity must be at least 1, got {buffer_size}") }
+    raw: tasks_rt.channel_open(true, buffer_size)
+    #Raw("channel_open retained one handle for each endpoint and transfers ownership to the returned pair") {
+        {sender: mem.__handle_from_raw<Sender<T>>(raw), receiver: mem.__handle_from_raw<Receiver<T>>(raw)}
+    }
 }
 
 #Test("a channel preserves its named sender and receiver") {
@@ -72,11 +92,232 @@ priv interval_milliseconds: fn(period: time.Duration) -> Int {
 priv test_send: fn(sender: Sender<Int>, value: Int) Err! { sender.send(value)! }
 
 impl Condition {
+    /// Wakes one task waiting on this condition variable.
+    ///
+    /// ```jet
+    /// wake: fn(cond: Condition) { cond.notify_one() }
+    /// wake(Condition.new())
+    /// true // => true
+    /// ```
     notify_one: fn(self) { tasks_rt.condition_notify_one(self) }
 
+    /// Wakes every task waiting on this condition variable.
+    ///
+    /// ```jet
+    /// wake_all: fn(cond: Condition) { cond.notify_all() }
+    /// wake_all(Condition.new())
+    /// true // => true
+    /// ```
     notify_all: fn(self) { tasks_rt.condition_notify_all(self) }
 }
 
+impl Sender {
+    /// Sends `value`, waiting while a bounded channel is full. Fails with
+    /// `SendError<T>` holding `value` once every receiver is gone, the
+    /// channel is closed, or the waiting task is canceled.
+    ///
+    /// ```jet
+    /// pair: channel<Int>()
+    /// _: pair.sender.send(7)
+    /// pair.receiver.try_receive() == Val(7) // => true
+    /// ```
+    send: fn(self, value: ^^T) -[Time.Wait]> SendError<T>! {
+        ^slot: #Raw("the slot is this call's frame storage and never leaves this call") { mem.frame_slot_over<T>(mem.__frame_slot<T>()) }
+        slot.put(^^value)
+        if mem.__type_ledgered<T>() { tasks_rt.sender_leak() }
+        raw: #Raw("self remains live for the duration of this send call") { mem.__handle_raw<Sender<T>>(self) }
+        _: tasks_rt.sender_send_into(raw, slot.at(), slot.fill_word(), mem.__type_meta<T>())
+        if slot.full() { return Err(SendError<T>{value: slot.take()}) }
+        Ok()
+    }
+
+    /// Sends `value` without waiting: `SendRefused.Full` when a bounded
+    /// channel has no room, `SendRefused.Closed` when it is closed or every
+    /// receiver is gone (Closed wins over Full). Either hands `value` back.
+    ///
+    /// ```jet
+    /// pair: channel<Int>(1)
+    /// _: pair.sender.try_send(1)
+    /// pair.sender.try_send(2) == .Err(.Full(2)) // => true
+    /// ```
+    try_send: fn(self, value: ^^T) SendRefused<T>! {
+        ^slot: #Raw("the slot is this call's frame storage and never leaves this call") { mem.frame_slot_over<T>(mem.__frame_slot<T>()) }
+        slot.put(^^value)
+        if mem.__type_ledgered<T>() { tasks_rt.sender_leak() }
+        raw: #Raw("self remains live for the duration of this try_send call") { mem.__handle_raw<Sender<T>>(self) }
+        verdict: tasks_rt.sender_try_send_into(raw, slot.at(), slot.fill_word(), mem.__type_meta<T>())
+        if !slot.full() { return Ok() }
+        if verdict == 2 { return Err(SendRefused<T>.Closed(slot.take())) }
+        Err(SendRefused<T>.Full(slot.take()))
+    }
+
+    /// Closes the channel from the sending side: receivers drain what is
+    /// queued, then their receive fails with `Closed`.
+    ///
+    /// ```jet
+    /// pair: channel<Int>()
+    /// pair.sender.close()
+    /// pair.receiver.receive() == .Err(_) // => true
+    /// ```
+    close: fn(self) {
+        raw: #Raw("self remains live for the duration of this close call") { mem.__handle_raw<Sender<T>>(self) }
+        tasks_rt.sender_close(raw)
+    }
+}
+
+impl Receiver {
+    /// The next value, waiting until one is sent. Fails with `Closed` once
+    /// the channel is closed and drained.
+    ///
+    /// ```jet
+    /// pair: channel<Int>()
+    /// _: pair.sender.send(5)
+    /// pair.receiver.receive() == .Ok(5) // => true
+    /// ```
+    receive: fn(self) -[Time.Wait]> T Closed! {
+        ^slot: #Raw("the slot is this call's frame storage and never leaves this call") { mem.frame_slot_over<T>(mem.__frame_slot<T>()) }
+        raw: #Raw("self remains live for the duration of this receive call") { mem.__handle_raw<Receiver<T>>(self) }
+        _: tasks_rt.receiver_receive_into(raw, slot.at(), slot.fill_word())
+        if slot.full() { return Ok(slot.take()) }
+        Err(Closed{})
+    }
+
+    /// A queued value, or `None` without waiting.
+    ///
+    /// ```jet
+    /// pair: channel<Int>()
+    /// pair.receiver.try_receive() == None // => true
+    /// ```
+    try_receive: fn(self) -> T? {
+        ^slot: #Raw("the slot is this call's frame storage and never leaves this call") { mem.frame_slot_over<T>(mem.__frame_slot<T>()) }
+        raw: #Raw("self remains live for the duration of this try_receive call") { mem.__handle_raw<Receiver<T>>(self) }
+        _: tasks_rt.receiver_try_receive_into(raw, slot.at(), slot.fill_word())
+        if slot.full() { return Val(slot.take()) }
+        None
+    }
+
+    /// Closes (cancels) the channel from the receiving side: every send
+    /// fails from now on, and `is_canceled` answers true.
+    ///
+    /// ```jet
+    /// pair: channel<Int>()
+    /// pair.receiver.close()
+    /// pair.receiver.is_canceled() // => true
+    /// ```
+    close: fn(self) {
+        raw: #Raw("self remains live for the duration of this close call") { mem.__handle_raw<Receiver<T>>(self) }
+        tasks_rt.receiver_close(raw)
+    }
+
+    /// Whether a receive would answer at once: a value is queued or the
+    /// channel is closed.
+    ///
+    /// ```jet
+    /// pair: channel<Int>()
+    /// _: pair.sender.send(1)
+    /// pair.receiver.is_ready() // => true
+    /// ```
+    is_ready: fn(self) -> Bool {
+        raw: #Raw("self remains live for the duration of this is_ready call") { mem.__handle_raw<Receiver<T>>(self) }
+        tasks_rt.receiver_is_ready(raw)
+    }
+
+    /// Whether this is a one-shot timer's receiver (`after`).
+    ///
+    /// ```jet
+    /// after(1ms, 7).is_timer() // => true
+    /// ```
+    is_timer: fn(self) -> Bool {
+        raw: #Raw("self remains live for the duration of this is_timer call") { mem.__handle_raw<Receiver<T>>(self) }
+        tasks_rt.receiver_is_timer(raw)
+    }
+
+    /// Whether this is a periodic timer's receiver (`interval`).
+    ///
+    /// ```jet
+    /// rx: interval(1ms)
+    /// rx.is_interval() // => true
+    /// ```
+    is_interval: fn(self) -> Bool {
+        raw: #Raw("self remains live for the duration of this is_interval call") { mem.__handle_raw<Receiver<T>>(self) }
+        tasks_rt.receiver_is_interval(raw)
+    }
+
+    /// Whether the channel was closed from the receiving side.
+    ///
+    /// ```jet
+    /// pair: channel<Int>()
+    /// pair.receiver.is_canceled() // => false
+    /// ```
+    is_canceled: fn(self) -> Bool {
+        raw: #Raw("self remains live for the duration of this is_canceled call") { mem.__handle_raw<Receiver<T>>(self) }
+        tasks_rt.receiver_is_canceled(raw)
+    }
+
+    /// A timer receiver's delay in whole milliseconds; 0 for any other.
+    ///
+    /// ```jet
+    /// after(5ms, 1).delay_ms() >= 0 // => true
+    /// ```
+    delay_ms: fn(self) -> Int {
+        raw: #Raw("self remains live for the duration of this delay_ms call") { mem.__handle_raw<Receiver<T>>(self) }
+        tasks_rt.receiver_delay_ms(raw)
+    }
+}
+
+// `loop value in receiver` receives until the channel is closed and drained.
+impl Receiver.Iterable {
+    Iter: ReceiverIter<T>,
+
+    iter: fn(^^self) -> ReceiverIter<T> { ReceiverIter<T>{receiver: self} }
+}
+
+// The cursor a loop over a receiver walks. Internal to Core, never public.
+priv ReceiverIter: struct<T> {
+    priv receiver: Receiver<T>,
+
+    impl Iterator {
+        Item: T,
+
+        next: fn(^self) -[Time.Wait]> T? {
+            item: self.receiver.receive() !! return None
+            Val(item)
+        }
+    }
+}
+
+#Test("a channel hands values over in order and ends once its sender closes") {
+    pair: channel_pair<Int>()
+    test_send(pair.sender, 1) !! panic("receiver gone")
+    test_send(pair.sender, 2) !! panic("receiver gone")
+    pair.sender.close()
+    assert_eq(pair.receiver.receive() !! panic("closed before draining"), 1)
+    assert_eq(pair.receiver.try_receive() ?? -1, 2)
+    assert(pair.receiver.receive() == .Err(_))
+}
+
+#Test("try_send refuses a full channel with Full and a canceled one with Closed") {
+    pair: bounded_pair<Int>(1)
+    pair.sender.try_send(1) !! panic("refused an empty channel")
+    assert(pair.sender.try_send(2) == .Err(.Full(2)))
+    pair.receiver.close()
+    assert(pair.sender.try_send(3) == .Err(.Closed(3)))
+    assert(pair.receiver.is_canceled())
+}
+
+#Test("a String payload crosses by move and comes back whole on refusal") {
+    pair: bounded_pair<String>(1)
+    pair.sender.send("first") !! panic("refused an empty channel")
+    assert(pair.sender.try_send("second") == .Err(.Full("second")))
+    assert_eq(pair.receiver.receive() !! panic("closed early"), "first")
+}
+
+/// Voluntarily yields the current task to the scheduler.
+///
+/// ```jet
+/// yield_now()
+/// true // => true
+/// ```
 yield_now: fn() -[Time.Wait]> { host_yield() }
 
 /// The running task's identity. Two reads by one task are equal and differ
@@ -86,15 +327,27 @@ TaskID: struct {
     priv value: Int,
 
     impl Display {
+        /// Formats the task identity as `"task <id>"`.
+        ///
+        /// ```jet
+        /// id: current_task()
+        /// "{id}".starts_with("task ") // => true
+        /// ```
         display: fn(self) -> String { "task {self.value}" }
     }
 }
 
+/// Returns the identity of the currently executing task (or thread).
+///
+/// ```jet
+/// id: current_task()
+/// id == current_task() // => true
+/// ```
 current_task: fn() -> TaskID { TaskID{value: tasks_rt.task_identity()} }
 
 /// A task the runtime has submitted and no carrier runs yet, as a scheduler
 /// provider holds it. Only the runtime's hook makes one (`queued_task`, under
-/// `#Unsafe`), so safe code can queue, order and hand back the tasks it was
+/// `#Raw`), so safe code can queue, order and hand back the tasks it was
 /// given but cannot forge one.
 QueuedTask: struct {
     priv handle: Int,
@@ -118,10 +371,28 @@ Scheduler: trait {
 }
 
 /// The task the runtime handed its scheduler hook as `handle`.
+///
+/// ```jet
+/// ^raw: 0
+/// #Raw("doc example: synthetic handle never submitted to scheduler") {
+///     q: queued_task(42)
+///     raw = queued_handle(q)
+/// }
+/// raw // => 42
+/// ```
 #Unsafe("`handle` is a task the runtime submitted that no carrier has taken, and it goes back to the runtime once")
 queued_task: fn(handle: Int) -> QueuedTask { QueuedTask{handle: handle} }
 
 /// The runtime's handle of `task`, which the scheduler hook hands back.
+///
+/// ```jet
+/// ^raw: 0
+/// #Raw("doc example: synthetic handle never submitted to scheduler") {
+///     q: queued_task(99)
+///     raw = queued_handle(q)
+/// }
+/// raw // => 99
+/// ```
 queued_handle: fn(task: QueuedTask) -> Int { task.handle }
 
 /// Runs one piece of work at most once across every task that shares the Once
@@ -131,11 +402,23 @@ queued_handle: fn(task: QueuedTask) -> Int { task.handle }
 Once: struct {
     priv done: Shared<Bool>,
 
+    /// Creates a new `Once` that has not yet run.
+    ///
+    /// ```jet
+    /// once: Once.new()
+    /// once.is_done() // => false
+    /// ```
     new: fn() -> Once { {done: Shared{false}} }
 
     /// Runs `work` unless this Once has already run it; true when this call
     /// ran it. The work must not call the same Once. A failure of `work` is
     /// this call's, unchanged, and leaves the work not yet run.
+    ///
+    /// ```jet
+    /// once: Once.new()
+    /// once.call(fn() {}) // => true
+    /// once.call(fn() {}) // => false
+    /// ```
     call: fn<E>(self, work: fn() E!) -[Time.Wait, State.Replace]> Bool E! {
         ^guard: self.done.guard_edit()
         if guard.value { return false }
@@ -145,6 +428,15 @@ Once: struct {
     }
 
     /// Whether the work has run; waits while a `call` holds the Once.
+    ///
+    /// ```jet
+    /// once: Once.new()
+    /// before: once.is_done()
+    /// _: once.call(fn() {})
+    /// after: once.is_done()
+    /// before // => false
+    /// after // => true
+    /// ```
     is_done: fn(self) -[Time.Wait]> Bool {
         guard: self.done.guard_read()
         guard.value
@@ -160,12 +452,27 @@ Semaphore: struct {
     priv changed: Condition,
 
     /// A semaphore holding `count` units (none when `count` is negative).
+    ///
+    /// ```jet
+    /// sem: Semaphore.new(2)
+    /// sem.value() // => 2
+    /// ```
     new: fn(count: Int) -> Semaphore {
         {count: Shared{if count < 0 { 0 } else { count }}, changed: Condition.new()}
     }
 
     /// Takes a unit, waiting until one is free; false when the wait ends
-    /// without one, as when the task is canceled.
+    /// without one, as when the task is canceled. Inside a value-position
+    /// `#Deadline(limit) { … }` the wait lasts at most until the deadline:
+    /// `(#Deadline(5ms) { sem.acquire() }) !! false` is false when no unit
+    /// came in time.
+    ///
+    /// ```jet
+    /// sem: Semaphore.new(1)
+    /// sem.acquire() // => true
+    /// sem.value() // => 0
+    /// (#Deadline(1ms) { sem.acquire() }) !! false // => false
+    /// ```
     acquire: fn(self) -[Time.Wait, State.Replace]> Bool {
         ^guard: self.count.guard_edit()
         guard.wait(self.changed, fn(units) { units > 0 }) !! return false
@@ -175,6 +482,12 @@ Semaphore: struct {
 
     /// Takes a unit when one is free, without waiting for one; it still
     /// waits its turn at the count's lock.
+    ///
+    /// ```jet
+    /// sem: Semaphore.new(1)
+    /// sem.try_acquire() // => true
+    /// sem.try_acquire() // => false
+    /// ```
     try_acquire: fn(self) -[Time.Wait, State.Replace]> Bool {
         ^guard: self.count.guard_edit()
         if guard.value <= 0 { return false }
@@ -182,48 +495,13 @@ Semaphore: struct {
         true
     }
 
-    /// Takes a unit, waiting at most `limit` for one (sem_timedwait); false
-    /// when none came in time or the task is canceled. A timer task marks
-    /// the wait expired under the count's guard, so the waiter can't miss it.
-    acquire_within: fn(self, limit: time.Duration) -[Time.Wait, State.Replace]> Bool {
-        if self.try_acquire() { return true }
-        expired: Shared{false}
-        alarm: task self.expire(expired, limit)
-        taken: self.take_unless(expired)
-        alarm.cancel()
-        // A canceled timer joins as a failure; either end is fine here.
-        if alarm.join() == {
-            .Ok(_) -> {}
-            .Err(_) -> {}
-        }
-        taken
-    }
-
-    // After `limit`, marks `expired` and wakes every waiter.
-    priv expire: fn(self, expired: Shared<Bool>, limit: time.Duration) -[Time.Wait, State.Replace]> {
-        timeout(limit)
-        _guard: self.count.guard_edit()
-        ^flag: expired.guard_edit()
-        flag.value = true
-        self.changed.notify_all()
-    }
-
-    // Takes a unit, waiting until one is free or `expired` is set.
-    priv take_unless: fn(self, expired: Shared<Bool>) -[Time.Wait, State.Replace]> Bool {
-        ^guard: self.count.guard_edit()
-        guard.wait(self.changed, fn(units) { units > 0 || Semaphore.is_set(expired) }) !! return false
-        if guard.value <= 0 { return false }
-        guard.value -= 1
-        true
-    }
-
-    // Whether the flag `expired` holds true.
-    priv is_set: fn(expired: Shared<Bool>) -> Bool {
-        flag: expired.guard_read()
-        flag.value
-    }
-
     /// Returns a unit and wakes one waiting `acquire`.
+    ///
+    /// ```jet
+    /// sem: Semaphore.new(0)
+    /// sem.release()
+    /// sem.value() // => 1
+    /// ```
     release: fn(self) -[Time.Wait, State.Replace]> {
         ^guard: self.count.guard_edit()
         guard.value += 1
@@ -231,6 +509,11 @@ Semaphore: struct {
     }
 
     /// The free units now; another task may change it at once.
+    ///
+    /// ```jet
+    /// sem: Semaphore.new(3)
+    /// sem.value() // => 3
+    /// ```
     value: fn(self) -[Time.Wait]> Int {
         guard: self.count.guard_read()
         guard.value
@@ -242,6 +525,11 @@ Semaphore: struct {
 /// stands still while it is parked; on a plain thread it is the thread's CPU
 /// time. Only the difference of two reads by the same task means anything.
 /// A deterministic world has no CPU clock to control, so it rejects the read.
+///
+/// ```jet
+/// start: cpu_ns()
+/// cpu_ns() >= start // => true
+/// ```
 cpu_ns: fn() -[Time]> Int {
     rt.reject_uncontrolled("task CPU clock")
     tasks_rt.task_cpu_ns()
@@ -249,19 +537,48 @@ cpu_ns: fn() -[Time]> Int {
 
 /// Receive from a scheduler channel: the next value, or None once the
 /// channel is closed and drained.
+///
+/// ```jet
+/// rx: after(1ms, 42)
+/// recv(rx) // => 42
+/// ```
 recv: fn<T>(rx: Receiver<T>) -[Time.Wait]> T? {
     value: rx.receive() !! return None
     Val(value)
 }
 
-/// Blocking receive spellings used by queue/future adapters.
+/// Blocking receive spelling used by queue/future adapters.
+///
+/// ```jet
+/// rx: after(1ms, 10)
+/// get(rx) // => 10
+/// ```
 get: fn<T>(rx: Receiver<T>) -[Time.Wait]> T? { recv(rx) }
 
+/// Blocking receive spelling that reads the next value from `rx`.
+///
+/// ```jet
+/// rx: after(1ms, 11)
+/// result(rx) // => 11
+/// ```
 result: fn<T>(rx: Receiver<T>) -[Time.Wait]> T? { recv(rx) }
 
+/// Blocking receive spelling that waits for the next value on `rx`.
+///
+/// ```jet
+/// rx: after(1ms, 12)
+/// wait(rx) // => 12
+/// ```
 wait: fn<T>(rx: Receiver<T>) -[Time.Wait]> T? { recv(rx) }
 
 /// One receive per receiver, in order; None where a channel closed drained.
+///
+/// ```jet
+/// values: waitall([after(1ms, 1), after(1ms, 2)])
+/// values.len() // => 2
+/// values[0] // => 1
+/// values[1] // => 2
+/// ```
 waitall: fn<T>(receivers: [Receiver<T>]) -[Time.Wait]> [T?] {
     ^out: [T?]{}
     loop rx in receivers { out.push(recv(rx)) }
@@ -270,6 +587,12 @@ waitall: fn<T>(receivers: [Receiver<T>]) -[Time.Wait]> [T?] {
 
 /// The index of the receiver that answered and its value (None when that
 /// channel closed drained). The list must not be empty.
+///
+/// ```jet
+/// picked: waitany([after(1ms, 9)])
+/// picked.index // => 0
+/// picked.value // => 9
+/// ```
 waitany: fn<T>(receivers: [Receiver<T>]) -[Time.Wait]> {index: Int, value: T?} {
     if receivers.len() == 0 { panic("waitany needs at least one receiver") }
     // Receiver readiness is owned by the scheduler's opaque handle. This
@@ -287,28 +610,500 @@ priv host_yield: fn() -[Time.Wait]> { tasks_rt.yield_now() }
 /// each joined thread has left the process by the return, so a thread count
 /// read next sees none of them. The threads start again on the next task or
 /// timer.
-quiesce: fn() -[Exec]> Bool { tasks_rt.quiesce() }
+///
+/// ```jet
+/// _stopped: quiesce()
+/// true // => true
+/// ```
+quiesce: fn() -[Exec, Time.Wait]> Bool { tasks_rt.quiesce() }
 
-/// Receiver metadata is owned by the scheduler's typed handle.
+/// Reports whether `rx` is backed by a timer.
+///
+/// ```jet
+/// rx: after(100ms, 1)
+/// is_timer(rx) // => true
+/// _: cancel(rx)
+/// ```
 is_timer: fn<T>(rx: Receiver<T>) -> Bool { rx.is_timer() }
 
+/// Reports whether `rx` is backed by a repeating interval timer.
+///
+/// ```jet
+/// rx: interval(100ms)
+/// is_interval(rx) // => true
+/// _: cancel(rx)
+/// ```
 is_interval: fn<T>(rx: Receiver<T>) -> Bool { rx.is_interval() }
 
+/// Reports whether `rx` has been canceled.
+///
+/// ```jet
+/// rx: after(100ms, 1)
+/// _: cancel(rx)
+/// is_canceled(rx) // => true
+/// ```
 is_canceled: fn<T>(rx: Receiver<T>) -> Bool { rx.is_canceled() }
 
+/// Reports whether `rx` currently has a ready value without blocking.
+///
+/// ```jet
+/// rx: after(10s, 1)
+/// ready: is_ready(rx)
+/// _: cancel(rx)
+/// ready // => false
+/// ```
 is_ready: fn<T>(rx: Receiver<T>) -> Bool { rx.is_ready() }
 
+/// Returns the timer delay configured on `rx` in milliseconds.
+///
+/// ```jet
+/// rx: after(50ms, 1)
+/// delay_ms(rx) >= 0 // => true
+/// _: cancel(rx)
+/// ```
 delay_ms: fn<T>(rx: Receiver<T>) -> Int { rx.delay_ms() }
 
-timeout: fn(delay: time.Duration) -[Time.Wait]> { _: recv(core.tasks.after(delay, 0)) }
-
+/// Attempts a non-blocking receive from `rx`, returning `None` if no value is ready.
+///
+/// ```jet
+/// rx: after(10s, 1)
+/// got: try_recv(rx) == None
+/// _: cancel(rx)
+/// got // => true
+/// ```
 try_recv: fn<T>(rx: Receiver<T>) -> T? { rx.try_receive() }
 
 /// Closing the receiver wakes blocked consumers and is the host cancellation
 /// operation. The returned handle remains usable for identity/ownership.
+///
+/// ```jet
+/// rx: after(10s, 1)
+/// canceled: cancel(rx)
+/// is_canceled(canceled) // => true
+/// ```
 cancel: fn<T>(rx: Receiver<T>) -[Time]> Receiver<T> {
     rx.close()
     rx.copy()
+}
+
+/// Output order for `map_concurrent`.
+StreamOrder: enum {
+    /// Emit results in upstream source order while keeping total admitted-but-unemitted
+    /// items bounded by `limit`.
+    Source,
+    /// Emit each result as soon as its worker finishes.
+    Completion,
+}
+
+priv MapJob: struct<T> {
+    seq: Int,
+    item: T,
+}
+
+priv MapOutcome: enum<U> {
+    Done(seq: Int, value: U),
+    Failed(seq: Int, reason: String),
+}
+
+priv MapPending: struct<U> {
+    seq: Int,
+    value: U,
+}
+
+priv map_take_pending: fn<U>(pending: ^[MapPending<U>], target_seq: Int) -> U? {
+    ^at: 0
+    loop at < pending.len() {
+        if pending[at].seq == target_seq {
+            if pending.remove(at, .Slot) == .Val(entry) {
+                return Val(entry.value.move())
+            }
+            return None
+        }
+        at += 1
+    }
+    None
+}
+
+priv map_drop_pending_after: fn<U>(pending: ^[MapPending<U>], cutoff_seq: Int) -> Int {
+    ^dropped: 0
+    ^at: 0
+    loop at < pending.len() {
+        if {
+            pending[at].seq > cutoff_seq -> {
+                _: pending.remove(at, .Slot)
+                dropped += 1
+            }
+            else -> { at += 1 }
+        }
+    }
+    dropped
+}
+
+priv map_apply_outcome: fn<U>(
+    order: StreamOrder,
+    outcome: ^^MapOutcome<U>,
+    in_flight: ^Int,
+    emit_seq: ^Int,
+    pending: ^[MapPending<U>],
+    failed_seq: ^Int,
+    failed_reason: ^String,
+) -> [U] {
+    ^ready: [U]{}
+    if order == .Completion {
+        in_flight -= 1
+        if outcome.move() == {
+            .Done(_, value) -> ready.push(^^value)
+            .Failed(_, reason) -> panic(reason)
+        }
+        return ready
+    }
+    if outcome.move() == {
+        .Done(done_seq, value) -> {
+            if {
+                failed_seq >= 0 && done_seq > failed_seq -> { in_flight -= 1 }
+                done_seq == emit_seq -> {
+                    in_flight -= 1
+                    emit_seq += 1
+                    ready.push(^^value)
+                    loop {
+                        if failed_seq >= 0 && emit_seq == failed_seq {
+                            return ready
+                        }
+                        next_val: map_take_pending<U>(^pending, emit_seq) ?? break
+                        in_flight -= 1
+                        emit_seq += 1
+                        ready.push(^^next_val)
+                    }
+                }
+                else -> { pending.push(MapPending<U>{seq: done_seq, value: value.move()}) }
+            }
+        }
+        .Failed(fail_seq, reason) -> {
+            in_flight -= 1
+            if failed_seq < 0 || fail_seq < failed_seq {
+                failed_seq = fail_seq
+                failed_reason = reason
+            }
+            in_flight -= map_drop_pending_after<U>(^pending, failed_seq)
+        }
+    }
+    ready
+}
+
+/// Maps items from `source` concurrently with at most `limit` items admitted
+/// (running in workers or completed and waiting for `.Source` order) at once.
+///
+/// With `order: .Source` (the default), results emit in upstream order and
+/// upstream pulling pauses whenever `limit` admitted items have not yet been
+/// emitted, so memory stays bounded even when an early item stalls. If multiple
+/// items fail, `.Source` reports the failure at the lowest source index after
+/// emitting any earlier completed items.
+///
+/// With `order: .Completion`, results emit as workers finish and the first
+/// failure cancels remaining work immediately. Breaking out of, dropping, or
+/// canceling the stream cancels and joins every worker before returning.
+///
+/// `limit` must be at least 1.
+///
+/// ```jet
+/// mapped: fn(src: ^^Stream<Int>) -> [Int] {
+///     ^out: [Int]{}
+///     loop sq in src |> map_concurrent(<>, fn(n) { n * n }, limit: 2, order: .Source) {
+///         out.push(sq)
+///     }
+///     out
+/// }
+/// _f: mapped
+/// true // => true
+/// ```
+map_concurrent: fn<T, U>(
+    source: ^^Stream<T>,
+    work: ^^fn(T) -> U,
+    *,
+    limit: Int,
+    order: StreamOrder{StreamOrder.Source},
+) -[Time.Wait]> Stream<U> {
+    if limit < 1 {
+        panic("map_concurrent limit must be at least 1, not {limit}")
+    }
+    {sender: jobs_tx, receiver: jobs_rx}: bounded_pair<MapJob<T>>(limit)
+    {sender: results_tx, receiver: results_rx}: bounded_pair<MapOutcome<U>>(limit)
+    _pool: #Task(.Group) {
+        ^workers: [Task<Int>]{}
+        #Defer {
+            jobs_tx.close()
+            results_rx.close()
+            loop i in 0..<workers.len() {
+                workers[i].cancel()
+            }
+            loop worker in workers {
+                if worker.join() == {
+                    .Ok(_) -> {}
+                    .Err(_) -> {}
+                }
+            }
+        }
+        if limit > 0 {
+            worker_jobs_rx: jobs_rx.move()
+            worker_results_tx: results_tx.move()
+            loop _ in 0..<limit {
+                worker: #Task {
+                    loop {
+                        job: worker_jobs_rx.receive() !! break
+                        seq: job.seq
+                        item: job.item.move()
+                        ^outcome: MapOutcome<U>?{None}
+                        _attempt_group: #Task(.Group) {
+                            attempt: #Task work(item)
+                            if attempt.join() == {
+                                .Ok(value) -> { outcome = Val(MapOutcome<U>.Done{seq: seq, value: value.move()}) }
+                                .Err(.Panicked(reason)) -> { outcome = Val(MapOutcome<U>.Failed{seq: seq, reason: reason}) }
+                                .Err(.DeadlineBlown) -> { outcome = Val(MapOutcome<U>.Failed{seq: seq, reason: "deadline exceeded"}) }
+                                .Err(.Canceled) -> { outcome = None }
+                            }
+                        }
+                        ready: outcome.move() ?? break
+                        if worker_results_tx.send(^^ready) == {
+                            .Ok(_) -> {}
+                            .Err(_) -> break
+                        }
+                    }
+                    0
+                }
+                workers.push(worker)
+            }
+        }
+
+        ^in_flight: 0
+        ^next_seq: 0
+        ^emit_seq: 0
+        ^pending: [MapPending<U>]{}
+        ^failed_seq: -1
+        ^failed_reason: ""
+
+        loop item in source {
+            if failed_seq >= 0 { break }
+            seq: next_seq
+            next_seq += 1
+            jobs_tx.send(MapJob<T>{seq: seq, item: item.move()}) !! break
+            in_flight += 1
+
+            // Non-blockingly drain any already-finished outcomes before pulling more.
+            loop {
+                outcome: results_rx.try_receive() ?? break
+                ready: map_apply_outcome<U>(order, ^^outcome, ^in_flight, ^emit_seq, ^pending, ^failed_seq, ^failed_reason)
+                loop value in ready.move() { emit(value.move()) }
+                if failed_seq >= 0 {
+                    if emit_seq == failed_seq { panic(failed_reason) }
+                    break
+                }
+            }
+            if failed_seq >= 0 { break }
+
+            // Pause upstream pulls whenever admitted-but-unemitted work hits `limit`.
+            ^results_closed: false
+            loop in_flight >= limit {
+                outcome: results_rx.receive() !! {
+                    results_closed = true
+                    break
+                }
+                ready: map_apply_outcome<U>(order, ^^outcome, ^in_flight, ^emit_seq, ^pending, ^failed_seq, ^failed_reason)
+                loop value in ready.move() { emit(value.move()) }
+                if failed_seq >= 0 {
+                    if emit_seq == failed_seq { panic(failed_reason) }
+                    break
+                }
+            }
+            if failed_seq >= 0 || results_closed { break }
+        }
+
+        jobs_tx.close()
+
+        loop in_flight > 0 {
+            if failed_seq >= 0 && emit_seq == failed_seq {
+                panic(failed_reason)
+            }
+            outcome: results_rx.receive() !! break
+            ready: map_apply_outcome<U>(order, ^^outcome, ^in_flight, ^emit_seq, ^pending, ^failed_seq, ^failed_reason)
+            loop value in ready.move() { emit(value.move()) }
+            if failed_seq >= 0 && emit_seq == failed_seq {
+                panic(failed_reason)
+            }
+        }
+        if failed_seq >= 0 {
+            panic(failed_reason)
+        }
+    }
+}
+
+priv StreamSignal: enum<T> {
+    Item(index: Int, value: T),
+    Ended,
+    Failed(String),
+}
+
+// A source may publish exactly once before the consumer grants its next
+// pull. Catch the source's panic at a join, not as an apparent end of input.
+priv stream_forward: fn<T>(
+    source: ^^Stream<T>,
+    index: Int,
+    ready: Sender<StreamSignal<T>>,
+    resume: Receiver<Int>,
+) -[Time.Wait]> Int {
+    ^outcome: StreamSignal<T>.Ended
+    _attempt_group: #Task(.Group) {
+        attempt: #Task ^^source {
+            loop item in source {
+                ready.send(StreamSignal<T>.Item{index: index, value: item.move()}) !! break
+                _: resume.receive() !! break
+            }
+            0
+        }
+        if attempt.join() == {
+            .Ok(_) -> {}
+            .Err(.Panicked(reason)) -> { outcome = StreamSignal<T>.Failed(reason) }
+            .Err(.DeadlineBlown) -> { outcome = StreamSignal<T>.Failed("deadline exceeded") }
+            .Err(.Canceled) -> {}
+        }
+    }
+    ready.send(^^outcome) !! return 0
+    0
+}
+
+/// Merges owned sources in readiness order, preserving each source's order.
+/// A source is ready when its next value enters the shared FIFO. A ready
+/// value has at most one entry per other source ahead of it; concurrent
+/// arrivals have no fixed source priority. A slow source never holds up
+/// another. Each source has at most one unacknowledged pull, including the
+/// value suspended at `emit`. Keyed values pass through with their keys.
+///
+/// An exhausted source retires independently. Dropping the result or a
+/// source failure cancels and joins only the named sources; a failure is
+/// propagated to the consumer. No sources means an empty stream.
+///
+/// ```jet
+/// one: fn(x: Int) -> Stream<Int> { emit(x) }
+/// ^sum: 0
+/// loop x in merge([Stream<Int>]{one(1), one(2)}) { sum += x }
+/// sum // => 3
+/// ```
+merge: fn<T>(sources: ^^[Stream<T>]) -[Time.Wait]> Stream<T> {
+    n: sources.len()
+    if n == 0 { return }
+    {sender: ready_tx, receiver: ready_rx}: bounded_pair<StreamSignal<T>>(n)
+    #Task(.Group) {
+        ^credits: [Sender<Int>]{}
+        #Defer {
+            ready_rx.close()
+            loop credit in credits { credit.close() }
+        }
+        loop src in sources.move() {
+            index: credits.len()
+            {sender: credit, receiver: resume}: bounded_pair<Int>(1)
+            credits.push(credit)
+            #Task ^^src { stream_forward<T>(src, index, ready_tx, resume) }
+        }
+        ^open: n
+        loop open > 0 {
+            signal: ready_rx.receive() !! break
+            if signal.move() == {
+                .Item(index, value) -> {
+                    emit(value.move())
+                    credits[index].send(1) !! break
+                }
+                .Ended -> { open -= 1 }
+                .Failed(reason) -> panic(reason)
+            }
+        }
+    }
+}
+
+/// Groups items from `source` into non-empty batches of up to `size` items,
+/// flushing an open partial batch after `every` in processing time.
+///
+/// Processing time, event time, and readiness stay distinct:
+/// - **Processing time (`every`)**: one timer starts when the first item
+///   is accepted into a batch. Later arrivals do not reset it. It ignores
+///   any event timestamps inside payload values (event-time windows belong to
+///   `core.data` event-time windowing).
+/// - **Readiness**: an empty batch waits without a timer and never emits.
+///   A ready timer takes priority over a simultaneously ready next item.
+/// - **Timeout and partial-batch rules**: a batch emits as soon as it reaches
+///   `size`, as soon as `every` elapses after its first item arrived (emitting
+///   the non-empty partial batch), or when `source` ends with buffered items.
+/// - **Cancel and error rules**: breaking out of or dropping the stream cancels
+///   and joins the upstream producer, closes the timer and drops the partial
+///   batch. An upstream failure also discards the partial batch and propagates.
+///
+/// `size` must be at least 1 and `every` must be positive (`> 0ns`).
+///
+/// ```jet
+/// nums: fn() -> Stream<Int> {
+///     emit(1)
+///     emit(2)
+///     emit(3)
+/// }
+/// ^out: [[Int]]{}
+/// loop b in nums() |> batches(<>, size: 2, every: 60s) { out.push(b) }
+/// out.len() // => 2
+/// ```
+batches: fn<T>(
+    source: ^^Stream<T>,
+    *,
+    size: Int,
+    every: time.Duration,
+) -[Time.Wait]> Stream<[T]> {
+    if size < 1 {
+        panic("batches size must be at least 1, not {size}")
+    }
+    if every.ns < 1 {
+        panic("batches every must be positive, not {every.ns}ns")
+    }
+    // The timer service truncates to milliseconds. Round up so even a
+    // sub-millisecond interval cannot fire prematurely.
+    delay: time.Duration{ns: ((every.ns + 999999) /% 1000000) * 1000000}
+    {sender: ready_tx, receiver: ready_rx}: bounded_pair<StreamSignal<T>>(1)
+    {sender: credit, receiver: resume}: bounded_pair<Int>(1)
+    #Task(.Group) {
+        #Task ^^source { stream_forward<T>(source, 0, ready_tx, resume) }
+        #Defer {
+            ready_rx.close()
+            credit.close()
+        }
+        ^ended: false
+        loop !ended {
+            first: ready_rx.receive() !! break
+            ^batch: [T]{}
+            if first.move() == {
+                .Item(_, value) -> { batch.push(^^value) }
+                .Ended -> break
+                .Failed(reason) -> panic(reason)
+            }
+            if size > 1 {
+                timer: after(delay, StreamSignal<T>.Ended)
+                #Defer { timer.close() }
+                ^expired: false
+                loop !ended && !expired && batch.len() < size {
+                    credit.send(1) !! break
+                    if {
+                        _tick, timer -> { expired = true }
+                        next, ready_rx -> {
+                            if next.move() == {
+                                .Item(_, value) -> { batch.push(^^value) }
+                                .Ended -> { ended = true }
+                                .Failed(reason) -> panic(reason)
+                            }
+                        }
+                    }
+                }
+            }
+            // On timeout the next pull is already outstanding. On a full
+            // batch grant it only when the consumer asks for more.
+            full: batch.len() == size
+            emit(batch.move())
+            if full { credit.send(1) !! break }
+        }
+    }
 }
 
 /// Restart policy for a supervised task group: a failing worker is restarted
@@ -327,6 +1122,11 @@ GroupFailure: enum {
     Canceled,
 
     impl Display {
+        /// Formats the terminal failure for display.
+        ///
+        /// ```jet
+        /// "{GroupFailure.Canceled}" // => supervised group canceled
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .RestartExhausted(worker, restarts, window, last_failure) -> "worker `{worker}` exhausted restart limit ({restarts} in {window.ns /% 1000000}ms): {last_failure}"
@@ -336,12 +1136,22 @@ GroupFailure: enum {
     }
 
     impl Debug {
+        /// Formats the terminal failure for debugging.
+        ///
+        /// ```jet
+        /// GroupFailure.Canceled.debug() // => supervised group canceled
+        /// ```
         debug: fn(self) -> String { self.display() }
     }
 
     // A worker that spent its restarts keeps failing, and a canceled group
     // stays canceled.
     impl Transient {
+        /// Always returns `false`: a supervised group failure is terminal.
+        ///
+        /// ```jet
+        /// GroupFailure.Canceled.transient() // => false
+        /// ```
         transient: fn(self) -[]> Bool {
             if self == {
                 .RestartExhausted(_, _, _, _) | .Canceled -> false
@@ -381,13 +1191,20 @@ SupervisedGroup: struct {
 
     /// Spawns a named worker under this group's restart policy. Does nothing
     /// if the group has already been canceled or failed.
+    ///
+    /// ```jet
+    /// group: supervised_group(RestartPolicy{})
+    /// group.spawn("ok", fn() Err! { Ok() })
+    /// group.wait() !! panic("group failed")
+    /// true // => true
+    /// ```
     spawn: fn(self, name: String, work: ^^fn() Err!) -[Time.Wait, State.Replace]> {
         id: supervised_alloc_id(self.state) ?? return
         worker_name: name.copy()
         policy: self.policy.copy()
         state: self.state.copy()
         done: self.done_tx.copy()
-        runner: task supervised_worker_entry(id, worker_name, policy, state, done, work)
+        runner: #Task supervised_worker_entry(id, worker_name, policy, state, done, work)
         rejected: supervised_register(self.state, id, ^^runner)
         loop handle in rejected {
             if handle.join() == {
@@ -398,6 +1215,12 @@ SupervisedGroup: struct {
     }
 
     /// Cancels every running worker and stops all further restarts.
+    ///
+    /// ```jet
+    /// group: supervised_group(RestartPolicy{})
+    /// group.cancel()
+    /// group.wait() == .Err(.Canceled) // => true
+    /// ```
     cancel: fn(self) -[Time.Wait, State.Replace]> {
         ^guard: self.state.guard_edit()
         guard.value.canceled = true
@@ -407,6 +1230,12 @@ SupervisedGroup: struct {
     /// Waits for every worker in the group to finish and joins them all.
     /// If this task is canceled while waiting, every worker is canceled and
     /// joined before unwinding so no worker outlives the group.
+    ///
+    /// ```jet
+    /// group: supervised_group(RestartPolicy{})
+    /// group.wait() !! panic("empty group failed")
+    /// true // => true
+    /// ```
     wait: fn(self) -[Time.Wait, State.Replace]> GroupFailure! {
         #Defer { supervised_cancel_and_join_all(self.state) }
         loop {
@@ -422,11 +1251,25 @@ SupervisedGroup: struct {
     }
 
     impl Close {
+        /// Cancels and joins all workers in this supervised group.
+        ///
+        /// ```jet
+        /// group: supervised_group(RestartPolicy{})
+        /// group.close()
+        /// true // => true
+        /// ```
         close: fn(^^self) -[Time.Wait, State.Replace]> { supervised_cancel_and_join_all(self.state) }
     }
 }
 
 /// Creates a new supervised task group with `policy`.
+///
+/// ```jet
+/// group: supervised_group(RestartPolicy{limit: 2})
+/// limit: group.policy.limit
+/// group.close()
+/// limit // => 2
+/// ```
 supervised_group: fn(policy: RestartPolicy) -> SupervisedGroup {
     { sender: done_tx, receiver: done_rx }: channel_pair<Int>()
     SupervisedGroup{
@@ -569,7 +1412,7 @@ priv supervised_worker_loop: fn(
                 }
             }
             if attempt.join() == {
-                .Ok(result) -> { outcome = result }
+                .Ok(result_value) -> { outcome = result_value }
                 .Err(.Panicked(reason)) -> { outcome = Val(reason) }
                 .Err(.DeadlineBlown) -> { outcome = Val("deadline exceeded") }
                 .Err(.Canceled) -> { return }
@@ -623,31 +1466,64 @@ TaskStateError: enum {
     InvalidCapacity(capacity: Int),
 
     impl Display {
+        /// Formats the transition error for display.
+        ///
+        /// ```jet
+        /// "{TaskStateError.Closed}" // => channel is closed
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .Closed -> "channel is closed"
                 .Full(value) -> "channel is full; value {value} was not accepted"
                 .AlreadyLocked -> "lock is already held"
-                .InvalidCapacity(capacity) -> "channel capacity must be at least 1, not {capacity}"
+                .InvalidCapacity(capacity_value) -> "channel capacity must be at least 1, not {capacity_value}"
             }
         }
     }
 
     impl Debug {
+        /// Formats the transition error for debugging.
+        ///
+        /// ```jet
+        /// TaskStateError.AlreadyLocked.debug() // => lock is already held
+        /// ```
         debug: fn(self) -> String { self.display() }
     }
 }
 
 impl Err.From(TaskStateError) {
+    /// Converts a `TaskStateError` into a generic `Err` via `!`.
+    ///
+    /// ```jet
+    /// convert: fn() Err! {
+    ///     _: channel(0)!
+    /// }
+    /// msg: if convert() == { .Ok(_) -> "", .Err(e) -> e.debug() }
+    /// msg // => channel capacity must be at least 1, not 0
+    /// ```
     from: fn(error: TaskStateError) -> Err { return Err(error.display()) }
 }
 
-// Pure value-state transitions; these are separate from the runtime channel.
+/// Creates a pure value-state channel with the given positive `buffer_size`.
+///
+/// ```jet
+/// st: channel(4) !! panic("bad capacity")
+/// capacity(st) // => 4
+/// size(st) // => 0
+/// ```
 channel: fn(buffer_size: Int) -> TaskState TaskStateError! {
     if buffer_size < 1 { return Err(TaskStateError.InvalidCapacity{capacity: buffer_size}) }
     TaskState{values: [Int]{}, capacity: buffer_size, closed: false, locked: false, generation: 0}
 }
 
+/// Returns a new `TaskState` with `value` enqueued, failing if closed or full.
+///
+/// ```jet
+/// st: channel(2) !! panic("bad capacity")
+/// next: put(st, 9) !! panic("put failed")
+/// size(next) // => 1
+/// generation(next) // => 1
+/// ```
 put: fn(state: TaskState, value: Int) -> TaskState TaskStateError! {
     if state.closed { return Err(TaskStateError.Closed) }
     if state.capacity < 1 { return Err(TaskStateError.InvalidCapacity{capacity: state.capacity}) }
@@ -663,55 +1539,153 @@ put: fn(state: TaskState, value: Int) -> TaskState TaskStateError! {
     }
 }
 
+/// Returns a `TaskState` with all buffered values removed.
+///
+/// ```jet
+/// st: put(channel(2) !! panic("bad"), 5) !! panic("full")
+/// empty: clear(st)
+/// size(empty) // => 0
+/// ```
 clear: fn(state: TaskState) -> TaskState {
     if state.values.len() == 0 { return state.copy() }
     TaskState{values: [Int]{}, capacity: state.capacity, closed: state.closed, locked: state.locked, generation: state.generation + 1}
 }
 
+/// Marks `state` as closed and increments its generation.
+///
+/// ```jet
+/// st: shutdown(channel(2) !! panic("bad"))
+/// is_closed(st) // => true
+/// ```
 shutdown: fn(state: TaskState) -> TaskState {
     if state.closed { return state.copy() }
     TaskState{values: state.values.copy(), capacity: state.capacity, closed: true, locked: state.locked, generation: state.generation + 1}
 }
 
+/// Alias for `shutdown`: marks `state` as closed.
+///
+/// ```jet
+/// st: stop(channel(2) !! panic("bad"))
+/// is_closed(st) // => true
+/// ```
 stop: fn(state: TaskState) -> TaskState { shutdown(state) }
 
+/// Clears buffered values, reopens, and unlocks `state`.
+///
+/// ```jet
+/// closed: shutdown(channel(2) !! panic("bad"))
+/// fresh: reset(closed)
+/// is_closed(fresh) // => false
+/// ```
 reset: fn(state: TaskState) -> TaskState {
     TaskState{values: [Int]{}, capacity: state.capacity, closed: false, locked: false, generation: state.generation + 1}
 }
 
+/// Creates an unlocked pure `TaskState` lock.
+///
+/// ```jet
+/// st: lock()
+/// is_locked(st) // => false
+/// ```
 lock: fn() -> TaskState {
     TaskState{values: [Int]{}, capacity: 1, closed: false, locked: false, generation: 0}
 }
 
+/// Returns a locked copy of `state`, failing if already locked or closed.
+///
+/// ```jet
+/// st: acquire(lock()) !! panic("acquire failed")
+/// is_locked(st) // => true
+/// ```
 acquire: fn(state: TaskState) -> TaskState TaskStateError! {
     if state.closed { return Err(TaskStateError.Closed) }
     if state.locked { return Err(TaskStateError.AlreadyLocked) }
     TaskState{values: state.values.copy(), capacity: state.capacity, closed: state.closed, locked: true, generation: state.generation + 1}
 }
 
+/// Returns an unlocked copy of `state`.
+///
+/// ```jet
+/// held: acquire(lock()) !! panic("acquire failed")
+/// free: release(held)
+/// is_locked(free) // => false
+/// ```
 release: fn(state: TaskState) -> TaskState {
     if !state.locked { return state.copy() }
     TaskState{values: state.values.copy(), capacity: state.capacity, closed: state.closed, locked: false, generation: state.generation + 1}
 }
 
+/// Advances `state`'s generation to represent a condition notification.
+///
+/// ```jet
+/// st: notify(lock())
+/// generation(st) // => 1
+/// ```
 notify: fn(state: TaskState) -> TaskState {
     TaskState{values: state.values.copy(), capacity: state.capacity, closed: state.closed, locked: state.locked, generation: state.generation + 1}
 }
 
+/// Returns a handle copy of `rx` ready for consumption.
+///
+/// ```jet
+/// rx: start(after(1ms, 3))
+/// recv(rx) // => 3
+/// ```
 start: fn<T>(rx: Receiver<T>) -> Receiver<T> { rx.copy() }
 
+/// Yields the current task to let other runnable tasks advance.
+///
+/// ```jet
+/// core.tasks.run() !! panic("run failed")
+/// true // => true
+/// ```
 run: fn() -[Time.Wait]> { yield_now() }
 
+/// Reports whether `state` is closed.
+///
+/// ```jet
+/// st: channel(1) !! panic("bad")
+/// is_closed(st) // => false
+/// is_closed(shutdown(st)) // => true
+/// ```
 is_closed: fn(state: TaskState) -> Bool { state.closed }
 
+/// Reports whether `state` is currently locked.
+///
+/// ```jet
+/// is_locked(lock()) // => false
+/// ```
 is_locked: fn(state: TaskState) -> Bool { state.locked }
 
+/// Returns the number of values currently buffered in `state`.
+///
+/// ```jet
+/// st: put(channel(3) !! panic("bad"), 7) !! panic("full")
+/// size(st) // => 1
+/// ```
 size: fn(state: TaskState) -> Int { state.values.len() }
 
+/// Returns the buffer capacity of `state`.
+///
+/// ```jet
+/// st: channel(8) !! panic("bad")
+/// capacity(st) // => 8
+/// ```
 capacity: fn(state: TaskState) -> Int { state.capacity }
 
+/// Returns the monotonic transition counter of `state`.
+///
+/// ```jet
+/// st: notify(notify(lock()))
+/// generation(st) // => 2
+/// ```
 generation: fn(state: TaskState) -> Int { state.generation }
 
+/// Returns a copy of the worker task `name`.
+///
+/// ```jet
+/// spawn_name("worker-1") // => worker-1
+/// ```
 spawn_name: fn(name: String) -> String { name.copy() }
 
 #Test("a Once runs its work once, however many tasks call it") {
@@ -755,26 +1729,26 @@ spawn_name: fn(name: String) -> String { name.copy() }
     assert_eq(Semaphore.new(-3).value(), 0)
 }
 
-#Test("a Semaphore's timed acquire gives up in time and takes a unit that comes") {
+#Test("a Semaphore's acquire under a deadline gives up in time and takes a unit that comes") {
     units: Semaphore.new(0)
-    assert(!units.acquire_within(20ms))
+    assert(!((#Deadline(20ms) { units.acquire() }) !! false))
     helpers: #Task(.Group) {
         helper: #Task {
             time.sleep(10ms)
             units.release()
         }
-        assert(units.acquire_within(10s))
+        assert((#Deadline(10s) { units.acquire() }) !! false)
         helper.join() !! panic("the releasing task failed")
     }
     assert_eq(units.value(), 0)
     units.release()
-    assert(units.acquire_within(20ms))
+    assert((#Deadline(20ms) { units.acquire() }) !! false)
 }
 
 #Test("a task's identity is stable and differs from another running task's") {
     mine: current_task()
     assert_eq(mine, current_task())
-    other: task current_task()
+    other: #Task current_task()
     theirs: other.join() !! panic("identity task failed")
     assert(mine != theirs)
     seven: TaskID{value: 7}
@@ -979,7 +1953,7 @@ priv test_shielded_sleeper: fn(entered: Sender<Int>, go: Receiver<Int>, effects:
         effects: Shared{0}
         { sender: entered_tx, receiver: entered_rx }: bounded_pair<Int>(1)
         { sender: release_tx, receiver: release_rx }: bounded_pair<Int>(1)
-        worker: task { test_shielded_sleeper(entered_tx, release_rx, effects.copy()) }
+        worker: #Task { test_shielded_sleeper(entered_tx, release_rx, effects.copy()) }
         _: entered_rx.receive() !! panic("the worker never entered its shield")
         worker.cancel()
         release_tx.send(1) !! panic("the worker dropped its release channel")
@@ -991,4 +1965,462 @@ priv test_shielded_sleeper: fn(entered: Sender<Int>, go: Receiver<Int>, effects:
         assert(canceled)
         assert_eq(effects.guard_read().value, 1)
     }
+}
+
+priv test_range_stream: fn(count: Int, pulled: Shared<Int>, closed_flag: Shared<Bool>) -> Stream<Int> {
+    #Defer {
+        ^guard: closed_flag.guard_edit()
+        guard.value = true
+    }
+    loop i in 1..count {
+        _: test_bump(pulled, 1)
+        emit(i)
+    }
+}
+
+#Test("map_concurrent preserves source order and strictly bounds admitted items when item 0 stalls") {
+    pulled: Shared{0}
+    closed: Shared{false}
+    {sender: gate_tx, receiver: gate_rx}: bounded_pair<Int>(1)
+    {sender: two_done_tx, receiver: two_done_rx}: bounded_pair<Int>(1)
+    consumer: #Task {
+        ^out: [Int]{}
+        loop v in test_range_stream(4, pulled.copy(), closed.copy())
+            |> map_concurrent(<>, fn(n) {
+                if n == 1 {
+                    _: gate_rx.receive() !! 0
+                } else if n == 2 {
+                    if two_done_tx.send(1) == {
+                        .Ok(_) -> {}
+                        .Err(_) -> {}
+                    }
+                }
+                n * 10
+            }, limit: 2, order: .Source) {
+            out.push(v)
+        }
+        out
+    }
+    _: two_done_rx.receive() !! panic("item 2 never completed")
+    time.sleep(20ms)
+    assert_eq(pulled.guard_read().value, 2)
+    gate_tx.send(1) !! panic("gate closed")
+    out: consumer.join() !! panic("map_concurrent consumer failed")
+    assert_eq(out, [Int]{10, 20, 30, 40})
+    assert(closed.guard_read().value)
+}
+
+#Test("map_concurrent Completion mode emits faster items before slower ones") {
+    pulled: Shared{0}
+    closed: Shared{false}
+    {sender: gate_tx, receiver: gate_rx}: bounded_pair<Int>(1)
+    {sender: first_seen_tx, receiver: first_seen_rx}: bounded_pair<Int>(1)
+    consumer: #Task {
+        ^out: [Int]{}
+        loop v in test_range_stream(2, pulled.copy(), closed.copy())
+            |> map_concurrent(<>, fn(n) {
+                if n == 1 {
+                    _: gate_rx.receive() !! 0
+                }
+                n * 100
+            }, limit: 2, order: .Completion) {
+            out.push(v)
+            if out.len() == 1 {
+                if first_seen_tx.send(v) == {
+                    .Ok(_) -> {}
+                    .Err(_) -> {}
+                }
+            }
+        }
+        out
+    }
+    first: first_seen_rx.receive() !! panic("completion item never arrived")
+    assert_eq(first, 200)
+    gate_tx.send(1) !! panic("gate closed")
+    out: consumer.join() !! panic("completion consumer failed")
+    assert_eq(out, [Int]{200, 100})
+    assert(closed.guard_read().value)
+}
+
+#Test("map_concurrent Source mode reports the lowest source index failure and joins all workers") {
+    pulled: Shared{0}
+    closed: Shared{false}
+    active: Shared{0}
+    active_w: active.copy()
+    {sender: gate_tx, receiver: gate_rx}: bounded_pair<Int>(1)
+    {sender: two_failed_tx, receiver: two_failed_rx}: bounded_pair<Int>(1)
+    runner: #Task {
+        ^out: [Int]{}
+        loop v in test_range_stream(4, pulled.copy(), closed.copy())
+            |> map_concurrent(<>, fn(n) {
+                _: test_bump(active_w, 1)
+                #Defer { _: test_bump(active_w, -1) }
+                if n == 1 {
+                    _: gate_rx.receive() !! 0
+                    panic("fail-item-1")
+                } else if n == 2 {
+                    if two_failed_tx.send(1) == {
+                        .Ok(_) -> {}
+                        .Err(_) -> {}
+                    }
+                    panic("fail-item-2")
+                }
+                n
+            }, limit: 2, order: .Source) {
+            out.push(v)
+        }
+        out
+    }
+    _: two_failed_rx.receive() !! panic("item 2 never reached failure")
+    time.sleep(15ms)
+    gate_tx.send(1) !! panic("gate closed")
+    if runner.join() == {
+        .Err(.Panicked(reason)) -> assert(reason.contains("fail-item-1"))
+        .Err(_) -> panic("expected Panicked(fail-item-1)")
+        .Ok(_) -> panic("expected failure, got Ok")
+    }
+    assert_eq(active.guard_read().value, 0)
+    assert(closed.guard_read().value)
+}
+
+#Test("map_concurrent break cancels and joins all workers and cleans up upstream") {
+    pulled: Shared{0}
+    closed: Shared{false}
+    active: Shared{0}
+    active_w: active.copy()
+    ^taken: [Int]{}
+    loop v in test_range_stream(20, pulled.copy(), closed.copy())
+        |> map_concurrent(<>, fn(n) {
+            _: test_bump(active_w, 1)
+            #Defer { _: test_bump(active_w, -1) }
+            if n > 2 {
+                time.sleep(2s)
+            }
+            n * 3
+        }, limit: 3, order: .Source) {
+        taken.push(v)
+        if taken.len() == 2 { break }
+    }
+    assert_eq(taken, [Int]{3, 6})
+    assert_eq(active.guard_read().value, 0)
+    assert(closed.guard_read().value)
+}
+
+#Test("map_concurrent rejects non-positive limits") {
+    pulled: Shared{0}
+    closed: Shared{false}
+    zero_task: #Task {
+        loop _ in test_range_stream(2, pulled.copy(), closed.copy())
+            |> map_concurrent(<>, fn(n) { n }, limit: 0) {}
+        0
+    }
+    if zero_task.join() == {
+        .Err(.Panicked(reason)) -> assert(reason.contains("limit must be at least 1"))
+        .Err(_) -> panic("expected Panicked for limit 0")
+        .Ok(_) -> panic("limit 0 unexpectedly succeeded")
+    }
+}
+
+priv TestPoolCounts: struct {
+    inits: Int,
+    clones: Int,
+    drops: Int,
+}
+
+priv test_pool_bump_init: fn(counts: Shared<TestPoolCounts>) {
+    ^g: counts.guard_edit()
+    g.value.inits += 1
+}
+
+priv test_pool_bump_clone: fn(counts: Shared<TestPoolCounts>) {
+    ^g: counts.guard_edit()
+    g.value.clones += 1
+}
+
+priv TestPoolUnit: struct {
+    id: Int,
+    counts: Shared<TestPoolCounts>,
+
+    new: fn(id: Int, counts: Shared<TestPoolCounts>) -> TestPoolUnit {
+        test_pool_bump_init(counts)
+        TestPoolUnit{id: id, counts: counts.copy()}
+    }
+
+    clone_unit: fn(self) -> TestPoolUnit {
+        test_pool_bump_clone(self.counts)
+        TestPoolUnit{id: self.id, counts: self.counts.copy()}
+    }
+
+    impl Close {
+        close: fn(^^self) {
+            ^g: self.counts.guard_edit()
+            g.value.drops += 1
+        }
+    }
+}
+
+priv test_unit_stream: fn(count: Int, counts: Shared<TestPoolCounts>) -> Stream<TestPoolUnit> {
+    loop i in 1..count {
+        emit(TestPoolUnit.new(i, counts.copy()))
+    }
+}
+
+#Test("map_concurrent worker-pool stream tracks init, clone, drop counts and in-flight cancel effects") {
+    counts: Shared{TestPoolCounts{inits: 0, clones: 0, drops: 0}}
+    ^ordered: [Int]{}
+    loop unit in test_unit_stream(6, counts.copy())
+        |> map_concurrent(<>, fn(item: TestPoolUnit) -> TestPoolUnit {
+            item.clone_unit()
+        }, limit: 2, order: .Source) {
+        ordered.push(unit.id * 11)
+        close(unit)
+    }
+    assert_eq(ordered, [Int]{11, 22, 33, 44, 55, 66})
+    snap: counts.guard_read().value.copy()
+    assert_eq(snap.inits, 6)
+    assert_eq(snap.clones, 6)
+    assert_eq(snap.drops, 12)
+
+    // In-flight effects after cancel: break after 1st emitted item while 2nd is
+    // already admitted in flight; every started worker joins and drops cleanly.
+    cancel_counts: Shared{TestPoolCounts{inits: 0, clones: 0, drops: 0}}
+    started: Shared{0}
+    committed: Shared{0}
+    active: Shared{0}
+    started_w: started.copy()
+    committed_w: committed.copy()
+    active_w: active.copy()
+    {sender: second_started_tx, receiver: second_started_rx}: bounded_pair<Int>(1)
+    ^before_break: [Int]{}
+    loop unit in test_unit_stream(6, cancel_counts.copy())
+        |> map_concurrent(<>, fn(item: TestPoolUnit) -> TestPoolUnit {
+            _: test_bump(started_w, 1)
+            _: test_bump(active_w, 1)
+            #Defer { _: test_bump(active_w, -1) }
+            if {
+                item.id == 1 -> {
+                    _: second_started_rx.receive() !! 0
+                }
+                else -> {
+                    if second_started_tx.send(1) == {
+                        .Ok(_) -> {}
+                        .Err(_) -> {}
+                    }
+                    time.sleep(2s)
+                }
+            }
+            _: test_bump(committed_w, 1)
+            item.clone_unit()
+        }, limit: 2, order: .Source) {
+        before_break.push(unit.id)
+        close(unit)
+        break
+    }
+    assert_eq(before_break, [Int]{1})
+    assert_eq(active.guard_read().value, 0)
+    assert_eq(committed.guard_read().value, 1)
+    assert(started.guard_read().value >= 2)
+    csnap: cancel_counts.guard_read().value.copy()
+    assert_eq(csnap.drops, csnap.inits + csnap.clones)
+}
+
+priv test_gated_pair_stream: fn(
+    first: Int,
+    second: Int,
+    gate: Receiver<Int>,
+    closed: Shared<Bool>,
+) -> Stream<Int> {
+    #Defer {
+        ^g: closed.guard_edit()
+        g.value = true
+    }
+    _: gate.receive() !! return
+    emit(first)
+    emit(second)
+}
+
+priv test_blocking_stream: fn(started: Sender<Int>, hold: Receiver<Int>, closed: Shared<Bool>) -> Stream<Int> {
+    #Defer {
+        ^g: closed.guard_edit()
+        g.value = true
+    }
+    started.send(1) !! return
+    _: hold.receive() !! return
+    emit(99)
+}
+
+priv test_failing_stream: fn(gate: Receiver<Int>, closed: Shared<Bool>) -> Stream<Int> {
+    #Defer {
+        ^g: closed.guard_edit()
+        g.value = true
+    }
+    if gate.receive() == {
+        .Ok(_) -> panic("merge-source-boom")
+        .Err(_) -> { emit(0) }
+    }
+}
+
+#Test("merge orders by readiness, preserves per-source order, and closes only named sources") {
+    {sender: gate_tx, receiver: gate_rx}: bounded_pair<Int>(1)
+    closed_a: Shared{false}
+    closed_b: Shared{false}
+    closed_extra: Shared{false}
+    extra: test_range_stream(1, Shared{0}, closed_extra.copy())
+    ^out: [Int]{}
+    loop v in merge([Stream<Int>]{
+        test_gated_pair_stream(10, 11, gate_rx, closed_a.copy()),
+        test_range_stream(2, Shared{0}, closed_b.copy()),
+    }) {
+        out.push(v)
+        if out.len() == 2 {
+            gate_tx.send(1) !! panic("gate closed")
+        }
+    }
+    assert_eq(out, [Int]{1, 2, 10, 11})
+    assert(closed_a.guard_read().value)
+    assert(closed_b.guard_read().value)
+    assert(!closed_extra.guard_read().value)
+    ^extra_out: [Int]{}
+    loop x in extra { extra_out.push(x) }
+    assert_eq(extra_out, [Int]{1})
+    assert(closed_extra.guard_read().value)
+}
+
+#Test("merge bounds pulls even while the consumer holds an item and cancels blocked siblings on break") {
+    {sender: started, receiver: entered}: bounded_pair<Int>(1)
+    hold: bounded_pair<Int>(1)
+    pulled: Shared{0}
+    first: Shared{false}
+    blocked: Shared{false}
+    loop value in merge([Stream<Int>]{
+        test_range_stream(10, pulled.copy(), first.copy()),
+        test_blocking_stream(started, hold.receiver, blocked.copy()),
+    }) {
+        _: entered.receive() !! panic("sibling never started")
+        assert_eq(value, 1)
+        break
+    }
+    assert_eq(pulled.guard_read().value, 1)
+    assert(first.guard_read().value)
+    assert(blocked.guard_read().value)
+    hold.sender.close()
+    loop _ in merge([Stream<Int>]{}) { panic("empty merge emitted") }
+}
+
+#Test("merge propagates failure and cancels a sibling already waiting on its source") {
+    {sender: eg_tx, receiver: eg_rx}: bounded_pair<Int>(1)
+    c_err: Shared{false}
+    c_sib: Shared{false}
+    hold: bounded_pair<Int>(1)
+    err_runner: #Task {
+        loop _ in merge([Stream<Int>]{
+            test_failing_stream(eg_rx, c_err.copy()),
+            test_blocking_stream(eg_tx, hold.receiver, c_sib.copy()),
+        }) {}
+        0
+    }
+    if err_runner.join() == {
+        .Err(.Panicked(reason)) -> assert(reason.contains("merge-source-boom"))
+        .Err(_) -> panic("expected Panicked(merge-source-boom)")
+        .Ok(_) -> panic("expected error")
+    }
+    assert(c_err.guard_read().value)
+    assert(c_sib.guard_read().value)
+    hold.sender.close()
+}
+
+priv test_paced_batch_stream: fn(gate: Receiver<Int>, closed: Shared<Bool>) -> Stream<Int> {
+    #Defer {
+        ^g: closed.guard_edit()
+        g.value = true
+    }
+    time.sleep(35ms)
+    emit(1)
+    _: gate.receive() !! return
+    emit(4)
+}
+
+priv test_partial_then_fail: fn(closed: Shared<Bool>) -> Stream<Int> {
+    #Defer {
+        ^g: closed.guard_edit()
+        g.value = true
+    }
+    emit(1)
+    panic("batch-source-boom")
+}
+
+#Test("batches propagates failure without flushing an open partial batch") {
+    closed: Shared{false}
+    consumer: #Task {
+        loop _ in batches(test_partial_then_fail(closed.copy()), size: 2, every: 60s) {
+            panic("flushed a failed batch")
+        }
+        0
+    }
+    if consumer.join() == {
+        .Err(.Panicked(reason)) -> assert(reason.contains("batch-source-boom"))
+        .Err(_) -> panic("expected the source failure")
+        .Ok(_) -> panic("failure became end of input")
+    }
+    assert(closed.guard_read().value)
+}
+
+#Test("batches flushes on size, timeout partial-batch, end-of-stream, and skips empty batches") {
+    {sender: gate_tx, receiver: gate_rx}: bounded_pair<Int>(1)
+    closed: Shared{false}
+    ^got: [[Int]]{}
+    loop b in test_paced_batch_stream(gate_rx, closed.copy()) |> batches(<>, size: 2, every: 5ms) {
+        assert(b.len() > 0)
+        got.push(^^b)
+        if got.len() == 1 {
+            gate_tx.send(1) !! panic("gate closed")
+        }
+    }
+    assert_eq(got, [[Int]]{[Int]{1}, [Int]{4}})
+    assert(closed.guard_read().value)
+
+    ^by_count: [[Int]]{}
+    loop b in test_range_stream(5, Shared{0}, Shared{false}) |> batches(<>, size: 2, every: 60s) {
+        by_count.push(^^b)
+    }
+    assert_eq(by_count, [[Int]]{[Int]{1, 2}, [Int]{3, 4}, [Int]{5}})
+
+    ^singles: [[Int]]{}
+    loop b in test_range_stream(2, Shared{0}, Shared{false}) |> batches(<>, size: 1, every: 60s) {
+        singles.push(^^b)
+    }
+    assert_eq(singles, [[Int]]{[Int]{1}, [Int]{2}})
+
+    // Break cleans up producer and timer without hanging.
+    c_cancel: Shared{false}
+    ^first: [Int]{}
+    loop b in test_range_stream(20, Shared{0}, c_cancel.copy()) |> batches(<>, size: 2, every: 2s) {
+        first = b
+        break
+    }
+    assert_eq(first, [Int]{1, 2})
+    assert(c_cancel.guard_read().value)
+}
+
+#Test("batches rejects non-positive limits before pulling the source") {
+    pulled: Shared{0}
+    bad_size: #Task {
+        loop _ in batches(test_range_stream(1, pulled.copy(), Shared{false}), size: 0, every: 1s) {}
+        0
+    }
+    if bad_size.join() == {
+        .Err(.Panicked(reason)) -> assert(reason.contains("batches size"))
+        .Err(_) -> panic("expected a size error")
+        .Ok(_) -> panic("accepted zero size")
+    }
+    bad_time: #Task {
+        loop _ in batches(test_range_stream(1, pulled.copy(), Shared{false}), size: 1, every: 0ms) {}
+        0
+    }
+    if bad_time.join() == {
+        .Err(.Panicked(reason)) -> assert(reason.contains("batches every"))
+        .Err(_) -> panic("expected a duration error")
+        .Ok(_) -> panic("accepted zero duration")
+    }
+    assert_eq(pulled.guard_read().value, 0)
 }

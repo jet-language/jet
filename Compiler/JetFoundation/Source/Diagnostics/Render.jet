@@ -4,6 +4,7 @@
 // in ANSI styling, so scripts read identical bytes.
 use diagnostic_unicode: core.text
 use textparse: core.text.parse
+use names: "../AST/Names.jet"
 
 DIAGNOSTIC_THEME_ACCENT: "1;96"
 
@@ -36,8 +37,8 @@ diagnostic_theme_bold: fn(color: Bool, text: String) -> String {
 
 // A warning paints in the warning color, and an error or a tidy error in the
 // error color (diagnostic_is_warning).
-diagnostic_theme_severity: fn(color: Bool, diagnostic: Diagnostic, text: String) -> String {
-    if diagnostic_is_warning(diagnostic) {
+diagnostic_theme_severity: fn(color: Bool, diagnostic: common.Diagnostic, text: String) -> String {
+    if common.diagnostic_is_warning(diagnostic) {
         return diagnostic_theme_paint(color, DIAGNOSTIC_THEME_WARN, text)
     }
     diagnostic_theme_paint(color, DIAGNOSTIC_THEME_ERROR, text)
@@ -45,14 +46,6 @@ diagnostic_theme_severity: fn(color: Bool, diagnostic: Diagnostic, text: String)
 
 diagnostic_push_text: fn(out: ^[U8], text: String) {
     loop byte in text.bytes() { out.push(byte) }
-}
-
-diagnostic_codepoint_at: fn(bytes: [U8], index: Int, width: Int) -> Int {
-    first: diagnostic_byte_at(bytes, index)
-    second: if width == 2 || width == 3 || width == 4 { diagnostic_byte_at(bytes, index + 1) } else { 0 }
-    third: if width == 3 || width == 4 { diagnostic_byte_at(bytes, index + 2) } else { 0 }
-    fourth: if width == 4 { diagnostic_byte_at(bytes, index + 3) } else { 0 }
-    foundation_utf8_codepoint(first, second, third, fourth, width)
 }
 
 // A Cc control character, plus the Unicode line and paragraph separators.
@@ -84,8 +77,8 @@ diagnostic_escape_terminal_text: fn(value: String) -> String {
     ^out: [U8]{}
     ^index: 0
     loop index < bytes.len() {
-        width: diagnostic_utf8_width(bytes, index)
-        codepoint: diagnostic_codepoint_at(bytes, index, width)
+        width: common.diagnostic_utf8_width(bytes, index)
+        codepoint: common.diagnostic_codepoint_at(bytes, index, width)
         if {
             codepoint == 10 -> diagnostic_push_text(^out, "\\n")
             codepoint == 13 -> diagnostic_push_text(^out, "\\r")
@@ -135,34 +128,20 @@ diagnostic_column_at: fn(source: String, offset: Int) -> Int {
     limit: diagnostic_clamp_offset(bytes, offset)
     ^column: 1
     loop index in diagnostic_line_start(bytes, limit)..<limit {
-        if !diagnostic_is_continuation(Int{bytes[index]}) { column += 1 }
+        if !common.diagnostic_is_continuation(Int{bytes[index]}) { column += 1 }
     }
     column
 }
 
-// One source's bytes and line starts, built once per file of a rendered
-// batch: every diagnostic of the file reads these bytes in place, and a line
-// or column is a binary search plus a scan of one line, never a copy and a
-// scan of the whole file (the self-hosted compiler unit is one 25 MB file
-// with thousands of lints).
-DiagnosticSourceText: struct {
-    bytes: [U8],
-    // The byte offset of each line's first byte, ascending; line one is 0.
-    line_starts: [Int],
-}
-
-diagnostic_source_text: fn(source: String) -> DiagnosticSourceText {
-    bytes: source.bytes()
-    ^starts: [Int]{0}
-    loop index in 0..<bytes.len() {
-        if bytes[index] == (U8{10}) { starts.push(index + 1) }
-    }
-    DiagnosticSourceText{bytes: bytes, line_starts: starts}
+// The text `text` indexes, as one String: a copy of its bytes, for a reader
+// that measures a whole String.
+diagnostic_source_text_string: fn(text: common.DiagnosticSourceText) -> String {
+    common.byte_text(text.bytes, 0, text.bytes.len())
 }
 
 // The 0-based line holding the clamped offset `limit`: the last line start
 // at or before it.
-diagnostic_source_line_index: fn(text: DiagnosticSourceText, limit: Int) -> Int {
+diagnostic_source_line_index: fn(text: common.DiagnosticSourceText, limit: Int) -> Int {
     ^low: 0
     ^high: text.line_starts.len() - 1
     loop low < high {
@@ -173,16 +152,16 @@ diagnostic_source_line_index: fn(text: DiagnosticSourceText, limit: Int) -> Int 
 }
 
 // diagnostic_line_at over an indexed source.
-diagnostic_source_line: fn(text: DiagnosticSourceText, offset: Int) -> Int {
+diagnostic_source_line: fn(text: common.DiagnosticSourceText, offset: Int) -> Int {
     diagnostic_source_line_index(text, diagnostic_clamp_offset(text.bytes, offset)) + 1
 }
 
 // diagnostic_column_at over an indexed source.
-diagnostic_source_column: fn(text: DiagnosticSourceText, offset: Int) -> Int {
+diagnostic_source_column: fn(text: common.DiagnosticSourceText, offset: Int) -> Int {
     limit: diagnostic_clamp_offset(text.bytes, offset)
     ^column: 1
     loop index in text.line_starts[diagnostic_source_line_index(text, limit)]..<limit {
-        if !diagnostic_is_continuation(Int{text.bytes[index]}) { column += 1 }
+        if !common.diagnostic_is_continuation(Int{text.bytes[index]}) { column += 1 }
     }
     column
 }
@@ -191,24 +170,24 @@ diagnostic_source_column: fn(text: DiagnosticSourceText, offset: Int) -> Int {
 // A batch spans few files, so lookup is a scan of `keys`.
 DiagnosticSourceTexts: struct {
     keys: [String],
-    texts: [DiagnosticSourceText],
+    texts: [common.DiagnosticSourceText],
 }
 
 diagnostic_source_texts: fn() -> DiagnosticSourceTexts {
-    DiagnosticSourceTexts{keys: [String]{}, texts: [DiagnosticSourceText]{}}
+    DiagnosticSourceTexts{keys: [String]{}, texts: [common.DiagnosticSourceText]{}}
 }
 
 // The position in `sources.texts` of the source a diagnostic reads: its
-// origin's bytes (keyed by path and revision), else the batch's `source`.
-// The source is indexed on first use.
-diagnostic_source_position: fn(sources: ^DiagnosticSourceTexts, origin: DiagnosticOrigin?, source: String) -> Int {
+// origin's indexed text (keyed by path and revision), else the batch's
+// `source`, indexed on first use.
+diagnostic_source_position: fn(sources: ^DiagnosticSourceTexts, origin: common.Origin?, source: String) -> Int {
     key: if origin == .Val(found) { "origin:{found.path}\n{found.revision}" } else { "batch" }
     loop (position, known) in sources.keys {
         if known == key { return position }
     }
     sources.keys.push(key)
-    if origin == .Val(found) { sources.texts.push(diagnostic_source_text(found.source)) } else {
-        sources.texts.push(diagnostic_source_text(source))
+    if origin == .Val(found) { sources.texts.push(found.text.copy()) } else {
+        sources.texts.push(common.diagnostic_source_text(source))
     }
     sources.keys.len() - 1
 }
@@ -219,7 +198,7 @@ diagnostic_line_text_at: fn(bytes: [U8], offset: Int) -> String {
     ^end: start
     loop end < bytes.len() && bytes[end] != (U8{10}) { end += 1 }
     if end > start && bytes[end - 1] == (U8{13}) { end -= 1 }
-    foundation_byte_text(bytes, start, end)
+    common.byte_text(bytes, start, end)
 }
 
 // The first `count` characters of `text`.
@@ -228,27 +207,27 @@ diagnostic_prefix_chars: fn(text: String, count: Int) -> String {
     ^index: 0
     ^taken: 0
     loop taken < count && index < bytes.len() {
-        index += diagnostic_utf8_width(bytes, index)
+        index += common.diagnostic_utf8_width(bytes, index)
         taken += 1
     }
-    foundation_byte_text(bytes, 0, index)
+    common.byte_text(bytes, 0, index)
 }
 
 diagnostic_is_char_boundary: fn(bytes: [U8], index: Int) -> Bool {
     if index == bytes.len() { return true }
     if index < 0 || index > bytes.len() { return false }
-    !diagnostic_is_continuation(Int{bytes[index]})
+    !common.diagnostic_is_continuation(Int{bytes[index]})
 }
 
 // The `start..end` bytes of `src` up to their first newline; an invalid range is "".
-diagnostic_snippet_first_line: fn(bytes: [U8], span: Span) -> String {
+diagnostic_snippet_first_line: fn(bytes: [U8], span: common.Span) -> String {
     end: if span.end > bytes.len() { bytes.len() } else { span.end }
     if span.start > end || !diagnostic_is_char_boundary(bytes, span.start) || !diagnostic_is_char_boundary(bytes, end) {
         return ""
     }
     ^stop: span.start
     loop stop < end && bytes[stop] != (U8{10}) { stop += 1 }
-    foundation_byte_text(bytes, span.start, stop)
+    common.byte_text(bytes, span.start, stop)
 }
 
 diagnostic_right_align: fn(text: String, width: Int) -> String {
@@ -260,7 +239,7 @@ diagnostic_right_align: fn(text: String, width: Int) -> String {
 // Draw one `--> file:line:col` snippet with a caret under `span`; a secondary
 // label prints its message after the carets. `text` is the indexed source,
 // read in place.
-diagnostic_push_snippet: fn(out: ^[U8], diagnostic: Diagnostic, color: Bool, file: String, text: DiagnosticSourceText, span: Span, message: String?) {
+diagnostic_push_snippet: fn(out: ^[U8], diagnostic: common.Diagnostic, color: Bool, file: String, text: common.DiagnosticSourceText, span: common.Span, message: String?) {
     line: diagnostic_source_line(text, span.start)
     column: diagnostic_source_column(text, span.start)
     location: diagnostic_theme_dim(color, "--> {file}:{line}:{column}")
@@ -311,7 +290,7 @@ diagnostic_has_structured_detail_key: fn(detail: String) -> Bool {
         is_key_byte: (value >= 48 && value <= 57) || (value >= 65 && value <= 90) || (value >= 97 && value <= 122) || value == 95 || value == 45
         if !is_key_byte { return false }
     }
-    !diagnostic_is_whitespace_at(bytes, colon + 1)
+    !common.diagnostic_is_whitespace_at(bytes, colon + 1)
 }
 
 diagnostic_join_escaped: fn(parts: [String], separator: String) -> String {
@@ -325,21 +304,21 @@ diagnostic_join_escaped: fn(parts: [String], separator: String) -> String {
 
 // One diagnostic as terminal text. `file` and `source` name the checked
 // source; a diagnostic's own origin replaces both.
-diagnostic_render: fn(diagnostic: Diagnostic, file: String, source: String, color: Bool) -> String {
+diagnostic_render: fn(diagnostic: common.Diagnostic, file: String, source: String, color: Bool) -> String {
     ^sources: diagnostic_source_texts()
     diagnostic_render_with(diagnostic, file, source, color, ^sources)
 }
 
 // diagnostic_render over the batch's indexed sources: a source is indexed the
 // first time a snippet reads it, and only then.
-diagnostic_render_with: fn(diagnostic: Diagnostic, file: String, source: String, color: Bool, sources: ^DiagnosticSourceTexts) -> String {
+diagnostic_render_with: fn(diagnostic: common.Diagnostic, file: String, source: String, color: Bool, sources: ^DiagnosticSourceTexts) -> String {
     display: diagnostic_escape_terminal_text(if diagnostic.origin == .Val(origin) { origin.display } else { file })
     what: diagnostic_escape_terminal_text(diagnostic.what)
     why: diagnostic_escape_terminal_text(diagnostic.why)
     fix: diagnostic_escape_terminal_text(diagnostic.fix)
-    label: diagnostic_theme_severity(color, diagnostic, if diagnostic_is_warning(diagnostic) { "Warning" } else { "Error" })
+    label: diagnostic_theme_severity(color, diagnostic, if common.diagnostic_is_warning(diagnostic) { "Warning" } else { "Error" })
     ^out: [U8]{}
-    diagnostic_push_text(^out, "{label}: {diagnostic_headline(diagnostic.code, what)}\n")
+    diagnostic_push_text(^out, "{label}: {common.diagnostic_headline(diagnostic.code, what)}\n")
     if diagnostic.span != None || diagnostic.labels.len() > 0 {
         position: diagnostic_source_position(^sources, diagnostic.origin, source)
         if diagnostic.span == .Val(span) {
@@ -376,7 +355,7 @@ diagnostic_render_with: fn(diagnostic: Diagnostic, file: String, source: String,
     }
     // A registered row has a reference page; a library diagnostic's code is its
     // type path, and any other code names no page.
-    if diagnostic_registry_row(diagnostic.code) != None {
+    if common.diagnostic_registry_row(diagnostic.code) != None {
         diagnostic_push_text(^out, diagnostic_more_line(diagnostic.code))
     }
     String.from_bytes(out) !! panic("diagnostic_render_with: whole characters of UTF-8 text are UTF-8")
@@ -385,7 +364,7 @@ diagnostic_render_with: fn(diagnostic: Diagnostic, file: String, source: String,
 // The reference line that closes every report of a Jet code: the page of its
 // name (`Jet.UnknownName`), which the code only aliases.
 diagnostic_more_line: fn(code: String) -> String {
-    "More: jet-lang.dev/e/{diagnostic_display_name(code)}\n"
+    "More: jet-lang.dev/e/{common.diagnostic_display_name(code)}\n"
 }
 
 DIAGNOSTIC_STOP_OPEN: "Stop: "
@@ -395,7 +374,7 @@ DIAGNOSTIC_STOP_CLOSE: ": "
 // A runtime stop's first line, `Stop: Jet.Name: what`: the stop row's name,
 // which its code only aliases.
 diagnostic_stop_line: fn(code: String, what: String) -> String {
-    "{DIAGNOSTIC_STOP_OPEN}{diagnostic_display_name(code)}{DIAGNOSTIC_STOP_CLOSE}{what}"
+    "{DIAGNOSTIC_STOP_OPEN}{common.diagnostic_display_name(code)}{DIAGNOSTIC_STOP_CLOSE}{what}"
 }
 
 // The code and What of one line `diagnostic_stop_line` wrote, as a tool reads
@@ -416,15 +395,15 @@ diagnostic_stop_parse: fn(line: String) -> DiagnosticStopHead? {
     name: String.from_bytes(bytes.slice(open, open + close)) !! panic("diagnostic_stop_parse: a cut at an ASCII marker of UTF-8 text is UTF-8")
     if name.contains(" ") { return None }
     what: String.from_bytes(bytes.slice(open + close + DIAGNOSTIC_STOP_CLOSE.bytes().len(), bytes.len())) !! panic("diagnostic_stop_parse: a cut at an ASCII marker of UTF-8 text is UTF-8")
-    if diagnostic_registry_row_named(name) == .Val(row) {
-        return Val(DiagnosticStopHead{code: row.code, what: what})
+    if common.diagnostic_registry_row_named(name) == .Val(row) {
+        return Val(DiagnosticStopHead{code: row.code.copy(), what: what.copy()})
     }
     Val(DiagnosticStopHead{code: name, what: what})
 }
 
 // The lines that close a runtime stop: its row's Why and Fix, then More.
 diagnostic_stop_footer: fn(code: String) -> String {
-    row: diagnostic_registry_row_of(code)
+    row: common.diagnostic_registry_row_of(code)
     " Why: {row.why}\n Fix: {row.fix}\n{diagnostic_more_line(code)}"
 }
 
@@ -432,20 +411,20 @@ diagnostic_stop_footer: fn(code: String) -> String {
 // diagnostics in one batch collapse to their first occurrence with a
 // repeat-count line. Each source the batch reads is indexed once
 // (DiagnosticSourceTexts), and the reports are joined once at the end.
-diagnostic_render_all: fn(file: String, source: String, diagnostics: [Diagnostic], color: Bool) -> String {
+diagnostic_render_all: fn(file: String, source: String, diagnostics: [common.Diagnostic], color: Bool) -> String {
     ^sources: diagnostic_source_texts()
     ^unique: [String]{}
     ^counts: [Int]{}
     // Each distinct rendered block's id in `blocks` binds its index in
     // `unique`.
-    ^blocks: name_column_table()
-    ^rows: name_column()
+    ^blocks: names.name_column_table()
+    ^rows: names.name_column()
     loop diagnostic in diagnostics {
         block: diagnostic_render_with(diagnostic, file, source, color, ^sources)
-        if name_column_get(blocks, rows, block) == .Val(existing) {
+        if names.name_column_get(blocks, rows, block) == .Val(existing) {
             counts[existing] = counts[existing] + 1
         } else {
-            name_column_set(^blocks, ^rows, block, unique.len())
+            names.name_column_set(^blocks, ^rows, block, unique.len())
             unique.push(block)
             counts.push(1)
         }
@@ -461,4 +440,34 @@ diagnostic_render_all: fn(file: String, source: String, diagnostics: [Diagnostic
         }
     }
     rendered.join("\n")
+}
+
+common: module {
+diagnostic_codepoint_at: fn(bytes: [U8], index: Int, width: Int) -> Int {
+    first: diagnostic_byte_at(bytes, index)
+    second: if width == 2 || width == 3 || width == 4 { diagnostic_byte_at(bytes, index + 1) } else { 0 }
+    third: if width == 3 || width == 4 { diagnostic_byte_at(bytes, index + 2) } else { 0 }
+    fourth: if width == 4 { diagnostic_byte_at(bytes, index + 3) } else { 0 }
+    utf8_codepoint(first, second, third, fourth, width)
+}
+
+// One source's bytes and line starts, built once per file: a file's
+// DiagnosticOrigin holds it, and every diagnostic of the file reads these
+// bytes in place, so a line or column is a binary search plus a scan of one
+// line, never a copy and a scan of the whole file (the self-hosted compiler
+// unit is one 25 MB file with thousands of lints).
+DiagnosticSourceText: struct {
+    bytes: [U8],
+    // The byte offset of each line's first byte, ascending; line one is 0.
+    line_starts: [Int],
+}
+
+diagnostic_source_text: fn(source: String) -> DiagnosticSourceText {
+    bytes: source.bytes()
+    ^starts: [Int]{0}
+    loop index in 0..<bytes.len() {
+        if bytes[index] == (U8{10}) { starts.push(index + 1) }
+    }
+    DiagnosticSourceText{bytes: bytes, line_starts: starts}
+}
 }

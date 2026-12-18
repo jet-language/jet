@@ -1,0 +1,19 @@
+use {
+    http: core.http.client
+    tls: core.net.tls
+    fs: core.files
+}
+run: fn() {
+    pem: fs.read_bytes("{work}/ca.pem") !! panic("ca")
+    roots: tls.RootCertificates.from_pem(pem) !! panic("roots")
+    cfg: tls.ClientConfig.default().with_trust(.CustomOnly(roots)) !! panic("cfg")
+    secure: http.Client.new().tls(cfg.copy()).protocols(false, true, false)
+    if secure.send(http.request("GET", "https://localhost:{free-port:tls}/redirect")) == {
+        .Ok(followed) -> print("followed {followed.status()}")
+        .Err(err) -> print(if err == .Redirect(_) { "refused: Redirect" } else { "{err:Debug}" })
+    }
+    downgrading: http.Client.new().tls(cfg).protocols(false, true, false).allow_http_downgrade(true)
+    resp: downgrading.send(http.request("GET", "https://localhost:{free-port:tls}/redirect")) !! panic("downgrade: {err:Debug}")
+    print(resp.status())
+    print(resp.body().text(64) !! panic("body"))
+}

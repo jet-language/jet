@@ -1,0 +1,138 @@
+// Readiness, not source position, chooses the next item. Gates order only
+// the observations that matter; no assertion depends on a scheduling delay.
+package: {
+    name: "merge_ready"
+    authority: { allow: [IO, Time] }
+}
+
+use tasks: core.tasks
+
+mark_closed: fn(flag: Shared<Bool>) {
+    ^guard: flag.guard_edit()
+    guard.value = true
+}
+
+gated_pair: fn(gate: Receiver<Int>, closed: Shared<Bool>) -> Stream<Int> {
+    #Defer { mark_closed(closed) }
+    _: gate.receive() !! return
+    emit(10)
+    emit(11)
+}
+
+immediate_pair: fn(closed: Shared<Bool>) -> Stream<Int> {
+    #Defer { mark_closed(closed) }
+    emit(20)
+    emit(21)
+}
+
+// The key travels with the value, even when different sources emit the
+// same sequence. Both continuously ready sources must make progress.
+Reading: struct {
+    key: String,
+    value: Int,
+}
+
+readings: fn(key: String) -> Stream<Reading> {
+    ^value: 0
+    loop {
+        value += 1
+        emit(Reading{key: key.copy(), value: value})
+    }
+}
+
+note_pull: fn(pulled: Shared<Int>) {
+    ^guard: pulled.guard_edit()
+    guard.value += 1
+}
+
+counted_source: fn(pulled: Shared<Int>, closed: Shared<Bool>) -> Stream<Int> {
+    #Defer { mark_closed(closed) }
+    loop i in 1..10 {
+        note_pull(pulled)
+        emit(i)
+    }
+}
+
+blocking_source: fn(started: Sender<Int>, hold: Receiver<Int>, closed: Shared<Bool>) -> Stream<Int> {
+    #Defer { mark_closed(closed) }
+    started.send(1) !! return
+    _: hold.receive() !! return
+    emit(99)
+}
+
+failing_source: fn(gate: Receiver<Int>, closed: Shared<Bool>) -> Stream<Int> {
+    #Defer { mark_closed(closed) }
+    if gate.receive() == {
+        .Ok(_) -> panic("source-failed")
+        .Err(_) -> { emit(0) }
+    }
+}
+
+unrelated_source: fn(closed: Shared<Bool>) -> Stream<Int> {
+    #Defer { mark_closed(closed) }
+    emit(777)
+}
+
+run: fn() {
+    unrelated_closed: Shared{false}
+    unrelated: unrelated_source(unrelated_closed.copy())
+    {sender: release, receiver: gate}: channel<Int>(1)
+    a: Shared{false}
+    b: Shared{false}
+    ^merged: [Int]{}
+    loop v in tasks.merge([Stream<Int>]{gated_pair(gate, a.copy()), immediate_pair(b.copy())}) {
+        merged.push(v)
+        if merged.len() == 2 { release.send(1) !! panic("gate closed") }
+    }
+    print("readiness order: {merged}")
+    print("end close named: a={a.guard_read().value} b={b.guard_read().value} unrelated={unrelated_closed.guard_read().value}")
+
+    ^left: [Int]{}
+    ^right: [Int]{}
+    loop item in tasks.merge([Stream<Reading>]{readings("left"), readings("right")}) {
+        if item.key == "left" && left.len() < 3 { left.push(item.value) }
+        if item.key == "right" && right.len() < 3 { right.push(item.value) }
+        if left.len() == 3 && right.len() == 3 { break }
+    }
+    print("keyed progress: left={left} right={right}")
+
+    // Do not drop or fail the merge until its blocked sibling is live.
+    {sender: started, receiver: entered}: channel<Int>(1)
+    hold: channel<Int>(1)
+    pulled: Shared{0}
+    bounded: Shared{false}
+    blocked: Shared{false}
+    loop _ in tasks.merge([Stream<Int>]{
+        counted_source(pulled.copy(), bounded.copy()),
+        blocking_source(started, hold.receiver, blocked.copy()),
+    }) {
+        _: entered.receive() !! panic("sibling never started")
+        break
+    }
+    print("pulls through first item: {pulled.guard_read().value}")
+    print("drop close named: bounded={bounded.guard_read().value} sibling={blocked.guard_read().value}")
+    hold.sender.close()
+
+    {sender: fail, receiver: live}: channel<Int>(1)
+    wait: channel<Int>(1)
+    failed: Shared{false}
+    sibling: Shared{false}
+    consumer: #Task {
+        loop _ in tasks.merge([Stream<Int>]{
+            failing_source(live, failed.copy()),
+            blocking_source(fail, wait.receiver, sibling.copy()),
+        }) {}
+        0
+    }
+    label: if consumer.join() == {
+        .Err(.Panicked(reason)) -> if reason.contains("source-failed") { "source-failed" } else { reason }
+        .Err(_) -> "unexpected failure"
+        .Ok(_) -> "missing failure"
+    }
+    print("error cleanup: {label} err={failed.guard_read().value} sibling={sibling.guard_read().value}")
+    wait.sender.close()
+
+    ^extra: [Int]{}
+    loop v in unrelated { extra.push(v) }
+    print("unrelated still ran: {extra} closed={unrelated_closed.guard_read().value}")
+}

@@ -1,0 +1,129 @@
+// The grammar arm of the ini grammar pair (Tools/Perf/GrammarPair.jet): the
+// pair's corpus read N times through the `Config` Grammar literal of
+// Core/Encoding/Syntax/Ini.jet into `IniRow` values. Hand/main.jet runs the
+// hand-written line scanner over the same corpus, and both print the same
+// digest.
+use {
+    core.grammar.[Grammar]
+    core.grammar.error.[GrammarError]
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// copy: Core/Encoding/Syntax/Ini.jet `Config`, `IniRow`, `ini_rows`,
+// `ini_row`, and `trim_blank_end`.
+Config: Grammar{
+        config       : first=line rest+=next_line* EOF ;
+        next_line    : EOL body=line ;
+        line         : '[' name=SECTION_NAME ']' trail=SPACE? # Section
+                     | lead=SPACE body=indent_body? # Indented
+                     | text=COMMENT # Comment
+                     | key=KEY sep=SEP pad=SPACE? value=VALUE? # Entry
+                     | # Blank
+                     ;
+        indent_body  : text=COMMENT # IndentedComment
+                     | text=CONTINUED # Continued
+                     ;
+        SECTION_NAME : [^\]\r\n]+ ;
+        KEY          : [^ \t\r\n=:\[#;] [^\r\n=:]* ;
+        SEP          : '=' | ':' ;
+        VALUE        : [^ \t\r\n] [^\r\n]* ;
+        CONTINUED    : [^ \t\r\n#;] [^\r\n]* ;
+        COMMENT      : [#;] [^\r\n]* ;
+        SPACE        : [ \t]+ ;
+        EOL          : '\r'? '\n' ;
+}
+
+IniRow: enum {
+    Section(name: String),
+    Entry(key: String, value: String),
+    Continued(text: String),
+    Comment,
+    Blank,
+}
+
+ini_rows: fn(text: String) -> [IniRow] GrammarError! {
+    parsed: Config.parse(text)!
+    ^rows: [IniRow]{ini_row(parsed.first)}
+    loop next in parsed.rest { rows.push(ini_row(next.body)) }
+    Ok(rows)
+}
+
+ini_row: fn(line: Line) -> IniRow {
+    if line == {
+        .Section(name, _) -> IniRow.Section{name: name.copy()}
+        .Indented(_, body) -> {
+            if body == {
+                .Val(.Continued(text)) -> IniRow.Continued{text: trim_blank_end(text)}
+                .Val(.IndentedComment(_)) -> IniRow.Comment
+                .None -> IniRow.Blank
+            }
+        }
+        .Comment(_) -> IniRow.Comment
+        .Entry(key, _, _, value) -> {
+            if value == {
+                .Val(text) -> IniRow.Entry{key: trim_blank_end(key), value: trim_blank_end(text)}
+                .None -> IniRow.Entry{key: trim_blank_end(key), value: ""}
+            }
+        }
+        .Blank -> IniRow.Blank
+    }
+}
+
+trim_blank_end: fn(text: String) -> String {
+    bytes: text.bytes()
+    ^end: bytes.len()
+    loop end > 0 && (bytes[end - 1] == (U8{32}) || bytes[end - 1] == (U8{9})) { end -= 1 }
+    if end == bytes.len() { return text.copy() }
+    String.from_bytes(bytes[0..<end]) !! panic("ini grammar: text cut before a blank is not UTF-8")
+}
+
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [IniRow]) -> String {
+    ^sections: 0
+    ^entries: 0
+    ^continued: 0
+    ^hash: 7
+    loop row in rows {
+        if row == {
+            .Section(name) -> {
+                sections += 1
+                hash = mix(hash, "S:{name}")
+            }
+            .Entry(key, value) -> {
+                entries += 1
+                hash = mix(hash, "E:{key}={value}")
+            }
+            .Continued(text) -> {
+                continued += 1
+                hash = mix(hash, "C:{text}")
+            }
+            .Comment -> { hash = mix(hash, "#") }
+            .Blank -> { hash = mix(hash, "") }
+        }
+    }
+    "rows {rows.len()} sections {sections} entries {entries} continued {continued} hash {hash}"
+}
+
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    first: ini_rows(text) !! panic("ini grammar: {err:Debug}")
+    per_pass: first.len()
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        rows: ini_rows(text) !! panic("ini grammar: {err:Debug}")
+        count += rows.len()
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

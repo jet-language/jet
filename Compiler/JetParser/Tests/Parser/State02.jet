@@ -1,48 +1,55 @@
 use {
-    jet_foundation.[BinOp, DiagnosticFixApplicability, TaskForm, Type, ast_expr_binary, ast_expr_kind, ast_expr_method_call, ast_name_text, ast_stmt_kind, ast_stmt_task_group, ast_stmt_val, ast_view_owned]
-    jet_lexer.[TOKEN_BLOCK_COMMENT, TOKEN_LINE_COMMENT, Token, lex]
-    jet_parser.[jfmt_check_parse_accepts, parse_tokens, parser_prepare_tokens]
+    foundation: jet_foundation.common
+    lexer: jet_lexer.shared
+    formatter: jet_parser.formatter
+}
+use {
+    entry: jet_parser.entry
+    names_mod: jet_foundation.names
+    parser: jet_parser.shared
+    support
+    terminators: jet_lexer.terminators
 }
 
 #Test("clean_preparation_reuses_byte_identical_tokens") {
     // A colon declaration is rewritten during preparation, so a clean source
     // here is a plain statement line.
-    ^lexed: lex("print(1)\n".bytes())
+    ^lexed: terminators.lex("print(1)\n".bytes())
     assert(lexed.diagnostics.is_empty())
-    ^expected: [Token]{}
+    ^expected: [lexer.Token]{}
     loop token in lexed.tokens {
-        if token.kind != TOKEN_LINE_COMMENT && token.kind != TOKEN_BLOCK_COMMENT {
+        if token.kind != lexer.TOKEN_LINE_COMMENT && token.kind != lexer.TOKEN_BLOCK_COMMENT {
             expected.push(token)
         }
     }
-    prepared: parser_prepare_tokens(lexed.tokens.move(), ^lexed.tables)
+    prepared: parser.prepare_tokens(lexed.tokens.move(), ^lexed.tables)
     assert(prepared.fenced_statements.is_empty())
     assert(prepared.tokens == expected)
     // Token value equality is observable; pointer identity is not a Jet API.
 }
 
 #Test("suffix_failure_contracts_cover_nested_type_positions") {
-    parsed: parser_test_parsed("Holder: struct {{\noptional: Int?,\nunit: IOError!,\nunion: Int (DbError | TimeoutError)!,\ncallback: fn(Int? IOError!) IOError!,\nimpossible: Never!,\n}}\nBox<T>: T? IOError!\nfetch: fn(value: Int? IOError!) -> Int? (DbError | TimeoutError)! {{ value }}\nsave: fn() IOError! {{}}\nrun: fn() {{}}\n")
+    parsed: support.parser_test_parsed("Holder: struct {{\noptional: Int?,\nunit: IOError!,\nunion: Int (DbError | TimeoutError)!,\ncallback: fn(Int? IOError!) IOError!,\nimpossible: Never!,\n}}\nBox<T>: T? IOError!\nfetch: fn(value: Int? IOError!) -> Int? (DbError | TimeoutError)! {{ value }}\nsave: fn() IOError! {{}}\nrun: fn() {{}}\n")
     holder: loop item in parsed.program.items {
-        if item == .Struct(def) && ast_name_text(parsed.names, def.name) == "Holder" {
+        if item == .Struct(def) && names_mod.ast_name_text(parsed.names, def.name) == "Holder" {
             break def
         }
     } ?? panic("Holder")
     assert(
         if holder.fields[0].ty == {
-            .Option(inner) -> inner == Type.Int
+            .Option(inner) -> inner == foundation.Type.Int
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
         },
     )
     assert(
         if holder.fields[1].ty == {
-            .Result(ok, err) -> ok == Type.Named{name: "Unit"} && err == Type.Named{name: "IOError"}
+            .Result(ok, err) -> ok == foundation.Type.Named{name: "Unit"} && err == foundation.Type.Named{name: "IOError"}
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
         },
     )
     assert(
         if holder.fields[2].ty == {
-            .Result(ok, err) -> ok == Type.Int && if err == {
+            .Result(ok, err) -> ok == foundation.Type.Int && if err == {
                 .Union(members) -> members.len() == 2
                 .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
             }
@@ -66,34 +73,34 @@ use {
     )
     assert(
         if holder.fields[4].ty == {
-            .Result(_, err) -> err == Type.Never
+            .Result(_, err) -> err == foundation.Type.Never
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
         },
     )
-    formatted: parser_test_format("save: fn() IOError! {{}}\nload: fn() -> Int (DbError | TimeoutError)! {{ 1 }}\n")
+    formatted: support.parser_test_format("save: fn() IOError! {{}}\nload: fn() -> Int (DbError | TimeoutError)! {{ 1 }}\n")
     assert(formatted.contains("save: fn() IOError!"))
     assert(formatted.contains("load: fn() -> Int (DbError | TimeoutError)!"))
-    contextual: parser_test_format("load: fn() IOError! {{ read()?(\"loading config\") }}\n")
+    contextual: support.parser_test_format("load: fn() IOError! {{ read()?(\"loading config\") }}\n")
     assert(contextual.contains("?(\"loading config\")"))
 }
 
 #Test("built_in_marker_accepts_positional_string_argument") {
-    parsed: parser_test_parsed("#CLI\nServeArgs: struct {{\n#Doc(\"port\") port: Int{{3000}},\n}}\nrun: fn(args: ServeArgs) {{}}\n")
+    parsed: support.parser_test_parsed("#CLI\nServeArgs: struct {{\n#Doc(\"port\") port: Int{{3000}},\n}}\nrun: fn(args: ServeArgs) {{}}\n")
     field: loop item in parsed.program.items {
         if item == .Struct(def) && !def.fields.is_empty() {
             break def.fields[0].copy()
         }
     } ?? panic("ServeArgs.port")
     assert(field.serde_markers.len() == 1)
-    assert(ast_name_text(parsed.names, field.serde_markers[0].name) == "Doc")
+    assert(names_mod.ast_name_text(parsed.names, field.serde_markers[0].name) == "Doc")
     assert(field.serde_markers[0].arg_labels[0] == None)
 }
 
 #Test("dispatch_atom_boolean_group_has_safe_source_edit") {
     source: "run: fn() {{\n    n: 48\n    ready: true\n    if n < {{\n        48 | 45 && ready -> print(\"hit\")\n        else -> print(\"miss\")\n    }}\n}}\n"
-    lexed: lex(source.bytes())
+    lexed: terminators.lex(source.bytes())
     assert(lexed.diagnostics.is_empty())
-    checked: parser_test_result(source)
+    checked: support.parser_test_result(source)
     diagnostic: loop d in checked.diagnostics {
         if d.code == "E0386" {
             break d
@@ -102,17 +109,17 @@ use {
     edit: diagnostic.edit ?? panic("source edit")
     assert(source.slice(edit.span.start, edit.span.end) == "48 | 45")
     assert(edit.new_text == "(48 | 45)")
-    assert(diagnostic.applicability == (Val(DiagnosticFixApplicability.Safe)))
+    assert(diagnostic.applicability == (Val(foundation.FixApplicability.Safe)))
     assert(diagnostic.safety == (Val(DiagnosticFixSafety.Formatting)))
     fixed: source.replace("48 | 45", "(48 | 45)")
-    fixed_lexed: lex(fixed.bytes())
+    fixed_lexed: terminators.lex(fixed.bytes())
     assert(fixed_lexed.diagnostics.is_empty())
-    assert(jfmt_check_parse_accepts(parser_test_result(fixed).diagnostics))
+    assert(formatter.jfmt_check_parse_accepts(support.parser_test_result(fixed).diagnostics))
     loop variant in
         ([source.replace("&&", "||"), source.replace("48 | 45 && ready", "ready && 48 | 45")]) {
-        variant_lexed: lex(variant.bytes())
+        variant_lexed: terminators.lex(variant.bytes())
         assert(variant_lexed.diagnostics.is_empty())
-        variant_checked: parser_test_result(variant)
+        variant_checked: support.parser_test_result(variant)
         assert(
             loop d in variant_checked.diagnostics {
                 if d.code == "E0386" {
@@ -125,18 +132,18 @@ use {
 
 #Test("missing_function_body_is_e0081_and_recovers_for_check") {
     source: "Host: struct {{}}\nimpl Host {{\n    open: fn(self, path: String) -[FS]> Int\n}}\nrun: fn() {{}}\n"
-    lexed: lex(source.bytes())
+    lexed: terminators.lex(source.bytes())
     assert(lexed.diagnostics.is_empty())
     // The ordinary parse reports an error. The check acceptance (`jfmt_check_parse_accepts`)
     // admits E0081 on purpose, as `parse_for_check` does.
     assert(
-        loop d in parser_test_result(source).diagnostics {
+        loop d in support.parser_test_result(source).diagnostics {
             if d.severity == 1 {
                 break true
             }
         } ?? false,
     )
-    checked: parser_test_result(source)
+    checked: support.parser_test_result(source)
     assert(
         loop d in checked.diagnostics {
             if d.code == "E0081" {
@@ -146,12 +153,12 @@ use {
     )
     ^names: [String]{}
     loop item in checked.program.items {
-        if item == .Func(func) { names.push(ast_name_text(checked.names, func.name)) }
+        if item == .Func(func) { names.push(names_mod.ast_name_text(checked.names, func.name)) }
     }
     assert(names.contains("run"))
-    second: lex("Host: struct {{}}\nimpl Host {{ foo: fn(self) -> Int }}\nbar: fn() {{}}\n".bytes())
+    second: terminators.lex("Host: struct {{}}\nimpl Host {{ foo: fn(self) -> Int }}\nbar: fn() {{}}\n".bytes())
     assert(second.diagnostics.is_empty())
-    recovered: parse_tokens(second.tokens, second.tables)
+    recovered: entry.parse_tokens(second.tokens, second.tables)
     assert(
         loop d in recovered.diagnostics {
             if d.code == "E0081" {
@@ -161,7 +168,7 @@ use {
     )
     assert(
         loop item in recovered.program.items {
-            if item == .Func(func) && ast_name_text(recovered.names, func.name) == "bar" {
+            if item == .Func(func) && names_mod.ast_name_text(recovered.names, func.name) == "bar" {
                 break true
             }
         } ?? false,
@@ -169,7 +176,7 @@ use {
 }
 
 #Test("spaced_minus_is_subtraction") {
-    parsed: parser_test_parsed("run: fn() {{ d: 5 - 3 }}")
+    parsed: support.parser_test_parsed("run: fn() {{ d: 5 - 3 }}")
     tables: parsed.program.tables
     func: loop item in parsed.program.items {
         if item == .Func(f) {
@@ -177,37 +184,37 @@ use {
         }
     } ?? panic("a run function")
     binding: loop stmt in func.body {
-        if ast_stmt_kind(tables, stmt) == .Val {
-            break ast_stmt_val(tables, stmt).binding
+        if foundation.ast_stmt_kind(tables, stmt) == .Val {
+            break foundation.ast_stmt_val(tables, stmt).binding
         }
     } ?? panic("a val binding")
-    assert(ast_expr_kind(tables, binding.init) == .Binary && ast_expr_binary(tables, binding.init).op == BinOp.Sub)
+    assert(foundation.ast_expr_kind(tables, binding.init) == .Binary && foundation.ast_expr_binary(tables, binding.init).op == foundation.BinOp.Sub)
 }
 
 #Test("marker_template_type_holes_stay_in_the_template_ast") {
     // The retired `~self.value` is spelled `.copy()`.
-    parsed: parser_test_parsed("\nTypeName: struct {{\n    impl Marker {{\n        expand: fn(self, target: Target) {{\n            param: target.type_params[0].name\n            get_value: fn(self) -> @param {{ self.value.copy() }}\n            type_name: fn(self) -> String {{ target.name }}\n        }}\n    }}\n}}\n")
+    parsed: support.parser_test_parsed("\nTypeName: struct {{\n    impl Marker {{\n        expand: fn(self, target: Target) {{\n            param: target.type_params[0].name\n            get_value: fn(self) -> @param {{ self.value.copy() }}\n            type_name: fn(self) -> String {{ target.name }}\n        }}\n    }}\n}}\n")
     declaration: loop item in parsed.program.items {
-        if item == .MarkerDecl(d) {
+        if item == .Struct(s) && s.marker == .Val(d) {
             break d
         }
     } ?? panic("marker declaration")
     body: declaration.body ?? panic("marker template")
     function: loop body_item in body {
         if body_item == .Item(item) {
-            if item == .Func(f) && ast_name_text(parsed.names, f.name) == "get_value" {
+            if item == .Func(f) && names_mod.ast_name_text(parsed.names, f.name) == "get_value" {
                 break f.copy()
             }
         }
     } ?? panic("generic template function")
-    assert(function.return_type == (Val(Type.Named{name: "@param"})))
+    assert(function.return_type == (Val(foundation.Type.Named{name: "@param"})))
 }
 
 #Test("retired_derive_provider_declaration_is_not_an_item_but_generate_keeps_item_blocks") {
     source: "\nderive T.Debug {{\n    debug: fn(self) -> String {{ \"retired\" }}\n}}\n"
-    lexed: lex(source.bytes())
+    lexed: terminators.lex(source.bytes())
     assert(lexed.diagnostics.is_empty())
-    diagnostics: parser_test_errors(source)
+    diagnostics: support.parser_test_errors(source)
     assert(diagnostics.len() > 0)
     // No teaching diagnostic names the retired spelling.
     assert(
@@ -217,13 +224,13 @@ use {
             }
         } ?? true,
     )
-    _: parser_test_program("\nbuild: fn(b: Build) {{\n    b.generate(\"made\") {{\n        impl Thing.Debug {{\n            debug: fn(self) -> String {{ \"generated\" }}\n        }}\n    }}\n}}\n")
+    _: support.parser_test_program("\nbuild: fn(b: Build) {{\n    b.generate(\"made\") {{\n        impl Thing.Debug {{\n            debug: fn(self) -> String {{ \"generated\" }}\n        }}\n    }}\n}}\n")
 }
 
 #Test("root_template_loop_parses_closed_type_list_and_declarations") {
-    parsed: parser_test_parsed("\n#loop T in [Point] {{\n    impl T {{\n        generated: fn(self) -> String {{ \"generated\" }}\n    }}\n    #Test(\"generated\") {{\n        .measure {{\n            assert(true)\n        }}\n    }}\n}}\n")
+    parsed: support.parser_test_parsed("\n#loop T in [Point] {{\n    impl T {{\n        generated: fn(self) -> String {{ \"generated\" }}\n    }}\n    #Test(\"generated\") {{\n        .measure {{\n            assert(true)\n        }}\n    }}\n}}\n")
     loop_item: loop item in parsed.program.items {
-        if item == .TemplateLoop(value) {
+        if item == .Comptime(value) && value.origin == .TemplateLoop(_, _, _) {
             break value
         }
     } ?? panic("root template loop")
@@ -232,43 +239,43 @@ use {
         if loop_item.body[0] == {
             .Item(item) -> if item == {
                 .Impl(_) -> true
-                .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> false
+                .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> false
             }
-            .Stmt(_) | .Loop(_, _, _, _, _) | .If(_, _, _, _, _) -> false
+            .Stmt(_) | .If(_, _, _, _, _) -> false
         },
     )
     assert(
         if loop_item.body[1] == {
             .Item(item) -> if item == {
                 .Test(_) -> true
-                .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> false
+                .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Module(_) | .Comptime(_) -> false
             }
-            .Stmt(_) | .Loop(_, _, _, _, _) | .If(_, _, _, _, _) -> false
+            .Stmt(_) | .If(_, _, _, _, _) -> false
         },
     )
 }
 
-#Test("task_keyword_callable_body_parses_as_spawn") {
-    parsed: parser_test_parsed("run: fn() {{\n    g: #Task(.Group) {{\n        h: task work()\n    }}\n}}\n")
+#Test("bare_task_marker_call_spawns_inside_a_group") {
+    parsed: support.parser_test_parsed("run: fn() {{\n    g: #Task(.Group) {{\n        h: #Task work()\n    }}\n}}\n")
     tables: parsed.program.tables
     run: loop item in parsed.program.items {
-        if item == .Func(f) && ast_name_text(parsed.names, f.name) == "run" {
+        if item == .Func(f) && names_mod.ast_name_text(parsed.names, f.name) == "run" {
             break f
         }
     } ?? panic("run")
     task_group: loop stmt in run.body {
-        if ast_stmt_kind(tables, stmt) == .TaskGroup {
-            break ast_view_owned(ast_stmt_task_group(tables, stmt).body)
+        if foundation.ast_stmt_kind(tables, stmt) == .TaskGroup {
+            break foundation.ast_view_owned(foundation.ast_stmt_task_group(tables, stmt).body)
         }
     } ?? panic("task group")
     binding: loop stmt in task_group {
-        if ast_stmt_kind(tables, stmt) == .Val {
-            break ast_stmt_val(tables, stmt).binding
+        if foundation.ast_stmt_kind(tables, stmt) == .Val {
+            break foundation.ast_stmt_val(tables, stmt).binding
         }
     } ?? panic("binding")
-    if ast_expr_kind(tables, binding.init) != .MethodCall { panic("expected task work() MethodCall") }
-    spawn: ast_expr_method_call(tables, binding.init)
-    assert(spawn.method == parser_test_task_name(TaskForm.Spawn))
+    if foundation.ast_expr_kind(tables, binding.init) != .MethodCall { panic("expected #Task work() MethodCall") }
+    spawn: foundation.ast_expr_method_call(tables, binding.init)
+    assert(spawn.method == support.parser_test_task_name(foundation.TaskForm.Spawn))
     assert(spawn.args.len() == 1)
-    assert(ast_expr_kind(tables, spawn.args[0].expr) == .Lambda)
+    assert(foundation.ast_expr_kind(tables, spawn.args[0].expr) == .Lambda)
 }

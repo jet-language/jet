@@ -6,17 +6,29 @@ requires: os:unix
 env: JET_REPL_HISTORY=off
 mkdir: project
 copy: helper.jet.txt project/helper.jet
-step raw: jet repl --project {work}/project
+session repl raw: jet repl --project {work}/project
 pty: true
-limit: time=8
-pty-send: "^x: add_three(1)\r" after 200ms
-pty-send: "y: add_three(x)\r" after 150ms
-pty-send: "\u0012" after 150ms
-pty-send: "1\r" after 120ms
-pty-send: "\u001b[D2\r" after 120ms
-pty-send: "y\r" after 200ms
-pty-send: ":quit\r" after 150ms
-exit: 0
-stdout: ~ "Rerun #2: y: add_three(x)" # Original substring predicate rs2703.
-stdout: ~ "8 : Int" # Original substring predicate rs2707.
+recv repl until ~ "1 user> " timeout 30s # wait for initial prompt
 stdout: !~ "Jet.UnknownFunction" # Original project function unknown rejection rs2711.
+send repl raw: "^x: add_three(1)\r"
+recv repl until ~ "2 user> " timeout 30s # wait for turn 1 completion
+stdout: !~ "Jet.UnknownFunction" # project function known on turn 1.
+send repl raw: "y: add_three(x)\r"
+recv repl until ~ "3 user> " timeout 30s # wait for turn 2 completion
+stdout: !~ "Jet.UnknownFunction" # project function known on turn 2.
+send repl raw: "\u0012"
+recv repl until ~ "select turn to edit> " timeout 30s # wait for rerun selector
+send repl raw: "1\r"
+recv repl until ~ "edit #1> " timeout 30s # wait for turn 1 edit prompt
+send repl raw: "\u001b[D\u007f2\r"
+recv repl until ~ "3 user> " timeout 30s # wait for replay of turns 1 and 2
+stdout: ~ "Rerun #2: y: add_three(x)" # Original substring predicate rs2703.
+stdout: !~ "Jet.UnknownFunction" # project function survives replay.
+send repl raw: "y\r"
+recv repl until ~ "4 user> " timeout 30s # wait for y evaluation
+stdout: ~ "8 : Int" # Original substring predicate rs2707.
+stdout: !~ "Jet.UnknownFunction" # project function known on downstream eval.
+send repl raw: ":quit\r"
+close repl
+exit: 0
+stdout: !~ "Jet.UnknownFunction" # project function known through exit.

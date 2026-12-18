@@ -11,17 +11,8 @@ BINARY_NAME: "jet"
 /// policy file. The loader fails closed when a configured file cannot be read.
 ENV_ORG_UNSAFE_POLICY: "JET_ORG_UNSAFE_POLICY"
 
-/// Typed compile-time unsafe proof statement and its
-/// parser-only call sentinel (removed by sema before lowering).
+/// The `assert` statement word.
 KW_ASSERT: "assert"
-
-INTERNAL_UNSAFE_ASSERT: "__jet_unsafe_assert"
-
-UNSAFE_OBLIGATION_VALID_PTR: "valid_ptr"
-
-UNSAFE_OBLIGATION_ALIGNED: "aligned"
-
-UNSAFE_OBLIGATION_NO_ALIAS: "no_alias"
 
 /// N2 (ratified): source file extension (without the dot).
 FILE_EXT: "jet"
@@ -371,7 +362,7 @@ SIZED_NUMERIC_TYPES: [String]{
 /// `grow(^st.items)`), including forwarded `^` parameters and `^<>` on a named
 /// pipe head; method receivers stay unmarked (`buf.append(x)`, `buf.seal()`).
 /// Outside a signature `^` marks a changeable name (`^count: 0`), and `^^`
-/// marks `task ^^name` and optional checked whole-name call takes (`seal(^^buf)`).
+/// marks `#Task ^^name` and optional checked whole-name call takes (`seal(^^buf)`).
 SIGIL_MOVE: "^^"
 
 SIGIL_WRITE: "^"
@@ -478,16 +469,16 @@ KW_LOOP: "loop"
 /// The generator return-type constructor `Stream<T>`.
 TYPE_STREAM: "Stream"
 
-/// (ratified 2026-06-22, opt B; prev S58 2026-06-12) and
-/// The audited
-/// expert gate. Block form: `#Unsafe("reason") { … }`. Whole-function form:
-/// `#Unsafe("reason") fn`. Bare `#Unsafe { … }` / `#Unsafe fn` are E3112.
-/// The reason is the argument of `#Unsafe` itself. The lowercase word
-/// `unsafe` (FOREIGN_UNSAFE) is not Jet syntax.
-KW_UNSAFE: "Unsafe"
+/// The `Raw` duty and its scrubber. A function that passes the duty on writes
+/// `-[Raw]>` in its row; `#Raw("reason") { … }` or `#Raw("reason") expr`
+/// scrubs it once at a safe boundary. On a function, `#Raw` is only the
+/// foreign-ABI vouch (`#[Raw("reason"), FFI(lang)]`); any other function site
+/// is E3115. A missing or blank reason is the `Jet.RawReason` lint. The
+/// lowercase word `unsafe` (FOREIGN_UNSAFE) is not Jet syntax.
+KW_RAW: "Raw"
 
 /// (ratified 2026-07-11): `#Shield { … }` — the cancellation-shield
-/// block marker, joining the `#Unsafe`/`#Context` sigil family. Any cancellation
+/// block marker, joining the `#Raw`/`#Context` sigil family. Any cancellation
 /// (or blown deadline) pending against a task running inside the block is deferred
 /// until the block exits; at exit the deadline lands first, then the cancel. Bare
 /// `#Shield {` only — no argument list (`#Shield(...)` is a parse error). Lowers to
@@ -505,13 +496,13 @@ MARKER_RUNTIME: "Runtime"
 /// (ratified 2026-06-25): `#Impure("reason") { … }` — the audited
 /// Tier-2 comptime effect gate. Both this block AND `Meta.Host` held by its
 /// package are required to execute ambient comptime I/O (FS/Env/Exec/IO). PascalCase
-/// per (consistent with `Unsafe`).
+/// per (consistent with `Raw`).
 KW_IMPURE: "Impure"
 
 /// (ratified 2026-06-27, opt D): `#Reactive fn` / `#Reactive { … }` —
 /// an explicit opt-in scope marker. Inside it, signal `.get()` reads register with
-/// the active reactive observer (library machinery in `core.reactive`). Lowers to
-/// `jet_reactive_scope` / `jet_reactive_effect` — no new evaluation semantics.
+/// the active reactive observer (library machinery in `core.reactive`): the
+/// marker opens a `core.reactive` observer scope — no new evaluation semantics.
 KW_REACTIVE: "Reactive"
 
 /// (ratified 2026-06-28, c123), respelled by
@@ -543,12 +534,13 @@ WEB_TARGET_DEFAULT_WEB: "Web"
 
 /// `#HTML(Path{path.html})` — an explicit, file-level
 /// declaration of this program's companion host page for `--target web`,
-/// written as a `Path` literal.
+/// written as a `Path` literal; the marker is declared in Core
+/// `core.text.template`.
 MARKER_HTML: "HTML"
 
 /// `#SQL(Row) { ... }` — a checked text block whose row is
-/// declared in `Prelude/Markers.jet`; block legality comes from the one
-/// declaration registry, not a compiler whitelist.
+/// declared by the Core `SQL` marker in `core.db.sql`; block legality comes
+/// from the one declaration registry, not a compiler whitelist.
 DSL_BLOCK_SQL: "SQL"
 
 /// `Sh` is 's argv-safe shell-command instance.
@@ -634,14 +626,14 @@ COMPILER_BUILD_FACT_HOST_OS: "#build.host.os"
 
 COMPILER_BUILD_FACT_HOST_ARCH: "#build.host.arch"
 
-/// Bare lowercase `unsafe` is not Jet syntax; the gate is `#Unsafe`.
+/// Bare lowercase `unsafe` is not Jet syntax; the scrubber is `#Raw`.
 FOREIGN_UNSAFE: "unsafe"
 
 /// S58 (ratified 2026-06-12): discovery gate — naming any low-level item
 /// requires `use core.mem`. The complete named-item tier map lives in
 /// `CORE_MEM_GATE_TIERS`; the rule that decides each tier lives beside S58 in
 /// `Docs/Spec/spec.md` (Expert memory tier).
-/// The import gate (`use core.mem`) unlocks every name; the audit gate (`#Unsafe("reason")`) is required only for items marked `Audit`.
+/// The import gate (`use core.mem`) unlocks every name; the audit gate (the `Raw` duty, scrubbed by `#Raw("reason")` or passed on by `-[Raw]>`) is required only for items marked `Audit`.
 CORE_MEM_MODULE: "core.mem"
 
 /// Not a binding marker; the spelling is the `uninit` contextual keyword
@@ -706,52 +698,52 @@ MEM_VOLATILE_WRITE: "volatile_write"
 
 /// `mem.stream_store(dst, value)` — `dst = value`
 /// written without filling the cache where the target has a non-temporal
-/// store, else an ordinary store. Safe; no `#Unsafe`.
+/// store, else an ordinary store. Safe; no `#Raw`.
 MEM_STREAM_STORE: "stream_store"
 
 /// `mem.copy(to, from, count)` — `count` Ts moved from `from` to `to` as one
-/// move of their bytes, so the ranges may overlap. Needs `#Unsafe`.
+/// move of their bytes, so the ranges may overlap. Needs `#Raw`.
 MEM_COPY: "copy"
 
 /// `mem.fill(to, value, count)` — each of the `count` Ts at `to` becomes a
-/// copy of `value`. Needs `#Unsafe`.
+/// copy of `value`. Needs `#Raw`.
 MEM_FILL: "fill"
 
 /// `mem.list_append(values, from, count)` — the List grows by the `count` Ts
 /// at a raw pointer, moved in as one move of their bytes; false when the
-/// growth fails. Needs `#Unsafe`.
+/// growth fails. Needs `#Raw`.
 MEM_LIST_APPEND: "list_append"
 
 /// `mem.list_copy(to, values, start, count)` — `values[start..<start +
 /// count]` moved out to the `count` Ts at a raw pointer as one move of their
-/// bytes. Needs `#Unsafe`.
+/// bytes. Needs `#Raw`.
 MEM_LIST_COPY: "list_copy"
 
 /// `mem.alloc_raw(size, align)` — `size` fresh heap bytes as a
-/// `mem.Ptr<U8>?`, None when refused. Needs `#Unsafe`.
+/// `mem.Ptr<U8>?`, None when refused. Needs `#Raw`.
 MEM_ALLOC_RAW: "alloc_raw"
 
 /// `mem.free_raw(pointer)` — releases `alloc_raw`'s storage, taking the
-/// pointer. Needs `#Unsafe`.
+/// pointer. Needs `#Raw`.
 MEM_FREE_RAW: "free_raw"
 
 /// `mem.mapped(address, bytes)` — the memory sentry counts the whole pages
 /// of a fresh OS mapping as live storage; nothing without the sentry. Needs
-/// `#Unsafe`, and only the kernel's mapping primitives call it.
+/// `#Raw`, and only the kernel's mapping primitives call it.
 MEM_MAPPED: "mapped"
 
 /// `mem.unmapping(address, bytes)` — the memory sentry drops the pages of a
 /// mapping about to be unmapped from its live storage; nothing without the
-/// sentry. Needs `#Unsafe`, and only the kernel's mapping primitives call it.
+/// sentry. Needs `#Raw`, and only the kernel's mapping primitives call it.
 MEM_UNMAPPING: "unmapping"
 
 /// `mem.window(owner, pointer, count)` — a `View<T>` over the `count`
 /// elements at a raw pointer, which lives no longer than `owner`. Needs
-/// `#Unsafe`.
+/// `#Raw`.
 MEM_WINDOW: "window"
 
 /// S58 (ratified 2026-06-12): `mem.address_of(x)` — the address of a value as
-/// an Int (taking a pointer is inert; using it needs `#Unsafe`).
+/// an Int (taking a pointer is inert; using it needs `#Raw`).
 MEM_ADDRESS_OF: "address_of"
 
 /// (ratified 2026-07-26): `mem.pin(place)` — start the address-stable
@@ -768,7 +760,7 @@ TYPE_PIN: "Pin"
 
 /// (ratified 2026-06-19): arena allocator type name.
 /// Construct with `mem.Arena.new()`, allocate with `arena.alloc(value)`.
-/// Gated by `use core.mem` (E3102); no `#Unsafe` needed.
+/// Gated by `use core.mem` (E3102); no `#Raw` needed.
 MEM_ARENA: "Arena"
 
 /// (ratified 2026-06-19): bump allocator (append-only, O(1)).
@@ -810,22 +802,23 @@ CoreMemGate: enum {
     /// `use core.mem` alone: the item owns its storage, works only through
     /// checked places, or yields an inert value.
     Import,
-    /// `use core.mem` and an enclosing `#Unsafe("reason")`: the item forms,
+    /// `use core.mem` and the `Raw` duty (an enclosing `#Raw("reason")` or a
+    /// `-[Raw]>` row): the item forms,
     /// steps, retypes or dereferences a raw pointer, or releases or
     /// re-accounts raw storage, so it rests on a promise only its caller makes.
     Audit,
     /// A named exception: an Import item that is also a prelude name, so it
-    /// is reachable without the import. `Atomic` is the one: `Atomic<T>` is
-    /// also the prelude's lock-free state holder.
+    /// is reachable without the import: the lock-free state holder `Atomic`
+    /// and the checked-place operations `swap` and `replace`.
     Ambient,
 }
 
 /// S58: one tier for every current `core.mem` module item, and for each
 /// member (`Type.member`) whose tier differs from its type's; any other
 /// member takes its type's tier. The compiler build refuses an export
-/// missing here, and Tests/Guards/CoreMemTiers/core_mem_tiers.jet requires
-/// the Audit items core.mem's source declares to be exactly its
-/// `#Unsafe("…")` functions and members but its reserved `__` ones, and
+/// missing here, and Tests/Guards/CompilerGuards/CoreMemTiers/core_mem_tiers.jet requires
+/// the Audit items core.mem's source declares to be exactly its public
+/// `Raw`-duty functions and members but its reserved `__` ones, and
 /// checks every row against what the checker asks for.
 CORE_MEM_GATE_TIERS: [{field_0: String, field_1: CoreMemGate}]{
     {field_0: TYPE_PTR, field_1: CoreMemGate.Import},
@@ -855,24 +848,18 @@ CORE_MEM_GATE_TIERS: [{field_0: String, field_1: CoreMemGate}]{
     {field_0: MEM_POOL, field_1: CoreMemGate.Import},
     {field_0: MEM_FIXED, field_1: CoreMemGate.Import},
     {field_0: TYPE_ALLOC_ERROR, field_1: CoreMemGate.Import},
+    {field_0: "CSize", field_1: CoreMemGate.Import},
     {field_0: "Atomic", field_1: CoreMemGate.Ambient},
     {field_0: "Region", field_1: CoreMemGate.Import},
     {field_0: "Region.adopt", field_1: CoreMemGate.Audit},
     {field_0: "Block", field_1: CoreMemGate.Import},
     {field_0: "Allocator", field_1: CoreMemGate.Import},
-    {field_0: "swap", field_1: CoreMemGate.Import},
-    {field_0: "replace", field_1: CoreMemGate.Import},
+    {field_0: "swap", field_1: CoreMemGate.Ambient},
+    {field_0: "replace", field_1: CoreMemGate.Ambient},
 }
 
 /// (ratified 2026-06-22): declarative CLI argument parsing module.
 CORE_ARGS_MODULE: "core.args"
-
-/// Load a pinned `.jetlib` at a checked grant site.
-CORE_MOD_MODULE: "core.mod"
-
-MOD_TYPE: "Mod"
-
-MOD_GRANT_TYPE: "ModGrant"
 
 /// Explicit allocation-region block
 /// `#Region(r) { … }`.
@@ -912,16 +899,9 @@ MARKER_LIVE: "Live"
 /// works elsewhere. Erased in codegen (I3) — the block is a plain block.
 MARKER_NONDETERMINISTIC: "Nondeterministic"
 
-/// The deterministic injected `Clock` capability
-/// type. A `#Pure fn` taking a `Clock` param may read time **through it**
-/// (`clock.now()` / `clock.tick(ms)`) — reproducible, because the caller seeded
-/// it (`Clock.new(seed)`) — while the ambient `time.now()` stays E3403. An
-/// ordinary value type, not a module alias; methods are pure-from-the-fn's-view.
-CLOCK_TYPE: "Clock"
-
 /// Fresh state uses `new`; entropy-drawing construction
 /// uses `new_random`. The generic TTL wrapper is the type-owned
-/// `ExpiringValue.new(value, ttl, clock)`.
+/// `ExpiringValue.new(value, ttl)`.
 EXPIRING_VALUE_TYPE: "ExpiringValue"
 
 METHOD_FRESH_NEW_RANDOM: "new_random"
@@ -931,7 +911,7 @@ METHOD_FRESH_NEW_RANDOM: "new_random"
 /// (`rng.int(lo, hi)` / `rng.float()`) — reproducible from the caller's seed
 /// (`random.rng(seed)`) — while the ambient `random.int(…)` stays E3403.
 /// (ratified 2026-06-25) widens `Rng` with `bool()` / `pick(list)`
-/// / `shuffle(list)`, mirroring the ambient `random.*` set.
+/// / `shuffle(list)`; shuffling has no ambient `random.*` form.
 RNG_TYPE: "RNG"
 
 /// (ratified 2026-09-05): scoped deterministic execution

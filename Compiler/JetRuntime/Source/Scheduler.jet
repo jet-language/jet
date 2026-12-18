@@ -1,13 +1,14 @@
 // L8a scheduler: an OS worker runs each task to completion. A wait returns a
 // delivered stop word; no Jet frame unwinds. Linux synchronization is Sync.jet.
-// Control232: refs0 paused8 canceled16 attention24 status32 stop40 pending48
+// Control272: refs0 paused8 canceled16 attention24 status32 stop40 pending48
 // observe56 park64 mutex72 waiters80 callbacks88 inline96 scopeFlags104
 // requestedRootCode112 capture120 openGroups128 joinedReason136
 // joinedSite144 site152 waitKind160 waitTarget168 waitArmed176 waitCycle184
 // (WaitCycle.jet's deadlock stops) replayId192 replayOrdinal200
-// (RecordReplay.jet) leaky208 (Channel.jet's sender ledger no longer counts
+// (RecordReplay.jet) leaky208 (Channel.jet's endpoint ledgers no longer count
 // the task as a holder) deadlineWatch216 watchedDeadline224
-// (scheduler_deadline_watch). StopCleanup's opaque token
+// (scheduler_deadline_watch) readHolds232 (count, -1 = lost)
+// readHeld240..264 (4 Shared cells). StopCleanup's opaque token
 // owns old flags. openGroups heads the task groups the task has open
 // (TaskGroup.jet task_group_open), linked through each group and read under
 // mutex72. joinedReason and joinedSite are the reason and site of the last
@@ -51,7 +52,7 @@ SCHEDULER_SCOPE_MASK_KIND: I64{1792}
 ^scheduler_checks_held: I64{0}
 
 scheduler_checks_arm: fn() {
-    #Unsafe("idempotent flags: every writer stores the same 1, the held one first") {
+    #Raw("idempotent flags: every writer stores the same 1, the held one first") {
         scheduler_checks_held = I64{1}
         scheduler_checks_armed = I64{1}
     }
@@ -60,7 +61,7 @@ scheduler_checks_arm: fn() {
 // The monitor asked a busy fiber for its turn (scheduler_monitor_scan): its
 // loops must enter the poll's routine to give the carrier up.
 scheduler_checks_arm_turns: fn() {
-    #Unsafe("an idempotent flag: every writer stores the same 1") {
+    #Raw("an idempotent flag: every writer stores the same 1") {
         scheduler_checks_armed = I64{1}
     }
 }
@@ -74,7 +75,7 @@ scheduler_checks_settle: fn(root: I64) {
     if (scheduler_checks_held != I64{0} || scheduler_checks_armed == I64{0}) {
         return
     }
-    #Unsafe("the monitor is the only thread that clears the flag; an arm it races restores it") {
+    #Raw("the monitor is the only thread that clears the flag; an arm it races restores it") {
         scheduler_checks_armed = I64{0}
     }
     ^_: sync_add(wrapping(root + I64{216}), I64{0})
@@ -253,7 +254,7 @@ scheduler_words_drop: fn(header: I64) {
 // trap_root_rail_code) is installed before any control can hold a stop.
 scheduler_control_new: fn() -> I64 {
     if (trap_root_rail_code == I64{0}) {
-        #Unsafe("an idempotent install: every writer stores the same code address") {
+        #Raw("an idempotent install: every writer stores the same code address") {
             trap_root_rail_code = rt_trap_root_address()
         }
     }
@@ -377,10 +378,9 @@ scheduler_control_current: fn() -> I64 { sync_load(wrapping(thread_base() + I64{
 // defect: do not recurse into a reporter whose ownership cannot be established.
 // An unattached thread's GS names the detached zero word; report it as 0.
 scheduler_report_base: fn() -> I64 {
-    ^base: I64{0}
-    #Unsafe("the cold OS leaf borrows its initialized stack word; a successful nonzero base is this attached thread's live Jet TCB or the detached zero word") {
-        base = os_tls_base_probe_i64()
-    }
+    // A successful nonzero base is this attached thread's live Jet TCB or the
+    // detached zero word.
+    base: os_arch_prctl_i64(I64{4100}, I64{0})
     if (base < I64{0}) { trap_gs_failure() }
     if (base == thread_detached_base()) { I64{0} } else { base }
 }
@@ -454,7 +454,7 @@ scheduler_process_root_install: fn(control: I64) {
     scheduler_control_retain(control)
     sync_thread_lock(scheduler_root)
     previous: scheduler_process_root
-    #Unsafe("written under the scheduler root mutex") { scheduler_process_root = control }
+    #Raw("written under the scheduler root mutex") { scheduler_process_root = control }
     sync_thread_unlock(scheduler_root)
     scheduler_control_drop(previous)
 }
@@ -463,7 +463,7 @@ scheduler_process_root_release: fn(control: I64) {
     sync_thread_lock(scheduler_root)
     owned: scheduler_process_root == control
     if owned {
-        #Unsafe("written under the scheduler root mutex") { scheduler_process_root = I64{0} }
+        #Raw("written under the scheduler root mutex") { scheduler_process_root = I64{0} }
     }
     sync_thread_unlock(scheduler_root)
     if owned { scheduler_control_drop(control) }
@@ -477,7 +477,7 @@ scheduler_root_task_control: fn() -> I64 {
     if (previous == I64{0} || sync_load(wrapping(previous + I64{16})) != I64{0}) {
         fresh: scheduler_control_new()
         sync_store(wrapping(fresh + I64{104}), SCHEDULER_SCOPE_ROOT)
-        #Unsafe("written under the scheduler root mutex") { scheduler_process_root = fresh }
+        #Raw("written under the scheduler root mutex") { scheduler_process_root = fresh }
         replaced = previous
     }
     control: scheduler_process_root
@@ -682,9 +682,12 @@ scheduler_control_publish: fn(control: I64, record: I64) -> Bool {
     sync_mutex_unlock(wrapping(control + I64{72}))
     if accepted { scheduler_stop_drop(previous) } else { scheduler_stop_drop(record) }
     // jet_rt_main's root takes every stop it accepts and ends the process,
-    // so the frames unwinding to it leave their heap to the kernel (#5478),
+    // so the frames unwinding to it leave their heap to the kernel,
     // and a debugger pauses before they unwind (main_root_stop).
-    if (accepted && control == main_root_control) {
+    // Catchable deadline stops (kind == 2) are consumed into typed timeouts
+    // (NetRoutes, AsyncEvents, SharedTransactions), so they must not disable
+    // refcount drops for the rest of the process.
+    if (accepted && control == main_root_control && kind != I64{2}) {
         main_process_end()
         main_root_stop(ending)
     }
@@ -894,7 +897,7 @@ scheduler_shield_leave_finished: fn() {
 
 scheduler_body_enter: fn() -> I64 {
     if (task_panic_code == I64{0}) {
-        #Unsafe("an idempotent install: every writer stores the same code address") {
+        #Raw("an idempotent install: every writer stores the same code address") {
             task_panic_code = rt_task_panic_publish_address()
         }
     }
@@ -1031,8 +1034,10 @@ scheduler_control_inline: fn(control: I64, target: I64) {
 }
 
 // A cancel the task has consumed into its own result (an AsyncEvent entry's
-// `Canceled` report): no later wait point or shield exit delivers it again.
+// `Canceled` report or a network wait's typed `Canceled` error): no later
+// wait point, stop poll, or shield exit delivers it again.
 scheduler_control_cancel_consume: fn(control: I64) {
+    scheduler_attention_set(control, SCHEDULER_ATTEND_CANCEL, false)
     sync_store(wrapping(control + I64{16}), I64{0})
 }
 
@@ -1051,7 +1056,7 @@ scheduler_control_pause: fn(control: I64, mode: I64) {
     // The park is installed before the bit is raised, so a poll that sees
     // the bit finds it (scheduler_check_loops).
     if (mode == I64{1} && scheduler_pause_park_rail_code == I64{0}) {
-        #Unsafe("an idempotent install: every writer stores the same code address") {
+        #Raw("an idempotent install: every writer stores the same code address") {
             scheduler_pause_park_rail_code = rt_scheduler_pause_park_address()
         }
     }
@@ -1259,12 +1264,13 @@ scheduler_yield_policy: fn(wait_kind: I64, slot: I64, timeout_ns: I64, deadline:
     jet_scheduler_native_propagate()
 }
 
-// Scheduler296: lock0 FIFOhead8/tail16 idleHead24 watch32 live40 parked48
+// Scheduler328: lock0 FIFOhead8/tail16 idleHead24 watch32 live40 parked48
 // fibers56 pooled64 pool72 completionLo80/Hi88 nextTask96 timerRoot104
 // poolSize112 idle120 carriers128 fiberTimers136 stop144 started152
 // woken160 readyHead168 readyTail176 stackBytes184 gsMode192 fiberSpace200
 // blocked208 monitorArmed216 monitor224 sizedPools232 liveLock240
-// liveTasks248 queued256 waitLock264 spare272 settled280 rings288.
+// liveTasks248 queued256 waitLock264 spare272 settled280 rings288
+// armed controls (count296 capacity304 data312), channel ledger escape320.
 // waitLock is the mutex under which tasks arm and disarm waits and deliver
 // deadlocks (WaitCycle.jet).
 // liveTasks heads the list of every task state not yet freed, under its own
@@ -1354,9 +1360,9 @@ scheduler_yield_policy: fn(wait_kind: I64, slot: I64, timeout_ns: I64, deadline:
 // starting, -2: its start was refused, and the pool goes on without it).
 ^scheduler_root: I64{0}
 
-SCHEDULER_ROOT_BYTES: I64{296}
+SCHEDULER_ROOT_BYTES: I64{328}
 
-SCHEDULER_CONTROL_BYTES: I64{232}
+SCHEDULER_CONTROL_BYTES: I64{272}
 
 SCHEDULER_CARRIER_BYTES: I64{128}
 
@@ -1392,14 +1398,16 @@ SCHEDULER_MONITOR_TICK_NS: I64{10000000}
 
 SCHEDULER_STAT_BYTES: I64{512}
 
-// runtime-init: 3 when scheduler_root
-#Export(c) jet_rt_scheduler_init: fn() {
+#[Export(c), Startup(3, if_linked: [scheduler_root])]
+priv jet_rt_scheduler_init: fn() {
     if (scheduler_root != I64{0}) {
         return
     }
+    startup_claim(I64{0})
     root: jet_rt_alloc(SCHEDULER_ROOT_BYTES, I64{8})
-    #Unsafe("runtime-init runs before any other thread exists") { scheduler_root = root }
-    thread_zero(scheduler_root, SCHEDULER_ROOT_BYTES)
+    thread_zero(root, SCHEDULER_ROOT_BYTES)
+    scheduler_root = root
+    startup_release()
 }
 
 // The initialized root without starting the pool. Only scheduler_submit (via
@@ -1541,7 +1549,9 @@ scheduler_carrier_free_index: fn(list: I64) -> I64 {
 // both see a complete record, and two starts never take one index. The
 // record is a retired carrier's when one is spare; that carrier's thread,
 // which returned at its retirement, is joined first, and its ring, empty
-// since it retired, is the new carrier's.
+// since it retired, is the new carrier's. A record or ring the heap has no
+// room for refuses the start as the host's refusal does (ENOMEM), and a
+// record that gets no ring is kept spare without one.
 scheduler_start_worker: fn(root: I64) {
     ^_: scheduler_start_worker_try(root)
 }
@@ -1554,18 +1564,24 @@ scheduler_start_worker_try: fn(root: I64) -> Bool {
     }
     sync_thread_unlock(root)
     ^ring: I64{0}
-    if (record == I64{0}) { record = jet_rt_alloc(SCHEDULER_CARRIER_BYTES, I64{8}) } else {
+    if (record == I64{0}) { record = jet_rt_alloc_try(SCHEDULER_CARRIER_BYTES, I64{8}) } else {
         retired: sync_load(wrapping(record + I64{8}))
         if (retired != I64{0}) { ^_: thread_join(retired, I64{0}) }
         ring = sync_load(wrapping(record + SCHEDULER_CARRIER_RING))
     }
-    thread_zero(record, SCHEDULER_CARRIER_BYTES)
-    sync_store(record, root)
-    if (ring == I64{0}) { ring = jet_rt_alloc(wrapping(SCHEDULER_RING_SLOTS * I64{8}), I64{8}) }
-    sync_store(wrapping(record + SCHEDULER_CARRIER_RING), ring)
+    if (record != I64{0}) {
+        thread_zero(record, SCHEDULER_CARRIER_BYTES)
+        sync_store(record, root)
+        if (ring == I64{0}) { ring = jet_rt_alloc_try(wrapping(SCHEDULER_RING_SLOTS * I64{8}), I64{8}) }
+        sync_store(wrapping(record + SCHEDULER_CARRIER_RING), ring)
+    }
     sync_thread_lock(root)
-    sync_store(wrapping(record + SCHEDULER_CARRIER_INDEX), scheduler_carrier_free_index(scheduler_carrier_list(root)))
-    handle: thread_spawn(rt_scheduler_worker_address(), record)
+    ^handle: I64{-12}
+    carriers: scheduler_carrier_list(root)
+    if (ring != I64{0} && thread_words_grow_try(carriers, sync_load(carriers) + I64{1}) == I64{0}) {
+        sync_store(wrapping(record + SCHEDULER_CARRIER_INDEX), scheduler_carrier_free_index(carriers))
+        handle = thread_spawn(rt_scheduler_worker_address(), record)
+    }
     if (handle < I64{0}) {
         // The carrier scheduler_submit or the monitor counted for this start
         // never runs. With others running the pool settles at them: the queued
@@ -1578,7 +1594,7 @@ scheduler_start_worker_try: fn(root: I64) -> Bool {
         if (started > I64{0} && (pool < I64{0} || started < pool)) {
             ^_: sync_swap(wrapping(root + I64{112}), started)
         }
-        scheduler_carrier_spare(root, record)
+        if (record != I64{0}) { scheduler_carrier_spare(root, record) }
         sync_thread_unlock(root)
         if (started == I64{0}) { scheduler_first_worker_refused(-handle) }
         return false
@@ -1699,10 +1715,10 @@ scheduler_join_starves: fn() -> Bool {
     list: sync_load(wrapping(root + I64{128}))
     if (list != I64{0} && sync_load(wrapping(root + I64{120})) <= sync_load(wrapping(root + I64{160})) && !scheduler_carrier_room(root)) {
         length: sync_load(list)
-        data: sync_load(wrapping(list + I64{16}))
+        buf_data: sync_load(wrapping(list + I64{16}))
         ^at: I64{0}
         loop at < length {
-            if (sync_load(wrapping(sync_load(wrapping(data + at * I64{8})) + I64{24})) == base) {
+            if (sync_load(wrapping(sync_load(wrapping(buf_data + at * I64{8})) + I64{24})) == base) {
                 starves = true
                 break
             }
@@ -1763,9 +1779,9 @@ scheduler_work_waits: fn(root: I64) -> Bool {
 scheduler_thread_cpu_ns: fn(tid: I64) -> I64 {
     clock: (wrapping(I64{-1} - tid) << I64{3}) | I64{6}
     ^scratch: I64{0}
-    #Unsafe("clock_gettime writes two words of thread-owned TCB scratch; no pointer escapes") {
+    #Raw("clock_gettime writes two words of thread-owned TCB scratch; no pointer escapes") {
         scratch = wrapping(os_tls_base_i64() + I64{232})
-        if (host_syscall(I64{228}, clock, scratch, I64{0}, I64{0}, I64{0}, I64{0}) != I64{0}) {
+        if (host_sys_clock_gettime(clock, scratch) != I64{0}) {
             return I64{-1}
         }
     }
@@ -1823,14 +1839,11 @@ scheduler_put_number: fn(at: I64, value: I64) -> I64 {
 // SCHEDULER_STAT_BYTES: the bytes read, or a negative count when the file
 // cannot be opened or read.
 scheduler_read_path: fn(buffer: I64) -> I64 {
-    ^got: I64{-1}
-    #Unsafe("openat, read and close the path and fill only the caller's own scratch; the descriptor is closed before return") {
-        // openat(AT_FDCWD, path, O_RDONLY | O_CLOEXEC).
-        descriptor: host_syscall(I64{257}, I64{-100}, buffer, I64{524288}, I64{0}, I64{0}, I64{0})
-        if (descriptor < I64{0}) { return descriptor }
-        got = host_syscall(I64{0}, descriptor, buffer, SCHEDULER_STAT_BYTES, I64{0}, I64{0}, I64{0})
-        ^_: host_syscall(I64{3}, descriptor, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
-    }
+    // openat(AT_FDCWD, path, O_RDONLY | O_CLOEXEC).
+    descriptor: host_sys_openat(I64{-100}, buffer, I64{524288}, I64{0})
+    if (descriptor < I64{0}) { return descriptor }
+    got: host_sys_read(descriptor, buffer, SCHEDULER_STAT_BYTES)
+    ^_: host_sys_close(descriptor)
     got
 }
 
@@ -2113,7 +2126,7 @@ scheduler_pop_any: fn(root: I64, record: I64) -> I64 {
 
 // A job just taken off the run queue or a ring counts in live before it
 // leaves queued, so no reader that loads queued, then live, finds both zero
-// meanwhile (Scheduler296).
+// meanwhile (Scheduler328).
 scheduler_job_taken: fn(root: I64) {
     ^_: sync_add(wrapping(root + I64{40}), I64{1})
     ^_: sync_add(wrapping(root + I64{256}), I64{-1})
@@ -2310,7 +2323,7 @@ scheduler_idle_spin: fn(word: I64, busy_since: I64, deadline: I64) -> Bool {
     if (deadline >= I64{0} && deadline < stop) { stop = deadline }
     loop now < stop {
         if (sync_load(word) != I64{0}) { return true }
-        #Unsafe("x86 pause only hints that this thread is waiting in a spin loop") {
+        #Raw("x86 pause only hints that this thread is waiting in a spin loop") {
             os_spin_pause()
         }
         now = sync_now_ns()
@@ -2685,9 +2698,7 @@ scheduler_timer_shutdown: fn(root: I64) -> I64 {
     sync_mutex_unlock(wheel)
     // scheduler_timer_root publishes the handle right after the spawn.
     loop sync_load(wrapping(wheel + (I64{40}))) == (I64{0}) {
-        #Unsafe("sched_yield retains no memory and yields this OS thread") {
-            ^_: host_syscall(I64{24}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
-        }
+        ^_: host_sys_sched_yield()
     }
     ^_: thread_join_gone(sync_load(wrapping(wheel + I64{40})))
     sync_store(wrapping(root + I64{104}), I64{0})
@@ -2754,9 +2765,7 @@ scheduler_timer_shutdown: fn(root: I64) -> I64 {
     ^joined: timer + scheduler_carrier_list_join(carriers)
     // scheduler_monitor_kick publishes the handle right after the spawn.
     loop sync_load(wrapping(root + (I64{224}))) == (I64{-1}) {
-        #Unsafe("sched_yield retains no memory and yields this OS thread") {
-            ^_: host_syscall(I64{24}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
-        }
+        ^_: host_sys_sched_yield()
     }
     monitor: sync_load(wrapping(root + I64{224}))
     if (monitor > I64{0}) {
@@ -2805,6 +2814,9 @@ scheduler_park_duration: fn(wait_kind: I64, duration_ns: I64) -> I64 {
         sync_park_drop(virtual_slot)
         return status
     }
+    if (replay_mode == REPLAY_SCHEDULE && schedule_sleep(duration_ns)) {
+        return jet_scheduler_native_propagate()
+    }
     // The park's own timeout ends the sleep; no timer thread is involved.
     slot: sync_park_new()
     status: scheduler_yield(wait_kind, slot, duration_ns)
@@ -2837,11 +2849,16 @@ scheduler_park_duration: fn(wait_kind: I64, duration_ns: I64) -> I64 {
 }
 
 #Export(c) jet_task_yield: fn() {
-    kind: scheduler_msg_yield()
-    slot: sync_park_new()
-    ^_: scheduler_yield(kind, slot, I64{0})
-    sync_park_drop(slot)
-    jet_rt_string_drop(kind)
+    ticket: replay_take(REPLAY_YIELD, I64{0})
+    if !schedule_paused() {
+        kind: scheduler_msg_yield()
+        slot: sync_park_new()
+        ^_: scheduler_yield(kind, slot, I64{0})
+        sync_park_drop(slot)
+        jet_rt_string_drop(kind)
+    }
+    replay_log(REPLAY_YIELD, I64{0})
+    replay_give(ticket)
 }
 
 // Owner-thread deadline nodes24B: next0 deadline8 taskId16. Queue24B uses

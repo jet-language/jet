@@ -6,58 +6,39 @@
 // public projections (PackageViews.jet). A failure is a `CompilerPackageError`
 // {code, message, file, cause}, never a diagnostic: the caller decides.
 use {
-    jet_foundation.[Diagnostic, TComptimeField, TComptimeReport, TComptimeValue, diagnostic_from_registry, diagnostic_headline]
-    jet_eval.[
-        jet_eval_compiler_services_int,
-        jet_eval_compiler_services_option_string,
-        jet_eval_compiler_services_string,
-        jet_eval_compiler_services_string_values,
-    ]
-    jet_pkg_model.[
-        AuthorityError,
-        AuthorityResolver,
-        BuildProfileView,
-        CheckedFile,
-        DependencyView,
-        InlinePackageBlock,
-        LockedPackageView,
-        ManifestView,
-        OutputView,
-        PackageFacts,
-        PackageParseError,
-        PackageTargetView,
-        PackageView,
-        ProfileSetView,
-        ProfileView,
-        TargetProfileView,
-        WorkspaceDeclarationCache,
-        pkg_extract_inline_package,
-        pkg_load_compose_and_validate,
-        pkg_lock_parse,
-        pkg_lock_view_from_lock,
-        pkg_manifest_parse_diagnostic,
-        pkg_manifest_view_from_facts,
-        pkg_package_facts_for_root,
-        pkg_package_view_from_facts,
-    ]
-    jet_env_model.[EnvModelEvalError, PackageProfileSpec, SourceLoader, envmodel_evaluate_env_with_source_loader]
-    jetpack_foundation.[DEFAULT_ENTRY_FILE, ENV_FILE, FILE_EXT, PACKAGE_FILE, UNIFIED_LOCK_FILE]
+    foundation: jet_foundation.common
+    compiler_services: jet_eval.compiler_services
+    shared5: jet_pkg_model.shared5
+    diagnostics_mod: jet_env_model.diagnostics
+    syntax_registry: jetpack_foundation.syntax_registry
+}
+use {
+    comptime_mod: jet_foundation.comptime_mod
+    diagnostics: jet_foundation.diagnostics
+    entry_carrier: jet_pkg_model.entry_carrier
+    env_model: jet_env_model.shared
+    env_plan_builder: jet_env_model.env_plan_builder
+    inline_package: jet_pkg_model.inline_package
+    manifest_mod: jet_pkg_model.manifest
+    package_views: jet_pkg_model.package_views
+    shared4: jet_pkg_model.shared4
+    source_loader: jet_env_model.source_loader
 }
 
 #Error
-JetDriverPackageReadError: struct {
+PackageReadError: struct {
     code: String,
     file: String,
     message: String,
     cause: String,
 }
 
-jet_driver_package_read_error: fn(file: String, message: String, cause: String) -> JetDriverPackageReadError {
-    JetDriverPackageReadError{code: "E0956", file: file.copy(), message: message.copy(), cause: cause.copy()}
+package_read_error: fn(file: String, message: String, cause: String) -> PackageReadError {
+    PackageReadError{code: "E0956", file: file.copy(), message: message.copy(), cause: cause.copy()}
 }
 
 // `authority_reason`: the cause text of an authority failure.
-jet_driver_package_authority_reason: fn(cause: AuthorityError) -> String {
+package_authority_reason: fn(cause: shared5.AuthorityError) -> String {
     if cause == {
         .Missing(_, why) -> "authority input is missing ({why}); restore the required metadata and try again"
         .ManifestParse(_, _) -> "package metadata is malformed; fix the metadata and try again"
@@ -75,122 +56,122 @@ jet_driver_package_authority_reason: fn(cause: AuthorityError) -> String {
     }
 }
 
-jet_driver_package_authority_error: fn(file: String, message: String, cause: AuthorityError) -> JetDriverPackageReadError {
-    jet_driver_package_read_error(file, message, diagnostic_headline(cause.diagnostic().code, jet_driver_package_authority_reason(cause)))
+package_authority_error: fn(file: String, message: String, cause: shared5.AuthorityError) -> PackageReadError {
+    package_read_error(file, message, foundation.diagnostic_headline(cause.diagnostic().code, package_authority_reason(cause)))
 }
 
 // `authority_diagnostic`: an authority failure as the profile evaluator's
 // error.
-jet_driver_package_authority_diagnostic: fn(cause: AuthorityError) -> EnvModelEvalError {
-    EnvModelEvalError{diagnostic: diagnostic_from_registry(cause.diagnostic().code, None, "authority input is unavailable", jet_driver_package_authority_reason(cause), "restore the authority input and retry the operation")}
+package_authority_diagnostic: fn(cause: shared5.AuthorityError) -> diagnostics_mod.EvalError {
+    diagnostics_mod.EvalError{diagnostic: diagnostics.diagnostic_from_registry(cause.diagnostic().code, None, "authority input is unavailable", package_authority_reason(cause), "restore the authority input and retry the operation")}
 }
 
-jet_driver_package_diagnostic_cause: fn(diagnostic: Diagnostic) -> String {
+package_diagnostic_cause: fn(diagnostic: foundation.Diagnostic) -> String {
     if diagnostic.detail == .Val(detail) {
-        return diagnostic_headline(diagnostic.code, "{diagnostic.what}; {detail}")
+        return foundation.diagnostic_headline(diagnostic.code, "{diagnostic.what}; {detail}")
     }
-    diagnostic_headline(diagnostic.code, diagnostic.what)
+    foundation.diagnostic_headline(diagnostic.code, diagnostic.what)
 }
 
-jet_driver_package_inline_parse_error: fn(error: PackageParseError) -> JetDriverPackageReadError {
-    jet_driver_package_read_error(PACKAGE_FILE, "could not read the inline package", jet_driver_package_diagnostic_cause(pkg_manifest_parse_diagnostic(PACKAGE_FILE, error)))
+package_inline_parse_error: fn(error: shared4.PackageParseError) -> PackageReadError {
+    package_read_error(syntax_registry.PACKAGE_FILE, "could not read the inline package", package_diagnostic_cause(manifest_mod.pkg_manifest_parse_diagnostic(syntax_registry.PACKAGE_FILE, error)))
 }
 
 // A leading inline `package: { … }` carrier, its block, and its source.
-JetDriverInlinePackageCarrier: struct {
-    file: CheckedFile,
-    block: InlinePackageBlock,
+InlinePackageCarrier: struct {
+    file: shared5.CheckedFile,
+    block: inline_package.PackageBlock,
     source: String,
 }
 
 // `checked_inline_package`: the first entry candidate that carries an inline
 // Package.
-jet_driver_package_inline_carrier: fn(resolver: AuthorityResolver) -[FS, Env]> JetDriverInlinePackageCarrier? JetDriverPackageReadError! {
-    candidates: [String]{DEFAULT_ENTRY_FILE, "src/{DEFAULT_ENTRY_FILE}"}
+package_inline_carrier: fn(resolver: shared5.AuthorityResolver) -[FS, Env]> InlinePackageCarrier? PackageReadError! {
+    candidates: [String]{syntax_registry.DEFAULT_ENTRY_FILE, "src/{syntax_registry.DEFAULT_ENTRY_FILE}"}
     loop relative in candidates {
-        ^file: CheckedFile?{None}
+        ^file: shared5.CheckedFile?{None}
         if resolver.checked_file(relative) == {
             .Ok(found) -> { file = Val(found) }
             .Err(error) -> {
                 if error.is_missing() { skip }
-                return Err(jet_driver_package_authority_error(PACKAGE_FILE, "could not read the inline package carrier", error))
+                return Err(package_authority_error(syntax_registry.PACKAGE_FILE, "could not read the inline package carrier", error))
             }
         }
         checked: file ?? skip
-        source: checked.text() !! return Err(jet_driver_package_authority_error(PACKAGE_FILE, "could not decode the inline package carrier", err))
-        ^block: InlinePackageBlock?{None}
-        if pkg_extract_inline_package(source) == {
+        source: checked.text() !! return Err(package_authority_error(syntax_registry.PACKAGE_FILE, "could not decode the inline package carrier", err))
+        ^block: inline_package.PackageBlock?{None}
+        if inline_package.pkg_extract_inline_package(source) == {
             .Ok(found) -> block = found
-            .Err(error) -> return Err(jet_driver_package_read_error(PACKAGE_FILE, "could not read the inline package", diagnostic_headline(error.diagnostic().code, "inline Package carrier is malformed; fix the leading package block and try again")))
+            .Err(error) -> return Err(package_read_error(syntax_registry.PACKAGE_FILE, "could not read the inline package", foundation.diagnostic_headline(error.diagnostic().code, "inline Package carrier is malformed; fix the leading package block and try again")))
         }
-        resolver.revalidate_file(checked) !! return Err(jet_driver_package_authority_error(PACKAGE_FILE, "the inline package carrier changed while it was being read", err))
+        resolver.revalidate_file(checked) !! return Err(package_authority_error(syntax_registry.PACKAGE_FILE, "the inline package carrier changed while it was being read", err))
         if block == .Val(inline) {
-            return Ok(Val(JetDriverInlinePackageCarrier{file: checked, block: inline, source: source}))
+            return Ok(Val(InlinePackageCarrier{file: checked, block: inline, source: source}))
         }
     }
     Ok(None)
 }
 
-jet_driver_package_open: fn(file: String, root: String) -[FS, Env]> AuthorityResolver JetDriverPackageReadError! {
-    resolver: AuthorityResolver.open(root) !! return Err(jet_driver_package_authority_error(file, "could not open the pinned package root", err))
+package_open: fn(file: String, root: String) -[FS, Env]> shared5.AuthorityResolver PackageReadError! {
+    resolver: shared5.AuthorityResolver.open(root) !! return Err(package_authority_error(file, "could not open the pinned package root", err))
     Ok(resolver)
 }
 
 // `read_manifest`: the uncomposed declaration.
-jet_driver_package_read_manifest: fn(root: String) -[FS, Env]> TComptimeValue JetDriverPackageReadError! {
-    resolver: jet_driver_package_open(PACKAGE_FILE, root)!
+package_read_manifest: fn(root: String) -[FS, Env]> foundation.TComptimeValue PackageReadError! {
+    resolver: package_open(syntax_registry.PACKAGE_FILE, root)!
     if resolver.checked_manifest(".") == {
-        .Ok(manifest) -> Ok(jet_driver_package_manifest_value(pkg_manifest_view_from_facts(manifest.facts)))
+        .Ok(manifest) -> Ok(package_manifest_value(package_views.pkg_manifest_view_from_facts(manifest.facts)))
         .Err(cause) -> {
             if !cause.is_missing() {
-                return Err(jet_driver_package_authority_error(PACKAGE_FILE, "could not read the package manifest", cause))
+                return Err(package_authority_error(syntax_registry.PACKAGE_FILE, "could not read the package manifest", cause))
             }
-            carrier: if jet_driver_package_inline_carrier(resolver) == { .Val(carrier) -> carrier, .None -> return Err(jet_driver_package_read_error(PACKAGE_FILE, "could not read the package manifest", "no package manifest or inline Package carrier was found")), .Err(_) -> return Err(jet_driver_package_read_error(PACKAGE_FILE, "could not read the package manifest", "no package manifest or inline Package carrier was found")) }
-            facts: PackageFacts.parse_uncomposed(carrier.block.body(carrier.source), carrier.file.path) !! return Err(jet_driver_package_inline_parse_error(err))
-            Ok(jet_driver_package_manifest_value(pkg_manifest_view_from_facts(facts)))
+            carrier: if package_inline_carrier(resolver) == { .Val(carrier) -> carrier, .None -> return Err(package_read_error(syntax_registry.PACKAGE_FILE, "could not read the package manifest", "no package manifest or inline Package carrier was found")), .Err(_) -> return Err(package_read_error(syntax_registry.PACKAGE_FILE, "could not read the package manifest", "no package manifest or inline Package carrier was found")) }
+            facts: shared4.PackageFacts.parse_uncomposed(carrier.block.body(carrier.source), carrier.file.path) !! return Err(package_inline_parse_error(err))
+            Ok(package_manifest_value(package_views.pkg_manifest_view_from_facts(facts)))
         }
     }
 }
 
 // `read_package`: the composed package facts.
-jet_driver_package_read_package: fn(root: String) -[FS, Env]> TComptimeValue JetDriverPackageReadError! {
-    resolver: jet_driver_package_open(PACKAGE_FILE, root)!
+package_read_package: fn(root: String) -[FS, Env]> foundation.TComptimeValue PackageReadError! {
+    resolver: package_open(syntax_registry.PACKAGE_FILE, root)!
     if resolver.checked_root_package() == {
-        .Ok(package) -> Ok(jet_driver_package_package_value(pkg_package_view_from_facts(package.facts)))
+        .Ok(package) -> Ok(package_package_value(package_views.pkg_package_view_from_facts(package.facts)))
         .Err(cause) -> {
             if !cause.is_missing() {
-                return Err(jet_driver_package_authority_error(PACKAGE_FILE, "could not compose the package facts", cause))
+                return Err(package_authority_error(syntax_registry.PACKAGE_FILE, "could not compose the package facts", cause))
             }
-            carrier: if jet_driver_package_inline_carrier(resolver) == { .Val(carrier) -> carrier, .None -> return Err(jet_driver_package_read_error(PACKAGE_FILE, "could not compose the package facts", "no package manifest or inline Package carrier was found")), .Err(_) -> return Err(jet_driver_package_read_error(PACKAGE_FILE, "could not compose the package facts", "no package manifest or inline Package carrier was found")) }
-            ^facts: PackageFacts.parse_uncomposed(carrier.block.body(carrier.source), carrier.file.path) !! return Err(jet_driver_package_inline_parse_error(err))
+            carrier: if package_inline_carrier(resolver) == { .Val(carrier) -> carrier, .None -> return Err(package_read_error(syntax_registry.PACKAGE_FILE, "could not compose the package facts", "no package manifest or inline Package carrier was found")), .Err(_) -> return Err(package_read_error(syntax_registry.PACKAGE_FILE, "could not compose the package facts", "no package manifest or inline Package carrier was found")) }
+            ^facts: shared4.PackageFacts.parse_uncomposed(carrier.block.body(carrier.source), carrier.file.path) !! return Err(package_inline_parse_error(err))
             // Configs, guarantees, defaults and members, as the loader composes them.
-            if pkg_load_compose_and_validate(^facts, resolver) == .Err(error) {
-                return Err(jet_driver_package_authority_error(PACKAGE_FILE, "could not compose the inline package facts", AuthorityError.Invalid{path: carrier.file.path, detail: error.message()}))
+            if shared5.pkg_load_compose_and_validate(^facts, resolver) == .Err(error) {
+                return Err(package_authority_error(syntax_registry.PACKAGE_FILE, "could not compose the inline package facts", shared5.AuthorityError.Invalid{path: carrier.file.path.copy(), detail: error.message()}))
             }
-            Ok(jet_driver_package_package_value(pkg_package_view_from_facts(facts)))
+            Ok(package_package_value(package_views.pkg_package_view_from_facts(facts)))
         }
     }
 }
 
 // `read_lock`: the parsed `.jet/lock`.
-jet_driver_package_read_lock: fn(root: String) -[FS, Env]> TComptimeValue JetDriverPackageReadError! {
-    resolver: jet_driver_package_open(UNIFIED_LOCK_FILE, root)!
-    file: resolver.checked_file(UNIFIED_LOCK_FILE) !! return Err(jet_driver_package_authority_error(UNIFIED_LOCK_FILE, "could not read the package lock", err))
-    text: file.text() !! return Err(jet_driver_package_authority_error(UNIFIED_LOCK_FILE, "could not decode the package lock", err))
-    lock: pkg_lock_parse(text) !! return Err(jet_driver_package_read_error(UNIFIED_LOCK_FILE, "could not parse the package lock", err.message()))
-    resolver.revalidate_file(file) !! return Err(jet_driver_package_authority_error(UNIFIED_LOCK_FILE, "the package lock changed while it was being read", err))
-    view: pkg_lock_view_from_lock(lock)
-    ^packages: [TComptimeValue]{}
-    loop package in view.packages { packages.push(jet_driver_package_locked_value(package)) }
+package_read_lock: fn(root: String) -[FS, Env]> foundation.TComptimeValue PackageReadError! {
+    resolver: package_open(syntax_registry.UNIFIED_LOCK_FILE, root)!
+    file: resolver.checked_file(syntax_registry.UNIFIED_LOCK_FILE) !! return Err(package_authority_error(syntax_registry.UNIFIED_LOCK_FILE, "could not read the package lock", err))
+    text: file.text() !! return Err(package_authority_error(syntax_registry.UNIFIED_LOCK_FILE, "could not decode the package lock", err))
+    lock: shared5.pkg_lock_parse(text) !! return Err(package_read_error(syntax_registry.UNIFIED_LOCK_FILE, "could not parse the package lock", err.message()))
+    resolver.revalidate_file(file) !! return Err(package_authority_error(syntax_registry.UNIFIED_LOCK_FILE, "the package lock changed while it was being read", err))
+    view: package_views.pkg_lock_view_from_lock(lock)
+    ^packages: [foundation.TComptimeValue]{}
+    loop package in view.packages { packages.push(package_locked_value(package)) }
     Ok(
-        TComptimeValue.Struct{
+        foundation.TComptimeValue.Struct{
             type_name: "CompilerLock",
-            fields: [TComptimeField]{
-                TComptimeField{name: "schema_version", value: jet_eval_compiler_services_int(view.schema_version)},
-                TComptimeField{name: "file", value: jet_eval_compiler_services_string(view.file)},
-                TComptimeField{name: "version", value: jet_eval_compiler_services_int(view.version)},
-                TComptimeField{name: "root_dependencies", value: jet_eval_compiler_services_string_values(view.root_dependencies)},
-                TComptimeField{name: "packages", value: TComptimeValue.List{values: packages}},
+            fields: [comptime_mod.TComptimeField]{
+                comptime_mod.TComptimeField{name: "schema_version", value: compiler_services.int(view.schema_version)},
+                comptime_mod.TComptimeField{name: "file", value: compiler_services.string(view.file)},
+                comptime_mod.TComptimeField{name: "version", value: compiler_services.int(view.version)},
+                comptime_mod.TComptimeField{name: "root_dependencies", value: compiler_services.string_values(view.root_dependencies)},
+                comptime_mod.TComptimeField{name: "packages", value: foundation.TComptimeValue.List{values: packages}},
             },
         },
     )
@@ -198,43 +179,43 @@ jet_driver_package_read_lock: fn(root: String) -[FS, Env]> TComptimeValue JetDri
 
 // `PackageSourceLoader`: the profile evaluator's files, each read through the
 // pinned root's authority and revalidated after evaluation.
-JetDriverPackageSourceLoader: struct {
-    resolver: AuthorityResolver,
-    checked_inputs: [CheckedFile],
+PackageSourceLoader: struct {
+    resolver: shared5.AuthorityResolver,
+    checked_inputs: [shared5.CheckedFile],
     last_file: String,
 
-    impl SourceLoader {
-        read_file: fn(^self, relative: String) -[FS, Env]> String EnvModelEvalError! {
+    impl source_loader.SourceLoader {
+        read_file: fn(^self, relative: String) -[FS, Env]> String diagnostics_mod.EvalError! {
             self.last_file = relative.copy()
-            file: self.resolver.checked_file(relative) !! return Err(jet_driver_package_authority_diagnostic(err))
-            text: file.text() !! return Err(jet_driver_package_authority_diagnostic(err))
+            file: self.resolver.checked_file(relative) !! return Err(package_authority_diagnostic(err))
+            text: file.text() !! return Err(package_authority_diagnostic(err))
             self.checked_inputs.push(file)
             Ok(text)
         }
 
-        list_jet_files: fn(^self, relative: String) -[FS, Env]> [String] EnvModelEvalError! {
+        list_jet_files: fn(^self, relative: String) -[FS, Env]> [String] diagnostics_mod.EvalError! {
             self.last_file = relative.copy()
-            files: self.resolver.discover_files(relative, Val(FILE_EXT)) !! return Err(jet_driver_package_authority_diagnostic(err))
+            files: self.resolver.discover_files(relative, Val(syntax_registry.FILE_EXT)) !! return Err(package_authority_diagnostic(err))
             ^found: [String]{}
             loop file in files.move() {
-                found.push(file.relative)
+                found.push(file.relative.copy())
                 self.checked_inputs.push(file)
             }
             Ok(found)
         }
 
-        package_facts: fn(^self) -[FS, Env]> PackageFacts? EnvModelEvalError! {
-            self.last_file = PACKAGE_FILE
+        package_facts: fn(^self) -[FS, Env]> shared4.PackageFacts? diagnostics_mod.EvalError! {
+            self.last_file = syntax_registry.PACKAGE_FILE
             if self.resolver.checked_root_package() == {
                 .Ok(package) -> Ok(Val(package.facts))
                 .Err(error) -> {
                     if !error.is_missing() {
-                        return Err(EnvModelEvalError{diagnostic: error.diagnostic()})
+                        return Err(diagnostics_mod.EvalError{diagnostic: error.diagnostic()})
                     }
-                    ^cache: WorkspaceDeclarationCache.new()
-                    if pkg_package_facts_for_root(^cache, self.resolver.root) == {
+                    ^cache: shared5.WorkspaceDeclarationCache.new()
+                    if entry_carrier.pkg_package_facts_for_root(^cache, self.resolver.root) == {
                         .Ok(facts) -> Ok(facts)
-                        .Err(failure) -> Err(EnvModelEvalError{diagnostic: failure.diagnostic})
+                        .Err(failure) -> Err(diagnostics_mod.EvalError{diagnostic: failure.diagnostic.copy()})
                     }
                 }
             }
@@ -243,76 +224,79 @@ JetDriverPackageSourceLoader: struct {
 }
 
 // `read_profiles`: the package profiles `env.jet` declares.
-jet_driver_package_read_profiles: fn(root: String) -[FS, Env, Exec, Time.Wait]> TComptimeValue JetDriverPackageReadError! {
-    resolver: jet_driver_package_open(ENV_FILE, root)!
-    env_file: resolver.checked_file(ENV_FILE) !! return Err(jet_driver_package_authority_error(ENV_FILE, "could not read the profile source", err))
-    source: env_file.text() !! return Err(jet_driver_package_authority_error(ENV_FILE, "could not decode the profile source", err))
+package_read_profiles: fn(root: String) -[FS, Env, Exec, Time.Wait, Net, State.Read, State.Replace]> foundation.TComptimeValue PackageReadError! {
+    resolver: package_open(syntax_registry.ENV_FILE, root)!
+    env_file: resolver.checked_file(syntax_registry.ENV_FILE) !! return Err(package_authority_error(syntax_registry.ENV_FILE, "could not read the profile source", err))
+    source: env_file.text() !! return Err(package_authority_error(syntax_registry.ENV_FILE, "could not decode the profile source", err))
     base_dir: resolver.root
-    ^loader: JetDriverPackageSourceLoader{resolver: resolver, checked_inputs: [CheckedFile]{env_file}, last_file: ENV_FILE}
-    plan: envmodel_evaluate_env_with_source_loader(source, base_dir, ^loader, None, None) !! return Err(jet_driver_package_read_error(loader.last_file, "could not evaluate the profile source", jet_driver_package_diagnostic_cause(err.diagnostic)))
+    ^loader: PackageSourceLoader{resolver: resolver, checked_inputs: [shared5.CheckedFile]{env_file}, last_file: syntax_registry.ENV_FILE}
+    plan: env_plan_builder.envmodel_evaluate_env_loaded(source, base_dir, ^loader) !! return Err(package_read_error(loader.last_file, "could not evaluate the profile source", package_diagnostic_cause(err.diagnostic)))
     loop file in loader.checked_inputs {
-        loader.resolver.revalidate_file(file) !! return Err(jet_driver_package_authority_error(file.relative, "a profile input changed while it was being read", err))
+        loader.resolver.revalidate_file(file) !! return Err(package_authority_error(file.relative, "a profile input changed while it was being read", err))
     }
     // The plan's profiles are already composed (PackageProfileSet.insert_checked)
     // and in name order, re-composed BTreeMap yields them.
-    ^profiles: [ProfileView]{}
-    loop profile in plan.package_profiles { profiles.push(jet_driver_package_profile_view(profile)) }
-    view: ProfileSetView.from_profiles(profiles)
-    ^values: [TComptimeValue]{}
-    loop profile in view.profiles { values.push(jet_driver_package_profile_value(profile)) }
+    ^profiles: [package_views.ProfileView]{}
+    loop profile in plan.package_profiles { profiles.push(package_profile_view(profile)) }
+    view: package_views.ProfileSetView.from_profiles(profiles)
+    ^values: [foundation.TComptimeValue]{}
+    loop profile in view.profiles { values.push(package_profile_value(profile)) }
     Ok(
-        TComptimeValue.Struct{
+        foundation.TComptimeValue.Struct{
             type_name: "CompilerProfileSet",
-            fields: [TComptimeField]{
-                TComptimeField{name: "schema_version", value: jet_eval_compiler_services_int(view.schema_version)},
-                TComptimeField{name: "file", value: jet_eval_compiler_services_string(view.file)},
-                TComptimeField{name: "profiles", value: TComptimeValue.List{values: values}},
+            fields: [comptime_mod.TComptimeField]{
+                comptime_mod.TComptimeField{name: "schema_version", value: compiler_services.int(view.schema_version)},
+                comptime_mod.TComptimeField{name: "file", value: compiler_services.string(view.file)},
+                comptime_mod.TComptimeField{name: "profiles", value: foundation.TComptimeValue.List{values: values}},
             },
         },
     )
 }
 
 // `profile_view`: collisions in key order.
-jet_driver_package_profile_view: fn(profile: PackageProfileSpec) -> ProfileView {
+package_profile_view: fn(profile: env_model.PackageProfileSpec) -> package_views.ProfileView {
     ^keys: profile.collisions.keys().to_list()
     keys.sort()
     ^collisions: [{key: String, value: String}]{}
     loop key in keys { collisions.push({key: key, value: profile.collisions[key].copy()}) }
-    ProfileView.from_parts(profile.name, profile.extends, profile.packages, collisions, profile.sources)
+    package_views.ProfileView.from_parts(profile.name, profile.extends, profile.packages, collisions, profile.sources)
 }
 
 // `query`'s view of the package rooted at `root` (`eval_core_call_with_type`'s
 // package-view arm).
-jet_driver_compiler_package_view: fn(query: String, args: [TComptimeValue], root: String) -[FS, Env, Exec, Time.Wait]> TComptimeValue {
+compiler_package_view: fn(query: String, args: [foundation.TComptimeValue], root: String) -[FS, Env, Exec, Time.Wait, Net, State.Read, State.Replace]> foundation.TComptimeValue {
     if args.len() != 0 {
-        return jet_driver_package_failed(jet_driver_package_read_error("", "`core.compiler.{query}` takes no arguments", "call the package view from `build: fn` or a comptime binding without a path argument"))
+        return package_failed(package_read_error("", "`core.compiler.{query}` takes no arguments", "call the package view from `build: fn` or a comptime binding without a path argument"))
     }
     if root == "" {
-        return jet_driver_package_failed(jet_driver_package_read_error("", "`core.compiler.{query}` is available only during package-aware compile-time evaluation", "call the package view from `build: fn` or a comptime binding; the compiler pins the package root for you"))
+        return package_failed(package_read_error("", "`core.compiler.{query}` is available only during package-aware compile-time evaluation", "call the package view from `build: fn` or a comptime binding; the compiler pins the package root for you"))
     }
-    if jet_driver_package_read(query, root) == {
-        .Ok(value) -> TComptimeValue.Present{value: value}
-        .Err(error) -> jet_driver_package_failed(error)
+    if package_read(query, root) == {
+        .Ok(value) -> foundation.TComptimeValue.Present{value: value}
+        .Err(error) -> package_failed(error)
     }
 }
 
-jet_driver_package_read: fn(query: String, root: String) -[FS, Env, Exec, Time.Wait]> TComptimeValue JetDriverPackageReadError! {
-    if query == "manifest" { return jet_driver_package_read_manifest(root)! }
-    if query == "package" { return jet_driver_package_read_package(root)! }
-    if query == "lock" { return jet_driver_package_read_lock(root)! }
-    jet_driver_package_read_profiles(root)!
+package_read: fn(query: String, root: String) -[FS, Env, Exec, Time.Wait, Net, State.Read, State.Replace]> foundation.TComptimeValue PackageReadError! {
+    if query == {
+        "manifest" -> return package_read_manifest(root)!
+        "package" -> return package_read_package(root)!
+        "lock" -> return package_read_lock(root)!
+        else -> {}
+    }
+    package_read_profiles(root)!
 }
 
-jet_driver_package_failed: fn(error: JetDriverPackageReadError) -> TComptimeValue {
-    TComptimeValue.Failed{
-        report: TComptimeReport.Told{
-            value: TComptimeValue.Struct{
+package_failed: fn(error: PackageReadError) -> foundation.TComptimeValue {
+    foundation.TComptimeValue.Failed{
+        report: comptime_mod.TComptimeReport.Told{
+            value: foundation.TComptimeValue.Struct{
                 type_name: "CompilerPackageError",
-                fields: [TComptimeField]{
-                    TComptimeField{name: "code", value: jet_eval_compiler_services_string(error.code)},
-                    TComptimeField{name: "message", value: jet_eval_compiler_services_string(error.message)},
-                    TComptimeField{name: "file", value: jet_eval_compiler_services_string(error.file)},
-                    TComptimeField{name: "cause", value: jet_eval_compiler_services_string(error.cause)},
+                fields: [comptime_mod.TComptimeField]{
+                    comptime_mod.TComptimeField{name: "code", value: compiler_services.string(error.code)},
+                    comptime_mod.TComptimeField{name: "message", value: compiler_services.string(error.message)},
+                    comptime_mod.TComptimeField{name: "file", value: compiler_services.string(error.file)},
+                    comptime_mod.TComptimeField{name: "cause", value: compiler_services.string(error.cause)},
                 },
             },
         },
@@ -320,65 +304,65 @@ jet_driver_package_failed: fn(error: JetDriverPackageReadError) -> TComptimeValu
 }
 
 // `target_value`: the one exact target name, else absent.
-jet_driver_package_target_value: fn(targets: [TargetProfileView]) -> TComptimeValue {
-    if targets.len() == 1 { return jet_eval_compiler_services_option_string(Val(targets[0].name)) }
-    jet_eval_compiler_services_option_string(None)
+package_target_value: fn(targets: [package_views.TargetProfileView]) -> foundation.TComptimeValue {
+    if targets.len() == 1 { return compiler_services.option_string(Val(targets[0].name)) }
+    compiler_services.option_string(None)
 }
 
-jet_driver_package_dependency_value: fn(dependency: DependencyView) -> TComptimeValue {
-    TComptimeValue.Struct{
+package_dependency_value: fn(dependency: package_views.DependencyView) -> foundation.TComptimeValue {
+    foundation.TComptimeValue.Struct{
         type_name: "CompilerDependency",
-        fields: [TComptimeField]{
-            TComptimeField{name: "name", value: jet_eval_compiler_services_string(dependency.name)},
-            TComptimeField{name: "source", value: jet_eval_compiler_services_string(dependency.source)},
+        fields: [comptime_mod.TComptimeField]{
+            comptime_mod.TComptimeField{name: "name", value: compiler_services.string(dependency.name)},
+            comptime_mod.TComptimeField{name: "source", value: compiler_services.string(dependency.source)},
         },
     }
 }
 
-jet_driver_package_target_entry_value: fn(package: PackageTargetView) -> TComptimeValue {
-    TComptimeValue.Struct{
+package_target_entry_value: fn(package: package_views.PackageTargetView) -> foundation.TComptimeValue {
+    foundation.TComptimeValue.Struct{
         type_name: "CompilerPackageTarget",
-        fields: [TComptimeField]{
-            TComptimeField{name: "name", value: jet_eval_compiler_services_string(package.name)},
-            TComptimeField{name: "targets", value: jet_eval_compiler_services_string_values(package.targets)},
+        fields: [comptime_mod.TComptimeField]{
+            comptime_mod.TComptimeField{name: "name", value: compiler_services.string(package.name)},
+            comptime_mod.TComptimeField{name: "targets", value: compiler_services.string_values(package.targets)},
         },
     }
 }
 
-jet_driver_package_output_value: fn(output: OutputView) -> TComptimeValue {
-    TComptimeValue.Struct{
+package_output_value: fn(output: package_views.OutputView) -> foundation.TComptimeValue {
+    foundation.TComptimeValue.Struct{
         type_name: "CompilerPackageOutput",
-        fields: [TComptimeField]{
-            TComptimeField{name: "name", value: jet_eval_compiler_services_string(output.name)},
-            TComptimeField{name: "kind", value: jet_eval_compiler_services_string(output.kind)},
-            TComptimeField{name: "entry", value: jet_eval_compiler_services_option_string(output.entry)},
+        fields: [comptime_mod.TComptimeField]{
+            comptime_mod.TComptimeField{name: "name", value: compiler_services.string(output.name)},
+            comptime_mod.TComptimeField{name: "kind", value: compiler_services.string(output.kind)},
+            comptime_mod.TComptimeField{name: "entry", value: compiler_services.option_string(output.entry)},
         },
     }
 }
 
-jet_driver_package_build_profile_value: fn(profile: BuildProfileView) -> TComptimeValue {
-    TComptimeValue.Struct{
+package_build_profile_value: fn(profile: package_views.BuildProfileView) -> foundation.TComptimeValue {
+    foundation.TComptimeValue.Struct{
         type_name: "CompilerBuildProfile",
-        fields: [TComptimeField]{
-            TComptimeField{name: "name", value: jet_eval_compiler_services_string(profile.name)},
-            TComptimeField{name: "optimize", value: jet_eval_compiler_services_string(profile.optimize)},
-            TComptimeField{name: "debug_info", value: TComptimeValue.Bool{value: profile.debug_info}},
-            TComptimeField{name: "small", value: TComptimeValue.Bool{value: profile.small}},
-            TComptimeField{name: "panic", value: jet_eval_compiler_services_option_string(profile.panic)},
+        fields: [comptime_mod.TComptimeField]{
+            comptime_mod.TComptimeField{name: "name", value: compiler_services.string(profile.name)},
+            comptime_mod.TComptimeField{name: "optimize", value: compiler_services.string(profile.optimize)},
+            comptime_mod.TComptimeField{name: "debug_info", value: foundation.TComptimeValue.Bool{value: profile.debug_info}},
+            comptime_mod.TComptimeField{name: "small", value: foundation.TComptimeValue.Bool{value: profile.small}},
+            comptime_mod.TComptimeField{name: "panic", value: compiler_services.option_string(profile.panic)},
         },
     }
 }
 
-jet_driver_package_manifest_value: fn(view: ManifestView) -> TComptimeValue {
-    jet_driver_package_declaration_value("CompilerManifest", view)
+package_manifest_value: fn(view: package_views.ManifestView) -> foundation.TComptimeValue {
+    package_declaration_value("CompilerManifest", view)
 }
 
 // `package_value`: the same fields as the manifest view, over the composed
 // facts.
-jet_driver_package_package_value: fn(view: PackageView) -> TComptimeValue {
-    jet_driver_package_declaration_value(
+package_package_value: fn(view: package_views.PackageView) -> foundation.TComptimeValue {
+    package_declaration_value(
         "CompilerPackage",
-        ManifestView{
+        package_views.ManifestView{
             schema_version: view.schema_version,
             file: view.file.copy(),
             jet: view.jet.copy(),
@@ -396,72 +380,72 @@ jet_driver_package_package_value: fn(view: PackageView) -> TComptimeValue {
     )
 }
 
-jet_driver_package_declaration_value: fn(type_name: String, view: ManifestView) -> TComptimeValue {
-    dependencies: [loop dependency in view.dependencies { jet_driver_package_dependency_value(dependency) }]
-    ^packages: [TComptimeValue]{}
-    loop package in view.packages { packages.push(jet_driver_package_target_entry_value(package)) }
-    ^outputs: [TComptimeValue]{}
-    loop output in view.outputs { outputs.push(jet_driver_package_output_value(output)) }
-    profiles: [loop profile in view.build_profiles { jet_driver_package_build_profile_value(profile) }]
-    TComptimeValue.Struct{
+package_declaration_value: fn(type_name: String, view: package_views.ManifestView) -> foundation.TComptimeValue {
+    dependencies: [loop dependency in view.dependencies { package_dependency_value(dependency) }]
+    ^packages: [foundation.TComptimeValue]{}
+    loop package in view.packages { packages.push(package_target_entry_value(package)) }
+    ^outputs: [foundation.TComptimeValue]{}
+    loop output in view.outputs { outputs.push(package_output_value(output)) }
+    profiles: [loop profile in view.build_profiles { package_build_profile_value(profile) }]
+    foundation.TComptimeValue.Struct{
         type_name: type_name.copy(),
-        fields: [TComptimeField]{
-            TComptimeField{name: "schema_version", value: jet_eval_compiler_services_int(view.schema_version)},
-            TComptimeField{name: "file", value: jet_eval_compiler_services_string(view.file)},
-            TComptimeField{name: "jet", value: jet_eval_compiler_services_option_string(view.jet)},
-            TComptimeField{name: "edition", value: jet_eval_compiler_services_option_string(view.edition)},
-            TComptimeField{name: "description", value: jet_eval_compiler_services_option_string(view.description)},
-            TComptimeField{name: "license", value: jet_eval_compiler_services_option_string(view.license)},
-            TComptimeField{name: "repository", value: jet_eval_compiler_services_option_string(view.repository)},
-            TComptimeField{name: "layer", value: jet_eval_compiler_services_option_string(view.layer)},
-            TComptimeField{name: "target", value: jet_driver_package_target_value(view.targets)},
-            TComptimeField{name: "dependencies", value: TComptimeValue.List{values: dependencies}},
-            TComptimeField{name: "packages", value: TComptimeValue.List{values: packages}},
-            TComptimeField{name: "outputs", value: TComptimeValue.List{values: outputs}},
-            TComptimeField{name: "build_profiles", value: TComptimeValue.List{values: profiles}},
+        fields: [comptime_mod.TComptimeField]{
+            comptime_mod.TComptimeField{name: "schema_version", value: compiler_services.int(view.schema_version)},
+            comptime_mod.TComptimeField{name: "file", value: compiler_services.string(view.file)},
+            comptime_mod.TComptimeField{name: "jet", value: compiler_services.option_string(view.jet)},
+            comptime_mod.TComptimeField{name: "edition", value: compiler_services.option_string(view.edition)},
+            comptime_mod.TComptimeField{name: "description", value: compiler_services.option_string(view.description)},
+            comptime_mod.TComptimeField{name: "license", value: compiler_services.option_string(view.license)},
+            comptime_mod.TComptimeField{name: "repository", value: compiler_services.option_string(view.repository)},
+            comptime_mod.TComptimeField{name: "layer", value: compiler_services.option_string(view.layer)},
+            comptime_mod.TComptimeField{name: "target", value: package_target_value(view.targets)},
+            comptime_mod.TComptimeField{name: "dependencies", value: foundation.TComptimeValue.List{values: dependencies}},
+            comptime_mod.TComptimeField{name: "packages", value: foundation.TComptimeValue.List{values: packages}},
+            comptime_mod.TComptimeField{name: "outputs", value: foundation.TComptimeValue.List{values: outputs}},
+            comptime_mod.TComptimeField{name: "build_profiles", value: foundation.TComptimeValue.List{values: profiles}},
         },
     }
 }
 
-jet_driver_package_locked_value: fn(package: LockedPackageView) -> TComptimeValue {
-    TComptimeValue.Struct{
+package_locked_value: fn(package: package_views.LockedPackageView) -> foundation.TComptimeValue {
+    foundation.TComptimeValue.Struct{
         type_name: "CompilerLockedPackage",
-        fields: [TComptimeField]{
-            TComptimeField{name: "name", value: jet_eval_compiler_services_string(package.name)},
-            TComptimeField{name: "version", value: jet_eval_compiler_services_string(package.version)},
-            TComptimeField{name: "source_kind", value: jet_eval_compiler_services_string(package.source_kind)},
-            TComptimeField{name: "source", value: jet_eval_compiler_services_option_string(package.source)},
-            TComptimeField{name: "revision", value: jet_eval_compiler_services_option_string(package.revision)},
-            TComptimeField{name: "fingerprint", value: jet_eval_compiler_services_string(package.fingerprint)},
-            TComptimeField{name: "content_hash", value: jet_eval_compiler_services_option_string(package.content_hash)},
-            TComptimeField{name: "dependencies", value: jet_eval_compiler_services_string_values(package.dependencies)},
-            TComptimeField{name: "layer", value: jet_eval_compiler_services_option_string(package.layer)},
-            TComptimeField{name: "inferred_layer", value: jet_eval_compiler_services_option_string(package.inferred_layer)},
+        fields: [comptime_mod.TComptimeField]{
+            comptime_mod.TComptimeField{name: "name", value: compiler_services.string(package.name)},
+            comptime_mod.TComptimeField{name: "version", value: compiler_services.string(package.version)},
+            comptime_mod.TComptimeField{name: "source_kind", value: compiler_services.string(package.source_kind)},
+            comptime_mod.TComptimeField{name: "source", value: compiler_services.option_string(package.source)},
+            comptime_mod.TComptimeField{name: "revision", value: compiler_services.option_string(package.revision)},
+            comptime_mod.TComptimeField{name: "fingerprint", value: compiler_services.string(package.fingerprint)},
+            comptime_mod.TComptimeField{name: "content_hash", value: compiler_services.option_string(package.content_hash)},
+            comptime_mod.TComptimeField{name: "dependencies", value: compiler_services.string_values(package.dependencies)},
+            comptime_mod.TComptimeField{name: "layer", value: compiler_services.option_string(package.layer)},
+            comptime_mod.TComptimeField{name: "inferred_layer", value: compiler_services.option_string(package.inferred_layer)},
         },
     }
 }
 
-jet_driver_package_profile_value: fn(profile: ProfileView) -> TComptimeValue {
-    ^collisions: [TComptimeValue]{}
+package_profile_value: fn(profile: package_views.ProfileView) -> foundation.TComptimeValue {
+    ^collisions: [foundation.TComptimeValue]{}
     loop collision in profile.collisions {
         collisions.push(
-            TComptimeValue.Struct{
+            foundation.TComptimeValue.Struct{
                 type_name: "CompilerKeyValue",
-                fields: [TComptimeField]{
-                    TComptimeField{name: "key", value: jet_eval_compiler_services_string(collision.key)},
-                    TComptimeField{name: "value", value: jet_eval_compiler_services_string(collision.value)},
+                fields: [comptime_mod.TComptimeField]{
+                    comptime_mod.TComptimeField{name: "key", value: compiler_services.string(collision.key)},
+                    comptime_mod.TComptimeField{name: "value", value: compiler_services.string(collision.value)},
                 },
             },
         )
     }
-    TComptimeValue.Struct{
+    foundation.TComptimeValue.Struct{
         type_name: "CompilerProfile",
-        fields: [TComptimeField]{
-            TComptimeField{name: "name", value: jet_eval_compiler_services_string(profile.name)},
-            TComptimeField{name: "extends", value: jet_eval_compiler_services_string_values(profile.extends)},
-            TComptimeField{name: "packages", value: jet_eval_compiler_services_string_values(profile.packages)},
-            TComptimeField{name: "collisions", value: TComptimeValue.List{values: collisions}},
-            TComptimeField{name: "sources", value: jet_eval_compiler_services_string_values(profile.sources)},
+        fields: [comptime_mod.TComptimeField]{
+            comptime_mod.TComptimeField{name: "name", value: compiler_services.string(profile.name)},
+            comptime_mod.TComptimeField{name: "extends", value: compiler_services.string_values(profile.extends)},
+            comptime_mod.TComptimeField{name: "packages", value: compiler_services.string_values(profile.packages)},
+            comptime_mod.TComptimeField{name: "collisions", value: foundation.TComptimeValue.List{values: collisions}},
+            comptime_mod.TComptimeField{name: "sources", value: compiler_services.string_values(profile.sources)},
         },
     }
 }

@@ -3,26 +3,31 @@
 // effect declarations the parser reads from its text, spans included, and
 // the byte where each line of that text starts.
 use {
-    jet_foundation.[DIAGNOSTIC_LINT, EFFECT_CANONICAL_MODULE, EffectDecl, EffectModuleSource, effect_vocabulary_module]
-    jet_parser.[parse_source]
+    foundation: jet_foundation.common
+    parser: jet_parser.shared
 }
+use effect_vocabulary: jet_foundation.effect_vocabulary
 
 // A style lint (an L-code finding) is no parse failure: the text parses.
-canonical_effect_parsed: fn(label: String, source: String) -> [EffectDecl] {
-    parsed: parse_source(source.bytes())
+canonical_effect_parsed: fn(label: String, source: String) -> [foundation.EffectEntry] {
+    parsed: parser.parse_source(source.bytes())
     ^refused: false
-    loop diagnostic in parsed.diagnostics { refused = refused || diagnostic.severity != DIAGNOSTIC_LINT }
+    loop diagnostic in parsed.diagnostics { refused = refused || diagnostic.severity != foundation.LINT }
     if refused {
         panic("{label}: the effect text does not parse: {parsed.diagnostics:Debug}")
     }
-    ^decls: [EffectDecl]{}
+    ^decls: [foundation.EffectEntry]{}
     loop item in parsed.program.items {
-        if item == .EffectDecl(declaration) { decls.push(declaration) }
+        if item == .Struct(definition) && definition.effect_impl == .Val(effect_impl) {
+            loop declaration in effect_impl.decls { decls.push(declaration) }
+        } else if item == .Enum(definition) && definition.effect_impl == .Val(effect_impl) {
+            loop declaration in effect_impl.decls { decls.push(declaration) }
+        }
     }
     decls
 }
 
-canonical_effect_require: fn(label: String, effects: EffectModuleSource) {
+canonical_effect_require: fn(label: String, effects: effect_vocabulary.EffectModuleSource) {
     parsed: canonical_effect_parsed(label, effects.source)
     if parsed.len() != effects.decls.len() {
         panic("{label}: the parser reads {parsed.len()} effect declarations, the module holds {effects.decls.len()}")
@@ -44,12 +49,12 @@ canonical_effect_require: fn(label: String, effects: EffectModuleSource) {
 }
 
 #Test("canonical effect module matches the parser") {
-    canonical_effect_require("canonical", EFFECT_CANONICAL_MODULE)
+    canonical_effect_require("canonical", effect_vocabulary.EFFECT_CANONICAL_MODULE)
 }
 
 #Test("effect module of one source matches the parser") {
     source: "// Effects.\nStore: enum {{\n    Read, // a read\n    Write,\n\n    impl Effect {{\n        irreversible: fn(self) -> Bool {{ self == .Write }}\n    }}\n}}\n\n  IO: struct {{\n    impl Effect {{}}\n}}\nLaunch: struct {{\n    impl Effect {{\n        irreversible: fn(self) -> Bool {{ true }}\n    }}\n}}\n"
-    effects: effect_vocabulary_module(source)
+    effects: effect_vocabulary.vocabulary_module(source)
     canonical_effect_require("one source", effects)
     if effects.decls.len() != 5 || effects.decls[1].name != "Store.Read" || !effects.decls[0].irreversible || !effects.decls[2].irreversible || effects.decls[1].irreversible {
         panic("one source: unexpected declarations {effects.decls:Debug}")

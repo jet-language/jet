@@ -70,10 +70,11 @@ s5_web_find: fn(bytes: [U8], marker: [U8]) -> Int? {
     None
 }
 
-s5_web_read_to_end: fn(stream: net.TCPStream) -> [U8]? {
+s5_web_read_to_end: fn(stream: ^net.TCPStream) -> [U8]? {
     ^output: [U8]{}
     loop {
-        part: stream.read_bytes(8192, deadline: 5s) !! return None
+        ^part: [U8]{}
+        #Deadline(5s) { part = stream.read_bytes(8192) !! return None }
         if part.len() == 0 { return Val(output) }
         loop byte in part { output.push(byte) }
     }
@@ -133,32 +134,32 @@ s5_web_response: fn(raw: [U8]) -> S5HTTPResponse? {
 }
 
 s5_web_get: fn(port: Int, path: String, session: String?) -> S5HTTPResponse? {
-    stream: net.tcp_connect("127.0.0.1:{port}") !! return None
+    ^stream: net.tcp_connect("127.0.0.1:{port}") !! return None
     crlf: s5_web_crlf()
     authorization: if session == .Val(token) { "Authorization: Bearer {token}{crlf}" } else { "" }
     request: "GET {path} HTTP/1.1{crlf}Host: localhost:{port}{crlf}{authorization}Sec-Fetch-Site: same-origin{crlf}Connection: close{crlf}{crlf}"
-    net.tcp_write_all_bytes(stream, request.bytes()) !! return None
-    raw: s5_web_read_to_end(stream)
+    stream.write_bytes(request.bytes()) !! return None
+    raw: s5_web_read_to_end(^stream)
     net.tcp_close(stream).drop("original socket drop ignores close errors")
     s5_web_response(raw ?? return None)
 }
 
 s5_web_post: fn(port: Int, path: String, body: String, session: String?) -> S5HTTPResponse? {
-    stream: net.tcp_connect("127.0.0.1:{port}") !! return None
+    ^stream: net.tcp_connect("127.0.0.1:{port}") !! return None
     crlf: s5_web_crlf()
     authorization: if session == .Val(token) { "Authorization: Bearer {token}{crlf}" } else { "" }
     request: "POST {path} HTTP/1.1{crlf}Host: localhost:{port}{crlf}{authorization}Origin: http://localhost:{port}{crlf}Content-Type: application/json{crlf}Content-Length: {body.bytes().len()}{crlf}Connection: close{crlf}{crlf}{body}"
-    net.tcp_write_all_bytes(stream, request.bytes()) !! return None
-    raw: s5_web_read_to_end(stream)
+    stream.write_bytes(request.bytes()) !! return None
+    raw: s5_web_read_to_end(^stream)
     net.tcp_close(stream).drop("original socket drop ignores close errors")
     s5_web_response(raw ?? return None)
 }
 
 s5_web_raw: fn(port: Int, request: [U8]) -> [U8]? {
-    stream: net.tcp_connect("127.0.0.1:{port}") !! return None
-    net.tcp_write_all_bytes(stream, request) !! return None
-    net.tcp_shutdown(stream, .Write) !! return None
-    raw: s5_web_read_to_end(stream)
+    ^stream: net.tcp_connect("127.0.0.1:{port}") !! return None
+    stream.write_bytes(request) !! return None
+    stream.shutdown(.Write) !! return None
+    raw: s5_web_read_to_end(^stream)
     net.tcp_close(stream).drop("original socket drop ignores close errors")
     raw
 }

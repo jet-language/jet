@@ -1,0 +1,124 @@
+// End-to-end KeyPath & FieldPath integration across FieldChecks, nested
+// `#Check(..., at: .a.b)`, indexed `.steps[i].title`, FieldError.is_at<T>,
+// json.decode, typed forms, apply_validation, ValidationError<T>, and
+// WebFormActionError<Model>.
+use {
+    forms: core.web.forms
+    json: core.encoding.json
+    web: core.web
+}
+
+Seats: distinct Int(1..8)
+
+#[Web.Form, Check(.end > .start, "end must follow start")]
+BookingForm: struct {
+    #Check(.len() > 0 && .len() <= 64 && .contains("@"), "valid email required")
+    email: String,
+    age: Int(18..120),
+    seats: Seats,
+    start: Int,
+    end: Int,
+}
+
+submit_booking: fn(input: BookingForm) -> String { "booked:{input.email}" }
+
+#Codable
+ShipAddress: struct {
+    country: String,
+    zip: String,
+}
+
+#[Codable, Check(.ship_to.country == "US", "US destination required", at: .ship_to.country)]
+ShipOrder: struct {
+    email: String,
+    ship_to: ShipAddress,
+}
+
+ManualOrder: struct {
+    email: String,
+    ship_to: ShipAddress,
+
+    impl Validate {
+        validate: fn(self) ValidationError<ManualOrder>! {
+            FieldChecks.over(self)
+                .check(self.email.contains("@"), at: .email, reason: "invalid email")
+                .check(self.ship_to.country.len() == 2, at: .ship_to.country, reason: "two-letter country required")
+                .finish()!
+        }
+    }
+}
+
+TaskStep: struct {
+    title: String,
+}
+
+TaskDraft: struct {
+    title: String,
+    steps: [TaskStep],
+}
+
+run: fn() {
+    // 1. Imperative FieldChecks with nested FieldPath locations and inferred ValidationError<T> / WebFormActionError<Model>.
+    manual: ManualOrder{email: "bad", ship_to: ShipAddress{country: "France", zip: "75001"}}
+    if manual.validate() == .Err(failed) {
+        action_err: forms.action_validation(failed)
+        print("manual={failed.has_error_at(.email)}|{action_err.errors_at(.email)[0]}|{action_err.errors_at(.ship_to.country)[0]}")
+    }
+
+    // 2. Declarative `#Check(..., at: .ship_to.country)` feeds TypeInfo.predicates(), decode, FieldError.is_at<T>, and forms.
+    order_rules: ShipOrder.reflect().predicates()
+    print("predicate={order_rules.len()}:{order_rules[0].path}")
+
+    email_spec: forms.WebFormFieldSpec{
+        name: "email",
+        value_type: forms.WebFormValueType.String,
+        required: true,
+        default: None,
+        label: "Email",
+        control: forms.WebFormControl.Email,
+        group: None,
+        wire_name: "email",
+    }
+    order_input: forms.input("ShipOrder", [forms.WebFormFieldSpec]{email_spec}) !! panic("order input")
+    ^order_form: forms.typed<ShipOrder>(order_input, "/orders") !! panic("order form")
+    if json.decode<ShipOrder>("{{\"email\":\"ada@example.com\",\"ship_to\":{{\"country\":\"CA\",\"zip\":\"90210\"}}}}") == {
+        .Ok(_) -> panic("expected nested check failure")
+        .Err(fields) -> {
+            is_country: fields[0].is_at<ShipOrder>(.ship_to.country)
+            is_email: fields[0].is_at<ShipOrder>(.email)
+            failed: ValidationError<ShipOrder>{fields: fields}
+            order_form.apply_validation(failed)
+            form_errs: order_form.errors_at(.ship_to.country)
+            action_err: forms.action_validation(failed)
+            action_errs: action_err.errors_at(.ship_to.country)
+            print("nested={is_country}:{is_email}|{form_errs[0]}|{action_errs[0]}")
+        }
+    }
+
+    // 3. Indexed FieldPath<T> (`.steps[i].title`), FieldError.is_at, ValidationError<T>, and WebFormActionError<Model>.
+    draft: TaskDraft{title: "", steps: [TaskStep]{TaskStep{title: "Build"}, TaskStep{title: ""}}}
+    idx: 1
+    if FieldChecks.over(draft)
+        .check(draft.title != "", at: .title, reason: "title required")
+        .check(draft.steps[0].title != "", at: .steps[0].title, reason: "step title required")
+        .check(draft.steps[idx].title != "", at: .steps[idx].title, reason: "step title required")
+        .finish() == .Err(failed) {
+        step_path: FieldPath<TaskDraft>{.steps[idx].title}
+        title_kp: KeyPath<TaskDraft, String>{.title}
+        action_err: forms.action_validation(failed).with_error_at(.steps[0].title, "already used")
+        f0_at_title: failed.fields[0].is_at(title_kp)
+        f1_at_step: failed.fields[1].is_at<TaskDraft>(.steps[idx].title)
+        f1_at_fp: failed.fields[1].is_at(step_path)
+        print("indexed={step_path}:{step_path.segments().len()}:{step_path == FieldPath<TaskDraft>{.steps[1].title}}|is_at={f0_at_title}:{f1_at_step}:{f1_at_fp}|val={failed.errors_at(.steps[idx].title)[0]}|act={action_err.errors_at(.steps[0].title)[0]}:{action_err.has_error_at(.steps[idx].title)}")
+    }
+
+    // 4. Typed web.form enforces `#Check` + range predicates and reports by FieldPath/KeyPath.
+    ^form: web.form(BookingForm, action: submit_booking)
+    form.set(.email, "bad") !! panic("set email")
+    form.set(.age, "12") !! panic("set age")
+    form.set(.seats, "12") !! panic("set seats")
+    form.set(.start, "10") !! panic("set start")
+    form.set(.end, "5") !! panic("set end")
+    _: form.submit() !! ""
+    print("form={form.errors_at(.email)[0]}|{form.errors_at(.age)[0]}|{form.errors_at(.seats)[0]}|{form.form.form_error}")
+}

@@ -1,0 +1,1945 @@
+// `jet notebook [<file.jetnb>] [--protocol]`: the headless notebook session.
+// A `.jetnb` file holds only source: a `//% jetnb 1` header line, then each
+// cell as a marker line, `//% jet <id>` or `//% markdown <id>` (ending
+// `after <id> ...` for the edges its author wrote), followed by the cell's
+// source lines verbatim; a conflicted cell is followed by `//% theirs <id>`
+// and their source. Outputs live only in the session, keyed by each cell's
+// dependency closure, and are recomputed when cells run, so editing one cell
+// changes only that cell's lines. Jet cells run in one `jet repl` session
+// (Repl.jet): declaration and import cells are file-wide, every other cell is
+// a statement turn in document order. Each stdin line is one protocol
+// command; each command answers one JSON line,
+// `{"status":"ok"|"err","body":<text>}`. A typed argument of a function a
+// declaration cell declares is a control: `control <function> <argument>
+// <value>` sets it, and each function whose arguments all have values is
+// called with them, its text shown as its cell's output.
+use {
+    nb_files: core.files
+    nb_random: core.crypto.random
+    nb_term: core.term
+    nb_time: core.time
+    verbs: jet_driver.verbs
+    foundation: jet_foundation.common
+    lexer: jet_lexer.shared
+    parser: jet_parser.shared
+    shared4: jet_pkg_model.shared4
+    repl_mod: jet_repl
+}
+use {
+    build_options: jet_foundation.build_options
+    names_mod: jet_foundation.names
+    project_root
+    protocol_json: jet_foundation.protocol_json
+    render: jet_foundation.render
+    sha256: jet_foundation.sha256
+    shared5_mod: jet_pkg_model.shared5
+    spellings: jet_foundation.spellings
+    status_mod: status
+    terminators: jet_lexer.terminators
+}
+
+// The cache policy a document's output keys follow, and the render policy
+// they bind.
+CACHE_POLICY: "closure-v1"
+TRUST_POLICY: "notebook-trust-1"
+
+// The most bytes of one text the state reply carries.
+TEXT_LIMIT: 65536
+
+// The MIME types a passive render shows; a quarantined output shows only
+// its plain text.
+PASSIVE_MIME: [String]{"text/plain", "text/markdown", "image/png", "image/jpeg", "image/svg+xml", "text/html", "application/json"}
+
+// Source spellings that mark a cell as possibly effectful before it has run:
+// a reactive rerun holds such a cell for confirmation.
+EFFECT_MARKERS: [String]{"print(", "println(", "eprint(", "io.", "fs.", "net.", "exec.", "write(", "save(", "stdin", "stdout", "stderr", "sleep(", "random(", "clock("}
+
+// The argument types a control takes a value for: a subset view of the
+// built-in type catalog (TYPE_NAMES).
+CONTROL_TYPES: #run { [String]{"Int", "Float", "Bool", "String"} }
+
+CONTROL_TYPES_CHECKED: #run foundation.list_view_count("CLI/Notebook.jet", CONTROL_TYPES, "JET_CLI_NOTEBOOK_CONTROL_TYPES", spellings.TYPE_NAMES, "the built-in type catalog TYPE_NAMES", [String]{})
+
+// A `.jetnb` file's first line, and the start of every marker line.
+HEADER: "//% jetnb 1"
+MARK: "//%"
+
+IMPORTED: "imported notebook output is quarantined; run cells locally to create trusted cache"
+CONFLICTED: "merge conflicts are present; edit the marked cells before execution"
+
+MIME: struct {
+    mime: String,
+    data: String,
+}
+
+// A cell's output: its plain text, its MIME parts, and whether it came from
+// outside this session (an import), which keeps it plain text only.
+Bundle: struct {
+    text: String,
+    mime: [MIME],
+    quarantined: Bool,
+}
+
+// `cache_key` is the closure key the output was made under; an output whose
+// key no longer matches its cell's closure is stale.
+Output: struct {
+    bundle: Bundle,
+    count: Int?,
+    cache_key: String?,
+}
+
+// `after` is the edges the cell's author wrote; `depends_on` adds the edges
+// inferred from the names the cell reads.
+Cell2: struct {
+    id: String,
+    markdown: Bool,
+    source: String,
+    after: [String],
+    depends_on: [String],
+    output: Output?,
+}
+
+CacheEntry: struct {
+    key: String,
+    bundle: Bundle,
+    count: Int?,
+}
+
+Conflict: struct {
+    cell: String,
+    ours: String,
+    theirs: String,
+}
+
+Doc: struct {
+    env: String,
+    cells: [Cell2],
+    cache: [CacheEntry],
+    conflicts: [Conflict],
+}
+
+// What a Jet cell is: file-wide declarations (functions, types, `#run`
+// constants), file-wide imports, or statements; the names it declares and
+// the names it reads.
+Facts: struct {
+    declaration: Bool,
+    imports_only: Bool,
+    declared: [String],
+    references: [String],
+}
+
+Rank2: struct {
+    id: String,
+    depth: Int,
+}
+
+CellError: struct {
+    id: String,
+    text: String,
+}
+
+// One cell run: its turn's text, whether it succeeded, and whether it showed
+// an effect.
+Run2: struct {
+    ok: Bool,
+    text: String,
+    effect: Bool,
+}
+
+// One executed cell as the protocol reports it.
+Exec2: struct {
+    ok: Bool,
+    text: String,
+    count: Int,
+    turn: Int,
+    elapsed_ms: Int,
+}
+
+Import: struct {
+    doc: Doc,
+    loss: [String],
+}
+
+Export: struct {
+    text: String,
+    loss: [String],
+}
+
+Identity2: struct {
+    source: String,
+    build: String,
+    session: String,
+    authority: String,
+}
+
+// A typed argument as a control: the cell declaring its function, the
+// argument's public name and type, whether a call must pass it, and whether
+// it is passed by position. `supported` is false for an argument no control
+// can give a value: not a read `Int`, `Float`, `Bool` or `String`, a rest
+// argument, or one of a generic function.
+ControlSpec: struct {
+    cell: String,
+    function: String,
+    name: String,
+    type_text: String,
+    supported: Bool,
+    required: Bool,
+    positional: Bool,
+}
+
+// A control's last accepted value, and the refusal of the last value its
+// type did not take.
+Control: struct {
+    function: String,
+    name: String,
+    value: String?,
+    error: String?,
+}
+
+// Session snapshot recorded right before a cell first executes in the current
+// session, so editing a downstream cell rolls back only from that cell onward
+// while preserving earlier non-descendant cells.
+Checkpoint: struct {
+    cell: String,
+    statements: [String],
+    bindings: [shared5.Binding3],
+    executed: [String],
+}
+
+Kernel: struct {
+    doc: Doc,
+    path: String?,
+    base_dir: String,
+    notice: String?,
+    session: shared5.Session3,
+    count: Int,
+    stdin: [String],
+    interrupt: Bool,
+    debug: Bool,
+    perf: Bool,
+    effectful: [String],
+    lazy: [String],
+    pending: [String],
+    executed: [String],
+    errors: [CellError],
+    controls: [Control],
+    root: String?,
+    session_id: String,
+    checkpoints: [Checkpoint]{[Checkpoint]{}},
+}
+
+// --- `jet notebook` -----------------------------------------------------------
+
+// One command's reply line.
+reply2: fn(k: ^Kernel, line: String) -> String {
+    body: handle2(^k, line) !! return reply_line(false, err.message)
+    reply_line(true, body)
+}
+
+reply_line: fn(ok: Bool, body: String) -> String {
+    "{{\"status\":{status_mod.json_string(if ok { "ok" } else { "err" })},\"body\":{status_mod.json_string(body)}}}\n"
+}
+
+// --- protocol commands ------------------------------------------------------
+
+// One command: its reply body, or the error its `err` reply carries.
+handle2: fn(k: ^Kernel, line: String) -> String Err! {
+    words: words5(line)
+    command: words[0].copy()  // copy: the word list is read again below.
+    rest: after_word(line)
+    reply: if command == {
+        "add-jet" -> add(^k, false, rest)!
+        "add-md" -> add(^k, true, rest)!
+        "exec" -> {
+            check_client(word_at(words, 1) ?? "first")!
+            id: word_at(words, 2) ?? last_id(k, "exec")!
+            ran: execute2(^k, id)!
+            "status={if ran.ok { "ok" } else { "error" }}; turn={ran.turn}; count={ran.count}; text={ran.text.replace("\n", "\\n")}"
+        }
+        "profile" -> {
+            check_client(word_at(words, 1) ?? "first")!
+            id: word_at(words, 2) ?? last_id(k, "profile")!
+            k.perf = true
+            ran: execute2(^k, id)!
+            "profiled={id}; elapsed_ms={ran.elapsed_ms}; count={ran.count}"
+        }
+        "visible" -> {
+            check_client(word_at(words, 1) ?? "first")!
+            id: word_at(words, 2) ?? last_id(k, "visible")!
+            if visible2(k.doc, id) == .Val(bundle) { bundle.text.replace("\n", "\\n") } else { "" }
+        }
+        "confirm" -> {
+            first: word_at(words, 1) ?? return Err("confirm needs cell id")
+            id: if is_client(first) { word_at(words, 2) ?? return Err("confirm needs cell id") } else { first }
+            ran: confirm2(^k, id)!
+            "confirmed={id}; reran={ran.join(",")}"
+        }
+        "delete" -> {
+            removed: delete(^k, rest)!
+            "deleted={rest}; scrubbed={removed.join(",")}"
+        }
+        "lazy" -> {
+            id: word_at(words, 1) ?? return Err("lazy needs cell id")
+            setting: word_at(words, 2) ?? "on"
+            enabled: setting != "off" && setting != "false" && setting != "0"
+            set_lazy(^k, id, enabled)!
+            "lazy={id};enabled={if enabled { "true" } else { "false" }}"
+        }
+        "reconnect" -> {
+            source: word_at(words, 1) ?? return Err("reconnect needs source identity")
+            build: word_at(words, 2) ?? return Err("reconnect needs build identity")
+            session: word_at(words, 3) ?? return Err("reconnect needs session identity")
+            authority: word_at(words, 4) ?? return Err("reconnect needs authority identity")
+            reconnect(k, Identity2{source: source, build: build, session: session, authority: authority})!
+            "reconnected"
+        }
+        "interrupt" -> {
+            k.interrupt = true
+            "interrupt_requested"
+        }
+        "stdin" -> {
+            k.stdin.push(rest.copy())  // copy: the reply is built from the queue length.
+            "stdin_queued={k.stdin.len()}"
+        }
+        "debug" -> {
+            k.debug = true
+            "debug_attached"
+        }
+        "perf" -> {
+            k.perf = true
+            "perf_attached"
+        }
+        "open" -> {
+            open2(^k, rest)!
+            "opened={rest}"
+        }
+        "reopen" -> {
+            path: k.path.copy() ?? return Err("no notebook path is open")
+            open2(^k, path)!
+            "reopened"
+        }
+        "edit" -> {
+            id: word_at(words, 1) ?? return Err("edit needs cell id")
+            edit2(^k, id, after_word(rest))!
+            "edited={id}"
+        }
+        "save" -> {
+            saved: save2(^k, rest)!
+            "saved={saved}"
+        }
+        "merge" -> {
+            theirs: read2(rest, k.doc.env)!
+            merge(^k.doc, theirs)!
+            k.notice = if k.doc.conflicts.len() > 0 { String?{Val(CONFLICTED)} } else { String?{None} }
+            clear_runtime(^k)
+            "cells={k.doc.cells.len()}"
+        }
+        "import-ipynb" -> {
+            imported: import_ipynb(rest)!
+            ^doc: imported.doc.copy()
+            doc.env = env2(k.base_dir)
+            refresh(^doc)!
+            k.doc = doc
+            k.path = None
+            k.notice = Val(IMPORTED)
+            clear_runtime(^k)
+            "cells={k.doc.cells.len()}; {loss_text(imported.loss)}"
+        }
+        "export-ipynb" -> {
+            exported: export_ipynb(k.doc)
+            "ipynb_bytes={exported.text.count_bytes()}; {loss_text(exported.loss)}"
+        }
+        "export-jet" -> {
+            exported: export_jet(k.doc)
+            "jet_bytes={exported.text.count_bytes()}; {loss_text(exported.loss)}"
+        }
+        "state" -> state2(k)
+        "inspect" -> {
+            id: if rest == "" { last_id(k, "inspect")! } else { rest.copy() }
+            index: index3(k.doc, id) ?? return Err("unknown cell `{id}`")
+            kind: if k.doc.cells[index].markdown { "Markdown" } else { "Jet" }
+            shown: if visible2(k.doc, id) == .Val(bundle) { bundle.text.copy() } else { "(no live output)" }
+            "id={id}; kind={kind}; source_len={k.doc.cells[index].source.count_bytes()}; output={shown.replace("\n", "\\n")}"
+        }
+        "complete" -> {
+            ^names: [String]{}
+            loop binding in k.session.bindings {
+                if binding.name.starts_with(rest) && !names.contains(binding.name) { names.push(binding.name.copy()) }
+            }
+            names.sort()
+            names.join(",")
+        }
+        "control" -> {
+            function: word_at(words, 1) ?? return Err("control needs function")
+            name: word_at(words, 2) ?? return Err("control needs argument")
+            value: after_word(after_word(rest))
+            reran: set_control(^k, function, name, value)!
+            ^failed: false
+            loop failure in k.errors {
+                if failure.id == reran[0] { failed = true }
+            }
+            shown: if visible2(k.doc, reran[0]) == .Val(bundle) { bundle.text.copy() } else { "" }
+            "control={function}.{name}; value={value}; status={if failed { "error" } else { "ok" }}; reran={reran.join(",")}; text={shown.replace("\n", "\\n")}"
+        }
+        "grant" | "rerun" -> return Err("`{command}` is not built in the notebook protocol yet (card #6922)")
+        else -> return Err("unknown protocol command `{command}`")
+    }
+    reply
+}
+
+// The protocol's client names: the first-party notebook, the Canvas lens and
+// the Jupyter adapter each see the one passive projection of an output.
+is_client: fn(name: String) -> Bool {
+    name == "first" || name == "first-party" || name == "canvas" || name == "lens" || name == "jupyter" || name == "jp"
+}
+
+check_client: fn(name: String) Err! {
+    if !is_client(name) { return Err("unknown client `{name}`") }
+}
+
+// The words of `line`, split at spaces and tabs.
+words5: fn(line: String) -> [String] {
+    ^words: [String]{}
+    bytes: line.bytes()
+    ^start: -1
+    loop index in 0..<bytes.len() {
+        blank: bytes[index] == 32 || bytes[index] == 9
+        if blank && start >= 0 {
+            words.push(shared5.bytes3(line, start, index))
+            start = -1
+        }
+        if !blank && start < 0 { start = index }
+    }
+    if start >= 0 { words.push(shared5.bytes3(line, start, bytes.len())) }
+    words
+}
+
+// The text after the first word of `line`, trimmed.
+after_word: fn(line: String) -> String {
+    text: line.trim_start()
+    bytes: text.bytes()
+    loop index in 0..<bytes.len() {
+        if bytes[index] == 32 || bytes[index] == 9 { return shared5.bytes3(text.copy(), index, bytes.len()).trim() }
+    }
+    ""
+}
+
+word_at: fn(words: [String], index: Int) -> String? {
+    if index < words.len() { return Val(words[index].copy()) }  // copy: the word list keeps its word.
+    None
+}
+
+// The last cell, the default target of `exec`, `profile`, `visible` and `inspect`.
+last_id: fn(k: Kernel, command: String) -> String Err! {
+    if k.doc.cells.len() == 0 { return Err("{command} needs cell id") }
+    k.doc.cells[k.doc.cells.len() - 1].id.copy()  // copy: the document keeps its cell.
+}
+
+// "no loss" or each dropped meaning, on one line.
+loss_text: fn(loss: [String]) -> String {
+    if loss.len() == 0 { return "no loss | " }
+    ^text: "export loss: | "
+    loop item in loss { text = "{text}  - {item} | " }
+    text
+}
+
+// --- the kernel ---------------------------------------------------------------
+
+add: fn(k: ^Kernel, markdown: Bool, source: String) -> String Err! {
+    id: mint_id()!
+    k.doc.cells.push(Cell2{id: id.copy(), markdown: markdown, source: source.copy(), after: [String]{}, depends_on: [String]{}, output: None})
+    refresh(^k.doc)!
+    "cell_id={id}"
+}
+
+// Open `path` as the session's document; its cells' runtime state starts over.
+open2: fn(k: ^Kernel, path: String) Err! {
+    base_dir: base_dir2(path)
+    k.doc = read2(path, env2(base_dir))!
+    k.notice = None
+    k.path = Val(path.copy())
+    k.session.base_dir = base_dir.copy()
+    k.base_dir = base_dir
+    clear_runtime(^k)
+}
+
+// Write the document's source to `path` (or its own path); its outputs stay
+// in the session.
+save2: fn(k: ^Kernel, path: String) -> String Err! {
+    target: if path != "" { path.copy() } else { k.path.copy() ?? return Err("save needs a `.jetnb` path") }
+    base_dir: base_dir2(target)
+    k.doc.env = env2(base_dir)
+    refresh(^k.doc)!
+    nb_files.write(target, text8(k.doc)!) !! return Err("couldn't write `{target}`: {shared5.io_error_text(err)}")
+    k.notice = None
+    k.path = Val(target.copy())
+    k.session.base_dir = base_dir.copy()
+    k.base_dir = base_dir
+    target
+}
+
+// Forget every cell's runtime state and every control's value, then the
+// session's.
+clear_runtime: fn(k: ^Kernel) {
+    k.effectful = [String]{}
+    k.lazy = [String]{}
+    k.controls = [Control]{}
+    reset2(^k)
+}
+
+// A fresh session: no statements, bindings or turns; nothing executed,
+// pending or failed; no attached debugger, profiler or interrupt.
+reset2: fn(k: ^Kernel) {
+    k.session.statements = [String]{}
+    k.session.bindings = [shared5.Binding3]{}
+    k.session.turns = [shared5.Turn]{}
+    k.count = 0
+    k.stdin = [String]{}
+    k.interrupt = false
+    k.debug = false
+    k.perf = false
+    k.executed = [String]{}
+    k.pending = [String]{}
+    k.errors = [CellError]{}
+    k.root = None
+    k.checkpoints = [Checkpoint]{}
+}
+
+priv jet_cli_notebook_record_checkpoint: fn(k: ^Kernel, checkpoint: ^^Checkpoint) {
+    loop existing in k.checkpoints {
+        if existing.cell == checkpoint.cell { return }
+    }
+    k.checkpoints.push(^^checkpoint)
+}
+
+// Roll back session state from the earliest checkpoint whose cell is in
+// `invalidated`, preserving earlier non-descendant cells.
+priv jet_cli_notebook_rollback: fn(k: ^Kernel, invalidated: [String]) {
+    ^cut: -1
+    loop (index, checkpoint) in k.checkpoints {
+        if invalidated.contains(checkpoint.cell) {
+            cut = index
+            break
+        }
+    }
+    if cut >= 0 {
+        saved: k.checkpoints[cut]
+        k.session.statements = saved.statements.copy()
+        k.session.bindings = saved.bindings.copy()
+        k.executed = saved.executed.copy()
+        ^kept_checkpoints: [Checkpoint]{}
+        loop index in 0..<cut {
+            kept_checkpoints.push(k.checkpoints[index].copy())
+        }
+        k.checkpoints = kept_checkpoints
+    }
+    k.executed = without_all(k.executed, invalidated)
+    k.pending = without_all(k.pending, invalidated)
+    ^errors: [CellError]{}
+    loop failure in k.errors {
+        if !invalidated.contains(failure.id) { errors.push(failure.copy()) }
+    }
+    k.errors = errors
+}
+
+// Change a cell's source. Earlier non-descendant cells stay executed in the
+// session; the edited cell and its dependents roll back, their outputs go
+// stale, and its effectful dependents wait for confirmation when it next runs.
+edit2: fn(k: ^Kernel, id: String, source: String) Err! {
+    before_descendants: descendants2(k.doc, id)!
+    if edit_doc(^k.doc, id, source)! {
+        after_descendants: descendants2(k.doc, id)!
+        ^invalidated: [String]{id.copy()}
+        loop dep in before_descendants {
+            if !invalidated.contains(dep) { invalidated.push(dep.copy()) }
+        }
+        loop dep in after_descendants {
+            if !invalidated.contains(dep) { invalidated.push(dep.copy()) }
+        }
+        jet_cli_notebook_rollback(^k, invalidated)
+        k.root = Val(id.copy())
+        loop dependent in after_descendants {
+            if k.effectful.contains(dependent) && !k.pending.contains(dependent) { k.pending.push(dependent.copy()) }
+        }
+    }
+    if k.doc.conflicts.len() == 0 { k.notice = None }
+}
+
+// Remove a cell; its bindings leave the session and its dependents' outputs
+// go stale. The removed cell and its dependents are returned.
+delete: fn(k: ^Kernel, id: String) -> [String] Err! {
+    removed: remove4(^k.doc, id)!
+    k.effectful = without_all(k.effectful, removed)
+    k.lazy = without_all(k.lazy, removed)
+    reset2(^k)
+    removed
+}
+
+set_lazy: fn(k: ^Kernel, id: String, lazy: Bool) Err! {
+    if index3(k.doc, id) == None {
+        return Err(problem3("E2104", "notebook cell does not exist", "the requested lazy-cell control named `{id}`", "refresh notebook state and choose an existing cell"))
+    }
+    if lazy {
+        if !k.lazy.contains(id) { k.lazy.push(id.copy()) }
+        return
+    }
+    k.lazy = without(k.lazy, id)
+    k.pending = without(k.pending, id)
+}
+
+// --- controls -------------------------------------------------------------------
+
+// Every typed argument of every function a declaration cell declares, in
+// document and parameter order.
+control_specs: fn(doc: Doc) -> [ControlSpec] {
+    ^specs: [ControlSpec]{}
+    loop cell in doc.cells {
+        if cell.markdown || !facts2(cell.source).declaration { skip }
+        text: "{cell.source.trim()}\n"
+        parsed: parser.parse_source(text.bytes())
+        loop item in parsed.program.items {
+            if item == .Func(function) {
+                function_name: names_mod.ast_name_text(parsed.names, function.name)
+                loop param in function.params {
+                    type_text: foundation.type_name(param.ty)
+                    supported: function.type_params.len() == 0 && param.convention == foundation.AccessConvention.Read && !param.variadic && CONTROL_TYPES.contains(type_text)
+                    name: if param.public_label == .Val(label) { names_mod.ast_name_text(parsed.names, label.name) } else { names_mod.ast_name_text(parsed.names, param.name) }
+                    specs.push(ControlSpec{
+                        cell: cell.id.copy(),  // copy: the document keeps its cell.
+                        function: function_name.copy(),  // copy: each argument of the function names it.
+                        name: name,
+                        type_text: type_text,
+                        supported: supported,
+                        required: param.default == None && !param.variadic,
+                        positional: param.zone == foundation.ParamZone.PositionalOnly,
+                    })
+                }
+            }
+        }
+    }
+    specs
+}
+
+control_of: fn(k: Kernel, function: String, name: String) -> Control? {
+    loop control in k.controls {
+        if control.function == function && control.name == name { return Val(control.copy()) }  // copy: the kernel keeps its control.
+    }
+    None
+}
+
+// The index of a control's entry, added empty when it has none.
+control_at: fn(k: ^Kernel, function: String, name: String) -> Int {
+    loop (index, control) in k.controls {
+        if control.function == function && control.name == name { return index }
+    }
+    k.controls.push(Control{function: function.copy(), name: name.copy(), value: None, error: None})
+    k.controls.len() - 1
+}
+
+// Set a control. A value its type refuses keeps the control's last accepted
+// value, records the refusal and answers it as an error. An accepted value
+// runs the function's cell (after any cell it depends on that has not run)
+// and then, as an edit does, reruns that cell's pure dependents and holds
+// its effectful ones for confirmation. The cells run are returned, the
+// function's cell first.
+set_control: fn(k: ^Kernel, function: String, name: String, value: String) -> [String] Err! {
+    refresh(^k.doc)!
+    specs: control_specs(k.doc)
+    ^found: -1
+    loop (index, spec) in specs {
+        if spec.function == function && spec.name == name { found = index }
+    }
+    if found < 0 {
+        return Err(problem3("E2104", "notebook function argument does not exist", "no function a declaration cell declares has an argument `{function}.{name}`", "refresh notebook state and choose one of the controls it lists"))
+    }
+    spec: specs[found]
+    if !spec.supported {
+        return Err(problem3("E2104", "notebook argument has no control", "`{function}.{name}` is a `{spec.type_text}` argument, and a control gives a value only to a read `Int`, `Float`, `Bool` or `String` argument of a non-generic function", "give the function a scalar argument, or call it from a statement cell"))
+    }
+    at: control_at(^k, function, name)
+    if control_literal(spec.type_text, value) == None {
+        why: "`{value}` is not a value of type `{spec.type_text}` for `{function}.{name}`"
+        k.controls[at].error = Val(why.copy())  // copy: the refusal also answers the command.
+        return Err(problem3("E2104", "notebook control value has the wrong type", why, "enter a value the `{spec.type_text}` type accepts"))
+    }
+    k.controls[at].value = Val(value.copy())
+    k.controls[at].error = None
+    order: order2(k.doc, spec.cell)!
+    loop step in order {
+        if step != spec.cell && !k.executed.contains(step) {
+            upstream: execute_once(^k, step)!
+            if !upstream.ok { return [String]{} }
+        }
+    }
+    ran: execute_once(^k, spec.cell)!
+    ^reran: [String]{spec.cell.copy()}  // copy: the spec's cell also names the dependents' root.
+    if ran.ok {
+        loop dependent in rerun_dependents(^k, spec.cell, false)! { reran.push(dependent) }
+        // `confirm` reruns the effectful dependents held from this change.
+        if k.pending.len() > 0 { k.root = Val(spec.cell.copy()) }  // copy: the spec list is dropped with this call.
+    }
+    reran
+}
+
+// The calls cell `id` shows: one per function it declares with a control
+// set whose arguments a call must pass, and every positional one, all have
+// values their types still take. An argument with a default and no value is
+// left out; a function with no control set is not called.
+control_calls: fn(k: Kernel, id: String) -> [String] {
+    if k.controls.len() == 0 { return [String]{} }
+    specs: control_specs(k.doc)
+    ^calls: [String]{}
+    ^done: [String]{}
+    loop spec in specs {
+        if spec.cell != id || done.contains(spec.function) { skip }
+        done.push(spec.function.copy())  // copy: the spec is read again below.
+        ^args: [String]{}
+        ^complete: true
+        loop argument in specs {
+            if argument.cell != id || argument.function != spec.function { skip }
+            ^literal: String?{None}
+            if control_of(k, argument.function, argument.name) == .Val(control) {
+                if control.value == .Val(value) { literal = control_literal(argument.type_text, value) }
+            }
+            if literal != None {
+                text: literal ?? ""
+                args.push(if argument.positional { text } else { "{argument.name}: {text}" })
+                skip
+            }
+            if argument.required || argument.positional { complete = false }
+        }
+        if complete && args.len() > 0 { calls.push("{spec.function}({args.join(", ")})") }
+    }
+    calls
+}
+
+// `value` as a Jet literal of the control type `type_text`, or None when
+// the type does not take it.
+control_literal: fn(type_text: String, value: String) -> String? {
+    if type_text == {
+        "Bool" -> if value == "true" || value == "false" { String?{Val("{value}")} } else { String?{None} }
+        "Int" -> {
+            number: Int.parse(value) !! return None
+            Val("{number}")
+        }
+        "Float" -> {
+            if !float_text(value) { return None }
+            if value.contains(".") || value.contains("e") || value.contains("E") { Val("{value}") } else { Val("{value}.0") }
+        }
+        "String" -> {
+            escaped: value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\t", "\\t").replace("{{", "{{{{").replace("}}", "}}}}")
+            Val("\"{escaped}\"")
+        }
+        else -> None
+    }
+}
+
+// A decimal float as a Jet literal spells one: an optional `-`, digits, an
+// optional `.` and digits, and an optional exponent.
+float_text: fn(value: String) -> Bool {
+    bytes: value.bytes()
+    ^at: 0
+    if at < bytes.len() && bytes[at] == 45 { at += 1 }
+    ^whole: 0
+    loop at < bytes.len() && bytes[at] >= 48 && bytes[at] <= 57 {
+        whole += 1
+        at += 1
+    }
+    if whole == 0 { return false }
+    if at < bytes.len() && bytes[at] == 46 {
+        at += 1
+        ^fraction: 0
+        loop at < bytes.len() && bytes[at] >= 48 && bytes[at] <= 57 {
+            fraction += 1
+            at += 1
+        }
+        if fraction == 0 { return false }
+    }
+    if at < bytes.len() && (bytes[at] == 101 || bytes[at] == 69) {
+        at += 1
+        if at < bytes.len() && (bytes[at] == 43 || bytes[at] == 45) { at += 1 }
+        ^exponent: 0
+        loop at < bytes.len() && bytes[at] >= 48 && bytes[at] <= 57 {
+            exponent += 1
+            at += 1
+        }
+        if exponent == 0 { return false }
+    }
+    at == bytes.len()
+}
+
+identity2: fn(k: Kernel) -> Identity2 {
+    Identity2{
+        source: source_hash2(k.doc),
+        build: sha256.hex2("jet-notebook-build-v1|{shared4.JET_VERSION}|{k.doc.env}"),
+        session: k.session_id.copy(),
+        authority: sha256.hex2("headless"),
+    }
+}
+
+// A client reattaches only to the same source, build, session and authority.
+reconnect: fn(k: Kernel, claimed: Identity2) Err! {
+    expected: identity2(k)
+    ^mismatched: [String]{}
+    if claimed.source != expected.source { mismatched.push("source") }
+    if claimed.build != expected.build { mismatched.push("build") }
+    if claimed.session != expected.session { mismatched.push("session") }
+    if claimed.authority != expected.authority { mismatched.push("authority") }
+    if mismatched.len() == 0 { return }
+    Err(problem3("E2104", "notebook reconnect identity does not match", "the existing bounded kernel rejected {mismatched.join(", ")} identity fields", "refresh the notebook state and reconnect to the reported source, build, session, and authority"))
+}
+
+// A registered problem as an `err` reply body.
+problem3: fn(code: String, what: String, why: String, fix: String) -> String {
+    "{{\"code\":{status_mod.json_string(code)},\"what\":{status_mod.json_string(what)},\"why\":{status_mod.json_string(why)},\"fix\":{status_mod.json_string(fix)}}}"
+}
+
+// Run a cell after the cells it depends on that have not run in this
+// session; a cell an edit made the reactive root then reruns its pure
+// dependents and holds its effectful ones for confirmation.
+execute2: fn(k: ^Kernel, id: String) -> Exec2 Err! {
+    if k.interrupt {
+        k.interrupt = false
+        return Err("interrupted before execute")
+    }
+    refresh(^k.doc)!
+    order: order2(k.doc, id)!
+    ^result: Exec2?{None}
+    loop step in order {
+        if step != id && k.executed.contains(step) { skip }
+        ran: execute_once(^k, step)!
+        if step == id {
+            result = Val(ran)
+        } else if !ran.ok {
+            return ran
+        }
+    }
+    final: result ?? return Err("unknown cell `{id}`")
+    if k.root == .Val(current) && current == id && final.ok {
+        _: rerun_dependents(^k, id, false)!
+        if k.pending.len() == 0 { k.root = None }
+    }
+    final
+}
+
+// Rerun the held effectful dependents of the reactive root.
+confirm2: fn(k: ^Kernel, id: String) -> [String] Err! {
+    refresh(^k.doc)!
+    if k.pending.len() == 0 && k.root == None {
+        return Err(problem3("E2104", "notebook has no effectful descendants awaiting confirmation", "cell `{id}` has no pending reactive rerun", "edit and run a source cell before confirming its effectful descendants"))
+    }
+    root: k.root.copy() ?? id.copy()
+    ran: rerun_dependents(^k, root, true)!
+    if k.pending.len() == 0 { k.root = None }
+    ran
+}
+
+// Rerun `root`'s dependents in dependency order. A lazy cell, and unless
+// `confirmed` an effectful one, waits for confirmation instead. When a
+// dependent fails, its own descendants do not run and do not wait for
+// confirmation; a fatal session restart stops the pass immediately.
+rerun_dependents: fn(k: ^Kernel, root: String, confirmed: Bool) -> [String] Err! {
+    dependents: descendants2(k.doc, root)!
+    ^ran: [String]{}
+    ^blocked: [String]{}
+    loop id in dependents {
+        if blocked.contains(id) { skip }
+        index: index3(k.doc, id) ?? skip
+        if k.doc.cells[index].markdown { skip }
+        held: k.lazy.contains(id) || (!confirmed && (k.effectful.contains(id) || may_effect(k.doc.cells[index].source)))
+        if held {
+            if !k.pending.contains(id) { k.pending.push(id.copy()) }
+            skip
+        }
+        before_executed: k.executed.len()
+        step: execute_once(^k, id)!
+        if !step.ok {
+            if before_executed > 0 && k.executed.len() == 0 { break }
+            downstream: descendants2(k.doc, id)!
+            loop dep in downstream {
+                if !blocked.contains(dep) { blocked.push(dep.copy()) }
+            }
+            skip
+        }
+        ran.push(id.copy())
+    }
+    ran
+}
+
+may_effect: fn(source: String) -> Bool {
+    loop marker in EFFECT_MARKERS {
+        if source.contains(marker) { return true }
+    }
+    false
+}
+
+// Run one Jet cell in the session and keep its output under the cell's
+// closure key when it succeeds. A failed cell is never marked executed, and
+// it and its descendants leave `doc.cache` and `k.pending` so descendants
+// stay stale rather than awaiting confirmation.
+execute_once: fn(k: ^Kernel, id: String) -> Exec2 Err! {
+    index: index3(k.doc, id) ?? return Err("unknown cell `{id}`")
+    if k.doc.cells[index].markdown { return Err("markdown cells are not executed") }
+    loop conflict in k.doc.conflicts {
+        if conflict.cell == id {
+            return Err("cell `{id}` has an unresolved merge conflict; edit it before execution (ours: {status_mod.json_string(conflict.ours)}, theirs: {status_mod.json_string(conflict.theirs)})")
+        }
+    }
+    source: k.doc.cells[index].source.copy()
+    before_checkpoint: Checkpoint{
+        cell: id.copy(),
+        statements: k.session.statements.copy(),
+        bindings: k.session.bindings.copy(),
+        executed: k.executed.copy(),
+    }
+    before_statements: k.session.statements.len()
+    started: nb_time.unix_ns()
+    ^ran: run_cell(^k, id, source)!
+    calls: if ran.ok { control_calls(k, id) } else { [String]{} }
+    if calls.len() > 0 {
+        // A control's call is not a statement of the notebook: later turns
+        // neither replay it nor see its echo's binding.
+        statements: k.session.statements.copy()  // copy: the session's statements return after the calls.
+        bindings: k.session.bindings.copy()  // copy: the session's bindings return after the calls.
+        loop call in calls {
+            view: run_cell(^k, id, call)!
+            ran = Run2{ok: ran.ok && view.ok, text: "{ran.text}{view.text}", effect: ran.effect || view.effect}
+        }
+        k.session.statements = statements
+        k.session.bindings = bindings
+    }
+    elapsed: nb_time.unix_ns() - started
+    k.count += 1
+    k.effectful = without(k.effectful, id)
+    if ran.effect { k.effectful.push(id.copy()) }
+    k.pending = without(k.pending, id)
+    ^errors: [CellError]{}
+    loop failure in k.errors {
+        if failure.id != id { errors.push(failure.copy()) }
+    }
+    if !ran.ok { errors.push(CellError{id: id.copy(), text: ran.text.copy()}) }
+    k.errors = errors
+    bundle: bundle_for(ran.text)
+    shown: display3(bundle)
+    if ran.ok {
+        jet_cli_notebook_record_checkpoint(^k, ^^before_checkpoint)
+        store2(^k.doc, id, bundle, k.count)
+        if !k.executed.contains(id) { k.executed.push(id.copy()) }
+    } else {
+        if k.session.statements.len() > before_statements {
+            jet_cli_notebook_record_checkpoint(^k, ^^before_checkpoint)
+        }
+        drop_cached(^k.doc, id)!
+        k.doc.cells[index].output = Val(Output{bundle: bundle.copy(), count: Val(k.count), cache_key: None})
+        descendants: descendants2(k.doc, id)!
+        k.pending = without_all(k.pending, descendants)
+        k.executed = without(k.executed, id)
+        k.executed = without_all(k.executed, descendants)
+        if k.pending.len() == 0 && k.root == .Val(root_id) && root_id == id { k.root = None }
+    }
+    Exec2{ok: ran.ok, text: shown.text.copy(), count: k.count, turn: k.session.turns.len(), elapsed_ms: if elapsed > 0 { elapsed.div_nonneg(1000000) } else { 0 }}
+}
+
+// The session sees every declaration and import cell; `except` is left out
+// so the cell being checked is the one new item.
+scope2: fn(k: ^Kernel, except: String) {
+    ^items: [String]{}
+    ^imports: [String]{}
+    loop cell in k.doc.cells {
+        if cell.markdown || cell.id == except { skip }
+        facts: facts2(cell.source)
+        if facts.declaration { items.push("{cell.source.trim()}\n") }
+        if facts.imports_only { imports.push("{cell.source.trim()}\n") }
+    }
+    k.session.items = items
+    k.session.imports = imports
+}
+
+// One turn of the session for a cell: a declaration or import cell is
+// checked with the notebook's other file-wide cells; any other cell runs its
+// statements after the earlier turns'.
+run_cell: fn(k: ^Kernel, id: String, source: String) -> Run2 Err! {
+    k.session.step += 1
+    label: "<notebook:{id}>"
+    classified: repl_mod.classify(source, k.session.step)
+    if classified == {
+        .Rejected(diagnostics) -> {
+            text: render6(label, source.trim(), diagnostics)
+            shared5.record_full(^k.session, source, shared5.KIND_OTHER, text, shared5.error_summary(diagnostics), shared5.Status.Error, false, [String]{})
+            Run2{ok: false, text: text, effect: false}
+        }
+        .Accepted(input) -> {
+            if input == {
+                .Empty -> Run2{ok: true, text: "", effect: false}
+                .Meta(command, _) -> {
+                    text: "notebook cells do not run REPL meta-command `:{command}`\n"
+                    shared5.record_full(^k.session, source, shared5.KIND_OTHER, text, shared5.summary2(text), shared5.Status.Error, false, [String]{})
+                    Run2{ok: false, text: text, effect: false}
+                }
+                .Item(item) -> check_cell(^k, id, label, item, false)!
+                .Import(imported) -> check_cell(^k, id, label, imported, true)!
+                .Stmts(ast_names, tables, body, suppress, echo, check_source) -> {
+                    // A `NAME: #run expr` constant is a file-wide declaration.
+                    if facts2(source).declaration {
+                        check_cell(^k, id, label, "{source.trim()}\n", false)!
+                    } else {
+                        run_statements(^k, label, source, ast_names, tables, body, suppress, echo, check_source)!
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A statement cell's turn, after the earlier turns' statements.
+run_statements: fn(k: ^Kernel, label: String, source: String, ast_names: names_mod.NameTable, tables: foundation.ASTTables, body: [foundation.StmtNode], suppress: Bool, echo: Bool, check_source: String) -> Run2 Err! {
+    scope2(^k, "")
+    k.session.last_turn_effects = false
+    before_statements: k.session.statements.len()
+    before_bindings: k.session.bindings.len()
+    result: shared5.stmts(^k.session, ast_names, tables, body, suppress, echo, check_source)!
+    if result == {
+        .Interrupted -> {
+            text: "{shared5.INTERRUPTED}\n"
+            shared5.record_full(^k.session, source, shared5.KIND_STMTS, text, "Interrupted", shared5.Status.Interrupted, true, [String]{})
+            Run2{ok: false, text: text, effect: true}
+        }
+        .Done(stdout, stderr, echo_report, shown) -> {
+            line: if echo_report == .Val(report) { "{shared5.echo2(shown, report.ty)}\n" } else { "" }
+            text: "{stdout}{stderr}{line}"
+            effect: shared5.has_effect2(source, stdout, stderr, k.session.last_turn_effects)
+            shared5.record_full(^k.session, source, shared5.KIND_STMTS, text, shared5.summary2(text), shared5.Status.Ok, effect, [String]{})
+            Run2{ok: true, text: text, effect: effect}
+        }
+        .Failed(stdout, stderr, diagnostics, report) -> {
+            if (before_statements > 0 || before_bindings > 0) && k.session.statements.len() == 0 && k.session.bindings.len() == 0 {
+                k.executed = [String]{}
+                k.checkpoints = [Checkpoint]{}
+            }
+            text: "{stdout}{stderr}{render6(label, source.trim(), diagnostics)}{report}"
+            summary: if diagnostics.len() > 0 { shared5.error_summary(diagnostics) } else { shared5.summary2(report) }
+            shared5.record_full(^k.session, source, shared5.KIND_STMTS, text, summary, shared5.Status.Error, false, [String]{})
+            Run2{ok: false, text: text, effect: false}
+        }
+    }
+}
+
+// Check a declaration (or import) cell against the notebook's other
+// file-wide cells.
+check_cell: fn(k: ^Kernel, id: String, label: String, text: String, as_import: Bool) -> Run2 Err! {
+    scope2(^k, id)
+    program: if as_import {
+        shared5.source4(k.session, text, "", false, false, "", [shared5.Report]{}, [String]{})
+    } else {
+        shared5.source4(k.session, "", text, false, false, "", [shared5.Report]{}, [String]{})
+    }
+    checked: shared5.check5(k.session, program.text, if as_import { program.import_at } else { program.item_at })!
+    scope2(^k, "")
+    kind: if as_import { shared5.KIND_IMPORT } else { shared5.KIND_ITEM }
+    if checked == {
+        .Checked(_, _) | .NeverReport(_) -> {
+            shared5.record_full(^k.session, text, kind, "ok", "ok", shared5.Status.Ok, false, [String]{})
+            Run2{ok: true, text: "", effect: false}
+        }
+        .Failed(diagnostics, _) -> {
+            rendered: render6(label, text, diagnostics)
+            shared5.record_full(^k.session, text, kind, rendered, shared5.error_summary(diagnostics), shared5.Status.Error, false, [String]{})
+            Run2{ok: false, text: rendered, effect: false}
+        }
+        .Refused(report) -> {
+            shared5.record_full(^k.session, text, kind, report, shared5.summary2(report), shared5.Status.Error, false, [String]{})
+            Run2{ok: false, text: report.copy(), effect: false}
+        }
+    }
+}
+
+// A cell's problems as `jet check` renders them, uncolored.
+render6: fn(label: String, text: String, diagnostics: [foundation.Diagnostic]) -> String {
+    count: diagnostics.len()
+    if count == 0 { return "" }
+    plural: if count == 1 { "" } else { "s" }
+    "{render.diagnostic_render_all(label, text, diagnostics, false)}{count} problem{plural} found\n"
+}
+
+// --- outputs and rendering ----------------------------------------------------
+
+// A turn's text as an output: plain text, and SVG or HTML when the text is
+// that markup.
+bundle_for: fn(text: String) -> Bundle {
+    plain: text.trim_end()
+    ^mime: [MIME]{MIME{mime: "text/plain", data: plain.copy()}}
+    lead: plain.trim_start()
+    if lead.starts_with("<svg") {
+        mime.push(MIME{mime: "image/svg+xml", data: plain.copy()})
+    } else {
+        loop tag in [String]{"html", "table", "div", "span", "pre", "section"} {
+            if lead.starts_with("<{tag}") {
+                mime.push(MIME{mime: "text/html", data: plain.copy()})
+                break
+            }
+        }
+    }
+    Bundle{text: plain.copy(), mime: mime, quarantined: false}
+}
+
+// What every client shows of an output: a quarantined one as plain text
+// only, any other with its passive MIME parts.
+display3: fn(bundle: Bundle) -> Bundle {
+    text: if bundle.text == "" { "(no text/plain)" } else { bundle.text.copy() }
+    ^mime: [MIME]{}
+    if !bundle.quarantined {
+        loop part in bundle.mime {
+            if PASSIVE_MIME.contains(part.mime) { mime.push(part.copy()) }
+        }
+    }
+    Bundle{text: text, mime: mime, quarantined: bundle.quarantined}
+}
+
+// A cell's live output, as clients see it: its stored output only while the
+// cell's closure still has that output's key.
+visible2: fn(doc: Doc, id: String) -> Bundle? {
+    index: index3(doc, id) ?? return None
+    output: doc.cells[index].output.copy() ?? return None
+    key: output.cache_key.copy() ?? return None
+    live: closure_key(doc, id) ?? return None
+    if key != live { return None }
+    loop entry in doc.cache {
+        if entry.key == key && entry.count == output.count && same_bundle(entry.bundle, output.bundle) {
+            return Val(display3(output.bundle))
+        }
+    }
+    None
+}
+
+same_bundle: fn(left: Bundle, right: Bundle) -> Bool {
+    if left.text != right.text || left.quarantined != right.quarantined || left.mime.len() != right.mime.len() { return false }
+    loop index in 0..<left.mime.len() {
+        if left.mime[index].mime != right.mime[index].mime || left.mime[index].data != right.mime[index].data { return false }
+    }
+    true
+}
+
+// Keep a run's output under the cell's closure key.
+store2: fn(doc: ^Doc, id: String, bundle: Bundle, count: Int) {
+    index: index3(doc, id) ?? return
+    key: closure_key(doc, id)
+    if key == .Val(fresh) {
+        ^cache: [CacheEntry]{}
+        loop entry in doc.cache {
+            if entry.key != fresh { cache.push(entry.copy()) }
+        }
+        cache.push(CacheEntry{key: fresh.copy(), bundle: bundle.copy(), count: Val(count)})
+        doc.cache = cache
+    }
+    doc.cells[index].output = Val(Output{bundle: bundle.copy(), count: Val(count), cache_key: key})
+}
+
+// --- the document -------------------------------------------------------------
+
+blank3: fn(env: String) -> Doc {
+    Doc{env: env.copy(), cells: [Cell2]{}, cache: [CacheEntry]{}, conflicts: [Conflict]{}}
+}
+
+// The environment a document's outputs were made in: its directory.
+env2: fn(root: String) -> String { sha256.hex2("{root}|notebook-env-1") }
+
+base_dir2: fn(path: String) -> String {
+    dir: nb_files.dirname(path)
+    if dir == "" { "." } else { dir }
+}
+
+index3: fn(doc: Doc, id: String) -> Int? {
+    loop (index, cell) in doc.cells {
+        if cell.id == id { return Val(index) }
+    }
+    None
+}
+
+// A random (version 4) UUID.
+mint_id: fn() -> String Err! {
+    ^bytes: nb_random.bytes(16) !! return Err("the system gave no randomness for an id")
+    bytes[6] = U8{(Int{bytes[6]} & 15) | 64}
+    bytes[8] = U8{(Int{bytes[8]} & 63) | 128}
+    hex: sha256.hex_bytes(bytes)
+    "{shared5.bytes3(hex, 0, 8)}-{shared5.bytes3(hex, 8, 12)}-{shared5.bytes3(hex, 12, 16)}-{shared5.bytes3(hex, 16, 20)}-{shared5.bytes3(hex, 20, 32)}"
+}
+
+without: fn(ids: [String], id: String) -> [String] {
+    ^kept: [String]{}
+    loop entry in ids {
+        if entry != id { kept.push(entry.copy()) }
+    }
+    kept
+}
+
+without_all: fn(ids: [String], removed: [String]) -> [String] {
+    ^kept: [String]{}
+    loop entry in ids {
+        if !removed.contains(entry) { kept.push(entry.copy()) }
+    }
+    kept
+}
+
+// `text` framed by its byte length, so joined fields never run together.
+frame3: fn(text: String) -> String { "{text.count_bytes()}:{text}" }
+
+// The identity of the document's source: every cell's id, kind, source and
+// edges, in order.
+source_hash2: fn(doc: Doc) -> String {
+    ^text: "jetnb-source-v1|"
+    loop cell in doc.cells {
+        text = "{text}{frame3(cell.id)}{frame3(if cell.markdown { "markdown" } else { "jet" })}{frame3(cell.source)}"
+        loop dependency in cell.depends_on { text = "{text}{frame3(dependency)}" }
+        text = "{text};"
+    }
+    sha256.hex2(text)
+}
+
+// The key a Jet cell's output is valid under: the environment, the render
+// policy, and the source of the cell and everything it depends on.
+closure_key: fn(doc: Doc, id: String) -> String? {
+    index: index3(doc, id) ?? return None
+    if doc.cells[index].markdown { return None }
+    order: order2(doc, id) !! return None
+    ^text: "{CACHE_POLICY}|{frame3(doc.env)}{frame3(TRUST_POLICY)}"
+    loop step in order {
+        at: index3(doc, step) ?? return None
+        text = "{text}{frame3(step)}{frame3(doc.cells[at].source)}"
+    }
+    Val(sha256.hex2(text))
+}
+
+// The facts of one Jet cell's source.
+facts2: fn(source: String) -> Facts {
+    text: "{source.trim()}\n"
+    parsed: parser.parse_source(text.bytes())
+    ^declaration: false
+    ^imports_only: false
+    if parsed.diagnostics.len() == 0 && parsed.program.script_body.len() == 0 {
+        if parsed.program.items.len() == 0 {
+            imports_only = parsed.program.imports.len() > 0
+        } else if parsed.program.imports.len() == 0 {
+            declaration = true
+            loop item in parsed.program.items {
+                if item == .Const(constant) {
+                    if !constant.is_comptime { declaration = false }
+                }
+            }
+        }
+    }
+    tokens: terminators.lex(text.bytes()).tokens
+    ^declared: [String]{}
+    if declaration {
+        starts: terminators.statement_starts(tokens)
+        loop index in 0..<tokens.len() {
+            if !starts.contains(tokens[index].span.start) { skip }
+            ^at: index
+            loop at + 1 < tokens.len() {
+                if at > index && starts.contains(tokens[at].span.start) { break }
+                if tokens[at].kind == lexer.TOKEN_IDENT && tokens[at + 1].kind == lexer.TOKEN_COLON {
+                    name: shared5.bytes3(text, tokens[at].span.start, tokens[at].span.end)
+                    if !declared.contains(name) { declared.push(name) }
+                    break
+                }
+                at += 1
+            }
+        }
+    }
+    ^references: [String]{}
+    loop index in 0..<tokens.len() {
+        if tokens[index].kind != lexer.TOKEN_IDENT { skip }
+        if index > 0 && tokens[index - 1].kind == lexer.TOKEN_DOT { skip }
+        name: shared5.bytes3(text, tokens[index].span.start, tokens[index].span.end)
+        if !declared.contains(name) && !references.contains(name) { references.push(name) }
+    }
+    Facts{declaration: declaration, imports_only: imports_only, declared: declared, references: references}
+}
+
+// Check the authored edges and add the inferred ones: a cell reading a name
+// a declaration cell declares depends on that cell (the nearest one before
+// it, else the first after). Statement cells are never inferred producers:
+// their order is the document's. An edge that would close a cycle is not
+// inferred. Each cell's edges are kept in document order.
+refresh: fn(doc: ^Doc) Err! {
+    loop index in 0..<doc.cells.len() {
+        loop dependency in doc.cells[index].after {
+            if index3(doc, dependency) == None { return Err("cell `{doc.cells[index].id}` depends on unknown cell `{dependency}`") }
+        }
+        doc.cells[index].depends_on = doc.cells[index].after.copy()
+    }
+    ^facts: [Facts]{}
+    loop cell in doc.cells {
+        if cell.markdown {
+            facts.push(Facts{declaration: false, imports_only: false, declared: [String]{}, references: [String]{}})
+        } else {
+            facts.push(facts2(cell.source))
+        }
+    }
+    loop index in 0..<doc.cells.len() {
+        loop name in facts[index].references {
+            producer: producer3(facts, index, name) ?? skip
+            producer_id: doc.cells[producer].id.copy()
+            if doc.cells[index].depends_on.contains(producer_id) { skip }
+            if reaches2(doc, producer_id, doc.cells[index].id) { skip }
+            doc.cells[index].depends_on.push(producer_id)
+        }
+    }
+    loop index in 0..<doc.cells.len() {
+        ^ordered: [String]{}
+        loop cell in doc.cells {
+            if doc.cells[index].depends_on.contains(cell.id) { ordered.push(cell.id.copy()) }
+        }
+        doc.cells[index].depends_on = ordered
+    }
+    loop cell in doc.cells {
+        _: order2(doc, cell.id)!
+    }
+}
+
+// The declaration cell that gives `name` to the cell at `at`.
+producer3: fn(facts: [Facts], at: Int, name: String) -> Int? {
+    ^found: Int?{None}
+    loop index in 0..<facts.len() {
+        if index == at || !facts[index].declaration || !facts[index].declared.contains(name) { skip }
+        if index > at && found == None { return Val(index) }
+        if index < at { found = Val(index) }
+    }
+    found
+}
+
+// Whether `from` depends on `to`, directly or through other cells.
+reaches2: fn(doc: Doc, from: String, to: String) -> Bool {
+    ^work: [String]{from.copy()}
+    ^at: 0
+    loop at < work.len() {
+        if work[at] == to { return true }
+        if index3(doc, work[at]) == .Val(index) {
+            loop dependency in doc.cells[index].depends_on {
+                if !work.contains(dependency) { work.push(dependency.copy()) }
+            }
+        }
+        at += 1
+    }
+    false
+}
+
+// The cells `id` runs after, dependencies first, ending with `id`.
+order2: fn(doc: Doc, id: String) -> [String] Err! {
+    ^order: [String]{}
+    ^trail: [String]{}
+    visit2(doc, id, ^order, ^trail)!
+    order
+}
+
+visit2: fn(doc: Doc, id: String, order: ^[String], trail: ^[String]) Err! {
+    if order.contains(id) { return }
+    if trail.contains(id) {
+        ^cycle: [String]{}
+        ^inside: false
+        loop step in trail {
+            if step == id { inside = true }
+            if inside { cycle.push(step.copy()) }
+        }
+        cycle.push(id.copy())
+        return Err("notebook dependency cycle: {cycle.join(" -> ")}")
+    }
+    index: index3(doc, id) ?? return Err("unknown cell `{id}`")
+    trail.push(id.copy())
+    loop dependency in doc.cells[index].depends_on {
+        visit2(doc, dependency, ^order, ^trail)!
+    }
+    _: trail.pop()
+    order.push(id.copy())
+}
+
+// The cells that depend on `id`, nearest first, then in document order.
+descendants2: fn(doc: Doc, id: String) -> [String] Err! {
+    ^ranks: [Rank2]{}
+    ^deepest: 0
+    loop cell in doc.cells {
+        if cell.id == id { skip }
+        order: order2(doc, cell.id)!
+        if order.contains(id) {
+            ranks.push(Rank2{id: cell.id.copy(), depth: order.len()})
+            if order.len() > deepest { deepest = order.len() }
+        }
+    }
+    ^result: [String]{}
+    loop depth in 0..<deepest + 1 {
+        loop rank in ranks {
+            if rank.depth == depth { result.push(rank.id.copy()) }
+        }
+    }
+    result
+}
+
+// Change a cell's source; true when it changed. The cell's and its
+// dependents' cached outputs are dropped, and so is its merge conflict.
+edit_doc: fn(doc: ^Doc, id: String, source: String) -> Bool Err! {
+    index: index3(doc, id) ?? return Err("unknown cell `{id}`")
+    if doc.cells[index].source == source { return false }
+    drop_cached(^doc, id)!
+    doc.cells[index].source = source.copy()
+    refresh(^doc)!
+    ^conflicts: [Conflict]{}
+    loop conflict in doc.conflicts {
+        if conflict.cell != id { conflicts.push(conflict.copy()) }
+    }
+    doc.conflicts = conflicts
+    true
+}
+
+// Drop the cached outputs of `id` and its dependents.
+drop_cached: fn(doc: ^Doc, id: String) Err! {
+    ^stale: descendants2(doc, id)!
+    stale.push(id.copy())
+    ^keys: [String]{}
+    loop cell in doc.cells {
+        if !stale.contains(cell.id) { skip }
+        if cell.output == .Val(output) {
+            if output.cache_key == .Val(key) { keys.push(key.copy()) }
+        }
+    }
+    ^cache: [CacheEntry]{}
+    loop entry in doc.cache {
+        if !keys.contains(entry.key) { cache.push(entry.copy()) }
+    }
+    doc.cache = cache
+}
+
+// Remove a cell, its edges and its conflict; its dependents' cached outputs
+// are dropped. Returns the cell and its dependents.
+remove4: fn(doc: ^Doc, id: String) -> [String] Err! {
+    index: index3(doc, id) ?? return Err("unknown cell `{id}`")
+    ^removed: [String]{id.copy()}
+    dependents: descendants2(doc, id)!
+    loop dependent in dependents { removed.push(dependent.copy()) }
+    drop_cached(^doc, id)!
+    ^cells: [Cell2]{}
+    loop (at, cell) in doc.cells {
+        if at == index { skip }
+        ^kept: cell.copy()
+        kept.after = without(cell.after, id)
+        cells.push(kept)
+    }
+    doc.cells = cells
+    ^conflicts: [Conflict]{}
+    loop conflict in doc.conflicts {
+        if conflict.cell != id { conflicts.push(conflict.copy()) }
+    }
+    doc.conflicts = conflicts
+    refresh(^doc)!
+    removed
+}
+
+// Merge `theirs` into `base` by cell id: an identical cell keeps its output;
+// a diverged cell loses its output and is marked conflicted; their new cells
+// are added.
+merge: fn(base: ^Doc, theirs: Doc) Err! {
+    loop conflict in theirs.conflicts {
+        if !conflicted(base, conflict.cell) { base.conflicts.push(conflict.copy()) }
+    }
+    loop index in 0..<base.cells.len() {
+        other: index3(theirs, base.cells[index].id) ?? skip
+        same: base.cells[index].markdown == theirs.cells[other].markdown && base.cells[index].source == theirs.cells[other].source && same_ids(base.cells[index].after, theirs.cells[other].after)
+        if same { skip }
+        base.cells[index].output = None
+        if !conflicted(base, base.cells[index].id) {
+            base.conflicts.push(Conflict{cell: base.cells[index].id.copy(), ours: base.cells[index].source.copy(), theirs: theirs.cells[other].source.copy()})
+        }
+    }
+    loop cell in theirs.cells {
+        if index3(base, cell.id) == None { base.cells.push(cell.copy()) }
+    }
+    refresh(^base)!
+}
+
+conflicted: fn(doc: Doc, id: String) -> Bool {
+    loop conflict in doc.conflicts {
+        if conflict.cell == id { return true }
+    }
+    false
+}
+
+same_ids: fn(left: [String], right: [String]) -> Bool {
+    if left.len() != right.len() { return false }
+    loop index in 0..<left.len() {
+        if left[index] != right[index] { return false }
+    }
+    true
+}
+
+// --- `.jetnb` reading and writing -----------------------------------------------
+
+// The `.jetnb` file at `path`, its outputs to be made under `env`.
+read2: fn(path: String, env: String) -> Doc Err! {
+    text: nb_files.read(path) !! return Err("couldn't read `{path}`: {shared5.io_error_text(err)}")
+    parse5(text, env)!
+}
+
+// A `.jetnb` file: its header line, then marker lines, each followed by the
+// source lines of the cell (or of their side of a conflict) it marks. Cell
+// ids are unique and edges name known cells without a cycle.
+parse5: fn(text: String, env: String) -> Doc Err! {
+    ^lines: text.split("\n").to_list()
+    if lines.len() > 0 && lines[lines.len() - 1] == "" { _: lines.pop() }
+    if lines.len() == 0 || lines[0] != HEADER { return Err("jetnb must start with the line `{HEADER}`") }
+    ^doc: blank3(env)
+    ^marker: [String]{}
+    ^body: [String]{}
+    loop index in 1..<lines.len() {
+        if !lines[index].starts_with(MARK) {
+            if marker.len() == 0 { return Err("jetnb line {index + 1} is outside any cell") }
+            body.push(lines[index].copy())  // copy: the file's lines are read again.
+            skip
+        }
+        if marker.len() > 0 { block2(^doc, marker, body.join("\n"))! }
+        marker = words5(shared5.bytes3(lines[index], MARK.count_bytes(), lines[index].count_bytes()))
+        if marker.len() < 2 { return Err("jetnb line {index + 1}: a marker is `{MARK} jet|markdown|theirs <cell id>`") }
+        body = [String]{}
+    }
+    if marker.len() > 0 { block2(^doc, marker, body.join("\n"))! }
+    refresh(^doc)!
+    doc
+}
+
+// One marked block of a `.jetnb` file: a cell, or their side of the
+// conflicted cell before it.
+block2: fn(doc: ^Doc, marker: [String], source: String) Err! {
+    kind: marker[0].copy()  // copy: the marker is read again below.
+    id: marker[1].copy()  // copy: the marker is read again below.
+    if kind == "theirs" {
+        if marker.len() != 2 { return Err("jetnb marker `{MARK} theirs {id}` takes nothing after the cell id") }
+        index: index3(doc, id) ?? return Err("jetnb marker `{MARK} theirs {id}` names no earlier cell")
+        if conflicted(doc, id) { return Err("jetnb repeats `{MARK} theirs {id}`") }
+        doc.conflicts.push(Conflict{cell: id, ours: doc.cells[index].source.copy(), theirs: source.copy()})
+        return
+    }
+    if kind != "jet" && kind != "markdown" { return Err("jetnb marker `{MARK} {kind}` is not `jet`, `markdown` or `theirs`") }
+    if !valid_id(id) || index3(doc, id) != None { return Err("jetnb has a duplicate or malformed cell id `{id}`") }
+    ^after: [String]{}
+    if marker.len() > 2 {
+        if marker[2] != "after" || marker.len() == 3 { return Err("jetnb marker of cell `{id}` ends `after <cell id> ...`") }
+        loop at in 3..<marker.len() { after.push(marker[at].copy()) }  // copy: the marker keeps its words.
+    }
+    doc.cells.push(Cell2{id: id, markdown: kind == "markdown", source: source.copy(), after: after, depends_on: [String]{}, output: None})
+}
+
+// An nbformat cell id: 1 to 64 letters, digits, `-` and `_`.
+valid_id: fn(id: String) -> Bool {
+    if id == "" || id.count_bytes() > 64 { return false }
+    loop byte in id.bytes() {
+        code: Int{byte}
+        if !((code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 45 || code == 95) { return false }
+    }
+    true
+}
+
+members2: fn(value: Dyn) -> [{key: String, value: Dyn}]? {
+    if value == .Object(fields) { return Val(fields.copy()) }
+    None
+}
+
+items3: fn(value: Dyn) -> [Dyn]? {
+    if value == .Array(values) { return Val(values.copy()) }
+    None
+}
+
+field3: fn(fields: [{key: String, value: Dyn}], key: String) -> Dyn? {
+    loop field in fields {
+        if field.key == key { return Val(field.value.copy()) }
+    }
+    None
+}
+
+text_of: fn(fields: [{key: String, value: Dyn}], key: String) -> String? {
+    loop field in fields {
+        if field.key == key && field.value == .Text(text) { return Val(text.copy()) }
+    }
+    None
+}
+
+bool2: fn(flag: Bool) -> String { if flag { "true" } else { "false" } }
+
+int_of: fn(fields: [{key: String, value: Dyn}], key: String) -> Int? {
+    loop field in fields {
+        if field.key == key { return protocol_json.json_integer(field.value) }
+    }
+    None
+}
+
+texts_of: fn(fields: [{key: String, value: Dyn}], key: String) -> [String] {
+    ^texts: [String]{}
+    loop field in fields {
+        if field.key != key { skip }
+        if field.value == .Array(values) {
+            loop value in values {
+                if value == .Text(text) { texts.push(text.copy()) }
+            }
+        }
+    }
+    texts
+}
+
+text_json: fn(value: String?) -> String { if value == .Val(text) { status_mod.json_string(text) } else { "null" } }
+
+strings_json: fn(values: [String]) -> String {
+    ^parts: [String]{}
+    loop value in values { parts.push(status_mod.json_string(value)) }
+    "[{parts.join(",")}]"
+}
+
+// The document as `.jetnb` text: the header line, then each cell's marker
+// line and source, a conflicted cell followed by their source.
+text8: fn(doc: Doc) -> String Err! {
+    ^text: "{HEADER}\n"
+    loop cell in doc.cells {
+        ^marker: "{MARK} {if cell.markdown { "markdown" } else { "jet" }} {cell.id}"
+        if cell.after.len() > 0 { marker = "{marker} after {cell.after.join(" ")}" }
+        check_lines(cell.id, cell.source)!
+        text = "{text}{marker}\n{cell.source}\n"
+        loop conflict in doc.conflicts {
+            if conflict.cell != cell.id { skip }
+            check_lines(cell.id, conflict.theirs)!
+            text = "{text}{MARK} theirs {cell.id}\n{conflict.theirs}\n"
+        }
+    }
+    text
+}
+
+// A source line that starts like a marker would end the cell on reading.
+check_lines: fn(id: String, source: String) Err! {
+    loop line in source.split("\n") {
+        if line.starts_with(MARK) { return Err("cell `{id}` has a line starting `{MARK}`, which a `.jetnb` file keeps for cell markers") }
+    }
+}
+
+// --- the state reply ----------------------------------------------------------
+
+// `text` cut to the state reply's limit at a character boundary.
+bounded2: fn(text: String) -> String {
+    if text.count_bytes() <= TEXT_LIMIT { return text.copy() }
+    bytes: text.bytes()
+    ^cut: TEXT_LIMIT
+    loop cut > 0 && (Int{bytes[cut]} & 192) == 128 { cut -= 1 }
+    "{shared5.bytes3(text, 0, cut)}… (truncated)"
+}
+
+status3: fn(k: Kernel, cell: Cell2) -> String {
+    if k.pending.contains(cell.id) { return "awaiting_confirmation" }
+    loop failure in k.errors {
+        if failure.id == cell.id && failure.text != "" { return "error" }
+    }
+    if visible2(k.doc, cell.id) != None { return "live" }
+    if k.lazy.contains(cell.id) { return "stale_lazy" }
+    if cell.output != None { return "stale" }
+    "idle"
+}
+
+// The session as one JSON object: the document's identity and notice, each
+// cell's status and output projection, each control's type, value and
+// refusal, and the session's turns.
+state2: fn(k: Kernel) -> String {
+    ^cells: [String]{}
+    loop cell in k.doc.cells {
+        ^error: "null"
+        loop failure in k.errors {
+            if failure.id == cell.id { error = status_mod.json_string(bounded2(failure.text)) }
+        }
+        ^output: "null"
+        if cell.output == .Val(value) {
+            shown: visible2(k.doc, cell.id)
+            live: shown != None
+            projected: shown ?? Bundle{text: value.bundle.text.copy(), mime: [MIME]{}, quarantined: value.bundle.quarantined}
+            ^mime: [String]{}
+            loop part in projected.mime { mime.push("{{\"type\":{status_mod.json_string(part.mime)},\"data\":{status_mod.json_string(bounded2(part.data))}}}") }
+            output = "{{\"text\":{status_mod.json_string(bounded2(projected.text))},\"quarantined\":{bool2(projected.quarantined)},\"live\":{bool2(live)},\"cache_key\":{text_json(value.cache_key)},\"mime\":[{mime.join(",")}]}}"
+        }
+        cells.push("{{\"id\":{status_mod.json_string(cell.id)},\"kind\":{status_mod.json_string(if cell.markdown { "markdown" } else { "jet" })},\"source\":{status_mod.json_string(cell.source)},\"depends_on\":{strings_json(cell.depends_on)},\"status\":{status_mod.json_string(status3(k, cell))},\"effectful\":{bool2(k.effectful.contains(cell.id))},\"lazy\":{bool2(k.lazy.contains(cell.id))},\"pending_confirmation\":{bool2(k.pending.contains(cell.id))},\"error\":{error},\"conflict\":{bool2(conflicted(k.doc, cell.id))},\"output\":{output}}}")
+    }
+    ^turns: [String]{}
+    loop turn in k.session.turns {
+        status: if turn.status == {
+            .Ok -> "ok"
+            .Error -> "error"
+            .Interrupted -> "interrupted"
+        }
+        turns.push("{{\"id\":{turn.id},\"input\":{status_mod.json_string(turn.source)},\"summary\":{status_mod.json_string(bounded2(turn.summary))},\"status\":{status_mod.json_string(status)},\"stale\":{bool2(turn.stale)},\"had_effect\":{bool2(turn.has_effect)}}}")
+    }
+    ^controls: [String]{}
+    loop spec in control_specs(k.doc) {
+        control: control_of(k, spec.function, spec.name) ?? Control{function: "", name: "", value: None, error: None}
+        controls.push("{{\"cell\":{status_mod.json_string(spec.cell)},\"function\":{status_mod.json_string(spec.function)},\"name\":{status_mod.json_string(spec.name)},\"type\":{status_mod.json_string(spec.type_text)},\"supported\":{bool2(spec.supported)},\"required\":{bool2(spec.required)},\"value\":{text_json(control.value)},\"error\":{text_json(control.error)}}}")
+    }
+    identity: identity2(k)
+    "{{\"environment_hash\":{status_mod.json_string(k.doc.env)},\"path\":{text_json(k.path)},\"notice\":{text_json(k.notice)},\"cache_entries\":{k.doc.cache.len()},\"merge_conflicts\":{k.doc.conflicts.len()},\"execution_count\":{k.count},\"debug\":{bool2(k.debug)},\"perf\":{bool2(k.perf)},\"pending_stdin\":{k.stdin.len()},\"identity\":{{\"source\":{status_mod.json_string(identity.source)},\"build\":{status_mod.json_string(identity.build)},\"session\":{status_mod.json_string(identity.session)},\"authority\":{status_mod.json_string(identity.authority)}}},\"cells\":[{cells.join(",")}],\"controls\":[{controls.join(",")}],\"turns\":[{turns.join(",")}]}}"
+}
+
+// --- Jupyter and Jet exchange -------------------------------------------------
+
+// An `.ipynb` notebook as a document. Every dropped or changed meaning is a
+// loss line; imported outputs are quarantined.
+import_ipynb: fn(text: String) -> Import Err! {
+    root: protocol_json.json_parse(text) !! return Err("ipynb is not valid JSON; export a complete Jupyter notebook")
+    fields: members2(root) ?? return Err("ipynb root must be an object")
+    ^loss: [String]{}
+    nbformat: int_of(fields, "nbformat") ?? 4
+    if nbformat < 4 { loss.push("nbformat {nbformat} upgraded to 4.5 semantics") }
+    ^doc: blank3(sha256.hex2("ipynb-import"))
+    cells: items3(field3(fields, "cells") ?? return Err("ipynb missing cells array")) ?? return Err("ipynb missing cells array")
+    loop item in cells {
+        cell_fields: members2(item) ?? {
+            loss.push("skipped non-object cell")
+            skip
+        }
+        cell_type: text_of(cell_fields, "cell_type") ?? "code"
+        if cell_type == "raw" {
+            loss.push("raw cell imported as Markdown")
+        } else if cell_type != "code" && cell_type != "markdown" {
+            loss.push("unsupported cell type `{cell_type}` imported as Markdown")
+        }
+        ^id: text_of(cell_fields, "id") ?? ""
+        if !valid_id(id) {
+            reason: if id == "" { "source cell lacked nbformat 4.5 id" } else { "source cell id `{id}` is not letters, digits, `-` and `_`" }
+            id = mint_id()!
+            loss.push("cell `{id}`: minted cell id — {reason}")
+        }
+        if index3(doc, id) != None { return Err("ipynb has duplicate cell id `{id}`") }
+        ^output: Output?{None}
+        outputs: if field3(cell_fields, "outputs") == .Val(value) { items3(value) ?? [Dyn]{} } else { [Dyn]{} }
+        if outputs.len() > 0 {
+            loss.push("cell `{id}`: imported outputs quarantined (no ambient execution)")
+            output = Val(Output{bundle: flatten(outputs), count: None, cache_key: None})
+        }
+        if field3(cell_fields, "metadata") == .Val(metadata) {
+            if (members2(metadata) ?? [{key: String, value: Dyn}]{}).len() > 0 {
+                loss.push("cell `{id}`: non-Jet metadata dropped on import")
+            }
+        }
+        doc.cells.push(Cell2{id: id, markdown: cell_type != "code", source: ipynb_source(cell_fields), after: [String]{}, depends_on: [String]{}, output: output})
+    }
+    Import{doc: doc, loss: loss}
+}
+
+// A cell's `source`: one string or the joined lines.
+ipynb_source: fn(fields: [{key: String, value: Dyn}]) -> String {
+    if text_of(fields, "source") == .Val(text) { return text.copy() }
+    texts_of(fields, "source").join("")
+}
+
+// Jupyter outputs as one quarantined bundle: each `data` part, and the plain
+// text of every result and stream.
+flatten: fn(outputs: [Dyn]) -> Bundle {
+    ^text: ""
+    ^mime: [MIME]{}
+    loop output in outputs {
+        fields: members2(output) ?? skip
+        if field3(fields, "data") == .Val(data) {
+            parts: members2(data) ?? [{key: String, value: Dyn}]{}
+            loop part in parts {
+                value: joined2(part.value)
+                if part.key == "text/plain" { text = "{text}{value}" }
+                mime.push(MIME{mime: part.key.copy(), data: value})
+            }
+        }
+        if field3(fields, "text") == .Val(stream) { text = "{text}{joined2(stream)}" }
+    }
+    Bundle{text: text, mime: mime, quarantined: true}
+}
+
+// Jupyter multiline text: one string, or the joined strings of an array.
+joined2: fn(value: Dyn) -> String {
+    if value == .Text(one) { return one.copy() }
+    ^lines: [String]{}
+    if value == .Array(values) {
+        loop line in values {
+            if line == .Text(piece) { lines.push(piece.copy()) }
+        }
+    }
+    lines.join("")
+}
+
+// The document as `.ipynb` JSON (nbformat 4.5) and the meaning it drops.
+export_ipynb: fn(doc: Doc) -> Export {
+    ^loss: [String]{"Jet-specific depends_on / closure cache omitted from ipynb", "Jet cell execution events are projected to ipynb results; stream/error distinctions are not retained"}
+    ^cells: [String]{}
+    loop cell in doc.cells {
+        head: "\"id\":{status_mod.json_string(cell.id)},\"metadata\":{{}},\"source\":[{status_mod.json_string(cell.source)}]"
+        if cell.markdown {
+            cells.push("{{\"cell_type\":\"markdown\",{head}}}")
+            skip
+        }
+        ^outputs: [String]{}
+        if visible2(doc, cell.id) == .Val(shown) {
+            ^data: "\"text/plain\":{status_mod.json_string(shown.text)}"
+            loop part in shown.mime {
+                if part.mime != "text/plain" { data = "{data},{status_mod.json_string(part.mime)}:{status_mod.json_string(part.data)}" }
+            }
+            if shown.quarantined { loss.push("cell `{cell.id}`: quarantined output exported as text/plain only") }
+            outputs.push("{{\"data\":{{{data}}},\"execution_count\":null,\"metadata\":{{}},\"output_type\":\"execute_result\"}}")
+        } else if cell.output == .Val(value) {
+            if value.bundle.quarantined {
+                loss.push("cell `{cell.id}`: quarantined output exported as text/plain")
+                outputs.push("{{\"data\":{{\"text/plain\":{status_mod.json_string(value.bundle.text)}}},\"metadata\":{{}},\"output_type\":\"display_data\"}}")
+            } else {
+                loss.push("cell `{cell.id}`: stale output omitted (closure key mismatch)")
+            }
+        }
+        cells.push("{{\"cell_type\":\"code\",\"execution_count\":null,{head},\"outputs\":[{outputs.join(",")}]}}")
+    }
+    text: "{{\"cells\":[{cells.join(",")}],\"metadata\":{{\"kernelspec\":{{\"display_name\":\"Jet\",\"language\":\"jet\",\"name\":\"jet\"}}}},\"nbformat\":4,\"nbformat_minor\":5}}\n"
+    Export{text: text, loss: loss}
+}
+
+// The document's Jet cells as the one program `jet run` runs for it
+// (jet_cli_notebook_program) and the meaning that program drops.
+export_jet: fn(doc: Doc) -> Export {
+    ^loss: [String]{}
+    loop cell in doc.cells {
+        if cell.markdown {
+            loss.push("markdown cells omitted")
+            break
+        }
+    }
+    loss.push("outputs / trust / cell ids omitted")
+    if doc.conflicts.len() > 0 { loss.push("{doc.conflicts.len()} unresolved merge conflict(s): our side exported, their side omitted") }
+    Export{text: "// Exported from a Jet notebook (.jetnb): the program `jet run` runs for it.\n\n{program4(doc)}", loss: loss}
+}
+
+// The notebook as one Jet program, the one `jet run` compiles
+// and `export-jet` writes. Import cells open it; declaration cells, and the
+// declarations a mixed cell holds (EntryFile.jet jet_cli_eval_items), stay at
+// file scope, where a notebook's declarations are file-wide; every other
+// statement goes in the body of `run: fn`, in document order, as the cells
+// run in order. Markdown cells are not code.
+program4: fn(doc: Doc) -> String {
+    ^uses: ""
+    ^items: ""
+    ^body: ""
+    loop cell in doc.cells {
+        if cell.markdown { skip }
+        facts: facts2(cell.source)
+        if {
+            facts.imports_only -> { uses += "{cell.source.trim()}\n" }
+            facts.declaration -> { items += "{cell.source.trim()}\n\n" }
+            else -> {
+                split: shared5.eval_items(cell.source.trim())
+                items += split.items.copy()
+                body += "{split.body.trim_end()}\n"
+            }
+        }
+    }
+    "{uses}{if uses == "" { "" } else { "\n" }}{items}{shared5.EVAL_HEAD}{body}}}\n"
+}
+
+// The root `jet build` writes a build of the notebook at `notebook` under:
+// its package root, else its directory, as an absolute path.
+build_root: fn(notebook: String) -[FS, Env]> String {
+    parent: shared5.parent2(notebook) ?? "."
+    directory: nb_files.canonicalize(parent.copy()) !! parent  // copy: `parent` is the fallback when it can't be resolved.
+    ^cache: shared5_mod.WorkspaceDeclarationCache.new()
+    found: project_root.find_package_root_checked(^cache, directory.copy()) !! String?{None}  // copy: `directory` is the fallback root.
+    found ?? directory
+}
+
+shared5: module {
+// `jet notebook [<file.jetnb>] [--protocol|--headless]`: the headless protocol
+// session. The browser client (`--bind`, `--token`) is not built.
+plan6: fn(jet_argv: [String], args: [String], argv: [String], color: Bool) -> Plan4 {
+    if check_flags(jet_argv, "notebook", color) == .Val(refusal) { return refusal }
+    if jet_argv.contains("--bind") { return not_ported2("notebook --bind", color) }
+    if jet_argv.contains("--token") { return not_ported2("notebook --token", color) }
+    if args.len() > 2 {
+        return fail2("E2104", "`jet notebook` opens one document", why3("E2104"), "name one `.jetnb` file, as `jet notebook <file.jetnb> --protocol`", color, verbs.EXIT_USAGE2)
+    }
+    ^path: String?{None}
+    if args.len() == 2 {
+        if !args[1].ends_with(".jetnb") {
+            return fail2("E2104", "`jet notebook` opens a `.jetnb` document, not `{args[1]}`", why3("E2104"), "name a `.jetnb` file, as `jet notebook <file.jetnb> --protocol`", color, verbs.EXIT_USAGE2)
+        }
+        path = Val(args[1].copy())  // copy: the argument list keeps its word.
+    }
+    Plan4.Session{mode: SessionMode.Notebook{path: path}, raw: argv.copy(), color: color}
+}
+
+// Open the document (a missing file is a new notebook at that path), then
+// answer stdin commands until end of input or `quit`.
+run12: fn(path: String?, color: Bool) -> verbs.VerbOutput Err! {
+    base_dir: if path == .Val(file) { base_dir2(file) } else { "." }
+    env: env2(base_dir)
+    ^doc: blank3(env)
+    if path == .Val(file) {
+        if nb_files.exists(file) {
+            doc = read2(file, env) !! return report_output("", "E2105", "notebook document failed to open: {err.message}", why3("E2105"), "fix the `.jetnb` document or name another one", color, verbs.EXIT_USER_ERROR2)
+        }
+    }
+    session_id: mint_id() !! return report_output("", "E2105", "couldn't start the notebook session: {err.message}", why3("E2105"), "check that the system can supply randomness", color, verbs.EXIT_USER_ERROR2)
+    session: session5(Val(base_dir.copy()), Options2{}, false) ?? return no_session(color)
+    ^kernel: Kernel{
+        doc: doc,
+        path: path.copy(),
+        base_dir: base_dir,
+        notice: None,
+        session: session,
+        count: 0,
+        stdin: [String]{},
+        interrupt: false,
+        debug: false,
+        perf: false,
+        effectful: [String]{},
+        lazy: [String]{},
+        pending: [String]{},
+        executed: [String]{},
+        errors: [CellError]{},
+        controls: [Control]{},
+        root: None,
+        session_id: session_id,
+    }
+    input: nb_term.stdin()
+    loop {
+        ^line: ""
+        if input.read_line() == {
+            .Val(text) -> line = text
+            .None | .Err(_) -> break
+        }
+        command: line.trim()
+        if command == "" || command.starts_with("#") { skip }
+        if command == "quit" || command == ":quit" { break }
+        out2(reply2(^kernel, command.copy()))
+    }
+    nb_files.remove_all(kernel.session.dir).drop("the session directory is private to this notebook")
+    verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
+}
+
+// The entry file `jet run` and `jet build` compile for the notebook at
+// `path`: its program (jet_cli_notebook_program), written as the `notebook`
+// entry file of that program (EntryFile.jet jet_cli_entry_file). A notebook
+// with unresolved merge conflicts doesn't run.
+entry3: fn(path: String) -> String Err! {
+    doc: read2(path, "")!
+    if doc.conflicts.len() > 0 {
+        return Err("{doc.conflicts.len()} cell(s) hold unresolved merge conflicts; resolve them in `jet notebook {path}` first")
+    }
+    entry_file2("notebook", program4(doc)) ?? return Err("there is no user cache directory to write its program to; set `XDG_CACHE_HOME` or `HOME`")
+}
+
+// `jet build nb.jetnb`'s plan: the notebook's program (its entry file,
+// jet_cli_notebook_entry) built where and as `jet build` builds a file in the
+// notebook's place, `.jet/build/<stem>` under the notebook's package root,
+// else its directory, rather than beside the entry file. An `output_dir` or
+// `output_name` the build options already give is kept.
+build_plan: fn(plan: ^^Plan4, notebook: String) -[FS, Env]> Plan4 {
+    if plan == .Build(file, source, color, options, threads, invocation, notice, json, sbom, quiet, verbose) {
+        ^named: options.move()
+        if build_options.options_value(named, "output_dir") == "" {
+            named = build_options_set(named, "output_dir", "{build_root(notebook)}/.jet/build")
+        }
+        if build_options.options_value(named, "output_name") == "" {
+            name: file_name2(notebook)
+            named = build_options_set(named, "output_name", name.slice(0..<(name.len() - ".jetnb".len())))
+        }
+        return Plan4.Build{file: file.move(), source: source.move(), color: color, options: named, threads: threads, invocation: invocation.move(), notice: notice.move(), json: json, sbom: sbom, quiet: quiet, verbose: verbose}
+    }
+    plan
+}
+}

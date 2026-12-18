@@ -1,0 +1,61 @@
+use files: core.files
+
+io_kind: fn(err: IOError) -> String {
+    if err == {
+        .PermissionDenied(_, _) -> "permission_denied"
+        .InvalidInput(_, _) -> "invalid_input"
+        else -> "other"
+    }
+}
+
+check_comptime_policy: fn() -> String {
+    scope: files.scope(Authority.from_rights(["FS.Read(\"root\")"]))
+    inside: scope.read("inside.txt") !! "err"
+    outside: if scope.read("../outside.txt") == {
+        .Ok(_) -> "escaped"
+        .Err(err) -> io_kind(err)
+    }
+    follow_scope: files.scope(Authority.from_rights(["FS.Read(\"root\")"]), links: .Follow)
+    follow: if follow_scope.read("inside.txt") == {
+        .Ok(_) -> "escaped"
+        .Err(err) -> io_kind(err)
+    }
+    "comptime:inside={inside},outside={outside},follow={follow}"
+}
+
+COMPTIME_VERDICT: #run check_comptime_policy()
+
+run: fn() {
+    print(COMPTIME_VERDICT)
+    cwd: files.cwd() !! panic("cwd")
+    root: "{cwd}/root"
+    grant: Authority.from_rights(["FS.Read(\"{root}\")"])
+
+    strict: files.scope(grant)
+    print("inside={strict.read("inside.txt") !! "err"}")
+    outside: if strict.read("../outside.txt") == {
+        .Ok(_) -> "escaped"
+        .Err(err) -> io_kind(err)
+    }
+    print("outside={outside}")
+    refuse_link: if strict.read("inside_link.txt") == {
+        .Ok(_) -> "escaped"
+        .Err(err) -> io_kind(err)
+    }
+    print("refuse_link={refuse_link}")
+
+    inside_links: files.scope(grant, links: .InsideRoot)
+    print("inside_root_ok={inside_links.read("inside_link.txt") !! "err"}")
+    inside_escape: if inside_links.read("escape_link.txt") == {
+        .Ok(_) -> "escaped"
+        .Err(err) -> io_kind(err)
+    }
+    print("inside_root_escape={inside_escape}")
+
+    follow_scope: files.scope(grant, links: .Follow)
+    follow: if follow_scope.read("inside.txt") == {
+        .Ok(_) -> "escaped"
+        .Err(err) -> io_kind(err)
+    }
+    print("follow={follow}")
+}

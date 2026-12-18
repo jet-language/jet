@@ -2,7 +2,12 @@
 // assignments, output attribute paths, and flake-parts list values. The
 // scanner is intentionally limited; arbitrary Nix stays behind the private
 // evaluator boundary and is never guessed into the graph.
-use jet_pkg_model.[pkg_bytes_code, pkg_bytes_skip_space, pkg_bytes_text, pkg_overlay_sorted_unique]
+use byte_text: jet_pkg_model.byte_text
+use {
+    flake_model
+    overlay_policy: jet_pkg_model.overlay_policy
+    trust_text
+}
 
 // One `inputs.<path>.<field> = "<value>"` declaration.
 FlakeAssignment: struct {
@@ -23,7 +28,7 @@ TRUST_FLAKE_OUTPUT_PREFIXES: [String]{"packages.", "legacyPackages.", "devShells
 
 // ASCII alphanumerics, `_`, `-`, and `.`.
 trust_nix_is_name_byte: fn(code: Int) -> Bool {
-    trust_text_is_alphanumeric(code) || code == TRUST_UNDERSCORE || code == TRUST_DASH || code == TRUST_DOT
+    trust_text.is_alphanumeric(code) || code == trust_text.TRUST_UNDERSCORE || code == trust_text.TRUST_DASH || code == trust_text.TRUST_DOT
 }
 
 // Drop `#` line comments outside double-quoted strings; the newline stays.
@@ -41,19 +46,19 @@ trust_nix_strip_comments: fn(text: String) -> String {
             out.push(byte)
             if {
                 escaped -> escaped = false
-                code == TRUST_BACKSLASH -> escaped = true
-                code == TRUST_QUOTE -> quoted = false
+                code == trust_text.TRUST_BACKSLASH -> escaped = true
+                code == trust_text.TRUST_QUOTE -> quoted = false
                 else -> {}
             }
             skip
         }
-        if code == TRUST_QUOTE {
+        if code == trust_text.TRUST_QUOTE {
             quoted = true
             out.push(byte)
             skip
         }
-        if code == TRUST_HASH {
-            newline: trust_text_find_byte(raw, TRUST_NEWLINE, index)
+        if code == trust_text.TRUST_HASH {
+            newline: trust_text.find_byte(raw, trust_text.TRUST_NEWLINE, index)
             if newline < 0 { break }
             out.push(raw[newline])
             index = newline + 1
@@ -73,8 +78,8 @@ trust_nix_skip_quoted: fn(raw: [U8], start: Int) -> Int {
         code: Int{raw[index]}
         if {
             escaped -> escaped = false
-            code == TRUST_BACKSLASH -> escaped = true
-            code == TRUST_QUOTE -> return index + 1
+            code == trust_text.TRUST_BACKSLASH -> escaped = true
+            code == trust_text.TRUST_QUOTE -> return index + 1
             else -> {}
         }
         index += 1
@@ -85,13 +90,13 @@ trust_nix_skip_quoted: fn(raw: [U8], start: Int) -> Int {
 // The offset of the delimiter closing the one opened at `open`, skipping
 // quoted strings, or -1.
 trust_nix_matching: fn(raw: [U8], open: Int, opener: Int, closer: Int) -> Int {
-    if pkg_bytes_code(raw, open) != opener { return -1 }
+    if byte_text.pkg_bytes_code(raw, open) != opener { return -1 }
     ^depth: 0
     ^index: open
     loop index < raw.len() {
         code: Int{raw[index]}
         if {
-            code == TRUST_QUOTE -> index = trust_nix_skip_quoted(raw, index)
+            code == trust_text.TRUST_QUOTE -> index = trust_nix_skip_quoted(raw, index)
             code == opener -> {
                 depth += 1
                 index += 1
@@ -112,8 +117,8 @@ trust_nix_matching: fn(raw: [U8], open: Int, opener: Int, closer: Int) -> Int {
 // whitespace, with `\x` escapes resolved to `x`; None if it never closes.
 trust_nix_quoted_rhs: fn(value: String) -> String? {
     raw: value.bytes()
-    start: pkg_bytes_skip_space(raw, 0)
-    if pkg_bytes_code(raw, start) != TRUST_QUOTE { return None }
+    start: byte_text.pkg_bytes_skip_space(raw, 0)
+    if byte_text.pkg_bytes_code(raw, start) != trust_text.TRUST_QUOTE { return None }
     ^out: [U8]{}
     ^escaped: false
     loop index in (start + 1)..<raw.len() {
@@ -124,8 +129,8 @@ trust_nix_quoted_rhs: fn(value: String) -> String? {
                 out.push(byte)
                 escaped = false
             }
-            code == TRUST_BACKSLASH -> escaped = true
-            code == TRUST_QUOTE -> return Val(String.from_bytes(out) !! panic("trust_nix_quoted_rhs: dropping ASCII backslashes keeps UTF-8 valid"))
+            code == trust_text.TRUST_BACKSLASH -> escaped = true
+            code == trust_text.TRUST_QUOTE -> return Val(String.from_bytes(out) !! panic("trust_nix_quoted_rhs: dropping ASCII backslashes keeps UTF-8 valid"))
             else -> out.push(byte)
         }
     }
@@ -169,17 +174,17 @@ trust_nix_input_record_assignments: fn(text: String) -> [FlakeAssignment] {
     ^found: [FlakeAssignment]{}
     ^cursor: 0
     loop {
-        start: trust_text_find(raw, keyword, cursor)
+        start: trust_text.text_find(raw, keyword, cursor)
         if start < 0 { break }
-        before: pkg_bytes_code(raw, start - 1)
-        before_ok: start == 0 || (!trust_text_is_alphanumeric(before) && before != TRUST_UNDERSCORE)
-        equals: pkg_bytes_skip_space(raw, start + keyword.len())
-        if before_ok && pkg_bytes_code(raw, equals) == TRUST_EQUALS {
-            open: pkg_bytes_skip_space(raw, equals + 1)
-            if pkg_bytes_code(raw, open) == TRUST_OPEN_BRACE {
-                close: trust_nix_matching(raw, open, TRUST_OPEN_BRACE, TRUST_CLOSE_BRACE)
+        before: byte_text.pkg_bytes_code(raw, start - 1)
+        before_ok: start == 0 || (!trust_text.is_alphanumeric(before) && before != trust_text.TRUST_UNDERSCORE)
+        equals: byte_text.pkg_bytes_skip_space(raw, start + keyword.len())
+        if before_ok && byte_text.pkg_bytes_code(raw, equals) == trust_text.TRUST_EQUALS {
+            open: byte_text.pkg_bytes_skip_space(raw, equals + 1)
+            if byte_text.pkg_bytes_code(raw, open) == trust_text.TRUST_OPEN_BRACE {
+                close: trust_nix_matching(raw, open, trust_text.TRUST_OPEN_BRACE, trust_text.TRUST_CLOSE_BRACE)
                 if close >= 0 {
-                    loop assignment in trust_nix_block_assignments(pkg_bytes_text(raw, open + 1, close), "") {
+                    loop assignment in trust_nix_block_assignments(byte_text.pkg_bytes_text(raw, open + 1, close), "") {
                         found.push(assignment)
                     }
                     cursor = close + 1
@@ -200,7 +205,7 @@ trust_nix_block_assignments: fn(text: String, parent: String) -> [FlakeAssignmen
     ^cursor: 0
     loop cursor < raw.len() {
         code: Int{raw[cursor]}
-        if code == TRUST_QUOTE {
+        if code == trust_text.TRUST_QUOTE {
             cursor = trust_nix_skip_quoted(raw, cursor)
             skip
         }
@@ -210,24 +215,24 @@ trust_nix_block_assignments: fn(text: String, parent: String) -> [FlakeAssignmen
         }
         start: cursor.copy()
         loop cursor < raw.len() && trust_nix_is_name_byte(Int{raw[cursor]}) { cursor += 1 }
-        local: pkg_bytes_text(raw, start, cursor)
-        ^after: trust_text_skip_ascii_space(raw, cursor)
-        if pkg_bytes_code(raw, after) != TRUST_EQUALS { skip }
-        after = trust_text_skip_ascii_space(raw, after + 1)
+        local: byte_text.pkg_bytes_text(raw, start, cursor)
+        ^after: trust_text.skip_ascii_space(raw, cursor)
+        if byte_text.pkg_bytes_code(raw, after) != trust_text.TRUST_EQUALS { skip }
+        after = trust_text.skip_ascii_space(raw, after + 1)
         path: if parent == "" { local } else { "{parent}.{local}" }
-        if pkg_bytes_code(raw, after) == TRUST_OPEN_BRACE {
-            close: trust_nix_matching(raw, after, TRUST_OPEN_BRACE, TRUST_CLOSE_BRACE)
+        if byte_text.pkg_bytes_code(raw, after) == trust_text.TRUST_OPEN_BRACE {
+            close: trust_nix_matching(raw, after, trust_text.TRUST_OPEN_BRACE, trust_text.TRUST_CLOSE_BRACE)
             if close >= 0 {
-                loop assignment in trust_nix_block_assignments(pkg_bytes_text(raw, after + 1, close), path) {
+                loop assignment in trust_nix_block_assignments(byte_text.pkg_bytes_text(raw, after + 1, close), path) {
                     found.push(assignment)
                 }
                 cursor = close + 1
                 skip
             }
         }
-        value: trust_nix_quoted_rhs(pkg_bytes_text(raw, after, raw.len())) ?? skip
-        parts: trust_text_split_last(path, TRUST_DOT) ?? skip
-        found.push(FlakeAssignment{path: parts.before, field: parts.after, value: value})
+        value: trust_nix_quoted_rhs(byte_text.pkg_bytes_text(raw, after, raw.len())) ?? skip
+        parts: trust_text.split_last(path, trust_text.TRUST_DOT) ?? skip
+        found.push(FlakeAssignment{path: parts.before.copy(), field: parts.after.copy(), value: value})
     }
     found
 }
@@ -240,16 +245,16 @@ trust_nix_assignments_after: fn(text: String, prefix: String) -> [FlakeAssignmen
     ^found: [FlakeAssignment]{}
     ^cursor: 0
     loop {
-        start: trust_text_find(raw, needle, cursor)
+        start: trust_text.text_find(raw, needle, cursor)
         if start < 0 { break }
         rest: start + needle.len()
         end: trust_nix_path_end(raw, rest)
         cursor = if end > rest { end } else { rest + 1 }
-        parts: trust_text_split_last(pkg_bytes_text(raw, rest, end), TRUST_DOT) ?? skip
-        equals: trust_text_find_byte(raw, TRUST_EQUALS, end)
+        parts: trust_text.split_last(byte_text.pkg_bytes_text(raw, rest, end), trust_text.TRUST_DOT) ?? skip
+        equals: trust_text.find_byte(raw, trust_text.TRUST_EQUALS, end)
         if equals < 0 { skip }
-        value: trust_nix_quoted_rhs(pkg_bytes_text(raw, equals + 1, raw.len())) ?? skip
-        found.push(FlakeAssignment{path: parts.before, field: parts.after, value: value})
+        value: trust_nix_quoted_rhs(byte_text.pkg_bytes_text(raw, equals + 1, raw.len())) ?? skip
+        found.push(FlakeAssignment{path: parts.before.copy(), field: parts.after.copy(), value: value})
     }
     found
 }
@@ -260,7 +265,7 @@ trust_nix_output_assignments: fn(text: String) -> [FlakeOutputAssignment] {
     loop prefix in TRUST_FLAKE_OUTPUT_PREFIXES {
         kind: prefix.removesuffix(".")
         loop path in trust_nix_assignment_paths(text, prefix) {
-            parts: trust_text_split(path, TRUST_DOT)
+            parts: trust_text.split(path, trust_text.TRUST_DOT)
             if {
                 parts.len() > 1 -> {
                     ^attribute: [String]{}
@@ -291,7 +296,7 @@ trust_nix_assignment_paths: fn(text: String, prefix: String) -> [String] {
     ^found: [String]{}
     ^cursor: 0
     loop {
-        start: trust_text_find(raw, needle, cursor)
+        start: trust_text.text_find(raw, needle, cursor)
         if start < 0 { break }
         if start > 0 && trust_nix_is_name_byte(Int{raw[start - 1]}) {
             cursor = start + needle.len()
@@ -299,8 +304,8 @@ trust_nix_assignment_paths: fn(text: String, prefix: String) -> [String] {
         }
         rest: start + needle.len()
         end: trust_nix_path_end(raw, rest)
-        path: trust_nix_trim_trailing_dots(pkg_bytes_text(raw, rest, end))
-        equals: trust_text_find_byte(raw, TRUST_EQUALS, end)
+        path: trust_nix_trim_trailing_dots(byte_text.pkg_bytes_text(raw, rest, end))
+        equals: trust_text.find_byte(raw, trust_text.TRUST_EQUALS, end)
         if {
             equals >= 0 -> {
                 if path != "" { found.push(path) }
@@ -325,23 +330,23 @@ trust_nix_list_assignment_values: fn(text: String, name: String) -> [String] {
     ^values: [String]{}
     ^cursor: 0
     loop {
-        start: trust_text_find(raw, needle, cursor)
+        start: trust_text.text_find(raw, needle, cursor)
         if start < 0 { break }
         after_name: start + needle.len()
         before_ok: start == 0 || !trust_nix_is_name_byte(Int{raw[start - 1]})
         after_ok: after_name >= raw.len() || !trust_nix_is_name_byte(Int{raw[after_name]})
         cursor = after_name
         if !before_ok || !after_ok { skip }
-        equals: trust_text_skip_ascii_space(raw, after_name)
-        if pkg_bytes_code(raw, equals) != TRUST_EQUALS { skip }
-        open: trust_text_skip_ascii_space(raw, equals + 1)
-        if pkg_bytes_code(raw, open) != TRUST_OPEN_SQUARE { skip }
-        close: trust_nix_matching(raw, open, TRUST_OPEN_SQUARE, TRUST_CLOSE_SQUARE)
+        equals: trust_text.skip_ascii_space(raw, after_name)
+        if byte_text.pkg_bytes_code(raw, equals) != trust_text.TRUST_EQUALS { skip }
+        open: trust_text.skip_ascii_space(raw, equals + 1)
+        if byte_text.pkg_bytes_code(raw, open) != trust_text.TRUST_OPEN_SQUARE { skip }
+        close: trust_nix_matching(raw, open, trust_text.TRUST_OPEN_SQUARE, trust_text.TRUST_CLOSE_SQUARE)
         if close < 0 { break }
-        body: pkg_bytes_text(raw, open + 1, close)
+        body: byte_text.pkg_bytes_text(raw, open + 1, close)
         loop value in trust_nix_quoted_values(body) { values.push(value) }
-        loop word in trust_text_words(body) {
-            value: trust_text_trim_bytes(word, [Int]{TRUST_COMMA, TRUST_SEMICOLON, TRUST_OPEN_PAREN, TRUST_CLOSE_PAREN})
+        loop word in trust_text.text_words(body) {
+            value: trust_text.trim_bytes(word, [Int]{trust_text.TRUST_COMMA, trust_text.TRUST_SEMICOLON, trust_text.TRUST_OPEN_PAREN, trust_text.TRUST_CLOSE_PAREN})
             if trust_nix_is_relative_module_path(value) { values.push(value) }
         }
         cursor = close + 1
@@ -360,11 +365,11 @@ trust_nix_quoted_values: fn(text: String) -> [String] {
     ^values: [String]{}
     ^cursor: 0
     loop cursor < raw.len() {
-        start: trust_text_find_byte(raw, TRUST_QUOTE, cursor)
+        start: trust_text.find_byte(raw, trust_text.TRUST_QUOTE, cursor)
         if start < 0 { break }
         end: trust_nix_skip_quoted(raw, start)
         if end <= raw.len() && end > start + 1 {
-            values.push(pkg_bytes_text(raw, start + 1, end - 1))
+            values.push(byte_text.pkg_bytes_text(raw, start + 1, end - 1))
         }
         cursor = if end > start + 1 { end } else { start + 1 }
     }
@@ -372,13 +377,13 @@ trust_nix_quoted_values: fn(text: String) -> [String] {
 }
 
 // The flake-parts composition a `mkFlake` flake declares.
-trust_nix_flake_parts_composition: fn(text: String) -> FlakeComposition? {
+trust_nix_flake_parts_composition: fn(text: String) -> flake_model.FlakeComposition? {
     if !text.contains("flake-parts") || !text.contains("mkFlake") { return None }
-    Val(FlakeComposition{
+    Val(flake_model.FlakeComposition{
         framework: "flake-parts",
-        modules: pkg_overlay_sorted_unique(trust_nix_list_assignment_values(text, "imports")),
+        modules: overlay_policy.pkg_overlay_sorted_unique(trust_nix_list_assignment_values(text, "imports")),
         module_sources: [String]{},
-        systems: pkg_overlay_sorted_unique(trust_nix_list_assignment_values(text, "systems")),
+        systems: overlay_policy.pkg_overlay_sorted_unique(trust_nix_list_assignment_values(text, "systems")),
         per_system: text.contains("perSystem") || text.contains("per_system"),
     })
 }

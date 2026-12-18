@@ -114,7 +114,7 @@ ScriptRegistryProvider: struct {
         authority: provider_script_registry_cache_authority(self.kind, ctx) !! return None
         ^identity: provider_cache_identity(locked.source_hash, self.kind.recipe, ctx, authority.provenance())
         identity.platform = provider_registry_locked_platform(locked.envelope)
-        Val(CacheExpectation{identity: identity, owned_output: Val(locked.output), allow_unsigned_local: true})
+        Val(CacheExpectation{identity: identity, owned_output: Val(locked.output.copy()), allow_unsigned_local: true})
     }
 
     plan_downloads: fn(self, verification: StoreVerification, specs: [RefSpec], table: SourceTable, ctx: ProviderCtx) -> DownloadPlan ProviderError! {
@@ -203,10 +203,10 @@ provider_script_realize: fn(kind: ScriptRegistryKind, spec: RefSpec, ctx: Provid
     identity: provider_cache_identity(source_hash, kind.recipe, ctx, fetch_authority)
     ^objects: [RegistrySourceObject]{}
     loop artifact in artifacts {
-        objects.push(RegistrySourceObject{name: artifact.package.name, sha256: artifact.sha256, file_name: files.basename(artifact.path)})
+        objects.push(RegistrySourceObject{name: artifact.package.name.copy(), sha256: artifact.sha256.copy(), file_name: files.basename(artifact.path)})
     }
     edges: provider_registry_dependency_objects(root.package.name, objects)
-    ^facts: edges.facts
+    ^facts: edges.facts.copy()
     facts["repository"] = repository.copy()
     facts["fetch.authority"] = fetch_authority.copy()
     extra: [String:String]{"scripts": "disabled", "plugins": "disabled"}
@@ -223,7 +223,7 @@ provider_script_realize: fn(kind: ScriptRegistryKind, spec: RefSpec, ctx: Provid
             cache_identity: identity,
             source_state: SourceState.Built,
             named_outputs: [String:String]{"out": out_dir},
-            references: edges.references,
+            references: edges.references.copy(),
             producer: producer,
         },
     )
@@ -264,7 +264,7 @@ provider_script_resolve_closure: fn(kind: ScriptRegistryKind, authority: Registr
     selected: solution ?? return Err(RegistryError.Reason("no complete dependency solution exists for `{root}` {version}"))
     ^walk: ScriptRegistryOrderWalk{selected: selected, active: [String]{}, done: [String]{}, out: [RegistryPackage]{}}
     walk.visit(root)!
-    Ok(walk.out)
+    Ok(walk.out.copy())
 }
 
 // Depth-first backtracking over releases, newest first: pick the first
@@ -306,7 +306,7 @@ ScriptRegistrySolver: struct {
             ^next_constraints: constraints
             loop dependency in package.dependencies {
                 ^listed: next_constraints.get(dependency.name) ?? [String]{}
-                listed.push(dependency.requirement)
+                listed.push(dependency.requirement.copy())
                 next_constraints[dependency.name] = listed
             }
             ^next_selected: selected

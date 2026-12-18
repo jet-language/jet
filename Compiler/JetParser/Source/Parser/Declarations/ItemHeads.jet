@@ -2,68 +2,51 @@
 // `offset` is relative to the current token, so marker stacks can be inspected
 // without consuming them.
 use {
-    jet_foundation.[KW_DISTINCT]
-    jet_lexer.[
-        TOKEN_COLON,
-        TOKEN_DOT,
-        TOKEN_HASH,
-        TOKEN_IDENT,
-        TOKEN_KW_EXTERN,
-        TOKEN_KW_MODULE,
-        TOKEN_LBRACE,
-        TOKEN_LPAREN,
-        TOKEN_LT,
-        TOKEN_MINUS,
-        TOKEN_SEMI,
-    ]
+    syntax_registry: jet_foundation.syntax_registry
+    lexer: jet_lexer.shared
 }
+use marker_hooks: jet_foundation.marker_hooks
 
-parser_c_module_ahead_at: fn(state: ^JetParserState, offset: Int) -> Bool {
-    if parser_kind_at(^state, offset) != TOKEN_HASH || parser_kind_at(^state, offset + 1) != TOKEN_IDENT {
+shared: module {
+c_module_ahead_at: fn(state: ^State, offset: Int) -> Bool {
+    if kind_at(^state, offset) != lexer.TOKEN_HASH || kind_at(^state, offset + 1) != lexer.TOKEN_IDENT {
         return false
     }
-    marker: parser_lookahead(^state, offset + 1)
-    word: parser_value(state, marker)
-    (word == "Import" || word == "Bindgen") && parser_kind_at(^state, offset + 2) == TOKEN_KW_MODULE
+    marker: lookahead(^state, offset + 1)
+    kind_at(^state, offset + 2) == lexer.TOKEN_KW_MODULE && marker_name_is_hook(state, value2(state, marker), marker.span.start, marker_hooks.MarkerHook.Import)
 }
 
-parser_item_declaration_ahead_at: fn(state: ^JetParserState, offset: Int) -> Bool {
-    kind: parser_kind_at(^state, offset)
-    if parser_output_ahead_at(^state, offset) || parser_output_defaults_ahead_at(^state, offset) {
+item_declaration_ahead_at: fn(state: ^State, offset: Int) -> Bool {
+    kind: kind_at(^state, offset)
+    if output_ahead_at(^state, offset) || output_defaults_ahead_at(^state, offset) {
         return true
     }
     if kind == {
-        TOKEN_KW_MODULE -> {
-            if parser_kind_at(^state, offset + 1) != TOKEN_IDENT { return false }
-            next_kind: parser_kind_at(^state, offset + 2)
-            next_kind == TOKEN_DOT || next_kind == TOKEN_MINUS || next_kind == TOKEN_LBRACE || next_kind == TOKEN_SEMI || next_kind == TOKEN_LT || next_kind == TOKEN_LPAREN || next_kind == TOKEN_COLON
+        lexer.TOKEN_KW_MODULE -> {
+            if kind_at(^state, offset + 1) != lexer.TOKEN_IDENT { return false }
+            next_kind: kind_at(^state, offset + 2)
+            next_kind == lexer.TOKEN_DOT || next_kind == lexer.TOKEN_MINUS || next_kind == lexer.TOKEN_LBRACE || next_kind == lexer.TOKEN_SEMI || next_kind == lexer.TOKEN_LT || next_kind == lexer.TOKEN_LPAREN || next_kind == lexer.TOKEN_COLON
         }
-        TOKEN_KW_EXTERN -> parser_kind_at(^state, offset + 1) == TOKEN_IDENT && parser_value_at(^state, offset + 1) == "rust"
-        TOKEN_HASH -> {
-            if parser_kind_at(^state, offset + 1) != TOKEN_IDENT { return false }
-            marker_name: parser_value_at(^state, offset + 1)
-            if parser_c_module_ahead_at(^state, offset) { return true }
-            // `#Test.X` is a qualified marker (parser_test_ahead), not a test.
-            if marker_name == {
-                "UnitFamily" -> parser_kind_at(^state, offset + 2) == TOKEN_LPAREN
-                "Test" -> parser_kind_at(^state, offset + 2) != TOKEN_DOT
-                else -> false
-            }
+        lexer.TOKEN_HASH -> {
+            if kind_at(^state, offset + 1) != lexer.TOKEN_IDENT { return false }
+            if c_module_ahead_at(^state, offset) || test_ahead_at(^state, offset) { return true }
+            unit_family_ahead_at(^state, offset)
         }
-        TOKEN_IDENT -> {
-            name: parser_value_at(^state, offset)
-            if parser_kind_at(^state, offset + 1) == TOKEN_COLON && parser_kind_at(^state, offset + 2) == TOKEN_IDENT {
-                rhs: parser_value_at(^state, offset + 2)
-                if rhs == KW_DISTINCT {
+        lexer.TOKEN_IDENT -> {
+            name: value_at(^state, offset)
+            if kind_at(^state, offset + 1) == lexer.TOKEN_COLON && kind_at(^state, offset + 2) == lexer.TOKEN_IDENT {
+                rhs: value_at(^state, offset + 2)
+                if rhs == syntax_registry.KW_DISTINCT {
                     return true
                 }
             }
             if name == {
                 // A `States{…}` member here has no owner (E0158).
-                "States" -> parser_kind_at(^state, offset + 1) == TOKEN_LBRACE
+                "States" -> kind_at(^state, offset + 1) == lexer.TOKEN_LBRACE
                 else -> false
             }
         }
         else -> false
     }
+}
 }

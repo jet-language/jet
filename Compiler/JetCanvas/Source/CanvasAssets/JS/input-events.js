@@ -474,6 +474,82 @@
     showToast("Execution convergence preview: source unchanged");
   }
 
+  function closeExecReorderPreview() {
+    window.__jetCanvasExecReorderPreview = null;
+    window.__jetCanvasLastConnectionPlan = null;
+    if (latestDoc) drawGraph(latestDoc);
+  }
+
+  // An exec-wire endpoint drag asks the server for the reorder's checked,
+  // formatted diff; nothing is written until Apply posts the same request.
+  function openExecReorderPreview(request) {
+    if (!latestDoc) return Promise.resolve({ ok: false });
+    const txUrl = window.__JET_CANVAS_TX__ || ((window.__JET_CANVAS_BASE__ || "/canvas") + "/transaction");
+    const body = Object.assign({}, request, { op: "preview_reorder_statements" });
+    if (typeof canvasClientId === "function") body.client_id = canvasClientId();
+    const sourceId = currentCanvasSourceId();
+    if (sourceId) body.source_id = sourceId;
+    window.__jetCanvasLastTx = body;
+    window.__jetCanvasLastTxResult = null;
+    return fetch(txUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+      .then((r) => r.json().then((j) => ({ ok: r.ok, json: canvasPayload(j) })))
+      .then((result) => {
+        window.__jetCanvasLastTxResult = result.json;
+        if (!result.ok) {
+          if (!acceptDiagnosticsPayload(result.json, "Reorder")) {
+            const message = "Wire refused: " + String(result.json && result.json.message || "reorder rejected");
+            window.__jetCanvasLastConnectionPlan = { ok: false, label: message, color: "#f87171" };
+            showToast(message, { isError: true });
+          }
+          return result;
+        }
+        if (!result.json.changed) {
+          showToast("Steps are already in this order; source unchanged");
+          return result;
+        }
+        window.__jetCanvasExecReorderPreview = {
+          revision: request.revision,
+          request,
+          diff: String(result.json.diff || ""),
+          after_revision: result.json.after_revision || null
+        };
+        window.__jetCanvasLastConnectionPlan = { ok: true, label: "Reorder preview", color: "#7dd3fc" };
+        renderExecReorderPreview();
+        showToast("Reorder preview: source unchanged");
+        return result;
+      })
+      .catch((e) => {
+        showToast(String(e), { isError: true });
+        return { ok: false, error: e };
+      });
+  }
+
+  function renderExecReorderPreview() {
+    const preview = window.__jetCanvasExecReorderPreview;
+    if (!preview || !latestDoc || preview.revision !== latestDoc.revision) {
+      if (preview) window.__jetCanvasExecReorderPreview = null;
+      return;
+    }
+    details.innerHTML = `
+      <div class="details-hero">
+        <div class="details-titleline"><span class="node-glyph">⇅</span><div class="details-title"><p class="title">Reorder preview</p><div class="kind">No source written</div></div></div>
+        <span>Moving this execution wire moves a source statement. The diff below is the checked, formatted result.</span>
+        <div class="details-chips"><span class="details-chip">preview only</span><span class="details-chip">revision ${escapeHtml(String(preview.revision).slice(0, 18))}</span></div>
+      </div>
+      <pre id="exec-reorder-diff"></pre>
+      <div class="edit-grid"><button id="apply-exec-reorder">Apply reorder</button><button id="close-exec-reorder-preview">Close Preview</button><span class="tag">Source and undo history are unchanged until Apply.</span></div>`;
+    const diff = document.getElementById("exec-reorder-diff");
+    if (diff) diff.textContent = preview.diff;
+    setDrawer("details");
+    const apply = document.getElementById("apply-exec-reorder");
+    if (apply) apply.addEventListener("click", () => {
+      window.__jetCanvasExecReorderPreview = null;
+      postTransaction(preview.request);
+    });
+    const close = document.getElementById("close-exec-reorder-preview");
+    if (close) close.addEventListener("click", closeExecReorderPreview);
+  }
+
   function canvasGestureIsCurrent(gesture) {
     const graph = currentGraphOrNull();
     return !!gesture && !!latestDoc && !!graph
@@ -950,6 +1026,11 @@
     if (!editingText && ev.key === "?") {
       ev.preventDefault();
       openKeyboardCheatSheet();
+      return;
+    }
+    if (ev.key === "Escape" && window.__jetCanvasExecReorderPreview) {
+      closeExecReorderPreview();
+      ev.preventDefault();
       return;
     }
     if (ev.key === "Escape" && window.__jetCanvasExecConvergencePreview) {

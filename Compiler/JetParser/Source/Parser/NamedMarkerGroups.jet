@@ -1,26 +1,31 @@
 // Syntax-only expansion into the ordinary marker reader.
 // Sema owns declaration validity and lexical declaration identities.
 use {
-    jet_foundation.[Diagnostic, Span, name_empty, name_find]
-    jet_lexer.[Token, TokenLiteral, TokenTables, StringPart, token_tables, token_decoded, token_intern_name, token_name_text, TOKEN_IDENT, TOKEN_DOT, TOKEN_COLON, TOKEN_HASH, TOKEN_BANG, TOKEN_KW_IMPL, TOKEN_KW_MODULE, TOKEN_KW_STRUCT, TOKEN_LBRACKET, TOKEN_RBRACKET, TOKEN_LPAREN, TOKEN_RPAREN, TOKEN_LBRACE, TOKEN_RBRACE, TOKEN_COMMA, TOKEN_EOF, TOKEN_SEMI, TOKEN_LINE_COMMENT, TOKEN_BLOCK_COMMENT]
+    foundation: jet_foundation.common
+    lexer: jet_lexer.shared
+}
+use {
+    names: jet_foundation.names
+    registration_facts: jet_foundation.registration_facts
+    tokens_mod: jet_lexer.tokens
 }
 
 NamedMarkerGroupTokens: struct {
     name: String,
-    name_span: Span,
-    members: [Token],
+    name_span: foundation.Span,
+    members: [lexer.Token],
     // Members own only their spellings and literal facts, not a source-wide table.
-    tables: TokenTables,
+    tables: lexer.TokenTables,
     required_scope: String?{None},
 }
 
 ExpandedMarkerGroupUse: struct {
     name: String,
-    span: Span,
+    span: foundation.Span,
 }
 
 ExpandedMarkerGroups: struct {
-    tokens: [Token],
+    tokens: [lexer.Token],
     uses: [ExpandedMarkerGroupUse],
 }
 
@@ -44,55 +49,55 @@ MarkerGroupNamespace: struct {
 
 // The code tokens, without comments, in source order: the parse proper reads
 // the colon declaration heads.
-marker_group_code: fn(input: [Token]) -> [Token] {
-    ^code: [Token]{}
+marker_group_code: fn(input: [lexer.Token]) -> [lexer.Token] {
+    ^code: [lexer.Token]{}
     loop token in input {
-        if token.kind != TOKEN_LINE_COMMENT && token.kind != TOKEN_BLOCK_COMMENT {
+        if token.kind != lexer.TOKEN_LINE_COMMENT && token.kind != lexer.TOKEN_BLOCK_COMMENT {
             code.push(token.copy())
         }
     }
     code
 }
 
-marker_token_path: fn(tokens: [Token], tables: TokenTables, start: Int) -> MarkerTokenPath? {
-    if start < 0 || start >= tokens.len() || tokens[start].kind != TOKEN_IDENT { return None }
-    ^name: token_decoded(tables, tokens[start])
+marker_token_path: fn(tokens: [lexer.Token], tables: lexer.TokenTables, start: Int) -> MarkerTokenPath? {
+    if start < 0 || start >= tokens.len() || tokens[start].kind != lexer.TOKEN_IDENT { return None }
+    ^name: lexer.token_decoded(tables, tokens[start])
     ^end: start + 1
-    loop end + 1 < tokens.len() && tokens[end].kind == TOKEN_DOT && tokens[end + 1].kind == TOKEN_IDENT {
-        name = "{name}.{token_decoded(tables, tokens[end + 1])}"
+    loop end + 1 < tokens.len() && tokens[end].kind == lexer.TOKEN_DOT && tokens[end + 1].kind == lexer.TOKEN_IDENT {
+        name = "{name}.{lexer.token_decoded(tables, tokens[end + 1])}"
         end += 2
     }
     Val(MarkerTokenPath{name: name, end: end})
 }
 
-marker_group_skip_semicolons: fn(tokens: [Token], index: Int) -> Int {
+marker_group_skip_semicolons: fn(tokens: [lexer.Token], index: Int) -> Int {
     ^at: index
-    loop at < tokens.len() && tokens[at].kind == TOKEN_SEMI { at += 1 }
+    loop at < tokens.len() && tokens[at].kind == lexer.TOKEN_SEMI { at += 1 }
     at
 }
 
 // `Name: struct { impl Marker { group: #[…], } }`: a marker type with no
 // fields whose one member is its group; the comma after the group is
 // optional, as for the last data member of any brace body.
-marker_group_token_range: fn(tokens: [Token], tables: TokenTables, start: Int) -> MarkerGroupTokenRange? {
+marker_group_token_range: fn(tokens: [lexer.Token], tables: lexer.TokenTables, start: Int) -> MarkerGroupTokenRange? {
     if start < 0 || start + 3 >= tokens.len() { return None }
-    if tokens[start].kind != TOKEN_IDENT || tokens[start + 1].kind != TOKEN_COLON || tokens[start + 2].kind != TOKEN_KW_STRUCT || tokens[start + 3].kind != TOKEN_LBRACE {
+    if tokens[start].kind != lexer.TOKEN_IDENT || tokens[start + 1].kind != lexer.TOKEN_COLON || tokens[start + 2].kind != lexer.TOKEN_KW_STRUCT || tokens[start + 3].kind != lexer.TOKEN_LBRACE {
         return None
     }
     ^head: marker_group_skip_semicolons(tokens, start + 4)
-    if head + 2 >= tokens.len() || tokens[head].kind != TOKEN_KW_IMPL || tokens[head + 1].kind != TOKEN_IDENT || token_decoded(tables, tokens[head + 1]) != "Marker" || tokens[head + 2].kind != TOKEN_LBRACE {
+    if head + 2 >= tokens.len() || tokens[head].kind != lexer.TOKEN_KW_IMPL || tokens[head + 1].kind != lexer.TOKEN_IDENT || lexer.token_decoded(tables, tokens[head + 1]) != "Marker" || tokens[head + 2].kind != lexer.TOKEN_LBRACE {
         return None
     }
     head = marker_group_skip_semicolons(tokens, head + 3)
-    if head + 3 >= tokens.len() || tokens[head].kind != TOKEN_IDENT || token_decoded(tables, tokens[head]) != "group" || tokens[head + 1].kind != TOKEN_COLON || tokens[head + 2].kind != TOKEN_HASH || tokens[head + 3].kind != TOKEN_LBRACKET {
+    if head + 3 >= tokens.len() || tokens[head].kind != lexer.TOKEN_IDENT || lexer.token_decoded(tables, tokens[head]) != "group" || tokens[head + 1].kind != lexer.TOKEN_COLON || tokens[head + 2].kind != lexer.TOKEN_HASH || tokens[head + 3].kind != lexer.TOKEN_LBRACKET {
         return None
     }
     ^depth: 1
     ^end: head + 4
     loop end < tokens.len() {
-        if tokens[end].kind == TOKEN_EOF { return None }
-        if tokens[end].kind == TOKEN_LBRACKET { depth += 1 }
-        if tokens[end].kind == TOKEN_RBRACKET {
+        if tokens[end].kind == lexer.TOKEN_EOF { return None }
+        if tokens[end].kind == lexer.TOKEN_LBRACKET { depth += 1 }
+        if tokens[end].kind == lexer.TOKEN_RBRACKET {
             depth -= 1
             if depth == 0 { break }
         }
@@ -100,32 +105,32 @@ marker_group_token_range: fn(tokens: [Token], tables: TokenTables, start: Int) -
     }
     if end >= tokens.len() { return None }
     ^after: end + 1
-    if after < tokens.len() && tokens[after].kind == TOKEN_COMMA { after += 1 }
+    if after < tokens.len() && tokens[after].kind == lexer.TOKEN_COMMA { after += 1 }
     ^stop: marker_group_skip_semicolons(tokens, after)
-    if stop >= tokens.len() || tokens[stop].kind != TOKEN_RBRACE { return None }
+    if stop >= tokens.len() || tokens[stop].kind != lexer.TOKEN_RBRACE { return None }
     stop = marker_group_skip_semicolons(tokens, stop + 1)
-    if stop >= tokens.len() || tokens[stop].kind != TOKEN_RBRACE { return None }
-    Val(MarkerGroupTokenRange{name: token_decoded(tables, tokens[start]), start: head + 4, end: end, stop: stop})
+    if stop >= tokens.len() || tokens[stop].kind != lexer.TOKEN_RBRACE { return None }
+    Val(MarkerGroupTokenRange{name: lexer.token_decoded(tables, tokens[start]), start: head + 4, end: end, stop: stop})
 }
 
-marker_group_namespace_advance: fn(scope: ^MarkerGroupNamespace, tokens: [Token], tables: TokenTables, index: Int) {
-    if tokens[index].kind == TOKEN_LBRACE {
+marker_group_namespace_advance: fn(scope: ^MarkerGroupNamespace, tokens: [lexer.Token], tables: lexer.TokenTables, index: Int) {
+    if tokens[index].kind == lexer.TOKEN_LBRACE {
         ^previous: String?{None}
-        if index >= 3 && tokens[index - 1].kind == TOKEN_KW_MODULE && tokens[index - 2].kind == TOKEN_COLON && tokens[index - 3].kind == TOKEN_IDENT {
+        if index >= 3 && tokens[index - 1].kind == lexer.TOKEN_KW_MODULE && tokens[index - 2].kind == lexer.TOKEN_COLON && tokens[index - 3].kind == lexer.TOKEN_IDENT {
             previous = Val(scope.path.copy())
-            name: token_decoded(tables, tokens[index - 3])
+            name: lexer.token_decoded(tables, tokens[index - 3])
             scope.path = if scope.path == "" { name } else { "{scope.path}.{name}" }
         }
         scope.braces.push(previous)
     }
-    if tokens[index].kind == TOKEN_RBRACE && scope.braces.len() > 0 {
+    if tokens[index].kind == lexer.TOKEN_RBRACE && scope.braces.len() > 0 {
         previous: scope.braces.pop() ?? None
         if previous == .Val(path) { scope.path = path }
     }
 }
 
-named_marker_groups: fn(tokens: [Token], tables: TokenTables) -> [NamedMarkerGroupTokens] {
-    if name_find(tables.names, "Marker") == None || name_find(tables.names, "group") == None {
+named_marker_groups: fn(tokens: [lexer.Token], tables: lexer.TokenTables) -> [NamedMarkerGroupTokens] {
+    if names.name_find(tables.names, "Marker") == None || names.name_find(tables.names, "group") == None {
         return [NamedMarkerGroupTokens]{}
     }
     code: marker_group_code(tokens)
@@ -139,10 +144,10 @@ named_marker_groups: fn(tokens: [Token], tables: TokenTables) -> [NamedMarkerGro
             }
         } ?? true
         if declarative && marker_group_token_range(code, tables, index) == .Val(range) {
-            name: if scope.path == "" { range.name } else { "{scope.path}.{range.name}" }
-            ^member_tables: token_tables()
+            name: if scope.path == "" { range.name.copy() } else { "{scope.path}.{range.name}" }
+            ^member_tables: lexer.token_tables()
             member_tables.has_paste = tables.has_paste
-            ^members: [Token]{}
+            ^members: [lexer.Token]{}
             loop cursor in range.start..<range.end {
                 members.push(marker_group_rebase_token(code[cursor], tables, ^member_tables))
             }
@@ -196,24 +201,22 @@ marker_group_expandable: fn(group: NamedMarkerGroupTokens, local: [NamedMarkerGr
     scope: parts.slice(0, parts.len() - 1).join(".")
     loop index < group.members.len() {
         kind: group.members[index].kind
-        if depth == 0 && entry && kind != TOKEN_SEMI {
-            if kind == TOKEN_BANG { return false }
+        if depth == 0 && entry && kind != lexer.TOKEN_SEMI {
+            if kind == lexer.TOKEN_BANG { return false }
             path: marker_token_path(group.members, group.tables, index) ?? return false
             name: path.name
-            if name == "Unsafe" || name == "Impure" || name == "Nondeterministic" || name == "Allow" || name == "Scrub" || name == "FX" {
-                return false
-            }
+            if !registration_facts.registration_marker_groupable(name) { return false }
             if marker_group_find(local, imported, name, scope) != None { return false }
             index = path.end
             count += 1
             entry = false
             skip
         }
-        if kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET || kind == TOKEN_LBRACE { depth += 1 }
-        if (kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET || kind == TOKEN_RBRACE) && depth > 0 {
+        if kind == lexer.TOKEN_LPAREN || kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LBRACE { depth += 1 }
+        if (kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_RBRACKET || kind == lexer.TOKEN_RBRACE) && depth > 0 {
             depth -= 1
         }
-        if depth == 0 && kind == TOKEN_COMMA { entry = true }
+        if depth == 0 && kind == lexer.TOKEN_COMMA { entry = true }
         index += 1
     }
     count >= 2
@@ -222,35 +225,35 @@ marker_group_expandable: fn(group: NamedMarkerGroupTokens, local: [NamedMarkerGr
 // Tokens from another lexed source carry table-local IDs. Preserve the old
 // self-contained-payload behavior by importing every referenced fact, including
 // nested interpolation tokens, into the destination table before insertion.
-marker_group_rebase_token: fn(token: Token, source: TokenTables, tables: ^TokenTables) -> Token {
+marker_group_rebase_token: fn(token: lexer.Token, source: lexer.TokenTables, tables: ^lexer.TokenTables) -> lexer.Token {
     ^value: token
-    value.text = token_intern_name(^tables, token_name_text(source, token.text))
-    value.decoded = token_intern_name(^tables, token_name_text(source, token.decoded))
+    value.text = tokens_mod.token_intern_name(^tables, lexer.token_name_text(source, token.text))
+    value.decoded = tokens_mod.token_intern_name(^tables, lexer.token_name_text(source, token.decoded))
     if token.literal < 0 { return value }
     literal: source.literals[token.literal]
-    ^parts: [StringPart]{}
+    ^parts: [lexer.StringPart]{}
     loop part in literal.string_parts {
-        ^nested: [Token]{}
+        ^nested: [lexer.Token]{}
         loop inner in part.tokens { nested.push(marker_group_rebase_token(inner, source, ^tables)) }
-        parts.push(StringPart{kind: part.kind, span: part.span, text: token_intern_name(^tables, token_name_text(source, part.text)), byte: part.byte, tokens: nested.move()})
+        parts.push(lexer.StringPart{kind: part.kind, span: part.span, text: tokens_mod.token_intern_name(^tables, lexer.token_name_text(source, part.text)), byte: part.byte, tokens: nested.move()})
     }
     // The typed-head reading, rebased the same way as a token of its own.
     ^head: -1
-    ^head_decoded: name_empty()
+    ^head_decoded: names.name_empty()
     if literal.head >= 0 {
         ^reading: token
         reading.literal = literal.head
         reading.decoded = literal.head_decoded
         rebased: marker_group_rebase_token(reading, source, ^tables)
         head = rebased.literal
-        head_decoded = rebased.decoded
+        head_decoded = rebased.decoded.copy()
     }
-    tables.literals.push(TokenLiteral{integer: literal.integer.copy(), decimal: literal.decimal.copy(), suffix: token_intern_name(^tables, token_name_text(source, literal.suffix)), interpolations: literal.interpolations, string_parts: parts.move(), head: head, head_decoded: head_decoded, deferred: literal.deferred.copy(), escapes: literal.escapes.copy()})
+    tables.literals.push(lexer.TokenLiteral{integer: literal.integer.copy(), decimal: literal.decimal.copy(), suffix: tokens_mod.token_intern_name(^tables, lexer.token_name_text(source, literal.suffix)), interpolations: literal.interpolations, string_parts: parts.move(), head: head, head_decoded: head_decoded, deferred: literal.deferred.copy(), escapes: literal.escapes.copy()})
     value.literal = tables.literals.len() - 1
     value
 }
 
-marker_group_push_members: fn(output: ^[Token], group: NamedMarkerGroupTokens, span: Span, tables: ^TokenTables) {
+marker_group_push_members: fn(output: ^[lexer.Token], group: NamedMarkerGroupTokens, span: foundation.Span, tables: ^lexer.TokenTables) {
     loop token in group.members {
         ^value: marker_group_rebase_token(token, group.tables, ^tables)
         value.span = span
@@ -258,13 +261,13 @@ marker_group_push_members: fn(output: ^[Token], group: NamedMarkerGroupTokens, s
     }
 }
 
-expand_named_marker_groups_with_uses: fn(tokens: [Token], tables: ^TokenTables, imported: [NamedMarkerGroupTokens]) -> ExpandedMarkerGroups {
+expand_named_marker_groups_with_uses: fn(tokens: [lexer.Token], tables: ^lexer.TokenTables, imported: [NamedMarkerGroupTokens]) -> ExpandedMarkerGroups {
     local: named_marker_groups(tokens, tables)
     if local.len() == 0 && imported.len() == 0 {
         return ExpandedMarkerGroups{tokens: tokens.copy(), uses: [ExpandedMarkerGroupUse]{}}
     }
     code: marker_group_code(tokens)
-    ^output: [Token]{}
+    ^output: [lexer.Token]{}
     ^uses: [ExpandedMarkerGroupUse]{}
     ^index: 0
     ^scope: MarkerGroupNamespace{path: "", braces: [String?]{}}
@@ -274,19 +277,19 @@ expand_named_marker_groups_with_uses: fn(tokens: [Token], tables: ^TokenTables, 
             index = range.stop + 1
             skip
         }
-        if code[index].kind == TOKEN_HASH {
-            if marker_token_path(code, tables, index + 1) == .Val(path) && marker_group_find(local, imported, path.name, scope.path) == .Val(group) && marker_group_expandable(group, local, imported) && (path.end >= code.len() || code[path.end].kind != TOKEN_LPAREN) {
-                span: Span{start: code[index].span.start, end: code[path.end - 1].span.end}
-                uses.push(ExpandedMarkerGroupUse{name: group.name, span: span})
+        if code[index].kind == lexer.TOKEN_HASH {
+            if marker_token_path(code, tables, index + 1) == .Val(path) && marker_group_find(local, imported, path.name, scope.path) == .Val(group) && marker_group_expandable(group, local, imported) && (path.end >= code.len() || code[path.end].kind != lexer.TOKEN_LPAREN) {
+                span: foundation.Span{start: code[index].span.start, end: code[path.end - 1].span.end}
+                uses.push(ExpandedMarkerGroupUse{name: group.name.copy(), span: span})
                 // The `#`, `[` and `]` each read the marker's own token.
                 ^hash: code[index]
                 hash.span = span
                 ^open: code[index]
                 open.span = span
-                open.kind = TOKEN_LBRACKET
+                open.kind = lexer.TOKEN_LBRACKET
                 ^close: code[index]
                 close.span = span
-                close.kind = TOKEN_RBRACKET
+                close.kind = lexer.TOKEN_RBRACKET
                 output.push(hash)
                 output.push(open)
                 marker_group_push_members(^output, group, span, ^tables)
@@ -294,7 +297,7 @@ expand_named_marker_groups_with_uses: fn(tokens: [Token], tables: ^TokenTables, 
                 index = path.end
                 skip
             }
-            if index + 1 < code.len() && code[index + 1].kind == TOKEN_LBRACKET {
+            if index + 1 < code.len() && code[index + 1].kind == lexer.TOKEN_LBRACKET {
                 output.push(code[index])
                 output.push(code[index + 1])
                 index += 2
@@ -302,22 +305,22 @@ expand_named_marker_groups_with_uses: fn(tokens: [Token], tables: ^TokenTables, 
                 ^entry: true
                 loop index < code.len() {
                     kind: code[index].kind
-                    if depth == 0 && kind == TOKEN_RBRACKET { break }
-                    if depth == 0 && entry && marker_token_path(code, tables, index) == .Val(path) && marker_group_find(local, imported, path.name, scope.path) == .Val(group) && marker_group_expandable(group, local, imported) && (path.end >= code.len() || code[path.end].kind != TOKEN_LPAREN) {
-                        span: Span{start: code[index].span.start, end: code[path.end - 1].span.end}
-                        uses.push(ExpandedMarkerGroupUse{name: group.name, span: span})
+                    if depth == 0 && kind == lexer.TOKEN_RBRACKET { break }
+                    if depth == 0 && entry && marker_token_path(code, tables, index) == .Val(path) && marker_group_find(local, imported, path.name, scope.path) == .Val(group) && marker_group_expandable(group, local, imported) && (path.end >= code.len() || code[path.end].kind != lexer.TOKEN_LPAREN) {
+                        span: foundation.Span{start: code[index].span.start, end: code[path.end - 1].span.end}
+                        uses.push(ExpandedMarkerGroupUse{name: group.name.copy(), span: span})
                         marker_group_push_members(^output, group, span, ^tables)
                         index = path.end
                         entry = false
                         skip
                     }
-                    if kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET || kind == TOKEN_LBRACE {
+                    if kind == lexer.TOKEN_LPAREN || kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LBRACE {
                         depth += 1
                     }
-                    if (kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET || kind == TOKEN_RBRACE) && depth > 0 {
+                    if (kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_RBRACKET || kind == lexer.TOKEN_RBRACE) && depth > 0 {
                         depth -= 1
                     }
-                    entry = depth == 0 && kind == TOKEN_COMMA
+                    entry = depth == 0 && kind == lexer.TOKEN_COMMA
                     output.push(code[index])
                     index += 1
                 }

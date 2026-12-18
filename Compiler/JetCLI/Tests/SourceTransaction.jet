@@ -1,27 +1,15 @@
 // Assemble with Compiler and execute once with the real held-directory host.
 use {
-    jet_foundation.[Span, TextEdit]
-    jet_cli.[
-        JetCLIFix,
-        JetCLIFixFile,
-        JetCLIFixMode,
-        JetCLIFixSkip,
-        JetCLISemOp,
-        JetCLISourceChange,
-        jet_cli_commit_source_changes,
-        jet_cli_fix_added,
-        jet_cli_fix_checked,
-        jet_cli_fix_collect,
-        jet_cli_fix_errors,
-        jet_cli_fix_log,
-        jet_cli_fix_rewrite,
-        jet_cli_fix_run,
-        jet_cli_transaction_relative,
-        jet_cli_undo_source_changes,
-    ]
+    foundation: jet_foundation.common
+    lsp_fixes: jet_cli.lsp_fixes
     cli_sys: core.sys
     cli_files: core.files
     cli_process: core.process
+}
+use {
+    fix_commands: jet_cli.fix_commands
+    shared5: jet_cli.shared5
+    source_transaction: jet_cli.source_transaction
 }
 
 JetCLITransactionFixtureRoot: struct {
@@ -39,34 +27,34 @@ JetCLITransactionFixtureRoot: struct {
     #Defer { close(owner) }
     cli_files.write("{root}/first.jet", "first") !! panic("first source")
     cli_files.write("{root}/second.jet", "second") !! panic("second source")
-    changes: [JetCLISourceChange]{
+    changes: [shared5.SourceChange]{
         {path: "{root}/first.jet", before: "first".bytes(), after: "updated first".bytes()},
         {path: "{root}/second.jet", before: "second".bytes(), after: "updated second".bytes()},
     }
-    log: jet_cli_fix_log(root, "test", changes, [JetCLISemOp]{}, [JetCLIFixSkip]{})
-    path: jet_cli_commit_source_changes(root, changes, "test.log.json", log) !! panic("commit")
+    log: shared5.fix_log(root, "test", changes, [shared5.SemOp]{}, [lsp_fixes.FixSkip]{})
+    path: shared5.commit_source_changes(root, changes, "test.log.json", log) !! panic("commit")
     expected_path: "{root}/.jet/codemods/test.log.json"
     assert(path == expected_path)
     first: cli_files.read("{root}/first.jet") !! panic("read first")
     second: cli_files.read("{root}/second.jet") !! panic("read second")
     assert(first == "updated first" && second == "updated second")
-    stale: jet_cli_commit_source_changes(root, changes, "stale.log.json", log) == .Err(_)
+    stale: shared5.commit_source_changes(root, changes, "stale.log.json", log) == .Err(_)
     assert(stale)
-    marker: jet_cli_undo_source_changes(root, "test.log.json") !! panic("undo")
+    marker: shared5.undo_source_changes(root, "test.log.json") !! panic("undo")
     assert(marker.starts_with("Codemod undo `test` applied\n  Files: 2\n"))
     restored_first: cli_files.read("{root}/first.jet") !! panic("restored first")
     restored_second: cli_files.read("{root}/second.jet") !! panic("restored second")
     assert(restored_first == "first" && restored_second == "second")
     journal: cli_files.exists("{root}/.jet/codemods/transaction.journal")
     assert(!journal)
-    operations: jet_cli_fix_rewrite(`rün: fn() { 1 }`.bytes(), `rün: fn() { 2 }`.bytes())
+    operations: shared5.fix_rewrite(`rün: fn() { 1 }`.bytes(), `rün: fn() { 2 }`.bytes())
     assert(operations.len() == 1)
     if operations[0].from == .Val(from) { assert(from == "1") } else { panic("rewrite from missing") }
     if operations[0].to == .Val(to) { assert(to == "2") } else { panic("rewrite to missing") }
-    assert(jet_cli_fix_rewrite([U8]{255}, [U8]{254}).len() == 0)
-    escaped: jet_cli_transaction_relative(root, "{root}/../outside.jet") == .Err(_)
+    assert(shared5.fix_rewrite([U8]{255}, [U8]{254}).len() == 0)
+    escaped: source_transaction.transaction_relative(root, "{root}/../outside.jet") == .Err(_)
     assert(escaped)
-    malformed: jet_cli_transaction_relative(root, "{root}/folder//name.jet") == .Err(_)
+    malformed: source_transaction.transaction_relative(root, "{root}/folder//name.jet") == .Err(_)
     assert(malformed)
 }
 
@@ -80,21 +68,21 @@ JetCLITransactionFixtureRoot: struct {
     file: "{root}/run.jet"
     source: "run: fn() {{\n    value: 1\n    print(value)\n}}\n"
     cli_files.write(file, source) !! panic("run source")
-    baseline: jet_cli_fix_errors(file, source, [JetCLIFixFile]{}, [String?]{}, "")!
+    baseline: fix_commands.fix_errors(file, source, [lsp_fixes.FixFile]{}, [String?]{}, "")!
     assert(baseline.len() == 0)
     literal: "run: fn() {{\n    value: ".len()
     use_site: "run: fn() {{\n    value: 1\n    print(".len()
-    keep: JetCLIFix{title: "change the value", edit: TextEdit{span: Span{start: literal, end: literal + 1}, new_text: "2"}, applicability: .Safe, safety: .BehaviorPreserving}
-    breaks: JetCLIFix{title: "rename the use", edit: TextEdit{span: Span{start: use_site, end: use_site + "value".len()}, new_text: "missing"}, applicability: .Safe, safety: .BehaviorPreserving}
-    ^rejected: [JetCLIFixSkip]{}
-    ^refused: [JetCLIFixSkip]{}
-    checked: jet_cli_fix_checked(file, source, [JetCLIFixFile]{}, [JetCLIFix]{keep, breaks}, baseline, ^rejected, ^refused, "")!
+    keep: lsp_fixes.Fix{title: "change the value", edit: foundation.TextEdit{span: foundation.Span{start: literal, end: literal + 1}, new_text: "2"}, applicability: .Safe, safety: .BehaviorPreserving}
+    breaks: lsp_fixes.Fix{title: "rename the use", edit: foundation.TextEdit{span: foundation.Span{start: use_site, end: use_site + "value".len()}, new_text: "missing"}, applicability: .Safe, safety: .BehaviorPreserving}
+    ^rejected: [lsp_fixes.FixSkip]{}
+    ^refused: [lsp_fixes.FixSkip]{}
+    checked: fix_commands.fix_checked(file, source, [lsp_fixes.FixFile]{}, [lsp_fixes.Fix]{keep, breaks}, baseline, ^rejected, ^refused, "")!
     assert(checked.source == "run: fn() {{\n    value: 2\n    print(value)\n}}\n")
     assert(checked.applied == 1)
     assert(rejected.len() == 1 && refused.len() == 0)
     assert(rejected[0].title == "rename the use" && rejected[0].reason.starts_with("the edited file no longer checks: "))
-    changes: [JetCLISourceChange]{{path: file, before: source.bytes(), after: checked.source.bytes()}}
-    log: String.from_bytes(jet_cli_fix_log(root, "recheck", changes, [JetCLISemOp]{}, rejected)) !! panic("fix log is UTF-8")
+    changes: [shared5.SourceChange]{{path: file, before: source.bytes(), after: checked.source.bytes()}}
+    log: String.from_bytes(shared5.fix_log(root, "recheck", changes, [shared5.SemOp]{}, rejected)) !! panic("fix log is UTF-8")
     assert(log.contains("\"title\":\"rename the use\"") && log.contains("\"replacement\":\"missing\"") && log.contains("\"reason\":\"the edited file no longer checks: "))
 }
 
@@ -111,21 +99,21 @@ JetCLITransactionFixtureRoot: struct {
     loop index in 0..<27 { body = "{body}    print(gone_{index})\n" }
     source: "{head}{body}}}\n"
     cli_files.write(file, source) !! panic("run source")
-    baseline: jet_cli_fix_errors(file, source, [JetCLIFixFile]{}, [String?]{}, "")!
+    baseline: fix_commands.fix_errors(file, source, [lsp_fixes.FixFile]{}, [String?]{}, "")!
     assert(baseline.len() == 27)
-    trade: JetCLIFix{title: "trade the errors", edit: TextEdit{span: Span{start: head.len(), end: head.len() + body.len()}, new_text: "    print(helpr(1))\n    print(helpr(2))\n"}, applicability: .Safe, safety: .BehaviorPreserving}
-    traded: jet_cli_fix_errors(file, "{head}    print(helpr(1))\n    print(helpr(2))\n}}\n", [JetCLIFixFile]{}, [String?]{}, "")!
-    assert(traded.len() == 2 && (jet_cli_fix_added(traded, baseline) ?? -1) == 0)
-    ^rejected: [JetCLIFixSkip]{}
-    ^refused: [JetCLIFixSkip]{}
-    checked: jet_cli_fix_checked(file, source, [JetCLIFixFile]{}, [JetCLIFix]{trade}, baseline, ^rejected, ^refused, "")!
+    trade: lsp_fixes.Fix{title: "trade the errors", edit: foundation.TextEdit{span: foundation.Span{start: head.len(), end: head.len() + body.len()}, new_text: "    print(helpr(1))\n    print(helpr(2))\n"}, applicability: .Safe, safety: .BehaviorPreserving}
+    traded: fix_commands.fix_errors(file, "{head}    print(helpr(1))\n    print(helpr(2))\n}}\n", [lsp_fixes.FixFile]{}, [String?]{}, "")!
+    assert(traded.len() == 2 && (fix_commands.fix_added(traded, baseline) ?? -1) == 0)
+    ^rejected: [lsp_fixes.FixSkip]{}
+    ^refused: [lsp_fixes.FixSkip]{}
+    checked: fix_commands.fix_checked(file, source, [lsp_fixes.FixFile]{}, [lsp_fixes.Fix]{trade}, baseline, ^rejected, ^refused, "")!
     assert(checked.source == source && checked.applied == 0)
     assert(rejected.len() == 1 && rejected[0].reason.contains("helpr"))
     // The same errors in another order, or fewer of them, add none; one
     // more copy of an error the file had is an added one.
-    assert(jet_cli_fix_added([String]{"E0102: b", "E0102: a"}, [String]{"E0102: a", "E0102: b"}) == None)
-    assert(jet_cli_fix_added([String]{"E0102: a"}, [String]{"E0102: a", "E0102: b"}) == None)
-    assert((jet_cli_fix_added([String]{"E0102: a", "E0102: a"}, [String]{"E0102: a", "E0102: b"}) ?? -1) == 1)
+    assert(fix_commands.fix_added([String]{"E0102: b", "E0102: a"}, [String]{"E0102: a", "E0102: b"}) == None)
+    assert(fix_commands.fix_added([String]{"E0102: a"}, [String]{"E0102: a", "E0102: b"}) == None)
+    assert((fix_commands.fix_added([String]{"E0102: a", "E0102: a"}, [String]{"E0102: a", "E0102: b"}) ?? -1) == 1)
 }
 
 // A file that does not check on its own still calls its private helpers:
@@ -140,7 +128,7 @@ JetCLITransactionFixtureRoot: struct {
     helpers: "priv slab_unlink: fn(x: Int) -> Int {{ x + 1 }}\n\npriv slab_return: fn(x: Int) -> Int {{ x * 2 }}\n\n"
     source: "{helpers}run: fn() {{\n    free: os_load_i64(1)\n    print(\"{{slab_unlnk(free)}}\")\n    print(\"{{slab_return(free)}}\")\n}}\n"
     cli_files.write(file, source) !! panic("run source")
-    if jet_cli_fix_collect(file, source, [JetCLIFixFile]{}, [String?]{}, false, "")! == {
+    if fix_commands.fix_collect(file, source, [lsp_fixes.FixFile]{}, [String?]{}, false, "")! == {
         .Refused(_) -> { panic("the compiler refused the fixture") }
         .Fixes(fixes, errors, _, _, _) -> {
             assert(errors.len() >= 2)
@@ -162,7 +150,7 @@ JetCLITransactionFixtureRoot: struct {
     file: "{root}/run.jet"
     source: "run: fn() {{\n    print(\"{{same(2, 3)}} {{count(4)}}\")\n}}\n\nsame: fn(left: Int, right: Int) -> Bool {{\n    (left + MISSING_OFFSET) == (right + MISSING_OFFSET)\n}}\n\ncount: fn(limit: Int) -> Int {{\n    ^at: 0\n    loop at < limit {{\n        at += 1\n    }}\n    ^seen: false\n    seen = (at + MISSING_OFFSET) == limit && seen\n    at\n}}\n"
     cli_files.write(file, source) !! panic("run source")
-    if jet_cli_fix_collect(file, source, [JetCLIFixFile]{}, [String?]{}, false, "")! == {
+    if fix_commands.fix_collect(file, source, [lsp_fixes.FixFile]{}, [String?]{}, false, "")! == {
         .Refused(_) -> { panic("the compiler refused the fixture") }
         .Fixes(fixes, errors, _, _, _) -> {
             assert(errors.len() >= 2)
@@ -188,17 +176,17 @@ JetCLITransactionFixtureRoot: struct {
     slot: "Slot: struct {{\n    start_ns: Int,\n    label: String,\n\n    impl Equatable {{\n        equal: fn(self, rhs: Slot) -> Bool {{ self.start_ns == rhs.start_ns }}\n    }}\n\n    impl Comparable {{\n        compare: fn(self, rhs: Slot) -> Ordering {{ self.start_ns.compare(rhs.start_ns) }}\n    }}\n}}\n"
     source: "{slot}\nrun: fn() {{\n    ^owners: [Slot:String]{{}}\n    owners[Slot{{start_ns: 10, label: \"a\"}}] = \"ann\"\n    print(owners.len())\n}}\n"
     cli_files.write(file, source) !! panic("run source")
-    if jet_cli_fix_collect(file, source, [JetCLIFixFile]{}, [String?]{}, false, "")! == {
+    if fix_commands.fix_collect(file, source, [lsp_fixes.FixFile]{}, [String?]{}, false, "")! == {
         .Refused(_) -> { panic("the compiler refused the fixture") }
         .Fixes(_, errors, repairs, _, _) -> {
             assert(errors.len() >= 1 && repairs.len() >= 1)
-            ^rejected: [JetCLIFixSkip]{}
-            ^refused: [JetCLIFixSkip]{}
-            checked: jet_cli_fix_checked(file, source, [JetCLIFixFile]{}, repairs, errors, ^rejected, ^refused, "")!
+            ^rejected: [lsp_fixes.FixSkip]{}
+            ^refused: [lsp_fixes.FixSkip]{}
+            checked: fix_commands.fix_checked(file, source, [lsp_fixes.FixFile]{}, repairs, errors, ^rejected, ^refused, "")!
             assert(rejected.len() == 0 && refused.len() == 0)
             assert(checked.applied == 2)
             assert(checked.source.contains("impl KeyBy {{") && !checked.source.contains("impl Equatable") && !checked.source.contains("impl Comparable"))
-            assert(jet_cli_fix_errors(file, checked.source, [JetCLIFixFile]{}, [String?]{}, "")!.len() == 0)
+            assert(fix_commands.fix_errors(file, checked.source, [lsp_fixes.FixFile]{}, [String?]{}, "")!.len() == 0)
         }
     }
 }
@@ -215,12 +203,12 @@ JetCLITransactionFixtureRoot: struct {
     main_source: "helper: fn(x: Int) -> Int {{ x + 1 }}\n\nrun: fn() {{\n    print(caller())\n}}\n"
     cli_files.write(main_file, main_source) !! panic("main source")
     cli_files.write("{root}/Source/Caller.jet", "caller: fn() -> Int {{ helper(1) }}\n") !! panic("caller source")
-    baseline: jet_cli_fix_errors(main_file, main_source, [JetCLIFixFile]{}, [String?]{}, "")!
+    baseline: fix_commands.fix_errors(main_file, main_source, [lsp_fixes.FixFile]{}, [String?]{}, "")!
     assert(baseline.len() == 0)
-    breaks_sibling: JetCLIFix{title: "rename helper", edit: TextEdit{span: Span{start: 0, end: "helper".len()}, new_text: "renamed"}, applicability: .Safe, safety: .BehaviorPreserving}
-    ^rejected: [JetCLIFixSkip]{}
-    ^refused: [JetCLIFixSkip]{}
-    checked: jet_cli_fix_checked(main_file, main_source, [JetCLIFixFile]{}, [JetCLIFix]{breaks_sibling}, baseline, ^rejected, ^refused, "")!
+    breaks_sibling: lsp_fixes.Fix{title: "rename helper", edit: foundation.TextEdit{span: foundation.Span{start: 0, end: "helper".len()}, new_text: "renamed"}, applicability: .Safe, safety: .BehaviorPreserving}
+    ^rejected: [lsp_fixes.FixSkip]{}
+    ^refused: [lsp_fixes.FixSkip]{}
+    checked: fix_commands.fix_checked(main_file, main_source, [lsp_fixes.FixFile]{}, [lsp_fixes.Fix]{breaks_sibling}, baseline, ^rejected, ^refused, "")!
     assert(checked.source == main_source && checked.applied == 0)
     assert(rejected.len() == 1 && refused.len() == 0)
     assert(rejected[0].reason.starts_with("the edited file no longer checks: ") && rejected[0].reason.contains("helper"), rejected[0].reason)
@@ -235,11 +223,11 @@ JetCLITransactionFixtureRoot: struct {
     #Defer { close(owner) }
     file: "{root}/broken.jet"
     cli_files.write(file, "run: fn() {{\n    x: (\n}}\n") !! panic("broken source")
-    text_out: jet_cli_fix_run(file, true, false, "", JetCLIFixMode.Suggestions, false, false, false)!
+    text_out: shared5.fix_run(file, true, false, "", shared5.FixMode.Suggestions, false, false, false)!
     assert(text_out.exit_code != 0)
     assert(!text_out.stderr.contains("no changes made"), text_out.stderr)
     assert(text_out.stderr.contains("Error: Jet.InvalidStatement:"), text_out.stderr)
-    json_out: jet_cli_fix_run(file, true, false, "", JetCLIFixMode.Suggestions, false, false, true)!
+    json_out: shared5.fix_run(file, true, false, "", shared5.FixMode.Suggestions, false, false, true)!
     assert(json_out.exit_code != 0)
     assert(json_out.stdout.contains("\"ok\":false") && json_out.stdout.contains("Jet.InvalidStatement"), json_out.stdout)
 }

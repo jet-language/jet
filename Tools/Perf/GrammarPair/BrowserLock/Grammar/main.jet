@@ -1,0 +1,202 @@
+// The grammar arm of the browser_lock grammar pair (Tools/Perf/GrammarPair.jet):
+// core.browser's `LockDoc` grammar from Core/Browser/Browser.jet, run N times
+// over the corpus. Hand/main.jet runs the pre-cutover line splitter, and both
+// print the exact same digest.
+use {
+    core.grammar.[Grammar]
+    files: core.files
+    text: core.text
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+BrowserLocked: struct {
+    engine: String,
+    version: String,
+    binary: String,
+    protocol: String,
+    size: Int,
+    output_hash: String,
+    driver: String,
+    driver_size: Int,
+}
+
+LockCase: struct {
+    engine: String,
+    raw: String,
+}
+
+// copy: Core/Browser/Browser.jet `LockDoc`, `apply_lock_line` and `parse_locked`.
+LockDoc: Grammar{
+        lock_doc       : first=lock_line rest+=next_lock_line* EOF ;
+        next_lock_line : EOL body=lock_line ;
+        lock_line      : lead=SPACE? body=lock_body? ;
+        lock_body      : header=HEADER # LockHeader
+                       | comment=COMMENT # LockComment
+                       | head=LOCK_HEAD tail=lock_assign? # LockEntry
+                       | '=' val=LOCK_VAL? # LockEmptyKey
+                       ;
+        lock_assign    : '=' val=LOCK_VAL? ;
+        HEADER         : '[' [^\r\n]* ;
+        COMMENT        : '#' [^\r\n]* ;
+        LOCK_HEAD      : [^ \t\r\n\[#=] [^\r\n=]* ;
+        LOCK_VAL       : [^\r\n]+ ;
+        SPACE          : [ \t]+ ;
+        EOL            : '\r'? '\n' ;
+}
+
+empty_browser_locked: fn() -> BrowserLocked {
+    BrowserLocked{engine: "", version: "", binary: "", protocol: "", size: 0, output_hash: "", driver: "", driver_size: 0}
+}
+
+parse_i64: fn(value: String) -> Int? {
+    bytes: value.bytes()
+    if bytes.len() == 0 { return None }
+    ^i: 0
+    if bytes[0] == (U8{43}) || bytes[0] == (U8{45}) {
+        if bytes.len() == 1 { return None }
+        i = 1
+    }
+    loop i < bytes.len() {
+        b: bytes[i]
+        if b < (U8{48}) || b > (U8{57}) { return None }
+        i += 1
+    }
+    Int.parse(value) !! return None
+}
+
+strip_quotes: fn(raw: String) -> String {
+    bytes: raw.bytes()
+    ^start: 0
+    ^end: bytes.len()
+    loop start < end && bytes[start] == (U8{34}) { start += 1 }
+    loop end > start && bytes[end - 1] == (U8{34}) { end -= 1 }
+    ^out: [U8]{}
+    loop i in start..<end { out.push(bytes[i]) }
+    String.from_bytes(out) !! panic("strip_quotes: invalid UTF-8: {err:Debug}")
+}
+
+apply_lock_line: fn(line: LockLine, engine: String, current: ^BrowserLocked, in_browser: ^Bool, found: ^BrowserLocked?) -> Bool {
+    body: line.body ?? return true
+    if body == {
+        .LockHeader(header) -> {
+            if in_browser && current.engine == engine { found = Val(current.copy()) }
+            in_browser = text.trim(header) == "[[browser]]"
+            current = empty_browser_locked()
+        }
+        .LockComment(_) | .LockEmptyKey(_) -> {}
+        .LockEntry(head, tail) -> {
+            if !in_browser { return true }
+            raw_val: if tail == {
+                .Val(assign) -> assign.val.copy() ?? ""
+                .None -> return true
+            }
+            key: text.trim(head)
+            value: strip_quotes(text.trim(raw_val))
+            if key == {
+                "engine" -> current.engine = value
+                "version" -> current.version = value
+                "binary" -> current.binary = value
+                "protocol" -> current.protocol = value
+                "size" -> {
+                    current.size = parse_i64(value) ?? return false
+                }
+                "output-hash" -> current.output_hash = value
+                "driver" -> current.driver = value
+                "driver-size" -> {
+                    current.driver_size = parse_i64(value) ?? return false
+                }
+                else -> {}
+            }
+        }
+    }
+    true
+}
+
+parse_locked: fn(raw: String, engine: String) -> BrowserLocked? {
+    parsed: LockDoc.parse(raw) !! return None
+    ^current: empty_browser_locked()
+    ^in_browser: false
+    ^found: BrowserLocked?{None}
+    if !apply_lock_line(parsed.first, engine, ^current, ^in_browser, ^found) { return None }
+    loop next in parsed.rest {
+        if !apply_lock_line(next.body, engine, ^current, ^in_browser, ^found) { return None }
+    }
+    if in_browser && current.engine == engine { found = Val(current) }
+    entry: found ?? return None
+    if entry.engine == "" || entry.binary == "" || entry.protocol == "" || entry.output_hash == "" {
+        return None
+    }
+    Val(entry)
+}
+
+corpus_cases: fn(raw: String) -> [LockCase] {
+    ^cases: [LockCase]{}
+    loop block in raw.split("\n%%\n") {
+        if block == "" { skip }
+        bytes: block.bytes()
+        ^nl: -1
+        loop i in 0..<bytes.len() {
+            if bytes[i] == (U8{10}) {
+                nl = i
+                break
+            }
+        }
+        if nl < 0 { skip }
+        engine: text.trim(String.from_bytes(bytes.slice(0, nl)) !! "")
+        body: String.from_bytes(bytes.slice(nl + 1, bytes.len())) !! ""
+        cases.push(LockCase{engine: engine, raw: body})
+    }
+    cases
+}
+
+read_all: fn(cases: [LockCase]) -> [BrowserLocked?] {
+    ^out: [BrowserLocked?]{}
+    loop item in cases { out.push(parse_locked(item.raw, item.engine)) }
+    out
+}
+
+size_sum: fn(rows: [BrowserLocked?]) -> Int {
+    ^sum: 0
+    loop row in rows {
+        if row == .Val(entry) { sum += 1 + entry.size + entry.driver_size }
+    }
+    sum
+}
+
+mix: fn(hash: Int, s: String) -> Int {
+    ^h: hash
+    loop b in s.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [BrowserLocked?]) -> String {
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        entry: row.copy() ?? {
+            refused += 1
+            hash = mix(hash, "refused")
+            skip
+        }
+        hash = mix(hash, "{entry.engine}|{entry.version}|{entry.binary}|{entry.protocol}|{entry.size}|{entry.output_hash}|{entry.driver}|{entry.driver_size}")
+    }
+    "locks {rows.len()} refused {refused} hash {hash}"
+}
+
+run: fn(args: Args) {
+    raw: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    cases: corpus_cases(raw)
+    first: read_all(cases)
+    per_pass: size_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += size_sum(read_all(cases))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

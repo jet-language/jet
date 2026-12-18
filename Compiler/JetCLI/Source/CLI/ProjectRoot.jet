@@ -8,34 +8,38 @@
 // declaration cache of the command's discovery session.
 use {
     cli_files: core.files
-    jet_pkg_model.[AuthorityResolver, ManifestError, WorkspaceDeclarationCache, pkg_find_package_roots_checked, pkg_workspace_present]
+    shared5: jet_pkg_model.shared5
+}
+use {
+    entry_carrier: jet_pkg_model.entry_carrier
+    shared4: jet_pkg_model.shared4
 }
 
-jet_cli_selected_project_root: fn(cache: ^WorkspaceDeclarationCache, start: String) -[FS, Env]> String ManifestError! {
-    if jet_cli_find_workspace_root_checked(^cache, start) == {
+selected_project_root: fn(cache: ^shared5.WorkspaceDeclarationCache, start: String) -[FS, Env]> String shared4.Error2! {
+    if find_workspace_root_checked(^cache, start) == {
         .Ok(found) -> {
             if found == .Val(root) { return Ok(root) }
         }
         .Err(error) -> return Err(error)
     }
-    if jet_cli_find_repository_root(start) == .Val(root) { return Ok(root) }
-    if jet_cli_find_package_root_checked(^cache, start) == {
+    if find_repository_root(start) == .Val(root) { return Ok(root) }
+    if find_package_root_checked(^cache, start) == {
         .Ok(found) -> {
             if found == .Val(root) { return Ok(root) }
         }
         .Err(error) -> return Err(error)
     }
-    if AuthorityResolver.authority_walk_root(start) == {
+    if shared5.AuthorityResolver.authority_walk_root(start) == {
         .Ok(root) -> Ok(root)
-        .Err(error) -> Err(ManifestError{diagnostic: error.diagnostic()})
+        .Err(error) -> Err(shared4.Error2{diagnostic: error.diagnostic()})
     }
 }
 
 // `receipt_project_root`: the selected root, else the canonical start, else the
 // start as given. History is optional, so a discovery diagnostic never stops
 // the command that records it.
-jet_cli_receipt_project_root: fn(cache: ^WorkspaceDeclarationCache, start: String) -[FS, Env]> String {
-    if jet_cli_selected_project_root(^cache, start) == {
+receipt_project_root: fn(cache: ^shared5.WorkspaceDeclarationCache, start: String) -[FS, Env]> String {
+    if selected_project_root(^cache, start) == {
         .Ok(root) -> root
         .Err(_) -> cli_files.realpath(start) !! start.copy()
     }
@@ -44,49 +48,49 @@ jet_cli_receipt_project_root: fn(cache: ^WorkspaceDeclarationCache, start: Strin
 // `find_workspace_root_checked`: the nearest directory whose checked authority
 // resolves a workspace declaration. Every failure is the workspace diagnostic,
 // as `find_workspace_root_with_error` maps it.
-jet_cli_find_workspace_root_checked: fn(cache: ^WorkspaceDeclarationCache, start: String) -[FS, Env]> String? ManifestError! {
-    ^dir: AuthorityResolver.authority_walk_root(start) !! return Err(ManifestError{diagnostic: err.workspace_diagnostic()})
+find_workspace_root_checked: fn(cache: ^shared5.WorkspaceDeclarationCache, start: String) -[FS, Env]> String? shared4.Error2! {
+    ^dir: shared5.AuthorityResolver.authority_walk_root(start) !! return Err(shared4.Error2{diagnostic: err.workspace_diagnostic()})
     loop {
-        if AuthorityResolver.open_for_authority_walk(^cache, dir) == {
+        if shared5.AuthorityResolver.open_for_authority_walk(^cache, dir) == {
             .Ok(found) -> {
                 if found == .Val(resolver) {
-                    if pkg_workspace_present(^cache, resolver) == {
+                    if shared5.pkg_workspace_present(^cache, resolver) == {
                         .Ok(present) -> {
                             if present { return Ok(Val(dir)) }
                         }
-                        .Err(error) -> return Err(ManifestError{diagnostic: error.workspace_diagnostic()})
+                        .Err(error) -> return Err(shared4.Error2{diagnostic: error.workspace_diagnostic()})
                     }
                 }
             }
-            .Err(error) -> return Err(ManifestError{diagnostic: error.workspace_diagnostic()})
+            .Err(error) -> return Err(shared4.Error2{diagnostic: error.workspace_diagnostic()})
         }
-        dir = AuthorityResolver.authority_walk_parent(dir) ?? return Ok(None)
+        dir = shared5.AuthorityResolver.authority_walk_parent(dir) ?? return Ok(None)
     }
 }
 
 // `find_repository_root`: the nearest real `.git` marker, never a link to one.
 // A worktree's `.git` file is a repository marker too.
-jet_cli_find_repository_root: fn(start: String) -[FS, Env]> String? {
-    ^dir: AuthorityResolver.authority_walk_root(start) !! return None
+find_repository_root: fn(start: String) -[FS, Env]> String? {
+    ^dir: shared5.AuthorityResolver.authority_walk_root(start) !! return None
     loop {
         marker: if dir.ends_with("/") { "{dir}.git" } else { "{dir}/.git" }
         if cli_files.stat(marker) == .Ok(info) {
             if !info.is_symlink && (info.is_dir || info.is_file) { return Val(dir) }
         }
-        dir = AuthorityResolver.authority_walk_parent(dir) ?? return None
+        dir = shared5.AuthorityResolver.authority_walk_parent(dir) ?? return None
     }
 }
 
 // `find_package_root_checked`: the extracted manifest root or the inline
 // Package carrier's root, found in one climb; the inline root wins so a later
 // facts read reports the explicit conflict instead of silently choosing one.
-jet_cli_find_package_root_checked: fn(cache: ^WorkspaceDeclarationCache, start: String) -[FS, Env]> String? ManifestError! {
-    roots: if pkg_find_package_roots_checked(^cache, start, true) == {
+find_package_root_checked: fn(cache: ^shared5.WorkspaceDeclarationCache, start: String) -[FS, Env]> String? shared4.Error2! {
+    roots: if entry_carrier.pkg_find_package_roots_checked(^cache, start, true) == {
         .Ok(found) -> found
         .Err(error) -> {
             return Err(error)
         }
     }
-    if roots.inline != None { return Ok(roots.inline) }
-    Ok(roots.manifest)
+    if roots.inline != None { return Ok(roots.inline.copy()) }
+    Ok(roots.manifest.copy())
 }

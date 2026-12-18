@@ -7,32 +7,31 @@
 use {
     perf_hex: core.encoding.hex
     inst_files: core.files
-    jet_backend.[X64ImageFunction, X64Jetline, X64JetlineFunction, X64LineRow, X64ListingSymbol, x64_hex, x64_image_function_find, x64_jetline_find, x64_jetline_line, x64_jetline_rows, x64_listing, x64_listing_text]
-    jet_debug.[NativeCode, native_elf_codes]
-    jet_driver.[JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USAGE]
-    jet_foundation.[
-        CanonicalJSON,
-        CanonicalJSONField,
-        TRACE_COUNTERS,
-        TraceReceiptSection,
-        canonical_json_sha256,
-        jettrace_array,
-        jettrace_object_view,
-        trace_counter_name,
-        trace_id,
-    ]
+    loader: jet_backend.loader
+    debug_mod: jet_debug.shared
+    verbs: jet_driver.verbs
+    canonical_json: jet_foundation.canonical_json
+}
+use {
+    backend: jet_backend.common
+    decoder: jet_backend.decoder
+    emission: jet_backend.emission
+    jetline: jet_backend.jetline
+    listing: jet_backend.listing
+    shared5_mod: jet_foundation.shared5
+    validate: jet_foundation.validate
 }
 
 // The code a trace keeps, at most, in bytes: a function past it is kept
 // cut, its sampled instructions without its code.
-JET_CLI_PERF_CODE_CAP: 1048576
+PERF_CODE_CAP: 1048576
 
 // One sampled function as the capture gathers it: its code [low, high),
 // its name and file as the line table gives them (a `.symtab` symbol's
 // name and no file outside Jet functions), its line table entry (-1 for a
 // `.symtab` symbol), its CPU-time samples and its captured counters'
 // events, and the program counters sampled in it.
-JetCLIPerfCode: struct {
+PerfCode: struct {
     low: Int,
     high: Int,
     name: String,
@@ -40,157 +39,16 @@ JetCLIPerfCode: struct {
     function: Int,
     samples: U64,
     events: [U64],
-    rows: [JetCLIPerfPc],
-}
-
-// The trace's `instructions` receipt section (type `JetPerfInstructions`)
-// of the run `sampled` counted from the ELF image `elf`, built at
-// optimization level `level`: each function a sampled program counter is
-// in, the most samples first, then the most counter events. A function
-// keeps its symbol, file, level (null outside Jet functions), link address,
-// size, its code as hex, its line rows `{"line":7,"offset":10}` where the
-// line changes, the names its calls, jumps and rip-relative operands reach,
-// the runs of code inlined into it `{"call_line":14,"name":"sum_squares",
-// "offset":16,"size":40}`, and one row per sampled instruction: its offset,
-// samples and events, one count per captured counter (`counters`). Past
-// JET_CLI_PERF_CODE_CAP bytes of code a function is kept `cut`: no code, no
-// names, and the lines of its sampled instructions alone. `bytes`, `kept`
-// and `cut` count the code and functions kept, `samples` the run's CPU-time
-// samples. None when no sampled program counter is in a function.
-jet_cli_perf_instructions_section: fn(elf: [U8], level: Int, sampled: JetCLIPerfSamples) -> TraceReceiptSection? {
-    // The counters the run captured, by their index of TRACE_COUNTERS.
-    ^captured: [Int]{}
-    loop (index, period) in sampled.periods {
-        if period > (U64{0}) { captured.push(index) }
-    }
-    ^found: [JetCLIPerfCode]{}
-    ^at: [Int:Int]{}
-    loop named in sampled.pcs {
-        index: jet_cli_perf_code_entry(^found, ^at, sampled.table, sampled.functions, named.pc, captured.len()) ?? skip
-        events: [loop counter in captured { named.events[counter] }]
-        found[index].samples += named.samples
-        loop k in 0..<events.len() { found[index].events[k] = found[index].events[k] + events[k] }
-        found[index].rows.push(JetCLIPerfPc{pc: named.pc, samples: named.samples, events: events})
-    }
-    if found.len() == 0 { return None }
-    found.sort_by(fn(left: JetCLIPerfCode, right: JetCLIPerfCode) { (right.samples <=> left.samples).then(jet_cli_perf_code_events(right) <=> jet_cli_perf_code_events(left)).then(left.low <=> right.low) })
-    loop index in 0..<found.len() {
-        found[index].rows.sort_by(fn(left: JetCLIPerfPc, right: JetCLIPerfPc) { left.pc <=> right.pc })
-    }
-    symbols: jet_cli_perf_code_symbols(sampled.table, sampled.functions)
-    codes: native_elf_codes(elf, ".text")
-    ^functions: [CanonicalJSON]{}
-    ^bytes: 0
-    ^kept: 0
-    ^cut: 0
-    loop code in found {
-        size: code.high - code.low
-        held: if bytes + size <= JET_CLI_PERF_CODE_CAP { jet_cli_perf_code_bytes(codes, code.low, size) } else { None }
-        ^lines: [CanonicalJSON]{}
-        ^names: [CanonicalJSON]{}
-        ^hex: ""
-        if {
-            held == .Val(text) -> {
-                ^last: 0
-                ^reached: [Int:Bool]{}
-                loop row in x64_listing(text, code.low, sampled.table, code.function, symbols, [Int:String]{}) {
-                    if row.line > 0 && row.line != last {
-                        lines.push(jet_cli_perf_code_line(row.offset, row.line))
-                        last = row.line
-                    }
-                    if row.reach >= 0 && row.target != "" && !reached.has_key(row.reach) {
-                        reached[row.reach] = true
-                        names.push(CanonicalJSON.Object([CanonicalJSONField]{{key: "address", value: CanonicalJSON.Integer("{row.reach}")}, {key: "name", value: CanonicalJSON.String("{row.target}")}}))
-                    }
-                }
-                hex = perf_hex.encode(text)
-                bytes += size
-                kept += 1
-            }
-            else -> {
-                if code.function >= 0 {
-                    ^last: 0
-                    loop row in code.rows {
-                        line: x64_jetline_line(sampled.table, sampled.table.functions[code.function], row.pc) ?? 0
-                        if line > 0 && line != last {
-                            lines.push(jet_cli_perf_code_line(row.pc - code.low, line))
-                            last = line
-                        }
-                    }
-                }
-                cut += 1
-            }
-        }
-        instructions: [loop row in code.rows { CanonicalJSON.Object(
-            [CanonicalJSONField]{
-                {key: "events", value: jet_cli_perf_code_counts(row.events)},
-                {key: "offset", value: CanonicalJSON.Integer("{row.pc - code.low}")},
-                {key: "samples", value: CanonicalJSON.Integer("{row.samples}")},
-            },
-        ) }]
-        // The runs of code inlined into the function, from its DWARF
-        // subprogram: each run's function, the line of the call it stands
-        // for and its code [offset, offset + size), a nested run after the
-        // run it is nested in.
-        ^inlined: [CanonicalJSON]{}
-        if code.function >= 0 && sampled.inlines.functions.get(code.low) == .Val(facts) {
-            loop run in facts.inlined {
-                if run.low < code.low || run.high > code.high || run.high <= run.low { skip }
-                origin: sampled.inlines.abstracts.get(run.origin) ?? skip
-                inlined.push(
-                    CanonicalJSON.Object(
-                        [CanonicalJSONField]{
-                            {key: "call_line", value: CanonicalJSON.Integer("{run.call_line}")},
-                            {key: "name", value: CanonicalJSON.String("{origin.name}")},
-                            {key: "offset", value: CanonicalJSON.Integer("{run.low - code.low}")},
-                            {key: "size", value: CanonicalJSON.Integer("{run.high - run.low}")},
-                        },
-                    ),
-                )
-            }
-        }
-        functions.push(
-            CanonicalJSON.Object(
-                [CanonicalJSONField]{
-                    {key: "address", value: CanonicalJSON.Integer("{code.low}")},
-                    {key: "code", value: CanonicalJSON.String(hex)},
-                    {key: "cut", value: CanonicalJSON.Bool(held == None)},
-                    {key: "events", value: jet_cli_perf_code_counts(code.events)},
-                    {key: "file", value: CanonicalJSON.String("{code.file}")},
-                    {key: "inlined", value: CanonicalJSON.Array(inlined)},
-                    {key: "instructions", value: CanonicalJSON.Array(instructions)},
-                    {key: "level", value: if code.function >= 0 { CanonicalJSON.Integer("{level}") } else { CanonicalJSON.Null }},
-                    {key: "lines", value: CanonicalJSON.Array(lines)},
-                    {key: "names", value: CanonicalJSON.Array(names)},
-                    {key: "samples", value: CanonicalJSON.Integer("{code.samples}")},
-                    {key: "size", value: CanonicalJSON.Integer("{size}")},
-                    {key: "symbol", value: CanonicalJSON.String("{code.name}")},
-                },
-            ),
-        )
-    }
-    counters: [loop counter in captured { CanonicalJSON.String(trace_counter_name(TRACE_COUNTERS[counter])) }]
-    value: CanonicalJSON.Object(
-        [CanonicalJSONField]{
-            {key: "bytes", value: CanonicalJSON.Integer("{bytes}")},
-            {key: "cap_bytes", value: CanonicalJSON.Integer("{JET_CLI_PERF_CODE_CAP}")},
-            {key: "counters", value: CanonicalJSON.Array(counters)},
-            {key: "cut", value: CanonicalJSON.Integer("{cut}")},
-            {key: "functions", value: CanonicalJSON.Array(functions)},
-            {key: "kept", value: CanonicalJSON.Integer("{kept}")},
-            {key: "samples", value: CanonicalJSON.Integer("{sampled.total}")},
-        },
-    )
-    Val(TraceReceiptSection{name: "instructions", type_name: "JetPerfInstructions", value: value.copy(), digest: canonical_json_sha256(value)})
+    rows: [shared5.PerfPc],
 }
 
 // The entry of `found` (by its start in `at`) for the function holding
 // program counter `pc`: the line table's function, else the `.symtab`
 // symbol's, added with `width` counters when it has none. None outside
 // both.
-jet_cli_perf_code_entry: fn(found: ^[JetCLIPerfCode], at: ^[Int:Int], table: X64Jetline, functions: [X64ImageFunction], pc: Int, width: Int) -> Int? {
-    function: x64_jetline_find(table, pc)
-    symbol: if function >= 0 { -1 } else { x64_image_function_find(functions, pc) }
+perf_code_entry: fn(found: ^[PerfCode], at: ^[Int:Int], table: jetline.X64Jetline, functions: [loader.X64ImageFunction], pc: Int, width: Int) -> Int? {
+    function: jetline.x64_jetline_find(table, pc)
+    symbol: if function >= 0 { -1 } else { loader.x64_image_function_find(functions, pc) }
     if function < 0 && symbol < 0 { return None }
     low: if function >= 0 { table.functions[function].low } else { functions[symbol].start }
     if at.get(low) == .Val(index) { return Val(index) }
@@ -199,58 +57,28 @@ jet_cli_perf_code_entry: fn(found: ^[JetCLIPerfCode], at: ^[Int:Int], table: X64
     at[low] = found.len()
     if {
         function >= 0 -> {
-            found.push(JetCLIPerfCode{low: low, high: table.functions[function].high, name: "{table.functions[function].name}", file: "{table.functions[function].file}", function: function, samples: U64{0}, events: events, rows: [JetCLIPerfPc]{}})
+            found.push(PerfCode{low: low, high: table.functions[function].high, name: "{table.functions[function].name}", file: "{table.functions[function].file}", function: function, samples: U64{0}, events: events, rows: [shared5.PerfPc]{}})
         }
         else -> {
-            found.push(JetCLIPerfCode{low: low, high: low + functions[symbol].size, name: "{functions[symbol].name}", file: "", function: -1, samples: U64{0}, events: events, rows: [JetCLIPerfPc]{}})
+            found.push(PerfCode{low: low, high: low + functions[symbol].size, name: "{functions[symbol].name}", file: "", function: -1, samples: U64{0}, events: events, rows: [shared5.PerfPc]{}})
         }
     }
     Val(found.len() - 1)
 }
 
 // A function's counter events, all counters together.
-jet_cli_perf_code_events: fn(code: JetCLIPerfCode) -> U64 {
+perf_code_events: fn(code: PerfCode) -> U64 {
     ^total: U64{0}
     loop count in code.events { total += count }
     total
 }
 
-// The symbols a capture names what code reaches by, in address order: the
-// line table's functions, then each sized `.symtab` function at another
-// start (a runtime routine, a linked C function).
-jet_cli_perf_code_symbols: fn(table: X64Jetline, functions: [X64ImageFunction]) -> [X64ListingSymbol] {
-    ^symbols: [X64ListingSymbol]{}
-    ^starts: [Int:Bool]{}
-    loop function in table.functions {
-        symbols.push(X64ListingSymbol{address: function.low, size: function.high - function.low, name: "{function.name}"})
-        starts[function.low] = true
-    }
-    loop function in functions {
-        if starts.has_key(function.start) { skip }
-        symbols.push(X64ListingSymbol{address: function.start, size: function.size, name: "{function.name}"})
-    }
-    symbols.sort_by(fn(left: X64ListingSymbol, right: X64ListingSymbol) { (left.address <=> right.address).then(left.name <=> right.name) })
-    symbols
+perf_code_line: fn(offset: Int, line: Int) -> canonical_json.CanonicalJSON {
+    canonical_json.CanonicalJSON.Object([canonical_json.JSONField]{{key: "line", value: canonical_json.CanonicalJSON.Integer("{line}")}, {key: "offset", value: canonical_json.CanonicalJSON.Integer("{offset}")}})
 }
 
-// The `size` bytes of code at link address `low`, from the image's `.text`
-// sections `codes`; None when no section holds them all.
-jet_cli_perf_code_bytes: fn(codes: [NativeCode], low: Int, size: Int) -> [U8]? {
-    loop code in codes {
-        if low >= code.address && low + size <= code.address + code.bytes.len() {
-            from: low - code.address
-            return Val(code.bytes[from..<from + size])
-        }
-    }
-    None
-}
-
-jet_cli_perf_code_line: fn(offset: Int, line: Int) -> CanonicalJSON {
-    CanonicalJSON.Object([CanonicalJSONField]{{key: "line", value: CanonicalJSON.Integer("{line}")}, {key: "offset", value: CanonicalJSON.Integer("{offset}")}})
-}
-
-jet_cli_perf_code_counts: fn(counts: [U64]) -> CanonicalJSON {
-    CanonicalJSON.Array([loop count in counts { CanonicalJSON.Integer("{count}") }])
+perf_code_counts: fn(counts: [U64]) -> canonical_json.CanonicalJSON {
+    canonical_json.CanonicalJSON.Array([loop count in counts { canonical_json.CanonicalJSON.Integer("{count}") }])
 }
 
 // One function of a trace's `instructions` section as the view reads it:
@@ -258,7 +86,7 @@ jet_cli_perf_code_counts: fn(counts: [U64]) -> CanonicalJSON {
 // (each at its address alone), `inlined` the runs of code inlined into it,
 // `events` its events per counter of JetCLIPerfInstructions.counters, and
 // `rows` its sampled instructions.
-JetCLIPerfListed: struct {
+PerfListed: struct {
     symbol: String,
     file: String,
     level: Int?,
@@ -266,18 +94,18 @@ JetCLIPerfListed: struct {
     size: Int,
     code: [U8],
     cut: Bool,
-    lines: [X64LineRow],
-    names: [X64ListingSymbol],
-    inlined: [JetCLIPerfInlinedRun],
+    lines: [emission.X64LineRow],
+    names: [listing.X64ListingSymbol],
+    inlined: [PerfInlinedRun],
     samples: Int,
     events: [Int],
-    rows: [JetCLIPerfListedRow],
+    rows: [PerfListedRow],
 }
 
 // A run of code inlined into a listed function: the function inlined, the
 // line of the call it stands for, and its code [offset, offset + size) in
 // the function.
-JetCLIPerfInlinedRun: struct {
+PerfInlinedRun: struct {
     name: String,
     call_line: Int,
     offset: Int,
@@ -286,7 +114,7 @@ JetCLIPerfInlinedRun: struct {
 
 // A sampled instruction: its offset in its function, its samples and its
 // events per counter.
-JetCLIPerfListedRow: struct {
+PerfListedRow: struct {
     offset: Int,
     samples: Int,
     events: [Int],
@@ -294,16 +122,16 @@ JetCLIPerfListedRow: struct {
 
 // A trace's `instructions` section: the counters the run captured, its
 // CPU-time samples and its functions, hottest first.
-JetCLIPerfInstructions: struct {
+PerfInstructions: struct {
     counters: [String],
     samples: Int,
-    functions: [JetCLIPerfListed],
+    functions: [PerfListed],
 }
 
 // One instruction as the view lists it: its address and offset, its line
 // (0 for none), its bytes as hex and its text ("" for a cut function's,
 // whose code the trace doesn't keep), its samples and events.
-JetCLIPerfListedInstruction: struct {
+PerfListedInstruction: struct {
     address: Int,
     offset: Int,
     line: Int,
@@ -313,101 +141,69 @@ JetCLIPerfListedInstruction: struct {
     events: [Int],
 }
 
-// The value of the trace's receipt section `name`, read in place.
-jet_cli_perf_section_fields: fn(trace: CanonicalJSON, name: String) -> View<CanonicalJSONField>? from trace {
-    items: jet_cli_perf_rows(trace, "receipt_sections") !! return None
-    loop index in 0..<items.len() {
-        fields: jettrace_object_view(items[index], "receipt section") !! skip
-        if (jet_cli_perf_field_text(fields, "name") ?? "") != name { skip }
-        at: jet_cli_perf_key(fields, "value") ?? return None
-        value: jettrace_object_view(fields[at].value, "receipt {name}") !! return None
-        return Val(value)
-    }
-    None
-}
-
-// The trace's `instructions` section; None when it keeps none.
-jet_cli_perf_instructions_read: fn(trace: CanonicalJSON) -> JetCLIPerfInstructions? {
-    fields: jet_cli_perf_section_fields(trace, "instructions") ?? return None
-    counters_at: jet_cli_perf_key(fields, "counters") ?? return None
-    functions_at: jet_cli_perf_key(fields, "functions") ?? return None
-    samples_at: jet_cli_perf_key(fields, "samples") ?? return None
-    ^read: JetCLIPerfInstructions{counters: [String]{}, samples: jet_cli_perf_number(fields[samples_at].value), functions: [JetCLIPerfListed]{}}
-    counters: jettrace_array(fields[counters_at].value, "instructions.counters") !! return None
-    loop name in counters {
-        if name == .String(text) { read.counters.push("{text}") }
-    }
-    functions: jettrace_array(fields[functions_at].value, "instructions.functions") !! return None
-    loop item in functions {
-        listed: jet_cli_perf_listed_read(item) ?? return None
-        read.functions.push(listed)
-    }
-    Val(read)
-}
-
 // An integer value as a number, 0 for any other value.
-jet_cli_perf_number: fn(value: CanonicalJSON) -> Int {
+perf_number: fn(value: canonical_json.CanonicalJSON) -> Int {
     if value == .Integer(digits) { return Int.parse(digits) !! panic("jet_cli_perf_number: a canonical JSON integer is a whole number") }
     0
 }
 
 // An array of integers as numbers.
-jet_cli_perf_numbers: fn(value: CanonicalJSON) -> [Int] {
-    items: jettrace_array(value, "counts") !! return [Int]{}
-    [loop item in items { jet_cli_perf_number(item) }]
+perf_numbers: fn(value: canonical_json.CanonicalJSON) -> [Int] {
+    items: shared5_mod.jettrace_array(value, "counts") !! return [Int]{}
+    [loop item in items { perf_number(item) }]
 }
 
 // One function of the `instructions` section (the validator checked its
 // shape when the trace was read).
-jet_cli_perf_listed_read: fn(item: CanonicalJSON) -> JetCLIPerfListed? {
-    fields: jettrace_object_view(item, "instructions function") !! return None
-    text: jet_cli_perf_field_text(fields, "code") ?? return None
+perf_listed_read: fn(item: canonical_json.CanonicalJSON) -> PerfListed? {
+    fields: validate.jettrace_object_view(item, "instructions function") !! return None
+    text: shared5.perf_field_text(fields, "code") ?? return None
     code: perf_hex.decode(text) !! return None
-    symbol: jet_cli_perf_field_text(fields, "symbol") ?? return None
-    address: jet_cli_perf_member_number(item, "address") ?? return None
-    size: jet_cli_perf_member_number(item, "size") ?? return None
-    cut_at: jet_cli_perf_key(fields, "cut") ?? return None
-    events_at: jet_cli_perf_key(fields, "events") ?? return None
-    lines_at: jet_cli_perf_key(fields, "lines") ?? return None
-    names_at: jet_cli_perf_key(fields, "names") ?? return None
-    inlined_at: jet_cli_perf_key(fields, "inlined") ?? return None
-    rows_at: jet_cli_perf_key(fields, "instructions") ?? return None
-    ^lines: [X64LineRow]{}
-    line_items: jettrace_array(fields[lines_at].value, "instructions.lines") !! return None
+    symbol: shared5.perf_field_text(fields, "symbol") ?? return None
+    address: shared5.perf_member_number(item, "address") ?? return None
+    size: shared5.perf_member_number(item, "size") ?? return None
+    cut_at: shared5.perf_key(fields, "cut") ?? return None
+    events_at: shared5.perf_key(fields, "events") ?? return None
+    lines_at: shared5.perf_key(fields, "lines") ?? return None
+    names_at: shared5.perf_key(fields, "names") ?? return None
+    inlined_at: shared5.perf_key(fields, "inlined") ?? return None
+    rows_at: shared5.perf_key(fields, "instructions") ?? return None
+    ^lines: [emission.X64LineRow]{}
+    line_items: shared5_mod.jettrace_array(fields[lines_at].value, "instructions.lines") !! return None
     loop row in line_items {
-        lines.push(X64LineRow{at: jet_cli_perf_member_number(row, "offset") ?? 0, line: jet_cli_perf_member_number(row, "line") ?? 0})
+        lines.push(emission.X64LineRow{at: shared5.perf_member_number(row, "offset") ?? 0, line: shared5.perf_member_number(row, "line") ?? 0})
     }
-    ^names: [X64ListingSymbol]{}
-    name_items: jettrace_array(fields[names_at].value, "instructions.names") !! return None
+    ^names: [listing.X64ListingSymbol]{}
+    name_items: shared5_mod.jettrace_array(fields[names_at].value, "instructions.names") !! return None
     loop row in name_items {
-        names.push(X64ListingSymbol{address: jet_cli_perf_member_number(row, "address") ?? 0, size: 0, name: jet_cli_perf_member_text(row, "name") ?? ""})
+        names.push(listing.X64ListingSymbol{address: shared5.perf_member_number(row, "address") ?? 0, size: 0, name: shared5.perf_member_text(row, "name") ?? ""})
     }
-    names.sort_by(fn(left: X64ListingSymbol, right: X64ListingSymbol) { (left.address <=> right.address).then(left.name <=> right.name) })
-    ^inlined: [JetCLIPerfInlinedRun]{}
-    run_items: jettrace_array(fields[inlined_at].value, "instructions.inlined") !! return None
+    names.sort_by(fn(left: listing.X64ListingSymbol, right: listing.X64ListingSymbol) { (left.address <=> right.address).then(left.name <=> right.name) })
+    ^inlined: [PerfInlinedRun]{}
+    run_items: shared5_mod.jettrace_array(fields[inlined_at].value, "instructions.inlined") !! return None
     loop run in run_items {
-        inlined.push(JetCLIPerfInlinedRun{name: jet_cli_perf_member_text(run, "name") ?? "", call_line: jet_cli_perf_member_number(run, "call_line") ?? 0, offset: jet_cli_perf_member_number(run, "offset") ?? 0, size: jet_cli_perf_member_number(run, "size") ?? 0})
+        inlined.push(PerfInlinedRun{name: shared5.perf_member_text(run, "name") ?? "", call_line: shared5.perf_member_number(run, "call_line") ?? 0, offset: shared5.perf_member_number(run, "offset") ?? 0, size: shared5.perf_member_number(run, "size") ?? 0})
     }
-    ^rows: [JetCLIPerfListedRow]{}
-    row_items: jettrace_array(fields[rows_at].value, "instructions.instructions") !! return None
+    ^rows: [PerfListedRow]{}
+    row_items: shared5_mod.jettrace_array(fields[rows_at].value, "instructions.instructions") !! return None
     loop row in row_items {
-        row_fields: jettrace_object_view(row, "instruction") !! return None
-        events: jet_cli_perf_key(row_fields, "events") ?? return None
-        rows.push(JetCLIPerfListedRow{offset: jet_cli_perf_member_number(row, "offset") ?? 0, samples: jet_cli_perf_member_number(row, "samples") ?? 0, events: jet_cli_perf_numbers(row_fields[events].value)})
+        row_fields: validate.jettrace_object_view(row, "instruction") !! return None
+        events: shared5.perf_key(row_fields, "events") ?? return None
+        rows.push(PerfListedRow{offset: shared5.perf_member_number(row, "offset") ?? 0, samples: shared5.perf_member_number(row, "samples") ?? 0, events: perf_numbers(row_fields[events].value)})
     }
-    listed: JetCLIPerfListed{
+    listed: PerfListed{
         symbol: symbol,
-        file: jet_cli_perf_field_text(fields, "file") ?? "",
-        level: jet_cli_perf_member_number(item, "level"),
+        file: shared5.perf_field_text(fields, "file") ?? "",
+        level: shared5.perf_member_number(item, "level"),
         address: address,
         size: size,
         code: code,
-        cut: fields[cut_at].value == CanonicalJSON.Bool(true),
+        cut: fields[cut_at].value == canonical_json.CanonicalJSON.Bool(true),
         lines: lines,
         names: names,
         inlined: inlined,
-        samples: jet_cli_perf_member_number(item, "samples") ?? 0,
-        events: jet_cli_perf_numbers(fields[events_at].value),
+        samples: shared5.perf_member_number(item, "samples") ?? 0,
+        events: perf_numbers(fields[events_at].value),
         rows: rows,
     }
     Val(listed)
@@ -418,39 +214,39 @@ jet_cli_perf_listed_read: fn(item: CanonicalJSON) -> JetCLIPerfListed? {
 // is -1: each of its code when the trace keeps it, listed with its line
 // rows and names (x64_listing), else each sampled one, its line from the
 // rows.
-jet_cli_perf_listed_instructions: fn(listed: JetCLIPerfListed, line: Int, run: Int) -> [JetCLIPerfListedInstruction] {
+perf_listed_instructions: fn(listed: PerfListed, line: Int, run: Int) -> [PerfListedInstruction] {
     ^sampled: [Int:Int]{}
     loop (index, row) in listed.rows { sampled[row.offset] = index }
-    ^shown: [JetCLIPerfListedInstruction]{}
+    ^shown: [PerfListedInstruction]{}
     if listed.cut {
         loop row in listed.rows {
             ^held: 0
             loop place in listed.lines {
                 if place.at <= row.offset { held = place.line }
             }
-            if (line != 0 && held != line) || !jet_cli_perf_in_run(listed, run, row.offset) { skip }
-            shown.push(JetCLIPerfListedInstruction{address: listed.address + row.offset, offset: row.offset, line: held, bytes: "", text: "", samples: row.samples, events: jet_cli_perf_listed_events(listed, sampled.get(row.offset) ?? -1)})
+            if (line != 0 && held != line) || !perf_in_run(listed, run, row.offset) { skip }
+            shown.push(PerfListedInstruction{address: listed.address + row.offset, offset: row.offset, line: held, bytes: "", text: "", samples: row.samples, events: perf_listed_events(listed, sampled.get(row.offset) ?? -1)})
         }
         return shown
     }
     ^table: [U8]{}
-    x64_jetline_rows(^table, listed.lines)
+    backend.x64_jetline_rows(^table, listed.lines)
     end: table.len()
     high: listed.address + listed.size
-    lines: X64Jetline{table: table, functions: [X64JetlineFunction]{X64JetlineFunction{low: listed.address, high: high, name: "{listed.symbol}", file: "{listed.file}", dir: "", decl: 0, rows: 0, rows_end: end}}, ascending: true}
+    lines: jetline.X64Jetline{table: table, functions: [jetline.X64JetlineFunction]{jetline.X64JetlineFunction{low: listed.address, high: high, name: "{listed.symbol}", file: "{listed.file}", dir: "", decl: 0, rows: 0, rows_end: end}}, ascending: true}
     function: if listed.lines.len() > 0 { 0 } else { -1 }
-    loop row in x64_listing(listed.code, listed.address, lines, function, listed.names, [Int:String]{}) {
-        if (line != 0 && row.line != line) || !jet_cli_perf_in_run(listed, run, row.offset) { skip }
+    loop row in listing.x64_listing(listed.code, listed.address, lines, function, listed.names, [Int:String]{}) {
+        if (line != 0 && row.line != line) || !perf_in_run(listed, run, row.offset) { skip }
         index: sampled.get(row.offset) ?? -1
         shown.push(
-            JetCLIPerfListedInstruction{
+            PerfListedInstruction{
                 address: row.address,
                 offset: row.offset,
                 line: row.line,
                 bytes: perf_hex.encode(row.bytes),
-                text: x64_listing_text(row, listed.address, high),
+                text: listing.x64_listing_text(row, listed.address, high),
                 samples: if index >= 0 { listed.rows[index].samples } else { 0 },
-                events: jet_cli_perf_listed_events(listed, index),
+                events: perf_listed_events(listed, index),
             },
         )
     }
@@ -459,14 +255,14 @@ jet_cli_perf_listed_instructions: fn(listed: JetCLIPerfListed, line: Int, run: I
 
 // Whether offset `offset` of `listed` is in its inlined run `run`; any
 // offset is for -1, the whole function.
-jet_cli_perf_in_run: fn(listed: JetCLIPerfListed, run: Int, offset: Int) -> Bool {
+perf_in_run: fn(listed: PerfListed, run: Int, offset: Int) -> Bool {
     if run < 0 { return true }
     offset >= listed.inlined[run].offset && offset < listed.inlined[run].offset + listed.inlined[run].size
 }
 
 // The innermost inlined run of `listed` holding offset `offset`, the
 // smallest one (a nested run after the run it is nested in); -1 for none.
-jet_cli_perf_innermost: fn(listed: JetCLIPerfListed, offset: Int) -> Int {
+perf_innermost: fn(listed: PerfListed, offset: Int) -> Int {
     ^found: -1
     loop (index, run) in listed.inlined {
         if offset < run.offset || offset >= run.offset + run.size { skip }
@@ -477,8 +273,8 @@ jet_cli_perf_innermost: fn(listed: JetCLIPerfListed, offset: Int) -> Int {
 
 // The function name code at offset `offset` of `listed` runs: its
 // innermost inlined run's, else the function's own.
-jet_cli_perf_named_at: fn(listed: JetCLIPerfListed, offset: Int) -> String {
-    run: jet_cli_perf_innermost(listed, offset)
+perf_named_at: fn(listed: PerfListed, offset: Int) -> String {
+    run: perf_innermost(listed, offset)
     if run < 0 { return "{listed.symbol}" }
     "{listed.inlined[run].name}"
 }
@@ -486,7 +282,7 @@ jet_cli_perf_named_at: fn(listed: JetCLIPerfListed, offset: Int) -> String {
 // The function inlined run `run` of `listed` is inlined into: the innermost
 // other run that holds all of it (one with the same code is the outer one
 // when it comes first), else the function itself.
-jet_cli_perf_run_holder: fn(listed: JetCLIPerfListed, run: Int) -> String {
+perf_run_holder: fn(listed: PerfListed, run: Int) -> String {
     inner: listed.inlined[run]
     ^found: -1
     loop (index, outer) in listed.inlined {
@@ -502,17 +298,17 @@ jet_cli_perf_run_holder: fn(listed: JetCLIPerfListed, run: Int) -> String {
 
 // The samples and events per counter of `listed`'s inlined run `run`, or
 // of the whole function for -1.
-JetCLIPerfCounted: struct {
+PerfCounted: struct {
     samples: Int,
     events: [Int],
 }
 
-jet_cli_perf_run_counted: fn(listed: JetCLIPerfListed, run: Int) -> JetCLIPerfCounted {
-    ^counted: JetCLIPerfCounted{samples: if run < 0 { listed.samples } else { 0 }, events: [Int]{}}
+perf_run_counted: fn(listed: PerfListed, run: Int) -> PerfCounted {
+    ^counted: PerfCounted{samples: if run < 0 { listed.samples } else { 0 }, events: [Int]{}}
     loop count in listed.events { counted.events.push(if run < 0 { count } else { 0 }) }
     if run < 0 { return counted }
     loop row in listed.rows {
-        if !jet_cli_perf_in_run(listed, run, row.offset) { skip }
+        if !perf_in_run(listed, run, row.offset) { skip }
         counted.samples += row.samples
         loop (counter, count) in row.events {
             if counter < counted.events.len() {
@@ -525,26 +321,26 @@ jet_cli_perf_run_counted: fn(listed: JetCLIPerfListed, run: Int) -> JetCLIPerfCo
 
 // The events of `listed`'s sampled instruction `index`, per counter; none
 // counted for -1, an instruction no sample named.
-jet_cli_perf_listed_events: fn(listed: JetCLIPerfListed, index: Int) -> [Int] {
+perf_listed_events: fn(listed: PerfListed, index: Int) -> [Int] {
     events: [loop counter in 0..<listed.events.len() { if index >= 0 && counter < listed.rows[index].events.len() { listed.rows[index].events[counter] } else { 0 } }]
     events
 }
 
 // `part` of `whole` to a tenth of a percent, "33.1%"; "" when `whole` is 0.
-jet_cli_perf_tenths: fn(part: Int, whole: Int) -> String {
+perf_tenths: fn(part: Int, whole: Int) -> String {
     if whole <= 0 { return "" }
     tenths: (part * 1000 + whole /% 2) /% whole
     "{tenths /% 10}.{tenths %% 10}%"
 }
 
 // `part` of `whole` to a whole percent, "97%"; "0%" when `whole` is 0.
-jet_cli_perf_percent: fn(part: Int, whole: Int) -> String {
+perf_percent: fn(part: Int, whole: Int) -> String {
     if whole <= 0 { return "0%" }
     "{(part * 100 + whole /% 2) /% whole}%"
 }
 
 // `text` right-aligned in `width` characters.
-jet_cli_perf_right: fn(text: String, width: Int) -> String {
+perf_right: fn(text: String, width: Int) -> String {
     padding: width - text.len()
     if padding <= 0 { return "{text}" }
     "{" ".repeat(padding)}{text}"
@@ -552,21 +348,9 @@ jet_cli_perf_right: fn(text: String, width: Int) -> String {
 
 // The sampler the trace's `perf` receipt names (jet_cli_perf_pc_json):
 // its source and whether it is precise. None when it names none.
-JetCLIPerfSamplerNamed: struct {
+PerfSamplerNamed: struct {
     source: String,
     precise: Bool,
-}
-
-jet_cli_perf_sampler_named: fn(trace: CanonicalJSON) -> JetCLIPerfSamplerNamed? {
-    perf: jet_cli_perf_section_fields(trace, "perf") ?? return None
-    capture_at: jet_cli_perf_key(perf, "capture") ?? return None
-    capture: jettrace_object_view(perf[capture_at].value, "perf.capture") !! return None
-    sampling_at: jet_cli_perf_key(capture, "sampling") ?? return None
-    sampling: jettrace_object_view(capture[sampling_at].value, "perf.capture.sampling") !! return None
-    pc_at: jet_cli_perf_key(sampling, "pc") ?? return None
-    pc: jettrace_object_view(sampling[pc_at].value, "perf.capture.sampling.pc") !! return None
-    precise_at: jet_cli_perf_key(pc, "precise") ?? return None
-    Val(JetCLIPerfSamplerNamed{source: jet_cli_perf_field_text(pc, "source") ?? return None, precise: pc[precise_at].value == CanonicalJSON.Bool(true)})
 }
 
 // The sampler line: a precise sampler charges each sample to the
@@ -574,7 +358,7 @@ jet_cli_perf_sampler_named: fn(trace: CanonicalJSON) -> JetCLIPerfSamplerNamed? 
 // interrupt landed, which the runtime only avoids where
 // perf_event_paranoid lets it open a precise one (PerfSamples.jet
 // perf_precise_choose tries one at 1 or below).
-jet_cli_perf_sampler_line: fn(sampler: JetCLIPerfSamplerNamed?) -> String {
+perf_sampler_line: fn(sampler: PerfSamplerNamed?) -> String {
     used: sampler.copy() ?? return "sampler: not recorded: a share can sit on an instruction after the one that spent the time"
     if used.precise {
         return "sampler: {used.source}, precise: each sample names the instruction that ran"
@@ -583,95 +367,35 @@ jet_cli_perf_sampler_line: fn(sampler: JetCLIPerfSamplerNamed?) -> String {
 }
 
 // `wanted` as FILE:LINE: the file and line; None for a function's name.
-JetCLIPerfWantedLine: struct {
+PerfWantedLine: struct {
     file: String,
     line: Int,
 }
 
-jet_cli_perf_wanted_line: fn(wanted: String) -> JetCLIPerfWantedLine? {
+perf_wanted_line: fn(wanted: String) -> PerfWantedLine? {
     parts: wanted.split(":").to_list()
     if parts.len() != 2 || parts[0] == "" { return None }
     line: Int.parse(parts[1]) !! return None
-    Val(JetCLIPerfWantedLine{file: "{parts[0]}", line: line})
+    Val(PerfWantedLine{file: "{parts[0]}", line: line})
 }
 
 // Whether `listed` is in `file`: its path, or its path's last part.
-jet_cli_perf_listed_in: fn(listed: JetCLIPerfListed, file: String) -> Bool {
+perf_listed_in: fn(listed: PerfListed, file: String) -> Bool {
     listed.file != "" && (listed.file == file || listed.file.ends_with("/{file}") || inst_files.basename(listed.file) == file)
 }
 
 // One listed function or run of code inlined into it (`run`, an index of
 // its `inlined`, -1 for the function) and the instructions shown, all of
 // them, or those on one line.
-JetCLIPerfShown: struct {
+PerfShown: struct {
     index: Int,
     run: Int,
-    rows: [JetCLIPerfListedInstruction],
-}
-
-// `jet perf view <trace> --instructions[=NAME|FILE:LINE]` of the verified
-// trace read from `path`, as text, `--json` or `--html` (`mode`). Bare,
-// the function or inlined run with the most samples of its own; NAME each
-// function the line table or `.symtab` names so and each run of it the
-// optimizer inlined; FILE:LINE the instructions of that line in each
-// function that has samples there. Shares are each instruction's of its
-// function's or run's samples, as perf annotate gives them, then of its
-// events per captured counter. A trace without the section, or without the
-// function or line, is refused (E2126).
-jet_cli_perf_instructions_view: fn(trace: CanonicalJSON, path: String, wanted: String, mode: String, color: Bool) -> JetDriverVerbOutput {
-    read: jet_cli_perf_instructions_read(trace) ?? return jet_cli_perf_instructions_none(trace, path, color)
-    shown: jet_cli_perf_instructions_shown(read, wanted)
-    if shown.len() == 0 {
-        return jet_cli_perf_no_instructions("`{path}` keeps no instruction samples of `{wanted}`", JET_CLI_PERF_NO_INSTRUCTIONS_WHY, jet_cli_perf_instructions_miss(read), color)
-    }
-    sampler: jet_cli_perf_sampler_named(trace)
-    if mode == "json" {
-        return JetDriverVerbOutput{stdout: jet_cli_perf_json("perf.instructions", jet_cli_perf_instructions_json(trace_id(trace) !! "unknown", read, shown, sampler)), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    }
-    lines: jet_cli_perf_instructions_lines(read, shown, sampler)
-    if mode == "html" {
-        return JetDriverVerbOutput{stdout: jet_cli_perf_instructions_html(trace_id(trace) !! "unknown", lines), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    }
-    ^out: ""
-    loop line in lines { out = "{out}{line}\n" }
-    JetDriverVerbOutput{stdout: out, stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-}
-
-// The functions and inlined runs of `read` that `wanted` names, with the
-// instructions shown: "" the one with the most samples of its own whole,
-// NAME each function and each inlined run so named whole, FILE:LINE that
-// line's instructions of each function sampled there.
-jet_cli_perf_instructions_shown: fn(read: JetCLIPerfInstructions, wanted: String) -> [JetCLIPerfShown] {
-    ^shown: [JetCLIPerfShown]{}
-    if wanted == "" {
-        if read.functions.len() == 0 { return shown }
-        hottest: jet_cli_perf_instructions_hottest(read)
-        shown.push(JetCLIPerfShown{index: hottest.index, run: hottest.run, rows: jet_cli_perf_listed_instructions(read.functions[hottest.index], 0, hottest.run)})
-        return shown
-    }
-    by_line: jet_cli_perf_wanted_line(wanted)
-    loop (index, listed) in read.functions {
-        if by_line == .Val(place) {
-            if !jet_cli_perf_listed_in(listed, place.file) { skip }
-            rows: jet_cli_perf_listed_instructions(listed, place.line, -1)
-            if rows.len() > 0 { shown.push(JetCLIPerfShown{index: index, run: -1, rows: rows}) }
-            skip
-        }
-        if listed.symbol == wanted {
-            shown.push(JetCLIPerfShown{index: index, run: -1, rows: jet_cli_perf_listed_instructions(listed, 0, -1)})
-        }
-        loop (run, inlined) in listed.inlined {
-            if inlined.name == wanted {
-                shown.push(JetCLIPerfShown{index: index, run: run, rows: jet_cli_perf_listed_instructions(listed, 0, run)})
-            }
-        }
-    }
-    shown
+    rows: [PerfListedInstruction],
 }
 
 // A function of `read` (`index`) or a run inlined into it (`run`, -1 for
 // the function).
-JetCLIPerfPlace: struct {
+PerfPlace: struct {
     index: Int,
     run: Int,
 }
@@ -680,37 +404,27 @@ JetCLIPerfPlace: struct {
 // those whose innermost code it is (jet_cli_perf_innermost); the hottest
 // function when none has any. At -O2 a hot loop inlined into its caller is
 // the run, not the caller that holds it.
-jet_cli_perf_instructions_hottest: fn(read: JetCLIPerfInstructions) -> JetCLIPerfPlace {
-    ^best: JetCLIPerfPlace{index: 0, run: -1}
+perf_instructions_hottest: fn(read: PerfInstructions) -> PerfPlace {
+    ^best: PerfPlace{index: 0, run: -1}
     ^most: 0
     loop (index, listed) in read.functions {
         ^own: [Int:Int]{}
         loop row in listed.rows {
-            at: jet_cli_perf_innermost(listed, row.offset)
+            at: perf_innermost(listed, row.offset)
             own[at] = (own.get(at) ?? 0) + row.samples
         }
         if (own.get(-1) ?? 0) > most {
             most = own.get(-1) ?? 0
-            best = JetCLIPerfPlace{index: index, run: -1}
+            best = PerfPlace{index: index, run: -1}
         }
         loop run in 0..<listed.inlined.len() {
             if (own.get(run) ?? 0) > most {
                 most = own.get(run) ?? 0
-                best = JetCLIPerfPlace{index: index, run: run}
+                best = PerfPlace{index: index, run: run}
             }
         }
     }
     best
-}
-
-// How to name what a trace's instructions hold, for a function or line it
-// has no samples of: up to 5 of its functions.
-jet_cli_perf_instructions_miss: fn(read: JetCLIPerfInstructions) -> String {
-    ^named: [String]{}
-    loop listed in read.functions {
-        if named.len() < 5 { named.push("`{listed.symbol}`") }
-    }
-    "name a function or FILE:LINE it sampled, such as {named.join(", ")}, or give `--instructions` alone for the hottest function"
 }
 
 // The text lines of the functions and runs `shown`: per one a header with
@@ -721,113 +435,55 @@ jet_cli_perf_instructions_miss: fn(read: JetCLIPerfInstructions) -> String {
 // line's instructions naming the function whose code they are,
 // `  fib.jet:7 fib samples=2590 share=86%`, and a row per instruction,
 // `  33.1%   +14   call   0x401a30 <fib>`.
-jet_cli_perf_instructions_lines: fn(read: JetCLIPerfInstructions, shown: [JetCLIPerfShown], sampler: JetCLIPerfSamplerNamed?) -> [String] {
+perf_instructions_lines: fn(read: PerfInstructions, shown: [PerfShown], sampler: PerfSamplerNamed?) -> [String] {
     ^lines: [String]{}
     loop (order, view) in shown {
         listed: read.functions[view.index]
-        whole: jet_cli_perf_run_counted(listed, view.run)
+        whole: perf_run_counted(listed, view.run)
         name: if view.run >= 0 { "{listed.inlined[view.run].name}" } else { "{listed.symbol}" }
         level: if listed.level == .Val(number) { " level=O{number}" } else { "" }
-        run_holder: if view.run >= 0 { jet_cli_perf_run_holder(listed, view.run) } else { "" }
+        run_holder: if view.run >= 0 { perf_run_holder(listed, view.run) } else { "" }
         within: if run_holder != "" && run_holder != "{listed.symbol}" { " in {listed.symbol}" } else { "" }
         holder: if view.run >= 0 { ", inlined into {run_holder} on line {listed.inlined[view.run].call_line}{within}" } else { "" }
         counted: if read.counters.len() > 0 { " and events" } else { "" }
-        cut: if listed.cut { "; its code is cut: the trace keeps at most {JET_CLI_PERF_CODE_CAP} bytes of code" } else { "" }
-        lines.push("{name} profile:cpu samples={whole.samples} share={jet_cli_perf_percent(whole.samples, read.samples)}{level}{holder}; shares below are of {name}'s samples{counted}{cut}")
+        cut: if listed.cut { "; its code is cut: the trace keeps at most {PERF_CODE_CAP} bytes of code" } else { "" }
+        lines.push("{name} profile:cpu samples={whole.samples} share={perf_percent(whole.samples, read.samples)}{level}{holder}; shares below are of {name}'s samples{counted}{cut}")
         if order == 0 {
-            lines.push(jet_cli_perf_sampler_line(sampler))
+            lines.push(perf_sampler_line(sampler))
             if read.counters.len() > 0 { lines.push("columns: cpu, {read.counters.join(", ")}") }
         }
         // Each line's samples in the function or run, by the function whose
         // code they are and the line.
         ^totals: [String:Int]{}
-        loop row in jet_cli_perf_listed_instructions(listed, 0, view.run) {
-            key: "{jet_cli_perf_named_at(listed, row.offset)}:{row.line}"
+        loop row in perf_listed_instructions(listed, 0, view.run) {
+            key: "{perf_named_at(listed, row.offset)}:{row.line}"
             totals[key] = (totals.get(key) ?? 0) + row.samples
         }
         file: if listed.file == "" { "" } else { inst_files.basename(listed.file) }
         ^current: ""
         loop row in view.rows {
-            named: jet_cli_perf_named_at(listed, row.offset)
+            named: perf_named_at(listed, row.offset)
             key: "{named}:{row.line}"
             if row.line > 0 && key != current {
                 total: totals.get(key) ?? 0
-                lines.push("  {file}:{row.line} {named} samples={total} share={jet_cli_perf_percent(total, whole.samples)}")
+                lines.push("  {file}:{row.line} {named} samples={total} share={perf_percent(total, whole.samples)}")
             }
             current = key
-            ^shares: jet_cli_perf_right(if row.samples > 0 { jet_cli_perf_tenths(row.samples, whole.samples) } else { "" }, 7)
+            ^shares: perf_right(if row.samples > 0 { perf_tenths(row.samples, whole.samples) } else { "" }, 7)
             loop (counter, count) in row.events {
                 events: if counter < whole.events.len() { whole.events[counter] } else { 0 }
-                shares = "{shares}{jet_cli_perf_right(if count > 0 { jet_cli_perf_tenths(count, events) } else { "" }, 7)}"
+                shares = "{shares}{perf_right(if count > 0 { perf_tenths(count, events) } else { "" }, 7)}"
             }
             text: if row.text == "" { "(code not kept)" } else { "{row.text}" }
-            lines.push("{shares}   {jet_cli_pad("+{row.offset}", 6)}{text}")
+            lines.push("{shares}   {shared5.pad2("+{row.offset}", 6)}{text}")
         }
     }
     lines
 }
 
-// The `--json` view: the trace, its sampler, its counters and run samples,
-// and each function or inlined run shown with its instructions, each
-// naming the function whose code it is. A run names the function it is
-// inlined into (`holder`), the line of the call (`call_line`) and the
-// function whose code holds it (`within`), each null for a function.
-jet_cli_perf_instructions_json: fn(id: String, read: JetCLIPerfInstructions, shown: [JetCLIPerfShown], sampler: JetCLIPerfSamplerNamed?) -> CanonicalJSON {
-    ^functions: [CanonicalJSON]{}
-    loop view in shown {
-        listed: read.functions[view.index]
-        whole: jet_cli_perf_run_counted(listed, view.run)
-        rows: [loop row in view.rows { CanonicalJSON.Object(
-            [CanonicalJSONField]{
-                {key: "address", value: CanonicalJSON.String(x64_hex(row.address))},
-                {key: "bytes", value: if listed.cut { CanonicalJSON.Null } else { CanonicalJSON.String("{row.bytes}") }},
-                {key: "events", value: CanonicalJSON.Array([loop count in row.events { CanonicalJSON.Integer("{count}") }])},
-                {key: "function", value: CanonicalJSON.String(jet_cli_perf_named_at(listed, row.offset))},
-                {key: "line", value: if row.line > 0 { CanonicalJSON.Integer("{row.line}") } else { CanonicalJSON.Null }},
-                {key: "offset", value: CanonicalJSON.Integer("{row.offset}")},
-                {key: "samples", value: CanonicalJSON.Integer("{row.samples}")},
-                {key: "text", value: if listed.cut { CanonicalJSON.Null } else { CanonicalJSON.String("{row.text}") }},
-            },
-        ) }]
-        inlined: view.run >= 0
-        offset: if inlined { listed.inlined[view.run].offset } else { 0 }
-        size: if inlined { listed.inlined[view.run].size } else { listed.size }
-        name: if inlined { "{listed.inlined[view.run].name}" } else { "{listed.symbol}" }
-        functions.push(
-            CanonicalJSON.Object(
-                [CanonicalJSONField]{
-                    {key: "address", value: CanonicalJSON.String(x64_hex(listed.address + offset))},
-                    {key: "call_line", value: if inlined { CanonicalJSON.Integer("{listed.inlined[view.run].call_line}") } else { CanonicalJSON.Null }},
-                    {key: "cut", value: CanonicalJSON.Bool(listed.cut)},
-                    {key: "events", value: CanonicalJSON.Array([loop count in whole.events { CanonicalJSON.Integer("{count}") }])},
-                    {key: "file", value: CanonicalJSON.String("{listed.file}")},
-                    {key: "holder", value: if inlined { CanonicalJSON.String(jet_cli_perf_run_holder(listed, view.run)) } else { CanonicalJSON.Null }},
-                    {key: "instructions", value: CanonicalJSON.Array(rows)},
-                    {key: "level", value: if listed.level == .Val(number) { CanonicalJSON.Integer("{number}") } else { CanonicalJSON.Null }},
-                    {key: "samples", value: CanonicalJSON.Integer("{whole.samples}")},
-                    {key: "size", value: CanonicalJSON.Integer("{size}")},
-                    {key: "symbol", value: CanonicalJSON.String(name)},
-                    {key: "within", value: if inlined { CanonicalJSON.String("{listed.symbol}") } else { CanonicalJSON.Null }},
-                },
-            ),
-        )
-    }
-    named: if sampler == .Val(used) { CanonicalJSON.Object([CanonicalJSONField]{{key: "precise", value: CanonicalJSON.Bool(used.precise)}, {key: "source", value: CanonicalJSON.String("{used.source}")}}) } else { CanonicalJSON.Null }
-    CanonicalJSON.Object(
-        [CanonicalJSONField]{
-            {key: "counters", value: CanonicalJSON.Array([loop name in read.counters { CanonicalJSON.String("{name}") }])},
-            {key: "functions", value: CanonicalJSON.Array(functions)},
-            {key: "kind", value: CanonicalJSON.String("jet.trace.instructions")},
-            {key: "sampler", value: named},
-            {key: "samples", value: CanonicalJSON.Integer("{read.samples}")},
-            {key: "trace", value: CanonicalJSON.String("{id}")},
-        },
-    )
-}
-
 // The `--html` view: one self-contained page of the text view's lines.
-jet_cli_perf_instructions_html: fn(id: String, lines: [String]) -> String {
-    escaped: [loop line in lines { jet_cli_perf_html_escape(line) }]
+perf_instructions_html: fn(id: String, lines: [String]) -> String {
+    escaped: [loop line in lines { shared5.perf_html_escape(line) }]
     page: [String]{
         "<!doctype html>",
         "<html lang=\"en\"><head><meta charset=\"utf-8\"><title>jettrace {id} instructions</title>",
@@ -839,34 +495,420 @@ jet_cli_perf_instructions_html: fn(id: String, lines: [String]) -> String {
     "{page.join("\n")}\n"
 }
 
-// The trace's code in a line of the text view: `instructions functions=12
-// kept=10 cut=2 code_bytes=34567`; None when it keeps none.
-jet_cli_perf_instructions_summary: fn(trace: CanonicalJSON) -> String? {
-    fields: jet_cli_perf_section_fields(trace, "instructions") ?? return None
-    kept: jet_cli_perf_number(fields[jet_cli_perf_key(fields, "kept") ?? return None].value)
-    cut: jet_cli_perf_number(fields[jet_cli_perf_key(fields, "cut") ?? return None].value)
-    bytes: jet_cli_perf_number(fields[jet_cli_perf_key(fields, "bytes") ?? return None].value)
-    Val("instructions functions={kept + cut} kept={kept} cut={cut} code_bytes={bytes}: `--instructions` lists them")
+// One sampled non-Jet/native function from a trace's `instructions`
+// section, listed under `jet perf view --frames all`.
+PerfNativeFrame: struct {
+    symbol: String,
+    samples: Int,
 }
 
 // Why and how to fix a trace without instruction samples: the Prelude
 // registry's text for E2126 (Jet.PerfNoInstructions).
-JET_CLI_PERF_NO_INSTRUCTIONS_WHY: "The instruction view lists the code a native run's samples landed in, which `jet perf run` keeps in the trace as it records; a trace that keeps none of it, or none of the named function or line, has nothing to list."
-
-JET_CLI_PERF_NO_INSTRUCTIONS_FIX: "profile the program natively with `jet perf run -O2 <file.jet>`, then view its trace with `--instructions`"
+PERF_NO_INSTRUCTIONS_WHY: "The instruction view lists the code a native run's samples landed in, which `jet perf run` keeps in the trace as it records; a trace that keeps none of it, or none of the named function or line, has nothing to list."
 
 // A trace without an `instructions` section, refused (E2126): a browser
 // trace holds timed spans and no samples of the module's code.
-jet_cli_perf_instructions_none: fn(trace: CanonicalJSON, path: String, color: Bool) -> JetDriverVerbOutput {
+perf_instructions_none: fn(trace: canonical_json.CanonicalJSON, path: String, color: Bool) -> verbs.VerbOutput {
     what: "`{path}` keeps no instruction samples"
-    browser: jet_cli_perf_rows(trace, "browser") !! return jet_cli_perf_no_instructions(what, JET_CLI_PERF_NO_INSTRUCTIONS_WHY, JET_CLI_PERF_NO_INSTRUCTIONS_FIX, color)
+    browser: shared5.perf_rows(trace, "browser") !! return shared5.perf_no_instructions(what, PERF_NO_INSTRUCTIONS_WHY, shared5.PERF_NO_INSTRUCTIONS_FIX, color)
     if browser.len() > 0 {
-        return jet_cli_perf_no_instructions(what, "A browser trace holds timed spans; the browser samples none of the module's code for Jet.", "profile the native build: `jet perf run -O2 <file.jet>`", color)
+        return shared5.perf_no_instructions(what, "A browser trace holds timed spans; the browser samples none of the module's code for Jet.", "profile the native build: `jet perf run -O2 <file.jet>`", color)
     }
-    jet_cli_perf_no_instructions(what, JET_CLI_PERF_NO_INSTRUCTIONS_WHY, JET_CLI_PERF_NO_INSTRUCTIONS_FIX, color)
+    shared5.perf_no_instructions(what, PERF_NO_INSTRUCTIONS_WHY, shared5.PERF_NO_INSTRUCTIONS_FIX, color)
 }
 
+shared5: module {
+// The trace's `instructions` receipt section (type `JetPerfInstructions`)
+// of the run `sampled` counted from the ELF image `elf`, built at
+// optimization level `level`: each function a sampled program counter is
+// in, the most samples first, then the most counter events. A function
+// keeps its symbol, file, level (null outside Jet functions), link address,
+// size, its code as hex, its line rows `{"line":7,"offset":10}` where the
+// line changes, the names its calls, jumps and rip-relative operands reach,
+// the runs of code inlined into it `{"call_line":14,"name":"sum_squares",
+// "offset":16,"size":40}`, and one row per sampled instruction: its offset,
+// samples and events, one count per captured counter (`counters`). Past
+// JET_CLI_PERF_CODE_CAP bytes of code a function is kept `cut`: no code, no
+// names, and the lines of its sampled instructions alone. `bytes`, `kept`
+// and `cut` count the code and functions kept, `samples` the run's CPU-time
+// samples. None when no sampled program counter is in a function.
+perf_instructions_section: fn(elf: [U8], level: Int, sampled: PerfSamples) -> shared5_mod.TraceReceiptSection? {
+    // The counters the run captured, by their index of TRACE_COUNTERS.
+    ^captured: [Int]{}
+    loop (index, period) in sampled.periods {
+        if period > (U64{0}) { captured.push(index) }
+    }
+    ^found: [PerfCode]{}
+    ^at: [Int:Int]{}
+    loop named in sampled.pcs {
+        index: perf_code_entry(^found, ^at, sampled.table, sampled.functions, named.pc, captured.len()) ?? skip
+        events: [loop counter in captured { named.events[counter] }]
+        found[index].samples += named.samples
+        loop k in 0..<events.len() { found[index].events[k] = found[index].events[k] + events[k] }
+        found[index].rows.push(PerfPc{pc: named.pc, samples: named.samples, events: events})
+    }
+    if found.len() == 0 { return None }
+    found.sort_by(fn(left: PerfCode, right: PerfCode) { (right.samples <=> left.samples).then(perf_code_events(right) <=> perf_code_events(left)).then(left.low <=> right.low) })
+    loop index in 0..<found.len() {
+        found[index].rows.sort_by(fn(left: PerfPc, right: PerfPc) { left.pc <=> right.pc })
+    }
+    symbols: perf_code_symbols(sampled.table, sampled.functions)
+    codes: debug_mod.native_elf_codes(elf, ".text")
+    ^functions: [canonical_json.CanonicalJSON]{}
+    ^bytes: 0
+    ^kept: 0
+    ^cut: 0
+    loop code in found {
+        size: code.high - code.low
+        held: if bytes + size <= PERF_CODE_CAP { perf_code_bytes(codes, code.low, size) } else { None }
+        ^lines: [canonical_json.CanonicalJSON]{}
+        ^names: [canonical_json.CanonicalJSON]{}
+        ^hex: ""
+        if {
+            held == .Val(text) -> {
+                ^last: 0
+                ^reached: [Int:Bool]{}
+                loop row in listing.x64_listing(text, code.low, sampled.table, code.function, symbols, [Int:String]{}) {
+                    if row.line > 0 && row.line != last {
+                        lines.push(perf_code_line(row.offset, row.line))
+                        last = row.line
+                    }
+                    if row.reach >= 0 && row.target != "" && !reached.has_key(row.reach) {
+                        reached[row.reach] = true
+                        names.push(canonical_json.CanonicalJSON.Object([canonical_json.JSONField]{{key: "address", value: canonical_json.CanonicalJSON.Integer("{row.reach}")}, {key: "name", value: canonical_json.CanonicalJSON.String("{row.target}")}}))
+                    }
+                }
+                hex = perf_hex.encode(text)
+                bytes += size
+                kept += 1
+            }
+            else -> {
+                if code.function >= 0 {
+                    ^last: 0
+                    loop row in code.rows {
+                        line: jetline.x64_jetline_line(sampled.table, sampled.table.functions[code.function], row.pc) ?? 0
+                        if line > 0 && line != last {
+                            lines.push(perf_code_line(row.pc - code.low, line))
+                            last = line
+                        }
+                    }
+                }
+                cut += 1
+            }
+        }
+        instructions: [loop row in code.rows { canonical_json.CanonicalJSON.Object(
+            [canonical_json.JSONField]{
+                {key: "events", value: perf_code_counts(row.events)},
+                {key: "offset", value: canonical_json.CanonicalJSON.Integer("{row.pc - code.low}")},
+                {key: "samples", value: canonical_json.CanonicalJSON.Integer("{row.samples}")},
+            },
+        ) }]
+        // The runs of code inlined into the function, from its DWARF
+        // subprogram: each run's function, the line of the call it stands
+        // for and its code [offset, offset + size), a nested run after the
+        // run it is nested in.
+        ^inlined: [canonical_json.CanonicalJSON]{}
+        if code.function >= 0 && sampled.inlines.functions.get(code.low) == .Val(facts) {
+            loop run in facts.inlined {
+                if run.low < code.low || run.high > code.high || run.high <= run.low { skip }
+                origin: sampled.inlines.abstracts.get(run.origin) ?? skip
+                inlined.push(
+                    canonical_json.CanonicalJSON.Object(
+                        [canonical_json.JSONField]{
+                            {key: "call_line", value: canonical_json.CanonicalJSON.Integer("{run.call_line}")},
+                            {key: "name", value: canonical_json.CanonicalJSON.String("{origin.name}")},
+                            {key: "offset", value: canonical_json.CanonicalJSON.Integer("{run.low - code.low}")},
+                            {key: "size", value: canonical_json.CanonicalJSON.Integer("{run.high - run.low}")},
+                        },
+                    ),
+                )
+            }
+        }
+        functions.push(
+            canonical_json.CanonicalJSON.Object(
+                [canonical_json.JSONField]{
+                    {key: "address", value: canonical_json.CanonicalJSON.Integer("{code.low}")},
+                    {key: "code", value: canonical_json.CanonicalJSON.String(hex)},
+                    {key: "cut", value: canonical_json.CanonicalJSON.Bool(held == None)},
+                    {key: "events", value: perf_code_counts(code.events)},
+                    {key: "file", value: canonical_json.CanonicalJSON.String("{code.file}")},
+                    {key: "inlined", value: canonical_json.CanonicalJSON.Array(inlined)},
+                    {key: "instructions", value: canonical_json.CanonicalJSON.Array(instructions)},
+                    {key: "level", value: if code.function >= 0 { canonical_json.CanonicalJSON.Integer("{level}") } else { canonical_json.CanonicalJSON.Null }},
+                    {key: "lines", value: canonical_json.CanonicalJSON.Array(lines)},
+                    {key: "names", value: canonical_json.CanonicalJSON.Array(names)},
+                    {key: "samples", value: canonical_json.CanonicalJSON.Integer("{code.samples}")},
+                    {key: "size", value: canonical_json.CanonicalJSON.Integer("{size}")},
+                    {key: "symbol", value: canonical_json.CanonicalJSON.String("{code.name}")},
+                },
+            ),
+        )
+    }
+    counters: [loop counter in captured { canonical_json.CanonicalJSON.String(shared5_mod.trace_counter_name(shared5_mod.TRACE_COUNTERS[counter])) }]
+    value: canonical_json.CanonicalJSON.Object(
+        [canonical_json.JSONField]{
+            {key: "bytes", value: canonical_json.CanonicalJSON.Integer("{bytes}")},
+            {key: "cap_bytes", value: canonical_json.CanonicalJSON.Integer("{PERF_CODE_CAP}")},
+            {key: "counters", value: canonical_json.CanonicalJSON.Array(counters)},
+            {key: "cut", value: canonical_json.CanonicalJSON.Integer("{cut}")},
+            {key: "functions", value: canonical_json.CanonicalJSON.Array(functions)},
+            {key: "kept", value: canonical_json.CanonicalJSON.Integer("{kept}")},
+            {key: "samples", value: canonical_json.CanonicalJSON.Integer("{sampled.total}")},
+        },
+    )
+    Val(shared5_mod.TraceReceiptSection{name: "instructions", type_name: "JetPerfInstructions", value: value.copy(), digest: canonical_json.json_sha256(value)})
+}
+
+// The symbols a capture names what code reaches by, in address order: the
+// line table's functions, then each sized `.symtab` function at another
+// start (a runtime routine, a linked C function).
+perf_code_symbols: fn(table: jetline.X64Jetline, functions: [loader.X64ImageFunction]) -> [listing.X64ListingSymbol] {
+    ^symbols: [listing.X64ListingSymbol]{}
+    ^starts: [Int:Bool]{}
+    loop function in table.functions {
+        symbols.push(listing.X64ListingSymbol{address: function.low, size: function.high - function.low, name: "{function.name}"})
+        starts[function.low] = true
+    }
+    loop function in functions {
+        if starts.has_key(function.start) { skip }
+        symbols.push(listing.X64ListingSymbol{address: function.start, size: function.size, name: "{function.name}"})
+    }
+    symbols.sort_by(fn(left: listing.X64ListingSymbol, right: listing.X64ListingSymbol) { (left.address <=> right.address).then(left.name <=> right.name) })
+    symbols
+}
+
+// The `size` bytes of code at link address `low`, from the image's `.text`
+// sections `codes`; None when no section holds them all.
+perf_code_bytes: fn(codes: [debug_mod.NativeCode], low: Int, size: Int) -> [U8]? {
+    loop code in codes {
+        if low >= code.address && low + size <= code.address + code.bytes.len() {
+            from: low - code.address
+            return Val(code.bytes[from..<from + size])
+        }
+    }
+    None
+}
+
+// The value of the trace's receipt section `name`, read in place.
+perf_section_fields: fn(trace: canonical_json.CanonicalJSON, name: String) -> View<canonical_json.JSONField>? from trace {
+    items: perf_rows(trace, "receipt_sections") !! return None
+    loop index in 0..<items.len() {
+        fields: validate.jettrace_object_view(items[index], "receipt section") !! skip
+        if (perf_field_text(fields, "name") ?? "") != name { skip }
+        at: perf_key(fields, "value") ?? return None
+        value: validate.jettrace_object_view(fields[at].value, "receipt {name}") !! return None
+        return Val(value)
+    }
+    None
+}
+
+// The trace's `instructions` section; None when it keeps none.
+perf_instructions_read: fn(trace: canonical_json.CanonicalJSON) -> PerfInstructions? {
+    fields: perf_section_fields(trace, "instructions") ?? return None
+    counters_at: perf_key(fields, "counters") ?? return None
+    functions_at: perf_key(fields, "functions") ?? return None
+    samples_at: perf_key(fields, "samples") ?? return None
+    ^read: PerfInstructions{counters: [String]{}, samples: perf_number(fields[samples_at].value), functions: [PerfListed]{}}
+    counters: shared5_mod.jettrace_array(fields[counters_at].value, "instructions.counters") !! return None
+    loop name in counters {
+        if name == .String(text) { read.counters.push("{text}") }
+    }
+    functions: shared5_mod.jettrace_array(fields[functions_at].value, "instructions.functions") !! return None
+    loop item in functions {
+        listed: perf_listed_read(item) ?? return None
+        read.functions.push(listed)
+    }
+    Val(read)
+}
+
+perf_sampler_named: fn(trace: canonical_json.CanonicalJSON) -> PerfSamplerNamed? {
+    perf: perf_section_fields(trace, "perf") ?? return None
+    capture_at: perf_key(perf, "capture") ?? return None
+    capture: validate.jettrace_object_view(perf[capture_at].value, "perf.capture") !! return None
+    sampling_at: perf_key(capture, "sampling") ?? return None
+    sampling: validate.jettrace_object_view(capture[sampling_at].value, "perf.capture.sampling") !! return None
+    pc_at: perf_key(sampling, "pc") ?? return None
+    pc: validate.jettrace_object_view(sampling[pc_at].value, "perf.capture.sampling.pc") !! return None
+    precise_at: perf_key(pc, "precise") ?? return None
+    Val(PerfSamplerNamed{source: perf_field_text(pc, "source") ?? return None, precise: pc[precise_at].value == canonical_json.CanonicalJSON.Bool(true)})
+}
+
+// `jet perf view <trace> --instructions` or `--instructions-in NAME|FILE:LINE` of the verified
+// trace read from `path`, as text, `--json` or `--html` (`mode`). Bare,
+// the function or inlined run with the most samples of its own; NAME each
+// function the line table or `.symtab` names so and each run of it the
+// optimizer inlined; FILE:LINE the instructions of that line in each
+// function that has samples there. Shares are each instruction's of its
+// function's or run's samples, as perf annotate gives them, then of its
+// events per captured counter. A trace without the section, or without the
+// function or line, is refused (E2126).
+perf_instructions_view: fn(trace: canonical_json.CanonicalJSON, path: String, wanted: String, mode: String, color: Bool) -> verbs.VerbOutput {
+    read: perf_instructions_read(trace) ?? return perf_instructions_none(trace, path, color)
+    shown: perf_instructions_shown(read, wanted)
+    if shown.len() == 0 {
+        return perf_no_instructions("`{path}` keeps no instruction samples of `{wanted}`", PERF_NO_INSTRUCTIONS_WHY, perf_instructions_miss(read), color)
+    }
+    sampler: perf_sampler_named(trace)
+    if mode == "json" {
+        return verbs.VerbOutput{stdout: perf_json2("perf.instructions", perf_instructions_json(validate.trace_id(trace) !! "unknown", read, shown, sampler)), stderr: "", exit_code: verbs.EXIT_OK2}
+    }
+    lines: perf_instructions_lines(read, shown, sampler)
+    if mode == "html" {
+        return verbs.VerbOutput{stdout: perf_instructions_html(validate.trace_id(trace) !! "unknown", lines), stderr: "", exit_code: verbs.EXIT_OK2}
+    }
+    ^out: ""
+    loop line in lines { out = "{out}{line}\n" }
+    verbs.VerbOutput{stdout: out, stderr: "", exit_code: verbs.EXIT_OK2}
+}
+
+// The functions and inlined runs of `read` that `wanted` names, with the
+// instructions shown: "" the one with the most samples of its own whole,
+// NAME each function and each inlined run so named whole, FILE:LINE that
+// line's instructions of each function sampled there.
+perf_instructions_shown: fn(read: PerfInstructions, wanted: String) -> [PerfShown] {
+    ^shown: [PerfShown]{}
+    if wanted == "" {
+        if read.functions.len() == 0 { return shown }
+        hottest: perf_instructions_hottest(read)
+        shown.push(PerfShown{index: hottest.index, run: hottest.run, rows: perf_listed_instructions(read.functions[hottest.index], 0, hottest.run)})
+        return shown
+    }
+    by_line: perf_wanted_line(wanted)
+    loop (index, listed) in read.functions {
+        if by_line == .Val(place) {
+            if !perf_listed_in(listed, place.file) { skip }
+            rows: perf_listed_instructions(listed, place.line, -1)
+            if rows.len() > 0 { shown.push(PerfShown{index: index, run: -1, rows: rows}) }
+            skip
+        }
+        if listed.symbol == wanted {
+            shown.push(PerfShown{index: index, run: -1, rows: perf_listed_instructions(listed, 0, -1)})
+        }
+        loop (run, inlined) in listed.inlined {
+            if inlined.name == wanted {
+                shown.push(PerfShown{index: index, run: run, rows: perf_listed_instructions(listed, 0, run)})
+            }
+        }
+    }
+    shown
+}
+
+// How to name what a trace's instructions hold, for a function or line it
+// has no samples of: up to 5 of its functions.
+perf_instructions_miss: fn(read: PerfInstructions) -> String {
+    ^named: [String]{}
+    loop listed in read.functions {
+        if named.len() < 5 { named.push("`{listed.symbol}`") }
+    }
+    "name a function or FILE:LINE with `--instructions-in`, such as {named.join(", ")}, or give `--instructions` alone for the hottest function"
+}
+
+// The `--json` view: the trace, its sampler, its counters and run samples,
+// and each function or inlined run shown with its instructions, each
+// naming the function whose code it is. A run names the function it is
+// inlined into (`holder`), the line of the call (`call_line`) and the
+// function whose code holds it (`within`), each null for a function.
+perf_instructions_json: fn(id: String, read: PerfInstructions, shown: [PerfShown], sampler: PerfSamplerNamed?) -> canonical_json.CanonicalJSON {
+    ^functions: [canonical_json.CanonicalJSON]{}
+    loop view in shown {
+        listed: read.functions[view.index]
+        whole: perf_run_counted(listed, view.run)
+        rows: [loop row in view.rows { canonical_json.CanonicalJSON.Object(
+            [canonical_json.JSONField]{
+                {key: "address", value: canonical_json.CanonicalJSON.String(decoder.x64_hex(row.address))},
+                {key: "bytes", value: if listed.cut { canonical_json.CanonicalJSON.Null } else { canonical_json.CanonicalJSON.String("{row.bytes}") }},
+                {key: "events", value: canonical_json.CanonicalJSON.Array([loop count in row.events { canonical_json.CanonicalJSON.Integer("{count}") }])},
+                {key: "function", value: canonical_json.CanonicalJSON.String(perf_named_at(listed, row.offset))},
+                {key: "line", value: if row.line > 0 { canonical_json.CanonicalJSON.Integer("{row.line}") } else { canonical_json.CanonicalJSON.Null }},
+                {key: "offset", value: canonical_json.CanonicalJSON.Integer("{row.offset}")},
+                {key: "samples", value: canonical_json.CanonicalJSON.Integer("{row.samples}")},
+                {key: "text", value: if listed.cut { canonical_json.CanonicalJSON.Null } else { canonical_json.CanonicalJSON.String("{row.text}") }},
+            },
+        ) }]
+        inlined: view.run >= 0
+        offset: if inlined { listed.inlined[view.run].offset } else { 0 }
+        size: if inlined { listed.inlined[view.run].size } else { listed.size }
+        name: if inlined { "{listed.inlined[view.run].name}" } else { "{listed.symbol}" }
+        functions.push(
+            canonical_json.CanonicalJSON.Object(
+                [canonical_json.JSONField]{
+                    {key: "address", value: canonical_json.CanonicalJSON.String(decoder.x64_hex(listed.address + offset))},
+                    {key: "call_line", value: if inlined { canonical_json.CanonicalJSON.Integer("{listed.inlined[view.run].call_line}") } else { canonical_json.CanonicalJSON.Null }},
+                    {key: "cut", value: canonical_json.CanonicalJSON.Bool(listed.cut)},
+                    {key: "events", value: canonical_json.CanonicalJSON.Array([loop count in whole.events { canonical_json.CanonicalJSON.Integer("{count}") }])},
+                    {key: "file", value: canonical_json.CanonicalJSON.String("{listed.file}")},
+                    {key: "holder", value: if inlined { canonical_json.CanonicalJSON.String(perf_run_holder(listed, view.run)) } else { canonical_json.CanonicalJSON.Null }},
+                    {key: "instructions", value: canonical_json.CanonicalJSON.Array(rows)},
+                    {key: "level", value: if listed.level == .Val(number) { canonical_json.CanonicalJSON.Integer("{number}") } else { canonical_json.CanonicalJSON.Null }},
+                    {key: "samples", value: canonical_json.CanonicalJSON.Integer("{whole.samples}")},
+                    {key: "size", value: canonical_json.CanonicalJSON.Integer("{size}")},
+                    {key: "symbol", value: canonical_json.CanonicalJSON.String(name)},
+                    {key: "within", value: if inlined { canonical_json.CanonicalJSON.String("{listed.symbol}") } else { canonical_json.CanonicalJSON.Null }},
+                },
+            ),
+        )
+    }
+    named: if sampler == .Val(used) { canonical_json.CanonicalJSON.Object([canonical_json.JSONField]{{key: "precise", value: canonical_json.CanonicalJSON.Bool(used.precise)}, {key: "source", value: canonical_json.CanonicalJSON.String("{used.source}")}}) } else { canonical_json.CanonicalJSON.Null }
+    canonical_json.CanonicalJSON.Object(
+        [canonical_json.JSONField]{
+            {key: "counters", value: canonical_json.CanonicalJSON.Array([loop name in read.counters { canonical_json.CanonicalJSON.String("{name}") }])},
+            {key: "functions", value: canonical_json.CanonicalJSON.Array(functions)},
+            {key: "kind", value: canonical_json.CanonicalJSON.String("jet.trace.instructions")},
+            {key: "sampler", value: named},
+            {key: "samples", value: canonical_json.CanonicalJSON.Integer("{read.samples}")},
+            {key: "trace", value: canonical_json.CanonicalJSON.String("{id}")},
+        },
+    )
+}
+
+// The trace's code in a line of the text view: `instructions functions=12
+// kept=10 cut=2 code_bytes=34567`; None when it keeps none.
+perf_instructions_summary: fn(trace: canonical_json.CanonicalJSON) -> String? {
+    fields: perf_section_fields(trace, "instructions") ?? return None
+    kept: perf_number(fields[perf_key(fields, "kept") ?? return None].value)
+    cut: perf_number(fields[perf_key(fields, "cut") ?? return None].value)
+    bytes: perf_number(fields[perf_key(fields, "bytes") ?? return None].value)
+    Val("instructions functions={kept + cut} kept={kept} cut={cut} code_bytes={bytes}: `--instructions` lists them (`--instructions-in <name|file:line>` for any function or line)")
+}
+
+// The `generated-frames:` lines for `jet perf view --frames all`: each
+// sampled non-Jet/native function (`file == ""` in the `instructions`
+// section) with its CPU-time samples and share of the run's samples,
+// hottest first. When the trace retains no sampled native functions, a
+// single `generated-frames: none retained in .jettrace` line.
+perf_native_frame_lines: fn(trace: canonical_json.CanonicalJSON) -> [String] {
+    fields: perf_section_fields(trace, "instructions") ?? return [String]{"generated-frames: none retained in .jettrace"}
+    functions_at: perf_key(fields, "functions") ?? return [String]{"generated-frames: none retained in .jettrace"}
+    samples_at: perf_key(fields, "samples") ?? return [String]{"generated-frames: none retained in .jettrace"}
+    total: perf_number(fields[samples_at].value)
+    items: shared5_mod.jettrace_array(fields[functions_at].value, "instructions.functions") !! return [String]{"generated-frames: none retained in .jettrace"}
+    ^natives: [PerfNativeFrame]{}
+    ^native_total: 0
+    loop item in items {
+        entry: validate.jettrace_object_view(item, "instructions function") !! skip
+        if (perf_field_text(entry, "file") ?? "") != "" { skip }
+        count: perf_member_number(item, "samples") ?? 0
+        if count <= 0 { skip }
+        symbol: perf_field_text(entry, "symbol") ?? skip
+        native_total += count
+        natives.push(PerfNativeFrame{symbol: symbol, samples: count})
+    }
+    if natives.len() == 0 {
+        return [String]{"generated-frames: none retained in .jettrace"}
+    }
+    natives.sort_by(fn(left: PerfNativeFrame, right: PerfNativeFrame) { (right.samples <=> left.samples).then(left.symbol <=> right.symbol) })
+    denom: if total > 0 { total } else { native_total }
+    ^lines: [String]{"generated-frames: native functions={natives.len()} samples={native_total} share={perf_tenths(native_total, denom)}"}
+    loop native in natives {
+        lines.push("  {native.symbol} samples={native.samples} share={perf_tenths(native.samples, denom)}")
+    }
+    lines
+}
+
+PERF_NO_INSTRUCTIONS_FIX: "profile the program natively with `jet perf run -O2 <file.jet>`, then view its trace with `--instructions`"
+
 // A view refused for the instructions it can't list (E2126), exit 2.
-jet_cli_perf_no_instructions: fn(what: String, why: String, fix: String, color: Bool) -> JetDriverVerbOutput {
-    jet_cli_report_output("", "E2126", what, why, fix, color, JET_DRIVER_EXIT_USAGE)
+perf_no_instructions: fn(what: String, why: String, fix: String, color: Bool) -> verbs.VerbOutput {
+    report_output("", "E2126", what, why, fix, color, verbs.EXIT_USAGE2)
+}
 }

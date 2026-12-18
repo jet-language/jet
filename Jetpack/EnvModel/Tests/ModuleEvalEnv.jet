@@ -1,89 +1,81 @@
 use {
-    jet_env_model.[
-        AdapterRecipe,
-        DevServiceExtra,
-        EnvironmentRead,
-        IntegrationKind,
-        ModuleEntryKey,
-        PromptPathMode,
-        PromptStripMode,
-        ReadyProbe,
-        RestartPolicy,
-        ShutdownPolicy,
-        envmodel_evaluate_env,
-        envmodel_evaluate_env_with_environment,
-        envmodel_evaluate_env_with_preset,
-        envmodel_evaluate_package_profile,
-        envmodel_evaluate_source,
-        envmodel_merge_all,
-        envmodel_merge_error_to_diagnostic,
-        envmodel_merged_entry,
-    ]
-    jet_foundation.[Namespace]
-    jet_pkg_model.[FactValue, Pkg, ProviderKind, pkg_ascii_lower]
+    env_model: jet_env_model.shared
+    items: jet_foundation.items
+    fact_law: jet_pkg_model.fact_law
     files: core.files
     sys: core.sys
+}
+use {
+    byte_text: jet_pkg_model.byte_text
+    diagnostics: jet_env_model.diagnostics
+    env_plan_builder: jet_env_model.env_plan_builder
+    merge: jet_pkg_model.merge
+    module_eval: jet_env_model.module_eval
+    module_eval_support
+    module_eval_support.[envmodel_test_env_error, envmodel_test_profile_error, envmodel_test_source_error]
+    plans: jet_env_model.plans
+    shared3: jet_pkg_model.shared3
 }
 
 #Test("evaluates plain fact and packages") {
     src: "\ndev: module {{\n    env.dev: Env{{\n        packages: [default.ripgrep, default.fd, unstable.neovim],\n        prompt: \"wordstats\",\n    }}\n}}\n"
-    modules: envmodel_evaluate_source(src, envmodel_test_base_dir()) !! panic("the module evaluates")
+    modules: module_eval.envmodel_evaluate_source(src, module_eval_support.envmodel_test_base_dir()) !! panic("the module evaluates")
     assert_eq(modules.len(), 1)
     assert_eq(modules[0].name, "dev")
     keyed: modules[0].entries[0]
-    assert_eq(keyed.key.namespace, Namespace.Env)
+    assert_eq(keyed.key.namespace, items.Namespace.Env)
     assert_eq(keyed.key.path, "dev")
-    assert_eq(keyed.entry.packages, [Pkg]{Pkg.new("default", "ripgrep"), Pkg.new("default", "fd"), Pkg.new("unstable", "neovim")})
-    assert_eq(envmodel_test_setting_value(keyed.entry, "prompt"), Val(FactValue.Text{value: "wordstats"}))
+    assert_eq(keyed.entry.packages, [merge.Pkg]{merge.Pkg.new("default", "ripgrep"), merge.Pkg.new("default", "fd"), merge.Pkg.new("unstable", "neovim")})
+    assert_eq(module_eval_support.envmodel_test_setting_value(keyed.entry, "prompt"), Val(fact_law.FactValue.Text{value: "wordstats"}))
 }
 
 #Test("selects one environment module and discloses its provenance") {
     source: "\ndev: module {{\n    env.dev: Env{{ packages: [default.ripgrep], prompt: \"dev\" }}\n}}\nfull: module {{\n    env.full: Env{{ packages: [default.fd], prompt: \"full\" }}\n}}\n"
-    default_plan: envmodel_evaluate_env(source, envmodel_test_base_dir()) !! panic("the default plan evaluates")
+    default_plan: env_plan_builder.envmodel_evaluate_env(source, module_eval_support.envmodel_test_base_dir()) !! panic("the default plan evaluates")
     assert_eq(default_plan.active_environment, Val("dev"))
     assert_eq(default_plan.package_refs, [String]{"ripgrep@default"})
     assert_eq(default_plan.prompt, Val("dev"))
     assert_eq(default_plan.active_environment_provenance, [String]{"dev"})
-    full_plan: envmodel_evaluate_env_with_environment(source, envmodel_test_base_dir(), Val("full")) !! panic("the full plan evaluates")
+    full_plan: env_plan_builder.envmodel_evaluate_env(source, module_eval_support.envmodel_test_base_dir(), requested_environment: Val("full")) !! panic("the full plan evaluates")
     assert_eq(full_plan.active_environment, Val("full"))
     assert_eq(full_plan.package_refs, [String]{"fd@default"})
     assert_eq(full_plan.prompt, Val("full"))
     assert_eq(full_plan.active_environment_provenance, [String]{"full"})
     // An unknown environment module must not fall through to another module.
-    error: envmodel_test_env_error(envmodel_evaluate_env_with_environment(source, envmodel_test_base_dir(), Val("missing")))
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(source, module_eval_support.envmodel_test_base_dir(), requested_environment: Val("missing")))
     assert_eq(error.code, "E1337")
 }
 
 #Test("selected environment projection does not merge sibling facts") {
     source: "\nenv.dev: module {{\n    prompt: $DEV_ONLY\n    services: {{ dev_service: {{ enable: false }} }}\n    checks: [{{ name: \"dev-check\", command: \"true\" }}]\n    files: [\"config/dev.txt\": File{{ content: \"dev\\n\", mode: .Copy }}]\n}}\nenv.full: module {{\n    prompt: $FULL_ONLY\n    services: {{ full_service: {{ enable: false }} }}\n    checks: [{{ name: \"full-check\", command: \"true\" }}]\n    files: [\"config/full.txt\": File{{ content: \"full\\n\", mode: .Copy }}]\n}}\n"
-    plan: envmodel_evaluate_env(source, envmodel_test_base_dir()) !! panic("the plan evaluates")
+    plan: env_plan_builder.envmodel_evaluate_env(source, module_eval_support.envmodel_test_base_dir()) !! panic("the plan evaluates")
     ^service_names: [String]{}
-    loop service in plan.dev_services { service_names.push(service.name) }
+    loop service in plan.dev_services { service_names.push(service.name.copy()) }
     assert_eq(service_names, [String]{"dev_service"})
     ^check_names: [String]{}
-    loop check in plan.lifecycle.checks { check_names.push(check.name) }
+    loop check in plan.lifecycle.checks { check_names.push(check.name.copy()) }
     assert_eq(check_names, [String]{"dev-check"})
     ^destinations: [String]{}
-    loop file in plan.files { destinations.push(file.destination) }
+    loop file in plan.files { destinations.push(file.destination.copy()) }
     assert_eq(destinations, [String]{"config/dev.txt"})
     ^read_names: [String]{}
-    loop read in plan.environment_reads { read_names.push(read.name) }
+    loop read in plan.environment_reads { read_names.push(read.name.copy()) }
     assert_eq(read_names, [String]{"$DEV_ONLY"})
 }
 
 #Test("environment reads are retained in the environment plan") {
-    plan: envmodel_evaluate_env("env.dev: module {{ prompt: $HOME }}", envmodel_test_base_dir()) !! panic("the plan evaluates")
-    assert_eq(plan.environment_reads, [EnvironmentRead]{EnvironmentRead{name: "$HOME", ty: "String"}})
+    plan: env_plan_builder.envmodel_evaluate_env("env.dev: module {{ prompt: $HOME }}", module_eval_support.envmodel_test_base_dir()) !! panic("the plan evaluates")
+    assert_eq(plan.environment_reads, [env_model.EnvironmentRead]{env_model.EnvironmentRead{name: "$HOME", ty: "String"}})
 }
 
 #Test("package profile plan preserves composition provider and collision facts") {
     source: "\nprofile.base: module {{\n    packages: [default.ripgrep]\n}}\nprofile.dev: module {{\n    extends: [\"base\"],\n    packages: [default.fd],\n    collisions: {{ \"bin/editor\": \"fd@default\" }}\n}}\n"
-    plan: envmodel_evaluate_package_profile(source, envmodel_test_base_dir(), "dev") !! panic("the generation plans")
+    plan: env_plan_builder.envmodel_evaluate_package_profile(source, module_eval_support.envmodel_test_base_dir(), "dev") !! panic("the generation plans")
     assert_eq(plan.selected_profiles, [String]{"dev"})
     assert_eq(plan.applied, [String]{"base", "dev"})
     assert_eq(plan.sources, [String]{"profile.base", "profile.dev"})
     ^raws: [String]{}
-    loop package in plan.packages { raws.push(package.raw) }
+    loop package in plan.packages { raws.push(package.raw.copy()) }
     assert_eq(raws, [String]{"ripgrep@default", "fd@default"})
     assert_eq(plan.packages[0].source, "default")
     assert_eq(plan.packages[0].provider, "nix")
@@ -93,13 +85,13 @@ use {
 
 #Test("package generation extends is the compilers value") {
     source: "BASE: \"base\"\nprofile.base: module {{\n    packages: [default.ripgrep]\n}}\nprofile.dev: module {{\n    extends: [BASE],\n    packages: [default.fd],\n}}\n"
-    plan: envmodel_evaluate_package_profile(source, envmodel_test_base_dir(), "dev") !! panic("the generation plans: {err.diagnostic.what}")
+    plan: env_plan_builder.envmodel_evaluate_package_profile(source, module_eval_support.envmodel_test_base_dir(), "dev") !! panic("the generation plans: {err.diagnostic.what}")
     assert_eq(plan.applied, [String]{"base", "dev"})
 }
 
 #Test("package profile provider facts preserve selector and provenance") {
     source: "profile.dev: module {{ packages: [\"ripgrep@default#version=1.2.3\"] }}\n"
-    plan: envmodel_evaluate_package_profile(source, envmodel_test_base_dir(), "dev") !! panic("the generation plans")
+    plan: env_plan_builder.envmodel_evaluate_package_profile(source, module_eval_support.envmodel_test_base_dir(), "dev") !! panic("the generation plans")
     facts: plan.packages[0].provider_facts
     assert_eq(facts.reference, "ripgrep@default#version=1.2.3")
     assert_eq(facts.target, "ripgrep")
@@ -111,7 +103,7 @@ use {
 
 #Test("package profile named source retains resolved external selector") {
     source: "\napp: module {{\n    sources: {{ catalog: widget@cran#version=1.2.3 }}\n}}\nprofile.dev: module {{\n    packages: [catalog.widget]\n}}\n"
-    plan: envmodel_evaluate_package_profile(source, envmodel_test_base_dir(), "dev") !! panic("the generation plans")
+    plan: env_plan_builder.envmodel_evaluate_package_profile(source, module_eval_support.envmodel_test_base_dir(), "dev") !! panic("the generation plans")
     facts: plan.packages[0].provider_facts
     assert_eq(facts.reference, "widget@catalog")
     assert_eq(facts.provider, "cran")
@@ -123,7 +115,7 @@ use {
 
 #Test("package profile cycles are rejected before planning") {
     source: "\nprofile.a: module {{ extends: [\"b\"] }}\nprofile.b: module {{ extends: [\"a\"] }}\n"
-    error: envmodel_test_profile_error(envmodel_evaluate_package_profile(source, envmodel_test_base_dir(), "a"))
+    error: envmodel_test_profile_error(env_plan_builder.envmodel_evaluate_package_profile(source, module_eval_support.envmodel_test_base_dir(), "a"))
     assert_eq(error.code, "E1332")
     assert(error.what.contains("inheritance cycle"))
 }
@@ -131,7 +123,7 @@ use {
 #Test("explicit preset selection ignores a cyclic ambient match") {
     hostname: sys.get("HOSTNAME") ?? ""
     source: "\nenv.dev: module {{\n    presets: [\n        \"ambient\": {{ hostname: \"{hostname}\", extends: [\"cycle\"] }},\n        \"cycle\": {{ extends: [\"ambient\"] }},\n        \"explicit\": {{ packages: [\"git@jetpack\"] }}\n    ]\n}}\n"
-    plan: envmodel_evaluate_env_with_preset(source, envmodel_test_base_dir(), Val("explicit")) !! panic("the explicit preset plans")
+    plan: env_plan_builder.envmodel_evaluate_env(source, module_eval_support.envmodel_test_base_dir(), requested_preset: Val("explicit")) !! panic("the explicit preset plans")
     selected: plan.selected_preset ?? panic("a preset is selected")
     assert_eq(selected.name, "explicit")
     assert(plan.package_refs.contains("git@jetpack"))
@@ -139,63 +131,64 @@ use {
 
 #Test("conflicting reload policies are rejected with module provenance") {
     source: "\nfirst: module {{\n    env.dev: Env{{ reload: \"never\" }}\n}}\nsecond: module {{\n    env.dev: Env{{ reload: \"prompt\" }}\n}}\n"
-    error: envmodel_test_env_error(envmodel_evaluate_env(source, envmodel_test_base_dir()))
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(source, module_eval_support.envmodel_test_base_dir()))
     assert_eq(error.code, "E1333")
-    assert(pkg_ascii_lower(error.what).contains("reload policy") && error.what.contains("second"))
+    assert(byte_text.pkg_ascii_lower(error.what).contains("reload policy") && error.what.contains("second"))
+    module_eval_support.envmodel_test_check_snapshot("E1333", module_eval_support.envmodel_test_render("env.jet", source, error))
 }
 
 #Test("evaluates computed fact via if else") {
     src: "\ndev: module {{\n    env.dev: Env{{\n        prompt: if 3 > 2 {{ \"yes\" }} else {{ \"no\" }},\n    }}\n}}\n"
-    modules: envmodel_evaluate_source(src, envmodel_test_base_dir()) !! panic("the module evaluates")
-    assert_eq(envmodel_test_setting_value(modules[0].entries[0].entry, "prompt"), Val(FactValue.Text{value: "yes"}))
+    modules: module_eval.envmodel_evaluate_source(src, module_eval_support.envmodel_test_base_dir()) !! panic("the module evaluates")
+    assert_eq(module_eval_support.envmodel_test_setting_value(modules[0].entries[0].entry, "prompt"), Val(fact_law.FactValue.Text{value: "yes"}))
 }
 
 #Test("computed module fields resolve sibling values independent of source order") {
     src: "\ndev: module {{\n    env.dev: Env{{\n        port: base + 1,\n        prompt: if port > 8000 {{ \"ready\" }} else {{ \"waiting\" }},\n        base: 8000,\n    }}\n}}\n"
-    modules: envmodel_evaluate_source(src, envmodel_test_base_dir()) !! panic("the module evaluates")
+    modules: module_eval.envmodel_evaluate_source(src, module_eval_support.envmodel_test_base_dir()) !! panic("the module evaluates")
     entry: modules[0].entries[0].entry
-    assert_eq(envmodel_test_setting_value(entry, "port"), Val(FactValue.Text{value: "8001"}))
-    assert_eq(envmodel_test_setting_value(entry, "prompt"), Val(FactValue.Text{value: "ready"}))
+    assert_eq(module_eval_support.envmodel_test_setting_value(entry, "port"), Val(fact_law.FactValue.Text{value: "8001"}))
+    assert_eq(module_eval_support.envmodel_test_setting_value(entry, "prompt"), Val(fact_law.FactValue.Text{value: "ready"}))
 }
 
 #Test("computed module fields consume top level known values") {
     src: "\nBASE: #run 8000\ndev: module {{\n    env.dev: Env{{\n        port: BASE + 1,\n    }}\n}}\n"
-    modules: envmodel_evaluate_source(src, envmodel_test_base_dir()) !! panic("the module evaluates")
-    assert_eq(envmodel_test_setting_value(modules[0].entries[0].entry, "port"), Val(FactValue.Text{value: "8001"}))
+    modules: module_eval.envmodel_evaluate_source(src, module_eval_support.envmodel_test_base_dir()) !! panic("the module evaluates")
+    assert_eq(module_eval_support.envmodel_test_setting_value(modules[0].entries[0].entry, "port"), Val(fact_law.FactValue.Text{value: "8001"}))
 }
 
 #Test("computed module field cycles are reported before evaluation") {
     src: "\ndev: module {{\n    env.dev: Env{{\n        first: second + 1,\n        second: first + 1,\n    }}\n}}\n"
-    error: envmodel_test_source_error(envmodel_evaluate_source(src, envmodel_test_base_dir()))
+    error: envmodel_test_source_error(module_eval.envmodel_evaluate_source(src, module_eval_support.envmodel_test_base_dir()))
     assert_eq(error.code, "E0338")
     assert(error.what.contains("first -> second -> first"))
 }
 
 #Test("computed module field self cycles are reported before evaluation") {
     src: "\ndev: module {{\n    env.dev: Env{{\n        port: port + 1,\n    }}\n}}\n"
-    error: envmodel_test_source_error(envmodel_evaluate_source(src, envmodel_test_base_dir()))
+    error: envmodel_test_source_error(module_eval.envmodel_evaluate_source(src, module_eval_support.envmodel_test_base_dir()))
     assert_eq(error.code, "E0338")
     assert(error.what.contains("port -> port"))
 }
 
 #Test("internal module is skipped by automatic merge") {
     src: "\n_gaming: module {{\n    env.gaming: Env{{\n        prompt: \"should not appear\",\n    }}\n}}\n"
-    modules: envmodel_evaluate_source(src, envmodel_test_base_dir()) !! panic("the source evaluates")
+    modules: module_eval.envmodel_evaluate_source(src, module_eval_support.envmodel_test_base_dir()) !! panic("the source evaluates")
     assert_eq(modules.len(), 0)
 }
 
 #Test("wrong namespace type is a pinned diagnostic") {
     src: "\ndev: module {{\n    env.dev: System{{\n        prompt: \"wrong type\",\n    }}\n}}\n"
-    error: envmodel_test_source_error(envmodel_evaluate_source(src, envmodel_test_base_dir()))
+    error: envmodel_test_source_error(module_eval.envmodel_evaluate_source(src, module_eval_support.envmodel_test_base_dir()))
     assert_eq(error.code, "E0966")
-    envmodel_test_check_snapshot("E0966", envmodel_test_render("env.jet", src, error))
+    module_eval_support.envmodel_test_check_snapshot("E0966", module_eval_support.envmodel_test_render("env.jet", src, error))
 }
 
 #Test("ambient io in a dev service is the compilers refusal at the call") {
     src: "\nenv.dev: module {{\n    services: {{ db: {{ ready: read_file(\"/etc/hostname\")! }} }}\n}}\n"
-    error: envmodel_test_source_error(envmodel_evaluate_source(src, envmodel_test_base_dir()))
+    error: envmodel_test_source_error(module_eval.envmodel_evaluate_source(src, module_eval_support.envmodel_test_base_dir()))
     assert_eq(error.code, "E0643")
-    rendered: envmodel_test_render("env.jet", src, error)
+    rendered: module_eval_support.envmodel_test_render("env.jet", src, error)
     assert(rendered.contains("can't be computed while building"), rendered)
     assert(!rendered.contains("ENVMODEL_VALUE"), rendered)
     assert(rendered.contains("--> env.jet:3:30"), rendered)
@@ -203,9 +196,9 @@ use {
 
 #Test("ambient io in an env field is the compilers refusal at the call") {
     src: "\ndev: module {{\n    env.dev: Env{{\n        prompt: read_file(\"/etc/hostname\")!,\n    }}\n}}\n"
-    error: envmodel_test_source_error(envmodel_evaluate_source(src, envmodel_test_base_dir()))
+    error: envmodel_test_source_error(module_eval.envmodel_evaluate_source(src, module_eval_support.envmodel_test_base_dir()))
     assert_eq(error.code, "E0643")
-    rendered: envmodel_test_render("env.jet", src, error)
+    rendered: module_eval_support.envmodel_test_render("env.jet", src, error)
     assert(rendered.contains("can't be computed while building"), rendered)
     assert(!rendered.contains("ENVMODEL_VALUE"), rendered)
     assert(rendered.contains("--> env.jet:4:17"), rendered)
@@ -213,7 +206,7 @@ use {
 
 #Test("evaluate env builds plan from typed surface") {
     src: "\ndev: module {{\n    sources: {{ default: NixOS/nixpkgs/nixos-24.05@github }}\n    env.dev: Env{{\n        packages: [default.ripgrep, default.fd],\n        prompt: \"wordstats\",\n    }}\n}}\n"
-    plan: envmodel_evaluate_env(src, envmodel_test_base_dir()) !! panic("the plan evaluates")
+    plan: env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()) !! panic("the plan evaluates")
     assert_eq(plan.prompt, Val("wordstats"))
     assert_eq(plan.package_refs, [String]{"ripgrep@default", "fd@default"})
     // The `target@provider` ref is translated to the colon/flake upstream.
@@ -222,49 +215,49 @@ use {
 
 #Test("evaluate env captures structured prompt config") {
     src: "\ndev: module {{\n    env.dev: Env{{\n        prompt: Prompt{{ label: \"web-api\", path: .Short, strip: .On }},\n    }}\n}}\n"
-    plan: envmodel_evaluate_env(src, envmodel_test_base_dir()) !! panic("the plan evaluates")
+    plan: env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()) !! panic("the plan evaluates")
     assert_eq(plan.prompt, Val("web-api"))
-    assert_eq(plan.prompt_path, PromptPathMode.Short)
-    assert_eq(plan.prompt_strip, PromptStripMode.On)
+    assert_eq(plan.prompt_path, plans.PromptPathMode.Short)
+    assert_eq(plan.prompt_strip, plans.PromptStripMode.On)
 }
 
 #Test("evaluate env prompt shorthand keeps default modes") {
     src: "\ndev: module {{\n    env.dev: Env{{ prompt: \"wordstats\" }}\n}}\n"
-    plan: envmodel_evaluate_env(src, envmodel_test_base_dir()) !! panic("the plan evaluates")
+    plan: env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()) !! panic("the plan evaluates")
     assert_eq(plan.prompt, Val("wordstats"))
-    assert_eq(plan.prompt_path, PromptPathMode.Short)
-    assert_eq(plan.prompt_strip, PromptStripMode.Off)
+    assert_eq(plan.prompt_path, plans.PromptPathMode.Short)
+    assert_eq(plan.prompt_strip, plans.PromptStripMode.Off)
 }
 
 #Test("github source kind is left to inference") {
     // U9: a `…@github` source cannot be classified core-vs-nix at pure evaluation
     // time, so the table records `Infer`.
     src: "\ndev: module {{\n    sources: {{ up: acme/jet-pkgs/v1@github }}\n    env.dev: Env{{ packages: [up.hello] }}\n}}\n"
-    plan: envmodel_evaluate_env(src, envmodel_test_base_dir()) !! panic("the plan evaluates")
-    assert_eq(plan.table.provider("up"), ProviderKind.Infer)
+    plan: env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()) !! panic("the plan evaluates")
+    assert_eq(plan.table.provider("up"), shared3.ProviderKind.Infer)
     assert_eq(plan.table.upstream("up"), Val("github:acme/jet-pkgs/v1"))
 }
 
 #Test("nixpkgs source kind stays nix") {
     src: "\ndev: module {{\n    sources: {{ default: nixpkgs-unstable@jetpack }}\n    env.dev: Env{{ packages: [default.fd] }}\n}}\n"
-    plan: envmodel_evaluate_env(src, envmodel_test_base_dir()) !! panic("the plan evaluates")
-    assert_eq(plan.table.provider("default"), ProviderKind.Nix)
+    plan: env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()) !! panic("the plan evaluates")
+    assert_eq(plan.table.provider("default"), shared3.ProviderKind.Nix)
 }
 
 #Test("evaluate env bare package resolves to default source") {
     src: "\ndev: module {{\n    sources: {{ default: nixpkgs-unstable@jetpack }}\n    env.dev: Env{{ packages: [ripgrep] }}\n}}\n"
-    plan: envmodel_evaluate_env(src, envmodel_test_base_dir()) !! panic("the plan evaluates")
+    plan: env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()) !! panic("the plan evaluates")
     assert_eq(plan.package_refs, [String]{"ripgrep@default"})
 }
 
 #Test("evaluate env captures adapt package") {
     src: "\ndev: module {{\n    env.dev: Env{{\n        packages: [\n            Pkg.adapt(\n                name: \"weirdctl\",\n                source: \"./vendor/weirdctl\",\n                deps: [default.cmake],\n                recipe: Recipe.prebuilt(bin: \"weirdctl\", as: \"weirdctl\")\n            ),\n            default.ripgrep,\n        ],\n    }}\n}}\n"
-    plan: envmodel_evaluate_env(src, envmodel_test_base_dir()) !! panic("the plan evaluates")
+    plan: env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()) !! panic("the plan evaluates")
     assert_eq(plan.package_refs, [String]{"ripgrep@default"})
     assert_eq(plan.adapters.len(), 1)
     assert_eq(plan.adapters[0].name, "weirdctl")
     assert_eq(plan.adapters[0].source, "./vendor/weirdctl")
-    assert_eq(plan.adapters[0].deps, [Pkg]{Pkg.new("default", "cmake")})
+    assert_eq(plan.adapters[0].deps, [merge.Pkg]{merge.Pkg.new("default", "cmake")})
     if plan.adapters[0].recipe == {
         .Prebuilt(bin, as_name) -> {
             assert_eq(bin, "weirdctl")
@@ -276,19 +269,19 @@ use {
 
 #Test("evaluate env captures copy adapter") {
     src: "\ndev: module {{\n    env.dev: Env{{\n        packages: [\n            Pkg.adapt(\n                name: \"tool\",\n                source: \"./vendor/tool\",\n                recipe: Recipe.copy()\n            )\n        ],\n    }}\n}}\n"
-    plan: envmodel_evaluate_env(src, envmodel_test_base_dir()) !! panic("the plan evaluates")
+    plan: env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()) !! panic("the plan evaluates")
     assert_eq(plan.adapters.len(), 1)
-    assert_eq(plan.adapters[0].recipe, AdapterRecipe.Copy)
+    assert_eq(plan.adapters[0].recipe, env_model.AdapterRecipe.Copy)
 }
 
 #Test("evaluate env rejects empty prebuilt recipe") {
     src: "\ndev: module {{\n    env.dev: Env{{\n        packages: [Pkg.adapt(\n            name: \"tool\",\n            source: \"./vendor/tool\",\n            recipe: Recipe.prebuilt()\n        )],\n    }}\n}}\n"
-    assert_eq(envmodel_test_env_error(envmodel_evaluate_env(src, envmodel_test_base_dir())).code, "E1270")
+    assert_eq(envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir())).code, "E1270")
 }
 
 #Test("evaluate env captures finite build recipe") {
     src: "\ndev: module {{\n    env.dev: Env{{\n        packages: [\n            Pkg.adapt(\n                name: \"wiretool\",\n                source: \"./vendor/wiretool\",\n                recipe: Recipe.build(steps: [\n                    .fetch(url: \"https://example.test/wiretool.tar\", sha256: \"sha{{{{}}}}\\n\\t\"),\n                    .exec(tool: \"cc\", args: [\"-O2\", \"main.c\", \"-o\", \"wiretool\",]),\n                    .install(src: \"wiretool\", dest: \"bin/wiretool\"),\n                    .install_tree(src: \"share\", dest: \"share\"),\n                ])\n            )\n        ],\n    }}\n}}\n"
-    plan: envmodel_evaluate_env(src, envmodel_test_base_dir()) !! panic("the plan evaluates")
+    plan: env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()) !! panic("the plan evaluates")
     recipe: if plan.adapters[0].recipe == {
         .Build(recipe) -> recipe
         .Copy | .Prebuilt(_, _) -> panic("expected a finite build recipe")
@@ -305,48 +298,48 @@ use {
 
 #Test("evaluate env rejects unknown build step fields") {
     src: "\ndev: module {{\n    env.dev: Env{{\n        packages: [Pkg.adapt(\n            name: \"tool\",\n            source: \"./vendor/tool\",\n            recipe: Recipe.build(steps: [\n                .exec(tool: \"cc\", args: [], shell: \"sh\"),\n            ])\n        )],\n    }}\n}}\n"
-    assert_eq(envmodel_test_env_error(envmodel_evaluate_env(src, envmodel_test_base_dir())).code, "E1270")
+    assert_eq(envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir())).code, "E1270")
 }
 
 #Test("evaluate env bad adapter is e1270") {
     src: "\ndev: module {{\n    env.dev: Env{{\n        packages: [\n            Pkg.adapt(\n                name: \"tool\",\n                source: \"./vendor/tool\",\n                recipe: Recipe.build()\n            )\n        ],\n    }}\n}}\n"
-    error: envmodel_test_env_error(envmodel_evaluate_env(src, envmodel_test_base_dir()))
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()))
     assert_eq(error.code, "E1270")
-    envmodel_test_check_snapshot("E1270", envmodel_test_render("env.jet", src, error))
+    module_eval_support.envmodel_test_check_snapshot("E1270", module_eval_support.envmodel_test_render("env.jet", src, error))
 }
 
 #Test("evaluate env rejects non provider source ref") {
     src: "\ndev: module {{\n    sources: {{ default: nixos-24.05 }}\n    env.dev: Env{{ packages: [default.ripgrep] }}\n}}\n"
-    error: envmodel_test_env_error(envmodel_evaluate_env(src, envmodel_test_base_dir()))
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()))
     assert_eq(error.code, "E0968")
-    envmodel_test_check_snapshot("E0968", envmodel_test_render("env.jet", src, error))
+    module_eval_support.envmodel_test_check_snapshot("E0968", module_eval_support.envmodel_test_render("env.jet", src, error))
 }
 
 #Test("evaluate env conflicting sources are a merge error") {
     src: "\na: module {{\n    sources: {{ default: NixOS/nixpkgs/nixos-24.05@github }}\n    env.dev: Env{{ packages: [default.ripgrep] }}\n}}\nb: module {{\n    sources: {{ default: NixOS/nixpkgs/nixos-23.11@github }}\n    env.dev: Env{{ packages: [default.fd] }}\n}}\n    "
-    error: envmodel_test_env_error(envmodel_evaluate_env(src, envmodel_test_base_dir()))
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()))
     assert_eq(error.code, "E0967")
-    envmodel_test_check_snapshot("E0967", envmodel_test_render("env.jet", src, error))
+    module_eval_support.envmodel_test_check_snapshot("E0967", module_eval_support.envmodel_test_render("env.jet", src, error))
 }
 
 #Test("merges packages across modules and dedupes") {
     src: "\na: module {{\n    env.dev: Env{{\n        packages: [default.ripgrep],\n    }}\n}}\nb: module {{\n    env.dev: Env{{\n        packages: [default.ripgrep, default.fd],\n    }}\n}}\n"
-    modules: envmodel_evaluate_source(src, envmodel_test_base_dir()) !! panic("the modules evaluate")
-    merged: envmodel_merge_all(modules) !! panic("the modules merge")
-    entry: envmodel_merged_entry(merged, ModuleEntryKey{namespace: Namespace.Env, path: "dev"}) ?? panic("env.dev is merged")
-    assert_eq(entry.packages, [Pkg]{Pkg.new("default", "ripgrep"), Pkg.new("default", "fd")})
+    modules: module_eval.envmodel_evaluate_source(src, module_eval_support.envmodel_test_base_dir()) !! panic("the modules evaluate")
+    merged: module_eval.envmodel_merge_all(modules) !! panic("the modules merge")
+    entry: module_eval.envmodel_merged_entry(merged, env_model.ModuleEntryKey{namespace: items.Namespace.Env, path: "dev"}) ?? panic("env.dev is merged")
+    assert_eq(entry.packages, [merge.Pkg]{merge.Pkg.new("default", "ripgrep"), merge.Pkg.new("default", "fd")})
 }
 
 #Test("conflicting fact contributions are a merge error") {
     src: "\na: module {{\n    env.dev: Env{{\n        prompt: \"one\",\n    }}\n}}\nb: module {{\n    env.dev: Env{{\n        prompt: \"two\",\n    }}\n}}\n"
-    modules: envmodel_evaluate_source(src, envmodel_test_base_dir()) !! panic("the modules evaluate")
-    merge_error: if envmodel_merge_all(modules) == {
+    modules: module_eval.envmodel_evaluate_source(src, module_eval_support.envmodel_test_base_dir()) !! panic("the modules evaluate")
+    merge_error: if module_eval.envmodel_merge_all(modules) == {
         .Ok(_) -> panic("expected a fact conflict")
         .Err(error) -> error
     }
-    diagnostic: envmodel_merge_error_to_diagnostic(merge_error).diagnostic
+    diagnostic: diagnostics.envmodel_merge_error_to_diagnostic(merge_error).diagnostic
     assert_eq(diagnostic.code, "E3521")
-    rendered: envmodel_test_render("env.jet", src, diagnostic)
+    rendered: module_eval_support.envmodel_test_render("env.jet", src, diagnostic)
     assert(rendered.contains("Error: Jet.BuildFactConflict: Fact `prompt` has conflicting values"))
     assert(rendered.contains("a.dev.prompt"))
     assert(rendered.contains("b.dev.prompt"))
@@ -357,11 +350,11 @@ use {
 #Test("find discovers modules and merges their packages") {
     // U4: a `find("./modules")` import walks the dir and folds its modules into
     // the same merge, reusing the root-declared `default` source.
-    dir: envmodel_test_fresh_dir("find-discovers")
+    dir: module_eval_support.envmodel_test_fresh_dir("find-discovers")
     files.create_dir_all(files.join(dir, "modules")) !! panic("create modules")
     files.write(files.join(dir, "modules/tools.jet"), "tools: module {{ env.dev: Env{{ packages: [default.jq] }} }}") !! panic("write the module")
     src: "dev: module {{\n    sources: {{ default: nixpkgs-unstable@jetpack }}\n    imports: find(\"./modules\")\n    env.dev: Env{{ packages: [default.ripgrep] }}\n}}\n"
-    plan: envmodel_evaluate_env(src, dir) !! panic("the plan evaluates")
+    plan: env_plan_builder.envmodel_evaluate_env(src, dir) !! panic("the plan evaluates")
     assert_eq(plan.package_refs, [String]{"ripgrep@default", "jq@default"})
     assert_eq(plan.table.upstream("default"), Val("jetpack:nixpkgs-unstable"))
     files.remove_all(dir) !! return
@@ -369,30 +362,30 @@ use {
 
 #Test("find missing directory is a pinned diagnostic") {
     src: "\ndev: module {{\n    imports: find(\"./nope\")\n    env.dev: Env{{ packages: [default.ripgrep] }}\n}}\n"
-    dir: envmodel_test_fresh_dir("find-missing")
-    error: envmodel_test_env_error(envmodel_evaluate_env(src, dir))
+    dir: module_eval_support.envmodel_test_fresh_dir("find-missing")
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, dir))
     assert_eq(error.code, "E0970")
     // The span points at the `find(…)` call in the root file.
-    rendered: envmodel_test_render("env.jet", src, error)
+    rendered: module_eval_support.envmodel_test_render("env.jet", src, error)
     assert(rendered.contains("Error: Jet.ImportsDirectoryNotFound:"))
     assert(rendered.contains("3 |     imports: find(\"./nope\")"))
-    envmodel_test_check_snapshot("E0970", envmodel_test_redact_dir(rendered, dir, "find-missing"))
+    module_eval_support.envmodel_test_check_snapshot("E0970", module_eval_support.envmodel_test_redact_dir(rendered, dir, "find-missing"))
     files.remove_all(dir) !! return
 }
 
 #Test("non find import directive is e0969") {
     src: "\ndev: module {{\n    imports: gather(\"./modules\")\n    env.dev: Env{{ packages: [default.ripgrep] }}\n}}\n"
-    error: envmodel_test_env_error(envmodel_evaluate_env(src, envmodel_test_base_dir()))
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()))
     assert_eq(error.code, "E0969")
-    envmodel_test_check_snapshot("E0969", envmodel_test_render("env.jet", src, error))
+    module_eval_support.envmodel_test_check_snapshot("E0969", module_eval_support.envmodel_test_render("env.jet", src, error))
 }
 
 #Test("typed integrations lower to one environment fact graph") {
     src: "\nenv.dev: module {{\n    imports: [\n        env.platform.android(api: 35, build_tools: \"35.0.0\", ndk: \"27.1\"),\n        env.platform.apple(targets: [.IOS]),\n        env.security.certificates([dev_certificate]),\n        env.cloud.credentials([aws_production]),\n        env.security.vault([database_password]),\n        env.network.hosts([\"api.local\": \"127.0.0.1\"]),\n        env.agent.codex(mcp: [repo_server]),\n        env.editor.vscode()\n    ]\n}}\n"
-    plan: envmodel_evaluate_env(src, envmodel_test_base_dir()) !! panic("the plan evaluates")
+    plan: env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()) !! panic("the plan evaluates")
     assert_eq(plan.integrations.len(), 8)
     assert(plan.package_refs.contains("android-sdk@jetpack"))
-    android: envmodel_test_integration(plan, IntegrationKind.Android)
+    android: module_eval_support.envmodel_test_integration(plan, env_model.IntegrationKind.Android)
     assert_eq(android.options.get("api"), Val("35"))
     assert_eq(android.options.get("build_tools"), Val("35.0.0"))
     assert(android.tasks.contains("android-sdk-check"))
@@ -400,44 +393,44 @@ use {
     assert(android.validate_target("linux.x64") == .Ok(_))
     assert(android.validate_target("darwin.aarch64") == .Err(_))
     // The Android/Apple integration proof must include an Apple preset.
-    apple: envmodel_test_integration(plan, IntegrationKind.Apple)
+    apple: module_eval_support.envmodel_test_integration(plan, env_model.IntegrationKind.Apple)
     assert_eq(apple.options.get("targets"), Val("IOS"))
     assert_eq(apple.options.get("license"), Val("policy-required"))
     assert(apple.packages.contains("apple-sdk@jetpack"))
     assert(apple.validate_target("darwin.aarch64") == .Ok(_))
     assert(apple.validate_target("linux.x64") == .Err(_))
-    certs: envmodel_test_integration(plan, IntegrationKind.Certificates)
+    certs: module_eval_support.envmodel_test_integration(plan, env_model.IntegrationKind.Certificates)
     assert_eq(certs.preset, "certificate-store")
     assert_eq(certs.tasks, [String]{"certificate-store-check"})
     assert_eq(certs.providers, [String]{"vault"})
     assert_eq(certs.secrets, [String]{"dev_certificate"})
     assert_eq(certs.grants, [String]{"certificate.read"})
     assert_eq(certs.options.get("arg0"), Val("<redacted-names>"))
-    cloud: envmodel_test_integration(plan, IntegrationKind.CloudCredentials)
+    cloud: module_eval_support.envmodel_test_integration(plan, env_model.IntegrationKind.CloudCredentials)
     assert_eq(cloud.preset, "cloud-credentials")
     assert_eq(cloud.tasks, [String]{"credential-store-check"})
     assert_eq(cloud.providers, [String]{"credential-store"})
     assert_eq(cloud.secrets, [String]{"aws_production"})
     assert_eq(cloud.grants, [String]{"credential.read"})
     assert_eq(cloud.options.get("arg0"), Val("<redacted-names>"))
-    vault: envmodel_test_integration(plan, IntegrationKind.Vault)
+    vault: module_eval_support.envmodel_test_integration(plan, env_model.IntegrationKind.Vault)
     assert_eq(vault.preset, "vault")
     assert_eq(vault.tasks, [String]{"vault-check"})
     assert_eq(vault.providers, [String]{"vault"})
     assert_eq(vault.secrets, [String]{"database_password"})
     assert_eq(vault.grants, [String]{"vault.read"})
     assert_eq(vault.options.get("arg0"), Val("<redacted-names>"))
-    hosts: envmodel_test_integration(plan, IntegrationKind.Hosts)
+    hosts: module_eval_support.envmodel_test_integration(plan, env_model.IntegrationKind.Hosts)
     assert_eq(hosts.preset, "project-hosts")
     assert_eq(hosts.tasks, [String]{"host-binding-check"})
     assert_eq(hosts.providers, [String]{"host-binding"})
     assert_eq(hosts.options.get("host.api.local"), Val("127.0.0.1"))
-    agent: envmodel_test_integration(plan, IntegrationKind.CodexAgent)
+    agent: module_eval_support.envmodel_test_integration(plan, env_model.IntegrationKind.CodexAgent)
     assert_eq(agent.preset, "codex")
     assert_eq(agent.tasks, [String]{"mcp-agent-check"})
     assert_eq(agent.providers, [String]{"mcp"})
     assert(agent.grants.contains("mcp.read"))
-    editor: envmodel_test_integration(plan, IntegrationKind.Editor)
+    editor: module_eval_support.envmodel_test_integration(plan, env_model.IntegrationKind.Editor)
     assert_eq(editor.preset, "vscode")
     assert_eq(editor.packages, [String]{"vscode@jetpack"})
     assert_eq(editor.providers, [String]{"nixpkgs"})
@@ -445,38 +438,38 @@ use {
 
 #Test("integration argument values are the compilers and secret inputs are never computed") {
     src: "NDK: \"27\"\nhost_of: fn(n: Int) -> String {{ \"127.0.0.{{n}}\" }}\nenv.dev: module {{\n    imports: [\n        env.platform.android(api: 30 + 5, ndk: \"{{NDK}}.1\", build_tools: tools),\n        env.network.hosts([\"api.local\": host_of(1)]),\n    ]\n}}\n"
-    plan: envmodel_evaluate_env(src, envmodel_test_base_dir()) !! panic("the integrations plan: {err.diagnostic.what}")
-    android: envmodel_test_integration(plan, IntegrationKind.Android)
+    plan: env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()) !! panic("the integrations plan: {err.diagnostic.what}")
+    android: module_eval_support.envmodel_test_integration(plan, env_model.IntegrationKind.Android)
     assert_eq(android.options.get("api"), Val("35"))
     assert_eq(android.options.get("ndk"), Val("27.1"))
     // A bare name stays a name.
     assert_eq(android.options.get("build_tools"), Val("tools"))
-    hosts: envmodel_test_integration(plan, IntegrationKind.Hosts)
+    hosts: module_eval_support.envmodel_test_integration(plan, env_model.IntegrationKind.Hosts)
     assert_eq(hosts.options.get("host.api.local"), Val("127.0.0.1"))
     // An unknown name in a secret input would be the compiler's error if the
     // input were computed; it is refused as a lossy secret instead.
     secret: "env.dev: module {{ imports: [env.security.vault(UNDEFINED_SECRET + \"x\")] }}"
-    error: envmodel_test_env_error(envmodel_evaluate_env(secret, envmodel_test_base_dir()))
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(secret, module_eval_support.envmodel_test_base_dir()))
     assert_eq(error.code, "E1335")
     assert(error.why.contains("secret input must be a named reference"))
 }
 
 #Test("typed integration loss is reported before plan persistence") {
     src: "\nenv.dev: module {{\n            imports: [env.security.certificates(42)]\n}}\n"
-    error: envmodel_test_env_error(envmodel_evaluate_env(src, envmodel_test_base_dir()))
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()))
     assert_eq(error.code, "E1335")
     assert(error.what.contains("integration lowering was lossy"))
     assert(error.why.contains("secret input must be a named reference"))
     assert(!error.why.contains("42"))
-    envmodel_test_check_snapshot("E1335", envmodel_test_render("env.jet", src, error))
+    module_eval_support.envmodel_test_check_snapshot("E1335", module_eval_support.envmodel_test_render("env.jet", src, error))
 }
 
 #Test("cloud and vault fact contracts reject dropped authority") {
     src: "\nenv.dev: module {{\n    imports: [\n        env.cloud.credentials([aws_production]),\n        env.security.vault([database_password])\n    ]\n}}\n"
-    plan: envmodel_evaluate_env(src, envmodel_test_base_dir()) !! panic("the plan evaluates")
-    cases: [{kind: IntegrationKind, grant: String}]{{kind: IntegrationKind.CloudCredentials, grant: "credential.read"}, {kind: IntegrationKind.Vault, grant: "vault.read"}}
+    plan: env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()) !! panic("the plan evaluates")
+    cases: [{kind: env_model.IntegrationKind, grant: String}]{{kind: env_model.IntegrationKind.CloudCredentials, grant: "credential.read"}, {kind: env_model.IntegrationKind.Vault, grant: "vault.read"}}
     loop expected in cases {
-        ^facts: plan.integration_facts
+        ^facts: plan.integration_facts.copy()
         ^found: false
         loop index in 0..<facts.task_facts.len() {
             if facts.task_facts[index].integration == expected.kind {
@@ -499,7 +492,7 @@ use {
     imports: [String]{"env.cloud.credentials(42)", "env.cloud.credentials(\"super_secret_value\")", "env.security.vault(42)", "env.security.vault(\"super_secret_value\")"}
     loop import_text in imports {
         src: "env.dev: module {{ imports: [{import_text}] }}"
-        error: envmodel_test_env_error(envmodel_evaluate_env(src, envmodel_test_base_dir()))
+        error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()))
         assert_eq(error.code, "E1335")
         assert(error.why.contains("secret input must be a named reference"))
         assert(!error.why.contains("42"))
@@ -509,12 +502,12 @@ use {
 
 #Test("conflicting typed integration is e1335") {
     src: "\nenv.dev: module {{\n    imports: [env.platform.android(api: 34), env.platform.android(api: 35)]\n}}\n"
-    assert_eq(envmodel_test_env_error(envmodel_evaluate_env(src, envmodel_test_base_dir())).code, "E1335")
+    assert_eq(envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir())).code, "E1335")
 }
 
 #Test("dev services are captured with typed fields") {
     src: "\nenv.dev: module {{\n    prompt: \"wordstats\",\n    services: {{\n        redis: {{ ports: [6380], run: [\"redis-server\", \"--port\", \"6380\"], ready: \"redis-cli -p 6380 ping\" }},\n        worker: {{ enable: false }},\n    }}\n}}\n"
-    plan: envmodel_evaluate_env(src, envmodel_test_base_dir()) !! panic("the plan evaluates")
+    plan: env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()) !! panic("the plan evaluates")
     assert_eq(plan.prompt, Val("wordstats"))
     assert_eq(plan.dev_services.len(), 2)
     redis: plan.dev_services[0]
@@ -531,23 +524,23 @@ use {
 
 #Test("dev service values and readiness probe arguments are the compilers") {
     src: "PORT: 6380\nport_of: fn(n: Int) -> Int {{ n + 1 }}\nenv.dev: module {{\n    services: {{\n        redis: {{ ports: [PORT, port_of(PORT)], run: [\"redis-server\", \"--port\", \"{{PORT}}\"], ready: tcp(port_of(PORT)), prot: PORT * 2 }},\n    }}\n}}\n"
-    plan: envmodel_evaluate_env(src, envmodel_test_base_dir()) !! panic("the dev services plan: {err.diagnostic.what}")
+    plan: env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()) !! panic("the dev services plan: {err.diagnostic.what}")
     redis: plan.dev_services[0]
     assert_eq(redis.ports, [Int]{6380, 6381})
     assert_eq(redis.run, Val([String]{"redis-server", "--port", "6380"}))
-    assert(redis.ready_probe == Val(ReadyProbe.TCP{host: "127.0.0.1", port: 6381}))
-    assert_eq(redis.extra, [DevServiceExtra]{DevServiceExtra{name: "prot", value: "12760"}})
+    assert(redis.ready_probe == Val(env_model.ReadyProbe.TCP{host: "127.0.0.1", port: 6381}))
+    assert_eq(redis.extra, [env_model.DevServiceExtra]{env_model.DevServiceExtra{name: "prot", value: "12760"}})
 }
 
 #Test("dev service unrecognized field lands in extra") {
     src: "\nenv.dev: module {{\n    services: {{ redis: {{ enable: true, prot: 6380 }} }}\n}}\n"
-    plan: envmodel_evaluate_env(src, envmodel_test_base_dir()) !! panic("the plan evaluates")
-    assert_eq(plan.dev_services[0].extra, [DevServiceExtra]{DevServiceExtra{name: "prot", value: "6380"}})
+    plan: env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()) !! panic("the plan evaluates")
+    assert_eq(plan.dev_services[0].extra, [env_model.DevServiceExtra]{env_model.DevServiceExtra{name: "prot", value: "6380"}})
 }
 
 #Test("dev service depends on is rejected in favor of after") {
     src: "\nenv.dev: module {{\n    services: {{ api: {{ enable: true, run: [\"sleep\", \"1\"], depends_on: [\"database\"] }} }}\n}}\n"
-    plan: envmodel_evaluate_env(src, envmodel_test_base_dir()) !! panic("the plan evaluates")
+    plan: env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()) !! panic("the plan evaluates")
     service: plan.dev_services[0]
     assert_eq(service.after.len(), 0)
     assert_eq(service.extra[0].name, "depends_on")
@@ -555,7 +548,9 @@ use {
 
 #Test("dev service without enable is e0975") {
     src: "env.dev: module {{ services: {{ redis: {{ ports: [6379] }} }} }}"
-    assert_eq(envmodel_test_env_error(envmodel_evaluate_env(src, envmodel_test_base_dir())).code, "E0975")
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()))
+    assert_eq(error.code, "E0975")
+    module_eval_support.envmodel_test_check_snapshot("E0975", module_eval_support.envmodel_test_render("env.jet", src, error))
 }
 
 // The spec's `restart: .OnFailure{ max: 3, backoff_ms: 250 }` form
@@ -563,26 +558,26 @@ use {
 // reads through the module-value evaluator into the typed policies.
 #Test("dev service restart and shutdown read leading-dot enum values") {
     src: "\nenv.dev: module {{\n    services: {{\n        api: {{ run: [\"api\"], restart: .OnFailure{{ max: 1, backoff_ms: 1 }}, shutdown: .Term{{ grace_ms: 500 }} }},\n        worker: {{ run: [\"worker\"], restart: .Always{{ max: 2, backoff: .Exponential }}, shutdown: .Kill }},\n    }}\n}}\n"
-    plan: envmodel_evaluate_env(src, envmodel_test_base_dir()) !! panic("the plan evaluates")
+    plan: env_plan_builder.envmodel_evaluate_env(src, module_eval_support.envmodel_test_base_dir()) !! panic("the plan evaluates")
     assert_eq(plan.dev_services.len(), 2)
     api: plan.dev_services[0]
     assert_eq(api.name, "api")
-    assert_eq(api.restart, Val(RestartPolicy.OnFailure{max: 1, backoff_ms: 1, exponential: false}))
-    assert_eq(api.shutdown, Val(ShutdownPolicy.Term{grace_ms: 500}))
+    assert_eq(api.restart, Val(env_model.RestartPolicy.OnFailure{max: 1, backoff_ms: 1, exponential: false}))
+    assert_eq(api.shutdown, Val(env_model.ShutdownPolicy.Term{grace_ms: 500}))
     assert_eq(api.extra.len(), 0)
     worker: plan.dev_services[1]
     assert_eq(worker.name, "worker")
-    assert_eq(worker.restart, Val(RestartPolicy.Always{max: 2, backoff_ms: 250, exponential: true}))
-    assert_eq(worker.shutdown, Val(ShutdownPolicy.Kill))
+    assert_eq(worker.restart, Val(env_model.RestartPolicy.Always{max: 2, backoff_ms: 250, exponential: true}))
+    assert_eq(worker.shutdown, Val(env_model.ShutdownPolicy.Kill))
     assert_eq(worker.extra.len(), 0)
 }
 
 #Test("committed services example field checks clean") {
     // I5: the committed jetpack-typed fixture is the executable spec for U12 dev
     // services.
-    path: files.join(envmodel_test_repo_root(), "Tests/Fixtures/JetpackTyped/services.jet")
+    path: files.join(module_eval_support.envmodel_test_repo_root(), "Tests/Fixtures/JetpackTyped/services.jet")
     src: files.read(path) !! panic("read the services fixture")
-    plan: envmodel_evaluate_env(src, files.dirname(path)) !! panic("the fixture evaluates")
+    plan: env_plan_builder.envmodel_evaluate_env(src, files.dirname(path)) !! panic("the fixture evaluates")
     assert_eq(plan.dev_services.len(), 4)
     redis: plan.dev_services[0]
     assert_eq(redis.name, "redis")
@@ -606,27 +601,27 @@ use {
 
 #Test("discovered module that imports is e0971") {
     // Liftability law (U4): a discovered module may not itself import.
-    dir: envmodel_test_fresh_dir("find-liftability")
+    dir: module_eval_support.envmodel_test_fresh_dir("find-liftability")
     files.create_dir_all(files.join(dir, "modules")) !! panic("create modules")
     files.write(files.join(dir, "modules/nested.jet"), "nested: module {{\n    imports: find(\"./more\")\n    env.dev: Env{{ packages: [default.jq] }}\n}}\n") !! panic("write the module")
     src: "dev: module {{\n    imports: find(\"./modules\")\n    env.dev: Env{{ packages: [default.ripgrep] }}\n}}\n"
-    error: envmodel_test_env_error(envmodel_evaluate_env(src, dir))
+    error: envmodel_test_env_error(env_plan_builder.envmodel_evaluate_env(src, dir))
     assert_eq(error.code, "E0971")
-    rendered: envmodel_test_render("env.jet", src, error)
+    rendered: module_eval_support.envmodel_test_render("env.jet", src, error)
     assert(rendered.contains("Error: Jet.NestedDiscoveredImports:"))
     assert(rendered.contains("liftability law"))
-    envmodel_test_check_snapshot("E0971", envmodel_test_redact_dir(rendered, dir, "find-liftability"))
+    module_eval_support.envmodel_test_check_snapshot("E0971", module_eval_support.envmodel_test_redact_dir(rendered, dir, "find-liftability"))
     files.remove_all(dir) !! return
 }
 
 #Test("repository shell modules evaluate without nix runtime") {
-    root: envmodel_test_repo_root()
+    root: module_eval_support.envmodel_test_repo_root()
     source: files.read(files.join(root, "env.jet")) !! panic("read the repository env.jet")
-    dev: envmodel_evaluate_env_with_environment(source, root, Val("dev")) !! panic("the dev environment evaluates")
+    dev: env_plan_builder.envmodel_evaluate_env(source, root, requested_environment: Val("dev")) !! panic("the dev environment evaluates")
     assert_eq(dev.package_refs.len(), 26)
     assert(dev.package_refs.contains("rustc@default"))
     assert(dev.package_refs.contains("rPackages.jsonlite@default"))
-    full: envmodel_evaluate_env_with_environment(source, root, Val("full")) !! panic("the full environment evaluates")
+    full: env_plan_builder.envmodel_evaluate_env(source, root, requested_environment: Val("full")) !! panic("the full environment evaluates")
     assert_eq(full.package_refs.len(), 46)
     names: [String]{"rustup", "gnat", "fpc", "dart", "powershell", "gfortran", "gnucobol", "go", "jdk", "dotnet-sdk_8", "tcl", "lua5_4", "octave", "qemu", "wasmtime", "emscripten", "lldb", "chromium", "firefox", "geckodriver", "bubblewrap"}
     loop name in names {

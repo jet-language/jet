@@ -3,22 +3,23 @@
 // build that uses no denied effect alone, and a gate-only policy file still
 // denies nothing.
 use {
-    jet_driver.[JetDriverCompileMode, jet_driver_present_diagnostics]
-    jet_cli.[jet_cli_compile_file]
-    jet_foundation.[DIAGNOSTIC_ERROR]
+    shared4: jet_driver.shared4
+    shared5: jet_cli.shared5
+    diagnostic_mod: jet_foundation.diagnostic
     sys: core.sys
 }
+use verbs: jet_driver.verbs
 
 organization_denial_errors: fn(file: String) -> [String] Err! {
     ^errors: [String]{}
-    checked: jet_cli_compile_file(file, false, None, JetDriverCompileMode.Program)!
+    checked: shared5.compile_file(file, false, None, shared4.CompileMode.Program)!
     if checked == {
-        .Refused(refusal) -> { errors.push(refusal.stderr) }
+        .Refused(refusal) -> { errors.push(refusal.stderr.move()) }
         .Compiled(result, snapshot) -> {
             if result.internal_problem != None { panic("{file}: internal compiler failure") }
-            loop diagnostic in jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files) {
-                if diagnostic.severity == DIAGNOSTIC_ERROR && diagnostic.code == "E0749" {
-                    errors.push(diagnostic.what)
+            loop diagnostic in verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files) {
+                if diagnostic.severity == diagnostic_mod.ERROR && diagnostic.code == "E0749" {
+                    errors.push(diagnostic.what.move())
                 }
             }
         }
@@ -30,10 +31,10 @@ organization_denial_errors: fn(file: String) -> [String] Err! {
     fixture: "Tests/Cases/BuildEntry/AnOrganizationDenialOfMetaHoldsOverEveryPackage.fixture"
     app: "{fixture}/app/main.jet"
     assert_eq(organization_denial_errors(app)!, [String]{})
-    sys.set("JET_ORG_UNSAFE_POLICY", "{fixture}/org-policy.jet")
+    sys.set("JET_ORG_UNSAFE_POLICY", "{fixture}/org-policy.jet")!
     denied: organization_denial_errors(app)!
     unaffected: organization_denial_errors("Tests/Cases/BuildEntry/OnlyTheRootsCompilerValueRunsTheHook.fixture/steps/main.jet")!
-    sys.set("JET_ORG_UNSAFE_POLICY", "Tests/Cases/CLIPartsCore/Fixtures/GatePolicy/org-policy.jet")
+    sys.set("JET_ORG_UNSAFE_POLICY", "Tests/Cases/CLIPartsCore/Fixtures/GatePolicy/org-policy.jet")!
     gate_only: organization_denial_errors(app)!
     ^_: sys.unset("JET_ORG_UNSAFE_POLICY")!
     assert_eq(denied, [String]{"`build` reaches the `Meta.Generate` effect, which the organization policy `{fixture}/org-policy.jet` denies with `authority: {{ deny: [Meta] }}`"})

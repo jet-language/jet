@@ -4,74 +4,28 @@
 // comptime values.
 use {
     envmodel_sugar_files: core.files
-    jet_pkg_model.[BuildRecipe, BuildStep, Pkg, ProviderRef, pkg_bytes_text]
-    jet_foundation.[ASTTables, ExprNode, ast_expr_kind, ast_expr_list_lit, ast_expr_span]
-    jetpack_foundation.[
-        ADAPTER_FIELD_DEPS,
-        ADAPTER_FIELD_NAME,
-        ADAPTER_FIELD_RECIPE,
-        ADAPTER_FIELD_SOURCE,
-        ESCAPE_DECODED,
-        ESCAPE_MARKERS,
-        PKG_ADAPT,
-        RECIPE_BUILD,
-        RECIPE_COPY,
-        RECIPE_FIELD_AS,
-        RECIPE_FIELD_AS_NAME,
-        RECIPE_FIELD_BIN,
-        RECIPE_FIELD_STEPS,
-        RECIPE_PREBUILT,
-        RECIPE_STEP_EXEC,
-        RECIPE_STEP_FETCH,
-        RECIPE_STEP_FIELD_ARGS,
-        RECIPE_STEP_FIELD_DEST,
-        RECIPE_STEP_FIELD_SHA256,
-        RECIPE_STEP_FIELD_SRC,
-        RECIPE_STEP_FIELD_TOOL,
-        RECIPE_STEP_FIELD_URL,
-        RECIPE_STEP_INSTALL,
-        RECIPE_STEP_INSTALL_TREE,
-    ]
+    build_recipe: jet_pkg_model.build_recipe
+    foundation: jet_foundation.common
+    syntax_registry: jetpack_foundation.syntax_registry
+}
+use {
+    byte_text: jet_pkg_model.byte_text
+    diagnostics
+    jetpack_foundation.syntax.[ESCAPE_DECODED, ESCAPE_MARKERS]
+    merge: jet_pkg_model.merge
+    ref_spec: jet_pkg_model.ref_spec
 }
 
 // The packages and adapter packages one `packages:` field declares.
 ExtractedPackages: struct {
-    packages: [Pkg],
-    adapters: [AdapterPlan],
+    packages: [merge.Pkg],
+    adapters: [shared.AdapterPlan],
 }
 
 // One `name: value` argument of a sugar call, both halves trimmed.
 SugarField: struct {
     name: String,
     value: String,
-}
-
-// Pull the package list out of a `packages: [ … ]` field by slicing its
-// source text and reusing the tested sugar parser.
-envmodel_extract_packages: fn(tables: ASTTables, value: ExprNode, src: String) -> ExtractedPackages EnvModelEvalError! {
-    span: if ast_expr_kind(tables, value) == {
-        .ListLit -> {
-            list_lit_view: ast_expr_list_lit(tables, value)
-            span: list_lit_view.span
-            span
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
-            return Err(envmodel_packages_not_a_list(ast_expr_span(tables, value)))
-        }
-    }
-    text: pkg_bytes_text(src.bytes(), span.start, span.end)
-    body: if text.starts_with("[") && text.ends_with("]") { text.removeprefix("[").removesuffix("]") } else { text }
-    ^out: ExtractedPackages{packages: [Pkg]{}, adapters: [AdapterPlan]{}}
-    ^plain: [String]{}
-    loop piece in envmodel_sugar_split_top_level(body) {
-        item: piece.trim()
-        if item.copy() == "" { skip }
-        if item.starts_with(PKG_ADAPT) { out.adapters.push(envmodel_parse_adapter(item.copy())!) } else {
-            plain.push(item.copy())
-        }
-    }
-    out.packages = Pkg.parse_list(plain.join(", "))
-    Ok(out)
 }
 
 // Split on commas not nested inside `()`/`[]`/`{}` or a string literal.
@@ -96,60 +50,60 @@ envmodel_sugar_split_top_level: fn(body: String) -> [String] {
             41 | 93 | 125 -> depth -= 1
             44 -> {
                 if depth == 0 {
-                    out.push(pkg_bytes_text(raw, start, index))
+                    out.push(byte_text.pkg_bytes_text(raw, start, index))
                     start = index + 1
                 }
             }
             else -> {}
         }
     }
-    if start < raw.len() { out.push(pkg_bytes_text(raw, start, raw.len())) }
+    if start < raw.len() { out.push(byte_text.pkg_bytes_text(raw, start, raw.len())) }
     out
 }
 
-envmodel_parse_adapter: fn(item: String) -> AdapterPlan EnvModelEvalError! {
-    args: envmodel_sugar_call_args(item, PKG_ADAPT) ?? return Err(envmodel_adapter_shape())
-    envmodel_sugar_validate_fields(args, [String]{ADAPTER_FIELD_NAME, ADAPTER_FIELD_SOURCE, ADAPTER_FIELD_DEPS, ADAPTER_FIELD_RECIPE})!
-    name: envmodel_sugar_named_string(args, ADAPTER_FIELD_NAME) ?? return Err(envmodel_adapter_shape())
-    written_source: envmodel_sugar_named_raw(args, ADAPTER_FIELD_SOURCE) ?? return Err(envmodel_adapter_shape())
+envmodel_parse_adapter: fn(item: String) -> shared.AdapterPlan diagnostics.EvalError! {
+    args: envmodel_sugar_call_args(item, syntax_registry.PKG_ADAPT) ?? return Err(envmodel_adapter_shape())
+    envmodel_sugar_validate_fields(args, [String]{syntax_registry.ADAPTER_FIELD_NAME, syntax_registry.ADAPTER_FIELD_SOURCE, syntax_registry.ADAPTER_FIELD_DEPS, syntax_registry.ADAPTER_FIELD_RECIPE})!
+    name: envmodel_sugar_named_string(args, syntax_registry.ADAPTER_FIELD_NAME) ?? return Err(envmodel_adapter_shape())
+    written_source: envmodel_sugar_named_raw(args, syntax_registry.ADAPTER_FIELD_SOURCE) ?? return Err(envmodel_adapter_shape())
     source: envmodel_sugar_unquote(written_source.trim()) ?? written_source
-    ProviderRef.classify(source) !! return Err(envmodel_adapter_shape())
-    ^deps: [Pkg]{}
-    if envmodel_sugar_named_raw(args, ADAPTER_FIELD_DEPS) == {
+    ref_spec.ProviderRef.classify(source) !! return Err(envmodel_adapter_shape())
+    ^deps: [merge.Pkg]{}
+    if envmodel_sugar_named_raw(args, syntax_registry.ADAPTER_FIELD_DEPS) == {
         .Val(raw) -> {
             trimmed: raw.trim()
             body: if trimmed.starts_with("[") && trimmed.ends_with("]") { trimmed.removeprefix("[").removesuffix("]") } else { trimmed.copy() }
-            deps = Pkg.parse_list(body)
+            deps = merge.Pkg.parse_list(body)
         }
         .None -> {}
     }
-    recipe_raw: envmodel_sugar_named_raw(args, ADAPTER_FIELD_RECIPE) ?? return Err(envmodel_adapter_shape())
-    Ok(AdapterPlan{name: name, source: source, deps: deps, recipe: envmodel_parse_recipe(recipe_raw)!})
+    recipe_raw: envmodel_sugar_named_raw(args, syntax_registry.ADAPTER_FIELD_RECIPE) ?? return Err(envmodel_adapter_shape())
+    Ok(shared.AdapterPlan{name: name, source: source, deps: deps, recipe: envmodel_parse_recipe(recipe_raw)!})
 }
 
-envmodel_parse_recipe: fn(written: String) -> AdapterRecipe EnvModelEvalError! {
+envmodel_parse_recipe: fn(written: String) -> shared.AdapterRecipe diagnostics.EvalError! {
     raw: written.trim()
-    if envmodel_sugar_call_args(raw.copy(), RECIPE_BUILD) == {
+    if envmodel_sugar_call_args(raw.copy(), syntax_registry.RECIPE_BUILD) == {
         .Val(args) -> {
-            envmodel_sugar_validate_fields(args, [String]{RECIPE_FIELD_STEPS})!
-            return Ok(AdapterRecipe.Build{recipe: BuildRecipe{steps: envmodel_parse_build_steps(args)!}})
+            envmodel_sugar_validate_fields(args, [String]{syntax_registry.RECIPE_FIELD_STEPS})!
+            return Ok(shared.AdapterRecipe.Build{recipe: build_recipe.BuildRecipe{steps: envmodel_parse_build_steps(args)!}})
         }
         .None -> {}
     }
-    if envmodel_sugar_call_args(raw.copy(), RECIPE_COPY) == {
+    if envmodel_sugar_call_args(raw.copy(), syntax_registry.RECIPE_COPY) == {
         .Val(args) -> {
-            if args.trim() == "" { return Ok(AdapterRecipe.Copy) }
+            if args.trim() == "" { return Ok(shared.AdapterRecipe.Copy) }
             return Err(envmodel_adapter_shape())
         }
         .None -> {}
     }
-    if envmodel_sugar_call_args(raw.copy(), RECIPE_PREBUILT) == {
+    if envmodel_sugar_call_args(raw.copy(), syntax_registry.RECIPE_PREBUILT) == {
         .Val(args) -> {
             if args.trim() == "" { return Err(envmodel_adapter_shape()) }
-            envmodel_sugar_validate_fields(args, [String]{RECIPE_FIELD_BIN, RECIPE_FIELD_AS, RECIPE_FIELD_AS_NAME})!
-            bin: envmodel_sugar_named_string(args, RECIPE_FIELD_BIN) ?? return Err(envmodel_adapter_shape())
-            as_name: envmodel_sugar_named_string(args, RECIPE_FIELD_AS) ?? (envmodel_sugar_named_string(args, RECIPE_FIELD_AS_NAME) ?? envmodel_sugar_file_name(bin))
-            return Ok(AdapterRecipe.Prebuilt{bin: bin, as_name: as_name})
+            envmodel_sugar_validate_fields(args, [String]{syntax_registry.RECIPE_FIELD_BIN, syntax_registry.RECIPE_FIELD_AS, syntax_registry.RECIPE_FIELD_AS_NAME})!
+            bin: envmodel_sugar_named_string(args, syntax_registry.RECIPE_FIELD_BIN) ?? return Err(envmodel_adapter_shape())
+            as_name: envmodel_sugar_named_string(args, syntax_registry.RECIPE_FIELD_AS) ?? (envmodel_sugar_named_string(args, syntax_registry.RECIPE_FIELD_AS_NAME) ?? envmodel_sugar_file_name(bin))
+            return Ok(shared.AdapterRecipe.Prebuilt{bin: bin, as_name: as_name})
         }
         .None -> {}
     }
@@ -163,12 +117,12 @@ envmodel_sugar_file_name: fn(path: String) -> String {
     name
 }
 
-envmodel_parse_build_steps: fn(args: String) -> [BuildStep] EnvModelEvalError! {
-    raw: envmodel_sugar_named_field(args, RECIPE_FIELD_STEPS) ?? return Err(envmodel_adapter_shape())
+envmodel_parse_build_steps: fn(args: String) -> [build_recipe.BuildStep] diagnostics.EvalError! {
+    raw: envmodel_sugar_named_field(args, syntax_registry.RECIPE_FIELD_STEPS) ?? return Err(envmodel_adapter_shape())
     trimmed: raw.trim()
     if !trimmed.starts_with("[") || !trimmed.ends_with("]") { return Err(envmodel_adapter_shape()) }
     body: trimmed.removeprefix("[").removesuffix("]")
-    ^steps: [BuildStep]{}
+    ^steps: [build_recipe.BuildStep]{}
     loop piece in envmodel_sugar_split_top_level(body) {
         item: piece.trim()
         if item.copy() == "" { skip }
@@ -178,32 +132,32 @@ envmodel_parse_build_steps: fn(args: String) -> [BuildStep] EnvModelEvalError! {
     Ok(steps)
 }
 
-envmodel_parse_build_step: fn(raw: String) -> BuildStep EnvModelEvalError! {
-    if envmodel_sugar_call_args(raw, RECIPE_STEP_FETCH) == {
+envmodel_parse_build_step: fn(raw: String) -> build_recipe.BuildStep diagnostics.EvalError! {
+    if envmodel_sugar_call_args(raw, syntax_registry.RECIPE_STEP_FETCH) == {
         .Val(args) -> {
-            envmodel_sugar_validate_fields(args, [String]{RECIPE_STEP_FIELD_URL, RECIPE_STEP_FIELD_SHA256})!
-            return Ok(BuildStep.Fetch{url: envmodel_sugar_required_string(args, RECIPE_STEP_FIELD_URL)!, sha256: envmodel_sugar_required_string(args, RECIPE_STEP_FIELD_SHA256)!})
+            envmodel_sugar_validate_fields(args, [String]{syntax_registry.RECIPE_STEP_FIELD_URL, syntax_registry.RECIPE_STEP_FIELD_SHA256})!
+            return Ok(build_recipe.BuildStep.Fetch{url: envmodel_sugar_required_string(args, syntax_registry.RECIPE_STEP_FIELD_URL)!, sha256: envmodel_sugar_required_string(args, syntax_registry.RECIPE_STEP_FIELD_SHA256)!})
         }
         .None -> {}
     }
-    if envmodel_sugar_call_args(raw, RECIPE_STEP_EXEC) == {
+    if envmodel_sugar_call_args(raw, syntax_registry.RECIPE_STEP_EXEC) == {
         .Val(args) -> {
-            envmodel_sugar_validate_fields(args, [String]{RECIPE_STEP_FIELD_TOOL, RECIPE_STEP_FIELD_ARGS})!
-            return Ok(BuildStep.Exec{tool: envmodel_sugar_required_string(args, RECIPE_STEP_FIELD_TOOL)!, args: envmodel_sugar_required_strings(args, RECIPE_STEP_FIELD_ARGS)!})
+            envmodel_sugar_validate_fields(args, [String]{syntax_registry.RECIPE_STEP_FIELD_TOOL, syntax_registry.RECIPE_STEP_FIELD_ARGS})!
+            return Ok(build_recipe.BuildStep.Exec{tool: envmodel_sugar_required_string(args, syntax_registry.RECIPE_STEP_FIELD_TOOL)!, args: envmodel_sugar_required_strings(args, syntax_registry.RECIPE_STEP_FIELD_ARGS)!})
         }
         .None -> {}
     }
-    if envmodel_sugar_call_args(raw, RECIPE_STEP_INSTALL) == {
+    if envmodel_sugar_call_args(raw, syntax_registry.RECIPE_STEP_INSTALL) == {
         .Val(args) -> {
-            envmodel_sugar_validate_fields(args, [String]{RECIPE_STEP_FIELD_SRC, RECIPE_STEP_FIELD_DEST})!
-            return Ok(BuildStep.Install{src: envmodel_sugar_required_string(args, RECIPE_STEP_FIELD_SRC)!, dest: envmodel_sugar_required_string(args, RECIPE_STEP_FIELD_DEST)!})
+            envmodel_sugar_validate_fields(args, [String]{syntax_registry.RECIPE_STEP_FIELD_SRC, syntax_registry.RECIPE_STEP_FIELD_DEST})!
+            return Ok(build_recipe.BuildStep.Install{src: envmodel_sugar_required_string(args, syntax_registry.RECIPE_STEP_FIELD_SRC)!, dest: envmodel_sugar_required_string(args, syntax_registry.RECIPE_STEP_FIELD_DEST)!})
         }
         .None -> {}
     }
-    if envmodel_sugar_call_args(raw, RECIPE_STEP_INSTALL_TREE) == {
+    if envmodel_sugar_call_args(raw, syntax_registry.RECIPE_STEP_INSTALL_TREE) == {
         .Val(args) -> {
-            envmodel_sugar_validate_fields(args, [String]{RECIPE_STEP_FIELD_SRC, RECIPE_STEP_FIELD_DEST})!
-            return Ok(BuildStep.InstallTree{src: envmodel_sugar_required_string(args, RECIPE_STEP_FIELD_SRC)!, dest: envmodel_sugar_required_string(args, RECIPE_STEP_FIELD_DEST)!})
+            envmodel_sugar_validate_fields(args, [String]{syntax_registry.RECIPE_STEP_FIELD_SRC, syntax_registry.RECIPE_STEP_FIELD_DEST})!
+            return Ok(build_recipe.BuildStep.InstallTree{src: envmodel_sugar_required_string(args, syntax_registry.RECIPE_STEP_FIELD_SRC)!, dest: envmodel_sugar_required_string(args, syntax_registry.RECIPE_STEP_FIELD_DEST)!})
         }
         .None -> {}
     }
@@ -218,7 +172,7 @@ envmodel_sugar_named_field: fn(args: String, key: String) -> String? {
     loop field in fields {
         if field.name == key {
             if found != None { return None }
-            found = Val(field.value)
+            found = Val(field.value.copy())
         }
     }
     found
@@ -239,24 +193,24 @@ envmodel_sugar_named_fields: fn(args: String) -> [SugarField]? {
 }
 
 // Every argument is a known `name: value` pair, each named at most once.
-envmodel_sugar_validate_fields: fn(args: String, allowed: [String]) EnvModelEvalError! {
+envmodel_sugar_validate_fields: fn(args: String, allowed: [String]) diagnostics.EvalError! {
     fields: envmodel_sugar_named_fields(args) ?? return Err(envmodel_adapter_shape())
     ^seen: [String]{}
     loop field in fields {
         if !allowed.contains(field.name) || seen.contains(field.name) {
             return Err(envmodel_adapter_shape())
         }
-        seen.push(field.name)
+        seen.push(field.name.copy())
     }
 }
 
-envmodel_sugar_required_string: fn(args: String, key: String) -> String EnvModelEvalError! {
+envmodel_sugar_required_string: fn(args: String, key: String) -> String diagnostics.EvalError! {
     value: envmodel_sugar_named_field(args, key) ?? return Err(envmodel_adapter_shape())
     text: envmodel_sugar_unquote(value.trim()) ?? return Err(envmodel_adapter_shape())
     Ok(text)
 }
 
-envmodel_sugar_required_strings: fn(args: String, key: String) -> [String] EnvModelEvalError! {
+envmodel_sugar_required_strings: fn(args: String, key: String) -> [String] diagnostics.EvalError! {
     value: envmodel_sugar_named_field(args, key) ?? return Err(envmodel_adapter_shape())
     trimmed: value.trim()
     if !trimmed.starts_with("[") || !trimmed.ends_with("]") { return Err(envmodel_adapter_shape()) }
@@ -327,6 +281,36 @@ envmodel_sugar_unquote: fn(raw: String) -> String? {
     Val(out)
 }
 
-envmodel_adapter_shape: fn() -> EnvModelEvalError {
-    envmodel_error("E1270", "adapter package declaration is not complete", "`Pkg.adapt` needs `name:`, `source:`, and a supported `recipe:`; recipes are `Recipe.copy()`, `Recipe.prebuilt(bin:, as:)`, or a finite `Recipe.build(steps: […])`.", "write `Pkg.adapt(name: \"tool\", source: \"./vendor/tool\", recipe: Recipe.copy())`.", None)
+envmodel_adapter_shape: fn() -> diagnostics.EvalError {
+    diagnostics.envmodel_error("E1270", "adapter package declaration is not complete", "`Pkg.adapt` needs `name:`, `source:`, and a supported `recipe:`; recipes are `Recipe.copy()`, `Recipe.prebuilt(bin:, as:)`, or a finite `Recipe.build(steps: […])`.", "write `Pkg.adapt(name: \"tool\", source: \"./vendor/tool\", recipe: Recipe.copy())`.", None)
+}
+
+shared: module {
+// Pull the package list out of a `packages: [ … ]` field by slicing its
+// source text and reusing the tested sugar parser.
+envmodel_extract_packages: fn(tables: foundation.ASTTables, value: foundation.ExprNode, src: String) -> ExtractedPackages diagnostics.EvalError! {
+    span: if foundation.ast_expr_kind(tables, value) == {
+        .ListLit -> {
+            list_lit_view: foundation.ast_expr_list_lit(tables, value)
+            span: list_lit_view.span
+            span
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
+            return Err(diagnostics.envmodel_packages_not_a_list(foundation.ast_expr_span(tables, value)))
+        }
+    }
+    text: byte_text.pkg_bytes_text(src.bytes(), span.start, span.end)
+    body: if text.starts_with("[") && text.ends_with("]") { text.removeprefix("[").removesuffix("]") } else { text }
+    ^out: ExtractedPackages{packages: [merge.Pkg]{}, adapters: [AdapterPlan]{}}
+    ^plain: [String]{}
+    loop piece in envmodel_sugar_split_top_level(body) {
+        item: piece.trim()
+        if item.copy() == "" { skip }
+        if item.starts_with(syntax_registry.PKG_ADAPT) { out.adapters.push(envmodel_parse_adapter(item.copy())!) } else {
+            plain.push(item.copy())
+        }
+    }
+    out.packages = merge.Pkg.parse_list(plain.join(", "))
+    Ok(out)
+}
 }

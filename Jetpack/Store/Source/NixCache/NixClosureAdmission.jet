@@ -65,12 +65,8 @@ NixClosureReceipt: struct {
     bytes: [U8],
 }
 
-store_admit_nix_closure: fn(verification: StoreVerification, roots: HangarRoots, outputs: [NixOutputRequest], offline: Bool) -[IO, FS, Net, Env, Time, Time.Wait, Rand, State]> AdmittedNixClosure NixCacheError! {
-    store_admit_nix_closure_with_progress(verification, roots, outputs, offline, None, None)!
-}
-
 // Use the same signature/NAR admission transaction for discovery and repair.
-store_admit_nix_closure_with_progress: fn(verification: StoreVerification, roots: HangarRoots, outputs: [NixOutputRequest], offline: Bool, expected_closure_receipt: String?, progress: ProgressHandle?) -[IO, FS, Net, Env, Time, Time.Wait, Rand, State]> AdmittedNixClosure NixCacheError! {
+store_admit_nix_closure: fn(verification: StoreVerification, roots: HangarRoots, outputs: [NixOutputRequest], offline: Bool, *, expected_closure_receipt: String?{None}, progress: ProgressHandle?{None}) -[IO, FS, Net, Env, Time, Time.Wait, Rand, State]> AdmittedNixClosure NixCacheError! {
     store_nix_run_admission(verification, roots, outputs, offline, expected_closure_receipt, progress, false)!
 }
 
@@ -123,7 +119,7 @@ NixAdmission: struct {
         }
         existing_entries: store_nix_entries_by_store_path(listed)
         ^queue: Rank<String>.new()
-        loop request in requests.values() { queue.add(request.store_path) }
+        loop request in requests.values() { queue.add(request.store_path.copy()) }
         ^scheduled: queue.copy()
         planned: store_nix_planned_narinfos(self.verification, self.roots, endpoint)
         store_nix_expand_planned_closure(^queue, ^scheduled, planned, store_dir)!
@@ -363,7 +359,7 @@ NixAdmission: struct {
             facts: [String:String]{
                 "nix.store-path": object.store_path.copy(),
                 "nix.references": object.references.join(","),
-                "nix.closure.receipt": closure_receipt.digest,
+                "nix.closure.receipt": closure_receipt.digest.copy(),
                 "nix.proof": object.proof.copy(),
                 "nix.nar-hash": object.nar_hash.copy(),
                 "nix.nar-size": "{object.unpacked_bytes}",
@@ -391,7 +387,7 @@ NixAdmission: struct {
                     rlib: "",
                     envelope: Envelope{
                         output_hash: object.hangar_digest.copy(),
-                        platform: identity.platform,
+                        platform: identity.platform.copy(),
                         signature: "",
                         provenance: "{object.store_path} via nix-cache",
                     },
@@ -406,8 +402,8 @@ NixAdmission: struct {
                 },
             )
         }
-        _: transaction.commit(^entries, [AdmissionReceipt]{AdmissionReceipt{digest: closure_receipt.digest, bytes: closure_receipt.bytes}}, Val(self.stage), RegistrationMode.AdmittedNix, None) !! return Err(store_nix_store_error(err))
-        Ok(closure_receipt.digest)
+        _: transaction.commit(^entries, [AdmissionReceipt]{AdmissionReceipt{digest: closure_receipt.digest.copy(), bytes: closure_receipt.bytes.move()}}, Val(self.stage), RegistrationMode.AdmittedNix, None) !! return Err(store_nix_store_error(err))
+        Ok(closure_receipt.digest.move())
     }
 
     // Remove the private stage unless the closure was committed. Callers run
@@ -427,7 +423,7 @@ NixAdmission: struct {
 store_nix_read_nar: fn(path: String, compression: NixCompression, tree: String, nar_size: Int, store_path: String) -[IO, FS, Net, Env, Time.Wait]> NarStats NixCacheError! {
     file: files.open(path) !! return Err(store_nix_io_error(.Admission, err))
     source: if compression == .Plain { NarByteSource.file(file) } else { NarByteSource.zstd(zstd.reader(file)) }
-    stats: store_read_nar_stream_with_mode(source, tree, nar_size, true) !! return Err(store_nix_nar_stream_error(store_path, err.message()))
+    stats: store_read_nar_stream(source, tree, nar_size, allow_nix_store_symlinks: true) !! return Err(store_nix_nar_stream_error(store_path, err.message()))
     Ok(stats)
 }
 
@@ -503,7 +499,7 @@ store_nix_existing_object: fn(verification: StoreVerification, roots: HangarRoot
             hangar_path: output.copy(),
             hangar_digest: digest,
             references: references,
-            direct_reference_digests: entry.references,
+            direct_reference_digests: entry.references.move(),
             download_bytes: 0,
             unpacked_bytes: unpacked_bytes,
             proof: proof,

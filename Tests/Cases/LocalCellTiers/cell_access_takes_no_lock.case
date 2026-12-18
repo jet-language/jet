@@ -1,0 +1,35 @@
+# A `Cell` is the thread-confined `Shared`: single-shot field reads/writes and
+# `peek()` lower inline with plain non-atomic exclusivity checks and direct
+# payload loads/stores (zero runtime/mutex/atomic/callback calls on the fast
+# path), and guards call the lock-free confined guard entries.
+fixture: CellAccessTakesNoLock.fixture
+env: NO_COLOR=1
+step: jet build main.jet
+exit: 0
+step native: built
+exit: 0
+stdout: = "4\n6\n1\n15\n20\n"
+step o0: jet run -O0 main.jet
+exit: 0
+stdout: = "4\n6\n1\n15\n20\n"
+step o1: jet run -O1 main.jet
+exit: 0
+stdout: = "4\n6\n1\n15\n20\n"
+step o2: jet run -O2 main.jet
+exit: 0
+stdout: = "4\n6\n1\n15\n20\n"
+when tool objdump
+step: objdump -d --no-show-raw-insn .jet/build/main
+exit: 0
+stdout: !~ "<jet_rt_native_cell_edit>\n" # single-shot Cell field write lowers inline
+stdout: !~ "<jet_rt_native_cell_read>\n" # single-shot Cell field read lowers inline
+stdout: !~ "<jet_reactive_shared_peek>\n" # Cell.peek() lowers inline
+stdout: !~ "<jet_rt_native_shared_edit>\n" # never routes through locked Shared edit
+stdout: !~ "<jet_rt_native_shared_read>\n" # never routes through locked Shared read
+stdout: ~ "<jet_rt_native_cell_guard_edit>\n" # guard_edit calls the confined guard entry
+step: objdump -d --no-show-raw-insn --disassemble=jet_rt_native_cell_guard_edit .jet/build/main
+exit: 0
+stdout: ~ "<jet_rt_native_cell_guard_edit>:" # the entry is in the binary
+stdout: !~ "lock " # no locked read-modify-write taking a guard
+stdout: !~ "xchg" # no implicitly locked exchange
+end when

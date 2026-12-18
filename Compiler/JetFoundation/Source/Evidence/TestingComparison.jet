@@ -1,3 +1,5 @@
+use canonical_json
+
 // Canonical tier-neutral comparison evidence. An equal finite sample is never a
 // universal proof; the record identity is the SHA-256 of its A-canonical JSON
 // payload (Encoding/CanonicalJSON.jet).
@@ -76,9 +78,9 @@ ComparisonRecord: struct {
 ComparisonRecordError: struct {
     message: String,
 
-    impl From(CanonicalJSONError) {
-        from: fn(error: ^^CanonicalJSONError) -> ComparisonRecordError {
-            ComparisonRecordError{message: error.message}
+    impl From(canonical_json.JSONError) {
+        from: fn(error: ^^canonical_json.JSONError) -> ComparisonRecordError {
+            ComparisonRecordError{message: error.message.copy()}
         }
     }
 }
@@ -181,33 +183,33 @@ comparison_sample_validate: fn(sample: ComparisonSample) ComparisonRecordError! 
 }
 
 // The complete canonical payload.
-comparison_record_to_json: fn(record: ComparisonRecord) -> CanonicalJSON ComparisonRecordError! {
+comparison_record_to_json: fn(record: ComparisonRecord) -> canonical_json.CanonicalJSON ComparisonRecordError! {
     comparison_record_validate(record)!
-    ^samples: [CanonicalJSON]{}
+    ^samples: [canonical_json.CanonicalJSON]{}
     loop sample in record.samples { samples.push(comparison_sample_json(sample)!) }
-    ^reduced: CanonicalJSON.Null
+    ^reduced: canonical_json.CanonicalJSON.Null
     if record.reduced_counterexample == .Val(sample) { reduced = comparison_sample_json(sample)! }
-    ^first_difference: CanonicalJSON.Null
-    if record.first_difference == .Val(index) { first_difference = CanonicalJSON.Integer("{index}") }
-    canonical_json_object(
-        [CanonicalJSONField]{
+    ^first_difference: canonical_json.CanonicalJSON.Null
+    if record.first_difference == .Val(index) { first_difference = canonical_json.CanonicalJSON.Integer("{index}") }
+    canonical_json.json_object(
+        [canonical_json.JSONField]{
             {key: "contamination", value: comparison_optional_string_json(record.contamination)},
-            {key: "discarded_cases", value: CanonicalJSON.Integer("{record.discarded_cases}")},
+            {key: "discarded_cases", value: canonical_json.CanonicalJSON.Integer("{record.discarded_cases}")},
             {key: "first_difference", value: first_difference},
             {key: "reason", value: comparison_optional_string_json(record.reason)},
             {key: "reduced_counterexample", value: reduced},
-            {key: "relation", value: CanonicalJSON.String(observation_relation_as_str(record.relation))},
-            {key: "samples", value: CanonicalJSON.Array(samples)},
-            {key: "schema_version", value: CanonicalJSON.Integer("{record.schema_version}")},
-            {key: "status", value: CanonicalJSON.String(comparison_status_as_str(record.status))},
-            {key: "universal_proof", value: CanonicalJSON.Bool(record.universal_proof)},
+            {key: "relation", value: canonical_json.CanonicalJSON.String(observation_relation_as_str(record.relation))},
+            {key: "samples", value: canonical_json.CanonicalJSON.Array(samples)},
+            {key: "schema_version", value: canonical_json.CanonicalJSON.Integer("{record.schema_version}")},
+            {key: "status", value: canonical_json.CanonicalJSON.String(comparison_status_as_str(record.status))},
+            {key: "universal_proof", value: canonical_json.CanonicalJSON.Bool(record.universal_proof)},
         },
     )!
 }
 
 // Stable identity of the payload.
 comparison_record_artifact_id: fn(record: ComparisonRecord) -> String ComparisonRecordError! {
-    Ok(canonical_json_sha256(comparison_record_to_json(record)!))
+    Ok(canonical_json.json_sha256(comparison_record_to_json(record)!))
 }
 
 // Tests the verdict, not structure.
@@ -222,54 +224,54 @@ comparison_assertion_error_text: fn(error: ComparisonAssertionError) -> String {
     "comparison {comparison_status_as_str(error.status)}: {error.reason}"
 }
 
-comparison_optional_string_json: fn(value: String?) -> CanonicalJSON {
-    text: value.copy() ?? return CanonicalJSON.Null
-    CanonicalJSON.String(text)
+comparison_optional_string_json: fn(value: String?) -> canonical_json.CanonicalJSON {
+    text: value.copy() ?? return canonical_json.CanonicalJSON.Null
+    canonical_json.CanonicalJSON.String(text)
 }
 
-comparison_strings_json: fn(values: [String]) -> CanonicalJSON {
-    ^items: [CanonicalJSON]{}
-    loop value in values { items.push(CanonicalJSON.String(value.copy())) }
-    CanonicalJSON.Array(items)
+comparison_strings_json: fn(values: [String]) -> canonical_json.CanonicalJSON {
+    ^items: [canonical_json.CanonicalJSON]{}
+    loop value in values { items.push(canonical_json.CanonicalJSON.String(value.copy())) }
+    canonical_json.CanonicalJSON.Array(items)
 }
 
-comparison_observation_json: fn(observation: ComparisonObservation) -> CanonicalJSON ComparisonRecordError! {
-    canonical_json_object(
-        [CanonicalJSONField]{
+comparison_observation_json: fn(observation: ComparisonObservation) -> canonical_json.CanonicalJSON ComparisonRecordError! {
+    canonical_json.json_object(
+        [canonical_json.JSONField]{
             {key: "cleanup", value: comparison_strings_json(observation.cleanup)},
             {key: "mutation", value: comparison_optional_string_json(observation.mutation)},
             {key: "ordered_effects", value: comparison_strings_json(observation.ordered_effects)},
-            {key: "raw", value: CanonicalJSON.String(observation.raw.copy())},
+            {key: "raw", value: canonical_json.CanonicalJSON.String(observation.raw.copy())},
             {key: "typed_failure", value: comparison_optional_string_json(observation.typed_failure)},
         },
     )!
 }
 
-comparison_optional_observation_json: fn(observation: ComparisonObservation?) -> CanonicalJSON ComparisonRecordError! {
-    value: observation.copy() ?? return Ok(CanonicalJSON.Null)
+comparison_optional_observation_json: fn(observation: ComparisonObservation?) -> canonical_json.CanonicalJSON ComparisonRecordError! {
+    value: observation.copy() ?? return Ok(canonical_json.CanonicalJSON.Null)
     comparison_observation_json(value)!
 }
 
-comparison_identity_json: fn(identity: ComparisonIdentity) -> CanonicalJSON ComparisonRecordError! {
-    ^seed: CanonicalJSON.Null
-    if identity.seed == .Val(number) { seed = CanonicalJSON.Integer("{number}") }
-    canonical_json_object(
-        [CanonicalJSONField]{
-            {key: "case_id", value: CanonicalJSON.String(identity.case_id.copy())},
-            {key: "input_id", value: CanonicalJSON.String(identity.input_id.copy())},
+comparison_identity_json: fn(identity: ComparisonIdentity) -> canonical_json.CanonicalJSON ComparisonRecordError! {
+    ^seed: canonical_json.CanonicalJSON.Null
+    if identity.seed == .Val(number) { seed = canonical_json.CanonicalJSON.Integer("{number}") }
+    canonical_json.json_object(
+        [canonical_json.JSONField]{
+            {key: "case_id", value: canonical_json.CanonicalJSON.String(identity.case_id.copy())},
+            {key: "input_id", value: canonical_json.CanonicalJSON.String(identity.input_id.copy())},
             {key: "seed", value: seed},
-            {key: "source", value: CanonicalJSON.String(identity.source.copy())},
-            {key: "target", value: CanonicalJSON.String(identity.target.copy())},
-            {key: "tool", value: CanonicalJSON.String(identity.tool.copy())},
+            {key: "source", value: canonical_json.CanonicalJSON.String(identity.source.copy())},
+            {key: "target", value: canonical_json.CanonicalJSON.String(identity.target.copy())},
+            {key: "tool", value: canonical_json.CanonicalJSON.String(identity.tool.copy())},
         },
     )!
 }
 
-comparison_sample_json: fn(sample: ComparisonSample) -> CanonicalJSON ComparisonRecordError! {
-    ^declared_equal: CanonicalJSON.Null
-    if sample.declared_equal == .Val(flag) { declared_equal = CanonicalJSON.Bool(flag) }
-    canonical_json_object(
-        [CanonicalJSONField]{
+comparison_sample_json: fn(sample: ComparisonSample) -> canonical_json.CanonicalJSON ComparisonRecordError! {
+    ^declared_equal: canonical_json.CanonicalJSON.Null
+    if sample.declared_equal == .Val(flag) { declared_equal = canonical_json.CanonicalJSON.Bool(flag) }
+    canonical_json.json_object(
+        [canonical_json.JSONField]{
             {key: "candidate", value: comparison_observation_json(sample.candidate)!},
             {key: "candidate_replay", value: comparison_optional_observation_json(sample.candidate_replay)!},
             {key: "declared_equal", value: declared_equal},

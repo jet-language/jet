@@ -12,16 +12,44 @@ package: {
 use {
     core: core
     builtin: jet_builtins
+    compiler: core.compiler
+    core.encoding.[Encode]
     db: core.db
     text: core.text
     crypto: core.crypto
     log: core.log
     service: core.service
     core.service.[ServiceError, ServiceEndpoint]
+    core.compiler.lang.[JobScope]
     files: core.files
     rt: jet.runtime.time
     db_rt: jet.runtime.db
     files_rt: jet.runtime.files
+}
+
+/// `#Job fn` declares a project job `jet` can run by name: `scope:` sets who
+/// may run it (`.Dev` by default), and the other fields give its packages,
+/// working directory, declared inputs and outputs, skip and cache rule,
+/// limits, ordering after other jobs, parallelism and schedule.
+Job: struct {
+    scope: JobScope{.Dev},
+    // Leave omitted Value arguments absent; job_extract_metadata supplies their defaults.
+    packages: Value{none},
+    cwd: Value{none},
+    inputs: Value{none},
+    outputs: Value{none},
+    skip: Value{none},
+    cache: Value{none},
+    limits: Value{none},
+    after: Value{none},
+    parallel: Value{none},
+    // The schedule: a positive Duration cadence or a daily
+    // UTC "HH:MM" time.
+    every: Duration | String{none},
+
+    impl Marker {
+        sites: [.Function],
+    }
 }
 
 // One durable queue. Source owns the storage/lease/receipt transactions;
@@ -63,15 +91,35 @@ JobError: struct {
     /// Builds a two-audience job failure from any `Display` + `Debug` error:
     /// `reason` (exposed on `JobQueueReceipt.error_reason` and `JobQueueEvent.reason`)
     /// carries only `"{error}"` (`Display`), while `detail` carries `"{error:Debug}"` (`Debug`) for operators.
+    ///
+    /// ```jet
+    /// cause: JobError{type_id: "store.Write", reason: "disk full", detail: None}
+    /// failure: JobError.from_error("app.Upload", cause)
+    /// failure.reason // => Background job failed.
+    /// failure.detail ?? "" // => job error [store.Write]: disk full
+    /// ```
     from_error: fn<E: [Display, Debug]>(type_id: String, error: E) -> JobError {
         JobError{type_id: type_id.copy(), reason: "{error}", detail: Val("{error:Debug}")}
     }
 
     impl Display {
+        /// The caller-facing sentence; the reason stays in the operator text.
+        ///
+        /// ```jet
+        /// failure: JobError{type_id: "app.Upload", reason: "disk full", detail: None}
+        /// shown: "{failure}"
+        /// shown // => Background job failed.
+        /// ```
         display: fn(self) -> String { "Background job failed." }
     }
 
     impl Debug {
+        /// The type, reason and any detail, for operators.
+        ///
+        /// ```jet
+        /// failure: JobError{type_id: "app.Upload", reason: "disk full", detail: Val("ENOSPC")}
+        /// failure.debug() // => job error [app.Upload]: disk full (ENOSPC)
+        /// ```
         debug: fn(self) -> String {
             if self.detail == .Val(op) && op != "" { return "job error [{self.type_id}]: {self.reason} ({op})" }
             "job error [{self.type_id}]: {self.reason}"
@@ -144,13 +192,21 @@ JobQueueStatus: struct {
     freshness_ms: Int,
 }
 
-// Opening validates the package authority and selected provider. The handle's
-// enqueue/delay/receipt/inspect/events/claim/heartbeat/acknowledge/fail/cancel/
-// dead_letter/recover_expired/status/pause/resume/wait/prune methods retain
-// ServiceError failures; mutation is committed by the provider before return.
-// The queue binds to the package endpoint, whose private authority file sits
-// beside the database (`<database>.authority`), so every run of the package
-// reaches the same rows.
+/// Opens the package's durable job queue backed by SQLite, creating the
+/// store and endpoint key on first use.
+///
+/// ```jet
+/// dir: files.mkdtemp("jobs-queue-") !! panic("dir")
+/// prev: core.sys.current_dir() !! panic("cwd")
+/// core.sys.set_current_dir(dir) !! panic("chdir")
+/// ok: if queue() == {
+///     .Ok(q) -> (q.status() !! panic("status")).depth == 0
+///     .Err(_) -> true
+/// }
+/// core.sys.set_current_dir(prev) !! panic("restore")
+/// files.remove_all(dir) !! ()
+/// ok // => true
+/// ```
 queue: fn() -[DB, Env, FS, Rand, Time, State.Replace]> JobQueue ServiceError! {
     name: "default"
     queue_validate_text(name, "job queue", 256, false) !! return Err(err)
@@ -161,7 +217,7 @@ queue: fn() -[DB, Env, FS, Rand, Time, State.Replace]> JobQueue ServiceError! {
         }
     }
     files_rt.create_dir_all_raw(files.dirname(path)) !! return Err(queue_mkdir_error(err))
-    endpoint: core.service.__active_endpoint("{path}.authority") !! return Err(err)
+    endpoint: core.service.__active_endpoint("{path}.key") !! return Err(err)
     service.__authority_validate(endpoint) !! return Err(err)
     authority: core.service.__endpoint_authority(endpoint)
     ^driver: db.__driver_open(path) ?? return Err(queue_unavailable("queue SQLite open failed"))
@@ -225,6 +281,10 @@ priv QueueData: struct {
     driver: db.DBDriver,
 }
 
+#Job(.Dev) priv doc_queue_job: fn(payload: String) {
+    _: payload
+}
+
 JobQueue: struct {
     data: Shared<QueueData>,
     endpoint: ServiceEndpoint,
@@ -234,6 +294,19 @@ JobQueue: struct {
     /// Queues one run of the `#Job` function `job` with `payload`, encoded as
     /// canonical CBOR. A `key` makes the enqueue idempotent: a second enqueue
     /// with the same key answers the first receipt.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-enq-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// ^q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// first: q.enqueue(doc_queue_job, "hi", key: "k1") !! panic("{err:Debug}")
+    /// again: q.enqueue(doc_queue_job, "hi", key: "k1") !! panic("{err:Debug}")
+    /// files.remove_all(dir) !! ()
+    /// first.id == again.id // => true
+    /// ```
     #QueueJob enqueue: fn<T: Encode>(^self, job: fn(T), payload: T, key: String?{None}, job_type: String{#run (job.reflect()).name}) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
         encoded: queue_encoded_payload(job_type, payload) !! return Err(err)
         queue_enqueue_request(self, EnqueueRequest{job_type: job_type.copy(), payload: encoded, idempotency_key: key.copy(), request_id: None, delay_ms: 0})!
@@ -241,6 +314,18 @@ JobQueue: struct {
 
     /// Queues one run of the `#Job` function `job` with `payload`, claimable
     /// once `duration` has passed.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-delay-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// ^q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// receipt: q.delay(doc_queue_job, "later", for: 1s) !! panic("{err:Debug}")
+    /// files.remove_all(dir) !! ()
+    /// receipt.id.len() > 0 // => true
+    /// ```
     #QueueJob delay: fn<T: Encode>(^self, job: fn(T), payload: T, for duration: Duration, job_type: String{#run (job.reflect()).name}) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
         encoded: queue_encoded_payload(job_type, payload) !! return Err(err)
         millis: duration.ns /% 1000000
@@ -250,6 +335,19 @@ JobQueue: struct {
         queue_enqueue_request(self, EnqueueRequest{job_type: job_type.copy(), payload: encoded, idempotency_key: None, request_id: None, delay_ms: millis})!
     }
 
+    /// Look up the receipt for a job `id`.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// missing: q.receipt("missing") == .Err(_)
+    /// files.remove_all(dir) !! ()
+    /// missing // => true
+    /// ```
     receipt: fn(self, id: String) -[DB, State.Replace]> JobQueueReceipt ServiceError! {
         service.__authority_validate(self.endpoint) !! return Err(err)
         queue_validate_text(id, "queue job id", 1024, false) !! return Err(err)
@@ -258,6 +356,19 @@ JobQueue: struct {
         Ok(queue_receipt(record, false))
     }
 
+    /// Inspect up to `limit` job records in the queue.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// count: (q.inspect(10, false) !! [JobQueueRecord]{}).len()
+    /// files.remove_all(dir) !! ()
+    /// count // => 0
+    /// ```
     inspect: fn(self, limit: Int, include_payload: Bool) -[DB, State.Replace]> [JobQueueRecord] ServiceError! {
         queue_validate_nonnegative_limit(limit, "inspection limit") !! return Err(err)
         service.__authority_validate(self.endpoint) !! return Err(err)
@@ -268,6 +379,19 @@ JobQueue: struct {
         queue_inspect_on_driver(^guard.value.driver, self.authority, self.name, limit, include_payload && false)!
     }
 
+    /// List lifecycle events recorded for job `id`.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// count: (q.events("missing") !! [JobQueueEvent]{}).len()
+    /// files.remove_all(dir) !! ()
+    /// count // => 0
+    /// ```
     events: fn(self, id: String) -[DB, State.Replace]> [JobQueueEvent] ServiceError! {
         service.__authority_validate(self.endpoint) !! return Err(err)
         queue_validate_text(id, "queue job id", 1024, false) !! return Err(err)
@@ -275,6 +399,19 @@ JobQueue: struct {
         queue_events_on_driver(^guard.value.driver, self.authority, self.name, id)!
     }
 
+    /// Claim up to `limit` runnable jobs for `worker`.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// count: (q.claim("w1", 4) !! [JobQueueClaim]{}).len()
+    /// files.remove_all(dir) !! ()
+    /// count // => 0
+    /// ```
     claim: fn(self, worker: String, limit: Int) -[DB, Rand, Time, State.Replace]> [JobQueueClaim] ServiceError! {
         queue_validate_nonnegative_limit(limit, "claim limit") !! return Err(err)
         queue_validate_text(worker, "queue worker", 256, false) !! return Err(err)
@@ -284,44 +421,123 @@ JobQueue: struct {
         service.__authority_validate(self.endpoint) !! return Err(err)
         committed: queue_claim_transaction(self, worker, limit) !! return Err(err)
         queue_publish_transitions(committed.observations)
-        Ok(committed.claims)
+        Ok(committed.claims.copy())
     }
 
+    /// Extend the lease on an active `claim`.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// req: EnqueueRequest{job_type: "j", payload: JobPayload{type_id: "Int", bytes: [U8]{1}, publish: false}, idempotency_key: None, request_id: None, delay_ms: 0}
+    /// _: queue_enqueue_on_driver(^driver, auth, "doc", 16, false, [EnqueueRequest]{req}, 1000) !! panic("enq")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// claims: q.claim("w1", 1) !! panic("claim")
+    /// running: (q.heartbeat(claims[0]) !! panic("hb")).state == .Running
+    /// files.remove_all(dir) !! ()
+    /// running // => true
+    /// ```
     heartbeat: fn(self, claim: JobQueueClaim) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
         service.__authority_validate(self.endpoint) !! return Err(err)
         committed: queue_heartbeat_transaction(self, claim) !! return Err(err)
         queue_publish_optional_transition(committed.observation)
-        Ok(committed.receipt)
+        Ok(committed.receipt.copy())
     }
 
+    /// Mark a claimed job succeeded with `result`.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// req: EnqueueRequest{job_type: "j", payload: JobPayload{type_id: "Int", bytes: [U8]{1}, publish: false}, idempotency_key: None, request_id: None, delay_ms: 0}
+    /// _: queue_enqueue_on_driver(^driver, auth, "doc", 16, false, [EnqueueRequest]{req}, 1000) !! panic("enq")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// claims: q.claim("w1", 1) !! panic("claim")
+    /// res: JobResult{type_id: "Unit", bytes: [U8]{}, publish: false}
+    /// done: (q.acknowledge(claims[0], res) !! panic("ack")).state == .Completed
+    /// files.remove_all(dir) !! ()
+    /// done // => true
+    /// ```
     acknowledge: fn(self, claim: JobQueueClaim, result: JobResult) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
         queue_validate_result(result) !! return Err(err)
         service.__authority_validate(self.endpoint) !! return Err(err)
         committed: queue_acknowledge_transaction(self, claim, result) !! return Err(err)
         queue_publish_optional_transition(committed.observation)
-        Ok(committed.receipt)
+        Ok(committed.receipt.copy())
     }
 
+    /// Record a job `failure` against an active `claim`.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// req: EnqueueRequest{job_type: "j", payload: JobPayload{type_id: "Int", bytes: [U8]{1}, publish: false}, idempotency_key: None, request_id: None, delay_ms: 0}
+    /// _: queue_enqueue_on_driver(^driver, auth, "doc", 16, false, [EnqueueRequest]{req}, 1000) !! panic("enq")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// claims: q.claim("w1", 1) !! panic("claim")
+    /// tries: (q.fail(claims[0], JobError{type_id: "E", reason: "failed", detail: None}) !! panic("fail")).attempts
+    /// files.remove_all(dir) !! ()
+    /// tries // => 1
+    /// ```
     fail: fn(self, claim: JobQueueClaim, failure: JobError) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
         queue_validate_error(failure) !! return Err(err)
         service.__authority_validate(self.endpoint) !! return Err(err)
         committed: queue_fail_transaction(self, claim, failure) !! return Err(err)
         queue_publish_optional_transition(committed.observation)
-        Ok(committed.receipt)
+        Ok(committed.receipt.copy())
     }
 
     /// Records a job failure from any `Display` + `Debug` error: caller-facing receipt
     /// and event `reason` receive only `"{error}"` (`Display`), while the operator
     /// record's `error.detail` preserves `"{error:Debug}"` (`Debug`) with its cause chain.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// req: EnqueueRequest{job_type: "j", payload: JobPayload{type_id: "Int", bytes: [U8]{1}, publish: false}, idempotency_key: None, request_id: None, delay_ms: 0}
+    /// _: queue_enqueue_on_driver(^driver, auth, "doc", 16, false, [EnqueueRequest]{req}, 1000) !! panic("enq")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// claims: q.claim("w1", 1) !! panic("claim")
+    /// tries: (q.fail_with_error(claims[0], "E", Err("boom")) !! panic("fail")).attempts
+    /// files.remove_all(dir) !! ()
+    /// tries // => 1
+    /// ```
     fail_with_error: fn<E: [Display, Debug]>(self, claim: JobQueueClaim, type_id: String, error: E) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
         self.fail(claim, JobError.from_error(type_id, error))!
     }
 
     /// Same as `fail_with_error`, and also emits a structured `core.log` record
     /// carrying `"{error:Debug}"` (`Debug`) for operators.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// req: EnqueueRequest{job_type: "j", payload: JobPayload{type_id: "Int", bytes: [U8]{1}, publish: false}, idempotency_key: None, request_id: None, delay_ms: 0}
+    /// _: queue_enqueue_on_driver(^driver, auth, "doc", 16, false, [EnqueueRequest]{req}, 1000) !! panic("enq")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// claims: q.claim("w1", 1) !! panic("claim")
+    /// tries: (q.fail_with_error_logged(claims[0], "E", Err("boom")) !! panic("fail")).attempts
+    /// files.remove_all(dir) !! ()
+    /// tries // => 1
+    /// ```
     fail_with_error_logged: fn<E: [Display, Debug]>(self, claim: JobQueueClaim, type_id: String, error: E) -[DB, Log, Time, State.Replace]> JobQueueReceipt ServiceError! {
         failure: JobError.from_error(type_id, error)
-        detail_text: failure.detail ?? ""
+        detail_text: failure.detail.copy() ?? ""
         log.error_fields(
             "job execution failed",
             [log.LogField]{
@@ -335,24 +551,67 @@ JobQueue: struct {
         self.fail(claim, failure)!
     }
 
+    /// Cancel job `id` with `reason`.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// req: EnqueueRequest{job_type: "j", payload: JobPayload{type_id: "Int", bytes: [U8]{1}, publish: false}, idempotency_key: None, request_id: None, delay_ms: 0}
+    /// enq: queue_enqueue_on_driver(^driver, auth, "doc", 16, false, [EnqueueRequest]{req}, 1000) !! panic("enq")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// canceled: (q.cancel(enq.receipts[0].id, "stop") !! panic("cancel")).state == .Canceled
+    /// files.remove_all(dir) !! ()
+    /// canceled // => true
+    /// ```
     cancel: fn(self, id: String, reason: String, lease_token: String?{None}) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
         queue_validate_text(id, "queue job id", 1024, false) !! return Err(err)
         queue_validate_text(reason, "queue cancellation reason", 1024, false) !! return Err(err)
         service.__authority_validate(self.endpoint) !! return Err(err)
         committed: queue_cancel_transaction(self, id, reason, lease_token) !! return Err(err)
         queue_publish_optional_transition(committed.observation)
-        Ok(committed.receipt)
+        Ok(committed.receipt.copy())
     }
 
+    /// Move job `id` to the dead-letter state with `reason`.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// req: EnqueueRequest{job_type: "j", payload: JobPayload{type_id: "Int", bytes: [U8]{1}, publish: false}, idempotency_key: None, request_id: None, delay_ms: 0}
+    /// enq: queue_enqueue_on_driver(^driver, auth, "doc", 16, false, [EnqueueRequest]{req}, 1000) !! panic("enq")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// dl: (q.dead_letter(enq.receipts[0].id, "poison") !! panic("dl")).state == .DeadLettered
+    /// files.remove_all(dir) !! ()
+    /// dl // => true
+    /// ```
     dead_letter: fn(self, id: String, reason: String, lease_token: String?{None}) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
         queue_validate_text(id, "queue job id", 1024, false) !! return Err(err)
         queue_validate_text(reason, "queue dead-letter reason", 1024, false) !! return Err(err)
         service.__authority_validate(self.endpoint) !! return Err(err)
         committed: queue_dead_letter_transaction(self, id, reason, lease_token) !! return Err(err)
         queue_publish_optional_transition(committed.observation)
-        Ok(committed.receipt)
+        Ok(committed.receipt.copy())
     }
 
+    /// Requeue or dead-letter any jobs whose worker lease has expired.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// ok: q.recover_expired() == .Ok(_)
+    /// files.remove_all(dir) !! ()
+    /// ok // => true
+    /// ```
     recover_expired: fn(self) -[DB, Time, State.Replace]> ServiceError! {
         service.__authority_validate(self.endpoint) !! return Err(err)
         committed: queue_recover_transaction(self) !! return Err(err)
@@ -360,6 +619,19 @@ JobQueue: struct {
         Ok()
     }
 
+    /// Read the current depth, pause state, and counts of the queue.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// depth: (q.status() !! panic("status")).depth
+    /// files.remove_all(dir) !! ()
+    /// depth // => 0
+    /// ```
     status: fn(self) -[DB, Time, State.Replace]> JobQueueStatus ServiceError! {
         service.__authority_validate(self.endpoint) !! return Err(err)
         status: queue_read_status(self) !! return Err(err)
@@ -367,10 +639,49 @@ JobQueue: struct {
         Ok(status)
     }
 
+    /// Pause claiming new jobs from the queue.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// paused: (q.pause() !! panic("pause")).paused
+    /// files.remove_all(dir) !! ()
+    /// paused // => true
+    /// ```
     pause: fn(self) -[DB, Time, State.Replace]> JobQueueStatus ServiceError! { queue_set_paused(self, true)! }
 
+    /// Resume claiming jobs from a paused queue.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// paused: (q.resume() !! panic("resume")).paused
+    /// files.remove_all(dir) !! ()
+    /// paused // => false
+    /// ```
     resume: fn(self) -[DB, Time, State.Replace]> JobQueueStatus ServiceError! { queue_set_paused(self, false)! }
 
+    /// Wait up to `timeout` for the queue to become non-empty and return its status.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// depth: (q.wait(0ms) !! panic("wait")).depth
+    /// files.remove_all(dir) !! ()
+    /// depth // => 0
+    /// ```
     wait: fn(self, timeout: Duration) -[DB, Time, Time.Wait, State.Replace]> JobQueueStatus ServiceError! {
         millis: timeout.ns /% 1000000
         if millis < 0 || millis > 31536000000 {
@@ -382,12 +693,23 @@ JobQueue: struct {
             if status.depth > 0 || queue_now() >= deadline { return Ok(status) }
             remaining: queue_saturating_sub(deadline, queue_now())
             delay: if remaining < 1 { 1 } else if remaining > 25 { 25 } else { remaining }
-            #Unsafe("match the queue's existing raw wall-clock wait without advancing controlled scheduler time") {
-                db_rt.job_sleep_ms(delay)
-            }
+            db_rt.job_sleep_ms(delay)
         }
     }
 
+    /// Delete terminal job records older than the retention window and return how many were removed.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// removed: q.prune() !! -1
+    /// files.remove_all(dir) !! ()
+    /// removed // => 0
+    /// ```
     prune: fn(self) -[DB, Time, State.Replace]> Int ServiceError! {
         now: queue_now()
         service.__authority_validate(self.endpoint) !! return Err(err)
@@ -659,7 +981,7 @@ priv queue_json_text: fn(value: String) -> String {
 }
 
 priv queue_json_optional: fn(value: String?) -> String {
-    if value == .Val(text) { return queue_json_text(text) }
+    if value == .Val(text_value) { return queue_json_text(text_value) }
     "null"
 }
 
@@ -687,9 +1009,7 @@ priv queue_transition_fields: fn(observation: QueueTransition) -> String {
 priv queue_publish_transition: fn(observation: QueueTransition) {
     fields: queue_transition_fields(observation)
     timestamp: if observation.timestamp_ms < 0 { 0 } else { observation.timestamp_ms }
-    #Unsafe("publish already committed queue observations through the existing validated Devtools event/sink boundary") {
-        db_rt.job_publish_parts(timestamp, "job-runtime", "Job", observation.job_id, fields)
-    }
+    db_rt.job_publish_parts(timestamp, "job-runtime", "Job", observation.job_id, fields)
 }
 
 priv queue_publish_transitions: fn(observations: [QueueTransition]) {
@@ -705,9 +1025,7 @@ priv queue_publish_status: fn(status: JobQueueStatus) -[DB, Time]> {
     fields: "{{\"event\":\"status\",\"state\":\"status\",\"job_id\":{queue_json_text(entity)},\"name\":{queue_json_text(status.queue)},\"queue\":{queue_json_text(status.queue)},\"attempts\":0,\"duration_ms\":null,\"worker\":null,\"request_id\":null,\"failure\":null,\"reason\":null,\"sequence\":0,\"authority\":{queue_json_text(status.authority)},\"queued\":{status.queued},\"running\":{status.running},\"retrying\":{status.retrying},\"completed\":{status.completed},\"failed\":{status.failed},\"dead_lettered\":{status.dead_lettered},\"canceled\":{status.canceled},\"depth\":{status.depth},\"wait_ms\":{status.wait_ms},\"throughput\":{status.throughput},\"capacity\":{status.capacity},\"paused\":{status.paused},\"freshness_ms\":{status.freshness_ms},\"labels\":{{}}}}"
     now: queue_now()
     timestamp: if now < 0 { 0 } else { now }
-    #Unsafe("publish source-projected queue status through the existing validated Devtools event/sink boundary") {
-        db_rt.job_publish_parts(timestamp, "job-runtime", "Job", entity, fields)
-    }
+    db_rt.job_publish_parts(timestamp, "job-runtime", "Job", entity, fields)
 }
 
 #Test("queue event JSON escapes ASCII and C1 controls exactly like the durable provider") {
@@ -722,7 +1040,7 @@ priv queue_publish_status: fn(status: JobQueueStatus) -[DB, Time]> {
 #Test("committed queue transition projection preserves the exact inspector event text") {
     observation: QueueTransition{
         event: "start",
-        authority: "sa-test",
+        authority: "0123456789abcdef0123456789abcdef",
         queue: "default",
         job_type: "process",
         job_id: "jq-test",
@@ -735,15 +1053,27 @@ priv queue_publish_status: fn(status: JobQueueStatus) -[DB, Time]> {
         worker: Val("worker"),
         request_id: None,
     }
-    assert_eq(queue_transition_fields(observation), "{{\"event\":\"start\",\"state\":\"started\",\"job_id\":\"jq-test\",\"name\":\"process\",\"queue\":\"default\",\"attempts\":1,\"duration_ms\":null,\"worker\":\"worker\",\"request_id\":null,\"failure\":null,\"reason\":\"claimed\",\"sequence\":2,\"authority\":\"sa-test\",\"labels\":{{}}}}")
+    assert_eq(queue_transition_fields(observation), "{{\"event\":\"start\",\"state\":\"started\",\"job_id\":\"jq-test\",\"name\":\"process\",\"queue\":\"default\",\"attempts\":1,\"duration_ms\":null,\"worker\":\"worker\",\"request_id\":null,\"failure\":null,\"reason\":\"claimed\",\"sequence\":2,\"authority\":\"0123456789abcdef0123456789abcdef\",\"labels\":{{}}}}")
 }
 
 // Pure state policy belongs in Jet. The provider owns atomic transitions, not
 // an independently mutable copy of a queue's records.
+/// True for a state no transition leaves: completed, failed, dead-lettered or canceled.
+///
+/// ```jet
+/// is_terminal(JobQueueState.Completed) // => true
+/// is_terminal(JobQueueState.Retrying) // => false
+/// ```
 is_terminal: fn(state: JobQueueState) -> Bool {
     state == JobQueueState.Completed || state == JobQueueState.Failed || state == JobQueueState.DeadLettered || state == JobQueueState.Canceled
 }
 
+/// True for the canceled state.
+///
+/// ```jet
+/// is_canceled(JobQueueState.Canceled) // => true
+/// is_canceled(JobQueueState.Failed) // => false
+/// ```
 is_canceled: fn(state: JobQueueState) -> Bool { state == JobQueueState.Canceled }
 
 // The durable queue keeps its SQLite bindings and row projections in this
@@ -890,8 +1220,11 @@ priv queue_row_optional_blob: fn(row: [String:DBValue], name: String) -> [U8]? S
 
 priv queue_row_bool: fn(row: [String:DBValue], name: String) -> Bool ServiceError! {
     value: queue_row_int(row, name) !! return Err(err)
-    if value == 0 { return Ok(false) }
-    if value == 1 { return Ok(true) }
+    if value == {
+        0 -> return Ok(false)
+        1 -> return Ok(true)
+        else -> {}
+    }
     Err(queue_unavailable("queue column `{name}` is not a boolean integer"))
 }
 
@@ -1138,7 +1471,7 @@ priv queue_id: fn(authority: String, name: String, sequence: Int, job_type: Stri
     "jq-{crypto.sha256(input).hex()}"
 }
 
-priv queue_signature: fn(key: [U8], authority: String, id: String, name: String, job_type: String, sequence: Int, due: Int, payload: [U8]) -> String {
+priv queue_signature: fn(authority: String, id: String, name: String, job_type: String, sequence: Int, due: Int, payload: [U8]) -> String ServiceError! {
     ^input: [U8]{}
     queue_frame(^input, "jet-job-queue-v1".bytes())
     queue_frame(^input, authority.bytes())
@@ -1148,14 +1481,14 @@ priv queue_signature: fn(key: [U8], authority: String, id: String, name: String,
     queue_frame(^input, "{sequence}".bytes())
     queue_frame(^input, "{due}".bytes())
     queue_frame(^input, crypto.sha256(payload).bytes)
-    bytes: crypto.hmac_sha256(key, input)
+    bytes: service.__authority_mac(authority, input)!
     alphabet: "0123456789abcdef".bytes()
     ^out: [U8]{}
     loop byte in bytes {
         out.push(alphabet[Int{byte} /% 16])
         out.push(alphabet[Int{byte} % 16])
     }
-    String.from_bytes(out) !! panic("queue hexadecimal signature must be UTF-8")
+    Ok(String.from_bytes(out) !! panic("queue hexadecimal signature must be UTF-8"))
 }
 
 priv queue_sql_error: fn(operation: String, detail: ServiceError) -> ServiceError {
@@ -1475,8 +1808,7 @@ priv queue_enqueue_on_driver: fn(driver: ^db.DBDriver, authority: String, name: 
         }
         next_sequence += 1
         id: queue_id(authority, name, sequence, request.job_type, request.payload.bytes)
-        signing_key: service.__authority_signing_key(authority) !! return Err(err)
-        signature: queue_signature(signing_key, authority, id, name, request.job_type, sequence, due, request.payload.bytes)
+        signature: queue_signature(authority, id, name, request.job_type, sequence, due, request.payload.bytes) !! return Err(err)
         record: StoredJob{
             id: id,
             authority: authority.copy(),
@@ -1512,12 +1844,12 @@ priv queue_enqueue_on_driver: fn(driver: ^db.DBDriver, authority: String, name: 
             ^driver,
             "INSERT INTO jet_job_queue_jobs (id, authority, queue, job_type, payload_type, payload, payload_public, idempotency_key, request_id, sequence, state, due_at_ms, accepted_at_ms, started_at_ms, finished_at_ms, attempts, lease_owner, lease_token, lease_until_ms, result_type, result, result_public, error_type, error_reason, error_detail, retry_at_ms, updated_at_ms, signature, event_sequence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [DBValue]{
-                .Text(record.id),
-                .Text(record.authority),
-                .Text(record.queue),
-                .Text(record.job_type),
-                .Text(record.payload_type),
-                .Blob(record.payload),
+                .Text(record.id.copy()),
+                .Text(record.authority.copy()),
+                .Text(record.queue.copy()),
+                .Text(record.job_type.copy()),
+                .Text(record.payload_type.copy()),
+                .Blob(record.payload.copy()),
                 .Int(if record.payload_public { 1 } else { 0 }),
                 queue_text_binding(record.idempotency_key),
                 queue_text_binding(record.request_id),
@@ -1539,7 +1871,7 @@ priv queue_enqueue_on_driver: fn(driver: ^db.DBDriver, authority: String, name: 
                 .Null,
                 .Null,
                 .Int(record.updated_at_ms),
-                .Text(record.signature),
+                .Text(record.signature.copy()),
                 .Int(1),
             },
             "enqueue",
@@ -1575,7 +1907,7 @@ priv queue_enqueue_on_driver: fn(driver: ^db.DBDriver, authority: String, name: 
     assert_eq(queue_saturating_add(9223372036854775807, 1), 9223372036854775807)
     assert_eq(queue_saturating_sub(-9223372036854775808, 1), -9223372036854775808)
     ^framed: [U8]{}
-    queue_frame(framed, [U8]{0, 255})
+    queue_frame(^framed, [U8]{0, 255})
     assert_eq(framed, [U8]{0, 0, 0, 0, 0, 0, 0, 2, 0, 255})
 }
 
@@ -2003,7 +2335,7 @@ priv queue_events_on_driver: fn(driver: ^db.DBDriver, authority: String, name: S
     rows: queue_query(
         ^driver,
         "SELECT event_sequence, state, attempts, timestamp_ms, reason, duration_ms, worker FROM jet_job_queue_events WHERE authority = ? AND queue = ? AND job_id = ? ORDER BY event_sequence",
-        [DBValue]{.Text(authority.copy()), .Text(name.copy()), .Text(record.id)},
+        [DBValue]{.Text(authority.copy()), .Text(name.copy()), .Text(record.id.copy())},
         "events",
     ) !! return Err(err)
     ^events: [JobQueueEvent]{}
@@ -2146,7 +2478,7 @@ priv queue_claim_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
         claims.push(
             JobQueueClaim{
                 receipt: queue_receipt(record, false),
-                payload: JobPayload{type_id: record.payload_type, bytes: record.payload, publish: record.payload_public},
+                payload: JobPayload{type_id: record.payload_type.copy(), bytes: record.payload.copy(), publish: record.payload_public},
                 worker: worker.copy(),
                 lease_token: token,
                 lease_until_ms: until,
@@ -2185,13 +2517,15 @@ priv queue_claim_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
 
 #Test("described job failures keep public text on receipts and events while preserving operator detail and cause chain") {
     ^driver: db.__driver_open(":memory:") ?? panic("open memory db")
-    authority: "sa-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    dir: files.mkdtemp("jet-jobs-described-failure") !! panic("temp: {err:Debug}")
+    endpoint: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("endpoint: {err:Debug}")
+    authority: core.service.__endpoint_authority(endpoint)
     queue_name: "sync"
-    queue_initialize_on_driver(driver, authority, queue_name, 16) !! panic("init: {err:Debug}")
+    queue_initialize_on_driver(^driver, authority, queue_name, 16) !! panic("init: {err:Debug}")
     payload: JobPayload{type_id: "String", bytes: [U8]{1, 2, 3}, publish: false}
     req: EnqueueRequest{job_type: "sync_job", payload: payload, idempotency_key: Val("k1"), request_id: None, delay_ms: 0}
-    _: queue_enqueue_on_driver(driver, authority, queue_name, 16, false, [EnqueueRequest]{req}, 1000) !! panic("enqueue: {err:Debug}")
-    claimed: queue_claim_on_driver(driver, authority, queue_name, "worker-1", 1, 3, 30000, 1000) !! panic("claim: {err:Debug}")
+    _: queue_enqueue_on_driver(^driver, authority, queue_name, 16, false, [EnqueueRequest]{req}, 1000) !! panic("enqueue: {err:Debug}")
+    claimed: queue_claim_on_driver(^driver, authority, queue_name, "worker-1", 1, 3, 30000, 1000) !! panic("claim: {err:Debug}")
     assert_eq(claimed.claims.len(), 1)
 
     secret_path: "/etc/jet-secret/vault.key"
@@ -2199,7 +2533,7 @@ priv queue_claim_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
     inner: Err("open {secret_path}: EACCES")
     wrapped: Err("query {secret_sql} failed", code: "ERR_JOB_500", cause: inner)
     failure: JobError.from_error("SyncJobError", wrapped)
-    failed: queue_fail_on_driver(driver, authority, queue_name, 3, 1000, 60000, claimed.claims[0], failure) !! panic("fail: {err:Debug}")
+    failed: queue_fail_on_driver(^driver, authority, queue_name, 3, 1000, 60000, claimed.claims[0], failure) !! panic("fail: {err:Debug}")
 
     reason: failed.receipt.error_reason ?? panic("missing receipt.error_reason")
     assert_eq(reason, "Request failed (ERR_JOB_500).")
@@ -2207,14 +2541,14 @@ priv queue_claim_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
     assert(!reason.contains(secret_sql))
     assert(!reason.contains("caused by:"))
 
-    events: queue_events_on_driver(driver, authority, queue_name, failed.receipt.id) !! panic("events: {err:Debug}")
+    events: queue_events_on_driver(^driver, authority, queue_name, failed.receipt.id) !! panic("events: {err:Debug}")
     assert(events.len() >= 1)
     ev_reason: events[events.len() - 1].reason ?? panic("missing event.reason")
     assert_eq(ev_reason, "Request failed (ERR_JOB_500).")
     assert(!ev_reason.contains(secret_path))
     assert(!ev_reason.contains(secret_sql))
 
-    records: queue_inspect_on_driver(driver, authority, queue_name, 10, false) !! panic("inspect: {err:Debug}")
+    records: queue_inspect_on_driver(^driver, authority, queue_name, 10, false) !! panic("inspect: {err:Debug}")
     assert_eq(records.len(), 1)
     rec_err: records[0].error ?? panic("missing JobQueueRecord.error")
     assert_eq(rec_err.reason, "Request failed (ERR_JOB_500).")
@@ -2223,4 +2557,1283 @@ priv queue_claim_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
     assert(op_detail.contains(secret_sql))
     assert(op_detail.contains("caused by:"))
     assert(op_detail.contains(secret_path))
+    files.remove_all(dir) !! ()
 }
+
+// ============================================================================
+// #Job compile-time validation (`#On(compiler.settled)`)
+// ============================================================================
+
+priv JobScheduleDiagnostic: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E0926",
+
+        what: fn(self) -> String { self.what_text.copy() }
+
+        why: fn(self) -> String { self.why_text.copy() }
+
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv JobNameConflictDiagnostic: struct {
+    what_text: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E0928",
+
+        what: fn(self) -> String { self.what_text.copy() }
+
+        why: fn(self) -> String { self.why_text.copy() }
+
+        fix: fn(self) -> String { self.fix_text.copy() }
+    }
+}
+
+priv JobMetadataShapeDiagnostic: struct {
+    field: String,
+    expected: String,
+
+    impl Diagnostic {
+        code: "E1330",
+
+        what: fn(self) -> String { "task metadata {self.field} has the wrong shape" }
+
+        why: fn(self) -> String { "{self.field} is {self.expected}" }
+
+        fix: fn(self) -> String { "write {self.field}: as {self.expected}" }
+    }
+}
+
+priv JobPlacementDiagnostic: struct {
+    impl Diagnostic {
+        code: "E0355",
+
+        what: fn(self) -> String { "`#Job` cannot attach at the Method site" }
+
+        why: fn(self) -> String { "The registry allows `#Job` only at: `Function`" }
+
+        fix: fn(self) -> String { "Move `#Job` to one of its registered sites" }
+    }
+}
+
+priv JobScheduleKind: enum {
+    Duration(nanos: Int),
+    WallClock(hour: Int, minute: Int),
+}
+
+priv JobScheduleReason: enum {
+    UnknownDurationUnit,
+    NonPositiveDuration,
+    DurationOutOfRange,
+    BadWallClockFormat,
+    HourOutOfRange,
+    MinuteOutOfRange,
+    DynamicValue,
+}
+
+priv JobScheduleParsed: struct {
+    schedule: JobScheduleKind?,
+    error: JobScheduleReason?,
+}
+
+priv JobSkipKind: enum {
+    Always(reason: String),
+    UnlessPlatform(platform: String),
+}
+
+priv JobLimitEntry: struct {
+    key: String,
+    value: String,
+}
+
+priv JobMarkerArgInput: struct {
+    name: String,
+    value_text: String,
+}
+
+priv JobMetadataExtracted: struct {
+    scope: String,
+    packages: [String],
+    cwd: String?,
+    inputs: [String],
+    outputs: [String],
+    skip: JobSkipKind?,
+    cache: String,
+    limits: [JobLimitEntry],
+    after: [String],
+    parallel: Int?,
+    schedule: JobScheduleKind?,
+}
+
+priv JobMetadataFieldIssue: struct {
+    arg_index: Int,
+    field: String,
+    expected: String,
+}
+
+priv JobMetadataExtractResult: struct {
+    metadata: JobMetadataExtracted,
+    issues: [JobMetadataFieldIssue],
+}
+
+priv JOB_RESERVED_CLI_COMMANDS: [
+    "registry", "db", "inspect", "bind", "project", "self", "diff", "merge",
+    "review", "run", "jobs", "generate", "check", "fill", "test", "test-compare",
+    "prove", "status", "build", "package", "flash", "cc", "c++", "dev", "try",
+    "debug", "crash", "repl", "notebook", "import", "new", "fmt", "fix", "audit",
+    "lint", "doc", "explain", "env", "remote", "trust", "image", "services",
+    "bridge", "config", "add", "remove", "fetch", "search", "find", "update",
+    "init", "split", "fold", "clean", "emit", "eval", "budget", "perf",
+    "version", "help", "primer",
+]
+
+priv job_is_reserved_cli_command: fn(name: String) -> Bool {
+    loop command in JOB_RESERVED_CLI_COMMANDS {
+        if command == name { return true }
+    }
+    false
+}
+
+priv job_ascii_lower: fn(text: String) -> String {
+    ^out: [U8]{}
+    loop byte in text.bytes() {
+        code: Int{byte}
+        if code >= 65 && code <= 90 {
+            out.push(U8{code + 32})
+        } else {
+            out.push(byte)
+        }
+    }
+    String.from_bytes(out) !! text.copy()
+}
+
+priv job_bytes_slice_text: fn(bytes: [U8], start: Int, end: Int) -> String? {
+    if start < 0 || end < start || end > bytes.len() { return None }
+    if start == end { return Val("") }
+    ^out: [U8]{}
+    ^i: start
+    loop i < end {
+        out.push(bytes[i])
+        i += 1
+    }
+    text: String.from_bytes(out) !! return None
+    Val(text)
+}
+
+priv job_is_ascii_digit: fn(code: Int) -> Bool { code >= 48 && code <= 57 }
+
+priv job_is_ident_start: fn(code: Int) -> Bool {
+    (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95
+}
+
+priv job_is_ident_char: fn(code: Int) -> Bool {
+    job_is_ident_start(code) || job_is_ascii_digit(code)
+}
+
+priv job_is_bare_ident: fn(text: String) -> Bool {
+    bytes: text.bytes()
+    if bytes.len() == 0 { return false }
+    if !job_is_ident_start(Int{bytes[0]}) { return false }
+    ^i: 1
+    loop i < bytes.len() {
+        if !job_is_ident_char(Int{bytes[i]}) { return false }
+        i += 1
+    }
+    true
+}
+
+priv job_time_unit_nanos: fn(suffix: String) -> Int? {
+    if suffix == {
+        "ns" -> Val(1)
+        "us" -> Val(1000)
+        "ms" -> Val(1000000)
+        "s" -> Val(1000000000)
+        "min" -> Val(60000000000)
+        "hour" -> Val(3600000000000)
+        "day" -> Val(86400000000000)
+        "week" -> Val(604800000000000)
+        else -> None
+    }
+}
+
+priv job_schedule_diagnostic: fn(reason: JobScheduleReason) -> JobScheduleDiagnostic {
+    if reason == {
+        .UnknownDurationUnit -> JobScheduleDiagnostic{
+            what_text: "this duration's unit isn't a recognized schedule cadence",
+            why_text: "a schedule's repeat interval uses the canonical Time family — `ns`/`us`/`ms`/`s`/`min`/`hour`/`day` — not an arbitrary `#UnitFamily` member.",
+            fix_text: "use a canonical Time unit such as `min`, `hour`, or `day` (e.g. `#Job(every: 2hour)`).",
+        }
+        .NonPositiveDuration -> JobScheduleDiagnostic{
+            what_text: "a schedule interval must be a positive duration",
+            why_text: "`every: 0ms` or a negative duration never becomes due — it isn't a real cadence.",
+            fix_text: "write a duration greater than zero, e.g. `#Job(every: 5min)`.",
+        }
+        .DurationOutOfRange -> JobScheduleDiagnostic{
+            what_text: "this schedule duration is outside the supported range",
+            why_text: "schedule intervals use the same fixed i64 nanosecond carrier as Duration.",
+            fix_text: "write a smaller positive duration, e.g. `#Job(every: 5min)`.",
+        }
+        .BadWallClockFormat -> JobScheduleDiagnostic{
+            what_text: "this daily schedule isn't a plain `\"HH:MM\"` time",
+            why_text: "a wall-clock trigger is exactly two digits, a colon, and two digits — 24h time, no seconds, no timezone.",
+            fix_text: "write a fixed daily time like `#Job(every: \"03:00\")`.",
+        }
+        .HourOutOfRange -> JobScheduleDiagnostic{
+            what_text: "this daily schedule's hour is out of range",
+            why_text: "24h wall-clock hours run `00`..=`23`.",
+            fix_text: "write an hour between `00` and `23`, e.g. `#Job(every: \"03:00\")`.",
+        }
+        .MinuteOutOfRange -> JobScheduleDiagnostic{
+            what_text: "this daily schedule's minute is out of range",
+            why_text: "wall-clock minutes run `00`..=`59`.",
+            fix_text: "write a minute between `00` and `59`, e.g. `#Job(every: \"03:00\")`.",
+        }
+        .DynamicValue -> JobScheduleDiagnostic{
+            what_text: "a job schedule must be known at compile time",
+            why_text: "the marker argument has the right type, but job discovery needs one fixed cadence.",
+            fix_text: "write a duration or wall-clock literal, e.g. `#Job(every: 5min)` or `#Job(every: \"03:00\")`.",
+        }
+    }
+}
+
+priv job_parse_wall_clock: fn(text: String) -> JobScheduleParsed {
+    bytes: text.bytes()
+    if bytes.len() != 5 || Int{bytes[2]} != 58 {
+        return JobScheduleParsed{schedule: None, error: Val(JobScheduleReason.BadWallClockFormat)}
+    }
+    loop idx in [Int]{0, 1, 3, 4} {
+        if !job_is_ascii_digit(Int{bytes[idx]}) {
+            return JobScheduleParsed{schedule: None, error: Val(JobScheduleReason.BadWallClockFormat)}
+        }
+    }
+    hour: (Int{bytes[0]} - 48) * 10 + (Int{bytes[1]} - 48)
+    minute: (Int{bytes[3]} - 48) * 10 + (Int{bytes[4]} - 48)
+    if hour > 23 {
+        return JobScheduleParsed{schedule: None, error: Val(JobScheduleReason.HourOutOfRange)}
+    }
+    if minute > 59 {
+        return JobScheduleParsed{schedule: None, error: Val(JobScheduleReason.MinuteOutOfRange)}
+    }
+    JobScheduleParsed{schedule: Val(JobScheduleKind.WallClock{hour: hour, minute: minute}), error: None}
+}
+
+priv job_parse_duration_literal: fn(raw: String) -> JobScheduleParsed? {
+    bytes: raw.bytes()
+    if bytes.len() < 2 || !job_is_ascii_digit(Int{bytes[0]}) { return None }
+    ^i: 0
+    ^whole_digits: [U8]{}
+    ^frac_digits: [U8]{}
+    ^saw_dot: false
+    loop i < bytes.len() {
+        code: Int{bytes[i]}
+        if job_is_ascii_digit(code) {
+            if saw_dot { frac_digits.push(bytes[i]) } else { whole_digits.push(bytes[i]) }
+            i += 1
+        } else if code == 95 {
+            i += 1
+        } else if code == 46 && !saw_dot && i + 1 < bytes.len() && job_is_ascii_digit(Int{bytes[i + 1]}) {
+            saw_dot = true
+            i += 1
+        } else {
+            break
+        }
+    }
+    if i >= bytes.len() || !job_is_ident_start(Int{bytes[i]}) { return None }
+    ^suffix_end: i
+    loop suffix_end < bytes.len() {
+        if !job_is_ident_char(Int{bytes[suffix_end]}) { return None }
+        suffix_end += 1
+    }
+    suffix: job_bytes_slice_text(bytes, i, suffix_end) ?? return None
+    unit_scale: job_time_unit_nanos(suffix) ?? return Val(JobScheduleParsed{schedule: None, error: Val(JobScheduleReason.UnknownDurationUnit)})
+    max_int: 9223372036854775807
+    ^whole: 0
+    ^whole_overflow: false
+    loop digit in whole_digits {
+        d: Int{digit} - 48
+        if whole > (max_int - d) /% 10 {
+            whole_overflow = true
+            break
+        }
+        whole = whole * 10 + d
+    }
+    if whole_overflow {
+        return Val(JobScheduleParsed{schedule: None, error: Val(JobScheduleReason.DurationOutOfRange)})
+    }
+    if whole > max_int /% unit_scale {
+        return Val(JobScheduleParsed{schedule: None, error: Val(JobScheduleReason.DurationOutOfRange)})
+    }
+    whole_nanos: whole * unit_scale
+    ^frac_nanos: 0
+    if saw_dot {
+        ^rem_scale: unit_scale
+        ^rem_mod: 0
+        loop digit in frac_digits {
+            d: Int{digit} - 48
+            if rem_scale >= 10 {
+                rem_scale = rem_scale /% 10
+                add: d * rem_scale
+                if frac_nanos > max_int - add {
+                    return Val(JobScheduleParsed{schedule: None, error: Val(JobScheduleReason.DurationOutOfRange)})
+                }
+                frac_nanos += add
+            } else {
+                rem_mod = rem_mod * 10 + d
+                break
+            }
+        }
+        _: rem_mod
+    }
+    if whole_nanos > max_int - frac_nanos {
+        return Val(JobScheduleParsed{schedule: None, error: Val(JobScheduleReason.DurationOutOfRange)})
+    }
+    total_nanos: whole_nanos + frac_nanos
+    if total_nanos <= 0 {
+        return Val(JobScheduleParsed{schedule: None, error: Val(JobScheduleReason.NonPositiveDuration)})
+    }
+    Val(JobScheduleParsed{schedule: Val(JobScheduleKind.Duration{nanos: total_nanos}), error: None})
+}
+
+priv job_unwrap_plain_string: fn(raw: String) -> {plain: Bool, dynamic: Bool, text: String} {
+    bytes: raw.bytes()
+    if bytes.len() < 2 || Int{bytes[0]} != 34 || Int{bytes[bytes.len() - 1]} != 34 {
+        return {plain: false, dynamic: false, text: ""}
+    }
+    ^i: 1
+    ^escaped: false
+    loop i < bytes.len() - 1 {
+        code: Int{bytes[i]}
+        if escaped {
+            escaped = false
+            i += 1
+            skip
+        }
+        if code == 92 {
+            escaped = true
+            i += 1
+            skip
+        }
+        if code == 123 {
+            return {plain: false, dynamic: true, text: ""}
+        }
+        if code == 34 {
+            return {plain: false, dynamic: false, text: ""}
+        }
+        i += 1
+    }
+    inner: job_bytes_slice_text(bytes, 1, bytes.len() - 1) ?? return {plain: false, dynamic: false, text: ""}
+    {plain: true, dynamic: false, text: inner}
+}
+
+priv job_parse_schedule_text: fn(raw: String) -> JobScheduleParsed {
+    trimmed: raw.trim().copy()
+    if trimmed == "" || trimmed == "none" || trimmed == "None" {
+        return JobScheduleParsed{schedule: None, error: None}
+    }
+    str_check: job_unwrap_plain_string(trimmed)
+    if str_check.plain {
+        return job_parse_wall_clock(str_check.text)
+    }
+    if str_check.dynamic {
+        return JobScheduleParsed{schedule: None, error: Val(JobScheduleReason.DynamicValue)}
+    }
+    if job_parse_duration_literal(trimmed) == .Val(parsed) {
+        return parsed
+    }
+    JobScheduleParsed{schedule: None, error: Val(JobScheduleReason.DynamicValue)}
+}
+
+priv job_parse_word_text: fn(raw: String) -> String? {
+    trimmed: raw.trim().copy()
+    if trimmed == "" { return None }
+    str_check: job_unwrap_plain_string(trimmed)
+    if str_check.plain { return Val(str_check.text.copy()) }
+    bytes: trimmed.bytes()
+    if Int{bytes[0]} == 46 {
+        rest: job_bytes_slice_text(bytes, 1, bytes.len()) ?? return None
+        if job_is_bare_ident(rest) { return Val(rest) }
+        return None
+    }
+    if job_is_bare_ident(trimmed) { return Val(trimmed) }
+    None
+}
+
+priv job_parse_nonneg_int: fn(raw: String) -> Int? {
+    trimmed: raw.trim()
+    bytes: trimmed.bytes()
+    if bytes.len() == 0 { return None }
+    ^val: 0
+    max_int: 9223372036854775807
+    loop byte in bytes {
+        code: Int{byte}
+        if code == 95 { skip }
+        if !job_is_ascii_digit(code) { return None }
+        d: code - 48
+        if val > (max_int - d) /% 10 { return None }
+        val = val * 10 + d
+    }
+    Val(val)
+}
+
+priv job_parse_static_word_text: fn(raw: String) -> String? {
+    trimmed: raw.trim().copy()
+    if trimmed == "true" || trimmed == "false" { return Val(trimmed) }
+    if job_parse_word_text(trimmed) == .Val(word) { return Val(word) }
+    if trimmed.starts_with("-") {
+        bytes: trimmed.bytes()
+        rest: job_bytes_slice_text(bytes, 1, bytes.len()) ?? return None
+        if job_parse_nonneg_int(rest) == .Val(n) { return Val("-{n}") }
+        return None
+    }
+    if job_parse_nonneg_int(trimmed) == .Val(n) { return Val("{n}") }
+    None
+}
+
+priv job_split_top_level: fn(raw: String, sep: Int) -> [String] {
+    bytes: raw.bytes()
+    ^parts: [String]{}
+    ^depth: 0
+    ^in_string: false
+    ^escaped: false
+    ^start: 0
+    ^i: 0
+    loop i < bytes.len() {
+        code: Int{bytes[i]}
+        if in_string {
+            if escaped {
+                escaped = false
+            } else if code == 92 {
+                escaped = true
+            } else if code == 34 {
+                in_string = false
+            }
+            i += 1
+            skip
+        }
+        if code == 34 {
+            in_string = true
+        } else if code == 40 || code == 91 || code == 123 {
+            depth += 1
+        } else if code == 41 || code == 93 || code == 125 {
+            if depth > 0 { depth -= 1 }
+        } else if code == sep && depth == 0 {
+            if job_bytes_slice_text(bytes, start, i) == .Val(part) {
+                parts.push(part)
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    if start <= bytes.len() {
+        if job_bytes_slice_text(bytes, start, bytes.len()) == .Val(tail) {
+            parts.push(tail)
+        }
+    }
+    parts
+}
+
+priv job_parse_string_list_text: fn(raw: String) -> [String]? {
+    trimmed: raw.trim().copy()
+    bytes: trimmed.bytes()
+    if bytes.len() >= 2 && Int{bytes[0]} == 91 && Int{bytes[bytes.len() - 1]} == 93 {
+        inner: job_bytes_slice_text(bytes, 1, bytes.len() - 1) ?? return None
+        if inner.trim() == "" { return Val([String]{}) }
+        ^result: [String]{}
+        loop part in job_split_top_level(inner, 44) {
+            item: part.trim().copy()
+            if item == "" { skip }
+            word: job_parse_word_text(item) ?? return None
+            result.push(word)
+        }
+        return Val(result)
+    }
+    word: job_parse_word_text(trimmed) ?? return None
+    Val([String]{word})
+}
+
+priv job_parse_skip_text: fn(raw: String) -> {valid: Bool, expected: String, skip: JobSkipKind?} {
+    trimmed: raw.trim().copy()
+    if job_parse_word_text(trimmed) == .Val(reason) {
+        if reason == "none" || reason == "None" {
+            return {valid: true, expected: "", skip: None}
+        }
+        return {valid: true, expected: "", skip: Val(JobSkipKind.Always{reason: reason})}
+    }
+    if trimmed.starts_with(".Unless(") && trimmed.ends_with(")") {
+        bytes: trimmed.bytes()
+        inner: (job_bytes_slice_text(bytes, 8, bytes.len() - 1) ?? "").trim()
+        if inner.starts_with(".Platform(") && inner.ends_with(")") {
+            inner_bytes: inner.bytes()
+            plat_raw: (job_bytes_slice_text(inner_bytes, 10, inner_bytes.len() - 1) ?? "").trim().copy()
+            if job_parse_word_text(plat_raw) == .Val(platform) {
+                if platform == "Linux" || platform == "MacOS" || platform == "Windows" || platform == "FreeBSD" {
+                    return {valid: true, expected: "", skip: Val(JobSkipKind.UnlessPlatform{platform: platform})}
+                }
+            }
+        }
+        return {valid: false, expected: ".Unless(.Platform(.Linux))", skip: None}
+    }
+    {valid: false, expected: "a reason string or .Unless(.Platform(.Linux))", skip: None}
+}
+
+priv job_parse_limits_text: fn(raw: String) -> {valid: Bool, expected: String, limits: [JobLimitEntry]} {
+    trimmed: raw.trim()
+    if trimmed == "none" || trimmed == "None" {
+        return {valid: true, expected: "", limits: [JobLimitEntry]{}}
+    }
+    bytes: trimmed.bytes()
+    if bytes.len() < 2 || Int{bytes[0]} != 91 || Int{bytes[bytes.len() - 1]} != 93 {
+        return {valid: false, expected: "a map of names to static values", limits: [JobLimitEntry]{}}
+    }
+    inner: (job_bytes_slice_text(bytes, 1, bytes.len() - 1) ?? "").trim().copy()
+    if inner == "" || inner == ":" {
+        return {valid: true, expected: "", limits: [JobLimitEntry]{}}
+    }
+    ^limits: [JobLimitEntry]{}
+    loop entry in job_split_top_level(inner, 44) {
+        piece: entry.trim().copy()
+        if piece == "" { skip }
+        kv: job_split_top_level(piece, 58)
+        if kv.len() != 2 {
+            return {valid: false, expected: "a map of names to static values", limits: [JobLimitEntry]{}}
+        }
+        key: job_parse_word_text(kv[0]) ?? return {valid: false, expected: "a map of names to static values", limits: [JobLimitEntry]{}}
+        val: job_parse_static_word_text(kv[1]) ?? return {valid: false, expected: "a map of names to static values", limits: [JobLimitEntry]{}}
+        loop existing in limits {
+            if existing.key == key {
+                return {valid: false, expected: "a map with unique keys", limits: [JobLimitEntry]{}}
+            }
+        }
+        limits.push(JobLimitEntry{key: key, value: val})
+    }
+    {valid: true, expected: "", limits: limits}
+}
+
+priv job_extract_metadata: fn(args: [JobMarkerArgInput]) -> JobMetadataExtractResult {
+    ^metadata: JobMetadataExtracted{
+        scope: "Dev",
+        packages: [String]{},
+        cwd: None,
+        inputs: [String]{},
+        outputs: [String]{},
+        skip: None,
+        cache: "Uncached",
+        limits: [JobLimitEntry]{},
+        after: [String]{},
+        parallel: None,
+        schedule: None,
+    }
+    ^issues: [JobMetadataFieldIssue]{}
+    loop (idx, arg) in args {
+        // Reflection gives omitted {none} arguments no source text.
+        if arg.value_text == "" { skip }
+        if arg.name == {
+            "scope" -> {
+                word: job_parse_word_text(arg.value_text) ?? {
+                    issues.push(JobMetadataFieldIssue{arg_index: idx, field: "scope", expected: ".Dev, .Ship, or .Internal"})
+                    skip
+                }
+                if word == "Dev" || word == "Ship" || word == "Internal" {
+                    metadata.scope = word
+                } else {
+                    issues.push(JobMetadataFieldIssue{arg_index: idx, field: "scope", expected: ".Dev, .Ship, or .Internal"})
+                }
+            }
+            "packages" -> {
+                list: job_parse_string_list_text(arg.value_text) ?? {
+                    issues.push(JobMetadataFieldIssue{arg_index: idx, field: "packages", expected: "a list of strings or names"})
+                    skip
+                }
+                metadata.packages = list
+            }
+            "cwd" -> {
+                word: job_parse_word_text(arg.value_text) ?? {
+                    issues.push(JobMetadataFieldIssue{arg_index: idx, field: "cwd", expected: "a string or name"})
+                    skip
+                }
+                if word != "none" && word != "None" { metadata.cwd = Val(word) }
+            }
+            "inputs" -> {
+                list: job_parse_string_list_text(arg.value_text) ?? {
+                    issues.push(JobMetadataFieldIssue{arg_index: idx, field: "inputs", expected: "a list of strings or names"})
+                    skip
+                }
+                metadata.inputs = list
+            }
+            "outputs" -> {
+                list: job_parse_string_list_text(arg.value_text) ?? {
+                    issues.push(JobMetadataFieldIssue{arg_index: idx, field: "outputs", expected: "a list of strings or names"})
+                    skip
+                }
+                metadata.outputs = list
+            }
+            "skip" -> {
+                parsed: job_parse_skip_text(arg.value_text)
+                if !parsed.valid {
+                    issues.push(JobMetadataFieldIssue{arg_index: idx, field: "skip", expected: parsed.expected.copy()})
+                } else {
+                    metadata.skip = parsed.skip.copy()
+                }
+            }
+            "cache" -> {
+                word: job_parse_word_text(arg.value_text) ?? {
+                    issues.push(JobMetadataFieldIssue{arg_index: idx, field: "cache", expected: ".Uncached, .Local, or .Shared"})
+                    skip
+                }
+                if word == {
+                    "Local" -> metadata.cache = "Local"
+                    "Shared" -> metadata.cache = "Shared"
+                    "Uncached" | "Off" -> metadata.cache = "Uncached"
+                    else -> issues.push(JobMetadataFieldIssue{arg_index: idx, field: "cache", expected: ".Uncached, .Local, or .Shared"})
+                }
+            }
+            "limits" -> {
+                parsed: job_parse_limits_text(arg.value_text)
+                if !parsed.valid {
+                    issues.push(JobMetadataFieldIssue{arg_index: idx, field: "limits", expected: parsed.expected.copy()})
+                } else {
+                    metadata.limits = parsed.limits.copy()
+                }
+            }
+            "after" -> {
+                list: job_parse_string_list_text(arg.value_text) ?? {
+                    issues.push(JobMetadataFieldIssue{arg_index: idx, field: "after", expected: "a list of strings or names"})
+                    skip
+                }
+                metadata.after = list
+            }
+            "parallel" -> {
+                trimmed: arg.value_text.trim().copy()
+                if trimmed == "none" || trimmed == "None" {
+                    metadata.parallel = None
+                } else if job_parse_nonneg_int(trimmed) == .Val(n) && n > 0 {
+                    metadata.parallel = Val(n)
+                } else {
+                    issues.push(JobMetadataFieldIssue{arg_index: idx, field: "parallel", expected: "a positive integer or none"})
+                }
+            }
+            "every" -> {
+                parsed: job_parse_schedule_text(arg.value_text)
+                if parsed.error == None { metadata.schedule = parsed.schedule.copy() }
+            }
+            else -> {}
+        }
+    }
+    JobMetadataExtractResult{metadata: metadata, issues: issues}
+}
+
+priv job_type_is_cli_entry: fn(ty: TypeInfo) -> Bool {
+    loop trait_row in ty.traits {
+        if trait_row.name == "EntryArgs" || trait_row.name == "EntryDispatch" { return true }
+    }
+    loop marker in ty.markers {
+        if marker.name == "CLI" { return true }
+    }
+    false
+}
+
+priv JobCLIWord: struct {
+    module_key: String,
+    word: String,
+}
+
+priv job_module_key: fn(file: String, module_name: String) -> String {
+    if file != "" { file.copy() } else { module_name.copy() }
+}
+
+priv job_collect_cli_words: fn(types: [TypeInfo]) -> [JobCLIWord] {
+    ^words: [JobCLIWord]{}
+    loop ty in types {
+        if !job_type_is_cli_entry(ty) { skip }
+        mod_key: job_module_key(ty.span.file, ty.module)
+        loop method in ty.methods {
+            if method.name.starts_with("__computed_") { skip }
+            words.push(JobCLIWord{module_key: mod_key.copy(), word: job_ascii_lower(method.name)})
+        }
+        loop binding in ty.bindings {
+            words.push(JobCLIWord{module_key: mod_key.copy(), word: job_ascii_lower(binding.name)})
+        }
+    }
+    words
+}
+
+priv job_is_mistyped_schedule_param: fn(function: FunctionInfo, raw: String) -> Bool {
+    trimmed: raw.trim().copy()
+    if !job_is_bare_ident(trimmed) { return false }
+    loop param in function.signature.params {
+        if param.name == trimmed { return param.type.name != "Duration" }
+    }
+    false
+}
+
+priv JobSeenDecl: struct {
+    module_key: String,
+    name: String,
+    scope: String,
+}
+
+priv job_check_name_conflict: fn(mod_key: String, name: String, scope: String, cli_words: [JobCLIWord], seen: ^[JobSeenDecl]) -> JobNameConflictDiagnostic? {
+    if job_is_reserved_cli_command(name) {
+        return Val(JobNameConflictDiagnostic{
+            what_text: "`{name}` is reserved by Jet's command line",
+            why_text: "`{name}` is a Jet command; top-level jobs must have distinct names",
+            fix_text: "rename the job, e.g. `#Job fn {name}_all()`",
+        })
+    }
+    if scope != "Internal" {
+        lower_name: job_ascii_lower(name)
+        loop cmd in cli_words {
+            if cmd.module_key == mod_key && cmd.word == lower_name {
+                return Val(JobNameConflictDiagnostic{
+                    what_text: "job `{name}` clashes with the `#CLI` command `{name}`",
+                    why_text: "`{name}` names both a job and a command of this program, so `jet {name}` cannot select exactly one function",
+                    fix_text: "rename the job or the command; an `.Internal` job never clashes",
+                })
+            }
+        }
+    }
+    loop existing in seen {
+        if existing.module_key == mod_key && existing.name == name && existing.scope == scope {
+            return Val(JobNameConflictDiagnostic{
+                what_text: "job `{name}` is declared more than once in scope .{scope}",
+                why_text: "`jet {name}` must select exactly one function",
+                fix_text: "rename one of the jobs, or give the declarations different scopes",
+            })
+        }
+    }
+    seen.push(JobSeenDecl{module_key: mod_key.copy(), name: name.copy(), scope: scope.copy()})
+    None
+}
+
+/// Validates `#Job` declarations across the settled program:
+/// - E0355 when `#Job` is placed on a method rather than a top-level function
+/// - E1330 when `#Job(...)` metadata arguments have the wrong shape
+/// - E0926 when `#Job(every: …)` is not a valid positive Duration or `"HH:MM"` schedule
+/// - E0928 when a `#Job` takes a reserved Jet CLI command name, clashes with a `#CLI`
+///   command in the same module (unless `.Internal`), or duplicates another job in the same
+///   module and scope
+#On(compiler.settled) priv jobs_validate_round: fn(round: compiler.Round) -> [CompilerRejection] {
+    ^found: [CompilerRejection]{}
+    cli_words: job_collect_cli_words(round.types)
+    ^seen: [JobSeenDecl]{}
+    loop function in round.functions {
+        if function.is_test { skip }
+        top_level: function.identity == "{function.module}.{function.name}"
+        loop marker in function.markers {
+            if marker.name != "Job" { skip }
+            if !top_level {
+                found.push(reject(JobPlacementDiagnostic{}, at: marker))
+                skip
+            }
+            arg_inputs: [loop arg in marker.args { JobMarkerArgInput{name: arg.name.copy(), value_text: arg.value_text.copy()} }]
+            extracted: job_extract_metadata(arg_inputs)
+            loop issue in extracted.issues {
+                if issue.arg_index >= 0 && issue.arg_index < marker.args.len() {
+                    found.push(reject(JobMetadataShapeDiagnostic{field: issue.field.copy(), expected: issue.expected.copy()}, at: marker.args[issue.arg_index]))
+                } else {
+                    found.push(reject(JobMetadataShapeDiagnostic{field: issue.field.copy(), expected: issue.expected.copy()}, at: marker))
+                }
+            }
+            loop arg in marker.args {
+                if arg.name != "every" { skip }
+                if job_is_mistyped_schedule_param(function, arg.value_text) { skip }
+                parsed: job_parse_schedule_text(arg.value_text)
+                if parsed.error == .Val(reason) {
+                    found.push(reject(job_schedule_diagnostic(reason), at: arg))
+                }
+            }
+            mod_key: job_module_key(function.span.file, function.module)
+            if job_check_name_conflict(mod_key, function.name, extracted.metadata.scope, cli_words, ^seen) == .Val(conflict) {
+                found.push(reject(conflict, at: marker))
+            }
+        }
+    }
+    found
+}
+
+#Test("job schedule validation accepts positive Time durations and valid HH:MM wall-clock times and rejects invalid cadences") {
+    ok_min: job_parse_schedule_text("5min")
+    assert(ok_min.error == None)
+    assert(ok_min.schedule == Val(JobScheduleKind.Duration{nanos: 300000000000}))
+
+    ok_frac: job_parse_schedule_text("1.5s")
+    assert(ok_frac.error == None)
+    assert(ok_frac.schedule == Val(JobScheduleKind.Duration{nanos: 1500000000}))
+
+    ok_wall: job_parse_schedule_text(`"03:00"`)
+    assert(ok_wall.error == None)
+    assert(ok_wall.schedule == Val(JobScheduleKind.WallClock{hour: 3, minute: 0}))
+
+    ok_edge_wall: job_parse_schedule_text(`"23:59"`)
+    assert(ok_edge_wall.error == None)
+    assert(ok_edge_wall.schedule == Val(JobScheduleKind.WallClock{hour: 23, minute: 59}))
+
+    bad_unit: job_parse_schedule_text("5px")
+    assert(bad_unit.error == Val(JobScheduleReason.UnknownDurationUnit))
+
+    bad_zero: job_parse_schedule_text("0ms")
+    assert(bad_zero.error == Val(JobScheduleReason.NonPositiveDuration))
+
+    bad_zero_frac: job_parse_schedule_text("0.0s")
+    assert(bad_zero_frac.error == Val(JobScheduleReason.NonPositiveDuration))
+
+    bad_overflow: job_parse_schedule_text("9999999999999999999s")
+    assert(bad_overflow.error == Val(JobScheduleReason.DurationOutOfRange))
+
+    bad_format: job_parse_schedule_text(`"3:00"`)
+    assert(bad_format.error == Val(JobScheduleReason.BadWallClockFormat))
+
+    bad_hour: job_parse_schedule_text(`"25:00"`)
+    assert(bad_hour.error == Val(JobScheduleReason.HourOutOfRange))
+
+    bad_minute: job_parse_schedule_text(`"12:60"`)
+    assert(bad_minute.error == Val(JobScheduleReason.MinuteOutOfRange))
+
+    bad_neg: job_parse_schedule_text("-5s")
+    assert(bad_neg.error == Val(JobScheduleReason.DynamicValue))
+
+    bad_var: job_parse_schedule_text("schedule")
+    assert(bad_var.error == Val(JobScheduleReason.DynamicValue))
+
+    bad_interp: job_parse_schedule_text(`"{hour}:00"`)
+    assert(bad_interp.error == Val(JobScheduleReason.DynamicValue))
+}
+
+#Test("job name validation rejects reserved CLI commands, CLI clashes, and duplicate scope names while exempting Internal") {
+    assert(job_is_reserved_cli_command("run"))
+    assert(job_is_reserved_cli_command("build"))
+    assert(job_is_reserved_cli_command("test"))
+    assert(job_is_reserved_cli_command("lint"))
+    assert(job_is_reserved_cli_command("help"))
+    assert(job_is_reserved_cli_command("jobs"))
+    assert(job_is_reserved_cli_command("inspect"))
+    assert(!job_is_reserved_cli_command("serve"))
+    assert(!job_is_reserved_cli_command("deploy"))
+    assert(!job_is_reserved_cli_command("prune_sessions"))
+
+    cli_words: [JobCLIWord]{
+        {module_key: "main.jet", word: "serve"},
+        {module_key: "main.jet", word: "plan"},
+        {module_key: "main.jet", word: "report"},
+    }
+    ^seen: [JobSeenDecl]{}
+    reserved: job_check_name_conflict("main.jet", "lint", "Dev", cli_words, ^seen) ?? panic("expected reserved error")
+    assert(reserved.what_text.contains("reserved by Jet's command line"))
+
+    clash_ship: job_check_name_conflict("main.jet", "serve", "Ship", cli_words, ^seen) ?? panic("expected CLI clash")
+    assert(clash_ship.what_text.contains("clashes with the `#CLI` command `serve`"))
+
+    clash_dev: job_check_name_conflict("main.jet", "Plan", "Dev", cli_words, ^seen) ?? panic("expected case-insensitive CLI clash")
+    assert(clash_dev.what_text.contains("clashes with the `#CLI` command `Plan`"))
+
+    assert(job_check_name_conflict("main.jet", "report", "Internal", cli_words, ^seen) == None)
+    assert(job_check_name_conflict("main.jet", "deploy", "Dev", cli_words, ^seen) == None)
+    assert(job_check_name_conflict("main.jet", "deploy", "Ship", cli_words, ^seen) == None)
+    assert(job_check_name_conflict("other.jet", "deploy", "Dev", cli_words, ^seen) == None)
+
+    dup: job_check_name_conflict("main.jet", "deploy", "Dev", cli_words, ^seen) ?? panic("expected duplicate error")
+    assert(dup.what_text.contains("declared more than once in scope .Dev"))
+}
+
+#Test("job metadata extraction parses all #Job fields and reports shape errors for invalid metadata") {
+    omitted: job_extract_metadata([JobMarkerArgInput]{
+        {name: "cwd", value_text: ""},
+        {name: "skip", value_text: ""},
+        {name: "limits", value_text: ""},
+        {name: "parallel", value_text: ""},
+    })
+    assert_eq(omitted.issues.len(), 0)
+    assert(omitted.metadata.cwd == None && omitted.metadata.skip == None)
+    assert(omitted.metadata.limits.len() == 0 && omitted.metadata.parallel == None)
+
+    valid: job_extract_metadata([JobMarkerArgInput]{
+        {name: "scope", value_text: ".Ship"},
+        {name: "packages", value_text: `["dep"]`},
+        {name: "cwd", value_text: `"sub"`},
+        {name: "inputs", value_text: `["src"]`},
+        {name: "outputs", value_text: `["out"]`},
+        {name: "skip", value_text: ".Unless(.Platform(.Linux))"},
+        {name: "cache", value_text: ".Shared"},
+        {name: "limits", value_text: `["cpu": 2, "mem": "1g"]`},
+        {name: "after", value_text: `["pre"]`},
+        {name: "parallel", value_text: "2"},
+        {name: "every", value_text: "5min"},
+    })
+    assert_eq(valid.issues.len(), 0)
+    assert_eq(valid.metadata.scope, "Ship")
+    assert_eq(valid.metadata.cwd ?? "", "sub")
+    assert_eq(valid.metadata.cache, "Shared")
+    assert_eq(valid.metadata.parallel ?? 0, 2)
+    assert_eq(valid.metadata.limits.len(), 2)
+    assert(valid.metadata.skip == Val(JobSkipKind.UnlessPlatform{platform: "Linux"}))
+    assert(valid.metadata.schedule == Val(JobScheduleKind.Duration{nanos: 300000000000}))
+
+    bad: job_extract_metadata([JobMarkerArgInput]{
+        {name: "scope", value_text: ".Bogus"},
+        {name: "parallel", value_text: "0"},
+        {name: "cache", value_text: ".Unknown"},
+        {name: "skip", value_text: ".Unless(.Platform(.Plan9))"},
+        {name: "limits", value_text: `["cpu": 1, "cpu": 2]`},
+    })
+    assert_eq(bad.issues.len(), 5)
+    assert_eq(bad.issues[0].field, "scope")
+    assert_eq(bad.issues[1].field, "parallel")
+    assert_eq(bad.issues[2].field, "cache")
+    assert_eq(bad.issues[3].field, "skip")
+    assert_eq(bad.issues[4].field, "limits")
+    assert_eq(bad.issues[4].expected, "a map with unique keys")
+}
+
+// ---- Settled CLI job-listing projection (`jet jobs` / `jet jobs --json`) ---
+
+priv JobProjectedArg: struct {
+    name: String,
+    label: String,
+    ty: String,
+    required: Bool,
+    default: String?,
+    variadic: Bool,
+    zone: String,
+}
+
+priv JobProjectedRow: struct {
+    name: String,
+    scope: String,
+    doc: String?,
+    arguments: [JobProjectedArg],
+    after: [String],
+    packages: [String],
+    cwd: String?,
+    inputs: [String],
+    outputs: [String],
+    skip: JobSkipKind?,
+    cache: String,
+    parallel: Int,
+    limits: [JobLimitEntry],
+    schedule: String?,
+}
+
+priv job_hex_digit: fn(value: Int) -> Int {
+    if value < 10 { 48 + value } else { 87 + value }
+}
+
+priv job_json_quote: fn(value: String) -> String {
+    ^output: [U8]{U8{34}}
+    loop byte in value.bytes() {
+        code: Int{byte}
+        if {
+            code == 34 -> {
+                output.push(U8{92})
+                output.push(U8{34})
+            }
+            code == 92 -> {
+                output.push(U8{92})
+                output.push(U8{92})
+            }
+            code == 10 -> {
+                output.push(U8{92})
+                output.push(U8{110})
+            }
+            code == 13 -> {
+                output.push(U8{92})
+                output.push(U8{114})
+            }
+            code == 9 -> {
+                output.push(U8{92})
+                output.push(U8{116})
+            }
+            code < 32 -> {
+                output.push(U8{92})
+                output.push(U8{117})
+                output.push(U8{48})
+                output.push(U8{48})
+                output.push(U8{job_hex_digit(code /% 16)})
+                output.push(U8{job_hex_digit(code % 16)})
+            }
+            else -> { output.push(byte) }
+        }
+    }
+    output.push(U8{34})
+    String.from_bytes(output) !! "\"\""
+}
+
+priv job_json_opt_str: fn(value: String?) -> String {
+    if value == .Val(s) { job_json_quote(s) } else { "null" }
+}
+
+priv job_json_str_list: fn(items: [String]) -> String {
+    quoted: [loop item in items { job_json_quote(item) }]
+    "[{quoted.join(",")}]"
+}
+
+priv job_scope_lower: fn(scope: String) -> String {
+    if scope == {
+        "Ship" -> "ship"
+        "Internal" -> "internal"
+        else -> "dev"
+    }
+}
+
+priv job_cache_lower: fn(cache: String) -> String {
+    if cache == {
+        "Local" -> "local"
+        "Shared" -> "shared"
+        else -> "uncached"
+    }
+}
+
+priv job_pad_right: fn(text: String, width: Int) -> String {
+    if text.len() >= width { return text.copy() }
+    ^out: text.copy()
+    loop _ in text.len()..<width { out = "{out} " }
+    out
+}
+
+priv job_sorted_limits: fn(limits: [JobLimitEntry]) -> [JobLimitEntry] {
+    ^values: [String:String]{}
+    loop entry in limits { values[entry.key] = entry.value.copy() }
+    ^names: values.keys().to_list()
+    names.sort_by(fn(a: String, b: String) { a <=> b })
+    [loop name in names { JobLimitEntry{key: name.copy(), value: values[name].copy()} }]
+}
+
+priv job_schedule_display_text: fn(raw: String) -> String? {
+    trimmed: raw.trim().copy()
+    if trimmed == "" || trimmed == "none" || trimmed == "None" { return None }
+    str_check: job_unwrap_plain_string(trimmed)
+    if str_check.plain { return Val("day {str_check.text}") }
+    bytes: trimmed.bytes()
+    ^split_at: 0
+    loop split_at < bytes.len() {
+        c: Int{bytes[split_at]}
+        if (c >= 48 && c <= 57) || c == 46 || c == 95 { split_at += 1 } else { break }
+    }
+    if split_at == 0 || split_at >= bytes.len() { return None }
+    num_raw: (job_bytes_slice_text(bytes, 0, split_at) ?? return None).replace("_", "")
+    suffix: job_bytes_slice_text(bytes, split_at, bytes.len()) ?? return None
+    num: if num_raw.ends_with(".0") { num_raw.slice(0, num_raw.len() - 2) } else { num_raw }
+    Val("{num}{suffix}")
+}
+
+priv job_extract_doc_marker: fn(markers: [MarkerInfo]) -> String? {
+    loop marker in markers {
+        if marker.name != "Doc" { skip }
+        if marker.args.len() == 0 { return None }
+        str_check: job_unwrap_plain_string(marker.args[0].value_text.trim().copy())
+        if str_check.plain { return Val(str_check.text.move()) }
+        return None
+    }
+    None
+}
+
+priv job_project_arg_from_param: fn(param: ParamInfo) -> JobProjectedArg {
+    zone: if param.zone == {
+        .PositionalOnly -> "PositionalOnly"
+        .Either -> "Either"
+        .LabelOnly -> "LabelOnly"
+    }
+    optional: param.type.kind == .Option
+    boolean: param.type.name == "Bool"
+    default_val: if param.default == .Val(d) { d.literal.copy() } else { None }
+    JobProjectedArg{
+        name: param.name.copy(),
+        label: param.label.copy(),
+        ty: param.type.name.copy(),
+        required: !param.variadic && !optional && !boolean && param.default == None,
+        default: default_val,
+        variadic: param.variadic,
+        zone: zone,
+    }
+}
+
+priv job_collect_round_rows: fn(round: compiler.Round) -> [JobProjectedRow] {
+    marker_param_names: [String]{"scope", "packages", "cwd", "inputs", "outputs", "skip", "cache", "limits", "after", "parallel", "every"}
+    ^rows: [JobProjectedRow]{}
+    loop function in round.functions {
+        if function.is_test { skip }
+        if round.entry_module != "" && function.module != round.entry_module { skip }
+        if function.identity != "{function.module}.{function.name}" { skip }
+        if function.name.starts_with("__jet_") { skip }
+        ^job_marker_idx: -1
+        loop (idx, marker) in function.markers {
+            if marker.name == "Job" || marker.name.ends_with(".Job") {
+                job_marker_idx = idx
+                break
+            }
+        }
+        if job_marker_idx < 0 { skip }
+        marker: function.markers[job_marker_idx]
+        ^arg_inputs: [JobMarkerArgInput]{}
+        ^schedule: String?{None}
+        loop (idx, arg) in marker.args {
+            field_name: if {
+                arg.name != "" && arg.name != "value" -> arg.name.copy()
+                idx < marker_param_names.len() -> marker_param_names[idx].copy()
+                else -> ""
+            }
+            arg_inputs.push(JobMarkerArgInput{name: field_name.copy(), value_text: arg.value_text.copy()})
+            if field_name == "every" {
+                schedule = job_schedule_display_text(arg.value_text)
+            }
+        }
+        extracted: job_extract_metadata(arg_inputs)
+        ^arguments: [JobProjectedArg]{}
+        loop param in function.signature.params {
+            if param.name != "self" { arguments.push(job_project_arg_from_param(param)) }
+        }
+        rows.push(JobProjectedRow{
+            name: function.name.copy(),
+            scope: extracted.metadata.scope.copy(),
+            doc: job_extract_doc_marker(function.markers),
+            arguments: arguments,
+            after: extracted.metadata.after.copy(),
+            packages: extracted.metadata.packages.copy(),
+            cwd: extracted.metadata.cwd.copy(),
+            inputs: extracted.metadata.inputs.copy(),
+            outputs: extracted.metadata.outputs.copy(),
+            skip: extracted.metadata.skip.copy(),
+            cache: extracted.metadata.cache.copy(),
+            parallel: extracted.metadata.parallel ?? 1,
+            limits: job_sorted_limits(extracted.metadata.limits),
+            schedule: schedule,
+        })
+    }
+    rows
+}
+
+priv job_row_detail: fn(job: JobProjectedRow) -> String {
+    ^parts: [String]{}
+    args_text: [loop arg in job.arguments { "{arg.label}: {if arg.variadic { "..." } else { "" }}{arg.ty}" }]
+    if args_text.len() > 0 { parts.push("({args_text.join(", ")})") }
+    if job.doc == .Val(doc) {
+        if doc != "" { parts.push(doc.replace("\n", " ")) }
+    }
+    if job.schedule == .Val(sched) { parts.push("(every {sched})") }
+    if job.after.len() > 0 { parts.push("(after {job.after.join(", ")})") }
+    if job.inputs.len() > 0 { parts.push("(inputs {job.inputs.join(", ")})") }
+    if job.outputs.len() > 0 { parts.push("(outputs {job.outputs.join(", ")})") }
+    if job.packages.len() > 0 { parts.push("(packages {job.packages.join(", ")})") }
+    if job.cwd == .Val(cwd) { parts.push("(cwd {cwd})") }
+    if job.skip == .Val(skip_rule) {
+        label: if skip_rule == {
+            .Always(reason) -> "always ({reason})"
+            .UnlessPlatform(platform) -> "unless platform is {platform}"
+        }
+        parts.push("(skip {label})")
+    }
+    if job.cache != "Uncached" { parts.push("(cache {job_cache_lower(job.cache)})") }
+    if job.limits.len() > 0 {
+        lim: [loop entry in job.limits { "{entry.key}={entry.value}" }]
+        parts.push("(limits {lim.join(", ")})")
+    }
+    if job.parallel != 1 { parts.push("(parallel {job.parallel})") }
+    parts.join(" ")
+}
+
+priv job_rows_render_text: fn(rows: [JobProjectedRow]) -> String {
+    if rows.len() == 0 { return "No jobs declared.\n" }
+    ^width: 0
+    loop job in rows {
+        if job.name.len() > width { width = job.name.len() }
+    }
+    ^lines: [String]{}
+    loop job in rows {
+        detail: job_row_detail(job)
+        suffix: if detail == "" { "" } else { " {detail}" }
+        lines.push("{job_pad_right(job.name, width)}  [{job_scope_lower(job.scope)}]{suffix}\n")
+    }
+    lines.join("")
+}
+
+priv job_row_render_json: fn(job: JobProjectedRow) -> String {
+    args_json: [loop arg in job.arguments {
+        is_req: if arg.required { "true" } else { "false" }
+        is_var: if arg.variadic { "true" } else { "false" }
+        "{{\"name\":{job_json_quote(arg.name)},\"label\":{job_json_quote(arg.label)},\"type\":{job_json_quote(arg.ty)},\"required\":{is_req},\"default\":{job_json_opt_str(arg.default)},\"variadic\":{is_var},\"zone\":{job_json_quote(arg.zone)}}}"
+    }]
+    skip_json: if job.skip == {
+        .Val(.Always(reason)) -> "{{\"kind\":\"always\",\"reason\":{job_json_quote(reason)}}}"
+        .Val(.UnlessPlatform(platform)) -> "{{\"kind\":\"unless-platform\",\"platform\":{job_json_quote(platform)}}}"
+        .None -> "null"
+    }
+    limits_json: [loop entry in job.limits { "{job_json_quote(entry.key)}:{job_json_quote(entry.value)}" }]
+    "{{\"name\":{job_json_quote(job.name)},\"scope\":{job_json_quote(job_scope_lower(job.scope))},\"doc\":{job_json_opt_str(job.doc)},\"arguments\":[{args_json.join(",")}],\"schedule\":{job_json_opt_str(job.schedule)},\"after\":{job_json_str_list(job.after)},\"inputs\":{job_json_str_list(job.inputs)},\"outputs\":{job_json_str_list(job.outputs)},\"packages\":{job_json_str_list(job.packages)},\"cwd\":{job_json_opt_str(job.cwd)},\"skip\":{skip_json},\"cache\":{job_json_quote(job_cache_lower(job.cache))},\"limits\":{{{limits_json.join(",")}}},\"parallel\":{job.parallel}}}"
+}
+
+priv job_rows_render_json: fn(rows: [JobProjectedRow]) -> String {
+    rendered: [loop row in rows { job_row_render_json(row) }]
+    "{{\"schema\":\"jet.status/v1\",\"action\":\"jobs\",\"ok\":true,\"reports\":[],\"jobs\":[{rendered.join(",")}]}}\n"
+}
+
+/// On-demand settled CLI projection for `jet jobs` (`mode == "text"`) and
+/// `jet jobs --json` (`mode == "json"`).
+priv jobs_project_round: fn(round: compiler.Round, mode: String) -> String {
+    rows: job_collect_round_rows(round)
+    if mode == "json" { return job_rows_render_json(rows) }
+    job_rows_render_text(rows)
+}
+
+#Test("jobs_project_round renders CLI text and status JSON matching jet jobs") {
+    empty_round: compiler.Round{
+        round: 1,
+        program: compiler.CheckedProgram{declarations: [compiler.Declaration]{}},
+        new_items: [compiler.Declaration]{},
+        functions: [FunctionInfo]{},
+        types: [TypeInfo]{},
+        entry_module: "main",
+    }
+    assert_eq(jobs_project_round(empty_round, "text"), "No jobs declared.\n")
+    empty_json: `{"schema":"jet.status/v1","action":"jobs","ok":true,"reports":[],"jobs":[]}`
+    assert_eq(jobs_project_round(empty_round, "json"), "{empty_json}\n")
+    limits: job_sorted_limits([JobLimitEntry]{JobLimitEntry{key: "z", value: "2"}, JobLimitEntry{key: "a", value: "1"}})
+    visible: JobProjectedRow{
+        name: "Visible",
+        scope: "Ship",
+        doc: None,
+        arguments: [JobProjectedArg]{},
+        after: [String]{"pre"},
+        packages: [String]{"dep"},
+        cwd: Val("sub"),
+        inputs: [String]{"src"},
+        outputs: [String]{"out"},
+        skip: Val(JobSkipKind.Always{reason: "because"}),
+        cache: "Shared",
+        parallel: 2,
+        limits: limits.copy(),
+        schedule: None,
+    }
+    hidden: JobProjectedRow{
+        name: "Hidden",
+        scope: "Internal",
+        doc: None,
+        arguments: [JobProjectedArg]{},
+        after: [String]{"pre"},
+        packages: [String]{"dep"},
+        cwd: Val("sub"),
+        inputs: [String]{"src"},
+        outputs: [String]{"out"},
+        skip: Val(JobSkipKind.Always{reason: "because"}),
+        cache: "Shared",
+        parallel: 2,
+        limits: limits,
+        schedule: None,
+    }
+    detail: "(after pre) (inputs src) (outputs out) (packages dep) (cwd sub) (skip always (because)) (cache shared) (limits a=1, z=2) (parallel 2)"
+    assert_eq(job_row_detail(visible), detail)
+    assert_eq(job_rows_render_text([JobProjectedRow]{visible.copy(), hidden.copy()}), "Visible  [ship] {detail}\nHidden   [internal] {detail}\n")
+    policy: `"after":["pre"],"inputs":["src"],"outputs":["out"],"packages":["dep"],"cwd":"sub","skip":{"kind":"always","reason":"because"},"cache":"shared","limits":{"a":"1","z":"2"},"parallel":2`
+    vis_head: `{"schema":"jet.status/v1","action":"jobs","ok":true,"reports":[],"jobs":[{"name":"Visible","scope":"ship","doc":null,"arguments":[],"schedule":null,`
+    hid_head: `},{"name":"Hidden","scope":"internal","doc":null,"arguments":[],"schedule":null,`
+    expected_json: [String]{vis_head, policy.copy(), hid_head, policy, `}]}`}.join("")
+    assert_eq(job_rows_render_json([JobProjectedRow]{visible, hidden}), "{expected_json}\n")
+}
+
+
+

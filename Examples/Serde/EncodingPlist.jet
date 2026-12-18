@@ -1,0 +1,156 @@
+// Property-list profile: `parse` reads the bytes of either form, XML or
+// binary (bplist00), into a Dyn tree, `decode<T>` reads into a Codable
+// struct, `encode` writes the binary form and `to_string` the XML form.
+// Both forms read to the same tree, so each converts to the other. Data,
+// dates and UIDs (through plist.PlistUID) keep their exact values. Integers
+// beyond -2^63 to 2^64 - 1, UIDs past 64 bits, malformed trailers, offsets
+// and references, cycles and hostile XML (DTD subsets, unknown entities and
+// elements, processing instructions) are errors at their byte. Both readers
+// hold the whole input, bounded by max_total_bytes, and objects read again
+// through shared references count against max_expansion_bytes. The codec
+// is ordinary Jet over Dyn and Codable.
+use {
+    core.encoding.[EncodingError, EncodingLimits, bytes_to_hex, hex_to_bytes]
+    json: core.encoding.json
+    plist: core.encoding.plist
+    time: core.time
+}
+
+#Codable
+CountRecord: struct {
+    count: Int,
+}
+
+#Codable
+Archive: struct {
+    name: String,
+    raw: [U8],
+    when: time.ZonedDateTime,
+    uid: plist.PlistUID,
+}
+
+failure_line: fn(label: String, failure: EncodingError) -> String {
+    "{label}: {failure.kind:Debug} at byte {failure.byte_offset} {failure.path}: {failure.reason}"
+}
+
+changed: fn(bytes: [U8], at: Int, value: Int) -> [U8] {
+    ^out: bytes.copy()
+    out[at] = U8{value}
+    out
+}
+
+run: fn() {
+    // 1. plistlib's count fixture, read and written byte for byte in both
+    // forms, and each form converted to the other.
+    count: hex_to_bytes("62706c6973743030d1010255636f756e741002080b110000000000000101000000000000000300000000000000000000000000000013") !! panic("hex")
+    tree: plist.parse(count) !! panic("parse: {err}")
+    print("plist.tree={json.to_string(tree) !! panic("render")}")
+    record: plist.decode<CountRecord>(count) !! panic("decode: {err[0].reason}")
+    written: plist.encode(record) !! panic("encode: {err}")
+    print("plist.count={record.count} bytes={written.len()} same={written == count}")
+    xml: plist.to_string(record) !! panic("to_string: {err}")
+    loop line in xml.replace("\t", "  ").split("\n") {
+        if line.len() > 0 { print("plist.xml {line}") }
+    }
+    from_xml: plist.encode(plist.parse(xml.bytes()) !! panic("xml: {err}")) !! panic("encode: {err}")
+    to_xml: plist.to_string(tree) !! panic("to_string: {err}")
+    print("plist.xml_to_binary={from_xml == count} binary_to_xml={to_xml == xml}")
+
+    // 2. Data, dates and UIDs keep their exact values on the typed binary
+    // path. Untyped, a UID has no Dyn category; XML has no UID, and an XML
+    // date holds whole seconds.
+    archive: Archive{
+        name: "jét",
+        raw: [U8]{0, 255},
+        when: time.zoned(time.from_unix_nanoseconds(1710510330500000000), time.utc()),
+        uid: plist.PlistUID{value: U64{18446744073709551615}},
+    }
+    bytes: plist.encode(archive) !! panic("archive: {err}")
+    again: plist.decode<Archive>(bytes) !! panic("archive: {err[0].reason}")
+    print("plist.archive name={again.name} raw={bytes_to_hex(again.raw)} when={again.when.to_datetime().format_rfc3339()} uid={again.uid.value}")
+    rewritten: plist.encode(again) !! panic("again: {err}")
+    print("plist.archive_round_trip={rewritten == bytes}")
+    if plist.parse(bytes) == {
+        .Ok(_) -> panic("a UID was read as Dyn")
+        .Err(err) -> print(failure_line("plist.untyped", err))
+    }
+    if plist.to_string(archive) == {
+        .Ok(_) -> panic("a fractional date was written as XML")
+        .Err(err) -> print(failure_line("plist.xml_date", err))
+    }
+    if plist.to_string(archive.uid) == {
+        .Ok(_) -> panic("a UID was written as XML")
+        .Err(err) -> print(failure_line("plist.xml_uid", err))
+    }
+
+    // 3. Integers span -2^63 to 2^64 - 1 and UIDs 64 bits; past that is
+    // Unsupported, never wrapped.
+    loop value in [Int]{-9223372036854775808, 18446744073709551615} {
+        int_bytes: plist.encode(value) !! panic("int: {err}")
+        back: plist.decode<Int>(int_bytes) !! panic("int: {err[0].reason}")
+        print("plist.int {back} object={bytes_to_hex(int_bytes.slice(8, int_bytes.len() - 33))}")
+    }
+    if plist.encode(18446744073709551616) == {
+        .Ok(_) -> panic("an integer past 2^64 - 1 was written")
+        .Err(err) -> print(failure_line("plist.int_range", err))
+    }
+    wide_uid: hex_to_bytes("62706c697374303088010101010101010101080000000000000101000000000000000100000000000000000000000000000012") !! panic("hex")
+    if plist.parse(wide_uid) == {
+        .Ok(_) -> panic("a 9-byte UID was read")
+        .Err(err) -> print(failure_line("plist.uid_range", err))
+    }
+
+    // 4. The trailer, every offset and reference, and cycles are checked
+    // before anything is kept.
+    malformed: [[U8]]{
+        changed(count, 53, 4),
+        changed(count, 19, 0x40),
+        changed(count, 10, 5),
+        changed(count, 10, 0),
+        changed(count, 9, 2),
+        count.slice(0, 39),
+    }
+    loop input in malformed {
+        if plist.parse(input) == {
+            .Ok(_) -> panic("a malformed binary property list was read")
+            .Err(err) -> print(failure_line("plist.binary", err))
+        }
+    }
+
+    // 5. Hostile XML: no DTD subset, no entity but XML's five, no element
+    // or processing instruction a property list does not have.
+    hostile: [String]{
+        "<!DOCTYPE plist [<!ENTITY a \"aaaaaaaaaa\">]><plist><string>&a;</string></plist>",
+        "<plist><string>&a;</string></plist>",
+        "<plist><dict><key>k</key><script/></dict></plist>",
+        "<plist><?php x?><true/></plist>",
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?><plist><true/></plist>",
+    }
+    loop text in hostile {
+        if plist.parse_string(text) == {
+            .Ok(_) -> panic("hostile XML was read")
+            .Err(err) -> print(failure_line("plist.xml", err))
+        }
+    }
+
+    // 6. Limits bound the input and shared-reference expansion: here one
+    // 100-byte data object is referenced four times.
+    ^small: EncodingLimits.safe()
+    small.max_total_bytes = Val(10)
+    if plist.parse(count, small) == {
+        .Ok(_) -> panic("oversized input was read")
+        .Err(err) -> print(failure_line("plist.limit", err))
+    }
+    ^shared: hex_to_bytes("62706c6973743030a20101a202024f1064") !! panic("hex")
+    loop _ in 0..<100 { shared.push(U8{120}) }
+    trailer: hex_to_bytes("080b0e0000000000000101000000000000000300000000000000000000000000000075") !! panic("hex")
+    loop b in trailer { shared.push(b) }
+    nested: plist.decode<[[[U8]]]>(shared) !! panic("shared: {err[0].reason}")
+    print("plist.shared={nested.len()}x{nested[0].len()} of {nested[1][1].len()} bytes")
+    ^unshared: EncodingLimits.safe()
+    unshared.max_expansion_bytes = 150
+    if plist.parse(shared, unshared) == {
+        .Ok(_) -> panic("expansion past the limit was read")
+        .Err(err) -> print(failure_line("plist.expansion", err))
+    }
+}

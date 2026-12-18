@@ -3,14 +3,15 @@
 // sqlite3ColumnDefault is Expr's; the constraint checks and record writes
 // are Insert's, the index entry deletes Delete's.
 //
-// This build of the engine has no triggers, foreign-key enforcement,
-// upsert, RETURNING or writable virtual tables, and no
-// SQLITE_ENABLE_UPDATE_DELETE_LIMIT or SQLITE_ENABLE_PREUPDATE_HOOK: the
-// trigger list is always empty and hasFK 0; a view or virtual table is
-// read-only, so the MaterializeView and updateVirtualTable paths are not
-// needed; an ON CONFLICT clause is rejected by INSERT before it gets here.
+// This build of the engine has no upsert, RETURNING or writable virtual
+// tables, and no SQLITE_ENABLE_UPDATE_DELETE_LIMIT or
+// SQLITE_ENABLE_PREUPDATE_HOOK: the updateVirtualTable path is not needed,
+// and an ON CONFLICT clause is rejected by INSERT before it gets here. An
+// UPDATE of a view runs only its INSTEAD OF triggers, over the rows
+// MaterializeView (or updateFromSelect) puts in an ephemeral table.
 // UPDATE ... ORDER BY and LIMIT are rejected by the parser; their
-// arguments are only deleted. VdbeComment and VdbeCoverage code nothing.
+// arguments are only deleted.
+// VdbeComment and VdbeCoverage code nothing.
 use {
     ast: __core_db_ast
     tk: __core_db_tokenize
@@ -56,8 +57,8 @@ expr_row_column: fn(a: ^ast.AST, i_col: Int) -> Int {
 // updateFromSelect: for UPDATE ... FROM, run
 //   SELECT <key columns>, changes FROM src WHERE where_expr
 // into ephemeral table i_eph: the rowid as its key for a rowid table, the
-// PRIMARY KEY (pk) columns as an index key for a WITHOUT ROWID table.
-// changes, src and where_expr are copied, not consumed.
+// PRIMARY KEY (pk) columns as an index key for a WITHOUT ROWID table, every
+// column of a view. changes, src and where_expr are copied, not consumed.
 update_from_select: fn(p: ^cg.Parse, a: ^ast.AST, i_eph: Int, pk: Int, changes: Int, src: Int, where_expr: Int) -[DB]> {
     t: a.items[ast.src_item(a, src, 0)].tab
     new_src: ast.src_list_dup(^a, src, 0)
@@ -70,17 +71,26 @@ update_from_select: fn(p: ^cg.Parse, a: ^ast.AST, i_eph: Int, pk: Int, changes: 
         a.items[si].tab = -1
     }
     ^list: -1
-    ^e_dest: cg.SRT_UPFROM
-    if pk >= 0 {
-        loop i in 0..<p.db.indexes[pk].n_key_col {
-            e: expr_row_column(^a, p.db.indexes[pk].ai_column[i])
-            list = ast.expr_list_append(^a, list, e)
+    ^e_dest: if ex.is_virtual(p.db, t) { cg.SRT_TABLE } else { cg.SRT_UPFROM }
+    if {
+        pk >= 0 -> {
+            loop i in 0..<p.db.indexes[pk].n_key_col {
+                e: expr_row_column(^a, p.db.indexes[pk].ai_column[i])
+                list = ast.expr_list_append(^a, list, e)
+            }
         }
-    } else {
-        e: ast.pexpr(^a, tk.TK_ROW, -1, -1)
-        list = ast.expr_list_append(^a, -1, e)
+        p.db.tables[t].tab_type == conn.TABTYP_VIEW -> {
+            loop i in 0..<p.db.tables[t].cols.len() {
+                e: expr_row_column(^a, i)
+                list = ast.expr_list_append(^a, list, e)
+            }
+            e_dest = cg.SRT_TABLE
+        }
+        else -> {
+            e: ast.pexpr(^a, tk.TK_ROW, -1, -1)
+            list = ast.expr_list_append(^a, -1, e)
+        }
     }
-    if ex.is_virtual(p.db, t) { e_dest = cg.SRT_TABLE }
     loop i in 0..<ast.list_len(a, changes) {
         ce: ast.list_expr(a, changes, i)
         e: ast.expr_dup(^a, ce, 0)
@@ -103,6 +113,7 @@ no_where_info: fn() -> we.WhereInfo? { None }
 // UPDATE, -1 for none) is not supported in this build. The statement owns
 // and deletes its arguments, upsert apart.
 update: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, changes: Int, where_expr: Int, on_error: Int, order_by: Int, limit: Int, upsert: Int) -[DB]> {
+    saved_auth: p.f.auth_context
     if cg.n_err(a) == 0 {
         if upsert >= 0 {
             ast.error(^a, "ON CONFLICT DO UPDATE (upsert) is not supported in this build")
@@ -113,6 +124,7 @@ update: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, changes: Int, where_expr: Int, o
             rs.nc_release(^p, mark)
         }
     }
+    cg.auth_context_pop(^p, saved_auth)
     ast.src_list_delete(^a, src)
     ast.expr_list_delete(^a, changes)
     ast.expr_delete(^a, where_expr)
@@ -128,6 +140,10 @@ update_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, changes: Int, where_expr: I
         return
     }
     i_db: conn.schema_to_index(p.db, p.db.tables[t].schema)
+    trig: dl.triggers_exist(^p, a, t, op: tk.TK_UPDATE, changes: changes)
+    trigger: trig.list
+    tmask: trig.mask
+    is_view: p.db.tables[t].tab_type == conn.TABTYP_VIEW
 
     // With a FROM clause the SET expressions are resolved by the SELECT
     // that updateFromSelect runs.
@@ -137,7 +153,7 @@ update_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, changes: Int, where_expr: I
     if g.view_get_column_names(^p, ^a, t) != 0 {
         return
     }
-    if dl.is_read_only(p, ^a, t) {
+    if dl.is_read_only(p, ^a, t, trigger) {
         return
     }
 
@@ -246,6 +262,9 @@ update_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, changes: Int, where_expr: I
     // The SET expressions are not used inside the WHERE loop.
     a.items[si0].col_used = if ex.is_virtual(p.db, t) { rs.ALLBITS } else { 0 }
 
+    // Foreign key work: 2 when the row must be deleted and re-inserted.
+    has_fk: dl.fk_required(p.db, t, changes: Val(a_xref.copy()), chng_rowid: chng_key)
+
     // A register range for each index whose entry may change (0 for the
     // others), then the table record's.
     ^b_replace: on_error == ast.OE_REPLACE
@@ -254,7 +273,7 @@ update_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, changes: Int, where_expr: I
     ix = p.db.tables[t].index
     loop ix >= 0 {
         ^reg: 0
-        if chng_key || ix == pk || index_where_clause_might_change(p.db, ^a, ix, a_xref, chng_rowid) {
+        if chng_key || has_fk > 1 || ix == pk || index_where_clause_might_change(p.db, ^a, ix, a_xref, chng_rowid) {
             p.f.n_mem += 1
             reg = p.f.n_mem
             p.f.n_mem += p.db.indexes[ix].n_column
@@ -284,26 +303,32 @@ update_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, changes: Int, where_expr: I
     }
 
     if a.ctx.nested == 0 { cg.v_count_changes(^p) }
-    cg.begin_write_operation(^p, ^a, false, i_db)
+    cg.begin_write_operation(^p, ^a, trigger >= 0 || has_fk != 0, i_db)
 
     // The registers: the RowSet of the two-pass update shares the table
     // record's until that is reallocated; the old and new rowids; the old
-    // row when the PRIMARY KEY changes; the new row.
+    // row when the PRIMARY KEY changes or a trigger may read OLD; the new
+    // row.
     reg_row_set: a_reg_idx[n_all_idx]
     p.f.n_mem += 1
     reg_old_rowid: p.f.n_mem
     ^reg_new_rowid: reg_old_rowid
     ^reg_old: 0
-    if chng_pk {
+    if chng_pk || trigger >= 0 || has_fk != 0 {
         reg_old = p.f.n_mem + 1
         p.f.n_mem += n_col
     }
-    if chng_key {
+    if chng_key || trigger >= 0 || has_fk != 0 {
         p.f.n_mem += 1
         reg_new_rowid = p.f.n_mem
     }
     reg_new: p.f.n_mem + 1
     p.f.n_mem += n_col
+
+    // A view's rows are read under its own name's authorization, from an
+    // ephemeral table that holds them.
+    if is_view { _: cg.auth_context_push(^p, Val(p.db.tables[t].name.copy())) }
+    if n_change_from == 0 && is_view { dl.materialize_view(^p, ^a, t, where_expr: where_expr, cur: i_data_cur) }
 
     // Resolve the WHERE clause.
     if n_change_from == 0 && rs.resolve_expr_names(^p, ^a, nc, where_expr) != 0 {
@@ -341,7 +366,7 @@ update_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, changes: Int, where_expr: I
         p.f.n_mem += n_change_from
         p.f.n_mem += 1
         reg_key = p.f.n_mem
-        n_eph_col: n_pk + n_change_from
+        n_eph_col: n_pk + n_change_from + (if is_view { n_col } else { 0 })
         i_eph = p.f.n_tab
         p.f.n_tab += 1
         if pk >= 0 { _: cg.op3(^p, opc.OP_NULL, 0, i_pk, i_pk + n_pk - 1) }
@@ -354,7 +379,10 @@ update_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, changes: Int, where_expr: I
                 cg.v_append_p4(^p, conn.P4.KeyInfo(k))
             }
         }
-        if n_change_from > 0 { update_from_select(^p, ^a, i_eph, pk, changes, src, where_expr) }
+        if n_change_from > 0 {
+            update_from_select(^p, ^a, i_eph, pk, changes, src, where_expr)
+            if is_view { i_data_cur = i_eph }
+        }
     }
 
     // Find the rows to change: one pass changes them inside the WHERE loop,
@@ -368,17 +396,17 @@ update_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, changes: Int, where_expr: I
         n_key = n_pk
         reg_key = i_pk
     } else {
-        // No multi-row one pass for a nested UPDATE, a changing key, a
-        // possible REPLACE or a WHERE subquery.
+        // No multi-row one pass for a nested UPDATE, triggers, foreign
+        // keys, a changing key, a possible REPLACE or a WHERE subquery.
         ^wcf: cg.WHERE_ONEPASS_DESIRED
-        if a.ctx.nested == 0 && !chng_key && !b_replace && (where_expr < 0 || !ast.has(a, where_expr, ast.EP_SUBQUERY)) {
+        if a.ctx.nested == 0 && trigger < 0 && has_fk == 0 && !chng_key && !b_replace && (where_expr < 0 || !ast.has(a, where_expr, ast.EP_SUBQUERY)) {
             wcf |= cg.WHERE_ONEPASS_MULTIROW
         }
         wr = wh.where_begin(^p, ^a, src, where_expr, -1, -1, -1, wcf, i_idx_cur)
         if wr == .Val(w0) {
             one: wh.where_ok_one_pass(w0)
             e_one_pass = one.e
-            ai_cur = one.cur
+            ai_cur = one.cur.copy()
             b_finish_seek = wh.where_uses_deferred_seek(w0)
         } else {
             return
@@ -429,18 +457,20 @@ update_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, changes: Int, where_expr: I
     }
 
     // Open every index that needs updating, but not the cursors the one
-    // pass already has open.
-    if e_one_pass != we.ONEPASS_OFF {
-        if ai_cur[0] >= 0 { to_open[ai_cur[0] - i_base_cur] = false }
-        if ai_cur[1] >= 0 { to_open[ai_cur[1] - i_base_cur] = false }
+    // pass already has open; a view has nothing to open.
+    if !is_view {
+        if e_one_pass != we.ONEPASS_OFF {
+            if ai_cur[0] >= 0 { to_open[ai_cur[0] - i_base_cur] = false }
+            if ai_cur[1] >= 0 { to_open[ai_cur[1] - i_base_cur] = false }
+        }
+        ^addr_once: 0
+        n_scan_idx: if ai_cur[1] >= 0 { 1 } else { 0 }
+        if e_one_pass == we.ONEPASS_MULTI && n_idx - n_scan_idx > 0 {
+            addr_once = cg.op0(^p, opc.OP_ONCE)
+        }
+        _: dl.open_table_and_indices(^p, ^a, t, opc.OP_OPEN_WRITE, 0, i_base_cur, Val(to_open))
+        if addr_once != 0 { cg.v_jump_here_or_pop_inst(^p, addr_once) }
     }
-    ^addr_once: 0
-    n_scan_idx: if ai_cur[1] >= 0 { 1 } else { 0 }
-    if e_one_pass == we.ONEPASS_MULTI && n_idx - n_scan_idx > 0 {
-        addr_once = cg.op0(^p, opc.OP_ONCE)
-    }
-    _: dl.open_table_and_indices(^p, ^a, t, opc.OP_OPEN_WRITE, 0, i_base_cur, Val(to_open))
-    if addr_once != 0 { cg.v_jump_here_or_pop_inst(^p, addr_once) }
 
     // The top of the update loop.
     ^addr_top: 0
@@ -456,12 +486,14 @@ update_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, changes: Int, where_expr: I
         _: cg.op2(^p, opc.OP_REWIND, i_eph, label_break)
         addr_top = cg.v_current_addr(p)
         if n_change_from > 0 {
-            if pk >= 0 {
-                loop i in 0..<n_pk { _: cg.op3(^p, opc.OP_COLUMN, i_eph, i, i_pk + i) }
-                _: cg.op4_int(^p, opc.OP_NOT_FOUND, i_data_cur, label_continue, i_pk, n_pk)
-            } else {
-                _: cg.op2(^p, opc.OP_ROWID, i_eph, reg_old_rowid)
-                _: cg.op3(^p, opc.OP_NOT_EXISTS, i_data_cur, label_continue, reg_old_rowid)
+            if !is_view {
+                if pk >= 0 {
+                    loop i in 0..<n_pk { _: cg.op3(^p, opc.OP_COLUMN, i_eph, i, i_pk + i) }
+                    _: cg.op4_int(^p, opc.OP_NOT_FOUND, i_data_cur, label_continue, i_pk, n_pk)
+                } else {
+                    _: cg.op2(^p, opc.OP_ROWID, i_eph, reg_old_rowid)
+                    _: cg.op3(^p, opc.OP_NOT_EXISTS, i_data_cur, label_continue, reg_old_rowid)
+                }
             }
         } else {
             _: cg.op2(^p, opc.OP_ROW_DATA, i_eph, reg_key)
@@ -482,11 +514,14 @@ update_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, changes: Int, where_expr: I
         _: cg.op1(^p, opc.OP_MUST_BE_INT, reg_new_rowid)
     }
 
-    // The old row's PRIMARY KEY columns, when it changes.
-    if chng_pk {
+    // The old row: its PRIMARY KEY columns when it changes, and the
+    // columns the triggers read as OLD and the foreign key checks need.
+    if chng_pk || has_fk != 0 || trigger >= 0 {
+        fk_mask: if has_fk != 0 { dl.fk_oldmask(^p, ^a, t) } else { 0 }
+        oldmask: fk_mask | dl.trigger_colmask(^p, ^a, trigger, changes: changes, is_new: 0, tr_tm: ast.TRIGGER_BEFORE | ast.TRIGGER_AFTER, t: t, orconf: on_error)
         loop i in 0..<n_col {
             k: cat.table_column_to_storage(p.db, t, i) + reg_old
-            if p.db.tables[t].cols[i].col_flags & conn.COLFLAG_PRIMKEY != 0 {
+            if oldmask == 4294967295 || (i < 32 && oldmask & rs.mask32(i) != 0) || p.db.tables[t].cols[i].col_flags & conn.COLFLAG_PRIMKEY != 0 {
                 ex.expr_code_get_column_of_table(^p, ^a, t, i_data_cur, i, k)
             } else { _: cg.op2(^p, opc.OP_NULL, 0, k) }
         }
@@ -494,7 +529,8 @@ update_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, changes: Int, where_expr: I
     }
 
     // The new row, from reg_new in storage order: the SET values and the
-    // unchanged columns.
+    // unchanged columns, NULL for those no BEFORE trigger reads as NEW.
+    newmask: dl.trigger_colmask(^p, ^a, trigger, changes: changes, is_new: 1, tr_tm: ast.TRIGGER_BEFORE, t: t, orconf: on_error)
     ^k: reg_new
     loop i in 0..<n_col {
         reg: k
@@ -504,14 +540,19 @@ update_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, changes: Int, where_expr: I
             if cf & conn.COLFLAG_VIRTUAL != 0 { k -= 1 }
         } else {
             j: a_xref[i]
-            if j >= 0 {
-                if n_change_from > 0 { _: cg.op3(^p, opc.OP_COLUMN, i_eph, n_pk + j, reg) } else {
-                    ve: ast.list_expr(a, changes, j)
-                    ex.expr_code(^p, ^a, ve, reg)
+            if {
+                j >= 0 -> {
+                    off: if is_view { n_col } else { n_pk }
+                    if n_change_from > 0 { _: cg.op3(^p, opc.OP_COLUMN, i_eph, off + j, reg) } else {
+                        ve: ast.list_expr(a, changes, j)
+                        ex.expr_code(^p, ^a, ve, reg)
+                    }
                 }
-            } else {
-                ex.expr_code_get_column_of_table(^p, ^a, t, i_data_cur, i, reg)
-                b_finish_seek = false
+                tmask & ast.TRIGGER_BEFORE == 0 || i > 31 || newmask & rs.mask32(i) != 0 -> {
+                    ex.expr_code_get_column_of_table(^p, ^a, t, i_data_cur, i, reg)
+                    b_finish_seek = false
+                }
+                else -> { _: cg.op2(^p, opc.OP_NULL, 0, reg) }
             }
         }
     }
@@ -519,24 +560,64 @@ update_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, changes: Int, where_expr: I
         ins.compute_generated_columns(^p, ^a, reg_new, t)
     }
 
-    // Check the constraints. A REPLACE or a changed key may have moved
-    // the data cursor: seek it again.
-    b_replace = ins.generate_constraint_checks(^p, ^a, t, a_reg_idx, i_data_cur, i_idx_cur, reg_new_rowid, reg_old_rowid, chng_key, on_error, label_continue, Val(a_xref))
-    if b_replace || chng_key {
-        if pk >= 0 { _: cg.op4_int(^p, opc.OP_NOT_FOUND, i_data_cur, label_continue, reg_key, n_key) } else {
-            _: cg.op3(^p, opc.OP_NOT_EXISTS, i_data_cur, label_continue, reg_old_rowid)
+    // The BEFORE and INSTEAD OF triggers. A BEFORE trigger may have deleted
+    // or changed the row: seek it again and reload the columns not SET.
+    if tmask & ast.TRIGGER_BEFORE != 0 {
+        ins.table_affinity(^p, t, reg_new)
+        dl.code_row_trigger(^p, ^a, trigger, op: tk.TK_UPDATE, changes: changes, tr_tm: ast.TRIGGER_BEFORE, t: t, reg: reg_old_rowid, orconf: on_error, ignore_jump: label_continue)
+        if !is_view {
+            if pk >= 0 { _: cg.op4_int(^p, opc.OP_NOT_FOUND, i_data_cur, label_continue, reg_key, n_key) } else {
+                _: cg.op3(^p, opc.OP_NOT_EXISTS, i_data_cur, label_continue, reg_old_rowid)
+            }
+            ^k2: reg_new
+            loop i in 0..<n_col {
+                reg: k2
+                k2 += 1
+                cf: p.db.tables[t].cols[i].col_flags
+                if cf & conn.COLFLAG_VIRTUAL != 0 { k2 -= 1 }
+                if cf & conn.COLFLAG_GENERATED == 0 && a_xref[i] < 0 && i != p.db.tables[t].ipkey {
+                    ex.expr_code_get_column_of_table(^p, ^a, t, i_data_cur, i, reg)
+                }
+            }
+            if p.db.tables[t].tab_flags & ast.TF_HAS_GENERATED != 0 {
+                ins.compute_generated_columns(^p, ^a, reg_new, t)
+            }
         }
     }
 
-    // Delete the old index entries, and the old record when the key
-    // changes, then write the new ones.
-    dl.generate_row_index_delete(^p, ^a, t, i_data_cur, i_idx_cur, Val(a_reg_idx.copy()), -1)
-    if b_finish_seek { _: cg.op1(^p, opc.OP_FINISH_SEEK, i_data_cur) }
-    if chng_key { _: cg.op2(^p, opc.OP_DELETE, i_data_cur, 0) }
-    update_flags: conn.OPFLAG_ISUPDATE | (if e_one_pass == we.ONEPASS_MULTI { conn.OPFLAG_SAVEPOSITION } else { 0 })
-    ins.complete_insertion(^p, a, t, i_data_cur, i_idx_cur, reg_new_rowid, a_reg_idx, update_flags, false, false)
+    // A view's row is not written.
+    if !is_view {
+        // Check the constraints. A REPLACE or a changed key may have moved
+        // the data cursor: seek it again.
+        b_replace = ins.generate_constraint_checks(^p, ^a, t, a_reg_idx, i_data_cur, i_idx_cur, reg_new_rowid, reg_old_rowid, chng_key, on_error, label_continue, Val(a_xref))
+        if b_replace || chng_key {
+            if pk >= 0 { _: cg.op4_int(^p, opc.OP_NOT_FOUND, i_data_cur, label_continue, reg_key, n_key) } else {
+                _: cg.op3(^p, opc.OP_NOT_EXISTS, i_data_cur, label_continue, reg_old_rowid)
+            }
+        }
+
+        // The foreign key checks of the old row.
+        if has_fk != 0 { dl.fk_check(^p, ^a, t, reg_old: reg_old_rowid, reg_new: 0, changes: Val(a_xref.copy()), chng_rowid: chng_key) }
+
+        // Delete the old index entries, and the old record when the key
+        // changes or foreign keys need it gone, then write the new ones.
+        dl.generate_row_index_delete(^p, ^a, t, i_data_cur, i_idx_cur, Val(a_reg_idx.copy()), -1)
+        if b_finish_seek { _: cg.op1(^p, opc.OP_FINISH_SEEK, i_data_cur) }
+        if has_fk > 1 || chng_key { _: cg.op2(^p, opc.OP_DELETE, i_data_cur, 0) }
+        if has_fk != 0 { dl.fk_check(^p, ^a, t, reg_old: 0, reg_new: reg_new_rowid, changes: Val(a_xref.copy()), chng_rowid: chng_key) }
+        update_flags: conn.OPFLAG_ISUPDATE | (if e_one_pass == we.ONEPASS_MULTI { conn.OPFLAG_SAVEPOSITION } else { 0 })
+        ins.complete_insertion(^p, a, t, i_data_cur, i_idx_cur, reg_new_rowid, a_reg_idx, update_flags, false, false)
+
+        // The ON UPDATE actions of the foreign keys that refer to the row.
+        if has_fk != 0 { dl.fk_actions(^p, ^a, t, changes: changes, reg_old: reg_old_rowid, chng: Val(a_xref.copy()), chng_rowid: chng_key) }
+    }
 
     if reg_row_count != 0 { _: cg.op2(^p, opc.OP_ADD_IMM, reg_row_count, 1) }
+
+    // The AFTER triggers.
+    if trigger >= 0 {
+        dl.code_row_trigger(^p, ^a, trigger, op: tk.TK_UPDATE, changes: changes, tr_tm: ast.TRIGGER_AFTER, t: t, reg: reg_old_rowid, orconf: on_error, ignore_jump: label_continue)
+    }
 
     // The next row to change.
     if e_one_pass == we.ONEPASS_MULTI {

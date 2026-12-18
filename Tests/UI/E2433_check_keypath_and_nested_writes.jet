@@ -1,0 +1,54 @@
+// `#Check` write-path invariants must hold across direct nested field writes,
+// literal KeyPath index writes (`s[.end] = ...`), dynamic KeyPath index writes
+// (`s[kp] = ...`), `KeyPath.set` / `KeyPath.modify` (including generic
+// forwarding and wrapper structs), while read-only `KeyPath` construction and
+// reads remain accepted.
+#Check(.end > .start, "ends after it starts")
+Stay: struct {
+    start: Int,
+    end: Int,
+}
+
+Wrapper: struct {
+    stay: Stay,
+}
+
+ShipAddress: struct {
+    country: String,
+}
+
+#Check(.ship_to.country == "US", "US destination required", at: .ship_to.country)
+ShipOrder: struct {
+    ship_to: ShipAddress,
+}
+
+forward_set: fn<T>(kp: KeyPath<T, Int>, root: ^T, value: Int) {
+    kp.set(^root, value)
+}
+
+mutate_order: fn(order: ^ShipOrder) {
+    okp: KeyPath<ShipOrder, String>{.ship_to.country}
+    print("{okp.name()}:{okp.get(order)}")
+    order.ship_to.country = "CA"
+    order[.ship_to.country] = "CA"
+    okp.set(^order, "CA")
+    order[okp] = "CA"
+}
+
+run: fn() {
+    ^stay: Stay{start: 1, end: 5}
+    kp: KeyPath<Stay, Int>{.end}
+    print("{kp.name()}:{kp.get(stay)}:{stay[kp]}")
+
+    kp.set(^stay, -77)
+    kp.modify(^stay, fn(v: ^Int) Never! { v = -77 })
+    stay[kp] = -77
+    stay[kp] += -77
+    stay[.end] = -77
+    forward_set(kp, ^stay, -77)
+
+    ^wrap: Wrapper{stay: Stay{start: 1, end: 5}}
+    wkp: KeyPath<Wrapper, Int>{.stay.end}
+    wkp.set(^wrap, -77)
+    wrap[wkp] = -77
+}

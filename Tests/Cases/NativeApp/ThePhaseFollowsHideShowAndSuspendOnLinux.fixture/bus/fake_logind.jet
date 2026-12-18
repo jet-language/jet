@@ -31,8 +31,8 @@ run: fn() -[FS, Net, Time]> {
     loop idle < 6000 {
         if !slept && rules.len() > 0 && files.exists("sleep.go") {
             slept = true
-            net.unix_write_all_bytes(^stream, prepare_for_sleep(sent + 1, true)) !! panic("write to the app: {err}")
-            net.unix_write_all_bytes(^stream, prepare_for_sleep(sent + 2, false)) !! panic("write to the app: {err}")
+            stream.write_bytes(prepare_for_sleep(sent + 1, true)) !! panic("write to the app: {err}")
+            stream.write_bytes(prepare_for_sleep(sent + 2, false)) !! panic("write to the app: {err}")
             sent += 2
         }
         ready: net.unix_wait(^stream, 10000000) !! break
@@ -49,7 +49,7 @@ run: fn() -[FS, Net, Time]> {
             // BEGIN and the calls.
             line_end: crlf_at(said, 0)
             if line_end < 0 { skip }
-            net.unix_write_all_bytes(^stream, "OK 0123456789abcdef0123456789abcdef\r\n".bytes()) !! panic("answer AUTH: {err}")
+            stream.write_bytes("OK 0123456789abcdef0123456789abcdef\r\n".bytes()) !! panic("answer AUTH: {err}")
             said = said[line_end..<said.len()].copy()
             authenticated = true
         }
@@ -67,15 +67,18 @@ run: fn() -[FS, Net, Time]> {
             members.push(member.copy())
             ^body: [U8]{}
             ^signature: ""
-            if member == "Hello" {
-                put_text(^body, APP)
-                signature = "s"
+            if member == {
+                "Hello" -> {
+                    put_text(^body, APP)
+                    signature = "s"
+                }
+                "AddMatch" -> {
+                    asked: body_of(m)
+                    rules.push(String.from_bytes_lossy(asked[4..<(4 + word(asked, 0))].copy()))
+                }
+                else -> {}
             }
-            if member == "AddMatch" {
-                asked: body_of(m)
-                rules.push(String.from_bytes_lossy(asked[4..<(4 + word(asked, 0))].copy()))
-            }
-            net.unix_write_all_bytes(^stream, reply(sent, word(m, 8), signature, body)) !! panic("answer the app: {err}")
+            stream.write_bytes(reply(sent, word(m, 8), signature, body)) !! panic("answer the app: {err}")
         }
     }
     files.write("heard.txt", "{members.join(" ")}\n{rules.join("\n")}\n") !! panic("write heard.txt: {err}")

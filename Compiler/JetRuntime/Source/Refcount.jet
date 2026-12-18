@@ -85,28 +85,25 @@ rc_mark_zero: fn(count: I64) {
     }
 }
 
-// Heap blocks allocated with align >= 8 carry their count in the allocator's
-// block header, 24 bytes before the payload (Alloc.jet alloc_count_init), so
-// List-family buffers and Option/Result/enum boxes share through these three
-// entries whatever allocated them. `block` is the payload address an owner
-// holds; callers never pass a static (frozen) buffer: lowering tests cap == 0
-// for lists, and static boxes carry an immortal (negative) word there.
-#Export(c) jet_rt_block_retain: fn(block: I64) { jet_rt_rc_retain(wrapping(block - I64{24})) }
+// Ordinary heap blocks carry a 16-byte allocator header ([slab][block-start]
+// or [mapping][bytes]) with no reference-count word: every heap, user-allocator,
+// arena, or checked block stores a non-zero word at block - 8, while static
+// read-only boxes (BuildStatic.jet) store zero in their 16-byte header.
+// Ordinary values are uniquely owned (no copy-on-write sharing), so retain is
+// a no-op, unique tests whether the block is heap-owned (non-static), and
+// release authorizes dropping and freeing a heap-owned block while the process
+// is not ending.
+#Export(c) jet_rt_block_retain: fn(_block: I64) {}
 
 #Export(c) jet_rt_block_release: fn(block: I64) -> Bool {
-    jet_rt_rc_release(wrapping(block - I64{24}))
+    if (main_process_ending != I64{0}) { return false }
+    rc_load(wrapping(block - I64{8})) != I64{0}
 }
 
 #Export(c) jet_rt_block_unique: fn(block: I64) -> Bool {
-    jet_rt_rc_unique(wrapping(block - I64{24}))
+    rc_load(wrapping(block - I64{8})) != I64{0}
 }
 
-#Export(c) jet_rt_block_mark_zero: fn(block: I64) { rc_mark_zero(wrapping(block - I64{24})) }
+#Export(c) jet_rt_block_mark_zero: fn(_block: I64) {}
 
-// `replica` is a fresh block the caller owns holding bytes of `block`: a copy
-// of a block marked zero-at-free carries the mark too.
-#Export(c) jet_rt_block_inherit_zero: fn(block: I64, replica: I64) {
-    if (rc_load(wrapping(block - I64{24})) & RC_ZERO_MARK != I64{0}) {
-        rc_mark_zero(wrapping(replica - I64{24}))
-    }
-}
+#Export(c) jet_rt_block_inherit_zero: fn(_block: I64, _replica: I64) {}

@@ -1,44 +1,28 @@
 // Claims for the shared terminal policy (jet_foundation::Terminal tests) and
 // the Jetpack Theme (jetpack::Output tests).
 use {
-    jetpack_foundation.[
-        ByteProgress,
-        ColorChoice,
-        DiagnosticCollector,
-        PlanMark,
-        TERMINAL_INT_MAX,
-        TerminalPalette,
-        TerminalRegion,
-        Theme,
-        terminal_ansi_visible_width,
-        terminal_esc,
-        terminal_fit_live_line,
-        terminal_human_size,
-        terminal_live_output_enabled,
-        terminal_pad,
-        terminal_region_print,
-        terminal_region_replace,
-    ]
+    terminal: jetpack_foundation.terminal
+    files: core.files
     sys: core.sys
     term: core.term
 }
 
-terminal_test_count: fn(haystack: String, needle: String) -> Int {
+test_count: fn(haystack: String, needle: String) -> Int {
     haystack.split(needle).to_list().len() - 1
 }
 
 // Set or remove one environment variable for a color-policy case.
-terminal_test_env: fn(name: String, value: String?) {
+test_env: fn(name: String, value: String?) {
     if value == {
-        .Val(text) -> { sys.set(name, text) }
+        .Val(text) -> { sys.set(name, text) !! panic("set {name}") }
         .None -> sys.unset(name) !! panic("unset {name}")
     }
 }
 
 #Test("terminal palette roles are semantic and plain mode is byte stable") {
-    plain: TerminalPalette.new(false)
-    color: TerminalPalette.new(true)
-    esc: terminal_esc()
+    plain: terminal.Palette.new(false)
+    color: terminal.Palette.new(true)
+    esc: terminal.esc2()
     assert_eq(plain.accent("x"), "x")
     assert_eq(plain.dim("x"), "x")
     assert_eq(plain.success("x"), "x")
@@ -58,48 +42,65 @@ terminal_test_env: fn(name: String, value: String?) {
 #Test("terminal color precedence is explicit then NO_COLOR then FORCE_COLOR then the stream") {
     saved_no_color: sys.get("NO_COLOR")
     saved_force_color: sys.get("FORCE_COLOR")
-    terminal_test_env("NO_COLOR", Val(""))
-    terminal_test_env("FORCE_COLOR", None)
-    assert((ColorChoice.Always).resolve(false))
-    terminal_test_env("NO_COLOR", None)
-    terminal_test_env("FORCE_COLOR", Val("1"))
-    assert(!(ColorChoice.Never).resolve(true))
-    terminal_test_env("NO_COLOR", Val(""))
-    assert(!(ColorChoice.Auto).resolve(true))
-    terminal_test_env("NO_COLOR", None)
-    assert((ColorChoice.Auto).resolve(false))
-    terminal_test_env("FORCE_COLOR", None)
-    assert((ColorChoice.Auto).resolve(true))
-    terminal_test_env("NO_COLOR", saved_no_color)
-    terminal_test_env("FORCE_COLOR", saved_force_color)
+    test_env("NO_COLOR", Val(""))
+    test_env("FORCE_COLOR", None)
+    assert((terminal.ColorChoice.Always).resolve(false))
+    test_env("NO_COLOR", None)
+    test_env("FORCE_COLOR", Val("1"))
+    assert(!(terminal.ColorChoice.Never).resolve(true))
+    test_env("NO_COLOR", Val(""))
+    assert(!(terminal.ColorChoice.Auto).resolve(true))
+    test_env("NO_COLOR", None)
+    assert((terminal.ColorChoice.Auto).resolve(false))
+    test_env("FORCE_COLOR", None)
+    assert((terminal.ColorChoice.Auto).resolve(true))
+    test_env("NO_COLOR", saved_no_color)
+    test_env("FORCE_COLOR", saved_force_color)
 }
 
 #Test("terminal diagnostic collector keeps one card per root cause") {
-    ^collector: DiagnosticCollector.new()
+    ^collector: terminal.DiagnosticCollector.new()
     loop _ in 0..<8 {
         collector.record(false, "E1350", "signed-cache-closure", "native Nix cache closure could not be admitted", "the signed closure failed validation", "repair the cache response and retry the realization.")
     }
     collector.record(false, "E1272", "nix-bridge", "Nix realization needs a bridge", "the native Nix bridge is not available", "install the bridge and retry the realization.")
     rendered: collector.render()
-    assert_eq(terminal_test_count(rendered, "Error: Jet.NixCacheAdmissionFailed"), 1)
-    assert_eq(terminal_test_count(rendered, "Error: Jet.MissingNixOutput"), 1)
-    assert_eq(terminal_test_count(rendered, "Next:"), 1)
+    assert_eq(test_count(rendered, "Error: Jet.NixCacheAdmissionFailed"), 1)
+    assert_eq(test_count(rendered, "Error: Jet.MissingNixOutput"), 1)
+    assert_eq(test_count(rendered, "Next:"), 1)
     assert(rendered.contains("7 more objects failed with the same cause."))
 }
 
+// The collapsed card of one root cause, compared with its committed snapshot
+// read from JETPACK_TEST_REPO_ROOT (the packages suite sets it to the
+// checkout); `UPDATE_EXPECT` rewrites the snapshot first.
+#Test("terminal collapsed diagnostic card matches its snapshot") {
+    ^collector: terminal.DiagnosticCollector.new()
+    loop _ in 0..<8 {
+        collector.record(false, "E1350", "signed-cache-closure", "native Nix cache closure could not be admitted", "the same signed Nix closure failed for every requested object", "repair the signed cache response or restore network access, then retry the realization.")
+    }
+    rendered: collector.render()
+    root: sys.get("JETPACK_TEST_REPO_ROOT") ?? panic("JETPACK_TEST_REPO_ROOT must name the Jet repository whose committed snapshots the claims read")
+    snapshot: files.join(root, "Tests/Fixtures/JetpackDiagnostics/collapsed_diagnostics.stderr")
+    if sys.get("UPDATE_EXPECT") != None {
+        files.write(snapshot, rendered) !! panic("write the snapshot")
+    }
+    assert_eq(rendered, files.read(snapshot) !! panic("missing diagnostic snapshot {snapshot}"))
+}
+
 #Test("terminal plan rows keep symbols without color") {
-    theme: Theme.plain()
-    assert_eq(theme.render_plan_row(PlanMark.Add, "ripgrep", 8, "-", "14.1.0"), "+ ripgrep   - -> 14.1.0")
-    assert_eq(theme.render_plan_row(PlanMark.Remove, "old", 8, "1.0.0", "-"), "- old       1.0.0 -> -")
-    assert_eq(theme.render_plan_row(PlanMark.Change, "linux", 8, "6.9", "6.10"), "~ linux     6.9 -> 6.10")
+    theme: terminal.Theme.plain()
+    assert_eq(theme.render_plan_row(terminal.PlanMark.Add, "ripgrep", 8, "-", "14.1.0"), "+ ripgrep   - -> 14.1.0")
+    assert_eq(theme.render_plan_row(terminal.PlanMark.Remove, "old", 8, "1.0.0", "-"), "- old       1.0.0 -> -")
+    assert_eq(theme.render_plan_row(terminal.PlanMark.Change, "linux", 8, "6.9", "6.10"), "~ linux     6.9 -> 6.10")
 }
 
 #Test("terminal plan rows paint symbols when colored") {
-    theme: Theme{color: true}
-    esc: terminal_esc()
-    add: theme.render_plan_row(PlanMark.Add, "ripgrep", 8, "-", "14.1.0")
-    remove: theme.render_plan_row(PlanMark.Remove, "old", 8, "1.0.0", "-")
-    change: theme.render_plan_row(PlanMark.Change, "linux", 8, "6.9", "6.10")
+    theme: terminal.Theme{color: true}
+    esc: terminal.esc2()
+    add: theme.render_plan_row(terminal.PlanMark.Add, "ripgrep", 8, "-", "14.1.0")
+    remove: theme.render_plan_row(terminal.PlanMark.Remove, "old", 8, "1.0.0", "-")
+    change: theme.render_plan_row(terminal.PlanMark.Change, "linux", 8, "6.9", "6.10")
     assert(add.starts_with("{esc}[32m+{esc}[0m"), "add: {add}")
     assert(remove.starts_with("{esc}[31m-{esc}[0m"), "remove: {remove}")
     assert(change.starts_with("{esc}[33m~{esc}[0m"), "change: {change}")
@@ -109,154 +110,154 @@ terminal_test_env: fn(name: String, value: String?) {
 }
 
 #Test("terminal theme resolve honors the no color flag") {
-    theme: Theme.resolve_choice(ColorChoice.Never)
+    theme: terminal.Theme.resolve_choice(terminal.ColorChoice.Never)
     assert(!theme.color, "--no-color flag must force color=false")
 }
 
 #Test("terminal confirm apply yes bypasses the gate") {
-    assert(Theme.plain().confirm_apply(true))
+    assert(terminal.Theme.plain().confirm_apply(true))
 }
 
 #Test("terminal confirm apply without yes on a non tty is plan only") {
     // A piped stdin must refuse to apply and never wait for a prompt
     // (non-TTY rule); an attached terminal is not exercised.
-    if !term.stdin().is_tty() { assert(!Theme.plain().confirm_apply(false)) }
+    if !term.stdin().is_terminal() { assert(!terminal.Theme.plain().confirm_apply(false)) }
 }
 
 #Test("terminal live region is non tty when color is off") {
-    live: Theme.plain().live_region()
+    live: terminal.Theme.plain().live_region()
     assert(!live.tty)
 }
 
 #Test("terminal live controls require an interactive non ci tty") {
-    assert(terminal_live_output_enabled(true, true, false))
-    assert(!terminal_live_output_enabled(true, false, false), "non-TTY")
-    assert(!terminal_live_output_enabled(false, true, false), "NO_COLOR")
-    assert(!terminal_live_output_enabled(true, true, true), "CI")
+    assert(terminal.live_output_enabled(true, true, false))
+    assert(!terminal.live_output_enabled(true, false, false), "non-TTY")
+    assert(!terminal.live_output_enabled(false, true, false), "NO_COLOR")
+    assert(!terminal.live_output_enabled(true, true, true), "CI")
 }
 
 #Test("terminal region redraw erases exactly the rows it drew") {
-    esc: terminal_esc()
-    first: terminal_region_replace(TerminalRegion{text: "", rows: 0}, [String]{"Downloading 0/3"})
+    esc: terminal.esc2()
+    first: terminal.region_replace(terminal.Region{text: "", rows: 0}, [String]{"Downloading 0/3"})
     assert_eq(first.output, "Downloading 0/3\n")
-    second: terminal_region_replace(first.region, [String]{"Resolving 1/2", "[####  ]"})
+    second: terminal.region_replace(first.region, [String]{"Resolving 1/2", "[####  ]"})
     assert_eq(second.output, "{esc}[1F{esc}[0JResolving 1/2\n[####  ]\n")
     assert_eq(second.region.rows, 2)
-    cleared: terminal_region_replace(second.region, [String]{})
+    cleared: terminal.region_replace(second.region, [String]{})
     assert_eq(cleared.output, "{esc}[2F{esc}[0J")
     assert_eq(cleared.region.rows, 0)
 }
 
 #Test("terminal permanent text prints whole above the region") {
-    esc: terminal_esc()
-    drawn: terminal_region_replace(TerminalRegion{text: "", rows: 0}, [String]{"Downloading 2/3"}).region
+    esc: terminal.esc2()
+    drawn: terminal.region_replace(terminal.Region{text: "", rows: 0}, [String]{"Downloading 2/3"}).region
     card: "Error: Jet.X: failed\n Why: because\n Fix: retry\n"
-    write: terminal_region_print(drawn, card)
+    write: terminal.region_print(drawn, card)
     // The region is erased, the card follows whole, and the region is drawn
     // again under it.
     assert_eq(write.output, "{esc}[1F{esc}[0J{card}Downloading 2/3\n")
     assert_eq(write.region.rows, 1)
     // With no region drawn the text goes out alone, with no cursor control.
-    plain: terminal_region_print(TerminalRegion{text: "", rows: 0}, card)
+    plain: terminal.region_print(terminal.Region{text: "", rows: 0}, card)
     assert_eq(plain.output, card)
 }
 
 #Test("terminal prompt text ends the region") {
-    esc: terminal_esc()
-    drawn: terminal_region_replace(TerminalRegion{text: "", rows: 0}, [String]{"Planning 1/2"}).region
-    write: terminal_region_print(drawn, "Apply? [y/N] ")
+    esc: terminal.esc2()
+    drawn: terminal.region_replace(terminal.Region{text: "", rows: 0}, [String]{"Planning 1/2"}).region
+    write: terminal.region_print(drawn, "Apply? [y/N] ")
     // The answer is typed after the prompt, so no region is drawn under it.
     assert_eq(write.output, "{esc}[1F{esc}[0JApply? [y/N] ")
     assert_eq(write.region.rows, 0)
 }
 
 #Test("terminal live lines fit a narrow terminal with ansi intact") {
-    theme: Theme{color: true}
+    theme: terminal.Theme{color: true}
     line: theme.render_dependency_status("Resolving", 0, 99, "github", "extremely-long-package-name", "Fetching")
-    fitted: terminal_fit_live_line(line, 28)
-    rendered: "{terminal_pad()}{fitted}"
-    assert(terminal_ansi_visible_width(rendered) < 28, "rendered: {rendered}")
+    fitted: terminal.fit_live_line(line, 28)
+    rendered: "{terminal.pad2()}{fitted}"
+    assert(terminal.ansi_visible_width(rendered) < 28, "rendered: {rendered}")
     assert(fitted.contains("…"), "fitted: {fitted}")
-    assert(fitted.ends_with("{terminal_esc()}[0m"), "fitted: {fitted}")
+    assert(fitted.ends_with("{terminal.esc2()}[0m"), "fitted: {fitted}")
 }
 
 #Test("terminal progress chain has a deterministic plain fallback") {
-    assert_eq(Theme.plain().render_progress_chain("Realize", 2, 5, "ripgrep", "nixpkgs"), "▸ Realize 2/5 ripgrep -> nixpkgs")
+    assert_eq(terminal.Theme.plain().render_progress_chain("Realize", 2, 5, "ripgrep", "nixpkgs"), "▸ Realize 2/5 ripgrep -> nixpkgs")
 }
 
 #Test("terminal dependency status uses real edge direction and stable plain text") {
-    assert_eq(Theme.plain().render_dependency_status("Building", 2, 5, "nixpkgs", "ripgrep", "Resolving"), "Building completed 2/5 · current: nixpkgs -> ripgrep · Resolving")
+    assert_eq(terminal.Theme.plain().render_dependency_status("Building", 2, 5, "nixpkgs", "ripgrep", "Resolving"), "Building completed 2/5 · current: nixpkgs -> ripgrep · Resolving")
 }
 
 #Test("terminal dependency status handles a first party node without an invented parent") {
-    assert_eq(Theme.plain().render_dependency_status("Building", 0, 1, "", "local-app", "Building"), "Building completed 0/1 · current: local-app · Building")
+    assert_eq(terminal.Theme.plain().render_dependency_status("Building", 0, 1, "", "local-app", "Building"), "Building completed 0/1 · current: local-app · Building")
 }
 
 #Test("terminal byte progress grows a known total and marks unknown honestly") {
-    progress: ByteProgress.new()
+    progress: terminal.ByteProgress.new()
     assert_eq(progress.render(), "0 B / ?")
     progress.discovered_bytes(100)
     progress.transferred_bytes(40)
     assert_eq(progress.render(), "40 B / 100 B")
     progress.discovered_bytes(200)
     assert_eq(progress.render(), "40 B / 300 B")
-    progress.discovered_bytes(TERMINAL_INT_MAX)
+    progress.discovered_bytes(terminal.INT_MAX)
     progress.discovered_bytes(1)
     assert_eq(progress.facts().total, None)
     assert_eq(progress.render(), "40 B / ?")
 }
 
 #Test("terminal aggregate progress renders phase counts and truthful bytes") {
-    theme: Theme.plain()
+    theme: terminal.Theme.plain()
     assert_eq(theme.render_aggregate_progress("Admitting", 2, 3, 31, 48, Val(340000000), Val(1200000000)), "Admitting    31/48 objects  340 MB / 1.2 GB")
     assert(theme.render_aggregate_progress("Resolving", 0, 2, 0, 0, Val(0), None).ends_with("0 B / ?"))
 }
 
 #Test("terminal ready row has no state column") {
-    theme: Theme.plain()
+    theme: terminal.Theme.plain()
     assert_eq(theme.render_ready_row("ripgrep", 8, "14.1.0"), "✓ ripgrep   14.1.0")
     assert_eq(theme.render_ready_row("fd", 8, "9.0.0"), "✓ fd        9.0.0")
 }
 
 #Test("terminal ready row with an unknown version is a dash") {
-    assert_eq(Theme.plain().render_ready_row("mystery", 8, ""), "✓ mystery   —")
+    assert_eq(terminal.Theme.plain().render_ready_row("mystery", 8, ""), "✓ mystery   —")
 }
 
 #Test("terminal ready summary pluralizes") {
-    theme: Theme.plain()
+    theme: terminal.Theme.plain()
     assert_eq(theme.render_ready_summary(1), "1 Package Ready ✓")
     assert_eq(theme.render_ready_summary(2), "2 Packages Ready ✓")
 }
 
 #Test("terminal progress bar fills proportionally") {
-    assert_eq(Theme.render_progress_bar(0, 4, 4), "░░░░")
-    assert_eq(Theme.render_progress_bar(1, 4, 4), "█░░░")
-    assert_eq(Theme.render_progress_bar(2, 4, 4), "██░░")
-    assert_eq(Theme.render_progress_bar(4, 4, 4), "████")
+    assert_eq(terminal.Theme.render_progress_bar(0, 4, 4), "░░░░")
+    assert_eq(terminal.Theme.render_progress_bar(1, 4, 4), "█░░░")
+    assert_eq(terminal.Theme.render_progress_bar(2, 4, 4), "██░░")
+    assert_eq(terminal.Theme.render_progress_bar(4, 4, 4), "████")
 }
 
 #Test("terminal progress bar with a zero total is empty") {
-    assert_eq(Theme.render_progress_bar(0, 0, 4), "░░░░")
+    assert_eq(terminal.Theme.render_progress_bar(0, 0, 4), "░░░░")
 }
 
 #Test("terminal progress bar never overfills past its width") {
-    assert_eq(Theme.render_progress_bar(9, 4, 4), "████")
+    assert_eq(terminal.Theme.render_progress_bar(9, 4, 4), "████")
 }
 
 #Test("terminal live header reads as building k of n") {
-    assert_eq(Theme.plain().render_live_header("Building", 31, 42, "linux"), "Building 31/42 · linux")
+    assert_eq(terminal.Theme.plain().render_live_header("Building", 31, 42, "linux"), "Building 31/42 · linux")
 }
 
 #Test("terminal download line uses human size") {
-    assert_eq(Theme.render_download_line(240000000), "Download 240 MB")
-    assert_eq(Theme.render_download_line(0), "Download 0 B")
-    assert_eq(Theme.render_download_line(512), "Download 512 B")
-    assert_eq(Theme.render_download_line(1300000000), "Download 1.3 GB")
+    assert_eq(terminal.Theme.render_download_line(240000000), "Download 240 MB")
+    assert_eq(terminal.Theme.render_download_line(0), "Download 0 B")
+    assert_eq(terminal.Theme.render_download_line(512), "Download 512 B")
+    assert_eq(terminal.Theme.render_download_line(1300000000), "Download 1.3 GB")
 }
 
 #Test("terminal human size picks the right unit") {
-    assert_eq(terminal_human_size(999), "999 B")
-    assert_eq(terminal_human_size(1000), "1.0 KB")
-    assert_eq(terminal_human_size(240000000), "240 MB")
-    assert_eq(terminal_human_size(1500000000), "1.5 GB")
+    assert_eq(terminal.human_size(999), "999 B")
+    assert_eq(terminal.human_size(1000), "1.0 KB")
+    assert_eq(terminal.human_size(240000000), "240 MB")
+    assert_eq(terminal.human_size(1500000000), "1.5 GB")
 }

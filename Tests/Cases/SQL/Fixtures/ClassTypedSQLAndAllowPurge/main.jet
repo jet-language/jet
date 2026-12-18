@@ -1,0 +1,47 @@
+package: {
+    name: "sql_class_typed_and_allow_purge"
+    authority: { allow: [DB, DB.Add, DB.Read, DB.Replace, IO] }
+}
+
+use db: core.db
+
+make_dynamic: fn(text: String) -> db.SQLDynamic {
+    #Raw("test audited SQLDynamic construction") {
+        db.SQLDynamic.raw(text)
+    }
+}
+
+run: fn() {
+    store: db.open_memory()
+    schema: db.SQLSchema{CREATE TABLE logs (id INTEGER PRIMARY KEY, msg TEXT)}
+    migrated: db.migrate_schema(store.all_rows(), "logs-v1", [schema]) !! panic("migrate: {err}")
+    print("migrated={migrated}")
+
+    first: "alpha"
+    second: "beta"
+    ins1: db.SQLMutation{INSERT INTO logs (id, msg) VALUES (1, {first})}
+    ins2: db.SQLMutation{INSERT INTO logs (id, msg) VALUES (2, {second})}
+    c1: store.execute_mutation(ins1) !! panic("ins1: {err}")
+    c2: store.execute(ins2.as_sql()) !! panic("ins2: {err}")
+    print("inserted={c1 + c2}")
+
+    sel: db.SQLQuery{SELECT msg FROM logs ORDER BY id}
+    rows: store.query_typed(sel) !! panic("select: {err}")
+    print("selected={rows.len()}:{db.row_text(rows[0], "msg") !! "?"},{db.row_text(rows[1], "msg") !! "?"}")
+
+    unfiltered: db.SQLUnfilteredMutation{DELETE FROM logs}
+    blank_rejected: unfiltered.allow_purge("   ") == .Err(_)
+    print("blank_rejected={blank_rejected}")
+
+    purged: unfiltered.allow_purge("retention") !! panic("allow_purge: {err}")
+    print("purge_reason={purged.purge_reason() ?? "none"}")
+    deleted: store.execute_mutation(purged) !! panic("purge: {err}")
+    print("purged={deleted}")
+
+    after: store.query_typed(db.SQLQuery{SELECT msg FROM logs}) !! panic("after: {err}")
+    print("remaining={after.len()}")
+
+    dyn_q: make_dynamic("SELECT 1 AS ok")
+    dyn_rows: store.query_dynamic(dyn_q) !! panic("dyn: {err}")
+    print("dynamic={dyn_q.statement_class()}:{dyn_rows.len()}")
+}

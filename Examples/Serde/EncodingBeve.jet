@@ -1,0 +1,118 @@
+// BEVE Version 2 profile: `parse` reads one value into a Dyn tree,
+// `decode<T>` reads it into a Codable struct and `encode` writes a value.
+// Numbers keep their exact value at every int and uint width out to 128
+// bits; typed arrays of numbers, packed Bools and strings read at their
+// declared widths; each SIZE is a compressed count whose low two bits pick
+// its field. Reserved header bits, nonzero Bool padding, counts beyond the
+// input and trailing bytes are errors at their byte, and what Dyn has no
+// category for (integer keys, bfloat16, extensions, aligned arrays) is an
+// explicit Unsupported. The codec is ordinary Jet over Dyn and Codable.
+use {
+    core.encoding.[EncodingError, EncodingLimits, bytes_to_hex]
+    beve: core.encoding.beve
+    json: core.encoding.json
+}
+
+#Codable
+CountRecord: struct {
+    count: I32,
+}
+
+#Codable
+Series: struct {
+    ints: [I32],
+    wide: [U64],
+    floats: [Float],
+    flags: [Bool],
+    names: [String],
+}
+
+failure_line: fn(label: String, failure: EncodingError) -> String {
+    "{label}: {failure.kind:Debug} at byte {failure.byte_offset} {failure.path}: {failure.reason}"
+}
+
+run: fn() {
+    // 1. The signed int32 count fixture, read and written byte for byte.
+    count: [U8]{0x03, 0x04, 0x14, 0x63, 0x6F, 0x75, 0x6E, 0x74, 0x49, 0x02, 0, 0, 0}
+    tree: beve.parse(count) !! panic("parse: {err}")
+    print("beve.tree={json.to_string(tree) !! panic("render")}")
+    record: beve.decode<CountRecord>(count) !! panic("decode: {err[0].reason}")
+    written: beve.encode(record) !! panic("encode: {err}")
+    print("beve.count={record.count} bytes={bytes_to_hex(written)} same={written == count}")
+
+    // 2. Typed arrays at their declared widths: int32, uint64, float32,
+    // packed Bools (LSB first) and strings without a header each.
+    rows: [[U8]]{
+        [U8]{0x03, 0x14},
+        [U8]{0x10, 0x69, 0x6E, 0x74, 0x73, 0x4C, 0x0C, 0x01, 0, 0, 0, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F},
+        [U8]{0x10, 0x77, 0x69, 0x64, 0x65, 0x74, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF},
+        [U8]{0x18, 0x66, 0x6C, 0x6F, 0x61, 0x74, 0x73, 0x44, 0x04, 0, 0, 0xC0, 0x3F},
+        [U8]{0x14, 0x66, 0x6C, 0x61, 0x67, 0x73, 0x1C, 0x24, 0x05, 0x01},
+        [U8]{0x14, 0x6E, 0x61, 0x6D, 0x65, 0x73, 0x3C, 0x08, 0x04, 0x61, 0x00},
+    }
+    ^typed: [U8]{}
+    loop row in rows {
+        loop b in row { typed.push(b) }
+    }
+    series: beve.decode<Series>(typed) !! panic("series: {err[0].reason}")
+    print("beve.series ints={series.ints} wide={series.wide} floats={series.floats} flags={series.flags} names={series.names:Debug}")
+    again: beve.decode<Series>(beve.encode(series) !! panic("series: {err}")) !! panic("series again: {err[0].reason}")
+    print("beve.series_round_trip={again.ints == series.ints && again.floats == series.floats && again.wide == series.wide && again.flags == series.flags && again.names == series.names}")
+
+    // 3. Compressed sizes at each field's boundary.
+    loop size in [Int]{63, 64, 16383, 16384} {
+        bytes: beve.encode([loop _ in 0..<size { "a" }].join("")) !! panic("size: {err}")
+        field: bytes.len() - 1 - size
+        print("beve.size {size}: field {bytes_to_hex(bytes.slice(1, 1 + field))}")
+    }
+
+    // 4. Reserved bits, padding, overflow, truncation and trailing input.
+    malformed: [[U8]]{
+        [U8]{0x28},
+        [U8]{0x19},
+        [U8]{0x0A, 0x00},
+        [U8]{0x7C, 0x00},
+        [U8]{0x07},
+        [U8]{0x26},
+        [U8]{0x1C, 0x0C, 0x09},
+        [U8]{0x6C, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00},
+        [U8]{0x05, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00},
+        [U8]{0x02, 0x08, 0x61},
+        [U8]{0x00, 0x00},
+    }
+    loop input in malformed {
+        if beve.parse(input) == {
+            .Ok(_) -> panic("malformed BEVE accepted")
+            .Err(err) -> print(failure_line("beve.malformed", err))
+        }
+    }
+
+    // 5. What the profile does not hold is Unsupported, never approximated.
+    unsupported: [[U8]]{
+        [U8]{0x0B, 0x04, 0x01, 0x00},
+        [U8]{0x01, 0x80, 0x3F},
+        [U8]{0x0E, 0x00, 0x00},
+        [U8]{0x1E, 0x41},
+        [U8]{0x5C, 0x4C, 0x04, 0x00},
+    }
+    loop input in unsupported {
+        if beve.parse(input) == {
+            .Ok(_) -> panic("an unsupported BEVE value was read")
+            .Err(err) -> print(failure_line("beve.unsupported", err))
+        }
+    }
+
+    // 6. Limits bound the input and the nesting.
+    ^small: EncodingLimits.safe()
+    small.max_total_bytes = Val(4)
+    if beve.parse(count, small) == {
+        .Ok(_) -> panic("oversized BEVE accepted")
+        .Err(err) -> print(failure_line("beve.limit", err))
+    }
+    ^shallow: EncodingLimits.safe()
+    shallow.max_depth = 1
+    if beve.parse([U8]{0x05, 0x04, 0x05, 0x00}, shallow) == {
+        .Ok(_) -> panic("deep BEVE accepted")
+        .Err(err) -> print(failure_line("beve.depth", err))
+    }
+}

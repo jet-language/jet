@@ -1,0 +1,27 @@
+# `jet perf view --frames all` lists sampled non-Jet/native functions from the
+# trace's `instructions` section with their sample counts and shares, without
+# needing `--json` and `jq`, and `--instructions-in <name>` lists any named
+# native function's instructions directly.
+requires: os-name:linux
+fixture: ViewFramesAllShowsNativeFunctions.fixture
+env: NO_COLOR=1
+step: jet perf run main.jet --out {work}/alloc.jettrace -- 400000
+exit: 0
+stdout: ~ "allocated=" # the program ran to completion
+json: file alloc.jettrace doc $.content.receipt_sections[?name="instructions"][0].value.functions[?file=""][?samples>=1] #>= 1 # native/runtime functions were sampled
+step: jet perf view {work}/alloc.jettrace
+exit: 0
+stdout: ~ "instructions functions=" # default view summarizes retained instructions
+stdout: ~ "--instructions-in <name|file:line>" # and names --instructions-in for any function or line
+stdout: !~ "generated-frames:" # native frames stay hidden under default --frames jet
+step: jet perf view {work}/alloc.jettrace --frames all
+exit: 0
+stdout: ~ "frames all" # header names the frame filter
+stdout: ~ "generated-frames: native functions=" # lists sampled non-Jet/native functions
+capture: native_line = text stdout.after_first("generated-frames: native functions=").split("\n", 1).trim
+cap:native_line: ~ " samples=" # native function row reports its sample count
+cap:native_line: ~ " share=" # and its share of the run's samples
+capture: native_fn = text cap:native_line.split(" ", 0)
+step: jet perf view {work}/alloc.jettrace --instructions-in {cap:native_fn}
+exit: 0
+stdout: ~ "{cap:native_fn} profile:cpu samples=" # --instructions-in inspects the named native function directly

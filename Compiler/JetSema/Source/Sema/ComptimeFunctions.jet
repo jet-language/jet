@@ -1,41 +1,402 @@
 // Compile-time functions: the item kinds, sources and values a compile-time
 // evaluation reads, and the check of each function it calls, with its rows,
 // sources and diagnostics.
-use jet_foundation.[
-    ASTTables,
-    AccessConvention,
-    BodyExpr,
-    Diagnostic,
-    ExprNode,
-    FnBody,
-    Func,
-    InternerDelta,
-    NAME_SELF,
-    NameFacts,
-    NameTable,
-    Span,
-    Symbol,
-    SymbolKind,
-    TComptimeValue,
-    TFuncKind,
-    TGenericParam,
-    Type,
-    TypeID,
-    ast_name_text,
-    ast_tables_over,
-    interner,
-    module_index,
-    module_text,
-    name_find,
-    name_index,
-    name_intern,
-    name_table,
-    name_table_sized,
-    symbol_table_key,
-    type_is_none,
-]
+use foundation: jet_foundation.common
+use {
+    body_mod: jet_foundation.body
+    name_facts: jet_foundation.name_facts
+    names: jet_foundation.names
+    overlay: jet_foundation.overlay
+    types: jet_foundation.types
+}
 
-SemaComptimeItemKind: enum {
+comptime_checked_function_rows: fn(functions: [shared3.ComptimeFunctionResult]) -> shared3.ComptimeFunctionRows {
+    sema_comptime_function_rows_but(functions, [Bool]{})
+}
+
+// Whether `checked` captured a body site other than a local value's.
+priv sema_comptime_function_holds_open_site: fn(checked: shared3.ComptimeFunctionResult) -> Bool {
+    loop captured in checked.comptime_body_sources {
+        if !captured.local_value { return true }
+    }
+    false
+}
+
+// Whether a body site `checked` captured, other than a local value's, has
+// its value in `landed`.
+priv sema_comptime_function_site_landed: fn(checked: shared3.ComptimeFunctionResult, landed: shared3.ComptimeKeySet) -> Bool {
+    loop captured in checked.comptime_body_sources {
+        if !captured.local_value && shared3.comptime_key_set_has(landed, captured.module_identity, captured.key) { return true }
+    }
+    false
+}
+
+// The rows of `functions` but those `left_out` marks; a row past its end is
+// kept.
+priv sema_comptime_function_rows_but: fn(functions: [shared3.ComptimeFunctionResult], left_out: [Bool]) -> shared3.ComptimeFunctionRows {
+    ^rows: shared3.ComptimeFunctionRows{keys: names.name_table_sized(functions.len() * 2 + 2), first: [Int]{-1}, next: [Int]{}, modules: [U32]{}}
+    ^last: [Int]{-1}
+    loop (row, checked) in functions {
+        rows.next.push(-1)
+        rows.modules.push(checked.module_identity.id)
+        if row < left_out.len() && left_out[row] { skip }
+        id: names.name_index(names.name_intern(^rows.keys, checked.function_key))
+        if id == rows.first.len() {
+            rows.first.push(-1)
+            last.push(-1)
+        }
+        if rows.first[id] < 0 { rows.first[id] = row } else { rows.next[last[id]] = row }
+        last[id] = row
+    }
+    rows
+}
+
+// sema_comptime_append_checked_function into one module result in place,
+// carrying the function's exact-int, copy and probe facts as well.
+comptime_append_checked_function_to_module: fn(result: shared3.ComptimeFunctionResult, module_row: ^shared3.GraphModuleResult) -> Bool {
+    if !shared3.comptime_append_checked_function(result, ^module_row.functions, ^module_row.call_facts, ^module_row.comptime_requests, ^module_row.name_references) {
+        return false
+    }
+    module_row.exact_int_reachable = module_row.exact_int_reachable || result.exact_int_reachable
+    loop event in result.copy_events { module_row.copy_events.push(event.copy()) }
+    module_row.eval_answers.extend(result.eval_answers.copy())
+    true
+}
+
+ComptimeFunctionSource: struct {
+    declaration: foundation.Func,
+    symbol: types.Symbol,
+    kind: foundation.TFuncKind,
+    raw_protocol_return: Bool,
+    base_module_index: Int,
+    // A pending codec body built for this check (sema_codec_generated_body)
+    // is in its own delta over the module's tables (ast_tables_over), handed
+    // to the check as initial `SemaBodyCheck.tables_own`.
+    tables_own: foundation.ASTTables?,
+    impl_owner: Int{-1},
+    impl_method: Int{-1},
+}
+
+comptime_find_function_source: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, delta: ^[foundation.InternerDelta], module_identity: names.ModuleID, function_key: String) -> ComptimeFunctionSource? {
+    module_index_value: shared3.registration_module_index2(graph, module_identity) ?? return None
+    comptime_indexed_function_source(^type_delta, graph, ^delta, module_index_value, function_key)
+}
+
+// The checked foreign row of the foreign function registered under
+// `function_key`: an inline foreign (`#FFI`) function, or a per-callable
+// `#Import(c)`. A jet.runtime binding is one of the latter, and IR lowers its
+// row as a runtime route on every tier, compile time included. Validation
+// findings are the module check's to report (sema_checked_foreign_functions),
+// so this lookup drops them.
+comptime_foreign_row: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, function_key: String) -> shared3.ForeignFunction? {
+    row: shared3.registration_callable_row(graph, function_key) ?? return None
+    if row == .Function(declaring, index) {
+        if shared3.function_is_guest_import(graph.interner.names, graph.modules[declaring].program.tables, graph.modules[declaring].functions[index].declaration) {
+            return shared3.guest_import_foreign_row(^type_delta, graph, graph.modules[declaring], graph.modules[declaring].functions[index])
+        }
+        ^reported: [foundation.Diagnostic]{}
+        ^source: [U8]{}
+        return shared3.inline_foreign_row(^type_delta, graph, graph.modules[declaring], graph.modules[declaring].functions[index], ^source, ^reported)
+    }
+    None
+}
+
+// The staged source of the callable registered under `function_key`, through
+// its SymbolId; `module_index` >= 0 keeps only a row that module declares.
+comptime_indexed_function_source: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, delta: ^[foundation.InternerDelta], module_index_value: Int, function_key: String) -> ComptimeFunctionSource? {
+    row: shared3.registration_callable_row(graph, function_key) ?? return None
+    if row == {
+        .Function(declaring, index) -> {
+            if module_index_value >= 0 && declaring != module_index_value { return None }
+            // copy: the source is the caller's own; the row stays in the graph.
+            return Val(ComptimeFunctionSource{declaration: shared3.registration_function_with_body(graph.modules[declaring], graph.modules[declaring].functions[index]), symbol: graph.modules[declaring].functions[index].symbol.copy(), kind: foundation.TFuncKind.TopLevel, raw_protocol_return: graph.modules[declaring].functions[index].raw_protocol_return, base_module_index: declaring, tables_own: None})
+        }
+        .NominalMethod(declaring, owner, index) -> {
+            if module_index_value >= 0 && declaring != module_index_value { return None }
+            ^declaration: shared3.registration_function_with_body(graph.modules[declaring], graph.modules[declaring].nominals[owner].methods[index])
+            ^base_module_index: declaring
+            ^tables_own: foundation.ASTTables?{None}
+            if declaration.body.len() == 0 && shared3.codec_method(graph, graph.modules[declaring].nominals[owner].symbol.name, graph.modules[declaring].nominals[owner].methods[index].symbol.id) == .Val(codec) {
+                if {
+                    // a wave filled the impl: its body, built once, in its
+                    // module's tables.
+                    !shared3.codec_impl_pending(graph.modules[codec.module_index].impls[codec.row]) -> {
+                        declaration.body = shared3.registration_function_body(graph.modules[codec.module_index], graph.modules[codec.module_index].impls[codec.row].methods[codec.method_row])
+                        base_module_index = codec.module_index
+                    }
+                    shared3.codec_generated_position(graph, codec.module_index, codec.row) == .Val(position) -> {
+                        ^built: overlay.ast_tables_over(graph.modules[codec.module_index].program.tables)
+                        if shared3.codec_generated_body(^type_delta, ^built, ^delta, graph, codec.module_index, codec.row, position, shared3.graph_name_text(graph, graph.modules[codec.module_index].impls[codec.row].methods[codec.method_row].declaration.name)) == .Val(body) {
+                            declaration.body = body
+                            base_module_index = codec.module_index
+                            tables_own = Val(built)
+                        }
+                    }
+                }
+            }
+            // copy: the result owns its `graph.modules[declaring].nominals[owner].methods[index].symbol`; the caller keeps `graph`.
+            return Val(ComptimeFunctionSource{declaration: declaration, symbol: graph.modules[declaring].nominals[owner].methods[index].symbol.copy(), kind: shared3.comptime_method_kind(graph.modules[declaring].nominals[owner].methods[index].declaration, graph.modules[declaring].nominals[owner].ty, None), raw_protocol_return: graph.modules[declaring].nominals[owner].methods[index].raw_protocol_return, base_module_index: base_module_index, tables_own: tables_own})
+        }
+        .ImplMethod(declaring, owner, index) -> {
+            if module_index_value >= 0 && declaring != module_index_value { return None }
+            ^declaration: shared3.registration_function_with_body(graph.modules[declaring], graph.modules[declaring].impls[owner].methods[index])
+            ^tables_own: foundation.ASTTables?{None}
+            if shared3.codec_impl_pending(graph.modules[declaring].impls[owner]) && shared3.codec_generated_position(graph, declaring, owner) == .Val(position) {
+                ^built: overlay.ast_tables_over(graph.modules[declaring].program.tables)
+                if shared3.codec_generated_body(^type_delta, ^built, ^delta, graph, declaring, owner, position, shared3.graph_name_text(graph, declaration.name)) == .Val(body) {
+                    declaration.body = body
+                    tables_own = Val(built)
+                }
+            }
+            // copy: the result owns its `graph.modules[declaring].impls[owner].methods[index].symbol`; the caller keeps `graph`.
+            return Val(ComptimeFunctionSource{declaration: declaration, symbol: graph.modules[declaring].impls[owner].methods[index].symbol.copy(), kind: shared3.comptime_method_kind(graph.modules[declaring].impls[owner].methods[index].declaration, graph.modules[declaring].impls[owner].target_type, graph.modules[declaring].impls[owner].trait_symbol), raw_protocol_return: graph.modules[declaring].impls[owner].methods[index].raw_protocol_return, base_module_index: declaring, tables_own: tables_own, impl_owner: owner, impl_method: index})
+        }
+        .Foreign(_, _) -> return None
+    }
+}
+
+// The result of a comptime function check that could not run, with `reason`
+// as its one incomplete reason.
+comptime_function_unresolved: fn(module_identity: names.ModuleID, function_key: String, reason: String) -> shared3.ComptimeFunctionResult {
+    shared3.ComptimeFunctionResult{
+        module_identity: module_identity,
+        function_key: function_key.copy(),
+        function: None,
+        waiting_dependencies: [String]{},
+        calls: [shared3.ComptimeRequest]{},
+        reachable_function_keys: [String]{},
+        call_facts: [shared3.CallSiteFact]{},
+        name_references: [shared3.NameReferenceFact]{},
+        comptime_body_sources: [shared3.ComptimeBodySource]{},
+        generic_crossing_facts: shared3.generic_crossing_facts_empty(function_key),
+        diagnostics: [foundation.Diagnostic]{},
+        exact_int_reachable: false,
+        copy_events: [shared3.Event]{},
+        complete: false,
+        incomplete_reasons: [String]{reason},
+    }
+}
+
+check_comptime_function_with_hooks: fn(graph: shared3.RegistrationGraph, environment: ^shared3.ScopeEnvironment, program: shared3.ProgramTables, comptime_scopes: ^shared3.ComptimeScopes, available: shared3.ComptimeAvailableConstants, memory_plan: shared3.Plan, values: [shared3.ComptimeItemValue], module_identity: names.ModuleID, function_key: String, host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache) -> shared3.ComptimeFunctionResult {
+    ^type_delta: [foundation.InternerDelta]{}
+    ^unresolved: comptime_function_unresolved(module_identity, function_key, "`{function_key}` has no registered comptime function source in module `{names.module_text(graph.module_table, module_identity)}`")
+    ^codec_delta: [foundation.InternerDelta]{}
+    source: comptime_find_function_source(^type_delta, graph, ^codec_delta, module_identity, function_key) ?? return unresolved
+    declaring_index: shared3.registration_module_index2(graph, module_identity) ?? return unresolved
+    if source.declaration.inline_foreign != None || shared3.function_is_guest_import(graph.interner.names, graph.modules[declaring_index].program.tables, source.declaration) {
+        unresolved.incomplete_reasons = [String]{}
+        unresolved.foreign = comptime_foreign_row(^type_delta, graph, function_key)
+        if unresolved.foreign == None {
+            unresolved.incomplete_reasons.push("the foreign function `{names.ast_name_text(program.registration_graph.interner.names, source.declaration.name)}` has no checked foreign row")
+            return unresolved
+        }
+        // A per-callable `#Import(c)` has no body, so no failure source and
+        // no edge: the closure's solve proves an unannotated one infallible,
+        // as the bundle solve does (sema_failure_solve).
+        if shared3.function_is_guest_import(graph.interner.names, graph.modules[declaring_index].program.tables, source.declaration) {
+            unresolved.failure = Val(shared3.FunctionFailureFacts{function_key: function_key.copy(), direct: false, edges: [String]{}})
+        }
+        unresolved.complete = true
+        return unresolved
+    }
+    // Any function a compile-time body reaches runs while building; the
+    // native run's effect gate (E3401) rejects an effectful call. No
+    // `#run fn` or `pure` marker is required.
+    // Retarget module-local scope facts while reading the retained graph
+    // from its single owner in `program`.
+    // copy: a handle copy (Shared facts plus length and frontier ints): this check reads a frozen
+    // prefix while environment.comptime_body_publication keeps advancing.
+    body_values: shared3.comptime_body_values_view(environment.comptime_body_publication)
+    entered: shared3.scope_environment_enter_comptime_module(^environment, program, module_identity, body_values)
+    if !entered { return unresolved }
+    ^diagnostics: [foundation.Diagnostic]{}
+    memory_row: shared3.position3(memory_plan, module_identity, shared3.owner2(program.registration_graph.interner, type_delta, source.kind), shared3.program_name_text(program, source.declaration.name), source.declaration.span)
+    ^memory_func: source.declaration.copy()
+    ^memory_complete: true
+    if memory_row == {
+        .Val(position) -> {
+            // A pending codec's planned row is its header: the body the
+            // source carries (sema_codec_generated_body) stands.
+            if memory_plan.functions[position].function == .Val(planned) && (planned.body.len() > 0 || source.declaration.body.len() == 0) {
+                memory_func = planned.copy()
+            }
+            loop diagnostic in memory_plan.functions[position].diagnostics {
+                diagnostics.push(diagnostic.copy())
+            }
+            memory_complete = memory_plan.functions[position].complete
+        }
+        .None -> { memory_complete = false }
+    }
+    shared3.comptime_scopes_prepare(^comptime_scopes, environment, program, shared3.comptime_available_version(available))
+    if !comptime_scopes.slots[comptime_scopes.current].applied {
+        loop diagnostic in comptime_scopes.slots[comptime_scopes.current].diagnostics {
+            diagnostics.push(diagnostic.copy())
+        }
+        shared3.shared_attach_diagnostic_source_locations(^diagnostics, 0, environment.source_segments)
+        ^failed: comptime_function_unresolved(module_identity, function_key, "the scope of module `{names.module_text(graph.module_table, module_identity)}` could not be applied")
+        failed.diagnostics = diagnostics
+        return failed
+    }
+    ^call_facts: [shared3.CallSiteFact]{}
+    ^calls: [shared3.ComptimeRequest]{}
+    ^name_references: [shared3.NameReferenceFact]{}
+    ^owner_generic_complete: true
+    ^function_kind: source.kind.copy()
+    owner_type: shared3.function_kind_owner_type(source.kind)
+    if !foundation.type_is_none(owner_type) {
+        owner: owner_type
+        normalized_owner_type: shared3.comptime_normalize_owner(^type_delta, environment, program, owner, module_identity)
+        if foundation.type_is_none(normalized_owner_type) { return unresolved }
+        owner_generics: shared3.comptime_owner_generic_params(^type_delta, environment, program, normalized_owner_type, module_identity, ^diagnostics)
+        ^comptime_generic_params: owner_generics.params.copy()
+        if source.impl_owner >= 0 && source.impl_method >= 0 {
+            shared3.check_impl_conditions_params(^type_delta, graph, module_identity, graph.modules[source.base_module_index].impls[source.impl_owner].methods[source.impl_method].impl_conditions, ^comptime_generic_params, ^diagnostics)
+        }
+        environment.generic_params = comptime_generic_params.move()
+        if !owner_generics.complete { owner_generic_complete = false }
+        function_kind = if source.kind == {
+            .Method(convention, _) -> foundation.TFuncKind.Method{self_convention: convention, owner_type: normalized_owner_type}
+            .TraitMethod(is_unsafe, convention, _, trait_symbol, codec) -> foundation.TFuncKind.TraitMethod{is_unsafe: is_unsafe, self_convention: convention, owner_type: normalized_owner_type, trait_name: trait_symbol, serde_codec: codec}
+            .TopLevel -> source.kind.copy()
+        }
+    }
+    mark: shared3.scope_mark2(^comptime_scopes.slots[comptime_scopes.current].table)
+    comptime_scopes.slots[comptime_scopes.current].table.comptime_execution_depth = 1
+    // The demand this check records rides the result, for a body pass that
+    // takes it to record again (SemaDemandCapture). A Core function's check
+    // loads from the Core library's bodies file as the body pass's does
+    // (CoreBodies.jet sema_core_body_loaded), and that check is the one the
+    // body pass then reuses.
+    capture_prior: shared3.demand_capture_open(graph)
+    module_index_value: shared3.registration_module_index2(graph, module_identity) ?? -1
+    comptime_scopes.slots[comptime_scopes.current].table.type_delta = [foundation.InternerDelta]{}
+    loaded: if module_index_value >= 0 { shared3.core_body_loaded(program, host_hooks, ^core_cache, module_index_value, source.symbol.id, ^comptime_scopes.slots[comptime_scopes.current].table.type_delta, ^diagnostics, ^call_facts, ^calls, ^name_references) } else { None }
+    ^checked: if loaded.move() == .Val(found) { found } else {
+        comptime_scopes.slots[comptime_scopes.current].table.type_delta = codec_delta
+        shared3.function_check(^type_delta, program.registration_graph.modules[source.base_module_index].program.tables, memory_func, shared3.program_symbol_key(program, source.symbol.id), function_kind, source.raw_protocol_return, ^environment, program, ^comptime_scopes.slots[comptime_scopes.current].table, comptime_scopes.host_hooks, ^diagnostics, ^call_facts, ^calls, ^name_references, tables_own: source.tables_own.move())
+    }
+    ^fn_delta: [foundation.InternerDelta]{}
+    shared3.drain_scope_delta(program, ^fn_delta, ^comptime_scopes.slots[comptime_scopes.current].table, ^checked, ^calls, 0)
+    // A propagation site that reaches `Err` from a Core error family member
+    // converts through its module's Prelude routine, which a module check
+    // injects after its bodies. A compile-time closure runs before that, so
+    // this check injects the routines the body demands, and the closure
+    // builds them beside it. The body moves into a one-row list for the
+    // injection's demand walk and back. The routines' own facts stay out of
+    // the body's, which a module check that reuses this result records.
+    ^conversions: [foundation.FnBody]{}
+    ^conversion_reasons: [String]{}
+    ^conversion_call_facts: [shared3.CallSiteFact]{}
+    taken: checked.value.move()
+    checked.value = None
+    if taken.move() == .Val(checked_function) {
+        ^bodies: [foundation.FnBody]{checked_function}
+        ^conversion_requests: [shared3.ComptimeRequest]{}
+        ^conversion_references: [shared3.NameReferenceFact]{}
+        ^_: shared3.inject_prelude_error_conversions(program.registration_graph.modules[environment.module_row].program.tables, shared3.scope_environment_module_text(environment, program), ^environment, program, ^comptime_scopes.slots[comptime_scopes.current].table, comptime_scopes.host_hooks, ^bodies, [Int:[shared3.PreludeConversionDemand]]{}, ^fn_delta, ^diagnostics, ^conversion_call_facts, ^conversion_requests, ^conversion_references, ^conversion_reasons)
+        loop bodies.len() > 1 { conversions.push(bodies.pop() ?? break) }
+        conversions.reverse()
+        checked.value = bodies.pop()
+    }
+    // This body runs while building, but it is checked as the run-time code
+    // it also is, so its calls of a `#Runtime(.Only)` function are refused
+    // here (E1022). A `#run fn`'s own check refuses them already.
+    if !source.declaration.is_comptime {
+        loop fact in call_facts {
+            callee: fact.callee ?? skip
+            row: shared3.registration_callable_row_of(graph, callee) ?? skip
+            if shared3.callable_runtime_only(graph, row) {
+                diagnostics.push(shared3.runtime_only_build_time_diagnostic("Compile-time code calls `{shared3.effect_comptime_callee_name(types.symbol_table_key(graph.symbols, callee))}`", fact.span))
+            }
+        }
+    }
+    demand: shared3.demand_capture_close(graph, ^^capture_prior)
+    shared3.scope_rollback(^comptime_scopes.slots[comptime_scopes.current].table, mark)
+    ^waiting: [String]{}
+    if available.counted_values >= values.len() {
+        ^seen_wait: names.name_table()
+        loop reference in name_references {
+            if reference.symbol.kind != types.SymbolKind.Constant { skip }
+            key: types.symbol_table_key(graph.symbols, reference.symbol.id)
+            if names.name_find(available.keys, key) != None || names.name_find(seen_wait, key) != None { skip }
+            ^_: names.name_intern(^seen_wait, key)
+            waiting.push(key)
+        }
+    } else {
+        dependencies: comptime_environment_dependencies(environment, program, name_references, values) ?? return unresolved
+        waiting = shared3.comptime_waiting_dependencies(available, dependencies)
+    }
+    shared3.shared_attach_diagnostic_source_locations(^diagnostics, 0, environment.source_segments)
+    ^incomplete_reasons: [String]{}
+    if !memory_complete { incomplete_reasons.push("its memory plan row is missing or incomplete") }
+    if !owner_generic_complete {
+        incomplete_reasons.push("its owner's generic parameters could not be resolved")
+    }
+    if !checked.complete {
+        if checked.incomplete_reasons.len() == 0 {
+            incomplete_reasons.push("body checking is incomplete")
+        }
+        incomplete_reasons.extend(checked.incomplete_reasons.move())
+    }
+    incomplete_reasons.extend(^^conversion_reasons)
+    settled: memory_complete && checked.complete && owner_generic_complete && waiting.len() == 0 && incomplete_reasons.len() == 0
+    pending_obligations: shared3.diagnostics_have_pending_obligations(diagnostics, 0)
+    complete: settled && !pending_obligations && !shared3.has_error_since(diagnostics, 0)
+    // A body that reads a constant not staged yet is checked again once that
+    // constant lands; what this check reports past the unstaged read (a name
+    // bound from its value, an obligation its callees' rows would settle) is
+    // a consequence of the wait, never a finding.
+    if waiting.len() > 0 { diagnostics = [foundation.Diagnostic]{} }
+    ^reachable: comptime_environment_reachable_function_keys(environment, program, call_facts)
+    loop key in comptime_environment_reachable_function_keys(environment, program, conversion_call_facts) {
+        if !reachable.contains(key) { reachable.push(key) }
+    }
+    if checked.value == .Val(body) {
+        resolved_graph: program.registration_graph
+        shared3.comptime_drop_close_keys(resolved_graph, ^fn_delta, body.tree, module_identity, ^reachable)
+    }
+    shared3.ComptimeFunctionResult{
+        module_identity: module_identity,
+        function_key: function_key.copy(),
+        function: checked.value.move(),
+        waiting_dependencies: waiting,
+        calls: calls,
+        reachable_function_keys: reachable,
+        call_facts: call_facts,
+        name_references: name_references,
+        comptime_body_sources: checked.comptime_body_sources.move(),
+        generic_crossing_facts: checked.generic_crossing_facts.copy(),
+        exact_int_reachable: checked.exact_int_reachable,
+        copy_events: checked.copy_events.move(),
+        eval_answers: checked.eval_answers.move(),
+        diagnostics: diagnostics.copy(),
+        complete: complete,
+        incomplete_reasons: incomplete_reasons,
+        failure: checked.failure.copy(),
+        obligations_pending: settled && pending_obligations && !shared3.check_function_failed(diagnostics, 0, true),
+        codec_demand: demand.codecs.move(),
+        derive_demand: demand.derived.move(),
+        recorded_calls: checked.recorded_calls.move(),
+        conversions: conversions,
+        type_delta: fn_delta.move(),
+    }
+}
+
+// Read-only graph reads of a comptime function check: the environment is
+// borrowed, so reading its registration graph never copies the graph (a
+// writable parameter would). None when the environment carries no graph.
+comptime_environment_dependencies: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, references: [shared3.NameReferenceFact], values: [shared3.ComptimeItemValue]) -> [String]? {
+    resolved_graph: program.registration_graph
+    Val(shared3.comptime_dependencies_from_references(resolved_graph, references, values))
+}
+
+comptime_environment_reachable_function_keys: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, call_facts: [shared3.CallSiteFact]) -> [String] {
+    resolved_graph: program.registration_graph
+    shared3.comptime_reachable_function_keys(resolved_graph, call_facts)
+}
+
+shared3: module {
+ComptimeItemKind: enum {
     Constant,
     MarkerArgument,
     FieldDefault,
@@ -44,19 +405,19 @@ SemaComptimeItemKind: enum {
     BodyExpression,
 }
 
-SemaComptimeItemSource: struct {
-    module_identity: ModuleID,
+ComptimeItemSource: struct {
+    module_identity: names.ModuleID,
     key: String,
     destination_key: String,
     name: String,
     source_file: String,
-    kind: SemaComptimeItemKind,
-    expression: ExprNode,
-    tables: [ASTTables]{[ASTTables]{}},
-    expected_type: TypeID,
-    span: Span,
+    kind: ComptimeItemKind,
+    expression: foundation.ExprNode,
+    tables: [foundation.ASTTables]{[foundation.ASTTables]{}},
+    expected_type: foundation.TypeID,
+    span: foundation.Span,
     dependencies: [String],
-    dsl: [SemaDSLEvaluation]{[SemaDSLEvaluation]{}},
+    dsl: [DSLEvaluation]{[DSLEvaluation]{}},
     // A FieldDefault of a struct that bakes its defaults (Codable, Decode,
     // Encode, CLI): a default that cannot be evaluated reports E2414.
     baked_default: Bool{false},
@@ -67,7 +428,7 @@ SemaComptimeItemSource: struct {
     // An immutable module binding of a declared point's shape
     // (sema_casing_point_shaped): its name's span, which the run holds to
     // ALL_CAPS when the value is not a point (sema_comptime_module_point).
-    point_name: Span?{None},
+    point_name: foundation.Span?{None},
     // A refused module value's check as ordinary code, outside compile-time
     // execution, which reports its real errors.
     runtime_check: Bool{false},
@@ -86,7 +447,7 @@ SemaComptimeItemSource: struct {
     // or that waits for good, leaves no value.
     ahead: Bool{false},
     // A body site's prepared locals, declared before its expression is checked.
-    prepared: [SemaComptimePreparedLocal]{[SemaComptimePreparedLocal]{}},
+    prepared: [ComptimePreparedLocal]{[ComptimePreparedLocal]{}},
     // A body site lexically inside an `#Impure` block: its Tier-2 effects
     // need their package to hold `Meta.Host` (E3411), not the block (E3410).
     impure: Bool{false},
@@ -98,24 +459,24 @@ SemaComptimeItemSource: struct {
     runtime_locals: [String]{[String]{}},
     // A body site's place, which its landed value keeps for the body checks
     // that read it (SemaComptimeBodyValue.place).
-    place: SemaComptimeBodyPlace?{None},
+    place: ComptimeBodyPlace?{None},
 }
 
-SemaComptimeItemRequest: struct {
-    module_identity: ModuleID,
+ComptimeItemRequest: struct {
+    module_identity: names.ModuleID,
     key: String,
     destination_key: String,
     source_file: String,
-    kind: SemaComptimeItemKind,
+    kind: ComptimeItemKind,
     // The item expression's flat form (sema_publish_expression).
-    expression: BodyExpr,
-    expected_type: TypeID,
-    span: Span,
+    expression: body_mod.Expr,
+    expected_type: foundation.TypeID,
+    span: foundation.Span,
     dependencies: [String],
-    calls: [SemaComptimeRequest],
+    calls: [ComptimeRequest],
     reachable_function_keys: [String],
     // The item expression's own call sites (a module value's purity reads them).
-    call_facts: [SemaCallSiteFact]{[SemaCallSiteFact]{}},
+    call_facts: [CallSiteFact]{[CallSiteFact]{}},
     // The item expression's first call with a host effect, as a refused
     // comptime effect names it (sema_effect_comptime_call_name).
     effect_call: String?{None},
@@ -125,38 +486,38 @@ SemaComptimeItemRequest: struct {
     module_state_read: String?{None},
 }
 
-SemaComptimeItemValue: struct {
-    module_identity: ModuleID,
+ComptimeItemValue: struct {
+    module_identity: names.ModuleID,
     key: String,
     destination_key: String,
-    kind: SemaComptimeItemKind,
-    value: TComptimeValue,
-    ty: TypeID,
+    kind: ComptimeItemKind,
+    value: foundation.TComptimeValue,
+    ty: foundation.TypeID,
     // A module `Shared{X}` holder (sema_comptime_shared_payload): `value` is
     // the payload the build folded, `ty` the holder's Shared type.
     shared_holder: Bool{false},
     // A body site's place (SemaComptimeItemSource.place).
-    place: SemaComptimeBodyPlace?{None},
+    place: ComptimeBodyPlace?{None},
 }
 
-sema_comptime_body_value_from_item: fn(value: SemaComptimeItemValue) -> SemaComptimeBodyValue {
-    SemaComptimeBodyValue{
+comptime_body_value_from_item: fn(value: ComptimeItemValue) -> ComptimeBodyValue {
+    ComptimeBodyValue{
         module_identity: value.module_identity,
         key: value.key.copy(),
         destination_key: value.destination_key.copy(),
         value: value.value.copy(),
         ty: value.ty,
         place: value.place.copy(),
-        dsl: value.kind == SemaComptimeItemKind.DSL,
+        dsl: value.kind == ComptimeItemKind.DSL,
     }
 }
 
 // The rows a body publication holds: each body site's value, and each DSL
 // literal's staged run (sema_comptime_body_publishes).
-sema_comptime_body_values_from_items: fn(values: [SemaComptimeItemValue]) -> [SemaComptimeBodyValue] {
+comptime_body_values_from_items: fn(values: [ComptimeItemValue]) -> [ComptimeBodyValue] {
     result: [loop value in values {
-        if !sema_comptime_body_publishes(value.kind) { skip }
-        sema_comptime_body_value_from_item(value)
+        if !comptime_body_publishes(value.kind) { skip }
+        comptime_body_value_from_item(value)
     }]
     result
 }
@@ -164,107 +525,107 @@ sema_comptime_body_values_from_items: fn(values: [SemaComptimeItemValue]) -> [Se
 // Whether a staged value of `kind` joins the body publication: a body site's,
 // which its body reads, and a DSL literal's, which the item holding the
 // literal reads once it lands.
-sema_comptime_body_publishes: fn(kind: SemaComptimeItemKind) -> Bool {
-    kind == SemaComptimeItemKind.BodyExpression || kind == SemaComptimeItemKind.DSL
+comptime_body_publishes: fn(kind: ComptimeItemKind) -> Bool {
+    kind == ComptimeItemKind.BodyExpression || kind == ComptimeItemKind.DSL
 }
 
-SemaComptimeDeclarationStage: struct {
-    modules: [SemaGraphModuleResult],
-    imports: [SemaRegistrationImport],
-    package_policies: [SemaRegistrationPackagePolicy],
-    names: NameFacts,
-    sources: [SemaComptimeItemSource],
-    diagnostics: [Diagnostic],
+ComptimeDeclarationStage: struct {
+    modules: [GraphModuleResult],
+    imports: [RegistrationImport],
+    package_policies: [RegistrationPackagePolicy],
+    names: name_facts.NameFacts,
+    sources: [ComptimeItemSource],
+    diagnostics: [foundation.Diagnostic],
     complete: Bool,
     // The registration graph the declaration pass moved into its program
     // tables, unchanged, handed to the comptime run (jet_driver_run_comptime
     // `staged`) so no one copies it; None once taken.
-    graph: SemaRegistrationGraph?{None},
+    graph: RegistrationGraph?{None},
     // The declaration pass's boxed edges and copy facts of `graph`, handed
     // with it to the comptime run's environment (sema_comptime_environment)
     // so it does not compute them again; None once taken.
-    graph_facts: SemaComptimeGraphFacts?{None},
+    graph_facts: ComptimeGraphFacts?{None},
 }
 
 // The facts the program tables derive from a registration graph alone
 // (sema_checked_program_boxed_edges, sema_copy_facts_table).
-SemaComptimeGraphFacts: struct {
+ComptimeGraphFacts: struct {
     boxed_edges: [U32:[String]],
-    copy_facts: SemaCopyFactsTable,
+    copy_facts: FactsTable,
 }
 
-SemaComptimeItemCheck: struct {
-    request: SemaComptimeItemRequest?,
+ComptimeItemCheck: struct {
+    request: ComptimeItemRequest?,
     dependencies: [String],
     waiting_dependencies: [String],
-    diagnostics: [Diagnostic],
+    diagnostics: [foundation.Diagnostic],
     complete: Bool,
     // A precheck's literal fold of its call-free request with no landed
     // values (sema_comptime_precheck_fold); None when it did not fold.
-    folded: TComptimeValue?{None},
-    type_delta: [InternerDelta]{[InternerDelta]{}},
+    folded: foundation.TComptimeValue?{None},
+    type_delta: [foundation.InternerDelta]{[foundation.InternerDelta]{}},
 }
 
-SemaComptimeFunctionResult: struct {
-    module_identity: ModuleID,
+ComptimeFunctionResult: struct {
+    module_identity: names.ModuleID,
     function_key: String,
     // The checked body (sema_function_check_pass flattens it).
-    function: FnBody?,
+    function: foundation.FnBody?,
     waiting_dependencies: [String],
-    calls: [SemaComptimeRequest],
+    calls: [ComptimeRequest],
     reachable_function_keys: [String],
-    call_facts: [SemaCallSiteFact],
-    name_references: [SemaNameReferenceFact],
-    comptime_body_sources: [SemaComptimeBodySource],
-    compute_facts: SemaComputeFunctionFacts,
-    diagnostics: [Diagnostic],
+    call_facts: [CallSiteFact],
+    name_references: [NameReferenceFact],
+    comptime_body_sources: [ComptimeBodySource],
+    generic_crossing_facts: GenericCrossingFacts,
+    diagnostics: [foundation.Diagnostic],
     exact_int_reachable: Bool,
-    copy_events: [SemaCopyEvent],
+    copy_events: [Event],
     complete: Bool,
     // Why an incomplete result has no diagnostic, for the driver's report.
     incomplete_reasons: [String]{[String]{}},
     // #3708: the body's failure row, which the bundle solve and a comptime
     // closure's solve read (sema_comptime_failure_closure_settle).
-    failure: SemaFunctionFailureFacts?{None},
+    failure: FunctionFailureFacts?{None},
     // Incomplete only because of failure obligations against unannotated
     // callees: a solve over the callees' rows discharges or emits them.
     obligations_pending: Bool{false},
     // An inline foreign (`#FFI`) function's checked foreign row: it has no
     // Jet body to check, and a compile-time call of it stops the run.
-    foreign: SemaCheckedForeignFunction?{None},
+    foreign: ForeignFunction?{None},
     // The codecs and derived methods the check demanded (SemaDemandCapture),
     // which a body pass that takes this result records again.
-    codec_demand: [SemaCodecWant]{[SemaCodecWant]{}},
+    codec_demand: [CodecWant]{[CodecWant]{}},
     derive_demand: [String]{[String]{}},
     // The calls of `#Recorded` callees the body makes, which a body pass
     // that takes this result records again (Calls/Recorded.jet).
-    recorded_calls: [SemaRecordedCall]{[SemaRecordedCall]{}},
+    recorded_calls: [RecordedCall]{[RecordedCall]{}},
     // The Prelude error conversion routines the body's propagation sites
     // demand, checked under its module (sema_check_comptime_function); a
     // closure that builds the body builds them too.
-    conversions: [FnBody]{[FnBody]{}},
+    conversions: [foundation.FnBody]{[foundation.FnBody]{}},
     // The round of the Core demand (sema_core_demand_waves) whose first wave
     // demands what this function names: 0, but for the closures of a body
     // comptime pass the driver lands between two rounds
     // (jet_driver_land_local_values), which get the next one.
     demand_round: Int{0},
     // The answers of the debugger's probes inside the body (EvalProbe.jet).
-    eval_answers: [SemaEvalProbeAnswer]{[SemaEvalProbeAnswer]{}},
-    type_delta: [InternerDelta]{[InternerDelta]{}},
+    eval_answers: [Answer]{[Answer]{}},
+    type_delta: [foundation.InternerDelta]{[foundation.InternerDelta]{}},
 }
 
 // `rows` is sema_comptime_checked_function_rows(functions) or
 // sema_comptime_landed_function_rows(functions, values).
-sema_comptime_find_checked_function: fn(functions: [SemaComptimeFunctionResult], rows: SemaComptimeFunctionRows, module_identity: ModuleID, function_key: String) -> SemaComptimeFunctionResult? {
-    row: sema_comptime_function_row(rows, module_identity, function_key) ?? return None
+comptime_find_checked_function: fn(functions: [ComptimeFunctionResult], rows: ComptimeFunctionRows, module_identity: names.ModuleID, function_key: String) -> ComptimeFunctionResult? {
+    row: comptime_function_row(rows, module_identity, function_key) ?? return None
     Val(functions[row].copy())
 }
 
 // The functions of `functions` but those whose keys `keys` holds.
-sema_comptime_functions_without: fn(functions: [SemaComptimeFunctionResult], keys: [String]) -> [SemaComptimeFunctionResult] {
-    ^dropped: name_table_sized(keys.len() + 1)
-    loop key in keys { ^_: name_intern(^dropped, key) }
-    kept: [loop function in functions if name_find(dropped, function.function_key) == None { function.copy() }]
+without: fn(functions: [ComptimeFunctionResult], keys: [String]) -> [ComptimeFunctionResult] {
+    ^dropped: names.name_table_sized(keys.len() + 1)
+    loop key in keys { ^_: names.name_intern(^dropped, key) }
+    kept: [loop function in functions if names.name_find(dropped, function.function_key) == None { function.copy() }]
     kept
 }
 
@@ -273,15 +634,11 @@ sema_comptime_functions_without: fn(functions: [SemaComptimeFunctionResult], key
 // checked function. `first` holds the first row of each key at its id in
 // `keys` (-1: none), `next[row]` the key's next row, and `modules[row]` the
 // row's module, so a lookup walks only its key's rows.
-SemaComptimeFunctionRows: struct {
-    keys: NameTable,
+ComptimeFunctionRows: struct {
+    keys: names.NameTable,
     first: [Int],
     next: [Int],
     modules: [U32],
-}
-
-sema_comptime_checked_function_rows: fn(functions: [SemaComptimeFunctionResult]) -> SemaComptimeFunctionRows {
-    sema_comptime_function_rows_but(functions, [Bool]{})
 }
 
 // The rows (sema_comptime_checked_function_rows) of the checked functions a
@@ -294,7 +651,7 @@ sema_comptime_checked_function_rows: fn(functions: [SemaComptimeFunctionResult])
 // `values` holds the site's value, that check is left out and the body pass
 // checks the function again, reading the value. A local value's site is
 // never one: its stand-in is the run-time initializer.
-sema_comptime_landed_function_rows: fn(functions: [SemaComptimeFunctionResult], values: [SemaComptimeItemValue]) -> SemaComptimeFunctionRows {
+comptime_landed_function_rows: fn(functions: [ComptimeFunctionResult], values: [ComptimeItemValue]) -> ComptimeFunctionRows {
     ^open: false
     loop checked in functions {
         if sema_comptime_function_holds_open_site(checked) {
@@ -303,57 +660,20 @@ sema_comptime_landed_function_rows: fn(functions: [SemaComptimeFunctionResult], 
         }
     }
     if !open { return sema_comptime_function_rows_but(functions, [Bool]{}) }
-    ^landed: SemaComptimeKeySet{}
+    ^landed: ComptimeKeySet{}
     loop value in values {
-        if value.kind == SemaComptimeItemKind.BodyExpression {
-            ^_: sema_comptime_key_set_add(^landed, value.module_identity, value.key)
+        if value.kind == ComptimeItemKind.BodyExpression {
+            ^_: comptime_key_set_add(^landed, value.module_identity, value.key)
         }
     }
     stale: [loop checked in functions { sema_comptime_function_site_landed(checked, landed) }]
     sema_comptime_function_rows_but(functions, stale)
 }
 
-// Whether `checked` captured a body site other than a local value's.
-priv sema_comptime_function_holds_open_site: fn(checked: SemaComptimeFunctionResult) -> Bool {
-    loop captured in checked.comptime_body_sources {
-        if !captured.local_value { return true }
-    }
-    false
-}
-
-// Whether a body site `checked` captured, other than a local value's, has
-// its value in `landed`.
-priv sema_comptime_function_site_landed: fn(checked: SemaComptimeFunctionResult, landed: SemaComptimeKeySet) -> Bool {
-    loop captured in checked.comptime_body_sources {
-        if !captured.local_value && sema_comptime_key_set_has(landed, captured.module_identity, captured.key) { return true }
-    }
-    false
-}
-
-// The rows of `functions` but those `left_out` marks; a row past its end is
-// kept.
-priv sema_comptime_function_rows_but: fn(functions: [SemaComptimeFunctionResult], left_out: [Bool]) -> SemaComptimeFunctionRows {
-    ^rows: SemaComptimeFunctionRows{keys: name_table_sized(functions.len() * 2 + 2), first: [Int]{-1}, next: [Int]{}, modules: [U32]{}}
-    ^last: [Int]{-1}
-    loop (row, checked) in functions {
-        rows.next.push(-1)
-        rows.modules.push(checked.module_identity.id)
-        if row < left_out.len() && left_out[row] { skip }
-        id: name_index(name_intern(^rows.keys, checked.function_key))
-        if id == rows.first.len() {
-            rows.first.push(-1)
-            last.push(-1)
-        }
-        if rows.first[id] < 0 { rows.first[id] = row } else { rows.next[last[id]] = row }
-        last[id] = row
-    }
-    rows
-}
-
 // The first row of `module_identity`'s function `function_key`, if any.
-sema_comptime_function_row: fn(rows: SemaComptimeFunctionRows, module_identity: ModuleID, function_key: String) -> Int? {
-    id: name_find(rows.keys, function_key) ?? return None
-    ^row: rows.first[name_index(id)]
+comptime_function_row: fn(rows: ComptimeFunctionRows, module_identity: names.ModuleID, function_key: String) -> Int? {
+    id: names.name_find(rows.keys, function_key) ?? return None
+    ^row: rows.first[names.name_index(id)]
     loop row >= 0 {
         if rows.modules[row] == module_identity.id { return Val(row) }
         row = rows.next[row]
@@ -363,7 +683,7 @@ sema_comptime_function_row: fn(rows: SemaComptimeFunctionRows, module_identity: 
 
 // A result whose only errors are failure obligations is appended too: the
 // caller carries those obligations to the solve that settles them.
-sema_comptime_append_checked_function: fn(result: SemaComptimeFunctionResult, functions: ^[FnBody], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> Bool {
+comptime_append_checked_function: fn(result: ComptimeFunctionResult, functions: ^[foundation.FnBody], call_facts: ^[CallSiteFact], comptime_requests: ^[ComptimeRequest], name_references: ^[NameReferenceFact]) -> Bool {
     function: result.function ?? return false
     functions.push(function.copy())
     loop fact in result.call_facts { call_facts.push(fact.copy()) }
@@ -375,14 +695,14 @@ sema_comptime_append_checked_function: fn(result: SemaComptimeFunctionResult, fu
 // The failure obligations of a comptime-checked body, which the body pass
 // that reuses it settles with the bundle solve, as it does for a body it
 // checks itself.
-sema_comptime_push_obligations: fn(result: SemaComptimeFunctionResult, diagnostics: ^[Diagnostic]) {
+comptime_push_obligations: fn(result: ComptimeFunctionResult, diagnostics: ^[foundation.Diagnostic]) {
     if !result.obligations_pending {
         return
     }
-    mark: sema_failure_obligation_mark()
-    stale: sema_failure_marks_stale_mark()
+    mark: failure_obligation_mark()
+    stale: stale_mark2()
     loop diagnostic in result.diagnostics {
-        if sema_failure_obligation_callee(diagnostic, mark) != None || sema_failure_obligation_callee(diagnostic, stale) != None {
+        if failure_obligation_callee(diagnostic, mark) != None || failure_obligation_callee(diagnostic, stale) != None {
             diagnostics.push(diagnostic.copy())
         }
     }
@@ -391,159 +711,35 @@ sema_comptime_push_obligations: fn(result: SemaComptimeFunctionResult, diagnosti
 // Records again what a comptime-checked body demanded of the generated
 // codecs and derived methods, which the body pass that reuses it would have
 // demanded checking it (SemaDemandCapture).
-sema_comptime_replay_demand: fn(result: SemaComptimeFunctionResult, program: SemaProgramTables) {
+comptime_replay_demand: fn(result: ComptimeFunctionResult, program: ProgramTables) {
     if result.codec_demand.len() == 0 && result.derive_demand.len() == 0 {
         return
     }
     graph: program.registration_graph
-    sema_demand_capture_replay(graph, result.codec_demand, result.derive_demand)
+    demand_capture_replay(graph, result.codec_demand, result.derive_demand)
 }
 
-// sema_comptime_append_checked_function into one module result in place,
-// carrying the function's exact-int, copy and probe facts as well.
-sema_comptime_append_checked_function_to_module: fn(result: SemaComptimeFunctionResult, module_row: ^SemaGraphModuleResult) -> Bool {
-    if !sema_comptime_append_checked_function(result, ^module_row.functions, ^module_row.call_facts, ^module_row.comptime_requests, ^module_row.name_references) {
-        return false
-    }
-    module_row.exact_int_reachable = module_row.exact_int_reachable || result.exact_int_reachable
-    loop event in result.copy_events { module_row.copy_events.push(event.copy()) }
-    module_row.eval_answers.extend(result.eval_answers.copy())
-    true
-}
-
-SemaComptimeFunctionSource: struct {
-    declaration: Func,
-    symbol: Symbol,
-    kind: TFuncKind,
-    raw_protocol_return: Bool,
-    base_module_index: Int,
-    // A pending codec body built for this check (sema_codec_generated_body)
-    // is in its own delta over the module's tables (ast_tables_over), handed
-    // to the check as initial `SemaBodyCheck.tables_own`.
-    tables_own: ASTTables?,
-}
-
-sema_comptime_method_kind: fn(function: Func, owner_type: TypeID, trait_symbol: Symbol?) -> TFuncKind {
-    ^self_convention: AccessConvention?{None}
-    if function.params.len() > 0 && function.params[0].name == NAME_SELF {
+comptime_method_kind: fn(function: foundation.Func, owner_type: foundation.TypeID, trait_symbol: types.Symbol?) -> foundation.TFuncKind {
+    ^self_convention: foundation.AccessConvention?{None}
+    if function.params.len() > 0 && function.params[0].name == names.NAME_SELF {
         self_convention = Val(function.params[0].convention)
     }
     if trait_symbol == {
-        .Val(resolved_trait) -> return TFuncKind.TraitMethod{is_unsafe: function.is_unsafe, self_convention: self_convention, owner_type: owner_type, trait_name: resolved_trait.id, serde_codec: None}
-        .None -> return TFuncKind.Method{self_convention: self_convention, owner_type: owner_type}
-    }
-}
-
-sema_comptime_find_function_source: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, delta: ^[InternerDelta], module_identity: ModuleID, function_key: String) -> SemaComptimeFunctionSource? {
-    module_index_value: sema_registration_module_index(graph, module_identity) ?? return None
-    sema_comptime_indexed_function_source(^type_delta, graph, ^delta, module_index_value, function_key)
-}
-
-// The checked foreign row of the foreign function registered under
-// `function_key`: an inline foreign (`#FFI`) function, or a per-callable
-// `#Import(c)`. A jet.runtime binding is one of the latter, and IR lowers its
-// row as a runtime route on every tier, compile time included. Validation
-// findings are the module check's to report (sema_checked_foreign_functions),
-// so this lookup drops them.
-sema_comptime_foreign_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, function_key: String) -> SemaCheckedForeignFunction? {
-    row: sema_registration_callable_row(graph, function_key) ?? return None
-    if row == .Function(declaring, index) {
-        if sema_function_is_guest_import(graph.interner.names, graph.modules[declaring].program.tables, graph.modules[declaring].functions[index].declaration) {
-            return sema_checked_guest_import_foreign_row(^type_delta, graph, graph.modules[declaring], graph.modules[declaring].functions[index])
-        }
-        ^reported: [Diagnostic]{}
-        ^source: [U8]{}
-        return sema_checked_inline_foreign_row(^type_delta, graph, graph.modules[declaring], graph.modules[declaring].functions[index], ^source, ^reported)
-    }
-    None
-}
-
-// The staged source of the callable registered under `function_key`, through
-// its SymbolId; `module_index` >= 0 keeps only a row that module declares.
-sema_comptime_indexed_function_source: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, delta: ^[InternerDelta], module_index_value: Int, function_key: String) -> SemaComptimeFunctionSource? {
-    row: sema_registration_callable_row(graph, function_key) ?? return None
-    if row == {
-        .Function(declaring, index) -> {
-            if module_index_value >= 0 && declaring != module_index_value { return None }
-            // copy: the source is the caller's own; the row stays in the graph.
-            return Val(SemaComptimeFunctionSource{declaration: sema_registration_function_with_body(graph.modules[declaring], graph.modules[declaring].functions[index]), symbol: graph.modules[declaring].functions[index].symbol.copy(), kind: TFuncKind.TopLevel, raw_protocol_return: graph.modules[declaring].functions[index].raw_protocol_return, base_module_index: declaring, tables_own: None})
-        }
-        .NominalMethod(declaring, owner, index) -> {
-            if module_index_value >= 0 && declaring != module_index_value { return None }
-            ^declaration: sema_registration_function_with_body(graph.modules[declaring], graph.modules[declaring].nominals[owner].methods[index])
-            ^base_module_index: declaring
-            ^tables_own: ASTTables?{None}
-            if declaration.body.len() == 0 && sema_codec_method(graph, graph.modules[declaring].nominals[owner].symbol.name, graph.modules[declaring].nominals[owner].methods[index].symbol.id) == .Val(codec) {
-                if {
-                    // a wave filled the impl: its body, built once, in its
-                    // module's tables.
-                    !sema_codec_impl_pending(graph.modules[codec.module_index].impls[codec.row]) -> {
-                        declaration.body = sema_registration_function_body(graph.modules[codec.module_index], graph.modules[codec.module_index].impls[codec.row].methods[codec.method_row])
-                        base_module_index = codec.module_index
-                    }
-                    sema_codec_generated_position(graph, codec.module_index, codec.row) == .Val(position) -> {
-                        ^built: ast_tables_over(graph.modules[codec.module_index].program.tables)
-                        if sema_codec_generated_body(^type_delta, ^built, ^delta, graph, codec.module_index, codec.row, position, sema_graph_name_text(graph, graph.modules[codec.module_index].impls[codec.row].methods[codec.method_row].declaration.name)) == .Val(body) {
-                            declaration.body = body
-                            base_module_index = codec.module_index
-                            tables_own = Val(built)
-                        }
-                    }
-                }
-            }
-            // copy: the result owns its `graph.modules[declaring].nominals[owner].methods[index].symbol`; the caller keeps `graph`.
-            return Val(SemaComptimeFunctionSource{declaration: declaration, symbol: graph.modules[declaring].nominals[owner].methods[index].symbol.copy(), kind: sema_comptime_method_kind(graph.modules[declaring].nominals[owner].methods[index].declaration, graph.modules[declaring].nominals[owner].ty, None), raw_protocol_return: graph.modules[declaring].nominals[owner].methods[index].raw_protocol_return, base_module_index: base_module_index, tables_own: tables_own})
-        }
-        .ImplMethod(declaring, owner, index) -> {
-            if module_index_value >= 0 && declaring != module_index_value { return None }
-            ^declaration: sema_registration_function_with_body(graph.modules[declaring], graph.modules[declaring].impls[owner].methods[index])
-            ^tables_own: ASTTables?{None}
-            if sema_codec_impl_pending(graph.modules[declaring].impls[owner]) && sema_codec_generated_position(graph, declaring, owner) == .Val(position) {
-                ^built: ast_tables_over(graph.modules[declaring].program.tables)
-                if sema_codec_generated_body(^type_delta, ^built, ^delta, graph, declaring, owner, position, sema_graph_name_text(graph, declaration.name)) == .Val(body) {
-                    declaration.body = body
-                    tables_own = Val(built)
-                }
-            }
-            // copy: the result owns its `graph.modules[declaring].impls[owner].methods[index].symbol`; the caller keeps `graph`.
-            return Val(SemaComptimeFunctionSource{declaration: declaration, symbol: graph.modules[declaring].impls[owner].methods[index].symbol.copy(), kind: sema_comptime_method_kind(graph.modules[declaring].impls[owner].methods[index].declaration, graph.modules[declaring].impls[owner].target_type, graph.modules[declaring].impls[owner].trait_symbol), raw_protocol_return: graph.modules[declaring].impls[owner].methods[index].raw_protocol_return, base_module_index: declaring, tables_own: tables_own})
-        }
-        .Foreign(_, _) -> return None
+        .Val(resolved_trait) -> return foundation.TFuncKind.TraitMethod{is_unsafe: function.is_unsafe, self_convention: self_convention, owner_type: owner_type, trait_name: resolved_trait.id, serde_codec: None}
+        .None -> return foundation.TFuncKind.Method{self_convention: self_convention, owner_type: owner_type}
     }
 }
 
 // Read the environment's staged graph only inside these checks; subsequent
 // environment writes must not turn the graph payload into an owned snapshot.
-sema_comptime_normalize_owner: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, owner: TypeID, module_identity: ModuleID) -> TypeID {
+comptime_normalize_owner: fn(type_delta: ^[foundation.InternerDelta], environment: ScopeEnvironment, program: ProgramTables, owner: foundation.TypeID, module_identity: names.ModuleID) -> foundation.TypeID {
     graph: program.registration_graph
-    sema_function_normalize_owner_type(^type_delta, graph, owner, module_identity)
+    function_normalize_owner_type(^type_delta, graph, owner, module_identity)
 }
 
-sema_comptime_owner_generic_params: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, owner: TypeID, module_identity: ModuleID, diagnostics: ^[Diagnostic]) -> SemaGenericParamsResult {
+comptime_owner_generic_params: fn(type_delta: ^[foundation.InternerDelta], environment: ScopeEnvironment, program: ProgramTables, owner: foundation.TypeID, module_identity: names.ModuleID, diagnostics: ^[foundation.Diagnostic]) -> GenericParamsResult {
     graph: program.registration_graph
-    sema_function_owner_generic_params(^type_delta, graph, owner, module_identity, ^diagnostics)
-}
-
-// The result of a comptime function check that could not run, with `reason`
-// as its one incomplete reason.
-sema_comptime_function_unresolved: fn(module_identity: ModuleID, function_key: String, reason: String) -> SemaComptimeFunctionResult {
-    SemaComptimeFunctionResult{
-        module_identity: module_identity,
-        function_key: function_key.copy(),
-        function: None,
-        waiting_dependencies: [String]{},
-        calls: [SemaComptimeRequest]{},
-        reachable_function_keys: [String]{},
-        call_facts: [SemaCallSiteFact]{},
-        name_references: [SemaNameReferenceFact]{},
-        comptime_body_sources: [SemaComptimeBodySource]{},
-        compute_facts: sema_compute_facts_empty(function_key),
-        diagnostics: [Diagnostic]{},
-        exact_int_reachable: false,
-        copy_events: [SemaCopyEvent]{},
-        complete: false,
-        incomplete_reasons: [String]{reason},
-    }
+    function_owner_generic_params(^type_delta, graph, owner, module_identity, ^diagnostics)
 }
 
 // `memory_plan` is the graph's memory plan, built once by the caller: known-
@@ -552,237 +748,23 @@ sema_comptime_function_unresolved: fn(module_identity: ModuleID, function_key: S
 // instead of calling this again.
 // `comptime_scopes` are the run's module scopes (sema_comptime_scopes_init),
 // lent to every item and function check of the run.
-sema_check_comptime_function: fn(graph: SemaRegistrationGraph, environment: ^SemaScopeEnvironment, program: SemaProgramTables, comptime_scopes: ^SemaComptimeScopes, available: SemaComptimeAvailableConstants, memory_plan: SemaFunctionMemoryPlan, values: [SemaComptimeItemValue], module_identity: ModuleID, function_key: String) -> SemaComptimeFunctionResult {
-    unit_conv: if comptime_scopes.host_hooks.unit_conversion == .Exact { SemaUnitConversion.Exact } else { SemaUnitConversion.Unavailable }
-    no_hooks: SemaRegistrationHostHooks{unit_conversion: unit_conv}
-    ^no_cache: SemaCoreBodiesCache{}
-    sema_check_comptime_function_with_hooks(graph, ^environment, program, ^comptime_scopes, available, memory_plan, values, module_identity, function_key, no_hooks, ^no_cache)
-}
-
-sema_check_comptime_function_with_hooks: fn(graph: SemaRegistrationGraph, environment: ^SemaScopeEnvironment, program: SemaProgramTables, comptime_scopes: ^SemaComptimeScopes, available: SemaComptimeAvailableConstants, memory_plan: SemaFunctionMemoryPlan, values: [SemaComptimeItemValue], module_identity: ModuleID, function_key: String, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache) -> SemaComptimeFunctionResult {
-    ^type_delta: [InternerDelta]{}
-    ^unresolved: sema_comptime_function_unresolved(module_identity, function_key, "`{function_key}` has no registered comptime function source in module `{module_text(graph.module_table, module_identity)}`")
-    ^codec_delta: [InternerDelta]{}
-    source: sema_comptime_find_function_source(^type_delta, graph, ^codec_delta, module_identity, function_key) ?? return unresolved
-    declaring_index: sema_registration_module_index(graph, module_identity) ?? return unresolved
-    if source.declaration.inline_foreign != None || sema_function_is_guest_import(graph.interner.names, graph.modules[declaring_index].program.tables, source.declaration) {
-        unresolved.incomplete_reasons = [String]{}
-        unresolved.foreign = sema_comptime_foreign_row(^type_delta, graph, function_key)
-        if unresolved.foreign == None {
-            unresolved.incomplete_reasons.push("the foreign function `{ast_name_text(program.registration_graph.interner.names, source.declaration.name)}` has no checked foreign row")
-            return unresolved
-        }
-        // A per-callable `#Import(c)` has no body, so no failure source and
-        // no edge: the closure's solve proves an unannotated one infallible,
-        // as the bundle solve does (sema_failure_solve).
-        if sema_function_is_guest_import(graph.interner.names, graph.modules[declaring_index].program.tables, source.declaration) {
-            unresolved.failure = Val(SemaFunctionFailureFacts{function_key: function_key.copy(), direct: false, edges: [String]{}})
-        }
-        unresolved.complete = true
-        return unresolved
-    }
-    // Any function a compile-time body reaches runs while building; the
-    // native run's effect gate (E3401) rejects an effectful call. No
-    // `#run fn` or `pure` marker is required.
-    // Retarget module-local scope facts while reading the retained graph
-    // from its single owner in `program`.
-    // copy: a handle copy (Shared facts plus length and frontier ints): this check reads a frozen
-    // prefix while environment.comptime_body_publication keeps advancing.
-    body_values: sema_comptime_body_values_view(environment.comptime_body_publication)
-    entered: sema_scope_environment_enter_comptime_module(^environment, program, module_identity, body_values)
-    if !entered { return unresolved }
-    ^diagnostics: [Diagnostic]{}
-    memory_row: sema_function_memory_position(memory_plan, module_identity, sema_function_memory_owner(program.registration_graph.interner, type_delta, source.kind), sema_program_name_text(program, source.declaration.name), source.declaration.span)
-    ^memory_func: source.declaration
-    ^memory_complete: true
-    if memory_row == {
-        .Val(position) -> {
-            // A pending codec's planned row is its header: the body the
-            // source carries (sema_codec_generated_body) stands.
-            if memory_plan.functions[position].function == .Val(planned) && (planned.body.len() > 0 || source.declaration.body.len() == 0) {
-                memory_func = planned.copy()
-            }
-            loop diagnostic in memory_plan.functions[position].diagnostics {
-                diagnostics.push(diagnostic.copy())
-            }
-            memory_complete = memory_plan.functions[position].complete
-        }
-        .None -> { memory_complete = false }
-    }
-    sema_comptime_scopes_prepare(^comptime_scopes, environment, program, sema_comptime_available_version(available))
-    if !comptime_scopes.slots[comptime_scopes.current].applied {
-        loop diagnostic in comptime_scopes.slots[comptime_scopes.current].diagnostics {
-            diagnostics.push(diagnostic.copy())
-        }
-        sema_attach_diagnostic_source_locations(^diagnostics, 0, environment.source_segments)
-        ^failed: sema_comptime_function_unresolved(module_identity, function_key, "the scope of module `{module_text(graph.module_table, module_identity)}` could not be applied")
-        failed.diagnostics = diagnostics
-        return failed
-    }
-    ^call_facts: [SemaCallSiteFact]{}
-    ^calls: [SemaComptimeRequest]{}
-    ^name_references: [SemaNameReferenceFact]{}
-    ^owner_generic_complete: true
-    ^function_kind: source.kind
-    owner_type: sema_function_kind_owner_type(source.kind)
-    if !type_is_none(owner_type) {
-        owner: owner_type
-        normalized_owner_type: sema_comptime_normalize_owner(^type_delta, environment, program, owner, module_identity)
-        if type_is_none(normalized_owner_type) { return unresolved }
-        owner_generics: sema_comptime_owner_generic_params(^type_delta, environment, program, normalized_owner_type, module_identity, ^diagnostics)
-        environment.generic_params = owner_generics.params
-        if !owner_generics.complete { owner_generic_complete = false }
-        function_kind = if source.kind == {
-            .Method(convention, _) -> TFuncKind.Method{self_convention: convention, owner_type: normalized_owner_type}
-            .TraitMethod(is_unsafe, convention, _, trait_symbol, codec) -> TFuncKind.TraitMethod{is_unsafe: is_unsafe, self_convention: convention, owner_type: normalized_owner_type, trait_name: trait_symbol, serde_codec: codec}
-            .TopLevel -> source.kind
-        }
-    }
-    mark: sema_scope_mark(^comptime_scopes.slots[comptime_scopes.current].table)
-    comptime_scopes.slots[comptime_scopes.current].table.comptime_execution_depth = 1
-    // The demand this check records rides the result, for a body pass that
-    // takes it to record again (SemaDemandCapture). A Core function's check
-    // loads from the Core library's bodies file as the body pass's does
-    // (CoreBodies.jet sema_core_body_loaded), and that check is the one the
-    // body pass then reuses.
-    capture_prior: sema_demand_capture_open(graph)
-    module_index_value: sema_registration_module_index(graph, module_identity) ?? -1
-    comptime_scopes.slots[comptime_scopes.current].table.type_delta = [InternerDelta]{}
-    loaded: if module_index_value >= 0 { sema_core_body_loaded(program, host_hooks, ^core_cache, module_index_value, source.symbol.id, ^comptime_scopes.slots[comptime_scopes.current].table.type_delta, ^diagnostics, ^call_facts, ^calls, ^name_references) } else { None }
-    ^checked: if loaded.move() == .Val(found) { found } else {
-        comptime_scopes.slots[comptime_scopes.current].table.type_delta = codec_delta
-        sema_function_check(^type_delta, program.registration_graph.modules[source.base_module_index].program.tables, memory_func, sema_program_symbol_key(program, source.symbol.id), function_kind, source.raw_protocol_return, ^environment, program, ^comptime_scopes.slots[comptime_scopes.current].table, comptime_scopes.host_hooks, ^diagnostics, ^call_facts, ^calls, ^name_references, tables_own: source.tables_own.move())
-    }
-    ^fn_delta: [InternerDelta]{}
-    sema_drain_scope_delta(program, ^fn_delta, ^comptime_scopes.slots[comptime_scopes.current].table, ^checked, ^calls, 0)
-    // A propagation site that reaches `Err` from a Core error family member
-    // converts through its module's Prelude routine, which a module check
-    // injects after its bodies. A compile-time closure runs before that, so
-    // this check injects the routines the body demands, and the closure
-    // builds them beside it. The body moves into a one-row list for the
-    // injection's demand walk and back. The routines' own facts stay out of
-    // the body's, which a module check that reuses this result records.
-    ^conversions: [FnBody]{}
-    ^conversion_reasons: [String]{}
-    ^conversion_call_facts: [SemaCallSiteFact]{}
-    taken: checked.value.move()
-    checked.value = None
-    if taken.move() == .Val(checked_function) {
-        ^bodies: [FnBody]{checked_function}
-        ^conversion_requests: [SemaComptimeRequest]{}
-        ^conversion_references: [SemaNameReferenceFact]{}
-        ^_: sema_inject_prelude_error_conversions(program.registration_graph.modules[environment.module_row].program.tables, sema_scope_environment_module_text(environment, program), ^environment, program, ^comptime_scopes.slots[comptime_scopes.current].table, comptime_scopes.host_hooks, ^bodies, [Int:[SemaPreludeConversionDemand]]{}, ^fn_delta, ^diagnostics, ^conversion_call_facts, ^conversion_requests, ^conversion_references, ^conversion_reasons)
-        loop bodies.len() > 1 { conversions.push(bodies.pop() ?? break) }
-        conversions.reverse()
-        checked.value = bodies.pop()
-    }
-    // This body runs while building, but it is checked as the run-time code
-    // it also is, so its calls of a `#Runtime(.Only)` function are refused
-    // here (E1022). A `#run fn`'s own check refuses them already.
-    if !source.declaration.is_comptime {
-        loop fact in call_facts {
-            callee: fact.callee ?? skip
-            row: sema_registration_callable_row_of(graph, callee) ?? skip
-            if sema_callable_runtime_only(graph, row) {
-                diagnostics.push(sema_runtime_only_build_time_diagnostic("Compile-time code calls `{sema_effect_comptime_callee_name(symbol_table_key(graph.symbols, callee))}`", fact.span))
-            }
-        }
-    }
-    demand: sema_demand_capture_close(graph, ^^capture_prior)
-    sema_scope_rollback(^comptime_scopes.slots[comptime_scopes.current].table, mark)
-    ^waiting: [String]{}
-    if available.counted_values >= values.len() {
-        ^seen_wait: name_table()
-        loop reference in name_references {
-            if reference.symbol.kind != SymbolKind.Constant { skip }
-            key: symbol_table_key(graph.symbols, reference.symbol.id)
-            if name_find(available.keys, key) != None || name_find(seen_wait, key) != None { skip }
-            ^_: name_intern(^seen_wait, key)
-            waiting.push(key)
-        }
-    } else {
-        dependencies: sema_comptime_environment_dependencies(environment, program, name_references, values) ?? return unresolved
-        waiting = sema_comptime_waiting_dependencies(available, dependencies)
-    }
-    sema_attach_diagnostic_source_locations(^diagnostics, 0, environment.source_segments)
-    ^incomplete_reasons: [String]{}
-    if !memory_complete { incomplete_reasons.push("its memory plan row is missing or incomplete") }
-    if !owner_generic_complete {
-        incomplete_reasons.push("its owner's generic parameters could not be resolved")
-    }
-    if !checked.complete {
-        if checked.incomplete_reasons.len() == 0 {
-            incomplete_reasons.push("body checking is incomplete")
-        }
-        incomplete_reasons.extend(checked.incomplete_reasons.move())
-    }
-    incomplete_reasons.extend(^^conversion_reasons)
-    settled: memory_complete && checked.complete && owner_generic_complete && waiting.len() == 0 && incomplete_reasons.len() == 0
-    pending_obligations: sema_diagnostics_have_pending_obligations(diagnostics, 0)
-    complete: settled && !pending_obligations && !sema_has_error_since(diagnostics, 0)
-    // A body that reads a constant not staged yet is checked again once that
-    // constant lands; what this check reports past the unstaged read (a name
-    // bound from its value, an obligation its callees' rows would settle) is
-    // a consequence of the wait, never a finding.
-    if waiting.len() > 0 { diagnostics = [Diagnostic]{} }
-    ^reachable: sema_comptime_environment_reachable_function_keys(environment, program, call_facts)
-    loop key in sema_comptime_environment_reachable_function_keys(environment, program, conversion_call_facts) {
-        if !reachable.contains(key) { reachable.push(key) }
-    }
-    if checked.value == .Val(body) {
-        resolved_graph: program.registration_graph
-        sema_comptime_drop_close_keys(resolved_graph, ^fn_delta, body.tree, module_identity, ^reachable)
-    }
-    SemaComptimeFunctionResult{
-        module_identity: module_identity,
-        function_key: function_key.copy(),
-        function: checked.value.move(),
-        waiting_dependencies: waiting,
-        calls: calls,
-        reachable_function_keys: reachable,
-        call_facts: call_facts,
-        name_references: name_references,
-        comptime_body_sources: checked.comptime_body_sources.move(),
-        compute_facts: checked.compute_facts,
-        exact_int_reachable: checked.exact_int_reachable,
-        copy_events: checked.copy_events.move(),
-        eval_answers: checked.eval_answers.move(),
-        diagnostics: diagnostics.copy(),
-        complete: complete,
-        incomplete_reasons: incomplete_reasons,
-        failure: checked.failure,
-        obligations_pending: settled && pending_obligations && !sema_check_function_failed(diagnostics, 0, true),
-        codec_demand: demand.codecs.move(),
-        derive_demand: demand.derived.move(),
-        recorded_calls: checked.recorded_calls.move(),
-        conversions: conversions,
-        type_delta: fn_delta.move(),
-    }
-}
-
-// Read-only graph reads of a comptime function check: the environment is
-// borrowed, so reading its registration graph never copies the graph (a
-// writable parameter would). None when the environment carries no graph.
-sema_comptime_environment_dependencies: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, references: [SemaNameReferenceFact], values: [SemaComptimeItemValue]) -> [String]? {
-    resolved_graph: program.registration_graph
-    Val(sema_comptime_dependencies_from_references(resolved_graph, references, values))
-}
-
-sema_comptime_environment_reachable_function_keys: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, call_facts: [SemaCallSiteFact]) -> [String] {
-    resolved_graph: program.registration_graph
-    sema_comptime_reachable_function_keys(resolved_graph, call_facts)
+check_comptime_function: fn(graph: RegistrationGraph, environment: ^ScopeEnvironment, program: ProgramTables, comptime_scopes: ^ComptimeScopes, available: ComptimeAvailableConstants, memory_plan: Plan, values: [ComptimeItemValue], module_identity: names.ModuleID, function_key: String) -> ComptimeFunctionResult {
+    unit_conv: if comptime_scopes.host_hooks.unit_conversion == .Exact { UnitConversion.Exact } else { UnitConversion.Unavailable }
+    no_hooks: RegistrationHostHooks{unit_conversion: unit_conv}
+    ^no_cache: CoreBodiesCache{}
+    check_comptime_function_with_hooks(graph, ^environment, program, ^comptime_scopes, available, memory_plan, values, module_identity, function_key, no_hooks, ^no_cache)
 }
 
 // Adds the diagnostics `comptime_functions` bring a finalization to
 // `diagnostics`; whether they leave it complete. A pending result's
 // obligations reach the failure solve through the body pass that reuses it
 // (sema_comptime_push_obligations).
-sema_comptime_function_diagnostics: fn(comptime_functions: [SemaComptimeFunctionResult], diagnostics: ^[Diagnostic]) -> Bool {
-    mark: sema_failure_obligation_mark()
+comptime_function_diagnostics: fn(comptime_functions: [ComptimeFunctionResult], diagnostics: ^[foundation.Diagnostic]) -> Bool {
+    mark: failure_obligation_mark()
     ^complete: true
     loop result in comptime_functions {
         loop diagnostic in result.diagnostics {
-            if result.obligations_pending && sema_failure_obligation_callee(diagnostic, mark) != None {
+            if result.obligations_pending && failure_obligation_callee(diagnostic, mark) != None {
                 skip
             }
             diagnostics.push(diagnostic.copy())
@@ -790,4 +772,5 @@ sema_comptime_function_diagnostics: fn(comptime_functions: [SemaComptimeFunction
         if !result.complete && !result.obligations_pending { complete = false }
     }
     complete
+}
 }

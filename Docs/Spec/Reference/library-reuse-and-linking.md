@@ -115,28 +115,24 @@ convention at this edge does not make Jet's internal layout stable.
 
 ### A Jet program loads Jet at run time
 
-Under **D-LIB-DYNTRUST1=A**, a loadable `Library` produces a `.jetlib` file
-pinned to one compiler identity. Its header records the host-native target, ABI
-version, library name, checked top-level function export table, and payload
-length. The loaded library declares its effects like any package; the host
-states a grant at the load site. A library asking for more is refused before it
-is mapped.
-
-The canonical Jet-side loader is:
+A Jet program loads another Jet library at run time as a sandbox Component
+through `core.plugin`. The library keeps its one named export surface; the host
+passes one narrowed `Authority`, and every declared typed import is checked
+before guest code runs:
 
 ```jet
-use library: core.mod
+use plugin: core.plugin
 
-loaded: library.load(
-    ".jet/build/loadable.jetlib",
-    grant: { read: [".jet/build"] },
-)
+policy: Authority.from_rights(["FS.Read(\"repo\")"])
+library: plugin.load("build/library.wasm", policy)
+tick: library.on_tick(41) ?? panic("on_tick failed")
 ```
 
-The loader verifies declared symbols, maps through the platform bridge, and
-releases the handle before deleting staged payload. JIT and interpreter
-teardown release their load tables. The grant is explicit: loading a package
-does not silently grant arbitrary filesystem or process access.
+The grant is explicit: loading a library does not silently grant arbitrary
+filesystem or process access. A loadable `Library` output also writes a
+`.jetlib` file pinned to one compiler identity. Its header records the
+host-native target, ABI version, library name, checked top-level function
+export table, and payload length.
 
 ## ABI stance
 
@@ -178,9 +174,7 @@ a warning.
 |---|---|
 | **D-LIB-REUSE1=B** | Sealed package objects, plus pinned Jet libraries loaded at run time; no public stable ABI. |
 | **D-LIB-EXPORT1=C** | `Library` emits native static/shared output, a C header, and generated bindings for each named language. |
-| **D-LIB-DYNTRUST1=A** | A loaded library declares effects; the host grants a set at the load site; anything more is refused before mapping. |
 | **D-LIB-NAME1=A** | `Library` is the ratified output field, not a new output kind; loadable files use `.jetlib`. |
-| **D-LIB-CALLGRANT1=A** | `library.load("./mods/f16.jetlib", grant: { read: ["./mods"] })` keeps the grant at the load site; loaded exports are typed members such as `library.on_tick(dt)`. |
 
 The implementation and its tests are authoritative for artifact names and
 backend-specific files. This page defines the compatibility and trust rules,

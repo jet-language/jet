@@ -1,9 +1,14 @@
+use {
+    canonical_json
+    names: "../AST/Names.jet"
+}
+
 // Adapted verbatim in meaning from origin/port/compiler CanonicalJson.jet
 // (parse_canonical). The existing canonical value and encoder own ordering;
 // this reader verifies its bytes rather than accepting merely-equivalent JSON
 // as an authenticated receipt section.
-canonical_json_error: fn(message: String) -> CanonicalJSONError {
-    CanonicalJSONError{message: message.copy()}
+canonical_json_error: fn(message: String) -> canonical_json.JSONError {
+    canonical_json.JSONError{message: message.copy()}
 }
 
 canonical_json_valid_integer: fn(value: String) -> Bool {
@@ -17,11 +22,11 @@ canonical_json_valid_integer: fn(value: String) -> Bool {
     true
 }
 
-canonical_json_integer: fn(value: String) -> CanonicalJSON CanonicalJSONError! {
+canonical_json_integer: fn(value: String) -> canonical_json.CanonicalJSON canonical_json.JSONError! {
     if !canonical_json_valid_integer(value) {
         return Err(canonical_json_error("non-canonical integer `{value}`"))
     }
-    Ok(CanonicalJSON.Integer(value.copy()))
+    Ok(canonical_json.CanonicalJSON.Integer(value.copy()))
 }
 
 CanonicalJSONParser: struct {
@@ -40,7 +45,7 @@ canonical_json_take: fn(parser: ^CanonicalJSONParser) -> Int {
     byte
 }
 
-canonical_json_parse: fn(bytes: [U8]) -> CanonicalJSON CanonicalJSONError! {
+canonical_json_parse: fn(bytes: [U8]) -> canonical_json.CanonicalJSON canonical_json.JSONError! {
     _: String.from_bytes(bytes) !! return Err(canonical_json_error("canonical JSON is not UTF-8"))
     if bytes.len() >= 3 && (Int{bytes[0]}) == 239 && (Int{bytes[1]}) == 187 && (Int{bytes[2]}) == 191 {
         return Err(canonical_json_error("canonical JSON has a BOM"))
@@ -56,41 +61,44 @@ canonical_json_parse: fn(bytes: [U8]) -> CanonicalJSON CanonicalJSONError! {
     if parser.at != parser.bytes.len() {
         return Err(canonical_json_error("trailing bytes after canonical JSON value"))
     }
-    if canonical_json_bytes(value) != bytes {
+    if canonical_json.json_bytes(value) != bytes {
         return Err(canonical_json_error("JSON is valid but not A-canonical"))
     }
     Ok(value)
 }
 
-canonical_json_value: fn(parser: ^CanonicalJSONParser) -> CanonicalJSON CanonicalJSONError! {
+canonical_json_value: fn(parser: ^CanonicalJSONParser) -> canonical_json.CanonicalJSON canonical_json.JSONError! {
     byte: canonical_json_peek(parser)
     if byte == -1 { return Err(canonical_json_error("unexpected end of JSON")) }
-    if byte == 34 { return Ok(CanonicalJSON.String(canonical_json_string(^parser)!)) }
-    if byte == 91 { return canonical_json_array(^parser)! }
-    if byte == 123 { return canonical_json_parse_object(^parser)! }
-    if byte == 110 || byte == 116 || byte == 102 {
-        word: if {
-            byte == 110 -> "null"
-            byte == 116 -> "true"
-            else -> "false"
-        }
-        raw: word.bytes()
-        if parser.at + raw.len() > parser.bytes.len() {
-            return Err(canonical_json_error("invalid JSON literal"))
-        }
-        loop index in 0..<raw.len() {
-            if parser.bytes[parser.at + index] != raw[index] {
+    if byte == {
+        34 -> return Ok(canonical_json.CanonicalJSON.String(canonical_json_string(^parser)!))
+        91 -> return canonical_json_array(^parser)!
+        123 -> return canonical_json_parse_object(^parser)!
+        110 | 116 | 102 -> {
+            word: if byte == {
+                110 -> "null"
+                116 -> "true"
+                else -> "false"
+            }
+            raw: word.bytes()
+            if parser.at + raw.len() > parser.bytes.len() {
                 return Err(canonical_json_error("invalid JSON literal"))
             }
+            loop index in 0..<raw.len() {
+                if parser.bytes[parser.at + index] != raw[index] {
+                    return Err(canonical_json_error("invalid JSON literal"))
+                }
+            }
+            parser.at += raw.len()
+            return Ok(
+                if byte == {
+                    110 -> canonical_json.CanonicalJSON.Null
+                    116 -> canonical_json.CanonicalJSON.Bool(true)
+                    else -> canonical_json.CanonicalJSON.Bool(false)
+                },
+            )
         }
-        parser.at += raw.len()
-        return Ok(
-            if {
-                byte == 110 -> CanonicalJSON.Null
-                byte == 116 -> CanonicalJSON.Bool(true)
-                else -> CanonicalJSON.Bool(false)
-            },
-        )
+        else -> {}
     }
     if byte == 45 || (byte >= 48 && byte <= 57) {
         start: parser.at
@@ -106,7 +114,7 @@ canonical_json_value: fn(parser: ^CanonicalJSONParser) -> CanonicalJSON Canonica
     Err(canonical_json_error("invalid canonical JSON token"))
 }
 
-canonical_json_string: fn(parser: ^CanonicalJSONParser) -> String CanonicalJSONError! {
+canonical_json_string: fn(parser: ^CanonicalJSONParser) -> String canonical_json.JSONError! {
     if canonical_json_take(^parser) != 34 { return Err(canonical_json_error("expected JSON string")) }
     ^out: [U8]{}
     loop {
@@ -154,14 +162,14 @@ canonical_json_string: fn(parser: ^CanonicalJSONParser) -> String CanonicalJSONE
                 }
                 skip
             }
-            decoded: if {
-                escape == 34 -> 34
-                escape == 92 -> 92
-                escape == 98 -> 8
-                escape == 102 -> 12
-                escape == 110 -> 10
-                escape == 114 -> 13
-                escape == 116 -> 9
+            decoded: if escape == {
+                34 -> 34
+                92 -> 92
+                98 -> 8
+                102 -> 12
+                110 -> 10
+                114 -> 13
+                116 -> 9
                 else -> -1
             }
             if decoded < 0 { return Err(canonical_json_error("invalid JSON string escape")) }
@@ -173,29 +181,29 @@ canonical_json_string: fn(parser: ^CanonicalJSONParser) -> String CanonicalJSONE
     }
 }
 
-canonical_json_array: fn(parser: ^CanonicalJSONParser) -> CanonicalJSON CanonicalJSONError! {
+canonical_json_array: fn(parser: ^CanonicalJSONParser) -> canonical_json.CanonicalJSON canonical_json.JSONError! {
     parser.at += 1
-    ^values: [CanonicalJSON]{}
+    ^values: [canonical_json.CanonicalJSON]{}
     if canonical_json_peek(parser) == 93 {
         parser.at += 1
-        return Ok(CanonicalJSON.Array(values))
+        return Ok(canonical_json.CanonicalJSON.Array(values))
     }
     loop {
         values.push(canonical_json_value(^parser)!)
         separator: canonical_json_take(^parser)
-        if separator == 93 { return Ok(CanonicalJSON.Array(values)) }
+        if separator == 93 { return Ok(canonical_json.CanonicalJSON.Array(values)) }
         if separator != 44 { return Err(canonical_json_error("invalid JSON array")) }
     }
 }
 
-canonical_json_parse_object: fn(parser: ^CanonicalJSONParser) -> CanonicalJSON CanonicalJSONError! {
+canonical_json_parse_object: fn(parser: ^CanonicalJSONParser) -> canonical_json.CanonicalJSON canonical_json.JSONError! {
     parser.at += 1
-    ^values: [CanonicalJSONField]{}
-    ^seen_keys: name_column_table()
-    ^seen: name_column()
+    ^values: [canonical_json.JSONField]{}
+    ^seen_keys: names.name_column_table()
+    ^seen: names.name_column()
     if canonical_json_peek(parser) == 125 {
         parser.at += 1
-        return Ok(CanonicalJSON.Object(values))
+        return Ok(canonical_json.CanonicalJSON.Object(values))
     }
     loop {
         key: canonical_json_string(^parser)!
@@ -203,17 +211,17 @@ canonical_json_parse_object: fn(parser: ^CanonicalJSONParser) -> CanonicalJSON C
             return Err(canonical_json_error("missing JSON object colon"))
         }
         value: canonical_json_value(^parser)!
-        if name_column_get(seen_keys, seen, key) != None { return Err(canonical_json_error("duplicate JSON key `{key}`")) }
-        name_column_set(^seen_keys, ^seen, key, 0)
-        values.push(CanonicalJSONField{key: key, value: value})
+        if names.name_column_get(seen_keys, seen, key) != None { return Err(canonical_json_error("duplicate JSON key `{key}`")) }
+        names.name_column_set(^seen_keys, ^seen, key, 0)
+        values.push(canonical_json.JSONField{key: key, value: value})
         separator: canonical_json_take(^parser)
-        if separator == 125 { return canonical_json_object(values)! }
+        if separator == 125 { return canonical_json.json_object(values)! }
         if separator != 44 { return Err(canonical_json_error("invalid JSON object")) }
     }
 }
 
 // Structural equality, without allocating encoded JSON bytes.
-canonical_json_equal: fn(left: CanonicalJSON, right: CanonicalJSON) -> Bool {
+canonical_json_equal: fn(left: canonical_json.CanonicalJSON, right: canonical_json.CanonicalJSON) -> Bool {
     if left == {
         .Null -> right == .Null
         .Bool(value) -> if right == .Bool(other) { value == other } else { false }

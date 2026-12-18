@@ -1,0 +1,851 @@
+// The Canvas edit scenarios. Each drives a gesture on the graph of one
+// function of Tests/Cases/Canvas/CanvasEdits.fixture/edits.jet with pointer
+// and key input, then reads the source the server keeps. A write must be one
+// accepted source transaction; its source must reproject to the graph the
+// page shows, stay as it is under the formatter, and come back byte for byte
+// on undo and redo. A refusal must be visible and write no byte.
+
+// Before the page's first script runs: keep every error the page doesn't
+// catch, every listener an element gets (the Details audit reads them), and
+// each transaction the page posts with its HTTP status. `window.__edit` reads
+// the shown graph for the scenarios.
+EDIT_PAGE: """
+() => {{
+  window.__pageErrors = [];
+  addEventListener("error", (e) => window.__pageErrors.push(String(e.message) + " at " + e.filename + ":" + e.lineno));
+  addEventListener("unhandledrejection", (e) => window.__pageErrors.push("unhandled rejection: " + String(e.reason && (e.reason.stack || e.reason))));
+  const listened = new WeakMap();
+  const listen = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function (type, listener, options) {{
+    if (this instanceof Element) {{
+      const kinds = listened.get(this) || new Set();
+      kinds.add(String(type));
+      listened.set(this, kinds);
+    }}
+    return listen.call(this, type, listener, options);
+  }};
+  const live = (el, kinds) => Array.from(listened.get(el) || []).some((kind) => kinds.includes(kind));
+  const real = window.fetch.bind(window);
+  const tx = [];
+  window.fetch = async (input, init) => {{
+    const url = new URL(String(typeof input === "string" ? input : input.url), location.href);
+    if (!url.pathname.endsWith("/transaction")) return real(input, init);
+    let op = "";
+    try {{
+      op = String(JSON.parse((init && init.body) || "{{}}").op || "");
+    }} catch (_) {{
+      op = "";
+    }}
+    const entry = {{ op, status: 0 }};
+    tx.push(entry);
+    const response = await real(input, init);
+    entry.status = response.status;
+    return response;
+  }};
+  const test = () => window.__jetCanvasTest || {{}};
+  const shown = () => {{
+    const s = test();
+    return ((s.doc && s.doc.graphs) || []).find((g) => g.graph_id === s.graphId) || null;
+  }};
+  const slice = (span) => new TextDecoder().decode(new TextEncoder().encode(String(test().sourceText || "")).slice(span.start, span.end));
+  const within = (inner, outer) => !!inner && !!outer && inner.start >= outer.start && inner.end <= outer.end;
+  const edit = {{
+    written: (from) => tx.slice(from).filter((e) => e.status >= 200 && e.status < 300 && !e.op.startsWith("preview_")).length,
+    pending: () => tx.filter((e) => e.status === 0).length,
+    tx,
+    // The statement node whose source starts with `text`.
+    stmt: (text) => {{
+      const g = shown();
+      const nodes = ((g && g.nodes) || []).filter((n) => n.source_span && n.kind !== "entry" && slice(n.source_span).startsWith(text));
+      nodes.sort((a, b) => (b.node_id.includes(":stmt:") - a.node_id.includes(":stmt:")) || ((b.source_span.end - b.source_span.start) - (a.source_span.end - a.source_span.start)));
+      return nodes[0] || null;
+    }},
+    entry: () => {{
+      const g = shown();
+      return ((g && g.nodes) || []).find((n) => n.kind === "entry") || null;
+    }},
+    // The inline expression whose source is `text`, inside the statement
+    // starting with `stmt` when that is given.
+    inline: (text, stmt) => {{
+      const g = shown();
+      const host = stmt ? edit.stmt(stmt) : null;
+      return ((g && g.inline_exprs) || []).find((e) => (String(e.source || "") === text || (e.source_span && slice(e.source_span) === text))
+        && (!host || within(e.source_span, host.source_span))) || null;
+    }},
+    inputOf: (expr) => {{
+      const g = shown();
+      if (!expr) return null;
+      const pins = ((g && g.pins) || []).filter((p) => p.node_id === expr.node_id && p.direction === "input");
+      return pins.find((p) => p.name === expr.role) || pins.find((p) => within(expr.source_span, p.source_span)) || null;
+    }},
+    param: (name) => {{
+      const g = shown();
+      const entry = edit.entry();
+      return (entry && ((g.pins || []).find((p) => p.node_id === entry.node_id && p.direction === "output" && p.name === name))) || null;
+    }},
+    exec: (node, direction) => {{
+      const g = shown();
+      if (!node) return null;
+      return ((g && g.pins) || []).find((p) => p.node_id === node.node_id && p.direction === direction && (p.type === "exec" || p.name === "exec" || p.ability === "control")) || null;
+    }},
+    // The input a data wire from `pin` reaches, inside the statement starting
+    // with `stmt` when that is given.
+    fedBy: (pin, stmt) => {{
+      const g = shown();
+      if (!pin) return null;
+      const host = stmt ? edit.stmt(stmt) : null;
+      const pins = (g && g.pins) || [];
+      for (const wire of (g && g.wires) || []) {{
+        if (wire.from_pin !== pin.pin_id || wire.wire_kind !== "data") continue;
+        const to = pins.find((p) => p.pin_id === wire.to_pin);
+        if (to && (!host || within(to.source_span, host.source_span))) return to;
+      }}
+      return null;
+    }},
+    point: (pin) => {{
+      if (!pin) return {{ error: "no such pin" }};
+      const p = (test().pinPoints || {{}})[pin.pin_id];
+      return p && Number.isFinite(p.client_x) ? {{ x: p.client_x, y: p.client_y }} : {{ error: "pin " + pin.pin_id + " is not shown" }};
+    }},
+    // Where the control wire into `pin` ends, the handle a reorder drags.
+    wireEnd: (pin) => {{
+      if (!pin) return {{ error: "no such pin" }};
+      const hit = (test().wireEndpoints || []).find((h) => h.pin_id === pin.pin_id && h.endpoint === "to" && h.wire_kind === "control");
+      return hit ? {{ x: hit.client_x, y: hit.client_y }} : {{ error: "no control wire ends at " + pin.pin_id }};
+    }},
+    snapshot: (doc) => JSON.stringify({{
+      protocol: doc && doc.protocol,
+      source_id: doc && doc.source_id,
+      revision: doc && doc.revision,
+      source_text: doc && doc.source_text,
+      graphs: ((doc && doc.graphs) || []).map((g) => ({{ graph_id: g.graph_id, title: g.title, function: g.function, nodes: g.nodes, pins: g.pins, wires: g.wires, inline_exprs: g.inline_exprs, rails: g.rails }}))
+    }}),
+    // Each rendered Details control with no live operation: a button no click
+    // reaches, a field whose apply operation has no live Apply button, or a
+    // field with neither its own listener nor an apply operation.
+    deadDetailsControls: () => {{
+      const root = document.getElementById("details");
+      if (!root) return ["#details is not rendered"];
+      const applies = Array.from(root.querySelectorAll("[data-field-apply]"));
+      const name = (el) => el.tagName.toLowerCase() + (el.id ? "#" + el.id : "") + " " + (el.getAttribute("data-details-input") || el.getAttribute("aria-label") || el.title || el.textContent.trim().slice(0, 40));
+      const dead = [];
+      for (const el of root.querySelectorAll("button, input, select, textarea")) {{
+        if (el.type === "hidden") continue;
+        if (el.tagName === "BUTTON") {{
+          if (!live(el, ["click"])) dead.push(name(el) + ": no click operation");
+          continue;
+        }}
+        const op = el.getAttribute("data-details-apply-op");
+        if (op) {{
+          const button = applies.find((b) => b.getAttribute("data-field-apply") === op);
+          if (!button || !live(button, ["click"])) dead.push(name(el) + ": apply operation " + op + " has no live Apply button");
+        }} else if (!live(el, ["input", "change", "keydown", "click"])) {{
+          dead.push(name(el) + ": no operation");
+        }}
+      }}
+      return dead;
+    }}
+  }};
+  window.__edit = edit;
+}}
+"""
+
+// Open the Canvas in a 1440x900 window with EDIT_PAGE installed, dismiss the
+// first-run guide and show the graph of `graph_title`. An error the page
+// throws while loading fails the scenario.
+edit_prepare: fn(c: Ctx, graph_title: String) Failure! {
+    set_viewport(c, 1440, 900)!
+    add_preload(c, EDIT_PAGE)!
+    if open_canvas(c) == .Err(problem) {
+        return Err(fail_with("{problem.message}; the page threw {js(eval(c, "window.__pageErrors || []")!)}"))
+    }
+    thrown: js(eval(c, "window.__pageErrors || []")!)
+    if thrown != "[]" { return Err(fail_with("the Canvas threw while loading: {thrown}")) }
+    if eval_bool(c, "!!document.getElementById('first-run-tour')?.classList.contains('is-open')")! {
+        click_element(c, "document.getElementById('tour-dismiss')", "dismiss the first-run guide")!
+    }
+    show_graph(c, graph_title)!
+}
+
+// Show the graph of `title` and wait until its pins are drawn.
+show_graph: fn(c: Ctx, title: String) Failure! {
+    switch_graph(c, title)!
+    wait_js(c, "(() => {{ const s = window.__jetCanvasTest || {{}}; return s.graphTitle === {q(title)} && Object.keys(s.pinPoints || {{}}).length > 0; }})()", "the {title} graph drawn")!
+    sleep_ms(250)
+    Ok()
+}
+
+// The viewport point `finder`, a JavaScript expression over `window.__edit`
+// as `e`, evaluates to (`{x, y}` or `{error}`).
+page_point: fn(c: Ctx, finder: String, label: String) -> Point Failure! {
+    found: eval(c, "(() => {{ const e = window.__edit; const at = ({finder}); return at || {{ error: 'nothing found' }}; }})()")!
+    problem: text(at(found, "error"))
+    if problem != "" { return Err(fail_with("{label}: {problem}")) }
+    Ok(Point{x: num(at(found, "x")), y: num(at(found, "y"))})
+}
+
+// The node id `finder` (over `e`, as in page_point) evaluates the node of.
+node_id_of: fn(c: Ctx, finder: String, label: String) -> String Failure! {
+    id: eval_text(c, "(() => {{ const e = window.__edit; const n = ({finder}); return n ? n.node_id : ''; }})()")!
+    if id == "" { return Err(fail_with("{label}: no such node in {eval_text(c, "(window.__jetCanvasTest || {{}}).graphTitle || ''")!}")) }
+    Ok(id)
+}
+
+// Click the node `node_id` at its center, as a pointer selects it.
+select_node: fn(c: Ctx, node_id: String) Failure! {
+    p: node_center(c, node_id)!
+    click(c, p.x, p.y)!
+    wait_js(c, "((window.__jetCanvasTest || {{}}).selectedNodeIds || []).includes({q(node_id)})", "{node_id} selected")!
+}
+
+// The page's transactions so far: the mark a gesture's writes count from.
+tx_mark: fn(c: Ctx) -> Int Failure! { Ok(int(eval(c, "window.__edit.tx.length")!)) }
+
+// The page's last transaction, its answer and toast: what a failure reports.
+last_tx: fn(c: Ctx) -> String Failure! {
+    eval_text(c, "JSON.stringify({{ tx: window.__jetCanvasLastTx || null, result: window.__jetCanvasLastTxResult || null, toast: (document.getElementById('toast') || {{}}).textContent || '', posted: window.__edit.tx }})")!
+}
+
+// Wait for the gesture since `mark` to land as exactly one accepted source
+// transaction and for the page to show it; the source it wrote.
+committed: fn(c: Ctx, label: String, mark: Int, before: String) -> String Failure! {
+    if wait_js(c, "window.__edit.written({mark}) > 0 && window.__edit.pending() === 0", label) == .Err(_) {
+        return Err(fail_with("{label} wrote no source: {last_tx(c)!}"))
+    }
+    sleep_ms(400)
+    made: int(eval(c, "window.__edit.written({mark})")!)
+    if made != 1 { return Err(fail_with("{label} must be one source transaction, not {made}: {last_tx(c)!}")) }
+    assert_sync(c, label, false)!
+    after: source(c)!
+    if after == before { return Err(fail_with("{label} left the source as it was: {last_tx(c)!}")) }
+    Ok(after)
+}
+
+// The page's graph is the projection of the source the server keeps, at its
+// revision; with `clean`, the source has no error.
+assert_sync: fn(c: Ctx, label: String, clean: Bool) Failure! {
+    base: q(session_url(c, "/canvas/graph"))
+    probe: """
+    (async () => {{
+      const s = window.__jetCanvasTest || {{}};
+      const sourceId = s.doc && s.doc.source_id;
+      const base = {base};
+      const suffix = sourceId ? (base.includes("?") ? "&" : "?") + "source_id=" + encodeURIComponent(sourceId) : "";
+      const fresh = await fetch(base + suffix, {{ cache: "no-store" }}).then((r) => r.json());
+      const now = window.__jetCanvasTest || {{}};
+      const freshSnap = window.__edit.snapshot(fresh);
+      const shownSnap = window.__edit.snapshot(now.doc);
+      return {{
+        same: freshSnap === shownSnap,
+        graphs: ((fresh && fresh.graphs) || []).length,
+        errors: (now.problems || []).filter((p) => p.severity === "error"),
+        fresh: freshSnap.slice(0, 1500),
+        shown: shownSnap.slice(0, 1500)
+      }};
+    }})()
+    """
+    w: deadline(C_WAIT_MS)
+    loop alive(w) {
+        if truthy(at(eval(c, probe)!, "same")) { break }
+        pause()
+    }
+    last: eval(c, probe)!
+    if !truthy(at(last, "same")) {
+        return Err(fail_with("{label}: the shown graph drifted from the projection of the source\nshown: {text(at(last, "shown"))}\nfresh: {text(at(last, "fresh"))}"))
+    }
+    if int(at(last, "graphs")) == 0 { return Err(fail_with("{label}: the source projects no graph")) }
+    if clean && items(at(last, "errors")).len() > 0 {
+        return Err(fail_with("{label} left Jet errors: {js(at(last, "errors"))}"))
+    }
+    wait_for_canvas(c)!
+}
+
+// The source the server keeps is the formatter's own output: replacing it
+// with itself through the formatting write changes nothing.
+formatter_stable: fn(c: Ctx, label: String) Failure! {
+    current: graph(c)!
+    kept: text(at(current, "source_text"))
+    result: transaction(c, obj([{key: "schema_version", value: Dyn.Int(1)}, {key: "op", value: Dyn.Text("replace_source")}, {key: "revision", value: at(current, "revision")}, {key: "source", value: Dyn.Text(kept.copy())}]))!
+    changed: if is_null(at(result, "json.canvas.changed")) { at(result, "json.changed") } else { at(result, "json.canvas.changed") }
+    if !truthy(at(result, "ok")) || is_null(changed) || truthy(changed) {
+        return Err(fail_with("{label}: the formatter must leave the written source as it is: {short_text(js(at(result, "json")), 1200)}"))
+    }
+    if source(c)! != kept { return Err(fail_with("{label}: the formatter round trip changed the source")) }
+    Ok()
+}
+
+// A write's full proof: no drift, the formatter keeps it, undo restores
+// `before` and redo `after` byte for byte, each reprojected without drift.
+round_trip: fn(c: Ctx, label: String, before: String, after: String, clean: Bool) Failure! {
+    assert_sync(c, label, clean)!
+    formatter_stable(c, label)!
+    wait_js(c, "((window.__jetCanvasTest || {{}}).undoDepth || 0) >= 1", "{label} on the undo stack")!
+    undone: undo(c)!
+    if undone != before { return Err(fail_with("undo of {label} must restore the source exactly:\n{undone}")) }
+    assert_sync(c, "undo of {label}", false)!
+    redone: redo(c)!
+    if redone != after { return Err(fail_with("redo of {label} must restore its source exactly:\n{redone}")) }
+    assert_sync(c, "redo of {label}", clean)!
+}
+
+// Wait for a refusal naming one of `needles` (`|`-separated, any case) in the
+// toast, the wire status or a shown problem.
+expect_visible_refusal: fn(c: Ctx, needles: String, label: String) Failure! {
+    probe: """
+    (() => {{
+      const needles = {q(needles)}.toLowerCase().split("|");
+      const toast = String((document.getElementById("toast") || {{}}).textContent || "").toLowerCase();
+      const wire = String((document.getElementById("wire-status") || {{}}).textContent || "").toLowerCase();
+      const problems = ((window.__jetCanvasTest || {{}}).problems || []).map((p) => String(p.rendered || p.what || "").toLowerCase());
+      return needles.some((n) => toast.includes(n) || wire.includes(n) || problems.some((p) => p.includes(n)));
+    }})()
+    """
+    if wait_js(c, probe, label) == .Err(_) {
+        return Err(fail_with("{label}: nothing visible names {needles}: {last_tx(c)!}"))
+    }
+    Ok()
+}
+
+// The source is still `before`, after the page had time to write.
+unchanged: fn(c: Ctx, before: String, label: String) Failure! {
+    sleep_ms(400)
+    if source(c)! != before { return Err(fail_with("{label} changed source bytes: {last_tx(c)!}")) }
+    Ok()
+}
+
+// The page's next prompt answers `answer`.
+set_prompt: fn(c: Ctx, answer: String) Failure! {
+    eval(c, "(window.prompt = () => {q(answer)}, true)")!
+    Ok()
+}
+
+// Show the right drawer with Details in it.
+show_details: fn(c: Ctx) Failure! {
+    eval(
+        c,
+        """
+        (() => {{
+          const drawer = document.getElementById("right-drawer");
+          if (!drawer) return false;
+          drawer.classList.add("is-drawer-open");
+          drawer.style.display = "block";
+          drawer.style.position = "fixed";
+          drawer.style.right = "0";
+          drawer.style.top = "0";
+          drawer.style.bottom = "0";
+          drawer.style.width = "326px";
+          drawer.style.zIndex = "40";
+          document.getElementById("dock-details")?.classList.add("is-active");
+          return true;
+        }})()
+        """,
+    )!
+    Ok()
+}
+
+// Drag from `from` to `to` in 16 pointer steps, then let the page settle.
+drag_to: fn(c: Ctx, from: Point, to: Point) Failure! {
+    drag_steps(c, from, to, 16)!
+    sleep_ms(250)
+    Ok()
+}
+
+// Open the action menu of the pin `finder` (over `e`) with a right click.
+pin_menu: fn(c: Ctx, finder: String, label: String) Failure! {
+    p: page_point(c, finder, label)!
+    right_click(c, p.x, p.y)!
+    wait_js(c, "!!document.getElementById('context-menu')?.classList.contains('is-open')", "the menu of {label}")!
+    sleep_ms(150)
+    Ok()
+}
+
+// Type `search` into the open menu's search and pick the first entry naming
+// `entry`; the transactions mark before the pick.
+search_pick: fn(c: Ctx, search: String, entry: String) -> Int Failure! {
+    if search != "" {
+        if !eval_bool(c, "(() => {{ const input = document.getElementById('action-palette-search'); if (input) input.focus(); return !!input && document.activeElement === input; }})()")! {
+            return Err(fail_with("the open menu has no search to type {search} into"))
+        }
+        insert_text(c, search)!
+        sleep_ms(250)
+    }
+    expect_menu(c, entry)!
+    mark: tx_mark(c)!
+    click_element(c, "Array.from(document.querySelectorAll('#context-menu [data-menu-action]')).find((b) => b.textContent.includes({q(entry)}))", "the {entry} menu entry")!
+    Ok(mark)
+}
+
+// Focus the input `finder` (a JavaScript expression), select its text and
+// type `value` over it.
+type_into: fn(c: Ctx, finder: String, value: String, label: String) Failure! {
+    focused: eval_bool(c, "(() => {{ const el = ({finder}); if (!el) return false; el.scrollIntoView({{ block: 'center' }}); el.focus(); try {{ el.select(); }} catch (_) {{ el.value = ''; }} return document.activeElement === el; }})()")!
+    if !focused { return Err(fail_with("{label}: the input is missing or takes no focus")) }
+    insert_text(c, value)!
+    sleep_ms(120)
+    Ok()
+}
+
+// --- structural writes ------------------------------------------------------------
+
+// A drag from the `limit` parameter onto the input holding `2` in `wires`
+// writes `first * limit` there.
+structural_write_wire: fn(c: Ctx) Failure! {
+    edit_prepare(c, "wires")!
+    before: source(c)!
+    from: page_point(c, "e.point(e.param('limit'))", "the limit parameter")!
+    to: page_point(c, "e.point(e.inputOf(e.inline('2', 'second')))", "the input holding 2")!
+    mark: tx_mark(c)!
+    drag_to(c, from, to)!
+    after: committed(c, "the wire from limit", mark, before)!
+    if !after.contains("second: first * limit") { return Err(fail_with("the wire must write `second: first * limit`:\n{after}")) }
+    round_trip(c, "the wire from limit", before, after, true)!
+}
+
+// Search in the menu of a drag off `limit` in `palette` and pick `square`:
+// the call lands in the source wired to `limit`.
+structural_write_palette: fn(c: Ctx) Failure! {
+    edit_prepare(c, "palette")!
+    before: source(c)!
+    from: page_point(c, "e.point(e.param('limit'))", "the limit parameter")!
+    drag_to(c, from, Point{x: from.x + 190.0, y: from.y + 30.0})!
+    wait_js(c, "!!document.getElementById('context-menu')?.classList.contains('is-open') && !!document.getElementById('action-palette-search')", "the menu off limit")!
+    mark: search_pick(c, "square", "square")!
+    after: committed(c, "the square insert", mark, before)!
+    if !after.contains("square(limit)") { return Err(fail_with("the insert must call `square(limit)`:\n{after}")) }
+    round_trip(c, "the square insert", before, after, true)!
+}
+
+// In `wires`, a drag from `other` onto the input `limit` feeds moves that
+// link; Break Link in the menu of the input `other` then feeds leaves the
+// typed hole `#Todo` there.
+structural_write_link: fn(c: Ctx) Failure! {
+    edit_prepare(c, "wires")!
+    before: source(c)!
+    from: page_point(c, "e.point(e.param('other'))", "the other parameter")!
+    to: page_point(c, "e.point(e.fedBy(e.param('limit'), 'first'))", "the input limit feeds")!
+    mark: tx_mark(c)!
+    drag_to(c, from, to)!
+    moved: committed(c, "moving the link", mark, before)!
+    if !moved.contains("first: other + 1") { return Err(fail_with("moving the link must write `first: other + 1`:\n{moved}")) }
+    round_trip(c, "moving the link", before, moved, true)!
+
+    pin_menu(c, "e.point(e.fedBy(e.param('other'), 'print'))", "the input other feeds in the print")!
+    broke_mark: search_pick(c, "", "Break Link")!
+    broken: committed(c, "breaking the link", broke_mark, moved)!
+    if !broken.contains("print(second + #Todo)") { return Err(fail_with("breaking the link must leave `#Todo` in its place:\n{broken}")) }
+    round_trip(c, "breaking the link", moved, broken, false)!
+}
+
+// Renaming `first` in its Details writes the new name at every use.
+structural_write_rename: fn(c: Ctx) Failure! {
+    edit_prepare(c, "wires")!
+    before: source(c)!
+    select_variable(c, "first")!
+    mark: tx_mark(c)!
+    type_into(c, "document.getElementById('variable-name-input')", "start", "the binding name")!
+    press(c, "Enter")!
+    after: committed(c, "the rename", mark, before)!
+    if !after.contains("start: limit + 1") || !after.contains("second: start * 2") || after.contains("first") {
+        return Err(fail_with("the rename must write `start` at the binding and its use:\n{after}"))
+    }
+    round_trip(c, "the rename", before, after, true)!
+}
+
+// Editing the inline `2` of `second` in its Details writes the new value.
+structural_write_inline_expr: fn(c: Ctx) Failure! {
+    edit_prepare(c, "wires")!
+    before: source(c)!
+    inline_id: eval_text(c, "(window.__edit.inline('2', 'second') || {{}}).inline_expr_id || ''")!
+    if inline_id == "" { return Err(fail_with("`second` shows no inline `2`")) }
+    select_node(c, node_id_of(c, "(() => {{ const x = e.inline('2', 'second'); return x && {{ node_id: x.node_id }}; }})()", "the node holding 2")!)!
+    show_details(c)!
+    input: "Array.from(document.querySelectorAll('#details [data-inline-id]')).find((el) => el.getAttribute('data-inline-id') === {q(inline_id)} && el.matches('input, textarea'))"
+    wait_js(c, "!!({input})", "the inline editor of 2")!
+    mark: tx_mark(c)!
+    type_into(c, input, "5", "the inline editor of 2")!
+    click_element(c, "Array.from(document.querySelectorAll('#details [data-inline-apply]')).find((b) => b.getAttribute('data-inline-apply') === {q(inline_id)})", "Apply Expression")!
+    after: committed(c, "the inline edit", mark, before)!
+    if !after.contains("second: first * 5") { return Err(fail_with("the inline edit must write `second: first * 5`:\n{after}")) }
+    round_trip(c, "the inline edit", before, after, true)!
+}
+
+// Promote Pin to Binding on the input holding `2` names that value.
+structural_write_promote: fn(c: Ctx) Failure! {
+    edit_prepare(c, "wires")!
+    before: source(c)!
+    pin_menu(c, "e.point(e.inputOf(e.inline('2', 'second')))", "the input holding 2")!
+    set_prompt(c, "promoted")!
+    mark: search_pick(c, "", "Promote Pin to Binding")!
+    after: committed(c, "the promotion", mark, before)!
+    if !after.contains("promoted: 2") || !after.contains("first * promoted") {
+        return Err(fail_with("the promotion must bind `promoted: 2` and read it:\n{after}"))
+    }
+    round_trip(c, "the promotion", before, after, true)!
+}
+
+// From the menu of a statement's exec input: Branch, Switch and Loop in
+// `rails`, a Failure rail in the fallible `fallible`; each lands before the
+// statement. `rails` can't fail, so its menu offers no Failure rail.
+structural_write_rails: fn(c: Ctx) Failure! {
+    edit_prepare(c, "rails")!
+    ^before: source(c)!
+    loop rail in [{entry: "Branch", text: "if true {{"}, {entry: "Switch", text: "if 0 == {{"}, {entry: "Loop", text: "loop {{"}] {
+        pin_menu(c, "e.point(e.exec(e.stmt('print(total)'), 'input'))", "the exec input of print(total)")!
+        if rail.entry == "Branch" {
+            offered: eval_text(c, "(Array.from(document.querySelectorAll('#context-menu [data-menu-action]')).find((b) => b.textContent.includes('Failure rail')) || {{ dataset: {{}} }}).dataset.available || 'absent'")!
+            if offered == "true" { return Err(fail_with("a function that can't fail must not offer a Failure rail")) }
+        }
+        mark: search_pick(c, rail.entry, rail.entry)!
+        after: committed(c, "the {rail.entry} insert", mark, before)!
+        if !after.contains(rail.text) { return Err(fail_with("the {rail.entry} insert must write `{rail.text}`:\n{after}")) }
+        round_trip(c, "the {rail.entry} insert", before, after, true)!
+        before = after
+    }
+    show_graph(c, "fallible")!
+    fallible_before: source(c)!
+    pin_menu(c, "e.point(e.exec(e.stmt('print(base)'), 'input'))", "the exec input of print(base)")!
+    mark: search_pick(c, "Failure", "Failure rail")!
+    after: committed(c, "the Failure rail insert", mark, fallible_before)!
+    if !after.contains("parsed: Int.parse(\"1\")!") { return Err(fail_with("the Failure rail must write a `!` step:\n{after}")) }
+    round_trip(c, "the Failure rail insert", fallible_before, after, true)!
+}
+
+// --- typed pins ----------------------------------------------------------------------
+
+// In `convert`: the menu of a drag off the Int `limit` lists the functions
+// taking an Int and not `shout`, which takes a String; the String `label`
+// dropped on the Float input of `scale` is refused with nothing written;
+// `limit` dropped there writes the visible conversion `widen(limit)`, and a
+// conversion that doesn't resolve is refused with nothing written.
+typed_pin_authoring: fn(c: Ctx) Failure! {
+    edit_prepare(c, "convert")!
+    before: source(c)!
+    limit: page_point(c, "e.point(e.param('limit'))", "the limit parameter")!
+    loop expected in [{name: "square", listed: true}, {name: "widen", listed: true}, {name: "shout", listed: false}] {
+        drag_to(c, limit, Point{x: limit.x + 190.0, y: limit.y + 30.0})!
+        wait_js(c, "!!document.getElementById('context-menu')?.classList.contains('is-open') && !!document.getElementById('action-palette-search')", "the menu off limit")!
+        eval(c, "(() => {{ const input = document.getElementById('action-palette-search'); input.focus(); input.select(); return true; }})()")!
+        insert_text(c, expected.name)!
+        sleep_ms(250)
+        entries: eval_text(c, "Array.from(document.querySelectorAll('#context-menu [data-menu-action]')).filter((b) => b.dataset.available !== 'false').map((b) => b.textContent).join(' | ')")!
+        if entries.contains(expected.name) != expected.listed {
+            return Err(fail_with("the menu off the Int `limit` must list a function exactly when it takes an Int; searching {expected.name} shows: {entries}"))
+        }
+        press(c, "Escape")!
+        sleep_ms(150)
+    }
+    unchanged(c, before, "opening the menu off limit")!
+
+    target: page_point(c, "e.point(e.inputOf(e.inline('1.5', 'scaled')))", "the Float input of scale")!
+    label: page_point(c, "e.point(e.param('label'))", "the label parameter")!
+    refused_mark: tx_mark(c)!
+    drag_to(c, label, target)!
+    expect_visible_refusal(c, "type mismatch string -> float", "the String wire into a Float input")!
+    unchanged(c, before, "the refused String wire")!
+    if int(eval(c, "window.__edit.written({refused_mark})")!) != 0 { return Err(fail_with("a refused wire must post no write: {last_tx(c)!}")) }
+
+    set_prompt(c, "widen")!
+    mark: tx_mark(c)!
+    drag_to(c, limit, target)!
+    after: committed(c, "the Int wire into a Float input", mark, before)!
+    if !after.contains("scaled: scale(widen(limit))") { return Err(fail_with("the Int wire must write the conversion `scale(widen(limit))`:\n{after}")) }
+    round_trip(c, "the conversion wire", before, after, true)!
+    reverted: undo(c)!
+    if reverted != before { return Err(fail_with("undo of the conversion wire must restore the source:\n{reverted}")) }
+    assert_sync(c, "undo of the conversion wire", true)!
+
+    eval(c, "(['toast', 'wire-status'].forEach((id) => {{ const el = document.getElementById(id); if (el) el.textContent = ''; }}), true)")!
+    set_prompt(c, "missing_conversion")!
+    drag_to(c, limit, target)!
+    expect_visible_refusal(c, "missing_conversion|ambiguous", "a conversion that doesn't resolve")!
+    unchanged(c, before, "the refused conversion")!
+}
+
+// --- collapse, extract and inline -------------------------------------------------
+
+// In `collapse`, Alt+C on `doubled` and `shifted` collapses them into one node
+// over their source span with `limit` in and `shifted` out as tunnel pins;
+// Extract Helper writes those as the helper's parameter and result. Inline
+// Helper writes `square`'s body in place of the call in `inline_safe`, and
+// refuses in `inline_unsafe`, where the argument would run twice. A second
+// exec drop in `order` opens the extract preview with nothing written.
+collapse_extract_inline: fn(c: Ctx) Failure! {
+    edit_prepare(c, "collapse")!
+    first: node_id_of(c, "e.stmt('doubled')", "doubled")!
+    second: node_id_of(c, "e.stmt('shifted')", "shifted")!
+    span: eval_text(c, "(() => {{ const e = window.__edit; const a = e.stmt('doubled').source_span, b = e.stmt('shifted').source_span; return a.start + ':' + b.end; }})()")!
+    select_node(c, first)!
+    p: node_center(c, second)!
+    click_mod(c, p.x, p.y, [String]{"Shift"})!
+    wait_js(c, "((window.__jetCanvasTest || {{}}).selectedNodeIds || []).length === 2", "doubled and shifted selected")!
+    set_prompt(c, "Scaled")!
+    before_collapse: source(c)!
+    collapse_mark: tx_mark(c)!
+    shortcut(c, [String]{"Alt", "c"})!
+    collapsed: committed(c, "the collapse", collapse_mark, before_collapse)!
+    if !collapsed.contains("doubled: limit * 2") || !collapsed.contains("shifted: doubled + 1") {
+        return Err(fail_with("a collapse must keep its statements in the source:\n{collapsed}"))
+    }
+    region: eval(c, "(() => {{ const s = window.__jetCanvasTest; const g = (s.doc.graphs || []).find((x) => x.graph_id === s.graphId); return ((g && g.regions) || []).find((r) => r.kind === 'collapse') || null; }})()")!
+    region_id: text(at(region, "region_id"))
+    if region_id == "" || "{int(at(region, "source_span.start"))}:{int(at(region, "source_span.end"))}" != span {
+        return Err(fail_with("the collapse must be a region over the span {span} of its statements: {js(region)}"))
+    }
+    wait_js(c, "!!(window.__jetCanvasTest.nodeBounds || {{}})[{q(region_id)}]", "the collapsed node drawn")!
+    tunnels: eval(c, "((window.__jetCanvasTest.hitMap || {{}}).pins || []).filter((p) => p.node_id === {q(region_id)}).map((p) => p.direction + ':' + p.name)")!
+    shown_tunnels: js(tunnels)
+    if !shown_tunnels.contains("input:limit") || !shown_tunnels.contains("output:") {
+        return Err(fail_with("the collapsed node must carry `limit` in and the value it makes out as tunnel pins: {shown_tunnels}"))
+    }
+
+    region_at: node_center(c, region_id)!
+    click(c, region_at.x, region_at.y)!
+    right_click(c, region_at.x, region_at.y)!
+    set_prompt(c, "scaled")!
+    extract_mark: search_pick(c, "", "Extract Helper")!
+    extracted: committed(c, "the extract", extract_mark, collapsed)!
+    if !extracted.contains("scaled: fn(limit: Int) -> Int") || !extracted.contains("shifted: scaled(limit)") {
+        return Err(fail_with("the extract must write a helper taking `limit` and returning `shifted`, called in place:\n{extracted}"))
+    }
+    round_trip(c, "the extract", collapsed, extracted, true)!
+
+    show_graph(c, "inline_safe")!
+    safe_before: source(c)!
+    call: node_id_of(c, "(() => {{ const x = e.inline('square(limit)'); return x && {{ node_id: x.node_id }}; }})()", "the square(limit) call")!
+    select_node(c, call)!
+    call_at: node_center(c, call)!
+    right_click(c, call_at.x, call_at.y)!
+    inline_mark: search_pick(c, "", "Inline Helper")!
+    inlined: committed(c, "the inline", inline_mark, safe_before)!
+    if !inlined.contains("total: limit * limit") { return Err(fail_with("the inline must write `total: limit * limit`:\n{inlined}")) }
+    round_trip(c, "the inline", safe_before, inlined, true)!
+
+    show_graph(c, "inline_unsafe")!
+    unsafe_before: source(c)!
+    twice: node_id_of(c, "(() => {{ const x = e.inline('square(limit + 1)'); return x && {{ node_id: x.node_id }}; }})()", "the square(limit + 1) call")!
+    select_node(c, twice)!
+    twice_at: node_center(c, twice)!
+    right_click(c, twice_at.x, twice_at.y)!
+    search_pick(c, "", "Inline Helper")!
+    expect_visible_refusal(c, "evaluate", "the inline that would run its argument twice")!
+    unchanged(c, unsafe_before, "the refused inline")!
+
+    show_graph(c, "order")!
+    order_before: source(c)!
+    out: page_point(c, "e.point(e.exec(e.stmt('a: 1'), 'output'))", "the exec output of a")!
+    into: page_point(c, "e.point(e.exec(e.stmt('c: 3'), 'input'))", "the exec input of c")!
+    drag_to(c, out, into)!
+    wait_js(c, "!!(window.__jetCanvasTest || {{}}).execConvergencePreview && !!document.getElementById('apply-exec-convergence')", "the extract preview of a second exec drop")!
+    strategy: eval_text(c, "window.__jetCanvasTest.execConvergencePreview.strategy")!
+    if strategy != "extract" { return Err(fail_with("a second exec drop must preview the extract, not {strategy}")) }
+    unchanged(c, order_before, "the extract preview")!
+    press(c, "Escape")!
+    unchanged(c, order_before, "closing the extract preview")!
+}
+
+// --- exec reorder -------------------------------------------------------------------
+
+// In `order`, dragging the end of the exec wire into `b` onto the exec output
+// of `c` previews `b` moved after `c`, writing nothing; Escape closes it. The
+// same drag applied writes `a, c, b`, which undo and redo restore exactly and
+// the formatter keeps. In `order_reads`, where `c` reads `b`, the preview is
+// refused with E0107 naming `b` and nothing written.
+exec_wire_reorder: fn(c: Ctx) Failure! {
+    edit_prepare(c, "order")!
+    before: source(c)!
+    handle: "e.wireEnd(e.exec(e.stmt('b: 2'), 'input'))"
+    onto: "e.point(e.exec(e.stmt('c: 3'), 'output'))"
+    mark: tx_mark(c)!
+    drag_to(c, page_point(c, handle, "the exec wire into b")!, page_point(c, onto, "the exec output of c")!)!
+    wait_js(c, "!!(window.__jetCanvasTest || {{}}).execReorderPreview && (document.getElementById('exec-reorder-diff') || {{}}).textContent", "the reorder preview")!
+    unchanged(c, before, "the reorder preview")!
+    press(c, "Escape")!
+    wait_js(c, "!(window.__jetCanvasTest || {{}}).execReorderPreview", "Escape closing the reorder preview")!
+    unchanged(c, before, "closing the reorder preview")!
+    if int(eval(c, "window.__edit.written({mark})")!) != 0 { return Err(fail_with("a reorder preview must write nothing: {last_tx(c)!}")) }
+
+    drag_to(c, page_point(c, handle, "the exec wire into b")!, page_point(c, onto, "the exec output of c")!)!
+    wait_js(c, "!!document.getElementById('apply-exec-reorder')", "the reorder preview again")!
+    apply_mark: tx_mark(c)!
+    click_element(c, "document.getElementById('apply-exec-reorder')", "Apply reorder")!
+    after: committed(c, "the reorder", apply_mark, before)!
+    if !after.contains("a: 1\n    c: 3\n    b: 2\n") { return Err(fail_with("the reorder must move `b` after `c`:\n{after}")) }
+    round_trip(c, "the reorder", before, after, true)!
+
+    show_graph(c, "order_reads")!
+    reads_before: source(c)!
+    drag_to(c, page_point(c, handle, "the exec wire into b")!, page_point(c, "e.point(e.exec(e.stmt('c: a + b'), 'output'))", "the exec output of c")!)!
+    problem: expect_problem(c, "E0107")!
+    if !text(at(problem, "rendered")).contains("`b`") && !text(at(problem, "what")).contains("`b`") {
+        return Err(fail_with("the refused reorder must name `b`: {js(problem)}"))
+    }
+    if eval_bool(c, "!!(window.__jetCanvasTest || {{}}).execReorderPreview")! { return Err(fail_with("a refused reorder must not open a preview")) }
+    unchanged(c, reads_before, "the refused reorder")!
+}
+
+// --- Details editors -------------------------------------------------------------
+
+// Select the variable `name` from the page and wait for its Details editors.
+select_variable: fn(c: Ctx, name: String) Failure! {
+    eval(c, "window.__jetCanvasTest.selectVariable({q(name)})")!
+    wait_js(c, "(window.__jetCanvasTest || {{}}).selectedVariableName === {q(name)} && document.querySelectorAll('#details [data-details-input]').length > 0", "the Details of {name}")!
+    show_details(c)!
+    sleep_ms(150)
+    Ok()
+}
+
+// The Details editor at `path`, as a JavaScript expression.
+nested_input: fn(path: String) -> String {
+    "Array.from(document.querySelectorAll('#details [data-details-input]')).find((el) => el.getAttribute('data-details-path') === {q(path)})"
+}
+
+// Put `value` in the Details editor at `path`, focused, as typing there does.
+set_nested: fn(c: Ctx, path: String, value: String) Failure! {
+    set: eval_bool(c, "(() => {{ const el = {nested_input(path)}; if (!el) return false; el.focus(); el.value = {q(value)}; el.dispatchEvent(new Event('input', {{ bubbles: true }})); return document.activeElement === el; }})()")!
+    if !set { return Err(fail_with("no focusable Details editor at {path}")) }
+    Ok()
+}
+
+details_state: fn(c: Ctx) -> Dyn Failure! { eval(c, "window.__jetCanvasDetailsState || null")! }
+
+// After a refused Details edit: the editor shows it refused with its reason,
+// which the toast or a shown problem carries, and the source is `before`.
+expect_details_refused: fn(c: Ctx, before: String, label: String) Failure! {
+    if wait_js(c, "(window.__jetCanvasDetailsState || {{}}).phase === 'refused'", label) == .Err(_) {
+        return Err(fail_with("{label} must be refused: {js(details_state(c)!)} {last_tx(c)!}"))
+    }
+    shown: details_state(c)!
+    reason: text(at(shown, "reason"))
+    if reason == "" { return Err(fail_with("{label} must give its reason: {js(shown)}")) }
+    visible: eval_bool(c, "(() => {{ const toast = String((document.getElementById('toast') || {{}}).textContent || ''); return toast.includes({q(reason)}.slice(0, 24)) || ((window.__jetCanvasTest || {{}}).problems || []).length > 0; }})()")!
+    if !visible { return Err(fail_with("{label}: the reason `{reason}` is not shown")) }
+    unchanged(c, before, label)!
+}
+
+// Invalid text in a list, a struct and a map editor of `edit` is refused with
+// a visible reason, and no source byte changes.
+details_editor_refuses_invalid: fn(c: Ctx) Failure! {
+    edit_prepare(c, "edit")!
+    before: source(c)!
+    loop editor in [{variable: "matrix", path: "value[0][0]"}, {variable: "settings", path: "value.x"}, {variable: "lookup", path: "value[1].value"}] {
+        select_variable(c, editor.variable)!
+        set_nested(c, editor.path, "not-a-number")!
+        press(c, "Enter")!
+        expect_details_refused(c, before, "invalid text in {editor.variable} {editor.path}")!
+    }
+}
+
+// The Details editors of `edit`: an applied edit is one transaction whose
+// undo and redo are exact; a validation error, Escape, an invalid edit left
+// on blur and an edit drawn before another write all write nothing.
+details_refusal_paths: fn(c: Ctx) Failure! {
+    edit_prepare(c, "edit")!
+    before: source(c)!
+    select_variable(c, "matrix")!
+    mark: tx_mark(c)!
+    set_nested(c, "value[1][0]", "12")!
+    click_element(c, "document.getElementById('apply-variable-details')", "Apply")!
+    after: committed(c, "the matrix edit", mark, before)!
+    if !after.contains("matrix: [[1, 2], [12, 4]]") { return Err(fail_with("the matrix edit must write `[[1, 2], [12, 4]]`:\n{after}")) }
+    round_trip(c, "the matrix edit", before, after, true)!
+
+    select_variable(c, "matrix")!
+    set_nested(c, "value[0][0]", "not-a-number")!
+    press(c, "Enter")!
+    expect_details_refused(c, after, "a validation error")!
+
+    select_variable(c, "matrix")!
+    set_nested(c, "value[0][0]", "9")!
+    set_nested(c, "value[1][1]", "8")!
+    press(c, "Escape")!
+    wait_js(c, "(window.__jetCanvasDetailsState || {{}}).phase === 'clean'", "Escape setting the editors back")!
+    restored: eval_text(c, "[{nested_input("value[0][0]")}.value, {nested_input("value[1][1]")}.value].join(',')")!
+    if restored != "1,4" { return Err(fail_with("Escape must set every editor back to its source value, not {restored}")) }
+    unchanged(c, after, "Escape")!
+
+    select_variable(c, "matrix")!
+    set_nested(c, "value[0][1]", "not-a-number")!
+    click_element(c, "document.getElementById('toolbar-search')", "the toolbar search")!
+    expect_details_refused(c, after, "an invalid edit left on blur")!
+
+    select_variable(c, "lookup")!
+    set_nested(c, "value[0].value", "13")!
+    current: graph(c)!
+    ^lookup_id: ""
+    loop shown_graph in items(at(current, "graphs")) {
+        if text(at(shown_graph, "title")) != "edit" { skip }
+        loop expr in items(at(shown_graph, "inline_exprs")) {
+            if text(at(expr, "source")).contains("\"first\": 7") { lookup_id = text(at(expr, "inline_expr_id")) }
+        }
+    }
+    if lookup_id == "" { return Err(fail_with("`lookup` shows no inline value to change from outside")) }
+    outside: transaction(c, obj([{key: "schema_version", value: Dyn.Int(1)}, {key: "op", value: Dyn.Text("edit_inline_expr")}, {key: "revision", value: at(current, "revision")}, {key: "inline_expr_id", value: Dyn.Text(lookup_id)}, {key: "new_expr", value: Dyn.Text("[\"first\": 11, \"second\": 8]")}]))!
+    if !truthy(at(outside, "ok")) { return Err(fail_with("the outside write failed: {js(at(outside, "json"))}")) }
+    written: source(c)!
+    click_element(c, "document.getElementById('apply-variable-details')", "the stale Apply")!
+    expect_details_refused(c, written, "an edit drawn before another write")!
+    if !written.contains("lookup: [\"first\": 11, \"second\": 8]") { return Err(fail_with("the outside write must be the source kept:\n{written}")) }
+}
+
+// Every control Details renders for a node, a function, a variable, the
+// collection editors, an inline value and both previews has a live
+// operation; the audit itself flags a control added with none.
+details_no_dead_controls: fn(c: Ctx) Failure! {
+    edit_prepare(c, "edit")!
+    select_node(c, node_id_of(c, "e.stmt('print(matrix)')", "print(matrix)")!)!
+    no_dead_controls(c, "a node")!
+    select_node(c, node_id_of(c, "e.entry()", "the entry of edit")!)!
+    no_dead_controls(c, "a function")!
+    loop variable in ["matrix", "settings", "lookup"] {
+        select_variable(c, variable)!
+        no_dead_controls(c, "the collection {variable}")!
+    }
+
+    show_graph(c, "wires")!
+    select_variable(c, "first")!
+    no_dead_controls(c, "a variable")!
+    select_node(c, node_id_of(c, "(() => {{ const x = e.inline('2', 'second'); return x && {{ node_id: x.node_id }}; }})()", "the node holding 2")!)!
+    no_dead_controls(c, "an inline value")!
+
+    show_graph(c, "order")!
+    drag_to(c, page_point(c, "e.wireEnd(e.exec(e.stmt('b: 2'), 'input'))", "the exec wire into b")!, page_point(c, "e.point(e.exec(e.stmt('c: 3'), 'output'))", "the exec output of c")!)!
+    wait_js(c, "!!document.getElementById('apply-exec-reorder')", "the reorder preview")!
+    no_dead_controls(c, "the reorder preview")!
+    press(c, "Escape")!
+    drag_to(c, page_point(c, "e.point(e.exec(e.stmt('a: 1'), 'output'))", "the exec output of a")!, page_point(c, "e.point(e.exec(e.stmt('c: 3'), 'input'))", "the exec input of c")!)!
+    wait_js(c, "!!document.getElementById('apply-exec-convergence')", "the extract preview")!
+    no_dead_controls(c, "the extract preview")!
+
+    flagged: eval(
+        c,
+        """
+        (() => {{
+          const root = document.getElementById("details");
+          const button = document.createElement("button");
+          button.textContent = "dead button";
+          const input = document.createElement("input");
+          input.setAttribute("data-details-input", "dead");
+          input.setAttribute("data-details-apply-op", "no-such-apply");
+          root.append(button, input);
+          const dead = window.__edit.deadDetailsControls();
+          button.remove();
+          input.remove();
+          return dead;
+        }})()
+        """,
+    )!
+    found: js(flagged)
+    if !found.contains("dead button") || !found.contains("no-such-apply") {
+        return Err(fail_with("the audit must flag a control added with no operation: {found}"))
+    }
+    press(c, "Escape")!
+}
+
+// The rendered Details controls all have a live operation.
+no_dead_controls: fn(c: Ctx, label: String) Failure! {
+    show_details(c)!
+    sleep_ms(150)
+    dead: eval(c, "window.__edit.deadDetailsControls()")!
+    if items(dead).len() > 0 { return Err(fail_with("Details of {label} renders controls with no live operation: {js(dead)}")) }
+    Ok()
+}

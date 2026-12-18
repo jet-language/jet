@@ -1,0 +1,21 @@
+use plugin: core.plugin
+
+// A guest that traps fails its call as PluginError.Guest: the fault names the
+// export and carries the guest frames, innermost first.
+run: fn() {
+    policy: Authority.from_rights(["FS.Read(\".\")"])
+    guest: plugin.load("guest.wat", policy)
+    if guest.trap() == {
+        .Ok(value) -> print("trap returned {value}")
+        .Err(error) -> {
+            if error == {
+                .Guest(fault) -> print("cause: Guest in {fault.export}, {fault.frames.len()} frames, innermost {fault.frames[0].function} in {fault.frames[0].component}")
+                .Denied(_) | .Budget(_, _) | .Defect(_) -> print("cause: {error:Debug}")
+            }
+            print("display: {error}")
+            print("transient: {error.transient()}")
+        }
+    }
+    after: guest.normal() !! panic("the call after the trap failed: {err:Debug}")
+    print("next call: {after}")
+}

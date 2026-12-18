@@ -1,0 +1,350 @@
+// The role index: every marker, derive, value tag, fact plane and effect a
+// program declares, read once ahead of registration into rows of one shape
+// per role. A role is a struct (or enum) with an `impl Marker`, `impl Fact`
+// or `impl Effect` block, or an `impl Trait.Derive` block; the index is the
+// one place that reads those blocks, so the readers ask it rather than the
+// declaration.
+//
+// The rows have the field shape of the parser's per-role records, so a
+// reader moves to the index without changing what it reads. Fields the
+// authored source already holds are read from it: a marker's name,
+// visibility and span from its struct, its parameters from the struct's
+// fields and its `impl Marker` constants (ast_struct_role_impl), and its
+// `check`, `row`, `wrap` and `lower` members from the struct's rule methods.
+// The parser records the rest on the declaration only, so the
+// `sema_role_bridge_*` readers copy those fields from it: a marker's group,
+// template and template row, a setting that is no constant value
+// (`companion: [Rule, .Site]`), every derive, value tag and fact plane, and
+// the effects each `impl Effect` declares.
+use {
+    foundation: jet_foundation.common
+}
+use {
+    items_mod: jet_foundation.items
+    names_mod: jet_foundation.names
+}
+
+// One parameter of a marker or a fact plane: a field (with its type, its
+// default and, for a last list field with no default, `variadic`) or a `$`
+// setting (with its value and no type).
+RoleParam2: struct {
+    name: names_mod.Name,
+    name_span: foundation.Span,
+    ty: foundation.Type?,
+    value: foundation.ExprNode?,
+    variadic: Bool,
+}
+
+// A marker, or the derive of a trait (`is_derive`, named for the trait).
+RoleMarker: struct {
+    name: names_mod.Name,
+    name_span: foundation.Span,
+    is_pub: Bool{false},
+    is_package_pub: Bool{false},
+    group: [foundation.Marker]?{None},
+    params: [RoleParam2],
+    body: [foundation.DeriveBodyItem]?,
+    row: [foundation.EffectRowEntry]?{None},
+    row_span: foundation.Span?{None},
+    is_derive: Bool{false},
+    lazy: Bool{false},
+    auto_derive: Bool{false},
+    check: foundation.Span?{None},
+    pairs: foundation.Span?{None},
+    wrap: foundation.Span?{None},
+    lower: foundation.Span?{None},
+    span: foundation.Span,
+}
+
+// A value tag: what it denies, what it is read from, and its timing and
+// protection (None when the tag leaves them out).
+RoleTag: struct {
+    is_pub: Bool,
+    is_package_pub: Bool,
+    name: names_mod.Name,
+    name_span: foundation.Span,
+    deny: [foundation.NamedSpan],
+    from: [foundation.NamedSpan],
+    span: foundation.Span,
+    timing: foundation.NamedSpan?{None},
+    protects: foundation.NamedSpan?{None},
+    allows_expression: Bool{false},
+}
+
+// A compiler fact plane and its settings.
+RoleFact: struct {
+    name: names_mod.Name,
+    name_span: foundation.Span,
+    params: [RoleParam2],
+    span: foundation.Span,
+}
+
+// One effect name a type declares: the type itself, or a case of an enum
+// family (`Store.Write`).
+RoleEffect: struct {
+    name: String,
+    name_span: foundation.Span,
+    irreversible: Bool,
+    span: foundation.Span,
+    access: foundation.EffectAccess{foundation.EffectAccess.Reads},
+}
+
+// A type with an `impl Effect` block: where the block starts, the package
+// effect's `parent`, and the effect names the type declares.
+RoleEffectType: struct {
+    type_name: names_mod.Name,
+    type_span: foundation.Span,
+    block_span: foundation.Span,
+    parent: foundation.NamedSpan?{None},
+    effects: [RoleEffect],
+}
+
+// The roles of one program's items, in source order.
+RoleIndex: struct {
+    markers: [RoleMarker],
+    derives: [RoleMarker],
+    tags: [RoleTag],
+    facts: [RoleFact],
+    effect_types: [RoleEffectType],
+}
+
+empty2: fn() -> RoleIndex {
+    RoleIndex{markers: [RoleMarker]{}, derives: [RoleMarker]{}, tags: [RoleTag]{}, facts: [RoleFact]{}, effect_types: [RoleEffectType]{}}
+}
+
+// A module's own roles exclude nested namespaces. Whole-program readers
+// include the roles of its code modules too.
+build3: fn(names: names_mod.NameTable, items: [foundation.Item], include_modules: Bool{true}) -> RoleIndex {
+    ^index: empty2()
+    add3(names, items, ^index, include_modules)
+    index
+}
+
+add3: fn(names: names_mod.NameTable, items: [foundation.Item], index: ^RoleIndex, include_modules: Bool) {
+    loop item in items {
+        if item == .Struct(definition) {
+            if role_marker_of_struct(names, definition) == .Val(view) { index.markers.push(view) }
+            if definition.tag == .Val(declared) { index.tags.push(role_bridge_tag(declared)) }
+            if definition.fact == .Val(declared) { index.facts.push(role_bridge_fact(declared)) }
+            if definition.effect_impl == .Val(declared) {
+                index.effect_types.push(role_bridge_effect_type(definition.name, definition.name_span, declared))
+            }
+        } else if item == .Enum(definition) {
+            if definition.effect_impl == .Val(declared) {
+                index.effect_types.push(role_bridge_effect_type(definition.name, definition.name_span, declared))
+            }
+        } else if item == .Impl(definition) {
+            if definition.derive == .Val(declared) { index.derives.push(role_bridge_marker(declared)) }
+        } else if item == .Module(definition) && include_modules && items_mod.ast_module_is_code(definition) && definition.body == .Val(inner) {
+            add3(names, inner, ^index, include_modules)
+        }
+    }
+}
+
+// The marker the struct `definition` declares, or None for a struct with no
+// `impl Marker` block. Its parameters are the struct's fields, then its
+// settings (sema_role_marker_settings).
+role_marker_of_struct: fn(names: names_mod.NameTable, definition: foundation.StructDef) -> RoleMarker? {
+    declared: definition.marker.copy() ?? return None
+    ^params: [RoleParam2]{}
+    loop (index, field) in definition.fields {
+        if index == definition.fields.len() - 1 && field.default == None {
+            if field.ty == .List(element) {
+                params.push(RoleParam2{name: field.name, name_span: field.name_span, ty: Val(element.copy()), value: None, variadic: true})
+                skip
+            }
+        }
+        params.push(RoleParam2{name: field.name, name_span: field.name_span, ty: Val(field.ty.copy()), value: field.default.copy(), variadic: false})
+    }
+    loop setting in role_marker_settings(names, definition, declared) { params.push(setting) }
+    Val(
+        RoleMarker{
+            name: definition.name,
+            name_span: definition.name_span,
+            is_pub: definition.is_pub,
+            is_package_pub: definition.is_package_pub,
+            group: declared.group.copy(),
+            params: params,
+            body: declared.body.copy(),
+            row: declared.row.copy(),
+            row_span: declared.row_span.copy(),
+            check: role_rule_span(names, definition.methods, "check"),
+            pairs: role_rule_span(names, definition.methods, "row"),
+            wrap: role_rule_span(names, definition.methods, "wrap"),
+            lower: role_rule_span(names, definition.methods, "lower"),
+            span: definition.span,
+        }
+    )
+}
+
+// A marker's settings as the `$name` facts the marker rules read, in source
+// order: each constant of its `impl Marker` block, a setting written twice
+// kept once (its first time; registration reports the second, E0937), then,
+// at its place, each setting the declaration records that is no constant
+// value.
+role_marker_settings: fn(names: names_mod.NameTable, definition: foundation.StructDef, declared: foundation.RoleImpl) -> [RoleParam2] {
+    ^settings: [RoleParam2]{}
+    if items_mod.ast_struct_role_impl(definition, names_mod.NAME_MARKER) == .Val(block) {
+        loop constant in block.constants {
+            fact: names_mod.name_find(names, "${names_mod.ast_name_text(names, constant.name)}") ?? skip
+            if role_params_name(settings, fact) { skip }
+            settings.push(RoleParam2{name: fact, name_span: constant.name_span, ty: None, value: Val(constant.value.copy()), variadic: false})
+        }
+    }
+    loop param in role_bridge_marker_settings(names, declared) {
+        if role_params_name(settings, param.name) { skip }
+        ^at: settings.len()
+        loop index in 0..<settings.len() {
+            if settings[index].name_span.start > param.name_span.start {
+                at = index
+                break
+            }
+        }
+        settings.insert(at, param)
+    }
+    settings
+}
+
+role_params_name: fn(params: [RoleParam2], name: names_mod.Name) -> Bool {
+    loop param in params {
+        if param.name == name { return true }
+    }
+    false
+}
+
+// The name span of the struct's `member` rule (`check`, `row`, `wrap`,
+// `lower`) written in its `impl Marker` block, or None.
+role_rule_span: fn(names: names_mod.NameTable, methods: [foundation.Func], member: String) -> foundation.Span? {
+    loop method in methods {
+        if method.marker_check && names_mod.ast_name_is(names, method.name, member) { return Val(method.name_span.copy()) }
+    }
+    None
+}
+
+// The marker `name` among the index's markers and derives, or None.
+marker5: fn(names: names_mod.NameTable, index: RoleIndex, name: String) -> RoleMarker? {
+    loop view in index.markers {
+        if names_mod.ast_name_is(names, view.name, name) { return Val(view.copy()) }
+    }
+    loop view in index.derives {
+        if names_mod.ast_name_is(names, view.name, name) { return Val(view.copy()) }
+    }
+    None
+}
+
+// The value tag `name`, or None.
+tag2: fn(names: names_mod.NameTable, index: RoleIndex, name: String) -> RoleTag? {
+    loop view in index.tags {
+        if names_mod.ast_name_is(names, view.name, name) { return Val(view.copy()) }
+    }
+    None
+}
+
+// The fact plane `name`, or None.
+fact3: fn(names: names_mod.NameTable, index: RoleIndex, name: String) -> RoleFact? {
+    loop view in index.facts {
+        if names_mod.ast_name_is(names, view.name, name) { return Val(view.copy()) }
+    }
+    None
+}
+
+// The driver's carrier can hold an effect block with no declaration rows.
+has_effects: fn(index: RoleIndex) -> Bool {
+    loop effect_type in index.effect_types {
+        if effect_type.effects.len() > 0 { return true }
+    }
+    false
+}
+
+// Every effect name the index's types declare, in source order: each type's
+// own name, then its cases.
+effects5: fn(index: RoleIndex) -> [RoleEffect] {
+    ^effects: [RoleEffect]{}
+    loop effect_type in index.effect_types {
+        loop effect in effect_type.effects { effects.push(effect.copy()) }
+    }
+    effects
+}
+
+// The effect `name` (`Store`, `Store.Write`), or None.
+effect2: fn(index: RoleIndex, name: String) -> RoleEffect? {
+    loop effect_type in index.effect_types {
+        loop effect in effect_type.effects {
+            if effect.name == name { return Val(effect.copy()) }
+        }
+    }
+    None
+}
+
+// The bridge readers: what the parser records on a declaration and on no
+// authored block, copied field for field.
+
+role_bridge_param: fn(param: foundation.RoleParam) -> RoleParam2 {
+    RoleParam2{name: param.name, name_span: param.name_span, ty: param.ty.copy(), value: param.value.copy(), variadic: param.variadic}
+}
+
+// The declaration's `$` settings that no `impl Marker` constant holds, such
+// as `companion: [Rule, .Site]`, which names a rule and so is no constant
+// value. Every other `$` setting is also a constant and is read from there.
+role_bridge_marker_settings: fn(names: names_mod.NameTable, declared: foundation.RoleImpl) -> [RoleParam2] {
+    ^settings: [RoleParam2]{}
+    loop param in declared.params {
+        if param.ty == None && names_mod.ast_name_text(names, param.name).starts_with("$") { settings.push(role_bridge_param(param)) }
+    }
+    settings
+}
+
+role_bridge_marker: fn(declared: foundation.RoleImpl) -> RoleMarker {
+    RoleMarker{
+        name: declared.name,
+        name_span: declared.name_span,
+        is_pub: declared.is_pub,
+        is_package_pub: declared.is_package_pub,
+        group: declared.group.copy(),
+        params: [loop param in declared.params { role_bridge_param(param) }],
+        body: declared.body.copy(),
+        row: declared.row.copy(),
+        row_span: declared.row_span.copy(),
+        is_derive: declared.is_derive,
+        lazy: declared.lazy,
+        auto_derive: declared.auto_derive,
+        check: declared.check.copy(),
+        pairs: declared.pairs.copy(),
+        wrap: declared.wrap.copy(),
+        lower: declared.lower.copy(),
+        span: declared.span,
+    }
+}
+
+role_bridge_tag: fn(declared: foundation.TagDef) -> RoleTag {
+    RoleTag{
+        is_pub: declared.is_pub,
+        is_package_pub: declared.is_package_pub,
+        name: declared.name,
+        name_span: declared.name_span,
+        deny: declared.deny.copy(),
+        from: declared.from.copy(),
+        span: declared.span,
+        timing: declared.timing.copy(),
+        protects: declared.protects.copy(),
+        allows_expression: declared.allows_expression,
+    }
+}
+
+role_bridge_fact: fn(declared: foundation.RoleImpl) -> RoleFact {
+    RoleFact{name: declared.name, name_span: declared.name_span, params: [loop param in declared.params { role_bridge_param(param) }], span: declared.span}
+}
+
+role_bridge_effect: fn(declared: foundation.EffectEntry) -> RoleEffect {
+    RoleEffect{name: declared.name.copy(), name_span: declared.name_span, irreversible: declared.irreversible, span: declared.span, access: declared.access.copy()}
+}
+
+role_bridge_effect_type: fn(type_name: names_mod.Name, type_span: foundation.Span, declared: foundation.EffectImpl) -> RoleEffectType {
+    RoleEffectType{
+        type_name: type_name,
+        type_span: type_span,
+        block_span: declared.span,
+        parent: declared.parent.copy(),
+        effects: [loop effect in declared.decls { role_bridge_effect(effect) }],
+    }
+}

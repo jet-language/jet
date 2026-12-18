@@ -12,6 +12,405 @@ use diagnostic_unicode: core.text
 // other command prints it (diagnostic_is_report,
 // JetDriverCompileResult.advice).
 
+// DiagnosticRegistryFix picks from the Prelude's DiagnosticEdit, the machine
+// edits a fix carries; a registry row names no package lint's `.Rewrite`.
+// While the compiler builds, DIAGNOSTIC_REGISTRY_FIX_COUNT stops the build
+// naming any case DiagnosticEdit lacks.
+DIAGNOSTIC_REGISTRY_FIX_COUNT: #run common.view_count("Registry/Diagnostics.jet", embed_file("Diagnostics.jet"), "DiagnosticRegistryFix", "Core/Prelude/Prelude.jet", embed_file("toolchain:Core/Prelude/Prelude.jet"), "DiagnosticEdit", [String]{})!
+
+// The closed set of values a row's stage column may hold. A stage names the
+// part of the toolchain that reports the row; a joined value such as
+// `parse/sema` names every part that does. Status is its own column.
+DIAGNOSTIC_STAGES: [String]{
+    "build",
+    "comptime",
+    "compile",
+    "driver",
+    "jet",
+    "jetpack",
+    "lex",
+    "lex/sema",
+    "load",
+    "parse",
+    "parse/sema",
+    "repl",
+    "runtime",
+    "sema",
+    "sema/build",
+    "sema/jetpack",
+    "sema/load",
+    "sema/runtime",
+    "tooling",
+}
+
+// Each part of a stage is one of the Prelude's DiagnosticStage cases, spelled
+// in lower case; DIAGNOSTIC_STAGE_PART_COUNT stops the build naming any part
+// DiagnosticStage lacks.
+DIAGNOSTIC_STAGE_PART_COUNT: #run common.list_view_count("Registry/Diagnostics.jet", DIAGNOSTIC_STAGES.join("/").split("/").to_list(), "DIAGNOSTIC_STAGES", common.lowered(common.enum_names("Core/Prelude/Prelude.jet", embed_file("toolchain:Core/Prelude/Prelude.jet"), "DiagnosticStage")!)!, "`DiagnosticStage` in Core/Prelude/Prelude.jet", [String]{})!
+
+diagnostic_scalar_at: fn(source: [U8], index: Int) -> String {
+    width: common.diagnostic_utf8_width(source, index)
+    if width <= 0 { return "" }
+    ^out: [U8]{}
+    loop offset in 0..<width {
+        if index + offset >= source.len() { break }
+        out.push(source[index + offset])
+    }
+    // An index inside a character, or a sequence cut short, names no scalar: "" is no whitespace.
+    String.from_bytes(out) !! ""
+}
+
+diagnostic_is_sentence_digit: fn(value: Int) -> Bool { value >= 48 && value <= 57 }
+
+diagnostic_sentence_case_line: fn(value: String) -> String {
+    ^bytes: value.bytes()
+    ^first: -1
+    ^token_len: 0
+    ^is_fn: false
+    ^preserve: false
+    ^period: false
+    ^finished: false
+    ^index: 0
+    loop index < bytes.len() {
+        width: common.diagnostic_utf8_width(bytes, index)
+        if finished {
+            index += width
+            skip
+        }
+        character: common.diagnostic_byte_at(bytes, index)
+        if first < 0 {
+            if common.diagnostic_is_whitespace_at(bytes, index) || character == 42 || character == 126 || character == 95 {
+                index += width
+                skip
+            }
+            if character < 97 || character > 122 {
+                finished = true
+                index += width
+                skip
+            }
+            first = index
+            token_len = 1
+            is_fn = character == 102
+            index += width
+            skip
+        }
+        if common.diagnostic_is_whitespace_at(bytes, index) || character == 44 || character == 59 || character == 58 || character == 40 || character == 41 || character == 91 || character == 93 || character == 33 {
+            // A call chain (`relay → inc writes …`) opens with a function
+            // name, which keeps its own case.
+            if character == 32 && common.diagnostic_byte_at(bytes, index + 1) == 226 && common.diagnostic_byte_at(bytes, index + 2) == 134 && common.diagnostic_byte_at(bytes, index + 3) == 146 {
+                preserve = true
+            }
+            finished = true
+            index += width
+            skip
+        }
+        if period { preserve = true }
+        period = character == 46
+        if period {
+            index += width
+            skip
+        }
+        token_len += 1
+        if token_len != 2 || character != 110 { is_fn = false }
+        if diagnostic_is_sentence_digit(character) || character == 95 || character == 47 || character == 92 || character == 64 || character == 35 {
+            preserve = true
+        }
+        index += width
+    }
+    if first >= 0 && !preserve && !(is_fn && token_len == 2) {
+        bytes[first] = U8{common.diagnostic_byte_at(bytes, first) - 32}
+    }
+    String.from_bytes(bytes) !! value.copy()
+}
+
+// One type identity in diagnostic prose: `module:<len>:<package>:<path>.Name`
+// (the driver's key for a source type) or `<corelib>/<module>.Name` (a Core
+// type). `start..end` is its whole spelling and `name` the name the source
+// wrote, after the last `.`. `head` is the name's first identifier, which a
+// clash compares, and `qualifier` the module as the user writes it: `crypto`
+// for `<corelib>/core.crypto.Secret`, the file stem for a source module.
+DiagnosticIdentity: struct {
+    start: Int,
+    end: Int,
+    name: String,
+    head: String,
+    qualifier: String,
+}
+
+diagnostic_identities_in: fn(bytes: [U8]) -> [DiagnosticIdentity] {
+    ^found: [DiagnosticIdentity]{}
+    ^index: 0
+    loop index < bytes.len() {
+        end: diagnostic_identity_push(bytes, index, ^found)
+        index = if end > index { end } else { index + 1 }
+    }
+    found
+}
+
+// Reads the identity starting at `index` into `found` and returns its end, or
+// -1 when no identity starts there. A module identity's package part is
+// skipped by its length prefix, since it may hold `:`; its path is a `.jet`
+// file, so the name starts after the first `.jet.` in the path's last
+// segment. A Core identity's module is its longest Core-module prefix
+// (core_path_module), or all before its last `.` when Core has none.
+diagnostic_identity_push: fn(bytes: [U8], index: Int, found: ^[DiagnosticIdentity]) -> Int {
+    // Both forms start with `m` or `<`; every other byte position returns
+    // before any prefix bytes are built.
+    first: common.diagnostic_byte_at(bytes, index)
+    if first != 109 && first != 60 { return -1 }
+    module_form: diagnostic_bytes_at(bytes, index, "module:")
+    if !module_form && !diagnostic_bytes_at(bytes, index, "<corelib>/") { return -1 }
+    ^path_start: index + 10
+    if module_form {
+        ^cursor: index + 7
+        ^length: 0
+        ^digits: 0
+        loop diagnostic_is_sentence_digit(common.diagnostic_byte_at(bytes, cursor)) {
+            length = length * 10 + common.diagnostic_byte_at(bytes, cursor) - 48
+            digits += 1
+            cursor += 1
+        }
+        if digits == 0 || common.diagnostic_byte_at(bytes, cursor) != 58 { return -1 }
+        cursor += 1 + length
+        if common.diagnostic_byte_at(bytes, cursor) != 58 { return -1 }
+        path_start = cursor + 1
+    }
+    ^end: path_start
+    loop end < bytes.len() && !diagnostic_identity_ends(common.diagnostic_byte_at(bytes, end)) { end += 1 }
+    ^leaf: -1
+    ^qualifier: ""
+    if {
+        module_form -> {
+            ^stem_start: path_start
+            loop at in path_start..<end {
+                if common.diagnostic_byte_at(bytes, at) == 47 { stem_start = at + 1 }
+            }
+            ^at: stem_start
+            loop leaf < 0 && at + 5 < end {
+                if diagnostic_bytes_at(bytes, at, ".jet.") { leaf = at + 5 }
+                at += 1
+            }
+            if leaf < 0 { return -1 }
+            qualifier = common.byte_text(bytes, stem_start, leaf - 5)
+        }
+        else -> {
+            path: common.byte_text(bytes, path_start, end)
+            // Not a Core module: the module is the path before its last `.`.
+            ^module_name: common.core_path_module(path) ?? ""
+            if module_name == "" {
+                ^dot: end - 1
+                loop dot >= path_start && common.diagnostic_byte_at(bytes, dot) != 46 { dot -= 1 }
+                if dot < path_start { return -1 }
+                module_name = common.byte_text(bytes, path_start, dot)
+            }
+            module_end: path_start + module_name.count_bytes()
+            leaf = module_end + 1
+            ^qualifier_start: module_end
+            loop qualifier_start > path_start && common.diagnostic_byte_at(bytes, qualifier_start - 1) != 46 {
+                qualifier_start -= 1
+            }
+            qualifier = common.byte_text(bytes, qualifier_start, module_end)
+        }
+    }
+    if leaf >= end { return -1 }
+    ^head_end: leaf
+    loop head_end < end && common.diagnostic_byte_at(bytes, head_end) != 46 { head_end += 1 }
+    found.push(DiagnosticIdentity{start: index, end: end, name: common.byte_text(bytes, leaf, end), head: common.byte_text(bytes, leaf, head_end), qualifier: qualifier})
+    end
+}
+
+// Whether `head` also appears in `context` as a plain type name outside every
+// identity: a whole word, not part of a path (`.`, `/`, `:` before it, or a
+// member after it, as in `Logger.get`), not a prose compound
+// (`Secret-bearing`), and not the head of a literal in quoted source
+// (`{NoDebug{ value: 2 }}`), which spells the value the code wrote in its own
+// scope rather than printing a second type.
+diagnostic_identity_plain_use: fn(context: [U8], identities: [DiagnosticIdentity], head: String) -> Bool {
+    word: head.bytes()
+    if word.len() == 0 { return false }
+    ^index: 0
+    loop index + word.len() <= context.len() {
+        ^inside: false
+        loop identity in identities {
+            if index >= identity.start && index < identity.end { inside = true }
+        }
+        if !inside && diagnostic_bytes_match(context, index, word) {
+            before: common.diagnostic_byte_at(context, index - 1)
+            after: common.diagnostic_byte_at(context, index + word.len())
+            member: after == 46 && diagnostic_is_word_byte(common.diagnostic_byte_at(context, index + word.len() + 1))
+            literal: after == 123
+            if !diagnostic_is_word_byte(before) && before != 46 && before != 47 && before != 58 && !diagnostic_is_word_byte(after) && after != 45 && after != 58 && !member && !literal {
+                return true
+            }
+        }
+        index += 1
+    }
+    false
+}
+
+diagnostic_bytes_at: fn(bytes: [U8], index: Int, text: String) -> Bool {
+    diagnostic_bytes_match(bytes, index, text.bytes())
+}
+
+// Whether `bytes` holds `expected` at `index`.
+diagnostic_bytes_match: fn(bytes: [U8], index: Int, expected: [U8]) -> Bool {
+    if index < 0 || index + expected.len() > bytes.len() { return false }
+    loop offset in 0..<expected.len() {
+        if bytes[index + offset] != expected[offset] { return false }
+    }
+    true
+}
+
+diagnostic_is_word_byte: fn(value: Int) -> Bool {
+    (value >= 48 && value <= 57) || (value >= 65 && value <= 90) || (value >= 97 && value <= 122) || value == 95
+}
+
+// A byte that ends a type name in prose: whitespace, a quote, or punctuation
+// around a type (`<>`, `()`, `[]`, `{}`, `,`, `|`, `?`, `!`).
+diagnostic_identity_ends: fn(value: Int) -> Bool {
+    value < 0 || value <= 32 || value == 96 || value == 34 || value == 39 || value == 60 || value == 62 || value == 40 || value == 41 || value == 91 || value == 93 || value == 123 || value == 125 || value == 44 || value == 124 || value == 63 || value == 33
+}
+
+diagnostic_row_codes: fn(rows: [common.DiagnosticRegistryRow]) -> [String] {
+    [loop row in rows { row.code.copy() }]
+}
+
+diagnostic_row_names: fn(rows: [common.DiagnosticRegistryRow]) -> [String] {
+    [loop row in rows { row.name.copy() }]
+}
+
+DIAGNOSTIC_CODE_ROWS: #run common.ir_key_index(diagnostic_row_codes(common.DIAGNOSTIC_ROWS))
+
+DIAGNOSTIC_CODE_KEYS: #run common.ir_key_index_keys(diagnostic_row_codes(common.DIAGNOSTIC_ROWS), DIAGNOSTIC_CODE_ROWS)
+
+DIAGNOSTIC_NAME_ROWS: #run common.ir_key_index(diagnostic_row_names(common.DIAGNOSTIC_ROWS))
+
+DIAGNOSTIC_NAME_KEYS: #run common.ir_key_index_keys(diagnostic_row_names(common.DIAGNOSTIC_ROWS), DIAGNOSTIC_NAME_ROWS)
+
+diagnostic_registry_row_in: fn(rows: [common.DiagnosticRegistryRow], code: String) -> common.DiagnosticRegistryRow? {
+    loop row in rows {
+        if row.code == code { return Val(row.copy()) }
+    }
+    None
+}
+
+// A tidy error (DiagnosticTier.Tidy): a lint whose registered row is on the
+// tidy tier.
+diagnostic_is_tidy: fn(diagnostic: common.Diagnostic) -> Bool {
+    if diagnostic.severity != common.LINT { return false }
+    row: common.diagnostic_registry_row(diagnostic.code) ?? return false
+    row.tier == DiagnosticTier.Tidy
+}
+
+// Advice `jet lint <file>` lists (DiagnosticTier.Report or DiagnosticTier.OptIn
+// when requested): a lint whose registered row is on the report or opt-in tier.
+diagnostic_is_report: fn(diagnostic: common.Diagnostic) -> Bool {
+    if diagnostic.severity != common.LINT { return false }
+    row: common.diagnostic_registry_row(diagnostic.code) ?? return false
+    row.tier == DiagnosticTier.Report || row.tier == DiagnosticTier.OptIn
+}
+
+// Look up a registered diagnostic row by its snake_case `lint_name`.
+diagnostic_registry_row_by_lint_name: fn(lint_name: String) -> common.DiagnosticRegistryRow? {
+    loop row in common.DIAGNOSTIC_ROWS {
+        if row.lint_name == .Val(name) && name == lint_name { return Val(row.copy()) }
+    }
+    None
+}
+
+// Every registry row in source order.
+diagnostic_registry_rows: fn() -> [common.DiagnosticRegistryRow] { common.DIAGNOSTIC_ROWS }
+
+diagnostic_registry_static_edit: fn(row: common.DiagnosticRegistryRow, span: common.Span) -> common.TextEdit? {
+    fix: row.structured_fix ?? return None
+    if fix == {
+        .Replace(_, replacement) -> Val(common.TextEdit{span: span, new_text: replacement.copy()})
+        .Remove(_) -> Val(common.TextEdit{span: span, new_text: ""})
+        .SourceEdit | .SuggestedSourceEdit | .CryptoMisuse | .GeneratedMarkerGroup | .GeneratedMissingArms | .GeneratedScriptRun | .GeneratedRedundantTailReturn -> None
+    }
+}
+
+diagnostic_registry_applicability: fn(row: common.DiagnosticRegistryRow, has_edit: Bool) -> common.FixApplicability? {
+    if !has_edit { return None }
+    safety: row.fix_safety ?? return None
+    if safety == {
+        .Formatting | .BehaviorPreserving -> Val(common.FixApplicability.Safe)
+        .APIChanging | .TargetChanging | .NeedsReview -> Val(common.FixApplicability.Suggested)
+    }
+}
+
+diagnostic_registry_project_row: fn(diagnostic: ^^common.Diagnostic, row: common.DiagnosticRegistryRow) -> common.Diagnostic {
+    ^updated: diagnostic
+    if updated.span != None {
+        span: updated.span ?? return updated
+        edit: diagnostic_registry_static_edit(row, span)
+        if edit == Val(static_edit) {
+            updated.edit = Val(static_edit)
+            updated.applicability = diagnostic_registry_applicability(row, true)
+            updated.safety = row.fix_safety.copy()
+        }
+    }
+    updated.no_fix_reason = row.no_fix_reason.copy()
+    updated
+}
+
+// Canonical Source-side constructor. The raise site owns the filled prose and
+// span; the registry row owns protocol metadata and static edits.
+// Every type in the prose prints by the shared display rule
+// (diagnostic_display_identities), with clashes judged over the whole message.
+diagnostic_from_registry: fn(code: String, span: common.Span?, what: String, why: String, fix: String) -> common.Diagnostic {
+    row: common.diagnostic_registry_row_of(code)
+    clashes: common.diagnostic_identity_clashes("{what}\n{why}\n{fix}".bytes())
+    diagnostic: common.Diagnostic{
+        moment: row.moment.copy(),
+        severity: row.severity,
+        code: code.copy(),
+        span: span.copy(),
+        what: diagnostic_sentence_case_line(common.diagnostic_display_identities(what, clashes)),
+        why: diagnostic_sentence_case_line(common.diagnostic_display_identities(why, clashes)),
+        fix: diagnostic_sentence_case_line(common.diagnostic_display_identities(fix, clashes)),
+    }
+    diagnostic_registry_project_row(diagnostic, row)
+}
+
+// The prefix of the note a diagnostic carries when its raise site broke the
+// contract of its registry row: an edit the row does not authorize
+// or grade. The report keeps its prose without that edit and the note renders
+// after it, so a broken contract still reaches the user, and the diagnostics
+// snapshot guard fails on any snapshot holding it.
+DIAGNOSTIC_REGISTRY_CONTRACT: "Registry contract: "
+
+// `diagnostic` with the registry-contract note that its code `reason`
+// (`has no registry-owned edit channel`), before any detail it carries.
+diagnostic_registry_contract_broken: fn(diagnostic: ^^common.Diagnostic, reason: String) -> common.Diagnostic {
+    ^updated: diagnostic
+    note: " {DIAGNOSTIC_REGISTRY_CONTRACT}`{updated.code}` {reason}"
+    updated.detail = if updated.detail == .Val(detail) { Val("{note}\n{detail}") } else { Val(note) }
+    updated
+}
+
+diagnostic_registry_is_source_edit: fn(fix: common.DiagnosticRegistryFix) -> Bool {
+    if fix == {
+        .SourceEdit | .SuggestedSourceEdit -> true
+        .CryptoMisuse | .Replace(_, _) | .Remove(_) | .GeneratedMarkerGroup | .GeneratedMissingArms | .GeneratedScriptRun | .GeneratedRedundantTailReturn -> false
+    }
+}
+
+diagnostic_registry_is_generated_edit: fn(fix: common.DiagnosticRegistryFix) -> Bool {
+    if fix == {
+        .GeneratedMarkerGroup | .GeneratedMissingArms | .GeneratedScriptRun | .GeneratedRedundantTailReturn -> true
+        .SourceEdit | .SuggestedSourceEdit | .CryptoMisuse | .Replace(_, _) | .Remove(_) -> false
+    }
+}
+
+diagnostic_registry_safety_auto_apply: fn(safety: DiagnosticFixSafety) -> Bool {
+    if safety == {
+        .Formatting | .BehaviorPreserving -> true
+        .APIChanging | .TargetChanging | .NeedsReview -> false
+    }
+}
+
+common: module {
 DiagnosticRegistryFix: enum {
     SourceEdit,
     SuggestedSourceEdit,
@@ -23,12 +422,6 @@ DiagnosticRegistryFix: enum {
     GeneratedScriptRun,
     GeneratedRedundantTailReturn,
 }
-
-// DiagnosticRegistryFix picks from the Prelude's DiagnosticEdit, the machine
-// edits a fix carries; a registry row names no package lint's `.Rewrite`.
-// While the compiler builds, DIAGNOSTIC_REGISTRY_FIX_COUNT stops the build
-// naming any case DiagnosticEdit lacks.
-DIAGNOSTIC_REGISTRY_FIX_COUNT: #run effect_vocabulary_view_count("Registry/Diagnostics.jet", embed_file("Diagnostics.jet"), "DiagnosticRegistryFix", "Core/Prelude/Prelude.jet", embed_file("toolchain:Core/Prelude/Prelude.jet"), "DiagnosticEdit", [String]{})!
 
 // This is the compiler's view of the Diagnostic impls in
 // Compiler/Prelude/Diagnostics.jet, whose rows Registry/DiagnosticRows.jet
@@ -51,7 +444,7 @@ DiagnosticRegistryRow: struct {
     detail: Bool,
     structured_fix: DiagnosticRegistryFix?,
     fix_safety: DiagnosticFixSafety?,
-    no_fix_reason: DiagnosticNoFixReason?,
+    no_fix_reason: NoFixReason?,
     // `jet fmt` applies the fix while formatting: a source whose only parse
     // errors are such rows is rewritten to its canonical form, not refused.
     fmt_applies_fix: Bool{false},
@@ -63,35 +456,6 @@ DiagnosticRegistryRow: struct {
         false
     }
 }
-
-// The closed set of values a row's stage column may hold. A stage names the
-// part of the toolchain that reports the row; a joined value such as
-// `parse/sema` names every part that does. Status is its own column.
-DIAGNOSTIC_STAGES: [String]{
-    "build",
-    "comptime",
-    "compile",
-    "driver",
-    "jet",
-    "jetpack",
-    "lex",
-    "lex/sema",
-    "load",
-    "parse",
-    "parse/sema",
-    "repl",
-    "runtime",
-    "sema",
-    "sema/build",
-    "sema/jetpack",
-    "sema/runtime",
-    "tooling",
-}
-
-// Each part of a stage is one of the Prelude's DiagnosticStage cases, spelled
-// in lower case; DIAGNOSTIC_STAGE_PART_COUNT stops the build naming any part
-// DiagnosticStage lacks.
-DIAGNOSTIC_STAGE_PART_COUNT: #run effect_vocabulary_list_view_count("Registry/Diagnostics.jet", DIAGNOSTIC_STAGES.join("/").split("/").to_list(), "DIAGNOSTIC_STAGES", effect_vocabulary_lowered(effect_vocabulary_enum_names("Core/Prelude/Prelude.jet", embed_file("toolchain:Core/Prelude/Prelude.jet"), "DiagnosticStage")!)!, "`DiagnosticStage` in Core/Prelude/Prelude.jet", [String]{})!
 
 diagnostic_stage_is_registered: fn(stage: String) -> Bool {
     loop known in DIAGNOSTIC_STAGES {
@@ -106,25 +470,13 @@ diagnostic_byte_at: fn(source: [U8], index: Int) -> Int {
 }
 
 diagnostic_utf8_width: fn(source: [U8], index: Int) -> Int {
-    ^width: foundation_utf8_lead_width(diagnostic_byte_at(source, index))
+    ^width: utf8_lead_width(diagnostic_byte_at(source, index))
     if width <= 1 { return width }
-    width = foundation_utf8_width(width, diagnostic_byte_at(source, index + 1))
+    width = utf8_width(width, diagnostic_byte_at(source, index + 1))
     if width <= 2 { return width }
-    width = foundation_utf8_width(width, diagnostic_byte_at(source, index + 2))
+    width = utf8_width(width, diagnostic_byte_at(source, index + 2))
     if width <= 3 { return width }
-    foundation_utf8_width(width, diagnostic_byte_at(source, index + 3))
-}
-
-diagnostic_scalar_at: fn(source: [U8], index: Int) -> String {
-    width: diagnostic_utf8_width(source, index)
-    if width <= 0 { return "" }
-    ^out: [U8]{}
-    loop offset in 0..<width {
-        if index + offset >= source.len() { break }
-        out.push(source[index + offset])
-    }
-    // An index inside a character, or a sequence cut short, names no scalar: "" is no whitespace.
-    String.from_bytes(out) !! ""
+    utf8_width(width, diagnostic_byte_at(source, index + 3))
 }
 
 diagnostic_is_whitespace_at: fn(source: [U8], index: Int) -> Bool {
@@ -134,83 +486,6 @@ diagnostic_is_whitespace_at: fn(source: [U8], index: Int) -> Bool {
         value < 128 -> value == 9 || value == 10 || value == 11 || value == 12 || value == 13 || value == 32
         else -> diagnostic_unicode.is_whitespace(diagnostic_scalar_at(source, index))
     }
-}
-
-diagnostic_is_sentence_digit: fn(value: Int) -> Bool { value >= 48 && value <= 57 }
-
-diagnostic_sentence_case_line: fn(value: String) -> String {
-    ^bytes: value.bytes()
-    ^first: -1
-    ^token_len: 0
-    ^is_fn: false
-    ^preserve: false
-    ^period: false
-    ^finished: false
-    ^index: 0
-    loop index < bytes.len() {
-        width: diagnostic_utf8_width(bytes, index)
-        if finished {
-            index += width
-            skip
-        }
-        character: diagnostic_byte_at(bytes, index)
-        if first < 0 {
-            if diagnostic_is_whitespace_at(bytes, index) || character == 42 || character == 126 || character == 95 {
-                index += width
-                skip
-            }
-            if character < 97 || character > 122 {
-                finished = true
-                index += width
-                skip
-            }
-            first = index
-            token_len = 1
-            is_fn = character == 102
-            index += width
-            skip
-        }
-        if diagnostic_is_whitespace_at(bytes, index) || character == 44 || character == 59 || character == 58 || character == 40 || character == 41 || character == 91 || character == 93 || character == 33 {
-            // A call chain (`relay → inc writes …`) opens with a function
-            // name, which keeps its own case.
-            if character == 32 && diagnostic_byte_at(bytes, index + 1) == 226 && diagnostic_byte_at(bytes, index + 2) == 134 && diagnostic_byte_at(bytes, index + 3) == 146 {
-                preserve = true
-            }
-            finished = true
-            index += width
-            skip
-        }
-        if period { preserve = true }
-        period = character == 46
-        if period {
-            index += width
-            skip
-        }
-        token_len += 1
-        if token_len != 2 || character != 110 { is_fn = false }
-        if diagnostic_is_sentence_digit(character) || character == 95 || character == 47 || character == 92 || character == 64 || character == 35 {
-            preserve = true
-        }
-        index += width
-    }
-    if first >= 0 && !preserve && !(is_fn && token_len == 2) {
-        bytes[first] = U8{diagnostic_byte_at(bytes, first) - 32}
-    }
-    String.from_bytes(bytes) !! value.copy()
-}
-
-// One type identity in diagnostic prose: `module:<len>:<package>:<path>.Name`
-// (the driver's key for a source type) or `<corelib>/<module>.Name` (a Core
-// type). `start..end` is its whole spelling and `name` the name the source
-// wrote, after the last `.`. `head` is the name's first identifier, which a
-// clash compares, and `qualifier` the module as the user writes it: `crypto`
-// for `<corelib>/core.crypto.Secret`, the file stem for a source module.
-DiagnosticIdentity: struct {
-    start: Int,
-    end: Int,
-    name: String,
-    head: String,
-    qualifier: String,
 }
 
 // A message names a type by its plain name. Only when two different types in
@@ -261,163 +536,6 @@ diagnostic_identity_clashes: fn(context: [U8]) -> [String] {
     clashes
 }
 
-diagnostic_identities_in: fn(bytes: [U8]) -> [DiagnosticIdentity] {
-    ^found: [DiagnosticIdentity]{}
-    ^index: 0
-    loop index < bytes.len() {
-        end: diagnostic_identity_push(bytes, index, ^found)
-        index = if end > index { end } else { index + 1 }
-    }
-    found
-}
-
-// Reads the identity starting at `index` into `found` and returns its end, or
-// -1 when no identity starts there. A module identity's package part is
-// skipped by its length prefix, since it may hold `:`; its path is a `.jet`
-// file, so the name starts after the first `.jet.` in the path's last
-// segment. A Core identity's module is its longest Core-module prefix
-// (core_path_module), or all before its last `.` when Core has none.
-diagnostic_identity_push: fn(bytes: [U8], index: Int, found: ^[DiagnosticIdentity]) -> Int {
-    // Both forms start with `m` or `<`; every other byte position returns
-    // before any prefix bytes are built.
-    first: diagnostic_byte_at(bytes, index)
-    if first != 109 && first != 60 { return -1 }
-    module_form: diagnostic_bytes_at(bytes, index, "module:")
-    if !module_form && !diagnostic_bytes_at(bytes, index, "<corelib>/") { return -1 }
-    ^path_start: index + 10
-    if module_form {
-        ^cursor: index + 7
-        ^length: 0
-        ^digits: 0
-        loop diagnostic_is_sentence_digit(diagnostic_byte_at(bytes, cursor)) {
-            length = length * 10 + diagnostic_byte_at(bytes, cursor) - 48
-            digits += 1
-            cursor += 1
-        }
-        if digits == 0 || diagnostic_byte_at(bytes, cursor) != 58 { return -1 }
-        cursor += 1 + length
-        if diagnostic_byte_at(bytes, cursor) != 58 { return -1 }
-        path_start = cursor + 1
-    }
-    ^end: path_start
-    loop end < bytes.len() && !diagnostic_identity_ends(diagnostic_byte_at(bytes, end)) { end += 1 }
-    ^leaf: -1
-    ^qualifier: ""
-    if {
-        module_form -> {
-            ^stem_start: path_start
-            loop at in path_start..<end {
-                if diagnostic_byte_at(bytes, at) == 47 { stem_start = at + 1 }
-            }
-            ^at: stem_start
-            loop leaf < 0 && at + 5 < end {
-                if diagnostic_bytes_at(bytes, at, ".jet.") { leaf = at + 5 }
-                at += 1
-            }
-            if leaf < 0 { return -1 }
-            qualifier = foundation_byte_text(bytes, stem_start, leaf - 5)
-        }
-        else -> {
-            path: foundation_byte_text(bytes, path_start, end)
-            // Not a Core module: the module is the path before its last `.`.
-            ^module_name: core_path_module(path) ?? ""
-            if module_name == "" {
-                ^dot: end - 1
-                loop dot >= path_start && diagnostic_byte_at(bytes, dot) != 46 { dot -= 1 }
-                if dot < path_start { return -1 }
-                module_name = foundation_byte_text(bytes, path_start, dot)
-            }
-            module_end: path_start + module_name.count_bytes()
-            leaf = module_end + 1
-            ^qualifier_start: module_end
-            loop qualifier_start > path_start && diagnostic_byte_at(bytes, qualifier_start - 1) != 46 {
-                qualifier_start -= 1
-            }
-            qualifier = foundation_byte_text(bytes, qualifier_start, module_end)
-        }
-    }
-    if leaf >= end { return -1 }
-    ^head_end: leaf
-    loop head_end < end && diagnostic_byte_at(bytes, head_end) != 46 { head_end += 1 }
-    found.push(DiagnosticIdentity{start: index, end: end, name: foundation_byte_text(bytes, leaf, end), head: foundation_byte_text(bytes, leaf, head_end), qualifier: qualifier})
-    end
-}
-
-// Whether `head` also appears in `context` as a plain type name outside every
-// identity: a whole word, not part of a path (`.`, `/`, `:` before it, or a
-// member after it, as in `Logger.get`), not a prose compound
-// (`Secret-bearing`), and not the head of a literal in quoted source
-// (`{NoDebug{ value: 2 }}`), which spells the value the code wrote in its own
-// scope rather than printing a second type.
-diagnostic_identity_plain_use: fn(context: [U8], identities: [DiagnosticIdentity], head: String) -> Bool {
-    word: head.bytes()
-    if word.len() == 0 { return false }
-    ^index: 0
-    loop index + word.len() <= context.len() {
-        ^inside: false
-        loop identity in identities {
-            if index >= identity.start && index < identity.end { inside = true }
-        }
-        if !inside && diagnostic_bytes_match(context, index, word) {
-            before: diagnostic_byte_at(context, index - 1)
-            after: diagnostic_byte_at(context, index + word.len())
-            member: after == 46 && diagnostic_is_word_byte(diagnostic_byte_at(context, index + word.len() + 1))
-            literal: after == 123
-            if !diagnostic_is_word_byte(before) && before != 46 && before != 47 && before != 58 && !diagnostic_is_word_byte(after) && after != 45 && after != 58 && !member && !literal {
-                return true
-            }
-        }
-        index += 1
-    }
-    false
-}
-
-diagnostic_bytes_at: fn(bytes: [U8], index: Int, text: String) -> Bool {
-    diagnostic_bytes_match(bytes, index, text.bytes())
-}
-
-// Whether `bytes` holds `expected` at `index`.
-diagnostic_bytes_match: fn(bytes: [U8], index: Int, expected: [U8]) -> Bool {
-    if index < 0 || index + expected.len() > bytes.len() { return false }
-    loop offset in 0..<expected.len() {
-        if bytes[index + offset] != expected[offset] { return false }
-    }
-    true
-}
-
-diagnostic_is_word_byte: fn(value: Int) -> Bool {
-    (value >= 48 && value <= 57) || (value >= 65 && value <= 90) || (value >= 97 && value <= 122) || value == 95
-}
-
-// A byte that ends a type name in prose: whitespace, a quote, or punctuation
-// around a type (`<>`, `()`, `[]`, `{}`, `,`, `|`, `?`, `!`).
-diagnostic_identity_ends: fn(value: Int) -> Bool {
-    value < 0 || value <= 32 || value == 96 || value == 34 || value == 39 || value == 60 || value == 62 || value == 40 || value == 41 || value == 91 || value == 93 || value == 123 || value == 125 || value == 44 || value == 124 || value == 63 || value == 33
-}
-
-diagnostic_row_codes: fn(rows: [DiagnosticRegistryRow]) -> [String] {
-    [loop row in rows { row.code.copy() }]
-}
-
-diagnostic_row_names: fn(rows: [DiagnosticRegistryRow]) -> [String] {
-    [loop row in rows { row.name.copy() }]
-}
-
-DIAGNOSTIC_CODE_ROWS: #run ir_key_index(diagnostic_row_codes(DIAGNOSTIC_ROWS))
-
-DIAGNOSTIC_CODE_KEYS: #run ir_key_index_keys(diagnostic_row_codes(DIAGNOSTIC_ROWS), DIAGNOSTIC_CODE_ROWS)
-
-DIAGNOSTIC_NAME_ROWS: #run ir_key_index(diagnostic_row_names(DIAGNOSTIC_ROWS))
-
-DIAGNOSTIC_NAME_KEYS: #run ir_key_index_keys(diagnostic_row_names(DIAGNOSTIC_ROWS), DIAGNOSTIC_NAME_ROWS)
-
-diagnostic_registry_row_in: fn(rows: [DiagnosticRegistryRow], code: String) -> DiagnosticRegistryRow? {
-    loop row in rows {
-        if row.code == code { return Val(row.copy()) }
-    }
-    None
-}
-
 diagnostic_registry_row: fn(code: String) -> DiagnosticRegistryRow? {
     row: ir_key_row(DIAGNOSTIC_CODE_KEYS, DIAGNOSTIC_CODE_ROWS, code) ?? return None
     Val(DIAGNOSTIC_ROWS[row].copy())
@@ -442,7 +560,7 @@ diagnostic_registry_row_named: fn(name: String) -> DiagnosticRegistryRow? {
 // (`Jet.UnknownName`), of which the code is only a stable alias; any other
 // code is already a library's type path (`web.BadPath`).
 diagnostic_display_name: fn(code: String) -> String {
-    if diagnostic_registry_row(code) == .Val(row) { return row.name }
+    if diagnostic_registry_row(code) == .Val(row) { return row.name.copy() }
     code.copy()
 }
 
@@ -456,96 +574,9 @@ diagnostic_headline: fn(code: String, what: String) -> String {
     "{code}: {what}"
 }
 
-// A tidy error (DiagnosticTier.Tidy): a lint whose registered row is on the
-// tidy tier.
-diagnostic_is_tidy: fn(diagnostic: Diagnostic) -> Bool {
-    if diagnostic.severity != DIAGNOSTIC_LINT { return false }
-    row: diagnostic_registry_row(diagnostic.code) ?? return false
-    row.tier == DiagnosticTier.Tidy
-}
-
-// Advice `jet lint <file>` lists (DiagnosticTier.Report): a lint whose
-// registered row is on the report tier.
-diagnostic_is_report: fn(diagnostic: Diagnostic) -> Bool {
-    if diagnostic.severity != DIAGNOSTIC_LINT { return false }
-    row: diagnostic_registry_row(diagnostic.code) ?? return false
-    row.tier == DiagnosticTier.Report
-}
-
 // A report that reads as a warning: a lint that is no tidy error.
 diagnostic_is_warning: fn(diagnostic: Diagnostic) -> Bool {
-    diagnostic.severity == DIAGNOSTIC_LINT && !diagnostic_is_tidy(diagnostic)
-}
-
-// Every registry row in source order.
-diagnostic_registry_rows: fn() -> [DiagnosticRegistryRow] { DIAGNOSTIC_ROWS }
-
-diagnostic_registry_static_edit: fn(row: DiagnosticRegistryRow, span: Span) -> TextEdit? {
-    fix: row.structured_fix ?? return None
-    if fix == {
-        .Replace(_, replacement) -> Val(TextEdit{span: span, new_text: replacement.copy()})
-        .Remove(_) -> Val(TextEdit{span: span, new_text: ""})
-        .SourceEdit | .SuggestedSourceEdit | .CryptoMisuse | .GeneratedMarkerGroup | .GeneratedMissingArms | .GeneratedScriptRun | .GeneratedRedundantTailReturn -> None
-    }
-}
-
-diagnostic_registry_applicability: fn(row: DiagnosticRegistryRow, has_edit: Bool) -> DiagnosticFixApplicability? {
-    if !has_edit { return None }
-    safety: row.fix_safety ?? return None
-    if safety == {
-        .Formatting | .BehaviorPreserving -> Val(DiagnosticFixApplicability.Safe)
-        .APIChanging | .TargetChanging | .NeedsReview -> Val(DiagnosticFixApplicability.Suggested)
-    }
-}
-
-diagnostic_registry_project_row: fn(diagnostic: ^^Diagnostic, row: DiagnosticRegistryRow) -> Diagnostic {
-    ^updated: diagnostic
-    if updated.span != None {
-        span: updated.span ?? return updated
-        edit: diagnostic_registry_static_edit(row, span)
-        if edit == Val(static_edit) {
-            updated.edit = Val(static_edit)
-            updated.applicability = diagnostic_registry_applicability(row, true)
-            updated.safety = row.fix_safety.copy()
-        }
-    }
-    updated.no_fix_reason = row.no_fix_reason.copy()
-    updated
-}
-
-// Canonical Source-side constructor. The raise site owns the filled prose and
-// span; the registry row owns protocol metadata and static edits.
-// Every type in the prose prints by the shared display rule
-// (diagnostic_display_identities), with clashes judged over the whole message.
-diagnostic_from_registry: fn(code: String, span: Span?, what: String, why: String, fix: String) -> Diagnostic {
-    row: diagnostic_registry_row_of(code)
-    clashes: diagnostic_identity_clashes("{what}\n{why}\n{fix}".bytes())
-    diagnostic: Diagnostic{
-        moment: row.moment,
-        severity: row.severity,
-        code: code.copy(),
-        span: span.copy(),
-        what: diagnostic_sentence_case_line(diagnostic_display_identities(what, clashes)),
-        why: diagnostic_sentence_case_line(diagnostic_display_identities(why, clashes)),
-        fix: diagnostic_sentence_case_line(diagnostic_display_identities(fix, clashes)),
-    }
-    diagnostic_registry_project_row(diagnostic, row)
-}
-
-// The prefix of the note a diagnostic carries when its raise site broke the
-// contract of its registry row: an edit the row does not authorize
-// or grade. The report keeps its prose without that edit and the note renders
-// after it, so a broken contract still reaches the user, and the diagnostics
-// snapshot guard fails on any snapshot holding it.
-DIAGNOSTIC_REGISTRY_CONTRACT: "Registry contract: "
-
-// `diagnostic` with the registry-contract note that its code `reason`
-// (`has no registry-owned edit channel`), before any detail it carries.
-diagnostic_registry_contract_broken: fn(diagnostic: ^^Diagnostic, reason: String) -> Diagnostic {
-    ^updated: diagnostic
-    note: " {DIAGNOSTIC_REGISTRY_CONTRACT}`{updated.code}` {reason}"
-    updated.detail = if updated.detail == .Val(detail) { Val("{note}\n{detail}") } else { Val(note) }
-    updated
+    diagnostic.severity == LINT && !diagnostic_is_tidy(diagnostic)
 }
 
 // Dynamic Source edits are authorized and graded by the generated row. This
@@ -563,32 +594,11 @@ diagnostic_registry_with_edit: fn(diagnostic: ^^Diagnostic, edit: TextEdit) -> D
     }
     updated.edit = Val(edit)
     updated.applicability = diagnostic_registry_applicability(row, true)
-    updated.safety = row.fix_safety
+    updated.safety = row.fix_safety.copy()
     updated
 }
 
-diagnostic_registry_is_source_edit: fn(fix: DiagnosticRegistryFix) -> Bool {
-    if fix == {
-        .SourceEdit | .SuggestedSourceEdit -> true
-        .CryptoMisuse | .Replace(_, _) | .Remove(_) | .GeneratedMarkerGroup | .GeneratedMissingArms | .GeneratedScriptRun | .GeneratedRedundantTailReturn -> false
-    }
-}
-
-diagnostic_registry_is_generated_edit: fn(fix: DiagnosticRegistryFix) -> Bool {
-    if fix == {
-        .GeneratedMarkerGroup | .GeneratedMissingArms | .GeneratedScriptRun | .GeneratedRedundantTailReturn -> true
-        .SourceEdit | .SuggestedSourceEdit | .CryptoMisuse | .Replace(_, _) | .Remove(_) -> false
-    }
-}
-
-diagnostic_registry_safety_auto_apply: fn(safety: DiagnosticFixSafety) -> Bool {
-    if safety == {
-        .Formatting | .BehaviorPreserving -> true
-        .APIChanging | .TargetChanging | .NeedsReview -> false
-    }
-}
-
-diagnostic_registry_with_edit_grade: fn(diagnostic: ^^Diagnostic, edit: TextEdit, applicability: DiagnosticFixApplicability, safety: DiagnosticFixSafety) -> Diagnostic {
+diagnostic_registry_with_edit_grade: fn(diagnostic: ^^Diagnostic, edit: TextEdit, applicability: FixApplicability, safety: DiagnosticFixSafety) -> Diagnostic {
     ^updated: diagnostic
     row: diagnostic_registry_row_of(updated.code)
     if updated.no_fix_reason != None || row.no_fix_reason != None {
@@ -598,7 +608,7 @@ diagnostic_registry_with_edit_grade: fn(diagnostic: ^^Diagnostic, edit: TextEdit
     if !diagnostic_registry_is_source_edit(fix) {
         return diagnostic_registry_contract_broken(updated, "has no Source edit registry channel")
     }
-    if applicability == DiagnosticFixApplicability.Safe && !diagnostic_registry_safety_auto_apply(safety) {
+    if applicability == FixApplicability.Safe && !diagnostic_registry_safety_auto_apply(safety) {
         return diagnostic_registry_contract_broken(updated, "has a safe edit without an auto-applicable safety grade")
     }
     updated.edit = Val(edit)
@@ -619,7 +629,7 @@ diagnostic_registry_with_structured_edit: fn(diagnostic: ^^Diagnostic, edit: Tex
     }
     updated.edit = Val(edit)
     updated.applicability = diagnostic_registry_applicability(row, true)
-    updated.safety = row.fix_safety
+    updated.safety = row.fix_safety.copy()
     updated
 }
 
@@ -633,7 +643,7 @@ diagnostic_registry_with_source_derived_suggestion: fn(diagnostic: ^^Diagnostic,
         return diagnostic_registry_contract_broken(updated, "has no explanatory row reason to replace")
     }
     updated.no_fix_reason = None
-    updated.applicability = Val(DiagnosticFixApplicability.Suggested)
+    updated.applicability = Val(FixApplicability.Suggested)
     updated.safety = Val(DiagnosticFixSafety.NeedsReview)
     updated.edit = Val(TextEdit{span: span, new_text: new_text.copy()})
     updated
@@ -650,7 +660,7 @@ diagnostic_registry_with_migration_edit: fn(diagnostic: ^^Diagnostic, edit: Text
     }
     _: diagnostic_registry_row_of(updated.code)
     updated.no_fix_reason = None
-    updated.applicability = Val(DiagnosticFixApplicability.Safe)
+    updated.applicability = Val(FixApplicability.Safe)
     updated.safety = Val(DiagnosticFixSafety.BehaviorPreserving)
     updated.edit = Val(edit)
     updated
@@ -665,7 +675,7 @@ diagnostic_registry_with_alternative_edit: fn(diagnostic: ^^Diagnostic, edit: Te
         return diagnostic_registry_contract_broken(updated, "needs a graded primary edit before an alternative")
     }
     if updated.structured == None {
-        updated.structured = Val(DiagnosticStructured.SuggestedEdits{edits: [TextEdit]{edit}})
+        updated.structured = Val(Structured.SuggestedEdits{edits: [TextEdit]{edit}})
         return updated
     }
     structured: updated.structured ?? return updated
@@ -673,9 +683,10 @@ diagnostic_registry_with_alternative_edit: fn(diagnostic: ^^Diagnostic, edit: Te
         .SuggestedEdits(edits) -> {
             ^alternatives: edits.copy()
             alternatives.push(edit.copy())
-            updated.structured = Val(DiagnosticStructured.SuggestedEdits{edits: alternatives})
+            updated.structured = Val(Structured.SuggestedEdits{edits: alternatives})
             updated
         }
         .CryptoMisuse(_, _, _, _) | .BuildError(_) | .RuntimeHostFault(_) -> diagnostic_registry_contract_broken(updated, "cannot carry source edit alternatives with another structured payload")
     }
+}
 }

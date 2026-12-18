@@ -291,24 +291,21 @@ priv parse_hex_escape: fn(raw: String) -> Int? {
 priv decode_unicode_class_kind: fn(raw: String) -> Int {
     bytes: raw.bytes()
     neg: (Int{bytes[1]}) == 80
-    ^name: ""
-    if (Int{bytes[2]}) == 123 {
-        ^buf: [U8]{}
-        loop i in 3..<(bytes.len() - 1) { buf.push(bytes[i]) }
-        name = String.from_bytes(buf) !! panic("core.regex.syntax.regex.decode_unicode_class_kind: Core-built text is not UTF-8: {err:Debug}")
-    } else {
-        name = String.from_bytes([U8]{bytes[2]}) !! panic("core.regex.syntax.decode_unicode_class_kind: ESC_UNICODE's one-letter name (L or N) is not ASCII: {err:Debug}")
-    }
+    // `\p{Name}` names the run between the braces; `\pL` names one ASCII letter.
+    name: String.from_bytes(if (Int{bytes[2]}) == 123 { bytes[3..<(bytes.len() - 1)] } else { bytes[2..<3] }) !! panic("core.regex.syntax.regex.decode_unicode_class_kind: Core-built text is not UTF-8: {err:Debug}")
     base: if name == "L" || name == "Letter" || name == "Alphabetic" { K_ALPHA } else if name == "N" || name == "Number" { K_NUMBER } else { K_SPACE }
     if neg { base + K_NEGATED } else { base }
 }
 
 priv decode_ctrl_scalar: fn(c: Int) -> Int {
-    if c == 110 { return 10 }
-    if c == 114 { return 13 }
-    if c == 116 { return 9 }
-    if c == 102 { return 12 }
-    if c == 118 { return 11 }
+    if c == {
+        110 -> return 10
+        114 -> return 13
+        116 -> return 9
+        102 -> return 12
+        118 -> return 11
+        else -> {}
+    }
     7
 }
 
@@ -320,72 +317,73 @@ priv decode_class_escape_at: fn(cps: [Int], cur: ^ClassCursor) -> Int? {
     if cur.pos >= cps.len() { return None }
     c: cps[cur.pos]
     cur.pos += 1
-    if c == 100 { return Val(-(K_DIGIT + 1)) }
-    if c == 68 { return Val(-(K_DIGIT + K_NEGATED + 1)) }
-    if c == 119 { return Val(-(K_WORD + 1)) }
-    if c == 87 { return Val(-(K_WORD + K_NEGATED + 1)) }
-    if c == 115 { return Val(-(K_SPACE + 1)) }
-    if c == 83 { return Val(-(K_SPACE + K_NEGATED + 1)) }
-    if c == 112 || c == 80 {
-        neg: c == 80
-        ^buf: [U8]{}
-        if cur.pos < cps.len() && cps[cur.pos] == 123 {
-            cur.pos += 1
-            loop cur.pos < cps.len() && cps[cur.pos] != 125 {
+    if c == {
+        100 -> return Val(-(K_DIGIT + 1))
+        68 -> return Val(-(K_DIGIT + K_NEGATED + 1))
+        119 -> return Val(-(K_WORD + 1))
+        87 -> return Val(-(K_WORD + K_NEGATED + 1))
+        115 -> return Val(-(K_SPACE + 1))
+        83 -> return Val(-(K_SPACE + K_NEGATED + 1))
+        112 | 80 -> {
+            neg: c == 80
+            ^buf: [U8]{}
+            if cur.pos < cps.len() && cps[cur.pos] == 123 {
+                cur.pos += 1
+                loop cur.pos < cps.len() && cps[cur.pos] != 125 {
+                    buf.push(U8{cps[cur.pos]})
+                    cur.pos += 1
+                }
+                if cur.pos >= cps.len() { return None }
+                cur.pos += 1
+            } else {
+                if cur.pos >= cps.len() { return None }
                 buf.push(U8{cps[cur.pos]})
                 cur.pos += 1
             }
-            if cur.pos >= cps.len() { return None }
-            cur.pos += 1
-        } else {
-            if cur.pos >= cps.len() { return None }
-            buf.push(U8{cps[cur.pos]})
-            cur.pos += 1
-        }
-        name: String.from_bytes(buf) !! panic("core.regex.syntax.regex.decode_class_escape_at: Core-built text is not UTF-8: {err:Debug}")
-        ^base: -1
-        if name == "L" || name == "Letter" || name == "Alphabetic" {
-            base = K_ALPHA
-        } else if name == "N" || name == "Number" {
-            base = K_NUMBER
-        } else if name == "White_Space" || name == "Whitespace" {
-            base = K_SPACE
-        } else {
-            return None
-        }
-        kind: if neg { base + K_NEGATED } else { base }
-        return Val(-(kind + 1))
-    }
-    if c == 110 || c == 114 || c == 116 || c == 102 || c == 118 || c == 97 {
-        return Val(decode_ctrl_scalar(c))
-    }
-    if c == 120 || c == 117 {
-        ^value: 0
-        if cur.pos < cps.len() && cps[cur.pos] == 123 {
-            cur.pos += 1
-            ^digits: 0
-            loop cur.pos < cps.len() && cps[cur.pos] != 125 {
-                h: hex_digit(cps[cur.pos])
-                if h < 0 { return None }
-                cur.pos += 1
-                digits += 1
-                if digits > 8 { return None }
-                value = value * 16 + h
+            name: String.from_bytes(buf) !! panic("core.regex.syntax.regex.decode_class_escape_at: Core-built text is not UTF-8: {err:Debug}")
+            ^base: -1
+            if name == "L" || name == "Letter" || name == "Alphabetic" {
+                base = K_ALPHA
+            } else if name == "N" || name == "Number" {
+                base = K_NUMBER
+            } else if name == "White_Space" || name == "Whitespace" {
+                base = K_SPACE
+            } else {
+                return None
             }
-            if cur.pos >= cps.len() || digits == 0 { return None }
-            cur.pos += 1
-        } else {
-            width: if c == 120 { 2 } else { 4 }
-            loop _ in 0..<width {
-                if cur.pos >= cps.len() { return None }
-                h: hex_digit(cps[cur.pos])
-                if h < 0 { return None }
-                cur.pos += 1
-                value = value * 16 + h
-            }
+            kind: if neg { base + K_NEGATED } else { base }
+            return Val(-(kind + 1))
         }
-        if value > 1114111 || (value >= 55296 && value <= 57343) { return None }
-        return Val(value)
+        110 | 114 | 116 | 102 | 118 | 97 -> return Val(decode_ctrl_scalar(c))
+        120 | 117 -> {
+            ^value: 0
+            if cur.pos < cps.len() && cps[cur.pos] == 123 {
+                cur.pos += 1
+                ^digits: 0
+                loop cur.pos < cps.len() && cps[cur.pos] != 125 {
+                    h: hex_digit(cps[cur.pos])
+                    if h < 0 { return None }
+                    cur.pos += 1
+                    digits += 1
+                    if digits > 8 { return None }
+                    value = value * 16 + h
+                }
+                if cur.pos >= cps.len() || digits == 0 { return None }
+                cur.pos += 1
+            } else {
+                width: if c == 120 { 2 } else { 4 }
+                loop _ in 0..<width {
+                    if cur.pos >= cps.len() { return None }
+                    h: hex_digit(cps[cur.pos])
+                    if h < 0 { return None }
+                    cur.pos += 1
+                    value = value * 16 + h
+                }
+            }
+            if value > 1114111 || (value >= 55296 && value <= 57343) { return None }
+            return Val(value)
+        }
+        else -> {}
     }
     Val(c)
 }
@@ -728,48 +726,51 @@ priv diagnose_escape_at: fn(cps: [Int], at: Int, in_class: Bool) -> RegexSyntaxE
     if in_class && (c == 98 || c == 66 || c == 65 || c == 122) {
         return RegexSyntaxError{offset: at, reason: "`\\{scalar_text(c)}` is an assertion, so it cannot appear inside `[]`"}
     }
-    if c == 120 || c == 117 {
-        esc: "\\{scalar_text(c)}"
-        if at + 2 < cps.len() && cps[at + 2] == 123 {
-            ^j: at + 3
-            ^digits: 0
-            ^val: 0
-            loop j < cps.len() && cps[j] != 125 {
-                h: hex_digit(cps[j])
-                if h < 0 { return RegexSyntaxError{offset: at, reason: "`{esc}{{…}}` needs hexadecimal digits closed by a `}}`"} }
-                digits += 1
-                if digits > 8 { return RegexSyntaxError{offset: at, reason: "`{esc}{{…}}` names no Unicode scalar value"} }
-                val = val * 16 + h
-                j += 1
+    if c == {
+        120 | 117 -> {
+            esc: "\\{scalar_text(c)}"
+            if at + 2 < cps.len() && cps[at + 2] == 123 {
+                ^j: at + 3
+                ^digits: 0
+                ^val: 0
+                loop j < cps.len() && cps[j] != 125 {
+                    h: hex_digit(cps[j])
+                    if h < 0 { return RegexSyntaxError{offset: at, reason: "`{esc}{{…}}` needs hexadecimal digits closed by a `}}`"} }
+                    digits += 1
+                    if digits > 8 { return RegexSyntaxError{offset: at, reason: "`{esc}{{…}}` names no Unicode scalar value"} }
+                    val = val * 16 + h
+                    j += 1
+                }
+                if j >= cps.len() { return RegexSyntaxError{offset: at, reason: "`{esc}{{…}}` needs hexadecimal digits closed by a `}}`"} }
+                if digits == 0 { return RegexSyntaxError{offset: at, reason: "`{esc}{{}}` needs at least one hexadecimal digit"} }
+                if val > 1114111 || (val >= 55296 && val <= 57343) {
+                    return RegexSyntaxError{offset: at, reason: "`{esc}` names no Unicode scalar value"}
+                }
+            } else {
+                width: if c == 120 { 2 } else { 4 }
+                return RegexSyntaxError{offset: at, reason: "`{esc}` needs exactly {width} hexadecimal digits, or braces as in `{esc}{{41}}`"}
             }
-            if j >= cps.len() { return RegexSyntaxError{offset: at, reason: "`{esc}{{…}}` needs hexadecimal digits closed by a `}}`"} }
-            if digits == 0 { return RegexSyntaxError{offset: at, reason: "`{esc}{{}}` needs at least one hexadecimal digit"} }
-            if val > 1114111 || (val >= 55296 && val <= 57343) {
-                return RegexSyntaxError{offset: at, reason: "`{esc}` names no Unicode scalar value"}
-            }
-        } else {
-            width: if c == 120 { 2 } else { 4 }
-            return RegexSyntaxError{offset: at, reason: "`{esc}` needs exactly {width} hexadecimal digits, or braces as in `{esc}{{41}}`"}
         }
-    }
-    if c == 112 || c == 80 {
-        if at + 2 < cps.len() && cps[at + 2] == 123 {
-            ^j: at + 3
-            ^raw: [U8]{}
-            loop j < cps.len() && cps[j] != 125 {
-                if cps[j] > 127 { return RegexSyntaxError{offset: at, reason: "a Unicode class name is ASCII, as in `\\p{{L}}`"} }
-                raw.push(U8{cps[j]})
-                j += 1
+        112 | 80 -> {
+            if at + 2 < cps.len() && cps[at + 2] == 123 {
+                ^j: at + 3
+                ^raw: [U8]{}
+                loop j < cps.len() && cps[j] != 125 {
+                    if cps[j] > 127 { return RegexSyntaxError{offset: at, reason: "a Unicode class name is ASCII, as in `\\p{{L}}`"} }
+                    raw.push(U8{cps[j]})
+                    j += 1
+                }
+                if j >= cps.len() { return RegexSyntaxError{offset: at, reason: "the Unicode class name is never closed by a `}}`"} }
+                name: String.from_bytes(raw) !! panic("core.regex.syntax.regex.diagnose_escape_at: Core-built text is not UTF-8: {err:Debug}")
+                return RegexSyntaxError{offset: at, reason: "the Unicode class `{name}` is not supported; use L, Letter, Alphabetic, N, Number or White_Space"}
             }
-            if j >= cps.len() { return RegexSyntaxError{offset: at, reason: "the Unicode class name is never closed by a `}}`"} }
-            name: String.from_bytes(raw) !! panic("core.regex.syntax.regex.diagnose_escape_at: Core-built text is not UTF-8: {err:Debug}")
+            if at + 2 >= cps.len() || !is_ascii_letter(cps[at + 2]) {
+                return RegexSyntaxError{offset: at, reason: "`\\p` needs a class name, as in `\\p{{L}}` or `\\pL`"}
+            }
+            name: scalar_text(cps[at + 2])
             return RegexSyntaxError{offset: at, reason: "the Unicode class `{name}` is not supported; use L, Letter, Alphabetic, N, Number or White_Space"}
         }
-        if at + 2 >= cps.len() || !is_ascii_letter(cps[at + 2]) {
-            return RegexSyntaxError{offset: at, reason: "`\\p` needs a class name, as in `\\p{{L}}` or `\\pL`"}
-        }
-        name: scalar_text(cps[at + 2])
-        return RegexSyntaxError{offset: at, reason: "the Unicode class `{name}` is not supported; use L, Letter, Alphabetic, N, Number or White_Space"}
+        else -> {}
     }
     if !is_escapable(c) {
         return RegexSyntaxError{offset: at, reason: "`\\{scalar_text(c)}` is not an escape the regex engine knows; write `\\\\` for a literal backslash"}
@@ -784,26 +785,29 @@ priv diagnose_class_at: fn(cps: [Int], open: Int) -> RegexSyntaxError {
     loop j < cps.len() {
         c: cps[j]
         if c == 93 && !first_slot { break }
-        if c == 91 { return RegexSyntaxError{offset: j, reason: "write `\\[` for a literal `[` inside a class"} }
-        if c == 92 {
-            if j + 1 >= cps.len() { return diagnose_escape_at(cps, j, true) }
-            esc: cps[j + 1]
-            if esc == 98 || esc == 66 || esc == 65 || esc == 122 || (esc >= 48 && esc <= 57) {
+        if c == {
+            91 -> return RegexSyntaxError{offset: j, reason: "write `\\[` for a literal `[` inside a class"}
+            92 -> {
+                if j + 1 >= cps.len() { return diagnose_escape_at(cps, j, true) }
+                esc: cps[j + 1]
+                if esc == 98 || esc == 66 || esc == 65 || esc == 122 || (esc >= 48 && esc <= 57) {
+                    return diagnose_escape_at(cps, j, true)
+                }
+                if esc == 120 || esc == 117 || esc == 112 || esc == 80 {
+                    ^cur: ClassCursor{pos: j + 1}
+                    if decode_class_escape_at(cps, ^cur) == None { return diagnose_escape_at(cps, j, true) }
+                    j = cur.pos
+                    first_slot = false
+                    skip
+                }
+                if esc == 100 || esc == 68 || esc == 119 || esc == 87 || esc == 115 || esc == 83 || esc == 110 || esc == 114 || esc == 116 || esc == 102 || esc == 118 || esc == 97 || is_escapable(esc) {
+                    j += 2
+                    first_slot = false
+                    skip
+                }
                 return diagnose_escape_at(cps, j, true)
             }
-            if esc == 120 || esc == 117 || esc == 112 || esc == 80 {
-                ^cur: ClassCursor{pos: j + 1}
-                if decode_class_escape_at(cps, ^cur) == None { return diagnose_escape_at(cps, j, true) }
-                j = cur.pos
-                first_slot = false
-                skip
-            }
-            if esc == 100 || esc == 68 || esc == 119 || esc == 87 || esc == 115 || esc == 83 || esc == 110 || esc == 114 || esc == 116 || esc == 102 || esc == 118 || esc == 97 || is_escapable(esc) {
-                j += 2
-                first_slot = false
-                skip
-            }
-            return diagnose_escape_at(cps, j, true)
+            else -> {}
         }
         j += 1
         first_slot = false
@@ -818,8 +822,11 @@ priv diagnose_group_at: fn(cps: [Int], open: Int) -> RegexSyntaxError? {
     }
     kind: cps[open + 2]
     after: if open + 3 < cps.len() { cps[open + 3] } else { -1 }
-    if kind == 58 { return None }
-    if kind == 61 || kind == 33 { return None }
+    if kind == {
+        58 -> return None
+        61 | 33 -> return None
+        else -> {}
+    }
     if kind == 60 && (after == 61 || after == 33) { return None }
     if kind == 60 || (kind == 80 && after == 60) {
         start: if kind == 80 { open + 4 } else { open + 3 }
@@ -896,17 +903,12 @@ priv diagnose_grammar_error: fn(pattern: String, gerr: GrammarError) -> RegexSyn
         return RegexSyntaxError{offset: at, reason: "{gerr}"}
     }
     c: cps[at]
-    if c == 41 {
-        return RegexSyntaxError{offset: at, reason: "this `)` has no matching `(`"}
-    }
-    if c == 91 {
-        return diagnose_class_at(cps, at)
-    }
-    if c == 92 {
-        return diagnose_escape_at(cps, at, false)
-    }
-    if c == 40 {
-        if diagnose_group_at(cps, at) == .Val(found) { return found }
+    if c == {
+        41 -> return RegexSyntaxError{offset: at, reason: "this `)` has no matching `(`"}
+        91 -> return diagnose_class_at(cps, at)
+        92 -> return diagnose_escape_at(cps, at, false)
+        40 -> if diagnose_group_at(cps, at) == .Val(found) { return found }
+        else -> {}
     }
     if c == 63 && at > 0 && cps[at - 1] == 40 {
         if diagnose_group_at(cps, at - 1) == .Val(found) { return found }
@@ -970,7 +972,7 @@ regex_parse_ast: fn(pattern: String) -> RegexParsed RegexSyntaxError! {
         err_reason: "",
     }
     root: lower_alt(^st, parsed.body)
-    if st.failed { return Err(RegexSyntaxError{offset: st.err_offset, reason: st.err_reason}) }
+    if st.failed { return Err(RegexSyntaxError{offset: st.err_offset, reason: st.err_reason.copy()}) }
     Ok(RegexParsed{
         root: root,
         node_kinds: st.node_kinds.move(),
@@ -990,4 +992,14 @@ regex_parse_ast: fn(pattern: String) -> RegexParsed RegexSyntaxError! {
         look_behind: st.look_behind.move(),
         look_neg: st.look_neg.move(),
     })
+}
+
+#Test("a Unicode class escape reads its whole name, and a non-ASCII name is refused") {
+    assert_eq(decode_unicode_class_kind("\\pL"), K_ALPHA)
+    assert_eq(decode_unicode_class_kind("\\p{{Letter}}"), K_ALPHA)
+    assert_eq(decode_unicode_class_kind("\\PN"), K_NUMBER + K_NEGATED)
+    assert_eq(decode_unicode_class_kind("\\p{{White_Space}}"), K_SPACE)
+    if regex_parse_ast("é\\p{{Lé}}x") == .Err(error) {
+        assert(error.reason.contains("ASCII"))
+    } else { panic("a non-ASCII class name is refused") }
 }

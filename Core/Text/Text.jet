@@ -13,9 +13,10 @@ package: {
 //
 // Jet `String` is UTF-8. Counting, trimming, and case mapping are defined on
 // scalars, not raw bytes, except where a function is named `byte_*`. UTF-8
-// decode, Hangul NFD/NFC, grapheme segmentation, and East-Asian width are Jet.
-// Word/sentence boundaries implement UAX #29 over pinned Unicode 17.0.0
-// tables. Full case folding and case mapping use the shared runtime tables.
+// decode, grapheme segmentation, and East-Asian width are Jet. Normalization,
+// full case folding and case mapping use the shared generated Unicode tables
+// that the String methods read. Word/sentence boundaries implement UAX #29
+// over pinned Unicode 17.0.0 tables.
 //
 // Predicates on the empty string are false (`is_alphabetic("")` is false).
 // `splitn` / `rsplitn` take a maximum part count.
@@ -44,6 +45,8 @@ html: module
 // The units under `Core/Text/Runtime/` implement this module and stay
 // inside Core.
 priv(package) runtime: module
+
+template: module
 
 /// The consuming text scanner `Cursor.over(text)`: the runtime's cursor
 /// handle (core-library.md, "Cursor — consuming text scanner"). Only the
@@ -93,21 +96,9 @@ scalars: fn(text: String) -> [String] {
     out
 }
 
-/// Full Unicode lowercase mapping (`"İ"` lowers to `"i̇"`). The String method
-/// routes to the one shared runtime case table, so both spellings agree (I9).
-///
-/// ```jet
-/// lower("ÀB") // => àb
-/// ```
-lower: fn(text: String) -> String { text.to_lower() }
-
-/// Full Unicode uppercase mapping (`"ß"` uppers to `"SS"`), through the same
-/// shared runtime case table as the String method.
-///
-/// ```jet
-/// upper("straße") // => STRASSE
-/// ```
-upper: fn(text: String) -> String { text.to_upper() }
+// Full Unicode case mapping is the String method pair `to_lower` and
+// `to_upper` (`"İ".to_lower()` is `"i̇"`, `"ß".to_upper()` is `"SS"`); this
+// module keeps folding and the other case forms below.
 
 /// Unicode full case folding (CaseFolding.txt status C+F): `"Straße"` folds to
 /// `"strasse"`. The String method routes to the one shared runtime fold table.
@@ -125,40 +116,47 @@ casefold: fn(text: String) -> String { text.casefold() }
 /// ```
 caseless_eq: fn(left: String, right: String) -> Bool { casefold(left) == casefold(right) }
 
-/// Normalization Form C: decompose canonically, then compose.
+/// Normalization Form C (UAX #15): canonical decomposition, then canonical
+/// composition, over the generated Unicode 17 tables `.normalize()` reads.
 ///
 /// ```jet
 /// nfc("e\u{301}") == "é" // => true
+/// nfc("D\u{307}") == "\u{1e0a}" // => true
 /// ```
-nfc: fn(text: String) -> String { compose(decompose(text, false)) }
+nfc: fn(text: String) -> String { text_normal.normalize(text, false, true) }
 
-/// Normalization Form D: canonical decomposition in canonical order.
+/// Normalization Form D: full canonical decomposition in canonical order.
 ///
 /// ```jet
 /// nfd("é") == "e\u{301}" // => true
+/// nfd("\u{1e0a}") == "D\u{307}" // => true
 /// ```
-nfd: fn(text: String) -> String { encode_cps(decompose(text, false)) }
+nfd: fn(text: String) -> String { text_normal.normalize(text, false, false) }
 
 /// Normalization Form KC: compatibility decomposition, then composition.
 ///
 /// ```jet
 /// nfkc("ﬁ") // => fi
 /// ```
-nfkc: fn(text: String) -> String { compose(decompose(text, true)) }
+nfkc: fn(text: String) -> String { text_normal.normalize(text, true, true) }
 
 /// Normalization Form KD: compatibility decomposition, never composed.
 ///
 /// ```jet
 /// nfkd("Ａ²") // => A2
 /// ```
-nfkd: fn(text: String) -> String { encode_cps(decompose(text, true)) }
+nfkd: fn(text: String) -> String { text_normal.normalize(text, true, false) }
 
-/// The grapheme clusters of `text`: a base and its combining marks stay one.
+/// The UAX #29 extended grapheme clusters of `text`, over the generated
+/// Grapheme_Cluster_Break, Indic_Conjunct_Break and Extended_Pictographic
+/// tables: a base keeps its marks, an emoji ZWJ sequence stays whole and
+/// regional indicators pair up.
 ///
 /// ```jet
 /// graphemes("e\u{301}x") == [String]{"e\u{301}", "x"} // => true
+/// graphemes("\r\u{308}\u{94d}") == [String]{"\r", "\u{308}\u{94d}"} // => true
 /// ```
-graphemes: fn(text: String) -> [String] { split_graphemes(text) }
+graphemes: fn(text: String) -> [String] { text_width.graphemes(text) }
 
 /// The UAX #29 words of `text`: segments holding a letter or digit, so
 /// spaces and punctuation between words are dropped.
@@ -207,11 +205,7 @@ char_indices: fn(text: String) -> [String] {
 display_width: fn(text: String) -> Int {
     bytes: text.bytes()
     if __printable_ascii(bytes) { return bytes.len() }
-    ^total: 0
-    loop cluster in split_graphemes(text) {
-        total += text_width.cluster_width(decode_scalars(cluster))
-    }
-    total
+    text_width.display_width(text)
 }
 
 // Whether every byte is printable ASCII, space through `~`: each is a
@@ -365,7 +359,8 @@ is_punctuation: fn(text: String) -> Bool {
 }
 
 /// True iff any scalar is Unicode 17 Cc.
-/// Empty text is false. Scan UTF-8 bytes without per-scalar allocation.
+/// Empty text is false. The scan reads the UTF-8 bytes in place and
+/// allocates nothing.
 ///
 /// ```jet
 /// has_control("a\tb") // => true
@@ -460,36 +455,30 @@ leading_int: fn(text: String) -> Int? {
     Val(Int.parse(if negative { "-{digits}" } else { digits }) !! return None)
 }
 
-/// Pad on the left until `width` UTF-8 scalars. Empty `fill` returns text unchanged.
+/// Pad on the left to `width` display columns with whole units of `fill`'s
+/// first grapheme; a remainder narrower than the unit, or an empty fill, pads
+/// with spaces. A wide scalar such as `界` counts two columns.
 ///
 /// ```jet
 /// pad_start("7", 3, "0") // => 007
 /// pad_start("long", 2, "0") // => long
+/// pad_start("界", 4, "0") // => 00界
 /// ```
-pad_start: fn(text: String, width: Int, fill: String) -> String {
-    pad_side(text, width, fill, true)
-}
+pad_start: fn(text: String, width: Int, fill: String) -> String { text_width.pad(text, width, fill, true, false) }
 
-/// Pad on the right until `width` scalars, repeating `fill`'s scalars.
+/// Pad on the right to `width` display columns, as `pad_start` fills.
 ///
 /// ```jet
 /// pad_end("ab", 4, ".") // => ab..
 /// ```
-pad_end: fn(text: String, width: Int, fill: String) -> String {
-    pad_side(text, width, fill, false)
-}
+pad_end: fn(text: String, width: Int, fill: String) -> String { text_width.pad(text, width, fill, false, true) }
 
-/// Pad both sides to `width` scalars; an odd remainder goes to the right.
+/// Pad both sides to `width` display columns, the odd column on the right.
 ///
 /// ```jet
 /// center("ab", 5, "*") // => *ab**
 /// ```
-center: fn(text: String, width: Int, fill: String) -> String {
-    extra: width - scalar_count(text)
-    if extra <= 0 || scalar_count(fill) == 0 { return text.copy() }
-    left: extra /% 2
-    pad_end(pad_start(text, scalar_count(text) + left, fill), width, fill)
-}
+center: fn(text: String, width: Int, fill: String) -> String { text_width.pad(text, width, fill, true, true) }
 
 /// `text` starts with one of `prefixes`.
 ///
@@ -581,24 +570,6 @@ priv ends_with: fn(text: String, suffix: String) -> Bool {
     true
 }
 
-priv pad_side: fn(text: String, width: Int, fill: String, left: Bool) -> String {
-    extra: width - scalar_count(text)
-    units: scalars(fill)
-    if extra <= 0 || units.len() == 0 { return text.copy() }
-    ^added: [String]{}
-    ^i: 0
-    loop added.len() < extra {
-        added.push(units[i].copy())
-        i = (i + 1) % units.len()
-    }
-    ^prefix: ""
-    ^suffix: ""
-    loop part in added {
-        if left { prefix = "{prefix}{part}" } else { suffix = "{suffix}{part}" }
-    }
-    "{prefix}{text}{suffix}"
-}
-
 priv split_limit: fn(text: String, sep: String, n: Int, from_right: Bool) -> [String] {
     if n <= 0 { return [String]{} }
     if n == 1 || text_unicode_string.utf8_bytes(sep).len() == 0 { return [String]{text} }
@@ -674,9 +645,12 @@ priv decode_indexed: fn(text: String) -> [IndexedCp] {
             skip
         }
         ^cp: 0
-        if width == 2 { cp = (first) & 31 }
-        if width == 3 { cp = (first) & 15 }
-        if width == 4 { cp = (first) & 7 }
+        if width == {
+            2 -> cp = (first) & 31
+            3 -> cp = (first) & 15
+            4 -> cp = (first) & 7
+            else -> {}
+        }
         ^valid: true
         ^k: 1
         loop k < width {
@@ -707,12 +681,6 @@ encode_cp: fn(cp: Int) -> String {
     ^out: [U8]{}
     text_unicode_string.append_cp(^out, cp)
     String.from_bytes(out) !! panic("core.text.text.encode_cp: Core-built text is not UTF-8: {err:Debug}")
-}
-
-priv encode_cps: fn(cps: [Int]) -> String {
-    ^out: ""
-    loop cp in cps { out = "{out}{encode_cp(cp)}" }
-    out
 }
 
 // Read parameters borrow the canonical tables without creating owned locals.
@@ -769,8 +737,11 @@ priv unicode_scalar_at: fn(raw: View<U8>, at: Int) -> {cp: Int, end: Int} {
 
 priv is_space_cp: fn(cp: Int) -> Bool {
     if cp >= 9 && cp <= 13 { return true }
-    if cp == 32 || cp == 133 || cp == 160 { return true }
-    if cp == 5760 || cp == 8239 || cp == 8287 || cp == 12288 { return true }
+    if cp == {
+        32 | 133 | 160 -> return true
+        5760 | 8239 | 8287 | 12288 -> return true
+        else -> {}
+    }
     if cp >= 8192 && cp <= 8202 { return true }
     if cp == 8232 || cp == 8233 { return true }
     false
@@ -816,345 +787,6 @@ priv unicode_category: module {
         true
     }
 }
-
-priv combining_class: fn(cp: Int) -> Int {
-    if cp >= 768 && cp <= 879 { return 230 }
-    if cp >= 7616 && cp <= 7679 { return 230 }
-    if cp >= 8400 && cp <= 8432 { return 230 }
-    if cp >= 65056 && cp <= 65071 { return 230 }
-    0
-}
-
-priv is_extend: fn(cp: Int) -> Bool {
-    combining_class(cp) != 0 || (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0x1F3FB && cp <= 0x1F3FF) || cp == 0x200C || cp == 0x200D || cp == 0xFF9E || cp == 0xFF9F
-}
-
-priv C_SBASE: 44032
-
-priv C_LBASE: 4352
-
-priv C_VBASE: 4449
-
-priv C_TBASE: 4519
-
-priv C_LCOUNT: 19
-
-priv C_VCOUNT: 21
-
-priv C_TCOUNT: 28
-
-priv C_NCOUNT: 588
-
-priv C_SCOUNT: 11172
-
-priv hangul_decompose: fn(cp: Int) -> [Int] {
-    sindex: cp - C_SBASE
-    if sindex < 0 || sindex >= C_SCOUNT { return [Int]{cp} }
-    l: C_LBASE + sindex /% C_NCOUNT
-    v: C_VBASE + (sindex % C_NCOUNT) /% C_TCOUNT
-    t: C_TBASE + sindex % C_TCOUNT
-    if t == C_TBASE { return [Int]{l, v} }
-    [Int]{l, v, t}
-}
-
-priv hangul_compose: fn(a: Int, b: Int) -> Int? {
-    lindex: a - C_LBASE
-    if lindex >= 0 && lindex < C_LCOUNT {
-        vindex: b - C_VBASE
-        if vindex >= 0 && vindex < C_VCOUNT {
-            return Val(C_SBASE + (lindex * C_VCOUNT + vindex) * C_TCOUNT)
-        }
-    }
-    sindex: a - C_SBASE
-    if sindex >= 0 && sindex < C_SCOUNT && sindex % C_TCOUNT == 0 {
-        tindex: b - C_TBASE
-        if tindex > 0 && tindex < C_TCOUNT { return Val(a + tindex) }
-    }
-    None
-}
-
-priv decompose: fn(text: String, compat: Bool) -> [Int] {
-    ^raw: [Int]{}
-    loop cp in decode_scalars(text) {
-        pieces: decompose_cp(cp, compat)
-        loop p in pieces { raw.push(p) }
-    }
-    canon_order(raw)
-}
-
-priv decompose_cp: fn(cp: Int, compat: Bool) -> [Int] {
-    if cp >= C_SBASE && cp < C_SBASE + C_SCOUNT { return hangul_decompose(cp) }
-    if cp == 192 { return [Int]{65, 768} }
-    if cp == 193 { return [Int]{65, 769} }
-    if cp == 194 { return [Int]{65, 770} }
-    if cp == 195 { return [Int]{65, 771} }
-    if cp == 196 { return [Int]{65, 776} }
-    if cp == 197 { return [Int]{65, 778} }
-    if cp == 199 { return [Int]{67, 807} }
-    if cp == 200 { return [Int]{69, 768} }
-    if cp == 201 { return [Int]{69, 769} }
-    if cp == 202 { return [Int]{69, 770} }
-    if cp == 203 { return [Int]{69, 776} }
-    if cp == 204 { return [Int]{73, 768} }
-    if cp == 205 { return [Int]{73, 769} }
-    if cp == 206 { return [Int]{73, 770} }
-    if cp == 207 { return [Int]{73, 776} }
-    if cp == 209 { return [Int]{78, 771} }
-    if cp == 210 { return [Int]{79, 768} }
-    if cp == 211 { return [Int]{79, 769} }
-    if cp == 212 { return [Int]{79, 770} }
-    if cp == 213 { return [Int]{79, 771} }
-    if cp == 214 { return [Int]{79, 776} }
-    if cp == 217 { return [Int]{85, 768} }
-    if cp == 218 { return [Int]{85, 769} }
-    if cp == 219 { return [Int]{85, 770} }
-    if cp == 220 { return [Int]{85, 776} }
-    if cp == 221 { return [Int]{89, 769} }
-    if cp == 224 { return [Int]{97, 768} }
-    if cp == 225 { return [Int]{97, 769} }
-    if cp == 226 { return [Int]{97, 770} }
-    if cp == 227 { return [Int]{97, 771} }
-    if cp == 228 { return [Int]{97, 776} }
-    if cp == 229 { return [Int]{97, 778} }
-    if cp == 231 { return [Int]{99, 807} }
-    if cp == 232 { return [Int]{101, 768} }
-    if cp == 233 { return [Int]{101, 769} }
-    if cp == 234 { return [Int]{101, 770} }
-    if cp == 235 { return [Int]{101, 776} }
-    if cp == 236 { return [Int]{105, 768} }
-    if cp == 237 { return [Int]{105, 769} }
-    if cp == 238 { return [Int]{105, 770} }
-    if cp == 239 { return [Int]{105, 776} }
-    if cp == 241 { return [Int]{110, 771} }
-    if cp == 242 { return [Int]{111, 768} }
-    if cp == 243 { return [Int]{111, 769} }
-    if cp == 244 { return [Int]{111, 770} }
-    if cp == 245 { return [Int]{111, 771} }
-    if cp == 246 { return [Int]{111, 776} }
-    if cp == 249 { return [Int]{117, 768} }
-    if cp == 250 { return [Int]{117, 769} }
-    if cp == 251 { return [Int]{117, 770} }
-    if cp == 252 { return [Int]{117, 776} }
-    if cp == 253 { return [Int]{121, 769} }
-    if cp == 255 { return [Int]{121, 776} }
-    if cp == 304 { return [Int]{73, 775} }
-    if compat {
-        if cp >= 65281 && cp <= 65374 { return [Int]{cp - 65248} }
-        if cp == 64256 { return [Int]{102, 102} }
-        if cp == 64257 { return [Int]{102, 105} }
-        if cp == 64258 { return [Int]{102, 108} }
-        if cp == 64259 { return [Int]{102, 102, 105} }
-        if cp == 64260 { return [Int]{102, 102, 108} }
-        if cp == 64261 { return [Int]{115, 116} }
-        if cp == 64262 { return [Int]{115, 116} }
-        if cp == 185 { return [Int]{49} }
-        if cp == 178 { return [Int]{50} }
-        if cp == 179 { return [Int]{51} }
-    }
-    [Int]{cp}
-}
-
-priv canon_order: fn(cps: [Int]) -> [Int] {
-    ^out: [Int]{}
-    loop c in cps { out.push(c) }
-    ^i: 1
-    loop {
-        if i >= out.len() { return out }
-        cc: combining_class(out[i])
-        prev: combining_class(out[i - 1])
-        if cc != 0 && prev > cc {
-            tmp: out[i]
-            out[i] = out[i - 1]
-            out[i - 1] = tmp
-            if i > 1 {
-                i -= 1
-                skip
-            }
-        }
-        i += 1
-    }
-}
-
-priv compose: fn(cps: [Int]) -> String {
-    if cps.len() == 0 { return "" }
-    ^out: [Int]{}
-    ^starter: -1
-    ^last_class: -1
-    loop cp in cps {
-        cc: combining_class(cp)
-        if starter >= 0 {
-            composed: compose_pair(out[starter], cp)
-            if composed != None && last_class < cc {
-                out[starter] = composed
-                skip
-            }
-        }
-        out.push(cp)
-        if cc == 0 {
-            starter = out.len() - 1
-            last_class = -1
-        } else { last_class = cc }
-    }
-    encode_cps(out)
-}
-
-priv compose_pair: fn(a: Int, b: Int) -> Int? {
-    h: hangul_compose(a, b)
-    if h != None { return Val(h) }
-    if b == 768 {
-        if a == 65 { return Val(192) }
-        if a == 69 { return Val(200) }
-        if a == 73 { return Val(204) }
-        if a == 79 { return Val(210) }
-        if a == 85 { return Val(217) }
-        if a == 97 { return Val(224) }
-        if a == 101 { return Val(232) }
-        if a == 105 { return Val(236) }
-        if a == 111 { return Val(242) }
-        if a == 117 { return Val(249) }
-    }
-    if b == 769 {
-        if a == 65 { return Val(193) }
-        if a == 69 { return Val(201) }
-        if a == 73 { return Val(205) }
-        if a == 79 { return Val(211) }
-        if a == 85 { return Val(218) }
-        if a == 89 { return Val(221) }
-        if a == 97 { return Val(225) }
-        if a == 101 { return Val(233) }
-        if a == 105 { return Val(237) }
-        if a == 111 { return Val(243) }
-        if a == 117 { return Val(250) }
-        if a == 121 { return Val(253) }
-    }
-    if b == 770 {
-        if a == 65 { return Val(194) }
-        if a == 69 { return Val(202) }
-        if a == 73 { return Val(206) }
-        if a == 79 { return Val(212) }
-        if a == 85 { return Val(219) }
-        if a == 97 { return Val(226) }
-        if a == 101 { return Val(234) }
-        if a == 105 { return Val(238) }
-        if a == 111 { return Val(244) }
-        if a == 117 { return Val(251) }
-    }
-    if b == 771 {
-        if a == 65 { return Val(195) }
-        if a == 78 { return Val(209) }
-        if a == 79 { return Val(213) }
-        if a == 97 { return Val(227) }
-        if a == 110 { return Val(241) }
-        if a == 111 { return Val(245) }
-    }
-    if b == 775 && a == 73 { return Val(304) }
-    if b == 776 {
-        if a == 65 { return Val(196) }
-        if a == 69 { return Val(203) }
-        if a == 73 { return Val(207) }
-        if a == 79 { return Val(214) }
-        if a == 85 { return Val(220) }
-        if a == 97 { return Val(228) }
-        if a == 101 { return Val(235) }
-        if a == 105 { return Val(239) }
-        if a == 111 { return Val(246) }
-        if a == 117 { return Val(252) }
-        if a == 121 { return Val(255) }
-    }
-    if b == 778 {
-        if a == 65 { return Val(197) }
-        if a == 97 { return Val(229) }
-    }
-    if b == 807 {
-        if a == 67 { return Val(199) }
-        if a == 99 { return Val(231) }
-    }
-    None
-}
-
-priv split_graphemes: fn(text: String) -> [String] {
-    cps: decode_scalars(text)
-    if cps.len() == 0 { return [String]{} }
-    ^out: [String]{}
-    ^cluster: [Int]{cps[0]}
-    ^ri_run: if is_ri(cps[0]) { 1 } else { 0 }
-    ^i: 1
-    loop {
-        if i >= cps.len() {
-            out.push(encode_cps(cluster))
-            return out
-        }
-        prev: cluster[cluster.len() - 1]
-        cur: cps[i]
-        ^break_here: grapheme_break(prev, cur)
-        // GB11 needs a pictographic Extend* prefix before the ZWJ.
-        if prev == 0x200D && is_emoji(cur) { break_here = !has_emoji_zwj_prefix(cluster) }
-        if is_ri(prev) && is_ri(cur) && ri_run % 2 == 0 { break_here = true }
-        if break_here {
-            out.push(encode_cps(cluster))
-            cluster = [Int]{cur}
-            ri_run = if is_ri(cur) { 1 } else { 0 }
-        } else {
-            cluster.push(cur)
-            if is_ri(cur) { ri_run += 1 } else { ri_run = 0 }
-        }
-        i += 1
-    }
-}
-
-priv grapheme_break: fn(prev: Int, cur: Int) -> Bool {
-    // GB3 CR × LF
-    if prev == 13 && cur == 10 { return false }
-    // GB4 / GB5
-    if prev == 13 || prev == 10 || is_grapheme_control(prev) { return true }
-    if cur == 13 || cur == 10 || is_grapheme_control(cur) { return true }
-    // GB6-8 Hangul
-    if is_l(prev) && (is_l(cur) || is_v(cur) || is_lv(cur) || is_lvt(cur)) { return false }
-    if (is_lv(prev) || is_v(prev)) && (is_v(cur) || is_t(cur)) { return false }
-    if (is_lvt(prev) || is_t(prev)) && is_t(cur) { return false }
-    // GB9 Extend / ZWJ
-    if is_extend(cur) || cur == 0x200D { return false }
-    // GB9a SpacingMark (approx: Mc)
-    if cur >= 0x0903 && cur <= 0x0903 { return false }
-    // GB12/13 RI × RI
-    if is_ri(prev) && is_ri(cur) { return false }
-    true
-}
-
-priv has_emoji_zwj_prefix: fn(cluster: [Int]) -> Bool {
-    ^i: cluster.len() - 2
-    loop i >= 0 {
-        cp: cluster[i]
-        if cp == 0x200D { return false }
-        if !is_extend(cp) { return is_emoji(cp) }
-        i -= 1
-    }
-    false
-}
-
-priv is_grapheme_control: fn(cp: Int) -> Bool {
-    (cp < 32 && cp != 9 && cp != 10 && cp != 13) || (cp >= 127 && cp <= 159)
-}
-
-priv is_l: fn(cp: Int) -> Bool { cp >= C_LBASE && cp < C_LBASE + C_LCOUNT }
-
-priv is_v: fn(cp: Int) -> Bool { cp >= C_VBASE && cp < C_VBASE + C_VCOUNT }
-
-priv is_t: fn(cp: Int) -> Bool { cp >= C_TBASE + 1 && cp < C_TBASE + C_TCOUNT }
-
-priv is_lv: fn(cp: Int) -> Bool {
-    s: cp - C_SBASE
-    s >= 0 && s < C_SCOUNT && s % C_TCOUNT == 0
-}
-
-priv is_lvt: fn(cp: Int) -> Bool {
-    s: cp - C_SBASE
-    s >= 0 && s < C_SCOUNT && s % C_TCOUNT != 0
-}
-
-priv is_ri: fn(cp: Int) -> Bool { cp >= 127462 && cp <= 127487 }
-
-priv is_emoji: fn(cp: Int) -> Bool { (cp >= 0x1F300 && cp <= 0x1FAFF) || (cp >= 0x2600 && cp <= 0x27BF) }
 
 // UAX #29 WB/SB algorithm adapted from 7c42badbb's text segmentation port. Tags
 // are the generator's WORD_TAGS / SENTENCE_TAGS.
@@ -1782,7 +1414,7 @@ priv collation_implicit: fn(ideographs: View<U8>, scalar: Int) -> {base: Int, tr
 
 #Test("decode_latin1 keeps every byte as the scalar of its number") {
     assert_eq(decode_latin1("!<arch>\n".bytes()), "!<arch>\n")
-    nbsp: String.from_bytes([U8]{U8{194}, U8{160}}) !! panic("core.text.text test: {err:Debug}")
+    nbsp: "\u{a0}"
     assert_eq(decode_latin1([U8]{U8{65}, U8{233}, U8{160}, U8{255}}), "Aé{nbsp}ÿ")
     assert_eq(decode_latin1([U8]{U8{195}, U8{169}}), "Ã©")
     assert_eq(decode_latin1([U8]{}), "")
@@ -1793,7 +1425,7 @@ priv collation_implicit: fn(ideographs: View<U8>, scalar: Int) -> {base: Int, tr
     assert_eq(leading_int(" \t-42abc"), Val(-42))
     assert_eq(leading_int("+7"), Val(7))
     assert_eq(leading_int("007"), Val(7))
-    nbsp: String.from_bytes([U8]{U8{194}, U8{160}}) !! panic("core.text.text test: {err:Debug}")
+    nbsp: "\u{a0}"
     assert_eq(leading_int("{nbsp}12"), Val(12))
     assert_eq(leading_int("-99999999999999999999 "), Val(-99999999999999999999))
     assert(leading_int("") == None)
@@ -1802,4 +1434,27 @@ priv collation_implicit: fn(ideographs: View<U8>, scalar: Int) -> {base: Int, tr
     assert(leading_int("+-1") == None)
     assert(leading_int("x12") == None)
     assert(leading_int(".5") == None)
+}
+
+#Test("has_control matches General_Category Cc for every scalar") {
+    category: text_category.UNICODE_GENERAL_CATEGORY
+    ^cp: 0
+    loop cp <= 1114111 {
+        if cp < 55296 || cp > 57343 {
+            control: general_category(cp, category) == GC_CC
+            if has_control(encode_cp(cp)) != control { panic("has_control({hex_cp(cp)}) should be {control}") }
+        }
+        cp += 1
+    }
+}
+
+#Test("has_control: empty text is false and only C0, DEL and C1 count") {
+    assert(!has_control(""))
+    assert(has_control("name\n"))
+    assert(has_control("\u{7f}"))
+    assert(has_control("é\u{85}"))
+    assert(has_control("\u{c2}\u{9f}"))
+    assert(!has_control("caf\u{e9} \u{a0}"))
+    assert(!has_control("\u{a0}\u{100}\u{2028}\u{200b}\u{feff}"))
+    assert(!has_control("日本 👍"))
 }

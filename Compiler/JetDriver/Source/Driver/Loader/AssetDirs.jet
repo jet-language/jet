@@ -1,0 +1,258 @@
+// `#Dir("Assets")`: the folder beside the file as a value. The loader reads
+// each folder a program file names while it loads the file, through the
+// file's comptime input transport (jet_driver_build_find's walk, rooted at
+// the file's own directory with the comptime path law), and rewrites the
+// `#Dir` expression in place into a named tuple: one field per file, the
+// file's path from that directory, and one per subfolder, a named tuple of
+// its own. The checker then reads it as any tuple literal, so a field the
+// folder doesn't hold is the tuple's unknown member (E0302), on every tier
+// alike. The walk is recorded as a glob input with the digest of the
+// folder's membership (jet_driver_comptime_glob_record), so adding,
+// removing or renaming a file rebuilds the value, and `jet dev` watches it.
+// Only names are read: a file's bytes are not part of the value.
+//
+// A site the loader refuses (a path that is no written string or breaks
+// the path law, E0957; a folder it can't read, E0955; an entry that makes
+// no field of its own, E0458) is reported here and retagged
+// AST_TAG_DIR_REFUSED, which the checker passes over silently. A `#Dir` the
+// loader never reads (a file with no source on disk, or a compile with no
+// comptime input transport) reaches the checker as written, and the checker
+// reports it (JetSema Expressions.jet).
+use {
+    foundation: jet_foundation.common
+    comptime_inputs: jet_sema.comptime_inputs
+}
+use {
+    body: jet_foundation.body
+    diagnostic: jet_foundation.diagnostic
+    diagnostics_mod: jet_foundation.diagnostics
+    expressions: jet_foundation.expressions
+    marker_names: jet_foundation.marker_names
+    names_mod: jet_foundation.names
+    nodes: jet_foundation.nodes
+    spellings: jet_foundation.spellings
+    views: jet_foundation.views
+}
+
+// Reads the folder the `#Dir` at `site` names and rewrites the site into
+// its value; each refusal goes on `problems`, and a refused site is left as
+// written.
+expand_asset_dir: fn(names: ^names_mod.NameTable, tables: ^foundation.ASTTables, site: foundation.ExprNode, inputs: shared4.SharedBuildInputs, base_dir: String, request: shared4.CompileRequest, problems: ^[foundation.Diagnostic]) -[FS.Read]> () {
+    tainted: foundation.ast_expr_tainted(tables, site)
+    span: tainted.span
+    written: asset_dir_literal(names, tables, tainted.value) ?? {
+        problems.push(diagnostics_mod.diagnostic_from_registry("E0957", Val(span), "`#Dir` path must be one written string", "the loader reads the folder before anything runs, so the source itself names it", "write the folder's path as a string: `#Dir(\"Assets\")`"))
+        return
+    }
+    named: comptime_inputs.comptime_input_named(written)
+    if comptime_inputs.comptime_input_path_law(named) == .Val(law) {
+        problems.push(comptime_inputs.comptime_input_path_error("#Dir", law, span))
+        return
+    }
+    // The folder is walked as a glob's fixed prefix, so a glob
+    // metacharacter in its name would walk other folders; a `toolchain:`
+    // folder is the toolchain's, not an asset folder beside this file.
+    if named.starts_with(body.JET_COMPTIME_TOOLCHAIN_PREFIX) {
+        problems.push(diagnostics_mod.diagnostic_from_registry("E0957", Val(span), "`#Dir` can't read a `toolchain:` folder", "`#Dir` reads an asset folder beside this file, and the toolchain's folders are none", "name a folder under this file's directory"))
+        return
+    }
+    loop meta in ([String]{"*", "?", "[", "]", "{{", "}}"}) {
+        if named.contains(meta) {
+            problems.push(diagnostics_mod.diagnostic_from_registry("E0957", Val(span), "`#Dir` path `{named}` holds the glob character `{meta}`", "the folder is walked as a fixed glob prefix, so `{meta}` would match other folders", "rename the folder without `*`, `?`, `[`, `]`, `{{` or `}}`"))
+            return
+        }
+    }
+    folder: shared4.build_split_rel(named).join("/")
+    glob: if folder == "" { "**" } else { "{folder}/**" }
+    shown: if folder == "" { "." } else { "{folder}" }
+    // Check the folder once, then walk it directly (excluding `.`-prefixed
+    // entries before digesting so hidden files and `.git`/`.jet` cannot pollute
+    // membership). Record the glob even for missing/file targets so a folder
+    // created or fixed after a refused build rebuilds it too.
+    found: if shared4.build_checked_path(inputs, base_dir, shown) == {
+        .Val(path) -> path
+        .None -> {
+            shared4.comptime_glob_record(request.comptime_input_log, base_dir, "", glob, shared4.comptime_members_digest([String]{}))
+            problems.push(diagnostics_mod.diagnostic_from_registry("E0955", Val(span), "`#Dir` can't find the folder `{shown}`", "there is no folder `{shown}` in this file's directory", "create the folder beside this file, or fix the path — it is relative to the file's own directory"))
+            return
+        }
+        .Err(error) -> {
+            problems.push(diagnostics_mod.diagnostic_from_registry("E0955", Val(span), "`#Dir` can't read `{shown}`", error.message, "check that the folder can be read"))
+            return
+        }
+    }
+    if found.file {
+        file_members: if folder == "" { [String]{} } else { [String]{"{folder}"} }
+        shared4.comptime_glob_record(request.comptime_input_log, base_dir, "", glob, shared4.comptime_members_digest(file_members))
+        problems.push(diagnostics_mod.diagnostic_from_registry("E0955", Val(span), "`#Dir` names `{shown}`, a file", "`#Dir` reads a folder, and its value is the folder's files", "name the folder that holds the file, or embed the file with `embed_bytes(\"{shown}\")`"))
+        return
+    }
+    segments: shared4.build_split_rel(glob)
+    prefix_depth: if folder == "" { 0 } else { shared4.build_split_rel(folder).len() }
+    depth_limit: prefix_depth + shared4.BUILD_MAX_WALK_DEPTH
+    ^members: [String]{}
+    ^visited: 0
+    if shared4.build_walk(inputs, found.path, folder, segments, prefix_depth, depth_limit, depth_limit, shared4.BUILD_MAX_WALK_ENTRIES, true, ^visited, ^members) == .Val(problem) {
+        problems.push(diagnostics_mod.diagnostic_from_registry("E0955", Val(span), "`#Dir` can't walk `{shown}`", problem, "check that the folder and every folder inside it can be read"))
+        return
+    }
+    members.sort()
+    shared4.comptime_glob_record(request.comptime_input_log, base_dir, "", glob, shared4.comptime_members_digest(members))
+    prefix: if folder == "" { "" } else { "{folder}/" }
+    ^relative: [String]{}
+    loop member in members { relative.push(member.removeprefix(prefix)) }
+    value: asset_dir_value(^names, ^tables, relative, prefix, shown, span, ^problems) ?? {
+        if problems.len() == 0 {
+            problems.push(diagnostics_mod.diagnostic_from_registry("E0458", Val(span), "the folder `{shown}` holds no files", "a `#Dir` value has a field for each file, so a folder with none has nothing to name", "add the folder's files, or remove the `#Dir`"))
+        }
+        return
+    }
+    if problems.len() > 0 { return }
+    nodes.ast_replace_expr(^tables, site, value)
+}
+
+// The written path of `#Dir("…")`: one string literal with no
+// interpolation, in its parentheses; None for any other value.
+asset_dir_literal: fn(names: names_mod.NameTable, tables: foundation.ASTTables, value: foundation.ExprNode) -> String? {
+    ^inner: value
+    if foundation.ast_expr_kind(tables, inner) == .Paren { inner = foundation.ast_expr_paren(tables, inner).value }
+    if foundation.ast_expr_kind(tables, inner) != .Str { return None }
+    ^text: ""
+    loop part in foundation.ast_expr_str(tables, inner).parts {
+        if part == .Lit(piece) { text = "{text}{names_mod.ast_name_text(names, piece)}" } else { return None }
+    }
+    Val(text)
+}
+
+// The named tuple of one folder: `members` are its files, relative to it
+// and sorted, `prefix` is its path from the reading file's directory (with
+// a trailing `/`, "" for that directory itself) and `shown` its name in a
+// report. A file or folder whose name starts with `.` is no field; a
+// subfolder with no fields is none either. None when the folder makes no
+// field.
+asset_dir_value: fn(names: ^names_mod.NameTable, tables: ^foundation.ASTTables, members: [String], prefix: String, shown: String, span: foundation.Span, problems: ^[foundation.Diagnostic]) -> foundation.ExprNode? {
+    ^fields: [foundation.TupleField]{}
+    ^taken: [String]{}
+    ^owners: [String]{}
+    ^index: 0
+    loop index < members.len() {
+        member: members[index]
+        ^entry: "{member}"
+        ^field: ""
+        ^value: foundation.ExprNode?{None}
+        if member.split_once("/") == .Val(parts) {
+            // A subfolder: every member under it, which sort together.
+            entry = parts.before.copy()
+            ^inner: [String]{}
+            loop index < members.len() && members[index].starts_with("{entry}/") {
+                inner.push(members[index].removeprefix("{entry}/"))
+                index += 1
+            }
+            if entry.starts_with(".") { skip }
+            field = asset_dir_field(entry)
+            value = asset_dir_value(^names, ^tables, inner, "{prefix}{entry}/", "{shown}/{entry}", span, ^problems)
+            if value == None { skip }
+        } else {
+            index += 1
+            if member.starts_with(".") { skip }
+            stem: if member.cut_last(".") == .Val(parts) && parts.before != "" { parts.before } else { "{member}" }
+            field = asset_dir_field(stem)
+            path: names_mod.name_intern(^names, "{prefix}{member}")
+            value = Val(views.ast_add_expr_str(^tables, [foundation.StrPart]{foundation.StrPart.Lit{text: path}}, span, foundation.AST_NODE_GENERATED))
+        }
+        if asset_dir_field_problem(field) == .Val(why) {
+            fix: if spellings.KEYWORD_NAMES.contains(field) {
+                "rename `{entry}` so its field isn't the keyword `{field}`"
+            } else {
+                "rename `{entry}` so its name starts with a letter"
+            }
+            problems.push(diagnostics_mod.diagnostic_from_registry("E0458", Val(span), "`{shown}/{entry}` makes no `#Dir` field", why, fix))
+            skip
+        }
+        clash: loop (at, earlier) in taken {
+            if earlier == field { break at }
+        } ?? -1
+        if clash >= 0 {
+            problems.push(diagnostics_mod.diagnostic_from_registry("E0458", Val(span), "`{shown}/{owners[clash]}` and `{shown}/{entry}` both make the `#Dir` field `{field}`", "a field names one file or folder, and both names read as `{field}`", "rename one of them so the two names differ"))
+            skip
+        }
+        taken.push(field.copy())
+        owners.push(entry.copy())
+        fields.push(foundation.TupleField{name: names_mod.name_intern(^names, field), value: value ?? skip})
+    }
+    if fields.len() == 0 { return None }
+    Val(views.ast_add_expr_tuple_lit(^tables, ^^fields, span, None, foundation.AST_NODE_GENERATED))
+}
+
+// The field a file stem or folder name makes: its words in lower case,
+// joined by `_`. A run of characters that are no ASCII letter or digit
+// separates words, and so does a capital letter after a lower-case letter
+// or a digit (`BossFight`, `Boss Fight` and `boss-fight` all make
+// `boss_fight`; `UIFont` makes `uifont`).
+asset_dir_field: fn(name: String) -> String {
+    ^field: ""
+    ^gap: false
+    ^after_lower: false
+    loop character in name.chars() {
+        text: "{character}"
+        upper: text >= "A" && text <= "Z"
+        lower: (text >= "a" && text <= "z") || (text >= "0" && text <= "9")
+        if !upper && !lower {
+            gap = true
+            after_lower = false
+            skip
+        }
+        if (gap || (upper && after_lower)) && field != "" { field = "{field}_" }
+        gap = false
+        after_lower = lower
+        field = "{field}{text.lower()}"
+    }
+    field
+}
+
+// Why `field` can't name an entry; None when it can.
+asset_dir_field_problem: fn(field: String) -> String? {
+    if field == "" {
+        return Val("its name has no ASCII letter or digit, and a field is made of those")
+    }
+    first: loop character in field.chars() { break "{character}" } ?? ""
+    if first >= "0" && first <= "9" {
+        return Val("its field would be `{field}`, and a field starts with a letter")
+    }
+    if spellings.KEYWORD_NAMES.contains(field) {
+        return Val("its field would be `{field}`, a keyword, which no field reads as")
+    }
+    None
+}
+
+shared4: module {
+// Expands every `#Dir` of the loaded program files; false when one was
+// refused and reported.
+expand_asset_dirs: fn(names: ^names_mod.NameTable, modules: ^[LoadedModule], source_units: [SourceUnit], request: CompileRequest, diagnostics: ^[foundation.Diagnostic]) -[FS.Read]> Bool {
+    snapshot: request.authorized_sources
+    ^clean: true
+    loop index in 0..<modules.len() {
+        unit_index: modules[index].source_unit_index
+        if unit_index < 0 || unit_index >= source_units.len() { skip }
+        unit: source_units[unit_index]
+        if unit.root_index < 0 || unit.root_index >= snapshot.roots.len() { skip }
+        root: snapshot.roots[unit.root_index]
+        if unit.file_index < 0 || unit.file_index >= root.files.len() { skip }
+        sites: nodes.ast_expr_nodes_of_kind(modules[index].program.tables, .Tainted)
+        if sites.len() == 0 { skip }
+        inputs: shared_build_inputs_opt_clone(request.build_inputs) ?? skip
+        base_dir: parent_path(comptime_physical_file(request, unit.path))
+        loop site in sites {
+            tag: foundation.ast_expr_tainted(modules[index].program.tables, site).tag
+            if names_mod.ast_name_text(names, tag) != marker_names.MARKER_DIR { skip }
+            ^problems: [foundation.Diagnostic]{}
+            expand_asset_dir(^names, ^modules[index].program.tables, site, inputs, base_dir, request, ^problems)
+            if problems.len() == 0 { skip }
+            clean = false
+            nodes.ast_retag_expr(^modules[index].program.tables, site, names_mod.name_intern(^names, expressions.AST_TAG_DIR_REFUSED))
+            loop problem in problems.move() { diagnostics.push(diagnostic.with_source_path(problem, unit.path, 0)) }
+        }
+    }
+    clean
+}
+}

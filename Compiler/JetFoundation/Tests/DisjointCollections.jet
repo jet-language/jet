@@ -1,69 +1,50 @@
 // Production collection contracts: no manufactured Sema method result.
-use jet_foundation.[
-    AccessConvention,
-    InternerDelta,
-    SemaCollectionOperation,
-    Span,
-    TBuiltinOp,
-    TClosureOp,
-    Type,
-    TypeTupleField,
-    interner,
-    sema_collection_method_argument_type,
-    sema_collection_method_contract,
-    sema_collection_method_effect_row,
-    sema_collection_method_operation,
-    sema_collection_method_result_type,
-    type_is_none,
-    type_none,
-    types_intern_syntax,
-    types_syntax,
-    types_view,
-]
+use foundation: jet_foundation.common
+use collections: jet_foundation.collections
 
 #Test("runtime_disjoint_collection_admissions_keep_types_and_operations") {
-    table: interner()
-    ^delta: [InternerDelta]{}
-    loop element in ([Type]{Type.Int, Type.Float}) {
-        receiver: types_intern_syntax(table, ^delta, Type.List{element: element.copy()})
-        view: Type.Apply{name: "ViewMut", args: [Type]{element.copy()}}
-        pair: Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "left", ty: view.copy()}, TypeTupleField{name: "right", ty: view.copy()}}}
+    table: foundation.interner()
+    ^delta: [foundation.InternerDelta]{}
+    loop element in ([foundation.Type]{foundation.Type.Int, foundation.Type.Float}) {
+        receiver: foundation.types_intern_syntax(table, ^delta, foundation.Type.List{element: element.copy()})
+        view: foundation.Type.Apply{name: "ViewMut", args: [foundation.Type]{element.copy()}}
+        pair: foundation.Type.Tuple{fields: [foundation.TypeTupleField]{foundation.TypeTupleField{name: "left", ty: view.copy()}, foundation.TypeTupleField{name: "right", ty: view.copy()}}}
         loop method in ([String]{"split_write", "get_disjoint_write", "edit_disjoint"}) {
-            contract: sema_collection_method_contract(table, delta, receiver, method) ?? panic("missing {method}")
-            assert_eq(contract.receiver_access, AccessConvention.Write)
+            contract: collections.sema_collection_method_contract(table, delta, receiver, method) ?? panic("missing {method}")
+            assert_eq(contract.receiver_access, foundation.AccessConvention.Write)
             assert_eq(contract.minimum_arity, if method == "edit_disjoint" { 2 } else { 1 })
             assert_eq(contract.maximum_arity, contract.minimum_arity)
-            argument: sema_collection_method_argument_type(table, ^delta, contract, 0, type_none(), false)
-            assert(!type_is_none(argument), "argument {method}")
-            assert_eq(types_syntax(table, delta, argument), if method == "split_write" { Type.Int } else { Type.List{element: Type.Int} })
-            span: Span{start: 1, end: 2}
-            effects: sema_collection_method_effect_row(contract, span)
+            argument: collections.sema_collection_method_argument_type(table, ^delta, contract, 0, foundation.type_none(), false)
+            assert(!foundation.type_is_none(argument), "argument {method}")
+            assert_eq(foundation.types_syntax(table, delta, argument), if method == "split_write" { foundation.Type.Int } else { foundation.Type.List{element: foundation.Type.Int} })
+            span: foundation.Span{start: 1, end: 2}
+            effects: collections.sema_collection_method_effect_row(contract, span)
             assert_eq(effects.len(), 1)
             assert_eq(effects[0].name, "Mem")
-            result: sema_collection_method_result_type(table, ^delta, contract, type_none(), type_none())
-            assert(!type_is_none(result), "result {method}")
+            result: collections.sema_collection_method_result_type(table, ^delta, contract, foundation.type_none(), foundation.type_none())
+            assert(!foundation.type_is_none(result), "result {method}")
             success: if method == {
                 "split_write" -> pair.copy()
-                "get_disjoint_write" -> Type.List{element: view.copy()}
-                else -> Type.Tuple{fields: [TypeTupleField]{}}
+                "get_disjoint_write" -> foundation.Type.List{element: view.copy()}
+                else -> foundation.Type.Tuple{fields: [foundation.TypeTupleField]{}}
             }
-            assert_eq(types_syntax(table, delta, result), Type.Result{ok: success, err: Type.String})
-            operation: sema_collection_method_operation(table, delta, contract, contract.minimum_arity, None, 0, type_none(), false, false)
+            assert_eq(foundation.types_syntax(table, delta, result), foundation.Type.Result{ok: success, err: foundation.Type.String})
+            operation: collections.sema_collection_method_operation(table, delta, contract, contract.minimum_arity, None, 0, foundation.type_none(), false, false)
             if method == {
                 "split_write" -> {
-                    assert_eq(operation, SemaCollectionOperation.Builtin{operation: TBuiltinOp.SplitWrite})
+                    assert_eq(operation, collections.SemaCollectionOperation.Builtin{operation: foundation.TBuiltinOp.SplitWrite})
                 }
                 "get_disjoint_write" -> {
-                    assert_eq(operation, SemaCollectionOperation.Builtin{operation: TBuiltinOp.GetDisjointWrite})
+                    assert_eq(operation, collections.SemaCollectionOperation.Builtin{operation: foundation.TBuiltinOp.GetDisjointWrite})
                 }
                 else -> {
-                    assert_eq(operation, SemaCollectionOperation.Closure{operation: TClosureOp.EditDisjoint})
-                    callback: sema_collection_method_argument_type(table, ^delta, contract, 1, type_none(), false)
-                    assert(!type_is_none(callback), "callback")
-                    if types_view(table, delta, callback) == {
+                    assert_eq(operation, collections.SemaCollectionOperation.Closure{operation: foundation.TClosureOp.EditDisjoint})
+                    callback: collections.sema_collection_method_argument_type(table, ^delta, contract, 1, foundation.type_none(), false)
+                    assert(!foundation.type_is_none(callback), "callback")
+                    if foundation.types_view(table, delta, callback) == {
                         .Fn(params, ret, _, _, _, _) -> {
-                            assert_eq([loop param in params { types_syntax(table, delta, param) }], [Type]{view.copy(), view.copy()})
-                            assert(type_is_none(ret), "the callback returns nothing")
+                            assert_eq([loop param in params { foundation.types_syntax(table, delta, param) }], [foundation.Type]{view.copy(), view.copy()})
+                            assert(foundation.type_is_none(ret), "the callback returns nothing")
                         }
                         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> {
                             panic("function callback")
@@ -72,10 +53,10 @@ use jet_foundation.[
                     assert_eq(contract.callback_indices, [Int]{1})
                 }
             }
-            iter: types_intern_syntax(table, ^delta, Type.Apply{name: "Iter", args: [Type]{element.copy()}})
-            assert(sema_collection_method_contract(table, delta, iter, method) == None, "Iter has no {method}")
-            read_view: types_intern_syntax(table, ^delta, Type.Apply{name: "View", args: [Type]{element.copy()}})
-            assert(sema_collection_method_contract(table, delta, read_view, method) == None, "View has no {method}")
+            iter: foundation.types_intern_syntax(table, ^delta, foundation.Type.Apply{name: "Iter", args: [foundation.Type]{element.copy()}})
+            assert(collections.sema_collection_method_contract(table, delta, iter, method) == None, "Iter has no {method}")
+            read_view: foundation.types_intern_syntax(table, ^delta, foundation.Type.Apply{name: "View", args: [foundation.Type]{element.copy()}})
+            assert(collections.sema_collection_method_contract(table, delta, read_view, method) == None, "View has no {method}")
         }
     }
 }

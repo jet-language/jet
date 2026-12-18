@@ -1,10 +1,26 @@
-# Port of tests/authority_manifest.rs:61-115. Source copied verbatim.
-# PENDING-SAME-HEAD: historical run exits 1 (E1004 core.process.run, E0711).
-# PENDING-GRAMMAR: JSONL assertions.
-# The same delegation row must have scope beginning authority@ and every field below.
-# The exact receipt snapshot is absent until an assertion-checked same-head capture.
+# The scope and the argument are half-open byte ranges in the staged run.jet.
 fixture: Fixtures/receipts
 step: jet run run.jet
 exit: 0
+stdout: = "done\n"
+json: file .jet/receipts/authority.jsonl ndjson $ #= 1
 json: file .jet/receipts/authority.jsonl ndjson $ has {"kind":"delegation","resource":"process","operation":"run","source":"run.jet","authority":"authority","policy_source":"#FX; declared policy"}
-file: .jet/receipts/authority.jsonl = delegation.receipt.out
+json: file .jet/receipts/authority.jsonl ndjson $[0].scope = "authority@43..230"
+json: file .jet/receipts/authority.jsonl ndjson $[0].source_span = {"start":120,"end":129}
+json: file .jet/receipts/authority.jsonl ndjson $[0].required_effects has "Exec"
+
+# Check every byte, including all three effect sets, against the same entry's
+# build report. No argv, output or other payload belongs in this receipt.
+step: jet build run.jet --json
+exit: 0
+json: stdout doc $.action = "build.effects"
+json: stdout doc $.granted_effects has "Exec"
+json: stdout doc $.granted_effects has "IO"
+json: stdout doc $.denied_effects = []
+capture: effects = text stdout.after_first("\"required_effects\":").split(",\"authority\":", 0)
+file: .jet/receipts/authority.jsonl = "{\"schema\":\"jet.authority.receipt/v1\",\"kind\":\"delegation\",\"scope\":\"authority@43..230\",\"resource\":\"process\",\"operation\":\"run\",\"source\":\"run.jet\",\"source_span\":{\"start\":120,\"end\":129},\"authority\":\"authority\",\"policy_source\":\"#FX; declared policy\",\"required_effects\":{cap:effects}}\n"
+
+capture: first = text file .jet/receipts/authority.jsonl
+step: jet run run.jet
+exit: 0
+file: .jet/receipts/authority.jsonl = "{cap:first}{cap:first}"

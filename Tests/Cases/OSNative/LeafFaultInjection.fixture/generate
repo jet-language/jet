@@ -1,0 +1,37 @@
+
+// Keep the actual dispatch, schedule and return path. Fail closed before
+// a missing hook can turn a negative test into an exit or credential change.
+run: fn() {
+    // The executable already links a runtime defining these C exports.
+    check: files.read("check") !! panic("read LeafCheck")
+    files.write("local_check", check.replace("#Export(c) ", "")) !! panic("write local hooks")
+    source: files.read("host") !! panic("read HostSyscalls")
+    ^out: [String]{}
+    ^calls: [String]{}
+    ^replaced: 0
+    loop line in source.lines() {
+        if line.trim().starts_with("//") { skip }
+        if line.starts_with("    result: os_") {
+            out.push("    result: unexpected_kernel_entry()")
+            replaced += 1
+            skip
+        }
+        assert(!line.contains("os_"))
+        if line.starts_with("host_sys_") && !line.starts_with("host_sys_count") {
+            symbol: line.partition(":").head
+            key: symbol.remove_prefix("host_sys_").to_upper()
+            ^args: [String]{}
+            loop _ in 1..<line.split(": I64").to_list().len() { args.push("I64{{0}}") }
+            calls.push("    id_{symbol}: I64{{OS_LEAF_INJECT_{key}}}")
+            calls.push("    jet_rt_leaf_fault_arm(id_{symbol}, errno, I64{{1}}, I64{{0}})")
+            calls.push("    leaf_fault_require(guarded_{symbol}({args.join(", ")}) == I64{{0}} - errno)")
+            calls.push("    verify_dispatch(id_{symbol}, errno)")
+        }
+        out.push(line.replace("host_sys_", "guarded_host_sys_"))
+    }
+    assert(replaced == 147 && calls.len() == replaced * 4)
+    out.push("counted_faults: fn(errno: I64) {{")
+    loop call in calls { out.push(call) }
+    out.push("}}")
+    files.write("guarded", out.join("\n")) !! panic("write guarded probes")
+}

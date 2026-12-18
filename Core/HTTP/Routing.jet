@@ -1,0 +1,1103 @@
+// core.http.routing — pure-Jet HTTP route template parsing, validation,
+// overlap detection, TypeInfo-driven JSON Schema generation, and settled
+// unmounted-route lint checking.
+
+use {
+    compiler: core.compiler
+    predicate: core.predicate
+}
+
+// ---- Route verbs and RFC 9110 custom method tokens ------------------------
+
+/// The standard HTTP route verbs registered with their own router methods.
+route_standard_verbs: fn() -> [String] {
+    [String]{"get", "head", "post", "put", "patch", "delete", "options", "trace", "connect"}
+}
+
+/// Whether `verb` (case-insensitive) is one of the standard HTTP verbs.
+route_is_standard_verb: fn(verb: String) -> Bool {
+    lower: verb.to_lower()
+    loop entry in route_standard_verbs() {
+        if entry == lower { return true }
+    }
+    false
+}
+
+/// The uppercase HTTP method name for a router method verb.
+route_method_name: fn(method: String) -> String { method.to_upper() }
+
+priv route_is_tchar: fn(code: Int) -> Bool {
+    if (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) {
+        return true
+    }
+    code == 33 || code == 35 || code == 36 || code == 37 || code == 38 || code == 39 || code == 42 || code == 43 || code == 45 || code == 46 || code == 94 || code == 95 || code == 96 || code == 124 || code == 126
+}
+
+/// Whether `token` is a non-empty RFC 9110 HTTP method token.
+route_is_valid_token: fn(token: String) -> Bool {
+    bytes: token.bytes()
+    if bytes.len() == 0 { return false }
+    loop byte in bytes {
+        if !route_is_tchar(Int{byte}) { return false }
+    }
+    true
+}
+
+/// Why `token` is refused as a custom HTTP method; `None` when it is accepted.
+/// Standard uppercase verbs (such as `"GET"`) must use their dedicated verb
+/// method instead of `custom`.
+route_custom_method_error: fn(token: String) -> String? {
+    if token.len() == 0 { return Val("method token cannot be empty") }
+    if !route_is_valid_token(token) {
+        return Val("method token must contain only RFC 9110 token characters")
+    }
+    loop verb in route_standard_verbs() {
+        if token == verb.to_upper() {
+            return Val("standard method `{token}` must be registered with `.{verb}`")
+        }
+    }
+    None
+}
+
+// ---- Route path template grammar, parsing, and overlap detection ----------
+
+HTTPRouteSegmentKind: enum {
+    Static,
+    Param,
+    CatchAll,
+}
+
+HTTPRouteSegment: struct {
+    kind: HTTPRouteSegmentKind,
+    value: String,
+}
+
+HTTPRoutePathField: struct {
+    name: String,
+    catch_all: Bool,
+}
+
+HTTPRouteTemplate: struct {
+    pattern: String,
+    segments: [HTTPRouteSegment],
+    fields: [HTTPRoutePathField],
+    shape: String,
+}
+
+HTTPRouteRegistration: struct {
+    method: String,
+    pattern: String,
+    handler: String,
+}
+
+HTTPRouteConflict: struct {
+    first_index: Int,
+    second_index: Int,
+    method: String,
+    first_pattern: String,
+    second_pattern: String,
+    reason: String,
+}
+
+/// A mount prefix with trailing slashes removed, so `/api` and `/api/` both
+/// prefix `/orders` as `/api/orders`.
+route_mount_prefix: fn(text: String) -> String {
+    ^end: text.len()
+    loop end > 0 && text.slice(end - 1, end) == "/" { end -= 1 }
+    text.slice(0, end)
+}
+
+/// Joins a mount prefix and a route path into one normalized route path.
+route_join_prefix: fn(prefix: String, pattern: String) -> String {
+    clean: route_mount_prefix(prefix)
+    if clean == "" { return pattern.copy() }
+    if pattern == "/" { return clean }
+    if pattern.starts_with("/") { return "{clean}{pattern}" }
+    "{clean}/{pattern}"
+}
+
+priv route_hex_digit: fn(value: Int) -> Int {
+    if value < 10 { 48 + value } else { 87 + value }
+}
+
+priv route_hex_value: fn(code: Int) -> Int {
+    if {
+        code >= 48 && code <= 57 -> code - 48
+        code >= 65 && code <= 70 -> code - 55
+        code >= 97 && code <= 102 -> code - 87
+        else -> -1
+    }
+}
+
+/// Validates a static (non-parameter) path segment.
+route_static_segment_error: fn(segment: String) -> String? {
+    input: segment.bytes()
+    ^decoded: [U8]{}
+    ^index: 0
+    loop index < input.len() {
+        code: Int{input[index]}
+        if code == 10 || code == 13 { return Val("route segments cannot hold line breaks") }
+        if code != 37 {
+            decoded.push(input[index])
+            index += 1
+            skip
+        }
+        high: if index + 1 < input.len() { route_hex_value(Int{input[index + 1]}) } else { -1 }
+        low: if index + 2 < input.len() { route_hex_value(Int{input[index + 2]}) } else { -1 }
+        if high < 0 || low < 0 { return Val("invalid percent escape") }
+        decoded_byte: high * 16 + low
+        if decoded_byte == 47 { return Val("encoded slash is ambiguous") }
+        if decoded_byte == 10 || decoded_byte == 13 { return Val("route segments cannot hold line breaks") }
+        decoded.push(U8{decoded_byte})
+        index += 3
+    }
+    value: String.from_bytes(decoded) !! return Val("route segment is not valid UTF-8")
+    if value == "." || value == ".." { return Val("dot traversal segment is not allowed") }
+    None
+}
+
+/// Whether `name` matches `[A-Za-z_][A-Za-z0-9_]*`.
+route_name_is_valid: fn(name: String) -> Bool {
+    bytes: name.bytes()
+    if bytes.len() == 0 { return false }
+    first: Int{bytes[0]}
+    if !(first == 95 || (first >= 65 && first <= 90) || (first >= 97 && first <= 122)) {
+        return false
+    }
+    loop index in 1..<bytes.len() {
+        code: Int{bytes[index]}
+        if !(code == 95 || (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)) {
+            return false
+        }
+    }
+    true
+}
+
+/// Why `pattern` is not a valid canonical HTTP route pattern; `None` when valid.
+route_pattern_error: fn(pattern: String) -> String? {
+    if !pattern.starts_with("/") { return Val("routes must start with `/`") }
+    segments: pattern.split("/").to_list()
+    loop index in 1..<segments.len() {
+        segment: segments[index]
+        if segment == "" {
+            if pattern == "/" && segments.len() == 2 { skip }
+            return Val("empty path segments are not allowed")
+        }
+        if segment.contains("\n") || segment.contains("\r") {
+            return Val("route segments cannot hold line breaks")
+        }
+        if segment.contains("{{") || segment.contains("}}") {
+            return Val("use `:name` or final `*name`; braces are not route markers")
+        }
+        if segment == "*" { return Val("write a named catch-all such as `*wildcard`") }
+        if {
+            segment.starts_with(":") || segment.starts_with("*") -> {
+                catch_all: segment.starts_with("*")
+                if catch_all && index != segments.len() - 1 {
+                    return Val("`*name` catch-all must be final")
+                }
+                field_name: String.from_bytes(segment.bytes().slice(1, segment.bytes().len())) !! return Val("invalid UTF-8 in parameter name")
+                if !route_name_is_valid(field_name) {
+                    marker: if catch_all { "catch-all" } else { "parameter" }
+                    return Val("{marker} names must match `[A-Za-z_][A-Za-z0-9_]*`")
+                }
+                loop prior in 1..<index {
+                    prior_segment: segments[prior]
+                    if prior_segment.starts_with(":") || prior_segment.starts_with("*") {
+                        prior_name: String.from_bytes(prior_segment.bytes().slice(1, prior_segment.bytes().len())) !! ""
+                        if prior_name == field_name { return Val("duplicate parameter `{field_name}`") }
+                    }
+                }
+            }
+            else -> {
+                if route_static_segment_error(segment) == .Val(reason) { return Val(reason) }
+            }
+        }
+    }
+    None
+}
+
+/// Parses `pattern` into typed segments, path fields, and canonical overlap shape.
+route_parse_template: fn(pattern: String) -> HTTPRouteTemplate? {
+    if route_pattern_error(pattern) != None { return None }
+    if pattern == "/" {
+        return Val(HTTPRouteTemplate{
+            pattern: "/",
+            segments: [HTTPRouteSegment]{},
+            fields: [HTTPRoutePathField]{},
+            shape: "/",
+        })
+    }
+    raw_segments: pattern.split("/").to_list()
+    ^segments: [HTTPRouteSegment]{}
+    ^fields: [HTTPRoutePathField]{}
+    ^shape_parts: [String]{}
+    loop index in 1..<raw_segments.len() {
+        segment: raw_segments[index]
+        if {
+            segment.starts_with("*") -> {
+                field_name: String.from_bytes(segment.bytes().slice(1, segment.bytes().len())) !! return None
+                segments.push(HTTPRouteSegment{kind: .CatchAll, value: field_name.copy()})
+                fields.push(HTTPRoutePathField{name: field_name, catch_all: true})
+                shape_parts.push("*")
+            }
+            segment.starts_with(":") -> {
+                field_name: String.from_bytes(segment.bytes().slice(1, segment.bytes().len())) !! return None
+                segments.push(HTTPRouteSegment{kind: .Param, value: field_name.copy()})
+                fields.push(HTTPRoutePathField{name: field_name, catch_all: false})
+                shape_parts.push(":")
+            }
+            else -> {
+                segments.push(HTTPRouteSegment{kind: .Static, value: segment.copy()})
+                shape_parts.push(segment.copy())
+            }
+        }
+    }
+    Val(HTTPRouteTemplate{
+        pattern: pattern.copy(),
+        segments: segments,
+        fields: fields,
+        shape: "/{shape_parts.join("/")}",
+    })
+}
+
+/// The path parameter fields declared by `pattern`; `None` when `pattern` is invalid.
+route_path_fields: fn(pattern: String) -> [HTTPRoutePathField]? {
+    parsed: route_parse_template(pattern) ?? return None
+    Val(parsed.fields.copy())
+}
+
+/// The canonical overlap shape of `pattern`, replacing `:name` with `:` and `*name` with `*`.
+route_pattern_shape: fn(pattern: String) -> String? {
+    parsed: route_parse_template(pattern) ?? return None
+    Val(parsed.shape.copy())
+}
+
+/// Finds duplicate or shape-colliding route registrations within one route table.
+route_find_conflicts: fn(routes: [HTTPRouteRegistration]) -> [HTTPRouteConflict] {
+    ^seen: [String:Int]{}
+    ^conflicts: [HTTPRouteConflict]{}
+    loop (index, route) in routes {
+        shape: route_pattern_shape(route.pattern) ?? skip
+        key: "{route.method.to_upper()} {shape}"
+        if seen.get(key) == .Val(prior) {
+            reason: if routes[prior].pattern == route.pattern {
+                "duplicate route `{route.method.to_upper()} {route.pattern}`"
+            } else {
+                "route `{route.method.to_upper()} {route.pattern}` overlaps `{routes[prior].pattern}`"
+            }
+            conflicts.push(HTTPRouteConflict{
+                first_index: prior,
+                second_index: index,
+                method: route.method.to_upper(),
+                first_pattern: routes[prior].pattern.copy(),
+                second_pattern: route.pattern.copy(),
+                reason: reason,
+            })
+        } else {
+            seen[key] = index
+        }
+    }
+    conflicts
+}
+
+// ---- JSON Schema builder over TypeInfo / FieldInfo ------------------------
+
+/// Pure descriptor of a struct field for JSON Schema generation.
+HTTPSchemaField: struct {
+    name: String,
+    type_name: String,
+    type_identity: String,
+    is_pub: Bool,
+    is_optional: Bool,
+    is_list: Bool,
+    element_type: String,
+    range_lo: Int?,
+    range_hi: Int?,
+    predicates: [predicate.PredicateInfo],
+}
+
+/// Pure descriptor of a struct or distinct type for JSON Schema generation.
+HTTPSchemaRecord: struct {
+    identity: String,
+    name: String,
+    is_distinct: Bool,
+    base_type: String,
+    range_lo: Int?,
+    range_hi: Int?,
+    fields: [HTTPSchemaField],
+    predicates: [predicate.PredicateInfo],
+}
+
+/// Quotes `value` as a valid JSON string literal.
+http_json_quote: fn(value: String) -> String {
+    ^output: [U8]{U8{34}}
+    loop byte in value.bytes() {
+        code: Int{byte}
+        if {
+            code == 34 -> {
+                output.push(U8{92})
+                output.push(U8{34})
+            }
+            code == 92 -> {
+                output.push(U8{92})
+                output.push(U8{92})
+            }
+            code == 10 -> {
+                output.push(U8{92})
+                output.push(U8{110})
+            }
+            code == 13 -> {
+                output.push(U8{92})
+                output.push(U8{114})
+            }
+            code == 9 -> {
+                output.push(U8{92})
+                output.push(U8{116})
+            }
+            code < 32 -> {
+                output.push(U8{92})
+                output.push(U8{117})
+                output.push(U8{48})
+                output.push(U8{48})
+                output.push(U8{route_hex_digit(code.div_nonneg(16))})
+                output.push(U8{route_hex_digit(code % 16)})
+            }
+            else -> { output.push(byte) }
+        }
+    }
+    output.push(U8{34})
+    String.from_bytes(output) !! "\"\""
+}
+
+/// Merges comma-separated JSON object members into a JSON Schema object string.
+http_schema_with_members: fn(schema: String, members: String) -> String {
+    if members == "" { return schema.copy() }
+    if schema == "{{}}" { return "{{{members}}}" }
+    if schema.len() < 2 { return schema.copy() }
+    "{schema.slice(0, schema.len() - 1)},{members}}}"
+}
+
+/// JSON Schema members (`minimum`, `maximum`, `x-jet-checks`) for an integer
+/// range `lo..hi`, delegated to `core.predicate`.
+http_schema_range_members: fn(lo: Int, hi: Int) -> String {
+    rule: predicate.PredicateInfo.of(
+        .Range,
+        "",
+        "value",
+        "must be from {lo} to {hi}",
+        ".value >= {lo} && .value <= {hi}",
+    )
+    predicate.json_schema_field([predicate.PredicateInfo]{rule}, "value")
+}
+
+priv http_type_leaf: fn(name: String) -> String {
+    if name.cut_last(".") == .Val(parts) { parts.after } else { name.copy() }
+}
+
+priv http_scalar_schema: fn(type_name: String) -> String? {
+    leaf: http_type_leaf(type_name)
+    if leaf == {
+        "Any" -> Val("{{}}")
+        "Null" | "Unit" -> Val("{{\"type\":\"null\"}}")
+        "String" | "Char" -> Val("{{\"type\":\"string\"}}")
+        "Bool" -> Val("{{\"type\":\"boolean\"}}")
+        "Int" | "I8" | "I16" | "I32" | "I64" | "U8" | "U16" | "U32" | "U64" -> Val("{{\"type\":\"integer\",\"format\":\"int64\"}}")
+        "Float" | "Float32" | "F32" | "F64" -> Val("{{\"type\":\"number\",\"format\":\"double\"}}")
+        else -> None
+    }
+}
+
+priv http_find_record: fn(catalog: [HTTPSchemaRecord], key: String) -> HTTPSchemaRecord? {
+    loop entry in catalog {
+        if entry.identity == key || entry.name == key { return Val(entry.copy()) }
+    }
+    None
+}
+
+priv http_schema_for_record_inner: fn(record: HTTPSchemaRecord, catalog: [HTTPSchemaRecord], active: ^[String]) -> String? {
+    loop seen in active {
+        if seen == record.identity { return None }
+    }
+    active.push(record.identity.copy())
+    if record.is_distinct {
+        ^base_opt: http_scalar_schema(record.base_type)
+        if base_opt == None {
+            if http_find_record(catalog, record.base_type) == .Val(inner) {
+                base_opt = http_schema_for_record_inner(inner, catalog, ^active)
+            }
+        }
+        ^_: active.pop()
+        base: base_opt ?? return None
+        ^rules: [predicate.PredicateInfo]{}
+        loop rule in record.predicates {
+            rules.push(rule.copy())
+        }
+        if record.range_lo == .Val(lo) && record.range_hi == .Val(hi) {
+            rules.push(predicate.PredicateInfo.of(.Range, "", "value", "must be from {lo} to {hi}", ".value >= {lo} && .value <= {hi}"))
+        }
+        return Val(http_schema_with_members(base, predicate.json_schema_field(rules, "value")))
+    }
+    ^properties: [String]{}
+    ^required: [String]{}
+    ^failed: false
+    loop field in record.fields {
+        if !field.is_pub { skip }
+        ^field_schema_opt: String?{None}
+        if {
+            field.is_list -> {
+                ^elem_opt: http_scalar_schema(field.element_type)
+                if elem_opt == None {
+                    if http_find_record(catalog, field.element_type) == .Val(inner) {
+                        elem_opt = http_schema_for_record_inner(inner, catalog, ^active)
+                    }
+                }
+                if elem_opt == .Val(elem) {
+                    field_schema_opt = Val("{{\"type\":\"array\",\"items\":{elem}}}")
+                }
+            }
+            else -> {
+                ^base_opt: http_scalar_schema(field.type_name)
+                if base_opt == None {
+                    if http_find_record(catalog, field.type_identity) == .Val(inner) {
+                        base_opt = http_schema_for_record_inner(inner, catalog, ^active)
+                    } else if http_find_record(catalog, field.type_name) == .Val(inner) {
+                        base_opt = http_schema_for_record_inner(inner, catalog, ^active)
+                    }
+                }
+                if base_opt == .Val(base) {
+                    wrapped: if field.is_optional {
+                        "{{\"anyOf\":[{base},{{\"type\":\"null\"}}]}}"
+                    } else {
+                        base
+                    }
+                    field_schema_opt = Val(wrapped)
+                }
+            }
+        }
+        field_schema: field_schema_opt ?? {
+            failed = true
+            break
+        }
+        ^field_rules: [predicate.PredicateInfo]{}
+        loop rule in record.predicates { field_rules.push(rule.copy()) }
+        loop rule in field.predicates { field_rules.push(rule.copy()) }
+        if field.range_lo == .Val(lo) && field.range_hi == .Val(hi) {
+            field_rules.push(predicate.PredicateInfo.of(.Range, "", field.name.copy(), "must be from {lo} to {hi}", ".{field.name} >= {lo} && .{field.name} <= {hi}"))
+        }
+        merged: http_schema_with_members(field_schema, predicate.json_schema_field(field_rules, field.name, field.is_list))
+        properties.push("{http_json_quote(field.name)}:{merged}")
+        if !field.is_optional {
+            required.push(http_json_quote(field.name))
+        }
+    }
+    ^_: active.pop()
+    if failed { return None }
+    required_json: if required.len() > 0 { ",\"required\":[{required.join(",")}]" } else { "" }
+    object_schema: "{{\"type\":\"object\",\"properties\":{{{properties.join(",")}}},\"additionalProperties\":false{required_json}}}"
+    Val(http_schema_with_members(object_schema, predicate.json_schema_object(record.predicates)))
+}
+
+/// Builds a JSON Schema string for `record` using `catalog` for nested types.
+/// Returns `None` on cyclic type graphs or unsupported field types.
+http_schema_for_record: fn(record: HTTPSchemaRecord, catalog: [HTTPSchemaRecord]) -> String? {
+    ^active: [String]{}
+    http_schema_for_record_inner(record, catalog, ^active)
+}
+
+priv http_extract_check_predicates: fn(markers: [MarkerInfo], site: String, path: String) -> [predicate.PredicateInfo] {
+    ^rules: [predicate.PredicateInfo]{}
+    loop marker in markers {
+        leaf: http_type_leaf(marker.name)
+        if leaf != "Check" { skip }
+        ^source: ""
+        ^message: "check failed"
+        loop (idx, arg) in marker.args {
+            if arg.name == "message" || (arg.name == "" && idx == 1) {
+                message = http_strip_quotes(arg.value_text)
+            } else if idx == 0 || arg.name == "rule" || arg.name == "expr" {
+                source = http_strip_quotes(arg.value_text)
+            }
+        }
+        if source != "" {
+            rules.push(predicate.PredicateInfo.of(.Check, site.copy(), path.copy(), message, source))
+        }
+    }
+    rules
+}
+
+priv http_strip_quotes: fn(raw: String) -> String {
+    if raw.len() >= 2 && raw.starts_with("\"") && raw.ends_with("\"") {
+        return raw.slice(1, raw.len() - 1)
+    }
+    raw.copy()
+}
+
+priv http_extract_range_from_facts: fn(facts: [FactInfo]) -> {lo: Int, hi: Int}? {
+    loop fact in facts {
+        if fact.value.range == .Val(bounds) {
+            return Val({lo: bounds.start, hi: bounds.end})
+        }
+    }
+    None
+}
+
+/// Converts a reflected `TypeInfo` into an `HTTPSchemaRecord`.
+http_record_from_type_info: fn(info: TypeInfo) -> HTTPSchemaRecord {
+    ^fields: [HTTPSchemaField]{}
+    loop field in info.fields {
+        ^is_optional: false
+        ^is_list: false
+        ^elem_type: ""
+        ^type_name: field.type.name.copy()
+        ^type_identity: field.type.identity.copy()
+        if field.type.kind == .Option {
+            is_optional = true
+            if field.type.generic_bindings.len() > 0 {
+                type_name = field.type.generic_bindings[0].type.name.copy()
+                type_identity = field.type.generic_bindings[0].type.identity.copy()
+            }
+        } else if field.type.kind == .List {
+            is_list = true
+            if field.type.generic_bindings.len() > 0 {
+                elem_type = field.type.generic_bindings[0].type.identity.copy()
+                if elem_type == "" { elem_type = field.type.generic_bindings[0].type.name.copy() }
+            }
+        }
+        ^range_lo: Int?{None}
+        ^range_hi: Int?{None}
+        if http_extract_range_from_facts(field.facts) == .Val(bounds) {
+            range_lo = Val(bounds.lo)
+            range_hi = Val(bounds.hi)
+        }
+        fields.push(HTTPSchemaField{
+            name: field.name.copy(),
+            type_name: type_name,
+            type_identity: type_identity,
+            is_pub: field.is_pub,
+            is_optional: is_optional,
+            is_list: is_list,
+            element_type: elem_type,
+            range_lo: range_lo,
+            range_hi: range_hi,
+            predicates: http_extract_check_predicates(field.markers, field.name, field.name),
+        })
+    }
+    HTTPSchemaRecord{
+        identity: info.identity.identity.copy(),
+        name: info.name.copy(),
+        is_distinct: info.identity.kind == .Distinct,
+        base_type: "",
+        range_lo: None,
+        range_hi: None,
+        fields: fields,
+        predicates: http_extract_check_predicates(info.markers, "", ""),
+    }
+}
+
+/// Builds a JSON Schema string directly from a reflected `TypeInfo` and a
+/// catalog of known `TypeInfo` records for nested structs.
+http_schema_from_type_info: fn(info: TypeInfo, catalog: [TypeInfo]) -> String? {
+    records: [loop entry in catalog { http_record_from_type_info(entry) }]
+    http_schema_for_record(http_record_from_type_info(info), records)
+}
+
+priv http_schema_for_reflected_type_inner: fn(ty: Type, catalog: [HTTPSchemaRecord], active: ^[String]) -> String? {
+    if http_scalar_schema(ty.name) == .Val(scalar) { return Val(scalar) }
+    if ty.kind == .List {
+        if ty.generic_bindings.len() == 0 { return None }
+        elem: http_schema_for_reflected_type_inner(ty.generic_bindings[0].type, catalog, ^active) ?? return None
+        return Val("{{\"type\":\"array\",\"items\":{elem}}}")
+    }
+    if ty.kind == .Option {
+        if ty.generic_bindings.len() == 0 { return None }
+        inner: http_schema_for_reflected_type_inner(ty.generic_bindings[0].type, catalog, ^active) ?? return None
+        return Val("{{\"anyOf\":[{inner},{{\"type\":\"null\"}}]}}")
+    }
+    if ty.kind == .Map {
+        return Val("{{\"type\":\"object\",\"properties\":{{}},\"additionalProperties\":true}}")
+    }
+    if ty.kind == .Result {
+        if ty.generic_bindings.len() == 0 { return None }
+        return http_schema_for_reflected_type_inner(ty.generic_bindings[0].type, catalog, ^active)
+    }
+    if ty.kind == .Struct || ty.kind == .Distinct {
+        record: http_find_record(catalog, ty.identity) ?? http_find_record(catalog, ty.name) ?? return None
+        return http_schema_for_record_inner(record, catalog, ^active)
+    }
+    None
+}
+
+/// Builds a JSON Schema string for any reflected `Type` using `catalog` for
+/// nominal struct/distinct definitions.
+http_schema_for_type: fn(ty: Type, catalog: [TypeInfo]) -> String? {
+    records: [loop entry in catalog { http_record_from_type_info(entry) }]
+    ^active: [String]{}
+    http_schema_for_reflected_type_inner(ty, records, ^active)
+}
+
+priv http_collect_type_schemas: fn(ty: Type, records: [HTTPSchemaRecord], seen: ^[String], entries: ^[String]) {
+    if ty.kind == .Struct && ty.identity != "" && ty.identity != "core.http.HTTPRequest" && !seen.contains(ty.identity) {
+        seen.push(ty.identity.copy())
+        if http_find_record(records, ty.identity) == .Val(record) {
+            if http_schema_for_record(record, records) == .Val(schema) {
+                entries.push("{http_json_quote(ty.identity)}:{schema}")
+            }
+        }
+    }
+    loop binding in ty.generic_bindings {
+        http_collect_type_schemas(binding.type, records, ^seen, ^entries)
+    }
+}
+
+/// Builds the JSON object mapping struct `Type.identity` -> JSON Schema for
+/// every struct type referenced by a route handler's `FunctionInfo` (its
+/// parameters, recorded calls, and returned calls).
+http_route_handler_schemas: fn(handler: FunctionInfo, catalog: [TypeInfo]) -> String {
+    records: [loop entry in catalog { http_record_from_type_info(entry) }]
+    ^seen: [String]{}
+    ^entries: [String]{}
+    loop param in handler.signature.params {
+        http_collect_type_schemas(param.type, records, ^seen, ^entries)
+    }
+    loop call in handler.recorded {
+        loop targ in call.type_args {
+            http_collect_type_schemas(targ, records, ^seen, ^entries)
+        }
+        loop arg in call.args {
+            http_collect_type_schemas(arg.type, records, ^seen, ^entries)
+        }
+    }
+    loop call in handler.returns {
+        loop targ in call.type_args {
+            http_collect_type_schemas(targ, records, ^seen, ^entries)
+        }
+        loop arg in call.args {
+            http_collect_type_schemas(arg.type, records, ^seen, ^entries)
+        }
+    }
+    "{{{entries.join(",")}}}"
+}
+
+// ---- Settled unmounted-route lint (`#On(compiler.settled)`) ---------------
+
+priv HTTPSettledMarker: struct {
+    name: String,
+    identity: String,
+}
+
+priv HTTPSettledMethod: struct {
+    index: Int,
+    name: String,
+    markers: [HTTPSettledMarker],
+}
+
+priv HTTPSettledType: struct {
+    index: Int,
+    name: String,
+    identity: String,
+    methods: [HTTPSettledMethod],
+}
+
+priv HTTPSettledMountCall: struct {
+    callee: String,
+    method: String,
+    arg_identities: [String],
+    arg_names: [String],
+}
+
+priv HTTPSettledFunction: struct {
+    index: Int,
+    name: String,
+    identity: String,
+    markers: [HTTPSettledMarker],
+    mounts: [HTTPSettledMountCall],
+}
+
+priv HTTPUnmountedRouteFinding: struct {
+    type_index: Int,
+    method_index: Int,
+    fn_index: Int,
+    method: String,
+    type_name: String,
+}
+
+priv http_is_route_marker: fn(marker: HTTPSettledMarker) -> Bool {
+    leaf: http_type_leaf(marker.name).to_lower()
+    if leaf != "custom" && !route_is_standard_verb(leaf) { return false }
+    if marker.identity == "" { return true }
+    marker.identity.starts_with("core.http.") || marker.identity.starts_with("http.") || marker.identity == leaf || http_type_leaf(marker.identity).to_lower() == leaf
+}
+
+priv http_is_mount_call: fn(call: HTTPSettledMountCall) -> Bool {
+    if call.method == "mount" { return true }
+    call.callee.ends_with(".mount") || call.callee == "mount"
+}
+
+priv http_owner_name_of_function: fn(identity: String, name: String) -> String? {
+    suffix: ".{name}"
+    if !identity.ends_with(suffix) { return None }
+    prefix: identity.slice(0, identity.len() - suffix.len())
+    if prefix.cut_last(".") == .Val(parts) {
+        if parts.after.len() > 0 {
+            first: Int{parts.after.bytes()[0]}
+            if first >= 65 && first <= 90 { return Val(parts.after.copy()) }
+        }
+    } else if prefix.len() > 0 {
+        first: Int{prefix.bytes()[0]}
+        if first >= 65 && first <= 90 { return Val(prefix) }
+    }
+    None
+}
+
+priv HTTPUnmountedRouteDiagnostic: struct {
+    method: String,
+    type_name: String,
+
+    impl Diagnostic {
+        code: "E2818",
+
+        what: fn(self) -> String {
+            "HTTP route method `{self.method}` belongs to a struct that is never mounted."
+        }
+
+        why: fn(self) -> String {
+            "Route markers record facts; only an explicit mux.mount(value) exposes that struct's routes."
+        }
+
+        fix: fn(self) -> String {
+            "Pass a value of `{self.type_name}` to mux.mount, or remove the route marker."
+        }
+    }
+}
+
+priv http_unmounted_route_findings: fn(types: [HTTPSettledType], functions: [HTTPSettledFunction]) -> [HTTPUnmountedRouteFinding] {
+    ^mounted_ids: [String:Bool]{}
+    ^mounted_names: [String:Bool]{}
+    loop function in functions {
+        loop call in function.mounts {
+            if !http_is_mount_call(call) { skip }
+            loop arg_id in call.arg_identities {
+                if arg_id != "" { mounted_ids[arg_id.copy()] = true }
+            }
+            loop arg_name in call.arg_names {
+                if arg_name != "" { mounted_names[arg_name.copy()] = true }
+            }
+        }
+    }
+    ^findings: [HTTPUnmountedRouteFinding]{}
+    ^reported: [String:Bool]{}
+    loop ty in types {
+        if mounted_ids.get(ty.identity) != None || mounted_names.get(ty.name) != None { skip }
+        loop method in ty.methods {
+            loop marker in method.markers {
+                if !http_is_route_marker(marker) { skip }
+                key: "{ty.identity}.{method.name}"
+                if reported.get(key) != None { skip }
+                reported[key] = true
+                findings.push(HTTPUnmountedRouteFinding{
+                    type_index: ty.index,
+                    method_index: method.index,
+                    fn_index: -1,
+                    method: method.name.copy(),
+                    type_name: ty.name.copy(),
+                })
+            }
+        }
+    }
+    loop function in functions {
+        loop marker in function.markers {
+            if !http_is_route_marker(marker) { skip }
+            owner: http_owner_name_of_function(function.identity, function.name) ?? skip
+            owner_prefix: function.identity.slice(0, function.identity.len() - function.name.len() - 1)
+            if mounted_ids.get(owner_prefix) != None || mounted_names.get(owner) != None { skip }
+            key: "{owner_prefix}.{function.name}"
+            if reported.get(key) != None { skip }
+            reported[key] = true
+            findings.push(HTTPUnmountedRouteFinding{
+                type_index: -1,
+                method_index: -1,
+                fn_index: function.index,
+                method: function.name.copy(),
+                type_name: owner,
+            })
+        }
+    }
+    findings
+}
+
+priv http_extract_settled_types: fn(types: [TypeInfo]) -> [HTTPSettledType] {
+    ^out: [HTTPSettledType]{}
+    loop (type_index, ty) in types {
+        ^methods: [HTTPSettledMethod]{}
+        loop (method_index, method) in ty.methods {
+            markers: [loop marker in method.markers { HTTPSettledMarker{name: marker.name.copy(), identity: marker.identity.copy()} }]
+            methods.push(HTTPSettledMethod{index: method_index, name: method.name.copy(), markers: markers})
+        }
+        out.push(HTTPSettledType{
+            index: type_index,
+            name: ty.name.copy(),
+            identity: ty.identity.identity.copy(),
+            methods: methods,
+        })
+    }
+    out
+}
+
+priv http_extract_settled_functions: fn(functions: [FunctionInfo]) -> [HTTPSettledFunction] {
+    ^out: [HTTPSettledFunction]{}
+    loop (fn_index, function) in functions {
+        markers: [loop marker in function.markers { HTTPSettledMarker{name: marker.name.copy(), identity: marker.identity.copy()} }]
+        ^mounts: [HTTPSettledMountCall]{}
+        loop call in function.recorded {
+            ^arg_ids: [loop arg in call.args { arg.type.identity.copy() }]
+            ^arg_names: [loop arg in call.args { http_type_leaf(arg.type.name) }]
+            loop targ in call.type_args {
+                arg_ids.push(targ.identity.copy())
+                arg_names.push(http_type_leaf(targ.name))
+            }
+            mounts.push(HTTPSettledMountCall{
+                callee: call.callee.copy(),
+                method: call.name.text.copy(),
+                arg_identities: arg_ids,
+                arg_names: arg_names,
+            })
+        }
+        out.push(HTTPSettledFunction{
+            index: fn_index,
+            name: function.name.copy(),
+            identity: function.identity.copy(),
+            markers: markers,
+            mounts: mounts,
+        })
+    }
+    out
+}
+
+/// Validates settled programs for structs with HTTP route markers that are
+/// never passed to `mount` (E2818).
+#On(compiler.settled) priv http_validate_settled_routes: fn(round: compiler.Round) -> [CompilerRejection] {
+    ^found: [CompilerRejection]{}
+    if round.types.len() == 0 && round.functions.len() == 0 { return found }
+    settled_types: http_extract_settled_types(round.types)
+    settled_fns: http_extract_settled_functions(round.functions)
+    loop issue in http_unmounted_route_findings(settled_types, settled_fns) {
+        diag: HTTPUnmountedRouteDiagnostic{method: issue.method.copy(), type_name: issue.type_name.copy()}
+        if issue.type_index >= 0 && issue.method_index >= 0 {
+            found.push(reject(diag, at: round.types[issue.type_index].methods[issue.method_index]))
+        } else if issue.fn_index >= 0 {
+            found.push(reject(diag, at: round.functions[issue.fn_index]))
+        }
+    }
+    found
+}
+
+// ---- Tests ----------------------------------------------------------------
+
+priv HTTPTestAddress: struct {
+    city: String,
+    zip: String?,
+}
+
+priv HTTPTestOrder: struct {
+    id: Int,
+    customer: String,
+    tags: [String],
+    ship_to: HTTPTestAddress,
+    notes: String?,
+}
+
+#Test("route_pattern_error validates canonical HTTP route grammar and rejects malformed paths") {
+    assert_eq(route_pattern_error("/"), String?{None})
+    assert_eq(route_pattern_error("/orders/:id"), String?{None})
+    assert_eq(route_pattern_error("/files/:bucket/*rest"), String?{None})
+    assert_eq(route_pattern_error("/a:b/c*d"), String?{None})
+    assert_eq(route_pattern_error("/hello%20world"), String?{None})
+
+    assert_eq(route_pattern_error("orders"), Val("routes must start with `/`"))
+    assert_eq(route_pattern_error("/orders//id"), Val("empty path segments are not allowed"))
+    assert_eq(route_pattern_error("/orders/"), Val("empty path segments are not allowed"))
+    assert_eq(route_pattern_error("/orders/{{id}}"), Val("use `:name` or final `*name`; braces are not route markers"))
+    assert_eq(route_pattern_error("/files/*"), Val("write a named catch-all such as `*wildcard`"))
+    assert_eq(route_pattern_error("/files/*rest/more"), Val("`*name` catch-all must be final"))
+    assert_eq(route_pattern_error("/orders/:bad-name"), Val("parameter names must match `[A-Za-z_][A-Za-z0-9_]*`"))
+    assert_eq(route_pattern_error("/files/*1rest"), Val("catch-all names must match `[A-Za-z_][A-Za-z0-9_]*`"))
+    assert_eq(route_pattern_error("/orders/:id/*id"), Val("duplicate parameter `id`"))
+    assert_eq(route_pattern_error("/a/%zz"), Val("invalid percent escape"))
+    assert_eq(route_pattern_error("/a/%2F"), Val("encoded slash is ambiguous"))
+    assert_eq(route_pattern_error("/a/.."), Val("dot traversal segment is not allowed"))
+    assert_eq(route_pattern_error("/a/."), Val("dot traversal segment is not allowed"))
+    assert_eq(route_pattern_error("/a\nb"), Val("route segments cannot hold line breaks"))
+}
+
+#Test("route_parse_template extracts segments, fields, shapes, and detects route conflicts") {
+    parsed: route_parse_template("/orgs/:org_id/files/*filepath") ?? panic("expected valid route")
+    assert_eq(parsed.shape, "/orgs/:/files/*")
+    assert_eq(parsed.segments.len(), 4)
+    assert_eq(parsed.fields.len(), 2)
+    assert_eq(parsed.fields[0].name, "org_id")
+    assert(!parsed.fields[0].catch_all)
+    assert_eq(parsed.fields[1].name, "filepath")
+    assert(parsed.fields[1].catch_all)
+
+    assert_eq(route_join_prefix("/api/", "/orders/:id"), "/api/orders/:id")
+    assert_eq(route_join_prefix("/api", "/"), "/api")
+    assert_eq(route_join_prefix("/", "/health"), "/health")
+
+    conflicts: route_find_conflicts([HTTPRouteRegistration]{
+        HTTPRouteRegistration{method: "GET", pattern: "/users/:id", handler: "get_user"},
+        HTTPRouteRegistration{method: "POST", pattern: "/users/:id", handler: "update_user"},
+        HTTPRouteRegistration{method: "get", pattern: "/users/:user_id", handler: "other_user"},
+        HTTPRouteRegistration{method: "GET", pattern: "/users/:id", handler: "dup_user"},
+    })
+    assert_eq(conflicts.len(), 2)
+    assert_eq(conflicts[0].first_index, 0)
+    assert_eq(conflicts[0].second_index, 2)
+    assert(conflicts[0].reason.contains("overlaps"))
+    assert_eq(conflicts[1].first_index, 0)
+    assert_eq(conflicts[1].second_index, 3)
+    assert(conflicts[1].reason.contains("duplicate"))
+}
+
+#Test("HTTP verb and custom RFC 9110 method token validation") {
+    assert(route_is_standard_verb("get"))
+    assert(route_is_standard_verb("DELETE"))
+    assert(!route_is_standard_verb("PURGE"))
+    assert_eq(route_custom_method_error("PURGE"), String?{None})
+    assert_eq(route_custom_method_error("get"), String?{None})
+    assert(route_custom_method_error("GET") != None)
+    assert(route_custom_method_error("BAD METHOD") != None)
+    assert(route_custom_method_error("") != None)
+}
+
+#Test("JSON Schema builder emits object schemas from TypeInfo, ranges, predicates, and rejects cycles") {
+    schema_opt: #run http_schema_from_type_info(HTTPTestOrder.reflect(), [TypeInfo]{HTTPTestOrder.reflect(), HTTPTestAddress.reflect()})
+    schema: schema_opt ?? panic("expected schema")
+    assert(schema.contains("\"type\":\"object\""))
+    assert(schema.contains("\"id\":{{\"type\":\"integer\",\"format\":\"int64\"}}"))
+    assert(schema.contains("\"customer\":{{\"type\":\"string\"}}"))
+    assert(schema.contains("\"tags\":{{\"type\":\"array\",\"items\":{{\"type\":\"string\"}}}}"))
+    assert(schema.contains("\"ship_to\":{{\"type\":\"object\""))
+    assert(schema.contains("\"notes\":{{\"anyOf\":[{{\"type\":\"string\"}},{{\"type\":\"null\"}}]}}"))
+    assert(schema.contains("\"required\":[\"id\",\"customer\",\"tags\",\"ship_to\"]"))
+    assert(!schema.contains("\"notes\"]"))
+
+    // Range and predicate constraints merge into field schemas.
+    constrained: HTTPSchemaRecord{
+        identity: "app.Signup",
+        name: "Signup",
+        is_distinct: false,
+        base_type: "",
+        range_lo: None,
+        range_hi: None,
+        fields: [HTTPSchemaField]{
+            HTTPSchemaField{
+                name: "age",
+                type_name: "Int",
+                type_identity: "Int",
+                is_pub: true,
+                is_optional: false,
+                is_list: false,
+                element_type: "",
+                range_lo: Val(18),
+                range_hi: Val(120),
+                predicates: [predicate.PredicateInfo]{},
+            },
+            HTTPSchemaField{
+                name: "email",
+                type_name: "String",
+                type_identity: "String",
+                is_pub: true,
+                is_optional: false,
+                is_list: false,
+                element_type: "",
+                range_lo: None,
+                range_hi: None,
+                predicates: [predicate.PredicateInfo]{
+                    predicate.PredicateInfo.of(.Check, "email", "email", "non-empty", ".len() > 0"),
+                },
+            },
+        },
+        predicates: [predicate.PredicateInfo]{},
+    }
+    constrained_json: http_schema_for_record(constrained, [HTTPSchemaRecord]{constrained.copy()}) ?? panic("expected constrained schema")
+    assert(constrained_json.contains("\"minimum\":18"))
+    assert(constrained_json.contains("\"maximum\":120"))
+    assert(constrained_json.contains("\"minLength\":1"))
+    assert(constrained_json.contains("x-jet-checks"))
+
+    // Cyclic struct graph returns None instead of looping infinitely.
+    cyclic: HTTPSchemaRecord{
+        identity: "app.Node",
+        name: "Node",
+        is_distinct: false,
+        base_type: "",
+        range_lo: None,
+        range_hi: None,
+        fields: [HTTPSchemaField]{
+            HTTPSchemaField{
+                name: "next",
+                type_name: "Node",
+                type_identity: "app.Node",
+                is_pub: true,
+                is_optional: true,
+                is_list: false,
+                element_type: "",
+                range_lo: None,
+                range_hi: None,
+                predicates: [predicate.PredicateInfo]{},
+            },
+        },
+        predicates: [predicate.PredicateInfo]{},
+    }
+    assert_eq(http_schema_for_record(cyclic, [HTTPSchemaRecord]{cyclic.copy()}), String?{None})
+}
+
+#Test("settled unmounted-route validator reports E2818 only for unmounted route structs") {
+    empty_round: compiler.Round{
+        round: 1,
+        program: compiler.CheckedProgram{declarations: [compiler.Declaration]{}},
+        new_items: [compiler.Declaration]{},
+        functions: [FunctionInfo]{},
+        types: [TypeInfo]{},
+    }
+    assert_eq(http_validate_settled_routes(empty_round).len(), 0)
+
+    orders_type: HTTPSettledType{
+        index: 0,
+        name: "OrdersAPI",
+        identity: "main.OrdersAPI",
+        methods: [HTTPSettledMethod]{
+            HTTPSettledMethod{index: 0, name: "list", markers: [HTTPSettledMarker]{HTTPSettledMarker{name: "HTTP.Get", identity: "core.http.server.Get"}}},
+            HTTPSettledMethod{index: 1, name: "helper", markers: [HTTPSettledMarker]{}},
+        },
+    }
+    users_type: HTTPSettledType{
+        index: 1,
+        name: "UsersAPI",
+        identity: "main.UsersAPI",
+        methods: [HTTPSettledMethod]{
+            HTTPSettledMethod{index: 0, name: "create", markers: [HTTPSettledMarker]{HTTPSettledMarker{name: "Post", identity: "core.http.server.Post"}}},
+        },
+    }
+    mount_fn: HTTPSettledFunction{
+        index: 0,
+        name: "main",
+        identity: "main.main",
+        markers: [HTTPSettledMarker]{},
+        mounts: [HTTPSettledMountCall]{
+            HTTPSettledMountCall{
+                callee: "core.http.server.HTTPMux.mount",
+                method: "mount",
+                arg_identities: [String]{"main.OrdersAPI"},
+                arg_names: [String]{"OrdersAPI"},
+            },
+        },
+    }
+    findings: http_unmounted_route_findings([HTTPSettledType]{orders_type, users_type}, [HTTPSettledFunction]{mount_fn})
+    assert_eq(findings.len(), 1)
+    assert_eq(findings[0].method, "create")
+    assert_eq(findings[0].type_name, "UsersAPI")
+    diag: HTTPUnmountedRouteDiagnostic{method: findings[0].method.copy(), type_name: findings[0].type_name.copy()}
+    assert_eq(diag.what(), "HTTP route method `create` belongs to a struct that is never mounted.")
+}

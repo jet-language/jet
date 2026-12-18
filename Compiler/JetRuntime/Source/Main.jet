@@ -13,19 +13,23 @@ main_write_report: fn(text: I64, scratch: I64) {
     jet_stdio_stderr_write_raw(text, false, scratch, wrapping(scratch + I64{8}))
 }
 
-// Process32: atomic winning Linux tid@0, winning signed32 code@8, distinct
-// borrowed report/flush output words@16/@24. Initialized before any user body;
-// only the winning thread accesses the outputs. This is not a second Env/TLS.
+// Process80: atomic winning Linux tid@0, winning signed32 code@8, distinct
+// borrowed report/flush output words@16/@24 (winning thread only), and two
+// stop-pipe word vectors @32/@56 (DevState.jet). Zeroed before publication.
+MAIN_PROCESS_BYTES: I64{80}
+
 ^main_exit_root: I64{0}
 
-// runtime-init: 5 when main_exit_root
-#Export(c) jet_rt_process_exit_init: fn() {
+#[Export(c), Startup(5, if_linked: [main_exit_root])]
+priv jet_rt_process_exit_init: fn() {
     if (main_exit_root != I64{0}) {
         return
     }
-    root: jet_rt_alloc(I64{32}, I64{8})
-    #Unsafe("runtime-init runs before any other thread exists") { main_exit_root = root }
-    thread_zero(main_exit_root, I64{32})
+    startup_claim(I64{0})
+    root: jet_rt_alloc(MAIN_PROCESS_BYTES, I64{8})
+    thread_zero(root, MAIN_PROCESS_BYTES)
+    main_exit_root = root
+    startup_release()
 }
 
 // #5478: nonzero once this process is ending: process.exit's winning claim,
@@ -53,7 +57,7 @@ main_write_report: fn(text: I64, scratch: I64) {
 ^main_stopped_code: I64{0}
 
 main_stopped_install: fn(code: I64) {
-    #Unsafe("an idempotent install: every writer stores the same code address") {
+    #Raw("an idempotent install: every writer stores the same code address") {
         main_stopped_code = code
     }
 }
@@ -69,7 +73,7 @@ rt_process_stop_claim_address: fn() -> I64 {
 }
 
 main_process_end: fn() {
-    #Unsafe("an idempotent flag: every writer stores the same 1") { main_process_ending = I64{1} }
+    #Raw("an idempotent flag: every writer stores the same 1") { main_process_ending = I64{1} }
 }
 
 // core.perf's raw fidelity word, zero until written
@@ -84,15 +88,22 @@ main_process_end: fn() {
     if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    #Unsafe("a whole-word setting: each setter stores one aligned word and the last setter wins, which is what setting it means") {
+    #Raw("a whole-word setting: each setter stores one aligned word and the last setter wins, which is what setting it means") {
         main_perf_bits = word
     }
 }
 
 // The program entry returning, before its drops (JetIR ir_emit_return). A
 // task still in flight keeps the heap reclaimed: it may run long after.
+// Only a program started as its own main (HostStartup.jet
+// host_arguments_register with main: true, recorded in host_envp_lives)
+// leaves its heap to the kernel: a loaded-image host runs another entry in
+// this process, so its entries always free.
+// Under the checked heap's leak witness (Alloc.jet alloc_check_witness_on)
+// the entry's drops free as every other drop does, so the witness finds what
+// a drop left at exit and the checked heap stops a second drop there too.
 #Export(c) jet_rt_process_entry_return: fn() {
-    if (main_root_control != I64{0} && scheduler_idle()) { main_process_end() }
+    if (main_root_control != I64{0} && host_envp_lives == I64{1} && scheduler_idle() && !alloc_check_witness_on()) { main_process_end() }
 }
 
 main_exit_claim: fn(code: I64) {
@@ -111,7 +122,7 @@ main_exit_claim: fn(code: I64) {
     // A concurrent loser must not race exit_group or emit a second report.
     // pause parks independently of the normal-return claim's later reset;
     // retry every signal interruption without allocating another wait slot.
-    loop { ^_: trap_syscall(I64{34}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}) }
+    loop { ^_: host_sys_pause() }
 }
 
 // The process exit's three optional steps, zero until a program needs them:
@@ -127,13 +138,13 @@ main_exit_claim: fn(code: I64) {
 ^main_exit_tasks_code: I64{0}
 
 main_exit_handlers_install: fn(code: I64) {
-    #Unsafe("an idempotent install: every writer stores the same code address") {
+    #Raw("an idempotent install: every writer stores the same code address") {
         main_exit_handlers_code = code
     }
 }
 
 main_observe_exit_install: fn(code: I64) {
-    #Unsafe("an idempotent install: every writer stores the same code address") {
+    #Raw("an idempotent install: every writer stores the same code address") {
         main_observe_exit_code = code
     }
 }
@@ -142,7 +153,7 @@ main_exit_tasks_install: fn(code: I64) {
     if (main_exit_tasks_code != I64{0}) {
         return
     }
-    #Unsafe("an idempotent install: every writer stores the same code address") {
+    #Raw("an idempotent install: every writer stores the same code address") {
         main_exit_tasks_code = code
     }
 }
@@ -223,7 +234,7 @@ rt_debug_root_stop_address: fn() -> I64 {
     record: jet_rt_root_take_stop(root, wrapping(save + I64{32}))
     if (record == I64{0}) { return I64{0} }
     jet_rt_root_leave(root, save)
-    #Unsafe("only the main thread running jet_rt_main writes its root control") {
+    #Raw("only the main thread running jet_rt_main writes its root control") {
         main_root_control = I64{0}
     }
     code: trap_word(wrapping(save + I64{32}))
@@ -282,16 +293,16 @@ main_call_stopped: fn() {
 // Returning an I64 low word needs no ABI thunk or new I32 export admission.
 #Export(c) jet_rt_main: fn(entry: I64) -> I64 {
     // Startup (HostStartup.jet jet_rt_host_main_arguments) has registered
-    // argv and envp; the first environment reader indexes and seeds it. The
-    // .init_array has already run; these idempotent initializers also make
-    // the explicit loaded-image boundary usable.
+    // argv and envp; the first environment reader indexes and seeds it.
+    // Loaded images also enter through libc startup. Require the scheduled
+    // roots here rather than reopening their writers on a repeat entry.
     host_arguments_require()
     jet_rt_thread_init()
-    jet_rt_scheduler_init()
+    ^_: scheduler_root_required()
+    if (main_exit_root == I64{0}) { trap_startup_unattached() }
     // No jet_rt_observe_init here: its hook (Observe.jet) is kept exactly
     // when the program links code that reads the task registry, and runs
     // before this; a program with none links no registry.
-    jet_rt_process_exit_init()
     // Fatal signals print the fault report (Fault.jet), stack overflow too.
     fault_start()
     // Exactly once, after TLS/registry initialization and before
@@ -315,11 +326,11 @@ main_call_stopped: fn() {
     // process exits with the stop's code.
     save: jet_rt_alloc(I64{40}, I64{8})
     root: jet_rt_root_begin(save)
-    #Unsafe("only the main thread running jet_rt_main writes its root control") {
+    #Raw("only the main thread running jet_rt_main writes its root control") {
         main_root_control = root
         main_root_save = save
     }
-    #Unsafe("an idempotent install: every writer stores the same code address") {
+    #Raw("an idempotent install: every writer stores the same code address") {
         main_process_stop_code = rt_process_stop_claim_address()
     }
     // An armed live list (`--lens alloc`, Alloc.jet alloc_check_track_entry)
@@ -331,7 +342,7 @@ main_call_stopped: fn() {
     stopped: main_stopped_code
     if (stopped != I64{0}) { ^_: coll_call2(stopped, root, save) }
     jet_rt_root_leave(root, save)
-    #Unsafe("only the main thread running jet_rt_main writes its root control") {
+    #Raw("only the main thread running jet_rt_main writes its root control") {
         main_root_control = I64{0}
     }
     jet_rt_free(save, I64{40}, I64{8})
@@ -358,7 +369,7 @@ main_call_stopped: fn() {
     // which frees again. Fatal/explicit claims never reach this release. An
     // ending process dropped nothing, so its live Secrets are scrubbed here.
     if (main_process_ending != I64{0}) { secret_scrub() }
-    #Unsafe("the entry has returned and drained its workers; only the main thread runs here") {
+    #Raw("the entry has returned and drained its workers; only the main thread runs here") {
         main_process_ending = I64{0}
         main_perf_bits = I64{0}
     }

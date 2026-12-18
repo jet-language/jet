@@ -1,27 +1,30 @@
 use {
     crypto: core.crypto
     vault: core.crypto.vault
+    core.effects.[SteppingClock]
 }
 
 run: fn() {
-    ^clock: Clock.new(100)
+    clock: SteppingClock.new(100)
     ttl: Duration.seconds(1) !! panic("duration")
     key: crypto.SigningKey.new_random() !! panic("key")
-    secret: vault.ExpiringSecret.new(key, ttl, clock)
+    #Context(Time: clock) {
+        secret: vault.ExpiringSecret.new(key, ttl)
 
-    if secret.with(fn(borrowed) { borrowed.public_key() }) == .Ok(_) { print("available") }
-    ^fork: clock.copy()
-    fork.tick(1001)
-    if secret.with(fn(borrowed) { borrowed.public_key() }) == .Ok(_) { print("forked") }
-    clock.tick(1001)
-    if secret.with(fn(borrowed) { borrowed.public_key() }) == .Err(_) { print("expired") }
-    clock.advance(0)
-    if secret.with(fn(borrowed) { borrowed.public_key() }) == .Err(_) { print("sticky") }
+        if secret.with(fn(borrowed) { borrowed.public_key() }) == .Ok(_) { print("available") }
+        other: SteppingClock.new(100)
+        other.advance(1001)
+        if secret.with(fn(borrowed) { borrowed.public_key() }) == .Ok(_) { print("forked") }
+        clock.advance(1001)
+        if secret.with(fn(borrowed) { borrowed.public_key() }) == .Err(_) { print("expired") }
+        clock.set(0)
+        if secret.with(fn(borrowed) { borrowed.public_key() }) == .Err(_) { print("sticky") }
 
-    thread_key: crypto.SigningKey.new_random() !! panic("thread key")
-    threaded: vault.ExpiringSecret.new(thread_key, ttl, clock)
-    handle: task {
-        if threaded.with(fn(borrowed) { borrowed.public_key() }) == .Ok(_) { print("threaded") }
+        thread_key: crypto.SigningKey.new_random() !! panic("thread key")
+        threaded: vault.ExpiringSecret.new(thread_key, ttl)
+        handle: #Task {
+            if threaded.with(fn(borrowed) { borrowed.public_key() }) == .Ok(_) { print("threaded") }
+        }
+        handle.join() !! panic("task failed")
     }
-    handle.join() !! panic("task failed")
 }

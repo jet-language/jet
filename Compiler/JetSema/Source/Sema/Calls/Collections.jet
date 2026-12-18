@@ -1,100 +1,48 @@
-// Shared structural collection checker and checked-tree producer. Zip and para_* stay
+// Shared structural collection checker and checked-tree producer. Zip and `.para()` stay
 // in their dedicated paths so their input-shape and crossing proofs are not duplicated.
-use jet_foundation.[
-    ASTTables,
-    AccessConvention,
-    CallArg,
-    CollectionLaw,
-    CollectionResult,
-    Diagnostic,
-    ExprNode,
-    Interner,
-    InternerDelta,
-    Measure,
-    NAME_VAL,
-    NameTable,
-    ParamZone,
-    SemaCollectionMethodContract,
-    SemaCollectionOperation,
-    Span,
-    SymbolID,
-    SymbolKind,
-    TBuiltinOp,
-    TClosureOp,
-    TListRemoveMode,
-    TMethodRef,
-    TPreludeArg,
-    TStaticOwner,
-    TYPE_ID_BOOL,
-    TYPE_ID_INT,
-    TYPE_ID_NEVER,
-    TYPE_ID_STRING,
-    TYPE_ID_UNIT,
-    Type,
-    TypeID,
-    TypeView,
-    ViewSourcePath,
-    ast_add_expr_lambda,
-    ast_over_expr_enum_lit,
-    ast_over_expr_kind,
-    ast_over_expr_lambda,
-    ast_over_expr_list_lit,
-    ast_over_expr_source_span,
-    ast_over_expr_span,
-    ast_over_expr_written_span,
-    ast_over_name_is,
-    collection_row_stores_element,
-    collection_row_takes_argument,
-    interner,
-    jet_layout_one_bit_shift,
-    measure_kind,
-    measure_literal_value,
-    sema_collection_is_map,
-    sema_collection_method_argument_type,
-    sema_collection_method_contract,
-    sema_collection_method_operation,
-    sema_collection_method_result_type,
-    sema_collection_receiver_element,
-    type_is_none,
-    type_name,
-    type_none,
-    type_or,
-    type_syntax,
-    type_view,
-    types_intern_syntax,
-    types_make,
-    types_syntax,
-    types_view,
-]
+use foundation: jet_foundation.common
+use {
+    checked_mod: jet_foundation.checked_mod
+    collections: jet_foundation.collections
+    core_modules: jet_foundation.core_modules
+    expressions: jet_foundation.expressions
+    layout: jet_foundation.layout
+    names: jet_foundation.names
+    overlay: jet_foundation.overlay
+    type_views: jet_foundation.type_views
+    types: jet_foundation.types
+    views: jet_foundation.views
+}
 
-sema_call_collections_arity_error: fn(method: String, expected: SemaCollectionMethodContract, actual: Int, span: Span) -> Diagnostic {
-    sema_error("E0104", span, "`{method}` expects {if expected.minimum_arity == expected.maximum_arity { "{expected.minimum_arity}" } else { "{expected.minimum_arity} to {expected.maximum_arity}" }} arguments, got {actual}", "the collection contract fixes the callback and structural argument shape", "pass the arguments accepted by `.{method}`")
+call_collections_arity_error: fn(method: String, expected: collections.SemaCollectionMethodContract, actual: Int, span: foundation.Span) -> foundation.Diagnostic {
+    shared3.error2("E0104", span, "`{method}` expects {if expected.minimum_arity == expected.maximum_arity { "{expected.minimum_arity}" } else { "{expected.minimum_arity} to {expected.maximum_arity}" }} arguments, got {actual}", "the collection contract fixes the callback and structural argument shape", "pass the arguments accepted by `.{method}`")
 }
 
 // A fixed list joined with a fixed list is fixed too, its length the sum of
-// theirs (the additive measure rule): `[T#2].concat([T#3])` is `[T#5]`. A
-// join of lengths that are not both literal stays a plain list.
-sema_call_collections_fixed_join: fn(type_table: Interner, type_delta: ^[InternerDelta], operation: SemaCollectionOperation, receiver: TypeID, typed: [TExpr]) -> TypeID {
-    if typed.len() != 1 || operation != (SemaCollectionOperation.Builtin{operation: TBuiltinOp.ConcatList}) {
-        return type_none()
+// theirs (the additive measure rule): `[T#2].concat([T#3])` is `[T#5]`, and
+// `[T#N].concat([T#M])` is `[T#(N + M)]`, as a declared return spells it.
+call_collections_fixed_join: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], operation: collections.SemaCollectionOperation, receiver: foundation.TypeID, typed: [shared3.TExpr]) -> foundation.TypeID {
+    if typed.len() != 1 || operation != (collections.SemaCollectionOperation.Builtin{operation: foundation.TBuiltinOp.ConcatList}) {
+        return foundation.type_none()
     }
-    if types_view(type_table, type_delta, receiver) == .FixedList(_, left) && types_view(type_table, type_delta, typed[0].ty) == .FixedList(_, right) {
-        kind: measure_kind(left)
-        if kind != measure_kind(right) { return type_none() }
-        element: sema_collection_receiver_element(type_table, type_delta, receiver)
-        if type_is_none(element) { return type_none() }
-        if measure_literal_value(left) == .Val(left_count) && measure_literal_value(right) == .Val(right_count) {
-            return types_make(type_table, ^type_delta, TypeView.FixedList{elem: element, len: Measure.Literal{kind: kind, value: left_count + right_count}})
+    if foundation.types_view(type_table, type_delta, receiver) == .FixedList(_, left) && foundation.types_view(type_table, type_delta, typed[0].ty) == .FixedList(_, right) {
+        kind: foundation.measure_kind(left)
+        if kind != foundation.measure_kind(right) { return foundation.type_none() }
+        element: collections.sema_collection_receiver_element(type_table, type_delta, receiver)
+        if foundation.type_is_none(element) { return foundation.type_none() }
+        if foundation.measure_literal_value(left) == .Val(left_count) && foundation.measure_literal_value(right) == .Val(right_count) {
+            return foundation.types_make(type_table, ^type_delta, foundation.TypeView.FixedList{elem: element, len: foundation.Measure.Literal{kind: kind, value: left_count + right_count}})
         }
+        return foundation.types_make(type_table, ^type_delta, foundation.TypeView.FixedList{elem: element, len: foundation.Measure.Combined{kind: kind, rule: foundation.MeasureRule.Add, left: left.copy(), right: right.copy()}})
     }
-    type_none()
+    foundation.type_none()
 }
 
 // Builtin-method argument inference: every argument is inferred under its contract parameter
 // type, so leading-dot variants and anonymous records (`rows.push(.Ready)`,
 // `map.add(key, {x: 1})`) take their type from it. A self-typed numeric read (`map.get(id)` with
 // `id: Int` on a `[U64:V]`) checks on its own and then widens into the slot after inference.
-sema_call_collections_check_argument: fn(type_delta: ^[InternerDelta], tables: ASTTables, argument: CallArg, method: String, index: Int, required: TypeID, callback: Bool, lending: Bool, borrows_string_view: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+call_collections_check_argument: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, argument: foundation.CallArg, method: String, index: Int, required: foundation.TypeID, callback: Bool, lending: Bool, borrows_string_view: Bool, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     reported: check.diagnostics.len()
     previous_lending: check.context.lambda_lending_views
     previous_borrow: check.context.borrow_ctx
@@ -105,66 +53,197 @@ sema_call_collections_check_argument: fn(type_delta: ^[InternerDelta], tables: A
         check.context.allow_string_view_read = true
     }
     // A callback slot whose result type is still open (`fn(T)` with no return)
-    // accepts any function value; the method's own shape rules decide its use
-    // (a named `fn(T, T) -> Ordering` is the `sort_by` comparator). Only a
-    // lambda, or the `.member` subject shorthand that is one is checked against
-    // the slot. A failure-open slot (Scopes.jet callback_failure_open, set by
-    // the caller for this one argument) is open to a function value the same
-    // way.
+    // takes a function value here unchecked, because the method's own shape
+    // rules settle the slot first (a named `fn(T, T) -> Ordering` is the
+    // `sort_by` comparator); the caller then checks the value against the
+    // settled slot (sema_call_collections_callback_value_mismatch). Only a
+    // lambda, or the `.member` subject shorthand that is one, is checked
+    // against the slot here. A failure-open slot (Scopes.jet
+    // callback_failure_open, set by the caller for this one argument) is open
+    // to a function value the same way.
     failure_open: check.context.callback_failure_open
     ^open_slot: false
-    if callback && types_view(program.registration_graph.interner, type_delta, required) == .Fn(_, required_ret, _, _, _, _) {
-        is_lambda: if ast_over_expr_kind(tables, check.tables_own, argument.expr) == {
+    ^key_path_slot: false
+    if callback && foundation.types_view(program.registration_graph.interner, type_delta, required) == .Fn(req_params, required_ret, _, _, _, _) {
+        is_lambda: if foundation.ast_over_expr_kind(tables, check.tables_own, argument.expr) == {
             .Lambda -> true
-            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> sema_expr_is_bare_member_chain(tables, check.tables_own, argument.expr)
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> shared3.expr_is_bare_member_chain(tables, check.tables_own, argument.expr)
         }
-        open_slot = (type_is_none(required_ret) || failure_open) && !is_lambda
+        open_slot = (foundation.type_is_none(required_ret) || failure_open) && !is_lambda
+        key_path_slot = !open_slot && !is_lambda && req_params.len() == 1 && shared3.key_path_expr_hint(^type_delta, tables, argument.expr, program, environment, check)
     }
-    self_typed: !callback && sema_stmt_numeric_slot_self_typed(^type_delta, tables, argument.expr, required, program, environment, check)
-    checked: if {
-        open_slot || self_typed -> sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check)
-        callback -> sema_expression_lambda_collection_callback(^type_delta, tables, argument.expr, required, program, environment, ^check)
+    self_typed: !callback && shared3.stmt_numeric_slot_self_typed(^type_delta, tables, argument.expr, required, program, environment, check)
+    ^checked: if {
+        open_slot || key_path_slot || self_typed -> shared3.check_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check)
+        callback -> shared3.expression_lambda_collection_callback(^type_delta, tables, argument.expr, required, program, environment, ^check)
         // An open callback result is adopted here and checked below.
-        else -> sema_check_expression(^type_delta, tables, argument.expr, required, program, environment, ^check)
+        else -> shared3.check_expression(^type_delta, tables, argument.expr, required, program, environment, ^check)
+    }
+    if checked == None && callback && !open_slot && !key_path_slot && foundation.types_view(program.registration_graph.interner, type_delta, required) == .Fn(req_params, _, _, _, _, _) && req_params.len() == 1 && foundation.ast_over_expr_kind(tables, check.tables_own, argument.expr) != .Lambda && !shared3.expr_is_bare_member_chain(tables, check.tables_own, argument.expr) {
+        ^kp_probe_diags: [foundation.Diagnostic]{}
+        if shared3.probe_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check, ^kp_probe_diags) == .Val(kp_probed) && !foundation.type_is_none(shared3.key_path_resolve(^type_delta, kp_probed.ty, program, environment, check)) {
+            loop check.diagnostics.len() > reported { ^_: check.diagnostics.pop() }
+            checked = shared3.check_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check)
+        }
     }
     check.context.lambda_lending_views = previous_lending
     check.context.borrow_ctx = previous_borrow
     check.context.allow_string_view_read = previous_view_read
     check.context.callback_failure_open = false
     if !callback && !open_slot && !self_typed {
-        sema_value_method_replace_mismatch(^type_delta, tables, argument.expr, method, index, required, reported, program, environment, ^check)
+        shared3.value_method_replace_mismatch(^type_delta, tables, argument.expr, method, index, required, reported, program, environment, ^check)
     }
-    value: checked ?? return None
-    if self_typed { return sema_stmt_numeric_slot_value(^type_delta, value, required, program, environment, ^check) }
+    ^value: checked ?? return None
+    if callback && foundation.types_view(program.registration_graph.interner, type_delta, required) == .Fn(req_params, _, _, _, _, _) && req_params.len() == 1 {
+        if !foundation.type_is_none(shared3.key_path_resolve(^type_delta, value.ty, program, environment, check)) {
+            coerced_kp: shared3.key_path_coerce_to_fn(^type_delta, ^^value, argument.span, program, environment, ^check) ?? return None
+            value = coerced_kp
+        }
+    }
+    if self_typed { return shared3.stmt_numeric_slot_value(^type_delta, value, required, program, environment, ^check) }
     if open_slot {
-        if types_view(program.registration_graph.interner, type_delta, value.ty) == .Fn(_, _, _, _, _, _) { return Val(value) }
+        if foundation.types_view(program.registration_graph.interner, type_delta, value.ty) == .Fn(_, _, _, _, _, _) { return Val(value) }
     }
     // A failure-open slot takes a callback whose success is the slot's row.
-    sig_ret: sema_call_signature_return(program.registration_graph.interner, type_delta, value.ty)
-    if failure_open && types_view(program.registration_graph.interner, type_delta, required) == .Fn(_, required_ret, _, _, _, _) && !type_is_none(sig_ret) && types_view(program.registration_graph.interner, type_delta, sig_ret) == .Result(success, _) {
-        if !type_is_none(required_ret) && sema_call_type_assignable(^type_delta, required_ret, success, program, environment, check) == (Val(true)) {
+    sig_ret: shared3.call_signature_return(program.registration_graph.interner, type_delta, value.ty)
+    if failure_open && foundation.types_view(program.registration_graph.interner, type_delta, required) == .Fn(_, required_ret, _, _, _, _) && !foundation.type_is_none(sig_ret) && foundation.types_view(program.registration_graph.interner, type_delta, sig_ret) == .Result(success, _) {
+        if !foundation.type_is_none(required_ret) && shared3.call_type_assignable(^type_delta, required_ret, success, program, environment, check) == (Val(true)) {
             return Val(value)
         }
     }
-    compatible: if types_view(program.registration_graph.interner, type_delta, required) == {
-        .Fn(_, fn_result, _, _, _, _) -> if type_is_none(fn_result) { sema_call_host_callback_assignable(^type_delta, required, value.ty, program, environment, check) } else { sema_call_type_assignable(^type_delta, required, value.ty, program, environment, check) }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> sema_call_type_assignable(^type_delta, required, value.ty, program, environment, check)
+    compatible: if foundation.types_view(program.registration_graph.interner, type_delta, required) == {
+        .Fn(_, fn_result, _, _, _, _) -> if foundation.type_is_none(fn_result) { shared3.call_host_callback_assignable(^type_delta, required, value.ty, program, environment, check) } else { shared3.call_type_assignable(^type_delta, required, value.ty, program, environment, check) }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> shared3.call_type_assignable(^type_delta, required, value.ty, program, environment, check)
     }
     if compatible == (Val(true)) { return Val(value) }
-    if !callback && sema_expr_numeric_value_widening(program.registration_graph.interner, type_delta, value, required) == (Val(true)) {
-        line: sema_source_line_at(environment.source_segments, value.span) ?? 0
-        return sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, value, required, value.span, line, ^check.diagnostics)
+    if !callback && shared3.expr_numeric_value_widening(program.registration_graph.interner, type_delta, value, required) == (Val(true)) {
+        line: shared3.shared_source_line_at(environment.source_segments, value.span) ?? 0
+        return shared3.expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, value, required, value.span, line, ^check.diagnostics)
     }
-    check.diagnostics.push(if callback { sema_type_mismatch(^type_delta, required, value.ty, argument.span, program) } else { sema_value_method_argument_mismatch(program.registration_graph.interner, type_delta, method, index, required, value.ty, argument.span) })
+    check.diagnostics.push(if callback { shared3.type_mismatch(^type_delta, required, value.ty, argument.span, program) } else { shared3.value_method_argument_mismatch(program.registration_graph.interner, type_delta, method, index, required, value.ty, argument.span) })
     return None
+}
+
+// Where a callback lambda takes its item: the mark of a first parameter
+// written `^^` (`fn(item: ^^T)`). None for any other argument.
+call_collections_taken_item: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> foundation.Span? {
+    if foundation.ast_over_expr_kind(tables, own, expr) != .Lambda { return None }
+    params: foundation.ast_over_expr_lambda(tables, own, expr).lambda.params
+    if params.len() == 0 || params[0].convention != foundation.AccessConvention.Move { return None }
+    Val(params[0].ty_span ?? params[0].name_span)
+}
+
+// The callback slot `required` (`fn(T)`) whose first parameter takes the
+// item (`fn(^^T)`): its call metadata marks that parameter Move, so the
+// lambda's written `^^` matches the slot and its body owns the item.
+call_collections_taking_slot: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], required: foundation.TypeID) -> foundation.TypeID {
+    if foundation.types_view(type_table, type_delta, required) == .Fn(params, ret, effect_bound, contract, _, provenance) {
+        conventions: [loop index in 0..<params.len() { if index == 0 { foundation.AccessConvention.Move } else { foundation.AccessConvention.Read } }]
+        return foundation.types_make(type_table, ^type_delta, foundation.TypeView.Fn{params: params, ret: ret, effect_bound: effect_bound, param_contract: contract, call_metadata: Val(shared3.expression_lambda_call_metadata(conventions)), return_view_provenance: provenance})
+    }
+    required
+}
+
+// The CORE_COLLECTION_METHODS receiver `ty` is: an Iter, a list (a range
+// place or write window over one included), a read view or a write view.
+call_collections_core_receiver: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> core_modules.CoreMethodReceiver? {
+    if foundation.types_view(type_table, type_delta, ty) == .List(_) { return Val(core_modules.CoreMethodReceiver.List) }
+    if foundation.types_view(type_table, type_delta, ty) == .Apply(name, args) {
+        if args.len() != 1 { return None }
+        return if name == {
+            "Iter" -> Val(core_modules.CoreMethodReceiver.Iter)
+            "View" -> Val(core_modules.CoreMethodReceiver.View)
+            "ViewMut" -> Val(core_modules.CoreMethodReceiver.ViewMut)
+            else -> core_modules.CoreMethodReceiver?{None}
+        }
+    }
+    None
+}
+
+// `it.peekable()`, `items.iter()`, `view.chunks(2)`,
+// `items.smallest_views(3)` and every other CORE_COLLECTION_METHODS row: a
+// call of the core.collections function `member` whose first argument is
+// the receiver itself. That function's declaration gives the receiver's
+// access (`peekable` takes the Iter over, `read_exact` advances a held one,
+// `iter_mut` writes the list) and types the other arguments. A member with
+// one type parameter is instantiated at the item type; one with more (a
+// key's type, a key's failure) infers them all from the arguments. A
+// receiver that is not a place moves in unmarked, as any temporary does.
+call_collections_core_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: shared3.TExpr, core_receiver: core_modules.CoreMethodReceiver, method: String, member: String, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.MethodSpecialCheck {
+    rejected: shared3.MethodSpecialCheck{handled: true, value: None}
+    type_table: program.registration_graph.interner
+    element: collections.sema_collection_receiver_element(type_table, type_delta, receiver_value.ty)
+    if foundation.type_is_none(element) { return rejected }
+    identity: shared3.call_core_module_identity(environment, program, core_modules.CORE_COLLECTION_METHOD_MODULE) ?? {
+        check.diagnostics.push(shared3.error2("E0902", span, "source-owned Core module `{core_modules.CORE_COLLECTION_METHOD_MODULE}` is not loaded", "`.{method}()` runs that module's `{member}`", "load the owning Core source package"))
+        return rejected
+    }
+    ^type_args: [foundation.TypeID]{}
+    ^target: shared3.call_core_source_target(^type_delta, environment, program, identity, member, type_args, span, true, ^check.diagnostics) ?? return rejected
+    if target.generic_params.len() == 1 {
+        type_args = [foundation.TypeID]{element}
+        target = shared3.call_core_source_target(^type_delta, environment, program, identity, member, type_args, span, true, ^check.diagnostics) ?? return rejected
+    }
+    declared: shared3.call_params_from_type(type_table, type_delta, target.signature) ?? return rejected
+    if declared.len() == 0 { return rejected }
+    place: foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident || foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == .Field
+    convention: if declared[0].convention == foundation.AccessConvention.Move && !place { foundation.AccessConvention.Read } else { declared[0].convention }
+    ^call_args: [foundation.CallArg]{foundation.CallArg{convention: convention, expr: receiver.copy(), span: overlay.ast_over_expr_span(tables, check.tables_own, receiver), flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}  // copy: the method call keeps its receiver.
+    loop argument in args { call_args.push(argument.copy()) }  // copy: the method call keeps its arguments.
+    shown: if core_receiver == {
+        .Iter -> "iter"
+        .List -> "list"
+        .View | .ViewMut -> "view"
+    }
+    check.scopes.ownership_call_depth += 1
+    value: shared3.call_core_check_source_owned(^type_delta, tables, target, "{shown}.{method}", type_args, call_args, span, expected, program, environment, ^check)
+    check.scopes.ownership_call_depth -= 1
+    shared3.MethodSpecialCheck{handled: true, value: value}
+}
+
+// A function value in a callback slot whose result the slot leaves open
+// (`each`, `map`, `fold`, a `sort_by` key or comparator, a failure-open
+// `filter`) is called with what the slot hands over, so each of its
+// parameters takes that value's type, as a lambda's parameters do; a
+// comparator also returns the slot's `Ordering`. A failure-open result is
+// the method's own shape rule (sema_call_collections_reject_callback_shape).
+// A lambda is typed against the slot where it is checked.
+call_collections_callback_value_mismatch: fn(type_delta: ^[foundation.InternerDelta], method: String, required: foundation.TypeID, value: shared3.TExpr, callback_return: foundation.TypeID, failure_open: Bool, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> foundation.Diagnostic? {
+    if value.kind == .Lambda(_) { return None }
+    type_table: program.registration_graph.interner
+    if foundation.types_view(type_table, type_delta, required) == .Fn(slot_params, slot_ret, _, _, _, _) && foundation.types_view(type_table, type_delta, value.ty) == .Fn(callback_params, _, _, _, _, _) {
+        if !call_collections_params_accept(^type_delta, slot_params, callback_params, program, environment, check) {
+            slot_shown: [loop param in slot_params { foundation.type_name(foundation.types_syntax(type_table, type_delta, param)) }].join(", ")
+            callback_shown: [loop param in callback_params { foundation.type_name(foundation.types_syntax(type_table, type_delta, param)) }].join(", ")
+            return Val(shared3.error2("E0108", span, "`.{method}()` calls this function with ({slot_shown}), but it takes ({callback_shown})", "the method hands each item to the function, so every parameter has to accept the value it is given", "pass a function whose parameters take ({slot_shown}), or convert each item in a lambda before calling this one"))
+        }
+        if !foundation.type_is_none(slot_ret) && (!failure_open || method != "filter") {
+            checked_ret: if failure_open && foundation.types_view(type_table, type_delta, callback_return) == .Result(success, _) { success } else { callback_return }
+            if !(shared3.call_type_assignable(^type_delta, slot_ret, checked_ret, program, environment, check) ?? false) {
+                wanted: foundation.type_name(foundation.types_syntax(type_table, type_delta, slot_ret))
+                return Val(shared3.error2("E0108", span, "`.{method}()` needs this function to return {wanted}, not {foundation.type_name(foundation.types_syntax(type_table, type_delta, callback_return))}", "the method reads each call's result as {wanted}", "pass a function that returns {wanted}"))
+            }
+        }
+    }
+    None
+}
+
+// Whether a callback taking `callback_params` accepts each value a slot
+// hands it as `slot_params`.
+call_collections_params_accept: fn(type_delta: ^[foundation.InternerDelta], slot_params: [foundation.TypeID], callback_params: [foundation.TypeID], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
+    if slot_params.len() != callback_params.len() { return false }
+    loop index in 0..<slot_params.len() {
+        if !(shared3.call_type_assignable(^type_delta, callback_params[index], slot_params[index], program, environment, check) ?? false) { return false }
+    }
+    true
 }
 
 // A total callback value (`T Never!`, a lambda bound without an expected
 // type) cannot fail: the adapter takes its success, as a direct call does.
-sema_call_collections_callback_return: fn(type_table: Interner, type_delta: [InternerDelta], value: TExpr) -> TypeID {
-    returned: type_or(sema_call_signature_return(type_table, type_delta, value.ty), TYPE_ID_UNIT)
-    if types_view(type_table, type_delta, returned) == .Result(ok, err) {
-        if err == (TYPE_ID_NEVER) { return ok }
+call_collections_callback_return: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: shared3.TExpr) -> foundation.TypeID {
+    returned: foundation.type_or(shared3.call_signature_return(type_table, type_delta, value.ty), foundation.TYPE_ID_UNIT)
+    if foundation.types_view(type_table, type_delta, returned) == .Result(ok, err) {
+        if err == (foundation.TYPE_ID_NEVER) { return ok }
     }
     returned
 }
@@ -174,25 +253,25 @@ sema_call_collections_callback_return: fn(type_table: Interner, type_delta: [Int
 // propagates each element's failure exactly as a direct `f(item)` would. A
 // literal lambda records its own propagation, and a written `Result` return is
 // projected onto the collection result.
-sema_call_collections_callback_takes_default_route: fn(type_table: Interner, type_delta: [InternerDelta], receiver: TypeID, method: String, callback: TExpr) -> Bool {
-    if callback.kind == .Lambda(_) { return false }
-    receiver_ty: sema_expr_unwrap_tag(type_table, type_delta, receiver)
-    sequence: if types_view(type_table, type_delta, receiver_ty) == {
+call_collections_callback_takes_default_route: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], receiver: foundation.TypeID, method: String, callback: shared3.TExpr) -> Bool {
+    if callback.kind == .Lambda(_) || shared3.key_path_is_coerced_reader(type_table, type_delta, callback) { return false }
+    receiver_ty: shared3.expr_unwrap_tag(type_table, type_delta, receiver)
+    sequence: if foundation.types_view(type_table, type_delta, receiver_ty) == {
         .Option(_) | .Map(_, _, _) -> false
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> true
     }
-    list: if types_view(type_table, type_delta, receiver_ty) == {
+    list: if foundation.types_view(type_table, type_delta, receiver_ty) == {
         .List(_) | .FixedList(_, _) -> true
         .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
-    return if types_view(type_table, type_delta, callback.ty) == {
+    return if foundation.types_view(type_table, type_delta, callback.ty) == {
         .Fn(params, ret, _, _, _, _) -> {
-            eager: if {
-                method == "map" || method == "filter" -> sequence
-                method == "sort_by" || method == "sort_by_desc" -> list && params.len() == 1
+            eager: if method == {
+                "map" | "filter" -> sequence
+                "sort_by" | "sort_by_desc" -> list && params.len() == 1
                 else -> false
             }
-            eager && sema_call_collections_return_takes_default_route(type_table, type_delta, ret)
+            eager && call_collections_return_takes_default_route(type_table, type_delta, ret)
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
@@ -200,53 +279,56 @@ sema_call_collections_callback_takes_default_route: fn(type_table: Interner, typ
 
 // `FailureContract.from_return_type(ret).is_default()`: no written failure
 // domain, optional success, or `Never` return.
-sema_call_collections_return_takes_default_route: fn(type_table: Interner, type_delta: [InternerDelta], ret: TypeID) -> Bool {
-    declared: TypeID{id: ret.id}
-    if type_is_none(declared) { return true }
-    return if types_view(type_table, type_delta, declared) == {
+call_collections_return_takes_default_route: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ret: foundation.TypeID) -> Bool {
+    declared: foundation.TypeID{id: ret.id}
+    if foundation.type_is_none(declared) { return true }
+    return if foundation.types_view(type_table, type_delta, declared) == {
         .Never -> false
         .Option(_) | .Result(_, _) -> false
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> true
     }
 }
 
-sema_call_collections_reject_callback_shape: fn(type_table: Interner, type_delta: [InternerDelta], method: String, callback_return: TypeID, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
-    if method == "filter" {
-        accepted: if types_view(type_table, type_delta, callback_return) == {
-            .Result(ok, _) -> ok == TYPE_ID_BOOL
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> callback_return == TYPE_ID_BOOL
+call_collections_reject_callback_shape: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], method: String, callback_return: foundation.TypeID, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> Bool {
+    if method == {
+        "filter" -> {
+            accepted: if foundation.types_view(type_table, type_delta, callback_return) == {
+                .Result(ok, _) -> ok == foundation.TYPE_ID_BOOL
+                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> callback_return == foundation.TYPE_ID_BOOL
+            }
+            if accepted { return false }
+            diagnostics.push(shared3.error2("E0108", span, "argument 1 to `.filter()` should return Bool or Result<Bool, E>, not {foundation.type_name(foundation.types_syntax(type_table, type_delta, callback_return))}", "a filter callback decides whether each item stays in the collection", "return a Bool, or a fallible Bool such as `check(item)`"))
+            return true
         }
-        if accepted { return false }
-        diagnostics.push(sema_error("E0108", span, "argument 1 to `.filter()` should return Bool or Result<Bool, E>, not {type_name(types_syntax(type_table, type_delta, callback_return))}", "a filter callback decides whether each item stays in the collection", "return a Bool, or a fallible Bool such as `check(item)`"))
-        return true
-    }
-    if method == "flat_map" {
-        accepted: if types_view(type_table, type_delta, callback_return) == {
-            .List(_) | .FixedList(_, _) -> true
-            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        "flat_map" -> {
+            accepted: if foundation.types_view(type_table, type_delta, callback_return) == {
+                .List(_) | .FixedList(_, _) -> true
+                .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            }
+            if accepted { return false }
+            diagnostics.push(shared3.error2("E0108", span, "argument 1 to `.flat_map()` should return a list, not {foundation.type_name(foundation.types_syntax(type_table, type_delta, callback_return))}", "flat_map concatenates each callback-produced list into the output", "return a list from the callback"))
+            return true
         }
-        if accepted { return false }
-        diagnostics.push(sema_error("E0108", span, "argument 1 to `.flat_map()` should return a list, not {type_name(types_syntax(type_table, type_delta, callback_return))}", "flat_map concatenates each callback-produced list into the output", "return a list from the callback"))
-        return true
-    }
-    if method == "filter_map" {
-        accepted: if types_view(type_table, type_delta, callback_return) == {
-            .Option(_) | .Result(_, _) -> true
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        "filter_map" -> {
+            accepted: if foundation.types_view(type_table, type_delta, callback_return) == {
+                .Option(_) | .Result(_, _) -> true
+                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            }
+            if accepted { return false }
+            diagnostics.push(shared3.error2("E0108", span, "argument 1 to `.filter_map()` should return an Option or a Result, not {foundation.type_name(foundation.types_syntax(type_table, type_delta, callback_return))}", "filter_map keeps each present or Ok payload and drops the rest", "return `Val(value)` or `None` (or a Result) from the callback, or use `.map()`"))
+            return true
         }
-        if accepted { return false }
-        diagnostics.push(sema_error("E0108", span, "argument 1 to `.filter_map()` should return an Option or a Result, not {type_name(types_syntax(type_table, type_delta, callback_return))}", "filter_map keeps each present or Ok payload and drops the rest", "return `Val(value)` or `None` (or a Result) from the callback, or use `.map()`"))
-        return true
+        else -> {}
     }
     return false
 }
 
 // The ownership walk's parameter rows: a slot the row stores is a take
 // (`^^`) parameter, every other slot reads (collection_row_takes_argument).
-sema_call_collections_ownership_params: fn(contract: SemaCollectionMethodContract, required_types: [TypeID]) -> [SemaCallParam] {
+call_collections_ownership_params: fn(contract: collections.SemaCollectionMethodContract, required_types: [foundation.TypeID]) -> [shared3.CallParam] {
     params: [loop (index, ty) in required_types {
-        convention: if collection_row_takes_argument(contract.row, index) { AccessConvention.Move } else { AccessConvention.Read }
-        SemaCallParam{label: "arg{index}", name: "arg{index}", zone: ParamZone.Either, default: None, default_ref: None, convention: convention, ty: ty, variadic: false}
+        convention: if collections.collection_row_takes_argument(contract.row, index) { foundation.AccessConvention.Move } else { foundation.AccessConvention.Read }
+        shared3.CallParam{label: "arg{index}", name: "arg{index}", zone: foundation.ParamZone.Either, default: None, default_ref: None, convention: convention, ty: ty, variadic: false}
     }]
     return params
 }
@@ -254,15 +336,15 @@ sema_call_collections_ownership_params: fn(contract: SemaCollectionMethodContrac
 // F: a literal `RemoveBy` selector of a two-argument `remove` fixes the removal
 // mode before argument inference, so `.Slot` takes an Int position and `.Val`
 // an element; any other selector stays a run-time choice.
-sema_call_collections_literal_remove_mode: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, method: String, args: [CallArg]) -> TListRemoveMode? {
+call_collections_literal_remove_mode: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, method: String, args: [foundation.CallArg]) -> foundation.TListRemoveMode? {
     if method != "remove" || args.len() != 2 { return None }
-    return if ast_over_expr_kind(tables, own, args[1].expr) == {
+    return if foundation.ast_over_expr_kind(tables, own, args[1].expr) == {
         .EnumLit -> {
-            enum_lit_view: ast_over_expr_enum_lit(tables, own, args[1].expr)
+            enum_lit_view: foundation.ast_over_expr_enum_lit(tables, own, args[1].expr)
             variant: enum_lit_view.variant
             if {
-                ast_over_name_is(ast_names, own, variant, "Slot") -> Val(TListRemoveMode.Slot)
-                variant == NAME_VAL -> Val(TListRemoveMode.Value)
+                overlay.ast_over_name_is(ast_names, own, variant, "Slot") -> Val(foundation.TListRemoveMode.Slot)
+                variant == names.NAME_VAL -> Val(foundation.TListRemoveMode.Value)
                 else -> None
             }
         }
@@ -270,73 +352,266 @@ sema_call_collections_literal_remove_mode: fn(ast_names: NameTable, tables: ASTT
     }
 }
 
-sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+// `pq.remove(target, selector)`: routes the two-argument RemoveBy forms on
+// `PriorityQueue<T>` to `core.collections` helpers so `PriorityQueue` stays
+// pure generic Core code with zero IR lowering.
+call_collections_priority_queue_remove: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: shared3.TExpr, args: ^[foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.MethodSpecialCheck {
+    unhandled: shared3.MethodSpecialCheck{handled: false, value: None}
+    type_table: program.registration_graph.interner
+    unwrapped: shared3.expr_unwrap_tag(type_table, type_delta, receiver_value.ty)
+    element: if foundation.types_view(type_table, type_delta, unwrapped) == .Apply(name, type_args) {
+        if (name == "PriorityQueue" || name.ends_with(".PriorityQueue")) && type_args.len() == 1 {
+            type_args[0]
+        } else { return unhandled }
+    } else { return unhandled }
+    rejected: shared3.MethodSpecialCheck{handled: true, value: None}
+    identity: shared3.call_core_module_identity(environment, program, core_modules.CORE_COLLECTION_METHOD_MODULE) ?? return rejected
+    literal_mode: call_collections_literal_remove_mode(type_table.names, tables, check.tables_own, "remove", args)
+    member: if literal_mode == {
+        .Val(.Slot) -> "priority_queue_remove_slot"
+        .Val(.Value) -> "priority_queue_remove_val"
+        .Val(.Dynamic) | .None -> "priority_queue_remove_by"
+    }
+    type_args: if literal_mode == .Val(.Slot) || literal_mode == .Val(.Value) { [foundation.TypeID]{element} } else { [foundation.TypeID]{} }
+    target: shared3.call_core_source_target(^type_delta, environment, program, identity, member, type_args, span, true, ^check.diagnostics) ?? return rejected
+    second: args.pop() ?? return rejected
+    first: args.pop() ?? return rejected
+    ^call_args: [foundation.CallArg]{foundation.CallArg{convention: foundation.AccessConvention.Write, expr: receiver, span: overlay.ast_over_expr_span(tables, check.tables_own, receiver), flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}, first}
+    if literal_mode == None || literal_mode == .Val(.Dynamic) {
+        call_args.push(second)
+    }
+    check.scopes.ownership_call_depth += 1
+    value: shared3.call_core_check_source_owned(^type_delta, tables, target, "priority_queue.remove", type_args, call_args, span, expected, program, environment, ^check)
+    check.scopes.ownership_call_depth -= 1
+    shared3.MethodSpecialCheck{handled: true, value: value}
+}
+
+// Whether the Iter `value` reads a source that hands out each item once: a
+// generator's `Stream`, or an Iter a handle gives (a user Iterator's
+// canonical Iter, lines, a channel), under any adapters over it. An Iter
+// held in a name is not followed; the runtime refuses one that cannot replay.
+call_collections_one_shot_source: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: shared3.TExpr) -> Bool {
+    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, value.ty)) == .Apply(name, _) && name == "Stream" { return true }
+    if value.kind == .HandleMethod(cursor, op, args) && op == .IteratorIter(_) && args.len() == 1 && cursor.kind == .Call(_, _, inputs) {
+        return call_collections_one_shot_source(type_table, type_delta, inputs[0].value)
+    }
+    if value.kind == .HandleMethod(_, _, _) { return collections.sema_collection_is_iter(type_table, type_delta, value.ty) }
+    if value.kind == .BuiltinMethod(receiver, _, _) {
+        return collections.sema_collection_is_iter(type_table, type_delta, receiver.ty) && call_collections_one_shot_source(type_table, type_delta, receiver)
+    }
+    if value.kind == .ClosureMethod(receiver, _, _) {
+        return collections.sema_collection_is_iter(type_table, type_delta, receiver.ty) && call_collections_one_shot_source(type_table, type_delta, receiver)
+    }
+    false
+}
+
+// Whether a collection method with `law` reads its whole source before it
+// answers: `first`, `is_empty`, the search methods and `try_collect` can
+// stop early, and `each` is an effect loop, not a result.
+call_collections_full_drain: fn(law: collections.CollectionLaw, method: String) -> Bool {
+    if law == collections.CollectionLaw.Fold || law == collections.CollectionLaw.Group || law == collections.CollectionLaw.Reorder { return true }
+    if law == collections.CollectionLaw.Drain { return method != "try_collect" }
+    if law == collections.CollectionLaw.Lookup { return method == "min" || method == "max" || method == "last_index_of" }
+    if law == collections.CollectionLaw.Measure { return method == "len" }
+    false
+}
+
+// Whether the Iter `value` provably never ends: a `cycle()` with no count
+// over a non-empty list literal, under adapters that pull until their
+// source ends. `take` and `take_while` stop early, a fallible callback can
+// end the pull, and an Iter held in a name is not followed.
+call_collections_endless_source: fn(value: shared3.TExpr) -> Bool {
+    if value.kind == .HandleMethod(cursor, op, args) && op == .IteratorIter(_) && args.len() == 1 && args[0].kind == .IntLit(bounded, _) && cursor.kind == .Call(_, _, inputs) {
+        return bounded == 0 && call_collections_endless_source(inputs[0].value)
+    }
+    if value.kind == .BuiltinMethod(receiver, operation, args) {
+        if operation == .IterCycle { return args.len() == 0 && call_collections_nonempty_list_source(receiver) }
+        if operation == .Intersperse || operation == .IterDropLast || operation == .Dedup || operation == .Chunks || operation == .Windows {
+            return call_collections_endless_source(receiver)
+        }
+        return false
+    }
+    if value.kind == .ClosureMethod(receiver, operation, _) {
+        if operation == .Map || operation == .Filter || operation == .FilterMap || operation == .FlatMap || operation == .SkipWhile || operation == .DedupBy || operation == .ChunkWhile || operation == .IntersperseWith {
+            return call_collections_endless_source(receiver)
+        }
+    }
+    false
+}
+
+// Whether `value` is a list literal with at least one item, or its `lazy()`.
+call_collections_nonempty_list_source: fn(value: shared3.TExpr) -> Bool {
+    if value.kind == .List(values, _) { return values.len() > 0 }
+    if value.kind == .ListLit(values) { return values.len() > 0 }
+    if value.kind == .BuiltinMethod(receiver, operation, _) && operation == .ListLazy { return call_collections_nonempty_list_source(receiver) }
+    false
+}
+
+// The lazy and iterator-kernel builtins run on `Iter<T>`, so a List or
+// FixedList receiver (and `compare`'s other side) is wrapped as its `lazy()`
+// iterator (wrap_list_as_iter).
+call_collections_runs_on_iter: fn(operation: foundation.TBuiltinOp) -> Bool {
+    if operation == {
+        .StepBy | .Take | .Skip | .Indexed | .Dedup | .Chunks | .Windows | .Intersperse | .IterRepeat | .IterCycle | .IterDropLast | .IterIsSorted | .IterLastIndexOf | .IterCompare -> true
+        .AtomicMethod(_) | .LenString | .LenList | .IsEmpty | .Push | .ListTryNew | .ListTryWithCapacity | .TryPush | .TryReserve | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertList | .RemoveList(_, _) | .CountList | .Counts | .ExtendList | .ConcatList | .GetList | .First | .Last | .Contains | .IndexOf | .Reverse | .SwapList | .ListFill | .Sort | .SortDesc | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Unzip | .Clear | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .After | .Before | .TrimView | .AfterView | .BeforeView | .ToString | .IterToList | .IterCollect | .ListLazy | .IterNext | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListMinMax | .ListReplace | .Indexes | .OptionZip(_) | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeDelete | .DequeToList | .DequeJoin | .DequeReverse | .DequeSplit | .DequeFrom | .TryCollect | .ViewNew(_) | .SplitWrite | .GetDisjointWrite | .ListFillRepeat | .RangeRev | .FixedFilled -> false
+    }
+}
+
+// The type without user tags, then a List or FixedList element.
+call_collections_list_element: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
+    return if foundation.types_view(type_table, type_delta, ty) == {
+        .Tagged(marker, inner) -> if marker == {
+            .User(_) -> call_collections_list_element(type_table, type_delta, inner)
+            .Internal(_) -> foundation.type_none()
+        }
+        // copy: `element` is a payload of read parameter `ty`, which keeps the original; the Val carrier owns this one
+        .List(element) -> element
+        // copy: `element` is a payload of read parameter `ty`, which keeps the original; the Val carrier owns this one
+        .FixedList(element, _) -> element
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.type_none()
+    }
+}
+
+// A successful runtime proof gives each output slot a distinct Fresh projection
+// on the original owner.
+call_collections_record_disjoint_views: fn(ast_names: names.NameTable, tables: foundation.ASTTables, receiver: foundation.ExprNode, method: String, args: [foundation.CallArg], span: foundation.Span, check: ^shared3.BodyCheck) {
+    ^proof_spans: [foundation.Span]{}
+    ^slots: [[String]]{}
+    if method == "split_write" {
+        proof_spans.push(span.copy())
+        proof_spans.push(overlay.ast_over_expr_span(tables, check.tables_own, args[0].expr))
+        slots.push([String]{"left"})
+        slots.push([String]{"right"})
+    } else {
+        if foundation.ast_over_expr_kind(tables, check.tables_own, args[0].expr) == .ListLit {
+            list_lit_view: foundation.ast_over_expr_list_lit(tables, check.tables_own, args[0].expr)
+            items: list_lit_view.elements
+            loop item in items {
+                proof_spans.push(overlay.ast_over_expr_span(tables, check.tables_own, item))
+                slots.push([String]{"[]"})
+            }
+        } else {
+            proof_spans.push(span.copy())
+            slots.push([String]{"[]"})
+        }
+    }
+    bases: shared3.ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, receiver, check.scopes, check.state)
+    facts: [loop index in 0..<proof_spans.len() {
+        places: [loop base in bases {
+            ^place: shared3.ownership_place_snapshot(base)
+            place.projections.push("[fresh]")
+            place.typed_projections.push(shared3.OwnershipProjection.Fresh{span: proof_spans[index]})
+            place
+        }]
+        shared3.CallReturnViewFact{slot: slots[index].copy(), access: foundation.AccessConvention.Write, places: places, sources: [foundation.ViewSourcePath]{}, temporaries: [foundation.Span]{}}
+    }]
+    shared3.ownership_note_call_views(^check.state, span, facts)
+    check.context.call_return_views.push(shared3.CallReturnView{span: span, facts: facts})
+}
+
+// A mutating collection method reserves its receiver two-phase, except iterator
+// `next` and the list helpers lowered with an explicit eager `&mut receiver`
+// first argument.
+call_collections_receiver_two_phase: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], receiver_ty: foundation.TypeID, method: String) -> Bool {
+    if method == {
+        "next" -> return false
+        "remove" | "sort_by" | "sort_desc" | "sort_by_desc" | "update_first" | "retain" | "drain" | "extract_if" | "splice" | "edit_disjoint" -> return !shared3.call_collections_list_receiver(type_table, type_delta, receiver_ty)
+        else -> {}
+    }
+    true
+}
+
+shared3: module {
+call_try_builtin_collections: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: TExpr, method: String, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> MethodSpecialCheck {
     if args.len() == 0 && (method == "len" || method == "is_empty") {
-        unwrapped_fast: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_value.ty)
-        is_direct_collection: if types_view(program.registration_graph.interner, type_delta, unwrapped_fast) == {
-            .List(_) | .FixedList(_, _) | .Map(_, _, _) -> true
-            .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        unwrapped_fast: expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_value.ty)
+        is_direct_collection: if foundation.types_view(program.registration_graph.interner, type_delta, unwrapped_fast) == {
+            .List(_) | .FixedList(_, _) -> true
+            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
         if is_direct_collection {
             is_len: method == "len"
             callee_name: if is_len { "collection.len" } else { "collection.is_empty" }
             consumer_name: if is_len { "`.len()`" } else { "`.is_empty()`" }
-            ^empty_args: [CallArg]{}
-            ownership: sema_ownership_check_two_phase_method_call(^type_delta, tables, program, environment, ^check, callee_name, consumer_name, receiver, AccessConvention.Read, false, [SemaCallParam]{}, ^empty_args, span, ast_over_expr_span(tables, check.tables_own, receiver))
+            ^empty_args: [foundation.CallArg]{}
+            ownership: ownership_check_two_phase_method_call(^type_delta, tables, program, environment, ^check, callee_name, consumer_name, receiver, foundation.AccessConvention.Read, false, [CallParam]{}, ^empty_args, span, overlay.ast_over_expr_span(tables, check.tables_own, receiver))
             if !ownership.accepted || !ownership.complete {
-                return SemaMethodSpecialCheck{handled: true, value: None}
+                return MethodSpecialCheck{handled: true, value: None}
             }
-            result_type: if is_len { TYPE_ID_INT } else { TYPE_ID_BOOL }
-            builtin_op: if is_len { TBuiltinOp.LenList } else { TBuiltinOp.IsEmpty }
-            value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.BuiltinMethod{receiver: receiver_value.copy(), operation: builtin_op, args: [TExpr]{}}, span)
-            checked: sema_expression_call_expected(^type_delta, value, expected, program, environment, ^check)
-            return SemaMethodSpecialCheck{handled: true, value: checked}
+            result_type: if is_len { foundation.TYPE_ID_INT } else { foundation.TYPE_ID_BOOL }
+            builtin_op: if is_len { foundation.TBuiltinOp.LenList } else { foundation.TBuiltinOp.IsEmpty }
+            value: tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.BuiltinMethod{receiver: receiver_value.copy(), operation: builtin_op, args: [TExpr]{}}, span)
+            checked: expression_call_expected(^type_delta, value, expected, program, environment, ^check)
+            return MethodSpecialCheck{handled: true, value: checked}
         }
     }
     ^updated_args: args
-    if method == "zip" || method == "zip_short" || method == "zip_pad" || method == "para_map" || method == "para_filter" || method == "para_partition" || method == "para_fold" {
-        return SemaMethodSpecialCheck{handled: false, value: None}
+    if method == "zip" || method == "zip_short" || method == "zip_pad" {
+        return MethodSpecialCheck{handled: false, value: None}
+    }
+    if call_collections_core_receiver(program.registration_graph.interner, type_delta, receiver_value.ty) == .Val(core_receiver) {
+        if core_modules.core_collection_method_member(core_receiver, method) == .Val(member) {
+            return call_collections_core_method(^type_delta, tables, receiver, receiver_value, core_receiver, method, member, args, span, expected, program, environment, ^check)
+        }
+    }
+    if method == "remove" && updated_args.len() == 2 {
+        pq_remove: call_collections_priority_queue_remove(^type_delta, tables, receiver, receiver_value, ^updated_args, span, expected, program, environment, ^check)
+        if pq_remove.handled { return pq_remove }
     }
     // E0964: length-changing methods are forbidden on a fixed-size `[T#N]`.
-    if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_value.ty)) == .FixedList(_, _) && (method == "push" || method == "pop" || method == "insert" || method == "remove" || method == "clear") {
-        check.diagnostics.push(sema_error("E0964", span, "`{method}` changes a list's length, but this is a fixed-size {sema_type_show(program.registration_graph.interner, type_delta, receiver_value.ty)}", "the length of `[T#N]` is fixed at compile time and cannot change", "bind a growable list to a `^` name (e.g. `^r: [...]`) if you need to change its length"))
-        loop argument in updated_args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
-        return SemaMethodSpecialCheck{handled: true, value: None}
+    if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_value.ty)) == .FixedList(_, _) && (method == "push" || method == "pop" || method == "insert" || method == "remove" || method == "clear" || method == "retain" || method == "drain" || method == "extract_if" || method == "splice") {
+        check.diagnostics.push(error2("E0964", span, "`{method}` changes a list's length, but this is a fixed-size {type_show(program.registration_graph.interner, type_delta, receiver_value.ty)}", "the length of `[T#N]` is fixed at compile time and cannot change", "bind a growable list to a `^` name (e.g. `^r: [...]`) if you need to change its length"))
+        loop argument in updated_args { ^_: check_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check) }
+        return MethodSpecialCheck{handled: true, value: None}
     }
-    contract: sema_collection_method_contract(program.registration_graph.interner, type_delta, receiver_value.ty, method) ?? return SemaMethodSpecialCheck{handled: false, value: None}
-    if method != "len" && method != "is_empty" && method != "push" && sema_columnar_list_element(^type_delta, program, environment, check, receiver_value.ty) == .Val(element) {
-        check.diagnostics.push(sema_error("E1108", span, "`.{method}()` isn't supported on a columnar list `{sema_type_show(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_value.ty))}` yet", "`#Layout(columnar)` lists support the core surface in v1: indexing, field access, `len`, `is_empty`, `push`, and iteration", "drop `#Layout(columnar)` from `{element}` to use `.{method}()`, or rewrite the loop with indexing"))
-        loop argument in updated_args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
-        return SemaMethodSpecialCheck{handled: true, value: None}
+    contract: collections.sema_collection_method_contract(program.registration_graph.interner, type_delta, receiver_value.ty, method) ?? return MethodSpecialCheck{handled: false, value: None}
+    if method != "len" && method != "is_empty" && method != "push" && columnar_list_element(^type_delta, program, environment, check, receiver_value.ty) == .Val(element) {
+        check.diagnostics.push(error2("E1108", span, "`.{method}()` isn't supported on a columnar list `{type_show(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_value.ty))}` yet", "`#Layout(columnar)` lists support the core surface in v1: indexing, field access, `len`, `is_empty`, `push`, and iteration", "drop `#Layout(columnar)` from `{element}` to use `.{method}()`, or rewrite the loop with indexing"))
+        loop argument in updated_args { ^_: check_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check) }
+        return MethodSpecialCheck{handled: true, value: None}
     }
-    if contract.receiver_access == AccessConvention.Write && sema_expr_place_root_ident(program.registration_graph.interner.names, tables, check.tables_own, receiver) == .Val(root) && check.context.iter_borrowed.contains(root) {
-        check.diagnostics.push(sema_collection_changed_in_loop(root, "`{root}.{method}()`", ast_over_expr_span(tables, check.tables_own, receiver)))
+    if contract.receiver_access == foundation.AccessConvention.Write && expr_place_root_ident(program.registration_graph.interner.names, tables, check.tables_own, receiver) == .Val(root) && check.context.iter_borrowed.contains(root) {
+        check.diagnostics.push(collection_changed_in_loop(root, "`{root}.{method}()`", overlay.ast_over_expr_span(tables, check.tables_own, receiver)))
     }
-    labels_valid: sema_value_method_check_labels(program.registration_graph.interner.names, method, updated_args, ^check.diagnostics)
+    labels_valid: value_method_check_labels(program.registration_graph.interner.names, method, updated_args, ^check.diagnostics)
     if updated_args.len() < contract.minimum_arity || updated_args.len() > contract.maximum_arity {
-        loop argument in updated_args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
-        check.diagnostics.push(sema_call_builtin_method_arity(program.registration_graph.interner, ^type_delta, receiver_value.ty, method, updated_args.len(), span) ?? sema_call_collections_arity_error(method, contract, updated_args.len(), span))
-        ^_: sema_ownership_check_method_receiver(^type_delta, tables, program, environment, ^check, receiver, contract.receiver_access, method, span)
-        return SemaMethodSpecialCheck{handled: true, value: None}
+        loop argument in updated_args { ^_: check_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check) }
+        check.diagnostics.push(call_builtin_method_arity(program.registration_graph.interner, ^type_delta, receiver_value.ty, method, updated_args.len(), span) ?? call_collections_arity_error(method, contract, updated_args.len(), span))
+        ^_: ownership_check_method_receiver(^type_delta, tables, program, environment, ^check, receiver, contract.receiver_access, method, span)
+        return MethodSpecialCheck{handled: true, value: None}
+    }
+    // `cycle()` with no count runs its source again on every pass, which a
+    // source that hands out each item once cannot do; `cycle(n)` keeps the
+    // first pass's items instead, so it takes any source.
+    if contract.row.op == .Builtin(row_operation) && row_operation == .IterCycle && updated_args.len() == 0 && call_collections_one_shot_source(program.registration_graph.interner, type_delta, receiver_value) {
+        check.diagnostics.push(error2("E0456", span, "`.cycle()` with no count reads its source again on each pass, but this source hands out its items only once", "a generator's `Stream`, a user `Iterator`, lines and a channel give each item once, so a second pass would find nothing to read", "collect the items first (`.to_list()`) and cycle the List, or pass a count: `cycle(n)` keeps the first pass's items and gives `n` of them"))
+        return MethodSpecialCheck{handled: true, value: None}
+    }
+    // A result that needs every item of a source that provably never ends
+    // can never be produced; `take(n)` bounds it, and `each` (an effect
+    // loop) is not a result.
+    if call_collections_full_drain(contract.row.law, method) && call_collections_endless_source(receiver_value) {
+        check.diagnostics.push(error2("E0457", span, "`.{method}()` needs every item of its source, but this source never ends", "`cycle()` over a non-empty list repeats it forever: the call keeps pulling and holding items, waiting for an end that never comes, and only cancelling its task stops it", "bound the source before `.{method}()`: `.take(n)` keeps the first `n` items, `.take_while(f)` stops at a condition, and `cycle(n)` repeats a fixed number of times"))
+        return MethodSpecialCheck{handled: true, value: None}
     }
     copies_receiver: if contract.row.op == {
         .Copy -> true
-        .Builtin(_) | .Closure(_) | .SetClosure(_) | .SetMinimum | .IterToSet | .SetBits | .ListShuffle | .SeqMap | .SeqFilter | .SeqEach | .SeqFold | .SetMap | .SetFilter | .SetEach | .SortBy | .SortByDesc | .Sum | .Product | .Min | .Max | .Average | .Indexed | .Unzip | .Split | .SplitWrite | .Partition | .ListRemove | .PriorityQueueRemove | .MapMerge | .MapTopN | .MapToList | .ListMinMax | .ListMinMaxBy -> false
+        .Builtin(_) | .Closure(_) | .ListToSet | .IterToSet | .SeqMap | .SeqFilter | .SeqEach | .SeqFold | .SortBy | .SortByDesc | .Retain | .Drain | .ExtractIf | .Splice | .Sum | .Product | .Min | .Max | .Average | .Indexed | .Unzip | .Split | .SplitWrite | .Partition | .ListRemove | .PriorityQueueRemove | .ListMinMax | .ListMinMaxBy -> false
     }
     if copies_receiver {
-        if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
-            return SemaMethodSpecialCheck{handled: true, value: None}
+        if !ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, foundation.AccessConvention.Read, span) {
+            return MethodSpecialCheck{handled: true, value: None}
         }
-        copied: sema_expr_check_copy_typed(^type_delta, receiver_value, span, expected, environment, program, ^check.context, ^check.diagnostics, false)
-        return SemaMethodSpecialCheck{handled: true, value: copied}
+        copied: expr_check_copy_typed(^type_delta, receiver_value, span, expected, environment, program, ^check.context, ^check.diagnostics, false)
+        return MethodSpecialCheck{handled: true, value: copied}
     }
 
-    is_map: sema_collection_is_map(program.registration_graph.interner, type_delta, receiver_value.ty)
+    is_map: collections.sema_collection_is_map(program.registration_graph.interner, type_delta, receiver_value.ty)
     ^comparator: false
     if contract.accepts_comparator && updated_args.len() == 1 {
-        comparator = if ast_over_expr_kind(tables, check.tables_own, updated_args[0].expr) == {
+        comparator = if foundation.ast_over_expr_kind(tables, check.tables_own, updated_args[0].expr) == {
             .Lambda -> {
-                lambda_view: ast_over_expr_lambda(tables, check.tables_own, updated_args[0].expr)
+                lambda_view: foundation.ast_over_expr_lambda(tables, check.tables_own, updated_args[0].expr)
                 lambda: lambda_view.lambda
                 lambda.params.len() == 2
             }
@@ -345,49 +620,65 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
     }
     ^typed: [TExpr]{}
     ^args_ok: true
-    literal_remove_mode: sema_call_collections_literal_remove_mode(program.registration_graph.interner.names, tables, check.tables_own, method, updated_args)
-    ^required_types: [TypeID]{}
-    ^seed: type_none()
-    ^callback_return: type_none()
+    literal_remove_mode: call_collections_literal_remove_mode(program.registration_graph.interner.names, tables, check.tables_own, method, updated_args)
+    ^required_types: [foundation.TypeID]{}
+    ^seed: foundation.type_none()
+    ^callback_return: foundation.type_none()
     ^callback_mutable: false
     loop index in 0..<updated_args.len() {
         callback: contract.callback_indices.contains(index)
         seed_argument: contract.seed_indices.contains(index)
         ^required: if {
-            seed_argument -> TYPE_ID_UNIT
+            seed_argument -> foundation.TYPE_ID_UNIT
             else -> {
-                arg_ty_351: sema_collection_method_argument_type(program.registration_graph.interner, ^type_delta, contract, index, seed, comparator)
-                if type_is_none(arg_ty_351) {
-                    check.diagnostics.push(sema_error("E0112", updated_args[index].span, "the Source collection contract for `{method}` is incomplete", "a checked collection method needs one argument type for each written argument", "complete the canonical collection method contract"))
-                    return SemaMethodSpecialCheck{handled: true, value: None}
+                arg_ty_351: collections.sema_collection_method_argument_type(program.registration_graph.interner, ^type_delta, contract, index, seed, comparator)
+                if foundation.type_is_none(arg_ty_351) {
+                    check.diagnostics.push(error2("E0112", updated_args[index].span, "the Source collection contract for `{method}` is incomplete", "a checked collection method needs one argument type for each written argument", "complete the canonical collection method contract"))
+                    return MethodSpecialCheck{handled: true, value: None}
                 }
                 arg_ty_351
             }
         }
-        if index == 0 && literal_remove_mode == (Val(TListRemoveMode.Slot)) { required = TYPE_ID_INT }
+        if index == 0 && literal_remove_mode == (Val(foundation.TListRemoveMode.Slot)) { required = foundation.TYPE_ID_INT }
         // `place.move()` that a storing method receives is the call's take of
         // that place, as a take parameter's is (Calls/Checking.jet).
-        if (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate) && contract.row.name != "remove" && sema_expr_argument_move_place(program.registration_graph.interner.names, tables, check.tables_own, updated_args[index], check.scopes) == .Val(taken) {
-            updated_args[index].flags.written_move_span = Val(ast_over_expr_written_span(tables, check.tables_own, updated_args[index].expr) ?? ast_over_expr_source_span(tables, check.tables_own, updated_args[index].expr))
+        if (contract.row.law == collections.CollectionLaw.Mutate || contract.row.law == collections.CollectionLaw.TryMutate || (contract.row.op == collections.CollectionOp.Splice && collections.collection_row_takes_argument(contract.row, index))) && contract.row.name != "remove" && expr_argument_move_place(program.registration_graph.interner.names, tables, check.tables_own, updated_args[index], check.scopes) == .Val(taken) {
+            updated_args[index].flags.written_move_span = Val(overlay.ast_over_expr_written_span(tables, check.tables_own, updated_args[index].expr) ?? overlay.ast_over_expr_source_span(tables, check.tables_own, updated_args[index].expr))
             updated_args[index].expr = taken
-            updated_args[index].convention = AccessConvention.Move
+            updated_args[index].convention = foundation.AccessConvention.Move
         }
         // A callback whose method gives nothing back (`each`) takes no record
         // from a lambda body that ends in one.
-        if callback && contract.row.result == CollectionResult.Unit && ast_over_expr_kind(tables, check.tables_own, updated_args[index].expr) == .Lambda {
-            ^lambda: ast_over_expr_lambda(tables, check.tables_own, updated_args[index].expr).lambda
-            lambda_id: ast_over_expr_lambda(tables, check.tables_own, updated_args[index].expr).id
-            sema_expression_lambda_drop_record_tail(tables, ^lambda, ^check)
-            updated_args[index].expr = ast_add_expr_lambda(^check.tables_own, lambda, lambda_id)
+        if callback && contract.row.result == collections.CollectionResult.Unit && foundation.ast_over_expr_kind(tables, check.tables_own, updated_args[index].expr) == .Lambda {
+            ^lambda: foundation.ast_over_expr_lambda(tables, check.tables_own, updated_args[index].expr).lambda
+            lambda_id: foundation.ast_over_expr_lambda(tables, check.tables_own, updated_args[index].expr).id
+            expression_lambda_drop_record_tail(tables, ^lambda, ^check)
+            updated_args[index].expr = views.ast_add_expr_lambda(^check.tables_own, lambda, lambda_id)
         }
+        // A callback that takes each item (`fn(item: ^^T)`) moves it out of
+        // what the method hands over. An Iter's `map` and `each` hand over
+        // owned items, as `next()` does, so the slot takes them; a List, Set,
+        // Map or view keeps its items after the call, so a `^^` item there
+        // would move out of storage the receiver still owns (E0201).
+        if callback && call_collections_taken_item(tables, check.tables_own, updated_args[index].expr) == .Val(take_span) {
+            owned_items: (contract.kind == .Iter(_) && (contract.row.op == collections.CollectionOp.SeqMap || contract.row.op == collections.CollectionOp.SeqEach)) || ((contract.row.op == collections.CollectionOp.Drain || contract.row.op == collections.CollectionOp.ExtractIf) && index == 1) || (contract.row.op == collections.CollectionOp.Splice && index == 2)
+            if !owned_items {
+                check.diagnostics.push(error2("E0201", take_span, "`.{method}()` lends each item, so this callback can't take it with `^^`", "the receiver keeps its items after the call, and a `^^` parameter would move one out of storage the receiver still owns", "read the item instead (drop the `^^`), or call `.{method}()` on an iterator that owns its items, which hands each one over"))
+                required_types.push(required)
+                args_ok = false
+                skip
+            }
+            required = call_collections_taking_slot(program.registration_graph.interner, ^type_delta, required)
+        }
+        failure_open_slot: callback && (contract.row.result == collections.CollectionResult.Filtered || contract.row.result == collections.CollectionResult.ListFiltered || contract.row.op == collections.CollectionOp.Retain || contract.row.op == collections.CollectionOp.Drain || contract.row.op == collections.CollectionOp.ExtractIf || contract.row.op == collections.CollectionOp.Splice)
         checked_arg: if {
-            seed_argument -> sema_check_expression(^type_delta, tables, updated_args[index].expr, type_none(), program, environment, ^check)
+            seed_argument -> check_expression(^type_delta, tables, updated_args[index].expr, foundation.type_none(), program, environment, ^check)
             else -> {
                 // `filter` projects a fallible predicate's failure onto its
                 // `[T] E!` result (sema_collection_filtered).
-                check.context.callback_failure_open = callback && (contract.row.result == CollectionResult.Filtered || contract.row.result == CollectionResult.ListFiltered)
-                borrows_string_view: !callback && !collection_row_takes_argument(contract.row, index) && sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, required) == TYPE_ID_STRING
-                sema_call_collections_check_argument(^type_delta, tables, updated_args[index], method, index, required, callback, method == "edit_disjoint" && index == 1, borrows_string_view, program, environment, ^check)
+                check.context.callback_failure_open = failure_open_slot
+                borrows_string_view: !callback && !collections.collection_row_takes_argument(contract.row, index) && expr_unwrap_tag(program.registration_graph.interner, type_delta, required) == foundation.TYPE_ID_STRING
+                call_collections_check_argument(^type_delta, tables, updated_args[index], method, index, required, callback, method == "edit_disjoint" && index == 1, borrows_string_view, program, environment, ^check)
             }
         }
         value: checked_arg ?? {
@@ -395,44 +686,77 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
             args_ok = false
             skip
         }
-        if seed_argument {
-            required = value.ty
-            seed = value.ty
+        // A slot whose callback result is open takes a function value
+        // unchecked (sema_call_collections_check_argument); its parameters are
+        // checked below, once a comparator has fixed the slot's shape.
+        ^open_callback: failure_open_slot
+        if callback && foundation.types_view(program.registration_graph.interner, type_delta, required) == .Fn(_, slot_ret, _, _, _, _) && foundation.type_is_none(slot_ret) {
+            open_callback = true
         }
+        if seed_argument {
+            required = value.ty.copy()
+            seed = value.ty.copy()
+        }
+        ^current_callback_return: foundation.type_none()
         if callback {
-            callback_return = sema_call_collections_callback_return(program.registration_graph.interner, type_delta, value)
+            current_callback_return = call_collections_callback_return(program.registration_graph.interner, type_delta, value)
+            if foundation.type_is_none(callback_return) {
+                callback_return = current_callback_return
+            } else {
+                prev_err: if foundation.types_view(program.registration_graph.interner, type_delta, callback_return) == .Result(_, err) { err } else { foundation.type_none() }
+                cur_err: if foundation.types_view(program.registration_graph.interner, type_delta, current_callback_return) == .Result(_, err) { err } else { foundation.type_none() }
+                if {
+                    !foundation.type_is_none(prev_err) && !foundation.type_is_none(cur_err) -> {
+                        same_err: prev_err == cur_err || ((call_type_assignable(^type_delta, prev_err, cur_err, program, environment, check) ?? false) && (call_type_assignable(^type_delta, cur_err, prev_err, program, environment, check) ?? false))
+                        if !same_err {
+                            check.diagnostics.push(error2("E0108", updated_args[index].span, "`.{method}()` callbacks have different error types: `{type_show(program.registration_graph.interner, type_delta, prev_err)}` and `{type_show(program.registration_graph.interner, type_delta, cur_err)}`", "both callbacks of `.{method}()` must share one error type", "return the same error type from both callbacks"))
+                            required_types.push(required)
+                            args_ok = false
+                            skip
+                        }
+                        callback_return = current_callback_return
+                    }
+                    !foundation.type_is_none(prev_err) -> callback_return = foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Result{ok: current_callback_return, err: prev_err})
+                    else -> callback_return = current_callback_return
+                }
+            }
             // Like a direct `f(item)`: the unresolved edge also reaches the
             // owner from inside a callback.
-            if index == 0 && sema_call_collections_callback_takes_default_route(program.registration_graph.interner, type_delta, receiver_value.ty, method, value) {
+            if index == 0 && call_collections_callback_takes_default_route(program.registration_graph.interner, type_delta, receiver_value.ty, method, value) {
                 check.context.failure_direct_source = true
                 check.context.task_body_propagates = true
                 check.context.failure_edges.push("")
             }
-            callback_mutable = if value.kind == .Lambda(lambda) { lambda.capture_facts.needs_fn_mut } else { callback_mutable }
+            callback_mutable = if value.kind == .Lambda(lambda) { callback_mutable || lambda.capture_facts.needs_fn_mut } else { callback_mutable }
         }
         // A named binary function given to `sort_by` is its
         // comparator, like a two-parameter lambda.
-        if callback && index == 0 && contract.accepts_comparator && !comparator && types_view(program.registration_graph.interner, type_delta, value.ty) == .Fn(callback_params, _, _, _, _, _) && callback_params.len() == 2 {
+        if callback && index == 0 && contract.accepts_comparator && !comparator && foundation.types_view(program.registration_graph.interner, type_delta, value.ty) == .Fn(callback_params, _, _, _, _, _) && callback_params.len() == 2 {
             comparator = true
-            required = type_or(sema_collection_method_argument_type(program.registration_graph.interner, ^type_delta, contract, index, seed, true), required)
+            required = foundation.type_or(collections.sema_collection_method_argument_type(program.registration_graph.interner, ^type_delta, contract, index, seed, true), required)
         }
-        // A slot the row stores owns what it receives (#6611,
-        // collection_row_takes_argument), so an unmarked name there is the
-        // call's take exactly as at a `^^` parameter (Calls/Checking.jet): a
-        // plain owned local moves at its last use, any other name moves out
-        // of its owner here. A call never copies on its own:
-        // a read parameter has no storage to give up (E0201). A slot that only
-        // compares (`contains`, `remove`, `discard`, ...) never takes, so a
-        // later read of the owner still finds its value.
-        takes_argument: collection_row_takes_argument(contract.row, index)
-        unmarked_take: takes_argument && updated_args[index].convention == AccessConvention.Read
+        if open_callback && call_collections_callback_value_mismatch(^type_delta, method, required, value, current_callback_return, failure_open_slot, updated_args[index].span, program, environment, check) == .Val(mismatch) {
+            check.diagnostics.push(mismatch)
+            required_types.push(required)
+            args_ok = false
+            skip
+        }
+        // A slot the row stores owns what it receives (collection_row_takes_argument),
+        // so an unmarked name there is the call's take exactly as at a `^^`
+        // parameter (Calls/Checking.jet): a plain owned local moves at its last
+        // use, any other name moves out of its owner here. A call never copies
+        // on its own: a read parameter has no storage to give up (E0201). A slot
+        // that only compares (`contains`, `remove`, `discard`, ...) never takes,
+        // so a later read of the owner still finds its value.
+        takes_argument: collections.collection_row_takes_argument(contract.row, index)
+        unmarked_take: takes_argument && updated_args[index].convention == foundation.AccessConvention.Read
         ^noted_take: false
-        value_is_copy: sema_copy_is_copy(^type_delta, value.ty, environment, program, check.context.generic_params)
-        required_is_copy: sema_copy_is_copy(^type_delta, required, environment, program, check.context.generic_params)
-        if takes_argument && updated_args[index].convention == AccessConvention.Read && ast_over_expr_kind(tables, check.tables_own, updated_args[index].expr) == .Ident && !value_is_copy && !required_is_copy && !sema_ownership_argument_is_function_item(program.registration_graph.interner.names, tables, check.tables_own, updated_args[index], check.scopes) {
-            if sema_ownership_note_implicit_take(^type_delta, tables, check.tables_own, ^check.state, updated_args[index].expr, value.ty, required, environment, program, check.context.generic_params, check.scopes) != None {
+        value_is_copy: is_copy2(^type_delta, value.ty, environment, program, check.context.generic_params)
+        required_is_copy: is_copy2(^type_delta, required, environment, program, check.context.generic_params)
+        if takes_argument && updated_args[index].convention == foundation.AccessConvention.Read && foundation.ast_over_expr_kind(tables, check.tables_own, updated_args[index].expr) == .Ident && !value_is_copy && !required_is_copy && !ownership_argument_is_function_item(program.registration_graph.interner.names, tables, check.tables_own, updated_args[index], check.scopes) {
+            if ownership_note_implicit_take(^type_delta, tables, check.tables_own, ^check.state, updated_args[index].expr, value.ty, required, environment, program, check.context.generic_params, check.scopes) != None {
                 noted_take = true
-            } else { updated_args[index].convention = AccessConvention.Move }
+            } else { updated_args[index].convention = foundation.AccessConvention.Move }
         }
         required_types.push(required)
         // A taken argument keeps the exact-place move an ordinary consuming
@@ -440,86 +764,96 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
         // of materializing a copy. A bare name of a read parameter is reported
         // at the name by the ownership walk below, which names the consumer;
         // a field place reports at the mark.
-        stores_argument: (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate) && contract.row.stores
-        consuming_mark: stores_argument && (updated_args[index].convention == AccessConvention.Move || noted_take) && !value_is_copy
-        ^taken_place: consuming_mark && sema_call_marked_move_place(program.registration_graph.interner, ^type_delta, tables, check.tables_own, updated_args[index].expr, value)
-        walk_reports: takes_argument && ast_over_expr_kind(tables, check.tables_own, updated_args[index].expr) == .Ident
+        stores_argument: (contract.row.law == collections.CollectionLaw.Mutate || contract.row.law == collections.CollectionLaw.TryMutate || contract.row.op == collections.CollectionOp.Splice) && contract.row.stores
+        consuming_mark: stores_argument && (updated_args[index].convention == foundation.AccessConvention.Move || noted_take) && !value_is_copy
+        ^taken_place: consuming_mark && call_marked_move_place(^type_delta, tables, check.tables_own, updated_args[index].expr, value, program, environment)
+        walk_reports: takes_argument && foundation.ast_over_expr_kind(tables, check.tables_own, updated_args[index].expr) == .Ident
         // A resource has one cleanup owner, so a take that would copy it out
         // of a place read in place (E0211) or out of a borrowed parameter
         // (E0201 naming `^^`) is refused for that, never with a `.copy()` fix.
-        if unmarked_take && (!sema_copy_site_refuse_resource_copy(^type_delta, value, program, environment, ^check) || !sema_copy_site_refuse_borrowed_copy(^type_delta, tables, updated_args[index].expr, "`.{method}()`", program, environment, ^check)) {
-            return SemaMethodSpecialCheck{handled: true, value: None}
+        if unmarked_take && (!copy_site_refuse_resource_copy(^type_delta, value, program, environment, ^check) || !copy_site_refuse_borrowed_copy(^type_delta, tables, updated_args[index].expr, "`.{method}()`", program, environment, ^check)) {
+            return MethodSpecialCheck{handled: true, value: None}
         }
-        if taken_place && ((!walk_reports && sema_ownership_reject_read_param_move(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, updated_args[index].expr)) || sema_ownership_reject_place_alias_move(program.registration_graph.interner.names, tables, ^check, updated_args[index].expr, "`.{method}()`") || sema_copy_site_refuse_lent_resource_move(^type_delta, tables, program, environment, ^check, updated_args[index].expr, value)) {
-            return SemaMethodSpecialCheck{handled: true, value: None}
+        if taken_place && ((!walk_reports && ownership_reject_read_param_move(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, updated_args[index].expr)) || ownership_reject_place_alias_move(program.registration_graph.interner.names, tables, ^check, updated_args[index].expr, "`.{method}()`") || copy_site_refuse_lent_resource_move(^type_delta, tables, program, environment, ^check, updated_args[index].expr, value)) {
+            return MethodSpecialCheck{handled: true, value: None}
         }
-        if taken_place && sema_ownership_binding_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, updated_args[index].expr, check.scopes) == .Val(root) {
-            taken_place = !sema_ownership_binding_is_borrowed_param(root)
+        if taken_place && ownership_binding_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, updated_args[index].expr, check.scopes) == .Val(root) {
+            taken_place = !ownership_binding_is_borrowed_param(root)
         }
-        stored: sema_call_marked_move_value(^type_delta, tables, program, environment, ^check, taken_place, updated_args[index].expr, value) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        stored: call_marked_move_value(^type_delta, tables, program, environment, ^check, taken_place, updated_args[index].expr, value) ?? return MethodSpecialCheck{handled: true, value: None}
         typed.push(stored)
     }
 
     if !args_ok {
-        own_params_450: sema_call_collections_ownership_params(contract, required_types)
-        ^_: if sema_call_collections_receiver_two_phase(program.registration_graph.interner, type_delta, receiver_value.ty, method) { sema_ownership_check_two_phase_method_call(^type_delta, tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, false, own_params_450, ^updated_args, span, ast_over_expr_span(tables, check.tables_own, receiver)) } else { sema_ownership_check_method_call_as(^type_delta, tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, true, false, true, own_params_450, ^updated_args, span, ast_over_expr_span(tables, check.tables_own, receiver)) }
-        return SemaMethodSpecialCheck{handled: true, value: None}
+        own_params_450: call_collections_ownership_params(contract, required_types)
+        ^_: if call_collections_receiver_two_phase(program.registration_graph.interner, type_delta, receiver_value.ty, method) { ownership_check_two_phase_method_call(^type_delta, tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, false, own_params_450, ^updated_args, span, overlay.ast_over_expr_span(tables, check.tables_own, receiver)) } else { ownership_check_method_call_as(^type_delta, tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, true, false, true, own_params_450, ^updated_args, span, overlay.ast_over_expr_span(tables, check.tables_own, receiver)) }
+        return MethodSpecialCheck{handled: true, value: None}
     }
-    if !labels_valid { return SemaMethodSpecialCheck{handled: true, value: None} }
-    if contract.seed_indices.len() > 0 && !type_is_none(seed) && !type_is_none(callback_return) {
-        compatible: sema_call_type_assignable(^type_delta, seed, callback_return, program, environment, check) ?? false
+    if !labels_valid { return MethodSpecialCheck{handled: true, value: None} }
+    if contract.seed_indices.len() > 0 && !foundation.type_is_none(seed) && !foundation.type_is_none(callback_return) {
+        compatible: call_type_assignable(^type_delta, seed, callback_return, program, environment, check) ?? false
         if !compatible {
-            check.diagnostics.push(sema_type_mismatch(^type_delta, seed, callback_return, span, program))
-            return SemaMethodSpecialCheck{handled: true, value: None}
+            check.diagnostics.push(type_mismatch(^type_delta, seed, callback_return, span, program))
+            return MethodSpecialCheck{handled: true, value: None}
         }
     }
-    if !type_is_none(callback_return) && !(is_map && method == "flat_map") && sema_call_collections_reject_callback_shape(program.registration_graph.interner, type_delta, method, callback_return, span, ^check.diagnostics) {
-        return SemaMethodSpecialCheck{handled: true, value: None}
+    if !foundation.type_is_none(callback_return) && !(is_map && method == "flat_map") && call_collections_reject_callback_shape(program.registration_graph.interner, type_delta, method, callback_return, span, ^check.diagnostics) {
+        return MethodSpecialCheck{handled: true, value: None}
     }
-    listed_type: sema_collection_method_result_type(program.registration_graph.interner, ^type_delta, contract, callback_return, seed)
-    if type_is_none(listed_type) {
-        check.diagnostics.push(sema_error("E0108", span, "the callback result is not valid for `.{method}`", "the collection result type must follow the callback's checked return type", "return the item shape required by this collection adapter"))
-        return SemaMethodSpecialCheck{handled: true, value: None}
+    // `flatten()` of an Iter whose items implement Iterator: each item, as
+    // the Iter reaches it, is pulled through its own `next`
+    // (BodyHandleOp.IteratorFlatten). Items that are Iters already flatten
+    // through the row's own result.
+    child: collections.sema_collection_receiver_element(program.registration_graph.interner, type_delta, receiver_value.ty)
+    child_facts: if contract.row.result == collections.CollectionResult.Flattened && collections.sema_collection_is_iter(program.registration_graph.interner, type_delta, receiver_value.ty) && foundation.type_is_none(collections.sema_collection_iter_element(program.registration_graph.interner, type_delta, child)) { iterator_facts(^type_delta, program, environment, child) } else { None }
+    if child_facts == .Val(own) && own.error != foundation.TYPE_ID_NEVER {
+        check.diagnostics.push(error2("E0311", span, "`.flatten()` needs items whose Iterator `next` cannot fail, but `{type_show(program.registration_graph.interner, type_delta, child)}` fails with `{type_show(program.registration_graph.interner, type_delta, own.error)}`", "an Iter adapter pulls one item at a time and has no rail for a pull that fails", "loop over each item with `loop value in item`, which passes each failure up"))
+        return MethodSpecialCheck{handled: true, value: None}
     }
-    line: if contract.row.op == CollectionOp.ListRemove || contract.row.op == CollectionOp.PriorityQueueRemove { sema_source_line_at(environment.source_segments, span) ?? 0 } else { 0 }
-    operation: sema_collection_method_operation(program.registration_graph.interner, type_delta, contract, updated_args.len(), literal_remove_mode, line, callback_return, callback_mutable, comparator)
-    result_type: type_or(sema_call_collections_fixed_join(program.registration_graph.interner, ^type_delta, operation, receiver_value.ty, typed), listed_type)
+    listed_type: if child_facts == .Val(own) { collections.sema_collection_output_iter(program.registration_graph.interner, ^type_delta, contract, own.item) } else { collections.sema_collection_method_result_type(program.registration_graph.interner, ^type_delta, contract, callback_return, seed) }
+    if foundation.type_is_none(listed_type) {
+        check.diagnostics.push(error2("E0108", span, "the callback result is not valid for `.{method}`", "the collection result type must follow the callback's checked return type", "return the item shape required by this collection adapter"))
+        return MethodSpecialCheck{handled: true, value: None}
+    }
+    line: if contract.row.op == collections.CollectionOp.ListRemove || contract.row.op == collections.CollectionOp.PriorityQueueRemove { shared_source_line_at(environment.source_segments, span) ?? 0 } else { 0 }
+    operation: collections.sema_collection_method_operation(program.registration_graph.interner, type_delta, contract, updated_args.len(), literal_remove_mode, line, callback_return, callback_mutable, comparator)
+    result_type: foundation.type_or(call_collections_fixed_join(program.registration_graph.interner, ^type_delta, operation, receiver_value.ty, typed), listed_type)
     // A slot the row stores keeps its value in the receiver, so a view it
     // receives must not outlive the receiver's root local, as for
     // `receiver[i] = value` (sema_stmt_refuse_call_stored_views). The views
     // are read before the ownership walk takes the stored values.
-    if contract.receiver_access == AccessConvention.Write && (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate) && contract.row.stores && sema_stmt_type_may_hold_view(^type_delta, program, environment.module_identity, receiver_value.ty) {
-        ^stored_values: [ExprNode]{}
-        ^stored_types: [TypeID]{}
+    if contract.receiver_access == foundation.AccessConvention.Write && (contract.row.law == collections.CollectionLaw.Mutate || contract.row.law == collections.CollectionLaw.TryMutate || contract.row.op == collections.CollectionOp.Splice) && contract.row.stores && stmt_type_may_hold_view(^type_delta, program, environment.module_identity, receiver_value.ty) {
+        ^stored_values: [foundation.ExprNode]{}
+        ^stored_types: [foundation.TypeID]{}
         ^stored_elements: [Bool]{}
         loop index in 0..<updated_args.len() {
-            if index < required_types.len() && collection_row_takes_argument(contract.row, index) && sema_stmt_type_may_hold_view(^type_delta, program, environment.module_identity, required_types[index]) {
+            if index < required_types.len() && collections.collection_row_takes_argument(contract.row, index) && stmt_type_may_hold_view(^type_delta, program, environment.module_identity, required_types[index]) {
                 stored_values.push(updated_args[index].expr)
                 stored_types.push(required_types[index])
-                stored_elements.push(collection_row_stores_element(contract.row, index))
+                stored_elements.push(collections.collection_row_stores_element(contract.row, index))
             }
         }
-        if sema_stmt_refuse_call_stored_views(type_delta, tables, program, ^check, receiver, stored_values, stored_types, stored_elements) {
-            return SemaMethodSpecialCheck{handled: true, value: None}
+        if stmt_refuse_call_stored_views(type_delta, tables, program, ^check, receiver, stored_values, stored_types, stored_elements) {
+            return MethodSpecialCheck{handled: true, value: None}
         }
     }
     // A String slice the row stores must not outlive the local it borrows,
     // as for `receiver[i] = value`.
-    if contract.receiver_access == AccessConvention.Write && (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate) && contract.row.stores {
-        carriers: sema_ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, check.tables_own, receiver, check.scopes, check.state)
+    if contract.receiver_access == foundation.AccessConvention.Write && (contract.row.law == collections.CollectionLaw.Mutate || contract.row.law == collections.CollectionLaw.TryMutate || contract.row.op == collections.CollectionOp.Splice) && contract.row.stores {
+        carriers: ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, check.tables_own, receiver, check.scopes, check.state)
         if carriers.len() > 0 {
             loop index in 0..<updated_args.len() {
-                if !collection_row_takes_argument(contract.row, index) { skip }
-                if sema_string_view_report_store_escape(program.registration_graph.interner.names, tables, updated_args[index].expr, carriers[0].root, carriers[0].root_id, ^check) {
-                    return SemaMethodSpecialCheck{handled: true, value: None}
+                if !collections.collection_row_takes_argument(contract.row, index) { skip }
+                if string_view_report_store_escape(program.registration_graph.interner.names, tables, updated_args[index].expr, carriers[0].root, carriers[0].root_id, ^check) {
+                    return MethodSpecialCheck{handled: true, value: None}
                 }
             }
         }
     }
-    own_params_479: sema_call_collections_ownership_params(contract, required_types)
-    ownership: if sema_call_collections_receiver_two_phase(program.registration_graph.interner, type_delta, receiver_value.ty, method) { sema_ownership_check_two_phase_method_call(^type_delta, tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, false, own_params_479, ^updated_args, span, ast_over_expr_span(tables, check.tables_own, receiver)) } else { sema_ownership_check_method_call_as(^type_delta, tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, true, false, true, own_params_479, ^updated_args, span, ast_over_expr_span(tables, check.tables_own, receiver)) }
+    own_params_479: call_collections_ownership_params(contract, required_types)
+    ownership: if call_collections_receiver_two_phase(program.registration_graph.interner, type_delta, receiver_value.ty, method) { ownership_check_two_phase_method_call(^type_delta, tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, false, own_params_479, ^updated_args, span, overlay.ast_over_expr_span(tables, check.tables_own, receiver)) } else { ownership_check_method_call_as(^type_delta, tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, true, false, true, own_params_479, ^updated_args, span, overlay.ast_over_expr_span(tables, check.tables_own, receiver)) }
     if !ownership.accepted || !ownership.complete {
-        return SemaMethodSpecialCheck{handled: true, value: None}
+        return MethodSpecialCheck{handled: true, value: None}
     }
     // A bare name in a slot the row stores was taken by the ownership walk
     // above (a read parameter is E0201, a later use names this call). The
@@ -527,33 +861,34 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
     // read in place is refused (CopySites.jet), and an unmarked name inside a
     // carrier (`Val(name)`) or in a slot that does not take moves in when a
     // clone refuses it.
-    if (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate) && contract.row.stores {
+    if (contract.row.law == collections.CollectionLaw.Mutate || contract.row.law == collections.CollectionLaw.TryMutate || contract.row.op == collections.CollectionOp.Splice) && contract.row.stores {
         loop index in 0..<updated_args.len() {
-            if index < typed.len() && !sema_copy_site_check_guard_owned(^type_delta, tables, typed[index], program, environment, ^check, false) {
-                return SemaMethodSpecialCheck{handled: true, value: None}
+            if contract.row.op == collections.CollectionOp.Splice && !collections.collection_row_takes_argument(contract.row, index) { skip }
+            if index < typed.len() && !copy_site_check_guard_owned(^type_delta, tables, typed[index], program, environment, ^check, false) {
+                return MethodSpecialCheck{handled: true, value: None}
             }
-            taken_name: collection_row_takes_argument(contract.row, index) && ast_over_expr_kind(tables, check.tables_own, updated_args[index].expr) == .Ident
-            if !taken_name && !sema_copy_site_record_stored(^type_delta, tables, updated_args[index].expr, "`.{method}()`", program, environment, ^check) {
-                return SemaMethodSpecialCheck{handled: true, value: None}
+            taken_name: collections.collection_row_takes_argument(contract.row, index) && foundation.ast_over_expr_kind(tables, check.tables_own, updated_args[index].expr) == .Ident
+            if !taken_name && !copy_site_record_stored(^type_delta, tables, updated_args[index].expr, "`.{method}()`", program, environment, ^check) {
+                return MethodSpecialCheck{handled: true, value: None}
             }
         }
     }
-    if contract.row.access == CollectionAccess.Write {
-        if !sema_effect_record_mem_intrinsic(program, environment, ^check, "collection.{method}", span) {
-            return SemaMethodSpecialCheck{handled: true, value: None}
+    if contract.row.access == collections.CollectionAccess.Write {
+        if !effect_record_mem_intrinsic(program, environment, ^check, "collection.{method}", span) {
+            return MethodSpecialCheck{handled: true, value: None}
         }
     } else {
         skip_fact: if operation == .Builtin(builtin) {
-            !sema_effect_builtin_may_have_effect(builtin) && !sema_call_collections_runs_on_iter(builtin)
+            !effect_builtin_may_have_effect(builtin) && !call_collections_runs_on_iter(builtin)
         } else { false }
         if !skip_fact {
-            if !sema_effect_record_intrinsic_effects(program, environment, ^check, "collection.{method}", span, [EffectRowEntry]{}) {
-                return SemaMethodSpecialCheck{handled: true, value: None}
+            if !effect_record_intrinsic_effects(program, environment, ^check, "collection.{method}", span, [foundation.EffectRowEntry]{}) {
+                return MethodSpecialCheck{handled: true, value: None}
             }
         }
     }
     if method == "split_write" || method == "get_disjoint_write" {
-        sema_call_collections_record_disjoint_views(program.registration_graph.interner.names, tables, receiver, method, updated_args, span, ^check)
+        call_collections_record_disjoint_views(program.registration_graph.interner.names, tables, receiver, method, updated_args, span, ^check)
     }
 
     // A literal selector is fixed in the removal mode, so the route takes the item alone.
@@ -562,68 +897,72 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
         .Builtin(builtin) -> {
             ^builtin_receiver: receiver_value
             ^builtin_args: typed.copy()
-            if sema_call_collections_runs_on_iter(builtin) {
-                builtin_receiver = sema_call_collections_list_as_iter(program.registration_graph.interner, ^type_delta, receiver_value, span)
+            if call_collections_runs_on_iter(builtin) {
+                builtin_receiver = call_collections_list_as_iter(program.registration_graph.interner, ^type_delta, receiver_value, span)
                 if builtin == {
                     .IterCompare -> {
                         builtin_args = [TExpr]{}
                         loop argument in typed {
-                            builtin_args.push(sema_call_collections_list_as_iter(program.registration_graph.interner, ^type_delta, argument, span))
+                            builtin_args.push(call_collections_list_as_iter(program.registration_graph.interner, ^type_delta, argument, span))
                         }
                     }
-                    .AtomicMethod(_) | .LenString | .LenList | .IsEmpty | .Push | .ListTryNew | .ListTryWithCapacity | .TryPush | .TryReserve | .TryInsertMap | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertMap | .AddNewMap | .MapUpdate | .MapMerge | .MapMergeWith | .InsertList | .RemoveMap | .RemoveList(_, _) | .CountList | .Counts | .ExtendList | .ConcatList | .GetMap | .GetList | .First | .Last | .Contains | .IndexOf | .Reverse | .SwapList | .ListFill | .Sort | .SortDesc | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Clear | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .Slice(_) | .After | .Before | .TrimView | .AfterView | .BeforeView | .Keys | .Values | .ContainsKey | .ToString | .Take | .Skip | .IterToList | .IterCollect | .ListLazy | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterNext | .IterShuffle | .IterIsSorted | .IterLastIndexOf | .IterAverage(_) | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListMinMax | .MapEqual | .MapFirst | .MapToList | .MapTopN | .MapMin | .MapMax | .MapIntersection | .MapSliceKeys | .MapFromKeys | .MapContainsValue | .MapPopFirst | .SwapMap | .ListReplace | .Indexed | .Indexes | .Zip(_, _, _, _, _, _) | .OptionZip(_) | .SetFrom | .SetInsert | .SetUpdate | .SetDifferenceUpdate | .SetIntersectionUpdate | .SetSymmetricDifferenceUpdate | .SetRemove | .SetToList | .SetUnion | .SetIntersection | .SetDifference | .SetSymmetricDifference | .SetIsSubset | .SetIsSuperset | .SetIsDisjoint | .SetEqual | .SetCapacity | .SetFirst | .SetValues | .SetPop | .SetReplace | .SetSort | .SetShuffle | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeDelete | .DequeToList | .DequeJoin | .DequeReverse | .DequeSplit | .DequeFrom | .TryCollect | .ViewNew(_) | .SplitWrite | .GetDisjointWrite | .ListFillRepeat | .RangeRev -> {}
+                    .AtomicMethod(_) | .LenString | .LenList | .IsEmpty | .Push | .ListTryNew | .ListTryWithCapacity | .TryPush | .TryReserve | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertList | .RemoveList(_, _) | .CountList | .Counts | .ExtendList | .ConcatList | .GetList | .First | .Last | .Contains | .IndexOf | .Reverse | .SwapList | .ListFill | .Sort | .SortDesc | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Clear | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .After | .Before | .TrimView | .AfterView | .BeforeView | .ToString | .Take | .Skip | .IterToList | .IterCollect | .ListLazy | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterNext | .IterIsSorted | .IterLastIndexOf | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListMinMax | .ListReplace | .Indexed | .Indexes | .OptionZip(_) | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeDelete | .DequeToList | .DequeJoin | .DequeReverse | .DequeSplit | .DequeFrom | .TryCollect | .ViewNew(_) | .SplitWrite | .GetDisjointWrite | .ListFillRepeat | .RangeRev | .FixedFilled -> {}
                 }
             }
-            sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.BuiltinMethod{receiver: builtin_receiver, operation: builtin, args: builtin_args}, span)
-        }
-        .Closure(closure) -> sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.ClosureMethod{receiver: receiver_value.copy(), operation: closure, args: typed}, span)
-        .ListShuffle -> {
-            lazy: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.BuiltinMethod{receiver: receiver_value.copy(), operation: TBuiltinOp.ListLazy, args: [TExpr]{}}, span)
-            sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.BuiltinMethod{receiver: lazy, operation: TBuiltinOp.IterShuffle, args: [TExpr]{}}, span)
-        }
-        .SetClosure(closure) -> {
-            element: type_or(sema_collection_receiver_element(program.registration_graph.interner, type_delta, receiver_value.ty), TYPE_ID_INT)
-            list_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: element})
-            set_list: sema_tree_node(program.registration_graph.interner, type_delta, list_type, TExprKind.BuiltinMethod{receiver: receiver_value.copy(), operation: TBuiltinOp.SetToList, args: [TExpr]{}}, span)
-            if {
-                closure == TClosureOp.FlatMap -> {
-                    inner: if types_view(program.registration_graph.interner, type_delta, result_type) == {
-                        .Apply(name, apply_args) -> if name == "Iter" && apply_args.len() == 1 { apply_args[0] } else { TYPE_ID_INT }
-                        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> TYPE_ID_INT
-                    }
-                    mapped_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: inner})
-                    mapped: sema_tree_node(program.registration_graph.interner, type_delta, mapped_type, TExprKind.ClosureMethod{receiver: set_list, operation: closure, args: typed}, span)
-                    sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.BuiltinMethod{receiver: mapped, operation: TBuiltinOp.ListLazy, args: [TExpr]{}}, span)
+            if builtin == .Take || builtin == .Skip || builtin == .StepBy || builtin == .Indexed {
+                element: collections.sema_collection_iter_element(program.registration_graph.interner, type_delta, builtin_receiver.ty)
+                ^inputs: [TExpr]{builtin_receiver}
+                if builtin_args.pop() == .Val(count) { inputs.push(count) }
+                cursor: iter_cursor_value(^type_delta, "{method}_source", [foundation.TypeID]{element}, inputs, span, program, environment, ^check) ?? return MethodSpecialCheck{handled: true, value: None}
+                facts: iterator_facts(^type_delta, program, environment, cursor.ty) ?? {
+                    check.diagnostics.push(error2("E0902", span, "no checked Iterator for `.{method}()`", "the Core cursor must supply Item and next", "load the matching core.collections.iter source"))
+                    return MethodSpecialCheck{handled: true, value: None}
                 }
-                else -> sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.ClosureMethod{receiver: set_list, operation: closure, args: typed}, span)
+                // Positional cursors lend their extent and replay position.
+                // Validate a written limit even when it equals the unbounded sentinel.
+                bounded: tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, TExprKind.IntLit{value: if builtin == .Take { 1 } else { 0 }, width: None}, span)
+                tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: cursor, operation: foundation.HandleOp.IteratorIter{next: facts.next_key.copy()}, args: [TExpr]{bounded}}, span)
+            } else if child_facts == .Val(own) {
+                tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: builtin_receiver, operation: foundation.HandleOp.IteratorFlatten{next: own.next_key.copy()}, args: [TExpr]{}}, span)
+            } else {
+                tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.BuiltinMethod{receiver: builtin_receiver, operation: builtin, args: builtin_args}, span)
             }
         }
-        .SetMinimum -> {
-            element: type_or(sema_collection_receiver_element(program.registration_graph.interner, type_delta, receiver_value.ty), TYPE_ID_INT)
-            set_list: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: element}), TExprKind.BuiltinMethod{receiver: receiver_value.copy(), operation: TBuiltinOp.SetToList, args: [TExpr]{}}, span)
-            sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.BuiltinMethod{receiver: set_list, operation: TBuiltinOp.Min{float: false}, args: [TExpr]{}}, span)
+        .Closure(closure) -> tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.ClosureMethod{receiver: receiver_value.copy(), operation: closure, args: typed}, span)
+        .IterNumeric -> {
+            source: call_collections_list_as_iter(program.registration_graph.interner, ^type_delta, receiver_value, span)
+            iter_cursor_call(^type_delta, "iter_{method}", [foundation.TypeID]{child}, [TExpr]{source}, span, program, environment, ^check) ?? return MethodSpecialCheck{handled: true, value: None}
+        }
+        .ListToSet -> {
+            element: foundation.type_or(collections.sema_collection_receiver_element(program.registration_graph.interner, type_delta, receiver_value.ty), foundation.TYPE_ID_INT)
+            if !type_hashable(^type_delta, tables, check.tables_own, environment, program, element) {
+                element_name: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, element))
+                if written_order_of(^type_delta, tables, check.tables_own, environment, program, element) == .Val(written) {
+                    check.diagnostics.push(key_by_migrated(^type_delta, tables, check.tables_own, error2("E0506", span, "`Set<{element_name}>` is not valid — `{element_name}` is not hashable", "`{element_name}` writes its own `{written.trait_name}`, so values its `==` calls the same could still be separate elements", "implement `KeyBy` with the value `{element_name}` compares, and remove the written `{written.trait_name}`"), program, written))
+                } else {
+                    check.diagnostics.push(error2("E0506", span, "`Set<{element_name}>` is not valid — `{element_name}` is not hashable", "Set elements must implement Hash and Eq; use Int, Bool, String, Char, or a named type", "change the element type to a hashable type, or use a `[{element_name}]` list instead"))
+                }
+            }
+            call_core_role_generic(^type_delta, "SetFrom", [foundation.TypeID]{element}, [TExpr]{receiver_value.copy()}, result_type, span, program, environment, ^check) ?? return MethodSpecialCheck{handled: true, value: None}
         }
         .IterToSet -> {
-            // #4009: `Set.from` collects a list; drain the iterator through the
-            // same `.to_list()` a user would write before building the set.
-            element: type_or(sema_collection_receiver_element(program.registration_graph.interner, type_delta, receiver_value.ty), TYPE_ID_INT)
-            drained: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: element}), TExprKind.BuiltinMethod{receiver: receiver_value.copy(), operation: TBuiltinOp.IterToList, args: [TExpr]{}}, span)
-            sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.BuiltinMethod{receiver: drained, operation: TBuiltinOp.SetFrom, args: [TExpr]{}}, span)
-        }
-        // `set.bits()` crosses the Set's word through the Prelude Set route.
-        .SetBits -> {
-            element: type_or(sema_collection_receiver_element(program.registration_graph.interner, type_delta, receiver_value.ty), TYPE_ID_INT)
-            if !sema_call_set_bits_ready(^type_delta, element, "bits()", span, program, environment, ^check) {
-                return SemaMethodSpecialCheck{handled: true, value: None}
+            // Drain the iterator through `.to_list()` before building the set
+            // through Core's `SetFrom` role.
+            element: foundation.type_or(collections.sema_collection_receiver_element(program.registration_graph.interner, type_delta, receiver_value.ty), foundation.TYPE_ID_INT)
+            if !type_hashable(^type_delta, tables, check.tables_own, environment, program, element) {
+                element_name: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, element))
+                if written_order_of(^type_delta, tables, check.tables_own, environment, program, element) == .Val(written) {
+                    check.diagnostics.push(key_by_migrated(^type_delta, tables, check.tables_own, error2("E0506", span, "`Set<{element_name}>` is not valid — `{element_name}` is not hashable", "`{element_name}` writes its own `{written.trait_name}`, so values its `==` calls the same could still be separate elements", "implement `KeyBy` with the value `{element_name}` compares, and remove the written `{written.trait_name}`"), program, written))
+                } else {
+                    check.diagnostics.push(error2("E0506", span, "`Set<{element_name}>` is not valid — `{element_name}` is not hashable", "Set elements must implement Hash and Eq; use Int, Bool, String, Char, or a named type", "change the element type to a hashable type, or use a `[{element_name}]` list instead"))
+                }
             }
-            path: "std.collections.HashSet"
-            reference: TMethodRef{symbol: sema_symbol_id(program, ^check.context, SymbolKind.Function, "", path, "bits"), name: "bits", mangled: false, trait_owner: None, operator_identity: None}
-            argument: TCallArg{value: receiver_value.copy(), template_items: [SymbolID]{}, borrow: true, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: type_none(), box_as_trait: type_none(), label: None, spread: false}
-            sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.StaticCall{owner: TStaticOwner.Prelude{rooted: false, path: path, generics: [TPreludeArg]{TPreludeArg.Jet{ty: element}}}, owner_type: type_none(), method: reference, type_args: [TypeID]{}, args: [TCallArg]{argument}}, span)
+            drained: tree_node(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: element}), TExprKind.BuiltinMethod{receiver: receiver_value.copy(), operation: foundation.TBuiltinOp.IterToList, args: [TExpr]{}}, span)
+            call_core_role_generic(^type_delta, "SetFrom", [foundation.TypeID]{element}, [TExpr]{drained}, result_type, span, program, environment, ^check) ?? return MethodSpecialCheck{handled: true, value: None}
         }
     }
-    checked: sema_expression_call_expected(^type_delta, value, expected, program, environment, ^check)
-    return SemaMethodSpecialCheck{handled: true, value: checked}
+    checked: expression_call_expected(^type_delta, value, expected, program, environment, ^check)
+    return MethodSpecialCheck{handled: true, value: checked}
 }
 
 // A Set of a fieldless enum of 1 to 64 cases with no type parameters is
@@ -631,10 +970,10 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
 // `Set<E>.from_bits(n)` cross it as a U64. A `#Specified` enum's cases
 // cross as their own values, so each must be one bit (E1132); any other
 // element is E1133.
-sema_call_set_bits_ready: fn(type_delta: ^[InternerDelta], element: TypeID, callee: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    element_name: type_name(types_syntax(program.registration_graph.interner, type_delta, element))
-    refused: sema_error("E1133", span, "`{callee}` needs a Set stored as bits, and `Set<{element_name}>` is not one", "only a Set of an enum with 1 to 64 cases, no payloads and no type parameters is stored as one bit per case", "use such an enum as the element, or read the Set with `to_list()`")
-    row: (if types_view(program.registration_graph.interner, type_delta, element) == .Named(name) && name != "" { sema_checked_type_row(^type_delta, environment, program, name) } else { None }) ?? {
+call_set_bits_ready: fn(type_delta: ^[foundation.InternerDelta], element: foundation.TypeID, callee: String, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
+    element_name: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, element))
+    refused: error2("E1133", span, "`{callee}` needs a Set stored as bits, and `Set<{element_name}>` is not one", "only a Set of an enum with 1 to 64 cases, no payloads and no type parameters is stored as one bit per case", "use such an enum as the element, or read the Set with `to_list()`")
+    row: (if foundation.types_view(program.registration_graph.interner, type_delta, element) == .Named(name) && name != "" { checked_type_row(^type_delta, environment, program, name) } else { None }) ?? {
         check.diagnostics.push(refused)
         return false
     }
@@ -651,8 +990,8 @@ sema_call_set_bits_ready: fn(type_delta: ^[InternerDelta], element: TypeID, call
             reported: check.diagnostics.len()
             loop variant in variants {
                 value: variant.discriminant.copy() ?? 0
-                if jet_layout_one_bit_shift(value) == None {
-                    check.diagnostics.push(sema_error("E1132", span, "case `{element_name}.{variant.name}` has value {value}, which is not one bit", "`bits()` and `from_bits` map each case of a `#Specified` enum to its own value, so each value must be a single bit", "give the case a power-of-two value, or remove `#Specified` so the cases take bits in declaration order"))
+                if layout.jet_layout_one_bit_shift(value) == None {
+                    check.diagnostics.push(error2("E1132", span, "case `{element_name}.{variant.name}` has value {value}, which is not one bit", "`bits()` and `from_bits` map each case of a `#Specified` enum to its own value, so each value must be a single bit", "give the case a power-of-two value, or remove `#Specified` so the cases take bits in declaration order"))
                 }
             }
             return check.diagnostics.len() == reported
@@ -663,90 +1002,29 @@ sema_call_set_bits_ready: fn(type_delta: ^[InternerDelta], element: TypeID, call
     false
 }
 
-// The lazy and iterator-kernel builtins run on `Iter<T>`, so a List or
-// FixedList receiver (and `compare`'s other side) is wrapped as its `lazy()`
-// iterator (wrap_list_as_iter).
-sema_call_collections_runs_on_iter: fn(operation: TBuiltinOp) -> Bool {
-    if operation == {
-        .StepBy | .Take | .Skip | .Dedup | .Chunks | .Windows | .Intersperse | .IterRepeat | .IterCycle | .IterDropLast | .IterShuffle | .IterIsSorted | .IterLastIndexOf | .IterAverage(_) | .IterCompare -> true
-        .AtomicMethod(_) | .LenString | .LenList | .IsEmpty | .Push | .ListTryNew | .ListTryWithCapacity | .TryPush | .TryReserve | .TryInsertMap | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertMap | .AddNewMap | .MapUpdate | .MapMerge | .MapMergeWith | .InsertList | .RemoveMap | .RemoveList(_, _) | .CountList | .Counts | .ExtendList | .ConcatList | .GetMap | .GetList | .First | .Last | .Contains | .IndexOf | .Reverse | .SwapList | .ListFill | .Sort | .SortDesc | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Unzip | .Clear | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .Slice(_) | .After | .Before | .TrimView | .AfterView | .BeforeView | .Keys | .Values | .ContainsKey | .ToString | .IterToList | .IterCollect | .ListLazy | .IterNext | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListMinMax | .MapEqual | .MapFirst | .MapToList | .MapTopN | .MapMin | .MapMax | .MapIntersection | .MapSliceKeys | .MapFromKeys | .MapContainsValue | .MapPopFirst | .SwapMap | .ListReplace | .Indexed | .Indexes | .Zip(_, _, _, _, _, _) | .OptionZip(_) | .SetFrom | .SetInsert | .SetUpdate | .SetDifferenceUpdate | .SetIntersectionUpdate | .SetSymmetricDifferenceUpdate | .SetRemove | .SetToList | .SetUnion | .SetIntersection | .SetDifference | .SetSymmetricDifference | .SetIsSubset | .SetIsSuperset | .SetIsDisjoint | .SetEqual | .SetCapacity | .SetFirst | .SetValues | .SetPop | .SetReplace | .SetSort | .SetShuffle | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeDelete | .DequeToList | .DequeJoin | .DequeReverse | .DequeSplit | .DequeFrom | .TryCollect | .ViewNew(_) | .SplitWrite | .GetDisjointWrite | .ListFillRepeat | .RangeRev -> false
-    }
+// Constructor calls retain their failure contract. Iterator lookup and the
+// next adapter's type arguments need the cursor value, not `Cursor Never!`.
+// Move the tree into the propagation node rather than copying a chain of calls.
+iter_cursor_value: fn(type_delta: ^[foundation.InternerDelta], member: String, type_args: ^^[foundation.TypeID], values: ^^[TExpr], span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
+    call: iter_cursor_call(^type_delta, member, ^^type_args, ^^values, span, program, environment, ^check) ?? return None
+    payload: owned_infallible(program.registration_graph.interner, type_delta, call.ty)
+    if payload == call.ty { return Val(call) }
+    failure: expression_failure_carrier(program.registration_graph.interner, type_delta, call.ty)
+    Val(tree_node(program.registration_graph.interner, type_delta, payload, TExprKind.Try{value: call, conversion: foundation.TTryConvert.Never, failure: failure}, span))
 }
 
-sema_call_collections_list_as_iter: fn(type_table: Interner, type_delta: ^[InternerDelta], value: TExpr, span: Span) -> TExpr {
-    element: sema_call_collections_list_element(type_table, type_delta, value.ty)
-    if type_is_none(element) { return value.copy() }
-    sema_tree_node(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Apply{name: "Iter", args: [TypeID]{element}}), TExprKind.BuiltinMethod{receiver: value.copy(), operation: TBuiltinOp.ListLazy, args: [TExpr]{}}, span)
+call_collections_list_as_iter: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], value: TExpr, span: foundation.Span) -> TExpr {
+    element: call_collections_list_element(type_table, type_delta, value.ty)
+    if foundation.type_is_none(element) { return value.copy() }
+    tree_node(type_table, type_delta, foundation.types_make(type_table, ^type_delta, foundation.TypeView.Apply{name: "Iter", args: [foundation.TypeID]{element}}), TExprKind.BuiltinMethod{receiver: value.copy(), operation: foundation.TBuiltinOp.ListLazy, args: [TExpr]{}}, span)
 }
 
-// The type without user tags, then a List or FixedList element.
-sema_call_collections_list_element: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
-    return if types_view(type_table, type_delta, ty) == {
-        .Tagged(marker, inner) -> if marker == {
-            .User(_) -> sema_call_collections_list_element(type_table, type_delta, inner)
-            .Internal(_) -> type_none()
-        }
-        // copy: `element` is a payload of read parameter `ty`, which keeps the original; the Val carrier owns this one
-        .List(element) -> element
-        // copy: `element` is a payload of read parameter `ty`, which keeps the original; the Val carrier owns this one
-        .FixedList(element, _) -> element
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
-    }
-}
-
-// A successful runtime proof gives each output slot a distinct Fresh projection
-// on the original owner.
-sema_call_collections_record_disjoint_views: fn(ast_names: NameTable, tables: ASTTables, receiver: ExprNode, method: String, args: [CallArg], span: Span, check: ^SemaBodyCheck) {
-    ^proof_spans: [Span]{}
-    ^slots: [[String]]{}
-    if method == "split_write" {
-        proof_spans.push(span.copy())
-        proof_spans.push(ast_over_expr_span(tables, check.tables_own, args[0].expr))
-        slots.push([String]{"left"})
-        slots.push([String]{"right"})
-    } else {
-        if ast_over_expr_kind(tables, check.tables_own, args[0].expr) == .ListLit {
-            list_lit_view: ast_over_expr_list_lit(tables, check.tables_own, args[0].expr)
-            items: list_lit_view.elements
-            loop item in items {
-                proof_spans.push(ast_over_expr_span(tables, check.tables_own, item))
-                slots.push([String]{"[]"})
-            }
-        } else {
-            proof_spans.push(span.copy())
-            slots.push([String]{"[]"})
-        }
-    }
-    bases: sema_ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, receiver, check.scopes, check.state)
-    facts: [loop index in 0..<proof_spans.len() {
-        places: [loop base in bases {
-            ^place: sema_ownership_place_snapshot(base)
-            place.projections.push("[fresh]")
-            place.typed_projections.push(SemaOwnershipProjection.Fresh{span: proof_spans[index]})
-            place
-        }]
-        SemaCallReturnViewFact{slot: slots[index].copy(), access: AccessConvention.Write, places: places, sources: [ViewSourcePath]{}, temporaries: [Span]{}}
-    }]
-    sema_ownership_note_call_views(^check.state, span, facts)
-    check.context.call_return_views.push(SemaCallReturnView{span: span, facts: facts})
-}
-
-// A mutating collection method reserves its receiver two-phase, except iterator
-// `next` and the list helpers lowered with an explicit eager `&mut receiver`
-// first argument.
-sema_call_collections_receiver_two_phase: fn(type_table: Interner, type_delta: [InternerDelta], receiver_ty: TypeID, method: String) -> Bool {
-    if method == "next" { return false }
-    if method == "remove" || method == "sort_by" || method == "sort_desc" || method == "sort_by_desc" || method == "update_first" || method == "edit_disjoint" {
-        return !sema_call_collections_list_receiver(type_table, type_delta, receiver_ty)
-    }
-    true
-}
-
-sema_call_collections_list_receiver: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
+call_collections_list_receiver: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    if foundation.types_view(type_table, type_delta, ty) == {
         .List(_) | .FixedList(_, _) -> true
-        .Tagged(_, inner) -> sema_call_collections_list_receiver(type_table, type_delta, inner)
-        .Result(ok, _) -> sema_call_collections_list_receiver(type_table, type_delta, ok)
+        .Tagged(_, inner) -> call_collections_list_receiver(type_table, type_delta, inner)
+        .Result(ok, _) -> call_collections_list_receiver(type_table, type_delta, ok)
         .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
+}
 }

@@ -9,6 +9,7 @@ use {
     base32: core.encoding.base32
     radix64.[l64a_digit]
     core.prelude.[Transient]
+    core.encoding.[BufferError]
 }
 
 #Error
@@ -47,39 +48,162 @@ priv rewrap: fn(reason: String) -> Base64Error { Base64Error{reason: reason.copy
 
 priv u8_int: fn(b: U8) -> Int { Int{b} }
 
-/// `data` in the RFC 4648 standard alphabet, padded.
+/// The 64 characters a Base64 text uses: RFC 4648 §4 `Standard` (`+` and
+/// `/`) or §5 `URL` (`-` and `_`, safe in URLs and file names).
+Base64Alphabet: enum {
+    Standard,
+    URL,
+}
+
+/// Whether encoded text ends with `=` up to a multiple of four characters
+/// (`Pad`) or stops at its last data character (`Omit`).
+Base64Padding: enum {
+    Pad,
+    Omit,
+}
+
+priv C_STANDARD_ALPHABET: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+priv C_URL_ALPHABET: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+/// `data` in Base64, written in `alphabet` and padded with `=` unless
+/// `padding` is `.Omit`.
 ///
 /// ```jet
 /// encode("hi".bytes()) // => aGk=
 /// encode([U8]{251, 255}) // => +/8=
+/// encode("hi".bytes(), padding: .Omit) // => aGk
+/// encode([U8]{251, 255}, alphabet: .URL) // => -_8=
+/// encode([U8]{251, 255}, alphabet: .URL, padding: .Omit) // => -_8
 /// ```
-encode: fn(data: [U8]) -> String {
-    encode_alphabet(data, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", true)
+encode: fn(data: [U8], *, alphabet: Base64Alphabet{.Standard}, padding: Base64Padding{.Pad}) -> String {
+    chars: if alphabet == {
+        .Standard -> C_STANDARD_ALPHABET
+        .URL -> C_URL_ALPHABET
+    }
+    padded: if padding == {
+        .Pad -> true
+        .Omit -> false
+    }
+    encode_alphabet(data, chars, padded)
 }
 
-/// `data` in the RFC 4648 URL alphabet (`-` and `_`), unpadded.
+/// `data` in the RFC 4648 URL alphabet, unpadded: the form JWTs and URL
+/// tokens use, `encode(data, alphabet: .URL, padding: .Omit)`.
 ///
 /// ```jet
 /// encode_url([U8]{251, 255}) // => -_8
 /// ```
-encode_url: fn(data: [U8]) -> String {
-    encode_alphabet(data, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", false)
-}
+encode_url: fn(data: [U8]) -> String { encode(data, alphabet: .URL, padding: .Omit) }
 
-/// Strict standard-alphabet decoding: canonical padding, no whitespace.
+/// Strict standard-alphabet decoding: canonical padding and no whitespace,
+/// unless `allow_whitespace` lets ASCII whitespace appear anywhere or
+/// `allow_missing_padding` accepts text with no `=` at all.
 ///
 /// ```jet
 /// (decode("aGk=") !! [U8]{}) == "hi".bytes() // => true
 /// decode("aGk") == .Err(_) // => true
+/// (decode("aGk", allow_missing_padding: true) !! [U8]{}) == "hi".bytes() // => true
+/// (decode("aG\nk=", allow_whitespace: true) !! [U8]{}) == "hi".bytes() // => true
 /// ```
-decode: fn(text: String) -> [U8] Base64Error! { decode_strict(text, false, false, false)! }
+decode: fn(text: String, *, allow_whitespace: Bool{false}, allow_missing_padding: Bool{false}) -> [U8] Base64Error! {
+    decode_strict(text, false, allow_whitespace, allow_missing_padding)!
+}
 
-/// Strict URL-alphabet decoding.
+/// Strict URL-alphabet decoding: no padding and no whitespace, unless
+/// `allow_whitespace` lets ASCII whitespace appear anywhere or
+/// `allow_padding` also accepts exact RFC padding.
 ///
 /// ```jet
 /// (decode_url("-_8") !! [U8]{}) == [U8]{251, 255} // => true
+/// decode_url("-_8=") == .Err(_) // => true
+/// (decode_url("-_8=", allow_padding: true) !! [U8]{}) == [U8]{251, 255} // => true
 /// ```
-decode_url: fn(text: String) -> [U8] Base64Error! { decode_strict(text, true, false, false)! }
+decode_url: fn(text: String, *, allow_whitespace: Bool{false}, allow_padding: Bool{false}) -> [U8] Base64Error! {
+    decode_strict(text, true, allow_whitespace, allow_padding)!
+}
+
+/// The exact length of the padded standard-alphabet text `encode` makes of
+/// `count` bytes.
+///
+/// ```jet
+/// encoded_len(0) // => 0
+/// encoded_len(2) // => 4
+/// encoded_len(3) // => 4
+/// encoded_len(4) // => 8
+/// ```
+encoded_len: fn(count: Int) -> Int { (count + 2) /% 3 * 4 }
+
+/// The exact byte count `decode` yields for padded standard-alphabet `src`,
+/// read from its length and trailing `=` alone, or None when the length is
+/// not whole 4-character quanta, which no strict text has.
+///
+/// ```jet
+/// decoded_len("aGk=".bytes()) == Val(2) // => true
+/// decoded_len("aGVsbG8h".bytes()) == Val(6) // => true
+/// decoded_len("aGk".bytes()) == None // => true
+/// ```
+decoded_len: fn(src: [U8]) -> Int? {
+    n: src.len()
+    if n %% 4 != 0 { return None }
+    ^padding: 0
+    if n > 0 && src[n - 1] == (U8{61}) {
+        padding += 1
+        if src[n - 2] == (U8{61}) { padding += 1 }
+    }
+    Val(n /% 4 * 3 - padding)
+}
+
+/// `data` as padded standard-alphabet text written into the front of the
+/// caller's `dst`, without allocating; the result is the byte count written,
+/// `encoded_len(data.len())`. A shorter `dst` is a `.Limit` error naming the
+/// size it needs, and nothing is written. `encode` is the owning conversion.
+///
+/// ```jet
+/// ^dst: [U8]{0, 0, 0, 0}
+/// (encode_to("hi".bytes(), ^dst) !! -1) // => 4
+/// dst == "aGk=".bytes() // => true
+/// ^short: [U8]{0}
+/// (encode_to("hi".bytes(), ^short) !! err.needed) // => 4
+/// ```
+encode_to: fn(data: [U8], dst: ^[U8]) -> Int BufferError! {
+    needed: encoded_len(data.len())
+    if dst.len() < needed { return Err(BufferError.limit(needed, dst.len())) }
+    Ok(encode_bytes(data, C_STANDARD_ALPHABET.bytes(), true, ^dst, true))
+}
+
+/// Strict padded standard-alphabet `src` decoded into the front of the
+/// caller's `dst`, without allocating; the result is the byte count written,
+/// `decoded_len(src)`. `src` is a borrowed byte view, read in place and never
+/// copied. A `dst` shorter than
+/// `decoded_len(src)` is a `.Limit` error naming the size it needs, reported
+/// before any character is read; input `decode` refuses is a `.Syntax` error
+/// with `decode`'s reason. `decode` is the owning conversion.
+///
+/// ```jet
+/// ^dst: [U8]{0, 0}
+/// (decode_to("aGk=".bytes(), ^dst) !! -1) // => 2
+/// dst == "hi".bytes() // => true
+/// ^short: [U8]{0}
+/// (decode_to("aGk=".bytes(), ^short) !! err.needed) // => 2
+/// decode_to("aGk".bytes(), ^dst) == .Err(_) // => true
+/// ```
+decode_to: fn(src: [U8], dst: ^[U8]) -> Int BufferError! {
+    needed: decoded_len(src) ?? return Err(refused(src))
+    if dst.len() < needed { return Err(BufferError.limit(needed, dst.len())) }
+    Ok(decode_bytes(src, false, false, false, ^dst, true) !! return Err(BufferError.syntax(err.reason.copy())))
+}
+
+// The syntax error strict decoding gives `src`, whose length `decoded_len`
+// already refused; decoding then always fails, so the scratch output is only
+// touched on this error path.
+priv refused: fn(src: [U8]) -> BufferError {
+    ^scratch: [U8]{}
+    if decode_bytes(src, false, false, false, ^scratch, false) == .Err(error) {
+        return BufferError.syntax(error.reason.copy())
+    }
+    panic("core.encoding.base64.decode_to: strict decoding accepted a length decoded_len refused")
+}
 
 /// Python `base64.b64encode`: `encode`.
 ///
@@ -128,7 +252,7 @@ urlsafe_b64decode: fn(text: String) -> [U8] Base64Error! { decode_url(text)! }
 /// ```jet
 /// b16encode([U8]{171, 1}) // => AB01
 /// ```
-b16encode: fn(data: [U8]) -> String { hex.encode_upper(data) }
+b16encode: fn(data: [U8]) -> String { hex.encode(data, case: .Upper) }
 
 /// Python `base64.b16decode`.
 ///
@@ -318,15 +442,6 @@ priv decode_base32hex: fn(text: String) -> [U8] Base64Error! {
         .Ok(value) -> return Ok(value)
         .Err(_) -> return Err(rewrap("invalid Base32hex input"))
     }
-}
-
-/// `data` in the RFC 4648 URL alphabet, padded.
-///
-/// ```jet
-/// encode_url_padded([U8]{251, 255}) // => -_8=
-/// ```
-encode_url_padded: fn(data: [U8]) -> String {
-    encode_alphabet(data, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", true)
 }
 
 /// `text` with `=` appended up to a multiple of 4 bytes.
@@ -529,25 +644,44 @@ priv base85_decode: fn(text: String, alphabet: String, require_full: Bool) -> [U
 }
 
 priv encode_alphabet: fn(data: [U8], alphabet: String, padded: Bool) -> String {
-    chars: alphabet.bytes()
     ^out: [U8]{}
+    _: encode_bytes(data, alphabet.bytes(), padded, ^out, false)
+    String.from_bytes(out) !! panic("core.encoding.base64.encode_alphabet: Core-built text is not UTF-8: {err:Debug}")
+}
+
+// The one encoder: `data` in `chars`, appended to `dst`, or written over its
+// front when `fixed` (the caller sized it); the result is the byte count.
+priv encode_bytes: fn(data: [U8], chars: [U8], padded: Bool, dst: ^[U8], fixed: Bool) -> Int {
+    ^at: 0
     ^i: 0
     loop i < data.len() {
         remain: data.len() - i
         a: u8_int(data[i])
         b: if remain > 1 { u8_int(data[i + 1]) } else { 0 }
         c: if remain > 2 { u8_int(data[i + 2]) } else { 0 }
-        out.push(chars[a >> 2])
-        out.push(chars[((a & 3) << 4) | (b >> 4)])
-        if remain > 1 { out.push(chars[((b & 15) << 2) | (c >> 6)]) } else {
-            if padded { out.push(U8{61}) }
+        put_byte(^dst, at, fixed, chars[a >> 2])
+        put_byte(^dst, at + 1, fixed, chars[((a & 3) << 4) | (b >> 4)])
+        at += 2
+        if remain > 1 || padded {
+            put_byte(
+                ^dst,
+                at,
+                fixed,
+                if remain > 1 { chars[((b & 15) << 2) | (c >> 6)] } else { U8{61} },
+            )
+            at += 1
         }
-        if remain > 2 { out.push(chars[c & 63]) } else {
-            if padded { out.push(U8{61}) }
+        if remain > 2 || padded {
+            put_byte(^dst, at, fixed, if remain > 2 { chars[c & 63] } else { U8{61} })
+            at += 1
         }
         i += 3
     }
-    String.from_bytes(out) !! panic("core.encoding.base64.encode_alphabet: Core-built text is not UTF-8: {err:Debug}")
+    at
+}
+
+priv put_byte: fn(dst: ^[U8], at: Int, fixed: Bool, byte: U8) {
+    if fixed { dst[at] = byte } else { dst.push(byte) }
 }
 
 #Test("base64 encoder vectors") {
@@ -556,7 +690,8 @@ priv encode_alphabet: fn(data: [U8], alphabet: String, padded: Bool) -> String {
     assert(encode("fo".bytes()) == "Zm8=")
     assert(encode("foo".bytes()) == "Zm9v")
     assert(encode_url([U8]{251, 255}) == "-_8")
-    assert(encode_url_padded([U8]{251, 255}) == "-_8=")
+    assert(encode([U8]{251, 255}, alphabet: .URL) == "-_8=")
+    assert(encode("f".bytes(), padding: .Omit) == "Zg")
     assert(encodebytes([U8]{}) == "")
     assert(encodebytes("foo".bytes()) == "Zm9v\n")
     assert(pad("Zg") == "Zg==")
@@ -601,17 +736,24 @@ priv decode_error: fn(url: Bool, offset: Int, reason: String) -> Base64Error {
 
 priv invalid_byte: fn(url: Bool, offset: Int, byte: U8) -> Base64Error {
     alphabet: if url { "URL-safe base64" } else { "standard base64" }
-    digits: "0123456789ABCDEF".bytes()
-    n: Int{byte}
-    pair: String.from_bytes([U8]{digits[n >> 4], digits[n & 15]}) !! panic("core.encoding.base64.invalid_byte: Core-built text is not UTF-8: {err:Debug}")
-    decode_error(url, offset, "byte 0x{pair} is not in the {alphabet} alphabet")
+    decode_error(url, offset, "byte 0x{hex.encode([U8]{byte}, case: .Upper)} is not in the {alphabet} alphabet")
 }
 
+// `relaxed` is the named allowance: missing padding for the standard
+// alphabet, exact RFC padding for the URL one.
 priv decode_strict: fn(text: String, url: Bool, whitespace: Bool, relaxed: Bool) -> [U8] Base64Error! {
-    raw: text.bytes()
+    ^out: [U8]{}
+    _: decode_bytes(text.bytes(), url, whitespace, relaxed, ^out, false)!
+    Ok(out)
+}
+
+// The one decoder: `raw` decoded and appended to `dst`, or written over its
+// front when `fixed` (the caller sized it to `decoded_len`, which bounds every
+// byte strict decoding writes); the result is the byte count.
+priv decode_bytes: fn(raw: [U8], url: Bool, whitespace: Bool, relaxed: Bool, dst: ^[U8], fixed: Bool) -> Int Base64Error! {
     ^count: 0
     ^last: -1
-    ^out: [U8]{}
+    ^at: 0
     ^buffer: 0
     ^bits: 0
     ^padding: 0
@@ -636,13 +778,14 @@ priv decode_strict: fn(text: String, url: Bool, whitespace: Bool, relaxed: Bool)
         bits += 6
         if bits >= 8 {
             bits -= 8
-            out.push(U8{(buffer >> bits) & 255})
+            put_byte(^dst, at, fixed, U8{(buffer >> bits) & 255})
+            at += 1
         }
         buffer &= ((1 << bits) - 1)
     }
-    if count == 0 && padding == 0 { return Ok(out) }
+    if count == 0 && padding == 0 { return Ok(0) }
     eof: if pad_start >= 0 { pad_start } else { last + 1 }
-    missing_allowed: if url { !relaxed } else { relaxed }
+    missing_allowed: url || relaxed
     remainder: (count + padding) %% 4
     if remainder == 1 {
         return Err(decode_error(url, eof, "encoded length cannot represent whole bytes"))
@@ -665,14 +808,64 @@ priv decode_strict: fn(text: String, url: Bool, whitespace: Bool, relaxed: Bool)
         return Err(decode_error(url, eof, "expected {4 - tail} padding characters"))
     }
     if bits > 0 && buffer != 0 { return Err(decode_error(url, last, "non-zero unused bits")) }
-    Ok(out)
+    Ok(at)
 }
 
 #Test("base64 strict decode") {
     assert_eq(decode_strict("Zg==", false, false, false) !! panic("{err:Debug}"), "f".bytes())
     assert(decode_strict("Zg", false, false, false) == .Err(_))
     assert(decode_strict("Zh==", false, false, false) == .Err(_))
+    assert_eq(decode_strict("Zg", false, false, true) !! panic("{err:Debug}"), "f".bytes())
+    assert(decode_strict("Zg=", false, false, true) == .Err(_))
+    assert_eq(decode_strict("-_8=", true, false, true) !! panic("{err:Debug}"), [U8]{251, 255})
+    assert_eq(decode_strict("-_8", true, false, true) !! panic("{err:Debug}"), [U8]{251, 255})
+    assert(decode_strict("-_8==", true, false, true) == .Err(_))
     assert_eq(decode_strict("-_8", true, false, false) !! panic("{err:Debug}"), [U8]{251, 255})
     assert(decode_strict("-_8=", true, false, false) == .Err(_))
     assert_eq(decode_strict("Zg==\n", false, true, false) !! panic("{err:Debug}"), "f".bytes())
+    if decode_strict("Zé==", false, false, false) == .Err(error) {
+        assert(error.reason.contains("at byte 1: byte 0xC3 is not in the standard base64 alphabet"))
+    } else { panic("a non-ASCII byte is refused") }
+}
+
+#Test("base64 caller-owned buffers") {
+    loop text in [String]{"", "f", "fo", "foo", "foob", "fooba", "foobar"} {
+        data: text.bytes()
+        encoded: encode(data)
+        assert_eq(encoded_len(data.len()), encoded.len())
+        assert_eq(decoded_len(encoded.bytes()), Val(data.len()))
+        ^text_out: [loop _ in 0..<encoded.len() + 2 { U8{0} }]
+        assert_eq(encode_to(data, ^text_out) !! panic("{err:Debug}"), encoded.len())
+        assert_eq(text_out.slice(0, encoded.len()), encoded.bytes())
+        ^bytes_out: [loop _ in 0..<data.len() { U8{0} }]
+        assert_eq(decode_to(encoded.bytes(), ^bytes_out) !! panic("{err:Debug}"), data.len())
+        assert_eq(bytes_out, data)
+    }
+    ^short: [U8]{0, 0, 0}
+    assert_eq(buffer_outcome(encode_to("hi".bytes(), ^short)), "Limit 4: dst holds 3 bytes; the output needs 4")
+    assert_eq(short, [U8]{0, 0, 0})
+    ^one: [U8]{0}
+    assert_eq(buffer_outcome(decode_to("aGk=".bytes(), ^one)), "Limit 2: dst holds 1 bytes; the output needs 2")
+    ^room: [U8]{0, 0, 0}
+    assert_eq(buffer_outcome(decode_to("aGk".bytes(), ^room)), "Syntax 0: {decode_refusal("aGk")}")
+    assert_eq(buffer_outcome(decode_to("Zh==".bytes(), ^room)), "Syntax 0: {decode_refusal("Zh==")}")
+    assert_eq(buffer_outcome(decode_to("Z===".bytes(), ^room)), "Syntax 0: {decode_refusal("Z===")}")
+}
+
+priv buffer_outcome: fn(got: Int BufferError!) -> String {
+    if got == {
+        .Ok(count) -> "Ok {count}"
+        .Err(error) -> if error.kind == .Limit {
+            "Limit {error.needed}: {error.reason}"
+        } else {
+            "Syntax {error.needed}: {error.reason}"
+        }
+    }
+}
+
+priv decode_refusal: fn(text: String) -> String {
+    if decode(text) == {
+        .Ok(_) -> "accepted"
+        .Err(error) -> error.reason.copy()
+    }
 }

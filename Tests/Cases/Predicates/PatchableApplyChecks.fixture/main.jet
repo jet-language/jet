@@ -1,0 +1,41 @@
+// `apply` builds a new `Booking`, so it validates it: a patch that breaks a
+// rule is a `ValidationError`, never a `Booking`. `Note` has no rules, and its
+// `apply` returns the value as before.
+use notes
+
+#[Patchable, Check(.seats >= 1 && .seats <= 8, "1 to 8 seats"), Check(.end > .start, "ends after it starts")]
+Booking: struct {
+    seats: Int,
+    start: Int,
+    end: Int,
+}
+
+describe: fn(b: Booking) -> String {
+    seats: b.seats
+    fits: if seats >= 1 && seats <= 8 { "fits" } else { "off the rules" }
+    "{seats} seat(s), nights {b.start}..{b.end}: {fits}"
+}
+
+try_patch: fn(label: String, base: Booking, patch: Booking.Patch) {
+    if base.apply(patch) == {
+        .Ok(patched) -> print("{label}: {describe(patched)}")
+        .Err(invalid) -> {
+            print("{label}: refused")
+            loop e in invalid.fields {
+                at: if e.path == "" { "booking" } else { e.path.copy() }
+                print("  {at}: {e.reason}")
+            }
+        }
+    }
+}
+
+run: fn() {
+    base: Booking{seats: 2, start: 3, end: 5}
+    try_patch("grow", base, Booking.Patch{seats: 4})
+    try_patch("empty", base, Booking.Patch{seats: 0})
+    try_patch("crowd", base, Booking.Patch{seats: 9})
+    try_patch("backwards", base, Booking.Patch{end: 1})
+    try_patch("both", base, Booking.Patch{seats: 0, end: 3})
+    note: notes.Note{text: "draft"}
+    print("note: {note.apply(notes.Note.Patch{text: "final"}).text}")
+}

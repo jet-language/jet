@@ -5,62 +5,224 @@
 // effect enters the program's own code, a use in its body or its call into
 // Core; a call into another program function reports there instead. On a
 // machine with no OS, each Core operation the program's own code uses is
-// validated against the machine's declared services, and a service it lacks
-// is E3311 where the code first uses it.
-use jet_foundation.[
-    symbol_is_local,
-    symbol_table_key,
-    Diagnostic,
-    Span,
-    TargetMachineError,
-    authority_own_process_leaf,
-    core_path_parts,
-    foundation_byte_text,
-    jet_target_machine_denied_effects,
-    jet_target_machine_error_diagnostic,
-    jet_target_machine_use_default,
-    jet_target_machine_use_from_core_apis,
-    jet_target_machine_validate,
-    jet_target_allocator_provides_heap,
-    module_is_core,
-    name_column,
-    name_column_get,
-    name_column_set,
-    name_column_table,
-    name_find,
-    name_index,
-    name_intern,
-    name_table,
-    NameTable,
-    sema_effect_covers,
-    sema_effect_denies,
-]
+// validated against the machine's declared services and runtime layers: a
+// service it lacks is E3311, and an operation of the hosted layer E3310, where
+// the code first uses it; a volatile access at a literal address is held to
+// the machine's MMIO facts (E3313).
+use types: jet_foundation.types
+use {
+    authority: jet_foundation.authority
+    body: jet_foundation.body
+    core_modules: jet_foundation.core_modules
+    foundation: jet_foundation.common
+    key_rows
+    lib: jet_foundation.jet_lib
+    names: jet_foundation.names
+    target_facts: jet_foundation.target_facts
+    target_machine: jet_foundation.target_machine
+}
 
-sema_target_denial_check: fn(modules: [SemaGraphModuleResult], graph: SemaRegistrationGraph, diagnostics: ^[Diagnostic]) {
-    denied: jet_target_machine_denied_effects(graph.target_machine)
-    if denied.len() == 0 {
-        return
+// A literal MMIO address and the type a volatile access moves there.
+TargetMMIOPointer: struct {
+    address: Int,
+    element: foundation.TypeID,
+}
+
+// The literal address node `id` points at (sema_target_mmio_check): a
+// `Ptr<T>.from_addr` of an integer literal, as written, copied or borrowed,
+// or read through an immutable binding of one; None for any other pointer.
+target_mmio_pointer: fn(tree: foundation.Tree, id: Int) -> TargetMMIOPointer? {
+    kind: tree.nodes[body.node_index(tree, id)].kind
+    if kind == .PtrFromAddr(address, element) {
+        if tree.nodes[body.node_index(tree, address)].kind == .IntLit(value, _) {
+            return Val(TargetMMIOPointer{address: value, element: element})
+        }
+        return None
     }
-    // Each checked function by key: its module result and its row there. A
-    // key's row in `slots` is its first function's.
-    ^slot_names: name_column_table()
-    ^slot_rows: name_column()
-    ^slots: [SemaTargetSlot]{}
-    loop module_index in 0..<modules.len() {
-        loop (row, function) in modules[module_index].functions {
-            if name_column_get(slot_names, slot_rows, function.key) != None { skip }
-            name_column_set(^slot_names, ^slot_rows, function.key, slots.len())
-            slots.push(SemaTargetSlot{module_index: module_index, row: row})
+    if kind == .Clone(value, _) { return target_mmio_pointer(tree, value) }
+    if kind == .ExplicitCopy(value) { return target_mmio_pointer(tree, value) }
+    if kind == .Move(value) { return target_mmio_pointer(tree, value) }
+    if kind == .Borrow(place, _) { return target_mmio_pointer(tree, place) }
+    if kind == .Local(local) {
+        loop statement in tree.stmts {
+            if statement == .Let(bound, _, init, _) {
+                if !target_same_local(bound, local) { skip }
+                if bound.mutable { return None }
+                return target_mmio_pointer(tree, init)
+            }
         }
     }
-    roots: sema_target_entry_keys(modules, graph)
+    None
+}
+
+// Whether two checked locals name one binding: by symbol when both have
+// one, else by name and binding span.
+target_same_local: fn(left: foundation.TLocal, right: foundation.TLocal) -> Bool {
+    if left.symbol_id == .Val(left_symbol) {
+        if right.symbol_id == .Val(right_symbol) { return left_symbol == right_symbol }
+    }
+    left.name == right.name && left.span == right.span
+}
+
+// The `#Raw` gate an access at `span` runs under: the innermost
+// `#Raw` block around it, else the function's own gate.
+target_mmio_gate: fn(tree: foundation.Tree, function_gate: foundation.TUnsafeGate?, span: foundation.Span) -> target_machine.TargetUnsafeGate? {
+    ^innermost: -1
+    ^reason: ""
+    loop statement in tree.stmts {
+        if statement == .UnsafeBlock(gate, _, block) {
+            if block.start <= span.start && span.end <= block.end && block.start > innermost {
+                innermost = block.start
+                reason = gate.reason.copy()
+            }
+        }
+    }
+    if innermost >= 0 {
+        return Val(target_machine.TargetUnsafeGate{reason: reason})
+    }
+    if function_gate == .Val(gate) {
+        return Val(target_machine.TargetUnsafeGate{reason: gate.reason.copy()})
+    }
+    None
+}
+
+// The bytes one volatile access of `element` covers: a scalar's width. A
+// type of no fixed scalar width is judged at its first byte.
+target_mmio_bytes: fn(element: foundation.TypeID) -> Int {
+    if {
+        element == foundation.TYPE_ID_INT || element == foundation.TYPE_ID_FLOAT || element == foundation.TYPE_ID_I64 || element == foundation.TYPE_ID_U64 -> 8
+        element == foundation.TYPE_ID_I32 || element == foundation.TYPE_ID_U32 || element == foundation.TYPE_ID_FLOAT32 || element == foundation.TYPE_ID_CHAR -> 4
+        element == foundation.TYPE_ID_I16 || element == foundation.TYPE_ID_U16 -> 2
+        else -> 1
+    }
+}
+
+// The row of `rows` (sema_target_no_os_reach_check) of the function whose
+// key is `key`, by its id in `keys`; None for a key no function has.
+target_position: fn(keys: names.NameTable, key: String) -> Int? {
+    found: names.name_find(keys, key) ?? return None
+    if names.name_index(found) == 0 { None } else { Val(names.name_index(found)) }
+}
+
+// The E3301 of a no-OS walk (sema_target_no_os_reach_check) that reached the
+// function at `position`, of a module that needs an OS, along `parents`: at
+// the program's own call that leads out of its code, once per such call. A
+// path that reaches the module straight from the program's own code was
+// refused in that body.
+target_no_os_reach_report: fn(modules: [shared3.GraphModuleResult], graph: shared3.RegistrationGraph, rows: [TargetSlot], keys: names.NameTable, parents: [Int], position: Int, reported: ^key_rows.KeyRows, diagnostics: ^[foundation.Diagnostic]) {
+    ^back: [Int]{position}
+    loop parents[back[back.len() - 1]] >= 0 { back.push(parents[back[back.len() - 1]]) }
+    steps: [loop at in 0..<back.len() { back[back.len() - 1 - at] }]
+    ^own: 0
+    loop own + 1 < steps.len() && target_own_row(modules, graph, rows[steps[own + 1]]) {
+        own += 1
+    }
+    if own + 2 >= steps.len() || !target_own_row(modules, graph, rows[steps[own]]) {
+        return
+    }
+    caller_slot: rows[steps[own]]
+    caller: modules[caller_slot.module_index].functions[caller_slot.row]
+    callee: modules[rows[steps[own + 1]].module_index].functions[rows[steps[own + 1]].row]
+    target: modules[rows[position].module_index].functions[rows[position].row]
+    ^span: caller.source_span
+    loop call in modules[caller_slot.module_index].call_facts {
+        if call.caller_key != caller.key { skip }
+        symbol: call.callee ?? skip
+        if types.symbol_is_local(symbol) || target_position(keys, types.symbol_table_key(graph.symbols, symbol)) != .Val(steps[own + 1]) {
+            skip
+        }
+        span = call.span
+        break
+    }
+    if !key_rows.key_report_first(^reported, caller.key, Val(span), "") {
+        return
+    }
+    hint: shared3.call_core_no_os_hint(target.module_name) ?? return
+    short_name: if target.module_name.cut_last(".") == .Val(parts) { parts.after } else { target.module_name.copy() }
+    ^found: [foundation.Diagnostic]{shared3.error2("E3301", span, "`{callee.name}` reaches `{short_name}.{target.name}`, which is not available on a no-OS target.", "No-OS targets have no OS; only `core`-level APIs are available, in Core and packages as in the program's own code.", hint)}
+    registration: shared3.registration_module_index2(graph, caller.module_identity) ?? return
+    shared3.attach_diagnostic_source_locations(^found, 0, graph.modules[registration].source_segments)
+    loop diagnostic in found { diagnostics.push(diagnostic) }
+}
+
+// Whether the function at `slot` is the program's own code: a function of
+// the package being built.
+target_own_row: fn(modules: [shared3.GraphModuleResult], graph: shared3.RegistrationGraph, slot: TargetSlot) -> Bool {
+    modules[slot.module_index].package_identity == graph.package_identity
+}
+
+// Where a checked function's body is: its module result and its row there.
+TargetSlot: struct {
+    module_index: Int,
+    row: Int,
+}
+
+// Index in `denied` of the effect that covers `effect_name`, None when none
+// does. An `Exec` leaf acting on the program's own process (reading its
+// arguments, ending it) needs no process service, so only a denial that names
+// it exactly refuses it; the `Exec` root's denial refuses starting other
+// programs.
+target_denied_by_index: fn(effect_name: String, denied: [String]) -> Int? {
+    own_process: authority.own_process_leaf(effect_name)
+    loop (index, denial) in denied {
+        if own_process && denial != effect_name { skip }
+        if lib.sema_effect_denies(denial, effect_name) { return Val(index) }
+    }
+    None
+}
+
+target_denied_diagnostic: fn(function: String, denied: String, target: String, span: foundation.Span) -> foundation.Diagnostic {
+    shared3.error2("E1123", span, "`{function}` uses `{denied}`, which target `{target}` denies", "an artifact built for `{target}` gets only the services that machine provides, and it lacks the one `{denied}` needs", "keep the `{denied}` work out of the code this entry reaches, or build the entry for a target that provides `{denied}`")
+}
+
+// The one call that lends raw key bytes out of a `Secret`. A web build has no
+// Browser or Response sink for `#Credential` yet, so it refuses the call.
+credential_reveal_on_web_diagnostic: fn(function: String, target: String, span: foundation.Span) -> foundation.Diagnostic {
+    shared3.error2("E2729", span, "`{function}` reveals raw key bytes, which a web build for `{target}` refuses", "revealed key bytes are a `#Credential` view, and a web build cannot yet stop that view reaching the page or a response", "keep the key in its `Secret` and use `core.crypto` on web, or reveal it only in a native or WASI build")
+}
+
+// Whether an operation's effects use one only an OS serves: its solved row,
+// and its declared row where Core is sealed and nothing is solved.
+target_uses_hosted: fn(effects: foundation.TEffectFacts, hosted: [String]) -> Bool {
+    loop effect_name in effects.solved {
+        if target_denied_by_index(effect_name, hosted) != None { return true }
+    }
+    loop effect_name in effects.direct {
+        if target_denied_by_index(effect_name, hosted) != None { return true }
+    }
+    false
+}
+
+shared3: module {
+target_denial_check: fn(modules: [GraphModuleResult], graph: RegistrationGraph, diagnostics: ^[foundation.Diagnostic]) {
+    denied: target_machine.jet_target_machine_denied_effects(graph.target_machine)
+    web: target_machine.jet_target_environment_identity(graph.target_machine) == "browser"
+    if denied.len() == 0 && !web {
+        return
+    }
+    ^walk_row: [String]{}
+    loop effect_name in denied { walk_row.push(effect_name) }
+    if web { walk_row.push("Secret.Expert") }
+    // Each checked function by key: its module result and its row there. A
+    // key's row in `slots` is its first function's.
+    ^slot_names: names.name_column_table()
+    ^slot_rows: names.name_column()
+    ^slots: [TargetSlot]{}
+    loop module_index in 0..<modules.len() {
+        loop (row, function) in modules[module_index].functions {
+            if names.name_column_get(slot_names, slot_rows, function.key) != None { skip }
+            names.name_column_set(^slot_names, ^slot_rows, function.key, slots.len())
+            slots.push(TargetSlot{module_index: module_index, row: row})
+        }
+    }
+    roots: target_entry_keys(modules, graph)
     // The functions the entry reaches through calls and function values,
     // in the order the walk first meets them; `seen` by slot.
     ^reached_modules: [Int]{}
     ^reached_rows: [Int]{}
     ^seen: [loop _ in slots { false }]
     loop key in roots {
-        slot: name_column_get(slot_names, slot_rows, key) ?? skip
+        slot: names.name_column_get(slot_names, slot_rows, key) ?? skip
         if seen[slot] { skip }
         seen[slot] = true
         reached_modules.push(slots[slot].module_index)
@@ -72,16 +234,16 @@ sema_target_denial_check: fn(modules: [SemaGraphModuleResult], graph: SemaRegist
         row: reached_rows[at]
         at += 1
         effects: modules[module_index].functions[row].effects
-        if sema_effect_covered(effects.solved, denied).len() == 0 { skip }
+        if effect_covered(effects.solved, walk_row).len() == 0 { skip }
         loop edge in effects.call_edges {
-            next_slot: name_column_get(slot_names, slot_rows, edge) ?? skip
+            next_slot: names.name_column_get(slot_names, slot_rows, edge) ?? skip
             if seen[next_slot] { skip }
             seen[next_slot] = true
             reached_modules.push(slots[next_slot].module_index)
             reached_rows.push(slots[next_slot].row)
         }
         loop edge in effects.value_edges {
-            next_slot: name_column_get(slot_names, slot_rows, edge) ?? skip
+            next_slot: names.name_column_get(slot_names, slot_rows, edge) ?? skip
             if seen[next_slot] { skip }
             seen[next_slot] = true
             reached_modules.push(slots[next_slot].module_index)
@@ -93,34 +255,39 @@ sema_target_denial_check: fn(modules: [SemaGraphModuleResult], graph: SemaRegist
         module_index: reached_modules[reached_index]
         row: reached_rows[reached_index]
         function: modules[module_index].functions[row]
-        if module_is_core(function.module_identity) { skip }
-        if sema_effect_covered(function.effects.solved, denied).len() == 0 { skip }
-        ^found: [Diagnostic]{}
+        if names.module_is_core(function.module_identity) { skip }
+        if effect_covered(function.effects.solved, walk_row).len() == 0 { skip }
+        ^found: [foundation.Diagnostic]{}
         ^reported: ([loop _ in 0..<denied.len() { false }])
+        ^reported_reveal: false
         loop site in function.effects.direct_spans {
-            denial_index: sema_target_denied_by_index(site.name, denied) ?? skip
+            denial_index: target_denied_by_index(site.name, denied) ?? skip
             if reported[denial_index] { skip }
             reported[denial_index] = true
-            found.push(sema_target_denied_diagnostic(function.name, denied[denial_index], target, site.span))
+            found.push(target_denied_diagnostic(function.name, denied[denial_index], target, site.span))
         }
         loop call in modules[module_index].call_facts {
             if call.caller_key != function.key { skip }
             callee: call.callee ?? skip
-            if symbol_is_local(callee) { skip }
-            callee_slot: name_column_get(slot_names, slot_rows, symbol_table_key(graph.symbols, callee)) ?? skip
+            if types.symbol_is_local(callee) { skip }
+            callee_slot: names.name_column_get(slot_names, slot_rows, types.symbol_table_key(graph.symbols, callee)) ?? skip
             callee_function: modules[slots[callee_slot].module_index].functions[slots[callee_slot].row]
             // A call into a program function reports inside that function.
-            if !module_is_core(callee_function.module_identity) { skip }
+            if !names.module_is_core(callee_function.module_identity) { skip }
+            if web && !reported_reveal && callee_function.module_name == "core.crypto.expert" && callee_function.name == "reveal" {
+                reported_reveal = true
+                found.push(credential_reveal_on_web_diagnostic(function.name, target, call.span))
+            }
             loop effect_name in callee_function.effects.solved {
-                denial_index: sema_target_denied_by_index(effect_name, denied) ?? skip
+                denial_index: target_denied_by_index(effect_name, denied) ?? skip
                 if reported[denial_index] { skip }
                 reported[denial_index] = true
-                found.push(sema_target_denied_diagnostic(function.name, denied[denial_index], target, call.span))
+                found.push(target_denied_diagnostic(function.name, denied[denial_index], target, call.span))
             }
         }
         if found.len() == 0 { skip }
-        registration: sema_registration_module_index(graph, function.module_identity) ?? skip
-        sema_attach_diagnostic_source_locations(^found, 0, graph.modules[registration].source_segments)
+        registration: registration_module_index2(graph, function.module_identity) ?? skip
+        attach_diagnostic_source_locations(^found, 0, graph.modules[registration].source_segments)
         loop diagnostic in found { diagnostics.push(diagnostic) }
     }
 }
@@ -133,48 +300,48 @@ sema_target_denial_check: fn(modules: [SemaGraphModuleResult], graph: SemaRegist
 // the entries reach. A use the walk finds past the program's own code is
 // E3301 at the program's call that leads to it, and a body the program never
 // reaches is never refused.
-sema_target_no_os_reach_check: fn(modules: [SemaGraphModuleResult], graph: SemaRegistrationGraph, diagnostics: ^[Diagnostic]) {
+target_no_os_reach_check: fn(modules: [GraphModuleResult], graph: RegistrationGraph, diagnostics: ^[foundation.Diagnostic]) {
     if !graph.target_machine.no_os {
         return
     }
     // Each checked function once, at the id of its key in `keys`: its row of
     // `rows`. Row 0 stands for id 0, the empty key, which no function has.
-    ^keys: name_table()
-    ^rows: [SemaTargetSlot]{SemaTargetSlot{module_index: -1, row: -1}}
+    ^keys: names.name_table()
+    ^rows: [TargetSlot]{TargetSlot{module_index: -1, row: -1}}
     loop module_index in 0..<modules.len() {
         loop (row, function) in modules[module_index].functions {
-            if name_index(name_intern(^keys, function.key)) < rows.len() { skip }
-            rows.push(SemaTargetSlot{module_index: module_index, row: row})
+            if names.name_index(names.name_intern(^keys, function.key)) < rows.len() { skip }
+            rows.push(TargetSlot{module_index: module_index, row: row})
         }
     }
     // The functions the entries reach, in the order the walk first meets
     // them, and the position each was first reached from (-1 for an entry).
     ^parents: ([loop _ in rows { -2 }])
     ^reached: [Int]{}
-    loop key in sema_target_entry_keys(modules, graph) {
-        position: sema_target_position(keys, key) ?? skip
+    loop key in target_entry_keys(modules, graph) {
+        position: target_position(keys, key) ?? skip
         if parents[position] != -2 { skip }
         parents[position] = -1
         reached.push(position)
     }
-    ^reported: SemaKeyRows{}
+    ^reported: key_rows.KeyRows{}
     ^at: 0
     loop at < reached.len() {
         position: reached[at]
         at += 1
         function: modules[rows[position].module_index].functions[rows[position].row]
-        if sema_call_core_no_os_hint(function.module_name) != None {
-            sema_target_no_os_reach_report(modules, graph, rows, keys, parents, position, ^reported, ^diagnostics)
+        if call_core_no_os_hint(function.module_name) != None {
+            target_no_os_reach_report(modules, graph, rows, keys, parents, position, ^reported, ^diagnostics)
             skip
         }
         loop edge in function.effects.call_edges {
-            target: sema_target_position(keys, edge) ?? skip
+            target: target_position(keys, edge) ?? skip
             if parents[target] != -2 { skip }
             parents[target] = position
             reached.push(target)
         }
         loop edge in function.effects.value_edges {
-            target: sema_target_position(keys, edge) ?? skip
+            target: target_position(keys, edge) ?? skip
             if parents[target] != -2 { skip }
             parents[target] = position
             reached.push(target)
@@ -182,64 +349,66 @@ sema_target_no_os_reach_check: fn(modules: [SemaGraphModuleResult], graph: SemaR
     }
 }
 
-// The row of `rows` (sema_target_no_os_reach_check) of the function whose
-// key is `key`, by its id in `keys`; None for a key no function has.
-sema_target_position: fn(keys: NameTable, key: String) -> Int? {
-    found: name_find(keys, key) ?? return None
-    if name_index(found) == 0 { None } else { Val(name_index(found)) }
-}
-
-// The E3301 of a no-OS walk (sema_target_no_os_reach_check) that reached the
-// function at `position`, of a module that needs an OS, along `parents`: at
-// the program's own call that leads out of its code, once per such call. A
-// path that reaches the module straight from the program's own code was
-// refused in that body.
-sema_target_no_os_reach_report: fn(modules: [SemaGraphModuleResult], graph: SemaRegistrationGraph, rows: [SemaTargetSlot], keys: NameTable, parents: [Int], position: Int, reported: ^SemaKeyRows, diagnostics: ^[Diagnostic]) {
-    ^back: [Int]{position}
-    loop parents[back[back.len() - 1]] >= 0 { back.push(parents[back[back.len() - 1]]) }
-    steps: [loop at in 0..<back.len() { back[back.len() - 1 - at] }]
-    ^own: 0
-    loop own + 1 < steps.len() && sema_target_own_row(modules, graph, rows[steps[own + 1]]) {
-        own += 1
-    }
-    if own + 2 >= steps.len() || !sema_target_own_row(modules, graph, rows[steps[own]]) {
+// On a machine with no OS, each volatile read or write outside Core whose
+// pointer is a literal address (`mem.Ptr<T>.from_addr(0x…)`, as written or
+// through an immutable binding of one) is an MMIO access the
+// machine's facts must allow (jet_target_validate_mmio): inside one declared
+// MMIO region, under an `#Raw` gate with a reason. Each failure is E3313
+// at the access. An address computed at run time is not judged here.
+target_mmio_check: fn(modules: [GraphModuleResult], graph: RegistrationGraph, diagnostics: ^[foundation.Diagnostic]) {
+    machine: graph.target_machine
+    if !machine.no_os {
         return
     }
-    caller_slot: rows[steps[own]]
-    caller: modules[caller_slot.module_index].functions[caller_slot.row]
-    callee: modules[rows[steps[own + 1]].module_index].functions[rows[steps[own + 1]].row]
-    target: modules[rows[position].module_index].functions[rows[position].row]
-    ^span: caller.source_span
-    loop call in modules[caller_slot.module_index].call_facts {
-        if call.caller_key != caller.key { skip }
-        symbol: call.callee ?? skip
-        if symbol_is_local(symbol) || sema_target_position(keys, symbol_table_key(graph.symbols, symbol)) != .Val(steps[own + 1]) {
-            skip
+    // The keys of Core's volatile operations, found by the roles they fill.
+    ^volatile_keys: [String]{}
+    loop module_row in modules {
+        if !names.module_is_core(module_row.module_identity) { skip }
+        loop function in module_row.functions {
+            if function.role == "InlineVolatileRead" || function.role == "InlineVolatileWrite" {
+                volatile_keys.push(function.key.copy())
+            }
         }
-        span = call.span
-        break
     }
-    if !sema_key_report_first(^reported, caller.key, Val(span), "") {
+    if volatile_keys.len() == 0 {
         return
     }
-    hint: sema_call_core_no_os_hint(target.module_name) ?? return
-    short_name: if target.module_name.cut_last(".") == .Val(parts) { parts.after } else { target.module_name.copy() }
-    ^found: [Diagnostic]{sema_error("E3301", span, "`{callee.name}` reaches `{short_name}.{target.name}`, which is not available on a no-OS target.", "No-OS targets have no OS; only `core`-level APIs are available, in Core and packages as in the program's own code.", hint)}
-    registration: sema_registration_module_index(graph, caller.module_identity) ?? return
-    sema_attach_diagnostic_source_locations(^found, 0, graph.modules[registration].source_segments)
-    loop diagnostic in found { diagnostics.push(diagnostic) }
-}
-
-// Whether the function at `slot` is the program's own code: a function of
-// the package being built.
-sema_target_own_row: fn(modules: [SemaGraphModuleResult], graph: SemaRegistrationGraph, slot: SemaTargetSlot) -> Bool {
-    modules[slot.module_index].package_identity == graph.package_identity
+    // Each function once: a key two module results hold is judged at its first.
+    ^judged: names.name_table()
+    loop module_row in modules {
+        if names.module_is_core(module_row.module_identity) { skip }
+        ^found: [foundation.Diagnostic]{}
+        loop function in module_row.functions {
+            if names.name_find(judged, function.key) != None { skip }
+            ^_: names.name_intern(^judged, function.key)
+            loop node in function.tree.nodes {
+                if node.kind == .Call(callee, _, args) {
+                    if args.len() == 0 { skip }
+                    if !volatile_keys.contains(types.symbol_table_key(graph.symbols, graph.decls.rows[callee.row].symbol)) { skip }
+                    pointer: target_mmio_pointer(function.tree, args[0].value) ?? skip
+                    ^usage: target_machine.jet_target_machine_use_default()
+                    usage.mmio = [target_machine.MMIOAccess]{target_machine.MMIOAccess{address: pointer.address, size: target_facts.ByteSize{bytes: target_mmio_bytes(pointer.element)}, unsafe_gate: target_mmio_gate(function.tree, function.unsafe_gate, node.span)}}
+                    ^errors: [target_machine.MachineError]{}
+                    target_machine.jet_target_validate_mmio(machine, usage, ^errors)
+                    loop error in errors {
+                        ^diagnostic: target_machine.jet_target_machine_error_diagnostic(machine, error)
+                        diagnostic.span = Val(node.span)
+                        found.push(diagnostic)
+                    }
+                }
+            }
+        }
+        if found.len() == 0 { skip }
+        registration: registration_module_index2(graph, module_row.module_identity) ?? skip
+        attach_diagnostic_source_locations(^found, 0, graph.modules[registration].source_segments)
+        loop diagnostic in found { diagnostics.push(diagnostic) }
+    }
 }
 
 // The keys of the functions a build's artifact starts at: the entry module's
 // `run` and every function an Output links (sema_liveness_is_root). A
 // `build: fn` runs on the building machine, not the target.
-sema_target_entry_keys: fn(modules: [SemaGraphModuleResult], graph: SemaRegistrationGraph) -> [String] {
+target_entry_keys: fn(modules: [GraphModuleResult], graph: RegistrationGraph) -> [String] {
     ^roots: [String]{}
     loop module_row in modules {
         loop function in module_row.functions {
@@ -249,7 +418,7 @@ sema_target_entry_keys: fn(modules: [SemaGraphModuleResult], graph: SemaRegistra
         }
     }
     loop reference in graph.output_name_references {
-        roots.push(symbol_table_key(graph.symbols, reference.symbol.id))
+        roots.push(types.symbol_table_key(graph.symbols, reference.symbol.id))
     }
     roots
 }
@@ -257,32 +426,8 @@ sema_target_entry_keys: fn(modules: [SemaGraphModuleResult], graph: SemaRegistra
 // Whether the build's machine has no heap: a machine with no OS whose
 // allocator provides none. Nothing such a program reaches may allocate
 // (sema_effect_check_heap_free).
-sema_target_heap_free: fn(graph: SemaRegistrationGraph) -> Bool {
-    graph.target_machine.no_os && !jet_target_allocator_provides_heap(graph.target_machine.allocator)
-}
-
-// Where a checked function's body is: its module result and its row there.
-SemaTargetSlot: struct {
-    module_index: Int,
-    row: Int,
-}
-
-// Index in `denied` of the effect that covers `effect_name`, None when none
-// does. An `Exec` leaf acting on the program's own process (reading its
-// arguments, ending it) needs no process service, so only a denial that names
-// it exactly refuses it; the `Exec` root's denial refuses starting other
-// programs.
-sema_target_denied_by_index: fn(effect_name: String, denied: [String]) -> Int? {
-    own_process: authority_own_process_leaf(effect_name)
-    loop (index, denial) in denied {
-        if own_process && denial != effect_name { skip }
-        if sema_effect_denies(denial, effect_name) { return Val(index) }
-    }
-    None
-}
-
-sema_target_denied_diagnostic: fn(function: String, denied: String, target: String, span: Span) -> Diagnostic {
-    sema_error("E1123", span, "`{function}` uses `{denied}`, which target `{target}` denies", "an artifact built for `{target}` gets only the services that machine provides, and it lacks the one `{denied}` needs", "keep the `{denied}` work out of the code this entry reaches, or build the entry for a target that provides `{denied}`")
+target_heap_free: fn(graph: RegistrationGraph) -> Bool {
+    graph.target_machine.no_os && !target_machine.jet_target_allocator_provides_heap(graph.target_machine.allocator)
 }
 
 // On a machine with no OS: each Core operation a program module uses (its
@@ -293,40 +438,63 @@ sema_target_denied_diagnostic: fn(function: String, denied: String, target: Stri
 // `typed_head`) needs no service, and `#Live`'s terminal (a row naming only
 // `core.term`) is refused at the block (E3301). A module no machine without
 // an OS can serve is refused at each call instead (E3301,
-// sema_call_core_no_os_hint), the validator's runtime-layer rows are those
-// E3301 reports and its allocator rows the heap proof's E3303
-// (sema_effect_check_heap_free), so only its capability rows are reported
-// here.
-sema_target_capability_check: fn(graph: SemaRegistrationGraph, core_usage: SemaCoreUsageResult, diagnostics: ^[Diagnostic]) -> Bool {
+// sema_call_core_no_os_hint), and the validator's allocator rows are the heap
+// proof's E3303 (sema_effect_check_heap_free), which refuses the alloc layer
+// where code allocates. Of its runtime-layer rows, an operation of any other
+// module whose solved row uses an effect only an OS serves
+// (jet_target_hosted_effects) is the hosted layer: E3310 at its first site.
+target_capability_check: fn(graph: RegistrationGraph, modules: [GraphModuleResult], core_usage: Result2, diagnostics: ^[foundation.Diagnostic]) -> Bool {
     machine: graph.target_machine
     if !machine.no_os { return true }
+    available: target_machine.jet_target_max_runtime_layer(machine)
+    hosted: target_machine.jet_target_hosted_effects()
+    // Each Core operation once, by its `module.name` path: its row of
+    // `operations`. Row 0 stands for id 0, the empty path.
+    ^operation_paths: names.name_table()
+    ^operations: [TargetSlot]{TargetSlot{module_index: -1, row: -1}}
+    loop module_index in 0..<modules.len() {
+        loop (row, function) in modules[module_index].functions {
+            if !names.module_is_core(function.module_identity) { skip }
+            if names.name_index(names.name_intern(^operation_paths, "{function.module_name}.{function.name}")) < operations.len() { skip }
+            operations.push(TargetSlot{module_index: module_index, row: row})
+        }
+    }
     // The profile's own gaps hold for every program; only what a use adds is
     // the program's.
-    declared: jet_target_machine_validate(machine, jet_target_machine_use_default())
+    declared: target_machine.jet_target_machine_validate(machine, target_machine.jet_target_machine_use_default())
     ^complete: true
     loop module_usage in core_usage.modules {
-        if module_is_core(module_usage.module_identity) { skip }
-        ^found: [Diagnostic]{}
-        ^reported: [TargetMachineError]{}
+        if names.module_is_core(module_usage.module_identity) { skip }
+        ^found: [foundation.Diagnostic]{}
+        ^reported: [target_machine.MachineError]{}
         loop site in module_usage.usage_spans {
-            parts: core_path_parts(site.usage)
-            member_head: if parts.member.split_once(".") == .Val(cut) { cut.before } else { parts.member }
+            parts: core_modules.core_path_parts(site.usage)
+            member_head: if parts.member.split_once(".") == .Val(cut) { cut.before } else { parts.member.copy() }
             if member_head == "" || member_head == "__type__" || member_head == "typed_head" { skip }
-            if sema_call_core_no_os_hint(parts.module_name) != None { skip }
-            loop error in jet_target_machine_validate(machine, jet_target_machine_use_from_core_apis([String]{site.usage.copy()})) {
+            if call_core_no_os_hint(parts.module_name) != None { skip }
+            loop error in target_machine.jet_target_machine_validate(machine, target_machine.jet_target_machine_use_from_core_apis([String]{site.usage.copy()})) {
                 if declared.contains(error) || reported.contains(error) { skip }
-                ^diagnostic: jet_target_machine_error_diagnostic(machine, error)
+                ^diagnostic: target_machine.jet_target_machine_error_diagnostic(machine, error)
                 if diagnostic.code != "E3311" { skip }
                 reported.push(error)  // copy: the validator's list keeps its row.
                 diagnostic.span = Val(site.span)
                 found.push(diagnostic)
             }
+            position: target_position(operation_paths, site.usage) ?? skip
+            if !target_uses_hosted(modules[operations[position].module_index].functions[operations[position].row].effects, hosted) { skip }
+            layer_error: target_machine.MachineError.CoreAPIUnavailable{api: site.usage.copy(), required: .Std, available: available}
+            if reported.contains(layer_error) { skip }
+            ^layer_diagnostic: target_machine.jet_target_machine_error_diagnostic(machine, layer_error)
+            reported.push(layer_error)
+            layer_diagnostic.span = Val(site.span)
+            found.push(layer_diagnostic)
         }
         if found.len() == 0 { skip }
         complete = false
-        registration: sema_registration_module_index(graph, module_usage.module_identity) ?? skip
-        sema_attach_diagnostic_source_locations(^found, 0, graph.modules[registration].source_segments)
+        registration: registration_module_index2(graph, module_usage.module_identity) ?? skip
+        attach_diagnostic_source_locations(^found, 0, graph.modules[registration].source_segments)
         loop diagnostic in found { diagnostics.push(diagnostic) }
     }
     complete
+}
 }

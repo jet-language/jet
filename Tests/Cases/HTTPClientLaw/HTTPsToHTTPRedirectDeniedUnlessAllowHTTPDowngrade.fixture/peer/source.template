@@ -1,0 +1,42 @@
+use {
+    net: core.net
+    files: core.files
+}
+PEER_CRLF: "\r\n"
+
+has_head_end: fn(raw: [U8]) -> Bool {
+    if raw.len() < 4 { return false }
+    loop start in 0..<(raw.len() - 3) {
+        if raw[start] == 13 && raw[start + 1] == 10 && raw[start + 2] == 13 && raw[start + 3] == 10 { return true }
+    }
+    return false
+}
+
+prefix: fn(raw: [U8], want: [U8]) -> Bool {
+    if raw.len() < want.len() { return false }
+    loop i in 0..<want.len() { if raw[i] != want[i] { return false } }
+    return true
+}
+
+// The plain HTTP origin the HTTPS redirect points at. It writes the HTTPS
+// peer's whole 302 answer (OpenSSL `s_server -HTTP` sends a file verbatim),
+// publishes its address, and answers the one request a client allowed to
+// downgrade makes.
+run: fn() {
+    listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
+    address: listener.local_addr() !! panic("address")
+    redirect: "HTTP/1.1 302 Found{PEER_CRLF}Location: http://{address}/plain{PEER_CRLF}Content-Length: 0{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}"
+    files.write_atomic("{work}/redirect", redirect.bytes()) !! panic("publish redirect")
+    files.write_atomic("{work}/addr.txt", address.bytes()) !! panic("publish address")
+    ^stream: listener.accept() !! panic("accept")
+    ^request: [U8]{}
+    loop !has_head_end(request) {
+        ^block: [U8]{}
+        #Deadline(5s) { block = stream.read_bytes(512) !! panic("request read") }
+        assert(block.len() > 0)
+        loop byte in block { request.push(byte) }
+        assert(request.len() <= 65536)
+    }
+    assert(prefix(request, "GET /plain HTTP/1.1{PEER_CRLF}".bytes()))
+    stream.write_bytes("HTTP/1.1 200 OK{PEER_CRLF}Content-Length: 2{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}ok".bytes()) !! panic("response write")
+}

@@ -1,21 +1,21 @@
-# Proves all managed async FFI callback lifecycle invariants:
-# 1. Captured heap state stays alive after the registering function returns.
-# 2. Borrowed `event.stop()` closes admission without deadlocking on itself.
-# 3. Late invocation after `event.stop()` is refused.
-# 4. In-flight invocation on a foreign C pthread drains before `unsubscribe`
-#    resolves and releases captures.
-# 5. Stale foreign invocation after `unsubscribe` is refused without UAF, and
-#    scope-end drop closes/drains cleanly.
+# Owned captures outlive registration and survive repeated foreign calls.
+# Stop refuses further events; close drains before returning, rejects stale
+# tokens, and runs exactly once on success, drop, cancellation and C error.
 requires: os:unix
 fixture: ManagedAsyncCallbackLifecycle.fixture
 env: NO_COLOR=1
 env: JETPACK_ROOT={work}/jetpack
-step: jet inspect bind c/source.h --pkg source
-exit: 0
 step: jet check main.jet
 exit: 0
-step: jet build main.jet
-exit: 0
-step: built
+step: jet run -O0 --checked-alloc main.jet
 exit: 0
 stdout: = managed_async_callback_lifecycle.out
+stderr: !~ "live at exit" # no unowned blocks left after callback cleanup
+step: jet run -O1 --checked-alloc main.jet
+exit: 0
+stdout: = managed_async_callback_lifecycle.out
+stderr: !~ "live at exit" # no unowned blocks at O1
+step: jet run -O2 --checked-alloc main.jet
+exit: 0
+stdout: = managed_async_callback_lifecycle.out
+stderr: !~ "live at exit" # no unowned blocks at O2

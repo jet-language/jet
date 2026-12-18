@@ -11,7 +11,13 @@
 // until its TEXT_RATCHET_* ceiling is lowered to it, so the ratchet keeps
 // every fall. Each count reaches 0.
 
-TEXT_RATCHET_NO_UI: 164
+use {
+    decisions
+    diagnostic_census
+    repo_root
+}
+
+TEXT_RATCHET_NO_UI: 156
 
 TEXT_RATCHET_GENERIC_WHY: 0
 
@@ -66,14 +72,14 @@ text_ratchet_rows: fn(text: String) -> [TextRatchetRow] {
             skip
         }
         if !line.starts_with(" ") && line.ends_with(": struct {{") {
-            name = "Jet.{dc_slice(line, 0, line.count_bytes() - 10)}"
+            name = "Jet.{shared3.dc_slice(line, 0, line.count_bytes() - 10)}"
         } else if line == "    impl Diagnostic {{" {
             code = ""
             why = ""
             texts = [String]{}
             open = true
         } else if open && line.starts_with("        code: \"") && line.ends_with("\",") {
-            code = dc_slice(line, 15, line.count_bytes() - 2)
+            code = shared3.dc_slice(line, 15, line.count_bytes() - 2)
         } else if open && text_ratchet_column(line) != "" {
             opened: text_ratchet_column(line)
             if line.ends_with("{{") && (opened == "what" || opened == "why" || opened == "fix") {
@@ -100,12 +106,12 @@ text_ratchet_rows: fn(text: String) -> [TextRatchetRow] {
 text_ratchet_generic_why: fn(why: String) -> Bool {
     if why == "" || why.ends_with("{{ \"\" }}") || why == "\"\"" { return true }
     at: why.find("The registered ") ?? return false
-    dc_slice(why, at, why.count_bytes()).contains(" rule applies here")
+    shared3.dc_slice(why, at, why.count_bytes()).contains(" rule applies here")
 }
 
 // Whether any of `texts` cites a decision ID.
 text_ratchet_decision: fn(texts: [String]) -> Bool {
-    texts.any(fn(text) { decision_id_in_line(text) || short_decision_id_in_line(text) })
+    texts.any(fn(text) { decisions.decision_id_in_line(text) || decisions.short_decision_id_in_line(text) })
 }
 
 // The ratchet's problems for one count: `found` lists the rows the count
@@ -147,15 +153,15 @@ text_ratchet_check: fn(label: String, constant: String, found: [String], ceiling
 }
 
 #Test("diagnostic text ratchet: rows without a ui snapshot, generic Whys and decision IDs in user-facing columns only fall") {
-    guards_enter_root()
-    census: census_rows(dc_registered_rows(), census_emitted(), census_carriers())
+    repo_root.guards_enter_root()
+    census: diagnostic_census.census_rows(shared3.dc_registered_rows(), diagnostic_census.census_emitted(), diagnostic_census.census_carriers())
     ^no_ui: [String]{}
     loop row in census {
         if row.status == "active" && row.carriage != "ui" { no_ui.push("{row.code} {row.name}") }
     }
     ^generic: [String]{}
     ^decision: [String]{}
-    loop row in text_ratchet_rows(dc_read("Compiler/Prelude/Diagnostics.jet")) {
+    loop row in text_ratchet_rows(shared3.dc_read("Compiler/Prelude/Diagnostics.jet")) {
         if text_ratchet_generic_why(row.why) { generic.push("{row.code} {row.name}") }
         if text_ratchet_decision(row.texts) { decision.push("{row.code} {row.name}") }
     }
@@ -165,3 +171,5 @@ text_ratchet_check: fn(label: String, constant: String, found: [String], ceiling
     text_ratchet_check("rows with a decision ID in a user-facing column", "TEXT_RATCHET_DECISION_ID", decision, TEXT_RATCHET_DECISION_ID, ^problems)
     assert(problems.len() == 0, problems.join("\n"))
 }
+
+shared3: module {}

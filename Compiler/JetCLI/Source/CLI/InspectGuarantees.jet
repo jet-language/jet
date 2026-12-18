@@ -1,0 +1,245 @@
+// `jet inspect guarantees`: deterministic view of effective package policy
+// rules, authority grants, and per-dependency guarantee posture (`proven`,
+// `watched`, `fenced`, `TRUSTED`), plus honest limits lines for single-file
+// and freestanding runs.
+use {
+    verbs: jet_driver.verbs
+    target_facts: jet_foundation.target_facts
+    shared4: jet_pkg_model.shared4
+    guarantees_files: core.files
+}
+use {
+    dependencies: jet_pkg_model.dependencies
+    policy: jet_foundation.policy
+    status
+}
+
+GuaranteeDepRow: struct {
+    name: String,
+    source: String,
+    posture: String,
+    reason: String,
+}
+
+priv jet_cli_guarantees_find_manifest_dir: fn(entry_file: String) -[FS]> String? {
+    ^dir: if guarantees_files.is_dir(entry_file) { entry_file.copy() } else { guarantees_files.dirname(entry_file) }
+    if dir == "" { dir = "." }
+    ^steps: 0
+    loop steps < 64 {
+        steps += 1
+        candidate: "{dir}/package.jet"
+        if guarantees_files.exists(candidate) { return Val(dir) }
+        parent: guarantees_files.dirname(dir)
+        if parent == "" || parent == dir { break }
+        dir = parent
+    }
+    None
+}
+
+priv jet_cli_guarantees_is_freestanding: fn(layer: target_facts.RuntimeLayer?, target_machine: String) -> Bool {
+    if layer == Val(target_facts.RuntimeLayer.Core) { return true }
+    if target_machine == "" { return false }
+    lower: target_machine.to_lower()
+    lower.contains("freestanding") || lower.contains("-none") || lower.ends_with("none")
+}
+
+priv jet_cli_guarantees_dir_has_raw: fn(dir: String, depth: Int) -[FS]> Bool {
+    if depth > 12 || !guarantees_files.exists(dir) { return false }
+    entries: guarantees_files.list_dir(dir) !! return false
+    loop entry in entries {
+        if entry.name.starts_with(".") { skip }
+        if entry.is_dir {
+            if entry.name == "Tests" || entry.name == "Fixtures" { skip }
+            if jet_cli_guarantees_dir_has_raw(entry.path, depth + 1) { return true }
+            skip
+        }
+        if !entry.name.ends_with(".jet") || entry.name == "package.jet" { skip }
+        text: guarantees_files.read(entry.path) !! skip
+        if text.contains("#Raw") || text.contains("-[Raw]") || text.contains(", Raw]") || text.contains("[Raw,") {
+            return true
+        }
+    }
+    false
+}
+
+priv jet_cli_guarantees_dep_row: fn(manifest_dir: String, name: ^^String, dep: shared4.DepSource, contain: [String], harden: Bool) -[FS]> GuaranteeDepRow {
+    source_text: dependencies.pkg_dep_display(dep)
+    contained: contain.contains(name)
+    if dep == {
+        .CLib(_) | .Foreign(_, _) -> {
+            if harden {
+                return GuaranteeDepRow{name: name, source: source_text, posture: "fenced", reason: "foreign dependency contained by policy.harden"}
+            }
+            if contained {
+                return GuaranteeDepRow{name: name, source: source_text, posture: "fenced", reason: "foreign dependency listed in policy.contain"}
+            }
+            GuaranteeDepRow{name: name, source: source_text, posture: "TRUSTED", reason: "uncontained foreign dependency"}
+        }
+        .Provider(provider, target) -> {
+            if contained {
+                return GuaranteeDepRow{name: name, source: source_text, posture: "fenced", reason: "dependency listed in policy.contain"}
+            }
+            if provider == .Path {
+                dep_dir: "{manifest_dir}/{target}"
+                if jet_cli_guarantees_dir_has_raw(dep_dir, 0) {
+                    reason: if harden { "Jet dependency with #Raw regions guarded by policy.harden sentries" } else { "Jet dependency with audited #Raw regions" }
+                    return GuaranteeDepRow{name: name, source: source_text, posture: "watched", reason: reason}
+                }
+            }
+            GuaranteeDepRow{name: name, source: source_text, posture: "proven", reason: "safe Jet dependency with no #Raw or foreign boundary"}
+        }
+        .Version(_) | .Git(_, _) -> {
+            if contained {
+                return GuaranteeDepRow{name: name, source: source_text, posture: "fenced", reason: "dependency listed in policy.contain"}
+            }
+            GuaranteeDepRow{name: name, source: source_text, posture: "proven", reason: "safe Jet dependency"}
+        }
+    }
+}
+
+priv jet_cli_guarantees_sorted_strings: fn(items: [String]) -> [String] {
+    ^out: [loop item in items { item.copy() }]
+    out.sort()
+    out
+}
+
+priv jet_cli_guarantees_sorted_dep_names: fn(deps: [String:shared4.DepSource]) -> [String] {
+    ^names: [String]{}
+    loop (name, _) in deps { names.push(name.copy()) }
+    names.sort()
+    names
+}
+
+priv jet_cli_guarantees_sorted_grants: fn(grants: [shared4.PackageGrant]) -> [shared4.PackageGrant] {
+    ^out: [loop grant in grants { grant.copy() }]
+    out.sort_by(fn(left: shared4.PackageGrant, right: shared4.PackageGrant) { left.package <=> right.package })
+    out
+}
+
+shared5: module {
+inspect_guarantees: fn(file: String, target_machine: String, json: Bool, _color: Bool) -[FS, Env]> Plan4 {
+    freestanding_flag: jet_cli_guarantees_is_freestanding(None, target_machine)
+    manifest_dir: jet_cli_guarantees_find_manifest_dir(file) ?? {
+        ^limits: [String]{"single-file run: no package guarantee dial; package-level policy.contain and policy.harden require package.jet"}
+        if freestanding_flag {
+            limits.push("freestanding target: no hosted OS sandbox; runtime containment and sentry isolation are unavailable")
+        }
+        if json {
+            fields: [status.Field2]{
+                status.field4("mode", status.text10("single-file")),
+                status.field4("file", status.text10(file)),
+                status.field4("freestanding", status.bool4(freestanding_flag)),
+                status.field4("harden", status.bool4(false)),
+                status.field4("contain", status.texts2([String]{})),
+                status.field4("dependencies", status.array3([status.Value2]{})),
+                status.field4("limits", status.texts2(limits)),
+            }
+            return done2("{status.render10("inspect.guarantees", true, fields)}\n", "", verbs.EXIT_OK2)
+        }
+        ^out: "Guarantees (single-file)\nTarget: {file}\n"
+        loop line in limits { out = "{out}Limits: {line}\n" }
+        return done2(out, "", verbs.EXIT_OK2)
+    }
+    loaded: shared4.PackageFacts.load(manifest_dir) !! {
+        return done2("", "Error: Jet.InvalidPackageManifest: {err.message()}\n", verbs.EXIT_USER_ERROR2)
+    }
+    facts: loaded ?? {
+        return done2("", "Error: Jet.InvalidPackageManifest: could not load {manifest_dir}/package.jet\n", verbs.EXIT_USER_ERROR2)
+    }
+    freestanding: jet_cli_guarantees_is_freestanding(facts.layer, target_machine)
+    contain: jet_cli_guarantees_sorted_strings(facts.policy.contain)
+    allow_list: if facts.effects_allow == .Val(items) { jet_cli_guarantees_sorted_strings(items) } else { [String]{} }
+    deny_list: if facts.effects_deny == .Val(items) { jet_cli_guarantees_sorted_strings(items) } else { [String]{} }
+    lints_deny: if facts.policy.lints_deny == .Val(items) { jet_cli_guarantees_sorted_strings(items) } else { [String]{} }
+    raw_policy: if facts.policy.unsafe_paths == {
+        .Val(paths) -> if paths.len() == 0 { ".Deny" } else { ".Paths([{jet_cli_guarantees_sorted_strings(paths).join(", ")}])" }
+        None -> "default"
+    }
+    expert_policy: if facts.policy.expert == {
+        .Val(allowed) -> if allowed { ".Allow" } else { ".Deny" }
+        None -> "default"
+    }
+    deps_policy: if facts.policy.deps == {
+        .Val(allowed) -> ".List([{jet_cli_guarantees_sorted_strings(allowed).join(", ")}])"
+        None -> "unrestricted"
+    }
+    ^dep_rows: [GuaranteeDepRow]{}
+    loop dep_name in jet_cli_guarantees_sorted_dep_names(facts.deps) {
+        if facts.deps.get(dep_name) == .Val(dep_source) {
+            dep_rows.push(jet_cli_guarantees_dep_row(manifest_dir, dep_name.copy(), dep_source, contain, facts.policy.harden))
+        }
+    }
+    ^limits: [String]{}
+    if freestanding {
+        limits.push("freestanding target: no hosted OS sandbox; runtime containment and sentry isolation are unavailable")
+    }
+    sorted_grants: jet_cli_guarantees_sorted_grants(facts.grants)
+    ^decl_lines: [String]{}
+    loop decl in facts.policy.declarations {
+        decl_lines.push("{policy.scope_name2(decl.scope)}.{policy.key_name2(decl.key)}={policy.value_display(decl.value)}")
+    }
+    decl_lines.sort()
+    if json {
+        dep_json: [loop row in dep_rows {
+            status.object3([status.Field2]{
+                status.field4("name", status.text10(row.name)),
+                status.field4("source", status.text10(row.source)),
+                status.field4("posture", status.text10(row.posture)),
+                status.field4("reason", status.text10(row.reason)),
+            })
+        }]
+        grant_json: [loop grant in sorted_grants {
+            g_allow_list: if grant.allow == .Val(items) { jet_cli_guarantees_sorted_strings(items) } else { [String]{} }
+            status.object3([status.Field2]{
+                status.field4("package", status.text10(grant.package)),
+                status.field4("allow", status.texts2(g_allow_list)),
+                status.field4("deny", status.texts2(jet_cli_guarantees_sorted_strings(grant.deny))),
+            })
+        }]
+        fields: [status.Field2]{
+            status.field4("mode", status.text10("package")),
+            status.field4("package", status.text10(facts.name)),
+            status.field4("freestanding", status.bool4(freestanding)),
+            status.field4("harden", status.bool4(facts.policy.harden)),
+            status.field4("contain", status.texts2(contain)),
+            status.field4("policy_raw", status.text10(raw_policy)),
+            status.field4("policy_expert", status.text10(expert_policy)),
+            status.field4("policy_deps", status.text10(deps_policy)),
+            status.field4("policy_lints_deny", status.texts2(lints_deny)),
+            status.field4("policy_declarations", status.texts2(decl_lines)),
+            status.field4("authority_allow", status.texts2(allow_list)),
+            status.field4("authority_deny", status.texts2(deny_list)),
+            status.field4("authority_grants", status.array3(grant_json)),
+            status.field4("dependencies", status.array3(dep_json)),
+            status.field4("limits", status.texts2(limits)),
+        }
+        return done2("{status.render10("inspect.guarantees", true, fields)}\n", "", verbs.EXIT_OK2)
+    }
+    harden_text: if facts.policy.harden { "true" } else { "false" }
+    contain_text: if contain.len() == 0 { "none" } else { contain.join(", ") }
+    allow_text: if facts.effects_allow == None { "default" } else if allow_list.len() == 0 { "none" } else { allow_list.join(", ") }
+    deny_text: if deny_list.len() == 0 { "none" } else { deny_list.join(", ") }
+    lints_text: if lints_deny.len() == 0 { "none" } else { lints_deny.join(", ") }
+    ^out: "Guarantees: {facts.name}\n"
+    out = "{out}Policy: harden={harden_text}, contain=[{contain_text}], raw={raw_policy}, expert={expert_policy}, deps={deps_policy}, lints.deny=[{lints_text}]\n"
+    if decl_lines.len() > 0 {
+        out = "{out}Scoped policy: {decl_lines.join(", ")}\n"
+    }
+    out = "{out}Authority: allow=[{allow_text}], deny=[{deny_text}]\n"
+    loop grant in sorted_grants {
+        g_allow: if grant.allow == .Val(items) { jet_cli_guarantees_sorted_strings(items).join(", ") } else { "default" }
+        g_deny: jet_cli_guarantees_sorted_strings(grant.deny).join(", ")
+        out = "{out}Grant {grant.package}: allow=[{g_allow}], deny=[{g_deny}]\n"
+    }
+    if dep_rows.len() == 0 {
+        out = "{out}Dependencies: none\n"
+    } else {
+        out = "{out}Dependencies:\n"
+        loop row in dep_rows {
+            out = "{out}  {row.name}  {row.posture}  ({row.source}; {row.reason})\n"
+        }
+    }
+    loop line in limits { out = "{out}Limits: {line}\n" }
+    done2(out, "", verbs.EXIT_OK2)
+}
+}

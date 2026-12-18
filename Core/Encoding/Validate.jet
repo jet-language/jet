@@ -1,7 +1,7 @@
 // core.encoding.validate — a type's field checks, and the builder that
 // writes them.
 //
-// `impl T.Validate { validate: fn(self) ValidationError! { … } }` gives a
+// `impl T.Validate { validate: fn(self) ValidationError<T>! { … } }` gives a
 // type its own checks. The trait bounds `validate` to `-[]>`, so a check
 // that logs or does I/O is refused at the impl. The generated decode of a
 // struct that implements `Validate` runs it on every value it decodes and
@@ -11,10 +11,11 @@
 // check needs outside context: `.check(condition, at: .field, reason:
 // "message")` records one `FieldError{path: "field", reason: message}` when
 // the condition fails, and `.finish()` returns the value, or a
-// `ValidationError` holding every failure in check order. `at:` is a
-// `KeyPath<T, F>`, so a name `T` doesn't declare is a build error at the dot,
-// and a nested field is its chain: `at: .address.city` records the path
-// `"address.city"`, the dotted path decode reports for the same field.
+// `ValidationError<T>` holding every failure in check order. `at:` is a
+// `FieldPath<T>`, so a name `T` doesn't declare is a build error at the dot,
+// a nested field is its chain (`at: .address.city` records `"address.city"`),
+// and an indexed list step is checked statically (`at: .steps[i].title`
+// records `"steps[{i}].title"`). Any `KeyPath<T, V>` widens to `FieldPath<T>`.
 // Each step consumes the builder it is called on. The bare names
 // `Validate`, `FieldChecks` and `ValidationError` load this module on
 // demand, so a program that never checks a value never loads it.
@@ -23,13 +24,59 @@
 /// order, or nothing when the value is valid. Write the checks with
 /// `FieldChecks.over(value)`; `Validate` itself declares no statics.
 Validate: trait {
-    validate: fn(self) -[]> ValidationError!,
+    validate: fn(self) -[]> ValidationError<Self>!,
 }
 
-/// Every field a value failed, in check order.
+/// Every field a value of `T` failed, in check order.
 #Error
-ValidationError: struct {
+ValidationError: struct<T> {
     fields: [FieldError],
+
+    /// Every failure message recorded at `path` (including nested dotted
+    /// paths such as `.ship_to.country` and indexed list steps such as
+    /// `.steps[i].title`), in check order.
+    ///
+    /// ```jet
+    /// failed: ValidationError<FieldError>{fields: [FieldError]{FieldError{path: "path", reason: "empty"}, FieldError{path: "", reason: "root"}}}
+    /// failed.errors_at(.path)[0] // => empty
+    /// ```
+    errors_at: fn(self, path: FieldPath<T>) -> [String] {
+        wanted: path.name()
+        ^out: [String]{}
+        loop failure in self.fields {
+            if failure.path == wanted { out.push(failure.reason.copy()) }
+        }
+        out
+    }
+
+    /// Whether any failure in this error is recorded at `path`.
+    ///
+    /// ```jet
+    /// failed: ValidationError<FieldError>{fields: [FieldError]{FieldError{path: "path", reason: "empty"}}}
+    /// failed.has_error_at(.path) // => true
+    /// ```
+    has_error_at: fn(self, path: FieldPath<T>) -> Bool {
+        wanted: path.name()
+        loop failure in self.fields {
+            if failure.path == wanted { return true }
+        }
+        false
+    }
+
+    /// Every whole-value / root failure message (those recorded with an empty
+    /// path `""`), in check order.
+    ///
+    /// ```jet
+    /// failed: ValidationError<FieldError>{fields: [FieldError]{FieldError{path: "path", reason: "empty"}, FieldError{path: "", reason: "root"}}}
+    /// failed.form_errors()[0] // => root
+    /// ```
+    form_errors: fn(self) -> [String] {
+        ^out: [String]{}
+        loop failure in self.fields {
+            if failure.path == "" { out.push(failure.reason.copy()) }
+        }
+        out
+    }
 }
 
 /// The checks on one value of `T`, collected until `finish`:
@@ -41,9 +88,9 @@ FieldChecks: struct<T> {
     /// Starts the checks on `value`, with no failures yet.
     ///
     /// ```jet
-    /// checks: FieldChecks.over(ValidationError{fields: [FieldError]{}})
+    /// checks: FieldChecks.over(FieldError{path: "ok", reason: ""})
     /// checks.errors.len() // => 0
-    /// (checks.finish() !! ValidationError{fields: [FieldError]{FieldError{path: "", reason: ""}}}).fields.len() // => 0
+    /// (checks.finish() !! FieldError{path: "", reason: ""}).path // => ok
     /// ```
     over: fn(value: T) -> FieldChecks<T> {
         // copy: the builder owns the checked value; the caller keeps its own
@@ -55,34 +102,35 @@ FieldChecks: struct<T> {
     /// `.finish()`. The chain starts at `FieldChecks.over(value)`.
     ///
     /// ```jet
-    /// value: ValidationError{fields: [FieldError]{}}
-    /// checks: FieldChecks.over(value).check(value.fields.len() > 0, at: .fields, reason: "empty").check(true, at: .fields, reason: "never")
+    /// value: FieldError{path: "", reason: ""}
+    /// start: FieldChecks.over(value)
+    /// checks: start.check(value.path.len() > 0, at: .path, reason: "empty")
     /// checks.errors.len() // => 1
-    /// checks.errors[0].path // => fields
+    /// checks.errors[0].path // => path
     /// checks.errors[0].reason // => empty
     /// ```
-    check: fn<F>(^^self, holds: Bool, at: KeyPath<T, F>, reason: String) -> FieldChecks<T> {
+    check: fn(^^self, holds: Bool, at: FieldPath<T>, reason: String) -> FieldChecks<T> {
         if holds { return self }
-        ^errors: self.errors
+        ^errors: self.errors.copy()
         errors.push(FieldError{path: at.name(), reason: reason.copy()})
         FieldChecks<T>{value: self.value, errors: errors}
     }
 
     /// The value when every check held; otherwise every failure, in order,
-    /// as one `ValidationError`.
+    /// as one `ValidationError<T>`.
     ///
     /// ```jet
-    /// value: ValidationError{fields: [FieldError]{}}
-    /// failed: if FieldChecks.over(value).check(false, at: .fields, reason: "empty").finish() == {
+    /// value: FieldError{path: "ok", reason: ""}
+    /// failed: if FieldChecks.over(value).check(false, at: .path, reason: "empty").finish() == {
     ///     .Ok(_) -> 0
     ///     .Err(error) -> error.fields.len()
     /// }
     /// failed // => 1
-    /// kept: FieldChecks.over(value).check(true, at: .fields, reason: "").finish() !! ValidationError{fields: [FieldError]{FieldError{path: "", reason: ""}}}
-    /// kept.fields.len() // => 0
+    /// kept: FieldChecks.over(value).check(true, at: .path, reason: "").finish() !! FieldError{path: "", reason: ""}
+    /// kept.path // => ok
     /// ```
-    finish: fn(^^self) -> T ValidationError! {
-        if !self.errors.is_empty() { return Err(ValidationError{fields: self.errors}) }
+    finish: fn(^^self) -> T ValidationError<T>! {
+        if !self.errors.is_empty() { return Err(ValidationError<T>{fields: self.errors.copy()}) }
         self.value
     }
 }

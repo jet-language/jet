@@ -1,0 +1,87 @@
+// Deterministic guard proving that sema effects, foundation policy, the
+// package effect budget, build effects, both purity checkers, the driver
+// service-root demand table, and the REPL authorizer read the single
+// effect-root table (`common.ROOTS` / `common.VOCABULARY_ROWS` in
+// `Compiler/JetFoundation/Source/Registry/EffectVocabulary.jet`) and hold no
+// private hardcoded copy of the root table.
+
+use repo_root
+
+SERT_VOCABULARY_FILE: "Compiler/JetFoundation/Source/Registry/EffectVocabulary.jet"
+
+SERT_EFFECT_ROOT_WORDS: [String]{
+    "\"FS\"",
+    "\"Net\"",
+    "\"IO\"",
+    "\"Time\"",
+    "\"Rand\"",
+    "\"Env\"",
+    "\"DB\"",
+    "\"Exec\"",
+    "\"Log\"",
+    "\"Secret\"",
+}
+
+SERT_CONSUMERS: [String]{
+    "Compiler/JetSema/Source/Sema/Effects/Checks.jet",
+    "Compiler/JetSema/Source/Sema/Effects/Authority.jet",
+    "Compiler/JetSema/Source/Sema/Effects/PureRoot.jet",
+    "Compiler/JetSema/Source/Sema/ComptimeItems.jet",
+    "Compiler/JetFoundation/Source/Policy/Authority.jet",
+    "Compiler/JetFoundation/Source/Policy/EffectScope.jet",
+    "Compiler/JetDriver/Source/Driver/Loader/CoreIdentifierDemand.jet",
+    "Jetpack/PackageModel/Source/Policy/EffectBudget.jet",
+    "Jetpack/Foundation/Source/BuildEffect.jet",
+    "Compiler/JetCLI/Source/CLI/Repl.jet",
+}
+
+// Count how many distinct root string literals appear on a single line.
+// A private hardcoded effect-root array lists 4 or more roots on one line.
+sert_root_literals_on_line: fn(line: String) -> Int {
+    trimmed: line.trim()
+    if trimmed.starts_with("//") { return 0 }
+    ^count: 0
+    loop word in SERT_EFFECT_ROOT_WORDS {
+        if line.contains(word) { count += 1 }
+    }
+    count
+}
+
+#Test("single_effect_root_table_vocabulary_derives_from_the_three_sources") {
+    repo_root.guards_enter_root()
+    vocab: shared3.dc_read(SERT_VOCABULARY_FILE)
+    assert(vocab.contains("\nVOCABULARY_ROWS: #run"), "EffectVocabulary.jet must derive VOCABULARY_ROWS at compile time")
+    assert(vocab.contains("\nROOTS: #run"), "EffectVocabulary.jet must derive ROOTS at compile time")
+    assert(vocab.contains("\nSERVICE_ROOTS: #run"), "EffectVocabulary.jet must derive SERVICE_ROOTS at compile time")
+    assert(vocab.contains("\nMACHINE_ROOTS: #run"), "EffectVocabulary.jet must derive MACHINE_ROOTS at compile time")
+    assert(vocab.contains("embed_file(\"toolchain:Compiler/Prelude/Effects.jet\")"), "EffectVocabulary.jet must embed Compiler/Prelude/Effects.jet")
+    assert(vocab.contains("embed_file(\"toolchain:Core/Effects/Providers.jet\")"), "EffectVocabulary.jet must embed Core/Effects/Providers.jet")
+    assert(vocab.contains("embed_file(\"toolchain:Core/Compiler/Meta.jet\")"), "EffectVocabulary.jet must embed Core/Compiler/Meta.jet")
+}
+
+#Test("single_effect_root_table_consumers_hold_no_private_root_list") {
+    repo_root.guards_enter_root()
+    ^offenders: [String]{}
+    loop path in SERT_CONSUMERS {
+        text: shared3.dc_read(path)
+        ^line_no: 0
+        loop line in text.split("\n") {
+            line_no += 1
+            if sert_root_literals_on_line(line) >= 4 {
+                offenders.push("{path}:{line_no}: {line.trim()}")
+            }
+        }
+    }
+    assert_eq(offenders.join("\n"), "")
+}
+
+#Test("single_effect_root_table_key_readers_reference_vocabulary") {
+    repo_root.guards_enter_root()
+    assert(shared3.dc_read("Compiler/JetFoundation/Source/Policy/Authority.jet").contains("common.ROOTS"), "Foundation Authority must read common.ROOTS")
+    assert(shared3.dc_read("Compiler/JetSema/Source/Sema/Effects/Checks.jet").contains("foundation.ROOTS"), "Sema Effects must read foundation.ROOTS")
+    assert(shared3.dc_read("Compiler/JetDriver/Source/Driver/Loader/CoreIdentifierDemand.jet").contains("effect_vocabulary.SERVICE_ROOTS"), "Driver CoreIdentifierDemand must read effect_vocabulary.SERVICE_ROOTS")
+    assert(shared3.dc_read("Jetpack/Foundation/Source/BuildEffect.jet").contains("foundation.ROOTS"), "BuildEffect must check its enum against foundation.ROOTS")
+    assert(shared3.dc_read("Compiler/JetFoundation/Source/Registry/EffectRoots.jet").contains("effect_vocabulary.MACHINE_ROOTS"), "EffectRoots must check its enum against effect_vocabulary.MACHINE_ROOTS")
+}
+
+shared3: module {}

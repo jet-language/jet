@@ -1,92 +1,82 @@
 // Assemble with the production Compiler source unit, replacing CLI Entry.
 use {
-    jet_foundation.[
-        EffectModuleSource,
-        GateEntry,
-        GateKind,
-        GateSet,
-        PolicyDeclaration,
-        PolicyKey,
-        PolicyScope,
-        PolicyValue,
-        Span,
-        compiler_threads_single,
-        name_ledger_declaration,
-    ]
-    jet_driver.[
-        JetDriverAuthorizedSourceFile,
-        JetDriverAuthorizedSourceRoot,
-        JetDriverAuthorizedSourceSnapshot,
-        JetDriverCompileRequest,
-        JetDriverGatePolicy,
-        JetDriverHostFacts,
-        jet_driver_gate_query,
-        jet_driver_source_query,
-    ]
-    jet_eval.[jet_eval_default_config]
+    effect_vocabulary: jet_foundation.effect_vocabulary
+    shared4: jet_driver.shared4
+    eval_values: jet_eval.eval_values
+}
+use {
+    foundation: jet_foundation.common
+    gate_ledger: jet_foundation.gate_ledger
+    gate_projection: jet_driver.gate_projection
+    gates: jet_foundation.gates
+    identity: jet_driver.identity
+    names_mod: jet_foundation.names_mod
+    source_queries: jet_driver.source_queries
+    statements: jet_foundation.statements
+    threads: jet_foundation.threads
 }
 
-gate_query_require: fn(ok: Bool, detail: String) {
+query_require: fn(ok: Bool, detail: String) {
     if !ok { panic("GateQuery: {detail}") }
 }
 
-gate_query_external: fn(source: String) -> GateEntry {
-    GateEntry{kind: GateKind.TrustGrant, domain: "security", scope: "trust", source: source.copy(), span: None, subject: "fixture", reason: None, status: Val("recorded"), detail: "host grant", provenance: [source], operations: []}
+query_external: fn(source: String) -> gate_ledger.GateEntry {
+    gate_ledger.GateEntry{kind: gate_ledger.GateKind.TrustGrant, domain: "security", scope: "trust", source: source.copy(), span: None, subject: "fixture", reason: None, status: Val("recorded"), detail: "host grant", provenance: [source], operations: []}
 }
 
-gate_query_request: fn(source: String, policy: String?) -> JetDriverCompileRequest {
-    ^files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/gates/run.jet", relative_path: "run.jet", identity: "gates-run", source: source.copy()}}
+query_request: fn(source: String, policy: String?) -> shared4.CompileRequest {
+    ^files: [shared4.AuthorizedSourceFile]{shared4.AuthorizedSourceFile{path: "/gates/run.jet", relative_path: "run.jet", identity: "gates-run", source: source.copy()}}
     if policy == .Val(value) {
-        files.push(JetDriverAuthorizedSourceFile{path: "/gates/package.jet", relative_path: "package.jet", identity: "gates-package", source: "name: \"gates\"\npolicy: {{ {value} }}\n"})
+        files.push(shared4.AuthorizedSourceFile{path: "/gates/package.jet", relative_path: "package.jet", identity: "gates-package", source: "name: \"gates\"\npolicy: {{ {value} }}\n"})
     }
-    files.push(JetDriverAuthorizedSourceFile{path: "/gates/helper.jet", relative_path: "helper.jet", identity: "gates-helper", source: "helper: fn() {{ undefined_helper() }}"})
-    JetDriverCompileRequest{
-        authorized_sources: JetDriverAuthorizedSourceSnapshot{roots: [JetDriverAuthorizedSourceRoot]{JetDriverAuthorizedSourceRoot{canonical_path: "/gates", identity: "gates-root", allow_hardlinks: false, files: files, foreign_cache_files: []}}, entry_root_identity: "gates-root", entry_path: "/gates/run.jet"},
-        canonical_effects: EffectModuleSource{source: "", line_starts: [], decls: []},
+    files.push(shared4.AuthorizedSourceFile{path: "/gates/helper.jet", relative_path: "helper.jet", identity: "gates-helper", source: "helper: fn() {{ undefined_helper() }}"})
+    shared4.CompileRequest{
+        authorized_sources: shared4.AuthorizedSourceSnapshot{roots: [shared4.AuthorizedSourceRoot]{shared4.AuthorizedSourceRoot{canonical_path: "/gates", identity: "gates-root", allow_hardlinks: false, files: files}}, entry_root_identity: "gates-root", entry_path: "/gates/run.jet"},
+        canonical_effects: effect_vocabulary.EffectModuleSource{source: "", line_starts: [], decls: []},
         core_sources: [],
-        host_facts: JetDriverHostFacts{target_triple: None, active_os: None, compiler_identity: None},
-        eval_config: jet_eval_default_config(),
+        host_facts: shared4.HostFacts{target_triple: None, active_os: None, compiler_identity: None},
+        eval_config: eval_values.default_config(),
         trace_sink: None,
-        compiler_threads: compiler_threads_single(),
+        compiler_threads: threads.compiler_threads_single(),
     }
 }
 
 #Test("gate_query") {
-    ^request: gate_query_request("use \"helper\"\nrun: fn() {{ #Unsafe(\"audited fixture\") {{ }} undefined_call() }}", None)
-    request.gate_set = GateSet{build_flag: true}
-    request.external_gate_entries = [gate_query_external("/gates/trust")]
-    result: jet_driver_gate_query(request)!
-    gate_query_require(result.complete && result.diagnostics.len() == 0, "undefined bodies are never checked")
+    ^request: query_request("use \"helper\"\nrun: fn() {{ #Raw(\"audited fixture\") {{ }} undefined_call() }}", None)
+    request.gate_set = gates.GateSet{build_flag: true}
+    request.external_gate_entries = [query_external("/gates/trust")]
+    result: gate_projection.gate_query(request)!
+    query_require(result.complete && result.diagnostics.len() == 0, "undefined bodies are never checked")
     names: result.source.names ?? panic("GateQuery: missing loader ledger")
     // Every program also loads core.prelude: the builtin records' fields hold
     // its SourceLocation.
-    gate_query_require(names.facts.modules.len() == 3 && names.facts.structure_facts.len() == 1, "canonical load module and import facts retained: modules {names.facts.modules.map(fn(row) { row.path })}, {names.facts.structure_facts.len()} import facts")
-    gate_query_require(name_ledger_declaration(names, result.source.entry_module_index, "run") != None, "declarations share the existing sema name writer")
+    query_require(names.facts.modules.len() == 3 && names.facts.structure_facts.len() == 1, "canonical load module and import facts retained: modules {names.facts.modules.map(fn(row) { row.path })}, {names.facts.structure_facts.len()} import facts")
+    query_require(names_mod.name_ledger_declaration(names, result.source.entry_module_index, "run") != None, "declarations share the existing sema name writer")
     ^unsafe_count: 0
     ^trust_count: 0
     ^build_count: 0
     loop row in result.ledger.rows {
-        if row.kind == GateKind.Unsafe { unsafe_count += 1 }
-        if row.kind == GateKind.TrustGrant { trust_count += 1 }
-        if row.kind == GateKind.BuildFlag { build_count += 1 }
+        if row.kind == gate_ledger.GateKind.Unsafe { unsafe_count += 1 }
+        if row.kind == gate_ledger.GateKind.TrustGrant { trust_count += 1 }
+        if row.kind == gate_ledger.GateKind.BuildFlag { build_count += 1 }
     }
-    gate_query_require(unsafe_count == 1 && trust_count == 1 && build_count == 1, "source/external/invocation writers collected once")
-    refused: jet_driver_gate_query(gate_query_request("run: fn() {{ #Unsafe(\"fixture\") {{ }} undefined_call() }}", Val("unsafe: .Deny")))!
-    gate_query_require(!refused.complete && refused.ledger.rows.len() > 0, "package unsafe policy retained without body checking")
+    query_require(unsafe_count == 1 && trust_count == 1 && build_count == 1, "source/external/invocation writers collected once")
+    refused: gate_projection.gate_query(query_request("run: fn() {{ #Raw(\"fixture\") {{ }} undefined_call() }}", Val("unsafe: .Deny")))!
+    query_require(!refused.complete && refused.ledger.rows.len() > 0, "package unsafe policy retained without body checking")
     ^found: false
     loop diagnostic in refused.diagnostics {
         if diagnostic.code == "E2960" {
-            gate_query_require(diagnostic.source_path == Val("/gates/run.jet"), "physical diagnostic provenance")
+            query_require(diagnostic.source_path == Val("/gates/run.jet"), "physical diagnostic provenance")
             found = true
         }
-        gate_query_require(diagnostic.code != "E0102", "no undefined-call diagnostic in load-only seam")
+        query_require(diagnostic.code != "E0102", "no undefined-call diagnostic in load-only seam")
     }
-    gate_query_require(found, "package ceiling diagnosed by existing unsafe writer")
-    ^external: gate_query_request("run: fn() {{ undefined_call() }}", None)
-    external.external_gate_entries = [gate_query_external("trust store")]
-    external.gate_policies = [JetDriverGatePolicy{package_identity: (jet_driver_source_query(external)!).modules[0].package_identity.copy(), declarations: [PolicyDeclaration{key: PolicyKey.TrustGrant, value: PolicyValue.Forbid, scope: PolicyScope.Organization, span: Span{start: 0, end: 0}, target: None, source: "organization"}]}]
-    forbidden: jet_driver_gate_query(external)!
-    gate_query_require(!forbidden.complete && forbidden.diagnostics.len() == 1 && forbidden.diagnostics[0].code == "E3415", "external policy diagnostics use entry module fallback")
-    malformed: jet_driver_gate_query(gate_query_request("run: fn( {{", None))!
-    gate_query_require(!malformed.complete && malformed.diagnostics.len() > 0 && malformed.ledger.rows.len() == 0, "load failure prevents projection")
+    query_require(found, "package ceiling diagnosed by existing unsafe writer")
+    ^external: query_request("run: fn() {{ undefined_call() }}", None)
+    external.external_gate_entries = [query_external("trust store")]
+    external.gate_policies = [identity.GatePolicy{package_identity: (source_queries.source_query(external)!).modules[0].package_identity.copy(), declarations: [foundation.PolicyDeclaration{key: statements.PolicyKey.TrustGrant, value: statements.PolicyValue.Forbid, scope: statements.PolicyScope.Organization, span: foundation.Span{start: 0, end: 0}, target: None, source: "organization"}]}]
+    forbidden: gate_projection.gate_query(external)!
+    query_require(!forbidden.complete && forbidden.diagnostics.len() == 1 && forbidden.diagnostics[0].code == "E3415", "external policy diagnostics use entry module fallback")
+    malformed: gate_projection.gate_query(query_request("run: fn( {{", None))!
+    query_require(!malformed.complete && malformed.diagnostics.len() > 0 && malformed.ledger.rows.len() == 0, "load failure prevents projection")
 }

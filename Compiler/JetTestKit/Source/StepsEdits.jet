@@ -7,15 +7,6 @@ KitSourceEdit: struct {
     text: String,
 }
 
-kit_steps_edits_valid: fn(words: [String]) -> Bool {
-    if words.len() < 3 || !kit_steps_subject_valid(words[0]) { return false }
-    subject: kit_steps_subject(words[0])
-    offset: if subject == "file" || subject == "file?" { 1 } else { 0 }
-    if words.len() != 3 + offset || words[1 + offset] != "doc" { return false }
-    if offset == 1 && !kit_steps_relative_path(words[1]) { return false }
-    kit_steps_json_path(kit_steps_json_preview(words[2 + offset])) != None
-}
-
 kit_steps_edit_field: fn(tree: Dyn, key: String) -> Dyn? {
     if tree == {
         .Object(_) -> tree.get(key)
@@ -51,12 +42,22 @@ kit_steps_edit_boundary: fn(bytes: [U8], offset: Int) -> Bool {
     offset >= 0 && offset <= bytes.len() && (offset == bytes.len() || bytes[offset] < (U8{128}) || bytes[offset] >= (U8{192}))
 }
 
-kit_steps_edits: fn(step: KitStep, context: KitStepCtx, state: KitStepState) -> KitStepResult {
+common: module {
+kit_steps_edits_valid: fn(words: [String]) -> Bool {
+    if words.len() < 3 || !kit_steps_subject_valid(words[0]) { return false }
+    subject: kit_steps_subject(words[0])
+    offset: if subject == "file" || subject == "file?" { 1 } else { 0 }
+    if words.len() != 3 + offset || words[1 + offset] != "doc" { return false }
+    if offset == 1 && !kit_steps_relative_path(words[1]) { return false }
+    kit_steps_json_path(kit_steps_json_preview(words[2 + offset])) != None
+}
+
+kit_steps_edits: fn(step: Step, context: StepCtx, state: StepState) -> StepResult {
     selector: step.argv[0]
     subject: kit_steps_subject(selector)
     offset: if subject == "file" || subject == "file?" { 1 } else { 0 }
     source: kit_steps_capture_subject(selector, if offset == 1 { step.argv[1] } else { "" }, context, state) !! return kit_steps_action_error(state, "apply-edits input: {err:Debug}")
-    values: kit_steps_json_values(source, "doc", step.argv[2 + offset]) ?? return KitStepResult{state: state.copy(), verdict: kit_expect_verdict("FAIL", "apply-edits document or path is invalid")}
+    values: kit_steps_json_values(source, "doc", step.argv[2 + offset]) ?? return StepResult{state: state.copy(), verdict: kit_expect_verdict("FAIL", "apply-edits document or path is invalid")}
     ^edits: [KitSourceEdit]{}
     loop value in values {
         rows: if value == {
@@ -64,17 +65,17 @@ kit_steps_edits: fn(step: KitStep, context: KitStepCtx, state: KitStepState) -> 
             .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> [value]
         }
         loop row in rows {
-            ^edit: kit_steps_edit(row) ?? return KitStepResult{state: state.copy(), verdict: kit_expect_verdict("FAIL", "apply-edits needs span.file, span.start/end integers and new_text")}
-            edit.file = kit_steps_work_path(edit.file, context.env, context.work, context.scratch, state.built) ?? return KitStepResult{state: state.copy(), verdict: kit_expect_verdict("FAIL", "apply-edits file escapes work directory")}
+            ^edit: kit_steps_edit(row) ?? return StepResult{state: state.copy(), verdict: kit_expect_verdict("FAIL", "apply-edits needs span.file, span.start/end integers and new_text")}
+            edit.file = kit_steps_work_path(edit.file, context.env, context.work, context.scratch, state.built) ?? return StepResult{state: state.copy(), verdict: kit_expect_verdict("FAIL", "apply-edits file escapes work directory")}
             edits.push(edit)
         }
     }
     if values.len() == 0 {
-        return KitStepResult{state: state.copy(), verdict: kit_expect_verdict("FAIL", "apply-edits selection is empty")}
+        return StepResult{state: state.copy(), verdict: kit_expect_verdict("FAIL", "apply-edits selection is empty")}
     }
     ^paths: [String]{}
     loop edit in edits {
-        if !kit_expect_named(paths, edit.file) { paths.push(edit.file) }
+        if !kit_expect_named(paths, edit.file) { paths.push(edit.file.copy()) }
     }
     loop path in paths {
         ^changes: [KitSourceEdit]{}
@@ -86,7 +87,7 @@ kit_steps_edits: fn(step: KitStep, context: KitStepCtx, state: KitStepState) -> 
         ^prior: original.len()
         loop edit in changes {
             if edit.end > prior || !kit_steps_edit_boundary(original, edit.start) || !kit_steps_edit_boundary(original, edit.end) {
-                return KitStepResult{state: state.copy(), verdict: kit_expect_verdict("FAIL", "apply-edits span out of range, overlapping, or not a UTF-8 boundary")}
+                return StepResult{state: state.copy(), verdict: kit_expect_verdict("FAIL", "apply-edits span out of range, overlapping, or not a UTF-8 boundary")}
             }
             prior = edit.start
         }
@@ -107,5 +108,6 @@ kit_steps_edits: fn(step: KitStep, context: KitStepCtx, state: KitStepState) -> 
     }
     ^result: state
     result.last = kit_steps_action_run()
-    KitStepResult{state: result, verdict: kit_expect_verdict("PASS", "")}
+    StepResult{state: result, verdict: kit_expect_verdict("PASS", "")}
+}
 }

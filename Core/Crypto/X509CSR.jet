@@ -1,16 +1,19 @@
-// SPDX-License-Identifier: Apache-2.0
-// Translated from Mbed TLS 3.6.7 (library/x509_csr.c); Copyright The Mbed TLS Contributors; see LICENSE-mbedtls and NOTICE-mbedtls beside this file.
-// Private Core source part: X.509 certificate signing requests.
+// Private Core source part: X.509 certificate signing requests read from
+// DER or PEM.
 //
-// A port of mbedtls 3.6.7's x509_csr.c: CertificationRequest (RFC 2986)
-// with the PKCS #9 extensionRequest attribute and the extensions mbedtls
-// reads in it (key usage, subject alternative names and Netscape
-// certificate type), PEM input, and mbedtls_x509_csr_info.
+// Written for Jet from the specifications:
+//   RFC 2986 (PKCS #10: Certification Request Syntax v1.7), section 4;
+//   RFC 2985 section 5.4.2 (the extensionRequest attribute);
+//   RFC 5280 section 4.2 (the extensions a request asks for);
+//   RFC 7468 section 7 for the PEM label;
+//   ITU-T X.690 (02/2021) for the DER encodings.
 //
-// A request keeps its own copy of the DER (`raw`); every ASN1Buf in it is
-// an offset into `raw`.
+// A request keeps its own copy of the DER (`raw`); every ASN1Buf in it is an
+// offset into `raw`. Reading a request does not verify its signature: the
+// signed bytes are `cri` and the signature `sig`.
 use {
     core
+    cipher: __core_crypto_cipher
     hashes: __core_crypto_md
     asn1: __core_crypto_asn1
     oids: __core_crypto_oid
@@ -20,12 +23,19 @@ use {
     x509: __core_crypto_x509
 }
 
-/// One parsed request (mbedtls_x509_csr).
+/// One parsed request.
 /// - `raw`: the request's DER, which every buffer below indexes.
-/// - `cri`: the CertificationRequestInfo.
-/// - `version`: 1.
+/// - `cri`: the CertificationRequestInfo, tag and length included: the
+///   bytes the signature covers.
+/// - `version`: 1, the only version RFC 2986 defines (encoded as 0).
+/// - `subject_raw`, `subject`: the subject Name, whole and as its
+///   attributes in encoding order.
+/// - `pk`: the subject public key.
 /// - `key_usage`, `ns_cert_type`, `subject_alt_names`: the requested
-///   extensions, each set in `ext_types` (oids.X509_EXT_*) when present.
+///   extensions read here, each present when its oids.X509_EXT_* bit is set
+///   in `ext_types`, which holds a bit for every requested extension of a
+///   known type.
+/// - `sig_oid`, `sig`: the signature algorithm's OID and the signature.
 /// - `sig_md`, `sig_pk`, `sig_opts`: the signature algorithm, with the
 ///   RSASSA-PSS options when it is RSASSA-PSS.
 X509CSR: struct {
@@ -46,27 +56,24 @@ X509CSR: struct {
     sig_opts: pk.PSSOptions?,
 }
 
-/// A handler for the requested extensions mbedtls does not know
-/// (mbedtls_x509_csr_ext_cb_t): the request so far, its DER, the
-/// extension's OID, whether it is critical, and the extension value at
-/// data[p..<end]. An error fails the parse when the extension is critical.
-/// The handler is pure, as X509ExtCallback is.
+/// A handler for requested extensions of a type the reader does not know:
+/// the request read so far, its DER, the extension's OID, whether it is
+/// critical, and the extension value at data[p..<end]. Its error fails the
+/// parse when the extension is critical and is ignored otherwise.
 X509CSRExtCallback: struct {
     call: fn(X509CSR, [U8], asn1.ASN1Buf, Bool, Int, Int) -[]> x509.X509Error!,
 }
 
-// The SEQUENCE and SET tags, constructed, and the [0] attributes tag.
+// The identifier octets of a SEQUENCE and a SET, and of the [0] IMPLICIT
+// attributes of a CertificationRequestInfo.
 X509CSR_SEQUENCE: 0x30
 
 X509CSR_SET: 0x31
 
 X509CSR_ATTRIBUTES: 0xA0
 
-// The widest key size label csr_info prints, its NUL included
-// (MBEDTLS_BEFORE_COLON).
-X509CSR_BEFORE_COLON: 14
-
-// The PEM armors of a request, the second the older one.
+// The PEM labels of a request: RFC 7468's, then the older one some tools
+// still write.
 X509CSR_PEM_BEGIN: "-----BEGIN CERTIFICATE REQUEST-----"
 
 X509CSR_PEM_END: "-----END CERTIFICATE REQUEST-----"
@@ -75,7 +82,7 @@ X509CSR_PEM_NEW_BEGIN: "-----BEGIN NEW CERTIFICATE REQUEST-----"
 
 X509CSR_PEM_NEW_END: "-----END NEW CERTIFICATE REQUEST-----"
 
-/// An empty request (mbedtls_x509_csr_init).
+/// A request holding nothing.
 x509_csr_new: fn() -> X509CSR {
     X509CSR{
         raw: [U8]{},
@@ -96,211 +103,244 @@ x509_csr_new: fn() -> X509CSR {
     }
 }
 
-// x509_csr_get_version: an INTEGER, v1 (0) when absent.
+// The version INTEGER at the cursor, 0 (v1) when the next item is not an
+// INTEGER.
 x509_csr_get_version: fn(data: [U8], p: ^Int, end: Int) -> Int x509.X509Error! {
-    if asn1.get_int(data, ^p, end) == {
-        .Ok(ver) -> Ok(ver)
-        .Err(e) -> {
-            if e == .UnexpectedTag { return Ok(0) }
-            Err(.InvalidVersion(Val(e)))
-        }
-    }
+    if p >= end || Int{asn1.layout_byte(data, p)} != asn1.ASN1_INTEGER { return Ok(0) }
+    asn1.get_int(data, ^p, end) !! return Err(.InvalidVersion(Val(err)))
 }
 
-// x509_csr_parse_extensions: the Extensions of an extensionRequest. The
-// extensions mbedtls knows may each appear once; an unknown one goes to
-// the callback, or fails the parse when it is critical.
+// The Extensions SEQUENCE at the cursor, the value of an extensionRequest
+// (RFC 2985 section 5.4.2): at least one Extension, each type at most once.
+// The key usage, subject alternative name and Netscape certificate type
+// values are read; another extension of a known type is kept only in
+// `raw`. One of an unknown type goes to `cb`; without one, a critical
+// extension of an unknown type fails the parse.
 x509_csr_parse_extensions: fn(csr: ^X509CSR, data: [U8], p: ^Int, end: Int, cb: X509CSRExtCallback?) x509.X509Error! {
-    loop p < end {
-        ^len: asn1.get_tag(data, ^p, end, X509CSR_SEQUENCE) !! return Err(.InvalidExtensions(Val(err)))
-        end_ext_data: p + len
-        len = asn1.get_tag(data, ^p, end_ext_data, asn1.ASN1_OID) !! return Err(.InvalidExtensions(Val(err)))
-        extn_oid: asn1.ASN1Buf{tag_id: asn1.ASN1_OID, p: p, len: len}
-        p += len
-        ^is_critical: false
-        if asn1.get_bool(data, ^p, end_ext_data) == {
-            .Ok(value) -> { is_critical = value }
-            .Err(e) -> {
-                if e != .UnexpectedTag { return Err(.InvalidExtensions(Val(e))) }
+    len: asn1.get_tag(data, ^p, end, X509CSR_SEQUENCE) !! return Err(.InvalidExtensions(Val(err)))
+    list_end: p + len
+    if len == 0 { return Err(.InvalidExtensions(None)) }
+    loop p < list_end {
+        ext: x509.x509_get_extension(data, ^p, list_end)!
+        if oids.x509_ext_type(data, ext.oid) == {
+            .Ok(kind) -> {
+                if (csr.ext_types & kind) != 0 { return Err(.InvalidExtensions(None)) }
+                csr.ext_types = csr.ext_types | kind
+                if kind == oids.X509_EXT_KEY_USAGE {
+                    csr.key_usage = x509.x509_get_key_usage(data, ^p, ext.end)!
+                } else if kind == oids.X509_EXT_NS_CERT_TYPE {
+                    csr.ns_cert_type = x509.x509_get_ns_cert_type(data, ^p, ext.end)!
+                } else if kind == oids.X509_EXT_SUBJECT_ALT_NAME {
+                    csr.subject_alt_names = x509.x509_get_subject_alt_name(data, ^p, ext.end)!
+                } else {
+                    p = ext.end
+                }
+                if p != ext.end { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
             }
-        }
-        len = asn1.get_tag(data, ^p, end_ext_data, asn1.ASN1_OCTET_STRING) !! return Err(.InvalidExtensions(Val(err)))
-        end_ext_octet: p + len
-        if end_ext_octet != end_ext_data { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
-        // `.NotFound`, the only OIDError, is an extension this parser does not
-        // know: type 0 goes to the callback, and a critical one with no callback
-        // is refused.
-        ext_type: oids.x509_ext_type(data, extn_oid) !! 0
-        if ext_type == 0 {
-            if cb == {
-                .Val(handler) -> {
-                    call: handler.call
-                    if call(csr, data, extn_oid, is_critical, p, end_ext_octet) == {
-                        .Err(e) -> {
-                            if is_critical { return Err(e) }
-                        }
-                        .Ok(_) -> {}
+            .Err(unknown) -> {
+                value_at: p
+                p = ext.end
+                if cb == .Val(handler) {
+                    if ext.critical {
+                        handler.call(csr, data, ext.oid, true, value_at, ext.end)!
+                    } else {
+                        handler.call(csr, data, ext.oid, false, value_at, ext.end) !! skip
                     }
+                } else if ext.critical {
+                    return Err(.FeatureUnavailable(Val(unknown)))
                 }
-                .None -> {
-                    if is_critical { return Err(.InvalidExtensions(Val(.UnexpectedTag))) }
-                }
-            }
-            p = end_ext_octet
-            skip
-        }
-        if csr.ext_types & ext_type != 0 { return Err(.InvalidExtensions(Val(.InvalidData))) }
-        csr.ext_types |= ext_type
-        if {
-            ext_type == oids.X509_EXT_KEY_USAGE -> {
-                csr.key_usage = x509.x509_get_key_usage(data, ^p, end_ext_data)!
-            }
-            ext_type == oids.X509_EXT_SUBJECT_ALT_NAME -> {
-                csr.subject_alt_names = x509.x509_get_subject_alt_name(data, ^p, end_ext_data)!
-            }
-            ext_type == oids.X509_EXT_NS_CERT_TYPE -> {
-                csr.ns_cert_type = x509.x509_get_ns_cert_type(data, ^p, end_ext_data)!
-            }
-            else -> {
-                // Known to the OID table but not parsed here.
-                if is_critical { return Err(.FeatureUnavailable(None)) }
-                p = end_ext_octet
             }
         }
     }
-    if p != end { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
 }
 
-// x509_csr_parse_attributes: the [0] Attributes, of which only an
-// extensionRequest is read.
+// The attributes at data[start..<end], the content of the [0] IMPLICIT SET
+// OF Attribute: each a SEQUENCE { type OBJECT IDENTIFIER, values SET }.
+// Only an extensionRequest is read, and its SET holds exactly one value;
+// other attributes are skipped.
 x509_csr_parse_attributes: fn(csr: ^X509CSR, data: [U8], start: Int, end: Int, cb: X509CSRExtCallback?) x509.X509Error! {
     ^p: start
     loop p < end {
-        ^len: asn1.get_tag(data, ^p, end, X509CSR_SEQUENCE) !! return Err(.InvalidExtensions(Val(err)))
-        end_attr_data: p + len
-        len = asn1.get_tag(data, ^p, end_attr_data, asn1.ASN1_OID) !! return Err(.InvalidExtensions(Val(err)))
-        attr_oid: asn1.ASN1Buf{tag_id: asn1.ASN1_OID, p: p, len: len}
-        p += len
-        if oids.is(oids.OID_PKCS9_CSR_EXT_REQ, data, attr_oid) {
-            len = asn1.get_tag(data, ^p, end_attr_data, X509CSR_SET) !! return Err(.InvalidExtensions(Val(err)))
-            end_set: p + len
-            if end_set != end_attr_data { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
-            len = asn1.get_tag(data, ^p, end_set, X509CSR_SEQUENCE) !! return Err(.InvalidExtensions(Val(err)))
-            end_exts: p + len
-            if end_exts != end_set { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
-            x509_csr_parse_extensions(^csr, data, ^p, end_exts, cb)!
+        attr_len: asn1.get_tag(data, ^p, end, X509CSR_SEQUENCE) !! return Err(.InvalidFormat(Val(err)))
+        attr_end: p + attr_len
+        type_len: asn1.get_tag(data, ^p, attr_end, asn1.ASN1_OID) !! return Err(.InvalidFormat(Val(err)))
+        attr_type: asn1.ASN1Buf{tag_id: asn1.ASN1_OID, p: p, len: type_len}
+        p += type_len
+        if oids.is(oids.OID_PKCS9_CSR_EXT_REQ, data, attr_type) {
+            values_len: asn1.get_tag(data, ^p, attr_end, X509CSR_SET) !! return Err(.InvalidExtensions(Val(err)))
+            values_end: p + values_len
+            x509_csr_parse_extensions(^csr, data, ^p, values_end, cb)!
+            if p != values_end || values_end != attr_end { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
         }
-        p = end_attr_data
+        p = attr_end
     }
-    if p != end { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
 }
 
-// mbedtls_x509_csr_parse_der_internal: one request filling all of buf.
+// The CertificationRequest that is all of `buf` (RFC 2986 section 4):
+//   CertificationRequest ::= SEQUENCE { certificationRequestInfo,
+//       signatureAlgorithm AlgorithmIdentifier, signature BIT STRING }
+//   CertificationRequestInfo ::= SEQUENCE { version INTEGER { v1(0) },
+//       subject Name, subjectPKInfo SubjectPublicKeyInfo,
+//       attributes [0] IMPLICIT Attributes }
 x509_csr_parse_der_core: fn(buf: [U8], cb: X509CSRExtCallback?) -> X509CSR x509.X509Error! {
-    if buf.len() == 0 { return Err(.BadInput) }
     ^csr: x509_csr_new()
-    data: buf.copy()
+    csr.raw = buf.copy()
     ^p: 0
-    raw_end: data.len()
-    ^len: asn1.get_tag(data, ^p, raw_end, X509CSR_SEQUENCE) !! return Err(.InvalidFormat(None))
-    if len != raw_end - p { return Err(.InvalidFormat(Val(.LengthMismatch))) }
-    csr.cri.p = p
-    len = asn1.get_tag(data, ^p, raw_end, X509CSR_SEQUENCE) !! return Err(.InvalidFormat(Val(err)))
-    end: p + len
-    csr.cri.len = end - csr.cri.p
-    csr.version = x509_csr_get_version(data, ^p, end)!
-    if csr.version != 0 { return Err(.UnknownVersion) }
-    csr.version += 1
-    // subject
-    csr.subject_raw.p = p
-    len = asn1.get_tag(data, ^p, end, X509CSR_SEQUENCE) !! return Err(.InvalidFormat(Val(err)))
-    csr.subject = x509.x509_get_name(data, ^p, p + len)!
-    csr.subject_raw.len = p - csr.subject_raw.p
-    // subjectPKInfo
-    csr.pk = pkparse.pk_parse_subpubkey(data, ^p, end) !! return Err(.PK(err))
-    // attributes
-    len = asn1.get_tag(data, ^p, end, X509CSR_ATTRIBUTES) !! return Err(.InvalidFormat(Val(err)))
-    x509_csr_parse_attributes(^csr, data, p, p + len, cb)!
-    p += len
-    // signatureAlgorithm and signature
-    alg: x509.x509_get_alg(data, ^p, raw_end)!
-    csr.sig_oid = alg.alg
-    sig_alg: x509.x509_get_sig_alg(data, csr.sig_oid, alg.params) !! return Err(.UnknownSigAlg(None))
-    csr.sig_md = sig_alg.md
-    csr.sig_pk = Val(sig_alg.pk)
-    csr.sig_opts = sig_alg.pss
-    csr.sig = x509.x509_get_sig(data, ^p, raw_end)!
-    if p != raw_end { return Err(.InvalidFormat(Val(.LengthMismatch))) }
-    csr.raw = data
+    end: buf.len()
+    len: asn1.get_tag(buf, ^p, end, X509CSR_SEQUENCE) !! return Err(.InvalidFormat(Val(err)))
+    if p + len != end { return Err(.InvalidFormat(Val(.LengthMismatch))) }
+    cri_start: p
+    cri_len: asn1.get_tag(buf, ^p, end, X509CSR_SEQUENCE) !! return Err(.InvalidFormat(Val(err)))
+    cri_end: p + cri_len
+    csr.cri = asn1.ASN1Buf{tag_id: X509CSR_SEQUENCE, p: cri_start, len: cri_end - cri_start}
+    version: x509_csr_get_version(buf, ^p, cri_end)!
+    if version != 0 { return Err(.UnknownVersion) }
+    csr.version = version + 1
+    subject_start: p
+    subject_len: asn1.get_tag(buf, ^p, cri_end, X509CSR_SEQUENCE) !! return Err(.InvalidName(Val(err)))
+    subject_end: p + subject_len
+    csr.subject_raw = asn1.ASN1Buf{tag_id: X509CSR_SEQUENCE, p: subject_start, len: subject_end - subject_start}
+    csr.subject = x509.x509_get_name(buf, ^p, subject_end)!
+    p = subject_end
+    csr.pk = pkparse.pk_parse_subpubkey(buf, ^p, cri_end) !! return Err(.PK(err))
+    attrs_len: asn1.get_tag(buf, ^p, cri_end, X509CSR_ATTRIBUTES) !! return Err(.InvalidFormat(Val(err)))
+    x509_csr_parse_attributes(^csr, buf, p, p + attrs_len, cb)!
+    p += attrs_len
+    if p != cri_end { return Err(.InvalidFormat(Val(.LengthMismatch))) }
+    alg: x509.x509_get_alg(buf, ^p, end)!
+    csr.sig_oid = alg.alg.copy()
+    sig_alg: x509.x509_get_sig_alg(buf, alg.alg, alg.params)!
+    csr.sig_md = sig_alg.md.copy()
+    csr.sig_pk = Val(sig_alg.pk.copy())
+    csr.sig_opts = sig_alg.pss.copy()
+    csr.sig = x509.x509_get_sig(buf, ^p, end)!
+    if p != end { return Err(.InvalidFormat(Val(.LengthMismatch))) }
     Ok(csr)
 }
 
-/// One DER request filling buf (mbedtls_x509_csr_parse_der).
+/// One DER request filling buf.
 x509_csr_parse_der: fn(buf: [U8]) -> X509CSR x509.X509Error! { x509_csr_parse_der_core(buf, None)! }
 
-/// x509_csr_parse_der with a handler for unknown extensions
-/// (mbedtls_x509_csr_parse_der_with_ext_cb).
+/// x509_csr_parse_der with a handler for requested extensions of unknown
+/// types.
 x509_csr_parse_der_with_ext_cb: fn(buf: [U8], cb: X509CSRExtCallback) -> X509CSR x509.X509Error! {
     x509_csr_parse_der_core(buf, Val(cb))!
 }
 
-// The request's PEM block, under either armor.
+// The request's PEM block, under either label.
 x509_csr_read_pem: fn(buf: [U8]) -> pem.PEMBlock pem.PEMError! {
     if pem.pem_read_buffer(X509CSR_PEM_BEGIN, X509CSR_PEM_END, buf, None) == {
         .Ok(block) -> Ok(block)
         .Err(e) -> {
-            if e != .NoHeaderFooterPresent { return Err(e) }
-            pem.pem_read_buffer(X509CSR_PEM_NEW_BEGIN, X509CSR_PEM_NEW_END, buf, None)!
+            if e == .NoHeaderFooterPresent { return Ok(pem.pem_read_buffer(X509CSR_PEM_NEW_BEGIN, X509CSR_PEM_NEW_END, buf, None)!) }
+            Err(e)
         }
     }
 }
 
-/// One DER or PEM request (mbedtls_x509_csr_parse). The input is PEM when
-/// its text up to the first NUL byte holds a CERTIFICATE REQUEST or NEW
-/// CERTIFICATE REQUEST block; otherwise all of it is DER.
+/// One DER or PEM request. The input is PEM when it holds the begin line of
+/// a CERTIFICATE REQUEST or NEW CERTIFICATE REQUEST block; otherwise all of
+/// it is DER.
 x509_csr_parse: fn(buf: [U8]) -> X509CSR x509.X509Error! {
-    if buf.len() == 0 { return Err(.BadInput) }
-    if x509_csr_read_pem(buf) == {
-        .Ok(block) -> return x509_csr_parse_der(block.der)!
-        .Err(e) -> {
-            if e != .NoHeaderFooterPresent { return Err(.PEM(e)) }
-        }
+    if x509.x509_has_text(buf, X509CSR_PEM_BEGIN) || x509.x509_has_text(buf, X509CSR_PEM_NEW_BEGIN) {
+        block: x509_csr_read_pem(buf) !! return Err(.PEM(err))
+        return Ok(x509_csr_parse_der(block.der)!)
     }
     x509_csr_parse_der(buf)!
 }
 
-/// The text mbedtls prints for a request, each line after `prefix`
-/// (mbedtls_x509_csr_info). BufferTooSmall when the key's size label does
-/// not fit its column, as for an ECDSA or EC_DH key.
-x509_csr_info: fn(prefix: String, csr: X509CSR) -> [U8] x509.X509Error! {
-    data: csr.raw
-    ^out: [U8]{}
-    out.extend("{prefix}CSR version   : {csr.version}".bytes())
-    out.extend("\n{prefix}subject name  : ".bytes())
-    out.extend(x509.x509_dn_gets(csr.subject)!)
-    out.extend("\n{prefix}signed using  : ".bytes())
-    if csr.sig_pk == {
-        .Val(kind) -> {
-            out.extend(x509.x509_sig_alg_gets(data, csr.sig_oid, x509.X509SigAlg{md: csr.sig_md.copy(), pk: kind, pss: csr.sig_opts.copy()}))
-        }
-        .None -> out.extend("???".bytes())
+// ---------------------------------------------------------------------------
+// Tests.
+
+// A request OpenSSL wrote for a P-256 key: subject C=NL, O=Example,
+// CN=host; requested extensions keyUsage (critical, digitalSignature and
+// keyEncipherment), subjectAltName (DNS host.example, IP 192.0.2.1),
+// basicConstraints (critical, not a CA) and a non-critical 1.2.3.4 holding
+// NULL; signed with ecdsa-with-SHA256.
+priv x509_csr_test_der: fn() -> [U8] {
+    [U8]{
+        0x30, 0x82, 0x01, 0x43, 0x30, 0x81, 0xE9, 0x02, 0x01, 0x00, 0x30, 0x2E, 0x31, 0x0B, 0x30, 0x09,
+        0x06, 0x03, 0x55, 0x04, 0x06, 0x13, 0x02, 0x4E, 0x4C, 0x31, 0x10, 0x30, 0x0E, 0x06, 0x03, 0x55,
+        0x04, 0x0A, 0x0C, 0x07, 0x45, 0x78, 0x61, 0x6D, 0x70, 0x6C, 0x65, 0x31, 0x0D, 0x30, 0x0B, 0x06,
+        0x03, 0x55, 0x04, 0x03, 0x0C, 0x04, 0x68, 0x6F, 0x73, 0x74, 0x30, 0x59, 0x30, 0x13, 0x06, 0x07,
+        0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01,
+        0x07, 0x03, 0x42, 0x00, 0x04, 0x79, 0xE6, 0xCD, 0x7D, 0x06, 0xF9, 0x4C, 0xB9, 0x90, 0x4C, 0x08,
+        0xE2, 0x74, 0xBB, 0xB0, 0x16, 0x39, 0xAD, 0x9F, 0x47, 0xC3, 0x67, 0x72, 0x9B, 0xBE, 0x9F, 0x85,
+        0xB5, 0x8C, 0xE5, 0xE3, 0x97, 0x37, 0x97, 0xBB, 0xF5, 0x64, 0x31, 0x2C, 0xC8, 0xB9, 0x2D, 0x69,
+        0xEC, 0x55, 0x17, 0xE5, 0x68, 0x14, 0x4B, 0x4B, 0x90, 0xF9, 0x1B, 0xCD, 0x9B, 0x65, 0x31, 0x03,
+        0x47, 0xC3, 0x71, 0xDE, 0x6F, 0xA0, 0x59, 0x30, 0x57, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7,
+        0x0D, 0x01, 0x09, 0x0E, 0x31, 0x4A, 0x30, 0x48, 0x30, 0x0E, 0x06, 0x03, 0x55, 0x1D, 0x0F, 0x01,
+        0x01, 0xFF, 0x04, 0x04, 0x03, 0x02, 0x05, 0xA0, 0x30, 0x1D, 0x06, 0x03, 0x55, 0x1D, 0x11, 0x04,
+        0x16, 0x30, 0x14, 0x82, 0x0C, 0x68, 0x6F, 0x73, 0x74, 0x2E, 0x65, 0x78, 0x61, 0x6D, 0x70, 0x6C,
+        0x65, 0x87, 0x04, 0xC0, 0x00, 0x02, 0x01, 0x30, 0x0C, 0x06, 0x03, 0x55, 0x1D, 0x13, 0x01, 0x01,
+        0xFF, 0x04, 0x02, 0x30, 0x00, 0x30, 0x09, 0x06, 0x03, 0x2A, 0x03, 0x04, 0x04, 0x02, 0x05, 0x00,
+        0x30, 0x0A, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02, 0x03, 0x49, 0x00, 0x30,
+        0x46, 0x02, 0x21, 0x00, 0x9E, 0xE1, 0x8A, 0xC9, 0xAB, 0xA3, 0xA2, 0xE5, 0xB5, 0x52, 0x0C, 0x82,
+        0x4B, 0xDE, 0xBE, 0xA1, 0x63, 0x28, 0x09, 0x71, 0x8C, 0x92, 0x06, 0x92, 0x29, 0x00, 0xF9, 0x1C,
+        0x4F, 0x7F, 0x10, 0x28, 0x02, 0x21, 0x00, 0xCF, 0xAC, 0xD0, 0x29, 0x18, 0xF3, 0x26, 0xBB, 0xAD,
+        0xBD, 0x3A, 0x0E, 0x2A, 0x9E, 0xB7, 0x7D, 0x83, 0x7A, 0x80, 0xD6, 0xEF, 0xA7, 0xC1, 0x4E, 0xBF,
+        0x31, 0xB2, 0x11, 0x15, 0x5E, 0x3F, 0x74,
     }
-    ^key_size: x509.x509_key_size_helper(pk.pk_get_name(csr.pk))
-    if key_size.len() >= X509CSR_BEFORE_COLON { return Err(.BufferTooSmall) }
-    loop key_size.len() < X509CSR_BEFORE_COLON { key_size = "{key_size} " }
-    out.extend("\n{prefix}{key_size}: {pk.pk_get_bitlen(csr.pk)} bits\n".bytes())
-    if csr.ext_types & oids.X509_EXT_SUBJECT_ALT_NAME != 0 {
-        out.extend("\n{prefix}subject alt name  :".bytes())
-        x509.x509_info_subject_alt_name(^out, data, csr.subject_alt_names, prefix)!
+}
+
+// A request OpenSSL wrote for the same key, subject CN=host, asking for one
+// critical extension of the unknown type 1.2.3.4.
+priv x509_csr_test_critical_der: fn() -> [U8] {
+    [U8]{
+        0x30, 0x81, 0xE9, 0x30, 0x81, 0x90, 0x02, 0x01, 0x00, 0x30, 0x0F, 0x31, 0x0D, 0x30, 0x0B, 0x06,
+        0x03, 0x55, 0x04, 0x03, 0x0C, 0x04, 0x68, 0x6F, 0x73, 0x74, 0x30, 0x59, 0x30, 0x13, 0x06, 0x07,
+        0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01,
+        0x07, 0x03, 0x42, 0x00, 0x04, 0x79, 0xE6, 0xCD, 0x7D, 0x06, 0xF9, 0x4C, 0xB9, 0x90, 0x4C, 0x08,
+        0xE2, 0x74, 0xBB, 0xB0, 0x16, 0x39, 0xAD, 0x9F, 0x47, 0xC3, 0x67, 0x72, 0x9B, 0xBE, 0x9F, 0x85,
+        0xB5, 0x8C, 0xE5, 0xE3, 0x97, 0x37, 0x97, 0xBB, 0xF5, 0x64, 0x31, 0x2C, 0xC8, 0xB9, 0x2D, 0x69,
+        0xEC, 0x55, 0x17, 0xE5, 0x68, 0x14, 0x4B, 0x4B, 0x90, 0xF9, 0x1B, 0xCD, 0x9B, 0x65, 0x31, 0x03,
+        0x47, 0xC3, 0x71, 0xDE, 0x6F, 0xA0, 0x1F, 0x30, 0x1D, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7,
+        0x0D, 0x01, 0x09, 0x0E, 0x31, 0x10, 0x30, 0x0E, 0x30, 0x0C, 0x06, 0x03, 0x2A, 0x03, 0x04, 0x01,
+        0x01, 0xFF, 0x04, 0x02, 0x05, 0x00, 0x30, 0x0A, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04,
+        0x03, 0x02, 0x03, 0x48, 0x00, 0x30, 0x45, 0x02, 0x21, 0x00, 0x89, 0x91, 0x6E, 0x20, 0x67, 0x8D,
+        0x9E, 0x34, 0x03, 0xC2, 0x0E, 0xDD, 0x31, 0x1B, 0x8F, 0x70, 0x51, 0x62, 0xBC, 0x96, 0x1D, 0xE0,
+        0xC9, 0x53, 0xED, 0xC3, 0x2F, 0xCE, 0xDA, 0x2D, 0xD5, 0x19, 0x02, 0x20, 0x39, 0xA3, 0xB0, 0x1E,
+        0x17, 0x5A, 0xEA, 0xE4, 0xD0, 0x9B, 0x7F, 0x9B, 0x7F, 0x6D, 0xEE, 0xF1, 0xCE, 0x61, 0xC2, 0x0C,
+        0x31, 0xDA, 0x33, 0x21, 0x24, 0x30, 0xBB, 0x59, 0x3D, 0x0A, 0xCE, 0xAA,
     }
-    if csr.ext_types & oids.X509_EXT_NS_CERT_TYPE != 0 {
-        out.extend("\n{prefix}cert. type        : ".bytes())
-        x509.x509_info_cert_type(^out, csr.ns_cert_type)
-    }
-    if csr.ext_types & oids.X509_EXT_KEY_USAGE != 0 {
-        out.extend("\n{prefix}key usage         : ".bytes())
-        x509.x509_info_key_usage(^out, csr.key_usage)
-    }
-    if csr.ext_types != 0 { out.extend("\n".bytes()) }
-    Ok(out)
+}
+
+#Test("an OpenSSL request reads its subject, key, requested extensions and signature, and the signature verifies") {
+    ^csr: x509_csr_parse_der(x509_csr_test_der()) !! panic("csr: {err:Debug}")
+    assert_eq(csr.version, 1)
+    assert_eq(csr.subject.len(), 3)
+    assert_eq(csr.subject[0].val, "NL".bytes())
+    assert_eq(csr.subject[0].val_tag, asn1.ASN1_PRINTABLE_STRING)
+    assert_eq(csr.subject[2].val, "host".bytes())
+    assert_eq(csr.key_usage, x509.X509_KU_DIGITAL_SIGNATURE | x509.X509_KU_KEY_ENCIPHERMENT)
+    known: oids.X509_EXT_KEY_USAGE | oids.X509_EXT_SUBJECT_ALT_NAME | oids.X509_EXT_BASIC_CONSTRAINTS
+    assert_eq(csr.ext_types, known)
+    assert_eq(csr.subject_alt_names.len(), 2)
+    dns: x509.x509_parse_subject_alt_name(csr.raw, csr.subject_alt_names[0]) !! panic("san: {err:Debug}")
+    assert(dns == .DNSName(_), "the first name is a dNSName")
+    assert(csr.sig_pk == Val(.ECDSA) && csr.sig_md == Val(.SHA256), "ecdsa-with-SHA256")
+    signed: cipher.bytes_of(csr.raw, csr.cri.p, csr.cri.len)
+    signature: cipher.bytes_of(csr.raw, csr.sig.p, csr.sig.len)
+    pk.pk_verify(^csr.pk, Val(.SHA256), hashes.hash(.SHA256, signed), signature) !! panic("verify: {err:Debug}")
+}
+
+#Test("a critical requested extension of an unknown type is refused, and a malformed request too") {
+    assert(x509_csr_parse_der(x509_csr_test_critical_der()) == .Err(.FeatureUnavailable(_)), "unknown and critical")
+    ^der: x509_csr_test_der()
+    // The version INTEGER's value: v1 (0) to 1.
+    der[9] = U8{0x01}
+    assert(x509_csr_parse_der(der) == .Err(.UnknownVersion), "only v1 is defined")
+    whole: x509_csr_test_der()
+    cut: cipher.bytes_of(whole, 0, whole.len() - 1)
+    assert(x509_csr_parse_der(cut) == .Err(.InvalidFormat(_)), "a truncated request")
+}
+
+#Test("a PEM request reads like its DER, under either label") {
+    der: x509_csr_test_der()
+    text: pem.pem_write_buffer("{X509CSR_PEM_BEGIN}\n", "{X509CSR_PEM_END}\n", der)
+    csr: x509_csr_parse(text) !! panic("pem: {err:Debug}")
+    assert_eq(csr.raw, der)
+    older: pem.pem_write_buffer("{X509CSR_PEM_NEW_BEGIN}\n", "{X509CSR_PEM_NEW_END}\n", der)
+    again: x509_csr_parse(older) !! panic("pem: {err:Debug}")
+    assert_eq(again.raw, der)
 }

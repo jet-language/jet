@@ -4,42 +4,26 @@ use {
     files: core.files
     cli_paths: core.files.path
 }
+use model
 
-// `rel` joined under `base`; `.` components are dropped and `..`, a root, or a
-// prefix refuses the path.
-build_resolve_under: fn(base: String, rel: String) -> String BuildIOError! {
-    if rel.starts_with("/") {
-        return Err(BuildIOError.new(.InvalidInput, "build output path escapes base directory"))
-    }
-    ^out: base
-    loop part in rel.split("/") {
-        if part == "" || part == "." { skip }
-        if part == ".." {
-            return Err(BuildIOError.new(.InvalidInput, "build output path escapes base directory"))
-        }
-        out = files.join(out, part)
-    }
-    Ok(out)
-}
-
-build_check_name: fn(name: String, kind: BuildNameKind) -> String HermeticBuildError! {
+build_check_name: fn(name: String, kind: model.BuildNameKind) -> String model.HermeticBuildError! {
     if name.trim() == "" {
         return Err(
             if kind == {
-                .Target -> HermeticBuildError.EmptyTargetName
-                .Action -> HermeticBuildError.EmptyActionName
-                .Toolchain -> HermeticBuildError.EmptyToolchainName
-                .SigningIdentity -> HermeticBuildError.EmptySigningIdentityName
-                .Probe -> HermeticBuildError.EmptyProbeName
+                .Target -> model.HermeticBuildError.EmptyTargetName
+                .Action -> model.HermeticBuildError.EmptyActionName
+                .Toolchain -> model.HermeticBuildError.EmptyToolchainName
+                .SigningIdentity -> model.HermeticBuildError.EmptySigningIdentityName
+                .Probe -> model.HermeticBuildError.EmptyProbeName
             },
         )
     }
     Ok(name)
 }
 
-build_validate_toolchain: fn(name: String, spec: ToolchainSpec) HermeticBuildError! {
+build_validate_toolchain: fn(name: String, spec: model.ToolchainSpec) model.HermeticBuildError! {
     if spec.host_triple.trim() == "" || spec.target_triple.trim() == "" {
-        return Err(HermeticBuildError.EmptyToolchainTriple(name.copy()))
+        return Err(model.HermeticBuildError.EmptyToolchainTriple(name.copy()))
     }
     if spec.sdk == .Val(sdk) {
         build_validate_identity(name, sdk.name, sdk.provenance)!
@@ -49,12 +33,12 @@ build_validate_toolchain: fn(name: String, spec: ToolchainSpec) HermeticBuildErr
     loop tool in spec.tools.keys() {
         path: spec.tools[tool]
         if tool.trim() == "" || path.trim() == "" || build_has_nul(path) {
-            return Err(HermeticBuildError.EmptyIdentityField(name.copy()))
+            return Err(model.HermeticBuildError.EmptyIdentityField(name.copy()))
         }
     }
     loop mount in spec.mounts {
         if mount.source.trim() == "" || build_has_nul(mount.source) || mount.destination.trim() == "" || build_has_nul(mount.destination) || !mount.destination.starts_with("/") || build_path_has_parent(mount.destination) {
-            return Err(HermeticBuildError.InvalidPath("toolchain `{name}` has an invalid read-only mount"))
+            return Err(model.HermeticBuildError.InvalidPath("toolchain `{name}` has an invalid read-only mount"))
         }
     }
     build_validate_provenance(name, spec.provenance)!
@@ -74,12 +58,12 @@ build_path_has_parent: fn(path: String) -> Bool {
     false
 }
 
-build_validate_identity: fn(name: String, field: String, provenance: BuildProvenance) HermeticBuildError! {
-    if field.trim() == "" { return Err(HermeticBuildError.EmptyIdentityField(name.copy())) }
+build_validate_identity: fn(name: String, field: String, provenance: model.BuildProvenance) model.HermeticBuildError! {
+    if field.trim() == "" { return Err(model.HermeticBuildError.EmptyIdentityField(name.copy())) }
     build_validate_provenance(name, provenance)!
 }
 
-build_validate_probe: fn(name: String, spec: ProbeSpec) HermeticBuildError! {
+build_validate_probe: fn(name: String, spec: model.ProbeSpec) model.HermeticBuildError! {
     invalid: if spec.kind == {
         .FindProgram(program) -> program.trim() == ""
         // A file name, which the probe looks for in each folder.
@@ -94,10 +78,10 @@ build_validate_probe: fn(name: String, spec: ProbeSpec) HermeticBuildError! {
             check.trim() == "" || code.trim() == "" || bad_include
         }
     }
-    if invalid { return Err(HermeticBuildError.EmptyProbeField(name.copy())) }
+    if invalid { return Err(model.HermeticBuildError.EmptyProbeField(name.copy())) }
     build_validate_provenance(name, spec.provenance)!
-    if spec.reproducibility == ReproducibilityClass.Reproducible && spec.provenance.lock == None {
-        return Err(HermeticBuildError.MissingLockedProvenance(name.copy()))
+    if spec.reproducibility == model.ReproducibilityClass.Reproducible && spec.provenance.lock == None {
+        return Err(model.HermeticBuildError.MissingLockedProvenance(name.copy()))
     }
 }
 
@@ -123,51 +107,51 @@ build_valid_header_name: fn(header: String) -> Bool {
     true
 }
 
-build_validate_provenance: fn(name: String, provenance: BuildProvenance) HermeticBuildError! {
+build_validate_provenance: fn(name: String, provenance: model.BuildProvenance) model.HermeticBuildError! {
     blank: if provenance.source == {
         .JetpackDependency(dep) -> dep.trim() == ""
         .AmbientRecord(dep) -> dep.trim() == ""
         .UserDeclared(dep) -> dep.trim() == ""
         .InferredHost -> false
     }
-    if blank { return Err(HermeticBuildError.EmptyIdentityField(name.copy())) }
+    if blank { return Err(model.HermeticBuildError.EmptyIdentityField(name.copy())) }
     if provenance.lock == .Val(lock) {
         if lock.key.trim() == "" || lock.digest.trim() == "" {
-            return Err(HermeticBuildError.EmptyIdentityField(name.copy()))
+            return Err(model.HermeticBuildError.EmptyIdentityField(name.copy()))
         }
     }
 }
 
-build_validate_action: fn(name: String, spec: ActionSpec) HermeticBuildError! {
-    if spec.argv.len() == 0 { return Err(HermeticBuildError.EmptyActionArgv(name.copy())) }
+build_validate_action: fn(name: String, spec: model.ActionSpec) model.HermeticBuildError! {
+    if spec.argv.len() == 0 { return Err(model.HermeticBuildError.EmptyActionArgv(name.copy())) }
     loop arg in spec.argv {
-        if arg.trim() == "" { return Err(HermeticBuildError.EmptyActionArgv(name.copy())) }
+        if arg.trim() == "" { return Err(model.HermeticBuildError.EmptyActionArgv(name.copy())) }
     }
     build_validate_paths(spec.inputs)!
     build_validate_paths(spec.outputs)!
     loop folder in spec.folders { build_validate_paths([String]{folder.path.copy()})! }
     loop key in spec.env.keys() {
-        if key.trim() == "" { return Err(HermeticBuildError.EmptyEnvName(name.copy())) }
+        if key.trim() == "" { return Err(model.HermeticBuildError.EmptyEnvName(name.copy())) }
     }
     loop key in spec.env_allowlist {
-        if key.trim() == "" { return Err(HermeticBuildError.EmptyEnvName(name.copy())) }
+        if key.trim() == "" { return Err(model.HermeticBuildError.EmptyEnvName(name.copy())) }
         if spec.env.get(key) == None {
-            return Err(HermeticBuildError.UndeclaredEnvName{action: name.copy(), key: key.copy()})
+            return Err(model.HermeticBuildError.UndeclaredEnvName{action: name.copy(), key: key.copy()})
         }
     }
-    if build_effects_reusable(spec.caps) && spec.outputs.len() == 0 {
-        return Err(HermeticBuildError.ReusableActionWithoutOutputs(name.copy()))
+    if model.build_effects_reusable(spec.caps) && spec.outputs.len() == 0 {
+        return Err(model.HermeticBuildError.ReusableActionWithoutOutputs(name.copy()))
     }
     ^seen: [String]{}
     loop output in spec.outputs {
         if seen.contains(output) {
-            return Err(HermeticBuildError.DuplicateActionOutput{action: name.copy(), output: output.copy()})
+            return Err(model.HermeticBuildError.DuplicateActionOutput{action: name.copy(), output: output.copy()})
         }
         seen.push(output.copy())
     }
     loop kept in spec.kept {
         if !spec.outputs.contains(kept.path) {
-            return Err(HermeticBuildError.UndeclaredKeptOutput{action: name.copy(), output: kept.path.copy()})
+            return Err(model.HermeticBuildError.UndeclaredKeptOutput{action: name.copy(), output: kept.path.copy()})
         }
     }
 }
@@ -175,12 +159,12 @@ build_validate_action: fn(name: String, spec: ActionSpec) HermeticBuildError! {
 // One owner per declared output, and none inside a folder an action reads whole
 // (the folder's read-only mount would hide it, and its reader has no order
 // after its maker).
-build_validate_action_output_owners: fn(actions: [HermeticBuildAction]) HermeticBuildError! {
+build_validate_action_output_owners: fn(actions: [model.HermeticBuildAction]) model.HermeticBuildError! {
     ^owners: [String:String]{}
     loop action in actions {
         loop output in action.outputs {
             if owners.get(output) == .Val(first_action) {
-                return Err(HermeticBuildError.DuplicateBuildOutput{output: output.copy(), first_action: first_action, second_action: action.name.copy()})
+                return Err(model.HermeticBuildError.DuplicateBuildOutput{output: output.copy(), first_action: first_action, second_action: action.name.copy()})
             }
             owners[output] = action.name.copy()
         }
@@ -189,7 +173,7 @@ build_validate_action_output_owners: fn(actions: [HermeticBuildAction]) Hermetic
         loop folder in action.folders {
             loop output in owners.keys() {
                 if build_path_within(output, folder.path) {
-                    return Err(HermeticBuildError.OutputInFolder{action: action.name.copy(), output: output, folder: folder.path.copy()})
+                    return Err(model.HermeticBuildError.OutputInFolder{action: action.name.copy(), output: output, folder: folder.path.copy()})
                 }
             }
         }
@@ -201,9 +185,29 @@ build_path_within: fn(path: String, folder: String) -> Bool {
     cli_paths.is_relative_to(cli_paths.of(path), cli_paths.of(folder))
 }
 
-build_validate_paths: fn(paths: [String]) HermeticBuildError! {
+build_validate_paths: fn(paths: [String]) model.HermeticBuildError! {
     loop path in paths {
-        if path.trim() == "" { return Err(HermeticBuildError.EmptyPath) }
-        if !build_path_is_relative_normal(path) { return Err(HermeticBuildError.InvalidPath(path.copy())) }
+        if path.trim() == "" { return Err(model.HermeticBuildError.EmptyPath) }
+        if !model.build_path_is_relative_normal(path) { return Err(model.HermeticBuildError.InvalidPath(path.copy())) }
     }
+}
+
+shared: module {
+// `rel` joined under `base`; `.` components are dropped and `..`, a root, or a
+// prefix refuses the path.
+build_resolve_under: fn(base: String, rel: String) -> String BuildIOError! {
+    if rel.starts_with("/") {
+        return Err(BuildIOError.new(.InvalidInput, "build output path escapes base directory"))
+    }
+    ^out: base
+    loop part in rel.split("/") {
+        if part == {
+            "" | "." -> skip
+            ".." -> return Err(BuildIOError.new(.InvalidInput, "build output path escapes base directory"))
+            else -> {}
+        }
+        out = files.join(out, part)
+    }
+    Ok(out)
+}
 }

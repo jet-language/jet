@@ -3,33 +3,30 @@
 // `jet fmt --simplify`, which rewrites both: a value table whose arms each
 // only return, then a default `return value`, is the table with an
 // explicit `else` arm; a last-line `return value` is the bare value.
-use jet_foundation.[
-    AST_NODE_GENERATED,
-    Span,
-    TextEdit,
-    ExprNode,
-    StmtNode,
-    ast_expr_id,
-    ast_expr_if,
-    ast_expr_kind,
-    ast_stmt_kind,
-    ast_stmt_return,
-    ast_stmt_switch,
-    ASTTables,
-    ast_expr_tuple_lit,
-    ast_stmt_expr,
-    ast_stmt_unsafe,
-    ast_expr_source_span,
-    ast_expr_source_start,
-    ast_view_owned,
-]
+use foundation: jet_foundation.common
+use {
+    nodes: jet_foundation.nodes
+    syntax_registry: jet_foundation.syntax_registry
+}
+
+TAIL_LINE_COMMENT_FIRST: #run { syntax_registry.COMMENT_PREFIX.bytes()[0] }
+
+TAIL_LINE_COMMENT_SECOND: #run { syntax_registry.COMMENT_PREFIX.bytes()[1] }
+
+TAIL_BLOCK_OPEN_FIRST: #run { syntax_registry.BLOCK_COMMENT_OPEN.bytes()[0] }
+
+TAIL_BLOCK_OPEN_SECOND: #run { syntax_registry.BLOCK_COMMENT_OPEN.bytes()[1] }
+
+TAIL_BLOCK_CLOSE_FIRST: #run { syntax_registry.BLOCK_COMMENT_CLOSE.bytes()[0] }
+
+TAIL_BLOCK_CLOSE_SECOND: #run { syntax_registry.BLOCK_COMMENT_CLOSE.bytes()[1] }
 
 // One arm's `return value`: where `return` starts.
-ParserArmReturn: struct {
+ArmReturn: struct {
     keyword: Int,
 }
 
-ParserValueTailKind: enum {
+Kind: enum {
     // A value table (`table`) with no `else`, whose arms each only return a
     // value (`returns`, in source order), then the default `return` at
     // `keyword` of the value at `default`.
@@ -39,87 +36,61 @@ ParserValueTailKind: enum {
     FinalReturn,
 }
 
-// One old shape, by its kind: `keyword` is where its last `return` starts.
-// The fields its kind does not name are empty.
-ParserValueTail: struct {
-    kind: ParserValueTailKind,
-    keyword: Int,
-    table: Span,
-    returns: [ParserArmReturn],
-    default: Span,
-    value: Int,
-    arm: Bool,
-}
-
-// Which last-line tables the reading enters. `jet check` reports in every
-// table the parser keeps as a table. `jet fmt --simplify` rewrites only the
-// tables spelled as tables in `raw`: a classic `if cond { … } else { … }`
-// reads as a subjectless table but its branches cannot end in a value, and
-// a table whose arms are braced (`cond -> { return value }`) reads as a
-// chain of `if` expressions.
-ParserTailReach: enum {
-    Tables,
-    SpelledTables,
-}
-
-// Every old shape at the end of the value block `statements` and, as a
-// last-line table hands its arms the value and a last-line `#Unsafe` region
-// its body, at the end of each of those. `raw` is the block's source, read
-// only for `SpelledTables`.
-parser_value_tails: fn(tables: ASTTables, statements: [StmtNode], reach: ParserTailReach, raw: [U8], tails: ^[ParserValueTail]) -[]> {
-    parser_value_tails_at(tables, statements, 0, reach, raw, ^tails)
-}
-
 // `parser_value_tails` for a block `arms` tables deep.
-parser_value_tails_at: fn(tables: ASTTables, statements: [StmtNode], arms: Int, reach: ParserTailReach, raw: [U8], tails: ^[ParserValueTail]) -[]> {
+value_tails_at: fn(tables: foundation.ASTTables, statements: [foundation.StmtNode], arms: Int, reach: shared.TailReach, raw: [U8], tails: ^[shared.ValueTail]) -[]> {
     count: statements.len()
     if count == 0 {
         return
     }
-    if count >= 2 && parser_else_arm_tail(tables, statements[count - 2], statements[count - 1]) == .Val(tail) {
+    if count >= 2 && else_arm_tail(tables, statements[count - 2], statements[count - 1]) == .Val(tail) {
         tails.push(tail)
     }
-    spelled: reach == ParserTailReach.SpelledTables
+    spelled: reach == shared.TailReach.SpelledTables
     last: statements[count - 1]
-    if ast_stmt_kind(tables, last) == {
+    if foundation.ast_stmt_kind(tables, last) == {
         .Return -> {
-            return_view: ast_stmt_return(tables, last)
+            return_view: foundation.ast_stmt_return(tables, last)
             // A generated value (a synthesized body's own `return`) has no
             // source to rewrite.
-            if return_view.value == .Val(returned) && ast_expr_id(tables, returned) != AST_NODE_GENERATED {
-                empty: Span{start: 0, end: 0}
-                tails.push(ParserValueTail{kind: ParserValueTailKind.FinalReturn, keyword: return_view.span.start, table: empty, returns: [ParserArmReturn]{}, default: empty, value: ast_expr_source_start(tables, returned), arm: arms > 0})
+            if return_view.value == .Val(returned) && foundation.ast_expr_id(tables, returned) != foundation.AST_NODE_GENERATED {
+                empty: foundation.Span{start: 0, end: 0}
+                tails.push(shared.ValueTail{kind: Kind.FinalReturn, keyword: return_view.span.start, table: empty, returns: [ArmReturn]{}, default: empty, value: nodes.ast_expr_source_start(tables, returned), arm: arms > 0})
             }
         }
         .Switch -> {
-            switch_view: ast_stmt_switch(tables, last)
+            switch_view: foundation.ast_stmt_switch(tables, last)
             span: switch_view.span
-            if spelled && parser_is_subjectless_guard(tables, tables, switch_view.subject, span) && !parser_spelled_table(raw, span.start) {
+            if spelled && shared.is_subjectless_guard(tables, tables, switch_view.subject, span) && !spelled_table(raw, span.start) {
                 return
             }
-            loop arm in switch_view.arms { parser_value_tails_at(tables, arm.body, arms + 1, reach, raw, ^tails) }
-            if switch_view.else_body == .Val(rest) { parser_value_tails_at(tables, rest.copy(), arms + 1, reach, raw, ^tails) }
+            loop arm in switch_view.arms { value_tails_at(tables, arm.body, arms + 1, reach, raw, ^tails) }
+            if switch_view.else_body == .Val(rest) { value_tails_at(tables, rest.copy(), arms + 1, reach, raw, ^tails) }
         }
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Unsafe -> { parser_value_tails_at(tables, ast_view_owned(ast_stmt_unsafe(tables, last).body), arms, reach, raw, ^tails) }
-        .Expr -> {
-            value: ast_stmt_expr(tables, last).expr
-            if spelled && parser_spelled_table(raw, ast_expr_source_span(tables, value).start) && parser_if_chain_closed(tables, value) {
-                parser_if_chain_tails(tables, value, arms, reach, raw, ^tails)
+        .Marked -> {
+            marked_view: foundation.ast_stmt_marked(tables, last)
+            if marked_view.kind == .Unsafe(_, _) {
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                value_tails_at(tables, foundation.ast_view_owned(marked_view.body), arms, reach, raw, ^tails)
             }
         }
-        .Val | .Assign | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {}
+        .Expr -> {
+            value: foundation.ast_stmt_expr(tables, last).expr
+            if spelled && spelled_table(raw, nodes.ast_expr_source_span(tables, value).start) && if_chain_closed(tables, value) {
+                if_chain_tails(tables, value, arms, reach, raw, ^tails)
+            }
+        }
+        .Val | .Assign | .Jump | .Loop | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> {}
     }
 }
 
 // Whether the `if` at `start` of `raw` opens a subjectless table: `if`,
 // then space, then `{`.
-parser_spelled_table: fn(raw: [U8], start: Int) -[]> Bool {
+spelled_table: fn(raw: [U8], start: Int) -[]> Bool {
     if start < 0 || start + 2 > raw.len() || raw[start] != (U8{105}) || raw[start + 1] != (U8{102}) {
         return false
     }
     ^at: start + 2
-    loop at < raw.len() && parser_tail_space(raw[at]) { at += 1 }
+    loop at < raw.len() && tail_space(raw[at]) { at += 1 }
     at < raw.len() && raw[at] == (U8{123})
 }
 
@@ -127,15 +98,15 @@ parser_spelled_table: fn(raw: [U8], start: Int) -[]> Bool {
 // carries the block's value. A branch that only runs statements holds a
 // zero-width value; an `else if` is an `else` of no statements whose value
 // is the next `if`.
-parser_if_chain_closed: fn(tables: ASTTables, value: ExprNode) -[]> Bool {
-    if ast_expr_kind(tables, value) == .If {
-        if_view: ast_expr_if(tables, value)
+if_chain_closed: fn(tables: foundation.ASTTables, value: foundation.ExprNode) -[]> Bool {
+    if foundation.ast_expr_kind(tables, value) == .If {
+        if_view: foundation.ast_expr_if(tables, value)
         else_body: if_view.else_body
         else_value: if_view.else_value
         if else_body.len() > 0 { return true }
-        else_span: ast_expr_source_span(tables, else_value)
+        else_span: nodes.ast_expr_source_span(tables, else_value)
         if else_span.start == else_span.end { return false }
-        if ast_expr_kind(tables, else_value) == .If { return parser_if_chain_closed(tables, else_value) }
+        if foundation.ast_expr_kind(tables, else_value) == .If { return if_chain_closed(tables, else_value) }
         return true
     }
     false
@@ -143,146 +114,96 @@ parser_if_chain_closed: fn(tables: ASTTables, value: ExprNode) -[]> Bool {
 
 // `parser_value_tails_at` for each branch of the closed `if` chain `value`,
 // whose branches are arms of a table `arms` deep.
-parser_if_chain_tails: fn(tables: ASTTables, value: ExprNode, arms: Int, reach: ParserTailReach, raw: [U8], tails: ^[ParserValueTail]) -[]> {
-    if ast_expr_kind(tables, value) == .If {
-        if_view: ast_expr_if(tables, value)
+if_chain_tails: fn(tables: foundation.ASTTables, value: foundation.ExprNode, arms: Int, reach: shared.TailReach, raw: [U8], tails: ^[shared.ValueTail]) -[]> {
+    if foundation.ast_expr_kind(tables, value) == .If {
+        if_view: foundation.ast_expr_if(tables, value)
         then_body: if_view.then_body
         then_value: if_view.then_value
         else_body: if_view.else_body
         else_value: if_view.else_value
-        parser_if_branch_tails(tables, then_body.copy(), then_value, arms, reach, raw, ^tails)
-        parser_if_branch_tails(tables, else_body.copy(), else_value, arms, reach, raw, ^tails)
+        if_branch_tails(tables, then_body.copy(), then_value, arms, reach, raw, ^tails)
+        if_branch_tails(tables, else_body.copy(), else_value, arms, reach, raw, ^tails)
     }
 }
 
 // One branch of a closed `if` chain: a branch of statements ends one arm;
 // an `else if` continues the chain.
-parser_if_branch_tails: fn(tables: ASTTables, body: [StmtNode], value: ExprNode, arms: Int, reach: ParserTailReach, raw: [U8], tails: ^[ParserValueTail]) -[]> {
-    span: ast_expr_source_span(tables, value)
+if_branch_tails: fn(tables: foundation.ASTTables, body: [foundation.StmtNode], value: foundation.ExprNode, arms: Int, reach: shared.TailReach, raw: [U8], tails: ^[shared.ValueTail]) -[]> {
+    span: nodes.ast_expr_source_span(tables, value)
     if {
-        span.start == span.end -> parser_value_tails_at(tables, body, arms + 1, reach, raw, ^tails)
-        body.len() == 0 -> parser_if_chain_tails(tables, value, arms, reach, raw, ^tails)
+        span.start == span.end -> value_tails_at(tables, body, arms + 1, reach, raw, ^tails)
+        body.len() == 0 -> if_chain_tails(tables, value, arms, reach, raw, ^tails)
     }
 }
 
 // A value-dispatch table (not a subjectless guard or readiness table) with
 // no `else`, whose arms each only return a value, then a default
 // `return value`.
-parser_else_arm_tail: fn(tables: ASTTables, table: StmtNode, fallback: StmtNode) -[]> ParserValueTail? {
-    if ast_stmt_kind(tables, fallback) == .Return {
-        return_view: ast_stmt_return(tables, fallback)
+else_arm_tail: fn(tables: foundation.ASTTables, table: foundation.StmtNode, fallback: foundation.StmtNode) -[]> shared.ValueTail? {
+    if foundation.ast_stmt_kind(tables, fallback) == .Return {
+        return_view: foundation.ast_stmt_return(tables, fallback)
         fallback_value: return_view.value
         fallback_span: return_view.span
         default: fallback_value.copy() ?? return None
-        if ast_stmt_kind(tables, table) == .Switch {
-            switch_view: ast_stmt_switch(tables, table)
+        if foundation.ast_stmt_kind(tables, table) == .Switch {
+            switch_view: foundation.ast_stmt_switch(tables, table)
             subject: switch_view.subject
             arms: switch_view.arms
             else_body: switch_view.else_body
             span: switch_view.span
-            if else_body != None || arms.len() == 0 || parser_is_subjectless_guard(tables, tables, subject, span) {
+            if else_body != None || arms.len() == 0 || shared.is_subjectless_guard(tables, tables, subject, span) {
                 return None
             }
-            ^returns: [ParserArmReturn]{}
+            ^returns: [ArmReturn]{}
             loop arm in arms {
-                if parser_readiness_arm(tables, arm.cond) || arm.body.len() != 1 { return None }
-                if ast_stmt_kind(tables, arm.body[0]) == .Return {
-                    arm_return: ast_stmt_return(tables, arm.body[0])
+                if readiness_arm(tables, arm.cond) || arm.body.len() != 1 { return None }
+                if foundation.ast_stmt_kind(tables, arm.body[0]) == .Return {
+                    arm_return: foundation.ast_stmt_return(tables, arm.body[0])
                     if arm_return.value == None { return None }
-                    returns.push(ParserArmReturn{keyword: arm_return.span.start})
+                    returns.push(ArmReturn{keyword: arm_return.span.start})
                     skip
                 }
                 return None
             }
-            return Val(ParserValueTail{kind: ParserValueTailKind.ElseArm, keyword: fallback_span.start, table: span, returns: returns, default: ast_expr_source_span(tables, default), value: 0, arm: false})
+            return Val(shared.ValueTail{kind: Kind.ElseArm, keyword: fallback_span.start, table: span, returns: returns, default: nodes.ast_expr_source_span(tables, default), value: 0, arm: false})
         }
     }
     None
 }
 
 // A readiness arm reads one `(name: source)` or `(after: duration)` field.
-parser_readiness_arm: fn(tables: ASTTables, cond: ExprNode) -[]> Bool {
-    if ast_expr_kind(tables, cond) == .TupleLit { return ast_expr_tuple_lit(tables, cond).fields.len() == 1 }
+readiness_arm: fn(tables: foundation.ASTTables, cond: foundation.ExprNode) -[]> Bool {
+    if foundation.ast_expr_kind(tables, cond) == .TupleLit { return foundation.ast_expr_tuple_lit(tables, cond).fields.len() == 1 }
     false
 }
 
 // The edit that leaves the value of a final return as the block tail: the
 // `return` at `keyword` and the blank run after it go.
-parser_final_return_edit: fn(keyword: Int, value: Int) -[]> TextEdit {
-    TextEdit{span: Span{start: keyword, end: value}, new_text: ""}
-}
-
-// The one edit, from the table's `if` to the end of its default return,
-// that gives an `ElseArm` table its `else`: each arm loses its `return`
-// keyword (a `;` after the arm stays, the line break between rows), the
-// table gains `else -> default` before its closing brace, and the default
-// return goes; every comment and space stays where it was written, and no
-// brace is added that the source did not write. None when `raw` does not
-// hold the parts in order.
-parser_else_arm_edit: fn(raw: [U8], table: Span, returns: [ParserArmReturn], fallback: Int, default: Span) -[]> TextEdit? {
-    // The cuts run in source order; inserts[i] replaces cuts[i].
-    ^cuts: [Span]{}
-    ^inserts: [String]{}
-    loop arm in returns {
-        cuts.push(parser_return_keyword(raw, arm.keyword) ?? return None)
-        inserts.push("")
-    }
-    close: parser_table_close(raw, table.start) ?? return None
-    default_text: parser_tail_text(raw, default) ?? return None
-    prefix: if close > table.start && !parser_tail_space(raw[close - 1]) { " " } else { "" }
-    cuts.push(Span{start: close, end: close})
-    inserts.push("{prefix}else -> {default_text}")
-    cuts.push(parser_return_keyword(raw, fallback) ?? return None)
-    inserts.push("")
-    ^end: default.end
-    cuts.push(Span{start: default.start, end: default.end})
-    inserts.push("")
-    // The fallback's `;` goes too, so no stray terminator follows the table.
-    if parser_authored_semicolon(raw, end) == .Val(semicolon) {
-        end = semicolon + 1
-        cuts.push(Span{start: semicolon, end: end})
-        inserts.push("")
-    }
-    ^text: ""
-    ^at: table.start
-    loop index in 0..<cuts.len() {
-        cut: cuts[index]
-        if cut.start < at || cut.end > end || cut.start > cut.end { return None }
-        if cut.start > at {
-            kept: parser_tail_text(raw, Span{start: at, end: cut.start}) ?? return None
-            text = "{text}{kept}"
-        }
-        text = "{text}{inserts[index]}"
-        at = cut.end
-    }
-    if end > at {
-        kept: parser_tail_text(raw, Span{start: at, end: end}) ?? return None
-        text = "{text}{kept}"
-    }
-    Val(TextEdit{span: Span{start: table.start, end: end}, new_text: text})
+final_return_edit: fn(keyword: Int, value: Int) -[]> foundation.TextEdit {
+    foundation.TextEdit{span: foundation.Span{start: keyword, end: value}, new_text: ""}
 }
 
 // The span of the `return` keyword at `start`, None when the source does not
 // spell it there.
-parser_return_keyword: fn(raw: [U8], start: Int) -[]> Span? {
-    keyword: Span{start: start, end: start + "return".len()}
-    if parser_tail_text(raw, keyword) != (Val("return")) { return None }
+return_keyword: fn(raw: [U8], start: Int) -[]> foundation.Span? {
+    keyword: foundation.Span{start: start, end: start + "return".len()}
+    if tail_text(raw, keyword) != (Val("return")) { return None }
     Val(keyword)
 }
 
 // The offset of the `}` that closes the first brace opened at or after
 // `start`, past comments, strings and character literals.
-parser_table_close: fn(raw: [U8], start: Int) -[]> Int? {
+table_close: fn(raw: [U8], start: Int) -[]> Int? {
     ^depth: 0
     ^at: start
     loop at < raw.len() {
         byte: raw[at]
         next_byte: if at + 1 < raw.len() { raw[at + 1] } else { (U8{0}) }
         if {
-            byte == (U8{47}) && next_byte == (U8{47}) -> at = parser_line_comment_end(raw, at + 2)
-            byte == (U8{47}) && next_byte == (U8{42}) -> at = parser_block_comment_end(raw, at + 2)
-            byte == (U8{34}) -> at = parser_string_end(raw, at)
-            byte == (U8{39}) -> at = parser_char_end(raw, at + 1)
+            byte == TAIL_LINE_COMMENT_FIRST && next_byte == TAIL_LINE_COMMENT_SECOND -> at = line_comment_end(raw, at + 2)
+            byte == TAIL_BLOCK_OPEN_FIRST && next_byte == TAIL_BLOCK_OPEN_SECOND -> at = block_comment_end(raw, at + 2)
+            byte == (U8{34}) -> at = string_end(raw, at)
+            byte == (U8{39}) -> at = char_end(raw, at + 1)
             byte == (U8{123}) -> {
                 depth += 1
                 at += 1
@@ -299,15 +220,15 @@ parser_table_close: fn(raw: [U8], start: Int) -[]> Int? {
 
 // The offset of a `;` that follows `from` past spaces and comments, None
 // when anything else comes first.
-parser_authored_semicolon: fn(raw: [U8], from: Int) -[]> Int? {
+authored_semicolon: fn(raw: [U8], from: Int) -[]> Int? {
     ^at: if from < raw.len() { from } else { raw.len() }
     loop at < raw.len() {
         byte: raw[at]
         next_byte: if at + 1 < raw.len() { raw[at + 1] } else { (U8{0}) }
         if {
-            parser_tail_space(byte) -> at += 1
-            byte == (U8{47}) && next_byte == (U8{47}) -> at = parser_line_comment_end(raw, at + 2)
-            byte == (U8{47}) && next_byte == (U8{42}) -> at = parser_block_comment_end(raw, at + 2)
+            tail_space(byte) -> at += 1
+            byte == TAIL_LINE_COMMENT_FIRST && next_byte == TAIL_LINE_COMMENT_SECOND -> at = line_comment_end(raw, at + 2)
+            byte == TAIL_BLOCK_OPEN_FIRST && next_byte == TAIL_BLOCK_OPEN_SECOND -> at = block_comment_end(raw, at + 2)
             byte == (U8{59}) -> return Val(at)
             else -> return None
         }
@@ -316,22 +237,22 @@ parser_authored_semicolon: fn(raw: [U8], from: Int) -[]> Int? {
 }
 
 // The offset of the newline that ends a `//` comment whose text starts at `at`.
-parser_line_comment_end: fn(raw: [U8], at: Int) -[]> Int {
+line_comment_end: fn(raw: [U8], at: Int) -[]> Int {
     ^end: at
     loop end < raw.len() && raw[end] != (U8{10}) { end += 1 }
     end
 }
 
 // The offset just past the `*/` that ends a `/*` comment whose text starts at `at`.
-parser_block_comment_end: fn(raw: [U8], at: Int) -[]> Int {
+block_comment_end: fn(raw: [U8], at: Int) -[]> Int {
     ^end: at
-    loop end + 1 < raw.len() && !(raw[end] == (U8{42}) && raw[end + 1] == (U8{47})) { end += 1 }
+    loop end + 1 < raw.len() && !(raw[end] == TAIL_BLOCK_CLOSE_FIRST && raw[end + 1] == TAIL_BLOCK_CLOSE_SECOND) { end += 1 }
     if end + 2 < raw.len() { end + 2 } else { raw.len() }
 }
 
 // The offset just past the string literal whose opening quote is at `at`: a
 // `"""` block ends at the next `"""`; a plain string skips its escapes.
-parser_string_end: fn(raw: [U8], at: Int) -[]> Int {
+string_end: fn(raw: [U8], at: Int) -[]> Int {
     triple: at + 2 < raw.len() && raw[at + 1] == (U8{34}) && raw[at + 2] == (U8{34})
     ^end: if triple { at + 3 } else { at + 1 }
     loop end < raw.len() {
@@ -346,7 +267,7 @@ parser_string_end: fn(raw: [U8], at: Int) -[]> Int {
 
 // The offset just past the `'` that closes a character literal whose text
 // starts at `at`.
-parser_char_end: fn(raw: [U8], at: Int) -[]> Int {
+char_end: fn(raw: [U8], at: Int) -[]> Int {
     ^end: at
     loop end < raw.len() {
         if raw[end] == (U8{39}) { return end + 1 }
@@ -357,13 +278,96 @@ parser_char_end: fn(raw: [U8], at: Int) -[]> Int {
 
 // The text of `span` in `raw`, None when the span is empty, out of range or
 // not UTF-8.
-parser_tail_text: fn(raw: [U8], span: Span) -[]> String? {
+tail_text: fn(raw: [U8], span: foundation.Span) -[]> String? {
     if span.start < 0 || span.end > raw.len() || span.start >= span.end { return None }
     text: String.from_bytes(raw[span.start..<span.end]) !! return None
     Val(text)
 }
 
 // ASCII whitespace: space, tab, newline, form feed, return.
-parser_tail_space: fn(byte: U8) -[]> Bool {
+tail_space: fn(byte: U8) -[]> Bool {
     byte == U8{32} || byte == U8{9} || byte == U8{10} || byte == U8{12} || byte == U8{13}
+}
+
+shared: module {
+// One old shape, by its kind: `keyword` is where its last `return` starts.
+// The fields its kind does not name are empty.
+ValueTail: struct {
+    kind: Kind,
+    keyword: Int,
+    table: foundation.Span,
+    returns: [ArmReturn],
+    default: foundation.Span,
+    value: Int,
+    arm: Bool,
+}
+
+// Which last-line tables the reading enters. `jet check` reports in every
+// table the parser keeps as a table. `jet fmt --simplify` rewrites only the
+// tables spelled as tables in `raw`: a classic `if cond { … } else { … }`
+// reads as a subjectless table but its branches cannot end in a value, and
+// a table whose arms are braced (`cond -> { return value }`) reads as a
+// chain of `if` expressions.
+TailReach: enum {
+    Tables,
+    SpelledTables,
+}
+
+// Every old shape at the end of the value block `statements` and, as a
+// last-line table hands its arms the value and a last-line `#Raw` region
+// its body, at the end of each of those. `raw` is the block's source, read
+// only for `SpelledTables`.
+value_tails: fn(tables: foundation.ASTTables, statements: [foundation.StmtNode], reach: TailReach, raw: [U8], tails: ^[ValueTail]) -[]> {
+    value_tails_at(tables, statements, 0, reach, raw, ^tails)
+}
+
+// The one edit, from the table's `if` to the end of its default return,
+// that gives an `ElseArm` table its `else`: each arm loses its `return`
+// keyword (a `;` after the arm stays, the line break between rows), the
+// table gains `else -> default` before its closing brace, and the default
+// return goes; every comment and space stays where it was written, and no
+// brace is added that the source did not write. None when `raw` does not
+// hold the parts in order.
+else_arm_edit: fn(raw: [U8], table: foundation.Span, returns: [ArmReturn], fallback: Int, default: foundation.Span) -[]> foundation.TextEdit? {
+    // The cuts run in source order; inserts[i] replaces cuts[i].
+    ^cuts: [foundation.Span]{}
+    ^inserts: [String]{}
+    loop arm in returns {
+        cuts.push(return_keyword(raw, arm.keyword) ?? return None)
+        inserts.push("")
+    }
+    close: table_close(raw, table.start) ?? return None
+    default_text: tail_text(raw, default) ?? return None
+    prefix: if close > table.start && !tail_space(raw[close - 1]) { " " } else { "" }
+    cuts.push(foundation.Span{start: close, end: close})
+    inserts.push("{prefix}else -> {default_text}")
+    cuts.push(return_keyword(raw, fallback) ?? return None)
+    inserts.push("")
+    ^end: default.end
+    cuts.push(foundation.Span{start: default.start, end: default.end})
+    inserts.push("")
+    // The fallback's `;` goes too, so no stray terminator follows the table.
+    if authored_semicolon(raw, end) == .Val(semicolon) {
+        end = semicolon + 1
+        cuts.push(foundation.Span{start: semicolon, end: end})
+        inserts.push("")
+    }
+    ^text: ""
+    ^at: table.start
+    loop index in 0..<cuts.len() {
+        cut: cuts[index]
+        if cut.start < at || cut.end > end || cut.start > cut.end { return None }
+        if cut.start > at {
+            kept: tail_text(raw, foundation.Span{start: at, end: cut.start}) ?? return None
+            text = "{text}{kept}"
+        }
+        text = "{text}{inserts[index]}"
+        at = cut.end
+    }
+    if end > at {
+        kept: tail_text(raw, foundation.Span{start: at, end: end}) ?? return None
+        text = "{text}{kept}"
+    }
+    Val(foundation.TextEdit{span: foundation.Span{start: table.start, end: end}, new_text: text})
+}
 }

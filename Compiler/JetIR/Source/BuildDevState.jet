@@ -1,0 +1,308 @@
+// Dev-state carry-across for `#Persist NAME: Shared{...}` module holders
+// (JetRuntime DevState.jet). Each carried `#Persist` Shared holder builds one
+// deterministic layout signature (`Shared<State{hits:Int,label:String}>`) and
+// one 1-arg publish helper (`dev_state.publish.<key>(site)`). Before `run`
+// starts, `jet_rt_dev_state_shared_begin` checks identity and layout against
+// `JET_DEV_STATE`, reports `kept`, `reset`, or `fresh` on `DEV_STATE_FD`, and
+// registers the publish helper for the stop watcher. On `kept`, the entry
+// decodes the wire bytes into a fresh `Shared<T>` cell in the program heap and
+// publishes it into the holder's site word so every read sees the restored
+// values; on return or stop, the publish helper locks the cell for reading and
+// emits `value\t<key>\t<sig>\t<hex>\n`.
+use foundation: jet_foundation.common
+
+// The inner payload `T` of a `Shared<T>` holder type, or None.
+priv ir_dev_state_shared_inner: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID) -> foundation.TypeID? {
+    if shared3.type_view2(m, p, shared3.untag2(m, p, ty)) == .Shared(inner) { Val(inner) } else { None }
+}
+
+// Members of a struct or tuple payload `ty` if it is a supported aggregate.
+priv ir_dev_state_aggregate_members: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID) -> [shared3.Member]? {
+    clean: shared3.untag2(m, p, ty)
+    if shared3.type_view2(m, p, clean) == {
+        .Named(name) -> {
+            def_row: shared3.type_def(p, name) ?? return None
+            if p.types[def_row].kind == .Struct(_, _) {
+                return shared3.struct_members(^m, p, def_row, [foundation.TypeID]{})
+            }
+            None
+        }
+        .Apply(name, args) -> {
+            def_row: shared3.type_def(p, name) ?? return None
+            if p.types[def_row].kind == .Struct(_, _) {
+                return shared3.struct_members(^m, p, def_row, args)
+            }
+            None
+        }
+        .Tuple(fields) -> shared3.tuple_members2(^m, p, fields)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> None
+    }
+}
+
+// Whether `ty` can be serialized and restored across `jet dev` reloads.
+dev_state_type_supported: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, visiting: [String]) -> Bool {
+    clean: shared3.untag2(m, p, ty)
+    if shared3.type_view2(m, p, clean) == {
+        .Int | .Float | .Float32 | .Bool | .Char | .String -> true
+        .IntN(_, bits) -> bits <= 64
+        .Tuple(_) | .Named(_) | .Apply(_, _) -> {
+            key: shared3.type_name2(m, p, clean)
+            if visiting.contains(key) { return false }
+            members: ir_dev_state_aggregate_members(^m, p, clean) ?? return false
+            ^next: visiting.copy()
+            next.push(key)
+            loop member in members {
+                if member.boxed { return false }
+                member_ty: m.types[member.ty].ty
+                if !dev_state_type_supported(^m, p, member_ty, next) { return false }
+            }
+            true
+        }
+        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
+    }
+}
+
+// Deterministic, tab-free layout signature for a `#Persist` Shared holder's
+// payload type (e.g. `Shared<State{hits:Int,label:String}>`). Any field
+// addition, removal, rename, reorder, or type change changes this signature.
+dev_state_layout_signature: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, visiting: [String]) -> String {
+    clean: shared3.untag2(m, p, ty)
+    if shared3.type_view2(m, p, clean) == {
+        .Int -> "Int"
+        .Float -> "Float"
+        .Float32 -> "Float32"
+        .Bool -> "Bool"
+        .Char -> "Char"
+        .String -> "String"
+        .IntN(signed, bits) -> "{if signed { "I" } else { "U" }}{bits}"
+        .Tuple(_) -> {
+            key: shared3.type_name2(m, p, clean)
+            if visiting.contains(key) { return key }
+            members: ir_dev_state_aggregate_members(^m, p, clean) ?? return key
+            ^next: visiting.copy()
+            next.push(key)
+            ^parts: [String]{}
+            loop member in members {
+                member_ty: m.types[member.ty].ty
+                parts.push(dev_state_layout_signature(^m, p, member_ty, next))
+            }
+            "Tuple({parts.join(",")})"
+        }
+        .Named(name) | .Apply(name, _) -> {
+            key: shared3.type_name2(m, p, clean)
+            if visiting.contains(key) { return shared3.short_name(name) }
+            members: ir_dev_state_aggregate_members(^m, p, clean) ?? return shared3.short_name(name)
+            ^next: visiting.copy()
+            next.push(key)
+            ^parts: [String]{}
+            loop member in members {
+                label: shared3.name2(m, member.name)
+                member_ty: m.types[member.ty].ty
+                parts.push("{label}:{dev_state_layout_signature(^m, p, member_ty, next)}")
+            }
+            "{shared3.short_name(name)}{{{parts.join(",")}}}"
+        }
+        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> shared3.type_name2(m, p, clean)
+    }
+}
+
+dev_state_shared_signature: fn(m: ^shared3.Module, p: shared3.Program, inner: foundation.TypeID) -> String {
+    "Shared<{dev_state_layout_signature(^m, p, inner, [String]{})}>"
+}
+
+priv ir_dev_state_offset: fn(m: ^shared3.Module, b: ^shared3.Builder, base: Int, offset: Int) -> Int {
+    if offset == 0 { return base }
+    pointer_row: shared3.pointer_row2(^m)
+    ptr: shared3.temp2(m, ^b, pointer_row)
+    shared3.emit2(^b.f, shared3.Op2.Offset, ptr, base, offset, -1, b.line)
+    ptr
+}
+
+// Encodes the value of type `ty` at `base + offset` into `writer`.
+priv ir_dev_state_encode_at: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, writer: Int, base: Int, offset: Int, ty: foundation.TypeID, span: foundation.Span) {
+    clean: shared3.untag2(m, p, ty)
+    row: shared3.value_type2(^m, p, clean) ?? return
+    if shared3.type_view2(m, p, clean) == .String {
+        ptr: ir_dev_state_offset(^m, ^b, base, offset)
+        _: shared3.runtime3(^m, ^b, "jet_rt_dev_state_writer_string", [Int]{writer, ptr}, -1)
+        return
+    }
+    kind: m.types[row].kind
+    if kind == .Int || kind == .Word || kind == .Float || kind == .Float32 || kind == .Bool || kind == .Char {
+        word_row: shared3.word_row2(^m)
+        ^word: -1
+        if m.types[row].size == 8 {
+            word = shared3.load_at(m, ^b, base, offset, word_row)
+        } else {
+            pointer_row: shared3.pointer_row2(^m)
+            scratch: shared3.temp2(m, ^b, pointer_row)
+            shared3.emit2(^b.f, shared3.Op2.StackAddress, scratch, 8, 8, -1, b.line)
+            zero: shared3.word_const(^m, ^b, 0)
+            shared3.emit2(^b.f, shared3.Op2.Store, -1, scratch, 0, zero, b.line)
+            src: ir_dev_state_offset(^m, ^b, base, offset)
+            shared3.emit2(^b.f, shared3.Op2.CopyBytes, -1, scratch, src, m.types[row].size, b.line)
+            word = shared3.load_at(m, ^b, scratch, 0, word_row)
+        }
+        exact: shared3.word_const(^m, ^b, if kind == .Int { 1 } else { 0 })
+        _: shared3.runtime3(^m, ^b, "jet_rt_dev_state_writer_word", [Int]{writer, word, exact}, -1)
+        return
+    }
+    if ir_dev_state_aggregate_members(^m, p, clean) == .Val(members) {
+        loop member in members {
+            member_ty: m.types[member.ty].ty
+            ir_dev_state_encode_at(^m, p, ^b, writer, base, offset + member.offset, member_ty, span)
+        }
+    }
+}
+
+// Decodes a value of type `ty` from `reader` into `base + offset`.
+priv ir_dev_state_decode_at: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, reader: Int, base: Int, offset: Int, ty: foundation.TypeID, span: foundation.Span) {
+    clean: shared3.untag2(m, p, ty)
+    row: shared3.value_type2(^m, p, clean) ?? return
+    if shared3.type_view2(m, p, clean) == .String {
+        ptr: ir_dev_state_offset(^m, ^b, base, offset)
+        _: shared3.runtime3(^m, ^b, "jet_rt_dev_state_reader_string", [Int]{reader, ptr}, -1)
+        return
+    }
+    kind: m.types[row].kind
+    if kind == .Int || kind == .Word || kind == .Float || kind == .Float32 || kind == .Bool || kind == .Char {
+        word_row: shared3.word_row2(^m)
+        word: shared3.runtime3(^m, ^b, "jet_rt_dev_state_reader_word", [Int]{reader}, word_row)
+        if m.types[row].size == 8 {
+            shared3.emit2(^b.f, shared3.Op2.Store, -1, base, offset, word, b.line)
+        } else {
+            pointer_row: shared3.pointer_row2(^m)
+            scratch: shared3.temp2(m, ^b, pointer_row)
+            shared3.emit2(^b.f, shared3.Op2.StackAddress, scratch, 8, 8, -1, b.line)
+            shared3.emit2(^b.f, shared3.Op2.Store, -1, scratch, 0, word, b.line)
+            dst: ir_dev_state_offset(^m, ^b, base, offset)
+            shared3.emit2(^b.f, shared3.Op2.CopyBytes, -1, dst, scratch, m.types[row].size, b.line)
+        }
+        return
+    }
+    if ir_dev_state_aggregate_members(^m, p, clean) == .Val(members) {
+        loop member in members {
+            member_ty: m.types[member.ty].ty
+            ir_dev_state_decode_at(^m, p, ^b, reader, base, offset + member.offset, member_ty, span)
+        }
+    }
+}
+
+// Builds `dev_state.publish.<key>(site: Pointer)`, which locks the holder's
+// `Shared<T>` cell (when published), encodes its payload, and emits its
+// `value` row on `DEV_STATE_FD`. Used both at entry return and by the stop
+// watcher thread.
+priv ir_dev_state_shared_publish_fn: fn(m: ^shared3.Module, p: shared3.Program, definition: foundation.TConstantDef, inner: foundation.TypeID, sig: String, span: foundation.Span) -> Int {
+    key: "dev_state.publish.{definition.key}"
+    if shared3.keyed_function(m, key) == .Val(known) { return known }
+    id: shared3.reserve_slot(^m, key)
+    ^a: shared3.builder_new(shared3.hashed_function(^m, "dev_state.publish", key, "jet_ir_dev_state_pub_", "", 0))
+    pointer_row: shared3.pointer_row2(^m)
+    word_row: shared3.word_row2(^m)
+    site: shared3.new_slot(^a, pointer_row, shared3.SlotKind.Param, shared3.intern_name(^m, "site"))
+    zero: shared3.word_const(^m, ^a, 0)
+    owner: shared3.load_at(m, ^a, site, 0, word_row)
+    present: shared3.bool_op(p, ^m, ^a, shared3.Op2.Ne, owner, zero)
+    shared3.open_if(^a.f, present, a.line)
+    writer: shared3.runtime3(^m, ^a, "jet_rt_dev_state_writer_new", [Int]{}, pointer_row)
+    live: shared3.bool_op(p, ^m, ^a, shared3.Op2.Ne, writer, zero)
+    shared3.open_if(^a.f, live, a.line)
+    permit: shared3.runtime3(^m, ^a, "jet_rt_native_shared_guard_read", [Int]{owner}, pointer_row)
+    payload: shared3.runtime3(^m, ^a, "jet_rt_native_shared_read_guard_deref", [Int]{permit}, pointer_row)
+    ir_dev_state_encode_at(^m, p, ^a, writer, payload, 0, inner, span)
+    _: shared3.runtime3(^m, ^a, "jet_rt_native_shared_read_guard_drop", [Int]{permit}, -1)
+    ^finish_args: shared3.static_text(p, ^m, ^a, definition.key)
+    finish_args.extend(shared3.static_text(p, ^m, ^a, sig))
+    finish_args.push(writer)
+    _: shared3.runtime3(^m, ^a, "jet_rt_dev_state_writer_finish", finish_args, -1)
+    shared3.end2(^a.f, a.line)
+    shared3.end2(^a.f, a.line)
+    _: shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
+    shared3.resolve_deferred(^m, p, ^a)
+    m.functions[id] = a.f.move()
+    id
+}
+
+// Restores every carried `#Persist NAME: Shared{...}` holder before `run` and
+// returns the `(site_key, publish_fn_id)` pairs to publish on return.
+DevStateSharedEntry: struct {
+    key: String,
+    publish_id: Int,
+}
+
+shared3: module {
+// The constant rows of every `#Persist NAME: Shared{...}` module holder in a
+// `jet dev` build (IRChecks.dev_state). Empty in any other build.
+dev_state_shared_holders: fn(p: Program) -> [Int] {
+    ^holders: [Int]{}
+    if !p.checks.dev_state { return holders }
+    loop (at, definition) in p.constant_defs {
+        if definition.persist && definition.shared_holder { holders.push(at) }
+    }
+    holders
+}
+
+dev_state_shared_restore: fn(m: ^Module, p: Program, b: ^Builder, holders: [Int], span: foundation.Span) -> [DevStateSharedEntry] {
+    ^entries: [DevStateSharedEntry]{}
+    pointer_row: pointer_row2(^m)
+    word_row: word_row2(^m)
+    zero: word_const(^m, ^b, 0)
+    loop at in holders {
+        definition: p.constant_defs[at]
+        inner: ir_dev_state_shared_inner(m, p, definition.ty) ?? skip
+        if !dev_state_type_supported(^m, p, inner, [String]{}) { skip }
+        inner_row: value_type2(^m, p, inner) ?? skip
+        sig: dev_state_shared_signature(^m, p, inner)
+        publish_id: ir_dev_state_shared_publish_fn(^m, p, definition, inner, sig, span)
+        if publish_id < 0 { skip }
+        site: shared_site_word(^m, ^b, "holder:{definition.key}")
+        publish_addr: lazy_address(^m, ^b, publish_id)
+        ^args: static_text(p, ^m, ^b, definition.key)
+        args.extend(static_text(p, ^m, ^b, sig))
+        args.push(site)
+        args.push(publish_addr)
+        reader: runtime3(^m, ^b, "jet_rt_dev_state_shared_begin", args, pointer_row)
+        has_reader: bool_op(p, ^m, ^b, Op2.Ne, reader, zero)
+        open_if(^b.f, has_reader, b.line)
+        held: runtime3(^m, ^b, "jet_rt_move_enter", [Int]{zero}, word_row)
+        buf: temp2(m, ^b, pointer_row)
+        size: if m.types[inner_row].size > 0 { m.types[inner_row].size } else { 8 }
+        align: if m.types[inner_row].align > 0 { m.types[inner_row].align } else { 8 }
+        emit2(^b.f, Op2.StackAddress, buf, size, align, -1, b.line)
+        ir_dev_state_decode_at(^m, p, ^b, reader, buf, 0, inner, span)
+        ok: runtime3(^m, ^b, "jet_rt_dev_state_reader_ok", [Int]{reader}, word_row)
+        good: bool_op(p, ^m, ^b, Op2.Ne, ok, zero)
+        val: load_at(m, ^b, buf, 0, inner_row)
+        if val >= 0 { b.fresh[val] = has_drop2(m, b, val) }
+        open_if(^b.f, good, b.line)
+        if val >= 0 {
+            candidate: shared_new(^m, p, ^b, [Int]{val}, definition.ty, span)
+            if !failed2(b) && candidate >= 0 {
+                _: runtime3(^m, ^b, "jet_rt_shared_site_publish", [Int]{site, candidate, zero}, word_row)
+                b.fresh[candidate] = false
+            }
+        }
+        else2(^b.f, b.line)
+        if val >= 0 && has_drop2(m, b, val) {
+            emit2(^b.f, Op2.Drop, -1, val, -1, -1, b.line)
+        }
+        end2(^b.f, b.line)
+        if val >= 0 { b.fresh[val] = false }
+        _: runtime3(^m, ^b, "jet_rt_move_leave", [Int]{held}, -1)
+        _: runtime3(^m, ^b, "jet_rt_dev_state_reader_drop", [Int]{reader}, -1)
+        end2(^b.f, b.line)
+        entries.push(DevStateSharedEntry{key: definition.key.copy(), publish_id: publish_id})
+    }
+    entries
+}
+
+// Publishes every restored `#Persist NAME: Shared{...}` holder when `run`
+// returns normally.
+dev_state_shared_publish: fn(m: ^Module, b: ^Builder, entries: [DevStateSharedEntry]) {
+    loop entry in entries {
+        site: shared_site_word(^m, ^b, "holder:{entry.key}")
+        operands: args2(^b.f, [Int]{site})
+        emit2(^b.f, Op2.Call, -1, entry.publish_id, operands, 1, b.line)
+    }
+}
+}

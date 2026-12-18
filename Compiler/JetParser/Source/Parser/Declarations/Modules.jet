@@ -2,108 +2,41 @@
 // Module names and role payloads use a contextual head contract; nested
 // expressions and types still use the canonical parser.
 use {
-    jet_foundation.[
-        ASTTables,
-        BudgetDecl,
-        BudgetField,
-        ModuleConfig,
-        ModuleDef,
-        CompileWorkloadDecl,
-        ContribValue,
-        Contribution,
-        EffectRowEntry,
-        authority_expand_bundle,
-        EnvLit,
-        ExprNode,
-        Func,
-        GenericModuleParam,
-        ImageField,
-        ImageFieldValue,
-        ImageFromRef,
-        ImageLit,
-        ImportDecl,
-        Item,
-        MARKER_FX,
-        Marker,
-        ModuleArg,
-        ModuleCap,
-        NamedExpr,
-        NamedSpan,
-        Namespace,
-        PerfLit,
-        ProfileLit,
-        ServiceEntry,
-        SourceDecl,
-        Span,
-        TextEdit,
-        TraitImplBlock,
-        Type,
-        UnOp,
-        ast_add_expr_unit,
-        ast_expr_kind,
-        ast_expr_span,
-        ast_expr_unary,
-        ast_module_is_instance,
-        NAME_TYPE_LOWER,
-        NAME_MARKER_FX,
-    ]
-    jet_lexer.[
-        TOKEN_AT,
-        TOKEN_BANG,
-        TOKEN_CHAR,
-        TOKEN_COLON,
-        TOKEN_COMMA,
-        TOKEN_DOT,
-        TOKEN_EOF,
-        TOKEN_FALSE,
-        TOKEN_FLOAT,
-        TOKEN_GT,
-        TOKEN_HASH,
-        TOKEN_IDENT,
-        TOKEN_INT,
-        TOKEN_KW_MODULE,
-        TOKEN_LBRACE,
-        TOKEN_LBRACKET,
-        TOKEN_LPAREN,
-        TOKEN_LT,
-        TOKEN_MINUS,
-        TOKEN_RBRACE,
-        TOKEN_RBRACKET,
-        TOKEN_SEMI,
-        TOKEN_SHR,
-        TOKEN_STRING,
-        TOKEN_RAW_STRING,
-        TOKEN_TRUE,
-        TOKEN_UNIT_NUMBER,
-        Token,
-    ]
+    foundation: jet_foundation.common
+    lexer: jet_lexer.shared
+}
+use {
+    items: jet_foundation.items
+    marker_hooks: jet_foundation.marker_hooks
+    names: jet_foundation.names
+    views: jet_foundation.views
 }
 
-parser_module_dashed_name: fn(state: ^JetParserState, context: String) -> NamedSpan {
-    first: parser_expect_name(^state, context)
-    ^name: parser_value(state, first)
-    ^end: first.span
-    loop parser_current_kind(^state) == TOKEN_MINUS && parser_kind_at(^state, 1) == TOKEN_IDENT {
-        parser_bump(^state)
-        part: parser_bump(^state)
-        name = "{name}-{parser_value(state, part)}"
-        end = part.span
+module_dashed_name: fn(state: ^shared.State, context: String) -> foundation.NamedSpan {
+    first: shared.expect_name(^state, context)
+    ^name: shared.value2(state, first)
+    ^end: first.span.copy()
+    loop shared.current_kind(^state) == lexer.TOKEN_MINUS && shared.kind_at(^state, 1) == lexer.TOKEN_IDENT {
+        shared.bump(^state)
+        part: shared.bump(^state)
+        name = "{name}-{shared.value2(state, part)}"
+        end = part.span.copy()
     }
-    NamedSpan{name: parser_intern(^state, name), span: parser_cover(first.span, end)}
+    foundation.NamedSpan{name: shared.intern(^state, name), span: shared.cover(first.span, end)}
 }
 
-parser_module_namespace: fn(name: String) -> Namespace? {
+module_namespace: fn(name: String) -> items.Namespace? {
     normalized: if name.starts_with("_") && name.len() > 1 { name.slice(1, name.len()) } else { name.copy() }
     if normalized == {
-        "env" -> Val(Namespace.Env)
-        "image" -> Val(Namespace.Image)
-        "profile" -> Val(Namespace.Profile)
-        "perf" -> Val(Namespace.Perf)
+        "env" -> Val(items.Namespace.Env)
+        "image" -> Val(items.Namespace.Image)
+        "profile" -> Val(items.Namespace.Profile)
+        "perf" -> Val(items.Namespace.Perf)
         else -> None
     }
 }
 
-parser_module_is_dashed: fn(name: String) -> Bool {
+module_is_dashed: fn(name: String) -> Bool {
     loop byte in name.bytes() {
         if (Int{byte}) == 45 { return true }
     }
@@ -112,130 +45,100 @@ parser_module_is_dashed: fn(name: String) -> Bool {
 
 // A module body of sources, imports, members or namespace contributions; the
 // `#X: value` lines it opens with are its markers.
-parser_module_config_body_ahead: fn(state: ^JetParserState) -> Bool {
-    if parser_current_kind(^state) != TOKEN_LBRACE { return false }
-    at: parser_skip_inbody_marker_lines(^state, 1)
-    first: parser_lookahead(^state, at)
-    if first.kind != TOKEN_IDENT { return false }
-    if parser_kind_at(^state, at + 1) == TOKEN_DOT { return true }
-    if parser_kind_at(^state, at + 1) != TOKEN_COLON { return false }
-    head: parser_value(state, first)
+module_config_body_ahead: fn(state: ^shared.State) -> Bool {
+    if shared.current_kind(^state) != lexer.TOKEN_LBRACE { return false }
+    at: shared.skip_inbody_marker_lines(^state, 1)
+    first: shared.lookahead(^state, at)
+    if first.kind != lexer.TOKEN_IDENT { return false }
+    if shared.kind_at(^state, at + 1) == lexer.TOKEN_DOT { return true }
+    if shared.kind_at(^state, at + 1) != lexer.TOKEN_COLON { return false }
+    head: shared.value2(state, first)
     head == "sources" || head == "imports" || head == "members"
 }
 
-parser_module_error: fn(state: ^JetParserState, code: String, span: Span, what: String, why: String, fix: String) {
-    parser_add_error_code(^state, code, span, what, why, fix)
+module_error: fn(state: ^shared.State, code: String, span: foundation.Span, what: String, why: String, fix: String) {
+    shared.add_error_code(^state, code, span, what, why, fix)
 }
 
-parser_module_ahead: fn(state: ^JetParserState) -> Bool {
-    if parser_current_kind(^state) != TOKEN_KW_MODULE { return false }
-    if parser_kind_at(^state, 1) != TOKEN_IDENT { return false }
-    if parser_kind_at(^state, 2) == TOKEN_DOT { return true }
-    parser_kind_at(^state, 2) == TOKEN_MINUS || parser_kind_at(^state, 2) == TOKEN_LBRACE || parser_kind_at(^state, 2) == TOKEN_SEMI || parser_kind_at(^state, 2) == TOKEN_LT || parser_kind_at(^state, 2) == TOKEN_COLON
-}
-
-// One entry point for the dispatcher.  `modifiers` has already consumed
-// visibility/comptime markers; this function consumes `module` itself.
-parser_parse_module: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -> Item {
-    start: parser_bump(^state)
-    name_head: parser_module_dashed_name(^state, "for the module name")
-    code_module: parser_current_kind(^state) != TOKEN_DOT && parser_current_kind(^state) != TOKEN_COLON && parser_current_kind(^state) != TOKEN_LT && parser_current_kind(^state) != TOKEN_LPAREN && !parser_module_is_dashed(parser_name_text(state, name_head.name)) && !parser_module_config_body_ahead(^state)
-    // `priv(toolchain)` marks a code module; sema holds it to a file module
-    // of a toolchain package (sema_registration_toolchain_qualifier).
-    if modifiers.toolchain_span == .Val(written) && !code_module {
-        parser_add_error_code_edit(^state, "E0414", written, "`priv(toolchain)` marks a file module, not this module form", "only a file module declaration (`priv(toolchain) name: module`) is private to the Jet toolchain", "delete the qualifier", TextEdit{span: written, new_text: ""})
-    }
-    if {
-        parser_current_kind(^state) == TOKEN_DOT -> parser_parse_role_module(^state, modifiers, start.span, name_head)
-        parser_current_kind(^state) == TOKEN_COLON -> parser_parse_module_alias_after_name(^state, modifiers, start.span, name_head)
-        parser_current_kind(^state) == TOKEN_LT -> parser_parse_generic_module_after_name(^state, modifiers, start.span, name_head)
-        !code_module -> parser_parse_module_decl_after_name(^state, modifiers, start.span, name_head)
-        else -> {
-            module_item: parser_parse_code_module_after_name(^state, modifiers, start.span, name_head)
-            parser_module_apply_cap(^state, module_item)
-        }
-    }
-}
-
-parser_parse_module_decl_after_name: fn(state: ^JetParserState, modifiers: ParsedItemModifiers, start: Span, name_head: NamedSpan) -> Item {
-    parser_expect(^state, TOKEN_LBRACE, "`{{` before a module body")
-    ^sources: [SourceDecl]{}
-    ^imports: [ExprNode]{}
-    ^members: [ExprNode]{}
-    ^contributions: [Contribution]{}
-    ^inside: [Marker]{}
-    loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF {
-        parser_skip_semicolons(^state)
-        if parser_current_kind(^state) == TOKEN_RBRACE { break }
-        if parser_inbody_marker_ahead(^state) {
-            if parser_parse_inbody_marker(^state) == .Val(line) { inside.push(line) }
+parse_module_decl_after_name: fn(state: ^shared.State, modifiers: shared.ParsedItemModifiers, start: foundation.Span, name_head: foundation.NamedSpan) -> foundation.Item {
+    shared.expect(^state, lexer.TOKEN_LBRACE, "`{{` before a module body")
+    ^sources: [foundation.SourceDecl]{}
+    ^imports: [foundation.ExprNode]{}
+    ^members: [foundation.ExprNode]{}
+    ^contributions: [foundation.Contribution]{}
+    ^inside: [foundation.Marker]{}
+    loop shared.current_kind(^state) != lexer.TOKEN_RBRACE && shared.current_kind(^state) != lexer.TOKEN_EOF {
+        shared.skip_semicolons(^state)
+        if shared.current_kind(^state) == lexer.TOKEN_RBRACE { break }
+        if shared.inbody_marker_ahead(^state) {
+            if shared.parse_inbody_marker(^state) == .Val(line) { inside.push(line) }
             skip
         }
-        if parser_states_member_ahead(^state) {
-            _: parser_refuse_states_member(^state, "module")
+        if shared.member_ahead(^state) {
+            _: shared.refuse_states_member(^state, "module")
             skip
         }
-        if parser_current_kind(^state) == TOKEN_IDENT && parser_value_at(^state, 0) == "sources" && parser_kind_at(^state, 1) == TOKEN_COLON {
-            parsed_sources: parser_module_sources(^state)
+        if shared.current_kind(^state) == lexer.TOKEN_IDENT && shared.value_at(^state, 0) == "sources" && shared.kind_at(^state, 1) == lexer.TOKEN_COLON {
+            parsed_sources: module_sources(^state)
             loop source in parsed_sources { sources.push(source) }
             skip
         }
-        if parser_current_kind(^state) == TOKEN_IDENT && parser_value_at(^state, 0) == "imports" && parser_kind_at(^state, 1) == TOKEN_COLON {
-            parser_bump(^state)
-            parser_bump(^state)
-            imports.push(parser_parse_expression(^state, 1, 0).expr)
-            if parser_current_kind(^state) == TOKEN_COMMA { parser_bump(^state) }
+        if shared.current_kind(^state) == lexer.TOKEN_IDENT && shared.value_at(^state, 0) == "imports" && shared.kind_at(^state, 1) == lexer.TOKEN_COLON {
+            shared.bump(^state)
+            shared.bump(^state)
+            imports.push(shared.parse_expression(^state, 1, 0).expr)
+            if shared.current_kind(^state) == lexer.TOKEN_COMMA { shared.bump(^state) }
             skip
         }
-        if parser_current_kind(^state) == TOKEN_IDENT && parser_value_at(^state, 0) == "members" && parser_kind_at(^state, 1) == TOKEN_COLON {
-            parser_bump(^state)
-            parser_bump(^state)
-            members.push(parser_parse_expression(^state, 1, 0).expr)
-            if parser_current_kind(^state) == TOKEN_COMMA { parser_bump(^state) }
+        if shared.current_kind(^state) == lexer.TOKEN_IDENT && shared.value_at(^state, 0) == "members" && shared.kind_at(^state, 1) == lexer.TOKEN_COLON {
+            shared.bump(^state)
+            shared.bump(^state)
+            members.push(shared.parse_expression(^state, 1, 0).expr)
+            if shared.current_kind(^state) == lexer.TOKEN_COMMA { shared.bump(^state) }
             skip
         }
-        if parser_current_kind(^state) != TOKEN_IDENT || parser_kind_at(^state, 1) != TOKEN_DOT {
-            parser_add_error_here(^state, "expected a module field or namespace contribution", "a module body contains sources, imports, members, or a typed namespace contribution", "write `sources: {{ ... }}`, `members: ...`, or `env.dev: ...`")
-            parser_recover_statement(^state)
+        if shared.current_kind(^state) != lexer.TOKEN_IDENT || shared.kind_at(^state, 1) != lexer.TOKEN_DOT {
+            shared.add_error_here(^state, "expected a module field or namespace contribution", "a module body contains sources, imports, members, or a typed namespace contribution", "write `sources: {{ ... }}`, `members: ...`, or `env.dev: ...`")
+            shared.recover_statement(^state)
             skip
         }
-        contributions.push(parser_parse_module_contribution(^state))
-        if parser_current_kind(^state) == TOKEN_COMMA { parser_bump(^state) }
+        contributions.push(parse_module_contribution(^state))
+        if shared.current_kind(^state) == lexer.TOKEN_COMMA { shared.bump(^state) }
     }
-    close: parser_expect(^state, TOKEN_RBRACE, "`}}` after module declarations")
-    interp_name_194_0: parser_name_text(state, name_head.name)
-    markers: parser_merge_inbody_markers(^state, modifiers.markers, inside, modifiers.start_span.start, close.span.start, "module `{interp_name_194_0}`")
-    config: ModuleConfig{auto_discovered: !parser_module_name_starts_with_underscore(parser_name_text(state, name_head.name)), sources: sources, imports: imports, members: members, contributions: contributions}
-    Item.Module{value: ModuleDef{name: name_head.name, name_span: name_head.span, config: Val(config), span: parser_cover(start, close.span), markers: markers}}
+    close: shared.expect(^state, lexer.TOKEN_RBRACE, "`}}` after module declarations")
+    interp_name_194_0: shared.name_text2(state, name_head.name)
+    markers: shared.merge_inbody_markers(^state, modifiers.markers, inside, modifiers.start_span.start, close.span.start, "module `{interp_name_194_0}`")
+    config: foundation.ModuleConfig{auto_discovered: !module_name_starts_with_underscore(shared.name_text2(state, name_head.name)), sources: sources, imports: imports, members: members, contributions: contributions}
+    foundation.Item.Module{value: foundation.ModuleDef{name: name_head.name, name_span: name_head.span, config: Val(config), span: shared.cover(start, close.span), markers: markers}}
 }
 
-parser_parse_module_contribution: fn(state: ^JetParserState) -> Contribution {
-    namespace_token: parser_expect_name(^state, "for a namespace contribution")
-    namespace_name: parser_value(state, namespace_token)
-    ^namespace: parser_module_namespace(namespace_name)
+parse_module_contribution: fn(state: ^shared.State) -> foundation.Contribution {
+    namespace_token: shared.expect_name(^state, "for a namespace contribution")
+    namespace_name: shared.value2(state, namespace_token)
+    ^namespace: module_namespace(namespace_name)
     if namespace == None {
-        parser_module_error(^state, "E0960", namespace_token.span, "`{namespace_name}` is not a module namespace", "a module contributes to the reserved namespaces `env` (a dev environment), `image` (a container image), and `profile` (a package generation)", "begin the contribution with `env`, `image`, or `profile`")
-        namespace = Val(Namespace.Env)
+        module_error(^state, "E0960", namespace_token.span, "`{namespace_name}` is not a module namespace", "a module contributes to the reserved namespaces `env` (a dev environment), `image` (a container image), and `profile` (a package generation)", "begin the contribution with `env`, `image`, or `profile`")
+        namespace = Val(items.Namespace.Env)
     }
-    namespace_value: namespace ?? Namespace.Env
-    parser_expect(^state, TOKEN_DOT, "after the namespace name")
-    path: parser_module_dashed_name(^state, "for a contribution name")
-    parser_expect(^state, TOKEN_COLON, "after a contribution name")
+    namespace_value: namespace ?? items.Namespace.Env
+    shared.expect(^state, lexer.TOKEN_DOT, "after the namespace name")
+    path: module_dashed_name(^state, "for a contribution name")
+    shared.expect(^state, lexer.TOKEN_COLON, "after a contribution name")
     value: if namespace_value == {
-        .Image -> ContribValue.Image{value: parser_parse_module_image_lit(^state)}
+        .Image -> foundation.ContribValue.Image{value: parse_module_image_lit(^state)}
         .Perf -> {
-            parser_module_error(^state, "E2903", namespace_token.span, "performance contributions use a role module", "performance budgets need one typed budgets list and are not ordinary namespace values", "write `perf.name: module {{ budgets: [...] }}`")
-            ContribValue.Expr{value: parser_parse_expression(^state, 1, 0).expr}
+            module_error(^state, "E2903", namespace_token.span, "performance contributions use a role module", "performance budgets need one typed budgets list and are not ordinary namespace values", "write `perf.name: module {{ budgets: [...] }}`")
+            foundation.ContribValue.Expr{value: shared.parse_expression(^state, 1, 0).expr}
         }
-        .Env | .Profile -> ContribValue.Expr{value: parser_parse_expression(^state, 1, 0).expr}
+        .Env | .Profile -> foundation.ContribValue.Expr{value: shared.parse_expression(^state, 1, 0).expr}
     }
-    end: parser_module_contribution_end(state.ast[0], value)
-    Contribution{namespace: namespace ?? Namespace.Env, path: path.name, path_span: path.span, value: value, span: parser_cover(namespace_token.span, end)}
+    end: module_contribution_end(state.ast[0], value)
+    foundation.Contribution{namespace: namespace ?? items.Namespace.Env, path: path.name.copy(), path_span: path.span.copy(), value: value, span: shared.cover(namespace_token.span, end)}
 }
 
-parser_module_contribution_end: fn(tables: ASTTables, value: ContribValue) -> Span {
+module_contribution_end: fn(tables: foundation.ASTTables, value: foundation.ContribValue) -> foundation.Span {
     if value == {
-        .Expr(expr) -> ast_expr_span(tables, expr)
+        .Expr(expr) -> foundation.ast_expr_span(tables, expr)
         .Env(lit) -> lit.span
         .Image(lit) -> lit.span
         .Profile(lit) -> lit.span
@@ -243,65 +146,64 @@ parser_module_contribution_end: fn(tables: ASTTables, value: ContribValue) -> Sp
     }
 }
 
-parser_parse_module_image_lit: fn(state: ^JetParserState) -> ImageLit {
-    ^explicit_type: Span?{None}
-    ^record_start: parser_current(^state).span
-    if parser_current_kind(^state) == TOKEN_IDENT && parser_value_at(^state, 0) == "Image" && parser_kind_at(^state, 1) == TOKEN_LBRACE {
-        explicit: parser_bump(^state)
-        explicit_type = Val(explicit.span)
-        record_start = explicit.span
+parse_module_image_lit: fn(state: ^shared.State) -> foundation.ImageLit {
+    ^explicit_type: foundation.Span?{None}
+    ^record_start: shared.current2(^state).span
+    if shared.current_kind(^state) == lexer.TOKEN_IDENT && shared.value_at(^state, 0) == "Image" && shared.kind_at(^state, 1) == lexer.TOKEN_LBRACE {
+        explicit: shared.bump(^state)
+        explicit_type = Val(explicit.span.copy())
+        record_start = explicit.span.copy()
     }
-    parser_expect(^state, TOKEN_LBRACE, "`{{` before an image record")
-    ^fields: [ImageField]{}
-    loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF {
-        parser_skip_semicolons(^state)
-        if parser_current_kind(^state) == TOKEN_RBRACE { break }
-        fields.push(parser_module_image_field(^state))
-        if parser_current_kind(^state) == TOKEN_COMMA { parser_bump(^state) }
+    shared.expect(^state, lexer.TOKEN_LBRACE, "`{{` before an image record")
+    ^fields: [foundation.ImageField]{}
+    loop shared.current_kind(^state) != lexer.TOKEN_RBRACE && shared.current_kind(^state) != lexer.TOKEN_EOF {
+        shared.skip_semicolons(^state)
+        if shared.current_kind(^state) == lexer.TOKEN_RBRACE { break }
+        fields.push(module_image_field(^state))
+        if shared.current_kind(^state) == lexer.TOKEN_COMMA { shared.bump(^state) }
     }
-    close: parser_expect(^state, TOKEN_RBRACE, "`}}` after an image record")
-    ImageLit{explicit_type: explicit_type, fields: fields, span: parser_cover(record_start, close.span)}
+    close: shared.expect(^state, lexer.TOKEN_RBRACE, "`}}` after an image record")
+    foundation.ImageLit{explicit_type: explicit_type, fields: fields, span: shared.cover(record_start, close.span)}
 }
 
-parser_parse_code_module_after_name: fn(state: ^JetParserState, modifiers: ParsedItemModifiers, start: Span, name_head: NamedSpan) -> ModuleDef {
-    if parser_current_kind(^state) == TOKEN_SEMI {
-        close: parser_bump(^state)
-        return ModuleDef{name: name_head.name, name_span: name_head.span, is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, body: None, imports: [ImportDecl]{}, web_target: None, instance_identity: None, span: parser_cover(start, close.span), markers: modifiers.markers.copy(), toolchain_span: modifiers.toolchain_span.copy()}
+parse_code_module_after_name: fn(state: ^shared.State, modifiers: shared.ParsedItemModifiers, start: foundation.Span, name_head: foundation.NamedSpan) -> foundation.ModuleDef {
+    if shared.current_kind(^state) == lexer.TOKEN_SEMI {
+        close: shared.bump(^state)
+        return foundation.ModuleDef{name: name_head.name, name_span: name_head.span, is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, body: None, imports: [foundation.ImportDecl]{}, web_target: None, instance_identity: None, span: shared.cover(start, close.span), markers: modifiers.markers.copy(), toolchain_span: modifiers.toolchain_span.copy()}
     }
-    if parser_current_kind(^state) != TOKEN_LBRACE {
-        parser_add_error_here(^state, "expected `{{` or `;` after a module name", "a code module is either a file declaration or an inline item body", "write `name: module;` or `name: module {{ ... }}`")
-        parser_recover_statement(^state)
-        return ModuleDef{name: name_head.name, name_span: name_head.span, is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, body: None, imports: [ImportDecl]{}, web_target: None, instance_identity: None, span: parser_cover(start, name_head.span), markers: modifiers.markers.copy()}
+    if shared.current_kind(^state) != lexer.TOKEN_LBRACE {
+        shared.add_error_here(^state, "expected `{{` or `;` after a module name", "a code module is either a file declaration or an inline item body", "write `name: module;` or `name: module {{ ... }}`")
+        shared.recover_statement(^state)
+        return foundation.ModuleDef{name: name_head.name, name_span: name_head.span, is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, body: None, imports: [foundation.ImportDecl]{}, web_target: None, instance_identity: None, span: shared.cover(start, name_head.span), markers: modifiers.markers.copy()}
     }
-    parser_bump(^state)
-    ^body: [Item]{}
-    ^imports: [ImportDecl]{}
-    ^inside: [Marker]{}
+    shared.bump(^state)
+    ^body: [foundation.Item]{}
+    ^imports: [foundation.ImportDecl]{}
+    ^inside: [foundation.Marker]{}
     state.module_depth += 1
-    loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF {
-        parser_skip_semicolons(^state)
-        if parser_current_kind(^state) == TOKEN_RBRACE { break }
-        if parser_inbody_code_module_marker_ahead(^state) {
-            if parser_parse_inbody_marker(^state) == .Val(line) { inside.push(line) }
+    loop shared.current_kind(^state) != lexer.TOKEN_RBRACE && shared.current_kind(^state) != lexer.TOKEN_EOF {
+        shared.skip_semicolons(^state)
+        if shared.current_kind(^state) == lexer.TOKEN_RBRACE { break }
+        if shared.inbody_code_module_marker_ahead(^state) {
+            if shared.parse_inbody_marker(^state) == .Val(line) { inside.push(line) }
             skip
         }
         before: state.position
-        declaration: parser_parse_item_or_import(^state)
+        declaration: shared.parse_item_or_import(^state)
         loop import in declaration.imports { imports.push(import) }
         if declaration.item == .Val(value) { body.push(value) }
-        loop companion in declaration.companions { body.push(companion) }
-        if !declaration.handled { parser_report_module_member(^state) }
-        parser_recover_aborted_item(^state, before)
+        if !declaration.handled { report_module_member(^state) }
+        shared.recover_aborted_item(^state, before)
         if state.position == before {
-            parser_add_error_here(^state, "the module body parser could not advance", "one malformed module member must not trap the enclosing parser", "complete the module member or remove it")
-            parser_bump(^state)
+            shared.add_error_here(^state, "the module body parser could not advance", "one malformed module member must not trap the enclosing parser", "complete the module member or remove it")
+            shared.bump(^state)
         }
     }
     state.module_depth -= 1
-    close: parser_expect(^state, TOKEN_RBRACE, "`}}` after module declarations")
-    markers: parser_merge_inbody_markers(^state, modifiers.markers, inside, modifiers.start_span.start, close.span.start, "module `{parser_name_text(state, name_head.name)}`")
-    members: parser_reexport_declarations(^state.tables[0], state.ast[0], body, ^imports)
-    ModuleDef{name: name_head.name, name_span: name_head.span, is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, body: Val(parser_module_body_visibility(members, modifiers.is_pub, modifiers.is_package_pub)), imports: imports, web_target: None, instance_identity: None, span: parser_cover(start, close.span), markers: markers, toolchain_span: modifiers.toolchain_span.copy()}
+    close: shared.expect(^state, lexer.TOKEN_RBRACE, "`}}` after module declarations")
+    markers: shared.merge_inbody_markers(^state, modifiers.markers, inside, modifiers.start_span.start, close.span.start, "module `{shared.name_text2(state, name_head.name)}`")
+    members: shared.reexport_declarations(^state.tables[0], state.ast[0], body, ^imports)
+    foundation.ModuleDef{name: name_head.name, name_span: name_head.span, is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, body: Val(module_body_visibility(members, modifiers.is_pub, modifiers.is_package_pub)), imports: imports, web_target: None, instance_identity: None, span: shared.cover(start, close.span), markers: markers, toolchain_span: modifiers.toolchain_span.copy()}
 }
 
 // `#FX(Net, !FS) pricing: module …` caps every function in the module (see
@@ -309,66 +211,32 @@ parser_parse_code_module_after_name: fn(state: ^JetParserState, modifiers: Parse
 // written like a block `#FX(…)` cap, with `!` for a denial; sema validates
 // the names. An inline body carries the cap on each of its functions; a file
 // module's cap reaches its file through the module graph.
-parser_module_apply_cap: fn(state: ^JetParserState, definition: ^^ModuleDef) -> Item {
+module_apply_cap: fn(state: ^shared.State, definition: ^^foundation.ModuleDef) -> foundation.Item {
     ^updated: definition.move()
-    marker_index: parser_fx_cap_marker(^state, updated.markers, "module") ?? return Item.Module{value: updated}
-    cap: parser_module_fx_cap(^state, updated.markers[marker_index], parser_name_text(state, updated.name)) ?? return Item.Module{value: updated}
+    marker_index: fx_cap_marker(^state, updated.markers, "module") ?? return foundation.Item.Module{value: updated}
+    cap: shared.module_fx_cap(^state, updated.markers[marker_index], shared.name_text2(state, updated.name)) ?? return foundation.Item.Module{value: updated}
     updated.cap = Val(cap)
-    updated.body = if updated.body.move() == .Val(body) { Val(parser_module_body_caps(body, cap)) } else { None }
-    Item.Module{value: updated}
+    updated.body = if updated.body.move() == .Val(body) { Val(module_body_caps(body, cap)) } else { None }
+    foundation.Item.Module{value: updated}
 }
 
 // The index of the one `#FX` cap marker of a module, type or trait. A cap is
 // one list: a second `#FX` marker is E0999 as a repeated file cap is, so
 // neither list drops silently.
-parser_fx_cap_marker: fn(state: ^JetParserState, markers: [Marker], noun: String) -> Int? {
+fx_cap_marker: fn(state: ^shared.State, markers: [foundation.Marker], noun: String) -> Int? {
     ^found: Int?{None}
     loop (index, marker) in markers {
-        if marker.name != NAME_MARKER_FX { skip }
+        if shared.marker_hook(state, marker) != Val(marker_hooks.MarkerHook.FX) { skip }
         if found == None {
             found = Val(index)
             skip
         }
-        parser_add_error_code(^state, "E0999", marker.span, "`#FX` is already applied to this {noun}", "a cap is one list, so a second `#FX` marker can only repeat or disagree with the first", "merge both lists into one `#FX(…)` marker")
+        shared.add_error_code(^state, "E0999", marker.span, "`#FX` is already applied to this {noun}", "a cap is one list, so a second `#FX` marker can only repeat or disagree with the first", "merge both lists into one `#FX(…)` marker")
     }
     found
 }
 
-parser_module_fx_cap: fn(state: ^JetParserState, marker: Marker, owner: String) -> ModuleCap? {
-    ^entries: [EffectRowEntry]{}
-    loop argument in marker.args {
-        expr: if {
-            argument == .Expr(value) -> value
-            else -> {
-                parser_marker_shape_error(^state, marker)
-                return None
-            }
-        }
-        ^prefix: ""
-        name: if ast_expr_kind(state.ast[0], expr) == .Unary && ast_expr_unary(state.ast[0], expr).op == UnOp.Not {
-            prefix = "!"
-            parser_authority_effect_entry(^state, marker, ast_expr_unary(state.ast[0], expr).operand, prefix) ?? return None
-        } else {
-            parser_authority_effect_entry(^state, marker, expr, prefix) ?? return None
-        }
-        // A bundle (`Ambient`) stands for its members, each over its span.
-        loop expanded in authority_expand_bundle("{prefix}{name}") { entries.push(EffectRowEntry{name: expanded, span: ast_expr_span(state.ast[0], expr)}) }
-    }
-    Val(ModuleCap{owner: parser_intern(^state, owner), entries: entries, span: marker.span})
-}
-
-// `#FX(Log, !Net) Client: struct { … }` (or `enum`, or `trait`) caps every
-// method of the type. The parser
-// reads the cap; sema binds it to the methods, including trait impls written
-// apart from the type body, and a trait's cap to every impl of its methods.
-parser_type_fx_cap: fn(state: ^JetParserState, markers: [Marker], type_name_value: String, noun: String) -> ModuleCap? {
-    marker_index: parser_fx_cap_marker(^state, markers, noun) ?? return None
-    ^cap: parser_module_fx_cap(^state, markers[marker_index], type_name_value) ?? return None
-    cap.scope = NAME_TYPE_LOWER
-    Val(cap)
-}
-
-parser_caps_prepend: fn(caps: ^[ModuleCap], cap: ModuleCap) {
+caps_prepend: fn(caps: ^[foundation.ModuleCap], cap: foundation.ModuleCap) {
     caps.reverse()
     // copy: each function under a `#FX` module owns its copy of the cap.
     caps.push(cap.copy())
@@ -378,67 +246,62 @@ parser_caps_prepend: fn(caps: ^[ModuleCap], cap: ModuleCap) {
 // Every function under the module takes `cap` ahead of the caps of the
 // modules nested inside it: nested modules, impl methods, the methods in
 // struct and enum bodies and trait default bodies included.
-parser_module_body_caps: fn(body: ^^[Item], cap: ModuleCap) -> [Item] {
+module_body_caps: fn(body: ^^[foundation.Item], cap: foundation.ModuleCap) -> [foundation.Item] {
     ^in_items: body.move()
     in_items.reverse()
-    ^capped: [Item]{}
+    ^capped: [foundation.Item]{}
     loop in_items.len() > 0 {
         item: in_items.pop() ?? break
         if item.move() == {
             .Func(definition) -> {
                 ^updated: definition
-                parser_caps_prepend(^updated.module_caps, cap)
-                capped.push(Item.Func{value: updated})
+                caps_prepend(^updated.module_caps, cap)
+                capped.push(foundation.Item.Func{value: updated})
             }
             .Impl(definition) -> {
                 ^updated: definition
-                parser_methods_with_cap(^updated.methods, cap)
-                capped.push(Item.Impl{value: updated})
+                methods_with_cap(^updated.methods, cap)
+                capped.push(foundation.Item.Impl{value: updated})
             }
             .Struct(definition) -> {
                 ^updated: definition
-                parser_methods_with_cap(^updated.methods, cap)
-                parser_trait_impls_with_cap(^updated.trait_impls, cap)
-                capped.push(Item.Struct{value: updated})
+                methods_with_cap(^updated.methods, cap)
+                trait_impls_with_cap(^updated.trait_impls, cap)
+                capped.push(foundation.Item.Struct{value: updated})
             }
             .Enum(definition) -> {
                 ^updated: definition
-                parser_methods_with_cap(^updated.methods, cap)
-                parser_trait_impls_with_cap(^updated.trait_impls, cap)
-                capped.push(Item.Enum{value: updated})
+                methods_with_cap(^updated.methods, cap)
+                trait_impls_with_cap(^updated.trait_impls, cap)
+                capped.push(foundation.Item.Enum{value: updated})
             }
             .Trait(definition) -> {
                 ^updated: definition
-                loop m in 0..<updated.methods.len() { parser_caps_prepend(^updated.methods[m].module_caps, cap) }
-                capped.push(Item.Trait{value: updated})
+                loop m in 0..<updated.methods.len() { caps_prepend(^updated.methods[m].module_caps, cap) }
+                capped.push(foundation.Item.Trait{value: updated})
             }
             .Module(definition) -> {
                 ^updated: definition
-                updated.body = if updated.body.move() == .Val(inner) { Val(parser_module_body_caps(inner, cap)) } else { None }
-                capped.push(Item.Module{value: updated})
+                updated.body = if updated.body.move() == .Val(inner) { Val(module_body_caps(inner, cap)) } else { None }
+                capped.push(foundation.Item.Module{value: updated})
             }
-            .Distinct(v) -> capped.push(Item.Distinct{value: v})
-            .TypeAlias(v) -> capped.push(Item.TypeAlias{value: v})
-            .UnitFamily(v) -> capped.push(Item.UnitFamily{value: v})
-            .Tag(v) -> capped.push(Item.Tag{value: v})
-            .EffectDecl(v) -> capped.push(Item.EffectDecl{value: v})
-            .Const(v) -> capped.push(Item.Const{value: v})
-            .Test(v) -> capped.push(Item.Test{value: v})
-            .ExternRust(v) -> capped.push(Item.ExternRust{value: v})
-            .TemplateLoop(v) -> capped.push(Item.TemplateLoop{value: v})
-            .MarkerDecl(v) -> capped.push(Item.MarkerDecl{value: v})
-            .FactDecl(v) -> capped.push(Item.FactDecl{value: v})
+            .Distinct(v) -> capped.push(foundation.Item.Distinct{value: v})
+            .TypeAlias(v) -> capped.push(foundation.Item.TypeAlias{value: v})
+            .UnitFamily(v) -> capped.push(foundation.Item.UnitFamily{value: v})
+            .Const(v) -> capped.push(foundation.Item.Const{value: v})
+            .Test(v) -> capped.push(foundation.Item.Test{value: v})
+            .Comptime(v) -> capped.push(foundation.Item.Comptime{value: v})
         }
     }
     capped
 }
 
-parser_methods_with_cap: fn(methods: ^[Func], cap: ModuleCap) {
-    loop i in 0..<methods.len() { parser_caps_prepend(^methods[i].module_caps, cap) }
+methods_with_cap: fn(methods: ^[foundation.Func], cap: foundation.ModuleCap) {
+    loop i in 0..<methods.len() { caps_prepend(^methods[i].module_caps, cap) }
 }
 
-parser_trait_impls_with_cap: fn(blocks: ^[TraitImplBlock], cap: ModuleCap) {
-    loop i in 0..<blocks.len() { parser_methods_with_cap(^blocks[i].methods, cap) }
+trait_impls_with_cap: fn(blocks: ^[foundation.TraitImplBlock], cap: foundation.ModuleCap) {
+    loop i in 0..<blocks.len() { methods_with_cap(^blocks[i].methods, cap) }
 }
 
 // Every declaration inside a `priv module` takes the module's privacy unless
@@ -447,93 +310,91 @@ parser_trait_impls_with_cap: fn(blocks: ^[TraitImplBlock], cap: ModuleCap) {
 // public. Fields keep their own `priv`; a nested module keeps its own flags
 // while its body takes the narrower privacy. A public module leaves its body as
 // parsed (its nested modules were narrowed when built).
-parser_module_body_visibility: fn(body: ^^[Item], is_pub: Bool, is_package_pub: Bool) -> [Item] {
+module_body_visibility: fn(body: ^^[foundation.Item], is_pub: Bool, is_package_pub: Bool) -> [foundation.Item] {
     if is_pub && !is_package_pub { return body.move() }
     ^in_items: body.move()
     in_items.reverse()
-    ^narrowed: [Item]{}
+    ^narrowed: [foundation.Item]{}
     loop in_items.len() > 0 {
         item: in_items.pop() ?? break
         if item.move() == {
             .Module(definition) -> {
                 ^updated: definition
-                package: parser_narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
+                package: narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
                 // An instance takes the narrowed visibility itself; a code
                 // module or template narrows its body's items.
-                if ast_module_is_instance(updated) {
+                if items.ast_module_is_instance(updated) {
                     updated.is_package_pub = package
                     updated.is_pub = false
                 }
-                updated.body = if updated.body.move() == .Val(inner) { Val(parser_module_body_visibility(inner, false, package)) } else { None }
-                narrowed.push(Item.Module{value: updated})
+                updated.body = if updated.body.move() == .Val(inner) { Val(module_body_visibility(inner, false, package)) } else { None }
+                narrowed.push(foundation.Item.Module{value: updated})
             }
             .Func(definition) -> {
                 ^updated: definition
-                updated.is_package_pub = parser_narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
+                updated.is_package_pub = narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
                 updated.is_pub = is_pub
-                narrowed.push(Item.Func{value: updated})
+                narrowed.push(foundation.Item.Func{value: updated})
             }
             .Struct(definition) -> {
                 ^updated: definition
-                updated.is_package_pub = parser_narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
-                updated.is_pub = is_pub
-                parser_methods_visibility(^updated.methods, is_pub, is_package_pub)
-                narrowed.push(Item.Struct{value: updated})
+                if updated.fact == None {
+                    updated.is_package_pub = narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
+                    updated.is_pub = is_pub
+                    if updated.tag == .Val(t) {
+                        ^updated_tag: t
+                        updated_tag.is_package_pub = updated.is_package_pub
+                        updated_tag.is_pub = updated.is_pub
+                        updated.tag = Val(updated_tag)
+                    }
+                    methods_visibility(^updated.methods, is_pub, is_package_pub)
+                }
+                narrowed.push(foundation.Item.Struct{value: updated})
             }
             .Enum(definition) -> {
                 ^updated: definition
-                updated.is_package_pub = parser_narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
+                updated.is_package_pub = narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
                 updated.is_pub = is_pub
-                parser_methods_visibility(^updated.methods, is_pub, is_package_pub)
-                narrowed.push(Item.Enum{value: updated})
+                methods_visibility(^updated.methods, is_pub, is_package_pub)
+                narrowed.push(foundation.Item.Enum{value: updated})
             }
             .Impl(definition) -> {
                 ^updated: definition
-                parser_methods_visibility(^updated.methods, is_pub, is_package_pub)
-                narrowed.push(Item.Impl{value: updated})
+                methods_visibility(^updated.methods, is_pub, is_package_pub)
+                narrowed.push(foundation.Item.Impl{value: updated})
             }
             .Distinct(definition) -> {
                 ^updated: definition
-                updated.is_package_pub = parser_narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
+                updated.is_package_pub = narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
                 updated.is_pub = is_pub
-                narrowed.push(Item.Distinct{value: updated})
+                narrowed.push(foundation.Item.Distinct{value: updated})
             }
             .TypeAlias(definition) -> {
                 ^updated: definition
-                updated.is_package_pub = parser_narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
+                updated.is_package_pub = narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
                 updated.is_pub = is_pub
-                narrowed.push(Item.TypeAlias{value: updated})
+                narrowed.push(foundation.Item.TypeAlias{value: updated})
             }
             .UnitFamily(definition) -> {
                 ^updated: definition
-                updated.is_package_pub = parser_narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
+                updated.is_package_pub = narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
                 updated.is_pub = is_pub
-                narrowed.push(Item.UnitFamily{value: updated})
+                narrowed.push(foundation.Item.UnitFamily{value: updated})
             }
             .Trait(definition) -> {
                 ^updated: definition
-                updated.is_package_pub = parser_narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
+                updated.is_package_pub = narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
                 updated.is_pub = is_pub
-                narrowed.push(Item.Trait{value: updated})
-            }
-            .Tag(definition) -> {
-                ^updated: definition
-                updated.is_package_pub = parser_narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
-                updated.is_pub = is_pub
-                narrowed.push(Item.Tag{value: updated})
+                narrowed.push(foundation.Item.Trait{value: updated})
             }
             .Const(definition) -> {
                 ^updated: definition
-                updated.is_package_pub = parser_narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
+                updated.is_package_pub = narrowed_package(updated.is_pub, updated.is_package_pub, is_package_pub)
                 updated.is_pub = is_pub
-                narrowed.push(Item.Const{value: updated})
+                narrowed.push(foundation.Item.Const{value: updated})
             }
-            .EffectDecl(v) -> narrowed.push(Item.EffectDecl{value: v})
-            .Test(v) -> narrowed.push(Item.Test{value: v})
-            .ExternRust(v) -> narrowed.push(Item.ExternRust{value: v})
-            .TemplateLoop(v) -> narrowed.push(Item.TemplateLoop{value: v})
-            .MarkerDecl(v) -> narrowed.push(Item.MarkerDecl{value: v})
-            .FactDecl(v) -> narrowed.push(Item.FactDecl{value: v})
+            .Test(v) -> narrowed.push(foundation.Item.Test{value: v})
+            .Comptime(v) -> narrowed.push(foundation.Item.Comptime{value: v})
         }
     }
     narrowed
@@ -542,11 +403,11 @@ parser_module_body_visibility: fn(body: ^^[Item], is_pub: Bool, is_package_pub: 
 // Inside a non-public module (plain `priv` unless `outer_package`), a nested
 // module is package-private only when neither it nor its enclosing module is
 // plain `priv`.
-parser_narrowed_package: fn(own_pub: Bool, own_package: Bool, outer_package: Bool) -> Bool {
+narrowed_package: fn(own_pub: Bool, own_package: Bool, outer_package: Bool) -> Bool {
     outer_package && (own_pub || own_package)
 }
 
-parser_methods_visibility: fn(methods: ^[Func], is_pub: Bool, is_package_pub: Bool) {
+methods_visibility: fn(methods: ^[foundation.Func], is_pub: Bool, is_package_pub: Bool) {
     loop i in 0..<methods.len() {
         methods[i].is_pub = is_pub
         methods[i].is_package_pub = is_package_pub
@@ -555,130 +416,160 @@ parser_methods_visibility: fn(methods: ^[Func], is_pub: Bool, is_package_pub: Bo
 
 // A code-module body holds top-level items only; a leading `@` is a
 // misspelled applied rule (E0063).
-parser_report_module_member: fn(state: ^JetParserState) {
-    token: parser_current(^state)
-    if token.kind == TOKEN_AT {
-        parser_bump(^state)
-        parser_add_fatal_code(^state, "E0063", token.span, "applied rules use `#`, not `@`", "`#` marks attributes, instructions, and properties; prefix `@` marks compile-time names and fact reads, while infix `@` stays a package-source separator", "replace the leading `@` with `#`")
+report_module_member: fn(state: ^shared.State) {
+    token: shared.current2(^state)
+    if token.kind == lexer.TOKEN_AT {
+        shared.bump(^state)
+        shared.add_fatal_code(^state, "E0063", token.span, "applied rules use `#`, not `@`", "`#` marks attributes, instructions, and properties; prefix `@` marks compile-time names and fact reads, while infix `@` stays a package-source separator", "replace the leading `@` with `#`")
         return
     }
-    found: parser_describe_token(state, token)
-    parser_add_error(^state, token.span, "expected a function, struct, enum, or other item inside a module, found {found}", "an inline code module body may only contain top-level items", "example: `double: fn(n: Int) -> Int {{ return n * 2 }}`")
+    found: shared.describe_token(state, token)
+    shared.add_error(^state, token.span, "expected a function, struct, enum, or other item inside a module, found {found}", "an inline code module body may only contain top-level items", "example: `double: fn(n: Int) -> Int {{ return n * 2 }}`")
 }
 
-// The first letter of a written name is a capital.
-parser_module_word_upper: fn(text: String) -> Bool {
-    loop byte in text.bytes() { return Int{byte} >= 65 && Int{byte} <= 90 }
-    false
+// Whether a `[` after `:` in a generic module parameter opens a multi-trait
+// bound list `[A, B]` rather than a list, map, or fixed-list type (`[Int]`,
+// `[K: V]`, `[T#N]`). A single-element `[Trait]` parses as `Type.List` and
+// resolves in sema when its element names a declared trait.
+generic_module_bound_list_ahead: fn(state: ^shared.State) -> Bool {
+    if shared.current_kind(^state) != lexer.TOKEN_LBRACKET { return false }
+    ^depth: 0
+    ^angle: 0
+    ^offset: 0
+    loop {
+        kind: shared.kind_at(^state, offset)
+        if kind == lexer.TOKEN_EOF || kind == lexer.TOKEN_LBRACE || kind == lexer.TOKEN_RBRACE || kind == lexer.TOKEN_SEMI {
+            return false
+        }
+        if kind == lexer.TOKEN_LBRACKET { depth += 1 }
+        if kind == lexer.TOKEN_RBRACKET {
+            depth -= 1
+            if depth == 0 { return false }
+        }
+        if kind == lexer.TOKEN_LT { angle += 1 }
+        if kind == lexer.TOKEN_GT && angle > 0 { angle -= 1 }
+        if kind == lexer.TOKEN_SHR && angle > 0 { angle = if angle >= 2 { angle - 2 } else { 0 } }
+        if depth == 1 && angle == 0 && kind == lexer.TOKEN_COMMA { return true }
+        offset += 1
+    }
 }
 
 // `name: module<K: Hash, capacity: Int> { … }`: one comptime parameter list.
-// A capitalized parameter is a type, with an optional trait bound; a
-// lowercase one is a value and names its type.
-parser_parse_generic_module_after_name: fn(state: ^JetParserState, modifiers: ParsedItemModifiers, start: Span, name_head: NamedSpan) -> Item {
-    ^params: [GenericModuleParam]{}
-    parser_bump(^state)
-    loop !parser_type_close_here(^state) && parser_current_kind(^state) != TOKEN_EOF {
-        if parser_current_kind(^state) == TOKEN_COMMA {
-            parser_bump(^state)
+// Parameter kind comes from what follows `:` (none -> unbounded type/module
+// parameter; Tier-0 value type -> build-time value parameter; declared trait
+// or `[Traits]` -> bounded type/module parameter), resolved in sema.
+parse_generic_module_after_name: fn(state: ^shared.State, modifiers: shared.ParsedItemModifiers, start: foundation.Span, name_head: foundation.NamedSpan) -> foundation.Item {
+    ^params: [foundation.GenericModuleParam]{}
+    shared.bump(^state)
+    loop !shared.type_close_here(^state) && shared.current_kind(^state) != lexer.TOKEN_EOF {
+        if shared.current_kind(^state) == lexer.TOKEN_COMMA {
+            shared.bump(^state)
             skip
         }
-        parameter: parser_expect_name(^state, "for a module parameter")
-        if {
-            parser_module_word_upper(parser_value(state, parameter)) -> {
-                ^bound: Type?{None}
-                if parser_current_kind(^state) == TOKEN_COLON {
-                    parser_bump(^state)
-                    parsed: parser_parse_type(^state, 0)
-                    bound = Val(parsed.ty)
+        parameter: shared.expect_name(^state, "for a module parameter")
+        ^bound: foundation.Type?{None}
+        if shared.current_kind(^state) == lexer.TOKEN_COLON {
+            shared.bump(^state)
+            if {
+                generic_module_bound_list_ahead(^state) -> {
+                    bounds: shared.parse_trait_bounds(^state, "in a module trait-bound list", "`]` after module bounds", "after `:` in a module parameter")
+                    bound = Val(foundation.Type.TraitObject{bounds: bounds})
                 }
-                params.push(GenericModuleParam.Type{name: parameter.decoded, name_span: parameter.span, bound: bound})
-            }
-            else -> {
-                parser_expect(^state, TOKEN_COLON, "after a module value parameter name")
-                annotation: parser_parse_type(^state, 0)
-                params.push(GenericModuleParam.Value{name: parameter.decoded, name_span: parameter.span, ty: annotation.ty})
+                else -> {
+                    parsed: shared.parse_type(^state, 0)
+                    bound = Val(parsed.ty.copy())
+                }
             }
         }
-        if parser_type_close_here(^state) { break }
-        if parser_current_kind(^state) != TOKEN_COMMA {
-            parser_add_error_here(^state, "expected `,` between module parameters", "module parameters are comma-separated", "add a comma or close the parameter list with `>`")
+        params.push(foundation.GenericModuleParam.Type{name: parameter.decoded.copy(), name_span: parameter.span.copy(), bound: bound})
+        if shared.type_close_here(^state) { break }
+        if shared.current_kind(^state) != lexer.TOKEN_COMMA {
+            shared.add_error_here(^state, "expected `,` between module parameters", "module parameters are comma-separated", "add a comma or close the parameter list with `>`")
             break
         }
-        parser_bump(^state)
+        shared.bump(^state)
     }
-    if parser_type_close_here(^state) { parser_take_type_close(^state) } else {
-        parser_expect(^state, TOKEN_GT, "`>` after module parameters")
+    if shared.type_close_here(^state) { shared.take_type_close(^state) } else {
+        shared.expect(^state, lexer.TOKEN_GT, "`>` after module parameters")
     }
-    parser_expect(^state, TOKEN_LBRACE, "`{{` before the generic module body")
-    ^body: [Item]{}
-    ^imports: [ImportDecl]{}
+    shared.expect(^state, lexer.TOKEN_LBRACE, "`{{` before the generic module body")
+    ^body: [foundation.Item]{}
+    ^imports: [foundation.ImportDecl]{}
     state.module_depth += 1
-    loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF {
-        parser_skip_semicolons(^state)
-        if parser_current_kind(^state) == TOKEN_RBRACE { break }
+    loop shared.current_kind(^state) != lexer.TOKEN_RBRACE && shared.current_kind(^state) != lexer.TOKEN_EOF {
+        shared.skip_semicolons(^state)
+        if shared.current_kind(^state) == lexer.TOKEN_RBRACE { break }
         before: state.position
-        declaration: parser_parse_item_or_import(^state)
+        declaration: shared.parse_item_or_import(^state)
         loop import in declaration.imports { imports.push(import) }
         if declaration.item == .Val(value) { body.push(value) }
-        loop companion in declaration.companions { body.push(companion) }
-        if !declaration.handled { parser_report_module_member(^state) }
-        parser_recover_aborted_item(^state, before)
-        if state.position == before { parser_bump(^state) }
+        if !declaration.handled { report_module_member(^state) }
+        shared.recover_aborted_item(^state, before)
+        if state.position == before { shared.bump(^state) }
     }
     state.module_depth -= 1
-    close: parser_expect(^state, TOKEN_RBRACE, "`}}` after the generic module body")
-    members: parser_reexport_declarations(^state.tables[0], state.ast[0], body, ^imports)
+    close: shared.expect(^state, lexer.TOKEN_RBRACE, "`}}` after the generic module body")
+    members: shared.reexport_declarations(^state.tables[0], state.ast[0], body, ^imports)
     // An `#FX(…)` above the template caps every function of each instance,
     // as it does a code module's.
-    ^generic: ModuleDef{name: name_head.name, name_span: name_head.span, is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, params: params, imports: imports, body: Val(parser_module_body_visibility(members, modifiers.is_pub, modifiers.is_package_pub)), span: parser_cover(start, close.span), markers: modifiers.markers.copy()}
-    if parser_fx_cap_marker(^state, generic.markers, "module") == .Val(marker_index) {
-        if parser_module_fx_cap(^state, generic.markers[marker_index], parser_name_text(state, name_head.name)) == .Val(cap) {
-            generic.body = if generic.body.move() == .Val(inner) { Val(parser_module_body_caps(inner, cap)) } else { None }
+    ^generic: foundation.ModuleDef{name: name_head.name, name_span: name_head.span, is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, params: params, imports: imports, body: Val(module_body_visibility(members, modifiers.is_pub, modifiers.is_package_pub)), span: shared.cover(start, close.span), markers: modifiers.markers.copy()}
+    if fx_cap_marker(^state, generic.markers, "module") == .Val(marker_index) {
+        if shared.module_fx_cap(^state, generic.markers[marker_index], shared.name_text2(state, name_head.name)) == .Val(cap) {
+            generic.body = if generic.body.move() == .Val(inner) { Val(module_body_caps(inner, cap)) } else { None }
             generic.cap = Val(cap)
         }
     }
-    Item.Module{value: generic}
+    foundation.Item.Module{value: generic}
 }
 
-parser_parse_module_alias_after_name: fn(state: ^JetParserState, modifiers: ParsedItemModifiers, start: Span, name_head: NamedSpan) -> Item {
-    parser_bump(^state)
-    target: parser_module_dashed_name(^state, "for the target module name")
-    ^args: [ModuleArg]{}
-    if parser_current_kind(^state) == TOKEN_LT {
-        parser_bump(^state)
-        loop !parser_type_close_here(^state) && parser_current_kind(^state) != TOKEN_EOF {
-            if parser_current_kind(^state) == TOKEN_COMMA {
-                parser_bump(^state)
+parse_module_alias_after_name: fn(state: ^shared.State, modifiers: shared.ParsedItemModifiers, start: foundation.Span, name_head: foundation.NamedSpan) -> foundation.Item {
+    shared.bump(^state)
+    target: module_dashed_name(^state, "for the target module name")
+    ^args: [foundation.ModuleArg]{}
+    if shared.current_kind(^state) == lexer.TOKEN_LT {
+        shared.bump(^state)
+        loop !shared.type_close_here(^state) && shared.current_kind(^state) != lexer.TOKEN_EOF {
+            if shared.current_kind(^state) == lexer.TOKEN_COMMA {
+                shared.bump(^state)
                 skip
             }
-            begin: parser_current(^state).span
+            begin: shared.current2(^state).span
+            is_value: module_arg_is_value(^state)
             if {
                 // A comparison argument is parenthesized: `>` closes the list.
-                parser_module_arg_is_value(^state) -> {
-                    value: parser_parse_expression_restricted(^state, 6, 0, true, true)
-                    args.push(ModuleArg.Value{expr: value.expr, span: parser_cover(begin, value.span)})
+                is_value -> {
+                    value: shared.parse_expression_restricted(^state, 6, 0, true, true)
+                    args.push(foundation.ModuleArg.Value{expr: value.expr.copy(), span: shared.cover(begin, value.span)})
                 }
                 else -> {
-                    value: parser_parse_type(^state, 0)
-                    args.push(ModuleArg.Type{ty: value.ty, span: parser_cover(begin, value.span)})
+                    value: shared.parse_type(^state, 0)
+                    args.push(foundation.ModuleArg.Type{ty: value.ty.copy(), span: shared.cover(begin, value.span)})
                 }
             }
-            if parser_type_close_here(^state) { break }
-            if parser_current_kind(^state) != TOKEN_COMMA {
-                parser_add_error_here(^state, "expected `,` between module arguments", "module arguments are comma-separated", "add a comma or close the argument list with `>`")
+            if shared.type_close_here(^state) { break }
+            if shared.current_kind(^state) != lexer.TOKEN_COMMA {
+                if {
+                    is_value && shared.expression_precedence(shared.current_kind(^state)) == 5 -> shared.add_error_here(^state, "comparison inside a module argument must be parenthesized", "`>` closes the module argument list, so a bare comparison is ambiguous", "wrap the comparison in parentheses, e.g. `keyed<(1 < 2)>`")
+                    else -> shared.add_error_here(^state, "expected `,` between module arguments", "module arguments are comma-separated", "add a comma or close the argument list with `>`")
+                }
                 break
             }
-            parser_bump(^state)
+            shared.bump(^state)
         }
-        if parser_type_close_here(^state) { parser_take_type_close(^state) } else {
-            parser_expect(^state, TOKEN_GT, "`>` after module arguments")
+        if shared.type_close_here(^state) { shared.take_type_close(^state) } else {
+            shared.expect(^state, lexer.TOKEN_GT, "`>` after module arguments")
         }
     }
-    ^end: target.span
-    if state.position > 0 { end = parser_lookahead(^state, -1).span }
-    if parser_current_kind(^state) == TOKEN_SEMI { end = parser_bump(^state).span }
-    Item.Module{value: ModuleDef{name: name_head.name, name_span: name_head.span, is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, target: target.name, target_span: target.span, args: args, span: parser_cover(start, end)}}
+    ^end: target.span.copy()
+    if state.position > 0 { end = shared.lookahead(^state, -1).span }
+    if shared.current_kind(^state) == lexer.TOKEN_SEMI { end = shared.bump(^state).span }
+    foundation.Item.Module{value: foundation.ModuleDef{name: name_head.name, name_span: name_head.span, is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, target: target.name.copy(), target_span: target.span.copy(), args: args, span: shared.cover(start, end)}}
+}
+
+// Used only for dotted module argument lookahead (`Mode.Fast` vs `mod.Type`).
+module_word_upper: fn(text: String) -> Bool {
+    loop byte in text.bytes() { return Int{byte} >= 65 && Int{byte} <= 90 }
+    false
 }
 
 // A module argument is a value when it opens like one: a literal, a sign, a
@@ -687,396 +578,462 @@ parser_parse_module_alias_after_name: fn(state: ^JetParserState, modifiers: Pars
 // an operator or a call after it, an enum value `Mode.Fast`, a fact
 // `build.flag`. Every other argument is a type or a name the template's
 // parameter resolves: a type, a constant, a module.
-parser_module_arg_is_value: fn(state: ^JetParserState) -> Bool {
-    first: parser_current_kind(^state)
-    if first == TOKEN_INT || first == TOKEN_FLOAT || first == TOKEN_UNIT_NUMBER || first == TOKEN_STRING || first == TOKEN_RAW_STRING || first == TOKEN_CHAR || first == TOKEN_TRUE || first == TOKEN_FALSE || first == TOKEN_MINUS || first == TOKEN_BANG || first == TOKEN_LPAREN || first == TOKEN_DOT {
+module_arg_is_value: fn(state: ^shared.State) -> Bool {
+    first: shared.current_kind(^state)
+    if first == lexer.TOKEN_INT || first == lexer.TOKEN_FLOAT || first == lexer.TOKEN_UNIT_NUMBER || first == lexer.TOKEN_STRING || first == lexer.TOKEN_RAW_STRING || first == lexer.TOKEN_CHAR || first == lexer.TOKEN_TRUE || first == lexer.TOKEN_FALSE || first == lexer.TOKEN_MINUS || first == lexer.TOKEN_BANG || first == lexer.TOKEN_LPAREN || first == lexer.TOKEN_DOT {
         return true
     }
-    if first == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_site_value_ahead(^state) { return true }
-    if first != TOKEN_IDENT { return false }
+    if first == lexer.TOKEN_HASH && shared.kind_at(^state, 1) == lexer.TOKEN_IDENT && shared.site_value_ahead(^state) { return true }
+    if first != lexer.TOKEN_IDENT { return false }
     ^at: 0
     ^previous_upper: false
-    ^last_upper: parser_module_word_upper(parser_value_at(^state, 0))
+    ^last_upper: module_word_upper(shared.value_at(^state, 0))
     ^segments: 1
-    loop parser_kind_at(^state, at + 1) == TOKEN_DOT && parser_kind_at(^state, at + 2) == TOKEN_IDENT {
+    loop shared.kind_at(^state, at + 1) == lexer.TOKEN_DOT && shared.kind_at(^state, at + 2) == lexer.TOKEN_IDENT {
         at += 2
         segments += 1
         previous_upper = last_upper
-        last_upper = parser_module_word_upper(parser_value_at(^state, at))
+        last_upper = module_word_upper(shared.value_at(^state, at))
     }
-    next: parser_kind_at(^state, at + 1)
-    if next == TOKEN_LT || next == TOKEN_LBRACKET { return false }
-    if next == TOKEN_LPAREN || (next != TOKEN_GT && next != TOKEN_SHR && parser_expression_precedence(next) > 0) { return true }
+    next: shared.kind_at(^state, at + 1)
+    if next == lexer.TOKEN_LT || next == lexer.TOKEN_LBRACKET { return false }
+    if next == lexer.TOKEN_LPAREN || (next != lexer.TOKEN_GT && next != lexer.TOKEN_SHR && shared.expression_precedence(next) > 0) { return true }
     segments > 1 && (previous_upper || !last_upper)
 }
 
-parser_parse_role_module: fn(state: ^JetParserState, modifiers: ParsedItemModifiers, start: Span, namespace_head: NamedSpan) -> Item {
-    parser_bump(^state)
-    role: parser_module_dashed_name(^state, "for the role name")
-    ^namespace: parser_module_namespace(parser_name_text(state, namespace_head.name))
+parse_role_module: fn(state: ^shared.State, modifiers: shared.ParsedItemModifiers, start: foundation.Span, namespace_head: foundation.NamedSpan) -> foundation.Item {
+    shared.bump(^state)
+    role: module_dashed_name(^state, "for the role name")
+    ^namespace: module_namespace(shared.name_text2(state, namespace_head.name))
     if namespace == None {
-        interp_name_716_0: parser_name_text(state, namespace_head.name)
-        parser_module_error(^state, "E0960", namespace_head.span, "`{interp_name_716_0}` is not a module namespace", "a role module starts with env, image, profile, or perf", "write `env.name: module {{ ... }}`")
-        namespace = Val(Namespace.Env)
+        interp_name_716_0: shared.name_text2(state, namespace_head.name)
+        module_error(^state, "E0960", namespace_head.span, "`{interp_name_716_0}` is not a module namespace", "a role module starts with env, image, profile, or perf", "write `env.name: module {{ ... }}`")
+        namespace = Val(items.Namespace.Env)
     }
-    namespace_value: namespace ?? Namespace.Env
-    parser_expect(^state, TOKEN_LBRACE, "`{{` before a role-module body")
-    ^sources: [SourceDecl]{}
-    ^imports: [ExprNode]{}
-    ^env_fields: [NamedExpr]{}
-    ^env_services: [ServiceEntry]{}
-    ^image_fields: [ImageField]{}
-    ^profile_fields: [NamedExpr]{}
-    ^perf_budgets: [BudgetDecl]{}
+    namespace_value: namespace ?? items.Namespace.Env
+    shared.expect(^state, lexer.TOKEN_LBRACE, "`{{` before a role-module body")
+    ^sources: [foundation.SourceDecl]{}
+    ^imports: [foundation.ExprNode]{}
+    ^env_fields: [foundation.NamedExpr]{}
+    ^env_services: [foundation.ServiceEntry]{}
+    ^image_fields: [foundation.ImageField]{}
+    ^profile_fields: [foundation.NamedExpr]{}
+    ^perf_budgets: [foundation.BudgetDecl]{}
     ^perf_budgets_span: namespace_head.span
-    ^perf_compile_workloads: [CompileWorkloadDecl]{}
-    ^perf_compile_workloads_span: Span?{None}
+    ^perf_compile_workloads: [foundation.CompileWorkloadDecl]{}
+    ^perf_compile_workloads_span: foundation.Span?{None}
     ^perf_budgets_seen: false
     ^perf_list_span: namespace_head.span
-    ^inside: [Marker]{}
-    loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF {
-        parser_skip_semicolons(^state)
-        if parser_current_kind(^state) == TOKEN_RBRACE { break }
-        if parser_inbody_marker_ahead(^state) {
-            if parser_parse_inbody_marker(^state) == .Val(line) { inside.push(line) }
+    ^inside: [foundation.Marker]{}
+    loop shared.current_kind(^state) != lexer.TOKEN_RBRACE && shared.current_kind(^state) != lexer.TOKEN_EOF {
+        shared.skip_semicolons(^state)
+        if shared.current_kind(^state) == lexer.TOKEN_RBRACE { break }
+        if shared.inbody_marker_ahead(^state) {
+            if shared.parse_inbody_marker(^state) == .Val(line) { inside.push(line) }
             skip
         }
         before: state.position
-        if parser_current_kind(^state) == TOKEN_IDENT && parser_value_at(^state, 0) == "sources" && parser_kind_at(^state, 1) == TOKEN_COLON {
-            parsed_sources: parser_module_sources(^state)
+        if shared.current_kind(^state) == lexer.TOKEN_IDENT && shared.value_at(^state, 0) == "sources" && shared.kind_at(^state, 1) == lexer.TOKEN_COLON {
+            parsed_sources: module_sources(^state)
             loop source in parsed_sources { sources.push(source) }
             skip
         }
-        if parser_current_kind(^state) == TOKEN_IDENT && parser_value_at(^state, 0) == "imports" && parser_kind_at(^state, 1) == TOKEN_COLON {
-            parser_bump(^state)
-            parser_bump(^state)
-            imports.push(parser_parse_expression(^state, 1, 0).expr)
-            if parser_current_kind(^state) == TOKEN_COMMA { parser_bump(^state) }
+        if shared.current_kind(^state) == lexer.TOKEN_IDENT && shared.value_at(^state, 0) == "imports" && shared.kind_at(^state, 1) == lexer.TOKEN_COLON {
+            shared.bump(^state)
+            shared.bump(^state)
+            imports.push(shared.parse_expression(^state, 1, 0).expr)
+            if shared.current_kind(^state) == lexer.TOKEN_COMMA { shared.bump(^state) }
             skip
         }
         if namespace_value == {
             .Env -> {
-                field: parser_expect_name(^state, "for an environment field")
-                parser_expect(^state, TOKEN_COLON, "after an environment field")
-                field_name: parser_value(state, field)
+                field: shared.expect_name(^state, "for an environment field")
+                shared.expect(^state, lexer.TOKEN_COLON, "after an environment field")
+                field_name: shared.value2(state, field)
                 if field_name == {
                     "services" -> {
-                        parsed_services: parser_module_services_map(^state)
+                        parsed_services: module_services_map(^state)
                         loop service in parsed_services { env_services.push(service) }
                     }
                     else -> {
-                        env_fields.push(NamedExpr{name: parser_intern(^state, field_name), name_span: field.span, value: parser_parse_expression(^state, 1, 0).expr})
+                        env_fields.push(foundation.NamedExpr{name: shared.intern(^state, field_name), name_span: field.span.copy(), value: shared.parse_expression(^state, 1, 0).expr})
                     }
                 }
             }
-            .Image -> { image_fields.push(parser_module_image_field(^state)) }
+            .Image -> { image_fields.push(module_image_field(^state)) }
             .Profile -> {
-                field: parser_expect_name(^state, "for a profile field")
-                parser_expect(^state, TOKEN_COLON, "after a profile field")
-                field_name: parser_value(state, field)
-                profile_fields.push(NamedExpr{name: parser_intern(^state, field_name), name_span: field.span, value: parser_parse_expression(^state, 1, 0).expr})
+                field: shared.expect_name(^state, "for a profile field")
+                shared.expect(^state, lexer.TOKEN_COLON, "after a profile field")
+                field_name: shared.value2(state, field)
+                profile_fields.push(foundation.NamedExpr{name: shared.intern(^state, field_name), name_span: field.span.copy(), value: shared.parse_expression(^state, 1, 0).expr})
             }
             .Perf -> {
-                field: parser_expect_name(^state, "for a performance field")
-                parser_expect(^state, TOKEN_COLON, "after a performance field")
-                field_name: parser_value(state, field)
+                field: shared.expect_name(^state, "for a performance field")
+                shared.expect(^state, lexer.TOKEN_COLON, "after a performance field")
+                field_name: shared.value2(state, field)
                 if {
                     field_name == "budgets" && !perf_budgets_seen -> {
-                        parsed: parser_module_perf_budgets(^state)
-                        perf_budgets = parsed.budgets
-                        perf_budgets_span = parsed.span
-                        perf_list_span = parsed.span
+                        parsed: module_perf_budgets(^state)
+                        perf_budgets = parsed.budgets.copy()
+                        perf_budgets_span = parsed.span.copy()
+                        perf_list_span = parsed.span.copy()
                         perf_budgets_seen = true
                     }
                     field_name == "compile_workloads" && perf_compile_workloads_span == None -> {
-                        parsed: parser_module_perf_workloads(^state)
-                        perf_compile_workloads = parsed.workloads
-                        perf_compile_workloads_span = Val(field.span)
+                        parsed: module_perf_workloads(^state)
+                        perf_compile_workloads = parsed.workloads.copy()
+                        perf_compile_workloads_span = Val(field.span.copy())
                     }
                     else -> {
-                        interp_name_794_0: parser_name_text(state, role.name)
-                        parser_add_fatal_code(^state, "E2903", field.span, "performance budget role `{interp_name_794_0}` is not valid", "a performance role contains one `budgets` list and at most one `compile_workloads` map", "write `budgets: [Budget{{ ... }}]` and, for edit probes, `compile_workloads: {{ ... }}`")
-                        parser_parse_expression(^state, 1, 0)
+                        interp_name_794_0: shared.name_text2(state, role.name)
+                        shared.add_fatal_code(^state, "E2903", field.span, "performance budget role `{interp_name_794_0}` is not valid", "a performance role contains one `budgets` list and at most one `compile_workloads` map", "write `budgets: [Budget{{ ... }}]` and, for edit probes, `compile_workloads: {{ ... }}`")
+                        shared.parse_expression(^state, 1, 0)
                     }
                 }
             }
         }
-        if parser_current_kind(^state) == TOKEN_COMMA { parser_bump(^state) }
+        if shared.current_kind(^state) == lexer.TOKEN_COMMA { shared.bump(^state) }
         if state.position == before {
-            parser_add_error_here(^state, "the role-module body parser could not advance", "one malformed role-module field must not trap the enclosing parser", "complete the role-module field or remove it")
-            parser_bump(^state)
+            shared.add_error_here(^state, "the role-module body parser could not advance", "one malformed role-module field must not trap the enclosing parser", "complete the role-module field or remove it")
+            shared.bump(^state)
         }
     }
-    close: parser_expect(^state, TOKEN_RBRACE, "`}}` after a role-module body")
-    interp_name_807_0: parser_name_text(state, namespace_head.name)
-    interp_name_807_1: parser_name_text(state, role.name)
-    markers: parser_merge_inbody_markers(^state, modifiers.markers, inside, modifiers.start_span.start, close.span.start, "module `{interp_name_807_0}.{interp_name_807_1}`")
-    body_span: parser_cover(namespace_head.span, close.span)
-    if namespace_value == Namespace.Perf && !perf_budgets_seen {
-        interp_name_810_0: parser_name_text(state, role.name)
-        parser_add_fatal_code(^state, "E2903", role.span, "performance budget role `{interp_name_810_0}` is not valid", "a performance role requires one `budgets` list", "add `budgets: [Budget{{ ... }}]`")
+    close: shared.expect(^state, lexer.TOKEN_RBRACE, "`}}` after a role-module body")
+    interp_name_807_0: shared.name_text2(state, namespace_head.name)
+    interp_name_807_1: shared.name_text2(state, role.name)
+    markers: shared.merge_inbody_markers(^state, modifiers.markers, inside, modifiers.start_span.start, close.span.start, "module `{interp_name_807_0}.{interp_name_807_1}`")
+    body_span: shared.cover(namespace_head.span, close.span)
+    if namespace_value == items.Namespace.Perf && !perf_budgets_seen {
+        interp_name_810_0: shared.name_text2(state, role.name)
+        shared.add_fatal_code(^state, "E2903", role.span, "performance budget role `{interp_name_810_0}` is not valid", "a performance role requires one `budgets` list", "add `budgets: [Budget{{ ... }}]`")
         perf_budgets_span = body_span
         perf_list_span = body_span
     }
     value: if namespace_value == {
-        .Env -> ContribValue.Env{value: EnvLit{fields: env_fields, services: env_services, span: body_span}}
-        .Image -> ContribValue.Image{value: ImageLit{explicit_type: None, fields: image_fields, span: body_span}}
-        .Profile -> ContribValue.Profile{value: ProfileLit{fields: profile_fields, span: body_span}}
-        .Perf -> ContribValue.Perf{value: PerfLit{budgets: perf_budgets, budgets_span: perf_budgets_span, compile_workloads: perf_compile_workloads, compile_workloads_span: perf_compile_workloads_span, list_span: perf_list_span, span: body_span}}
+        .Env -> foundation.ContribValue.Env{value: foundation.EnvLit{fields: env_fields, services: env_services, span: body_span}}
+        .Image -> foundation.ContribValue.Image{value: foundation.ImageLit{explicit_type: None, fields: image_fields, span: body_span}}
+        .Profile -> foundation.ContribValue.Profile{value: foundation.ProfileLit{fields: profile_fields, span: body_span}}
+        .Perf -> foundation.ContribValue.Perf{value: foundation.PerfLit{budgets: perf_budgets, budgets_span: perf_budgets_span, compile_workloads: perf_compile_workloads, compile_workloads_span: perf_compile_workloads_span, list_span: perf_list_span, span: body_span}}
     }
-    contribution: Contribution{namespace: namespace ?? Namespace.Env, path: role.name, path_span: role.span, value: value, span: parser_cover(namespace_head.span, close.span)}
-    interp_name_821_0: parser_name_text(state, namespace_head.name)
-    interp_name_821_1: parser_name_text(state, role.name)
-    config: ModuleConfig{auto_discovered: !parser_module_name_starts_with_underscore(parser_name_text(state, namespace_head.name)), sources: sources, imports: imports, members: [ExprNode]{}, contributions: [Contribution]{contribution}}
-    Item.Module{value: ModuleDef{name: parser_intern(^state, "{interp_name_821_0}.{interp_name_821_1}"), name_span: parser_cover(namespace_head.span, role.span), config: Val(config), span: parser_cover(start, close.span), markers: markers}}
+    contribution: foundation.Contribution{namespace: namespace ?? items.Namespace.Env, path: role.name.copy(), path_span: role.span.copy(), value: value, span: shared.cover(namespace_head.span, close.span)}
+    interp_name_821_0: shared.name_text2(state, namespace_head.name)
+    interp_name_821_1: shared.name_text2(state, role.name)
+    config: foundation.ModuleConfig{auto_discovered: !module_name_starts_with_underscore(shared.name_text2(state, namespace_head.name)), sources: sources, imports: imports, members: [foundation.ExprNode]{}, contributions: [foundation.Contribution]{contribution}}
+    foundation.Item.Module{value: foundation.ModuleDef{name: shared.intern(^state, "{interp_name_821_0}.{interp_name_821_1}"), name_span: shared.cover(namespace_head.span, role.span), config: Val(config), span: shared.cover(start, close.span), markers: markers}}
 }
 
 ModulePerfBudgets: struct {
-    budgets: [BudgetDecl],
-    span: Span,
+    budgets: [foundation.BudgetDecl],
+    span: foundation.Span,
 }
 
-parser_module_perf_budgets: fn(state: ^JetParserState) -> ModulePerfBudgets {
-    open: parser_expect(^state, TOKEN_LBRACKET, "`[` before performance budgets")
-    ^budgets: [BudgetDecl]{}
+module_perf_budgets: fn(state: ^shared.State) -> ModulePerfBudgets {
+    open: shared.expect(^state, lexer.TOKEN_LBRACKET, "`[` before performance budgets")
+    ^budgets: [foundation.BudgetDecl]{}
     if {
-        parser_current_kind(^state) == TOKEN_IDENT && parser_value_at(^state, 0) == "Budget" && parser_kind_at(^state, 1) == TOKEN_RBRACKET -> {
-            parser_bump(^state)
-            parser_expect(^state, TOKEN_RBRACKET, "`]` after the typed budget list head")
-            parser_expect(^state, TOKEN_LBRACE, "`{{` after the typed budget list head")
-            loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF {
-                parser_skip_semicolons(^state)
-                if parser_current_kind(^state) == TOKEN_RBRACE { break }
-                budgets.push(parser_module_perf_budget_entry(^state, false))
-                if parser_current_kind(^state) == TOKEN_COMMA { parser_bump(^state) }
+        shared.current_kind(^state) == lexer.TOKEN_IDENT && shared.value_at(^state, 0) == "Budget" && shared.kind_at(^state, 1) == lexer.TOKEN_RBRACKET -> {
+            shared.bump(^state)
+            shared.expect(^state, lexer.TOKEN_RBRACKET, "`]` after the typed budget list head")
+            shared.expect(^state, lexer.TOKEN_LBRACE, "`{{` after the typed budget list head")
+            loop shared.current_kind(^state) != lexer.TOKEN_RBRACE && shared.current_kind(^state) != lexer.TOKEN_EOF {
+                shared.skip_semicolons(^state)
+                if shared.current_kind(^state) == lexer.TOKEN_RBRACE { break }
+                budgets.push(module_perf_budget_entry(^state, false))
+                if shared.current_kind(^state) == lexer.TOKEN_COMMA { shared.bump(^state) }
             }
-            close: parser_expect(^state, TOKEN_RBRACE, "`}}` after performance budgets")
-            return ModulePerfBudgets{budgets: budgets, span: parser_cover(open.span, close.span)}
+            close: shared.expect(^state, lexer.TOKEN_RBRACE, "`}}` after performance budgets")
+            return ModulePerfBudgets{budgets: budgets, span: shared.cover(open.span, close.span)}
         }
     }
-    loop parser_current_kind(^state) != TOKEN_RBRACKET && parser_current_kind(^state) != TOKEN_EOF {
-        parser_skip_semicolons(^state)
-        if parser_current_kind(^state) == TOKEN_RBRACKET { break }
-        budgets.push(parser_module_perf_budget_entry(^state, true))
-        if parser_current_kind(^state) == TOKEN_COMMA { parser_bump(^state) } else { break }
+    loop shared.current_kind(^state) != lexer.TOKEN_RBRACKET && shared.current_kind(^state) != lexer.TOKEN_EOF {
+        shared.skip_semicolons(^state)
+        if shared.current_kind(^state) == lexer.TOKEN_RBRACKET { break }
+        budgets.push(module_perf_budget_entry(^state, true))
+        if shared.current_kind(^state) == lexer.TOKEN_COMMA { shared.bump(^state) } else { break }
     }
-    close: parser_expect(^state, TOKEN_RBRACKET, "`]` after performance budgets")
-    ModulePerfBudgets{budgets: budgets, span: parser_cover(open.span, close.span)}
+    close: shared.expect(^state, lexer.TOKEN_RBRACKET, "`]` after performance budgets")
+    ModulePerfBudgets{budgets: budgets, span: shared.cover(open.span, close.span)}
 }
 
-parser_module_perf_budget_entry: fn(state: ^JetParserState, require_head: Bool) -> BudgetDecl {
-    ^start: parser_current(^state).span
+module_perf_budget_entry: fn(state: ^shared.State, require_head: Bool) -> foundation.BudgetDecl {
+    ^start: shared.current2(^state).span
     if {
-        parser_current_kind(^state) == TOKEN_IDENT && parser_value_at(^state, 0) == "Budget" -> {
-            head: parser_bump(^state)
-            start = head.span
+        shared.current_kind(^state) == lexer.TOKEN_IDENT && shared.value_at(^state, 0) == "Budget" -> {
+            head: shared.bump(^state)
+            start = head.span.copy()
         }
         require_head -> {
-            parser_add_error_here(^state, "expected a `Budget` value", "performance budgets are typed records", "write `Budget{{ name: ..., metric: ..., limit: ... }}`")
+            shared.add_error_here(^state, "expected a `Budget` value", "performance budgets are typed records", "write `Budget{{ name: ..., metric: ..., limit: ... }}`")
         }
         else -> {}
     }
-    parser_expect(^state, TOKEN_LBRACE, "`{{` after a budget type")
-    ^fields: [BudgetField]{}
-    loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF {
-        parser_skip_semicolons(^state)
-        if parser_current_kind(^state) == TOKEN_RBRACE { break }
-        field: parser_expect_name(^state, "for a budget field")
-        parser_expect(^state, TOKEN_COLON, "after a budget field")
-        value: parser_parse_expression(^state, 1, 0)
-        fields.push(BudgetField{name: field.decoded, name_span: field.span, value: value.expr, span: parser_cover(field.span, value.span)})
+    shared.expect(^state, lexer.TOKEN_LBRACE, "`{{` after a budget type")
+    ^fields: [foundation.BudgetField]{}
+    loop shared.current_kind(^state) != lexer.TOKEN_RBRACE && shared.current_kind(^state) != lexer.TOKEN_EOF {
+        shared.skip_semicolons(^state)
+        if shared.current_kind(^state) == lexer.TOKEN_RBRACE { break }
+        field: shared.expect_name(^state, "for a budget field")
+        shared.expect(^state, lexer.TOKEN_COLON, "after a budget field")
+        value: shared.parse_expression(^state, 1, 0)
+        fields.push(foundation.BudgetField{name: field.decoded.copy(), name_span: field.span.copy(), value: value.expr.copy(), span: shared.cover(field.span, value.span)})
         if {
-            parser_current_kind(^state) == TOKEN_COMMA -> parser_bump(^state)
-            parser_current_kind(^state) != TOKEN_RBRACE -> {
-                parser_add_error_here(^state, "expected `,` between budget fields", "budget records are comma-separated", "add a comma or close the budget")
-                parser_recover_statement(^state)
+            shared.current_kind(^state) == lexer.TOKEN_COMMA -> shared.bump(^state)
+            shared.current_kind(^state) != lexer.TOKEN_RBRACE -> {
+                shared.add_error_here(^state, "expected `,` between budget fields", "budget records are comma-separated", "add a comma or close the budget")
+                shared.recover_statement(^state)
             }
         }
     }
-    close: parser_expect(^state, TOKEN_RBRACE, "`}}` after a budget")
-    BudgetDecl{fields: fields, span: parser_cover(start, close.span)}
+    close: shared.expect(^state, lexer.TOKEN_RBRACE, "`}}` after a budget")
+    foundation.BudgetDecl{fields: fields, span: shared.cover(start, close.span)}
 }
 
 ModulePerfWorkloads: struct {
-    workloads: [CompileWorkloadDecl],
-    span: Span,
+    workloads: [foundation.CompileWorkloadDecl],
+    span: foundation.Span,
 }
 
-parser_module_perf_workloads: fn(state: ^JetParserState) -> ModulePerfWorkloads {
-    open: parser_expect(^state, TOKEN_LBRACE, "`{{` before compile workloads")
-    ^workloads: [CompileWorkloadDecl]{}
-    loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF {
-        parser_skip_semicolons(^state)
-        if parser_current_kind(^state) == TOKEN_RBRACE { break }
-        name: parser_expect_name(^state, "for a compile workload name")
-        parser_expect(^state, TOKEN_COLON, "after a compile workload name")
-        workloads.push(parser_module_perf_workload_entry(^state, name))
-        if parser_current_kind(^state) == TOKEN_COMMA { parser_bump(^state) }
+module_perf_workloads: fn(state: ^shared.State) -> ModulePerfWorkloads {
+    open: shared.expect(^state, lexer.TOKEN_LBRACE, "`{{` before compile workloads")
+    ^workloads: [foundation.CompileWorkloadDecl]{}
+    loop shared.current_kind(^state) != lexer.TOKEN_RBRACE && shared.current_kind(^state) != lexer.TOKEN_EOF {
+        shared.skip_semicolons(^state)
+        if shared.current_kind(^state) == lexer.TOKEN_RBRACE { break }
+        name: shared.expect_name(^state, "for a compile workload name")
+        shared.expect(^state, lexer.TOKEN_COLON, "after a compile workload name")
+        workloads.push(module_perf_workload_entry(^state, name))
+        if shared.current_kind(^state) == lexer.TOKEN_COMMA { shared.bump(^state) }
     }
-    close: parser_expect(^state, TOKEN_RBRACE, "`}}` after compile workloads")
-    ModulePerfWorkloads{workloads: workloads, span: parser_cover(open.span, close.span)}
+    close: shared.expect(^state, lexer.TOKEN_RBRACE, "`}}` after compile workloads")
+    ModulePerfWorkloads{workloads: workloads, span: shared.cover(open.span, close.span)}
 }
 
-parser_module_perf_workload_entry: fn(state: ^JetParserState, name: Token) -> CompileWorkloadDecl {
-    head: parser_expect_name(^state, "for a compiler workload type")
-    parser_expect(^state, TOKEN_DOT, "between the compiler workload type and variant")
-    variant: parser_expect_name(^state, "for a compiler workload variant")
-    parser_expect(^state, TOKEN_LBRACE, "`{{` before compiler workload fields")
-    ^target: ExprNode?{None}
-    ^patch: ExprNode?{None}
-    loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF {
-        parser_skip_semicolons(^state)
-        if parser_current_kind(^state) == TOKEN_RBRACE { break }
-        field: parser_expect_name(^state, "for a compiler workload field")
-        parser_expect(^state, TOKEN_COLON, "after a compiler workload field")
-        value: parser_parse_expression(^state, 1, 0)
-        if parser_value(state, field) == {
+module_perf_workload_entry: fn(state: ^shared.State, name: lexer.Token) -> foundation.CompileWorkloadDecl {
+    head: shared.expect_name(^state, "for a compiler workload type")
+    shared.expect(^state, lexer.TOKEN_DOT, "between the compiler workload type and variant")
+    variant: shared.expect_name(^state, "for a compiler workload variant")
+    shared.expect(^state, lexer.TOKEN_LBRACE, "`{{` before compiler workload fields")
+    ^target: foundation.ExprNode?{None}
+    ^patch: foundation.ExprNode?{None}
+    loop shared.current_kind(^state) != lexer.TOKEN_RBRACE && shared.current_kind(^state) != lexer.TOKEN_EOF {
+        shared.skip_semicolons(^state)
+        if shared.current_kind(^state) == lexer.TOKEN_RBRACE { break }
+        field: shared.expect_name(^state, "for a compiler workload field")
+        shared.expect(^state, lexer.TOKEN_COLON, "after a compiler workload field")
+        value: shared.parse_expression(^state, 1, 0)
+        if shared.value2(state, field) == {
             "target" -> {
                 if target != None {
-                    parser_module_error(^state, "E2903", field.span, "a compile workload repeats `target`", "each edit workload has one target", "keep one `target:` field")
+                    module_error(^state, "E2903", field.span, "a compile workload repeats `target`", "each edit workload has one target", "keep one `target:` field")
                 }
-                target = Val(value.expr)
+                target = Val(value.expr.copy())
             }
             "patch" -> {
                 if patch != None {
-                    parser_module_error(^state, "E2903", field.span, "a compile workload repeats `patch`", "each edit workload has one patch", "keep one `patch:` field")
+                    module_error(^state, "E2903", field.span, "a compile workload repeats `patch`", "each edit workload has one patch", "keep one `patch:` field")
                 }
-                patch = Val(value.expr)
+                patch = Val(value.expr.copy())
             }
             else -> {
-                parser_module_error(^state, "E2903", field.span, "unknown compiler workload field", "edit workloads contain target and patch", "write `target:` or `patch:`")
+                module_error(^state, "E2903", field.span, "unknown compiler workload field", "edit workloads contain target and patch", "write `target:` or `patch:`")
             }
         }
-        if parser_current_kind(^state) == TOKEN_COMMA { parser_bump(^state) }
+        if shared.current_kind(^state) == lexer.TOKEN_COMMA { shared.bump(^state) }
     }
-    close: parser_expect(^state, TOKEN_RBRACE, "`}}` after compiler workload fields")
-    if parser_value(state, head) != "CompilerWorkload" || parser_value(state, variant) != "Edit" {
-        parser_module_error(^state, "E2903", parser_cover(head.span, variant.span), "unknown compiler workload variant", "performance probes currently use CompilerWorkload.Edit", "write `CompilerWorkload.Edit{{ target: ..., patch: ... }}`")
+    close: shared.expect(^state, lexer.TOKEN_RBRACE, "`}}` after compiler workload fields")
+    if shared.value2(state, head) != "CompilerWorkload" || shared.value2(state, variant) != "Edit" {
+        module_error(^state, "E2903", shared.cover(head.span, variant.span), "unknown compiler workload variant", "performance probes currently use CompilerWorkload.Edit", "write `CompilerWorkload.Edit{{ target: ..., patch: ... }}`")
     }
     // A missing field reads as unit; its node is built only when missing.
     target_value: if target == {
         .Val(given_target) -> given_target
         .None -> {
-            target_unit_id: parser_node_id(^state)
-            ast_add_expr_unit(^state.ast[0], name.span, target_unit_id)
+            target_unit_id: shared.node_id(^state)
+            views.ast_add_expr_unit(^state.ast[0], name.span, target_unit_id)
         }
     }
     patch_value: if patch == {
         .Val(given_patch) -> given_patch
         .None -> {
-            patch_unit_id: parser_node_id(^state)
-            ast_add_expr_unit(^state.ast[0], name.span, patch_unit_id)
+            patch_unit_id: shared.node_id(^state)
+            views.ast_add_expr_unit(^state.ast[0], name.span, patch_unit_id)
         }
     }
     if target == None {
-        parser_module_error(^state, "E2903", name.span, "a compile workload is missing `target`", "each edit workload names the measured target", "add `target: \"cli\"`")
+        module_error(^state, "E2903", name.span, "a compile workload is missing `target`", "each edit workload names the measured target", "add `target: \"cli\"`")
     }
     if patch == None {
-        parser_module_error(^state, "E2903", name.span, "a compile workload is missing `patch`", "each edit workload names a deterministic source patch", "add `patch: \"path/to.patch\"`")
+        module_error(^state, "E2903", name.span, "a compile workload is missing `patch`", "each edit workload names a deterministic source patch", "add `patch: \"path/to.patch\"`")
     }
-    CompileWorkloadDecl{name: name.decoded, name_span: name.span, target: target_value, patch: patch_value, span: parser_cover(name.span, close.span)}
+    foundation.CompileWorkloadDecl{name: name.decoded, name_span: name.span, target: target_value, patch: patch_value, span: shared.cover(name.span, close.span)}
 }
 
-parser_module_name_starts_with_underscore: fn(name: String) -> Bool {
+module_name_starts_with_underscore: fn(name: String) -> Bool {
     bytes: name.bytes()
     bytes.len() > 0 && Int{bytes[0]} == 95
 }
 
-parser_module_sources: fn(state: ^JetParserState) -> [SourceDecl] {
-    parser_bump(^state)
-    parser_bump(^state)
-    ^sources: [SourceDecl]{}
-    parser_expect(^state, TOKEN_LBRACE, "`{{` after `sources:`")
-    loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF {
-        parser_skip_semicolons(^state)
-        if parser_current_kind(^state) == TOKEN_RBRACE { break }
-        name: parser_expect_name(^state, "for a source name")
-        parser_expect(^state, TOKEN_COLON, "after a source name")
-        begin: parser_current(^state).span
+module_sources: fn(state: ^shared.State) -> [foundation.SourceDecl] {
+    shared.bump(^state)
+    shared.bump(^state)
+    ^sources: [foundation.SourceDecl]{}
+    shared.expect(^state, lexer.TOKEN_LBRACE, "`{{` after `sources:`")
+    loop shared.current_kind(^state) != lexer.TOKEN_RBRACE && shared.current_kind(^state) != lexer.TOKEN_EOF {
+        shared.skip_semicolons(^state)
+        if shared.current_kind(^state) == lexer.TOKEN_RBRACE { break }
+        name: shared.expect_name(^state, "for a source name")
+        shared.expect(^state, lexer.TOKEN_COLON, "after a source name")
+        begin: shared.current2(^state).span
         ^end: begin
-        loop parser_current_kind(^state) != TOKEN_COMMA && parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF {
-            end = parser_bump(^state).span
+        loop shared.current_kind(^state) != lexer.TOKEN_COMMA && shared.current_kind(^state) != lexer.TOKEN_RBRACE && shared.current_kind(^state) != lexer.TOKEN_EOF {
+            end = shared.bump(^state).span
         }
         if end.end <= begin.start {
-            parser_add_error(^state, begin, "a source needs a reference", "sources map names to provider references", "write `name: target@provider`")
+            shared.add_error(^state, begin, "a source needs a reference", "sources map names to provider references", "write `name: target@provider`")
         }
-        sources.push(SourceDecl{name: name.decoded, name_span: name.span, ref_span: parser_cover(begin, end), span: parser_cover(name.span, end)})
-        if parser_current_kind(^state) == TOKEN_COMMA { parser_bump(^state) }
+        sources.push(foundation.SourceDecl{name: name.decoded.copy(), name_span: name.span.copy(), ref_span: shared.cover(begin, end), span: shared.cover(name.span, end)})
+        if shared.current_kind(^state) == lexer.TOKEN_COMMA { shared.bump(^state) }
     }
-    parser_expect(^state, TOKEN_RBRACE, "`}}` after sources")
-    if parser_current_kind(^state) == TOKEN_COMMA { parser_bump(^state) }
+    shared.expect(^state, lexer.TOKEN_RBRACE, "`}}` after sources")
+    if shared.current_kind(^state) == lexer.TOKEN_COMMA { shared.bump(^state) }
     sources
 }
 
-parser_module_platform_value: fn(state: ^JetParserState) -> {os: String, arch: String, span: Span} {
-    os_token: parser_expect_name(^state, "for a platform name")
-    parser_expect(^state, TOKEN_DOT, "between a platform and architecture")
-    arch_token: parser_expect_name(^state, "for an architecture name")
-    {arch: parser_value(state, arch_token), os: parser_value(state, os_token), span: parser_cover(os_token.span, arch_token.span)}
+module_platform_value: fn(state: ^shared.State) -> {os: String, arch: String, span: foundation.Span} {
+    os_token: shared.expect_name(^state, "for a platform name")
+    shared.expect(^state, lexer.TOKEN_DOT, "between a platform and architecture")
+    arch_token: shared.expect_name(^state, "for an architecture name")
+    {arch: shared.value2(state, arch_token), os: shared.value2(state, os_token), span: shared.cover(os_token.span, arch_token.span)}
 }
 
-parser_module_services_map: fn(state: ^JetParserState) -> [ServiceEntry] {
-    parser_expect(^state, TOKEN_LBRACE, "`{{` before services")
-    ^entries: [ServiceEntry]{}
-    loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF {
-        parser_skip_semicolons(^state)
-        if parser_current_kind(^state) == TOKEN_RBRACE { break }
-        name: parser_module_dashed_name(^state, "for a service name")
-        parser_expect(^state, TOKEN_COLON, "after a service name")
-        ^explicit_type: Span?{None}
-        ^service_start: parser_current(^state).span
-        if parser_current_kind(^state) == TOKEN_IDENT && parser_value_at(^state, 0) == "Service" && parser_kind_at(^state, 1) == TOKEN_LBRACE {
-            explicit: parser_bump(^state)
-            explicit_type = Val(explicit.span)
-            service_start = explicit.span
+module_services_map: fn(state: ^shared.State) -> [foundation.ServiceEntry] {
+    shared.expect(^state, lexer.TOKEN_LBRACE, "`{{` before services")
+    ^entries: [foundation.ServiceEntry]{}
+    loop shared.current_kind(^state) != lexer.TOKEN_RBRACE && shared.current_kind(^state) != lexer.TOKEN_EOF {
+        shared.skip_semicolons(^state)
+        if shared.current_kind(^state) == lexer.TOKEN_RBRACE { break }
+        name: module_dashed_name(^state, "for a service name")
+        shared.expect(^state, lexer.TOKEN_COLON, "after a service name")
+        ^explicit_type: foundation.Span?{None}
+        ^service_start: shared.current2(^state).span
+        if shared.current_kind(^state) == lexer.TOKEN_IDENT && shared.value_at(^state, 0) == "Service" && shared.kind_at(^state, 1) == lexer.TOKEN_LBRACE {
+            explicit: shared.bump(^state)
+            explicit_type = Val(explicit.span.copy())
+            service_start = explicit.span.copy()
         }
-        parser_expect(^state, TOKEN_LBRACE, "`{{` before service fields")
-        ^fields: [NamedExpr]{}
-        loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF {
-            parser_skip_semicolons(^state)
-            if parser_current_kind(^state) == TOKEN_RBRACE { break }
-            field: parser_expect_name(^state, "for a service field")
-            parser_expect(^state, TOKEN_COLON, "after a service field")
-            field_name: parser_value(state, field)
-            fields.push(NamedExpr{name: parser_intern(^state, field_name), name_span: field.span, value: parser_parse_expression(^state, 1, 0).expr})
-            if parser_current_kind(^state) == TOKEN_COMMA { parser_bump(^state) }
+        shared.expect(^state, lexer.TOKEN_LBRACE, "`{{` before service fields")
+        ^fields: [foundation.NamedExpr]{}
+        loop shared.current_kind(^state) != lexer.TOKEN_RBRACE && shared.current_kind(^state) != lexer.TOKEN_EOF {
+            shared.skip_semicolons(^state)
+            if shared.current_kind(^state) == lexer.TOKEN_RBRACE { break }
+            field: shared.expect_name(^state, "for a service field")
+            shared.expect(^state, lexer.TOKEN_COLON, "after a service field")
+            field_name: shared.value2(state, field)
+            fields.push(foundation.NamedExpr{name: shared.intern(^state, field_name), name_span: field.span.copy(), value: shared.parse_expression(^state, 1, 0).expr})
+            if shared.current_kind(^state) == lexer.TOKEN_COMMA { shared.bump(^state) }
         }
-        close: parser_expect(^state, TOKEN_RBRACE, "`}}` after service fields")
-        entries.push(ServiceEntry{name: name.name, name_span: name.span, explicit_type: explicit_type, fields: fields, span: parser_cover(service_start, close.span)})
-        if parser_current_kind(^state) == TOKEN_COMMA { parser_bump(^state) }
+        close: shared.expect(^state, lexer.TOKEN_RBRACE, "`}}` after service fields")
+        entries.push(foundation.ServiceEntry{name: name.name.copy(), name_span: name.span.copy(), explicit_type: explicit_type, fields: fields, span: shared.cover(service_start, close.span)})
+        if shared.current_kind(^state) == lexer.TOKEN_COMMA { shared.bump(^state) }
     }
-    parser_expect(^state, TOKEN_RBRACE, "`}}` after services")
+    shared.expect(^state, lexer.TOKEN_RBRACE, "`}}` after services")
     entries
 }
 
-parser_module_image_field: fn(state: ^JetParserState) -> ImageField {
-    name: parser_expect_name(^state, "for an image field")
-    parser_expect(^state, TOKEN_COLON, "after an image field")
-    value: if parser_value(state, name) == {
+module_image_field: fn(state: ^shared.State) -> foundation.ImageField {
+    name: shared.expect_name(^state, "for an image field")
+    shared.expect(^state, lexer.TOKEN_COLON, "after an image field")
+    value: if shared.value2(state, name) == {
         "from" -> {
-            source: parser_expect_name(^state, "for an image source namespace")
-            parser_expect(^state, TOKEN_DOT, "after an image source namespace")
-            target: parser_module_dashed_name(^state, "for an image source name")
-            from: if parser_value(state, source) == {
-                "packages" -> ImageFromRef.Package{name: target.name}
-                "env" -> ImageFromRef.Environment{name: target.name}
+            source: shared.expect_name(^state, "for an image source namespace")
+            shared.expect(^state, lexer.TOKEN_DOT, "after an image source namespace")
+            target: module_dashed_name(^state, "for an image source name")
+            from: if shared.value2(state, source) == {
+                "packages" -> foundation.ImageFromRef.Package{name: target.name.copy()}
+                "env" -> foundation.ImageFromRef.Environment{name: target.name.copy()}
                 else -> {
-                    parser_module_error(^state, "E0960", source.span, "an image source must use packages or env", "image origins name one of the two provider namespaces", "write `from: packages.name` or `from: env.name`")
-                    ImageFromRef.Environment{name: target.name}
+                    module_error(^state, "E0960", source.span, "an image source must use packages or env", "image origins name one of the two provider namespaces", "write `from: packages.name` or `from: env.name`")
+                    foundation.ImageFromRef.Environment{name: target.name.copy()}
                 }
             }
-            ImageFieldValue.From{source: from, span: parser_cover(source.span, target.span)}
+            foundation.ImageFieldValue.From{source: from, span: shared.cover(source.span, target.span)}
         }
         "target" -> {
-            platform: parser_module_platform_value(^state)
-            ImageFieldValue.Platform{os: parser_intern(^state, platform.os), arch: parser_intern(^state, platform.arch), span: platform.span}
+            platform: module_platform_value(^state)
+            foundation.ImageFieldValue.Platform{os: shared.intern(^state, platform.os), arch: shared.intern(^state, platform.arch), span: platform.span.copy()}
         }
-        else -> ImageFieldValue.Other{value: parser_parse_expression(^state, 1, 0).expr}
+        else -> foundation.ImageFieldValue.Other{value: shared.parse_expression(^state, 1, 0).expr}
     }
     end: if value == {
         .From(_, span) -> span
         .Platform(_, _, span) -> span
-        .Other(expr) -> ast_expr_span(state.ast[0], expr)
+        .Other(expr) -> foundation.ast_expr_span(state.ast[0], expr)
     }
-    ImageField{name: name.decoded, name_span: name.span, value: value, span: parser_cover(name.span, end)}
+    foundation.ImageField{name: name.decoded.copy(), name_span: name.span.copy(), value: value, span: shared.cover(name.span, end)}
+}
+
+shared: module {
+module_ahead: fn(state: ^State) -> Bool {
+    if current_kind(^state) != lexer.TOKEN_KW_MODULE { return false }
+    if kind_at(^state, 1) != lexer.TOKEN_IDENT { return false }
+    if kind_at(^state, 2) == lexer.TOKEN_DOT { return true }
+    kind_at(^state, 2) == lexer.TOKEN_MINUS || kind_at(^state, 2) == lexer.TOKEN_LBRACE || kind_at(^state, 2) == lexer.TOKEN_SEMI || kind_at(^state, 2) == lexer.TOKEN_LT || kind_at(^state, 2) == lexer.TOKEN_COLON
+}
+
+// One entry point for the dispatcher.  `modifiers` has already consumed
+// visibility/comptime markers; this function consumes `module` itself.
+parse_module: fn(state: ^State, modifiers: ParsedItemModifiers) -> foundation.Item {
+    start: bump(^state)
+    name_head: module_dashed_name(^state, "for the module name")
+    code_module: current_kind(^state) != lexer.TOKEN_DOT && current_kind(^state) != lexer.TOKEN_COLON && current_kind(^state) != lexer.TOKEN_LT && current_kind(^state) != lexer.TOKEN_LPAREN && !module_is_dashed(name_text2(state, name_head.name)) && !module_config_body_ahead(^state)
+    // `priv(toolchain)` marks a code module; sema holds it to a file module
+    // of a toolchain package (sema_registration_toolchain_qualifier).
+    if modifiers.toolchain_span == .Val(written) && !code_module {
+        add_error_code_edit(^state, "E0414", written, "`priv(toolchain)` marks a file module, not this module form", "only a file module declaration (`priv(toolchain) name: module`) is private to the Jet toolchain", "delete the qualifier", foundation.TextEdit{span: written, new_text: ""})
+    }
+    if {
+        current_kind(^state) == lexer.TOKEN_DOT -> parse_role_module(^state, modifiers, start.span, name_head)
+        current_kind(^state) == lexer.TOKEN_COLON -> parse_module_alias_after_name(^state, modifiers, start.span, name_head)
+        current_kind(^state) == lexer.TOKEN_LT -> parse_generic_module_after_name(^state, modifiers, start.span, name_head)
+        !code_module -> parse_module_decl_after_name(^state, modifiers, start.span, name_head)
+        else -> {
+            module_item: parse_code_module_after_name(^state, modifiers, start.span, name_head)
+            module_apply_cap(^state, module_item)
+        }
+    }
+}
+
+module_fx_cap: fn(state: ^State, marker: foundation.Marker, owner: String) -> foundation.ModuleCap? {
+    ^entries: [foundation.EffectRowEntry]{}
+    loop argument in marker.args {
+        expr: if {
+            argument == .Expr(value) -> value
+            else -> {
+                marker_shape_error(^state, marker)
+                return None
+            }
+        }
+        ^prefix: ""
+        name: if foundation.ast_expr_kind(state.ast[0], expr) == .Unary && foundation.ast_expr_unary(state.ast[0], expr).op == foundation.UnOp.Not {
+            prefix = "!"
+            authority_effect_entry(^state, marker, foundation.ast_expr_unary(state.ast[0], expr).operand, prefix) ?? return None
+        } else {
+            authority_effect_entry(^state, marker, expr, prefix) ?? return None
+        }
+        // A bundle (`Ambient`) stands for its members, each over its span.
+        loop expanded in foundation.expand_bundle("{prefix}{name}") { entries.push(foundation.EffectRowEntry{name: expanded, span: foundation.ast_expr_span(state.ast[0], expr)}) }
+    }
+    Val(foundation.ModuleCap{owner: intern(^state, owner), entries: entries, span: marker.span})
+}
+
+// `#FX(Log, !Net) Client: struct { … }` (or `enum`, or `trait`) caps every
+// method of the type. The parser
+// reads the cap; sema binds it to the methods, including trait impls written
+// apart from the type body, and a trait's cap to every impl of its methods.
+type_fx_cap: fn(state: ^State, markers: [foundation.Marker], type_name_value: String, noun: String) -> foundation.ModuleCap? {
+    marker_index: fx_cap_marker(^state, markers, noun) ?? return None
+    ^cap: module_fx_cap(^state, markers[marker_index], type_name_value) ?? return None
+    cap.scope = names.NAME_TYPE_LOWER
+    Val(cap)
+}
 }

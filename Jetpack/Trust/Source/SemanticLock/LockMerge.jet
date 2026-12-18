@@ -2,7 +2,8 @@
 // semantic key: equal machine identities union their rationales, a side
 // that kept the base identity yields to the other, and two changed sides
 // conflict only when one owner package explains both.
-use jet_pkg_model.[pkg_overlay_sorted_unique]
+use overlay_policy: jet_pkg_model.overlay_policy
+use lock_record
 
 LockConflict: struct {
     semantic_key: String,
@@ -14,7 +15,7 @@ LockConflict: struct {
 }
 
 MergeOutcome: struct {
-    merged: SemanticLockFile,
+    merged: lock_record.SemanticLockFile,
     conflicts: [LockConflict],
 }
 
@@ -24,7 +25,7 @@ ExplainFact: struct {
     // Every rationale that competed for this resolved record. The first
     // rationale is not a sufficient explanation when overlays merge several
     // declarations into one winner.
-    contenders: [LockRationale],
+    contenders: [lock_record.LockRationale],
     provider: String,
     platform: String,
     exact_artifact: String,
@@ -34,20 +35,20 @@ ExplainFact: struct {
 }
 
 // The resolution of one semantic key present on both sides.
-LockMergeStep: enum {
-    Keep(SemanticRecord),
+Step: enum {
+    Keep(lock_record.SemanticRecord),
     Conflict(LockConflict),
 }
 
-trust_merge_semantic_locks: fn(base: SemanticLockFile, left: SemanticLockFile, right: SemanticLockFile) -> MergeOutcome {
+trust_merge_semantic_locks: fn(base: lock_record.SemanticLockFile, left: lock_record.SemanticLockFile, right: lock_record.SemanticLockFile) -> MergeOutcome {
     base_by_key: trust_lock_records_by_key(base)
     left_by_key: trust_lock_records_by_key(left)
     right_by_key: trust_lock_records_by_key(right)
     ^keys: left_by_key.keys().to_list()
     loop key in right_by_key.keys() { keys.push(key) }
-    ^merged: [SemanticRecord]{}
+    ^merged: [lock_record.SemanticRecord]{}
     ^conflicts: [LockConflict]{}
-    loop key in pkg_overlay_sorted_unique(keys) {
+    loop key in overlay_policy.pkg_overlay_sorted_unique(keys) {
         if left_by_key.get(key) == {
             .None -> {
                 if right_by_key.get(key) == {
@@ -69,68 +70,68 @@ trust_merge_semantic_locks: fn(base: SemanticLockFile, left: SemanticLockFile, r
         }
     }
     MergeOutcome{
-        merged: SemanticLockFile{records: merged, inputs: trust_merge_lock_inputs(base, left, right), source_maps: trust_merge_source_maps(base, left, right)},
+        merged: lock_record.SemanticLockFile{records: merged, inputs: trust_merge_lock_inputs(base, left, right), source_maps: trust_merge_source_maps(base, left, right)},
         conflicts: conflicts,
     }
 }
 
 // Equal identities union rationales; a side still at the base identity
 // yields; otherwise a shared owner package is a conflict.
-trust_merge_record_pair: fn(base: SemanticRecord?, left: SemanticRecord, right: SemanticRecord) -> LockMergeStep {
+trust_merge_record_pair: fn(base: lock_record.SemanticRecord?, left: lock_record.SemanticRecord, right: lock_record.SemanticRecord) -> Step {
     left_identity: left.identity.machine_identity()
     right_identity: right.identity.machine_identity()
     if left_identity == right_identity {
-        return LockMergeStep.Keep(trust_merge_rationales(left, right.rationales))
+        return Step.Keep(trust_merge_rationales(left, right.rationales))
     }
     if base == {
         .Val(base_record) -> {
             base_identity: base_record.identity.machine_identity()
-            if left_identity == base_identity { return LockMergeStep.Keep(right.copy()) }
-            if right_identity == base_identity { return LockMergeStep.Keep(left.copy()) }
+            if left_identity == base_identity { return Step.Keep(right.copy()) }
+            if right_identity == base_identity { return Step.Keep(left.copy()) }
         }
         .None -> {}
     }
     if trust_lock_conflict(left, right) == {
-        .Val(conflict) -> LockMergeStep.Conflict(conflict)
-        .None -> LockMergeStep.Keep(trust_merge_rationales(left, right.rationales))
+        .Val(conflict) -> Step.Conflict(conflict)
+        .None -> Step.Keep(trust_merge_rationales(left, right.rationales))
     }
 }
 
 // Records by semantic key; a later duplicate replaces an earlier one.
-trust_lock_records_by_key: fn(lock: SemanticLockFile) -> [String:SemanticRecord] {
-    ^by_key: [String:SemanticRecord]{}
+trust_lock_records_by_key: fn(lock: lock_record.SemanticLockFile) -> [String:lock_record.SemanticRecord] {
+    ^by_key: [String:lock_record.SemanticRecord]{}
     loop record in lock.records { by_key[record.identity.semantic_key()] = record.copy() }
     by_key
 }
 
 // Right over left over base for one input name, in name order.
-trust_merge_lock_inputs: fn(base: SemanticLockFile, left: SemanticLockFile, right: SemanticLockFile) -> [LockInput] {
-    ^by_name: [String:LockInput]{}
+trust_merge_lock_inputs: fn(base: lock_record.SemanticLockFile, left: lock_record.SemanticLockFile, right: lock_record.SemanticLockFile) -> [lock_record.LockInput] {
+    ^by_name: [String:lock_record.LockInput]{}
     loop input in base.inputs { by_name[input.name] = input.copy() }
     loop input in left.inputs { by_name[input.name] = input.copy() }
     loop input in right.inputs { by_name[input.name] = input.copy() }
     ^names: by_name.keys().to_list()
     names.sort()
-    ^merged: [LockInput]{}
+    ^merged: [lock_record.LockInput]{}
     loop name in names { merged.push(by_name[name].copy()) }
     merged
 }
 
 // Right over left over base for one pattern, in pattern order.
-trust_merge_source_maps: fn(base: SemanticLockFile, left: SemanticLockFile, right: SemanticLockFile) -> [SourceMapEntry] {
-    ^by_pattern: [String:SourceMapEntry]{}
+trust_merge_source_maps: fn(base: lock_record.SemanticLockFile, left: lock_record.SemanticLockFile, right: lock_record.SemanticLockFile) -> [lock_record.SourceMapEntry] {
+    ^by_pattern: [String:lock_record.SourceMapEntry]{}
     loop map in base.source_maps { by_pattern[map.pattern] = map.copy() }
     loop map in left.source_maps { by_pattern[map.pattern] = map.copy() }
     loop map in right.source_maps { by_pattern[map.pattern] = map.copy() }
     ^patterns: by_pattern.keys().to_list()
     patterns.sort()
-    ^merged: [SourceMapEntry]{}
+    ^merged: [lock_record.SourceMapEntry]{}
     loop pattern in patterns { merged.push(by_pattern[pattern].copy()) }
     merged
 }
 
 // `existing` plus each incoming rationale whose (owner, reason) is new.
-trust_merge_rationales: fn(existing: SemanticRecord, incoming: [LockRationale]) -> SemanticRecord {
+trust_merge_rationales: fn(existing: lock_record.SemanticRecord, incoming: [lock_record.LockRationale]) -> lock_record.SemanticRecord {
     ^merged: existing
     loop rationale in incoming {
         ^seen: false
@@ -146,7 +147,7 @@ trust_merge_rationales: fn(existing: SemanticRecord, incoming: [LockRationale]) 
 }
 
 // The first owner package that explains both sides.
-trust_lock_conflict: fn(left: SemanticRecord, right: SemanticRecord) -> LockConflict? {
+trust_lock_conflict: fn(left: lock_record.SemanticRecord, right: lock_record.SemanticRecord) -> LockConflict? {
     loop left_rationale in left.rationales {
         loop right_rationale in right.rationales {
             if left_rationale.owner_package == right_rationale.owner_package {
@@ -164,23 +165,23 @@ trust_lock_conflict: fn(left: SemanticRecord, right: SemanticRecord) -> LockConf
     None
 }
 
-trust_explain_semantic_lock: fn(lock: SemanticLockFile, key: String) -> ExplainFact? {
+trust_explain_semantic_lock: fn(lock: lock_record.SemanticLockFile, key: String) -> ExplainFact? {
     loop record in lock.records {
         if record.identity.semantic_key() != key { skip }
         ^owners: [String]{}
         loop rationale in record.rationales {
             if rationale.owner_package != "" { owners.push(rationale.owner_package.copy()) }
         }
-        first: if record.rationales.len() > 0 { record.rationales[0].copy() } else { LockRationale.empty() }
+        first: if record.rationales.len() > 0 { record.rationales[0].copy() } else { lock_record.LockRationale.empty() }
         return Val(ExplainFact{
             semantic_key: key.copy(),
-            owners: pkg_overlay_sorted_unique(owners),
+            owners: overlay_policy.pkg_overlay_sorted_unique(owners),
             contenders: record.rationales.copy(),
-            provider: first.provider,
+            provider: first.provider.copy(),
             platform: record.identity.platform.copy(),
             exact_artifact: record.identity.exact.copy(),
-            policy_fingerprint: first.policy_fingerprint,
-            update_command: first.update_command,
+            policy_fingerprint: first.policy_fingerprint.copy(),
+            update_command: first.update_command.copy(),
             offline_satisfied: record.identity.hash != "",
         })
     }

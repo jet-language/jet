@@ -4,11 +4,16 @@
 // (ip.is_public_destination / ip.ipv6_is_public_destination). Full Fetch is #4262.
 use {
     jet_environment_names.[ENV_PREFIX_JET_REGISTRY]
-    jet_pkg_model.[PublicationRegistryConfig, pkg_bytes_space_width, pkg_bytes_text, pkg_hex_bytes, publication_registry_url_has_credentials]
-    jetpack_foundation.[foundation_hardened_git_command, foundation_hardened_ssh_command]
+    registry_identity: jet_pkg_model.registry_identity
+    hardened_git: jetpack_foundation.hardened_git
     publication_dns: core.http.client
     ip: core.net.ip
     sys: core.sys
+}
+use {
+    byte_text: jet_pkg_model.byte_text
+    path_law: jet_pkg_model.path_law
+    resolve_mod: resolve
 }
 
 #Error
@@ -46,7 +51,7 @@ publication_registry_host_and_port: fn(authority: String) -> PublicationRegistry
         }
         raw_port: if pair.after.starts_with(":") { Val(pair.after.removeprefix(":")) } else { None }
         port: publication_parse_registry_port(raw_port)!
-        return Ok(PublicationRegistryAuthority{host: pair.before, port: port})
+        return Ok(PublicationRegistryAuthority{host: pair.before.copy(), port: port})
     }
     pair: authority.cut_last(":")
     host: if pair == .Val(parts) { parts.before } else { authority.copy() }
@@ -56,7 +61,7 @@ publication_registry_host_and_port: fn(authority: String) -> PublicationRegistry
     }
     host_bytes: host.bytes()
     loop index in 0..<host_bytes.len() {
-        if pkg_bytes_space_width(host_bytes, index) > 0 {
+        if byte_text.pkg_bytes_space_width(host_bytes, index) > 0 {
             return Err(PublicationRegistryAuthorityError{detail: "host is malformed"})
         }
     }
@@ -75,62 +80,34 @@ PublicationRegistryEndpoint: enum {
     Network(scheme: String, host: String, port: Int, explicit_port: Bool),
 }
 
-publication_parse_registry_endpoint: fn(registry: PublicationRegistryConfig) -> PublicationRegistryEndpoint PublicationDiagnosticError! {
-    if publication_registry_url_has_credentials(registry.url) {
-        return Err(PublicationDiagnosticError{diagnostic: publication_e1235(registry.url, "registry URLs must not contain embedded credentials or query/fragment parameters")})
+publication_parse_registry_endpoint: fn(registry: registry_identity.PublicationRegistryConfig) -> PublicationRegistryEndpoint resolve_mod.PublicationDiagnosticError! {
+    if registry_identity.publication_registry_url_has_credentials(registry.url) {
+        return Err(resolve_mod.PublicationDiagnosticError{diagnostic: shared.publication_e1235(registry.url, "registry URLs must not contain embedded credentials or query/fragment parameters")})
     }
     if registry.url.starts_with("file://") {
         path: registry.url.removeprefix("file://")
         if path == "" || !path.starts_with("/") || path.contains("?") || path.contains("#") || path.contains("\\") {
-            return Err(PublicationDiagnosticError{diagnostic: publication_e1235(registry.url, "file registry URLs must name an absolute local repository")})
+            return Err(resolve_mod.PublicationDiagnosticError{diagnostic: shared.publication_e1235(registry.url, "file registry URLs must name an absolute local repository")})
         }
         return Ok(PublicationRegistryEndpoint.Local)
     }
-    pair: registry.url.split_once("://") ?? return Err(PublicationDiagnosticError{diagnostic: publication_e1235(registry.url, "registry URL must use file://, https://, http://, git://, or ssh://")})
+    pair: registry.url.split_once("://") ?? return Err(resolve_mod.PublicationDiagnosticError{diagnostic: shared.publication_e1235(registry.url, "registry URL must use file://, https://, http://, git://, or ssh://")})
     scheme: pair.before.to_ascii_lower()
     if scheme != "git" && scheme != "http" && scheme != "https" && scheme != "ssh" {
-        return Err(PublicationDiagnosticError{diagnostic: publication_e1235(registry.url, "the registry transport scheme is not allowed")})
+        return Err(resolve_mod.PublicationDiagnosticError{diagnostic: shared.publication_e1235(registry.url, "the registry transport scheme is not allowed")})
     }
-    authority: if pair.after.split_once("/") == .Val(parts) { parts.before } else { pair.after }
+    authority: if pair.after.split_once("/") == .Val(parts) { parts.before } else { pair.after.copy() }
     if authority == "" || authority.contains("@") {
-        return Err(PublicationDiagnosticError{diagnostic: publication_e1235(registry.url, "registry URL must not contain embedded credentials")})
+        return Err(resolve_mod.PublicationDiagnosticError{diagnostic: shared.publication_e1235(registry.url, "registry URL must not contain embedded credentials")})
     }
-    parsed: publication_registry_host_and_port(authority) !! return Err(PublicationDiagnosticError{diagnostic: publication_e1235(registry.url, "invalid registry transport: {err.detail}")})
+    parsed: publication_registry_host_and_port(authority) !! return Err(resolve_mod.PublicationDiagnosticError{diagnostic: shared.publication_e1235(registry.url, "invalid registry transport: {err.detail}")})
     default_port: if scheme == {
         "https" -> 443
         "http" -> 80
         "git" -> 9418
         else -> 22
     }
-    Ok(PublicationRegistryEndpoint.Network{scheme: scheme, host: parsed.host, port: parsed.port ?? default_port, explicit_port: parsed.port != None})
-}
-
-// The address is the FIRST member of the complete, validated resolver answer
-// set. It is never obtained by string re-parsing.
-PublicationRegistryTransport: enum {
-    Local,
-    Network(scheme: String, host: String, port: Int, explicit_port: Bool, address: [U8]),
-
-    remote: fn(self, url: String) -> String {
-        if self == {
-            .Local -> url.copy()
-            .Network(scheme, _, port, explicit_port, address) -> publication_registry_remote(url, scheme, port, explicit_port, publication_registry_ip(address))
-        }
-    }
-
-    command: fn(self) -[Env, Exec]> ProcessSpec {
-        ^spec: foundation_hardened_git_command()
-        if self == .Network(scheme, host, port, _, address) {
-            if scheme == "http" || scheme == "https" {
-                loop value in publication_registry_http_config(host, port, publication_registry_ip(address)) {
-                    spec = spec.arg("-c").arg(value)
-                }
-            } else if scheme == "ssh" {
-                spec = spec.env("GIT_SSH_COMMAND", "{foundation_hardened_ssh_command()} -oHostName={publication_address_text(address)}")
-            }
-        }
-        spec
-    }
+    Ok(PublicationRegistryEndpoint.Network{scheme: scheme, host: parsed.host.copy(), port: parsed.port ?? default_port, explicit_port: parsed.port != None})
 }
 
 // The shared formatter serves both the registry IP and the curl address.
@@ -141,7 +118,7 @@ publication_address_text: fn(address: [U8]) -> String {
     }
     ^groups: [String]{}
     loop index in 0..<8 {
-        groups.push(pkg_hex_bytes([U8]{address[index * 2], address[index * 2 + 1]}))
+        groups.push(path_law.pkg_hex_bytes([U8]{address[index * 2], address[index * 2 + 1]}))
     }
     groups.join(":")
 }
@@ -164,7 +141,7 @@ publication_registry_remote: fn(url: String, scheme: String, port: Int, explicit
         }
     }
     port_suffix: if explicit_port { ":{port}" } else { "" }
-    "{pair.before}://{address}{port_suffix}{pkg_bytes_text(rest, authority_end, rest.len())}"
+    "{pair.before}://{address}{port_suffix}{byte_text.pkg_bytes_text(rest, authority_end, rest.len())}"
 }
 
 publication_registry_http_config: fn(host: String, port: Int, address: String) -> [String] {
@@ -174,17 +151,6 @@ publication_registry_http_config: fn(host: String, port: Int, address: String) -
         "http.sslVerify=true",
         "http.curloptResolve={publication_registry_host(host)}:{port}:{address}",
     }
-}
-
-publication_registry_git_command: fn(transport: PublicationRegistryTransport) -[Env, Exec]> ProcessSpec EnvError! {
-    // Enumeration failure cannot leave credential-shaped ambient variables in
-    // the helper environment. Core's typed EnvError propagates before spawn.
-    names: sys.vars()!
-    ^spec: transport.command().args_extend([String]{"-c", "credential.useHttpPath=true"}).env("GIT_TERMINAL_PROMPT", "0")
-    loop name in names {
-        if name.starts_with(ENV_PREFIX_JET_REGISTRY) { spec = spec.env_remove(name) }
-    }
-    Ok(spec)
 }
 
 publication_addresses_public: fn(addresses: [[U8]]) -> Bool {
@@ -200,6 +166,51 @@ publication_addresses_public: fn(addresses: [[U8]]) -> Bool {
         } else { return false }
     }
     true
+}
+
+publication_validate_registry_transport: fn(registry: registry_identity.PublicationRegistryConfig) -[Net, Time.Wait, State]> shared.PublicationRegistryTransport resolve_mod.PublicationDiagnosticError! {
+    network: shared.PublicationRegistryNetwork{}
+    shared.publication_validate_registry_transport_via_network(registry, network)!
+}
+
+shared: module {
+// The address is the FIRST member of the complete, validated resolver answer
+// set. It is never obtained by string re-parsing.
+PublicationRegistryTransport: enum {
+    Local,
+    Network(scheme: String, host: String, port: Int, explicit_port: Bool, address: [U8]),
+
+    remote: fn(self, url: String) -> String {
+        if self == {
+            .Local -> url.copy()
+            .Network(scheme, _, port, explicit_port, address) -> publication_registry_remote(url, scheme, port, explicit_port, publication_registry_ip(address))
+        }
+    }
+
+    command: fn(self) -[Env, Exec]> ProcessSpec {
+        ^spec: hardened_git.foundation_hardened_git_command()
+        if self == .Network(scheme, host, port, _, address) {
+            if scheme == "http" || scheme == "https" {
+                loop value in publication_registry_http_config(host, port, publication_registry_ip(address)) {
+                    spec = spec.arg("-c").arg(value)
+                }
+            } else if scheme == "ssh" {
+                spec = spec.env("GIT_SSH_COMMAND", "{hardened_git.foundation_hardened_ssh_command()} -oHostName={publication_address_text(address)}")
+            }
+        }
+        spec
+    }
+}
+
+publication_registry_git_command: fn(transport: PublicationRegistryTransport) -[Env, Exec]> ProcessSpec EnvError! {
+    // Enumeration failure cannot leave credential-shaped ambient variables in
+    // the helper environment. Core's typed EnvError propagates before spawn.
+    names: sys.vars()!
+    ^spec: transport.command().args_extend([String]{"-c", "credential.useHttpPath=true"}).env("GIT_TERMINAL_PROMPT", "0")
+    loop name in names {
+        if name.starts_with(ENV_PREFIX_JET_REGISTRY) { spec = spec.env_remove(name) }
+    }
+    Ok(spec)
 }
 
 // The registry client's network seam: the DNS answers for a registry host and
@@ -223,21 +234,17 @@ PublicationRegistryNetwork: struct {
     }
 }
 
-publication_validate_registry_transport: fn(registry: PublicationRegistryConfig) -[Net, Time.Wait, State]> PublicationRegistryTransport PublicationDiagnosticError! {
-    network: PublicationRegistryNetwork{}
-    publication_validate_registry_transport_with_network(registry, network)!
-}
-
-publication_validate_registry_transport_with_network: fn<N: PublicationRegistryNet>(registry: PublicationRegistryConfig, network: N) -[Net, Time.Wait, State]> PublicationRegistryTransport PublicationDiagnosticError! {
+publication_validate_registry_transport_via_network: fn<N: PublicationRegistryNet>(registry: registry_identity.PublicationRegistryConfig, network: N) -[Net, Time.Wait, State]> PublicationRegistryTransport resolve_mod.PublicationDiagnosticError! {
     endpoint: publication_parse_registry_endpoint(registry)!
     if endpoint == {
         .Local -> Ok(PublicationRegistryTransport.Local)
         .Network(scheme, host, port, explicit_port) -> {
-            answers: network.resolve(host, port) !! return Err(PublicationDiagnosticError{diagnostic: publication_e1235(registry.url, "could not resolve registry host: {err.detail}")})
+            answers: network.resolve(host, port) !! return Err(resolve_mod.PublicationDiagnosticError{diagnostic: publication_e1235(registry.url, "could not resolve registry host: {err.detail}")})
             if !publication_addresses_public(answers) {
-                return Err(PublicationDiagnosticError{diagnostic: publication_e1235(registry.url, "registry host resolves to a non-public address")})
+                return Err(resolve_mod.PublicationDiagnosticError{diagnostic: publication_e1235(registry.url, "registry host resolves to a non-public address")})
             }
             Ok(PublicationRegistryTransport.Network{scheme: scheme, host: host, port: port, explicit_port: explicit_port, address: answers[0].copy()})
         }
     }
+}
 }

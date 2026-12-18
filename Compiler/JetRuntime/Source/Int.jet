@@ -235,6 +235,13 @@ int_compare_abs: fn(left: I64, right: I64) -> I64 {
     order
 }
 
+// The route lends start, end and value as exact-Int carriers, which compare
+// as Ints (jet_int_compare), never as bare words.
+#Export(c) jet_range_contains: fn(start: I64, end: I64, exclusive: U8, value: I64) -> Bool {
+    against_end: jet_int_compare(value, end)
+    jet_int_compare(value, start) >= I64{0} && (against_end < I64{0} || (exclusive == U8{0} && against_end == I64{0}))
+}
+
 int_add_fill: fn(node: I64, left: I64, right: I64, length: I64, negative: Bool) {
     ^carry: I64{0}
     ^at: I64{0}
@@ -471,7 +478,7 @@ INT_OPTION_NONE: I64{4611686018427387904}
         old: sync_cas(node, refs, next_refs)
         if old != refs { skip }
         if (next_refs == I64{0}) {
-            #Unsafe("the final owner has reached zero; the remaining shared hazard domain decides immediate free or retirement") {
+            #Raw("the final owner has reached zero; the remaining shared hazard domain decides immediate free or retirement") {
                 jet_rt_int_retire_zero(node)
             }
         }
@@ -1134,8 +1141,8 @@ int_scale_f64: fn(value: Float, power: I64) -> Float {
 
 // jet_inline_range_from_int through the C adapter: the borrowed exact Int
 // checked against the inline refinement Int(lo..hi), the carrier unchanged. An
-// Int past I64 is outside every such interval, so it takes the same Err text
-// rather than the seed's narrowing message.
+// Int past I64 is outside every such interval, so it takes the same
+// RangeError rather than the seed's narrowing message.
 #Export(c) jet_inline_range_from_int: fn(value: I64, lo: I64, hi: I64, output: I64, error: I64) -> I64 {
     low: host_native_int(lo)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
@@ -1164,6 +1171,6 @@ int_scale_f64: fn(value: Float, power: I64) -> Float {
     jet_rt_string_builder_push(message, high_text)
     jet_rt_string_drop(high_text)
     jet_rt_string_builder_push(message, rt_static_text(")"))
-    jet_rt_string_builder_finish_into(error, message)
+    rt_text_store(error, text_error_take(message))
     I64{0}
 }

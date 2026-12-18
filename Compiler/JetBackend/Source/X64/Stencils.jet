@@ -1,0 +1,1491 @@
+// The O0 copy-and-patch x86-64 stencil set: every O0 stencil encoded through
+// Encoder.jet, the single encoding authority, with sentinel operands, each
+// patched hole offset checked, then rendered as compile-time-unrolled byte
+// stampers with fixed hole patches. x64_stencil_source is the whole of
+// Compiler/JetIR/Source/X64StencilData.jet, which git keeps:
+// Compiler/Toolchain/X64Stencils/Main.jet writes it from the checkout, and
+// the compiler build's `runtime` step checks it with the jet-bare the build
+// just linked, on a task beside the runtime build (JetCLI Request.jet
+// jet_cli_x64_stencils_stale), so the build compiles this package only once.
+use {
+    stencil_crypto: core.crypto
+}
+use encoder
+
+// Hole encodings stamped into generated functions (plain Int constants).
+priv X64_STENCIL_HOLE_I8: 0
+
+priv X64_STENCIL_HOLE_I32: 1
+
+priv X64_STENCIL_HOLE_I64: 2
+
+priv X64_STENCIL_HOLE_ZERO32: 3
+
+priv X64_STENCIL_HOLE_CC_SET: 4
+
+priv X64_STENCIL_HOLE_CC_JCC: 5
+
+priv X64_STENCIL_HOLE_CC_CMOV: 6
+
+priv X64StencilHole: struct {
+    at: Int,
+    kind: Int,
+    param: String,
+}
+
+priv X64StencilSpec: struct {
+    name: String,
+    inline_always: Bool,
+    params: [String],
+    bytes: [U8],
+    holes: [X64StencilHole],
+}
+
+priv X64_STENCIL_SENTINEL_D8: -16
+
+priv X64_STENCIL_SENTINEL_D32: -512
+
+priv X64_STENCIL_SENTINEL_I32: 0x12345678
+
+priv X64_STENCIL_SENTINEL_I64: 0x1122334455667788
+
+priv x64_stencil_hex_digit: fn(n: Int) -> String {
+    if n == {
+        0 -> "0"
+        1 -> "1"
+        2 -> "2"
+        3 -> "3"
+        4 -> "4"
+        5 -> "5"
+        6 -> "6"
+        7 -> "7"
+        8 -> "8"
+        9 -> "9"
+        10 -> "a"
+        11 -> "b"
+        12 -> "c"
+        13 -> "d"
+        14 -> "e"
+        else -> "f"
+    }
+}
+
+priv x64_stencil_hex_byte: fn(b: U8) -> String {
+    v: Int{b}
+    "0x{x64_stencil_hex_digit((v >> 4) & 15)}{x64_stencil_hex_digit(v & 15)}"
+}
+
+priv x64_stencil_hole_width: fn(kind: Int) -> Int {
+    if kind == X64_STENCIL_HOLE_I32 || kind == X64_STENCIL_HOLE_ZERO32 { return 4 }
+    if kind == X64_STENCIL_HOLE_I64 { return 8 }
+    1
+}
+
+priv x64_stencil_add: fn(list: ^[X64StencilSpec], name: String, inline_always: Bool, params: [String], bytes: [U8], holes: [X64StencilHole]) {
+    // Sanity-check every hole fits inside bytes and does not overlap.
+    n: bytes.len()
+    ^used: [U8]{}
+    loop _ in 0..<n { used.push(U8{0}) }
+    loop h in holes {
+        w: x64_stencil_hole_width(h.kind)
+        if h.at < 0 || h.at + w > n {
+            panic("stencil {name}: hole at {h.at} width {w} out of range {n}")
+        }
+        loop k in 0..<w {
+            if used[h.at + k] != 0 { panic("stencil {name}: overlapping hole at {h.at + k}") }
+            used[h.at + k] = U8{1}
+        }
+    }
+    list.push(X64StencilSpec{name: name.copy(), inline_always: inline_always, params: params.copy(), bytes: bytes.copy(), holes: holes.copy()})
+}
+
+priv x64_stencil_add_frame: fn(s: ^[X64StencilSpec]) {
+    ^c0: encoder.x64_code()
+    encoder.x64_push(^c0, encoder.X64_RBP)
+    encoder.x64_mov_rr(^c0, encoder.X64_RBP, encoder.X64_RSP)
+    encoder.x64_sub_rsp_imm32(^c0, X64_STENCIL_SENTINEL_I32)
+    x64_stencil_add(^s, "o0_st_prologue", true, [String]{"frame"}, c0.bytes, [X64StencilHole]{X64StencilHole{at: 7, kind: X64_STENCIL_HOLE_I32, param: "frame"}})
+
+    ^c1: encoder.x64_code()
+    encoder.x64_cmp_gs_abs(^c1, encoder.X64_RSP, X64_STENCIL_SENTINEL_I32)
+    jb_at1: encoder.x64_jcc_rel32(^c1, encoder.X64Cond.B)
+    x64_stencil_add(
+        ^s,
+        "o0_st_stack_check_small",
+        false,
+        [String]{"limit"},
+        c1.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: 5, kind: X64_STENCIL_HOLE_I32, param: "limit"},
+            X64StencilHole{at: jb_at1, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+        },
+    )
+
+    ^c2: encoder.x64_code()
+    encoder.x64_lea(^c2, encoder.X64_R11, encoder.X64_RSP, X64_STENCIL_SENTINEL_D32)
+    encoder.x64_cmp_gs_abs(^c2, encoder.X64_R11, X64_STENCIL_SENTINEL_I32)
+    jb_at2: encoder.x64_jcc_rel32(^c2, encoder.X64Cond.B)
+    x64_stencil_add(
+        ^s,
+        "o0_st_stack_check_large",
+        false,
+        [String]{"neg_frame", "limit"},
+        c2.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: 4, kind: X64_STENCIL_HOLE_I32, param: "neg_frame"},
+            X64StencilHole{at: 13, kind: X64_STENCIL_HOLE_I32, param: "limit"},
+            X64StencilHole{at: jb_at2, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+        },
+    )
+
+    ^c3: encoder.x64_code()
+    encoder.x64_zero(^c3, encoder.X64_RDX)
+    encoder.x64_leave(^c3)
+    encoder.x64_ret(^c3)
+    x64_stencil_add(^s, "o0_st_epilogue", true, [String]{}, c3.bytes, [X64StencilHole]{})
+
+    ^c4: encoder.x64_code()
+    encoder.x64_zero(^c4, encoder.X64_RDX)
+    encoder.x64_sfence(^c4)
+    encoder.x64_leave(^c4)
+    encoder.x64_ret(^c4)
+    x64_stencil_add(^s, "o0_st_epilogue_sfence", true, [String]{}, c4.bytes, [X64StencilHole]{})
+
+    ^c5: encoder.x64_code()
+    encoder.x64_mov_r32_imm32(^c5, encoder.X64_RDX, 1)
+    encoder.x64_leave(^c5)
+    encoder.x64_ret(^c5)
+    x64_stencil_add(^s, "o0_st_stop_exit", true, [String]{}, c5.bytes, [X64StencilHole]{})
+
+    ^c6: encoder.x64_code()
+    encoder.x64_mov_r32_imm32(^c6, encoder.X64_RDX, 1)
+    encoder.x64_sfence(^c6)
+    encoder.x64_leave(^c6)
+    encoder.x64_ret(^c6)
+    x64_stencil_add(^s, "o0_st_stop_exit_sfence", true, [String]{}, c6.bytes, [X64StencilHole]{})
+
+    ^c7: encoder.x64_code()
+    encoder.x64_leave(^c7)
+    x64_stencil_add(^s, "o0_st_leave", true, [String]{}, c7.bytes, [X64StencilHole]{})
+
+    ^c8: encoder.x64_code()
+    encoder.x64_ret(^c8)
+    x64_stencil_add(^s, "o0_st_ret", true, [String]{}, c8.bytes, [X64StencilHole]{})
+
+    ^c9: encoder.x64_code()
+    encoder.x64_ud2(^c9)
+    x64_stencil_add(^s, "o0_st_ud2", true, [String]{}, c9.bytes, [X64StencilHole]{})
+
+    ^c10: encoder.x64_code()
+    encoder.x64_sfence(^c10)
+    x64_stencil_add(^s, "o0_st_sfence", true, [String]{}, c10.bytes, [X64StencilHole]{})
+
+    ^c11: encoder.x64_code()
+    encoder.x64_sub_rsp_imm32(^c11, X64_STENCIL_SENTINEL_I32)
+    x64_stencil_add(^s, "o0_st_sub_rsp_i32", true, [String]{"imm"}, c11.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I32, param: "imm"}})
+
+    ^c12: encoder.x64_code()
+    encoder.x64_add_rsp_imm32(^c12, X64_STENCIL_SENTINEL_I32)
+    x64_stencil_add(^s, "o0_st_add_rsp_i32", true, [String]{"imm"}, c12.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I32, param: "imm"}})
+
+    ^c13: encoder.x64_code()
+    encoder.x64_push(^c13, encoder.X64_RAX)
+    encoder.x64_push(^c13, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_push_rax2", true, [String]{}, c13.bytes, [X64StencilHole]{})
+
+    ^c14: encoder.x64_code()
+    encoder.x64_pop(^c14, encoder.X64_RAX)
+    encoder.x64_pop(^c14, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_pop_rax2", true, [String]{}, c14.bytes, [X64StencilHole]{})
+}
+
+priv x64_stencil_add_reg: fn(s: ^[X64StencilSpec]) {
+    hot_regs: [Int]{encoder.X64_RAX, encoder.X64_RCX, encoder.X64_RDX, encoder.X64_RSI, encoder.X64_RDI, encoder.X64_R8, encoder.X64_R9, encoder.X64_R10, encoder.X64_R11}
+    hot_names: [String]{"rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"}
+    loop idx in 0..<hot_regs.len() {
+        reg: hot_regs[idx]
+        rn: hot_names[idx]
+        ^c8: encoder.x64_code()
+        encoder.x64_load(^c8, reg, encoder.X64_RBP, X64_STENCIL_SENTINEL_D8)
+        x64_stencil_add(^s, "o0_st_load_{rn}_8", true, [String]{"disp"}, c8.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "disp"}})
+
+        ^c32: encoder.x64_code()
+        encoder.x64_load(^c32, reg, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32)
+        x64_stencil_add(^s, "o0_st_load_{rn}_32", true, [String]{"disp"}, c32.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I32, param: "disp"}})
+
+        ^s8: encoder.x64_code()
+        encoder.x64_store(^s8, encoder.X64_RBP, X64_STENCIL_SENTINEL_D8, reg)
+        x64_stencil_add(^s, "o0_st_store_{rn}_8", true, [String]{"disp"}, s8.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "disp"}})
+
+        ^s32: encoder.x64_code()
+        encoder.x64_store(^s32, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32, reg)
+        x64_stencil_add(^s, "o0_st_store_{rn}_32", true, [String]{"disp"}, s32.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I32, param: "disp"}})
+
+        ^l8: encoder.x64_code()
+        encoder.x64_lea(^l8, reg, encoder.X64_RBP, X64_STENCIL_SENTINEL_D8)
+        x64_stencil_add(^s, "o0_st_lea_{rn}_8", true, [String]{"disp"}, l8.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "disp"}})
+
+        ^l32: encoder.x64_code()
+        encoder.x64_lea(^l32, reg, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32)
+        x64_stencil_add(^s, "o0_st_lea_{rn}_32", true, [String]{"disp"}, l32.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I32, param: "disp"}})
+
+        ^z: encoder.x64_code()
+        encoder.x64_zero(^z, reg)
+        x64_stencil_add(^s, "o0_st_zero_{rn}", true, [String]{}, z.bytes, [X64StencilHole]{})
+
+        ^m32: encoder.x64_code()
+        encoder.x64_mov_r32_imm32(^m32, reg, X64_STENCIL_SENTINEL_I32)
+        x64_stencil_add(^s, "o0_st_mov32_{rn}_i32", true, [String]{"imm"}, m32.bytes, [X64StencilHole]{X64StencilHole{at: m32.bytes.len() - 4, kind: X64_STENCIL_HOLE_I32, param: "imm"}})
+
+        ^m64: encoder.x64_code()
+        encoder.x64_movabs_ri(^m64, reg, X64_STENCIL_SENTINEL_I64)
+        x64_stencil_add(^s, "o0_st_mov64_{rn}_i64", true, [String]{"imm"}, m64.bytes, [X64StencilHole]{X64StencilHole{at: 2, kind: X64_STENCIL_HOLE_I64, param: "imm"}})
+    }
+
+    ^r1: encoder.x64_code()
+    encoder.x64_store(^r1, encoder.X64_RSP, X64_STENCIL_SENTINEL_D8, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_store_rsp_rax_8", true, [String]{"disp"}, r1.bytes, [X64StencilHole]{X64StencilHole{at: r1.bytes.len() - 1, kind: X64_STENCIL_HOLE_I8, param: "disp"}})
+    ^r2: encoder.x64_code()
+    encoder.x64_store(^r2, encoder.X64_RSP, X64_STENCIL_SENTINEL_D32, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_store_rsp_rax_32", true, [String]{"disp"}, r2.bytes, [X64StencilHole]{X64StencilHole{at: r2.bytes.len() - 4, kind: X64_STENCIL_HOLE_I32, param: "disp"}})
+    ^r3: encoder.x64_code()
+    encoder.x64_float_store(^r3, false, encoder.X64_RSP, X64_STENCIL_SENTINEL_D8, 0)
+    x64_stencil_add(^s, "o0_st_store_rsp_xmm0_f64_8", true, [String]{"disp"}, r3.bytes, [X64StencilHole]{X64StencilHole{at: r3.bytes.len() - 1, kind: X64_STENCIL_HOLE_I8, param: "disp"}})
+    ^r4: encoder.x64_code()
+    encoder.x64_float_store(^r4, false, encoder.X64_RSP, X64_STENCIL_SENTINEL_D32, 0)
+    x64_stencil_add(^s, "o0_st_store_rsp_xmm0_f64_32", true, [String]{"disp"}, r4.bytes, [X64StencilHole]{X64StencilHole{at: r4.bytes.len() - 4, kind: X64_STENCIL_HOLE_I32, param: "disp"}})
+    ^r5: encoder.x64_code()
+    encoder.x64_float_store(^r5, true, encoder.X64_RSP, X64_STENCIL_SENTINEL_D8, 0)
+    x64_stencil_add(^s, "o0_st_store_rsp_xmm0_f32_8", true, [String]{"disp"}, r5.bytes, [X64StencilHole]{X64StencilHole{at: r5.bytes.len() - 1, kind: X64_STENCIL_HOLE_I8, param: "disp"}})
+    ^r6: encoder.x64_code()
+    encoder.x64_float_store(^r6, true, encoder.X64_RSP, X64_STENCIL_SENTINEL_D32, 0)
+    x64_stencil_add(^s, "o0_st_store_rsp_xmm0_f32_32", true, [String]{"disp"}, r6.bytes, [X64StencilHole]{X64StencilHole{at: r6.bytes.len() - 4, kind: X64_STENCIL_HOLE_I32, param: "disp"}})
+
+    loop xmm in 0..<8 {
+        ^l8d: encoder.x64_code()
+        encoder.x64_float_load(^l8d, false, xmm, encoder.X64_RBP, X64_STENCIL_SENTINEL_D8)
+        x64_stencil_add(^s, "o0_st_load_xmm{xmm}_f64_8", true, [String]{"disp"}, l8d.bytes, [X64StencilHole]{X64StencilHole{at: l8d.bytes.len() - 1, kind: X64_STENCIL_HOLE_I8, param: "disp"}})
+        ^l32d: encoder.x64_code()
+        encoder.x64_float_load(^l32d, false, xmm, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32)
+        x64_stencil_add(^s, "o0_st_load_xmm{xmm}_f64_32", true, [String]{"disp"}, l32d.bytes, [X64StencilHole]{X64StencilHole{at: l32d.bytes.len() - 4, kind: X64_STENCIL_HOLE_I32, param: "disp"}})
+        ^s8d: encoder.x64_code()
+        encoder.x64_float_store(^s8d, false, encoder.X64_RBP, X64_STENCIL_SENTINEL_D8, xmm)
+        x64_stencil_add(^s, "o0_st_store_xmm{xmm}_f64_8", true, [String]{"disp"}, s8d.bytes, [X64StencilHole]{X64StencilHole{at: s8d.bytes.len() - 1, kind: X64_STENCIL_HOLE_I8, param: "disp"}})
+        ^s32d: encoder.x64_code()
+        encoder.x64_float_store(^s32d, false, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32, xmm)
+        x64_stencil_add(^s, "o0_st_store_xmm{xmm}_f64_32", true, [String]{"disp"}, s32d.bytes, [X64StencilHole]{X64StencilHole{at: s32d.bytes.len() - 4, kind: X64_STENCIL_HOLE_I32, param: "disp"}})
+
+        ^l8s: encoder.x64_code()
+        encoder.x64_float_load(^l8s, true, xmm, encoder.X64_RBP, X64_STENCIL_SENTINEL_D8)
+        x64_stencil_add(^s, "o0_st_load_xmm{xmm}_f32_8", true, [String]{"disp"}, l8s.bytes, [X64StencilHole]{X64StencilHole{at: l8s.bytes.len() - 1, kind: X64_STENCIL_HOLE_I8, param: "disp"}})
+        ^l32s: encoder.x64_code()
+        encoder.x64_float_load(^l32s, true, xmm, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32)
+        x64_stencil_add(^s, "o0_st_load_xmm{xmm}_f32_32", true, [String]{"disp"}, l32s.bytes, [X64StencilHole]{X64StencilHole{at: l32s.bytes.len() - 4, kind: X64_STENCIL_HOLE_I32, param: "disp"}})
+        ^s8s: encoder.x64_code()
+        encoder.x64_float_store(^s8s, true, encoder.X64_RBP, X64_STENCIL_SENTINEL_D8, xmm)
+        x64_stencil_add(^s, "o0_st_store_xmm{xmm}_f32_8", true, [String]{"disp"}, s8s.bytes, [X64StencilHole]{X64StencilHole{at: s8s.bytes.len() - 1, kind: X64_STENCIL_HOLE_I8, param: "disp"}})
+        ^s32s: encoder.x64_code()
+        encoder.x64_float_store(^s32s, true, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32, xmm)
+        x64_stencil_add(^s, "o0_st_store_xmm{xmm}_f32_32", true, [String]{"disp"}, s32s.bytes, [X64StencilHole]{X64StencilHole{at: s32s.bytes.len() - 4, kind: X64_STENCIL_HOLE_I32, param: "disp"}})
+    }
+
+    mov_pairs_dst: [Int]{encoder.X64_RAX, encoder.X64_RCX, encoder.X64_RDX, encoder.X64_RDI, encoder.X64_RSI, encoder.X64_R11, encoder.X64_RAX, encoder.X64_RDI, encoder.X64_RSI}
+    mov_pairs_src: [Int]{encoder.X64_RCX, encoder.X64_RAX, encoder.X64_RAX, encoder.X64_RAX, encoder.X64_RAX, encoder.X64_RAX, encoder.X64_RDX, encoder.X64_RCX, encoder.X64_RCX}
+    mov_pairs_name: [String]{"rax_rcx", "rcx_rax", "rdx_rax", "rdi_rax", "rsi_rax", "r11_rax", "rax_rdx", "rdi_rcx", "rsi_rcx"}
+    loop idx in 0..<mov_pairs_dst.len() {
+        ^mc: encoder.x64_code()
+        encoder.x64_mov_rr(^mc, mov_pairs_dst[idx], mov_pairs_src[idx])
+        x64_stencil_add(^s, "o0_st_mov_{mov_pairs_name[idx]}", true, [String]{}, mc.bytes, [X64StencilHole]{})
+    }
+}
+
+priv x64_stencil_add_const: fn(s: ^[X64StencilSpec]) {
+    ^c1: encoder.x64_code()
+    encoder.x64_mov_mem_imm32(^c1, encoder.X64_RBP, X64_STENCIL_SENTINEL_D8, X64_STENCIL_SENTINEL_I32)
+    x64_stencil_add(
+        ^s,
+        "o0_st_const_i32_8",
+        true,
+        [String]{"dst", "imm"},
+        c1.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "dst"},
+            X64StencilHole{at: 4, kind: X64_STENCIL_HOLE_I32, param: "imm"},
+        },
+    )
+    ^c2: encoder.x64_code()
+    encoder.x64_mov_mem_imm32(^c2, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32, X64_STENCIL_SENTINEL_I32)
+    x64_stencil_add(
+        ^s,
+        "o0_st_const_i32_32",
+        true,
+        [String]{"dst", "imm"},
+        c2.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I32, param: "dst"},
+            X64StencilHole{at: 7, kind: X64_STENCIL_HOLE_I32, param: "imm"},
+        },
+    )
+    ^c3: encoder.x64_code()
+    encoder.x64_movabs_ri(^c3, encoder.X64_RAX, X64_STENCIL_SENTINEL_I64)
+    encoder.x64_store(^c3, encoder.X64_RBP, X64_STENCIL_SENTINEL_D8, encoder.X64_RAX)
+    x64_stencil_add(
+        ^s,
+        "o0_st_const_i64_8",
+        true,
+        [String]{"dst", "imm"},
+        c3.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: 2, kind: X64_STENCIL_HOLE_I64, param: "imm"},
+            X64StencilHole{at: 13, kind: X64_STENCIL_HOLE_I8, param: "dst"},
+        },
+    )
+    ^c4: encoder.x64_code()
+    encoder.x64_movabs_ri(^c4, encoder.X64_RAX, X64_STENCIL_SENTINEL_I64)
+    encoder.x64_store(^c4, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32, encoder.X64_RAX)
+    x64_stencil_add(
+        ^s,
+        "o0_st_const_i64_32",
+        true,
+        [String]{"dst", "imm"},
+        c4.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: 2, kind: X64_STENCIL_HOLE_I64, param: "imm"},
+            X64StencilHole{at: 13, kind: X64_STENCIL_HOLE_I32, param: "dst"},
+        },
+    )
+    ^cp8: encoder.x64_code()
+    encoder.x64_load(^cp8, encoder.X64_RAX, encoder.X64_RBP, X64_STENCIL_SENTINEL_D8)
+    encoder.x64_store(^cp8, encoder.X64_RBP, X64_STENCIL_SENTINEL_D8, encoder.X64_RAX)
+    x64_stencil_add(
+        ^s,
+        "o0_st_copy_8",
+        true,
+        [String]{"src", "dst"},
+        cp8.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "src"},
+            X64StencilHole{at: 7, kind: X64_STENCIL_HOLE_I8, param: "dst"},
+        },
+    )
+    ^cp32: encoder.x64_code()
+    encoder.x64_load(^cp32, encoder.X64_RAX, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32)
+    encoder.x64_store(^cp32, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32, encoder.X64_RAX)
+    x64_stencil_add(
+        ^s,
+        "o0_st_copy_32",
+        true,
+        [String]{"src", "dst"},
+        cp32.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I32, param: "src"},
+            X64StencilHole{at: 10, kind: X64_STENCIL_HOLE_I32, param: "dst"},
+        },
+    )
+
+    ^r1: encoder.x64_code()
+    h1: encoder.x64_lea_rip(^r1, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_lea_rip_rax", true, [String]{}, r1.bytes, [X64StencilHole]{X64StencilHole{at: h1, kind: X64_STENCIL_HOLE_ZERO32, param: ""}})
+    ^r2: encoder.x64_code()
+    h2: encoder.x64_lea_rip(^r2, encoder.X64_RDI)
+    x64_stencil_add(^s, "o0_st_lea_rip_rdi", true, [String]{}, r2.bytes, [X64StencilHole]{X64StencilHole{at: h2, kind: X64_STENCIL_HOLE_ZERO32, param: ""}})
+    ^r3: encoder.x64_code()
+    h3: encoder.x64_lea_rip(^r3, encoder.X64_RDX)
+    x64_stencil_add(^s, "o0_st_lea_rip_rdx", true, [String]{}, r3.bytes, [X64StencilHole]{X64StencilHole{at: h3, kind: X64_STENCIL_HOLE_ZERO32, param: ""}})
+    ^r4: encoder.x64_code()
+    h4: encoder.x64_lea_rip(^r4, encoder.X64_R11)
+    x64_stencil_add(^s, "o0_st_lea_rip_r11", true, [String]{}, r4.bytes, [X64StencilHole]{X64StencilHole{at: h4, kind: X64_STENCIL_HOLE_ZERO32, param: ""}})
+    ^r5: encoder.x64_code()
+    h5: encoder.x64_load_rip(^r5, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_load_rip_rax", true, [String]{}, r5.bytes, [X64StencilHole]{X64StencilHole{at: h5, kind: X64_STENCIL_HOLE_ZERO32, param: ""}})
+    ^r6: encoder.x64_code()
+    h6: encoder.x64_load_rip(^r6, encoder.X64_RCX)
+    x64_stencil_add(^s, "o0_st_load_rip_rcx", true, [String]{}, r6.bytes, [X64StencilHole]{X64StencilHole{at: h6, kind: X64_STENCIL_HOLE_ZERO32, param: ""}})
+    ^r7: encoder.x64_code()
+    h7: encoder.x64_lea_rip(^r7, encoder.X64_RAX)
+    encoder.x64_store(^r7, encoder.X64_RBP, X64_STENCIL_SENTINEL_D8, encoder.X64_RAX)
+    x64_stencil_add(
+        ^s,
+        "o0_st_lea_rip_slot_8",
+        true,
+        [String]{"dst"},
+        r7.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: h7, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+            X64StencilHole{at: 10, kind: X64_STENCIL_HOLE_I8, param: "dst"},
+        },
+    )
+    ^r8: encoder.x64_code()
+    h8: encoder.x64_lea_rip(^r8, encoder.X64_RAX)
+    encoder.x64_load(^r8, encoder.X64_RAX, encoder.X64_RAX, 0)
+    encoder.x64_store(^r8, encoder.X64_RBP, X64_STENCIL_SENTINEL_D8, encoder.X64_RAX)
+    x64_stencil_add(
+        ^s,
+        "o0_st_static_int_8",
+        true,
+        [String]{"dst"},
+        r8.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: h8, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+            X64StencilHole{at: 13, kind: X64_STENCIL_HOLE_I8, param: "dst"},
+        },
+    )
+}
+
+priv x64_stencil_add_alu: fn(s: ^[X64StencilSpec]) {
+    alu_ops: [encoder.X64Alu]{encoder.X64Alu.Add, encoder.X64Alu.Sub, encoder.X64Alu.Cmp, encoder.X64Alu.And, encoder.X64Alu.Or, encoder.X64Alu.Xor}
+    alu_names: [String]{"add", "sub", "cmp", "and", "or", "xor"}
+    loop idx in 0..<alu_ops.len() {
+        aop: alu_ops[idx]
+        an: alu_names[idx]
+        ^m8: encoder.x64_code()
+        encoder.x64_alu_rm(^m8, aop, encoder.X64_RAX, encoder.X64_RBP, X64_STENCIL_SENTINEL_D8)
+        x64_stencil_add(^s, "o0_st_{an}_rax_m8", true, [String]{"disp"}, m8.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "disp"}})
+        ^m32: encoder.x64_code()
+        encoder.x64_alu_rm(^m32, aop, encoder.X64_RAX, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32)
+        x64_stencil_add(^s, "o0_st_{an}_rax_m32", true, [String]{"disp"}, m32.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I32, param: "disp"}})
+        ^rr: encoder.x64_code()
+        encoder.x64_alu_rr(^rr, aop, encoder.X64_RAX, encoder.X64_RCX)
+        x64_stencil_add(^s, "o0_st_{an}_rax_rcx", true, [String]{}, rr.bytes, [X64StencilHole]{})
+        ^ri8: encoder.x64_code()
+        encoder.x64_alu_ri(^ri8, aop, encoder.X64_RAX, 1)
+        x64_stencil_add(^s, "o0_st_{an}_rax_i8", true, [String]{"imm"}, ri8.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "imm"}})
+        ^ri32: encoder.x64_code()
+        encoder.x64_alu_ri(^ri32, aop, encoder.X64_RAX, X64_STENCIL_SENTINEL_I32)
+        x64_stencil_add(^s, "o0_st_{an}_rax_i32", true, [String]{"imm"}, ri32.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I32, param: "imm"}})
+    }
+
+    ^c1: encoder.x64_code()
+    encoder.x64_imul_rr(^c1, encoder.X64_RAX, encoder.X64_RCX)
+    x64_stencil_add(^s, "o0_st_imul_rax_rcx", true, [String]{}, c1.bytes, [X64StencilHole]{})
+    ^c2: encoder.x64_code()
+    encoder.x64_imul_rri(^c2, encoder.X64_RAX, encoder.X64_RAX, X64_STENCIL_SENTINEL_I32)
+    x64_stencil_add(^s, "o0_st_imul_rax_i32", true, [String]{"imm"}, c2.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I32, param: "imm"}})
+    ^c3: encoder.x64_code()
+    encoder.x64_cqo(^c3)
+    encoder.x64_idiv(^c3, encoder.X64_RCX)
+    x64_stencil_add(^s, "o0_st_cqo_idiv_rcx", true, [String]{}, c3.bytes, [X64StencilHole]{})
+    ^c4: encoder.x64_code()
+    encoder.x64_zero(^c4, encoder.X64_RDX)
+    encoder.x64_div(^c4, encoder.X64_RCX)
+    x64_stencil_add(^s, "o0_st_div_rcx", true, [String]{}, c4.bytes, [X64StencilHole]{})
+    ^c5: encoder.x64_code()
+    encoder.x64_mul(^c5, encoder.X64_RCX)
+    x64_stencil_add(^s, "o0_st_mul_rcx", true, [String]{}, c5.bytes, [X64StencilHole]{})
+    ^c6: encoder.x64_code()
+    encoder.x64_imul_wide(^c6, encoder.X64_RCX)
+    x64_stencil_add(^s, "o0_st_imul_wide_rcx", true, [String]{}, c6.bytes, [X64StencilHole]{})
+    ^c7: encoder.x64_code()
+    encoder.x64_neg(^c7, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_neg_rax", true, [String]{}, c7.bytes, [X64StencilHole]{})
+    ^c8: encoder.x64_code()
+    encoder.x64_shift_cl(^c8, encoder.X64Shift.Shl, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_shl_rax_cl", true, [String]{}, c8.bytes, [X64StencilHole]{})
+    ^c9: encoder.x64_code()
+    encoder.x64_shift_cl(^c9, encoder.X64Shift.Shr, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_shr_rax_cl", true, [String]{}, c9.bytes, [X64StencilHole]{})
+    ^c10: encoder.x64_code()
+    encoder.x64_shift_cl(^c10, encoder.X64Shift.Sar, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_sar_rax_cl", true, [String]{}, c10.bytes, [X64StencilHole]{})
+    ^c11: encoder.x64_code()
+    encoder.x64_shift_ri(^c11, encoder.X64Shift.Shl, encoder.X64_RAX, 1)
+    x64_stencil_add(^s, "o0_st_shl_rax_i8", true, [String]{"imm"}, c11.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "imm"}})
+    ^c12: encoder.x64_code()
+    encoder.x64_shift_ri(^c12, encoder.X64Shift.Shr, encoder.X64_RAX, 1)
+    x64_stencil_add(^s, "o0_st_shr_rax_i8", true, [String]{"imm"}, c12.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "imm"}})
+    ^c13: encoder.x64_code()
+    encoder.x64_shift_ri(^c13, encoder.X64Shift.Sar, encoder.X64_RAX, 1)
+    x64_stencil_add(^s, "o0_st_sar_rax_i8", true, [String]{"imm"}, c13.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "imm"}})
+    ^c14: encoder.x64_code()
+    encoder.x64_test_rr(^c14, encoder.X64_RAX, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_test_rax_rax", true, [String]{}, c14.bytes, [X64StencilHole]{})
+    ^c15: encoder.x64_code()
+    encoder.x64_test_rr(^c15, encoder.X64_RCX, encoder.X64_RCX)
+    x64_stencil_add(^s, "o0_st_test_rcx_rcx", true, [String]{}, c15.bytes, [X64StencilHole]{})
+    ^c16: encoder.x64_code()
+    encoder.x64_test_r32(^c16, encoder.X64_RDX, encoder.X64_RDX)
+    j_at: encoder.x64_jcc_rel32(^c16, encoder.X64Cond.NE)
+    x64_stencil_add(^s, "o0_st_stop_jne_edx", true, [String]{}, c16.bytes, [X64StencilHole]{X64StencilHole{at: j_at, kind: X64_STENCIL_HOLE_ZERO32, param: ""}})
+    ^c17: encoder.x64_code()
+    encoder.x64_setcc_compact(^c17, encoder.X64Cond.E, encoder.X64_RAX)
+    encoder.x64_movzx_r32_r8(^c17, encoder.X64_RAX, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_setcc_rax", true, [String]{"cc"}, c17.bytes, [X64StencilHole]{X64StencilHole{at: 1, kind: X64_STENCIL_HOLE_CC_SET, param: "cc"}})
+    ^c18: encoder.x64_code()
+    encoder.x64_setcc_compact(^c18, encoder.X64Cond.E, encoder.X64_RAX)
+    encoder.x64_setcc_compact(^c18, encoder.X64Cond.NP, encoder.X64_RCX)
+    encoder.x64_alu8_rr(^c18, encoder.X64Alu.And, encoder.X64_RAX, encoder.X64_RCX)
+    encoder.x64_movzx_r32_r8(^c18, encoder.X64_RAX, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_float_eq_flags", true, [String]{}, c18.bytes, [X64StencilHole]{})
+    ^c19: encoder.x64_code()
+    encoder.x64_setcc_compact(^c19, encoder.X64Cond.NE, encoder.X64_RAX)
+    encoder.x64_setcc_compact(^c19, encoder.X64Cond.P, encoder.X64_RCX)
+    encoder.x64_alu8_rr(^c19, encoder.X64Alu.Or, encoder.X64_RAX, encoder.X64_RCX)
+    encoder.x64_movzx_r32_r8(^c19, encoder.X64_RAX, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_float_ne_flags", true, [String]{}, c19.bytes, [X64StencilHole]{})
+    ^c20: encoder.x64_code()
+    encoder.x64_cmov_rr(^c20, encoder.X64Cond.E, encoder.X64_RAX, encoder.X64_RCX)
+    x64_stencil_add(^s, "o0_st_cmov_rax_rcx", true, [String]{"cc"}, c20.bytes, [X64StencilHole]{X64StencilHole{at: 2, kind: X64_STENCIL_HOLE_CC_CMOV, param: "cc"}})
+    ^c21: encoder.x64_code()
+    encoder.x64_mov_rr(^c21, encoder.X64_RDX, encoder.X64_RAX)
+    encoder.x64_alu_rr(^c21, encoder.X64Alu.Add, encoder.X64_RDX, encoder.X64_RDX)
+    jo_at: encoder.x64_jcc_rel32(^c21, encoder.X64Cond.O)
+    x64_stencil_add(^s, "o0_st_test_inline_rax", true, [String]{}, c21.bytes, [X64StencilHole]{X64StencilHole{at: jo_at, kind: X64_STENCIL_HOLE_ZERO32, param: ""}})
+    ^c22: encoder.x64_code()
+    encoder.x64_mov_rr(^c22, encoder.X64_RDX, encoder.X64_RCX)
+    encoder.x64_alu_rr(^c22, encoder.X64Alu.Add, encoder.X64_RDX, encoder.X64_RDX)
+    jo_at2: encoder.x64_jcc_rel32(^c22, encoder.X64Cond.O)
+    x64_stencil_add(^s, "o0_st_test_inline_rcx", true, [String]{}, c22.bytes, [X64StencilHole]{X64StencilHole{at: jo_at2, kind: X64_STENCIL_HOLE_ZERO32, param: ""}})
+}
+
+priv x64_stencil_add_float: fn(s: ^[X64StencilSpec]) {
+    fops: [encoder.X64FloatOp]{encoder.X64FloatOp.Add, encoder.X64FloatOp.Sub, encoder.X64FloatOp.Mul, encoder.X64FloatOp.Div}
+    fnames: [String]{"add", "sub", "mul", "div"}
+    loop idx in 0..<fops.len() {
+        ^cd: encoder.x64_code()
+        encoder.x64_float_op(^cd, fops[idx], false, 0, 1)
+        x64_stencil_add(^s, "o0_st_f64_{fnames[idx]}", true, [String]{}, cd.bytes, [X64StencilHole]{})
+        ^cs: encoder.x64_code()
+        encoder.x64_float_op(^cs, fops[idx], true, 0, 1)
+        x64_stencil_add(^s, "o0_st_f32_{fnames[idx]}", true, [String]{}, cs.bytes, [X64StencilHole]{})
+        ^md8: encoder.x64_code()
+        encoder.x64_float_op_mem(^md8, fops[idx], false, 0, encoder.X64_RBP, X64_STENCIL_SENTINEL_D8)
+        x64_stencil_add(^s, "o0_st_f64_{fnames[idx]}_m8", true, [String]{"disp"}, md8.bytes, [X64StencilHole]{X64StencilHole{at: md8.bytes.len() - 1, kind: X64_STENCIL_HOLE_I8, param: "disp"}})
+        ^md32: encoder.x64_code()
+        encoder.x64_float_op_mem(^md32, fops[idx], false, 0, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32)
+        x64_stencil_add(^s, "o0_st_f64_{fnames[idx]}_m32", true, [String]{"disp"}, md32.bytes, [X64StencilHole]{X64StencilHole{at: md32.bytes.len() - 4, kind: X64_STENCIL_HOLE_I32, param: "disp"}})
+        ^ms8: encoder.x64_code()
+        encoder.x64_float_op_mem(^ms8, fops[idx], true, 0, encoder.X64_RBP, X64_STENCIL_SENTINEL_D8)
+        x64_stencil_add(^s, "o0_st_f32_{fnames[idx]}_m8", true, [String]{"disp"}, ms8.bytes, [X64StencilHole]{X64StencilHole{at: ms8.bytes.len() - 1, kind: X64_STENCIL_HOLE_I8, param: "disp"}})
+        ^ms32: encoder.x64_code()
+        encoder.x64_float_op_mem(^ms32, fops[idx], true, 0, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32)
+        x64_stencil_add(^s, "o0_st_f32_{fnames[idx]}_m32", true, [String]{"disp"}, ms32.bytes, [X64StencilHole]{X64StencilHole{at: ms32.bytes.len() - 4, kind: X64_STENCIL_HOLE_I32, param: "disp"}})
+    }
+    ^sqd: encoder.x64_code()
+    encoder.x64_float_op(^sqd, encoder.X64FloatOp.Sqrt, false, 0, 0)
+    x64_stencil_add(^s, "o0_st_f64_sqrt", true, [String]{}, sqd.bytes, [X64StencilHole]{})
+    ^sqs: encoder.x64_code()
+    encoder.x64_float_op(^sqs, encoder.X64FloatOp.Sqrt, true, 0, 0)
+    x64_stencil_add(^s, "o0_st_f32_sqrt", true, [String]{}, sqs.bytes, [X64StencilHole]{})
+    ^c1: encoder.x64_code()
+    encoder.x64_ucomisd(^c1, 0, 1)
+    x64_stencil_add(^s, "o0_st_ucomisd_01", true, [String]{}, c1.bytes, [X64StencilHole]{})
+    ^c1b: encoder.x64_code()
+    encoder.x64_ucomisd(^c1b, 1, 0)
+    x64_stencil_add(^s, "o0_st_ucomisd_10", true, [String]{}, c1b.bytes, [X64StencilHole]{})
+    ^c2: encoder.x64_code()
+    encoder.x64_ucomiss(^c2, 0, 1)
+    x64_stencil_add(^s, "o0_st_ucomiss_01", true, [String]{}, c2.bytes, [X64StencilHole]{})
+    ^c2b: encoder.x64_code()
+    encoder.x64_ucomiss(^c2b, 1, 0)
+    x64_stencil_add(^s, "o0_st_ucomiss_10", true, [String]{}, c2b.bytes, [X64StencilHole]{})
+    ^c3: encoder.x64_code()
+    encoder.x64_cvtsi2sd(^c3, 0, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_cvtsi2sd", true, [String]{}, c3.bytes, [X64StencilHole]{})
+    ^c4: encoder.x64_code()
+    encoder.x64_cvtsi2ss(^c4, 0, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_cvtsi2ss", true, [String]{}, c4.bytes, [X64StencilHole]{})
+    ^c5: encoder.x64_code()
+    encoder.x64_cvttsd2si(^c5, encoder.X64_RAX, 0)
+    x64_stencil_add(^s, "o0_st_cvttsd2si", true, [String]{}, c5.bytes, [X64StencilHole]{})
+    ^c6: encoder.x64_code()
+    encoder.x64_cvttss2si(^c6, encoder.X64_RAX, 0)
+    x64_stencil_add(^s, "o0_st_cvttss2si", true, [String]{}, c6.bytes, [X64StencilHole]{})
+    ^c7: encoder.x64_code()
+    encoder.x64_cvtss2sd(^c7, 0, 0)
+    x64_stencil_add(^s, "o0_st_cvtss2sd", true, [String]{}, c7.bytes, [X64StencilHole]{})
+    ^c8: encoder.x64_code()
+    encoder.x64_cvtsd2ss(^c8, 0, 0)
+    x64_stencil_add(^s, "o0_st_cvtsd2ss", true, [String]{}, c8.bytes, [X64StencilHole]{})
+    ^c9: encoder.x64_code()
+    encoder.x64_movq_to_xmm(^c9, false, 0, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_movq_xmm0_rax", true, [String]{}, c9.bytes, [X64StencilHole]{})
+    ^c10: encoder.x64_code()
+    encoder.x64_movq_from_xmm(^c10, false, encoder.X64_RAX, 0)
+    x64_stencil_add(^s, "o0_st_movq_rax_xmm0", true, [String]{}, c10.bytes, [X64StencilHole]{})
+    ^c11: encoder.x64_code()
+    encoder.x64_movq_to_xmm(^c11, true, 0, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_movd_xmm0_eax", true, [String]{}, c11.bytes, [X64StencilHole]{})
+    ^c12: encoder.x64_code()
+    encoder.x64_movq_from_xmm(^c12, true, encoder.X64_RAX, 0)
+    x64_stencil_add(^s, "o0_st_movd_eax_xmm0", true, [String]{}, c12.bytes, [X64StencilHole]{})
+    ^c13: encoder.x64_code()
+    encoder.x64_vfmadd213sd(^c13, 0, 1, 2)
+    x64_stencil_add(^s, "o0_st_vfmadd213sd", true, [String]{}, c13.bytes, [X64StencilHole]{})
+}
+
+priv x64_stencil_add_mem: fn(s: ^[X64StencilSpec]) {
+    widths: [Int]{1, 1, 2, 2, 4, 4, 8}
+    signeds: [Bool]{false, true, false, true, false, true, false}
+    wnames: [String]{"u8", "i8", "u16", "i16", "u32", "i32", "i64"}
+    loop idx in 0..<widths.len() {
+        w: widths[idx]
+        sg: signeds[idx]
+        wn: wnames[idx]
+        ^l0: encoder.x64_code()
+        encoder.x64_load_sized(^l0, encoder.X64_RAX, encoder.X64_RAX, 0, w, sg)
+        x64_stencil_add(^s, "o0_st_load_field_{wn}_0", true, [String]{}, l0.bytes, [X64StencilHole]{})
+        ^l8: encoder.x64_code()
+        encoder.x64_load_sized(^l8, encoder.X64_RAX, encoder.X64_RAX, X64_STENCIL_SENTINEL_D8, w, sg)
+        x64_stencil_add(^s, "o0_st_load_field_{wn}_8", true, [String]{"off"}, l8.bytes, [X64StencilHole]{X64StencilHole{at: l8.bytes.len() - 1, kind: X64_STENCIL_HOLE_I8, param: "off"}})
+        ^l32: encoder.x64_code()
+        encoder.x64_load_sized(^l32, encoder.X64_RAX, encoder.X64_RAX, X64_STENCIL_SENTINEL_D32, w, sg)
+        x64_stencil_add(^s, "o0_st_load_field_{wn}_32", true, [String]{"off"}, l32.bytes, [X64StencilHole]{X64StencilHole{at: l32.bytes.len() - 4, kind: X64_STENCIL_HOLE_I32, param: "off"}})
+    }
+    swidths: [Int]{1, 2, 4, 8}
+    swnames: [String]{"1", "2", "4", "8"}
+    loop idx in 0..<swidths.len() {
+        w: swidths[idx]
+        wn: swnames[idx]
+        ^st0: encoder.x64_code()
+        encoder.x64_store_sized(^st0, encoder.X64_RAX, 0, encoder.X64_RCX, w)
+        x64_stencil_add(^s, "o0_st_store_field_{wn}_0", true, [String]{}, st0.bytes, [X64StencilHole]{})
+        ^st8: encoder.x64_code()
+        encoder.x64_store_sized(^st8, encoder.X64_RAX, X64_STENCIL_SENTINEL_D8, encoder.X64_RCX, w)
+        x64_stencil_add(^s, "o0_st_store_field_{wn}_8", true, [String]{"off"}, st8.bytes, [X64StencilHole]{X64StencilHole{at: st8.bytes.len() - 1, kind: X64_STENCIL_HOLE_I8, param: "off"}})
+        ^st32: encoder.x64_code()
+        encoder.x64_store_sized(^st32, encoder.X64_RAX, X64_STENCIL_SENTINEL_D32, encoder.X64_RCX, w)
+        x64_stencil_add(^s, "o0_st_store_field_{wn}_32", true, [String]{"off"}, st32.bytes, [X64StencilHole]{X64StencilHole{at: st32.bytes.len() - 4, kind: X64_STENCIL_HOLE_I32, param: "off"}})
+    }
+    ^f0: encoder.x64_code()
+    encoder.x64_float_load(^f0, false, 0, encoder.X64_RAX, 0)
+    x64_stencil_add(^s, "o0_st_load_field_f64_0", true, [String]{}, f0.bytes, [X64StencilHole]{})
+    ^f8: encoder.x64_code()
+    encoder.x64_float_load(^f8, false, 0, encoder.X64_RAX, X64_STENCIL_SENTINEL_D8)
+    x64_stencil_add(^s, "o0_st_load_field_f64_8", true, [String]{"off"}, f8.bytes, [X64StencilHole]{X64StencilHole{at: f8.bytes.len() - 1, kind: X64_STENCIL_HOLE_I8, param: "off"}})
+    ^f32: encoder.x64_code()
+    encoder.x64_float_load(^f32, false, 0, encoder.X64_RAX, X64_STENCIL_SENTINEL_D32)
+    x64_stencil_add(^s, "o0_st_load_field_f64_32", true, [String]{"off"}, f32.bytes, [X64StencilHole]{X64StencilHole{at: f32.bytes.len() - 4, kind: X64_STENCIL_HOLE_I32, param: "off"}})
+
+    ^sf0: encoder.x64_code()
+    encoder.x64_float_store(^sf0, false, encoder.X64_RAX, 0, 0)
+    x64_stencil_add(^s, "o0_st_store_field_f64_0", true, [String]{}, sf0.bytes, [X64StencilHole]{})
+    ^sf8: encoder.x64_code()
+    encoder.x64_float_store(^sf8, false, encoder.X64_RAX, X64_STENCIL_SENTINEL_D8, 0)
+    x64_stencil_add(^s, "o0_st_store_field_f64_8", true, [String]{"off"}, sf8.bytes, [X64StencilHole]{X64StencilHole{at: sf8.bytes.len() - 1, kind: X64_STENCIL_HOLE_I8, param: "off"}})
+    ^sf32: encoder.x64_code()
+    encoder.x64_float_store(^sf32, false, encoder.X64_RAX, X64_STENCIL_SENTINEL_D32, 0)
+    x64_stencil_add(^s, "o0_st_store_field_f64_32", true, [String]{"off"}, sf32.bytes, [X64StencilHole]{X64StencilHole{at: sf32.bytes.len() - 4, kind: X64_STENCIL_HOLE_I32, param: "off"}})
+
+    ^g0: encoder.x64_code()
+    encoder.x64_float_load(^g0, true, 0, encoder.X64_RAX, 0)
+    x64_stencil_add(^s, "o0_st_load_field_f32_0", true, [String]{}, g0.bytes, [X64StencilHole]{})
+    ^g8: encoder.x64_code()
+    encoder.x64_float_load(^g8, true, 0, encoder.X64_RAX, X64_STENCIL_SENTINEL_D8)
+    x64_stencil_add(^s, "o0_st_load_field_f32_8", true, [String]{"off"}, g8.bytes, [X64StencilHole]{X64StencilHole{at: g8.bytes.len() - 1, kind: X64_STENCIL_HOLE_I8, param: "off"}})
+    ^g32: encoder.x64_code()
+    encoder.x64_float_load(^g32, true, 0, encoder.X64_RAX, X64_STENCIL_SENTINEL_D32)
+    x64_stencil_add(^s, "o0_st_load_field_f32_32", true, [String]{"off"}, g32.bytes, [X64StencilHole]{X64StencilHole{at: g32.bytes.len() - 4, kind: X64_STENCIL_HOLE_I32, param: "off"}})
+
+    ^sg0: encoder.x64_code()
+    encoder.x64_float_store(^sg0, true, encoder.X64_RAX, 0, 0)
+    x64_stencil_add(^s, "o0_st_store_field_f32_0", true, [String]{}, sg0.bytes, [X64StencilHole]{})
+    ^sg8: encoder.x64_code()
+    encoder.x64_float_store(^sg8, true, encoder.X64_RAX, X64_STENCIL_SENTINEL_D8, 0)
+    x64_stencil_add(^s, "o0_st_store_field_f32_8", true, [String]{"off"}, sg8.bytes, [X64StencilHole]{X64StencilHole{at: sg8.bytes.len() - 1, kind: X64_STENCIL_HOLE_I8, param: "off"}})
+    ^sg32: encoder.x64_code()
+    encoder.x64_float_store(^sg32, true, encoder.X64_RAX, X64_STENCIL_SENTINEL_D32, 0)
+    x64_stencil_add(^s, "o0_st_store_field_f32_32", true, [String]{"off"}, sg32.bytes, [X64StencilHole]{X64StencilHole{at: sg32.bytes.len() - 4, kind: X64_STENCIL_HOLE_I32, param: "off"}})
+
+    ^rm: encoder.x64_code()
+    encoder.x64_rep_movsb(^rm)
+    x64_stencil_add(^s, "o0_st_rep_movsb", true, [String]{}, rm.bytes, [X64StencilHole]{})
+
+    ^ax: encoder.x64_code()
+    encoder.x64_xchg_mem(^ax, encoder.X64_RDI, 0, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_xchg_rdi_rax", true, [String]{}, ax.bytes, [X64StencilHole]{})
+    ^alx: encoder.x64_code()
+    encoder.x64_lock_xadd(^alx, encoder.X64_RDI, 0, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_lock_xadd_rdi_rax", true, [String]{}, alx.bytes, [X64StencilHole]{})
+    ^alc: encoder.x64_code()
+    encoder.x64_lock_cmpxchg(^alc, encoder.X64_RDI, 0, encoder.X64_RCX)
+    x64_stencil_add(^s, "o0_st_lock_cmpxchg_rdi_rcx", true, [String]{}, alc.bytes, [X64StencilHole]{})
+}
+
+priv x64_stencil_add_cf: fn(s: ^[X64StencilSpec]) {
+    ^c1: encoder.x64_code()
+    h1: encoder.x64_jmp_rel32(^c1)
+    x64_stencil_add(^s, "o0_st_jmp_rel32", true, [String]{}, c1.bytes, [X64StencilHole]{X64StencilHole{at: h1, kind: X64_STENCIL_HOLE_ZERO32, param: ""}})
+    ^c2: encoder.x64_code()
+    h2: encoder.x64_jcc_rel32(^c2, encoder.X64Cond.E)
+    x64_stencil_add(
+        ^s,
+        "o0_st_jcc_rel32",
+        true,
+        [String]{"cc"},
+        c2.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: 1, kind: X64_STENCIL_HOLE_CC_JCC, param: "cc"},
+            X64StencilHole{at: h2, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+        },
+    )
+    ^c3: encoder.x64_code()
+    h3: encoder.x64_call_rel32(^c3)
+    x64_stencil_add(^s, "o0_st_call_rel32", true, [String]{}, c3.bytes, [X64StencilHole]{X64StencilHole{at: h3, kind: X64_STENCIL_HOLE_ZERO32, param: ""}})
+    ^c4: encoder.x64_code()
+    encoder.x64_call_reg(^c4, encoder.X64_R11)
+    x64_stencil_add(^s, "o0_st_call_r11", true, [String]{}, c4.bytes, [X64StencilHole]{})
+    ^c5: encoder.x64_code()
+    encoder.x64_alu_mi(^c5, encoder.X64Alu.Cmp, encoder.X64_RBP, X64_STENCIL_SENTINEL_D8, 0)
+    h5: encoder.x64_jcc_rel32(^c5, encoder.X64Cond.E)
+    x64_stencil_add(
+        ^s,
+        "o0_st_if_truth_8",
+        true,
+        [String]{"disp"},
+        c5.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "disp"},
+            X64StencilHole{at: h5, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+        },
+    )
+    ^c6: encoder.x64_code()
+    encoder.x64_alu_mi(^c6, encoder.X64Alu.Cmp, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32, 0)
+    h6: encoder.x64_jcc_rel32(^c6, encoder.X64Cond.E)
+    x64_stencil_add(
+        ^s,
+        "o0_st_if_truth_32",
+        true,
+        [String]{"disp"},
+        c6.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I32, param: "disp"},
+            X64StencilHole{at: h6, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+        },
+    )
+    ^c7: encoder.x64_code()
+    encoder.x64_alu_mi(^c7, encoder.X64Alu.Cmp, encoder.X64_RBP, X64_STENCIL_SENTINEL_D8, 0)
+    h7: encoder.x64_jcc_rel32(^c7, encoder.X64Cond.NE)
+    x64_stencil_add(
+        ^s,
+        "o0_st_brif_truth_8",
+        true,
+        [String]{"disp"},
+        c7.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "disp"},
+            X64StencilHole{at: h7, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+        },
+    )
+    ^c8: encoder.x64_code()
+    encoder.x64_alu_mi(^c8, encoder.X64Alu.Cmp, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32, 0)
+    h8: encoder.x64_jcc_rel32(^c8, encoder.X64Cond.NE)
+    x64_stencil_add(
+        ^s,
+        "o0_st_brif_truth_32",
+        true,
+        [String]{"disp"},
+        c8.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I32, param: "disp"},
+            X64StencilHole{at: h8, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+        },
+    )
+    ^c9: encoder.x64_code()
+    encoder.x64_test_eax_imm32(^c9, 0)
+    x64_stencil_add(^s, "o0_st_zone_site", true, [String]{}, c9.bytes, [X64StencilHole]{X64StencilHole{at: 1, kind: X64_STENCIL_HOLE_ZERO32, param: ""}})
+    ^c10: encoder.x64_code()
+    h10a: encoder.x64_load_rip(^c10, encoder.X64_RAX)
+    encoder.x64_test_rr(^c10, encoder.X64_RAX, encoder.X64_RAX)
+    h10b: encoder.x64_jcc_rel32(^c10, encoder.X64Cond.NE)
+    x64_stencil_add(
+        ^s,
+        "o0_st_armed_poll",
+        true,
+        [String]{},
+        c10.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: h10a, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+            X64StencilHole{at: h10b, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+        },
+    )
+    ^c15: encoder.x64_code()
+    h15a: encoder.x64_dec_rip(^c15)
+    h15b: encoder.x64_jcc_rel32(^c15, encoder.X64Cond.S)
+    x64_stencil_add(
+        ^s,
+        "o0_st_step_spend",
+        true,
+        [String]{},
+        c15.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: h15a, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+            X64StencilHole{at: h15b, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+        },
+    )
+    ^c11: encoder.x64_code()
+    encoder.x64_mov_gs_abs(^c11, encoder.X64_RAX, 0)
+    x64_stencil_add(^s, "o0_st_stop_quiet_gs", true, [String]{}, c11.bytes, [X64StencilHole]{})
+    ^c12: encoder.x64_code()
+    encoder.x64_cmp_gs_imm8(^c12, 448, 0)
+    x64_stencil_add(^s, "o0_st_stop_quiet_turn", true, [String]{}, c12.bytes, [X64StencilHole]{})
+    ^c13: encoder.x64_code()
+    encoder.x64_test_mi(^c13, encoder.X64_RAX, 24, X64_STENCIL_SENTINEL_I32)
+    x64_stencil_add(^s, "o0_st_test_rax24_i32", true, [String]{"bits"}, c13.bytes, [X64StencilHole]{X64StencilHole{at: 4, kind: X64_STENCIL_HOLE_I32, param: "bits"}})
+    ^c14: encoder.x64_code()
+    encoder.x64_test_ri(^c14, encoder.X64_RAX, X64_STENCIL_SENTINEL_I32)
+    x64_stencil_add(^s, "o0_st_test_rax_i32", true, [String]{"imm"}, c14.bytes, [X64StencilHole]{X64StencilHole{at: c14.bytes.len() - 4, kind: X64_STENCIL_HOLE_I32, param: "imm"}})
+}
+
+priv x64_stencil_add_fastpath: fn(s: ^[X64StencilSpec]) {
+    ^c1: encoder.x64_code()
+    encoder.x64_load(^c1, encoder.X64_RAX, encoder.X64_RBP, X64_STENCIL_SENTINEL_D8)
+    encoder.x64_mov_rr(^c1, encoder.X64_RDX, encoder.X64_RAX)
+    encoder.x64_alu_rr(^c1, encoder.X64Alu.Add, encoder.X64_RDX, encoder.X64_RDX)
+    encoder.x64_jcc_rel8(^c1, encoder.X64Cond.NO, 8)
+    encoder.x64_mov_rr(^c1, encoder.X64_RDI, encoder.X64_RAX)
+    call_at1: encoder.x64_call_rel32(^c1)
+    encoder.x64_store(^c1, encoder.X64_RBP, X64_STENCIL_SENTINEL_D8, encoder.X64_RAX)
+    x64_stencil_add(
+        ^s,
+        "o0_st_int_clone_8",
+        false,
+        [String]{"src", "dst"},
+        c1.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "src"},
+            X64StencilHole{at: call_at1, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+            X64StencilHole{at: 23, kind: X64_STENCIL_HOLE_I8, param: "dst"},
+        },
+    )
+    ^c2: encoder.x64_code()
+    encoder.x64_load(^c2, encoder.X64_RDI, encoder.X64_RBP, X64_STENCIL_SENTINEL_D8)
+    encoder.x64_mov_rr(^c2, encoder.X64_RDX, encoder.X64_RDI)
+    encoder.x64_alu_rr(^c2, encoder.X64Alu.Add, encoder.X64_RDX, encoder.X64_RDX)
+    encoder.x64_jcc_rel8(^c2, encoder.X64Cond.NO, 5)
+    call_at2: encoder.x64_call_rel32(^c2)
+    x64_stencil_add(
+        ^s,
+        "o0_st_int_drop_8",
+        true,
+        [String]{"src"},
+        c2.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "src"},
+            X64StencilHole{at: call_at2, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+        },
+    )
+    ^c8: encoder.x64_code()
+    encoder.x64_load(^c8, encoder.X64_RCX, encoder.X64_RAX, -24)
+    encoder.x64_test_rr(^c8, encoder.X64_RCX, encoder.X64_RCX)
+    encoder.x64_jcc_rel8(^c8, encoder.X64Cond.S, 8)
+    encoder.x64_shift_ri(^c8, encoder.X64Shift.Shl, encoder.X64_RCX, 2)
+    encoder.x64_alu_ri(^c8, encoder.X64Alu.Cmp, encoder.X64_RCX, 4)
+    encoder.x64_setcc_compact(^c8, encoder.X64Cond.E, encoder.X64_RAX)
+    encoder.x64_movzx_r32_r8(^c8, encoder.X64_RAX, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_block_unique", false, [String]{}, c8.bytes, [X64StencilHole]{})
+    ^c9: encoder.x64_code()
+    encoder.x64_load(^c9, encoder.X64_RCX, encoder.X64_RAX, -24)
+    encoder.x64_test_rr(^c9, encoder.X64_RCX, encoder.X64_RCX)
+    encoder.x64_jcc_rel8(^c9, encoder.X64Cond.S, 11)
+    encoder.x64_count_step(^c9, encoder.X64_RAX, -24, true, true)
+    jo9: encoder.x64_jcc_rel32(^c9, encoder.X64Cond.O)
+    x64_stencil_add(^s, "o0_st_block_retain_mt", false, [String]{}, c9.bytes, [X64StencilHole]{X64StencilHole{at: jo9, kind: X64_STENCIL_HOLE_ZERO32, param: ""}})
+    ^c10: encoder.x64_code()
+    encoder.x64_load(^c10, encoder.X64_RCX, encoder.X64_RAX, -24)
+    encoder.x64_test_rr(^c10, encoder.X64_RCX, encoder.X64_RCX)
+    encoder.x64_jcc_rel8(^c10, encoder.X64Cond.S, 10)
+    encoder.x64_count_step(^c10, encoder.X64_RAX, -24, true, false)
+    jo10: encoder.x64_jcc_rel32(^c10, encoder.X64Cond.O)
+    x64_stencil_add(^s, "o0_st_block_retain_st", false, [String]{}, c10.bytes, [X64StencilHole]{X64StencilHole{at: jo10, kind: X64_STENCIL_HOLE_ZERO32, param: ""}})
+    ^c11: encoder.x64_code()
+    encoder.x64_load(^c11, encoder.X64_RCX, encoder.X64_RAX, 8)
+    encoder.x64_test_rr(^c11, encoder.X64_RCX, encoder.X64_RCX)
+    j11a: encoder.x64_jcc_rel32(^c11, encoder.X64Cond.LE)
+    encoder.x64_load(^c11, encoder.X64_RCX, encoder.X64_RAX, 16)
+    encoder.x64_alu_mi(^c11, encoder.X64Alu.Cmp, encoder.X64_RCX, -24, 1)
+    j11b: encoder.x64_jcc_rel32(^c11, encoder.X64Cond.NE)
+    encoder.x64_zero(^c11, encoder.X64_RDX)
+    x64_stencil_add(
+        ^s,
+        "o0_st_unique_body",
+        false,
+        [String]{},
+        c11.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: j11a, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+            X64StencilHole{at: j11b, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+        },
+    )
+}
+
+priv x64_stencil_add_extra: fn(s: ^[X64StencilSpec]) {
+    // Remaining RIP-relative & disp32 fast-path stencils
+    ^r_rcx: encoder.x64_code()
+    h_rcx: encoder.x64_lea_rip(^r_rcx, encoder.X64_RCX)
+    x64_stencil_add(^s, "o0_st_lea_rip_rcx", true, [String]{}, r_rcx.bytes, [X64StencilHole]{X64StencilHole{at: h_rcx, kind: X64_STENCIL_HOLE_ZERO32, param: ""}})
+    ^r_r8: encoder.x64_code()
+    h_r8: encoder.x64_lea_rip(^r_r8, encoder.X64_R8)
+    x64_stencil_add(^s, "o0_st_lea_rip_r8", true, [String]{}, r_r8.bytes, [X64StencilHole]{X64StencilHole{at: h_r8, kind: X64_STENCIL_HOLE_ZERO32, param: ""}})
+    ^r_lr11: encoder.x64_code()
+    h_lr11: encoder.x64_load_rip(^r_lr11, encoder.X64_R11)
+    x64_stencil_add(^s, "o0_st_load_rip_r11", true, [String]{}, r_lr11.bytes, [X64StencilHole]{X64StencilHole{at: h_lr11, kind: X64_STENCIL_HOLE_ZERO32, param: ""}})
+    ^r_ls32: encoder.x64_code()
+    h_ls32: encoder.x64_lea_rip(^r_ls32, encoder.X64_RAX)
+    encoder.x64_store(^r_ls32, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32, encoder.X64_RAX)
+    x64_stencil_add(
+        ^s,
+        "o0_st_lea_rip_slot_32",
+        true,
+        [String]{"dst"},
+        r_ls32.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: h_ls32, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+            X64StencilHole{at: 10, kind: X64_STENCIL_HOLE_I32, param: "dst"},
+        },
+    )
+    ^r_si32: encoder.x64_code()
+    h_si32: encoder.x64_lea_rip(^r_si32, encoder.X64_RAX)
+    encoder.x64_load(^r_si32, encoder.X64_RAX, encoder.X64_RAX, 0)
+    encoder.x64_store(^r_si32, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32, encoder.X64_RAX)
+    x64_stencil_add(
+        ^s,
+        "o0_st_static_int_32",
+        true,
+        [String]{"dst"},
+        r_si32.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: h_si32, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+            X64StencilHole{at: 13, kind: X64_STENCIL_HOLE_I32, param: "dst"},
+        },
+    )
+
+    // Int clone/drop disp32 variants
+    ^ic32: encoder.x64_code()
+    encoder.x64_load(^ic32, encoder.X64_RAX, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32)
+    encoder.x64_mov_rr(^ic32, encoder.X64_RDX, encoder.X64_RAX)
+    encoder.x64_alu_rr(^ic32, encoder.X64Alu.Add, encoder.X64_RDX, encoder.X64_RDX)
+    encoder.x64_jcc_rel8(^ic32, encoder.X64Cond.NO, 8)
+    encoder.x64_mov_rr(^ic32, encoder.X64_RDI, encoder.X64_RAX)
+    call_ic32: encoder.x64_call_rel32(^ic32)
+    encoder.x64_store(^ic32, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32, encoder.X64_RAX)
+    x64_stencil_add(
+        ^s,
+        "o0_st_int_clone_32",
+        false,
+        [String]{"src", "dst"},
+        ic32.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I32, param: "src"},
+            X64StencilHole{at: call_ic32, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+            X64StencilHole{at: 26, kind: X64_STENCIL_HOLE_I32, param: "dst"},
+        },
+    )
+    ^id32: encoder.x64_code()
+    encoder.x64_load(^id32, encoder.X64_RDI, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32)
+    encoder.x64_mov_rr(^id32, encoder.X64_RDX, encoder.X64_RDI)
+    encoder.x64_alu_rr(^id32, encoder.X64Alu.Add, encoder.X64_RDX, encoder.X64_RDX)
+    encoder.x64_jcc_rel8(^id32, encoder.X64Cond.NO, 5)
+    call_id32: encoder.x64_call_rel32(^id32)
+    x64_stencil_add(
+        ^s,
+        "o0_st_int_drop_32",
+        true,
+        [String]{"src"},
+        id32.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I32, param: "src"},
+            X64StencilHole{at: call_id32, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+        },
+    )
+
+    // Call / stack / test helpers
+    ^cr10: encoder.x64_code()
+    encoder.x64_call_reg(^cr10, encoder.X64_R10)
+    x64_stencil_add(^s, "o0_st_call_r10", true, [String]{}, cr10.bytes, [X64StencilHole]{})
+    ^pr11: encoder.x64_code()
+    encoder.x64_push(^pr11, encoder.X64_R11)
+    x64_stencil_add(^s, "o0_st_push_r11", true, [String]{}, pr11.bytes, [X64StencilHole]{})
+    ^popr11: encoder.x64_code()
+    encoder.x64_pop(^popr11, encoder.X64_R11)
+    x64_stencil_add(^s, "o0_st_pop_r11", true, [String]{}, popr11.bytes, [X64StencilHole]{})
+    ^sr8: encoder.x64_code()
+    encoder.x64_alu_ri(^sr8, encoder.X64Alu.Sub, encoder.X64_RSP, 8)
+    x64_stencil_add(^s, "o0_st_sub_rsp_i8", true, [String]{"imm"}, sr8.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "imm"}})
+    ^ar8: encoder.x64_code()
+    encoder.x64_alu_ri(^ar8, encoder.X64Alu.Add, encoder.X64_RSP, 8)
+    x64_stencil_add(^s, "o0_st_add_rsp_i8", true, [String]{"imm"}, ar8.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "imm"}})
+    ^tr11: encoder.x64_code()
+    encoder.x64_test_rr(^tr11, encoder.X64_R11, encoder.X64_R11)
+    x64_stencil_add(^s, "o0_st_test_r11_r11", true, [String]{}, tr11.bytes, [X64StencilHole]{})
+    ^tedx: encoder.x64_code()
+    encoder.x64_test_r32(^tedx, encoder.X64_RDX, encoder.X64_RDX)
+    x64_stencil_add(^s, "o0_st_test_edx_edx", true, [String]{}, tedx.bytes, [X64StencilHole]{})
+    ^trdx: encoder.x64_code()
+    encoder.x64_test_rr(^trdx, encoder.X64_RDX, encoder.X64_RDX)
+    x64_stencil_add(^s, "o0_st_test_rdx_rdx", true, [String]{}, trdx.bytes, [X64StencilHole]{})
+
+    // Register moves & ALU helpers
+    extra_dst: [Int]{encoder.X64_RAX, encoder.X64_RAX, encoder.X64_RAX, encoder.X64_RAX, encoder.X64_RAX, encoder.X64_RAX, encoder.X64_RSI, encoder.X64_R11, encoder.X64_R11, encoder.X64_RSI}
+    extra_src: [Int]{encoder.X64_RSI, encoder.X64_RDI, encoder.X64_R8, encoder.X64_R9, encoder.X64_R10, encoder.X64_R11, encoder.X64_RSP, encoder.X64_RBP, encoder.X64_RDX, encoder.X64_RDX}
+    extra_nm: [String]{"rax_rsi", "rax_rdi", "rax_r8", "rax_r9", "rax_r10", "rax_r11", "rsi_rsp", "r11_rbp", "r11_rdx", "rsi_rdx"}
+    loop idx in 0..<extra_dst.len() {
+        ^mc: encoder.x64_code()
+        encoder.x64_mov_rr(^mc, extra_dst[idx], extra_src[idx])
+        x64_stencil_add(^s, "o0_st_mov_{extra_nm[idx]}", true, [String]{}, mc.bytes, [X64StencilHole]{})
+    }
+
+    ^x11: encoder.x64_code()
+    encoder.x64_alu_rr(^x11, encoder.X64Alu.Xor, encoder.X64_R11, encoder.X64_RCX)
+    x64_stencil_add(^s, "o0_st_xor_r11_rcx", true, [String]{}, x11.bytes, [X64StencilHole]{})
+    ^adc: encoder.x64_code()
+    encoder.x64_alu_rr(^adc, encoder.X64Alu.Add, encoder.X64_RDX, encoder.X64_RCX)
+    x64_stencil_add(^s, "o0_st_add_rdx_rcx", true, [String]{}, adc.bytes, [X64StencilHole]{})
+    ^crc8: encoder.x64_code()
+    encoder.x64_alu_ri(^crc8, encoder.X64Alu.Cmp, encoder.X64_RCX, 1)
+    x64_stencil_add(^s, "o0_st_cmp_rcx_i8", true, [String]{"imm"}, crc8.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "imm"}})
+    ^cdra: encoder.x64_code()
+    encoder.x64_alu_rr(^cdra, encoder.X64Alu.Cmp, encoder.X64_RDX, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_cmp_rdx_rax", true, [String]{}, cdra.bytes, [X64StencilHole]{})
+    ^card: encoder.x64_code()
+    encoder.x64_alu_rr(^card, encoder.X64Alu.Cmp, encoder.X64_RAX, encoder.X64_RDX)
+    x64_stencil_add(^s, "o0_st_cmp_rax_rdx", true, [String]{}, card.bytes, [X64StencilHole]{})
+    ^cr11a: encoder.x64_code()
+    encoder.x64_alu_rr(^cr11a, encoder.X64Alu.Cmp, encoder.X64_R11, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_cmp_r11_rax", true, [String]{}, cr11a.bytes, [X64StencilHole]{})
+    ^cd8: encoder.x64_code()
+    encoder.x64_alu_ri(^cd8, encoder.X64Alu.Cmp, encoder.X64_RDX, 1)
+    x64_stencil_add(^s, "o0_st_cmp_rdx_i8", true, [String]{"imm"}, cd8.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "imm"}})
+    ^ad8: encoder.x64_code()
+    encoder.x64_alu_ri(^ad8, encoder.X64Alu.Add, encoder.X64_RDX, 1)
+    x64_stencil_add(^s, "o0_st_add_rdx_i8", true, [String]{"imm"}, ad8.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "imm"}})
+    ^add_dd: encoder.x64_code()
+    encoder.x64_alu_rr(^add_dd, encoder.X64Alu.Add, encoder.X64_RDX, encoder.X64_RDX)
+    x64_stencil_add(^s, "o0_st_add_rdx_rdx", true, [String]{}, add_dd.bytes, [X64StencilHole]{})
+    ^shl_dc: encoder.x64_code()
+    encoder.x64_shift_cl(^shl_dc, encoder.X64Shift.Shl, encoder.X64_RDX)
+    x64_stencil_add(^s, "o0_st_shl_rdx_cl", true, [String]{}, shl_dc.bytes, [X64StencilHole]{})
+    ^sar_11c: encoder.x64_code()
+    encoder.x64_shift_cl(^sar_11c, encoder.X64Shift.Sar, encoder.X64_R11)
+    x64_stencil_add(^s, "o0_st_sar_r11_cl", true, [String]{}, sar_11c.bytes, [X64StencilHole]{})
+    ^ldr1: encoder.x64_code()
+    encoder.x64_lea(^ldr1, encoder.X64_RDX, encoder.X64_RCX, 1)
+    x64_stencil_add(^s, "o0_st_lea_rdx_rcx_1", true, [String]{}, ldr1.bytes, [X64StencilHole]{})
+    ^shl_d8: encoder.x64_code()
+    encoder.x64_shift_ri(^shl_d8, encoder.X64Shift.Shl, encoder.X64_RDX, 1)
+    x64_stencil_add(^s, "o0_st_shl_rdx_i8", true, [String]{"imm"}, shl_d8.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "imm"}})
+    ^sar_d8: encoder.x64_code()
+    encoder.x64_shift_ri(^sar_d8, encoder.X64Shift.Sar, encoder.X64_RDX, 1)
+    x64_stencil_add(^s, "o0_st_sar_rdx_i8", true, [String]{"imm"}, sar_d8.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "imm"}})
+    ^shr_d8: encoder.x64_code()
+    encoder.x64_shift_ri(^shr_d8, encoder.X64Shift.Shr, encoder.X64_RDX, 1)
+    x64_stencil_add(^s, "o0_st_shr_rdx_i8", true, [String]{"imm"}, shr_d8.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "imm"}})
+    ^im8: encoder.x64_code()
+    encoder.x64_imul_rri(^im8, encoder.X64_RAX, encoder.X64_RAX, 1)
+    x64_stencil_add(^s, "o0_st_imul_rax_i8", true, [String]{"imm"}, im8.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "imm"}})
+
+    // Normalize & narrow for parameter/return registers
+    nregs: [Int]{encoder.X64_RAX, encoder.X64_RCX, encoder.X64_RDX, encoder.X64_RSI, encoder.X64_RDI, encoder.X64_R8, encoder.X64_R9}
+    nnames: [String]{"rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9"}
+    loop idx in 0..<nregs.len() {
+        r: nregs[idx]
+        rn: nnames[idx]
+        ^mz: encoder.x64_code()
+        encoder.x64_movzx_r32_r8(^mz, r, r)
+        x64_stencil_add(^s, "o0_st_movzx8_{rn}", true, [String]{}, mz.bytes, [X64StencilHole]{})
+        ^ns: encoder.x64_code()
+        encoder.x64_shift_ri(^ns, encoder.X64Shift.Shl, r, 1)
+        encoder.x64_shift_ri(^ns, encoder.X64Shift.Sar, r, 1)
+        x64_stencil_add(
+            ^s,
+            "o0_st_narrow_s_{rn}",
+            true,
+            [String]{"sh"},
+            ns.bytes,
+            [X64StencilHole]{
+                X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "sh"},
+                X64StencilHole{at: 7, kind: X64_STENCIL_HOLE_I8, param: "sh"},
+            },
+        )
+        ^nu: encoder.x64_code()
+        encoder.x64_shift_ri(^nu, encoder.X64Shift.Shl, r, 1)
+        encoder.x64_shift_ri(^nu, encoder.X64Shift.Shr, r, 1)
+        x64_stencil_add(
+            ^s,
+            "o0_st_narrow_u_{rn}",
+            true,
+            [String]{"sh"},
+            nu.bytes,
+            [X64StencilHole]{
+                X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "sh"},
+                X64StencilHole{at: 7, kind: X64_STENCIL_HOLE_I8, param: "sh"},
+            },
+        )
+    }
+
+    // Memory offset / deref / StreamStore / CopyBytes / Atomics
+    ^mra8: encoder.x64_code()
+    encoder.x64_load(^mra8, encoder.X64_RAX, encoder.X64_RAX, X64_STENCIL_SENTINEL_D8)
+    x64_stencil_add(^s, "o0_st_load_rax_rax_8", true, [String]{"disp"}, mra8.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "disp"}})
+    ^mca0: encoder.x64_code()
+    encoder.x64_load(^mca0, encoder.X64_RCX, encoder.X64_RAX, 0)
+    x64_stencil_add(^s, "o0_st_load_rcx_rax_0", true, [String]{}, mca0.bytes, [X64StencilHole]{})
+    ^laa8: encoder.x64_code()
+    encoder.x64_lea(^laa8, encoder.X64_RAX, encoder.X64_RAX, X64_STENCIL_SENTINEL_D8)
+    x64_stencil_add(^s, "o0_st_lea_rax_rax_8", true, [String]{"off"}, laa8.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "off"}})
+    ^laa32: encoder.x64_code()
+    encoder.x64_lea(^laa32, encoder.X64_RAX, encoder.X64_RAX, X64_STENCIL_SENTINEL_D32)
+    x64_stencil_add(^s, "o0_st_lea_rax_rax_32", true, [String]{"off"}, laa32.bytes, [X64StencilHole]{X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I32, param: "off"}})
+
+    ^nt0: encoder.x64_code()
+    encoder.x64_movnti(^nt0, encoder.X64_RAX, -1, 1, 0, encoder.X64_RCX, 8)
+    x64_stencil_add(^s, "o0_st_movnti_0", true, [String]{}, nt0.bytes, [X64StencilHole]{})
+    ^nt8: encoder.x64_code()
+    encoder.x64_movnti(^nt8, encoder.X64_RAX, -1, 1, X64_STENCIL_SENTINEL_D8, encoder.X64_RCX, 8)
+    x64_stencil_add(^s, "o0_st_movnti_8", true, [String]{"off"}, nt8.bytes, [X64StencilHole]{X64StencilHole{at: nt8.bytes.len() - 1, kind: X64_STENCIL_HOLE_I8, param: "off"}})
+    ^nt32: encoder.x64_code()
+    encoder.x64_movnti(^nt32, encoder.X64_RAX, -1, 1, X64_STENCIL_SENTINEL_D32, encoder.X64_RCX, 8)
+    x64_stencil_add(^s, "o0_st_movnti_32", true, [String]{"off"}, nt32.bytes, [X64StencilHole]{X64StencilHole{at: nt32.bytes.len() - 4, kind: X64_STENCIL_HOLE_I32, param: "off"}})
+    ^nt4_0: encoder.x64_code()
+    encoder.x64_movnti(^nt4_0, encoder.X64_RAX, -1, 1, 0, encoder.X64_RCX, 4)
+    x64_stencil_add(^s, "o0_st_movnti4_0", true, [String]{}, nt4_0.bytes, [X64StencilHole]{})
+    ^nt4_8: encoder.x64_code()
+    encoder.x64_movnti(^nt4_8, encoder.X64_RAX, -1, 1, X64_STENCIL_SENTINEL_D8, encoder.X64_RCX, 4)
+    x64_stencil_add(^s, "o0_st_movnti4_8", true, [String]{"off"}, nt4_8.bytes, [X64StencilHole]{X64StencilHole{at: nt4_8.bytes.len() - 1, kind: X64_STENCIL_HOLE_I8, param: "off"}})
+    ^nt4_32: encoder.x64_code()
+    encoder.x64_movnti(^nt4_32, encoder.X64_RAX, -1, 1, X64_STENCIL_SENTINEL_D32, encoder.X64_RCX, 4)
+    x64_stencil_add(^s, "o0_st_movnti4_32", true, [String]{"off"}, nt4_32.bytes, [X64StencilHole]{X64StencilHole{at: nt4_32.bytes.len() - 4, kind: X64_STENCIL_HOLE_I32, param: "off"}})
+
+    // CopyBytes: [rdx + off] -> [rax + off] via r11
+    ^c8_0: encoder.x64_code()
+    encoder.x64_load(^c8_0, encoder.X64_R11, encoder.X64_RDX, 0)
+    encoder.x64_store(^c8_0, encoder.X64_RAX, 0, encoder.X64_R11)
+    x64_stencil_add(^s, "o0_st_copy8_0", true, [String]{}, c8_0.bytes, [X64StencilHole]{})
+    ^c8_8: encoder.x64_code()
+    encoder.x64_load(^c8_8, encoder.X64_R11, encoder.X64_RDX, X64_STENCIL_SENTINEL_D8)
+    encoder.x64_store(^c8_8, encoder.X64_RAX, X64_STENCIL_SENTINEL_D8, encoder.X64_R11)
+    x64_stencil_add(
+        ^s,
+        "o0_st_copy8_8",
+        true,
+        [String]{"off"},
+        c8_8.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I8, param: "off"},
+            X64StencilHole{at: 7, kind: X64_STENCIL_HOLE_I8, param: "off"},
+        },
+    )
+    ^c8_32: encoder.x64_code()
+    encoder.x64_load(^c8_32, encoder.X64_R11, encoder.X64_RDX, X64_STENCIL_SENTINEL_D32)
+    encoder.x64_store(^c8_32, encoder.X64_RAX, X64_STENCIL_SENTINEL_D32, encoder.X64_R11)
+    x64_stencil_add(
+        ^s,
+        "o0_st_copy8_32",
+        true,
+        [String]{"off"},
+        c8_32.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: 3, kind: X64_STENCIL_HOLE_I32, param: "off"},
+            X64StencilHole{at: 10, kind: X64_STENCIL_HOLE_I32, param: "off"},
+        },
+    )
+    ^c1_0: encoder.x64_code()
+    encoder.x64_load_u8(^c1_0, encoder.X64_R11, encoder.X64_RDX, 0)
+    encoder.x64_store_u8(^c1_0, encoder.X64_RAX, 0, encoder.X64_R11)
+    x64_stencil_add(^s, "o0_st_copy1_0", true, [String]{}, c1_0.bytes, [X64StencilHole]{})
+    ^c1_8: encoder.x64_code()
+    encoder.x64_load_u8(^c1_8, encoder.X64_R11, encoder.X64_RDX, X64_STENCIL_SENTINEL_D8)
+    l1_len: c1_8.bytes.len()
+    encoder.x64_store_u8(^c1_8, encoder.X64_RAX, X64_STENCIL_SENTINEL_D8, encoder.X64_R11)
+    x64_stencil_add(
+        ^s,
+        "o0_st_copy1_8",
+        true,
+        [String]{"off"},
+        c1_8.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: l1_len - 1, kind: X64_STENCIL_HOLE_I8, param: "off"},
+            X64StencilHole{at: c1_8.bytes.len() - 1, kind: X64_STENCIL_HOLE_I8, param: "off"},
+        },
+    )
+    ^c1_32: encoder.x64_code()
+    encoder.x64_load_u8(^c1_32, encoder.X64_R11, encoder.X64_RDX, X64_STENCIL_SENTINEL_D32)
+    l1_32: c1_32.bytes.len()
+    encoder.x64_store_u8(^c1_32, encoder.X64_RAX, X64_STENCIL_SENTINEL_D32, encoder.X64_R11)
+    x64_stencil_add(
+        ^s,
+        "o0_st_copy1_32",
+        true,
+        [String]{"off"},
+        c1_32.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: l1_32 - 4, kind: X64_STENCIL_HOLE_I32, param: "off"},
+            X64StencilHole{at: c1_32.bytes.len() - 4, kind: X64_STENCIL_HOLE_I32, param: "off"},
+        },
+    )
+
+    // Atomics on [r10]
+    ^ai: encoder.x64_code()
+    encoder.x64_store(^ai, encoder.X64_R10, 0, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_atomic_r10_init", true, [String]{}, ai.bytes, [X64StencilHole]{})
+    ^al: encoder.x64_code()
+    encoder.x64_load(^al, encoder.X64_RAX, encoder.X64_R10, 0)
+    x64_stencil_add(^s, "o0_st_atomic_r10_load", true, [String]{}, al.bytes, [X64StencilHole]{})
+    ^ast: encoder.x64_code()
+    encoder.x64_xchg_mem(^ast, encoder.X64_R10, 0, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_atomic_r10_store", true, [String]{}, ast.bytes, [X64StencilHole]{})
+    ^aad: encoder.x64_code()
+    encoder.x64_lock_xadd(^aad, encoder.X64_R10, 0, encoder.X64_RAX)
+    x64_stencil_add(^s, "o0_st_atomic_r10_add", true, [String]{}, aad.bytes, [X64StencilHole]{})
+    ^acas: encoder.x64_code()
+    encoder.x64_lock_cmpxchg(^acas, encoder.X64_R10, 0, encoder.X64_RCX)
+    x64_stencil_add(^s, "o0_st_atomic_r10_cas", true, [String]{}, acas.bytes, [X64StencilHole]{})
+
+    // Block release fast path (MT & ST): holes at marked(rel32) and proc_end(rip rel32)
+    loop mt_i in 0..<2 {
+        mt: mt_i == 0
+        ^br: encoder.x64_code()
+        encoder.x64_load(^br, encoder.X64_RCX, encoder.X64_RAX, -24)
+        encoder.x64_alu_ri(^br, encoder.X64Alu.Cmp, encoder.X64_RCX, 1)
+        j_last: encoder.x64_jcc_rel32(^br, encoder.X64Cond.E)
+        encoder.x64_test_rr(^br, encoder.X64_RCX, encoder.X64_RCX)
+        j_imm: encoder.x64_jcc_rel32(^br, encoder.X64Cond.S)
+        encoder.x64_shift_ri(^br, encoder.X64Shift.Shr, encoder.X64_RCX, 62)
+        j_marked: encoder.x64_jcc_rel32(^br, encoder.X64Cond.NE)
+        encoder.x64_count_step(^br, encoder.X64_RAX, -24, false, mt)
+        j_shared: encoder.x64_jcc_rel32(^br, encoder.X64Cond.NE)
+        last_pos: br.bytes.len()
+        encoder.x64_patch_rel32(^br.bytes, j_last, last_pos)
+        flag_at: encoder.x64_load_rip(^br, encoder.X64_RCX)
+        encoder.x64_test_rr(^br, encoder.X64_RCX, encoder.X64_RCX)
+        done_pos: br.bytes.len()
+        encoder.x64_patch_rel32(^br.bytes, j_imm, done_pos)
+        encoder.x64_patch_rel32(^br.bytes, j_shared, done_pos)
+        encoder.x64_setcc_compact(^br, encoder.X64Cond.E, encoder.X64_RAX)
+        encoder.x64_movzx_r32_r8(^br, encoder.X64_RAX, encoder.X64_RAX)
+        x64_stencil_add(
+            ^s,
+            if mt { "o0_st_block_release_mt" } else { "o0_st_block_release_st" },
+            false,
+            [String]{},
+            br.bytes,
+            [X64StencilHole]{
+                X64StencilHole{at: j_marked, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+                X64StencilHole{at: flag_at, kind: X64_STENCIL_HOLE_ZERO32, param: ""},
+            },
+        )
+    }
+}
+
+priv x64_stencil_add_stack_grow: fn(s: ^[X64StencilSpec]) {
+    arg_regs: [Int]{encoder.X64_RDI, encoder.X64_RSI, encoder.X64_RDX, encoder.X64_RCX, encoder.X64_R8, encoder.X64_R9}
+    // Save all 6 arg GPRs + 8 XMMs to [rbp - 8..192]
+    ^sb: encoder.x64_code()
+    loop (i, reg) in arg_regs { encoder.x64_store(^sb, encoder.X64_RBP, 0 - 8 * (i + 1), reg) }
+    loop xmm in 0..<8 { encoder.x64_float_store(^sb, false, encoder.X64_RBP, 0 - 64 - 16 * xmm, xmm) }
+    x64_stencil_add(^s, "o0_st_stack_save_rbp", false, [String]{}, sb.bytes, [X64StencilHole]{})
+    // Restore all 6 arg GPRs + 8 XMMs from [rbp - 8..192]
+    ^rb: encoder.x64_code()
+    loop (i, reg) in arg_regs { encoder.x64_load(^rb, reg, encoder.X64_RBP, 0 - 8 * (i + 1)) }
+    loop xmm in 0..<8 { encoder.x64_float_load(^rb, false, xmm, encoder.X64_RBP, 0 - 64 - 16 * xmm) }
+    x64_stencil_add(^s, "o0_st_stack_restore_rbp", false, [String]{}, rb.bytes, [X64StencilHole]{})
+    // Restore all 6 arg GPRs + 8 XMMs from [r11 - 8..192]
+    ^rr11: encoder.x64_code()
+    loop (i, reg) in arg_regs { encoder.x64_load(^rr11, reg, encoder.X64_R11, 0 - 8 * (i + 1)) }
+    loop xmm in 0..<8 { encoder.x64_float_load(^rr11, false, xmm, encoder.X64_R11, 0 - 64 - 16 * xmm) }
+    x64_stencil_add(^s, "o0_st_stack_restore_r11", false, [String]{}, rr11.bytes, [X64StencilHole]{})
+
+    // Bridge header on new stack segment [rax - 8..-32]
+    ^bh: encoder.x64_code()
+    encoder.x64_load(^bh, encoder.X64_R11, encoder.X64_RBP, 8)
+    encoder.x64_store(^bh, encoder.X64_RAX, -8, encoder.X64_R11)
+    encoder.x64_load(^bh, encoder.X64_R11, encoder.X64_RBP, 0)
+    encoder.x64_store(^bh, encoder.X64_RAX, -16, encoder.X64_R11)
+    encoder.x64_movabs_ri(^bh, encoder.X64_R11, X64_STENCIL_SENTINEL_I64)
+    br_hole: bh.bytes.len() - 8
+    encoder.x64_store(^bh, encoder.X64_RAX, -24, encoder.X64_R11)
+    encoder.x64_store(^bh, encoder.X64_RAX, -32, encoder.X64_RBP)
+    x64_stencil_add(^s, "o0_st_stack_bridge", false, [String]{"bridge"}, bh.bytes, [X64StencilHole]{X64StencilHole{at: br_hole, kind: X64_STENCIL_HOLE_I64, param: "bridge"}})
+
+    // Store r11 to [rax + disp32] (copying stacked arg to new segment)
+    ^ca: encoder.x64_code()
+    encoder.x64_store(^ca, encoder.X64_RAX, X64_STENCIL_SENTINEL_D32, encoder.X64_R11)
+    x64_stencil_add(^s, "o0_st_store_rax_r11_32", false, [String]{"disp"}, ca.bytes, [X64StencilHole]{X64StencilHole{at: ca.bytes.len() - 4, kind: X64_STENCIL_HOLE_I32, param: "disp"}})
+
+    // Switch stack to [rax - copied], rbp = [rax - 16], r11 = old rbp
+    ^sw: encoder.x64_code()
+    encoder.x64_mov_rr(^sw, encoder.X64_R11, encoder.X64_RBP)
+    encoder.x64_lea(^sw, encoder.X64_RSP, encoder.X64_RAX, X64_STENCIL_SENTINEL_D32)
+    h_sw: sw.bytes.len() - 4
+    encoder.x64_lea(^sw, encoder.X64_RBP, encoder.X64_RAX, -16)
+    x64_stencil_add(^s, "o0_st_stack_switch", false, [String]{"neg_copied"}, sw.bytes, [X64StencilHole]{X64StencilHole{at: h_sw, kind: X64_STENCIL_HOLE_I32, param: "neg_copied"}})
+
+    // After re-call: restore old rbp/rsp, save rax/rdx/xmm0/xmm1 on old stack
+    ^af: encoder.x64_code()
+    encoder.x64_load(^af, encoder.X64_RBP, encoder.X64_RSP, X64_STENCIL_SENTINEL_D32)
+    h_af1: af.bytes.len() - 4
+    encoder.x64_lea(^af, encoder.X64_RSP, encoder.X64_RBP, X64_STENCIL_SENTINEL_D32)
+    h_af2: af.bytes.len() - 4
+    encoder.x64_store(^af, encoder.X64_RSP, 0, encoder.X64_RAX)
+    encoder.x64_store(^af, encoder.X64_RSP, 8, encoder.X64_RDX)
+    encoder.x64_float_store(^af, false, encoder.X64_RSP, 16, 0)
+    encoder.x64_float_store(^af, false, encoder.X64_RSP, 24, 1)
+    x64_stencil_add(
+        ^s,
+        "o0_st_stack_after",
+        false,
+        [String]{"off_rbp", "neg_saves"},
+        af.bytes,
+        [X64StencilHole]{
+            X64StencilHole{at: h_af1, kind: X64_STENCIL_HOLE_I32, param: "off_rbp"},
+            X64StencilHole{at: h_af2, kind: X64_STENCIL_HOLE_I32, param: "neg_saves"},
+        },
+    )
+
+    // After shrink: restore rax/rdx/xmm0/xmm1, leave, ret
+    ^tl: encoder.x64_code()
+    encoder.x64_load(^tl, encoder.X64_RAX, encoder.X64_RSP, 0)
+    encoder.x64_load(^tl, encoder.X64_RDX, encoder.X64_RSP, 8)
+    encoder.x64_float_load(^tl, false, 0, encoder.X64_RSP, 16)
+    encoder.x64_float_load(^tl, false, 1, encoder.X64_RSP, 24)
+    encoder.x64_leave(^tl)
+    encoder.x64_ret(^tl)
+    x64_stencil_add(^s, "o0_st_stack_tail", false, [String]{}, tl.bytes, [X64StencilHole]{})
+}
+
+priv x64_stencil_specs: fn() -> [X64StencilSpec] {
+    ^s: [X64StencilSpec]{}
+    x64_stencil_add_frame(^s)
+    x64_stencil_add_reg(^s)
+    x64_stencil_add_const(^s)
+    x64_stencil_add_alu(^s)
+    x64_stencil_add_float(^s)
+    x64_stencil_add_mem(^s)
+    x64_stencil_add_cf(^s)
+    x64_stencil_add_fastpath(^s)
+    x64_stencil_add_extra(^s)
+    x64_stencil_add_stack_grow(^s)
+    s
+}
+
+x64_stencil_source: fn() -> String {
+    specs: x64_stencil_specs()
+    ^total_bytes: 0
+    ^digest_h: stencil_crypto.new()
+    loop sp in specs {
+        total_bytes += sp.bytes.len()
+        digest_h.update("{sp.name}:{sp.bytes.len()}:".bytes())
+        digest_h.update(sp.bytes)
+    }
+    digest: digest_h.digest()
+
+    ^out: [String]{}
+    out.push("// This file is generated by Compiler/Toolchain/X64Stencils/Main.jet from")
+    out.push("// Compiler/JetBackend/Source/X64/Stencils.jet, which `jet build Compiler` checks; do not edit.")
+    out.push("// It stays committed: the seed builds the compiler from the checkout, and")
+    out.push("// `jet check` reads it before any build step runs.")
+    out.push("")
+    out.push("O0_STENCIL_COUNT: {specs.len()}")
+    out.push("")
+    out.push("O0_STENCIL_BYTES: {total_bytes}")
+    out.push("")
+    out.push("O0_STENCIL_DIGEST: \"{digest}\"")
+    out.push("")
+    out.push("#Inline(Always) o0_patch_i32: fn(c: ^[U8], at: Int, value: Int) {{")
+    out.push("    c[at] = U8{{value & 255}}")
+    out.push("    c[at + 1] = U8{{(value >> 8) & 255}}")
+    out.push("    c[at + 2] = U8{{(value >> 16) & 255}}")
+    out.push("    c[at + 3] = U8{{(value >> 24) & 255}}")
+    out.push("}}")
+    out.push("")
+    out.push("#Inline(Always) o0_patch_i64: fn(c: ^[U8], at: Int, value: Int) {{")
+    out.push("    o0_patch_i32(^c, at, value)")
+    out.push("    o0_patch_i32(^c, at + 4, value >> 32)")
+    out.push("}}")
+    out.push("")
+
+    loop sp in specs {
+        n: sp.bytes.len()
+        ^hole_idx: [Int]{}
+        loop _ in 0..<n { hole_idx.push(-1) }
+        loop (hi, h) in sp.holes {
+            w: x64_stencil_hole_width(h.kind)
+            loop k in 0..<w { hole_idx[h.at + k] = hi }
+        }
+        ^sig: "c: ^[U8], p: Int"
+        loop param in sp.params { sig = "{sig}, {param}: Int" }
+        prefix: if sp.inline_always { "#Inline(Always) " } else { "" }
+        out.push("{prefix}{sp.name}: fn({sig}) -> Int {{")
+        ^i: 0
+        loop i < n {
+            hi: hole_idx[i]
+            if {
+                hi < 0 -> {
+                    pos_expr: if i == 0 { "p" } else { "p + {i}" }
+                    out.push("    c[{pos_expr}] = U8{{{x64_stencil_hex_byte(sp.bytes[i])}}}")
+                    i += 1
+                }
+                else -> {
+                    h: sp.holes[hi]
+                    pos_expr: if i == 0 { "p" } else { "p + {i}" }
+                    if {
+                        h.kind == X64_STENCIL_HOLE_I8 -> {
+                            out.push("    c[{pos_expr}] = U8{{{h.param} & 255}}")
+                            i += 1
+                        }
+                        h.kind == X64_STENCIL_HOLE_I32 -> {
+                            out.push("    o0_patch_i32(^c, {pos_expr}, {h.param})")
+                            i += 4
+                        }
+                        h.kind == X64_STENCIL_HOLE_ZERO32 -> {
+                            out.push("    c[{pos_expr}] = U8{{0}}")
+                            out.push("    c[p + {i + 1}] = U8{{0}}")
+                            out.push("    c[p + {i + 2}] = U8{{0}}")
+                            out.push("    c[p + {i + 3}] = U8{{0}}")
+                            i += 4
+                        }
+                        h.kind == X64_STENCIL_HOLE_I64 -> {
+                            out.push("    o0_patch_i64(^c, {pos_expr}, {h.param})")
+                            i += 8
+                        }
+                        h.kind == X64_STENCIL_HOLE_CC_SET -> {
+                            out.push("    c[{pos_expr}] = U8{{0x90 + {h.param}}}")
+                            i += 1
+                        }
+                        h.kind == X64_STENCIL_HOLE_CC_JCC -> {
+                            out.push("    c[{pos_expr}] = U8{{0x80 + {h.param}}}")
+                            i += 1
+                        }
+                        else -> {
+                            out.push("    c[{pos_expr}] = U8{{0x40 + {h.param}}}")
+                            i += 1
+                        }
+                    }
+                }
+            }
+        }
+        out.push("    p + {n}")
+        out.push("}}")
+        out.push("")
+    }
+    "{out.join("\n")}\n"
+}
+
+#Test("X64Stencils builds deterministic stencils matching Encoder.jet byte-for-byte") {
+    a: x64_stencil_source()
+    b: x64_stencil_source()
+    assert_eq(a, b)
+    specs: x64_stencil_specs()
+    assert(specs.len() >= 180, "expected >= 180 stencils, got {specs.len()}")
+    // Spot-check critical multi-instruction stencils against canonical x86-64 bytes.
+    ^found_pro: false
+    ^found_unique: false
+    loop sp in specs {
+        if {
+            sp.name == "o0_st_prologue" -> {
+                found_pro = true
+                assert_eq(sp.bytes.len(), 11)
+                assert_eq(Int{sp.bytes[0]}, 0x55)
+                assert_eq(Int{sp.bytes[4]}, 0x48)
+                assert_eq(Int{sp.bytes[5]}, 0x81)
+                assert_eq(Int{sp.bytes[6]}, 0xec)
+            }
+            sp.name == "o0_st_unique_body" -> {
+                found_unique = true
+                assert_eq(sp.bytes.len(), 30)
+                assert_eq(sp.holes[0].at, 9)
+                assert_eq(sp.holes[1].at, 24)
+            }
+        }
+    }
+    assert(found_pro && found_unique, "missing key stencils")
+}

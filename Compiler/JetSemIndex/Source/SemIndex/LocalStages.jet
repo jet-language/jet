@@ -8,115 +8,43 @@
 // value no build can keep waits for run time, and its row names the first
 // such reason. A local that is neither has no row.
 use {
-    jet_driver.[JetDriverDocModule]
-    jet_foundation.[
-        NameLedger,
-        BodyTree,
-        FnBody,
-        Interner,
-        InternerDelta,
-        Span,
-        TComptimeValue,
-        TLocal,
-        Type,
-        ast_comptime_value_debug,
-        authority_effect_action,
-        authority_is_deny_only,
-        body_each_expr_child,
-        body_node,
-        symbol_key,
-        type_name,
-        type_syntax,
-    ]
-    jet_sema.[
-        SemaComptimeItemValue,
-        sema_comptime_fold,
-        sema_user_template_ct_value,
-    ]
+    shared4: jet_driver.shared4
+    names_mod: jet_foundation.names_mod
+    shared3: jet_sema.shared3
+}
+use {
+    authority: jet_foundation.authority
+    body: jet_foundation.body
+    comptime: jet_foundation.comptime
+    fold: jet_sema.fold
+    foundation: jet_foundation.common
+    types
+    types_mod: jet_foundation.types
 }
 
 // The longest value a stage row shows; a longer one is reported without it.
-SEMINDEX_LOCAL_STAGE_VALUE_LIMIT: 120
+LOCAL_STAGE_VALUE_LIMIT: 120
 
-// The stage of every immutable local of `doc_module`'s checked bodies, keyed
-// as semindex_local_types keys its type. `summaries` holds the solved effect
-// rows of the indexed functions (semindex_summaries), `by_raw_key` their
-// rows by raw key (semindex_local_stage_rows); `interner` names the TypeIDs
-// of the bodies.
-semindex_local_stages: fn(doc_module: JetDriverDocModule, summaries: [SemSummary], by_raw_key: [String:Int], interner: Interner, name_ledger: NameLedger?{None}) -> [String:SemLocalStage] {
-    // The module's call facts by caller key.
-    ^callers: semindex_groups()
-    loop (row, fact) in doc_module.call_facts { semindex_group_add(^callers, fact.caller_key, row) }
-    ^stages: [String:SemLocalStage]{}
-    loop function in doc_module.functions {
-        if function.synthetic { skip }
-        // Source order: a local reads the stage of the locals before it.
-        ^lets: [Int]{}
-        loop (row, statement) in function.tree.stmts {
-            if statement == .Let(local, _, _, _) {
-                if !local.mutable && !local.generated { lets.push(row) }
-            }
-        }
-        loop index in 1..<lets.len() {
-            value: lets[index]
-            start: semindex_local_stage_start(function.tree, value)
-            ^position: index
-            loop position > 0 && semindex_local_stage_start(function.tree, lets[position - 1]) > start {
-                lets[position] = lets[position - 1]
-                position -= 1
-            }
-            lets[position] = value
-        }
-        loop row in lets {
-            if function.tree.stmts[row] == .Let(local, _, init, _) {
-                key: semindex_local_type_key(local.name, local.span)
-                // A generic body's instances share spans and keep the first.
-                if stages.get(key) != None { skip }
-                stage: semindex_local_stage(function, local, init, stages, summaries, by_raw_key, callers, doc_module, interner, name_ledger) ?? skip
-                stages[key] = stage
-            }
-        }
-    }
-    stages
-}
-
-// Each summary's first row by raw key.
-semindex_local_stage_rows: fn(summaries: [SemSummary]) -> [String:Int] {
-    ^by_raw_key: [String:Int]{}
-    loop (row, summary) in summaries {
-        if by_raw_key.get(summary.raw_key) == None { ^_: by_raw_key.add(summary.raw_key.copy(), row) }
-    }
-    by_raw_key
-}
-
-// The stage as hover prose.
-semindex_local_stage_text: fn(stage: SemLocalStage) -> String {
-    if stage == {
-        .Build(value) -> if value == "" { "Computed while compiling." } else { "Computed while compiling: `{value}`." }
-        .Run(reason) -> "Computed at run time: {reason}."
-    }
-}
-
-semindex_local_stage_start: fn(tree: BodyTree, row: Int) -> Int {
+local_stage_start: fn(tree: foundation.Tree, row: Int) -> Int {
     if tree.stmts[row] == .Let(local, _, _, _) { return local.span.start }
     0
 }
 
-semindex_local_stage: fn(function: FnBody, local: TLocal, init: Int, stages: [String:SemLocalStage], summaries: [SemSummary], by_raw_key: [String:Int], callers: SemGroups, doc_module: JetDriverDocModule, interner: Interner, name_ledger: NameLedger?{None}) -> SemLocalStage? {
-    ^folded: TComptimeValue?{None}
+local_stage: fn(function: foundation.FnBody, local: foundation.TLocal, init: Int, stages: [String:types.SemLocalStage], summaries: [shared.SemSummary], by_raw_key: [String:Int], callers: shared.SemGroups, doc_module: shared4.DocModule, interner: foundation.Interner, name_ledger: names_mod.NameLedger?{None}) -> types.SemLocalStage? {
+    ^folded: foundation.TComptimeValue?{None}
     if name_ledger == .Val(ledger) {
-        folded = sema_comptime_fold(interner, function.tree, init, [SemaComptimeItemValue]{}, ledger.symbols)
+        folded = fold.comptime_fold(interner, function.tree, init, [shared3.ComptimeItemValue]{}, ledger.symbols)
     }
     if folded == .Val(value) {
         ^shown: ""
         // The source-like spelling: a string or character shows quoted.
-        if sema_user_template_ct_value(interner, [InternerDelta]{}, value) == .Val(checked) {
-            shown = ast_comptime_value_debug(checked)
+        if shared3.user_template_ct_value(interner, [foundation.InternerDelta]{}, value) == .Val(checked) {
+            shown = comptime.ast_comptime_value_debug(checked)
         }
-        if shown.len() > SEMINDEX_LOCAL_STAGE_VALUE_LIMIT { shown = "" }
-        return Val(SemLocalStage.Build{value: shown})
+        if shown.len() > LOCAL_STAGE_VALUE_LIMIT { shown = "" }
+        return Val(types.SemLocalStage.Build{value: shown})
     }
-    span: body_node(function.tree, init).span
+    span: foundation.node2(function.tree, init).span
     // The first read, in source order, of a value only the running program
     // has: a parameter, a mutable local, or a local computed at run time. A
     // binder inside the initializer (a lambda parameter, a block's own local)
@@ -127,38 +55,38 @@ semindex_local_stage: fn(function: FnBody, local: TLocal, init: Int, stages: [St
     ^pending: [Int]{init}
     ^cursor: 0
     loop cursor < pending.len() {
-        node: body_node(function.tree, pending[cursor])
+        node: foundation.node2(function.tree, pending[cursor])
         cursor += 1
         if node.kind == .Local(value) {
-            inner: semindex_local_stage_within(value.span, span)
+            inner: local_stage_within(value.span, span)
             if !value.generated && !inner && (read == None || node.span.start < read_at) {
                 ^compiled: false
-                if stages.get(semindex_local_type_key(value.name, value.span)) == .Val(known) {
+                if stages.get(shared.local_type_key(value.name, value.span)) == .Val(known) {
                     if known == .Build(_) { compiled = true }
                 }
                 if !compiled {
-                    read = Val(value.name)
+                    read = Val(value.name.copy())
                     read_at = node.span.start
                 }
             }
         }
         if node.kind == .Print(_) { printed = true }
-        body_each_expr_child(function.tree, node, fn(^pending, child: Int) { pending.push(child) })
+        body.each_expr_child(function.tree, node, fn(^pending, child: Int) { pending.push(child) })
     }
     if read == .Val(name) {
-        return Val(SemLocalStage.Run{reason: "it reads `{name}`, which only the running program knows"})
+        return Val(types.SemLocalStage.Run{reason: "it reads `{name}`, which only the running program knows"})
     }
-    if printed { return Val(SemLocalStage.Run{reason: "it prints text"}) }
-    if semindex_local_stage_effect(function, span, summaries, by_raw_key, callers, doc_module, name_ledger) == .Val(reason) {
-        return Val(SemLocalStage.Run{reason: reason})
+    if printed { return Val(types.SemLocalStage.Run{reason: "it prints text"}) }
+    if local_stage_effect(function, span, summaries, by_raw_key, callers, doc_module, name_ledger) == .Val(reason) {
+        return Val(types.SemLocalStage.Run{reason: reason})
     }
-    local_ty: type_syntax(interner, local.ty)
-    if semindex_local_stage_unstorable(local_ty) {
-        return Val(SemLocalStage.Run{reason: "it holds a `{type_name(local_ty)}`, which a build can't keep"})
+    local_ty: foundation.type_syntax(interner, local.ty)
+    if local_stage_unstorable(local_ty) {
+        return Val(types.SemLocalStage.Run{reason: "it holds a `{foundation.type_name(local_ty)}`, which a build can't keep"})
     }
     // Compiling tried it and left it to run time (a stop, running out of
     // steps, or code the compile-time evaluator can't run).
-    if local.run_time_reason == .Val(reason) { return Val(SemLocalStage.Run{reason: reason.copy()}) }
+    if local.run_time_reason == .Val(reason) { return Val(types.SemLocalStage.Run{reason: reason.copy()}) }
     None
 }
 
@@ -166,37 +94,37 @@ semindex_local_stage: fn(function: FnBody, local: TLocal, init: Int, stages: [St
 // solved effect of an indexed callee, or the written row of a callee outside
 // the indexed modules, that is not deny-only (a stop, memory, or waiting on
 // the program's own work). `callers` groups the module's call facts by caller.
-semindex_local_stage_effect: fn(function: FnBody, span: Span, summaries: [SemSummary], by_raw_key: [String:Int], callers: SemGroups, doc_module: JetDriverDocModule, name_ledger: NameLedger?{None}) -> String? {
-    group: semindex_group(callers, function.key)
+local_stage_effect: fn(function: foundation.FnBody, span: foundation.Span, summaries: [shared.SemSummary], by_raw_key: [String:Int], callers: shared.SemGroups, doc_module: shared4.DocModule, name_ledger: names_mod.NameLedger?{None}) -> String? {
+    group: shared.group2(callers, function.key)
     if group < 0 { return None }
     ^found: String?{None}
     ^found_at: 0
     ledger: name_ledger.copy() ?? return None
     loop fact_row in callers.groups[group] {
         fact: doc_module.call_facts[fact_row]
-        if !semindex_local_stage_within(fact.span, span) { skip }
+        if !local_stage_within(fact.span, span) { skip }
         if found != None && fact.span.start >= found_at { skip }
         callee_id: fact.callee ?? skip
         // The fact's caller is `function`, so a local callee is one of its own.
-        target: symbol_key(ledger.symbols, function.tree.symbols, callee_id)
+        target: types_mod.symbol_key(ledger.symbols, function.tree.symbols, callee_id)
         indexed: by_raw_key.get(target)
         ^first_effect: String?{None}
         if {
             indexed == .Val(index) -> {
                 loop effect_name in summaries[index].solved {
-                    if !authority_is_deny_only(effect_name) {
-                        first_effect = Val(semindex_local_stage_call(summaries[index].local, effect_name))
+                    if !foundation.is_deny_only(effect_name) {
+                        first_effect = Val(local_stage_call(summaries[index].local, effect_name))
                         break
                     }
                 }
             }
             fact.facts.effect_bound == .Val(bound) -> {
                 loop entry in bound {
-                    if !authority_is_deny_only(entry.name) {
+                    if !foundation.is_deny_only(entry.name) {
                         // An indexed callee is named by its summary's local key, any
                         // other by its key cut at Core's modules (semindex_function_key).
-                        callee_label: if semindex_function_key(target, [String:String]{}) == .Val(key) { key.local } else { target }
-                        first_effect = Val(semindex_local_stage_call(callee_label, entry.name))
+                        callee_label: if shared.function_key(target, [String:String]{}) == .Val(key) { key.local } else { target }
+                        first_effect = Val(local_stage_call(callee_label, entry.name))
                         break
                     }
                 }
@@ -211,22 +139,83 @@ semindex_local_stage_effect: fn(function: FnBody, span: Span, summaries: [SemSum
 }
 
 // Why a stage is not local: it calls `callee`, whose `effect_name` reaches out.
-semindex_local_stage_call: fn(callee: String, effect_name: String) -> String {
-    "it calls `{callee}`, which {authority_effect_action(effect_name)}"
+local_stage_call: fn(callee: String, effect_name: String) -> String {
+    "it calls `{callee}`, which {authority.effect_action(effect_name)}"
 }
 
 // A value a build can't hand to the running program: a function, a shared
 // cell, a trait object, or a collection or option of one.
-semindex_local_stage_unstorable: fn(ty: Type) -> Bool {
+local_stage_unstorable: fn(ty: foundation.Type) -> Bool {
     if ty == .Fn(_, _, _, _, _, _) { return true }
     if ty == .Shared(_) { return true }
     if ty == .TraitObject(_) { return true }
-    if ty == .List(element) { return semindex_local_stage_unstorable(element) }
-    if ty == .Option(inner) { return semindex_local_stage_unstorable(inner) }
-    if ty == .Map(_, _, value) { return semindex_local_stage_unstorable(value) }
+    if ty == .List(element) { return local_stage_unstorable(element) }
+    if ty == .Option(inner) { return local_stage_unstorable(inner) }
+    if ty == .Map(_, _, value) { return local_stage_unstorable(value) }
     false
 }
 
-semindex_local_stage_within: fn(inner: Span, outer: Span) -> Bool {
+local_stage_within: fn(inner: foundation.Span, outer: foundation.Span) -> Bool {
     inner.start >= outer.start && inner.end <= outer.end
+}
+
+shared: module {
+// The stage of every immutable local of `doc_module`'s checked bodies, keyed
+// as semindex_local_types keys its type. `summaries` holds the solved effect
+// rows of the indexed functions (semindex_summaries), `by_raw_key` their
+// rows by raw key (semindex_local_stage_rows); `interner` names the TypeIDs
+// of the bodies.
+local_stages: fn(doc_module: shared4.DocModule, summaries: [SemSummary], by_raw_key: [String:Int], interner: foundation.Interner, name_ledger: names_mod.NameLedger?{None}) -> [String:types.SemLocalStage] {
+    // The module's call facts by caller key.
+    ^callers: groups2()
+    loop (row, fact) in doc_module.call_facts { group_add(^callers, fact.caller_key, row) }
+    ^stages: [String:types.SemLocalStage]{}
+    loop function in doc_module.functions {
+        if function.synthetic { skip }
+        // Source order: a local reads the stage of the locals before it.
+        ^lets: [Int]{}
+        loop (row, statement) in function.tree.stmts {
+            if statement == .Let(local, _, _, _) {
+                if !local.mutable && !local.generated { lets.push(row) }
+            }
+        }
+        loop index in 1..<lets.len() {
+            value: lets[index]
+            start: local_stage_start(function.tree, value)
+            ^position: index
+            loop position > 0 && local_stage_start(function.tree, lets[position - 1]) > start {
+                lets[position] = lets[position - 1]
+                position -= 1
+            }
+            lets[position] = value
+        }
+        loop row in lets {
+            if function.tree.stmts[row] == .Let(local, _, init, _) {
+                key: local_type_key(local.name, local.span)
+                // A generic body's instances share spans and keep the first.
+                if stages.get(key) != None { skip }
+                stage: local_stage(function, local, init, stages, summaries, by_raw_key, callers, doc_module, interner, name_ledger) ?? skip
+                stages[key] = stage
+            }
+        }
+    }
+    stages
+}
+
+// Each summary's first row by raw key.
+local_stage_rows: fn(summaries: [SemSummary]) -> [String:Int] {
+    ^by_raw_key: [String:Int]{}
+    loop (row, summary) in summaries {
+        if by_raw_key.get(summary.raw_key) == None { ^_: by_raw_key.add(summary.raw_key.copy(), row) }
+    }
+    by_raw_key
+}
+
+// The stage as hover prose.
+local_stage_text: fn(stage: types.SemLocalStage) -> String {
+    if stage == {
+        .Build(value) -> if value == "" { "Computed while compiling." } else { "Computed while compiling: `{value}`." }
+        .Run(reason) -> "Computed at run time: {reason}."
+    }
+}
 }

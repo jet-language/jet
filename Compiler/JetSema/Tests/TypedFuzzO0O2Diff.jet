@@ -1,0 +1,858 @@
+// Differential O0 vs O2 fuzzer for well-typed Jet programs.
+//
+// Generates a fixed deterministic budget of well-typed programs covering
+// arbitrary-precision and fixed-width arithmetic (including overflow modes,
+// division, remainder, shifts, and bitwise ops), list/string indexing and
+// slicing, mutable and read views/borrows, maps and lists, enums and pattern
+// matches, capturing closures, and deterministic runtime traps. Every seed is
+// logged, compiled and executed at both -O0 and -O2, and checked for zero ICEs,
+// zero signals/timeouts, exact exit-code agreement, and exact stdout agreement.
+use {
+    tf_files: core.files
+    tf_process: core.process
+    tf_sys: core.sys
+    tf_time: core.time
+}
+
+priv TF_DEFAULT_SEED_START: 10001
+priv TF_DEFAULT_BUDGET: 16
+priv TF_TIMEOUT_MS: 60000
+priv TF_EXIT_TRAP: 70
+priv TF_EXIT_ICE: 101
+priv TF_MAX_JOBS: 6
+
+priv TypedFuzzRNG: struct {
+    state: Int,
+}
+
+priv TypedFuzzEnv: struct {
+    ints: [String],
+    i32s: [String],
+    bools: [String],
+    enums: [String],
+    has_state: Bool,
+    has_list: Bool,
+    has_map: Bool,
+}
+
+priv TypedFuzzCase: struct {
+    seed: Int,
+    kind: String,
+    expected_exit: Int,
+    file_name: String,
+    source: String,
+}
+
+priv tf_rng_new: fn(seed: Int) -> TypedFuzzRNG {
+    ^rng: TypedFuzzRNG{state: (seed * 2654435761 + 1013904223) % 4611686018427387904}
+    if rng.state < 0 { rng.state = -rng.state }
+    ^_: tf_rng_next(^rng)
+    ^_: tf_rng_next(^rng)
+    ^_: tf_rng_next(^rng)
+    rng
+}
+
+priv tf_rng_next: fn(rng: ^TypedFuzzRNG) -> Int {
+    rng.state = (rng.state * 6364136223846793005 + 1442695040888963407) % 4611686018427387904
+    if rng.state < 0 { rng.state = rng.state + 4611686018427387904 }
+    (rng.state >> 29) % 2147483648
+}
+
+priv tf_rng_range: fn(rng: ^TypedFuzzRNG, lo: Int, hi: Int) -> Int {
+    if hi <= lo { return lo }
+    lo + (tf_rng_next(^rng) % (hi - lo))
+}
+
+priv tf_rng_bool: fn(rng: ^TypedFuzzRNG) -> Bool {
+    (tf_rng_next(^rng) % 2) == 0
+}
+
+priv tf_pick_name: fn(rng: ^TypedFuzzRNG, names: [String]) -> String {
+    idx: tf_rng_range(^rng, 0, names.len())
+    "{names[idx]}"
+}
+
+priv tf_gen_int_atom: fn(rng: ^TypedFuzzRNG, env: TypedFuzzEnv) -> String {
+    choice: tf_rng_range(^rng, 0, 12)
+    if choice < 5 && env.ints.len() > 0 {
+        return tf_pick_name(^rng, env.ints)
+    }
+    if choice == 5 && env.has_state {
+        return if tf_rng_bool(^rng) { "st.acc" } else { "st.count" }
+    }
+    if choice == 6 && env.has_list {
+        return "xs.len()"
+    }
+    if choice == 7 && env.has_map {
+        k: tf_rng_range(^rng, 0, 4)
+        fb: tf_rng_range(^rng, -5, 6)
+        return "(mp.get(\"k{k}\") ?? {fb})"
+    }
+    edge: tf_rng_range(^rng, 0, 11)
+    if edge == {
+        0 -> "0"
+        1 -> "1"
+        2 -> "(-1)"
+        3 -> "(-7)"
+        4 -> "64"
+        5 -> "tf_oi(9223372036854775807)"
+        6 -> "tf_oi(-9223372036854775808)"
+        7 -> "tf_oi({tf_rng_range(^rng, -25, 26)})"
+        8 -> "{tf_rng_range(^rng, 2, 19)}"
+        9 -> "(-{tf_rng_range(^rng, 2, 19)})"
+        else -> "{tf_rng_range(^rng, 0, 100)}"
+    }
+}
+
+priv tf_gen_i32_atom: fn(rng: ^TypedFuzzRNG, env: TypedFuzzEnv) -> String {
+    if env.i32s.len() > 0 && tf_rng_range(^rng, 0, 10) < 5 {
+        return tf_pick_name(^rng, env.i32s)
+    }
+    if env.has_state && tf_rng_range(^rng, 0, 6) == 0 {
+        return "st.tag"
+    }
+    edge: tf_rng_range(^rng, 0, 10)
+    if edge == {
+        0 -> "I32{{0}}"
+        1 -> "I32{{1}}"
+        2 -> "I32{{-1}}"
+        3 -> "tf_o32(I32{{2147483647}})"
+        4 -> "tf_o32(I32{{-2147483648}})"
+        5 -> "tf_o32(I32{{{tf_rng_range(^rng, -500, 501)}}})"
+        6 -> "I32{{1024}}"
+        7 -> "I32{{-1024}}"
+        8 -> "I32{{32767}}"
+        else -> "I32{{{tf_rng_range(^rng, -100, 101)}}}"
+    }
+}
+
+priv tf_gen_bool_expr: fn(rng: ^TypedFuzzRNG, env: TypedFuzzEnv, depth: Int) -> String {
+    if depth <= 0 {
+        if env.bools.len() > 0 && tf_rng_bool(^rng) {
+            return tf_pick_name(^rng, env.bools)
+        }
+        return if tf_rng_bool(^rng) { "true" } else { "false" }
+    }
+    kind: tf_rng_range(^rng, 0, 7)
+    if kind == {
+        0 -> {
+            a: tf_gen_int_expr(^rng, env, depth - 1)
+            b: tf_gen_int_expr(^rng, env, depth - 1)
+            op: tf_pick_name(^rng, [String]{"==", "!=", "<", "<=", ">", ">="})
+            "({a} {op} {b})"
+        }
+        1 -> {
+            a: tf_gen_i32_expr(^rng, env, depth - 1)
+            b: tf_gen_i32_expr(^rng, env, depth - 1)
+            op: tf_pick_name(^rng, [String]{"==", "!=", "<", "<=", ">", ">="})
+            "({a} {op} {b})"
+        }
+        2 -> {
+            a: tf_gen_bool_expr(^rng, env, depth - 1)
+            b: tf_gen_bool_expr(^rng, env, depth - 1)
+            op: if tf_rng_bool(^rng) { "&&" } else { "||" }
+            "({a} {op} {b})"
+        }
+        3 -> "(!({tf_gen_bool_expr(^rng, env, depth - 1)}))"
+        4 -> {
+            a: tf_gen_i32_atom(^rng, env)
+            b: tf_gen_i32_atom(^rng, env)
+            op: tf_pick_name(^rng, [String]{"+", "-", "*"})
+            "(checked({a} {op} {b}) == None)"
+        }
+        5 -> {
+            if env.has_list {
+                idx: tf_rng_range(^rng, -2, 8)
+                "(xs.get({idx}) != None)"
+            } else {
+                "({tf_gen_int_atom(^rng, env)} >= 0)"
+            }
+        }
+        else -> {
+            if env.bools.len() > 0 { tf_pick_name(^rng, env.bools) } else { "({tf_gen_int_atom(^rng, env)} != 0)" }
+        }
+    }
+}
+
+priv tf_gen_enum_expr: fn(rng: ^TypedFuzzRNG, env: TypedFuzzEnv, depth: Int) -> String {
+    if depth <= 0 && env.enums.len() > 0 && tf_rng_bool(^rng) {
+        return "tf_clone_val({tf_pick_name(^rng, env.enums)})"
+    }
+    kind: tf_rng_range(^rng, 0, 5)
+    if kind == {
+        0 -> "FuzzVal.Leaf({tf_gen_int_expr(^rng, env, depth - 1)})"
+        1 -> "FuzzVal.Pair{{left: {tf_gen_int_expr(^rng, env, depth - 1)}, right: {tf_gen_int_expr(^rng, env, depth - 1)}}}"
+        2 -> "FuzzVal.Flag({tf_gen_bool_expr(^rng, env, depth - 1)})"
+        3 -> "FuzzVal.Empty"
+        else -> {
+            if depth > 0 {
+                cond: tf_gen_bool_expr(^rng, env, 0)
+                t_arm: tf_gen_enum_expr(^rng, env, depth - 1)
+                f_arm: tf_gen_enum_expr(^rng, env, depth - 1)
+                "(if {cond} {{ {t_arm} }} else {{ {f_arm} }})"
+            } else if env.enums.len() > 0 {
+                "tf_clone_val({tf_pick_name(^rng, env.enums)})"
+            } else {
+                "FuzzVal.Empty"
+            }
+        }
+    }
+}
+
+priv tf_gen_i32_expr: fn(rng: ^TypedFuzzRNG, env: TypedFuzzEnv, depth: Int) -> String {
+    if depth <= 0 {
+        return tf_gen_i32_atom(^rng, env)
+    }
+    kind: tf_rng_range(^rng, 0, 9)
+    if kind == {
+        0 -> {
+            a: tf_gen_i32_expr(^rng, env, depth - 1)
+            b: tf_gen_i32_expr(^rng, env, depth - 1)
+            op: tf_pick_name(^rng, [String]{"+", "-", "*"})
+            "wrapping({a} {op} {b})"
+        }
+        1 -> {
+            a: tf_gen_i32_expr(^rng, env, depth - 1)
+            b: tf_gen_i32_expr(^rng, env, depth - 1)
+            op: tf_pick_name(^rng, [String]{"+", "-", "*"})
+            "saturating({a} {op} {b})"
+        }
+        2 -> {
+            a: tf_gen_i32_expr(^rng, env, depth - 1)
+            b: tf_gen_i32_expr(^rng, env, depth - 1)
+            fb: tf_gen_i32_atom(^rng, env)
+            op: tf_pick_name(^rng, [String]{"+", "-", "*"})
+            "(checked({a} {op} {b}) ?? {fb})"
+        }
+        3 -> "tf_i32_div({tf_gen_i32_expr(^rng, env, depth - 1)}, {tf_gen_i32_expr(^rng, env, depth - 1)})"
+        4 -> "tf_i32_rem({tf_gen_i32_expr(^rng, env, depth - 1)}, {tf_gen_i32_expr(^rng, env, depth - 1)})"
+        5 -> "tf_i32_shl({tf_gen_i32_expr(^rng, env, depth - 1)}, {tf_gen_i32_atom(^rng, env)})"
+        6 -> "tf_i32_shr({tf_gen_i32_expr(^rng, env, depth - 1)}, {tf_gen_i32_atom(^rng, env)})"
+        7 -> {
+            a: tf_gen_i32_expr(^rng, env, depth - 1)
+            b: tf_gen_i32_expr(^rng, env, depth - 1)
+            op: tf_pick_name(^rng, [String]{"&", "|", "~"})
+            "({a} {op} {b})"
+        }
+        else -> {
+            cond: tf_gen_bool_expr(^rng, env, depth - 1)
+            t_arm: tf_gen_i32_expr(^rng, env, depth - 1)
+            f_arm: tf_gen_i32_expr(^rng, env, depth - 1)
+            "(if {cond} {{ {t_arm} }} else {{ {f_arm} }})"
+        }
+    }
+}
+
+priv tf_gen_int_expr: fn(rng: ^TypedFuzzRNG, env: TypedFuzzEnv, depth: Int) -> String {
+    if depth <= 0 {
+        return tf_gen_int_atom(^rng, env)
+    }
+    kind: tf_rng_range(^rng, 0, 14)
+    if kind == {
+        0 -> {
+            a: tf_gen_int_expr(^rng, env, depth - 1)
+            b: tf_gen_int_expr(^rng, env, depth - 1)
+            op: tf_pick_name(^rng, [String]{"+", "-", "*"})
+            "({a} {op} {b})"
+        }
+        1 -> {
+            a: tf_gen_int_expr(^rng, env, depth - 1)
+            b: tf_gen_int_expr(^rng, env, depth - 1)
+            op: tf_pick_name(^rng, [String]{"/%", "%", "%%"})
+            "({a} {op} tf_nz({b}))"
+        }
+        2 -> {
+            a: tf_gen_int_expr(^rng, env, depth - 1)
+            s: tf_gen_int_atom(^rng, env)
+            op: if tf_rng_bool(^rng) { "<<" } else { ">>" }
+            "({a} {op} tf_shift({s}))"
+        }
+        3 -> "(-({tf_gen_int_expr(^rng, env, depth - 1)}))"
+        4 -> {
+            a: tf_gen_int_expr(^rng, env, depth - 1)
+            b: tf_gen_int_expr(^rng, env, depth - 1)
+            op: tf_pick_name(^rng, [String]{"&", "|", "~"})
+            "({a} {op} {b})"
+        }
+        5 -> {
+            cond: tf_gen_bool_expr(^rng, env, depth - 1)
+            t_arm: tf_gen_int_expr(^rng, env, depth - 1)
+            f_arm: tf_gen_int_expr(^rng, env, depth - 1)
+            "(if {cond} {{ {t_arm} }} else {{ {f_arm} }})"
+        }
+        6 -> {
+            ev: tf_gen_enum_expr(^rng, env, depth - 1)
+            "tf_eval_val({ev})"
+        }
+        7 -> {
+            ev: tf_gen_enum_expr(^rng, env, 0)
+            k: tf_rng_range(^rng, 1, 9)
+            "(if {ev} == {{ .Leaf(lv) -> lv + {k}, .Pair(pa, pb) -> pa - pb, .Flag(fl) -> if fl {{ {k} }} else {{ -{k} }}, .Empty -> 0 }})"
+        }
+        8 -> {
+            cap: tf_gen_int_atom(^rng, env)
+            arg: tf_gen_int_expr(^rng, env, depth - 1)
+            k: tf_rng_range(^rng, 1, 7)
+            "tf_apply_twice(fn(p: Int) -> Int {{ (p + {cap}) %% tf_nz({k} + 2) }}, {arg})"
+        }
+        9 -> "Int{{{tf_gen_i32_expr(^rng, env, depth - 1)}}}"
+        10 -> {
+            if env.has_list {
+                idx: tf_gen_int_atom(^rng, env)
+                "xs[tf_idx({idx}, xs.len())]"
+            } else {
+                "({tf_gen_int_expr(^rng, env, depth - 1)} + 1)"
+            }
+        }
+        11 -> {
+            if env.has_list {
+                idx: tf_gen_int_atom(^rng, env)
+                fb: tf_gen_int_atom(^rng, env)
+                "(xs.get({idx}) ?? {fb})"
+            } else {
+                tf_gen_int_atom(^rng, env)
+            }
+        }
+        12 -> {
+            if env.has_list {
+                a: tf_gen_int_atom(^rng, env)
+                b: tf_gen_int_atom(^rng, env)
+                "tf_slice_sum(xs, {a}, {b})"
+            } else {
+                tf_gen_int_atom(^rng, env)
+            }
+        }
+        else -> tf_gen_int_atom(^rng, env)
+    }
+}
+
+priv tf_program_prelude: fn() -> String {
+    lines: [String]{
+        "FuzzVal: enum {{",
+        "    Leaf(Int),",
+        "    Pair(left: Int, right: Int),",
+        "    Flag(Bool),",
+        "    Empty,",
+        "}}",
+        "",
+        "FuzzState: struct {{",
+        "    acc: Int,",
+        "    count: Int,",
+        "    tag: I32,",
+        "}}",
+        "",
+        "tf_oi: fn(x: Int) -> Int {{ x }}",
+        "tf_o32: fn(x: I32) -> I32 {{ x }}",
+        "tf_o8: fn(x: U8) -> U8 {{ x }}",
+        "tf_nz: fn(x: Int) -> Int {{ if x == 0 {{ 1 }} else {{ x }} }}",
+        "tf_shift: fn(x: Int) -> Int {{",
+        "    m: x % 71",
+        "    if m < 0 {{ m + 71 }} else {{ m }}",
+        "}}",
+        "tf_idx: fn(x: Int, n: Int) -> Int {{",
+        "    if n <= 0 {{ return 0 }}",
+        "    m: x % n",
+        "    if m < 0 {{ m + n }} else {{ m }}",
+        "}}",
+        "tf_i32_div: fn(a: I32, b: I32) -> I32 {{",
+        "    if b == I32{{0}} {{ return a }}",
+        "    if a == I32{{-2147483648}} && b == I32{{-1}} {{ return I32{{2147483647}} }}",
+        "    a / b",
+        "}}",
+        "tf_i32_rem: fn(a: I32, b: I32) -> I32 {{",
+        "    if b == I32{{0}} {{ return I32{{0}} }}",
+        "    if a == I32{{-2147483648}} && b == I32{{-1}} {{ return I32{{0}} }}",
+        "    a %% b",
+        "}}",
+        "tf_i32_shl: fn(a: I32, s: I32) -> I32 {{",
+        "    ^k: Int{{s}} % 32",
+        "    if k < 0 {{ k = k + 32 }}",
+        "    I32{{a << I32{{k}}}}",
+        "}}",
+        "tf_i32_shr: fn(a: I32, s: I32) -> I32 {{",
+        "    ^k: Int{{s}} % 32",
+        "    if k < 0 {{ k = k + 32 }}",
+        "    I32{{a >> I32{{k}}}}",
+        "}}",
+        "tf_bump_int: fn(target: ^Int, delta: Int) {{",
+        "    target = target + delta",
+        "}}",
+        "tf_bump_state: fn(st: ^FuzzState, d: Int, w: I32) {{",
+        "    st.acc = st.acc + d",
+        "    st.count = st.count + 1",
+        "    st.tag = wrapping(st.tag + w)",
+        "}}",
+        "tf_mutate_list: fn(xs: ^[Int], v: Int, idx_raw: Int) {{",
+        "    if xs.len() > 0 {{",
+        "        pos: tf_idx(idx_raw, xs.len())",
+        "        xs[pos] = xs[pos] + v",
+        "    }}",
+        "    xs.push(v)",
+        "}}",
+        "tf_slice_sum: fn(xs: [Int], a: Int, b: Int) -> Int {{",
+        "    n: xs.len()",
+        "    if n == 0 {{ return 0 }}",
+        "    p: tf_idx(a, n)",
+        "    q: tf_idx(b, n + 1)",
+        "    lo: if p <= q {{ p }} else {{ q }}",
+        "    hi: if p <= q {{ q }} else {{ p }}",
+        "    sub: xs[lo..<hi]",
+        "    ^sum: sub.len()",
+        "    loop item in sub {{ sum = sum + item }}",
+        "    sum",
+        "}}",
+        "tf_eval_val: fn(v: FuzzVal) -> Int {{",
+        "    if v == {{",
+        "        .Leaf(a) -> a",
+        "        .Pair(a, b) -> a * 3 - b",
+        "        .Flag(flag) -> if flag {{ 17 }} else {{ -19 }}",
+        "        .Empty -> 0",
+        "    }}",
+        "}}",
+        "tf_clone_val: fn(v: FuzzVal) -> FuzzVal {{",
+        "    if v == {{",
+        "        .Leaf(a) -> FuzzVal.Leaf(a)",
+        "        .Pair(a, b) -> FuzzVal.Pair{{left: a, right: b}}",
+        "        .Flag(flag) -> FuzzVal.Flag(flag)",
+        "        .Empty -> FuzzVal.Empty",
+        "    }}",
+        "}}",
+        "tf_apply_twice: fn(f: fn(Int) -> Int, x: Int) -> Int {{",
+        "    f(f(x))",
+        "}}",
+        "tf_fold_ints: fn(xs: [Int], init: Int, f: fn(Int, Int) -> Int) -> Int {{",
+        "    ^acc: init",
+        "    loop x in xs {{ acc = f(acc, x) }}",
+        "    acc",
+        "}}",
+        "",
+    }
+    lines.join("\n")
+}
+
+priv tf_generate_normal_program: fn(seed: Int, rng: ^TypedFuzzRNG) -> TypedFuzzCase {
+    ^lines: [String]{tf_program_prelude()}
+
+    // Helper A: exercises arithmetic, fixed-width ops, borrows, and list mutation.
+    ha_env0: TypedFuzzEnv{
+        ints: [String]{"a"},
+        i32s: [String]{"b"},
+        bools: [String]{},
+        enums: [String]{},
+        has_state: true,
+        has_list: true,
+        has_map: false,
+    }
+    ha_e1: tf_gen_int_expr(^rng, ha_env0, 2)
+    ha_env1: TypedFuzzEnv{
+        ints: [String]{"a", "c"},
+        i32s: [String]{"b"},
+        bools: [String]{},
+        enums: [String]{},
+        has_state: true,
+        has_list: true,
+        has_map: false,
+    }
+    ha_cond: tf_gen_bool_expr(^rng, ha_env1, 1)
+    ha_w1: tf_gen_i32_expr(^rng, ha_env1, 2)
+    ha_env2: TypedFuzzEnv{
+        ints: [String]{"a", "c"},
+        i32s: [String]{"b", "w"},
+        bools: [String]{"flag"},
+        enums: [String]{},
+        has_state: true,
+        has_list: true,
+        has_map: false,
+    }
+    ha_e2: tf_gen_int_expr(^rng, ha_env2, 2)
+    ha_ret_t: tf_gen_int_expr(^rng, ha_env2, 1)
+    ha_ret_f: tf_gen_int_expr(^rng, ha_env2, 1)
+    lines.push("tf_helper_a: fn(a: Int, b: I32, st: ^FuzzState, xs: ^[Int]) -> Int {{")
+    lines.push("    c: {ha_e1}")
+    lines.push("    flag: {ha_cond}")
+    lines.push("    w: {ha_w1}")
+    lines.push("    tf_bump_state(^st, c %% tf_nz(97), w)")
+    lines.push("    tf_mutate_list(^xs, ({ha_e2}) %% tf_nz(53), a)")
+    lines.push("    if flag {{ {ha_ret_t} }} else {{ {ha_ret_f} }}")
+    lines.push("}}")
+    lines.push("")
+
+    // Helper B: exercises enums, matches, and closures.
+    hb_env0: TypedFuzzEnv{
+        ints: [String]{"x"},
+        i32s: [String]{},
+        bools: [String]{},
+        enums: [String]{"v"},
+        has_state: false,
+        has_list: false,
+        has_map: false,
+    }
+    hb_e1: tf_gen_int_expr(^rng, hb_env0, 2)
+    hb_env1: TypedFuzzEnv{
+        ints: [String]{"x", "base"},
+        i32s: [String]{},
+        bools: [String]{},
+        enums: [String]{"v"},
+        has_state: false,
+        has_list: false,
+        has_map: false,
+    }
+    hb_enum: tf_gen_enum_expr(^rng, hb_env1, 2)
+    lines.push("tf_helper_b: fn(x: Int, v: FuzzVal) -> FuzzVal {{")
+    lines.push("    base: tf_eval_val(v) + ({hb_e1}) %% tf_nz(41)")
+    lines.push("    {hb_enum}")
+    lines.push("}}")
+    lines.push("")
+
+    // Main body: combines all feature classes with bounded loops, maps, slices,
+    // views/borrows, enums/matches, and capturing closures.
+    init_acc: tf_rng_range(^rng, -50, 51)
+    init_w: tf_rng_range(^rng, -1000, 1001)
+    init_l0: tf_rng_range(^rng, -20, 21)
+    init_l1: tf_rng_range(^rng, -20, 21)
+    init_l2: tf_rng_range(^rng, -20, 21)
+    init_l3: tf_rng_range(^rng, -20, 21)
+    loop_iters: tf_rng_range(^rng, 3, 6)
+    str_lo: tf_rng_range(^rng, 0, 5)
+    str_hi: tf_rng_range(^rng, str_lo, 10)
+    clos_bias: tf_rng_range(^rng, -9, 10)
+    clos_mod: tf_rng_range(^rng, 5, 19)
+
+    run_env: TypedFuzzEnv{
+        ints: [String]{"acc", "step", "h_res"},
+        i32s: [String]{"w"},
+        bools: [String]{"cond"},
+        enums: [String]{"ev"},
+        has_state: true,
+        has_list: true,
+        has_map: true,
+    }
+    step_int: tf_gen_int_expr(^rng, run_env, 2)
+    step_i32: tf_gen_i32_expr(^rng, run_env, 2)
+    step_bool: tf_gen_bool_expr(^rng, run_env, 1)
+    step_map_v: tf_gen_int_expr(^rng, run_env, 1)
+    step_enum: tf_gen_enum_expr(^rng, run_env, 1)
+    post_int: tf_gen_int_expr(^rng, run_env, 2)
+    post_i32: tf_gen_i32_expr(^rng, run_env, 2)
+    map_k_idx: tf_rng_range(^rng, 0, 4)
+    u8_a: tf_rng_range(^rng, 1, 200)
+    u8_b: tf_rng_range(^rng, 1, 200)
+    u8_sh: tf_rng_range(^rng, 0, 7)
+
+    lines.push("run: fn() {{")
+    lines.push("    ^acc: tf_oi({init_acc})")
+    lines.push("    ^w: tf_o32(I32{{{init_w}}})")
+    lines.push("    ^xs: [Int]{{{init_l0}, {init_l1}, {init_l2}, {init_l3}}}")
+    lines.push("    ^mp: [String:Int]{{\"k0\": {init_l0}, \"k1\": {init_l1}, \"k2\": {init_l2}, \"k3\": {init_l3}}}")
+    lines.push("    ^st: FuzzState{{acc: acc, count: 0, tag: w}}")
+    lines.push("    ^ev: FuzzVal.Pair{{left: {init_l0}, right: {init_l1}}}")
+    lines.push("    ^cond: true")
+    lines.push("    ^h_res: 0")
+    lines.push("    loop step in 0..<{loop_iters} {{")
+    lines.push("        h_res = tf_helper_a(acc + step, w, ^st, ^xs)")
+    lines.push("        delta: ({step_int}) %% tf_nz(1009)")
+    lines.push("        tf_bump_int(^acc, delta)")
+    lines.push("        w = {step_i32}")
+    lines.push("        cond = {step_bool}")
+    lines.push("        key: \"k{{step % 4}}\"")
+    lines.push("        mp[key] = ({step_map_v}) %% tf_nz(257)")
+    lines.push("        ev = tf_helper_b(step, {step_enum})")
+    lines.push("        if cond && xs.len() > 2 {{")
+    lines.push("            ^_: xs.pop()")
+    lines.push("        }}")
+    lines.push("    }}")
+    lines.push("    // Extra fixed-width U8 wrapping/saturating/shift parity.")
+    lines.push("    ua: tf_o8(U8{{{u8_a}}})")
+    lines.push("    ub: tf_o8(U8{{{u8_b}}})")
+    lines.push("    u_res: Int{{wrapping(ua + ub)}} + Int{{saturating(ua - ub)}} + Int{{U8{{ua >> U8{{{u8_sh}}}}}}}")
+    lines.push("    // Exact Int big-shift and floored/truncated division parity.")
+    lines.push("    big_s: (tf_oi(1) << tf_oi(65)) >> tf_oi(63)")
+    lines.push("    div_s: (tf_oi(-7) /% tf_oi(2)) + (tf_oi(-7) % tf_oi(2)) + (tf_oi(-7) %% tf_oi(2))")
+    lines.push("    // Final expressions with closures, map/filter, slicing, and string slice.")
+    lines.push("    step: {loop_iters}")
+    lines.push("    acc = (acc + ({post_int}) %% tf_nz(4099)) + u_res + big_s + div_s")
+    lines.push("    w = {post_i32}")
+    lines.push("    bias: tf_oi({clos_bias}) + (mp.get(\"k{map_k_idx}\") ?? 0)")
+    lines.push("    mapped: xs.map(fn(x: Int) -> Int {{ (x + bias) %% tf_nz({clos_mod}) }})")
+    lines.push("    kept: mapped.filter(fn(x: Int) -> Bool {{ x >= 0 }})")
+    lines.push("    clos_res: tf_fold_ints(kept, tf_apply_twice(fn(z: Int) -> Int {{ z * 2 + bias }}, st.count), fn(a: Int, b: Int) -> Int {{ a + b * 3 }})")
+    lines.push("    ^xs_sum: 0")
+    lines.push("    loop v in xs {{ xs_sum = xs_sum + v }}")
+    lines.push("    slice_chk: tf_slice_sum(xs, acc, st.count)")
+    lines.push("    mp_sum: (mp.get(\"k0\") ?? 0) + (mp.get(\"k1\") ?? 0) * 3 + (mp.get(\"k2\") ?? 0) * 5 + (mp.get(\"k3\") ?? 0) * 7")
+    lines.push("    sample: \"héllo_fuzz_0123\"")
+    lines.push("    str_chk: sample[{str_lo}..<{str_hi}].len()")
+    lines.push("    print(\"seed={seed} int={{acc}} i32={{w}}\")")
+    lines.push("    print(\"state={{st.acc}},{{st.count}},{{st.tag}}\")")
+    lines.push("    print(\"list={{xs.len()}},{{xs_sum}},{{slice_chk}}\")")
+    lines.push("    print(\"map={{mp.len()}},{{mp_sum}}\")")
+    lines.push("    print(\"enum={{tf_eval_val(ev)}} clos={{clos_res}} str={{str_chk}}\")")
+    lines.push("}}")
+    lines.push("")
+
+    TypedFuzzCase{
+        seed: seed,
+        kind: "normal",
+        expected_exit: 0,
+        file_name: "seed_{seed}_normal.jet",
+        source: lines.join("\n"),
+    }
+}
+
+priv tf_generate_trap_program: fn(seed: Int, trap_kind: Int, rng: ^TypedFuzzRNG) -> TypedFuzzCase {
+    ^lines: [String]{tf_program_prelude()}
+
+    base_a: tf_rng_range(^rng, 3, 40)
+    base_b: tf_rng_range(^rng, 2, 15)
+    list_n: tf_rng_range(^rng, 2, 6)
+    ^init_items: [String]{}
+    loop i in 0..<list_n {
+        init_items.push("{tf_rng_range(^rng, -20, 21) + i}")
+    }
+
+    ^kind_name: ""
+    ^trap_lines: [String]{}
+    if trap_kind == {
+        0 -> {
+            kind_name = "trap_i32_overflow"
+            op_sel: tf_rng_range(^rng, 0, 3)
+            if op_sel == 0 {
+                k: tf_rng_range(^rng, 1, 10)
+                trap_lines.push("    bad: tf_o32(I32{{2147483647}}) + tf_o32(I32{{{k}}})")
+            } else if op_sel == 1 {
+                k: tf_rng_range(^rng, 1, 10)
+                trap_lines.push("    bad: tf_o32(I32{{-2147483648}}) - tf_o32(I32{{{k}}})")
+            } else {
+                k: tf_rng_range(^rng, 50000, 90000)
+                trap_lines.push("    bad: tf_o32(I32{{{k}}}) * tf_o32(I32{{{k}}})")
+            }
+            trap_lines.push("    print(bad)")
+        }
+        1 -> {
+            kind_name = "trap_div_zero"
+            op_sel: tf_rng_range(^rng, 0, 4)
+            if op_sel == 0 {
+                trap_lines.push("    bad: tf_oi({base_a}) /% tf_oi(0)")
+            } else if op_sel == 1 {
+                trap_lines.push("    bad: tf_oi({base_a}) % tf_oi(0)")
+            } else if op_sel == 2 {
+                trap_lines.push("    bad: tf_oi({base_a}) %% tf_oi(0)")
+            } else {
+                trap_lines.push("    bad: tf_o32(I32{{{base_a}}}) / tf_o32(I32{{0}})")
+            }
+            trap_lines.push("    print(bad)")
+        }
+        2 -> {
+            kind_name = "trap_i32_div_overflow"
+            trap_lines.push("    bad: tf_o32(I32{{-2147483648}}) / tf_o32(I32{{-1}})")
+            trap_lines.push("    print(bad)")
+        }
+        3 -> {
+            kind_name = "trap_neg_shift"
+            neg_k: tf_rng_range(^rng, 1, 9)
+            op: if tf_rng_bool(^rng) { "<<" } else { ">>" }
+            trap_lines.push("    bad: tf_oi({base_a}) {op} tf_oi(-{neg_k})")
+            trap_lines.push("    print(bad)")
+        }
+        4 -> {
+            kind_name = "trap_fixed_shift"
+            if tf_rng_bool(^rng) {
+                k: tf_rng_range(^rng, 8, 16)
+                trap_lines.push("    bad: U8{{tf_o8(U8{{{base_b}}}) << tf_o8(U8{{{k}}})}}")
+            } else {
+                k: tf_rng_range(^rng, 32, 40)
+                trap_lines.push("    bad: I32{{tf_o32(I32{{{base_b}}}) << tf_o32(I32{{{k}}})}}")
+            }
+            trap_lines.push("    print(bad)")
+        }
+        5 -> {
+            kind_name = "trap_index_oob"
+            if tf_rng_bool(^rng) {
+                extra: tf_rng_range(^rng, 0, 5)
+                trap_lines.push("    print(xs[tf_oi(xs.len() + {extra})])")
+            } else {
+                neg_idx: tf_rng_range(^rng, 1, 4)
+                trap_lines.push("    xs[tf_oi(-{neg_idx})] = 99")
+                trap_lines.push("    print(xs.len())")
+            }
+        }
+        6 -> {
+            kind_name = "trap_slice_oob"
+            extra: tf_rng_range(^rng, 1, 6)
+            trap_lines.push("    sub: xs[0..<tf_oi(xs.len() + {extra})]")
+            trap_lines.push("    print(sub.len())")
+        }
+        else -> {
+            kind_name = "trap_narrow_oob"
+            over: tf_rng_range(^rng, 256, 512)
+            trap_lines.push("    bad: U8{{tf_oi({over})}}")
+            trap_lines.push("    print(bad)")
+        }
+    }
+
+    lines.push("run: fn() {{")
+    lines.push("    ^st: FuzzState{{acc: tf_oi({base_a}), count: 0, tag: tf_o32(I32{{{base_b}}})}}")
+    lines.push("    ^xs: [Int]{{{init_items.join(", ")}}}")
+    lines.push("    tf_bump_state(^st, tf_eval_val(FuzzVal.Pair{{left: {base_a}, right: {base_b}}}), wrapping(st.tag * I32{{3}}))")
+    lines.push("    tf_mutate_list(^xs, st.acc %% tf_nz({base_b}), {base_a})")
+    lines.push("    print(\"pre={seed}:{{st.acc}},{{st.tag}},{{xs.len()}}\")")
+    loop tline in trap_lines {
+        lines.push("{tline}")
+    }
+    lines.push("}}")
+    lines.push("")
+
+    TypedFuzzCase{
+        seed: seed,
+        kind: "{kind_name}",
+        expected_exit: TF_EXIT_TRAP,
+        file_name: "seed_{seed}_{kind_name}.jet",
+        source: lines.join("\n"),
+    }
+}
+
+priv tf_generate_case: fn(seed: Int, slot: Int) -> TypedFuzzCase {
+    ^rng: tf_rng_new(seed)
+    cycle: slot % 16
+    if cycle < 8 {
+        return tf_generate_normal_program(seed, ^rng)
+    }
+    tf_generate_trap_program(seed, cycle - 8, ^rng)
+}
+
+priv tf_jet_binary: fn() -> String {
+    if tf_sys.get("JET") == .Val(path) {
+        if path != "" { return path }
+    }
+    candidates: [String]{
+        "Compiler/JetCLI/.jet/build/jet",
+        "../JetCLI/.jet/build/jet",
+        "../../JetCLI/.jet/build/jet",
+    }
+    loop candidate in candidates {
+        if tf_files.exists(candidate) { return "{candidate}" }
+    }
+    tf_process.which("jet") ?? panic("typed_fuzz_o0_o2_diff: set JET or build Compiler/JetCLI/.jet/build/jet")
+}
+
+priv tf_env_int: fn(name: String, fallback: Int) -> Int {
+    if tf_sys.get(name) == .Val(raw) {
+        if raw != "" {
+            return Int.parse(raw) !! panic("typed_fuzz_o0_o2_diff: invalid {name}=`{raw}`")
+        }
+    }
+    fallback
+}
+
+priv tf_run_jobs: fn(count: Int) -> Int {
+    cpus: tf_sys.cpu_count()
+    ^jobs: if cpus < 1 { 1 } else if cpus > TF_MAX_JOBS { TF_MAX_JOBS } else { cpus }
+    if jobs > count { jobs = count }
+    if jobs < 1 { 1 } else { jobs }
+}
+
+priv tf_first_lines: fn(text: String, max_lines: Int) -> String {
+    ^kept: [String]{}
+    loop line in text.split("\n") {
+        if kept.len() >= max_lines { break }
+        kept.push("{line}")
+    }
+    kept.join("\n")
+}
+
+priv tf_check_receipt_health: fn(tier: String, c: TypedFuzzCase, receipt: ProcessReceipt) {
+    if receipt.timed_out {
+        panic("typed_fuzz_o0_o2_diff: seed={c.seed} ({c.kind}) {tier} timed out after {TF_TIMEOUT_MS}ms\n--- source ---\n{c.source}")
+    }
+    if receipt.signal == .Val(sig) {
+        panic("typed_fuzz_o0_o2_diff: seed={c.seed} ({c.kind}) {tier} died by signal {sig}\n--- stderr ---\n{tf_first_lines(receipt.errors, 25)}\n--- source ---\n{c.source}")
+    }
+    if receipt.code == TF_EXIT_ICE {
+        panic("typed_fuzz_o0_o2_diff: seed={c.seed} ({c.kind}) {tier} hit ICE (exit {TF_EXIT_ICE})\n--- stderr ---\n{tf_first_lines(receipt.errors, 25)}\n--- source ---\n{c.source}")
+    }
+}
+
+#Test("typed_fuzz_o0_o2_diff") {
+    jet_bin: tf_jet_binary()
+    seed_start: tf_env_int("JET_TYPED_FUZZ_SEED", TF_DEFAULT_SEED_START)
+    budget: tf_env_int("JET_TYPED_FUZZ_BUDGET", TF_DEFAULT_BUDGET)
+    assert(budget >= 1, "typed_fuzz_o0_o2_diff: budget must be >= 1")
+
+    scratch: tf_files.temp_dir("jet-typed-fuzz-o0-o2") !! panic("typed_fuzz_o0_o2_diff: temp_dir failed: {err:Debug}")
+
+    ^cases: [TypedFuzzCase]{}
+    ^specs: [ProcessSpec]{}
+    ^logged_seeds: [String]{}
+    timeout: tf_time.duration_ms(TF_TIMEOUT_MS)
+
+    loop slot in 0..<budget {
+        seed: seed_start + slot
+        generated: tf_generate_case(seed, slot)
+        o0_dir: tf_files.join(scratch.path, "s_{seed}_o0")
+        o2_dir: tf_files.join(scratch.path, "s_{seed}_o2")
+        tf_files.create_dir_all(o0_dir) !! panic("typed_fuzz_o0_o2_diff: mkdir {o0_dir} failed: {err:Debug}")
+        tf_files.create_dir_all(o2_dir) !! panic("typed_fuzz_o0_o2_diff: mkdir {o2_dir} failed: {err:Debug}")
+        o0_path: tf_files.join(o0_dir, generated.file_name)
+        o2_path: tf_files.join(o2_dir, generated.file_name)
+        tf_files.write(o0_path, generated.source) !! panic("typed_fuzz_o0_o2_diff: write {o0_path} failed: {err:Debug}")
+        tf_files.write(o2_path, generated.source) !! panic("typed_fuzz_o0_o2_diff: write {o2_path} failed: {err:Debug}")
+
+        specs.push(
+            tf_process.cmd([String]{"{jet_bin}", "run", "--session", "off", "--threads", "1", "-O0", "{o0_path}"})
+                .cwd("{o0_dir}")
+                .env("NO_COLOR", "1")
+                .timeout(timeout),
+        )
+        specs.push(
+            tf_process.cmd([String]{"{jet_bin}", "run", "--session", "off", "--threads", "1", "-O2", "{o2_path}"})
+                .cwd("{o2_dir}")
+                .env("NO_COLOR", "1")
+                .timeout(timeout),
+        )
+        logged_seeds.push("{seed}:{generated.kind}")
+        cases.push(generated)
+    }
+
+    print("typed_fuzz_o0_o2_diff: running budget={budget} seeds=[{logged_seeds.join(", ")}]")
+
+    results: tf_process.run_all(specs, tf_run_jobs(specs.len())) !! panic("typed_fuzz_o0_o2_diff: run_all failed: {err:Debug}")
+
+    ^normal_passed: 0
+    ^trap_passed: 0
+    loop idx in 0..<cases.len() {
+        c: cases[idx]
+        o0: results[idx * 2] !! panic("typed_fuzz_o0_o2_diff: seed={c.seed} ({c.kind}) failed to launch -O0: {err:Debug}")
+        o2: results[idx * 2 + 1] !! panic("typed_fuzz_o0_o2_diff: seed={c.seed} ({c.kind}) failed to launch -O2: {err:Debug}")
+
+        tf_check_receipt_health("-O0", c, o0)
+        tf_check_receipt_health("-O2", c, o2)
+
+        if o0.code != o2.code {
+            panic(
+                "typed_fuzz_o0_o2_diff: DIVERGENCE exit code on seed={c.seed} ({c.kind}): -O0 exited {o0.code}, -O2 exited {o2.code}\n--- O0 stdout ---\n{o0.output}\n--- O2 stdout ---\n{o2.output}\n--- O0 stderr ---\n{tf_first_lines(o0.errors, 20)}\n--- O2 stderr ---\n{tf_first_lines(o2.errors, 20)}\n--- source ---\n{c.source}",
+            )
+        }
+        if o0.code != c.expected_exit {
+            panic(
+                "typed_fuzz_o0_o2_diff: seed={c.seed} ({c.kind}) exited {o0.code} on both tiers, expected {c.expected_exit}\n--- O0 stdout ---\n{o0.output}\n--- O0 stderr ---\n{tf_first_lines(o0.errors, 25)}\n--- source ---\n{c.source}",
+            )
+        }
+        if o0.output != o2.output {
+            panic(
+                "typed_fuzz_o0_o2_diff: DIVERGENCE stdout on seed={c.seed} ({c.kind}) (exit={o0.code})\n--- O0 stdout ---\n{o0.output}\n--- O2 stdout ---\n{o2.output}\n--- source ---\n{c.source}",
+            )
+        }
+        if c.expected_exit == 0 {
+            assert(o0.output.contains("seed={c.seed} "), "typed_fuzz_o0_o2_diff: seed={c.seed} missing expected output marker")
+            normal_passed += 1
+        } else {
+            assert(o0.output.contains("pre={c.seed}:"), "typed_fuzz_o0_o2_diff: trap seed={c.seed} ({c.kind}) did not reach trap site; stdout=`{o0.output}`")
+            trap_passed += 1
+        }
+        print("typed_fuzz_o0_o2_diff: seed={c.seed} kind={c.kind} exit={o0.code} parity=ok")
+    }
+
+    tf_files.remove_all(scratch.path).drop("cleanup typed fuzz scratch directory")
+    assert_eq(normal_passed + trap_passed, budget)
+    print("typed_fuzz_o0_o2_diff: passed {normal_passed} normal + {trap_passed} trap seeds (budget={budget})")
+}

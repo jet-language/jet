@@ -130,8 +130,8 @@ ast_copy_ct_value: fn(src: ASTTables, own: ASTTables, value: CtValue, dst: ^ASTT
         .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) -> value.copy()
         .List(values) -> CtValue.List{values: [loop v in values { ast_copy_ct_value(src, own, v, ^dst) }]}
         .Map(entries) -> CtValue.Map{entries: [loop e in entries { CtMapEntry{key: e.key.copy(), value: ast_copy_ct_value(src, own, e.value, ^dst)} }]}
-        .Struct(type_name, fields) -> CtValue.Struct{type_name: type_name.copy(), fields: [loop f in fields { NamedCtValue{name: f.name.copy(), value: ast_copy_ct_value(src, own, f.value, ^dst)} }]}
-        .Enum(type_name, variant, args) -> CtValue.Enum{type_name: type_name.copy(), variant: variant.copy(), args: [loop a in args { CtEnumArg{label: a.label.copy(), value: ast_copy_ct_value(src, own, a.value, ^dst)} }]}
+        .Struct(struct_name, fields) -> CtValue.Struct{type_name: struct_name.copy(), fields: [loop f in fields { NamedCtValue{name: f.name.copy(), value: ast_copy_ct_value(src, own, f.value, ^dst)} }]}
+        .Enum(enum_name, variant, args) -> CtValue.Enum{type_name: enum_name.copy(), variant: variant.copy(), args: [loop a in args { CtEnumArg{label: a.label.copy(), value: ast_copy_ct_value(src, own, a.value, ^dst)} }]}
         .Present(inner) -> CtValue.Present{value: ast_copy_ct_value(src, own, inner, ^dst)}
         .Failed(report) -> CtValue.Failed{report: if report == {
             .Clean(ty) -> CtReport.Clean{ty: ty.copy()}
@@ -247,6 +247,47 @@ ast_copy_context_field: fn(src: ASTTables, own: ASTTables, field: ContextField, 
     ContextField{name: Name{id: field.name.id}, value: ast_copy_expr(src, own, field.value, ^dst), span: Span{start: field.span.start, end: field.span.end}, borrowed: field.borrowed, mark_span: if field.mark_span == .Val(s) { Val(Span{start: s.start, end: s.end}) } else { None }}
 }
 
+ast_copy_opt_marker: fn(src: ASTTables, own: ASTTables, marker: Marker?, dst: ^ASTTables) -> Marker? {
+    if marker == .Val(m) { return Val(ast_copy_marker(src, own, m, ^dst)) }
+    None
+}
+
+ast_copy_loop_head: fn(src: ASTTables, own: ASTTables, head: LoopHead, dst: ^ASTTables) -> LoopHead {
+    if head == {
+        .Forever -> LoopHead.Forever
+        .While(cond) -> LoopHead.While{cond: ast_copy_expr(src, own, cond, ^dst)}
+        .For(var, var_span, var2, kind, auto_vectorization) -> LoopHead.For{
+            var: var,
+            var_span: var_span,
+            var2: var2.copy(),
+            kind: ast_copy_for_kind(src, own, kind, ^dst),
+            auto_vectorization: auto_vectorization.copy(),
+        }
+        .Counted(init, cond, step) -> LoopHead.Counted{
+            init: ast_copy_binding(src, own, init, ^dst),
+            cond: ast_copy_expr(src, own, cond, ^dst),
+            step: ast_copy_opt_stmt(src, own, step, ^dst),
+        }
+    }
+}
+
+ast_copy_marked_kind: fn(src: ASTTables, own: ASTTables, kind: MarkedKind, dst: ^ASTTables) -> MarkedKind {
+    if kind == {
+        .Unsafe(audit, audit_expr) -> MarkedKind.Unsafe{audit: audit, audit_expr: ast_copy_opt_expr(src, own, audit_expr, ^dst)}
+        .Impure(reason, reason_expr) -> MarkedKind.Impure{reason: reason, reason_expr: ast_copy_opt_expr(src, own, reason_expr, ^dst)}
+        .Reactive -> MarkedKind.Reactive
+        .Shield -> MarkedKind.Shield
+        .Switched(marker) -> MarkedKind.Switched{marker: ast_copy_marker(src, own, marker, ^dst)}
+        .Region(name, name_span) -> MarkedKind.Region{name: name, name_span: name_span}
+        .Policy(declarations) -> MarkedKind.Policy{declarations: declarations.copy()}
+        .Layout(name, name_span) -> MarkedKind.Layout{name: name, name_span: name_span}
+        .ContextBlock(fields) -> MarkedKind.ContextBlock{fields: [loop f in fields { ast_copy_context_field(src, own, f, ^dst) }]}
+        .Live -> MarkedKind.Live
+        .AssumeDet(reason, reason_expr) -> MarkedKind.AssumeDet{reason: reason, reason_expr: ast_copy_expr(src, own, reason_expr, ^dst)}
+        .Transact(implicit) -> MarkedKind.Transact{implicit: implicit}
+    }
+}
+
 // --- Pattern auxiliary copy helpers ---
 
 ast_copy_pat_slot: fn(src: ASTTables, own: ASTTables, slot: PatSlot, dst: ^ASTTables) -> PatSlot {
@@ -293,20 +334,11 @@ ast_copy_contract_clause: fn(src: ASTTables, own: ASTTables, clause: ContractCla
     out
 }
 
-ast_copy_every_marker: fn(src: ASTTables, own: ASTTables, every: EveryMarker, dst: ^ASTTables) -> EveryMarker {
-    ^out: every.copy()
-    if every.arg == .Expression(value) {
-        out.arg = EveryArg.Expression{value: ast_copy_expr(src, own, value, ^dst)}
-    }
-    out
-}
-
 ast_copy_func: fn(src: ASTTables, own: ASTTables, func: Func, dst: ^ASTTables) -> Func {
     ^out: func.copy()
     out.meta = ast_copy_opt_meta_attr(src, own, func.meta, ^dst)
     out.head_pattern = ast_copy_opt_pattern(src, own, func.head_pattern, ^dst)
     out.params = [loop p in func.params { ast_copy_param(src, own, p, ^dst) }]
-    if func.every == .Val(e) { out.every = Val(ast_copy_every_marker(src, own, e, ^dst)) }
     out.pre = [loop c in func.pre { ast_copy_contract_clause(src, own, c, ^dst) }]
     out.post = [loop c in func.post { ast_copy_contract_clause(src, own, c, ^dst) }]
     out.markers = ast_copy_markers(src, own, func.markers, ^dst)
@@ -352,7 +384,7 @@ ast_copy_effect_impl: fn(src: ASTTables, own: ASTTables, eff: EffectImpl, dst: ^
     out
 }
 
-ast_copy_marker_decl_param: fn(src: ASTTables, own: ASTTables, param: MarkerDeclParam, dst: ^ASTTables) -> MarkerDeclParam {
+ast_copy_role_param: fn(src: ASTTables, own: ASTTables, param: RoleParam, dst: ^ASTTables) -> RoleParam {
     ^out: param.copy()
     out.value = ast_copy_opt_expr(src, own, param.value, ^dst)
     out
@@ -362,13 +394,6 @@ ast_copy_derive_body_item: fn(src: ASTTables, own: ASTTables, item: DeriveBodyIt
     if item == {
         .Item(inner) -> DeriveBodyItem.Item{value: ast_copy_item(src, own, inner, ^dst)}
         .Stmt(inner) -> DeriveBodyItem.Stmt{value: ast_copy_stmt(src, own, inner, ^dst)}
-        .Loop(var, var_span, source, body, span) -> DeriveBodyItem.Loop{
-            var: var,
-            var_span: var_span,
-            source: ast_copy_expr(src, own, source, ^dst),
-            body: [loop b in body { ast_copy_derive_body_item(src, own, b, ^dst) }],
-            span: span,
-        }
         .If(cond, cond_span, then_body, else_body, span) -> DeriveBodyItem.If{
             cond: ast_copy_expr(src, own, cond, ^dst),
             cond_span: cond_span,
@@ -379,17 +404,11 @@ ast_copy_derive_body_item: fn(src: ASTTables, own: ASTTables, item: DeriveBodyIt
     }
 }
 
-ast_copy_marker_decl: fn(src: ASTTables, own: ASTTables, decl: MarkerDecl, dst: ^ASTTables) -> MarkerDecl {
+ast_copy_role_impl: fn(src: ASTTables, own: ASTTables, decl: RoleImpl, dst: ^ASTTables) -> RoleImpl {
     ^out: decl.copy()
     if decl.group == .Val(g) { out.group = Val(ast_copy_markers(src, own, g, ^dst)) }
-    out.params = [loop p in decl.params { ast_copy_marker_decl_param(src, own, p, ^dst) }]
+    out.params = [loop p in decl.params { ast_copy_role_param(src, own, p, ^dst) }]
     if decl.body == .Val(b) { out.body = Val([loop d in b { ast_copy_derive_body_item(src, own, d, ^dst) }]) }
-    out
-}
-
-ast_copy_fact_decl: fn(src: ASTTables, own: ASTTables, decl: FactDecl, dst: ^ASTTables) -> FactDecl {
-    ^out: decl.copy()
-    out.params = [loop p in decl.params { ast_copy_marker_decl_param(src, own, p, ^dst) }]
     out
 }
 
@@ -412,9 +431,9 @@ ast_copy_struct_def: fn(src: ASTTables, own: ASTTables, def: StructDef, dst: ^AS
     out.trait_impls = [loop ti in def.trait_impls { ast_copy_trait_impl_block(src, own, ti, ^dst) }]
     out.serde_markers = ast_copy_markers(src, own, def.serde_markers, ^dst)
     out.type_markers = ast_copy_markers(src, own, def.type_markers, ^dst)
-    if def.marker == .Val(m) { out.marker = Val(ast_copy_marker_decl(src, own, m, ^dst)) }
+    if def.marker == .Val(m) { out.marker = Val(ast_copy_role_impl(src, own, m, ^dst)) }
     if def.effect_impl == .Val(e) { out.effect_impl = Val(ast_copy_effect_impl(src, own, e, ^dst)) }
-    if def.fact == .Val(f) { out.fact = Val(ast_copy_fact_decl(src, own, f, ^dst)) }
+    if def.fact == .Val(f) { out.fact = Val(ast_copy_role_impl(src, own, f, ^dst)) }
     out
 }
 
@@ -466,6 +485,7 @@ ast_copy_test_def: fn(src: ASTTables, own: ASTTables, def: TestDef, dst: ^ASTTab
     out.name_expr = ast_copy_opt_expr(src, own, def.name_expr, ^dst)
     out.faults_expr = ast_copy_opt_expr(src, own, def.faults_expr, ^dst)
     out.expected_fail_expr = ast_copy_opt_expr(src, own, def.expected_fail_expr, ^dst)
+    out.reruns_expr = ast_copy_opt_expr(src, own, def.reruns_expr, ^dst)
     out.params = [loop p in def.params { ast_copy_param(src, own, p, ^dst) }]
     out.body = ast_copy_stmt_list(src, own, def.body, ^dst)
     out.pre = [loop c in def.pre { ast_copy_contract_clause(src, own, c, ^dst) }]
@@ -597,7 +617,15 @@ ast_copy_impl_over: fn(src: ASTTables, own: ASTTables, definition: ImplDef, dst:
     out.methods = [loop m in definition.methods { ast_copy_func(src, own, m, ^dst) }]
     out.constants = [loop c in definition.constants { ast_copy_impl_const_value(src, own, c, ^dst) }]
     out.markers = ast_copy_markers(src, own, definition.markers, ^dst)
+    if definition.derive == .Val(d) { out.derive = Val(ast_copy_role_impl(src, own, d, ^dst)) }
     out
+}
+
+ast_copy_comptime_origin: fn(src: ASTTables, own: ASTTables, origin: ComptimeOrigin, dst: ^ASTTables) -> ComptimeOrigin {
+    if origin == {
+        .RunBlock -> ComptimeOrigin.RunBlock
+        .TemplateLoop(var, var_span, source) -> ComptimeOrigin.TemplateLoop{var: var, var_span: var_span, source: ast_copy_expr(src, own, source, ^dst)}
+    }
 }
 
 // Public deep-copy entrypoints (walk subtrees in src/own and append fresh rows into dst).
@@ -610,24 +638,15 @@ ast_copy_item: fn(src: ASTTables, own: ASTTables, item: Item, dst: ^ASTTables) -
         .TypeAlias(value) -> Item.TypeAlias{value: ast_copy_type_alias_def(src, own, value, ^dst)}
         .UnitFamily(value) -> Item.UnitFamily{value: ast_copy_unit_family_def(src, own, value, ^dst)}
         .Trait(value) -> Item.Trait{value: ast_copy_trait_def(src, own, value, ^dst)}
-        .Tag(_) | .EffectDecl(_) -> item.copy()
         .Impl(value) -> Item.Impl{value: ast_copy_impl_over(src, own, value, ^dst)}
         .Const(value) -> Item.Const{value: ast_copy_const_def(src, own, value, ^dst)}
         .Test(value) -> Item.Test{value: ast_copy_test_def(src, own, value, ^dst)}
-        .ExternRust(value) -> {
-            ^out: value.copy()
-            out.functions = [loop f in value.functions { ast_copy_extern_fn(src, own, f, ^dst) }]
-            Item.ExternRust{value: out}
-        }
         .Module(value) -> Item.Module{value: ast_copy_module_over(src, own, value, ^dst)}
-        .TemplateLoop(value) -> {
-            ^out: value.copy()
-            out.source = ast_copy_expr(src, own, value.source, ^dst)
-            out.body = [loop b in value.body { ast_copy_derive_body_item(src, own, b, ^dst) }]
-            Item.TemplateLoop{value: out}
-        }
-        .MarkerDecl(value) -> Item.MarkerDecl{value: ast_copy_marker_decl(src, own, value, ^dst)}
-        .FactDecl(value) -> Item.FactDecl{value: ast_copy_fact_decl(src, own, value, ^dst)}
+        .Comptime(value) -> Item.Comptime{value: ComptimeItem{
+            origin: ast_copy_comptime_origin(src, own, value.origin, ^dst),
+            body: [loop b in value.body { ast_copy_derive_body_item(src, own, b, ^dst) }],
+            span: value.span,
+        }}
     }
 }
 
@@ -913,6 +932,45 @@ ast_equal_task_group_args: fn(t1: ASTTables, a: TaskGroupArgs, t2: ASTTables, b:
 
 ast_equal_context_field: fn(t1: ASTTables, a: ContextField, t2: ASTTables, b: ContextField) -> Bool {
     a.name == b.name && a.span == b.span && a.borrowed == b.borrowed && a.mark_span == b.mark_span && ast_expr_equal(t1, a.value, t2, b.value)
+}
+
+ast_equal_opt_marker: fn(t1: ASTTables, a: Marker?, t2: ASTTables, b: Marker?) -> Bool {
+    if a == .Val(ma) && b == .Val(mb) { return ast_equal_marker(t1, ma, t2, mb) }
+    a == None && b == None
+}
+
+ast_equal_loop_head: fn(t1: ASTTables, a: LoopHead, t2: ASTTables, b: LoopHead) -> Bool {
+    if a == {
+        .Forever -> b == .Forever
+        .While(ca) -> if b == .While(cb) { ast_expr_equal(t1, ca, t2, cb) } else { false }
+        .For(va, vsa, v2a, ka, ava) -> if b == .For(vb, vsb, v2b, kb, avb) {
+            va == vb && vsa == vsb && v2a == v2b && ava == avb && ast_equal_for_kind(t1, ka, t2, kb)
+        } else { false }
+        .Counted(ia, ca, sa) -> if b == .Counted(ib, cb, sb) {
+            ast_equal_binding(t1, ia, t2, ib) && ast_expr_equal(t1, ca, t2, cb) && ast_equal_opt_stmt(t1, sa, t2, sb)
+        } else { false }
+    }
+}
+
+ast_equal_marked_kind: fn(t1: ASTTables, a: MarkedKind, t2: ASTTables, b: MarkedKind) -> Bool {
+    if a == {
+        .Unsafe(aa, aea) -> if b == .Unsafe(ab, aeb) { aa == ab && ast_equal_opt_expr(t1, aea, t2, aeb) } else { false }
+        .Impure(ra, rea) -> if b == .Impure(rb, reb) { ra == rb && ast_equal_opt_expr(t1, rea, t2, reb) } else { false }
+        .Reactive -> b == .Reactive
+        .Shield -> b == .Shield
+        .Switched(ma) -> if b == .Switched(mb) { ast_equal_marker(t1, ma, t2, mb) } else { false }
+        .Region(na, nsa) -> if b == .Region(nb, nsb) { na == nb && nsa == nsb } else { false }
+        .Policy(da) -> if b == .Policy(db) { da == db } else { false }
+        .Layout(na, nsa) -> if b == .Layout(nb, nsb) { na == nb && nsa == nsb } else { false }
+        .ContextBlock(fa) -> if b == .ContextBlock(fb) {
+            if fa.len() != fb.len() { return false }
+            loop i in 0..<fa.len() { if !ast_equal_context_field(t1, fa[i], t2, fb[i]) { return false } }
+            true
+        } else { false }
+        .Live -> b == .Live
+        .AssumeDet(ra, rea) -> if b == .AssumeDet(rb, reb) { ra == rb && ast_expr_equal(t1, rea, t2, reb) } else { false }
+        .Transact(ia) -> if b == .Transact(ib) { ia == ib } else { false }
+    }
 }
 
 ast_equal_pat_slot: fn(t1: ASTTables, a: PatSlot, t2: ASTTables, b: PatSlot) -> Bool {

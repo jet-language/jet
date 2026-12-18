@@ -1,5 +1,14 @@
 use json: core.encoding.json
 
+// `text` is one of E, L or W and four digits.
+kit_steps_bare_code: fn(text: String) -> Bool {
+    bytes: text.bytes()
+    if bytes.len() != 5 { return false }
+    if bytes[0] != (U8{69}) && bytes[0] != (U8{76}) && bytes[0] != (U8{87}) { return false }
+    bytes.slice(1, 5).all(fn(byte) { byte >= (U8{48}) && byte <= (U8{57}) })
+}
+
+common: module {
 kit_steps_relation_label: fn(reference: String) -> String {
     if reference.ends_with(".stdout") || reference.ends_with(".stderr") {
         return kit_steps_byte_slice(reference, 0, reference.count_bytes() - 7)
@@ -13,7 +22,7 @@ kit_steps_relation_stream: fn(reference: String, fallback: String) -> String {
     fallback.copy()
 }
 
-kit_steps_known_relation: fn(plan: KitPlan, reference: String, before: Int) -> Bool {
+kit_steps_known_relation: fn(plan: Plan, reference: String, before: Int) -> Bool {
     kit_steps_known_label(plan, kit_steps_relation_label(reference), before)
 }
 
@@ -38,7 +47,7 @@ kit_steps_assertion_subject_valid: fn(selector: String) -> Bool {
     kit_steps_subject_valid(kit_steps_json_preview(selector))
 }
 
-kit_steps_stream_assertion: fn(key: String, original: String) -> KitAssertion? {
+kit_steps_stream_assertion: fn(key: String, original: String) -> Assertion? {
     value: kit_steps_body(original)
     tokens: kit_steps_tokens(value) ?? return None
     subject: kit_steps_subject(key)
@@ -75,7 +84,7 @@ kit_steps_stream_assertion: fn(key: String, original: String) -> KitAssertion? {
         if arity != 2 { return None }
         data = tokens[offset + 1].text.copy()
         if !data.starts_with("{{cap:") || !data.ends_with("}}") { return None }
-        return Val(KitAssertion{stream: stream.copy(), path: path, mode: mode, value: data.copy()})
+        return Val(Assertion{stream: stream.copy(), path: path, mode: mode, value: data.copy()})
     }
     if stream == "file" && mode == "names" {
         if arity < 3 || (tokens[offset + 1].text != "=" && tokens[offset + 1].text != "==") {
@@ -86,7 +95,7 @@ kit_steps_stream_assertion: fn(key: String, original: String) -> KitAssertion? {
         if extra == "==" {
             if arity != 3 || !kit_steps_relative_path(data) { return None }
         } else if kit_steps_string_array(data) == None { return None }
-        return Val(KitAssertion{stream: stream, path: path, mode: mode, value: data, extra: extra.copy()})
+        return Val(Assertion{stream: stream, path: path, mode: mode, value: data, extra: extra.copy()})
     }
     if stream == "file" && (mode == "size" || mode == "mode" || mode == "permissions" || mode == "sha256") {
         if arity != 3 || !kit_expect_named(["=", ">=", "<=", ">", "<"], tokens[offset + 1].text) {
@@ -104,7 +113,7 @@ kit_steps_stream_assertion: fn(key: String, original: String) -> KitAssertion? {
         } else if !token_value && (Int.parse(data) !! -1) < 0 && kit_steps_arithmetic(kit_steps_json_preview(data)) == None {
             return None
         }
-        return Val(KitAssertion{stream: stream, path: path, mode: mode, value: data, extra: extra, optional_file: subject == "file?"})
+        return Val(Assertion{stream: stream, path: path, mode: mode, value: data, extra: extra, optional_file: subject == "file?"})
     }
     if kit_expect_named(["empty", "nonempty", "exists", "absent", "is-file", "is-dir", "!is-file", "!is-dir", "is-symlink", "not-symlink"], mode) {
         if arity != 1 || (stream != "file" && mode != "empty" && mode != "nonempty") { return None }
@@ -118,7 +127,7 @@ kit_steps_stream_assertion: fn(key: String, original: String) -> KitAssertion? {
         }
     } else if mode == "~any" {
         if arity < 2 || !kit_steps_reason(original) { return None }
-        loop token in tokens.slice(offset + 1, tokens.len()) { alternatives.push(token.text) }
+        loop token in tokens.slice(offset + 1, tokens.len()) { alternatives.push(token.text.copy()) }
     } else if mode == "one-of" {
         if arity < 3 || !kit_steps_reason(original) { return None }
         data = kit_steps_byte_slice(value, tokens[offset + 1].start, value.count_bytes()).trim().copy()
@@ -179,7 +188,7 @@ kit_steps_stream_assertion: fn(key: String, original: String) -> KitAssertion? {
         }
     }
     // #4814: jet fmt adds a trailing comma inside Val(...) here; keep this layout
-    Val(KitAssertion{
+    Val(Assertion{
         stream: stream,
         path: path,
         mode: mode,
@@ -196,7 +205,7 @@ kit_steps_stream_assertion: fn(key: String, original: String) -> KitAssertion? {
 // A stdout or stderr match on a diagnostic code alone, such as `E1220` or
 // `L0104`. A report prints its diagnostic's Jet.Name and never the code, so
 // the match fails, or, negated, passes whatever the report says.
-kit_steps_stream_names_bare_code: fn(assertion: KitAssertion) -> Bool {
+kit_steps_stream_names_bare_code: fn(assertion: Assertion) -> Bool {
     if !assertion.stream.contains("stdout") && !assertion.stream.contains("stderr") { return false }
     if assertion.mode == "~" || assertion.mode == "!~" {
         return kit_steps_bare_code(assertion.value)
@@ -205,14 +214,6 @@ kit_steps_stream_names_bare_code: fn(assertion: KitAssertion) -> Bool {
         return assertion.alternatives.any(fn(text) { kit_steps_bare_code(text) })
     }
     false
-}
-
-// `text` is one of E, L or W and four digits.
-kit_steps_bare_code: fn(text: String) -> Bool {
-    bytes: text.bytes()
-    if bytes.len() != 5 { return false }
-    if bytes[0] != (U8{69}) && bytes[0] != (U8{76}) && bytes[0] != (U8{87}) { return false }
-    bytes.slice(1, 5).all(fn(byte) { byte >= (U8{48}) && byte <= (U8{57}) })
 }
 
 kit_steps_ascii_lower: fn(text: String) -> String {
@@ -276,11 +277,12 @@ kit_steps_lines: fn(text: String) -> Int {
 }
 
 kit_steps_select_stream: fn(stdout: String, stderr: String, subject: String) -> String {
-    if subject == "stderr" { return stderr.copy() }
-    if subject == "stdout+stderr" { return "{stdout}{stderr}" }
-    if subject == "stderr+stdout" { return "{stderr}{stdout}" }
-    if subject == "machine" {
-        return if stdout.trim_start().starts_with("{{") { stdout.trim().copy() } else { stderr.trim().copy() }
+    if subject == {
+        "stderr" -> return stderr.copy()
+        "stdout+stderr" -> return "{stdout}{stderr}"
+        "stderr+stdout" -> return "{stderr}{stdout}"
+        "machine" -> return if stdout.trim_start().starts_with("{{") { stdout.trim().copy() } else { stderr.trim().copy() }
+        else -> {}
     }
     stdout.copy()
 }
@@ -311,38 +313,39 @@ kit_steps_bytes_search: fn(bytes: [U8], needle: [U8], start: Int, end: Int, inse
 kit_steps_file_predicate: fn(bytes: [U8], mode: String, value: String, extra: String, alternatives: [String]) -> Bool {
     if mode == "empty" || mode == "nonempty" { return (bytes.len() == 0) == (mode == "empty") }
     needle: value.bytes()
-    if mode == "^=" {
-        return needle.len() <= bytes.len() && (kit_steps_bytes_search(bytes, needle, 0, needle.len(), false) ?? -1) == 0
-    }
-    if mode == "~" || mode == "~i" || mode == "!~" || mode == "!~i" {
-        found: kit_steps_bytes_search(bytes, needle, 0, bytes.len(), mode == "~i" || mode == "!~i")
-        return (found != None) == (mode == "~" || mode == "~i")
-    }
-    if mode == "~any" {
-        loop alternative in alternatives {
-            if kit_steps_bytes_search(bytes, alternative.bytes(), 0, bytes.len(), false) != None {
-                return true
+    if mode == {
+        "^=" -> return needle.len() <= bytes.len() && (kit_steps_bytes_search(bytes, needle, 0, needle.len(), false) ?? -1) == 0
+        "~" | "~i" | "!~" | "!~i" -> {
+            found: kit_steps_bytes_search(bytes, needle, 0, bytes.len(), mode == "~i" || mode == "!~i")
+            return (found != None) == (mode == "~" || mode == "~i")
+        }
+        "~any" -> {
+            loop alternative in alternatives {
+                if kit_steps_bytes_search(bytes, alternative.bytes(), 0, bytes.len(), false) != None {
+                    return true
+                }
             }
+            return false
         }
-        return false
-    }
-    if mode == "count" {
-        if needle.len() == 0 { return false }
-        ^count: 0
-        ^cursor: 0
-        loop cursor <= bytes.len() {
-            at: kit_steps_bytes_search(bytes, needle, cursor, bytes.len(), false) ?? break
-            count += 1
-            cursor = at + needle.len()
+        "count" -> {
+            if needle.len() == 0 { return false }
+            ^count: 0
+            ^cursor: 0
+            loop cursor <= bytes.len() {
+                at: kit_steps_bytes_search(bytes, needle, cursor, bytes.len(), false) ?? break
+                count += 1
+                cursor = at + needle.len()
+            }
+            expected: kit_steps_numeric(extra) ?? return false
+            op: if alternatives.len() > 0 { alternatives[0].copy() } else { "=" }
+            return kit_steps_compare(count, op, expected)
         }
-        expected: kit_steps_numeric(extra) ?? return false
-        op: if alternatives.len() > 0 { alternatives[0].copy() } else { "=" }
-        return kit_steps_compare(count, op, expected)
-    }
-    if mode == "before" {
-        left: kit_steps_bytes_search(bytes, needle, 0, bytes.len(), false) ?? return false
-        right: kit_steps_bytes_search(bytes, extra.bytes(), 0, bytes.len(), false) ?? return false
-        return left < right
+        "before" -> {
+            left: kit_steps_bytes_search(bytes, needle, 0, bytes.len(), false) ?? return false
+            right: kit_steps_bytes_search(bytes, extra.bytes(), 0, bytes.len(), false) ?? return false
+            return left < right
+        }
+        else -> {}
     }
     tail: extra.bytes()
     ^start: 0
@@ -373,4 +376,5 @@ kit_steps_string_array: fn(text: String) -> [String]? {
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> return None
     }
+}
 }

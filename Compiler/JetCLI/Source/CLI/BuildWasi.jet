@@ -1,0 +1,54 @@
+// `jet build --target wasm.wasi <file>`: compiles the checked program into a
+// standalone core WebAssembly WASI preview1 module (`<build_dir>/<name>.wasm`)
+// by lowering the program against the packaged runtime partition receipt and
+// linking both partitions through `jet_web.web_wasi_program`.
+use {
+    shared4: jet_driver.shared4
+    build_options: jet_foundation.build_options
+    wasi: jet_web.wasi
+}
+use {
+    sections: jet_foundation.sections
+    verbs: jet_driver.verbs
+}
+
+shared5: module {
+// Builds a standalone core-Wasm WASI image at `<build_dir>/<name>.wasm`.
+build_wasi: fn(file: String, name: String, color: Bool, options: build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot) -[Env, FS, Time, Exec.Args, State]> verbs.VerbOutput {
+    if result.internal_problem == .Val(problem) { return ice2(problem) }
+    if !result.complete { return ice2("the Jet compiler stopped before finishing `{file}`") }
+    if build_option_gate_refusal(file, snapshot.roots[0].canonical_path, result, options, color) == .Val(refused) {
+        return refused
+    }
+    checked: inputs.move() ?? return ice2("the Jet compiler finished `{file}` without its checked functions")
+    if checked.entry_key == None {
+        return native_report(file, "build", NativeFailure.NoEntry, color)
+    }
+    runtime_dir: runtime_dir2()
+    runtime: runtime_exports2(runtime_dir)
+    if runtime.failure == .Val(failure) {
+        return native_report(file, "build", failure, color)
+    }
+    partition: runtime_bytes(runtime_dir, RUNTIME_WEB_FILE) !! return native_report(file, "build", NativeFailure.Runtime{what: "couldn't read the Jet runtime's web partition: {err.message}"}, color)
+    receipt_bytes: runtime_bytes(runtime_dir, RUNTIME_WEB_RECEIPT_FILE) !! return native_report(file, "build", NativeFailure.Runtime{what: "couldn't read the Jet runtime's web receipt: {err.message}"}, color)
+    receipt: String.from_bytes(receipt_bytes) !! return native_report(file, "build", NativeFailure.Runtime{what: "the Jet runtime's web receipt {runtime_label(runtime_dir, RUNTIME_WEB_RECEIPT_FILE)} is not UTF-8"}, color)
+    ^census: [shared4.Row]{}
+    built: native_program(result, checked, None, options, runtime, ^census, file, shared4.entry_root_path(snapshot))
+    if built.failure == .Val(failure) { return native_report(file, "build", failure, color) }
+    if result.trace_sink == .Val(sink) { sink.begin("wasi.module", "", -1, -1) }
+    linked: wasi.program3(built.program.move(), partition, receipt)
+    if result.trace_sink == .Val(sink) { sink.end("wasi.module", linked.bytes.len()) }
+    loop error in linked.errors { shared4.record2(^census, "-", "wasi", "link", error) }
+    if census.len() > 0 { return ice_census(file, census) }
+    build_dir: output_dir_path(snapshot, options)
+    if build_dir2(build_dir, color) == .Val(refused) { return refused }
+    ^image: linked.bytes.move()
+    if result.command_record.len() > 0 {
+        sections.cli_schema_embed_wasm_record(^image, result.command_record, U64{4294967295}) !! return ice2("the WASI image of `{file}` is not a well-framed Wasm module: {err.display()}")
+    }
+    if web_write(file, color, "{build_dir}/{name}.wasm", image) == .Val(failure) {
+        return failure
+    }
+    verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
+}
+}

@@ -1,0 +1,35 @@
+# The inlining example runs with one result on O0, O1, and O2, and
+# `jet inspect choices` records the optimizer's automatic inlining of `bump`
+# at O2 alongside the `#Inline(Always)` lock on `double` across every level.
+env: NO_COLOR=1
+step run_o0: jet run -O0 Inlining.jet
+exit: 0
+stdout: = Inlining.out
+stderr: empty
+step run_o1: jet run -O1 Inlining.jet
+exit: 0
+stdout: = Inlining.out
+stderr: empty
+step run_o2: jet run --release Inlining.jet
+exit: 0
+stdout: = Inlining.out
+stderr: empty
+step choices_o0: jet inspect choices -O0 Inlining.jet
+exit: 0
+stdout: ~ "Inlining: Inlining.jet:11 in run: double inlined: marked #Inline(Always)" # locked callee inlines at O0
+stdout: !~ "bump inlined" # unmarked callee stays a call at O0
+step choices_o2: jet inspect choices -O2 Inlining.jet
+exit: 0
+stdout: ~ "Inlining: Inlining.jet:11 in run: bump inlined: cost " # unmarked callee inlines automatically at O2
+stdout: ~ "within the O2 limit 60" # reason names the O2 limit
+stdout: ~ "Inlining: Inlining.jet:11 in run: double inlined: marked #Inline(Always)" # locked callee still inlines
+step choices_off: jet inspect choices -O2 --inline off Inlining.jet
+exit: 0
+stdout: ~ "Inlining: Inlining.jet:11 in run: double inlined: marked #Inline(Always)" # lock holds under --inline off
+stdout: !~ "bump inlined" # automatic inlining is off
+step choices_json: jet inspect choices -O2 Inlining.jet --json
+exit: 0
+json: stdout doc $.action = "inspect.choices"
+json: stdout doc $.choices[0].kind = "inlining"
+json: stdout doc $.choices[0].function = "run"
+json: stdout doc $.choices[0].line = 11

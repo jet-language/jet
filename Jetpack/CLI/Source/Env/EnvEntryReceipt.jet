@@ -54,7 +54,7 @@ cli_read_env_entry_receipt: fn(project_dir: String) -[FS]> EnvEntryReceipt? {
         secret_line: lines[2].split_once("\t") ?? return None
         if secret_line.before == "secrets" {
             if secret_line.after == "" { return None }
-            secret_identity = secret_line.after
+            secret_identity = secret_line.after.copy()
             next_line = 3
         }
     }
@@ -65,7 +65,7 @@ cli_read_env_entry_receipt: fn(project_dir: String) -[FS]> EnvEntryReceipt? {
         if fields[0] == "" || fields[1] == "" || fields[3] == "" || fields[4] == "" { return None }
         packages.push(EnvironmentSelection{reference: fields[0].copy(), name: fields[1].copy(), version: fields[2].copy(), output_hash: fields[3].copy(), metadata: fields[4].copy()})
     }
-    Val(EnvEntryReceipt{stamp: stamp_line.after, secret_identity: secret_identity, packages: cli_canonical_env_entry(packages)})
+    Val(EnvEntryReceipt{stamp: stamp_line.after.copy(), secret_identity: secret_identity, packages: cli_canonical_env_entry(packages)})
 }
 
 cli_has_line_separator: fn(text: String) -> Bool {
@@ -126,15 +126,15 @@ cli_u64_le: fn(value: Int) -> [U8] {
 // The (definition fingerprint, prompt-hook fingerprint) of one entry.
 // Typed plans already carry the exact source graph and lifecycle facts the
 // activation fingerprint uses; legacy `pkg.*` plans keep the parser path.
-cli_environment_entry_definition_fingerprint: fn(project_dir: String, requested_preset: String?, requested_environment: String?, plan: RunPlan, secret_identity: String?) -[FS, Env, Exec, Time.Wait]> {definition: String, hook: String?} {
-    hook: if plan.environment.source_files.len() == 0 { env_hook_definition_fingerprint_with_selections(project_dir, requested_preset, requested_environment) } else { env_hook_definition_fingerprint_from_facts(project_dir, requested_preset, requested_environment, plan.environment) }
-    cli_environment_entry_definition_fingerprint_with_hook(requested_preset, requested_environment, plan, secret_identity, hook)
+cli_environment_entry_definition_fingerprint: fn(project_dir: String, requested_preset: String?, requested_environment: String?, plan: RunPlan, secret_identity: String?) -[FS, Env, Exec, Net, Time.Wait, State]> {definition: String, hook: String?} {
+    hook: if plan.environment.source_files.len() == 0 { env_hook_definition_fingerprint(project_dir, requested_preset: requested_preset, requested_environment: requested_environment) } else { env_hook_definition_fingerprint_from_facts(project_dir, requested_preset, requested_environment, plan.environment) }
+    cli_environment_entry_fingerprint_from_hook(requested_preset, requested_environment, plan, secret_identity, hook)
 }
 
 // `jetpack-env-definition-v3\0` then every field as a little-endian u64
 // length and its bytes: hook fingerprint, semantic hash, preset,
 // environment, `JET_TARGET`, and secret identity.
-cli_environment_entry_definition_fingerprint_with_hook: fn(requested_preset: String?, requested_environment: String?, plan: RunPlan, secret_identity: String?, hook_fingerprint: String?) -[Env]> {definition: String, hook: String?} {
+cli_environment_entry_fingerprint_from_hook: fn(requested_preset: String?, requested_environment: String?, plan: RunPlan, secret_identity: String?, hook_fingerprint: String?) -[Env]> {definition: String, hook: String?} {
     semantic: trust_environment_definition_hash(plan.refs, plan.table, plan.secrets, plan.environment)
     fields: [String]{
         hook_fingerprint.copy() ?? "",
@@ -288,8 +288,8 @@ cli_record_env_entry_receipt: fn(theme: Theme, project_dir: String, roots: Hanga
     if cli_read_env_entry_receipt(project_dir) == .Val(previous) {
         ^previous_display: [{name: String, version: String}]{}
         loop package in previous.packages {
-            version: if package.version == "" { cli_version_from_out(package.name, package.output_hash) ?? "" } else { package.version }
-            previous_display.push({name: package.name, version: version})
+            version: if package.version == "" { cli_version_from_out(package.name, package.output_hash) ?? "" } else { package.version.copy() }
+            previous_display.push({name: package.name.copy(), version: version})
         }
         if cli_format_env_changes(previous_display, current) == .Val(changes) {
             theme.status("what changed: {changes}")

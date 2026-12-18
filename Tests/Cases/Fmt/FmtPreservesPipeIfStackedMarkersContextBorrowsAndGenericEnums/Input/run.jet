@@ -1,0 +1,72 @@
+// Regression fixture for formatter structure preservation across pipe-step
+// branches, stacked marker lists, borrowed context handlers, and generic enums.
+
+Audited: struct {
+    impl Marker {
+        sites: [.Parameter, .Arm, .Statement, .Block],
+    }
+}
+
+#Effect(access: .Replaces, action: "stores entries")
+Store: trait {
+    put: fn(^self, value: String),
+}
+
+MemoryStore: struct {
+    items: [String],
+
+    impl Store {
+        put: fn(^self, value: String) {
+            self.items.push(value.copy())
+        }
+    }
+}
+
+Level: enum {
+    Error,
+    Info,
+}
+
+Envelope: enum<T> {
+    id: Int,
+
+    Data{value: T},
+    Empty,
+}
+
+clamp_port: fn(raw: Int, fallback: Int) -> Int {
+    raw
+        |> <> + 1
+        |> if <> < 1 || <> > 65535 { fallback } else { <> }
+}
+
+bump: fn(#[Root, Audited] x: Int) -> Int { x + 1 }
+
+route: fn(level: Level) {
+    if level == {
+        #[Through, Audited] .Error -> { print("error") }
+        .Info -> print("info")
+    }
+}
+
+record_item: fn(value: String) -[Store]> {
+    Store.put(value)
+}
+
+run: fn() {
+    #[Off, Audited] print("off statement")
+    #[Audited, Off] {
+        print("off block")
+    }
+    print(clamp_port(8079, 80))
+    print(41.bump())
+    route(.Error)
+    route(.Info)
+    ^store: MemoryStore{items: [String]{}}
+    #Context(Store: ^store) {
+        record_item("ok")
+    }
+    env: Envelope<String>.Data{id: 7, value: "ok"}
+    empty: Envelope<String>.Empty{id: 8}
+    print("{store.items.len()} {env.id} {empty.id}")
+}

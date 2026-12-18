@@ -1,0 +1,38 @@
+// Guard: plugin and build-plugin budgets, failure kinds, file-system scoping,
+// authority mapping, and load admission are Jet source (no foreign C/Rust
+// policy shims).
+use plugin_auth_files: core.files
+use repo_root
+
+PLUGIN_AUTHORITY_JET_SOURCES: [String]{
+    "Core/Plugin/Plugin.jet",
+    "Compiler/JetPlugin/Source/Plugin/Component.jet",
+    "Compiler/JetPlugin/Source/Plugin/Descriptor.jet",
+    "Compiler/JetPlugin/Source/Plugin/Interface.jet",
+    "Compiler/JetPlugin/Source/Plugin/Link.jet",
+    "Compiler/JetPlugin/Source/Plugin/Translate.jet",
+    "Compiler/JetPlugin/Source/Plugin/Verify.jet",
+    "Compiler/JetRuntime/Source/PluginHost.jet",
+    "Jetpack/CLI/Source/Hosts/BuildPluginHost.jet",
+    "Jetpack/CLI/Source/Hosts/BuildPluginPackage.jet",
+}
+
+#Test("plugin_authority_lives_in_jet_source") {
+    repo_root.guards_enter_root()
+    loop path in PLUGIN_AUTHORITY_JET_SOURCES {
+        assert(plugin_auth_files.exists(path), "plugin authority Jet source missing: {path}")
+    }
+    core_plugin: plugin_auth_files.read("Core/Plugin/Plugin.jet") !! panic("read Core/Plugin/Plugin.jet")
+    assert(core_plugin.contains("Limits: struct"), "Core/Plugin/Plugin.jet must declare Limits")
+    assert(core_plugin.contains("PluginLimit: enum"), "Core/Plugin/Plugin.jet must declare PluginLimit")
+    assert(core_plugin.contains("PluginError: enum"), "Core/Plugin/Plugin.jet must declare PluginError")
+    plugin_host: plugin_auth_files.read("Compiler/JetRuntime/Source/PluginHost.jet") !! panic("read PluginHost.jet")
+    assert(plugin_host.contains("jet_plugin_fuel"), "PluginHost.jet must implement fuel enforcement in Jet")
+    assert(plugin_host.contains("jet_plugin_memory_grow"), "PluginHost.jet must implement memory limit enforcement in Jet")
+    assert(plugin_host.contains("jet_plugin_trap"), "PluginHost.jet must implement trap containment in Jet")
+    // No C/C++/Rust plugin-authority shims live under Compiler/JetPlugin/Source.
+    entries: plugin_auth_files.list_dir("Compiler/JetPlugin/Source/Plugin") !! panic("list Compiler/JetPlugin/Source/Plugin")
+    loop entry in entries {
+        assert(entry.name.ends_with(".jet"), "Compiler/JetPlugin/Source/Plugin must contain Jet source only, found {entry.name}")
+    }
+}

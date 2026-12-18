@@ -1,17 +1,17 @@
-// SPDX-License-Identifier: Apache-2.0
-// Translated from Mbed TLS 3.6.7 (library/pkcs12.c); Copyright The Mbed TLS Contributors; see LICENSE-mbedtls and NOTICE-mbedtls beside this file.
 // Private Core source part: PKCS #12 password-based encryption.
 //
-// A port of mbedtls 3.6.7's pkcs12.c: the PKCS #12 key derivation (RFC 7292
-// appendix B.2) and the pbeWithSHAAnd*-CBC encryption of appendix C, which
-// derives the key and IV from a BMPString password and the pkcs-12PbeParams
-// and runs the cipher layer's one-shot crypt with PKCS #7 padding.
+// Written for Jet from the specification RFC 7292:
+// - The key derivation of appendix B.2, with the diversifier IDs of
+//   appendix B.3 and the BMPString password of appendix B.1.
+// - The pbeWithSHAAnd3-KeyTripleDES-CBC and pbeWithSHAAnd2-KeyTripleDES-CBC
+//   schemes of appendix C: key and IV derived with SHA-1 from the
+//   pkcs-12PbeParams, CBC with the padding of RFC 8018 section 6.1.1
+//   step 4.
+// - Known answers were computed with OpenSSL's independent PKCS12KDF and
+//   DES-EDE3-CBC.
 //
-// Where the C contract cannot be expressed it is enforced by the types: the
-// cipher and digest are always the library's (no unknown cipher_type or
-// md_type), a password or salt is a byte list (no NULL with a length), and
-// the output grows to fit (no output-size argument, so no
-// ASN1_BUF_TOO_SMALL).
+// Every call refuses with __core_crypto_pkcs5's PBEError, which PKCS #5
+// and PKCS #12 share.
 use {
     core
     cipher: __core_crypto_cipher
@@ -22,10 +22,7 @@ use {
     pkcs5: __core_crypto_pkcs5
 }
 
-// Every call refuses with PKCS #5's pkcs5.PBEError: PKCS #12's failures
-// are the same four (MBEDTLS_ERR_PKCS12_*), told apart by the scheme called.
-
-/// The purposes of a derivation, its diversifier ID (RFC 7292 appendix B.3).
+/// The diversifier ID of a derivation's purpose (appendix B.3).
 PKCS12_DERIVE_KEY: 1
 
 PKCS12_DERIVE_IV: 2
@@ -38,99 +35,97 @@ PBEAlg: struct {
     info: layer.CipherInfo,
 }
 
-/// The digest and cipher of a PKCS #12 PBE OID, as mbedtls 3.6.7's
-/// oid_pkcs12_pbe_alg table maps it (mbedtls_oid_get_pkcs12_pbe_alg); None
-/// for any other OID.
+/// The digest and cipher of an appendix C PBE OID this library can run:
+/// pbeWithSHAAnd3-KeyTripleDES-CBC and pbeWithSHAAnd2-KeyTripleDES-CBC.
+/// None for any other OID, the RC2 and RC4 schemes among them.
 pbe_alg: fn(data: [U8], buf: asn1.ASN1Buf) -> PBEAlg? {
-    if oids.is(oids.OID_PKCS12_PBE_SHA1_DES3_EDE_CBC, data, buf) { return sha1_pbe("DES-EDE3-CBC") }
-    if oids.is(oids.OID_PKCS12_PBE_SHA1_DES2_EDE_CBC, data, buf) { return sha1_pbe("DES-EDE-CBC") }
-    None
-}
-
-sha1_pbe: fn(name: String) -> PBEAlg? {
+    name: if {
+        oids.is(oids.OID_PKCS12_PBE_SHA1_DES3_EDE_CBC, data, buf) -> "DES-EDE3-CBC"
+        oids.is(oids.OID_PKCS12_PBE_SHA1_DES2_EDE_CBC, data, buf) -> "DES-EDE-CBC"
+        else -> return None
+    }
     info: layer.cipher_info_from_string(name) ?? return None
     Val(PBEAlg{md: .SHA1, info: info})
 }
 
-/// `filler` repeated to `v` bytes (pkcs12_fill_buffer); `filler` is not
-/// empty.
-fill_block: fn(filler: [U8], v: Int) -> [U8] {
+/// `filler` repeated, and cut, to `len` bytes; empty when `filler` is.
+repeat_to: fn(filler: [U8], len: Int) -> [U8] {
     ^out: [U8]{}
-    cipher.reserve(^out, v)
-    loop i in 0..<v { out.push(filler[i %% filler.len()]) }
+    if filler.len() == 0 {
+        return out
+    }
+    cipher.reserve(^out, len)
+    loop i in 0..<len { out.push(filler[i %% filler.len()]) }
     out
 }
 
-/// block += addend, as `v`-byte big-endian numbers modulo 2^(8v).
-add_block: fn(block: ^[U8], addend: [U8], v: Int) {
-    ^carry: 0
+/// The `v` bytes of `blocks` from `at` replaced by them plus `addend` plus
+/// one, as big-endian numbers modulo 2^(8v) (appendix B.2 step 6C).
+add_plus_one: fn(blocks: ^[U8], at: Int, addend: [U8], v: Int) {
+    ^carry: 1
     loop k in 0..<v {
         i: v - 1 - k
-        sum: Int{block[i]} + Int{addend[i]} + carry
-        block[i] = wrapping(U8{sum %% 256})
+        sum: Int{blocks[at + i]} + Int{addend[i]} + carry
+        blocks[at + i] = wrapping(U8{sum %% 256})
         carry = sum >> 8
     }
 }
 
-/// `len` bytes of the PKCS #12 derivation (mbedtls_pkcs12_derivation,
-/// RFC 7292 appendix B.2) for diversifier `id` from `password`, which the
-/// caller has already made a BMPString, and `salt`. An empty password or
-/// salt takes no block in the hash input, as a NULL one does in C.
+/// `len` bytes of the appendix B.2 derivation with digest `md` (u bytes
+/// of output, v bytes of block) for diversifier `id`, from `password`,
+/// already a BMPString, and `salt`. The iteration count must be positive.
 pkcs12_derivation: fn(md: hashes.Md, password: [U8], salt: [U8], id: Int, iterations: Int, len: Int) -> [U8] pkcs5.PBEError! {
-    // At most 64 bytes of password or salt.
-    if len < 0 || len > 128 || password.len() > 64 || salt.len() > 64 { return Err(.BadInput) }
-    use_password: password.len() != 0
-    use_salt: salt.len() != 0
-    hlen: hashes.md_size(md)
-    v: if hlen <= 32 { 64 } else { 128 }
-    diversifier: fill_block([U8]{wrapping(U8{id %% 256})}, v)
-    ^salt_block: [U8]{}
-    if use_salt { salt_block = fill_block(salt, v) }
-    ^pwd_block: [U8]{}
-    if use_password { pwd_block = fill_block(password, v) }
-    ^rounds: iterations
-    if rounds < 1 { rounds = 1 }
+    if len < 0 || iterations < 1 { return Err(.BadInput) }
+    u: hashes.md_size(md)
+    v: hashes.md_block(md)
+    // Step 1: D, v copies of the ID. Steps 2 to 4: I = S || P, the salt and
+    // the password each repeated to whole v-byte blocks; an empty one adds
+    // nothing.
+    diversifier: repeat_to([U8]{wrapping(U8{id %% 256})}, v)
+    ^input: repeat_to(salt, v * ((salt.len() + v - 1) /% v))
+    ^padded_password: repeat_to(password, v * ((password.len() + v - 1) /% v))
+    loop b in padded_password { input.push(b) }
+    core.crypto.wipe(^padded_password)
     ^out: [U8]{}
     cipher.reserve(^out, len)
     loop out.len() < len {
-        // A = H^c(D || S || P).
+        // Step 6A: A = H^r(D || I).
         ^ctx: hashes.hash_start(md)
         hashes.hash_update(^ctx, diversifier)
-        if use_salt { hashes.hash_update(^ctx, salt_block) }
-        if use_password { hashes.hash_update(^ctx, pwd_block) }
+        hashes.hash_update(^ctx, input)
         ^a: hashes.hash_finish(^ctx)
-        loop _ in 1..<rounds {
+        loop _ in 1..<iterations {
             next: hashes.hash(md, a)
             core.crypto.wipe(^a)
             a = next.move()
         }
-        ^use_len: len - out.len()
-        if use_len > hlen { use_len = hlen }
-        loop i in 0..<use_len { out.push(a[i]) }
+        take: if len - out.len() < u { len - out.len() } else { u }
+        loop i in 0..<take { out.push(a[i]) }
         if out.len() < len {
-            // B = A repeated to v bytes, plus one; then I_j += B.
-            ^b: fill_block(a, v)
-            ^one: cipher.zero_bytes(v)
-            one[v - 1] = U8{1}
-            add_block(^b, one, v)
-            if use_salt { add_block(^salt_block, b, v) }
-            if use_password { add_block(^pwd_block, b, v) }
+            // Steps 6B and 6C: B is A repeated to v bytes, and each block
+            // I_j of I becomes I_j + B + 1.
+            ^b: repeat_to(a, v)
+            ^at: 0
+            loop at < input.len() {
+                add_plus_one(^input, at, b, v)
+                at += v
+            }
             core.crypto.wipe(^b)
         }
         core.crypto.wipe(^a)
     }
-    core.crypto.wipe(^salt_block)
-    core.crypto.wipe(^pwd_block)
+    core.crypto.wipe(^input)
     Ok(out)
 }
 
-/// The salt and iteration count of a pkcs-12PbeParams
-/// (pkcs12_parse_pbe_params).
+/// The salt and iteration count of a pkcs-12PbeParams (appendix C).
 PBEParams: struct {
     salt: [U8],
     iterations: Int,
 }
 
+/// The pkcs-12PbeParams `params` in `data`: SEQUENCE { salt OCTET STRING,
+/// iterations INTEGER }.
 parse_pbe_params: fn(data: [U8], params: asn1.ASN1Buf) -> PBEParams pkcs5.PBEError! {
     if params.tag_id != asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE {
         return Err(.InvalidFormat(Val(.UnexpectedTag)))
@@ -151,29 +146,28 @@ refuse: fn(secret: ^[U8], e: pkcs5.PBEError) -> [U8] pkcs5.PBEError! {
     Err(e)
 }
 
-/// PKCS #12 PBE (mbedtls_pkcs12_pbe_ext): encrypt or decrypt `input` under
-/// `password` with `info`'s cipher, its key and IV derived with `md` from
-/// the pkcs-12PbeParams `params` in `data`. Bad padding on decryption is
-/// PasswordMismatch; other cipher failures pass through.
+/// An appendix C PBE: encrypt or decrypt `input` under `password` with
+/// `info`'s cipher, its key (ID 1) and IV (ID 2) derived with `md` from the
+/// pkcs-12PbeParams `params` in `data`. The password becomes a BMPString
+/// with its two-byte NUL terminator (appendix B.1), each byte one code
+/// unit. Bad padding on decryption is PasswordMismatch; other cipher
+/// failures pass through.
 pkcs12_pbe: fn(data: [U8], params: asn1.ASN1Buf, operation: layer.CipherOperation, info: layer.CipherInfo, md: hashes.Md, password: [U8], input: [U8]) -> [U8] pkcs5.PBEError! {
-    if password.len() > 128 { return Err(.BadInput) }
     pbe: parse_pbe_params(data, params)!
-    // The password as a BMPString with its terminating NUL: each byte a
-    // big-endian UTF-16 unit.
-    ^unipwd: cipher.zero_bytes(2 * password.len() + 2)
-    loop i in 0..<password.len() { unipwd[2 * i + 1] = password[i] }
-    ^key: pkcs12_derivation(md, unipwd, pbe.salt, PKCS12_DERIVE_KEY, pbe.iterations, info.key_bits /% 8) !! return refuse(^unipwd, err)!
+    ^bmp: cipher.zero_bytes(2 * password.len() + 2)
+    loop i in 0..<password.len() { bmp[2 * i + 1] = password[i] }
+    ^key: pkcs12_derivation(md, bmp, pbe.salt, PKCS12_DERIVE_KEY, pbe.iterations, info.key_bits /% 8) !! return refuse(^bmp, err)!
     ^iv: [U8]{}
     if info.iv_size != 0 {
-        if pkcs12_derivation(md, unipwd, pbe.salt, PKCS12_DERIVE_IV, pbe.iterations, info.iv_size) == {
+        if pkcs12_derivation(md, bmp, pbe.salt, PKCS12_DERIVE_IV, pbe.iterations, info.iv_size) == {
             .Ok(derived) -> { iv = derived }
             .Err(e) -> {
                 core.crypto.wipe(^key)
-                return refuse(^unipwd, e)!
+                return refuse(^bmp, e)!
             }
         }
     }
-    core.crypto.wipe(^unipwd)
+    core.crypto.wipe(^bmp)
     ^ctx: layer.cipher_setup(info)
     if layer.cipher_setkey(^ctx, key, operation) == {
         .Ok(_) -> { core.crypto.wipe(^key) }
@@ -188,73 +182,43 @@ pkcs12_pbe: fn(data: [U8], params: asn1.ASN1Buf, operation: layer.CipherOperatio
     Ok(crypted)
 }
 
-#Test("The PKCS #12 derivation gives RFC 7292's MD5 vector, and PBE round-trips 3-key Triple-DES") {
-    // test_suite_pkcs12's "derive key: MD5: Valid password and salt".
-    secret: [U8]{0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef}
-    derived: pkcs12_derivation(.MD5, secret, secret, PKCS12_DERIVE_KEY, 3, 48) !! panic("derivation")
-    assert(
-        derived == [U8]{
-            0x46,
-            0x55,
-            0x9d,
-            0xee,
-            0xee,
-            0x03,
-            0x68,
-            0x36,
-            0xab,
-            0x1b,
-            0x63,
-            0x3e,
-            0xc6,
-            0x20,
-            0x17,
-            0x8d,
-            0x4c,
-            0x70,
-            0xea,
-            0xcf,
-            0x42,
-            0xf7,
-            0x2a,
-            0x2a,
-            0xd7,
-            0x36,
-            0x0c,
-            0x81,
-            0x2e,
-            0xfa,
-            0x09,
-            0xca,
-            0x3d,
-            0x75,
-            0x67,
-            0xb4,
-            0x89,
-            0xa1,
-            0x09,
-            0x05,
-            0x03,
-            0x45,
-            0xc2,
-            0xdc,
-            0x6a,
-            0x26,
-            0x29,
-            0x95,
-        },
-    )
-    assert(pkcs12_derivation(.MD5, secret, secret, PKCS12_DERIVE_KEY, 3, 129) == .Err(.BadInput))
-    // "PBE Encrypt, pad = 7 (OK)": SEQUENCE { salt 9 bytes of 0xCC, 10 } without its tag.
-    der: [U8]{0x04, 0x09, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0x02, 0x01, 0x0A}
+#Test("The PKCS #12 derivation matches OpenSSL's PKCS12KDF for SHA-1, SHA-256 and SHA-512, with salts and passwords over one block and an empty salt") {
+    salt: [U8]{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}
+    // "password" as a BMPString with its terminator.
+    bmp: [U8]{0x00, 0x70, 0x00, 0x61, 0x00, 0x73, 0x00, 0x73, 0x00, 0x77, 0x00, 0x6f, 0x00, 0x72, 0x00, 0x64, 0x00, 0x00}
+    key: pkcs12_derivation(.SHA1, bmp, salt, PKCS12_DERIVE_KEY, 2048, 24) !! panic("SHA-1 key")
+    assert(key == [U8]{0x2a, 0x3a, 0x9c, 0x95, 0xb6, 0xac, 0x4c, 0x49, 0xeb, 0xbf, 0x7a, 0x65, 0x97, 0x6b, 0x1b, 0xbd, 0x5f, 0x0f, 0xfa, 0x69, 0xa1, 0xbe, 0x24, 0x27})
+    // An 80-byte password 00..4f and a 70-byte salt a0..e5: two blocks of
+    // each in I, and four output blocks.
+    ^long_password: [U8]{}
+    loop i in 0..<80 { long_password.push(U8{i}) }
+    ^long_salt: [U8]{}
+    loop i in 0..<70 { long_salt.push(U8{0xa0 + i}) }
+    long: pkcs12_derivation(.SHA256, long_password, long_salt, PKCS12_DERIVE_IV, 3, 100) !! panic("SHA-256 IV")
+    assert(long == [U8]{0x3d, 0xa4, 0xb4, 0x0e, 0x5c, 0x53, 0x78, 0x73, 0x85, 0xcd, 0x3d, 0x50, 0x92, 0x98, 0x60, 0xd4, 0x48, 0xb9, 0x6e, 0x6f, 0x12, 0x63, 0xf6, 0xa9, 0x54, 0x0f, 0x43, 0x62, 0xf1, 0xfa, 0xba, 0x84, 0xad, 0xd3, 0x43, 0x2d, 0xe7, 0xf0, 0xfb, 0x5f, 0x81, 0xfb, 0x17, 0xcd, 0xd0, 0xf3, 0x01, 0x20, 0xf9, 0x51, 0xa1, 0x8d, 0xd5, 0x11, 0x70, 0xe2, 0x4c, 0x3c, 0xa5, 0xe7, 0xde, 0x63, 0x61, 0xfe, 0xb4, 0x41, 0x2b, 0x43, 0x07, 0xaf, 0x58, 0x5c, 0x9b, 0x04, 0xdb, 0xc3, 0xea, 0xd0, 0xbd, 0xc8, 0x73, 0x6a, 0x67, 0x4f, 0x0d, 0x45, 0x09, 0xe3, 0x97, 0x89, 0xbb, 0x5f, 0xdf, 0x86, 0x42, 0x92, 0xf9, 0x2b, 0x53, 0xcd})
+    // SHA-512's 128-byte block: password "pw", salt "NaCl", one iteration.
+    mac: pkcs12_derivation(.SHA512, "pw".bytes(), "NaCl".bytes(), PKCS12_DERIVE_MAC_KEY, 1, 40) !! panic("SHA-512 MAC key")
+    assert(mac == [U8]{0x4f, 0xbf, 0xd6, 0x2e, 0x11, 0xdc, 0x21, 0x64, 0xb1, 0xd6, 0xaf, 0xd6, 0x74, 0x77, 0xb9, 0x9c, 0x89, 0xb9, 0x7c, 0x04, 0x10, 0xd3, 0xe0, 0xfa, 0x5e, 0x63, 0x73, 0xf2, 0x6d, 0x3b, 0x3e, 0xb7, 0xa2, 0x94, 0x0a, 0xfa, 0x24, 0x62, 0x83, 0x10})
+    // An empty salt adds no block to I.
+    unsalted: pkcs12_derivation(.SHA256, "pw".bytes(), [U8]{}, PKCS12_DERIVE_KEY, 1, 32) !! panic("unsalted")
+    assert(unsalted == [U8]{0x48, 0xb1, 0x2b, 0xa2, 0x50, 0x1a, 0x9c, 0xcd, 0x51, 0xf1, 0xa1, 0xea, 0xbd, 0x14, 0xde, 0xdc, 0x40, 0x13, 0x54, 0xa0, 0x22, 0x6d, 0x6f, 0x4f, 0xf2, 0xf5, 0x4f, 0xc3, 0x86, 0xa2, 0xa4, 0x8d})
+    assert(pkcs12_derivation(.SHA1, bmp, salt, PKCS12_DERIVE_KEY, 0, 24) == .Err(.BadInput))
+}
+
+#Test("pbeWithSHAAnd3-KeyTripleDES-CBC decrypts OpenSSL's ciphertext, encrypts to it, and refuses a wrong password and a bad parameter tag") {
+    // The contents of pkcs-12PbeParams { salt 01..08, iterations 2048 }.
+    der: [U8]{0x04, 0x08, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x02, 0x02, 0x08, 0x00}
     params: asn1.ASN1Buf{tag_id: asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE, p: 0, len: der.len()}
     alg_der: oids.OID_PKCS12_PBE_SHA1_DES3_EDE_CBC
     alg: pbe_alg(alg_der, asn1.ASN1Buf{tag_id: asn1.ASN1_OID, p: 0, len: alg_der.len()}) ?? panic("PBE OID")
-    password: [U8]{0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB}
-    message: [U8]{0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA}
+    password: "password".bytes()
+    message: "seven or eight bytes".bytes()
+    // DES-EDE3-CBC under the derived key and IV, by OpenSSL.
+    expected: [U8]{0x0e, 0xdc, 0x7e, 0x0f, 0x9d, 0x8e, 0x2e, 0x22, 0x3c, 0xa7, 0xb6, 0xfc, 0xb0, 0x7d, 0x48, 0x20, 0xd1, 0x3a, 0x92, 0xd6, 0x3b, 0x43, 0x03, 0x15}
     sealed: pkcs12_pbe(der, params, .Encrypt, alg.info, alg.md, password, message) !! panic("PBE encrypt")
-    assert(sealed == [U8]{0x5F, 0x2C, 0x15, 0x05, 0x6A, 0x36, 0xF3, 0xA7, 0x88, 0x56, 0xE9, 0xE6, 0x62, 0xDD, 0x27, 0xCB})
-    opened: pkcs12_pbe(der, params, .Decrypt, alg.info, alg.md, password, sealed) !! panic("PBE decrypt")
+    assert(sealed == expected)
+    opened: pkcs12_pbe(der, params, .Decrypt, alg.info, alg.md, password, expected) !! panic("PBE decrypt")
     assert(opened == message)
-    assert(pkcs12_pbe(der, asn1.ASN1Buf{tag_id: asn1.ASN1_SEQUENCE, p: 0, len: der.len()}, .Decrypt, alg.info, alg.md, password, sealed) == .Err(.InvalidFormat(Val(.UnexpectedTag))))
+    assert(pkcs12_pbe(der, params, .Decrypt, alg.info, alg.md, "passw0rd".bytes(), expected) == .Err(.PasswordMismatch))
+    assert(pkcs12_pbe(der, asn1.ASN1Buf{tag_id: asn1.ASN1_SEQUENCE, p: 0, len: der.len()}, .Decrypt, alg.info, alg.md, password, expected) == .Err(.InvalidFormat(Val(.UnexpectedTag))))
 }

@@ -299,18 +299,31 @@ formatter package; a formatter failure leaves source files unchanged.
 
 ## Hangar roots, leases, and quota
 
-Jetpack stores realized objects in one per-user content-addressed Hangar. The
-ordinary state roots are:
+Jetpack stores realized objects in one per-user content-addressed Hangar. On
+Linux Jet keeps two user homes and nothing else: the protected config home,
+`$XDG_CONFIG_HOME/jet` or `~/.config/jet`, and the disposable cache home,
+`$XDG_CACHE_HOME/jet` or `~/.cache/jet`. Only an absolute XDG value counts; an
+empty or relative one selects the default.
 
-| Host | State root |
-| --- | --- |
-| Linux | `$XDG_DATA_HOME/jet` or `~/.local/share/jet` |
-| macOS | `~/Library/Application Support/Jet` |
-| Windows | `%LOCALAPPDATA%/Jet` |
+The config home holds what a cache cleanup must never erase: `keys/` (signing
+keys and `secrets.identity`; `JET_KEYS_DIR` overrides it), `trust`,
+`sandbox-policy`, the user tools under `bin/` and `tools/`, and `hangar/`, the
+default state root with its leases, settings, trust pins and locks. The cache
+home holds what Jet can fetch or rebuild: the Hangar payloads in `hangar/`,
+dependency sources in `sources/`, `git-cache/`, `registry-index/`, and the
+compiler's `ffi/` and `scripts/`.
 
-The Hangar is the `hangar` child of the Linux state root and the `Hangar`
-child on macOS and Windows. An explicit `JETPACK_ROOT` uses its lower-case
-`hangar` child. The project-local `.jet/` folder contains `.jet/lock`, caches,
+| Host | State root | Hangar |
+| --- | --- | --- |
+| Linux | `~/.config/jet/hangar` | `~/.cache/jet/hangar` |
+| macOS | `~/Library/Application Support/Jet` | its `Hangar` child |
+| Windows | `%LOCALAPPDATA%/Jet` | its `Hangar` child |
+
+macOS and Windows keep Jet's other user files (keys, trust, settings, user
+tools and fetched sources) in `~/.jet`. An explicit `JETPACK_ROOT` holds both
+parts, with the Hangar in its lower-case `hangar` child.
+
+The project-local `.jet/` folder contains `.jet/lock`, caches,
 lifecycle records, and roots; realized package bytes remain in Hangar.
 `.jet/records/index.jsonl`, `.jet/receipts/`, and `.jet/reports/` are
 per-machine cache that ordinary `jet check`, `jet test`, and `jet run` rewrite;

@@ -3,133 +3,191 @@ use math: core.math
 // core.math.combinatorics — generation over any element type, and the
 // counts core.math does not already own.
 //
-// `permutations` / `combinations` / `product` materialize the full
-// collection (Python `itertools` without lazy iterators). Counts use
-// exact `Int`; `math.factorial`, `math.binomial` and `math.perm` are the
-// single home of the factorial, choose and arrangement counts. Operations
-// lists already carry stay list methods: `take_while`, `skip_while`,
-// `filter`, `windows`, `chunks`, `chunk_while`, `scan`, `map`, `skip`,
-// `take`, `step_by`, `flatten`, `cycle`, `repeat`, `reverse`.
+// `permutations`, `combinations` (with or without replacement), `powerset`
+// and `product` are generators: each takes its source list and yields one
+// fresh row per pull, so a consumer that stops early never builds the rows it
+// did not ask for. The source is held once; every row copies its items out of
+// it. Rows come in lexicographic order of source positions, so equal values
+// at different positions are different picks. Output counts grow as
+// binomials, factorials and powers; stopping early bounds the work, not the
+// source. Products over several different lists are
+// `core.collections.iter.cartesian_all`.
+// Counts use exact `Int`; `math.factorial`, `math.binomial` and `math.perm`
+// are the single home of the factorial, choose and arrangement counts.
+// Operations lists already carry stay list methods: `take_while`,
+// `skip_while`, `filter`, `windows`, `chunks`, `chunk_while`, `scan`, `map`,
+// `skip`, `take`, `step_by`, `flatten`, `cycle`, `repeat`, `reverse`.
 
-/// Every ordered choice of `k` distinct items, in index order; none when `k`
-/// is negative or larger than the list.
+/// Every ordered choice of `k` distinct positions of `items`, in
+/// lexicographic position order. Width 0 yields one empty row; a negative
+/// width or one past the list yields nothing.
 ///
 /// ```jet
-/// permutations([Int]{1, 2, 3}, 2) == [[Int]]{[Int]{1, 2}, [Int]{1, 3}, [Int]{2, 1}, [Int]{2, 3}, [Int]{3, 1}, [Int]{3, 2}} // => true
-/// permutations([Int]{1, 2}, 3).len() // => 0
+/// [loop row in permutations([Int]{1, 2, 3}, 2) { row }] == [[Int]]{[Int]{1, 2}, [Int]{1, 3}, [Int]{2, 1}, [Int]{2, 3}, [Int]{3, 1}, [Int]{3, 2}} // => true
+/// [loop row in permutations([Int]{1, 2}, 0) { row }] == [[Int]]{[Int]{}} // => true
+/// [loop row in permutations([Int]{1, 2}, 3) { row }].len() // => 0
 /// ```
-permutations: fn<T>(items: [T], k: Int) -> [[T]] {
+permutations: fn<T>(items: ^^[T], k: Int) -> Stream<[T]> {
     n: items.len()
-    if k < 0 || k > n { return [[T]]{} }
-    ^used: [Bool]{}
-    loop _i in 0..<n { used.push(false) }
-    perm_rec<T>(items, k, used, [T]{})
+    if k >= 0 && k <= n {
+        ^picks: [Int]{}
+        loop at in 0..<k { picks.push(at) }
+        ^more: true
+        loop more {
+            emit(picked<T>(items, picks))
+            more = next_permutation(^picks, n)
+        }
+    }
 }
 
-/// Every choice of `k` items in list order, without repeats.
+/// Every choice of `k` positions of `items`, each row in list order, rows in
+/// lexicographic position order. Positions are distinct unless `replacement`
+/// allows one more than once. Width 0 yields one empty row; a negative width
+/// yields nothing, and so does a width past the list without replacement or a
+/// positive width over an empty list with it.
 ///
 /// ```jet
-/// combinations([String]{"a", "b", "c"}, 2) == [[String]]{[String]{"a", "b"}, [String]{"a", "c"}, [String]{"b", "c"}} // => true
+/// [loop row in combinations([String]{"a", "b", "c"}, 2) { row }] == [[String]]{[String]{"a", "b"}, [String]{"a", "c"}, [String]{"b", "c"}} // => true
+/// [loop row in combinations([Int]{}, 0) { row }] == [[Int]]{[Int]{}} // => true
+/// [loop row in combinations([Int]{1}, -1) { row }].len() // => 0
+/// [loop row in combinations([Int]{1, 2}, 2, replacement: true) { row }] == [[Int]]{[Int]{1, 1}, [Int]{1, 2}, [Int]{2, 2}} // => true
+/// [loop row in combinations([Int]{}, 2, replacement: true) { row }].len() // => 0
 /// ```
-combinations: fn<T>(items: [T], k: Int) -> [[T]] {
+combinations: fn<T>(items: ^^[T], k: Int, *, replacement: Bool{false}) -> Stream<[T]> {
     n: items.len()
-    if k < 0 || k > n { return [[T]]{} }
-    comb_rec<T>(items, k, 0, [T]{})
+    if replacement {
+        if k == 0 || (k > 0 && n > 0) {
+            ^picks: [Int]{}
+            loop _ in 0..<k { picks.push(0) }
+            ^more: true
+            loop more {
+                emit(picked<T>(items, picks))
+                more = next_multiset(^picks, n)
+            }
+        }
+    } else if k >= 0 && k <= n {
+        ^picks: [Int]{}
+        loop at in 0..<k { picks.push(at) }
+        ^more: true
+        loop more {
+            emit(picked<T>(items, picks))
+            more = next_combination(^picks, n)
+        }
+    }
 }
 
-/// Every choice of `k` items in list order, an item allowed more than once.
+/// Every subset of the positions of `items`, each row in list order: the
+/// empty row first, then rows by growing size, each size in lexicographic
+/// position order, so `n` items yield `2^n` rows.
 ///
 /// ```jet
-/// combinations_with_replacement([Int]{1, 2}, 2) == [[Int]]{[Int]{1, 1}, [Int]{1, 2}, [Int]{2, 2}} // => true
+/// [loop row in powerset([String]{"a", "b"}) { row }] == [[String]]{[String]{}, [String]{"a"}, [String]{"b"}, [String]{"a", "b"}} // => true
+/// [loop row in powerset([Int]{}) { row }] == [[Int]]{[Int]{}} // => true
 /// ```
-combinations_with_replacement: fn<T>(items: [T], k: Int) -> [[T]] {
-    if k < 0 { return [[T]]{} }
-    comb_rep_rec<T>(items, k, 0, [T]{})
+powerset: fn<T>(items: ^^[T]) -> Stream<[T]> {
+    n: items.len()
+    loop width in 0..<(n + 1) {
+        ^picks: [Int]{}
+        loop at in 0..<width { picks.push(at) }
+        ^more: true
+        loop more {
+            emit(picked<T>(items, picks))
+            more = next_combination(^picks, n)
+        }
+    }
+}
+
+// A fresh row holding a copy of the item at each picked position.
+priv picked: fn<T>(items: [T], picks: [Int]) -> [T] {
+    ^row: [T]{}
+    loop at in picks { row.push(items[at].copy()) }
+    row
+}
+
+// Advances `picks` to the next strictly rising choice of positions below `n`;
+// false once the last choice has been read.
+priv next_combination: fn(picks: ^[Int], n: Int) -> Bool {
+    k: picks.len()
+    ^at: k - 1
+    loop at >= 0 && picks[at] == at + n - k { at -= 1 }
+    if at < 0 { return false }
+    picks[at] = picks[at] + 1
+    loop rest in (at + 1)..<k { picks[rest] = picks[rest - 1] + 1 }
+    true
+}
+
+// Advances `picks` to the next non-falling choice of positions below `n`;
+// false once the last choice has been read.
+priv next_multiset: fn(picks: ^[Int], n: Int) -> Bool {
+    k: picks.len()
+    ^at: k - 1
+    loop at >= 0 && picks[at] == n - 1 { at -= 1 }
+    if at < 0 { return false }
+    raised: picks[at] + 1
+    loop rest in at..<k { picks[rest] = raised }
+    true
+}
+
+// Advances `picks` to the next choice of any positions below `n`, the last
+// position fastest; false once the last choice has been read.
+priv next_tuple: fn(picks: ^[Int], n: Int) -> Bool {
+    ^at: picks.len() - 1
+    loop at >= 0 && picks[at] == n - 1 {
+        picks[at] = 0
+        at -= 1
+    }
+    if at < 0 { return false }
+    picks[at] = picks[at] + 1
+    true
+}
+
+// Advances `picks` to the next arrangement of distinct positions below `n` in
+// lexicographic order; false once the last arrangement has been read.
+priv next_permutation: fn(picks: ^[Int], n: Int) -> Bool {
+    k: picks.len()
+    ^at: k - 1
+    loop at >= 0 {
+        ^used: [Bool]{}
+        loop _ in 0..<n { used.push(false) }
+        loop before in 0..<at { used[picks[before]] = true }
+        ^candidate: picks[at] + 1
+        loop candidate < n && used[candidate] { candidate += 1 }
+        if candidate < n {
+            picks[at] = candidate
+            used[candidate] = true
+            ^free: 0
+            loop rest in (at + 1)..<k {
+                loop used[free] { free += 1 }
+                picks[rest] = free
+                used[free] = true
+            }
+            return true
+        }
+        at -= 1
+    }
+    false
 }
 
 /// Every row of `repeat` items drawn from `items`, the last position varying
-/// fastest; `repeat` at or below 0 gives one empty row.
+/// fastest; `repeat` at or below 0 yields one empty row, and a positive
+/// `repeat` over an empty list yields nothing.
 ///
 /// ```jet
-/// product([Int]{0, 1}, 2) == [[Int]]{[Int]{0, 0}, [Int]{0, 1}, [Int]{1, 0}, [Int]{1, 1}} // => true
-/// product([Int]{0, 1}, 0).len() // => 1
+/// [loop row in product([Int]{0, 1}, 2) { row }] == [[Int]]{[Int]{0, 0}, [Int]{0, 1}, [Int]{1, 0}, [Int]{1, 1}} // => true
+/// [loop row in product([Int]{0, 1}, 0) { row }] == [[Int]]{[Int]{}} // => true
+/// [loop row in product([Int]{}, 2) { row }].len() // => 0
 /// ```
-product: fn<T>(items: [T], repeat: Int) -> [[T]] {
-    if repeat <= 0 { return [[T]]{[T]{}} }
-    ^out: [[T]]{[T]{}}
-    ^r: 0
-    loop r < repeat {
-        ^nxt: [[T]]{}
-        loop row in out {
-            loop x in items {
-                ^cloned: row.copy()
-                cloned.push(x.copy())
-                nxt.push(cloned)
-            }
+product: fn<T>(items: ^^[T], repeat: Int) -> Stream<[T]> {
+    n: items.len()
+    if repeat <= 0 || n > 0 {
+        ^picks: [Int]{}
+        loop _ in 0..<repeat { picks.push(0) }
+        ^more: true
+        loop more {
+            emit(picked<T>(items, picks))
+            more = next_tuple(^picks, n)
         }
-        out = nxt
-        r += 1
     }
-    out
-}
-
-/// Every pair of one item from `left` and one from `right`.
-///
-/// ```jet
-/// cartesian([Int]{1, 2}, [Int]{3}) == [[Int]]{[Int]{1, 3}, [Int]{2, 3}} // => true
-/// ```
-cartesian: fn<T>(left: [T], right: [T]) -> [[T]] {
-    ^out: [[T]]{}
-    loop a in left {
-        loop b in right { out.push([T]{a.copy(), b.copy()}) }
-    }
-    out
-}
-
-priv perm_rec: fn<T>(items: [T], k: Int, used: [Bool], cur: [T]) -> [[T]] {
-    if cur.len() == k { return [[T]]{cur.copy()} }
-    ^out: [[T]]{}
-    ^i: 0
-    loop i < items.len() {
-        if used[i] == false {
-            ^next_used: used.copy()
-            next_used[i] = true
-            ^next_cur: cur.copy()
-            next_cur.push(items[i].copy())
-            kids: perm_rec<T>(items, k, next_used, next_cur)
-            loop row in kids { out.push(row.copy()) }
-        }
-        i += 1
-    }
-    out
-}
-
-priv comb_rec: fn<T>(items: [T], k: Int, start: Int, cur: [T]) -> [[T]] {
-    if cur.len() == k { return [[T]]{cur.copy()} }
-    ^out: [[T]]{}
-    ^i: start
-    loop i < items.len() {
-        ^next_cur: cur.copy()
-        next_cur.push(items[i].copy())
-        kids: comb_rec<T>(items, k, i + 1, next_cur)
-        loop row in kids { out.push(row.copy()) }
-        i += 1
-    }
-    out
-}
-
-priv comb_rep_rec: fn<T>(items: [T], k: Int, start: Int, cur: [T]) -> [[T]] {
-    if cur.len() == k { return [[T]]{cur.copy()} }
-    ^out: [[T]]{}
-    ^i: start
-    loop i < items.len() {
-        ^next_cur: cur.copy()
-        next_cur.push(items[i].copy())
-        kids: comb_rep_rec<T>(items, k, i, next_cur)
-        loop row in kids { out.push(row.copy()) }
-        i += 1
-    }
-    out
 }
 
 /// The ways to split `sum(parts)` items into groups of those sizes; None for
@@ -171,14 +229,17 @@ rising_factorial: fn(n: Int, k: Int) -> Int? {
     Val(acc)
 }
 
-/// The items of `left`, then those of `right`.
+/// The items of each list, in order.
 ///
 /// ```jet
 /// chain([Int]{1, 2}, [Int]{3}) == [Int]{1, 2, 3} // => true
+/// chain([Int]{1}, [Int]{}, [Int]{2, 3}) == [Int]{1, 2, 3} // => true
 /// ```
-chain: fn<T>(left: [T], right: [T]) -> [T] {
-    ^out: left.copy()
-    loop x in right { out.push(x.copy()) }
+chain: fn<T>(lists: ...([T])) -> [T] {
+    ^out: [T]{}
+    loop list in lists {
+        loop x in list { out.push(x.copy()) }
+    }
     out
 }
 
@@ -244,42 +305,21 @@ tee: fn<T>(items: [T], copies: Int) -> [[T]] {
     out
 }
 
-/// Pairs of `left` and `right` items by index, the shorter list padded with
-/// `fill`.
+/// Rows of one item from each list by index, as long as the longest list;
+/// a shorter list is padded with `fill`.
 ///
 /// ```jet
-/// zip_longest([Int]{1, 2, 3}, [Int]{9}, 0) == [[Int]]{[Int]{1, 9}, [Int]{2, 0}, [Int]{3, 0}} // => true
+/// zip_longest([Int]{1, 2, 3}, [Int]{9}, fill: 0) == [[Int]]{[Int]{1, 9}, [Int]{2, 0}, [Int]{3, 0}} // => true
+/// zip_longest([Int]{1}, [Int]{2, 3}, [Int]{4}, fill: 0) == [[Int]]{[Int]{1, 2, 4}, [Int]{0, 3, 0}} // => true
 /// ```
-zip_longest: fn<T>(left: [T], right: [T], fill: T) -> [[T]] {
+zip_longest: fn<T>(lists: ...([T]), *, fill: T) -> [[T]] {
     ^out: [[T]]{}
-    ^n: left.len()
-    if right.len() > n { n = right.len() }
-    ^i: 0
-    loop i < n {
-        a: if i < left.len() { left[i].copy() } else { fill.copy() }
-        b: if i < right.len() { right[i].copy() } else { fill.copy() }
-        out.push([T]{a, b})
-        i += 1
+    ^n: 0
+    loop list in lists {
+        if list.len() > n { n = list.len() }
     }
-    out
-}
-
-/// Every subset of `items`, each in list order.
-///
-/// ```jet
-/// powerset([Int]{1, 2}) == [[Int]]{[Int]{}, [Int]{2}, [Int]{1}, [Int]{1, 2}} // => true
-/// ```
-powerset: fn<T>(items: [T]) -> [[T]] {
-    ^out: [[T]]{[T]{}}
-    loop x in items {
-        ^nxt: [[T]]{}
-        loop row in out {
-            nxt.push(row.copy())
-            ^grown: row.copy()
-            grown.push(x.copy())
-            nxt.push(grown)
-        }
-        out = nxt
+    loop i in 0..<n {
+        out.push([loop list in lists { if i < list.len() { list[i].copy() } else { fill.copy() } }])
     }
     out
 }

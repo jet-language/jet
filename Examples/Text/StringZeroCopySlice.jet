@@ -1,18 +1,22 @@
 // A slice of a String is a plain String. `trim()`, `trim_start()`,
 // `trim_end()`, `before(..)`, `after(..)`, `byte_slice(..)` and `slice(..)`
-// read the bytes of the text they came from: a `trim`, `before` or `after`
-// bound to an immutable local name is a view that copies nothing while it
-// stays in its function, and in a chain such as
-// `row.after(..).before(..).trim()` the steps copy nothing either, each
-// reading the text the chain started from. A String has one owner, so a
-// slice that leaves (returned, kept in a list, bound with `^`) is its own
-// copy of the bytes, and editing it never touches the text it came from or
-// any other slice of it. A function returns a slice of its parameter as a
-// String, no view type or `from` needed. A short slice (up to 23 bytes) is
-// held in the String itself, and a `byte_slice` cut inside a character
-// keeps U+FFFD for its broken bytes.
+// read the bytes of the text they came from: a `trim`, `before`, `after` or
+// `byte_slice` bound to an immutable local name is a view that copies nothing
+// while it stays in its function, and in a chain such as
+// `row.after(..).before(..).trim()` or `row.byte_slice(..).trim()` the steps
+// copy nothing either, each reading the text the chain started from. A String
+// has one owner, so a slice that leaves (returned, kept in a list, bound with
+// `^`) is its own copy of the bytes, and editing it never touches the text it
+// came from or any other slice of it. A function returns a slice of its
+// parameter as a String, no view type or `from` needed. A short slice (up to
+// 23 bytes) is held in the String itself. A `byte_slice` bound inside a
+// character stops, so a cut that must fit a byte budget is `truncate_bytes`.
 field: fn(row: String, key: String) -> String {
     row.after("{key}=").before(";").trim()
+}
+
+tail_bytes: fn(row: String) -> String {
+    row.byte_slice(3..<84).trim()
 }
 
 kept: fn(rows: [String]) -> [String] {
@@ -42,6 +46,11 @@ run: fn() {
     print("byte_slice: {middle.count_bytes()} bytes [{middle.byte_slice(0..<11)}]")
     print("slice of slice: [{middle.byte_slice(6..<11)}]")
 
+    band: 4..<70
+    ranged: trimmed.byte_slice(band)
+    print("range var: {ranged.count_bytes()} bytes [{ranged.byte_slice(0..<5)}]")
+    print("chained byte_slice: {tail_bytes(line).count_bytes()} bytes [{tail_bytes(line).byte_slice(0..<9)}]")
+
     ^grown: middle.copy()
     grown += "!"
     grown.insert(0, ">")
@@ -56,7 +65,15 @@ run: fn() {
     short: line.trim().before(" ")
     print("short: [{short}]")
     print("unicode: [{"  héllo wörld  ".trim()}] [{"key=héllo".byte_slice(4..6)}]")
-    print("broken: [{"héllo".byte_slice(0..<2)}] [{"héllo".byte_slice(2..<4)}]")
+    ^head: "héllo"
+    head.truncate_bytes(2)
+    print("whole characters: [{"héllo".byte_slice(0..<3)}] [{"héllo".byte_slice(3..<5)}] truncate_bytes(2): [{head}]")
+
+    ^long_u: "é"
+    loop _ in 0..<30 { long_u += "a" }
+    long_tail: long_u.byte_slice(2..<32)
+    print("long tail: {long_tail.count_bytes()} bytes [{long_tail.byte_slice(0..<6)}]")
+
     rows: kept([String]{line, " short "})
     print("kept: {rows[0].count_bytes()} bytes [{rows[0].byte_slice(0..<9)}], [{rows[1]}]")
 }

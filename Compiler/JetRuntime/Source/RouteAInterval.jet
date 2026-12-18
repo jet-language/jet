@@ -25,7 +25,7 @@ rt_timer_int_drop_address: fn() -> I64 {
     I64{0}
 }
 
-// The element descriptor of an interval's exact-Int ticks (Collections.jet
+// The element descriptor of an interval's exact-Int ticks (DataSequences.jet coll_*
 // meta72: stride 8, drop 16, kind 1). Queued values are moved out on receive
 // and never cloned.
 timer_meta: fn() -> I64 {
@@ -214,11 +214,16 @@ timer_worker_leave: fn(job: I64) {
     timer_start(I64{1}, if (ms < I64{0}) { I64{0} } else { ms }, value, owned_meta, rt_after_worker_address())
 }
 
-#Export(c) jet_rt_handle_drop_jet_receiver_int: fn(channel_value: I64) {
-    jet_rt_native_receiver_drop(channel_value)
-}
-
-// A receiver copy shares the one queue: it retains the channel the drop releases.
-#Export(c) jet_rt_handle_clone_jet_receiver_int: fn(channel_value: I64) -> I64 {
-    jet_rt_native_receiver_clone(channel_value)
+#Export(c) jet_rt_native_after_value_raw: fn(delay: I64, slot_int: I64, meta_int: I64) -> I64 {
+    slot: jet_int_owned_to_i64(slot_int)
+    meta: jet_int_owned_to_i64(meta_int)
+    if (jet_scheduler_native_propagate() != I64{0}) {
+        jet_rt_session_shield_enter()
+        coll_slot_drop(slot, meta)
+        jet_rt_session_shield_leave()
+        return I64{0}
+    }
+    rx: after_value(delay, slot, meta)
+    if (rx == I64{0}) { return I64{0} }
+    jet_int_owned_from_i64(rx)
 }

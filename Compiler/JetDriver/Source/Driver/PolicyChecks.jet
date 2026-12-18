@@ -1,0 +1,245 @@
+// Enforcement of `#Policy(checks: .Forbid)` after IR optimization.
+// Shares kept-check classification with `jet explain checks` through
+// `jet_ir.ir_kept_checks_analyze` / `ir_kept_site_kind` (KeptChecks.jet).
+use {
+    threads_mod: jet_foundation.threads
+    kept_checks: jet_ir.kept_checks
+    shared3: jet_sema.shared3
+}
+use {
+    build_mod: jet_ir.build_mod
+    diagnostic: jet_foundation.diagnostic
+    foundation: jet_foundation.common
+    policy: jet_foundation.policy
+    render: jet_foundation.render
+    source_file: jet_foundation.source_file
+    statements: jet_foundation.statements
+    type_i_ds: jet_foundation.type_i_ds
+    types: jet_foundation.types
+}
+
+// One `#Policy(checks: .Forbid)` region in a compiled source file.
+// `start_line == 0` means the whole file (package or module scope).
+ForbidChecksScope: struct {
+    source_file: String,
+    start_line: Int,
+    end_line: Int,
+    policy_span: foundation.Span,
+    policy_source: String,
+    scope: statements.PolicyScope,
+}
+
+// Finds the source text of `path` from `source_files`, falling back to `fallback`.
+source2: fn(source_files: [source_file.SourceFile], path: String, fallback: String) -> String {
+    loop file in source_files {
+        if file.path == path { return "{file.source}" }
+    }
+    "{fallback}"
+}
+
+// Finds the innermost `#Policy(checks: .Forbid)` scope enclosing `(file, line)`.
+match_scope: fn(scopes: [ForbidChecksScope], file: String, line: Int) -> ForbidChecksScope? {
+    ^best: -1
+    ^best_width: -1
+    loop (index, scope) in scopes {
+        if scope.source_file != file { skip }
+        if scope.start_line > 0 && (line < scope.start_line || line > scope.end_line) { skip }
+        width: if scope.start_line == 0 { 1000000000 } else { scope.end_line - scope.start_line }
+        if best < 0 || width < best_width {
+            best = index
+            best_width = width
+        }
+    }
+    if best < 0 { return None }
+    found: scopes[best]
+    Val(ForbidChecksScope{
+        source_file: "{found.source_file}",
+        start_line: found.start_line,
+        end_line: found.end_line,
+        policy_span: found.policy_span,
+        policy_source: "{found.policy_source}",
+        scope: found.scope,
+    })
+}
+
+// Byte span covering the trimmed content of 1-based `line` in `source`.
+line_span: fn(source: String, line: Int) -> foundation.Span {
+    if line <= 0 { return foundation.Span{start: 0, end: 0} }
+    bytes: source.bytes()
+    ^current: 1
+    ^start: 0
+    ^pos: 0
+    loop pos < bytes.len() && current < line {
+        if (Int{bytes[pos]}) == 10 {
+            current += 1
+            start = pos + 1
+        }
+        pos += 1
+    }
+    if current != line || start >= bytes.len() { return foundation.Span{start: 0, end: 0} }
+    ^end: start
+    loop end < bytes.len() && (Int{bytes[end]}) != 10 && (Int{bytes[end]}) != 13 { end += 1 }
+    loop start < end && ((Int{bytes[start]}) == 32 || (Int{bytes[start]}) == 9) { start += 1 }
+    loop end > start && ((Int{bytes[end - 1]}) == 32 || (Int{bytes[end - 1]}) == 9) { end -= 1 }
+    foundation.Span{start: start, end: end}
+}
+
+// Registered E2128 diagnostic for a kept check inside `#Policy(checks: .Forbid)`.
+diagnostic3: fn(check: kept_checks.KeptCheckRow, scope: ForbidChecksScope, span: foundation.Span) -> foundation.Diagnostic {
+    what: "Kept {check.kind} inside `#Policy(checks: .Forbid)` in `fn {check.function}`."
+    why: "{check.why}; `#Policy(checks: .Forbid)` makes each kept run-time check a compile error."
+    fix: "{check.fix}, or remove `#Policy(checks: .Forbid)` from this scope."
+    base: diagnostic.with_source_path(shared4.diagnostic2("E2128", span, what, why, fix), check.source_file, 0)
+    if scope.policy_source == check.source_file && scope.policy_span.end > scope.policy_span.start {
+        return diagnostic.with_label(base, scope.policy_span, "`#Policy(checks: .Forbid)` declared here")
+    }
+    diagnostic.with_detail(base, " Policy: the {policy.scope_name2(scope.scope)} rung sets `checks: .Forbid` in {scope.policy_source}")
+}
+
+policy_restore_tail: fn<T>(src: ^[T], dst: ^[T], count: Int) {
+    ^rev: [T]{}
+    loop _ in 0..<count {
+        item: src.pop() ?? break
+        rev.push(item)
+    }
+    loop rev.len() > 0 {
+        item: rev.pop() ?? break
+        dst.push(item)
+    }
+}
+
+shared4: module {
+// Whether any registered module declares `#Policy(checks: .Forbid)`: those
+// modules lower and optimize at O2 via `ir_kept_checks_analyze` without a
+// Core image, so Core stand-ins are disabled whenever a module opts in.
+has_forbid_checks_policy: fn(reg_modules: [shared3.RegistrationModule]) -> Bool {
+    loop reg_module in reg_modules {
+        loop declaration in reg_module.program.policy_declarations {
+            if declaration.key == statements.PolicyKey.Checks && declaration.value == statements.PolicyValue.Forbid {
+                return true
+            }
+        }
+    }
+    false
+}
+
+// Enforces every `#Policy(checks: .Forbid)` scope across `reg_modules`.
+// Does nothing when no module declares `checks: .Forbid`. Otherwise lowers
+// and optimizes those modules' functions at O2 via `ir_kept_checks_analyze`
+// (handing all moved tables back untouched) and reports E2128 for each kept
+// run-time check inside a forbidden scope.
+enforce_checks_policy: fn(
+    load: ^LoadResult,
+    reg_modules: [shared3.RegistrationModule],
+    functions: ^[foundation.FnBody],
+    semantic_modules: ^[shared3.GraphModuleResult],
+    decls: types.DeclTable,
+    symbols: ^types.SymbolTable,
+    interner: ^foundation.Interner,
+    type_reflections: ^[foundation.TConstantDef],
+    entry_key: String?,
+    threads: threads_mod.CompilerThreads,
+) {
+    ^scopes: [ForbidChecksScope]{}
+    ^root_modules: [U32:Bool]{}
+    ^sources_by_path: [String:String]{}
+    loop reg_module in reg_modules {
+        ^module_has_forbid: false
+        loop declaration in reg_module.program.policy_declarations {
+            if declaration.key == statements.PolicyKey.Checks && declaration.value == statements.PolicyValue.Forbid {
+                module_has_forbid = true
+                break
+            }
+        }
+        if !module_has_forbid { skip }
+        root_modules[reg_module.module_identity.id] = true
+        source_text: source2(load.source_files, reg_module.source_file, reg_module.source)
+        sources_by_path["{reg_module.source_file}"] = "{source_text}"
+        line_index: foundation.diagnostic_source_text(source_text)
+        loop declaration in reg_module.program.policy_declarations {
+            if declaration.key != statements.PolicyKey.Checks || declaration.value != statements.PolicyValue.Forbid { skip }
+            ^start_line: 0
+            ^end_line: 0
+            if declaration.scope != statements.PolicyScope.Package && declaration.scope != statements.PolicyScope.Module && declaration.scope != statements.PolicyScope.Organization {
+                if declaration.target == .Val(target) {
+                    start_line = render.diagnostic_source_line(line_index, target.start)
+                    last_offset: if target.end > target.start { target.end - 1 } else { target.start }
+                    end_line = render.diagnostic_source_line(line_index, last_offset)
+                }
+            }
+            scopes.push(ForbidChecksScope{
+                source_file: "{reg_module.source_file}",
+                start_line: start_line,
+                end_line: end_line,
+                policy_span: declaration.span,
+                policy_source: "{declaration.source}",
+                scope: declaration.scope,
+            })
+        }
+    }
+    if scopes.len() == 0 {
+        return
+    }
+    ^type_defs: [foundation.TTypeDef]{}
+    ^type_counts: [Int]{}
+    ^impls: [foundation.TImplDef]{}
+    ^impl_counts: [Int]{}
+    ^constants: [foundation.TConstantDef]{}
+    ^const_counts: [Int]{}
+    ^foreign: [shared3.ForeignFunction]{}
+    ^foreign_counts: [Int]{}
+    loop index in 0..<semantic_modules.len() {
+        type_counts.push(semantic_modules[index].declarations.type_defs.len())
+        foundation.compiler_transfer_rows<foundation.TTypeDef>(^type_defs, ^semantic_modules[index].declarations.type_defs)
+        impl_counts.push(semantic_modules[index].declarations.impls.len())
+        foundation.compiler_transfer_rows<foundation.TImplDef>(^impls, ^semantic_modules[index].declarations.impls)
+        const_counts.push(semantic_modules[index].declarations.constants.len())
+        foundation.compiler_transfer_rows<foundation.TConstantDef>(^constants, ^semantic_modules[index].declarations.constants)
+        foreign_counts.push(semantic_modules[index].foreign_functions.len())
+        foundation.compiler_transfer_rows<shared3.ForeignFunction>(^foreign, ^semantic_modules[index].foreign_functions)
+    }
+    reflection_count: type_reflections.len()
+    foundation.compiler_transfer_rows<foundation.TConstantDef>(^constants, ^type_reflections)
+    ^owned_functions: [foundation.FnBody]{}
+    foundation.compiler_transfer_rows<foundation.FnBody>(^owned_functions, ^functions)
+    empty_symbols: types.SymbolTable{ranges: [types.SymbolKeys]{}}
+    owned_symbols: symbols.move()
+    symbols = empty_symbols.move()
+    empty_interner: type_i_ds.interner_empty()
+    owned_interner: interner.move()
+    interner = empty_interner.move()
+    sources: build_mod.source_texts(load.source_files)
+    ^analysis: kept_checks.analyze(
+        ^^owned_functions,
+        decls,
+        ^^owned_symbols,
+        ^^owned_interner,
+        ^^type_defs,
+        impls,
+        ^^sources,
+        ^^constants,
+        ^^foreign,
+        ^^root_modules,
+        entry_key,
+        threads,
+    )
+    foundation.compiler_transfer_rows<foundation.FnBody>(^functions, ^analysis.functions)
+    symbols = analysis.symbols.move()
+    interner = analysis.interner.move()
+    policy_restore_tail<foundation.TConstantDef>(^analysis.constant_defs, ^type_reflections, reflection_count)
+    ^restore_index: semantic_modules.len() - 1
+    loop restore_index >= 0 {
+        policy_restore_tail<foundation.TTypeDef>(^analysis.type_defs, ^semantic_modules[restore_index].declarations.type_defs, type_counts[restore_index])
+        policy_restore_tail<foundation.TImplDef>(^impls, ^semantic_modules[restore_index].declarations.impls, impl_counts[restore_index])
+        policy_restore_tail<foundation.TConstantDef>(^analysis.constant_defs, ^semantic_modules[restore_index].declarations.constants, const_counts[restore_index])
+        policy_restore_tail<shared3.ForeignFunction>(^analysis.foreign, ^semantic_modules[restore_index].foreign_functions, foreign_counts[restore_index])
+        restore_index -= 1
+    }
+    loop check in analysis.checks {
+        matched: match_scope(scopes, check.source_file, check.line) ?? skip
+        source_text: sources_by_path.get(check.source_file) ?? ""
+        span: line_span(source_text, check.line)
+        load.diagnostics.push(diagnostic3(check, matched, span))
+    }
+}
+}

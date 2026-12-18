@@ -1,17 +1,18 @@
 // run_output: only canonical sema-selected Output facts.
 use {
-    jet_driver.[JetDriverCompileRequest, JetDriverOutputQueryResult, JetDriverVerbOutput, jet_driver_output_query, jet_driver_present_diagnostics, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR]
-    jet_foundation.[
-        OutputKind,
-        ResolvedOutput,
-        failure_contract_shown_name,
-        failure_contract_source,
-        diagnostic_render_all,
-        SourceFile,
-    ]
+    shared4: jet_driver.shared4
+    items: jet_foundation.items
+}
+use {
+    comptime: jet_foundation.comptime
+    output_queries: jet_driver.output_queries
+    render: jet_foundation.render
+    source_file: jet_foundation.source_file
+    status
+    verbs: jet_driver.verbs
 }
 
-jet_cli_output_kind: fn(kind: OutputKind) -> String {
+output_kind: fn(kind: items.OutputKind) -> String {
     if kind == {
         .Library -> "Library"
         .Executable -> "Executable"
@@ -23,11 +24,11 @@ jet_cli_output_kind: fn(kind: OutputKind) -> String {
     }
 }
 
-jet_cli_output_effects_text: fn(effects: [String]) -> String {
+output_effects_text: fn(effects: [String]) -> String {
     if effects.len() == 0 { "none" } else { effects.join(", ") }
 }
 
-jet_cli_output_report: fn(query: JetDriverOutputQueryResult, output: ResolvedOutput, json: Bool) -> String {
+output_report: fn(query: output_queries.OutputQueryResult, output: items.ResolvedOutput, json: Bool) -> String {
     // Doc projection can omit synthetic modules. Resolve the retained graph
     // index, not its position in the filtered array or a source-path basename.
     module_index: loop (index, projection) in query.compile.doc_modules {
@@ -42,47 +43,49 @@ jet_cli_output_report: fn(query: JetDriverOutputQueryResult, output: ResolvedOut
     // Output.source_path is the registration module key (`run`); the report
     // names the declaring file the projection loaded.
     source_path: projection.physical_path
-    failure: failure_contract_shown_name(output.failure_contract)
-    failure_source: failure_contract_source(output.failure_contract)
-    effects: jet_cli_sorted_set(output.effects)
-    authority: jet_cli_application_authority(query.compile, None)
-    kind: jet_cli_output_kind(output.kind)
+    failure: comptime.failure_contract_shown_name(output.failure_contract)
+    failure_source: comptime.failure_contract_source(output.failure_contract)
+    effects: shared5.sorted_set(output.effects)
+    authority: shared5.application_authority(query.compile, None)
+    kind: output_kind(output.kind)
     if !json {
-        return "Selected: {kind} \"{output.output_name}\"\nEntry: {output.source_name}\nSource path: {source_path}\nCallable identity: {identity}\nFailure contract: {failure} ({failure_source})\nRequired effects: {jet_cli_output_effects_text(effects)}\nGranted effects: {jet_cli_output_effects_text(authority.granted)}\nDenied effects: {jet_cli_output_effects_text(authority.denied)}\nAuthority: {authority.authority}\nSelection reason: {output.selection_reason}\n"
+        return "Selected: {kind} \"{output.output_name}\"\nEntry: {output.source_name}\nSource path: {source_path}\nCallable identity: {identity}\nFailure contract: {failure} ({failure_source})\nRequired effects: {output_effects_text(effects)}\nGranted effects: {output_effects_text(authority.granted)}\nDenied effects: {output_effects_text(authority.denied)}\nAuthority: {authority.authority}\nSelection reason: {output.selection_reason}\n"
     }
-    value: jet_cli_status_object(
+    value: status.object3(
         [
-            jet_cli_status_field("binding", jet_cli_status_text(output.address)),
-            jet_cli_status_field("kind", jet_cli_status_text(kind)),
-            jet_cli_status_field("name", jet_cli_status_text(output.output_name)),
-            jet_cli_status_field("entry", jet_cli_status_text(output.source_name)),
-            jet_cli_status_field("source_path", jet_cli_status_text(source_path)),
-            jet_cli_status_field("callable_identity", jet_cli_status_text(identity)),
-            jet_cli_status_field("failure_contract", jet_cli_status_text(failure)),
-            jet_cli_status_field("failure_source", jet_cli_status_text(failure_source)),
-            jet_cli_status_field("effects", jet_cli_status_texts(effects)),
-            jet_cli_status_field("required_effects", jet_cli_status_texts(effects)),
-            jet_cli_status_field("granted_effects", jet_cli_status_texts(authority.granted)),
-            jet_cli_status_field("denied_effects", jet_cli_status_texts(authority.denied)),
-            jet_cli_status_field("authority", jet_cli_status_text(authority.authority)),
-            jet_cli_status_field("selection_reason", jet_cli_status_text(output.selection_reason)),
+            status.field4("binding", status.text10(output.address)),
+            status.field4("kind", status.text10(kind)),
+            status.field4("name", status.text10(output.output_name)),
+            status.field4("entry", status.text10(output.source_name)),
+            status.field4("source_path", status.text10(source_path)),
+            status.field4("callable_identity", status.text10(identity)),
+            status.field4("failure_contract", status.text10(failure)),
+            status.field4("failure_source", status.text10(failure_source)),
+            status.field4("effects", status.texts2(effects)),
+            status.field4("required_effects", status.texts2(effects)),
+            status.field4("granted_effects", status.texts2(authority.granted)),
+            status.field4("denied_effects", status.texts2(authority.denied)),
+            status.field4("authority", status.text10(authority.authority)),
+            status.field4("selection_reason", status.text10(output.selection_reason)),
         ],
     )
-    "{jet_cli_status_render("inspect.output", true, [jet_cli_status_field("output", value)])}\n"
+    "{status.render10("inspect.output", true, [status.field4("output", value)])}\n"
 }
 
-jet_cli_output_host: fn(request: ^^JetDriverCompileRequest, address: String?, file: String, json: Bool) -> JetDriverVerbOutput Err! {
+shared5: module {
+output_host: fn(request: ^^shared4.CompileRequest, address: String?, file: String, json: Bool) -> verbs.VerbOutput Err! {
     sources: request.authorized_sources
-    query: jet_driver_output_query(request, address)!
+    query: output_queries.output_query(request, address)!
     if !query.compile.complete || query.compile.internal_problem != None {
-        diagnostics: jet_driver_present_diagnostics(query.compile.diagnostics, sources, [SourceFile]{})
-        report: if json { jet_cli_reports_status_json("inspect", false, jet_cli_report_base(file), file, "", diagnostics) } else { diagnostic_render_all(file, "", diagnostics, false) }
-        return JetDriverVerbOutput{stdout: if json { report } else { "" }, stderr: if json { "" } else { report }, exit_code: JET_DRIVER_EXIT_USER_ERROR}
+        diagnostics: verbs.present_diagnostics(query.compile.diagnostics, sources, [source_file.SourceFile]{})
+        report: if json { reports_status_json("inspect", false, base2(file), file, "", diagnostics) } else { render.diagnostic_render_all(file, "", diagnostics, false) }
+        return verbs.VerbOutput{stdout: if json { report } else { "" }, stderr: if json { "" } else { report }, exit_code: verbs.EXIT_USER_ERROR2}
     }
     loop output in query.outputs {
         if output.selected {
-            return JetDriverVerbOutput{stdout: jet_cli_output_report(query, output, json), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+            return verbs.VerbOutput{stdout: output_report(query, output, json), stderr: "", exit_code: verbs.EXIT_OK2}
         }
     }
-    jet_cli_execute(jet_cli_inspect_b_report("E2104", "the checked source has no selected Output", jet_cli_why("E2104"), "declare one Executable Output or select one by address", false, json, JET_DRIVER_EXIT_USER_ERROR))!
+    execute(report6("E2104", "the checked source has no selected Output", why3("E2104"), "declare one Executable Output or select one by address", false, json, verbs.EXIT_USER_ERROR2))!
+}
 }

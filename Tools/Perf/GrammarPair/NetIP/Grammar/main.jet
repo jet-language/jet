@@ -1,0 +1,254 @@
+// The grammar arm of the net_ip grammar pair (Tools/Perf/GrammarPair.jet):
+// the pair's corpus read N times the way core.net `ip_addr` reads it, through
+// the V4Address and V6Address `Grammar` literals of Core/Net/Syntax/IP.jet
+// and core.net.ip `parse_ipv4` and `parse_ipv6`. Hand/main.jet runs the
+// hand-written reader core.net had before, and both print the same digest.
+use {
+    core.grammar.[Grammar]
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// copy: Core/Net/Syntax/IP.jet `V4Address`, `V6Address`, `V4Parsed`,
+// `parse_octet_val`, `parse_hex4_val`, `push_piece`, `collect_hex_seq`,
+// `ip_parse_v4` and `ip_parse_v6`.
+V4Address: Grammar{
+        v4_address : a=OCTET '.' b=OCTET '.' c=OCTET '.' d=OCTET EOF ;
+        OCTET      : '0' | [1-9] [0-9]* ;
+}
+
+V6Address: Grammar{
+        v6_address : '::' right=hex_seq? EOF # LeadingCompress
+                   | left=hex_seq tail=v6_tail? EOF # Full
+                   ;
+        v6_tail    : '::' right=hex_seq? ;
+        hex_seq    : first=piece rest+=hex_more* ;
+        hex_more   : ':' group=piece ;
+        piece      : hex=HEX # Hex
+                   | dotted=DOTTED # Dotted
+                   ;
+        HEX        : [0-9A-Fa-f]+ ;
+        DOTTED     : [0-9]+ '.' [0-9]+ '.' [0-9]+ '.' [0-9]+ ;
+}
+
+V4Parsed: struct {
+    a: Int,
+    b: Int,
+    c: Int,
+    d: Int,
+}
+
+parse_octet_val: fn(text: String) -> Int? {
+    raw: text.bytes()
+    if raw.len() == 0 || raw.len() > 3 { return None }
+    if raw.len() > 1 && raw[0] == (U8{48}) { return None }
+    ^n: 0
+    loop b in raw {
+        d: Int{b}
+        if d < 48 || d > 57 { return None }
+        n = n * 10 + (d - 48)
+        if n > 255 { return None }
+    }
+    Val(n)
+}
+
+parse_hex4_val: fn(text: String) -> Int? {
+    raw: text.bytes()
+    if raw.len() == 0 || raw.len() > 4 { return None }
+    ^n: 0
+    loop b in raw {
+        c: Int{b}
+        d: if c >= 48 && c <= 57 { c - 48 } else if c >= 65 && c <= 70 { c - 55 } else if c >= 97 && c <= 102 { c - 87 } else { -1 }
+        if d < 0 { return None }
+        n = n * 16 + d
+    }
+    Val(n)
+}
+
+// A dotted IPv4 piece is the address's last two words (`::ffff:192.0.2.1`),
+// so it may only end the text.
+push_piece: fn(words: ^[Int], item: Piece, last: Bool) -> Bool {
+    if item == {
+        .Hex(hex) -> {
+            words.push(parse_hex4_val(hex) ?? return false)
+        }
+        .Dotted(dotted) -> {
+            if !last { return false }
+            v4: ip_parse_v4(dotted) ?? return false
+            words.push(v4.a * 256 + v4.b)
+            words.push(v4.c * 256 + v4.d)
+        }
+    }
+    true
+}
+
+collect_hex_seq: fn(seq: HexSeq, ends_text: Bool) -> [Int]? {
+    ^out: [Int]{}
+    if !push_piece(^out, seq.first, ends_text && seq.rest.len() == 0) { return None }
+    loop (index, more) in seq.rest {
+        if !push_piece(^out, more.group, ends_text && index + 1 == seq.rest.len()) { return None }
+    }
+    Val(out)
+}
+
+ip_parse_v4: fn(text: String) -> V4Parsed? {
+    parsed: V4Address.parse(text) !! return None
+    a: parse_octet_val(parsed.a) ?? return None
+    b: parse_octet_val(parsed.b) ?? return None
+    c: parse_octet_val(parsed.c) ?? return None
+    d: parse_octet_val(parsed.d) ?? return None
+    Val(V4Parsed{a: a, b: b, c: c, d: d})
+}
+
+ip_parse_v6: fn(text: String) -> [Int]? {
+    parsed: V6Address.parse(text) !! return None
+    ^lw: [Int]{}
+    ^rw: [Int]{}
+    ^compressed: false
+    if parsed == {
+        .LeadingCompress(right_opt) -> {
+            compressed = true
+            if right_opt == .Val(seq) {
+                rw = collect_hex_seq(seq, true) ?? return None
+            }
+        }
+        .Full(left_seq, tail_opt) -> {
+            lw = collect_hex_seq(left_seq, tail_opt == None) ?? return None
+            if tail_opt == .Val(tail) {
+                compressed = true
+                if tail.right == .Val(seq) {
+                    rw = collect_hex_seq(seq, true) ?? return None
+                }
+            }
+        }
+    }
+    total: lw.len() + rw.len()
+    if compressed {
+        if total >= 8 { return None }
+    } else if total != 8 {
+        return None
+    }
+    ^words: [Int]{}
+    loop w in lw { words.push(w) }
+    if compressed {
+        loop _ in 0..<(8 - total) { words.push(0) }
+    }
+    loop w in rw { words.push(w) }
+    if words.len() != 8 { return None }
+    Val(words)
+}
+
+// copy: core.net.ip `IPv4`, `ipv4`, `parse_ipv4` and `parse_ipv6`, an absent
+// value standing for the `IOError` the module returns.
+IPv4: struct {
+    a: Int,
+    b: Int,
+    c: Int,
+    d: Int,
+}
+
+ipv4: fn(a: Int, b: Int, c: Int, d: Int) -> IPv4? {
+    if a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255 {
+        return None
+    }
+    Val(IPv4{a: a, b: b, c: c, d: d})
+}
+
+parse_ipv4: fn(text: String) -> IPv4? {
+    parsed: ip_parse_v4(text) ?? return None
+    ipv4(parsed.a, parsed.b, parsed.c, parsed.d)
+}
+
+parse_ipv6: fn(text: String) -> [Int]? {
+    ip_parse_v6(text)
+}
+
+// copy: core.net (Core/Net/Net.jet) `contains_byte`, `parse_ipv4_bytes` and
+// `parse_ip_bytes`.
+contains_byte: fn(text: String, needle: Int) -> Bool {
+    loop b in text.bytes() {
+        if (Int{b}) == needle { return true }
+    }
+    false
+}
+
+parse_ipv4_bytes: fn(text: String) -> [U8]? {
+    v4: parse_ipv4(text) ?? return None
+    Val([U8]{U8{v4.a}, U8{v4.b}, U8{v4.c}, U8{v4.d}})
+}
+
+parse_ip_bytes: fn(text: String) -> [U8]? {
+    if !contains_byte(text, 58) { return parse_ipv4_bytes(text) }
+    words: parse_ipv6(text) ?? return None
+    ^bytes: [U8]{}
+    loop word in words {
+        bytes.push(U8{word /% 256})
+        bytes.push(U8{word %% 256})
+    }
+    Val(bytes)
+}
+
+// copy: Hand/main.jet `read_line`, `corpus_lines`, `read_all`, `read_in`,
+// `mix`, `digest` and `run`.
+read_line: fn(line: String) -> String? {
+    bytes: parse_ip_bytes(line) ?? return None
+    ^shown: [String]{}
+    loop b in bytes { shown.push("{Int{b}}") }
+    Val(shown.join("."))
+}
+
+corpus_lines: fn(text: String) -> [String] {
+    ^lines: [String]{}
+    loop line in text.split("\n") {
+        if line != "" { lines.push(line) }
+    }
+    lines
+}
+
+read_all: fn(lines: [String]) -> [String?] {
+    ^out: [String?]{}
+    loop line in lines { out.push(read_line(line)) }
+    out
+}
+
+// The addresses read: each pass counts them, so none is dead work.
+read_in: fn(rows: [String?]) -> Int {
+    ^count: 0
+    loop row in rows {
+        if row != None { count += 1 }
+    }
+    count
+}
+
+// A polynomial hash of one text's bytes, folded into `hash`, with a
+// separator so that adjacent texts cannot trade bytes.
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [String?]) -> String {
+    ^hash: 7
+    loop row in rows { hash = mix(hash, row ?? "refused") }
+    "addresses {rows.len()} read {read_in(rows)} hash {hash}"
+}
+
+// The digest is taken once, so the timed work is the reading.
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    lines: corpus_lines(text)
+    first: read_all(lines)
+    per_pass: read_in(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += read_in(read_all(lines))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

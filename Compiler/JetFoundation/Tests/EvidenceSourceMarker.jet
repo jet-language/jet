@@ -1,36 +1,27 @@
 // 4c7227ad5: evidence diagnostic source marker admits only 0 and 1; assemble with Compiler and run.
-use jet_foundation.[
-    EvidenceDiagnostic,
-    EvidenceKind,
-    EvidenceOutcome,
-    EvidenceProducerKind,
-    EvidenceRecord,
-    EvidenceSource,
-    evidence_build_empty,
-    evidence_cursor,
-    evidence_decode_record,
-    evidence_encode_record,
-    evidence_identity_for_record,
-    evidence_record_new,
-    evidence_revision_empty,
-]
+use evidence: jet_foundation.evidence
+use {
+    evidence_codec: jet_foundation.evidence_codec
+    evidence_encode: jet_foundation.evidence_encode
+    evidence_report: jet_foundation.evidence_report
+}
 
 evidence_marker_require: fn(ok: Bool, name: String) {
     if !ok { panic("evidence source marker contract: {name}") }
 }
 
-evidence_marker_record: fn(diagnostic_source: EvidenceSource?) -> EvidenceRecord {
-    source: EvidenceSource{path: "test.jet", line: U32{1}, column: U32{1}}
-    identity: evidence_identity_for_record("test-run", "addition", EvidenceProducerKind.Test, EvidenceKind.Unit, source, U64{1}, "")
-    record: evidence_record_new(identity, EvidenceKind.Unit, EvidenceProducerKind.Test, EvidenceOutcome.Passed, U64{1}, source, evidence_build_empty(), evidence_revision_empty())
+evidence_marker_record: fn(diagnostic_source: evidence.Source?) -> evidence.Record2 {
+    source: evidence.Source{path: "test.jet", line: U32{1}, column: U32{1}}
+    identity: evidence_report.evidence_identity_for_record("test-run", "addition", evidence.ProducerKind.Test, evidence.Kind2.Unit, source, U64{1}, "")
+    record: evidence_report.evidence_record_new(identity, evidence.Kind2.Unit, evidence.ProducerKind.Test, evidence.Outcome.Passed, U64{1}, source, evidence_report.evidence_build_empty(), evidence_report.evidence_revision_empty())
     ^value: record
-    value.diagnostics = [EvidenceDiagnostic]{EvidenceDiagnostic{code: "E0001", message: "message", source: diagnostic_source.copy()}}
+    value.diagnostics = [evidence.Diagnostic2]{evidence.Diagnostic2{code: "E0001", message: "message", source: diagnostic_source.copy()}}
     value
 }
 
-evidence_marker_encode: fn(record: EvidenceRecord) -> [U8] {
+evidence_marker_encode: fn(record: evidence.Record2) -> [U8] {
     ^out: [U8]{}
-    if evidence_encode_record(record, ^out) == {
+    if evidence_encode.record2(record, ^out) == {
         .Ok(_) -> {}
         .Err(error) -> panic("evidence source marker encode: {error.message}")
     }
@@ -47,8 +38,8 @@ evidence_marker_with: fn(bytes: [U8], at: Int, marker: U8) -> [U8] {
 
 // Empty string when the bytes decode; otherwise the codec's refusal message.
 evidence_marker_decode_error: fn(bytes: [U8]) -> String {
-    ^cursor: evidence_cursor(bytes, 0, U64.MAX)
-    if evidence_decode_record(^cursor) == {
+    ^cursor: evidence_codec.evidence_cursor(bytes, 0, U64.MAX)
+    if evidence_codec.evidence_decode_record(^cursor) == {
         .Ok(_) -> ""
         .Err(error) -> error.message
     }
@@ -56,7 +47,7 @@ evidence_marker_decode_error: fn(bytes: [U8]) -> String {
 
 #Test("evidence_source_marker") {
     none_bytes: evidence_marker_encode(evidence_marker_record(None))
-    some_bytes: evidence_marker_encode(evidence_marker_record(Val(EvidenceSource{path: "source.jet", line: U32{3}, column: U32{4}})))
+    some_bytes: evidence_marker_encode(evidence_marker_record(Val(evidence.Source{path: "source.jet", line: U32{3}, column: U32{4}})))
 
     // Everything before the diagnostic's source marker is identical, so the
     // first differing byte is the marker itself.
@@ -66,18 +57,18 @@ evidence_marker_decode_error: fn(bytes: [U8]) -> String {
     }
     evidence_marker_require(at >= 0, "marker byte located")
 
-    ^zero_cursor: evidence_cursor(none_bytes, 0, U64.MAX)
-    if evidence_decode_record(^zero_cursor) == {
+    ^zero_cursor: evidence_codec.evidence_cursor(none_bytes, 0, U64.MAX)
+    if evidence_codec.evidence_decode_record(^zero_cursor) == {
         .Ok(decoded) -> {
             evidence_marker_require(decoded.record.diagnostics[0].source == None, "marker 0 decodes without source")
         }
         .Err(error) -> panic("evidence source marker contract: marker 0 refused: {error.message}")
     }
 
-    ^one_cursor: evidence_cursor(some_bytes, 0, U64.MAX)
-    if evidence_decode_record(^one_cursor) == {
+    ^one_cursor: evidence_codec.evidence_cursor(some_bytes, 0, U64.MAX)
+    if evidence_codec.evidence_decode_record(^one_cursor) == {
         .Ok(decoded) -> {
-            evidence_marker_require(decoded.record.diagnostics[0].source == (Val(EvidenceSource{path: "source.jet", line: U32{3}, column: U32{4}})), "marker 1 decodes source")
+            evidence_marker_require(decoded.record.diagnostics[0].source == (Val(evidence.Source{path: "source.jet", line: U32{3}, column: U32{4}})), "marker 1 decodes source")
         }
         .Err(error) -> panic("evidence source marker contract: marker 1 refused: {error.message}")
     }

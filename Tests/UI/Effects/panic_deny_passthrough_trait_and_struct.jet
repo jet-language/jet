@@ -1,0 +1,87 @@
+// Stored trait values, stored uncapped structs, and lambdas calling `-[]>`
+// trait-object methods can all stop and must be rejected by `-[!Panic]>`
+// pass-through helpers, while `-[!Panic]>` trait-object methods are allowed.
+Runner: trait {
+    step: fn(self, n: Int) -> Int,
+}
+
+PureRunner: trait {
+    step: fn(self, n: Int) -[]> Int,
+}
+
+SafeRunner: trait {
+    step: fn(self, n: Int) -[!Panic]> Int,
+}
+
+BoomRunner: struct {
+    impl Runner {
+        step: fn(self, n: Int) -> Int {
+            if {
+                n < 0 -> panic("boom")
+                else -> n
+            }
+        }
+    }
+}
+
+PureBoomRunner: struct {
+    impl PureRunner {
+        step: fn(self, n: Int) -[]> Int {
+            if {
+                n < 0 -> panic("boom")
+                else -> n
+            }
+        }
+    }
+}
+
+OkRunner: struct {
+    impl SafeRunner {
+        step: fn(self, n: Int) -[!Panic]> Int { n + 1 }
+    }
+}
+
+Holder: struct {
+    f: fn(Int) -> Int,
+}
+
+boom: fn(n: Int) -> Int {
+    if {
+        n < 0 -> panic("boom")
+        else -> n
+    }
+}
+
+make_runner: fn() -> Runner { BoomRunner{} }
+
+make_holder: fn() -> Holder { Holder{f: boom} }
+
+step_no_panic: fn(r: Runner) -[!Panic]> Int { r.step(-1) }
+
+invoke_no_panic: fn(h: Holder) -[!Panic]> Int { h.f(-1) }
+
+apply_no_panic: fn(f: fn(Int) -> Int, x: Int) -[!Panic]> Int { f(x) }
+
+via_stored_trait: fn() -> Int {
+    r: make_runner()
+    step_no_panic(r)
+}
+
+via_stored_struct: fn() -> Int {
+    h: make_holder()
+    invoke_no_panic(h)
+}
+
+via_lambda_trait: fn(r: PureRunner) -> Int {
+    apply_no_panic(fn(n: Int) { r.step(n) }, -1)
+}
+
+via_lambda_safe_trait: fn(r: SafeRunner) -> Int {
+    apply_no_panic(fn(n: Int) { r.step(n) }, 1)
+}
+
+run: fn() {
+    pr: PureBoomRunner{}
+    sr: OkRunner{}
+    print("{via_stored_trait()} {via_stored_struct()} {via_lambda_trait(pr)} {via_lambda_safe_trait(sr)}")
+}

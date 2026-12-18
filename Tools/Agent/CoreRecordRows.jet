@@ -295,7 +295,7 @@ applied_type: fn(leaf: String, args: [String]) -> String {
 // each optionally followed by `?`s), or None when the rows cannot spell it.
 parse_type: fn(bytes: [U8], start: Int) -> ParsedType? {
     atom: parse_atom(bytes, skip_space(bytes, start)) ?? return None
-    ^text: atom.text
+    ^text: atom.text.copy()
     ^at: atom.next
     loop at < bytes.len() && code_at(bytes, at) == 63 {
         text = "Type.Option{{inner: {text}}}"
@@ -307,19 +307,22 @@ parse_type: fn(bytes: [U8], start: Int) -> ParsedType? {
 parse_atom: fn(bytes: [U8], at: Int) -> ParsedType? {
     if at >= bytes.len() { return None }
     code: code_at(bytes, at)
-    if code == 91 {
-        first: parse_type(bytes, at + 1) ?? return None
-        after: skip_space(bytes, first.next)
-        if after < bytes.len() && code_at(bytes, after) == 58 {
-            value: parse_type(bytes, after + 1) ?? return None
-            close: skip_space(bytes, value.next)
-            if close >= bytes.len() || code_at(bytes, close) != 93 { return None }
-            return Val(ParsedType{text: "Type.Map{{key: {first.text}, key_span: None, value: {value.text}}}", next: close + 1})
+    if code == {
+        91 -> {
+            first: parse_type(bytes, at + 1) ?? return None
+            after: skip_space(bytes, first.next)
+            if after < bytes.len() && code_at(bytes, after) == 58 {
+                value: parse_type(bytes, after + 1) ?? return None
+                close: skip_space(bytes, value.next)
+                if close >= bytes.len() || code_at(bytes, close) != 93 { return None }
+                return Val(ParsedType{text: "Type.Map{{key: {first.text}, key_span: None, value: {value.text}}}", next: close + 1})
+            }
+            if after >= bytes.len() || code_at(bytes, after) != 93 { return None }
+            return Val(ParsedType{text: "Type.List{{element: {first.text}}}", next: after + 1})
         }
-        if after >= bytes.len() || code_at(bytes, after) != 93 { return None }
-        return Val(ParsedType{text: "Type.List{{element: {first.text}}}", next: after + 1})
+        40 -> return parse_tuple(bytes, at + 1)
+        else -> {}
     }
-    if code == 40 { return parse_tuple(bytes, at + 1) }
     if !upper_byte(code) && !lower_byte(code) { return None }
     ^end: at
     loop end < bytes.len() && (word_byte(code_at(bytes, end)) || code_at(bytes, end) == 46) {
@@ -335,7 +338,7 @@ parse_atom: fn(bytes: [U8], at: Int) -> ParsedType? {
     ^next_arg: end + 1
     loop {
         arg: parse_type(bytes, next_arg) ?? return None
-        args.push(arg.text)
+        args.push(arg.text.copy())
         separator: skip_space(bytes, arg.next)
         if separator >= bytes.len() { return None }
         if code_at(bytes, separator) == 62 {
@@ -403,17 +406,20 @@ struct_fields: fn(bytes: [U8], open: Int) -> DeclaredStruct {
         ^word_end: at
         loop word_end < bytes.len() && word_byte(code_at(bytes, word_end)) { word_end += 1 }
         word: byte_text(bytes, at, word_end)
-        if word == "pub" || word == "priv" {
-            private = word == "priv"
-            at = word_end
-            skip
-        }
-        if word == "impl" {
-            ^brace: word_end
-            loop brace < bytes.len() && code_at(bytes, brace) != 123 { brace += 1 }
-            at = balanced_end(bytes, brace)
-            private = false
-            skip
+        if word == {
+            "pub" | "priv" -> {
+                private = word == "priv"
+                at = word_end
+                skip
+            }
+            "impl" -> {
+                ^brace: word_end
+                loop brace < bytes.len() && code_at(bytes, brace) != 123 { brace += 1 }
+                at = balanced_end(bytes, brace)
+                private = false
+                skip
+            }
+            else -> {}
         }
         colon: skip_space(bytes, word_end)
         if colon >= bytes.len() || code_at(bytes, colon) != 58 {
@@ -427,7 +433,7 @@ struct_fields: fn(bytes: [U8], open: Int) -> DeclaredStruct {
         }
         if upper_byte(code) { return unsupported("its member {word} is not a field") }
         ty: parse_type(bytes, value) ?? return unsupported("the rows cannot spell the type of its field {word}")
-        if private { sealed = true } else { fields.push(DeclaredField{name: word, ty: ty.text}) }
+        if private { sealed = true } else { fields.push(DeclaredField{name: word, ty: ty.text.copy()}) }
         private = false
         at = skip_space(bytes, ty.next)
         if at + 1 < bytes.len() && code_at(bytes, at) == 45 && code_at(bytes, at + 1) == 62 {
@@ -517,9 +523,9 @@ owner_declaration: fn(owner: String, sites: [String:[StructSite]], texts: [Strin
         }
         if {
             path == "" -> {
-                chosen = declared.fields
+                chosen = declared.fields.copy()
                 sealed = declared.sealed
-                path = site.path
+                path = site.path.copy()
             }
             declared.sealed != sealed || field_rows(owner, declared.fields) != field_rows(owner, chosen) -> {
                 return {fields: [DeclaredField]{}, sealed: false, path: "", reason: "{path} and {site.path} declare it with different fields"}
@@ -623,11 +629,11 @@ record_rows: fn(records: String, sites: [String:[StructSite]], texts: [String:St
         if declared.has_key(owner) || left.has_key(owner) { skip }
         found: owner_declaration(owner, sites, texts)
         if found.reason != "" {
-            residue.push(ResidueRecord{owner: owner.copy(), reason: found.reason})
+            residue.push(ResidueRecord{owner: owner.copy(), reason: found.reason.copy()})
             left[owner] = true
             skip
         }
-        declared[owner] = {fields: found.fields, sealed: found.sealed, path: found.path}
+        declared[owner] = {fields: found.fields.copy(), sealed: found.sealed, path: found.path.copy()}
         order.push(owner)
     }
     ^old: [String:[String]]{}
@@ -665,7 +671,7 @@ record_rows: fn(records: String, sites: [String:[StructSite]], texts: [String:St
                 fresh.push(literal_row(owner, record.fields))
             }
         }
-        if written_rows != fresh { stale.push(StaleRecord{owner: owner, path: record.path}) }
+        if written_rows != fresh { stale.push(StaleRecord{owner: owner, path: record.path.copy()}) }
     }
     RecordRows{text: out.join("\n"), written: declared.len(), stale: stale, residue: residue}
 }
@@ -734,7 +740,7 @@ run: fn() { print(core_record_rows_main(process.args()) !! process.fail(1, err.m
     site: (sites.get("Box") ?? panic("no Box"))[0].copy()
     declared: struct_fields(text.bytes(), site.open)
     assert_eq(declared.unsupported, "")
-    assert_eq(([loop field in declared.fields { field.name }]).join(","), "count,name,label,pair,items")
+    assert_eq(([loop field in declared.fields { field.name.copy() }]).join(","), "count,name,label,pair,items")
     assert_eq(declared.fields[1].ty, "Type.Option{{inner: Type.Named{{name: \"Name\"}}}}")
     assert_eq(declared.fields[3].ty, "Type.Tuple{{fields: [TypeTupleField]{{TypeTupleField{{name: \"index\", ty: Type.Int}}, TypeTupleField{{name: \"size\", ty: Type.IntN{{signed: true, bits: 32}}}}}}}}")
     assert_eq(declared.fields[4].ty, "Type.Apply{{name: \"Bag\", args: [Type]{{Type.Named{{name: \"Item\"}}}}}}")
@@ -753,7 +759,7 @@ run: fn() { print(core_record_rows_main(process.args()) !! process.fail(1, err.m
     result: record_rows(records, sites, texts)
     assert_eq(result.written, 1)
     assert_eq(result.stale.len(), 1)
-    assert_eq(([loop record in result.residue { record.owner }]).join(","), "Gone,Box")
+    assert_eq(([loop record in result.residue { record.owner.copy() }]).join(","), "Gone,Box")
     assert(result.text.contains("{FIELD_OPEN}Pair\", field: \"left\", ty: Type.Int}},\n{FIELD_OPEN}Pair\", field: \"right\", ty: Type.String}},\n{FIELD_OPEN}Gone\""))
     assert(result.text.contains("{LITERAL_OPEN}Pair\", fields: [TypeTupleField]{{TypeTupleField{{name: \"left\", ty: Type.Int}}, TypeTupleField{{name: \"right\", ty: Type.String}}}}}},"))
     again: record_rows(result.text, sites, texts)

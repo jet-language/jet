@@ -87,7 +87,7 @@ store_nix_test_nar_start: fn() -> [U8] {
 }
 
 // A directory NAR whose entries are empty regular files named `names`.
-store_nix_test_nar_with_directory_entries: fn(names: [[U8]]) -> [U8] {
+store_nix_test_nar_directory_entries: fn(names: [[U8]]) -> [U8] {
     ^output: store_nix_test_nar_start()
     store_nix_test_open_directory(^output)
     loop name in names {
@@ -99,14 +99,14 @@ store_nix_test_nar_with_directory_entries: fn(names: [[U8]]) -> [U8] {
     output
 }
 
-store_nix_test_nar_with_regular_root: fn(contents: [U8]) -> [U8] {
+store_nix_test_nar_regular_root: fn(contents: [U8]) -> [U8] {
     ^output: store_nix_test_nar_start()
     store_nix_test_put_regular(^output, contents, false)
     output
 }
 
 // `lib/link -> target` inside a directory root.
-store_nix_test_nar_with_nested_symlink: fn(target: [U8]) -> [U8] {
+store_nix_test_nar_nested_symlink: fn(target: [U8]) -> [U8] {
     ^output: store_nix_test_nar_start()
     store_nix_test_open_directory(^output)
     store_nix_test_open_entry(^output, "lib".bytes())
@@ -120,14 +120,14 @@ store_nix_test_nar_with_nested_symlink: fn(target: [U8]) -> [U8] {
     output
 }
 
-store_nix_test_nar_with_symlink_root: fn(target: String) -> [U8] {
+store_nix_test_nar_symlink_root: fn(target: String) -> [U8] {
     ^output: store_nix_test_nar_start()
     store_nix_test_put_symlink(^output, target.bytes())
     output
 }
 
 // `text` with one NUL byte between `before` and `after`.
-store_nix_test_bytes_with_nul: fn(before: String, after: String) -> [U8] {
+store_nix_test_bytes_nul_joined: fn(before: String, after: String) -> [U8] {
     ^bytes: before.bytes()
     bytes.push(U8{0})
     bytes.extend(after.bytes())
@@ -386,7 +386,7 @@ NixTestProgress: struct {
     }
     server.replace_routes(payload_routes)
     progress: NixTestProgress.new()
-    admitted: store_admit_nix_closure_with_progress(verification, roots, request, false, None, Val(progress.handle())) !! panic("admit planned closure: {err.message()}")
+    admitted: store_admit_nix_closure(verification, roots, request, false, progress: Val(progress.handle())) !! panic("admit planned closure: {err.message()}")
 
     assert_eq(progress.discovered.guard_read().value, root_compressed.len() + leaf_nar.len())
     assert_eq(progress.transferred.guard_read().value, root_compressed.len() + leaf_nar.len())
@@ -497,8 +497,8 @@ NixTestProgress: struct {
 #Test("store nix cache pinned repair rejects replacement proof before publication") {
     verification: StoreVerification.new()
     store_path: "/nix/store/66666666666666666666666666666666-pinned"
-    original_nar: store_nix_test_nar_with_directory_entries([[U8]]{"original".bytes()})
-    replacement_nar: store_nix_test_nar_with_directory_entries([[U8]]{"replacement".bytes()})
+    original_nar: store_nix_test_nar_directory_entries([[U8]]{"original".bytes()})
+    replacement_nar: store_nix_test_nar_directory_entries([[U8]]{"replacement".bytes()})
     seed: store_nix_test_seed(19)
     cache: store_nix_test_single_object_cache("pinned-repair", store_path, "pinned.nar", original_nar, seed)
     roots: cache.roots
@@ -518,7 +518,7 @@ NixTestProgress: struct {
     assert(damaged.deleted_records.contains(entries[0].id))
 
     cache.server.replace_routes(store_nix_test_single_object_routes(store_path, "pinned.nar", replacement_nar, seed))
-    error: if store_admit_nix_closure_with_progress(verification, roots, request, false, Val(original.closure_receipt_sha256), None) == {
+    error: if store_admit_nix_closure(verification, roots, request, false, expected_closure_receipt: Val(original.closure_receipt_sha256)) == {
         .Ok(admitted) -> panic("a replacement proof must not repair")
         .Err(failure) -> failure
     }
@@ -530,7 +530,7 @@ NixTestProgress: struct {
     assert_eq(files.read_bytes(receipt_path) !! panic("receipt"), receipt_bytes)
 
     cache.server.replace_routes(store_nix_test_single_object_routes(store_path, "pinned.nar", original_nar, seed))
-    repaired: store_admit_nix_closure_with_progress(verification, roots, request, false, Val(original.closure_receipt_sha256), None) !! panic("pinned repair")
+    repaired: store_admit_nix_closure(verification, roots, request, false, expected_closure_receipt: Val(original.closure_receipt_sha256)) !! panic("pinned repair")
     assert_eq(repaired.closure_receipt_sha256, original.closure_receipt_sha256)
     repaired_object: store_nix_test_object(repaired, store_path)
     assert_eq(repaired_object.upstream_proof_sha256, object.upstream_proof_sha256)
@@ -545,7 +545,7 @@ NixTestProgress: struct {
 #Test("store nix cache planning skips narinfo for a fully admitted closure") {
     verification: StoreVerification.new()
     store_path: "/nix/store/44444444444444444444444444444444-planned"
-    nar: store_nix_test_nar_with_directory_entries([[U8]]{})
+    nar: store_nix_test_nar_directory_entries([[U8]]{})
     cache: store_nix_test_single_object_cache("planning-admitted", store_path, "planned.nar", nar, store_nix_test_seed(13))
     _: store_nix_test_admit(verification, cache.roots, "out", store_path)
     cache.server.replace_routes([String:[U8]]{})
@@ -564,7 +564,7 @@ NixTestProgress: struct {
 #Test("store nix cache admits case colliding posix names with stable digest") {
     verification: StoreVerification.new()
     store_path: "/nix/store/55555555555555555555555555555555-case-collisions"
-    nar: store_nix_test_nar_with_directory_entries([[U8]]{"A".bytes(), "a".bytes()})
+    nar: store_nix_test_nar_directory_entries([[U8]]{"A".bytes(), "a".bytes()})
     cache: store_nix_test_single_object_cache("case-collisions", store_path, "case-collisions.nar", nar, store_nix_test_seed(14))
     first: store_nix_test_admit(verification, cache.roots, "out", store_path)
     object: store_nix_test_object(first, store_path)
@@ -582,7 +582,7 @@ NixTestProgress: struct {
     verification: StoreVerification.new()
     store_path: "/nix/store/aaaaaaaabbbbbbbbccccccccdddddddd-backslash-name"
     name: "dev-disk-by\\x2duuid-test.device"
-    nar: store_nix_test_nar_with_directory_entries([[U8]]{name.bytes()})
+    nar: store_nix_test_nar_directory_entries([[U8]]{name.bytes()})
     seed: store_nix_test_seed(17)
     cache: store_nix_test_single_object_cache("backslash-name", store_path, "backslash-name.nar", nar, seed)
     assert(
@@ -612,11 +612,11 @@ NixTestProgress: struct {
     // control bytes are legal Nix names.
     invalid_names: [{label: String, name: [U8]}]{
         {label: "slash", name: "bad/name".bytes()},
-        {label: "nul", name: store_nix_test_bytes_with_nul("bad", "name")},
+        {label: "nul", name: store_nix_test_bytes_nul_joined("bad", "name")},
         {label: "dotdot", name: "..".bytes()},
     }
     loop invalid in invalid_names {
-        invalid_nar: store_nix_test_nar_with_directory_entries([[U8]]{invalid.name})
+        invalid_nar: store_nix_test_nar_directory_entries([[U8]]{invalid.name})
         invalid_path: "/nix/store/aaaaaaaabbbbbbbbccccccccdddddddd-backslash-{invalid.label}"
         _: store_nix_test_single_failure(verification, "backslash-{invalid.label}", invalid_path, store_nix_test_signed_narinfo(invalid_path, "backslash-{invalid.label}.nar", invalid_nar, [String]{}, STORE_NIX_TEST_KEY_ID, seed), invalid_nar, seed, NixCacheErrorKind.PathTraversal)
     }
@@ -634,7 +634,7 @@ NixTestProgress: struct {
         {label: "abs-host", store_path: "/nix/store/98888888888888888888888888888888-abs-host", target: "/etc/passwd"},
     }
     loop case in targets {
-        nar: store_nix_test_nar_with_nested_symlink(case.target.bytes())
+        nar: store_nix_test_nar_nested_symlink(case.target.bytes())
         cache: store_nix_test_single_object_cache(case.label, case.store_path, "{case.label}.nar", nar, seed)
         admitted: store_nix_test_admit(verification, cache.roots, "out", case.store_path)
         object: store_nix_test_object(admitted, case.store_path)
@@ -650,14 +650,14 @@ NixTestProgress: struct {
 
     // A NUL byte in the target stays rejected in every mode.
     bad_store_path: "/nix/store/97888888888888888888888888888888-nul-target"
-    bad_nar: store_nix_test_nar_with_nested_symlink(store_nix_test_bytes_with_nul("/etc/pas", "swd"))
+    bad_nar: store_nix_test_nar_nested_symlink(store_nix_test_bytes_nul_joined("/etc/pas", "swd"))
     _: store_nix_test_single_failure(verification, "nul-target", bad_store_path, store_nix_test_signed_narinfo(bad_store_path, "nul-target.nar", bad_nar, [String]{}, STORE_NIX_TEST_KEY_ID, seed), bad_nar, seed, NixCacheErrorKind.PathTraversal)
 }
 
 #Test("store nix cache admits reregisters and reuses file root") {
     verification: StoreVerification.new()
     store_path: "/nix/store/99999999999999999999999999999999-file-root"
-    nar: store_nix_test_nar_with_regular_root("source archive bytes".bytes())
+    nar: store_nix_test_nar_regular_root("source archive bytes".bytes())
     cache: store_nix_test_single_object_cache("file-root", store_path, "file-root.nar", nar, store_nix_test_seed(16))
     first: store_nix_test_admit(verification, cache.roots, "out", store_path)
     object: store_nix_test_object(first, store_path)
@@ -682,7 +682,7 @@ NixTestProgress: struct {
     objects: files.join(hangar, "objects")
     files.create_dir_all(objects) !! panic("objects")
     object: files.join(objects, "memo")
-    nar: store_nix_test_nar_with_directory_entries([[U8]]{"payload".bytes()})
+    nar: store_nix_test_nar_directory_entries([[U8]]{"payload".bytes()})
     _: store_read_nar_stream(store_nix_test_byte_source(nar, 65536), object, nar.len()) !! panic("read nar")
 
     first: store_verified_output_hash(verification, object, Val(hangar), false) !! panic("first digest")
@@ -707,7 +707,7 @@ NixTestProgress: struct {
     verification: StoreVerification.new()
     store_path: "/nix/store/22222222222222222222222222222222-symlink-root"
     target: "/nix/store/cccccccccccccccccccccccccccccccc-target"
-    nar: store_nix_test_nar_with_symlink_root(target)
+    nar: store_nix_test_nar_symlink_root(target)
     cache: store_nix_test_single_object_cache("symlink-root", store_path, "symlink-root.nar", nar, store_nix_test_seed(11))
     first: store_nix_test_admit(verification, cache.roots, "out", store_path)
     object: store_nix_test_object(first, store_path)
@@ -727,7 +727,7 @@ NixTestProgress: struct {
 #Test("store nix cache replaces a corrupt existing object") {
     verification: StoreVerification.new()
     store_path: "/nix/store/33333333333333333333333333333333-corruptible"
-    nar: store_nix_test_nar_with_directory_entries([[U8]]{})
+    nar: store_nix_test_nar_directory_entries([[U8]]{})
     cache: store_nix_test_single_object_cache("self-heal", store_path, "corruptible.nar", nar, store_nix_test_seed(12))
     first: store_nix_test_admit(verification, cache.roots, "out", store_path)
     object: store_nix_test_object(first, store_path).hangar_path
@@ -797,7 +797,7 @@ NixTestProgress: struct {
 }
 
 #Test("store nix cache removes a readonly partial stream tree") {
-    valid_nar: store_nix_test_nar_with_directory_entries([[U8]]{"payload".bytes()})
+    valid_nar: store_nix_test_nar_directory_entries([[U8]]{"payload".bytes()})
     ^nar: valid_nar.copy()
     nar.extend("trailing".bytes())
     destination: store_nix_test_unique_dir("readonly-partial-stream")
@@ -874,7 +874,7 @@ NixTestProgress: struct {
     seed: store_nix_test_seed(9)
     wrong_seed: store_nix_test_seed(10)
     key_id: STORE_NIX_TEST_KEY_ID
-    valid_nar: store_nix_test_nar_with_directory_entries([[U8]]{})
+    valid_nar: store_nix_test_nar_directory_entries([[U8]]{})
     ^invalid_magic_nar: [U8]{U8{9}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}}
     invalid_magic_nar.extend("not-a-nar".bytes())
     loop _ in 0..<7 { invalid_magic_nar.push(U8{0}) }
@@ -890,10 +890,10 @@ NixTestProgress: struct {
     assert(nar_error.message().contains(store_path))
     assert(nar_error.message().contains("invalid magic"))
 
-    duplicate_nar: store_nix_test_nar_with_directory_entries([[U8]]{"A".bytes(), "A".bytes()})
+    duplicate_nar: store_nix_test_nar_directory_entries([[U8]]{"A".bytes(), "A".bytes()})
     _: store_nix_test_single_failure(verification, "duplicate-entry", store_path, store_nix_test_signed_narinfo(store_path, "duplicate.nar", duplicate_nar, [String]{}, key_id, seed), duplicate_nar, seed, NixCacheErrorKind.DuplicateEntry)
 
-    traversal_nar: store_nix_test_nar_with_directory_entries([[U8]]{"..".bytes()})
+    traversal_nar: store_nix_test_nar_directory_entries([[U8]]{"..".bytes()})
     _: store_nix_test_single_failure(verification, "path-traversal", store_path, store_nix_test_signed_narinfo(store_path, "traversal.nar", traversal_nar, [String]{}, key_id, seed), traversal_nar, seed, NixCacheErrorKind.PathTraversal)
 
     signed: String.from_bytes(store_nix_test_signed_narinfo(store_path, "negative.nar", valid_nar, [String]{}, key_id, seed)) !! panic("narinfo text")

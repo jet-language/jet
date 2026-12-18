@@ -10,6 +10,8 @@
 // twice the address advance from the row before plus 1 for a call row;
 // a call row's character column, a uleb; and an sleb, the line advance.
 
+use emission
+
 // One function's record: its link-time code [low, high), its name, file
 // path, compilation directory and declaration line, and its rows' bytes
 // [rows, rows_end) in the table.
@@ -48,19 +50,19 @@ X64_JETLINE_RUNTIME_DIRECTORY: "<runtime>"
 // The location table of the ELF file `elf` (an image or its side debug
 // file); None when it has no `.debug_jetline` section.
 x64_jetline_read: fn(elf: [U8]) -> X64Jetline? {
-    headers: link_debug_addr(elf, 40)
-    size: link_debug_le(elf, 58, 2)
-    count: link_debug_le(elf, 60, 2)
-    names_index: link_debug_le(elf, 62, 2)
+    headers: common.link_debug_addr(elf, 40)
+    size: common.link_debug_le(elf, 58, 2)
+    count: common.link_debug_le(elf, 60, 2)
+    names_index: common.link_debug_le(elf, 62, 2)
     if headers < 0 || size < 64 || names_index < 0 || names_index >= count { return None }
-    names: link_debug_addr(elf, headers + names_index * size + 24)
+    names: common.link_debug_addr(elf, headers + names_index * size + 24)
     if names < 0 { return None }
     loop k in 0..<count {
         header: headers + k * size
-        name: link_debug_le(elf, header, 4)
-        if name < 0 || x64_jetline_text(elf, names + name) != ".debug_jetline" { skip }
-        offset: link_debug_addr(elf, header + 24)
-        length: link_debug_addr(elf, header + 32)
+        name: common.link_debug_le(elf, header, 4)
+        if name < 0 || common.x64_jetline_text(elf, names + name) != ".debug_jetline" { skip }
+        offset: common.link_debug_addr(elf, header + 24)
+        length: common.link_debug_addr(elf, header + 32)
         if offset < 0 || length < 0 || offset + length > elf.len() { return None }
         table: elf[offset..<offset + length]
         return Val(x64_jetline_parse(table.copy()))
@@ -76,30 +78,30 @@ x64_jetline_parse: fn(table: ^^[U8]) -> X64Jetline {
     ^reached: 0
     ^at: 0
     loop at + 20 <= table.len() {
-        end: at + 4 + link_debug_le(table, at, 4)
+        end: at + 4 + common.link_debug_le(table, at, 4)
         if end < at + 20 || end > table.len() { break }
-        count: link_debug_le(table, at + 4, 4)
-        strings: at + link_debug_le(table, at + 8, 4)
-        dir: x64_jetline_text(table, strings)
-        ^address: link_debug_addr(table, at + 12)
+        count: common.link_debug_le(table, at + 4, 4)
+        strings: at + common.link_debug_le(table, at + 8, 4)
+        dir: common.x64_jetline_text(table, strings)
+        ^address: common.link_debug_addr(table, at + 12)
         ^cursor: at + 20
         loop _ in 0..<count {
             if cursor >= end { break }
             low: address + x64_jetline_sleb(table, ^cursor)
-            high: low + link_debug_uleb(table, ^cursor)
+            high: low + common.link_debug_uleb(table, ^cursor)
             if low < reached { ascending = false }
             reached = high
-            name: link_debug_uleb(table, ^cursor)
-            file: link_debug_uleb(table, ^cursor)
-            decl: link_debug_uleb(table, ^cursor)
-            rows: link_debug_uleb(table, ^cursor)
+            name: common.link_debug_uleb(table, ^cursor)
+            file: common.link_debug_uleb(table, ^cursor)
+            decl: common.link_debug_uleb(table, ^cursor)
+            rows: common.link_debug_uleb(table, ^cursor)
             if rows < 0 || cursor + rows > end { break }
             functions.push(
                 X64JetlineFunction{
                     low: low,
                     high: high,
-                    name: x64_jetline_text(table, strings + name),
-                    file: x64_jetline_text(table, strings + file),
+                    name: common.x64_jetline_text(table, strings + name),
+                    file: common.x64_jetline_text(table, strings + file),
                     dir: dir.copy(),
                     decl: decl,
                     rows: cursor,
@@ -151,28 +153,13 @@ x64_jetline_find: fn(lines: X64Jetline, pc: Int) -> Int {
     -1
 }
 
-// Each row of `rows` with a source line, in the table's coding (above),
-// onto `out`; the rows are offsets from the function's start.
-x64_jetline_rows: fn(out: ^[U8], rows: [X64LineRow]) {
-    ^at: 0
-    ^line: 1
-    loop row in rows {
-        if row.line <= 0 { skip }
-        dwarf_uleb(^out, if row.call { 2 * (row.at - at) + 1 } else { 2 * (row.at - at) })
-        if row.call { dwarf_uleb(^out, row.column) }
-        dwarf_sleb(^out, row.line - line)
-        at = row.at
-        line = row.line
-    }
-}
-
 // The row at `at` of `table` after `row` (the one before it, or the
 // function's start and line 1 before the first), advancing `at` past it.
-x64_jetline_next: fn(table: [U8], at: ^Int, row: ^X64LineRow) {
-    advance: link_debug_uleb(table, ^at)
+x64_jetline_next: fn(table: [U8], at: ^Int, row: ^emission.X64LineRow) {
+    advance: common.link_debug_uleb(table, ^at)
     row.at += advance >> 1
     row.call = advance & 1 == 1
-    row.column = if row.call { link_debug_uleb(table, ^at) } else { 0 }
+    row.column = if row.call { common.link_debug_uleb(table, ^at) } else { 0 }
     row.line += x64_jetline_sleb(table, ^at)
 }
 
@@ -187,22 +174,22 @@ x64_jetline_line: fn(lines: X64Jetline, function: X64JetlineFunction, pc: Int) -
 // The row holding `pc` in `function`, call rows too: a caller's frame
 // looked up at its return address - 1 stands at its call's line and
 // column. None when no row holds it.
-x64_jetline_place: fn(lines: X64Jetline, function: X64JetlineFunction, pc: Int) -> X64LineRow? {
+x64_jetline_place: fn(lines: X64Jetline, function: X64JetlineFunction, pc: Int) -> emission.X64LineRow? {
     x64_jetline_row(lines, function, pc, calls: true)
 }
 
 // The last row (a call row only with `calls`) at or before `pc` in
 // `function` whose code reaches it.
-x64_jetline_row: fn(lines: X64Jetline, function: X64JetlineFunction, pc: Int, calls: Bool{false}) -> X64LineRow? {
+x64_jetline_row: fn(lines: X64Jetline, function: X64JetlineFunction, pc: Int, calls: Bool{false}) -> emission.X64LineRow? {
     ^at: function.rows
-    ^row: X64LineRow{at: function.low, line: 1}
+    ^row: emission.X64LineRow{at: function.low, line: 1}
     // The row before `row` that holds code, its start -1 before the first.
-    ^held: X64LineRow{at: -1, line: 0}
+    ^held: emission.X64LineRow{at: -1, line: 0}
     loop at < function.rows_end {
         x64_jetline_next(lines.table, ^at, ^row)
         if row.call && !calls { skip }
         if held.at >= 0 && pc >= held.at && pc < row.at { return Val(held) }
-        held = X64LineRow{at: row.at, line: row.line, column: row.column, call: row.call}
+        held = emission.X64LineRow{at: row.at, line: row.line, column: row.column, call: row.call}
     }
     if held.at >= 0 && pc >= held.at && pc < function.high { return Val(held) }
     None
@@ -224,15 +211,6 @@ x64_jetline_sleb: fn(bytes: [U8], at: ^Int) -> Int {
         }
     }
     0
-}
-
-// The NUL-terminated string at `at`; empty when it has no NUL or isn't
-// UTF-8.
-x64_jetline_text: fn(bytes: [U8], at: Int) -> String {
-    end: link_debug_cstr_end(bytes, at)
-    if at < 0 || end > bytes.len() { return "" }
-    // A damaged or foreign image's name that is not UTF-8 reads as no name, as the doc above says.
-    String.from_bytes(bytes[at..<end - 1]) !! ""
 }
 
 // Per function of `functions`, the function a generated entry stands for,
@@ -264,15 +242,15 @@ x64_jetline_entry_runs: fn(functions: [X64JetlineFunction]) -> [Int] {
 }
 
 #Test("a function's rows keep their call rows, which only a place lookup reads") {
-    rows: [X64LineRow]{
-        X64LineRow{at: 0, line: 5},
-        X64LineRow{at: 4, line: 6},
-        X64LineRow{at: 4, line: 7, column: 9, call: true},
-        X64LineRow{at: 9, line: 6, call: true},
-        X64LineRow{at: 12, line: 8},
+    rows: [emission.X64LineRow]{
+        emission.X64LineRow{at: 0, line: 5},
+        emission.X64LineRow{at: 4, line: 6},
+        emission.X64LineRow{at: 4, line: 7, column: 9, call: true},
+        emission.X64LineRow{at: 9, line: 6, call: true},
+        emission.X64LineRow{at: 12, line: 8},
     }
     ^table: [U8]{}
-    x64_jetline_rows(^table, rows)
+    common.x64_jetline_rows(^table, rows)
     // uleb(2 * advance + call), a call row's column, then the line's sleb.
     assert_eq(table, [U8]{0, 4, 8, 1, 1, 9, 1, 11, 0, 0x7f, 6, 2})
     size: table.len()
@@ -293,7 +271,7 @@ x64_jetline_entry_runs: fn(functions: [X64JetlineFunction]) -> [Int] {
     assert(!after.call && after.line == 8 && after.column == 0)
     ^seen: 0
     ^at: 0
-    ^row: X64LineRow{at: 0x1000, line: 1}
+    ^row: emission.X64LineRow{at: 0x1000, line: 1}
     loop at < size {
         x64_jetline_next(lines.table, ^at, ^row)
         seen += 1
@@ -310,4 +288,30 @@ x64_jetline_entry_runs: fn(functions: [X64JetlineFunction]) -> [Int] {
     alone: X64JetlineFunction{low: 0x4000, high: 0x4010, name: "entry", file: "other.jet", dir: "/w", decl: 2, rows: 0, rows_end: 0}
     assert_eq(x64_jetline_entry_runs([X64JetlineFunction]{entry, helper, run, alone}), [Int]{2, -1, -1, -1})
     assert_eq(x64_jetline_entry_runs([X64JetlineFunction]{}), [Int]{})
+}
+
+common: module {
+// Each row of `rows` with a source line, in the table's coding (above),
+// onto `out`; the rows are offsets from the function's start.
+x64_jetline_rows: fn(out: ^[U8], rows: [emission.X64LineRow]) {
+    ^at: 0
+    ^line: 1
+    loop row in rows {
+        if row.line <= 0 { skip }
+        uleb(^out, if row.call { 2 * (row.at - at) + 1 } else { 2 * (row.at - at) })
+        if row.call { uleb(^out, row.column) }
+        sleb(^out, row.line - line)
+        at = row.at
+        line = row.line
+    }
+}
+
+// The NUL-terminated string at `at`; empty when it has no NUL or isn't
+// UTF-8.
+x64_jetline_text: fn(bytes: [U8], at: Int) -> String {
+    end: link_debug_cstr_end(bytes, at)
+    if at < 0 || end > bytes.len() { return "" }
+    // A damaged or foreign image's name that is not UTF-8 reads as no name, as the doc above says.
+    String.from_bytes(bytes[at..<end - 1]) !! ""
+}
 }

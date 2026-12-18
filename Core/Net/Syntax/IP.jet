@@ -19,9 +19,13 @@ priv V6Address: Grammar{
                    | left=hex_seq tail=v6_tail? EOF # Full
                    ;
         v6_tail    : '::' right=hex_seq? ;
-        hex_seq    : first=HEX rest+=hex_more* ;
-        hex_more   : ':' group=HEX ;
+        hex_seq    : first=piece rest+=hex_more* ;
+        hex_more   : ':' group=piece ;
+        piece      : hex=HEX # Hex
+                   | dotted=DOTTED # Dotted
+                   ;
         HEX        : [0-9A-Fa-f]+ ;
+        DOTTED     : [0-9]+ '.' [0-9]+ '.' [0-9]+ '.' [0-9]+ ;
 }
 
 V4Parsed: struct {
@@ -79,13 +83,28 @@ priv parse_hex4_val: fn(text: String) -> Int? {
     Val(n)
 }
 
-priv collect_hex_seq: fn(seq: HexSeq) -> [Int]? {
+// A dotted IPv4 piece is the address's last two words (`::ffff:192.0.2.1`),
+// so it may only end the text.
+priv push_piece: fn(words: ^[Int], item: Piece, last: Bool) -> Bool {
+    if item == {
+        .Hex(hex) -> {
+            words.push(parse_hex4_val(hex) ?? return false)
+        }
+        .Dotted(dotted) -> {
+            if !last { return false }
+            v4: ip_parse_v4(dotted) ?? return false
+            words.push(v4.a * 256 + v4.b)
+            words.push(v4.c * 256 + v4.d)
+        }
+    }
+    true
+}
+
+priv collect_hex_seq: fn(seq: HexSeq, ends_text: Bool) -> [Int]? {
     ^out: [Int]{}
-    first: parse_hex4_val(seq.first) ?? return None
-    out.push(first)
-    loop more in seq.rest {
-        val: parse_hex4_val(more.group) ?? return None
-        out.push(val)
+    if !push_piece(^out, seq.first, ends_text && seq.rest.len() == 0) { return None }
+    loop (index, more) in seq.rest {
+        if !push_piece(^out, more.group, ends_text && index + 1 == seq.rest.len()) { return None }
     }
     Val(out)
 }
@@ -118,15 +137,15 @@ ip_parse_v6: fn(text: String) -> [Int]? {
         .LeadingCompress(right_opt) -> {
             compressed = true
             if right_opt == .Val(seq) {
-                rw = collect_hex_seq(seq) ?? return None
+                rw = collect_hex_seq(seq, true) ?? return None
             }
         }
         .Full(left_seq, tail_opt) -> {
-            lw = collect_hex_seq(left_seq) ?? return None
+            lw = collect_hex_seq(left_seq, tail_opt == None) ?? return None
             if tail_opt == .Val(tail) {
                 compressed = true
                 if tail.right == .Val(seq) {
-                    rw = collect_hex_seq(seq) ?? return None
+                    rw = collect_hex_seq(seq, true) ?? return None
                 }
             }
         }

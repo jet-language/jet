@@ -1,0 +1,45 @@
+# A durable store signs its records with its own key, kept in the private
+# file `<store>.key`; the acceptance record names the tree only by its public
+# id. The receipt does not carry the authority, a record signed with a key
+# derived from the record's authority field is refused after reopening, and a
+# store whose key file is gone fails closed naming that file.
+fixture: AuthorityKeyNotDerivableFromToken.fixture
+env: NO_COLOR=1
+
+step: jet run --allow Env,FS.Add,FS.Read,FS.Replace main.jet
+env: JET_SERVICE_AUTH_STORE={work}/orders.log
+exit: 0
+stdout: = "accepted:true:false\n" # a receipt, without an authority field
+
+step: stat -c %a:%s orders.log.key
+exit: 0
+stdout: = "600:32\n" # the store key is 32 bytes, owner-only
+
+step: jet run --allow Env,FS.Add,FS.Read,FS.Replace main.jet
+env: JET_SERVICE_AUTH_STORE={work}/orders.log
+exit: 0
+stdout: = "accepted:true:false\n" # an untouched store reopens and answers the same receipt
+
+step: jet run --allow FS.Add,FS.Read,FS.Replace forge.jet orders.log
+exit: 0
+stdout: = "forged:32\n" # field 2 is the 32-digit public id, the only key material a reader of the log has
+
+step: jet run --allow Env,FS.Add,FS.Read,FS.Replace main.jet
+env: JET_SERVICE_AUTH_STORE={work}/orders.log
+exit: 0
+stdout: ~ "refused: service retention signature does not validate" # the forged record fails the store key's check
+
+step: jet run --allow Env,FS.Add,FS.Read,FS.Replace main.jet
+env: JET_SERVICE_AUTH_STORE={work}/copied.log
+exit: 0
+stdout: = "accepted:true:false\n"
+
+step: rm copied.log.key
+exit: 0
+
+step: jet run --allow Env,FS.Add,FS.Read,FS.Replace main.jet
+env: JET_SERVICE_AUTH_STORE={work}/copied.log
+exit: 0
+stdout: ~ "refused: service store `" # the refusal names the store
+stdout: ~ "copied.log` has records but no signing key `" # and that its key is missing
+stdout: ~ "copied.log.key`; a store moves or copies together with its key file" # naming the key file

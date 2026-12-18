@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Hello-world compile benchmark (Docs/Audits/compile-cost-hello-2026-10-02.md): wall time, peak RSS (max over the process tree,
-via GNU time -v of the top process plus a /proc tree sampler), binary size
+"""Hello-world compile benchmark (Docs/Audits/compile-cost-hello-2026-10-02.md): wall time, peak RSS (the process group's,
+sampled from /proc every 50 ms), binary size
 (as built and stripped), and run time, for Jet and peer toolchains.
 Each toolchain: one cold build (its caches cleared where it has one) and one warm."""
 import os, subprocess, time, json, shutil, threading
 
 STATE = os.environ.get("JET_STATE_ROOT") or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "jet-dev")
 D = os.environ.get("BENCH_DIR", os.path.join(os.environ.get("JET_SCRATCH_ROOT") or STATE, "bench-hello"))
-TIME = "/nix/store/n0wrh3vjfwcqfyswwai0zcxvkpibq34v-time-1.10/bin/time"
 GCC = "/nix/store/l5qkpzsr4gxvksh45b3nhxbkyr5cviar-gcc-wrapper-15.3.0/bin/gcc"
 CLANG = "/nix/store/mw4gasdvwgscgpxpzihjgchfhs3hhqhn-clang-wrapper-21.1.8/bin/clang"
 ZIG = "/nix/store/kbb1kfzlvqiwbcpw4sd2j3v63vqab3vg-zig-0.16.0/bin/zig"

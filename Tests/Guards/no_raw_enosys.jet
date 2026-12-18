@@ -1,0 +1,44 @@
+use {
+    nre_files: core.files
+}
+
+// Raw `-38` (ENOSYS) comparisons outside the generated Linux syscall table
+// (`LinuxX64Syscalls.jet`) hide undeclared kernel-floor fallbacks. Every
+// unavailable-errno fallback must read its generated `OS_UNAVAILABLE_*` or
+// `OS_ERRNO_ENOSYS` constant from `LinuxX64Syscalls.jet`.
+NRE_DIRECTORIES: [String]{
+    "Compiler/JetRuntime/Source",
+    "Compiler/JetBackend/Source",
+}
+
+NRE_ALLOWED_FILES: [String]{
+    "Compiler/JetBackend/Source/OS/LinuxX64Syscalls.jet",
+}
+
+nre_walk: fn(path: String, out: ^[String]) {
+    if !nre_files.is_dir(path) {
+        if path.ends_with(".jet") { out.push(path.copy()) }
+        return
+    }
+    loop child in (nre_files.list_dir(path) !! return) { nre_walk(child.path, ^out) }
+}
+
+#Test("no raw I64{-38} literals outside the generated Linux syscall table") {
+    ^paths: [String]{}
+    loop dir in NRE_DIRECTORIES { nre_walk(dir, ^paths) }
+    ^hits: [String]{}
+    loop path in paths {
+        if NRE_ALLOWED_FILES.contains(path) { skip }
+        text: nre_files.read(path) !! skip
+        ^line_no: 0
+        loop line in text.lines() {
+            line_no += 1
+            trimmed: line.trim()
+            if trimmed.starts_with("//") { skip }
+            if line.contains("I64{-38}") {
+                hits.push("{path}:{line_no}: {trimmed}")
+            }
+        }
+    }
+    assert_eq(hits.len(), 0)
+}

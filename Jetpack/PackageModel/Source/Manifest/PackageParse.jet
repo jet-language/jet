@@ -1,67 +1,73 @@
 // The one structural reader of `package.jet` Package and Config carriers. There
 // is no second, legacy-vocabulary parser.
 use {
-    jet_foundation.[ModuleLayer, OutputKind, Span, core_enum_cases, jet_ring_parse_manifest_layer, log_filter_bad_pair]
-    jet_lexer.[
-        Lexed,
-        TOKEN_BLOCK_COMMENT,
-        TOKEN_DOT,
-        TOKEN_EOF,
-        TOKEN_LBRACE,
-        TOKEN_LINE_COMMENT,
-        Token,
-        lex,
-    ]
-    jetpack_foundation.[
-        BUILD_ENTRY_FN,
-        MANIFEST_BLOCK_AUTHORITY,
-        MANIFEST_BLOCK_BOUNDARIES,
-        MANIFEST_BLOCK_BUILD,
-        MANIFEST_BLOCK_DEPS,
-        MANIFEST_BLOCK_MEMBERS,
-        MANIFEST_BLOCK_OUTPUTS,
-        MANIFEST_BLOCK_SETTINGS,
-        MANIFEST_FIELD_CORE,
-        MANIFEST_FIELD_NAME,
-        MANIFEST_FIELD_VERSION,
-        OUTPUT_FIELD_BINDINGS,
-        OUTPUT_FIELD_LOADABLE,
-        OUTPUT_FIELD_NATIVE,
-    ]
+    module_layers: jet_foundation.module_layers
+    lexer: jet_lexer.shared
+    syntax: jetpack_foundation.syntax
+}
+use {
+    allocator
+    authority_mod: authority
+    binder_tools
+    boundaries
+    build_options: jet_foundation.build_options
+    build_profiles
+    byte_text
+    compose
+    compose.[pkg_merge_config]
+    core_modules: jet_foundation.core_modules
+    dependencies
+    facts_debug
+    foundation: jet_foundation.common
+    inline_package
+    inline_package.[pkg_extract_inline_package]
+    items_mod: jet_foundation.items
+    manifest
+    manifest_text
+    package_errors
+    package_facts
+    package_facts.[ConfigFacts]
+    policy
+    ring_layer: jet_foundation.ring_layer
+    shared4.[PackageFacts]
+    syntax_registry: jetpack_foundation.syntax_registry
+    targets
+    terminators: jet_lexer.terminators
+    test_profiles
 }
 
 impl PackageFacts {
     // Parse the canonical `package.jet` root shape, validating guarantees and
     // `defaults:`.
-    parse: fn(text: String, origin: String) -> PackageFacts PackageParseError! {
+    parse: fn(text: String, origin: String) -> PackageFacts shared4.PackageParseError! {
         facts: PackageFacts.parse_uncomposed(text, origin)!
         facts.validate_guarantees()!
         if facts.validate_defaults() == .Err(error) {
-            return Err(PackageParseError.Composition(error.message()))
+            return Err(shared4.PackageParseError.Composition(error.message()))
         }
         Ok(facts)
     }
 
     // Parse the root's own declarations without validating references a
     // later file-backed Config may supply.
-    parse_uncomposed: fn(text: String, origin: String) -> PackageFacts PackageParseError! {
+    parse_uncomposed: fn(text: String, origin: String) -> PackageFacts shared4.PackageParseError! {
         facts: pkg_parse_common(text, origin, false)!
-        if facts.name == "" { return Err(PackageParseError.MissingName) }
+        if facts.name == "" { return Err(shared4.PackageParseError.MissingName) }
         Ok(facts)
     }
 
     // Parse one contextual leading `package: { … }` carrier with the same
     // canonical field parser.
-    parse_inline: fn(text: String, origin: String) -> InlinePackage? InlinePackageParseError! {
+    parse_inline: fn(text: String, origin: String) -> InlinePackage? package_errors.InlinePackageParseError! {
         block: if pkg_extract_inline_package(text) == {
             .Ok(found) -> found ?? return Ok(None)
             .Err(error) -> {
-                return Err(InlinePackageParseError.Structure(error))
+                return Err(package_errors.InlinePackageParseError.Structure(error))
             }
         }
         if PackageFacts.parse(block.body(text), origin) == {
             .Ok(facts) -> Ok(Val(InlinePackage{facts: facts, block: block}))
-            .Err(error) -> Err(InlinePackageParseError.Fields(error))
+            .Err(error) -> Err(package_errors.InlinePackageParseError.Fields(error))
         }
     }
 }
@@ -69,42 +75,42 @@ impl PackageFacts {
 // One parsed inline Package and its preserved source carrier.
 InlinePackage: struct {
     facts: PackageFacts,
-    block: InlinePackageBlock,
+    block: inline_package.PackageBlock,
 }
 
 impl ConfigFacts {
-    parse: fn(text: String, origin: String) -> ConfigFacts PackageParseError! {
-        stripped: pkg_strip_comments(text)
+    parse: fn(text: String, origin: String) -> ConfigFacts shared4.PackageParseError! {
+        stripped: shared4.pkg_strip_comments(text)
         ^declared_name: String?{None}
         ^body: stripped.copy()
         if pkg_config_wrapper(stripped)! == {
             .Val(wrapper) -> {
-                declared_name = Val(wrapper.key)
-                body = wrapper.value
+                declared_name = Val(wrapper.key.copy())
+                body = wrapper.value.copy()
             }
             .None -> {
                 if stripped.trim_start().starts_with("Config") {
-                    body = pkg_record_body(stripped.trim(), "Config")!
+                    body = shared4.pkg_record_body(stripped.trim(), "Config")!
                 }
             }
         }
         facts: pkg_parse_common(body, origin, true)!
         name: if declared_name == {
             .Val(declared) -> Val(declared)
-            .None -> if facts.name == "" { None } else { Val(facts.name) }
+            .None -> if facts.name == "" { None } else { Val(facts.name.copy()) }
         }
-        Ok(ConfigFacts{name: name, version: facts.version, source: facts.source, deps: facts.deps, dep_settings: facts.dep_settings, services: facts.services, outputs: facts.outputs, environments: facts.environments, defaults: facts.defaults, origin: facts.origin})
+        Ok(ConfigFacts{name: name, version: facts.version.copy(), source: facts.source.copy(), deps: facts.deps.copy(), dep_settings: facts.dep_settings.copy(), services: facts.services.copy(), outputs: facts.outputs.copy(), environments: facts.environments.copy(), defaults: facts.defaults.copy(), origin: facts.origin.copy()})
     }
 }
 
 // The retired `.{` record heads: each `.` token directly before `{`, outside
 // strings and comments. A text that does not lex has none.
-pkg_retired_record_head_spans: fn(text: String) -> [Span] {
-    lexed: pkg_manifest_lexed(text) ?? return [Span]{}
+pkg_retired_record_head_spans: fn(text: String) -> [foundation.Span] {
+    lexed: pkg_manifest_lexed(text) ?? return [foundation.Span]{}
     tokens: lexed.tokens
-    ^spans: [Span]{}
+    ^spans: [foundation.Span]{}
     loop index in 1..<tokens.len() {
-        if tokens[index - 1].kind == TOKEN_DOT && tokens[index].kind == TOKEN_LBRACE {
+        if tokens[index - 1].kind == lexer.TOKEN_DOT && tokens[index].kind == lexer.TOKEN_LBRACE {
             spans.push(tokens[index - 1].span)
         }
     }
@@ -113,12 +119,12 @@ pkg_retired_record_head_spans: fn(text: String) -> [Span] {
 
 // The compiler lexer's token stream without comments and EOF, retaining
 // its spelling/literal tables; None when the text has lexer diagnostics.
-pkg_manifest_lexed: fn(text: String) -> Lexed? {
-    ^lexed: lex(text.bytes())
+pkg_manifest_lexed: fn(text: String) -> lexer.Lexed? {
+    ^lexed: terminators.lex(text.bytes())
     if lexed.diagnostics.len() > 0 { return None }
-    ^tokens: [Token]{}
+    ^tokens: [lexer.Token]{}
     loop token in lexed.tokens {
-        if token.kind == TOKEN_LINE_COMMENT || token.kind == TOKEN_BLOCK_COMMENT || token.kind == TOKEN_EOF {
+        if token.kind == lexer.TOKEN_LINE_COMMENT || token.kind == lexer.TOKEN_BLOCK_COMMENT || token.kind == lexer.TOKEN_EOF {
             skip
         }
         tokens.push(token)
@@ -130,11 +136,11 @@ pkg_manifest_lexed: fn(text: String) -> Lexed? {
 // Parse the shared Package/Config field vocabulary. `config` rejects the
 // package-only fields; a Package's header markers (pkg_package_markers) are
 // kept, and the fields are read with them blanked.
-pkg_parse_common: fn(text: String, origin: String, config: Bool) -> PackageFacts PackageParseError! {
-    markers: if config { [PackageMarker]{} } else { pkg_package_markers(text)! }
-    record: pkg_package_markers_masked(text, markers)
+pkg_parse_common: fn(text: String, origin: String, config: Bool) -> PackageFacts shared4.PackageParseError! {
+    markers: if config { [shared4.PackageMarker]{} } else { inline_package.pkg_package_markers(text)! }
+    record: inline_package.pkg_package_markers_masked(text, markers)
     if pkg_retired_record_head_spans(record).len() > 0 {
-        return Err(PackageParseError.RetiredRecordHead)
+        return Err(shared4.PackageParseError.RetiredRecordHead)
     }
     ^facts: PackageFacts.default()
     facts.origin = origin.copy()
@@ -142,49 +148,49 @@ pkg_parse_common: fn(text: String, origin: String, config: Bool) -> PackageFacts
     ^inline: [InlineConfigDecl]{}
     ^inline_names: [String]{}
     ^seen: [String]{}
-    loop entry in pkg_top_level_entries(pkg_strip_comments(record)) {
+    loop entry in manifest_text.pkg_top_level_entries(shared4.pkg_strip_comments(record)) {
         if !config {
             if pkg_config_wrapper(entry)! == .Val(wrapper) {
                 if inline_names.contains(wrapper.key) {
-                    return Err(PackageParseError.Composition("inline Config `{wrapper.key}` is declared more than once"))
+                    return Err(shared4.PackageParseError.Composition("inline Config `{wrapper.key}` is declared more than once"))
                 }
-                inline_names.push(wrapper.key)
+                inline_names.push(wrapper.key.copy())
                 contribution: ConfigFacts.parse(entry, "{facts.origin}::{wrapper.key}")!
-                inline.push(InlineConfigDecl{name: wrapper.key, facts: contribution})
+                inline.push(InlineConfigDecl{name: wrapper.key.copy(), facts: contribution})
                 skip
             }
         }
         // The package's single `build: fn` may live here; only a record
         // value of `build:` names build profiles.
         if pkg_is_build_entry_decl(entry) { skip }
-        found: pkg_split_field(entry) ?? return Err(PackageParseError.MalformedField(entry))
+        found: manifest_text.pkg_split_field(entry) ?? return Err(shared4.PackageParseError.MalformedField(entry))
         field: found.key
         value: found.value
         if seen.contains(field) {
-            if field == MANIFEST_BLOCK_AUTHORITY {
-                return Err(PackageParseError.BadEffectsBlock("malformed `authority:` block: declared more than once"))
+            if field == syntax_registry.MANIFEST_BLOCK_AUTHORITY {
+                return Err(shared4.PackageParseError.BadEffectsBlock("malformed `authority:` block: declared more than once"))
             }
-            return Err(PackageParseError.Composition("`{field}` is declared more than once"))
+            return Err(shared4.PackageParseError.Composition("`{field}` is declared more than once"))
         }
         seen.push(field.copy())
         if value.starts_with("Output.") {
             output: pkg_parse_output_value(field, value.removeprefix("Output.").trim())!
             if facts.outputs.has_key(field) {
-                return Err(PackageParseError.Composition("output `{field}` is declared more than once"))
+                return Err(shared4.PackageParseError.Composition("output `{field}` is declared more than once"))
             }
             facts.outputs[field] = output.copy()
-            pkg_record_output_provenance(^facts.provenance, "outputs.{field}", facts.origin, output)
+            compose.pkg_record_output_provenance(^facts.provenance, "outputs.{field}", facts.origin, output)
             skip
         }
         facts.apply_field(field, value, config)!
         declared_origin: facts.origin.copy()
-        pkg_record_declared_provenance(^facts, field, declared_origin)
+        compose.pkg_record_declared_provenance(^facts, field, declared_origin)
     }
     loop declared in inline {
         if pkg_merge_config(^facts, declared.facts) == .Err(error) {
-            return Err(PackageParseError.Composition(error.message()))
+            return Err(shared4.PackageParseError.Composition(error.message()))
         }
-        facts.inline_configs[declared.name] = declared.facts
+        facts.inline_configs[declared.name] = declared.facts.copy()
     }
     if !config {
         facts.apply_strictness()
@@ -201,67 +207,67 @@ InlineConfigDecl: struct {
 
 impl PackageFacts {
     // Apply one top-level `field: value` of a Package (or Config) carrier.
-    apply_field: fn(^self, field: String, value: String, config: Bool) PackageParseError! {
+    apply_field: fn(^self, field: String, value: String, config: Bool) shared4.PackageParseError! {
         if config && pkg_package_only_field(field)! {
-            return Err(PackageParseError.UnknownField(field.copy()))
+            return Err(shared4.PackageParseError.UnknownField(field.copy()))
         }
         if field == {
-            MANIFEST_FIELD_NAME -> self.name = pkg_scalar(value)
-            MANIFEST_FIELD_VERSION -> self.version = Val(pkg_scalar(value))
-            "jet" -> self.jet = Val(pkg_scalar(value))
-            MANIFEST_FIELD_CORE -> {
-                raw: pkg_scalar(value)
-                if !pkg_core_pin_is_exact(raw) {
-                    return Err(PackageParseError.InvalidValue{field: MANIFEST_FIELD_CORE, value: raw})
+            syntax_registry.MANIFEST_FIELD_NAME -> self.name = manifest_text.pkg_scalar(value)
+            syntax_registry.MANIFEST_FIELD_VERSION -> self.version = Val(manifest_text.pkg_scalar(value))
+            "jet" -> self.jet = Val(manifest_text.pkg_scalar(value))
+            syntax_registry.MANIFEST_FIELD_CORE -> {
+                raw: manifest_text.pkg_scalar(value)
+                if !manifest.pkg_core_pin_is_exact(raw) {
+                    return Err(shared4.PackageParseError.InvalidValue{field: syntax_registry.MANIFEST_FIELD_CORE, value: raw})
                 }
                 self.core = Val(raw)
             }
-            "source" -> self.source = Val(pkg_scalar(value))
-            "edition" -> self.edition = Val(pkg_scalar(value))
-            "description" -> self.description = Val(pkg_scalar(value))
-            "license" -> self.license = Val(pkg_scalar(value))
-            "repository" -> self.repository = Val(pkg_scalar(value))
-            "target" -> return Err(PackageParseError.UnknownField(field.copy()))
-            "targets" -> self.targets = pkg_parse_target_profiles(pkg_record_body(value, "targets")!)!
-            "allocator" -> self.allocator = pkg_parse_program_allocator(value)!
+            "source" -> self.source = Val(manifest_text.pkg_scalar(value))
+            "edition" -> self.edition = Val(manifest_text.pkg_scalar(value))
+            "description" -> self.description = Val(manifest_text.pkg_scalar(value))
+            "license" -> self.license = Val(manifest_text.pkg_scalar(value))
+            "repository" -> self.repository = Val(manifest_text.pkg_scalar(value))
+            "target" -> return Err(shared4.PackageParseError.UnknownField(field.copy()))
+            "targets" -> self.targets = targets.pkg_parse_target_profiles(shared4.pkg_record_body(value, "targets")!)!
+            "allocator" -> self.allocator = allocator.pkg_parse_program_allocator(value)!
             "log" -> {
-                raw: pkg_scalar(value)
-                if log_filter_bad_pair(raw) == .Val(pair) {
-                    return Err(PackageParseError.InvalidValue{field: "log", value: pair})
+                raw: manifest_text.pkg_scalar(value)
+                if build_options.log_filter_bad_pair(raw) == .Val(pair) {
+                    return Err(shared4.PackageParseError.InvalidValue{field: "log", value: pair})
                 }
                 self.log = Val(raw.trim())
             }
             "runtime" -> {
-                raw: pkg_scalar(value)
-                self.layer = Val(jet_ring_parse_manifest_layer(raw) ?? return Err(PackageParseError.InvalidValue{field: "runtime", value: raw}))
+                raw: manifest_text.pkg_scalar(value)
+                self.layer = Val(ring_layer.jet_ring_parse_manifest_layer(raw) ?? return Err(shared4.PackageParseError.InvalidValue{field: "runtime", value: raw}))
             }
-            MANIFEST_BLOCK_DEPS -> {
-                parsed: pkg_parse_deps(pkg_record_body(value, MANIFEST_BLOCK_DEPS)!)!
+            syntax_registry.MANIFEST_BLOCK_DEPS -> {
+                parsed: dependencies.pkg_parse_deps(shared4.pkg_record_body(value, syntax_registry.MANIFEST_BLOCK_DEPS)!)!
                 self.deps = parsed.sources.move()
                 self.dep_settings = parsed.settings.move()
             }
-            MANIFEST_BLOCK_BOUNDARIES -> self.boundaries = pkg_parse_boundaries(pkg_record_body(value, MANIFEST_BLOCK_BOUNDARIES)!)!
-            "packages" -> self.packages = pkg_parse_packages(pkg_record_body(value, "packages")!)!
-            "dev" -> self.dev = pkg_parse_dev(value)!
-            MANIFEST_BLOCK_BUILD -> {
-                body: pkg_record_body(value, MANIFEST_BLOCK_BUILD)!
-                self.build_profiles = pkg_parse_build(body)!
-                self.build_allow = pkg_parse_build_allow(body)!
+            syntax_registry.MANIFEST_BLOCK_BOUNDARIES -> self.boundaries = boundaries.pkg_parse_boundaries(shared4.pkg_record_body(value, syntax_registry.MANIFEST_BLOCK_BOUNDARIES)!)!
+            "packages" -> self.packages = targets.pkg_parse_packages(shared4.pkg_record_body(value, "packages")!)!
+            "dev" -> self.dev = build_profiles.pkg_parse_dev(value)!
+            syntax_registry.MANIFEST_BLOCK_BUILD -> {
+                body: shared4.pkg_record_body(value, syntax_registry.MANIFEST_BLOCK_BUILD)!
+                self.build_profiles = build_profiles.pkg_parse_build(body)!
+                self.build_allow = build_profiles.pkg_parse_build_allow(body)!
             }
-            "test" -> self.test_profiles = pkg_parse_test_profiles(pkg_record_body(value, "test")!)!
-            "suites" -> self.test_suites = pkg_parse_test_suites(pkg_record_body(value, "suites")!)!
-            MANIFEST_BLOCK_SETTINGS -> self.settings = pkg_parse_settings(value)!
+            "test" -> self.test_profiles = test_profiles.pkg_parse_test_profiles(shared4.pkg_record_body(value, "test")!)!
+            "suites" -> self.test_suites = test_profiles.pkg_parse_test_suites(shared4.pkg_record_body(value, "suites")!)!
+            syntax_registry.MANIFEST_BLOCK_SETTINGS -> self.settings = pkg_parse_settings(value)!
             "commands" -> self.commands = pkg_parse_command_settings(value)!
             "layers" -> self.layers = pkg_parse_layers(value)!
             "purposes" -> self.purposes = pkg_parse_purposes(value)!
             "services" -> self.services = pkg_parse_services(value)!
-            MANIFEST_BLOCK_OUTPUTS -> {
+            syntax_registry.MANIFEST_BLOCK_OUTPUTS -> {
                 parsed: pkg_parse_outputs(value)!
-                loop name in pkg_manifest_sorted(parsed.keys().to_list()) {
+                loop name in shared4.pkg_manifest_sorted(parsed.keys().to_list()) {
                     if self.outputs.get(name) == {
                         .Val(existing) -> {
                             if existing != parsed[name] {
-                                return Err(PackageParseError.Composition("output `{name}` is declared with conflicting values: {pkg_debug_output(existing)} and {pkg_debug_output(parsed[name])}"))
+                                return Err(shared4.PackageParseError.Composition("output `{name}` is declared with conflicting values: {facts_debug.pkg_debug_output(existing)} and {facts_debug.pkg_debug_output(parsed[name])}"))
                             }
                         }
                         .None -> self.outputs[name] = parsed[name].copy()
@@ -270,117 +276,117 @@ impl PackageFacts {
             }
             "environments" -> self.environments = pkg_parse_environments(value)!
             "defaults" -> self.defaults = pkg_parse_string_map("defaults", value)!
-            "grants" -> return Err(PackageParseError.RetiredAuthorityField{field: field.copy(), replacement: "authority.grants"})
-            "authority" -> self.apply_authority(pkg_parse_authority_value(value)!)
-            "policy" -> self.policy = pkg_parse_package_policy(pkg_record_body(value, "policy")!)!
+            "grants" -> return Err(shared4.PackageParseError.RetiredAuthorityField{field: field.copy(), replacement: "authority.grants"})
+            "authority" -> pkg_apply_authority(^self, shared4.pkg_parse_authority_value(value)!)
+            "policy" -> self.policy = pkg_parse_package_policy(shared4.pkg_record_body(value, "policy")!)!
             "strictness" -> {
-                self.strictness = Val(PackageStrictness.parse(value) ?? return Err(PackageParseError.InvalidValue{field: "strictness", value: value.trim()}))
+                self.strictness = Val(package_facts.PackageStrictness.parse(value) ?? return Err(shared4.PackageParseError.InvalidValue{field: "strictness", value: value.trim()}))
             }
-            MANIFEST_BLOCK_MEMBERS -> self.members = pkg_parse_members(value)!
-            "configs" -> self.configs = pkg_parse_list(value)
+            syntax_registry.MANIFEST_BLOCK_MEMBERS -> self.members = pkg_parse_members(value)!
+            "configs" -> self.configs = shared4.pkg_parse_list(value)
             // U1/S52/E1209: reserved for a future feature; legal only empty.
             "dev_deps" | "patch" | "workspace" -> {
-                if pkg_record_entries(value, field)!.len() > 0 {
-                    return Err(PackageParseError.ReservedSection(field.copy()))
+                if manifest_text.pkg_record_entries(value, field)!.len() > 0 {
+                    return Err(shared4.PackageParseError.ReservedSection(field.copy()))
                 }
             }
-            else -> return Err(PackageParseError.UnknownField(field.copy()))
+            else -> return Err(shared4.PackageParseError.UnknownField(field.copy()))
         }
     }
+}
 
-    apply_authority: fn(^self, authority: AuthorityBlock) {
-        if authority.allow != None || authority.deny != None {
-            self.effects_enabled = true
-            self.effects_allow = authority.allow.copy()
-            self.effects_deny = authority.deny.copy()
-        }
-        if authority.grants.len() > 0 { self.grants = authority.grants.copy() }
-        self.authority = PackageAuthority{allow: authority.allow.copy(), deny: authority.deny.copy(), needs: authority.needs.copy(), grants: authority.grants.copy(), trust: authority.trust.copy(), providers: authority.providers.copy()}
+priv pkg_apply_authority: fn(facts: ^PackageFacts, authority: authority_mod.Block) {
+    if authority.allow != None || authority.deny != None {
+        facts.effects_enabled = true
+        facts.effects_allow = authority.allow.copy()
+        facts.effects_deny = authority.deny.copy()
     }
+    if authority.grants.len() > 0 { facts.grants = authority.grants.copy() }
+    facts.authority = shared4.PackageAuthority{allow: authority.allow.copy(), deny: authority.deny.copy(), needs: authority.needs.copy(), grants: authority.grants.copy(), trust: authority.trust.copy(), providers: authority.providers.copy()}
 }
 
 // Fields only a Package root may declare; a Config naming one is an unknown
 // field (`members` has its own refusal).
-pkg_package_only_field: fn(field: String) -> Bool PackageParseError! {
-    if field == MANIFEST_BLOCK_MEMBERS { return Err(PackageParseError.ConfigMembers) }
+pkg_package_only_field: fn(field: String) -> Bool shared4.PackageParseError! {
+    if field == syntax_registry.MANIFEST_BLOCK_MEMBERS { return Err(shared4.PackageParseError.ConfigMembers) }
     Ok(
         if field == {
             "jet" | "edition" | "description" | "license" | "repository" | "targets" | "allocator" | "log" | "runtime" | "packages" | "dev" | "grants" | "authority" | "policy" | "strictness" | "configs" -> true
-            MANIFEST_BLOCK_BOUNDARIES | MANIFEST_BLOCK_BUILD | MANIFEST_BLOCK_SETTINGS | MANIFEST_FIELD_CORE | "commands" | "layers" | "purposes" | "test" | "suites" -> true
+            syntax_registry.MANIFEST_BLOCK_BOUNDARIES | syntax_registry.MANIFEST_BLOCK_BUILD | syntax_registry.MANIFEST_BLOCK_SETTINGS | syntax_registry.MANIFEST_FIELD_CORE | "commands" | "layers" | "purposes" | "test" | "suites" -> true
             else -> false
         },
     )
 }
 
 // The full `policy: { … }` fact from one body.
-pkg_parse_package_policy: fn(body: String) -> PackagePolicy PackageParseError! {
-    guarantees: pkg_parse_guarantee_policy(body)!
-    surface: pkg_parse_package_policy_surface(body)!
+pkg_parse_package_policy: fn(body: String) -> shared4.PackagePolicy shared4.PackageParseError! {
+    guarantees: policy.pkg_parse_guarantee_policy(body)!
+    surface: policy.pkg_parse_package_policy_surface(body)!
     Ok(
-        PackagePolicy{
-            declarations: pkg_parse_policy(body, true)!,
-            lints_deny: pkg_parse_lints_policy(body)!,
-            unsafe_paths: surface.unsafe_paths,
-            memory_kernel: surface.memory_kernel,
-            expert: surface.expert,
-            deps: surface.deps,
-            claims_min: surface.claims_min,
-            contain: guarantees.contain,
+        shared4.PackagePolicy{
+            declarations: policy.pkg_parse_policy(body, true)!,
+            lints_deny: policy.pkg_parse_lints_policy(body)!,
+            unsafe_paths: surface.unsafe_paths.copy(),
+            memory_kernel: surface.memory_kernel.copy(),
+            expert: surface.expert.copy(),
+            deps: surface.deps.copy(),
+            claims_min: surface.claims_min.copy(),
+            contain: guarantees.contain.copy(),
             harden: guarantees.harden,
-            licenses: surface.licenses,
-            source_maps: surface.source_maps,
-            exceptions: surface.exceptions,
+            licenses: surface.licenses.copy(),
+            source_maps: surface.source_maps.copy(),
+            exceptions: surface.exceptions.copy(),
         },
     )
 }
 
-pkg_parse_outputs: fn(value: String) -> [String:OutputFact] PackageParseError! {
-    ^outputs: [String:OutputFact]{}
-    loop entry in pkg_record_entries(value, "outputs")! {
+pkg_parse_outputs: fn(value: String) -> [String:shared4.OutputFact] shared4.PackageParseError! {
+    ^outputs: [String:shared4.OutputFact]{}
+    loop entry in manifest_text.pkg_record_entries(value, "outputs")! {
         output: pkg_parse_output_value(entry.key, entry.value)!
         if outputs.has_key(entry.key) {
-            return Err(PackageParseError.Composition("output `{entry.key}` is declared more than once"))
+            return Err(shared4.PackageParseError.Composition("output `{entry.key}` is declared more than once"))
         }
         outputs[entry.key] = output
     }
     Ok(outputs)
 }
 
-pkg_parse_output_value: fn(key: String, raw: String) -> OutputFact PackageParseError! {
+pkg_parse_output_value: fn(key: String, raw: String) -> shared4.OutputFact shared4.PackageParseError! {
     head: raw.split_once("{{")?.before ?? raw.copy()
-    kind_text: pkg_binder_trim_end_matches(pkg_trim_start_matches(head.trim(), "."), ".")
-    kind: pkg_output_kind_parse(kind_text)!
-    raw_fields: pkg_named_entries_checked(pkg_record_body(raw, "output")!, "outputs.{key}")!
-    ^payload_fields: [String:OutputPayload]{}
+    kind_text: binder_tools.pkg_binder_trim_end_matches(shared4.pkg_trim_start_matches(head.trim(), "."), ".")
+    kind: package_facts.pkg_output_kind_parse(kind_text)!
+    raw_fields: manifest_text.pkg_named_entries_checked(shared4.pkg_record_body(raw, "output")!, "outputs.{key}")!
+    ^payload_fields: [String:shared4.OutputPayload]{}
     loop field in raw_fields { payload_fields[field.key] = pkg_parse_output_payload(field.value)! }
     ^fields: [String:String]{}
     loop field in raw_fields {
         name: field.key
         value: field.value
         if !pkg_output_field_allowed(kind, name) {
-            return Err(PackageParseError.UnknownField("outputs.{key}.{name}"))
+            return Err(shared4.PackageParseError.UnknownField("outputs.{key}.{name}"))
         }
-        if name == "entry" && (value.trim().starts_with("\"") || !pkg_is_identifier(pkg_scalar(value))) {
-            return Err(PackageParseError.InvalidValue{field: "outputs.{key}.entry", value: value.copy()})
+        if name == "entry" && (value.trim().starts_with("\"") || !manifest_text.pkg_is_identifier(manifest_text.pkg_scalar(value))) {
+            return Err(shared4.PackageParseError.InvalidValue{field: "outputs.{key}.entry", value: value.copy()})
         }
-        if name == OUTPUT_FIELD_LOADABLE || name == OUTPUT_FIELD_NATIVE {
+        if name == syntax_registry.OUTPUT_FIELD_LOADABLE || name == syntax_registry.OUTPUT_FIELD_NATIVE {
             is_bool: if payload_fields[name] == {
                 .Bool(_) -> true
                 .Null | .Number(_) | .String(_) | .Array(_) | .Object(_) -> false
             }
             if !is_bool {
-                return Err(PackageParseError.InvalidValue{field: "outputs.{key}.{name}", value: value.copy()})
+                return Err(shared4.PackageParseError.InvalidValue{field: "outputs.{key}.{name}", value: value.copy()})
             }
         }
-        if name == OUTPUT_FIELD_BINDINGS && !pkg_payload_is_string_array(payload_fields[name]) {
-            return Err(PackageParseError.InvalidValue{field: "outputs.{key}.{name}", value: value.copy()})
+        if name == syntax_registry.OUTPUT_FIELD_BINDINGS && !pkg_payload_is_string_array(payload_fields[name]) {
+            return Err(shared4.PackageParseError.InvalidValue{field: "outputs.{key}.{name}", value: value.copy()})
         }
-        fields[name] = pkg_scalar(value)
+        fields[name] = manifest_text.pkg_scalar(value)
     }
-    Ok(OutputFact{kind: kind, name: fields.get("name") ?? key.copy(), entry: fields.get("entry"), fields: fields, payload: OutputPayload.Object(payload_fields)})
+    Ok(shared4.OutputFact{kind: kind, name: fields.get("name") ?? key.copy(), entry: fields.get("entry"), fields: fields, payload: shared4.OutputPayload.Object(payload_fields)})
 }
 
-pkg_payload_is_string_array: fn(payload: OutputPayload) -> Bool {
+pkg_payload_is_string_array: fn(payload: shared4.OutputPayload) -> Bool {
     values: if payload == {
         .Array(values) -> values
         .Null | .Bool(_) | .Number(_) | .String(_) | .Object(_) -> {
@@ -396,39 +402,42 @@ pkg_payload_is_string_array: fn(payload: OutputPayload) -> Bool {
     true
 }
 
-pkg_parse_output_payload: fn(input: String) -> OutputPayload PackageParseError! {
-    value: pkg_binder_trim_end_matches(input.trim(), ",").trim()
-    if value == "" || value == "null" { return Ok(OutputPayload.Null) }
-    if value == "true" { return Ok(OutputPayload.Bool(true)) }
-    if value == "false" { return Ok(OutputPayload.Bool(false)) }
+pkg_parse_output_payload: fn(input: String) -> shared4.OutputPayload shared4.PackageParseError! {
+    value: binder_tools.pkg_binder_trim_end_matches(input.trim(), ",").trim()
+    if value == {
+        "" | "null" -> return Ok(shared4.OutputPayload.Null)
+        "true" -> return Ok(shared4.OutputPayload.Bool(true))
+        "false" -> return Ok(shared4.OutputPayload.Bool(false))
+        else -> {}
+    }
     if value.starts_with("\"") && value.ends_with("\"") {
-        return Ok(OutputPayload.String(pkg_scalar(value)))
+        return Ok(shared4.OutputPayload.String(manifest_text.pkg_scalar(value)))
     }
     if value.starts_with("[") && value.ends_with("]") {
-        ^items: [OutputPayload]{}
-        loop item in pkg_top_level_entries(pkg_binder_slice(value, 1, value.bytes().len() - 1)) {
+        ^items: [shared4.OutputPayload]{}
+        loop item in manifest_text.pkg_top_level_entries(binder_tools.pkg_binder_slice(value, 1, value.bytes().len() - 1)) {
             items.push(pkg_parse_output_payload(item)!)
         }
-        return Ok(OutputPayload.Array(items))
+        return Ok(shared4.OutputPayload.Array(items))
     }
     if value.starts_with("{{") {
-        ^object: [String:OutputPayload]{}
-        loop entry in pkg_named_entries_checked(pkg_record_body(value, "output payload")!, "output payload")! {
-            object[pkg_binder_trim_matches(entry.key, "\"")] = pkg_parse_output_payload(entry.value)!
+        ^object: [String:shared4.OutputPayload]{}
+        loop entry in manifest_text.pkg_named_entries_checked(shared4.pkg_record_body(value, "output payload")!, "output payload")! {
+            object[binder_tools.pkg_binder_trim_matches(entry.key, "\"")] = pkg_parse_output_payload(entry.value)!
         }
-        return Ok(OutputPayload.Object(object))
+        return Ok(shared4.OutputPayload.Object(object))
     }
-    if pkg_parse_i64(value) != None || pkg_is_float_literal(value) {
-        return Ok(OutputPayload.Number(value))
+    if shared4.pkg_parse_i64(value) != None || pkg_is_float_literal(value) {
+        return Ok(shared4.OutputPayload.Number(value))
     }
-    Ok(OutputPayload.String(pkg_scalar(value)))
+    Ok(shared4.OutputPayload.String(manifest_text.pkg_scalar(value)))
 }
 
 // `str::parse::<f64>().is_ok()` over manifest numbers: optional sign, digits
 // with an optional fraction and exponent, or `inf`/`infinity`/`nan`.
 pkg_is_float_literal: fn(value: String) -> Bool {
-    text: if value.starts_with("+") || value.starts_with("-") { pkg_binder_tail(value, 1) } else { value.copy() }
-    lower: pkg_ascii_lower(text)
+    text: if value.starts_with("+") || value.starts_with("-") { binder_tools.pkg_binder_tail(value, 1) } else { value.copy() }
+    lower: byte_text.pkg_ascii_lower(text)
     if lower == "inf" || lower == "infinity" || lower == "nan" { return true }
     raw: text.bytes()
     ^index: 0
@@ -458,95 +467,95 @@ pkg_is_float_literal: fn(value: String) -> Bool {
     index == raw.len()
 }
 
-pkg_parse_environments: fn(value: String) -> [String:EnvironmentFact] PackageParseError! {
-    ^environments: [String:EnvironmentFact]{}
-    loop entry in pkg_record_entries(value, "environments")! {
+pkg_parse_environments: fn(value: String) -> [String:shared4.EnvironmentFact] shared4.PackageParseError! {
+    ^environments: [String:shared4.EnvironmentFact]{}
+    loop entry in manifest_text.pkg_record_entries(value, "environments")! {
         key: entry.key
         ^fields: [String:String]{}
-        loop field in pkg_named_entries_checked(pkg_record_body(entry.value, "environment")!, "environments.{key}")! {
+        loop field in manifest_text.pkg_named_entries_checked(shared4.pkg_record_body(entry.value, "environment")!, "environments.{key}")! {
             if field.key == {
-                "name" | "tools" | "services" | "secrets" -> fields[field.key] = field.value
-                else -> return Err(PackageParseError.UnknownField("environments.{key}.{field.key}"))
+                "name" | "tools" | "services" | "secrets" -> fields[field.key] = field.value.copy()
+                else -> return Err(shared4.PackageParseError.UnknownField("environments.{key}.{field.key}"))
             }
         }
         name: if fields.get("name") == {
-            .Val(raw) -> pkg_scalar(raw)
+            .Val(raw) -> manifest_text.pkg_scalar(raw)
             .None -> key.copy()
         }
         tools: if fields.get("tools") == {
-            .Val(raw) -> pkg_parse_list(raw)
+            .Val(raw) -> shared4.pkg_parse_list(raw)
             .None -> [String]{}
         }
         services: if fields.get("services") == {
             .Val(raw) -> pkg_parse_services(raw)!
-            .None -> [String:ServiceFact]{}
+            .None -> [String:shared4.ServiceFact]{}
         }
         secrets: if fields.get("secrets") == {
             .Val(raw) -> pkg_parse_string_map("secrets", raw)!
             .None -> [String:String]{}
         }
         if environments.has_key(key) {
-            return Err(PackageParseError.Composition("environment `{key}` is declared more than once"))
+            return Err(shared4.PackageParseError.Composition("environment `{key}` is declared more than once"))
         }
-        environments[key] = EnvironmentFact{name: name, tools: tools, services: services, secrets: secrets, fields: fields}
+        environments[key] = shared4.EnvironmentFact{name: name, tools: tools, services: services, secrets: secrets, fields: fields}
     }
     Ok(environments)
 }
 
-pkg_parse_services: fn(value: String) -> [String:ServiceFact] PackageParseError! {
-    ^services: [String:ServiceFact]{}
-    loop entry in pkg_record_entries(value, "services")! {
+pkg_parse_services: fn(value: String) -> [String:shared4.ServiceFact] shared4.PackageParseError! {
+    ^services: [String:shared4.ServiceFact]{}
+    loop entry in manifest_text.pkg_record_entries(value, "services")! {
         key: entry.key
         ^fields: [String:String]{}
-        loop field in pkg_named_entries_checked(pkg_record_body(entry.value, "service")!, "services.{key}")! {
+        loop field in manifest_text.pkg_named_entries_checked(shared4.pkg_record_body(entry.value, "service")!, "services.{key}")! {
             if !pkg_service_field_allowed(field.key) {
-                return Err(PackageParseError.UnknownField("services.{key}.{field.key}"))
+                return Err(shared4.PackageParseError.UnknownField("services.{key}.{field.key}"))
             }
-            fields[field.key] = field.value
+            fields[field.key] = field.value.copy()
         }
         ^enable: false
         if fields.get("enable") == .Val(raw) {
-            if pkg_scalar(raw) == {
+            if manifest_text.pkg_scalar(raw) == {
                 "true" -> enable = true
                 "false" -> enable = false
-                else -> return Err(PackageParseError.InvalidValue{field: "services.{key}.enable", value: raw})
+                else -> return Err(shared4.PackageParseError.InvalidValue{field: "services.{key}.enable", value: raw})
             }
         }
         ^ports: [Int]{}
         if fields.get("ports") == .Val(raw) {
-            loop port in pkg_parse_list(raw) {
-                ports.push(pkg_parse_i64(port) ?? return Err(PackageParseError.InvalidValue{field: "services.{key}.ports", value: port}))
+            loop port in shared4.pkg_parse_list(raw) {
+                ports.push(shared4.pkg_parse_i64(port) ?? return Err(shared4.PackageParseError.InvalidValue{field: "services.{key}.ports", value: port}))
             }
         }
         ready: if fields.get("ready") == {
-            .Val(raw) -> Val(pkg_scalar(raw))
+            .Val(raw) -> Val(manifest_text.pkg_scalar(raw))
             .None -> None
         }
         if services.has_key(key) {
-            return Err(PackageParseError.Composition("service `{key}` is declared more than once"))
+            return Err(shared4.PackageParseError.Composition("service `{key}` is declared more than once"))
         }
-        services[key] = ServiceFact{enable: enable, ports: ports, ready: ready, fields: fields}
+        services[key] = shared4.ServiceFact{enable: enable, ports: ports, ready: ready, fields: fields}
     }
     Ok(services)
 }
 
-pkg_parse_members: fn(input: String) -> [MemberRef] PackageParseError! {
+pkg_parse_members: fn(input: String) -> [shared4.MemberRef] shared4.PackageParseError! {
     value: input.trim()
     if value.starts_with("find(") {
-        inner: pkg_binder_trim_end_matches(pkg_trim_start_matches(value.copy(), "find("), ")")
-        return Ok([MemberRef]{MemberRef.Find(pkg_scalar(inner))})
+        inner: binder_tools.pkg_binder_trim_end_matches(shared4.pkg_trim_start_matches(value.copy(), "find("), ")")
+        return Ok([shared4.MemberRef]{shared4.MemberRef.Find(manifest_text.pkg_scalar(inner))})
     }
     if !value.starts_with("[") {
-        return Err(PackageParseError.InvalidValue{field: "members", value: value.copy()})
+        return Err(shared4.PackageParseError.InvalidValue{field: "members", value: value.copy()})
     }
-    ^members: [MemberRef]{}
-    loop path in pkg_parse_list(value.copy()) { members.push(MemberRef.Path(path)) }
+    ^members: [shared4.MemberRef]{}
+    loop path in shared4.pkg_parse_list(value.copy()) { members.push(shared4.MemberRef.Path(path)) }
     Ok(members)
 }
 
-pkg_output_field_allowed: fn(kind: OutputKind, field: String) -> Bool {
+pkg_output_field_allowed: fn(kind: items_mod.OutputKind, field: String) -> Bool {
     allowed: if kind == {
-        .Library -> [String]{"name", "modules", "entry", OUTPUT_FIELD_LOADABLE, OUTPUT_FIELD_NATIVE, OUTPUT_FIELD_BINDINGS}
+        .Library -> [String]{"name", "modules", "entry", syntax_registry.OUTPUT_FIELD_LOADABLE, syntax_registry.OUTPUT_FIELD_NATIVE, syntax_registry.OUTPUT_FIELD_BINDINGS}
         .Executable | .Service | .Check -> [String]{"name", "entry"}
         .Environment -> [String]{"name", "tools", "services", "secrets"}
         .Image -> [String]{"name", "from", "kind", "environment"}
@@ -560,23 +569,23 @@ PKG_SERVICE_FIELDS: [String]{"enable", "from", "ports", "ready", "run", "restart
 pkg_service_field_allowed: fn(field: String) -> Bool { PKG_SERVICE_FIELDS.contains(field) }
 
 // `settings: { tls: Bool = true }` — a name, a Tier-0 type, and a default.
-pkg_parse_settings: fn(value: String) -> [String:SettingDecl] PackageParseError! {
-    ^out: [String:SettingDecl]{}
-    loop entry in pkg_record_entries(value, "settings")! {
-        key: pkg_binder_trim_matches(entry.key, "\"")
-        parts: entry.value.split_once("=") ?? return Err(PackageParseError.InvalidValue{field: "settings.{key}", value: entry.value})
+pkg_parse_settings: fn(value: String) -> [String:shared4.SettingDecl] shared4.PackageParseError! {
+    ^out: [String:shared4.SettingDecl]{}
+    loop entry in manifest_text.pkg_record_entries(value, "settings")! {
+        key: binder_tools.pkg_binder_trim_matches(entry.key, "\"")
+        parts: entry.value.split_once("=") ?? return Err(shared4.PackageParseError.InvalidValue{field: "settings.{key}", value: entry.value.copy()})
         ty: parts.before.trim()
-        default: pkg_scalar(parts.after)
+        default: manifest_text.pkg_scalar(parts.after)
         if ty == "" {
-            return Err(PackageParseError.InvalidValue{field: "settings.{key}", value: ty})
+            return Err(shared4.PackageParseError.InvalidValue{field: "settings.{key}", value: ty})
         }
-        if !pkg_is_ascii_identifier(key) {
-            return Err(PackageParseError.InvalidValue{field: "settings.{key}", value: entry.value})
+        if !shared4.pkg_is_ascii_identifier(key) {
+            return Err(shared4.PackageParseError.InvalidValue{field: "settings.{key}", value: entry.value.copy()})
         }
         if out.has_key(key) {
-            return Err(PackageParseError.Composition("`settings.{key}` is declared more than once"))
+            return Err(shared4.PackageParseError.Composition("`settings.{key}` is declared more than once"))
         }
-        out[key] = SettingDecl{ty: ty, default: default}
+        out[key] = shared4.SettingDecl{ty: ty, default: default}
     }
     Ok(out)
 }
@@ -584,18 +593,18 @@ pkg_parse_settings: fn(value: String) -> [String:SettingDecl] PackageParseError!
 // `commands: { "fmt.check": true, "run.deny": ["Net"] }`: each key is a
 // quoted `<command>.<flag>` name, kept unquoted, and each value is kept as
 // written; the CLI reads and checks both against its flag registry.
-pkg_parse_command_settings: fn(value: String) -> [ManifestEntry] PackageParseError! {
-    ^out: [ManifestEntry]{}
-    loop entry in pkg_record_entries(value, "commands")! {
+pkg_parse_command_settings: fn(value: String) -> [shared4.ManifestEntry] shared4.PackageParseError! {
+    ^out: [shared4.ManifestEntry]{}
+    loop entry in manifest_text.pkg_record_entries(value, "commands")! {
         quoted: entry.key.len() >= 2 && entry.key.starts_with("\"") && entry.key.ends_with("\"")
         if !quoted {
-            return Err(PackageParseError.InvalidValue{field: "commands", value: entry.key})
+            return Err(shared4.PackageParseError.InvalidValue{field: "commands", value: entry.key.copy()})
         }
-        key: pkg_scalar(entry.key)
+        key: manifest_text.pkg_scalar(entry.key)
         if key == "" || entry.value == "" {
-            return Err(PackageParseError.InvalidValue{field: "commands.{key}", value: entry.value})
+            return Err(shared4.PackageParseError.InvalidValue{field: "commands.{key}", value: entry.value.copy()})
         }
-        out.push(ManifestEntry{key: key, value: entry.value.copy()})  // copy: the entry list is dropped here.
+        out.push(shared4.ManifestEntry{key: key, value: entry.value.copy()})  // copy: the entry list is dropped here.
     }
     Ok(out)
 }
@@ -604,22 +613,22 @@ pkg_parse_command_settings: fn(value: String) -> [ManifestEntry] PackageParseErr
 // device permission it asks for. Each key is a case of the Core
 // `app.Permission` enum, lowercased (pkg_purpose_key), named once, and each
 // value a non-empty quoted text, kept unquoted.
-pkg_parse_purposes: fn(value: String) -> [ManifestEntry] PackageParseError! {
-    ^out: [ManifestEntry]{}
-    loop entry in pkg_record_entries(value, "purposes")! {
+pkg_parse_purposes: fn(value: String) -> [shared4.ManifestEntry] shared4.PackageParseError! {
+    ^out: [shared4.ManifestEntry]{}
+    loop entry in manifest_text.pkg_record_entries(value, "purposes")! {
         key: entry.key.trim()
-        if !pkg_purpose_key(key) { return Err(PackageParseError.UnknownField("purposes.{key}")) }
-        written: pkg_binder_trim_end_matches(entry.value.trim(), ",").trim()
-        text: pkg_scalar(written)
+        if !pkg_purpose_key(key) { return Err(shared4.PackageParseError.UnknownField("purposes.{key}")) }
+        written: binder_tools.pkg_binder_trim_end_matches(entry.value.trim(), ",").trim()
+        text: manifest_text.pkg_scalar(written)
         if !written.starts_with("\"") || text.trim() == "" {
-            return Err(PackageParseError.InvalidValue{field: "purposes.{key}", value: entry.value})
+            return Err(shared4.PackageParseError.InvalidValue{field: "purposes.{key}", value: entry.value.copy()})
         }
         loop seen in out {
             if seen.key == key {
-                return Err(PackageParseError.Composition("`purposes.{key}` is declared more than once"))
+                return Err(shared4.PackageParseError.Composition("`purposes.{key}` is declared more than once"))
             }
         }
-        out.push(ManifestEntry{key: key, value: text})
+        out.push(shared4.ManifestEntry{key: key, value: text})
     }
     Ok(out)
 }
@@ -627,7 +636,7 @@ pkg_parse_purposes: fn(value: String) -> [ManifestEntry] PackageParseError! {
 // Whether `key` names a device permission: a case of the Core
 // `app.Permission` enum (CORE_ENUM_CASE_ROWS), lowercased.
 pkg_purpose_key: fn(key: String) -> Bool {
-    loop permission in core_enum_cases("Permission") ?? return false {
+    loop permission in core_modules.core_enum_cases("Permission") ?? return false {
         if permission.lower() == key { return true }
     }
     false
@@ -642,92 +651,92 @@ pkg_purpose_key: fn(key: String) -> Bool {
 // Temporary bootstrap compatibility: legacy lowest-first `layers: { ... }`
 // records (still carried by `Compiler/package.jet` for stage-1 bootstrap and
 // untouched member manifests) are accepted and reversed into top-first order.
-pkg_parse_layers: fn(value: String) -> [ModuleLayer] PackageParseError! {
+pkg_parse_layers: fn(value: String) -> [module_layers.ModuleLayer] shared4.PackageParseError! {
     trimmed: value.trim()
-    if pkg_strip_wrapped(trimmed.copy(), "[", "]") == .Val(inner) {
-        ^layers: [ModuleLayer]{}
+    if shared4.pkg_strip_wrapped(trimmed.copy(), "[", "]") == .Val(inner) {
+        ^layers: [module_layers.ModuleLayer]{}
         ^seen_layers: [String]{}
         ^listed: [String]{}
-        loop raw_entry in pkg_top_level_entries(inner) {
+        loop raw_entry in manifest_text.pkg_top_level_entries(inner) {
             entry: raw_entry.trim()
             if entry.copy() == "" { skip }
             ^layer_name: ""
             ^modules: [String]{}
-            if pkg_split_field(entry.copy()) == {
+            if manifest_text.pkg_split_field(entry.copy()) == {
                 .Val(field) -> {
-                    layer_name = pkg_unquote(field.key.trim())
-                    if layer_name == "" || !pkg_is_identifier(layer_name) {
-                        return Err(PackageParseError.InvalidValue{field: "layers", value: entry.copy()})
+                    layer_name = shared4.pkg_unquote(field.key.trim())
+                    if layer_name == "" || !manifest_text.pkg_is_identifier(layer_name) {
+                        return Err(shared4.PackageParseError.InvalidValue{field: "layers", value: entry.copy()})
                     }
-                    parsed: pkg_parse_string_list(field.value) ?? return Err(PackageParseError.InvalidValue{field: "layers.{layer_name}", value: field.value})
+                    parsed: shared4.pkg_parse_string_list(field.value) ?? return Err(shared4.PackageParseError.InvalidValue{field: "layers.{layer_name}", value: field.value.copy()})
                     if parsed.len() == 0 {
-                        return Err(PackageParseError.InvalidValue{field: "layers.{layer_name}", value: field.value})
+                        return Err(shared4.PackageParseError.InvalidValue{field: "layers.{layer_name}", value: field.value.copy()})
                     }
                     modules = parsed
                 }
                 .None -> {
-                    name: pkg_unquote(entry.copy())
-                    if name == "" || !pkg_is_identifier(name) {
-                        return Err(PackageParseError.InvalidValue{field: "layers", value: entry.copy()})
+                    name: shared4.pkg_unquote(entry.copy())
+                    if name == "" || !manifest_text.pkg_is_identifier(name) {
+                        return Err(shared4.PackageParseError.InvalidValue{field: "layers", value: entry.copy()})
                     }
                     layer_name = name
                     modules.push("{layer_name}")
                 }
             }
             if seen_layers.contains(layer_name) {
-                return Err(PackageParseError.Composition("layer `{layer_name}` is declared more than once"))
+                return Err(shared4.PackageParseError.Composition("layer `{layer_name}` is declared more than once"))
             }
             seen_layers.push("{layer_name}")
             loop module_name in modules {
                 if module_name == "" {
-                    return Err(PackageParseError.InvalidValue{field: "layers.{layer_name}", value: entry.copy()})
+                    return Err(shared4.PackageParseError.InvalidValue{field: "layers.{layer_name}", value: entry.copy()})
                 }
                 if listed.contains(module_name) {
-                    return Err(PackageParseError.Composition("module `{module_name}` is listed in more than one layer"))
+                    return Err(shared4.PackageParseError.Composition("module `{module_name}` is listed in more than one layer"))
                 }
                 listed.push("{module_name}")
             }
-            layers.push(ModuleLayer{name: layer_name, modules: modules})
+            layers.push(module_layers.ModuleLayer{name: layer_name, modules: modules})
         }
         return Ok(layers)
     }
     if trimmed.starts_with("{{") {
-        ^legacy: [ModuleLayer]{}
+        ^legacy: [module_layers.ModuleLayer]{}
         ^listed: [String]{}
-        loop entry in pkg_record_entries(trimmed.copy(), "layers")! {
-            modules: pkg_parse_string_list(entry.value) ?? return Err(PackageParseError.InvalidValue{field: "layers.{entry.key}", value: entry.value})
+        loop entry in manifest_text.pkg_record_entries(trimmed.copy(), "layers")! {
+            modules: shared4.pkg_parse_string_list(entry.value) ?? return Err(shared4.PackageParseError.InvalidValue{field: "layers.{entry.key}", value: entry.value.copy()})
             loop module_name in modules {
                 if module_name == "" {
-                    return Err(PackageParseError.InvalidValue{field: "layers.{entry.key}", value: entry.value})
+                    return Err(shared4.PackageParseError.InvalidValue{field: "layers.{entry.key}", value: entry.value.copy()})
                 }
                 if listed.contains(module_name) {
-                    return Err(PackageParseError.Composition("module `{module_name}` is listed in more than one layer"))
+                    return Err(shared4.PackageParseError.Composition("module `{module_name}` is listed in more than one layer"))
                 }
                 listed.push("{module_name}")
             }
-            legacy.push(ModuleLayer{name: "{entry.key}", modules: modules})
+            legacy.push(module_layers.ModuleLayer{name: "{entry.key}", modules: modules})
         }
-        ^layers: [ModuleLayer]{}
+        ^layers: [module_layers.ModuleLayer]{}
         loop {
             item: legacy.pop() ?? break
             layers.push(item)
         }
         return Ok(layers)
     }
-    Err(PackageParseError.MalformedField("layers: expected `[top, ..., bottom]`"))
+    Err(shared4.PackageParseError.MalformedField("layers: expected `[top, ..., bottom]`"))
 }
 
 // The user settings file (`settings.jet` in the user's Jet configuration
 // directory): data only, whose one field is `commands:`, read as
 // pkg_parse_command_settings reads it. A file without it holds no settings.
-pkg_parse_user_settings: fn(text: String) -> [ManifestEntry] PackageParseError! {
-    ^out: [ManifestEntry]{}
+pkg_parse_user_settings: fn(text: String) -> [shared4.ManifestEntry] shared4.PackageParseError! {
+    ^out: [shared4.ManifestEntry]{}
     ^seen: false
-    loop entry in pkg_top_level_entries(pkg_strip_comments(text)) {
-        found: pkg_split_field(entry) ?? return Err(PackageParseError.MalformedField(entry))
-        if found.key != "commands" { return Err(PackageParseError.UnknownField(found.key)) }
+    loop entry in manifest_text.pkg_top_level_entries(shared4.pkg_strip_comments(text)) {
+        found: manifest_text.pkg_split_field(entry) ?? return Err(shared4.PackageParseError.MalformedField(entry))
+        if found.key != "commands" { return Err(shared4.PackageParseError.UnknownField(found.key.copy())) }
         if seen {
-            return Err(PackageParseError.Composition("`commands` is declared more than once"))
+            return Err(shared4.PackageParseError.Composition("`commands` is declared more than once"))
         }
         seen = true
         out = pkg_parse_command_settings(found.value)!
@@ -738,14 +747,14 @@ pkg_parse_user_settings: fn(text: String) -> [ManifestEntry] PackageParseError! 
 // The `commands:` block of a `package.jet` text alone, the rest of the
 // manifest unread, so a command's remembered flags apply (or are refused)
 // whatever else the manifest holds; none when it has no such block.
-pkg_package_command_settings: fn(text: String) -> [ManifestEntry] PackageParseError! {
-    ^out: [ManifestEntry]{}
+pkg_package_command_settings: fn(text: String) -> [shared4.ManifestEntry] shared4.PackageParseError! {
+    ^out: [shared4.ManifestEntry]{}
     ^seen: false
-    loop entry in pkg_top_level_entries(pkg_strip_comments(text)) {
-        found: pkg_split_field(entry) ?? skip
+    loop entry in manifest_text.pkg_top_level_entries(shared4.pkg_strip_comments(text)) {
+        found: manifest_text.pkg_split_field(entry) ?? skip
         if found.key != "commands" { skip }
         if seen {
-            return Err(PackageParseError.Composition("`commands` is declared more than once"))
+            return Err(shared4.PackageParseError.Composition("`commands` is declared more than once"))
         }
         seen = true
         out = pkg_parse_command_settings(found.value)!
@@ -753,14 +762,14 @@ pkg_package_command_settings: fn(text: String) -> [ManifestEntry] PackageParseEr
     Ok(out)
 }
 
-pkg_parse_string_map: fn(field: String, value: String) -> [String:String] PackageParseError! {
+pkg_parse_string_map: fn(field: String, value: String) -> [String:String] shared4.PackageParseError! {
     ^map: [String:String]{}
-    loop entry in pkg_record_entries(value, field)! {
-        key: pkg_binder_trim_matches(entry.key, "\"")
-        text: pkg_scalar(entry.value)
+    loop entry in manifest_text.pkg_record_entries(value, field)! {
+        key: binder_tools.pkg_binder_trim_matches(entry.key, "\"")
+        text: manifest_text.pkg_scalar(entry.value)
         if map.get(key) == .Val(existing) {
             if existing != text {
-                return Err(PackageParseError.Composition("`{field}.{key}` is declared with conflicting values"))
+                return Err(shared4.PackageParseError.Composition("`{field}.{key}` is declared with conflicting values"))
             }
         }
         map[key] = text
@@ -770,26 +779,28 @@ pkg_parse_string_map: fn(field: String, value: String) -> [String:String] Packag
 
 // The file form `name: Config{ ... }` (also an inline Config in
 // `package.jet`): its declared name and record body.
-pkg_config_wrapper: fn(text: String) -> ManifestEntry? PackageParseError! {
-    split: pkg_split_package_binding(text) ?? return Ok(None)
+pkg_config_wrapper: fn(text: String) -> shared4.ManifestEntry? shared4.PackageParseError! {
+    split: manifest_text.pkg_split_package_binding(text) ?? return Ok(None)
     ^value: split.right.trim()
     if !value.starts_with("Config") { return Ok(None) }
     name: split.left.trim()
-    if name == "" { return Err(PackageParseError.MalformedField(text.trim())) }
+    if name == "" { return Err(shared4.PackageParseError.MalformedField(text.trim())) }
     value = value.removeprefix("Config").trim_start()
-    if !value.starts_with("{{") { return Err(PackageParseError.MissingRecord("Config")) }
-    Ok(Val(ManifestEntry{key: name, value: pkg_record_body(value, "Config")!}))
+    if !value.starts_with("{{") { return Err(shared4.PackageParseError.MissingRecord("Config")) }
+    Ok(Val(shared4.ManifestEntry{key: name, value: shared4.pkg_record_body(value, "Config")!}))
 }
 
 // Whether a top-level manifest entry is the package's build function,
 // `build: fn(…)`.
 pkg_is_build_entry_decl: fn(entry: String) -> Bool {
     rest: entry.trim_start()
-    if !rest.starts_with(BUILD_ENTRY_FN) { return false }
-    after: rest.removeprefix(BUILD_ENTRY_FN).trim_start()
+    if !rest.starts_with(syntax.BUILD_ENTRY_FN) { return false }
+    after: rest.removeprefix(syntax.BUILD_ENTRY_FN).trim_start()
     if !after.starts_with(":") || after.starts_with("::") { return false }
     value: after.removeprefix(":").trim_start()
     if !value.starts_with("fn") { return false }
-    first: pkg_bytes_code(value.removeprefix("fn").bytes(), 0)
-    !(pkg_bytes_is_word(first) || first >= 128)
+    first: byte_text.pkg_bytes_code(value.removeprefix("fn").bytes(), 0)
+    !(byte_text.pkg_bytes_is_word(first) || first >= 128)
 }
+
+shared4: module {}

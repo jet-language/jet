@@ -2,55 +2,78 @@
 // project transactions.
 use {
     textparse: core.text.parse
-    jet_canvas.[
-        NodeQueryRef,
-        Projection,
-        QUERY_SCHEMA_VERSION,
-        is_space_byte,
-        json_bool,
-        json_str,
-        line_start,
-        read_source_without_symlinks,
-        source_revision,
-        span_json,
-    ]
-    jet_foundation.[
-        Diagnostic,
-        Span,
-        TextEdit,
-        diagnostic_is_warning,
-        diagnostic_render_all,
-        diagnostic_source_column,
-        diagnostic_source_line,
-        diagnostic_source_position,
-        diagnostic_source_texts,
-        foundation_byte_text,
-        sha256_hex,
-    ]
-    jet_lsp.[LSPChecker]
-    jet_semindex.[SemIndex]
+    response_files: core.files
+    graph_projection: jet_canvas.graph_projection
+    foundation: jet_foundation.common
+    check: jet_lsp.check
+    formatter: jet_parser.formatter
+    declared: jet_semindex.declared
 }
+use {
+    canvas: jet_canvas.shared
+    graph_helpers: jet_canvas.graph_helpers
+    render: jet_foundation.render
+    sha256: jet_foundation.sha256
+    source_model: jet_canvas.source_model
+    types: jet_semindex.types
+}
+
+contains_ci: fn(text: String, needle: String) -> Bool {
+    text.to_ascii_lower().contains(needle.to_ascii_lower())
+}
+
+line_number_for: fn(src: String, offset: Int) -> Int {
+    bytes: src.bytes()
+    limit: if offset < bytes.len() { offset } else { bytes.len() }
+    ^count: 1
+    loop i in 0..<limit {
+        if bytes[i] == 10 { count += 1 }
+    }
+    count
+}
+
+source_line_for: fn(src: String, offset: Int) -> String {
+    start: canvas.line_start(src, offset)
+    bytes: src.bytes()
+    ^end: if offset < bytes.len() { offset } else { bytes.len() }
+    loop end < bytes.len() && bytes[end] != (U8{10}) { end += 1 }
+    foundation.byte_text(bytes, start, end).trim()
+}
+
+edit_error_with_diagnostics: fn(kind: String, message: String, path: String, src: String, diags: [foundation.Diagnostic]) -> String {
+    "{{\"protocol\":\"jet.canvas.edit\",\"schema_version\":{shared4.EDIT_SCHEMA_VERSION},\"ok\":false,\"kind\":{canvas.str(kind)},\"message\":{canvas.str(message)},\"revision\":{canvas.str(source_model.source_revision(src))},\"diagnostic_revision\":{canvas.str(source_model.source_revision(src))},\"diagnostics\":[{shared4.diagnostics_json(path, src, diags)}]}}"
+}
+
+query_error_with_diagnostics: fn(kind: String, message: String, path: String, src: String, diags: [foundation.Diagnostic]) -> String {
+    "{{\"protocol\":\"jet.canvas.query\",\"schema_version\":{graph_helpers.QUERY_SCHEMA_VERSION},\"ok\":false,\"kind\":{canvas.str(kind)},\"message\":{canvas.str(message)},\"revision\":{canvas.str(source_model.source_revision(src))},\"diagnostic_revision\":{canvas.str(source_model.source_revision(src))},\"diagnostics\":[{shared4.diagnostics_json(path, src, diags)}]}}"
+}
+
+shared4: module {
+ACTION_SCHEMA_VERSION: 1
 
 // A projection and the semantic index of one file, opened together, with the
-// entry module's callable exports and game calls the action catalog reads.
+// entry module's callable exports and game calls the action catalog reads,
+// and the declarations of the Core modules the file imports, read from the
+// Core sources its check loaded (`LSPChecked.declared`).
 QueryContext: struct {
-    projection: Projection,
-    index: SemIndex,
+    projection: graph_projection.Projection,
+    index: types.SemIndex,
     callable_exports: [CanvasCallableExport],
     game_facts: [CanvasGameFact],
+    core_declared: [declared.SemDeclared]{[declared.SemDeclared]{}},
 }
 
-graph_id_name_span: fn(graph_id: String) -> Span? {
+graph_id_name_span: fn(graph_id: String) -> foundation.Span? {
     range: graph_id.cut_last("@") ?? return None
     parts: range.after.split_once("-") ?? return None
     start: parts.before.to_int() !! return None
     end: parts.after.to_int() !! return None
-    Val(Span{start: start, end: end})
+    Val(foundation.Span{start: start, end: end})
 }
 
 // Source offsets are Span bytes, so these helpers scan and cut bytes.
-function_signature_span: fn(src: String, name_span: Span) -> Span Err! {
-    start: line_start(src, name_span.start)
+function_signature_span: fn(src: String, name_span: foundation.Span) -> foundation.Span Err! {
+    start: canvas.line_start(src, name_span.start)
     bytes: src.bytes()
     ^brace: if name_span.end < bytes.len() { name_span.end } else { bytes.len() }
     loop brace < bytes.len() && bytes[brace] != (U8{123}) { brace += 1 }
@@ -58,63 +81,63 @@ function_signature_span: fn(src: String, name_span: Span) -> Span Err! {
         return Err(edit_error("not_found", "Canvas function signature no longer has a body"))
     }
     ^end: brace
-    loop end > start && is_space_byte(Int{bytes[end - 1]}) { end -= 1 }
-    Ok(Span{start: start, end: end})
+    loop end > start && canvas.is_space_byte(Int{bytes[end - 1]}) { end -= 1 }
+    Ok(foundation.Span{start: start, end: end})
 }
 
 indentation_at: fn(src: String, offset: Int) -> String {
-    start: line_start(src, offset)
+    start: canvas.line_start(src, offset)
     bytes: src.bytes()
     limit: if offset < bytes.len() { offset } else { bytes.len() }
     ^end: start
     loop end < limit && (bytes[end] == 32 || bytes[end] == 9) { end += 1 }
-    foundation_byte_text(bytes, start, end)
+    foundation.byte_text(bytes, start, end)
 }
 
-edit: fn(span: Span, text: String) -> TextEdit { TextEdit{span: span, new_text: text.copy()} }
+edit: fn(span: foundation.Span, text: String) -> foundation.TextEdit { foundation.TextEdit{span: span, new_text: text.copy()} }
 
-spans_overlap: fn(a: Span, b: Span) -> Bool { a.start <= b.end && b.start <= a.end }
+spans_overlap: fn(a: foundation.Span, b: foundation.Span) -> Bool { a.start <= b.end && b.start <= a.end }
 
-text_matches: fn(src: String, needle: String) -> [Span] {
-    ^out: [Span]{}
+text_matches: fn(src: String, needle: String) -> [foundation.Span] {
+    ^out: [foundation.Span]{}
     if needle.is_empty() { return out }
     hay: src.to_ascii_lower()
     lower_needle: needle.to_ascii_lower()
     hay_bytes: hay.bytes()
     ^offset: 0
     loop offset <= hay_bytes.len() {
-        pos: textparse.find(foundation_byte_text(hay_bytes, offset, hay_bytes.len()), lower_needle) ?? break
+        pos: textparse.find(foundation.byte_text(hay_bytes, offset, hay_bytes.len()), lower_needle) ?? break
         start: offset + pos
         end: start + lower_needle.count_bytes()
-        out.push(Span{start: start, end: end})
+        out.push(foundation.Span{start: start, end: end})
         offset = end
     }
     out
 }
 
 edit_ok: fn(changed: Bool, path: String) -[FS]> String {
-    src: read_source_without_symlinks(path) !! ""
+    src: source_model.read_source_without_symlinks(path) !! ""
     edit_ok_source(changed, src)
 }
 
 edit_ok_source: fn(changed: Bool, src: String) -> String {
-    "{{\"protocol\":\"jet.canvas.edit\",\"schema_version\":{EDIT_SCHEMA_VERSION},\"changed\":{json_bool(changed)},\"revision\":{json_str(source_revision(src))},\"source_text\":{json_str(src)}}}"
+    "{{\"protocol\":\"jet.canvas.edit\",\"schema_version\":{EDIT_SCHEMA_VERSION},\"changed\":{canvas.json_bool(changed)},\"revision\":{canvas.str(source_model.source_revision(src))},\"source_text\":{canvas.str(src)}}}"
 }
 
-preview_ok: fn(before: String, after: String) -> String {
-    "{{\"protocol\":\"jet.canvas.preview\",\"schema_version\":{EDIT_SCHEMA_VERSION},\"changed\":{json_bool(before != after)},\"diff\":{json_str(simple_diff(before, after))},\"after_revision\":{json_str(source_revision(after))}}}"
+preview_ok: fn(path: String, before: String, after: String) -> String {
+    "{{\"protocol\":\"jet.canvas.preview\",\"schema_version\":{EDIT_SCHEMA_VERSION},\"changed\":{canvas.json_bool(before != after)},\"diff\":{canvas.str(formatter.jet_format_unified_diff(response_files.basename(path), before, after))},\"after_revision\":{canvas.str(source_model.source_revision(after))}}}"
 }
 
 canvas_action_preview_ok: fn(path: String, before: String, after: String, action_id: String, callee: String) -[Env, FS]> String {
     authority: canvas_authority_context(path)
-    "{{\"protocol\":\"jet.canvas.action\",\"schema_version\":{ACTION_SCHEMA_VERSION},\"ok\":true,\"changed\":{json_bool(before != after)},\"action_id\":{json_str(action_id)},\"callee\":{json_str(callee)},\"engine\":\"checked+jit\",\"execution\":\"preview\",\"writes\":\"source_transaction_only\",\"authority\":[{json_str(authority.grant)}],\"audit\":{{\"package_id\":{json_str(authority.package_id)},\"version\":{json_str(authority.version)},\"hash\":{json_str(source_revision(after))},\"touched_files\":[{json_str(authority.touched_file)}],\"diagnostics\":[]}},\"diff\":{json_str(simple_diff(before, after))},\"after_revision\":{json_str(source_revision(after))}}}"
+    "{{\"protocol\":\"jet.canvas.action\",\"schema_version\":{ACTION_SCHEMA_VERSION},\"ok\":true,\"changed\":{canvas.json_bool(before != after)},\"action_id\":{canvas.str(action_id)},\"callee\":{canvas.str(callee)},\"engine\":\"checked+jit\",\"execution\":\"preview\",\"writes\":\"source_transaction_only\",\"authority\":[{canvas.str(authority.grant)}],\"audit\":{{\"package_id\":{canvas.str(authority.package_id)},\"version\":{canvas.str(authority.version)},\"hash\":{canvas.str(source_model.source_revision(after))},\"touched_files\":[{canvas.str(authority.touched_file)}],\"diagnostics\":[]}},\"diff\":{canvas.str(formatter.jet_format_unified_diff(authority.touched_file, before, after))},\"after_revision\":{canvas.str(source_model.source_revision(after))}}}"
 }
 
 query_ok: fn(op: String, src: String, results_json: String, extra_fields: String) -> String {
-    "{{\"protocol\":\"jet.canvas.query\",\"schema_version\":{QUERY_SCHEMA_VERSION},\"ok\":true,\"op\":{json_str(op)},\"revision\":{json_str(source_revision(src))},\"results\":{results_json},{extra_fields} }}"
+    "{{\"protocol\":\"jet.canvas.query\",\"schema_version\":{graph_helpers.QUERY_SCHEMA_VERSION},\"ok\":true,\"op\":{canvas.str(op)},\"revision\":{canvas.str(source_model.source_revision(src))},\"results\":{results_json},{extra_fields} }}"
 }
 
-query_result_json: fn(kind: String, title: String, symbol: String, module_path: String, span: Span, node: NodeQueryRef?, src: String) -> String {
+query_result_json: fn(kind: String, title: String, symbol: String, module_path: String, span: foundation.Span, node: graph_projection.NodeQueryRef?, src: String) -> String {
     ^graph_id: ""
     ^node_id: ""
     ^node_kind: ""
@@ -123,15 +146,15 @@ query_result_json: fn(kind: String, title: String, symbol: String, module_path: 
         node_id = found.node_id.copy()
         node_kind = found.kind.copy()
     }
-    "{{\"kind\":{json_str(kind)},\"title\":{json_str(title)},\"symbol\":{json_str(symbol)},\"module_path\":{json_str(module_path)},\"graph_id\":{json_str(graph_id)},\"node_id\":{json_str(node_id)},\"node_kind\":{json_str(node_kind)},\"source_span\":{span_json(span)},\"line\":{line_number_for(src, span.start)},\"excerpt\":{json_str(source_line_for(src, span.start))}}}"
+    "{{\"kind\":{canvas.str(kind)},\"title\":{canvas.str(title)},\"symbol\":{canvas.str(symbol)},\"module_path\":{canvas.str(module_path)},\"graph_id\":{canvas.str(graph_id)},\"node_id\":{canvas.str(node_id)},\"node_kind\":{canvas.str(node_kind)},\"source_span\":{canvas.span_json(span)},\"line\":{line_number_for(src, span.start)},\"excerpt\":{canvas.str(source_line_for(src, span.start))}}}"
 }
 
-open_query_context: fn(checker: LSPChecker, path: String, src: String) -> QueryContext Err! {
+open_query_context: fn(checker: check.Checker, path: String, src: String) -> QueryContext Err! {
     project_file_context(checker, path, None) !! return Err(query_diagnostics_error(path, src, err.diagnostics))
 }
 
-node_for_span: fn(projection: Projection, span: Span) -> NodeQueryRef? {
-    ^best: NodeQueryRef?{None}
+node_for_span: fn(projection: graph_projection.Projection, span: foundation.Span) -> graph_projection.NodeQueryRef? {
+    ^best: graph_projection.NodeQueryRef?{None}
     ^best_width: 0
     loop node in projection.node_refs {
         if !spans_overlap(node.span, span) { skip }
@@ -144,8 +167,8 @@ node_for_span: fn(projection: Projection, span: Span) -> NodeQueryRef? {
     best
 }
 
-nearest_node: fn(projection: Projection, offset: Int) -> NodeQueryRef? {
-    ^best: NodeQueryRef?{None}
+nearest_node: fn(projection: graph_projection.Projection, offset: Int) -> graph_projection.NodeQueryRef? {
+    ^best: graph_projection.NodeQueryRef?{None}
     ^best_distance: 0
     loop node in projection.node_refs {
         distance: if {
@@ -161,10 +184,6 @@ nearest_node: fn(projection: Projection, offset: Int) -> NodeQueryRef? {
     best
 }
 
-contains_ci: fn(text: String, needle: String) -> Bool {
-    text.to_ascii_lower().contains(needle.to_ascii_lower())
-}
-
 // Keeps the first of each equal result, in order.
 dedupe_results: fn(results: ^[String]) {
     ^index: 0
@@ -177,106 +196,64 @@ dedupe_results: fn(results: ^[String]) {
     }
 }
 
-line_number_for: fn(src: String, offset: Int) -> Int {
-    bytes: src.bytes()
-    limit: if offset < bytes.len() { offset } else { bytes.len() }
-    ^count: 1
-    loop i in 0..<limit {
-        if bytes[i] == 10 { count += 1 }
-    }
-    count
-}
-
-source_line_for: fn(src: String, offset: Int) -> String {
-    start: line_start(src, offset)
-    bytes: src.bytes()
-    ^end: if offset < bytes.len() { offset } else { bytes.len() }
-    loop end < bytes.len() && bytes[end] != (U8{10}) { end += 1 }
-    foundation_byte_text(bytes, start, end).trim()
-}
-
-simple_diff: fn(before: String, after: String) -> String {
-    before_lines: before.lines()
-    after_lines: after.lines()
-    ^before_set: [String:Bool]{}
-    ^after_set: [String:Bool]{}
-    loop line in before_lines { before_set[line] = true }
-    loop line in after_lines { after_set[line] = true }
-    ^out: "--- before\n+++ after\n"
-    loop line in before_lines {
-        if !after_set.has_key(line) { out = "{out}-{line}\n" }
-    }
-    loop line in after_lines {
-        if !before_set.has_key(line) { out = "{out}+{line}\n" }
-    }
-    out
-}
-
 edit_error: fn(kind: String, message: String) -> String {
-    "{{\"protocol\":\"jet.canvas.edit\",\"schema_version\":{EDIT_SCHEMA_VERSION},\"ok\":false,\"kind\":{json_str(kind)},\"message\":{json_str(message)}}}"
+    "{{\"protocol\":\"jet.canvas.edit\",\"schema_version\":{EDIT_SCHEMA_VERSION},\"ok\":false,\"kind\":{canvas.str(kind)},\"message\":{canvas.str(message)}}}"
 }
 
 edit_conflict: fn(message: String, current_revision: String) -> String {
-    "{{\"protocol\":\"jet.canvas.edit\",\"schema_version\":{EDIT_SCHEMA_VERSION},\"ok\":false,\"kind\":\"conflict\",\"message\":{json_str(message)},\"current_revision\":{json_str(current_revision)}}}"
-}
-
-edit_error_with_diagnostics: fn(kind: String, message: String, path: String, src: String, diags: [Diagnostic]) -> String {
-    "{{\"protocol\":\"jet.canvas.edit\",\"schema_version\":{EDIT_SCHEMA_VERSION},\"ok\":false,\"kind\":{json_str(kind)},\"message\":{json_str(message)},\"revision\":{json_str(source_revision(src))},\"diagnostic_revision\":{json_str(source_revision(src))},\"diagnostics\":[{diagnostics_json(path, src, diags)}]}}"
-}
-
-query_error_with_diagnostics: fn(kind: String, message: String, path: String, src: String, diags: [Diagnostic]) -> String {
-    "{{\"protocol\":\"jet.canvas.query\",\"schema_version\":{QUERY_SCHEMA_VERSION},\"ok\":false,\"kind\":{json_str(kind)},\"message\":{json_str(message)},\"revision\":{json_str(source_revision(src))},\"diagnostic_revision\":{json_str(source_revision(src))},\"diagnostics\":[{diagnostics_json(path, src, diags)}]}}"
+    "{{\"protocol\":\"jet.canvas.edit\",\"schema_version\":{EDIT_SCHEMA_VERSION},\"ok\":false,\"kind\":\"conflict\",\"message\":{canvas.str(message)},\"current_revision\":{canvas.str(current_revision)}}}"
 }
 
 project_edit_ok_with_audit: fn(op: String, preview: Bool, changed: Bool, before_revision: String, after_revision: String, touched_files: String, diff: String, audit: String) -> String {
     game_audit: if audit.is_empty() { "" } else { ",\"game_selection\":{audit}" }
     writes: if preview { "\"preview_only\"" } else { "\"source_transaction\"" }
-    "{{\"protocol\":\"jet.canvas.project.edit\",\"schema_version\":{PROJECT_SCHEMA_VERSION},\"ok\":true,\"op\":{json_str(op)},\"preview\":{json_bool(preview)},\"changed\":{json_bool(changed)},\"project_revision\":{json_str(before_revision)},\"after_project_revision\":{json_str(after_revision)},\"writes\":{writes},\"authority\":[\"canvas.source_edit:project\"],\"audit\":{{\"touched_files\":[{touched_files}],\"diagnostics\":[]{game_audit}}},\"diff\":{json_str(diff)}}}"
+    "{{\"protocol\":\"jet.canvas.project.edit\",\"schema_version\":{PROJECT_SCHEMA_VERSION},\"ok\":true,\"op\":{canvas.str(op)},\"preview\":{canvas.json_bool(preview)},\"changed\":{canvas.json_bool(changed)},\"project_revision\":{canvas.str(before_revision)},\"after_project_revision\":{canvas.str(after_revision)},\"writes\":{writes},\"authority\":[\"canvas.source_edit:project\"],\"audit\":{{\"touched_files\":[{touched_files}],\"diagnostics\":[]{game_audit}}},\"diff\":{canvas.str(diff)}}}"
 }
 
 project_edit_error: fn(kind: String, message: String) -> String {
-    "{{\"protocol\":\"jet.canvas.project.edit\",\"schema_version\":{PROJECT_SCHEMA_VERSION},\"ok\":false,\"kind\":{json_str(kind)},\"message\":{json_str(message)}}}"
+    "{{\"protocol\":\"jet.canvas.project.edit\",\"schema_version\":{PROJECT_SCHEMA_VERSION},\"ok\":false,\"kind\":{canvas.str(kind)},\"message\":{canvas.str(message)}}}"
 }
 
 project_edit_conflict: fn(message: String, current_revision: String) -> String {
-    "{{\"protocol\":\"jet.canvas.project.edit\",\"schema_version\":{PROJECT_SCHEMA_VERSION},\"ok\":false,\"kind\":\"conflict\",\"message\":{json_str(message)},\"current_revision\":{json_str(current_revision)}}}"
+    "{{\"protocol\":\"jet.canvas.project.edit\",\"schema_version\":{PROJECT_SCHEMA_VERSION},\"ok\":false,\"kind\":\"conflict\",\"message\":{canvas.str(message)},\"current_revision\":{canvas.str(current_revision)}}}"
 }
 
-diagnostics_error: fn(path: String, src: String, diags: [Diagnostic]) -> String {
-    edit_error_with_diagnostics("diagnostic", diagnostic_render_all(path, src, diags, false), path, src, diags)
+diagnostics_error: fn(path: String, src: String, diags: [foundation.Diagnostic]) -> String {
+    edit_error_with_diagnostics("diagnostic", render.diagnostic_render_all(path, src, diags, false), path, src, diags)
 }
 
-query_diagnostics_error: fn(path: String, src: String, diags: [Diagnostic]) -> String {
-    query_error_with_diagnostics("diagnostic", diagnostic_render_all(path, src, diags, false), path, src, diags)
+query_diagnostics_error: fn(path: String, src: String, diags: [foundation.Diagnostic]) -> String {
+    query_error_with_diagnostics("diagnostic", render.diagnostic_render_all(path, src, diags, false), path, src, diags)
 }
 
 // One report object per diagnostic: what Canvas shows beside a refused edit.
-diagnostics_json: fn(path: String, src: String, diags: [Diagnostic]) -> String {
-    ^sources: diagnostic_source_texts()
+diagnostics_json: fn(path: String, src: String, diags: [foundation.Diagnostic]) -> String {
+    ^sources: render.diagnostic_source_texts()
     ^fallback_digest: ""
     reports: [loop diagnostic in diags {
-        severity: if diagnostic_is_warning(diagnostic) { "warning" } else { "error" }
+        severity: if foundation.diagnostic_is_warning(diagnostic) { "warning" } else { "error" }
         ^file_path: path
         origin_digest_json: if diagnostic.origin == {
             .Val(origin) -> {
                 if origin.path != "" { file_path = origin.path.copy() }
-                json_str(origin.revision)
+                canvas.str(origin.revision)
             }
             .None -> {
-                if fallback_digest == "" { fallback_digest = sha256_hex(src) }
-                json_str(fallback_digest)
+                if fallback_digest == "" { fallback_digest = sha256.hex2(src) }
+                canvas.str(fallback_digest)
             }
         }
-        origin_path_json: if file_path != "" { json_str(file_path) } else { "null" }
+        origin_path_json: if file_path != "" { canvas.str(file_path) } else { "null" }
         origin_json: "\"origin\":{{\"path\":{origin_path_json},\"source_digest\":{origin_digest_json}}}"
         position: if {
             diagnostic.span == .Val(span) -> {
-                at: diagnostic_source_position(^sources, diagnostic.origin, src)
-                "\"line\":{diagnostic_source_line(sources.texts[at], span.start)},\"col\":{diagnostic_source_column(sources.texts[at], span.start)},\"span\":{{\"start\":{span.start},\"end\":{span.end}}}"
+                at: render.diagnostic_source_position(^sources, diagnostic.origin, src)
+                "\"line\":{render.diagnostic_source_line(sources.texts[at], span.start)},\"col\":{render.diagnostic_source_column(sources.texts[at], span.start)},\"span\":{{\"start\":{span.start},\"end\":{span.end}}}"
             }
             else -> { "\"line\":null,\"col\":null,\"span\":null" }
         }
-        "{{\"severity\":{json_str(severity)},\"code\":{json_str(diagnostic.code)},\"what\":{json_str(diagnostic.what)},\"why\":{json_str(diagnostic.why)},\"fix\":{json_str(diagnostic.fix)},\"file\":{json_str(file_path)},{origin_json},{position}}}"
+        "{{\"severity\":{canvas.str(severity)},\"code\":{canvas.str(diagnostic.code)},\"what\":{canvas.str(diagnostic.what)},\"why\":{canvas.str(diagnostic.why)},\"fix\":{canvas.str(diagnostic.fix)},\"file\":{canvas.str(file_path)},{origin_json},{position}}}"
     }]
     reports.join(",")
+}
 }

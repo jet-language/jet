@@ -6,7 +6,11 @@
 // framing, deadline, handle, cancellation, and child-reaping machinery.
 use {
     files: core.files
-    jetpack_foundation.[PERL_MODULE_ROOT, PHP_MODULE_ROOT, PWSH_MODULE_ROOT, RUBY_MODULE_ROOT, R_MODULE_ROOT]
+}
+use {
+    binder_descriptor
+    binder_render
+    binder_tools
 }
 
 // The C supervisor. Holes: `abi`, the c-escaped `executable`, `worker`,
@@ -52,23 +56,19 @@ void @@abi@@_cancel(int64_t h){failed=0;int idx,input,output;pid_t pid;if(!snaps
 void @@abi@@_close(int64_t h){failed=0;int idx,input,output;pid_t pid;if(!snapshot(h,&idx,&pid,&input,&output)){failed=1;return;}pthread_mutex_lock(&slots[idx].io);if(snapshot(h,&idx,&pid,&input,&output)){unsigned char frame[21]={17,0,0,0,'{','\"','o','p','\"',':','\"','s','h','u','t','d','o','w','n','\"','}'};int64_t end=now_ms()+250;write_all(input,frame,sizeof(frame),end);reap(pid);clear_pid(pid);}pthread_mutex_unlock(&slots[idx].io);}
 @@wrappers@@` }
 
-// The persistent-worker supervisor without a scratch directory.
-pkg_worker_render_supervisor_c: fn(abi: String, executable: String, worker: String, script: String, wrappers: String, exec_args: String) -> String {
-    pkg_worker_render_supervisor_c_with_temp(abi, executable, worker, script, wrappers, exec_args, None)
-}
-
-// Variant for workers needing a private scratch directory. The supervisor
-// creates it after fork, exports it as `JET_BIND_TEMP`, and removes its one
-// declared artifact on every reap path, including timeout and cancellation.
-pkg_worker_render_supervisor_c_with_temp: fn(abi: String, executable: String, worker: String, script: String, wrappers: String, exec_args: String, temp_prefix: String?) -> String {
-    pkg_binder_fill_template(
+// The persistent-worker supervisor. A worker given a `temp_prefix` gets a
+// private scratch directory: the supervisor creates it after fork, exports it
+// as `JET_BIND_TEMP`, and removes its one declared artifact on every reap
+// path, including timeout and cancellation.
+pkg_worker_render_supervisor_c: fn(abi: String, executable: String, worker: String, script: String, wrappers: String, exec_args: String, *, temp_prefix: String?{None}) -> String {
+    binder_render.pkg_binder_fill_template(
         PKG_WORKER_SUPERVISOR_C,
         [String:String]{
             "abi": abi,
-            "executable": pkg_binder_c_escape(executable),
-            "worker": pkg_binder_c_escape(worker),
-            "script": pkg_binder_c_escape(script),
-            "temp_prefix": pkg_binder_c_escape(temp_prefix ?? ""),
+            "executable": binder_render.pkg_binder_c_escape(executable),
+            "worker": binder_render.pkg_binder_c_escape(worker),
+            "script": binder_render.pkg_binder_c_escape(script),
+            "temp_prefix": binder_render.pkg_binder_c_escape(temp_prefix ?? ""),
             "exec_args": exec_args,
             "wrappers": wrappers,
         },
@@ -87,7 +87,7 @@ pkg_worker_invoke_wrapper: fn(abi: String, suffix: String, call: String, command
 
 // The language's name in a worker diagnostic.
 pkg_worker_label: fn(root: String) -> String {
-    if root == PHP_MODULE_ROOT { "PHP" } else { pkg_foreign_language_name(root) }
+    if root == "php" { "PHP" } else { binder_descriptor.pkg_foreign_language_name(root) }
 }
 
 // The `ToolFailed` verb phrase: "`perl` rejected the Perl binding input".
@@ -97,70 +97,70 @@ pkg_worker_action: fn(root: String) -> String {
 
 // Why a failed tool run failed, from the captured streams. `stderr_only`
 // is the capture form that never falls back to stdout.
-pkg_worker_launder: fn(root: String, output: BinderToolOutput, stderr_only: Bool) -> String {
+pkg_worker_launder: fn(root: String, output: binder_tools.BinderToolOutput, stderr_only: Bool) -> String {
     detail: if stderr_only || output.stderr.len() > 0 { output.stderr.copy() } else { output.stdout.copy() }
     text: String.from_bytes_lossy(detail)
-    if root == PWSH_MODULE_ROOT {
+    if root == "pwsh" {
         if text.contains("ParserError") { return "the script has a PowerShell parse error" }
-        return pkg_binder_launder_first_line(detail)
+        return binder_tools.pkg_binder_launder_first_line(detail)
     }
-    if root == PERL_MODULE_ROOT || root == RUBY_MODULE_ROOT {
+    if root == "perl" || root == "ruby" {
         if text.contains("syntax error") || text.contains("compilation aborted") {
             return "the script has a {pkg_worker_label(root)} parse error"
         }
         return "the {pkg_worker_label(root)} compiler rejected the script"
     }
-    if root == R_MODULE_ROOT { return "the R parser returned a failure status" }
-    if root == PHP_MODULE_ROOT { return BINDER_TOOL_FAILURE_DETAIL }
-    pkg_binder_launder_first_line(detail)
+    if root == "r" { return "the R parser returned a failure status" }
+    if root == "php" { return binder_tools.BINDER_TOOL_FAILURE_DETAIL }
+    binder_tools.pkg_binder_launder_first_line(detail)
 }
 
 // Persistent bindings need the POSIX supervisor above.
-pkg_worker_require_supported_host: fn(root: String, unix: Bool) ForeignBindError! {
+pkg_worker_require_supported_host: fn(root: String, unix: Bool) binder_tools.ForeignBindError! {
     if unix {
         return
     }
-    return Err(ForeignBindError.Source("persistent {pkg_worker_label(root)} bindings require a POSIX host process supervisor"))
+    return Err(binder_tools.ForeignBindError.Source("persistent {pkg_worker_label(root)} bindings require a POSIX host process supervisor"))
 }
 
 // Run one tool for a worker binder and return its stdout; a failing status is
 // `ToolFailed` with the language's laundered detail.
-pkg_worker_run_tool: fn(argv: [String], tool: String, root: String, stderr_only: Bool) -[Exec, Time.Wait]> [U8] ForeignBindError! {
-    output: pkg_binder_capture(argv, None, tool, pkg_worker_action(root))!
+pkg_worker_run_tool: fn(argv: [String], tool: String, root: String, stderr_only: Bool) -[Exec, Time.Wait]> [U8] binder_tools.ForeignBindError! {
+    output: binder_tools.pkg_binder_capture(argv, None, tool, pkg_worker_action(root))!
     if !output.success {
-        return Err(ForeignBindError.ToolFailed{tool: tool.copy(), action: pkg_worker_action(root), detail: pkg_worker_launder(root, output, stderr_only)})
+        return Err(binder_tools.ForeignBindError.ToolFailed{tool: tool.copy(), action: pkg_worker_action(root), detail: pkg_worker_launder(root, output, stderr_only)})
     }
-    Ok(output.stdout)
+    Ok(output.stdout.copy())
 }
 
 // Compile a rendered bridge into `<cache>/lib<abi>.a`: the C source and
 // object live in the private `build` directory; `write_context` names the
 // bridge in a write failure. Returns the archive path.
-pkg_worker_build_archive: fn(root: String, abi: String, build: String, cache: String, bridge: String, write_context: String) -[FS, Exec, Time.Wait]> String ForeignBindError! {
+pkg_worker_build_archive: fn(root: String, abi: String, build: String, cache: String, bridge: String, write_context: String) -[FS, Exec, Time.Wait]> String binder_tools.ForeignBindError! {
     c: files.join(build, "{abi}.c")
     object: files.join(build, "{abi}.o")
-    pkg_binder_write(c, bridge, write_context)!
+    binder_tools.pkg_binder_write(c, bridge, write_context)!
     pkg_worker_run_tool([String]{"cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-fPIC", "-c", c, "-o", object.copy()}, "cc", root, false)!
     archive: files.join(cache, "lib{abi}.a")
-    pkg_binder_remove_file_quiet(archive)
+    binder_tools.pkg_binder_remove_file_quiet(archive)
     pkg_worker_run_tool([String]{"ar", "rcs", archive.copy(), object}, "ar", root, false)!
     Ok(archive)
 }
 
 // A fresh private build directory `<cache>/.<stem>-build-<lib>` under a
 // created cache; `label` names the language in a failure.
-pkg_worker_prepare_build: fn(cache: String, stem: String, lib: String, label: String) -[FS]> String ForeignBindError! {
-    pkg_binder_create_dir_all(cache, "could not create {label} binding cache")!
+pkg_worker_prepare_build: fn(cache: String, stem: String, lib: String, label: String) -[FS]> String binder_tools.ForeignBindError! {
+    binder_tools.pkg_binder_create_dir_all(cache, "could not create {label} binding cache")!
     build: files.join(cache, ".{stem}-build-{lib}")
-    pkg_binder_remove_tree_quiet(build)
-    pkg_binder_create_dir_all(build, "could not create {label} build directory")!
+    binder_tools.pkg_binder_remove_tree_quiet(build)
+    binder_tools.pkg_binder_create_dir_all(build, "could not create {label} build directory")!
     Ok(build)
 }
 
 // Validate the library name every binder accepts.
-pkg_binder_require_lib_name: fn(lib: String) ForeignBindError! {
-    if pkg_binder_is_ident(lib) {
+pkg_binder_require_lib_name: fn(lib: String) binder_tools.ForeignBindError! {
+    if binder_tools.pkg_binder_is_ident(lib) {
         return
     }
-    return Err(ForeignBindError.Source("`{lib}` is not a valid Jet library name"))
+    return Err(binder_tools.ForeignBindError.Source("`{lib}` is not a valid Jet library name"))
 }

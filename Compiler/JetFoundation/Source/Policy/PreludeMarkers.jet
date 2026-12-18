@@ -1,6 +1,140 @@
+use names_mod: "../AST/Names.jet"
+
+// Local and imported declarations carry their defining module. Only the
+// Prelude declaration has this interned identity and no defining module.
+marker_is_startup: fn(marker: common.Marker) -> Bool {
+    marker.declaration_module == None && !marker.negated && marker.name == names_mod.NAME_STARTUP
+}
+
+// An omitted order is a direct entry, never priority zero. Keep the source
+// index: sema checks the constant observed by normal argument binding, while
+// the runtime inventory reads the written order from the same argument.
+StartupArguments: struct {
+    order_index: Int?,
+    guards: [names_mod.Name],
+}
+
+startup_arguments: fn(names: names_mod.NameTable, tables: common.ASTTables, own: common.ASTTables, marker: common.Marker) -> StartupArguments? {
+    if marker.args.len() != marker.arg_labels.len() { return None }
+    ^order: Int?{None}
+    ^linked: false
+    ^guards: [names_mod.Name]{}
+    loop (index, argument) in marker.args {
+        label: if marker.arg_labels[index] == .Val(word) { common.ast_over_name_text(names, own, word.name) } else { "" }
+        if label == "order" || (label == "" && index == 0) {
+            if order != None { return None }
+            order = Val(index)
+            skip
+        }
+        if label != "if_linked" || linked { return None }
+        linked = true
+        if argument == .Expr(value) {
+            if common.ast_over_expr_kind(tables, own, value) != .ListLit { return None }
+            loop element in common.ast_view_owned(common.ast_over_expr_list_lit(tables, own, value).elements) {
+                if common.ast_over_expr_kind(tables, own, element) != .Ident { return None }
+                name: common.ast_over_expr_ident(tables, own, element).name
+                if guards.contains(name) { return None }
+                guards.push(name)
+            }
+        } else { return None }
+    }
+    if linked && order == None { return None }
+    Val(StartupArguments{order_index: order, guards: guards})
+}
+
+// Startup reachability includes code installed by address. Sema and the
+// library lowering must follow exactly the same intrinsic-to-export edges.
+RuntimeFunctionAddress: struct {
+    name: String,
+    symbol: String,
+    arity: Int,
+}
+
+RUNTIME_FUNCTION_ADDRESSES: [RuntimeFunctionAddress]{
+    {name: "rt_thread_entry_address", symbol: "jet_rt_thread_entry", arity: 1},
+    {name: "rt_tls_shared_destructor_address", symbol: "jet_rt_tls_shared_destructor", arity: 2},
+    {name: "rt_layout_registry_drop_address", symbol: "jet_rt_layout_registry_drop", arity: 1},
+    {name: "rt_scheduler_worker_address", symbol: "jet_rt_scheduler_worker", arity: 1},
+    {name: "rt_fiber_entry_address", symbol: "jet_rt_fiber_entry", arity: 1},
+    {name: "rt_plugin_guest_entry_address", symbol: "jet_plugin_guest_entry", arity: 1},
+    {name: "rt_fiber_lot_wait_address", symbol: "jet_rt_fiber_lot_wait", arity: 4},
+    {name: "rt_fiber_lot_wake_address", symbol: "jet_rt_fiber_lot_wake", arity: 3},
+    {name: "rt_fiber_park_slot_address", symbol: "jet_rt_fiber_park_slot", arity: 3},
+    {name: "rt_fiber_ready_address", symbol: "jet_rt_fiber_ready", arity: 1},
+    {name: "rt_async_entry_invoke_address", symbol: "jet_async_entry_invoke", arity: 2},
+    {name: "rt_async_entry_release_address", symbol: "jet_async_entry_release", arity: 1},
+    {name: "rt_scheduler_timer_address", symbol: "jet_rt_scheduler_timer", arity: 1},
+    {name: "rt_scheduler_monitor_address", symbol: "jet_rt_scheduler_monitor", arity: 1},
+    {name: "rt_comptime_serve_stop_address", symbol: "jet_rt_comptime_serve_stop", arity: 5},
+    {name: "rt_task_exit_run_address", symbol: "jet_rt_task_exit_run", arity: 1},
+    {name: "rt_observe_exit_address", symbol: "jet_rt_observe_exit", arity: 1},
+    {name: "rt_replay_take_turn_address", symbol: "jet_rt_replay_take_turn", arity: 2},
+    {name: "rt_replay_output_verify_address", symbol: "jet_rt_replay_output_verify", arity: 5},
+    {name: "rt_task_exit_settle_address", symbol: "jet_rt_task_exit_settle", arity: 1},
+    {name: "rt_test_capture_print_address", symbol: "jet_rt_test_capture_print_hook", arity: 1},
+    {name: "rt_main_stopped_address", symbol: "jet_rt_main_stopped", arity: 2},
+    {name: "rt_process_stop_claim_address", symbol: "jet_rt_process_stop_claim", arity: 1},
+    {name: "rt_debug_root_stop_address", symbol: "jet_rt_debug_root_stop", arity: 1},
+    {name: "rt_host_env_capture_address", symbol: "jet_rt_host_env_capture", arity: 1},
+    {name: "rt_secret_scrub_address", symbol: "jet_rt_secret_scrub", arity: 1},
+    {name: "rt_alloc_check_take_address", symbol: "jet_rt_alloc_check_take", arity: 2},
+    {name: "rt_alloc_check_give_address", symbol: "jet_rt_alloc_check_give", arity: 3},
+    {name: "rt_alloc_check_sweep_address", symbol: "jet_rt_alloc_check_sweep", arity: 1},
+    {name: "rt_observe_writer_address", symbol: "jet_rt_observe_writer", arity: 1},
+    {name: "rt_observe_start_address", symbol: "jet_rt_observe_start", arity: 1},
+    {name: "rt_log_start_address", symbol: "jet_rt_log_start", arity: 1},
+    {name: "rt_task_panic_publish_address", symbol: "jet_rt_task_panic_publish", arity: 2},
+    {name: "rt_trap_root_address", symbol: "jet_rt_trap_root", arity: 4},
+    {name: "rt_test_scope_record_stop_address", symbol: "jet_rt_test_scope_record_stop", arity: 4},
+    {name: "rt_observe_raw_channels_address", symbol: "jet_rt_observe_raw_channels", arity: 1},
+    {name: "rt_observe_raw_values_address", symbol: "jet_rt_observe_raw_values", arity: 1},
+    {name: "rt_observe_raw_events_address", symbol: "jet_rt_observe_raw_events", arity: 1},
+    {name: "rt_observe_raw_games_address", symbol: "jet_rt_observe_raw_games", arity: 1},
+    {name: "rt_test_capture_abort_address", symbol: "jet_rt_test_capture_abort", arity: 2},
+    {name: "rt_test_suite_state_drop_address", symbol: "jet_rt_test_suite_state_drop", arity: 2},
+    {name: "rt_test_fault_drop_address", symbol: "jet_rt_test_fault_drop", arity: 2},
+    {name: "rt_fault_allocation_drop_address", symbol: "jet_rt_fault_allocation_drop", arity: 2},
+    {name: "rt_fault_allocation_check_address", symbol: "jet_rt_fault_allocation_check", arity: 1},
+    {name: "rt_context_on_stop_address", symbol: "jet_rt_context_on_stop", arity: 5},
+    {name: "rt_scheduler_pause_park_address", symbol: "jet_rt_scheduler_pause_park", arity: 1},
+    {name: "rt_crypto_entropy_drop_address", symbol: "jet_rt_crypto_entropy_drop", arity: 2},
+    {name: "rt_log_state_drop_address", symbol: "jet_rt_log_state_drop", arity: 2},
+    {name: "rt_journey_destructor_address", symbol: "jet_rt_journey_destructor", arity: 2},
+    {name: "rt_session_tls_destructor_address", symbol: "jet_rt_session_tls_destructor", arity: 2},
+    {name: "rt_world_monotonic_provider_address", symbol: "jet_rt_world_monotonic_provider", arity: 1},
+    {name: "rt_net_poller_worker_address", symbol: "jet_rt_net_poller_worker", arity: 1},
+    {name: "rt_net_unix_connect_worker_address", symbol: "jet_rt_net_unix_connect_worker", arity: 1},
+    {name: "rt_dev_state_watcher_address", symbol: "jet_rt_dev_state_watcher", arity: 1},
+    {name: "rt_process_execution_worker_address", symbol: "jet_rt_process_execution_worker", arity: 1},
+    {name: "rt_process_spawn_child_address", symbol: "jet_rt_process_spawn_child", arity: 1},
+    {name: "rt_process_signal_mark_address", symbol: "jet_rt_process_signal_mark", arity: 1},
+    {name: "rt_process_signal_restore_address", symbol: "jet_rt_process_signal_restore", arity: 0},
+    {name: "rt_process_signal_dispatcher_address", symbol: "jet_rt_process_signal_dispatcher", arity: 1},
+    {name: "rt_process_signal_interrupts_address", symbol: "jet_rt_process_signal_interrupts", arity: 1},
+    {name: "rt_signal_mark_address", symbol: "jet_rt_signal_mark", arity: 1},
+    {name: "rt_signal_dispatcher_address", symbol: "jet_rt_signal_dispatcher", arity: 1},
+    {name: "rt_thread_synccall_address", symbol: "jet_rt_thread_synccall_signal", arity: 1},
+    {name: "rt_interval_worker_address", symbol: "jet_rt_interval_worker", arity: 1},
+    {name: "rt_after_worker_address", symbol: "jet_rt_after_worker", arity: 1},
+    {name: "rt_timer_int_drop_address", symbol: "jet_rt_timer_int_drop", arity: 1},
+    {name: "rt_realtime_worker_address", symbol: "jet_rt_native_realtime_worker", arity: 1},
+    {name: "rt_fault_signal_address", symbol: "jet_rt_fault_signal", arity: 3},
+    {name: "rt_mapped_lease_break_address", symbol: "jet_rt_mapped_lease_break", arity: 3},
+    {name: "rt_perf_samples_signal_address", symbol: "jet_rt_perf_samples_signal", arity: 3},
+    {name: "rt_perf_zone_turn_address", symbol: "jet_rt_perf_zone_turn", arity: 1},
+    {name: "rt_iter_channel_pull_address", symbol: "jet_rt_native_iter_channel_pull", arity: 2},
+    {name: "rt_iter_channel_release_address", symbol: "jet_rt_native_iter_channel_release", arity: 1},
+    {name: "rt_iter_progress_pull_address", symbol: "jet_rt_native_iter_progress_pull", arity: 2},
+    {name: "rt_iter_progress_release_address", symbol: "jet_rt_native_iter_progress_release", arity: 1},
+    {name: "rt_generator_pull_address", symbol: "jet_rt_native_generator_pull", arity: 2},
+    {name: "rt_generator_release_address", symbol: "jet_rt_native_generator_release", arity: 1},
+}
+
+common: module {
 // The marker vocabulary: one struct with an `impl Marker` block per rule,
 // Compiler/Prelude/Markers.jet, read while the compiler builds. A marker
 // exists exactly when it is written there; every reader of the rule rows
 // (parser, sema, `jet inspect`, `jet explain`) reads this one text or the
 // rows parsed from it ahead of time (JetSema PreludeRows.jet).
 MARKER_SOURCE: #run embed_file("toolchain:Compiler/Prelude/Markers.jet")
+}

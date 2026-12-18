@@ -1,5 +1,13 @@
 // The canonical Package/Config formatter.
-use jet_parser.[jet_format_source]
+use parser: jet_parser.shared
+use {
+    binder_tools
+    byte_text
+    inline_package
+    manifest_text
+    package_facts
+    package_parse.[pkg_config_wrapper]
+}
 
 // Why a Package/Config source cannot be formatted.
 #Error
@@ -14,16 +22,16 @@ PackageFormatError: struct {
 ManifestSource: struct {
     text: String,
     masked: String,
-    comments: [EditSpan],
+    comments: [shared4.Span2],
 }
 
 pkg_manifest_source: fn(text: String) -> ManifestSource {
-    comments: pkg_comment_spans(text)
+    comments: manifest_text.pkg_comment_spans(text)
     ^raw: text.bytes()
     loop comment in comments {
         loop index in comment.start..<comment.end { raw[index] = U8{32} }
     }
-    ManifestSource{text: text.copy(), masked: pkg_bytes_text(raw, 0, raw.len()), comments: comments}
+    ManifestSource{text: text.copy(), masked: byte_text.pkg_bytes_text(raw, 0, raw.len()), comments: comments}
 }
 
 // A record body's formatted lines, each indented; the comments on its `{`
@@ -54,15 +62,15 @@ pkg_format_source: fn(text: String, origin: String) -> String PackageFormatError
         }
     }
     if is_config {
-        if ConfigFacts.parse(text, origin) == .Err(error) {
+        if package_facts.ConfigFacts.parse(text, origin) == .Err(error) {
             return Err(PackageFormatError{message: error.message()})
         }
     } else {
-        if PackageFacts.parse(text, origin) == .Err(error) {
+        if shared4.PackageFacts.parse(text, origin) == .Err(error) {
             return Err(PackageFormatError{message: error.message()})
         }
     }
-    markers: if is_config { [PackageMarker]{} } else { pkg_package_markers(text) !! return Err(PackageFormatError{message: err.message()}) }
+    markers: if is_config { [shared4.PackageMarker]{} } else { inline_package.pkg_package_markers(text) !! return Err(PackageFormatError{message: err.message()}) }
     // The comments above the first header marker stay above the header, a
     // blank line after one kept, one at most.
     first: if markers.len() > 0 { markers[0].start } else { 0 }
@@ -70,13 +78,13 @@ pkg_format_source: fn(text: String, origin: String) -> String PackageFormatError
     ^last_end: -1
     loop comment in source.comments {
         if comment.start >= first { break }
-        if last_end >= 0 && pkg_format_newlines(pkg_binder_slice(source.masked, last_end, comment.start)) > 1 {
+        if last_end >= 0 && pkg_format_newlines(binder_tools.pkg_binder_slice(source.masked, last_end, comment.start)) > 1 {
             leading = "{leading}\n"
         }
-        leading = "{leading}{pkg_binder_slice(source.text, comment.start, comment.end)}\n"
+        leading = "{leading}{binder_tools.pkg_binder_slice(source.text, comment.start, comment.end)}\n"
         last_end = comment.end
     }
-    if last_end >= 0 && pkg_format_newlines(pkg_binder_slice(source.masked, last_end, first)) > 1 {
+    if last_end >= 0 && pkg_format_newlines(binder_tools.pkg_binder_slice(source.masked, last_end, first)) > 1 {
         leading = "{leading}\n"
     }
     ^header: leading
@@ -85,7 +93,7 @@ pkg_format_source: fn(text: String, origin: String) -> String PackageFormatError
     }
     // The record the field readers see: the header markers blanked, at the
     // same offsets, read from the first marker on.
-    record: ManifestSource{text: source.text, masked: pkg_package_markers_masked(source.masked, markers), comments: source.comments}
+    record: ManifestSource{text: source.text.copy(), masked: inline_package.pkg_package_markers_masked(source.masked, markers), comments: source.comments.copy()}
     body: pkg_format_body(record, first, record.masked.bytes().len(), 0, true)
     if body.entries == 0 {
         return Err(PackageFormatError{message: "Package or Config source has no fields"})
@@ -100,7 +108,7 @@ pkg_format_source: fn(text: String, origin: String) -> String PackageFormatError
 // Each `//` comment of `text`, in order.
 pkg_comment_texts: fn(text: String) -> [String] {
     raw: text.bytes()
-    [loop span in pkg_comment_spans(text) { pkg_bytes_text(raw, span.start, span.end) }]
+    [loop span in manifest_text.pkg_comment_spans(text) { byte_text.pkg_bytes_text(raw, span.start, span.end) }]
 }
 
 // Whether a comment starts in `[start, end)`.
@@ -118,10 +126,10 @@ pkg_has_comment: fn(source: ManifestSource, start: Int, end: Int) -> Bool {
 // record whose entries are comma-separated ends every entry with a comma,
 // the last one too, as a record laid out over several lines is written.
 pkg_format_body: fn(source: ManifestSource, start: Int, end: Int, indent: Int, top: Bool) -> ManifestBody {
-    region: pkg_binder_slice(source.masked, start, end)
-    ^cores: [EditSpan]{}
-    loop span in pkg_top_level_entry_spans(region) {
-        cores.push(pkg_trim_span(source.masked, EditSpan{start: start + span.start, end: start + span.end}))
+    region: binder_tools.pkg_binder_slice(source.masked, start, end)
+    ^cores: [shared4.Span2]{}
+    loop span in manifest_text.pkg_top_level_entry_spans(region) {
+        cores.push(pkg_trim_span(source.masked, shared4.Span2{start: start + span.start, end: start + span.end}))
     }
     comma: pkg_package_top_level_comma(region) != None
     trailing_comma: pkg_package_has_trailing_top_level_comma(region)
@@ -140,15 +148,15 @@ pkg_format_body: fn(source: ManifestSource, start: Int, end: Int, indent: Int, t
             // Outside this body, or inside an entry, whose own formatting
             // keeps it.
             if comment.start < last_end || comment.start < start { skip }
-            text: pkg_binder_slice(source.text, comment.start, comment.end)
-            same_line: pkg_format_newlines(pkg_binder_slice(source.masked, last_end, comment.start)) == 0
+            text: binder_tools.pkg_binder_slice(source.text, comment.start, comment.end)
+            same_line: pkg_format_newlines(binder_tools.pkg_binder_slice(source.masked, last_end, comment.start)) == 0
             if {
                 entry_line && same_line -> {
                     lines[lines.len() - 1] = "{lines[lines.len() - 1]} {text}"
                 }
                 entry_index == 0 && !top && same_line -> open.push(text)
                 else -> {
-                    if top && lines.len() > 0 && pkg_format_newlines(pkg_binder_slice(source.masked, last_end, comment.start)) > 1 {
+                    if top && lines.len() > 0 && pkg_format_newlines(binder_tools.pkg_binder_slice(source.masked, last_end, comment.start)) > 1 {
                         lines.push("")
                     }
                     lines.push("{pad}{text}")
@@ -159,7 +167,7 @@ pkg_format_body: fn(source: ManifestSource, start: Int, end: Int, indent: Int, t
         }
         if entry_index == cores.len() { break }
         core: cores[entry_index]
-        if top && lines.len() > 0 && pkg_format_newlines(pkg_binder_slice(source.masked, last_end, core.start)) > 1 {
+        if top && lines.len() > 0 && pkg_format_newlines(binder_tools.pkg_binder_slice(source.masked, last_end, core.start)) > 1 {
             lines.push("")
         }
         separator: if comma && (!top || entry_index + 1 < cores.len() || trailing_comma) { "," } else { "" }
@@ -179,30 +187,30 @@ pkg_format_newlines: fn(gap: String) -> Int {
 }
 
 pkg_trim_entry_terminators: fn(value: String) -> String {
-    pkg_binder_trim_end_matches(pkg_binder_trim_end_matches(value.trim(), ","), ";").trim()
+    binder_tools.pkg_binder_trim_end_matches(binder_tools.pkg_binder_trim_end_matches(value.trim(), ","), ";").trim()
 }
 
 // The part of `span` that pkg_trim_entry_terminators keeps.
-pkg_trim_span: fn(text: String, span: EditSpan) -> EditSpan {
-    piece: pkg_binder_slice(text, span.start, span.end)
+pkg_trim_span: fn(text: String, span: shared4.Span2) -> shared4.Span2 {
+    piece: binder_tools.pkg_binder_slice(text, span.start, span.end)
     lead: piece.bytes().len() - piece.trim_start().bytes().len()
     kept: pkg_trim_entry_terminators(piece)
-    EditSpan{start: span.start + lead, end: span.start + lead + kept.bytes().len()}
+    shared4.Span2{start: span.start + lead, end: span.start + lead + kept.bytes().len()}
 }
 
 // The entry `core`, a span of the masked text that pkg_trim_span gave.
-pkg_format_entry_at: fn(source: ManifestSource, core: EditSpan, indent: Int) -> String {
-    entry: pkg_binder_slice(source.masked, core.start, core.end)
-    binding: pkg_split_package_binding(entry) ?? return pkg_format_value_at(source, core, indent)
+pkg_format_entry_at: fn(source: ManifestSource, core: shared4.Span2, indent: Int) -> String {
+    entry: binder_tools.pkg_binder_slice(source.masked, core.start, core.end)
+    binding: manifest_text.pkg_split_package_binding(entry) ?? return pkg_format_value_at(source, core, indent)
     colon: core.start + binding.left.bytes().len()
     if pkg_has_comment(source, core.start, colon + 1) {
-        return pkg_binder_slice(source.text, core.start, core.end)
+        return binder_tools.pkg_binder_slice(source.text, core.start, core.end)
     }
-    left: pkg_binder_words(binding.left).join(" ")
+    left: binder_tools.pkg_binder_words(binding.left).join(" ")
     if pkg_is_function_value(binding.right) {
-        return pkg_format_function_entry(left, pkg_binder_slice(source.text, colon + 1, core.end), indent)
+        return pkg_format_function_entry(left, binder_tools.pkg_binder_slice(source.text, colon + 1, core.end), indent)
     }
-    "{left}: {pkg_format_value_at(source, pkg_trim_span(source.masked, EditSpan{start: colon + 1, end: core.end}), indent)}"
+    "{left}: {pkg_format_value_at(source, pkg_trim_span(source.masked, shared4.Span2{start: colon + 1, end: core.end}), indent)}"
 }
 
 // A field whose value is a function (`build: fn(b: Build) { … }`), not a
@@ -220,7 +228,7 @@ pkg_is_function_value: fn(value: String) -> Bool {
 pkg_format_function_entry: fn(left: String, value: String, indent: Int) -> String {
     written: "{left}: {value.trim()}"
     if indent > 0 { return written }
-    formatted: jet_format_source("{written}\n", false)
+    formatted: parser.jet_format_source("{written}\n", false)
     if !formatted.ok { return written }
     formatted.text.trim_end()
 }
@@ -228,12 +236,12 @@ pkg_format_function_entry: fn(left: String, value: String, indent: Int) -> Strin
 // The value `span` (trimmed, of the masked text): a record laid out one
 // entry per line, anything else as written. A comment before the record's
 // `{` keeps the value as written.
-pkg_format_value_at: fn(source: ManifestSource, span: EditSpan, indent: Int) -> String {
-    value: pkg_binder_slice(source.masked, span.start, span.end)
-    written: pkg_binder_slice(source.text, span.start, span.end)
+pkg_format_value_at: fn(source: ManifestSource, span: shared4.Span2, indent: Int) -> String {
+    value: binder_tools.pkg_binder_slice(source.masked, span.start, span.end)
+    written: binder_tools.pkg_binder_slice(source.text, span.start, span.end)
     bounds: pkg_package_record_bounds(value) ?? return written
     if pkg_has_comment(source, span.start, span.start + bounds.start) { return written }
-    prefix: pkg_binder_slice(value, 0, bounds.start).trim_end()
+    prefix: binder_tools.pkg_binder_slice(value, 0, bounds.start).trim_end()
     body: pkg_format_body(source, span.start + bounds.start + 1, span.start + bounds.end, indent + 4, false)
     head: if body.open.len() == 0 { "{prefix}{{" } else { "{prefix}{{ {body.open.join(" ")}" }
     if body.lines.len() == 0 && body.open.len() == 0 { return "{prefix}{{}}" }
@@ -243,7 +251,7 @@ pkg_format_value_at: fn(source: ManifestSource, span: EditSpan, indent: Int) -> 
 
 pkg_package_has_trailing_top_level_comma: fn(value: String) -> Bool {
     comma: pkg_package_top_level_comma(value) ?? return false
-    pkg_binder_tail(value, comma + 1).trim() == ""
+    binder_tools.pkg_binder_tail(value, comma + 1).trim() == ""
 }
 
 // The byte offset of the last top-level comma.
@@ -278,7 +286,7 @@ pkg_package_top_level_comma: fn(value: String) -> Int? {
 }
 
 // The outermost `{ … }` of a value that ends at its closing brace.
-pkg_package_record_bounds: fn(value: String) -> EditSpan? {
+pkg_package_record_bounds: fn(value: String) -> shared4.Span2? {
     raw: value.bytes()
     ^open: -1
     ^depth: 0
@@ -302,8 +310,8 @@ pkg_package_record_bounds: fn(value: String) -> EditSpan? {
             depth -= 1
             if depth == 0 {
                 if open < 0 { return None }
-                if pkg_bytes_text(raw, index + 1, raw.len()).trim() == "" {
-                    return Val(EditSpan{start: open, end: index})
+                if byte_text.pkg_bytes_text(raw, index + 1, raw.len()).trim() == "" {
+                    return Val(shared4.Span2{start: open, end: index})
                 }
                 return None
             }
@@ -311,3 +319,5 @@ pkg_package_record_bounds: fn(value: String) -> EditSpan? {
     }
     None
 }
+
+shared4: module {}

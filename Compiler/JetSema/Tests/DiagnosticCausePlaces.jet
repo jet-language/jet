@@ -3,8 +3,13 @@
 // shift, a cause that names its own file keeps it, two causes with one code
 // stay two and in order, and a cause with no location stays unknown.
 use {
-    jet_driver.[JetDriverAuthorizedSourceFile, JetDriverAuthorizedSourceRoot, JetDriverAuthorizedSourceSnapshot, JetDriverPresentOrigins, jet_driver_present_diagnostic]
-    jet_foundation.[DIAGNOSTIC_ERROR, Diagnostic, DiagnosticCause, DiagnosticOrigin, SourceFile, Span]
+    shared4: jet_driver.shared4
+    diagnostic: jet_foundation.diagnostic
+}
+use {
+    foundation: jet_foundation.common
+    source_file: jet_foundation.source_file
+    verbs: jet_driver.verbs
 }
 
 CAUSE_ROOT: "/jet-cause-places/not-on-disk"
@@ -16,30 +21,31 @@ cause_require: fn(ok: Bool, name: String) {
 }
 
 // `code file start-end` of a presented cause, `-` where it has none.
-cause_place: fn(cause: DiagnosticCause) -> String {
+cause_place: fn(cause: diagnostic.Cause) -> String {
     file: if cause.origin == .Val(origin) { "{origin.display}@{origin.revision}" } else { "-" }
     place: if cause.span == .Val(span) { "{span.start}-{span.end}" } else { "-" }
     "{cause.code} {file} {place}"
 }
 
 #Test("diagnostic_causes_keep_their_places") {
-    main_file: JetDriverAuthorizedSourceFile{path: "{CAUSE_ROOT}/main.jet", relative_path: "main.jet", identity: "cause-root", source: CAUSE_MAIN}
-    snapshot: JetDriverAuthorizedSourceSnapshot{
-        roots: [JetDriverAuthorizedSourceRoot]{JetDriverAuthorizedSourceRoot{canonical_path: CAUSE_ROOT, identity: "cause-root", allow_hardlinks: false, files: [JetDriverAuthorizedSourceFile]{main_file}, foreign_cache_files: [JetDriverAuthorizedSourceFile]{}}},
+    main_file: shared4.AuthorizedSourceFile{path: "{CAUSE_ROOT}/main.jet", relative_path: "main.jet", identity: "cause-root", source: CAUSE_MAIN}
+    snapshot: shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{shared4.AuthorizedSourceRoot{canonical_path: CAUSE_ROOT, identity: "cause-root", allow_hardlinks: false, files: [shared4.AuthorizedSourceFile]{main_file}, foreign_cache_files: [shared4.AuthorizedSourceFile]{}}},
         entry_root_identity: "cause-root",
         entry_path: "{CAUSE_ROOT}/main.jet",
     }
-    helper: DiagnosticOrigin{display: "helper.jet", path: "{CAUSE_ROOT}/helper.jet", source: "value: 1\n", revision: "helper-revision"}
-    causes: [DiagnosticCause]{
-        DiagnosticCause{code: "E0104", span: Val(Span{start: 112, end: 120})},
-        DiagnosticCause{code: "E0104", span: Val(Span{start: 122, end: 131})},
-        DiagnosticCause{code: "E0003"},
-        DiagnosticCause{code: "E0104", span: Val(Span{start: 0, end: 5}), origin: Val(helper)},
+    ^helper: diagnostic.origin2("helper.jet", "{CAUSE_ROOT}/helper.jet", "value: 1\n")
+    helper.revision = "helper-revision"
+    causes: [diagnostic.Cause]{
+        diagnostic.Cause{code: "E0104", span: Val(foundation.Span{start: 112, end: 120})},
+        diagnostic.Cause{code: "E0104", span: Val(foundation.Span{start: 122, end: 131})},
+        diagnostic.Cause{code: "E0003"},
+        diagnostic.Cause{code: "E0104", span: Val(foundation.Span{start: 0, end: 5}), origin: Val(helper)},
     }
-    raw: Diagnostic{severity: DIAGNOSTIC_ERROR, code: "E2404", span: Val(Span{start: 112, end: 120}), source_path: Val("main.jet"), source_offset: Val(100), source_start: Val(0), cause: causes, what: "a call fails", why: "why", fix: "fix"}
+    raw: foundation.Diagnostic{severity: diagnostic.ERROR, code: "E2404", span: Val(foundation.Span{start: 112, end: 120}), source_path: Val("main.jet"), source_offset: Val(100), source_start: Val(0), cause: causes, what: "a call fails", why: "why", fix: "fix"}
 
-    ^origins: JetDriverPresentOrigins{}
-    presented: jet_driver_present_diagnostic(raw, snapshot, [SourceFile]{}, ^origins)
+    ^origins: verbs.PresentOrigins{}
+    presented: verbs.present_diagnostic(raw, snapshot, [source_file.SourceFile]{}, ^origins)
     own: presented.origin ?? panic("diagnostic cause places: the report lost its origin")
     cause_require(own.display == "main.jet", "the report is placed in main.jet")
     cause_require(presented.cause.len() == 4, "every cause is kept")

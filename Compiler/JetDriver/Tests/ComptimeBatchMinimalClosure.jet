@@ -1,0 +1,220 @@
+// ComptimeBatch keeps only the minimal forward reachability closure of the
+// kept head imports of declaring modules (plus `core.prelude` and an empty
+// stub for the entry module when not declaring), never compiling unrelated
+// sibling modules.
+use {
+    shared5: jet_cli.shared5
+    shared4: jet_driver.shared4
+    names_mod: jet_foundation.names
+    shared3: jet_sema.shared3
+}
+use {
+    pipeline: jet_driver.pipeline
+    user_templates: jet_sema.user_templates
+}
+
+priv comptime_closure_request: fn(files: [shared4.AuthorizedSourceFile], core_sources: ^^[shared4.CoreSource]) -> shared4.CompileRequest {
+    snapshot: shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{
+            shared4.AuthorizedSourceRoot{
+                canonical_path: "/closure-fixture",
+                identity: "closure-root",
+                allow_hardlinks: false,
+                files: files.copy(),
+            },
+        },
+        entry_root_identity: "closure-root",
+        entry_path: "/closure-fixture/main.jet",
+    }
+    shared5.driver_request(snapshot, ^^core_sources, Val(1), shared4.CompileMode.Check)
+}
+
+priv comptime_closure_file: fn(relative: String, source: String) -> shared4.AuthorizedSourceFile {
+    shared4.AuthorizedSourceFile{
+        path: "/closure-fixture/{relative}",
+        relative_path: relative.copy(),
+        identity: "closure-{relative}",
+        source: source.copy(),
+    }
+}
+
+priv comptime_closure_has_module: fn(load: shared4.LoadResult, name: String) -> Bool {
+    loop loaded in load.modules {
+        if loaded.module_name == name { return true }
+    }
+    false
+}
+
+priv comptime_closure_has_edge_touching: fn(load: shared4.LoadResult, name: String) -> Bool {
+    loop edge in load.imports {
+        src: names_mod.module_text(load.module_table, edge.source_module_identity)
+        dst: names_mod.module_text(load.module_table, edge.target_module_identity)
+        if src.contains(name) || dst.contains(name) { return true }
+    }
+    false
+}
+
+priv comptime_closure_const_names: fn(load: shared4.LoadResult, module_name: String) -> [String] {
+    ^names: [String]{}
+    loop loaded in load.modules {
+        if loaded.module_name != module_name { skip }
+        loop item in loaded.program.items {
+            if item == .Const(def) { names.push(names_mod.name_text(load.compilation_names, def.name)) }
+        }
+    }
+    names
+}
+
+priv comptime_closure_stub_core: fn() -> [shared4.CoreSource] {
+    prelude: "ExpandItemsResult: struct {{ source: String, errors: [String], members: [String], copied: [String], copied_from: [String] }}\nExpandItems: trait {{\n    expand_items: fn(self, binding: String) -[]> ExpandItemsResult\n}}\n"
+    grammar_plan: "GrammarData: struct {{ value: Int }}\n"
+    grammar: "use {{\n    core.prelude.[ExpandItems, ExpandItemsResult]\n    core.grammar.plan.[GrammarData]\n}}\n\nGrammar: struct {{\n    raw: String,\n\n    impl ExpandItems {{\n        expand_items: fn(self, _binding: String) -[]> ExpandItemsResult {{\n            ExpandItemsResult{{source: \"\", errors: [String]{{}}, members: [String]{{}}, copied: [String]{{}}, copied_from: [String]{{}}}}\n        }}\n    }}\n}}\n"
+    unrelated_core: "unused_core_value: fn() -> Int {{ 42 }}\n"
+    [shared4.CoreSource]{
+        {module_name: "core.prelude", alias: "core_prelude", path: "Core/Prelude/Prelude.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text(prelude)},
+        {module_name: "core.grammar.plan", alias: "core_grammar_plan", path: "Core/Grammar/Plan.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text(grammar_plan)},
+        {module_name: "core.grammar", alias: "core_grammar", path: "Core/Grammar/Grammar.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text(grammar)},
+        {module_name: "core.devtools", alias: "core_devtools", path: "Core/Devtools/Devtools.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text(unrelated_core)},
+    }
+}
+
+#Test("ComptimeBatch drops unrelated sibling modules for a multi-module project with a user Grammar declaration") {
+    files: [shared4.AuthorizedSourceFile]{
+        comptime_closure_file("main.jet", "use gram: \"gram.jet\"\nuse sibling: \"sibling.jet\"\nrun: fn() {{\n    _: sibling.work()\n}}\n"),
+        comptime_closure_file("gram.jet", "use core.grammar.[Grammar]\nuse sibling: \"sibling.jet\"\nuse tools: core.devtools\n\nPair: Grammar{{\n    pair : key=WORD '=' value=WORD ;\n    WORD : [a-z]+ ;\n}}\n\nhelper: fn() -> Int {{\n    sibling.work() + tools.unused_core_value()\n}}\n"),
+        comptime_closure_file("sibling.jet", "use leaf: \"leaf.jet\"\nwork: fn() -> Int {{ leaf.value() }}\n"),
+        comptime_closure_file("leaf.jet", "value: fn() -> Int {{ 7 }}\n"),
+    }
+    request: comptime_closure_request(files, comptime_closure_stub_core())
+    load: shared4.load2(request)!
+    assert(load.complete && !shared4.has_errors2(load.diagnostics), "multi-module fixture loads cleanly")
+    assert(comptime_closure_has_module(load, "sibling"))
+    assert(comptime_closure_has_module(load, "leaf"))
+    assert(comptime_closure_has_module(load, "core.devtools"))
+
+    waits: pipeline.comptime_expand_waits(load)
+    assert_eq(waits.len(), 1)
+    assert_eq(waits[0].name, "Pair")
+
+    batch: pipeline.comptime_expand_load(load, waits)
+    assert(comptime_closure_has_module(batch, "gram"), "declaring module stays in batch")
+    assert(comptime_closure_has_module(batch, "main"), "entry stub stays in batch")
+    assert(comptime_closure_has_module(batch, "core.grammar"), "head provider stays in batch")
+    assert(comptime_closure_has_module(batch, "core.grammar.plan"), "transitive import of provider stays in batch")
+    assert(comptime_closure_has_module(batch, "core.prelude"), "core.prelude stays in batch")
+
+    assert(!comptime_closure_has_module(batch, "sibling"), "unrelated sibling module must be dropped from ComptimeBatch")
+    assert(!comptime_closure_has_module(batch, "leaf"), "transitive import of unrelated sibling must be dropped")
+    assert(!comptime_closure_has_module(batch, "core.devtools"), "unrelated Core module imported only by non-head code must be dropped")
+    assert(!comptime_closure_has_edge_touching(batch, "sibling"), "no batch import edge may touch dropped sibling")
+    assert(!comptime_closure_has_edge_touching(batch, "leaf"), "no batch import edge may touch dropped leaf")
+    assert(!comptime_closure_has_edge_touching(batch, "core.devtools"), "no batch import edge may touch dropped core.devtools")
+
+    // Entry stub carries no items or imports.
+    loop loaded in batch.modules {
+        if loaded.module_name == "main" {
+            assert_eq(loaded.program.items.len(), 0)
+            assert_eq(loaded.program.imports.len(), 0)
+        }
+        if loaded.module_name == "gram" {
+            assert_eq(loaded.program.imports.len(), 1)
+        }
+    }
+    consts: comptime_closure_const_names(batch, "gram")
+    assert(consts.contains("Pair"))
+}
+
+#Test("ComptimeBatch keeps a user ExpandItems provider and its imports while dropping unrelated siblings") {
+    files: [shared4.AuthorizedSourceFile]{
+        comptime_closure_file("main.jet", "use decl: \"decl.jet\"\nuse unrelated: \"unrelated.jet\"\nrun: fn() {{ _: unrelated.noise() }}\n"),
+        comptime_closure_file("decl.jet", "use provider: \"provider.jet\"\nuse unrelated: \"unrelated.jet\"\n\nSpec: provider.CustomHead{{hello}}\n\nother: fn() -> Int {{ unrelated.noise() }}\n"),
+        comptime_closure_file("provider.jet", "use core.prelude.[ExpandItems, ExpandItemsResult]\nuse dep: \"provider_dep.jet\"\n\nCustomHead: struct {{\n    text: String,\n\n    impl ExpandItems {{\n        expand_items: fn(self, _binding: String) -[]> ExpandItemsResult {{\n            _: dep.tag()\n            ExpandItemsResult{{source: \"\", errors: [String]{{}}, members: [String]{{}}, copied: [String]{{}}, copied_from: [String]{{}}}}\n        }}\n    }}\n}}\n"),
+        comptime_closure_file("provider_dep.jet", "tag: fn() -> Int {{ 1 }}\n"),
+        comptime_closure_file("unrelated.jet", "noise: fn() -> Int {{ 99 }}\n"),
+    }
+    request: comptime_closure_request(files, comptime_closure_stub_core())
+    load: shared4.load2(request)!
+    assert(load.complete && !shared4.has_errors2(load.diagnostics), "user provider fixture loads cleanly")
+
+    waits: pipeline.comptime_expand_waits(load)
+    assert_eq(waits.len(), 1)
+    assert_eq(waits[0].name, "Spec")
+
+    batch: pipeline.comptime_expand_load(load, waits)
+    assert(comptime_closure_has_module(batch, "decl"))
+    assert(comptime_closure_has_module(batch, "main"))
+    assert(comptime_closure_has_module(batch, "provider"))
+    assert(comptime_closure_has_module(batch, "provider_dep"))
+    assert(comptime_closure_has_module(batch, "core.prelude"))
+    assert(!comptime_closure_has_module(batch, "unrelated"))
+    assert(!comptime_closure_has_edge_touching(batch, "unrelated"))
+}
+
+#Test("ComptimeBatch clears package header markers when stubbing the entry module") {
+    manifest: "#FromPackage\nname: \"pkg_marker_expand\"\nversion: \"0.1.0\"\n"
+    main_src: "use gram: \"gram.jet\"\n\nFromPackage: struct {{\n    impl Marker {{\n        sites: [.Package],\n    }}\n}}\n\nrun: fn() {{}}\n"
+    gram_src: "use core.grammar.[Grammar]\n\nPair: Grammar{{\n    pair : key=WORD '=' value=WORD ;\n    WORD : [a-z]+ ;\n}}\n"
+    files: [shared4.AuthorizedSourceFile]{
+        comptime_closure_file("package.jet", manifest),
+        comptime_closure_file("main.jet", main_src),
+        comptime_closure_file("gram.jet", gram_src),
+    }
+    request: comptime_closure_request(files, comptime_closure_stub_core())
+    load: shared4.load2(request)!
+    assert(load.complete && !shared4.has_errors2(load.diagnostics), "package marker fixture loads cleanly")
+    assert_eq(load.packages.len(), 1)
+    assert_eq(load.packages[0].markers.len(), 1)
+
+    waits: pipeline.comptime_expand_waits(load)
+    assert_eq(waits.len(), 1)
+    assert_eq(waits[0].name, "Pair")
+
+    batch: pipeline.comptime_expand_load(load, waits)
+    assert_eq(batch.packages.len(), 1)
+    assert_eq(batch.packages[0].markers.len(), 0)
+    assert_eq(batch.packages[0].marker_tables.len(), 0)
+    assert_eq(batch.packages[0].marker_names.len(), 0)
+    assert(comptime_closure_has_module(batch, "gram"))
+    assert(comptime_closure_has_module(batch, "main"))
+    loop loaded in batch.modules {
+        if loaded.module_name == "main" {
+            assert_eq(loaded.program.items.len(), 0)
+            assert_eq(loaded.program.imports.len(), 0)
+        }
+    }
+    consts: comptime_closure_const_names(batch, "gram")
+    assert(consts.contains("Pair"))
+}
+
+#Test("ComptimeBatch stage ignores retained package header markers on stubbed entry modules") {
+    manifest: "#FromPackage\nname: \"pkg_marker_stage\"\nversion: \"0.1.0\"\n"
+    main_src: "use gram: \"gram.jet\"\n\nFromPackage: struct {{\n    impl Marker {{\n        sites: [.Package],\n    }}\n}}\n\nrun: fn() {{}}\n"
+    gram_src: "use core.grammar.[Grammar]\n\nPair: Grammar{{\n    pair : key=WORD '=' value=WORD ;\n    WORD : [a-z]+ ;\n}}\n"
+    files: [shared4.AuthorizedSourceFile]{
+        comptime_closure_file("package.jet", manifest),
+        comptime_closure_file("main.jet", main_src),
+        comptime_closure_file("gram.jet", gram_src),
+    }
+    request: comptime_closure_request(files, comptime_closure_stub_core())
+    load: shared4.load2(request)!
+    assert(load.complete && !shared4.has_errors2(load.diagnostics), "package marker stage fixture loads cleanly")
+
+    waits: pipeline.comptime_expand_waits(load)
+    assert_eq(waits.len(), 1)
+
+    // Restore package markers on the stubbed batch load (as StatesRound and
+    // DSLScanRecovery do when copying load.packages verbatim) to prove
+    // jet_driver_compile_loaded_stages itself drops package_markers on
+    // ComptimeBatch passes.
+    ^batch: pipeline.comptime_expand_load(load, waits)
+    batch.packages = load.packages.copy()
+    assert_eq(batch.packages[0].markers.len(), 1)
+
+    ^core_cache: shared3.CoreBodiesCache{}
+    ^batch_log: shared4.keep_going_log(None)
+    ^batch_capture: shared4.CheckedProjectionCapture{}
+    result: shared4.compile_loaded_stages(request, ^core_cache, ^batch_log, ^^batch, false, ^batch_capture, [user_templates.RootLoopValue]{}, [user_templates.RootLoopValue]{}, shared4.StagesPass.ComptimeBatch)!
+    loop diagnostic in result.diagnostics {
+        assert(!diagnostic.what.contains("FromPackage"), "ComptimeBatch must not resolve package header markers against a stubbed entry module: {diagnostic.what}")
+    }
+}

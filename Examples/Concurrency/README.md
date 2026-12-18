@@ -13,6 +13,7 @@ Run a lesson from the repository root, for example `jet run Examples/Concurrency
 - [ChannelBuiltin1560](ChannelBuiltin1560.jet) — channel<T>() is a builtin value with no import.
 - [ContextTaskInherit](ContextTaskInherit.jet)
 - [DeadlineContext](DeadlineContext.jet)
+- [DeadlineStopsSleep](DeadlineStopsSleep.jet) — A `#Deadline` block stops a sleep that outlives it.
 - [DetachedTask](DetachedTask.jet) — Fire-and-forget task with `.detach()`.
 - [DeterministicWorld](DeterministicWorld.jet)
 - [EventLifecycle](EventLifecycle.jet) — Synchronous Event registration order, priority, once, unsubscribe, scope cancellation and scope teardown, on every tier.
@@ -25,18 +26,18 @@ Run a lesson from the repository root, for example `jet run Examples/Concurrency
 - [SharedStaleRevision](SharedStaleRevision.jet) — A publication must match the committed Shared revision it observed; the older result is rejected without overwriting new.
 - [ShieldCommit](ShieldCommit.jet) — Cancellation is deferred inside `#Shield`.
 - [SyncCRDT](SyncCRDT.jet) — Shipped CRDT values and the database row policy check.
-- [TaskAllNamed](TaskAllNamed.jet) — Positional and named `#Task` run the same branches the same way; the named form returns a record of branch names.
+- [TaskAllNamed](TaskAllNamed.jet) — Positional and named `#Task(.All)` run the same branches the same way; the named form returns a record of branch names.
 - [TaskBlocked](TaskBlocked.jet) — A detached child blocked on a full channel when run returns is canceled at its send, and the process exits 0.
 - [TaskCPUClock](TaskCPUClock.jet) — Each task has its own CPU clock, which advances only while the task runs.
 - [TaskControls](TaskControls.jet) — Coroutine-grade control via task handles (internal substrate).
 - [TaskGroup](TaskGroup.jet) — Structured `#Task(.Group)` with nested combinators.
 - [TaskGroupParameter](TaskGroupParameter.jet) — Pass a task group to a named helper.
+- [TaskMarker](TaskMarker.jet) — Start one task, join branches, or target an outer group with `#Task(group: g)` while the inner group stays live.
 - [TaskPanic](TaskPanic.jet) — A joined child keeps its panic text and task identity on the TaskFailure rail.
-- [TaskNestedJoin](TaskNestedJoin.jet) — `task f()` of a fallible `f` is a `Task<T E!>`; its join matches `.Ok(.Ok(v))`, `.Ok(.Err(e))` and `.Err(failure)` directly.
+- [TaskNestedJoin](TaskNestedJoin.jet) — `#Task f()` of a fallible `f` is a `Task<T E!>`; its join matches `.Ok(.Ok(v))`, `.Ok(.Err(e))` and `.Err(failure)` directly.
 - [Tasks](Tasks.jet)
 - [TasksJoinAll](TasksJoinAll.jet) — A bound `Task` handle owes `join`.
 - [TaskStateDuty](TaskStateDuty.jet) — Task state and join duty are compiler facts.
-- [TaskTimeoutDeadline](TaskTimeoutDeadline.jet)
 
 ## Context
 
@@ -51,7 +52,9 @@ Run a lesson from the repository root, for example `jet run Examples/Concurrency
 - [ParallelIter](Parallel/ParallelIter.jet) — Explicit parallel collection adapters.
 - [ParallelScan](Parallel/ParallelScan.jet) — Parallel file scan.
 - [ParallelScanExpert](Parallel/ParallelScanExpert.jet) — Expert variant of ParallelScan.jet.
+- [ParaMapStream](Parallel/ParaMapStream.jet) — Bounded parallel stream mapping with ordered (`.Source`) and completion-order (`.Completion`) delivery, failure cleanup, and cancel propagation.
 - [Pipeline](Parallel/Pipeline.jet)
+- [WorkerPoolStream](Parallel/WorkerPoolStream.jet) — Worker-pool stream built on channels, `#Task(.Group)`, and `Stream` with per-worker init/clone/drop telemetry and cancellation cleanup.
 
 ## Services
 

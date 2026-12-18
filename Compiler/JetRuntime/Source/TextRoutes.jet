@@ -315,32 +315,75 @@ text_ascii_case_into: fn(out: I64, value: I64, first: I64) {
 // Layout A twins (Text.jet "Layout A entries"): the result is the value at `out`.
 #Export(c) jet_string_copy_into: fn(out: I64, value: I64) { jet_rt_string_clone_into(out, value) }
 
-// `text.byte_slice(range)`: the UTF-8 bytes of `range` (a JetRange record,
-// ScalarReflectGlue.jet) clamped to 0..<count_bytes(); an empty or reversed
-// range is "". Cuts on scalar boundaries are a slice (rt_text_slice_into):
-// long text shares its bytes, and no cut scans the text. A cut inside a
-// scalar keeps U+FFFD for that scalar's broken bytes, as
-// `String.from_bytes_lossy` does, decoded from the text's own bytes with no
-// copy of them first.
-#Export(c) jet_string_byte_slice_into: fn(out: I64, value: I64, range: I64) {
-    len: rt_text_len(value)
-    ^start: scalar_reflect_word(wrapping(range + SCALAR_RANGE_START))
-    ^end: scalar_reflect_word(wrapping(range + SCALAR_RANGE_END))
-    if (start < I64{0}) { start = I64{0} }
-    // An inclusive range takes its last byte too; past the text, it clamps.
-    if (end >= len) { end = len } else if !scalar_range_exclusive(range) { end += I64{1} }
-    if (start >= end) {
-        rt_text_put_inline(out, I64{0}, I64{0})
-        return
-    }
+// The end offset (past the last byte taken) of `text.byte_slice(start..<end)`
+// (`start..=end` when `exclusive` is 0) in the `len` bytes at `data`: -1 when
+// the range runs backwards or a bound lies outside the text, -2 when a bound
+// falls inside a UTF-8 character (rt_text_byte_boundary). An inclusive range
+// is refused at the last byte before its end moves past it, so no bound
+// overflows. Reads only the two bound bytes.
+rt_text_byte_cut_end: fn(data_value: I64, len: I64, start: I64, end: I64, exclusive: U8) -> I64 {
+    if (start < I64{0} || end < start) { return I64{-1} }
+    if (exclusive == U8{0} && end >= len) { return I64{-1} }
+    last: if (exclusive == U8{0}) { end + I64{1} } else { end }
+    if (last > len) { return I64{-1} }
+    if !rt_text_byte_boundary(data_value, len, start) || !rt_text_byte_boundary(data_value, len, last) { return I64{-2} }
+    last
+}
+
+// `text.byte_slice(start..<end)` (`..=` when `exclusive` is 0) into `out`: a
+// frame view of `value`'s bytes (rt_text_view_into) when `view`, else the
+// slice as its own String (rt_text_slice_into, held inline when short). Both
+// bounds must lie in the text and between characters: a bound past the text,
+// a backwards range or a bound inside a character stops at the call's
+// location, as `slice` does (rt_text_slice_range), and leaves the empty
+// text. The result is 1, or 0 on the stop.
+rt_text_byte_slice_into: fn(out: I64, value: I64, start: I64, end: I64, exclusive: U8, view: Bool, file: I64, file_len: I64, line: I64) -> I64 {
     data_value: rt_text_data(value)
-    starts_scalar: (rt_text_byte(wrapping(data_value + start)) & I64{192}) != I64{128}
-    ends_scalar: end == len || (rt_text_byte(wrapping(data_value + end)) & I64{192}) != I64{128}
-    if (starts_scalar && ends_scalar) {
-        rt_text_slice_into(out, value, start, end)
-        return
+    len: rt_text_len(value)
+    last: rt_text_byte_cut_end(data_value, len, start, end, exclusive)
+    if (last < I64{0}) {
+        message: jet_rt_string_builder_new()
+        jet_rt_string_builder_push(message, rt_static_text("can't byte-slice "))
+        rt_text_push_number(message, len)
+        jet_rt_string_builder_push(message, rt_static_text(" bytes from "))
+        rt_text_push_number(message, start)
+        jet_rt_string_builder_push(message, rt_static_text(" to "))
+        rt_text_push_number(message, end)
+        if (last == I64{-2}) {
+            // The first bound that splits a character: the start, else the end.
+            inside: if rt_text_byte_boundary(data_value, len, start) { if (exclusive == U8{0}) { end + I64{1} } else { end } } else { start }
+            jet_rt_string_builder_push(message, rt_static_text(": byte "))
+            rt_text_push_number(message, inside)
+            jet_rt_string_builder_push(message, rt_static_text(" is inside a character"))
+        } else if (exclusive != U8{0}) {
+            jet_rt_string_builder_push(message, rt_static_text(" (exclusive)"))
+        } else {
+            jet_rt_string_builder_push(message, rt_static_text(" (inclusive)"))
+        }
+        rt_text_edit_stop(message, file, file_len, line)
+        rt_text_put_inline(out, I64{0}, I64{0})
+        return I64{0}
     }
-    rt_text_lossy_into(out, wrapping(data_value + start), end - start)
+    if (start == last) {
+        rt_text_put_inline(out, I64{0}, I64{0})
+    } else if view {
+        rt_text_view_into(out, value, start, last)
+    } else {
+        rt_text_slice_into(out, value, start, last)
+    }
+    I64{1}
+}
+
+// `text.byte_slice(range)` as its own String (JetIR BuildExpr.jet
+// ir_text_byte_slice_owned).
+#Export(c) jet_rt_text_byte_slice_owned_into: fn(out: I64, value: I64, start: I64, end: I64, exclusive: U8, file: I64, file_len: I64, line: I64) -> I64 {
+    rt_text_byte_slice_into(out, value, start, end, exclusive, false, file, file_len, line)
+}
+
+// `text.byte_slice(range)` as a zero-copy frame view when `value` outlives
+// it (JetIR BuildExpr.jet ir_text_piece); it never allocates.
+#Export(c) jet_rt_text_byte_slice_frame_into: fn(out: I64, value: I64, start: I64, end: I64, exclusive: U8, file: I64, file_len: I64, line: I64) -> I64 {
+    rt_text_byte_slice_into(out, value, start, end, exclusive, true, file, file_len, line)
 }
 
 #Export(c) jet_text_ascii_lower_into: fn(out: I64, value: I64) { text_ascii_case_into(out, value, I64{65}) }
@@ -363,17 +406,5 @@ text_ascii_case_into: fn(out: I64, value: I64, first: I64) {
         rt_text_put_inline(out, I64{0}, I64{0})
         return
     }
-    _: rt_text_slice_range(value, first, last, U8{1}, rt_text_data(file), rt_text_len(file), native_line, false, out)
-}
-
-#Export(c) jet_string_slice_builtin_into: fn(out: I64, value: I64, start: I64, end: I64) {
-    first: jet_int_owned_to_i64(start)
-    ^ok: jet_scheduler_native_propagate() == I64{0}
-    last: if ok { jet_int_owned_to_i64(end) } else { I64{0} }
-    if ok { ok = jet_scheduler_native_propagate() == I64{0} }
-    if !ok {
-        rt_text_put_inline(out, I64{0}, I64{0})
-        return
-    }
-    _: rt_text_slice_range(value, first, last, U8{1}, I64{0}, I64{0}, I64{0}, true, out)
+    _: rt_text_slice_range(value, first, last, U8{1}, rt_text_data(file), rt_text_len(file), native_line, out)
 }

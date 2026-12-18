@@ -9,12 +9,13 @@
 // All patches are staged in memory first and committed file by file with an
 // atomic rename; a failed commit restores the files already written.
 use {
-    jet_pkg_model.[AuthorityResolver, CheckedDirectory, OverlayError, PackageOverride, PatchApplication]
+    shared5: jet_pkg_model.shared5
     env_overlay_text: core.text.parse
     files: core.files
     random: core.crypto.random
     sys: core.sys
 }
+use overlay_policy: jet_pkg_model.overlay_policy
 
 OVERLAY_TEMP_ATTEMPTS: 16
 
@@ -46,7 +47,7 @@ env_overlay_io: fn(cause: String) -> IOError {
 // One opened input file and the bytes read from that same handle.
 OverlayHeldFile: struct {
     path: String,
-    parent: CheckedDirectory,
+    parent: shared5.CheckedDirectory,
     name: String,
     handle: FileReader,
     identity: OverlayInputIdentity,
@@ -57,7 +58,7 @@ OverlayHeldFile: struct {
 // One patched file waiting for commit: its original and patched bytes.
 OverlayStagedFile: struct {
     path: String,
-    parent: CheckedDirectory,
+    parent: shared5.CheckedDirectory,
     name: String,
     input: FileReader,
     identity: OverlayInputIdentity,
@@ -83,25 +84,25 @@ OverlayStage: struct {
 
 // A held authority root: patches and patched files open below it only.
 OverlayAuthority: struct {
-    resolver: AuthorityResolver,
+    resolver: shared5.AuthorityResolver,
 
-    open: fn(path: String, label: String) -[FS, Env]> OverlayAuthority OverlayError! {
-        resolver: AuthorityResolver.open(path) !! return Err(OverlayError.IO("could not open {label} authority `{path}`: {err.message()}"))
+    open: fn(path: String, label: String) -[FS, Env]> OverlayAuthority overlay_policy.OverlayError! {
+        resolver: shared5.AuthorityResolver.open(path) !! return Err(overlay_policy.OverlayError.IO("could not open {label} authority `{path}`: {err.message()}"))
         Ok(OverlayAuthority{resolver: resolver.move()})
     }
 
-    open_file: fn(self, raw: String, label: String) -[FS, Env]> OverlayHeldFile OverlayError! {
+    open_file: fn(self, raw: String, label: String) -[FS, Env]> OverlayHeldFile overlay_policy.OverlayError! {
         relative: env_overlay_safe_relative_path(raw, label)!
         self.open_relative_file(relative, label)!
     }
 
-    open_relative_file: fn(self, relative: String, label: String) -[FS, Env]> OverlayHeldFile OverlayError! {
+    open_relative_file: fn(self, relative: String, label: String) -[FS, Env]> OverlayHeldFile overlay_policy.OverlayError! {
         parent_relative: files.dirname(relative)
         parent_path: files.join(self.resolver.root, parent_relative)
-        parent: self.resolver.checked_directory(parent_relative) !! return Err(OverlayError.IO("could not open {label} parent `{parent_path}`: {err.message()}"))
+        parent: self.resolver.checked_directory(parent_relative) !! return Err(overlay_policy.OverlayError.IO("could not open {label} parent `{parent_path}`: {err.message()}"))
         name: files.basename(relative)
         if name == "" {
-            return Err(OverlayError.Patch("{label} `{relative}` has no ordinary final name"))
+            return Err(overlay_policy.OverlayError.Patch("{label} `{relative}` has no ordinary final name"))
         }
         path: files.join(self.resolver.root, relative)
         parent_handle: self.resolver.directory_handle(parent)
@@ -109,28 +110,28 @@ OverlayAuthority: struct {
             .Ok(file) -> file
             .Err(error) -> {
                 if env_overlay_is_symlink(parent_handle, name) {
-                    return Err(OverlayError.Patch("{label} `{path}` contains a symlink"))
+                    return Err(overlay_policy.OverlayError.Patch("{label} `{path}` contains a symlink"))
                 }
-                return Err(OverlayError.IO("could not read {label} `{path}`: {error:Debug}"))
+                return Err(overlay_policy.OverlayError.IO("could not read {label} `{path}`: {error:Debug}"))
             }
         }
-        info: handle.stat() !! return Err(OverlayError.IO("could not inspect {label} `{path}`: {err:Debug}"))
+        info: handle.stat() !! return Err(overlay_policy.OverlayError.IO("could not inspect {label} `{path}`: {err:Debug}"))
         if !info.is_file {
-            return Err(OverlayError.Patch("{label} `{path}` must be a regular file"))
+            return Err(overlay_policy.OverlayError.Patch("{label} `{path}` must be a regular file"))
         }
-        identity: env_overlay_identity(info) ?? return Err(OverlayError.Patch("{label} `{path}` {ENV_OVERLAY_HARD_LINKED}"))
+        identity: env_overlay_identity(info) ?? return Err(overlay_policy.OverlayError.Patch("{label} `{path}` {ENV_OVERLAY_HARD_LINKED}"))
         ^bytes: [U8]{}
         loop {
-            chunk: handle.read_bytes(65536) !! return Err(OverlayError.IO("could not read {label} `{path}`: {err:Debug}"))
+            chunk: handle.read_bytes(65536) !! return Err(overlay_policy.OverlayError.IO("could not read {label} `{path}`: {err:Debug}"))
             if chunk.len() == 0 { break }
             bytes.extend(chunk)
         }
-        after: handle.stat() !! return Err(OverlayError.IO("could not revalidate {label} `{path}`: {err:Debug}"))
+        after: handle.stat() !! return Err(overlay_policy.OverlayError.IO("could not revalidate {label} `{path}`: {err:Debug}"))
         unchanged: after.is_file && if env_overlay_identity(after) == {
             .Val(current) -> current == identity
             .None -> false
         }
-        if !unchanged { return Err(OverlayError.IO("{label} `{path}` changed while it was read")) }
+        if !unchanged { return Err(overlay_policy.OverlayError.IO("{label} `{path}` changed while it was read")) }
         Ok(OverlayHeldFile{path: path, parent: parent.move(), name: name, handle: handle.move(), identity: identity, mode: (info.mode) & 0o7777, bytes: bytes})
     }
 }
@@ -143,14 +144,14 @@ env_overlay_is_symlink: fn(parent: Directory, name: String) -[FS]> Bool {
 
 // Apply every patch of `package` (read below `workspace_root`) to the tree
 // below `source_root`: all or nothing.
-env_apply_overlay_patches: fn(workspace_root: String, source_root: String, package: PackageOverride) -[FS, Env, Rand]> [PatchApplication] OverlayError! {
+env_apply_overlay_patches: fn(workspace_root: String, source_root: String, package: overlay_policy.PackageOverride) -[FS, Env, Rand]> [overlay_policy.PatchApplication] overlay_policy.OverlayError! {
     workspace: OverlayAuthority.open(workspace_root, "workspace root")!
     source: OverlayAuthority.open(source_root, "source root")!
     ^stage: OverlayStage.new()
-    ^applied: [PatchApplication]{}
+    ^applied: [overlay_policy.PatchApplication]{}
     loop patch in package.patches {
         patch_file: workspace.open_file(patch, "patch")!
-        text: String.from_bytes(patch_file.bytes) !! return Err(OverlayError.IO("could not read patch `{patch_file.path}`: patch is not valid UTF-8"))
+        text: String.from_bytes(patch_file.bytes) !! return Err(overlay_policy.OverlayError.IO("could not read patch `{patch_file.path}`: patch is not valid UTF-8"))
         applications: env_overlay_apply_unified_patch_staged(source, text, ^stage)!
         loop application in applications { applied.push(application) }
     }
@@ -177,8 +178,8 @@ env_overlay_strip_carriage_return: fn(line: String) -> String {
 }
 
 // Stage one unified diff against `source`; repeated files compose in order.
-env_overlay_apply_unified_patch_staged: fn(source: OverlayAuthority, patch_text: String, stage: ^OverlayStage) -[FS, Env]> [PatchApplication] OverlayError! {
-    ^applications: [PatchApplication]{}
+env_overlay_apply_unified_patch_staged: fn(source: OverlayAuthority, patch_text: String, stage: ^OverlayStage) -[FS, Env]> [overlay_policy.PatchApplication] overlay_policy.OverlayError! {
+    ^applications: [overlay_policy.PatchApplication]{}
     lines: env_overlay_lines(patch_text)
     ^at: 0
     loop at < lines.len() {
@@ -186,7 +187,7 @@ env_overlay_apply_unified_patch_staged: fn(source: OverlayAuthority, patch_text:
         at += 1
         if !line.starts_with("--- ") { skip }
         if at >= lines.len() || !lines[at].starts_with("+++ ") {
-            return Err(OverlayError.Patch("patch missing `+++` line"))
+            return Err(overlay_policy.OverlayError.Patch("patch missing `+++` line"))
         }
         target: env_overlay_normalize_patch_path(lines[at].removeprefix("+++ ").trim())
         at += 1
@@ -194,18 +195,18 @@ env_overlay_apply_unified_patch_staged: fn(source: OverlayAuthority, patch_text:
         if !stage.entries.has_key(relative) {
             opened: source.open_relative_file(relative, "patched file")!
             stage.entries[relative] = OverlayStagedFile{
-                path: opened.path,
+                path: opened.path.copy(),
                 parent: opened.parent.move(),
-                name: opened.name,
+                name: opened.name.copy(),
                 input: opened.handle.move(),
                 identity: opened.identity,
                 mode: opened.mode,
-                original: opened.bytes,
-                output: opened.bytes,
+                original: opened.bytes.copy(),
+                output: opened.bytes.copy(),
             }
         }
         original: stage.entries[relative].output
-        text: String.from_bytes(original) !! return Err(OverlayError.Patch("patched file `{target}` is not valid UTF-8"))
+        text: String.from_bytes(original) !! return Err(overlay_policy.OverlayError.Patch("patched file `{target}` is not valid UTF-8"))
         ^file_lines: env_overlay_lines(text)
         trailing_newline: text.ends_with("\n")
         ^added: 0
@@ -220,17 +221,17 @@ env_overlay_apply_unified_patch_staged: fn(source: OverlayAuthority, patch_text:
             ^new_seen: 0
             loop !(old_seen == range.old_count && new_seen == range.new_count) {
                 if at >= lines.len() {
-                    return Err(OverlayError.Patch("patch hunk body ended unexpectedly"))
+                    return Err(overlay_policy.OverlayError.Patch("patch hunk body ended unexpectedly"))
                 }
                 hunk_line: lines[at]
                 at += 1
                 if hunk_line == OVERLAY_NO_NEWLINE_MARKER { skip }
-                if hunk_line == "" { return Err(OverlayError.Patch("unsupported empty patch line")) }
-                body: String.from_bytes(hunk_line.bytes()[1..<hunk_line.bytes().len()]) !! return Err(OverlayError.Patch("unsupported patch line `{hunk_line}`"))
+                if hunk_line == "" { return Err(overlay_policy.OverlayError.Patch("unsupported empty patch line")) }
+                body: String.from_bytes(hunk_line.bytes()[1..<hunk_line.bytes().len()]) !! return Err(overlay_policy.OverlayError.Patch("unsupported patch line `{hunk_line}`"))
                 if {
                     hunk_line.starts_with(" ") -> {
                         if index >= file_lines.len() || file_lines[index] != body {
-                            return Err(OverlayError.Patch("patch context did not match `{target}`"))
+                            return Err(overlay_policy.OverlayError.Patch("patch context did not match `{target}`"))
                         }
                         index += 1
                         old_seen += 1
@@ -238,7 +239,7 @@ env_overlay_apply_unified_patch_staged: fn(source: OverlayAuthority, patch_text:
                     }
                     hunk_line.starts_with("-") -> {
                         if index >= file_lines.len() || file_lines[index] != body {
-                            return Err(OverlayError.Patch("patch removal did not match `{target}`"))
+                            return Err(overlay_policy.OverlayError.Patch("patch removal did not match `{target}`"))
                         }
                         _: file_lines.remove(index, .Slot)
                         removed += 1
@@ -246,31 +247,31 @@ env_overlay_apply_unified_patch_staged: fn(source: OverlayAuthority, patch_text:
                     }
                     hunk_line.starts_with("+") -> {
                         if index > file_lines.len() {
-                            return Err(OverlayError.Patch("patch insertion is outside `{target}`"))
+                            return Err(overlay_policy.OverlayError.Patch("patch insertion is outside `{target}`"))
                         }
                         file_lines.insert(index, body)
                         index += 1
                         added += 1
                         new_seen += 1
                     }
-                    else -> return Err(OverlayError.Patch("unsupported patch line `{hunk_line}`"))
+                    else -> return Err(overlay_policy.OverlayError.Patch("unsupported patch line `{hunk_line}`"))
                 }
             }
         }
-        if !had_hunk { return Err(OverlayError.Patch("patch for `{target}` has no hunks")) }
+        if !had_hunk { return Err(overlay_policy.OverlayError.Patch("patch for `{target}` has no hunks")) }
         ^output: file_lines.join("\n")
         if trailing_newline { output = "{output}\n" }
         stage.entries[relative].output = output.bytes()
-        applications.push(PatchApplication{path: target, added: added, removed: removed})
+        applications.push(overlay_policy.PatchApplication{path: target, added: added, removed: removed})
     }
-    if applications.len() == 0 { return Err(OverlayError.Patch("patch contains no file hunks")) }
+    if applications.len() == 0 { return Err(overlay_policy.OverlayError.Patch("patch contains no file hunks")) }
     Ok(applications)
 }
 
 // A non-empty relative path of plain names; returns it normalized the way
 // `Path::components` reads it (empty and interior `.` parts dropped).
-env_overlay_safe_relative_path: fn(raw: String, label: String) -> String OverlayError! {
-    refusal: OverlayError.Patch("{label} path `{raw}` must be a non-empty relative path without `..`")
+env_overlay_safe_relative_path: fn(raw: String, label: String) -> String overlay_policy.OverlayError! {
+    refusal: overlay_policy.OverlayError.Patch("{label} path `{raw}` must be a non-empty relative path without `..`")
     if raw == "" || files.is_abs(raw) || raw.contains("\\") || env_overlay_has_control(raw) {
         return Err(refusal)
     }
@@ -303,8 +304,8 @@ env_overlay_has_control: fn(raw: String) -> Bool {
 // Commit changed files in path order; on failure restore the ones already
 // written and report both the commit and any rollback failure. `after_commit`
 // borrows the committed path; the stage retains all of its descriptor owners.
-env_overlay_commit_staged: fn(source: OverlayAuthority, stage: OverlayStage, after_commit: fn(String) -[FS]>) -[FS, Env, Rand]> OverlayError! {
-    root: source.resolver.checked_directory(".") !! return Err(OverlayError.IO("could not validate source authority: {err.message()}"))
+env_overlay_commit_staged: fn(source: OverlayAuthority, stage: OverlayStage, after_commit: fn(String) -[FS]>) -[FS, Env, Rand]> overlay_policy.OverlayError! {
+    root: source.resolver.checked_directory(".") !! return Err(overlay_policy.OverlayError.IO("could not validate source authority: {err.message()}"))
     root_handle: source.resolver.directory_handle(root)
     ^committed: [String]{}
     keys: stage.sorted_keys()
@@ -323,7 +324,7 @@ env_overlay_commit_staged: fn(source: OverlayAuthority, stage: OverlayStage, aft
                 at -= 1
             }
             suffix: if rollback_errors.len() == 0 { "" } else { "; rollback failed: {rollback_errors.join("; ")}" }
-            return Err(OverlayError.IO("could not commit patched file `{stage.entries[key].path}`: {error:Debug}{suffix}"))
+            return Err(overlay_policy.OverlayError.IO("could not commit patched file `{stage.entries[key].path}`: {error:Debug}{suffix}"))
         }
         committed.push(key.copy())
         after_commit(stage.entries[key].path)
@@ -411,22 +412,22 @@ env_overlay_publish: fn(entry: OverlayStagedFile, parent: Directory, file: ^File
 }
 
 // `@@ -a,b +c,d @@` -> (old start, old count, new count).
-env_overlay_parse_hunk_range: fn(header: String) -> {old_start: Int, old_count: Int, new_count: Int} OverlayError! {
+env_overlay_parse_hunk_range: fn(header: String) -> {old_start: Int, old_count: Int, new_count: Int} overlay_policy.OverlayError! {
     ^old_part: String?{None}
     ^new_part: String?{None}
     loop word in env_overlay_text.split_ws(header) {
         if old_part == None && word.starts_with("-") { old_part = Val(word) }
         if new_part == None && word.starts_with("+") { new_part = Val(word) }
     }
-    old: old_part ?? return Err(OverlayError.Patch("patch hunk missing old range"))
-    new: new_part ?? return Err(OverlayError.Patch("patch hunk missing new range"))
+    old: old_part ?? return Err(overlay_policy.OverlayError.Patch("patch hunk missing old range"))
+    new: new_part ?? return Err(overlay_policy.OverlayError.Patch("patch hunk missing new range"))
     old_side: env_overlay_parse_hunk_side(old, "-")!
     new_side: env_overlay_parse_hunk_side(new, "+")!
     Ok({old_start: old_side.start, old_count: old_side.count, new_count: new_side.count})
 }
 
-env_overlay_parse_hunk_side: fn(raw: String, prefix: String) -> {start: Int, count: Int} OverlayError! {
-    bad: OverlayError.Patch("patch hunk has bad range")
+env_overlay_parse_hunk_side: fn(raw: String, prefix: String) -> {start: Int, count: Int} overlay_policy.OverlayError! {
+    bad: overlay_policy.OverlayError.Patch("patch hunk has bad range")
     ^trimmed: raw
     loop trimmed.starts_with(prefix) { trimmed = trimmed.removeprefix(prefix) }
     parts: trimmed.split(",").to_list()

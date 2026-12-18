@@ -74,6 +74,7 @@ SQLBuilder: trait {
 // byte offset `a.ctx.tail`.
 
 #Allow(Jet.RawMultilineHtml, "SQL grammar uses `<` and `>` comparison operators")
+#StepLimit(50000000)
 priv Step: Grammar{
         step            : ';' # Semi
                         | stmt=statement term=stmt_term # Stmt
@@ -1443,10 +1444,10 @@ priv walk_cmp_expr: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
 priv apply_cmp_tail: fn(a: ^ast.AST, nodes: [SQLNode], lhs: Int, ni: Int) -> Int {
     kids: nodes[ni].children
     op_s: tok_str(a, nodes, kids[0])
-    op: if {
-        op_s == "<" -> tk.TK_LT
-        op_s == "<=" -> tk.TK_LE
-        op_s == ">" -> tk.TK_GT
+    op: if op_s == {
+        "<" -> tk.TK_LT
+        "<=" -> tk.TK_LE
+        ">" -> tk.TK_GT
         else -> tk.TK_GE
     }
     rhs: walk_val_expr(^a, nodes, kids[1])
@@ -1469,16 +1470,16 @@ priv apply_val_bin: fn(a: ^ast.AST, op_tok: ast.SQLTok, op_s: String, lhs: Int, 
         l: ast.expr_list_append(^a, l1, rhs)
         return ast.expr_function(^a, l, op_tok, 0)
     }
-    op: if {
-        op_s == "||" -> tk.TK_CONCAT
-        op_s == "*" -> tk.TK_STAR
-        op_s == "/" -> tk.TK_SLASH
-        op_s == "%" -> tk.TK_REM
-        op_s == "+" -> tk.TK_PLUS
-        op_s == "-" -> tk.TK_MINUS
-        op_s == "&" -> tk.TK_BITAND
-        op_s == "|" -> tk.TK_BITOR
-        op_s == "<<" -> tk.TK_LSHIFT
+    op: if op_s == {
+        "||" -> tk.TK_CONCAT
+        "*" -> tk.TK_STAR
+        "/" -> tk.TK_SLASH
+        "%" -> tk.TK_REM
+        "+" -> tk.TK_PLUS
+        "-" -> tk.TK_MINUS
+        "&" -> tk.TK_BITAND
+        "|" -> tk.TK_BITOR
+        "<<" -> tk.TK_LSHIFT
         else -> tk.TK_RSHIFT
     }
     ast.pexpr(^a, op, lhs, rhs)
@@ -1501,9 +1502,9 @@ priv walk_val_expr: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
         // Unary prefix +, -, ~
         op_s: tok_str(a, nodes, first)
         sub: walk_val_expr(^a, nodes, kids[1])
-        uop: if {
-            op_s == "+" -> tk.TK_UPLUS
-            op_s == "-" -> tk.TK_UMINUS
+        uop: if op_s == {
+            "+" -> tk.TK_UPLUS
+            "-" -> tk.TK_UMINUS
             else -> tk.TK_BITNOT
         }
         acc = ast.pexpr(^a, uop, sub, -1)
@@ -1529,9 +1530,9 @@ priv walk_unary_atom: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
     if is_rule(nodes, kids[0], .AtomExpr) { return walk_atom(^a, nodes, kids[0]) }
     op_s: tok_str(a, nodes, kids[0])
     sub: walk_unary_atom(^a, nodes, kids[1])
-    uop: if {
-        op_s == "+" -> tk.TK_UPLUS
-        op_s == "-" -> tk.TK_UMINUS
+    uop: if op_s == {
+        "+" -> tk.TK_UPLUS
+        "-" -> tk.TK_UMINUS
         else -> tk.TK_BITNOT
     }
     ast.pexpr(^a, uop, sub, -1)
@@ -1545,9 +1546,9 @@ priv walk_restricted_val: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
     if kids[0] >= 0 && nodes[kids[0]].tok >= 0 {
         op_s: tok_str(a, nodes, kids[0])
         sub: walk_val_expr(^a, nodes, kids[1])
-        uop: if {
-            op_s == "+" -> tk.TK_UPLUS
-            op_s == "-" -> tk.TK_UMINUS
+        uop: if op_s == {
+            "+" -> tk.TK_UPLUS
+            "-" -> tk.TK_UMINUS
             else -> tk.TK_BITNOT
         }
         return ast.pexpr(^a, uop, sub, -1)
@@ -1998,9 +1999,9 @@ priv walk_join_op: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
     loop c in kids {
         if is_rule(nodes, c, .JoinKeyword) { kws.push(node_tok(nodes, c)) }
     }
-    t1: if kws.len() > 0 { kws[0] } else { no_tok() }
-    t2: if kws.len() > 1 { kws[1] } else { no_tok() }
-    t3: if kws.len() > 2 { kws[2] } else { no_tok() }
+    t1: if kws.len() > 0 { kws[0].copy() } else { no_tok() }
+    t2: if kws.len() > 1 { kws[1].copy() } else { no_tok() }
+    t3: if kws.len() > 2 { kws[2].copy() } else { no_tok() }
     ast.join_type(^a, t1, t2, t3)
 }
 
@@ -2448,7 +2449,7 @@ priv walk_trigger_step: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
                 ast.error(^a, "the INDEXED BY clause is not allowed on UPDATE or DELETE statements within triggers")
             }
         }
-        tname: if q.second.n > 0 { q.second } else { q.first }
+        tname: if q.second.n > 0 { q.second.copy() } else { q.first.copy() }
         sets: walk_set_items(^a, nodes, bk)
         from: walk_from_clause(^a, nodes, find_rule(nodes, bk, .FromClause))
         wh: walk_where_clause(^a, nodes, find_rule(nodes, bk, .WhereClause))
@@ -2468,7 +2469,7 @@ priv walk_trigger_step: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
                 ast.error(^a, "the INDEXED BY clause is not allowed on UPDATE or DELETE statements within triggers")
             }
         }
-        tname: if q.second.n > 0 { q.second } else { q.first }
+        tname: if q.second.n > 0 { q.second.copy() } else { q.first.copy() }
         wh: walk_where_clause(^a, nodes, find_rule(nodes, bk, .WhereClause))
         tb: ast.tok_bytes(a, tname)
         return ast.trigger_delete_step(^a, tb, wh, nodes[bk].start, stmt_end)
@@ -2480,7 +2481,7 @@ priv walk_trigger_step: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
     if q.second.n > 0 {
         ast.error(^a, "qualified table names are not allowed on INSERT, UPDATE, and DELETE statements within triggers")
     }
-    tname: if q.second.n > 0 { q.second } else { q.first }
+    tname: if q.second.n > 0 { q.second.copy() } else { q.first.copy() }
     ^cols: -1
     ibk: nodes[bk].children
     loop (idx, c) in ibk {
@@ -2578,7 +2579,7 @@ priv walk_create: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, nodes: [SQLNode], ni: In
                 if is_rule(nodes, ti, .ColumnDef) {
                     walk_column_def<B>(^b, ^a, nodes, ti)
                 } else {
-                    if cons_tok.z < 0 && last_comma.z >= 0 { cons_tok = last_comma }
+                    if cons_tok.z < 0 && last_comma.z >= 0 { cons_tok = last_comma.copy() }
                     walk_table_constraint<B>(^b, ^a, nodes, ti)
                 }
             }
@@ -2638,7 +2639,7 @@ priv walk_create: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, nodes: [SQLNode], ni: In
             end_tok = node_tok(nodes, c)
         }
     }
-    start_tok: if trig_q.second.n == 0 { trig_q.first } else { trig_q.second }
+    start_tok: if trig_q.second.n == 0 { trig_q.first.copy() } else { trig_q.second.copy() }
     all_tok: ast.SQLTok{z: start_tok.z, n: end_tok.z - start_tok.z + end_tok.n}
     b.finish_trigger(^a, head_step, all_tok)
 }
@@ -2846,37 +2847,40 @@ priv report_parse_error: fn(a: ^ast.AST, sql: [U8], raw_off: Int, sql_end: Int) 
     b0: sql_byte(sql, off)
     b1: if off + 1 < sql_end { sql_byte(sql, off + 1) } else { 0 }
     // Unterminated quoted literal or bracketed identifier -> unrecognized token
-    if b0 == 39 || b0 == 34 || b0 == 96 {
-        ^i: off + 1
-        ^closed: false
-        loop i < sql_end {
-            if sql_byte(sql, i) == b0 {
-                if i + 1 < sql_end && sql_byte(sql, i + 1) == b0 {
-                    i += 2
-                    skip
+    if b0 == {
+        39 | 34 | 96 -> {
+            ^i: off + 1
+            ^closed: false
+            loop i < sql_end {
+                if sql_byte(sql, i) == b0 {
+                    if i + 1 < sql_end && sql_byte(sql, i + 1) == b0 {
+                        i += 2
+                        skip
+                    }
+                    closed = true
+                    i += 1
+                    break
                 }
-                closed = true
                 i += 1
-                break
             }
-            i += 1
+            txt: ast.tok_text(a, ast.SQLTok{z: off, n: i - off})
+            if !closed { ast.error_at(^a, "unrecognized token: \"{txt}\"", off)
+            } else { ast.error_at(^a, "near \"{txt}\": syntax error", off) }
+            return
         }
-        txt: ast.tok_text(a, ast.SQLTok{z: off, n: i - off})
-        if !closed { ast.error_at(^a, "unrecognized token: \"{txt}\"", off)
-        } else { ast.error_at(^a, "near \"{txt}\": syntax error", off) }
-        return
-    }
-    if b0 == 91 {
-        ^i: off + 1
-        loop i < sql_end && sql_byte(sql, i) != 93 { i += 1 }
-        if i < sql_end {
-            txt: ast.tok_text(a, ast.SQLTok{z: off, n: i + 1 - off})
-            ast.error_at(^a, "near \"{txt}\": syntax error", off)
-        } else {
-            txt: ast.tok_text(a, ast.SQLTok{z: off, n: sql_end - off})
-            ast.error_at(^a, "unrecognized token: \"{txt}\"", off)
+        91 -> {
+            ^i: off + 1
+            loop i < sql_end && sql_byte(sql, i) != 93 { i += 1 }
+            if i < sql_end {
+                txt: ast.tok_text(a, ast.SQLTok{z: off, n: i + 1 - off})
+                ast.error_at(^a, "near \"{txt}\": syntax error", off)
+            } else {
+                txt: ast.tok_text(a, ast.SQLTok{z: off, n: sql_end - off})
+                ast.error_at(^a, "unrecognized token: \"{txt}\"", off)
+            }
+            return
         }
-        return
+        else -> {}
     }
     // Malformed blob literal X'...'
     if (b0 == 88 || b0 == 120) && b1 == 39 {
@@ -3009,7 +3013,7 @@ run_parser: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST) -[DB]> Int {
             ast.error_at(^a, "near \"{txt}\": syntax error", sink.bad_reserved_start)
             break
         }
-        a.ctx.last_token = sink.last_tok
+        a.ctx.last_token = sink.last_tok.copy()
         if sink.nodes.len() > 0 {
             stmt_node: find_rule(sink.nodes, 0, .Statement)
             if stmt_node >= 0 {
@@ -3242,7 +3246,7 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
 #Test("a SELECT parses into one statement") {
     ^a: ast.new_ast()
     ^r: new_recorder()
-    assert(parse_with(a, r, "SELECT a, b + 1 AS c FROM t WHERE x > 2 ORDER BY a DESC LIMIT 3") == 0)
+    assert(parse_with(^a, ^r, "SELECT a, b + 1 AS c FROM t WHERE x > 2 ORDER BY a DESC LIMIT 3") == 0)
     assert(r.log == [String]{"select", "finish"})
     sel: r.sel
     assert(ast.list_len(a, a.selects[sel].elist) == 2)
@@ -3256,12 +3260,12 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
 #Test("syntax errors report the token") {
     ^a: ast.new_ast()
     ^r: new_recorder()
-    assert(parse_with(a, r, "SELEC 1") == 1)
+    assert(parse_with(^a, ^r, "SELEC 1") == 1)
     assert(a.ctx.errmsg == Val("near \"SELEC\": syntax error"))
     assert(a.err_offset == 0)
-    assert(parse_with(a, r, "SELECT 1 +") == 1)
+    assert(parse_with(^a, ^r, "SELECT 1 +") == 1)
     assert(a.ctx.errmsg == Val("incomplete input"))
-    assert(parse_with(a, r, "SELECT 'abc") == 1)
+    assert(parse_with(^a, ^r, "SELECT 'abc") == 1)
     assert(a.ctx.errmsg == Val("unrecognized token: \"'abc\""))
     assert(a.err_offset == 7)
 }
@@ -3269,26 +3273,26 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
 #Test("CREATE TABLE drives the table builder") {
     ^a: ast.new_ast()
     ^r: new_recorder()
-    assert(parse_with(a, r, "CREATE TABLE IF NOT EXISTS t(a INTEGER PRIMARY KEY DESC, b VARCHAR(10) NOT NULL DEFAULT 'x', c CHECK(c > 0), UNIQUE(b)) WITHOUT ROWID, STRICT") == 0)
+    assert(parse_with(^a, ^r, "CREATE TABLE IF NOT EXISTS t(a INTEGER PRIMARY KEY DESC, b VARCHAR(10) NOT NULL DEFAULT 'x', c CHECK(c > 0), UNIQUE(b)) WITHOUT ROWID, STRICT") == 0)
     opts: ast.TF_WITHOUT_ROWID | ast.TF_NO_VISIBLE_ROWID | ast.TF_STRICT
     dflt: ast.OE_DEFAULT
     assert(r.log == [String]{"start_table t| temp=0 view=0 virtual=0 noerr=1", "column a INTEGER", "primary_key list=-1 onerr={dflt} autoinc=0 order=1", "column b VARCHAR(10)", "not_null {dflt}", "default 'x'", "column c ", "check (c > 0", "create_index  cols=1 onerr={dflt} type=1", "end_table ) opts={opts} select=-1", "finish"})
-    assert(parse_with(a, r, "CREATE TABLE t(a) WITHOUT oid") == 1)
+    assert(parse_with(^a, ^r, "CREATE TABLE t(a) WITHOUT oid") == 1)
     assert(a.ctx.errmsg == Val("unknown table option: oid"))
 }
 
 #Test("compound selects link and VALUES rows stay one compound") {
     ^a: ast.new_ast()
     ^r: new_recorder()
-    assert(parse_with(a, r, "SELECT 1 UNION SELECT 2 ORDER BY 1") == 0)
+    assert(parse_with(^a, ^r, "SELECT 1 UNION SELECT 2 ORDER BY 1") == 0)
     s2: r.sel
     s1: a.selects[s2].prior
     assert(a.selects[s2].op == tk.TK_UNION)
     assert(a.selects[s1].next_sel == s2)
     assert(a.ctx.has_compound)
-    assert(parse_with(a, r, "SELECT 1 ORDER BY 1 UNION SELECT 2") == 1)
+    assert(parse_with(^a, ^r, "SELECT 1 ORDER BY 1 UNION SELECT 2") == 1)
     assert(a.ctx.errmsg == Val("ORDER BY clause should come after UNION not before"))
-    assert(parse_with(a, r, "VALUES (1), (2), (3)") == 0)
+    assert(parse_with(^a, ^r, "VALUES (1), (2), (3)") == 0)
     v: r.sel
     assert(a.selects[v].op == tk.TK_ALL)
     assert(a.selects[v].sel_flags & ast.SF_MULTI_VALUE != 0)
@@ -3298,7 +3302,7 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
 #Test("IN lists simplify as parse.y does") {
     ^a: ast.new_ast()
     ^r: new_recorder()
-    assert(parse_with(a, r, "SELECT x IN (1), x NOT IN (), x IN (1, 2), x IN (SELECT 1)") == 0)
+    assert(parse_with(^a, ^r, "SELECT x IN (1), x NOT IN (), x IN (1, 2), x IN (SELECT 1)") == 0)
     l: a.selects[r.sel].elist
     e0: ast.list_expr(a, l, 0)
     assert(a.exprs[e0].op == tk.TK_EQ)
@@ -3317,7 +3321,7 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
 #Test("operators, LIKE and IS NULL build the right nodes") {
     ^a: ast.new_ast()
     ^r: new_recorder()
-    assert(parse_with(a, r, "SELECT a NOT LIKE 'x%' ESCAPE '!', b IS NULL, c IS NOT d, -e, f BETWEEN 1 AND 2, CAST(g AS TEXT), h COLLATE nocase") == 0)
+    assert(parse_with(^a, ^r, "SELECT a NOT LIKE 'x%' ESCAPE '!', b IS NULL, c IS NOT d, -e, f BETWEEN 1 AND 2, CAST(g AS TEXT), h COLLATE nocase") == 0)
     l: a.selects[r.sel].elist
     e0: ast.list_expr(a, l, 0)
     assert(a.exprs[e0].op == tk.TK_NOT)
@@ -3338,7 +3342,7 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
 #Test("window functions take their frame") {
     ^a: ast.new_ast()
     ^r: new_recorder()
-    assert(parse_with(a, r, "SELECT sum(a) OVER (PARTITION BY b ORDER BY c ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), count(*) FILTER (WHERE a > 0) OVER w FROM t WINDOW w AS (ORDER BY a)") == 0)
+    assert(parse_with(^a, ^r, "SELECT sum(a) OVER (PARTITION BY b ORDER BY c ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), count(*) FILTER (WHERE a > 0) OVER w FROM t WINDOW w AS (ORDER BY a)") == 0)
     l: a.selects[r.sel].elist
     f: ast.list_expr(a, l, 0)
     assert(ast.has(a, f, ast.EP_WIN_FUNC))
@@ -3356,18 +3360,18 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
 #Test("triggers collect their steps") {
     ^a: ast.new_ast()
     ^r: new_recorder()
-    assert(parse_with(a, r, "CREATE TRIGGER tr AFTER INSERT ON t BEGIN UPDATE t SET a = 1; DELETE FROM t WHERE a = 2; END") == 0)
+    assert(parse_with(^a, ^r, "CREATE TRIGGER tr AFTER INSERT ON t BEGIN UPDATE t SET a = 1; DELETE FROM t WHERE a = 2; END") == 0)
     after: tk.TK_AFTER
     ins: tk.TK_INSERT
     assert(r.log == [String]{"begin_trigger tr time={after} op={ins}", "finish_trigger steps=2 tr AFTER INSERT ON t BEGIN UPDATE t SET a = 1; DELETE FROM t WHERE a = 2; END", "finish"})
-    assert(parse_with(a, r, "CREATE TRIGGER tr AFTER INSERT ON t BEGIN DELETE FROM main.t; END") == 1)
+    assert(parse_with(^a, ^r, "CREATE TRIGGER tr AFTER INSERT ON t BEGIN DELETE FROM main.t; END") == 1)
     assert(a.ctx.errmsg == Val("qualified table names are not allowed on INSERT, UPDATE, and DELETE statements within triggers"))
 }
 
 #Test("statements of every kind reach the builder") {
     ^a: ast.new_ast()
     ^r: new_recorder()
-    assert(parse_with(a, r, "BEGIN IMMEDIATE; INSERT OR REPLACE INTO t(a) VALUES (1) ON CONFLICT DO NOTHING; PRAGMA main.cache_size = -100; ALTER TABLE t ADD COLUMN d INT DEFAULT 0; COMMIT") == 0)
+    assert(parse_with(^a, ^r, "BEGIN IMMEDIATE; INSERT OR REPLACE INTO t(a) VALUES (1) ON CONFLICT DO NOTHING; PRAGMA main.cache_size = -100; ALTER TABLE t ADD COLUMN d INT DEFAULT 0; COMMIT") == 0)
     imm: tk.TK_IMMEDIATE
     rep: ast.OE_REPLACE
     com: tk.TK_COMMIT
@@ -3377,7 +3381,7 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
 #Test("variables number as sqlite3ExprAssignVarNumber does") {
     ^a: ast.new_ast()
     ^r: new_recorder()
-    assert(parse_with(a, r, "SELECT ?, ?5, :x, :x, ?") == 0)
+    assert(parse_with(^a, ^r, "SELECT ?, ?5, :x, :x, ?") == 0)
     l: a.selects[r.sel].elist
     assert(a.exprs[ast.list_expr(a, l, 0)].icolumn == 1)
     assert(a.exprs[ast.list_expr(a, l, 1)].icolumn == 5)
@@ -3385,7 +3389,7 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
     assert(a.exprs[ast.list_expr(a, l, 3)].icolumn == 6)
     assert(a.exprs[ast.list_expr(a, l, 4)].icolumn == 7)
     assert(a.ctx.nvar == 7)
-    assert(parse_with(a, r, "SELECT #1") == 1)
+    assert(parse_with(^a, ^r, "SELECT #1") == 1)
     assert(a.ctx.errmsg == Val("near \"#1\": syntax error"))
 }
 
@@ -3396,7 +3400,7 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
     loop _i in 0..<120 { sql = "{sql}(" }
     sql = "{sql}1"
     loop _i in 0..<120 { sql = "{sql})" }
-    assert(parse_with(a, r, sql) == 1)
+    assert(parse_with(^a, ^r, sql) == 1)
     assert(a.ctx.errmsg == Val("parser stack overflow"))
 }
 
@@ -3404,7 +3408,7 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
     ^a: ast.new_ast()
     ^r: new_recorder()
     a.limits[ast.LIMIT_SQL_LENGTH] = 10
-    assert(parse_with(a, r, "SELECT 1, 2, 3") == 1)
+    assert(parse_with(^a, ^r, "SELECT 1, 2, 3") == 1)
     assert(a.ctx.rc == base.TOOBIG)
     assert(a.ctx.errmsg == Val("string or blob too big"))
 }
@@ -3413,7 +3417,7 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
     ^a: ast.new_ast()
     ^r: new_recorder()
     // Comparison `<` binds tighter than equality `=`: `a = b < c` -> `a = (b < c)`
-    assert(parse_with(a, r, "SELECT a = b < c, 1 + 2 * 3 FROM t1 JOIN t2 ON t1.a * 2 + 1 = t2.b") == 0)
+    assert(parse_with(^a, ^r, "SELECT a = b < c, 1 + 2 * 3 FROM t1 JOIN t2 ON t1.a * 2 + 1 = t2.b") == 0)
     l: a.selects[r.sel].elist
     e0: ast.list_expr(a, l, 0)
     assert(a.exprs[e0].op == tk.TK_EQ)
@@ -3422,10 +3426,10 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
     assert(a.exprs[e1].op == tk.TK_PLUS)
     assert(a.exprs[a.exprs[e1].right].op == tk.TK_STAR)
     // Illegal tokens: odd-length hex blob, number+ident, missing semicolon
-    assert(parse_with(a, r, "SELECT x'abc'") == 1)
-    assert(parse_with(a, r, "SELECT 12abc") == 1)
-    assert(parse_with(a, r, "SELECT 1 SELECT 2") == 1)
-    assert(parse_with(a, r, "CREATE TABLE select (x INT)") == 1)
+    assert(parse_with(^a, ^r, "SELECT x'abc'") == 1)
+    assert(parse_with(^a, ^r, "SELECT 12abc") == 1)
+    assert(parse_with(^a, ^r, "SELECT 1 SELECT 2") == 1)
+    assert(parse_with(^a, ^r, "CREATE TABLE select (x INT)") == 1)
 }
 
 #Test("engine grammar parses the full 72-statement SQLite 3.45.0 corpus") {
@@ -3506,7 +3510,7 @@ parse_with: fn(a: ^ast.AST, r: ^SQLRecorder, sql: String) -> Int {
     loop (idx, stmt) in corpus {
         ^a: ast.new_ast()
         ^r: new_recorder()
-        rc: parse_with(a, r, stmt)
+        rc: parse_with(^a, ^r, stmt)
         assert(rc == 0, "corpus[{idx}] failed: {stmt} -> {a.ctx.errmsg}")
         assert(r.log.len() >= 2, "corpus[{idx}] produced no builder events")
     }

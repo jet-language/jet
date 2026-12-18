@@ -1,0 +1,28 @@
+# A service that keeps failing is restarted exactly as many times as its
+# restart budget allows, then the supervisor stops restarting it, records
+# the generation as failed, and `up` reports the exhausted budget.
+requires: os-name:linux
+env: JETPACK_ROOT={work}/root
+env: HOME={work}/home
+env: PATH={work}/bin:{env:PATH}
+env: JETPACK_FAKE_SYSTEMD_STATE={work}/state
+env: JETPACK_SERVICE_HEALTH_TIMEOUT_MS=30000
+mkdir: root
+mkdir: home
+mkdir: state
+mkdir: project
+copy: {root}/Tests/Cases/JetpackServices/ServicesUpHealthLogsDownRoundtrip.fixture/bin bin
+chmod: bin/systemd-run 755
+chmod: bin/systemctl 755
+write: project/env.jet bounded_restart_budget_stops_after_max.env.template
+write: project/run.jet bounded_restart_budget_stops_after_max.run.template
+step: jetpack config trust add {work}/project
+step: jetpack services up --no-color
+cwd: project
+exit: nonzero
+stderr: ~ "restart limit exhausted" # the budget, not the readiness deadline, ended the wait
+await: file project/.jet/services/api/pid absent timeout 30s every 50ms
+step: sleep 1
+file: starts = "start\nstart\nstart\n" # the first start and the two restarts `max: 2` allows, and no more
+file: project/.jet/services/api/lifecycle ~ "phase=failed" # the exhausted generation is failed
+file: project/.jet/services/api/supervisor.error ~ "service restart limit exhausted" # the supervisor kept why

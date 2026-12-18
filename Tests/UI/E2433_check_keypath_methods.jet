@@ -1,0 +1,101 @@
+// Unmasked `#Check` write-path tests for `KeyPath.set` / `KeyPath.modify`,
+// generic `KeyPath<T, V>` and compound-root `KeyPath<Box<T>, V>` forwarding,
+// mutating collection builtins on `#Check` fields, and mutating `^self` methods
+// on `#Check` fields, while non-`#Check` mutators and self-methods on `#Check`
+// structs remain accepted.
+#Check(.end > .start, "ends after it starts")
+Stay: struct {
+    start: Int,
+    end: Int,
+}
+
+Plain: struct {
+    value: Int,
+}
+
+Wrapper: struct {
+    stay: Stay,
+}
+
+Box: struct<T> {
+    inner: T,
+}
+
+ShipAddress: struct {
+    country: String,
+
+    set_country: fn(^self, next: String) {
+        self.country = next.copy()
+    }
+}
+
+#Check(.ship_to.country == "US", "US destination required", at: .ship_to.country)
+ShipOrder: struct {
+    ship_to: ShipAddress,
+    notes: [String],
+
+    touch: fn(^self) {
+        self.notes.push("touched")
+    }
+}
+
+#Check(.items.len() > 0, "bag must be non-empty")
+Bag: struct {
+    items: [Int],
+    tags: [String],
+}
+
+PlainBag: struct {
+    items: [Int],
+}
+
+forward_set: fn<T>(kp: KeyPath<T, Int>, root: ^T, value: Int) {
+    kp.set(^root, value)
+}
+
+forward_box: fn<T>(kp: KeyPath<Box<T>, Int>, root: ^Box<T>, value: Int) {
+    kp.set(^root, value)
+}
+
+test_keypath_methods: fn() {
+    ^stay: Stay{start: 1, end: 5}
+    kp: KeyPath<Stay, Int>{.end}
+    print("{kp.name()}:{kp.get(stay)}")
+
+    kp.set(^stay, -77)
+    kp.modify(^stay, fn(v: ^Int) Never! { v = -77 })
+    forward_set(kp, ^stay, -77)
+
+    ^wrap: Wrapper{stay: Stay{start: 1, end: 5}}
+    wkp: KeyPath<Wrapper, Int>{.stay.end}
+    wkp.set(^wrap, -77)
+
+    ^boxed: Box<Stay>{inner: Stay{start: 1, end: 5}}
+    bkp: KeyPath<Box<Stay>, Int>{.inner.end}
+    forward_box(bkp, ^boxed, -77)
+}
+
+test_mutating_self_method: fn(order: ^ShipOrder) {
+    order.ship_to.set_country("CA")
+}
+
+test_allowed_mutators: fn(order: ^ShipOrder, bag: ^Bag) {
+    // Self-method on the `#Check` struct itself and mutating an unchecked field stay allowed.
+    order.touch()
+    bag.tags.push("ok")
+
+    // Non-`#Check` structs and generic `KeyPath<Box<Plain>, Int>` stay allowed.
+    ^addr: ShipAddress{country: "US"}
+    addr.set_country("CA")
+
+    ^plain_bag: PlainBag{items: [Int]{1, 2}}
+    plain_bag.items.clear()
+
+    ^plain_box: Box<Plain>{inner: Plain{value: 1}}
+    pkp: KeyPath<Box<Plain>, Int>{.inner.value}
+    forward_box(pkp, ^plain_box, 2)
+}
+
+run: fn() {
+    test_keypath_methods()
+}

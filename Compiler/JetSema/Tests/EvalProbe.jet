@@ -1,108 +1,92 @@
 // The debugger's position probe: an expression asked at a stop position is
 // checked as a lambda in the walk's own scope and ownership state there,
-// judged against `fn() -[]>` and the deny-only `Unsafe`, and the program's
+// judged against `fn() -[]>` and the deny-only `Raw`, and the program's
 // facts are the same with and without probes.
 use {
-    jet_sema.[
-        SemaBuildFacts,
-        SemaComptimeFunctionResult,
-        SemaComptimeItemValue,
-        SemaCoreBodiesCache,
-        SemaEvalProbe,
-        SemaEvalProbeAnswer,
-        SemaForeignProviderInput,
-        SemaRegistrationForeignHandleFacts,
-        SemaRegistrationHostHooks,
-        SemaRegistrationImportEdge,
-        SemaRegistrationModuleInput,
-        SemaRegistrationPackagePolicy,
-        SemaSourceOrigin,
-        SemaSourceSegment,
-        SemaUnitConversion,
-        sema_collect_comptime_declarations,
-        sema_eval_probe_parse,
-        sema_eval_probes,
-        sema_eval_probe_function,
-        sema_finalize_graph,
-        sema_graph_trail_init,
-        sema_registration_prepare_graph,
-    ]
-    jet_parser.[parse_source]
-    jet_driver.[jet_driver_canonical_effect_module, jet_driver_remap_parsed_program, jet_driver_remap_parsed_tables]
-    jet_foundation.[InternerDelta, Interner, DIAGNOSTIC_ERROR, ExprNode, Span, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, ast_copy_expr, ast_expr_span, ast_tables, compiler_threads_single, effect_vocabulary_module, interner, jet_target_machine_hosted, module_intern, module_table, name_table_compilation]
+    shared3: jet_sema.shared3
+    parser: jet_parser.shared
+    shared4: jet_driver.shared4
+    foundation: jet_foundation.common
+}
+use {
+    comptime_items: jet_sema.comptime_items
+    diagnostic_mod: jet_foundation.diagnostic
+    effect_vocabulary: jet_foundation.effect_vocabulary
+    eval_probe: jet_sema.eval_probe
+    finalize: jet_sema.finalize
+    items: jet_sema.items
+    names_mod: jet_foundation.names
+    nodes: jet_foundation.nodes
+    target_machine: jet_foundation.target_machine
+    threads_mod: jet_foundation.threads
+    views: jet_foundation.views
 }
 
 // The expressions asked at `offset`.
-EvalProbeAsk: struct {
+Ask: struct {
     offset: Int,
     texts: [String],
 }
 
 // The byte offset of `needle` in a fixture's `source`, which writes it.
-eval_probe_at: fn(source: String, needle: String) -> Int {
+probe_at: fn(source: String, needle: String) -> Int {
     source.find(needle) ?? panic("the fixture has no `{needle}`")
 }
 
 // The answers of a checked fixture, its checked modules and diagnostics as
 // text, its errors, and the types its answers name: the finalized graph's
 // interner and the check's own delta.
-EvalProbeRun: struct {
-    answers: [SemaEvalProbeAnswer],
+Run: struct {
+    answers: [shared3.Answer],
     facts: String,
     errors: [String]{[String]{}},
-    types: Interner{interner()},
-    type_delta: [InternerDelta]{[InternerDelta]{}},
+    types: foundation.Interner{foundation.interner()},
+    type_delta: [foundation.InternerDelta]{[foundation.InternerDelta]{}},
 }
 
-eval_probe_run: fn(source: String, asks: [EvalProbeAsk], failures: ^[String]) -> EvalProbeRun Err! {
-    ^run: EvalProbeRun{answers: [SemaEvalProbeAnswer]{}, facts: ""}
-    parsed: parse_source(source.bytes())
+probe_run: fn(source: String, asks: [Ask], failures: ^[String]) -> Run Err! {
+    ^run: Run{answers: [shared3.Answer]{}, facts: ""}
+    parsed: parser.parse_source(source.bytes())
     if parsed.diagnostics.len() != 0 {
         failures.push("the fixture did not parse: {parsed.diagnostics:Debug}")
         return run
     }
-    // The fixture's words join the compilation's names, as the loader merges
-    // each source's.
-    ^names: name_table_compilation()
-    program: jet_driver_remap_parsed_program(^names, parsed.names, parsed.program.move())
-    ^table: module_table()
-    main_id: module_intern(^table, "module:10:eval-probe:main")
-    canonical: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? {
+    ^table: names_mod.module_table()
+    main_id: names_mod.module_intern(^table, "module:10:eval-probe:main")
+    canonical: shared4.canonical_effect_module2(effect_vocabulary.vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? {
         failures.push("canonical effect module declares no effects")
         return run
     }
     canonical_id: canonical.module_identity
     // A probe's expressions live in its one set of tables, so each parse's
-    // expression is copied into them, its words joined to the compilation's
-    // names as the driver's probes' are (jet_driver_eval_probes).
+    // expression is copied into them.
     probes: [loop ask in asks {
-        ^expressions: [ExprNode]{}
-        ^probe_tables: ast_tables()
+        ^expressions: [foundation.ExprNode]{}
+        ^probe_tables: nodes.ast_tables()
         loop text in ask.texts {
-            parse: sema_eval_probe_parse(text, ask.offset)
-            asked: parse.expression.move() ?? {
-                failures.push("`{text}` did not parse as a probe: {parse.diagnostics:Debug}")
-                skip
+            parse_value: eval_probe.parse2(text, ask.offset)
+            if {
+                parse_value.expression == .Val(asked) -> expressions.push(views.ast_copy_expr(asked.tables, asked.tables, asked.node, ^probe_tables))
+                else -> {
+                    failures.push("`{text}` did not parse as a probe: {parse_value.diagnostics:Debug}")
+                }
             }
-            ^asked_tables: asked.tables.move()
-            jet_driver_remap_parsed_tables(^names, asked.names.move(), ^asked_tables)
-            expressions.push(ast_copy_expr(asked_tables, asked_tables, asked.node, ^probe_tables))
         }
-        SemaEvalProbe{module_identity: main_id, offset: ask.offset, expressions: expressions, tables: probe_tables}
+        shared3.EvalProbe{module_identity: main_id, offset: ask.offset, expressions: expressions, tables: probe_tables}
     }]
-    eval_probes: sema_eval_probes(probes)
-    facts: SemaBuildFacts{package_name: "eval-probe", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
-    segment: SemaSourceSegment{generated: Span{start: 0, end: source.len()}, source_file: "main.jet", source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
-    input: SemaRegistrationModuleInput{package_identity: "eval-probe", module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source.copy()}
-    threads: compiler_threads_single()
-    ^graph: sema_registration_prepare_graph([SemaRegistrationModuleInput]{input, canonical}, [SemaRegistrationImportEdge]{}, "eval-probe", main_id, canonical_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads, compilation_names: Val(names.move())) !! {
+    eval_probes: shared3.eval_probes(probes)
+    facts: shared3.BuildFacts{package_name: "eval-probe", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
+    segment: shared3.SourceSegment{generated: foundation.Span{start: 0, end: source.len()}, source_file: "main.jet", source_start: 0, line_starts: [Int]{0}, origin: shared3.SourceOrigin.Snapshot}
+    input: shared3.RegistrationModuleInput{package_identity: "eval-probe", module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [shared3.SourceSegment]{segment}, source_origin: shared3.SourceOrigin.Snapshot, program: parsed.program.move(), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: source.copy()}
+    threads: threads_mod.compiler_threads_single()
+    ^graph: items.registration_prepare_graph([shared3.RegistrationModuleInput]{input, canonical}, [shared3.RegistrationImportEdge]{}, "eval-probe", main_id, canonical_id, table, [shared3.ForeignProviderInput]{}, target_machine.jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads, compilation_names: parsed.names.move()) !! {
         failures.push("registration failed: {err:Debug}")
         return run
     }
-    hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
+    hooks: shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable}
     // Declaration checking loans the graph to its stage, which returns it.
-    ^type_delta: [InternerDelta]{}
-    ^stage: sema_collect_comptime_declarations(^type_delta, graph, [SemaRegistrationPackagePolicy]{}, threads, None)!
+    ^type_delta: [foundation.InternerDelta]{}
+    ^stage: comptime_items.collect_comptime_declarations(^type_delta, graph, [shared3.RegistrationPackagePolicy]{}, threads, None)!
     declared: stage.graph.move()
     stage.graph = None
     graph = declared.move() ?? {
@@ -110,12 +94,12 @@ eval_probe_run: fn(source: String, asks: [EvalProbeAsk], failures: ^[String]) ->
         return run
     }
     if asks.len() > 0 { graph.eval_probes = Val(eval_probes) }
-    ^trail: sema_graph_trail_init()
-    ^core_cache: SemaCoreBodiesCache{}
-    finalized: sema_finalize_graph(^type_delta, ^^graph, ^trail, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, hooks, ^core_cache, threads, true, None)!
+    ^trail: shared3.graph_trail_init()
+    ^core_cache: shared3.CoreBodiesCache{}
+    finalized: finalize.graph2(^type_delta, ^^graph, ^trail, stage, [shared3.ComptimeItemValue]{}, [shared3.ComptimeFunctionResult]{}, hooks, ^core_cache, threads, true, None)!
     run.facts = "{finalized.result.modules:Debug}\n{finalized.result.diagnostics:Debug}"
     loop diagnostic in finalized.result.diagnostics {
-        if diagnostic.severity == DIAGNOSTIC_ERROR {
+        if diagnostic.severity == diagnostic_mod.ERROR {
             run.errors.push("{diagnostic.code}: {diagnostic.what}")
         }
     }
@@ -126,7 +110,7 @@ eval_probe_run: fn(source: String, asks: [EvalProbeAsk], failures: ^[String]) ->
 }
 
 // The first line where `left` and `right` differ.
-eval_probe_first_difference: fn(left: String, right: String) -> String {
+first_difference: fn(left: String, right: String) -> String {
     left_lines: left.split("\n").to_list()
     right_lines: right.split("\n").to_list()
     loop (index, line) in left_lines {
@@ -138,7 +122,7 @@ eval_probe_first_difference: fn(left: String, right: String) -> String {
     "line {left_lines.len()}: the end against `{right_lines[left_lines.len()]}`"
 }
 
-eval_probe_answer: fn(run: EvalProbeRun, probe: Int, expression: Int, failures: ^[String]) -> SemaEvalProbeAnswer? {
+probe_answer: fn(run: Run, probe: Int, expression: Int, failures: ^[String]) -> shared3.Answer? {
     loop answer in run.answers {
         if answer.probe == probe && answer.expression == expression { return Val(answer.copy()) }
     }
@@ -146,13 +130,13 @@ eval_probe_answer: fn(run: EvalProbeRun, probe: Int, expression: Int, failures: 
     None
 }
 
-eval_probe_codes: fn(answer: SemaEvalProbeAnswer) -> String {
+probe_codes: fn(answer: shared3.Answer) -> String {
     codes: [loop refusal in answer.refusals { refusal.code.copy() }]
     codes.join(",")
 }
 
-eval_probe_expect_value: fn(run: EvalProbeRun, probe: Int, expression: Int, ty: TypeID, exact: Bool, failures: ^[String]) {
-    answer: eval_probe_answer(run, probe, expression, ^failures) ?? return
+expect_value: fn(run: Run, probe: Int, expression: Int, ty: foundation.TypeID, exact: Bool, failures: ^[String]) {
+    answer: probe_answer(run, probe, expression, ^failures) ?? return
     if !answer.complete || answer.refusals.len() > 0 {
         failures.push("probe {probe} expression {expression} was refused: {answer.refusals:Debug}")
         return
@@ -165,8 +149,8 @@ eval_probe_expect_value: fn(run: EvalProbeRun, probe: Int, expression: Int, ty: 
     }
 }
 
-eval_probe_expect_refusal: fn(run: EvalProbeRun, probe: Int, expression: Int, code: String, names: String, failures: ^[String]) {
-    answer: eval_probe_answer(run, probe, expression, ^failures) ?? return
+expect_refusal: fn(run: Run, probe: Int, expression: Int, code: String, names: String, failures: ^[String]) {
+    answer: probe_answer(run, probe, expression, ^failures) ?? return
     loop refusal in answer.refusals {
         if refusal.code == code && refusal.what.contains(names) {
             return
@@ -175,7 +159,7 @@ eval_probe_expect_refusal: fn(run: EvalProbeRun, probe: Int, expression: Int, co
     failures.push("probe {probe} expression {expression} has no {code} refusal naming {names}: {answer.refusals:Debug}")
 }
 
-eval_probe_report: fn(failures: [String]) {
+probe_report: fn(failures: [String]) {
     if failures.len() > 0 {
         panic("EvalProbe collected {failures.len()} failures:\n{failures.join("\n")}")
     }
@@ -199,33 +183,33 @@ run: fn() {
 `
     // A binding statement's node starts at its name, where a debugger's stop
     // on its line asks.
-    at_box: eval_probe_at(source, "box: Box")
-    at_print: eval_probe_at(source, `print("{total}`)
-    in_total: eval_probe_at(source, ": xs.len()") + 1
-    moved_at: eval_probe_at(source, "xs}}")
-    asks: [EvalProbeAsk]{
-        EvalProbeAsk{offset: at_box, texts: [String]{"total + 1", "xs.len() > 2", "helper(total)", "print(\"x\")"}},
-        EvalProbeAsk{offset: at_print, texts: [String]{"xs.len()", "total"}},
-        EvalProbeAsk{offset: in_total, texts: [String]{"xs.len() + 1"}},
+    at_box: probe_at(source, "box: Box")
+    at_print: probe_at(source, `print("{total}`)
+    in_total: probe_at(source, ": xs.len()") + 1
+    moved_at: probe_at(source, "xs}}")
+    asks: [Ask]{
+        Ask{offset: at_box, texts: [String]{"total + 1", "xs.len() > 2", "helper(total)", "print(\"x\")"}},
+        Ask{offset: at_print, texts: [String]{"xs.len()", "total"}},
+        Ask{offset: in_total, texts: [String]{"xs.len() + 1"}},
     }
-    probed: eval_probe_run(source, asks, ^failures)!
-    plain: eval_probe_run(source, [EvalProbeAsk]{}, ^failures)!
+    probed: probe_run(source, asks, ^failures)!
+    plain: probe_run(source, [Ask]{}, ^failures)!
     if probed.facts != plain.facts {
-        failures.push("the probes changed the program's facts at {eval_probe_first_difference(probed.facts, plain.facts)}")
+        failures.push("the probes changed the program's facts at {first_difference(probed.facts, plain.facts)}")
     }
-    eval_probe_expect_value(probed, 0, 0, TYPE_ID_INT, true, ^failures)
-    if eval_probe_answer(probed, 0, 0, ^failures) == .Val(answer) {
-        captured: [loop capture in answer.captures { capture.source }]
+    expect_value(probed, 0, 0, foundation.TYPE_ID_INT, true, ^failures)
+    if probe_answer(probed, 0, 0, ^failures) == .Val(answer) {
+        captured: [loop capture in answer.captures.move() { capture.source.move() }]
         if captured.len() != 1 || captured[0] != "total" {
             failures.push("`total + 1` captures {captured:Debug}, not `total`")
         }
     }
-    eval_probe_expect_value(probed, 0, 1, TYPE_ID_BOOL, true, ^failures)
-    eval_probe_expect_refusal(probed, 0, 2, "E0747", "helper`", ^failures)
-    eval_probe_expect_refusal(probed, 0, 3, "E0747", "IO", ^failures)
+    expect_value(probed, 0, 1, foundation.TYPE_ID_BOOL, true, ^failures)
+    expect_refusal(probed, 0, 2, "E0747", "helper`", ^failures)
+    expect_refusal(probed, 0, 3, "E0747", "IO", ^failures)
     // `xs` moved into `box` on the line before: the read is refused at its
     // use, with the move's site as a label.
-    if eval_probe_answer(probed, 1, 0, ^failures) == .Val(answer) {
+    if probe_answer(probed, 1, 0, ^failures) == .Val(answer) {
         ^labeled: false
         loop refusal in answer.refusals {
             if refusal.code != "E0121" { skip }
@@ -237,11 +221,11 @@ run: fn() {
             failures.push("the read of the moved `xs` has no E0121 labeled at the move ({moved_at}): {answer.refusals:Debug}")
         }
     }
-    eval_probe_expect_value(probed, 1, 1, TYPE_ID_INT, true, ^failures)
+    expect_value(probed, 1, 1, foundation.TYPE_ID_INT, true, ^failures)
     // No node starts in `total: xs.len()` just past the colon: its statement
     // answers, before `total` is bound.
-    eval_probe_expect_value(probed, 2, 0, TYPE_ID_INT, false, ^failures)
-    eval_probe_report(failures)
+    expect_value(probed, 2, 0, foundation.TYPE_ID_INT, false, ^failures)
+    probe_report(failures)
 }
 
 #Test("eval_probe_final_walk") {
@@ -258,16 +242,16 @@ run: fn() {
     print("{xs.len()}")
 }
 `
-    asks: [EvalProbeAsk]{EvalProbeAsk{offset: eval_probe_at(source, `print("{box`), texts: [String]{"xs.len()"}}}
-    probed: eval_probe_run(source, asks, ^failures)!
-    eval_probe_expect_value(probed, 0, 0, TYPE_ID_INT, true, ^failures)
-    eval_probe_report(failures)
+    asks: [Ask]{Ask{offset: probe_at(source, `print("{box`), texts: [String]{"xs.len()"}}}
+    probed: probe_run(source, asks, ^failures)!
+    expect_value(probed, 0, 0, foundation.TYPE_ID_INT, true, ^failures)
+    probe_report(failures)
 }
 
 #Test("eval_probe_unsafe") {
     ^failures: [String]{}
     source: `poke: fn() -> Int {
-    #Unsafe("eval probe fixture") { 7 }
+    #Raw("eval probe fixture") { 7 }
 }
 
 run: fn() {
@@ -275,44 +259,44 @@ run: fn() {
     print("{total}")
 }
 `
-    asks: [EvalProbeAsk]{EvalProbeAsk{offset: eval_probe_at(source, `print("{total}`), texts: [String]{"poke()", "total * 2"}}}
-    probed: eval_probe_run(source, asks, ^failures)!
-    eval_probe_expect_refusal(probed, 0, 0, "E0747", "`#Unsafe`", ^failures)
-    eval_probe_expect_value(probed, 0, 1, TYPE_ID_INT, true, ^failures)
-    eval_probe_report(failures)
+    asks: [Ask]{Ask{offset: probe_at(source, `print("{total}`), texts: [String]{"poke()", "total * 2"}}}
+    probed: probe_run(source, asks, ^failures)!
+    expect_refusal(probed, 0, 0, "E0747", "`#Raw`", ^failures)
+    expect_value(probed, 0, 1, foundation.TYPE_ID_INT, true, ^failures)
+    probe_report(failures)
 }
 
 #Test("eval_probe_parse") {
     ^failures: [String]{}
-    sum: sema_eval_probe_parse("total + 1", 40)
+    sum: eval_probe.parse2("total + 1", 40)
     if {
         sum.expression == .Val(asked) -> {
-            if ast_expr_span(asked.tables, asked.node).start != 40 {
-                failures.push("`total + 1` starts at {ast_expr_span(asked.tables, asked.node).start}, not 40")
+            if foundation.ast_expr_span(asked.tables, asked.node).start != 40 {
+                failures.push("`total + 1` starts at {foundation.ast_expr_span(asked.tables, asked.node).start}, not 40")
             }
         }
         else -> failures.push("`total + 1` did not parse: {sum.diagnostics:Debug}")
     }
     refused_texts: [String]{"^x: 1", "a\nb", "(1 +"}
     loop text in refused_texts {
-        refused: sema_eval_probe_parse(text, 40)
+        refused: eval_probe.parse2(text, 40)
         if refused.expression != None || refused.diagnostics.len() == 0 {
             failures.push("`{text}` parsed as one expression")
         }
     }
-    eval_probe_report(failures)
+    probe_report(failures)
 }
 
 // The function `jet debug` compiles for the answer of `asked` (probe `probe`,
 // expression `expression` of `run`), appended to `source`, checks clean;
 // its text, or "" when it has none.
-eval_probe_function_checks: fn(source: String, run: EvalProbeRun, probe: Int, expression: Int, asked: String, failures: ^[String]) -> String Err! {
-    answer: eval_probe_answer(run, probe, expression, ^failures) ?? return ""
-    function: sema_eval_probe_function(run.types, run.type_delta, answer, asked, "jet_debug_expression_{probe}_{expression}") ?? {
+function_checks: fn(source: String, run: Run, probe: Int, expression: Int, asked: String, failures: ^[String]) -> String Err! {
+    answer: probe_answer(run, probe, expression, ^failures) ?? return ""
+    function: eval_probe.function3(run.types, run.type_delta, answer, asked, "jet_debug_expression_{probe}_{expression}") ?? {
         failures.push("`{asked}` has no function: {answer:Debug}")
         return ""
     }
-    rechecked: eval_probe_run("{source}\n{function}", [EvalProbeAsk]{}, ^failures)!
+    rechecked: probe_run("{source}\n{function}", [Ask]{}, ^failures)!
     if rechecked.errors.len() > 0 {
         failures.push("the function of `{asked}` doesn't check:\n{function}{rechecked.errors.join("\n")}")
     }
@@ -333,27 +317,27 @@ run: fn() {
     print("{total} {box.first()}")
 }
 `
-    asks: [EvalProbeAsk]{
-        EvalProbeAsk{offset: eval_probe_at(source, `print("{total}`), texts: [String]{"box.items[1] + total", "box.first() > total"}},
-        EvalProbeAsk{offset: eval_probe_at(source, "self.items[0]"), texts: [String]{"self.items.len() * 2"}},
+    asks: [Ask]{
+        Ask{offset: probe_at(source, `print("{total}`), texts: [String]{"box.items[1] + total", "box.first() > total"}},
+        Ask{offset: probe_at(source, "self.items[0]"), texts: [String]{"self.items.len() * 2"}},
     }
-    probed: eval_probe_run(source, asks, ^failures)!
-    sum: eval_probe_function_checks(source, probed, 0, 0, "box.items[1] + total", ^failures)!
+    probed: probe_run(source, asks, ^failures)!
+    sum: function_checks(source, probed, 0, 0, "box.items[1] + total", ^failures)!
     if !sum.contains("box: Box") || !sum.contains("total: Int") || !sum.contains(`) -> Int {`) {
         failures.push("`box.items[1] + total` is not a function of `box` and `total` to Int:\n{sum}")
     }
     // `first` declares no failure: its call is the failure solve's to settle,
     // never a refusal of the probe, and so is the function's.
-    eval_probe_expect_value(probed, 0, 1, TYPE_ID_BOOL, true, ^failures)
-    called: eval_probe_function_checks(source, probed, 0, 1, "box.first() > total", ^failures)!
+    expect_value(probed, 0, 1, foundation.TYPE_ID_BOOL, true, ^failures)
+    called: function_checks(source, probed, 0, 1, "box.first() > total", ^failures)!
     if !called.contains(`) -> Bool {`) {
         failures.push("`box.first() > total` is not a function to Bool:\n{called}")
     }
-    own: eval_probe_function_checks(source, probed, 1, 0, "self.items.len() * 2", ^failures)!
+    own: function_checks(source, probed, 1, 0, "self.items.len() * 2", ^failures)!
     if !own.contains("jet_debug_self: Box") || !own.contains("jet_debug_self.items.len() * 2") {
         failures.push("`self` is not the parameter `jet_debug_self`:\n{own}")
     }
-    eval_probe_report(failures)
+    probe_report(failures)
 }
 
 // A call that can fail evaluates to its carrier: the function declares the
@@ -384,18 +368,18 @@ run: fn() {
 }
 `
     texts: [String]{"parse(word)", "parse(word) + 1", "loose(word)"}
-    probed: eval_probe_run(source, [EvalProbeAsk]{EvalProbeAsk{offset: eval_probe_at(source, `print("{word}`), texts: texts.copy()}}, ^failures)!
+    probed: probe_run(source, [Ask]{Ask{offset: probe_at(source, `print("{word}`), texts: texts.copy()}}, ^failures)!
     loop (expression, text) in texts {
-        answer: eval_probe_answer(probed, 0, expression, ^failures) ?? skip
+        answer: probe_answer(probed, 0, expression, ^failures) ?? skip
         if !answer.complete || answer.refusals.len() > 0 {
             failures.push("`{text}` was refused: {answer.refusals:Debug}")
         }
-        function: eval_probe_function_checks(source, probed, 0, expression, text, ^failures)!
+        function: function_checks(source, probed, 0, expression, text, ^failures)!
         if !function.contains(`(word: String) -> Int {`) {
             failures.push("`{text}` is not a function of `word` to Int that declares no failure:\n{function}")
         }
     }
-    eval_probe_report(failures)
+    probe_report(failures)
 }
 
 // A bare name of a value the stopped function doesn't own, a read parameter
@@ -414,23 +398,23 @@ run: fn() {
     }
 }
 `
-    asks: [EvalProbeAsk]{
-        EvalProbeAsk{offset: eval_probe_at(source, `print("{name}`), texts: [String]{"name"}},
-        EvalProbeAsk{offset: eval_probe_at(source, "word.len()"), texts: [String]{"word"}},
+    asks: [Ask]{
+        Ask{offset: probe_at(source, `print("{name}`), texts: [String]{"name"}},
+        Ask{offset: probe_at(source, "word.len()"), texts: [String]{"word"}},
     }
-    probed: eval_probe_run(source, asks, ^failures)!
+    probed: probe_run(source, asks, ^failures)!
     names: [String]{"name", "word"}
     loop (probe, text) in names {
-        answer: eval_probe_answer(probed, probe, 0, ^failures) ?? skip
+        answer: probe_answer(probed, probe, 0, ^failures) ?? skip
         if !answer.complete || answer.refusals.len() > 0 || !answer.lent {
             failures.push("`{text}` was not lent: {answer:Debug}")
         }
-        function: eval_probe_function_checks(source, probed, probe, 0, text, ^failures)!
+        function: function_checks(source, probed, probe, 0, text, ^failures)!
         if !function.contains("({text}: ^^String) -> String {{\n    {text}\n}}") {
             failures.push("`{text}` is not a function returning the name it takes:\n{function}")
         }
     }
-    eval_probe_report(failures)
+    probe_report(failures)
 }
 
 // A field the stopped frame keeps, read through a read parameter, is a place
@@ -450,25 +434,25 @@ run: fn() {
     print("{size(Link{host: "example.com"})}")
 }
 `
-    asks: [EvalProbeAsk]{
-        EvalProbeAsk{offset: eval_probe_at(source, "link.host.len()"), texts: [String]{"link.host"}},
+    asks: [Ask]{
+        Ask{offset: probe_at(source, "link.host.len()"), texts: [String]{"link.host"}},
     }
-    probed: eval_probe_run(source, asks, ^failures)!
-    if eval_probe_answer(probed, 0, 0, ^failures) == .Val(answer) {
+    probed: probe_run(source, asks, ^failures)!
+    if probe_answer(probed, 0, 0, ^failures) == .Val(answer) {
         if !answer.complete || answer.refusals.len() > 0 || !answer.copied || answer.lent {
             failures.push("`link.host` was not copied: {answer:Debug}")
         }
     }
-    function: eval_probe_function_checks(source, probed, 0, 0, "link.host", ^failures)!
+    function: function_checks(source, probed, 0, 0, "link.host", ^failures)!
     if !function.contains("(link: Link) -> String {{\n    (link.host).copy()\n}}") {
         failures.push("`link.host` is not a function returning the field's copy:\n{function}")
     }
-    eval_probe_report(failures)
+    probe_report(failures)
 }
 
-// The debugger and `--pure` check refuse transitive writes to held/module state
-// with E3401 directly from the solved `solved_writes` touch fact (with no
-// second call-graph walk), while non-writing calls pass.
+// A debugger probe runs under `-[State.Read, Context.Read]>`: a call whose
+// solved row reaches `State.Replace`, here a write through a held cell two
+// calls down, is refused (E0747), while reads and non-writing calls pass.
 #Test("eval_probe_global_reads_allowed_and_transitive_writes_refused") {
     ^failures: [String]{}
     source: `Score: struct {
@@ -494,14 +478,14 @@ run: fn() {
     print("{x}")
 }
 `
-    asks: [EvalProbeAsk]{
-        EvalProbeAsk{offset: eval_probe_at(source, `print("{x}`), texts: [String]{"double_value(x)", "bump_indirect(s)"}},
+    asks: [Ask]{
+        Ask{offset: probe_at(source, `print("{x}`), texts: [String]{"double_value(x)", "bump_indirect(s)"}},
     }
-    probed: eval_probe_run(source, asks, ^failures)!
+    probed: probe_run(source, asks, ^failures)!
     if probed.errors.len() > 0 {
         failures.push("program had errors: {probed.errors.join(" | ")}")
     }
-    eval_probe_expect_value(probed, 0, 0, TYPE_ID_INT, true, ^failures)
-    eval_probe_expect_refusal(probed, 0, 1, "E3401", "s", ^failures)
-    eval_probe_report(failures)
+    expect_value(probed, 0, 0, foundation.TYPE_ID_INT, true, ^failures)
+    expect_refusal(probed, 0, 1, "E0747", "`bump_indirect` uses the effect `State.Replace`", ^failures)
+    probe_report(failures)
 }

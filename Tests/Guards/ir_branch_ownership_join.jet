@@ -1,26 +1,30 @@
 use ir_branch_join_files: core.files
+use {
+    american_spelling
+    repo_root
+}
 
 // Ownership where the paths of a branch meet. A lowering that builds user
 // code on one path of an If (a statement, an expression, a condition or a
 // pattern test, any of which may move a variable) saves the ownership of the
 // variables bound before the If, and joins the paths where they meet: JetIR
-// Build.jet ir_meet_paths, ir_end_tested or ir_join_owned, or a restore
-// through ir_set_own_states. Without the join, a variable one path moved is
+// Build.jet meet_paths, end_tested or join_owned, or a restore
+// through set_own_states. Without the join, a variable one path moved is
 // dropped twice, or never.
 //
 // The census reads every function of the IR builder. A builder of user code
 // is one of IR_BRANCH_JOIN_BUILDERS, or a function that takes the program
-// and a body node and calls a builder. A body node is a parameter of a Body
-// type, or an Int or [Int] parameter whose name starts with one of
+// and a body node and calls a builder. A body node is a parameter of a type
+// declared in Body.jet, or an Int or [Int] parameter whose name starts with one of
 // IR_BRANCH_JOIN_NODE_PARAMS. A function that calls a builder between an
-// `ir_open_if` or `ir_open_condition` and its `ir_end` joins the paths with
+// `open_if` or `open_condition` and its `end2` joins the paths with
 // one of IR_BRANCH_JOIN_HELPERS, or IR_BRANCH_JOIN_REVIEWED says why its
 // paths need no join.
 IR_BRANCH_JOIN_ROOT: "Compiler/JetIR/Source"
 
-IR_BRANCH_JOIN_BUILDERS: [String]{"ir_stmts", "ir_stmt", "ir_stmt_body", "ir_stmt_collecting", "ir_expr", "ir_expr_split", "ir_expr_slot"}
+IR_BRANCH_JOIN_BUILDERS: [String]{"stmts2", "stmt2", "stmt_body", "stmt_collecting", "expr2", "expr_split", "expr_slot"}
 
-IR_BRANCH_JOIN_HELPERS: [String]{"ir_meet_paths", "ir_end_tested", "ir_join_owned", "ir_set_own_states"}
+IR_BRANCH_JOIN_HELPERS: [String]{"meet_paths", "end_tested", "join_owned", "set_own_states"}
 
 IR_BRANCH_JOIN_NODE_PARAMS: [String]{"expression", "statement", "body", "init", "fallback", "condition", "alternative", "argument", "receiver", "left", "right", "node", "expr", "operand", "links", "then_body", "else_body"}
 
@@ -30,9 +34,9 @@ IRBranchJoinReviewed: struct {
 }
 
 IR_BRANCH_JOIN_REVIEWED: [IRBranchJoinReviewed]{
-    IRBranchJoinReviewed{function: "ir_refutable_bind", reason: "the fallback of `pattern: init else {{ … }}` always leaves, and ir_stmts restores the ownership a block that leaves changed"},
-    IRBranchJoinReviewed{function: "ir_dyn_option_encode", reason: "the absent path builds `Dyn.Null`, which has no payload (BodyEnumPayload.Unit), so no user code runs there"},
-    IRBranchJoinReviewed{function: "ir_context_get", reason: "the absent path builds the `#ContextKey` constant's value, which reads and moves no variable"},
+    IRBranchJoinReviewed{function: "refutable_bind", reason: "the fallback of `pattern: init else {{ … }}` always leaves, and stmts2 restores the ownership a block that leaves changed"},
+    IRBranchJoinReviewed{function: "dyn_option_encode", reason: "the absent path builds `Dyn.Null`, which has no payload (body.EnumPayload.Unit), so no user code runs there"},
+    IRBranchJoinReviewed{function: "context_get", reason: "the absent path builds the `#ContextKey` constant's value, which reads and moves no variable"},
 }
 
 IRBranchJoinCall: struct {
@@ -49,24 +53,25 @@ IRBranchJoinFunction: struct {
 }
 
 // The functions of the IR builder source `text` from the file at `path`. A
-// function starts at a top-level `ir_…: fn(` line and runs to the next
-// top-level line.
+// function starts at a top-level `name: fn(` line and runs to the next
+// top-level line. Calls into shared3 also appear unqualified inside that
+// module. Keep other qualifiers distinct (body.stmt2 is not the IR builder).
 ir_branch_join_functions: fn(path: String, text: String, out: ^[IRBranchJoinFunction]) {
     ^name: ""
     ^start: 0
     ^signature: ""
     ^calls: [IRBranchJoinCall]{}
-    loop (index, line) in text.lines() {
+    loop (index, line) in text.replace("shared3.", "").lines() {
         bytes: line.bytes()
-        if bytes.len() > 0 && as_word_byte(Int{bytes[0]}) {
+        if bytes.len() > 0 && american_spelling.as_word_byte(Int{bytes[0]}) {
             if name != "" {
                 out.push(IRBranchJoinFunction{path: path.copy(), line: start, name: name, signature: signature, calls: calls})
             }
             name = ""
             signature = ""
             calls = [IRBranchJoinCall]{}
-            if line.starts_with("ir_") && line.split_once(": fn(") == .Val(pair) {
-                name = pair.before
+            if line.split_once(": fn(") == .Val(pair) {
+                name = pair.before.removeprefix("priv(package) ").removeprefix("priv ").copy()
                 start = index + 1
                 signature = line.copy()
             }
@@ -75,18 +80,18 @@ ir_branch_join_functions: fn(path: String, text: String, out: ^[IRBranchJoinFunc
         if name == "" { skip }
         ^mask: [Bool]{}
         loop _ in 0..<bytes.len() { mask.push(false) }
-        as_jet_code(bytes, ^mask)
+        american_spelling.as_jet_code(bytes, ^mask)
         ^at: 0
         loop at < bytes.len() {
-            if !mask[at] || !as_word_byte(Int{bytes[at]}) {
+            if !mask[at] || !american_spelling.as_word_byte(Int{bytes[at]}) {
                 at += 1
                 skip
             }
             first: at
-            loop at < bytes.len() && as_word_byte(Int{bytes[at]}) { at += 1 }
-            if as_byte_at(bytes, at) != 40 || as_byte_at(bytes, first - 1) == 46 { skip }
+            loop at < bytes.len() && american_spelling.as_word_byte(Int{bytes[at]}) { at += 1 }
+            if american_spelling.as_byte_at(bytes, at) != 40 || american_spelling.as_byte_at(bytes, first - 1) == 46 { skip }
             word: String.from_bytes(bytes.slice(first, at)) !! ""
-            if word.starts_with("ir_") { calls.push(IRBranchJoinCall{name: word, line: index + 1}) }
+            calls.push(IRBranchJoinCall{name: word, line: index + 1})
         }
     }
     if name != "" {
@@ -95,13 +100,16 @@ ir_branch_join_functions: fn(path: String, text: String, out: ^[IRBranchJoinFunc
 }
 
 // Whether `signature` takes the program and a body node.
-ir_branch_join_takes_node: fn(signature: String) -> Bool {
-    if !signature.contains("p: IRProgram") { return false }
+ir_branch_join_takes_node: fn(signature: String, body_types: [String:Bool]) -> Bool {
+    if !signature.contains("p: Program") { return false }
     parameters: signature.split_once("(") ?? return false
     loop parameter in parameters.after.split(", ").to_list() {
         parts: parameter.split_once(": ") ?? skip
         ty: parts.after.trim()
-        if ty.starts_with("Body") || ty.starts_with("[Body") { return true }
+        item: ty.removeprefix("[").partition("]").head.partition(")").head.removesuffix("?")
+        if item.split_once(".") == .Val(qualified) {
+            if (qualified.before == "foundation" || qualified.before == "body" || qualified.before == "body_mod") && body_types.get(qualified.after) != None { return true }
+        }
         if !(ty.starts_with("Int") || ty.starts_with("[Int]")) { skip }
         loop prefix in IR_BRANCH_JOIN_NODE_PARAMS {
             if parts.before.trim().starts_with(prefix) { return true }
@@ -111,14 +119,21 @@ ir_branch_join_takes_node: fn(signature: String) -> Bool {
 }
 
 // The builders of user code among `functions`.
-ir_branch_join_builders: fn(functions: [IRBranchJoinFunction]) -> [String:Bool] {
+ir_branch_join_builders: fn(functions: [IRBranchJoinFunction], body_source: String) -> [String:Bool] {
+    ^body_types: [String:Bool]{}
+    loop line in body_source.lines() {
+        if line.ends_with(": struct {{") || line.ends_with(": enum {{") {
+            body_types[line.partition(":").head] = true
+        }
+    }
+    assert(body_types.len() > 0, "the branch census found no body types in Body.jet")
     ^builders: [String:Bool]{}
     loop name in IR_BRANCH_JOIN_BUILDERS { builders[name] = true }
     ^changed: true
     loop changed {
         changed = false
         loop function in functions {
-            if builders.get(function.name) != None || !ir_branch_join_takes_node(function.signature) {
+            if builders.get(function.name) != None || !ir_branch_join_takes_node(function.signature, body_types) {
                 skip
             }
             loop call in function.calls {
@@ -135,8 +150,8 @@ ir_branch_join_builders: fn(functions: [IRBranchJoinFunction]) -> [String:Bool] 
 
 // Each function that builds user code inside an If and joins no paths,
 // outside `reviewed`, and each row of `reviewed` that names no such function.
-ir_branch_join_problems: fn(functions: [IRBranchJoinFunction], reviewed: [IRBranchJoinReviewed]) -> [String] {
-    builders: ir_branch_join_builders(functions)
+ir_branch_join_problems: fn(functions: [IRBranchJoinFunction], reviewed: [IRBranchJoinReviewed], body_source: String) -> [String] {
+    builders: ir_branch_join_builders(functions, body_source)
     ^problems: [String]{}
     ^unjoined: [String:Bool]{}
     loop function in functions {
@@ -145,10 +160,10 @@ ir_branch_join_problems: fn(functions: [IRBranchJoinFunction], reviewed: [IRBran
         ^joined: false
         loop call in function.calls {
             if {
-                call.name == "ir_open_if" || call.name == "ir_open_condition" -> opened.push(true)
-                call.name == "ir_open" -> opened.push(false)
-                call.name == "ir_end" && opened.len() > 0 -> _: opened.pop()
-                call.name == "ir_end" -> {}
+                call.name == "open_if" || call.name == "open_condition" -> opened.push(true)
+                call.name == "open2" -> opened.push(false)
+                call.name == "end2" && opened.len() > 0 -> _: opened.pop()
+                call.name == "end2" -> {}
                 IR_BRANCH_JOIN_HELPERS.contains(call.name) -> joined = true
                 opened.contains(true) && builders.get(call.name) != None -> {
                     inside.push("{call.name} at line {call.line}")
@@ -163,7 +178,7 @@ ir_branch_join_problems: fn(functions: [IRBranchJoinFunction], reviewed: [IRBran
         }
         if !listed {
             calls: inside.join(", ")
-            problems.push("{function.path}:{function.line}: {function.name} builds user code inside an If ({calls}) and never joins the ownership of the paths; save it before the If and join where they meet (ir_meet_paths), or list the function in IR_BRANCH_JOIN_REVIEWED with why its paths need no join")
+            problems.push("{function.path}:{function.line}: {function.name} builds user code inside an If ({calls}) and never joins the ownership of the paths; save it before the If and join where they meet (meet_paths), or list the function in IR_BRANCH_JOIN_REVIEWED with why its paths need no join")
         }
     }
     loop row in reviewed {
@@ -177,44 +192,45 @@ ir_branch_join_problems: fn(functions: [IRBranchJoinFunction], reviewed: [IRBran
 
 #Test("the branch ownership census reports a branch that skips the join, and a stale row") {
     source: [String]{
-        `ir_lowered: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, condition: BodyIfCond, span: Span) -> Int {`,
-        `    ir_expr(m, p, b, 0)`,
+        `lowered: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, test: foundation.IfCond?, span: foundation.Span) -> Int {`,
+        `    shared3.expr2(m, p, b, 0)`,
         `}`,
         "",
-        `ir_joined: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, body: [Int]) {`,
-        `    before: ir_own_states(b, b.bindings.len())`,
-        `    ir_open_if(b.f, 1, b.line)`,
-        `    ir_stmts(m, p, b, body)`,
-        `    ir_end(b.f, b.line)`,
-        `    ir_meet_paths(m, b, 1, before, false, false)`,
+        `joined: fn(m: ^Module, p: Program, b: ^Builder, body: [Int]) {`,
+        `    before: own_states(b, b.bindings.len())`,
+        `    open_if(b.f, 1, b.line)`,
+        `    stmts2(m, p, b, body)`,
+        `    end2(b.f, b.line)`,
+        `    meet_paths(p, m, b, 1, before, false, false)`,
         `}`,
         "",
-        `ir_skipped: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, test: Int) {`,
-        `    ir_open_if(b.f, test, b.line)`,
-        `    ir_else(b.f, b.line) // ir_stmts(m, p, b, body) in a comment is no call`,
-        `    _: ir_lowered(m, p, b, BodyIfCond.Plain(0), span)`,
-        `    ir_end(b.f, b.line)`,
-        `    _: ir_expr(m, p, b, 0)`,
+        `skipped: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, test: Int) {`,
+        `    shared3.open_if(b.f, test, b.line)`,
+        `    shared3.else2(b.f, b.line) // stmts2(m, p, b, body) in a comment is no call`,
+        `    _: lowered(m, p, b, foundation.IfCond.Plain(0), span)`,
+        `    shared3.end2(b.f, b.line)`,
+        `    _: shared3.expr2(m, p, b, 0)`,
         `}`,
         "",
-        `ir_constant: fn(m: ^IRModule, b: ^IRBuilder, test: Int) {`,
-        `    ir_open_if(b.f, test, b.line)`,
-        `    _: ir_runtime(m, b, "jet_x", [Int]{}, -1)`,
-        `    ir_end(b.f, b.line)`,
+        `constant: fn(m: ^Module, b: ^Builder, test: Int) {`,
+        `    open_if(b.f, test, b.line)`,
+        `    _: body.stmt2(tree, index)`,
+        `    end2(b.f, b.line)`,
         `}`,
     }
     ^functions: [IRBranchJoinFunction]{}
     ir_branch_join_functions("JetIR/a.jet", source.join("\n"), ^functions)
     assert_eq(functions.len(), 4)
-    problems: ir_branch_join_problems(functions, [IRBranchJoinReviewed]{IRBranchJoinReviewed{function: "ir_gone", reason: "x"}})
+    body_source: "IfCond: enum {{\n}}\n"
+    problems: ir_branch_join_problems(functions, [IRBranchJoinReviewed]{IRBranchJoinReviewed{function: "gone", reason: "x"}}, body_source)
     assert_eq(problems.len(), 2)
-    assert(problems[0] == "IR_BRANCH_JOIN_REVIEWED `ir_gone`: no function of that name builds user code inside an If without a join any more; delete the row")
-    assert(problems[1].starts_with("JetIR/a.jet:13: ir_skipped builds user code inside an If (ir_lowered at line 16) and never joins"))
-    assert_eq(ir_branch_join_problems(functions, [IRBranchJoinReviewed]{IRBranchJoinReviewed{function: "ir_skipped", reason: "x"}}).len(), 0)
+    assert(problems[0] == "IR_BRANCH_JOIN_REVIEWED `gone`: no function of that name builds user code inside an If without a join any more; delete the row")
+    assert(problems[1].starts_with("JetIR/a.jet:13: skipped builds user code inside an If (lowered at line 16) and never joins"))
+    assert_eq(ir_branch_join_problems(functions, [IRBranchJoinReviewed]{IRBranchJoinReviewed{function: "skipped", reason: "x"}}, body_source).len(), 0)
 }
 
 #Test("every IR lowering that builds user code inside a branch joins the ownership of its paths") {
-    guards_enter_root()
+    repo_root.guards_enter_root()
     ^functions: [IRBranchJoinFunction]{}
     loop child in
         (ir_branch_join_files.list_dir(IR_BRANCH_JOIN_ROOT) !! panic("list {IR_BRANCH_JOIN_ROOT}: {err}")) {
@@ -223,6 +239,7 @@ ir_branch_join_problems: fn(functions: [IRBranchJoinFunction], reviewed: [IRBran
         text: ir_branch_join_files.read(path) !! panic("read {path}: {err}")
         ir_branch_join_functions(path, text, ^functions)
     }
-    assert(functions.len() > 1000, "the census read {functions.len()} IR functions under {IR_BRANCH_JOIN_ROOT}; the builder moved or its functions are no longer `ir_…: fn(` lines")
-    assert_eq(ir_branch_join_problems(functions, IR_BRANCH_JOIN_REVIEWED).join("\n"), "")
+    assert(functions.len() > 1000, "the census read {functions.len()} IR functions under {IR_BRANCH_JOIN_ROOT}; the builder moved or its functions are no longer `name: fn(` lines")
+    body_source: ir_branch_join_files.read("Compiler/JetFoundation/Source/Facts/Body.jet") !! panic("read Body.jet: {err}")
+    assert_eq(ir_branch_join_problems(functions, IR_BRANCH_JOIN_REVIEWED, body_source).join("\n"), "")
 }

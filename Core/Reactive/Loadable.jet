@@ -8,14 +8,44 @@ Loadable: enum<T, E> {
     Failed(E),
 }
 
+/// A slot that has not started loading.
+///
+/// ```jet
+/// slot: idle<Int, String>()
+/// is_idle<Int, String>(slot) // => true
+/// ```
 idle: fn<T, E>() -> Loadable<T, E> { Loadable.Idle }
 
+/// A slot whose load is in flight.
+///
+/// ```jet
+/// slot: loading<Int, String>()
+/// is_loading<Int, String>(slot) // => true
+/// ```
 loading: fn<T, E>() -> Loadable<T, E> { Loadable.Loading }
 
+/// A slot holding the loaded `value`.
+///
+/// ```jet
+/// slot: loaded<Int, String>(value: 42)
+/// value<Int, String>(slot) ?? 0 // => 42
+/// ```
 loaded: fn<T, E>(value item: T) -> Loadable<T, E> { Loadable.Loaded(item.copy()) }
 
+/// A slot whose load failed with `reason`.
+///
+/// ```jet
+/// slot: failed<Int, String>(reason: "timeout")
+/// reason<Int, String>(slot) ?? "" // => timeout
+/// ```
 failed: fn<T, E>(reason cause: E) -> Loadable<T, E> { Loadable.Failed(cause.copy()) }
 
+/// Whether the slot has not started loading.
+///
+/// ```jet
+/// is_idle<Int, String>(idle<Int, String>()) // => true
+/// is_idle<Int, String>(loading<Int, String>()) // => false
+/// ```
 is_idle: fn<T, E>(state: Loadable<T, E>) -> Bool {
     if state == {
         .Idle -> true
@@ -23,6 +53,12 @@ is_idle: fn<T, E>(state: Loadable<T, E>) -> Bool {
     }
 }
 
+/// Whether the slot's load is in flight.
+///
+/// ```jet
+/// is_loading<Int, String>(loading<Int, String>()) // => true
+/// is_loading<Int, String>(loaded<Int, String>(value: 1)) // => false
+/// ```
 is_loading: fn<T, E>(state: Loadable<T, E>) -> Bool {
     if state == {
         .Loading -> true
@@ -30,6 +66,12 @@ is_loading: fn<T, E>(state: Loadable<T, E>) -> Bool {
     }
 }
 
+/// Whether the slot holds a value.
+///
+/// ```jet
+/// is_loaded<Int, String>(loaded<Int, String>(value: 1)) // => true
+/// is_loaded<Int, String>(idle<Int, String>()) // => false
+/// ```
 is_loaded: fn<T, E>(state: Loadable<T, E>) -> Bool {
     if state == {
         .Loaded(_) -> true
@@ -37,6 +79,12 @@ is_loaded: fn<T, E>(state: Loadable<T, E>) -> Bool {
     }
 }
 
+/// Whether the slot's load failed.
+///
+/// ```jet
+/// is_failed<Int, String>(failed<Int, String>(reason: "timeout")) // => true
+/// is_failed<Int, String>(loading<Int, String>()) // => false
+/// ```
 is_failed: fn<T, E>(state: Loadable<T, E>) -> Bool {
     if state == {
         .Failed(_) -> true
@@ -44,13 +92,25 @@ is_failed: fn<T, E>(state: Loadable<T, E>) -> Bool {
     }
 }
 
+/// The loaded value; None in any other state.
+///
+/// ```jet
+/// value<Int, String>(loaded<Int, String>(value: 42)) ?? 0 // => 42
+/// value<Int, String>(loading<Int, String>()) ?? 0 // => 0
+/// ```
 value: fn<T, E>(state: Loadable<T, E>) -> T? {
     if state == {
-        .Loaded(value) -> Val(value)
+        .Loaded(datum) -> Val(datum)
         .Idle | .Loading | .Failed(_) -> None
     }
 }
 
+/// The failure reason; None in any other state.
+///
+/// ```jet
+/// reason<Int, String>(failed<Int, String>(reason: "timeout")) ?? "" // => timeout
+/// reason<Int, String>(idle<Int, String>()) ?? "none" // => none
+/// ```
 reason: fn<T, E>(state: Loadable<T, E>) -> E? {
     if state == {
         .Failed(message) -> Val(message)
@@ -58,8 +118,13 @@ reason: fn<T, E>(state: Loadable<T, E>) -> E? {
     }
 }
 
-// Retry starts a fresh attempt only from an idle or failed state.  A loaded
-// result is stable, and retrying an in-flight request must not discard it.
+/// Retry starts a fresh attempt only from an idle or failed state.  A loaded
+/// result is stable, and retrying an in-flight request must not discard it.
+///
+/// ```jet
+/// is_loading<Int, String>(retry<Int, String>(failed<Int, String>(reason: "timeout"))) // => true
+/// is_loaded<Int, String>(retry<Int, String>(loaded<Int, String>(value: 1))) // => true
+/// ```
 retry: fn<T, E>(state: Loadable<T, E>) -> Loadable<T, E> {
     if is_failed<T, E>(state) || is_idle<T, E>(state) { return Loadable.Loading }
     state.copy()

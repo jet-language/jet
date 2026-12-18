@@ -17,20 +17,34 @@ use {
 
 // core.plugin — the intrinsic WASM Component boundary.
 //
-// The compiler still requires a literal artifact and attaches its frozen
-// Component interface, then projects tightened authority to its canonical
-// wire at that same boundary. The compiler lowers a `load` call as the
-// native `jet_plugin_load` route, which decodes the host's load wire into the
-// typed handle; `load`'s body is what a compiler that does not lower it runs.
-// Every export call fails with a `PluginError`; each case carries a
-// `PluginFault { export, message, frames }` whose frames are
+// A literal artifact path verifies and embeds the Component with its frozen
+// interface at build time without re-reading the file at run time; a runtime
+// path with an interface trait (`plugin.load<T>(path, authority)`) translates
+// the binary `.wasm` Component in an isolated child, verifies its code and
+// exports in the trusted host against `T` before mapping, and enforces the
+// same authority and `Limits` budgets. The compiler lowers `load` to the
+// native `jet_plugin_load` route; `load`'s body is what a compiler that does
+// not lower it runs. Every export call fails with a `PluginError`; each case
+// carries a `PluginFault { export, message, frames }` whose frames are
 // `PluginFrame { function, component, offset }`.
 
-// Loads the WebAssembly Component at `path` under `authority`, which must
-// hold FS.Read and bounds the host imports the guest reaches, and `limits`.
-// A literal `path`, from the package root, embeds the artifact and gives the
-// handle its Component's interface: its exports are its methods. A path known
-// only at run time names no embedded artifact, so its calls fail as `Guest`.
+/// Loads the WebAssembly Component at `path` under `authority`, which must
+/// hold `FS.Read` and bounds the host imports the guest reaches, and `limits`.
+/// A literal `path`, from the package root, verifies and embeds the artifact at
+/// build time (never re-reading it from the working directory at run time) and
+/// gives the handle its Component's interface: its exports are its methods. A
+/// runtime `path` paired with an interface trait (`plugin.load<T>(path, authority)`)
+/// translates and verifies the binary `.wasm` Component at load before mapping
+/// and checks every method of `T` against the Component's exports. A bare
+/// runtime path names no embedded artifact or trait, so its calls fail as `Guest`.
+///
+/// ```jet
+/// open_plugin: fn(path: String, authority: Authority) -[Exec]> Plugin {
+///     load(path, authority, limits: Limits{fuel: 1_000_000})
+/// }
+/// _f: open_plugin
+/// true // => true
+/// ```
 #Builtin.Role(.InlinePluginLoad) load: fn(path: String, authority: Authority, /, *, limits: Limits{Limits{}}) -[Exec]> Plugin {
     core.plugin.load(path, authority, limits: limits)
 }
@@ -40,7 +54,10 @@ use {
 // each export call; memory and table elements cap the component for its
 // whole life. A field of zero or less, or memory above the 4 GiB a 32-bit
 // memory addresses, fails the load as `Guest` before the artifact is read.
-// Running past a limit stops the call with `Budget` naming it.
+// Running past a limit stops the call with `Budget` naming it. One string
+// argument or result crosses the plugin boundary with at most 16 MiB
+// (16777216 bytes); that wire budget is fixed, not a field here, and a
+// larger string fails the call as `Budget(.Wire)`.
 Limits: struct {
     fuel: Int{10_000_000},
     memory_bytes: Int{16_777_216},
@@ -85,6 +102,12 @@ PluginError: enum {
     Defect(PluginFault),
 
     impl Display {
+        /// The failure in one sentence, without the guest's details.
+        ///
+        /// ```jet
+        /// error: PluginError.Denied(PluginFault{export: "fetch", message: "Net is not granted", frames: [PluginFrame]{}})
+        /// "{error}" // => Plugin action denied.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .Guest(_) -> "Plugin execution failed."
@@ -96,6 +119,12 @@ PluginError: enum {
     }
 
     impl Debug {
+        /// The export that failed, the message and any guest trap frames.
+        ///
+        /// ```jet
+        /// error: PluginError.Denied(PluginFault{export: "fetch", message: "Net is not granted", frames: [PluginFrame]{}})
+        /// "{error:Debug}" // => plugin denied in `fetch`: Net is not granted
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .Guest(fault) -> plugin_fault_detail("guest fault", fault)
@@ -110,6 +139,12 @@ PluginError: enum {
     // authority changes, a spent budget is a resource stop, and a host
     // defect is a bug: none may clear by calling again.
     impl Transient {
+        /// Always false: calling again meets the same failure.
+        ///
+        /// ```jet
+        /// error: PluginError.Guest(PluginFault{export: "run", message: "unreachable", frames: [PluginFrame]{}})
+        /// error.transient() // => false
+        /// ```
         transient: fn(self) -[]> Bool {
             if self == {
                 .Guest(_) | .Denied(_) | .Budget(_, _) | .Defect(_) -> false

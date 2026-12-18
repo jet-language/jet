@@ -1,0 +1,35 @@
+# `jetpack services down` stops a service's whole process tree: the
+# service's shell forks a child shell that forks a long sleep, and the stop
+# leaves neither that grandchild nor the recorded process identity behind.
+requires: os-name:linux
+env: JETPACK_ROOT={work}/root
+env: HOME={work}/home
+env: PATH={work}/bin:{env:PATH}
+env: JETPACK_FAKE_SYSTEMD_STATE={work}/state
+mkdir: root
+mkdir: home
+mkdir: state
+mkdir: project
+copy: {root}/Tests/Cases/JetpackServices/ServicesUpHealthLogsDownRoundtrip.fixture/bin bin
+chmod: bin/systemd-run 755
+chmod: bin/systemctl 755
+write: project/env.jet process_tree_cleanup_on_stop.env.template
+write: project/run.jet process_tree_cleanup_on_stop.run.template
+step: jetpack config trust add {work}/project
+step: jetpack services up --no-color
+cwd: project
+exit: 0
+await: file project/.jet/services/api/data/grandchild.pid lines >= 1 timeout 60s every 50ms # the service's child forked its own child
+capture: grandchild = text file.trim project/.jet/services/api/data/grandchild.pid
+cap:grandchild: is-u32
+capture: leader = text file.strip_prefix_lines("pid=").line(0) project/.jet/services/api/pid
+cap:leader: is-u32
+cap:grandchild: != "{cap:leader}" # the grandchild is not the recorded leader
+process {cap:grandchild}: alive-nonzombie
+step: jetpack services down --no-color
+cwd: project
+exit: 0
+repeat while process {cap:grandchild} alive-nonzombie timeout 10s every 25ms fail "the stop left the service's grandchild running"
+end repeat
+file: project/.jet/services/api/pid absent # no process identity outlives the tree
+file: project/.jet/services/api/lifecycle ~ "phase=stopped"

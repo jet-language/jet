@@ -1,5 +1,7 @@
 // Deterministic terminal facts for the shared jet.devtools.v1 stream.
 
+use shared.[TerminalAction, TerminalFreshness]
+
 MAX_TERMINAL_EVENTS: Int{256}
 
 MAX_TERMINAL_FACTS: Int{64}
@@ -13,22 +15,22 @@ DEFAULT_TERMINAL_COLUMNS: Int{80}
 DEFAULT_TERMINAL_ROWS: Int{24}
 
 first_panel_id: fn() -> String {
-    loop descriptor in descriptors() { return descriptor.id.as_str() }
+    loop descriptor in shared.descriptors() { return descriptor.id.as_str() }
     ""
 }
 
-panel_availability: fn(host: JetDevtoolsHostKind, grants: [JetDevtoolsPanelCapability]) -> [JetDevtoolsPanelAvailability] {
-    panel_catalog: JetDevtoolsPanelCatalog.canonical() !! return [JetDevtoolsPanelAvailability]{}
+panel_availability: fn(host: shared.JetDevtoolsHostKind, grants: [shared.JetDevtoolsPanelCapability]) -> [shared.JetDevtoolsPanelAvailability] {
+    panel_catalog: shared.JetDevtoolsPanelCatalog.canonical() !! return [shared.JetDevtoolsPanelAvailability]{}
     panel_catalog.available_for(host, grants)
 }
 
-terminal_panel_availability: fn(access: TerminalHostAccess) -> [JetDevtoolsPanelAvailability] {
-    grants: if access.local_details_enabled() { JetDevtoolsPanelCapability.all() } else { [JetDevtoolsPanelCapability]{} }
+terminal_panel_availability: fn(access: Access) -> [shared.JetDevtoolsPanelAvailability] {
+    grants: if access.local_details_enabled() { shared.JetDevtoolsPanelCapability.all() } else { [shared.JetDevtoolsPanelCapability]{} }
     panel_availability(.Terminal, grants)
 }
 
 #Error
-TerminalHostError: struct {
+Error3: struct {
     message: String,
 
     impl Display {
@@ -36,13 +38,13 @@ TerminalHostError: struct {
     }
 }
 
-TerminalHostAccess: struct {
+Access: struct {
     local: Bool,
     release: Bool,
     read_only: Bool,
 
-    interactive: fn() -> TerminalHostAccess {
-        TerminalHostAccess{local: true, release: false, read_only: false}
+    interactive: fn() -> Access {
+        Access{local: true, release: false, read_only: false}
     }
 
     local_details_enabled: fn(self) -> Bool { self.local && !self.release }
@@ -50,25 +52,25 @@ TerminalHostAccess: struct {
     actions_enabled: fn(self) -> Bool { !self.read_only }
 }
 
-TerminalHostCapabilities: struct {
+Capabilities: struct {
     tty: Bool,
     ansi: Bool,
     no_color: Bool,
     width: Int,
     verbose: Bool,
     quiet: Bool,
-    access: TerminalHostAccess,
+    access: Access,
 
-    new: fn(tty: Bool, ansi: Bool, no_color: Bool, width: Int, verbose: Bool, quiet: Bool, access: TerminalHostAccess) -> TerminalHostCapabilities {
-        TerminalHostCapabilities{tty: tty, ansi: ansi, no_color: no_color, width: terminal_at_least_one(width), verbose: verbose, quiet: quiet, access: access}
+    new: fn(tty: Bool, ansi: Bool, no_color: Bool, width: Int, verbose: Bool, quiet: Bool, access: Access) -> Capabilities {
+        Capabilities{tty: tty, ansi: ansi, no_color: no_color, width: terminal_at_least_one(width), verbose: verbose, quiet: quiet, access: access}
     }
 
-    color: fn() -> TerminalHostCapabilities {
-        TerminalHostCapabilities.new(true, true, false, DEFAULT_TERMINAL_COLUMNS, false, false, TerminalHostAccess.interactive())
+    color: fn() -> Capabilities {
+        Capabilities.new(true, true, false, DEFAULT_TERMINAL_COLUMNS, false, false, Access.interactive())
     }
 
-    plain: fn() -> TerminalHostCapabilities {
-        TerminalHostCapabilities.new(false, false, true, DEFAULT_TERMINAL_COLUMNS, false, false, TerminalHostAccess.interactive())
+    plain: fn() -> Capabilities {
+        Capabilities.new(false, false, true, DEFAULT_TERMINAL_COLUMNS, false, false, Access.interactive())
     }
 
     color_enabled: fn(self) -> Bool { self.tty && self.ansi && !self.no_color }
@@ -111,34 +113,34 @@ TerminalViewport: struct {
     }
 }
 
-TerminalHostConfig: struct {
+Config: struct {
     viewport: TerminalViewport,
-    capabilities: TerminalHostCapabilities,
+    capabilities: Capabilities,
     max_events: Int,
     max_nodes: Int,
 
-    new: fn(viewport: TerminalViewport, capabilities: TerminalHostCapabilities) -> TerminalHostConfig {
-        TerminalHostConfig{viewport: viewport, capabilities: capabilities, max_events: MAX_TERMINAL_EVENTS, max_nodes: MAX_TERMINAL_NODES}
+    new: fn(viewport: TerminalViewport, capabilities: Capabilities) -> Config {
+        Config{viewport: viewport, capabilities: capabilities, max_events: MAX_TERMINAL_EVENTS, max_nodes: MAX_TERMINAL_NODES}
     }
 
-    standard: fn() -> TerminalHostConfig {
-        TerminalHostConfig.new(TerminalViewport.new(DEFAULT_TERMINAL_COLUMNS, DEFAULT_TERMINAL_ROWS), TerminalHostCapabilities.plain())
+    standard: fn() -> Config {
+        Config.new(TerminalViewport.new(DEFAULT_TERMINAL_COLUMNS, DEFAULT_TERMINAL_ROWS), Capabilities.plain())
     }
 
-    with_limits: fn(self, max_events: Int, max_nodes: Int) -> TerminalHostConfig {
+    with_limits: fn(self, max_events: Int, max_nodes: Int) -> Config {
         ^config: self
         config.max_events = terminal_clamp(max_events, 1, MAX_TERMINAL_EVENTS)
         config.max_nodes = terminal_clamp(max_nodes, 1, MAX_TERMINAL_NODES)
         config
     }
 
-    with_viewport: fn(self, viewport: TerminalViewport) -> TerminalHostConfig {
+    with_viewport: fn(self, viewport: TerminalViewport) -> Config {
         ^config: self
         config.viewport = viewport
         config
     }
 
-    with_capabilities: fn(self, capabilities: TerminalHostCapabilities) -> TerminalHostConfig {
+    with_capabilities: fn(self, capabilities: Capabilities) -> Config {
         ^config: self
         config.capabilities = capabilities
         config
@@ -161,39 +163,39 @@ TerminalFactValue: enum {
     }
 }
 
-TerminalHostFact: struct {
+HostFact: struct {
     key: String,
     value: TerminalFactValue?,
     published: Bool,
 
-    redacted: fn(key: String) -> TerminalHostFact {
-        TerminalHostFact{key: key.copy(), value: None, published: false}
+    redacted: fn(key: String) -> HostFact {
+        HostFact{key: key.copy(), value: None, published: false}
     }
 
-    text: fn(key: String, value: String) -> TerminalHostFact {
-        TerminalHostFact{key: key.copy(), value: Val(TerminalFactValue.Text{value: value.copy()}), published: true}
+    text: fn(key: String, value: String) -> HostFact {
+        HostFact{key: key.copy(), value: Val(TerminalFactValue.Text{value: value.copy()}), published: true}
     }
 
-    text_bounded: fn(key: String, value: String) -> TerminalHostFact {
-        TerminalHostFact.text(key, terminal_bounded_text(value, MAX_TERMINAL_TEXT_BYTES))
+    text_bounded: fn(key: String, value: String) -> HostFact {
+        HostFact.text(key, terminal_bounded_text(value, MAX_TERMINAL_TEXT_BYTES))
     }
 
-    integer: fn(key: String, value: Int) -> TerminalHostFact {
-        TerminalHostFact{key: key.copy(), value: Val(TerminalFactValue.Integer{value: value}), published: true}
+    integer: fn(key: String, value: Int) -> HostFact {
+        HostFact{key: key.copy(), value: Val(TerminalFactValue.Integer{value: value}), published: true}
     }
 
-    boolean: fn(key: String, value: Bool) -> TerminalHostFact {
-        TerminalHostFact{key: key.copy(), value: Val(TerminalFactValue.Boolean{value: value}), published: true}
+    boolean: fn(key: String, value: Bool) -> HostFact {
+        HostFact{key: key.copy(), value: Val(TerminalFactValue.Boolean{value: value}), published: true}
     }
 
-    duration_ms: fn(key: String, value: Int) -> TerminalHostFact {
-        TerminalHostFact{key: key.copy(), value: Val(TerminalFactValue.DurationMs{value: value}), published: true}
+    duration_ms: fn(key: String, value: Int) -> HostFact {
+        HostFact{key: key.copy(), value: Val(TerminalFactValue.DurationMs{value: value}), published: true}
     }
 
-    validate: fn(self) TerminalHostError! {
+    validate: fn(self) Error3! {
         terminal_validate_text(self.key, "fact key", false)!
         if !self.published && self.value != None {
-            return Err(TerminalHostError{message: "terminal fact `{self.key}` is redacted but carries a value"})
+            return Err(Error3{message: "terminal fact `{self.key}` is redacted but carries a value"})
         }
         if self.value == .Val(.Text(text)) { terminal_validate_text(text, "fact value", false)! }
     }
@@ -206,7 +208,7 @@ TerminalHostFact: struct {
     }
 }
 
-TerminalHostEvent: struct {
+HostEvent: struct {
     protocol: String,
     session_id: String,
     revision: String,
@@ -215,16 +217,16 @@ TerminalHostEvent: struct {
     source: String,
     kind: String,
     entity: String,
-    panel_id: JetDevtoolsPanelID,
-    facts: [TerminalHostFact],
+    panel_id: shared.JetDevtoolsPanelID,
+    facts: [HostFact],
 
-    from_devtools_event: fn(event: JetDevtoolsEvent, protocol: String, session_id: String, revision: String, panel_id: JetDevtoolsPanelID) -> TerminalHostEvent {
-        ^facts: [TerminalHostFact]{}
-        facts.push(TerminalHostFact.text_bounded("fields", event.fields_json()))
+    from_devtools_event: fn(event: shared.JetDevtoolsEvent, protocol: String, session_id: String, revision: String, panel_id: shared.JetDevtoolsPanelID) -> HostEvent {
+        ^facts: [HostFact]{}
+        facts.push(HostFact.text_bounded("fields", event.fields_json()))
         if event.payload_json() == .Val(payload) {
-            facts.push(TerminalHostFact.text_bounded("payload", payload))
+            facts.push(HostFact.text_bounded("payload", payload))
         }
-        TerminalHostEvent{
+        HostEvent{
             protocol: protocol.copy(),
             session_id: session_id.copy(),
             revision: revision.copy(),
@@ -246,26 +248,26 @@ TerminalHostEvent: struct {
         count
     }
 
-    validate: fn(self) TerminalHostError! {
-        if self.protocol != JET_DEVTOOLS_PROTOCOL {
-            return Err(TerminalHostError{message: "terminal event protocol must be {JET_DEVTOOLS_PROTOCOL}"})
+    validate: fn(self) Error3! {
+        if self.protocol != shared.JET_DEVTOOLS_PROTOCOL {
+            return Err(Error3{message: "terminal event protocol must be {shared.JET_DEVTOOLS_PROTOCOL}"})
         }
         terminal_validate_text(self.session_id, "session id", false)!
         terminal_validate_text(self.revision, "revision", true)!
         if self.sequence <= 0 {
-            return Err(TerminalHostError{message: "terminal event sequence must be positive"})
+            return Err(Error3{message: "terminal event sequence must be positive"})
         }
         terminal_validate_text(self.source, "event source", false)!
         terminal_validate_text(self.kind, "event kind", false)!
         terminal_validate_text(self.entity, "event entity", false)!
         if self.facts.len() > MAX_TERMINAL_FACTS {
-            return Err(TerminalHostError{message: "terminal event exceeds its fact bound"})
+            return Err(Error3{message: "terminal event exceeds its fact bound"})
         }
         ^keys: [String:Bool]{}
         loop fact in self.facts {
             fact.validate()!
             if keys.get(fact.key) != None {
-                return Err(TerminalHostError{message: "terminal event repeats fact key `{fact.key}`"})
+                return Err(Error3{message: "terminal event repeats fact key `{fact.key}`"})
             }
             keys[fact.key] = true
         }
@@ -289,7 +291,7 @@ TerminalFocus: struct {
 }
 
 // A key press; `TerminalKey.Character` holds the one typed character.
-TerminalInput: enum { Key(key: TerminalKey), Resize(viewport: TerminalViewport) }
+TerminalInput: enum { Key(key: shared.TerminalKey), Resize(viewport: TerminalViewport) }
 
 impl TerminalAction {
     label: fn(self) -> String {
@@ -307,7 +309,7 @@ impl TerminalAction {
     }
 }
 
-TerminalKeyboardState: struct { last_key: TerminalKey?, last_action: TerminalAction? }
+TerminalKeyboardState: struct { last_key: shared.TerminalKey?, last_action: TerminalAction? }
 
 impl TerminalFreshness {
     label: fn(self) -> String {
@@ -325,72 +327,22 @@ TerminalTableRow: struct { key: String, cells: [String] }
 
 TerminalTable: struct { columns: [String], rows: [TerminalTableRow] }
 
-TerminalNode: struct {
-    id: String,
-    kind: TerminalNodeKind,
-    label: String,
-    bounds: TerminalBounds,
-    freshness: TerminalFreshness,
-    focusable: Bool,
-    text: String?,
-    status: TerminalStatus?,
-    table: TerminalTable?,
-    children: [TerminalNode],
-
-    container: fn(id: String, kind: TerminalNodeKind, label: String, bounds: TerminalBounds, freshness: TerminalFreshness, children: [TerminalNode]) -> TerminalNode {
-        TerminalNode{id: id.copy(), kind: kind, label: label.copy(), bounds: bounds, freshness: freshness, focusable: false, text: None, status: None, table: None, children: children.copy()}
-    }
-
-    text_node: fn(id: String, label: String, text: String, bounds: TerminalBounds, freshness: TerminalFreshness) -> TerminalNode {
-        TerminalNode{id: id.copy(), kind: .Text, label: label.copy(), bounds: bounds, freshness: freshness, focusable: false, text: Val(text.copy()), status: None, table: None, children: [TerminalNode]{}}
-    }
-
-    status_node: fn(id: String, label: String, status: TerminalStatus, bounds: TerminalBounds, focusable: Bool) -> TerminalNode {
-        TerminalNode{id: id.copy(), kind: .Status, label: label.copy(), bounds: bounds, freshness: status.freshness, focusable: focusable, text: None, status: Val(status.copy()), table: None, children: [TerminalNode]{}}
-    }
-
-    table_node: fn(id: String, label: String, table: TerminalTable, bounds: TerminalBounds, freshness: TerminalFreshness) -> TerminalNode {
-        TerminalNode{id: id.copy(), kind: .Table, label: label.copy(), bounds: bounds, freshness: freshness, focusable: false, text: None, status: None, table: Val(table.copy()), children: [TerminalNode]{}}
-    }
-
-    is_leaf: fn(self) -> Bool { self.children.len() == 0 }
-
-    find: fn(self, id: String) -> TerminalNode? {
-        if self.id == id { return Val(self) }
-        loop child in self.children {
-            if child.find(id) == .Val(found) { return Val(found) }
-        }
-        None
-    }
-
-    flatten: fn(self, out: ^[String:TerminalNode]) {
-        out[self.id] = self.copy()
-        loop child in self.children { child.flatten(^out) }
-    }
-
-    count: fn(self) -> Int {
-        ^total: 1
-        loop child in self.children { total += child.count() }
-        total
-    }
-}
-
 TerminalPanelTree: struct {
-    root: TerminalNode,
+    root: shared.TerminalNode,
     bounds: TerminalBounds,
     node_count: Int,
     node_limit: Int,
     panel_count: Int,
 
-    panel: fn(self, panel_id: String) -> TerminalNode? {
+    panel: fn(self, panel_id: String) -> shared.TerminalNode? {
         loop node in self.root.children {
             if node.id == ("panel:{panel_id}") { return Val(node.copy()) }
         }
         None
     }
 
-    nodes: fn(self) -> [String:TerminalNode] {
-        ^nodes: [String:TerminalNode]{}
+    nodes: fn(self) -> [String:shared.TerminalNode] {
+        ^nodes: [String:shared.TerminalNode]{}
         self.root.flatten(^nodes)
         nodes
     }
@@ -403,11 +355,11 @@ TerminalFrame: struct {
     build_id: String?,
     world_id: String?,
     observed_at: Int?,
-    status: DevtoolsStatusFact?,
+    status: shared.DevtoolsStatusFact?,
     revision: String,
     cursor: Int?,
     viewport: TerminalViewport,
-    capabilities: TerminalHostCapabilities,
+    capabilities: Capabilities,
     focus: TerminalFocus,
     keyboard: TerminalKeyboardState,
     freshness: TerminalFreshness,
@@ -424,7 +376,7 @@ TerminalFrame: struct {
 
     plain_text: fn(self) -> String { self.plain_lines().join("\n") }
 
-    panel: fn(self, panel_id: String) -> TerminalNode? { self.tree.panel(panel_id) }
+    panel: fn(self, panel_id: String) -> shared.TerminalNode? { self.tree.panel(panel_id) }
 
     diff: fn(self, previous: TerminalFrame) -> TerminalDiff {
         before: previous.tree.nodes()
@@ -434,20 +386,20 @@ TerminalFrame: struct {
         loop id in after.keys().to_list() { ids[id] = true }
         ^ordered_ids: ids.keys().to_list()
         ordered_ids.sort_by(fn(left, right) { left <=> right })
-        ^operations: [TerminalDiffOperation]{}
+        ^operations: [shared.TerminalDiffOperation]{}
         loop id in ordered_ids {
             old: before.get(id)
             new: after.get(id)
             if {
                 old == None -> {
                     if new == .Val(node) {
-                        operations.push(TerminalDiffOperation.Insert{id: id, node: node})
+                        operations.push(shared.TerminalDiffOperation.Insert{id: id, node: node})
                     }
                 }
-                new == None -> { operations.push(TerminalDiffOperation.Remove{id: id}) }
+                new == None -> { operations.push(shared.TerminalDiffOperation.Remove{id: id}) }
                 old != new -> {
                     if new == .Val(node) {
-                        operations.push(TerminalDiffOperation.Replace{id: id, node: node})
+                        operations.push(shared.TerminalDiffOperation.Replace{id: id, node: node})
                     }
                 }
             }
@@ -469,7 +421,7 @@ TerminalFrame: struct {
 TerminalDiff: struct {
     from_revision: String,
     to_revision: String,
-    operations: [TerminalDiffOperation],
+    operations: [shared.TerminalDiffOperation],
     viewport_changed: Bool,
     focus_changed: Bool,
     keyboard_changed: Bool,
@@ -480,10 +432,10 @@ TerminalDiff: struct {
         nodes: frame.tree.nodes()
         ^ids: nodes.keys().to_list()
         ids.sort_by(fn(left, right) { left <=> right })
-        ^operations: [TerminalDiffOperation]{}
+        ^operations: [shared.TerminalDiffOperation]{}
         loop id in ids {
             if nodes.get(id) == .Val(node) {
-                operations.push(TerminalDiffOperation.Insert{id: id, node: node})
+                operations.push(shared.TerminalDiffOperation.Insert{id: id, node: node})
             }
         }
         TerminalDiff{
@@ -505,9 +457,9 @@ TerminalDiff: struct {
 
 // Retains the bounded typed event ring; derives frames without a second panel model.
 TerminalHost: struct {
-    config: TerminalHostConfig,
+    config: Config,
     // Oldest first, bounded by config.max_events.
-    events: [TerminalHostEvent],
+    events: [HostEvent],
     session_id: String?,
     source_id: String?,
     build_id: String?,
@@ -516,15 +468,15 @@ TerminalHost: struct {
     cursor: Int?,
     time_cursor: Int?,
     observed_at: Int?,
-    status: DevtoolsStatusFact?,
+    status: shared.DevtoolsStatusFact?,
     focus: TerminalFocus,
     keyboard: TerminalKeyboardState,
 
-    new: fn(config: TerminalHostConfig) -> TerminalHost {
+    new: fn(config: Config) -> TerminalHost {
         bounded: config.with_limits(config.max_events, config.max_nodes)
         TerminalHost{
             config: bounded,
-            events: [TerminalHostEvent]{},
+            events: [HostEvent]{},
             session_id: None,
             source_id: None,
             build_id: None,
@@ -539,9 +491,9 @@ TerminalHost: struct {
         }
     }
 
-    standard: fn() -> TerminalHost { TerminalHost.new(TerminalHostConfig.standard()) }
+    standard: fn() -> TerminalHost { TerminalHost.new(Config.standard()) }
 
-    panel_availability: fn(self) -> [JetDevtoolsPanelAvailability] {
+    panel_availability: fn(self) -> [shared.JetDevtoolsPanelAvailability] {
         terminal_panel_availability(self.config.capabilities.access)
     }
 
@@ -553,27 +505,27 @@ TerminalHost: struct {
         self.cursor.copy()
     }
 
-    append_event: fn(^self, event: ^^TerminalHostEvent) TerminalHostError! {
+    append_event: fn(^self, event: ^^HostEvent) Error3! {
         event.validate()!
         if {
             self.session_id == .Val(session_id) -> {
                 if session_id != event.session_id {
-                    return Err(TerminalHostError{message: "terminal event session id does not match the host"})
+                    return Err(Error3{message: "terminal event session id does not match the host"})
                 }
             }
-            else -> { self.session_id = Val(event.session_id) }
+            else -> { self.session_id = Val(event.session_id.copy()) }
         }
         if {
             self.revision == .Val(revision) -> {
                 if revision != event.revision {
-                    return Err(TerminalHostError{message: "terminal event revision does not match the host"})
+                    return Err(Error3{message: "terminal event revision does not match the host"})
                 }
             }
-            else -> { self.revision = Val(event.revision) }
+            else -> { self.revision = Val(event.revision.copy()) }
         }
         if self.cursor == .Val(cursor) {
             if event.sequence <= cursor {
-                return Err(TerminalHostError{message: "terminal event sequence is not newer than the host cursor"})
+                return Err(Error3{message: "terminal event sequence is not newer than the host cursor"})
             }
         }
         self.observed_at = Val(event.observed_at)
@@ -594,13 +546,13 @@ TerminalHost: struct {
     }
 
     // `panel_ids` maps each event sequence to the panel that owns it.
-    sync_projection: fn(^self, projection: DevtoolsProjection, panel_ids: [Int:JetDevtoolsPanelID]) -> TerminalFrame TerminalHostError! {
+    sync_projection: fn(^self, projection: shared.DevtoolsProjection, panel_ids: [Int:shared.JetDevtoolsPanelID]) -> TerminalFrame Error3! {
         terminal_validate_projection(projection)!
         session_changed: if self.session_id == .Val(id) { id != projection.session_id } else { false }
         revision_changed: if self.revision == .Val(revision) { revision != projection.revision } else { false }
         if session_changed || revision_changed || projection.reset || projection.truncation {
             self.time_cursor = None
-            self.events = [TerminalHostEvent]{}
+            self.events = [HostEvent]{}
             self.cursor = None
             self.focus = TerminalFocus.panel(first_panel_id())
             self.keyboard.last_action = None
@@ -619,7 +571,7 @@ TerminalHost: struct {
                 if sequence <= cursor { skip }
             }
             if panel_ids.get(sequence) == .Val(panel_id) {
-                self.append_event(TerminalHostEvent.from_devtools_event(event, projection.protocol, projection.session_id, projection.revision, panel_id))!
+                self.append_event(HostEvent.from_devtools_event(event, projection.protocol, projection.session_id, projection.revision, panel_id))!
             }
         }
         // The projection's own cursor and observed time, not the last appended event's.
@@ -633,11 +585,11 @@ TerminalHost: struct {
         self.render()
     }
 
-    sync_session: fn(^self, session: ResidentDevSession) -> TerminalFrame TerminalHostError! {
+    sync_session: fn(^self, session: shared.ResidentDevSession) -> TerminalFrame Error3! {
         projection: session.devtools_events_since(self.cursor)
-        grants: if self.config.capabilities.access.local_details_enabled() { JetDevtoolsPanelCapability.all() } else { [JetDevtoolsPanelCapability]{} }
-        panels: session.devtools_panels(.Terminal, grants) !! return Err(TerminalHostError{message: "{err}"})
-        ^panel_ids: [Int:JetDevtoolsPanelID]{}
+        grants: if self.config.capabilities.access.local_details_enabled() { shared.JetDevtoolsPanelCapability.all() } else { [shared.JetDevtoolsPanelCapability]{} }
+        panels: session.devtools_panels(.Terminal, grants) !! return Err(Error3{message: "{err}"})
+        ^panel_ids: [Int:shared.JetDevtoolsPanelID]{}
         loop panel in panels {
             panel_id: panel.availability.descriptor.id
             loop event in panel.events {
@@ -647,7 +599,7 @@ TerminalHost: struct {
         self.sync_projection(projection, panel_ids)!
     }
 
-    apply_selection: fn(^self, selection: DevtoolsSelectionFact?) {
+    apply_selection: fn(^self, selection: shared.DevtoolsSelectionFact?) {
         if selection == .Val(chosen) {
             if terminal_canonical_panel(chosen.panel_id) == .Val(panel_id) {
                 if chosen.item_key == "" { _: self.focus_panel(panel_id) } else {
@@ -661,7 +613,7 @@ TerminalHost: struct {
 
     set_viewport: fn(^self, viewport: TerminalViewport) { self.config.viewport = viewport }
 
-    set_capabilities: fn(^self, capabilities: TerminalHostCapabilities) {
+    set_capabilities: fn(^self, capabilities: Capabilities) {
         self.config.capabilities = capabilities
     }
 
@@ -696,7 +648,7 @@ TerminalHost: struct {
         TerminalAction.Ignored
     }
 
-    handle_key: fn(^self, key: TerminalKey) -> TerminalAction {
+    handle_key: fn(^self, key: shared.TerminalKey) -> TerminalAction {
         self.keyboard.last_key = Val(key)
         action: if key == {
             .Tab | .Down -> self.move_panel(1)
@@ -719,12 +671,15 @@ TerminalHost: struct {
         actions_enabled: self.config.capabilities.access.actions_enabled()
         if text == "r" && actions_enabled { return TerminalAction.Rerun }
         if text == "R" && actions_enabled { return TerminalAction.Restart }
-        if text == "j" {
-            _: self.focus_panel("jobs")
-            return TerminalAction.FocusJob
+        if text == {
+            "j" -> {
+                _: self.focus_panel("jobs")
+                return TerminalAction.FocusJob
+            }
+            "q" -> return TerminalAction.Quit
+            "t" -> return self.move_cursor()
+            else -> {}
         }
-        if text == "q" { return TerminalAction.Quit }
-        if text == "t" { return self.move_cursor() }
         TerminalAction.Ignored
     }
 
@@ -760,7 +715,7 @@ TerminalHost: struct {
             },
         )
         TerminalFrame{
-            protocol: JET_DEVTOOLS_PROTOCOL,
+            protocol: shared.JET_DEVTOOLS_PROTOCOL,
             session_id: session_id,
             source_id: self.source_id.copy(),
             build_id: self.build_id.copy(),
@@ -783,7 +738,7 @@ TerminalHost: struct {
 
     move_panel: fn(^self, direction: Int) -> TerminalAction {
         ^panel_ids: [String]{}
-        loop descriptor in descriptors() { panel_ids.push(descriptor.id.as_str()) }
+        loop descriptor in shared.descriptors() { panel_ids.push(descriptor.id.as_str()) }
         if panel_ids.len() == 0 { return TerminalAction.Ignored }
         ^current: 0
         if self.focus.panel_id == .Val(focused) {
@@ -847,16 +802,16 @@ TerminalHost: struct {
         configured.resize(width, configured.height)
     }
 
-    build_tree: fn(self, ordered: [TerminalHostEvent]) -> TerminalPanelTree {
+    build_tree: fn(self, ordered: [HostEvent]) -> TerminalPanelTree {
         viewport: self.effective_viewport()
         root_bounds: viewport.bounds()
-        ^children: [TerminalNode]{}
+        ^children: [shared.TerminalNode]{}
         availability: self.panel_availability()
         ^remaining: self.config.max_nodes - 1
         panel_height: 3
         cursor: self.display_cursor()
         ^index: 0
-        loop descriptor in descriptors() {
+        loop descriptor in shared.descriptors() {
             if remaining <= 0 { break }
             remaining -= 1
             panel_id: descriptor.id.as_str()
@@ -873,7 +828,7 @@ TerminalHost: struct {
             y: index * panel_height
             height: terminal_clamp(viewport.height - y, 0, panel_height)
             panel_bounds: TerminalBounds{x: 0, y: y, width: viewport.width, height: height}
-            ^panel_children: [TerminalNode]{}
+            ^panel_children: [shared.TerminalNode]{}
             if remaining > 0 {
                 ^status: TerminalStatus{label: freshness.label(), detail: "{panel_events.len()} event(s), retained {ordered.len()}/{self.config.max_events}", freshness: freshness}
                 loop row in availability {
@@ -883,7 +838,7 @@ TerminalHost: struct {
                     }
                 }
                 focused: if self.focus.panel_id == .Val(focused_id) { focused_id == panel_id } else { false }
-                panel_children.push(TerminalNode.status_node("panel:{panel_id}:status", "freshness", status, TerminalBounds{x: 0, y: y, width: viewport.width, height: terminal_clamp(height, 0, 1)}, focused))
+                panel_children.push(shared.TerminalNode.status_node("panel:{panel_id}:status", "freshness", status, TerminalBounds{x: 0, y: y, width: viewport.width, height: terminal_clamp(height, 0, 1)}, focused))
                 remaining -= 1
             }
             if remaining > 0 {
@@ -891,7 +846,7 @@ TerminalHost: struct {
                 if panel_events.len() > 0 {
                     summary = terminal_event_summary(ordered[panel_events[panel_events.len() - 1]], self.config.capabilities)
                 }
-                panel_children.push(TerminalNode.text_node("panel:{panel_id}:summary", "summary", summary, TerminalBounds{x: 0, y: y + 1, width: viewport.width, height: terminal_clamp(height - 1, 0, 1)}, freshness))
+                panel_children.push(shared.TerminalNode.text_node("panel:{panel_id}:summary", "summary", summary, TerminalBounds{x: 0, y: y + 1, width: viewport.width, height: terminal_clamp(height - 1, 0, 1)}, freshness))
                 remaining -= 1
             }
             if remaining > 0 {
@@ -909,13 +864,13 @@ TerminalHost: struct {
                     rows.push(TerminalTableRow{key: event.key(), cells: cells})
                 }
                 columns: "revision sequence observed_at kind entity source published_facts".split(" ").to_list()
-                panel_children.push(TerminalNode.table_node("panel:{panel_id}:events", "events", TerminalTable{columns: columns, rows: rows}, TerminalBounds{x: 0, y: y + 2, width: viewport.width, height: terminal_clamp(height - 2, 0, height)}, freshness))
+                panel_children.push(shared.TerminalNode.table_node("panel:{panel_id}:events", "events", TerminalTable{columns: columns, rows: rows}, TerminalBounds{x: 0, y: y + 2, width: viewport.width, height: terminal_clamp(height - 2, 0, height)}, freshness))
                 remaining -= 1
             }
-            children.push(TerminalNode.container("panel:{panel_id}", .Panel, descriptor.title, panel_bounds, freshness, panel_children))
+            children.push(shared.TerminalNode.container("panel:{panel_id}", .Panel, descriptor.title, panel_bounds, freshness, panel_children))
             index += 1
         }
-        root: TerminalNode.container("terminal-root", .Root, "jet devtools", root_bounds, terminal_overall_freshness(ordered, cursor), children)
+        root: shared.TerminalNode.container("terminal-root", .Root, "jet devtools", root_bounds, terminal_overall_freshness(ordered, cursor), children)
         TerminalPanelTree{root: root.copy(), bounds: root_bounds, node_count: root.count(), node_limit: self.config.max_nodes, panel_count: root.children.len()}
     }
 }
@@ -930,25 +885,25 @@ terminal_clamp: fn(value: Int, low: Int, high: Int) -> Int {
 
 // The catalog's spelling of `panel_id`, when it names a canonical panel.
 terminal_canonical_panel: fn(panel_id: String) -> String? {
-    loop descriptor in descriptors() {
+    loop descriptor in shared.descriptors() {
         if descriptor.id.as_str() == panel_id { return Val(descriptor.id.as_str()) }
     }
     None
 }
 
-terminal_validate_text: fn(value: String, label: String, allow_empty: Bool) TerminalHostError! {
-    if (!allow_empty && value == "") || value.bytes().len() > MAX_TERMINAL_TEXT_BYTES || terminal_style_bounded_text(value, MAX_TERMINAL_TEXT_BYTES) != value {
-        return Err(TerminalHostError{message: "terminal {label} is empty, too long, or contains control text"})
+terminal_validate_text: fn(value: String, label: String, allow_empty: Bool) Error3! {
+    if (!allow_empty && value == "") || value.bytes().len() > MAX_TERMINAL_TEXT_BYTES || shared.terminal_style_bounded_text(value, MAX_TERMINAL_TEXT_BYTES) != value {
+        return Err(Error3{message: "terminal {label} is empty, too long, or contains control text"})
     }
 }
 
-terminal_validate_optional: fn(value: String?, label: String) TerminalHostError! {
+terminal_validate_optional: fn(value: String?, label: String) Error3! {
     if value == .Val(text) { terminal_validate_text(text, label, false)! }
 }
 
-terminal_validate_projection: fn(projection: DevtoolsProjection) TerminalHostError! {
-    if projection.protocol != JET_DEVTOOLS_PROTOCOL {
-        return Err(TerminalHostError{message: "devtools projection protocol must be {JET_DEVTOOLS_PROTOCOL}"})
+terminal_validate_projection: fn(projection: shared.DevtoolsProjection) Error3! {
+    if projection.protocol != shared.JET_DEVTOOLS_PROTOCOL {
+        return Err(Error3{message: "devtools projection protocol must be {shared.JET_DEVTOOLS_PROTOCOL}"})
     }
     terminal_validate_text(projection.session_id, "session id", false)!
     terminal_validate_text(projection.revision, "revision", true)!
@@ -958,10 +913,10 @@ terminal_validate_projection: fn(projection: DevtoolsProjection) TerminalHostErr
     terminal_validate_status(projection.status)!
     loop event in projection.panels {
         if event.sequence() <= 0 {
-            return Err(TerminalHostError{message: "devtools event sequence must be positive"})
+            return Err(Error3{message: "devtools event sequence must be positive"})
         }
         if event.sequence() > projection.sequence {
-            return Err(TerminalHostError{message: "devtools event sequence exceeds the projection cursor"})
+            return Err(Error3{message: "devtools event sequence exceeds the projection cursor"})
         }
         terminal_validate_text(event.source(), "event source", false)!
         terminal_validate_text(event.kind(), "event kind", false)!
@@ -973,14 +928,14 @@ terminal_validate_projection: fn(projection: DevtoolsProjection) TerminalHostErr
     }
     if projection.selection == .Val(selection) {
         if terminal_canonical_panel(selection.panel_id) == None {
-            return Err(TerminalHostError{message: "devtools selection panel `{selection.panel_id}` is not canonical"})
+            return Err(Error3{message: "devtools selection panel `{selection.panel_id}` is not canonical"})
         }
         terminal_validate_text(selection.item_key, "selection item", true)!
     }
 }
 
 // Present status texts must not be empty.
-terminal_validate_status: fn(status: DevtoolsStatusFact) TerminalHostError! {
+terminal_validate_status: fn(status: shared.DevtoolsStatusFact) Error3! {
     terminal_require_text(status.diagnostic_code, "diagnostic code")!
     terminal_require_text(status.diagnostic, "diagnostic")!
     terminal_require_text(status.accepted_revision, "accepted revision")!
@@ -990,12 +945,12 @@ terminal_validate_status: fn(status: DevtoolsStatusFact) TerminalHostError! {
     terminal_require_text(status.test_state, "test state")!
 }
 
-terminal_require_text: fn(value: String?, label: String) TerminalHostError! {
+terminal_require_text: fn(value: String?, label: String) Error3! {
     text: value.copy() ?? return
-    if text == "" { return Err(TerminalHostError{message: "terminal {label} is empty"}) }
+    if text == "" { return Err(Error3{message: "terminal {label} is empty"}) }
 }
 
-terminal_bounded_status: fn(status: DevtoolsStatusFact) -> DevtoolsStatusFact TerminalHostError! {
+terminal_bounded_status: fn(status: shared.DevtoolsStatusFact) -> shared.DevtoolsStatusFact Error3! {
     terminal_validate_status(status)!
     ^bounded: status
     bounded.diagnostic_code = terminal_bounded_optional(status.diagnostic_code)
@@ -1022,7 +977,7 @@ terminal_bounded_text: fn(value: String, limit: Int) -> String {
     ^index: 0
     loop index < bytes.len() {
         lead: bytes[index]
-        width: terminal_style_char_len(lead)
+        width: shared.terminal_style_char_len(lead)
         end: if index + width > bytes.len() { bytes.len() } else { index + width }
         replacement: if {
             lead == 10 -> { "\\n" }
@@ -1051,14 +1006,14 @@ terminal_display_optional: fn(value: String) -> String { if value == "" { "-" } 
 
 terminal_yes_no: fn(value: Bool) -> String { if value { "yes" } else { "no" } }
 
-terminal_access_label: fn(access: TerminalHostAccess) -> String {
+terminal_access_label: fn(access: Access) -> String {
     if access.read_only { return "read-only" }
     if access.release { return "release" }
     if access.local { return "local" }
     "remote"
 }
 
-terminal_session_state_label: fn(state: JetDevtoolsLifecycleState) -> String {
+terminal_session_state_label: fn(state: shared.JetDevtoolsLifecycleState) -> String {
     if state == {
         .Starting -> "starting"
         .Building -> "building"
@@ -1075,7 +1030,7 @@ terminal_status_field: fn(key: String, value: String?, reveal: Bool) -> String {
     "{key}={text}"
 }
 
-terminal_status_summary: fn(status: DevtoolsStatusFact, reveal: Bool) -> String {
+terminal_status_summary: fn(status: shared.DevtoolsStatusFact, reveal: Bool) -> String {
     ^fields: [String]{}
     fields.push("state={terminal_session_state_label(status.state)}")
     fields.push(terminal_status_field("diagnostic_code", status.diagnostic_code, reveal))
@@ -1088,12 +1043,12 @@ terminal_status_summary: fn(status: DevtoolsStatusFact, reveal: Bool) -> String 
     fields.join(" ")
 }
 
-terminal_unavailable_panel_detail: fn(reasons: [JetDevtoolsPanelUnavailableReason]) -> String {
+terminal_unavailable_panel_detail: fn(reasons: [shared.JetDevtoolsPanelUnavailableReason]) -> String {
     ^details: [String]{}
     loop reason in reasons {
         if reason == {
             .UnsupportedHost(host) -> { details.push("unsupported host {host.as_str()}") }
-            .MissingCapability(capability) -> details.push("missing {capability.grant()}")
+            .MissingAuthority(capability) -> details.push("missing {capability.grant()}")
         }
     }
     if details.len() == 0 { return "unavailable" }
@@ -1101,7 +1056,7 @@ terminal_unavailable_panel_detail: fn(reasons: [JetDevtoolsPanelUnavailableReaso
 }
 
 // Events by sequence, then observation time, revision, kind, entity and source.
-terminal_ordered_events: fn(events: [TerminalHostEvent]) -> [TerminalHostEvent] {
+terminal_ordered_events: fn(events: [HostEvent]) -> [HostEvent] {
     ^ordered: events
     ordered.sort_by(fn(left, right) {
         (left.sequence <=> right.sequence).then(left.observed_at <=> right.observed_at)
@@ -1110,7 +1065,7 @@ terminal_ordered_events: fn(events: [TerminalHostEvent]) -> [TerminalHostEvent] 
     ordered
 }
 
-terminal_event_summary: fn(event: TerminalHostEvent, capabilities: TerminalHostCapabilities) -> String {
+terminal_event_summary: fn(event: HostEvent, capabilities: Capabilities) -> String {
     ^values: "<redacted>"
     if capabilities.access.local_details_enabled() {
         ^published: [String]{}
@@ -1133,7 +1088,7 @@ terminal_freshness: fn(latest: Int?, cursor: Int?) -> TerminalFreshness {
     TerminalFreshness.Fresh
 }
 
-terminal_overall_freshness: fn(events: [TerminalHostEvent], cursor: Int?) -> TerminalFreshness {
+terminal_overall_freshness: fn(events: [HostEvent], cursor: Int?) -> TerminalFreshness {
     ^latest: Int?{None}
     loop event in events {
         if latest == None || event.sequence > (latest ?? 0) { latest = Val(event.sequence) }
@@ -1144,7 +1099,7 @@ terminal_overall_freshness: fn(events: [TerminalHostEvent], cursor: Int?) -> Ter
 TerminalRenderInput: struct {
     tree: TerminalPanelTree,
     viewport: TerminalViewport,
-    capabilities: TerminalHostCapabilities,
+    capabilities: Capabilities,
     session_id: String,
     source_id: String?,
     build_id: String?,
@@ -1152,7 +1107,7 @@ TerminalRenderInput: struct {
     revision: String,
     cursor: Int?,
     observed_at: Int?,
-    status: DevtoolsStatusFact?,
+    status: shared.DevtoolsStatusFact?,
     focus: TerminalFocus,
     keyboard: TerminalKeyboardState,
     event_count: Int,
@@ -1203,7 +1158,7 @@ terminal_render_lines: fn(input: TerminalRenderInput) -> [String] {
 TERMINAL_ESC: U8{27}
 
 // The ANSI sequence that opens style `code`, or nothing without color.
-terminal_style_open: fn(code: String, capabilities: TerminalHostCapabilities) -> String {
+terminal_style_open: fn(code: String, capabilities: Capabilities) -> String {
     if !capabilities.color_enabled() { return "" }
     ^out: [U8]{TERMINAL_ESC}
     out.extend("[{code}m".bytes())
@@ -1211,7 +1166,7 @@ terminal_style_open: fn(code: String, capabilities: TerminalHostCapabilities) ->
 }
 
 // The ANSI sequence that ends a style `terminal_style_open` opened.
-terminal_style_close: fn(capabilities: TerminalHostCapabilities) -> String {
+terminal_style_close: fn(capabilities: Capabilities) -> String {
     if !capabilities.color_enabled() { return "" }
     ^out: [U8]{TERMINAL_ESC}
     out.extend("[0m".bytes())
@@ -1273,7 +1228,7 @@ terminal_truncate_columns: fn(text: String, width: Int) -> String {
             clipped = true
             break
         }
-        end: terminal_clamp(index + terminal_style_char_len(bytes[index]), index + 1, bytes.len())
+        end: terminal_clamp(index + shared.terminal_style_char_len(bytes[index]), index + 1, bytes.len())
         loop position in index..<end { out.push(bytes[position]) }
         visible += 1
         index = end
@@ -1283,4 +1238,56 @@ terminal_truncate_columns: fn(text: String, width: Int) -> String {
         out.extend("[0m".bytes())
     }
     String.from_bytes(out) !! panic("terminal_truncate_columns: whole characters of UTF-8 text are UTF-8")
+}
+
+shared: module {
+TerminalNode: struct {
+    id: String,
+    kind: TerminalNodeKind,
+    label: String,
+    bounds: TerminalBounds,
+    freshness: TerminalFreshness,
+    focusable: Bool,
+    text: String?,
+    status: TerminalStatus?,
+    table: TerminalTable?,
+    children: [TerminalNode],
+
+    container: fn(id: String, kind: TerminalNodeKind, label: String, bounds: TerminalBounds, freshness: TerminalFreshness, children: [TerminalNode]) -> TerminalNode {
+        TerminalNode{id: id.copy(), kind: kind, label: label.copy(), bounds: bounds, freshness: freshness, focusable: false, text: None, status: None, table: None, children: children.copy()}
+    }
+
+    text_node: fn(id: String, label: String, text: String, bounds: TerminalBounds, freshness: TerminalFreshness) -> TerminalNode {
+        TerminalNode{id: id.copy(), kind: .Text, label: label.copy(), bounds: bounds, freshness: freshness, focusable: false, text: Val(text.copy()), status: None, table: None, children: [TerminalNode]{}}
+    }
+
+    status_node: fn(id: String, label: String, status: TerminalStatus, bounds: TerminalBounds, focusable: Bool) -> TerminalNode {
+        TerminalNode{id: id.copy(), kind: .Status, label: label.copy(), bounds: bounds, freshness: status.freshness, focusable: focusable, text: None, status: Val(status.copy()), table: None, children: [TerminalNode]{}}
+    }
+
+    table_node: fn(id: String, label: String, table: TerminalTable, bounds: TerminalBounds, freshness: TerminalFreshness) -> TerminalNode {
+        TerminalNode{id: id.copy(), kind: .Table, label: label.copy(), bounds: bounds, freshness: freshness, focusable: false, text: None, status: None, table: Val(table.copy()), children: [TerminalNode]{}}
+    }
+
+    is_leaf: fn(self) -> Bool { self.children.len() == 0 }
+
+    find: fn(self, id: String) -> TerminalNode? {
+        if self.id == id { return Val(self) }
+        loop child in self.children {
+            if child.find(id) == .Val(found) { return Val(found) }
+        }
+        None
+    }
+
+    flatten: fn(self, out: ^[String:TerminalNode]) {
+        out[self.id] = self.copy()
+        loop child in self.children { child.flatten(^out) }
+    }
+
+    count: fn(self) -> Int {
+        ^total: 1
+        loop child in self.children { total += child.count() }
+        total
+    }
+}
 }

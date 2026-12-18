@@ -1,12 +1,16 @@
 // Private Core source part: HTTP/2 (RFC 9113) for core.http.client, with
-// no I/O of its own. An H2Exchange is one request on a connection of its
-// own. h2_start queues the client's preface, its SETTINGS, the request's
-// HEADERS and as much of its body as the flow-control windows allow in
-// `out`. h2_feed takes the bytes the server sent: it acks the server's
-// SETTINGS and PINGs, sends the rest of the body as WINDOW_UPDATEs open the
-// windows, decodes the header blocks (HPACK, RFC 7541) and gathers the
-// response. The caller moves `out` and the server's bytes over a TCP stream
-// (h2c with prior knowledge) or a TLS stream that negotiated `h2`.
+// no I/O of its own. An H2Connection is the client side of one connection,
+// with every stream it opened. h2_connection queues the client's preface,
+// its SETTINGS and the connection's larger receive window in `out`; h2_open
+// queues a request's HEADERS and as much of its body as the flow-control
+// windows allow, and h2_open_upload one whose body h2_upload adds to as
+// the program has it. h2_feed takes the bytes the server sent: it acks the
+// server's SETTINGS and PINGs, sends the rest of each body as WINDOW_UPDATEs
+// open the windows, decodes the header blocks (HPACK, RFC 7541) and queues
+// each response's body on its stream, which h2_take hands out as the
+// program reads it, giving the windows back as it goes. The caller moves
+// `out` and the server's bytes over a TCP stream (h2c with prior knowledge)
+// or a TLS stream that negotiated `h2`.
 use core
 use core.prelude.[Transient]
 
@@ -46,9 +50,28 @@ H2_PRIORITY: 32
 // Settings (RFC 9113 section 6.5.2).
 H2_SETTING_ENABLE_PUSH: 2
 
+H2_SETTING_MAX_CONCURRENT_STREAMS: 3
+
 H2_SETTING_INITIAL_WINDOW_SIZE: 4
 
 H2_SETTING_MAX_FRAME_SIZE: 5
+
+// Error codes (RFC 9113 section 7).
+H2_NO_ERROR: 0
+
+H2_PROTOCOL_ERROR: 1
+
+H2_FLOW_CONTROL_ERROR: 3
+
+H2_STREAM_CLOSED: 5
+
+H2_FRAME_SIZE_ERROR: 6
+
+H2_REFUSED_STREAM: 7
+
+H2_CANCEL: 8
+
+H2_COMPRESSION_ERROR: 9
 
 /// The flow-control window every stream and the connection start with.
 H2_INITIAL_WINDOW: 65535
@@ -56,7 +79,8 @@ H2_INITIAL_WINDOW: 65535
 /// The largest frame payload either side takes before SETTINGS raise it.
 H2_INITIAL_FRAME: 16384
 
-/// The largest flow-control window (2^31 - 1).
+/// The largest flow-control window (2^31 - 1), which is also the largest
+/// stream id.
 H2_MAX_WINDOW: 2147483647
 
 /// The largest frame payload a server may announce (2^24 - 1).
@@ -66,14 +90,45 @@ H2_MAX_FRAME: 16777215
 /// default, which the client never changes).
 H2_TABLE_SIZE: 4096
 
-/// The most bytes a response body may have.
-H2_BODY_MAX: 1048576
+/// The window each stream the client opens starts with: the most body
+/// bytes the server may send it ahead of what the program took. A server
+/// that sends past it fails the connection, so one stream's unread body
+/// never grows past it.
+H2_STREAM_RECEIVE: 1048576
+
+/// The connection's receive window, which the client's preface raises from
+/// H2_INITIAL_WINDOW.
+H2_CONNECTION_RECEIVE: 16777216
+
+/// The largest frame payload the client takes.
+H2_RECEIVE_FRAME: 262144
 
 /// The most bytes one response's header blocks may have.
 H2_HEADER_BLOCK_MAX: 65536
 
-/// The one stream an exchange opens.
-H2_STREAM: 1
+/// The most streams the client keeps on one connection, open or holding a
+/// body the program has not taken.
+H2_STREAMS_MAX: 100
+
+// How a stream or the connection failed (H2Error.kind): the server broke
+// HTTP/2; a response field HTTP/2 forbids; a missing or malformed
+// `:status`; the server never processed the request, so it may go again on
+// another connection; or the transport ended or failed.
+H2_FAIL_PROTOCOL: 0
+
+H2_FAIL_MALFORMED: 1
+
+H2_FAIL_STATUS: 2
+
+H2_FAIL_REFUSED: 3
+
+H2_FAIL_LOST: 4
+
+// h2_stream_index for a stream the client opened and let go of, and for one
+// it never opened.
+H2_CLOSED: -1
+
+H2_IDLE: -2
 
 /// The bit lengths of the HPACK Huffman code of each symbol, 0 to 255 and
 /// EOS (RFC 7541 Appendix B). The code is canonical: the codes of one
@@ -351,11 +406,13 @@ H2Header: struct {
     value: String,
 }
 
-/// Why an exchange failed: the server broke the protocol, refused or reset
-/// the stream, or went away before it.
+/// Why a stream or the connection failed, and how (`kind`, an H2_FAIL_*):
+/// the server broke the protocol, sent a field HTTP/2 forbids, refused or
+/// reset the stream, went away before it, or the transport ended.
 #Error
 H2Error: struct {
     reason: String,
+    kind: Int{0},
 
     impl Display {
         display: fn(self) -> String { "HTTP/2 protocol error." }
@@ -395,47 +452,143 @@ HpackDecoder: struct {
     huffman: HpackHuffman,
 }
 
-/// One request on a connection of its own, and the response it got.
-/// `out` holds the bytes to send next; the caller takes them. The response
-/// is whole once `done`: `status`, its header fields (the pseudo-header
-/// fields and any trailers left out) and `body`.
-H2Exchange: struct {
-    out: [U8],
-    done: Bool,
+/// One stream the client opened and the response it is getting. The
+/// response's head is known once `status` is set (an informational head
+/// before it is dropped): its header fields, the pseudo-header fields and
+/// any trailers left out. `data[data_at..]` is body the program has not
+/// taken; the body is whole once `ended`. A `failure` comes after the body
+/// bytes that came before it.
+H2Stream: struct {
+    id: Int,
+    // The response has no body: the request was HEAD, or the status is 204
+    // or 304.
+    bodyless: Bool,
     status: Int,
     headers: [H2Header],
-    body: [U8],
+    // The bytes the response's header blocks had.
+    block_bytes: Int,
+    data: [U8],
+    data_at: Int,
+    ended: Bool,
+    failure: H2Error?,
+    // The body bytes that came, and the count `content-length` declared
+    // (-1 for none).
+    received: Int,
+    length: Int,
+    // The bytes the server may still send on the stream, and the bytes the
+    // program took that no WINDOW_UPDATE has given back yet.
+    receive_window: Int,
+    receive_taken: Int,
+    // The request body, sent up to `sent`, within the stream's send window;
+    // `body_open` while more of it is to come (h2_upload).
+    request_body: [U8],
+    sent: Int,
+    send_window: Int,
+    body_open: Bool,
+    // A RST_STREAM went either way, or the server went away before the
+    // stream: nothing more is sent on it, and what comes on it is dropped.
+    reset: Bool,
+}
+
+/// The client side of one HTTP/2 connection: the streams it opened and has
+/// not let go of, and `out`, the bytes to send next, which the caller takes.
+/// Once `failure` is set the connection is over: every stream not ended
+/// fails with it after the body bytes it holds.
+H2Connection: struct {
+    out: [U8],
+    streams: [H2Stream],
     decoder: HpackDecoder,
     // The server's bytes not yet a whole frame, from `input_at`.
     input: [U8],
     input_at: Int,
+    // The server's SETTINGS, which its preface is, came.
+    settled: Bool,
     // A header block that CONTINUATION frames still add to: its stream (0
     // for none), its bytes, and whether its HEADERS ended the stream.
     block_stream: Int,
     block: [U8],
     block_ends: Bool,
-    // The bytes all of the response's header blocks had.
-    block_bytes: Int,
-    // The request body, sent up to `sent`.
-    request_body: [U8],
-    sent: Int,
-    // The send windows of the connection and of the stream, the window a
-    // stream starts with and the largest frame, as the server set them.
+    // The id the next stream gets; once the server went away (GOAWAY) no
+    // stream opens.
+    next_stream: Int,
+    going_away: Bool,
+    // The send window of the connection, the window a stream starts with,
+    // the largest frame and the most open streams, as the server set them.
     connection_window: Int,
-    stream_window: Int,
     initial_window: Int,
     max_frame: Int,
+    max_streams: Int,
+    // The bytes the server may still send on the connection, and the bytes
+    // taken that no WINDOW_UPDATE has given back yet.
+    receive_window: Int,
+    receive_taken: Int,
+    failure: H2Error?,
 }
 
-/// Starts the exchange of the request `method` `path` on `authority` over
-/// `scheme` (`https` or `http`), with the header fields `headers` and the
-/// body `body`. A header name is sent lower case; the fields HTTP/2 has no
-/// place for (connection-specific ones and `host`) are left out.
-h2_start: fn(method: String, scheme: String, authority: String, path: String, headers: [H2Header], body: [U8]) -> H2Exchange {
+/// A connection with no stream yet: its preface, its SETTINGS (no push, the
+/// stream window H2_STREAM_RECEIVE and frames up to H2_RECEIVE_FRAME) and a
+/// WINDOW_UPDATE that raises its own window to H2_CONNECTION_RECEIVE are
+/// queued in `out`.
+h2_connection: fn() -> H2Connection {
     ^out: H2_PREFACE.bytes()
     ^settings: [U8]{}
     h2_setting(^settings, H2_SETTING_ENABLE_PUSH, 0)
+    h2_setting(^settings, H2_SETTING_INITIAL_WINDOW_SIZE, H2_STREAM_RECEIVE)
+    h2_setting(^settings, H2_SETTING_MAX_FRAME_SIZE, H2_RECEIVE_FRAME)
     h2_frame(^out, H2_SETTINGS, 0, 0, settings)
+    h2_window_frame(^out, 0, H2_CONNECTION_RECEIVE - H2_INITIAL_WINDOW)
+    H2Connection{
+        out: out,
+        streams: [H2Stream]{},
+        decoder: hpack_decoder(H2_TABLE_SIZE),
+        input: [U8]{},
+        input_at: 0,
+        settled: false,
+        block_stream: 0,
+        block: [U8]{},
+        block_ends: false,
+        next_stream: 1,
+        going_away: false,
+        connection_window: H2_INITIAL_WINDOW,
+        initial_window: H2_INITIAL_WINDOW,
+        max_frame: H2_INITIAL_FRAME,
+        max_streams: H2_STREAMS_MAX,
+        receive_window: H2_CONNECTION_RECEIVE,
+        receive_taken: 0,
+        failure: None,
+    }
+}
+
+/// Whether a stream may open on the connection: it has not failed, the
+/// server has not gone away, a stream id is left, and fewer streams are
+/// open than the server allows and fewer kept than H2_STREAMS_MAX.
+h2_can_open: fn(c: H2Connection) -> Bool {
+    if c.failure != None || c.going_away || c.next_stream > H2_MAX_WINDOW { return false }
+    if c.streams.len() >= H2_STREAMS_MAX { return false }
+    ^open: 0
+    loop stream in c.streams {
+        if !stream.ended && !stream.reset { open += 1 }
+    }
+    open < c.max_streams
+}
+
+/// Opens a stream for the request `method` `path` on `authority` over
+/// `scheme` (`https` or `http`), with the header fields `headers` and the
+/// body `body`, and queues its HEADERS and as much of the body as the
+/// windows allow; the stream's id. A header name is sent lower case; the
+/// fields HTTP/2 has no place for (connection-specific ones and `host`) are
+/// left out. Only for a connection h2_can_open allows.
+h2_open: fn(c: ^H2Connection, method: String, scheme: String, authority: String, path: String, headers: [H2Header], body: [U8]) -> Int {
+    h2_begin(^c, method, scheme, authority, path, headers, body, false)
+}
+
+/// h2_open for a request whose body is not had yet: its HEADERS leave the
+/// stream open, and h2_upload adds the body piece by piece.
+h2_open_upload: fn(c: ^H2Connection, method: String, scheme: String, authority: String, path: String, headers: [H2Header]) -> Int {
+    h2_begin(^c, method, scheme, authority, path, headers, [U8]{}, true)
+}
+
+priv h2_begin: fn(c: ^H2Connection, method: String, scheme: String, authority: String, path: String, headers: [H2Header], body: [U8], open: Bool) -> Int {
     ^fields: [H2Header]{
         H2Header{name: ":method", value: method.copy()},
         H2Header{name: ":scheme", value: scheme.copy()},
@@ -448,194 +601,427 @@ h2_start: fn(method: String, scheme: String, authority: String, path: String, he
             fields.push(H2Header{name: name, value: field.value.copy()})
         }
     }
-    ^x: H2Exchange{
-        out: out,
-        done: false,
+    id: c.next_stream
+    c.next_stream += 2
+    ends: body.len() == 0 && !open
+    c.streams.push(H2Stream{
+        id: id,
+        bodyless: method == "HEAD",
         status: 0,
         headers: [H2Header]{},
-        body: [U8]{},
-        decoder: hpack_decoder(H2_TABLE_SIZE),
-        input: [U8]{},
-        input_at: 0,
-        block_stream: 0,
-        block: [U8]{},
-        block_ends: false,
         block_bytes: 0,
+        data: [U8]{},
+        data_at: 0,
+        ended: false,
+        failure: None,
+        received: 0,
+        length: -1,
+        receive_window: H2_STREAM_RECEIVE,
+        receive_taken: 0,
         request_body: body.copy(),
         sent: 0,
-        connection_window: H2_INITIAL_WINDOW,
-        stream_window: H2_INITIAL_WINDOW,
-        initial_window: H2_INITIAL_WINDOW,
-        max_frame: H2_INITIAL_FRAME,
+        send_window: c.initial_window,
+        body_open: open,
+        reset: false,
+    })
+    h2_headers(^c.out, id, hpack_encode(fields), ends, c.max_frame)
+    h2_send_bodies(^c)
+    id
+}
+
+/// Adds `bytes` to the body of stream `id`, opened by h2_open_upload, and
+/// queues what the windows allow of it; `last` ends the body, and with it
+/// the stream once all of it is sent. Whether the stream still takes its
+/// body: not once it is gone, reset or failed, its response has ended (the
+/// server answered without the rest), or the connection failed.
+h2_upload: fn(c: ^H2Connection, id: Int, bytes: ^^[U8], last: Bool) -> Bool {
+    index: h2_stream_index(c, id)
+    if index < 0 || c.failure != None { return false }
+    if c.streams[index].reset || c.streams[index].failure != None || c.streams[index].ended || !c.streams[index].body_open { return false }
+    sent: c.streams[index].sent
+    if sent > 0 {
+        // What went out already is not kept.
+        c.streams[index].request_body = c.streams[index].request_body.slice(sent, c.streams[index].request_body.len())
+        c.streams[index].sent = 0
     }
-    h2_headers(^x.out, H2_STREAM, hpack_encode(fields), body.len() == 0, x.max_frame)
-    h2_send_body(^x)
-    x
+    c.streams[index].request_body.extend(bytes)
+    c.streams[index].body_open = !last
+    if last && c.streams[index].request_body.len() == 0 {
+        h2_frame(^c.out, H2_DATA, H2_END_STREAM, id, [U8]{})
+        return true
+    }
+    h2_send_bodies(^c)
+    true
+}
+
+/// The bytes of stream `id`'s body that wait for the windows; 0 for a
+/// stream gone.
+h2_unsent: fn(c: H2Connection, id: Int) -> Int {
+    index: h2_stream_index(c, id)
+    if index < 0 { return 0 }
+    c.streams[index].request_body.len() - c.streams[index].sent
+}
+
+/// Where stream `id` stands: its index in `streams`, H2_CLOSED for one the
+/// client opened and let go of, or H2_IDLE for one it never opened (an even
+/// id, which only the server's pushes would use, is never one of its own).
+h2_stream_index: fn(c: H2Connection, id: Int) -> Int {
+    loop index in 0..<c.streams.len() {
+        if c.streams[index].id == id { return index }
+    }
+    if id %% 2 == 1 && id < c.next_stream { return H2_CLOSED }
+    H2_IDLE
 }
 
 /// Takes `bytes` the server sent: each whole frame among them and the
 /// bytes before them is handled, and what it calls for is queued in `out`.
-/// Fails when the server broke the protocol, reset the stream or went away
-/// before it.
-h2_feed: fn(x: ^H2Exchange, bytes: [U8]) H2Error! {
-    x.input.extend(bytes.copy())
-    loop x.input.len() - x.input_at >= 9 {
-        at: x.input_at
-        size: Int{x.input[at]} * 65536 + Int{x.input[at + 1]} * 256 + Int{x.input[at + 2]}
-        if size > H2_INITIAL_FRAME {
-            return Err(h2_fail("the server sent a frame of {size} bytes, more than the {H2_INITIAL_FRAME} the client takes"))
+/// A frame that breaks the protocol for the whole connection fails it
+/// (`failure`) and queues a GOAWAY; what comes after is dropped.
+h2_feed: fn(c: ^H2Connection, bytes: [U8]) {
+    if c.failure != None { return }
+    c.input.extend(bytes.copy())
+    loop c.failure == None && c.input.len() - c.input_at >= 9 {
+        at: c.input_at
+        size: Int{c.input[at]} * 65536 + Int{c.input[at + 1]} * 256 + Int{c.input[at + 2]}
+        if size > H2_RECEIVE_FRAME {
+            h2_connection_error(^c, H2_FRAME_SIZE_ERROR, "the server sent a frame of {size} bytes, more than the {H2_RECEIVE_FRAME} the client takes")
+            break
         }
-        if x.input.len() - at < 9 + size { break }
-        kind: Int{x.input[at + 3]}
-        flags: Int{x.input[at + 4]}
-        stream: (Int{x.input[at + 5]} * 16777216 + Int{x.input[at + 6]} * 65536 + Int{x.input[at + 7]} * 256 + Int{x.input[at + 8]}) & H2_MAX_WINDOW
-        payload: x.input.slice(at + 9, at + 9 + size)
-        x.input_at = at + 9 + size
-        _: h2_frame_take(^x, kind, flags, stream, payload) !! return Err(err)
+        if c.input.len() - at < 9 + size { break }
+        kind: Int{c.input[at + 3]}
+        flags: Int{c.input[at + 4]}
+        stream: h2_u32(c.input, at + 5) & H2_MAX_WINDOW
+        payload: c.input.slice(at + 9, at + 9 + size)
+        c.input_at = at + 9 + size
+        h2_frame_take(^c, kind, flags, stream, payload)
     }
-    if x.input_at > 0 {
-        x.input = x.input.slice(x.input_at, x.input.len())
-        x.input_at = 0
+    if c.failure != None {
+        c.input.clear()
+        c.input_at = 0
+    } else if c.input_at > 0 {
+        c.input = c.input.slice(c.input_at, c.input.len())
+        c.input_at = 0
     }
-    Ok()
+}
+
+/// Takes at most `max` of stream `id`'s body bytes into `out` and gives
+/// the windows back once half of one was taken: the count, 0 once the body
+/// has ended, or -1 when no byte is there yet. The stream's or the
+/// connection's failure comes after the bytes before it.
+h2_take: fn(c: ^H2Connection, id: Int, max: Int, out: ^[U8]) -> Int H2Error! {
+    index: h2_stream_index(c, id)
+    if index < 0 { return Err(h2_fail("stream {id} is no longer open")) }
+    at: c.streams[index].data_at
+    held: c.streams[index].data.len() - at
+    if held > 0 {
+        count: if held < max { held } else { max }
+        out.extend(c.streams[index].data.slice(at, at + count))
+        if count == held {
+            c.streams[index].data.clear()
+            c.streams[index].data_at = 0
+        } else if at + count > c.streams[index].data.len() /% 2 {
+            c.streams[index].data = c.streams[index].data.slice(at + count, c.streams[index].data.len())
+            c.streams[index].data_at = 0
+        } else { c.streams[index].data_at = at + count }
+        h2_stream_taken(^c, index, count)
+        return Ok(count)
+    }
+    if c.streams[index].failure == .Val(failure) { return Err(failure.copy()) }
+    if c.streams[index].ended { return Ok(0) }
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
+    Ok(-1)
+}
+
+/// Lets stream `id` go: one the server has not ended, or whose request
+/// body has not all gone, is reset (CANCEL), and the body bytes nobody
+/// took give the connection's window back.
+h2_release: fn(c: ^H2Connection, id: Int) {
+    index: h2_stream_index(c, id)
+    if index < 0 { return }
+    held: c.streams[index].data.len() - c.streams[index].data_at
+    unfinished: !c.streams[index].ended || c.streams[index].body_open || c.streams[index].sent < c.streams[index].request_body.len()
+    if unfinished && !c.streams[index].reset && c.failure == None {
+        h2_reset_frame(^c.out, id, H2_CANCEL)
+    }
+    last: c.streams.len() - 1
+    if index != last { c.streams.__swap(index, last) }
+    _: c.streams.pop()
+    if held > 0 { h2_connection_taken(^c, held) }
+}
+
+/// The transport ended or failed: the connection is over, and every stream
+/// not ended fails with `reason` (H2_FAIL_LOST).
+h2_lost: fn(c: ^H2Connection, reason: String) {
+    if c.failure == None { c.failure = Val(H2Error{reason: reason.copy(), kind: H2_FAIL_LOST}) }
 }
 
 /// Takes one frame of the server's.
-priv h2_frame_take: fn(x: ^H2Exchange, kind: Int, flags: Int, stream: Int, payload: [U8]) H2Error! {
-    if x.block_stream != 0 && (kind != H2_CONTINUATION || stream != x.block_stream) {
-        return Err(h2_fail("the server interrupted a header block with a frame of type {kind}"))
-    }
-    if kind == H2_DATA { return h2_data(^x, flags, stream, payload)! }
-    if kind == H2_HEADERS { return h2_headers_take(^x, flags, stream, payload)! }
-    if kind == H2_CONTINUATION {
-        if x.block_stream == 0 {
-            return Err(h2_fail("the server sent a CONTINUATION frame that continues no header block"))
+priv h2_frame_take: fn(c: ^H2Connection, kind: Int, flags: Int, stream: Int, payload: [U8]) {
+    if !c.settled && kind != H2_SETTINGS {
+        h2_connection_error(^c, H2_PROTOCOL_ERROR, "the server's preface is a frame of type {kind}, not SETTINGS")
+    } else if c.block_stream != 0 && (kind != H2_CONTINUATION || stream != c.block_stream) {
+        h2_connection_error(^c, H2_PROTOCOL_ERROR, "the server interrupted a header block with a frame of type {kind}")
+    } else if kind == H2_DATA {
+        h2_data(^c, flags, stream, payload)
+    } else if kind == H2_HEADERS {
+        h2_headers_take(^c, flags, stream, payload)
+    } else if kind == H2_CONTINUATION {
+        if c.block_stream == 0 {
+            h2_connection_error(^c, H2_PROTOCOL_ERROR, "the server sent a CONTINUATION frame that continues no header block")
+        } else if c.block.len() + payload.len() > H2_HEADER_BLOCK_MAX {
+            h2_connection_error(^c, H2_PROTOCOL_ERROR, "the server sent a header block longer than {H2_HEADER_BLOCK_MAX} bytes")
+        } else {
+            c.block.extend(payload.copy())
+            if flags & H2_END_HEADERS != 0 { h2_block_end(^c) }
         }
-        x.block.extend(payload.copy())
-        if flags & H2_END_HEADERS != 0 { return h2_block_end(^x)! }
-        return Ok()
-    }
-    if kind == H2_RST_STREAM {
-        if stream == 0 || payload.len() != 4 {
-            return Err(h2_fail("the server sent a malformed RST_STREAM frame"))
-        }
-        if stream == H2_STREAM && !x.done {
-            return Err(h2_fail("the server reset the stream (error code {h2_u32(payload, 0)})"))
-        }
-        return Ok()
-    }
-    if kind == H2_SETTINGS { return h2_settings(^x, flags, stream, payload)! }
-    if kind == H2_PUSH_PROMISE {
-        return Err(h2_fail("the server sent PUSH_PROMISE, which the client turned off"))
-    }
-    if kind == H2_PING {
+    } else if kind == H2_RST_STREAM {
+        h2_reset_take(^c, stream, payload)
+    } else if kind == H2_SETTINGS {
+        h2_settings(^c, flags, stream, payload)
+    } else if kind == H2_PUSH_PROMISE {
+        h2_connection_error(^c, H2_PROTOCOL_ERROR, "the server sent PUSH_PROMISE, which the client turned off")
+    } else if kind == H2_PING {
         if stream != 0 || payload.len() != 8 {
-            return Err(h2_fail("the server sent a malformed PING frame"))
-        }
-        if flags & H2_ACK == 0 { h2_frame(^x.out, H2_PING, H2_ACK, 0, payload) }
-        return Ok()
+            h2_connection_error(^c, H2_PROTOCOL_ERROR, "the server sent a malformed PING frame")
+        } else if flags & H2_ACK == 0 { h2_frame(^c.out, H2_PING, H2_ACK, 0, payload) }
+    } else if kind == H2_GOAWAY {
+        h2_goaway(^c, stream, payload)
+    } else if kind == H2_WINDOW_UPDATE {
+        h2_window_update(^c, stream, payload)
     }
-    if kind == H2_GOAWAY {
-        if stream != 0 || payload.len() < 8 {
-            return Err(h2_fail("the server sent a malformed GOAWAY frame"))
-        }
-        last: h2_u32(payload, 0) & H2_MAX_WINDOW
-        if last < H2_STREAM && !x.done {
-            return Err(h2_fail("the server went away before the stream (error code {h2_u32(payload, 4)})"))
-        }
-        return Ok()
-    }
-    if kind == H2_WINDOW_UPDATE { return h2_window_update(^x, stream, payload)! }
     // PRIORITY, and the frame types of extensions, change nothing here.
-    Ok()
 }
 
-/// A DATA frame: its data joins the body, and the windows it used open
-/// again.
-priv h2_data: fn(x: ^H2Exchange, flags: Int, stream: Int, payload: [U8]) H2Error! {
-    if stream != H2_STREAM {
-        return Err(h2_fail("the server sent DATA on stream {stream}, which the client never opened"))
+/// A DATA frame: it counts against the windows, and its data joins the
+/// stream's body. Data on a stream the client let go of or reset is
+/// dropped, and its window goes back.
+priv h2_data: fn(c: ^H2Connection, flags: Int, stream: Int, payload: [U8]) {
+    if stream == 0 { return h2_connection_error(^c, H2_PROTOCOL_ERROR, "the server sent DATA on stream 0") }
+    size: payload.len()
+    if size > c.receive_window {
+        return h2_connection_error(^c, H2_FLOW_CONTROL_ERROR, "the server sent DATA past the connection's window")
     }
-    if x.status == 0 {
-        return Err(h2_fail("the server sent DATA before the response's header fields"))
+    c.receive_window -= size
+    index: h2_stream_index(c, stream)
+    if index == H2_IDLE {
+        return h2_connection_error(^c, H2_PROTOCOL_ERROR, "the server sent DATA on stream {stream}, which the client never opened")
     }
-    data: h2_unpad(flags, payload, 0) !! return Err(err)
-    if x.body.len() + data.len() > H2_BODY_MAX {
-        return Err(h2_fail("the response body is longer than {H2_BODY_MAX} bytes"))
+    if index == H2_CLOSED || c.streams[index].reset { return h2_connection_taken(^c, size) }
+    if size > c.streams[index].receive_window {
+        return h2_connection_error(^c, H2_FLOW_CONTROL_ERROR, "the server sent DATA past stream {stream}'s window")
     }
-    x.body.extend(data)
-    if flags & H2_END_STREAM != 0 {
-        x.done = true
-        return Ok()
+    c.streams[index].receive_window -= size
+    if c.streams[index].ended {
+        h2_connection_taken(^c, size)
+        return h2_stream_error(^c, index, H2_STREAM_CLOSED, h2_fail("the server sent DATA after it ended the stream"))
     }
-    if payload.len() > 0 {
-        ^increment: [U8]{}
-        h2_put_u32(^increment, payload.len())
-        h2_frame(^x.out, H2_WINDOW_UPDATE, 0, 0, increment)
-        h2_frame(^x.out, H2_WINDOW_UPDATE, 0, H2_STREAM, increment)
+    if c.streams[index].status == 0 {
+        h2_connection_taken(^c, size)
+        return h2_stream_error(^c, index, H2_PROTOCOL_ERROR, h2_fail("the server sent DATA before the response's header fields"))
     }
-    Ok()
+    data: h2_unpad(flags, payload, 0) !! return h2_connection_error(^c, H2_PROTOCOL_ERROR, err.reason)
+    // Padding counts against the windows but holds no body: it goes back
+    // at once.
+    if size > data.len() { h2_stream_taken(^c, index, size - data.len()) }
+    received: c.streams[index].received + data.len()
+    length: c.streams[index].length
+    ends: flags & H2_END_STREAM != 0
+    ^problem: ""
+    if c.streams[index].bodyless && data.len() > 0 {
+        problem = "the server sent a body on a response that has none"
+    } else if length >= 0 && (received > length || (ends && received != length)) {
+        problem = "the response body has {received} bytes or more, not its content-length {length}"
+    }
+    if problem != "" {
+        h2_connection_taken(^c, data.len())
+        return h2_stream_error(^c, index, H2_PROTOCOL_ERROR, h2_fail(problem))
+    }
+    c.streams[index].data.extend(data)
+    c.streams[index].received = received
+    if ends { c.streams[index].ended = true }
 }
 
 /// A HEADERS frame: the start of a header block, whole when it ends the
 /// headers.
-priv h2_headers_take: fn(x: ^H2Exchange, flags: Int, stream: Int, payload: [U8]) H2Error! {
-    if stream != H2_STREAM {
-        return Err(h2_fail("the server sent HEADERS on stream {stream}, which the client never opened"))
+priv h2_headers_take: fn(c: ^H2Connection, flags: Int, stream: Int, payload: [U8]) {
+    if stream == 0 || h2_stream_index(c, stream) == H2_IDLE {
+        return h2_connection_error(^c, H2_PROTOCOL_ERROR, "the server sent HEADERS on stream {stream}, which the client never opened")
     }
     skip: if flags & H2_PRIORITY != 0 { 5 } else { 0 }
-    fragment: h2_unpad(flags, payload, skip) !! return Err(err)
-    x.block_stream = stream
-    x.block = fragment
-    x.block_ends = flags & H2_END_STREAM != 0
-    if flags & H2_END_HEADERS != 0 { return h2_block_end(^x)! }
-    Ok()
+    fragment: h2_unpad(flags, payload, skip) !! return h2_connection_error(^c, H2_PROTOCOL_ERROR, err.reason)
+    c.block_stream = stream
+    c.block = fragment
+    c.block_ends = flags & H2_END_STREAM != 0
+    if flags & H2_END_HEADERS != 0 { h2_block_end(^c) }
 }
 
-/// A whole header block: the response's head (after any informational
-/// ones) or its trailers.
-priv h2_block_end: fn(x: ^H2Exchange) H2Error! {
-    x.block_bytes += x.block.len()
-    if x.block_bytes > H2_HEADER_BLOCK_MAX {
-        return Err(h2_fail("the response's header fields are longer than {H2_HEADER_BLOCK_MAX} bytes"))
+/// A whole header block: a response's head (an informational one is
+/// dropped) or its trailers. The block is decoded even for a stream the
+/// client let go of, so the dynamic table stays the server's.
+priv h2_block_end: fn(c: ^H2Connection) {
+    stream: c.block_stream
+    ends: c.block_ends
+    size: c.block.len()
+    c.block_stream = 0
+    fields: hpack_decode(^c.decoder, c.block) !! return h2_connection_error(^c, H2_COMPRESSION_ERROR, err.reason)
+    c.block.clear()
+    index: h2_stream_index(c, stream)
+    if index < 0 || c.streams[index].reset { return }
+    c.streams[index].block_bytes += size
+    if c.streams[index].block_bytes > H2_HEADER_BLOCK_MAX {
+        return h2_stream_error(^c, index, H2_PROTOCOL_ERROR, h2_fail("the response's header fields are longer than {H2_HEADER_BLOCK_MAX} bytes"))
     }
-    fields: hpack_decode(^x.decoder, x.block) !! return Err(err)
-    x.block_stream = 0
-    x.block = [U8]{}
-    if x.status == 0 {
-        ^status: 0
-        loop field in fields {
-            if field.name == ":status" { status = h2_status(field.value) !! return Err(err) }
+    if c.streams[index].ended {
+        return h2_stream_error(^c, index, H2_STREAM_CLOSED, h2_fail("the server sent a header block after it ended the stream"))
+    }
+    if c.streams[index].status != 0 {
+        if !ends {
+            return h2_stream_error(^c, index, H2_PROTOCOL_ERROR, h2_fail("the server sent trailers that do not end the stream"))
         }
-        if status == 0 { return Err(h2_fail("the server's response has no :status")) }
-        // An informational head (1xx) comes before the final one.
-        if status < 200 {
-            if x.block_ends {
-                return Err(h2_fail("the server ended the stream after an informational response"))
+        problem: h2_field_problem(fields, false)
+        if problem != "" {
+            return h2_stream_error(^c, index, H2_PROTOCOL_ERROR, H2Error{reason: problem, kind: H2_FAIL_MALFORMED})
+        }
+        return h2_stream_ends(^c, index)
+    }
+    problem: h2_field_problem(fields, true)
+    if problem != "" {
+        return h2_stream_error(^c, index, H2_PROTOCOL_ERROR, H2Error{reason: problem, kind: H2_FAIL_MALFORMED})
+    }
+    ^status: 0
+    ^length: -1
+    loop field in fields {
+        if field.name == ":status" {
+            status = h2_status(field.value) !! return h2_stream_error(^c, index, H2_PROTOCOL_ERROR, H2Error{reason: err.reason.copy(), kind: H2_FAIL_STATUS})
+        } else if field.name == "content-length" {
+            declared: h2_length(field.value)
+            if declared < 0 || (length >= 0 && declared != length) {
+                return h2_stream_error(^c, index, H2_PROTOCOL_ERROR, H2Error{reason: "the server sent the content-length `{field.value}`", kind: H2_FAIL_MALFORMED})
             }
-            return Ok()
+            length = declared
         }
-        x.status = status
-        loop field in fields {
-            if !field.name.starts_with(":") { x.headers.push(field.copy()) }
-        }
-    } else if !x.block_ends {
-        return Err(h2_fail("the server sent trailers that do not end the stream"))
     }
-    if x.block_ends { x.done = true }
-    Ok()
+    if status == 0 {
+        return h2_stream_error(^c, index, H2_PROTOCOL_ERROR, H2Error{reason: "the server's response has no :status", kind: H2_FAIL_STATUS})
+    }
+    if status < 200 {
+        // An informational head comes before the final one; HTTP/2 has no
+        // place for 101 (section 8.6).
+        if status == 101 || ends {
+            return h2_stream_error(^c, index, H2_PROTOCOL_ERROR, H2Error{reason: "the server sent the informational status {status} where it may not", kind: H2_FAIL_STATUS})
+        }
+        return
+    }
+    c.streams[index].status = status
+    if status == 204 || status == 304 { c.streams[index].bodyless = true }
+    if !c.streams[index].bodyless { c.streams[index].length = length }
+    loop field in fields {
+        if !field.name.starts_with(":") { c.streams[index].headers.push(field.copy()) }
+    }
+    if ends { h2_stream_ends(^c, index) }
+}
+
+/// The server ended stream `index` with a header block: a body short of its
+/// content-length fails it.
+priv h2_stream_ends: fn(c: ^H2Connection, index: Int) {
+    length: c.streams[index].length
+    if length >= 0 && c.streams[index].received != length {
+        return h2_stream_error(^c, index, H2_PROTOCOL_ERROR, h2_fail("the response body has {c.streams[index].received} bytes, not its content-length {length}"))
+    }
+    c.streams[index].ended = true
+}
+
+/// What makes a response's header fields malformed (RFC 9113 section
+/// 8.2), "" for nothing: a name that is empty, upper case or not a token, a
+/// pseudo-header field other than one `:status` first in a head, a
+/// connection-specific field, or a value with NUL, CR or LF or with
+/// whitespace at either end.
+priv h2_field_problem: fn(fields: [H2Header], head: Bool) -> String {
+    ^regular: false
+    ^statuses: 0
+    loop field in fields {
+        name: field.name.bytes()
+        if name.len() == 0 { return "the server sent a field with an empty name" }
+        if name[0] == (U8{58}) {
+            if !head || regular || field.name != ":status" || statuses > 0 {
+                return "the server sent the pseudo-header field `{field.name}` where it may not"
+            }
+            statuses += 1
+        } else {
+            regular = true
+            loop byte in name {
+                if !h2_name_byte(Int{byte}) { return "the server sent the field name `{field.name}`, which is not a lower-case token" }
+            }
+            if field.name != "host" && h2_connection_field(field.name) {
+                return "the server sent the connection-specific field `{field.name}`"
+            }
+        }
+        value: field.value.bytes()
+        loop byte in value {
+            if byte == (U8{0}) || byte == (U8{10}) || byte == (U8{13}) {
+                return "the server sent the field `{field.name}` with NUL, CR or LF in its value"
+            }
+        }
+        if value.len() > 0 && (h2_blank(Int{value[0]}) || h2_blank(Int{value[value.len() - 1]})) {
+            return "the server sent the field `{field.name}` with whitespace around its value"
+        }
+    }
+    ""
+}
+
+/// Whether `n` may be in a field name HTTP/2 takes: a lower-case token
+/// character (RFC 9110 section 5.6.2).
+priv h2_name_byte: fn(n: Int) -> Bool {
+    (n >= 97 && n <= 122) || (n >= 48 && n <= 57) || n == 33 || (n >= 35 && n <= 39) || n == 42 || n == 43 || n == 45 || n == 46 || n == 94 || n == 95 || n == 96 || n == 124 || n == 126
+}
+
+priv h2_blank: fn(n: Int) -> Bool { n == 32 || n == 9 }
+
+/// A content-length value's count: decimal digits, -1 for anything else or
+/// a count of more than 15 digits.
+priv h2_length: fn(value: String) -> Int {
+    raw: value.bytes()
+    if raw.len() == 0 || raw.len() > 15 { return -1 }
+    ^count: 0
+    loop byte in raw {
+        digit: Int{byte} - 48
+        if digit < 0 || digit > 9 { return -1 }
+        count = count * 10 + digit
+    }
+    count
+}
+
+/// A RST_STREAM frame: the stream fails unless it ended, and may go again
+/// elsewhere when the server refused it before its head.
+priv h2_reset_take: fn(c: ^H2Connection, stream: Int, payload: [U8]) {
+    if stream == 0 || payload.len() != 4 {
+        return h2_connection_error(^c, H2_PROTOCOL_ERROR, "the server sent a malformed RST_STREAM frame")
+    }
+    index: h2_stream_index(c, stream)
+    if index == H2_IDLE {
+        return h2_connection_error(^c, H2_PROTOCOL_ERROR, "the server reset stream {stream}, which the client never opened")
+    }
+    if index < 0 || c.streams[index].reset { return }
+    c.streams[index].reset = true
+    if c.streams[index].ended || c.streams[index].failure != None { return }
+    code: h2_u32(payload, 0)
+    kind: if code == H2_REFUSED_STREAM && c.streams[index].status == 0 { H2_FAIL_REFUSED } else { H2_FAIL_PROTOCOL }
+    c.streams[index].failure = Val(H2Error{reason: "the server reset the stream (error code {code})", kind: kind})
 }
 
 /// A SETTINGS frame: the server's limits, acked.
-priv h2_settings: fn(x: ^H2Exchange, flags: Int, stream: Int, payload: [U8]) H2Error! {
-    if stream != 0 { return Err(h2_fail("the server sent SETTINGS on stream {stream}")) }
+priv h2_settings: fn(c: ^H2Connection, flags: Int, stream: Int, payload: [U8]) {
+    if stream != 0 { return h2_connection_error(^c, H2_PROTOCOL_ERROR, "the server sent SETTINGS on stream {stream}") }
     if flags & H2_ACK != 0 {
-        if payload.len() != 0 { return Err(h2_fail("the server acked SETTINGS with a payload")) }
-        return Ok()
+        if !c.settled || payload.len() != 0 {
+            return h2_connection_error(^c, H2_PROTOCOL_ERROR, "the server sent a malformed SETTINGS ack")
+        }
+        return
     }
     if payload.len() %% 6 != 0 {
-        return Err(h2_fail("the server sent SETTINGS of {payload.len()} bytes, no multiple of 6"))
+        return h2_connection_error(^c, H2_FRAME_SIZE_ERROR, "the server sent SETTINGS of {payload.len()} bytes, no multiple of 6")
     }
+    c.settled = true
     ^at: 0
     loop at < payload.len() {
         id: Int{payload[at]} * 256 + Int{payload[at + 1]}
@@ -643,59 +1029,165 @@ priv h2_settings: fn(x: ^H2Exchange, flags: Int, stream: Int, payload: [U8]) H2E
         at += 6
         if id == H2_SETTING_INITIAL_WINDOW_SIZE {
             if value > H2_MAX_WINDOW {
-                return Err(h2_fail("the server set a stream window of {value}, more than 2^31 - 1"))
+                return h2_connection_error(^c, H2_FLOW_CONTROL_ERROR, "the server set a stream window of {value}, more than 2^31 - 1")
             }
-            x.stream_window += value - x.initial_window
-            x.initial_window = value
+            change: value - c.initial_window
+            loop index in 0..<c.streams.len() {
+                if c.streams[index].send_window + change > H2_MAX_WINDOW {
+                    return h2_connection_error(^c, H2_FLOW_CONTROL_ERROR, "the server opened stream {c.streams[index].id}'s window past 2^31 - 1")
+                }
+                c.streams[index].send_window += change
+            }
+            c.initial_window = value
         } else if id == H2_SETTING_MAX_FRAME_SIZE {
             if value < H2_INITIAL_FRAME || value > H2_MAX_FRAME {
-                return Err(h2_fail("the server set a largest frame of {value} bytes"))
+                return h2_connection_error(^c, H2_PROTOCOL_ERROR, "the server set a largest frame of {value} bytes")
             }
-            x.max_frame = value
+            c.max_frame = value
+        } else if id == H2_SETTING_MAX_CONCURRENT_STREAMS {
+            c.max_streams = if value < H2_STREAMS_MAX { value } else { H2_STREAMS_MAX }
         } else if id == H2_SETTING_ENABLE_PUSH && value > 1 {
-            return Err(h2_fail("the server set ENABLE_PUSH to {value}"))
+            return h2_connection_error(^c, H2_PROTOCOL_ERROR, "the server set ENABLE_PUSH to {value}")
         }
     }
-    h2_frame(^x.out, H2_SETTINGS, H2_ACK, 0, [U8]{})
-    h2_send_body(^x)
-    Ok()
+    h2_frame(^c.out, H2_SETTINGS, H2_ACK, 0, [U8]{})
+    h2_send_bodies(^c)
 }
 
-/// A WINDOW_UPDATE frame: a window opens, and more of the body may go.
-priv h2_window_update: fn(x: ^H2Exchange, stream: Int, payload: [U8]) H2Error! {
-    if payload.len() != 4 { return Err(h2_fail("the server sent a malformed WINDOW_UPDATE frame")) }
+/// A GOAWAY frame: no stream opens from now on, and each stream past the
+/// last one the server says it processed fails, free to go again
+/// elsewhere.
+priv h2_goaway: fn(c: ^H2Connection, stream: Int, payload: [U8]) {
+    if stream != 0 || payload.len() < 8 {
+        return h2_connection_error(^c, H2_PROTOCOL_ERROR, "the server sent a malformed GOAWAY frame")
+    }
+    last: h2_u32(payload, 0) & H2_MAX_WINDOW
+    code: h2_u32(payload, 4)
+    c.going_away = true
+    loop index in 0..<c.streams.len() {
+        if c.streams[index].id > last && !c.streams[index].ended && c.streams[index].failure == None {
+            c.streams[index].failure = Val(H2Error{reason: "the server went away before the stream (error code {code})", kind: H2_FAIL_REFUSED})
+            c.streams[index].reset = true
+        }
+    }
+}
+
+/// A WINDOW_UPDATE frame: a window opens, and more of the bodies may go.
+priv h2_window_update: fn(c: ^H2Connection, stream: Int, payload: [U8]) {
+    if payload.len() != 4 {
+        return h2_connection_error(^c, H2_FRAME_SIZE_ERROR, "the server sent a malformed WINDOW_UPDATE frame")
+    }
     increment: h2_u32(payload, 0) & H2_MAX_WINDOW
-    if increment == 0 { return Err(h2_fail("the server opened a window by 0")) }
     if stream == 0 {
-        if x.connection_window + increment > H2_MAX_WINDOW {
-            return Err(h2_fail("the server opened the connection's window past 2^31 - 1"))
+        if increment == 0 { return h2_connection_error(^c, H2_PROTOCOL_ERROR, "the server opened the connection's window by 0") }
+        if c.connection_window + increment > H2_MAX_WINDOW {
+            return h2_connection_error(^c, H2_FLOW_CONTROL_ERROR, "the server opened the connection's window past 2^31 - 1")
         }
-        x.connection_window += increment
-    } else if stream == H2_STREAM {
-        if x.stream_window + increment > H2_MAX_WINDOW {
-            return Err(h2_fail("the server opened the stream's window past 2^31 - 1"))
+        c.connection_window += increment
+    } else {
+        index: h2_stream_index(c, stream)
+        if index == H2_IDLE {
+            return h2_connection_error(^c, H2_PROTOCOL_ERROR, "the server opened the window of stream {stream}, which the client never opened")
         }
-        x.stream_window += increment
+        if index < 0 || c.streams[index].reset { return }
+        if increment == 0 {
+            return h2_stream_error(^c, index, H2_PROTOCOL_ERROR, h2_fail("the server opened stream {stream}'s window by 0"))
+        }
+        if c.streams[index].send_window + increment > H2_MAX_WINDOW {
+            return h2_stream_error(^c, index, H2_FLOW_CONTROL_ERROR, h2_fail("the server opened stream {stream}'s window past 2^31 - 1"))
+        }
+        c.streams[index].send_window += increment
     }
-    h2_send_body(^x)
-    Ok()
+    h2_send_bodies(^c)
 }
 
-/// Queues as much of the request body as the windows and the largest
-/// frame allow; the last DATA frame ends the stream.
-priv h2_send_body: fn(x: ^H2Exchange) {
-    total: x.request_body.len()
-    loop x.sent < total && x.connection_window > 0 && x.stream_window > 0 {
-        ^size: total - x.sent
-        if size > x.connection_window { size = x.connection_window }
-        if size > x.stream_window { size = x.stream_window }
-        if size > x.max_frame { size = x.max_frame }
-        end: x.sent + size
-        h2_frame(^x.out, H2_DATA, if end == total { H2_END_STREAM } else { 0 }, H2_STREAM, x.request_body.slice(x.sent, end))
-        x.sent = end
-        x.connection_window -= size
-        x.stream_window -= size
+/// Queues as much of each request body as the windows and the largest
+/// frame allow, oldest stream first; the last DATA frame of a body that
+/// has all come ends its stream.
+priv h2_send_bodies: fn(c: ^H2Connection) {
+    loop index in 0..<c.streams.len() {
+        total: c.streams[index].request_body.len()
+        loop !c.streams[index].reset && c.streams[index].sent < total && c.connection_window > 0 && c.streams[index].send_window > 0 {
+            sent: c.streams[index].sent
+            ^size: total - sent
+            if size > c.connection_window { size = c.connection_window }
+            if size > c.streams[index].send_window { size = c.streams[index].send_window }
+            if size > c.max_frame { size = c.max_frame }
+            end: sent + size
+            last: end == total && !c.streams[index].body_open
+            h2_frame(^c.out, H2_DATA, if last { H2_END_STREAM } else { 0 }, c.streams[index].id, c.streams[index].request_body.slice(sent, end))
+            c.streams[index].sent = end
+            c.connection_window -= size
+            c.streams[index].send_window -= size
+        }
     }
+}
+
+/// Stream `index` gave up `count` bytes of its window: taken by the
+/// program, or padding. Once half the stream's window is out, a
+/// WINDOW_UPDATE gives it back, unless the stream is over; the
+/// connection's window likewise.
+priv h2_stream_taken: fn(c: ^H2Connection, index: Int, count: Int) {
+    h2_connection_taken(^c, count)
+    if c.failure != None || c.streams[index].ended || c.streams[index].reset { return }
+    taken: c.streams[index].receive_taken + count
+    if taken < H2_STREAM_RECEIVE /% 2 {
+        c.streams[index].receive_taken = taken
+        return
+    }
+    c.streams[index].receive_taken = 0
+    c.streams[index].receive_window += taken
+    h2_window_frame(^c.out, c.streams[index].id, taken)
+}
+
+/// The connection's window gave up `count` bytes; once half of it is out,
+/// a WINDOW_UPDATE gives them back.
+priv h2_connection_taken: fn(c: ^H2Connection, count: Int) {
+    if c.failure != None { return }
+    taken: c.receive_taken + count
+    if taken < H2_CONNECTION_RECEIVE /% 2 {
+        c.receive_taken = taken
+        return
+    }
+    c.receive_taken = 0
+    c.receive_window += taken
+    h2_window_frame(^c.out, 0, taken)
+}
+
+/// Fails the connection: a GOAWAY with `code` is queued, and `reason` is
+/// the failure every stream not ended gets.
+priv h2_connection_error: fn(c: ^H2Connection, code: Int, reason: String) {
+    if c.failure != None { return }
+    ^payload: [U8]{}
+    h2_put_u32(^payload, 0)
+    h2_put_u32(^payload, code)
+    h2_frame(^c.out, H2_GOAWAY, 0, 0, payload)
+    c.failure = Val(h2_fail(reason))
+}
+
+/// Fails stream `index` with `failure`, which comes after the body bytes
+/// before it: a RST_STREAM with `code` is queued unless one went already.
+priv h2_stream_error: fn(c: ^H2Connection, index: Int, code: Int, failure: H2Error) {
+    if !c.streams[index].reset {
+        h2_reset_frame(^c.out, c.streams[index].id, code)
+        c.streams[index].reset = true
+    }
+    if c.streams[index].failure == None { c.streams[index].failure = Val(failure) }
+}
+
+/// Appends a RST_STREAM frame for `stream` with the error `code`.
+priv h2_reset_frame: fn(out: ^[U8], stream: Int, code: Int) {
+    ^payload: [U8]{}
+    h2_put_u32(^payload, code)
+    h2_frame(^out, H2_RST_STREAM, 0, stream, payload)
+}
+
+/// Appends a WINDOW_UPDATE frame that opens `stream`'s window (0 for the
+/// connection's) by `increment`.
+priv h2_window_frame: fn(out: ^[U8], stream: Int, increment: Int) {
+    ^payload: [U8]{}
+    h2_put_u32(^payload, increment)
+    h2_frame(^out, H2_WINDOW_UPDATE, 0, stream, payload)
 }
 
 /// A frame's payload without its padding and the `skip` bytes before the
@@ -917,11 +1409,11 @@ priv hpack_literal: fn(d: HpackDecoder, block: [U8], at: Int, prefix: Int) -> Hp
     ^name: ""
     if index.value == 0 {
         literal: hpack_read_string(d, block, next) !! return Err(err)
-        name = literal.text
+        name = literal.text.copy()
         next = literal.next
     } else { name = (hpack_entry(d, index.value) !! return Err(err)).name }
     value: hpack_read_string(d, block, next) !! return Err(err)
-    Ok(HpackLiteral{field: H2Header{name: name, value: value.text}, next: value.next})
+    Ok(HpackLiteral{field: H2Header{name: name, value: value.text.copy()}, next: value.next})
 }
 
 /// Reads the string literal at `at`, Huffman-decoded when it says so.
@@ -1146,28 +1638,305 @@ priv h2_test_frames: fn(bytes: [U8], skip: Int) -> String {
     out
 }
 
-/// A server's response head and body as frames on stream 1.
-priv h2_test_response: fn(status: String, body: String) -> [U8] {
+/// A connection that took the server's SETTINGS, with nothing to send.
+priv h2_test_connection: fn() -> H2Connection {
+    ^c: h2_connection()
+    ^settings: [U8]{}
+    h2_frame(^settings, H2_SETTINGS, 0, 0, [U8]{})
+    h2_feed(^c, settings)
+    c.out.clear()
+    c
+}
+
+/// A HEADERS frame on `stream` with the response head `fields`.
+priv h2_test_head: fn(stream: Int, fields: [H2Header], ends: Bool) -> [U8] {
     ^out: [U8]{}
-    h2_frame(^out, H2_SETTINGS, 0, 0, [U8]{})
-    block: hpack_encode([H2Header]{H2Header{name: ":status", value: status.copy()}, H2Header{name: "apns-id", value: "a-1"}})
-    h2_frame(^out, H2_HEADERS, H2_END_HEADERS, H2_STREAM, block)
-    h2_frame(^out, H2_DATA, H2_END_STREAM, H2_STREAM, body.bytes())
+    h2_frame(^out, H2_HEADERS, H2_END_HEADERS | if ends { H2_END_STREAM } else { 0 }, stream, hpack_encode(fields))
     out
+}
+
+priv h2_test_status: fn(status: String) -> [H2Header] {
+    [H2Header]{H2Header{name: ":status", value: status.copy()}}
+}
+
+/// Stream `id`'s body bytes, taken until none is held, and how the take
+/// ended: "end", "wait" or the failure's kind.
+priv h2_test_take: fn(c: ^H2Connection, id: Int) -> String {
+    ^out: [U8]{}
+    loop {
+        count: h2_take(^c, id, 65536, ^out) !! return "{String.from_bytes_lossy(out)} kind {err.kind}"
+        if count == 0 { return "{String.from_bytes_lossy(out)} end" }
+        if count < 0 { return "{String.from_bytes_lossy(out)} wait" }
+    }
+}
+
+#Test("a connection sends its preface, settings, window and request, acks the server's settings and gathers the response") {
+    ^c: h2_connection()
+    preface: H2_PREFACE.bytes()
+    assert_eq(c.out.slice(0, preface.len()), preface)
+    assert_eq(h2_test_frames(c.out, preface.len()), "4 0 0 18\n8 0 0 4\n")
+    assert_eq(h2_u32(c.out, preface.len() + 27 + 9), H2_CONNECTION_RECEIVE - H2_INITIAL_WINDOW)
+    id: h2_open(^c, "GET", "https", "api.example.com", "/3/device/abc", [H2Header]{H2Header{name: "Apns-Topic", value: "com.example"}, H2Header{name: "Connection", value: "close"}}, [U8]{})
+    assert_eq(id, 1)
+    assert_eq(h2_test_frames(c.out, preface.len()), "4 0 0 18\n8 0 0 4\n1 5 1 {c.out.len() - preface.len() - 49}\n")
+    ^server: hpack_decoder(H2_TABLE_SIZE)
+    assert_eq(h2_test_fields(hpack_decode(^server, c.out.slice(preface.len() + 49, c.out.len())) !! panic("the request block")), ":method: GET\n:scheme: https\n:authority: api.example.com\n:path: /3/device/abc\napns-topic: com.example\n")
+    c.out.clear()
+    ^response: [U8]{}
+    h2_frame(^response, H2_SETTINGS, 0, 0, [U8]{})
+    response.extend(h2_test_head(1, [H2Header]{H2Header{name: ":status", value: "200"}, H2Header{name: "apns-id", value: "a-1"}}, false))
+    h2_frame(^response, H2_DATA, H2_END_STREAM, 1, "ok".bytes())
+    // The bytes come in two pieces that split a frame.
+    h2_feed(^c, response.slice(0, 20))
+    assert_eq(c.streams[0].status, 0)
+    h2_feed(^c, response.slice(20, response.len()))
+    assert_eq(c.streams[0].status, 200)
+    assert_eq(h2_test_fields(c.streams[0].headers), "apns-id: a-1\n")
+    assert_eq(h2_test_take(^c, 1), "ok end")
+    assert_eq(h2_test_frames(c.out, 0), "4 1 0 0\n")
+    h2_release(^c, 1)
+    assert_eq(h2_stream_index(c, 1), H2_CLOSED)
+    assert_eq(h2_stream_index(c, 3), H2_IDLE)
+    assert_eq(h2_test_frames(c.out, 0), "4 1 0 0\n")
+}
+
+#Test("a connection sends a body within the windows, and the rest once they open") {
+    ^c: h2_test_connection()
+    ^body: [U8]{}
+    loop _ in 0..<70000 { body.push(U8{120}) }
+    id: h2_open(^c, "POST", "http", "127.0.0.1:9", "/v1/send", [H2Header]{}, body)
+    assert_eq(h2_test_frames(c.out, 0).split("\n").len(), 6)
+    assert_eq(c.streams[0].sent, 65535)
+    c.out.clear()
+    ^open: [U8]{}
+    h2_frame(^open, H2_WINDOW_UPDATE, 0, 0, [U8]{U8{0}, U8{0}, U8{39}, U8{16}})
+    h2_feed(^c, open)
+    assert_eq(c.out.len(), 0)
+    ^stream: [U8]{}
+    h2_frame(^stream, H2_WINDOW_UPDATE, 0, id, [U8]{U8{0}, U8{0}, U8{39}, U8{16}})
+    h2_feed(^c, stream)
+    assert_eq(h2_test_frames(c.out, 0), "0 1 1 4465\n")
+    assert_eq(c.streams[0].sent, 70000)
+    assert(c.failure == None)
+}
+
+#Test("an upload's body goes out as it comes, within the windows, and ends its stream once it has all come") {
+    ^c: h2_test_connection()
+    id: h2_open_upload(^c, "POST", "http", "127.0.0.1:9", "/up", [H2Header]{})
+    assert(h2_test_frames(c.out, 0).starts_with("1 4 1 "))
+    c.out.clear()
+    assert(h2_upload(^c, id, "abc".bytes(), false))
+    assert_eq(h2_test_frames(c.out, 0), "0 0 1 3\n")
+    c.out.clear()
+    ^big: [U8]{}
+    loop _ in 0..<70000 { big.push(U8{120}) }
+    assert(h2_upload(^c, id, big, false))
+    assert_eq(h2_unsent(c, id), 3 + 70000 - 65535)
+    c.out.clear()
+    assert(h2_upload(^c, id, [U8]{}, true))
+    // The window is spent: the end waits with the rest of the body.
+    assert_eq(c.out.len(), 0)
+    ^open: [U8]{}
+    h2_frame(^open, H2_WINDOW_UPDATE, 0, 0, [U8]{U8{0}, U8{0}, U8{39}, U8{16}})
+    h2_frame(^open, H2_WINDOW_UPDATE, 0, id, [U8]{U8{0}, U8{0}, U8{39}, U8{16}})
+    h2_feed(^c, open)
+    assert_eq(h2_test_frames(c.out, 0), "0 1 1 4468\n")
+    assert_eq(h2_unsent(c, id), 0)
+    // An ended body takes no more.
+    assert(!h2_upload(^c, id, "late".bytes(), true))
+    second: h2_open_upload(^c, "PUT", "http", "127.0.0.1:9", "/up", [H2Header]{})
+    c.out.clear()
+    assert(h2_upload(^c, second, "x".bytes(), false))
+    c.out.clear()
+    assert(h2_upload(^c, second, [U8]{}, true))
+    assert_eq(h2_test_frames(c.out, 0), "0 1 3 0\n")
+    third: h2_open_upload(^c, "PUT", "http", "127.0.0.1:9", "/up", [H2Header]{})
+    c.out.clear()
+    // A stream let go before its body ended is reset.
+    h2_release(^c, third)
+    assert_eq(h2_test_frames(c.out, 0), "3 0 5 4\n")
+    assert(!h2_upload(^c, third, "x".bytes(), true))
+}
+
+#Test("a connection answers a PING, refuses a reset or gone-away stream, and fails on a push or a frame too large") {
+    ^c: h2_test_connection()
+    first: h2_open(^c, "GET", "http", "h", "/", [H2Header]{}, [U8]{})
+    second: h2_open(^c, "GET", "http", "h", "/", [H2Header]{}, [U8]{})
+    c.out.clear()
+    ^ping: [U8]{}
+    h2_frame(^ping, H2_PING, 0, 0, "12345678".bytes())
+    h2_feed(^c, ping)
+    assert_eq(h2_test_frames(c.out, 0), "6 1 0 8\n")
+    c.out.clear()
+    ^reset: [U8]{}
+    h2_frame(^reset, H2_RST_STREAM, 0, first, [U8]{U8{0}, U8{0}, U8{0}, U8{7}})
+    h2_feed(^c, reset)
+    assert_eq(h2_test_take(^c, first), " kind {H2_FAIL_REFUSED}")
+    // A stream the server reset gets no RST_STREAM back.
+    h2_release(^c, first)
+    assert_eq(c.out.len(), 0)
+    ^away: [U8]{}
+    h2_frame(^away, H2_GOAWAY, 0, 0, [U8]{U8{0}, U8{0}, U8{0}, U8{1}, U8{0}, U8{0}, U8{0}, U8{0}})
+    h2_feed(^c, away)
+    assert_eq(h2_test_take(^c, second), " kind {H2_FAIL_REFUSED}")
+    assert(!h2_can_open(c))
+    assert(c.failure == None)
+    ^pushed: h2_test_connection()
+    _: h2_open(^pushed, "GET", "http", "h", "/", [H2Header]{}, [U8]{})
+    pushed.out.clear()
+    ^promise: [U8]{}
+    h2_frame(^promise, H2_PUSH_PROMISE, H2_END_HEADERS, 1, [U8]{U8{0}, U8{0}, U8{0}, U8{2}})
+    h2_feed(^pushed, promise)
+    assert_eq(h2_test_take(^pushed, 1), " kind {H2_FAIL_PROTOCOL}")
+    assert_eq(h2_test_frames(pushed.out, 0), "7 0 0 8\n")
+    assert_eq(h2_u32(pushed.out, 13), H2_PROTOCOL_ERROR)
+    ^large: h2_test_connection()
+    h2_feed(^large, [U8]{U8{4}, U8{0}, U8{1}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{1}})
+    assert(large.failure != None)
+    assert_eq(h2_u32(large.out, 13), H2_FRAME_SIZE_ERROR)
+    // The server's preface must be SETTINGS.
+    ^early: h2_connection()
+    h2_feed(^early, ping)
+    assert(early.failure != None)
+}
+
+#Test("a body that breaks its content-length fails its stream with none of the frame's data") {
+    ^c: h2_test_connection()
+    _: h2_open(^c, "GET", "http", "h", "/", [H2Header]{}, [U8]{})
+    c.out.clear()
+    ^frames: h2_test_head(1, [H2Header]{H2Header{name: ":status", value: "200"}, H2Header{name: "content-length", value: "2"}}, false)
+    h2_frame(^frames, H2_DATA, H2_END_STREAM, 1, "x".bytes())
+    h2_feed(^c, frames)
+    assert_eq(h2_test_take(^c, 1), " kind {H2_FAIL_PROTOCOL}")
+    assert_eq(h2_test_frames(c.out, 0), "3 0 1 4\n")
+    assert(c.failure == None)
+    // A head that ends the stream short of its content-length fails too.
+    second: h2_open(^c, "GET", "http", "h", "/", [H2Header]{}, [U8]{})
+    h2_feed(^c, h2_test_head(second, [H2Header]{H2Header{name: ":status", value: "200"}, H2Header{name: "content-length", value: "5"}}, true))
+    assert_eq(h2_test_take(^c, second), " kind {H2_FAIL_PROTOCOL}")
+    // HEAD and 304 responses keep their content-length and have no body.
+    third: h2_open(^c, "HEAD", "http", "h", "/", [H2Header]{}, [U8]{})
+    h2_feed(^c, h2_test_head(third, [H2Header]{H2Header{name: ":status", value: "200"}, H2Header{name: "content-length", value: "5"}}, true))
+    assert_eq(h2_test_take(^c, third), " end")
+}
+
+#Test("DATA on a stream the client never opened fails the connection and every stream on it") {
+    ^c: h2_test_connection()
+    _: h2_open(^c, "GET", "http", "h", "/", [H2Header]{}, [U8]{})
+    h2_feed(^c, h2_test_head(1, h2_test_status("200"), false))
+    c.out.clear()
+    ^frames: [U8]{}
+    h2_frame(^frames, H2_DATA, 0, 1, "ab".bytes())
+    h2_frame(^frames, H2_DATA, 0, 3, "x".bytes())
+    h2_frame(^frames, H2_DATA, 0, 1, "cd".bytes())
+    h2_feed(^c, frames)
+    assert_eq(h2_test_take(^c, 1), "ab kind {H2_FAIL_PROTOCOL}")
+    assert_eq(h2_test_frames(c.out, 0), "7 0 0 8\n")
+    assert(!h2_can_open(c))
+}
+
+#Test("DATA past a stream's window fails the connection after the body before it") {
+    ^c: h2_test_connection()
+    _: h2_open(^c, "GET", "http", "h", "/", [H2Header]{}, [U8]{})
+    h2_feed(^c, h2_test_head(1, h2_test_status("200"), false))
+    c.out.clear()
+    ^chunk: [U8]{}
+    loop _ in 0..<65536 { chunk.push(U8{120}) }
+    loop _ in 0..<16 {
+        ^frame: [U8]{}
+        h2_frame(^frame, H2_DATA, 0, 1, chunk)
+        h2_feed(^c, frame)
+    }
+    assert(c.failure == None)
+    assert_eq(c.out.len(), 0)
+    ^over: [U8]{}
+    h2_frame(^over, H2_DATA, 0, 1, "x".bytes())
+    h2_feed(^c, over)
+    assert_eq(h2_u32(c.out, 13), H2_FLOW_CONTROL_ERROR)
+    ^out: [U8]{}
+    assert_eq(h2_take(^c, 1, H2_STREAM_RECEIVE, ^out) !! panic("the body before the failure"), H2_STREAM_RECEIVE)
+    assert_eq(h2_test_take(^c, 1), " kind {H2_FAIL_PROTOCOL}")
+}
+
+#Test("a stream's window opens again as its body is taken, past 64 MiB too") {
+    ^c: h2_test_connection()
+    _: h2_open(^c, "GET", "http", "h", "/", [H2Header]{}, [U8]{})
+    h2_feed(^c, h2_test_head(1, h2_test_status("200"), false))
+    c.out.clear()
+    ^chunk: [U8]{}
+    loop _ in 0..<65536 { chunk.push(U8{120}) }
+    ^taken: 0
+    ^out: [U8]{}
+    loop _ in 0..<1024 {
+        ^frame: [U8]{}
+        h2_frame(^frame, H2_DATA, 0, 1, chunk)
+        h2_feed(^c, frame)
+        out.clear()
+        taken += h2_take(^c, 1, 65536, ^out) !! panic("a chunk within the windows")
+        c.out.clear()
+    }
+    assert_eq(taken, 67108864)
+    assert(c.failure == None)
+    ^over: [U8]{}
+    h2_frame(^over, H2_DATA, 0, 1, "x".bytes())
+    h2_feed(^c, over)
+    out.clear()
+    assert_eq(h2_take(^c, 1, 65536, ^out) !! panic("a body past 64 MiB"), 1)
+}
+
+#Test("a malformed head fails its stream: an upper-case name, a pseudo-header after a field, a missing status, a 101") {
+    ^c: h2_test_connection()
+    loop _ in 0..<4 { _: h2_open(^c, "GET", "http", "h", "/", [H2Header]{}, [U8]{}) }
+    h2_feed(^c, h2_test_head(1, [H2Header]{H2Header{name: ":status", value: "200"}, H2Header{name: "X", value: "y"}}, true))
+    h2_feed(^c, h2_test_head(3, [H2Header]{H2Header{name: "x", value: "y"}, H2Header{name: ":status", value: "200"}}, true))
+    h2_feed(^c, h2_test_head(5, [H2Header]{H2Header{name: "x", value: "y"}}, true))
+    h2_feed(^c, h2_test_head(7, h2_test_status("101"), false))
+    assert_eq(h2_test_take(^c, 1), " kind {H2_FAIL_MALFORMED}")
+    assert_eq(h2_test_take(^c, 3), " kind {H2_FAIL_MALFORMED}")
+    assert_eq(h2_test_take(^c, 5), " kind {H2_FAIL_STATUS}")
+    assert_eq(h2_test_take(^c, 7), " kind {H2_FAIL_STATUS}")
+    assert(c.failure == None)
+}
+
+#Test("streams on one connection interleave, and a released stream's frames are dropped") {
+    ^c: h2_test_connection()
+    loop _ in 0..<3 { _: h2_open(^c, "GET", "http", "h", "/", [H2Header]{}, [U8]{}) }
+    ^frames: h2_test_head(5, h2_test_status("201"), false)
+    // An informational head comes before the final one.
+    frames.extend(h2_test_head(1, h2_test_status("103"), false))
+    frames.extend(h2_test_head(1, h2_test_status("200"), false))
+    h2_frame(^frames, H2_DATA, 0, 5, "five".bytes())
+    h2_frame(^frames, H2_DATA, 0, 1, "one".bytes())
+    h2_feed(^c, frames)
+    assert_eq(c.streams[0].status, 200)
+    assert_eq(c.streams[2].status, 201)
+    assert_eq(h2_test_take(^c, 3), " wait")
+    assert_eq(h2_test_take(^c, 5), "five wait")
+    h2_release(^c, 5)
+    c.out.clear()
+    frames.clear()
+    h2_frame(^frames, H2_DATA, H2_END_STREAM, 5, "late".bytes())
+    frames.extend(h2_test_head(3, h2_test_status("204"), true))
+    h2_frame(^frames, H2_DATA, H2_END_STREAM, 1, "!".bytes())
+    h2_feed(^c, frames)
+    assert(c.failure == None)
+    assert_eq(h2_test_take(^c, 1), "one! end")
+    assert_eq(h2_test_take(^c, 3), " end")
+    assert_eq(c.out.len(), 0)
 }
 
 #Test("HPACK decodes the requests of RFC 7541 C.3 and C.4 into the same fields and table") {
     ^plain: hpack_decoder(H2_TABLE_SIZE)
     ^coded: hpack_decoder(H2_TABLE_SIZE)
     first: ":method: GET\n:scheme: http\n:path: /\n:authority: www.example.com\n"
-    assert_eq(h2_test_fields(hpack_decode(plain, h2_test_hex("828684410f7777772e6578616d706c652e636f6d")) !! panic("C.3.1")), first)
-    assert_eq(h2_test_fields(hpack_decode(coded, h2_test_hex("828684418cf1e3c2e5f23a6ba0ab90f4ff")) !! panic("C.4.1")), first)
+    assert_eq(h2_test_fields(hpack_decode(^plain, h2_test_hex("828684410f7777772e6578616d706c652e636f6d")) !! panic("C.3.1")), first)
+    assert_eq(h2_test_fields(hpack_decode(^coded, h2_test_hex("828684418cf1e3c2e5f23a6ba0ab90f4ff")) !! panic("C.4.1")), first)
     second: "{first}cache-control: no-cache\n"
-    assert_eq(h2_test_fields(hpack_decode(plain, h2_test_hex("828684be58086e6f2d6361636865")) !! panic("C.3.2")), second)
-    assert_eq(h2_test_fields(hpack_decode(coded, h2_test_hex("828684be5886a8eb10649cbf")) !! panic("C.4.2")), second)
+    assert_eq(h2_test_fields(hpack_decode(^plain, h2_test_hex("828684be58086e6f2d6361636865")) !! panic("C.3.2")), second)
+    assert_eq(h2_test_fields(hpack_decode(^coded, h2_test_hex("828684be5886a8eb10649cbf")) !! panic("C.4.2")), second)
     third: ":method: GET\n:scheme: https\n:path: /index.html\n:authority: www.example.com\ncustom-key: custom-value\n"
-    assert_eq(h2_test_fields(hpack_decode(plain, h2_test_hex("828785bf400a637573746f6d2d6b65790c637573746f6d2d76616c7565")) !! panic("C.3.3")), third)
-    assert_eq(h2_test_fields(hpack_decode(coded, h2_test_hex("828785bf408825a849e95ba97d7f8925a849e95bb8e8b4bf")) !! panic("C.4.3")), third)
+    assert_eq(h2_test_fields(hpack_decode(^plain, h2_test_hex("828785bf400a637573746f6d2d6b65790c637573746f6d2d76616c7565")) !! panic("C.3.3")), third)
+    assert_eq(h2_test_fields(hpack_decode(^coded, h2_test_hex("828785bf408825a849e95ba97d7f8925a849e95bb8e8b4bf")) !! panic("C.4.3")), third)
     assert_eq(plain.size, 164)
     assert_eq(coded.size, 164)
     assert_eq(h2_test_fields(coded.dynamic), ":authority: www.example.com\ncache-control: no-cache\ncustom-key: custom-value\n")
@@ -1175,13 +1944,13 @@ priv h2_test_response: fn(status: String, body: String) -> [U8] {
 
 #Test("HPACK decodes the responses of RFC 7541 C.6, evicting the oldest entries of a 256-byte table") {
     ^d: hpack_decoder(256)
-    first: hpack_decode(d, h2_test_hex("488264025885aec3771a4b6196d07abe941054d444a8200595040b8166e082a62d1bff6e919d29ad171863c78f0b97c8e9ae82ae43d3")) !! panic("C.6.1")
+    first: hpack_decode(^d, h2_test_hex("488264025885aec3771a4b6196d07abe941054d444a8200595040b8166e082a62d1bff6e919d29ad171863c78f0b97c8e9ae82ae43d3")) !! panic("C.6.1")
     assert_eq(h2_test_fields(first), ":status: 302\ncache-control: private\ndate: Mon, 21 Oct 2013 20:13:21 GMT\nlocation: https://www.example.com\n")
     assert_eq(d.size, 222)
-    second: hpack_decode(d, h2_test_hex("4883640effc1c0bf")) !! panic("C.6.2")
+    second: hpack_decode(^d, h2_test_hex("4883640effc1c0bf")) !! panic("C.6.2")
     assert_eq(h2_test_fields(second), ":status: 307\ncache-control: private\ndate: Mon, 21 Oct 2013 20:13:21 GMT\nlocation: https://www.example.com\n")
     assert_eq(d.size, 222)
-    third: hpack_decode(d, h2_test_hex("88c16196d07abe941054d444a8200595040b8166e084a62d1bffc05a839bd9ab77ad94e7821dd7f2e6c7b335dfdfcd5b3960d5af27087f3672c1ab270fb5291f9587316065c003ed4ee5b1063d5007")) !! panic("C.6.3")
+    third: hpack_decode(^d, h2_test_hex("88c16196d07abe941054d444a8200595040b8166e084a62d1bffc05a839bd9ab77ad94e7821dd7f2e6c7b335dfdfcd5b3960d5af27087f3672c1ab270fb5291f9587316065c003ed4ee5b1063d5007")) !! panic("C.6.3")
     assert_eq(h2_test_fields(third), ":status: 200\ncache-control: private\ndate: Mon, 21 Oct 2013 20:13:22 GMT\nlocation: https://www.example.com\ncontent-encoding: gzip\nset-cookie: foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1\n")
     assert_eq(d.size, 215)
     assert_eq(d.dynamic.len(), 3)
@@ -1189,20 +1958,20 @@ priv h2_test_response: fn(status: String, body: String) -> [U8] {
 
 #Test("HPACK integers and literals round-trip, and malformed blocks fail") {
     ^small: [U8]{}
-    hpack_integer(small, 0, 5, 10)
+    hpack_integer(^small, 0, 5, 10)
     assert_eq(small, [U8]{U8{10}})
     ^large: [U8]{}
-    hpack_integer(large, 0, 5, 1337)
+    hpack_integer(^large, 0, 5, 1337)
     assert_eq(large, [U8]{U8{31}, U8{154}, U8{10}})
     assert_eq((hpack_read_integer(large, 0, 5) !! panic("1337")).value, 1337)
     fields: [H2Header]{H2Header{name: "apns-topic", value: "com.example.app"}, H2Header{name: "x-empty", value: ""}}
     ^d: hpack_decoder(H2_TABLE_SIZE)
-    assert_eq(h2_test_fields(hpack_decode(d, hpack_encode(fields)) !! panic("round trip")), "apns-topic: com.example.app\nx-empty: \n")
+    assert_eq(h2_test_fields(hpack_decode(^d, hpack_encode(fields)) !! panic("round trip")), "apns-topic: com.example.app\nx-empty: \n")
     assert_eq(d.size, 0)
-    if hpack_decode(d, [U8]{U8{128}}) == .Ok(_) { panic("index 0 names no entry") }
-    if hpack_decode(d, [U8]{U8{190}}) == .Ok(_) { panic("an empty dynamic table has no entry 62") }
-    if hpack_decode(d, [U8]{U8{16}, U8{5}, U8{97}}) == .Ok(_) { panic("a string past the block") }
-    if hpack_decode(d, [U8]{U8{63}, U8{226}, U8{31}}) == .Ok(_) {
+    if hpack_decode(^d, [U8]{U8{128}}) == .Ok(_) { panic("index 0 names no entry") }
+    if hpack_decode(^d, [U8]{U8{190}}) == .Ok(_) { panic("an empty dynamic table has no entry 62") }
+    if hpack_decode(^d, [U8]{U8{16}, U8{5}, U8{97}}) == .Ok(_) { panic("a string past the block") }
+    if hpack_decode(^d, [U8]{U8{63}, U8{226}, U8{31}}) == .Ok(_) {
         panic("a table size past the limit")
     }
     // EOS spelled out, and padding that is not all ones.
@@ -1211,70 +1980,4 @@ priv h2_test_response: fn(status: String, body: String) -> [U8] {
     }
     if hpack_huffman_decode(d.huffman, [U8]{U8{0}}) == .Ok(_) { panic("zero padding") }
     assert_eq(hpack_huffman_decode(d.huffman, h2_test_hex("f1e3c2e5f23a6ba0ab90f4ff")) !! panic("www.example.com"), "www.example.com".bytes())
-}
-
-#Test("an exchange sends its preface, settings and request, acks the server's settings and gathers the response") {
-    ^x: h2_start("GET", "https", "api.example.com", "/3/device/abc", [H2Header]{H2Header{name: "Apns-Topic", value: "com.example"}, H2Header{name: "Connection", value: "close"}}, [U8]{})
-    preface: H2_PREFACE.bytes()
-    assert_eq(x.out.slice(0, preface.len()), preface)
-    assert_eq(h2_test_frames(x.out, preface.len()), "4 0 0 6\n1 5 1 {x.out.len() - preface.len() - 15 - 9}\n")
-    block: x.out.slice(preface.len() + 15 + 9, x.out.len())
-    ^server: hpack_decoder(H2_TABLE_SIZE)
-    assert_eq(h2_test_fields(hpack_decode(server, block) !! panic("the request block")), ":method: GET\n:scheme: https\n:authority: api.example.com\n:path: /3/device/abc\napns-topic: com.example\n")
-    x.out = [U8]{}
-    response: h2_test_response("200", "ok")
-    // The bytes come in two pieces that split a frame.
-    _: h2_feed(x, response.slice(0, 20)) !! panic("the first piece")
-    assert(!x.done)
-    _: h2_feed(x, response.slice(20, response.len())) !! panic("the rest")
-    assert(x.done)
-    assert_eq(x.status, 200)
-    assert_eq(h2_test_fields(x.headers), "apns-id: a-1\n")
-    assert_eq(x.body, "ok".bytes())
-    assert_eq(h2_test_frames(x.out, 0), "4 1 0 0\n")
-}
-
-#Test("an exchange sends its body within the windows, and the rest once they open") {
-    ^body: [U8]{}
-    loop _ in 0..<70000 { body.push(U8{120}) }
-    ^x: h2_start("POST", "http", "127.0.0.1:9", "/v1/send", [H2Header]{}, body)
-    preface: H2_PREFACE.bytes().len()
-    assert_eq(h2_test_frames(x.out, preface).split("\n").len(), 7)
-    assert_eq(x.sent, 65535)
-    x.out = [U8]{}
-    ^open: [U8]{}
-    h2_frame(open, H2_WINDOW_UPDATE, 0, 0, [U8]{U8{0}, U8{0}, U8{39}, U8{16}})
-    _: h2_feed(x, open) !! panic("the connection's window")
-    assert_eq(x.out.len(), 0)
-    ^stream: [U8]{}
-    h2_frame(stream, H2_WINDOW_UPDATE, 0, H2_STREAM, [U8]{U8{0}, U8{0}, U8{39}, U8{16}})
-    _: h2_feed(x, stream) !! panic("the stream's window")
-    assert_eq(h2_test_frames(x.out, 0), "0 1 1 4465\n")
-    assert_eq(x.sent, 70000)
-}
-
-#Test("an exchange answers a PING and fails on a reset, an early GOAWAY, a push and a frame too large") {
-    ^x: h2_start("GET", "http", "h", "/", [H2Header]{}, [U8]{})
-    x.out = [U8]{}
-    ^ping: [U8]{}
-    h2_frame(ping, H2_PING, 0, 0, "12345678".bytes())
-    _: h2_feed(x, ping) !! panic("ping")
-    assert_eq(h2_test_frames(x.out, 0), "6 1 0 8\n")
-    ^reset: [U8]{}
-    h2_frame(reset, H2_RST_STREAM, 0, H2_STREAM, [U8]{U8{0}, U8{0}, U8{0}, U8{7}})
-    if h2_feed(x, reset) == .Err(failure) {
-        assert_eq(failure.reason, "the server reset the stream (error code 7)")
-    } else { panic("a reset stream fails") }
-    ^gone: h2_start("GET", "http", "h", "/", [H2Header]{}, [U8]{})
-    ^away: [U8]{}
-    h2_frame(away, H2_GOAWAY, 0, 0, [U8]{U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{2}})
-    if h2_feed(gone, away) == .Ok(_) { panic("a GOAWAY before the stream fails") }
-    ^pushed: h2_start("GET", "http", "h", "/", [H2Header]{}, [U8]{})
-    ^promise: [U8]{}
-    h2_frame(promise, H2_PUSH_PROMISE, H2_END_HEADERS, H2_STREAM, [U8]{U8{0}, U8{0}, U8{0}, U8{2}})
-    if h2_feed(pushed, promise) == .Ok(_) { panic("a push fails") }
-    ^large: h2_start("GET", "http", "h", "/", [H2Header]{}, [U8]{})
-    if h2_feed(large, [U8]{U8{0}, U8{64}, U8{1}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{1}}) == .Ok(_) {
-        panic("a frame past 16384 bytes fails")
-    }
 }

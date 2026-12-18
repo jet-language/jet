@@ -202,11 +202,11 @@ Peer: struct {
 
 // Read what the client has sent so far; an end of stream or a socket error ends the peer.
 receive: fn(peer: ^Peer) {
-    chunk: if peer.stream.read_bytes(65536, deadline: remaining(peer.started)) == {
-        .Ok(got) -> got
-        .Err(_) -> {
-            _: remaining(peer.started)
-            [U8]{}
+    ^chunk: [U8]{}
+    #Deadline(remaining(peer.started)) {
+        if peer.stream.read_bytes(65536) == {
+            .Ok(got) -> chunk = got
+            .Err(_) -> { _: remaining(peer.started) }
         }
     }
     if chunk.len() == 0 {
@@ -226,7 +226,7 @@ take_bytes: fn(peer: ^Peer, n: Int) -> [U8] {
     out
 }
 
-send: fn(peer: Peer, bytes: [U8]) {
+send: fn(peer: ^Peer, bytes: [U8]) {
     if peer.stream.write_bytes(bytes) == {
         .Ok(_) -> {}
         .Err(_) -> {}
@@ -257,7 +257,7 @@ accept: fn(peer: ^Peer) {
     }
     if !found { fail("websocket key") }
     accepted: base64.encode(hex_bytes(crypto.sha1("{key}{WS_GUID}".bytes())))
-    send(peer, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accepted}\r\n\r\n".bytes())
+    send(^peer, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accepted}\r\n\r\n".bytes())
 }
 
 // Port of read_text_frame.
@@ -282,7 +282,7 @@ read: fn(peer: ^Peer) -> String {
 }
 
 // Port of write_text_frame.
-write: fn(peer: Peer, message: String) {
+write: fn(peer: ^Peer, message: String) {
     bytes: message.bytes()
     ^frame: [U8]{U8{0x81}}
     if bytes.len() <= 125 { frame.push(U8{bytes.len()}) } else {
@@ -292,7 +292,7 @@ write: fn(peer: Peer, message: String) {
         frame.push(U8{bytes.len() % 256})
     }
     loop b in bytes { frame.push(b) }
-    send(peer, frame)
+    send(^peer, frame)
 }
 
 // Data pending within `ms`, the way run_handshake peeked with a 100ms read timeout.
@@ -353,10 +353,10 @@ run_script: fn(peer: ^Peer, spec: Dyn) {
         }
         reply: resolve(configured, request, n)
         fill: fn(template: String) -> String { replace_all(replace_all(template, "{{id}}", id), "{{n}}", "{n}") }
-        write(peer, if reply == .Text(result) { success(id, fill(result)) } else { fill(text(child(reply, "frame"))) })
+        write(^peer, if reply == .Text(result) { success(id, fill(result)) } else { fill(text(child(reply, "frame"))) })
         after: child(spec, "after")
-        loop frame in items(child(after, method)) { write(peer, text(frame)) }
-        loop frame in items(child(after, "{method}#{n}")) { write(peer, text(frame)) }
+        loop frame in items(child(after, method)) { write(^peer, text(frame)) }
+        loop frame in items(child(after, "{method}#{n}")) { write(^peer, text(frame)) }
         if stop == .Text(last) && method == last { break }
     }
 }
@@ -365,14 +365,14 @@ run_script: fn(peer: ^Peer, spec: Dyn) {
 run_handshake: fn(peer: ^Peer, spec: Dyn) {
     request: read(^peer)
     record(field(request, "method"))
-    write(peer, success(field(request, "id"), text(child(spec, "status"))))
+    write(^peer, success(field(request, "id"), text(child(spec, "status"))))
     if truthy(child(spec, "expect_session")) {
         session: read(^peer)
         record(field(session, "method"))
-        write(peer, success(field(session, "id"), "{{\"sessionId\":\"codec\",\"capabilities\":{{}}}}"))
+        write(^peer, success(field(session, "id"), "{{\"sessionId\":\"codec\",\"capabilities\":{{}}}}"))
         end: read(^peer)
         record(field(end, "method"))
-        write(peer, success(field(end, "id"), "{{}}"))
+        write(^peer, success(field(end, "id"), "{{}}"))
     } else {
         if pending(^peer, 100) { record(field(read(^peer), "method")) }
     }
@@ -383,7 +383,7 @@ run_malformed_session: fn(peer: ^Peer) {
     loop result in [READY, "{{\"sessionId\":1,\"capabilities\":[]}}", "{{}}"] {
         request: read(^peer)
         record(field(request, "method"))
-        write(peer, success(field(request, "id"), result))
+        write(^peer, success(field(request, "id"), result))
     }
 }
 
@@ -399,10 +399,10 @@ run_event_storm: fn(peer: ^Peer) {
         if command == 2 {
             loop index in 0..<300 {
                 method: if index == 100 { "SECRET_REMOTE_METHOD_{filler}" } else { "event.{index}" }
-                write(peer, "{{\"type\":\"event\",\"method\":\"{method}\",\"params\":{{}}}}")
+                write(^peer, "{{\"type\":\"event\",\"method\":\"{method}\",\"params\":{{}}}}")
             }
         }
-        write(peer, success(id, results[command]))
+        write(^peer, success(id, results[command]))
     }
 }
 
@@ -411,16 +411,16 @@ run_continuous_events: fn(peer: ^Peer) {
     loop result in [READY, "{{\"sessionId\":\"deadline\",\"capabilities\":{{}}}}"] {
         request: read(^peer)
         record(field(request, "method"))
-        write(peer, success(field(request, "id"), result))
+        write(^peer, success(field(request, "id"), result))
     }
     record(field(read(^peer), "method"))
     loop index in 0..<60 {
-        write(peer, "{{\"type\":\"event\",\"method\":\"network.tick{index}\",\"params\":{{}}}}")
+        write(^peer, "{{\"type\":\"event\",\"method\":\"network.tick{index}\",\"params\":{{}}}}")
         time.sleep(time.duration_ms(5))
     }
     request: read(^peer)
     record(field(request, "method"))
-    write(peer, success(field(request, "id"), "{{}}"))
+    write(^peer, success(field(request, "id"), "{{}}"))
 }
 
 // Port of run_hostile and its HostileReply arms.
@@ -429,22 +429,22 @@ run_hostile: fn(peer: ^Peer, mode: String) {
     record(field(request, "method"))
     id: field(request, "id")
     if mode == {
-        "hostile-malformed" -> write(peer, "{{not-json")
+        "hostile-malformed" -> write(^peer, "{{not-json")
         "hostile-mismatched-id" -> {
-            write(peer, "{{\"type\":\"success\",\"id\":{(Int.parse(id) !! 0) + 1},\"result\":{{}}}}")
+            write(^peer, "{{\"type\":\"success\",\"id\":{(Int.parse(id) !! 0) + 1},\"result\":{{}}}}")
         }
         "hostile-protocol-error" -> {
-            write(peer, "{{\"type\":\"error\",\"id\":{id},\"error\":\"invalid argument\",\"message\":\"SECRET SERVER DATA\",\"stacktrace\":\"SECRET STACK\"}}")
+            write(^peer, "{{\"type\":\"error\",\"id\":{id},\"error\":\"invalid argument\",\"message\":\"SECRET SERVER DATA\",\"stacktrace\":\"SECRET STACK\"}}")
         }
         "hostile-timeout" -> time.sleep(time.duration_ms(500))
         else -> {
-            write(peer, success(id, READY))
+            write(^peer, success(id, READY))
             session: read(^peer)
             if field(session, "method") != "session.new" { fail("expected session.new: {session}") }
             if !contains(session, "\"capabilities\":{{\"alwaysMatch\":{{}}}}") {
                 fail("session.new without empty alwaysMatch: {session}")
             }
-            write(peer, success(field(session, "id"), "{{\"sessionId\":\"no-cdp\",\"capabilities\":{{\"goog:cdp\":false}}}}"))
+            write(^peer, success(field(session, "id"), "{{\"sessionId\":\"no-cdp\",\"capabilities\":{{\"goog:cdp\":false}}}}"))
         }
     }
 }

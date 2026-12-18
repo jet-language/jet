@@ -28,3 +28,26 @@ timeout: 60s
 exit: 0
 stdout: = "status 134\n" # the balance assert aborts: the observer saw every other free
 stderr: ~ "alloc observer: 1 of " # exactly one block, the original buffer, is still live
+
+# Bypass both the observer and the raw-pointer release sentry. The embedding
+# host calls the checked heap directly; a second free must reach its trap.
+step: cc -O0 {root}/Compiler/JetRuntime/Tests/EmbedHost.c {jet}-runtime/jet_runtime_jet.o fault-report.o -lpthread -ldl -lm -o embed
+exit: 0
+step double_o0: sh -c 'ulimit -c 0; {work}/embed embed-double-free; echo status $?'
+exit: 0
+stdout: = "status 134\n"
+stderr: ~ "jet checked allocator: double free of " # the heap itself rejected the second free
+stderr: ~ "  first freed at:" # the original free is recorded
+stderr: ~ "  allocated at:" # the allocation is recorded
+step: cc -O1 {root}/Compiler/JetRuntime/Tests/EmbedHost.c {jet}-runtime/jet_runtime_jet.o fault-report.o -lpthread -ldl -lm -o embed
+exit: 0
+step double_o1: sh -c 'ulimit -c 0; {work}/embed embed-double-free; echo status $?'
+exit: 0
+stdout: = "status 134\n"
+stderr: ~ "jet checked allocator: double free of " # the same trap with an optimized caller
+step: cc -O2 {root}/Compiler/JetRuntime/Tests/EmbedHost.c {jet}-runtime/jet_runtime_jet.o fault-report.o -lpthread -ldl -lm -o embed
+exit: 0
+step double_o2: sh -c 'ulimit -c 0; {work}/embed embed-double-free; echo status $?'
+exit: 0
+stdout: = "status 134\n"
+stderr: ~ "jet checked allocator: double free of " # the same trap with an optimized caller

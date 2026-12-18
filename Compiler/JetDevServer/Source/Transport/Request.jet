@@ -1,7 +1,6 @@
 use {
     devserver_http: core.http
     core.http.[HTTPError, HTTPRequest, Headers]
-    devserver_text: core.text
 }
 
 MAX_REQUEST_BODY_BYTES: 1048576
@@ -13,7 +12,7 @@ MAX_REQUEST_HEADER_BYTES: 32768
 MAX_REQUEST_HEADER_COUNT: 100
 
 #Error
-DevserverTransportError: enum {
+TransportError: enum {
     CoreHTTP(error: HTTPError),
     InvalidData(message: String),
     Net(error: NetError),
@@ -27,7 +26,7 @@ DevserverTransportError: enum {
 // projection (duplicate Host/conflicting Content-Length/Transfer-Encoding).
 // Foundation Execution/WatchPolicy.jet owns WatchPolicy/watch_policy_from;
 // devserver consumers import that canonical package API, never a local enum.
-DevserverRequest: struct {
+Request: struct {
     method: String,
     target: String,
     headers: [String:String],
@@ -38,34 +37,31 @@ DevserverRequest: struct {
     // Core's parse_request checks the 1 MiB body cap before it slices the body
     // and keeps that one slice as the wire bytes (#4428). Keep Core's canonical
     // error; never repair a framing gap with a Tools parser fork.
-    read: fn(raw: [U8]) -> DevserverRequest? DevserverTransportError! {
+    read: fn(raw: [U8]) -> Request? TransportError! {
         if raw.len() == 0 { return Ok(None) }
         parsed: devserver_http.parse_request(raw) !! return Err(.CoreHTTP{error: err})
-        request: DevserverRequest.from_http(parsed)!
+        request: Request.from_http(parsed)!
         Ok(Val(request))
     }
 
     // #4436 native integration gate: HTTPRequest.headers currently lacks its
     // checked IR owner type. Keep the real carrier API, not a local mirror.
-    from_http: fn(parsed: HTTPRequest) -> DevserverRequest DevserverTransportError! {
-        headers: devserver_request_headers(parsed.headers)!
+    from_http: fn(parsed: HTTPRequest) -> Request TransportError! {
+        headers: headers2(parsed.headers)!
         // #4428: Core keeps the wire body as bytes, so a binary upload arrives
         // byte for byte. The adapter never coerces bytes into text.
         body: devserver_http.body_as_bytes(parsed.body)
-        Ok(DevserverRequest{method: parsed.method.copy(), target: parsed.path.copy(), headers: headers, body: body})
+        Ok(Request{method: parsed.method.copy(), target: parsed.path.copy(), headers: headers, body: body})
     }
 }
 
 // A lowercased, last-value-wins map, except the five security headers.
 // Input is Core's ordered parsed Header facts; Core already validates syntax.
 // Core errors take precedence when Core rejects an unprojectable message.
-// #4438: native Core.Headers currently lowers to JetHTTPHeaders{entries},
-// whereas its public source field is fields. Header policy proof awaits that
-// carrier repair; no Tools-local carrier or textual reparse substitutes for it.
-devserver_request_headers: fn(parsed: Headers) -> [String:String] DevserverTransportError! {
+headers2: fn(parsed: Headers) -> [String:String] TransportError! {
     ^headers: [String:String]{}
     loop field in parsed.fields {
-        name: devserver_text.lower(field.name)  // valid HTTP names are ASCII
+        name: field.name.to_lower()  // valid HTTP names are ASCII
         security: name == "authorization" || name == "content-length" || name == "host" || name == "origin" || name == "transfer-encoding"
         if security && headers.has_key(name) {
             return Err(.InvalidData{message: "duplicate devserver security header"})
@@ -80,7 +76,7 @@ devserver_request_headers: fn(parsed: Headers) -> [String:String] DevserverTrans
 
 // The raw-name, exact-first-match query policy: query names are never
 // decoded. The raw value is the encoded text the target carries.
-devserver_query_param_raw_value: fn(target: String, key: String) -> String? {
+query_param_raw_value: fn(target: String, key: String) -> String? {
     if !target.contains("?") { return None }
     loop part in target.after("?").split("&") {
         if {
@@ -96,7 +92,7 @@ devserver_query_param_raw_value: fn(target: String, key: String) -> String? {
 // The raw-name first match, its value decoded by Core's one tolerant form
 // decoder (+ is a space, a broken escape stays as written, bytes that are not
 // UTF-8 become U+FFFD).
-devserver_query_param: fn(target: String, key: String) -> String? {
-    raw: devserver_query_param_raw_value(target, key) ?? return None
+query_param: fn(target: String, key: String) -> String? {
+    raw: query_param_raw_value(target, key) ?? return None
     Val(devserver_http.form_component_decode(raw))
 }

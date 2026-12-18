@@ -1,0 +1,2732 @@
+// Ownership and drop-once verifier for Jet IR: checks after lowering (and on
+// optimized modules) that every owned value outside `#Raw`, temporaries
+// included, is dropped, closed, or moved exactly once on every path out of its
+// scope. A finding is a compiler bug (exit 101), never a user diagnostic.
+//
+// Like IR Lint (Lint.jet), this checker restates the ownership contract
+// directly over `IRModule` and `IRFunction` and shares no state with the
+// builder (Build*.jet) or optimizer (Opt*.jet), so a lowering or optimization
+// defect cannot hide behind shared code.
+//
+// Checked invariants per function (outside `#Raw` sentry gates):
+//   - `own.leak`: an owned local, temporary, or consumed parameter is still
+//     live when control leaves the function (`Return` or fall-through end) or
+//     when a loop restarts without releasing a value created in the iteration.
+//   - `own.double_drop`: an owned slot is dropped or closed when it is already
+//     dead (already dropped, closed, or moved out) or uninitialized.
+//   - `own.use_after_move`: an owned slot is read, moved, or returned after it
+//     has already been moved out or dropped on the current path.
+//   - `own.overwrite`: an owned slot holding a live owned value is overwritten
+//     without dropping or moving the previous value first.
+//   - `own.branch_skew`: an owned slot is live on one incoming path and dead
+//     on another without a correlating boolean/word live flag, and is then
+//     dropped unconditionally or reaches scope exit.
+use threads_mod: jet_foundation.threads
+use {
+    foundation: jet_foundation.common
+    names: jet_foundation.names
+}
+
+// Rule names reported in `IRLintFinding.rule`.
+LEAK: "own.leak"
+
+DOUBLE_DROP: "own.double_drop"
+
+USE_AFTER_MOVE: "own.use_after_move"
+
+OVERWRITE: "own.overwrite"
+
+BRANCH_SKEW: "own.branch_skew"
+
+// Per-slot ownership lattice states.
+OWN_UNINIT: 0
+
+OWN_LIVE: 1
+
+OWN_DEAD: 2
+
+OWN_MAYBE: 3
+
+OWN_IMMORTAL: 4
+
+OWN_BORROWED: 5
+
+OWN_UNSAFE: 6
+
+// Tracked boolean / 0-vs-nonzero word states for live-flag correlation.
+OWN_BOOL_UNKNOWN: 0
+
+OWN_BOOL_FALSE: 1
+
+OWN_BOOL_TRUE: 2
+
+// Structured control-flow frame kinds.
+OWN_FRAME_BLOCK: 0
+
+OWN_FRAME_LOOP: 1
+
+OWN_FRAME_IF: 2
+
+// Minimum instruction weight to fan verification across worker threads.
+MIN_INSTRUCTIONS_PER_THREAD3: 50000
+
+// Module-wide facts precomputed once before checking individual functions.
+Context3: struct {
+    owned_types: [Bool],
+    type_kinds: [shared3.TypeKind2],
+    int_clone_types: [Bool],
+    clone_shares: [Bool],
+    option_inline_types: [Bool],
+    is_aggregate: [Bool],
+    stop_call_polls: [Bool],
+    param_consumed_start: [Int],
+    param_consumed: [Bool],
+    sentry_enter_name: Int,
+    sentry_leave_name: Int,
+    sentry_park_name: Int,
+    block_unique_name: Int,
+    closure_retain_name: Int,
+    task_spawn_name: Int,
+    group_spawn_name: Int,
+    group_spawn_joined_name: Int,
+    atomic_int_init_name: Int,
+    host_route_name: Int,
+    host_route_into_name: Int,
+    init_into_names: [Bool],
+    frame_into_names: [Bool],
+    immortal_into_names: [Bool],
+    retain_names: [Bool],
+    borrow_return_names: [Bool],
+    free_arg0_names: [Bool],
+    is_raw_free_names: [Bool],
+    panic_stop_names: [Bool],
+    alloc_names: [Bool],
+    copy_functions: [Bool],
+    table_copy_functions: [Bool],
+    close_functions: [Bool],
+    unique_functions: [Bool],
+    struct_drop_start: [Int],
+    struct_drop_offsets: [Int],
+    struct_drop_masks: [Int],
+}
+
+// Per-function pre-scan facts computed in a single O(N) pass before walking.
+Prescan: struct {
+    writeback_cells: [Int],
+    bit_inspect_cells: [Bool],
+    lend_boxes: [Bool],
+    non_owning_stack_cells: [Bool],
+    frame_view_cells: [Bool],
+    unsafe_at: [Bool],
+    borrow_move_at: [Bool],
+    owned_load_at: [Bool],
+    call_move_mask_at: [Int],
+}
+
+// Abstract ownership state at a single IR program point.
+State2: struct {
+    reachable: Bool,
+    unsafe_depth: Int,
+    slots: [Int],
+    bools: [Int],
+    guards: [Int],
+    offset_root: [Int],
+    offset_delta: [Int],
+    load_source: [Int],
+    load_offset: [Int],
+    parts_left: [Int],
+    has_const: [Int],
+    const_val: [Int],
+    const_mask: [Int],
+    bool_alias: [Int],
+    null_test_slot: [Int],
+    null_test_eq: [Int],
+    eq_const_slot: [Int],
+    eq_const_val: [Int],
+    eq_const_is_eq: [Int],
+    edge_guard_slot: [Int],
+    edge_live_mask: [Int],
+    table_copy_src: [Int],
+    // Per holder root, a consumed box that can still address its payload.
+    box_window: [Int],
+    last_call_slot: Int,
+    last_call_prev: Int,
+    last_poll_slot: Int,
+    last_retained_slot: Int,
+}
+
+// Active control-flow frame for structured `Block`, `Loop`, and `If`.
+Frame: struct {
+    kind: Int,
+    open_at: Int,
+    end_at: Int,
+    exit_state: State2,
+    has_exit: Bool,
+    back_state: State2,
+    has_back: Bool,
+}
+
+// Wrapper struct so recursive range walking can mutate the frame stack cleanly.
+FrameList: struct {
+    items: [Frame],
+}
+
+// Builds module-wide ownership context: owned types, stop-poll keys, sentry
+// scope symbols, in-place initializer/view/free names, retain/copy/close
+// helpers, struct member drop masks, and interprocedural consuming-parameter
+// signatures.
+context3: fn(m: shared3.Module) -> Context3 {
+    ^owned_types: [Bool]{}
+    ^type_kinds: [shared3.TypeKind2]{}
+    ^int_clone_types: [Bool]{}
+    ^clone_shares: [Bool]{}
+    ^option_inline_types: [Bool]{}
+    ^is_aggregate: [Bool]{}
+    loop ty in m.types {
+        owned_types.push(ty.drop.id != U32{0})
+        type_kinds.push(ty.kind)
+        int_clone_types.push(ty.kind == .Int || shared3.name_is(m, ty.clone, "jet_rt_int_clone"))
+        clone_shares.push(shared3.clone_shares_name(m, ty.clone))
+        option_inline_types.push(ty.option_word)
+        is_aggregate.push(ty.kind == .Aggregate)
+    }
+    ^stop_call_polls: [Bool]{}
+    ^copy_functions: [Bool]{}
+    ^table_copy_functions: [Bool]{}
+    ^close_functions: [Bool]{}
+    ^unique_functions: [Bool]{}
+    ^param_consumed_start: [Int]{}
+    ^param_consumed: [Bool]{}
+    loop f in m.functions {
+        key: shared3.name2(m, f.key)
+        // Call-site stop polls (`jet_ir_stop_poll#asm`, `jet_ir_stop_trap#asm`)
+        // fire when the immediately preceding call stopped before producing its
+        // return value. Loop-turn polls (`jet_ir_stop_turn#asm`) do not excuse
+        // any prior call result.
+        stop_call_polls.push(key == shared3.STOP_POLL_KEY || key == shared3.STOP_TRAP_KEY)
+        copy_functions.push(ir_verify_own_is_copy_helper(key))
+        table_copy_functions.push(ir_verify_own_is_table_copy_helper(key))
+        close_functions.push(ir_verify_own_is_close_helper(key))
+        unique_functions.push(key.starts_with("#box.unique<"))
+        param_consumed_start.push(param_consumed.len())
+        loop p in 0..<f.param_count {
+            param_consumed.push(ir_verify_own_is_param_consumed(owned_types, key, f, p))
+        }
+    }
+    param_consumed_start.push(param_consumed.len())
+    sentry_enter_name: shared3.interned_name(m, "jet_rt_sentry_scope_enter") ?? -1
+    sentry_leave_name: shared3.interned_name(m, "jet_rt_sentry_scope_leave") ?? -1
+    sentry_park_name: shared3.interned_name(m, "jet_rt_sentry_park") ?? -1
+    block_unique_name: shared3.interned_name(m, "jet_rt_block_unique") ?? -1
+    closure_retain_name: shared3.interned_name(m, "jet_rt_native_closure_retain") ?? -1
+    atomic_int_init_name: shared3.interned_name(m, "jet_rt_atomic_int_init") ?? -1
+    host_route_name: shared3.interned_name(m, "jet_comptime_host") ?? -1
+    host_route_into_name: shared3.interned_name(m, "jet_comptime_host_into") ?? -1
+    name_total: names.name_count(m.names)
+    ^init_into_names: [Bool]{}
+    ^frame_into_names: [Bool]{}
+    ^immortal_into_names: [Bool]{}
+    ^retain_names: [Bool]{}
+    ^borrow_return_names: [Bool]{}
+    ^free_arg0_names: [Bool]{}
+    ^is_raw_free_names: [Bool]{}
+    ^panic_stop_names: [Bool]{}
+    ^alloc_names: [Bool]{}
+    loop id in 0..<name_total {
+        text: shared3.name_at(m, id)
+        is_frame: text.ends_with("_frame_into")
+        is_immortal: text == "jet_rt_string_from_static_into"
+        frame_into_names.push(is_frame)
+        immortal_into_names.push(is_immortal)
+        init_into_names.push(ir_verify_own_is_init_into(text, is_frame, is_immortal))
+        retain_names.push(ir_verify_own_is_retain_name(text))
+        borrow_return_names.push(ir_verify_own_is_borrow_return(text))
+        free_arg0_names.push(ir_verify_own_is_free_arg0(text))
+        is_raw_free_names.push(text == "jet_rt_free" || text == "jet_rt_free_8")
+        panic_stop_names.push(ir_verify_own_is_panic_stop(text))
+        alloc_names.push(text.starts_with("jet_rt_alloc"))
+    }
+    // Precompute pure struct/tuple member-drop masks for destructuring (V15).
+    ^struct_drop_start: [Int]{}
+    ^struct_drop_offsets: [Int]{}
+    ^struct_drop_masks: [Int]{}
+    loop r in 0..<m.types.len() {
+        struct_drop_start.push(struct_drop_offsets.len())
+        ^mask: 0
+        ty: m.types[r]
+        if owned_types[r] && ty.kind == .Aggregate {
+            drop_key: shared3.name2(m, ty.drop)
+            if drop_key.starts_with("#drop<") {
+                g_id: shared3.named_function(m, ty.drop) ?? -1
+                if g_id >= 0 && g_id < m.functions.len() {
+                    mask = ir_verify_own_collect_struct_drop(m, m.functions[g_id], is_raw_free_names, ^struct_drop_offsets)
+                }
+            }
+        }
+        struct_drop_masks.push(mask)
+    }
+    struct_drop_start.push(struct_drop_offsets.len())
+    Context3{
+        owned_types: owned_types,
+        type_kinds: type_kinds,
+        int_clone_types: int_clone_types,
+        clone_shares: clone_shares,
+        option_inline_types: option_inline_types,
+        is_aggregate: is_aggregate,
+        stop_call_polls: stop_call_polls,
+        param_consumed_start: param_consumed_start,
+        param_consumed: param_consumed,
+        sentry_enter_name: sentry_enter_name,
+        sentry_leave_name: sentry_leave_name,
+        sentry_park_name: sentry_park_name,
+        block_unique_name: block_unique_name,
+        closure_retain_name: closure_retain_name,
+        task_spawn_name: shared3.interned_name(m, "jet_rt_native_task_spawn") ?? -1,
+        group_spawn_name: shared3.interned_name(m, "jet_rt_native_group_spawn") ?? -1,
+        group_spawn_joined_name: shared3.interned_name(m, "jet_rt_native_group_spawn_joined") ?? -1,
+        atomic_int_init_name: atomic_int_init_name,
+        host_route_name: host_route_name,
+        host_route_into_name: host_route_into_name,
+        init_into_names: init_into_names,
+        frame_into_names: frame_into_names,
+        immortal_into_names: immortal_into_names,
+        retain_names: retain_names,
+        borrow_return_names: borrow_return_names,
+        free_arg0_names: free_arg0_names,
+        is_raw_free_names: is_raw_free_names,
+        panic_stop_names: panic_stop_names,
+        alloc_names: alloc_names,
+        copy_functions: copy_functions,
+        table_copy_functions: table_copy_functions,
+        close_functions: close_functions,
+        unique_functions: unique_functions,
+        struct_drop_start: struct_drop_start,
+        struct_drop_offsets: struct_drop_offsets,
+        struct_drop_masks: struct_drop_masks,
+    }
+}
+
+priv ir_verify_own_collect_struct_drop: fn(m: shared3.Module, g: shared3.Function, is_raw_free_names: [Bool], out_offsets: ^[Int]) -> Int {
+    if g.asm || g.param_count != 1 || g.op.len() == 0 { return 0 }
+    sc: g.slot_type.len()
+    ^loaded_off: [Int]{}
+    loaded_off.try_reserve(sc) !! ()
+    loop _ in 0..<sc { loaded_off.push(-1) }
+    ^offs: [Int]{}
+    n: g.op.len()
+    loop i in 0..<n {
+        op: g.op[i]
+        if op == .Loop { return 0 }
+        if op == .Offset || op == .Load {
+            if g.a[i] == 0 && g.dst[i] >= 0 && g.dst[i] < sc {
+                loaded_off[g.dst[i]] = g.b[i]
+            }
+        } else if op == .Drop {
+            a: g.a[i]
+            if a == 0 { return 0 }
+            if a >= 0 && a < sc && loaded_off[a] >= 0 {
+                ir_verify_own_push_unique_int(^offs, loaded_off[a])
+            }
+        } else if op == .Call {
+            callee: g.a[i]
+            if callee >= 0 && callee < m.functions.len() {
+                ck: shared3.name2(m, m.functions[callee].key)
+                if ck.starts_with("#buffer.last<") || ck.starts_with("#box.last<") || ck.starts_with("#trait.last<") {
+                    return 0
+                }
+            }
+        } else if op == .CallRuntime {
+            sym: g.a[i]
+            b: g.b[i]
+            c: g.c[i]
+            if sym >= 0 && sym < is_raw_free_names.len() && is_raw_free_names[sym] && b >= 0 && c > 0 && b < g.args.len() {
+                arg0: g.args[b]
+                if arg0 == 0 { return 0 }
+                if arg0 >= 0 && arg0 < sc && loaded_off[arg0] >= 0 {
+                    ir_verify_own_push_unique_int(^offs, loaded_off[arg0])
+                }
+            } else if sym >= 0 && sym < names.name_count(m.names) && shared3.name_at(m, sym) == "jet_rt_atomic_int_drop" {
+                return 0
+            }
+        }
+    }
+    if offs.len() == 0 || offs.len() > 60 { return 0 }
+    loop off in offs { out_offsets.push(off) }
+    (1 << offs.len()) - 1
+}
+
+priv ir_verify_own_push_unique_int: fn(xs: ^[Int], value: Int) {
+    if !xs.contains(value) { xs.push(value) }
+}
+
+priv ir_verify_own_is_copy_helper: fn(key: String) -> Bool {
+    key.starts_with("#copy<")
+        || key.starts_with("#clone<")
+        || key.starts_with("#unique<")
+        || ir_verify_own_is_table_copy_helper(key)
+}
+
+priv ir_verify_own_is_table_copy_helper: fn(key: String) -> Bool {
+    key.contains("__table_slots_copy") || key.contains("TableSlotsCopy")
+}
+
+priv ir_verify_own_is_close_helper: fn(key: String) -> Bool {
+    key.starts_with("#close<")
+        || key.starts_with("#close.members<")
+        || key.starts_with("#close.parts<")
+        || key.starts_with("#settle<")
+}
+
+priv ir_verify_own_is_runtime_glue: fn(key: String) -> Bool {
+    key.starts_with("#drop<")
+        || key.starts_with("#box.last<")
+        || key.starts_with("#buffer.last<")
+        || key.starts_with("#trait.last<")
+        || key.starts_with("#copy<")
+        || key.starts_with("#clone<")
+        || key.starts_with("#unique<")
+        || key.starts_with("#box.unique<")
+        || key.starts_with("#box.free<")
+        || key.starts_with("#wrapper.free<")
+        || key.starts_with("#wrapper.drop<")
+        || key.starts_with("#trait.free<")
+        || key.starts_with("#move<")
+        || key.starts_with("#closure.clone<")
+        || key.starts_with("#closure.release<")
+        || key.starts_with("#settle<")
+        || key.starts_with("#close<")
+        || key.starts_with("#close.members<")
+        || key.starts_with("#close.parts<")
+        || key == "jet_ir_closure_drop"
+        || key.starts_with("ffi.")
+}
+
+priv ir_verify_own_is_init_into: fn(name: String, is_frame: Bool, is_immortal: Bool) -> Bool {
+    name.ends_with("_into") && !is_frame && !is_immortal && !name.ends_with("_drop") && !name.ends_with("_free")
+}
+
+priv ir_verify_own_is_retain_name: fn(name: String) -> Bool {
+    name == "jet_rt_block_retain"
+        || name == "jet_rt_string_clone_into"
+        || name == "jet_rt_native_closure_retain"
+        || name == "jet_rt_int_clone"
+        || name == "jet_rt_atomic_int_load"
+        || name == "jet_rt_atomic_int_init"
+        || name == "jet_rt_native_shared_clone"
+        || name == "jet_rt_native_cell_clone"
+        || name == "jet_rt_native_sender_clone"
+        || name == "jet_rt_native_receiver_clone"
+        || name.ends_with("_retain")
+        || name.ends_with("_clone")
+        || name.ends_with("_clone_into")
+}
+
+priv ir_verify_own_is_borrow_return: fn(name: String) -> Bool {
+    name == "jet_rt_string_data" || name == "jet_rt_string_as_bytes" || name == "jet_rt_list_data"
+}
+
+priv ir_verify_own_is_free_arg0: fn(name: String) -> Bool {
+    name == "jet_rt_free"
+        || name == "jet_rt_free_8"
+        || name == "jet_rt_sentry_park"
+        || name == "jet_rt_string_drop"
+        || name == "jet_rt_atomic_int_drop"
+        || name == "jet_rt_int_drop"
+        || name == "jet_rt_native_task_join"
+        || name == "jet_rt_native_task_detach"
+        || name == "jet_rt_native_task_group_close"
+        || name == "jet_rt_native_generator_release"
+        || name == "jet_rt_native_iter_channel_release"
+        || name == "jet_rt_native_iter_progress_release"
+        || name.starts_with("jet_rt_handle_drop_")
+        || name.ends_with("_drop")
+}
+
+priv ir_verify_own_is_panic_stop: fn(name: String) -> Bool {
+    // jet_rt_require_stop borrows its report; the caller drops fresh fields.
+    name == "jet_rt_panic_message"
+        || name == "jet_rt_unreachable"
+}
+
+// Determines whether parameter `param` of `f` is owned (consumed) by `f`.
+// Uses exact `f.param_moved` metadata when populated by the builder, and
+// falls back to a safe body scan for hand-built unit-test functions.
+priv ir_verify_own_is_param_consumed: fn(owned_types: [Bool], key: String, f: shared3.Function, param: Int) -> Bool {
+    if f.asm || param < 0 || param >= f.slot_type.len() { return false }
+    row: f.slot_type[param]
+    if row < 0 || row >= owned_types.len() || !owned_types[row] { return false }
+    if f.param_moved.len() == f.param_count {
+        return f.param_moved[param]
+    }
+    if key.starts_with("#clone<") || key.starts_with("#copy<") || key.starts_with("#unique<") || key.starts_with("#close<") {
+        return false
+    }
+    n: f.op.len()
+    // Exclude `^Aggregate` write parameters reassigned in place (`Drop param` + `CopyBytes param, ...`).
+    loop i in 0..<n {
+        if f.op[i] == .CopyBytes && f.a[i] == param { return false }
+    }
+    loop i in 0..<n {
+        op: f.op[i]
+        if (op == .Drop || op == .Close) && f.a[i] == param { return true }
+        if op == .Move && f.a[i] == param && f.dst[i] != param { return true }
+        if op == .Return && f.a[i] == param { return true }
+    }
+    false
+}
+
+// Single O(N) pre-scan over `f` computing cell classifications and flat
+// instruction-indexed ownership metadata tables.
+priv ir_verify_own_prescan: fn(context: Context3, f: shared3.Function, owned_slot: [Bool]) -> Prescan {
+    slot_count: f.slot_type.len()
+    n: f.op.len()
+    ^is_stack_ptr: [Bool]{}
+    ^is_alloc_box: [Bool]{}
+    ^has_raw_free: [Bool]{}
+    ^has_block_unique: [Bool]{}
+    ^stored_from: [Int]{}
+    ^reloaded_to: [Bool]{}
+    ^passed_to_call: [Bool]{}
+    ^loaded_owned: [Bool]{}
+    ^derived_from_cell: [Int]{}
+    ^cell_has_drop: [Bool]{}
+    ^frame_view_cells: [Bool]{}
+    is_stack_ptr.try_reserve(slot_count) !! ()
+    is_alloc_box.try_reserve(slot_count) !! ()
+    has_raw_free.try_reserve(slot_count) !! ()
+    has_block_unique.try_reserve(slot_count) !! ()
+    stored_from.try_reserve(slot_count) !! ()
+    reloaded_to.try_reserve(slot_count) !! ()
+    passed_to_call.try_reserve(slot_count) !! ()
+    loaded_owned.try_reserve(slot_count) !! ()
+    derived_from_cell.try_reserve(slot_count) !! ()
+    cell_has_drop.try_reserve(slot_count) !! ()
+    frame_view_cells.try_reserve(slot_count) !! ()
+    loop _ in 0..<slot_count {
+        is_stack_ptr.push(false)
+        is_alloc_box.push(false)
+        has_raw_free.push(false)
+        has_block_unique.push(false)
+        stored_from.push(-1)
+        reloaded_to.push(false)
+        passed_to_call.push(false)
+        loaded_owned.push(false)
+        derived_from_cell.push(-1)
+        cell_has_drop.push(false)
+        frame_view_cells.push(false)
+    }
+    loop i in 0..<n {
+        op: f.op[i]
+        dst: f.dst[i]
+        a: f.a[i]
+        b: f.b[i]
+        c: f.c[i]
+        if op == .StackAddress {
+            if dst >= 0 && dst < slot_count && !owned_slot[dst] {
+                row: f.slot_type[dst]
+                if row >= 0 && row < context.type_kinds.len() && (context.type_kinds[row] == .Pointer || context.type_kinds[row] == .Word) {
+                    is_stack_ptr[dst] = true
+                }
+            }
+        } else if op == .Store {
+            if a >= 0 && a < slot_count && b == 0 && c >= 0 && c < slot_count && is_stack_ptr[a] {
+                if stored_from[a] == -1 { stored_from[a] = c } else if stored_from[a] != c { stored_from[a] = -2 }
+            }
+        } else if op == .Load || op == .Offset {
+            if a >= 0 && a < slot_count && is_stack_ptr[a] && dst >= 0 && dst < slot_count {
+                derived_from_cell[dst] = a
+                if owned_slot[dst] { loaded_owned[a] = true }
+                if op == .Load && b == 0 && stored_from[a] == dst { reloaded_to[a] = true }
+            }
+        } else if op == .Drop || op == .Close {
+            if a >= 0 && a < slot_count && derived_from_cell[a] >= 0 {
+                cell_has_drop[derived_from_cell[a]] = true
+            }
+        } else if op == .Call || op == .CallIndirect {
+            if b >= 0 && c > 0 && b + c <= f.args.len() {
+                loop k in 0..<c {
+                    arg: f.args[b + k]
+                    if arg >= 0 && arg < slot_count { passed_to_call[arg] = true }
+                }
+            }
+        } else if op == .CallRuntime {
+            if dst >= 0 && dst < slot_count && a >= 0 && a < context.alloc_names.len() && context.alloc_names[a] {
+                is_alloc_box[dst] = true
+            }
+            if b >= 0 && c > 0 && b + c <= f.args.len() {
+                loop k in 0..<c {
+                    arg: f.args[b + k]
+                    if arg >= 0 && arg < slot_count { passed_to_call[arg] = true }
+                }
+                arg0: f.args[b]
+                if arg0 >= 0 && arg0 < slot_count {
+                    if a >= 0 && a < context.is_raw_free_names.len() && context.is_raw_free_names[a] {
+                        has_raw_free[arg0] = true
+                    }
+                    if a >= 0 && a == context.block_unique_name {
+                        has_block_unique[arg0] = true
+                    }
+                    if a >= 0 && a < context.frame_into_names.len() && context.frame_into_names[a] {
+                        frame_view_cells[arg0] = true
+                    }
+                    if a >= 0 && a < context.free_arg0_names.len() && context.free_arg0_names[a] && derived_from_cell[arg0] >= 0 {
+                        cell_has_drop[derived_from_cell[arg0]] = true
+                    }
+                }
+            }
+        }
+    }
+    ^writeback_cells: [Int]{}
+    ^bit_inspect_cells: [Bool]{}
+    ^lend_boxes: [Bool]{}
+    ^non_owning_stack_cells: [Bool]{}
+    writeback_cells.try_reserve(slot_count) !! ()
+    bit_inspect_cells.try_reserve(slot_count) !! ()
+    lend_boxes.try_reserve(slot_count) !! ()
+    non_owning_stack_cells.try_reserve(slot_count) !! ()
+    loop s in 0..<slot_count {
+        wb: if is_stack_ptr[s] && stored_from[s] >= 0 && reloaded_to[s] { stored_from[s] } else { -1 }
+        writeback_cells.push(wb)
+        bit_inspect_cells.push(is_stack_ptr[s] && stored_from[s] >= 0 && !passed_to_call[s] && !loaded_owned[s])
+        lend_boxes.push(is_alloc_box[s] && has_raw_free[s] && !has_block_unique[s])
+        non_owning_stack_cells.push(is_stack_ptr[s] && !cell_has_drop[s])
+    }
+    ^unsafe_at: [Bool]{}
+    ^borrow_move_at: [Bool]{}
+    ^owned_load_at: [Bool]{}
+    ^call_move_mask_at: [Int]{}
+    unsafe_at.try_reserve(n) !! ()
+    borrow_move_at.try_reserve(n) !! ()
+    owned_load_at.try_reserve(n) !! ()
+    call_move_mask_at.try_reserve(n) !! ()
+    loop _ in 0..<n {
+        unsafe_at.push(false)
+        borrow_move_at.push(false)
+        owned_load_at.push(false)
+        call_move_mask_at.push(0)
+    }
+    ^ri: 0
+    loop ri + 1 < f.unsafe_ranges.len() {
+        s: if f.unsafe_ranges[ri] < 0 { 0 } else { f.unsafe_ranges[ri] }
+        e: if f.unsafe_ranges[ri + 1] > n { n } else { f.unsafe_ranges[ri + 1] }
+        loop k in s..<e { unsafe_at[k] = true }
+        ri += 2
+    }
+    loop idx in f.borrow_moves {
+        if idx >= 0 && idx < n { borrow_move_at[idx] = true }
+    }
+    loop idx in f.owned_loads {
+        if idx >= 0 && idx < n { owned_load_at[idx] = true }
+    }
+    ^mi: 0
+    loop mi + 1 < f.call_move_masks.len() {
+        idx: f.call_move_masks[mi]
+        mask: f.call_move_masks[mi + 1]
+        if idx >= 0 && idx < n { call_move_mask_at[idx] = mask }
+        mi += 2
+    }
+    Prescan{
+        writeback_cells: writeback_cells,
+        bit_inspect_cells: bit_inspect_cells,
+        lend_boxes: lend_boxes,
+        non_owning_stack_cells: non_owning_stack_cells,
+        frame_view_cells: frame_view_cells,
+        unsafe_at: unsafe_at,
+        borrow_move_at: borrow_move_at,
+        owned_load_at: owned_load_at,
+        call_move_mask_at: call_move_mask_at,
+    }
+}
+
+// Read-only zero-move verification over `m`: worker tasks borrow `m`, `context`,
+// and `pass` immutably in place across index partitions without moving any
+// `IRFunction` out of `m.functions`.
+priv ir_verify_own_module_read: fn(m: shared3.Module, pass: String, threads: threads_mod.CompilerThreads) -> [shared3.Finding] {
+    ^out: [shared3.Finding]{}
+    context: context3(m)
+    ^weights: [Int]{}
+    weights.try_reserve(m.functions.len()) !! ()
+    ^total: 0
+    loop f in m.functions {
+        w: 1 + f.op.len()
+        weights.push(w)
+        total += w
+    }
+    workers: threads_mod.compiler_threads_admit(threads, weights.len(), total, MIN_INSTRUCTIONS_PER_THREAD3, 0, 0)
+    if workers <= 1 {
+        loop f in m.functions { function6(m, context, f, pass, ^out) }
+        return out
+    }
+    bounds: threads_mod.compiler_threads_partition(weights, workers)
+    done: ir_verify_own_ranges(m, context, pass, bounds, 0)
+    loop part in done.move() {
+        loop finding in part.move() { out.push(finding) }
+    }
+    out
+}
+
+priv ir_verify_own_ranges: fn(m: shared3.Module, context: Context3, pass: String, bounds: [Int], at: Int) -> [[shared3.Finding]] {
+    parts: bounds.len() - 1
+    ^done: [[shared3.Finding]]{}
+    if at >= parts { return done }
+    start: bounds[at]
+    end: bounds[at + 1]
+    if at == parts - 1 {
+        done.push(ir_verify_own_module_range(m, context, pass, start, end))
+        return done
+    }
+    verify_own_group: #Task(.Group) {
+        head: #Task ir_verify_own_module_range(m, context, pass, start, end)
+        rest: ir_verify_own_ranges(m, context, pass, bounds, at + 1)
+        done.push(threads_mod.compiler_threads_joined(head))
+        loop row in rest.move() { done.push(row) }
+    }
+    done
+}
+
+priv ir_verify_own_module_range: fn(m: shared3.Module, context: Context3, pass: String, start: Int, end: Int) -> [shared3.Finding] {
+    ^found: [shared3.Finding]{}
+    loop at in start..<end {
+        function6(m, context, m.functions[at], pass, ^found)
+    }
+    found
+}
+
+// Checks a single function body.
+function6: fn(m: shared3.Module, context: Context3, f: shared3.Function, pass: String, out: ^[shared3.Finding]) {
+    if f.asm || f.unsafe_fn || f.op.len() == 0 {
+        return
+    }
+    key: shared3.name2(m, f.key)
+    if ir_verify_own_is_runtime_glue(key) {
+        return
+    }
+    slot_count: f.slot_type.len()
+    if slot_count == 0 {
+        return
+    }
+    ^owned_slot: [Bool]{}
+    ^any_owned: false
+    loop s in 0..<slot_count {
+        row: f.slot_type[s]
+        is_owned: row >= 0 && row < context.owned_types.len() && context.owned_types[row]
+        owned_slot.push(is_owned)
+        if is_owned { any_owned = true }
+    }
+    if !any_owned {
+        return
+    }
+    prescan: ir_verify_own_prescan(context, f, owned_slot)
+    before: out.len()
+    ^state: ir_verify_own_state_new(slot_count, f.param_count, owned_slot, context, key, f)
+    ^frames: [Frame]{}
+    ir_verify_own_range(m, context, prescan, f, owned_slot, 0, f.op.len(), ^state, ^frames, pass, ^out, true)
+    last_op: f.op.len() - 1
+    if state.reachable && state.unsafe_depth == 0 && !prescan.unsafe_at[last_op] {
+        ir_verify_own_check_exit(m, f, owned_slot, state, last_op, -1, pass, ^out)
+    }
+    if out.len() == before { return }
+    loop at in before..<out.len() {
+        out[at].function = "{shared3.name2(m, f.name)} [{shared3.name2(m, f.key)}]"
+        out[at].key = shared3.name2(m, f.key)
+    }
+}
+
+priv ir_verify_own_fill_ints: fn(count: Int, value: Int) -> [Int] {
+    ^out: [Int]{}
+    out.try_reserve(count) !! ()
+    loop _ in 0..<count { out.push(value) }
+    out
+}
+
+priv ir_verify_own_clone_ints: fn(xs: [Int]) -> [Int] {
+    ^out: [Int]{}
+    out.try_reserve(xs.len()) !! ()
+    loop x in xs { out.push(x) }
+    out
+}
+
+priv ir_verify_own_state_new: fn(slot_count: Int, param_count: Int, owned_slot: [Bool], context: Context3, key: String, f: shared3.Function) -> State2 {
+    ^slots: [Int]{}
+    ^parts_left: [Int]{}
+    slots.try_reserve(slot_count) !! ()
+    parts_left.try_reserve(slot_count) !! ()
+    loop s in 0..<slot_count {
+        if s < param_count && owned_slot[s] {
+            if ir_verify_own_is_param_consumed(context.owned_types, key, f, s) {
+                slots.push(OWN_LIVE)
+                row: f.slot_type[s]
+                parts_left.push(if row >= 0 && row < context.struct_drop_masks.len() { context.struct_drop_masks[row] } else { 0 })
+            } else {
+                slots.push(OWN_BORROWED)
+                parts_left.push(0)
+            }
+        } else {
+            slots.push(OWN_UNINIT)
+            parts_left.push(0)
+        }
+    }
+    State2{
+        reachable: true,
+        unsafe_depth: 0,
+        slots: slots,
+        bools: ir_verify_own_fill_ints(slot_count, OWN_BOOL_UNKNOWN),
+        guards: ir_verify_own_fill_ints(slot_count, 0),
+        offset_root: ir_verify_own_fill_ints(slot_count, -1),
+        offset_delta: ir_verify_own_fill_ints(slot_count, 0),
+        load_source: ir_verify_own_fill_ints(slot_count, -1),
+        load_offset: ir_verify_own_fill_ints(slot_count, 0),
+        parts_left: parts_left,
+        has_const: ir_verify_own_fill_ints(slot_count, 0),
+        const_val: ir_verify_own_fill_ints(slot_count, 0),
+        const_mask: ir_verify_own_fill_ints(slot_count, 0),
+        bool_alias: ir_verify_own_fill_ints(slot_count, 0),
+        null_test_slot: ir_verify_own_fill_ints(slot_count, -1),
+        null_test_eq: ir_verify_own_fill_ints(slot_count, 0),
+        eq_const_slot: ir_verify_own_fill_ints(slot_count, -1),
+        eq_const_val: ir_verify_own_fill_ints(slot_count, 0),
+        eq_const_is_eq: ir_verify_own_fill_ints(slot_count, 0),
+        edge_guard_slot: ir_verify_own_fill_ints(slot_count, -1),
+        edge_live_mask: ir_verify_own_fill_ints(slot_count, 0),
+        table_copy_src: ir_verify_own_fill_ints(slot_count, -1),
+        box_window: ir_verify_own_fill_ints(slot_count, -1),
+        last_call_slot: -1,
+        last_call_prev: OWN_UNINIT,
+        last_poll_slot: -1,
+        last_retained_slot: -1,
+    }
+}
+
+priv ir_verify_own_state_empty: fn(slot_count: Int) -> State2 {
+    State2{
+        reachable: false,
+        unsafe_depth: 0,
+        slots: ir_verify_own_fill_ints(slot_count, OWN_UNINIT),
+        bools: ir_verify_own_fill_ints(slot_count, OWN_BOOL_UNKNOWN),
+        guards: ir_verify_own_fill_ints(slot_count, 0),
+        offset_root: ir_verify_own_fill_ints(slot_count, -1),
+        offset_delta: ir_verify_own_fill_ints(slot_count, 0),
+        load_source: ir_verify_own_fill_ints(slot_count, -1),
+        load_offset: ir_verify_own_fill_ints(slot_count, 0),
+        parts_left: ir_verify_own_fill_ints(slot_count, 0),
+        has_const: ir_verify_own_fill_ints(slot_count, 0),
+        const_val: ir_verify_own_fill_ints(slot_count, 0),
+        const_mask: ir_verify_own_fill_ints(slot_count, 0),
+        bool_alias: ir_verify_own_fill_ints(slot_count, 0),
+        null_test_slot: ir_verify_own_fill_ints(slot_count, -1),
+        null_test_eq: ir_verify_own_fill_ints(slot_count, 0),
+        eq_const_slot: ir_verify_own_fill_ints(slot_count, -1),
+        eq_const_val: ir_verify_own_fill_ints(slot_count, 0),
+        eq_const_is_eq: ir_verify_own_fill_ints(slot_count, 0),
+        edge_guard_slot: ir_verify_own_fill_ints(slot_count, -1),
+        edge_live_mask: ir_verify_own_fill_ints(slot_count, 0),
+        table_copy_src: ir_verify_own_fill_ints(slot_count, -1),
+        box_window: ir_verify_own_fill_ints(slot_count, -1),
+        last_call_slot: -1,
+        last_call_prev: OWN_UNINIT,
+        last_poll_slot: -1,
+        last_retained_slot: -1,
+    }
+}
+
+priv ir_verify_own_state_clone: fn(s: State2) -> State2 {
+    State2{
+        reachable: s.reachable,
+        unsafe_depth: s.unsafe_depth,
+        slots: ir_verify_own_clone_ints(s.slots),
+        bools: ir_verify_own_clone_ints(s.bools),
+        guards: ir_verify_own_clone_ints(s.guards),
+        offset_root: ir_verify_own_clone_ints(s.offset_root),
+        offset_delta: ir_verify_own_clone_ints(s.offset_delta),
+        load_source: ir_verify_own_clone_ints(s.load_source),
+        load_offset: ir_verify_own_clone_ints(s.load_offset),
+        parts_left: ir_verify_own_clone_ints(s.parts_left),
+        has_const: ir_verify_own_clone_ints(s.has_const),
+        const_val: ir_verify_own_clone_ints(s.const_val),
+        const_mask: ir_verify_own_clone_ints(s.const_mask),
+        bool_alias: ir_verify_own_clone_ints(s.bool_alias),
+        null_test_slot: ir_verify_own_clone_ints(s.null_test_slot),
+        null_test_eq: ir_verify_own_clone_ints(s.null_test_eq),
+        eq_const_slot: ir_verify_own_clone_ints(s.eq_const_slot),
+        eq_const_val: ir_verify_own_clone_ints(s.eq_const_val),
+        eq_const_is_eq: ir_verify_own_clone_ints(s.eq_const_is_eq),
+        edge_guard_slot: ir_verify_own_clone_ints(s.edge_guard_slot),
+        edge_live_mask: ir_verify_own_clone_ints(s.edge_live_mask),
+        table_copy_src: ir_verify_own_clone_ints(s.table_copy_src),
+        box_window: ir_verify_own_clone_ints(s.box_window),
+        last_call_slot: s.last_call_slot,
+        last_call_prev: s.last_call_prev,
+        last_poll_slot: s.last_poll_slot,
+        last_retained_slot: s.last_retained_slot,
+    }
+}
+
+priv ir_verify_own_state_equal: fn(a: State2, b: State2) -> Bool {
+    if a.reachable != b.reachable || a.unsafe_depth != b.unsafe_depth { return false }
+    n: a.slots.len()
+    if n != b.slots.len() { return false }
+    loop i in 0..<n {
+        if a.has_const[i] != b.has_const[i] || a.const_val[i] != b.const_val[i] || a.box_window[i] != b.box_window[i] { return false }
+        if a.slots[i] != b.slots[i] || a.bools[i] != b.bools[i] || a.guards[i] != b.guards[i] || a.parts_left[i] != b.parts_left[i] || a.const_mask[i] != b.const_mask[i] || a.edge_guard_slot[i] != b.edge_guard_slot[i] || a.edge_live_mask[i] != b.edge_live_mask[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv ir_verify_own_canon_alias: fn(alias: [Int], slot: Int) -> Int {
+    if slot < 0 || slot >= alias.len() { return 0 }
+    a: alias[slot]
+    if a != 0 { return a }
+    slot + 1
+}
+
+// Clears derived metadata for `slot` when overwritten by a fresh definition,
+// and invalidates aliases/tests that depended on the old value of `slot`.
+priv ir_verify_own_clear_slot_meta: fn(state: ^State2, slot: Int, is_owned: Bool) {
+    if slot < 0 || slot >= state.slots.len() { return }
+    state.offset_root[slot] = -1
+    state.offset_delta[slot] = 0
+    state.load_source[slot] = -1
+    state.load_offset[slot] = 0
+    state.parts_left[slot] = 0
+    state.has_const[slot] = 0
+    state.const_val[slot] = 0
+    state.const_mask[slot] = 0
+    state.bool_alias[slot] = 0
+    state.null_test_slot[slot] = -1
+    state.null_test_eq[slot] = 0
+    state.eq_const_slot[slot] = -1
+    state.eq_const_val[slot] = 0
+    state.eq_const_is_eq[slot] = 0
+    state.edge_guard_slot[slot] = -1
+    state.edge_live_mask[slot] = 0
+    state.table_copy_src[slot] = -1
+    state.box_window[slot] = -1
+    n: state.slots.len()
+    pos: slot + 1
+    neg: -(slot + 1)
+    loop k in 0..<n {
+        if state.box_window[k] == slot { state.box_window[k] = -1 }
+        if is_owned {
+            if state.null_test_slot[k] == slot { state.null_test_slot[k] = -1 }
+        } else {
+            if state.bool_alias[k] == pos || state.bool_alias[k] == neg { state.bool_alias[k] = 0 }
+            if state.eq_const_slot[k] == slot { state.eq_const_slot[k] = -1 }
+            if state.edge_guard_slot[k] == slot {
+                state.edge_guard_slot[k] = -1
+                state.edge_live_mask[k] = 0
+            }
+        }
+    }
+}
+
+// Joins two abstract ownership states at a control-flow merge point.
+// - `join(LIVE, IMMORTAL) = LIVE` (V1): immortal values safely drop as a no-op.
+// - Correlates live flags (`guards`) and `ir_loop_join` edge words
+//   (`edge_guard_slot` / `edge_live_mask`, V13) across multiple breaks.
+priv ir_verify_own_state_join: fn(a: State2, b: State2, owned_slot: [Bool]) -> State2 {
+    if !a.reachable { return ir_verify_own_state_clone(b) }
+    if !b.reachable { return ir_verify_own_state_clone(a) }
+    n: a.slots.len()
+    ^slots: [Int]{}
+    ^bools: [Int]{}
+    ^guards: [Int]{}
+    ^offset_root: [Int]{}
+    ^offset_delta: [Int]{}
+    ^load_source: [Int]{}
+    ^load_offset: [Int]{}
+    ^parts_left: [Int]{}
+    ^has_const: [Int]{}
+    ^const_val: [Int]{}
+    ^const_mask: [Int]{}
+    ^bool_alias: [Int]{}
+    ^null_test_slot: [Int]{}
+    ^null_test_eq: [Int]{}
+    ^eq_const_slot: [Int]{}
+    ^eq_const_val: [Int]{}
+    ^eq_const_is_eq: [Int]{}
+    ^edge_guard_slot: [Int]{}
+    ^edge_live_mask: [Int]{}
+    ^table_copy_src: [Int]{}
+    ^box_window: [Int]{}
+    slots.try_reserve(n) !! ()
+    bools.try_reserve(n) !! ()
+    guards.try_reserve(n) !! ()
+    offset_root.try_reserve(n) !! ()
+    offset_delta.try_reserve(n) !! ()
+    load_source.try_reserve(n) !! ()
+    load_offset.try_reserve(n) !! ()
+    parts_left.try_reserve(n) !! ()
+    has_const.try_reserve(n) !! ()
+    const_val.try_reserve(n) !! ()
+    const_mask.try_reserve(n) !! ()
+    bool_alias.try_reserve(n) !! ()
+    null_test_slot.try_reserve(n) !! ()
+    null_test_eq.try_reserve(n) !! ()
+    eq_const_slot.try_reserve(n) !! ()
+    eq_const_val.try_reserve(n) !! ()
+    eq_const_is_eq.try_reserve(n) !! ()
+    edge_guard_slot.try_reserve(n) !! ()
+    edge_live_mask.try_reserve(n) !! ()
+    table_copy_src.try_reserve(n) !! ()
+    box_window.try_reserve(n) !! ()
+
+    // Pre-collect edge slots whose constant sets are disjoint across `a` and `b`.
+    ^edge_cands: [Int]{}
+    loop i in 0..<n {
+        bv: if a.bools[i] == b.bools[i] { a.bools[i] } else { OWN_BOOL_UNKNOWN }
+        bools.push(bv)
+        hc: if a.has_const[i] == 1 && b.has_const[i] == 1 && a.const_val[i] == b.const_val[i] { 1 } else { 0 }
+        has_const.push(hc)
+        const_val.push(if hc == 1 { a.const_val[i] } else { 0 })
+        cm: if !owned_slot[i] && a.const_mask[i] != 0 && b.const_mask[i] != 0 { a.const_mask[i] | b.const_mask[i] } else { 0 }
+        const_mask.push(cm)
+        if !owned_slot[i] && a.const_mask[i] != 0 && b.const_mask[i] != 0 && (a.const_mask[i] & b.const_mask[i]) == 0 {
+            edge_cands.push(i)
+        }
+        same_off: a.offset_root[i] == b.offset_root[i] && a.offset_delta[i] == b.offset_delta[i]
+        offset_root.push(if same_off { a.offset_root[i] } else { -1 })
+        offset_delta.push(if same_off { a.offset_delta[i] } else { 0 })
+        same_load: a.load_source[i] == b.load_source[i] && a.load_offset[i] == b.load_offset[i]
+        load_source.push(if same_load { a.load_source[i] } else { -1 })
+        load_offset.push(if same_load { a.load_offset[i] } else { 0 })
+        bool_alias.push(if a.bool_alias[i] == b.bool_alias[i] { a.bool_alias[i] } else { 0 })
+        same_null: a.null_test_slot[i] == b.null_test_slot[i] && a.null_test_eq[i] == b.null_test_eq[i]
+        null_test_slot.push(if same_null { a.null_test_slot[i] } else { -1 })
+        null_test_eq.push(if same_null { a.null_test_eq[i] } else { 0 })
+        same_eqc: a.eq_const_slot[i] == b.eq_const_slot[i] && a.eq_const_val[i] == b.eq_const_val[i] && a.eq_const_is_eq[i] == b.eq_const_is_eq[i]
+        eq_const_slot.push(if same_eqc { a.eq_const_slot[i] } else { -1 })
+        eq_const_val.push(if same_eqc { a.eq_const_val[i] } else { 0 })
+        eq_const_is_eq.push(if same_eqc { a.eq_const_is_eq[i] } else { 0 })
+        table_copy_src.push(if a.table_copy_src[i] == b.table_copy_src[i] { a.table_copy_src[i] } else { -1 })
+        box_window.push(if a.box_window[i] == b.box_window[i] { a.box_window[i] } else { -1 })
+        edge_guard_slot.push(-1)
+        edge_live_mask.push(0)
+    }
+
+    // Track edge-word truth masks on non-owned boolean slots (`ir_loop_join` `live` flag).
+    if edge_cands.len() > 0 {
+        loop i in 0..<n {
+            if owned_slot[i] || bools[i] != OWN_BOOL_UNKNOWN { skip }
+            loop e in edge_cands {
+                a_ok: a.bools[i] == OWN_BOOL_TRUE || a.bools[i] == OWN_BOOL_FALSE || a.edge_guard_slot[i] == e
+                b_ok: b.bools[i] == OWN_BOOL_TRUE || b.bools[i] == OWN_BOOL_FALSE || b.edge_guard_slot[i] == e
+                if !a_ok || !b_ok { skip }
+                am: if a.bools[i] == OWN_BOOL_TRUE { a.const_mask[e] } else if a.bools[i] == OWN_BOOL_FALSE { 0 } else { a.edge_live_mask[i] & a.const_mask[e] }
+                bm: if b.bools[i] == OWN_BOOL_TRUE { b.const_mask[e] } else if b.bools[i] == OWN_BOOL_FALSE { 0 } else { b.edge_live_mask[i] & b.const_mask[e] }
+                edge_guard_slot[i] = e
+                edge_live_mask[i] = am | bm
+                break
+            }
+        }
+    } else {
+        loop i in 0..<n {
+            if !owned_slot[i] && bools[i] == OWN_BOOL_UNKNOWN && a.edge_guard_slot[i] >= 0 && a.edge_guard_slot[i] == b.edge_guard_slot[i] && a.edge_live_mask[i] == b.edge_live_mask[i] {
+                edge_guard_slot[i] = a.edge_guard_slot[i]
+                edge_live_mask[i] = a.edge_live_mask[i]
+            }
+        }
+    }
+
+    loop i in 0..<n {
+        sa: a.slots[i]
+        sb: b.slots[i]
+        if !owned_slot[i] {
+            slots.push(OWN_UNINIT)
+            guards.push(0)
+            parts_left.push(0)
+            skip
+        }
+        if sa == sb {
+            slots.push(sa)
+            g: if a.guards[i] == b.guards[i] { a.guards[i] } else { 0 }
+            guards.push(g)
+            parts_left.push(if sa == OWN_LIVE || sa == OWN_MAYBE { a.parts_left[i] | b.parts_left[i] } else { 0 })
+            if sa == OWN_MAYBE {
+                if a.edge_guard_slot[i] >= 0 && a.edge_guard_slot[i] == b.edge_guard_slot[i] {
+                    e: a.edge_guard_slot[i]
+                    if a.const_mask[e] != 0 && b.const_mask[e] != 0 && (a.const_mask[e] & b.const_mask[e]) == 0 {
+                        edge_guard_slot[i] = e
+                        edge_live_mask[i] = (a.edge_live_mask[i] & a.const_mask[e]) | (b.edge_live_mask[i] & b.const_mask[e])
+                    } else if a.edge_live_mask[i] == b.edge_live_mask[i] {
+                        edge_guard_slot[i] = e
+                        edge_live_mask[i] = a.edge_live_mask[i]
+                    }
+                }
+            }
+            skip
+        }
+        if sa == OWN_UNSAFE || sb == OWN_UNSAFE {
+            slots.push(OWN_UNSAFE)
+            guards.push(0)
+            parts_left.push(0)
+            skip
+        }
+        // Joining UNINIT and DEAD means neither path holds a live value.
+        if (sa == OWN_UNINIT && sb == OWN_DEAD) || (sa == OWN_DEAD && sb == OWN_UNINIT) {
+            slots.push(OWN_DEAD)
+            guards.push(0)
+            parts_left.push(0)
+            skip
+        }
+        // Immortal or borrowed joined with dead/uninit still holds no live owned value.
+        if (sa == OWN_IMMORTAL || sa == OWN_BORROWED) && (sb == OWN_DEAD || sb == OWN_UNINIT || sb == OWN_IMMORTAL || sb == OWN_BORROWED) {
+            slots.push(sa)
+            guards.push(0)
+            parts_left.push(0)
+            skip
+        }
+        if (sb == OWN_IMMORTAL || sb == OWN_BORROWED) && (sa == OWN_DEAD || sa == OWN_UNINIT) {
+            slots.push(sb)
+            guards.push(0)
+            parts_left.push(0)
+            skip
+        }
+        // V1: LIVE joined with IMMORTAL is LIVE (immortal values drop safely as a no-op).
+        if (sa == OWN_LIVE && sb == OWN_IMMORTAL) || (sa == OWN_IMMORTAL && sb == OWN_LIVE) {
+            slots.push(OWN_LIVE)
+            guards.push(0)
+            parts_left.push(a.parts_left[i] | b.parts_left[i])
+            skip
+        }
+        // Live on one path, not live on the other -> MAYBE with optional guard.
+        slots.push(OWN_MAYBE)
+        parts_left.push(a.parts_left[i] | b.parts_left[i])
+        ^guard: 0
+        a_live: sa == OWN_LIVE
+        b_live: sb == OWN_LIVE
+        if a_live != b_live {
+            ^neg_guard: 0
+            loop cand in 0..<n {
+                if owned_slot[cand] { skip }
+                ba: a.bools[cand]
+                bb: b.bools[cand]
+                if (a_live && ba == OWN_BOOL_TRUE && bb == OWN_BOOL_FALSE) || (b_live && bb == OWN_BOOL_TRUE && ba == OWN_BOOL_FALSE) {
+                    guard = cand + 1
+                } else if (a_live && ba == OWN_BOOL_FALSE && bb == OWN_BOOL_TRUE) || (b_live && bb == OWN_BOOL_FALSE && ba == OWN_BOOL_TRUE) {
+                    neg_guard = -(cand + 1)
+                }
+            }
+            if guard == 0 { guard = neg_guard }
+        }
+        // V13: edge-word mask correlation across `ir_loop_join` exits.
+        if edge_cands.len() > 0 {
+            loop e in edge_cands {
+                a_ok: sa == OWN_LIVE || sa == OWN_DEAD || sa == OWN_UNINIT || sa == OWN_IMMORTAL || (sa == OWN_MAYBE && a.edge_guard_slot[i] == e)
+                b_ok: sb == OWN_LIVE || sb == OWN_DEAD || sb == OWN_UNINIT || sb == OWN_IMMORTAL || (sb == OWN_MAYBE && b.edge_guard_slot[i] == e)
+                if !a_ok || !b_ok { skip }
+                am: if sa == OWN_LIVE { a.const_mask[e] } else if sa == OWN_MAYBE { a.edge_live_mask[i] & a.const_mask[e] } else { 0 }
+                bm: if sb == OWN_LIVE { b.const_mask[e] } else if sb == OWN_MAYBE { b.edge_live_mask[i] & b.const_mask[e] } else { 0 }
+                edge_guard_slot[i] = e
+                edge_live_mask[i] = am | bm
+                break
+            }
+        }
+        guards.push(guard)
+    }
+
+    // V13: match any edge-guarded MAYBE slot against a boolean slot with the
+    // exact same (or complementary) edge-word live mask (`ir_loop_join`).
+    loop i in 0..<n {
+        if !owned_slot[i] || slots[i] != OWN_MAYBE || guards[i] != 0 || edge_guard_slot[i] < 0 { skip }
+        e: edge_guard_slot[i]
+        poss: const_mask[e]
+        if poss == 0 { skip }
+        want: edge_live_mask[i] & poss
+        loop cand in 0..<n {
+            if owned_slot[cand] || edge_guard_slot[cand] != e { skip }
+            cmask: edge_live_mask[cand] & poss
+            if cmask == want {
+                guards[i] = cand + 1
+                break
+            } else if (poss - cmask) == want {
+                guards[i] = -(cand + 1)
+                break
+            }
+        }
+    }
+
+    depth: if a.unsafe_depth < b.unsafe_depth { a.unsafe_depth } else { b.unsafe_depth }
+    State2{
+        reachable: true,
+        unsafe_depth: depth,
+        slots: slots,
+        bools: bools,
+        guards: guards,
+        offset_root: offset_root,
+        offset_delta: offset_delta,
+        load_source: load_source,
+        load_offset: load_offset,
+        parts_left: parts_left,
+        has_const: has_const,
+        const_val: const_val,
+        const_mask: const_mask,
+        bool_alias: bool_alias,
+        null_test_slot: null_test_slot,
+        null_test_eq: null_test_eq,
+        eq_const_slot: eq_const_slot,
+        eq_const_val: eq_const_val,
+        eq_const_is_eq: eq_const_is_eq,
+        edge_guard_slot: edge_guard_slot,
+        edge_live_mask: edge_live_mask,
+        table_copy_src: table_copy_src,
+        box_window: box_window,
+        last_call_slot: -1,
+        last_call_prev: OWN_UNINIT,
+        last_poll_slot: -1,
+        last_retained_slot: -1,
+    }
+}
+
+priv ir_verify_own_refine_one_bool: fn(state: ^State2, owned_slot: [Bool], cond: Int, taken: Bool) {
+    if cond < 0 || cond >= state.bools.len() { return }
+    state.bools[cond] = if taken { OWN_BOOL_TRUE } else { OWN_BOOL_FALSE }
+    n: state.slots.len()
+    loop s in 0..<n {
+        if !owned_slot[s] || state.slots[s] != OWN_MAYBE { skip }
+        g: state.guards[s]
+        if g == cond + 1 {
+            state.slots[s] = if taken { OWN_LIVE } else { OWN_DEAD }
+            state.guards[s] = 0
+            if !taken { state.parts_left[s] = 0 }
+        } else if g == -(cond + 1) {
+            state.slots[s] = if taken { OWN_DEAD } else { OWN_LIVE }
+            state.guards[s] = 0
+            if taken { state.parts_left[s] = 0 }
+        }
+    }
+}
+
+priv ir_verify_own_refine_branch: fn(context: Context3, f: shared3.Function, state: ^State2, owned_slot: [Bool], cond: Int, taken: Bool) {
+    if cond < 0 || cond >= state.bools.len() { return }
+    // A close or drop remains in the IR after its armed flag was cleared.
+    // Only prune a proven constant edge, never an inferred ownership guard.
+    if !owned_slot[cond] && state.has_const[cond] == 1 && state.const_val[cond] == (if taken { 0 } else { 1 }) {
+        state.reachable = false
+        return
+    }
+    n: state.slots.len()
+    ir_verify_own_refine_one_bool(^state, owned_slot, cond, taken)
+    // V13: propagate branch truthiness through canonical boolean aliases (`Not`, `Ne _, 0`, `Eq _, 0`).
+    raw: state.bool_alias[cond]
+    if raw != 0 {
+        base: if raw > 0 { raw - 1 } else { (-raw) - 1 }
+        base_taken: if raw > 0 { taken } else { !taken }
+        if base != cond && base >= 0 && base < n {
+            ir_verify_own_refine_one_bool(^state, owned_slot, base, base_taken)
+        }
+    }
+    // V12: null / inline-Option absent-branch refinement (`s == 0` or `s == IR_OPTION_INT_NONE`).
+    if state.null_test_slot[cond] >= 0 {
+        target: state.null_test_slot[cond]
+        is_null_branch: (state.null_test_eq[cond] == 1 && taken) || (state.null_test_eq[cond] == 0 && !taken)
+        if is_null_branch && target >= 0 && target < n {
+            if owned_slot[target] && (state.slots[target] == OWN_LIVE || state.slots[target] == OWN_MAYBE) {
+                state.slots[target] = OWN_IMMORTAL
+                state.guards[target] = 0
+                state.parts_left[target] = 0
+            }
+            // V15: null handle/wrapper member inside `ir_drop_part` / `ir_wrapper_drop` owns nothing.
+            if state.load_source[target] >= 0 {
+                subj: state.load_source[target]
+                off: state.load_offset[target]
+                if subj >= 0 && subj < n && f.slot_kind[subj] == .Temp && state.slots[subj] == OWN_LIVE && state.parts_left[subj] != 0 {
+                    ^_: ir_verify_own_clear_part(context, f, ^state, subj, off)
+                }
+            }
+        }
+    }
+    // V13: `edge == k` refinement for `ir_loop_join`.
+    if state.eq_const_slot[cond] >= 0 {
+        e: state.eq_const_slot[cond]
+        val: state.eq_const_val[cond]
+        if e >= 0 && e < n && val >= 0 && val < 60 && state.const_mask[e] != 0 {
+            bit: 1 << val
+            is_eq: (state.eq_const_is_eq[cond] == 1 && taken) || (state.eq_const_is_eq[cond] == 0 && !taken)
+            next_mask: if is_eq { state.const_mask[e] & bit } else { state.const_mask[e] - (state.const_mask[e] & bit) }
+            state.const_mask[e] = next_mask
+            if is_eq && next_mask != 0 {
+                state.has_const[e] = 1
+                state.const_val[e] = val
+            }
+            if next_mask != 0 {
+                loop s in 0..<n {
+                    if state.edge_guard_slot[s] != e { skip }
+                    live: state.edge_live_mask[s] & next_mask
+                    if owned_slot[s] && state.slots[s] == OWN_MAYBE {
+                        if live == next_mask {
+                            state.slots[s] = OWN_LIVE
+                            state.guards[s] = 0
+                            state.edge_guard_slot[s] = -1
+                        } else if live == 0 {
+                            state.slots[s] = OWN_DEAD
+                            state.guards[s] = 0
+                            state.parts_left[s] = 0
+                            state.edge_guard_slot[s] = -1
+                        }
+                    } else if !owned_slot[s] && state.bools[s] == OWN_BOOL_UNKNOWN {
+                        if live == next_mask {
+                            state.bools[s] = OWN_BOOL_TRUE
+                            state.edge_guard_slot[s] = -1
+                        } else if live == 0 {
+                            state.bools[s] = OWN_BOOL_FALSE
+                            state.edge_guard_slot[s] = -1
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv ir_verify_own_clear_call_tracking: fn(state: ^State2) {
+    state.last_call_slot = -1
+    state.last_call_prev = OWN_UNINIT
+    state.last_poll_slot = -1
+    state.last_retained_slot = -1
+}
+
+priv ir_verify_own_set_parts: fn(context: Context3, f: shared3.Function, state: ^State2, slot: Int) {
+    if slot < 0 || slot >= state.parts_left.len() { return }
+    row: f.slot_type[slot]
+    state.parts_left[slot] = if row >= 0 && row < context.struct_drop_masks.len() { context.struct_drop_masks[row] } else { 0 }
+}
+
+// V15: clears member offset `off` from `state.parts_left[subject]` and marks
+// `subject` DEAD once every owned member has been moved out or dropped.
+priv ir_verify_own_clear_part: fn(context: Context3, f: shared3.Function, state: ^State2, subject: Int, off: Int) -> Bool {
+    if subject < 0 || subject >= state.parts_left.len() || state.slots[subject] != OWN_LIVE || state.parts_left[subject] == 0 {
+        return false
+    }
+    row: f.slot_type[subject]
+    if row < 0 || row + 1 >= context.struct_drop_start.len() { return false }
+    start: context.struct_drop_start[row]
+    end: context.struct_drop_start[row + 1]
+    ^found: -1
+    loop idx in 0..<(end - start) {
+        if context.struct_drop_offsets[start + idx] == off {
+            found = idx
+            break
+        }
+    }
+    if found < 0 { return false }
+    bit: 1 << found
+    if (state.parts_left[subject] & bit) == 0 { return false }
+    state.parts_left[subject] = state.parts_left[subject] - bit
+    if state.parts_left[subject] == 0 {
+        state.slots[subject] = OWN_DEAD
+        state.guards[subject] = 0
+    }
+    true
+}
+
+// Formats a human-readable slot label for ICE messages.
+priv ir_verify_own_slot_label: fn(m: shared3.Module, f: shared3.Function, slot: Int) -> String {
+    kind_text: if f.slot_kind[slot] == {
+        .Param -> "param"
+        .Local -> "local"
+        .Temp -> "temp"
+    }
+    name_id: f.slot_name[slot]
+    if name_id >= 0 && name_id < names.name_count(m.names) {
+        name: shared3.name_at(m, name_id)
+        if name != "" { return "{kind_text} s{slot} ({name})" }
+    }
+    "{kind_text} s{slot}"
+}
+
+priv ir_verify_own_report: fn(f: shared3.Function, at: Int, pass: String, rule: String, message: String, out: ^[shared3.Finding], emit: Bool) {
+    if !emit { return }
+    out.push(shared3.at3(f, at, pass, rule, message))
+}
+
+// Checks that no owned slot remains live when leaving `f` (at `Return` or end).
+priv ir_verify_own_check_exit: fn(m: shared3.Module, f: shared3.Function, owned_slot: [Bool], state: State2, at: Int, returned: Int, pass: String, out: ^[shared3.Finding]) {
+    n: state.slots.len()
+    loop s in 0..<n {
+        if !owned_slot[s] || s == returned { skip }
+        st: state.slots[s]
+        if st == OWN_LIVE {
+            label: ir_verify_own_slot_label(m, f, s)
+            out.push(shared3.at3(f, at, pass, LEAK, "{label} is still live on exit without drop or move"))
+        } else if st == OWN_MAYBE {
+            label: ir_verify_own_slot_label(m, f, s)
+            out.push(shared3.at3(f, at, pass, LEAK, "{label} may still be live on exit (dropped or moved on only some paths)"))
+        }
+    }
+}
+
+// Skip exactly the stop check on a producer's successful continuation.
+// A fallthrough arm could have changed the result or its destination.
+priv ir_verify_own_producer: fn(context: Context3, f: shared3.Function, before: Int) -> Int {
+    if before < 4 || f.op[before - 1] != .End || f.op[before - 2] != .Return { return before - 1 }
+    branch: f.a[before - 1]
+    if branch < 2 || branch >= before - 2 || f.op[branch] != .If || f.b[branch] >= 0 { return before - 1 }
+    poll: branch - 1
+    if f.op[poll] != .Call || f.dst[poll] != f.a[branch] { return before - 1 }
+    callee: f.a[poll]
+    if callee < 0 || callee >= context.stop_call_polls.len() || !context.stop_call_polls[callee] { return before - 1 }
+    // A branch out of the stop arm could bypass its terminal return.
+    loop i in (branch + 1)..<(before - 2) {
+        if f.op[i] == .Br || f.op[i] == .BrIf { return before - 1 }
+    }
+    branch - 2
+}
+
+priv ir_verify_own_invalidate_window: fn(state: ^State2, arg: Int) {
+    root: if state.offset_root[arg] >= 0 { state.offset_root[arg] } else { arg }
+    if root < state.box_window.len() { state.box_window[root] = -1 }
+}
+
+// ir_window_subject makes a loaded pointer unique and writes it back to
+// the same cell. Ownership transfers to the cell, not to the window.
+priv ir_verify_own_box_writeback: fn(m: shared3.Module, context: Context3, prescan: Prescan, f: shared3.Function, at: Int) -> Bool {
+    if at < 3 || f.op[at] != .Store || f.b[at] != 0 || f.op[at - 1] != .Move { return false }
+    box: f.c[at]
+    row: f.slot_type[box]
+    if f.slot_kind[box] != .Temp || context.type_kinds[row] != .Pointer || f.dst[at - 1] != box || !shared3.box_row2(m, row) { return false }
+    call: ir_verify_own_producer(context, f, at - 1)
+    if call < 1 || f.op[call] != .Call || f.dst[call] != f.a[at - 1] || f.c[call] != 1 { return false }
+    helper: f.a[call]
+    if helper < 0 || helper >= context.unique_functions.len() || !context.unique_functions[helper] { return false }
+    arg: f.b[call]
+    if arg < 0 || arg >= f.args.len() || f.args[arg] != box { return false }
+    load: call - 1
+    f.op[load] == .Load && !prescan.owned_load_at[load] && f.dst[load] == box && f.a[load] == f.a[at] && f.b[load] == 0
+}
+
+// ir_text_move at offset zero writes the payload, not the pointer itself.
+// Only the very first write after allocation can claim initialization.
+priv ir_verify_own_box_init: fn(m: shared3.Module, context: Context3, f: shared3.Function, at: Int) -> Bool {
+    box: f.a[at]
+    row: f.slot_type[box]
+    if f.slot_kind[box] != .Temp || context.type_kinds[row] != .Pointer || !shared3.box_row2(m, row) { return false }
+    call: ir_verify_own_producer(context, f, at)
+    if call < 0 || f.op[call] != .CallRuntime || f.dst[call] != box || f.c[call] != 2 { return false }
+    sym: f.a[call]
+    if sym < 0 || sym >= context.alloc_names.len() || !context.alloc_names[sym] { return false }
+    name: shared3.name_at(m, sym)
+    name == "jet_rt_alloc" || name == "jet_rt_alloc_value"
+}
+
+// ir_list_replace_empty and ir_list_retire reuse the *inline storage*
+// after releasing its contents. A partial clear is still a dead read.
+priv ir_verify_own_header_reset: fn(m: shared3.Module, f: shared3.Function, state: State2, slot: Int, start: Int, end_pos: Int) -> Bool {
+    ty: m.types[f.slot_type[slot]]
+    if ty.kind != .Aggregate || ty.size != 24 || start + 3 > end_pos { return false }
+    zero: f.c[start]
+    if zero < 0 || zero >= f.slot_type.len() || state.has_const[zero] != 1 || state.const_val[zero] != 0 { return false }
+    row: f.slot_type[zero]
+    if row < 0 || row >= m.types.len() || m.types[row].kind != .Word || m.types[row].size != 8 || m.types[row].drop.id != U32{0} { return false }
+    loop i in 0..<3 {
+        at: start + i
+        if f.op[at] != .Store || f.a[at] != slot || f.b[at] != 8 * i || f.c[at] != zero { return false }
+    }
+    true
+}
+
+priv ir_verify_own_after_retire: fn(context: Context3, f: shared3.Function, slot: Int, at: Int) -> Bool {
+    call: ir_verify_own_producer(context, f, at)
+    if call < 1 || f.op[call] != .CallRuntime || f.c[call] != 3 { return false }
+    sym: f.a[call]
+    if sym < 0 || sym >= context.is_raw_free_names.len() || !context.is_raw_free_names[sym] { return false }
+    load: call - 1
+    arg: f.b[call]
+    arg >= 0 && arg < f.args.len() && f.op[load] == .Load && f.a[load] == slot && f.b[load] == 16 && f.dst[load] == f.args[arg]
+}
+
+// Checks whether an owned slot being read is still valid (not already moved/dropped).
+priv ir_verify_own_check_read: fn(m: shared3.Module, f: shared3.Function, owned_slot: [Bool], state: State2, is_unsafe: Bool, slot: Int, at: Int, pass: String, out: ^[shared3.Finding], emit: Bool) {
+    if !emit || is_unsafe || slot < 0 || slot >= owned_slot.len() || !owned_slot[slot] {
+        return
+    }
+    if state.slots[slot] == OWN_DEAD {
+        if f.a[at] == slot && (f.op[at] == .Load || f.op[at] == .Offset || (f.op[at] == .Store && f.c[at] != slot)) {
+            loop holder in 0..<owned_slot.len() {
+                if state.box_window[holder] == slot && (!owned_slot[holder] || state.slots[holder] == OWN_LIVE || state.slots[holder] == OWN_BORROWED) { return }
+            }
+        }
+        label: ir_verify_own_slot_label(m, f, slot)
+        ir_verify_own_report(f, at, pass, USE_AFTER_MOVE, "{label} used after move or drop", ^out, emit)
+    }
+}
+
+// Checks whether writing a new owned value into `slot` would overwrite a live value.
+priv ir_verify_own_check_overwrite: fn(m: shared3.Module, f: shared3.Function, owned_slot: [Bool], state: State2, is_unsafe: Bool, slot: Int, at: Int, pass: String, out: ^[shared3.Finding], emit: Bool) {
+    if !emit || is_unsafe || slot < 0 || slot >= owned_slot.len() || !owned_slot[slot] {
+        return
+    }
+    st: state.slots[slot]
+    if st == OWN_LIVE {
+        label: ir_verify_own_slot_label(m, f, slot)
+        ir_verify_own_report(f, at, pass, OVERWRITE, "{label} overwritten while still holding a live owned value", ^out, emit)
+    } else if st == OWN_MAYBE {
+        label: ir_verify_own_slot_label(m, f, slot)
+        ir_verify_own_report(f, at, pass, OVERWRITE, "{label} overwritten while possibly holding a live owned value", ^out, emit)
+    }
+}
+
+// Records a branch edge to the enclosing frame at `depth` (0 = innermost).
+priv ir_verify_own_branch: fn(frames: ^FrameList, owned_slot: [Bool], state: State2, depth: Int, record_outer: Bool, min_frame: Int) {
+    if !state.reachable || depth < 0 || depth >= frames.items.len() { return }
+    target: frames.items.len() - 1 - depth
+    if !record_outer && target < min_frame { return }
+    if frames.items[target].kind == OWN_FRAME_LOOP {
+        if frames.items[target].has_back {
+            frames.items[target].back_state = ir_verify_own_state_join(frames.items[target].back_state, state, owned_slot)
+        } else {
+            frames.items[target].back_state = ir_verify_own_state_clone(state)
+            frames.items[target].has_back = true
+        }
+    } else {
+        if frames.items[target].has_exit {
+            frames.items[target].exit_state = ir_verify_own_state_join(frames.items[target].exit_state, state, owned_slot)
+        } else {
+            frames.items[target].exit_state = ir_verify_own_state_clone(state)
+            frames.items[target].has_exit = true
+        }
+    }
+}
+
+priv ir_verify_own_list_has: fn(xs: [Int], value: Int) -> Bool {
+    loop x in xs {
+        if x == value { return true }
+    }
+    false
+}
+
+priv ir_verify_own_args_contain_any: fn(f: shared3.Function, start: Int, count: Int, targets: [Int]) -> Bool {
+    if start < 0 || count <= 0 || start + count > f.args.len() { return false }
+    loop k in 0..<count {
+        if ir_verify_own_list_has(targets, f.args[start + k]) { return true }
+    }
+    false
+}
+
+// V4: Checks whether a `CopyBytes dst src n` at `at` is a non-consuming copy
+// (into a lent box, non-owning assert-capture cell, or followed by a direct
+// or inline struct/tuple/list/wrapper/atomic/TableSlots copy fixup on `dst`).
+priv ir_verify_own_copy_bytes_has_fixup: fn(
+    context: Context3,
+    prescan: Prescan,
+    f: shared3.Function,
+    owned_slot: [Bool],
+    state: State2,
+    at: Int,
+    limit: Int,
+    dst: Int,
+    src: Int,
+) -> Bool {
+    dst_root: if dst >= 0 && dst < state.offset_root.len() && state.offset_root[dst] >= 0 { state.offset_root[dst] } else { dst }
+    if dst_root >= 0 && dst_root < prescan.lend_boxes.len() && prescan.lend_boxes[dst_root] {
+        return true
+    }
+    if dst >= 0 && dst < owned_slot.len() && !owned_slot[dst] && state.offset_root[dst] < 0 && prescan.non_owning_stack_cells[dst] && src >= 0 && src < f.slot_kind.len() && f.slot_kind[src] != .Temp {
+        return true
+    }
+    ^derived: [Int]{dst}
+    ^allocs: [Int]{}
+    ^nest: 0
+    ^j: at + 1
+    end: if at + 128 < limit { at + 128 } else { limit }
+    loop j < end {
+        op: f.op[j]
+        if op == .Return || op == .Unreachable {
+            return false
+        }
+        if op == .Block || op == .Loop || op == .If {
+            nest += 1
+            j += 1
+            skip
+        }
+        if op == .Else {
+            if nest == 0 { return false }
+            j += 1
+            skip
+        }
+        if op == .End {
+            if nest == 0 { return false }
+            nest -= 1
+            j += 1
+            skip
+        }
+        if (op == .Drop || op == .Close) && (f.a[j] == src || f.a[j] == dst) {
+            return false
+        }
+        if op == .Move && f.a[j] == src && f.dst[j] != src {
+            return false
+        }
+        if (op == .Offset || op == .Load) && ir_verify_own_list_has(derived, f.a[j]) {
+            d: f.dst[j]
+            if d >= 0 && derived.len() < 32 && !ir_verify_own_list_has(derived, d) {
+                derived.push(d)
+            }
+        } else if op == .Copy && ir_verify_own_list_has(derived, f.a[j]) {
+            a_slot: f.a[j]
+            if a_slot >= 0 && a_slot < f.slot_type.len() {
+                a_row: f.slot_type[a_slot]
+                if a_row >= 0 && a_row < context.int_clone_types.len() && context.int_clone_types[a_row] {
+                    return true
+                }
+            }
+            if f.dst[j] >= 0 && allocs.len() < 16 { allocs.push(f.dst[j]) }
+        } else if op == .Call {
+            callee: f.a[j]
+            if callee >= 0 && callee < context.copy_functions.len() && context.copy_functions[callee] {
+                if ir_verify_own_args_contain_any(f, f.b[j], f.c[j], derived) { return true }
+            }
+        } else if op == .CallRuntime {
+            sym: f.a[j]
+            if sym >= 0 && sym < context.retain_names.len() && context.retain_names[sym] {
+                if ir_verify_own_args_contain_any(f, f.b[j], f.c[j], derived) { return true }
+            }
+            if sym >= 0 && sym < context.alloc_names.len() && context.alloc_names[sym] {
+                if f.dst[j] >= 0 && allocs.len() < 16 { allocs.push(f.dst[j]) }
+            }
+        } else if op == .Store {
+            if ir_verify_own_list_has(derived, f.a[j]) && ir_verify_own_list_has(allocs, f.c[j]) {
+                return true
+            }
+        }
+        j += 1
+    }
+    false
+}
+
+// V5: returns true if instruction `at` reads, writes, or passes `slot`.
+priv ir_verify_own_op_touches_slot: fn(f: shared3.Function, at: Int, slot: Int) -> Bool {
+    if slot < 0 { return false }
+    op: f.op[at]
+    if f.dst[at] == slot { return true }
+    if op == {
+        .Nop | .Block | .Loop | .Else | .End | .Br | .Unreachable | .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress -> false
+        .Copy | .Move | .Drop | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset | .If | .BrIf | .Return -> f.a[at] == slot
+        .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .CopyBytes -> f.a[at] == slot || f.b[at] == slot
+        .Store | .StreamStore -> f.a[at] == slot || f.c[at] == slot
+        .Call | .CallRuntime | .CallIndirect -> {
+            if op == .CallIndirect && f.a[at] == slot { return true }
+            b: f.b[at]
+            c: f.c[at]
+            if b >= 0 && c > 0 && b + c <= f.args.len() {
+                loop k in 0..<c {
+                    if f.args[b + k] == slot { return true }
+                }
+            }
+            false
+        }
+    }
+}
+
+// V5: returns true if instruction `at` is benign post-call cleanup emitted
+// between a producing `Call` and its `stop_poll` (`ir_write_backs`,
+// `ir_fixed_store_back`, `ir_close_temporary`, `ir_release`,
+// `ir_box_lends_end`, `Impure.leave`).
+priv ir_verify_own_is_post_call_cleanup: fn(context: Context3, f: shared3.Function, owned_slot: [Bool], at: Int, call_slot: Int) -> Bool {
+    if ir_verify_own_op_touches_slot(f, at, call_slot) { return false }
+    op: f.op[at]
+    if op == {
+        .Nop | .Const | .ConstText | .FunctionAddress | .DataAddress | .Load | .Offset | .Store | .CopyBytes | .Drop | .Close -> true
+        .StackAddress -> {
+            dst: f.dst[at]
+            dst < 0 || dst >= owned_slot.len() || !owned_slot[dst]
+        }
+        .Call -> {
+            callee: f.a[at]
+            callee >= 0 && callee < context.close_functions.len() && context.close_functions[callee]
+        }
+        .CallRuntime -> {
+            sym: f.a[at]
+            if sym < 0 { return false }
+            if sym < context.is_raw_free_names.len() && context.is_raw_free_names[sym] { return true }
+            if sym == context.sentry_park_name { return true }
+            if sym == context.host_route_name || sym == context.host_route_into_name {
+                dst: f.dst[at]
+                return dst < 0 || dst >= owned_slot.len() || !owned_slot[dst]
+            }
+            false
+        }
+        .ConstBigInt | .Copy | .Move | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .CallIndirect | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
+    }
+}
+
+// Walks structured IR instructions in `start..<end_pos`.
+priv ir_verify_own_range: fn(
+    m: shared3.Module,
+    context: Context3,
+    prescan: Prescan,
+    f: shared3.Function,
+    owned_slot: [Bool],
+    start: Int,
+    end_pos: Int,
+    state: ^State2,
+    frames_in: ^[Frame],
+    pass: String,
+    out: ^[shared3.Finding],
+    emit: Bool,
+) {
+    ^flist: FrameList{items: [Frame]{}}
+    foundation.compiler_transfer_rows<Frame>(^flist.items, ^frames_in)
+    ir_verify_own_walk(m, context, prescan, f, owned_slot, start, end_pos, ^state, ^flist, pass, ^out, emit, 0)
+    foundation.compiler_transfer_rows<Frame>(^frames_in, ^flist.items)
+}
+
+priv ir_verify_own_walk: fn(
+    m: shared3.Module,
+    context: Context3,
+    prescan: Prescan,
+    f: shared3.Function,
+    owned_slot: [Bool],
+    start: Int,
+    end_pos: Int,
+    state: ^State2,
+    frames: ^FrameList,
+    pass: String,
+    out: ^[shared3.Finding],
+    emit: Bool,
+    min_frame: Int,
+) {
+    slot_count: f.slot_type.len()
+    ^at: start
+    loop at < end_pos {
+        op: f.op[at]
+        // Structured control constructs must always advance past their matching
+        // `End` even when currently unreachable.
+        if op == .Block {
+            close: f.a[at]
+            if close <= at || close >= end_pos { return }
+            if !state.reachable {
+                at = close + 1
+                skip
+            }
+            ir_verify_own_clear_call_tracking(^state)
+            frames.items.push(Frame{
+                kind: OWN_FRAME_BLOCK,
+                open_at: at,
+                end_at: close,
+                exit_state: ir_verify_own_state_empty(slot_count),
+                has_exit: false,
+                back_state: ir_verify_own_state_empty(slot_count),
+                has_back: false,
+            })
+            ir_verify_own_walk(m, context, prescan, f, owned_slot, at + 1, close, ^state, ^frames, pass, ^out, emit, min_frame)
+            frame: frames.items.pop() ?? break
+            if frame.has_exit {
+                state = ir_verify_own_state_join(state, frame.exit_state, owned_slot)
+            }
+            ir_verify_own_clear_call_tracking(^state)
+            at = close + 1
+            skip
+        }
+        if op == .Loop {
+            close: f.a[at]
+            if close <= at || close >= end_pos { return }
+            if !state.reachable {
+                at = close + 1
+                skip
+            }
+            ir_verify_own_clear_call_tracking(^state)
+            ^header: ir_verify_own_state_clone(state)
+            loop_frame_idx: frames.items.len()
+            // Fixed-point rounds without emitting findings or mutating outer frames.
+            ^round: 0
+            loop round < 3 {
+                frames.items.push(Frame{
+                    kind: OWN_FRAME_LOOP,
+                    open_at: at,
+                    end_at: close,
+                    exit_state: ir_verify_own_state_empty(slot_count),
+                    has_exit: false,
+                    back_state: ir_verify_own_state_empty(slot_count),
+                    has_back: false,
+                })
+                ^body_state: ir_verify_own_state_clone(header)
+                ir_verify_own_walk(m, context, prescan, f, owned_slot, at + 1, close, ^body_state, ^frames, pass, ^out, false, loop_frame_idx)
+                frame: frames.items.pop() ?? break
+                if !frame.has_back { break }
+                next_header: ir_verify_own_state_join(header, frame.back_state, owned_slot)
+                if ir_verify_own_state_equal(header, next_header) { break }
+                header = next_header
+                round += 1
+            }
+            if round == 3 {
+                // Widen rather than pruning on a still-changing back edge.
+                loop s in 0..<slot_count {
+                    header.has_const[s] = 0
+                    header.const_mask[s] = 0
+                    header.box_window[s] = -1
+                }
+            }
+            // Final verification pass at the converged loop header state.
+            frames.items.push(Frame{
+                kind: OWN_FRAME_LOOP,
+                open_at: at,
+                end_at: close,
+                exit_state: ir_verify_own_state_empty(slot_count),
+                has_exit: false,
+                back_state: ir_verify_own_state_empty(slot_count),
+                has_back: false,
+            })
+            ^final_state: ir_verify_own_state_clone(header)
+            ir_verify_own_walk(m, context, prescan, f, owned_slot, at + 1, close, ^final_state, ^frames, pass, ^out, emit, min_frame)
+            final_frame: frames.items.pop() ?? break
+            // V14: If a back-edge leaves an owned temp live that was uninit/dead
+            // at entry (excluding IMMORTAL/BORROWED locals mutated inside the
+            // loop), report a loop-iteration leak.
+            if emit && final_frame.has_back && final_frame.back_state.unsafe_depth == 0 && !prescan.unsafe_at[close] {
+                loop s in 0..<slot_count {
+                    st_entry: state.slots[s]
+                    if owned_slot[s] && final_frame.back_state.slots[s] == OWN_LIVE && st_entry != OWN_LIVE && st_entry != OWN_UNSAFE && st_entry != OWN_IMMORTAL && st_entry != OWN_BORROWED {
+                        if f.slot_kind[s] == .Temp || header.slots[s] == OWN_UNINIT || header.slots[s] == OWN_DEAD {
+                            label: ir_verify_own_slot_label(m, f, s)
+                            ir_verify_own_report(f, close, pass, LEAK, "{label} created inside loop is still live on loop back-edge", ^out, emit)
+                        }
+                    }
+                }
+            }
+            state = final_state
+            ir_verify_own_clear_call_tracking(^state)
+            at = close + 1
+            skip
+        }
+        if op == .If {
+            else_at: f.b[at]
+            close: f.c[at]
+            if close <= at || close >= end_pos { return }
+            if !state.reachable {
+                at = close + 1
+                skip
+            }
+            cond: f.a[at]
+            is_stop_if: cond >= 0 && cond == state.last_poll_slot && state.last_call_slot >= 0
+            stop_slot: state.last_call_slot
+            stop_prev: state.last_call_prev
+            ir_verify_own_clear_call_tracking(^state)
+            ^then_state: ir_verify_own_state_clone(state)
+            ^else_state: ir_verify_own_state_clone(state)
+            ir_verify_own_refine_branch(context, f, ^then_state, owned_slot, cond, true)
+            ir_verify_own_refine_branch(context, f, ^else_state, owned_slot, cond, false)
+            if is_stop_if && stop_slot >= 0 && stop_slot < slot_count {
+                // On the stop-poll taken branch, the preceding call stopped
+                // before returning an owned value in `stop_slot`.
+                then_state.slots[stop_slot] = stop_prev
+                then_state.guards[stop_slot] = 0
+                if stop_prev != OWN_LIVE { then_state.parts_left[stop_slot] = 0 }
+            }
+            frames.items.push(Frame{
+                kind: OWN_FRAME_IF,
+                open_at: at,
+                end_at: close,
+                exit_state: ir_verify_own_state_empty(slot_count),
+                has_exit: false,
+                back_state: ir_verify_own_state_empty(slot_count),
+                has_back: false,
+            })
+            then_end: if else_at >= 0 { else_at } else { close }
+            ir_verify_own_walk(m, context, prescan, f, owned_slot, at + 1, then_end, ^then_state, ^frames, pass, ^out, emit, min_frame)
+            if else_at >= 0 {
+                ir_verify_own_walk(m, context, prescan, f, owned_slot, else_at + 1, close, ^else_state, ^frames, pass, ^out, emit, min_frame)
+            }
+            frame: frames.items.pop() ?? break
+            ^merged: ir_verify_own_state_join(then_state, else_state, owned_slot)
+            if frame.has_exit {
+                merged = ir_verify_own_state_join(merged, frame.exit_state, owned_slot)
+            }
+            state = merged
+            ir_verify_own_clear_call_tracking(^state)
+            at = close + 1
+            skip
+        }
+        if !state.reachable {
+            at += 1
+            skip
+        }
+        ir_verify_own_step(m, context, prescan, f, owned_slot, at, end_pos, ^state, ^frames, pass, ^out, emit, min_frame)
+        at += 1
+    }
+}
+
+// Applies a single straight-line instruction at `at` to `state`.
+priv ir_verify_own_step: fn(
+    m: shared3.Module,
+    context: Context3,
+    prescan: Prescan,
+    f: shared3.Function,
+    owned_slot: [Bool],
+    at: Int,
+    end_pos: Int,
+    state: ^State2,
+    frames: ^FrameList,
+    pass: String,
+    out: ^[shared3.Finding],
+    emit: Bool,
+    min_frame: Int,
+) {
+    op: f.op[at]
+    dst: f.dst[at]
+    a: f.a[at]
+    b: f.b[at]
+    c: f.c[at]
+    slot_count: owned_slot.len()
+    is_unsafe: state.unsafe_depth > 0 || prescan.unsafe_at[at]
+    // V5: Preserve call tracking across post-call cleanup ops (`Load`, `Drop`,
+    // `jet_rt_free`, `#close*`, etc.) that do not touch `last_call_slot`.
+    prev_call_slot: state.last_call_slot
+    prev_call_prev: state.last_call_prev
+    prev_poll_slot: state.last_poll_slot
+    prev_retained_slot: state.last_retained_slot
+    keep_call: prev_call_slot >= 0 && prev_poll_slot < 0 && ir_verify_own_is_post_call_cleanup(context, f, owned_slot, at, prev_call_slot)
+    ir_verify_own_clear_call_tracking(^state)
+    if keep_call {
+        state.last_call_slot = prev_call_slot
+        state.last_call_prev = prev_call_prev
+    }
+    if op == {
+        .Nop | .End | .Else | .Block | .Loop | .If -> {}
+        .Unreachable -> {
+            state.reachable = false
+        }
+        .Br -> {
+            ir_verify_own_branch(^frames, owned_slot, state, a, emit, min_frame)
+            state.reachable = false
+        }
+        .BrIf -> {
+            ^taken: ir_verify_own_state_clone(state)
+            ir_verify_own_refine_branch(context, f, ^taken, owned_slot, a, true)
+            ir_verify_own_branch(^frames, owned_slot, taken, b, emit, min_frame)
+            ir_verify_own_refine_branch(context, f, ^state, owned_slot, a, false)
+        }
+        .Return -> {
+            if a >= 0 && a < slot_count && owned_slot[a] {
+                ir_verify_own_check_read(m, f, owned_slot, state, is_unsafe, a, at, pass, ^out, emit)
+                if !is_unsafe && state.slots[a] == OWN_LIVE {
+                    state.slots[a] = OWN_DEAD
+                    state.guards[a] = 0
+                    state.parts_left[a] = 0
+                }
+            }
+            if emit && !is_unsafe {
+                ir_verify_own_check_exit(m, f, owned_slot, state, at, a, pass, ^out)
+            }
+            state.reachable = false
+        }
+        .Const -> {
+            if dst >= 0 && dst < slot_count {
+                if owned_slot[dst] {
+                    // Inline exact Int / null / Option-None constants own no heap storage.
+                    ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out, emit)
+                    ir_verify_own_clear_slot_meta(^state, dst, true)
+                    state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_IMMORTAL }
+                    state.guards[dst] = 0
+                    state.has_const[dst] = 1
+                    state.const_val[dst] = a
+                } else {
+                    ir_verify_own_clear_slot_meta(^state, dst, false)
+                    state.bools[dst] = if a == 0 { OWN_BOOL_FALSE } else { OWN_BOOL_TRUE }
+                    state.has_const[dst] = 1
+                    state.const_val[dst] = a
+                    if a >= 0 && a < 60 { state.const_mask[dst] = 1 << a }
+                }
+            }
+        }
+        .ConstText -> {
+            if dst >= 0 && dst < slot_count && owned_slot[dst] {
+                ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out, emit)
+                ir_verify_own_clear_slot_meta(^state, dst, true)
+                state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_IMMORTAL }
+                state.guards[dst] = 0
+            }
+        }
+        .ConstBigInt -> {
+            if dst >= 0 && dst < slot_count && owned_slot[dst] {
+                ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out, emit)
+                ir_verify_own_clear_slot_meta(^state, dst, true)
+                state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                state.guards[dst] = 0
+                ir_verify_own_set_parts(context, f, ^state, dst)
+            }
+        }
+        .Copy -> {
+            if a >= 0 && a < slot_count {
+                ir_verify_own_check_read(m, f, owned_slot, state, is_unsafe, a, at, pass, ^out, emit)
+            }
+            if dst >= 0 && dst < slot_count {
+                if owned_slot[dst] {
+                    // V6: distinguish Word -> Int (IMMORTAL), Int/Int? clone,
+                    // post-retain closure copy, and Aggregate/share-clone transfer.
+                    if a < 0 || a >= slot_count || !owned_slot[a] {
+                        ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out, emit)
+                        ir_verify_own_clear_slot_meta(^state, dst, true)
+                        state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_IMMORTAL }
+                        state.guards[dst] = 0
+                    } else {
+                        a_row: f.slot_type[a]
+                        is_int_clone: a_row >= 0 && a_row < context.int_clone_types.len() && context.int_clone_types[a_row]
+                        if is_int_clone {
+                            src_st: state.slots[a]
+                            if dst != a {
+                                ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out, emit)
+                                ir_verify_own_clear_slot_meta(^state, dst, true)
+                            }
+                            state.slots[dst] = if is_unsafe {
+                                OWN_UNSAFE
+                            } else if src_st == OWN_IMMORTAL {
+                                OWN_IMMORTAL
+                            } else {
+                                OWN_LIVE
+                            }
+                            state.guards[dst] = 0
+                        } else if dst != a {
+                            ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out, emit)
+                            ir_verify_own_clear_slot_meta(^state, dst, true)
+                            if prev_retained_slot == a {
+                                state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                                state.guards[dst] = 0
+                                ir_verify_own_set_parts(context, f, ^state, dst)
+                            } else {
+                                src_state: state.slots[a]
+                                state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { src_state }
+                                state.guards[dst] = state.guards[a]
+                                state.offset_root[dst] = state.offset_root[a]
+                                state.offset_delta[dst] = state.offset_delta[a]
+                                state.load_source[dst] = state.load_source[a]
+                                state.load_offset[dst] = state.load_offset[a]
+                                state.parts_left[dst] = state.parts_left[a]
+                                if src_state == OWN_BORROWED && state.load_source[a] >= 0 {
+                                    state.load_source[a] = -1
+                                }
+                                if src_state == OWN_LIVE || src_state == OWN_MAYBE {
+                                    state.slots[a] = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
+                                    state.guards[a] = 0
+                                    state.parts_left[a] = 0
+                                }
+                            }
+                        }
+                    }
+                } else if a >= 0 && a < slot_count {
+                    ab: state.bools[a]
+                    ahc: state.has_const[a]
+                    acv: state.const_val[a]
+                    acm: state.const_mask[a]
+                    aal: ir_verify_own_canon_alias(state.bool_alias, a)
+                    aeg: state.edge_guard_slot[a]
+                    ael: state.edge_live_mask[a]
+                    ir_verify_own_clear_slot_meta(^state, dst, false)
+                    state.bools[dst] = ab
+                    state.has_const[dst] = ahc
+                    state.const_val[dst] = acv
+                    state.const_mask[dst] = acm
+                    if dst != a { state.bool_alias[dst] = aal }
+                    state.edge_guard_slot[dst] = aeg
+                    state.edge_live_mask[dst] = ael
+                }
+            }
+        }
+        .Move -> {
+            if a >= 0 && a < slot_count && dst >= 0 && dst < slot_count {
+                if a == dst { return }
+                if owned_slot[a] {
+                    ir_verify_own_check_read(m, f, owned_slot, state, is_unsafe, a, at, pass, ^out, emit)
+                }
+                // V11: non-owning borrow-alias Move (`ir_option_payload`, `ir_pending_load`, `ir_bind_pin`, `ir_present_lent`).
+                if prescan.borrow_move_at[at] {
+                    if owned_slot[dst] {
+                        ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out, emit)
+                        ir_verify_own_clear_slot_meta(^state, dst, true)
+                        state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_BORROWED }
+                        state.guards[dst] = 0
+                    } else {
+                        ir_verify_own_clear_slot_meta(^state, dst, false)
+                        state.bools[dst] = state.bools[a]
+                    }
+                    return
+                }
+                if owned_slot[dst] {
+                    ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out, emit)
+                    src_state: if owned_slot[a] { state.slots[a] } else { OWN_IMMORTAL }
+                    src_guard: if owned_slot[a] { state.guards[a] } else { 0 }
+                    src_off_root: state.offset_root[a]
+                    src_off_delta: state.offset_delta[a]
+                    src_load_src: state.load_source[a]
+                    src_load_off: state.load_offset[a]
+                    src_parts: state.parts_left[a]
+                    src_hc: state.has_const[a]
+                    src_cv: state.const_val[a]
+                    ir_verify_own_clear_slot_meta(^state, dst, true)
+                    // V15: moving a loaded owned field out of a destructured fresh struct temp promotes `dst` to LIVE.
+                    promoted_part: if owned_slot[a] && src_state == OWN_BORROWED && src_load_src >= 0 && src_load_src < slot_count && f.slot_kind[src_load_src] == .Temp && state.slots[src_load_src] == OWN_LIVE && state.parts_left[src_load_src] != 0 {
+                        ir_verify_own_clear_part(context, f, ^state, src_load_src, src_load_off)
+                    } else { false }
+                    if promoted_part {
+                        state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                        state.guards[dst] = 0
+                        ir_verify_own_set_parts(context, f, ^state, dst)
+                        state.load_source[a] = -1
+                    } else {
+                        state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { src_state }
+                        state.guards[dst] = src_guard
+                        state.offset_root[dst] = src_off_root
+                        state.offset_delta[dst] = src_off_delta
+                        state.load_source[dst] = src_load_src
+                        state.load_offset[dst] = src_load_off
+                        state.parts_left[dst] = src_parts
+                        state.has_const[dst] = src_hc
+                        state.const_val[dst] = src_cv
+                        if owned_slot[a] && src_state == OWN_BORROWED && src_load_src >= 0 {
+                            // Transfer `load_source` ownership candidacy to `dst` (`ir_option_unbox`).
+                            state.load_source[a] = -1
+                        }
+                        if owned_slot[a] && (src_state == OWN_LIVE || src_state == OWN_MAYBE) {
+                            state.slots[a] = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
+                            state.guards[a] = 0
+                            state.parts_left[a] = 0
+                        }
+                    }
+                } else {
+                    ab: state.bools[a]
+                    ahc: state.has_const[a]
+                    acv: state.const_val[a]
+                    acm: state.const_mask[a]
+                    aal: ir_verify_own_canon_alias(state.bool_alias, a)
+                    aeg: state.edge_guard_slot[a]
+                    ael: state.edge_live_mask[a]
+                    ir_verify_own_clear_slot_meta(^state, dst, false)
+                    state.bools[dst] = ab
+                    state.has_const[dst] = ahc
+                    state.const_val[dst] = acv
+                    state.const_mask[dst] = acm
+                    state.bool_alias[dst] = aal
+                    state.edge_guard_slot[dst] = aeg
+                    state.edge_live_mask[dst] = ael
+                }
+            }
+        }
+        .Drop | .Close -> {
+            if a >= 0 && a < slot_count && owned_slot[a] {
+                if is_unsafe {
+                    state.slots[a] = OWN_UNSAFE
+                    state.guards[a] = 0
+                    state.parts_left[a] = 0
+                    return
+                }
+                st: state.slots[a]
+                if st == OWN_DEAD {
+                    label: ir_verify_own_slot_label(m, f, a)
+                    ir_verify_own_report(f, at, pass, DOUBLE_DROP, "{label} dropped or closed when already dead", ^out, emit)
+                } else if st == OWN_UNINIT {
+                    label: ir_verify_own_slot_label(m, f, a)
+                    ir_verify_own_report(f, at, pass, DOUBLE_DROP, "{label} dropped or closed before initialization", ^out, emit)
+                } else if st == OWN_MAYBE {
+                    label: ir_verify_own_slot_label(m, f, a)
+                    ir_verify_own_report(f, at, pass, BRANCH_SKEW, "{label} dropped or closed unconditionally when live on only some paths", ^out, emit)
+                    state.slots[a] = OWN_DEAD
+                    state.guards[a] = 0
+                    state.parts_left[a] = 0
+                } else if st == OWN_LIVE || st == OWN_IMMORTAL {
+                    // V1: dropping IMMORTAL transitions to DEAD so post-drop use is caught.
+                    state.slots[a] = OWN_DEAD
+                    if op == .Drop && ir_verify_own_header_reset(m, f, state, a, at + 1, end_pos) {
+                        state.slots[a] = OWN_UNINIT
+                    }
+                    state.guards[a] = 0
+                    state.parts_left[a] = 0
+                } else if st == OWN_BORROWED {
+                    // V15: dropping a borrowed member of a destructured fresh struct temp clears its part bit.
+                    if state.offset_root[a] >= 0 {
+                        subj: state.offset_root[a]
+                        if subj < slot_count && f.slot_kind[subj] == .Temp && state.slots[subj] == OWN_LIVE && state.parts_left[subj] != 0 {
+                            ^_: ir_verify_own_clear_part(context, f, ^state, subj, state.offset_delta[a])
+                        }
+                    } else if state.load_source[a] >= 0 {
+                        subj: state.load_source[a]
+                        if subj < slot_count && f.slot_kind[subj] == .Temp && state.slots[subj] == OWN_LIVE && state.parts_left[subj] != 0 {
+                            ^_: ir_verify_own_clear_part(context, f, ^state, subj, state.load_offset[a])
+                        }
+                        // The load was consumed. Freeing its container must only
+                        // hand over payloads that were not already dropped.
+                        state.slots[a] = OWN_DEAD
+                        state.load_source[a] = -1
+                    }
+                }
+            }
+        }
+        .StackAddress -> {
+            if dst >= 0 && dst < slot_count {
+                if owned_slot[dst] {
+                    ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out, emit)
+                    ir_verify_own_clear_slot_meta(^state, dst, true)
+                    state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_UNINIT }
+                    state.guards[dst] = 0
+                } else {
+                    ir_verify_own_clear_slot_meta(^state, dst, false)
+                    state.bools[dst] = OWN_BOOL_UNKNOWN
+                }
+            }
+        }
+        .Load -> {
+            if a >= 0 && a < slot_count {
+                ir_verify_own_check_read(m, f, owned_slot, state, is_unsafe, a, at, pass, ^out, emit)
+            }
+            if dst >= 0 && dst < slot_count {
+                // V9: `ir_write_backs` reload from a `^param` cell preserves `dst`'s ownership state.
+                if owned_slot[dst] && b == 0 && a >= 0 && a < slot_count && prescan.writeback_cells[a] == dst {
+                    return
+                }
+                if owned_slot[dst] {
+                    ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out, emit)
+                    src_root: if a >= 0 && a < slot_count && state.offset_root[a] >= 0 { state.offset_root[a] } else { a }
+                    src_off: if a >= 0 && a < slot_count && state.offset_root[a] >= 0 { state.offset_delta[a] + b } else { b }
+                    ir_verify_own_clear_slot_meta(^state, dst, true)
+                    if prescan.owned_load_at[at] {
+                        // V16: body-owned lambda capture load.
+                        state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                        state.guards[dst] = 0
+                        ir_verify_own_set_parts(context, f, ^state, dst)
+                    } else {
+                        // Loading a field out of memory yields a borrowed view until cloned or promoted.
+                        state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_BORROWED }
+                        state.guards[dst] = 0
+                        state.load_source[dst] = src_root
+                        state.load_offset[dst] = src_off
+                    }
+                } else {
+                    src_root: if a >= 0 && a < slot_count && state.offset_root[a] >= 0 { state.offset_root[a] } else { a }
+                    src_off: if a >= 0 && a < slot_count && state.offset_root[a] >= 0 { state.offset_delta[a] + b } else { b }
+                    ir_verify_own_clear_slot_meta(^state, dst, false)
+                    state.bools[dst] = OWN_BOOL_UNKNOWN
+                    state.load_source[dst] = src_root
+                    state.load_offset[dst] = src_off
+                }
+            }
+        }
+        .Offset -> {
+            if a >= 0 && a < slot_count {
+                ir_verify_own_check_read(m, f, owned_slot, state, is_unsafe, a, at, pass, ^out, emit)
+            }
+            if dst >= 0 && dst < slot_count {
+                root: if a >= 0 && a < slot_count && state.offset_root[a] >= 0 { state.offset_root[a] } else { a }
+                delta: if a >= 0 && a < slot_count && state.offset_root[a] >= 0 { state.offset_delta[a] + b } else { b }
+                if owned_slot[dst] {
+                    ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out, emit)
+                    ir_verify_own_clear_slot_meta(^state, dst, true)
+                    if prescan.owned_load_at[at] {
+                        // V16: body-owned aggregate lambda capture.
+                        state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                        state.guards[dst] = 0
+                        ir_verify_own_set_parts(context, f, ^state, dst)
+                    } else {
+                        state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_BORROWED }
+                        state.guards[dst] = 0
+                        state.offset_root[dst] = root
+                        state.offset_delta[dst] = delta
+                    }
+                } else {
+                    ir_verify_own_clear_slot_meta(^state, dst, false)
+                    state.bools[dst] = OWN_BOOL_UNKNOWN
+                    state.offset_root[dst] = root
+                    state.offset_delta[dst] = delta
+                }
+            }
+        }
+        .Store | .StreamStore -> {
+            if a >= 0 && a < slot_count {
+                if b == 0 && owned_slot[a] && state.slots[a] == OWN_DEAD && f.slot_kind[a] == .Temp && ir_verify_own_after_retire(context, f, a, at) && ir_verify_own_header_reset(m, f, state, a, at, end_pos) {
+                    state.slots[a] = OWN_UNINIT
+                }
+                ir_verify_own_check_read(m, f, owned_slot, state, is_unsafe, a, at, pass, ^out, emit)
+            }
+            a_root: if a >= 0 && a < slot_count && state.offset_root[a] >= 0 { state.offset_root[a] } else { a }
+            if a_root >= 0 && a_root < slot_count { state.box_window[a_root] = -1 }
+            if c >= 0 && c < slot_count && owned_slot[c] {
+                ir_verify_own_check_read(m, f, owned_slot, state, is_unsafe, c, at, pass, ^out, emit)
+                // V9: do not consume `c` on writeback cells, bit-inspect cells,
+                // lent boxes, or non-owning assert-capture cells.
+                is_wb: a >= 0 && a < slot_count && b == 0 && prescan.writeback_cells[a] == c
+                is_bit: a >= 0 && a < slot_count && b == 0 && prescan.bit_inspect_cells[a]
+                is_lend: a_root >= 0 && a_root < slot_count && prescan.lend_boxes[a_root]
+                is_non_own: a >= 0 && a < slot_count && prescan.non_owning_stack_cells[a] && f.slot_kind[c] != .Temp
+                if !is_wb && !is_bit && !is_lend && !is_non_own && state.slots[c] == OWN_LIVE {
+                    state.slots[c] = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
+                    state.guards[c] = 0
+                    state.parts_left[c] = 0
+                    if a_root >= 0 && a_root < slot_count && a_root != c && ir_verify_own_box_writeback(m, context, prescan, f, at) {
+                        state.box_window[a_root] = c
+                    }
+                }
+            }
+            // V3: storing into `a` or an `Offset` of `a_root` initializes `a_root`.
+            if a_root >= 0 && a_root < slot_count && owned_slot[a_root] && state.slots[a_root] == OWN_UNINIT {
+                state.slots[a_root] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                state.guards[a_root] = 0
+                ir_verify_own_set_parts(context, f, ^state, a_root)
+            }
+        }
+        .CopyBytes -> {
+            // `CopyBytes a=dst b=src c=bytes`
+            if b >= 0 && b < slot_count {
+                ir_verify_own_check_read(m, f, owned_slot, state, is_unsafe, b, at, pass, ^out, emit)
+            }
+            if a >= 0 && a < slot_count && b >= 0 && b < slot_count && a != b {
+                a_root: if state.offset_root[a] >= 0 { state.offset_root[a] } else { a }
+                b_root: if state.offset_root[b] >= 0 { state.offset_root[b] } else { b }
+                is_frame_copy: prescan.frame_view_cells[b] || (b_root >= 0 && b_root < slot_count && prescan.frame_view_cells[b_root])
+                is_table_replace: state.table_copy_src[b] == a
+                if a_root >= 0 && a_root < slot_count { state.box_window[a_root] = -1 }
+                if owned_slot[a] && !(state.slots[a] == OWN_LIVE && ir_verify_own_box_init(m, context, f, at)) {
+                    if !is_table_replace && state.slots[a] != OWN_UNINIT && state.slots[a] != OWN_BORROWED {
+                        ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, a, at, pass, ^out, emit)
+                    }
+                    if state.slots[a] != OWN_BORROWED {
+                        state.slots[a] = if is_unsafe {
+                            OWN_UNSAFE
+                        } else if is_frame_copy {
+                            OWN_BORROWED
+                        } else {
+                            OWN_LIVE
+                        }
+                        state.guards[a] = 0
+                        if !is_frame_copy { ir_verify_own_set_parts(context, f, ^state, a) }
+                    }
+                }
+                // V3: copying into an `Offset` of `a_root` initializes `a_root`.
+                if a_root >= 0 && a_root < slot_count && a_root != a && owned_slot[a_root] && state.slots[a_root] == OWN_UNINIT {
+                    state.slots[a_root] = if is_unsafe {
+                        OWN_UNSAFE
+                    } else if is_frame_copy {
+                        OWN_BORROWED
+                    } else {
+                        OWN_LIVE
+                    }
+                    state.guards[a_root] = 0
+                    if !is_frame_copy { ir_verify_own_set_parts(context, f, ^state, a_root) }
+                }
+                if owned_slot[b] && state.slots[b] == OWN_LIVE {
+                    // V4: When followed by a direct or inline copy-fixup on `a` (or copying
+                    // into a lent box / non-owning cell), `b` stays live; otherwise `CopyBytes`
+                    // transferred ownership from `b` to `a`.
+                    if is_table_replace || !ir_verify_own_copy_bytes_has_fixup(context, prescan, f, owned_slot, state, at, end_pos, a, b) {
+                        state.slots[b] = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
+                        state.guards[b] = 0
+                        state.parts_left[b] = 0
+                    }
+                } else if state.offset_root[b] >= 0 {
+                    // V15: moving an aggregate member out of a destructured fresh struct temp.
+                    subj: state.offset_root[b]
+                    if subj < slot_count && f.slot_kind[subj] == .Temp && state.slots[subj] == OWN_LIVE && state.parts_left[subj] != 0 {
+                        if !ir_verify_own_copy_bytes_has_fixup(context, prescan, f, owned_slot, state, at, end_pos, a, b) {
+                            ^_: ir_verify_own_clear_part(context, f, ^state, subj, state.offset_delta[b])
+                        }
+                    }
+                }
+            }
+        }
+        .Not -> {
+            if dst >= 0 && dst < slot_count && !owned_slot[dst] {
+                if a >= 0 && a < slot_count {
+                    ab: state.bools[a]
+                    ca: ir_verify_own_canon_alias(state.bool_alias, a)
+                    nts: state.null_test_slot[a]
+                    nte: state.null_test_eq[a]
+                    ecs: state.eq_const_slot[a]
+                    ecv: state.eq_const_val[a]
+                    ece: state.eq_const_is_eq[a]
+                    ir_verify_own_clear_slot_meta(^state, dst, false)
+                    state.bools[dst] = if ab == OWN_BOOL_TRUE {
+                        OWN_BOOL_FALSE
+                    } else if ab == OWN_BOOL_FALSE {
+                        OWN_BOOL_TRUE
+                    } else {
+                        OWN_BOOL_UNKNOWN
+                    }
+                    if dst != a { state.bool_alias[dst] = -ca }
+                    if nts >= 0 {
+                        state.null_test_slot[dst] = nts
+                        state.null_test_eq[dst] = 1 - nte
+                    }
+                    if ecs >= 0 {
+                        state.eq_const_slot[dst] = ecs
+                        state.eq_const_val[dst] = ecv
+                        state.eq_const_is_eq[dst] = 1 - ece
+                    }
+                } else {
+                    ir_verify_own_clear_slot_meta(^state, dst, false)
+                    state.bools[dst] = OWN_BOOL_UNKNOWN
+                }
+            }
+        }
+        .Ne | .Eq -> {
+            if dst >= 0 && dst < slot_count && !owned_slot[dst] {
+                ^bv: OWN_BOOL_UNKNOWN
+                ^alias_val: 0
+                ^nt_slot: -1
+                ^nt_eq: 0
+                ^ec_slot: -1
+                ^ec_val: 0
+                ^ec_is_eq: 0
+                ^exact: -1
+                if a >= 0 && a < slot_count && b >= 0 && b < slot_count {
+                    if !owned_slot[a] && !owned_slot[b] && state.has_const[a] == 1 && state.has_const[b] == 1 && f.slot_type[a] == f.slot_type[b] {
+                        row: f.slot_type[a]
+                        if row >= 0 && row < m.types.len() && ((m.types[row].kind == .Word && m.types[row].size == 8) || m.types[row].kind == .Bool) {
+                            exact = if (op == .Eq) == (state.const_val[a] == state.const_val[b]) { 1 } else { 0 }
+                        }
+                    }
+                    ba: state.bools[a]
+                    bb: state.bools[b]
+                    a_zero: (state.has_const[a] == 1 && state.const_val[a] == 0) || (!owned_slot[a] && ba == OWN_BOOL_FALSE)
+                    b_zero: (state.has_const[b] == 1 && state.const_val[b] == 0) || (!owned_slot[b] && bb == OWN_BOOL_FALSE)
+                    if op == .Ne && b_zero && !owned_slot[a] {
+                        if ba != OWN_BOOL_UNKNOWN { bv = ba }
+                        alias_val = ir_verify_own_canon_alias(state.bool_alias, a)
+                    } else if op == .Ne && a_zero && !owned_slot[b] {
+                        if bb != OWN_BOOL_UNKNOWN { bv = bb }
+                        alias_val = ir_verify_own_canon_alias(state.bool_alias, b)
+                    } else if op == .Eq && b_zero && !owned_slot[a] {
+                        if ba != OWN_BOOL_UNKNOWN { bv = if ba == OWN_BOOL_FALSE { OWN_BOOL_TRUE } else { OWN_BOOL_FALSE } }
+                        alias_val = -ir_verify_own_canon_alias(state.bool_alias, a)
+                    } else if op == .Eq && a_zero && !owned_slot[b] {
+                        if bb != OWN_BOOL_UNKNOWN { bv = if bb == OWN_BOOL_FALSE { OWN_BOOL_TRUE } else { OWN_BOOL_FALSE } }
+                        alias_val = -ir_verify_own_canon_alias(state.bool_alias, b)
+                    }
+                    // V12: track comparison of owned slot (or loaded wrapper pointer) against 0 / IR_OPTION_INT_NONE.
+                    b_null_const: state.has_const[b] == 1 && (state.const_val[b] == 0 || state.const_val[b] == shared3.OPTION_INT_NONE)
+                    a_null_const: state.has_const[a] == 1 && (state.const_val[a] == 0 || state.const_val[a] == shared3.OPTION_INT_NONE)
+                    if b_null_const && (owned_slot[a] || state.load_source[a] >= 0) && state.has_const[a] == 0 {
+                        nt_slot = a
+                        nt_eq = if op == .Eq { 1 } else { 0 }
+                    } else if a_null_const && (owned_slot[b] || state.load_source[b] >= 0) && state.has_const[b] == 0 {
+                        nt_slot = b
+                        nt_eq = if op == .Eq { 1 } else { 0 }
+                    }
+                    // V13: track `edge == k` / `edge != k` for `ir_loop_join`.
+                    if !owned_slot[a] && state.const_mask[a] != 0 && state.has_const[b] == 1 && state.const_val[b] >= 0 && state.const_val[b] < 60 {
+                        ec_slot = a
+                        ec_val = state.const_val[b]
+                        ec_is_eq = if op == .Eq { 1 } else { 0 }
+                    } else if !owned_slot[b] && state.const_mask[b] != 0 && state.has_const[a] == 1 && state.const_val[a] >= 0 && state.const_val[a] < 60 {
+                        ec_slot = b
+                        ec_val = state.const_val[a]
+                        ec_is_eq = if op == .Eq { 1 } else { 0 }
+                    }
+                }
+                ir_verify_own_clear_slot_meta(^state, dst, false)
+                state.bools[dst] = bv
+                if exact >= 0 {
+                    state.has_const[dst] = 1
+                    state.const_val[dst] = exact
+                    state.bools[dst] = if exact == 0 { OWN_BOOL_FALSE } else { OWN_BOOL_TRUE }
+                }
+                if dst != a && dst != b { state.bool_alias[dst] = alias_val }
+                state.null_test_slot[dst] = nt_slot
+                state.null_test_eq[dst] = nt_eq
+                state.eq_const_slot[dst] = ec_slot
+                state.eq_const_val[dst] = ec_val
+                state.eq_const_is_eq[dst] = ec_is_eq
+            }
+        }
+        .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg -> {
+            if a >= 0 && a < slot_count {
+                ir_verify_own_check_read(m, f, owned_slot, state, is_unsafe, a, at, pass, ^out, emit)
+            }
+            if op != .Neg && b >= 0 && b < slot_count {
+                ir_verify_own_check_read(m, f, owned_slot, state, is_unsafe, b, at, pass, ^out, emit)
+            }
+            if dst >= 0 && dst < slot_count {
+                if owned_slot[dst] {
+                    prev: state.slots[dst]
+                    ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out, emit)
+                    ir_verify_own_clear_slot_meta(^state, dst, true)
+                    // Exact Int ops with wrapping overflow were proven inline;
+                    // trapping/checked Int ops can allocate a big integer.
+                    wraps: op != .Neg && shared3.overflow_wraps(c)
+                    state.slots[dst] = if is_unsafe { OWN_UNSAFE } else if wraps { OWN_IMMORTAL } else { OWN_LIVE }
+                    state.guards[dst] = 0
+                    // V5: trapping Int ops are followed by `ir_stop_trap`.
+                    can_trap: op == .Div || op == .Rem || op == .FloorDiv || op == .Mod || op == .Shl || op == .Shr
+                    if can_trap && !wraps {
+                        state.last_call_slot = dst
+                        state.last_call_prev = prev
+                    }
+                } else {
+                    ir_verify_own_clear_slot_meta(^state, dst, false)
+                    state.bools[dst] = OWN_BOOL_UNKNOWN
+                }
+            }
+        }
+        .Call -> {
+            // Stop-poll call right after a producing call: preserve call tracking
+            // so the immediately following `If poll` excuses `prev_call_slot`.
+            is_stop_poll: a >= 0 && a < context.stop_call_polls.len() && context.stop_call_polls[a]
+            if is_stop_poll {
+                if dst >= 0 && dst < slot_count && !owned_slot[dst] {
+                    ir_verify_own_clear_slot_meta(^state, dst, false)
+                    state.bools[dst] = OWN_BOOL_UNKNOWN
+                }
+                if prev_call_slot >= 0 && dst >= 0 {
+                    state.last_call_slot = prev_call_slot
+                    state.last_call_prev = prev_call_prev
+                    state.last_poll_slot = dst
+                }
+                return
+            }
+            is_table_copy: a >= 0 && a < context.table_copy_functions.len() && context.table_copy_functions[a]
+            ^table_src: -1
+            // Check reads and apply consuming-parameter transfers.
+            if b >= 0 && c > 0 && b + c <= f.args.len() {
+                if is_table_copy { table_src = f.args[b] }
+                pstart: if a >= 0 && a + 1 < context.param_consumed_start.len() { context.param_consumed_start[a] } else { -1 }
+                pend: if a >= 0 && a + 1 < context.param_consumed_start.len() { context.param_consumed_start[a + 1] } else { -1 }
+                loop k in 0..<c {
+                    arg: f.args[b + k]
+                    if arg < 0 || arg >= slot_count { skip }
+                    ir_verify_own_invalidate_window(^state, arg)
+                    ir_verify_own_check_read(m, f, owned_slot, state, is_unsafe, arg, at, pass, ^out, emit)
+                    if pstart >= 0 && pstart + k < pend && context.param_consumed[pstart + k] && owned_slot[arg] {
+                        if state.slots[arg] == OWN_LIVE || state.slots[arg] == OWN_MAYBE {
+                            state.slots[arg] = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
+                            state.guards[arg] = 0
+                            state.parts_left[arg] = 0
+                        }
+                    }
+                }
+            }
+            if dst >= 0 && dst < slot_count {
+                if owned_slot[dst] {
+                    prev: state.slots[dst]
+                    ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out, emit)
+                    ir_verify_own_clear_slot_meta(^state, dst, true)
+                    state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                    state.guards[dst] = 0
+                    ir_verify_own_set_parts(context, f, ^state, dst)
+                    if is_table_copy && table_src >= 0 { state.table_copy_src[dst] = table_src }
+                    state.last_call_slot = dst
+                    state.last_call_prev = prev
+                } else {
+                    ir_verify_own_clear_slot_meta(^state, dst, false)
+                    state.bools[dst] = OWN_BOOL_UNKNOWN
+                }
+            }
+        }
+        .CallIndirect -> {
+            if a >= 0 && a < slot_count {
+                ir_verify_own_check_read(m, f, owned_slot, state, is_unsafe, a, at, pass, ^out, emit)
+            }
+            if b >= 0 && c > 0 && b + c <= f.args.len() {
+                loop k in 0..<c {
+                    arg: f.args[b + k]
+                    if arg >= 0 && arg < slot_count {
+                        ir_verify_own_invalidate_window(^state, arg)
+                        ir_verify_own_check_read(m, f, owned_slot, state, is_unsafe, arg, at, pass, ^out, emit)
+                    }
+                }
+            }
+            if dst >= 0 && dst < slot_count {
+                if owned_slot[dst] {
+                    prev: state.slots[dst]
+                    ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out, emit)
+                    ir_verify_own_clear_slot_meta(^state, dst, true)
+                    state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                    state.guards[dst] = 0
+                    ir_verify_own_set_parts(context, f, ^state, dst)
+                    state.last_call_slot = dst
+                    state.last_call_prev = prev
+                } else {
+                    ir_verify_own_clear_slot_meta(^state, dst, false)
+                    state.bools[dst] = OWN_BOOL_UNKNOWN
+                }
+            }
+        }
+        .CallRuntime -> {
+            // Track `#Raw` sentry scope depth.
+            if a == context.sentry_enter_name && a >= 0 {
+                state.unsafe_depth += 1
+                return
+            }
+            if a == context.sentry_leave_name && a >= 0 {
+                if state.unsafe_depth > 0 { state.unsafe_depth -= 1 }
+                return
+            }
+            is_init_into: a >= 0 && a < context.init_into_names.len() && context.init_into_names[a]
+            is_frame_into: a >= 0 && a < context.frame_into_names.len() && context.frame_into_names[a]
+            is_immortal_into: a >= 0 && a < context.immortal_into_names.len() && context.immortal_into_names[a]
+            is_borrow_ret: a >= 0 && a < context.borrow_return_names.len() && context.borrow_return_names[a]
+            is_free_arg0: a >= 0 && a < context.free_arg0_names.len() && context.free_arg0_names[a]
+            is_raw_free: a >= 0 && a < context.is_raw_free_names.len() && context.is_raw_free_names[a]
+            is_panic_stop: a >= 0 && a < context.panic_stop_names.len() && context.panic_stop_names[a]
+            move_mask: prescan.call_move_mask_at[at]
+            // Task.jet: spawn takes the environment even on refused admission.
+            // The group routes prepend a borrowed group to the same arguments.
+            spawn_env: if {
+                a < 0 -> -1
+                a == context.task_spawn_name -> 2
+                a == context.group_spawn_name || a == context.group_spawn_joined_name -> 3
+                else -> -1
+            }
+            if b >= 0 && c > 0 && b + c <= f.args.len() {
+                if a == context.closure_retain_name && a >= 0 {
+                    state.last_retained_slot = f.args[b]
+                }
+                loop k in 0..<c {
+                    arg: f.args[b + k]
+                    if arg < 0 || arg >= slot_count { skip }
+                    ir_verify_own_invalidate_window(^state, arg)
+                    if k == 0 && is_frame_into {
+                        // V7: zero-copy `*_frame_into` text view (non-owning).
+                        if owned_slot[arg] {
+                            state.slots[arg] = if is_unsafe { OWN_UNSAFE } else { OWN_BORROWED }
+                            state.guards[arg] = 0
+                            state.parts_left[arg] = 0
+                        }
+                        if state.offset_root[arg] >= 0 {
+                            root: state.offset_root[arg]
+                            if root < slot_count && owned_slot[root] && state.slots[root] == OWN_UNINIT {
+                                state.slots[root] = if is_unsafe { OWN_UNSAFE } else { OWN_BORROWED }
+                                state.guards[root] = 0
+                            }
+                        }
+                        skip
+                    }
+                    if k == 0 && is_immortal_into {
+                        // V7: `jet_rt_string_from_static_into` writes an immortal static view.
+                        if owned_slot[arg] && state.offset_root[arg] < 0 {
+                            state.slots[arg] = if is_unsafe { OWN_UNSAFE } else { OWN_IMMORTAL }
+                            state.guards[arg] = 0
+                            state.parts_left[arg] = 0
+                        } else if state.offset_root[arg] >= 0 {
+                            root: state.offset_root[arg]
+                            if root < slot_count && owned_slot[root] && state.slots[root] == OWN_UNINIT {
+                                state.slots[root] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                                state.guards[root] = 0
+                                ir_verify_own_set_parts(context, f, ^state, root)
+                            }
+                        }
+                        skip
+                    }
+                    if k == 0 && is_init_into {
+                        // In-place initializer (`*_into(dst, ...)`) writes an owned value into `arg`.
+                        if state.offset_root[arg] >= 0 {
+                            root: state.offset_root[arg]
+                            if root < slot_count && owned_slot[root] && state.slots[root] == OWN_UNINIT {
+                                state.slots[root] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                                state.guards[root] = 0
+                                ir_verify_own_set_parts(context, f, ^state, root)
+                            }
+                        } else if owned_slot[arg] {
+                            prev: state.slots[arg]
+                            if prev == OWN_UNINIT || prev == OWN_DEAD || prev == OWN_IMMORTAL {
+                                state.slots[arg] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                                state.guards[arg] = 0
+                                ir_verify_own_set_parts(context, f, ^state, arg)
+                                // V5: track `*_into` output for immediately following `ir_stop_check`.
+                                state.last_call_slot = arg
+                                state.last_call_prev = prev
+                            }
+                        }
+                        skip
+                    }
+                    ir_verify_own_check_read(m, f, owned_slot, state, is_unsafe, arg, at, pass, ^out, emit)
+                    // V8: consuming / freeing runtime calls.
+                    if k == 0 && is_free_arg0 {
+                        if owned_slot[arg] {
+                            state.slots[arg] = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
+                            state.guards[arg] = 0
+                            state.parts_left[arg] = 0
+                        }
+                        if is_raw_free {
+                            // V8: `ir_box_hand_over` / `ir_option_unbox`: freeing the container
+                            // without dropping its payload promotes borrowed payload to LIVE.
+                            loop s in 0..<slot_count {
+                                if owned_slot[s] && state.slots[s] == OWN_BORROWED && state.load_source[s] == arg {
+                                    state.slots[s] = if is_unsafe { OWN_UNSAFE } else { OWN_LIVE }
+                                    state.guards[s] = 0
+                                    state.load_source[s] = -1
+                                    ir_verify_own_set_parts(context, f, ^state, s)
+                                }
+                            }
+                            // V15: freeing a `member.boxed` wrapper of a destructured struct temp clears its part bit.
+                            if state.load_source[arg] >= 0 {
+                                subj: state.load_source[arg]
+                                if subj < slot_count && f.slot_kind[subj] == .Temp && state.slots[subj] == OWN_LIVE && state.parts_left[subj] != 0 {
+                                    ^_: ir_verify_own_clear_part(context, f, ^state, subj, state.load_offset[arg])
+                                }
+                            }
+                        }
+                        skip
+                    }
+                    if k == 1 && a == context.atomic_int_init_name && a >= 0 && owned_slot[arg] {
+                        if state.slots[arg] == OWN_LIVE || state.slots[arg] == OWN_MAYBE {
+                            state.slots[arg] = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
+                            state.guards[arg] = 0
+                            state.parts_left[arg] = 0
+                        }
+                        skip
+                    }
+                    if is_panic_stop && owned_slot[arg] {
+                        if state.slots[arg] == OWN_LIVE || state.slots[arg] == OWN_MAYBE {
+                            state.slots[arg] = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
+                            state.guards[arg] = 0
+                            state.parts_left[arg] = 0
+                        }
+                        skip
+                    }
+                    // Move arguments from the runtime ABI or a bound call.
+                    if owned_slot[arg] && (k == spawn_env || (move_mask != 0 && k < 60 && ((move_mask >> k) & 1) != 0)) {
+                        if state.slots[arg] == OWN_LIVE || state.slots[arg] == OWN_MAYBE {
+                            state.slots[arg] = if is_unsafe { OWN_UNSAFE } else { OWN_DEAD }
+                            state.guards[arg] = 0
+                            state.parts_left[arg] = 0
+                        }
+                    }
+                }
+            }
+            if dst >= 0 && dst < slot_count {
+                if owned_slot[dst] {
+                    prev: state.slots[dst]
+                    ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out, emit)
+                    ir_verify_own_clear_slot_meta(^state, dst, true)
+                    state.slots[dst] = if is_unsafe {
+                        OWN_UNSAFE
+                    } else if is_borrow_ret {
+                        OWN_BORROWED
+                    } else {
+                        OWN_LIVE
+                    }
+                    state.guards[dst] = 0
+                    if !is_borrow_ret {
+                        ir_verify_own_set_parts(context, f, ^state, dst)
+                        // Spawn returns a droppable handle even on stop. Do
+                        // not roll it back: the stop edge owes its own drop.
+                        if spawn_env < 0 {
+                            state.last_call_slot = dst
+                            state.last_call_prev = prev
+                        }
+                    }
+                } else {
+                    ir_verify_own_clear_slot_meta(^state, dst, false)
+                    state.bools[dst] = OWN_BOOL_UNKNOWN
+                }
+            }
+        }
+        .Lt | .Le | .Gt | .Ge | .Convert | .FunctionAddress | .DataAddress | .Sqrt | .IntBig -> {
+            if dst >= 0 && dst < slot_count {
+                if owned_slot[dst] {
+                    ir_verify_own_check_overwrite(m, f, owned_slot, state, is_unsafe, dst, at, pass, ^out, emit)
+                    ir_verify_own_clear_slot_meta(^state, dst, true)
+                    state.slots[dst] = if is_unsafe { OWN_UNSAFE } else { OWN_IMMORTAL }
+                    state.guards[dst] = 0
+                } else {
+                    ir_verify_own_clear_slot_meta(^state, dst, false)
+                    state.bools[dst] = OWN_BOOL_UNKNOWN
+                }
+            }
+        }
+    }
+}
+
+shared3: module {
+// Verifies ownership and drop-once invariants for every function in `m`.
+// Returns all findings in deterministic function order regardless of thread count.
+module4: fn(m: ^Module, pass: String, threads: threads_mod.CompilerThreads) -> [Finding] {
+    ir_verify_own_module_read(m, pass, threads)
+}
+}

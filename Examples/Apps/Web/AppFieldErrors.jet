@@ -1,7 +1,7 @@
-// A service method reports the rules its argument can't check by itself as
-// field errors: `app.field_error(at:, reason:)` names the field by its path
-// in the argument, which the compiler checks against the argument's type
-// (`at: "asignee"` would not compile). The Crew refuses a task with no
+// A service method reports the rules its argument can't check by itself with
+// `FieldChecks.over(draft)`: each `at:` selector is a `FieldPath<TaskDraft>`
+// checked against the argument's type at compile time (`.asignee` or
+// `.steps[index].bogus` would not compile). The Crew refuses a task with no
 // title, an assignee who is not in the crew and a step with no title, each at
 // its own field.
 use app
@@ -20,7 +20,7 @@ TaskDraft: struct {
 
 #Error
 TaskError: enum {
-    Invalid([FieldError]),
+    Invalid(ValidationError<TaskDraft>),
 }
 
 Crew: struct {
@@ -29,22 +29,16 @@ Crew: struct {
     // A signed-in caller adds a task: it needs a title, its assignee must be
     // in the crew, and each of its steps needs a title.
     #App.SignedIn add_task: fn(self, draft: TaskDraft) -> Int TaskError! {
-        ^errors: [FieldError]{}
-        if draft.title == "" {
-            errors.push(app.field_error(at: "title", reason: "Give the task a title."))
-        }
+        ^checks: FieldChecks.over(draft)
+            .check(draft.title != "", at: .title, reason: "Give the task a title.")
         if draft.assignee == .Val(who) {
-            if !self.members.contains(who) {
-                errors.push(app.field_error(at: "assignee", reason: "Pick someone in this project."))
-            }
+            checks = checks.check(self.members.contains(who), at: .assignee, reason: "Pick someone in this project.")
         }
         loop (index, step) in draft.steps {
-            if step.title == "" {
-                errors.push(app.field_error(at: "steps[{index}].title", reason: "Give the step a title."))
-            }
+            checks = checks.check(step.title != "", at: .steps[index].title, reason: "Give the step a title.")
         }
-        if errors.len() > 0 { return Err(TaskError.Invalid(errors)) }
-        Ok(draft.steps.len())
+        checked: checks.finish() !! return Err(TaskError.Invalid(err))
+        Ok(checked.steps.len())
     }
 }
 
@@ -52,8 +46,8 @@ Crew: struct {
 add: fn(crew: Crew, draft: TaskDraft) -> String {
     steps: crew.add_task(draft) !! {
         return if err == {
-            .Invalid(errors) -> {
-                shown: [loop field in errors { "  {field.path}: {field.reason}" }]
+            .Invalid(invalid) -> {
+                shown: [loop field in invalid.fields { "  {field.path}: {field.reason}" }]
                 "refused:\n{shown.join("\n")}"
             }
         }

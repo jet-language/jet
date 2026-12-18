@@ -8,51 +8,52 @@
 // X64Select.jet ir_x64_call_row), so `jet debug`, `jet perf` and the fault
 // report name a caller's frame by the call it returns to: the row at its
 // return address - 1, as lldb and gdb read a line table.
-use jet_foundation.[Span, StmtKind]
+use foundation: jet_foundation.common
 
+// The row (from 1) of `f.call_sites` for the node at `span`: the last row
+// when it names the same place, else a new one; 0 when the node has no
+// source line or the code line has no room for another row.
+call_site_row: fn(m: shared3.Module, p: shared3.Program, f: ^shared3.Function, span: foundation.Span) -> Int {
+    source_file: shared3.name2(m, f.source_file)
+    line: shared3.source_line_of(p, source_file, span.start) ?? return 0
+    column: shared3.source_column(p, source_file, span.start) ?? return 0
+    if line <= 0 || line >= shared3.CODE_LINE_CALL { return 0 }
+    rows: f.call_sites.len() /% shared3.CALL_SITE_WORDS
+    if rows > 0 && f.call_sites[f.call_sites.len() - 2] == line && f.call_sites[f.call_sites.len() - 1] == column {
+        return rows
+    }
+    if rows + 1 >= shared3.CODE_LINE_SITE /% shared3.CODE_LINE_CALL { return 0 }
+    f.call_sites.push(line)
+    f.call_sites.push(column)
+    rows + 1
+}
+
+shared3: module {
 // Each instruction emitted since `first` that names no row yet takes the row
 // of the source node at `span` (ir_call_site_row). Nodes nest, so the
 // innermost node's mark comes first and an outer one marks only what its
 // own lowering added.
-ir_call_sites_mark: fn(m: IRModule, p: IRProgram, b: ^IRBuilder, first: Int, span: Span) {
+call_sites_mark: fn(m: Module, p: Program, b: ^Builder, first: Int, span: foundation.Span) {
     if span.end <= span.start {
         return
     }
     ^row: 0
     loop at in first..<b.f.code_line.len() {
         line: b.f.code_line[at]
-        if line <= 0 || line >= IR_CODE_LINE_CALL { skip }
+        if line <= 0 || line >= CODE_LINE_CALL { skip }
         if row == 0 {
-            row = ir_call_site_row(m, p, ^b.f, span)
+            row = call_site_row(m, p, ^b.f, span)
             if row == 0 {
                 return
             }
         }
-        b.f.code_line[at] = line + row * IR_CODE_LINE_CALL
+        b.f.code_line[at] = line + row * CODE_LINE_CALL
     }
 }
 
-// The row (from 1) of `f.call_sites` for the node at `span`: the last row
-// when it names the same place, else a new one; 0 when the node has no
-// source line or the code line has no room for another row.
-ir_call_site_row: fn(m: IRModule, p: IRProgram, f: ^IRFunction, span: Span) -> Int {
-    source_file: ir_name(m, f.source_file)
-    line: ir_source_line_of(p, source_file, span.start) ?? return 0
-    column: ir_source_column(p, source_file, span.start) ?? return 0
-    if line <= 0 || line >= IR_CODE_LINE_CALL { return 0 }
-    rows: f.call_sites.len() /% IR_CALL_SITE_WORDS
-    if rows > 0 && f.call_sites[f.call_sites.len() - 2] == line && f.call_sites[f.call_sites.len() - 1] == column {
-        return rows
-    }
-    if rows + 1 >= IR_CODE_LINE_SITE /% IR_CODE_LINE_CALL { return 0 }
-    f.call_sites.push(line)
-    f.call_sites.push(column)
-    rows + 1
-}
-
-// The source span of statement `kind`; empty for an `#Unsafe` body, whose
+// The source span of statement `kind`; empty for an `#Raw` body, whose
 // statements carry their own.
-ir_stmt_kind_span: fn(kind: StmtKind) -> Span {
+stmt_kind_span: fn(kind: foundation.StmtKind) -> foundation.Span {
     if kind == {
         .Contract(contract) -> contract.span
         .ContractScope(_, _, _, _, span) -> span
@@ -83,7 +84,7 @@ ir_stmt_kind_span: fn(kind: StmtKind) -> Span {
         .DebugOnly(_, span) -> span
         .DeepCheck(_, span) -> span
         .MixedSwitch(_, _, _, _, span) -> span
-        .Unsafe(_, _) -> Span{start: 0, end: 0}
+        .Unsafe(_, _) -> foundation.Span{start: 0, end: 0}
         .UnsafeBlock(_, _, span) -> span
         .Impure(_, span) -> span
         .Reactive(_, span) -> span
@@ -96,4 +97,5 @@ ir_stmt_kind_span: fn(kind: StmtKind) -> Span {
         .ScopeMember(_, _, span) -> span
         .Transact(_, _, _, span) -> span
     }
+}
 }

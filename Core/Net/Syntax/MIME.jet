@@ -1,4 +1,12 @@
 // Compiler-private part of core.net.mime: RFC 9110 media-type grammar.
+//
+// This is the one quoted-string scanner for media-type parameters. A
+// parameter value is a token-like bare value or an RFC 9110 quoted-string:
+// inside the quotes a `;` is text, `\` escapes the next character, and a
+// control character other than HTAB is refused. A quote that never closes
+// runs to the end of the input as OPEN, so the caller can name that failure.
+// `mime_value_text` is the inverse: it writes a value bare when it is a token
+// and quoted otherwise.
 use {
     core.grammar.[Grammar]
 }
@@ -8,11 +16,13 @@ priv MediaType: Grammar{
         param_item  : ';' entry=param_entry? ;
         param_entry : name=TOKEN '=' val=param_val? ;
         param_val   : raw=QUOTED # Quoted
+                    | raw=OPEN EOF # Open
                     | raw=BARE # Bare
                     ;
-        TOKEN       : [A-Za-z0-9!#$&\-^_.+]+ ;
-        QUOTED      : '"' [^";]* '"' ;
-        BARE        : [^; \t\r\n"] ([^;]* [^; \t\r\n])? ;
+        TOKEN       : [A-Za-z0-9!#$%&\u{27}*+\-.^_\u{60}|~]+ ;
+        QUOTED      : '"' ([^"\\\u{0}-\u{8}\u{A}-\u{1F}\u{7F}] | '\\' [^\u{0}-\u{8}\u{A}-\u{1F}\u{7F}])* '"' ;
+        OPEN        : '"' ([^"\\\u{0}-\u{8}\u{A}-\u{1F}\u{7F}] | '\\' [^\u{0}-\u{8}\u{A}-\u{1F}\u{7F}])* '\\'? ;
+        BARE        : [^; \t\r\n"] ([^;"\u{0}-\u{8}\u{A}-\u{1F}\u{7F}]* [^; \t\r\n"])? ;
         WS          : [ \t\r\n]+ -> skip ;
 }
 
@@ -20,43 +30,92 @@ MIMEParsed: struct {
     top: String,
     sub: String,
     params: [[String]],
+    // A parameter value opened a quoted-string and never closed it.
+    unterminated: Bool,
 }
 
-priv mime_ascii_lower: fn(text: String) -> String {
-    ^out: [U8]{}
-    loop b in text.bytes() {
-        if b >= 65 && b <= 90 { out.push(U8{b + 32}) } else { out.push(b) }
-    }
-    String.from_bytes(out) !! panic("core.net.syntax.mime.mime_ascii_lower: Core-built text is not UTF-8: {err:Debug}")
-}
-
+// The text of a QUOTED token: the quotes dropped and each `\x` read as `x`.
 priv mime_unquote: fn(raw: String) -> String {
     bytes: raw.bytes()
-    if bytes.len() < 2 { return raw.copy() }
     ^out: [U8]{}
-    loop i in 1..<(bytes.len() - 1) { out.push(bytes[i]) }
+    ^i: 1
+    end: bytes.len() - 1
+    loop i < end {
+        if bytes[i] == (U8{92}) { i += 1 }
+        out.push(bytes[i])
+        i += 1
+    }
     String.from_bytes(out) !! panic("core.net.syntax.mime.mime_unquote: Core-built text is not UTF-8: {err:Debug}")
+}
+
+// Whether byte `b` is an RFC 9110 tchar.
+priv mime_token_byte: fn(b: U8) -> Bool {
+    n: Int{b}
+    if (n >= 48 && n <= 57) || (n >= 65 && n <= 90) || (n >= 97 && n <= 122) { return true }
+    n == 33 || n == 35 || n == 36 || n == 37 || n == 38 || n == 39 || n == 42 || n == 43 || n == 45 || n == 46 || n == 94 || n == 95 || n == 96 || n == 124 || n == 126
+}
+
+// `value` as a parameter value: bare when it is a non-empty token, else a
+// quoted-string with `"` and `\` escaped.
+mime_value_text: fn(value: String) -> String {
+    bytes: value.bytes()
+    ^token: bytes.len() > 0
+    loop b in bytes {
+        if !mime_token_byte(b) { token = false }
+    }
+    if token { return value.copy() }
+    ^out: [U8]{34}
+    loop b in bytes {
+        if b == (U8{34}) || b == (U8{92}) { out.push(U8{92}) }
+        out.push(b)
+    }
+    out.push(U8{34})
+    String.from_bytes(out) !! panic("core.net.syntax.mime.mime_value_text: Core-built text is not UTF-8: {err:Debug}")
 }
 
 mime_parse_media_type: fn(text: String) -> MIMEParsed? {
     parsed: MediaType.parse(text) !! return None
-    top: mime_ascii_lower(parsed.top)
-    sub: mime_ascii_lower(parsed.sub)
+    top: parsed.top.to_ascii_lower()
+    sub: parsed.sub.to_ascii_lower()
     ^params: [[String]]{}
+    ^unterminated: false
     loop item in parsed.params {
         if item.entry == .Val(entry) {
-            name: mime_ascii_lower(entry.name)
-            val_text: if entry.val == {
-                .Val(v) -> {
-                    if v == {
-                        .Quoted(q) -> mime_unquote(q)
-                        .Bare(b) -> b.copy()
-                    }
+            name: entry.name.to_ascii_lower()
+            ^val_text: ""
+            if entry.val == .Val(v) {
+                if v == {
+                    .Quoted(q) -> { val_text = mime_unquote(q) }
+                    .Open(_) -> { unterminated = true }
+                    .Bare(b) -> { val_text = b.copy() }
                 }
-                .None -> ""
             }
             params.push([String]{name, val_text})
         }
     }
-    Val(MIMEParsed{top: top, sub: sub, params: params})
+    Val(MIMEParsed{top: top, sub: sub, params: params, unterminated: unterminated})
+}
+
+#Test("the quoted-string scanner keeps a quoted `;`, reads escapes, and flags an open quote") {
+    quoted: mime_parse_media_type("multipart/mixed; boundary=\"a;b\"; title=\"say \\\"hi\\\" \\\\ done\"") ?? panic("quoted parameters")
+    assert_eq(quoted.params[0][1], "a;b")
+    assert_eq(quoted.params[1][1], "say \"hi\" \\ done")
+    assert(!quoted.unterminated)
+    open: mime_parse_media_type("text/plain; title=\"open; rest") ?? panic("open quote")
+    assert(open.unterminated)
+    assert_eq(mime_unquote("\"\\a\""), "a")
+    assert(mime_parse_media_type("text/plain; title=\"line\nbreak\"") == None)
+    assert(mime_parse_media_type("text/plain; a=b\"c") == None)
+    extended: mime_parse_media_type("text/plain; Title*=UTF-8''%E2%82%AC") ?? panic("extended parameter")
+    assert_eq(extended.params[0][0], "title*")
+    assert_eq(extended.params[0][1], "UTF-8''%E2%82%AC")
+}
+
+#Test("a parameter value is written bare only when it is a token") {
+    assert_eq(mime_value_text("UTF-8"), "UTF-8")
+    assert_eq(mime_value_text("a;b"), "\"a;b\"")
+    assert_eq(mime_value_text("say \"hi\" \\"), "\"say \\\"hi\\\" \\\\\"")
+    assert_eq(mime_value_text(""), "\"\"")
+    assert(mime_token_byte(U8{126}))
+    assert(!mime_token_byte(U8{59}))
 }

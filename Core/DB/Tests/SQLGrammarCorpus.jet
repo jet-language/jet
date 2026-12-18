@@ -51,16 +51,6 @@ use core.db.[SQL]
         "DROP INDEX IF EXISTS idx_orders_u",
         "DROP VIEW IF EXISTS active_users",
         "DROP TRIGGER IF EXISTS tr_no_del",
-        "BEGIN DEFERRED TRANSACTION",
-        "BEGIN IMMEDIATE",
-        "BEGIN EXCLUSIVE TRANSACTION tx1",
-        "COMMIT TRANSACTION",
-        "END",
-        "SAVEPOINT sp1",
-        "ROLLBACK TRANSACTION TO SAVEPOINT sp1",
-        "RELEASE SAVEPOINT sp1",
-        "ROLLBACK TO sp1",
-        "RELEASE sp1",
         "PRAGMA main.user_version = 42",
         "PRAGMA cache_size = -2000",
         "PRAGMA table_info('users')",
@@ -74,7 +64,7 @@ use core.db.[SQL]
         "REINDEX NOCASE",
         "EXPLAIN SELECT 1",
         "EXPLAIN QUERY PLAN SELECT * FROM users WHERE id = $id",
-        "-- leading comment\n/* block comment */ SELECT 1; SELECT 2;",
+        "-- leading comment\n/* block comment */ SELECT 1;",
     }
     loop (index, stmt) in corpus {
         res: SQL.parse(stmt)!
@@ -82,4 +72,27 @@ use core.db.[SQL]
             panic("corpus[{index}] failed: {stmt}\n  reason: {res.errors[0].message}")
         }
     }
+}
+
+#Test("SQL values refuse grammatical transaction control and several statements") {
+    transaction_control: [String]{
+        "BEGIN DEFERRED TRANSACTION",
+        "BEGIN IMMEDIATE",
+        "BEGIN EXCLUSIVE TRANSACTION tx1",
+        "COMMIT TRANSACTION",
+        "END",
+        "SAVEPOINT sp1",
+        "ROLLBACK TRANSACTION TO SAVEPOINT sp1",
+        "RELEASE SAVEPOINT sp1",
+        "ROLLBACK TO sp1",
+        "RELEASE sp1",
+    }
+    loop stmt in transaction_control {
+        res: SQL.parse(stmt)!
+        assert(res.errors.len() == 1, "`{stmt}` should be refused")
+        assert_eq(res.errors[0].message, "transaction control is not a SQL statement value")
+    }
+    several: SQL.parse("-- leading comment\n/* block comment */ SELECT 1; SELECT 2;")!
+    assert_eq(several.errors.len(), 1)
+    assert_eq(several.errors[0].message, "SQL text holds 2 statements; a SQL value is exactly one statement")
 }

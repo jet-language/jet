@@ -2,15 +2,20 @@
 // top-level `impl T` or `impl T.Trait` in the file that declares `T` is a
 // finding unless one of the exception rules keeps it outside. `jet check
 // --style`, `jet fix --style` and the repository guard
-// Tests/Guards/ImplPlacement all call this one rule.
-use jet_foundation.[DIAGNOSTIC_ERROR, Diagnostic, ImplDef, MARKER_TARGET, Program, Span, diagnostic_from_registry, name_find, name_index, name_intern, name_table_sized, NAME_MARKER_TARGET, name_empty, NameTable, ast_name_text]
+// Tests/Guards/CompilerGuards/ImplPlacement all call this one rule.
+use diagnostic_mod: jet_foundation.diagnostic
+use {
+    diagnostics_mod: jet_foundation.diagnostics
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+}
 
 // Why a top-level impl stays outside its type's body. One exception needs no
 // rule here: a type declared in another file, module or package has no body
 // in this file. The body holds every other impl form, `using`
 // delegation and operator impls included, so no rule names a form the body
 // cannot hold.
-JetParserImplPlacementRule: enum {
+Rule: enum {
     ProtocolSide,
     TargetSpecific,
     Generated,
@@ -33,25 +38,27 @@ JetParserImplPlacementRule: enum {
 // declares that no exception rule keeps outside the body. `source` is the
 // parsed text and `diagnostics` the check's own reports on it so far; an
 // error inside an impl's head keeps that impl out (rule f).
-parser_impl_placement_lints: fn(names: NameTable, program: Program, source: [U8], diagnostics: [Diagnostic]) -> [Diagnostic] {
+lints: fn(names: names_mod.NameTable, program: foundation.Program, source: [U8], diagnostics: [foundation.Diagnostic]) -> [foundation.Diagnostic] {
     ^declared: [U32:Bool]{}
     loop item in program.items {
         if item == {
-            .Struct(value) -> { declared[value.name.id] = true }
+            .Struct(value) -> {
+                if foundation.ast_struct_is_data(value) { declared[value.name.id] = true }
+            }
             .Enum(value) -> { declared[value.name.id] = true }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
-    ^found: [Diagnostic]{}
+    ^found: [foundation.Diagnostic]{}
     loop item in program.items {
         if item == .Impl(value) {
-            if value.type_name == name_empty() || declared.get(value.type_name.id) == None || parser_impl_placement_rule(names, value, source, diagnostics) != None {
+            if value.derive != None || value.type_name == names_mod.name_empty() || declared.get(value.type_name.id) == None || rule2(names, value, source, diagnostics) != None {
                 skip
             }
-            type_text: ast_name_text(names, value.type_name)
-            head: if value.trait_name != name_empty() { "{type_text}.{ast_name_text(names, value.trait_name)}" } else { ast_name_text(names, value.type_name) }
-            span: Span{start: value.span.start, end: (value.trait_span ?? value.type_span).end}
-            found.push(diagnostic_from_registry("L0535", Val(span), "`impl {head}` sits outside the body of `{type_text}`", "`{type_text}` is declared in this file, and a struct or enum holds its own impls; a top-level impl stays only where it has to be somewhere else", "Move it into the body of `{type_text}`: its methods as `fn` members, a trait impl as a nested `impl Trait {{ … }}`"))
+            type_text: names_mod.ast_name_text(names, value.type_name)
+            head: if value.trait_name != names_mod.name_empty() { "{type_text}.{names_mod.ast_name_text(names, value.trait_name)}" } else { names_mod.ast_name_text(names, value.type_name) }
+            span: foundation.Span{start: value.span.start, end: (value.trait_span ?? value.type_span).end}
+            found.push(diagnostics_mod.diagnostic_from_registry("L0535", Val(span), "`impl {head}` sits outside the body of `{type_text}`", "`{type_text}` is declared in this file, and a struct or enum holds its own impls; a top-level impl stays only where it has to be somewhere else", "Move it into the body of `{type_text}`: its methods as `fn` members, a trait impl as a nested `impl Trait {{ … }}`"))
         }
     }
     found
@@ -59,35 +66,32 @@ parser_impl_placement_lints: fn(names: NameTable, program: Program, source: [U8]
 
 // The exception rule that keeps `value` outside its type's body, if any:
 // the head error rule (f) first, then the rules of the impl's own form.
-parser_impl_placement_rule: fn(names: NameTable, value: ImplDef, source: [U8], diagnostics: [Diagnostic]) -> JetParserImplPlacementRule? {
+rule2: fn(names: names_mod.NameTable, value: foundation.ImplDef, source: [U8], diagnostics: [foundation.Diagnostic]) -> Rule? {
     // The head runs from `impl` to the end of the line its type (or trait)
     // name ends on.
     ^head_end: (value.trait_span ?? value.type_span).end
     loop head_end < source.len() && source[head_end] != 10 { head_end += 1 }
     loop diagnostic in diagnostics {
-        if diagnostic.severity != DIAGNOSTIC_ERROR { skip }
+        if diagnostic.severity != diagnostic_mod.ERROR { skip }
         if diagnostic.span == .Val(at) && at.start >= value.span.start && at.start <= head_end {
-            return Val(JetParserImplPlacementRule.HeadError)
+            return Val(Rule.HeadError)
         }
     }
-    parser_impl_placement_exception(names, value)
+    exception(names, value)
 }
 
 // The exception rule of the impl's own form that keeps `value` outside its
 // type's body, if any.
-parser_impl_placement_exception: fn(names: NameTable, value: ImplDef) -> JetParserImplPlacementRule? {
-    type_text: ast_name_text(names, value.type_name)
+exception: fn(names: names_mod.NameTable, value: foundation.ImplDef) -> Rule? {
+    type_text: names_mod.ast_name_text(names, value.type_name)
     if type_text.ends_with(".Client") || type_text.ends_with(".Server") {
-        return Val(JetParserImplPlacementRule.ProtocolSide)
+        return Val(Rule.ProtocolSide)
     }
-    if value.os_target != name_empty() { return Val(JetParserImplPlacementRule.TargetSpecific) }
-    loop marker in value.markers {
-        if marker.name == NAME_MARKER_TARGET { return Val(JetParserImplPlacementRule.TargetSpecific) }
+    if value.os_target != names_mod.name_empty() { return Val(Rule.TargetSpecific) }
+    if value.is_lazy_derive { return Val(Rule.Generated) }
+    if value.trait_name == names_mod.name_empty() && value.markers.len() > 0 {
+        return Val(Rule.MarkedInherent)
     }
-    if value.is_generated_serde { return Val(JetParserImplPlacementRule.Generated) }
-    if value.trait_name == name_empty() && value.markers.len() > 0 {
-        return Val(JetParserImplPlacementRule.MarkedInherent)
-    }
-    if value.type_params.len() > 0 { return Val(JetParserImplPlacementRule.Conditional) }
+    if value.type_params.len() > 0 { return Val(Rule.Conditional) }
     None
 }

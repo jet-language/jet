@@ -1,0 +1,31 @@
+use {
+    foundation: jet_foundation.common
+    shared3: jet_sema.shared3
+}
+use {
+    comptime_items: jet_sema.comptime_items
+    declarations_mod: jet_foundation.declarations_mod
+}
+
+#Test("module_state_comptime_storage_priority_and_rollback") {
+    ^context: shared3.check_context_init()
+    span: foundation.Span{start: 2, end: 7}
+    context.module_state.reads.push(declarations_mod.TEffectSpan{name: "holder", span: span})
+    context.module_state.writes.push(declarations_mod.TEffectSpan{name: "held", span: span, held: true})
+    assert(comptime_items.comptime_module_state_touch(context.module_state) == None)
+    context.module_state.writes.push(declarations_mod.TEffectSpan{name: "target", span: span, storage: true, in_unsafe: true})
+    assert_eq(comptime_items.comptime_module_state_touch(context.module_state) ?? "", "target")
+
+    mark: shared3.check_context_mark(^context)
+    context.module_state.reads.push(declarations_mod.TEffectSpan{name: "source", span: span, storage: true, non_sendable: true})
+    context.module_state.writes.push(declarations_mod.TEffectSpan{name: "other", span: span, storage: true})
+    snapshot: shared3.check_context_snapshot(context)
+    shared3.check_context_rollback(^context, ^^mark)
+
+    assert_eq(comptime_items.comptime_module_state_touch(snapshot.module_state) ?? "", "source")
+    assert(snapshot.module_state.reads[1].non_sendable)
+    assert(snapshot.module_state.writes[1].in_unsafe)
+    assert_eq(context.module_state.reads.len(), 1)
+    assert_eq(context.module_state.writes.len(), 2)
+    assert_eq(comptime_items.comptime_module_state_touch(context.module_state) ?? "", "target")
+}

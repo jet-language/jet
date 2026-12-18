@@ -1,0 +1,80 @@
+use {
+    process: core.process
+    os: core.sys
+}
+
+MIB: 1048576
+
+// Work the child does, so it uses CPU time of its own.
+spin: fn(rounds: Int) -> Int {
+    ^total: 0
+    loop i in 0..<rounds { total = (total + i * i) % 1000003 }
+    total
+}
+
+// Whether a receipt carries the child's user and system CPU time.
+timed: fn(receipt: process.ProcessReceipt) -> Bool {
+    receipt.user_cpu_ns != None && receipt.system_cpu_ns != None
+}
+
+// Whether a receipt's peak, when it has one, is past `own`, this program's
+// peak before the child started: a peak no larger could be this program's
+// own memory, which a child starts inside, so the receipt leaves it out.
+attributed: fn(receipt: process.ProcessReceipt, own: Int) -> Bool {
+    if receipt.peak_memory_bytes == .Val(peak) { return peak > own }
+    true
+}
+
+run: fn() IOError! {
+    exe: os.executable()
+    mode: process.args().get(0) ?? ""
+    if mode == {
+        "hog" -> {
+            // 512 MiB, past any peak of the program that starts it, sized
+            // at run time (one argument): a size made of constants would be
+            // built while compiling.
+            held: "x".repeat(512 * MIB * process.args().len())
+            print("held {held.len() /% MIB} MiB")
+            process.exit(0)
+        }
+        "spin" -> {
+            print("spun: {spin(3000000) >= 0}")
+            process.exit(0)
+        }
+        else -> {}
+    }
+
+    // A small child: its CPU time, and a peak only when it is its own.
+    own_before: os.usage()!.peak_memory
+    before: process.run_spec(process.cmd(["sh", "-c", "exit 0"]))!
+    print("small child: CPU time recorded: {timed(before)}")
+    print("small child: a peak only past this program's own: {attributed(before, own_before)}")
+
+    hog: process.run_spec(process.cmd([exe.copy(), "hog"]).stdout(.Capture))!
+    print("large child: {hog.output.trim()}")
+    print("large child: its peak covers what it held: {(hog.peak_memory_bytes ?? -1) >= 512 * MIB}")
+
+    // The same small child after the large one: a running maximum over
+    // every waited child (sys.usage(.Children)) would carry the large
+    // child's 512 MiB into it.
+    own_after: os.usage()!.peak_memory
+    after: process.run_spec(process.cmd(["sh", "-c", "exit 0"]))!
+    print("small child after it: not the large one's peak: {(after.peak_memory_bytes ?? 0) < 512 * MIB}")
+    print("small child after it: a peak only past this program's own: {attributed(after, own_after)}")
+
+    // CPU time is the child's own work, user and system apart.
+    spun: process.run_spec(process.cmd([exe.copy(), "spin"]).stdout(.Capture))!
+    print("busy child: {spun.output.trim()}")
+    print("busy child: user CPU time recorded: {(spun.user_cpu_ns ?? -1) > 0 && (spun.system_cpu_ns ?? -1) >= 0}")
+
+    // A failed child is reaped like any other, so its receipt has usage too.
+    failed: process.run_spec(process.cmd(["sh", "-c", "exit 3"]))!
+    print("failed child: exit {failed.code}, CPU time recorded: {timed(failed)}")
+
+    // A pipeline reports its largest step's peak and its steps' summed CPU.
+    // The first step writes nothing, so no step can meet a closed pipe.
+    piped: process.pipeline([process.cmd(["sh", "-c", "exit 0"]), process.cmd([exe, "hog"])])!
+    print("pipeline: {piped.output.trim()}")
+    print("pipeline: the largest step's peak: {(piped.peak_memory_bytes ?? -1) >= 512 * MIB}")
+    print("pipeline: CPU time recorded: {(piped.user_cpu_ns ?? -1) + (piped.system_cpu_ns ?? -1) > 0}")
+}

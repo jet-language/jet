@@ -1,57 +1,32 @@
 // SPDX-only proofs use the canonical ByteText helpers, not a trim copy.
 use {
-    jet_pkg_model.[LockSource, PackagePolicy, PackagePolicyException, PolicySourceMap, pkg_lock_write]
-    jetpack_publication.[
-        PUBLICATION_U64_MAX,
-        PublicationAdvisory,
-        PublicationAdvisoryFeed,
-        PublicationDiagnosticError,
-        PublicationExampleCoverage,
-        PublicationGateState,
-        PublicationIndexEntry,
-        PublicationNamePolicyDecision,
-        PublicationNamePolicyFinding,
-        PublicationPackagePolicyError,
-        PublicationPackagePolicyReceipt,
-        publication_active_source_exception_at,
-        publication_advisory_feed_payload,
-        publication_advisory_feed_text,
-        publication_advisory_gate_status,
-        publication_advisory_now,
-        publication_advisory_trust_path,
-        publication_authorize_package_candidate,
-        publication_blocked_reasons,
-        publication_community_gate_error,
-        publication_community_gate_status,
-        publication_community_open,
-        publication_community_with_name,
-        publication_matching_source_rule,
-        publication_package_policy_diagnostic,
-        publication_package_policy_edge_diagnostic,
-        publication_parse_advisory_feed,
-        publication_parse_spdx_expression,
-        publication_pattern_matches,
-        publication_policy_fingerprint,
-        publication_policy_fingerprint_text,
-        publication_policy_receipt_summary,
-        publication_sign_bytes,
-        publication_validate_spdx_license,
-        publication_with_examples,
-    ]
+    shared5: jet_pkg_model.shared5
+    sem_ver: jetpack_publication.sem_ver
     files: core.files
     sys: core.sys
     publication_advisory_crypto: core.crypto
 }
+use {
+    advisory
+    advisory_mod: jetpack_publication.advisory
+    jetpack_publication_mod: jetpack_publication.shared
+    name_policy: jetpack_publication.name_policy
+    policy_mod: jetpack_publication.policy
+    resolve: jetpack_publication.resolve
+    shared4: jet_pkg_model.shared4
+    sign: jetpack_publication.sign
+    tier: jetpack_publication.tier
+}
 
 publication_policy_test_ids: fn(raw: String) -> [String] {
-    if publication_parse_spdx_expression(raw) == {
+    if policy_mod.publication_parse_spdx_expression(raw) == {
         .Ok(ids) -> ids
         .Err(error) -> panic(error.detail)
     }
 }
 
 publication_policy_test_spdx_error: fn(raw: String) -> String {
-    if publication_parse_spdx_expression(raw) == {
+    if policy_mod.publication_parse_spdx_expression(raw) == {
         .Ok(_) -> panic("expected invalid SPDX")
         .Err(error) -> error.detail
     }
@@ -94,14 +69,14 @@ publication_policy_test_spdx_error: fn(raw: String) -> String {
 // passed into tokenizer.bytes; retain the real call, never copy borrowed trim.
 // Shared ClaimsGrade.parse optional lowering #4415 and real clock ABI #4438.
 // Native gates #3593/#3598/#3597; Lock Parse codec defaults retain #4326.
-publication_policy_test_receipt: fn(result: PublicationPackagePolicyReceipt PublicationPackagePolicyError!) -> PublicationPackagePolicyReceipt {
+publication_policy_test_receipt: fn(result: policy_mod.PublicationPackagePolicyReceipt policy_mod.PublicationPackagePolicyError!) -> policy_mod.PublicationPackagePolicyReceipt {
     if result == {
         .Ok(receipt) -> receipt
         .Err(error) -> panic(error.detail)
     }
 }
 
-publication_policy_test_error: fn(result: PublicationPackagePolicyReceipt PublicationPackagePolicyError!) -> PublicationPackagePolicyError {
+publication_policy_test_error: fn(result: policy_mod.PublicationPackagePolicyReceipt policy_mod.PublicationPackagePolicyError!) -> policy_mod.PublicationPackagePolicyError {
     if result == {
         .Ok(_) -> panic("expected policy refusal")
         .Err(error) -> error
@@ -109,11 +84,11 @@ publication_policy_test_error: fn(result: PublicationPackagePolicyReceipt Public
 }
 
 #Test("publication policy valid_spdx_and_mapped_source_emit_receipt") {
-    ^policy: PackagePolicy.default()
+    ^policy: shared4.PackagePolicy.default()
     policy.licenses = Val([String]{"MIT", "Apache-2.0"})
-    policy.source_maps = [PolicySourceMap]{PolicySourceMap{pattern: "Acme.*", sources: [String]{"internal"}}}
-    receipt: publication_policy_test_receipt(publication_authorize_package_candidate(policy, "Acme.Widget", "1.2.3", Val("MIT OR Apache-2.0"), "internal"))
-    assert(publication_policy_receipt_summary(receipt).contains("source-rule=Acme.*"))
+    policy.source_maps = [shared4.SourceMap]{shared4.SourceMap{pattern: "Acme.*", sources: [String]{"internal"}}}
+    receipt: publication_policy_test_receipt(policy_mod.publication_authorize_package_candidate(policy, "Acme.Widget", "1.2.3", Val("MIT OR Apache-2.0"), "internal"))
+    assert(policy_mod.publication_policy_receipt_summary(receipt).contains("source-rule=Acme.*"))
     assert(receipt.fingerprint.starts_with("sha256-"))
     assert_eq(receipt.source_rule, "Acme.* => [internal]")
     assert_eq(receipt.exception, None)
@@ -121,45 +96,45 @@ publication_policy_test_error: fn(result: PublicationPackagePolicyReceipt Public
 }
 
 #Test("publication policy invalid_license_and_unmapped_source_fail_closed") {
-    if publication_validate_spdx_license(Val("not a license")) == {
+    if policy_mod.publication_validate_spdx_license(Val("not a license")) == {
         .Ok(_) -> { panic("invalid SPDX accepted") }
         .Err(_) -> {}
     }
-    ^policy: PackagePolicy.default()
+    ^policy: shared4.PackagePolicy.default()
     policy.licenses = Val([String]{"MIT"})
-    policy.source_maps = [PolicySourceMap]{PolicySourceMap{pattern: "widget", sources: [String]{"internal"}}}
-    error: publication_policy_test_error(publication_authorize_package_candidate(policy, "widget", "1.0.0", Val("MIT"), "public"))
+    policy.source_maps = [shared4.SourceMap]{shared4.SourceMap{pattern: "widget", sources: [String]{"internal"}}}
+    error: publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "widget", "1.0.0", Val("MIT"), "public"))
     assert_eq(error.detail, "`widget#1.0.0` source authority `public` is not allowed by its source mapping")
     assert_eq(error.fix, "use an allowed source for `widget`, or add `public` to its `policy.sources` rule")
 }
 
 #Test("publication policy license error and allow list precedence") {
-    ^policy: PackagePolicy.default()
+    ^policy: shared4.PackagePolicy.default()
     loop license in ([String?]{None, Val(""), Val(" \t\n")}) {
-        error: publication_policy_test_error(publication_authorize_package_candidate(policy, "x", "1", license, "local"))
+        error: publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "x", "1", license, "local"))
         assert_eq(error.detail, "`x#1` has no SPDX license expression")
     }
     policy.licenses = Val([String]{"MIT", "invalid entry"})
-    invalid: publication_policy_test_error(publication_authorize_package_candidate(policy, "x", "1", Val("MIT OR @"), "local"))
+    invalid: publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "x", "1", Val("MIT OR @"), "local"))
     assert_eq(invalid.detail, "`x#1` has invalid SPDX metadata: unsupported character `@`")
     assert_eq(invalid.fix, "publish a valid SPDX expression such as `MIT` or `MIT OR Apache-2.0`, then refresh the trusted registry metadata")
-    unusable: publication_policy_test_error(publication_authorize_package_candidate(policy, "x", "1", Val("MIT OR NONE"), "local"))
+    unusable: publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "x", "1", Val("MIT OR NONE"), "local"))
     assert_eq(unusable.detail, "`x#1` does not make a usable SPDX license claim")
-    assert_eq(publication_policy_test_error(publication_authorize_package_candidate(policy, "x", "1", Val("NOASSERTION"), "local")).detail, unusable.detail)
-    assert_eq(publication_policy_test_error(publication_authorize_package_candidate(policy, "x", "1", Val("MIT"), "local")).detail, "package policy has invalid SPDX allow-list entry `invalid entry`: expected an SPDX operator or closing parenthesis")
+    assert_eq(publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "x", "1", Val("NOASSERTION"), "local")).detail, unusable.detail)
+    assert_eq(publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "x", "1", Val("MIT"), "local")).detail, "package policy has invalid SPDX allow-list entry `invalid entry`: expected an SPDX operator or closing parenthesis")
     policy.licenses = Val([String]{"MIT OR Apache-2.0", "LLVM-exception"})
-    allowed: publication_policy_test_receipt(publication_authorize_package_candidate(policy, "x", "1", Val(" MIT WITH LLVM-exception "), "local"))
+    allowed: publication_policy_test_receipt(policy_mod.publication_authorize_package_candidate(policy, "x", "1", Val(" MIT WITH LLVM-exception "), "local"))
     assert_eq(allowed.license, "MIT WITH LLVM-exception")
     assert_eq(allowed.source_rule, "")
-    outside: publication_policy_test_error(publication_authorize_package_candidate(policy, "x", "1", Val("MIT OR GPL-3.0"), "local"))
+    outside: publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "x", "1", Val("MIT OR GPL-3.0"), "local"))
     assert_eq(outside.detail, "`x#1` license `GPL-3.0` is outside the SPDX allow-list")
     assert_eq(outside.fix, "add `GPL-3.0` to `policy.licenses: .Allow([...])`, or use a package whose license is already allowed")
     policy.licenses = Val([String]{})
-    assert_eq(publication_policy_test_error(publication_authorize_package_candidate(policy, "x", "1", Val("MIT"), "local")).detail, "`x#1` license `MIT` is outside the SPDX allow-list")
+    assert_eq(publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "x", "1", Val("MIT"), "local")).detail, "`x#1` license `MIT` is outside the SPDX allow-list")
 }
 
 #Test("publication policy source longest prefix exact and last tie") {
-    rules: [PolicySourceMap]{
+    rules: [shared4.SourceMap]{
         {pattern: "*", sources: [String]{"default"}},
         {pattern: "Acme.*", sources: [String]{"one"}},
         {pattern: "Acme.Widget*", sources: [String]{"prefix"}},
@@ -167,82 +142,82 @@ publication_policy_test_error: fn(result: PublicationPackagePolicyReceipt Public
         {pattern: "Acme.Widget*", sources: [String]{"later-prefix"}},
         {pattern: "Acme.Widget", sources: [String]{"last-exact"}},
     }
-    assert_eq(publication_matching_source_rule(rules, "Acme.Widget"), Val(5))
-    assert_eq(publication_matching_source_rule(rules, "Acme.Widget.Sub"), Val(4))
-    assert_eq(publication_matching_source_rule(rules, "Acme.Other"), Val(1))
-    assert_eq(publication_matching_source_rule(rules, "other"), Val(0))
-    assert(!publication_pattern_matches("Acme.*.X", "Acme.Z.X"))
-    assert(publication_pattern_matches("é*", "éclair"))
-    ^policy: PackagePolicy.default()
-    policy.source_maps = [PolicySourceMap]{PolicySourceMap{pattern: "x", sources: [String]{"private"}}}
-    error: publication_policy_test_error(publication_authorize_package_candidate(policy, "y", "2", Val("MIT"), "public"))
+    assert_eq(policy_mod.publication_matching_source_rule(rules, "Acme.Widget"), Val(5))
+    assert_eq(policy_mod.publication_matching_source_rule(rules, "Acme.Widget.Sub"), Val(4))
+    assert_eq(policy_mod.publication_matching_source_rule(rules, "Acme.Other"), Val(1))
+    assert_eq(policy_mod.publication_matching_source_rule(rules, "other"), Val(0))
+    assert(!policy_mod.publication_pattern_matches("Acme.*.X", "Acme.Z.X"))
+    assert(policy_mod.publication_pattern_matches("é*", "éclair"))
+    ^policy: shared4.PackagePolicy.default()
+    policy.source_maps = [shared4.SourceMap]{shared4.SourceMap{pattern: "x", sources: [String]{"private"}}}
+    error: publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "y", "2", Val("MIT"), "public"))
     assert_eq(error.detail, "`y#2` has no source mapping for authority `public`")
     assert_eq(error.fix, "add a `policy.sources` rule for `y` that names `public`")
     // Exceptions record reviewed evidence; they do NOT waive license/source rules.
-    policy.exceptions = [PackagePolicyException]{PackagePolicyException{id: "e", scope: "y#2", reason: "reviewed", expires_at: 9223372036854775807}}
-    assert_eq(publication_policy_test_error(publication_authorize_package_candidate(policy, "y", "2", Val("MIT"), "public")).detail, error.detail)
+    policy.exceptions = [shared4.PackagePolicyException]{shared4.PackagePolicyException{id: "e", scope: "y#2", reason: "reviewed", expires_at: 9223372036854775807}}
+    assert_eq(publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "y", "2", Val("MIT"), "public")).detail, error.detail)
 }
 
 #Test("publication policy source exception exact identity strict expiry first active") {
-    expired: PackagePolicyException{id: "expired", scope: "x#1", reason: "old", expires_at: 100}
-    active: PackagePolicyException{id: "active", scope: "x#1", reason: "reviewed", expires_at: 101}
-    later: PackagePolicyException{id: "later", scope: "x#1", reason: "also reviewed", expires_at: 102}
-    exceptions: [PackagePolicyException]{expired, active.copy(), later.copy()}
-    assert_eq(publication_active_source_exception_at(exceptions, "x", "1", 100), Val(active))
-    assert_eq(publication_active_source_exception_at(exceptions, "x", "1", 101), Val(later))
-    assert_eq(publication_active_source_exception_at(exceptions, "x", "1", 102), None)
-    assert_eq(publication_active_source_exception_at(exceptions, "x", "2", 99), None)
-    assert_eq(publication_active_source_exception_at(exceptions, "xx", "1", 99), None)
-    ^policy: PackagePolicy.default()
-    policy.exceptions = [PackagePolicyException]{PackagePolicyException{id: "review", scope: "x#1", reason: "approved", expires_at: 9223372036854775807}}
-    receipt: publication_policy_test_receipt(publication_authorize_package_candidate(policy, "x", "1", Val("MIT"), "local"))
+    expired: shared4.PackagePolicyException{id: "expired", scope: "x#1", reason: "old", expires_at: 100}
+    active: shared4.PackagePolicyException{id: "active", scope: "x#1", reason: "reviewed", expires_at: 101}
+    later: shared4.PackagePolicyException{id: "later", scope: "x#1", reason: "also reviewed", expires_at: 102}
+    exceptions: [shared4.PackagePolicyException]{expired, active.copy(), later.copy()}
+    assert_eq(policy_mod.publication_active_source_exception_at(exceptions, "x", "1", 100), Val(active))
+    assert_eq(policy_mod.publication_active_source_exception_at(exceptions, "x", "1", 101), Val(later))
+    assert_eq(policy_mod.publication_active_source_exception_at(exceptions, "x", "1", 102), None)
+    assert_eq(policy_mod.publication_active_source_exception_at(exceptions, "x", "2", 99), None)
+    assert_eq(policy_mod.publication_active_source_exception_at(exceptions, "xx", "1", 99), None)
+    ^policy: shared4.PackagePolicy.default()
+    policy.exceptions = [shared4.PackagePolicyException]{shared4.PackagePolicyException{id: "review", scope: "x#1", reason: "approved", expires_at: 9223372036854775807}}
+    receipt: publication_policy_test_receipt(policy_mod.publication_authorize_package_candidate(policy, "x", "1", Val("MIT"), "local"))
     assert_eq(receipt.exception, Val("id=review;scope=x#1;reason=approved;expires=9223372036854775807"))
-    assert_eq(publication_policy_receipt_summary(receipt), "package=x#1;license=MIT;source=local;source-rule=default;fingerprint={receipt.fingerprint};exception=id=review;scope=x#1;reason=approved;expires=9223372036854775807")
+    assert_eq(policy_mod.publication_policy_receipt_summary(receipt), "package=x#1;license=MIT;source=local;source-rule=default;fingerprint={receipt.fingerprint};exception=id=review;scope=x#1;reason=approved;expires=9223372036854775807")
 }
 
 #Test("publication policy fingerprint exact Rust debug canonical bytes") {
-    ^policy: PackagePolicy.default()
-    assert_eq(publication_policy_fingerprint_text(policy), "licenses=None;sources=[];exceptions=[]")
-    assert_eq(publication_policy_fingerprint(policy), "sha256-9377e0e5898ebd8719e877a6cbb4270ecf897bf4e517567ad95b1dd6a31dcef0")
+    ^policy: shared4.PackagePolicy.default()
+    assert_eq(policy_mod.publication_policy_fingerprint_text(policy), "licenses=None;sources=[];exceptions=[]")
+    assert_eq(policy_mod.publication_policy_fingerprint(policy), "sha256-9377e0e5898ebd8719e877a6cbb4270ecf897bf4e517567ad95b1dd6a31dcef0")
     policy.licenses = Val([String]{"MIT", "Apache-2.0"})
-    policy.source_maps = [PolicySourceMap]{PolicySourceMap{pattern: "z*", sources: [String]{"public", "internal"}}, PolicySourceMap{pattern: "a", sources: [String]{"local"}}}
-    policy.exceptions = [PackagePolicyException]{PackagePolicyException{id: "b", scope: "z#2", reason: "quoted \"reason\"", expires_at: 9}, PackagePolicyException{id: "a", scope: "a#1", reason: "reviewed", expires_at: 7}}
+    policy.source_maps = [shared4.SourceMap]{shared4.SourceMap{pattern: "z*", sources: [String]{"public", "internal"}}, shared4.SourceMap{pattern: "a", sources: [String]{"local"}}}
+    policy.exceptions = [shared4.PackagePolicyException]{shared4.PackagePolicyException{id: "b", scope: "z#2", reason: "quoted \"reason\"", expires_at: 9}, shared4.PackagePolicyException{id: "a", scope: "a#1", reason: "reviewed", expires_at: 7}}
     canonical: "licenses=Some([\"Apache-2.0\", \"MIT\"]);sources=[(\"a\", [\"local\"]), (\"z*\", [\"internal\", \"public\"])];exceptions=[PackagePolicyException {{ id: \"a\", scope: \"a#1\", reason: \"reviewed\", expires_at: 7 }}, PackagePolicyException {{ id: \"b\", scope: \"z#2\", reason: \"quoted \\\"reason\\\"\", expires_at: 9 }}]"
-    assert_eq(publication_policy_fingerprint_text(policy), canonical)
-    assert_eq(publication_policy_fingerprint(policy), "sha256-8c6bc618f50d5c5cf2c4432a8139f5b841a711b5c3de070ea76eb0da5f2c45cc")
+    assert_eq(policy_mod.publication_policy_fingerprint_text(policy), canonical)
+    assert_eq(policy_mod.publication_policy_fingerprint(policy), "sha256-8c6bc618f50d5c5cf2c4432a8139f5b841a711b5c3de070ea76eb0da5f2c45cc")
     ^reordered: policy.copy()
     reordered.licenses = Val([String]{"Apache-2.0", "MIT"})
-    reordered.source_maps = [PolicySourceMap]{PolicySourceMap{pattern: "a", sources: [String]{"local"}}, PolicySourceMap{pattern: "z*", sources: [String]{"internal", "public"}}}
-    reordered.exceptions = [PackagePolicyException]{policy.exceptions[1].copy(), policy.exceptions[0].copy()}
-    assert_eq(publication_policy_fingerprint(reordered), publication_policy_fingerprint(policy))
+    reordered.source_maps = [shared4.SourceMap]{shared4.SourceMap{pattern: "a", sources: [String]{"local"}}, shared4.SourceMap{pattern: "z*", sources: [String]{"internal", "public"}}}
+    reordered.exceptions = [shared4.PackagePolicyException]{policy.exceptions[1].copy(), policy.exceptions[0].copy()}
+    assert_eq(policy_mod.publication_policy_fingerprint(reordered), policy_mod.publication_policy_fingerprint(policy))
     reordered.harden = true
-    assert_eq(publication_policy_fingerprint(reordered), publication_policy_fingerprint(policy))
+    assert_eq(policy_mod.publication_policy_fingerprint(reordered), policy_mod.publication_policy_fingerprint(policy))
     reordered.licenses = Val([String]{"MIT"})
-    assert(publication_policy_fingerprint(reordered) != publication_policy_fingerprint(policy))
-    ^duplicates: PackagePolicy.default()
+    assert(policy_mod.publication_policy_fingerprint(reordered) != policy_mod.publication_policy_fingerprint(policy))
+    ^duplicates: shared4.PackagePolicy.default()
     duplicates.licenses = Val([String]{"MIT", "MIT"})
-    assert_eq(publication_policy_fingerprint_text(duplicates), "licenses=Some([\"MIT\", \"MIT\"]);sources=[];exceptions=[]")
+    assert_eq(policy_mod.publication_policy_fingerprint_text(duplicates), "licenses=Some([\"MIT\", \"MIT\"]);sources=[];exceptions=[]")
     duplicates.licenses = Val([String]{})
-    assert_eq(publication_policy_fingerprint_text(duplicates), "licenses=Some([]);sources=[];exceptions=[]")
+    assert_eq(policy_mod.publication_policy_fingerprint_text(duplicates), "licenses=Some([]);sources=[];exceptions=[]")
 }
 
 #Test("publication policy edge and candidate diagnostic exact context") {
-    error: PublicationPackagePolicyError{detail: "missing evidence", fix: "repair the source"}
-    candidate: publication_package_policy_diagnostic(error)
+    error: policy_mod.PublicationPackagePolicyError{detail: "missing evidence", fix: "repair the source"}
+    candidate: policy_mod.publication_package_policy_diagnostic(error)
     assert_eq(candidate.code, "E2607")
     assert_eq(candidate.what, "Source-owned package policy rejected the candidate: missing evidence")
     assert_eq(candidate.fix, "Repair the source")
-    edge: publication_package_policy_edge_diagnostic("consumer", "consumer -> widget", "private", error)
+    edge: policy_mod.publication_package_policy_edge_diagnostic("consumer", "consumer -> widget", "private", error)
     assert_eq(edge.code, "E1207")
     assert_eq(edge.what, "Source-owned package policy rejected dependency edge `consumer -> widget`: missing evidence")
     assert_eq(edge.why, "Package `consumer` requested source authority `private`; policy evidence is evaluated after registry identity and before Hangar ingest")
     assert_eq(edge.fix, "Repair the source")
-    status: publication_with_examples(publication_community_with_name(.Passed, .Passed, .Passed), PublicationExampleCoverage{covered: 1, public: 1})
-    refusal: publication_community_gate_error("widget", "1.0.0", status)
+    status: tier.publication_examples_passed(tier.publication_community_gate(.Passed, .Passed, .Passed), tier.PublicationExampleCoverage{covered: 1, public: 1})
+    refusal: jetpack_publication_mod.publication_community_gate_error("widget", "1.0.0", status)
     assert_eq(refusal.code, "E2105")
     assert_eq(refusal.what, "Community-tier package `widget` 1.0.0 is refused: #1913 maintainer liveness gate(s) are closed")
     assert(refusal.why.contains("#935 live signature chain, #431 advisory audit, #1912 name policy, #1913 maintainer liveness, doc examples"))
-    examples_closed: publication_community_gate_error("widget", "1.0.0", publication_community_with_name(.Passed, .Passed, .Passed))
+    examples_closed: jetpack_publication_mod.publication_community_gate_error("widget", "1.0.0", tier.publication_community_gate(.Passed, .Passed, .Passed))
     assert_eq(examples_closed.what, "Community-tier package `widget` 1.0.0 is refused: #1913 maintainer liveness, doc examples gate(s) are closed")
 }
 
@@ -251,25 +226,25 @@ publication_policy_test_error: fn(result: PublicationPackagePolicyReceipt Public
     root: files.join(scratch, "policy-gates-{sys.pid()}")
     files.remove_all(root).drop("stale fixture may be absent")
     files.create_dir_all(files.join(root, ".jet")) !! panic("create fixture")
-    assert_eq(publication_advisory_gate_status(root), PublicationGateState.Blocked)
-    candidate: PublicationIndexEntry{name: "widget", version: "1.0.0", content_hash: "hash", fingerprint: "fp", yanked: false, tier: .Community, gate_status: publication_community_with_name(.Passed, .Passed, .Passed), public_key: "", signature: ""}
-    blocked: publication_community_gate_status(root, [PublicationIndexEntry]{}, candidate, "registry", false, PublicationNamePolicyDecision.Allow)
-    assert_eq(blocked.signature, PublicationGateState.Blocked)
-    assert_eq(blocked.audit, PublicationGateState.Blocked)
-    assert_eq(blocked.name, PublicationGateState.Passed)
-    assert_eq(blocked.liveness, PublicationGateState.Blocked)
-    bad_name: publication_community_gate_status(root, [PublicationIndexEntry]{}, candidate, "registry", true, PublicationNamePolicyDecision.Block(PublicationNamePolicyFinding.ReservedSuffix("-bin")))
-    assert_eq(bad_name.signature, PublicationGateState.Blocked)
-    assert_eq(bad_name.name, PublicationGateState.Blocked)
+    assert_eq(policy_mod.publication_advisory_gate_status(root), tier.PublicationGateState.Blocked)
+    candidate: jetpack_publication_mod.PublicationIndexEntry{name: "widget", version: "1.0.0", content_hash: "hash", fingerprint: "fp", yanked: false, tier: .Community, gate_status: tier.publication_community_gate(.Passed, .Passed, .Passed), public_key: "", signature: ""}
+    blocked: policy_mod.publication_community_gate_status(root, [jetpack_publication_mod.PublicationIndexEntry]{}, candidate, "registry", false, name_policy.PublicationNamePolicyDecision.Allow)
+    assert_eq(blocked.signature, tier.PublicationGateState.Blocked)
+    assert_eq(blocked.audit, tier.PublicationGateState.Blocked)
+    assert_eq(blocked.name, tier.PublicationGateState.Passed)
+    assert_eq(blocked.liveness, tier.PublicationGateState.Blocked)
+    bad_name: policy_mod.publication_community_gate_status(root, [jetpack_publication_mod.PublicationIndexEntry]{}, candidate, "registry", true, name_policy.PublicationNamePolicyDecision.Block(name_policy.PublicationNamePolicyFinding.ReservedSuffix("-bin")))
+    assert_eq(bad_name.signature, tier.PublicationGateState.Blocked)
+    assert_eq(bad_name.name, tier.PublicationGateState.Blocked)
     files.write(files.join(files.join(root, ".jet"), "lock"), "invalid lock") !! panic("write fixture")
-    assert_eq(publication_advisory_gate_status(root), PublicationGateState.Blocked)
+    assert_eq(policy_mod.publication_advisory_gate_status(root), tier.PublicationGateState.Blocked)
     files.remove_all(root) !! panic("remove fixture")
 }
 
 // Native Tier audit success/refusal uses JP-PUB-ADVISORY's deterministic REAL
 // Ed25519 fixture. It does not manufacture a verified policy/audit receipt.
-publication_policy_test_resign: fn(feed: ^PublicationAdvisoryFeed, seed: [U8]) PublicationDiagnosticError! {
-    feed.signature = publication_sign_bytes(seed, publication_advisory_crypto.sha256(publication_advisory_feed_payload(feed).bytes()).hex())!
+publication_policy_test_resign: fn(feed: ^advisory_mod.PublicationAdvisoryFeed, seed: [U8]) resolve.PublicationDiagnosticError! {
+    feed.signature = sign.publication_sign_bytes(seed, publication_advisory_crypto.sha256(advisory_mod.publication_advisory_feed_payload(feed).bytes()).hex())!
 }
 
 // #4438: real Core time.now ABI; #4326: canonical Lock Parse codec defaults.
@@ -283,57 +258,57 @@ publication_policy_test_resign: fn(feed: ^PublicationAdvisoryFeed, seed: [U8]) P
     files.create_dir_all(jet_dir) !! panic("create fixture")
     ^seed: [U8]{}
     loop _ in 0..<32 { seed.push(U8{17}) }
-    ^feed: publication_advisory_test_signed_feed(seed) !! panic("sign feed")
-    feed.expires_at = PUBLICATION_U64_MAX
+    ^feed: advisory.publication_advisory_test_signed_feed(seed) !! panic("sign feed")
+    feed.expires_at = sem_ver.PUBLICATION_U64_MAX
     publication_policy_test_resign(^feed, seed) !! panic("resign feed")
-    lock: publication_advisory_test_lock("widget", "1.0.0", LockSource.Root)
-    files.write(files.join(jet_dir, "lock"), pkg_lock_write(lock)) !! panic("lock fixture")
-    assert_eq(publication_advisory_gate_status(root), PublicationGateState.Blocked)
-    files.write(files.join(jet_dir, "advisories.db"), publication_advisory_feed_text(feed)) !! panic("feed fixture")
-    assert_eq(publication_advisory_gate_status(root), PublicationGateState.Blocked)
-    trust_path: publication_advisory_trust_path(root)
+    lock: advisory.publication_advisory_test_lock("widget", "1.0.0", shared5.LockSource.Root)
+    files.write(files.join(jet_dir, "lock"), shared5.pkg_lock_write(lock)) !! panic("lock fixture")
+    assert_eq(policy_mod.publication_advisory_gate_status(root), tier.PublicationGateState.Blocked)
+    files.write(files.join(jet_dir, "advisories.db"), advisory_mod.publication_advisory_feed_text(feed)) !! panic("feed fixture")
+    assert_eq(policy_mod.publication_advisory_gate_status(root), tier.PublicationGateState.Blocked)
+    trust_path: advisory_mod.publication_advisory_trust_path(root)
     files.write(trust_path, "public_key={feed.public_key}\nmin_sequence=1\n") !! panic("trust fixture")
-    assert_eq(publication_advisory_gate_status(root), PublicationGateState.Passed)
+    assert_eq(policy_mod.publication_advisory_gate_status(root), tier.PublicationGateState.Passed)
     hash: "sha256-widget"
-    candidate: PublicationIndexEntry{name: "widget", version: "1.0.0", content_hash: hash.copy(), fingerprint: "fp", yanked: false, tier: .Community, gate_status: publication_community_with_name(.Passed, .Passed, .Passed), public_key: feed.public_key, signature: publication_sign_bytes(seed, hash) !! panic("sign candidate")}
-    status: publication_community_gate_status(root, [PublicationIndexEntry]{candidate.copy()}, candidate, "registry", true, PublicationNamePolicyDecision.Allow)
-    assert_eq(status.signature, PublicationGateState.Passed)
-    assert_eq(status.audit, PublicationGateState.Passed)
-    assert_eq(status.name, PublicationGateState.Passed)
-    assert_eq(status.liveness, PublicationGateState.Blocked)
-    assert(!publication_community_open(status))
+    candidate: jetpack_publication_mod.PublicationIndexEntry{name: "widget", version: "1.0.0", content_hash: hash.copy(), fingerprint: "fp", yanked: false, tier: .Community, gate_status: tier.publication_community_gate(.Passed, .Passed, .Passed), public_key: feed.public_key.copy(), signature: sign.publication_sign_bytes(seed, hash) !! panic("sign candidate")}
+    status: policy_mod.publication_community_gate_status(root, [jetpack_publication_mod.PublicationIndexEntry]{candidate.copy()}, candidate, "registry", true, name_policy.PublicationNamePolicyDecision.Allow)
+    assert_eq(status.signature, tier.PublicationGateState.Passed)
+    assert_eq(status.audit, tier.PublicationGateState.Passed)
+    assert_eq(status.name, tier.PublicationGateState.Passed)
+    assert_eq(status.liveness, tier.PublicationGateState.Blocked)
+    assert(!tier.publication_community_open(status))
     // Doc examples run in the publish command, so the policy status leaves
     // that gate closed until the command records a passing run.
-    assert_eq(publication_blocked_reasons(status), [String]{"#1913 maintainer liveness", "doc examples"})
-    records: publication_advisory_test_feed("release|widget#1.0.0|100|third-party\nadvisory|ADV|widget|^1.0|1.0.1|security fix|high\n")
-    feed.releases = records.releases
-    feed.advisories = records.advisories
+    assert_eq(tier.publication_blocked_reasons(status), [String]{"#1913 maintainer liveness", "doc examples"})
+    records: advisory.publication_advisory_test_feed("release|widget#1.0.0|100|third-party\nadvisory|ADV|widget|^1.0|1.0.1|security fix|high\n")
+    feed.releases = records.releases.copy()
+    feed.advisories = records.advisories.copy()
     publication_policy_test_resign(^feed, seed) !! panic("sign advisory")
-    files.write(files.join(jet_dir, "advisories.db"), publication_advisory_feed_text(feed)) !! panic("advisory fixture")
-    assert_eq(publication_advisory_gate_status(root), PublicationGateState.Blocked)
-    feed.advisories = [PublicationAdvisory]{}
-    feed.issued_at = publication_advisory_now()
+    files.write(files.join(jet_dir, "advisories.db"), advisory_mod.publication_advisory_feed_text(feed)) !! panic("advisory fixture")
+    assert_eq(policy_mod.publication_advisory_gate_status(root), tier.PublicationGateState.Blocked)
+    feed.advisories = [advisory_mod.PublicationAdvisory]{}
+    feed.issued_at = advisory_mod.publication_advisory_now()
     feed.releases[0].first_seen = feed.issued_at
     publication_policy_test_resign(^feed, seed) !! panic("sign immature")
-    parsed_immature: publication_parse_advisory_feed(publication_advisory_feed_text(feed)) !! panic("well-formed immature feed")
+    parsed_immature: advisory_mod.publication_parse_advisory_feed(advisory_mod.publication_advisory_feed_text(feed)) !! panic("well-formed immature feed")
     assert_eq(parsed_immature.releases[0].first_seen, feed.issued_at)
-    files.write(files.join(jet_dir, "advisories.db"), publication_advisory_feed_text(feed)) !! panic("immaturity fixture")
-    assert_eq(publication_advisory_gate_status(root), PublicationGateState.Blocked)
+    files.write(files.join(jet_dir, "advisories.db"), advisory_mod.publication_advisory_feed_text(feed)) !! panic("immaturity fixture")
+    assert_eq(policy_mod.publication_advisory_gate_status(root), tier.PublicationGateState.Blocked)
     feed.releases[0].first_seen = 100
     feed.issued_at = 100
     feed.expires_at = 200
     publication_policy_test_resign(^feed, seed) !! panic("sign stale")
-    parsed_stale: publication_parse_advisory_feed(publication_advisory_feed_text(feed)) !! panic("well-formed stale feed")
+    parsed_stale: advisory_mod.publication_parse_advisory_feed(advisory_mod.publication_advisory_feed_text(feed)) !! panic("well-formed stale feed")
     assert_eq(parsed_stale.expires_at, 200)
-    files.write(files.join(jet_dir, "advisories.db"), publication_advisory_feed_text(feed)) !! panic("stale fixture")
-    assert_eq(publication_advisory_gate_status(root), PublicationGateState.Blocked)
-    feed.expires_at = PUBLICATION_U64_MAX
+    files.write(files.join(jet_dir, "advisories.db"), advisory_mod.publication_advisory_feed_text(feed)) !! panic("stale fixture")
+    assert_eq(policy_mod.publication_advisory_gate_status(root), tier.PublicationGateState.Blocked)
+    feed.expires_at = sem_ver.PUBLICATION_U64_MAX
     publication_policy_test_resign(^feed, seed) !! panic("sign restore")
-    files.write(files.join(jet_dir, "advisories.db"), publication_advisory_feed_text(feed)) !! panic("restored fixture")
+    files.write(files.join(jet_dir, "advisories.db"), advisory_mod.publication_advisory_feed_text(feed)) !! panic("restored fixture")
     files.write(trust_path, "public_key=wrong-key\n") !! panic("wrong trust fixture")
-    assert_eq(publication_advisory_gate_status(root), PublicationGateState.Blocked)
+    assert_eq(policy_mod.publication_advisory_gate_status(root), tier.PublicationGateState.Blocked)
     files.write(trust_path, "public_key={feed.public_key}\nmin_sequence=1\n") !! panic("restore trust")
     files.write(files.join(jet_dir, "advisories.db"), "malformed feed") !! panic("malformed fixture")
-    assert_eq(publication_advisory_gate_status(root), PublicationGateState.Blocked)
+    assert_eq(policy_mod.publication_advisory_gate_status(root), tier.PublicationGateState.Blocked)
     files.remove_all(root) !! panic("remove fixture")
 }

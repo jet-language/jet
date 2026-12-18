@@ -1,87 +1,324 @@
-use jet_foundation.[
-    NAME_ASSERT_EQ,
-    ast_name_text,
-    NameTable,
-    NAME_ASSERT,
-    NAME_DOLLAR_SITES,
-    NAME_EXPECT,
-    Name,
-    ASTTables,
-    CORE_FORMAT_NAMES,
-    Diagnostic,
-    ExprNode,
-    Item,
-    MARKER_RENAME,
-    MarkerDecl,
-    ModuleID,
-    MarkerDeclParam,
-    Program,
-    Span,
-    TAppliedRule,
-    TAppliedRuleArgumentMenu,
-    TAppliedRuleCatalog,
-    Type,
-    ast_visit_statement,
-    StmtNode,
-    ast_expr_call,
-    ast_expr_bool,
-    ast_expr_enum_lit,
-    ast_expr_field,
-    ast_expr_ident,
-    ast_expr_kind,
-    ast_expr_list_lit,
-    ast_expr_method_call,
-    ast_expr_paren,
-    ast_expr_str,
-    ast_stmt_assume_det,
-    ast_stmt_authority_scope,
-    ast_stmt_comptime_block,
-    ast_stmt_context_block,
-    ast_stmt_counted_loop,
-    ast_stmt_for,
-    ast_stmt_impure,
-    ast_stmt_kind,
-    ast_stmt_layout,
-    ast_stmt_live,
-    ast_stmt_loop,
-    ast_stmt_policy,
-    ast_stmt_reactive,
-    ast_stmt_region,
-    ast_stmt_scope_member,
-    ast_stmt_switch,
-    ast_stmt_task_group,
-    ast_stmt_transact,
-    ast_stmt_unsafe,
-    ast_stmt_while,
-    TypeID,
-    Interner,
-    InternerDelta,
-    interner,
-    TypeView,
-    types_make,
-    types_syntax,
-    ast_view_owned,
-]
+use names_mod: jet_foundation.names
+use {
+    applied_rules: jet_foundation.applied_rules
+    core_formats: jet_foundation.core_formats
+    foundation: jet_foundation.common
+    marker_names: jet_foundation.marker_names
+    syntax_registry: jet_foundation.syntax_registry
+    walk: jet_foundation.walk
+}
 
-SemaScopeMembersMarkerRule: struct {
+DeclaredTypeArgument: struct {
+    name: String,
+    ty: foundation.TypeID,
+    span: foundation.Span,
+}
+
+DSLHeaderResult: struct {
+    known: Bool,
+    block_allowed: Bool,
+    args_valid: Bool,
+    declared_type_argument: DeclaredTypeArgument?,
+    diagnostics: [foundation.Diagnostic],
+}
+
+append_name2: fn(values: ^[String], name: String) {
+    loop existing in values {
+        if existing == name {
+            return
+        }
+    }
+    values.push(name.copy())
+}
+
+site_name3: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, value: foundation.ExprNode) -> String? {
+    kind: foundation.ast_expr_kind(tables, value)
+    if kind == .Ident {
+        name: foundation.ast_expr_ident(tables, value).name
+        if names_mod.ast_name_text(ast_names, name).starts_with(".") { return Val(names_mod.ast_name_text(ast_names, name).slice(1, names_mod.ast_name_text(ast_names, name).len())) }
+        return Val(names_mod.ast_name_text(ast_names, name))
+    }
+    if kind == .Field { return Val(names_mod.ast_name_text(ast_names, foundation.ast_expr_field(tables, value).member)) }
+    if kind == .EnumLit { return Val(names_mod.ast_name_text(ast_names, foundation.ast_expr_enum_lit(tables, value).variant)) }
+    None
+}
+
+site_is_known: fn(name: String) -> Bool {
+    loop row in shared3.MARKER_RULE_SITES {
+        if row.name == name { return true }
+    }
+    false
+}
+
+registry_add_declaration: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, registry: ^shared3.MarkerRegistry, tables: foundation.ASTTables, declaration: foundation.RoleImpl) -> Bool {
+    shared3.registry_add_identity(type_table, ^type_delta, ast_names, ^registry, tables, declaration, None, None)
+}
+
+registry_add_program: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, registry: ^shared3.MarkerRegistry, program: foundation.Program) -> Bool {
+    loop declaration in shared3.marker_module_declarations(ast_names, program.items, "", false) {
+        if !registry_add_declaration(type_table, ^type_delta, ast_names, ^registry, program.tables, declaration.declaration) { return false }
+    }
+    loop item in program.items {
+        if item == .Struct(definition) && definition.tag == .Val(tag) {
+            tag_name: names_mod.ast_name_text(ast_names, tag.name)
+            sites: if tag.allows_expression { [String]{"TypeUse", "Expression"} } else { [String]{"TypeUse"} }
+            registry.marker_rules.push(
+                shared3.MarkerRule{
+                    name: tag_name.copy(),
+                    sites: sites,
+                    first_parameter_is_type: false,
+                    repeatable: false,
+                    params: [foundation.RoleParam]{},
+                    declaration_module: None,
+                    declaration_span: None,
+                },
+            )
+            append_name2(^registry.known_marker_names, tag_name)
+        }
+    }
+    true
+}
+
+// Append the `name` of each `impl Format` block a graph program declares,
+// written as one plain string. The trait is matched by name, so a package's
+// codec needs no compiler change.
+add_format_names: fn(names: ^[String], graph: shared3.RegistrationGraph) {
+    loop row in graph.modules {
+        loop item in row.program.items {
+            if item == .Struct(definition) {
+                loop block in definition.trait_impls {
+                    if !shared3.graph_name_is(graph, block.trait_name, "Format") { skip }
+                    loop constant in block.constants {
+                        if constant.name == (names_mod.Name{id: U32{239}}) && foundation.ast_expr_kind(row.program.tables, constant.value) == .Str {
+                            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                            parts: foundation.ast_view_owned(foundation.ast_expr_str(row.program.tables, constant.value).parts)
+                            if parts.len() == 1 && parts[0] == .Lit(text) {
+                                append_name2(^names, shared3.graph_name_text(graph, text))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Whether the marker rows module `module_identity` reads are final: the graph
+// is complete, or keep-going settled its package
+// (sema_registration_package_settled) and each module its imports name
+// (sema_marker_module_visible_declarations reads their declarations).
+marker_rows_settled: fn(graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID) -> Bool {
+    if graph.complete { return true }
+    if !shared3.registration_package_settled(graph, module_identity) { return false }
+    loop edge in graph.edges {
+        if edge.source_module_identity != module_identity { skip }
+        target: shared3.registration_module_index2(graph, edge.target_module_identity) ?? skip
+        if !shared3.registration_module_settled(graph, target) { return false }
+    }
+    true
+}
+
+// `scope_members` the member vocabulary an applied-rule block declares; `#Test`
+// is the only marker with members, and its words are the `SCOPE_TEST_*` rows
+// of the syntax registry.
+vocabulary2: fn(marker: String) -> [String]? {
+    if marker == marker_names.MARKER_TEST {
+        return Val([String]{syntax_registry.SCOPE_TEST_SETUP, syntax_registry.SCOPE_TEST_EXPECT_FAIL, syntax_registry.SCOPE_TEST_TIMEOUT, syntax_registry.SCOPE_TEST_SKIP, syntax_registry.SCOPE_TEST_MEASURE, syntax_registry.SCOPE_TEST_CASES})
+    }
+    None
+}
+
+// A top-level `#Test` whose body never calls `assert`/`assert_eq` or
+// `expect(…).snapshot` is L2901. The walk reads every expression the body
+// holds, nested blocks and lambdas included.
+check_assertionless_tests: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, items: [foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
+    loop item in items {
+        if item == .Test(test) {
+            ^found: false
+            loop statement in test.body {
+                ^visit_exprs_443: [foundation.ExprNode]{}
+                walk.ast_visit_statement(tables, tables, statement, fn(^visit_exprs_443, expression: foundation.ExprNode) { visit_exprs_443.push(expression) }, true)
+                loop expression in visit_exprs_443 {
+                    if note_assertion(ast_names, tables, expression) { found = true }
+                }
+            }
+            if !found {
+                diagnostics.push(shared3.lint2("L2901", test.span, "This #Test block has no assertions.", "A test with no assertions cannot find bugs because it always passes.", "Add at least one assertion, or remove the test if it only exercises compilation."))
+            }
+        }
+    }
+}
+
+note_assertion: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expression: foundation.ExprNode) -> Bool {
+    if foundation.ast_expr_kind(tables, expression) == {
+        .Call -> {
+            call_view: foundation.ast_expr_call(tables, expression)
+            call: call_view.call
+            call.name == names_mod.NAME_ASSERT || call.name == names_mod.NAME_ASSERT_EQ
+        }
+        .MethodCall -> {
+            method_call_view: foundation.ast_expr_method_call(tables, expression)
+            receiver: method_call_view.receiver
+            method: method_call_view.method
+            names_mod.ast_name_text(ast_names, method) == "snapshot" && is_expect_call(tables, receiver)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
+    }
+}
+
+is_expect_call: fn(tables: foundation.ASTTables, expression: foundation.ExprNode) -> Bool {
+    if foundation.ast_expr_kind(tables, expression) == {
+        .Call -> {
+            call_view: foundation.ast_expr_call(tables, expression)
+            call: call_view.call
+            call.name == names_mod.NAME_EXPECT
+        }
+        .Paren -> {
+            paren_view: foundation.ast_expr_paren(tables, expression)
+            inner: paren_view.value
+            is_expect_call(tables, inner)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
+    }
+}
+
+// Each direct-child member is validated against the marker's vocabulary;
+// anything deeper is nested.
+check_marker_body: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, marker: String, body: [foundation.StmtNode], diagnostics: ^[foundation.Diagnostic]) {
+    loop (index, statement) in body {
+        if foundation.ast_stmt_kind(tables, statement) == .ScopeMember {
+            scope_member_view: foundation.ast_stmt_scope_member(tables, statement)
+            name: scope_member_view.name
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            member_body: foundation.ast_view_owned(scope_member_view.body)
+            dsl: scope_member_view.dsl
+            dot_span: scope_member_view.dot_span
+            if dsl { skip }
+            validate_member(marker, names_mod.ast_name_text(ast_names, name), index == 0, dot_span, ^diagnostics)
+            walk5(ast_names, tables, member_body, true, ^diagnostics)
+            skip
+        }
+        walk_children(ast_names, tables, statement, true, ^diagnostics)
+    }
+}
+
+// E0614 for a marker without members or a name outside its vocabulary, E0616
+// for a `.setup` that is not the first statement.
+validate_member: fn(marker: String, name: String, is_first: Bool, dot_span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) {
+    ^vocabulary: [String]{}
+    if vocabulary2(marker) == {
+        .Val(found) -> { vocabulary = found }
+        .None -> {
+            diagnostics.push(shared3.error2("E0614", dot_span, "`#{marker}` blocks have no members", "only some rule blocks declare a `.member {{ … }}` vocabulary; `#{marker}` isn't one of them", "remove this `.{name}` block"))
+            return
+        }
+    }
+    if !vocabulary.contains(name) {
+        ^listed: ""
+        loop (index, member) in vocabulary {
+            if index > 0 { listed = "{listed}, " }
+            listed = "{listed}`.{member}`"
+        }
+        diagnostics.push(shared3.error2("E0614", dot_span, "`.{name}` isn't a member of `#{marker}`", "a `#{marker}` block understands these members: {listed}", "use one of {listed}, or remove this block"))
+        return
+    }
+    if name == syntax_registry.SCOPE_TEST_SETUP && !is_first {
+        diagnostics.push(shared3.error2("E0616", dot_span, "`.setup` must be the first statement in the test", "`.setup` marks the test's initialization; anything before it would run first", "move `.setup {{ … }}` to the top of the block"))
+    }
+}
+
+// Nested dot members (nested = true, E0618) or all of them (E0615): every dot
+// member anywhere in `body`, through control blocks and member bodies.
+walk5: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, body: [foundation.StmtNode], nested: Bool, diagnostics: ^[foundation.Diagnostic]) {
+    loop statement in body {
+        if foundation.ast_stmt_kind(tables, statement) == .ScopeMember {
+            scope_member_view: foundation.ast_stmt_scope_member(tables, statement)
+            name: scope_member_view.name
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            member_body: foundation.ast_view_owned(scope_member_view.body)
+            dsl: scope_member_view.dsl
+            dot_span: scope_member_view.dot_span
+            if !dsl {
+                diagnostic: if nested { shared3.error2("E0618", dot_span, "scope members can't be nested", "each `.{names_mod.ast_name_text(ast_names, name)}`-style member is a top-level region of the block; nesting one inside another member or a control block has no meaning", "move `.{names_mod.ast_name_text(ast_names, name)} {{ … }}` out to the top level of the block") } else { shared3.error2("E0615", dot_span, "`.{names_mod.ast_name_text(ast_names, name)}` only works inside a marker block that declares it", "a leading-dot member statement resolves against the enclosing applied rule's vocabulary — here there is no such block", "move it inside a `#Test(\"…\") {{ … }}` block, or write an ordinary statement") }
+                diagnostics.push(diagnostic)
+            }
+            walk5(ast_names, tables, member_body, nested, ^diagnostics)
+            skip
+        }
+        walk_children(ast_names, tables, statement, nested, ^diagnostics)
+    }
+}
+
+// Walks every statement block a statement carries, in place (arms in order,
+// then the else body).
+walk_children: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, statement: foundation.StmtNode, nested: Bool, diagnostics: ^[foundation.Diagnostic]) {
+    if foundation.ast_stmt_kind(tables, statement) == {
+        .Switch -> {
+            switch_view: foundation.ast_stmt_switch(tables, statement)
+            arms: switch_view.arms
+            else_body: switch_view.else_body
+            loop arm in arms { walk5(ast_names, tables, arm.body, nested, ^diagnostics) }
+            if else_body == .Val(body) { walk5(ast_names, tables, body.copy(), nested, ^diagnostics) }
+        }
+        .Loop -> {
+            loop_view: foundation.ast_stmt_loop(tables, statement)
+            body: loop_view.body
+            walk5(ast_names, tables, body.copy(), nested, ^diagnostics)
+        }
+        .Marked -> {
+            marked_view: foundation.ast_stmt_marked(tables, statement)
+            if marked_view.kind == {
+                .Shield | .Switched(_) -> {}
+                .Unsafe(_, _) | .Impure(_, _) | .Reactive | .Region(_, _) | .Policy(_) | .Layout(_, _) | .ContextBlock(_) | .Live | .AssumeDet(_, _) | .Transact(_) -> {
+                    body: marked_view.body
+                    walk5(ast_names, tables, body.copy(), nested, ^diagnostics)
+                }
+            }
+        }
+        .TaskGroup -> {
+            task_group_view: foundation.ast_stmt_task_group(tables, statement)
+            body: task_group_view.body
+            walk5(ast_names, tables, body.copy(), nested, ^diagnostics)
+        }
+        .AuthorityScope -> {
+            authority_scope_view: foundation.ast_stmt_authority_scope(tables, statement)
+            body: authority_scope_view.body
+            walk5(ast_names, tables, body.copy(), nested, ^diagnostics)
+        }
+        .ComptimeBlock -> {
+            comptime_block_view: foundation.ast_stmt_comptime_block(tables, statement)
+            body: comptime_block_view.body
+            walk5(ast_names, tables, body.copy(), nested, ^diagnostics)
+        }
+        .ScopeMember -> {
+            scope_member_view: foundation.ast_stmt_scope_member(tables, statement)
+            body: scope_member_view.body
+            walk5(ast_names, tables, body.copy(), nested, ^diagnostics)
+        }
+        .Expr | .Val | .Assign | .Return | .Jump | .Defer | .ComptimeIf | .ComptimeSwitch | .Emit | .DeferClose -> {}
+    }
+}
+
+shared3: module {
+MarkerRule: struct {
     name: String,
     sites: [String],
     first_parameter_is_type: Bool,
     repeatable: Bool,
-    params: [MarkerDeclParam],
+    params: [foundation.RoleParam],
     group: Bool{false},
-    declaration_module: ModuleID?{None},
-    declaration_span: Span?{None},
+    declaration_module: names_mod.ModuleID?{None},
+    declaration_span: foundation.Span?{None},
     // How an application spells the rule when that differs from `name`: a
     // marker an imported module declares is written through the import's
     // local name (`Marks.Audited`).
     written: String{""},
 }
 
-SemaScopeMembersMarkerRegistry: struct {
-    applied_rules: [TAppliedRule],
-    argument_menus: [TAppliedRuleArgumentMenu],
-    marker_rules: [SemaScopeMembersMarkerRule],
+MarkerRegistry: struct {
+    applied_rules: [applied_rules.TAppliedRule],
+    argument_menus: [applied_rules.TAppliedRuleArgumentMenu],
+    marker_rules: [MarkerRule],
     known_marker_names: [String],
     function_allowed_markers: [String],
     block_allowed_markers: [String],
@@ -91,59 +328,20 @@ SemaScopeMembersMarkerRegistry: struct {
     format_names: [String],
 }
 
-SemaScopeMembersDeclaredTypeArgument: struct {
-    name: String,
-    ty: TypeID,
-    span: Span,
-}
-
-SemaScopeMembersDSLHeaderResult: struct {
-    known: Bool,
-    block_allowed: Bool,
-    args_valid: Bool,
-    declared_type_argument: SemaScopeMembersDeclaredTypeArgument?,
-    diagnostics: [Diagnostic],
-}
-
-sema_scope_members_append_name: fn(values: ^[String], name: String) {
-    loop existing in values {
-        if existing == name {
-            return
-        }
-    }
-    values.push(name.copy())
-}
-
-sema_scope_members_site_name: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode) -> String? {
-    kind: ast_expr_kind(tables, value)
-    if kind == .Ident {
-        name: ast_expr_ident(tables, value).name
-        if ast_name_text(ast_names, name).starts_with(".") { return Val(ast_name_text(ast_names, name).slice(1, ast_name_text(ast_names, name).len())) }
-        return Val(ast_name_text(ast_names, name))
-    }
-    if kind == .Field { return Val(ast_name_text(ast_names, ast_expr_field(tables, value).member)) }
-    if kind == .EnumLit { return Val(ast_name_text(ast_names, ast_expr_enum_lit(tables, value).variant)) }
-    None
-}
-
-sema_scope_members_site_is_known: fn(name: String) -> Bool {
-    name == "Package" || name == "File" || name == "Module" || name == "Function" || name == "Method" || name == "Block" || name == "Statement" || name == "Expression" || name == "Type" || name == "Impl" || name == "Trait" || name == "Declaration" || name == "Constant" || name == "Field" || name == "Variant" || name == "Parameter" || name == "Test" || name == "Arm" || name == "TypeUse" || name == "FunctionType"
-}
-
 // The `$sites` a marker declaration names; `tables` are the AST tables of the
 // module that declares it.
-sema_scope_members_declared_sites: fn(ast_names: NameTable, tables: ASTTables, declaration: MarkerDecl) -> [String]? {
+declared_sites: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, declaration: foundation.RoleImpl) -> [String]? {
     ^found: false
     loop parameter_index in 0..<declaration.params.len() {
-        if declaration.params[parameter_index].name != NAME_DOLLAR_SITES { skip }
+        if declaration.params[parameter_index].name != names_mod.NAME_DOLLAR_SITES { skip }
         found = true
         value: declaration.params[parameter_index].value ?? return None
-        if ast_expr_kind(tables, value) != .ListLit { return None }
+        if foundation.ast_expr_kind(tables, value) != .ListLit { return None }
         ^sites: [String]{}
-        loop item in ast_expr_list_lit(tables, value).elements {
-            site: sema_scope_members_site_name(ast_names, tables, item) ?? return None
-            if !sema_scope_members_site_is_known(site) { return None }
-            sema_scope_members_append_name(^sites, site)
+        loop item in foundation.ast_expr_list_lit(tables, value).elements {
+            site: site_name3(ast_names, tables, item) ?? return None
+            if !site_is_known(site) { return None }
+            append_name2(^sites, site)
         }
         return Val(sites)
     }
@@ -151,96 +349,83 @@ sema_scope_members_declared_sites: fn(ast_names: NameTable, tables: ASTTables, d
     None
 }
 
-sema_scope_members_declared_repeatable: fn(tables: ASTTables, declaration: MarkerDecl) -> Bool? {
+declared_repeatable: fn(tables: foundation.ASTTables, declaration: foundation.RoleImpl) -> Bool? {
     loop parameter_index in 0..<declaration.params.len() {
-        if declaration.params[parameter_index].name != Name{id: U32{202}} { skip }
+        if declaration.params[parameter_index].name != (names_mod.Name{id: U32{202}}) { skip }
         value: declaration.params[parameter_index].value ?? return None
-        if ast_expr_kind(tables, value) != .Bool { return None }
-        return Val(ast_expr_bool(tables, value).value)
+        if foundation.ast_expr_kind(tables, value) != .Bool { return None }
+        return Val(foundation.ast_expr_bool(tables, value).value)
     }
     Val(false)
 }
 
-sema_scope_members_first_parameter_is_type: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, declaration: MarkerDecl) -> Bool {
+first_parameter_is_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, declaration: foundation.RoleImpl) -> Bool {
     loop parameter_index in 0..<declaration.params.len() {
-        if ast_name_text(ast_names, declaration.params[parameter_index].name).starts_with("$") { skip }
-        return declaration.params[parameter_index].ty == (Val(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: "Type"}))))
+        if names_mod.ast_name_text(ast_names, declaration.params[parameter_index].name).starts_with("$") { skip }
+        return declaration.params[parameter_index].ty == (Val(foundation.types_syntax(type_table, type_delta, foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "Type"}))))
     }
     false
 }
 
-sema_scope_members_registry_add_declaration: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, registry: ^SemaScopeMembersMarkerRegistry, tables: ASTTables, declaration: MarkerDecl) -> Bool {
-    sema_scope_members_registry_add_identity(type_table, ^type_delta, ast_names, ^registry, tables, declaration, None, None)
-}
-
 // Registers `declaration`, read through `tables`, the AST tables of the
 // module that declares it.
-sema_scope_members_registry_add_identity: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, registry: ^SemaScopeMembersMarkerRegistry, tables: ASTTables, declaration: MarkerDecl, identity: ModuleID?, span: Span?) -> Bool {
+registry_add_identity: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, registry: ^MarkerRegistry, tables: foundation.ASTTables, declaration: foundation.RoleImpl, identity: names_mod.ModuleID?, span: foundation.Span?) -> Bool {
     loop existing in registry.marker_rules {
-        if existing.name == ast_name_text(ast_names, declaration.name) && existing.declaration_module == identity && existing.declaration_span == span {
+        if existing.name == names_mod.ast_name_text(ast_names, declaration.name) && existing.declaration_module == identity && existing.declaration_span == span {
             return identity != None
         }
     }
     if declaration.group != None {
         registry.marker_rules.push(
-            SemaScopeMembersMarkerRule{
-                name: ast_name_text(ast_names, declaration.name),
+            MarkerRule{
+                name: names_mod.ast_name_text(ast_names, declaration.name),
                 sites: [String]{},
                 first_parameter_is_type: false,
                 repeatable: false,
-                params: [MarkerDeclParam]{},
+                params: [foundation.RoleParam]{},
                 group: true,
                 declaration_module: identity.copy(),
                 declaration_span: span.copy(),
             },
         )
-        sema_scope_members_append_name(^registry.known_marker_names, ast_name_text(ast_names, declaration.name))
+        append_name2(^registry.known_marker_names, names_mod.ast_name_text(ast_names, declaration.name))
         return true
     }
-    sites: sema_scope_members_declared_sites(ast_names, tables, declaration) ?? return false
-    repeatable: sema_scope_members_declared_repeatable(tables, declaration) ?? return false
+    sites: declared_sites(ast_names, tables, declaration) ?? return false
+    repeatable: declared_repeatable(tables, declaration) ?? return false
     registry.marker_rules.push(
-        SemaScopeMembersMarkerRule{
-            name: ast_name_text(ast_names, declaration.name),
+        MarkerRule{
+            name: names_mod.ast_name_text(ast_names, declaration.name),
             sites: sites.copy(),
-            first_parameter_is_type: sema_scope_members_first_parameter_is_type(type_table, ^type_delta, ast_names, declaration),
+            first_parameter_is_type: first_parameter_is_type(type_table, ^type_delta, ast_names, declaration),
             repeatable: repeatable,
             params: declaration.params.copy(),
             declaration_module: identity.copy(),
             declaration_span: span.copy(),
         },
     )
-    sema_scope_members_append_name(^registry.known_marker_names, ast_name_text(ast_names, declaration.name))
+    append_name2(^registry.known_marker_names, names_mod.ast_name_text(ast_names, declaration.name))
     loop site in sites {
-        if site == "Function" {
-            sema_scope_members_append_name(^registry.function_allowed_markers, ast_name_text(ast_names, declaration.name))
-        }
-        if site == "Block" {
-            sema_scope_members_append_name(^registry.block_allowed_markers, ast_name_text(ast_names, declaration.name))
+        if site == {
+            "Function" -> append_name2(^registry.function_allowed_markers, names_mod.ast_name_text(ast_names, declaration.name))
+            "Block" -> append_name2(^registry.block_allowed_markers, names_mod.ast_name_text(ast_names, declaration.name))
+            else -> {}
         }
     }
     true
 }
 
-sema_scope_members_registry_add_program: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, registry: ^SemaScopeMembersMarkerRegistry, program: Program) -> Bool {
-    loop declaration in sema_marker_module_declarations(ast_names, program.items, "", false) {
-        if !sema_scope_members_registry_add_declaration(type_table, ^type_delta, ast_names, ^registry, program.tables, declaration.declaration) { return false }
-    }
-    true
-}
-
-sema_scope_members_registry_add_applied_catalog: fn(registry: ^SemaScopeMembersMarkerRegistry, catalog: TAppliedRuleCatalog) -> Bool {
+registry_add_applied_catalog: fn(registry: ^MarkerRegistry, catalog: applied_rules.TAppliedRuleCatalog) -> Bool {
     ^seen: [String]{}
     loop rule in catalog.rows {
         if seen.contains(rule.name) { return false }
         seen.push(rule.name.copy())
-        sema_scope_members_append_name(^registry.known_marker_names, rule.name)
+        append_name2(^registry.known_marker_names, rule.name)
         loop site in rule.sites {
-            if site == "Function" {
-                sema_scope_members_append_name(^registry.function_allowed_markers, rule.name)
-            }
-            if site == "Block" {
-                sema_scope_members_append_name(^registry.block_allowed_markers, rule.name)
+            if site == {
+                "Function" -> append_name2(^registry.function_allowed_markers, rule.name)
+                "Block" -> append_name2(^registry.block_allowed_markers, rule.name)
+                else -> {}
             }
         }
     }
@@ -253,18 +438,18 @@ sema_scope_members_registry_add_applied_catalog: fn(registry: ^SemaScopeMembersM
 // module's package and every module it imports
 // (sema_scope_members_marker_rows_settled). Occurrence facts never authorize
 // marker sites.
-sema_scope_members_build_marker_registry: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, program: Program, catalog: TAppliedRuleCatalog) -> SemaScopeMembersMarkerRegistry? {
-    if !sema_scope_members_marker_rows_settled(graph, module_identity) { return None }
-    ^registry: SemaScopeMembersMarkerRegistry{
+build_marker_registry: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, module_identity: names_mod.ModuleID, program: foundation.Program, catalog: applied_rules.TAppliedRuleCatalog) -> MarkerRegistry? {
+    if !marker_rows_settled(graph, module_identity) { return None }
+    ^registry: MarkerRegistry{
         applied_rules: catalog.rows.copy(),
         argument_menus: catalog.argument_menus.copy(),
-        marker_rules: [SemaScopeMembersMarkerRule]{},
+        marker_rules: [MarkerRule]{},
         known_marker_names: [String]{},
         function_allowed_markers: [String]{},
         block_allowed_markers: [String]{},
-        format_names: CORE_FORMAT_NAMES,
+        format_names: core_formats.CORE_FORMAT_NAMES,
     }
-    if !sema_scope_members_registry_add_applied_catalog(^registry, catalog) { return None }
+    if !registry_add_applied_catalog(^registry, catalog) { return None }
     ^current_module_found: false
     loop module_row_index in 0..<graph.modules.len() {
         // The current module's rows come from `program`; other modules'
@@ -272,7 +457,7 @@ sema_scope_members_build_marker_registry: fn(type_delta: ^[InternerDelta], graph
         // below.
         if graph.modules[module_row_index].module_identity == module_identity {
             current_module_found = true
-            if !sema_scope_members_registry_add_program(graph.interner, ^type_delta, graph.interner.names, ^registry, program) { return None }
+            if !registry_add_program(graph.interner, ^type_delta, graph.interner.names, ^registry, program) { return None }
         }
     }
     if !current_module_found { return None }
@@ -280,54 +465,29 @@ sema_scope_members_build_marker_registry: fn(type_delta: ^[InternerDelta], graph
     // declaring module and its name span, as an application bound to it does
     // (sema_marker_rules_user_rule_index): its bare name may also be a local
     // marker's (`Slow` beside the imported `Audit.Slow`) or another import's.
-    loop row in sema_marker_module_visible_declarations(graph, module_identity) {
+    loop row in marker_module_visible_declarations(graph, module_identity) {
         before: registry.marker_rules.len()
-        if !sema_scope_members_registry_add_identity(graph.interner, ^type_delta, graph.interner.names, ^registry, graph.modules[row.module_index].program.tables, row.declaration, Val(graph.modules[row.module_index].module_identity), Val(row.declaration.name_span)) { return None }
-        if registry.marker_rules.len() > before { registry.marker_rules[before].written = row.name }
+        if !registry_add_identity(graph.interner, ^type_delta, graph.interner.names, ^registry, graph.modules[row.module_index].program.tables, row.declaration, Val(graph.modules[row.module_index].module_identity), Val(row.declaration.name_span)) { return None }
+        if registry.marker_rules.len() > before { registry.marker_rules[before].written = row.name.copy() }
     }
     // A group's members may have the same written name as caller-local rows.
     // Their canonical identity selects the declaration, never that name.
     ^renames: false
-    loop marker in sema_marker_rules_collect_program(graph.interner.names, program) {
-        if sema_graph_name_text(graph, marker.name) == MARKER_RENAME { renames = true }
+    loop marker in collect_program(graph.interner.names, program) {
+        if graph_name_text(graph, marker.name) == marker_names.MARKER_RENAME { renames = true }
         if marker.declaration_module == None { skip }
-        resolved: sema_marker_module_resolve_application(graph, module_identity, marker)
-        ^declaration: resolved.declaration ?? skip
-        declaring_index: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? return None
-        declaration.name = marker.name
-        if !sema_scope_members_registry_add_identity(graph.interner, ^type_delta, graph.interner.names, ^registry, graph.modules[declaring_index].program.tables, declaration, marker.declaration_module, marker.declaration_span) {
+        resolved: marker_module_resolve_application(graph, module_identity, marker)
+        ^declaration: resolved.declaration.copy() ?? skip
+        declaring_index: registration_module_index2(graph, resolved.declaring_module_identity) ?? return None
+        declaration.name = marker.name.copy()
+        if !registry_add_identity(graph.interner, ^type_delta, graph.interner.names, ^registry, graph.modules[declaring_index].program.tables, declaration, marker.declaration_module, marker.declaration_span) {
             return None
         }
     }
     // Only a `#Rename` reads the format names, so a program without one
     // skips the graph's scan.
-    if renames { sema_scope_members_add_format_names(^registry.format_names, graph) }
+    if renames { add_format_names(^registry.format_names, graph) }
     Val(registry)
-}
-
-// Append the `name` of each `impl Format` block a graph program declares,
-// written as one plain string, as the driver reads an `impl Language`
-// block's root (jet_driver_language_root). The trait is matched by name, so
-// a package's codec needs no compiler change.
-sema_scope_members_add_format_names: fn(names: ^[String], graph: SemaRegistrationGraph) {
-    loop row in graph.modules {
-        loop item in row.program.items {
-            if item == .Struct(definition) {
-                loop block in definition.trait_impls {
-                    if !sema_graph_name_is(graph, block.trait_name, "Format") { skip }
-                    loop constant in block.constants {
-                        if constant.name == Name{id: U32{239}} && ast_expr_kind(row.program.tables, constant.value) == .Str {
-                            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                            parts: ast_view_owned(ast_expr_str(row.program.tables, constant.value).parts)
-                            if parts.len() == 1 && parts[0] == .Lit(text) {
-                                sema_scope_members_append_name(^names, sema_graph_name_text(graph, text))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 // `catalog` with the format names of every `impl Format` block a graph
@@ -335,305 +495,58 @@ sema_scope_members_add_format_names: fn(names: ^[String], graph: SemaRegistratio
 // `#Rename`'s labels (MarkerRules.jet
 // sema_marker_rules_check_rule_signature) take a package's codec as they
 // take Core's.
-sema_scope_members_with_format_names: fn(catalog: SemaScopeMembersMarkerRegistry?, graph: SemaRegistrationGraph) -> SemaScopeMembersMarkerRegistry? {
+with_format_names: fn(catalog: MarkerRegistry?, graph: RegistrationGraph) -> MarkerRegistry? {
     ^registry: catalog.copy() ?? return None
-    sema_scope_members_add_format_names(^registry.format_names, graph)
+    add_format_names(^registry.format_names, graph)
     Val(registry)
 }
 
-// Whether the marker rows module `module_identity` reads are final: the graph
-// is complete, or keep-going settled its package
-// (sema_registration_package_settled) and each module its imports name
-// (sema_marker_module_visible_declarations reads their declarations).
-sema_scope_members_marker_rows_settled: fn(graph: SemaRegistrationGraph, module_identity: ModuleID) -> Bool {
-    if graph.complete { return true }
-    if !sema_registration_package_settled(graph, module_identity) { return false }
-    loop edge in graph.edges {
-        if edge.source_module_identity != module_identity { skip }
-        target: sema_registration_module_index(graph, edge.target_module_identity) ?? skip
-        if !sema_registration_module_settled(graph, target) { return false }
-    }
-    true
-}
-
-sema_scope_members_has_name: fn(values: [String], name: String) -> Bool {
+has_name2: fn(values: [String], name: String) -> Bool {
     loop existing in values {
         if existing == name { return true }
     }
     false
 }
 
-// `scope_members` the member vocabulary an applied-rule block declares; `#Test`
-// is the only marker with members.
-sema_scope_members_vocabulary: fn(marker: String) -> [String]? {
-    if marker == "Test" {
-        return Val([String]{"setup", "expect_fail", "timeout", "skip", "measure", "cases"})
-    }
-    None
-}
-
 // `check`: a dot member is legal only as a direct statement of a
 // member-declaring marker block (E0614/E0616), never nested (E0618) and never
 // in an ordinary function or method body (E0615).
-sema_scope_members_check: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], has_scope_member: Bool{true}) -> [Diagnostic] {
-    ^diagnostics: [Diagnostic]{}
-    sema_scope_members_check_assertionless_tests(type_table, ^type_delta, ast_names, tables, items, ^diagnostics)
+check11: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, items: [foundation.Item], has_scope_member: Bool{true}) -> [foundation.Diagnostic] {
+    ^diagnostics: [foundation.Diagnostic]{}
+    check_assertionless_tests(type_table, ^type_delta, ast_names, tables, items, ^diagnostics)
     if !has_scope_member { return diagnostics }
     loop item in items {
         if item == {
-            .Test(test) -> { sema_scope_members_check_marker_body(ast_names, tables, "Test", test.body, ^diagnostics) }
-            .Func(function) -> { sema_scope_members_walk(ast_names, tables, function.body, false, ^diagnostics) }
+            .Test(test) -> { check_marker_body(ast_names, tables, marker_names.MARKER_TEST, test.body, ^diagnostics) }
+            .Func(function) -> { walk5(ast_names, tables, function.body, false, ^diagnostics) }
             .Impl(implementation) -> {
                 loop method in implementation.methods {
-                    sema_scope_members_walk(ast_names, tables, method.body, false, ^diagnostics)
+                    walk5(ast_names, tables, method.body, false, ^diagnostics)
                 }
             }
             .Struct(definition) -> {
                 loop method in definition.methods {
-                    sema_scope_members_walk(ast_names, tables, method.body, false, ^diagnostics)
+                    walk5(ast_names, tables, method.body, false, ^diagnostics)
                 }
                 loop implementation in definition.trait_impls {
                     loop method in implementation.methods {
-                        sema_scope_members_walk(ast_names, tables, method.body, false, ^diagnostics)
+                        walk5(ast_names, tables, method.body, false, ^diagnostics)
                     }
                 }
             }
             .Enum(definition) -> {
                 loop method in definition.methods {
-                    sema_scope_members_walk(ast_names, tables, method.body, false, ^diagnostics)
+                    walk5(ast_names, tables, method.body, false, ^diagnostics)
                 }
                 loop implementation in definition.trait_impls {
                     loop method in implementation.methods {
-                        sema_scope_members_walk(ast_names, tables, method.body, false, ^diagnostics)
+                        walk5(ast_names, tables, method.body, false, ^diagnostics)
                     }
                 }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     diagnostics
 }
-
-// A top-level `#Test` whose body never calls `assert`/`assert_eq` or
-// `expect(…).snapshot` is L2901. The walk reads every expression the body
-// holds, nested blocks and lambdas included.
-sema_scope_members_check_assertionless_tests: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], diagnostics: ^[Diagnostic]) {
-    loop item in items {
-        if item == .Test(test) {
-            ^found: false
-            loop statement in test.body {
-                ast_visit_statement(tables, tables, statement, fn(^found, expression: ExprNode) {
-                    if sema_scope_members_note_assertion(ast_names, tables, expression) { found = true }
-                }, true)
-            }
-            if !found {
-                diagnostics.push(sema_lint("L2901", test.span, "This #Test block has no assertions.", "A test with no assertions cannot find bugs because it always passes.", "Add at least one assertion, or remove the test if it only exercises compilation."))
-            }
-        }
-    }
-}
-
-sema_scope_members_note_assertion: fn(ast_names: NameTable, tables: ASTTables, expression: ExprNode) -> Bool {
-    if ast_expr_kind(tables, expression) == {
-        .Call -> {
-            call_view: ast_expr_call(tables, expression)
-            call: call_view.call
-            call.name == NAME_ASSERT || call.name == NAME_ASSERT_EQ
-        }
-        .MethodCall -> {
-            method_call_view: ast_expr_method_call(tables, expression)
-            receiver: method_call_view.receiver
-            method: method_call_view.method
-            ast_name_text(ast_names, method) == "snapshot" && sema_scope_members_is_expect_call(tables, receiver)
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
-    }
-}
-
-sema_scope_members_is_expect_call: fn(tables: ASTTables, expression: ExprNode) -> Bool {
-    if ast_expr_kind(tables, expression) == {
-        .Call -> {
-            call_view: ast_expr_call(tables, expression)
-            call: call_view.call
-            call.name == NAME_EXPECT
-        }
-        .Paren -> {
-            paren_view: ast_expr_paren(tables, expression)
-            inner: paren_view.value
-            sema_scope_members_is_expect_call(tables, inner)
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
-    }
-}
-
-// Each direct-child member is validated against the marker's vocabulary;
-// anything deeper is nested.
-sema_scope_members_check_marker_body: fn(ast_names: NameTable, tables: ASTTables, marker: String, body: [StmtNode], diagnostics: ^[Diagnostic]) {
-    loop (index, statement) in body {
-        if ast_stmt_kind(tables, statement) == .ScopeMember {
-            scope_member_view: ast_stmt_scope_member(tables, statement)
-            name: scope_member_view.name
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            member_body: ast_view_owned(scope_member_view.body)
-            dsl: scope_member_view.dsl
-            dot_span: scope_member_view.dot_span
-            if dsl { skip }
-            sema_scope_members_validate_member(marker, ast_name_text(ast_names, name), index == 0, dot_span, ^diagnostics)
-            sema_scope_members_walk(ast_names, tables, member_body, true, ^diagnostics)
-            skip
-        }
-        sema_scope_members_walk_children(ast_names, tables, statement, true, ^diagnostics)
-    }
-}
-
-// E0614 for a marker without members or a name outside its vocabulary, E0616
-// for a `.setup` that is not the first statement.
-sema_scope_members_validate_member: fn(marker: String, name: String, is_first: Bool, dot_span: Span, diagnostics: ^[Diagnostic]) {
-    ^vocabulary: [String]{}
-    if sema_scope_members_vocabulary(marker) == {
-        .Val(found) -> { vocabulary = found }
-        .None -> {
-            diagnostics.push(sema_error("E0614", dot_span, "`#{marker}` blocks have no members", "only some rule blocks declare a `.member {{ … }}` vocabulary; `#{marker}` isn't one of them", "remove this `.{name}` block"))
-            return
-        }
-    }
-    if !vocabulary.contains(name) {
-        ^listed: ""
-        loop (index, member) in vocabulary {
-            if index > 0 { listed = "{listed}, " }
-            listed = "{listed}`.{member}`"
-        }
-        diagnostics.push(sema_error("E0614", dot_span, "`.{name}` isn't a member of `#{marker}`", "a `#{marker}` block understands these members: {listed}", "use one of {listed}, or remove this block"))
-        return
-    }
-    if name == "setup" && !is_first {
-        diagnostics.push(sema_error("E0616", dot_span, "`.setup` must be the first statement in the test", "`.setup` marks the test's initialization; anything before it would run first", "move `.setup {{ … }}` to the top of the block"))
-    }
-}
-
-// Nested dot members (nested = true, E0618) or all of them (E0615): every dot
-// member anywhere in `body`, through control blocks and member bodies.
-sema_scope_members_walk: fn(ast_names: NameTable, tables: ASTTables, body: [StmtNode], nested: Bool, diagnostics: ^[Diagnostic]) {
-    loop statement in body {
-        if ast_stmt_kind(tables, statement) == .ScopeMember {
-            scope_member_view: ast_stmt_scope_member(tables, statement)
-            name: scope_member_view.name
-            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            member_body: ast_view_owned(scope_member_view.body)
-            dsl: scope_member_view.dsl
-            dot_span: scope_member_view.dot_span
-            if !dsl {
-                diagnostic: if nested { sema_error("E0618", dot_span, "scope members can't be nested", "each `.{ast_name_text(ast_names, name)}`-style member is a top-level region of the block; nesting one inside another member or a control block has no meaning", "move `.{ast_name_text(ast_names, name)} {{ … }}` out to the top level of the block") } else { sema_error("E0615", dot_span, "`.{ast_name_text(ast_names, name)}` only works inside a marker block that declares it", "a leading-dot member statement resolves against the enclosing applied rule's vocabulary — here there is no such block", "move it inside a `#Test(\"…\") {{ … }}` block, or write an ordinary statement") }
-                diagnostics.push(diagnostic)
-            }
-            sema_scope_members_walk(ast_names, tables, member_body, nested, ^diagnostics)
-            skip
-        }
-        sema_scope_members_walk_children(ast_names, tables, statement, nested, ^diagnostics)
-    }
-}
-
-// Walks every statement block a statement carries, in place (arms in order,
-// then the else body).
-sema_scope_members_walk_children: fn(ast_names: NameTable, tables: ASTTables, statement: StmtNode, nested: Bool, diagnostics: ^[Diagnostic]) {
-    if ast_stmt_kind(tables, statement) == {
-        .Switch -> {
-            switch_view: ast_stmt_switch(tables, statement)
-            arms: switch_view.arms
-            else_body: switch_view.else_body
-            loop arm in arms { sema_scope_members_walk(ast_names, tables, arm.body, nested, ^diagnostics) }
-            if else_body == .Val(body) { sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics) }
-        }
-        .While -> {
-            while_view: ast_stmt_while(tables, statement)
-            body: while_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .For -> {
-            for_view: ast_stmt_for(tables, statement)
-            body: for_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .Loop -> {
-            loop_view: ast_stmt_loop(tables, statement)
-            body: loop_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .CountedLoop -> {
-            counted_loop_view: ast_stmt_counted_loop(tables, statement)
-            body: counted_loop_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .Unsafe -> {
-            unsafe_view: ast_stmt_unsafe(tables, statement)
-            body: unsafe_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .Impure -> {
-            impure_view: ast_stmt_impure(tables, statement)
-            body: impure_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .Reactive -> {
-            reactive_view: ast_stmt_reactive(tables, statement)
-            body: reactive_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .Region -> {
-            region_view: ast_stmt_region(tables, statement)
-            body: region_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .Policy -> {
-            policy_view: ast_stmt_policy(tables, statement)
-            body: policy_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .TaskGroup -> {
-            task_group_view: ast_stmt_task_group(tables, statement)
-            body: task_group_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .Layout -> {
-            layout_view: ast_stmt_layout(tables, statement)
-            body: layout_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .AuthorityScope -> {
-            authority_scope_view: ast_stmt_authority_scope(tables, statement)
-            body: authority_scope_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .ComptimeBlock -> {
-            comptime_block_view: ast_stmt_comptime_block(tables, statement)
-            body: comptime_block_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .ContextBlock -> {
-            context_block_view: ast_stmt_context_block(tables, statement)
-            body: context_block_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .Live -> {
-            live_view: ast_stmt_live(tables, statement)
-            body: live_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .AssumeDet -> {
-            assume_det_view: ast_stmt_assume_det(tables, statement)
-            body: assume_det_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .Transact -> {
-            transact_view: ast_stmt_transact(tables, statement)
-            body: transact_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .ScopeMember -> {
-            scope_member_view: ast_stmt_scope_member(tables, statement)
-            body: scope_member_view.body
-            sema_scope_members_walk(ast_names, tables, body.copy(), nested, ^diagnostics)
-        }
-        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Shield | .Defer | .Switched | .ComptimeIf | .ComptimeSwitch | .Yield | .DeferClose -> {}
-    }
 }

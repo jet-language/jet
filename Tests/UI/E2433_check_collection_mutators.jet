@@ -1,0 +1,75 @@
+// Mutating collection builtins and closure mutators on `#Check` fields emit E2433,
+// while unchecked fields, read-only methods, copies, and non-`#Check` structs stay allowed.
+#Check(.items.len() > 0, "bag must be non-empty")
+Bag: struct {
+    items: [Int],
+    tags: [String],
+}
+
+#Check(.entries.len() > 0, "index must be non-empty")
+Index: struct {
+    entries: [String:Int],
+    meta: [String:String],
+}
+
+PlainBag: struct {
+    items: [Int],
+}
+
+bad_clear: fn(bag: ^Bag) {
+    bag.items.clear()
+}
+
+bad_pop: fn(bag: ^Bag) {
+    _: bag.items.pop()
+}
+
+bad_push: fn(bag: ^Bag) {
+    bag.items.push(1)
+}
+
+bad_retain: fn(bag: ^Bag) {
+    bag.items.retain(fn(x: Int) -> Bool { x > 0 })
+}
+
+bad_map_clear: fn(idx: ^Index) {
+    idx.entries.clear()
+}
+
+allowed_mutators: fn(bag: ^Bag, idx: ^Index, plain: ^PlainBag) {
+    // Unchecked fields on `#Check` structs stay allowed.
+    bag.tags.push("ok")
+    bag.tags.clear()
+    idx.meta.clear()
+
+    // Read-only collection query on checked field stays allowed.
+    if bag.items.len() > 0 {
+        print("{bag.items.len()}")
+    }
+
+    // Mutating a copy of the checked field does not mutate the struct field.
+    ^cloned: bag.items.copy()
+    cloned.clear()
+
+    // Non-`#Check` struct mutations stay allowed.
+    plain.items.push(1)
+    _: plain.items.pop()
+    plain.items.retain(fn(x: Int) -> Bool { x > 0 })
+    plain.items.clear()
+}
+
+run: fn() {
+    items: [Int]{1, 2}
+    entries: [String:Int]{"a": 1}
+    if items.len() > 0 && entries.len() > 0 {
+        ^bag: Bag{items: items, tags: [String]{}}
+        ^idx: Index{entries: entries, meta: [String:String]{}}
+        ^plain: PlainBag{items: [Int]{1, 2}}
+        allowed_mutators(^bag, ^idx, ^plain)
+        bad_clear(^bag)
+        bad_pop(^bag)
+        bad_push(^bag)
+        bad_retain(^bag)
+        bad_map_clear(^idx)
+    }
+}

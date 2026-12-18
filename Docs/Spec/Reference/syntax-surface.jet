@@ -17,7 +17,7 @@
 //           syntax-decisions.md but has no shipped evidence (no golden feature
 //           example, no parser/sema support). Verify before relying.
 //
-// `#`/`@` in the actual code below (e.g. `#Unsafe`, `#Codable`, `[T#N]`)
+// `#`/`@` in the actual code below (e.g. `#Raw`, `#Codable`, `[T#N]`)
 // is REAL Jet syntax. Applied rules use `#` (D-SHAPE2); `@` marks compile-time
 // names and locations, while `#` also remains in fixed-list lengths and package
 // selectors.
@@ -610,9 +610,9 @@ charge_once: fn(order_id: Int) -[Net]> { }
 
 
 // ============================================================================
-// LOW-LEVEL / UNSAFE TIER  (#Unsafe, *T, p.*)
+// LOW-LEVEL / UNSAFE TIER  (#Raw, *T, p.*)
 // ============================================================================
-// `use core.mem` is the discovery gate (S58). `#Unsafe("reason")` is the audit
+// `use core.mem` is the discovery gate (S58). `#Raw("reason")` is the audit
 // gate; the reason IS the review artifact (D-UNSAFE2). Sigils per D-MEM1/D-CAP9.
 
 use core.mem
@@ -649,7 +649,7 @@ handles_and_shared: fn() {
 #Unsafe("reads through a raw pointer; addr must be live and valid")
 deref_cell: fn(cell: Int) -> Int {
     addr: mem.address_of(cell)               // address-of is a call, not a sigil
-    #Unsafe("addr is the address of a live Int on this frame") {
+    #Raw("addr is the address of a live Int on this frame") {
         p: *addr                             // raw-pointer-of
         return p.*                             // dereference (composes as p.*.field)
     }
@@ -695,14 +695,14 @@ embedding: fn() {
 // ============================================================================
 // ASYNC / TASKS
 // ============================================================================
-// Tasks use one reserved word: `task` starts a child, `.join()` is fallible,
+// Tasks use one contextual word: `task` starts a child, `.join()` is fallible,
 // and `.detach()` fires and forgets. No shared mutable state.
 
 tasks_demo: fn() {
-    a: task square(5)
-    b: task square(6)
+    a: #Task square(5)
+    b: #Task square(6)
     print("{(a.join() !! 0) + (b.join() !! 0)}")
-    (task square(7)).detach()
+    (#Task square(7)).detach()
 }
 
 // `#Task`, `#Task(.Race)`, `#Task(.Any)`, and `#Task(.Group)` are the nested
@@ -734,6 +734,16 @@ File: struct {
     }
     write_line: fn(self: File.Open, s: String) { }        // valid only when Open
     open: fn(self: ^^File.Closed) -> File.Open { self }   // consume Closed, yield Open
+}
+
+// Ordered two-party message exchanges use Core's `Protocol` DSL
+// (`core.tasks.protocol`), expanding into `#Linear` typestate Client/Server
+// handles, message structs, and a shared Link.
+use core.tasks.protocol.[Protocol]
+
+Handshake: Protocol{
+    client: Hello(version: Int)
+    server: Welcome(session: Int)
 }
 
 // Taint tracking (D-TAINT1): `#Input` value-fact spreads; `#Scrub(Input) fn` strips it.
@@ -772,19 +782,19 @@ simd: fn() {
 // ============================================================================
 // FFI
 // ============================================================================
-// Rust FFI: explicit `extern rust` blocks, each entry a Jet signature + path (S50).
+// C FFI: `#Import c.<lib>: module` blocks with `deps: { <lib>: c@"<dir>" }` or
+// `c@system`, consumed via `use <alias>: c.<lib>` or `use c.[lib1, lib2]`.
 
-extern rust "base64@0.22" {
-    b64encode: fn(s: String) String  = "base64::encode"
+#Import c.c: module {
+    c_strlen: fn(s: String) -> U64 = "strlen"
 }
-
-// C FFI: auto-generated bindings, consumed with `use alias: c.<lib>` or
-// `use c.[lib1, lib2]` (S59).
 use {
+    libc: c.c
     c.[sqlite3]
     z: c.zlib
 }
 c_ffi: fn() {
+    print("{libc.c_strlen("hi")}")
     print(z.zlib_version())
 }
 

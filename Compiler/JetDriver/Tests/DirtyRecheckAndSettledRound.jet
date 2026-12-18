@@ -1,0 +1,291 @@
+// Assemble with the Compiler source unit. Verifies that body comptime sites
+// (`#run` parameter defaults and `#Check` rules) land onto unstamped bodies
+// by rechecking only their dirty modules (with zero full `comptime.body.recheck`
+// and bit-for-bit `recheck_verify` parity), and that multiple `#On(compiler.settled)`
+// hooks share one `Round` payload via ConstRef and report all findings.
+use {
+    dirty_recheck_files: core.files
+    dirty_recheck_sys: core.sys
+    dirty_recheck_process: core.process
+    shared4: jet_driver.shared4
+    shared5: jet_cli.shared5
+    trace_mod: jet_foundation.trace
+    shared3: jet_sema.shared3
+}
+use {
+    pipeline: jet_driver.pipeline
+    request_mod: jet_cli.request
+    runtime_interface: jet_driver.runtime_interface
+}
+
+DirtyRecheckTrace: struct {
+    path: String,
+
+    impl trace_mod.CompilerTraceSink {
+        begin: fn(self, name: String, detail: String, index: Int, total: Int) -[FS, Time]> {
+            dirty_recheck_files.append_all(self.path, "> {name} {detail} ({index}/{total})\n") !! panic("cannot write the trace: {err:Debug}")
+        }
+
+        begin_item: fn(self, name: String, file: String, item: String) -[FS, Time]> {
+            dirty_recheck_files.append_all(self.path, "> {name} {item} ({file})\n") !! panic("cannot write the trace: {err:Debug}")
+        }
+
+        end: fn(self, name: String, items: Int) -[FS, Time]> {
+            dirty_recheck_files.append_all(self.path, "< {name} items={items}\n") !! panic("cannot write the trace: {err:Debug}")
+        }
+
+        progress: fn(self, name: String, done: Int, total: Int) -[FS, Time]> {
+            line: if name.starts_with("counters.") { "{name} = {done}\n" } else { "~ {name} {done}/{total}\n" }
+            dirty_recheck_files.append_all(self.path, line) !! panic("cannot write the trace: {err:Debug}")
+        }
+
+        functions: fn(self) -[]> Bool { false }
+
+        cpu_ns: fn(self) -[Time]> Int { 0 }
+    }
+}
+
+dirty_recheck_sink: fn(trace: ^^DirtyRecheckTrace) -> trace_mod.CompilerTraceSink { trace.move() }
+
+dirty_recheck_runtime_dir: fn() -> String {
+    jet: dirty_recheck_sys.get("JET") ?? (dirty_recheck_process.which("jet") ?? panic("set JET to the compiler under test"))
+    ^parts: jet.split("/").to_list()
+    ^_: parts.pop()
+    "{parts.join("/")}/jet-runtime"
+}
+
+dirty_recheck_multi_request: fn(path: String, files: [shared4.AuthorizedSourceFile], mode: shared4.CompileMode, threads: Int{1}) -> shared4.CompileRequest {
+    snapshot: shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{
+            shared4.AuthorizedSourceRoot{
+                canonical_path: "/dirty-recheck",
+                identity: "dirty-recheck-root",
+                allow_hardlinks: false,
+                files: files.copy(),
+            },
+        },
+        entry_root_identity: "dirty-recheck-root",
+        entry_path: "/dirty-recheck/main.jet",
+    }
+    ^core_rows: shared5.builtin_core_rows()
+    core_rows.extend(runtime_interface.sources2())
+    ^request: shared5.driver_request(snapshot, core_rows, Val(threads), mode)
+    request.schema_snapshots = Val(shared3.Snapshots{})
+    request.eval_config.native = Val(request_mod.native_session_at(dirty_recheck_runtime_dir()) ?? panic("the compiler under test has no runtime pack"))
+    request.trace_sink = Val(dirty_recheck_sink(DirtyRecheckTrace{path: path.copy()}))
+    request
+}
+
+#Test("dirty_recheck_lands_run_default_and_rule_without_full_recheck") {
+    files: [shared4.AuthorizedSourceFile]{
+        shared4.AuthorizedSourceFile{
+            path: "/dirty-recheck/alpha.jet",
+            relative_path: "alpha.jet",
+            identity: "dirty-recheck-alpha",
+            source: `seed: fn(n: Int) -> Int {
+    n * 3 + 1
+}
+`,
+        },
+        shared4.AuthorizedSourceFile{
+            path: "/dirty-recheck/beta.jet",
+            relative_path: "beta.jet",
+            identity: "dirty-recheck-beta",
+            source: `keep_b: fn(x: Int) -> Int { x + 2 }
+`,
+        },
+        shared4.AuthorizedSourceFile{
+            path: "/dirty-recheck/gamma.jet",
+            relative_path: "gamma.jet",
+            identity: "dirty-recheck-gamma",
+            source: `keep_c: fn(x: Int) -> Int { x + 3 }
+`,
+        },
+        shared4.AuthorizedSourceFile{
+            path: "/dirty-recheck/delta.jet",
+            relative_path: "delta.jet",
+            identity: "dirty-recheck-delta",
+            source: `keep_d: fn(x: Int) -> Int { x + 4 }
+`,
+        },
+        shared4.AuthorizedSourceFile{
+            path: "/dirty-recheck/epsilon.jet",
+            relative_path: "epsilon.jet",
+            identity: "dirty-recheck-epsilon",
+            source: `keep_e: fn(x: Int) -> Int { x + 5 }
+`,
+        },
+        shared4.AuthorizedSourceFile{
+            path: "/dirty-recheck/main.jet",
+            relative_path: "main.jet",
+            identity: "dirty-recheck-main",
+            source: `use {
+    core.files
+    alpha
+    beta
+    gamma
+    delta
+    epsilon
+}
+
+add_default: fn(x: Int, base: Int{#run alpha.seed(4)}) -> Int {
+    x + base
+}
+
+run: fn() -[FS.Read, IO]> {
+    local_v: #run alpha.seed(2)
+    ^reader: files.open("main.jet") !! return
+    line: reader.read_line() !! return
+    total: add_default(local_v) + beta.keep_b(1) + gamma.keep_c(1) + delta.keep_d(1) + epsilon.keep_e(1)
+    print("{total} {line ?? ""}")
+}
+`,
+        },
+    }
+    path: dirty_recheck_files.join(dirty_recheck_sys.temp_dir(), "jet-dirty-recheck-default-{dirty_recheck_process.current_pid()}.trace")
+    loop verify in ([Bool]{false, true}) {
+        dirty_recheck_files.write(path, "") !! panic("cannot start the trace: {err:Debug}")
+        ^request: dirty_recheck_multi_request(path, files, shared4.CompileMode.Program)
+        request.recheck_verify = verify
+        front: pipeline.lowering_inputs(request, None)!
+        trace: dirty_recheck_files.read(path) !! panic("cannot read the trace: {err:Debug}")
+        problems: [loop diagnostic in front.compile.diagnostics { "{diagnostic.code} {diagnostic.what}" }]
+        assert(front.compile.complete && front.compile.internal_problem == None && !shared4.has_errors2(front.compile.diagnostics) && front.inputs != None, "recheck_verify {verify}: program failed: {front.compile.internal_problem:Debug} {problems:Debug}")
+        dirty_small: trace.contains("counters.comptime.dirty_recheck_modules = 1\n") || trace.contains("counters.comptime.dirty_recheck_modules = 2\n") || trace.contains("counters.comptime.dirty_recheck_modules = 3\n")
+        assert(dirty_small, "recheck_verify {verify}: expected 1..3 dirty modules rechecked:\n{trace}")
+        assert(!trace.contains("> comptime.body.recheck"), "recheck_verify {verify}: unexpected full comptime.body.recheck:\n{trace}")
+        assert(!trace.contains("counters.comptime.body_recheck_modules"), "recheck_verify {verify}: unexpected body_recheck_modules counter:\n{trace}")
+    }
+    dirty_recheck_files.remove(path) !! panic("cannot remove the trace: {err:Debug}")
+}
+
+#Test("dirty_recheck_reports_rejected_rule_without_full_recheck") {
+    files: [shared4.AuthorizedSourceFile]{
+        shared4.AuthorizedSourceFile{
+            path: "/dirty-recheck/alpha.jet",
+            relative_path: "alpha.jet",
+            identity: "dirty-recheck-reject-alpha",
+            source: `keep_a: fn(x: Int) -> Int { x + 1 }
+`,
+        },
+        shared4.AuthorizedSourceFile{
+            path: "/dirty-recheck/main.jet",
+            relative_path: "main.jet",
+            identity: "dirty-recheck-reject-main",
+            source: `use {
+    core.files
+    alpha
+}
+
+run: fn() -[FS, IO]> {
+    ^reader: files.open("main.jet") !! return
+    reader.write_line("{alpha.keep_a(1)}") !! return
+}
+`,
+        },
+    }
+    path: dirty_recheck_files.join(dirty_recheck_sys.temp_dir(), "jet-dirty-recheck-reject-{dirty_recheck_process.current_pid()}.trace")
+    dirty_recheck_files.write(path, "") !! panic("cannot start the trace: {err:Debug}")
+    front: pipeline.lowering_inputs(dirty_recheck_multi_request(path, files, shared4.CompileMode.Program), None)!
+    trace: dirty_recheck_files.read(path) !! panic("cannot read the trace: {err:Debug}")
+    codes: [loop diagnostic in front.compile.diagnostics { diagnostic.code.copy() }]
+    assert(codes.contains("E2501"), "expected E2501 rejection from ReadOnlyHandle.check: {codes:Debug}")
+    assert(!trace.contains("> comptime.body.recheck"), "rejected rule triggered full comptime.body.recheck:\n{trace}")
+    dirty_recheck_files.remove(path) !! panic("cannot remove the trace: {err:Debug}")
+}
+
+#Test("settled_hooks_share_single_round_and_report_all_findings") {
+    files: [shared4.AuthorizedSourceFile]{
+        shared4.AuthorizedSourceFile{
+            path: "/dirty-recheck/main.jet",
+            relative_path: "main.jet",
+            identity: "dirty-recheck-settled-main",
+            source: `use {
+    compiler: core.compiler
+}
+
+QueryInLoop: struct {
+    caller: String,
+
+    impl Diagnostic {
+        code: "known.QueryInLoop",
+
+        what: fn(self) -> String { "query in loop inside {self.caller}" }
+
+        why: fn(self) -> String { "a query per item repeats work" }
+
+        fix: fn(self) -> String { "move the query before the loop" }
+    }
+}
+
+#Recorded
+query: fn(text: String) -> Int { text.len() }
+
+total_a: fn(names: [String]) -> Int {
+    ^sum: 0
+    loop name in names { sum += query(name) }
+    sum
+}
+
+total_b: fn(names: [String]) -> Int {
+    ^sum: 0
+    loop name in names { sum += query(name) }
+    sum
+}
+
+total_c: fn(names: [String]) -> Int {
+    ^sum: 0
+    loop name in names { sum += query(name) }
+    sum
+}
+
+audit_named: fn(round: compiler.Round, target: String) -> [CompilerRejection] {
+    ^found: [CompilerRejection]{}
+    loop function in round.functions {
+        if function.name != target { skip }
+        loop call in function.recorded {
+            if call.loops.len() > 0 {
+                found.push(reject(QueryInLoop{caller: function.name.copy()}, at: call))
+            }
+        }
+    }
+    found
+}
+
+#On(compiler.settled) audit_a: fn(round: compiler.Round) -> [CompilerRejection] {
+    audit_named(round, "total_a")
+}
+
+#On(compiler.settled) audit_b: fn(round: compiler.Round) -> [CompilerRejection] {
+    audit_named(round, "total_b")
+}
+
+#On(compiler.settled) audit_c: fn(round: compiler.Round) -> [CompilerRejection] {
+    audit_named(round, "total_c")
+}
+
+run: fn() {
+    print(total_a([String]{"a"}) + total_b([String]{"b"}) + total_c([String]{"c"}))
+}
+`,
+        },
+    }
+    path: dirty_recheck_files.join(dirty_recheck_sys.temp_dir(), "jet-settled-shared-round-{dirty_recheck_process.current_pid()}.trace")
+    ^reports_by_threads: [String]{}
+    loop threads in ([Int]{1, 4}) {
+        dirty_recheck_files.write(path, "") !! panic("cannot start the trace: {err:Debug}")
+        front: pipeline.lowering_inputs(dirty_recheck_multi_request(path, files, shared4.CompileMode.Check, threads: threads), None)!
+        trace: dirty_recheck_files.read(path) !! panic("cannot read the trace: {err:Debug}")
+        assert(front.compile.internal_problem == None, "{threads}T unexpected internal problem: {front.compile.internal_problem:Debug}")
+        assert(trace.contains("> comptime.settled.round "), "{threads}T missing comptime.settled.round trace span:\n{trace}")
+        assert(trace.contains("counters.comptime.settled_round_shared = 3\n"), "{threads}T expected shared Round counter for 3 settled hooks:\n{trace}")
+        whats: [loop diagnostic in front.compile.diagnostics if diagnostic.code == "known.QueryInLoop" { diagnostic.what.copy() }]
+        assert(whats.len() == 3, "{threads}T expected 3 settled hook findings, got {whats:Debug}")
+        assert(whats.contains("query in loop inside total_a"), "{threads}T missing total_a finding: {whats:Debug}")
+        assert(whats.contains("query in loop inside total_b"), "{threads}T missing total_b finding: {whats:Debug}")
+        assert(whats.contains("query in loop inside total_c"), "{threads}T missing total_c finding: {whats:Debug}")
+        reports_by_threads.push("{whats:Debug}")
+    }
+    assert(reports_by_threads[0] == reports_by_threads[1], "1T vs 4T settled round findings diverged: {reports_by_threads:Debug}")
+    dirty_recheck_files.remove(path) !! panic("cannot remove the trace: {err:Debug}")
+}

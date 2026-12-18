@@ -1,0 +1,533 @@
+// Compiler IR lowering of the language's Map forms onto Core's `Map<K, V>`
+// (Core/Collections/Map.jet).
+//
+// A `[K: V]` value is Core's `Map<K, V>` struct, laid out as any Core
+// struct (BuildTypes.jet). A Map method call is an ordinary call of its
+// Core member. The forms with no method spelling call the Core function
+// that fills their jet_builtins role, at the map's `[K, V]`:
+//   `m[key]`                    MapIndex   (stops on a missing key)
+//   `m[key, or: start]`         MapFind, else `start` (run only then)
+//   `m[key] = value`            MapSet
+//   `m[key] op= value`          MapSet of the read above
+//   `^m[key]` write places      the read above into a frame cell, MapSet
+//                               of the cell once the write ends
+//   `[k: v, ...]`               MapLiteral (stops on a repeated key)
+//   `loop (k, v) in m`, map patterns, compile-time transport
+//                               MapEntries (ascending key order)
+//   `assert_eq` keyed diff      MapFind
+// Every form evaluates its key once. No IR here knows the Core table's
+// layout.
+use foundation: jet_foundation.common
+use {
+    body: jet_foundation.body
+    names: jet_foundation.names
+}
+
+// The type definition row of Core's `HashMapEntry<K, V>` struct, or None.
+map_entry_def: fn(p: shared3.Program) -> Int? {
+    if shared3.type_def(p, "{names.MODULE_CORE_PREFIX}core.collections.map.HashMapEntry") == .Val(row) { return Val(row) }
+    shared3.type_def(p, "core.collections.map.HashMapEntry")
+}
+
+// The call of the Core function filling Map role `role` at the map type
+// `ty`'s `[K, V]` on argument values `values` (fresh values are consumed by
+// the call).
+map_role_call: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, role: String, ty: foundation.TypeID, values: [Int], span: foundation.Span) -> Int {
+    row: shared3.core_role_row(p, role) ?? return shared3.fail_slot(^b, span, "Core Map role {role} absent from the program")
+    args: shared3.map_args2(m, p, ty) ?? return shared3.fail_slot(^b, span, "Map role {role} at {shared3.type_name2(m, p, ty)}")
+    shared3.call_row_typed_values(^m, p, ^b, row, args, values, span)
+}
+
+// Same as `ir_map_role_call`, borrowing every argument without closing or
+// releasing fresh temporaries so the caller keeps ownership of them.
+map_role_borrow: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, role: String, ty: foundation.TypeID, values: [Int], span: foundation.Span) -> Int {
+    ^saved: [Bool]{}
+    loop slot in values {
+        fresh: slot >= 0 && b.fresh[slot]
+        saved.push(fresh)
+        if fresh { b.fresh[slot] = false }
+    }
+    result: map_role_call(^m, p, ^b, role, ty, values, span)
+    loop (index, slot) in values {
+        if saved[index] { b.fresh[slot] = true }
+    }
+    result
+}
+
+// The value at `key` in the map at `map`, owned; a missing key stops naming
+// the key (MapIndex). Borrows both `map` and `key`.
+map_index: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, map: Int, key: Int, span: foundation.Span) -> Int {
+    ty: shared3.row_ty2(m, p, b.f.slot_type[map])
+    map_role_borrow(^m, p, ^b, "MapIndex", ty, [Int]{map, key}, span)
+}
+
+// The value MapFind's Option `found` holds for map type `ty`, else the
+// starting value, body node `start`, which runs only then. `found` ends.
+map_or_start: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, found: Int, start: Int, span: foundation.Span) -> Int {
+    args: shared3.map_args2(m, p, ty) ?? return shared3.fail_slot(^b, span, "map slot of {shared3.type_name2(m, p, ty)}")
+    value_row: shared3.value_type2(^m, p, args[1]) ?? return shared3.type_fail(m, p, ^b, span, args[1])
+    result: shared3.temp2(m, ^b, value_row)
+    present: shared3.option_is_some(p, ^m, ^b, found)
+    // A variable the starting value moves still owns its value where the
+    // key is present (ir_meet_paths).
+    before: shared3.own_states(b, b.bindings.len())
+    shared3.open_if(^b.f, present, b.line)
+    held: shared3.option_payload(m, ^b, found, value_row)
+    copied: shared3.copy_value(^m, p, ^b, held, span)
+    shared3.store2(^m, p, ^b, result, copied)
+    shared3.else2(^b.f, b.line)
+    started: shared3.value_as(^m, p, ^b, start, value_row, span)
+    if shared3.failed2(b) || started < 0 { return -1 }
+    owned_start: shared3.own3(^m, p, ^b, started)
+    shared3.store2(^m, p, ^b, result, owned_start)
+    shared3.end2(^b.f, b.line)
+    shared3.meet_paths(p, ^m, ^b, present, before, false, false)
+    shared3.release3(m, ^b, found)
+    b.fresh[result] = shared3.has_drop2(m, b, result)
+    result
+}
+
+// The key and the starting value of `map[key, or: start]`: sema checks them
+// as one pair node (TIndexKind.MapOr).
+MapSlotParts: struct {
+    key: Int,
+    start: Int,
+}
+
+map_slot_parts: fn(p: shared3.Program, b: shared3.Builder, pair: Int) -> MapSlotParts? {
+    if shared3.body_node2(p, b, pair).kind == .Tuple(values) {
+        if values.len() == 2 { return Val(MapSlotParts{key: values[0], start: values[1]}) }
+    }
+    None
+}
+
+// A fresh List of element type `element` (row `element_row`) holding
+// `items`, which move in.
+map_gather: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, element: foundation.TypeID, element_row: Int, items: [Int], span: foundation.Span) -> Int {
+    list_ty: shared3.type_make2(^m, p, foundation.TypeView.List{element: element})
+    list_row: shared3.value_type2(^m, p, list_ty) ?? return shared3.type_fail(m, p, ^b, span, list_ty)
+    list: shared3.list_from(^m, p, ^b, list_row, element_row, items)
+    loop item in items { b.fresh[item] = false }
+    b.fresh[list] = true
+    list
+}
+
+// Memory layout of a Core `Map<K, V>` for comptime value decoding
+// (JetEval/Source/IR/Values.jet): exact member offsets inside `TableSlots`,
+// `RawTableBuf`, and `HashMapEntry<K, V>`.
+MapStorageLayout: struct {
+    buf_offset: Int,
+    count_offset: Int,
+    block_offset: Int,
+    slots_offset: Int,
+    entry_row: Int,
+    stride: Int,
+    key: shared3.Member,
+    value: shared3.Member,
+    key_ty: foundation.TypeID,
+}
+
+map_storage_layout: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID) -> MapStorageLayout? {
+    args: shared3.map_args2(m, p, ty) ?? return None
+    map_def: shared3.map_struct_def(p) ?? return None
+    map_members: shared3.struct_members(^m, p, map_def, args) ?? return None
+    if map_members.len() != 1 { return None }
+    table_ty: shared3.row_ty2(m, p, map_members[0].ty)
+    table_name: shared3.nominal_name(m, p, shared3.untag2(m, p, table_ty)) ?? return None
+    table_def: shared3.type_def(p, table_name) ?? return None
+    table_members: shared3.struct_members(^m, p, table_def, args) ?? return None
+    if table_members.len() != 1 { return None }
+    slots_ty: shared3.row_ty2(m, p, table_members[0].ty)
+    slots_name: shared3.nominal_name(m, p, shared3.untag2(m, p, slots_ty)) ?? return None
+    slots_def: shared3.type_def(p, slots_name) ?? return None
+    slots_args: shared3.type_args2(m, p, slots_ty)
+    slots_members: shared3.struct_members(^m, p, slots_def, slots_args) ?? return None
+    if slots_members.len() < 2 || slots_args.len() != 1 { return None }
+    buf_opt_ty: shared3.row_ty2(m, p, slots_members[0].ty)
+    raw_ty: if shared3.type_view2(m, p, shared3.untag2(m, p, buf_opt_ty)) == .Option(inner) { inner } else { return None }
+    raw_name: shared3.nominal_name(m, p, shared3.untag2(m, p, raw_ty)) ?? return None
+    raw_def: shared3.type_def(p, raw_name) ?? return None
+    raw_members: shared3.struct_members(^m, p, raw_def, shared3.type_args2(m, p, raw_ty)) ?? return None
+    if raw_members.len() < 3 { return None }
+    entry_ty: slots_args[0]
+    entry_row: shared3.value_type2(^m, p, entry_ty) ?? return None
+    entry_def: map_entry_def(p) ?? return None
+    entry_members: shared3.struct_members(^m, p, entry_def, args) ?? return None
+    if entry_members.len() < 2 { return None }
+    base: map_members[0].offset + table_members[0].offset
+    Val(MapStorageLayout{
+        buf_offset: base + slots_members[0].offset,
+        count_offset: base + slots_members[1].offset,
+        block_offset: raw_members[0].offset,
+        slots_offset: raw_members[2].offset,
+        entry_row: entry_row,
+        stride: shared3.list_stride(m, entry_row),
+        key: entry_members[0],
+        value: entry_members[1],
+        key_ty: args[0],
+    })
+}
+
+shared3: module {
+// The `[K, V]` of the map type `ty` (`[K: V]` or Core's `Map<K, V>`), None
+// for any other type.
+map_args2: fn(m: Module, p: Program, ty: foundation.TypeID) -> [foundation.TypeID]? {
+    untagged: untag2(m, p, ty)
+    view: type_view2(m, p, untagged)
+    if view == .Map(key, _, value) {
+        return Val([foundation.TypeID]{key, value})
+    }
+    if view == .Apply(name, args) {
+        if (name == "Map" || name.ends_with(".Map")) && args.len() == 2 {
+            return Val([foundation.TypeID]{args[0], args[1]})
+        }
+    }
+    None
+}
+
+// The type definition row of Core's `Map<K, V>` struct, or None when
+// `core.collections.map` is absent from the program.
+map_struct_def: fn(p: Program) -> Int? {
+    if type_def(p, "{names.MODULE_CORE_PREFIX}core.collections.map.Map") == .Val(row) { return Val(row) }
+    if type_def(p, "core.collections.map.Map") == .Val(row) { return Val(row) }
+    type_def(p, "Map")
+}
+
+// The body node `node` evaluated as a key of the map type `ty`; -1 when it
+// failed.
+map_key2: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, node: Int, span: foundation.Span) -> Int {
+    args: map_args2(m, p, ty) ?? return fail_slot(^b, span, "map key of {type_name2(m, p, ty)}")
+    key_row: value_type2(^m, p, args[0]) ?? return type_fail(m, p, ^b, span, args[0])
+    key: value_as(^m, p, ^b, node, key_row, span)
+    if failed2(b) { return -1 }
+    key
+}
+
+// A fresh empty Map of map type `ty` (MapNew).
+map_new: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, span: foundation.Span) -> Int {
+    map_role_call(^m, p, ^b, "MapNew", ty, [Int]{}, span)
+}
+
+// The value at `key` in the map at `map` as an Option (MapFind). Borrows both
+// `map` and `key`.
+map_find: fn(m: ^Module, p: Program, b: ^Builder, map: Int, key: Int, span: foundation.Span) -> Int {
+    ty: row_ty2(m, p, b.f.slot_type[map])
+    map_role_borrow(^m, p, ^b, "MapFind", ty, [Int]{map, key}, span)
+}
+
+// `key` and `value` move into the map at `place`, the address of the
+// written variable or field: a Map is an aggregate, so its slot is its
+// address and MapSet's write lands in place.
+map_store: fn(m: ^Module, p: Program, b: ^Builder, place: Int, key: Int, value: Int, span: foundation.Span) {
+    ty: row_ty2(m, p, b.f.slot_type[place])
+    row: core_role_row(p, "MapSet") ?? return fail(^b, span, "Core Map role MapSet absent from the program")
+    args: map_args2(m, p, ty) ?? return fail(^b, span, "Map role MapSet at {type_name2(m, p, ty)}")
+    close_disarm(^b, key)
+    close_disarm(^b, value)
+    owned_key: own3(^m, p, ^b, key)
+    owned_value: own3(^m, p, ^b, value)
+    was_fresh: b.fresh[place]
+    b.fresh[place] = false
+    _: call_row_emit(^m, p, ^b, row, args, [Int]{place, owned_key, owned_value}, [Bool]{false, true, true}, [WriteBack]{}, [WriteBack]{}, [BoxLend]{}, span)
+    b.fresh[place] = was_fresh
+    b.fresh[owned_key] = false
+    b.fresh[owned_value] = false
+}
+
+// Appends `item` to `place[key]` in place for `group_by` (MapGroupPush).
+// Moves owned copies of `key` and `item` into the map.
+map_group_push: fn(m: ^Module, p: Program, b: ^Builder, place: Int, key: Int, item: Int, item_ty: foundation.TypeID, span: foundation.Span) {
+    ty: row_ty2(m, p, b.f.slot_type[place])
+    row: core_role_row(p, "MapGroupPush") ?? return fail(^b, span, "Core Map role MapGroupPush absent from the program")
+    args: map_args2(m, p, ty) ?? return fail(^b, span, "Map role MapGroupPush at {type_name2(m, p, ty)}")
+    close_disarm(^b, key)
+    close_disarm(^b, item)
+    owned_key: own3(^m, p, ^b, key)
+    owned_item: own3(^m, p, ^b, item)
+    was_fresh: b.fresh[place]
+    b.fresh[place] = false
+    _: call_row_emit(^m, p, ^b, row, [foundation.TypeID]{args[0], item_ty}, [Int]{place, owned_key, owned_item}, [Bool]{false, true, true}, [WriteBack]{}, [WriteBack]{}, [BoxLend]{}, span)
+    b.fresh[place] = was_fresh
+    b.fresh[owned_key] = false
+    b.fresh[owned_item] = false
+}
+
+// Increments `place[key]` by 1 in place for `count_by` and `counts`
+// (MapCountBump). Moves an owned copy of `key` into the map.
+map_count_bump: fn(m: ^Module, p: Program, b: ^Builder, place: Int, key: Int, span: foundation.Span) {
+    ty: row_ty2(m, p, b.f.slot_type[place])
+    row: core_role_row(p, "MapCountBump") ?? return fail(^b, span, "Core Map role MapCountBump absent from the program")
+    args: map_args2(m, p, ty) ?? return fail(^b, span, "Map role MapCountBump at {type_name2(m, p, ty)}")
+    close_disarm(^b, key)
+    owned_key: own3(^m, p, ^b, key)
+    was_fresh: b.fresh[place]
+    b.fresh[place] = false
+    _: call_row_emit(^m, p, ^b, row, [foundation.TypeID]{args[0]}, [Int]{place, owned_key}, [Bool]{false, true}, [WriteBack]{}, [WriteBack]{}, [BoxLend]{}, span)
+    b.fresh[place] = was_fresh
+    b.fresh[owned_key] = false
+}
+
+// `map[key]` (`started`: `map[key, or: start]`, `index` the pair node) read
+// as a value: a copy of the key's value; a missing key stops, or gives the
+// starting value, which runs only then. The map is left as it is.
+map_index_read: fn(m: ^Module, p: Program, b: ^Builder, base: Int, index: Int, started: Bool, span: foundation.Span) -> Int {
+    ^key_node: index
+    ^start: -1
+    if started {
+        parts: map_slot_parts(p, b, index) ?? return fail_slot(^b, span, "map slot without a key and a starting value")
+        key_node = parts.key
+        start = parts.start
+    }
+    map: expr2(^m, p, ^b, base)
+    if failed2(b) || map < 0 { return -1 }
+    ty: row_ty2(m, p, b.f.slot_type[map])
+    key: map_key2(^m, p, ^b, ty, key_node, span)
+    if key < 0 { return -1 }
+    value: if started {
+        found: map_find(^m, p, ^b, map, key, span)
+        map_or_start(^m, p, ^b, ty, found, start, span)
+    } else {
+        map_index(^m, p, ^b, map, key, span)
+    }
+    release3(m, ^b, key)
+    if failed2(b) { return -1 }
+    end_read_base(^m, p, ^b, map, value, span)
+}
+
+// `map[key] (op)= value` (`started`: `map[key, or: start] (op)= value`).
+// The value comes before the place (ir_assign_place), and the place is a
+// write base (ir_write_base): a Map inside a List element writes that
+// List's own element. A plain `=` moves the key and value in (the starting
+// value never runs); a compound one combines the key's current value (as
+// ir_map_index_read reads it) with the value and stores the result.
+map_index_assign: fn(m: ^Module, p: Program, b: ^Builder, base: Int, index: Int, op: foundation.BinOp?, value: Int, started: Bool, span: foundation.Span) {
+    ^key_node: index
+    ^start: -1
+    if started {
+        parts: map_slot_parts(p, b, index) ?? return fail(^b, span, "map slot without a key and a starting value")
+        key_node = parts.key
+        start = parts.start
+    }
+    base_ty: ty2(^m, p, b, base)
+    args: map_args2(m, p, base_ty) ?? return fail(^b, span, "map index write of {type_name2(m, p, base_ty)}")
+    value_row: value_type2(^m, p, args[1]) ?? return fail(^b, span, "map index write of {type_name2(m, p, base_ty)}")
+    right: value_as(^m, p, ^b, value, value_row, span)
+    if failed2(b) || right < 0 { return }
+    ^backs: [WriteBack]{}
+    map: write_base_with(^m, p, ^b, base, ^backs, span)
+    if failed2(b) || map < 0 {
+        write_backs2(^m, p, ^b, backs, span)
+        return
+    }
+    key: map_key2(^m, p, ^b, base_ty, key_node, span)
+    if key < 0 {
+        write_backs2(^m, p, ^b, backs, span)
+        return
+    }
+    if op == .Val(binary) {
+        current: if started {
+            found: map_find(^m, p, ^b, map, key, span)
+            map_or_start(^m, p, ^b, base_ty, found, start, span)
+        } else {
+            map_index(^m, p, ^b, map, key, span)
+        }
+        if failed2(b) {
+            write_backs2(^m, p, ^b, backs, span)
+            return
+        }
+        site: b.line
+        value_type: ty2(^m, p, b, value)
+        result: binary2(^m, p, ^b, binary, assign_overflow(binary), site, args[1], current, right, value_type, span)
+        release3(m, ^b, right)
+        release3(m, ^b, current)
+        if failed2(b) {
+            write_backs2(^m, p, ^b, backs, span)
+            return
+        }
+        map_store(^m, p, ^b, map, key, result, span)
+        write_backs2(^m, p, ^b, backs, span)
+        return
+    }
+    map_store(^m, p, ^b, map, key, right, span)
+    write_backs2(^m, p, ^b, backs, span)
+}
+
+// `^map[key]` (`started`: `^map[key, or: start]`) as a write place: a
+// frame cell holding the key's value as ir_map_index_read reads it, which
+// the write changes; the write-back pushed on `backs` moves the cell's
+// value into the map under the key (MapSet) once the write ends
+// (ir_write_backs). An aggregate value is its own cell, any other a word
+// cell's address (ir_place_address).
+map_place_address: fn(m: ^Module, p: Program, b: ^Builder, base: Int, index: Int, started: Bool, backs: ^[WriteBack], span: foundation.Span) -> Int {
+    ^key_node: index
+    ^start: -1
+    if started {
+        parts: map_slot_parts(p, b, index) ?? return fail_slot(^b, span, "map slot without a key and a starting value")
+        key_node = parts.key
+        start = parts.start
+    }
+    base_ty: ty2(^m, p, b, base)
+    map: place_address(^m, p, ^b, base, ^backs, span)
+    if failed2(b) { return -1 }
+    if map < 0 || kind_of(m, b, map) != .Aggregate {
+        return fail_slot(^b, span, "write of a map entry of {type_name2(m, p, base_ty)}")
+    }
+    key: map_key2(^m, p, ^b, base_ty, key_node, span)
+    if key < 0 { return -1 }
+    current: if started {
+        found: map_find(^m, p, ^b, map, key, span)
+        map_or_start(^m, p, ^b, base_ty, found, start, span)
+    } else {
+        map_index(^m, p, ^b, map, key, span)
+    }
+    if failed2(b) { return -1 }
+    // The write-back owns a fresh key copy and the value from here; a borrowed
+    // key (such as a local variable) must be cloned so MapSet never drops the
+    // caller's live binding.
+    owned_key: own3(^m, p, ^b, key)
+    b.fresh[current] = false
+    b.fresh[owned_key] = false
+    ^cell: current
+    if kind_of(m, b, current) != .Aggregate {
+        size: m.types[b.f.slot_type[current]].size
+        ptr_row: pointer_row2(^m)
+        cell = temp2(m, ^b, ptr_row)
+        emit2(^b.f, Op2.StackAddress, cell, if size < 8 { 8 } else { size }, 8, -1, b.line)
+        emit2(^b.f, Op2.Store, -1, cell, 0, current, b.line)
+    }
+    backs.push(WriteBack{cell: cell, slot: current, map: map, key: owned_key})
+    cell
+}
+
+// The map write-back `back` (ir_map_place_address): the written value
+// read back from its cell moves into the map under its key.
+map_write_back: fn(m: ^Module, p: Program, b: ^Builder, back: WriteBack, span: foundation.Span) {
+    if back.cell != back.slot { emit2(^b.f, Op2.Load, back.slot, back.cell, 0, -1, b.line) }
+    b.fresh[back.slot] = true
+    b.fresh[back.key] = true
+    map_store(^m, p, ^b, back.map, back.key, back.slot, span)
+}
+
+// `[k: v, ...]` (BodyMapEntry each) of map type `ty`: each entry's key then
+// value evaluated once, in source order, gathered into a key List and a
+// value List that MapLiteral moves into a fresh Map; a repeated key stops
+// there, naming the key and both entries. An operand stopping part way
+// drops the ones before it (ir_guard_operand), as a List literal does.
+map_literal: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, entries: [body.MapEntry], span: foundation.Span) -> Int {
+    args: map_args2(m, p, ty) ?? return fail_slot(^b, span, "map literal of {type_name2(m, p, ty)}")
+    key_row: value_type2(^m, p, args[0]) ?? return type_fail(m, p, ^b, span, args[0])
+    value_row: value_type2(^m, p, args[1]) ?? return type_fail(m, p, ^b, span, args[1])
+    ^keys: [Int]{}
+    ^values: [Int]{}
+    ^guards: [Int]{}
+    loop (index, entry) in entries {
+        key: value_as(^m, p, ^b, entry.key, key_row, span)
+        if failed2(b) { return -1 }
+        guards.push(guard_operand(^m, p, ^b, key, span))
+        value: value_as(^m, p, ^b, entry.value, value_row, span)
+        if failed2(b) { return -1 }
+        if key < 0 || value < 0 { return fail_slot(^b, span, "Unit map entry") }
+        if index + 1 < entries.len() { guards.push(guard_operand(^m, p, ^b, value, span)) }
+        keys.push(own3(^m, p, ^b, key))
+        values.push(own3(^m, p, ^b, value))
+    }
+    unguard_operands(^b, guards)
+    key_list: map_gather(^m, p, ^b, args[0], key_row, keys, span)
+    value_list: map_gather(^m, p, ^b, args[1], value_row, values, span)
+    if failed2(b) { return -1 }
+    map_role_call(^m, p, ^b, "MapLiteral", ty, [Int]{key_list, value_list}, span)
+}
+
+// The map `map`'s entries as a fresh `[{key: K, value: V}]` in ascending key
+// order: the walk a `loop (k, v) in m`, a map pattern, equality, rendering,
+// and `assert_eq` take. Borrows `map`.
+map_entries2: fn(m: ^Module, p: Program, b: ^Builder, map: Int, span: foundation.Span) -> Int {
+    ty: row_ty2(m, p, b.f.slot_type[map])
+    map_role_borrow(^m, p, ^b, "MapEntries", ty, [Int]{map}, span)
+}
+
+// The element type `{key: K, value: V}` of ir_map_entries' List for map
+// type `ty`.
+map_entry_tuple: fn(m: ^Module, p: Program, ty: foundation.TypeID) -> foundation.TypeID {
+    args: map_args2(m, p, ty) ?? return foundation.TYPE_ID_UNIT
+    type_make2(^m, p, foundation.TypeView.Tuple{fields: [foundation.TypeIDTupleField]{foundation.TypeIDTupleField{name: "key", ty: args[0]}, foundation.TypeIDTupleField{name: "value", ty: args[1]}}})
+}
+
+// `[k: v, ...]` in display: `[:]` when empty; keys and values render in
+// ascending key order through `ir_map_entries`.
+map_render: fn(m: ^Module, p: Program, b: ^Builder, builder: Int, slot: Int, mode: Render, span: foundation.Span) {
+    ty: row_ty2(m, p, b.f.slot_type[slot])
+    entry_ty: map_entry_tuple(^m, p, ty)
+    entry_row: value_type2(^m, p, entry_ty) ?? return fail(^b, span, "display of {type_name2(m, p, ty)}")
+    members: inline_members(^m, p, entry_row) ?? return fail(^b, span, "display of {type_name2(m, p, ty)}")
+    if members.len() != 2 { return fail(^b, span, "display of {type_name2(m, p, ty)}") }
+    entries: map_entries2(^m, p, ^b, slot, span)
+    if failed2(b) || entries < 0 { return }
+    length: list_length(p, ^m, ^b, entries)
+    zero: word_const(^m, ^b, 0)
+    empty: bool_op(p, ^m, ^b, Op2.Eq, length, zero)
+    open_if(^b.f, empty, b.line)
+    push_static(p, ^m, ^b, builder, "[:]")
+    else2(^b.f, b.line)
+    push_static(p, ^m, ^b, builder, "[")
+    walk: walk_open(p, ^m, ^b, entries, entry_row)
+    later: bool_op(p, ^m, ^b, Op2.Ne, walk.index, zero)
+    open_if(^b.f, later, b.line)
+    push_static(p, ^m, ^b, builder, ", ")
+    end2(^b.f, b.line)
+    key: member_read(^m, ^b, walk.item, members[0])
+    render_push_value(^m, p, ^b, builder, key, mode, span)
+    push_static(p, ^m, ^b, builder, ": ")
+    value: member_read(^m, ^b, walk.item, members[1])
+    render_push_value(^m, p, ^b, builder, value, mode, span)
+    walk_close(p, ^m, ^b, walk)
+    push_static(p, ^m, ^b, builder, "]")
+    end2(^b.f, b.line)
+    release3(m, ^b, entries)
+}
+
+// The set `set`'s items as a fresh `[T]` in ascending order: bitset sets
+// unpack their word inline; table sets call Core's `SetItems` role. Borrows
+// `set`.
+set_items: fn(m: ^Module, p: Program, b: ^Builder, set: Int, span: foundation.Span) -> Int {
+    ty: row_ty2(m, p, b.f.slot_type[set])
+    elem: set_element(m, p, ty)
+    if foundation.type_is_none(elem) { return fail_slot(^b, span, "set items of {type_name2(m, p, ty)}") }
+    if bit_set_def(m, p, ty) == .Val(definition) {
+        elem_row: value_type2(^m, p, elem) ?? return type_fail(m, p, ^b, span, elem)
+        list_ty: type_make2(^m, p, foundation.TypeView.List{element: elem})
+        list_row: value_type2(^m, p, list_ty) ?? return type_fail(m, p, ^b, span, list_ty)
+        word: load_word(p, ^m, ^b, set, 0)
+        return bit_set_list(^m, p, ^b, word, bit_set_cases(p, definition), elem_row, list_row)
+    }
+    role_row: core_role_row(p, "SetItems") ?? return fail_slot(^b, span, "Core Set role SetItems absent from the program")
+    was_fresh: b.fresh[set]
+    b.fresh[set] = false
+    items: call_row_typed_values(^m, p, ^b, role_row, [foundation.TypeID]{elem}, [Int]{set}, span)
+    b.fresh[set] = was_fresh
+    items
+}
+
+// `[a, b]` in display: a bitset Set renders its cases in case order; a table
+// Set renders its sorted items through `ir_set_items`.
+set_render: fn(m: ^Module, p: Program, b: ^Builder, builder: Int, slot: Int, mode: Render, span: foundation.Span) {
+    if enum_set_render(^m, p, ^b, builder, slot, mode, span) { return }
+    ty: row_ty2(m, p, b.f.slot_type[slot])
+    elem: set_element(m, p, ty)
+    if foundation.type_is_none(elem) { return fail(^b, span, "display of {type_name2(m, p, ty)}") }
+    elem_row: value_type2(^m, p, elem) ?? return fail(^b, span, "display of {type_name2(m, p, ty)}")
+    items: set_items(^m, p, ^b, slot, span)
+    if failed2(b) || items < 0 { return }
+    push_static(p, ^m, ^b, builder, "[")
+    walk: walk_open(p, ^m, ^b, items, elem_row)
+    zero: word_const(^m, ^b, 0)
+    later: bool_op(p, ^m, ^b, Op2.Ne, walk.index, zero)
+    open_if(^b.f, later, b.line)
+    render_push_separator(^m, p, ^b, builder, mode, span)
+    end2(^b.f, b.line)
+    render_push_value(^m, p, ^b, builder, walk.item, mode, span)
+    walk_close(p, ^m, ^b, walk)
+    push_static(p, ^m, ^b, builder, "]")
+    release3(m, ^b, items)
+}
+}

@@ -6,6 +6,14 @@ use {
     sys: core.sys
     files: core.files
 }
+use {
+    binder_descriptor
+    binder_tools
+    bridge_provenance
+    bridge_provenance.[pkg_bridge_append_boundary_for_artifact]
+    byte_text
+    digest
+}
 
 // A C string-literal body: quote, backslash, and the common control escapes;
 // other bytes outside printable ASCII become three-digit octal escapes.
@@ -21,7 +29,7 @@ pkg_binder_c_escape: fn(value: String) -> String {
             9 -> out.push("\\t")
             else -> {
                 if {
-                    code >= 32 && code <= 126 -> out.push(pkg_bytes_text([U8]{byte}, 0, 1))
+                    code >= 32 && code <= 126 -> out.push(byte_text.pkg_bytes_text([U8]{byte}, 0, 1))
                     else -> out.push("\\{code /% 64}{(code /% 8) % 8}{code % 8}")
                 }
             }
@@ -53,7 +61,7 @@ pkg_binder_identity_digest: fn(parts: [String]) -> String {
         if index > 0 { identity.push(U8{0}) }
         loop byte in parts[index].bytes() { identity.push(byte) }
     }
-    pkg_sha256_hex(identity)
+    digest.pkg_sha256_hex(identity)
 }
 
 // Rust `{:?}` of an identifier-shaped string.
@@ -63,9 +71,9 @@ pkg_binder_debug_quote: fn(value: String) -> String {
 
 // The detail after the last `separator`, or the whole line (`rsplit_once`).
 pkg_binder_after_last: fn(line: String, separator: String) -> String {
-    at: pkg_binder_rfind(line, separator)
+    at: binder_tools.pkg_binder_rfind(line, separator)
     if at < 0 { return line.copy() }
-    pkg_binder_tail(line, at + separator.bytes().len())
+    binder_tools.pkg_binder_tail(line, at + separator.bytes().len())
 }
 
 // Whether the host has the POSIX process supervisor the worker bridges need
@@ -74,29 +82,29 @@ pkg_binder_host_is_unix: fn() -[Env]> Bool { sys.family() == "unix" }
 
 // The registered descriptor for the language rooted at `root`; `label`
 // names it in the error.
-pkg_binder_descriptor_for: fn(root: String, label: String) -> BinderDescriptor ForeignBindError! {
-    descriptor: pkg_binder_descriptor(root) ?? return Err(ForeignBindError.Source("{label} binder descriptor is not registered"))
+pkg_binder_descriptor_for: fn(root: String, label: String) -> binder_descriptor.BinderDescriptor binder_tools.ForeignBindError! {
+    descriptor: binder_descriptor.pkg_binder_descriptor(root) ?? return Err(binder_tools.ForeignBindError.Source("{label} binder descriptor is not registered"))
     Ok(descriptor)
 }
 
 // Append the standard boundary record for one built archive.
-pkg_binder_append_artifact_boundary: fn(provenance: ^String, root: String, label: String, lib: String, source: String, archive: String, toolchain: String) -[FS, Env, Exec, Time.Wait]> ForeignBindError! {
+pkg_binder_append_artifact_boundary: fn(provenance: ^String, root: String, label: String, lib: String, source: String, archive: String, toolchain: String) -[FS, Env, Exec, Time.Wait]> binder_tools.ForeignBindError! {
     descriptor: pkg_binder_descriptor_for(root, label)!
     if pkg_bridge_append_boundary_for_artifact(^provenance, descriptor, lib, source, archive, toolchain) == {
         .Ok(_) -> {}
-        .Err(error) -> return Err(pkg_binder_bridge_error(error))
+        .Err(error) -> return Err(binder_tools.pkg_binder_bridge_error(error))
     }
 }
 
 // `cc=<identity>;ar=<identity>` for a toolchain record.
 pkg_binder_cc_ar_identity: fn() -[FS, Env, Exec, Time.Wait]> String {
-    "cc={pkg_bridge_tool_identity("cc")};ar={pkg_bridge_tool_identity("ar")}"
+    "cc={bridge_provenance.pkg_bridge_tool_identity("cc")};ar={bridge_provenance.pkg_bridge_tool_identity("ar")}"
 }
 
 // The first `tool` on PATH, canonicalized (the persistent and Pascal
 // binders' `tool_path`); a path that cannot be resolved counts as missing.
 pkg_binder_resolved_tool_path: fn(tool: String) -[FS, Env]> String? {
-    found: pkg_bridge_tool_path(tool) ?? return None
+    found: bridge_provenance.pkg_bridge_tool_path(tool) ?? return None
     resolved: files.canonicalize(found) !! return None
     Val(resolved)
 }
@@ -115,28 +123,28 @@ pkg_binder_tool_root: fn(tool: String) -[FS, Env]> String? {
 // A failing tool's detail: the first non-empty stderr line after its last
 // `: `, at most 160 characters (the Lua, Tcl, and JVM binders' laundering).
 pkg_binder_launder_last_detail: fn(bytes: [U8]) -> String {
-    loop line in pkg_binder_lines(String.from_bytes_lossy(bytes)) {
+    loop line in binder_tools.pkg_binder_lines(String.from_bytes_lossy(bytes)) {
         trimmed: line.trim()
         if trimmed.copy() != "" {
-            return pkg_binder_take_chars(pkg_binder_after_last(trimmed.copy(), ": "), 160)
+            return binder_tools.pkg_binder_take_chars(pkg_binder_after_last(trimmed.copy(), ": "), 160)
         }
     }
-    BINDER_TOOL_FAILURE_DETAIL
+    binder_tools.BINDER_TOOL_FAILURE_DETAIL
 }
 
 // Run one build tool; a failing status is `ToolFailed` with the laundered
 // stderr detail. Returns the captured output on success.
-pkg_binder_run_reporting_detail: fn(argv: [String], tool: String, action: String) -[Exec, Time.Wait]> BinderToolOutput ForeignBindError! {
-    output: pkg_binder_capture(argv, None, tool, action)!
+pkg_binder_run_reporting_detail: fn(argv: [String], tool: String, action: String) -[Exec, Time.Wait]> binder_tools.BinderToolOutput binder_tools.ForeignBindError! {
+    output: binder_tools.pkg_binder_capture(argv, None, tool, action)!
     if !output.success {
-        return Err(ForeignBindError.ToolFailed{tool: tool.copy(), action: action.copy(), detail: pkg_binder_launder_last_detail(output.stderr)})
+        return Err(binder_tools.ForeignBindError.ToolFailed{tool: tool.copy(), action: action.copy(), detail: pkg_binder_launder_last_detail(output.stderr)})
     }
     Ok(output)
 }
 
 // Whether the host uses 64-bit pointers (Rust `size_of::<usize>() == 8`).
 pkg_binder_host_is_64_bit: fn() -[Env]> Bool {
-    if pkg_ascii_lower(sys.arch()) == {
+    if byte_text.pkg_ascii_lower(sys.arch()) == {
         "x86_64" | "amd64" | "x64" | "aarch64" | "arm64" | "riscv64" | "ppc64" | "ppc64le" | "powerpc64" | "powerpc64le" | "s390x" | "loongarch64" | "mips64" | "mips64el" | "sparc64" | "wasm64" -> true
         else -> false
     }
@@ -152,20 +160,20 @@ ScalarBindResult: struct {
 }
 
 // The scalar sidecar reports its failures as binding-source errors.
-pkg_binder_scalar_bridge_error: fn(error: ForeignBridgeError) -> ForeignBindError {
-    ForeignBindError.Source(error.message.copy())
+pkg_binder_scalar_bridge_error: fn(error: shared.ForeignBridgeError) -> binder_tools.ForeignBindError {
+    binder_tools.ForeignBindError.Source(error.message.copy())
 }
 
 // Read a declared source file as text; `context` names it in a failure.
-pkg_binder_read_text: fn(path: String, context: String) -[FS]> String ForeignBindError! {
+pkg_binder_read_text: fn(path: String, context: String) -[FS]> String binder_tools.ForeignBindError! {
     if files.read(path) == {
         .Ok(text) -> Ok(text)
-        .Err(error) -> Err(ForeignBindError.IO("{context}: {error:Debug}"))
+        .Err(error) -> Err(binder_tools.ForeignBindError.IO("{context}: {error:Debug}"))
     }
 }
 
 // The quoted scalar-kind rows a sidecar worker's `KINDS` table lists.
-pkg_binder_scalar_kind: fn(scalar: ForeignScalar) -> String {
+pkg_binder_scalar_kind: fn(scalar: binder_descriptor.ForeignScalar) -> String {
     if scalar == {
         .Int -> "int"
         .Float -> "float"
@@ -173,3 +181,5 @@ pkg_binder_scalar_kind: fn(scalar: ForeignScalar) -> String {
         .Char | .String | .Unsupported -> "unsupported"
     }
 }
+
+shared: module {}

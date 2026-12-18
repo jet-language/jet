@@ -1,24 +1,3 @@
-// Numeric forms share the ordinary subject dispatch and receipt history.
-kit_steps_f64_assertion: fn(stream: String, path: String, transform: String, original: String, offset: Int) -> KitAssertion? {
-    words: kit_steps_words(kit_steps_body(original)) ?? return None
-    if words.len() <= offset || !kit_steps_reason(original) || !stream.starts_with("cap:") {
-        return None
-    }
-    mode: words[offset]
-    if mode == "is-f64" {
-        if words.len() != offset + 1 { return None }
-        return Val(KitAssertion{stream: stream.copy(), path: path.copy(), transform: transform.copy(), mode: mode.copy(), value: ""})
-    }
-    if mode != "f64" || words.len() != offset + 3 { return None }
-    op: words[offset + 1]
-    rhs: words[offset + 2]
-    if !kit_expect_named([">", ">=", "<", "<=", "==", "!="], op) || !rhs.starts_with("{{cap:") || !rhs.ends_with("}}") {
-        return None
-    }
-    if !kit_steps_env_name(kit_steps_byte_slice(rhs, 5, rhs.count_bytes() - 1)) { return None }
-    Val(KitAssertion{stream: stream.copy(), path: path.copy(), transform: transform.copy(), mode: mode.copy(), value: rhs.copy(), extra: op.copy()})
-}
-
 // `Float.parse` trims its input; a float here is the exact text, so spaces
 // around the number make it not a float.
 kit_steps_f64_parse: fn(text: String) -> Float? {
@@ -26,48 +5,19 @@ kit_steps_f64_parse: fn(text: String) -> Float? {
     Val(Float.parse(text) !! return None)
 }
 
-kit_steps_f64_test: fn(actual: String, mode: String, value: String, op: String) -> KitVerdict? {
-    if mode != "is-f64" && mode != "f64" { return None }
-    left: kit_steps_f64_parse(actual) ?? return Val(kit_expect_verdict("FAIL", "f64 subject is not a float"))
-    if mode == "is-f64" { return Val(kit_expect_verdict("PASS", "")) }
-    right: kit_steps_f64_parse(value) ?? return Val(kit_expect_verdict("FAIL", "f64 reference is not a float"))
-    // Use IEEE comparisons directly: NaN is unordered, including with itself.
-    matches: if op == ">" { left > right } else if op == ">=" { left >= right } else if op == "<" { left < right } else if op == "<=" { left <= right } else if op == "==" { left == right } else { left != right }
-    Val(if matches { kit_expect_verdict("PASS", "") } else { kit_expect_verdict("FAIL", "f64 comparison failed: {op} {value}: actual {actual}") })
-}
-
-kit_steps_median_labels: fn(text: String, plan: KitPlan, before: Int) -> [String]? {
+kit_steps_median_labels: fn(text: String, plan: common.Plan, before: Int) -> [String]? {
     if !text.starts_with("[") || !text.ends_with("]") { return None }
     ^labels: [String]{}
-    loop raw in kit_steps_byte_slice(text, 1, text.count_bytes() - 1).split(",") {
+    loop raw in common.kit_steps_byte_slice(text, 1, text.count_bytes() - 1).split(",") {
         label: raw.trim().copy()
-        if !kit_steps_known_label(plan, label, before) { return None }
+        if !common.kit_steps_known_label(plan, label, before) { return None }
         labels.push(label)
     }
     if labels.len() != 3 { return None }
     Val(labels)
 }
 
-kit_steps_median_assertion: fn(original: String, plan: KitPlan, before: Int) -> KitAssertion? {
-    words: kit_steps_words(kit_steps_body(original)) ?? return None
-    if words.len() < 4 || words[0] != "median" { return None }
-    left: kit_steps_median_labels(words[1], plan, before) ?? return None
-    op: words[2]
-    if words.len() == 4 && op == ">" && words[3] == "0ns" {
-        return Val(KitAssertion{stream: "elapsed", path: "", mode: "median-zero", value: "", alternatives: left.copy(), extra: op.copy()})
-    }
-    if words.len() != 7 || !kit_expect_named(["<", "<="], op) || words[4] != "*" || words[5] != "median" {
-        return None
-    }
-    factor: Int.parse(words[3]) !! return None
-    if factor < 0 { return None }
-    right: kit_steps_median_labels(words[6], plan, before) ?? return None
-    ^labels: left
-    loop label in right { labels.push(label) }
-    Val(KitAssertion{stream: "elapsed", path: "", mode: "median-ratio", value: words[3].copy(), alternatives: labels, extra: op.copy()})
-}
-
-kit_steps_median_value: fn(labels: [String], history: [KitCapturedStep]) -> Int? {
+kit_steps_median_value: fn(labels: [String], history: [common.CapturedStep]) -> Int? {
     ^values: [Int]{}
     loop label in labels {
         ^found: false
@@ -88,7 +38,66 @@ kit_steps_median_value: fn(labels: [String], history: [KitCapturedStep]) -> Int?
     Val(values[1])
 }
 
-kit_steps_median_test: fn(assertion: KitAssertion, history: [KitCapturedStep]) -> KitVerdict {
+kit_steps_elapsed_unit: fn(text: String) -> Int {
+    if text.ends_with("ns") { return 1 }
+    if text.ends_with("us") || text.ends_with("µs") { return 1000 }
+    if text.ends_with("ms") { return 1000000 }
+    if text.ends_with("s") { return 1000000000 }
+    60000000000
+}
+
+common: module {
+// Numeric forms share the ordinary subject dispatch and receipt history.
+kit_steps_f64_assertion: fn(stream: String, path: String, transform: String, original: String, offset: Int) -> Assertion? {
+    words: kit_steps_words(kit_steps_body(original)) ?? return None
+    if words.len() <= offset || !kit_steps_reason(original) || !stream.starts_with("cap:") {
+        return None
+    }
+    mode: words[offset]
+    if mode == "is-f64" {
+        if words.len() != offset + 1 { return None }
+        return Val(Assertion{stream: stream.copy(), path: path.copy(), transform: transform.copy(), mode: mode.copy(), value: ""})
+    }
+    if mode != "f64" || words.len() != offset + 3 { return None }
+    op: words[offset + 1]
+    rhs: words[offset + 2]
+    if !kit_expect_named([">", ">=", "<", "<=", "==", "!="], op) || !rhs.starts_with("{{cap:") || !rhs.ends_with("}}") {
+        return None
+    }
+    if !kit_steps_env_name(kit_steps_byte_slice(rhs, 5, rhs.count_bytes() - 1)) { return None }
+    Val(Assertion{stream: stream.copy(), path: path.copy(), transform: transform.copy(), mode: mode.copy(), value: rhs.copy(), extra: op.copy()})
+}
+
+kit_steps_f64_test: fn(actual: String, mode: String, value: String, op: String) -> Verdict? {
+    if mode != "is-f64" && mode != "f64" { return None }
+    left: kit_steps_f64_parse(actual) ?? return Val(kit_expect_verdict("FAIL", "f64 subject is not a float"))
+    if mode == "is-f64" { return Val(kit_expect_verdict("PASS", "")) }
+    right: kit_steps_f64_parse(value) ?? return Val(kit_expect_verdict("FAIL", "f64 reference is not a float"))
+    // Use IEEE comparisons directly: NaN is unordered, including with itself.
+    matches: if op == ">" { left > right } else if op == ">=" { left >= right } else if op == "<" { left < right } else if op == "<=" { left <= right } else if op == "==" { left == right } else { left != right }
+    Val(if matches { kit_expect_verdict("PASS", "") } else { kit_expect_verdict("FAIL", "f64 comparison failed: {op} {value}: actual {actual}") })
+}
+
+kit_steps_median_assertion: fn(original: String, plan: Plan, before: Int) -> Assertion? {
+    words: kit_steps_words(kit_steps_body(original)) ?? return None
+    if words.len() < 4 || words[0] != "median" { return None }
+    left: kit_steps_median_labels(words[1], plan, before) ?? return None
+    op: words[2]
+    if words.len() == 4 && op == ">" && words[3] == "0ns" {
+        return Val(Assertion{stream: "elapsed", path: "", mode: "median-zero", value: "", alternatives: left.copy(), extra: op.copy()})
+    }
+    if words.len() != 7 || !kit_expect_named(["<", "<="], op) || words[4] != "*" || words[5] != "median" {
+        return None
+    }
+    factor: Int.parse(words[3]) !! return None
+    if factor < 0 { return None }
+    right: kit_steps_median_labels(words[6], plan, before) ?? return None
+    ^labels: left
+    loop label in right { labels.push(label) }
+    Val(Assertion{stream: "elapsed", path: "", mode: "median-ratio", value: words[3].copy(), alternatives: labels, extra: op.copy()})
+}
+
+kit_steps_median_test: fn(assertion: Assertion, history: [CapturedStep]) -> Verdict {
     left: kit_steps_median_value(assertion.alternatives.slice(0, 3), history) ?? return kit_expect_verdict("ERROR", "median elapsed label missing")
     if assertion.mode == "median-zero" {
         return if left > 0 { kit_expect_verdict("PASS", "") } else { kit_expect_verdict("FAIL", "elapsed median is not positive") }
@@ -102,24 +111,16 @@ kit_steps_median_test: fn(assertion: KitAssertion, history: [KitCapturedStep]) -
     if matches { kit_expect_verdict("PASS", "") } else { kit_expect_verdict("FAIL", "elapsed median comparison failed: {left}ns {assertion.extra} {allowed}ns") }
 }
 
-kit_steps_elapsed_absolute: fn(original: String, plan: KitPlan, before: Int) -> KitAssertion? {
+kit_steps_elapsed_absolute: fn(original: String, plan: Plan, before: Int) -> Assertion? {
     words: kit_steps_words(kit_steps_body(original)) ?? return None
     if words.len() != 3 || !kit_expect_named(["<", "<=", ">", ">=", "="], words[1]) || !kit_steps_known_label(plan, words[0], before) {
         return None
     }
     if kit_steps_offset_ns(words[2]) == None { return None }
-    Val(KitAssertion{stream: "elapsed", path: words[0].copy(), mode: "absolute", value: words[2].copy(), extra: words[1].copy()})
+    Val(Assertion{stream: "elapsed", path: words[0].copy(), mode: "absolute", value: words[2].copy(), extra: words[1].copy()})
 }
 
-kit_steps_elapsed_unit: fn(text: String) -> Int {
-    if text.ends_with("ns") { return 1 }
-    if text.ends_with("us") || text.ends_with("µs") { return 1000 }
-    if text.ends_with("ms") { return 1000000 }
-    if text.ends_with("s") { return 1000000000 }
-    60000000000
-}
-
-kit_steps_elapsed_absolute_test: fn(assertion: KitAssertion, history: [KitCapturedStep]) -> KitVerdict {
+kit_steps_elapsed_absolute_test: fn(assertion: Assertion, history: [CapturedStep]) -> Verdict {
     unit: kit_steps_elapsed_unit(assertion.value)
     expected: (kit_steps_offset_ns(assertion.value) ?? return kit_expect_verdict("ERROR", "invalid elapsed duration")) /% unit
     ^index: history.len()
@@ -132,4 +133,5 @@ kit_steps_elapsed_absolute_test: fn(assertion: KitAssertion, history: [KitCaptur
         return if matches { kit_expect_verdict("PASS", "") } else { kit_expect_verdict("FAIL", "elapsed: {assertion.path} ({receipt.elapsed_ns}ns) does not satisfy {assertion.extra} {assertion.value}") }
     }
     kit_expect_verdict("ERROR", "elapsed label missing: {assertion.path}")
+}
 }

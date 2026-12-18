@@ -40,7 +40,7 @@ cli_env_info_service_summary: fn(service: DevServicePlan) -> String {
         loop port in service.ports { ports.push("{port}") }
         facts.push("ports={ports.join(",")}")
     }
-    if service.run == .Val(run) { facts.push("run={run.join(" ")}") }
+    if service.run == .Val(run_args) { facts.push("run={run_args.join(" ")}") }
     if service.shutdown == .Val(shutdown) {
         value: if shutdown == {
             .Kill -> "kill"
@@ -72,8 +72,8 @@ cli_env_info_service_summary: fn(service: DevServicePlan) -> String {
     if service.restart == .Val(restart) {
         value: if restart == {
             .Never -> "never"
-            .OnFailure(max, backoff_ms, exponential) -> "on_failure:max={max},backoff_ms={backoff_ms},exponential={exponential}"
-            .Always(max, backoff_ms, exponential) -> "always:max={max},backoff_ms={backoff_ms},exponential={exponential}"
+            .OnFailure(max_restarts, backoff_ms, exponential) -> "on_failure:max={max_restarts},backoff_ms={backoff_ms},exponential={exponential}"
+            .Always(max_restarts, backoff_ms, exponential) -> "always:max={max_restarts},backoff_ms={backoff_ms},exponential={exponential}"
         }
         facts.push("restart={value}")
     }
@@ -124,8 +124,8 @@ cli_env_info_service_json: fn(service: DevServicePlan) -> Dyn {
         .None -> Dyn.Null
         .Val(policy) -> if policy == {
             .Never -> Dyn.Object(["kind": Dyn.Text("never")])
-            .OnFailure(max, backoff_ms, exponential) -> Dyn.Object(["kind": Dyn.Text("on_failure"), "max": Dyn.Int(max), "backoff_ms": Dyn.Int(backoff_ms), "exponential": Dyn.Bool(exponential)])
-            .Always(max, backoff_ms, exponential) -> Dyn.Object(["kind": Dyn.Text("always"), "max": Dyn.Int(max), "backoff_ms": Dyn.Int(backoff_ms), "exponential": Dyn.Bool(exponential)])
+            .OnFailure(max_restarts, backoff_ms, exponential) -> Dyn.Object(["kind": Dyn.Text("on_failure"), "max": Dyn.Int(max_restarts), "backoff_ms": Dyn.Int(backoff_ms), "exponential": Dyn.Bool(exponential)])
+            .Always(max_restarts, backoff_ms, exponential) -> Dyn.Object(["kind": Dyn.Text("always"), "max": Dyn.Int(max_restarts), "backoff_ms": Dyn.Int(backoff_ms), "exponential": Dyn.Bool(exponential)])
         }
     }
     ^extra: [Dyn]{}
@@ -161,8 +161,8 @@ cli_add_variable_source: fn(sources: ^[String:[String]], name: String, source: S
     sources[name] = known
 }
 
-cli_cmd_env_info: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Time.Wait, State]> Int {
-    plan: cli_load_project_plan_with_selections(^cache, theme, parsed.flags.preset, parsed.flags.environment) !! return cli_exit_for(theme, err)
+cli_cmd_env_info: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time.Wait, State]> Int {
+    plan: cli_load_project_plan(^cache, theme, requested_preset: parsed.flags.preset, requested_environment: parsed.flags.environment) !! return cli_exit_for(theme, err)
     cli_validate_integration_facts(plan) !! {
         theme.error_coded(
             "E1335",
@@ -186,7 +186,7 @@ cli_cmd_env_info: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CL
         .None -> [String]{}
     }
     ^packages: [String]{}
-    loop reference in plan.refs { packages.push(reference.raw) }
+    loop reference in plan.refs { packages.push(reference.raw.copy()) }
     // (card #1448): `jobs` is the project's own work (`#Job fn`
     // entries plus the jobs lifecycle hooks name); `checks` is what the
     // environment model supplies (`checks:` command hooks). Two headings keep
@@ -252,7 +252,7 @@ cli_cmd_env_info: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CL
         ^label: language.name.copy()
         if !language.enable { label = "{label} (disabled)" }
         if language.version == .Val(version) { label = "{label}@{version}" }
-        if language.channel == .Val(channel) { label = "{label} [{channel}]" }
+        if language.channel == .Val(lang_channel) { label = "{label} [{lang_channel}]" }
         if language.venv { label = "{label} +venv" }
         languages.push(label)
     }

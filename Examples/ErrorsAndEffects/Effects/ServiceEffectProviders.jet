@@ -1,0 +1,129 @@
+// Unified `#Effect` service providers: one name per service (`Time`, `FS`,
+// `Env`, `DB`) across effect rows, ambient calls, and `#Context(...)` installs.
+// Per-operation leaf bounds keep reads (`FS.Read`, `Env.Read`, `DB.Read`)
+// separate from writes (`FS.Replace`, `DB.Replace`), deterministic fakes
+// discharge the services they replace, forwarding wrappers narrow `FS` to
+// `FS.Read`, and uninstalled calls fall back to each service's `default:` host
+// provider.
+use {
+    effects: core.effects
+    core.effects.[
+        FixedClock,
+        HostFS,
+        MemoryDatabase,
+        MemoryEnvironment,
+    ]
+}
+
+// A forwarding wrapper that delegates reads to `HostFS` while refusing
+// writes — installing it genuinely narrows `FS` to `FS.Read` (`-[FS.Read, !FS.Replace]>`).
+ReadOnlyFS: struct {
+    inner: HostFS,
+
+    impl effects.FS {
+        read_text: fn(self, path: String) -[FS.Read]> String IOError! {
+            Ok(self.inner.read_text(path)!)
+        }
+
+        write_text: fn(self, path: String, _content: String) IOError! {
+            Err(IOError.PermissionDenied(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("read-only wrapper")}))
+        }
+
+        exists: fn(self, path: String) -[FS.Read]> Bool {
+            self.inner.exists(path)
+        }
+    }
+}
+
+// Pure lock-free in-memory ROM implementing `FS` with zero `Shared` locking,
+// so installing it discharges `FS` even under `-[!Time, !FS, !Env]>`.
+StaticROM: struct {
+    banner: String,
+
+    impl effects.FS {
+        read_text: fn(self, path: String) -> String IOError! {
+            if path == "/banner.txt" { return Ok(self.banner.copy()) }
+            Err(IOError.NotFound(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("missing")}))
+        }
+
+        write_text: fn(self, path: String, _content: String) IOError! {
+            Err(IOError.PermissionDenied(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("read-only rom")}))
+        }
+
+        exists: fn(self, path: String) -> Bool {
+            path == "/banner.txt"
+        }
+    }
+}
+
+// Read-only operations use precise leaf rows (`FS.Read`, `Env.Read`, `DB.Read`)
+// without widening to `FS.Replace`, `Env.Replace`, or `DB.Replace`.
+read_banner: fn(path: String) -[Time, FS.Read, Env.Read]> String {
+    ts: Time.now_ms()
+    mode: Env.get("APP_MODE") ?? "default"
+    body: FS.read_text(path) !! "missing"
+    "{mode}@{ts}:{body}"
+}
+
+read_db_tag: fn(key: String) -[DB.Read, State]> String {
+    DB.get_row(key) ?? "none"
+}
+
+write_and_read: fn(path: String, text: String) -[FS, State.Replace]> String {
+    FS.write_text(path, text) !! {
+        return "denied:{FS.read_text(path) !! "missing"}"
+    }
+    FS.read_text(path) !! "missing"
+}
+
+// Pure lock-free scope: installing deterministic fakes discharges `Time`, `FS`,
+// and `Env` statically so the helper satisfies `-[!Time, !FS, !Env]>`.
+run_with_fakes: fn() -[!Time, !FS, !Env]> String {
+    rom: StaticROM{banner: "hello"}
+    env: MemoryEnvironment{vars: [String:String]{"APP_MODE": "test"}}
+    ^first: ""
+    ^nested: ""
+    ^restored: 0
+    #Context(Time: FixedClock{at_ms: 1000}, FS: rom, Env: env) {
+        first = read_banner("/banner.txt")
+        #Context(Time: FixedClock{at_ms: 2500}) {
+            nested = read_banner("/banner.txt")
+        }
+        restored = Time.now_ms()
+    }
+    "{first} | {nested} | restored={restored}"
+}
+
+// Both operations use the same scoped database. Its shared state remains
+// accessible even though the function denies ambient `DB` authority.
+run_with_db_fake: fn() -[!DB]> String {
+    ^tag: ""
+    #Context(DB: MemoryDatabase.new()) {
+        if DB.put_row("tag", "v1") {
+            tag = read_db_tag("tag")
+        }
+    }
+    tag
+}
+
+// Narrowing wrapper: installing `ReadOnlyFS{inner: HostFS{}}` keeps real host
+// reads (`FS.Read`) while discharging `FS.Replace` even though `write_and_read`
+// invokes `FS.write_text`.
+run_read_only: fn() -[FS.Read, !FS.Replace]> String {
+    ^result: ""
+    #Context(FS: ReadOnlyFS{inner: HostFS{}}) {
+        result = write_and_read("/nonexistent-jet-readonly-probe", "blocked")
+    }
+    result
+}
+
+// Outside `#Context`, `Time.now_ms()` dispatches to its `default: SystemClock`.
+host_clock_positive: fn() -[Time]> Bool {
+    Time.now_ms() > 0
+}
+
+run: fn() -[IO, Time, FS.Read, State.Replace]> {
+    print("{run_with_fakes()} | db={run_with_db_fake()}")
+    print("readonly={run_read_only()}")
+    print("ambient={host_clock_positive()}")
+}

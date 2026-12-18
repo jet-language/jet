@@ -7,25 +7,18 @@ use {
     cli_files: core.files
     cli_process: core.process
     cli_sys: core.sys
-    jet_cli.[
-        JetCLIFmtRequest,
-        jet_cli_fmt_check_memo,
-        jet_cli_fmt_one,
-        jet_cli_format_run,
-        jet_cli_tool_stage_memo,
-    ]
-    jet_driver.[JET_DRIVER_EXIT_OK]
+    shared5: jet_cli.shared5
+    verbs: jet_driver.verbs
 }
 
-fmt_marks_request: fn(paths: [String], explicit_copies: Bool{false}) -> JetCLIFmtRequest {
-    JetCLIFmtRequest{
+fmt_marks_request: fn(paths: [String]) -> shared5.FmtRequest {
+    shared5.FmtRequest{
         paths: paths.copy(),
         stdin_mode: false,
         stdin_path: None,
         check: false,
         diff: false,
         changed: false,
-        explicit_copies: explicit_copies,
         simplify: false,
         color: false,
         json: false,
@@ -49,11 +42,11 @@ fmt_marks_request: fn(paths: [String], explicit_copies: Bool{false}) -> JetCLIFm
     cli_files.write(b_path, b_src) !! panic("write b.jet")
 
     request: fmt_marks_request([String]{})
-    ^hooks: jet_cli_tool_stage_memo()
-    ^checks: jet_cli_fmt_check_memo()
-    lib_out: jet_cli_fmt_one(lib_path, lib_src, request, ^hooks, ^checks)!
-    a_out: jet_cli_fmt_one(a_path, a_src, request, ^hooks, ^checks)!
-    b_out: jet_cli_fmt_one(b_path, b_src, request, ^hooks, ^checks)!
+    ^hooks: shared5.tool_stage_memo()
+    ^checks: shared5.fmt_check_memo()
+    lib_out: shared5.fmt_one(lib_path, lib_src, request, ^hooks, ^checks)!
+    a_out: shared5.fmt_one(a_path, a_src, request, ^hooks, ^checks)!
+    b_out: shared5.fmt_one(b_path, b_src, request, ^hooks, ^checks)!
 
     assert_eq(checks.compiles, 1)
     assert_eq(lib_out.diagnostics.len(), 0)
@@ -73,10 +66,10 @@ fmt_marks_request: fn(paths: [String], explicit_copies: Bool{false}) -> JetCLIFm
     cli_files.write(lib_path, lib_out.formatted) !! panic("rewrite lib.jet")
     cli_files.write(a_path, a_out.formatted) !! panic("rewrite a.jet")
     cli_files.write(b_path, b_out.formatted) !! panic("rewrite b.jet")
-    ^checks2: jet_cli_fmt_check_memo()
-    lib_again: jet_cli_fmt_one(lib_path, lib_out.formatted, request, ^hooks, ^checks2)!
-    a_again: jet_cli_fmt_one(a_path, a_out.formatted, request, ^hooks, ^checks2)!
-    b_again: jet_cli_fmt_one(b_path, b_out.formatted, request, ^hooks, ^checks2)!
+    ^checks2: shared5.fmt_check_memo()
+    lib_again: shared5.fmt_one(lib_path, lib_out.formatted, request, ^hooks, ^checks2)!
+    a_again: shared5.fmt_one(a_path, a_out.formatted, request, ^hooks, ^checks2)!
+    b_again: shared5.fmt_one(b_path, b_out.formatted, request, ^hooks, ^checks2)!
     assert_eq(checks2.compiles, 1)
     assert(!lib_again.changed && !a_again.changed && !b_again.changed, "call-mark formatting must be idempotent")
     cli_files.remove_all(root).drop("cleanup pkg dir")
@@ -90,8 +83,8 @@ fmt_marks_request: fn(paths: [String], explicit_copies: Bool{false}) -> JetCLIFm
     broken_src: "grow: fn(items: ^[Int]) {{\n    items.push(1)\n}}\n\nbad: fn() -> Int {{\n    \"nope\"\n}}\n\nrun: fn() {{\n    ^xs: [Int]{{1}}\n    grow(xs)\n    print(\"{{bad()}} {{xs.len()}}\")\n}}\n"
     cli_files.write(broken_path, broken_src) !! panic("write broken.jet")
 
-    output: jet_cli_format_run(fmt_marks_request([String]{broken_path.copy()}), false)!
-    assert(output.exit_code != JET_DRIVER_EXIT_OK, "non-checking file must fail fmt")
+    output: shared5.run7(fmt_marks_request([String]{broken_path.copy()}), false)!
+    assert(output.exit_code != verbs.EXIT_OK2, "non-checking file must fail fmt")
     assert(output.stderr.contains("Jet.ReturnTypeMismatch"), "stderr must report why checking failed: {output.stderr}")
     assert_eq(cli_files.read(broken_path) !! "", broken_src)
     cli_files.remove_all(root).drop("cleanup broken dir")
@@ -110,10 +103,10 @@ fmt_marks_request: fn(paths: [String], explicit_copies: Bool{false}) -> JetCLIFm
     cli_files.write(b_path, b_src) !! panic("write b.jet")
 
     request: fmt_marks_request([String]{})
-    ^hooks: jet_cli_tool_stage_memo()
-    ^checks: jet_cli_fmt_check_memo()
-    a_out: jet_cli_fmt_one(a_path, a_src, request, ^hooks, ^checks)!
-    b_out: jet_cli_fmt_one(b_path, b_src, request, ^hooks, ^checks)!
+    ^hooks: shared5.tool_stage_memo()
+    ^checks: shared5.fmt_check_memo()
+    a_out: shared5.fmt_one(a_path, a_src, request, ^hooks, ^checks)!
+    b_out: shared5.fmt_one(b_path, b_src, request, ^hooks, ^checks)!
 
     assert_eq(a_out.diagnostics.len(), 0)
     assert_eq(b_out.diagnostics.len(), 0)
@@ -134,8 +127,8 @@ fmt_marks_request: fn(paths: [String], explicit_copies: Bool{false}) -> JetCLIFm
     raw: "run:fn(){{x:foo().bar()}}\n"
     cli_files.write(path, raw) !! panic("write snippet.jet")
 
-    output: jet_cli_format_run(fmt_marks_request([String]{path.copy()}), false)!
-    assert(output.exit_code != JET_DRIVER_EXIT_OK, "unresolved snippet must fail fmt")
+    output: shared5.run7(fmt_marks_request([String]{path.copy()}), false)!
+    assert(output.exit_code != verbs.EXIT_OK2, "unresolved snippet must fail fmt")
     assert(output.stderr.contains("Jet.UnknownFunction"), "stderr must report why checking failed: {output.stderr}")
     assert_eq(cli_files.read(path) !! "", raw)
     cli_files.remove_all(root).drop("cleanup snippet dir")

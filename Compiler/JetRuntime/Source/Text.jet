@@ -49,10 +49,15 @@ RT_TEXT_VALUE_INLINE_MAX: I64{23}
 
 RT_TEXT_OWNER_BITS: I64{281474976710655}
 
+// A borrowed [data, len, -3] descriptor, not an owner or a heap block.
+RT_TEXT_SLICE: I64{-3}
+
 rt_text_tag: fn(value: I64) -> I64 { rt_text_word(wrapping(value + I64{16})) }
 
 // Exactly 0xC0..0xD7: a slice's -3 (top byte 0xFF) is not inline.
 rt_text_tag_inline: fn(tag: I64) -> Bool { tag >= RT_TEXT_VALUE_INLINE && tag < RT_TEXT_VALUE_INLINE_END }
+
+rt_text_tag_dynamic_handle: fn(tag: I64) -> Bool { tag > I64{0} || tag == RT_TEXT_SLICE }
 
 rt_text_tag_owner: fn(tag: I64) -> Bool { tag < RT_TEXT_VALUE_INLINE }
 
@@ -190,6 +195,10 @@ rt_text_settle: fn(out: I64, handle: I64) {
     len: rt_text_len(handle)
     data_value: rt_text_data(handle)
     tag: rt_text_tag(handle)
+    if (tag == RT_TEXT_SLICE) {
+        rt_text_copy_into(out, data_value, len)
+        return
+    }
     if (len <= RT_TEXT_VALUE_INLINE_MAX && !rt_text_tag_static(tag) && tag <= RT_TEXT_INLINE) {
         rt_text_put_inline(out, data_value, len)
         jet_rt_string_drop(handle)
@@ -197,8 +206,8 @@ rt_text_settle: fn(out: I64, handle: I64) {
     }
     if (tag > I64{0} && !rt_text_inline(handle, data_value)) {
         requested: rt_text_requested(handle)
-        keep: if (requested > len) { requested } else { len }
-        if (keep < I64{24} || !rt_text_within_four(rt_text_buffer_size(handle), keep)) {
+        kept: if (requested > len) { requested } else { len }
+        if (kept < I64{24} || !rt_text_within_four(rt_text_buffer_size(handle), kept)) {
             if (len <= RT_TEXT_VALUE_INLINE_MAX) {
                 rt_text_put_inline(out, data_value, len)
                 jet_rt_string_drop(handle)
@@ -387,16 +396,13 @@ rt_text_lent_done: fn(out: I64, value: I64, lent: RtTextLent, result: I64) -> Bo
     true
 }
 
-// `dst = src.copy()`: an owned value or a view of an owner gets an
-// independent copy of its bytes (rt_text_copy_into), which no other value
-// shares; inline bytes and a static text copy as they are. `value` is always
-// a String value; a runtime caller holding a handle settles
-// rt_text_owner_copy of it instead.
+// Only inline bytes and immortal static text can be cloned word for word.
+// A heap capacity or slice marker must never become a 24-byte value's tag.
 #Export(c) jet_rt_string_clone_into: fn(out: I64, value: I64) {
     tag: rt_text_tag(value)
     first: rt_text_word(value)
     second: rt_text_word(wrapping(value + I64{8}))
-    if (rt_text_tag_owner(tag) && rt_text_owner(tag) != I64{0}) {
+    if (!rt_text_tag_inline(tag) && !rt_text_tag_static(tag)) {
         rt_text_copy_into(out, first, second)
         return
     }
@@ -625,11 +631,11 @@ rt_text_rank_free: fn(table: I64) {
 
 // The rank table of the buffer the `len` (above RT_TEXT_RANK_STEP) bytes at
 // `data` of text `value` lie in, its checkpoints published over them; 0 when
-// they have none: a static or compact text, a buffer a `#Context
+// they have none: a static or compact text, a slice, a buffer a `#Context
 // (allocator:)` block served, or an allocation failure.
 rt_text_rank_table: fn(value: I64, data_value: I64, len: I64) -> I64 {
     root: rt_text_root(value, rt_text_tag(value))
-    if (root == I64{0} || rt_text_root_compact(root)) { return I64{0} }
+    if (root == I64{0} || rt_text_root_compact(root) || rt_text_tag(root) <= I64{0}) { return I64{0} }
     anchor: rt_text_word(root)
     if rt_text_inline(root, anchor) { return I64{0} }
     home: wrapping(root + I64{64})
@@ -837,10 +843,9 @@ rt_text_slice: fn(value: I64, start: I64, end: I64) -> I64 {
     rt_text_copy(wrapping(rt_text_data(value) + start), end - start)
 }
 
-// The heap text whose bytes `value` (its cap word `cap`) reads: 0 for a
-// static text and a heap text itself; for a value, its owner (0 for a static
-// value and for inline bytes), and a compact text's payload with
-// RT_TEXT_COMPACT (a compact root).
+// A heap handle or borrowed slice is its own root. Inline and static
+// texts have none; a packed value names its root, marked RT_TEXT_COMPACT
+// for a compact payload. Only a positive-capacity root has a heap header.
 rt_text_root: fn(value: I64, cap: I64) -> I64 {
     if rt_text_tag_owner(cap) {
         owner: rt_text_owner(cap)
@@ -1156,14 +1161,14 @@ rt_text_lossy_into: fn(out: I64, ptr: I64, len: I64) {
 
 // A fresh owner of a copy of the text owner handle `handle` names, which it
 // returns (0 after a propagated allocation failure): one load of the cap
-// word tells the kinds apart. A heap text (cap positive) copies its bytes,
+// word tells the kinds apart. A heap text or slice copies its bytes,
 // and a static one (rt_text_tag_static: a literal's rodata value or a C
 // caller's cap 0) is its own copy. Any other String value is no handle: its
 // owner handle comes from rt_text_hold, its copy from
 // jet_rt_string_clone_into.
 rt_text_owner_copy: fn(handle: I64) -> I64 {
     cap: rt_text_tag(handle)
-    if (cap > I64{0}) { return rt_text_copy(rt_text_word(handle), rt_text_word(wrapping(handle + I64{8}))) }
+    if rt_text_tag_dynamic_handle(cap) { return rt_text_copy(rt_text_word(handle), rt_text_word(wrapping(handle + I64{8}))) }
     if !rt_text_tag_static(cap) { jet_rt_unreachable(I64{0}, I64{0}) }
     handle
 }
@@ -1371,10 +1376,10 @@ rt_string_insert: fn(value: I64, at: I64, text: I64, file: I64, file_len: I64, l
     old: rt_text_data(value)
     reads_self: source >= old && source < wrapping(old + used)
     if (!reads_self && rt_text_edit_in_place(value)) {
-        data: rt_text_reserve_extra(value, old, used, extra)
-        if (data == I64{0}) { return I64{0} }
-        jet_rt_mem_move(wrapping(data + offset + extra), wrapping(data + offset), used - offset)
-        rt_text_bytes_copy(wrapping(data + offset), source, extra)
+        buf_data: rt_text_reserve_extra(value, old, used, extra)
+        if (buf_data == I64{0}) { return I64{0} }
+        jet_rt_mem_move(wrapping(buf_data + offset + extra), wrapping(buf_data + offset), used - offset)
+        rt_text_bytes_copy(wrapping(buf_data + offset), source, extra)
         rt_text_store(wrapping(value + I64{8}), used + extra)
         return value
     }
@@ -1401,8 +1406,8 @@ rt_string_remove: fn(value: I64, from: I64, to: I64, file: I64, file_len: I64, l
     used: rt_text_len(value)
     if rt_text_edit_in_place(value) {
         if !rt_text_writable(value) { return I64{0} }
-        data: rt_text_data(value)
-        jet_rt_mem_move(wrapping(data + start), wrapping(data + end), used - end)
+        buf_data: rt_text_data(value)
+        jet_rt_mem_move(wrapping(buf_data + start), wrapping(buf_data + end), used - end)
         rt_text_store(wrapping(value + I64{8}), used - (end - start))
         return value
     }
@@ -1431,6 +1436,35 @@ rt_string_truncate: fn(value: I64, count: I64, file: I64, file_len: I64, line: I
         return value
     }
     kept: rt_text_copy(rt_text_data(value), end)
+    if (kept == I64{0}) { return I64{0} }
+    jet_rt_string_drop(value)
+    kept
+}
+
+// Whether byte offset `at` of the `len` bytes at `data` lies between two
+// characters: the text's end, or a byte that is no UTF-8 continuation byte
+// (10xxxxxx).
+rt_text_byte_boundary: fn(data_value: I64, len: I64, at: I64) -> Bool {
+    at == len || (rt_text_byte(wrapping(data_value + at)) & I64{192}) != I64{128}
+}
+
+// `truncate_bytes(n)` on a String: keeps at most the first `n` bytes, cut
+// back to the last character boundary at or before byte `n`, so it never
+// splits a character and never stops for its count: an `n` at or below 0
+// keeps nothing, and one at or past the length keeps all of it. 0 only on
+// an allocation stop.
+rt_string_truncate_bytes: fn(value: I64, count: I64) -> I64 {
+    used: rt_text_len(value)
+    if (count >= used) { return value }
+    data_value: rt_text_data(value)
+    ^end: if (count > I64{0}) { count } else { I64{0} }
+    loop !rt_text_byte_boundary(data_value, used, end) { end -= I64{1} }
+    if rt_text_edit_in_place(value) {
+        if !rt_text_writable(value) { return I64{0} }
+        rt_text_store(wrapping(value + I64{8}), end)
+        return value
+    }
+    kept: rt_text_copy(data_value, end)
     if (kept == I64{0}) { return I64{0} }
     jet_rt_string_drop(value)
     kept
@@ -1492,21 +1526,17 @@ rt_string_with_capacity: fn(capacity: I64, file: I64, file_len: I64, line: I64) 
 }
 
 // Drops the one owner: it frees a separate buffer (from its base, front
-// room included) and the block. A C caller's static handle (cap 0 over
-// immortal bytes; a heap header's cap is positive, so the test is exact) is
-// never freed. An owned layout A value drops its owner (rt_text_compact_free
-// for a compact text); inline bytes and a view (a literal's static value
-// too) own none. An ending process leaves its texts to the kernel, as it
-// does every block (Main.jet main_process_ending).
+// room included) and the block. Only a positive cap denotes a heap header;
+// a static handle or borrowed slice owns nothing. An owned layout A value
+// drops its owner (rt_text_compact_free for a compact text); inline bytes
+// and views own none. An ending process leaves its texts to the kernel,
+// as it does every block (Main.jet main_process_ending).
 #Export(c) jet_rt_string_drop: fn(value: I64) {
     if (value == I64{0}) {
         return
     }
     tag: rt_text_tag(value)
-    if (tag == I64{0}) {
-        return
-    }
-    if (tag < RT_TEXT_VALUE_INLINE_END) {
+    if (tag <= I64{0}) {
         if rt_text_tag_owned(tag) {
             jet_rt_string_drop(rt_text_owner(tag))
         } else if rt_text_tag_compact_owned(tag) {
@@ -2245,7 +2275,7 @@ rt_text_push_number: fn(target: I64, value: I64) {
 // rank table (rt_text_scalar_offset). The slice is the value at `out`
 // (rt_text_slice_into; the empty text on the stop), and the result is 1, or
 // 0 on the stop.
-rt_text_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I64, file_len: I64, line: I64, builtin: Bool, out: I64) -> I64 {
+rt_text_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I64, file_len: I64, line: I64, out: I64) -> I64 {
     data_value: rt_text_data(value)
     len: rt_text_len(value)
     // The byte offsets of scalars `start` and past `end`; -1: out of range.
@@ -2272,12 +2302,7 @@ rt_text_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I
         rt_text_push_number(message, end)
         rt_text_push_word(message, if (exclusive != U8{0}) { I64{8319675061114316832} } else { I64{8319675060946806816} }, I64{8})
         rt_text_push_word(message, I64{694515305}, I64{4})
-        ^location: I64{0}
-        if builtin {
-            location = rt_text_builder_with_capacity(I64{14})
-            rt_text_push_word(location, I64{8458374063401689916}, I64{8})
-            rt_text_push_word(location, I64{68643936562281}, I64{6})
-        } else { location = rt_text_lossy(file, file_len) }
+        location: rt_text_lossy(file, file_len)
         trap_simple(I64{0}, rt_text_data(location), rt_text_len(location), trap_line(line), rt_text_data(message), rt_text_len(message))
         // The published stop copied the reason; these two builders remain ours.
         jet_rt_string_drop(message)
@@ -2380,6 +2405,16 @@ text_iter_pull: fn(state: I64, output: I64) -> Bool {
     if (start >= rt_text_len(text)) { return I64{0} }
     rt_text_view_into(out, text, start, rt_text_line_end(text, cursor))
     I64{1}
+}
+
+// The bytes of `text` for `loop b in text.bytes()` without a List (JetIR
+// ir_text_bytes_walk): stores the address of its first byte at `data` and
+// returns its length, with no allocation or copy. An inline text's bytes
+// are `text` itself; the walk holds `text` unchanged for every step, so the
+// address names live bytes for the whole walk.
+#Export(c) jet_rt_text_byte_view: fn(text: I64, buf_data: I64) -> I64 {
+    rt_text_store(buf_data, rt_text_data(text))
+    rt_text_len(text)
 }
 
 // The end of the line at the offset in `cell` (before an LF, and one CR
@@ -2689,7 +2724,7 @@ rt_text_append_into: fn(out: I64, left: I64, right: I64, served: Bool) -> Bool {
     right_len: rt_text_len(right)
     tag: rt_text_tag(left)
     owned: rt_text_tag_owned(tag)
-    if (!owned && left_len <= RT_TEXT_VALUE_INLINE_MAX && right_len <= RT_TEXT_VALUE_INLINE_MAX - left_len) {
+    if (tag <= I64{0} && !owned && left_len <= RT_TEXT_VALUE_INLINE_MAX && right_len <= RT_TEXT_VALUE_INLINE_MAX - left_len) {
         rt_text_store_words(out, rt_text_inline_pair(rt_text_data(left), left_len, rt_text_data(right), right_len))
         return true
     }
@@ -2718,11 +2753,16 @@ rt_text_append_into: fn(out: I64, left: I64, right: I64, served: Bool) -> Bool {
 
 #Export(c) jet_rt_string_append_value_into: fn(out: I64, left: I64, right: I64) -> Bool { rt_text_append_into(out, left, right, true) }
 
-// Moves the 24-byte value `value` to `out` (which may be `value` itself).
+// Move a value (possibly in place), settling a handle rather than moving
+// its header into the value slot.
 rt_text_move_words: fn(out: I64, value: I64) {
     first: rt_text_word(value)
     second: rt_text_word(wrapping(value + I64{8}))
     third: rt_text_word(wrapping(value + I64{16}))
+    if rt_text_tag_dynamic_handle(third) {
+        rt_text_settle(out, value)
+        return
+    }
     rt_text_store(out, first)
     rt_text_store(wrapping(out + I64{8}), second)
     rt_text_store(wrapping(out + I64{16}), third)
@@ -2738,7 +2778,7 @@ rt_text_prepend_into: fn(out: I64, value: I64, text: I64, served: Bool) -> Bool 
     value_len: rt_text_len(value)
     text_len: rt_text_len(text)
     tag: rt_text_tag(value)
-    if (!rt_text_tag_owned(tag) && value_len <= RT_TEXT_VALUE_INLINE_MAX && text_len <= RT_TEXT_VALUE_INLINE_MAX - value_len) {
+    if (tag <= I64{0} && !rt_text_tag_owned(tag) && value_len <= RT_TEXT_VALUE_INLINE_MAX && text_len <= RT_TEXT_VALUE_INLINE_MAX - value_len) {
         rt_text_store_words(out, rt_text_inline_pair(rt_text_data(text), text_len, rt_text_data(value), value_len))
         return true
     }
@@ -2820,7 +2860,7 @@ rt_text_reopen_done_into: fn(out: I64, sink: I64, served: Bool) {
 #Export(c) jet_rt_string_clear_into: fn(out: I64, value: I64) {
     tag: rt_text_tag(value)
     if !rt_text_tag_owned(tag) {
-        if rt_text_tag_compact_owned(tag) { rt_text_compact_free(rt_text_owner(tag)) }
+        jet_rt_string_drop(value)
         rt_text_put_inline(out, I64{0}, I64{0})
         return
     }
@@ -2844,6 +2884,14 @@ rt_text_reopen_done_into: fn(out: I64, sink: I64, served: Bool) {
     lent: rt_text_lend(value)
     if (lent.handle == I64{0}) { return false }
     rt_text_lent_done(out, value, lent, rt_string_truncate(lent.handle, count, file, file_len, line))
+}
+
+// `truncate_bytes(n)` (rt_string_truncate_bytes). It never stops for its
+// count, so the call's location goes unread.
+#Export(c) jet_rt_string_truncate_bytes_into: fn(out: I64, value: I64, count: I64, file: I64, file_len: I64, line: I64) -> Bool {
+    lent: rt_text_lend(value)
+    if (lent.handle == I64{0}) { return false }
+    rt_text_lent_done(out, value, lent, rt_string_truncate_bytes(lent.handle, count))
 }
 
 // `s.push(text)`: `text` appended, as `s += text` (rt_text_append_into). It
@@ -2933,13 +2981,12 @@ rt_text_push_byte_into: fn(out: I64, value: I64, byte: I64, served: Bool) -> Boo
 // served allocator as it does a heap owner (rt_string_serve).
 rt_text_move_into: fn(out: I64, value: I64, serve: Bool) {
     tag: rt_text_tag(value)
+    if (tag > I64{0}) {
+        rt_text_settle(out, if serve { rt_string_serve(value) } else { rt_string_move(value) })
+        return
+    }
     if (!rt_text_tag_owned(tag) && !(serve && rt_text_tag_compact_owned(tag))) {
-        first: rt_text_word(value)
-        second: rt_text_word(wrapping(value + I64{8}))
-        third: rt_text_tag(value)
-        rt_text_store(out, first)
-        rt_text_store(wrapping(out + I64{8}), second)
-        rt_text_store(wrapping(out + I64{16}), third)
+        rt_text_move_words(out, value)
         return
     }
     lent: rt_text_lend(value)
@@ -2969,7 +3016,7 @@ rt_text_sink_open: fn(out: I64) {
 // owner.
 #Export(c) jet_rt_string_builder_finish_into: fn(out: I64, target: I64) {
     top: if (target == I64{0}) { I64{0} } else { rt_text_byte(wrapping(target + I64{23})) }
-    if (top < I64{128}) {
+    if (top < I64{128} || rt_text_tag(target) == RT_TEXT_SLICE) {
         rt_text_settle(out, target)
         return
     }
@@ -3041,7 +3088,7 @@ rt_text_cut_views_into: fn(out: I64, value: I64, found: I64, after: I64) -> I64 
 }
 
 #Export(c) jet_rt_string_slice_range_into: fn(out: I64, value: I64, start: I64, end: I64, exclusive: U8, file: I64, file_len: I64, line: I64) -> I64 {
-    rt_text_slice_range(value, start, end, exclusive, file, file_len, line, false, out)
+    rt_text_slice_range(value, start, end, exclusive, file, file_len, line, out)
 }
 
 // The NUL-terminated UTF-8 at `ptr` as a fresh value at `out`; a null

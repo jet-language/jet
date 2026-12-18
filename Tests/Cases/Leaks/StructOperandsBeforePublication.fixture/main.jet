@@ -1,0 +1,59 @@
+Frame: struct {
+    seen: [Int],
+    epoch: Int,
+    left: [Int],
+    right: [Int],
+    empty: [Int],
+    copied: [Int],
+    tail: Int
+}
+
+row: fn(n: Int) -> [Int] { [Int]{n, n + 1} }
+
+// Signal only once all of the owned operands are waiting for the last
+// field. Closing the channel returns early; cancellation stops in the call.
+finish: fn(ready: Sender<Int>, input: Receiver<Int>) -> Int? {
+    ready.send(1) !! panic("signal")
+    n: input.receive() !! return None
+    Val(n)
+}
+
+build: fn(n: Int, ready: Sender<Int>, input: Receiver<Int>) -> Int {
+    seen: row(n)
+    source: row(n + 3)
+    frame: Frame{
+        seen: seen,
+        epoch: n,
+        left: row(n + 1),
+        right: row(n + 2),
+        empty: [Int]{},
+        copied: source.copy(),
+        tail: finish(ready, input) ?? return -1
+    }
+    frame.seen[0] + frame.epoch + frame.left[0] + frame.right[0] + frame.empty.len() + frame.copied[0] + frame.tail + source[0]
+}
+
+exercise: fn(send: Bool, cancel: Bool) -> Int {
+    { sender: ready, receiver: signal }: channel<Int>(capacity: 1)
+    { sender: tx, receiver: input }: channel<Int>(capacity: 1)
+    child: #Task build(2, ready, input)
+    _: signal.receive() !! panic("missing signal")
+    if send {
+        tx.send(6) !! panic("tail")
+    } else if cancel {
+        child.cancel()
+    } else { tx.close() }
+    result: if child.join() == {
+        .Ok(n) -> n
+        .Err(.Canceled) -> -2
+        .Err(_) -> panic("unexpected task failure")
+    }
+    if send || cancel { tx.close() }
+    result
+}
+
+run: fn() {
+    print(exercise(true, false))
+    print(exercise(false, false))
+    print(exercise(false, true))
+}

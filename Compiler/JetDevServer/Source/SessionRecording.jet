@@ -1,5 +1,6 @@
 // Bounded transport-fact recorder; replay fails closed on identity/generation changes.
-use jet_foundation.[foundation_json_integer, foundation_json_parse, foundation_json_quote]
+use protocol_json: jet_foundation.protocol_json
+use json: jet_foundation.json
 
 RECORDING_DEVTOOLS_PROTOCOL: String{"jet.devtools.v1"}
 
@@ -12,22 +13,22 @@ MAX_RECORDING_TEXT_BYTES: Int{16384}
 MAX_RECORDING_ID_BYTES: Int{1024}
 
 // The source and build a recording belongs to; replay refuses any other.
-SessionRecordingIdentity: struct {
+RecordingIdentity: struct {
     source_id: String,
     build_id: String,
 
-    new: fn(source_id: String, build_id: String) -> SessionRecordingIdentity RecordingError! {
+    new: fn(source_id: String, build_id: String) -> RecordingIdentity RecordingError! {
         recording_validate_id(source_id, "source_id")!
         recording_validate_id(build_id, "build_id")!
-        SessionRecordingIdentity{source_id: source_id.copy(), build_id: build_id.copy()}
+        RecordingIdentity{source_id: source_id.copy(), build_id: build_id.copy()}
     }
 
-    matches: fn(self, other: SessionRecordingIdentity) -> Bool {
+    matches: fn(self, other: RecordingIdentity) -> Bool {
         self.source_id == other.source_id && self.build_id == other.build_id
     }
 }
 
-SessionRecordingLimits: struct {
+Limits: struct {
     max_events: Int,
     max_bytes: Int,
 
@@ -38,7 +39,7 @@ SessionRecordingLimits: struct {
     }
 }
 
-SESSION_RECORDING_DEFAULT_LIMITS: SessionRecordingLimits{SessionRecordingLimits{max_events: MAX_RECORDING_EVENTS, max_bytes: MAX_RECORDING_BYTES}}
+DEFAULT_LIMITS: Limits{Limits{max_events: MAX_RECORDING_EVENTS, max_bytes: MAX_RECORDING_BYTES}}
 
 // fields_json is a canonical JSON object; payload_json is a canonical object or absent.
 SessionEvent: struct {
@@ -74,7 +75,7 @@ SessionEvent: struct {
     // Bytes of this event's canonical wire object.
     wire_len: fn(self) -> Int {
         payload: self.payload_json.copy() ?? "null"
-        "{{\"sequence\":{self.sequence},\"timestamp_ms\":{self.timestamp_ms},\"source\":{foundation_json_quote(self.source)},\"kind\":{foundation_json_quote(self.kind)},\"entity\":{foundation_json_quote(self.entity)},\"fields\":{self.fields_json},\"payload\":{payload}}}".bytes().len()
+        "{{\"sequence\":{self.sequence},\"timestamp_ms\":{self.timestamp_ms},\"source\":{json.quote2(self.source)},\"kind\":{json.quote2(self.kind)},\"entity\":{json.quote2(self.entity)},\"fields\":{self.fields_json},\"payload\":{payload}}}".bytes().len()
     }
 }
 
@@ -105,7 +106,7 @@ RecordingError: enum {
     EventTooLarge(bytes: Int, limit: Int),
     NonMonotonicSequence(previous: Int, next: Int),
     NonMonotonicTime(previous: Int, next: Int),
-    IdentityMismatch(expected: SessionRecordingIdentity, found: SessionRecordingIdentity),
+    IdentityMismatch(expected: RecordingIdentity, found: RecordingIdentity),
     RecordingChanged,
     CheckpointUnavailable,
     CursorUnavailable(sequence: Int),
@@ -140,7 +141,7 @@ ReplayStep: enum { Forward, Backward }
 
 // position counts the retained events already replayed; sequence is the last one's.
 ReplayCursor: struct {
-    identity: SessionRecordingIdentity,
+    identity: RecordingIdentity,
     generation: Int,
     position: Int,
     sequence: Int?,
@@ -206,7 +207,7 @@ ReplayCursor: struct {
 }
 
 SessionCheckpoint: struct {
-    identity: SessionRecordingIdentity,
+    identity: RecordingIdentity,
     generation: Int,
     position: Int,
     sequence: Int?,
@@ -216,20 +217,20 @@ SessionCheckpoint: struct {
 }
 
 ReplayProjection: struct {
-    identity: SessionRecordingIdentity,
+    identity: RecordingIdentity,
     position: Int,
     sequence: Int?,
     timestamp_ms: Int?,
     event: SessionEvent?,
     previous_sequence: Int?,
     next_sequence: Int?,
-    limits: SessionRecordingLimits,
+    limits: Limits,
     truncation: TruncationFacts,
 }
 
 SessionRecording: struct {
-    identity: SessionRecordingIdentity,
-    limits: SessionRecordingLimits,
+    identity: RecordingIdentity,
+    limits: Limits,
     // Oldest first; bounded by limits.
     events: [SessionEvent],
     retained_bytes: Int,
@@ -244,11 +245,11 @@ SessionRecording: struct {
     // Advances on every append; cursors and checkpoints from an older generation are refused.
     generation: Int,
 
-    new: fn(identity: SessionRecordingIdentity) -> SessionRecording RecordingError! {
-        SessionRecording.with_limits(identity, SESSION_RECORDING_DEFAULT_LIMITS)!
+    new: fn(identity: RecordingIdentity) -> SessionRecording RecordingError! {
+        SessionRecording.with_limits(identity, DEFAULT_LIMITS)!
     }
 
-    with_limits: fn(identity: SessionRecordingIdentity, limits: SessionRecordingLimits) -> SessionRecording RecordingError! {
+    with_limits: fn(identity: RecordingIdentity, limits: Limits) -> SessionRecording RecordingError! {
         recording_validate_id(identity.source_id, "source_id")!
         recording_validate_id(identity.build_id, "build_id")!
         limits.validate()!
@@ -326,7 +327,7 @@ SessionRecording: struct {
         ReplayCursor{identity: self.identity.copy(), generation: self.generation, position: 0, sequence: None}
     }
 
-    replay_for: fn(self, identity: SessionRecordingIdentity) -> ReplayCursor RecordingError! {
+    replay_for: fn(self, identity: RecordingIdentity) -> ReplayCursor RecordingError! {
         recording_validate_id(identity.source_id, "source_id")!
         recording_validate_id(identity.build_id, "build_id")!
         if !self.identity.matches(identity) {
@@ -447,7 +448,7 @@ SessionRecording: struct {
     }
 }
 
-recording_parse_envelope: fn(bytes: [U8], expected_identity: SessionRecordingIdentity) -> [SessionEvent] RecordingError! {
+recording_parse_envelope: fn(bytes: [U8], expected_identity: RecordingIdentity) -> [SessionEvent] RecordingError! {
     text: String.from_bytes(bytes) !! return Err(RecordingError.InvalidEnvelope{message: "envelope is not UTF-8"})
     root: recording_parse_json(text, "devtools envelope")!
     fields: recording_object_fields(root) ?? return Err(RecordingError.InvalidEnvelope{message: "envelope must be an object"})
@@ -495,7 +496,7 @@ recording_parse_json: fn(text: String, label: String) -> Dyn RecordingError! {
         return Err(RecordingError.InvalidEvent{message: "{label} exceeds the {MAX_RECORDING_BYTES}-byte limit"})
     }
     invalid: "{label} is not valid bounded JSON"
-    value: foundation_json_parse(text) !! return Err(if label == "devtools envelope" { RecordingError.InvalidEnvelope{message: invalid} } else { RecordingError.InvalidEvent{message: invalid} })
+    value: protocol_json.json_parse(text) !! return Err(if label == "devtools envelope" { RecordingError.InvalidEnvelope{message: invalid} } else { RecordingError.InvalidEvent{message: invalid} })
     value
 }
 
@@ -542,7 +543,7 @@ recording_required_string: fn(fields: [{key: String, value: Dyn}], key: String) 
 
 recording_required_int: fn(fields: [{key: String, value: Dyn}], key: String) -> Int RecordingError! {
     value: recording_lookup(fields, key) ?? return Err(RecordingError.InvalidEvent{message: "missing integer `{key}`"})
-    number: foundation_json_integer(value) ?? return Err(RecordingError.InvalidEvent{message: "event `{key}` must be an exact integer"})
+    number: protocol_json.json_integer(value) ?? return Err(RecordingError.InvalidEvent{message: "event `{key}` must be an exact integer"})
     if number < 0 {
         return Err(RecordingError.InvalidEvent{message: "event `{key}` must be a non-negative integer"})
     }
@@ -550,7 +551,7 @@ recording_required_int: fn(fields: [{key: String, value: Dyn}], key: String) -> 
 }
 
 // An envelope may name its identity; when it does, both ids must be present and match.
-recording_validate_envelope_identity: fn(fields: [{key: String, value: Dyn}], expected: SessionRecordingIdentity) RecordingError! {
+recording_validate_envelope_identity: fn(fields: [{key: String, value: Dyn}], expected: RecordingIdentity) RecordingError! {
     source: recording_lookup(fields, "source_id")
     build: recording_lookup(fields, "build_id")
     if source == None && build == None { return Ok() }
@@ -558,7 +559,7 @@ recording_validate_envelope_identity: fn(fields: [{key: String, value: Dyn}], ex
     source_text: recording_text(source_value) ?? return Err(RecordingError.InvalidEnvelope{message: "envelope `source_id` must be a string"})
     build_value: build ?? return Err(RecordingError.InvalidEnvelope{message: "envelope `build_id` must be a string"})
     build_text: recording_text(build_value) ?? return Err(RecordingError.InvalidEnvelope{message: "envelope `build_id` must be a string"})
-    found: SessionRecordingIdentity.new(source_text, build_text) !! return Err(RecordingError.InvalidEnvelope{message: "invalid envelope identity: {err.message()}"})
+    found: RecordingIdentity.new(source_text, build_text) !! return Err(RecordingError.InvalidEnvelope{message: "invalid envelope identity: {err.message()}"})
     if !expected.matches(found) {
         return Err(RecordingError.IdentityMismatch{expected: expected.copy(), found: found})
     }
@@ -589,7 +590,7 @@ recording_canonical_json: fn(value: Dyn) -> String {
         .Int(number) -> "{number}"
         .Float(number) -> "{number}"
         .Number(lexeme) -> lexeme
-        .Text(text) -> foundation_json_quote(text)
+        .Text(text) -> json.quote2(text)
         .Array(items) -> {
             ^parts: [String]{}
             loop item in items { parts.push(recording_canonical_json(item)) }
@@ -600,7 +601,7 @@ recording_canonical_json: fn(value: Dyn) -> String {
             loop field in fields { members[field.key] = field.value.copy() }
             ^keys: members.keys().to_list()
             keys.sort()
-            parts: [loop key in keys { "{foundation_json_quote(key)}:{recording_canonical_json(members[key])}" }]
+            parts: [loop key in keys { "{json.quote2(key)}:{recording_canonical_json(members[key])}" }]
             "{{{parts.join(",")}}}"
         }
         // The JSON parser produces no other variant.

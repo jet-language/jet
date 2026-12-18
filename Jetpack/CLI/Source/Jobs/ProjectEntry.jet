@@ -1,9 +1,9 @@
 // Project entry selection and the checked `#Job` registry, ported from
-// jetpack::CLI::services_secrets_config. jetpack never links the compiler
-// the registry check is the sibling `jet`'s checker,
-// reached through the compiler service (`jet __jetpack check-entry`), because
-// parser-only discovery cannot resolve imported jobs or reject an invalid
-// `after` edge.
+// jetpack::CLI::services_secrets_config. jetpack never links the compiler:
+// the registry check is the sibling `jet`'s checker, reached through the
+// `jet.session.v1` compiler session (`check` op on `jet check --listen -` or
+// an attached `--serve` session), because parser-only discovery cannot resolve
+// imported jobs or reject an invalid `after` edge.
 use {
     files: core.files
     process: core.process
@@ -31,7 +31,7 @@ cli_find_project_entry: fn(project_dir: String) -[IO, FS, Env, Exec, Time.Wait, 
     if package == .Val(checked) {
         if checked.facts.resolve_run_entry_checked(resolver) == {
             .Ok(found) -> {
-                if found == .Val(entry) { return entry.file.path }
+                if found == .Val(entry) { return entry.file.path.copy() }
             }
             .Err(error) -> {
                 Theme.resolve_choice(ColorChoice.Auto).error("the project entry could not be selected", error.message, "repair the typed Package output or point at a `.jet` file directly")
@@ -84,7 +84,7 @@ cli_has_dev_or_run_entry: fn(file: String) -[FS]> Bool {
             .Func(function) -> {
                 if ast_name_is(parsed.names, function.name, "dev") || ast_name_is(parsed.names, function.name, "run") { return true }
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     false
@@ -94,19 +94,20 @@ cli_has_dev_or_run_entry: fn(file: String) -[FS]> Bool {
 // fact to a host; the registry is the checked entry's own `#Job` items
 // (importing a helper module never extends the job namespace). Job-only
 // projects need no `run` entry.
-cli_checked_project_job_registry: fn(file: String) -[FS, Env, Exec, Time.Wait]> JobRegistry JobRegistryCheckError! {
+cli_checked_project_job_registry: fn(file: String) -> JobRegistry JobRegistryCheckError! {
     source: files.read(file) !! return Err(cli_job_registry_unchecked(file, "`{file}` could not be read: {err:Debug}"))
     // copy: the request owns its texts; `file` (a read parameter) names every refusal below and
     // `source` is parsed for the registry after the check.
-    response: envmodel_compiler_service(JET_COMPILER_SERVICE_CHECK_ENTRY, compiler_service_check_request(file.copy(), source.copy())) !! return Err(cli_job_registry_unchecked(file, err.detail))
-    diagnostics: compiler_service_check_diagnostics(response) ?? return Err(cli_job_registry_unchecked(file, "the compiler's answer is not a list of diagnostics"))
+    diagnostics: envmodel_compiler_check_entry(file.copy(), source.copy()) !! return Err(cli_job_registry_unchecked(file, err.detail))
     loop diagnostic in diagnostics {
         if diagnostic.severity == DIAGNOSTIC_ERROR {
             return Err(JobRegistryCheckError{diagnostics: diagnostics})
         }
     }
     parsed: parse_source(source.bytes())
-    Ok(JobRegistry.from_program(parsed.names, parsed.program))
+    // Parsed markers are unbound: an empty module table reads `#Job` by its
+    // written name.
+    Ok(JobRegistry.from_program(parsed.names, module_table(), parsed.program))
 }
 
 // E2105: the checker could not be asked or did not answer.
@@ -116,9 +117,9 @@ cli_job_registry_unchecked: fn(file: String, detail: String) -> JobRegistryCheck
 
 // Checked `#Job fn` names in the complete project bundle,
 // sorted and distinct; an unchecked bundle has none.
-cli_list_project_jobs: fn(file: String) -[FS, Env, Exec, Time.Wait]> [String] {
+cli_list_project_jobs: fn(file: String) -> [String] {
     registry: cli_checked_project_job_registry(file) !! return [String]{}
     ^names: [String]{}
-    loop job in registry.jobs() { names.push(job.name) }
+    loop job in registry.jobs() { names.push(job.name.copy()) }
     cli_sorted_unique(names)
 }

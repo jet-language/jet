@@ -1,8 +1,8 @@
-// `task f()` of a fallible `f` is a `Task<T E!>`: the call's own failure stays
+// `#Task f()` of a fallible `f` is a `Task<T E!>`: the call's own failure stays
 // in the task's element and never leaves the spawning function, so the call
 // takes no `!`. The join is `(T E!) TaskFailure!`: a match reads the nested
 // result directly, `h.join() !! …` or `h.join()!` settles the task rail and
-// yields `T E!`, and `#Task`/`#Task(.Race)`/`#Task(.Any)` take such branches like
+// yields `T E!`, and `#Task(.All)`/`#Task(.Race)`/`#Task(.Any)` take such branches like
 // any other.
 package: {
     name: "task_nested_join"
@@ -25,7 +25,7 @@ boom: fn(n: Int) -> Int Bad! {
 }
 
 show: fn(label: String, n: Int) -> String {
-    h: task may(n)
+    h: #Task may(n)
     if h.join() == {
         .Ok(.Ok(v)) -> "{label}: ok={v}"
         .Ok(.Err(.Neg(e))) -> "{label}: bad={e}"
@@ -34,7 +34,7 @@ show: fn(label: String, n: Int) -> String {
 }
 
 crashed: fn() -> String {
-    h: task boom(1)
+    h: #Task boom(1)
     if h.join() == {
         .Ok(.Ok(v)) -> "crash: ok={v}"
         .Ok(.Err(.Neg(e))) -> "crash: bad={e}"
@@ -45,14 +45,14 @@ crashed: fn() -> String {
 // The join's own failure is handled with `!!`; the inner `Int Bad!` is this
 // function's result as it stands.
 settled: fn(n: Int) -> Int Bad! {
-    h: task may(n)
+    h: #Task may(n)
     inner: h.join() !! return Err(Bad.Neg(0))
     inner
 }
 
 // `!` passes the task rail up and keeps the inner `Int Bad!` as a value.
 passed: fn(n: Int) -> (Int Bad!) TaskFailure! {
-    h: task may(n)
+    h: #Task may(n)
     inner: h.join()!
     Ok(inner)
 }
@@ -96,7 +96,7 @@ nobody: fn() -> String {
 
 every: fn(a: Int, b: Int) -> String {
     ^parts: [String]{}
-    if (#Task {may(a), may(b)}) == {
+    if (#Task(.All) {may(a), may(b)}) == {
         .Ok(results) -> loop result in results {
             if result == {
                 .Ok(v) -> parts.push("ok={v}")
@@ -118,7 +118,7 @@ run: fn() {
         .Ok(inner) -> print("passed: {text(inner)}")
         .Err(failure) -> print("passed: task={failure.debug()}")
     }
-    all: #Task {may(1), may(-2)} !! panic("#Task failed")
+    all: #Task(.All) {may(1), may(-2)} !! panic("#Task failed")
     print("all: {text(all[0])}, {text(all[1])}")
     print("race: {text(#Task(.Race) {may(3), may(3)} !! panic("race failed"))}")
     print("any: {text(#Task(.Any) {may(-7), may(-7)} !! panic("any failed"))}")

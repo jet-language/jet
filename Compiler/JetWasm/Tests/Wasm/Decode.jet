@@ -1,31 +1,19 @@
-use jet_wasm.[
-    WASM_CT_FUNC,
-    WASM_CT_INSTANCE,
-    WASM_EXTERN_MEMORY,
-    WASM_I64,
-    WASM_ORIGIN_ALIAS,
-    WASM_ORIGIN_LIFT,
-    WASM_PRIM_F64,
-    WASM_PRIM_S64,
-    WASM_PRIM_STRING,
-    WASM_SORT_FUNC,
-    WASM_SORT_INSTANCE,
-    WASM_ENCODING_UTF8,
-    WasmComponent,
-    wasm_decode_component,
-    wasm_decode_module,
-    wasm_is_component,
-]
+use component_mod: jet_wasm.component
+use {
+    decode: jet_wasm.decode
+    fixtures
+    module_mod: jet_wasm.module_mod
+}
 
-component_of: fn(bytes: ^^[U8]) -> WasmComponent {
-    if wasm_decode_component(bytes) == {
+component_of: fn(bytes: ^^[U8]) -> component_mod.Component {
+    if component_mod.decode_component(bytes) == {
         .Ok(component) -> component
         .Err(error) -> panic("decode failed: {error.render()}")
     }
 }
 
 component_failure: fn(bytes: ^^[U8]) -> String {
-    if wasm_decode_component(bytes) == {
+    if component_mod.decode_component(bytes) == {
         .Ok(_) -> ""
         .Err(error) -> error.render()
     }
@@ -33,7 +21,7 @@ component_failure: fn(bytes: ^^[U8]) -> String {
 
 raw_module_failure: fn(values: [Int]) -> String {
     bytes: [loop value in values { U8{value} }]
-    if wasm_decode_module(bytes) == {
+    if decode.module2(bytes) == {
         .Ok(_) -> ""
         .Err(error) -> error.render()
     }
@@ -47,8 +35,8 @@ module_failure: fn(sections: [Int]) -> String {
 }
 
 #Test("the mathkit component decodes: one core module, its instance, aliases, lifts and exports") {
-    bytes: mathkit()
-    assert(wasm_is_component(bytes))
+    bytes: fixtures.mathkit()
+    assert(component_mod.is_component(bytes))
     component: component_of(bytes)
     assert_eq(component.modules.len(), 1)
     core: component.modules[0]
@@ -64,11 +52,11 @@ module_failure: fn(sections: [Int]) -> String {
     assert_eq(core.globals[0].init.value, 1048576)
     assert_eq(core.exports.len(), 8)
     memory: core.export_named("memory") ?? panic("memory export")
-    assert_eq(memory.kind, WASM_EXTERN_MEMORY)
+    assert_eq(memory.kind, module_mod.EXTERN_MEMORY)
     gcd: core.export_named("gcd") ?? panic("gcd export")
     gcd_type: core.function_type(gcd.index) ?? panic("gcd type")
-    assert_eq(core.types[gcd_type].params, [Int]{WASM_I64, WASM_I64})
-    assert_eq(core.types[gcd_type].results, [Int]{WASM_I64})
+    assert_eq(core.types[gcd_type].params, [Int]{module_mod.I642, module_mod.I642})
+    assert_eq(core.types[gcd_type].results, [Int]{module_mod.I642})
     assert_eq(core.function_name(gcd.index), "gcd")
     assert_eq(core.elems.len(), 1)
     assert_eq(core.datas.len(), 1)
@@ -76,30 +64,30 @@ module_failure: fn(sections: [Int]) -> String {
     assert_eq(component.core_instances[0].source, 0)
     assert_eq(component.core_memories.len(), 1)
     assert_eq(component.core_memories[0].name, "memory")
-    names: [loop entry in component.exports { entry.name }]
+    names: [loop entry in component.exports { entry.name.copy() }]
     assert_eq(names, [String]{"scale", "hypot", "gcd", "is-enabled", "greet"})
     greet: component.export_named("greet") ?? panic("greet export")
-    assert_eq(greet.sort, WASM_SORT_FUNC)
+    assert_eq(greet.sort, component_mod.SORT_FUNC)
     lift: component.funcs[greet.index]
-    assert_eq(lift.origin, WASM_ORIGIN_LIFT)
-    assert_eq(component.core_funcs[lift.target].origin, WASM_ORIGIN_ALIAS)
+    assert_eq(lift.origin, component_mod.ORIGIN_LIFT)
+    assert_eq(component.core_funcs[lift.target].origin, component_mod.ORIGIN_ALIAS)
     assert_eq(component.core_funcs[lift.target].name, "greet")
-    assert_eq(lift.options.encoding, WASM_ENCODING_UTF8)
+    assert_eq(lift.options.encoding, component_mod.ENCODING_UTF8)
     assert_eq(component.core_funcs[lift.options.post_return].name, "cabi_post_greet")
     assert_eq(component.core_funcs[lift.options.realloc].name, "cabi_realloc")
     greet_type: component.func_type(greet.index) ?? panic("greet type")
-    assert_eq(greet_type.kind, WASM_CT_FUNC)
-    assert_eq(greet_type.types, [Int]{WASM_PRIM_STRING})
-    assert_eq(greet_type.ok, WASM_PRIM_STRING)
+    assert_eq(greet_type.kind, component_mod.CT_FUNC)
+    assert_eq(greet_type.types, [Int]{component_mod.PRIM_STRING})
+    assert_eq(greet_type.ok, component_mod.PRIM_STRING)
     hypot_type: component.func_type((component.export_named("hypot") ?? panic("hypot")).index) ?? panic("hypot type")
     assert_eq(hypot_type.names, [String]{"p0", "p1"})
-    assert_eq(hypot_type.types, [Int]{WASM_PRIM_F64, WASM_PRIM_F64})
+    assert_eq(hypot_type.types, [Int]{component_mod.PRIM_F64, component_mod.PRIM_F64})
     gcd_lift_type: component.func_type((component.export_named("gcd") ?? panic("gcd")).index) ?? panic("gcd type")
-    assert_eq(gcd_lift_type.ok, WASM_PRIM_S64)
+    assert_eq(gcd_lift_type.ok, component_mod.PRIM_S64)
 }
 
 #Test("every function body of the mathkit module decodes to a closed instruction list") {
-    component: component_of(mathkit())
+    component: component_of(fixtures.mathkit())
     core: component.modules[0]
     ^total: 0
     loop code in core.codes {
@@ -115,18 +103,18 @@ module_failure: fn(sections: [Int]) -> String {
 #Test("the compiler-extension fixtures decode, and the random import is visible as an instance import") {
     names: [String]{"lint_no_x", "crash", "fuel_loop", "incompatible", "malformed"}
     loop name in names {
-        component: component_of(extension(name))
+        component: component_of(fixtures.extension(name))
         assert(component.modules.len() >= 1)
     }
-    random: component_of(extension("imports_random"))
+    random: component_of(fixtures.extension("imports_random"))
     assert_eq(random.imports.len(), 1)
     assert_eq(random.imports[0].name, "wasi:random/random@0.2.0")
-    assert_eq(random.imports[0].kind, WASM_SORT_INSTANCE)
+    assert_eq(random.imports[0].kind, component_mod.SORT_INSTANCE)
     instance_type: random.types[random.imports[0].type_index]
-    assert_eq(instance_type.kind, WASM_CT_INSTANCE)
+    assert_eq(instance_type.kind, component_mod.CT_INSTANCE)
     assert_eq(instance_type.names, [String]{"get-random-u64"})
     analyze: random.export_named("analyze") ?? panic("analyze export")
-    assert_eq(analyze.sort, WASM_SORT_FUNC)
+    assert_eq(analyze.sort, component_mod.SORT_FUNC)
 }
 
 #Test("text and non-component inputs fail with the component diagnostic") {
@@ -134,7 +122,7 @@ module_failure: fn(sections: [Int]) -> String {
     // malformed artifact.
     text: [loop byte in "deliberately malformed Component fixture\n".bytes() { byte }]
     assert_eq(component_failure(text), "not a WebAssembly Component: magic header not detected (at byte 0)")
-    assert_eq(component_failure(fixture("Tests/Run/Foundations/Capabilities/guest/hostile/capability_guest.wasm")), "not a WebAssembly Component: magic header not detected (at byte 0)")
+    assert_eq(component_failure(fixtures.fixture("Tests/Run/Foundations/Capabilities/guest/hostile/capability_guest.wasm")), "not a WebAssembly Component: magic header not detected (at byte 0)")
     core_header: [U8]{U8{0}, U8{0x61}, U8{0x73}, U8{0x6d}, U8{1}, U8{0}, U8{0}, U8{0}}
     assert_eq(component_failure(core_header), "not a WebAssembly Component: this is a core module (at byte 4)")
 }

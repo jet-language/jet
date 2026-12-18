@@ -7,89 +7,86 @@
 // computes the edit of the one action picked.
 use {
     core.encoding.[Dyn]
-    jet_foundation.[Diagnostic, TextEdit, DiagnosticFixApplicability, foundation_json_integer, foundation_json_quote, jet_error_json_encode_value, path_case_disk_findings, path_case_parent, sema_casing_acronym_name]
-    jet_parser.[parser_marker_placement_edit_at]
+    foundation: jet_foundation.common
+    in_body_markers: jet_parser.in_body_markers
 }
-
-// One offered action and the edits it makes: `edits` in the document the
-// action was asked for, or, for an action that reaches past it (a rename
-// across files, a file rename), the workspace edit's members in `workspace`.
-LSPCodeAction: struct {
-    title: String,
-    kind: String,
-    preferred: Bool,
-    edits: [TextEdit],
-    workspace: String{""},
+use {
+    casing: jet_foundation.casing
+    check
+    error_report: jet_foundation.error_report
+    json: jet_foundation.json
+    path_case: jet_foundation.path_case
+    protocol_json: jet_foundation.protocol_json
+    uri_mod: uri
 }
-
 
 // The actions for the bytes `start` to `end` of the document `view` reads,
 // of the kinds `only` names (`context.only`; every kind when absent).
 // `server` holds the open documents a rename's edits reach.
-lsp_code_actions: fn(server: LSPServer, view: LSPView, start: Int, end: Int, only: Dyn?) -> [LSPCodeAction] {
-    document: lsp_retain_document_diagnostics(view.checked.diagnostics, view.doc.path, view.doc.text)
+code_actions: fn(server: shared.Server, view: shared.View2, start: Int, end: Int, only: Dyn?) -> [shared.CodeAction] {
+    document: shared.retain_document_diagnostics(view.checked.diagnostics, view.doc.path, view.doc.text)
     // Source actions read every diagnostic of the document, so they run before
     // the ones in the range move into their fixes.
-    fix_all: if lsp_code_action_wanted(only, "source.fixAll") { lsp_fix_all_safe_mark_edits(view, document) } else { [TextEdit]{} }
-    organized: if lsp_code_action_wanted(only, "source.organizeImports") { lsp_organize_imports_edits(view, document) } else { [TextEdit]{} }
-    ^diagnostics: [Diagnostic]{}
+    fix_all: if shared.code_action_wanted(only, "source.fixAll") { fix_all_safe_mark_edits(view, document) } else { [foundation.TextEdit]{} }
+    organized: if shared.code_action_wanted(only, "source.organizeImports") { shared.organize_imports_edits(view, document) } else { [foundation.TextEdit]{} }
+    ^diagnostics: [foundation.Diagnostic]{}
     loop diagnostic in document.move() {
         span: diagnostic.span ?? skip
         if span.start <= end && start <= span.end { diagnostics.push(diagnostic) }
     }
-    ^actions: [LSPCodeAction]{}
-    if lsp_code_action_wanted(only, "quickfix") {
+    ^actions: [shared.CodeAction]{}
+    if shared.code_action_wanted(only, "quickfix") {
         loop diagnostic in diagnostics {
-            repairs: lsp_import_actions(view, diagnostic)
+            repairs: shared.import_actions(view, diagnostic)
             single: repairs.len() == 1
             loop repair in repairs.move() {
-                actions.push(LSPCodeAction{title: repair.title.move(), kind: "quickfix", preferred: single, edits: repair.edits.move()})
+                actions.push(shared.CodeAction{title: repair.title.move(), kind: "quickfix", preferred: single, edits: repair.edits.move()})
             }
         }
-        ^fixable: [Diagnostic]{}
+        ^fixable: [foundation.Diagnostic]{}
         loop diagnostic in diagnostics.move() {
-            if lsp_acronym_rename_action(server, view, diagnostic) == .Val(action) {
+            if acronym_rename_action(server, view, diagnostic) == .Val(action) {
                 actions.push(action)
                 skip
             }
-            if lsp_path_case_rename_action(view, diagnostic) == .Val(action) {
+            if path_case_rename_action(view, diagnostic) == .Val(action) {
                 actions.push(action)
                 skip
             }
             fixable.push(diagnostic)
         }
-        fixes: lsp_fixes_from_diagnostics(^^fixable)
+        fixes: check.fixes_from_diagnostics(^^fixable)
         loop fix in fixes.move() {
-            preferred: fix.applicability == DiagnosticFixApplicability.Safe
-            ^whole: [TextEdit]{fix.edit.move()}
+            preferred: fix.applicability == foundation.FixApplicability.Safe
+            ^whole: [foundation.TextEdit]{fix.edit.move()}
             whole.extend(fix.edits.move())
-            actions.push(LSPCodeAction{title: fix.title.move(), kind: "quickfix", preferred: preferred, edits: whole.move()})
+            actions.push(shared.CodeAction{title: fix.title.move(), kind: "quickfix", preferred: preferred, edits: whole.move()})
         }
     }
-    if lsp_code_action_wanted(only, "refactor.extract") {
-        if lsp_extract_function_action(view, start, end) == .Val(extracted) {
+    if shared.code_action_wanted(only, "refactor.extract") {
+        if shared.extract_function_action(view, start, end) == .Val(extracted) {
             actions.push(extracted)
         }
     }
-    if lsp_code_action_wanted(only, "refactor.inline") {
-        loop inlined in lsp_inline_code_actions(view, start, end) {
+    if shared.code_action_wanted(only, "refactor.inline") {
+        loop inlined in shared.inline_code_actions(view, start, end) {
             actions.push(inlined)
         }
     }
-    if lsp_code_action_wanted(only, "refactor.rewrite") {
+    if shared.code_action_wanted(only, "refactor.rewrite") {
         bytes: view.doc.text.bytes()
-        if parser_marker_placement_edit_at(bytes, start, false) == .Val(edit) {
-            actions.push(LSPCodeAction{title: "Write the markers above the declaration", kind: "refactor.rewrite", preferred: false, edits: [TextEdit]{edit}})
+        if in_body_markers.marker_placement_edit_at(bytes, start, false) == .Val(edit) {
+            actions.push(shared.CodeAction{title: "Write the markers above the declaration", kind: "refactor.rewrite", preferred: false, edits: [foundation.TextEdit]{edit}})
         }
-        if parser_marker_placement_edit_at(bytes, start, true) == .Val(edit) {
-            actions.push(LSPCodeAction{title: "Write the markers inside the declaration's body", kind: "refactor.rewrite", preferred: false, edits: [TextEdit]{edit}})
+        if in_body_markers.marker_placement_edit_at(bytes, start, true) == .Val(edit) {
+            actions.push(shared.CodeAction{title: "Write the markers inside the declaration's body", kind: "refactor.rewrite", preferred: false, edits: [foundation.TextEdit]{edit}})
         }
     }
     if fix_all.len() > 0 {
-        actions.push(LSPCodeAction{title: "Apply safe failure and call marks", kind: "source.fixAll", preferred: true, edits: fix_all})
+        actions.push(shared.CodeAction{title: "Apply safe failure and call marks", kind: "source.fixAll", preferred: true, edits: fix_all})
     }
     if organized.len() > 0 {
-        actions.push(LSPCodeAction{title: "Organize imports", kind: "source.organizeImports", preferred: false, edits: organized})
+        actions.push(shared.CodeAction{title: "Organize imports", kind: "source.organizeImports", preferred: false, edits: organized})
     }
     actions
 }
@@ -97,22 +94,22 @@ lsp_code_actions: fn(server: LSPServer, view: LSPView, start: Int, end: Int, onl
 // Non-overlapping Safe edits across the whole document for `source.fixAll`
 // (missing `!` / `loop!` / `(…!)` from E0434, stale `!` and `?` removal from L0537,
 // and missing `^` call marks from E0228 excluding receivers).
-lsp_fix_all_safe_mark_edits: fn(view: LSPView, diagnostics: [Diagnostic]) -> [TextEdit] {
+fix_all_safe_mark_edits: fn(view: shared.View2, diagnostics: [foundation.Diagnostic]) -> [foundation.TextEdit] {
     length: view.doc.text.count_bytes()
-    ^raw: [TextEdit]{}
+    ^raw: [foundation.TextEdit]{}
     loop diagnostic in diagnostics {
-        if diagnostic.applicability != Val(DiagnosticFixApplicability.Safe) { skip }
+        if diagnostic.applicability != Val(foundation.FixApplicability.Safe) { skip }
         if diagnostic.code != "E0434" && diagnostic.code != "L0537" && diagnostic.code != "E0228" { skip }
         if diagnostic.code == "E0228" && diagnostic.what.starts_with("`.") { skip }
-        if diagnostic.edit == .Val(first) { raw.push(TextEdit{span: first.span, new_text: "{first.new_text}"}) }
-        loop edit in diagnostic.fix_edits { raw.push(TextEdit{span: edit.span, new_text: "{edit.new_text}"}) }
+        if diagnostic.edit == .Val(first) { raw.push(foundation.TextEdit{span: first.span, new_text: "{first.new_text}"}) }
+        loop edit in diagnostic.fix_edits { raw.push(foundation.TextEdit{span: edit.span, new_text: "{edit.new_text}"}) }
     }
     if raw.len() == 0 { return raw }
-    raw.sort_by(fn(left: TextEdit, right: TextEdit) {
+    raw.sort_by(fn(left: foundation.TextEdit, right: foundation.TextEdit) {
         if left.span.start != right.span.start { return left.span.start <=> right.span.start }
         left.span.end <=> right.span.end
     })
-    ^edits: [TextEdit]{}
+    ^edits: [foundation.TextEdit]{}
     ^cursor: 0
     loop edit in raw {
         if edit.span.start < 0 || edit.span.end < edit.span.start || edit.span.end > length { skip }
@@ -131,51 +128,15 @@ lsp_fix_all_safe_mark_edits: fn(view: LSPView, diagnostics: [Diagnostic]) -> [Te
     edits
 }
 
-lsp_code_action_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
-    view: lsp_view(server, params) ?? return lsp_response(id, "null")
-    range: lsp_range_from_json(lsp_param(params, "range") ?? return lsp_response(id, "null")) ?? return lsp_error_response(id, -32602, "range is malformed")
-    bytes: view.doc.text.bytes()
-    table: lsp_line_table_bytes(bytes)
-    // A range past the document's end covers the rest of the document.
-    start: lsp_clamped_offset_bytes(table, bytes, range.start) ?? return lsp_error_response(id, -32602, "range is outside the document")
-    end: lsp_clamped_offset_bytes(table, bytes, range.end) ?? return lsp_error_response(id, -32602, "range is outside the document")
-    only: lsp_member(lsp_param(params, "context") ?? Dyn.Null, "only")
-    rows: [loop (index, action) in lsp_code_actions(server, view, start, end, only) { if server.code_action_resolve { lsp_action_stub_json(view, action, start, end, only, index) } else { lsp_action_json(view, action, document_changes: server.document_changes) } }]
-    lsp_response(id, "[{rows.join(",")}]")
-}
-
 // An action offered without its edit: `data` finds it again by the document
 // version, the byte range, the kinds asked for and its place in the list.
-lsp_action_stub_json: fn(view: LSPView, action: LSPCodeAction, start: Int, end: Int, only: Dyn?, index: Int) -> String {
-    kinds: if only == .Val(value) { ",\"only\":{jet_error_json_encode_value(value)}" } else { "" }
-    data: "{{\"uri\":{foundation_json_quote(view.uri)},\"version\":{view.doc.version},\"start\":{start},\"end\":{end}{kinds},\"index\":{index}}}"
-    "{{\"title\":{foundation_json_quote(action.title)},\"kind\":{foundation_json_quote(action.kind)}{lsp_action_preference(action)},\"data\":{data}}}"
+action_stub_json: fn(view: shared.View2, action: shared.CodeAction, start: Int, end: Int, only: Dyn?, index: Int) -> String {
+    kinds: if only == .Val(value) { ",\"only\":{error_report.jet_error_json_encode_value(value)}" } else { "" }
+    data: "{{\"uri\":{json.quote2(view.uri)},\"version\":{view.doc.version},\"start\":{start},\"end\":{end}{kinds},\"index\":{index}}}"
+    "{{\"title\":{json.quote2(action.title)},\"kind\":{json.quote2(action.kind)}{action_preference(action)},\"data\":{data}}}"
 }
 
-// `codeAction/resolve`: the edit of an action the list offered without one,
-// computed again for the document version the list was computed for. Once
-// the document has moved on, the action is refused as ContentModified.
-lsp_code_action_resolve_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
-    item: params.copy() ?? return lsp_error_response(id, -32602, "codeAction/resolve needs a code action")
-    title: lsp_text_member(item, "title") ?? return lsp_error_response(id, -32602, "a code action needs a title")
-    data: lsp_member(item, "data") ?? return lsp_error_response(id, -32602, "the code action was not offered for resolving")
-    uri: lsp_text_member(data, "uri") ?? return lsp_error_response(id, -32602, "the code action's data names no document")
-    version: foundation_json_integer(lsp_member(data, "version") ?? Dyn.Null) ?? return lsp_error_response(id, -32602, "the code action's data names no version")
-    start: foundation_json_integer(lsp_member(data, "start") ?? Dyn.Null) ?? return lsp_error_response(id, -32602, "the code action's data names no range")
-    end: foundation_json_integer(lsp_member(data, "end") ?? Dyn.Null) ?? return lsp_error_response(id, -32602, "the code action's data names no range")
-    index: foundation_json_integer(lsp_member(data, "index") ?? Dyn.Null) ?? return lsp_error_response(id, -32602, "the code action's data names no action")
-    view: lsp_view_of(server, uri) ?? return lsp_error_response(id, -32801, "the document is no longer open")
-    if view.doc.version != version || start < 0 || end < start || end > view.doc.text.count_bytes() {
-        return lsp_error_response(id, -32801, "the document changed after the action was offered")
-    }
-    actions: lsp_code_actions(server, view, start, end, lsp_member(data, "only"))
-    if index < 0 || index >= actions.len() || actions[index].title != title {
-        return lsp_error_response(id, -32801, "the document changed after the action was offered")
-    }
-    lsp_response(id, lsp_action_json(view, actions[index], document_changes: server.document_changes))
-}
-
-lsp_action_preference: fn(action: LSPCodeAction) -> String {
+action_preference: fn(action: shared.CodeAction) -> String {
     if action.preferred { ",\"isPreferred\":true" } else { "" }
 }
 
@@ -184,35 +145,35 @@ lsp_action_preference: fn(action: LSPCodeAction) -> String {
 // found. A casing error resolves every name as written, so only other errors
 // leave the rename incomplete; then, or when the declaration is not in an
 // open document, the diagnostic keeps its own one-site edit.
-lsp_acronym_rename_action: fn(server: LSPServer, view: LSPView, diagnostic: Diagnostic) -> LSPCodeAction? {
-    if diagnostic.code != "E0358" { return None }
+acronym_rename_action: fn(server: shared.Server, view: shared.View2, diagnostic: foundation.Diagnostic) -> shared.CodeAction? {
+    if diagnostic.code != "L0358" { return None }
     span: diagnostic.span ?? return None
     index: view.checked.index ?? return None
-    target: lsp_target_at(view, span.start) ?? return None
-    def: lsp_definition_at(index, target) ?? return None
-    spelled: sema_casing_acronym_name(def.name)
+    target: shared.target_at(view, span.start) ?? return None
+    def: shared.definition_at(index, target) ?? return None
+    spelled: casing.sema_casing_acronym_name(def.name)
     if spelled == def.name { return None }
-    module_index: lsp_module_index(view.checked, def.module_path) ?? return None
-    if !lsp_path_is_open(server, view.checked.modules[module_index].physical_path) { return None }
-    edit: if lsp_rename_edit(server, view, def, spelled, tolerated: diagnostic.code) == {
+    module_index: shared.module_index2(view.checked, def.module_path) ?? return None
+    if !shared.path_is_open(server, view.checked.modules[module_index].physical_path) { return None }
+    edit: if shared.rename_edit(server, view, def, spelled, tolerated: diagnostic.code) == {
         .Ok(members) -> members
         .Err(_) -> {
             return None
         }
     }
-    Val(LSPCodeAction{title: "Rename `{def.name}` to `{spelled}` everywhere", kind: "quickfix", preferred: true, edits: [TextEdit]{}, workspace: edit})
+    Val(shared.CodeAction{title: "Rename `{def.name}` to `{spelled}` everywhere", kind: "quickfix", preferred: true, edits: [foundation.TextEdit]{}, workspace: edit})
 }
 
 // Jet.AcronymPathCase's fix: rename the folder or file the diagnostic names
 // to the spelling the path case rule gives it.
-lsp_path_case_rename_action: fn(view: LSPView, diagnostic: Diagnostic) -> LSPCodeAction? {
+path_case_rename_action: fn(view: shared.View2, diagnostic: foundation.Diagnostic) -> shared.CodeAction? {
     if diagnostic.code != "L0536" { return None }
-    loop placed in path_case_disk_findings([String]{view.doc.path.copy()}) {
+    loop placed in path_case.disk_findings([String]{view.doc.path.copy()}) {
         if "`{placed.finding.path}`: {placed.finding.problem}" != diagnostic.what { skip }
-        old: lsp_path_to_uri(placed.named)
-        new: lsp_path_to_uri("{path_case_parent(placed.named)}/{placed.finding.spelled}")
-        rename: "\"documentChanges\":[{{\"kind\":\"rename\",\"oldUri\":{foundation_json_quote(old)},\"newUri\":{foundation_json_quote(new)}}}]"
-        return Val(LSPCodeAction{title: "Rename `{placed.finding.name}` to `{placed.finding.spelled}`", kind: "quickfix", preferred: true, edits: [TextEdit]{}, workspace: rename})
+        old: uri_mod.path_to_uri(placed.named)
+        new: uri_mod.path_to_uri("{path_case.case_parent(placed.named)}/{placed.finding.spelled}")
+        rename: "\"documentChanges\":[{{\"kind\":\"rename\",\"oldUri\":{json.quote2(old)},\"newUri\":{json.quote2(new)}}}]"
+        return Val(shared.CodeAction{title: "Rename `{placed.finding.name}` to `{placed.finding.spelled}`", kind: "quickfix", preferred: true, edits: [foundation.TextEdit]{}, workspace: rename})
     }
     None
 }
@@ -221,13 +182,63 @@ lsp_path_case_rename_action: fn(view: LSPView, diagnostic: Diagnostic) -> LSPCod
 // version it was computed for, so it drops the edit once the text has moved
 // on; any other client gets the plain `changes` map. An action that reaches
 // past the document carries its whole workspace edit.
-lsp_action_json: fn(view: LSPView, action: LSPCodeAction, document_changes: Bool{false}) -> String {
-    uri: foundation_json_quote(view.uri)
-    text_edits: lsp_text_edits_json(view.doc.text, action.edits)
+action_json: fn(view: shared.View2, action: shared.CodeAction, document_changes: Bool{false}) -> String {
+    uri: json.quote2(view.uri)
+    text_edits: shared.text_edits_json(view.doc.text, action.edits)
     edit: if {
         action.workspace != "" -> "{{{action.workspace}}}"
         document_changes -> "{{\"documentChanges\":[{{\"textDocument\":{{\"uri\":{uri},\"version\":{view.doc.version}}},\"edits\":{text_edits}}}]}}"
         else -> "{{\"changes\":{{{uri}:{text_edits}}}}}"
     }
-    "{{\"title\":{foundation_json_quote(action.title)},\"kind\":{foundation_json_quote(action.kind)}{lsp_action_preference(action)},\"edit\":{edit}}}"
+    "{{\"title\":{json.quote2(action.title)},\"kind\":{json.quote2(action.kind)}{action_preference(action)},\"edit\":{edit}}}"
+}
+
+shared: module {
+// One offered action and the edits it makes: `edits` in the document the
+// action was asked for, or, for an action that reaches past it (a rename
+// across files, a file rename), the workspace edit's members in `workspace`.
+CodeAction: struct {
+    title: String,
+    kind: String,
+    preferred: Bool,
+    edits: [foundation.TextEdit],
+    workspace: String{""},
+}
+
+
+code_action_response: fn(server: Server, params: Dyn?, id: Dyn) -> String {
+    view: view2(server, params) ?? return response4(id, "null")
+    range: range_from_json(param2(params, "range") ?? return response4(id, "null")) ?? return error_response(id, -32602, "range is malformed")
+    bytes: view.doc.text.bytes()
+    table: line_table_bytes(bytes)
+    // A range past the document's end covers the rest of the document.
+    start: clamped_offset_bytes(table, bytes, range.start) ?? return error_response(id, -32602, "range is outside the document")
+    end: clamped_offset_bytes(table, bytes, range.end) ?? return error_response(id, -32602, "range is outside the document")
+    only: member2(param2(params, "context") ?? Dyn.Null, "only")
+    rows: [loop (index, action) in code_actions(server, view, start, end, only) { if server.code_action_resolve { action_stub_json(view, action, start, end, only, index) } else { action_json(view, action, document_changes: server.document_changes) } }]
+    response4(id, "[{rows.join(",")}]")
+}
+
+// `codeAction/resolve`: the edit of an action the list offered without one,
+// computed again for the document version the list was computed for. Once
+// the document has moved on, the action is refused as ContentModified.
+code_action_resolve_response: fn(server: Server, params: Dyn?, id: Dyn) -> String {
+    item: params.copy() ?? return error_response(id, -32602, "codeAction/resolve needs a code action")
+    title: text_member(item, "title") ?? return error_response(id, -32602, "a code action needs a title")
+    data: member2(item, "data") ?? return error_response(id, -32602, "the code action was not offered for resolving")
+    uri: text_member(data, "uri") ?? return error_response(id, -32602, "the code action's data names no document")
+    version: protocol_json.json_integer(member2(data, "version") ?? Dyn.Null) ?? return error_response(id, -32602, "the code action's data names no version")
+    start: protocol_json.json_integer(member2(data, "start") ?? Dyn.Null) ?? return error_response(id, -32602, "the code action's data names no range")
+    end: protocol_json.json_integer(member2(data, "end") ?? Dyn.Null) ?? return error_response(id, -32602, "the code action's data names no range")
+    index: protocol_json.json_integer(member2(data, "index") ?? Dyn.Null) ?? return error_response(id, -32602, "the code action's data names no action")
+    view: view_of(server, uri) ?? return error_response(id, -32801, "the document is no longer open")
+    if view.doc.version != version || start < 0 || end < start || end > view.doc.text.count_bytes() {
+        return error_response(id, -32801, "the document changed after the action was offered")
+    }
+    actions: code_actions(server, view, start, end, member2(data, "only"))
+    if index < 0 || index >= actions.len() || actions[index].title != title {
+        return error_response(id, -32801, "the document changed after the action was offered")
+    }
+    response4(id, action_json(view, actions[index], document_changes: server.document_changes))
+}
 }

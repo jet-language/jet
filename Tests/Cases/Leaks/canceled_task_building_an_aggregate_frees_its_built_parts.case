@@ -1,0 +1,35 @@
+# A task canceled while it builds an aggregate of owned temps frees the
+# parts it already built: `[list_text(), call_that_stops()]` on even rounds
+# and `Pair{first: field_text(), second: call_that_stops()}` on odd ones
+# park in the second part until the cancel unwinds the task there. 300
+# rounds: the `done` heap snapshot under `jet perf run --lens alloc` holds
+# no block at the list's first element (line 13) or the struct's first
+# field (line 15), and the checked heap stops the run at a double free or a
+# use after free. It holds at -O0, -O1 and -O2, and at -O0 also with
+# JET_OPT_VERIFY unset, as a default build runs.
+requires: os-name:linux
+requires: arch:x86_64
+fixture: CanceledTaskBuildingAnAggregateFreesItsBuiltParts.fixture
+env: NO_COLOR=1
+step o0: jet perf run -O0 --lens alloc main.jet --out {work}/o0.jettrace
+exit: 0
+stdout: = "joined 0\n"
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].name = "done"
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].sites[?line=13] #= 0 # no built list element is live
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].sites[?line=15] #= 0 # nor a built struct field
+step o0-plain: jet perf run -O0 --lens alloc main.jet --out {work}/o0-plain.jettrace
+unset: JET_OPT_VERIFY
+exit: 0
+stdout: = "joined 0\n"
+json: file o0-plain.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].sites[?line=13] #= 0 # no built list element is live
+json: file o0-plain.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].sites[?line=15] #= 0 # nor a built struct field
+step o1: jet perf run -O1 --lens alloc main.jet --out {work}/o1.jettrace
+exit: 0
+stdout: = "joined 0\n"
+json: file o1.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].sites[?line=13] #= 0 # no built list element is live
+json: file o1.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].sites[?line=15] #= 0 # nor a built struct field
+step o2: jet perf run -O2 --lens alloc main.jet --out {work}/o2.jettrace
+exit: 0
+stdout: = "joined 0\n"
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].sites[?line=13] #= 0 # no built list element is live
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].sites[?line=15] #= 0 # nor a built struct field

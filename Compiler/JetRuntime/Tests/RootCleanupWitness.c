@@ -63,8 +63,6 @@ extern Text *jet_rt_stop_take_message(int64_t);
 extern void jet_rt_stop_drop(int64_t);
 extern void jet_rt_string_drop(Text *);
 extern void jet_rt_panic_message(int64_t, int64_t);
-extern int64_t jet_loop_range_init(int64_t, int64_t, int64_t, uint8_t, uint8_t);
-extern int64_t jet_loop_range_value(int64_t);
 extern int64_t jet_rt_alloc(int64_t, int64_t);
 extern void jet_rt_free(int64_t, int64_t, int64_t);
 extern void jet_rt_native_atexit(int64_t);
@@ -302,23 +300,6 @@ int main(int argc, char **argv, char **envp) {
         take(root, 73, report, sizeof report - 1);
     } else if (!strcmp(mode, "task-origin")) {
         task_origin();
-    } else if (!strcmp(mode, "range-zero-step") || !strcmp(mode, "range-exhausted")) {
-        int64_t cursor[5] = {7, 7, 1, 1, 0}, unchanged[5] = {7, 7, 1, 1, 0};
-        int64_t result = !strcmp(mode, "range-zero-step")
-            ? jet_loop_range_init(0, 1, 0, 1, 1)
-            : jet_loop_range_value(WORD(cursor));
-        /* The returned word is not an ordinary handle/Int: poll before use. */
-        assert(jet_rt_session_propagate() == 5);
-        assert(result == 0);
-        assert(!memcmp(cursor, unchanged, sizeof cursor));
-        int64_t code = INT64_MIN, record = jet_rt_root_take_stop(root, WORD(&code));
-        assert(record && code == 70 && jet_rt_stop_kind(record) == 5);
-        assert(jet_rt_stop_form(record) == 1);
-        Text *text = jet_rt_stop_take_message(record);
-        jet_rt_stop_drop(record);
-        assert(text && text->length > 0);
-        jet_rt_string_drop(text);
-        assert(jet_rt_session_status() == 0);
     } else if (!strcmp(mode, "deadline")) {
         static const unsigned char deadline[] =
             "Error: Jet.DeadlineExceeded: `deadline exceeded while waiting in time sleep`.\n"

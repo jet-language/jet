@@ -18,10 +18,22 @@ ColorError: enum {
     InvalidHex(String),
 
     impl Display {
+        /// The caller-facing sentence; the refused text stays out of it.
+        ///
+        /// ```jet
+        /// error: ColorError.InvalidHex("#zz")
+        /// shown: "{error}"
+        /// shown // => Invalid color value.
+        /// ```
         display: fn(self) -> String { "Invalid color value." }
     }
 
     impl Debug {
+        /// The refused text, for operators.
+        ///
+        /// ```jet
+        /// ColorError.InvalidHex("#zz").debug() // => invalid hex color: #zz
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .InvalidHex(raw) -> "invalid hex color: {raw}"
@@ -55,8 +67,15 @@ Color: struct {
     b: U8,
     a: U8,
 
-    // The color `text` spells. `#rgb` doubles each digit, and alpha is 255
-    // unless `#rrggbbaa` gives it.
+    /// The color `text` spells. `#rgb` doubles each digit, and alpha is 255
+    /// unless `#rrggbbaa` gives it.
+    ///
+    /// ```jet
+    /// orange: Color.from_hex("#F80") !! panic("{err:Debug}")
+    /// orange.g // => 136
+    /// orange.a // => 255
+    /// Color.from_hex("orange") == .Err(_) // => true
+    /// ```
     from_hex: fn(text: String) -> Color ColorError! {
         raw: text.bytes()
         count: raw.len()
@@ -74,14 +93,27 @@ Color: struct {
         Ok(Color{r: U8{digits[0] * 16 + digits[1]}, g: U8{digits[2] * 16 + digits[3]}, b: U8{digits[4] * 16 + digits[5]}, a: U8{alpha}})
     }
 
-    // Lowercase `#rrggbb`, or `#rrggbbaa` when alpha is below 255.
+    /// Lowercase `#rrggbb`, or `#rrggbbaa` when alpha is below 255.
+    ///
+    /// ```jet
+    /// faded: Color.from_hex("#FF880080") !! panic("{err:Debug}")
+    /// faded.to_hex() // => #ff880080
+    /// ```
     to_hex: fn(self) -> String {
-        text: "#{color_hex_byte(self.r)}{color_hex_byte(self.g)}{color_hex_byte(self.b)}"
-        if (Int{self.a}) == 255 { return text }
-        "{text}{color_hex_byte(self.a)}"
+        ^out: [U8]{U8{35}}
+        color_hex_push(^out, self.r)
+        color_hex_push(^out, self.g)
+        color_hex_push(^out, self.b)
+        if (Int{self.a}) != 255 { color_hex_push(^out, self.a) }
+        String.from_bytes(out) !! panic("core.color.color.to_hex: Core-built text is not UTF-8: {err:Debug}")
     }
 
-    // The color `hsl` names.
+    /// The color `hsl` names.
+    ///
+    /// ```jet
+    /// green: Color.from_hsl(Hsl{h: 120.0, s: 1.0, l: 0.5, a: 1.0})
+    /// green.to_hex() // => #00ff00
+    /// ```
     from_hsl: fn(hsl: Hsl) -> Color {
         hue: color_hue(hsl.h)
         saturation: color_unit(hsl.s)
@@ -94,8 +126,14 @@ Color: struct {
         }
     }
 
-    // The color as hue, saturation and lightness. A gray has hue 0 and
-    // saturation 0.
+    /// The color as hue, saturation and lightness. A gray has hue 0 and
+    /// saturation 0.
+    ///
+    /// ```jet
+    /// red: Color.from_hex("#ff0000") !! panic("{err:Debug}")
+    /// hsl: red.to_hsl()
+    /// hsl.h == 0.0 && hsl.s == 1.0 && hsl.l == 0.5 // => true
+    /// ```
     to_hsl: fn(self) -> Hsl {
         red: Int{self.r}
         green: Int{self.g}
@@ -119,7 +157,12 @@ Color: struct {
         Hsl{h: color_hue(hue), s: saturation, l: lightness, a: alpha}
     }
 
-    // The color whose linear-light channels `linear` gives.
+    /// The color whose linear-light channels `linear` gives.
+    ///
+    /// ```jet
+    /// red: Color.from_linear(LinearColor{r: 1.0, g: 0.0, b: 0.0, a: 1.0})
+    /// red.to_hex() // => #ff0000
+    /// ```
     from_linear: fn(linear: LinearColor) -> Color {
         Color{
             r: color_channel(color_encode(color_unit(linear.r))),
@@ -129,7 +172,13 @@ Color: struct {
         }
     }
 
-    // The color in linear light.
+    /// The color in linear light.
+    ///
+    /// ```jet
+    /// white: Color.from_hex("#fff") !! panic("{err:Debug}")
+    /// linear: white.to_linear()
+    /// linear.r == 1.0 && linear.a == 1.0 // => true
+    /// ```
     to_linear: fn(self) -> LinearColor {
         LinearColor{r: color_decode(color_fraction(self.r)), g: color_decode(color_fraction(self.g)), b: color_decode(color_fraction(self.b)), a: color_fraction(self.a)}
     }
@@ -146,10 +195,19 @@ priv color_hex_digit: fn(byte: U8) -> Int? {
     }
 }
 
-// The two lowercase hex digits of `byte`.
-priv color_hex_byte: fn(byte: U8) -> String {
+// Appends the two lowercase hex digits of `byte` to `out`.
+priv color_hex_push: fn(out: ^[U8], byte: U8) {
     n: Int{byte}
-    String.from_bytes([U8]{color_hex_nibble(n >> 4), color_hex_nibble(n & 15)}) !! panic("core.color.color.color_hex_byte: Core-built text is not UTF-8: {err:Debug}")
+    out.push(color_hex_nibble(n >> 4))
+    out.push(color_hex_nibble(n & 15))
+}
+
+#Test("to_hex writes one ASCII run and from_hex refuses non-ASCII digits whole") {
+    assert_eq(Color{r: U8{255}, g: U8{8}, b: U8{171}, a: U8{255}}.to_hex(), "#ff08ab")
+    assert_eq(Color{r: U8{171}, g: U8{16}, b: U8{32}, a: U8{127}}.to_hex(), "#ab10207f")
+    loop text in [String]{"#é0", "#ff00ff日", "#😀"} {
+        if Color.from_hex(text) == .Err(ColorError.InvalidHex(echoed)) { assert_eq(echoed, text) } else { panic("`{text}` is refused") }
+    }
 }
 
 // The lowercase hex digit of `n`, 0 to 15.

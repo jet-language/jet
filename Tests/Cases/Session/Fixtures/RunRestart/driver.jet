@@ -1,0 +1,57 @@
+// `jet run --listen -` end to end: an update that arrives while the program
+// runs cancels that run and starts the next one; exit while a run is in
+// flight stops the program and the session exits 0.
+use {
+    process: core.process
+    sys: core.sys
+}
+
+request_line: fn(id: Int, op: String) -> String {
+    "{{\"schema\":\"jet.session.v1\",\"kind\":\"request\",\"id\":{id},\"op\":\"{op}\"}}\n"
+}
+
+started: fn(line: String, id: Int) -> Bool {
+    line.contains("\"request\":{id},") && line.contains("\"event\":\"run.started\"")
+}
+
+answered: fn(line: String, id: Int, status: String) -> Bool {
+    line.contains("\"kind\":\"response\",\"id\":{id},\"status\":\"{status}\"")
+}
+
+run: fn() {
+    jet: sys.get("JET_BIN") ?? "jet"
+    session: process.cmd([String]{jet, "run", "Slow/slow.jet", "--listen", "-", "--session", "off"}).env("NO_COLOR", "1").stdin(.Stream).stdout(.Stream).stderr(.Capture).spawn() !! panic("spawn jet run --listen -: {err}")
+    session.stdin.write(request_line(2, "update")) !! panic("send update 2: {err}")
+    ^first_canceled: false
+    ^second_finished: false
+    ^second_done: false
+    ^empty_stdin: false
+    ^third_canceled: false
+    ^exit_ok: false
+    loop line in session.stdout.lines() {
+        if started(line, 2) {
+            session.stdin.write(request_line(3, "update")) !! panic("send update 3: {err}")
+        }
+        if answered(line, 2, "canceled") { first_canceled = true }
+        if line.contains("\"request\":3,") && line.contains("stdin-bytes:0") { empty_stdin = true }
+        if line.contains("\"request\":3,") && line.contains("slow-done") { second_done = true }
+        if answered(line, 3, "ok") {
+            second_finished = true
+            session.stdin.write(request_line(4, "update")) !! panic("send update 4: {err}")
+        }
+        if started(line, 4) {
+            session.stdin.write(request_line(5, "exit")) !! panic("send exit: {err}")
+        }
+        if answered(line, 4, "canceled") { third_canceled = true }
+        if answered(line, 5, "ok") { exit_ok = true }
+    }
+    receipt: session.wait() !! panic("wait for the session: {err}")
+    assert(receipt.code == 0, "the session exits 0, got {receipt.code}: {receipt.errors}")
+    assert(first_canceled, "update 3 cancels the run of update 2")
+    assert(second_finished && second_done, "update 3 runs to completion")
+    assert(third_canceled && exit_ok, "exit cancels the run in flight and is answered")
+    print("first-run-canceled")
+    print("second-run-finished")
+    if empty_stdin { print("empty-stdin") }
+    print("exit-stops-run")
+}

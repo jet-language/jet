@@ -1,21 +1,22 @@
 use {
-    jet_foundation.[ASTTables, ExprNode, Func, NameTable, ParseResult, Type, UnOp, ast_expr_bool, ast_expr_ident, ast_expr_if, ast_expr_kind, ast_expr_try, ast_expr_unary, ast_name_text, ast_stmt_kind, ast_stmt_val, type_is_failure_inferred_mark]
-    jet_lexer.[lex]
-    jet_parser.[parse_tokens]
+    foundation: jet_foundation.common
+    terminators: jet_lexer.terminators
+    entry: jet_parser.entry
 }
+use names_mod: jet_foundation.names
 
-result_table_function: fn(parsed: ParseResult, name: String) -> Func? {
+result_table_function: fn(parsed: foundation.ParseResult, name: String) -> foundation.Func? {
     loop item in parsed.program.items {
-        if item == .Func(function) && ast_name_text(parsed.names, function.name) == name { return Val(function.copy()) }
+        if item == .Func(function) && names_mod.ast_name_text(parsed.names, function.name) == name { return Val(function.copy()) }
     }
     None
 }
 
-result_table_binding: fn(tables: ASTTables, names: NameTable, function: Func, name: String) -> ExprNode? {
+result_table_binding: fn(tables: foundation.ASTTables, names: names_mod.NameTable, function: foundation.Func, name: String) -> foundation.ExprNode? {
     loop stmt in function.body {
-        if ast_stmt_kind(tables, stmt) == .Val {
-            binding: ast_stmt_val(tables, stmt).binding
-            if ast_name_text(names, binding.name) == name { return Val(binding.init) }
+        if foundation.ast_stmt_kind(tables, stmt) == .Val {
+            binding: foundation.ast_stmt_val(tables, stmt).binding
+            if names_mod.ast_name_text(names, binding.name) == name { return Val(binding.init) }
         }
     }
     None
@@ -23,9 +24,9 @@ result_table_binding: fn(tables: ASTTables, names: NameTable, function: Func, na
 
 #Test("result_table_lookahead_keeps_neighboring_forms_unambiguous") {
     source: "\noptional: fn() -> Success? {{ None }}\nfallible: fn() Err! {{ Err(\"bad\") }}\n\nrun: fn(value: Int Err!, optional: String) {{\n    propagated: value\n    noted: value!(\"context\")\n    chained: optional?.len\n    negated: !true\n    handled: if value == {{ .Ok(ok) -> if {{ !true -> ok, else -> ok }}, .Err(error) -> error }}\n}}\n"
-    lexed: lex(source.bytes())
+    lexed: terminators.lex(source.bytes())
     assert(lexed.diagnostics.is_empty(), "lexer diagnostics must be empty")
-    parsed: parse_tokens(lexed.tokens, lexed.tables)
+    parsed: entry.parse_tokens(lexed.tokens, lexed.tables)
     assert(parsed.diagnostics.is_empty(), "neighboring forms should parse")
     optional: result_table_function(parsed, "optional") ?? panic("optional")
     assert(
@@ -41,41 +42,41 @@ result_table_binding: fn(tables: ASTTables, names: NameTable, function: Func, na
     fallible: result_table_function(parsed, "fallible") ?? panic("fallible")
     assert(
         if fallible.return_type == {
-            .Val(.Result(_, err)) -> type_is_failure_inferred_mark(err)
+            .Val(.Result(_, err)) -> foundation.type_is_failure_inferred_mark(err)
             .Val(_) | .None -> false
         },
     )
     run: result_table_function(parsed, "run") ?? panic("run")
     tables: parsed.program.tables
     propagated: result_table_binding(tables, parsed.names, run, "propagated") ?? panic("propagated")
-    assert(ast_expr_kind(tables, propagated) == .Ident && ast_name_text(parsed.names, ast_expr_ident(tables, propagated).name) == "value")
+    assert(foundation.ast_expr_kind(tables, propagated) == .Ident && names_mod.ast_name_text(parsed.names, foundation.ast_expr_ident(tables, propagated).name) == "value")
     noted: result_table_binding(tables, parsed.names, run, "noted") ?? panic("noted")
-    assert(ast_expr_kind(tables, noted) == .Try && ast_expr_try(tables, noted).context != None)
+    assert(foundation.ast_expr_kind(tables, noted) == .Try && foundation.ast_expr_try(tables, noted).context != None)
     chained: result_table_binding(tables, parsed.names, run, "chained") ?? panic("chained")
-    assert(ast_expr_kind(tables, chained) == .OptField)
+    assert(foundation.ast_expr_kind(tables, chained) == .OptField)
     negated: result_table_binding(tables, parsed.names, run, "negated") ?? panic("negated")
     assert(
-        if ast_expr_kind(tables, negated) == .Unary {
-            negation: ast_expr_unary(tables, negated)
-            negation.op == UnOp.Not && ast_expr_kind(tables, negation.operand) == .Bool && ast_expr_bool(tables, negation.operand).value
+        if foundation.ast_expr_kind(tables, negated) == .Unary {
+            negation: foundation.ast_expr_unary(tables, negated)
+            negation.op == foundation.UnOp.Not && foundation.ast_expr_kind(tables, negation.operand) == .Bool && foundation.ast_expr_bool(tables, negation.operand).value
         } else { false },
     )
     // #6281: the two-way Result split is an ordinary pattern table.
     handled: result_table_binding(tables, parsed.names, run, "handled") ?? panic("handled")
-    if ast_expr_kind(tables, handled) != .If { panic("handled must stay an exhaustive if expression") }
-    table: ast_expr_if(tables, handled)
-    assert(ast_expr_kind(tables, table.cond) == .PatternTest, "the success arm tests a pattern")
-    if ast_expr_kind(tables, table.then_value) != .If { panic("the nested guard table") }
-    inner_cond: ast_expr_if(tables, table.then_value).cond
-    assert(ast_expr_kind(tables, inner_cond) == .Unary && ast_expr_unary(tables, inner_cond).op == UnOp.Not, "the nested guard keeps its negated head")
-    if ast_expr_kind(tables, table.else_value) != .If { panic("the failure arm") }
-    failure_arm: ast_expr_if(tables, table.else_value)
-    assert(ast_expr_kind(tables, failure_arm.cond) == .PatternTest, "the failure arm tests a pattern")
-    if ast_expr_kind(tables, failure_arm.then_value) != .Ident { panic("the failure value") }
-    assert_eq(ast_name_text(parsed.names, ast_expr_ident(tables, failure_arm.then_value).name), "error")
+    if foundation.ast_expr_kind(tables, handled) != .If { panic("handled must stay an exhaustive if expression") }
+    table: foundation.ast_expr_if(tables, handled)
+    assert(foundation.ast_expr_kind(tables, table.cond) == .PatternTest, "the success arm tests a pattern")
+    if foundation.ast_expr_kind(tables, table.then_value) != .If { panic("the nested guard table") }
+    inner_cond: foundation.ast_expr_if(tables, table.then_value).cond
+    assert(foundation.ast_expr_kind(tables, inner_cond) == .Unary && foundation.ast_expr_unary(tables, inner_cond).op == foundation.UnOp.Not, "the nested guard keeps its negated head")
+    if foundation.ast_expr_kind(tables, table.else_value) != .If { panic("the failure arm") }
+    failure_arm: foundation.ast_expr_if(tables, table.else_value)
+    assert(foundation.ast_expr_kind(tables, failure_arm.cond) == .PatternTest, "the failure arm tests a pattern")
+    if foundation.ast_expr_kind(tables, failure_arm.then_value) != .Ident { panic("the failure value") }
+    assert_eq(names_mod.ast_name_text(parsed.names, foundation.ast_expr_ident(tables, failure_arm.then_value).name), "error")
 }
 
-result_table_is_pointer_to: fn(ty: Type, element: String) -> Bool {
+result_table_is_pointer_to: fn(ty: foundation.Type, element: String) -> Bool {
     if ty == .Apply(name, args) && name == "Ptr" && args.len() == 1 {
         return if args[0] == {
             .Named(inner) -> inner == element
@@ -87,14 +88,14 @@ result_table_is_pointer_to: fn(ty: Type, element: String) -> Bool {
 
 #Test("pointer_mark_leaves_the_failure_contract_and_union_to_the_enclosing_type") {
     source: "\nfrom_addr: fn<T>(addr: Int) -> *T Never! {{ todo }}\neither: fn(value: *Node | Label) {{}}\n"
-    lexed: lex(source.bytes())
+    lexed: terminators.lex(source.bytes())
     assert(lexed.diagnostics.is_empty(), "lexer diagnostics must be empty")
-    parsed: parse_tokens(lexed.tokens, lexed.tables)
+    parsed: entry.parse_tokens(lexed.tokens, lexed.tables)
     assert(parsed.diagnostics.is_empty(), "pointer types should parse")
     from_addr: result_table_function(parsed, "from_addr") ?? panic("from_addr")
     assert(
         if from_addr.return_type == {
-            .Val(.Result(ok, err)) -> result_table_is_pointer_to(ok, "T") && err == Type.Never
+            .Val(.Result(ok, err)) -> result_table_is_pointer_to(ok, "T") && err == foundation.Type.Never
             .Val(_) | .None -> false
         },
         "`*T Never!` must be a `Never!` contract over `*T`",

@@ -4,6 +4,66 @@
 // length) pair at RT_HOST_U8_STRIDE; a [U8] result is a fresh slot buffer
 // written to the out word, with the length returned (CAbiRoutes list_out).
 
+// The native [U8] carrier is packed, matching checked StorageLayout(U8)
+// and the generated C ABI's u8 elements. Every host byte-list seam shares it.
+RT_HOST_U8_STRIDE: I64{1}
+
+host_u8_get: fn(data_value: I64, index: I64) -> I64 {
+    rt_text_byte(wrapping(data_value + index * RT_HOST_U8_STRIDE))
+}
+
+host_u8_put: fn(data_value: I64, index: I64, byte: I64) {
+    rt_text_put(wrapping(data_value + index * RT_HOST_U8_STRIDE), byte)
+}
+
+// Room in the exclusively lent [U8] at `header` for `room` more bytes:
+// one without it grows to at least twice its capacity, its bytes copied
+// over, so a caller that clears and reuses one List stops allocating
+// (`read_into`, #5976).
+rt_host_u8_list_room: fn(header: I64, room: I64) {
+    length: trap_word(header)
+    capacity: trap_word(wrapping(header + I64{8}))
+    if (capacity - length >= room) {
+        return
+    }
+    ^grown: capacity * I64{2}
+    if (grown < length + room) { grown = length + room }
+    data_value: trap_word(wrapping(header + I64{16}))
+    next: alloc_grow(if (capacity != I64{0}) { data_value } else { I64{0} }, header, grown * RT_HOST_U8_STRIDE, I64{8})
+    if (length != I64{0}) { rt_text_bytes_copy(next, data_value, length * RT_HOST_U8_STRIDE) }
+    if (capacity != I64{0}) { jet_rt_free(data_value, capacity * RT_HOST_U8_STRIDE, I64{8}) }
+    trap_store(wrapping(header + I64{8}), grown)
+    trap_store(wrapping(header + I64{16}), next)
+}
+
+// Native byte lists have packed one-byte elements; C borrows packed bytes.
+// Empty packed bytes use E4's non-null dangling convention, without allocation.
+#Export(c) jet_rt_bytes_pack: fn(list: I64) -> I64 {
+    length: trap_word(list)
+    if (length == I64{0}) { return I64{1} }
+    packed: jet_rt_alloc(length, I64{1})
+    data_value: trap_word(wrapping(list + I64{16}))
+    ^at: I64{0}
+    loop at < length {
+        trap_put(wrapping(packed + at), host_u8_get(data_value, at))
+        at += I64{1}
+    }
+    packed
+}
+
+#Export(c) jet_rt_bytes_free: fn(ptr: I64, len: I64) {
+    if (len != I64{0}) { jet_rt_free(ptr, len, I64{1}) }
+}
+
+#Export(c) jet_rt_bytes_unpack: fn(ptr: I64, len: I64) -> I64 {
+    header: coll_list_new()
+    if (len == I64{0}) { return header }
+    trap_store(header, len)
+    trap_store(wrapping(header + I64{8}), len)
+    trap_store(wrapping(header + I64{16}), coll_bytes_copy(ptr, len))
+    header
+}
+
 // Append count native [U8] elements starting at start. Reserve once,
 // then initialize every byte before publishing the new length.
 text_bytes_push: fn(target: I64, data_value: I64, start: I64, count: I64) {

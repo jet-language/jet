@@ -8,9 +8,9 @@ Run a lesson from the repository root, for example `jet run Examples/ErrorsAndEf
 
 - [DeepChecksTree](Contracts/DeepChecksTree/) — Deep checks on loaded search trees: a valid snapshot passes its `#On(.Deep)` checks and a corrupt one fails them, and the checks run only where `--deep-checks` selects them, by package or function, at every optimize level.
 - [InlineContracts](Contracts/InlineContracts.jet) — Checked `#Inline` contracts.
-- [PostBreach](Contracts/PostBreach.jet) — A broken `#Post` stops in its function, the same on every tier.
-- [PreBreach](Contracts/PreBreach.jet) — A broken `#Pre` stops at the call, the same on every tier.
-- [PrePost](Contracts/PrePost.jet) — `#Pre`/`#Post` function contracts.
+- [PostBreach](Contracts/PostBreach.jet) — A broken `#Ensures` stops in its function, the same on every tier.
+- [PreBreach](Contracts/PreBreach.jet) — A broken `#Requires` stops at the call, the same on every tier.
+- [PrePost](Contracts/PrePost.jet) — `#Requires`/`#Ensures` function contracts.
 
 ## Debugging
 
@@ -42,8 +42,9 @@ Run a lesson from the repository root, for example `jet run Examples/ErrorsAndEf
 - [EffectSpellings](Effects/EffectSpellings.jet) — One effect list, three spellings: the package's `authority:` row, `#FX(...)` (with `#FX()` as the empty cap), and the arrow row, beside the `State`, `Context.Read` and ambient rows.
 - [EffectTraitBound](Effects/EffectTraitBound.jet) — A trait method may declare an effect upper bound.
 - [EffectTree](Effects/EffectTree.jet) — The ten effect names (`Net`, `FS`, `DB`, …) are tree ROOTS.
-- [FFIBridge](Effects/FFIBridge.jet) — `FFI` is the one root for foreign calls and a kind of `Unsafe`: a granted C call runs, and `-[!Unsafe]>` keeps a function to Jet code.
+- [FFIBridge](Effects/FFIBridge.jet) — `FFI` is the one root for foreign calls and a kind of `Raw`: a granted C call runs, and `-[!Raw]>` keeps a function to Jet code.
 - [FileScope](Effects/FileScope.jet)
+- [FileScopeLinks](Effects/FileScopeLinks.jet) — A file scope refuses every link below its root by default; `links: .InsideRoot` follows a link only while its target stays below the root, and a scope made with `links: .Follow` refuses every call.
 - [GenericRow](Effects/GenericRow.jet) — A generic type's row belongs to each instance: what `Traced` does through its type parameter is charged to the caller that writes `Traced<Parser>`.
 - [LibraryEffect](Effects/LibraryEffect.jet) — A library effect written as a type: `SQL` implements `Effect`, and the `#FX(…)` above it names the kernel effects a row that names `SQL` may do.
 - [MethodReceivers](Effects/MethodReceivers.jet) — Method receivers — ^self (write), ^^self (consume), self (read).
@@ -52,6 +53,7 @@ Run a lesson from the repository root, for example `jet run Examples/ErrorsAndEf
 - [Pure](Effects/Pure.jet)
 - [ScopedEffects](Effects/ScopedEffects.jet) — An effect argument names a scope: `-[FS.Read("ScopedEffects.jet")]>` reads that one file, a folder scope covers the files below it, and a scoped denial refuses only its folder.
 - [SelfMutation](Effects/SelfMutation.jet) — Self-mutation in `^self` methods.
+- [ServiceEffectProviders](Effects/ServiceEffectProviders.jet) — Unified Core service `#Effect` provider traits (`Time`, `FS`, `Env`, `DB`): one name across effect rows, calls, and `#Context`, per-operation leaf bounds, pure fake discharge, read-only narrowing wrappers, and `default:` host fallback.
 - [Linear](Effects/Linear.jet) — Linear (must-consume) values.
 - [SmartContext](Effects/SmartContext.jet) — Smart Context — `#Context(field: value) { … }`.
 - [Taint](Effects/Taint.jet) — External values carry origin facts until a typed decode or an explicit #Scrub gate clears them.

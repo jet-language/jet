@@ -3,42 +3,49 @@
 // AST of the file's own module, then writes through write_checked_formatted.
 use {
     textparse: core.text.parse
-    jet_canvas.[is_space_byte, line_after, line_start, lvalue_span, pattern_arm_edit_span, snippet, stmt_execution_anchor, stmt_is_terminal, switch_was_classic_if]
-    jet_driver.[JetDriverDocModule, JetDriverSourceDocument, jet_driver_apply_edits, jet_driver_has_errors]
-    jet_foundation.[ast_module_is_code, NameLedger, NameTable, ast_name_text, ASTTables, DIAGNOSTIC_ERROR, Diagnostic, ExprNode, Func, Item, Span, StmtNode, SwitchArm, TextEdit, ast_call_close_end, ast_expr_call, ast_expr_kind, ast_expr_list_lit, ast_expr_method_call, ast_expr_or_fallback, ast_expr_pattern_test, ast_expr_span, ast_expr_try, ast_stmt_assign, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_break_label_value, ast_stmt_break_value, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_expr, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_return, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, ast_visit_body, foundation_byte_text, type_name, ast_lvalue, ast_list_owned]
-    jet_lsp.[LSPChecker]
-    jet_parser.[jet_format_source, jfmt_is_subjectless_guard, jfmt_stmt_span, jfmt_uses_classic_if_spelling]
-    jet_semindex.[SemIndex]
+    canvas: jet_canvas.shared
+    shared4_mod: jet_driver.shared4
+    syntax_registry: jet_foundation.syntax_registry
+    check: jet_lsp.check
+    parser: jet_parser.shared
+    types: jet_semindex.types
 }
+use {
+    diagnostic: jet_foundation.diagnostic
+    expressions: jet_parser.expressions
+    fix_engine: jet_driver.fix_engine
+    foundation: jet_foundation.common
+    graph_helpers: jet_canvas.graph_helpers
+    graph_json: jet_canvas.graph_json
+    graph_statements: jet_canvas.graph_statements
+    items_mod: jet_foundation.items
+    names_2: jet_foundation.names
+    names_mod: jet_foundation.names_mod
+    source_documents: jet_driver.source_documents
+    statements: jet_parser.statements
+    views: jet_foundation.views
+    walk: jet_foundation.walk
+}
+
+CANVAS_EDIT02_LINE_COMMENT_FIRST: #run { Int{syntax_registry.COMMENT_PREFIX.bytes()[0]} }
+
+CANVAS_EDIT02_LINE_COMMENT_SECOND: #run { Int{syntax_registry.COMMENT_PREFIX.bytes()[1]} }
 
 // One function or method of the checked module a Canvas graph draws.
 CanvasFunc: struct {
     name: String,
-    name_span: Span,
-    span: Span,
-    body: [StmtNode],
+    name_span: foundation.Span,
+    span: foundation.Span,
+    body: [foundation.StmtNode],
     // The AST tables the body's nodes index.
-    tables: ASTTables,
+    tables: foundation.ASTTables,
     return_type: String?,
-}
-
-// One statement of a function body: its execution anchor, its source span,
-// its whole lines, and the branch path of the block that holds it.
-StatementLoc: struct {
-    anchor: Span,
-    source: Span,
-    full: Span,
-    block: [Int],
-    index: Int,
-    is_guard: Bool,
-    is_expr: Bool,
-    guard_span: Span?,
 }
 
 // The whole ordinary statements a convergence target selects.
 ExpressionSelection: struct {
-    span: Span,
-    full: Span,
+    span: foundation.Span,
+    full: foundation.Span,
 }
 
 // Where a convergence step goes: the offset, the text before the step, the
@@ -46,170 +53,77 @@ ExpressionSelection: struct {
 ExecInsertion: struct {
     offset: Int,
     indent: String,
-    owner: Span,
+    owner: foundation.Span,
     branch: Bool,
 }
 
 SelectionScan: struct {
-    target: Span,
+    target: foundation.Span,
     found: ExpressionSelection?,
 }
 
 InsertionScan: struct {
-    node_span: Span,
+    node_span: foundation.Span,
     pin_name: String,
     found: ExecInsertion?,
     problem: String?,
 }
 
 ArmInsertScan: struct {
-    node_span: Span,
+    node_span: foundation.Span,
     head: String,
     fresh: String,
-    found: TextEdit?,
+    found: foundation.TextEdit?,
 }
 
 ArmSpanScan: struct {
-    pattern_span: Span,
+    pattern_span: foundation.Span,
     found: Bool,
-    remove_span: Span,
+    remove_span: foundation.Span,
     only_arm: Bool,
 }
 
 SwitchedScan: struct {
-    node_span: Span,
-    marker: Span?,
+    node_span: foundation.Span,
+    marker: foundation.Span?,
     nested: Bool,
 }
 
 ListScan: struct {
-    node_span: Span,
+    node_span: foundation.Span,
     found: Bool,
-    items: [Span],
+    items: [foundation.Span],
 }
 
 // ---- Reorder ----
 
-apply_reorder_statements: fn(checker: LSPChecker, path: String, src: String, graph_id: String, moved: Span, anchor: Span, position: String) -> String Err! {
-    func: checked_func_for_graph(checker, path, src, graph_id)!
-    ^locs: [StatementLoc]{}
-    ^block: [Int]{}
-    collect_statement_locs(func.tables, src, func.body, ^block, ^locs)
-    moved_at: loc_by_anchor(locs, moved) ?? return Err(edit_error("not_found", "Canvas step to move no longer exists"))
-    anchor_at: loc_by_anchor(locs, anchor) ?? return Err(edit_error("not_found", "Canvas anchor step no longer exists"))
-    moved_full: locs[moved_at].full
-    anchor_full: locs[anchor_at].full
-    if !same_block(locs[moved_at].block, locs[anchor_at].block) {
-        return Err(edit_error("bad_request", "can't move a step into a different branch yet"))
-    }
-    if locs[moved_at].index == locs[anchor_at].index { return Ok(edit_ok(false, path)) }
-    if moved_full.start <= anchor_full.start && anchor_full.start < moved_full.end {
-        return Err(edit_error("bad_request", "can't anchor a step inside the moved source yet"))
-    }
-    ^insert: 0
-    if {
-        position == "before" -> { insert = anchor_full.start }
-        position == "after" -> { insert = anchor_full.end }
-        else -> {
-            return Err(edit_error("bad_request", "Canvas reorder position must be before or after"))
-        }
-    }
-    // Spans count bytes, so the source is cut and rejoined by byte.
-    src_bytes: src.bytes()
-    if moved_full.end > src_bytes.len() {
-        return Err(edit_error("bad_request", "Canvas moved source span is stale"))
-    }
-    chunk: foundation_byte_text(src_bytes, moved_full.start, moved_full.end)
-    rest: "{foundation_byte_text(src_bytes, 0, moved_full.start)}{foundation_byte_text(src_bytes, moved_full.end, src_bytes.len())}"
-    if insert > moved_full.start { insert -= moved_full.end - moved_full.start }
-    if insert < 0 { insert = 0 }
-    rest_bytes: rest.bytes()
-    if insert > rest_bytes.len() { insert = rest_bytes.len() }
-    write_checked_formatted(checker, path, src, "{foundation_byte_text(rest_bytes, 0, insert)}{chunk}{foundation_byte_text(rest_bytes, insert, rest_bytes.len())}")!
-}
-
-loc_by_anchor: fn(locs: [StatementLoc], anchor: Span) -> Int? {
+loc_by_anchor: fn(locs: [shared4.StatementLoc], anchor: foundation.Span) -> Int? {
     loop (at, loc) in locs {
         if same_span(loc.anchor, anchor) { return Val(at) }
     }
     None
 }
 
-same_block: fn(left: [Int], right: [Int]) -> Bool {
-    if left.len() != right.len() { return false }
-    loop at in 0..<left.len() {
-        if left[at] != right[at] { return false }
-    }
-    true
-}
-
-// ---- Execution convergence ----
-
-apply_exec_convergence: fn(checker: LSPChecker, path: String, src: String, graph_id: String, from_span: Span, target_span: Span, from_pin_name: String, strategy: String, function: String, helper_name: String?) -> String Err! {
-    validate_ident(function)!
-    if strategy != "extract" && strategy != "helper" && strategy != "duplicate" {
-        return Err(edit_error("bad_request", "Canvas convergence strategy must be extract, helper, or duplicate"))
-    }
-    if same_span(from_span, target_span) {
-        return Err(edit_error("bad_request", "Canvas convergence needs two different source pins"))
-    }
-    name_span: graph_id_name_span(graph_id) ?? return Err(edit_error("bad_request", "Canvas graph id is not a function graph"))
-    checked: checked_source(checker, path, src)!
-    doc: checked.modules[checked.at]
-    func: find_func_by_name_span(doc.ast_names, doc.tables, doc.items, name_span) ?? return Err(edit_error("not_found", "Canvas graph no longer exists"))
-    target: find_expression_selection(func.tables, func.body, target_span, src) ?? return Err(edit_error("not_found", "Canvas convergence target source selection no longer exists"))
-    if target.full.end > src.count_bytes() {
-        return Err(edit_error("bad_request", "Canvas convergence target span is stale"))
-    }
-    target_text: foundation_byte_text(src.bytes(), target.span.start, target.span.end).trim()
-    if target_text == "" {
-        return Err(edit_error("ambiguous", "Canvas needs one or more complete ordinary source statements to converge"))
-    }
-    ^scan: InsertionScan{node_span: from_span, pin_name: from_pin_name.copy(), found: None, problem: None}
-    find_exec_insertion(func.tables, src, func.body, ^scan)
-    if scan.problem == .Val(problem) { return Err(edit_error("ambiguous", problem)) }
-    insertion: scan.found ?? return Err(edit_error("not_found", "Canvas convergence source path no longer exists"))
-    if insertion.branch && target.span.start >= insertion.owner.end {
-        return Err(edit_error("structured_join", "This source already has a structured join after the branch; keep the downstream step single"))
-    }
-    index: checked.index ?? return Err(edit_error("check", "Canvas could not resolve convergence captures: the check built no semantic index"))
-    params: convergence_params(index, doc.path, target.span)!
-    arg_names: [loop param in params { param.name }]
-    args: arg_names.join(", ")
-    ^call_name: function
-    ^edits: [TextEdit]{}
-    if strategy == "helper" {
-        name: helper_name.copy() ?? ""
-        if name == "" {
-            return Err(edit_error("bad_request", "Canvas exact-body helper choice has no helper name"))
-        }
-        validate_ident(name)!
-        if (exact_body_helper_name(doc.ast_names, doc.tables, doc.items, src, target_text, func.name) ?? "") != name {
-            return Err(edit_error("stale", "The selected helper body no longer matches the converged source"))
-        }
-        call_name = name
-    }
-    if strategy == "extract" {
-        if function_name_exists(doc.ast_names, doc.items, function) {
-            return Err(edit_error("bad_request", "Canvas helper name already exists; choose another name"))
-        }
-        signature_parts: [loop param in params { "{param.name}: {param.ty}" }]
-        body_lines: [loop line in target_text.lines() { "    {line.trim()}\n" }]
-        edits.push(edit(Span{start: 0, end: 0}, "{function}: fn({signature_parts.join(", ")}) {{\n{body_lines.join("")}}}\n\n"))
-    }
-    if strategy != "duplicate" {
-        suffix: foundation_byte_text(src.bytes(), target.span.end, target.full.end)
-        edits.push(edit(target.full, "{indentation_at(src, target.full.start)}{call_name}({args}){suffix}"))
-    }
-    incoming: if strategy == "duplicate" { target_text } else { "{call_name}({args})" }
-    edits.push(edit(Span{start: insertion.offset, end: insertion.offset}, "{insertion.indent}{incoming}\n"))
-    changed: jet_driver_apply_edits(src, edits) !! return Err(edit_error("overlap", "Canvas convergence source edits overlapped"))
-    write_checked_formatted(checker, path, src, changed)!
-}
-
 // The locals and parameters `target` reads, in source order, each with the
 // type its definition records.
-convergence_params: fn(index: SemIndex, module_path: String, target: Span) -> [NamedType] Err! {
+convergence_params: fn(index: types.SemIndex, module_path: String, target: foundation.Span) -> [shared4.NamedType] Err! {
+    ^params: [shared4.NamedType]{}
+    ^seen: [String:Bool]{}
+    loop at in ordered_references(index, module_path, target) {
+        reference: index.references[at]
+        anchor: reference.target ?? skip
+        found: binding_value(index, anchor.module_path, anchor.def_span)!
+        value: found ?? skip
+        if seen.has_key(reference.name) { skip }
+        seen[reference.name] = true
+        params.push(shared4.NamedType{name: reference.name.copy(), ty: value.ty.copy()})
+    }
+    Ok(params)
+}
+
+// The references of `module_path` inside `target`, as indexes into
+// `index.references`, in source order.
+ordered_references: fn(index: types.SemIndex, module_path: String, target: foundation.Span) -> [Int] {
     ^order: [Int]{}
     loop (at, reference) in index.references {
         if reference.module_path == module_path && reference.span.start >= target.start && reference.span.end <= target.end {
@@ -225,49 +139,163 @@ convergence_params: fn(index: SemIndex, module_path: String, target: Span) -> [N
             cursor -= 1
         }
     }
-    ^params: [NamedType]{}
-    ^seen: [String:Bool]{}
-    loop at in order {
-        reference: index.references[at]
-        anchor: reference.target ?? skip
-        ^shown: String?{None}
-        loop definition in index.definitions {
-            def: definition.def
-            if def.module_path != anchor.module_path || !same_span(def.def_span, anchor.def_span) {
-                skip
-            }
-            if {
-                def.kind == .Local(_, local_ty) -> {
-                    found: local_ty.copy() ?? return Err(edit_error("ambiguous", "Canvas could not preserve a convergence capture type"))
-                    shown = Val(type_name(found))
-                }
-                def.kind == .Param(param_ty) -> { shown = Val(type_name(param_ty)) }
-            }
-            break
-        }
-        ty: shown ?? skip
-        if seen.has_key(reference.name) { skip }
-        seen[reference.name] = true
-        params.push(NamedType{name: reference.name.copy(), ty: ty})
-    }
-    Ok(params)
+    order
 }
 
-span_before: fn(left: Span, right: Span) -> Bool {
+// A local or parameter as a value crossing an edit's edge: its name, its type
+// as source spells it, and whether its binding is mutable.
+BindingValue: struct {
+    name: String,
+    ty: String,
+    mutable: Bool,
+}
+
+// The local or parameter defined at `def_span` of `module_path`; None for any
+// other definition.
+binding_value: fn(index: types.SemIndex, module_path: String, def_span: foundation.Span) -> BindingValue? Err! {
+    loop definition in index.definitions {
+        def: definition.def
+        if def.module_path != module_path || !same_span(def.def_span, def_span) { skip }
+        if {
+            def.kind == .Local(mutable, local_ty) -> {
+                found: local_ty.copy() ?? return Err(shared4.edit_error("ambiguous", "Canvas could not preserve the type of `{def.name}`"))
+                return Ok(Val(BindingValue{name: def.name.copy(), ty: foundation.type_name(found), mutable: mutable}))
+            }
+            def.kind == .Param(param_ty) -> {
+                return Ok(Val(BindingValue{name: def.name.copy(), ty: foundation.type_name(param_ty), mutable: false}))
+            }
+        }
+        return Ok(None)
+    }
+    Ok(None)
+}
+
+// ---- Collapse extraction ----
+
+// Where a collapsed region's extraction cuts and writes, and the values that
+// cross its edge.
+RegionShape: struct {
+    region: foundation.Span,
+    hint_line: foundation.Span,
+    helper_at: Int,
+    params: [BindingValue],
+    returns: [BindingValue],
+}
+
+// `src` with the region replaced by a call of the helper `function` and the
+// helper written after the function that held it; `marks` keeps the `^` of
+// each changeable binding the call returns.
+extract_source: fn(src: String, shape: RegionShape, function: String, marks: Bool) -> String Err! {
+    open: "{{"
+    close: "}}"
+    body: foundation.byte_text(src.bytes(), shape.region.start, shape.region.end).trim_end()
+    params: [loop param in shape.params { "{param.name}: {param.ty}" }]
+    args: [loop param in shape.params { param.name.copy() }]
+    signature: params.join(", ")
+    call: "{function}({args.join(", ")})"
+    ^helper: "{function}: fn({signature}) {open}\n{body}\n{close}"
+    ^call_line: call.copy()
+    if shape.returns.len() == 1 {
+        value: shape.returns[0]
+        mark: if marks && value.mutable { "^" } else { "" }
+        helper = "{function}: fn({signature}) -> {value.ty} {open}\n{body}\n{value.name}\n{close}"
+        call_line = "{mark}{value.name}: {call}"
+    }
+    if shape.returns.len() > 1 {
+        fields: [loop value in shape.returns { "{value.name}: {value.ty}" }]
+        record: [loop value in shape.returns { "{value.name}: {value.name}" }]
+        names: [loop value in shape.returns { if marks && value.mutable { "^{value.name}" } else { value.name.copy() } }]
+        helper = "{function}: fn({signature}) -> {open}{fields.join(", ")}{close} {open}\n{body}\n{open}{record.join(", ")}{close}\n{close}"
+        call_line = "{open}{names.join(", ")}{close}: {call}"
+    }
+    indent: shared4.indentation_at(src, graph_helpers.line_after(src, shape.region.start) - 1)
+    ^replaced: shape.region
+    ^edits: [foundation.TextEdit]{}
+    if shape.hint_line.start == shape.region.end {
+        replaced = foundation.Span{start: shape.region.start, end: shape.hint_line.end}
+    } else {
+        edits.push(shared4.edit(shape.hint_line, ""))
+    }
+    edits.push(shared4.edit(replaced, "{indent}{call_line}\n"))
+    edits.push(shared4.edit(foundation.Span{start: shape.helper_at, end: shape.helper_at}, "\n\n{helper}"))
+    fix_engine.apply_edits(src, edits) !! return Err(shared4.edit_error("overlap", "Canvas extract source edits overlapped"))
+}
+
+// Whether a statement inside `region` among `stmts` (at any depth) returns,
+// breaks or continues.
+region_leaves: fn(tables: foundation.ASTTables, stmts: [foundation.StmtNode], region: foundation.Span) -> Bool {
+    loop stmt in stmts {
+        span: stmt_source_span(tables, stmt)
+        if span.end <= region.start || span.start >= region.end { skip }
+        if span_within(span, region) && graph_json.stmt_is_terminal(tables, stmt) { return true }
+        ^nested: false
+        stmt_each_body(tables, stmt, fn(^nested, body: [foundation.StmtNode]) {
+            if region_leaves(tables, body, region) { nested = true }
+        })
+        if nested { return true }
+    }
+    false
+}
+
+// The locals and parameters the statements of `region` read from outside it,
+// in source order: the extracted helper's parameters.
+region_captures: fn(index: types.SemIndex, module_path: String, region: foundation.Span) -> [BindingValue] Err! {
+    ^values: [BindingValue]{}
+    ^seen: [String:Bool]{}
+    loop at in ordered_references(index, module_path, region) {
+        reference: index.references[at]
+        anchor: reference.target ?? skip
+        if anchor.module_path == module_path && span_within(anchor.def_span, region) { skip }
+        found: binding_value(index, anchor.module_path, anchor.def_span)!
+        value: found ?? skip
+        if seen.has_key(value.name) { skip }
+        seen[value.name.copy()] = true
+        values.push(value)
+    }
+    Ok(values)
+}
+
+// The locals `region` defines that source after it, up to the end of
+// `scope`, reads: the extracted helper's return values.
+region_returns: fn(index: types.SemIndex, module_path: String, region: foundation.Span, scope: foundation.Span) -> [BindingValue] Err! {
+    ^values: [BindingValue]{}
+    loop definition in index.definitions {
+        def: definition.def
+        if def.module_path != module_path || !span_within(def.def_span, region) { skip }
+        if !read_between(index, module_path, def.def_span, region.end, scope.end) { skip }
+        found: binding_value(index, module_path, def.def_span)!
+        value: found ?? skip
+        values.push(value)
+    }
+    Ok(values)
+}
+
+// Whether a reference of `module_path` between `from` and `to` reads the
+// definition at `def_span`.
+read_between: fn(index: types.SemIndex, module_path: String, def_span: foundation.Span, from: Int, to: Int) -> Bool {
+    loop reference in index.references {
+        if reference.module_path != module_path || reference.span.start < from || reference.span.end > to { skip }
+        anchor: reference.target ?? skip
+        if anchor.module_path == module_path && same_span(anchor.def_span, def_span) { return true }
+    }
+    false
+}
+
+span_before: fn(left: foundation.Span, right: foundation.Span) -> Bool {
     left.start < right.start || (left.start == right.start && left.end < right.end)
 }
 
-find_expression_selection: fn(tables: ASTTables, stmts: [StmtNode], target: Span, src: String) -> ExpressionSelection? {
+find_expression_selection: fn(tables: foundation.ASTTables, stmts: [foundation.StmtNode], target: foundation.Span, src: String) -> ExpressionSelection? {
     if expression_selection_in_block(tables, stmts, target, src) == .Val(found) { return Val(found) }
     ^scan: SelectionScan{target: target, found: None}
     loop stmt in stmts {
-        stmt_each_body(tables, stmt, fn(^scan, body: [StmtNode]) { note_expression_selection(tables, ^scan, body, src) })
+        stmt_each_body(tables, stmt, fn(^scan, body: [foundation.StmtNode]) { note_expression_selection(tables, ^scan, body, src) })
         if scan.found != None { break }
     }
-    scan.found
+    scan.found.copy()
 }
 
-note_expression_selection: fn(tables: ASTTables, scan: ^SelectionScan, body: [StmtNode], src: String) {
+note_expression_selection: fn(tables: foundation.ASTTables, scan: ^SelectionScan, body: [foundation.StmtNode], src: String) {
     if scan.found != None {
         return
     }
@@ -276,14 +304,14 @@ note_expression_selection: fn(tables: ASTTables, scan: ^SelectionScan, body: [St
 
 // The run of expression statements of this block that `target` touches,
 // first through last; any other statement inside the run refuses it.
-expression_selection_in_block: fn(tables: ASTTables, stmts: [StmtNode], target: Span, src: String) -> ExpressionSelection? {
+expression_selection_in_block: fn(tables: foundation.ASTTables, stmts: [foundation.StmtNode], target: foundation.Span, src: String) -> ExpressionSelection? {
     ^first: -1
     ^last: -1
     loop (at, stmt) in stmts {
-        if ast_stmt_kind(tables, stmt) == .Expr {
-            expr_view: ast_stmt_expr(tables, stmt)
+        if foundation.ast_stmt_kind(tables, stmt) == .Expr {
+            expr_view: foundation.ast_stmt_expr(tables, stmt)
             expression: expr_view.expr
-            anchor: ast_expr_span(tables, expression)
+            anchor: foundation.ast_expr_span(tables, expression)
             span: source_expression_span(tables, src, expression)
             if same_span(anchor, target) || same_span(span, target) || span_within(target, span) || span_within(span, target) || spans_cross(span, target) {
                 if first < 0 { first = at }
@@ -297,8 +325,8 @@ expression_selection_in_block: fn(tables: ASTTables, stmts: [StmtNode], target: 
     stop: last + 1
     loop at in first..<stop {
         if {
-            ast_stmt_kind(tables, stmts[at]) == .Expr -> {
-                span: source_expression_span(tables, src, ast_stmt_expr(tables, stmts[at]).expr)
+            foundation.ast_stmt_kind(tables, stmts[at]) == .Expr -> {
+                span: source_expression_span(tables, src, foundation.ast_stmt_expr(tables, stmts[at]).expr)
                 if at == first { start = span.start }
                 end = span.end
             }
@@ -306,12 +334,12 @@ expression_selection_in_block: fn(tables: ASTTables, stmts: [StmtNode], target: 
         }
     }
     if stop - first > 1 && (start < target.start || end > target.end) { return None }
-    Val(ExpressionSelection{span: Span{start: start, end: end}, full: Span{start: line_start(src, start), end: line_after(src, end)}})
+    Val(ExpressionSelection{span: foundation.Span{start: start, end: end}, full: foundation.Span{start: canvas.line_start(src, start), end: graph_helpers.line_after(src, end)}})
 }
 
 // Where a convergence step from the node at `scan.node_span` goes: after that
 // statement, or at the end of the branch body its pin names.
-find_exec_insertion: fn(tables: ASTTables, src: String, stmts: [StmtNode], scan: ^InsertionScan) {
+find_exec_insertion: fn(tables: foundation.ASTTables, src: String, stmts: [foundation.StmtNode], scan: ^InsertionScan) {
     loop stmt in stmts {
         if scan.found != None || scan.problem != None {
             return
@@ -319,26 +347,26 @@ find_exec_insertion: fn(tables: ASTTables, src: String, stmts: [StmtNode], scan:
         if exec_branch_node_matches(tables, stmt, scan.node_span) {
             wanted: exec_branch_index(tables, stmt, scan.pin_name) ?? -1
             owner: branch_source_span(tables, src, stmt)
-            stmt_each_branch(tables, stmt, fn(^scan, branch: Int, body: [StmtNode]) { note_branch_insertion(tables, ^scan, src, body, owner, branch == wanted) })
+            stmt_each_branch(tables, stmt, fn(^scan, branch: Int, body: [foundation.StmtNode]) { note_branch_insertion(tables, ^scan, src, body, owner, branch == wanted) })
             if scan.found == None && scan.problem == None {
                 scan.problem = Val("Canvas convergence pin has no source-backed branch body")
             }
             return
         }
-        if same_span(stmt_source_span(tables, stmt), scan.node_span) || same_span(stmt_execution_anchor(tables, stmt), scan.node_span) {
-            if stmt_is_terminal(tables, stmt) {
+        if same_span(stmt_source_span(tables, stmt), scan.node_span) || same_span(graph_json.stmt_execution_anchor(tables, stmt), scan.node_span) {
+            if graph_json.stmt_is_terminal(tables, stmt) {
                 scan.problem = Val("Canvas cannot add a convergence step after an early exit")
                 return
             }
             full: stmt_text_span(tables, src, stmt)
-            scan.found = Val(ExecInsertion{offset: full.end, indent: indentation_at(src, full.start), owner: full, branch: false})
+            scan.found = Val(ExecInsertion{offset: full.end, indent: shared4.indentation_at(src, full.start), owner: full, branch: false})
             return
         }
-        stmt_each_body(tables, stmt, fn(^scan, body: [StmtNode]) { find_exec_insertion(tables, src, body, ^scan) })
+        stmt_each_body(tables, stmt, fn(^scan, body: [foundation.StmtNode]) { find_exec_insertion(tables, src, body, ^scan) })
     }
 }
 
-note_branch_insertion: fn(tables: ASTTables, scan: ^InsertionScan, src: String, body: [StmtNode], owner: Span, selected: Bool) {
+note_branch_insertion: fn(tables: foundation.ASTTables, scan: ^InsertionScan, src: String, body: [foundation.StmtNode], owner: foundation.Span, selected: Bool) {
     if !selected || scan.found != None || scan.problem != None {
         return
     }
@@ -347,39 +375,39 @@ note_branch_insertion: fn(tables: ASTTables, scan: ^InsertionScan, src: String, 
         return
     }
     last: body[body.len() - 1]
-    if stmt_is_terminal(tables, last) || stmt_is_structured(tables, last) {
+    if graph_json.stmt_is_terminal(tables, last) || stmt_is_structured(tables, last) {
         scan.problem = Val("Canvas cannot prove a convergence path after this branch body")
         return
     }
     full: stmt_text_span(tables, src, last)
     if full.end > owner.end {
-        last_end: if ast_stmt_kind(tables, last) == .Expr { source_expression_span(tables, src, ast_stmt_expr(tables, last).expr).end } else { stmt_source_span(tables, last).end }
+        last_end: if foundation.ast_stmt_kind(tables, last) == .Expr { source_expression_span(tables, src, foundation.ast_stmt_expr(tables, last).expr).end } else { stmt_source_span(tables, last).end }
         close: find_unquoted_byte(src, last_end, 125) ?? -1
         if close < 0 || close >= owner.end {
             scan.problem = Val("Canvas could not locate the source-backed branch body boundary")
             return
         }
-        scan.found = Val(ExecInsertion{offset: close, indent: "\n{indentation_at(src, owner.start)}    ", owner: owner, branch: true})
+        scan.found = Val(ExecInsertion{offset: close, indent: "\n{shared4.indentation_at(src, owner.start)}    ", owner: owner, branch: true})
         return
     }
-    scan.found = Val(ExecInsertion{offset: full.end, indent: indentation_at(src, full.start), owner: owner, branch: true})
+    scan.found = Val(ExecInsertion{offset: full.end, indent: shared4.indentation_at(src, full.start), owner: owner, branch: true})
 }
 
-exec_branch_node_matches: fn(tables: ASTTables, stmt: StmtNode, node_span: Span) -> Bool {
-    if ast_stmt_kind(tables, stmt) == .ComptimeIf {
-        comptime_if_view: ast_stmt_comptime_if(tables, stmt)
+exec_branch_node_matches: fn(tables: foundation.ASTTables, stmt: foundation.StmtNode, node_span: foundation.Span) -> Bool {
+    if foundation.ast_stmt_kind(tables, stmt) == .ComptimeIf {
+        comptime_if_view: foundation.ast_stmt_comptime_if(tables, stmt)
         span: comptime_if_view.span
         return same_span(span, node_span)
     }
-    if ast_stmt_kind(tables, stmt) == .Switch {
-        switch_view: ast_stmt_switch(tables, stmt)
+    if foundation.ast_stmt_kind(tables, stmt) == .Switch {
+        switch_view: foundation.ast_stmt_switch(tables, stmt)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         arms: switch_view.arms.copy()
         span: switch_view.span
         return switch_node_matches(tables, arms, span, node_span)
     }
-    if ast_stmt_kind(tables, stmt) == .ComptimeSwitch {
-        comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
+    if foundation.ast_stmt_kind(tables, stmt) == .ComptimeSwitch {
+        comptime_switch_view: foundation.ast_stmt_comptime_switch(tables, stmt)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         arms: comptime_switch_view.arms.copy()
         span: comptime_switch_view.span
@@ -388,37 +416,43 @@ exec_branch_node_matches: fn(tables: ASTTables, stmt: StmtNode, node_span: Span)
     false
 }
 
-switch_node_matches: fn(tables: ASTTables, arms: [SwitchArm], span: Span, node_span: Span) -> Bool {
+switch_node_matches: fn(tables: foundation.ASTTables, arms: [foundation.SwitchArm], span: foundation.Span, node_span: foundation.Span) -> Bool {
     if same_span(span, node_span) { return true }
     loop arm in arms {
-        if same_span(ast_expr_span(tables, arm.cond), node_span) { return true }
+        if same_span(foundation.ast_expr_span(tables, arm.cond), node_span) { return true }
     }
     false
 }
 
 // The stmt_each_branch index of the branch a convergence pin names: `then`
 // and `else` of a comptime if, else `then` (the first arm), `armN` and `else`.
-exec_branch_index: fn(tables: ASTTables, stmt: StmtNode, pin_name: String) -> Int? {
-    if ast_stmt_kind(tables, stmt) == .ComptimeIf {
-        if pin_name == "then" { return Val(0) }
-        if pin_name == "else" { return Val(1) }
+exec_branch_index: fn(tables: foundation.ASTTables, stmt: foundation.StmtNode, pin_name: String) -> Int? {
+    if foundation.ast_stmt_kind(tables, stmt) == .ComptimeIf {
+        if pin_name == {
+            "then" -> return Val(0)
+            "else" -> return Val(1)
+            else -> {}
+        }
         return None
     }
     ^arm_count: 0
-    if ast_stmt_kind(tables, stmt) == .Switch {
-        switch_view: ast_stmt_switch(tables, stmt)
+    if foundation.ast_stmt_kind(tables, stmt) == .Switch {
+        switch_view: foundation.ast_stmt_switch(tables, stmt)
         arms: switch_view.arms
         arm_count = arms.len()
     }
-    if ast_stmt_kind(tables, stmt) == .ComptimeSwitch {
-        comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
+    if foundation.ast_stmt_kind(tables, stmt) == .ComptimeSwitch {
+        comptime_switch_view: foundation.ast_stmt_comptime_switch(tables, stmt)
         arms: comptime_switch_view.arms
         arm_count = arms.len()
     }
-    if pin_name == "else" { return Val(arm_count) }
-    if pin_name == "then" {
-        if arm_count > 0 { return Val(0) }
-        return None
+    if pin_name == {
+        "else" -> return Val(arm_count)
+        "then" -> {
+            if arm_count > 0 { return Val(0) }
+            return None
+        }
+        else -> {}
     }
     if !pin_name.starts_with("arm") { return None }
     number: pin_name.slice(3, pin_name.len()).to_int() !! return None
@@ -428,40 +462,40 @@ exec_branch_index: fn(tables: ASTTables, stmt: StmtNode, pin_name: String) -> In
 
 // The source of a branch statement from its `if` through the last `else`
 // block's closing brace.
-branch_source_span: fn(tables: ASTTables, src: String, stmt: StmtNode) -> Span {
-    stmt_span: jfmt_stmt_span(tables, tables, stmt)
-    keyword: find_word(src, line_start(src, stmt_span.start), "if") ?? stmt_span.start
+branch_source_span: fn(tables: foundation.ASTTables, src: String, stmt: foundation.StmtNode) -> foundation.Span {
+    stmt_span: parser.jfmt_stmt_span(tables, tables, stmt)
+    keyword: find_word(src, canvas.line_start(src, stmt_span.start), "if") ?? stmt_span.start
     open: find_unquoted_byte(src, keyword, 123) ?? return stmt_span
     ^close: matching_delimiter(src, open, 123, 125) ?? stmt_span.end
     loop {
         else_start: find_word(src, close + 1, "else") ?? break
-        if foundation_byte_text(src.bytes(), close + 1, else_start).trim() != "" { break }
+        if foundation.byte_text(src.bytes(), close + 1, else_start).trim() != "" { break }
         next_open: find_unquoted_byte(src, else_start + 4, 123) ?? break
         close = matching_delimiter(src, next_open, 123, 125) ?? break
     }
-    Span{start: keyword, end: close + 1}
+    foundation.Span{start: keyword, end: close + 1}
 }
 
-stmt_is_structured: fn(tables: ASTTables, stmt: StmtNode) -> Bool {
-    if ast_stmt_kind(tables, stmt) == {
-        .While | .For | .Loop | .CountedLoop | .Switch | .ComptimeSwitch | .ComptimeIf -> true
-        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose | .Defer -> false
+stmt_is_structured: fn(tables: foundation.ASTTables, stmt: foundation.StmtNode) -> Bool {
+    if foundation.ast_stmt_kind(tables, stmt) == {
+        .Loop | .Switch | .ComptimeSwitch | .ComptimeIf -> true
+        .Expr | .Val | .Assign | .Return | .Jump | .Marked | .TaskGroup | .AuthorityScope | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose | .Defer -> false
     }
 }
 
 // The other function of this module whose body is exactly `target`.
-exact_body_helper_name: fn(ast_names: NameTable, tables: ASTTables, items: [Item], src: String, target: String, current: String) -> String? {
+exact_body_helper_name: fn(ast_names: names_2.NameTable, tables: foundation.ASTTables, items: [foundation.Item], src: String, target: String, current: String) -> String? {
     loop item in items {
         if {
             item == .Func(function) -> {
-                fname: ast_name_text(ast_names, function.name)
+                fname: names_2.ast_name_text(ast_names, function.name)
                 if fname != current && body_matches_expression(tables, src, function.body, target) {
                     return Val(fname)
                 }
             }
             item == .Struct(structure) -> {
                 loop method in structure.methods {
-                    mname: ast_name_text(ast_names, method.name)
+                    mname: names_2.ast_name_text(ast_names, method.name)
                     if mname != current && body_matches_expression(tables, src, method.body, target) {
                         return Val(mname)
                     }
@@ -469,13 +503,13 @@ exact_body_helper_name: fn(ast_names: NameTable, tables: ASTTables, items: [Item
             }
             item == .Impl(implementation) -> {
                 loop method in implementation.methods {
-                    mname: ast_name_text(ast_names, method.name)
+                    mname: names_2.ast_name_text(ast_names, method.name)
                     if mname != current && body_matches_expression(tables, src, method.body, target) {
                         return Val(mname)
                     }
                 }
             }
-            item == .Module(code) && ast_module_is_code(code) -> {
+            item == .Module(code) && items_mod.ast_module_is_code(code) -> {
                 if code.body == .Val(body) {
                     if exact_body_helper_name(ast_names, tables, body, src, target, current) == .Val(found) {
                         return Val(found)
@@ -487,19 +521,19 @@ exact_body_helper_name: fn(ast_names: NameTable, tables: ASTTables, items: [Item
     None
 }
 
-body_matches_expression: fn(tables: ASTTables, src: String, body: [StmtNode], target: String) -> Bool {
+body_matches_expression: fn(tables: foundation.ASTTables, src: String, body: [foundation.StmtNode], target: String) -> Bool {
     text: expression_body_source(tables, src, body) ?? return false
     formatted_expression_matches(text, target)
 }
 
-expression_body_source: fn(tables: ASTTables, src: String, body: [StmtNode]) -> String? {
+expression_body_source: fn(tables: foundation.ASTTables, src: String, body: [foundation.StmtNode]) -> String? {
     if body.len() == 0 { return None }
     ^start: 0
     ^end: 0
     loop (at, stmt) in body {
         if {
-            ast_stmt_kind(tables, stmt) == .Expr -> {
-                span: source_expression_span(tables, src, ast_stmt_expr(tables, stmt).expr)
+            foundation.ast_stmt_kind(tables, stmt) == .Expr -> {
+                span: source_expression_span(tables, src, foundation.ast_stmt_expr(tables, stmt).expr)
                 if at == 0 { start = span.start }
                 end = span.end
             }
@@ -507,7 +541,7 @@ expression_body_source: fn(tables: ASTTables, src: String, body: [StmtNode]) -> 
         }
     }
     if start > end || end > src.count_bytes() { return None }
-    Val(foundation_byte_text(src.bytes(), start, end).trim())
+    Val(foundation.byte_text(src.bytes(), start, end).trim())
 }
 
 formatted_expression_matches: fn(left: String, right: String) -> Bool {
@@ -518,8 +552,8 @@ formatted_expression_matches: fn(left: String, right: String) -> Bool {
 
 canvas_match_source: fn(expression: String) -> String {
     candidate: "canvas_match: fn() {{\n    {expression.trim()}\n}}\n"
-    formatted: jet_format_source(candidate, false)
-    if formatted.ok { return formatted.text }
+    formatted: parser.jet_format_source(candidate, false)
+    if formatted.ok { return formatted.text.copy() }
     candidate
 }
 
@@ -542,39 +576,39 @@ normalized_source_shape: fn(source: String) -> String {
                 }
             }
             byte == 34 || byte == 39 -> { quote = byte }
-            is_space_byte(byte) -> { keep_value = false }
+            canvas.is_space_byte(byte) -> { keep_value = false }
         }
         if {
             keep_value -> {
                 if run < 0 { run = at }
             }
             run >= 0 -> {
-                parts.push(foundation_byte_text(bytes, run, at))
+                parts.push(foundation.byte_text(bytes, run, at))
                 run = -1
             }
         }
     }
-    if run >= 0 { parts.push(foundation_byte_text(bytes, run, bytes.len())) }
+    if run >= 0 { parts.push(foundation.byte_text(bytes, run, bytes.len())) }
     parts.join("")
 }
 
-function_name_exists: fn(ast_names: NameTable, items: [Item], name: String) -> Bool {
+function_name_exists: fn(ast_names: names_2.NameTable, items: [foundation.Item], name: String) -> Bool {
     loop item in items {
         if {
             item == .Func(function) -> {
-                if ast_name_text(ast_names, function.name) == name { return true }
+                if names_2.ast_name_text(ast_names, function.name) == name { return true }
             }
             item == .Struct(structure) -> {
                 loop method in structure.methods {
-                    if ast_name_text(ast_names, method.name) == name { return true }
+                    if names_2.ast_name_text(ast_names, method.name) == name { return true }
                 }
             }
             item == .Impl(implementation) -> {
                 loop method in implementation.methods {
-                    if ast_name_text(ast_names, method.name) == name { return true }
+                    if names_2.ast_name_text(ast_names, method.name) == name { return true }
                 }
             }
-            item == .Module(code) && ast_module_is_code(code) -> {
+            item == .Module(code) && items_mod.ast_module_is_code(code) -> {
                 if code.body == .Val(body) {
                     if function_name_exists(ast_names, body, name) { return true }
                 }
@@ -586,50 +620,16 @@ function_name_exists: fn(ast_names: NameTable, items: [Item], name: String) -> B
 
 // ---- Pattern arms ----
 
-apply_add_pattern_arm: fn(checker: LSPChecker, path: String, src: String, graph_id: String, node_span: Span, pattern: String) -> String Err! {
-    func: checked_func_for_graph(checker, path, src, graph_id)!
-    head: normalize_pattern_arm_head(pattern)
-    if head == "" { return Err(edit_error("bad_request", "pattern arm text is empty")) }
-    ^scan: ArmInsertScan{node_span: node_span, head: head, fresh: fresh_arm_body(func.return_type), found: None}
-    find_arm_insert(func.tables, src, func.body, ^scan)
-    found: scan.found ?? return Err(edit_error("not_found", "Canvas pattern node no longer exists"))
-    changed: jet_driver_apply_edits(src, [TextEdit]{found.copy()}) !! return Err(edit_error("overlap", "Canvas pattern arm insert overlapped"))
-    write_checked_formatted(checker, path, src, changed)!
-}
-
-apply_edit_pattern_arm: fn(checker: LSPChecker, path: String, src: String, graph_id: String, pattern_span: Span, pattern: String) -> String Err! {
-    func: checked_func_for_graph(checker, path, src, graph_id)!
-    head: normalize_pattern_arm_head(pattern)
-    if head == "" { return Err(edit_error("bad_request", "pattern arm text is empty")) }
-    ^scan: ArmSpanScan{pattern_span: pattern_span, found: false, remove_span: Span{start: 0, end: 0}, only_arm: false}
-    find_arm_span(func.tables, src, func.body, ^scan)
-    if !scan.found { return Err(edit_error("not_found", "Canvas pattern arm no longer exists")) }
-    changed: jet_driver_apply_edits(src, [TextEdit]{edit(pattern_span, head)}) !! return Err(edit_error("overlap", "Canvas pattern arm edit overlapped"))
-    write_checked_formatted(checker, path, src, changed)!
-}
-
-apply_remove_pattern_arm: fn(checker: LSPChecker, path: String, src: String, graph_id: String, pattern_span: Span) -> String Err! {
-    func: checked_func_for_graph(checker, path, src, graph_id)!
-    ^scan: ArmSpanScan{pattern_span: pattern_span, found: false, remove_span: Span{start: 0, end: 0}, only_arm: false}
-    find_arm_span(func.tables, src, func.body, ^scan)
-    if !scan.found { return Err(edit_error("not_found", "Canvas pattern arm no longer exists")) }
-    if scan.only_arm {
-        return Err(edit_error("bad_request", "can't remove the last pattern arm; the branch would have no path left"))
-    }
-    changed: jet_driver_apply_edits(src, [TextEdit]{edit(scan.remove_span, "")}) !! return Err(edit_error("overlap", "Canvas pattern arm delete overlapped"))
-    write_checked_formatted(checker, path, src, changed)!
-}
-
 // The edit that adds an arm to the pattern branch drawn at `scan.node_span`.
 // A classic `if x == .V(…)` branch is rewritten whole into a switch.
-find_arm_insert: fn(tables: ASTTables, src: String, stmts: [StmtNode], scan: ^ArmInsertScan) {
+find_arm_insert: fn(tables: foundation.ASTTables, src: String, stmts: [foundation.StmtNode], scan: ^ArmInsertScan) {
     loop stmt in stmts {
         if scan.found != None {
             return
         }
         if {
-            ast_stmt_kind(tables, stmt) == .Switch -> {
-                switch_view: ast_stmt_switch(tables, stmt)
+            foundation.ast_stmt_kind(tables, stmt) == .Switch -> {
+                switch_view: foundation.ast_stmt_switch(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 subject: switch_view.subject.copy()
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
@@ -638,66 +638,66 @@ find_arm_insert: fn(tables: ASTTables, src: String, stmts: [StmtNode], scan: ^Ar
                 else_body: switch_view.else_body.copy()
                 span: switch_view.span
                 if {
-                    jfmt_is_subjectless_guard(tables, tables, subject, span) && switch_was_classic_if(tables, src, arms, span) -> {
+                    expressions.jfmt_is_subjectless_guard(tables, tables, subject, span) && graph_statements.switch_was_classic_if(tables, src, arms, span) -> {
                         first: arms[0]
-                        if ast_expr_kind(tables, first.cond) == .PatternTest && (same_span(ast_expr_span(tables, first.cond), scan.node_span) || same_span(span, scan.node_span)) {
-                            scan.found = Val(edit(stmt_text_span(tables, src, stmt), classic_switch_source(tables, src, first, ast_list_owned(else_body), scan.head, scan.fresh)))
+                        if foundation.ast_expr_kind(tables, first.cond) == .PatternTest && (same_span(foundation.ast_expr_span(tables, first.cond), scan.node_span) || same_span(span, scan.node_span)) {
+                            scan.found = Val(shared4.edit(stmt_text_span(tables, src, stmt), classic_switch_source(tables, src, first, views.ast_list_owned(else_body), scan.head, scan.fresh)))
                             return
                         }
                     }
                     same_span(span, scan.node_span) -> {
-                        scan.found = Val(switch_arm_insert(tables, src, arms, ast_list_owned(else_body), span, scan.head, scan.fresh))
+                        scan.found = Val(switch_arm_insert(tables, src, arms, views.ast_list_owned(else_body), span, scan.head, scan.fresh))
                         return
                     }
                 }
             }
-            ast_stmt_kind(tables, stmt) == .ComptimeSwitch -> {
-                comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
+            foundation.ast_stmt_kind(tables, stmt) == .ComptimeSwitch -> {
+                comptime_switch_view: foundation.ast_stmt_comptime_switch(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 arms: comptime_switch_view.arms.copy()
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 else_body: comptime_switch_view.else_body.copy()
                 span: comptime_switch_view.span
                 if same_span(span, scan.node_span) {
-                    scan.found = Val(switch_arm_insert(tables, src, arms, ast_list_owned(else_body), span, scan.head, scan.fresh))
+                    scan.found = Val(switch_arm_insert(tables, src, arms, views.ast_list_owned(else_body), span, scan.head, scan.fresh))
                     return
                 }
             }
         }
-        stmt_each_body(tables, stmt, fn(^scan, body: [StmtNode]) { find_arm_insert(tables, src, body, ^scan) })
+        stmt_each_body(tables, stmt, fn(^scan, body: [foundation.StmtNode]) { find_arm_insert(tables, src, body, ^scan) })
     }
 }
 
-switch_arm_insert: fn(tables: ASTTables, src: String, arms: [SwitchArm], else_body: [StmtNode]?, span: Span, head: String, fresh: String) -> TextEdit {
+switch_arm_insert: fn(tables: foundation.ASTTables, src: String, arms: [foundation.SwitchArm], else_body: [foundation.StmtNode]?, span: foundation.Span, head: String, fresh: String) -> foundation.TextEdit {
     ^insert: dispatch_body_insert_offset(src, span)
     if {
-        arms.len() > 0 -> { insert = line_after(src, arms[arms.len() - 1].span.end) }
+        arms.len() > 0 -> { insert = graph_helpers.line_after(src, arms[arms.len() - 1].span.end) }
         else_body == .Val(body) -> {
             insert = if {
                 body.len() > 0 -> {
-                    line_start(src, jfmt_stmt_span(tables, tables, body[0]).start)
+                    canvas.line_start(src, parser.jfmt_stmt_span(tables, tables, body[0]).start)
                 }
                 else -> {
-                    line_start(src, span.end)
+                    canvas.line_start(src, span.end)
                 }
             }
         }
     }
-    indent: indentation_at(src, insert)
-    edit(Span{start: insert, end: insert}, "{indent}{head} -> {{\n{indent}    {fresh}\n{indent}}}\n")
+    indent: shared4.indentation_at(src, insert)
+    shared4.edit(foundation.Span{start: insert, end: insert}, "{indent}{head} -> {{\n{indent}    {fresh}\n{indent}}}\n")
 }
 
 // `if subject == { head -> then; new_head -> fresh; else -> … }` for a
 // classic single-pattern branch.
-classic_switch_source: fn(tables: ASTTables, src: String, arm: SwitchArm, else_body: [StmtNode]?, new_head: String, fresh: String) -> String {
+classic_switch_source: fn(tables: foundation.ASTTables, src: String, arm: foundation.SwitchArm, else_body: [foundation.StmtNode]?, new_head: String, fresh: String) -> String {
     ^subject_src: ""
-    if ast_expr_kind(tables, arm.cond) == .PatternTest {
-        pattern_test_view: ast_expr_pattern_test(tables, arm.cond)
+    if foundation.ast_expr_kind(tables, arm.cond) == .PatternTest {
+        pattern_test_view: foundation.ast_expr_pattern_test(tables, arm.cond)
         subject: pattern_test_view.subject
-        subject_src = snippet(src, ast_expr_span(tables, subject))
+        subject_src = canvas.snippet(src, foundation.ast_expr_span(tables, subject))
     }
-    head_span: pattern_arm_edit_span(tables, src, arm.cond)
-    head: if head_span.start >= 0 && head_span.end <= src.count_bytes() && head_span.start <= head_span.end { foundation_byte_text(src.bytes(), head_span.start, head_span.end) } else { snippet(src, ast_expr_span(tables, arm.cond)) }
+    head_span: graph_statements.pattern_arm_edit_span(tables, src, arm.cond)
+    head: if head_span.start >= 0 && head_span.end <= src.count_bytes() && head_span.start <= head_span.end { foundation.byte_text(src.bytes(), head_span.start, head_span.end) } else { canvas.snippet(src, foundation.ast_expr_span(tables, arm.cond)) }
     then_body: block_body_source(tables, src, arm.body, "        ")
     else_text: if {
         else_body == .Val(body) -> "    else -> {{\n{block_body_source(tables, src, body, "        ")}    }}\n"
@@ -706,7 +706,7 @@ classic_switch_source: fn(tables: ASTTables, src: String, arm: SwitchArm, else_b
     "if {subject_src} == {{\n    {head} -> {{\n{then_body}    }}\n    {new_head} -> {{\n        {fresh}\n    }}\n{else_text}}}\n"
 }
 
-block_body_source: fn(tables: ASTTables, src: String, stmts: [StmtNode], indent: String) -> String {
+block_body_source: fn(tables: foundation.ASTTables, src: String, stmts: [foundation.StmtNode], indent: String) -> String {
     bytes: src.bytes()
     ^parts: [String]{}
     loop stmt in stmts {
@@ -721,7 +721,7 @@ block_body_source: fn(tables: ASTTables, src: String, stmts: [StmtNode], indent:
         loop at < end {
             ^stop: at
             loop stop < end && bytes[stop] != (U8{10}) { stop += 1 }
-            line: foundation_byte_text(bytes, at, stop)
+            line: foundation.byte_text(bytes, at, stop)
             at = stop + 1
             trimmed: line.trim()
             if trimmed.copy() == "" && parts.len() == first { skip }
@@ -733,24 +733,24 @@ block_body_source: fn(tables: ASTTables, src: String, stmts: [StmtNode], indent:
     parts.join("")
 }
 
-dispatch_body_insert_offset: fn(src: String, span: Span) -> Int {
+dispatch_body_insert_offset: fn(src: String, span: foundation.Span) -> Int {
     bytes: src.bytes()
     end: if span.end < bytes.len() { span.end } else { bytes.len() }
     if span.start > end { return span.end }
-    if textparse.find(foundation_byte_text(bytes, span.start, end), "{{") == .Val(open) { return line_after(src, span.start + open) }
+    if textparse.find(foundation.byte_text(bytes, span.start, end), "{{") == .Val(open) { return graph_helpers.line_after(src, span.start + open) }
     span.end
 }
 
 // The arm whose edit span is `scan.pattern_span`, the lines removing it take,
 // and whether it is the branch's only path.
-find_arm_span: fn(tables: ASTTables, src: String, stmts: [StmtNode], scan: ^ArmSpanScan) {
+find_arm_span: fn(tables: foundation.ASTTables, src: String, stmts: [foundation.StmtNode], scan: ^ArmSpanScan) {
     loop stmt in stmts {
         if scan.found {
             return
         }
         if {
-            ast_stmt_kind(tables, stmt) == .Switch -> {
-                switch_view: ast_stmt_switch(tables, stmt)
+            foundation.ast_stmt_kind(tables, stmt) == .Switch -> {
+                switch_view: foundation.ast_stmt_switch(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 subject: switch_view.subject.copy()
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
@@ -758,15 +758,15 @@ find_arm_span: fn(tables: ASTTables, src: String, stmts: [StmtNode], scan: ^ArmS
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 else_body: switch_view.else_body.copy()
                 span: switch_view.span
-                guard: jfmt_is_subjectless_guard(tables, tables, subject, span)
+                guard: expressions.jfmt_is_subjectless_guard(tables, tables, subject, span)
                 loop arm in arms {
-                    classic: guard && jfmt_uses_classic_if_spelling(src.bytes(), span, ast_expr_span(tables, arm.cond))
+                    classic: guard && statements.jfmt_uses_classic_if_spelling(src.bytes(), span, foundation.ast_expr_span(tables, arm.cond))
                     arm_span: if {
                         classic -> {
-                            pattern_arm_edit_span(tables, src, arm.cond)
+                            graph_statements.pattern_arm_edit_span(tables, src, arm.cond)
                         }
                         else -> {
-                            ast_expr_span(tables, arm.cond)
+                            foundation.ast_expr_span(tables, arm.cond)
                         }
                     }
                     if same_span(arm_span, scan.pattern_span) {
@@ -784,14 +784,14 @@ find_arm_span: fn(tables: ASTTables, src: String, stmts: [StmtNode], scan: ^ArmS
                     }
                 }
             }
-            ast_stmt_kind(tables, stmt) == .ComptimeSwitch -> {
-                comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
+            foundation.ast_stmt_kind(tables, stmt) == .ComptimeSwitch -> {
+                comptime_switch_view: foundation.ast_stmt_comptime_switch(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 arms: comptime_switch_view.arms.copy()
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 else_body: comptime_switch_view.else_body.copy()
                 loop arm in arms {
-                    if same_span(ast_expr_span(tables, arm.cond), scan.pattern_span) {
+                    if same_span(foundation.ast_expr_span(tables, arm.cond), scan.pattern_span) {
                         scan.found = true
                         scan.remove_span = arm_text_span(src, arm.span)
                         scan.only_arm = arms.len() == 1 && else_body == None
@@ -800,12 +800,12 @@ find_arm_span: fn(tables: ASTTables, src: String, stmts: [StmtNode], scan: ^ArmS
                 }
             }
         }
-        stmt_each_body(tables, stmt, fn(^scan, body: [StmtNode]) { find_arm_span(tables, src, body, ^scan) })
+        stmt_each_body(tables, stmt, fn(^scan, body: [foundation.StmtNode]) { find_arm_span(tables, src, body, ^scan) })
     }
 }
 
-arm_text_span: fn(src: String, span: Span) -> Span {
-    Span{start: line_start(src, span.start), end: line_after(src, span.end)}
+arm_text_span: fn(src: String, span: foundation.Span) -> foundation.Span {
+    foundation.Span{start: canvas.line_start(src, span.start), end: graph_helpers.line_after(src, span.end)}
 }
 
 normalize_pattern_arm_head: fn(pattern: String) -> String {
@@ -818,119 +818,71 @@ normalize_pattern_arm_head: fn(pattern: String) -> String {
 
 fresh_arm_body: fn(return_type: String?) -> String {
     if return_type == .Val(ret) {
-        if ret != "Void" { return "return {default_arg_for_type(ret)}" }
+        if ret != "Void" { return "return {shared4.default_arg_for_type(ret)}" }
     }
     "print(\"canvas arm\")"
 }
 
 // ---- Statement state ----
 
-apply_toggle_switch_state: fn(checker: LSPChecker, path: String, src: String, graph_id: String, node_span: Span) -> String Err! {
-    func: checked_func_for_graph(checker, path, src, graph_id)!
-    ^scan: SwitchedScan{node_span: node_span, marker: None, nested: false}
-    find_switched_node(func.tables, func.body, ^scan)
-    if scan.marker == .Val(marker_span) {
-        removed: jet_driver_apply_edits(src, [TextEdit]{edit(marker_span, "")}) !! return Err(edit_error("overlap", "Canvas statement-state toggle overlapped"))
-        return Ok(write_checked_formatted(checker, path, src, removed)!)
-    }
-    if scan.nested {
-        return Err(edit_error("bad_request", "Canvas node is already inside a statement state"))
-    }
-    if !statement_contains_span(func.tables, func.body, node_span) || same_span(func.name_span, node_span) {
-        return Err(edit_error("not_found", "Canvas statement node no longer exists"))
-    }
-    insert: line_start(src, node_span.start)
-    changed: jet_driver_apply_edits(src, [TextEdit]{edit(Span{start: insert, end: insert}, "#Off ")}) !! return Err(edit_error("overlap", "Canvas statement-state toggle overlapped"))
-    write_checked_formatted(checker, path, src, changed)!
-}
-
-find_switched_node: fn(tables: ASTTables, stmts: [StmtNode], scan: ^SwitchedScan) {
+find_switched_node: fn(tables: foundation.ASTTables, stmts: [foundation.StmtNode], scan: ^SwitchedScan) {
     loop stmt in stmts {
         if scan.marker != None || scan.nested {
             return
         }
-        if ast_stmt_kind(tables, stmt) == .Switched {
-            switched_view: ast_stmt_switched(tables, stmt)
-            marker: switched_view.marker
-            span: switched_view.span
-            if same_span(span, scan.node_span) {
-                scan.marker = Val(Span{start: marker.span.start, end: marker.span.end})
-                return
-            }
-            if span_within(scan.node_span, span) {
-                scan.nested = true
-                return
+        if foundation.ast_stmt_kind(tables, stmt) == .Marked {
+            marked_view: foundation.ast_stmt_marked(tables, stmt)
+            if marked_view.kind == .Switched(marker) {
+                span: marked_view.span
+                if same_span(span, scan.node_span) {
+                    scan.marker = Val(foundation.Span{start: marker.span.start, end: marker.span.end})
+                    return
+                }
+                if span_within(scan.node_span, span) {
+                    scan.nested = true
+                    return
+                }
             }
         }
-        stmt_each_body(tables, stmt, fn(^scan, body: [StmtNode]) { find_switched_node(tables, body, ^scan) })
+        stmt_each_body(tables, stmt, fn(^scan, body: [foundation.StmtNode]) { find_switched_node(tables, body, ^scan) })
     }
 }
 
-statement_contains_span: fn(tables: ASTTables, stmts: [StmtNode], node_span: Span) -> Bool {
+statement_contains_span: fn(tables: foundation.ASTTables, stmts: [foundation.StmtNode], node_span: foundation.Span) -> Bool {
     loop stmt in stmts {
-        if span_within(node_span, jfmt_stmt_span(tables, tables, stmt)) { return true }
+        if span_within(node_span, parser.jfmt_stmt_span(tables, tables, stmt)) { return true }
     }
     false
 }
 
 // ---- Multi-input lists ----
 
-apply_append_multi_input: fn(checker: LSPChecker, path: String, src: String, node_span: Span, element: String) -> String Err! {
-    checked: checked_source(checker, path, src)!
-    func: find_func_containing_span(checked.modules[checked.at].ast_names, checked.modules[checked.at].tables, checked.modules[checked.at].items, node_span) ?? return Err(edit_error("not_found", "Canvas source node no longer belongs to a function"))
-    list: find_list_literal(func.tables, func.body, node_span)
-    if !list.found {
-        return Err(edit_error("not_found", "Canvas multi-input node no longer exists"))
-    }
-    if node_span.start < 0 || node_span.end > src.count_bytes() || node_span.start > node_span.end {
-        return Err(edit_error("bad_request", "Canvas multi-input source span is stale"))
-    }
-    ^insert: 0
-    if list.items.len() > 0 { insert = list.items[list.items.len() - 1].end } else {
-        close: textparse.rfind(foundation_byte_text(src.bytes(), node_span.start, node_span.end), "]") ?? return Err(edit_error("bad_request", "Canvas multi-input source span is stale"))
-        insert = node_span.start + close
-    }
-    prefix: if list.items.len() == 0 { "" } else { ", " }
-    changed: jet_driver_apply_edits(src, [TextEdit]{edit(Span{start: insert, end: insert}, "{prefix}{element}")}) !! return Err(edit_error("overlap", "Canvas multi-input append overlapped"))
-    write_checked_formatted(checker, path, src, changed)!
-}
-
-apply_remove_multi_input_element: fn(checker: LSPChecker, path: String, src: String, node_span: Span, element_span: Span) -> String Err! {
-    checked: checked_source(checker, path, src)!
-    func: find_func_containing_span(checked.modules[checked.at].ast_names, checked.modules[checked.at].tables, checked.modules[checked.at].items, node_span) ?? return Err(edit_error("not_found", "Canvas source node no longer belongs to a function"))
-    list: find_list_literal(func.tables, func.body, node_span)
-    if !span_listed(list.items, element_span) {
-        return Err(edit_error("not_found", "Canvas multi-input element no longer exists"))
-    }
-    remove: comma_separated_remove_span(src, node_span, element_span)!
-    changed: jet_driver_apply_edits(src, [TextEdit]{edit(remove, "")}) !! return Err(edit_error("overlap", "Canvas multi-input delete overlapped"))
-    write_checked_formatted(checker, path, src, changed)!
-}
-
 // The list literal at `node_span` in `body`, with its element spans.
-find_list_literal: fn(tables: ASTTables, body: [StmtNode], node_span: Span) -> ListScan {
-    ^scan: ListScan{node_span: node_span, found: false, items: [Span]{}}
-    ast_visit_body(tables, tables, body, fn(^scan, expression: ExprNode) { note_list_literal(tables, ^scan, expression) }, true)
+find_list_literal: fn(tables: foundation.ASTTables, body: [foundation.StmtNode], node_span: foundation.Span) -> ListScan {
+    ^scan: ListScan{node_span: node_span, found: false, items: [foundation.Span]{}}
+    ^visit_exprs_1110: [foundation.ExprNode]{}
+    walk.ast_visit_body(tables, tables, body, fn(^visit_exprs_1110, expression: foundation.ExprNode) { visit_exprs_1110.push(expression) }, true)
+    loop expression in visit_exprs_1110 { note_list_literal(tables, ^scan, expression) }
     scan
 }
 
-note_list_literal: fn(tables: ASTTables, scan: ^ListScan, expression: ExprNode) {
+note_list_literal: fn(tables: foundation.ASTTables, scan: ^ListScan, expression: foundation.ExprNode) {
     if scan.found {
         return
     }
-    if ast_expr_kind(tables, expression) == .ListLit {
-        list_lit_view: ast_expr_list_lit(tables, expression)
+    if foundation.ast_expr_kind(tables, expression) == .ListLit {
+        list_lit_view: foundation.ast_expr_list_lit(tables, expression)
         elements: list_lit_view.elements
         span: list_lit_view.span
         if !same_span(span, scan.node_span) {
             return
         }
         scan.found = true
-        loop element in elements { scan.items.push(ast_expr_span(tables, element)) }
+        loop element in elements { scan.items.push(foundation.ast_expr_span(tables, element)) }
     }
 }
 
-span_listed: fn(spans: [Span], wanted: Span) -> Bool {
+span_listed: fn(spans: [foundation.Span], wanted: foundation.Span) -> Bool {
     loop span in spans {
         if same_span(span, wanted) { return true }
     }
@@ -938,23 +890,23 @@ span_listed: fn(spans: [Span], wanted: Span) -> Bool {
 }
 
 // `element` with the comma after it, or else the comma before it.
-comma_separated_remove_span: fn(src: String, container: Span, element: Span) -> Span Err! {
+comma_separated_remove_span: fn(src: String, container: foundation.Span, element: foundation.Span) -> foundation.Span Err! {
     // Spans count bytes, so the container is cut and searched by byte.
     bytes: src.bytes()
     if container.start < 0 || container.end > bytes.len() || container.start > container.end {
-        return Err(edit_error("bad_request", "Canvas multi-input span is stale"))
+        return Err(shared4.edit_error("bad_request", "Canvas multi-input span is stale"))
     }
-    text: foundation_byte_text(bytes, container.start, container.end).bytes()
+    text: foundation.byte_text(bytes, container.start, container.end).bytes()
     rel_start: clamp_offset(element.start - container.start, text.len())
     rel_end: clamp_offset(element.end - container.start, text.len())
-    if textparse.find(foundation_byte_text(text, rel_end, text.len()), ",") == .Val(comma_after) {
-        return Ok(Span{start: element.start, end: consume_trailing_space(src, element.end + comma_after + 1, container.end)})
+    if textparse.find(foundation.byte_text(text, rel_end, text.len()), ",") == .Val(comma_after) {
+        return Ok(foundation.Span{start: element.start, end: consume_trailing_space(src, element.end + comma_after + 1, container.end)})
     }
-    before: foundation_byte_text(text, 0, rel_start)
+    before: foundation.byte_text(text, 0, rel_start)
     if textparse.rfind(before, ",") == .Val(comma_before) {
-        return Ok(Span{start: container.start + consume_leading_space_back(before, comma_before), end: element.end})
+        return Ok(foundation.Span{start: container.start + consume_leading_space_back(before, comma_before), end: element.end})
     }
-    Ok(Span{start: element.start, end: element.end})
+    Ok(foundation.Span{start: element.start, end: element.end})
 }
 
 clamp_offset: fn(offset: Int, limit: Int) -> Int {
@@ -966,14 +918,14 @@ clamp_offset: fn(offset: Int, limit: Int) -> Int {
 consume_trailing_space: fn(src: String, offset: Int, limit: Int) -> Int {
     bytes: src.bytes()
     ^cursor: offset
-    loop cursor < limit && cursor < bytes.len() && is_space_byte(Int{bytes[cursor]}) { cursor += 1 }
+    loop cursor < limit && cursor < bytes.len() && canvas.is_space_byte(Int{bytes[cursor]}) { cursor += 1 }
     cursor
 }
 
 consume_leading_space_back: fn(before: String, comma: Int) -> Int {
     bytes: before.bytes()
     ^start: comma
-    loop start > 0 && is_space_byte(Int{bytes[start - 1]}) { start -= 1 }
+    loop start > 0 && canvas.is_space_byte(Int{bytes[start - 1]}) { start -= 1 }
     start
 }
 
@@ -982,49 +934,32 @@ consume_leading_space_back: fn(before: String, comma: Int) -> Int {
 // One checked module of a Canvas file: the check's modules, the position of
 // the file's own, and the semantic index the check built.
 CheckedSource: struct {
-    modules: [JetDriverDocModule],
-    name_ledger: NameLedger?{None},
+    modules: [shared4_mod.DocModule],
+    name_ledger: names_mod.NameLedger?{None},
     at: Int,
-    index: SemIndex?,
+    index: types.SemIndex?,
 }
 
-// Check `src` as `path`; an error diagnostic refuses the edit.
-checked_source: fn(checker: LSPChecker, path: String, src: String) -> CheckedSource Err! {
-    checked: checker.check(path, [JetDriverSourceDocument]{JetDriverSourceDocument{path: path.copy(), source: src.copy()}})
-    if jet_driver_has_errors(checked.diagnostics) {
-        return Err(diagnostics_error(path, src, error_diagnostics(checked.diagnostics)))
-    }
-    at: canvas_event_module(path, src, checked.modules) ?? return Err(edit_error("check", "Canvas could not find this file among its checked modules"))
-    Ok(CheckedSource{modules: checked.modules, name_ledger: checked.name_ledger, at: at, index: checked.index})
-}
-
-error_diagnostics: fn(diagnostics: [Diagnostic]) -> [Diagnostic] {
-    ^errors: [Diagnostic]{}
+error_diagnostics: fn(diagnostics: [foundation.Diagnostic]) -> [foundation.Diagnostic] {
+    ^errors: [foundation.Diagnostic]{}
     loop at in 0..<diagnostics.len() {
-        if diagnostics[at].severity == DIAGNOSTIC_ERROR { errors.push(diagnostics[at].copy()) }
+        if diagnostics[at].severity == diagnostic.ERROR { errors.push(diagnostics[at].copy()) }
     }
     errors
 }
 
-checked_func_for_graph: fn(checker: LSPChecker, path: String, src: String, graph_id: String) -> CanvasFunc Err! {
-    name_span: graph_id_name_span(graph_id) ?? return Err(edit_error("bad_request", "Canvas graph id is not a function graph"))
-    checked: checked_source(checker, path, src)!
-    found: find_func_by_name_span(checked.modules[checked.at].ast_names, checked.modules[checked.at].tables, checked.modules[checked.at].items, name_span) ?? return Err(edit_error("not_found", "Canvas graph no longer exists"))
-    Ok(found)
-}
-
-canvas_func: fn(ast_names: NameTable, tables: ASTTables, function: Func) -> CanvasFunc {
+canvas_func: fn(ast_names: names_2.NameTable, tables: foundation.ASTTables, function: foundation.Func) -> CanvasFunc {
     ^return_type: String?{None}
-    if function.return_type == .Val(ty) { return_type = Val(type_name(ty)) }
-    CanvasFunc{name: ast_name_text(ast_names, function.name), name_span: function.name_span, span: canvas_func_span(function), body: function.body.copy(), tables: tables.copy(), return_type: return_type}
+    if function.return_type == .Val(ty) { return_type = Val(foundation.type_name(ty)) }
+    CanvasFunc{name: names_2.ast_name_text(ast_names, function.name), name_span: function.name_span, span: canvas_func_span(function), body: function.body.copy(), tables: tables.copy(), return_type: return_type}
 }
 
-canvas_func_span: fn(function: Func) -> Span {
+canvas_func_span: fn(function: foundation.Func) -> foundation.Span {
     start: if function.span.start < function.name_span.start { function.span.start } else { function.name_span.start }
-    Span{start: start, end: function.span.end}
+    foundation.Span{start: start, end: function.span.end}
 }
 
-find_func_by_name_span: fn(ast_names: NameTable, tables: ASTTables, items: [Item], name_span: Span) -> CanvasFunc? {
+find_func_by_name_span: fn(ast_names: names_2.NameTable, tables: foundation.ASTTables, items: [foundation.Item], name_span: foundation.Span) -> CanvasFunc? {
     loop item in items {
         if {
             item == .Func(function) -> {
@@ -1046,7 +981,7 @@ find_func_by_name_span: fn(ast_names: NameTable, tables: ASTTables, items: [Item
                     }
                 }
             }
-            item == .Module(code) && ast_module_is_code(code) -> {
+            item == .Module(code) && items_mod.ast_module_is_code(code) -> {
                 if code.body == .Val(body) {
                     if find_func_by_name_span(ast_names, tables, body, name_span) == .Val(found) {
                         return Val(found)
@@ -1058,7 +993,7 @@ find_func_by_name_span: fn(ast_names: NameTable, tables: ASTTables, items: [Item
     None
 }
 
-find_func_containing_span: fn(ast_names: NameTable, tables: ASTTables, items: [Item], span: Span) -> CanvasFunc? {
+find_func_containing_span: fn(ast_names: names_2.NameTable, tables: foundation.ASTTables, items: [foundation.Item], span: foundation.Span) -> CanvasFunc? {
     loop item in items {
         if {
             item == .Func(function) -> {
@@ -1080,7 +1015,7 @@ find_func_containing_span: fn(ast_names: NameTable, tables: ASTTables, items: [I
                     }
                 }
             }
-            item == .Module(code) && ast_module_is_code(code) -> {
+            item == .Module(code) && items_mod.ast_module_is_code(code) -> {
                 if code.body == .Val(body) {
                     if find_func_containing_span(ast_names, tables, body, span) == .Val(found) {
                         return Val(found)
@@ -1094,118 +1029,102 @@ find_func_containing_span: fn(ast_names: NameTable, tables: ASTTables, items: [I
 
 // ---- Statement spans ----
 
-collect_statement_locs: fn(tables: ASTTables, src: String, stmts: [StmtNode], block: ^[Int], out: ^[StatementLoc]) {
-    loop (at, stmt) in stmts {
-        path: [loop step in block { step }]
-        out.push(StatementLoc{anchor: stmt_execution_anchor(tables, stmt), source: stmt_source_span(tables, stmt), full: stmt_text_span(tables, src, stmt), block: path, index: at, is_guard: stmt_is_switch(tables, stmt), is_expr: stmt_is_expr(tables, stmt), guard_span: stmt_guard_span(tables, stmt)})
-        block.push(at)
-        stmt_each_branch(tables, stmt, fn(^block, ^out, branch: Int, body: [StmtNode]) { collect_branch_locs(tables, src, body, ^block, ^out, branch) })
-        _: block.pop()
-    }
-}
-
-collect_branch_locs: fn(tables: ASTTables, src: String, body: [StmtNode], block: ^[Int], out: ^[StatementLoc], branch: Int) {
+collect_branch_locs: fn(tables: foundation.ASTTables, src: String, body: [foundation.StmtNode], block: ^[Int], out: ^[shared4.StatementLoc], branch: Int) {
     block.push(branch)
-    collect_statement_locs(tables, src, body, ^block, ^out)
+    shared4.collect_statement_locs(tables, src, body, ^block, ^out)
     _: block.pop()
 }
 
-stmt_is_switch: fn(tables: ASTTables, stmt: StmtNode) -> Bool {
-    if ast_stmt_kind(tables, stmt) == .Switch { return true }
-    if ast_stmt_kind(tables, stmt) == .ComptimeSwitch { return true }
+stmt_is_switch: fn(tables: foundation.ASTTables, stmt: foundation.StmtNode) -> Bool {
+    if foundation.ast_stmt_kind(tables, stmt) == .Switch { return true }
+    if foundation.ast_stmt_kind(tables, stmt) == .ComptimeSwitch { return true }
     false
 }
 
-stmt_is_expr: fn(tables: ASTTables, stmt: StmtNode) -> Bool {
-    if ast_stmt_kind(tables, stmt) == .Expr { return true }
+stmt_is_expr: fn(tables: foundation.ASTTables, stmt: foundation.StmtNode) -> Bool {
+    if foundation.ast_stmt_kind(tables, stmt) == .Expr { return true }
     false
 }
 
-stmt_guard_span: fn(tables: ASTTables, stmt: StmtNode) -> Span? {
-    if ast_stmt_kind(tables, stmt) == .Switch {
-        switch_view: ast_stmt_switch(tables, stmt)
+stmt_guard_span: fn(tables: foundation.ASTTables, stmt: foundation.StmtNode) -> foundation.Span? {
+    if foundation.ast_stmt_kind(tables, stmt) == .Switch {
+        switch_view: foundation.ast_stmt_switch(tables, stmt)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         arms: switch_view.arms.copy()
-        if arms.len() > 0 { return Val(ast_expr_span(tables, arms[0].cond)) }
+        if arms.len() > 0 { return Val(foundation.ast_expr_span(tables, arms[0].cond)) }
     }
-    if ast_stmt_kind(tables, stmt) == .ComptimeSwitch {
-        comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
+    if foundation.ast_stmt_kind(tables, stmt) == .ComptimeSwitch {
+        comptime_switch_view: foundation.ast_stmt_comptime_switch(tables, stmt)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         arms: comptime_switch_view.arms.copy()
-        if arms.len() > 0 { return Val(ast_expr_span(tables, arms[0].cond)) }
+        if arms.len() > 0 { return Val(foundation.ast_expr_span(tables, arms[0].cond)) }
     }
     None
 }
 
 // The whole lines a statement's source takes.
-stmt_text_span: fn(tables: ASTTables, src: String, stmt: StmtNode) -> Span {
-    span: if ast_stmt_kind(tables, stmt) == .Expr { source_expression_span(tables, src, ast_stmt_expr(tables, stmt).expr) } else { stmt_source_span(tables, stmt) }
-    Span{start: line_start(src, span.start), end: line_after(src, span.end)}
+stmt_text_span: fn(tables: foundation.ASTTables, src: String, stmt: foundation.StmtNode) -> foundation.Span {
+    span: if foundation.ast_stmt_kind(tables, stmt) == .Expr { source_expression_span(tables, src, foundation.ast_stmt_expr(tables, stmt).expr) } else { stmt_source_span(tables, stmt) }
+    foundation.Span{start: canvas.line_start(src, span.start), end: graph_helpers.line_after(src, span.end)}
 }
 
-stmt_source_span: fn(tables: ASTTables, stmt: StmtNode) -> Span {
-    if ast_stmt_kind(tables, stmt) == .Val {
-        val_view: ast_stmt_val(tables, stmt)
+stmt_source_span: fn(tables: foundation.ASTTables, stmt: foundation.StmtNode) -> foundation.Span {
+    if foundation.ast_stmt_kind(tables, stmt) == .Val {
+        val_view: foundation.ast_stmt_val(tables, stmt)
         binding: val_view.binding
-        return Span{start: binding.name_span.start, end: ast_expr_span(tables, binding.init).end}
+        return foundation.Span{start: binding.name_span.start, end: foundation.ast_expr_span(tables, binding.init).end}
     }
-    if ast_stmt_kind(tables, stmt) == .Assign {
-        assign_view: ast_stmt_assign(tables, stmt)
-        target: ast_lvalue(tables, assign_view.place)
-        value: assign_view.value.move()
-        return Span{start: lvalue_span(target).start, end: ast_expr_span(tables, value).end}
+    if foundation.ast_stmt_kind(tables, stmt) == .Assign {
+        assign_view: foundation.ast_stmt_assign(tables, stmt)
+        target: foundation.ast_lvalue(tables, assign_view.place)
+        value: assign_view.value.copy()
+        return foundation.Span{start: canvas.lvalue_span(target).start, end: foundation.ast_expr_span(tables, value).end}
     }
-    if ast_stmt_kind(tables, stmt) == .Expr {
-        expr_view: ast_stmt_expr(tables, stmt)
+    if foundation.ast_stmt_kind(tables, stmt) == .Expr {
+        expr_view: foundation.ast_stmt_expr(tables, stmt)
         expression: expr_view.expr
-        return ast_expr_span(tables, expression)
+        return foundation.ast_expr_span(tables, expression)
     }
-    if ast_stmt_kind(tables, stmt) == .Return {
-        return_view: ast_stmt_return(tables, stmt)
+    if foundation.ast_stmt_kind(tables, stmt) == .Return {
+        return_view: foundation.ast_stmt_return(tables, stmt)
         value: return_view.value
         span: return_view.span
         if value == .Val(expression) {
-            return Span{start: span.start, end: ast_expr_span(tables, expression).end}
+            return foundation.Span{start: span.start, end: foundation.ast_expr_span(tables, expression).end}
         }
     }
-    if ast_stmt_kind(tables, stmt) == .BreakValue {
-        break_value_view: ast_stmt_break_value(tables, stmt)
-        value: break_value_view.value.move()
-        span: break_value_view.span
-        return Span{start: span.start, end: ast_expr_span(tables, value).end}
+    if foundation.ast_stmt_kind(tables, stmt) == .Jump {
+        jump_view: foundation.ast_stmt_jump(tables, stmt)
+        if jump_view.value == .Val(value) {
+            return foundation.Span{start: jump_view.span.start, end: foundation.ast_expr_span(tables, value).end}
+        }
     }
-    if ast_stmt_kind(tables, stmt) == .BreakLabelValue {
-        break_label_value_view: ast_stmt_break_label_value(tables, stmt)
-        value: break_label_value_view.value.move()
-        span: break_label_value_view.span
-        return Span{start: span.start, end: ast_expr_span(tables, value).end}
-    }
-    jfmt_stmt_span(tables, tables, stmt)
+    parser.jfmt_stmt_span(tables, tables, stmt)
 }
 
 // An expression's source from its first through its last byte: a call
 // through its closing parenthesis (ast_call_close_end), a `?` included. The
 // file was parsed from `src`, so every call in it has its CallClose row.
-source_expression_span: fn(tables: ASTTables, src: String, expression: ExprNode) -> Span {
-    span: ast_expr_span(tables, expression)
+source_expression_span: fn(tables: foundation.ASTTables, src: String, expression: foundation.ExprNode) -> foundation.Span {
+    span: foundation.ast_expr_span(tables, expression)
     ^start: span.start
     ^end: span.end
     if {
-        ast_expr_kind(tables, expression) == .Call -> {
-            call: ast_expr_call(tables, expression).call
+        foundation.ast_expr_kind(tables, expression) == .Call -> {
+            call: foundation.ast_expr_call(tables, expression).call
             start = call.name_span.start
-            end = ast_call_close_end(tables, call.name_span.start) ?? span.end
+            end = foundation.ast_call_close_end(tables, call.name_span.start) ?? span.end
         }
-        ast_expr_kind(tables, expression) == .MethodCall -> {
-            method_call_view: ast_expr_method_call(tables, expression)
-            receiver: method_call_view.receiver.move()
+        foundation.ast_expr_kind(tables, expression) == .MethodCall -> {
+            method_call_view: foundation.ast_expr_method_call(tables, expression)
+            receiver: method_call_view.receiver.copy()
             method_span: method_call_view.method_span
             start = source_expression_span(tables, src, receiver).start
-            end = ast_call_close_end(tables, method_span.start) ?? span.end
+            end = foundation.ast_call_close_end(tables, method_span.start) ?? span.end
         }
-        ast_expr_kind(tables, expression) == .Try -> {
-            try_view: ast_expr_try(tables, expression)
-            value: try_view.value.move()
+        foundation.ast_expr_kind(tables, expression) == .Try -> {
+            try_view: foundation.ast_expr_try(tables, expression)
+            value: try_view.value.copy()
             try_span: try_view.span
             inner: source_expression_span(tables, src, value)
             start = inner.start
@@ -1213,294 +1132,154 @@ source_expression_span: fn(tables: ASTTables, src: String, expression: ExprNode)
             bytes: src.bytes()
             if end < bytes.len() && (Int{bytes[end]}) == 63 { end += 1 }
         }
-        ast_expr_kind(tables, expression) == .OrFallback -> {
-            or_fallback_view: ast_expr_or_fallback(tables, expression)
-            value: or_fallback_view.value.move()
+        foundation.ast_expr_kind(tables, expression) == .OrFallback -> {
+            or_fallback_view: foundation.ast_expr_or_fallback(tables, expression)
+            value: or_fallback_view.value.copy()
             start = source_expression_span(tables, src, value).start
         }
     }
-    Span{start: start, end: if end > start { end } else { start }}
+    foundation.Span{start: start, end: if end > start { end } else { start }}
 }
 
 // Each statement body directly inside `stmt`.
-stmt_each_body: fn(tables: ASTTables, stmt: StmtNode, visit: fn([StmtNode]) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    if ast_stmt_kind(tables, stmt) == {
-        .While -> {
-            while_view: ast_stmt_while(tables, stmt)
-            body: while_view.body
-            visit(body.copy())
-        }
-        .For -> {
-            for_view: ast_stmt_for(tables, stmt)
-            body: for_view.body
-            visit(body.copy())
-        }
+stmt_each_body: fn(tables: foundation.ASTTables, stmt: foundation.StmtNode, visit: fn([foundation.StmtNode]) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    if foundation.ast_stmt_kind(tables, stmt) == {
         .Loop -> {
-            loop_view: ast_stmt_loop(tables, stmt)
+            loop_view: foundation.ast_stmt_loop(tables, stmt)
             body: loop_view.body
             visit(body.copy())
         }
-        .CountedLoop -> {
-            counted_loop_view: ast_stmt_counted_loop(tables, stmt)
-            body: counted_loop_view.body
-            visit(body.copy())
-        }
-        .Unsafe -> {
-            unsafe_view: ast_stmt_unsafe(tables, stmt)
-            body: unsafe_view.body
-            visit(body.copy())
-        }
-        .Impure -> {
-            impure_view: ast_stmt_impure(tables, stmt)
-            body: impure_view.body
-            visit(body.copy())
-        }
-        .Reactive -> {
-            reactive_view: ast_stmt_reactive(tables, stmt)
-            body: reactive_view.body
-            visit(body.copy())
-        }
-        .Shield -> {
-            shield_view: ast_stmt_shield(tables, stmt)
-            body: shield_view.body
-            visit(body.copy())
-        }
-        .Switched -> {
-            switched_view: ast_stmt_switched(tables, stmt)
-            body: switched_view.body
-            visit(body.copy())
-        }
-        .Region -> {
-            region_view: ast_stmt_region(tables, stmt)
-            body: region_view.body
-            visit(body.copy())
-        }
-        .Policy -> {
-            policy_view: ast_stmt_policy(tables, stmt)
-            body: policy_view.body
+        .Marked -> {
+            marked_view: foundation.ast_stmt_marked(tables, stmt)
+            body: marked_view.body
             visit(body.copy())
         }
         .TaskGroup -> {
-            task_group_view: ast_stmt_task_group(tables, stmt)
+            task_group_view: foundation.ast_stmt_task_group(tables, stmt)
             body: task_group_view.body
             visit(body.copy())
         }
-        .Layout -> {
-            layout_view: ast_stmt_layout(tables, stmt)
-            body: layout_view.body
-            visit(body.copy())
-        }
         .AuthorityScope -> {
-            authority_scope_view: ast_stmt_authority_scope(tables, stmt)
+            authority_scope_view: foundation.ast_stmt_authority_scope(tables, stmt)
             body: authority_scope_view.body
             visit(body.copy())
         }
         .ComptimeBlock -> {
-            comptime_block_view: ast_stmt_comptime_block(tables, stmt)
+            comptime_block_view: foundation.ast_stmt_comptime_block(tables, stmt)
             body: comptime_block_view.body
             visit(body.copy())
         }
-        .ContextBlock -> {
-            context_block_view: ast_stmt_context_block(tables, stmt)
-            body: context_block_view.body
-            visit(body.copy())
-        }
-        .Live -> {
-            live_view: ast_stmt_live(tables, stmt)
-            body: live_view.body
-            visit(body.copy())
-        }
-        .AssumeDet -> {
-            assume_det_view: ast_stmt_assume_det(tables, stmt)
-            body: assume_det_view.body
-            visit(body.copy())
-        }
-        .Transact -> {
-            transact_view: ast_stmt_transact(tables, stmt)
-            body: transact_view.body
-            visit(body.copy())
-        }
         .ScopeMember -> {
-            scope_member_view: ast_stmt_scope_member(tables, stmt)
+            scope_member_view: foundation.ast_stmt_scope_member(tables, stmt)
             body: scope_member_view.body
             visit(body.copy())
         }
         .Defer -> {
-            defer_view: ast_stmt_defer(tables, stmt)
+            defer_view: foundation.ast_stmt_defer(tables, stmt)
             body: defer_view.body
             visit(body.copy())
         }
         .Switch -> {
-            switch_view: ast_stmt_switch(tables, stmt)
+            switch_view: foundation.ast_stmt_switch(tables, stmt)
             arms: switch_view.arms
             else_body: switch_view.else_body
             loop arm in arms { visit(arm.body) }
             if else_body == .Val(body) { visit(body.copy()) }
         }
         .ComptimeSwitch -> {
-            comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
+            comptime_switch_view: foundation.ast_stmt_comptime_switch(tables, stmt)
             arms: comptime_switch_view.arms
             else_body: comptime_switch_view.else_body
             loop arm in arms { visit(arm.body) }
             if else_body == .Val(body) { visit(body.copy()) }
         }
         .ComptimeIf -> {
-            comptime_if_view: ast_stmt_comptime_if(tables, stmt)
+            comptime_if_view: foundation.ast_stmt_comptime_if(tables, stmt)
             then_body: comptime_if_view.then_body
             else_body: comptime_if_view.else_body
             visit(then_body.copy())
             if else_body == .Val(body) { visit(body.copy()) }
         }
-        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> {}
+        .Expr | .Val | .Assign | .Return | .Jump | .Emit | .DeferClose -> {}
     }
 }
 
 // Each statement body directly inside `stmt` with its branch number: 0 for a
 // single body, the arm's position or the arm count for `else`, 0 and 1 for
 // a comptime if's then and else.
-stmt_each_branch: fn(tables: ASTTables, stmt: StmtNode, visit: fn(Int, [StmtNode]) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
-    if ast_stmt_kind(tables, stmt) == {
-        .While -> {
-            while_view: ast_stmt_while(tables, stmt)
-            body: while_view.body
-            visit(0, body.copy())
-        }
-        .For -> {
-            for_view: ast_stmt_for(tables, stmt)
-            body: for_view.body
-            visit(0, body.copy())
-        }
+stmt_each_branch: fn(tables: foundation.ASTTables, stmt: foundation.StmtNode, visit: fn(Int, [foundation.StmtNode]) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    if foundation.ast_stmt_kind(tables, stmt) == {
         .Loop -> {
-            loop_view: ast_stmt_loop(tables, stmt)
+            loop_view: foundation.ast_stmt_loop(tables, stmt)
             body: loop_view.body
             visit(0, body.copy())
         }
-        .CountedLoop -> {
-            counted_loop_view: ast_stmt_counted_loop(tables, stmt)
-            body: counted_loop_view.body
-            visit(0, body.copy())
-        }
-        .Unsafe -> {
-            unsafe_view: ast_stmt_unsafe(tables, stmt)
-            body: unsafe_view.body
-            visit(0, body.copy())
-        }
-        .Impure -> {
-            impure_view: ast_stmt_impure(tables, stmt)
-            body: impure_view.body
-            visit(0, body.copy())
-        }
-        .Reactive -> {
-            reactive_view: ast_stmt_reactive(tables, stmt)
-            body: reactive_view.body
-            visit(0, body.copy())
-        }
-        .Shield -> {
-            shield_view: ast_stmt_shield(tables, stmt)
-            body: shield_view.body
-            visit(0, body.copy())
-        }
-        .Switched -> {
-            switched_view: ast_stmt_switched(tables, stmt)
-            body: switched_view.body
-            visit(0, body.copy())
-        }
-        .Region -> {
-            region_view: ast_stmt_region(tables, stmt)
-            body: region_view.body
-            visit(0, body.copy())
-        }
-        .Policy -> {
-            policy_view: ast_stmt_policy(tables, stmt)
-            body: policy_view.body
+        .Marked -> {
+            marked_view: foundation.ast_stmt_marked(tables, stmt)
+            body: marked_view.body
             visit(0, body.copy())
         }
         .TaskGroup -> {
-            task_group_view: ast_stmt_task_group(tables, stmt)
+            task_group_view: foundation.ast_stmt_task_group(tables, stmt)
             body: task_group_view.body
             visit(0, body.copy())
         }
-        .Layout -> {
-            layout_view: ast_stmt_layout(tables, stmt)
-            body: layout_view.body
-            visit(0, body.copy())
-        }
         .AuthorityScope -> {
-            authority_scope_view: ast_stmt_authority_scope(tables, stmt)
+            authority_scope_view: foundation.ast_stmt_authority_scope(tables, stmt)
             body: authority_scope_view.body
             visit(0, body.copy())
         }
         .ComptimeBlock -> {
-            comptime_block_view: ast_stmt_comptime_block(tables, stmt)
+            comptime_block_view: foundation.ast_stmt_comptime_block(tables, stmt)
             body: comptime_block_view.body
             visit(0, body.copy())
         }
-        .ContextBlock -> {
-            context_block_view: ast_stmt_context_block(tables, stmt)
-            body: context_block_view.body
-            visit(0, body.copy())
-        }
-        .Live -> {
-            live_view: ast_stmt_live(tables, stmt)
-            body: live_view.body
-            visit(0, body.copy())
-        }
-        .AssumeDet -> {
-            assume_det_view: ast_stmt_assume_det(tables, stmt)
-            body: assume_det_view.body
-            visit(0, body.copy())
-        }
-        .Transact -> {
-            transact_view: ast_stmt_transact(tables, stmt)
-            body: transact_view.body
-            visit(0, body.copy())
-        }
         .ScopeMember -> {
-            scope_member_view: ast_stmt_scope_member(tables, stmt)
+            scope_member_view: foundation.ast_stmt_scope_member(tables, stmt)
             body: scope_member_view.body
             visit(0, body.copy())
         }
         .Defer -> {
-            defer_view: ast_stmt_defer(tables, stmt)
+            defer_view: foundation.ast_stmt_defer(tables, stmt)
             body: defer_view.body
             visit(0, body.copy())
         }
         .Switch -> {
-            switch_view: ast_stmt_switch(tables, stmt)
+            switch_view: foundation.ast_stmt_switch(tables, stmt)
             arms: switch_view.arms
             else_body: switch_view.else_body
             loop (at, arm) in arms { visit(at, arm.body) }
             if else_body == .Val(body) { visit(arms.len(), body.copy()) }
         }
         .ComptimeSwitch -> {
-            comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
+            comptime_switch_view: foundation.ast_stmt_comptime_switch(tables, stmt)
             arms: comptime_switch_view.arms
             else_body: comptime_switch_view.else_body
             loop (at, arm) in arms { visit(at, arm.body) }
             if else_body == .Val(body) { visit(arms.len(), body.copy()) }
         }
         .ComptimeIf -> {
-            comptime_if_view: ast_stmt_comptime_if(tables, stmt)
+            comptime_if_view: foundation.ast_stmt_comptime_if(tables, stmt)
             then_body: comptime_if_view.then_body
             else_body: comptime_if_view.else_body
             visit(0, then_body.copy())
             if else_body == .Val(body) { visit(1, body.copy()) }
         }
-        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> {}
+        .Expr | .Val | .Assign | .Return | .Jump | .Emit | .DeferClose -> {}
     }
 }
 
 // ---- Spans and source bytes ----
 
-same_span: fn(left: Span, right: Span) -> Bool {
+same_span: fn(left: foundation.Span, right: foundation.Span) -> Bool {
     left.start == right.start && left.end == right.end
 }
 
-span_within: fn(inner: Span, outer: Span) -> Bool {
+span_within: fn(inner: foundation.Span, outer: foundation.Span) -> Bool {
     inner.start >= outer.start && inner.end <= outer.end
 }
 
-spans_cross: fn(left: Span, right: Span) -> Bool {
+spans_cross: fn(left: foundation.Span, right: foundation.Span) -> Bool {
     left.start < right.end && right.start < left.end
 }
 
@@ -1526,7 +1305,7 @@ find_unquoted_byte: fn(src: String, start: Int, wanted: Int) -> Int? {
                 }
             }
             byte == 34 || byte == 39 -> { quote = byte }
-            byte == 47 && following == 47 -> {
+            byte == CANVAS_EDIT02_LINE_COMMENT_FIRST && following == CANVAS_EDIT02_LINE_COMMENT_SECOND -> {
                 comment = true
                 cursor += 1
             }
@@ -1560,7 +1339,7 @@ matching_delimiter: fn(src: String, open: Int, opening: Int, closing: Int) -> In
                 }
             }
             byte == 34 || byte == 39 -> { quote = byte }
-            byte == 47 && following == 47 -> {
+            byte == CANVAS_EDIT02_LINE_COMMENT_FIRST && following == CANVAS_EDIT02_LINE_COMMENT_SECOND -> {
                 comment = true
                 cursor += 1
             }
@@ -1580,13 +1359,306 @@ find_word: fn(src: String, start: Int, word: String) -> Int? {
     bytes: src.bytes()
     ^cursor: if start < 0 { 0 } else { start }
     loop cursor < bytes.len() {
-        relative: textparse.find(foundation_byte_text(bytes, cursor, bytes.len()), word) ?? return None
+        relative: textparse.find(foundation.byte_text(bytes, cursor, bytes.len()), word) ?? return None
         found: cursor + relative
         after: found + word.count_bytes()
-        before_ok: found == 0 || !ident_byte(Int{bytes[found - 1]}, false)
-        after_ok: after >= bytes.len() || !ident_byte(Int{bytes[after]}, false)
+        before_ok: found == 0 || !shared4.ident_byte(Int{bytes[found - 1]}, false)
+        after_ok: after >= bytes.len() || !shared4.ident_byte(Int{bytes[after]}, false)
         if before_ok && after_ok { return Val(found) }
         cursor = after
     }
     None
+}
+
+shared4: module {
+// One statement of a function body: its execution anchor, its source span,
+// its whole lines, and the branch path of the block that holds it.
+StatementLoc: struct {
+    anchor: foundation.Span,
+    source: foundation.Span,
+    full: foundation.Span,
+    block: [Int],
+    index: Int,
+    is_guard: Bool,
+    is_expr: Bool,
+    guard_span: foundation.Span?,
+}
+
+// Move one statement before or after another of the same block. A preview
+// returns the checked, formatted diff and writes nothing.
+apply_reorder_statements: fn(checker: check.Checker, path: String, src: String, graph_id: String, moved: foundation.Span, anchor: foundation.Span, position: String, preview: Bool) -> String Err! {
+    func: checked_func_for_graph(checker, path, src, graph_id)!
+    ^locs: [StatementLoc]{}
+    ^block: [Int]{}
+    collect_statement_locs(func.tables, src, func.body, ^block, ^locs)
+    moved_at: loc_by_anchor(locs, moved) ?? return Err(edit_error("not_found", "Canvas step to move no longer exists"))
+    anchor_at: loc_by_anchor(locs, anchor) ?? return Err(edit_error("not_found", "Canvas anchor step no longer exists"))
+    moved_full: locs[moved_at].full
+    anchor_full: locs[anchor_at].full
+    if !same_block(locs[moved_at].block, locs[anchor_at].block) {
+        return Err(edit_error("bad_request", "can't move a step into a different branch yet"))
+    }
+    if locs[moved_at].index == locs[anchor_at].index {
+        if preview { return Ok(preview_ok(path, src, src)) }
+        return Ok(edit_ok(false, path))
+    }
+    if moved_full.start <= anchor_full.start && anchor_full.start < moved_full.end {
+        return Err(edit_error("bad_request", "can't anchor a step inside the moved source yet"))
+    }
+    ^insert: 0
+    if position == {
+        "before" -> { insert = anchor_full.start }
+        "after" -> { insert = anchor_full.end }
+        else -> {
+            return Err(edit_error("bad_request", "Canvas reorder position must be before or after"))
+        }
+    }
+    // Spans count bytes, so the source is cut and rejoined by byte.
+    src_bytes: src.bytes()
+    if moved_full.end > src_bytes.len() {
+        return Err(edit_error("bad_request", "Canvas moved source span is stale"))
+    }
+    chunk: foundation.byte_text(src_bytes, moved_full.start, moved_full.end)
+    rest: "{foundation.byte_text(src_bytes, 0, moved_full.start)}{foundation.byte_text(src_bytes, moved_full.end, src_bytes.len())}"
+    if insert > moved_full.start { insert -= moved_full.end - moved_full.start }
+    if insert < 0 { insert = 0 }
+    rest_bytes: rest.bytes()
+    if insert > rest_bytes.len() { insert = rest_bytes.len() }
+    candidate: "{foundation.byte_text(rest_bytes, 0, insert)}{chunk}{foundation.byte_text(rest_bytes, insert, rest_bytes.len())}"
+    if preview { return Ok(preview_ok(path, src, checked_formatted(checker, path, candidate)!)) }
+    write_checked_formatted(checker, path, src, candidate)!
+}
+
+same_block: fn(left: [Int], right: [Int]) -> Bool {
+    if left.len() != right.len() { return false }
+    loop at in 0..<left.len() {
+        if left[at] != right[at] { return false }
+    }
+    true
+}
+
+// ---- Execution convergence ----
+
+apply_exec_convergence: fn(checker: check.Checker, path: String, src: String, graph_id: String, from_span: foundation.Span, target_span: foundation.Span, from_pin_name: String, strategy: String, function: String, helper_name: String?) -> String Err! {
+    validate_ident(function)!
+    if strategy != "extract" && strategy != "helper" && strategy != "duplicate" {
+        return Err(edit_error("bad_request", "Canvas convergence strategy must be extract, helper, or duplicate"))
+    }
+    if same_span(from_span, target_span) {
+        return Err(edit_error("bad_request", "Canvas convergence needs two different source pins"))
+    }
+    name_span: graph_id_name_span(graph_id) ?? return Err(edit_error("bad_request", "Canvas graph id is not a function graph"))
+    checked: checked_source(checker, path, src)!
+    doc: checked.modules[checked.at]
+    func: find_func_by_name_span(doc.ast_names, doc.tables, doc.items, name_span) ?? return Err(edit_error("not_found", "Canvas graph no longer exists"))
+    target: find_expression_selection(func.tables, func.body, target_span, src) ?? return Err(edit_error("not_found", "Canvas convergence target source selection no longer exists"))
+    if target.full.end > src.count_bytes() {
+        return Err(edit_error("bad_request", "Canvas convergence target span is stale"))
+    }
+    target_text: foundation.byte_text(src.bytes(), target.span.start, target.span.end).trim()
+    if target_text == "" {
+        return Err(edit_error("ambiguous", "Canvas needs one or more complete ordinary source statements to converge"))
+    }
+    ^scan: InsertionScan{node_span: from_span, pin_name: from_pin_name.copy(), found: None, problem: None}
+    find_exec_insertion(func.tables, src, func.body, ^scan)
+    if scan.problem == .Val(problem) { return Err(edit_error("ambiguous", problem)) }
+    insertion: scan.found ?? return Err(edit_error("not_found", "Canvas convergence source path no longer exists"))
+    if insertion.branch && target.span.start >= insertion.owner.end {
+        return Err(edit_error("structured_join", "This source already has a structured join after the branch; keep the downstream step single"))
+    }
+    index: checked.index ?? return Err(edit_error("check", "Canvas could not resolve convergence captures: the check built no semantic index"))
+    params: convergence_params(index, doc.path, target.span)!
+    arg_names: [loop param in params { param.name.copy() }]
+    args: arg_names.join(", ")
+    ^call_name: function
+    ^edits: [foundation.TextEdit]{}
+    if strategy == {
+        "helper" -> {
+            name: helper_name.copy() ?? ""
+            if name == "" {
+                return Err(edit_error("bad_request", "Canvas exact-body helper choice has no helper name"))
+            }
+            validate_ident(name)!
+            if (exact_body_helper_name(doc.ast_names, doc.tables, doc.items, src, target_text, func.name) ?? "") != name {
+                return Err(edit_error("stale", "The selected helper body no longer matches the converged source"))
+            }
+            call_name = name
+        }
+        "extract" -> {
+            if function_name_exists(doc.ast_names, doc.items, function) {
+                return Err(edit_error("bad_request", "Canvas helper name already exists; choose another name"))
+            }
+            signature_parts: [loop param in params { "{param.name}: {param.ty}" }]
+            edits.push(edit(foundation.Span{start: 0, end: 0}, "{function}: fn({signature_parts.join(", ")}) {{\n{target_text.trim()}\n}}\n\n"))
+        }
+        else -> {}
+    }
+    if strategy != "duplicate" {
+        suffix: foundation.byte_text(src.bytes(), target.span.end, target.full.end)
+        edits.push(edit(target.full, "{indentation_at(src, target.full.start)}{call_name}({args}){suffix}"))
+    }
+    incoming: if strategy == "duplicate" { target_text } else { "{call_name}({args})" }
+    edits.push(edit(foundation.Span{start: insertion.offset, end: insertion.offset}, "{insertion.indent}{incoming}\n"))
+    changed: fix_engine.apply_edits(src, edits) !! return Err(edit_error("overlap", "Canvas convergence source edits overlapped"))
+    write_checked_formatted(checker, path, src, changed)!
+}
+
+// Replace the statements a collapsed region views with a call of a new helper
+// `function`, written after the function that held them, and drop the
+// region's hint. The helper's parameters are the locals and parameters the
+// statements read from outside the region; the bindings they make that later
+// source reads are its result, one value or a record destructured again at
+// the call. A statement that leaves the region (return, break, continue)
+// keeps it in place, and the candidate must check like every other edit.
+apply_extract_collapsed_region: fn(checker: check.Checker, path: String, src: String, region_id: String, function: String) -> String Err! {
+    validate_ident(function)!
+    projection: projection_for_edit(checker, path, src)!
+    hint: find_hint_region(src, projection.json, region_id, "collapse") ?? return Err(edit_error("not_found", "Canvas collapsed region no longer exists"))
+    region: hint.anchor
+    if region.start >= region.end || region.end > src.count_bytes() {
+        return Err(edit_error("bad_request", "Canvas collapsed region span is stale"))
+    }
+    checked: checked_source(checker, path, src)!
+    doc: checked.modules[checked.at]
+    func: find_func_containing_span(doc.ast_names, doc.tables, doc.items, region) ?? return Err(edit_error("not_found", "Canvas collapsed region is not inside a function"))
+    if function_name_exists(doc.ast_names, doc.items, function) {
+        return Err(edit_error("bad_request", "Canvas helper name already exists; choose another name"))
+    }
+    if region_leaves(func.tables, func.body, region) {
+        return Err(edit_error("bad_request", "Canvas extract cannot move a return, break or continue out of its function"))
+    }
+    index: checked.index ?? return Err(edit_error("check", "Canvas could not resolve the region's captures: the check built no semantic index"))
+    shape: RegionShape{
+        region: region,
+        hint_line: foundation.Span{start: hint.hint_span.start, end: graph_helpers.line_after(src, hint.hint_span.start)},
+        helper_at: func.span.end,
+        params: region_captures(index, doc.path, region)!,
+        returns: region_returns(index, doc.path, region, func.span)!,
+    }
+    ^changeable: false
+    loop value in shape.returns {
+        if value.mutable { changeable = true }
+    }
+    // A changeable binding stays changeable at the call only when later
+    // source still changes it; otherwise the checker refuses the `^` and the
+    // call binds it plainly.
+    marked: extract_source(src, shape, function, true)!
+    formatted: checked_formatted(checker, path, marked) !! {
+        if !changeable { return Err(err) }
+        checked_formatted(checker, path, extract_source(src, shape, function, false)!)!
+    }
+    write_candidate(path, src, formatted)!
+}
+
+apply_add_pattern_arm: fn(checker: check.Checker, path: String, src: String, graph_id: String, node_span: foundation.Span, pattern: String) -> String Err! {
+    func: checked_func_for_graph(checker, path, src, graph_id)!
+    head: normalize_pattern_arm_head(pattern)
+    if head == "" { return Err(edit_error("bad_request", "pattern arm text is empty")) }
+    ^scan: ArmInsertScan{node_span: node_span, head: head, fresh: fresh_arm_body(func.return_type), found: None}
+    find_arm_insert(func.tables, src, func.body, ^scan)
+    found: scan.found ?? return Err(edit_error("not_found", "Canvas pattern node no longer exists"))
+    changed: fix_engine.apply_edits(src, [foundation.TextEdit]{found.copy()}) !! return Err(edit_error("overlap", "Canvas pattern arm insert overlapped"))
+    write_checked_formatted(checker, path, src, changed)!
+}
+
+apply_edit_pattern_arm: fn(checker: check.Checker, path: String, src: String, graph_id: String, pattern_span: foundation.Span, pattern: String) -> String Err! {
+    func: checked_func_for_graph(checker, path, src, graph_id)!
+    head: normalize_pattern_arm_head(pattern)
+    if head == "" { return Err(edit_error("bad_request", "pattern arm text is empty")) }
+    ^scan: ArmSpanScan{pattern_span: pattern_span, found: false, remove_span: foundation.Span{start: 0, end: 0}, only_arm: false}
+    find_arm_span(func.tables, src, func.body, ^scan)
+    if !scan.found { return Err(edit_error("not_found", "Canvas pattern arm no longer exists")) }
+    changed: fix_engine.apply_edits(src, [foundation.TextEdit]{edit(pattern_span, head)}) !! return Err(edit_error("overlap", "Canvas pattern arm edit overlapped"))
+    write_checked_formatted(checker, path, src, changed)!
+}
+
+apply_remove_pattern_arm: fn(checker: check.Checker, path: String, src: String, graph_id: String, pattern_span: foundation.Span) -> String Err! {
+    func: checked_func_for_graph(checker, path, src, graph_id)!
+    ^scan: ArmSpanScan{pattern_span: pattern_span, found: false, remove_span: foundation.Span{start: 0, end: 0}, only_arm: false}
+    find_arm_span(func.tables, src, func.body, ^scan)
+    if !scan.found { return Err(edit_error("not_found", "Canvas pattern arm no longer exists")) }
+    if scan.only_arm {
+        return Err(edit_error("bad_request", "can't remove the last pattern arm; the branch would have no path left"))
+    }
+    changed: fix_engine.apply_edits(src, [foundation.TextEdit]{edit(scan.remove_span, "")}) !! return Err(edit_error("overlap", "Canvas pattern arm delete overlapped"))
+    write_checked_formatted(checker, path, src, changed)!
+}
+
+apply_toggle_switch_state: fn(checker: check.Checker, path: String, src: String, graph_id: String, node_span: foundation.Span) -> String Err! {
+    func: checked_func_for_graph(checker, path, src, graph_id)!
+    ^scan: SwitchedScan{node_span: node_span, marker: None, nested: false}
+    find_switched_node(func.tables, func.body, ^scan)
+    if scan.marker == .Val(marker_span) {
+        removed: fix_engine.apply_edits(src, [foundation.TextEdit]{edit(marker_span, "")}) !! return Err(edit_error("overlap", "Canvas statement-state toggle overlapped"))
+        return Ok(write_checked_formatted(checker, path, src, removed)!)
+    }
+    if scan.nested {
+        return Err(edit_error("bad_request", "Canvas node is already inside a statement state"))
+    }
+    if !statement_contains_span(func.tables, func.body, node_span) || same_span(func.name_span, node_span) {
+        return Err(edit_error("not_found", "Canvas statement node no longer exists"))
+    }
+    insert: canvas.line_start(src, node_span.start)
+    changed: fix_engine.apply_edits(src, [foundation.TextEdit]{edit(foundation.Span{start: insert, end: insert}, "#Off ")}) !! return Err(edit_error("overlap", "Canvas statement-state toggle overlapped"))
+    write_checked_formatted(checker, path, src, changed)!
+}
+
+apply_append_multi_input: fn(checker: check.Checker, path: String, src: String, node_span: foundation.Span, element: String) -> String Err! {
+    checked: checked_source(checker, path, src)!
+    func: find_func_containing_span(checked.modules[checked.at].ast_names, checked.modules[checked.at].tables, checked.modules[checked.at].items, node_span) ?? return Err(edit_error("not_found", "Canvas source node no longer belongs to a function"))
+    list: find_list_literal(func.tables, func.body, node_span)
+    if !list.found {
+        return Err(edit_error("not_found", "Canvas multi-input node no longer exists"))
+    }
+    if node_span.start < 0 || node_span.end > src.count_bytes() || node_span.start > node_span.end {
+        return Err(edit_error("bad_request", "Canvas multi-input source span is stale"))
+    }
+    ^insert: 0
+    if list.items.len() > 0 { insert = list.items[list.items.len() - 1].end } else {
+        close: textparse.rfind(foundation.byte_text(src.bytes(), node_span.start, node_span.end), "]") ?? return Err(edit_error("bad_request", "Canvas multi-input source span is stale"))
+        insert = node_span.start + close
+    }
+    prefix: if list.items.len() == 0 { "" } else { ", " }
+    changed: fix_engine.apply_edits(src, [foundation.TextEdit]{edit(foundation.Span{start: insert, end: insert}, "{prefix}{element}")}) !! return Err(edit_error("overlap", "Canvas multi-input append overlapped"))
+    write_checked_formatted(checker, path, src, changed)!
+}
+
+apply_remove_multi_input_element: fn(checker: check.Checker, path: String, src: String, node_span: foundation.Span, element_span: foundation.Span) -> String Err! {
+    checked: checked_source(checker, path, src)!
+    func: find_func_containing_span(checked.modules[checked.at].ast_names, checked.modules[checked.at].tables, checked.modules[checked.at].items, node_span) ?? return Err(edit_error("not_found", "Canvas source node no longer belongs to a function"))
+    list: find_list_literal(func.tables, func.body, node_span)
+    if !span_listed(list.items, element_span) {
+        return Err(edit_error("not_found", "Canvas multi-input element no longer exists"))
+    }
+    remove: comma_separated_remove_span(src, node_span, element_span)!
+    changed: fix_engine.apply_edits(src, [foundation.TextEdit]{edit(remove, "")}) !! return Err(edit_error("overlap", "Canvas multi-input delete overlapped"))
+    write_checked_formatted(checker, path, src, changed)!
+}
+
+// Check `src` as `path`; an error diagnostic refuses the edit.
+checked_source: fn(checker: check.Checker, path: String, src: String) -> CheckedSource Err! {
+    checked: checker.check(path, [source_documents.SourceDocument]{source_documents.SourceDocument{path: path.copy(), source: src.copy()}})
+    if shared4_mod.has_errors2(checked.diagnostics) {
+        return Err(diagnostics_error(path, src, error_diagnostics(checked.diagnostics)))
+    }
+    at: canvas_event_module(path, src, checked.modules) ?? return Err(edit_error("check", "Canvas could not find this file among its checked modules"))
+    Ok(CheckedSource{modules: checked.modules.copy(), name_ledger: checked.name_ledger.copy(), at: at, index: checked.index.copy()})
+}
+
+checked_func_for_graph: fn(checker: check.Checker, path: String, src: String, graph_id: String) -> CanvasFunc Err! {
+    name_span: graph_id_name_span(graph_id) ?? return Err(edit_error("bad_request", "Canvas graph id is not a function graph"))
+    checked: checked_source(checker, path, src)!
+    found: find_func_by_name_span(checked.modules[checked.at].ast_names, checked.modules[checked.at].tables, checked.modules[checked.at].items, name_span) ?? return Err(edit_error("not_found", "Canvas graph no longer exists"))
+    Ok(found)
+}
+
+collect_statement_locs: fn(tables: foundation.ASTTables, src: String, stmts: [foundation.StmtNode], block: ^[Int], out: ^[StatementLoc]) {
+    loop (at, stmt) in stmts {
+        path: [loop step in block { step }]
+        out.push(StatementLoc{anchor: graph_json.stmt_execution_anchor(tables, stmt), source: stmt_source_span(tables, stmt), full: stmt_text_span(tables, src, stmt), block: path, index: at, is_guard: stmt_is_switch(tables, stmt), is_expr: stmt_is_expr(tables, stmt), guard_span: stmt_guard_span(tables, stmt)})
+        block.push(at)
+        stmt_each_branch(tables, stmt, fn(^block, ^out, branch: Int, body: [foundation.StmtNode]) { collect_branch_locs(tables, src, body, ^block, ^out, branch) })
+        _: block.pop()
+    }
+}
 }

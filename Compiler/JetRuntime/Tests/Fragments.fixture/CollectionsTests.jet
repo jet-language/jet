@@ -103,130 +103,6 @@ coll_test_bytes: fn() {
     jet_rt_free(snapshot, I64{64}, I64{8})
 }
 
-// Seed oracle: delegates all three render modes to the sorted list, spelled
-// "[", ", ", "]".
-coll_test_bits_render: fn(bits: I64, low: I64, high: I64, length: I64) {
-    // Three 24-byte String cells, one per render mode.
-    display: jet_rt_alloc(I64{72}, I64{8})
-    show: wrapping(display + I64{24})
-    debug: wrapping(display + I64{48})
-    jet_rt_handle_display_jet_bit_set_into(display, bits)
-    jet_rt_handle_show_jet_bit_set_into(show, bits)
-    jet_rt_handle_debug_jet_bit_set_into(debug, bits)
-    coll_test_require(rt_text_len(display) == length && rt_text_len(show) == length && rt_text_len(debug) == length)
-    ^at: I64{0}
-    loop at < length {
-        word: if (at < I64{8}) { low } else { high }
-        shift: (at % I64{8}) * I64{8}
-        expected: (word >> shift) & I64{255}
-        coll_test_require(trap_byte(rt_text_data(display) + at) == expected)
-        coll_test_require(trap_byte(rt_text_data(show) + at) == expected)
-        coll_test_require(trap_byte(rt_text_data(debug) + at) == expected)
-        at += I64{1}
-    }
-    jet_rt_string_drop(display)
-    jet_rt_string_drop(show)
-    jet_rt_string_drop(debug)
-    jet_rt_free(display, I64{72}, I64{8})
-}
-
-coll_test_bits: fn() {
-    snapshot: jet_rt_alloc(I64{64}, I64{8})
-    ^width: I64{32}
-    ^at: I64{0}
-    loop at < (I64{8}) {
-        trap_store(snapshot + at * I64{8}, coll_test_live(width))
-        width *= I64{2}
-        at += I64{1}
-    }
-    bits: jet_rt_native_bits_new()
-    out: jet_rt_alloc(I64{8}, I64{8})
-    trap_store(out, I64{-1})
-    coll_test_require(jet_bit_set_is_empty(bits) && jet_bit_set_count(bits) == I64{0} && jet_bit_set_len(bits) == I64{0})
-    coll_test_require(jet_bit_set_to_list(bits, out) == I64{0} && trap_word(out) == I64{0})
-    coll_test_bits_render(bits, I64{23899}, I64{0}, I64{2})  // []
-    coll_test_require(!jet_bitset_add(bits, I64{-1}) && !jet_bit_set_has(bits, I64{-1}))
-    coll_test_require(jet_bitset_add(bits, I64{100}) && jet_bitset_add(bits, I64{0}) && jet_bitset_add(bits, I64{4}))
-    coll_test_require(!jet_bitset_add(bits, I64{4}) && jet_bit_set_count(bits) == I64{3} && jet_bit_set_len(bits) == I64{101})
-    coll_test_require(jet_bit_set_has(bits, I64{0}) && jet_bit_set_has(bits, I64{4}) && jet_bit_set_has(bits, I64{100}) && !jet_bit_set_has(bits, I64{3}))
-    coll_test_bits_render(bits, I64{3539877909502898267}, I64{6107184}, I64{11})  // [0, 4, 100]
-    copied: jet_bits_copy(bits)
-    empty_copy: jet_bits_copy(bits)
-    jet_rt_native_bits_clear(empty_copy)
-    empty_clone: jet_rt_handle_clone_jet_bit_set(empty_copy)
-    coll_test_require(jet_bit_set_is_empty(empty_clone) && trap_word(empty_clone + I64{8}) == I64{0})
-    jet_rt_handle_drop_jet_bit_set(empty_copy)
-    jet_rt_handle_drop_jet_bit_set(empty_clone)
-    cloned: jet_rt_handle_clone_jet_bit_set(bits)
-    ^index: I64{0}
-    loop index < (I64{20}) {
-        coll_test_require(jet_bitset_add(cloned, I64{1000} + index))
-        index += I64{1}
-    }
-    coll_test_require(jet_bit_set_count(cloned) == I64{23} && jet_bit_set_len(cloned) == I64{1020})
-    loop index > (I64{0}) {
-        index -= I64{1}
-        jet_bitset_remove(cloned, I64{1000} + index)
-    }
-    coll_test_require(jet_bit_set_count(cloned) == I64{3})
-    coll_test_require(copied != bits && cloned != bits && cloned != copied)
-    coll_test_require(trap_word(copied + I64{16}) != trap_word(bits + I64{16}))
-    jet_bitset_remove(bits, I64{100})
-    jet_bitset_remove(bits, I64{3})
-    jet_bitset_remove(bits, I64{-1})
-    coll_test_require(jet_bit_set_len(bits) == I64{5} && jet_bit_set_count(bits) == I64{2} && jet_bit_set_has(copied, I64{100}) && jet_bit_set_has(cloned, I64{100}))
-    jet_bitset_remove(bits, I64{0})
-    jet_bitset_remove(bits, I64{4})
-    coll_test_require(jet_bit_set_is_empty(bits) && jet_bit_set_len(bits) == I64{0})
-    // I64 indices outside the inline exact-Int rail survive both ABI seams.
-    wide: jet_int_owned_from_i64(I64{4611686018427387904})
-    coll_test_require(jet_bitset_add(bits, wide) && jet_bit_set_has(bits, wide))
-    extent: jet_bit_set_len(bits)
-    coll_test_require(jet_int_owned_to_i64(extent) == I64{4611686018427387905})
-    jet_rt_int_drop(extent)
-    coll_test_require(jet_bit_set_to_list(bits, out) == I64{1})
-    data: trap_word(out)
-    listed: trap_word(data)
-    coll_test_require(jet_int_owned_to_i64(listed) == I64{4611686018427387904})
-    jet_rt_handle_drop_jet_bit_set(bits)
-    coll_test_require(jet_int_owned_to_i64(listed) == I64{4611686018427387904})
-    jet_rt_int_drop(listed)
-    jet_rt_int_drop(wide)
-    jet_rt_free(data, I64{8}, I64{8})
-    // A fresh sorted list owns its storage independently of the copied set.
-    coll_test_require(jet_bit_set_to_list(copied, out) == I64{3})
-    sorted: trap_word(out)
-    jet_rt_native_bits_clear(copied)
-    coll_test_require(jet_bit_set_is_empty(copied) && trap_word(copied + I64{8}) == I64{0} && trap_word(copied + I64{16}) == I64{0})
-    coll_test_require(trap_word(sorted) == I64{0} && trap_word(sorted + I64{8}) == I64{4} && trap_word(sorted + I64{16}) == I64{100})
-    jet_rt_free(sorted, I64{24}, I64{8})
-    jet_rt_handle_drop_jet_bit_set(copied)
-    jet_rt_handle_drop_jet_bit_set(cloned)
-    jet_rt_handle_drop_jet_bit_set(I64{0})
-    jet_rt_free(out, I64{8}, I64{8})
-    width = I64{32}
-    at = I64{0}
-    loop at < (I64{8}) {
-        coll_test_require(coll_test_live(width) == trap_word(snapshot + at * I64{8}))
-        width *= I64{2}
-        at += I64{1}
-    }
-    jet_rt_free(snapshot, I64{64}, I64{8})
-}
-
-// The checked seed profile keeps overflow checks on even in release builds.
-// A maximum index is valid membership; only its unrepresentable extent stops.
-coll_test_bits_extent_stop: fn() {
-    jet_rt_alloc_init()
-    bits: jet_rt_native_bits_new()
-    maximum: jet_int_owned_from_i64(I64{9223372036854775807})
-    coll_test_require(jet_bitset_add(bits, maximum) && jet_bit_set_has(bits, maximum))
-    jet_rt_int_drop(maximum)
-    ^_: jet_bit_set_len(bits)
-    // Reaching here is a failed witness, never a successful neutral length.
-    trap_exit(I64{1})
-}
-
 coll_test_para_fold: fn() {
     snapshot: jet_rt_alloc(I64{64}, I64{8})
     ^width: I64{32}
@@ -268,29 +144,6 @@ coll_test_para_fold: fn() {
     jet_rt_free(snapshot, I64{64}, I64{8})
 }
 
-coll_test_range_walk: fn(start: I64, end: I64, step: I64, has_step: U8, exclusive: U8, expected: I64, length: I64) {
-    first: jet_int_owned_from_i64(start)
-    last: jet_int_owned_from_i64(end)
-    stride: jet_int_owned_from_i64(step)
-    cursor: jet_loop_range_init(first, last, stride, has_step, exclusive)
-    jet_rt_int_drop(first)
-    jet_rt_int_drop(last)
-    jet_rt_int_drop(stride)
-    ^at: I64{0}
-    loop at < length {
-        coll_test_require(jet_loop_range_has_next(cursor))
-        value: jet_loop_range_value(cursor)
-        coll_test_require(jet_int_owned_to_i64(value) == trap_word(expected + at * I64{8}))
-        jet_rt_int_drop(value)
-        jet_loop_range_advance(cursor)
-        at += I64{1}
-    }
-    coll_test_require(!jet_loop_range_has_next(cursor))
-    jet_loop_range_advance(cursor)
-    coll_test_require(!jet_loop_range_has_next(cursor))
-    jet_loop_cursor_drop(cursor)
-}
-
 coll_test_range: fn() {
     snapshot: jet_rt_alloc(I64{64}, I64{8})
     ^width: I64{32}
@@ -300,43 +153,6 @@ coll_test_range: fn() {
         width *= I64{2}
         at += I64{1}
     }
-    expected: jet_rt_alloc(I64{32}, I64{8})
-    trap_store(expected, I64{1})
-    trap_store(expected + I64{8}, I64{2})
-    trap_store(expected + I64{16}, I64{3})
-    trap_store(expected + I64{24}, I64{4})
-    coll_test_range_walk(I64{1}, I64{5}, I64{0}, U8{0}, U8{255}, expected, I64{4})
-    trap_store(expected + I64{8}, I64{3})
-    trap_store(expected + I64{16}, I64{5})
-    coll_test_range_walk(I64{1}, I64{5}, I64{2}, U8{7}, U8{0}, expected, I64{3})
-    trap_store(expected, I64{5})
-    trap_store(expected + I64{8}, I64{3})
-    trap_store(expected + I64{16}, I64{1})
-    coll_test_range_walk(I64{5}, I64{0}, I64{-2}, U8{1}, U8{1}, expected, I64{3})
-    coll_test_range_walk(I64{5}, I64{1}, I64{-2}, U8{1}, U8{0}, expected, I64{3})
-    coll_test_range_walk(I64{5}, I64{1}, I64{-2}, U8{1}, U8{1}, expected, I64{2})
-    coll_test_range_walk(I64{3}, I64{1}, I64{1}, U8{1}, U8{0}, I64{0}, I64{0})
-    coll_test_range_walk(I64{1}, I64{3}, I64{-1}, U8{1}, U8{0}, I64{0}, I64{0})
-    coll_test_range_walk(I64{1}, I64{1}, I64{1}, U8{1}, U8{1}, I64{0}, I64{0})
-    trap_store(expected, I64{1})
-    coll_test_range_walk(I64{1}, I64{1}, I64{1}, U8{1}, U8{0}, expected, I64{1})
-    // Inclusive extrema must be returned; the following overflow ends, not panics.
-    trap_store(expected, I64{9223372036854775807})
-    coll_test_range_walk(I64{9223372036854775807}, I64{9223372036854775807}, I64{1}, U8{1}, U8{0}, expected, I64{1})
-    trap_store(expected, I64{-9223372036854775808})
-    coll_test_range_walk(I64{-9223372036854775808}, I64{-9223372036854775808}, I64{-1}, U8{1}, U8{0}, expected, I64{1})
-    // Ignored step owners may exceed I64: has_step=false must not narrow them.
-    enormous: jet_int_pow(I64{2}, I64{80}, I64{0}, I64{0}, I64{0})
-    cursor: jet_loop_range_init(I64{1}, I64{2}, enormous, U8{0}, U8{1})
-    jet_rt_int_drop(enormous)
-    coll_test_require(jet_loop_range_has_next(cursor))
-    value: jet_loop_range_value(cursor)
-    coll_test_require(value == I64{1})
-    jet_rt_int_drop(value)
-    jet_loop_range_advance(cursor)
-    coll_test_require(!jet_loop_range_has_next(cursor))
-    jet_loop_cursor_drop(cursor)
-    jet_loop_cursor_drop(I64{0})
     coll_test_require(jet_range_contains(I64{-3}, I64{3}, U8{0}, I64{-3}))
     coll_test_require(jet_range_contains(I64{-3}, I64{3}, U8{0}, I64{3}))
     coll_test_require(!jet_range_contains(I64{-3}, I64{3}, U8{255}, I64{3}))
@@ -347,7 +163,6 @@ coll_test_range: fn() {
     coll_test_require(jet_range_contains(maximum, maximum, U8{0}, maximum))
     coll_test_require(!jet_range_contains(maximum, maximum, U8{1}, maximum))
     jet_rt_int_drop(maximum)
-    jet_rt_free(expected, I64{32}, I64{8})
     width = I64{32}
     at = I64{0}
     loop at < (I64{8}) {
@@ -358,56 +173,50 @@ coll_test_range: fn() {
     jet_rt_free(snapshot, I64{64}, I64{8})
 }
 
-coll_test_range_argument_stop: fn(exhausted: Bool) {
-    jet_rt_alloc_init()
-    if exhausted {
-        cursor: jet_loop_range_init(I64{1}, I64{1}, I64{1}, U8{1}, U8{1})
-        ^_: jet_loop_range_value(cursor)
-    } else { ^_: jet_loop_range_init(I64{1}, I64{2}, I64{0}, U8{1}, U8{0}) }
-    coll_test_require(false)
-}
-
 collections_tests: fn() {
     jet_rt_alloc_init()
     coll_test_bytes()
-    coll_test_bits()
     coll_test_para_fold()
     coll_test_range()
-    // Fresh ceil(5/2) differs from the remaining floor(4/2) after one pull.
-    stepped: jet_rt_native_iter_step_by(coll_test_source(), I64{2})
+    // Observe the borrowed cursor position before and after advancing its
+    // upstream. The high-level case drives the actual Core next callback.
+    upstream: coll_test_source()
+    position: jet_rt_alloc(I64{8}, I64{8})
+    trap_store(position, I64{0})
+    adapter: jet_rt_alloc(I64{72}, I64{8})
+    coll_zero(adapter, I64{72})
+    trap_store(adapter + I64{32}, upstream)
+    trap_store(adapter + I64{48}, I64{2})
+    trap_store(adapter + I64{56}, I64{-1})
+    trap_store(adapter + I64{64}, position)
+    stepped: jet_rt_native_iter_iterator_source(adapter, I64{2}, iter_meta(upstream))
+    jet_rt_free(adapter, I64{72}, I64{8})
     coll_test_require(iter_exact_length(stepped) == I64{3})
-    stepped_first: jet_rt_native_iter_next(stepped)
-    coll_test_require(trap_word(stepped_first) == I64{1})
-    jet_rt_free(stepped_first, I64{8}, I64{8})
-    coll_test_require(iter_exact_length(stepped) == I64{2})
-    stepped_second: jet_rt_native_iter_next(stepped)
-    coll_test_require(trap_word(stepped_second) == I64{3})
-    jet_rt_free(stepped_second, I64{8}, I64{8})
+    ^expected: I64{1}
+    loop expected <= (I64{3}) {
+        item: jet_rt_native_iter_next(upstream)
+        coll_test_require(trap_word(item) == expected)
+        jet_rt_free(item, I64{8}, I64{8})
+        trap_store(position, I64{1})
+        if (expected == I64{1}) { coll_test_require(iter_exact_length(stepped) == I64{2}) }
+        expected += I64{1}
+    }
     coll_test_require(iter_exact_length(stepped) == I64{1})
     jet_rt_native_iter_drop(stepped)
-    // Equality cannot distinguish +0.0 from -0.0; inspect the IEEE sign bit.
-    float_meta: coll_test_meta()
-    float_header: coll_list_new()
-    float_slot: coll_slot_new(float_meta)
-    trap_store(float_slot, I64{-9223372036854775808})
-    coll_list_push(float_header, float_slot, float_meta)
-    coll_list_push(float_header, float_slot, float_meta)
-    float_source: jet_rt_native_iter_from_list(float_header, float_meta, I64{1})
-    coll_test_require(rt_f64_bits(jet_rt_native_iter_average_float(float_source)) == I64{-9223372036854775808})
-    jet_rt_free(float_header, I64{24}, I64{8})
-    jet_rt_free(float_slot, I64{8}, I64{8})
-    coll_meta_drop(float_meta)
+    jet_rt_native_iter_drop(upstream)
+    jet_rt_free(position, I64{8}, I64{8})
+    coll_test_require(iter_extent_remaining(I64{3}, I64{0}, I64{2}, I64{-1}, I64{1}) == I64{1})
+    coll_test_require(iter_extent_remaining(I64{5}, I64{0}, I64{1}, I64{3}, I64{1}) == I64{2})
     coll_test_bytes()
     source: coll_test_source()
     first: jet_rt_native_iter_next(source)
     coll_test_require(trap_word(first) == I64{1})
     jet_rt_free(first, I64{8}, I64{8})
-    tail: jet_rt_native_iter_step_by(source, I64{2})
     output: coll_list_new()
-    jet_rt_native_iter_to_list(tail, output)
-    coll_test_require(trap_word(output) == I64{2})
+    jet_rt_native_iter_to_list(source, output)
+    coll_test_require(trap_word(output) == I64{4})
     data: trap_word(output + I64{16})
-    coll_test_require(trap_word(data) == I64{2} && trap_word(data + I64{8}) == I64{4})
+    coll_test_require(trap_word(data) == I64{2} && trap_word(data + I64{24}) == I64{5})
     meta: coll_test_meta()
     coll_list_drop(output, meta, I64{0})
     jet_rt_free(output, I64{24}, I64{8})
@@ -427,15 +236,9 @@ collections_tests: fn() {
     jet_rt_native_iter_cursor_advance(cursor)
     jet_rt_native_iter_cursor_drop(cursor)
     coll_test_require(jet_rt_native_iter_len(coll_test_source()) == I64{5})
-    coll_test_require(jet_rt_native_iter_len(jet_rt_native_iter_take(coll_test_source(), I64{0})) == I64{0})
-    coll_test_require(jet_rt_native_iter_len(jet_rt_native_iter_skip(coll_test_source(), I64{99})) == I64{0})
+    coll_test_require(iter_extent_remaining(I64{5}, I64{0}, I64{1}, I64{0}, I64{0}) == I64{0})
+    coll_test_require(iter_extent_remaining(I64{5}, I64{99}, I64{1}, I64{-1}, I64{0}) == I64{0})
     coll_test_require(jet_rt_native_iter_len(jet_rt_native_iter_drop_last(coll_test_source(), I64{99})) == I64{0})
-    coll_test_require(jet_rt_native_iter_average_int(coll_test_source()) == 3.0)
-    // Rounding boundaries exercise carry into exponent and ties-to-even.
-    coll_test_require(iter_wide_float(I64{0}, U64{9007199254740993}) == 9007199254740992.0)
-    coll_test_require(iter_wide_float(I64{0}, U64{9007199254740995}) == 9007199254740996.0)
-    coll_test_require(iter_wide_float(I64{1}, U64{0}) == 18446744073709551616.0)
-    coll_test_require(iter_wide_float(I64{-1}, U64{0}) == -18446744073709551616.0)
     // Bool/Unit copies never read uninitialized padding bytes.
     trap_store(meta + I64{48}, I64{9})
     trap_store(slot, I64{0})

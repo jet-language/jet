@@ -1,12 +1,17 @@
 // No compilation is needed to render facts.
 use {
-    jet_foundation.[StructureFact, StructureFactKind, GateLedger, Span]
-    jet_cli.[jet_cli_structure_core, jet_cli_structure_registry, jet_cli_structure_report, jet_cli_structure_rows]
+    name_facts: jet_foundation.name_facts
+    shared5: jet_cli.shared5
+}
+use {
+    foundation: jet_foundation.common
+    gate_ledger: jet_foundation.gate_ledger
+    inspect_structure: jet_cli.inspect_structure
 }
 
 // Every structure fact kind, through a match that stops compiling when a kind
 // is added.
-inspect_structure_test_kind_ordinal: fn(kind: StructureFactKind) -> Int {
+test_kind_ordinal: fn(kind: name_facts.StructureFactKind) -> Int {
     if kind == {
         .Liveness -> 0
         .Lifecycle -> 1
@@ -14,24 +19,24 @@ inspect_structure_test_kind_ordinal: fn(kind: StructureFactKind) -> Int {
     }
 }
 
-INSPECT_STRUCTURE_TEST_KINDS: [StructureFactKind]{StructureFactKind.Liveness, StructureFactKind.Lifecycle, StructureFactKind.ImportEdge}
+TEST_KINDS: [name_facts.StructureFactKind]{name_facts.StructureFactKind.Liveness, name_facts.StructureFactKind.Lifecycle, name_facts.StructureFactKind.ImportEdge}
 
 #Test("each structure fact kind has exactly one registration row and each Structure row has a kind") {
     ^seen: [Int]{}
     ^names: [String]{}
-    loop kind in INSPECT_STRUCTURE_TEST_KINDS {
-        ordinal: inspect_structure_test_kind_ordinal(kind)
+    loop kind in TEST_KINDS {
+        ordinal: test_kind_ordinal(kind)
         assert(!seen.contains(ordinal), "each structure fact kind is listed once")
         seen.push(ordinal)
-        names.push(jet_cli_structure_registry(kind))
+        names.push(inspect_structure.structure_registry(kind))
     }
     assert_eq(seen.len(), 3)
-    rows: jet_cli_structure_rows()
+    rows: inspect_structure.structure_rows()
     ^row_names: [String]{}
     loop row in rows {
         assert(names.contains(row.name), "registration row `{row.name}` names a structure fact kind")
         assert(!row_names.contains(row.name), "registration row `{row.name}` is listed once")
-        row_names.push(row.name)
+        row_names.push(row.name.copy())
     }
     loop name in names {
         assert(row_names.contains(name), "structure fact kind `{name}` has a registration row")
@@ -39,16 +44,16 @@ INSPECT_STRUCTURE_TEST_KINDS: [StructureFactKind]{StructureFactKind.Liveness, St
 }
 
 #Test("inspect_structure") {
-    empty: jet_cli_structure_report([StructureFact]{}, GateLedger{}, false)
+    empty: inspect_structure.structure_report([name_facts.StructureFact]{}, gate_ledger.GateLedger{}, false)
     if !empty.ends_with("Facts: 0\n  (none in this program)\nGates: 0\n  (none in this program)\n") {
         panic("empty structure text")
     }
-    facts: [StructureFact]{StructureFact{kind: StructureFactKind.Liveness, subject: "unused", source: "entry.jet", span: Span{start: 3, end: 9}, status: "unreachable", detail: "private function is never reached", gate: None}}
-    text: jet_cli_structure_report(facts, GateLedger{}, false)
+    facts: [name_facts.StructureFact]{name_facts.StructureFact{kind: name_facts.StructureFactKind.Liveness, subject: "unused", source: "entry.jet", span: foundation.Span{start: 3, end: 9}, status: "unreachable", detail: "private function is never reached", gate: None}}
+    text: inspect_structure.structure_report(facts, gate_ledger.GateLedger{}, false)
     if !text.contains("  liveness  entry.jet:3..9  unused  unreachable — private function is never reached\n") {
         panic("structure fact text")
     }
-    machine: jet_cli_structure_report(facts, GateLedger{}, true)
+    machine: inspect_structure.structure_report(facts, gate_ledger.GateLedger{}, true)
     if !machine.starts_with("{{\"schema\":\"jet.status/v1\",\"action\":\"inspect.structure\",\"ok\":true,") {
         panic("structure envelope")
     }
@@ -56,14 +61,14 @@ INSPECT_STRUCTURE_TEST_KINDS: [StructureFactKind]{StructureFactKind.Liveness, St
         panic("structure registry and optional gate")
     }
     if !machine.ends_with("\n") { panic("structure report newline") }
-    core: jet_cli_structure_core(false)
+    core: shared5.structure_core(false)
     if core.exit_code != 0 || core.stderr != "" || !core.stdout.starts_with("Core\nBootstrap:\n  1. Syntax  depends_on [none]\n") {
         panic("canonical Core text")
     }
     if !core.stdout.contains("\nPackage: core ") || !core.stdout.contains(", sha256:") {
         panic("the versioned Core package line")
     }
-    core_json: jet_cli_structure_core(true)
+    core_json: shared5.structure_core(true)
     if core_json.exit_code != 0 || !core_json.stdout.contains("\"root_types\":") || !core_json.stdout.contains("\"type_exports\":") {
         panic("canonical Core projection")
     }

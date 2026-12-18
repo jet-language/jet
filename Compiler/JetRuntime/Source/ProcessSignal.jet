@@ -25,7 +25,7 @@ rt_process_signal_interrupts_address: fn() -> I64 {
 // frame, and rt_sigreturn resumes the interrupted code. The rail needs this
 // exact body, so the frame is the plain `push rbp; mov rbp, rsp`.
 #Export(c) jet_rt_process_signal_restore: fn() -> I64 {
-    #Unsafe("the kernel enters this restorer only from a returning handler, on its signal frame") {
+    #Raw("the kernel enters this restorer only from a returning handler, on its signal frame") {
         os_signal_return()
     }
     I64{0}
@@ -34,12 +34,10 @@ rt_process_signal_interrupts_address: fn() -> I64 {
 // musl's signal(signal, handler): rt_sigaction with SA_RESTART | SA_RESTORER,
 // an empty mask and the mark restorer, plus SA_ONSTACK so the handler runs on
 // the thread's alternate stack even when the interrupted stack is at its
-// guard. -1 when the kernel refuses.
+// guard. The handler is this runtime's one-word C-ABI export and the
+// restorer its rt_sigreturn rail. -1 when the kernel refuses.
 process_signal_install: fn(signal: I64, handler: I64) -> I64 {
-    ^status: I64{0}
-    #Unsafe("rt_sigaction borrows the four-word action on the stack; handler is this runtime's one-word C-ABI export and the restorer its rt_sigreturn rail") {
-        status = os_syscall_stack4_i64(I64{13}, signal, handler, I64{469762048}, rt_process_signal_restore_address(), I64{0}, I64{8})
-    }
+    status: os_rt_sigaction_i64(signal, handler, I64{469762048}, rt_process_signal_restore_address(), I64{0}, I64{0})
     if (status < I64{0}) { I64{-1} } else { I64{0} }
 }
 
@@ -60,7 +58,7 @@ process_signal_state_ensure: fn() -> I64 {
     if (process_signal_state == I64{0}) {
         state: jet_rt_alloc(I64{48}, I64{8})
         thread_zero(state, I64{48})
-        #Unsafe("written under the scheduler root mutex") { process_signal_state = state }
+        #Raw("written under the scheduler root mutex") { process_signal_state = state }
     }
     sync_thread_unlock(scheduler_root)
     process_signal_state
@@ -144,7 +142,7 @@ process_signal_cancel_process: fn() {
         trap_store(interval_value, I64{0})
         trap_store(wrapping(interval_value + I64{8}), I64{10000000})
         loop {
-            slept: host_call(I64{35}, interval_value, interval_value, I64{0})
+            slept: host_sys_nanosleep(interval_value, interval_value)
             if (slept != I64{-4}) { break }
         }
         interrupts: process_signal_interrupt_code
@@ -224,7 +222,7 @@ process_signal_interrupt_run: fn(closure: I64) -> I64 {
     }
     scheduler_words_push(handlers, closure)
     sync_mutex_unlock(wrapping(state + I64{24}))
-    #Unsafe("an idempotent install: every writer stores the same code address") {
+    #Raw("an idempotent install: every writer stores the same code address") {
         process_signal_interrupt_code = rt_process_signal_interrupts_address()
     }
     error: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
@@ -267,7 +265,7 @@ rt_signal_dispatcher_address: fn() -> I64 {
 // negative errno of its failed start) subscriptions24 (words list of Sub40)
 // lastId32 holders40 (64 words: subscriptions per signal) saved48 (64
 // four-word kernel actions: each held signal's action before its first
-// subscription) meta56 (the ProcessSignal element descriptor, Collections.jet
+// subscription) meta56 (the ProcessSignal element descriptor, DataSequences.jet coll_*
 // meta72: stride 8, no drop, kind 0). Allocated once under the scheduler root
 // mutex before any handler can observe it, and never freed.
 ^signal_hub: I64{0}
@@ -291,7 +289,7 @@ signal_hub_ensure: fn() -> I64 {
         thread_zero(meta, I64{72})
         sync_store(meta, I64{8})
         sync_store(wrapping(hub + I64{56}), meta)
-        #Unsafe("written under the scheduler root mutex, after every word the handler and dispatcher read") {
+        #Raw("written under the scheduler root mutex, after every word the handler and dispatcher read") {
             signal_hub = hub
         }
     }
@@ -336,27 +334,19 @@ signal_hub_find: fn(hub: I64, id: I64) -> I64 {
     I64{0}
 }
 
-// Under the hub lock: save the signal's current action, then install the
-// mark handler. The kernel's negative errno when it refuses either.
+// Under the hub lock: install the mark handler, this runtime's one-word
+// C-ABI export returning through its rt_sigreturn rail, and save the
+// signal's previous action into the hub's preallocated table. The kernel's
+// negative errno when it refuses.
 signal_hub_install: fn(hub: I64, number: I64) -> I64 {
     saved: wrapping(sync_load(wrapping(hub + I64{48})) + (number - I64{1}) * I64{32})
-    ^status: I64{0}
-    #Unsafe("rt_sigaction writes the signal's four-word action into the hub's preallocated table and sets none") {
-        status = host_syscall(I64{13}, number, I64{0}, saved, I64{8}, I64{0}, I64{0})
-    }
-    if (status < I64{0}) { return status }
-    #Unsafe("rt_sigaction borrows the four-word action on the stack; the handler is this runtime's one-word C-ABI export and the restorer its rt_sigreturn rail") {
-        status = os_syscall_stack4_i64(I64{13}, number, rt_signal_mark_address(), I64{469762048}, rt_process_signal_restore_address(), I64{0}, I64{8})
-    }
-    status
+    host_sys_rt_sigaction(number, rt_signal_mark_address(), I64{469762048}, rt_process_signal_restore_address(), I64{0}, saved)
 }
 
 // Under the hub lock: the action saved by signal_hub_install again.
 signal_hub_restore: fn(hub: I64, number: I64) {
     saved: wrapping(sync_load(wrapping(hub + I64{48})) + (number - I64{1}) * I64{32})
-    #Unsafe("rt_sigaction reads the saved four-word action from the hub's table and writes no old action") {
-        ^_: host_syscall(I64{13}, number, saved, I64{0}, I64{8}, I64{0}, I64{0})
-    }
+    ^_: host_sys_rt_sigaction(number, sync_load(saved), sync_load(wrapping(saved + I64{8})), sync_load(wrapping(saved + I64{16})), sync_load(wrapping(saved + I64{24})), I64{0})
 }
 
 // Started once, by the first subscribed signal; a failed start is kept and
@@ -444,7 +434,7 @@ signal_hub_dispatch: fn(hub: I64) {
         trap_store(interval_value, I64{0})
         trap_store(wrapping(interval_value + I64{8}), I64{10000000})
         loop {
-            slept: host_call(I64{35}, interval_value, interval_value, I64{0})
+            slept: host_sys_nanosleep(interval_value, interval_value)
             if (slept != I64{-4}) { break }
         }
         signal_hub_dispatch(hub)
@@ -599,11 +589,11 @@ signal_hub_dispatch: fn(hub: I64) {
     handler: if (ignore & I64{255} != I64{0}) { I64{1} } else { I64{0} }
     hub: signal_hub_ensure()
     sync_mutex_lock(wrapping(hub + I64{8}))
-    ^status: I64{-16}
-    if (sync_load(wrapping(sync_load(wrapping(hub + I64{40})) + (native - I64{1}) * I64{8})) == I64{0}) {
-        #Unsafe("rt_sigaction borrows the four-word SIG_IGN or SIG_DFL action on the stack and writes no old action") {
-            status = os_syscall_stack4_i64(I64{13}, native, handler, I64{0}, I64{0}, I64{0}, I64{8})
-        }
+    status: if (sync_load(wrapping(sync_load(wrapping(hub + I64{40})) + (native - I64{1}) * I64{8})) == I64{0}) {
+        // SIG_IGN or SIG_DFL.
+        os_rt_sigaction_i64(native, handler, I64{0}, I64{0}, I64{0}, I64{0})
+    } else {
+        I64{-16}
     }
     sync_mutex_unlock(wrapping(hub + I64{8}))
     host_sample_out(status, available, value, errno)

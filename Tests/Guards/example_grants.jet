@@ -5,6 +5,12 @@ use {
     ex_grants_files: core.files
     ex_grants_process: core.process
 }
+use {
+    corpus_policy
+    machine_doors_unchanged_by_case_law
+    repo_root
+    truthfulness
+}
 
 // Examples that intentionally keep an extra grant in `allow:` to demonstrate
 // upper-bound authority or `build: fn(b: Build)` build-time rights (which
@@ -46,14 +52,14 @@ ex_grants_strip_comments: fn(text: String) -> String {
 ex_grants_parse_allow: fn(text: String) -> [String] {
     cleaned: ex_grants_strip_comments(text)
     raw: cleaned.bytes()
-    if s3_truth_find_bytes(raw, "authority:".bytes(), 0) < 0 { return [String]{} }
-    allow_pos: s3_truth_find_bytes(raw, "allow:".bytes(), 0)
+    if truthfulness.s3_truth_find_bytes(raw, "authority:".bytes(), 0) < 0 { return [String]{} }
+    allow_pos: truthfulness.s3_truth_find_bytes(raw, "allow:".bytes(), 0)
     if allow_pos < 0 { return [String]{} }
-    open_pos: s3_truth_find_bytes(raw, "[".bytes(), allow_pos)
+    open_pos: truthfulness.s3_truth_find_bytes(raw, "[".bytes(), allow_pos)
     if open_pos < 0 { return [String]{} }
-    close_pos: s3_truth_find_bytes(raw, "]".bytes(), open_pos + 1)
+    close_pos: truthfulness.s3_truth_find_bytes(raw, "]".bytes(), open_pos + 1)
     if close_pos < 0 { return [String]{} }
-    inner: policy_slice_raw(raw, open_pos + 1, close_pos)
+    inner: corpus_policy.policy_slice_raw(raw, open_pos + 1, close_pos)
     ^items: [String]{}
     loop part in inner.split(",") {
         trimmed: part.trim()
@@ -64,13 +70,13 @@ ex_grants_parse_allow: fn(text: String) -> [String] {
 
 ex_grants_extract_reaches: fn(json_text: String) -> [String] {
     raw: json_text.bytes()
-    start: s3_truth_find_bytes(raw, `"reaches":[`.bytes(), 0)
+    start: truthfulness.s3_truth_find_bytes(raw, `"reaches":[`.bytes(), 0)
     if start < 0 { return [String]{} }
     needle: `"effect":"`.bytes()
     ^effects: [String]{}
     ^at: start
     loop {
-        pos: s3_truth_find_bytes(raw, needle, at)
+        pos: truthfulness.s3_truth_find_bytes(raw, needle, at)
         if pos < 0 { break }
         val_start: pos + needle.len()
         ^end: val_start
@@ -91,7 +97,7 @@ ex_grants_extract_reaches: fn(json_text: String) -> [String] {
             end += 1
         }
         if end > val_start {
-            effects.push(policy_slice_raw(raw, val_start, end).replace("\\\"", "\""))
+            effects.push(corpus_policy.policy_slice_raw(raw, val_start, end).replace("\\\"", "\""))
         }
         at = end + 1
     }
@@ -158,58 +164,80 @@ ex_grants_collect_targets: fn(dir: String, out: ^[ExGrantTarget]) {
     }
 }
 
-#Test("example_grants") {
-    guards_enter_root()
-    jet: md_jet()
-    ^targets: [ExGrantTarget]{}
-    ex_grants_collect_targets("Examples", ^targets)
-    assert(targets.len() > 0, "no Examples targets with authority.allow found")
+ex_grants_unused_for_target: fn(grants: [String], reaches: [String], all_ok: Bool) -> [String] {
+    if !all_ok { return [String]{} }
+    ^unused: [String]{}
+    loop grant in grants {
+        if !ex_grants_is_used(grant, reaches) { unused.push(grant.copy()) }
+    }
+    unused
+}
 
-    // Build one flat command list for bounded parallel execution: four at a
-    // time, since each `explain effects` holds a whole compile (0.6–1.5 GB)
-    // and the guard shard runs under GUARD_MEMORY.
-    ^specs: [ProcessSpec]{}
+ex_grants_check_targets: fn(jet: String, targets: [ExGrantTarget]) -> [String] {
+    // Pass every target entry in one `jet explain effects --json` batch so the
+    // compiler verifies Core once, deduplicates package entries, and checks
+    // entries concurrently in-process instead of spawning hundreds of cold
+    // subprocesses.
+    ^argv: [String]{jet.copy(), "explain", "effects", "--json"}
     ^owner_idx: [Int]{}
     loop ti in 0..<targets.len() {
         loop entry in targets[ti].entries {
-            specs.push(ex_grants_process.cmd([String]{jet.copy(), "explain", "effects", "--json", entry}).stdout(.Capture).stderr(.Capture))
+            argv.push(entry.copy())
             owner_idx.push(ti)
         }
     }
-    results: ex_grants_process.run_all(specs, 4) !! panic("run_all explain effects: {err}")
 
-    ^ok_flags: [Bool]{}
+    // A package's grants can only be proven unused when every target file in
+    // that package checked; a partial failure leaves the failing file's
+    // reaches unobserved.
+    ^all_ok: [Bool]{}
     ^reaches_by_target: [[String]]{}
-    loop _ in 0..<targets.len() {
-        ok_flags.push(false)
+    loop ti in 0..<targets.len() {
+        all_ok.push(targets[ti].entries.len() > 0)
         reaches_by_target.push([String]{})
     }
-    loop i in 0..<results.len() {
-        ti: owner_idx[i]
-        if results[i] == {
-            .Ok(receipt) -> {
-                if receipt.code == 0 {
-                    ok_flags[ti] = true
-                    loop eff in ex_grants_extract_reaches(receipt.output) {
+    if owner_idx.len() > 0 {
+        ran: ex_grants_process.cmd(argv).stdout(.Capture).stderr(.Capture).run() !! panic("run batched explain effects: {err}")
+        assert(ran.code != 101, "batched explain effects hit ICE (exit 101):\n{ex_grants_process.combined_output(ran)}")
+        ^lines: [String]{}
+        loop line in ran.output.lines() {
+            if line.trim() != "" { lines.push(line) }
+        }
+        if owner_idx.len() == 1 && lines.len() == 0 && ran.code != 0 {
+            all_ok[owner_idx[0]] = false
+        } else {
+            assert(lines.len() == owner_idx.len(), "batched explain effects returned {lines.len()} JSON lines for {owner_idx.len()} entries (exit {ran.code}):\n{ex_grants_process.combined_output(ran)}")
+            loop i in 0..<lines.len() {
+                ti: owner_idx[i]
+                line: lines[i]
+                if line.starts_with(`{"schema":"jet.status/v1","action":"explain.effects","ok":true,`) {
+                    loop eff in ex_grants_extract_reaches(line) {
                         reaches_by_target[ti].push(eff)
                     }
+                } else {
+                    all_ok[ti] = false
                 }
             }
-            .Err(_) -> {}
         }
     }
 
     ^unused_reports: [String]{}
     loop ti in 0..<targets.len() {
-        if !ok_flags[ti] { skip }
-        ^unused: [String]{}
-        loop grant in targets[ti].grants {
-            if !ex_grants_is_used(grant, reaches_by_target[ti]) { unused.push(grant) }
-        }
+        unused: ex_grants_unused_for_target(targets[ti].grants, reaches_by_target[ti], all_ok[ti])
         if unused.len() > 0 {
             unused_reports.push("{targets[ti].manifest}: unused [{unused.join(", ")}]")
         }
     }
+    unused_reports
+}
+
+#Test("example_grants") {
+    repo_root.guards_enter_root()
+    jet: machine_doors_unchanged_by_case_law.md_jet()
+    ^targets: [ExGrantTarget]{}
+    ex_grants_collect_targets("Examples", ^targets)
+    assert(targets.len() > 0, "no Examples targets with authority.allow found")
+    unused_reports: ex_grants_check_targets(jet, targets)
     assert(unused_reports.len() == 0, "unused permission grants in Examples/ ({unused_reports.len()} files):\n{unused_reports.join("\n")}")
 }
 
@@ -221,4 +249,18 @@ ex_grants_collect_targets: fn(dir: String, out: ^[ExGrantTarget]) {
     assert(ex_grants_is_used("Mem.Alloc", reaches))
     assert(!ex_grants_is_used("Net", reaches))
     assert(!ex_grants_is_used("Exec", reaches))
+    assert_eq(ex_grants_unused_for_target([String]{"IO", "Net"}, reaches, true).join(","), "Net")
+    assert_eq(ex_grants_unused_for_target([String]{"IO", "FFI"}, [String]{}, false).len(), 0)
+}
+
+#Test("example_grants_skips_incomplete_package") {
+    repo_root.guards_enter_root()
+    jet: machine_doors_unchanged_by_case_law.md_jet()
+    dir: ex_grants_files.temp_dir("ex-grants-incomplete-") !! panic("temp dir")
+    ex_grants_files.write(ex_grants_files.join(dir.path, "package.jet"), "name: \"incomplete_pkg\"\nversion: \"0.1.0\"\nauthority: {{\n    allow: [IO, FFI]\n}}\n") !! panic("write package.jet")
+    ex_grants_files.write(ex_grants_files.join(dir.path, "run.jet"), "use missing_dep\nrun: fn() {{\n    missing_dep.go()\n}}\n") !! panic("write run.jet")
+    ^targets: [ExGrantTarget]{}
+    ex_grants_collect_targets(dir.path, ^targets)
+    assert_eq(targets.len(), 1)
+    assert_eq(ex_grants_check_targets(jet, targets).join("\n"), "")
 }

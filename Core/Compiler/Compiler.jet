@@ -114,6 +114,11 @@ CompilerStage: enum {
 SnapshotID: struct {
     priv digest: String,
 
+    /// The snapshot identity's digest text.
+    ///
+    /// ```jet
+    /// SnapshotID{digest: "snap-1"}.text() // => snap-1
+    /// ```
     text: fn(self) -> String { self.digest.copy() }
 }
 
@@ -121,6 +126,11 @@ SnapshotID: struct {
 ScopeID: struct {
     priv name: String,
 
+    /// The authorization scope's name.
+    ///
+    /// ```jet
+    /// ScopeID{name: "build"}.text() // => build
+    /// ```
     text: fn(self) -> String { self.name.copy() }
 }
 
@@ -144,6 +154,12 @@ MetadataError: struct {
     source: SourceSpan?,
 
     impl Display {
+        /// The failure in one sentence, without the query.
+        ///
+        /// ```jet
+        /// error: MetadataError{kind: MetadataFailure.Truncated{limit: 10, observed: 12}, query: "markers", source: None}
+        /// "{error}" // => Compiler metadata result exceeded limit.
+        /// ```
         display: fn(self) -> String {
             if self.kind == {
                 .Unavailable(_, _) -> "Compiler metadata is unavailable."
@@ -157,6 +173,12 @@ MetadataError: struct {
     }
 
     impl Debug {
+        /// The query and the failure's details.
+        ///
+        /// ```jet
+        /// error: MetadataError{kind: MetadataFailure.Truncated{limit: 10, observed: 12}, query: "markers", source: None}
+        /// "{error:Debug}" // => metadata error: markers: 12 rows match, over the limit of 10
+        /// ```
         debug: fn(self) -> String {
             detail_msg: if self.kind == {
                 .Unavailable(stage, reason) -> {
@@ -212,6 +234,12 @@ SchemaSnapshot: struct {
     priv id: SnapshotID,
     priv facts: [SchemaFact],
 
+    /// The snapshot's unique identity.
+    ///
+    /// ```jet
+    /// snap: SchemaSnapshot{id: SnapshotID{digest: "v1"}, facts: [SchemaFact]{}}
+    /// snap.identity().text() // => v1
+    /// ```
     identity: fn(self) -> SnapshotID { self.id.copy() }
 }
 
@@ -332,21 +360,21 @@ CheckedProgram: struct {
 }
 
 /// One settle round (`compiler.settled`): its number, from 1, the program as
-/// it stands, the declarations the round added, and the `FunctionInfo` of
-/// each function the program declares, in module path then declaration
-/// order, each module's written methods after its functions: its name,
-/// module, identity (a method's names its owner, `main.Point.norm`), span,
-/// markers, effect rows, direct `callees` and `#Recorded` calls with their
-/// loop nesting. A program settles in at most 16 rounds. Each
+/// it stands, the declarations the round added, the `FunctionInfo` of each
+/// function, written method and `#Test` the program declares (in module path
+/// then declaration order, each module's written methods after its functions),
+/// and the `TypeInfo` of each struct, enum and distinct type the program
+/// declares. A program settles in at most 16 rounds. Each
 /// `#On(compiler.settled)` hook of a loaded module (the package's, a
-/// dependency's or Core's) reads the round once the program checks with no
-/// errors and answers the findings the check reports, each made with
-/// `reject(finding, at: part)`.
+/// dependency's or Core's) reads the round and answers the findings the check
+/// reports, each made with `reject(finding, at: part)`.
 Round: struct {
     round: Int,
     program: CheckedProgram,
     new_items: [Declaration],
     functions: [FunctionInfo],
+    types: [TypeInfo],
+    entry_module: String{""},
 }
 
 /// A file a build makes (`compiler.emitted`, `build.before_write`,
@@ -458,12 +486,34 @@ schema: fn() -> SchemaSnapshot
 #Import(jet.compiler, symbol: "compiler.receipt")
 receipt: fn(path: String) -> RunReceipt MetadataError!
 
+// Core-internal comptime reads of the active build's package permission
+// purposes, per-call resolved target, and authorized project-relative source
+// directory snapshot (strictly within pre-authorized build sources, zero
+// ambient FS access).
+#Import(jet.compiler, symbol: "compiler.__build_purposes")
+priv __build_purposes: fn() -> [String]
+
+#Import(jet.compiler, symbol: "compiler.__call_target")
+priv __call_target: fn(module_name: String, caller: String, file: String) -> String
+
+#Import(jet.compiler, symbol: "compiler.__list_source_dir")
+priv __list_source_dir: fn(caller_file: String, relative_dir: String) -> [String]?
+
+#Import(jet.compiler, symbol: "compiler.__read_authorized_source")
+priv __read_authorized_source: fn(caller_file: String, relative_path: String) -> String?
+
 /// The facts of `kind` in `source`, in the source's canonical order: a
 /// program's types, then its functions, each in declaration order; a run's
 /// claim, then its sections in name order, then its record links in the
 /// receipt's order. Facts a query can't answer completely are a
 /// `MetadataError`, never a shorter list: more matches than `limit` is
 /// `Truncated`, and a kind the source's store doesn't hold is `Unsupported`.
+///
+/// ```jet
+/// snap: SchemaSnapshot{id: SnapshotID{digest: "v1"}, facts: [SchemaFact]{SchemaFact{kind: FactKind.Marker, name: "Demo", scope: [String]{"fn"}}}}
+/// rows: query(FactSource.Schema{snapshot: snap}, FactKind.Marker) !! panic("query")
+/// rows.len() // => 1
+/// ```
 query: fn(source: FactSource, kind: FactKind, at: QueryTime?{None}, limit: Int?{None}) -> [Fact] MetadataError! {
     ^rows: [Fact]{}
     if source == {
@@ -486,10 +536,10 @@ query: fn(source: FactSource, kind: FactKind, at: QueryTime?{None}, limit: Int?{
                 return Err(fact_kind_refusal(kind, "program"))
             }
             revision: SnapshotID{digest: program.revision()}
-            loop package in program.packages() {
-                loop info in package.types {
+            loop package_value in program.packages() {
+                loop info in package_value.types {
                     ^seen: [String]{}
-                    scope: FactScope{package: package.name.copy(), module: info.module.copy(), item: info.name.copy()}
+                    scope: FactScope{package: package_value.name.copy(), module: info.module.copy(), item: info.name.copy()}
                     if kind == FactKind.Marker {
                         loop marker in info.markers {
                             rows.push(program_fact(kind, marker.name, info.identity.identity, scope, revision, ^seen))
@@ -508,10 +558,10 @@ query: fn(source: FactSource, kind: FactKind, at: QueryTime?{None}, limit: Int?{
                 }
             }
             if kind == FactKind.Read {
-                loop package in program.packages() {
-                    loop function in package.functions {
+                loop package_value in program.packages() {
+                    loop function in package_value.functions {
                         ^seen: [String]{}
-                        scope: FactScope{package: package.name.copy(), module: function.module.copy(), item: function.name.copy()}
+                        scope: FactScope{package: package_value.name.copy(), module: function.module.copy(), item: function.name.copy()}
                         loop fact in function.facts {
                             rows.push(program_fact(kind, fact.name, function.identity, scope, revision, ^seen))
                         }
@@ -519,25 +569,25 @@ query: fn(source: FactSource, kind: FactKind, at: QueryTime?{None}, limit: Int?{
                 }
             }
         }
-        .Run(receipt) -> {
+        .Run(receipt_value) -> {
             if at != None {
                 return Err(MetadataError{kind: MetadataFailure.Unsupported{capability: "a time view of a run receipt"}, query: "query", source: None})
             }
-            digest: SnapshotID{digest: receipt.digest.copy()}
+            digest: SnapshotID{digest: receipt_value.digest.copy()}
             if kind == {
-                .Claim -> rows.push(run_fact(kind, receipt.claim.left, receipt.claim.right, receipt.claim.left, digest))
+                .Claim -> rows.push(run_fact(kind, receipt_value.claim.left, receipt_value.claim.right, receipt_value.claim.left, digest))
                 .Section -> {
-                    loop section in receipt.sections {
+                    loop section in receipt_value.sections {
                         rows.push(run_fact(kind, section.left, section.right, section.left, digest))
                     }
                 }
                 .Consumed -> {
-                    loop link in receipt.consumed {
+                    loop link in receipt_value.consumed {
                         rows.push(run_fact(kind, link.right, link.left, "{link.left}/{link.right}", digest))
                     }
                 }
                 .Produced -> {
-                    loop link in receipt.produced {
+                    loop link in receipt_value.produced {
                         rows.push(run_fact(kind, link.right, link.left, "{link.left}/{link.right}", digest))
                     }
                 }

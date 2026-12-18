@@ -1,0 +1,336 @@
+// Pure Python declaration parser and supervised worker renderer for the
+// external `python` bridge package.
+//
+// Accepts top-level typed scalar `def name(p: scalar, ...) -> scalar:`
+// declarations alongside bridge directives (`module:`, `dep:`, `mode:`,
+// `runtime:`, `source:`, `target:`, `toolchain:`). Supervised out-of-process
+// worker isolation is the default execution mode; in-process embedding is
+// opt-in via `mode: inprocess`.
+
+/// Execution isolation mode for a Python bridge binding.
+PyExecutionMode: enum {
+    /// Default: supervised worker process with bounded framing and error laundering.
+    SupervisedWorker,
+    /// Opt-in: direct in-process CPython embedding behind `#Raw` scrubbing.
+    InProcess,
+}
+
+/// Typed scalar annotations crossing the Python bridge ABI.
+PyScalar: enum {
+    PyInt,
+    PyFloat,
+    PyBool,
+
+    jet_type: fn(self) -[]> String {
+        if self == {
+            .PyInt -> "Int"
+            .PyFloat -> "Float"
+            .PyBool -> "Bool"
+        }
+    }
+
+    worker_kind: fn(self) -[]> String {
+        if self == {
+            .PyInt -> "int"
+            .PyFloat -> "float"
+            .PyBool -> "bool"
+        }
+    }
+}
+
+/// One typed parameter of a bound Python function.
+PyParam: struct {
+    name: String,
+    scalar: PyScalar,
+}
+
+/// One top-level typed scalar Python function.
+PyFunction: struct {
+    name: String,
+    params: [PyParam],
+    result: PyScalar,
+}
+
+/// Complete compile-time plan parsed from a `PyBridge{ ... }` DSL body.
+PyBridgePlan: struct {
+    module_name: String,
+    dep_key: String,
+    dep_spec: String,
+    runtime: String,
+    mode: PyExecutionMode,
+    source_files: [String],
+    target: String,
+    toolchain_fingerprint: String,
+    functions: [PyFunction],
+    raw_source: String,
+}
+
+priv PY_DEFAULT_RUNTIME: "python3"
+
+priv py_is_word: fn(code: Int) -[]> Bool {
+    (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code == 95
+}
+
+priv py_is_ident: fn(value: String) -[]> Bool {
+    bytes: value.trim().bytes()
+    if bytes.len() == 0 { return false }
+    first: Int{bytes[0]}
+    if first >= 48 && first <= 57 { return false }
+    loop byte in bytes {
+        if !py_is_word(Int{byte}) { return false }
+    }
+    true
+}
+
+priv py_strip_quotes: fn(text: String) -[]> String {
+    trimmed: text.trim()
+    if trimmed.len() >= 2 && trimmed.starts_with("\"") && trimmed.ends_with("\"") {
+        return trimmed.removeprefix("\"").removesuffix("\"")
+    }
+    trimmed.copy()
+}
+
+priv py_find_byte: fn(bytes: [U8], target: Int, from: Int) -[]> Int {
+    ^i: if from < 0 { 0 } else { from }
+    loop i < bytes.len() {
+        if (Int{bytes[i]}) == target { return i }
+        i += 1
+    }
+    -1
+}
+
+priv py_scalar_of: fn(name: String) -[]> PyScalar? {
+    if name == {
+        "int" -> Val(PyScalar.PyInt)
+        "float" -> Val(PyScalar.PyFloat)
+        "bool" -> Val(PyScalar.PyBool)
+        else -> None
+    }
+}
+
+priv py_snake_ident: fn(raw: String, fallback: String) -[]> String {
+    bytes: raw.bytes()
+    ^out: [U8]{}
+    ^prev_sep: true
+    ^prev_lower: false
+    loop byte in bytes {
+        code: Int{byte}
+        if code >= 65 && code <= 90 {
+            if prev_lower && !prev_sep && out.len() > 0 { out.push(U8{95}) }
+            out.push(U8{code + 32})
+            prev_sep = false
+            prev_lower = false
+        } else if (code >= 97 && code <= 122) || (code >= 48 && code <= 57) {
+            out.push(byte)
+            prev_sep = false
+            prev_lower = code >= 97 && code <= 122
+        } else {
+            if !prev_sep && out.len() > 0 {
+                out.push(U8{95})
+                prev_sep = true
+            }
+            prev_lower = false
+        }
+    }
+    loop out.len() > 0 && (Int{out[out.len() - 1]}) == 95 { _: out.pop() }
+    if out.len() == 0 { return fallback.copy() }
+    String.from_bytes(out) !! fallback.copy()
+}
+
+priv py_parse_params: fn(params_src: String, line_num: Int, span: DSLSpan, errors: ^[DSLError]) -[]> [PyParam] {
+    ^out: [PyParam]{}
+    if params_src.trim() == "" { return out }
+    loop raw in params_src.split(",") {
+        param: raw.trim()
+        if param.contains("=") || param.starts_with("*") {
+            errors.push(DSLError{span: span, message: "line {line_num}: default and variadic Python parameters are not in the typed ABI", fix: "Declare explicit typed scalar parameters without defaults or `*`/`**`."})
+            return out
+        }
+        bytes: param.bytes()
+        colon: py_find_byte(bytes, 58, 0)
+        if colon < 0 {
+            errors.push(DSLError{span: span, message: "line {line_num}: Python parameter `{param}` needs a scalar annotation", fix: "Annotate the parameter with `int`, `float`, or `bool`."})
+            return out
+        }
+        pname: DSLSpan.byte_slice(bytes, 0, colon).trim()
+        annotation: DSLSpan.byte_slice(bytes, colon + 1, bytes.len()).trim()
+        if !py_is_ident(pname) {
+            errors.push(DSLError{span: span, message: "line {line_num}: `{pname}` is not a bindable Python parameter", fix: "Use an ASCII identifier for the parameter name."})
+            return out
+        }
+        scalar: py_scalar_of(annotation) ?? {
+            errors.push(DSLError{span: span, message: "line {line_num}: Python type `{annotation}` is outside the typed scalar ABI", fix: "Use `int`, `float`, or `bool`."})
+            return out
+        }
+        out.push(PyParam{name: pname, scalar: scalar})
+    }
+    out
+}
+
+/// Parses a `PyBridge{ ... }` DSL body into a `PyBridgePlan`, tokens, and errors.
+py_bridge_parse_body: fn(raw: String) -[]> DSLParseResult<PyBridgePlan, DSLSlot> {
+    ^module_name: ""
+    ^dep_key: PY_DEFAULT_RUNTIME.copy()
+    ^dep_spec: "c@system"
+    ^runtime: PY_DEFAULT_RUNTIME
+    ^mode: PyExecutionMode.SupervisedWorker
+    ^source_files: [String]{}
+    ^target: ""
+    ^toolchain: ""
+    ^functions: [PyFunction]{}
+    ^tokens: [DSLToken]{}
+    ^errors: [DSLError]{}
+    ^offset: 0
+    ^line_num: 0
+    loop raw_line in raw.split("\n") {
+        line_num += 1
+        line_len: raw_line.bytes().len()
+        span: DSLSpan{start: offset, end: offset + line_len}
+        line: raw_line.trim()
+        if line == "" || line.starts_with("#") || line.starts_with("//") {
+            offset += line_len + 1
+            skip
+        }
+        if {
+            line.starts_with("module:") -> {
+                tokens.push(DSLToken.keyword(offset, offset + line_len))
+                module_name = py_strip_quotes(line.removeprefix("module:"))
+            }
+            line.starts_with("dep_key:") -> {
+                tokens.push(DSLToken.keyword(offset, offset + line_len))
+                dep_key = py_strip_quotes(line.removeprefix("dep_key:"))
+            }
+            line.starts_with("dep:") -> {
+                tokens.push(DSLToken.keyword(offset, offset + line_len))
+                dep_spec = line.removeprefix("dep:").trim()
+            }
+            line.starts_with("runtime:") -> {
+                tokens.push(DSLToken.keyword(offset, offset + line_len))
+                value: py_strip_quotes(line.removeprefix("runtime:"))
+                if value != "" { runtime = value }
+            }
+            line.starts_with("mode:") -> {
+                tokens.push(DSLToken.keyword(offset, offset + line_len))
+                value: py_strip_quotes(line.removeprefix("mode:"))
+                if value == {
+                    "supervised" | "worker" | "supervised_worker" -> mode = PyExecutionMode.SupervisedWorker
+                    "inprocess" | "in_process" -> mode = PyExecutionMode.InProcess
+                    else -> errors.push(DSLError{span: span, message: "line {line_num}: unknown Python bridge mode `{value}`", fix: "Use `mode: supervised` (default) or `mode: inprocess`."})
+                }
+            }
+            line.starts_with("source:") -> {
+                tokens.push(DSLToken.keyword(offset, offset + line_len))
+                value: py_strip_quotes(line.removeprefix("source:"))
+                if value != "" { source_files.push(value) }
+            }
+            line.starts_with("target:") -> {
+                tokens.push(DSLToken.keyword(offset, offset + line_len))
+                target = py_strip_quotes(line.removeprefix("target:"))
+            }
+            line.starts_with("toolchain:") -> {
+                tokens.push(DSLToken.keyword(offset, offset + line_len))
+                toolchain = py_strip_quotes(line.removeprefix("toolchain:"))
+            }
+            line.starts_with("async def ") -> {
+                errors.push(DSLError{span: span, message: "line {line_num}: async Python functions need an async FFI adapter", fix: "Declare a synchronous scalar `def` function."})
+            }
+            line.starts_with("def ") -> {
+                tokens.push(DSLToken.func(offset, offset + line_len))
+                sig: line.removeprefix("def ")
+                sig_bytes: sig.bytes()
+                open: py_find_byte(sig_bytes, 40, 0)
+                if open < 0 {
+                    errors.push(DSLError{span: span, message: "line {line_num}: Python function has no parameter list", fix: "Write `def name(arg: int) -> int:`."})
+                    offset += line_len + 1
+                    skip
+                }
+                fname: DSLSpan.byte_slice(sig_bytes, 0, open).trim()
+                if !py_is_ident(fname) || fname == "take_error" {
+                    errors.push(DSLError{span: span, message: "line {line_num}: `{fname}` is not a bindable Python function name", fix: "Use an identifier other than reserved `take_error`."})
+                    offset += line_len + 1
+                    skip
+                }
+                close: py_find_byte(sig_bytes, 41, open + 1)
+                if close < 0 {
+                    errors.push(DSLError{span: span, message: "line {line_num}: Python function `{fname}` has no closed parameter list", fix: "Close the parameter list with `)`."})
+                    offset += line_len + 1
+                    skip
+                }
+                before_errs: errors.len()
+                params: py_parse_params(DSLSpan.byte_slice(sig_bytes, open + 1, close), line_num, span, ^errors)
+                if errors.len() > before_errs {
+                    offset += line_len + 1
+                    skip
+                }
+                tail: DSLSpan.byte_slice(sig_bytes, close + 1, sig_bytes.len()).trim()
+                if !tail.starts_with("->") {
+                    errors.push(DSLError{span: span, message: "line {line_num}: Python function `{fname}` needs a scalar return annotation", fix: "Write `-> int:`, `-> float:`, or `-> bool:`."})
+                    offset += line_len + 1
+                    skip
+                }
+                ret_raw: tail.removeprefix("->").trim()
+                ret_clean: if ret_raw.ends_with(":") { ret_raw.removesuffix(":").trim() } else { ret_raw }
+                result: py_scalar_of(ret_clean) ?? {
+                    errors.push(DSLError{span: span, message: "line {line_num}: Python type `{ret_clean}` is outside the typed scalar ABI", fix: "Return `int`, `float`, or `bool`."})
+                    offset += line_len + 1
+                    skip
+                }
+                ^dup: false
+                loop existing in functions {
+                    if existing.name == fname { dup = true }
+                }
+                if dup {
+                    errors.push(DSLError{span: span, message: "line {line_num}: Python function `{fname}` is declared more than once", fix: "Remove the duplicate declaration."})
+                } else {
+                    functions.push(PyFunction{name: fname, params: params, result: result})
+                }
+            }
+            else -> {}
+        }
+        offset += line_len + 1
+    }
+    if functions.len() == 0 && errors.len() == 0 {
+        errors.push(DSLError{span: DSLSpan{start: 0, end: 0}, message: "the Python bridge declaration has no top-level typed scalar functions", fix: "Declare at least one `def name(x: int) -> int:` entry."})
+    }
+    plan: PyBridgePlan{
+        module_name: module_name,
+        dep_key: dep_key,
+        dep_spec: dep_spec,
+        runtime: runtime,
+        mode: mode,
+        source_files: source_files,
+        target: target,
+        toolchain_fingerprint: toolchain,
+        functions: functions,
+        raw_source: raw.copy(),
+    }
+    DSLParseResult<PyBridgePlan, DSLSlot>{shape: Val(plan), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: tokens, errors: errors}
+}
+
+py_bridge_snake_ident: fn(raw: String, fallback: String) -[]> String {
+    py_snake_ident(raw, fallback)
+}
+
+/// Renders the supervised Python worker dispatch script for `functions`.
+py_bridge_render_worker: fn(functions: [PyFunction]) -[]> String {
+    ^out: [String]{
+        "import contextlib",
+        "import importlib.util",
+        "import math",
+        "import sys",
+        "",
+        "KINDS = {{",
+    }
+    loop func in functions {
+        ^kinds: [String]{}
+        loop p in func.params { kinds.push("\"{p.scalar.worker_kind()}\"") }
+        out.push("    \"{func.name}\": [{kinds.join(", ")}],")
+    }
+    out.push("}}")
+    out.push("RESULTS = {{")
+    loop func in functions {
+        out.push("    \"{func.name}\": \"{func.result.worker_kind()}\",")
+    }
+    out.push("}}")
+    out.join("\n")
+}

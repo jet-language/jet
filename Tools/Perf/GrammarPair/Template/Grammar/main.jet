@@ -1,0 +1,303 @@
+// The grammar arm of the template grammar pair (Tools/Perf/GrammarPair.jet):
+// core.text.template's `TemplateDoc`, `TagBody`, and `RawTagBody` grammars from
+// Core/Text/Template.jet, run N times over the corpus. Hand/main.jet runs the
+// pre-cutover delimiter scanner, and both print the exact same digest.
+use {
+    core.grammar.[Grammar]
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+#Equatable
+NodeKind: enum {
+    Text,
+    Escaped,
+    Raw,
+    Section,
+    Inverted,
+    Close,
+}
+
+TNode: struct {
+    kind: NodeKind,
+    text: String,
+    close: Int,
+}
+
+// copy: Core/Text/Template.jet `TemplateDoc`, `TagBody`, and `RawTagBody`.
+TemplateDoc: Grammar{
+        template_doc    : lead=text_run? tags+=tag_and_text* trail=LBRACE? EOF ;
+        text_run        : lead=PLAIN tail+=brace_text*        # PlainFirst
+                        | tail+=brace_text+                   # BraceFirst
+                        ;
+        brace_text      : LBRACE text=PLAIN ;
+        tag_and_text    : tag=tpl_tag tail=text_run? ;
+        tpl_tag         : RAW_OPEN body=raw_content? RAW_CLOSE # RawTag
+                        | TAG_OPEN body=tag_content? TAG_CLOSE # Tag
+                        ;
+        raw_content     : lead=RAW_PLAIN tail+=raw_rbrace*    # PlainFirst
+                        | tail+=raw_rbrace+                   # BraceFirst
+                        ;
+        raw_rbrace      : RBRACE2 text=RAW_PLAIN              # Two
+                        | RBRACE1 text=RAW_PLAIN              # One
+                        ;
+        tag_content     : lead=TAG_PLAIN_FIRST tail+=tag_rbrace* # PlainFirst
+                        | tail+=tag_rbrace+                      # BraceFirst
+                        ;
+        tag_rbrace      : RBRACE1 text=TAG_PLAIN ;
+        RAW_OPEN        : '\u{7B}\u{7B}\u{7B}' ;
+        RAW_CLOSE       : '\u{7D}\u{7D}\u{7D}' ;
+        TAG_OPEN        : '\u{7B}\u{7B}' ;
+        TAG_CLOSE       : '\u{7D}\u{7D}' ;
+        RBRACE2         : '\u{7D}\u{7D}' ;
+        RBRACE1         : '\u{7D}' ;
+        RAW_PLAIN       : [^\u{7D}]+ ;
+        TAG_PLAIN_FIRST : [^\u{7B}\u{7D}] [^\u{7D}]* ;
+        TAG_PLAIN       : [^\u{7D}]+ ;
+        PLAIN           : [^\u{7B}]+ ;
+        LBRACE          : '\u{7B}' ;
+}
+
+TagBody: Grammar{
+        tag_body     : lead=WS? inner=tag_inner EOF ;
+        tag_inner    : '!' body=COMMENT_BODY?                # Comment
+                     | '#' gap=WS? name=field_name trail=WS? # Section
+                     | '^' gap=WS? name=field_name trail=WS? # Inverted
+                     | '/' gap=WS? name=field_name trail=WS? # Close
+                     | name=escaped_name trail=WS?           # Escaped
+                     ;
+        field_name   : '.'                                   # Current
+                     | first=SEG rest+=dot_seg*              # Dotted
+                     ;
+        escaped_name : '.'                                   # Current
+                     | first=ESC_SEG rest+=dot_seg*          # Dotted
+                     ;
+        dot_seg      : '.' seg=SEG ;
+        COMMENT_BODY : [\u{0}-\u{10FFFF}]+ ;
+        ESC_SEG      : [^!#^/. \t\r\n\u{7B}\u{7D}] [^. \t\r\n\u{7B}\u{7D}]* ;
+        SEG          : [^. \t\r\n\u{7B}\u{7D}]+ ;
+        WS           : [ \t\r\n]+ ;
+}
+
+RawTagBody: Grammar{
+        raw_tag_body : lead=WS? name=raw_name trail=WS? EOF ;
+        raw_name     : '.'                                   # Current
+                     | first=RAW_SEG rest+=raw_dot_seg*      # Dotted
+                     ;
+        raw_dot_seg  : '.' seg=RAW_SEG ;
+        RAW_SEG      : [^. \t\r\n\u{7B}\u{7D}]+ ;
+        WS           : [ \t\r\n]+ ;
+}
+
+join_text_run: fn(trun: TextRun) -> String {
+    ^out: ""
+    if trun == {
+        .PlainFirst(lead, tail) -> {
+            out = lead.copy()
+            loop b in tail { out = "{out}\u{7B}{b.text}" }
+        }
+        .BraceFirst(tail) -> {
+            loop b in tail { out = "{out}\u{7B}{b.text}" }
+        }
+    }
+    out
+}
+
+join_raw_content: fn(c: RawContent) -> String {
+    ^out: ""
+    if c == {
+        .PlainFirst(lead, tail) -> {
+            out = lead.copy()
+            loop b in tail {
+                if b == {
+                    .Two(t) -> out = "{out}\u{7D}\u{7D}{t}"
+                    .One(t) -> out = "{out}\u{7D}{t}"
+                }
+            }
+        }
+        .BraceFirst(tail) -> {
+            loop b in tail {
+                if b == {
+                    .Two(t) -> out = "{out}\u{7D}\u{7D}{t}"
+                    .One(t) -> out = "{out}\u{7D}{t}"
+                }
+            }
+        }
+    }
+    out
+}
+
+join_tag_content: fn(c: TagContent) -> String {
+    ^out: ""
+    if c == {
+        .PlainFirst(lead, tail) -> {
+            out = lead.copy()
+            loop b in tail { out = "{out}\u{7D}{b.text}" }
+        }
+        .BraceFirst(tail) -> {
+            loop b in tail { out = "{out}\u{7D}{b.text}" }
+        }
+    }
+    out
+}
+
+field_name_text: fn(name: FieldName) -> String {
+    if name == {
+        .Current -> "."
+        .Dotted(first, rest) -> {
+            ^parts: [String]{first.copy()}
+            loop seg in rest { parts.push(seg.seg.copy()) }
+            parts.join(".")
+        }
+    }
+}
+
+escaped_name_text: fn(name: EscapedName) -> String {
+    if name == {
+        .Current -> "."
+        .Dotted(first, rest) -> {
+            ^parts: [String]{first.copy()}
+            loop seg in rest { parts.push(seg.seg.copy()) }
+            parts.join(".")
+        }
+    }
+}
+
+raw_name_text: fn(name: RawName) -> String {
+    if name == {
+        .Current -> "."
+        .Dotted(first, rest) -> {
+            ^parts: [String]{first.copy()}
+            loop seg in rest { parts.push(seg.seg.copy()) }
+            parts.join(".")
+        }
+    }
+}
+
+parse_tpl: fn(source: String) -> [TNode]? {
+    parsed: TemplateDoc.parse(source) !! return None
+    ^nodes: [TNode]{}
+    ^open: [Int]{}
+    if parsed.lead == .Val(trun) {
+        nodes.push(TNode{kind: .Text, text: join_text_run(trun), close: -1})
+    }
+    loop item in parsed.tags {
+        if item.tag == {
+            .RawTag(body_opt) -> {
+                body: body_opt.copy() ?? return None
+                raw_parsed: RawTagBody.parse(join_raw_content(body)) !! return None
+                nodes.push(TNode{kind: .Raw, text: raw_name_text(raw_parsed.name), close: -1})
+            }
+            .Tag(body_opt) -> {
+                body: body_opt.copy() ?? return None
+                tag_parsed: TagBody.parse(join_tag_content(body)) !! return None
+                if tag_parsed.inner == {
+                    .Comment(_) -> {}
+                    .Section(_, name, _) -> {
+                        open.push(nodes.len())
+                        nodes.push(TNode{kind: .Section, text: field_name_text(name), close: -1})
+                    }
+                    .Inverted(_, name, _) -> {
+                        open.push(nodes.len())
+                        nodes.push(TNode{kind: .Inverted, text: field_name_text(name), close: -1})
+                    }
+                    .Close(_, name, _) -> {
+                        cname: field_name_text(name)
+                        if open.len() == 0 { return None }
+                        opener: open[open.len() - 1]
+                        if nodes[opener].text != cname { return None }
+                        _: open.pop()
+                        nodes[opener].close = nodes.len()
+                        nodes.push(TNode{kind: .Close, text: cname, close: -1})
+                    }
+                    .Escaped(name, _) -> {
+                        nodes.push(TNode{kind: .Escaped, text: escaped_name_text(name), close: -1})
+                    }
+                }
+            }
+        }
+        if item.tail == .Val(trun) {
+            nodes.push(TNode{kind: .Text, text: join_text_run(trun), close: -1})
+        }
+    }
+    if parsed.trail != None {
+        if nodes.len() > 0 && nodes[nodes.len() - 1].kind == .Text {
+            nodes[nodes.len() - 1].text = "{nodes[nodes.len() - 1].text}\u{7B}"
+        } else {
+            nodes.push(TNode{kind: .Text, text: "\u{7B}", close: -1})
+        }
+    }
+    if open.len() > 0 { return None }
+    Val(nodes)
+}
+
+corpus_docs: fn(raw: String) -> [String] {
+    ^docs: [String]{}
+    loop doc in raw.split("\n%%\n") {
+        if doc != "" { docs.push(doc) }
+    }
+    docs
+}
+
+read_all: fn(docs: [String]) -> [[TNode]?] {
+    ^out: [[TNode]?]{}
+    loop d in docs { out.push(parse_tpl(d)) }
+    out
+}
+
+node_sum: fn(rows: [[TNode]?]) -> Int {
+    ^sum: 0
+    loop row in rows {
+        if row == .Val(nodes) { sum += nodes.len() }
+    }
+    sum
+}
+
+mix: fn(hash: Int, s: String) -> Int {
+    ^h: hash
+    loop b in s.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [[TNode]?]) -> String {
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        nodes: row.copy() ?? {
+            refused += 1
+            hash = mix(hash, "refused")
+            skip
+        }
+        hash = mix(hash, "N:{nodes.len()}")
+        loop n in nodes {
+            tag: if n.kind == {
+                .Text -> "T"
+                .Escaped -> "E"
+                .Raw -> "R"
+                .Section -> "S"
+                .Inverted -> "I"
+                .Close -> "C"
+            }
+            hash = mix(hash, "{tag}:{n.text}:{n.close}")
+        }
+    }
+    "templates {rows.len()} refused {refused} hash {hash}"
+}
+
+run: fn(args: Args) {
+    raw: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    docs: corpus_docs(raw)
+    first: read_all(docs)
+    per_pass: node_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += node_sum(read_all(docs))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

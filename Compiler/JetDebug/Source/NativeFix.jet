@@ -22,15 +22,489 @@
 // in its old code, would pass it the old ones, when it changes the entry
 // the program has already run, or when it reaches a runtime routine the
 // image does not hold.
-use jet_backend.[X64CompiledFunction, X64Data, X64DebugEncoding, X64DebugMember, X64DebugType, X64DebugTypeKind, X64DebugVariable, X64FunctionDebug, X64FunctionID, X64FunctionSource, X64Jetline, X64JetlineFunction, X64ModuleDebug, X64ObjectModule, X64Reloc, X64_RELOC_DATA, X64_RELOC_FUNCTION, X64_RELOC_RUNTIME, X64_RELOC_RUNTIME_DATA, link_debug_addr, link_debug_le, x64_jetline_find, x64_jetline_rows, x64_jetline_text, x64_reloc_data, x64_reloc_function, x64_reloc_runtime, x64_reloc_symbol]
+use emission: jet_backend.emission
+use {
+    backend: jet_backend.common
+    jetline: jet_backend.jetline
+}
 
+// The running version of one function: its address and code.
+Running: struct {
+    address: Int,
+    code: [U8],
+}
+
+// How many unnamed pointers and typedefs a parameter's type is followed
+// through to the type it is spelled by (native_fix_parameters).
+TYPE_DEPTH: 8
+
+// The fix in `fixed` that last replaced the code at `address`, following
+// each later fix of the code it placed: its index, -1 when none did.
+fix_latest: fn(address: Int, fixed: [shared.NativeFixed]) -> Int {
+    ^latest: -1
+    ^current: address
+    loop (k, placed) in fixed {
+        if placed.was == current {
+            latest = k
+            current = placed.address
+        }
+    }
+    latest
+}
+
+// The running versions of the functions named `name`: for each sized
+// symbol of that name in the table's order, the latest code a fix placed
+// over it, else the image's own from `text` (the `.text` bytes loaded at
+// `text_address`); then the latest of each function a fix placed that the
+// program didn't run before.
+fix_runnings: fn(name: String, symbols: shared.Symbols, text: [U8], text_address: Int, fixed: [shared.NativeFixed]) -> [Running] {
+    ^runnings: [Running]{}
+    if name == "" { return runnings }
+    if symbols.slots.get(name) == .Val(slot) {
+        loop symbol in symbols.named[slot] {
+            start: symbol.address - text_address
+            if symbol.size <= 0 || start < 0 || start + symbol.size > text.len() { skip }
+            last: fix_latest(symbol.address, fixed)
+            if {
+                last >= 0 -> {
+                    runnings.push(Running{address: fixed[last].address, code: fixed[last].code[0..<fixed[last].code.len()]})
+                }
+                else -> {
+                    runnings.push(Running{address: symbol.address, code: text[start..<start + symbol.size]})
+                }
+            }
+        }
+    }
+    loop (k, placed) in fixed {
+        if placed.name != name || placed.was >= 0 { skip }
+        last: fix_latest(placed.address, fixed)
+        at: if last >= 0 { last } else { k }
+        runnings.push(Running{address: fixed[at].address, code: fixed[at].code[0..<fixed[at].code.len()]})
+    }
+    runnings
+}
+
+// Which of `runnings` (native_fix_runnings of its name) runs `function`,
+// the `ordinal`th of the compile's functions of that name: the one at the
+// same place when its code is the function's, else the first whose code
+// is, else the one at the same place (or the first), whose code the
+// function's changes. -1 when the program runs none of that name.
+fix_pick: fn(function: emission.X64CompiledFunction, ordinal: Int, runnings: [Running]) -> Int {
+    if runnings.len() == 0 { return -1 }
+    if ordinal < runnings.len() && same_bytes(function, runnings[ordinal]) {
+        return ordinal
+    }
+    loop (k, running) in runnings {
+        if same_bytes(function, running) { return k }
+    }
+    if ordinal < runnings.len() { return ordinal }
+    0
+}
+
+// The key a relocation target is known by in NativeFixTargets.clashed.
+fix_key: fn(reloc: emission.X64Reloc, runtime_symbols: [String]) -> String {
+    if reloc.kind == emission.X64_RELOC_FUNCTION { return "f{reloc.target}" }
+    if reloc.kind == emission.X64_RELOC_DATA { return "d{reloc.target}" }
+    "r{emission.x64_reloc_symbol(reloc, runtime_symbols)}"
+}
+
+// Whether `code` is `running`'s code but for the rel32 fields `function`'s
+// relocations hold.
+same_bytes: fn(function: emission.X64CompiledFunction, running: Running) -> Bool {
+    if function.code.len() != running.code.len() { return false }
+    ^masked: [loop _ in 0..<function.code.len() { false }]
+    loop reloc in function.relocs {
+        loop k in reloc.at..<reloc.at + 4 {
+            if k < masked.len() { masked[k] = true }
+        }
+    }
+    loop k in 0..<function.code.len() {
+        if !masked[k] && function.code[k] != running.code[k] { return false }
+    }
+    true
+}
+
+// The address the rel32 field at `at` of `running` reaches.
+fix_reached: fn(running: Running, at: Int) -> Int {
+    running.address + at + 4 + shared.number2(running.code, at, 4, emission.X64DebugEncoding.Signed)
+}
+
+// Record that `reloc`'s target lives at `address`.
+learn: fn(targets: ^shared.Targets, reloc: emission.X64Reloc, runtime_symbols: [String], address: Int) {
+    key: fix_key(reloc, runtime_symbols)
+    if targets.clashed.get(key) != None {
+        return
+    }
+    known: fix_known(targets, reloc, runtime_symbols)
+    if known == .Val(found) {
+        if found != address { targets.clashed[key] = true }
+        return
+    }
+    if reloc.kind == emission.X64_RELOC_FUNCTION { targets.functions[reloc.target] = address } else if reloc.kind == emission.X64_RELOC_DATA {
+        targets.data[reloc.target] = address
+    } else { targets.runtime[emission.x64_reloc_symbol(reloc, runtime_symbols)] = address }
+}
+
+// Where the running code reaches `reloc`'s target; None when no unchanged code
+// reaches it or two places do.
+fix_known: fn(targets: shared.Targets, reloc: emission.X64Reloc, runtime_symbols: [String]) -> Int? {
+    if targets.clashed.get(fix_key(reloc, runtime_symbols)) != None { return None }
+    if reloc.kind == emission.X64_RELOC_FUNCTION { return targets.functions.get(reloc.target) }
+    if reloc.kind == emission.X64_RELOC_DATA { return targets.data.get(reloc.target) }
+    targets.runtime.get(emission.x64_reloc_symbol(reloc, runtime_symbols))
+}
+
+// How the edit's struct `ty`, whose members are rows of `members`, differs
+// from the running image: None when the image has no struct of that name or
+// one of them has the same layout. One name can belong to many structs (each
+// instance of a generic type, such as a Result's `Ok`, and same-named types
+// of other modules), so the edit's struct changed only when none of them
+// matches it; the change shown is the one against the first.
+layout_change: fn(image: shared.NativeImage, ty: emission.X64DebugType, members: [emission.X64DebugMember]) -> String? {
+    ^first: ""
+    loop (_, old) in image.types {
+        if old.name != ty.name || old.tag != shared.NATIVE_TAG_STRUCT || old.group < 0 { skip }
+        change: layout_against(image.members[old.group], old.size, ty, members) ?? return None
+        if first == "" { first = change }
+    }
+    if first == "" { return None }
+    Val(first)
+}
+
+layout_against: fn(before: [shared.NativeMember], old_size: Int, ty: emission.X64DebugType, members: [emission.X64DebugMember]) -> String? {
+    end: ty.first + ty.count
+    loop at in ty.first..<end {
+        member: members[at]
+        ^found: false
+        loop was in before {
+            if was.name != member.name { skip }
+            found = true
+            if was.offset != member.offset { return Val("field `{member.name}` moved") }
+        }
+        if !found { return Val("field `{member.name}` added") }
+    }
+    loop was in before {
+        ^kept: false
+        loop at in ty.first..<end {
+            if members[at].name == was.name { kept = true }
+        }
+        if !kept { return Val("field `{was.name}` removed") }
+    }
+    if old_size != ty.size { return Val("its size changed from {old_size} to {ty.size} bytes") }
+    None
+}
+
+// Why the edit's types can't be swapped in: the first struct whose layout
+// changed, by its Jet spelling, with its field. None when every struct the
+// image knows keeps its layout.
+layouts: fn(image: shared.NativeImage, object: emission.X64ObjectModule) -> String? {
+    loop ty in object.debug.types {
+        if ty.name == "" || ty.kind != .Struct { skip }
+        if layout_change(image, ty, object.debug.members) == .Val(change) {
+            return Val("`{shared.jet_spelling(ty.name)}` changed its layout ({change})")
+        }
+    }
+    None
+}
+
+// The Jet spelling of the edit's debug type `ty`: an unnamed pointer or
+// typedef is spelled by the type it reaches.
+type_shown: fn(debug_info: emission.X64ModuleDebug, ty: Int, depth: Int) -> String {
+    if ty < 0 || ty >= debug_info.types.len() { return "?" }
+    found: debug_info.types[ty]
+    if found.name != "" { return shared.jet_spelling(found.name) }
+    if depth >= TYPE_DEPTH { return "?" }
+    if found.kind == {
+        .Pointer | .Typedef -> type_shown(debug_info, found.target, depth + 1)
+        .Base | .Struct | .Union | .Enum | .Variants | .Opaque -> "?"
+    }
+}
+
+// The image's type `ty`, spelled as native_fix_type_shown spells the
+// edit's.
+image_type: fn(image: shared.NativeImage, ty: Int, depth: Int) -> String {
+    found: image.types.get(ty) ?? return "?"
+    if found.name != "" { return shared.jet_spelling(found.name) }
+    if depth < TYPE_DEPTH && (found.tag == shared.NATIVE_TAG_POINTER || found.tag == shared.NATIVE_TAG_TYPEDEF) {
+        return image_type(image, found.target, depth + 1)
+    }
+    "?"
+}
+
+// The parameters of the function the program runs at `address`, spelled
+// as native_fix_parameters spells the edit's: those of the function an
+// earlier fix placed there, else the image's; None when neither knows a
+// function there.
+running_parameters: fn(image: shared.NativeImage, fixed: [shared.NativeFixed], address: Int) -> String? {
+    loop placed in fixed {
+        if placed.address == address { return Val(placed.parameters.copy()) }
+    }
+    loop function in image.functions {
+        if function.low != address { skip }
+        ^shown: [String]{}
+        loop variable in function.variables {
+            if variable.role == .Parameter && variable.site < 0 {
+                shown.push("{variable.name}: {image_type(image, variable.ty, 0)}")
+            }
+        }
+        return Val(shown.join(", "))
+    }
+    None
+}
+
+// // Whether `function` calls the edit's function `id`.
+fix_calls: fn(function: emission.X64CompiledFunction, id: Int) -> Bool {
+    loop reloc in function.relocs {
+        if reloc.kind == emission.X64_RELOC_FUNCTION && reloc.target == id { return true }
+    }
+    false
+}
+
+// Whether a frame of `live` runs the code [low, high) or another version of
+// that function: code the image's line table names as it names that code
+// (an earlier fix's, or the image's own before a fix).
+on_stack: fn(image: shared.NativeImage, low: Int, high: Int, live: [Int]) -> Bool {
+    found: jetline.x64_jetline_find(image.lines, low)
+    name: if found >= 0 { image.lines.functions[found].name.copy() } else { "" }
+    loop pc in live {
+        if pc >= low && pc < high { return true }
+        at: jetline.x64_jetline_find(image.lines, pc)
+        if name != "" && at >= 0 && image.lines.functions[at].name == name { return true }
+    }
+    false
+}
+
+// The region that places the functions of `rows`, then each data object
+// they reach that no unchanged code does, with the objects those reach in
+// turn, then, when `trapped`, a trap for each runtime function they call
+// that the image doesn't hold (native_fix_place_all); without one, such a
+// call refuses the plan. `running` says which functions' code the program
+// holds, for a call of one `rows` doesn't place.
+lay_out: fn(edit: shared.Edit, symbols: shared.Symbols, targets: shared.Targets, rows: [Int], row_of: [Int:Int], running: [Bool], trapped: Bool{false}) -> shared.Plan shared.Error! {
+    ^pieces: [shared.Piece]{}
+    ^placed: [Int:Int]{}
+    ^copied: [Int:Int]{}
+    ^offset: 0
+    loop row in rows {
+        offset = (offset + shared.ALIGN - 1).div_nonneg(shared.ALIGN) * shared.ALIGN
+        pieces.push(shared.Piece{function: row, data: -1, offset: offset})
+        placed[edit.functions[row].id.value] = row
+        offset += edit.functions[row].code.len()
+    }
+    ^wanted: [Int]{}
+    // The runtime functions the image doesn't hold, each by its place in the
+    // order the calls come.
+    ^absent: [String:Int]{}
+    loop row in rows {
+        loop reloc in edit.functions[row].relocs {
+            if reloc.kind == emission.X64_RELOC_DATA {
+                if fix_known(targets, reloc, edit.object.runtime_symbols) == None {
+                    wanted.push(reloc.target)
+                }
+            } else if reloc.kind == emission.X64_RELOC_RUNTIME {
+                symbol: emission.x64_reloc_symbol(reloc, edit.object.runtime_symbols)
+                if fix_known(targets, reloc, edit.object.runtime_symbols) == None && symbols.slots.get(symbol) == None {
+                    if !trapped {
+                        return Err(shared.Error{detail: "`{shared.fix_shown(edit, row)}` now calls the runtime's `{symbol}`, which the running image does not hold"})
+                    }
+                    if !absent.has_key(symbol) { absent[symbol] = absent.len() }
+                }
+            } else if reloc.kind == emission.X64_RELOC_RUNTIME_DATA {
+                symbol: emission.x64_reloc_symbol(reloc, edit.object.runtime_symbols)
+                if fix_known(targets, reloc, edit.object.runtime_symbols) == None && symbols.slots.get(symbol) == None {
+                    return Err(shared.Error{detail: "`{shared.fix_shown(edit, row)}` now reads the runtime's `{symbol}`, which the running image does not hold"})
+                }
+            } else if reloc.kind == emission.X64_RELOC_FUNCTION {
+                callee: row_of.get(reloc.target) ?? -1
+                if callee < 0 || (!running[callee] && placed.get(reloc.target) == None) {
+                    return Err(shared.Error{detail: "`{shared.fix_shown(edit, row)}` calls a function the edit does not compile"})
+                }
+            }
+        }
+    }
+    loop wanted.len() > 0 {
+        id: wanted.pop() ?? -1
+        if id < 0 || id >= edit.object.data.len() || copied.get(id) != None { skip }
+        object: edit.object.data[id]
+        align: if object.align > 0 { object.align } else { 1 }
+        offset = (offset + align - 1).div_nonneg(align) * align
+        copied[id] = pieces.len()
+        pieces.push(shared.Piece{function: -1, data: id, offset: offset})
+        offset += object.bytes.len()
+        loop reloc in object.relocs {
+            if targets.data.get(reloc.target.value) == None || targets.clashed.get("d{reloc.target.value}") != None {
+                wanted.push(reloc.target.value)
+            }
+        }
+    }
+    // Each trap, `ud2` (0f 0b), in the order the calls come.
+    traps: offset
+    offset += shared.FIX_TRAP * absent.len()
+    // Room for the last word the debugger writes whole.
+    size: (offset + 8 + shared.PAGE - 1).div_nonneg(shared.PAGE) * shared.PAGE
+    Ok(shared.Plan{changed: rows.copy(), pieces: pieces, size: size, targets: targets.copy(), placed: placed, copied: copied, absent: absent.move(), traps: traps})
+}
+
+// Where the plan's region, mapped at `base`, has `reloc`'s target.
+fix_address: fn(plan: shared.Plan, symbols: shared.Symbols, runtime_symbols: [String], base: Int, reloc: emission.X64Reloc) -> Int {
+    if reloc.kind == emission.X64_RELOC_FUNCTION {
+        if plan.placed.get(reloc.target) == .Val(row) {
+            loop piece in plan.pieces {
+                if piece.function == row { return base + piece.offset }
+            }
+        }
+    } else if reloc.kind == emission.X64_RELOC_DATA {
+        if plan.copied.get(reloc.target) == .Val(piece) { return base + plan.pieces[piece].offset }
+    } else if reloc.kind == emission.X64_RELOC_RUNTIME {
+        symbol: emission.x64_reloc_symbol(reloc, runtime_symbols)
+        if plan.entries.get(symbol) == .Val(entry) { return base + entry }
+        if plan.absent.get(symbol) == .Val(place) {
+            return base + plan.traps + shared.FIX_TRAP * place
+        }
+    }
+    if fix_known(plan.targets, reloc, runtime_symbols) == .Val(found) { return found }
+    if reloc.kind == emission.X64_RELOC_RUNTIME || reloc.kind == emission.X64_RELOC_RUNTIME_DATA {
+        return shared.runtime_address(symbols, emission.x64_reloc_symbol(reloc, runtime_symbols))
+    }
+    0
+}
+
+#Test("a fix plan reads where unchanged code reaches its targets and finds what changed") {
+    // main at 0x1000 calls p.run at 0x1020, which calls p.g at 0x1010:
+    // `mov eax, 1`, `ret`.
+    ^text: [U8]{0xe8, 0x1b, 0, 0, 0, 0xc3}
+    loop text.len() < 16 { text.push(U8{0x90}) }
+    text.extend([U8]{0xb8, 1, 0, 0, 0, 0xc3})
+    loop text.len() < 32 { text.push(U8{0x90}) }
+    text.extend([U8]{0xe8, 0xeb, 0xff, 0xff, 0xff, 0xc3})
+    ^symbols: shared.Symbols{slots: [String:Int]{}, named: [[shared.Symbol]]{}}
+    shared.symbol_add(^symbols, "main", shared.Symbol{address: 0x1000, size: 6})
+    shared.symbol_add(^symbols, "p.g", shared.Symbol{address: 0x1010, size: 6})
+    shared.symbol_add(^symbols, "p.run", shared.Symbol{address: 0x1020, size: 6})
+    image: shared.NativeImage{lines: jetline.X64Jetline{table: [U8]{}, functions: [jetline.X64JetlineFunction]{}}, functions: [shared.NativeFunction]{}, types: [Int:shared.NativeType]{}, members: [[shared.NativeMember]]{}, enumerators: [[shared.NativeEnumerator]]{}, variants: [shared.NativeVariants]{}, loclists: [U8]{}, abstracts: [Int:shared.NativeAbstract]{}, allocs: [Int:Int]{}}
+    call: [U8]{0xe8, 0, 0, 0, 0, 0xc3}
+    main: emission.X64CompiledFunction{id: emission.X64FunctionID{value: -1}, name: "main", code: call.copy(), relocs: [emission.X64Reloc]{emission.x64_reloc_function(1, 1)}, align: 16}
+    run: emission.X64CompiledFunction{id: emission.X64FunctionID{value: 1}, name: "p.run", code: call, relocs: [emission.X64Reloc]{emission.x64_reloc_function(1, 0)}, align: 16}
+    same: emission.X64CompiledFunction{id: emission.X64FunctionID{value: 0}, name: "p.g", code: [U8]{0xb8, 1, 0, 0, 0, 0xc3}, relocs: [emission.X64Reloc]{}, align: 16}
+    edited: emission.X64CompiledFunction{id: emission.X64FunctionID{value: 0}, name: "p.g", code: [U8]{0xb8, 2, 0, 0, 0, 0xc3}, relocs: [emission.X64Reloc]{}, align: 16}
+    object: emission.X64ObjectModule{data: [emission.X64Data]{}, debug: emission.X64ModuleDebug{directory: "", files: [String]{}, types: [emission.X64DebugType]{}}, functions: [emission.X64FunctionSource]{emission.X64FunctionSource{name: "g", file: -1, line: 3, variables: [emission.X64DebugVariable]{}}, emission.X64FunctionSource{name: "run", file: -1, line: 6, variables: [emission.X64DebugVariable]{}}}}
+    rows: [emission.X64FunctionDebug]{}
+    unchanged: shared.fix_plan(image, shared.Edit{object: object.copy(), functions: [emission.X64CompiledFunction]{main.copy(), run.copy(), same}, debug: rows.copy()}, symbols, text, 0x1000, [shared.NativeFixed]{}) !! panic("refused: {err.detail}")
+    assert_eq(unchanged.changed.len(), 0)
+    plan: shared.fix_plan(image, shared.Edit{object: object.copy(), functions: [emission.X64CompiledFunction]{main.copy(), run.copy(), edited.copy()}, debug: rows.copy()}, symbols, text, 0x1000, [shared.NativeFixed]{}) !! panic("refused: {err.detail}")
+    assert_eq(plan.changed, [Int]{2})
+    assert_eq(fix_known(plan.targets, emission.x64_reloc_function(0, 0), [String]{}), Val(0x1010))
+    region: shared.fix_region(plan, shared.Edit{object: object, functions: [emission.X64CompiledFunction]{main, run, edited}, debug: rows}, symbols, 0x40000000)
+    assert_eq(region[1], U8{2})
+    assert_eq(shared.fix_jump(0x1010, 0x40000000), [U8]{0xe9, 0xeb, 0xef, 0xff, 0x3f})
+}
+
+#Test("same-named functions each match the code that runs them") {
+    // main at 0x1020 (`ret`) and two functions named p.eq: `mov eax, 1`,
+    // `ret` at 0x1000 and `mov eax, 2`, `ret` at 0x1010.
+    ^text: [U8]{0xb8, 1, 0, 0, 0, 0xc3}
+    loop text.len() < 16 { text.push(U8{0x90}) }
+    text.extend([U8]{0xb8, 2, 0, 0, 0, 0xc3})
+    loop text.len() < 32 { text.push(U8{0x90}) }
+    text.push(U8{0xc3})
+    ^symbols: shared.Symbols{slots: [String:Int]{}, named: [[shared.Symbol]]{}}
+    shared.symbol_add(^symbols, "p.eq", shared.Symbol{address: 0x1000, size: 6})
+    shared.symbol_add(^symbols, "p.eq", shared.Symbol{address: 0x1010, size: 6})
+    shared.symbol_add(^symbols, "main", shared.Symbol{address: 0x1020, size: 1})
+    image: shared.NativeImage{lines: jetline.X64Jetline{table: [U8]{}, functions: [jetline.X64JetlineFunction]{}}, functions: [shared.NativeFunction]{}, types: [Int:shared.NativeType]{}, members: [[shared.NativeMember]]{}, enumerators: [[shared.NativeEnumerator]]{}, variants: [shared.NativeVariants]{}, loclists: [U8]{}, abstracts: [Int:shared.NativeAbstract]{}, allocs: [Int:Int]{}}
+    main: emission.X64CompiledFunction{id: emission.X64FunctionID{value: -1}, name: "main", code: [U8]{0xc3}, relocs: [emission.X64Reloc]{}, align: 16}
+    one: emission.X64CompiledFunction{id: emission.X64FunctionID{value: 0}, name: "p.eq", code: [U8]{0xb8, 1, 0, 0, 0, 0xc3}, relocs: [emission.X64Reloc]{}, align: 16}
+    two: emission.X64CompiledFunction{id: emission.X64FunctionID{value: 1}, name: "p.eq", code: [U8]{0xb8, 2, 0, 0, 0, 0xc3}, relocs: [emission.X64Reloc]{}, align: 16}
+    three: emission.X64CompiledFunction{id: emission.X64FunctionID{value: 1}, name: "p.eq", code: [U8]{0xb8, 3, 0, 0, 0, 0xc3}, relocs: [emission.X64Reloc]{}, align: 16}
+    object: emission.X64ObjectModule{data: [emission.X64Data]{}, debug: emission.X64ModuleDebug{directory: "", files: [String]{}, types: [emission.X64DebugType]{}}, functions: [emission.X64FunctionSource]{emission.X64FunctionSource{name: "eq", file: -1, line: 1, variables: [emission.X64DebugVariable]{}}, emission.X64FunctionSource{name: "eq", file: -1, line: 2, variables: [emission.X64DebugVariable]{}}}}
+    rows: [emission.X64FunctionDebug]{}
+    // In either order, each runs where its own code is.
+    kept: shared.fix_plan(image, shared.Edit{object: object.copy(), functions: [emission.X64CompiledFunction]{main.copy(), one.copy(), two.copy()}, debug: rows.copy()}, symbols, text, 0x1000, [shared.NativeFixed]{}) !! panic("refused: {err.detail}")
+    assert_eq(kept.changed.len(), 0)
+    assert_eq(kept.running, [Int]{0x1020, 0x1000, 0x1010})
+    swapped: shared.fix_plan(image, shared.Edit{object: object.copy(), functions: [emission.X64CompiledFunction]{main.copy(), two, one.copy()}, debug: rows.copy()}, symbols, text, 0x1000, [shared.NativeFixed]{}) !! panic("refused: {err.detail}")
+    assert_eq(swapped.changed.len(), 0)
+    assert_eq(swapped.running, [Int]{0x1020, 0x1010, 0x1000})
+    // An edit of the second changes the one at its place.
+    edited: shared.fix_plan(image, shared.Edit{object: object.copy(), functions: [emission.X64CompiledFunction]{main.copy(), one.copy(), three.copy()}, debug: rows.copy()}, symbols, text, 0x1000, [shared.NativeFixed]{}) !! panic("refused: {err.detail}")
+    assert_eq(edited.changed, [Int]{2})
+    assert_eq(edited.running[2], 0x1010)
+    // Once a fix placed it, the program runs the edit there.
+    fixed: [shared.NativeFixed]{shared.NativeFixed{name: "p.eq", address: 0x40000000, code: [U8]{0xb8, 3, 0, 0, 0, 0xc3}, was: 0x1010, parameters: ""}}
+    again: shared.fix_plan(image, shared.Edit{object: object, functions: [emission.X64CompiledFunction]{main, one, three}, debug: rows}, symbols, text, 0x1000, fixed) !! panic("refused: {err.detail}")
+    assert_eq(again.changed.len(), 0)
+    assert_eq(again.running, [Int]{0x1020, 0x1000, 0x40000000})
+}
+
+#Test("a fix that changes a function's parameters is refused while a caller's frame would pass the old ones") {
+    // p.rounds at 0x1000 (and, as an earlier fix placed it, at 0x40000000)
+    // calls p.score at 0x1010, which takes `round: Int`; the edit's p.score
+    // also takes `bonus: Int`.
+    ^types: [Int:shared.NativeType]{}
+    types[0x30] = shared.NativeType{name: "I64", size: 8, tag: shared.NATIVE_TAG_BASE, encoding: emission.X64DebugEncoding.Signed, target: -1, group: -1}
+    types[0x40] = shared.NativeType{name: "", size: 8, tag: shared.NATIVE_TAG_TYPEDEF, encoding: emission.X64DebugEncoding.Signed, target: 0x50, group: -1}
+    types[0x50] = shared.NativeType{name: "Int", size: 8, tag: shared.NATIVE_TAG_TYPEDEF, encoding: emission.X64DebugEncoding.Signed, target: 0x30, group: -1}
+    rounds_lines: jetline.X64JetlineFunction{low: 0x1000, high: 0x1006, name: "rounds", file: "prog.jet", dir: "", decl: 5, rows: 0, rows_end: 0}
+    score_lines: jetline.X64JetlineFunction{low: 0x1010, high: 0x1016, name: "score", file: "prog.jet", dir: "", decl: 1, rows: 0, rows_end: 0}
+    placed_lines: jetline.X64JetlineFunction{low: 0x40000000, high: 0x40000006, name: "rounds", file: "prog.jet", dir: "", decl: 5, rows: 0, rows_end: 0}
+    round: shared.NativeVariable{name: "round", line: 1, ty: 0x40, list: -1, base: 0, role: shared.NativeVariableRole.Parameter, site: -1}
+    score: shared.NativeFunction{low: 0x1010, high: 0x1016, name: "score", file: 0, variables: [shared.NativeVariable]{round}, inlined: [shared.NativeInlined]{}}
+    image: shared.NativeImage{lines: jetline.X64Jetline{table: [U8]{}, functions: [jetline.X64JetlineFunction]{rounds_lines, score_lines, placed_lines}}, functions: [shared.NativeFunction]{score}, types: types, members: [[shared.NativeMember]]{}, enumerators: [[shared.NativeEnumerator]]{}, variants: [shared.NativeVariants]{}, loclists: [U8]{}, abstracts: [Int:shared.NativeAbstract]{}, allocs: [Int:Int]{}}
+    call: [U8]{0xe8, 0, 0, 0, 0, 0xc3}
+    main: emission.X64CompiledFunction{id: emission.X64FunctionID{value: -1}, name: "main", code: [U8]{0xc3}, relocs: [emission.X64Reloc]{}, align: 16}
+    rounds: emission.X64CompiledFunction{id: emission.X64FunctionID{value: 1}, name: "p.rounds", code: call, relocs: [emission.X64Reloc]{emission.x64_reloc_function(1, 0)}, align: 16}
+    scored: emission.X64CompiledFunction{id: emission.X64FunctionID{value: 0}, name: "p.score", code: [U8]{0xb8, 2, 0, 0, 0, 0xc3}, relocs: [emission.X64Reloc]{}, align: 16}
+    debug_types: [emission.X64DebugType]{emission.X64DebugType{name: "I64", size: 8, kind: emission.X64DebugTypeKind.Base, encoding: emission.X64DebugEncoding.Signed}, emission.X64DebugType{name: "Int", size: 8, kind: emission.X64DebugTypeKind.Typedef, target: 0}}
+    widened: [emission.X64DebugVariable]{emission.X64DebugVariable{name: "round", ty: 1, line: 1, parameter: true, indirect: false}, emission.X64DebugVariable{name: "bonus", ty: 1, line: 1, parameter: true, indirect: false}}
+    kept: [emission.X64DebugVariable]{emission.X64DebugVariable{name: "round", ty: 1, line: 1, parameter: true, indirect: false}, emission.X64DebugVariable{name: "made", ty: 1, line: 2, parameter: false, indirect: false}}
+    rounds_source: emission.X64FunctionSource{name: "rounds", file: -1, line: 5, variables: [emission.X64DebugVariable]{}}
+    edit: shared.Edit{object: emission.X64ObjectModule{data: [emission.X64Data]{}, debug: emission.X64ModuleDebug{directory: "", files: [String]{}, types: debug_types.copy()}, functions: [emission.X64FunctionSource]{emission.X64FunctionSource{name: "score", file: -1, line: 1, variables: widened}, rounds_source.copy()}}, functions: [emission.X64CompiledFunction]{main.copy(), rounds.copy(), scored.copy()}, debug: [emission.X64FunctionDebug]{}}
+    same: shared.Edit{object: emission.X64ObjectModule{data: [emission.X64Data]{}, debug: emission.X64ModuleDebug{directory: "", files: [String]{}, types: debug_types}, functions: [emission.X64FunctionSource]{emission.X64FunctionSource{name: "score", file: -1, line: 1, variables: kept}, rounds_source}}, functions: [emission.X64CompiledFunction]{main, rounds, scored}, debug: [emission.X64FunctionDebug]{}}
+    targets: shared.Targets{functions: [Int:Int]{}, data: [Int:Int]{}, runtime: [String:Int]{}, clashed: [String:Bool]{}}
+    plan: shared.Plan{changed: [Int]{1, 2}, pieces: [shared.Piece]{}, size: 0, targets: targets, placed: [Int:Int]{}, copied: [Int:Int]{}, running: [Int]{0x1020, 0x1000, 0x1010}, lengths: [Int]{1, 6, 6}}
+    assert_eq(shared.fix_parameters(edit, 2), "round: Int, bonus: Int")
+    assert_eq(running_parameters(image, [shared.NativeFixed]{}, 0x1010), Val("round: Int"))
+    refused: Val("`score` changed its parameters from (round: Int) to (round: Int, bonus: Int), and `rounds`, on the stack, still passes the old ones")
+    // A frame in `rounds`, or in its code an earlier fix replaced.
+    assert_eq(shared.fix_types(image, edit, plan, [shared.NativeFixed]{}, [Int]{0x1012, 0x1004}), refused)
+    assert_eq(shared.fix_types(image, edit, plan, [shared.NativeFixed]{}, [Int]{0x40000004}), refused)
+    // No frame of `rounds`, or the same parameters: nothing passes old ones.
+    assert_eq(shared.fix_types(image, edit, plan, [shared.NativeFixed]{}, [Int]{0x1012, 0x1020}), None)
+    assert_eq(shared.fix_types(image, same, plan, [shared.NativeFixed]{}, [Int]{0x1012, 0x1004}), None)
+}
+
+#Test("an evaluation's call of a runtime function the image doesn't hold goes to a trap; a fix's is refused") {
+    symbols: shared.Symbols{slots: [String:Int]{}, named: [[shared.Symbol]]{}}
+    // `call rel32` to the runtime's jet_int_mul, `ret`.
+    expression: emission.X64CompiledFunction{id: emission.X64FunctionID{value: 0}, name: "p.eval", code: [U8]{0xe8, 0, 0, 0, 0, 0xc3}, relocs: [emission.X64Reloc]{emission.x64_reloc_runtime(1, "jet_int_mul")}, align: 16}
+    object: emission.X64ObjectModule{data: [emission.X64Data]{}, debug: emission.X64ModuleDebug{directory: "", files: [String]{}, types: [emission.X64DebugType]{}}, functions: [emission.X64FunctionSource]{emission.X64FunctionSource{name: "eval", file: -1, line: 1, variables: [emission.X64DebugVariable]{}}}}
+    edit: shared.Edit{object: object, functions: [emission.X64CompiledFunction]{expression}, debug: [emission.X64FunctionDebug]{}}
+    targets: shared.Targets{functions: [Int:Int]{}, data: [Int:Int]{}, runtime: [String:Int]{}, clashed: [String:Bool]{}}
+    found: shared.Plan{changed: [Int]{}, pieces: [shared.Piece]{}, size: 0, targets: targets.copy(), placed: [Int:Int]{}, copied: [Int:Int]{}}
+    plan: shared.place_all(edit, symbols, found, "p.eval") !! panic("refused: {err.detail}")
+    assert_eq(plan.absent.get("jet_int_mul"), Val(0))
+    assert_eq(plan.traps, 6)
+    region: shared.fix_region(plan, edit, symbols, 0x40000000)
+    // The call's rel32 reaches the trap, `ud2`, just past the `ret`.
+    assert_eq(region[1], U8{1})
+    assert_eq(region[6], U8{0x0f})
+    assert_eq(region[7], U8{0x0b})
+    assert_eq(shared.absent_at(plan, 0x40000000, 0x40000006), Val("it needs the runtime's `jet_int_mul`, which the running image does not hold: the program never needed it"))
+    assert_eq(shared.absent_at(plan, 0x40000000, 0x40000005), None)
+    ^row_of: [Int:Int]{}
+    row_of[0] = 0
+    refusal: if lay_out(edit, symbols, targets, [Int]{0}, row_of, [Bool]{false}) == .Err(failed) { failed.detail.copy() } else { "" }
+    assert_eq(refusal, "`eval` now calls the runtime's `jet_int_mul`, which the running image does not hold")
+}
+
+shared: module {
 // What `fix` compiled: the program's module (its data objects, debug types
 // and functions' source facts), its compiled functions with their
 // relocations, `main` first, and each function's debug rows.
-NativeFixEdit: struct {
-    object: X64ObjectModule,
-    functions: [X64CompiledFunction],
-    debug: [X64FunctionDebug],
+Edit: struct {
+    object: emission.X64ObjectModule,
+    functions: [emission.X64CompiledFunction],
+    debug: [emission.X64FunctionDebug],
 }
 
 // A function a fix placed: its symbol name, where its code is, the code as
@@ -46,28 +520,22 @@ NativeFixed: struct {
 }
 
 // A sized symbol of the image's `.symtab`.
-NativeFixSymbol: struct {
+Symbol: struct {
     address: Int,
     size: Int,
 }
 
 // The image's sized symbols: the slot of each name in `named`, which holds
 // its symbols in the table's order.
-NativeFixSymbols: struct {
+Symbols: struct {
     slots: [String:Int],
-    named: [[NativeFixSymbol]],
-}
-
-// The running version of one function: its address and code.
-NativeFixRunning: struct {
-    address: Int,
-    code: [U8],
+    named: [[Symbol]],
 }
 
 // Where each kind of relocation target lives in the running process, as the
 // unchanged code reaches it; a target two unchanged functions reach at
 // different addresses is `clashed` and known nowhere.
-NativeFixTargets: struct {
+Targets: struct {
     functions: [Int:Int],
     data: [Int:Int],
     runtime: [String:Int],
@@ -76,7 +544,7 @@ NativeFixTargets: struct {
 
 // One placed piece of the region: a changed function (its row in
 // NativeFixEdit.functions) or a data object (its id), at `offset`.
-NativeFixPiece: struct {
+Piece: struct {
     function: Int,
     data: Int,
     offset: Int,
@@ -84,11 +552,11 @@ NativeFixPiece: struct {
 
 // A fix the debugger can apply: the changed functions' rows, the pieces of
 // the region and its size, and where the targets the pieces reach live.
-NativeFixPlan: struct {
+Plan: struct {
     changed: [Int],
-    pieces: [NativeFixPiece],
+    pieces: [Piece],
     size: Int,
-    targets: NativeFixTargets,
+    targets: Targets,
     // Each placed function's row by its id, and each copied data object's
     // piece by its id.
     placed: [Int:Int],
@@ -115,269 +583,96 @@ NativeFixPlan: struct {
 }
 
 // The bytes of a trap, `ud2`.
-NATIVE_FIX_TRAP: 2
+FIX_TRAP: 2
 
 // The region's pages and the code alignment inside it.
-NATIVE_FIX_PAGE: 4096
+PAGE: 4096
 
-NATIVE_FIX_ALIGN: 16
+ALIGN: 16
 
 // How far past the image's code the first region is asked for, and how far
 // on the next try goes when that address is taken: inside the 2 GiB a rel32
 // reaches, clear of the heap the program grows after its data.
-NATIVE_FIX_GAP: 0x10000000
+GAP: 0x10000000
 
-NATIVE_FIX_TRIES: 6
+TRIES: 6
 
 // The kernel's register index of rax, rdx, r10, r8, r9 and orig_rax.
-NATIVE_FIX_RAX: 10
+RAX: 10
 
-NATIVE_FIX_RDX: 12
+RDX: 12
 
-NATIVE_FIX_R10: 7
+R10: 7
 
-NATIVE_FIX_R8: 9
+R8: 9
 
-NATIVE_FIX_R9: 8
+R9: 8
 
-NATIVE_FIX_ORIG_RAX: 15
+ORIG_RAX: 15
 
 // The bytes of the `jmp rel32` a fixed function's old entry gets.
-NATIVE_FIX_JUMP: 5
-
-// How many unnamed pointers and typedefs a parameter's type is followed
-// through to the type it is spelled by (native_fix_parameters).
-NATIVE_FIX_TYPE_DEPTH: 8
+JUMP: 5
 
 // mmap, PROT_READ | PROT_WRITE | PROT_EXEC, and MAP_PRIVATE |
 // MAP_ANONYMOUS | MAP_FIXED_NOREPLACE.
-NATIVE_FIX_MMAP: 9
+MMAP: 9
 
-NATIVE_FIX_PROTECTION: 7
+PROTECTION: 7
 
-NATIVE_FIX_FLAGS: 0x100022
+FLAGS: 0x100022
 
 // The sized symbols of the ELF file `elf`'s `.symtab`.
-native_fix_symbols: fn(elf: [U8]) -> NativeFixSymbols {
-    ^symbols: NativeFixSymbols{slots: [String:Int]{}, named: [[NativeFixSymbol]]{}}
-    headers: link_debug_addr(elf, 40)
-    size: link_debug_le(elf, 58, 2)
-    count: link_debug_le(elf, 60, 2)
+fix_symbols: fn(elf: [U8]) -> Symbols {
+    ^symbols: Symbols{slots: [String:Int]{}, named: [[Symbol]]{}}
+    headers: backend.link_debug_addr(elf, 40)
+    size: backend.link_debug_le(elf, 58, 2)
+    count: backend.link_debug_le(elf, 60, 2)
     if headers < 0 || size < 64 { return symbols }
     loop k in 0..<count {
         header: headers + k * size
         // SHT_SYMTAB; its sh_link names the string table.
-        if link_debug_le(elf, header + 4, 4) != 2 { skip }
-        table: link_debug_addr(elf, header + 24)
-        length: link_debug_addr(elf, header + 32)
-        link: link_debug_le(elf, header + 40, 4)
+        if backend.link_debug_le(elf, header + 4, 4) != 2 { skip }
+        table: backend.link_debug_addr(elf, header + 24)
+        length: backend.link_debug_addr(elf, header + 32)
+        link: backend.link_debug_le(elf, header + 40, 4)
         if table < 0 || length < 0 || table + length > elf.len() || link < 0 || link >= count {
             return symbols
         }
-        names: link_debug_addr(elf, headers + link * size + 24)
+        names: backend.link_debug_addr(elf, headers + link * size + 24)
         loop s in 0..<length.div_nonneg(24) {
             at: table + s * 24
-            address: link_debug_addr(elf, at + 8)
+            address: backend.link_debug_addr(elf, at + 8)
             if address <= 0 { skip }
-            name: x64_jetline_text(elf, names + link_debug_le(elf, at, 4))
+            name: backend.x64_jetline_text(elf, names + backend.link_debug_le(elf, at, 4))
             if name == "" { skip }
-            native_fix_symbol_add(^symbols, name, NativeFixSymbol{address: address, size: link_debug_addr(elf, at + 16)})
+            symbol_add(^symbols, name, Symbol{address: address, size: backend.link_debug_addr(elf, at + 16)})
         }
     }
     symbols
 }
 
 // Add `symbol`, named `name`, after the symbols of that name `symbols` has.
-native_fix_symbol_add: fn(symbols: ^NativeFixSymbols, name: String, symbol: ^^NativeFixSymbol) {
+symbol_add: fn(symbols: ^Symbols, name: String, symbol: ^^Symbol) {
     if symbols.slots.get(name) == {
         .Val(slot) -> { symbols.named[slot].push(symbol) }
         .None -> {
             symbols.slots[name] = symbols.named.len()
-            symbols.named.push([NativeFixSymbol]{symbol})
+            symbols.named.push([Symbol]{symbol})
         }
     }
 }
 
 // Where the image has the runtime's `symbol`: the first symbol of that
 // name, 0 when it has none.
-native_fix_runtime_address: fn(symbols: NativeFixSymbols, symbol: String) -> Int {
+runtime_address: fn(symbols: Symbols, symbol: String) -> Int {
     slot: symbols.slots.get(symbol) ?? return 0
     if symbols.named[slot].len() == 0 { return 0 }
     symbols.named[slot][0].address
 }
 
-// The fix in `fixed` that last replaced the code at `address`, following
-// each later fix of the code it placed: its index, -1 when none did.
-native_fix_latest: fn(address: Int, fixed: [NativeFixed]) -> Int {
-    ^latest: -1
-    ^current: address
-    loop (k, placed) in fixed {
-        if placed.was == current {
-            latest = k
-            current = placed.address
-        }
-    }
-    latest
-}
-
-// The running versions of the functions named `name`: for each sized
-// symbol of that name in the table's order, the latest code a fix placed
-// over it, else the image's own from `text` (the `.text` bytes loaded at
-// `text_address`); then the latest of each function a fix placed that the
-// program didn't run before.
-native_fix_runnings: fn(name: String, symbols: NativeFixSymbols, text: [U8], text_address: Int, fixed: [NativeFixed]) -> [NativeFixRunning] {
-    ^runnings: [NativeFixRunning]{}
-    if name == "" { return runnings }
-    if symbols.slots.get(name) == .Val(slot) {
-        loop symbol in symbols.named[slot] {
-            start: symbol.address - text_address
-            if symbol.size <= 0 || start < 0 || start + symbol.size > text.len() { skip }
-            last: native_fix_latest(symbol.address, fixed)
-            if {
-                last >= 0 -> {
-                    runnings.push(NativeFixRunning{address: fixed[last].address, code: fixed[last].code[0..<fixed[last].code.len()]})
-                }
-                else -> {
-                    runnings.push(NativeFixRunning{address: symbol.address, code: text[start..<start + symbol.size]})
-                }
-            }
-        }
-    }
-    loop (k, placed) in fixed {
-        if placed.name != name || placed.was >= 0 { skip }
-        last: native_fix_latest(placed.address, fixed)
-        at: if last >= 0 { last } else { k }
-        runnings.push(NativeFixRunning{address: fixed[at].address, code: fixed[at].code[0..<fixed[at].code.len()]})
-    }
-    runnings
-}
-
-// Which of `runnings` (native_fix_runnings of its name) runs `function`,
-// the `ordinal`th of the compile's functions of that name: the one at the
-// same place when its code is the function's, else the first whose code
-// is, else the one at the same place (or the first), whose code the
-// function's changes. -1 when the program runs none of that name.
-native_fix_pick: fn(function: X64CompiledFunction, ordinal: Int, runnings: [NativeFixRunning]) -> Int {
-    if runnings.len() == 0 { return -1 }
-    if ordinal < runnings.len() && native_fix_same_bytes(function, runnings[ordinal]) {
-        return ordinal
-    }
-    loop (k, running) in runnings {
-        if native_fix_same_bytes(function, running) { return k }
-    }
-    if ordinal < runnings.len() { return ordinal }
-    0
-}
-
-// The key a relocation target is known by in NativeFixTargets.clashed.
-native_fix_key: fn(reloc: X64Reloc, runtime_symbols: [String]) -> String {
-    if reloc.kind == X64_RELOC_FUNCTION { return "f{reloc.target}" }
-    if reloc.kind == X64_RELOC_DATA { return "d{reloc.target}" }
-    "r{x64_reloc_symbol(reloc, runtime_symbols)}"
-}
-
-// Whether `code` is `running`'s code but for the rel32 fields `function`'s
-// relocations hold.
-native_fix_same_bytes: fn(function: X64CompiledFunction, running: NativeFixRunning) -> Bool {
-    if function.code.len() != running.code.len() { return false }
-    ^masked: [loop _ in 0..<function.code.len() { false }]
-    loop reloc in function.relocs {
-        loop k in reloc.at..<reloc.at + 4 {
-            if k < masked.len() { masked[k] = true }
-        }
-    }
-    loop k in 0..<function.code.len() {
-        if !masked[k] && function.code[k] != running.code[k] { return false }
-    }
-    true
-}
-
-// The address the rel32 field at `at` of `running` reaches.
-native_fix_reached: fn(running: NativeFixRunning, at: Int) -> Int {
-    running.address + at + 4 + native_number(running.code, at, 4, X64DebugEncoding.Signed)
-}
-
-// Record that `reloc`'s target lives at `address`.
-native_fix_learn: fn(targets: ^NativeFixTargets, reloc: X64Reloc, runtime_symbols: [String], address: Int) {
-    key: native_fix_key(reloc, runtime_symbols)
-    if targets.clashed.get(key) != None {
-        return
-    }
-    known: native_fix_known(targets, reloc, runtime_symbols)
-    if known == .Val(found) {
-        if found != address { targets.clashed[key] = true }
-        return
-    }
-    if reloc.kind == X64_RELOC_FUNCTION { targets.functions[reloc.target] = address } else if reloc.kind == X64_RELOC_DATA {
-        targets.data[reloc.target] = address
-    } else { targets.runtime[x64_reloc_symbol(reloc, runtime_symbols)] = address }
-}
-
-// Where the running code reaches `reloc`'s target; None when no unchanged code
-// reaches it or two places do.
-native_fix_known: fn(targets: NativeFixTargets, reloc: X64Reloc, runtime_symbols: [String]) -> Int? {
-    if targets.clashed.get(native_fix_key(reloc, runtime_symbols)) != None { return None }
-    if reloc.kind == X64_RELOC_FUNCTION { return targets.functions.get(reloc.target) }
-    if reloc.kind == X64_RELOC_DATA { return targets.data.get(reloc.target) }
-    targets.runtime.get(x64_reloc_symbol(reloc, runtime_symbols))
-}
-
-// How the edit's struct `ty`, whose members are rows of `members`, differs
-// from the running image: None when the image has no struct of that name or
-// one of them has the same layout. One name can belong to many structs (each
-// instance of a generic type, such as a Result's `Ok`, and same-named types
-// of other modules), so the edit's struct changed only when none of them
-// matches it; the change shown is the one against the first.
-native_fix_layout_change: fn(image: NativeImage, ty: X64DebugType, members: [X64DebugMember]) -> String? {
-    ^first: ""
-    loop (_, old) in image.types {
-        if old.name != ty.name || old.tag != NATIVE_TAG_STRUCT || old.group < 0 { skip }
-        change: native_fix_layout_against(image.members[old.group], old.size, ty, members) ?? return None
-        if first == "" { first = change }
-    }
-    if first == "" { return None }
-    Val(first)
-}
-
-native_fix_layout_against: fn(before: [NativeMember], old_size: Int, ty: X64DebugType, members: [X64DebugMember]) -> String? {
-    end: ty.first + ty.count
-    loop at in ty.first..<end {
-        member: members[at]
-        ^found: false
-        loop was in before {
-            if was.name != member.name { skip }
-            found = true
-            if was.offset != member.offset { return Val("field `{member.name}` moved") }
-        }
-        if !found { return Val("field `{member.name}` added") }
-    }
-    loop was in before {
-        ^kept: false
-        loop at in ty.first..<end {
-            if members[at].name == was.name { kept = true }
-        }
-        if !kept { return Val("field `{was.name}` removed") }
-    }
-    if old_size != ty.size { return Val("its size changed from {old_size} to {ty.size} bytes") }
-    None
-}
-
-// Why the edit's types can't be swapped in: the first struct whose layout
-// changed, by its Jet spelling, with its field. None when every struct the
-// image knows keeps its layout.
-native_fix_layouts: fn(image: NativeImage, object: X64ObjectModule) -> String? {
-    loop ty in object.debug.types {
-        if ty.name == "" || ty.kind != .Struct { skip }
-        if native_fix_layout_change(image, ty, object.debug.members) == .Val(change) {
-            return Val("`{native_jet_spelling(ty.name)}` changed its layout ({change})")
-        }
-    }
-    None
-}
-
 // The name a refusal or report shows for the compiled function at `row`:
 // its source name when it has one.
-native_fix_shown: fn(edit: NativeFixEdit, row: Int) -> String {
+fix_shown: fn(edit: Edit, row: Int) -> String {
     id: edit.functions[row].id.value
     if id >= 0 && id < edit.object.functions.len() && edit.object.functions[id].name != "" {
         return edit.object.functions[id].name.copy()
@@ -391,13 +686,13 @@ native_fix_shown: fn(edit: NativeFixEdit, row: Int) -> String {
 // the unchanged code reaches each target, and where the program runs each
 // function. The error's detail says why the edit's values can't be read
 // by the running code (a struct's layout changed).
-native_fix_diff: fn(image: NativeImage, edit: NativeFixEdit, symbols: NativeFixSymbols, text: [U8], text_address: Int, fixed: [NativeFixed]) -> NativeFixPlan NativeDebugError! {
-    if native_fix_layouts(image, edit.object) == .Val(reason) {
-        return Err(NativeDebugError{detail: reason})
+fix_diff: fn(image: NativeImage, edit: Edit, symbols: Symbols, text: [U8], text_address: Int, fixed: [NativeFixed]) -> Plan Error! {
+    if layouts(image, edit.object) == .Val(reason) {
+        return Err(Error{detail: reason})
     }
-    ^targets: NativeFixTargets{functions: [Int:Int]{}, data: [Int:Int]{}, runtime: [String:Int]{}, clashed: [String:Bool]{}}
+    ^targets: Targets{functions: [Int:Int]{}, data: [Int:Int]{}, runtime: [String:Int]{}, clashed: [String:Bool]{}}
     ^row_of: [Int:Int]{}
-    ^running: [NativeFixRunning?]{}
+    ^running: [Running?]{}
     ^same: [Bool]{}
     // How many of the compile's functions so far have each name.
     ^ordinals: [String:Int]{}
@@ -405,18 +700,18 @@ native_fix_diff: fn(image: NativeImage, edit: NativeFixEdit, symbols: NativeFixS
         row_of[function.id.value] = row
         ordinal: ordinals.get(function.name) ?? 0
         ordinals[function.name] = ordinal + 1
-        runnings: native_fix_runnings(function.name, symbols, text, text_address, fixed)
-        pick: native_fix_pick(function, ordinal, runnings)
-        ^found: NativeFixRunning?{None}
+        runnings: fix_runnings(function.name, symbols, text, text_address, fixed)
+        pick: fix_pick(function, ordinal, runnings)
+        ^found: Running?{None}
         ^k: 0
         loop candidate in runnings.move() {
             if k == pick { found = Val(candidate) }
             k += 1
         }
-        alike: if found == .Val(was) { native_fix_same_bytes(function, was) } else { false }
+        alike: if found == .Val(was) { same_bytes(function, was) } else { false }
         if alike && found == .Val(was) {
             loop reloc in function.relocs {
-                native_fix_learn(^targets, reloc, edit.object.runtime_symbols, native_fix_reached(was, reloc.at))
+                learn(^targets, reloc, edit.object.runtime_symbols, fix_reached(was, reloc.at))
             }
         }
         running.push(found)
@@ -434,11 +729,11 @@ native_fix_diff: fn(image: NativeImage, edit: NativeFixEdit, symbols: NativeFixS
         if !moved {
             was: running[row] ?? panic("an unchanged function has running code")
             loop reloc in function.relocs {
-                reached: native_fix_reached(was, reloc.at)
-                if native_fix_known(targets, reloc, edit.object.runtime_symbols) != .Val(reached) {
+                reached: fix_reached(was, reloc.at)
+                if fix_known(targets, reloc, edit.object.runtime_symbols) != .Val(reached) {
                     moved = true
                 }
-                if reloc.kind == X64_RELOC_FUNCTION {
+                if reloc.kind == emission.X64_RELOC_FUNCTION {
                     callee: row_of.get(reloc.target) ?? -1
                     if callee < 0 || running[callee] == None { moved = true }
                     if running[callee] == .Val(called) && called.address != reached { moved = true }
@@ -449,18 +744,18 @@ native_fix_diff: fn(image: NativeImage, edit: NativeFixEdit, symbols: NativeFixS
     }
     addresses: [loop found in running { if found == .Val(was) { was.address } else { -1 } }]
     lengths: [loop found in running { if found == .Val(was) { was.code.len() } else { 0 } }]
-    Ok(NativeFixPlan{changed: changed, pieces: [NativeFixPiece]{}, size: 0, targets: targets, placed: [Int:Int]{}, copied: [Int:Int]{}, running: addresses, lengths: lengths})
+    Ok(Plan{changed: changed, pieces: [Piece]{}, size: 0, targets: targets, placed: [Int:Int]{}, copied: [Int:Int]{}, running: addresses, lengths: lengths})
 }
 
 // The fix of `edit` against the running program (native_fix_diff's
 // inputs): its changed functions laid out. A plan that changes no function
 // means the program already runs the edit; the error's detail says why the
 // edit can't be swapped in.
-native_fix_plan: fn(image: NativeImage, edit: NativeFixEdit, symbols: NativeFixSymbols, text: [U8], text_address: Int, fixed: [NativeFixed]) -> NativeFixPlan NativeDebugError! {
+fix_plan: fn(image: NativeImage, edit: Edit, symbols: Symbols, text: [U8], text_address: Int, fixed: [NativeFixed]) -> Plan Error! {
     if edit.object.debug.level != image.level {
-        return Err(NativeDebugError{detail: "the edit was compiled at O{edit.object.debug.level}, and the program runs O{image.level} code"})
+        return Err(Error{detail: "the edit was compiled at O{edit.object.debug.level}, and the program runs O{image.level} code"})
     }
-    diff: native_fix_diff(image, edit, symbols, text, text_address, fixed) !! return Err(err)
+    diff: fix_diff(image, edit, symbols, text, text_address, fixed) !! return Err(err)
     if diff.changed.len() == 0 { return Ok(diff) }
     ^row_of: [Int:Int]{}
     loop (row, function) in edit.functions { row_of[function.id.value] = row }
@@ -468,14 +763,14 @@ native_fix_plan: fn(image: NativeImage, edit: NativeFixEdit, symbols: NativeFixS
     // effect in a program already past them.
     ^entry: -1
     loop reloc in edit.functions[0].relocs {
-        if reloc.kind == X64_RELOC_FUNCTION { entry = row_of.get(reloc.target) ?? -1 }
+        if reloc.kind == emission.X64_RELOC_FUNCTION { entry = row_of.get(reloc.target) ?? -1 }
     }
     loop row in diff.changed {
         if row == 0 || row == entry {
-            return Err(NativeDebugError{detail: "the edit changes `{native_fix_shown(edit, row)}`, the program's start, which has already run"})
+            return Err(Error{detail: "the edit changes `{fix_shown(edit, row)}`, the program's start, which has already run"})
         }
     }
-    ^laid: native_fix_lay_out(edit, symbols, diff.targets, diff.changed, row_of, [loop at in diff.running { at >= 0 }]) !! return Err(err)
+    ^laid: lay_out(edit, symbols, diff.targets, diff.changed, row_of, [loop at in diff.running { at >= 0 }]) !! return Err(err)
     laid.running = diff.running.move()
     laid.lengths = diff.lengths.move()
     Ok(laid)
@@ -483,61 +778,16 @@ native_fix_plan: fn(image: NativeImage, edit: NativeFixEdit, symbols: NativeFixS
 
 // The parameters of the edit's function at `row`, its own and not those of
 // a function inlined into it, each `name: Type`, joined by ", ".
-native_fix_parameters: fn(edit: NativeFixEdit, row: Int) -> String {
+fix_parameters: fn(edit: Edit, row: Int) -> String {
     id: edit.functions[row].id.value
     if id < 0 || id >= edit.object.functions.len() { return "" }
     ^shown: [String]{}
     loop variable in edit.object.functions[id].variables {
         if variable.parameter && variable.site == 0 {
-            shown.push("{variable.name}: {native_fix_type_shown(edit.object.debug, variable.ty, 0)}")
+            shown.push("{variable.name}: {type_shown(edit.object.debug, variable.ty, 0)}")
         }
     }
     shown.join(", ")
-}
-
-// The Jet spelling of the edit's debug type `ty`: an unnamed pointer or
-// typedef is spelled by the type it reaches.
-native_fix_type_shown: fn(debug_info: X64ModuleDebug, ty: Int, depth: Int) -> String {
-    if ty < 0 || ty >= debug_info.types.len() { return "?" }
-    found: debug_info.types[ty]
-    if found.name != "" { return native_jet_spelling(found.name) }
-    if depth >= NATIVE_FIX_TYPE_DEPTH { return "?" }
-    if found.kind == {
-        .Pointer | .Typedef -> native_fix_type_shown(debug_info, found.target, depth + 1)
-        .Base | .Struct | .Union | .Enum | .Variants | .Opaque -> "?"
-    }
-}
-
-// The image's type `ty`, spelled as native_fix_type_shown spells the
-// edit's.
-native_fix_image_type: fn(image: NativeImage, ty: Int, depth: Int) -> String {
-    found: image.types.get(ty) ?? return "?"
-    if found.name != "" { return native_jet_spelling(found.name) }
-    if depth < NATIVE_FIX_TYPE_DEPTH && (found.tag == NATIVE_TAG_POINTER || found.tag == NATIVE_TAG_TYPEDEF) {
-        return native_fix_image_type(image, found.target, depth + 1)
-    }
-    "?"
-}
-
-// The parameters of the function the program runs at `address`, spelled
-// as native_fix_parameters spells the edit's: those of the function an
-// earlier fix placed there, else the image's; None when neither knows a
-// function there.
-native_fix_running_parameters: fn(image: NativeImage, fixed: [NativeFixed], address: Int) -> String? {
-    loop placed in fixed {
-        if placed.address == address { return Val(placed.parameters.copy()) }
-    }
-    loop function in image.functions {
-        if function.low != address { skip }
-        ^shown: [String]{}
-        loop variable in function.variables {
-            if variable.role == .Parameter && variable.site < 0 {
-                shown.push("{variable.name}: {native_fix_image_type(image, variable.ty, 0)}")
-            }
-        }
-        return Val(shown.join(", "))
-    }
-    None
 }
 
 // Why the planned fix `plan` of `edit` can't be swapped in while the
@@ -546,45 +796,23 @@ native_fix_running_parameters: fn(image: NativeImage, fixed: [NativeFixed], addr
 // a function with a frame on a stack. That frame finishes in its old code
 // (native_fix_on_stack), and its next call of the function, now the edit's,
 // would pass the old parameters. None when no frame would.
-native_fix_types: fn(image: NativeImage, edit: NativeFixEdit, plan: NativeFixPlan, fixed: [NativeFixed], live: [Int]) -> String? {
+fix_types: fn(image: NativeImage, edit: Edit, plan: Plan, fixed: [NativeFixed], live: [Int]) -> String? {
     loop row in plan.changed {
         at: plan.running[row]
         if at < 0 { skip }
-        before: native_fix_running_parameters(image, fixed, at) ?? skip
-        after: native_fix_parameters(edit, row)
+        before: running_parameters(image, fixed, at) ?? skip
+        after: fix_parameters(edit, row)
         if before == after { skip }
         id: edit.functions[row].id.value
         loop (caller, function) in edit.functions {
             low: plan.running[caller]
-            if low < 0 || !native_fix_calls(function, id) { skip }
-            if native_fix_on_stack(image, low, low + plan.lengths[caller], live) {
-                return Val("`{native_fix_shown(edit, row)}` changed its parameters from ({before}) to ({after}), and `{native_fix_shown(edit, caller)}`, on the stack, still passes the old ones")
+            if low < 0 || !fix_calls(function, id) { skip }
+            if on_stack(image, low, low + plan.lengths[caller], live) {
+                return Val("`{fix_shown(edit, row)}` changed its parameters from ({before}) to ({after}), and `{fix_shown(edit, caller)}`, on the stack, still passes the old ones")
             }
         }
     }
     None
-}
-
-// // Whether `function` calls the edit's function `id`.
-native_fix_calls: fn(function: X64CompiledFunction, id: Int) -> Bool {
-    loop reloc in function.relocs {
-        if reloc.kind == X64_RELOC_FUNCTION && reloc.target == id { return true }
-    }
-    false
-}
-
-// Whether a frame of `live` runs the code [low, high) or another version of
-// that function: code the image's line table names as it names that code
-// (an earlier fix's, or the image's own before a fix).
-native_fix_on_stack: fn(image: NativeImage, low: Int, high: Int, live: [Int]) -> Bool {
-    found: x64_jetline_find(image.lines, low)
-    name: if found >= 0 { image.lines.functions[found].name.copy() } else { "" }
-    loop pc in live {
-        if pc >= low && pc < high { return true }
-        at: x64_jetline_find(image.lines, pc)
-        if name != "" && at >= 0 && image.lines.functions[at].name == name { return true }
-    }
-    false
 }
 
 // The plan that places, afresh, the function of `edit` named `entry` (and
@@ -605,7 +833,7 @@ native_fix_on_stack: fn(image: NativeImage, low: Int, high: Int, live: [Int]) ->
 // from the runtime pack where it can (NativeFixPack.jet
 // native_fix_pack_load), so its trap is left only for one the pack can't
 // place.
-native_fix_place_all: fn(edit: NativeFixEdit, symbols: NativeFixSymbols, plan: NativeFixPlan, entry: String, also: String{""}) -> NativeFixPlan NativeDebugError! {
+place_all: fn(edit: Edit, symbols: Symbols, plan: Plan, entry: String, also: String{""}) -> Plan Error! {
     ^row_of: [Int:Int]{}
     ^start: -1
     ^pending: [Int]{}
@@ -614,7 +842,7 @@ native_fix_place_all: fn(edit: NativeFixEdit, symbols: NativeFixSymbols, plan: N
         if function.name == entry { start = row }
         if also != "" && function.name == also { pending.push(row) }
     }
-    if start < 0 { return Err(NativeDebugError{detail: "the compiled condition has no `{entry}`"}) }
+    if start < 0 { return Err(Error{detail: "the compiled condition has no `{entry}`"}) }
     pending.push(start)
     ^rows: [Int]{}
     ^reached: [Int:Bool]{}
@@ -624,132 +852,37 @@ native_fix_place_all: fn(edit: NativeFixEdit, symbols: NativeFixSymbols, plan: N
         reached[row] = true
         rows.push(row)
         loop reloc in edit.functions[row].relocs {
-            if reloc.kind == X64_RELOC_FUNCTION { pending.push(row_of.get(reloc.target) ?? -1) }
+            if reloc.kind == emission.X64_RELOC_FUNCTION { pending.push(row_of.get(reloc.target) ?? -1) }
         }
     }
-    native_fix_lay_out(edit, symbols, plan.targets, rows, row_of, [loop _ in edit.functions { false }], trapped: true)!
-}
-
-// The region that places the functions of `rows`, then each data object
-// they reach that no unchanged code does, with the objects those reach in
-// turn, then, when `trapped`, a trap for each runtime function they call
-// that the image doesn't hold (native_fix_place_all); without one, such a
-// call refuses the plan. `running` says which functions' code the program
-// holds, for a call of one `rows` doesn't place.
-native_fix_lay_out: fn(edit: NativeFixEdit, symbols: NativeFixSymbols, targets: NativeFixTargets, rows: [Int], row_of: [Int:Int], running: [Bool], trapped: Bool{false}) -> NativeFixPlan NativeDebugError! {
-    ^pieces: [NativeFixPiece]{}
-    ^placed: [Int:Int]{}
-    ^copied: [Int:Int]{}
-    ^offset: 0
-    loop row in rows {
-        offset = (offset + NATIVE_FIX_ALIGN - 1).div_nonneg(NATIVE_FIX_ALIGN) * NATIVE_FIX_ALIGN
-        pieces.push(NativeFixPiece{function: row, data: -1, offset: offset})
-        placed[edit.functions[row].id.value] = row
-        offset += edit.functions[row].code.len()
-    }
-    ^wanted: [Int]{}
-    // The runtime functions the image doesn't hold, each by its place in the
-    // order the calls come.
-    ^absent: [String:Int]{}
-    loop row in rows {
-        loop reloc in edit.functions[row].relocs {
-            if reloc.kind == X64_RELOC_DATA {
-                if native_fix_known(targets, reloc, edit.object.runtime_symbols) == None {
-                    wanted.push(reloc.target)
-                }
-            } else if reloc.kind == X64_RELOC_RUNTIME {
-                symbol: x64_reloc_symbol(reloc, edit.object.runtime_symbols)
-                if native_fix_known(targets, reloc, edit.object.runtime_symbols) == None && symbols.slots.get(symbol) == None {
-                    if !trapped {
-                        return Err(NativeDebugError{detail: "`{native_fix_shown(edit, row)}` now calls the runtime's `{symbol}`, which the running image does not hold"})
-                    }
-                    if !absent.has_key(symbol) { absent[symbol] = absent.len() }
-                }
-            } else if reloc.kind == X64_RELOC_RUNTIME_DATA {
-                symbol: x64_reloc_symbol(reloc, edit.object.runtime_symbols)
-                if native_fix_known(targets, reloc, edit.object.runtime_symbols) == None && symbols.slots.get(symbol) == None {
-                    return Err(NativeDebugError{detail: "`{native_fix_shown(edit, row)}` now reads the runtime's `{symbol}`, which the running image does not hold"})
-                }
-            } else if reloc.kind == X64_RELOC_FUNCTION {
-                callee: row_of.get(reloc.target) ?? -1
-                if callee < 0 || (!running[callee] && placed.get(reloc.target) == None) {
-                    return Err(NativeDebugError{detail: "`{native_fix_shown(edit, row)}` calls a function the edit does not compile"})
-                }
-            }
-        }
-    }
-    loop wanted.len() > 0 {
-        id: wanted.pop() ?? -1
-        if id < 0 || id >= edit.object.data.len() || copied.get(id) != None { skip }
-        object: edit.object.data[id]
-        align: if object.align > 0 { object.align } else { 1 }
-        offset = (offset + align - 1).div_nonneg(align) * align
-        copied[id] = pieces.len()
-        pieces.push(NativeFixPiece{function: -1, data: id, offset: offset})
-        offset += object.bytes.len()
-        loop reloc in object.relocs {
-            if targets.data.get(reloc.target.value) == None || targets.clashed.get("d{reloc.target.value}") != None {
-                wanted.push(reloc.target.value)
-            }
-        }
-    }
-    // Each trap, `ud2` (0f 0b), in the order the calls come.
-    traps: offset
-    offset += NATIVE_FIX_TRAP * absent.len()
-    // Room for the last word the debugger writes whole.
-    size: (offset + 8 + NATIVE_FIX_PAGE - 1).div_nonneg(NATIVE_FIX_PAGE) * NATIVE_FIX_PAGE
-    Ok(NativeFixPlan{changed: rows.copy(), pieces: pieces, size: size, targets: targets.copy(), placed: placed, copied: copied, absent: absent.move(), traps: traps})
+    lay_out(edit, symbols, plan.targets, rows, row_of, [loop _ in edit.functions { false }], trapped: true)!
 }
 
 // Why a run stopped at `pc`, the plan's region mapped at `base`, when that is
 // the trap of a runtime function (NativeFixPlan.absent): it needs that
 // function, which the running image does not hold. None when no trap is
 // there.
-native_fix_absent_at: fn(plan: NativeFixPlan, base: Int, pc: Int) -> String? {
+absent_at: fn(plan: Plan, base: Int, pc: Int) -> String? {
     loop (symbol, place) in plan.absent {
-        if base + plan.traps + NATIVE_FIX_TRAP * place == pc {
+        if base + plan.traps + FIX_TRAP * place == pc {
             return Val("it needs the runtime's `{symbol}`, which the running image does not hold: the program never needed it")
         }
     }
     None
 }
 
-// Where the plan's region, mapped at `base`, has `reloc`'s target.
-native_fix_address: fn(plan: NativeFixPlan, symbols: NativeFixSymbols, runtime_symbols: [String], base: Int, reloc: X64Reloc) -> Int {
-    if reloc.kind == X64_RELOC_FUNCTION {
-        if plan.placed.get(reloc.target) == .Val(row) {
-            loop piece in plan.pieces {
-                if piece.function == row { return base + piece.offset }
-            }
-        }
-    } else if reloc.kind == X64_RELOC_DATA {
-        if plan.copied.get(reloc.target) == .Val(piece) { return base + plan.pieces[piece].offset }
-    } else if reloc.kind == X64_RELOC_RUNTIME {
-        symbol: x64_reloc_symbol(reloc, runtime_symbols)
-        if plan.entries.get(symbol) == .Val(entry) { return base + entry }
-        if plan.absent.get(symbol) == .Val(place) {
-            return base + plan.traps + NATIVE_FIX_TRAP * place
-        }
-    }
-    if native_fix_known(plan.targets, reloc, runtime_symbols) == .Val(found) { return found }
-    if reloc.kind == X64_RELOC_RUNTIME || reloc.kind == X64_RELOC_RUNTIME_DATA {
-        return native_fix_runtime_address(symbols, x64_reloc_symbol(reloc, runtime_symbols))
-    }
-    0
-}
-
 // Write the little-endian `value` over `size` bytes of `bytes` at `at`.
-native_fix_put: fn(bytes: ^[U8], at: Int, value: Int, size: Int) {
+put: fn(bytes: ^[U8], at: Int, value: Int, size: Int) {
     loop k in 0..<size { bytes[at + k] = U8{(value >> (8 * k)) & 255} }
 }
 
 // The bytes of the plan's region mapped at `base`, every relocation
 // resolved, with the runtime pack's sections it loaded
 // (NativeFixPack.jet native_fix_pack_write).
-native_fix_region: fn(plan: NativeFixPlan, edit: NativeFixEdit, symbols: NativeFixSymbols, base: Int) -> [U8] {
+fix_region: fn(plan: Plan, edit: Edit, symbols: Symbols, base: Int) -> [U8] {
     ^region: [loop _ in 0..<plan.size { U8{0} }]
     loop (_, place) in plan.absent {
-        at: plan.traps + NATIVE_FIX_TRAP * place
+        at: plan.traps + FIX_TRAP * place
         region[at] = U8{0x0f}
         region[at + 1] = U8{0x0b}
     }
@@ -759,184 +892,54 @@ native_fix_region: fn(plan: NativeFixPlan, edit: NativeFixEdit, symbols: NativeF
             loop (k, byte) in function.code { region[piece.offset + k] = byte }
             loop reloc in function.relocs {
                 at: piece.offset + reloc.at
-                reached: native_fix_address(plan, symbols, edit.object.runtime_symbols, base, reloc)
-                native_fix_put(^region, at, reached - (base + at + 4), 4)
+                reached: fix_address(plan, symbols, edit.object.runtime_symbols, base, reloc)
+                put(^region, at, reached - (base + at + 4), 4)
             }
             skip
         }
         object: edit.object.data[piece.data]
         loop (k, byte) in object.bytes { region[piece.offset + k] = byte }
         loop reloc in object.relocs {
-            reached: native_fix_address(plan, symbols, edit.object.runtime_symbols, base, x64_reloc_data(0, reloc.target.value))
-            native_fix_put(^region, piece.offset + reloc.offset, reached + reloc.addend, 8)
+            reached: fix_address(plan, symbols, edit.object.runtime_symbols, base, emission.x64_reloc_data(0, reloc.target.value))
+            put(^region, piece.offset + reloc.offset, reached + reloc.addend, 8)
         }
     }
-    native_fix_pack_write(^region, plan.loaded, base, plan.routes)
+    pack_write(^region, plan.loaded, base, plan.routes)
     region
 }
 
 // Whether the code at `at` of `bytes` is a `syscall` (0f 05).
-native_fix_is_syscall: fn(bytes: [U8], at: Int) -> Bool {
+fix_is_syscall: fn(bytes: [U8], at: Int) -> Bool {
     first: U8{0x0f}
     second: U8{0x05}
     at + 1 < bytes.len() && bytes[at] == first && bytes[at + 1] == second
 }
 
 // The `jmp rel32` at `from` to `to`, NATIVE_FIX_JUMP bytes.
-native_fix_jump: fn(from: Int, to: Int) -> [U8] {
+fix_jump: fn(from: Int, to: Int) -> [U8] {
     ^jump: [U8]{0xe9, 0, 0, 0, 0}
-    native_fix_put(^jump, 1, to - (from + NATIVE_FIX_JUMP), 4)
+    put(^jump, 1, to - (from + JUMP), 4)
     jump
 }
 
 // Add the placed function `function` at `low` to the line table `lines`,
 // named, filed and declared as `like` says, its rows from `debug`.
-native_fix_lines: fn(lines: ^X64Jetline, low: Int, size: Int, debug_info: X64FunctionDebug, name: String, file: String, dir: String, decl: Int) {
+fix_lines: fn(lines: ^jetline.X64Jetline, low: Int, size: Int, debug_info: emission.X64FunctionDebug, name: String, file: String, dir: String, decl: Int) {
     rows: lines.table.len()
-    x64_jetline_rows(^lines.table, debug_info.lines)
+    backend.x64_jetline_rows(^lines.table, debug_info.lines)
     // A function placed below the table's last one leaves the table out of
     // order, searched function by function (X64Jetline.ascending).
     count: lines.functions.len()
     if count > 0 && low < lines.functions[count - 1].high { lines.ascending = false }
-    lines.functions.push(X64JetlineFunction{low: low, high: low + size, name: name.copy(), file: file.copy(), dir: dir.copy(), decl: decl, rows: rows, rows_end: lines.table.len()})
+    lines.functions.push(jetline.X64JetlineFunction{low: low, high: low + size, name: name.copy(), file: file.copy(), dir: dir.copy(), decl: decl, rows: rows, rows_end: lines.table.len()})
 }
 
 // The address of the first statement row of `line` in `debug`, placed at
 // `low`; None when no code is on it.
-native_fix_line_address: fn(debug_info: X64FunctionDebug, low: Int, line: Int) -> Int? {
+line_address: fn(debug_info: emission.X64FunctionDebug, low: Int, line: Int) -> Int? {
     loop row in debug_info.lines {
         if !row.call && row.line == line { return Val(low + row.at) }
     }
     None
 }
-
-#Test("a fix plan reads where unchanged code reaches its targets and finds what changed") {
-    // main at 0x1000 calls p.run at 0x1020, which calls p.g at 0x1010:
-    // `mov eax, 1`, `ret`.
-    ^text: [U8]{0xe8, 0x1b, 0, 0, 0, 0xc3}
-    loop text.len() < 16 { text.push(U8{0x90}) }
-    text.extend([U8]{0xb8, 1, 0, 0, 0, 0xc3})
-    loop text.len() < 32 { text.push(U8{0x90}) }
-    text.extend([U8]{0xe8, 0xeb, 0xff, 0xff, 0xff, 0xc3})
-    ^symbols: NativeFixSymbols{slots: [String:Int]{}, named: [[NativeFixSymbol]]{}}
-    native_fix_symbol_add(^symbols, "main", NativeFixSymbol{address: 0x1000, size: 6})
-    native_fix_symbol_add(^symbols, "p.g", NativeFixSymbol{address: 0x1010, size: 6})
-    native_fix_symbol_add(^symbols, "p.run", NativeFixSymbol{address: 0x1020, size: 6})
-    image: NativeImage{lines: X64Jetline{table: [U8]{}, functions: [X64JetlineFunction]{}}, functions: [NativeFunction]{}, types: [Int:NativeType]{}, members: [[NativeMember]]{}, enumerators: [[NativeEnumerator]]{}, variants: [NativeVariants]{}, loclists: [U8]{}, abstracts: [Int:NativeAbstract]{}, allocs: [Int:Int]{}}
-    call: [U8]{0xe8, 0, 0, 0, 0, 0xc3}
-    main: X64CompiledFunction{id: X64FunctionID{value: -1}, name: "main", code: call.copy(), relocs: [X64Reloc]{x64_reloc_function(1, 1)}, align: 16}
-    run: X64CompiledFunction{id: X64FunctionID{value: 1}, name: "p.run", code: call, relocs: [X64Reloc]{x64_reloc_function(1, 0)}, align: 16}
-    same: X64CompiledFunction{id: X64FunctionID{value: 0}, name: "p.g", code: [U8]{0xb8, 1, 0, 0, 0, 0xc3}, relocs: [X64Reloc]{}, align: 16}
-    edited: X64CompiledFunction{id: X64FunctionID{value: 0}, name: "p.g", code: [U8]{0xb8, 2, 0, 0, 0, 0xc3}, relocs: [X64Reloc]{}, align: 16}
-    object: X64ObjectModule{data: [X64Data]{}, debug: X64ModuleDebug{directory: "", files: [String]{}, types: [X64DebugType]{}}, functions: [X64FunctionSource]{X64FunctionSource{name: "g", file: -1, line: 3, variables: [X64DebugVariable]{}}, X64FunctionSource{name: "run", file: -1, line: 6, variables: [X64DebugVariable]{}}}}
-    rows: [X64FunctionDebug]{}
-    unchanged: native_fix_plan(image, NativeFixEdit{object: object.copy(), functions: [X64CompiledFunction]{main.copy(), run.copy(), same}, debug: rows.copy()}, symbols, text, 0x1000, [NativeFixed]{}) !! panic("refused: {err.detail}")
-    assert_eq(unchanged.changed.len(), 0)
-    plan: native_fix_plan(image, NativeFixEdit{object: object.copy(), functions: [X64CompiledFunction]{main.copy(), run.copy(), edited.copy()}, debug: rows.copy()}, symbols, text, 0x1000, [NativeFixed]{}) !! panic("refused: {err.detail}")
-    assert_eq(plan.changed, [Int]{2})
-    assert_eq(native_fix_known(plan.targets, x64_reloc_function(0, 0), [String]{}), Val(0x1010))
-    region: native_fix_region(plan, NativeFixEdit{object: object, functions: [X64CompiledFunction]{main, run, edited}, debug: rows}, symbols, 0x40000000)
-    assert_eq(region[1], U8{2})
-    assert_eq(native_fix_jump(0x1010, 0x40000000), [U8]{0xe9, 0xeb, 0xef, 0xff, 0x3f})
-}
-
-#Test("same-named functions each match the code that runs them") {
-    // main at 0x1020 (`ret`) and two functions named p.eq: `mov eax, 1`,
-    // `ret` at 0x1000 and `mov eax, 2`, `ret` at 0x1010.
-    ^text: [U8]{0xb8, 1, 0, 0, 0, 0xc3}
-    loop text.len() < 16 { text.push(U8{0x90}) }
-    text.extend([U8]{0xb8, 2, 0, 0, 0, 0xc3})
-    loop text.len() < 32 { text.push(U8{0x90}) }
-    text.push(U8{0xc3})
-    ^symbols: NativeFixSymbols{slots: [String:Int]{}, named: [[NativeFixSymbol]]{}}
-    native_fix_symbol_add(^symbols, "p.eq", NativeFixSymbol{address: 0x1000, size: 6})
-    native_fix_symbol_add(^symbols, "p.eq", NativeFixSymbol{address: 0x1010, size: 6})
-    native_fix_symbol_add(^symbols, "main", NativeFixSymbol{address: 0x1020, size: 1})
-    image: NativeImage{lines: X64Jetline{table: [U8]{}, functions: [X64JetlineFunction]{}}, functions: [NativeFunction]{}, types: [Int:NativeType]{}, members: [[NativeMember]]{}, enumerators: [[NativeEnumerator]]{}, variants: [NativeVariants]{}, loclists: [U8]{}, abstracts: [Int:NativeAbstract]{}, allocs: [Int:Int]{}}
-    main: X64CompiledFunction{id: X64FunctionID{value: -1}, name: "main", code: [U8]{0xc3}, relocs: [X64Reloc]{}, align: 16}
-    one: X64CompiledFunction{id: X64FunctionID{value: 0}, name: "p.eq", code: [U8]{0xb8, 1, 0, 0, 0, 0xc3}, relocs: [X64Reloc]{}, align: 16}
-    two: X64CompiledFunction{id: X64FunctionID{value: 1}, name: "p.eq", code: [U8]{0xb8, 2, 0, 0, 0, 0xc3}, relocs: [X64Reloc]{}, align: 16}
-    three: X64CompiledFunction{id: X64FunctionID{value: 1}, name: "p.eq", code: [U8]{0xb8, 3, 0, 0, 0, 0xc3}, relocs: [X64Reloc]{}, align: 16}
-    object: X64ObjectModule{data: [X64Data]{}, debug: X64ModuleDebug{directory: "", files: [String]{}, types: [X64DebugType]{}}, functions: [X64FunctionSource]{X64FunctionSource{name: "eq", file: -1, line: 1, variables: [X64DebugVariable]{}}, X64FunctionSource{name: "eq", file: -1, line: 2, variables: [X64DebugVariable]{}}}}
-    rows: [X64FunctionDebug]{}
-    // In either order, each runs where its own code is.
-    kept: native_fix_plan(image, NativeFixEdit{object: object.copy(), functions: [X64CompiledFunction]{main.copy(), one.copy(), two.copy()}, debug: rows.copy()}, symbols, text, 0x1000, [NativeFixed]{}) !! panic("refused: {err.detail}")
-    assert_eq(kept.changed.len(), 0)
-    assert_eq(kept.running, [Int]{0x1020, 0x1000, 0x1010})
-    swapped: native_fix_plan(image, NativeFixEdit{object: object.copy(), functions: [X64CompiledFunction]{main.copy(), two, one.copy()}, debug: rows.copy()}, symbols, text, 0x1000, [NativeFixed]{}) !! panic("refused: {err.detail}")
-    assert_eq(swapped.changed.len(), 0)
-    assert_eq(swapped.running, [Int]{0x1020, 0x1010, 0x1000})
-    // An edit of the second changes the one at its place.
-    edited: native_fix_plan(image, NativeFixEdit{object: object.copy(), functions: [X64CompiledFunction]{main.copy(), one.copy(), three.copy()}, debug: rows.copy()}, symbols, text, 0x1000, [NativeFixed]{}) !! panic("refused: {err.detail}")
-    assert_eq(edited.changed, [Int]{2})
-    assert_eq(edited.running[2], 0x1010)
-    // Once a fix placed it, the program runs the edit there.
-    fixed: [NativeFixed]{NativeFixed{name: "p.eq", address: 0x40000000, code: [U8]{0xb8, 3, 0, 0, 0, 0xc3}, was: 0x1010, parameters: ""}}
-    again: native_fix_plan(image, NativeFixEdit{object: object, functions: [X64CompiledFunction]{main, one, three}, debug: rows}, symbols, text, 0x1000, fixed) !! panic("refused: {err.detail}")
-    assert_eq(again.changed.len(), 0)
-    assert_eq(again.running, [Int]{0x1020, 0x1000, 0x40000000})
-}
-
-#Test("a fix that changes a function's parameters is refused while a caller's frame would pass the old ones") {
-    // p.rounds at 0x1000 (and, as an earlier fix placed it, at 0x40000000)
-    // calls p.score at 0x1010, which takes `round: Int`; the edit's p.score
-    // also takes `bonus: Int`.
-    ^types: [Int:NativeType]{}
-    types[0x30] = NativeType{name: "I64", size: 8, tag: NATIVE_TAG_BASE, encoding: X64DebugEncoding.Signed, target: -1, group: -1}
-    types[0x40] = NativeType{name: "", size: 8, tag: NATIVE_TAG_TYPEDEF, encoding: X64DebugEncoding.Signed, target: 0x50, group: -1}
-    types[0x50] = NativeType{name: "Int", size: 8, tag: NATIVE_TAG_TYPEDEF, encoding: X64DebugEncoding.Signed, target: 0x30, group: -1}
-    rounds_lines: X64JetlineFunction{low: 0x1000, high: 0x1006, name: "rounds", file: "prog.jet", dir: "", decl: 5, rows: 0, rows_end: 0}
-    score_lines: X64JetlineFunction{low: 0x1010, high: 0x1016, name: "score", file: "prog.jet", dir: "", decl: 1, rows: 0, rows_end: 0}
-    placed_lines: X64JetlineFunction{low: 0x40000000, high: 0x40000006, name: "rounds", file: "prog.jet", dir: "", decl: 5, rows: 0, rows_end: 0}
-    round: NativeVariable{name: "round", line: 1, ty: 0x40, list: -1, base: 0, role: NativeVariableRole.Parameter, site: -1}
-    score: NativeFunction{low: 0x1010, high: 0x1016, name: "score", file: 0, variables: [NativeVariable]{round}, inlined: [NativeInlined]{}}
-    image: NativeImage{lines: X64Jetline{table: [U8]{}, functions: [X64JetlineFunction]{rounds_lines, score_lines, placed_lines}}, functions: [NativeFunction]{score}, types: types, members: [[NativeMember]]{}, enumerators: [[NativeEnumerator]]{}, variants: [NativeVariants]{}, loclists: [U8]{}, abstracts: [Int:NativeAbstract]{}, allocs: [Int:Int]{}}
-    call: [U8]{0xe8, 0, 0, 0, 0, 0xc3}
-    main: X64CompiledFunction{id: X64FunctionID{value: -1}, name: "main", code: [U8]{0xc3}, relocs: [X64Reloc]{}, align: 16}
-    rounds: X64CompiledFunction{id: X64FunctionID{value: 1}, name: "p.rounds", code: call, relocs: [X64Reloc]{x64_reloc_function(1, 0)}, align: 16}
-    scored: X64CompiledFunction{id: X64FunctionID{value: 0}, name: "p.score", code: [U8]{0xb8, 2, 0, 0, 0, 0xc3}, relocs: [X64Reloc]{}, align: 16}
-    debug_types: [X64DebugType]{X64DebugType{name: "I64", size: 8, kind: X64DebugTypeKind.Base, encoding: X64DebugEncoding.Signed}, X64DebugType{name: "Int", size: 8, kind: X64DebugTypeKind.Typedef, target: 0}}
-    widened: [X64DebugVariable]{X64DebugVariable{name: "round", ty: 1, line: 1, parameter: true, indirect: false}, X64DebugVariable{name: "bonus", ty: 1, line: 1, parameter: true, indirect: false}}
-    kept: [X64DebugVariable]{X64DebugVariable{name: "round", ty: 1, line: 1, parameter: true, indirect: false}, X64DebugVariable{name: "made", ty: 1, line: 2, parameter: false, indirect: false}}
-    rounds_source: X64FunctionSource{name: "rounds", file: -1, line: 5, variables: [X64DebugVariable]{}}
-    edit: NativeFixEdit{object: X64ObjectModule{data: [X64Data]{}, debug: X64ModuleDebug{directory: "", files: [String]{}, types: debug_types.copy()}, functions: [X64FunctionSource]{X64FunctionSource{name: "score", file: -1, line: 1, variables: widened}, rounds_source.copy()}}, functions: [X64CompiledFunction]{main.copy(), rounds.copy(), scored.copy()}, debug: [X64FunctionDebug]{}}
-    same: NativeFixEdit{object: X64ObjectModule{data: [X64Data]{}, debug: X64ModuleDebug{directory: "", files: [String]{}, types: debug_types}, functions: [X64FunctionSource]{X64FunctionSource{name: "score", file: -1, line: 1, variables: kept}, rounds_source}}, functions: [X64CompiledFunction]{main, rounds, scored}, debug: [X64FunctionDebug]{}}
-    targets: NativeFixTargets{functions: [Int:Int]{}, data: [Int:Int]{}, runtime: [String:Int]{}, clashed: [String:Bool]{}}
-    plan: NativeFixPlan{changed: [Int]{1, 2}, pieces: [NativeFixPiece]{}, size: 0, targets: targets, placed: [Int:Int]{}, copied: [Int:Int]{}, running: [Int]{0x1020, 0x1000, 0x1010}, lengths: [Int]{1, 6, 6}}
-    assert_eq(native_fix_parameters(edit, 2), "round: Int, bonus: Int")
-    assert_eq(native_fix_running_parameters(image, [NativeFixed]{}, 0x1010), Val("round: Int"))
-    refused: Val("`score` changed its parameters from (round: Int) to (round: Int, bonus: Int), and `rounds`, on the stack, still passes the old ones")
-    // A frame in `rounds`, or in its code an earlier fix replaced.
-    assert_eq(native_fix_types(image, edit, plan, [NativeFixed]{}, [Int]{0x1012, 0x1004}), refused)
-    assert_eq(native_fix_types(image, edit, plan, [NativeFixed]{}, [Int]{0x40000004}), refused)
-    // No frame of `rounds`, or the same parameters: nothing passes old ones.
-    assert_eq(native_fix_types(image, edit, plan, [NativeFixed]{}, [Int]{0x1012, 0x1020}), None)
-    assert_eq(native_fix_types(image, same, plan, [NativeFixed]{}, [Int]{0x1012, 0x1004}), None)
-}
-
-#Test("an evaluation's call of a runtime function the image doesn't hold goes to a trap; a fix's is refused") {
-    symbols: NativeFixSymbols{slots: [String:Int]{}, named: [[NativeFixSymbol]]{}}
-    // `call rel32` to the runtime's jet_int_mul, `ret`.
-    expression: X64CompiledFunction{id: X64FunctionID{value: 0}, name: "p.eval", code: [U8]{0xe8, 0, 0, 0, 0, 0xc3}, relocs: [X64Reloc]{x64_reloc_runtime(1, "jet_int_mul")}, align: 16}
-    object: X64ObjectModule{data: [X64Data]{}, debug: X64ModuleDebug{directory: "", files: [String]{}, types: [X64DebugType]{}}, functions: [X64FunctionSource]{X64FunctionSource{name: "eval", file: -1, line: 1, variables: [X64DebugVariable]{}}}}
-    edit: NativeFixEdit{object: object, functions: [X64CompiledFunction]{expression}, debug: [X64FunctionDebug]{}}
-    targets: NativeFixTargets{functions: [Int:Int]{}, data: [Int:Int]{}, runtime: [String:Int]{}, clashed: [String:Bool]{}}
-    found: NativeFixPlan{changed: [Int]{}, pieces: [NativeFixPiece]{}, size: 0, targets: targets.copy(), placed: [Int:Int]{}, copied: [Int:Int]{}}
-    plan: native_fix_place_all(edit, symbols, found, "p.eval") !! panic("refused: {err.detail}")
-    assert_eq(plan.absent.get("jet_int_mul"), Val(0))
-    assert_eq(plan.traps, 6)
-    region: native_fix_region(plan, edit, symbols, 0x40000000)
-    // The call's rel32 reaches the trap, `ud2`, just past the `ret`.
-    assert_eq(region[1], U8{1})
-    assert_eq(region[6], U8{0x0f})
-    assert_eq(region[7], U8{0x0b})
-    assert_eq(native_fix_absent_at(plan, 0x40000000, 0x40000006), Val("it needs the runtime's `jet_int_mul`, which the running image does not hold: the program never needed it"))
-    assert_eq(native_fix_absent_at(plan, 0x40000000, 0x40000005), None)
-    ^row_of: [Int:Int]{}
-    row_of[0] = 0
-    ^refusal: ""
-    if native_fix_lay_out(edit, symbols, targets, [Int]{0}, row_of, [Bool]{false}) == .Err(failed) {
-        refusal = failed.detail
-    }
-    assert_eq(refusal, "`eval` now calls the runtime's `jet_int_mul`, which the running image does not hold")
 }

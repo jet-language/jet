@@ -1,0 +1,2219 @@
+package: {
+    name: "core.encoding.plist"
+    version: "0.0.1"
+    edition: "2026"
+    description: "XML and binary property lists as one strict profile over Dyn and Codable."
+    license: "MIT"
+    outputs: {
+        plist: .Library{ entry: plist }
+    }
+}
+
+// core.encoding.plist — property lists, XML and binary (`bplist00`).
+//
+// `parse` reads the bytes of either form into a `Dyn` tree (`parse_string`
+// reads XML text), `decode<T>` and `decode_string<T>` read into a
+// `Codable` type, `encode` writes the binary form and `to_string` the XML
+// form. Both forms read to the same tree, so a value read from one writes
+// to the other. The profile:
+// - Byte input is binary only after the `bplist00` signature and XML only
+//   after `<?xml` or `<plist` (an optional UTF-8 byte order mark first);
+//   anything else is a `Syntax` error. The selected form is validated whole
+//   and a failure is never retried as the other form. Other binary
+//   versions are `Unsupported`.
+// - Strings are strict Unicode, integers are exact `Int` from -2^63 to
+//   2^64 - 1 (beyond is `Unsupported` both ways), reals are finite
+//   `Float`, data is `Dyn.Bytes` (a `[U8]` target) and dates are
+//   `Dyn.DateTime` at `+00:00` (a `ZonedDateTime` target). Dictionaries
+//   are Objects in their order; a key is a string, a non-string key is
+//   `Unsupported` and a repeated key is an error.
+// - A UID (keyed-archive reference, binary only, 0 to 2^64 - 1) keeps its
+//   value only through `PlistUID`: `decode<T>` and `encode` carry it,
+//   `parse` has no `Dyn` category for it and reports `Unsupported`, and
+//   the XML form has no UID.
+// - A binary date is float64 seconds from 2001-01-01T00:00:00Z and reads
+//   to the nearest nanosecond; the writer needs a UTC offset and refuses a
+//   date that float64 seconds do not hold exactly. An XML date holds whole
+//   seconds, `YYYY-MM-DDTHH:MM:SSZ`.
+// - Binary: the trailer's sizes, object count, top object, offset table and
+//   every offset and reference are checked against the input before
+//   anything is kept; an object that contains itself is a `Syntax` error,
+//   and objects read again through shared references count against
+//   `max_expansion_bytes`. Sets, the null marker and fill bytes are not
+//   values here.
+// - XML: only the plist elements are read and any other element is a
+//   `Syntax` error. The document type is never fetched; an internal DTD
+//   subset is `Unsupported`, and only XML's five entities and character
+//   references are expanded.
+// - `EncodingLimits` bounds the input (`max_total_bytes`), nesting
+//   (`max_depth`), every string and data payload (`max_item_bytes`),
+//   shared-reference expansion and the output. Both readers hold the whole
+//   input; there is no incremental reader.
+use {
+    core.encoding.[Decode, Dyn, Encode, EncodingError, EncodingErrorKind, EncodingFormat, EncodingLimits, bytes_to_hex, hex_to_bytes]
+    core.grammar.[Grammar]
+    core.grammar.sink.[GrammarSink]
+    base64: core.encoding.base64
+    math: core.math
+    time: core.time
+}
+
+// The key that opens a UID's carrier object: the one shape `encode` turns
+// back into a UID. A dictionary whose first key is this one is rejected on
+// both sides, so no ordinary dictionary reads as one.
+priv CARRIER: "$plist"
+
+priv U64_MAX: 18446744073709551615
+
+priv I64_MIN: -9223372036854775808
+
+priv I64_MAX: 9223372036854775807
+
+priv TWO_64: 18446744073709551616
+
+priv TWO_128: 340282366920938463463374607431768211456
+
+priv I128_MAX: 170141183460469231731687303715884105727
+
+// Unix seconds at 2001-01-01T00:00:00Z, where binary dates count from.
+priv EPOCH_2001: 978307200
+
+// A float64 of this magnitude or more has no fractional seconds.
+priv DATE_SPAN: 4503599627370496.0
+
+priv XML_HEAD: "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n"
+
+/// A property-list UID, the object reference keyed archives use: an
+/// unsigned value of at most 64 bits. Only the binary form carries it.
+#Equatable
+PlistUID: struct {
+    value: U64,
+
+    impl Encode {
+        /// ```jet
+        /// "{PlistUID{value: U64{7}}.encode():Debug}".contains("uid") // => true
+        /// ```
+        encode: fn(self) -> Dyn {
+            Dyn.Object([{key: String, value: Dyn}]{{key: CARRIER, value: Dyn.Text("uid")}, {key: "value", value: Dyn.Int(Int{self.value})}})
+        }
+    }
+
+    impl Decode {
+        /// ```jet
+        /// (PlistUID.decode(PlistUID{value: U64{7}}.encode()) !! PlistUID{value: U64{0}}).value // => 7
+        /// PlistUID.decode(Dyn.Int(7)) == .Err(_) // => true
+        /// ```
+        decode: fn(tree: Dyn) -> PlistUID [FieldError]! {
+            value: uid_of(tree) ?? return Err([FieldError{path: "", reason: "expected a property-list UID, found {category(tree)}"}])
+            Ok(PlistUID{value: U64{value}})
+        }
+    }
+}
+
+/// One property list as a `Dyn` tree, from the bytes of either form.
+///
+/// ```jet
+/// tree: parse("<plist><dict><key>count</key><integer>2</integer></dict></plist>".bytes()) !! panic("{err}")
+/// tree == Dyn.Object([{key: String, value: Dyn}]{{key: "count", value: Dyn.Int(2)}}) // => true
+/// parse("count = 2".bytes()) == .Err(_) // => true
+/// ```
+parse: fn(bytes: [U8], limits: EncodingLimits{EncodingLimits.safe()}) -> Dyn EncodingError! {
+    read_bytes(bytes, false, limits)!
+}
+
+/// One XML property list as a `Dyn` tree.
+///
+/// ```jet
+/// parse_string("<plist><array><true/></array></plist>") !! Dyn.Null // => [true]
+/// parse_string("<plist><set/></plist>") == .Err(_) // => true
+/// ```
+parse_string: fn(text: String, limits: EncodingLimits{EncodingLimits.safe()}) -> Dyn EncodingError! {
+    read_xml(text.bytes(), 0, limits)!
+}
+
+/// One property list as a `T`, from the bytes of either form, with
+/// `PlistUID` keeping UIDs.
+///
+/// ```jet
+/// counts: decode<[String: Int]>(encode(["count": 2]) !! [U8]{}) !! panic("decode")
+/// counts["count"] // => 2
+/// ```
+decode: fn<T: Decode>(bytes: [U8], limits: EncodingLimits{EncodingLimits.safe()}) -> T [FieldError]! {
+    tree: read_bytes(bytes, true, limits) !! return Err([FieldError]{FieldError{path: err.path.copy(), reason: "{err.kind:Debug}: {err.reason}"}})
+    value: tree.decode<T>() !! return Err(err)
+    Ok(value)
+}
+
+/// One XML property list as a `T`.
+///
+/// ```jet
+/// counts: decode_string<[String: Int]>("<plist><dict><key>count</key><integer>2</integer></dict></plist>") !! panic("decode")
+/// counts["count"] // => 2
+/// ```
+decode_string: fn<T: Decode>(text: String, limits: EncodingLimits{EncodingLimits.safe()}) -> T [FieldError]! {
+    tree: read_xml(text.bytes(), 0, limits) !! return Err([FieldError]{FieldError{path: err.path.copy(), reason: "{err.kind:Debug}: {err.reason}"}})
+    value: tree.decode<T>() !! return Err(err)
+    Ok(value)
+}
+
+/// The binary (`bplist00`) bytes of `value`.
+///
+/// ```jet
+/// bytes: encode(["count": 2]) !! [U8]{}
+/// bytes.len() // => 54
+/// encode(Dyn.Null) == .Err(_) // => true
+/// ```
+encode: fn<T: Encode>(value: T, limits: EncodingLimits{EncodingLimits.safe()}) -> [U8] EncodingError! {
+    tree: value.encode()
+    ^writer: BinaryWriter{out: "bplist00".bytes(), sizes: [Int]{}, offsets: [Int]{}, ref_size: 1, limits: limits.copy()}
+    writer.plan(tree, "$", 1) !! return Err(err)
+    writer.ref_size = width_for(writer.sizes.len())
+    writer.emit(tree, 0, "$") !! return Err(err)
+    writer.finish() !! return Err(err)
+    Ok(writer.out.copy())
+}
+
+/// The XML property list of `value`, laid out as Apple's tools write it.
+///
+/// ```jet
+/// text: to_string(["count": 2]) !! ""
+/// text.contains("\t<integer>2</integer>\n") // => true
+/// to_string(PlistUID{value: U64{1}}) == .Err(_) // => true
+/// ```
+to_string: fn<T: Encode>(value: T, limits: EncodingLimits{EncodingLimits.safe()}) -> String EncodingError! {
+    ^writer: XMLWriter{parts: [String]{}, size: 0, limits: limits.copy()}
+    writer.put(XML_HEAD, "$") !! return Err(err)
+    writer.value(value.encode(), "$", 1, 0) !! return Err(err)
+    writer.put("</plist>\n", "$") !! return Err(err)
+    Ok(writer.parts.join(""))
+}
+
+priv plist_error: fn(kind: EncodingErrorKind, offset: Int, path: String, reason: String) -> EncodingError {
+    EncodingError{format: .PLIST, kind: kind, byte_offset: offset, line: None, column: None, path: path.copy(), reason: reason.copy(), cause: None}
+}
+
+priv category: fn(tree: Dyn) -> String {
+    if tree == {
+        .Null -> "null"
+        .Bool(_) -> "a Bool"
+        .Int(_) -> "an Int"
+        .Float(_) -> "a Float"
+        .Number(_) -> "a Number"
+        .Text(_) -> "Text"
+        .Bytes(_) -> "Bytes"
+        .DateTime(_) -> "a DateTime"
+        .Array(_) -> "an Array"
+        .Object(_) -> if uid_of(tree) != None {
+            "a property-list UID"
+        } else {
+            "an Object"
+        }
+    }
+}
+
+// The UID a carrier object holds, if `tree` is exactly one.
+priv uid_of: fn(tree: Dyn) -> Int? {
+    if tree == .Object(entries) {
+        if entries.len() != 2 || entries[0].key != CARRIER || entries[1].key != "value" {
+            return None
+        }
+        if entries[0].value != Dyn.Text("uid") { return None }
+        if entries[1].value == .Int(value) {
+            if value >= 0 && value <= U64_MAX { return Val(value) }
+        }
+    }
+    None
+}
+
+// Whether `bytes` holds the ASCII `literal` at `at`.
+priv starts_with: fn(bytes: [U8], at: Int, literal: String) -> Bool {
+    want: literal.bytes()
+    if at + want.len() > bytes.len() { return false }
+    loop i in 0..<want.len() {
+        if bytes[at + i] != want[i] { return false }
+    }
+    true
+}
+
+// The big-endian unsigned integer in `width` bytes of `bytes` at `start`.
+priv be: fn(bytes: [U8], start: Int, width: Int) -> Int {
+    ^value: 0
+    loop i in start..<start + width { value = (value << 8) | Int{bytes[i]} }
+    value
+}
+
+// The bytes plistlib and CoreFoundation give an unsigned value of at most
+// 64 bits: 1, 2, 4 or 8.
+priv width_for: fn(count: Int) -> Int {
+    if count < 256 { return 1 }
+    if count < 65536 { return 2 }
+    if count < 4294967296 { return 4 }
+    8
+}
+
+// The marker of a `width`-byte integer.
+priv int_marker: fn(width: Int) -> Int {
+    if width == {
+        1 -> 0x10
+        2 -> 0x11
+        4 -> 0x12
+        else -> 0x13
+    }
+}
+
+// `cp` as UTF-8, without checking that it is a scalar value.
+priv push_utf8: fn(out: ^[U8], cp: Int) {
+    if cp < 0x80 { out.push(U8{cp}) } else if cp < 0x800 {
+        out.push(U8{0xC0 | (cp >> 6)})
+        out.push(U8{0x80 | (cp & 63)})
+    } else if cp < 0x10000 {
+        out.push(U8{0xE0 | (cp >> 12)})
+        out.push(U8{0x80 | ((cp >> 6) & 63)})
+        out.push(U8{0x80 | (cp & 63)})
+    } else {
+        out.push(U8{0xF0 | (cp >> 18)})
+        out.push(U8{0x80 | ((cp >> 12) & 63)})
+        out.push(U8{0x80 | ((cp >> 6) & 63)})
+        out.push(U8{0x80 | (cp & 63)})
+    }
+}
+
+// The UTC date `seconds` from 2001 hold, to the nearest nanosecond, if the
+// float is finite and small enough to keep a fraction.
+priv date_of: fn(seconds: Float) -> time.ZonedDateTime? {
+    if !math.is_finite(seconds) || seconds >= DATE_SPAN || seconds <= -DATE_SPAN { return None }
+    whole: math.floor(seconds)
+    ^secs: Int{whole}
+    ^nanos: Int{math.round((seconds - whole) * 1000000000.0)}
+    if nanos == 1000000000 {
+        secs += 1
+        nanos = 0
+    }
+    Val(time.zoned(time.from_unix_nanoseconds((secs + EPOCH_2001) * 1000000000 + nanos), time.utc()))
+}
+
+// The float64 seconds from 2001 that read back as exactly `at`, if there
+// are any.
+priv date_seconds: fn(at: time.ZonedDateTime) -> Float? {
+    instant: at.to_datetime()
+    secs: instant.to_unix_s() - EPOCH_2001
+    nanos: instant.nanosecond()
+    seconds: Float{secs} + Float{nanos} / 1000000000.0
+    back: (date_of(seconds) ?? return None).to_datetime()
+    if back.to_unix_s() != instant.to_unix_s() || back.nanosecond() != nanos { return None }
+    Val(seconds)
+}
+
+// The one reader behind `parse` (`typed` false) and `decode` (`typed`
+// true): the signature selects the form.
+priv read_bytes: fn(bytes: [U8], typed: Bool, limits: EncodingLimits) -> Dyn EncodingError! {
+    if limits.max_total_bytes == Val(total) && bytes.len() > total {
+        return Err(plist_error(.Limit, total, "$", "max_total_bytes {total} exceeded by {bytes.len()} input bytes"))
+    }
+    if starts_with(bytes, 0, "bplist") {
+        if !starts_with(bytes, 6, "00") {
+            version: bytes.slice(6, if bytes.len() < 8 { bytes.len() } else { 8 })
+            return Err(plist_error(.Unsupported, 6, "$", "binary property-list version bytes 0x{bytes_to_hex(version)} are not 00; this profile reads bplist00"))
+        }
+        return Ok(read_binary(bytes, typed, limits)!)
+    }
+    start: if bytes.len() >= 3 && bytes[0] == U8{0xEF} && bytes[1] == U8{0xBB} && bytes[2] == U8{0xBF} {
+        3
+    } else {
+        0
+    }
+    if !starts_with(bytes, start, "<?xml") && !starts_with(bytes, start, "<plist") {
+        return Err(plist_error(.Syntax, 0, "$", "not a property list: no bplist00, <?xml or <plist signature"))
+    }
+    read_xml(bytes, start, limits)!
+}
+
+priv read_binary: fn(bytes: [U8], typed: Bool, limits: EncodingLimits) -> Dyn EncodingError! {
+    size: bytes.len()
+    if size < 40 {
+        return Err(plist_error(.Truncated, size, "$", "a binary property list is at least 40 bytes, the header and the 32-byte trailer, not {size}"))
+    }
+    trailer: size - 32
+    offset_size: Int{bytes[trailer + 6]}
+    if offset_size < 1 || offset_size > 8 {
+        return Err(plist_error(.Syntax, trailer + 6, "$", "the offset size {offset_size} is not 1 to 8 bytes"))
+    }
+    ref_size: Int{bytes[trailer + 7]}
+    if ref_size < 1 || ref_size > 8 {
+        return Err(plist_error(.Syntax, trailer + 7, "$", "the reference size {ref_size} is not 1 to 8 bytes"))
+    }
+    count: be(bytes, trailer + 8, 8)
+    top: be(bytes, trailer + 16, 8)
+    table: be(bytes, trailer + 24, 8)
+    if count == 0 {
+        return Err(plist_error(.Syntax, trailer + 8, "$", "the trailer counts no objects"))
+    }
+    if top >= count {
+        return Err(plist_error(.Syntax, trailer + 16, "$", "the top object {top} is not among the {count} objects"))
+    }
+    if table < 8 || table >= trailer {
+        return Err(plist_error(.Syntax, trailer + 24, "$", "the offset table at {table} is outside bytes 8 to {trailer}"))
+    }
+    if table + count * offset_size != trailer {
+        return Err(plist_error(.Syntax, trailer + 8, "$", "{count} offsets of {offset_size} bytes from {table} end at {table + count * offset_size}, not at the trailer ({trailer})"))
+    }
+    ^offsets: [Int]{}
+    loop i in 0..<count {
+        at: table + i * offset_size
+        offset: be(bytes, at, offset_size)
+        if offset < 8 || offset >= table {
+            return Err(plist_error(.Syntax, at, "$", "object {i} at offset {offset} is outside the objects, bytes 8 to {table}"))
+        }
+        offsets.push(offset)
+    }
+    ^reader: BinaryReader{
+        bytes: bytes.copy(),
+        at: 0,
+        typed: typed,
+        limits: limits.copy(),
+        offsets: offsets,
+        ref_size: ref_size,
+        table: table,
+        open: [loop _ in 0..<count { false }],
+        seen: [loop _ in 0..<count { false }],
+        expanded: 0,
+    }
+    reader.value(top, "$", 1)!
+}
+
+priv BinaryReader: struct {
+    bytes: [U8],
+    at: Int,
+    // Whether PlistUID carries UIDs, which `Dyn` has no category for.
+    typed: Bool,
+    limits: EncodingLimits,
+    offsets: [Int],
+    ref_size: Int,
+    // Where the objects end: the offset table.
+    table: Int,
+    // The objects being read, for cycles, and the ones read before.
+    open: [Bool],
+    seen: [Bool],
+    expanded: Int,
+
+    // `count` more bytes of the object at `start`, before the offset table.
+    need: fn(self, count: Int, start: Int, path: String) EncodingError! {
+        left: self.table - self.at
+        if count > left {
+            return Err(plist_error(.Syntax, start, path, "the object needs {count} more bytes but {left} remain before the offset table"))
+        }
+    }
+
+    item: fn(self, count: Int, start: Int, path: String) EncodingError! {
+        if count > self.limits.max_item_bytes {
+            return Err(plist_error(.Limit, start, path, "max_item_bytes {self.limits.max_item_bytes} exceeded by a {count}-byte value"))
+        }
+    }
+
+    // A big-endian unsigned integer `width` bytes wide; `need` checked it.
+    take: fn(^self, width: Int) -> Int {
+        value: be(self.bytes, self.at, width)
+        self.at += width
+        value
+    }
+
+    // The bytes of an object read again count against max_expansion_bytes.
+    charge: fn(^self, again: Bool, start: Int, path: String) EncodingError! {
+        if again {
+            self.expanded += self.at - start
+            if self.expanded > self.limits.max_expansion_bytes {
+                return Err(plist_error(.Limit, start, path, "max_expansion_bytes {self.limits.max_expansion_bytes} exceeded by objects read again through shared references"))
+            }
+        }
+    }
+
+    // The count in a marker's low four bits, or after it when they are 15.
+    count: fn(^self, low: Int, start: Int, path: String) -> Int EncodingError! {
+        if low != 15 { return Ok(low) }
+        self.need(1, start, path) !! return Err(err)
+        marker: self.take(1)
+        if marker >> 4 != 1 || (marker & 15) > 3 {
+            return Err(plist_error(.Syntax, start, path, "a count after 0x{bytes_to_hex([U8]{U8{marker}})} is not a 1-, 2-, 4- or 8-byte integer"))
+        }
+        width: 1 << (marker & 15)
+        self.need(width, start, path) !! return Err(err)
+        Ok(self.take(width))
+    }
+
+    // `count` references, each checked against the object count.
+    refs: fn(^self, count: Int, start: Int, path: String) -> [Int] EncodingError! {
+        self.need(count * self.ref_size, start, path) !! return Err(err)
+        ^out: [Int]{}
+        loop _ in 0..<count {
+            at: self.at
+            ref: self.take(self.ref_size)
+            if ref >= self.offsets.len() {
+                return Err(plist_error(.Syntax, at, path, "reference {ref} is not among the {self.offsets.len()} objects"))
+            }
+            out.push(ref)
+        }
+        Ok(out)
+    }
+
+    nest: fn(self, start: Int, path: String, depth: Int) EncodingError! {
+        if depth > self.limits.max_depth {
+            return Err(plist_error(.Limit, start, path, "max_depth {self.limits.max_depth} exceeded"))
+        }
+    }
+
+    // The ASCII (0x5) or UTF-16 (0x6) string after `marker`.
+    text: fn(^self, marker: Int, start: Int, path: String) -> String EncodingError! {
+        units: self.count(marker & 15, start, path) !! return Err(err)
+        if marker >> 4 == 5 {
+            self.need(units, start, path) !! return Err(err)
+            self.item(units, start, path) !! return Err(err)
+            raw: self.bytes.slice(self.at, self.at + units)
+            self.at += units
+            loop b in raw {
+                if b >= U8{0x80} {
+                    return Err(plist_error(.Syntax, start, path, "an ASCII string holds the byte 0x{bytes_to_hex([U8]{b})}"))
+                }
+            }
+            text: String.from_bytes(raw) !! return Err(plist_error(.Syntax, start, path, "an ASCII string is not text"))
+            return Ok(text)
+        }
+        self.need(units * 2, start, path) !! return Err(err)
+        self.item(units * 2, start, path) !! return Err(err)
+        ^out: [U8]{}
+        ^i: 0
+        loop i < units {
+            unit: self.take(2)
+            i += 1
+            if unit >= 0xD800 && unit < 0xDC00 && i < units {
+                low: be(self.bytes, self.at, 2)
+                if low >= 0xDC00 && low < 0xE000 {
+                    self.at += 2
+                    i += 1
+                    push_utf8(^out, 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00))
+                    skip
+                }
+            }
+            push_utf8(^out, unit)
+        }
+        // A lone surrogate is not UTF-8, so the check below rejects it.
+        text: String.from_bytes(out) !! return Err(plist_error(.Syntax, start, path, "a UTF-16 string holds a lone surrogate"))
+        Ok(text)
+    }
+
+    // The string object `ref`, the only kind a dictionary key may be.
+    key: fn(^self, ref: Int, path: String) -> String EncodingError! {
+        start: self.offsets[ref]
+        self.at = start
+        again: self.seen[ref]
+        self.seen[ref] = true
+        self.need(1, start, path) !! return Err(err)
+        marker: self.take(1)
+        if marker >> 4 != 5 && marker >> 4 != 6 {
+            return Err(plist_error(.Unsupported, start, path, "a dictionary key is {marker_kind(marker)}; a Jet map key is a String"))
+        }
+        text: self.text(marker, start, path) !! return Err(err)
+        self.charge(again, start, path) !! return Err(err)
+        Ok(text)
+    }
+
+    // The object `ref`, nested `depth` deep counting the root as 1.
+    value: fn(^self, ref: Int, path: String, depth: Int) -> Dyn EncodingError! {
+        start: self.offsets[ref]
+        if self.open[ref] {
+            return Err(plist_error(.Syntax, start, path, "object {ref} contains itself"))
+        }
+        self.at = start
+        again: self.seen[ref]
+        self.seen[ref] = true
+        self.need(1, start, path) !! return Err(err)
+        marker: self.take(1)
+        high: marker >> 4
+        if high == 0xA || high == 0xD {
+            return Ok(self.container(ref, marker, start, again, path, depth)!)
+        }
+        tree: self.scalar(marker, start, path) !! return Err(err)
+        self.charge(again, start, path) !! return Err(err)
+        Ok(tree)
+    }
+
+    scalar: fn(^self, marker: Int, start: Int, path: String) -> Dyn EncodingError! {
+        high: marker >> 4
+        low: marker & 15
+        if marker == {
+            0x08 | 0x09 -> return Ok(Dyn.Bool(marker == 0x09))
+            0x00 -> return Err(plist_error(.Unsupported, start, path, "the binary null marker 0x00 has no XML form and no value in this profile"))
+            else -> {}
+        }
+        if high == 1 {
+            if low > 4 {
+                return Err(plist_error(.Syntax, start, path, "bplist00 has no {1 << low}-byte integer"))
+            }
+            width: 1 << low
+            self.need(width, start, path) !! return Err(err)
+            raw: self.take(width)
+            value: if low < 3 {
+                raw
+            } else if low == 3 {
+                if raw > I64_MAX { raw - TWO_64 } else { raw }
+            } else if raw > I128_MAX {
+                raw - TWO_128
+            } else {
+                raw
+            }
+            if value < I64_MIN || value > U64_MAX {
+                return Err(plist_error(.Unsupported, start, path, "the integer {value} is beyond the property-list range -2^63 to 2^64 - 1"))
+            }
+            return Ok(Dyn.Int(value))
+        }
+        if high == 2 || marker == 0x33 {
+            if high == 2 && low != 2 && low != 3 {
+                return Err(plist_error(.Syntax, start, path, "bplist00 has no {1 << low}-byte real"))
+            }
+            width: if high == 2 { 1 << low } else { 8 }
+            self.need(width, start, path) !! return Err(err)
+            raw: self.take(width)
+            value: if width == 4 {
+                Float{math.f32_from_bits(U32{raw})}
+            } else {
+                math.from_bits(if raw > I64_MAX { raw - TWO_64 } else { raw })
+            }
+            if high == 3 {
+                at: date_of(value) ?? return Err(plist_error(.Unsupported, start, path, "the date {value} s from 2001 has no DateTime to the nanosecond"))
+                return Ok(Dyn.DateTime(at))
+            }
+            if !math.is_finite(value) {
+                return Err(plist_error(.Unsupported, start, path, "the nonfinite real {value} has no value in this profile"))
+            }
+            return Ok(Dyn.Float(value))
+        }
+        if high == {
+            4 -> {
+                size: self.count(low, start, path) !! return Err(err)
+                self.need(size, start, path) !! return Err(err)
+                self.item(size, start, path) !! return Err(err)
+                data: self.bytes.slice(self.at, self.at + size)
+                self.at += size
+                Ok(Dyn.Bytes(data))
+            }
+            5 | 6 -> Ok(Dyn.Text(self.text(marker, start, path)!))
+            8 -> {
+                width: low + 1
+                if width > 8 {
+                    return Err(plist_error(.Unsupported, start, path, "a {width}-byte UID is beyond the 64-bit UID range"))
+                }
+                self.need(width, start, path) !! return Err(err)
+                uid: self.take(width)
+                if !self.typed {
+                    return Err(plist_error(.Unsupported, start, path, "a UID has no Dyn category; decode it into plist.PlistUID"))
+                }
+                Ok(PlistUID{value: U64{uid}}.encode())
+            }
+            0xC -> Err(plist_error(.Unsupported, start, path, "a set has no property-list XML form and no value in this profile"))
+            else -> Err(plist_error(.Syntax, start, path, "the marker 0x{bytes_to_hex([U8]{U8{marker}})} is not a bplist00 object"))
+        }
+    }
+
+    container: fn(^self, ref: Int, marker: Int, start: Int, again: Bool, path: String, depth: Int) -> Dyn EncodingError! {
+        self.nest(start, path, depth) !! return Err(err)
+        count: self.count(marker & 15, start, path) !! return Err(err)
+        dict: marker >> 4 == 0xD
+        refs: self.refs(if dict { 2 * count } else { count }, start, path) !! return Err(err)
+        self.charge(again, start, path) !! return Err(err)
+        self.open[ref] = true
+        if !dict {
+            ^items: [Dyn]{}
+            loop i in 0..<count {
+                item: self.value(refs[i], "{path}[{i}]", depth + 1) !! return Err(err)
+                items.push(item)
+            }
+            self.open[ref] = false
+            return Ok(Dyn.Array(items))
+        }
+        ^entries: [{key: String, value: Dyn}]{}
+        ^seen: [String:Bool]{}
+        loop i in 0..<count {
+            key: self.key(refs[i], "{path}.<key>") !! return Err(err)
+            child: "{path}.{key}"
+            key_at: self.offsets[refs[i]]
+            if seen.get(key) != None {
+                return Err(plist_error(.Syntax, key_at, child, "the key {key} is repeated in one dictionary"))
+            }
+            if i == 0 && key == CARRIER {
+                return Err(plist_error(.Unsupported, key_at, child, "the first key {CARRIER} is reserved for UID values"))
+            }
+            value: self.value(refs[count + i], child, depth + 1) !! return Err(err)
+            seen[key.copy()] = true
+            entries.push({key: key, value: value})
+        }
+        self.open[ref] = false
+        Ok(Dyn.Object(entries))
+    }
+}
+
+// What an object `marker` opens, for messages.
+priv marker_kind: fn(marker: Int) -> String {
+    if marker >> 4 == {
+        0 -> "null, a Bool or fill"
+        1 -> "an integer"
+        2 -> "a real"
+        3 -> "a date"
+        4 -> "data"
+        8 -> "a UID"
+        0xA -> "an array"
+        0xC -> "a set"
+        0xD -> "a dictionary"
+        else -> "the marker 0x{bytes_to_hex([U8]{U8{marker}})}"
+    }
+}
+
+// Whether `cp` is a character XML 1.0 allows.
+priv is_xml_char: fn(cp: Int) -> Bool {
+    cp == 9 || cp == 10 || cp == 13 || (cp >= 0x20 && cp <= 0xD7FF) || (cp >= 0xE000 && cp <= 0xFFFD) || (cp >= 0x10000 && cp <= 0x10FFFF)
+}
+
+priv PlistCharRef: Grammar{
+        plist_char_ref : '#x' hex=HEX_DIGITS EOF # Hex
+                       | '#'  dec=DEC_DIGITS EOF # Dec
+                       ;
+        HEX_DIGITS     : [0-9A-Fa-f]+ ;
+        DEC_DIGITS     : [0-9]+ ;
+}
+
+// The code point of a character reference's name (`#38`, `#x26`), if it is
+// one.
+priv char_ref: fn(name: String) -> Int? {
+    parsed: PlistCharRef.parse(name) !! return None
+    if parsed == {
+        .Hex(digits) -> {
+            raw: digits.bytes()
+            if raw.len() > 8 { return None }
+            ^value: 0
+            loop b in raw {
+                d: Int{b}
+                v: if d >= 48 && d <= 57 {
+                    d - 48
+                } else if d >= 97 && d <= 102 {
+                    d - 87
+                } else {
+                    d - 55
+                }
+                value = value * 16 + v
+            }
+            Val(value)
+        }
+        .Dec(digits) -> {
+            if digits.bytes().len() > 8 { return None }
+            value: Int.parse(digits) !! return None
+            Val(value)
+        }
+    }
+}
+
+// Copies the character data byte at `i` into `out`, turning CR LF and a
+// lone CR into LF as XML does: the next index, or -1 at a control byte XML
+// text cannot hold.
+priv char_data: fn(out: ^[U8], bytes: [U8], i: Int, end: Int) -> Int {
+    b: Int{bytes[i]}
+    if b == 13 {
+        out.push(U8{10})
+        if i + 1 < end && bytes[i + 1] == U8{10} { return i + 2 }
+        return i + 1
+    }
+    if b < 32 && b != 9 && b != 10 { return -1 }
+    out.push(U8{b})
+    i + 1
+}
+
+priv PlistDate: Grammar{
+        plist_date : value=DATE_LIT EOF ;
+        DATE_LIT   : [0-9] [0-9] [0-9] [0-9] '-' [0-9] [0-9] '-' [0-9] [0-9] 'T' [0-9] [0-9] ':' [0-9] [0-9] ':' [0-9] [0-9] 'Z' ;
+}
+
+// Whether `text` is `YYYY-MM-DDTHH:MM:SSZ` in shape.
+priv date_shape: fn(text: String) -> Bool {
+    PlistDate.parse(text) == .Ok(_)
+}
+
+priv PlistInteger: Grammar{
+        plist_integer : '-'? digits=INT_DIGITS EOF ;
+        INT_DIGITS    : [0-9]+ ;
+}
+
+// Whether `text` is an optional minus and decimal digits.
+priv integer_shape: fn(text: String) -> Bool {
+    PlistInteger.parse(text) == .Ok(_)
+}
+
+priv PlistReal: Grammar{
+        plist_real : sign=SIGN? body=real_body exp=real_exp? EOF ;
+        real_body  : whole=REAL_DIGITS frac=real_frac? # Whole
+                   | '.' frac=REAL_DIGITS              # DotOnly
+                   ;
+        real_frac  : '.' digits=REAL_DIGITS? ;
+        real_exp   : exp=EXP_MARK sign=SIGN? digits=REAL_DIGITS ;
+        SIGN       : [+\-] ;
+        EXP_MARK   : [eE] ;
+        REAL_DIGITS: [0-9]+ ;
+}
+
+// Whether `text` is a decimal real: an optional sign, digits with an
+// optional fraction, and an optional exponent.
+priv real_shape: fn(text: String) -> Bool {
+    PlistReal.parse(text) == .Ok(_)
+}
+
+priv PlistAttrs: Grammar{
+        plist_attrs : items+=plist_attr* EOF ;
+        plist_attr  : key=ATTR_NAME '=' val=ATTR_QUOTED ;
+        ATTR_QUOTED : '"' [^"]* '"' | '\'' [^']* '\'' ;
+        ATTR_NAME   : [A-Za-z0-9_:.\-\u{80}-\u{10FFFF}]+ ;
+        ATTR_WS     : [ \t\r\n]+ -> skip ;
+}
+
+#Allow(Jet.RawMultilineHtml, "Property-list XML grammar uses angle-bracket tag literals")
+priv PlistDoc: Grammar{
+        plist_doc      : decl=XML_DECL? pre+=xml_misc* dtd=xml_dtd_part? root=xml_elem post+=xml_misc* EOF ;
+        xml_misc       : text=XML_COMMENT # Comment
+                       | text=XML_PI      # Pi
+                       ;
+        xml_dtd_part   : dtd=xml_doctype after+=xml_misc* ;
+        xml_doctype    : DTD_OPEN name=XML_NAME items+=xml_dtd_atom* subset=XML_SUBSET? TAG_END ;
+        xml_dtd_atom   : text=XML_QUOTED # Quoted
+                       | text=XML_NAME   # Word
+                       ;
+        xml_elem       : TAG_OPEN name=XML_NAME attrs+=xml_attr* close=xml_elem_close ;
+        xml_attr       : key=XML_NAME '=' val=XML_QUOTED ;
+        xml_elem_close : TAG_EMPTY                                                         # Empty
+                       | TAG_END lead=XML_TEXT? items+=xml_markup* END_OPEN close=XML_NAME TAG_END # Pair
+                       ;
+        xml_markup     : elem=xml_elem tail=XML_TEXT?    # Elem
+                       | text=XML_CDATA tail=XML_TEXT?   # Cdata
+                       | text=XML_COMMENT tail=XML_TEXT? # Comment
+                       | text=XML_PI tail=XML_TEXT?      # Pi
+                       | text=XML_REF tail=XML_TEXT?     # Ref
+                       | text=XML_BARE_AMP               # BareAmp
+                       ;
+
+        XML_DECL       : '<?xml' ([ \t\r\n] ([^?] | '?' [^>])*)? '?>' ;
+        XML_PI         : '<?' ([^x?] | 'x' [^m?] | 'xm' [^l?] | 'xml' [^ \t\r\n?]) ([^?] | '?' [^>])* '?>'
+                       | '<?' ('x' | 'xm')? '?>'
+                       ;
+        XML_COMMENT    : '<!--' ([^\-] | '-' [^\-] | '--' [^>])* '-->' ;
+        XML_CDATA      : '<![CDATA[' ([^\]] | ']' [^\]] | ']]' [^>])* ']]>' ;
+        DTD_OPEN       : '<!DOCTYPE' ;
+        XML_SUBSET     : '[' ([^\]"'] | '"' [^"]* '"' | '\'' [^']* '\'')* ']' ;
+        TAG_EMPTY      : '/>' ;
+        END_OPEN       : '</' ;
+        TAG_OPEN       : '<' ;
+        TAG_END        : '>' ;
+        XML_QUOTED     : '"' [^"]* '"' | '\'' [^']* '\'' ;
+        XML_NAME       : [A-Za-z0-9_:.\-\u{80}-\u{10FFFF}]+ ;
+        XML_REF        : '&' [^;&<]* ';' ;
+        XML_BARE_AMP   : '&' [^;&<]* ;
+        XML_TEXT       : [^<& \t\r\n] [^<&]* ;
+        XML_WS         : [ \t\r\n]+ -> skip ;
+}
+
+#Equatable
+priv PlistFrameKind: enum {
+    Plist,
+    Dict,
+    Array,
+    String,
+    Key,
+    Data,
+    Date,
+    Integer,
+    Real,
+    BoolTrue,
+    BoolFalse,
+}
+
+priv is_text_kind: fn(kind: PlistFrameKind) -> Bool {
+    kind == .String || kind == .Key || kind == .Data || kind == .Date || kind == .Integer || kind == .Real
+}
+
+priv plist_object: fn(entries: ^^[{key: String, value: Dyn}]) -> Dyn {
+    Dyn.Object(entries)
+}
+
+priv PlistAttrItem: struct {
+    key: String,
+    value: String,
+}
+
+priv PlistFrame: struct {
+    kind: PlistFrameKind,
+    name: String,
+    start: Int,
+    path: String,
+    depth: Int,
+    has_root_val: Bool,
+    root_val: Dyn,
+    items: [Dyn],
+    entries: [{key: String, value: Dyn}],
+    seen: [String:Bool],
+    has_key: Bool,
+    pending_key: String,
+    pending_key_start: Int,
+    text_buf: [U8],
+}
+
+priv empty_frame: fn(kind: PlistFrameKind, name: String, start: Int, path: String, depth: Int) -> PlistFrame {
+    PlistFrame{
+        kind: kind,
+        name: name.copy(),
+        start: start,
+        path: path.copy(),
+        depth: depth,
+        has_root_val: false,
+        root_val: Dyn.Null,
+        items: [Dyn]{},
+        entries: [{key: String, value: Dyn}]{},
+        seen: [String:Bool]{},
+        has_key: false,
+        pending_key: "",
+        pending_key_start: 0,
+        text_buf: [U8]{},
+    }
+}
+
+priv xml_slice_text: fn(bytes: [U8], start: Int, end: Int) -> String {
+    String.from_bytes(bytes.slice(start, end)) !! panic("core.encoding.plist: grammar slice is not UTF-8")
+}
+
+priv unquote_xml: fn(raw: String) -> String {
+    if raw.len() >= 2 { raw.slice(1, raw.len() - 1) } else { "" }
+}
+
+priv PlistXMLSink: struct {
+    bytes: [U8],
+    base: Int,
+    limits: EncodingLimits,
+    frames: [PlistFrame],
+    root_done: Bool,
+    root_value: Dyn,
+    error: EncodingError?,
+    in_doctype: Bool,
+    dtd_start: Int,
+    dtd_saw_name: Bool,
+    in_open_tag: Bool,
+    open_tag_start: Int,
+    open_tag_name: String,
+    open_tag_attrs: [PlistAttrItem],
+    cur_attr_key: String,
+    in_close_tag: Bool,
+    close_tag_start: Int,
+    close_tag_name: String,
+
+    fail: fn(^self, kind: EncodingErrorKind, offset: Int, path: String, reason: String) {
+        if self.error == None {
+            self.error = Val(plist_error(kind, self.base + offset, path, reason))
+        }
+    }
+
+    current_child_path: fn(self) -> String {
+        if self.frames.len() == 0 { return "$" }
+        top: self.frames[self.frames.len() - 1]
+        if top.kind == .Plist { return "$" }
+        if top.kind == .Array { return "{top.path}[{top.items.len()}]" }
+        if top.kind == .Dict {
+            if top.has_key { return "{top.path}.{top.pending_key}" }
+            return top.path.copy()
+        }
+        top.path.copy()
+    }
+
+    append_char_range: fn(^self, frame_idx: Int, from: Int, to: Int) {
+        ^i: from
+        loop i < to {
+            next: char_data(^self.frames[frame_idx].text_buf, self.bytes, i, to)
+            if next < 0 {
+                self.fail(.Syntax, i, self.frames[frame_idx].path.copy(), "the control byte 0x{bytes_to_hex([U8]{self.bytes[i]})} is not XML text")
+                return
+            }
+            if self.frames[frame_idx].text_buf.len() > self.limits.max_item_bytes {
+                self.fail(.Limit, self.frames[frame_idx].start, self.frames[frame_idx].path.copy(), "max_item_bytes {self.limits.max_item_bytes} exceeded by the text of <{self.frames[frame_idx].name}>")
+                return
+            }
+            i = next
+        }
+    }
+
+    append_reference: fn(^self, frame_idx: Int, start: Int, end: Int) {
+        path: self.frames[frame_idx].path.copy()
+        if end - start > 33 {
+            self.fail(.Syntax, start, path, "a bare & is not XML text; write &amp;")
+            return
+        }
+        name: xml_slice_text(self.bytes, start + 1, end - 1)
+        cp: if name == {
+            "lt" -> 60
+            "gt" -> 62
+            "amp" -> 38
+            "quot" -> 34
+            "apos" -> 39
+            else -> char_ref(name) ?? {
+                self.fail(.Syntax, start, path, "&{name}; is not one of XML's five entities or a character reference, and a property list declares no others")
+                return
+            }
+        }
+        if !is_xml_char(cp) {
+            self.fail(.Syntax, start, path, "&{name}; is not a character XML allows")
+            return
+        }
+        push_utf8(^self.frames[frame_idx].text_buf, cp)
+        if self.frames[frame_idx].text_buf.len() > self.limits.max_item_bytes {
+            self.fail(.Limit, self.frames[frame_idx].start, path, "max_item_bytes {self.limits.max_item_bytes} exceeded by the text of <{self.frames[frame_idx].name}>")
+        }
+    }
+
+    attach_value: fn(^self, val: ^^Dyn) {
+        if self.frames.len() == 0 {
+            self.root_done = true
+            self.root_value = val
+            return
+        }
+        top: self.frames.len() - 1
+        if self.frames[top].kind == .Plist {
+            self.frames[top].has_root_val = true
+            self.frames[top].root_val = val
+        } else if self.frames[top].kind == .Array {
+            self.frames[top].items.push(val)
+        } else if self.frames[top].kind == .Dict {
+            key: self.frames[top].pending_key.copy()
+            self.frames[top].has_key = false
+            self.frames[top].pending_key = ""
+            self.frames[top].seen[key.copy()] = true
+            self.frames[top].entries.push({key: key, value: val})
+        }
+    }
+
+    finish_frame: fn(^self) {
+        frame: self.frames.pop() ?? return
+        if frame.kind == .Plist {
+            self.root_done = true
+            self.root_value = frame.root_val.copy()
+            return
+        }
+        if frame.kind == .Key {
+            text: String.from_bytes(frame.text_buf.copy()) !! {
+                self.fail(.Syntax, frame.start, frame.path.copy(), "<key> is not valid UTF-8")
+                return
+            }
+            parent: self.frames.len() - 1
+            child: "{self.frames[parent].path}.{text}"
+            if self.frames[parent].seen.get(text) != None {
+                self.fail(.Syntax, frame.start, child, "the key {text} is repeated in one dictionary")
+                return
+            }
+            if self.frames[parent].entries.len() == 0 && text == CARRIER {
+                self.fail(.Unsupported, frame.start, child, "the first key {CARRIER} is reserved for UID values")
+                return
+            }
+            self.frames[parent].has_key = true
+            self.frames[parent].pending_key = text
+            self.frames[parent].pending_key_start = frame.start
+            return
+        }
+        if frame.kind == .Dict {
+            self.attach_value(plist_object(frame.entries.copy()))
+            return
+        }
+        if frame.kind == .Array {
+            self.attach_value(Dyn.Array(frame.items.copy()))
+            return
+        }
+        if frame.kind == .BoolTrue {
+            self.attach_value(Dyn.Bool(true))
+            return
+        }
+        if frame.kind == .BoolFalse {
+            self.attach_value(Dyn.Bool(false))
+            return
+        }
+        text: String.from_bytes(frame.text_buf.copy()) !! {
+            self.fail(.Syntax, frame.start, frame.path.copy(), "<{frame.name}> is not valid UTF-8")
+            return
+        }
+        if frame.kind == {
+            .String -> self.attach_value(Dyn.Text(text))
+            .Data -> {
+                compact: text.replace(" ", "").replace("\t", "").replace("\n", "")
+                decoded: base64.decode(compact) !! {
+                    self.fail(.Syntax, frame.start, frame.path.copy(), "<data> is not padded standard base64")
+                    return
+                }
+                self.attach_value(Dyn.Bytes(decoded))
+            }
+            .Date -> {
+                if !date_shape(text) {
+                    self.fail(.Syntax, frame.start, frame.path.copy(), "<date> holds {text}, not YYYY-MM-DDTHH:MM:SSZ")
+                    return
+                }
+                instant: time.parse_rfc3339(text) !! {
+                    self.fail(.Syntax, frame.start, frame.path.copy(), "<date> {text} is not a date")
+                    return
+                }
+                self.attach_value(Dyn.DateTime(time.zoned(instant, time.utc())))
+            }
+            .Integer -> {
+                if !integer_shape(text) {
+                    self.fail(.Syntax, frame.start, frame.path.copy(), "<integer> holds \"{text}\", not decimal digits")
+                    return
+                }
+                value: Int.parse(text) !! {
+                    self.fail(.Syntax, frame.start, frame.path.copy(), "<integer> holds \"{text}\", not decimal digits")
+                    return
+                }
+                if value < I64_MIN || value > U64_MAX {
+                    self.fail(.Unsupported, frame.start, frame.path.copy(), "the integer {value} is beyond the property-list range -2^63 to 2^64 - 1")
+                    return
+                }
+                self.attach_value(Dyn.Int(value))
+            }
+            .Real -> {
+                if !real_shape(text) {
+                    if text.lower() == {
+                        "nan" | "inf" | "+inf" | "-inf" | "infinity" | "+infinity" | "-infinity" -> {
+                            self.fail(.Unsupported, frame.start, frame.path.copy(), "the nonfinite real {text} has no value in this profile")
+                            return
+                        }
+                        else -> {
+                            self.fail(.Syntax, frame.start, frame.path.copy(), "<real> holds \"{text}\", not a decimal number")
+                            return
+                        }
+                    }
+                }
+                value: Float.parse(text) !! {
+                    self.fail(.Syntax, frame.start, frame.path.copy(), "<real> holds \"{text}\", not a decimal number")
+                    return
+                }
+                if !math.is_finite(value) {
+                    self.fail(.Unsupported, frame.start, frame.path.copy(), "the real {text} is beyond float64")
+                    return
+                }
+                self.attach_value(Dyn.Float(value))
+            }
+            .Plist | .Dict | .Array | .Key | .BoolTrue | .BoolFalse -> {}
+        }
+    }
+
+    enter_element: fn(^self, name: String, tag_start: Int, attrs: [PlistAttrItem], empty: Bool) {
+        if self.frames.len() == 0 {
+            if name != "plist" {
+                if starts_with(name.bytes(), 0, "plist") {
+                    self.fail(.Syntax, tag_start, "$", "expected <plist>, found <{name}>")
+                } else {
+                    self.fail(.Syntax, tag_start, "$", "expected <plist>")
+                }
+                return
+            }
+            loop attr in attrs {
+                if attr.key != "version" || attr.value != "1.0" {
+                    self.fail(.Syntax, tag_start, "$", "<plist> takes version=\"1.0\", not {attr.key}=\"{attr.value}\"")
+                    return
+                }
+            }
+            if empty {
+                self.fail(.Syntax, tag_start, "$", "<plist/> holds no value")
+                return
+            }
+            self.frames.push(empty_frame(.Plist, "plist", tag_start, "$", 0))
+            return
+        }
+        parent: self.frames.len() - 1
+        pkind: self.frames[parent].kind
+        if pkind == .Plist && self.frames[parent].has_root_val {
+            self.fail(.Syntax, tag_start, "$", "expected </plist>")
+            return
+        }
+        if pkind == .Dict && !self.frames[parent].has_key {
+            ppath: self.frames[parent].path.copy()
+            if attrs.len() > 0 {
+                self.fail(.Syntax, tag_start, ppath, "<{name}> takes no attributes")
+                return
+            }
+            if name != "key" {
+                self.fail(.Syntax, tag_start, ppath, "a <dict> entry starts with <key>, not <{name}>")
+                return
+            }
+            self.frames.push(empty_frame(.Key, "key", tag_start, ppath, self.frames[parent].depth))
+            if empty { self.finish_frame() }
+            return
+        }
+        child_path: self.current_child_path()
+        child_depth: if pkind == .Plist { 1 } else { self.frames[parent].depth + 1 }
+        if attrs.len() > 0 {
+            self.fail(.Syntax, tag_start, child_path, "<{name}> takes no attributes")
+            return
+        }
+        frame_kind: if name == {
+            "dict" -> {
+                if child_depth > self.limits.max_depth {
+                    self.fail(.Limit, tag_start, child_path, "max_depth {self.limits.max_depth} exceeded")
+                    return
+                }
+                PlistFrameKind.Dict
+            }
+            "array" -> {
+                if child_depth > self.limits.max_depth {
+                    self.fail(.Limit, tag_start, child_path, "max_depth {self.limits.max_depth} exceeded")
+                    return
+                }
+                PlistFrameKind.Array
+            }
+            "string" -> PlistFrameKind.String
+            "data" -> PlistFrameKind.Data
+            "date" -> PlistFrameKind.Date
+            "integer" -> PlistFrameKind.Integer
+            "real" -> PlistFrameKind.Real
+            "true" -> PlistFrameKind.BoolTrue
+            "false" -> PlistFrameKind.BoolFalse
+            "key" -> {
+                self.fail(.Syntax, tag_start, child_path, "<key> outside a <dict>")
+                return
+            }
+            else -> {
+                self.fail(.Syntax, tag_start, child_path, "unknown element <{name}>")
+                return
+            }
+        }
+        self.frames.push(empty_frame(frame_kind, name, tag_start, child_path, child_depth))
+        if empty { self.finish_frame() }
+    }
+
+    handle_xml_decl: fn(^self, start: Int, end: Int) {
+        inner: xml_slice_text(self.bytes, start + 5, end - 2)
+        parsed: PlistAttrs.parse(inner) !! {
+            self.fail(.Syntax, start, "$", "the XML declaration does not end with ?>")
+            return
+        }
+        loop item in parsed.items {
+            val: unquote_xml(item.val)
+            if val.contains("&") || val.contains("<") {
+                self.fail(.Syntax, start, "$", "the quoted value {val} holds & or <, which a property list never puts there")
+                return
+            }
+            if item.key == "version" && val != "1.0" {
+                self.fail(.Unsupported, start, "$", "XML version {val} is not read; a property list is XML 1.0")
+                return
+            }
+            if item.key == "encoding" && val.lower() != "utf-8" {
+                self.fail(.Unsupported, start, "$", "the XML declares encoding {val}; this profile reads UTF-8")
+                return
+            }
+        }
+    }
+
+    impl GrammarSink {
+        open: fn(^self, _rule: Int) {}
+
+        close: fn(^self, _rule: Int) {}
+
+        token: fn(^self, kind: Int, start: Int, end: Int) {
+            if self.error != None { return }
+            tok: PlistDocToken.from_int(kind) !! return
+            if tok == .Eof { return }
+            if tok == .XmlWs {
+                if self.in_doctype || self.in_open_tag || self.in_close_tag || self.frames.len() == 0 { return }
+                top: self.frames.len() - 1
+                tkind: self.frames[top].kind
+                if is_text_kind(tkind) {
+                    self.append_char_range(top, start, end)
+                } else if tkind == .BoolTrue || tkind == .BoolFalse {
+                    self.fail(.Syntax, start, self.frames[top].path.copy(), "expected </{self.frames[top].name}>")
+                }
+                return
+            }
+            if tok == .XmlDecl {
+                self.handle_xml_decl(start, end)
+                return
+            }
+            if tok == .XmlPi {
+                self.fail(.Unsupported, start, self.current_child_path(), "a processing instruction is not part of a property list")
+                return
+            }
+            if tok == .DtdOpen {
+                self.in_doctype = true
+                self.dtd_start = start
+                self.dtd_saw_name = false
+                return
+            }
+            if self.in_doctype {
+                if tok == .XmlName {
+                    if !self.dtd_saw_name {
+                        self.dtd_saw_name = true
+                        name: xml_slice_text(self.bytes, start, end)
+                        if name != "plist" {
+                            self.fail(.Syntax, self.dtd_start, "$", "the document type is {name}, not plist")
+                        }
+                    }
+                } else if tok == .XmlQuoted {
+                    val: unquote_xml(xml_slice_text(self.bytes, start, end))
+                    if val.contains("&") || val.contains("<") {
+                        self.fail(.Syntax, start, "$", "the quoted value {val} holds & or <, which a property list never puts there")
+                    }
+                } else if tok == .XmlSubset {
+                    self.fail(.Unsupported, start, "$", "an internal DTD subset is not read; a property list declares no entities or elements")
+                } else if tok == .TagEnd {
+                    self.in_doctype = false
+                }
+                return
+            }
+            if self.in_open_tag {
+                if tok == .XmlName {
+                    if self.open_tag_name == "" {
+                        self.open_tag_name = xml_slice_text(self.bytes, start, end)
+                    } else {
+                        self.cur_attr_key = xml_slice_text(self.bytes, start, end)
+                    }
+                } else if tok == .XmlQuoted {
+                    val: unquote_xml(xml_slice_text(self.bytes, start, end))
+                    if val.contains("&") || val.contains("<") {
+                        self.fail(.Syntax, start, self.current_child_path(), "the quoted value {val} holds & or <, which a property list never puts there")
+                        return
+                    }
+                    self.open_tag_attrs.push(PlistAttrItem{key: self.cur_attr_key.copy(), value: val})
+                } else if tok == .TagEmpty || tok == .TagEnd {
+                    self.in_open_tag = false
+                    self.enter_element(self.open_tag_name.copy(), self.open_tag_start, self.open_tag_attrs.copy(), tok == .TagEmpty)
+                }
+                return
+            }
+            if self.in_close_tag {
+                if tok == .XmlName {
+                    self.close_tag_name = xml_slice_text(self.bytes, start, end)
+                } else if tok == .TagEnd {
+                    self.in_close_tag = false
+                    if self.frames.len() == 0 { return }
+                    top: self.frames.len() - 1
+                    if self.frames[top].kind == .Plist && !self.frames[top].has_root_val {
+                        self.fail(.Syntax, self.close_tag_start, "$", "<plist> holds no value")
+                        return
+                    }
+                    if self.frames[top].kind == .Dict && self.frames[top].has_key {
+                        self.fail(.Syntax, self.close_tag_start, "{self.frames[top].path}.{self.frames[top].pending_key}", "the key {self.frames[top].pending_key} has no value")
+                        return
+                    }
+                    if self.close_tag_name != self.frames[top].name {
+                        self.fail(.Syntax, self.close_tag_start, self.frames[top].path.copy(), "expected </{self.frames[top].name}>")
+                        return
+                    }
+                    self.finish_frame()
+                }
+                return
+            }
+            if tok == .TagOpen {
+                if self.frames.len() > 0 {
+                    top: self.frames.len() - 1
+                    if is_text_kind(self.frames[top].kind) {
+                        self.fail(.Syntax, start, self.frames[top].path.copy(), "<{self.frames[top].name}> holds text, not elements")
+                        return
+                    }
+                    if self.frames[top].kind == .BoolTrue || self.frames[top].kind == .BoolFalse {
+                        self.fail(.Syntax, start, self.frames[top].path.copy(), "expected </{self.frames[top].name}>")
+                        return
+                    }
+                }
+                self.in_open_tag = true
+                self.open_tag_start = start
+                self.open_tag_name = ""
+                self.open_tag_attrs = [PlistAttrItem]{}
+                self.cur_attr_key = ""
+                return
+            }
+            if tok == .EndOpen {
+                self.in_close_tag = true
+                self.close_tag_start = start
+                self.close_tag_name = ""
+                return
+            }
+            if tok == .XmlComment {
+                if self.frames.len() > 0 {
+                    top: self.frames.len() - 1
+                    if self.frames[top].kind == .BoolTrue || self.frames[top].kind == .BoolFalse {
+                        self.fail(.Syntax, start, self.frames[top].path.copy(), "expected </{self.frames[top].name}>")
+                    }
+                }
+                return
+            }
+            // Content tokens inside an open element: XML_TEXT, XML_CDATA, XML_REF, XML_BARE_AMP.
+            if self.frames.len() == 0 { return }
+            top: self.frames.len() - 1
+            tkind: self.frames[top].kind
+            if tkind == .BoolTrue || tkind == .BoolFalse {
+                self.fail(.Syntax, start, self.frames[top].path.copy(), "expected </{self.frames[top].name}>")
+                return
+            }
+            if tkind == .Plist || tkind == .Array || tkind == .Dict {
+                if tok == .XmlText {
+                    if tkind == .Plist && self.frames[top].has_root_val {
+                        self.fail(.Syntax, start, "$", "expected </plist>")
+                    } else {
+                        self.fail(.Syntax, start, self.current_child_path(), "expected an element, found text")
+                    }
+                    return
+                }
+                if tok == .XmlCdata {
+                    self.fail(.Syntax, start, self.current_child_path(), "expected an element, found a declaration or CDATA")
+                } else {
+                    self.fail(.Syntax, start, self.current_child_path(), "expected an element, found text")
+                }
+                return
+            }
+            if tok == .XmlText {
+                self.append_char_range(top, start, end)
+            } else if tok == .XmlCdata {
+                self.append_char_range(top, start + 9, end - 3)
+            } else if tok == .XmlRef {
+                self.append_reference(top, start, end)
+            } else if tok == .XmlBareAmp {
+                self.fail(.Syntax, start, self.frames[top].path.copy(), "a bare & is not XML text; write &amp;")
+            }
+        }
+    }
+}
+
+priv read_xml: fn(bytes: [U8], start: Int, limits: EncodingLimits) -> Dyn EncodingError! {
+    if limits.max_total_bytes == Val(total) && bytes.len() > total {
+        return Err(plist_error(.Limit, total, "$", "max_total_bytes {total} exceeded by {bytes.len()} input bytes"))
+    }
+    xml_bytes: if start > 0 { bytes.slice(start, bytes.len()) } else { bytes.copy() }
+    xml_text: String.from_bytes(xml_bytes.copy()) !! return Err(plist_error(.Syntax, start, "$", "the XML is not valid UTF-8"))
+    ^sink: PlistXMLSink{
+        bytes: xml_bytes.copy(),
+        base: start,
+        limits: limits.copy(),
+        frames: [PlistFrame]{},
+        root_done: false,
+        root_value: Dyn.Null,
+        error: None,
+        in_doctype: false,
+        dtd_start: 0,
+        dtd_saw_name: false,
+        in_open_tag: false,
+        open_tag_start: 0,
+        open_tag_name: "",
+        open_tag_attrs: [PlistAttrItem]{},
+        cur_attr_key: "",
+        in_close_tag: false,
+        close_tag_start: 0,
+        close_tag_name: "",
+    }
+    if PlistDoc.parse_into(xml_text, ^sink) == {
+        .Ok(_) -> {
+            if sink.error == .Val(err) { return Err(err) }
+        }
+        .Err(gerr) -> {
+            if sink.error == .Val(err) { return Err(err) }
+            at: gerr.offset
+            eof: at >= xml_bytes.len()
+            if sink.root_done {
+                return Err(plist_error(.Syntax, start + at, "$", "content after </plist>"))
+            }
+            if sink.in_doctype {
+                if eof { return Err(plist_error(.Truncated, start + sink.dtd_start, "$", "the document type never closes")) }
+                if starts_with(xml_bytes, at, "[") {
+                    return Err(plist_error(.Unsupported, start + at, "$", "an internal DTD subset is not read; a property list declares no entities or elements"))
+                }
+                return Err(plist_error(.Syntax, start + at, "$", "expected a name"))
+            }
+            if sink.in_open_tag {
+                path: sink.current_child_path()
+                if eof { return Err(plist_error(.Truncated, start + sink.open_tag_start, path, "the tag <{sink.open_tag_name}> never closes")) }
+                if sink.frames.len() > 0 && sink.open_tag_name != "" {
+                    return Err(plist_error(.Syntax, start + sink.open_tag_start, path, "<{sink.open_tag_name}> takes no attributes"))
+                }
+                return Err(plist_error(.Syntax, start + at, path, "expected a name"))
+            }
+            if sink.in_close_tag {
+                path: if sink.frames.len() > 0 { sink.frames[sink.frames.len() - 1].path.copy() } else { "$" }
+                want: if sink.frames.len() > 0 { sink.frames[sink.frames.len() - 1].name.copy() } else { "plist" }
+                return Err(plist_error(.Syntax, start + sink.close_tag_start, path, "expected </{want}>"))
+            }
+            if sink.frames.len() > 0 {
+                top: sink.frames[sink.frames.len() - 1]
+                if is_text_kind(top.kind) {
+                    if starts_with(xml_bytes, at, "<![CDATA[") {
+                        return Err(plist_error(.Truncated, start + at, top.path.copy(), "the CDATA section never closes"))
+                    }
+                    if starts_with(xml_bytes, at, "<!--") {
+                        return Err(plist_error(.Truncated, start + at, top.path.copy(), "the comment never closes"))
+                    }
+                    if eof {
+                        return Err(plist_error(.Truncated, start + top.start, top.path.copy(), "<{top.name}> never closes"))
+                    }
+                    return Err(plist_error(.Syntax, start + at, top.path.copy(), "<{top.name}> holds text, not elements"))
+                }
+                if top.kind == .BoolTrue || top.kind == .BoolFalse {
+                    kind: if eof { EncodingErrorKind.Truncated } else { EncodingErrorKind.Syntax }
+                    return Err(plist_error(kind, start + at, top.path.copy(), "expected </{top.name}>"))
+                }
+                if top.kind == .Plist && top.has_root_val {
+                    kind: if eof { EncodingErrorKind.Truncated } else { EncodingErrorKind.Syntax }
+                    return Err(plist_error(kind, start + at, "$", "expected </plist>"))
+                }
+                child_path: sink.current_child_path()
+                if starts_with(xml_bytes, at, "<!--") {
+                    return Err(plist_error(.Truncated, start + at, child_path, "the comment never closes"))
+                }
+                if starts_with(xml_bytes, at, "<?") {
+                    return Err(plist_error(.Unsupported, start + at, child_path, "a processing instruction is not part of a property list"))
+                }
+                if starts_with(xml_bytes, at, "<!") {
+                    return Err(plist_error(.Syntax, start + at, child_path, "expected an element, found a declaration or CDATA"))
+                }
+                if eof {
+                    return Err(plist_error(.Truncated, start + at, child_path, "the input ends where an element belongs"))
+                }
+                return Err(plist_error(.Syntax, start + at, child_path, "expected an element"))
+            }
+            if starts_with(xml_bytes, at, "<!--") {
+                return Err(plist_error(.Truncated, start + at, "$", "the comment never closes"))
+            }
+            if starts_with(xml_bytes, at, "<?xml") {
+                return Err(plist_error(.Syntax, start + at, "$", "the XML declaration does not end with ?>"))
+            }
+            if starts_with(xml_bytes, at, "<?") {
+                return Err(plist_error(.Unsupported, start + at, "$", "a processing instruction is not part of a property list"))
+            }
+            kind: if eof { EncodingErrorKind.Truncated } else { EncodingErrorKind.Syntax }
+            return Err(plist_error(kind, start + at, "$", "expected <plist>"))
+        }
+    }
+    Ok(sink.root_value.copy())
+}
+
+// `text` with `&`, `<`, `>` and CR escaped, if XML 1.0 can carry every
+// character of it.
+priv escape: fn(text: String) -> String? {
+    bytes: text.bytes()
+    loop i in 0..<bytes.len() {
+        b: Int{bytes[i]}
+        if b < 32 && b != 9 && b != 10 && b != 13 { return None }
+        // U+FFFE and U+FFFF are EF BF BE and EF BF BF.
+        if b == 0xEF && i + 2 < bytes.len() && bytes[i + 1] == U8{0xBF} && bytes[i + 2] >= U8{0xBE} {
+            return None
+        }
+    }
+    Val(text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\r", "&#13;"))
+}
+
+priv tabs: fn(level: Int) -> String { [loop _ in 0..<level { "\t" }].join("") }
+
+priv XMLWriter: struct {
+    parts: [String],
+    size: Int,
+    limits: EncodingLimits,
+
+    fail: fn(self, kind: EncodingErrorKind, path: String, reason: String) -> EncodingError {
+        plist_error(kind, self.size, path, reason)
+    }
+
+    put: fn(^self, text: ^^String, path: String) EncodingError! {
+        if self.limits.max_total_bytes == Val(total) && self.size + text.len() > total {
+            return Err(self.fail(.Limit, path, "max_total_bytes {total} exceeded by the XML output"))
+        }
+        self.size += text.len()
+        self.parts.push(text)
+    }
+
+    // `text` on its own line, `level` tabs in.
+    line: fn(^self, level: Int, text: String, path: String) EncodingError! {
+        self.put("{tabs(level)}{text}\n", path) !! return Err(err)
+    }
+
+    item: fn(self, count: Int, path: String) EncodingError! {
+        if count > self.limits.max_item_bytes {
+            return Err(self.fail(.Limit, path, "max_item_bytes {self.limits.max_item_bytes} exceeded by a {count}-byte value"))
+        }
+    }
+
+    nest: fn(self, depth: Int, path: String) EncodingError! {
+        if depth > self.limits.max_depth {
+            return Err(self.fail(.Limit, path, "max_depth {self.limits.max_depth} exceeded"))
+        }
+    }
+
+    value: fn(^self, tree: Dyn, path: String, depth: Int, level: Int) EncodingError! {
+        if tree == {
+            .Null -> return Err(self.fail(.Unsupported, path, "null has no property-list value"))
+            .Bool(flag) -> self.line(level, if flag { "<true/>" } else { "<false/>" }, path) !! return Err(err)
+            .Int(n) -> {
+                if n < I64_MIN || n > U64_MAX {
+                    return Err(self.fail(.Unsupported, path, "the Int {n} is beyond the property-list range -2^63 to 2^64 - 1"))
+                }
+                self.line(level, "<integer>{n}</integer>", path) !! return Err(err)
+            }
+            .Float(f) -> {
+                if !math.is_finite(f) {
+                    return Err(self.fail(.Unsupported, path, "the nonfinite Float {f} has no value in this profile"))
+                }
+                self.line(level, "<real>{f}</real>", path) !! return Err(err)
+            }
+            .Number(text) -> return Err(self.fail(.Unsupported, path, "the Number {text} has no property-list value; write an Int or a Float"))
+            .Text(text) -> {
+                self.item(text.len(), path) !! return Err(err)
+                escaped: escape(text) ?? return Err(self.fail(.Unsupported, path, "the string holds a character XML 1.0 cannot carry; the binary form keeps it"))
+                self.line(level, "<string>{escaped}</string>", path) !! return Err(err)
+            }
+            .Bytes(bytes) -> {
+                self.item(bytes.len(), path) !! return Err(err)
+                self.line(level, "<data>", path) !! return Err(err)
+                // Apple's layout: base64 lines of at most 76 columns less
+                // the indent, a tab counted as 8.
+                width: if 76 - 8 * level < 16 { 16 } else { 76 - 8 * level }
+                chunk: (width /% 4) * 3
+                ^at: 0
+                loop at < bytes.len() {
+                    end: if at + chunk < bytes.len() { at + chunk } else { bytes.len() }
+                    self.line(level, base64.encode(bytes.slice(at, end)), path) !! return Err(err)
+                    at = end
+                }
+                self.line(level, "</data>", path) !! return Err(err)
+            }
+            .DateTime(at) -> {
+                if at.offset_seconds() != 0 {
+                    return Err(self.fail(.Unsupported, path, "a property-list date is UTC, not at offset {at.offset_seconds()} s"))
+                }
+                instant: at.to_datetime()
+                if instant.nanosecond() != 0 {
+                    return Err(self.fail(.Unsupported, path, "an XML date holds whole seconds, not {instant.nanosecond()} ns more; the binary form keeps them"))
+                }
+                text: instant.format_rfc3339()
+                if !date_shape(text) {
+                    return Err(self.fail(.Unsupported, path, "an XML date holds years 0000 to 9999, not {text}"))
+                }
+                self.line(level, "<date>{text}</date>", path) !! return Err(err)
+            }
+            .Array(items) -> {
+                self.nest(depth, path) !! return Err(err)
+                if items.len() == 0 { self.line(level, "<array/>", path) !! return Err(err) } else {
+                    self.line(level, "<array>", path) !! return Err(err)
+                    loop i in 0..<items.len() {
+                        self.value(items[i], "{path}[{i}]", depth + 1, level + 1) !! return Err(err)
+                    }
+                    self.line(level, "</array>", path) !! return Err(err)
+                }
+            }
+            .Object(entries) -> {
+                if uid_of(tree) != None {
+                    return Err(self.fail(.Unsupported, path, "a UID has no XML property-list form; write it with encode"))
+                }
+                self.nest(depth, path) !! return Err(err)
+                if entries.len() == 0 { self.line(level, "<dict/>", path) !! return Err(err) } else {
+                    self.line(level, "<dict>", path) !! return Err(err)
+                    ^seen: [String:Bool]{}
+                    loop i in 0..<entries.len() {
+                        key: entries[i].key
+                        child: "{path}.{key}"
+                        if i == 0 && key == CARRIER {
+                            return Err(self.fail(.Unsupported, child, "the first key {CARRIER} is reserved for UID values"))
+                        }
+                        if seen.get(key) != None {
+                            return Err(self.fail(.Unsupported, child, "the key {key} is repeated in one dictionary"))
+                        }
+                        seen[key.copy()] = true
+                        escaped: escape(key) ?? return Err(self.fail(.Unsupported, child, "the key holds a character XML 1.0 cannot carry"))
+                        self.line(level + 1, "<key>{escaped}</key>", child) !! return Err(err)
+                        self.value(entries[i].value, child, depth + 1, level + 1) !! return Err(err)
+                    }
+                    self.line(level, "</dict>", path) !! return Err(err)
+                }
+            }
+        }
+    }
+}
+
+// The UTF-16 code units of the UTF-8 `bytes`.
+priv utf16: fn(bytes: [U8]) -> [Int] {
+    ^units: [Int]{}
+    ^i: 0
+    loop i < bytes.len() {
+        b: Int{bytes[i]}
+        ^cp: b
+        ^width: 1
+        if b >= 240 {
+            cp = ((b & 7) << 18) | ((Int{bytes[i + 1]} & 63) << 12) | ((Int{bytes[i + 2]} & 63) << 6) | (Int{bytes[i + 3]} & 63)
+            width = 4
+        } else if b >= 224 {
+            cp = ((b & 15) << 12) | ((Int{bytes[i + 1]} & 63) << 6) | (Int{bytes[i + 2]} & 63)
+            width = 3
+        } else if b >= 192 {
+            cp = ((b & 31) << 6) | (Int{bytes[i + 1]} & 63)
+            width = 2
+        }
+        if cp >= 65536 {
+            units.push(0xD800 + ((cp - 65536) >> 10))
+            units.push(0xDC00 + ((cp - 65536) & 1023))
+        } else { units.push(cp) }
+        i += width
+    }
+    units
+}
+
+// The binary writer lays objects out as plistlib does: each container
+// before what it holds, a dictionary's keys before its values.
+priv BinaryWriter: struct {
+    out: [U8],
+    // Each object's count of objects, itself and all it holds, in order.
+    sizes: [Int],
+    offsets: [Int],
+    ref_size: Int,
+    limits: EncodingLimits,
+
+    fail: fn(self, kind: EncodingErrorKind, path: String, reason: String) -> EncodingError {
+        plist_error(kind, self.out.len(), path, reason)
+    }
+
+    // `value`, not negative, in `width` big-endian bytes.
+    put: fn(^self, value: Int, width: Int) {
+        loop i in 0..<width { self.out.push(U8{(value >> (8 * (width - 1 - i))) & 255}) }
+    }
+
+    room: fn(self, path: String) EncodingError! {
+        if self.limits.max_total_bytes == Val(total) && self.out.len() > total {
+            return Err(self.fail(.Limit, path, "max_total_bytes {total} exceeded by the binary output"))
+        }
+    }
+
+    item: fn(self, count: Int, path: String) EncodingError! {
+        if count > self.limits.max_item_bytes {
+            return Err(self.fail(.Limit, path, "max_item_bytes {self.limits.max_item_bytes} exceeded by a {count}-byte value"))
+        }
+    }
+
+    nest: fn(self, depth: Int, path: String) EncodingError! {
+        if depth > self.limits.max_depth {
+            return Err(self.fail(.Limit, path, "max_depth {self.limits.max_depth} exceeded"))
+        }
+    }
+
+    // Counts every object `tree` writes, in write order.
+    plan: fn(^self, tree: Dyn, path: String, depth: Int) EncodingError! {
+        id: self.sizes.len()
+        self.sizes.push(1)
+        if tree == .Array(items) {
+            self.nest(depth, path) !! return Err(err)
+            loop i in 0..<items.len() {
+                self.plan(items[i], "{path}[{i}]", depth + 1) !! return Err(err)
+            }
+        } else if tree == .Object(entries) {
+            if uid_of(tree) == None {
+                self.nest(depth, path) !! return Err(err)
+                loop _ in 0..<entries.len() { self.sizes.push(1) }
+                loop entry in entries {
+                    self.plan(entry.value, "{path}.{entry.key}", depth + 1) !! return Err(err)
+                }
+            }
+        }
+        self.sizes[id] = self.sizes.len() - id
+    }
+
+    // A marker with `count` in its low four bits, or after it when 15 or
+    // more.
+    marker: fn(^self, token: Int, count: Int) {
+        if count < 15 {
+            self.out.push(U8{token | count})
+            return
+        }
+        self.out.push(U8{token | 15})
+        width: width_for(count)
+        self.out.push(U8{int_marker(width)})
+        self.put(count, width)
+    }
+
+    real: fn(^self, marker: Int, value: Float) {
+        self.out.push(U8{marker})
+        bits: math.to_bits(value)
+        self.put(if bits < 0 { bits + TWO_64 } else { bits }, 8)
+    }
+
+    int: fn(^self, n: Int, path: String) EncodingError! {
+        if n < I64_MIN || n > U64_MAX {
+            return Err(self.fail(.Unsupported, path, "the Int {n} is beyond the property-list range -2^63 to 2^64 - 1"))
+        }
+        if n < 0 || (n > 4294967295 && n <= I64_MAX) {
+            self.out.push(U8{0x13})
+            self.put(if n < 0 { n + TWO_64 } else { n }, 8)
+        } else if n > I64_MAX {
+            // plistlib's form past int64: a 16-byte integer.
+            self.out.push(U8{0x14})
+            self.put(0, 8)
+            self.put(n, 8)
+        } else {
+            width: width_for(n)
+            self.out.push(U8{int_marker(width)})
+            self.put(n, width)
+        }
+    }
+
+    // ASCII as 0x5, anything else as UTF-16 (0x6).
+    string: fn(^self, text: String, path: String) EncodingError! {
+        bytes: text.bytes()
+        self.item(bytes.len(), path) !! return Err(err)
+        ^ascii: true
+        loop b in bytes {
+            if b >= U8{0x80} {
+                ascii = false
+                break
+            }
+        }
+        if ascii {
+            self.marker(0x50, bytes.len())
+            loop b in bytes { self.out.push(b) }
+        } else {
+            units: utf16(bytes)
+            self.marker(0x60, units.len())
+            loop unit in units { self.put(unit, 2) }
+        }
+    }
+
+    refs: fn(^self, ids: [Int]) {
+        loop id in ids { self.put(id, self.ref_size) }
+    }
+
+    // The object `id` and all it holds.
+    emit: fn(^self, tree: Dyn, id: Int, path: String) EncodingError! {
+        self.offsets.push(self.out.len())
+        if tree == {
+            .Null -> return Err(self.fail(.Unsupported, path, "null has no property-list value"))
+            .Bool(flag) -> self.out.push(U8{if flag { 0x09 } else { 0x08 }})
+            .Int(n) -> self.int(n, path) !! return Err(err)
+            .Float(f) -> {
+                if !math.is_finite(f) {
+                    return Err(self.fail(.Unsupported, path, "the nonfinite Float {f} has no value in this profile"))
+                }
+                self.real(0x23, f)
+            }
+            .Number(text) -> return Err(self.fail(.Unsupported, path, "the Number {text} has no property-list value; write an Int or a Float"))
+            .Text(text) -> self.string(text, path) !! return Err(err)
+            .Bytes(bytes) -> {
+                self.item(bytes.len(), path) !! return Err(err)
+                self.marker(0x40, bytes.len())
+                loop b in bytes { self.out.push(b) }
+            }
+            .DateTime(at) -> {
+                if at.offset_seconds() != 0 {
+                    return Err(self.fail(.Unsupported, path, "a property-list date is UTC, not at offset {at.offset_seconds()} s"))
+                }
+                seconds: date_seconds(at) ?? return Err(self.fail(.Unsupported, path, "the date {at.to_datetime().format_rfc3339()} has no exact float64 seconds from 2001"))
+                self.real(0x33, seconds)
+            }
+            .Array(items) -> {
+                self.marker(0xA0, items.len())
+                ^ids: [Int]{}
+                ^child: id + 1
+                loop _ in 0..<items.len() {
+                    ids.push(child)
+                    child += self.sizes[child]
+                }
+                self.refs(ids)
+                self.room(path) !! return Err(err)
+                loop i in 0..<items.len() {
+                    self.emit(items[i], ids[i], "{path}[{i}]") !! return Err(err)
+                }
+            }
+            .Object(entries) -> {
+                if uid_of(tree) == Val(uid) {
+                    width: width_for(uid)
+                    self.out.push(U8{0x80 | (width - 1)})
+                    self.put(uid, width)
+                } else {
+                    count: entries.len()
+                    self.marker(0xD0, count)
+                    ^keys: [Int]{}
+                    ^values: [Int]{}
+                    ^child: id + 1 + count
+                    loop i in 0..<count {
+                        keys.push(id + 1 + i)
+                        values.push(child)
+                        child += self.sizes[child]
+                    }
+                    self.refs(keys)
+                    self.refs(values)
+                    self.room(path) !! return Err(err)
+                    ^seen: [String:Bool]{}
+                    loop i in 0..<count {
+                        key: entries[i].key
+                        key_path: "{path}.{key}"
+                        if i == 0 && key == CARRIER {
+                            return Err(self.fail(.Unsupported, key_path, "the first key {CARRIER} is reserved for UID values"))
+                        }
+                        if seen.get(key) != None {
+                            return Err(self.fail(.Unsupported, key_path, "the key {key} is repeated in one dictionary"))
+                        }
+                        seen[key.copy()] = true
+                        self.offsets.push(self.out.len())
+                        self.string(key, key_path) !! return Err(err)
+                    }
+                    loop i in 0..<count {
+                        self.emit(entries[i].value, values[i], "{path}.{entries[i].key}") !! return Err(err)
+                    }
+                }
+            }
+        }
+        self.room(path) !! return Err(err)
+    }
+
+    // The offset table and the trailer.
+    finish: fn(^self) EncodingError! {
+        table: self.out.len()
+        offset_size: width_for(table)
+        count: self.offsets.len()
+        if self.limits.max_total_bytes == Val(total) && table + count * offset_size + 32 > total {
+            return Err(self.fail(.Limit, "$", "max_total_bytes {total} exceeded by the binary output"))
+        }
+        loop i in 0..<count { self.put(self.offsets[i], offset_size) }
+        loop _ in 0..<6 { self.out.push(U8{0}) }
+        self.out.push(U8{offset_size})
+        self.out.push(U8{self.ref_size})
+        self.put(count, 8)
+        self.put(0, 8)
+        self.put(table, 8)
+    }
+}
+
+// Test fixtures, as CPython 3.13's plistlib writes them (keys unsorted).
+priv COUNT_BINARY: "62706c6973743030d1010255636f756e741002080b110000000000000101000000000000000300000000000000000000000000000013"
+
+priv COUNT_XML: "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>count</key>\n\t<integer>2</integer>\n</dict>\n</plist>\n"
+
+// {name: "jét", raw: 00 FF, when: 2024-03-15T13:45:30Z, uid: UID(7),
+// list: [1, -1, 2^64 - 1, 1.5, true, false], nested: {k: 300}}.
+priv NATIVE_BINARY: "62706c6973743030d60102030405060708090a0b12546e616d6553726177547768656e53756964546c697374566e657374656463006a00e900744200ff3341c5d2443d0000008007a60c0d0e0f1011100113ffffffffffffffff140000000000000000ffffffffffffffff233ff80000000000000908d11314516b11012c08151a1e23272c333a3d46484f515a6b747576797b000000000000010100000000000000150000000000000000000000000000007e"
+
+// The same without uid, in both forms.
+priv PLAIN_BINARY: "62706c6973743030d501020304050607080910546e616d6553726177547768656e546c697374566e657374656463006a00e900744200ff3341c5d2443d000000a60a0b0c0d0e0f100113ffffffffffffffff140000000000000000ffffffffffffffff233ff80000000000000908d11112516b11012c0813181c21262d343740474952636c6d6e71730000000000000101000000000000001300000000000000000000000000000076"
+
+priv PLAIN_XML: "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>name</key>\n\t<string>jét</string>\n\t<key>raw</key>\n\t<data>\n\tAP8=\n\t</data>\n\t<key>when</key>\n\t<date>2024-03-15T13:45:30Z</date>\n\t<key>list</key>\n\t<array>\n\t\t<integer>1</integer>\n\t\t<integer>-1</integer>\n\t\t<integer>18446744073709551615</integer>\n\t\t<real>1.5</real>\n\t\t<true/>\n\t\t<false/>\n\t</array>\n\t<key>nested</key>\n\t<dict>\n\t\t<key>k</key>\n\t\t<integer>300</integer>\n\t</dict>\n</dict>\n</plist>\n"
+
+// {a: 100 x bytes, e: no bytes, d: {}, l: [], n: [{z: 60 y bytes}]}.
+priv LAYOUT_BINARY: "62706c6973743030d50102030405060708090a516151655164516c516e4f10647878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787840d0a0a10bd10c0d517a4f103c79797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797908131517191b1d84858687898c8e0000000000000101000000000000000e000000000000000000000000000000cd"
+
+priv LAYOUT_XML: "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>a</key>\n\t<data>\n\teHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4\n\teHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eA==\n\t</data>\n\t<key>e</key>\n\t<data>\n\t</data>\n\t<key>d</key>\n\t<dict/>\n\t<key>l</key>\n\t<array/>\n\t<key>n</key>\n\t<array>\n\t\t<dict>\n\t\t\t<key>z</key>\n\t\t\t<data>\n\t\t\teXl5eXl5eXl5eXl5eXl5eXl5eXl5eXl5eXl5eXl5eXl5eXl5eXl5\n\t\t\teXl5eXl5eXl5eXl5eXl5eXl5eXl5\n\t\t\t</data>\n\t\t</dict>\n\t</array>\n</dict>\n</plist>\n"
+
+// ["", 20 a, 20 é, U+1F600]: empty, extended-count ASCII and UTF-16 with a
+// surrogate pair.
+priv TEXTS_BINARY: "62706c6973743030a401020304505f101461616161616161616161616161616161616161616f101400e900e900e900e900e900e900e900e900e900e900e900e900e900e900e900e900e900e900e900e962d83dde00080d0e25500000000000000101000000000000000500000000000000000000000000000055"
+
+// [0, 255, 256, 65535, 65536, 2^32 - 1, 2^32, 2^63 - 1, 2^63, 2^64 - 1, -1,
+// -2^63].
+priv INTS_BINARY: "62706c6973743030ac0102030405060708090a0b0c100010ff11010011ffff120001000012ffffffff130000000100000000137fffffffffffffff1400000000000000008000000000000000140000000000000000ffffffffffffffff13ffffffffffffffff138000000000000000081517191c1f2429323b4c5d660000000000000101000000000000000d0000000000000000000000000000006f"
+
+// [UID(0), UID(255), UID(256), UID(2^32), UID(2^64 - 1)].
+priv UIDS_BINARY: "62706c6973743030a50102030405800080ff81010087000000010000000087ffffffffffffffff080e1012151e0000000000000101000000000000000600000000000000000000000000000027"
+
+// 2024-03-15T13:45:30.5Z.
+priv HALF_SECOND_BINARY: "62706c69737430303341c5d2443d400000080000000000000101000000000000000100000000000000000000000000000011"
+
+#Codable
+priv PlistCount: struct {
+    count: Int,
+}
+
+#Codable
+priv PlistNative: struct {
+    name: String,
+    raw: [U8],
+    when: time.ZonedDateTime,
+    uid: PlistUID,
+    list: [Dyn],
+    nested: [String:Int],
+}
+
+priv fixture: fn(hex: String) -> [U8] { hex_to_bytes(hex) !! panic("{err}") }
+
+priv failure_text: fn(failure: EncodingError) -> String {
+    "{failure.kind:Debug} @{failure.byte_offset} {failure.path}: {failure.reason}"
+}
+
+priv read_failure: fn(bytes: [U8], limits: EncodingLimits{EncodingLimits.safe()}) -> String {
+    tree: parse(bytes, limits) !! return failure_text(err)
+    "parsed {tree:Debug}"
+}
+
+priv xml_read_failure: fn(text: String, limits: EncodingLimits{EncodingLimits.safe()}) -> String {
+    tree: parse_string(text, limits) !! return failure_text(err)
+    "parsed {tree:Debug}"
+}
+
+priv write_failure: fn(result: [U8] EncodingError!) -> String {
+    if result == {
+        .Ok(bytes) -> "wrote {bytes_to_hex(bytes)}"
+        .Err(failure) -> "{failure.kind:Debug} {failure.path}: {failure.reason}"
+    }
+}
+
+priv xml_write_failure: fn(result: String EncodingError!) -> String {
+    if result == {
+        .Ok(text) -> "wrote {text}"
+        .Err(failure) -> "{failure.kind:Debug} {failure.path}: {failure.reason}"
+    }
+}
+
+// The 32-byte trailer of `count` objects with one-byte offsets and
+// references, the top object 0 and the offset table at `table`.
+priv push_trailer: fn(out: ^[U8], count: Int, table: Int) {
+    loop _ in 0..<6 { out.push(U8{0}) }
+    out.push(U8{1})
+    out.push(U8{1})
+    loop value in [Int]{count, 0, table} {
+        loop i in 0..<8 { out.push(U8{(value >> (8 * (7 - i))) & 255}) }
+    }
+}
+
+// A binary property list of the one object `object`.
+priv single: fn(object: [U8]) -> [U8] {
+    ^out: "bplist00".bytes()
+    loop b in object { out.push(b) }
+    table: out.len()
+    out.push(U8{8})
+    push_trailer(^out, 1, table)
+    out
+}
+
+priv patched: fn(bytes: [U8], at: Int, value: Int) -> [U8] {
+    ^out: bytes.copy()
+    out[at] = U8{value}
+    out
+}
+
+#Test("plist reads and writes plistlib's count fixture in both forms, byte for byte") {
+    binary: fixture(COUNT_BINARY)
+    want: Dyn.Object([{key: String, value: Dyn}]{{key: "count", value: Dyn.Int(2)}})
+    assert_eq(parse(binary) !! panic("{err}"), want)
+    assert_eq(parse(COUNT_XML.bytes()) !! panic("{err}"), want)
+    assert_eq(parse_string(COUNT_XML) !! panic("{err}"), want)
+    assert_eq((decode<PlistCount>(binary) !! panic("{err:Debug}")).count, 2)
+    assert_eq((decode_string<PlistCount>(COUNT_XML) !! panic("{err:Debug}")).count, 2)
+    assert_eq(encode(PlistCount{count: 2}) !! panic("{err}"), binary)
+    assert_eq(to_string(PlistCount{count: 2}) !! panic("{err}"), COUNT_XML)
+    // Each form converts to the other.
+    assert_eq(encode(parse(COUNT_XML.bytes()) !! panic("{err}")) !! panic("{err}"), binary)
+    assert_eq(to_string(parse(binary) !! panic("{err}")) !! panic("{err}"), COUNT_XML)
+    // A UTF-8 byte order mark may open XML bytes.
+    ^marked: [U8]{0xEF, 0xBB, 0xBF}
+    loop b in COUNT_XML.bytes() { marked.push(b) }
+    assert_eq(parse(marked) !! panic("{err}"), want)
+}
+
+#Test("plist keeps bytes, dates and UIDs on the typed path, as plistlib writes them") {
+    native: fixture(NATIVE_BINARY)
+    value: decode<PlistNative>(native) !! panic("{err:Debug}")
+    assert_eq(value.name, "jét")
+    assert_eq(value.raw, [U8]{0, 255})
+    assert_eq(value.when.to_datetime().format_rfc3339(), "2024-03-15T13:45:30Z")
+    assert_eq(value.when.offset_seconds(), 0)
+    assert_eq(value.uid, PlistUID{value: U64{7}})
+    assert_eq(value.list, [Dyn]{Dyn.Int(1), Dyn.Int(-1), Dyn.Int(18446744073709551615), Dyn.Float(1.5), Dyn.Bool(true), Dyn.Bool(false)})
+    assert_eq(value.nested["k"], 300)
+    assert_eq(encode(value) !! panic("{err}"), native)
+    // Untyped, a UID has no Dyn category, and XML has no UID.
+    assert_eq(read_failure(native), "Unsupported @70 $.uid: a UID has no Dyn category; decode it into plist.PlistUID")
+    assert_eq(xml_write_failure(to_string(value)), "Unsupported $.uid: a UID has no XML property-list form; write it with encode")
+    // Without it, the forms read alike and each writes as the other.
+    plain: fixture(PLAIN_BINARY)
+    tree: parse(plain) !! panic("{err}")
+    assert_eq(parse(PLAIN_XML.bytes()) !! panic("{err}"), tree)
+    assert_eq(to_string(tree) !! panic("{err}"), PLAIN_XML)
+    assert_eq(encode(parse_string(PLAIN_XML) !! panic("{err}")) !! panic("{err}"), plain)
+}
+
+#Test("plist lays out data, empty containers, counts and UTF-16 strings as plistlib does") {
+    layout: fixture(LAYOUT_BINARY)
+    tree: parse(layout) !! panic("{err}")
+    assert_eq(encode(tree) !! panic("{err}"), layout)
+    assert_eq(to_string(tree) !! panic("{err}"), LAYOUT_XML)
+    assert_eq(parse_string(LAYOUT_XML) !! panic("{err}"), tree)
+    texts: fixture(TEXTS_BINARY)
+    strings: decode<[String]>(texts) !! panic("{err:Debug}")
+    assert_eq(strings, [String]{"", "aaaaaaaaaaaaaaaaaaaa", "éééééééééééééééééééé", "😀"})
+    assert_eq(encode(strings) !! panic("{err}"), texts)
+}
+
+#Test("plist dates keep float64 seconds in binary and whole UTC seconds in XML") {
+    half: fixture(HALF_SECOND_BINARY)
+    at: decode<time.ZonedDateTime>(half) !! panic("{err:Debug}")
+    assert_eq(at.to_datetime().format_rfc3339(), "2024-03-15T13:45:30.500000000Z")
+    assert_eq(encode(at) !! panic("{err}"), half)
+    assert_eq(xml_write_failure(to_string(at)), "Unsupported $: an XML date holds whole seconds, not 500000000 ns more; the binary form keeps them")
+    // Nanoseconds float64 seconds cannot hold are refused, not rounded.
+    odd: time.zoned(time.from_unix_nanoseconds(1710510330123456789), time.utc())
+    assert_eq(write_failure(encode(odd)), "Unsupported $: the date 2024-03-15T13:45:30.123456789Z has no exact float64 seconds from 2001")
+    east: time.zoned(time.from_unix_nanoseconds(1710510330000000000), time.zone("+01:00") !! panic("{err}"))
+    assert_eq(write_failure(encode(east)), "Unsupported $: a property-list date is UTC, not at offset 3600 s")
+    assert_eq(xml_write_failure(to_string(east)), "Unsupported $: a property-list date is UTC, not at offset 3600 s")
+    // Dates before 2001 count back.
+    epoch: time.zoned(time.from_unix_nanoseconds(0), time.utc())
+    back: decode<time.ZonedDateTime>(encode(epoch) !! panic("{err}")) !! panic("{err:Debug}")
+    assert_eq(back.to_datetime().to_unix_s(), 0)
+    xml: to_string(epoch) !! panic("{err}")
+    assert(xml.contains("\n<date>1970-01-01T00:00:00Z</date>\n"))
+    assert_eq((decode_string<time.ZonedDateTime>(xml) !! panic("{err:Debug}")).to_datetime().to_unix_s(), 0)
+}
+
+#Test("plist integers and UIDs take plistlib's widths and refuse values beyond their ranges") {
+    ints: [Int]{0, 255, 256, 65535, 65536, 4294967295, 4294967296, 9223372036854775807, 9223372036854775808, 18446744073709551615, -1, -9223372036854775808}
+    assert_eq(encode(ints) !! panic("{err}"), fixture(INTS_BINARY))
+    assert_eq(decode<[Int]>(fixture(INTS_BINARY)) !! panic("{err:Debug}"), ints)
+    uids: [PlistUID]{{value: U64{0}}, {value: U64{255}}, {value: U64{256}}, {value: U64{4294967296}}, {value: U64{18446744073709551615}}}
+    assert_eq(encode(uids) !! panic("{err}"), fixture(UIDS_BINARY))
+    assert_eq(decode<[PlistUID]>(fixture(UIDS_BINARY)) !! panic("{err:Debug}"), uids)
+    beyond: "the Int 18446744073709551616 is beyond the property-list range -2^63 to 2^64 - 1"
+    assert_eq(write_failure(encode(18446744073709551616)), "Unsupported $: {beyond}")
+    assert_eq(xml_write_failure(to_string(18446744073709551616)), "Unsupported $: {beyond}")
+    assert_eq(write_failure(encode(-9223372036854775809)), "Unsupported $: the Int -9223372036854775809 is beyond the property-list range -2^63 to 2^64 - 1")
+    assert_eq(xml_read_failure("<plist><integer>18446744073709551616</integer></plist>"), "Unsupported @7 $: the integer 18446744073709551616 is beyond the property-list range -2^63 to 2^64 - 1")
+    assert_eq(xml_read_failure("<plist><integer>-9223372036854775809</integer></plist>"), "Unsupported @7 $: the integer -9223372036854775809 is beyond the property-list range -2^63 to 2^64 - 1")
+    ^two_64: [U8]{0x14, 0, 0, 0, 0, 0, 0, 0, 1}
+    loop _ in 0..<8 { two_64.push(U8{0}) }
+    assert_eq(read_failure(single(two_64)), "Unsupported @8 $: the integer 18446744073709551616 is beyond the property-list range -2^63 to 2^64 - 1")
+    ^wide: [U8]{0x15}
+    loop _ in 0..<32 { wide.push(U8{0}) }
+    assert_eq(read_failure(single(wide)), "Syntax @8 $: bplist00 has no 32-byte integer")
+    ^long_uid: [U8]{0x88}
+    loop _ in 0..<9 { long_uid.push(U8{1}) }
+    assert_eq((decode<PlistUID>(single(long_uid)) == .Err(_)), true)
+    assert_eq(read_failure(single(long_uid)), "Unsupported @8 $: a 9-byte UID is beyond the 64-bit UID range")
+    assert_eq((decode<PlistUID>(single([U8]{0x80, 7})) !! panic("{err:Debug}")).value, U64{7})
+    assert_eq(decode<I8>(encode(300) !! panic("{err}")) == .Err(_), true)
+}
+
+#Test("plist binary readers check the trailer, every offset and reference, and cycles") {
+    count: fixture(COUNT_BINARY)
+    pairs: fixture("62706c6973743030d2010203045161516210011002080d0f11130000000000000101000000000000000500000000000000000000000000000015")
+    ^surrogate: encode("é") !! panic("{err}")
+    surrogate[9] = U8{0xD8}
+    surrogate[10] = U8{0}
+    cases: [{bytes: [U8], want: String}]{
+        {bytes: count.slice(0, 39), want: "Truncated @39 $: a binary property list is at least 40 bytes, the header and the 32-byte trailer, not 39"},
+        {bytes: patched(count, 28, 0), want: "Syntax @28 $: the offset size 0 is not 1 to 8 bytes"},
+        {bytes: patched(count, 29, 9), want: "Syntax @29 $: the reference size 9 is not 1 to 8 bytes"},
+        {bytes: patched(count, 37, 0), want: "Syntax @30 $: the trailer counts no objects"},
+        {bytes: patched(count, 45, 3), want: "Syntax @38 $: the top object 3 is not among the 3 objects"},
+        {bytes: patched(count, 53, 4), want: "Syntax @46 $: the offset table at 4 is outside bytes 8 to 22"},
+        {bytes: patched(count, 37, 4), want: "Syntax @30 $: 4 offsets of 1 bytes from 19 end at 23, not at the trailer (22)"},
+        {bytes: patched(count, 19, 0x40), want: "Syntax @19 $: object 0 at offset 64 is outside the objects, bytes 8 to 19"},
+        {bytes: patched(count, 10, 5), want: "Syntax @10 $: reference 5 is not among the 3 objects"},
+        {bytes: patched(count, 10, 0), want: "Syntax @8 $.count: object 0 contains itself"},
+        {bytes: patched(count, 9, 2), want: "Unsupported @17 $.<key>: a dictionary key is an integer; a Jet map key is a String"},
+        {bytes: patched(count, 11, 0x5E), want: "Syntax @11 $.<key>: the object needs 14 more bytes but 7 remain before the offset table"},
+        {bytes: patched(count, 11, 0x5F), want: "Syntax @11 $.<key>: a count after 0x63 is not a 1-, 2-, 4- or 8-byte integer"},
+        {bytes: patched(count, 12, 0xE9), want: "Syntax @11 $.<key>: an ASCII string holds the byte 0xe9"},
+        {bytes: patched(count, 17, 0x70), want: "Syntax @17 $.count: the marker 0x70 is not a bplist00 object"},
+        {bytes: patched(count, 17, 0xC0), want: "Unsupported @17 $.count: a set has no property-list XML form and no value in this profile"},
+        {bytes: patched(count, 17, 0x00), want: "Unsupported @17 $.count: the binary null marker 0x00 has no XML form and no value in this profile"},
+        {bytes: patched(count, 17, 0x0F), want: "Syntax @17 $.count: the marker 0x0f is not a bplist00 object"},
+        {bytes: patched(patched(count, 6, 0x31), 7, 0x35), want: "Unsupported @6 $: binary property-list version bytes 0x3135 are not 00; this profile reads bplist00"},
+        {bytes: "count = 2".bytes(), want: "Syntax @0 $: not a property list: no bplist00, <?xml or <plist signature"},
+        {bytes: surrogate, want: "Syntax @8 $: a UTF-16 string holds a lone surrogate"},
+        {bytes: patched(pairs, 10, 1), want: "Syntax @13 $.a: the key a is repeated in one dictionary"},
+    }
+    loop case in cases { assert_eq(read_failure(case.bytes), case.want) }
+    assert_eq(read_failure(pairs), "parsed {Dyn.Object([{key: String, value: Dyn}]{{key: "a", value: Dyn.Int(1)}, {key: "b", value: Dyn.Int(2)}}):Debug}")
+    reserved: Dyn.Object([{key: String, value: Dyn}]{{key: "$plist", value: Dyn.Int(1)}})
+    assert_eq(write_failure(encode(reserved)), "Unsupported $.$plist: the first key $plist is reserved for UID values")
+    assert_eq(xml_write_failure(to_string(reserved)), "Unsupported $.$plist: the first key $plist is reserved for UID values")
+    assert_eq(xml_read_failure("<plist><dict><key>$plist</key><string>uid</string></dict></plist>"), "Unsupported @13 $.$plist: the first key $plist is reserved for UID values")
+    repeated: Dyn.Object([{key: String, value: Dyn}]{{key: "a", value: Dyn.Int(1)}, {key: "a", value: Dyn.Int(2)}})
+    assert_eq(write_failure(encode(repeated)), "Unsupported $.a: the key a is repeated in one dictionary")
+    assert_eq(xml_write_failure(to_string(repeated)), "Unsupported $.a: the key a is repeated in one dictionary")
+}
+
+#Test("plist XML readers refuse entities, DTD subsets, unknown elements and malformed content") {
+    cases: [{text: String, want: String}]{
+        {text: "<!DOCTYPE plist [<!ENTITY x \"y\">]><plist><string>&x;</string></plist>", want: "Unsupported @16 $: an internal DTD subset is not read; a property list declares no entities or elements"},
+        {text: "<plist><string>&x;</string></plist>", want: "Syntax @15 $: &x; is not one of XML's five entities or a character reference, and a property list declares no others"},
+        {text: "<plist><string>&#0;</string></plist>", want: "Syntax @15 $: &#0; is not a character XML allows"},
+        {text: "<plist><string>a & b</string></plist>", want: "Syntax @17 $: a bare & is not XML text; write &amp;"},
+        {text: "<plist><string><b/></string></plist>", want: "Syntax @15 $: <string> holds text, not elements"},
+        {text: "<plist><string>\u{1}</string></plist>", want: "Syntax @15 $: the control byte 0x01 is not XML text"},
+        {text: "<plist><dict><key>a</key><foo/></dict></plist>", want: "Syntax @25 $.a: unknown element <foo>"},
+        {text: "<plist><key>a</key></plist>", want: "Syntax @7 $: <key> outside a <dict>"},
+        {text: "<plist><dict><string>a</string></dict></plist>", want: "Syntax @13 $: a <dict> entry starts with <key>, not <string>"},
+        {text: "<plist><dict><key>a</key></dict></plist>", want: "Syntax @25 $.a: the key a has no value"},
+        {text: "<plist><dict><key>a</key><true/><key>a</key><false/></dict></plist>", want: "Syntax @32 $.a: the key a is repeated in one dictionary"},
+        {text: "<plist><integer>0x10</integer></plist>", want: "Syntax @7 $: <integer> holds \"0x10\", not decimal digits"},
+        {text: "<plist><real>nan</real></plist>", want: "Unsupported @7 $: the nonfinite real nan has no value in this profile"},
+        {text: "<plist><real>1.5.2</real></plist>", want: "Syntax @7 $: <real> holds \"1.5.2\", not a decimal number"},
+        {text: "<plist><date>2024-03-15T13:45:30.5Z</date></plist>", want: "Syntax @7 $: <date> holds 2024-03-15T13:45:30.5Z, not YYYY-MM-DDTHH:MM:SSZ"},
+        {text: "<plist><date>2024-02-30T00:00:00Z</date></plist>", want: "Syntax @7 $: <date> 2024-02-30T00:00:00Z is not a date"},
+        {text: "<plist><data>!!</data></plist>", want: "Syntax @7 $: <data> is not padded standard base64"},
+        {text: "<plist><true>x</true></plist>", want: "Syntax @13 $: expected </true>"},
+        {text: "<plist><true a=\"1\"/></plist>", want: "Syntax @7 $: <true> takes no attributes"},
+        {text: "<plist><array>x<true/></array></plist>", want: "Syntax @14 $[0]: expected an element, found text"},
+        {text: "<plist><true/><true/></plist>", want: "Syntax @14 $: expected </plist>"},
+        {text: "<plist><true/></plist>x", want: "Syntax @22 $: content after </plist>"},
+        {text: "<plist><array>", want: "Truncated @14 $[0]: the input ends where an element belongs"},
+        {text: "<plist><string>abc", want: "Truncated @7 $: <string> never closes"},
+        {text: "<?xml version=\"1.0\" encoding=\"UTF-16\"?><plist><true/></plist>", want: "Unsupported @0 $: the XML declares encoding UTF-16; this profile reads UTF-8"},
+        {text: "<plist><?pi x?><true/></plist>", want: "Unsupported @7 $: a processing instruction is not part of a property list"},
+        {text: "<?pi x?><plist><true/></plist>", want: "Unsupported @0 $: a processing instruction is not part of a property list"},
+        {text: "<!DOCTYPE html><plist><true/></plist>", want: "Syntax @0 $: the document type is html, not plist"},
+        {text: "<plist version=\"2.0\"><true/></plist>", want: "Syntax @0 $: <plist> takes version=\"1.0\", not version=\"2.0\""},
+        {text: "<plist/>", want: "Syntax @0 $: <plist/> holds no value"},
+        {text: "<plist></plist>", want: "Syntax @7 $: <plist> holds no value"},
+        {text: "<root><true/></root>", want: "Syntax @0 $: expected <plist>"},
+    }
+    loop case in cases { assert_eq(xml_read_failure(case.text), case.want) }
+    // What XML allows beyond plistlib's layout reads the same.
+    text: "<?xml version='1.0' encoding='utf-8'?>\n<!-- c -->\n<!DOCTYPE plist SYSTEM \"plist.dtd\">\n<plist version=\"1.0\"><dict><!-- c --><key>a&amp;b</key><string>x&lt;&#x41;&#66;<![CDATA[<&>]]>\r\ny</string><key>e</key><string/><key>d</key><data> AP8=\n</data></dict></plist>\n<!-- end -->\n"
+    want: Dyn.Object([{key: String, value: Dyn}]{{key: "a&b", value: Dyn.Text("x<AB<&>\ny")}, {key: "e", value: Dyn.Text("")}, {key: "d", value: Dyn.Bytes([U8]{0, 255})}})
+    assert_eq(parse_string(text) !! panic("{err}"), want)
+    // A carriage return the writer keeps as a reference.
+    written: to_string("a&<>\r\nb") !! panic("{err}")
+    assert(written.contains("<string>a&amp;&lt;&gt;&#13;\nb</string>"))
+    assert_eq(parse_string(written) !! panic("{err}"), Dyn.Text("a&<>\r\nb"))
+    assert_eq(xml_write_failure(to_string("\u{1}")), "Unsupported $: the string holds a character XML 1.0 cannot carry; the binary form keeps it")
+    assert_eq(decode<String>(encode("\u{1}") !! panic("{err}")) !! panic("{err:Debug}"), "\u{1}")
+}
+
+#Test("plist writers refuse values outside the profile") {
+    assert_eq(write_failure(encode(Dyn.Null)), "Unsupported $: null has no property-list value")
+    assert_eq(xml_write_failure(to_string(Dyn.Null)), "Unsupported $: null has no property-list value")
+    assert_eq(write_failure(encode(math.INFINITY)), "Unsupported $: the nonfinite Float inf has no value in this profile")
+    assert_eq(xml_write_failure(to_string(math.INFINITY)), "Unsupported $: the nonfinite Float inf has no value in this profile")
+    assert_eq(xml_write_failure(to_string([Float]{2.0, 0.1, -0.0})), "wrote {XML_HEAD}<array>\n\t<real>2.0</real>\n\t<real>0.1</real>\n\t<real>-0.0</real>\n</array>\n</plist>\n")
+}
+
+#Test("plist limits bound input, items, depth, shared-reference expansion and output") {
+    count: fixture(COUNT_BINARY)
+    ^tiny: EncodingLimits.safe()
+    tiny.max_total_bytes = Val(10)
+    assert_eq(read_failure(count, tiny), "Limit @10 $: max_total_bytes 10 exceeded by 54 input bytes")
+    assert_eq(xml_read_failure(COUNT_XML, tiny), "Limit @10 $: max_total_bytes 10 exceeded by 228 input bytes")
+    ^small: EncodingLimits.safe()
+    small.max_item_bytes = 2
+    assert_eq(read_failure(encode("abc") !! panic("{err}"), small), "Limit @8 $: max_item_bytes 2 exceeded by a 3-byte value")
+    assert_eq(xml_read_failure("<plist><string>abc</string></plist>", small), "Limit @7 $: max_item_bytes 2 exceeded by the text of <string>")
+    assert_eq(write_failure(encode("abc", small)), "Limit $: max_item_bytes 2 exceeded by a 3-byte value")
+    assert_eq(xml_write_failure(to_string("abc", small)), "Limit $: max_item_bytes 2 exceeded by a 3-byte value")
+    ^shallow: EncodingLimits.safe()
+    shallow.max_depth = 1
+    nested: [[Int]]{[Int]{}}
+    assert_eq(read_failure(encode(nested) !! panic("{err}"), shallow), "Limit @10 $[0]: max_depth 1 exceeded")
+    assert_eq(xml_read_failure("<plist><array><array/></array></plist>", shallow), "Limit @14 $[0]: max_depth 1 exceeded")
+    assert_eq(write_failure(encode(nested, shallow)), "Limit $[0]: max_depth 1 exceeded")
+    assert_eq(xml_write_failure(to_string(nested, shallow)), "Limit $[0]: max_depth 1 exceeded")
+    ^binary_out: EncodingLimits.safe()
+    binary_out.max_total_bytes = Val(40)
+    assert_eq(write_failure(encode(PlistCount{count: 2}, binary_out)), "Limit $: max_total_bytes 40 exceeded by the binary output")
+    ^xml_out: EncodingLimits.safe()
+    xml_out.max_total_bytes = Val(100)
+    assert_eq(xml_write_failure(to_string(PlistCount{count: 2}, xml_out)), "Limit $: max_total_bytes 100 exceeded by the XML output")
+    // [[d, d], [d, d]] with one 100-byte data object d, shared by reference.
+    ^shared: "bplist00".bytes()
+    loop b in [U8]{0xA2, 1, 1, 0xA2, 2, 2, 0x4F, 0x10, 100} { shared.push(b) }
+    loop _ in 0..<100 { shared.push(U8{120}) }
+    loop b in [U8]{8, 11, 14} { shared.push(b) }
+    push_trailer(^shared, 3, 117)
+    tree: parse(shared) !! panic("{err}")
+    data: Dyn.Bytes([loop _ in 0..<100 { U8{120} }])
+    pair: Dyn.Array([Dyn]{data.copy(), data})
+    assert_eq(tree, Dyn.Array([Dyn]{pair.copy(), pair}))
+    ^unshared: EncodingLimits.safe()
+    unshared.max_expansion_bytes = 150
+    assert_eq(read_failure(shared, unshared), "Limit @14 $[1][0]: max_expansion_bytes 150 exceeded by objects read again through shared references")
+}

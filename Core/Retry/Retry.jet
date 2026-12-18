@@ -13,6 +13,7 @@ use {
     core: core
     core.prelude.[Transient]
     time: core.time
+    time_rt: jet.runtime.time
 }
 
 /// `#Retry(attempts: 3, backoff: 100ms)` on a function, method, block or
@@ -24,10 +25,12 @@ use {
 /// type without `Transient` is refused where the marker is written, so code
 /// whose failure can't say whether it clears is never re-run.
 ///
-/// The waits are `Time.Wait`, so the marked code's written effect row names
-/// it; the marked code's own effects pass through. A marked block is a value
-/// block: it yields its last line, and `return`, `break` and `skip` can't
-/// leave it.
+/// The waits are `Time.Wait` and reading the active deadline is `Context.Read`,
+/// so the marked code's written effect row names them; the marked code's own
+/// effects pass through. An active `#Deadline` bounds every backoff wait and
+/// short-circuits before sleeping once the deadline has expired. A marked block
+/// is a value block: it yields its last line, and `return`, `break` and `skip`
+/// can't leave it.
 Retry: struct {
     attempts: Int{3},
     backoff: Duration{100ms},
@@ -36,26 +39,71 @@ Retry: struct {
     impl Marker {
         sites: [.Function, .Method, .Block, .Expression],
 
-        wrap: fn<R, F: Transient>(self, call: fn() -> R F!) -[Time.Wait]> R F! {
+        /// Wrap a fallible call with this retry policy.
+        ///
+        /// ```jet
+        /// policy: Retry{attempts: 2, backoff: 1ms}
+        /// value: policy.wrap(fn() -> Int IOError! { Ok(9) }) !! 0
+        /// value // => 9
+        /// ```
+        wrap: fn<R, F: Transient>(self, call: fn() -> R F!) -[Time.Wait, Context.Read]> R F! {
             retry_run(self, call)!
         }
     }
 }
 
-// The loop `#Retry` lowers to, callable directly with a policy value.
-retry_run: fn<R, F: Transient>(policy: Retry, call: fn() -> R F!) -[Time.Wait]> R F! {
-    ^attempt: 1
-    ^delay: policy.backoff.copy()
-    loop {
-        value: call() !! {
-            if attempt >= policy.attempts || !err.transient() { return Err(err) }
-            time.sleep(delay)
-            delay = if delay.ns > policy.max_backoff.ns /% 2 { policy.max_backoff.copy() } else { Duration{ns: delay.ns * 2} }
-            attempt += 1
-            skip
-        }
-        return Ok(value)
+// Remaining milliseconds in the active `#Deadline`, or `None` when none is set.
+// `#Deadline(0ms)` tightens to `min(outer, now)`, so `outer - inner` is the
+// exact remaining budget without requiring a `Time` authority grant.
+priv deadline_remaining_ms: fn() -[Context.Read]> Int? {
+    outer: context.deadline ?? return None
+    ^inner: outer
+    #Deadline(0ms) {
+        inner = context.deadline ?? outer
     }
+    Val(outer - inner)
+}
+
+// True when the active `#Deadline` has already expired or has no room left for
+// a backoff wait of `delay_ns` nanoseconds.
+priv deadline_exhausted_for: fn(delay_ns: Int) -[Context.Read]> Bool {
+    remaining: deadline_remaining_ms() ?? return false
+    if remaining <= 0 { return true }
+    if delay_ns <= 0 { return false }
+    // Ceiling milliseconds needed for `delay_ns`, avoiding overflow for large durations.
+    delay_ms: (delay_ns - 1) /% 1000000 + 1
+    remaining <= delay_ms
+}
+
+/// The loop `#Retry` lowers to, callable directly with a policy value.
+///
+/// ```jet
+/// value: retry_run(Retry{attempts: 2, backoff: 1ms}, fn() -> Int IOError! { Ok(5) }) !! 0
+/// value // => 5
+/// ```
+retry_run: fn<R, F: Transient>(policy: Retry, call: fn() -> R F!) -[Time.Wait, Context.Read]> R F! {
+    first: call() !! {
+        if policy.attempts <= 1 || !err.transient() || deadline_exhausted_for(policy.backoff.ns) {
+            return Err(err)
+        }
+        ^attempt: 2
+        ^delay: policy.backoff.copy()
+        ^last: err
+        loop {
+            if time_rt.workflow_sleep_wait(delay.ns) != 0 { return Err(last) }
+            if deadline_exhausted_for(0) { return Err(last) }
+            value: call() !! {
+                if attempt >= policy.attempts || !err.transient() { return Err(err) }
+                delay = if delay.ns > policy.max_backoff.ns /% 2 { policy.max_backoff.copy() } else { Duration{ns: delay.ns * 2} }
+                if deadline_exhausted_for(delay.ns) { return Err(err) }
+                last = err
+                attempt += 1
+                skip
+            }
+            return Ok(value)
+        }
+    }
+    Ok(first)
 }
 
 #Error
@@ -92,12 +140,26 @@ priv calls_seen: fn(counter: Shared<Int>) -> Int {
     guard.value
 }
 
+priv attempt_flaky: fn(counter: Shared<Int>, ready: Int) -> Int Flaky! {
+    n: count_call(counter)
+    if n < ready { return Err(Flaky.Busy) }
+    Ok(n)
+}
+
+#[Deadline(200ms), Retry(attempts: 3, backoff: 1ms)]
+priv wrapped_deadline_retry_fn: fn(counter: Shared<Int>, ready: Int) -[Time.Wait, Context.Read, State.Replace]> Int Flaky! {
+    attempt_flaky(counter, ready)!
+}
+
+#[Deadline(20ms), Retry(attempts: 5, backoff: 500ms)]
+priv wrapped_short_deadline_fn: fn(counter: Shared<Int>) -[Time.Wait, Context.Read, State.Replace]> Int Flaky! {
+    attempt_flaky(counter, 9)!
+}
+
 #Test("retry_run calls again while the failure is transient") {
     calls: Shared{0}
     got: retry_run(Retry{backoff: 1ms}, fn() -> Int Flaky! {
-        n: count_call(calls)
-        if n < 3 { return Err(Flaky.Busy) }
-        Ok(n)
+        attempt_flaky(calls, 3)!
     }) !! panic("a third call succeeds")
     assert_eq(got, 3)
     assert_eq(calls_seen(calls), 3)
@@ -127,4 +189,65 @@ priv calls_seen: fn(counter: Shared<Int>) -> Int {
         return
     }
     panic("the last attempt's failure is the result")
+}
+
+#Test("retry_run short-circuits before backoff when deadline cannot fit backoff") {
+    calls: Shared{0}
+    before: time.instant()
+    ^got: -1
+    #Deadline(20ms) {
+        got = retry_run(Retry{attempts: 5, backoff: 500ms}, fn() -> Int Flaky! {
+            attempt_flaky(calls, 9)!
+        }) !! {
+            assert(err == .Busy)
+            0
+        }
+    }
+    elapsed: time.instant().difference(before)
+    assert_eq(got, 0)
+    assert_eq(calls_seen(calls), 1)
+    assert(elapsed.ns < 250000000)
+
+    short_calls: Shared{0}
+    before_short: time.instant()
+    short_got: wrapped_short_deadline_fn(short_calls) !! {
+        assert(err == .Busy)
+        0
+    }
+    elapsed_short: time.instant().difference(before_short)
+    assert_eq(short_got, 0)
+    assert_eq(calls_seen(short_calls), 1)
+    assert(elapsed_short.ns < 250000000)
+}
+
+#Test("Deadline scope wrapping Retry block short-circuits before backoff") {
+    calls: Shared{0}
+    before: time.instant()
+    ^got: -1
+    #Deadline(20ms) {
+        got = #Retry(attempts: 4, backoff: 500ms) {
+            attempt_flaky(calls, 9)!
+        } !! {
+            assert(err == .Busy)
+            0
+        }
+    }
+    elapsed: time.instant().difference(before)
+    assert_eq(got, 0)
+    assert_eq(calls_seen(calls), 1)
+    assert(elapsed.ns < 250000000)
+}
+
+#Test("stacked Deadline and Retry block matches wrapped function") {
+    block_calls: Shared{0}
+    block_value: #[Deadline(200ms), Retry(attempts: 3, backoff: 1ms)] {
+        attempt_flaky(block_calls, 3)!
+    } !! panic("block retries should succeed")
+    assert_eq(block_value, 3)
+    assert_eq(calls_seen(block_calls), 3)
+
+    fn_calls: Shared{0}
+    fn_value: wrapped_deadline_retry_fn(fn_calls, 3) !! panic("wrapped function should succeed")
+    assert_eq(fn_value, 3)
+    assert_eq(calls_seen(fn_calls), 3)
 }

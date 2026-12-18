@@ -3,18 +3,22 @@
 // (Registration/Derives.jet SemaDeriveImports), however many of its types
 // derive it, and the bodies the expansion builds read through those tables.
 use {
-    jet_sema.[SemaDeriveImports, sema_derive_expand_builtin_items, sema_has_error_since]
-    jet_parser.[parse_source]
-    jet_foundation.[ASTStmtKind, Diagnostic, InternerDelta, ParseResult, ast_stmt_kind, interner]
+    shared3: jet_sema.shared3
+    parser: jet_parser.shared
+    foundation: jet_foundation.common
+}
+use {
+    function_memory: jet_sema.function_memory
+    names: jet_foundation.names
 }
 
 // Two structs of the same shape, so every Prelude derive one takes, the
 // other takes too.
 PRELUDE_SPLICE_SOURCE: "Point: struct {{\n    x: Int,\n    y: Int,\n}}\n\nSize: struct {{\n    width: Int,\n    height: Int,\n}}\n"
 
-prelude_splice_parsed: fn(source: String) -> ParseResult {
-    parsed: parse_source(source.bytes())
-    if sema_has_error_since(parsed.diagnostics, 0) {
+prelude_splice_parsed: fn(source: String) -> foundation.ParseResult {
+    parsed: parser.parse_source(source.bytes())
+    if shared3.has_error_since(parsed.diagnostics, 0) {
         panic("PreludeDeriveSplice: the source does not parse: {parsed.diagnostics:Debug}")
     }
     parsed
@@ -22,30 +26,49 @@ prelude_splice_parsed: fn(source: String) -> ParseResult {
 
 #Test("a Prelude derive's template is copied into the deriving module once and its bodies read through that module's tables") {
     ^parsed: prelude_splice_parsed(PRELUDE_SPLICE_SOURCE)
-    ^diagnostics: [Diagnostic]{}
-    ^imports: SemaDeriveImports{}
-    ^type_delta: [InternerDelta]{}
-    sema_derive_expand_builtin_items(interner(), ^type_delta, ^parsed.names, ^parsed.program.tables, ^parsed.program.items, ^diagnostics, ^imports)
+    ^diagnostics: [foundation.Diagnostic]{}
+    ^imports: shared3.DeriveImports{}
+    ^type_delta: [foundation.InternerDelta]{}
+    shared3.derive_expand_builtin_items(foundation.interner(), ^type_delta, ^parsed.names, ^parsed.program.tables, ^parsed.program.items, ^diagnostics, ^imports)
     program: parsed.program.move()
     assert_eq(diagnostics.len(), 0)
     assert(imports.templates.len() > 0)
     // Both types derive each provider: its template is copied once and
     // expands once per type.
     assert_eq(imports.expansions, 2 * imports.templates.len())
-    ^kinds: [ASTStmtKind]{}
+    ^kinds: [foundation.ASTStmtKind]{}
     loop item in program.items {
         if item == .Struct(definition) {
             loop block in definition.trait_impls {
                 loop method in block.methods {
-                    loop statement in method.body { kinds.push(ast_stmt_kind(program.tables, statement)) }
+                    loop statement in method.body { kinds.push(foundation.ast_stmt_kind(program.tables, statement)) }
                 }
             }
         }
         if item == .Impl(definition) {
             loop method in definition.methods {
-                loop statement in method.body { kinds.push(ast_stmt_kind(program.tables, statement)) }
+                loop statement in method.body { kinds.push(foundation.ast_stmt_kind(program.tables, statement)) }
             }
         }
     }
     assert(kinds.len() > 0)
+}
+
+#Test("derived methods on nested owners sharing a leaf keep separate bodies") {
+    // Both expansions have the same template span and method name.
+    parsed: prelude_splice_parsed("equal: fn() {{}}\n")
+    if parsed.program.items[0] == .Func(method) {
+        ^walk: function_memory.walk_new()
+        loop owner in ["A.Patch", "B.Patch"] {
+            function_memory.visit3(parsed.names, ^walk, names.module_none(), owner, method, false)
+        }
+        assert(function_memory.module_keys_unique(walk.sources, 0))
+        ^plan: shared3.plan_new()
+        shared: function_memory.plan_rows(^plan, walk.sources)
+        assert(shared.len() == 0)
+        assert_eq(shared3.position3(plan, names.module_none(), "A.Patch", "equal", method.span), Val(0))
+        assert_eq(shared3.position3(plan, names.module_none(), "B.Patch", "equal", method.span), Val(1))
+    } else {
+        panic("expected a function template")
+    }
 }

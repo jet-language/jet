@@ -364,18 +364,18 @@ text_items: fn(items: [Dyn]) -> [String] {
         expect_clean(run_candidate(fixture), "CANDIDATE")
         dir: fixture.dir
         ^section: ""
-        if {
-            edit == "commit" -> {
+        if edit == {
+            "commit" -> {
                 put(files.join(dir, "COMMIT"), "{OTHER_COMMIT}\n")
                 section = "`source.commit`"
             }
-            edit == "receipt" -> {
+            "receipt" -> {
                 ^rows: passing_rows()
                 rows.push(scope_row("Tests/UI", "PASS"))
                 put(files.join(dir, "receipts/001-verify-full.json"), files.read(files.join(runner(fixture.scratch, "ev-edit", dir, 0, 1, "PASS", rows), "verify-full.json")) !! panic("edited receipt {err:Debug}"))
                 section = "`tests`"
             }
-            edit == "asset" -> {
+            "asset" -> {
                 put(files.join(files.join(dir, STAGE_DIR), "IDENTITY"), "jet@a0.0.26#{"0".repeat(64)}\n")
                 section = "`artifacts.release`"
             }
@@ -712,36 +712,16 @@ flaky_ids: fn(compared: Compared) -> [String] {
     assert(problem_text.contains("update CC_PACK_ASSETS"))
 }
 
-#Test("the sandbox's bubblewrap hash the release checks is the one jet embeds") {
-    rows: pinned_assets(files.read(files.join(repo_root(), BWRAP_SOURCE)) !! panic("read {BWRAP_SOURCE}: {err:Debug}"), BWRAP_TABLE)
-    ^host: PinnedAsset?{None}
-    loop found in rows {
-        if found.arch == "x86_64" { host = Val(found.copy()) }
-    }
-    bwrap: host ?? panic("NATIVE_SANDBOX_BWRAP_ASSETS embeds no x86_64 bubblewrap")
-    assert_eq(bwrap.file, "jet-bwrap-x86_64-linux")
-    assert_eq(bwrap.platform, "")
-    assert(is_hex(bwrap.sha256, 64))
-    assert(bwrap.size > 0)
-    assert_eq(pinned_asset_problem(bwrap, bwrap.sha256, bwrap.size, BWRAP_TABLE, BWRAP_SOURCE), "")
-    assert(pinned_asset_problem(bwrap, bwrap.sha256, bwrap.size + 1, BWRAP_TABLE, BWRAP_SOURCE).contains("update NATIVE_SANDBOX_BWRAP_ASSETS"))
-}
-
-#Test("publish refuses a staged pinned asset whose bytes jet does not embed, and a missing bubblewrap") {
+#Test("publish refuses a staged pinned asset whose bytes jet does not embed") {
     pack_source: files.read(files.join(repo_root(), CC_PACK_SOURCE)) !! panic("read {CC_PACK_SOURCE}: {err:Debug}")
-    bwrap_source: files.read(files.join(repo_root(), BWRAP_SOURCE)) !! panic("read {BWRAP_SOURCE}: {err:Debug}")
     pack: pinned_assets(pack_source, CC_PACK_TABLE)[0].copy()
-    bwrap: pinned_assets(bwrap_source, BWRAP_TABLE)[0].copy()
-    good: [Artifact]{Artifact{path: "jet", sha256: "0".repeat(64), size: 1}, Artifact{path: pack.file.copy(), sha256: pack.sha256.copy(), size: pack.size}, Artifact{path: bwrap.file.copy(), sha256: bwrap.sha256.copy(), size: bwrap.size}}
-    assert_eq(pinned_hash_problems(pack_source, bwrap_source, good).len(), 0)
+    good: [Artifact]{Artifact{path: "jet", sha256: "0".repeat(64), size: 1}, Artifact{path: pack.file.copy(), sha256: pack.sha256.copy(), size: pack.size}}
+    assert_eq(pinned_hash_problems(pack_source, good).len(), 0)
     other: "f".repeat(64)
-    wrong: [Artifact]{Artifact{path: pack.file.copy(), sha256: pack.sha256.copy(), size: pack.size}, Artifact{path: bwrap.file.copy(), sha256: other.copy(), size: bwrap.size}}
-    refused: pinned_hash_problems(pack_source, bwrap_source, wrong)
+    wrong: [Artifact]{Artifact{path: pack.file.copy(), sha256: other.copy(), size: pack.size}}
+    refused: pinned_hash_problems(pack_source, wrong)
     assert_eq(refused.len(), 1)
-    assert(refused[0].text.contains("the staged {bwrap.file} is sha256 {other}"))
-    missing: pinned_hash_problems(pack_source, bwrap_source, [Artifact]{Artifact{path: pack.file.copy(), sha256: pack.sha256.copy(), size: pack.size}})
-    assert_eq(missing.len(), 1)
-    assert(missing[0].text.contains("the stage lacks it"))
+    assert(refused[0].text.contains("the staged {pack.file} is sha256 {other}"))
 }
 
 #Test("the release ships jet-cc, jet-cxx and jet-c++ as hard links of jet") {
@@ -808,7 +788,7 @@ flaky_ids: fn(compared: Compared) -> [String] {
     ^saved: [String:String?]{}
     loop name in GIT_REPOSITORY_VARS {
         saved[name] = sys.get(name)
-        sys.set(name, redirect[name])
+        sys.set(name, redirect[name])!
     }
     repo: files.join(dir, "repo")
     put(files.join(repo, "a.txt"), "one\n")
@@ -821,7 +801,7 @@ flaky_ids: fn(compared: Compared) -> [String] {
     exported: export_commit(repo, sha, files.join(dir, "out"))
     loop name in GIT_REPOSITORY_VARS {
         if saved[name] == .Val(value) {
-            sys.set(name, value)
+            sys.set(name, value)!
             skip
         }
         sys.unset(name) !! false

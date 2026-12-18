@@ -131,7 +131,6 @@ run: fn() {
     }
     if verb == "seed-published" && args.len() == 2 { process.exit(chain_main([String]{}, args[1])) }
     if verb == "slot" { process.exit(slot_main(args.slice(1, args.len()))) }
-    if verb == "inroot" { process.exit(inroot(args.slice(1, args.len()))) }
     if args.len() >= 2 { process.exit(chain_main(args, "")) }
     usage()
 }
@@ -554,7 +553,7 @@ classify: fn(path: String, read: [String:Bool]) -> Class {
         return Class{level: "check", reason: parts[0].copy()}
     }
     if read.has_key(path) {
-        name: parts[parts.len() - 1].lower()
+        name: parts[parts.len() - 1].to_lower()
         loop word in FULL_NAMES {
             if name.contains(word) {
                 return Class{level: "full", reason: "compiler source named for comptime/lowering/linking/emission/scheduler/threads"}
@@ -1023,17 +1022,20 @@ parse_chain: fn(args: [String]) -[Env, Exec, FS, IO]> ChainOptions {
     loop at < args.len() {
         arg: args[at].copy()
         at += 1
-        if arg == "--auto" {
-            options.auto = true
-            skip
-        }
-        if arg == "--dry-run" {
-            options.dry = true
-            skip
-        }
-        if arg == "--check-gate" {
-            options.gate = true
-            skip
+        if arg == {
+            "--auto" -> {
+                options.auto = true
+                skip
+            }
+            "--dry-run" -> {
+                options.dry = true
+                skip
+            }
+            "--check-gate" -> {
+                options.gate = true
+                skip
+            }
+            else -> {}
         }
         if arg == "--out" && at < args.len() {
             options.out = absolute(args[at])
@@ -1147,7 +1149,7 @@ chain_main: fn(args: [String], seedpub: String) -[Env, Exec, FS, IO, Time, Time.
     work: "{r.run}/chain-work/{sys.pid()}"
     files.create_dir_all("{work}/tmp") !! fail("cannot create `{work}/tmp`: {err:Debug}")
     // Every stage inherits these.
-    sys.set("CARGO_INCREMENTAL", "0")
+    sys.set("CARGO_INCREMENTAL", "0") !! fail("cannot set CARGO_INCREMENTAL: {err:Debug}")
     cargo_vars: [String]{"CARGO_TARGET_DIR", "CARGO_HOME", "RUSTUP_HOME", "RUSTC"}
     loop name in cargo_vars { sys.unset(name) !! false }
     sys.set_core_file_limit(Val(0), Val(0)) !! ()
@@ -1177,7 +1179,7 @@ chain_run: fn(c: ^Chain, options: ChainOptions, seedpub: String) -[Env, Exec, FS
             if planned.members.len() > 0 { print("  check members: {planned.members.join(" ")}") }
         }
     }
-    // The canonical root's mount point: every stage binds there (inroot), so
+    // The canonical root's mount point: every stage binds there (stage_run), so
     // a gate or dry run that cannot make it would pass a chain that cannot build.
     files.create_dir_all(c.r.r14) !! {
         term.eprint("Chain.jet: cannot create the canonical root's mount point {c.r.r14}: {err:Debug}")
@@ -1208,10 +1210,11 @@ chain_run: fn(c: ^Chain, options: ChainOptions, seedpub: String) -[Env, Exec, FS
             cells: row.split("\t").to_list()
             print("  {pad(cells[0], 6)} {cells[1]} key {prefix(cells[6], 16)} {cells[7]}")
         }
-        if got == 3 {
-            print("  {c.miss} and every later stage would build (later keys depend on {c.miss}'s output)")
+        if got == {
+            3 -> print("  {c.miss} and every later stage would build (later keys depend on {c.miss}'s output)")
+            0 -> print("  every stage is in the store: the run would take no slot")
+            else -> {}
         }
-        if got == 0 { print("  every stage is in the store: the run would take no slot") }
         return 0
     }
     // Inside a slot (SLOT_CPUS set) the chain runs inline.
@@ -1248,9 +1251,12 @@ chain_run: fn(c: ^Chain, options: ChainOptions, seedpub: String) -[Env, Exec, FS
 }
 
 stage_order: fn(level: String) -> [String] {
-    if level == "check" { return [String]{"check"} }
-    if level == "s1" { return [String]{"s1"} }
-    if level == "full" { return [String]{"s1", "s2", "s3"} }
+    if level == {
+        "check" -> return [String]{"check"}
+        "s1" -> return [String]{"s1"}
+        "full" -> return [String]{"s1", "s2", "s3"}
+        else -> {}
+    }
     [String]{"s1", "s2", "s3", "t1"}
 }
 
@@ -1382,22 +1388,21 @@ StageRun: struct {
 
 // Run one stage process, its output to logs/NAME.out and logs/NAME.err,
 // under the chain's memory cap (no swap) and the slot's CPUs. `vars` are
-// its NAME=VALUE settings. A `canonical` stage runs with the tree mounted at
-// the canonical root in a private mount namespace (`inroot`), from there.
+// its NAME=VALUE settings. A `canonical` stage runs from the canonical root
+// in its own user and mount namespace, as this user's ids: our own empty
+// NSDIR over R14 (so nothing the lander deletes is a mount point of ours) and
+// the tree at ROOT.
 stage_run: fn(c: Chain, name: String, argv: [String], vars: [String], seconds: Int, canonical: Bool) -[Env, Exec, FS, IO, Time, Time.Wait]> StageRun {
     ^spec: process.cmd(argv).cwd(c.tree)
     if canonical {
+        // The mount point may be gone (a scratch cleanup): make it before the bind.
+        files.create_dir_all(c.r.r14) !! fail("cannot create the canonical root `{c.r.r14}`: {err:Debug}")
         files.create_dir_all(files.join(c.nsdir, "snap")) !! fail("cannot create `{c.nsdir}/snap`: {err:Debug}")
-        ^inner: [String]{"unshare", "-r", "-m", "--propagation", "private", files.join(c.seed, "jet"), files.join(c.r.tools, "Tools/Agent/Chain.jet"), "inroot", c.nsdir.copy(), c.tree.copy(), c.r.r14.copy(), c.r.root.copy(), "{sys.getuid()}", "{sys.getgid()}"}
-        inner.extend(vars.copy())
-        inner.push("--")
-        inner.extend(argv.copy())
-        spec = process.cmd(inner).cwd(c.r.tools)
-    } else {
-        loop setting in vars {
-            parts: setting.partition("=")
-            spec = spec.env(parts.head, parts.tail)
-        }
+        spec = process.cmd(argv).isolate(ids: .Caller, host_network: true).bind(c.nsdir, c.r.r14).bind(c.tree, c.r.root).cwd(c.r.root)
+    }
+    loop setting in vars {
+        parts: setting.partition("=")
+        spec = spec.env(parts.head, parts.tail)
     }
     spec = spec.memory_scope(c.mem).timeout(time.duration_seconds(seconds)).output_limit(1073741824)
     if c.cpus.len() > 0 { spec = spec.cpu_affinity(c.cpus.copy()) }
@@ -1412,48 +1417,6 @@ stage_run: fn(c: Chain, name: String, argv: [String], vars: [String], seconds: I
     if receipt.signal == .Val(number) { rc = 128 + number }
     if receipt.timed_out { rc = 124 }
     StageRun{rc: rc, ns: time.unix_ns() - t0, rss: (receipt.peak_memory_bytes ?? 0) /% 1048576}
-}
-
-// `inroot NSDIR TREE R14 ROOT UID GID [NAME=VALUE]... -- CMD...`, as root of
-// a new user and mount namespace: our own empty NSDIR over R14 (so nothing
-// the lander deletes is a mount point of ours) and TREE at ROOT, then CMD from
-// ROOT as UID:GID with the settings.
-inroot: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
-    if args.len() < 8 { usage() }
-    ^at: 6
-    ^vars: [String]{}
-    loop at < args.len() && args[at] != "--" {
-        vars.push(args[at].copy())
-        at += 1
-    }
-    if at + 1 >= args.len() { usage() }
-    // The mount point may be gone (a scratch cleanup): make it before the bind.
-    files.create_dir_all(args[2]) !! {
-        term.eprint("chain: cannot create the canonical root {args[2]}: {err:Debug}")
-        return 97
-    }
-    if !bind(args[0], args[2]) || !bind(args[1], args[3]) {
-        term.eprint("chain: canonical root bind failed")
-        return 97
-    }
-    ^argv: [String]{"unshare", "--user", "--map-user={args[4]}", "--map-group={args[5]}"}
-    loop rest in (at + 1)..<args.len() { argv.push(args[rest].copy()) }
-    ^spec: process.cmd(argv).cwd(args[3]).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit)
-    loop setting in vars {
-        parts: setting.partition("=")
-        spec = spec.env(parts.head, parts.tail)
-    }
-    receipt: spec.run() !! {
-        term.eprint("chain: {argv[4]}: {err:Debug}")
-        return 127
-    }
-    if receipt.signal == .Val(number) { return 128 + number }
-    receipt.code
-}
-
-bind: fn(from: String, to: String) -[Exec, IO, Time.Wait]> Bool {
-    receipt: process.cmd([String]{"mount", "--bind", from.copy(), to.copy()}).run() !! return false
-    receipt.success
 }
 
 // build_stage: NAME (STAGE_FILES and its runtime pack jet-runtime/) built by
@@ -1822,9 +1785,12 @@ SLOT_NAMES: ["A", "B", "C", "D"]
 RELEASE_SLOT_CPUS: "8-31"
 
 slot_cpus: fn(name: String) -> String {
-    if name == "A" { return "4-9,20-25" }
-    if name == "B" { return "10-15,26-31" }
-    if name == "R" { return RELEASE_SLOT_CPUS }
+    if name == {
+        "A" -> return "4-9,20-25"
+        "B" -> return "10-15,26-31"
+        "R" -> return RELEASE_SLOT_CPUS
+        else -> {}
+    }
     "4-15,20-31"
 }
 
@@ -2001,9 +1967,9 @@ take_release_slot: fn(r: Roots) -[Env, Exec, FS, IO, Time, Time.Wait]> SlotTaken
     }
 }
 
-export_slot: fn(cpus: String) -[Env]> {
+export_slot: fn(cpus: String) -[Env]> EnvError! {
     names: [String]{"SLOT_CPUS", "CHAIN_CPUS", "CAP_CPUS"}
-    loop name in names { sys.set(name, cpus) }
+    loop name in names { sys.set(name, cpus)! }
 }
 
 // One row per job in $JET_RUN_ROOT/slot-ledger.tsv: when, slot, lane, how
@@ -2036,9 +2002,9 @@ slot_main: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
     loop rest in (at + 1)..<args.len() { command.push(args[rest].copy()) }
     r: roots()
     slot: if release { take_release_slot(r) } else { take_slot(r, small, false) }
-    export_slot(slot.cpus)
+    export_slot(slot.cpus) !! fail("cannot export the slot's cpus: {err:Debug}")
     memory: process.env_nonempty("SLOT_MEMORY_MAX") ?? (if release { "24G" } else { "16G" })
-    if release { sys.set("SLOT_MEMORY_MAX", memory) }
+    if release { sys.set("SLOT_MEMORY_MAX", memory) !! fail("cannot set SLOT_MEMORY_MAX: {err:Debug}") }
     sys.set_core_file_limit(Val(0), Val(0)) !! ()
     ^argv: [String]{"nice", "-n", "19"}
     argv.extend(command.copy())

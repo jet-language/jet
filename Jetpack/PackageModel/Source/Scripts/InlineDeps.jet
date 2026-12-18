@@ -18,14 +18,16 @@
 // authoritative: an unmatched selector is E1253, never a fetch.
 use {
     jet_environment_names.[ENV_JET_INLINE_DEPS_FIXTURES]
-    jet_foundation.[NameTable, ast_name_text, Diagnostic, ImportDecl, Program, Span, diagnostic_from_registry]
-    jetpack_foundation.[
-        TreeHashError,
-        foundation_sha256_file_hex,
-        foundation_try_tree_hash,
-    ]
+    names: jet_foundation.names
+    tree_hash: jetpack_foundation.tree_hash
     files: core.files
     sys: core.sys
+}
+use {
+    diagnostics: jet_foundation.diagnostics
+    foundation: jet_foundation.common
+    manifest_mod: manifest
+    verify
 }
 
 PKG_INLINE_DEPS_FIXTURES_ENV: ENV_JET_INLINE_DEPS_FIXTURES
@@ -34,22 +36,22 @@ PKG_INLINE_DEPS_FIXTURES_ENV: ENV_JET_INLINE_DEPS_FIXTURES
 InlineDep: struct {
     name: String,
     selector: String,
-    span: Span,
+    span: foundation.Span,
 }
 
 // Every inline dependency ref among a parsed program's top-level imports.
-pkg_inline_deps_collect: fn(ast_names: NameTable, program: Program) -> [InlineDep] {
+pkg_inline_deps_collect: fn(ast_names: names.NameTable, program: foundation.Program) -> [InlineDep] {
     pkg_inline_deps_collect_from_imports(ast_names, program.imports)
 }
 
 // Only a single-segment module import carries an inline version.
-pkg_inline_deps_collect_from_imports: fn(ast_names: NameTable, imports: [ImportDecl]) -> [InlineDep] {
+pkg_inline_deps_collect_from_imports: fn(ast_names: names.NameTable, imports: [foundation.ImportDecl]) -> [InlineDep] {
     ^out: [InlineDep]{}
     loop decl in imports {
         version: decl.inline_version ?? skip
         if decl.kind == {
             .Module(name, _) -> {
-                out.push(InlineDep{name: ast_name_text(ast_names, name), selector: ast_name_text(ast_names, version.text), span: version.span})
+                out.push(InlineDep{name: names.ast_name_text(ast_names, name), selector: names.ast_name_text(ast_names, version.text), span: version.span})
             }
             .File(_, _) | .Unqualified(_, _, _, _, _) -> {}
         }
@@ -82,7 +84,7 @@ InlineDepUnresolved: enum {
     InvalidSelector,
     UnknownPackage,
     NoMatch,
-    InvalidTree(TreeHashError),
+    InvalidTree(tree_hash.HashError),
 
     // The import name would escape the local dependency root.
     // The selector is not the supported dotted numeric form.
@@ -121,25 +123,25 @@ pkg_inline_deps_resolve: fn(dep: InlineDep, script_dir: String, batteries: Strin
         chosen: pkg_inline_deps_best_match(dep.selector, candidates) ?? return Err(InlineDepUnresolved.NoMatch)
         // The same `sha256-<hex>` shape as `LockedPackage.content_hash`;
         // a hostile-tree failure stays typed for the caller.
-        content_hash: if foundation_try_tree_hash(chosen.dir) == {
+        content_hash: if tree_hash.foundation_try_tree_hash(chosen.dir) == {
             .Ok(hash) -> hash
             .Err(error) -> {
                 return Err(InlineDepUnresolved.InvalidTree(error))
             }
         }
-        return Ok(InlineDepResolved{name: dep.name.copy(), selector: dep.selector.copy(), resolved_version: chosen.version, dir: chosen.dir, content_hash: content_hash})
+        return Ok(InlineDepResolved{name: dep.name.copy(), selector: dep.selector.copy(), resolved_version: chosen.version.copy(), dir: chosen.dir.copy(), content_hash: content_hash})
     }
     battery: pkg_inline_deps_battery(batteries ?? return Err(InlineDepUnresolved.UnknownPackage), dep.name) ?? return Err(InlineDepUnresolved.UnknownPackage)
     if !pkg_inline_deps_version_matches(dep.selector, battery.version) {
         return Err(InlineDepUnresolved.NoMatch)
     }
-    content_hash: if foundation_try_tree_hash(battery.dir) == {
+    content_hash: if tree_hash.foundation_try_tree_hash(battery.dir) == {
         .Ok(hash) -> hash
         .Err(error) -> {
             return Err(InlineDepUnresolved.InvalidTree(error))
         }
     }
-    Ok(InlineDepResolved{name: dep.name.copy(), selector: dep.selector.copy(), resolved_version: battery.version, dir: battery.dir, content_hash: content_hash})
+    Ok(InlineDepResolved{name: dep.name.copy(), selector: dep.selector.copy(), resolved_version: battery.version.copy(), dir: battery.dir.copy(), content_hash: content_hash})
 }
 
 // The first-party battery `<batteries>/<name>` and the version its
@@ -148,9 +150,9 @@ pkg_inline_deps_battery: fn(batteries: String, name: String) -[FS]> {version: St
     dir: files.join(batteries, name)
     manifest_path: files.join(dir, "package.jet")
     text: files.read(manifest_path) !! return None
-    manifest: pkg_manifest_parse(manifest_path, text) !! return None
+    manifest: manifest_mod.pkg_manifest_parse(manifest_path, text) !! return None
     if manifest.package.name != name { return None }
-    Val({version: manifest.package.version, dir: dir})
+    Val({version: manifest.package.version.copy(), dir: dir})
 }
 
 // Every version directory under `<root>/<name>`, or None when `<name>` does
@@ -164,12 +166,12 @@ pkg_inline_deps_list_versions: fn(root: String, name: String) -[FS]> [{version: 
                 return Ok(None)
             }
             .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> {
-                return Err(InlineDepUnresolved.InvalidTree(TreeHashError.IO{path: root.copy(), detail: "{error}"}))
+                return Err(InlineDepUnresolved.InvalidTree(tree_hash.HashError.IO{path: root.copy(), detail: "{error}"}))
             }
         }
     }
     if root_stat.is_symlink {
-        return Err(InlineDepUnresolved.InvalidTree(TreeHashError.Symlink(root.copy())))
+        return Err(InlineDepUnresolved.InvalidTree(tree_hash.HashError.Symlink(root.copy())))
     }
     if !root_stat.is_dir { return Ok(None) }
 
@@ -181,19 +183,19 @@ pkg_inline_deps_list_versions: fn(root: String, name: String) -[FS]> [{version: 
                 return Ok(None)
             }
             .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> {
-                return Err(InlineDepUnresolved.InvalidTree(TreeHashError.IO{path: package_dir, detail: "{error}"}))
+                return Err(InlineDepUnresolved.InvalidTree(tree_hash.HashError.IO{path: package_dir, detail: "{error}"}))
             }
         }
     }
     if package_stat.is_symlink {
-        return Err(InlineDepUnresolved.InvalidTree(TreeHashError.Symlink(package_dir)))
+        return Err(InlineDepUnresolved.InvalidTree(tree_hash.HashError.Symlink(package_dir)))
     }
     if !package_stat.is_dir { return Ok(None) }
 
     entries: if files.list_dir(package_dir) == {
         .Ok(listed) -> listed
         .Err(error) -> {
-            return Err(InlineDepUnresolved.InvalidTree(TreeHashError.IO{path: package_dir, detail: "{error:Debug}"}))
+            return Err(InlineDepUnresolved.InvalidTree(tree_hash.HashError.IO{path: package_dir, detail: "{error:Debug}"}))
         }
     }
     ^out: [{version: String, dir: String}]{}
@@ -201,10 +203,10 @@ pkg_inline_deps_list_versions: fn(root: String, name: String) -[FS]> [{version: 
         stat: if files.stat(entry.path) == {
             .Ok(found) -> found
             .Err(error) -> {
-                return Err(InlineDepUnresolved.InvalidTree(TreeHashError.IO{path: entry.path, detail: "{error:Debug}"}))
+                return Err(InlineDepUnresolved.InvalidTree(tree_hash.HashError.IO{path: entry.path.copy(), detail: "{error:Debug}"}))
             }
         }
-        if stat.is_dir || stat.is_symlink { out.push({version: entry.name, dir: entry.path}) }
+        if stat.is_dir || stat.is_symlink { out.push({version: entry.name.copy(), dir: entry.path.copy()}) }
     }
     Ok(Val(out))
 }
@@ -286,7 +288,7 @@ pkg_inline_deps_valid_package_name: fn(name: String) -> Bool {
 // E1253 an inline `use pkg#version;` ref that cannot
 // be resolved: unknown package, unreachable or unsafe source tree, or no
 // version satisfies the selector.
-pkg_inline_deps_e1253: fn(dep: InlineDep, reason: InlineDepUnresolved) -> Diagnostic {
+pkg_inline_deps_e1253: fn(dep: InlineDep, reason: InlineDepUnresolved) -> foundation.Diagnostic {
     explanation: if reason == {
         .InvalidName -> {fix: "use a single package name without path separators.", why: "`{dep.name}` is not a safe local package name."}
         .InvalidSelector -> {fix: "use `major`, `major.minor`, or `major.minor.patch`.", why: "`{dep.selector}` is not a supported dotted numeric version selector."}
@@ -294,17 +296,17 @@ pkg_inline_deps_e1253: fn(dep: InlineDep, reason: InlineDepUnresolved) -> Diagno
         .NoMatch -> {fix: "commit a matching version under `.jet/inline-deps/{dep.name}/`, or loosen the selector to one you have.", why: "`{dep.name}` is available locally, but no version satisfies `#{dep.selector}`."}
         .InvalidTree(error) -> {fix: "remove the hostile or oversized entry from `.jet/inline-deps/{dep.name}/`, then try again.", why: "the local source for `{dep.name}` cannot be hashed safely: {error.message()}."}
     }
-    diagnostic_from_registry("E1253", Val(dep.span), "inline dependency `{dep.name}#{dep.selector}` didn't resolve", explanation.why, explanation.fix)
+    diagnostics.diagnostic_from_registry("E1253", Val(dep.span), "inline dependency `{dep.name}#{dep.selector}` didn't resolve", explanation.why, explanation.fix)
 }
 
 // L0203 an inline dependency with a loose selector
 // (anything but an exact `major.minor.patch`).
-pkg_inline_deps_l0203_unpinned: fn(dep: InlineDep) -> Diagnostic {
-    pkg_diagnostic_from_row("L0203", [{name: String, value: String}]{{name: "name", value: dep.name.copy()}, {name: "selector", value: dep.selector.copy()}}, Val(dep.span))
+pkg_inline_deps_l0203_unpinned: fn(dep: InlineDep) -> foundation.Diagnostic {
+    verify.pkg_diagnostic_from_row("L0203", [{name: String, value: String}]{{name: "name", value: dep.name.copy()}, {name: "selector", value: dep.selector.copy()}}, Val(dep.span))
 }
 
 // SHA-256 of a script file's bytes as `sha256-<hex>`: the `content_hash`
 // shape `jet fetch --lock` and `jet run` use to detect an edited script.
 pkg_inline_deps_file_hash: fn(path: String) -[FS]> String IOError! {
-    Ok("sha256-{foundation_sha256_file_hex(path)!}")
+    Ok("sha256-{tree_hash.foundation_sha256_file_hex(path)!}")
 }

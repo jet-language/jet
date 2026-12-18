@@ -3,60 +3,64 @@
 // spans as the per-path search it replaced, which tries each callee in edge
 // order and may not revisit a function on its current path.
 use {
-    jet_driver.[JetDriverDocModule]
-    jet_foundation.[Span, authority_covers]
-    jet_semindex.[SemBoundaryCall, SemSummary, SemWitness, semindex_effects, semindex_summary, semindex_witness, semindex_witnesses]
+    shared4: jet_driver.shared4
+    foundation: jet_foundation.common
+    build_mod: jet_semindex.build_mod
+}
+use {
+    authority: jet_foundation.authority
+    semindex: jet_semindex.shared
 }
 
 // The per-path search: `path` holds the functions the search is inside.
-semindex_test_search: fn(function: String, effect_name: String, summaries: [SemSummary], path: ^[String]) -> SemWitness? {
+semindex_test_search: fn(function: String, effect_name: String, summaries: [semindex.SemSummary], path: ^[String]) -> build_mod.SemWitness? {
     if path.contains(function) { return None }
-    summary: semindex_summary(summaries, function) ?? return None
+    summary: build_mod.summary2(summaries, function) ?? return None
     if summary.direct.contains(effect_name) {
-        ^spans: [Span]{}
+        ^spans: [foundation.Span]{}
         loop (position, name) in summary.direct {
             if name == effect_name { spans.push(summary.direct_spans[position]) }
         }
-        return Val(SemWitness{path: [String]{function}, spans: spans})
+        return Val(build_mod.SemWitness{path: [String]{function}, spans: spans})
     }
     if summary.maximal {
-        ^spans: [Span]{}
+        ^spans: [foundation.Span]{}
         if summary.maximal_span == .Val(span) { spans.push(span) }
-        return Val(SemWitness{path: [String]{function}, spans: spans})
+        return Val(build_mod.SemWitness{path: [String]{function}, spans: spans})
     }
     if effect_name == "Panic" && summary.edges.contains("__jet_panic__") {
-        return Val(SemWitness{path: [String]{function}, spans: [Span]{}})
+        return Val(build_mod.SemWitness{path: [String]{function}, spans: [foundation.Span]{}})
     }
     path.push("{function}")
     loop callee in summary.edges {
-        callee_summary: semindex_summary(summaries, callee) ?? skip
+        callee_summary: build_mod.summary2(summaries, callee) ?? skip
         if !callee_summary.solved.contains(effect_name) { skip }
         found: semindex_test_search(callee, effect_name, summaries, ^path) ?? skip
         ^_: path.pop()
         ^walk: [String]{function}
         loop part in found.path { walk.push(part) }
-        return Val(SemWitness{path: walk, spans: found.spans})
+        return Val(build_mod.SemWitness{path: walk, spans: found.spans.copy()})
     }
     ^_: path.pop()
     loop call in summary.boundary_calls {
         loop bound in call.row {
-            if authority_covers(bound, effect_name) {
-                return Val(SemWitness{path: [String]{function, "{call.callee}"}, spans: [Span]{call.span}})
+            if authority.covers(bound, effect_name) {
+                return Val(build_mod.SemWitness{path: [String]{function, "{call.callee}"}, spans: [foundation.Span]{call.span.copy()}})
             }
         }
     }
     None
 }
 
-semindex_test_text: fn(witness: SemWitness?) -> String {
+semindex_test_text: fn(witness: build_mod.SemWitness?) -> String {
     found: witness.copy() ?? return "none"
     spans: [loop span in found.spans { "{span.start}-{span.end}" }]
     "{found.path.join(" > ")} [{spans.join(",")}]"
 }
 
-semindex_test_summary: fn(name: String, direct: [String], edges: [String], solved: [String]) -> SemSummary {
-    direct_spans: [loop entry in direct { Span{start: name.len(), end: name.len() + entry.len()} }]
-    SemSummary{key: "m.{name}", local: name.copy(), raw_key: "function:m.{name}", direct: direct.copy(), direct_spans: direct_spans, edges: edges.copy(), raw_edges: [String]{}, edge_locals: [String]{}, solved: solved.copy(), maximal: false, maximal_span: None, boundary_calls: [SemBoundaryCall]{}}
+semindex_test_summary: fn(name: String, direct: [String], edges: [String], solved: [String]) -> semindex.SemSummary {
+    direct_spans: [loop entry in direct { foundation.Span{start: name.len(), end: name.len() + entry.len()} }]
+    semindex.SemSummary{key: "m.{name}", local: name.copy(), raw_key: "function:m.{name}", direct: direct.copy(), direct_spans: direct_spans, edges: edges.copy(), raw_edges: [String]{}, edge_locals: [String]{}, solved: solved.copy(), maximal: false, maximal_span: None, boundary_calls: [build_mod.SemBoundaryCall]{}}
 }
 
 SemTestRandom: struct {
@@ -70,8 +74,11 @@ semindex_test_next: fn(random: ^SemTestRandom, bound: Int) -> Int {
 
 // The effect a code names.
 semindex_test_effect: fn(code: Int) -> String {
-    if code == 0 { return "IO" }
-    if code == 1 { return "Net" }
+    if code == {
+        0 -> return "IO"
+        1 -> return "Net"
+        else -> {}
+    }
     "Panic"
 }
 
@@ -80,7 +87,7 @@ semindex_test_effect: fn(code: Int) -> String {
 // reaches, less its last effect at some functions, so a path must also pass
 // over callees whose row does not name the effect. Effects are codes for
 // semindex_test_effect until the summaries are built.
-semindex_test_graph: fn(seed: Int, count: Int) -> [SemSummary] {
+semindex_test_graph: fn(seed: Int, count: Int) -> [semindex.SemSummary] {
     ^random: SemTestRandom{state: seed}
     ^callees: [[Int]]{}
     ^owns: [Int]{}
@@ -135,7 +142,7 @@ semindex_test_graph: fn(seed: Int, count: Int) -> [SemSummary] {
             }
         }
     }
-    ^summaries: [SemSummary]{}
+    ^summaries: [semindex.SemSummary]{}
     loop node in 0..<count {
         ^edges: [String]{}
         loop callee in callees[node] { edges.push("m.f{callee}") }
@@ -150,10 +157,10 @@ semindex_test_graph: fn(seed: Int, count: Int) -> [SemSummary] {
         ^summary: semindex_test_summary("f{node}", direct, edges, row)
         summary.maximal = wholes[node]
         if wholes[node] {
-            summary.maximal_span = Val(Span{start: node * 10 + 5, end: node * 10 + 6})
+            summary.maximal_span = Val(foundation.Span{start: node * 10 + 5, end: node * 10 + 6})
         }
         if bounds[node] >= 0 {
-            summary.boundary_calls.push(SemBoundaryCall{callee: "core.io.call{node}", row: [String]{semindex_test_effect(bounds[node])}, span: Span{start: node * 10 + 7, end: node * 10 + 8}})
+            summary.boundary_calls.push(build_mod.SemBoundaryCall{callee: "core.io.call{node}", row: [String]{semindex_test_effect(bounds[node])}, span: foundation.Span{start: node * 10 + 7, end: node * 10 + 8}})
         }
         summaries.push(summary)
     }
@@ -162,14 +169,14 @@ semindex_test_graph: fn(seed: Int, count: Int) -> [SemSummary] {
 
 // Every function's witness for each effect, and the absent effect FS, from
 // the one-pass search and from the per-path search.
-semindex_test_same: fn(summaries: [SemSummary], label: String) {
+semindex_test_same: fn(summaries: [semindex.SemSummary], label: String) {
     effect_names: [String]{"IO", "Net", "Panic", "FS"}
-    witnesses: semindex_witnesses(summaries, [JetDriverDocModule]{})
+    witnesses: build_mod.witnesses2(summaries, [shared4.DocModule]{})
     loop summary in summaries {
         loop effect_name in effect_names {
             ^path: [String]{}
             expected: semindex_test_text(semindex_test_search(summary.key, effect_name, summaries, ^path))
-            actual: semindex_test_text(semindex_witness(witnesses, summaries, summary.key, effect_name))
+            actual: semindex_test_text(build_mod.witness(witnesses, summaries, summary.key, effect_name))
             assert(actual == expected, "{label}: {summary.key} {effect_name}: {actual}, the per-path search finds {expected}")
         }
     }
@@ -178,23 +185,23 @@ semindex_test_same: fn(summaries: [SemSummary], label: String) {
 #Test("semindex witnesses match the per-path search on recursive call graphs") {
     // f0 calls f1 first, but f1 reaches IO only back through f0, which is on
     // the path: f0 goes through f2. From f1 the path runs through f0.
-    cycle: [SemSummary]{
+    cycle: [semindex.SemSummary]{
         semindex_test_summary("f0", [String]{}, [String]{"m.f1", "m.f2"}, [String]{"IO"}),
         semindex_test_summary("f1", [String]{}, [String]{"m.f0"}, [String]{"IO"}),
         semindex_test_summary("f2", [String]{"IO"}, [String]{}, [String]{"IO"}),
     }
-    witnesses: semindex_witnesses(cycle, [JetDriverDocModule]{})
-    assert(semindex_test_text(semindex_witness(witnesses, cycle, "m.f0", "IO")) == "m.f0 > m.f2 [2-4]", "f0 skips the callee that only leads back to it")
-    assert(semindex_test_text(semindex_witness(witnesses, cycle, "m.f1", "IO")) == "m.f1 > m.f0 > m.f2 [2-4]", "f1 reaches IO through f0")
+    witnesses: build_mod.witnesses2(cycle, [shared4.DocModule]{})
+    assert(semindex_test_text(build_mod.witness(witnesses, cycle, "m.f0", "IO")) == "m.f0 > m.f2 [2-4]", "f0 skips the callee that only leads back to it")
+    assert(semindex_test_text(build_mod.witness(witnesses, cycle, "m.f1", "IO")) == "m.f1 > m.f0 > m.f2 [2-4]", "f1 reaches IO through f0")
     semindex_test_same(cycle, "cycle")
     loop seed in 1..<200 { semindex_test_same(semindex_test_graph(seed, 9), "seed {seed}") }
 }
 
 #Test("semindex effects carry the one-pass witnesses") {
     summaries: semindex_test_graph(7, 12)
-    effects: semindex_effects(summaries, [JetDriverDocModule]{})
+    effects: build_mod.effects2(summaries, [shared4.DocModule]{})
     loop effect in effects {
-        summary: semindex_summary(summaries, effect.function) ?? panic("{effect.function} has no summary")
+        summary: build_mod.summary2(summaries, effect.function) ?? panic("{effect.function} has no summary")
         loop entry in effect.provenance {
             ^path: [String]{}
             expected: semindex_test_search(summary.key, entry.effect_name, summaries, ^path) ?? panic("{summary.key} {entry.effect_name} has no witness")

@@ -1,0 +1,43 @@
+
+// Single-threaded schedule. Observe the stop request rather than terminating
+// the sweep on the first required row; outside this probe every stop fails.
+^perf_system: I64{0}
+^floor_stops: I64{0}
+perf_syscall_row: fn(t: I64, num: I64) -> I64 { I64{0} }
+perf_syscall_now: fn() -> I64 { I64{0} }
+perf_syscall_spent: fn(r: I64, t: I64) {}
+rt_text_store: fn(p: I64, v: I64) { sync_store(p, v) }
+rt_text_word: fn(p: I64) -> I64 { sync_load(p) }
+rt_static_text: fn(t: String) -> I64 { I64{0} }
+trap_what_r0814_text: fn() -> I64 { I64{0} }
+host_environment_value: fn(k: I64) -> I64 { I64{0} }
+host_u8_get: fn(p: I64, i: I64) -> I64 {
+    #Raw("parser bytes within the test buffer") { return os_load_u8(p + i) }
+}
+jet_rt_coded_stop: fn(a: I64, b: I64) {
+    #Raw("one stop counter owned by the single-threaded probe") { floor_stops += I64{1} }
+}
+jet_rt_unreachable: fn(a: I64, b: I64) { panic("leaf test failed") }
+unexpected_kernel_entry: fn() -> I64 { panic("injection escaped") }
+sync_add: fn(p: I64, n: I64) -> I64 {
+    a: sync_load(p)
+    sync_store(p, a + n)
+    a
+}
+verify_dispatch: fn(id: I64, errno: I64) {
+    assert(jet_rt_leaf_fault_fact(I64{0}) == I64{1} && jet_rt_leaf_fault_fact(I64{1}) == I64{1})
+    expected: if errno == I64{OS_ERRNO_ENOSYS} && leaf_is_floor_row(id) { I64{1} } else { I64{0} }
+    assert(floor_stops == expected)
+    #Raw("one stop counter owned by the single-threaded probe") { floor_stops = I64{0} }
+}
+run: fn() {
+    leaf_fault_injection_tests()
+    assert(floor_stops == I64{0})
+    ^errno: I64{1}
+    loop errno <= I64{4095} {
+        counted_faults(errno)
+        errno += I64{1}
+    }
+    jet_rt_leaf_fault_clear()
+    print("147 counted leaves and all scheduler rows matched")
+}

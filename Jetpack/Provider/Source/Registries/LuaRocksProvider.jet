@@ -60,7 +60,7 @@ LuaRocksProvider: struct {
         authority: provider_luarocks_cache_authority(ctx) !! return None
         ^identity: provider_cache_identity(locked.source_hash, LUAROCKS_RECIPE_ID, ctx, authority.provenance())
         identity.platform = provider_registry_locked_platform(locked.envelope)
-        Val(CacheExpectation{identity: identity, owned_output: Val(locked.output), allow_unsigned_local: true})
+        Val(CacheExpectation{identity: identity, owned_output: Val(locked.output.copy()), allow_unsigned_local: true})
     }
 
     // Rock metadata carries no trusted sizes: every ref is a new item of
@@ -171,17 +171,17 @@ provider_luarocks_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Ex
     identity: provider_cache_identity(source_hash, LUAROCKS_RECIPE_ID, ctx, fetch_authority)
     ^objects: [RegistrySourceObject]{}
     loop artifact in artifacts {
-        objects.push(RegistrySourceObject{name: artifact.spec.name, sha256: artifact.source_hash, file_name: files.basename(artifact.source_path)})
+        objects.push(RegistrySourceObject{name: artifact.spec.name.copy(), sha256: artifact.source_hash.copy(), file_name: files.basename(artifact.source_path)})
     }
     edges: provider_registry_dependency_objects(root.name, objects)
-    ^facts: edges.facts
+    ^facts: edges.facts.copy()
     facts["repository"] = repository.copy()
     facts["fetch.authority"] = fetch_authority.copy()
     producer: provider_registry_producer("luarocks", "luarocks-install", source_hash, repository, fetch_authority, root.version, [String:String]{}, LUAROCKS_RECIPE_ID, identity, facts)!
     Ok(
         Realized{
-            name: root.name,
-            version: root.version,
+            name: root.name.copy(),
+            version: root.version.copy(),
             reference: spec.raw.copy(),
             out: out_dir.copy(),
             bin: files.join(out_dir, "bin"),
@@ -190,7 +190,7 @@ provider_luarocks_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Ex
             cache_identity: identity,
             source_state: SourceState.Built,
             named_outputs: [String:String]{"out": out_dir},
-            references: edges.references,
+            references: edges.references.copy(),
             producer: producer,
         },
     )
@@ -370,7 +370,7 @@ provider_luarocks_parse_dependencies: fn(raw: String) -> [LuaRocksDependency] Re
 provider_luarocks_dependency_order: fn(root: String, specs: [String:LuaRockspec]) -> [String] RegistryError! {
     ^walk: LuaRocksOrderWalk{specs: specs.copy(), active: [String]{}, done: [String]{}, out: [String]{}}
     walk.visit(root)!
-    Ok(walk.out)
+    Ok(walk.out.copy())
 }
 
 LuaRocksOrderWalk: struct {
@@ -564,7 +564,7 @@ provider_luarocks_render_requirements: fn(requirements: [{operator: String, want
 provider_luarocks_assignment_string: fn(raw: String, key: String) -> String RegistryError! {
     value: provider_luarocks_assignment_value(raw, key) ?? return Err(RegistryError.Reason("rockspec has no `{key}` field"))
     quoted: provider_luarocks_parse_quoted(value)!
-    Ok(quoted.value)
+    Ok(quoted.value.copy())
 }
 
 provider_luarocks_assignment_table: fn(raw: String, key: String) -> String RegistryError! {
@@ -600,13 +600,13 @@ provider_luarocks_assignment_value: fn(raw: String, key: String) -> String? {
 provider_luarocks_table_string: fn(raw: String, key: String) -> String RegistryError! {
     value: provider_luarocks_assignment_value(raw, key) ?? return Err(RegistryError.Reason("table has no `{key}` field"))
     quoted: provider_luarocks_parse_quoted(value)!
-    Ok(quoted.value)
+    Ok(quoted.value.copy())
 }
 
 provider_luarocks_table_table: fn(raw: String, key: String) -> String RegistryError! {
     value: provider_luarocks_assignment_value(raw, key) ?? return Err(RegistryError.Reason("table has no `{key}` table"))
     table: provider_luarocks_balanced_table(value)!
-    Ok(table.inner)
+    Ok(table.inner.copy())
 }
 
 // A `'…'` or `"…"` string with backslash escapes taken literally; `used` is
@@ -690,7 +690,7 @@ provider_luarocks_string_values: fn(raw: String) -> [String] RegistryError! {
         code: Int{bytes[index]}
         if code == 39 || code == 34 {
             quoted: provider_luarocks_parse_quoted(provider_registry_tail(raw, index))!
-            out.push(quoted.value)
+            out.push(quoted.value.copy())
             index += quoted.used
         } else { index += 1 }
     }
@@ -741,7 +741,7 @@ provider_luarocks_manifest_versions: fn(raw: String, name: String) -> [String] R
         cursor = provider_registry_tail(cursor, open + 1)
         quoted: provider_luarocks_parse_quoted(cursor)!
         cursor = provider_registry_tail(cursor, quoted.used)
-        if provider_luarocks_valid_component(quoted.value) { versions.push(quoted.value) }
+        if provider_luarocks_valid_component(quoted.value) { versions.push(quoted.value.copy()) }
     }
     versions.sort_by(fn(left: String, right: String) { provider_luarocks_compare_versions(left, right) })
     ^distinct: [String]{}
@@ -772,7 +772,7 @@ provider_luarocks_keyed_table: fn(raw: String, wanted: String) -> String? {
             rest: provider_registry_tail(raw, start).trim_start()
             if rest.starts_with("=") {
                 if provider_luarocks_balanced_table(rest.removeprefix("=").trim_start()) == {
-                    .Ok(table) -> return Val(table.inner)
+                    .Ok(table) -> return Val(table.inner.copy())
                     .Err(_) -> {}
                 }
             }

@@ -174,9 +174,10 @@ static void handles(Listener *listener, Address *address) {
     field_is(&error->payload->address, filename);
     failure(&error, 14, "tcp sendfile open", NULL);
     jet_rt_string_drop(path);
-    assert(jet_net_tcp_read_bytes(server, 0, &bytes, &length, &error) == 1 && length == 0);
+    assert(jet_net_tcp_read_bytes(server, 0, &bytes, &length, &error) == 0);
+    failure(&error, 0, "tcp read", "tcp read limit must be positive");
     assert(jet_net_tcp_read_bytes(server, -1, &bytes, &length, &error) == 0);
-    failure(&error, 0, "tcp read", "tcp read limit must be non-negative");
+    failure(&error, 0, "tcp read", "tcp read limit must be positive");
     assert(jet_net_tcp_read_bytes_deadline(server, 1, -1000000, &bytes, &length, &error) == 0);
     failure(&error, 0, "tcp read", "network timeout must be non-negative");
     assert(jet_net_tcp_read_bytes_deadline(server, 1, 0, &bytes, &length, &error) == 0);
@@ -200,7 +201,8 @@ static void handles(Listener *listener, Address *address) {
     failure(&error, 7, "tcp read", "tcp read failed: socket is closed");
     assert(jet_net_tcp_close(client, &error) == 1 && client->fd->closed);
     assert(jet_net_tcp_close(client, &error) == 1);
-    assert(jet_net_tcp_write_all_bytes(client, &byte, 0, &error) == 1);
+    assert(jet_net_tcp_write_all_bytes(client, &byte, 0, &error) == 0);
+    failure(&error, 7, "tcp write", "tcp write failed: socket is closed");
     assert(jet_net_tcp_shutdown(client, 2, &error) == 0);
     failure(&error, 7, "tcp shutdown", "tcp shutdown failed: socket is closed");
     assert(jet_net_tcp_ready_deadline(client, 1, second, &ready, &error) == 0);

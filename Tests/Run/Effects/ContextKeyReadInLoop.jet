@@ -1,0 +1,51 @@
+// Loops that read a `#ContextKey` on every turn. The optimizer may look the
+// key up once before a loop that installs no value itself; every turn must
+// still read the value of the block innermost where it runs: the key's
+// default outside any block, the enclosing block's, also past a call that
+// installs and removes its own, and the loop's own block where it writes one.
+
+#ContextKey stride: 1
+
+total: fn(n: Int) -> Int {
+    ^sum: 0
+    loop i in 0..<n {
+        sum = (sum + i * context.get(stride)) & 1073741823
+    }
+    sum
+}
+
+// Installs its own stride for its own read, then returns.
+inner_read: fn() -> Int {
+    ^seen: 0
+    #Context(stride: 100) {
+        seen = context.get(stride)
+    }
+    seen
+}
+
+past_a_call: fn(n: Int) -> Int {
+    ^sum: 0
+    loop _ in 0..<n {
+        sum += context.get(stride) + inner_read() + context.get(stride)
+    }
+    sum
+}
+
+per_turn: fn(n: Int) -> Int {
+    ^sum: 0
+    loop i in 0..<n {
+        #Context(stride: i) {
+            sum += context.get(stride)
+        }
+    }
+    sum
+}
+
+run: fn() -[IO, Context.Read]> {
+    print("default {total(10)}")
+    #Context(stride: 3) {
+        print("total {total(1000)}")
+        print("past a call {past_a_call(10)}")
+        print("per turn {per_turn(10)}")
+    }
+}

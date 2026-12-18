@@ -1,7 +1,8 @@
 use {
     watch_test_files: core.files
-    jet_devserver.[watch_canonicalize_loose, watch_file_digest, watch_within_budget]
+    watch_service: jet_devserver.watch_service
 }
+use vocabulary: jet_devserver.vocabulary
 
 watch_test_dir: fn(name: String) -> String {
     watch_test_files.mkdtemp("jet_watch_{name}_") !! panic("cannot make a temp dir: {err}")
@@ -24,26 +25,26 @@ watch_test_write: fn(path: String, body: String) {
     watch_test_write(html, "<html></html>\n")
     watch_test_write(watch_test_files.join(dir, "package.jet"), "name: \"app\"\n")
     watch_test_write(watch_test_files.join(dir, ".jet/lock"), "lock = 1\n")
-    ^graph: WatchGraph.from_entry(entry, [String]{"{lib}"})
-    graph.upsert(watch_test_files.join(dir, "logo.png"), RootKind.Asset)
-    graph.upsert(watch_test_files.join(dir, "generated/out.jet"), RootKind.Generated)
-    graph.upsert(watch_test_files.join(dir, "input.json"), RootKind.BuildInput)
+    ^graph: watch_service.WatchGraph.from_entry(entry, [String]{"{lib}"})
+    graph.upsert(watch_test_files.join(dir, "logo.png"), vocabulary.RootKind.Asset)
+    graph.upsert(watch_test_files.join(dir, "generated/out.jet"), vocabulary.RootKind.Generated)
+    graph.upsert(watch_test_files.join(dir, "input.json"), vocabulary.RootKind.BuildInput)
     assert(graph.node_count() >= 8)
     ^kinds: [String:Bool]{}
     loop node in graph.node_list() { kinds[node.kind.as_str()] = true }
     expected_kinds: [String]{"import", "manifest", "lock", "style", "html", "asset", "generated", "build_input"}
     loop kind in expected_kinds { assert(kinds.has_key(kind), "graph lost the {kind} kind") }
-    canonical_lib: watch_canonicalize_loose(lib)
+    canonical_lib: watch_service.watch_canonicalize_loose(lib)
     closure: graph.closure_of([String]{canonical_lib})
-    assert(closure.contains(watch_canonicalize_loose(lib)))
-    assert(closure.contains(watch_canonicalize_loose(entry)))
-    ^session: WatchSession.from_graph(graph)
+    assert(closure.contains(watch_service.watch_canonicalize_loose(lib)))
+    assert(closure.contains(watch_service.watch_canonicalize_loose(entry)))
+    ^session: watch_service.WatchSession.from_graph(graph)
     watch_test_files.append_all(lib, "// touch\n") !! panic("cannot touch lib: {err}")
     session.mark_edit_started()
     receipt: session.poll() ?? panic("lib change")
     assert(receipt.closure.len() > 0)
     assert(receipt.render().contains("\"generation\":"))
-    assert(watch_within_budget(receipt))
+    assert(watch_service.watch_within_budget(receipt))
     watch_test_files.remove_all(dir).drop("a leftover temp dir does not change the result")
 }
 
@@ -54,11 +55,11 @@ watch_test_write: fn(path: String, body: String) {
     watch_test_write(entry_path, "run: fn() {{}}\n")
     watch_test_write(shell_path, "<html><head><link href=\"theme.css\"></head><body><img src=\"logo.png\"></body></html>")
     watch_test_write(watch_test_files.join(dir, "theme.css"), "body {{ color: white; }}\n")
-    graph: WatchGraph.from_entry(entry_path, [String]{"{shell_path}"})
-    shell: watch_canonicalize_loose(shell_path)
-    stylesheet: watch_canonicalize_loose(watch_test_files.join(dir, "theme.css"))
-    image: watch_canonicalize_loose(watch_test_files.join(dir, "logo.png"))
-    entry: watch_canonicalize_loose(entry_path)
+    graph: watch_service.WatchGraph.from_entry(entry_path, [String]{"{shell_path}"})
+    shell: watch_service.watch_canonicalize_loose(shell_path)
+    stylesheet: watch_service.watch_canonicalize_loose(watch_test_files.join(dir, "theme.css"))
+    image: watch_service.watch_canonicalize_loose(watch_test_files.join(dir, "logo.png"))
+    entry: watch_service.watch_canonicalize_loose(entry_path)
     assert(graph.nodes.has_key(shell))
     assert(graph.nodes.has_key(stylesheet))
     assert(graph.nodes.has_key(image))
@@ -75,10 +76,10 @@ watch_test_write: fn(path: String, body: String) {
     watch_test_files.create_dir_all(assets_path) !! panic("cannot make assets: {err}")
     watch_test_write(watch_test_files.join(assets_path, "logo.png"), "asset")
     watch_test_write(entry_path, "use fs: core.files\nrun: fn() {{\n    fs.copy_dir(\"assets\", \"dist/assets\")\n}}\n")
-    graph: WatchGraph.from_entry(entry_path, [String]{})
-    entry: watch_canonicalize_loose(entry_path)
-    assets: watch_canonicalize_loose(assets_path)
-    image: watch_canonicalize_loose(watch_test_files.join(assets_path, "logo.png"))
+    graph: watch_service.WatchGraph.from_entry(entry_path, [String]{})
+    entry: watch_service.watch_canonicalize_loose(entry_path)
+    assets: watch_service.watch_canonicalize_loose(assets_path)
+    image: watch_service.watch_canonicalize_loose(watch_test_files.join(assets_path, "logo.png"))
     assert(graph.nodes.has_key(assets))
     assert(graph.nodes.has_key(image))
     assert((graph.reverse.get(assets) ?? [String:Bool]{}).has_key(entry))
@@ -92,9 +93,9 @@ watch_test_write: fn(path: String, body: String) {
     a_path: watch_test_files.join(dir, "a.jet")
     watch_test_write(entry_path, "run: fn() {{}}\n")
     watch_test_write(a_path, "a: fn() {{}}\n")
-    entry: watch_canonicalize_loose(entry_path)
-    a: watch_canonicalize_loose(a_path)
-    ^session: WatchSession.from_graph(WatchGraph.from_entry(entry_path, [String]{"{a_path}"}))
+    entry: watch_service.watch_canonicalize_loose(entry_path)
+    a: watch_service.watch_canonicalize_loose(a_path)
+    ^session: watch_service.WatchSession.from_graph(watch_service.WatchGraph.from_entry(entry_path, [String]{"{a_path}"}))
     temporary: watch_test_files.join(dir, "a.jet.tmp")
     watch_test_write(temporary, "a: fn() {{ /* new */ }}\n")
     watch_test_files.rename(temporary, a_path) !! panic("cannot rename: {err}")
@@ -107,13 +108,13 @@ watch_test_write: fn(path: String, body: String) {
     session.applied_generation = deleted.generation
     b_path: watch_test_files.join(dir, "b.jet")
     watch_test_write(b_path, "b: fn() {{}}\n")
-    b: watch_canonicalize_loose(b_path)
-    session.graph.upsert(b, RootKind.Import)
+    b: watch_service.watch_canonicalize_loose(b_path)
+    session.graph.upsert(b, vocabulary.RootKind.Import)
     session.graph.link(entry, b)
     session.graph.refresh_stamps()
     c_path: watch_test_files.join(dir, "c.jet")
     watch_test_files.rename(b_path, c_path) !! panic("cannot rename: {err}")
-    session.graph.upsert(watch_canonicalize_loose(c_path), RootKind.Import)
+    session.graph.upsert(watch_service.watch_canonicalize_loose(c_path), vocabulary.RootKind.Import)
     renamed: session.poll() ?? panic("rename")
     session.applied_generation = renamed.generation + 10
     watch_test_write(entry_path, "run: fn() {{ /* x */ }}\n")
@@ -127,14 +128,14 @@ watch_test_write: fn(path: String, body: String) {
     dir: watch_test_dir("recover")
     entry: watch_test_files.join(dir, "app.jet")
     watch_test_write(entry, "run: fn() {{}}\n")
-    ^session: WatchSession.from_graph(WatchGraph.from_entry(entry, [String]{}))
+    ^session: watch_service.WatchSession.from_graph(watch_service.WatchGraph.from_entry(entry, [String]{}))
     watch_test_write(entry, "run: fn() {{ /* edited offline */ }}\n")
     session.recover()
     assert(session.poll() == None)
     watch_test_write(entry, "run: fn() {{ /* again */ }}\n")
     session.mark_edit_started()
     receipt: session.poll() ?? panic("post-reconnect edit")
-    assert(watch_within_budget(receipt))
+    assert(watch_service.watch_within_budget(receipt))
     watch_test_files.remove_all(dir).drop("a leftover temp dir does not change the result")
 }
 
@@ -142,11 +143,11 @@ watch_test_write: fn(path: String, body: String) {
     dir: watch_test_dir("settle")
     entry: watch_test_files.join(dir, "app.jet")
     watch_test_write(entry, "run: fn() {{}}\n")
-    ^session: WatchSession.from_graph(WatchGraph.from_entry(entry, [String]{}))
+    ^session: watch_service.WatchSession.from_graph(watch_service.WatchGraph.from_entry(entry, [String]{}))
     saved: "run: fn() {{ print(\"saved\") }}\n"
     watch_test_write(entry, saved)
     receipt: session.poll() ?? panic("save")
-    expected: watch_file_digest(entry)
+    expected: watch_service.watch_file_digest(entry)
     assert_eq(watch_test_files.read(entry) !! "", saved)
     assert_eq(receipt.content_digests, [String?]{expected})
     assert(session.poll() == None, "a settled save must not rebuild twice")

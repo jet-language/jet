@@ -23,10 +23,11 @@ show: fn(rows: [[U8]]) -> String {
 }
 
 serve: fn(listener: TCPListener, response: [U8], hold: Bool) -[Net, Time.Wait]> String {
-    stream: net.tcp_accept(listener) !! return "accept failed"
+    ^stream: net.tcp_accept(listener) !! return "accept failed"
     ^request: [U8]{}
     loop {
-        chunk: stream.read_bytes(4096, deadline: 10s) !! return "read failed"
+        ^chunk: [U8]{}
+        #Deadline(10s) { chunk = stream.read_bytes(4096) !! return "read failed" }
         if chunk.len() == 0 { break }
         loop byte in chunk { request.push(byte) }
         n: request.len()
@@ -36,7 +37,8 @@ serve: fn(listener: TCPListener, response: [U8], hold: Bool) -[Net, Time.Wait]> 
     loop at < response.len() {
         ^rest: [U8]{}
         loop index in at..<response.len() { rest.push(response[index]) }
-        sent: stream.write_some(rest, deadline: 10s) !! return "write failed"
+        ^sent: 0
+        #Deadline(10s) { sent = stream.write_some(rest) !! return "write failed" }
         at += sent
     }
     close(stream)
@@ -46,7 +48,7 @@ serve: fn(listener: TCPListener, response: [U8], hold: Bool) -[Net, Time.Wait]> 
 exchange: fn(name: String, response: [U8], limit: Int, timeout_ms: Int, hold: Bool) {
     listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
     port: net.socket_port(net.listener_local_socket_addr(listener) !! panic("address"))
-    peer: task { serve(listener, response, hold) }
+    peer: #Task { serve(listener, response, hold) }
     if client.jet_http_build_get("fixture.test", "fixture.test:8080", "/pkg/a.tar?v=1", false, [[U8]]{[U8]{127, 0, 0, 1}}, port, timeout_ms, limit) == {
         .Ok(rows) -> print("{name}: {rows.len()} {show(rows)}")
         .Err(error) -> print("{name}: error {error}")
@@ -80,7 +82,7 @@ run: fn() {
     loop _ in 0..<514 { bounded.push(U8{120}) }
     listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
     port: net.socket_port(net.listener_local_socket_addr(listener) !! panic("address"))
-    peer: task { serve(listener, bounded, false) }
+    peer: #Task { serve(listener, bounded, false) }
     if client.jet_http_build_get("fixture.test", "fixture.test", "/", false, [[U8]]{[U8]{127, 0, 0, 1}}, port, 5000, 512) == {
         .Ok(rows) -> print("bounded: {rows.len()} body {rows[1].len()} status {text(rows[2])}")
         .Err(error) -> print("bounded: error {error}")

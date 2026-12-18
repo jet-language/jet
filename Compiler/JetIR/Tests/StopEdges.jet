@@ -1,0 +1,156 @@
+use {
+    body: jet_foundation.body
+    shared3: jet_ir.shared3
+}
+use {
+    build_expr: jet_ir.build_expr
+    checked_mod: jet_foundation.checked_mod
+    foundation: jet_foundation.common
+    threads: jet_foundation.threads
+}
+
+priv stop_edge_call: fn(m: shared3.Module, f: shared3.Function, symbol: String) -> Int {
+    loop at in 0..<f.op.len() {
+        if f.op[at] == .CallRuntime && shared3.name_at(m, f.a[at]) == symbol {
+            assert(f.op[at + 1] == .Call && shared3.name2(m, m.functions[f.a[at + 1]].key) == shared3.STOP_POLL_KEY)
+            assert(f.op[at + 2] == .If)
+            return at
+        }
+    }
+    panic("missing {symbol}")
+}
+
+priv stop_edge_drops: fn(f: shared3.Function, call: Int) -> Int {
+    ^drops: 0
+    loop at in call + 3..<f.c[call + 2] {
+        if f.op[at] == .Drop { drops += 1 }
+    }
+    return drops
+}
+
+#Test("printing protects owned pieces only after production and releases aliases once") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:stop.run", "", "stop.jet", 1))
+    span: foundation.Span{start: 0, end: 0}
+    big: shared3.node2(^m, p, ^b, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 9223372036854775807, width: None}, span)
+    text: shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body.StrPart2]{body.StrPart2.Interpolation{value: big, debug: false}}}, span)
+    moved: shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.Move{value: text}, span)
+    build_expr.print2(^m, p, ^b, moved, span)
+    line: shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body.StrPart2]{
+        body.StrPart2.Interpolation{value: big, debug: false},
+        body.StrPart2.Interpolation{value: text, debug: true}
+    }}, span)
+    build_expr.print2(^m, p, ^b, line, span)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    assert_eq(b.error, "")
+    assert_eq(stop_edge_drops(b.f, stop_edge_call(m, b.f, "jet_term_write_stdout_line")), 1)
+    assert_eq(stop_edge_drops(b.f, stop_edge_call(m, b.f, "jet_term_stdout_line_end")), 3)
+    m.functions.push(b.f.move())
+    findings: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+    assert_eq(findings.len(), 0)
+}
+
+#Test("a deferred call can stop before the caller receives a big Int") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "answer", "test:stop.answer", "", "stop.jet", 1))
+    b.ret = foundation.TYPE_ID_INT
+    b.f.result = shared3.value_type2(^m, p, foundation.TYPE_ID_INT) ?? panic("missing Int row")
+    span: foundation.Span{start: 0, end: 0}
+    one: shared3.node2(^m, p, ^b, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 1, width: None}, span)
+    output: shared3.node2(^m, p, ^b, foundation.TYPE_ID_UNIT, foundation.NodeKind.Print{value: one}, span)
+    print_stmt: shared3.stmt_node(^b, foundation.StmtKind.ExprStmt{value: output, span: span})
+    spec: foundation.TDeferSpec{
+        when: checked_mod.TDeferWhen.Ok, scope: checked_mod.TDeferScope.Block, label: "",
+        multiplicity: checked_mod.TDeferMultiplicity.Once, bound: 1, exits_transaction: false,
+        handovers: [checked_mod.TDeferHandover]{}, site_id: 0,
+    }
+    cleanup: shared3.stmt_node(^b, foundation.StmtKind.Defer{spec: spec, body: [Int]{print_stmt}, span: span})
+    big: shared3.node2(^m, p, ^b, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 9223372036854775807, width: None}, span)
+    give: shared3.stmt_node(^b, foundation.StmtKind.Return{value: Val(big), span: span})
+    shared3.stmts2(^m, p, ^b, [Int]{cleanup, give})
+    shared3.return_fallthrough(^m, p, ^b)
+    assert_eq(b.failures.len(), 0)
+    assert_eq(b.error, "")
+    write: stop_edge_call(m, b.f, "jet_term_stdout_line_end")
+    assert_eq(stop_edge_drops(b.f, write), 1)
+    m.functions.push(b.f.move())
+    findings: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+    assert_eq(findings.len(), 0)
+}
+
+#Test("entry ending runs once and a stop releases only a completed return carrier") {
+    loop explicit in ([Bool]{false, true}) {
+        ^m: shared3.module_new()
+        m.stop_points = true
+        p: shared3.program_standalone()
+        ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:stop.entry", "", "stop.jet", 1))
+        b.entry = true
+        ty: shared3.type_make2(^m, p, foundation.TypeView.Result{ok: foundation.TYPE_ID_UNIT, err: foundation.TYPE_ID_STRING})
+        b.ret = ty
+        b.f.result = shared3.value_type2(^m, p, ty) ?? panic("missing result carrier")
+        if explicit {
+            big: shared3.node2(^m, p, ^b, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 9223372036854775807, width: None}, foundation.Span{start: 0, end: 0})
+            held: shared3.expr2(^m, p, ^b, big)
+            shared3.hold_statement_guard(^b, held, -1, true)
+        } else {
+            shared3.stmts2(^m, p, ^b, [Int]{})
+        }
+        shared3.return_fallthrough(^m, p, ^b)
+        assert_eq(b.error, "")
+        ending: stop_edge_call(m, b.f, "jet_rt_process_entry_return")
+        ^notifications: 0
+        loop at in 0..<b.f.op.len() {
+            if b.f.op[at] == .CallRuntime && b.f.a[at] == b.f.a[ending] { notifications += 1 }
+        }
+        assert_eq(notifications, 1)
+        assert_eq(stop_edge_drops(b.f, ending), if explicit { 1 } else { 0 })
+        m.functions.push(b.f.move())
+        findings: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+        assert_eq(findings.len(), 0)
+    }
+}
+
+#Test("caught and secondary stops release the print temporary but keep the enclosing guard") {
+    loop secondary in ([Bool]{false, true}) {
+        ^m: shared3.module_new()
+        m.stop_points = true
+        p: shared3.program_standalone()
+        ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:stop.nested", "", "stop.jet", 1))
+        span: foundation.Span{start: 0, end: 0}
+        big: shared3.node2(^m, p, ^b, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 9223372036854775807, width: None}, span)
+        outer: shared3.expr2(^m, p, ^b, big)
+        shared3.hold_statement_guard(^b, outer, -1, true)
+        exit: shared3.open2(^b.f, shared3.Op2.Block, 1)
+        if secondary {
+            b.defer_stops.push(shared3.DeferStopFrame{exit: exit, mark: 0, scopes: 0, tx: 0})
+        } else {
+            scope: shared3.word_const(^m, ^b, 1)
+            b.catches.push(shared3.CatchFrame{scope: scope, exit: exit, mark: 0, scopes: 0, transactions: 0})
+        }
+        build_expr.print2(^m, p, ^b, big, span)
+        if secondary { _: b.defer_stops.pop() } else { _: b.catches.pop() }
+        shared3.end2(^b.f, 1)
+        shared3.release_statement_guards(m, ^b, 0)
+        _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+        assert_eq(b.error, "")
+        line: stop_edge_call(m, b.f, "jet_term_stdout_line_end")
+        ^drops: 0
+        ^branched: false
+        loop at in line + 3..<b.f.c[line + 2] {
+            if b.f.op[at] == .Br {
+                branched = true
+                break
+            }
+            if b.f.op[at] == .Drop {
+                assert(b.f.a[at] != outer)
+                drops += 1
+            }
+        }
+        assert(branched)
+        assert_eq(drops, 1)
+    }
+}
